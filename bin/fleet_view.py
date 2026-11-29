@@ -2550,10 +2550,13 @@ def active_row(e):
 
 def session_count(items, query="", remote_unknown=False):
     """The number the list shows: its ACTIVE sessions (AWVX) — the rows it
-    lists, less the parked and the session-less, which cost nothing."""
+    lists, less the parked and the session-less, which cost nothing. A lost row
+    adds 「+?」 — unless it is archived: the person put it away, so its machine's
+    silence is no news (a session archived on an offline machine never counted)."""
     rows = counted_rows(items)
     known = [e for e in rows.values() if not e.get("lost") and active_row(e)]
-    unknown = remote_unknown or any(e.get("lost") for e in rows.values())
+    unknown = remote_unknown or any(e.get("lost") and not (e.get("archived") or e.get("sec") == "archived")
+                                    for e in rows.values())
     total = str(len(known)) + ("+?" if unknown else "")
     if query.strip():
         matched = str(sum(matches(e, query) for e in known))
