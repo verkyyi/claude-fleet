@@ -655,6 +655,10 @@ class R_Prune(Sandbox):
         for sha in (V2, V3, V5):
             self.assertTrue(os.path.isdir(os.path.join(self.root, sha)), sha[:4])
         self.assertNotIn(V1, st["retired"])
+        # the process snapshot cannot be read: nothing goes, V5 least of all
+        st = self.tick(V3, FLEET_NODE_PS_CMD=os.path.join(self.d, "no-such-ps.txt"),
+                       FLEET_NODE_UPDATE_KEEP_SECS="0")
+        self.assertTrue(os.path.isdir(os.path.join(self.root, V5)), "pruned on an unreadable snapshot")
         # the session ended: V5 goes too; the daemon's own runtime is never taken
         self.daemon_on(V2)
         os.remove(os.path.join(self.root, ".prev"))

@@ -833,4 +833,5 @@
 | 网站文案新增字符但已提交的字体子集没有该字形 | hub 构建失败，整列 stable 停住，节点修复不能上线 | site-build 的字形门拒绝缺字；用 --fonts 从原字体重新生成子集，再跑完整网站构建 | `site-font-subset` |
 
 | 多个登录的周期任务遇到慢 ps，上轮未完下轮又起 | tick 与全表扫描叠加，系统时间及进程数失控 | 入口共用非阻塞 job 锁并记录 skip；现有机器 supervisor 每五秒发布可信快照，登录只读；冷启动或过期跳过，不回退各自 ps | `periodic-slow-ps` |
+| 更新器 prune 时进程快照读不到（fleet_ps 忙 / 冷 / 失败），被当成「没有进程在用任何版本」 | 在跑会话的发布目录被删，会话里每条 shell 命令 exit 127，mod 收件箱也停了，连停放都做不了 | process_releases 读不到返回 None，keep_set 随之为 None，prune 本轮什么都不删并记一行；下一轮快照可读再判 | `prune-unreadable-ps` |
 | 会话启动时把 CLAUDE_CODE_SHELL_PREFIX 固定成发布目录 `<root>/<sha>/bin/fleet-tool-yield.sh`，该版本退役一小时后被 prune 删掉（进程快照只看 argv、不看环境） | 在跑会话里每条 shell 命令 exit 127，会话内自己修不了 | fleet-claude.sh 在 `~/.claude/fleet/bin` 就是同一棵树时把前缀写成这条稳定路径，跟着 current 走；已固定旧路径的会话由管理员放 `<sha> → current` 链接止血，或停放/唤醒后重开 | `shell-prefix-pruned-release` |
