@@ -2141,7 +2141,9 @@ drill_wait_prefilter_misses_window() {
 # old configuration is never reopened. The recovery is cfg-restart-forks-selftest.sh's
 # own run (held by name): A pins every kind of window's line, B the whole pass
 # byte for byte against the pre-filter forced off (make held_today hold a broken
-# window too and B says: the pre-filter changed what the tick prints or leaves behind).
+# window too and B says: the pre-filter changed what the tick prints or leaves behind;
+# skip a reopened-today window whose transcript holds an unmarked Loop and D says:
+# one tick left different window options).
 drill_cfg_prefilter_skips_reopen() {
   CAP=5; local t0
   t0=$(now)
@@ -2150,7 +2152,10 @@ drill_cfg_prefilter_skips_reopen() {
     'A: a dry tick — the broken one first (never held)' \
     'B: the pre-filter changed what the tick prints or leaves behind' \
     'FLEET_CFG_RESTART_PREFILTER=$pf run --list' \
-    'C: forced off, the tick should judge every stale window' || return 1
+    'C: forced off, the tick should judge every stale window' \
+    'D: one tick left different window options or a different attention log' \
+    "D: the reopened-today session's unmarked Loop is written from its transcript" \
+    'C: a reopened-today window with no @loop was not handed to the judge' || return 1
   grep -qF 'FLEET_CFG_RESTART_PREFILTER' "$BIN/fleet-cfg-restart.sh" \
     || { WHY="fleet-cfg-restart.sh lost its FLEET_CFG_RESTART_PREFILTER switch: no way back to judging every stale window"; return 1; }
   SECS=$(since "$t0")

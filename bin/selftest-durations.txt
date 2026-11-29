@@ -27,7 +27,7 @@
 1.1 blocked-state-selftest.sh
 11.5 capacity-read-selftest.sh
 6.4 cfg-restart-codex-selftest.sh
-18.0 cfg-restart-forks-selftest.sh
+24.0 cfg-restart-forks-selftest.sh
 11.9 cfg-stale-selftest.sh
 2.1 client-core-selftest.sh
 43.1 client-log-selftest.sh

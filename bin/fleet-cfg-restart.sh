@@ -50,14 +50,24 @@
 # about a window it could still say `reopen` for:
 #   · `panel` / `remote` / `state:<s>` are the judge's own first answers, read off
 #     the same options: said here, word for word (--list too);
-#   · on a tick (never --list, which prints the judge's word) a window that this
-#     run cannot reopen whatever the judge says is not judged: policy off, tried
-#     within the idle span (@cfg_restart_ts), reopened once today (the ledger), a
-#     turn that ended less than the idle span ago (the judge's `recent`, or a `reap`
-#     before it), `ask` already asked for this fingerprint.
-# What a skipped judge no longer does for THOSE windows: the transcript replay that
-# writes a missing @loop, and the 「reopen put off, a person is mid-step」 note —
-# both asked only to protect a reopen that is not on the table.
+#   · on a tick (never --list, which prints the judge's word) a window whose turn
+#     ended less than the idle span ago is not judged: the judge answers `recent`
+#     (or a `reap` before it) and has written nothing by then;
+#   · on a tick, a window this run cannot reopen whatever the judge says — policy
+#     off, tried within the idle span (@cfg_restart_ts), reopened once today (the
+#     ledger; never a broken one), `ask` already asked for this fingerprint — is not
+#     judged ONLY when the judge could also WRITE nothing for it. The judge writes
+#     two things on its way to an answer, and both matter after the answer:
+#       - a missing @loop, replayed from the transcript (#2189) — the mark the
+#         re-ask tick turns into `looping`, which the idle reaper, the parker and a
+#         transfer read. Impossible only when the window already carries an @loop,
+#         or is a Codex one;
+#       - the 「reopen put off, a person is mid-step」 line in logs/attention.ndjson
+#         + @human_hold_reopen (#2869). Impossible only when fleet_window_human
+#         cannot answer: FLEET_HUMAN_WAIT=0, @human_wait `off` or lapsed, or no
+#         stamp and a turn that ended FLEET_HUMAN_WAIT_SECS ago.
+#     Any other such window goes to the judge as before. Both clocks keep 5 s of
+#     margin on the judge's own, so the pre-filter only ever judges MORE.
 # FLEET_CFG_RESTART_PREFILTER=0 judges every stale window again (the rollback).
 #
 # FLEET_CFG_RESTART (EPIC #1776 decision 4: default auto):
@@ -125,6 +135,26 @@ ledger_add() {
   RECENT="$RECENT"$'\n'"$1"
 }
 
+# judge_writes_nothing <@cc_agent> <@loop empty 1|0> <@human_wait> <@claude_state_ts> <now>
+# — rc 0 iff fleet_cfg_restart_why can neither backfill an @loop for this `done`
+# window nor note a person mid-step, whatever else it finds: its two writes, each
+# ruled out by the very condition the judge (and fleet_window_human) tests first.
+HW_ON="${FLEET_HUMAN_WAIT:-1}"
+HW_SECS="${FLEET_HUMAN_WAIT_SECS:-1800}"; case "$HW_SECS" in ''|*[!0-9]*) HW_SECS=1800 ;; esac
+judge_writes_nothing() {
+  # the transcript replay runs only for a window with no @loop that is not Codex
+  [ "$2" = 0 ] || [ "$1" = codex ] || return 1
+  [ "$HW_ON" != 0 ] || return 0
+  case "$3" in
+    off) return 0 ;;
+    ''|*[!0-9]*) ;;
+    *) [ $(( $5 - $3 )) -ge $(( HW_SECS + 5 )) ]; return ;;      # a report's hold, lapsed or not
+  esac
+  # no stamp: a Playwright browser holds only FLEET_HUMAN_WAIT_SECS past the last turn
+  case "$4" in ''|*[!0-9]*) return 1 ;; esac
+  [ $(( $5 - $4 )) -ge $(( HW_SECS + 5 )) ]
+}
+
 if [ $# -gt 0 ]; then sockets=$*; else sockets=$(fleet_sockets); fi
 fleet_cfg_expected_load; fleet_cfg_broken_load
 total=0 nstale=0 nrenew=0 nbroken=0
@@ -135,16 +165,17 @@ for sess in $sockets; do
   # only those are judged further. The name comes last — it may hold a `|` — and
   # ends in a `.` the read takes off again, so a name's own trailing `|` survives.
   n=0
-  while IFS='|' read -r wid ag fp av ts fid hub st sts asked nm; do
+  while IFS='|' read -r wid ag fp av ts fid hub st sts asked noloop hw nm; do
     [ -n "$wid" ] || continue
     fleet_cfg_state "$ag" "$fp" "$av" "$sess" "$wid"
     # broken (#2076) is a stale session that will fail too: reopened the same way
     case "$FCFG_STATE" in stale|renew|broken) ;; *) continue ;; esac
     s_wid[n]=$wid; s_fp[n]="$fp${av:+/$av}"; s_ts[n]=$ts; s_st[n]=$FCFG_STATE; s_id[n]=${fid:-$wid}
     s_hub[n]=$hub; s_cs[n]=$st; s_cts[n]=$sts; s_asked[n]=$asked; s_nm[n]=${nm%.}
+    s_ag[n]=$ag; s_noloop[n]=$noloop; s_hw[n]=$hw
     n=$((n + 1))
   done < <(tmux -L "$sess" list-windows -t "=$sess" \
-             -F '#{window_id}|#{@cc_agent}|#{@agent_cfg}|#{@agent_ver}|#{@cfg_restart_ts}|#{@fleet_id}|#{@hub}|#{@claude_state}|#{@claude_state_ts}|#{@cfg_asked}|#{window_name}.' 2>/dev/null)
+             -F '#{window_id}|#{@cc_agent}|#{@agent_cfg}|#{@agent_ver}|#{@cfg_restart_ts}|#{@fleet_id}|#{@hub}|#{@claude_state}|#{@claude_state_ts}|#{@cfg_asked}|#{==:#{@loop},}|#{@human_wait}|#{window_name}.' 2>/dev/null)
   [ "$n" -gt 0 ] || continue
   picked=0 i=-1
   while [ $((i += 1)) -lt "$n" ]; do
@@ -160,12 +191,16 @@ for sess in $sockets; do
       if [ "${s_hub[i]}" = 1 ]; then why=remote
       elif [ "${s_cs[i]}" != "done" ]; then why="state:${s_cs[i]:-none}"
       elif [ "$MODE" = tick ]; then
-        # …and a window this run cannot reopen whatever the judge says
         cts=${s_cts[i]}; case "$cts" in ''|*[!0-9]*) cts=0 ;; esac
-        if [ "$POLICY" = off ] || [ $(( NOW - ts )) -lt "$IDLE" ] \
-           || [ $(( NOW + SECONDS - cts )) -lt "$IDLE" ] \
-           || { [ "$st" != broken ] && held_today "$ident"; } \
-           || { [ "$POLICY" = ask ] && [ "${s_asked[i]}" = "$fp" ]; }; then
+        cur=$(( NOW + SECONDS ))
+        # the judge's `recent` (or a `reap` before it): nothing written by then
+        [ $(( cur - cts )) -ge $(( IDLE - 5 )) ] || continue
+        # …and a window this run cannot reopen whatever the judge says — only when
+        # the judge could write nothing for it either (see the header)
+        if { [ "$POLICY" = off ] || [ $(( NOW - ts )) -lt "$IDLE" ] \
+             || { [ "$st" != broken ] && held_today "$ident"; } \
+             || { [ "$POLICY" = ask ] && [ "${s_asked[i]}" = "$fp" ]; }; } \
+           && judge_writes_nothing "${s_ag[i]}" "${s_noloop[i]}" "${s_hw[i]}" "${s_cts[i]}" "$cur"; then
           continue
         fi
       fi
