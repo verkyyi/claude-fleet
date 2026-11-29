@@ -42,6 +42,7 @@
 #                  refuses every ssh) is not left `unconfirmed`: it takes the
 #                  terminal road, stderr says the client never came for it ·
 #                  fetched but no receipt → unconfirmed, «取走了文件»
+#        CONTROL   a control-mode client (tmux-spinner.py) never wins the pick
 #        CLIENT    the lease's result naming a path → saved; the local opener →
 #                  saved:<the file here>
 set -uo pipefail
@@ -334,8 +335,8 @@ def fake(cmd, **kw):
     calls.append(cmd); return rc[0]
 subprocess.call = fake
 ft.tlog = lambda *a, **k: None
-cert = {"argv": ["ssh", "-i", "/k", "-o", "CertificateFile=/k-cert.pub", "-l", "p", "10.0.0.2"], "host": 7}
-entry = {"argv": ["ssh", "-i", "/k", "-o", "IdentitiesOnly=yes", "10.0.0.2"], "host": 5}
+cert = {"argv": ["ssh", "-i", "/k", "-o", "CertificateFile=/k-cert.pub", "-l", "p", "192.0.2.7"], "host": 7}
+entry = {"argv": ["ssh", "-i", "/k", "-o", "IdentitiesOnly=yes", "192.0.2.7"], "host": 5}
 assert ft.cert_fresh(entry) and ft.cert_fresh({"local": True}) and ft.cert_fresh(None) and calls == [], calls
 rc[0] = 1
 assert not ft.cert_fresh(cert) and len(calls) == 1
@@ -347,7 +348,7 @@ ft.RENEWED["at"] -= 61
 assert ft.cert_fresh(cert) and len(calls) == 3
 calls.clear()
 c = up.command({"base": cert}, ["python3", "x"]); up.command({"base": cert}, ["python3", "y"])
-assert len(calls) == 1 and calls[0][2:] == ["renew", "--quiet", "--on-use", "thin"] and c[-2] == "10.0.0.2", (calls, c)
+assert len(calls) == 1 and calls[0][2:] == ["renew", "--quiet", "--on-use", "thin"] and c[-2] == "192.0.2.7", (calls, c)
 up.RENEWED.clear(); calls.clear(); up.command({"base": entry}, ["x"])
 assert calls == [], calls
 PY
@@ -358,6 +359,14 @@ row ""
 rm -f "$OUT" "$TOUT"; got=$(FLEET_THIN_SHOW_OUT="$TOUT" "$SHOW" "$F" 2>/dev/null)
 [ "$got" = unconfirmed ] && [ ! -s "$TOUT" ] && [ -s "$OUT" ] && st_ok "THIN a row with no caps (older loop) → the terminal road" || st_miss "THIN no caps: $got"
 rm -f "$VIEWS/v1"
+
+# ---- CONTROL: a control-mode client is nobody's screen (2026-11-29) ----
+# tmux-spinner.py's `tmux -C` re-attached and, newest by #{client_activity}, took
+# every pick from the operator's iTerm2 («终端类型未知»). fc_clients drops it.
+got=$( export FC_SESS=fleet-x; . "$BIN/fleet-client-lib.sh"
+       tmux() { printf '$1:1:fleet-x\t900\t\t\n$2:0:fleet-x\t300\t/dev/ttyNEW\tiTerm2 3.7.7\n$3::fleet-x\t200\t/dev/ttyOLD\txterm\n$4:0:other\t999\t/dev/ttyZ\tiTerm2\n'; }
+       fc_pick "" '^iTerm2' && printf '%s|%s' "$FC_CLIENT" "$FC_TERMTYPE" )
+[ "$got" = "/dev/ttyNEW|iTerm2 3.7.7" ] && st_ok "CONTROL a newer control-mode client (the spinner) never wins the pick; empty flag (old tmux) kept" || st_miss "CONTROL: $got"
 
 # ---- RECEIPT · CLIENT lease + local opener (issue #3541) ---------------------------
 printf '{"source":"hub","state":"active","via":"ssh"}\n' > "$WORK/where.json"
