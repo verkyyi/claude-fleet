@@ -364,31 +364,31 @@ func TestDesiredStateOperatorWrites(t *testing.T) {
 }
 
 // An account is a system login, in the node's own grammar: a leading digit
-// is a real login (`24haowan`, refused in production 2026-11-29), a path, a
+// is a real login (one was refused in production 2026-11-29; `9lives` stands in), a path, a
 // flag or a dotfile is not. A component name keeps its leading letter.
 func TestDesiredAccountNames(t *testing.T) {
-	for _, n := range []string{"24haowan", "verky", "fleetu13", "_svc", "john.doe", strings.Repeat("a", 32)} {
-		if err := (DesiredBody{Accounts: []string{"verky", n}}).validate(); err != nil {
+	for _, n := range []string{"9lives", "ivan", "fleetu13", "_svc", "john.doe", strings.Repeat("a", 32)} {
+		if err := (DesiredBody{Accounts: []string{"ivan", n}}).validate(); err != nil {
 			t.Errorf("account %q refused: %v", n, err)
 		}
 	}
 	for _, n := range []string{"-rf", "../x", "a b", "A", "", strings.Repeat("a", 33), ".hidden", "a/b", ".", "..", "a\n", "root;id"} {
-		if err := (DesiredBody{Accounts: []string{"verky", n}}).validate(); err == nil {
+		if err := (DesiredBody{Accounts: []string{"ivan", n}}).validate(); err == nil {
 			t.Errorf("account %q accepted", n)
 		}
 	}
-	if err := (DesiredBody{Components: map[string]string{"24haowan": "1"}}).validate(); err == nil {
+	if err := (DesiredBody{Components: map[string]string{"9lives": "1"}}).validate(); err == nil {
 		t.Error("a component name starting with a digit was accepted")
 	}
 
 	// The request that failed, through the door.
 	h := newFleetHarness(t)
-	_, out := joinWith(t, h, mintManaged(t, h, nil).Code, "mac-d", "verky")
+	_, out := joinWith(t, h, mintManaged(t, h, nil).Code, "mac-d", "ivan")
 	path := FleetNodesPrefix + out.EndpointID + "/desired"
 	code, b := operatorDo(t, h, http.MethodPut, path,
-		map[string]any{"accounts": []string{"verky", "24haowan"}, "spare_accounts": 1, "if_version": 0})
-	if code != 200 || !strings.Contains(string(b), `"accounts":["verky","24haowan"]`) {
-		t.Fatalf("put 24haowan: %d %s", code, b)
+		map[string]any{"accounts": []string{"ivan", "9lives"}, "spare_accounts": 1, "if_version": 0})
+	if code != 200 || !strings.Contains(string(b), `"accounts":["ivan","9lives"]`) {
+		t.Fatalf("put 9lives: %d %s", code, b)
 	}
 }
 

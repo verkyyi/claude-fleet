@@ -79,7 +79,7 @@ func (b DesiredBody) validate() error {
 	}
 	// A login is the node's own grammar (svcCtlLoginRE = the supervisor's
 	// LOGIN_RE), not a component name's: a real one may start with a digit
-	// (`24haowan`), which desiredNameRE refused.
+	// (`9lives`), which desiredNameRE refused.
 	for _, a := range b.Accounts {
 		if !svcCtlLoginRE.MatchString(a) {
 			return errors.New("accounts: system login names — lowercase letters, digits, _ . -, at most 32, not starting with . or -")
