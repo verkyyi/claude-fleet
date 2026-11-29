@@ -506,6 +506,7 @@
 1.4 session-takes-client
 0.3 session-title-lost
 2.2 session-title-placeholder
+15.0 sessions-validator-beats
 0.2 shared-dir-foreign-write
 0.6 shell-kill-fleet
 1.4 shift-enter-sends

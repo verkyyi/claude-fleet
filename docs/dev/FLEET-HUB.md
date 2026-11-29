@@ -461,9 +461,16 @@ after a write that *changes* them, which touches `$FLEET_CONF_DIR/global/hub-nud
 of writes is one beat, and at most two nudge beats a second per node, so no
 writer can flood the hub. Off without `CCQUOTA_FLEET=1`: the function is empty.
 On the fetch side `fleet_sessions` carries a validator: `ETag` =
-`"<newest observed_at, ms>-<rows>-<rows on a lost machine>"` (also `etag` in
-the body), so any heartbeat moves it; a `GET` with a matching `If-None-Match` is
-answered `304` with no body. `fleet-hub-sessions.sh` sends the validator it
+`"s<digest>-<rows>-<rows on a lost machine>"` (also `etag` in the body). The
+digest (`fleetSessionsDigest`, `tokenledger/hub/api/fleet.go`) covers what a
+reader of the list can see — every field of every session row and machine line
+— and leaves out what only says a node is still reporting: `age_sec`, the
+`observed_at` of a machine that is heard (a lost machine's is covered: it no
+longer moves), and a session's memory readings (`park.rss_mb` / `saved_mb`). So
+a heartbeat that changes nothing a list draws does not move it (it led with the
+newest heartbeat's milliseconds until 2026-11: every beat moved it, and no poll
+was ever answered 304 — BREAK-IT `sessions-validator-beats`); a `GET` with a
+matching `If-None-Match` is answered `304` with no body. `fleet-hub-sessions.sh` sends the validator it
 stored (`global/hubsess.etag`) whenever every cache it vouches for is on disk,
 and treats a 304 as «the rows stand»: it re-stamps the cache's `#ts` line (and
 `hub-workers.tsv`'s mtime) so nothing reads 失联 while the hub is answering. A
@@ -495,8 +502,11 @@ field in the certificate's `POST` body. With a matching `If-None-Match` the hub
 holds the request (`fleetSessionsWait`, `tokenledger/hub/api/fleet_longpoll.go`)
 and answers `200` the moment a recorded heartbeat moves the validator — every
 `recordFleets` fires a broadcast that wakes the held asks, which re-read and go
-back to waiting if *their* answer did not move; a 5 s recheck catches a machine
-going lost by silence — or `304` at the deadline. `fleet-hub-sessions.sh --loop`
+back to waiting if *their* answer did not move (a beat that only says «still
+here» moves nobody's); a 5 s recheck catches a machine going lost by silence or
+flagged 维护中 — or `304` at the deadline. At most `fleetSessionsMaxHeld` (512)
+asks are held at once; one past it is answered without holding, and a held ask
+gives its slot back when it is answered or its asker hangs up. `fleet-hub-sessions.sh --loop`
 asks again at once after a 200 or a held 304; an immediate 304 or a failure (an
 older hub ignores `wait`) keeps the 2 s cadence. No `wait`, no validator, nobody
 looking, or `FLEET_HUB_SESSIONS_LONGPOLL=0`: the request and its answer are

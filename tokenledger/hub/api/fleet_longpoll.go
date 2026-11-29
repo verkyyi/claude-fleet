@@ -17,7 +17,9 @@ import (
 // the next one, 1 s on average. Now the asker may say how long it is willing
 // to wait (`wait`, seconds): when its If-None-Match still names the current
 // answer, the hub holds the request and answers the moment a heartbeat moves
-// the validator — or 304 at the deadline, exactly what it answers today. No
+// the validator — or 304 at the deadline, exactly what it answers today. The
+// validator is a digest of what a list draws (fleetSessionsDigest), so a beat
+// that only says "still here" re-reads the answer and goes back to waiting. No
 // `wait`, no If-None-Match, or a validator that is already stale: the answer
 // is immediate and byte for byte what it was. An older hub ignores the field,
 // answers 304 at once, and the asker falls back to its 2 s cadence.
@@ -26,9 +28,18 @@ import (
 // and the asker's curl gives up at 30 s.
 const fleetSessionsMaxWait = 25 * time.Second
 
+// fleetSessionsMaxHeld caps how many requests the hub holds at once. Each
+// held request is one goroutine, one connection and a re-read of the list per
+// heartbeat its caller sees; askers come one per login per machine (the node's
+// loop holds a lock) plus the open pages, so the cap is far above a real fleet
+// and only bounds a client that misbehaves. A request past it is answered
+// without holding.
+var fleetSessionsMaxHeld int64 = 512
+
 // fleetSessionsRecheck re-reads the answer while a request is held even when
-// no heartbeat arrives: the validator also counts rows on a lost machine, and
-// a machine goes lost by its silence, not by a beat.
+// no heartbeat arrives: the validator covers each machine's status word, and
+// a machine goes lost by its silence (or 维护中 by the operator's flag), not by
+// a beat.
 var fleetSessionsRecheck = 5 * time.Second
 
 // changeBroadcast wakes every waiter at once: wait() hands out the current
@@ -191,6 +202,7 @@ func (s *Server) fleetSessionsWait(req *http.Request, wait time.Duration) (map[s
 	}
 	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
+	held := false
 	for {
 		// Subscribe before reading, so a beat between the read and the
 		// select is not missed.
@@ -201,6 +213,17 @@ func (s *Server) fleetSessionsWait(req *http.Request, wait time.Duration) (map[s
 		}
 		if tag, _ := out["etag"].(string); tag == "" || !etagMatches(inm, tag) {
 			return out, nil
+		}
+		// From here the request is held: one slot, given back however it ends.
+		// Past the cap it is not held at all — the 304 at once, an older hub's
+		// answer, and the asker keeps its own cadence.
+		if !held {
+			if s.sessionsHeld.Add(1) > fleetSessionsMaxHeld {
+				s.sessionsHeld.Add(-1)
+				return out, nil
+			}
+			held = true
+			defer s.sessionsHeld.Add(-1)
 		}
 		built := time.Now()
 		recheck := time.NewTimer(fleetSessionsRecheck)

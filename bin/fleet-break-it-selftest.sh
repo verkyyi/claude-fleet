@@ -113,6 +113,9 @@
 #                                                   the hub half is tokenledger/hub/api (go test, held by name)
 #   login-browser-silent                            bin/fleet-login.py (scan: open_browser, KeyWatch, nudge, timeout)
 #   login-sandbox-real-conf                         bin/fleet-login.py (conf_dir_env)
+#   sessions-validator-beats                        tokenledger/hub/api fleet.go (fleetSessionsDigest: what a list
+#                                                   draws, never when a node last beat), fleet_longpoll.go
+#                                                   (fleetSessionsMaxHeld), fleet_board.go (boardDigestRows; go test)
 #   opening-never-ends                              tokenledger/hub/api fleet_opening.go
 #   agent-grant-escapes                             tokenledger/hub/api agent_door.go (the agent door: /mcp
 #                                                   only, its person, its scopes), agent_grants.go (go test)
@@ -3968,6 +3971,30 @@ drill_opening_never_ends() {
     || { WHY="accountStateOf's ETA is no longer the machine's measured one"; return 1; }
   _drill_go_tests 'TestOpeningHasAnHonestETAAndAnEnd' "$ROOT/tokenledger/hub/api/fleet_opening_test.go" \
     '开号预计时长取这台机器的中位数、超时改说离放弃多久；20 分钟没回音或没有管理节点 → failed + why + 找谁（go test）' || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- sessions-validator-beats: fleet_sessions' validator led with the newest
+# heartbeat's milliseconds, so every beat of every visible login moved it — a
+# poller never got a 304 and a long poll never held (2,982 of 3,000 rounds an
+# immediate 200 on a production node, 2026-11-29). Now: a digest of what a list
+# draws. The other way to break it is the one the drill holds hardest — a real
+# change the digest does not see, and a held list that never moves.
+drill_sessions_validator_beats() {
+  CAP=180; local t0 d="$ROOT/tokenledger/hub/api"
+  t0=$(now)
+  grep -q 'fleetSessionsETag(fleetSessionsDigest(out, nodeList, hosts)' "$d/fleet.go" \
+    || { WHY="fleet_sessions' validator is no longer the digest of its rows and machine lines"; return 1; }
+  if grep -q 'latest\.UnixMilli()' "$d/fleet.go"; then
+    WHY="fleet_sessions' validator reads a heartbeat's clock again"; return 1
+  fi
+  grep -q 's.sessionsHeld.Add(1) > fleetSessionsMaxHeld' "$d/fleet_longpoll.go" \
+    || { WHY="a held fleet_sessions request no longer counts against fleetSessionsMaxHeld"; return 1; }
+  grep -q 'json.Marshal(boardDigestRows(b.Rows))' "$d/fleet_board.go" \
+    || { WHY="the session list's digest takes a last-heard time to the second again"; return 1; }
+  _drill_go_tests 'TestFleetSessionsValidatorIgnoresLiveness TestFleetSessionsValidatorObservableChanges TestFleetSessionsValidatorMachineLost TestFleetSessionsHeldSlots TestFleetSessionsOldValidator TestFleetSessionsDigest TestBoardDigestBucketsAHeardTime' \
+    "$d/fleet_sessions_validator_test.go" \
+    '只报「还在」的心跳不动校验值、长轮询挂到期限才回 304；状态 / 在问的话 / 标题 / 新开 / 关掉 / 维护中 / 失联 立刻放行；挂起有上限、断开即还；旧校验值先回一次全量（go test）' || return 1
   SECS=$(since "$t0")
 }
 

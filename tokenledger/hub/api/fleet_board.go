@@ -148,6 +148,7 @@ type BoardRow struct {
 	runName    string // the window name a schedule runner asked a placement for (its record's params.name)
 	taskVia    string
 	taskAgent  bool
+	atHeard    bool // At is when the node was last heard: it moves with every beat, so the digest takes it in boardHeardBucket steps
 }
 
 // BoardHistory is resolved directly from the owner's FID ledger, independently
@@ -565,7 +566,7 @@ func (s *Server) buildBoard(owner string, live []FleetSession, now time.Time) (*
 				r.At = int64(v)
 			}
 			if r.At <= 0 && !fs.ObservedAt.IsZero() {
-				r.At = fs.ObservedAt.Unix()
+				r.At, r.atHeard = fs.ObservedAt.Unix(), true
 			}
 		}
 		if v, ok := w["activity_at"].(float64); ok && v > float64(r.ActivityAt) && v <= float64(now.Unix()) {
@@ -893,6 +894,33 @@ func boardStateTag(st string) string {
 	return "unknown"
 }
 
+// boardHeardBucket is the step, in seconds, in which the digest takes a row's
+// At when that At is only "when its node was last heard" (atHeard: a session
+// with no birth stamp and no activity yet). The row itself carries the exact
+// second; the digest — the validator of fleet_sessions — must not move with
+// every heartbeat, so a reader's copy of that one fallback time is at most
+// this old.
+const boardHeardBucket = 600
+
+// boardDigestRows is rows as the digest reads them: rows itself when no At is
+// a heard time, else a copy with those in boardHeardBucket steps.
+func boardDigestRows(rows []BoardRow) []BoardRow {
+	var out []BoardRow
+	for i := range rows {
+		if !rows[i].atHeard {
+			continue
+		}
+		if out == nil {
+			out = append([]BoardRow(nil), rows...)
+		}
+		out[i].At -= out[i].At % boardHeardBucket
+	}
+	if out == nil {
+		return rows
+	}
+	return out
+}
+
 // finishBoard orders the rows, nests an EPIC's members, caps 已收起 and counts.
 func finishBoard(rows []BoardRow) *Board {
 	// All surfaces consume this title. Never infer historical text from a body,
@@ -1118,7 +1146,7 @@ func finishBoard(rows []BoardRow) *Board {
 		b.Rows = []BoardRow{}
 	}
 	h := sha1.New()
-	encRows, _ := json.Marshal(b.Rows)
+	encRows, _ := json.Marshal(boardDigestRows(b.Rows))
 	h.Write(encRows)
 
 	enc, _ := json.Marshal(b.Groups)
