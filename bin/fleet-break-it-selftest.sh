@@ -75,6 +75,17 @@
 #                                                   cfg-restart-forks-selftest.sh
 #   base-sync-quiet-misses-move                     bin/fleet-base-sync.sh (repo_quiet), held by name:
 #                                                   fleet-base-sync-quiet-selftest.sh
+#   reap-scan-misreads-window                       bin/fleet-cleanup-idle.py (scan / first_snapshot / reap_key),
+#                                                   bin/fleet-cleanup-idle.sh, held by name:
+#                                                   fleet-cleanup-idle-bulk-selftest.sh
+#   park-timer-orphan                               bin/tmux-spinner.py (park_orphans / live_fids),
+#                                                   bin/fleet_park_wake.py (tick's ORPHAN, wake/.orphans), held by
+#                                                   name: spinner-park-orphan-selftest.py
+#   peerlink-mux-check-wrong                        bin/fleet-peerlink.py (mux_alive / master_check_rc), held by
+#                                                   name: fleet-peerlink-mux-selftest.py
+#   macos-watch-kept-verdict                        bin/fleet-macos-watch.sh (mac_verdict's kept answers),
+#                                                   bin/fleet-diskguard.sh (macos_watch_due), held by name:
+#                                                   fleet-macos-watch-selftest.sh
 #   cfg-reopen-loop                                 fleet_cfg_restart_why (fleet-lib.sh: the transcript backfill),
 #                                                   bin/fleet-migrate.sh (cfg_update_nudge, the /loop rearm)
 #   fleet-down-confirm                              bin/fleet-down.sh (confirm, --yes), fleet-up.sh --undo,
@@ -2119,6 +2130,66 @@ drill_human_step_reopen() {
 # about a window per reason and reds on any it answers for that is not `ask`
 # (drop the awk's `if (p in kid) up(p, 0)` and it says: a window the probes answer
 # for (tool) is asked — expected [ask], got [quiet]); A pins what the probes read.
+drill_reap_scan_misreads_window() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-cleanup-idle-bulk-selftest.sh \
+    "A: every window's row is its snapshot (the TAB and newline ones have none)" \
+    'a forged line stood in for its row' \
+    'B: for real, the windows left and every option on them' \
+    'C: the scan is the first look only' \
+    'D: fork budget' || return 1
+  grep -qF 'FLEET_REAP_BULK' "$BIN/fleet-cleanup-idle.py" \
+    || { WHY="fleet-cleanup-idle.py lost its FLEET_REAP_BULK switch: no way back to reading every window by itself"; return 1; }
+  grep -qF 'self._side.clear()     # this pass wrote' "$BIN/fleet-cleanup-idle.py" \
+    || { WHY="a tmux write by the pass no longer drops the kept @reap_key values"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="扫描的一行就是逐窗快照（fleet-cleanup-idle-bulk-selftest.sh A，每种保留规则 × 每种状态逐字段核对；带 TAB / 换行的值不出行），整拍开关相同（B），只当第一眼、动过手或过期就重读（C）"
+}
+
+drill_park_timer_orphan() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds spinner-park-orphan-selftest.py \
+    'A: a minute of passes (12) starts no sweep' \
+    'B: its window is back — every pass sweeps, the 5 s clock as before' \
+    'C: the stop revoked the schedule' \
+    'D: cannot say «no window» for every fleet — every pass sweeps' \
+    'F: not named an orphan by the last sweep — swept again' || return 1
+  grep -qF 'FLEET_PARK_ORPHAN_SECS' "$BIN/tmux-spinner.py" \
+    || { WHY="tmux-spinner.py lost its FLEET_PARK_ORPHAN_SECS switch: no way back to a sweep every pass"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="窗口不在的到期约定：整扫点过名、窗口和任务围栏都没变时不再起进程（spinner-park-orphan-selftest.py A）；窗口回来、任务被停、连不上某个 fleet、上一趟没点名都立刻照旧扫（B/C/D/F）"
+}
+
+drill_peerlink_mux_check_wrong() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-peerlink-mux-selftest.py \
+    'A: 31 checks of a healthy master started no ssh' \
+    'B: the strike a timed-out ssh -O check is' \
+    'C: no listener is not judged here' \
+    'E: FLEET_PEERLINK_CHECK_STRIKES (3) late checks in a row rebuild it' \
+    "F: the pid off the socket is the pid \`ssh -O check\` prints" || return 1
+  grep -qF 'FLEET_PEERLINK_MUX_NATIVE' "$BIN/fleet-peerlink.py" \
+    || { WHY="fleet-peerlink.py lost its FLEET_PEERLINK_MUX_NATIVE switch: no way back to asking ssh every beat"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="管理者自己问控制套接字只认「活着 + pid」和「超时」（fleet-peerlink-mux-selftest.py A/B），别的回答交回 ssh -O check（C），连续不答照旧三次重建（E），pid 与真 OpenSSH 一致（F）"
+}
+
+drill_macos_watch_kept_verdict() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-macos-watch-selftest.sh \
+    'N: the re-run (attempt 2) is asked again' \
+    'N: a failed read keeps nothing for that run' \
+    'O: the kept answers changed what the watcher did' \
+    'P: a repo whose watcher never stamped was not fanned out on the next tick' \
+    'P: 3 s before the interval the tick did not hand the repo to the watcher' || return 1
+  SECS=$(since "$t0")
+  WHAT="记下的结论只来自 GitHub 的回答，重跑和读失败都重问（fleet-macos-watch-selftest.sh N），带不带记录同一周逐字相同（O），节拍只在看守盖过戳且没到点时跳过（P）"
+}
+
 drill_wait_prefilter_misses_window() {
   CAP=5; local t0
   t0=$(now)

@@ -142,6 +142,8 @@
 2.1 fleet-claude-selftest.sh
 0.2 fleet-claude-stamp-selftest.sh
 5.9 fleet-cleanup-daemon-selftest.sh
+9.0 fleet-cleanup-idle-bulk-selftest.sh#1
+18.0 fleet-cleanup-idle-bulk-selftest.sh#2
 17.5 fleet-cleanup-idle-selftest.py#1
 23.4 fleet-cleanup-idle-selftest.py#2
 26.6 fleet-cleanup-idle-selftest.py#3
@@ -273,7 +275,7 @@
 1.1 fleet-machine-policy-selftest.sh
 14.0 fleet-machine-sessions-selftest.sh
 25.9 fleet-machine-tasks-selftest.sh
-1.7 fleet-macos-watch-selftest.sh
+6.0 fleet-macos-watch-selftest.sh
 13.1 fleet-mcp-selftest.sh
 10.4 fleet-memguard-selftest.sh
 0.3 fleet-migrate-layout-selftest.sh
@@ -330,6 +332,7 @@
 3.7 fleet-peer-cert-selftest.sh
 5.9 fleet-peer-send-identity-selftest.sh
 1.2 fleet-peer-send-selftest.sh
+5.0 fleet-peerlink-mux-selftest.py
 44.0 fleet-peerlink-selftest.sh
 21.6 fleet-pending-tool-selftest.sh
 2.1 fleet-permission-selftest.sh
@@ -507,6 +510,7 @@
 0.3 spinner-budget-contract-selftest.sh
 5.3 spinner-control-selftest.py
 40.2 spinner-maintenance-selftest.sh
+5.5 spinner-park-orphan-selftest.py
 35.9 spinner-rate-selftest.sh
 35.9 spinner-wait-selftest.sh
 5.4 state-primary-selftest.sh

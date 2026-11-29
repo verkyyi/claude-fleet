@@ -122,6 +122,7 @@ import re
 import shlex
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -635,11 +636,85 @@ def ssh_run(args, timeout=5, capture=False):
         return 127, "", str(e)
 
 
+# OpenSSH's multiplexing protocol (PROTOCOL.mux, version 4): the three messages
+# `ssh -O check` exchanges with a master over its control socket.
+MUX_HELLO, MUX_ALIVE_CHECK, MUX_ALIVE, MUX_VER = 0x00000001, 0x10000004, 0x80000005, 4
+
+
+def mux_alive(path, timeout):
+    """`ssh -O check` without the ssh: the same question, asked of the master's
+    control socket by this process (hello both ways, MUX_C_ALIVE_CHECK →
+    MUX_S_ALIVE and the master's pid). → the pid; 0 = it did not answer within
+    <timeout> (what a timed-out `ssh -O check` says); None = anything else — no
+    listener, a refusal, a reply this does not understand — and the caller asks
+    ssh itself, so every verdict but «alive» and «late» is still OpenSSH's."""
+    end = time.time() + timeout
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OSError:
+        return None
+
+    def read(n):
+        buf = b""
+        while len(buf) < n:
+            left = end - time.time()
+            if left <= 0:
+                raise socket.timeout()
+            s.settimeout(left)
+            chunk = s.recv(n - len(buf))
+            if not chunk:
+                raise ValueError("closed")
+            buf += chunk
+        return buf
+
+    def packet():
+        n = struct.unpack(">I", read(4))[0]
+        if not 8 <= n <= 4096:
+            raise ValueError("frame")
+        return read(n)
+
+    try:
+        s.settimeout(max(0.05, timeout))
+        s.connect(path)
+        s.sendall(struct.pack(">III", 8, MUX_HELLO, MUX_VER))
+        if struct.unpack(">II", packet()[:8]) != (MUX_HELLO, MUX_VER):
+            return None
+        s.sendall(struct.pack(">III", 8, MUX_ALIVE_CHECK, 0))
+        kind, rid, pid = struct.unpack(">III", packet()[:12])
+        return pid if kind == MUX_ALIVE and rid == 0 and pid > 0 else None
+    except socket.timeout:
+        return 0
+    except (OSError, ValueError, struct.error):
+        return None
+    finally:
+        try:
+            s.close()
+        except OSError:
+            pass
+
+
+def mux_native():
+    """Ask the master directly? Only OpenSSH's own client is known to speak this:
+    a configured ssh (FLEET_PEERLINK_SSH / FLEET_REMOTE_SSH_CMD — a wrapper, a
+    test's stand-in) is asked the old way. FLEET_PEERLINK_MUX_NATIVE=0: never."""
+    return env("FLEET_PEERLINK_MUX_NATIVE", "1") != "0" and ssh_cmd() == ["ssh"]
+
+
 def master_check_rc(sock, host):
     """`ssh -O check` → (rc, master pid or 0, stderr); rc 124 = it did not answer
-    within CHECK_SECS, -1 = no control file."""
+    within CHECK_SECS, -1 = no control file. The keeper asks this of every up link
+    on every beat (2 s with a view attached: 30 ssh a minute per healthy link), so
+    the question goes to the control socket without a process (mux_alive) when ssh
+    is OpenSSH's own; only «alive» and «did not answer in time» are taken from
+    that — anything else is asked of ssh, as before."""
     if not os.path.exists(sock):
         return -1, 0, ""
+    if mux_native():
+        pid = mux_alive(sock, CHECK_SECS)
+        if pid:
+            return 0, pid, "Master running (pid=%d)" % pid
+        if pid == 0:
+            return 124, 0, "timed out"
     rc, _, err = ssh_run(["-S", sock, "-O", "check", host], timeout=CHECK_SECS)
     pid = 0
     if "pid=" in err:

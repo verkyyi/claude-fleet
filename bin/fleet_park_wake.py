@@ -378,6 +378,12 @@ def retire_cancelled(row, w):
         return True
 
 
+# tick's answer for a contract whose window is gone and whose task fence holds
+# nothing against it: it read the fence and the window list and nothing else.
+ORPHAN = 'orphan'
+ORPHANS = '.orphans'   # wake/.orphans: the fids the last whole sweep answered ORPHAN for
+
+
 def tick(fid, at=None):
     at = time.time() if at is None else at
     w = gate.window(fid)
@@ -391,7 +397,7 @@ def tick(fid, at=None):
             gate.revoke_task_work(fid)
         return  # unknown authority holds; only a durable stop revokes schedules
     if not w:
-        return  # restore owns the missing window, identity and worktree.
+        return ORPHAN  # restore owns the missing window, identity and worktree.
     prepared = durable.read(path_for(fid))
     if prepared and prepared.get('phase') == 'prepared':
         with gate.lock(fid):  # a live parker finishes first; never undo its export
@@ -535,12 +541,24 @@ def main():
         else:
             paths = [path_for(a.fid)] if a.fid else sorted((gate.conf_dir() / 'wake').glob('*.json'))
             failed = False
+            orphans = []
             for path in paths:
                 try:
-                    tick(path.stem, a.now)
+                    if tick(path.stem, a.now) == ORPHAN:
+                        orphans.append(path.stem)
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     print('park wake ' + path.stem + ': ' + str(error), file=sys.stderr)
                     failed = True
+            if not a.fid:
+                # The spinner (tmux-spinner.py park_orphans) runs the next sweep
+                # for a due contract every 5 s — unless THIS sweep said that
+                # contract had no window and no stop to act on, and neither the
+                # windows nor the fence changed since. Always rewritten, so a
+                # sweep that could not say so (a busy revoke, an error) takes it back.
+                try:
+                    durable.atomic(gate.conf_dir() / 'wake' / ORPHANS, dict(fids=orphans))
+                except (OSError, ValueError):
+                    pass
             return int(failed)
         return 0
     except (OSError, ValueError, KeyError, TypeError) as error:

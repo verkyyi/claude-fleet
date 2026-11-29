@@ -34,6 +34,18 @@
 #                     the log; green ⇒ the message, no push
 #   M. one at a time  (issue #4841) a previous watch still running (its lock's pid
 #                     alive) ⇒ this one leaves; a dead holder's lock is taken over
+#   N. asked once     a completed run's jobs are asked of GitHub ONCE: the next read
+#                     of the same red streak is one call (the list), a re-run (a new
+#                     attempt) and a read that failed are asked again, --dry-run keeps
+#                     nothing, answers of runs the walk left are dropped
+#   O. same           a week of nights — green, red, red, a re-run, green — read with
+#                     the kept answers and with none (every read asks everything, the
+#                     way it was): the same lines, the same alerts, pushes and memos
+#   P. quiet tick     fleet-diskguard.sh's macos_watch between two reads loads no
+#                     conf, lists no repo and starts no watcher (the clock is its
+#                     one command); the stamp an interval old ⇒ it fans out again; a login
+#                     hosting no such repo looks once an interval; a watcher that
+#                     left without a stamp (the lock) is fanned out next tick
 set -uo pipefail
 
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -51,6 +63,7 @@ $2" ;; esac; }
 mkdir -p "$WORK/shim" "$WORK/conf"
 cat > "$WORK/shim/gh" <<SH
 #!/bin/sh
+printf '%s\n' "\$2" >> "$WORK/gh.calls"
 case "\$*" in
   *actions/workflows/*) cat "$WORK/runs" ;;
   *actions/runs/*/jobs*) id=\${2#*actions/runs/}; id=\${id%%/*}; cat "$WORK/jobs.\$id" 2>/dev/null ;;
@@ -257,5 +270,150 @@ echo 999999 > "$WORK/conf/global/macos-watch/o-r.lock/pid"
 run --now
 contains "M: a dead holder's lock is taken over ⇒ the watch runs" "$(alerted)" "breakage"
 st_eq "M: its own lock is gone at exit" no "$([ -d "$WORK/conf/global/macos-watch/o-r.lock" ] && echo yes || echo no)"
+
+# --- N. a completed run's jobs are asked once -------------------------------------
+calls() { grep -c "$1" "$WORK/gh.calls" 2>/dev/null; }
+# the kept answers: how many, and which runs
+vnames() { local f; for f in "$WORK/conf/global/macos-watch/"o-r.verdict.*; do [ -f "$f" ] && printf '%s\n' "${f##*/}"; done; }
+vfiles() { vnames | grep -c .; }
+reset; red_runs; : > "$WORK/gh.calls"
+run --now --session fleet
+contains "N: the first read alerts" "$OUT" "alerted	30"
+st_eq "N: the first read asks every run it walks (30, 29, 28)" 3 "$(calls 'actions/runs/.*/jobs')"
+st_eq "N: …and keeps each answer" 3 "$(vfiles)"
+: > "$WORK/gh.calls"; rm -f "$WORK/alerted"
+run --now --session fleet
+st_eq "N: the next read says nothing (the same red run)" "" "$OUT"; st_eq "N: …and alerts nothing" "" "$(alerted)"
+st_eq "N: it asked GitHub for the list only" 1 "$(grep -c . "$WORK/gh.calls")"
+st_eq "N: …not one run's jobs" 0 "$(calls 'actions/runs/.*/jobs')"
+# a new night: only the new run is asked; the old answers serve the walk back
+{ row 31 "$S3" failure schedule; row 30 "$S3" failure schedule; row 29 "$S2" failure push; row 28 "$S1" success schedule; } > "$WORK/runs"
+jobs 31 red; : > "$WORK/gh.calls"; rm -f "$WORK/alerted"
+run --now --session fleet
+contains "N: the new red run is alerted" "$OUT" "alerted	31"
+st_eq "N: only the new run's jobs were asked" 1 "$(calls 'actions/runs/.*/jobs')"
+st_eq "N: …that one" 1 "$(calls 'actions/runs/31/jobs')"
+# a re-run is a new attempt of the same id: asked again, and its green ends the streak
+row5() { printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" "$5" 2026-10-07T00:00:00Z; }
+{ row5 31 "$S3" success schedule 2; row 30 "$S3" failure schedule 1; } > "$WORK/runs"
+jobs 31 green; : > "$WORK/gh.calls"; rm -f "$WORK/alerted"
+run --now --session fleet
+st_eq "N: the re-run (attempt 2) is asked again" 1 "$(calls 'actions/runs/31/jobs')"
+contains "N: …and its green ends the streak" "$OUT" "green	31"
+# a read that failed is not an answer: asked again next time
+reset; red_runs; rm -f "$WORK/jobs.30"; : > "$WORK/gh.calls"
+run --now --session fleet
+st_eq "N: a failed read keeps nothing for that run" no "$([ -e "$WORK/conf/global/macos-watch/o-r.verdict.30-" ] && echo yes || echo no)"
+jobs 30 red; : > "$WORK/gh.calls"; rm -f "$WORK/alerted"
+run --now --session fleet
+st_eq "N: …it is asked again" 1 "$(calls 'actions/runs/30/jobs')"
+contains "N: …and alerted once it answers" "$OUT" "alerted	30"
+# the walk moved on: the answers of runs it no longer reaches are dropped
+{ row 41 "$S3" success schedule; row 40 "$S2" success schedule; } > "$WORK/runs"; jobs 41 green; jobs 40 green
+run --now --session fleet
+st_eq "N: only the walked run's answer is left (41)" "o-r.verdict.41-" "$(vnames | tr '\n' ' ' | sed 's/ $//')"
+# --dry-run keeps nothing
+reset; red_runs
+run --dry-run
+st_eq "N: --dry-run keeps no answer" 0 "$(vfiles)"
+
+# --- O. the same week, with the kept answers and without ----------------------------
+# night <n>: the fixture of that night; one read; the transcript of what it did
+week() {   # <keep|forget> → $WORK/week.<mode>
+  local mode="$1" n t
+  reset; : > "$WORK/week.$mode"
+  for n in 1 2 3 4 5 6; do
+    case "$n" in
+      1) { row 50 "$S1" success schedule; } > "$WORK/runs"; jobs 50 green ;;
+      2) { row 51 "$S2" failure schedule; row 50 "$S1" success schedule; } > "$WORK/runs"; jobs 51 red ;;
+      3) { row 52 "$S3" failure schedule; row 51 "$S2" failure schedule; row 50 "$S1" success schedule; } > "$WORK/runs"; jobs 52 red ;;
+      4) : ;;                                                             # the same night read again
+      5) { row5 52 "$S3" failure schedule 2; row 51 "$S2" failure schedule; row 50 "$S1" success schedule; } > "$WORK/runs" ;;   # re-run, red again
+      6) { row 53 "$S3" success schedule; row5 52 "$S3" failure schedule 2; row 51 "$S2" failure schedule; } > "$WORK/runs"; jobs 53 green ;;
+    esac
+    [ "$mode" = keep ] || rm -f "$WORK/conf/global/macos-watch/"o-r.verdict.*
+    rm -f "$WORK/alerted" "$WORK/pushed"
+    run --now --session fleet
+    { printf 'night %s rc=%s\nout: %s\nalerted: %s\npushed: %s\n' "$n" "$RC" "$OUT" "$(alerted)" "$(pushed)"
+      for t in filed pushed streak; do printf '%s: %s\n' "$t" "$(cat "$WORK/conf/global/macos-watch/o-r.$t" 2>/dev/null)"; done
+    } >> "$WORK/week.$mode"
+  done
+}
+week forget; week keep
+CHECKS=$((CHECKS + 1))
+cmp -s "$WORK/week.forget" "$WORK/week.keep" || st_fail "O: the kept answers changed what the watcher did" \
+  "$(diff "$WORK/week.forget" "$WORK/week.keep" | head -12)"
+contains "O: the week alerted its red nights" "$(cat "$WORK/week.keep")" "alerted	51"
+contains "O: …pushed the second" "$(cat "$WORK/week.keep")" "macOS nightly red 2 nights"
+contains "O: …and said green at its end" "$(cat "$WORK/week.keep")" "green	53	was red 2 nights"
+
+# --- P. the diskguard tick between two reads --------------------------------------
+rm -rf "$WORK/dg"
+st_exec_counter "$WORK/cnt"
+tick() {   # one macos_watch tick, counted → the commands it ran
+  : > "$WORK/cnt.log"
+  env PATH="$WORK/shim:$PATH" FLEET_CONF_DIR="$WORK/conf" FLEET_SKIP_GLOBAL_CONF=1 \
+    FLEET_MACOS_ALERT_CMD="$WORK/alert" CNT_LOG="$WORK/cnt.log" CNT_DIR="$WORK/cnt" \
+    bash -c 'PATH="$CNT_DIR:$PATH"; . "$1"' _ "$WORK/dg.sh" >"$WORK/tick.out" 2>&1
+}
+SD="$WORK/conf/global/macos-watch"
+# a fan-out is over when its record is in place and its working copy is gone
+settle() {
+  sleep 0.3; i=0
+  while [ "$i" -lt 100 ] && { [ ! -f "$SD/.scan" ] || ls "$SD"/.scan.* >/dev/null 2>&1; }; do sleep 0.1; i=$((i + 1)); done
+}
+fresh() { reset; rm -f "$SD"/.scan "$SD"/.scan.*; }
+fresh; red_runs
+# what sourcing fleet-diskguard.sh costs this harness by itself (a dirname; id and
+# uname on Linux): the watch switched off returns at its first line
+tick0() {
+  : > "$WORK/cnt.log"
+  env PATH="$WORK/shim:$PATH" FLEET_CONF_DIR="$WORK/conf" FLEET_SKIP_GLOBAL_CONF=1 FLEET_MACOS_WATCH=0 \
+    CNT_LOG="$WORK/cnt.log" CNT_DIR="$WORK/cnt" bash -c 'PATH="$CNT_DIR:$PATH"; . "$1"' _ "$WORK/dg.sh" >/dev/null 2>&1
+  grep -c . "$WORK/cnt.log"
+}
+BASE=$(tick0)
+tick; settle
+contains "P: the first tick fans out and alerts" "$(cat "$WORK/dg/macos-watch.log" 2>/dev/null)" "fleet o/r alerted	30"
+st_eq "P: the fan-out leaves the watched repo and its interval" "o-r	600" "$(sed -n 2p "$SD/.scan")"
+st_eq "P: …and only that one (o/biz carries no workflow)" 2 "$(grep -c . "$SD/.scan")"
+: > "$WORK/gh.calls"; before=$(cat "$SD/.scan")
+tick; sleep 0.3
+n=$(grep -c . "$WORK/cnt.log")
+# (the clock — a `date` on a bash without EPOCHSECONDS — over what the harness costs)
+[ "$n" -le $((BASE + 1)) ] || st_fail "P: a tick between two reads ran $n commands, want ≤ $((BASE + 1)) (the clock over the $BASE of sourcing the script)" "$(sort "$WORK/cnt.log" | uniq -c | sort -rn | head -5)"
+CHECKS=$((CHECKS + 1))
+st_eq "P: …no watcher, so GitHub is not asked" 0 "$(grep -c . "$WORK/gh.calls")"
+st_eq "P: …and the fan-out record is untouched" "$before" "$(cat "$SD/.scan")"
+# the stamp an interval old: the tick fans out, the watcher reads (one call: the list)
+printf '%s\n' "$(( $(date +%s) - 601 ))" > "$SD/o-r.stamp"
+tick; settle
+st_eq "P: an interval later the watcher reads again — the list, no run's jobs" "1 0" "$(calls 'actions/workflows') $(calls 'actions/runs/.*/jobs')"
+# 5 s short of the interval is the watcher's call (its own clock), never skipped here
+printf '%s\n' "$(( $(date +%s) - 597 ))" > "$SD/o-r.stamp"
+tick; settle
+[ "$(grep -c . "$WORK/cnt.log")" -gt $((BASE + 1)) ] || st_fail "P: 3 s before the interval the tick did not hand the repo to the watcher"
+CHECKS=$((CHECKS + 1))
+# a watcher that left without stamping (the previous one holds the lock): next tick again
+fresh; red_runs; mkdir -p "$SD/o-r.lock"; echo "$$" > "$SD/o-r.lock/pid"
+tick; settle
+st_eq "P: the watcher that met the lock left no stamp" no "$([ -e "$SD/o-r.stamp" ] && echo yes || echo no)"
+tick; settle
+[ "$(grep -c . "$WORK/cnt.log")" -gt $((BASE + 1)) ] || st_fail "P: a repo whose watcher never stamped was not fanned out on the next tick"
+CHECKS=$((CHECKS + 1))
+rm -rf "$SD/o-r.lock"
+# a login that hosts no such repo: one look an interval, nothing in between
+fresh; rm -f "$WORK/mainA/bin/fleet-stable.sh"
+tick; settle
+st_eq "P: no repo here carries the workflow — the record is the time alone" 1 "$(grep -c . "$SD/.scan")"
+tick; sleep 0.3
+n=$(grep -c . "$WORK/cnt.log")
+[ "$n" -le $((BASE + 1)) ] || st_fail "P: a login with nothing to watch ran $n commands on its next tick, want ≤ $((BASE + 1))"
+CHECKS=$((CHECKS + 1))
+printf '%s\n' "$(( $(date +%s) - 601 ))" > "$SD/.scan"
+tick; settle
+[ "$(grep -c . "$WORK/cnt.log")" -gt $((BASE + 1)) ] || st_fail "P: an interval later a login with nothing to watch did not look again"
+CHECKS=$((CHECKS + 1))
+: > "$WORK/mainA/bin/fleet-stable.sh"
 
 printf 'fleet-macos-watch-selftest OK (%d checks)\n' "$CHECKS"
