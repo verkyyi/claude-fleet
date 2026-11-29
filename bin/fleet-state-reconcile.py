@@ -275,14 +275,18 @@ def codex_idle(identity, state_ts):
 
 
 def window_rows(session):
+    # ONE list-windows for the whole fleet (load: a display-message per window was
+    # 50 tmux clients a tick at 50 windows) — each line is the window id, then the
+    # same format display-message filled for that window (its active pane's).
     rows = []
-    for wid in tm(session, 'list-windows', '-t', session, '-F', '#{window_id}').splitlines():
+    for line in tm(session, 'list-windows', '-t', session, '-F',
+                   '#{window_id}|#{pane_id}|#{pane_pid}|#{pane_dead}|#{@claude_state}|#{@claude_state_ts}|'
+                   '#{@cc_agent}|#{@hub}|#{@issue}|#{@raw}|#{window_activity}|'
+                   '#{@claude_state_src}|#{@agent_status_ts}|#{window_name}').splitlines():
+        wid, _, rest = line.partition('|')
         if not wid:
             continue
-        fields = tm(session, 'display-message', '-p', '-t', wid,
-                    '#{pane_id}|#{pane_pid}|#{pane_dead}|#{@claude_state}|#{@claude_state_ts}|'
-                    '#{@cc_agent}|#{@hub}|#{@issue}|#{@raw}|#{window_activity}|'
-                    '#{@claude_state_src}|#{@agent_status_ts}|#{window_name}').split('|', 12)
+        fields = rest.split('|', 12)
         if len(fields) != 13:
             continue
         rows.append(dict(zip(('pane', 'pane_pid', 'dead', 'state', 'state_ts', 'agent',
