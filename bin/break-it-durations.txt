@@ -1,3 +1,4 @@
+# idle-login-never-wakes: first cost from a local PASS wall time (held by name), until the next CI refresh.
 # guide-region-refused, guide-restore-over (FQAR): first costs guessed (both hold fleet-guide-region-selftest.sh by name), until the next CI refresh.
 # disk-gate-starves-park, native-worktree-pileup, cache-pileup: first costs from local selftest wall times (T1253), until the next CI refresh.
 # reopen-claude-on-codex-fleet: first cost from a local PASS wall time (6.1 s), until the next CI refresh.
@@ -232,6 +233,7 @@
 1.1 id-switch-flip-report
 0.3 id-test-server-lazy
 0.3 id-window-gone-open
+0.3 idle-login-never-wakes
 3.3 idle-timeout-starves-merged
 0.4 install-sync-killed
 1.8 installer-umask-077

@@ -183,6 +183,13 @@ _ad="$BIN/fleet-agent-adapter.sh"
 # shellcheck source=fleet-agent-adapter.sh
 . "$_ad"; unset _ad
 wset() { tmux set-option -w -t "$TMUX_PANE" "$@" 2>/dev/null; }
+# Every session opens here — a spawn, a restore, a move, a wake — so here is where a
+# login the node daemon put on its long clocks is woken (bin/fleet-node-supervisor.py
+# login_idle reads the marker's mtime): one builtin redirection, no fork, no lib.
+if [ -f "$BIN/fleet-idle-activity.sh" ]; then
+  # shellcheck source=fleet-idle-activity.sh
+  . "$BIN/fleet-idle-activity.sh"; fleet_idle_activity
+fi
 # C1: only a running wrapper with this holding page is eligible for parking.
 if [ "$intmux" = 1 ]; then
   wset @park_wrap_ver 3
