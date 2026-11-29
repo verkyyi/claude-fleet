@@ -1292,7 +1292,8 @@ def park_locked(fid, why, force):
                     # after their acknowledgement as well as in the new wrapper.
                     tmux(w['sock'], 'set-option', '-w', '-t', w['win'], '@claude_needs', w['needs'] or 'blocked')
                     tmux(w['sock'], 'set-option', '-w', '-t', w['win'], '@claude_state', 'needs')
-                park_log(fid, "park", why, time.monotonic() - started, rss_mb=saved_mb)
+                park_log(fid, "park", why, time.monotonic() - started, rss_mb=saved_mb,
+                         next_at=(read_json(conf_dir() / "wake" / (fid + ".json")) or {}).get("next") or 0)
                 return dict(ok=True, why=why)
             if w['loop'] and not confirmed:
                 screen = tmux(w['sock'], 'capture-pane', '-p', '-t', w['pane']) or ''

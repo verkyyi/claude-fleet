@@ -279,7 +279,7 @@ class Control:
         self.selector.register(self.proc.stdout, selectors.EVENT_READ)
         try:
             for _ in range(initial):
-                self.reply()  # configuration and attach command blocks
+                self.reply(own=False)  # configuration and attach command blocks
             self.path = self.command('display-message', '-p', '#{socket_path}').strip()
             row = self.command('display-message', '-p', CLIENT_FORMAT).strip().split('\t')
             sock = os.stat(self.path)
@@ -312,7 +312,9 @@ class Control:
                 self.block = []
                 self.block_id = line[7:]
             elif self.block is not None and line in ('%end ' + self.block_id, '%error ' + self.block_id):
-                self.replies.append((line.startswith('%end '), '\n'.join(self.block)))
+                # flags 1 = a command this client wrote on stdin; 0 = its argv or
+                # a hook its attach fired (client-session-changed[75]'s replay).
+                self.replies.append((line.startswith('%end '), '\n'.join(self.block), self.block_id.endswith(' 1')))
                 self.block = None
             elif self.block is not None:
                 self.block.append(line)
@@ -338,14 +340,20 @@ class Control:
                 raise
         return self.clients
 
-    def reply(self, timeout=2):
+    def reply(self, timeout=2, own=True):
+        # A hook block arriving after the attach would otherwise answer the
+        # next command (display-message '#{socket_path}' read '' and every
+        # connection failed: the spinner idled and no park timer fired).
         deadline = monotonic() + timeout
-        while not self.replies:
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise TimeoutError('tmux control command timed out')
-            self.pump(remaining)
-        ok, out = self.replies.popleft()
+        while True:
+            while not self.replies:
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise TimeoutError('tmux control command timed out')
+                self.pump(remaining)
+            ok, out, mine = self.replies.popleft()
+            if mine or not own:
+                break
         if not ok:
             raise ValueError(out)
         return out
