@@ -34,6 +34,17 @@ class RateLimited(Exception):
     pass
 
 
+def beside(name):
+    """The module <name> — only when it IS bin/<name>.py beside this script, the
+    file the command it stands in for would have run (a sandbox bin/ may carry its
+    own). Anything else raises ImportError: the caller asks the command."""
+    import importlib
+    mod = importlib.import_module(name)
+    if not os.path.samefile(mod.__file__, BIN / (name + ".py")):
+        raise ImportError(name + " is not the one beside this script")
+    return mod
+
+
 def run(*args, cwd=None):
     gh = args[:1] == ("gh",)
     # the session gate's park gets its whole budget (PARK_TIMEOUT, task PMGT)
@@ -112,24 +123,40 @@ class Cleaner:
         self._bulk = {}        # scan(): the first look at each window, while it is fresh
         self._side = {}        # …and its @reap_key, until this pass writes anything
         self._bulk_at = 0.0
+        self._skips = {}       # …and its @reap_skip, under the same rule
+        self._bulk_live = False
 
     # No scan yet (and a Cleaner made without __init__ — a test's, a drill's): every
     # window is read by itself, as it always was.
     _bulk = None
     _side = None
     _bulk_at = 0.0
+    _skips = None
+    _bulk_live = False     # main() scanned, and this pass has not acted since
+    _bg_view = None        # bg_quiet(): (agents, kids, owners, pids) of one read
+    _bg_at = 0.0
+    _bg_asked = None
+
+    @staticmethod
+    def quiet():
+        """FLEET_REAP_QUIET=0: every question below is asked the way it was — a
+        process a window (the rollback, and the old side of the differential test)."""
+        return os.environ.get("FLEET_REAP_QUIET", "1") != "0"
 
     def drop_scan(self):
         """From here on this pass reads every window fresh."""
-        self._bulk, self._side = {}, {}
+        self._bulk, self._side, self._skips = {}, {}, {}
+        self._bulk_live = False
 
     # tmux commands that only read: anything else this pass sends is a write
     TM_READS = ("display-message", "list-windows", "list-clients", "list-panes", "show-options",  # notice-ok: verbs, not a call
                 "show-option", "has-session", "capture-pane")
 
     def _tm(self, *args):
-        if self._side and args[:1] and args[0] not in self.TM_READS:
+        if (self._side or self._skips) and args[:1] and args[0] not in self.TM_READS:
             self._side.clear()     # this pass wrote: a kept @reap_key is no longer the window's
+            if self._skips:
+                self._skips.clear()
         return self._tmux(*args)
 
     def retire(self, window):
@@ -237,10 +264,12 @@ class Cleaner:
     # drops every kept key, so a key this pass set is never answered from before it.
     BULK_MAX_AGE = 2.0
 
-    def bulk_fresh(self):
+    def bulk_max_age(self):
         max_age = os.environ.get("FLEET_REAP_BULK_MAX_AGE", "")
-        max_age = float(max_age) if re.fullmatch(r"\d{1,4}(\.\d{1,3})?", max_age) else self.BULK_MAX_AGE
-        return time.monotonic() - self._bulk_at <= max_age
+        return float(max_age) if re.fullmatch(r"\d{1,4}(\.\d{1,3})?", max_age) else self.BULK_MAX_AGE
+
+    def bulk_fresh(self):
+        return time.monotonic() - self._bulk_at <= self.bulk_max_age()
 
     def reap_key(self, window):
         """The window's @reap_key: option(), or the scan's while that is as good."""
@@ -248,6 +277,14 @@ class Cleaner:
         if kept is not None and self.bulk_fresh():
             return kept
         return option(self.tm, window, "@reap_key")
+
+    def reap_skip(self, window):
+        """The window's @reap_skip — say()'s «did I say this already?»: option(),
+        or the scan's under reap_key()'s rules (once, fresh, nothing written since)."""
+        kept = self._skips.pop(window, None) if self._skips and self.quiet() else None
+        if kept is not None and self.bulk_fresh():
+            return kept
+        return option(self.tm, window, "@reap_skip")
 
     def scan(self):
         """(the session's window ids, {window id: its snapshot row})."""
@@ -267,7 +304,8 @@ class Cleaner:
         first = next((i for i, line in enumerate(lines) if line.startswith(nonce + "\t")), len(lines))
         windows = "\n".join(lines[:first]).split()
         rows, twice = {}, set()
-        self._side = {}
+        self._side, self._skips = {}, {}
+        skip_at = 2 + names.index("@reap_skip")
         for line in lines[first:]:
             f = line.split("\t")
             if len(f) != len(names) + 4 or f[0] != nonce or f[-1] != nonce or not re.fullmatch(r"@\d+", f[1]):
@@ -276,17 +314,33 @@ class Cleaner:
                 twice.add(f[1])
             rows[f[1]] = {n: v.strip() for n, v in zip(names, f[2:-2])}
             self._side[f[1]] = f[-2]
+            self._skips[f[1]] = f[skip_at]
         for window in twice:
             del rows[window]
             del self._side[window]
+            del self._skips[window]
         self._bulk_at = time.monotonic()
         return windows, rows
 
     def first_snapshot(self, window):
         """snapshot(window) — off the pass's scan while that is as good as a read."""
         row = self._bulk.pop(window, None) if self._bulk else None
+        # A scan past its age is taken AGAIN — one tmux process for every window
+        # still to look at, as fresh as a read of each (load round 5): one slow
+        # window (a gate, a git, a record) used to turn every window after it into
+        # a process of its own. Only main()'s scan, only while the pass has not
+        # acted (drop_scan), and a window the scan has no row for is read by
+        # itself without costing the others theirs.
+        again = self._bulk_live and self.quiet()
+        if again and not self.bulk_fresh():
+            try:
+                _, self._bulk = self.scan()
+                row = self._bulk.pop(window, None)
+            except (OSError, subprocess.SubprocessError):
+                again, row = False, None      # no scan to be had: every window by itself, as before
         if row is None or not self.bulk_fresh():
-            self.drop_scan()
+            if not again:
+                self.drop_scan()
             return self.snapshot(window)
         return self.with_work(row)
 
@@ -383,7 +437,7 @@ class Cleaner:
         line = token + " " + window + ((" " + detail) if detail else "")
         if token.startswith("skip:") and not self.args.dry_run:
             try:
-                if option(self.tm, window, "@reap_skip") == token:
+                if self.reap_skip(window) == token:
                     return
                 self.tm("set-option", "-w", "-t", window, "@reap_skip", token)
             except (OSError, subprocess.SubprocessError):
@@ -399,9 +453,90 @@ class Cleaner:
                 args += ["--manifest", snap["@handoff_manifest"]]
             if subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode == 0:
                 return True
+        if self.bg_quiet(window):
+            return False
         held = run("bash", "-c", '. "$1/fleet-lib.sh"; if fleet_window_bg_busy "$2" "$3" 1; then echo bg; fi',
                    "idle-reap", str(BIN), self.args.session, window)
         return bool(held)
+
+    # busy()'s question is `fleet_window_bg_busy <session> <window> 1` (fleet-lib.sh):
+    # a bash that sources the whole library, a tmux, a python + ps for the agent's
+    # pid, a python for the process table — some thirty processes to learn, almost
+    # always, «no job». For an agent whose leftover work is asked by pid (the
+    # adapter table's bg_probe), that function answers «busy» only when the process
+    # table holds a Bash-tool shell (BG_MARK in its argv) whose PARENT is the
+    # agent's pid — a descendant of the window's pane pid. So when ONE process
+    # table (fleet_ps: the same machine snapshot the function's quick check reads)
+    # shows no such shell anywhere under the pane, its answer is «no», and that is
+    # all bg_quiet() ever says. Anything else — a marked shell under the pane, an
+    # agent asked through its own inventory (native), an unknown pane pid, a table
+    # or a tmux that cannot be read, a caller inside tmux — is the old call,
+    # unchanged. It serves a window's FIRST busy() of a pass only: every re-check
+    # at a close (close()'s recheck, stop_norepo) is a later call, so no window is
+    # ever closed on this answer alone. The read is taken once a pass and again
+    # once it is FLEET_REAP_BULK_MAX_AGE old. fleet-cleanup-idle-quiet-selftest.sh
+    # A pins what the function reads; B holds this to the function itself.
+    BG_MARK = "/shell-snapshots/snapshot-"
+
+    def bg_quiet(self, window):
+        if (not self.quiet() or os.environ.get("TMUX")
+                or getattr(self.args, "socket_name", None) != self.args.session):
+            return False
+        if self._bg_asked is None:
+            self._bg_asked = set()
+        if window in self._bg_asked:
+            return False
+        self._bg_asked.add(window)
+        try:
+            fleet_agent_adapter = beside("fleet_agent_adapter")
+            agents, kids, owners, pids = self.bg_view()
+            agent, pane = agents[window]
+            row = fleet_agent_adapter.ADAPTERS[agent if agent in fleet_agent_adapter.ADAPTERS else "claude"]
+            if row["bg_probe"] != "pid" or not pane.isdigit() or pane not in pids:
+                return False
+        except (OSError, ValueError, KeyError, ImportError, subprocess.SubprocessError):
+            return False
+        todo, seen = [pane], set()
+        while todo:
+            pid = todo.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            if pid in owners:
+                return False
+            todo.extend(kids.get(pid, ()))
+        return True
+
+    def bg_view(self):
+        """({window: (@cc_agent, pane pid)}, {pid: [children]}, {the parents of a
+        Bash-tool shell}, {every pid}) — one tmux read and one process table."""
+        if self._bg_view is not None and time.monotonic() - self._bg_at <= self.bulk_max_age():
+            return self._bg_view
+        rows = beside("fleet_ps").rows
+        nonce = os.urandom(12).hex()
+        out = self.tm("list-windows", "-t", self.args.session, "-F",
+                      "\t".join([nonce, "#{window_id}", "#{@cc_agent}", "#{pane_pid}", nonce]))
+        agents, twice = {}, set()
+        for line in out.split("\n"):
+            f = line.split("\t")
+            if len(f) != 5 or f[0] != nonce or f[4] != nonce or not re.fullmatch(r"@\d+", f[1]):
+                continue
+            if f[1] in agents:
+                twice.add(f[1])
+            agents[f[1]] = (f[2], f[3])
+        for window in twice:
+            del agents[window]
+        kids, owners, pids = {}, set(), set()
+        for line in rows("pid,ppid,command").splitlines():
+            f = line.split(None, 2)
+            if len(f) < 2 or not f[0].isdigit() or not f[1].isdigit():
+                raise ValueError("process table")
+            pids.add(f[0])
+            kids.setdefault(f[1], []).append(f[0])
+            if len(f) == 3 and self.BG_MARK in f[2]:
+                owners.add(f[1])
+        self._bg_view, self._bg_at = (agents, kids, owners, pids), time.monotonic()
+        return self._bg_view
 
     def held(self, window, snap, over):
         """Completion never overrides a real background job or pending loop.
@@ -414,6 +549,60 @@ class Cleaner:
         self.why = "bg"
         self.say(window, "skip:bg-job")
         return True
+
+    # A countdown is confirmed every tick (fleet_reap_notice.notice: it expires
+    # without one), and each confirmation was eight `display-message` and four
+    # `set-option` — twelve tmux processes a counting window a pass. notice() is
+    # called as it was, on a tmux that answers its eight reads from ONE read of
+    # that window and sends its writes as ONE command sequence: the same values
+    # (a value carrying a TAB or a newline, or a read tmux refuses, is read the
+    # old way), the same options written in the same order, an error raised where
+    # the first failing write would have raised.
+    NOTICE_READS = ("@claude_state", "@agent_status", "@claude_needs", "@claude_state_ts",
+                    "@reap_key", "@reap_due", "@reap_seen", "@reap_state_ts")
+
+    def notice(self, window, key, deadline, now=None, dry=False, tick=60):
+        if not self.quiet():
+            return notice(self.tm, window, key, deadline, now, dry, tick=tick)
+        nonce = os.urandom(12).hex()
+        have, queue = {}, []
+        try:
+            out = self.tm("display-message", "-p", "-t", window,
+                          "\t".join([nonce] + ["#{" + n + "}" for n in self.NOTICE_READS] + [nonce]))
+            f = out.split("\t")
+            if len(f) == len(self.NOTICE_READS) + 2 and f[0] == nonce and f[-1] == nonce and "\n" not in out:
+                have = dict(zip(self.NOTICE_READS, f[1:-1]))
+        except (OSError, subprocess.SubprocessError):
+            have = {}
+
+        def flush():
+            if not queue:
+                return
+            args = []
+            for one in queue:
+                args += (";",) + one if args else one
+            del queue[:]
+            self.tm(*args)
+
+        def tm(*args):
+            if (len(args) == 5 and args[:4] == ("display-message", "-p", "-t", window)
+                    and args[4][:2] == "#{" and args[4][-1:] == "}" and args[4][2:-1] in have and not queue):
+                return have[args[4][2:-1]]
+            if (args[:1] == ("set-option",) and "-t" in args and args[args.index("-t") + 1:][:1] == (window,)
+                    and not any(a == ";" or a.endswith(";") for a in args)):
+                have.clear()             # written: nothing read before it answers again
+                queue.append(args)
+                return ""
+            flush()
+            return self.tm(*args)
+
+        try:
+            due = notice(tm, window, key, deadline, now, dry, tick=tick)
+        except BaseException:
+            flush()                      # notice() cleared a countdown, then raised
+            raise
+        flush()
+        return due
 
     def deadline(self, snap, pol):
         """When this window's own policy lets it go (issue #1902)."""
@@ -676,7 +865,7 @@ class Cleaner:
                 return False
         if self.busy(window, snap):
             return False
-        due = notice(self.tm, window, "idle:norepo", self.deadline(snap, pol),
+        due = self.notice(window, "idle:norepo", self.deadline(snap, pol),
                      self.now, self.args.dry_run)
         if due > self.now:
             return False
@@ -806,7 +995,7 @@ class Cleaner:
         grace = self.args.grace if self.args.grace is not None else (pol[1] or merged_grace_default())
         deadline, why = int(stamp) + grace, "over"
         summary = "Automatically closed by its merged policy; its work is over"
-        due = notice(self.tm, window, why + ":" + snap["@fleet_id"][:8], deadline, self.now,
+        due = self.notice(window, why + ":" + snap["@fleet_id"][:8], deadline, self.now,
                      self.args.dry_run, tick=max(1, min(deadline - int(stamp), 60)))
         if due > self.now:
             self.why = "timer:%d" % due
@@ -845,6 +1034,11 @@ class Cleaner:
         has no window left to carry it."""
         self.why = ""
         snap = self.first_snapshot(window)
+        if getattr(self.args, "skip_norepo", False) and snap["@norepo"] == "1":
+            # A no-repo session is no repo's: every per-repo pass of a tick used to
+            # judge it again (once a hosted repo). The tick's first pass that ran
+            # did; this later one leaves it (fleet-cleanup-idle.sh passes the flag).
+            return False
         # Retire the old missing-result mark; it no longer denotes a question or
         # grants permission to close. Do not rewrite any chosen retention policy.
         if snap.get("@reap_unreported") and not self.args.dry_run and not self.theirs(snap):
@@ -857,18 +1051,54 @@ class Cleaner:
         finally:
             if closed:
                 self.drop_scan()     # the pass acted: every later window is read fresh
+                self.why_later("own", window)
             if not closed:
                 self.stamp_why(window, snap)
+
+    # The parking pass and a window's own repo pass each stamp @reap_why, and they
+    # disagree about most windows (the parking pass knows «waiting to park», the
+    # repo pass «keep», «timer», «dirty», or nothing): every tick one wrote its
+    # answer and the other wrote it back — two tmux a window a minute, for a note
+    # whose value after the tick is the repo pass's either way. The tick now hands
+    # its passes one file (FLEET_REAP_WHY_FILE, fleet-cleanup-idle.sh): the parking
+    # pass writes what it WOULD stamp there, a repo pass names every window it
+    # stamps (or closed), and the tick applies the parking pass's note to the
+    # windows no repo pass named — the value each window is left with is the one it
+    # was left with before. No file (a --now watcher, FLEET_REAP_QUIET=0) = stamped
+    # at once, as it was.
+    #
+    # The same file carries one more word, `limit`: this pass stopped at its
+    # --limit with windows still to look at. The tick then starts every later
+    # pass the way it always did (no repo skipped, the no-repo sessions judged
+    # again) — a pass that did not finish has not «done what every pass does».
+    def why_later(self, kind, window, why=""):
+        """Append one line for the tick; False = no file, the caller stamps itself."""
+        later = os.environ.get("FLEET_REAP_WHY_FILE", "") if self.quiet() else ""
+        if not later or self.args.dry_run or self.args.only:
+            return False
+        if kind in ("set", "unset") and not getattr(self.args, "park_only", False):
+            return False
+        if kind == "own" and not getattr(self.args, "skip_park", False):
+            return False
+        try:
+            with open(later, "a", encoding="utf-8") as fh:
+                fh.write("%s\t%s\t%s\n" % (kind, window, why))
+        except OSError:
+            return False
+        return True
 
     def stamp_why(self, window, snap):
         if self.args.dry_run or self.theirs(snap):
             return
+        self.why_later("own", window)
         # A held park may retain `needs` so its unanswered question stays visible.
         # Its retention reason still belongs on the parked row.
         fin = (self.finished(snap) in ("done", "exited") or snap["@wrap_gone"] == "1" or snap["pane_dead"] == "1"
                or bool(snap.get("@parked") and snap.get("@park_held")))
         why = self.why if fin and re.fullmatch(r"[a-z-]{1,16}(?::\d{1,11})?", self.why or "") else ""
         if why == snap.get("@reap_why", ""):
+            return
+        if self.why_later("set" if why else "unset", window, why):
             return
         try:
             if why:
@@ -905,6 +1135,9 @@ class Cleaner:
         """fleet_id.py status of the window's ID ({} unreadable)."""
         if not FID_RE.fullmatch(fid or ""):
             return {}
+        got = self.id_status_here(fid)
+        if got is not None:
+            return got
         env = dict(os.environ)
         env.pop("FLEET_ID_LIVE", None)
         try:
@@ -1304,7 +1537,7 @@ class Cleaner:
             deadline = int(snap["@claude_state_ts"]) + self.idle
         else:
             deadline = self.deadline(snap, pol)
-        due = notice(self.tm, window, "idle:" + head, deadline, self.now, self.args.dry_run)
+        due = self.notice(window, "idle:" + head, deadline, self.now, self.args.dry_run)
         if due > self.now:
             self.why = "timer:%d" % due
             return False
@@ -1356,14 +1589,37 @@ class Cleaner:
         pol = self.policy(snap) or ("merged", 0)
         return snap["@task"] if pol[0] == "merged" else ""
 
-    @staticmethod
-    def id_over(fid):
+    @classmethod
+    def id_status_here(cls, fid):
+        """`fleet_id.py status <fid>` with no FLEET_ID_LIVE, asked in this process:
+        the same function on the same ledger files, read at the moment it is asked
+        (nothing is kept between two asks) — without a python started for every
+        finished window of every pass. Its answer as the command's JSON reads; {}
+        where the command would have printed nothing; None = ask the command
+        (FLEET_REAP_QUIET=0, or the module cannot be imported)."""
+        if not cls.quiet():
+            return None
+        try:
+            fleet_id = beside("fleet_id")
+        except Exception:      # noqa: BLE001 — whatever stops the import, the command is asked
+            return None
+        try:
+            got = json.loads(json.dumps(fleet_id.status(fid, None), ensure_ascii=False))
+        except Exception:      # noqa: BLE001 — the command would have died printing nothing
+            return {}
+        return got if isinstance(got, dict) else {}
+
+    @classmethod
+    def id_over(cls, fid):
         """The window's ID says its work is over (T680, fleet_cfg_work_over's
         first half): the newest result on its ledger here is merged / succeeded /
         failed (fleet_id.py status → done | failed). A report often lands on the ID
         while the record still reads 已接受 — that is «做完» too."""
         if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", fid or ""):
             return False
+        got = cls.id_status_here(fid)
+        if got is not None:
+            return got.get("state") in ("done", "failed")
         env = dict(os.environ)
         env.pop("FLEET_ID_LIVE", None)
         try:
@@ -1430,7 +1686,7 @@ class Cleaner:
             grace = self.args.grace
         else:
             grace = pol[1] if pol and pol[1] else merged_grace_default()
-        due = notice(self.tm, window, "task:" + task, int(snap["@claude_state_ts"]) + grace,
+        due = self.notice(window, "task:" + task, int(snap["@claude_state_ts"]) + grace,
                      self.now, self.args.dry_run, tick=min(grace, 60))
         if due > self.now:
             self.why = "timer:%d" % due
@@ -1604,7 +1860,7 @@ class Cleaner:
         if self.args.dry_run:                 # past its two hours: the one visible tick is all that is left
             print("would-clean:done-no-pr " + window + " " + key)
             return False
-        due = notice(self.tm, window, "no-pr:" + (head or key), deadline, self.now)
+        due = self.notice(window, "no-pr:" + (head or key), deadline, self.now)
         if due > self.now:
             return False
         dirty = present and bool(run("git", "-C", wt, "status", "--porcelain"))
@@ -1776,6 +2032,7 @@ class Cleaner:
                            or not (Path(self.args.main) / ".git").is_dir())
         count = 0
         windows, self._bulk = self.scan()
+        self._bulk_live = bool(self._bulk)
         if self.args.only:
             windows = [w for w in windows if w == self.args.only]
         if self.mem_tight:
@@ -1785,6 +2042,7 @@ class Cleaner:
             windows.sort(key=lambda w: stamps.get(w, self.now))
         for window in windows:
             if count >= self.args.limit:
+                self.why_later("limit", "-")
                 break
             try:
                 if re.fullmatch(r"@\d+", window) and self.candidate(window):
@@ -1843,6 +2101,8 @@ def main():
     p.add_argument("--limit", type=int, default=4)
     p.add_argument("--park-only", action="store_true", help="one login-wide parking pass, including zero-repo logins")
     p.add_argument("--skip-park", action="store_true", help="ordinary repo reaping after the login-wide parking pass")
+    p.add_argument("--skip-norepo", action="store_true",
+                   help="an earlier per-repo pass of this tick already judged the no-repo sessions")
     p.add_argument("--forge", default="github", choices=("github", "none"),
                    help="none = the repo is not on GitHub: no gh, git says what landed (issue #3601)")
     p.add_argument("--window-repo", action="store_true",

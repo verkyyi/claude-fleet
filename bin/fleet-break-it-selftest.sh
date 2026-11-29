@@ -78,6 +78,10 @@
 #   reap-scan-misreads-window                       bin/fleet-cleanup-idle.py (scan / first_snapshot / reap_key),
 #                                                   bin/fleet-cleanup-idle.sh, held by name:
 #                                                   fleet-cleanup-idle-bulk-selftest.sh
+#   reap-quiet-shortcut-wrong                       bin/fleet-cleanup-idle.py (bg_quiet / notice / id_status_here /
+#                                                   why_later), bin/fleet-cleanup-idle.sh (the passes a tick
+#                                                   starts, why_flush), held by name:
+#                                                   fleet-cleanup-idle-quiet-selftest.sh
 #   park-timer-orphan                               bin/tmux-spinner.py (park_orphans / live_fids),
 #                                                   bin/fleet_park_wake.py (tick's ORPHAN, wake/.orphans), held by
 #                                                   name: spinner-park-orphan-selftest.py
@@ -2157,6 +2161,36 @@ drill_reap_scan_misreads_window() {
     || { WHY="a tmux write by the pass no longer drops the kept @reap_key values"; return 1; }
   SECS=$(since "$t0")
   WHAT="扫描的一行就是逐窗快照（fleet-cleanup-idle-bulk-selftest.sh A，每种保留规则 × 每种状态逐字段核对；带 TAB / 换行的值不出行），整拍开关相同（B），只当第一眼、动过手或过期就重读（C）"
+}
+
+# ---- a quiet tick's short cut answers for a window that is not quiet ----------------
+# The idle reaper answers «does its agent still own a job?» in the pass when ONE
+# process table shows no Bash-tool shell under the window's pane, confirms a
+# countdown with two tmux instead of twelve, asks an ID's status in its own
+# process, starts no pass for a hosted repo no window carries and judges a no-repo
+# session once a tick. Any of them wrong and a session with a job counts down, a
+# countdown is restarted or never confirmed, or a repo's windows are never looked
+# at. The recovery is fleet-cleanup-idle-quiet-selftest.sh's own run (held by
+# name, never run twice in one suite): B asks the REAL fleet_window_bg_busy about
+# each window bg_quiet() answers for, C runs a whole tick the new way and with
+# FLEET_REAP_QUIET=0 and compares lines, windows, options and files.
+drill_reap_quiet_shortcut_wrong() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-cleanup-idle-quiet-selftest.sh \
+    'A: fleet_window_bg_busy reads something bg_quiet() in fleet-cleanup-idle.py was not derived from' \
+    'B: bg_quiet() says «no job» only where fleet_window_bg_busy does' \
+    'the windows left and every option on them' \
+    'the files under the conf dir' \
+    'C: the next tick restarted a countdown' \
+    'D: the parking pass, the first repo, then only a repo some window carries' \
+    'E: fork budget' || return 1
+  grep -qF 'FLEET_REAP_QUIET' "$BIN/fleet-cleanup-idle.py" && grep -qF 'FLEET_REAP_QUIET' "$BIN/fleet-cleanup-idle.sh" \
+    || { WHY="the idle reaper lost its FLEET_REAP_QUIET switch: no way back to asking every window by itself"; return 1; }
+  grep -qF 'if window in self._bg_asked:' "$BIN/fleet-cleanup-idle.py" \
+    || { WHY="bg_quiet() no longer answers a window's FIRST ask only: a close's re-check could be answered by the short cut"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="安静节拍的每条近路都按原来的问法核对过（fleet-cleanup-idle-quiet-selftest.sh：B 逐窗对照真的 fleet_window_bg_busy，C 整拍与 FLEET_REAP_QUIET=0 对照输出、窗口、选项、文件，D 起哪些趟，E 进程预算）"
 }
 
 drill_park_timer_orphan() {

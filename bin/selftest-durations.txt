@@ -144,6 +144,9 @@
 5.9 fleet-cleanup-daemon-selftest.sh
 9.0 fleet-cleanup-idle-bulk-selftest.sh#1
 18.0 fleet-cleanup-idle-bulk-selftest.sh#2
+14.0 fleet-cleanup-idle-quiet-selftest.sh#1
+20.0 fleet-cleanup-idle-quiet-selftest.sh#2
+24.0 fleet-cleanup-idle-quiet-selftest.sh#3
 17.5 fleet-cleanup-idle-selftest.py#1
 23.4 fleet-cleanup-idle-selftest.py#2
 26.6 fleet-cleanup-idle-selftest.py#3
