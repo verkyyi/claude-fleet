@@ -69,6 +69,8 @@
 #   human-step-reopen                               fleet_window_human / fleet_window_wait (fleet-lib.sh),
 #                                                   bin/set-claude-state.sh (Stop + nudge), fleet-report-parent.sh,
 #                                                   fleet_cfg_restart_why, fleet-wait-reeval.sh
+#   wait-prefilter-misses-window                    bin/fleet-wait-reeval.sh (the pre-filter), held by name:
+#                                                   fleet-wait-reeval-prefilter-selftest.sh
 #   cfg-reopen-loop                                 fleet_cfg_restart_why (fleet-lib.sh: the transcript backfill),
 #                                                   bin/fleet-migrate.sh (cfg_update_nudge, the /loop rearm)
 #   fleet-down-confirm                              bin/fleet-down.sh (confirm, --yes), fleet-up.sh --undo,
@@ -2103,6 +2105,30 @@ drill_human_step_reopen() {
   case "$out" in *'"decision":"block"'*) ;; *) WHY="after the step the Stop at 90% nudged no handoff: [$out]"; return 1 ;; esac
   [ "$(o "$w" @handoff_armed)" = 1 ] || { WHY="the handoff nudge left no @handoff_armed latch"; return 1; }
   SECS=$(since "$t0"); WHAT="扫码中：Stop 记 looping·human、不接力（attention 记一行）、cfg-restart 答 human 不重开；report 标完成后下一次 Stop 即接力"
+}
+
+# ---- the re-ask tick's pre-filter calls a waiting window quiet ---------------------
+# bin/fleet-wait-reeval.sh hands fleet_window_reeval only the windows its pre-filter
+# cannot prove quiet. A condition the filter drops — or one a probe gains — and a
+# session with a job, a tool call, a Loop or a person mid-scan reads `done` for
+# good. The recovery is fleet-wait-reeval-prefilter-selftest.sh's own run (held by
+# name, never run twice in one suite): its leg B asks the REAL fleet_window_wait
+# about a window per reason and reds on any it answers for that is not `ask`
+# (drop the awk's `if (p in kid) up(p, 0)` and it says: a window the probes answer
+# for (tool) is asked — expected [ask], got [quiet]); A pins what the probes read.
+drill_wait_prefilter_misses_window() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-wait-reeval-prefilter-selftest.sh \
+    'B: a window the probes answer for ($real) is asked' \
+    'real=$(fleet_window_wait "$SESS" "$1" 2>/dev/null)' \
+    'reads something the pre-filter in fleet-wait-reeval.sh was not derived from' \
+    'C: every window ends with the same state, reason and timestamp' \
+    'D: no process table ⇒ no window is called quiet' || return 1
+  grep -qF 'FLEET_WAIT_REEVAL_PREFILTER' "$BIN/fleet-wait-reeval.sh" \
+    || { WHY="fleet-wait-reeval.sh lost its FLEET_WAIT_REEVAL_PREFILTER switch: no way back to asking every window"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="预筛只多问不少问：探针答「在等」的窗口都交给 fleet_window_reeval（fleet-wait-reeval-prefilter-selftest.sh B，真探针逐窗核对），开关预筛整拍相同（C），读不到就全问（D）"
 }
 
 # ---- a config reopen dropping a /loop and a ship (issue #2189) ---------------------
@@ -6909,9 +6935,9 @@ drill_park_drops_dialog() {
 drill_park_all_origins() {
   CAP=60; local t0 out
   t0=$(now)
-  # class Lean (what a parked window costs while it waits) is park-holds-procs' and
-  # park-wake-unseen's: its legs wait out real seconds and are no part of this bound
-  out=$(python3 "$BIN/fleet-park-selftest.py" Park NativeReady 2>&1) || { WHY="$out"; return 1; }
+  # what a parked window costs while it waits is fleet-park-lean-selftest.py's
+  # (park-holds-procs, park-wake-unseen): its legs wait out real seconds
+  out=$(python3 "$BIN/fleet-park-selftest.py" 2>&1) || { WHY="$out"; return 1; }
   SECS=$(since "$t0")
   WHAT='所有来源共用停放器：同一窗口与身份，真实进程退出后同会话接回；草稿、后台任务、旧外壳不停'
 }
@@ -7195,7 +7221,7 @@ drill_wake_timeout() {
 drill_park_holds_procs() {
   CAP=60; local t0 out
   t0=$(now)
-  out=$(python3 "$BIN/fleet-park-selftest.py" Lean.test_parked_window_keeps_no_guard_and_forks_nothing 2>&1) || { WHY="$out"; return 1; }
+  out=$(python3 "$BIN/fleet-park-lean-selftest.py" Lean.test_parked_window_keeps_no_guard_and_forks_nothing 2>&1) || { WHY="$out"; return 1; }
   grep -q 'nostop_stop' "$BIN/fleet-session-wrap.sh" \
     || { WHY="fleet-session-wrap.sh park_hold no longer stops the Ctrl+Z guard"; return 1; }
   SECS=$(since "$t0")
@@ -7205,8 +7231,9 @@ drill_park_holds_procs() {
 drill_park_wake_unseen() {
   CAP=60; local t0 out
   t0=$(now)
-  out=$(python3 "$BIN/fleet-park-selftest.py" Lean.test_wake_stamp_past_the_hot_window_is_poked \
-        Lean.test_unpoked_wake_stamp_is_found_by_the_safety_poll Park.test_idle_page_wakes_off_the_gate_dir_not_the_slow_poll 2>&1) \
+  out=$(python3 "$BIN/fleet-park-lean-selftest.py" Lean.test_wake_stamp_past_the_hot_window_is_poked \
+        Lean.test_unpoked_wake_stamp_is_found_by_the_safety_poll 2>&1) \
+    && out=$(python3 "$BIN/fleet-park-selftest.py" Park.test_idle_page_wakes_off_the_gate_dir_not_the_slow_poll 2>&1) \
     || { WHY="$out"; return 1; }
   SECS=$(since "$t0")
   WHAT='晚到的 @park_wake 由门的 wake_poke 立刻送到接回页；不会 poke 的旧门由页面的慢轮询兜住'

@@ -26,6 +26,7 @@
 16.1 auto-handoff-selftest.sh
 8.6 bash-guard-selftest.sh
 1.1 blocked-state-selftest.sh
+11.5 capacity-read-selftest.sh
 6.4 cfg-restart-codex-selftest.sh
 11.9 cfg-stale-selftest.sh
 2.1 client-core-selftest.sh
@@ -326,6 +327,8 @@
 2.7 fleet-palette-selftest.sh
 0.3 fleet-panel-draft-selftest.py
 12.9 fleet-panel-overlay-selftest.sh
+25.6 fleet-park-lean-selftest.py
+60.5 fleet-park-selftest.py
 3.7 fleet-peer-cert-selftest.sh
 5.9 fleet-peer-send-identity-selftest.sh
 1.2 fleet-peer-send-selftest.sh
@@ -422,6 +425,7 @@
 13.4 fleet-view-selftest.sh
 0.9 fleet-view-session-selftest.sh
 1.5 fleet-view-todo-selftest.sh
+15.1 fleet-wait-reeval-prefilter-selftest.sh
 9.6 fleet-wait-reeval-selftest.sh
 8.6 fleet-wait-selftest.sh
 7.1 fleet-webchat-selftest.sh
