@@ -77,9 +77,12 @@ func (b DesiredBody) validate() error {
 	if len(b.Accounts) > 64 {
 		return errors.New("accounts: at most 64")
 	}
+	// A login is the node's own grammar (svcCtlLoginRE = the supervisor's
+	// LOGIN_RE), not a component name's: a real one may start with a digit
+	// (`24haowan`), which desiredNameRE refused.
 	for _, a := range b.Accounts {
-		if !desiredNameRE.MatchString(a) {
-			return errors.New("accounts: system login names")
+		if !svcCtlLoginRE.MatchString(a) {
+			return errors.New("accounts: system login names — lowercase letters, digits, _ . -, at most 32, not starting with . or -")
 		}
 	}
 	if b.Spares != nil && (*b.Spares < 0 || *b.Spares > 32) {
