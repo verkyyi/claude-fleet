@@ -52,6 +52,16 @@
 #                             entry sshd the root daemon left before the seat (PPID 1),
 #                             wearing sshd's own listener title — the core sees it, a
 #                             hup reaches it, a start replaces it on the port
+#   service-running-reads-as-crashloop
+#                             bin/fleet-node-core.py op_run_as / follow_job: a resident job
+#                             (a registered service) still runs under the core, the
+#                             daemon's stand-in for it is gone — the next start follows
+#                             the live job instead of failing rc 1 once a minute
+#   core-restart-doubles-service
+#                             bin/fleet-node-core.py jobs_keep / jobs_load / KeptJob: the
+#                             core restarts over a running service — the next run-as
+#                             follows the copy its own record names, stop-as stops it;
+#                             never a second copy, never a pid found by its argv
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -552,6 +562,126 @@ drill_seated_forget_core_job() {
   printf '%s' "$out" | grep -q '"refused"' || { WHY="the core started alice's job again after forget: $out"; return 1; }
   SECS=$(since "$t0")
   WHAT="入座守护的机器上删号：stand-in 被杀、作业还挂在 root core 下跑；account forget 自己按 uid 找出 core 下该登录的作业、以 root 停掉，core 不再为它起新的"
+}
+
+
+# service-running-reads-as-crashloop: a login's registered service runs under the
+# core, and the daemon's stand-in for it is gone (KILLed; a stop-as that never
+# reached the core at a daemon restart). The daemon starts the child again: the
+# core answered {"error": "running", "pid": N}, the stand-in exited rc 1, and the
+# daemon read a healthy service as one that would not start — a start a minute,
+# for good (a managed Mac: 11 days, four services, a 93 MB log). The core follows
+# its own live resident job instead: the same pid, then its exit.
+drill_service_running_reads_as_crashloop() {
+  CAP=30
+  local sb t0 out sp sp2 job job2 i rc
+  sb="$WORK/svcfollow"; core_sandbox "$sb"
+  printf '#!/bin/bash\nwhile :; do sleep 0.2; done\n' > "$sb/report.sh"; chmod 755 "$sb/report.sh"
+  # shellcheck disable=SC2046  # one seam a line
+  env $(core_env "$sb") python3 "$BIN/fleet-node-supervisor.py" service add --login alice --name nightly-report \
+    -- /bin/bash "$sb/report.sh" >"$sb/add.out" 2>&1 || { WHY="service add failed: $(tail -2 "$sb/add.out")"; return 1; }
+  core_serve "$sb" || { WHY="the core never listened: $(cat "$sb/core.err")"; return 1; }
+  core_call "$sb" run-as '{"job": "svc:nightly-report", "login": "alice"}' --follow >"$sb/standin.out" 2>&1 &
+  sp=$!
+  for i in $(seq 1 100); do grep -q '"pid"' "$sb/standin.out" 2>/dev/null && break; sleep 0.1; done
+  job=$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["pid"])' "$sb/standin.out" 2>/dev/null)
+  [ -n "$job" ] || { kill "$sp" 2>/dev/null; WHY="the core never started the service: $(cat "$sb/standin.out") $(tail -2 "$sb/core.log")"; return 1; }
+  # the stand-in goes, the service runs on under the core
+  kill -9 "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+  kill -0 "$job" 2>/dev/null || { WHY="the service ended with its stand-in — nothing to drill"; return 1; }
+  t0=$(now)
+  # the daemon's next start of the same child
+  core_call "$sb" run-as '{"job": "svc:nightly-report", "login": "alice"}' --follow >"$sb/again.out" 2>&1 &
+  sp2=$!
+  for i in $(seq 1 100); do [ -s "$sb/again.out" ] && break; sleep 0.1; done
+  sleep 0.5
+  if ! kill -0 "$sp2" 2>/dev/null; then
+    wait "$sp2" 2>/dev/null; rc=$?
+    kill -9 -- -"$job" 2>/dev/null
+    WHY="the next start of a running service exited rc=$rc — read as a crash loop: $(head -1 "$sb/again.out")"; return 1
+  fi
+  out=$(head -1 "$sb/again.out")
+  python3 -c 'import json,sys; r=json.loads(sys.argv[1]); sys.exit(0 if (r.get("ok"), r.get("pid"), r.get("following")) == (True, int(sys.argv[2]), True) else 1)' \
+    "$out" "$job" || { kill "$sp2" 2>/dev/null; kill -9 -- -"$job" 2>/dev/null; WHY="not following pid $job: $out"; return 1; }
+  kill -0 "$job" 2>/dev/null || { kill "$sp2" 2>/dev/null; WHY="the followed service was stopped"; return 1; }
+  [ "$(grep -c "following pid $job" "$sb/core.log")" = 1 ] || { kill "$sp2" 2>/dev/null; kill -9 -- -"$job" 2>/dev/null; WHY="no single following-pid-${job} line: $(tail -3 "$sb/core.log")"; return 1; }
+  # a real exit is still the stand-in's exit (the daemon restarts it with its backoff)
+  kill -9 -- -"$job" 2>/dev/null
+  for i in $(seq 1 100); do kill -0 "$sp2" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$sp2" 2>/dev/null && { kill -9 "$sp2" 2>/dev/null; WHY="the stand-in outlived the service it followed"; return 1; }
+  wait "$sp2" 2>/dev/null; rc=$?
+  [ "$rc" != 0 ] || { WHY="a killed service read as a clean exit (rc 0)"; return 1; }
+  # and the start after that is a fresh copy, not the old pid
+  out=$(core_call "$sb" run-as '{"job": "svc:nightly-report", "login": "alice"}')
+  job2=$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print(r["pid"] if r.get("ok") and not r.get("following") else "")' "$out" 2>/dev/null)
+  core_call "$sb" stop-as '{"job": "svc:nightly-report", "login": "alice"}' >/dev/null 2>&1
+  [ -n "$job2" ] && [ "$job2" != "$job" ] || { WHY="after the service died no fresh copy started: $out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="登记的服务还在根核心名下跑、守护的代问进程没了：再起时核心跟随同一个 pid（following），不再 rc=1 每分钟一次；服务真退出时代问进程带着它的退出码走，下一次起的是新的一份"
+}
+
+
+# core-restart-doubles-service: the core restarts (a release that brings new core
+# code; a crash) while a login's registered service runs. The service has its own
+# session and runs on under PID 1; the new core's book was empty, so the daemon's
+# stop-as stopped nothing and its next run-as started a second copy — one leaked
+# generation per core restart (three of the same services on a managed Mac). The
+# core keeps its own record (pid + the kernel's start time) and takes the copy
+# back: followed, stopped by stop-as, never doubled; a record that does not match
+# a live process is dropped.
+drill_core_restart_doubles_service() {
+  CAP=30
+  local sb t0 out sp sp2 job job2 i n old
+  sb="$WORK/svcrestart"; core_sandbox "$sb"
+  printf '#!/bin/bash\nwhile :; do sleep 0.2; done\n' > "$sb/report.sh"; chmod 755 "$sb/report.sh"
+  # shellcheck disable=SC2046  # one seam a line
+  env $(core_env "$sb") python3 "$BIN/fleet-node-supervisor.py" service add --login alice --name nightly-report \
+    -- /bin/bash "$sb/report.sh" >"$sb/add.out" 2>&1 || { WHY="service add failed: $(tail -2 "$sb/add.out")"; return 1; }
+  _crd_copies() { ps -axo pid=,command= | awk -v s="$sb/report.sh" 'index($0, s) && !/awk/ { print $1 }' | tr '\n' ' '; }
+  _crd_reap() { for i in $(_crd_copies); do kill -9 "$i" 2>/dev/null; done; kill -9 "$sp" ${sp2:+"$sp2"} 2>/dev/null; }
+  core_serve "$sb" || { WHY="the core never listened: $(cat "$sb/core.err")"; return 1; }
+  old=${CORE_PIDS[${#CORE_PIDS[@]}-1]}
+  core_call "$sb" run-as '{"job": "svc:nightly-report", "login": "alice"}' --follow >"$sb/standin.out" 2>&1 &
+  sp=$!
+  for i in $(seq 1 100); do grep -q '"pid"' "$sb/standin.out" 2>/dev/null && break; sleep 0.1; done
+  job=$(python3 -c 'import json,sys; print(json.loads(open(sys.argv[1]).readline())["pid"])' "$sb/standin.out" 2>/dev/null)
+  [ -n "$job" ] || { _crd_reap; WHY="the core never started the service: $(cat "$sb/standin.out")"; return 1; }
+  # the core goes (kill -9: no goodbye) and comes back; the daemon's stand-in is lost with the restart
+  kill -9 "$old" 2>/dev/null; wait "$old" 2>/dev/null; rm -f "$sb/core.sock"
+  kill -9 "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
+  kill -0 "$job" 2>/dev/null || { _crd_reap; WHY="the service ended with its core — nothing to drill"; return 1; }
+  t0=$(now)
+  core_serve "$sb" || { _crd_reap; WHY="the new core never listened: $(cat "$sb/core.err")"; return 1; }
+  core_call "$sb" run-as '{"job": "svc:nightly-report", "login": "alice"}' --follow >"$sb/again.out" 2>&1 &
+  sp2=$!
+  for i in $(seq 1 100); do [ -s "$sb/again.out" ] && break; sleep 0.1; done
+  sleep 0.5
+  n=$(_crd_copies)
+  [ "$n" = "$job " ] || { _crd_reap; WHY="after the core's restart the service runs as [$n], not the one copy $job: $(head -1 "$sb/again.out")"; return 1; }
+  out=$(head -1 "$sb/again.out")
+  python3 -c 'import json,sys; r=json.loads(sys.argv[1]); sys.exit(0 if (r.get("ok"), r.get("pid"), r.get("following")) == (True, int(sys.argv[2]), True) else 1)' \
+    "$out" "$job" || { _crd_reap; WHY="the new core does not follow pid $job: $out"; return 1; }
+  # stop-as reaches it: the stop the daemon's restart asks for
+  out=$(core_call "$sb" stop-as '{"job": "svc:nightly-report", "login": "alice"}')
+  printf '%s' "$out" | grep -q '"stopped": true' || { _crd_reap; WHY="stop-as did not stop the copy the earlier core started: $out"; return 1; }
+  kill -0 "$job" 2>/dev/null && { _crd_reap; WHY="pid $job still runs after stop-as"; return 1; }
+  for i in $(seq 1 50); do kill -0 "$sp2" 2>/dev/null || break; sleep 0.1; done
+  kill -0 "$sp2" 2>/dev/null && { _crd_reap; WHY="the stand-in outlived the service it followed"; return 1; }
+  # a record that names a live process of another birth is no job of the core's: a fresh start, that pid untouched
+  sleep 300 & i=$!
+  printf '{"alice\\tsvc:nightly-report": {"pid": %s, "born": "Thu Jan  1 00:00:00 1970"}}\n' "$i" > "$sb/db/core/jobs.json"
+  old=${CORE_PIDS[${#CORE_PIDS[@]}-1]}
+  kill -9 "$old" 2>/dev/null; wait "$old" 2>/dev/null; rm -f "$sb/core.sock"
+  core_serve "$sb" || { kill "$i" 2>/dev/null; WHY="the third core never listened"; return 1; }
+  out=$(core_call "$sb" run-as '{"job": "svc:nightly-report", "login": "alice"}')
+  job2=$(python3 -c 'import json,sys; r=json.loads(sys.argv[1]); print(r["pid"] if r.get("ok") and not r.get("following") else "")' "$out" 2>/dev/null)
+  core_call "$sb" stop-as '{"job": "svc:nightly-report", "login": "alice"}' >/dev/null 2>&1
+  if ! kill -0 "$i" 2>/dev/null; then _crd_reap; WHY="a pid the record named by number alone was stopped"; return 1; fi
+  kill "$i" 2>/dev/null
+  [ -n "$job2" ] && [ "$job2" != "$i" ] || { _crd_reap; WHY="a stale record was taken for the job: $out"; return 1; }
+  _crd_reap
+  SECS=$(since "$t0")
+  WHAT="根核心被 kill -9 后重启、服务还在跑：新核心按自己的记录（pid + 起始时刻）认回同一份，run-as 跟随、不起第二份，stop-as 停得掉；记录对不上的 pid 不认、不动"
 }
 
 

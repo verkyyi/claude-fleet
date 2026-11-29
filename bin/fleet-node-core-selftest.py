@@ -20,7 +20,12 @@ under a fake passwd); nothing touches /var, /Library or a real login.
      outside the table / an unmanaged login is refused; `call --follow` exits with
      the job's rc and a TERM to it stops the job; a resident job a killed core left
      running is stopped by the next core's run-as / stop-as — one copy, never two —
-     and `call` loads the wire alone, never the supervisor (issue #4231)
+     and `call` loads the wire alone, never the supervisor (issue #4231); a
+     resident job of the core's still running — its stand-in gone — is followed
+     by the next run-as (the same pid, then its exit), never answered "running";
+     a service outlives a core restart as ONE copy — the next core takes it back
+     by its own record (pid + start time): followed, stopped by stop-as, and a
+     record that matches no live process is dropped, its pid untouched
   D  exec-as runs a file under <current>/bin as the login (rc + output); an argv[0]
      elsewhere (/bin/sh, a link out of bin/) is refused
   E  kill: a job of the core's, or a managed login's process; pid ≤ 1 and an
@@ -380,6 +385,96 @@ class C_RunAs(Sandbox):
         r = subprocess.run([sys.executable, "-X", "importtime", os.path.join(self.bin, "fleet-node-core.py"),
                             "call", "rollback"], env=self.env, capture_output=True, text=True, timeout=60)
         self.assertNotIn("fleet_node_supervisor", r.stderr)
+
+    def test_a_resident_job_still_running_is_followed(self):
+        # BREAK-IT service-running-reads-as-crashloop: the daemon's stand-in gone,
+        # the job alive in the core's book — the next start answered "running",
+        # the stand-in exited rc 1, and the daemon started it again every minute
+        with open(os.path.join(self.home, "loop.sh"), "w") as f:
+            f.write("#!/bin/bash\nwhile :; do sleep 1; done\n")
+        self.table([{"name": "loop", "keepalive": True, "argv": ["/bin/bash", "__HOME__/loop.sh"], "env": {}}])
+        self.serve()
+        args = json.dumps({"login": "alice", "job": "loop"})
+        stand, first = self.follow("run-as", args)
+        stand.kill()
+        stand.wait()
+        self.assertEqual(subprocess.call(["kill", "-0", str(first["pid"])]), 0, "the job went with its stand-in")
+        again, second = self.follow("run-as", args)
+        self.assertEqual((second.get("pid"), second.get("following")), (first["pid"], True), second)
+        time.sleep(0.5)
+        self.assertIsNone(again.poll(), "the stand-in of a running job exited")
+        self.assertEqual(self.log().count("following pid %d" % first["pid"]), 1, self.log())
+        # the job's real exit is the stand-in's; the start after it is a new copy
+        os.killpg(first["pid"], signal.SIGKILL)
+        self.assertEqual(again.wait(timeout=20), 128 + signal.SIGKILL)
+        third_stand, third = self.follow("run-as", args)
+        self.assertNotEqual(third["pid"], first["pid"])
+        self.assertNotIn("following", third)
+        # a TERM to a following stand-in stops the job, as the first one's does
+        third_stand.send_signal(signal.SIGTERM)
+        third_stand.wait(timeout=20)
+        self.assertTrue(until(10, lambda: subprocess.call(["kill", "-0", str(third["pid"])],
+                                                          stderr=subprocess.DEVNULL) != 0))
+
+    def test_a_core_restart_keeps_one_copy_of_a_service(self):
+        # BREAK-IT core-restart-doubles-service: a service outlives its core (its
+        # own session); the next core's book was empty — stop-as stopped nothing,
+        # run-as started a second copy, one leaked generation per restart
+        script = os.path.join(self.d, "report.sh")
+        wx(script, "#!/bin/bash\nwhile :; do sleep 1; done\n")
+        svc_dir = os.path.join(self.state, "logins", "alice", "services")
+        os.makedirs(svc_dir, exist_ok=True)
+        with open(os.path.join(svc_dir, "nightly-report.json"), "w") as f:
+            json.dump({"name": "nightly-report", "login": "alice", "kind": "service", "state": "enabled",
+                       "exec": ["/bin/bash", script]}, f)
+        os.chmod(os.path.join(svc_dir, "nightly-report.json"), 0o600)
+        args = json.dumps({"login": "alice", "job": "svc:nightly-report"})
+        book = os.path.join(self.state, "core", "jobs.json")
+
+        def copies():
+            out = subprocess.check_output(["ps", "-axo", "pid=,command="]).decode()
+            return [int(l.split()[0]) for l in out.splitlines() if script in l]
+
+        def restart(core):
+            core.kill()
+            core.wait()
+            os.remove(self.env["FLEET_NODE_CORE_SOCK"])
+            return self.serve()
+
+        self.addCleanup(lambda: [os.kill(p, signal.SIGKILL) for p in copies()])
+        core = self.serve()
+        stand, first = self.follow("run-as", args)
+        rec = json.load(open(book))["alice\tsvc:nightly-report"]
+        self.assertEqual(rec["pid"], first["pid"])
+        self.assertTrue(rec["born"], rec)
+        self.assertEqual(stat.S_IMODE(os.stat(book).st_mode), 0o600)
+        core = restart(core)
+        self.assertIn("kept alice svc:nightly-report pid %d" % first["pid"], self.log())
+        # mid-run it was never touched: the same process, and the next start follows it
+        again, second = self.follow("run-as", args)
+        self.assertEqual((second.get("pid"), second.get("following")), (first["pid"], True), second)
+        self.assertEqual(copies(), [first["pid"]], "a second copy beside the one the earlier core started")
+        # its end reads rc 0 (not our child: the status is not ours to wait for) —
+        # the daemon restarts on any exit, by uptime, never by this rc
+        # stop-as stops it (its group), the follower ends, the record empties
+        self.assertEqual(self.req("stop-as", {"login": "alice", "job": "svc:nightly-report"}), {"ok": True, "stopped": True})
+        self.assertEqual(copies(), [])
+        self.assertEqual(again.wait(timeout=20), 0)
+        stand.wait(timeout=20)
+        self.assertTrue(until(5, lambda: json.load(open(book)) == {}), open(book).read())
+        # a record naming a live pid of another birth is not the job: dropped, the pid untouched
+        other = subprocess.Popen(["/bin/sleep", "60"])
+        self.procs.append(other)
+        with open(book, "w") as f:
+            json.dump({"alice\tsvc:nightly-report": {"pid": other.pid, "born": "Thu Jan  1 00:00:00 1970"}}, f)
+        core = restart(core)
+        self.assertIn("dropped alice svc:nightly-report pid %d" % other.pid, self.log())
+        third_stand, third = self.follow("run-as", args)
+        self.assertNotIn("following", third)
+        self.assertNotEqual(third["pid"], other.pid)
+        self.assertEqual(self.req("stop-as", {"login": "alice", "job": "svc:nightly-report"}).get("stopped"), True)
+        third_stand.wait(timeout=20)
+        self.assertIsNone(other.poll(), "a pid named by number alone was stopped")
 
     def test_outside_the_account_table(self):
         self.serve()
