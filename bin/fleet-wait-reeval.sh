@@ -149,6 +149,11 @@ n=0; C_SESS=(); C_WID=(); C_ASK=()
 procq=''
 scan() {   # <sess> <fmt> <prefilter 0|1> — rc 1: no such fleet · 2: a row the pre-filter cannot read
   local sess="$1" pf="$3" wl wid st cw hw pp ag lp ask rc=0 q='' hoff
+  # Not fleet_lw: this is the session-scoped `list-windows -t <fleet>`, which tmux
+  # answers with each window ONCE whatever view sessions are grouped onto it — the
+  # double listing fleet_lw exists for is `list-windows -a`'s (issue #1489), and the
+  # format reads no session name. fleet-view-session-selftest.sh A1 lints `-a` only;
+  # its D leg holds fleet_lw to exactly this `-t` listing.
   wl=$(_fleet_tmux "$sess" list-windows -t "$sess" -F "$2" 2>/dev/null) || return 1
   # Only the windows the decision can move: `done`, or a reasoned `looping`.
   while IFS='|' read -r wid st cw hw pp ag lp; do
