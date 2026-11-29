@@ -306,3 +306,13 @@ text PlJ5dFCF T1248 tokenledger/README.md,tokenledger/hub/,deploy/
 
 # Reactivation restores visibility; maintenance warm does not.
 re 新回复不会自动取消归档 T1308 docs/dev/CLIENT.md
+
+# --- the automatic context layer (#5683): the native agent compacts, /fleet-handoff is manual
+# (its seven conf keys stay spelled in fleet-conf.sh's retired sets and the doctor's notice)
+path bin/fleet-compact-send.sh         #5683
+path bin/auto-handoff-selftest.sh      #5683
+path bin/compact-prep-selftest.sh      #5683
+path bin/hub-ctx-warn-selftest.sh      #5683
+path bin/context-ladder-defaults-selftest.sh #5683
+path bin/ctx-token-line-selftest.sh    #5683
+func fleet_ctx_line                    #5683
