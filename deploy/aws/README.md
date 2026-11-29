@@ -52,7 +52,7 @@ in-cluster roads it needs: the credential proxy and the hub's Service.
 people at once:
 
 - **Fit.** 10 pods × 3 GiB requested = 30 GiB, 10 × 0.5 vCPU = 5 vCPU; the core
-  asks for about 1.0 GiB and 1.4 vCPU — two hubs 1000m / 512Mi (500m / 256Mi
+  asks for about 1.0 GiB and 1.2 vCPU — two hubs 600m / 512Mi (300m / 256Mi
   each, `overlays/aws-k3s/hub/deployment-env.yaml`), two proxies 100m / 128Mi,
   two provisioners 20m / 64Mi, fleet-ops 20m / 64Mi, two doors 100m / 128Mi,
   and k3s' own (coredns, metrics-server) about 200m / 140Mi. An m7g.xlarge
@@ -60,7 +60,7 @@ people at once:
   size (a pod is its request + 50m / 64Mi for its sshd). For 10 at once:
   r7g.2xlarge (8 vCPU / 64 GiB, ≈ $313) — or keep the box and lower the promise
   (`USER_POD_REQUESTS=cpu=250m,memory=1Gi` fits **8** on the m7g.xlarge — CPU is
-  what runs out: 2.46 vCPU left ÷ 300m; memory would hold 12; the ceiling
+  what runs out: 2.66 vCPU left ÷ 300m; memory would hold 12; the ceiling
   stays 2 vCPU / 6 GiB, so idle people cost little and busy ones share).
 - **Who goes first.** `overlays/aws-k3s/priorityclasses.yaml`: the hub
   (`fleet-hub`) above the control services (`fleet-control`: the credential
@@ -68,7 +68,7 @@ people at once:
   Under node pressure the kubelet evicts in that order from the bottom; on a
   node whose requests are full, a hub or control pod that must be placed
   preempts a person's pod — so past the fit above, a hub release (its surge pod
-  asks for 500m) puts one person's pod back in the queue. Keep 0.5 vCPU of
+  asks for 300m) puts one person's pod back in the queue. Keep 0.7 vCPU of
   requests free (`kubectl describe node | grep -A8 'Allocated resources'`).
 - **Architecture.** m7g is arm64. The hub image builds for arm64 as is (its
   Dockerfile cross-compiles), but **the managed-node image is amd64-only**

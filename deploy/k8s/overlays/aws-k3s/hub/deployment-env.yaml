@@ -24,15 +24,18 @@ spec:
           # OOM-killed at 1Gi — both at once, the hub 0/2 ready. The box has 16 GB.
           #
           # Requests, not the base's 100m / 848Mi (2026-11-29, measured here):
-          # cpu 500m — a person's pod requests 500m (bootstrap.sh
-          # USER_POD_REQUESTS) and CPU under contention is shared by request, so
-          # at 100m a replica got a fifth of one pod's share; memory 256Mi — a
+          # cpu 300m — what a person's pod requests on this box (250m + its
+          # sshd's 50m), and CPU under contention is shared by request: at 100m
+          # a replica got a third of one pod's share, now the same. Not more: the
+          # node is 11% busy, the PriorityClass is what keeps the hub from being
+          # evicted, and a larger request only makes a release's surge pod more
+          # likely to preempt a person's pod; memory 256Mi — a
           # replica uses 36–98 Mi, so 848Mi held ~1.2 GiB of the node for
           # nothing (256Mi is 2.6× the highest reading, and usage under the
           # request keeps the hub out of the kubelet's first eviction bucket).
           resources:
             requests:
-              cpu: 500m
+              cpu: 300m
               memory: 256Mi
             limits:
               memory: 2Gi
