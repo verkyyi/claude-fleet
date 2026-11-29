@@ -348,10 +348,16 @@ c.tm("set-option", "-wu", "-t", windows[5], "@reap_skip")
 before = len(n)
 c.reap_key(windows[3])
 print("key", first, again, len(n) - before)
+# 6. a Cleaner nobody initialised (a drill's, a test's own): it reads every window by itself
+c = idle.Cleaner.__new__(idle.Cleaner)
+c.args, c.tm, c.why = args, idle.tmux(sess), ""
+c.road = lambda window, snap: False
+c.stamp_why = lambda window, snap: None
+print("bare", c.candidate(windows[1]), c.reap_key(windows[1]) == idle.option(c.tm, windows[1], "@reap_key"))
 PYEOF
 )
 st_eq "C: the scan is the first look only — fresh after the pass acted, past its age, and at every close; a kept key answers once and never after a write" \
-  "quiet 0 after-act 1 0 aged 1 moved True unmoved False key 0 1 1" "$(printf '%s' "$C_OUT" | tr '\n' ' ' | sed 's/ $//')"
+  "quiet 0 after-act 1 0 aged 1 moved True unmoved False key 0 1 1 bare False True" "$(printf '%s' "$C_OUT" | tr '\n' ' ' | sed 's/ $//')"
 st_ok "C: no per-window read while the pass is quiet; read fresh once it acted or the scan aged; a close re-reads"
 
 # --- D. the fork budget ----------------------------------------------------------------

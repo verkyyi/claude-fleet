@@ -113,6 +113,16 @@ class Cleaner:
         self._side = {}        # …and its @reap_key, until this pass writes anything
         self._bulk_at = 0.0
 
+    # No scan yet (and a Cleaner made without __init__ — a test's, a drill's): every
+    # window is read by itself, as it always was.
+    _bulk = None
+    _side = None
+    _bulk_at = 0.0
+
+    def drop_scan(self):
+        """From here on this pass reads every window fresh."""
+        self._bulk, self._side = {}, {}
+
     # tmux commands that only read: anything else this pass sends is a write
     TM_READS = ("display-message", "list-windows", "list-clients", "list-panes", "show-options",  # notice-ok: verbs, not a call
                 "show-option", "has-session", "capture-pane")
@@ -234,7 +244,7 @@ class Cleaner:
 
     def reap_key(self, window):
         """The window's @reap_key: option(), or the scan's while that is as good."""
-        kept = self._side.pop(window, None)
+        kept = self._side.pop(window, None) if self._side else None
         if kept is not None and self.bulk_fresh():
             return kept
         return option(self.tm, window, "@reap_key")
@@ -274,10 +284,9 @@ class Cleaner:
 
     def first_snapshot(self, window):
         """snapshot(window) — off the pass's scan while that is as good as a read."""
-        row = self._bulk.pop(window, None)
+        row = self._bulk.pop(window, None) if self._bulk else None
         if row is None or not self.bulk_fresh():
-            self._bulk.clear()
-            self._side.clear()
+            self.drop_scan()
             return self.snapshot(window)
         return self.with_work(row)
 
@@ -847,8 +856,7 @@ class Cleaner:
             return closed
         finally:
             if closed:
-                self._bulk.clear()   # the pass acted: every later window is read fresh
-                self._side.clear()
+                self.drop_scan()     # the pass acted: every later window is read fresh
             if not closed:
                 self.stamp_why(window, snap)
 

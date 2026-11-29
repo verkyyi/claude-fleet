@@ -364,6 +364,15 @@ settle() {
 }
 fresh() { reset; rm -f "$SD"/.scan "$SD"/.scan.*; }
 fresh; red_runs
+# what sourcing fleet-diskguard.sh costs this harness by itself (a dirname; id and
+# uname on Linux): the watch switched off returns at its first line
+tick0() {
+  : > "$WORK/cnt.log"
+  env PATH="$WORK/shim:$PATH" FLEET_CONF_DIR="$WORK/conf" FLEET_SKIP_GLOBAL_CONF=1 FLEET_MACOS_WATCH=0 \
+    CNT_LOG="$WORK/cnt.log" CNT_DIR="$WORK/cnt" bash -c 'PATH="$CNT_DIR:$PATH"; . "$1"' _ "$WORK/dg.sh" >/dev/null 2>&1
+  grep -c . "$WORK/cnt.log"
+}
+BASE=$(tick0)
 tick; settle
 contains "P: the first tick fans out and alerts" "$(cat "$WORK/dg/macos-watch.log" 2>/dev/null)" "fleet o/r alerted	30"
 st_eq "P: the fan-out leaves the watched repo and its interval" "o-r	600" "$(sed -n 2p "$SD/.scan")"
@@ -371,8 +380,8 @@ st_eq "P: …and only that one (o/biz carries no workflow)" 2 "$(grep -c . "$SD/
 : > "$WORK/gh.calls"; before=$(cat "$SD/.scan")
 tick; sleep 0.3
 n=$(grep -c . "$WORK/cnt.log")
-# (≤ 2: the clock, and the one dirname sourcing fleet-diskguard.sh costs this harness)
-[ "$n" -le 2 ] || st_fail "P: a tick between two reads ran $n commands, want ≤ 2 (the clock + sourcing the script)" "$(sort "$WORK/cnt.log" | uniq -c | sort -rn | head -5)"
+# (the clock — a `date` on a bash without EPOCHSECONDS — over what the harness costs)
+[ "$n" -le $((BASE + 1)) ] || st_fail "P: a tick between two reads ran $n commands, want ≤ $((BASE + 1)) (the clock over the $BASE of sourcing the script)" "$(sort "$WORK/cnt.log" | uniq -c | sort -rn | head -5)"
 CHECKS=$((CHECKS + 1))
 st_eq "P: …no watcher, so GitHub is not asked" 0 "$(grep -c . "$WORK/gh.calls")"
 st_eq "P: …and the fan-out record is untouched" "$before" "$(cat "$SD/.scan")"
@@ -383,14 +392,14 @@ st_eq "P: an interval later the watcher reads again — the list, no run's jobs"
 # 5 s short of the interval is the watcher's call (its own clock), never skipped here
 printf '%s\n' "$(( $(date +%s) - 597 ))" > "$SD/o-r.stamp"
 tick; settle
-[ "$(grep -c . "$WORK/cnt.log")" -gt 2 ] || st_fail "P: 3 s before the interval the tick did not hand the repo to the watcher"
+[ "$(grep -c . "$WORK/cnt.log")" -gt $((BASE + 1)) ] || st_fail "P: 3 s before the interval the tick did not hand the repo to the watcher"
 CHECKS=$((CHECKS + 1))
 # a watcher that left without stamping (the previous one holds the lock): next tick again
 fresh; red_runs; mkdir -p "$SD/o-r.lock"; echo "$$" > "$SD/o-r.lock/pid"
 tick; settle
 st_eq "P: the watcher that met the lock left no stamp" no "$([ -e "$SD/o-r.stamp" ] && echo yes || echo no)"
 tick; settle
-[ "$(grep -c . "$WORK/cnt.log")" -gt 2 ] || st_fail "P: a repo whose watcher never stamped was not fanned out on the next tick"
+[ "$(grep -c . "$WORK/cnt.log")" -gt $((BASE + 1)) ] || st_fail "P: a repo whose watcher never stamped was not fanned out on the next tick"
 CHECKS=$((CHECKS + 1))
 rm -rf "$SD/o-r.lock"
 # a login that hosts no such repo: one look an interval, nothing in between
@@ -399,11 +408,11 @@ tick; settle
 st_eq "P: no repo here carries the workflow — the record is the time alone" 1 "$(grep -c . "$SD/.scan")"
 tick; sleep 0.3
 n=$(grep -c . "$WORK/cnt.log")
-[ "$n" -le 2 ] || st_fail "P: a login with nothing to watch ran $n commands on its next tick, want ≤ 2"
+[ "$n" -le $((BASE + 1)) ] || st_fail "P: a login with nothing to watch ran $n commands on its next tick, want ≤ $((BASE + 1))"
 CHECKS=$((CHECKS + 1))
 printf '%s\n' "$(( $(date +%s) - 601 ))" > "$SD/.scan"
 tick; settle
-[ "$(grep -c . "$WORK/cnt.log")" -gt 2 ] || st_fail "P: an interval later a login with nothing to watch did not look again"
+[ "$(grep -c . "$WORK/cnt.log")" -gt $((BASE + 1)) ] || st_fail "P: an interval later a login with nothing to watch did not look again"
 CHECKS=$((CHECKS + 1))
 : > "$WORK/mainA/bin/fleet-stable.sh"
 
