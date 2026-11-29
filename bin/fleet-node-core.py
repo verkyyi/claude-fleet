@@ -23,7 +23,10 @@ holds the wire half). The table, written here and nowhere else:
                           on the same connection; one copy per (login, job) — a
                           resident one (service, KeepAlive unit) of the core's
                           still running is followed ({"ok", "pid", "following"},
-                          then its exit), a periodic one answers {"error": "running"}
+                          then its exit), a periodic one answers {"error": "running"}.
+                          A service it started is recorded in <state>/core/jobs.json
+                          (pid + the kernel's start time): the next core takes that
+                          one process back — never a second copy, never an argv match
   stop-as  {login, job}   stop that job (its process group: TERM, 5 s, KILL)
   exec-as  {login, argv}  run argv as <login> and answer its rc + output; argv[0]
                           must be a file under <current>/bin/ (runas.go's
@@ -415,6 +418,36 @@ def stop_group(pid, grace=5.0, group=True):
     the one process; KILL what is left after grace."""
     sup.stop_processes([(pid, group and (sup.child_group(pid) or not sup.pid_alive(pid)))], grace)
     return not sup.pid_alive(pid)
+
+
+def job_born(pid):
+    """When the kernel says <pid> started (ps lstart, C locale), or "" — with the
+    pid, which process it is: a pid given to another process later reads otherwise."""
+    try:
+        out = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(int(pid))], capture_output=True, text=True,
+                             timeout=10, env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"}).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    return " ".join(out.split())
+
+
+class KeptJob(object):
+    """A service an earlier core started and this one took back by its own record
+    (BREAK-IT core-restart-doubles-service): not our child, so its end is polled
+    and its rc is not known (0, as a stand-in that outlived its core answers)."""
+
+    def __init__(self, pid, born):
+        self.pid, self.born, self.returncode = int(pid), born, None
+
+    def poll(self):
+        if self.returncode is None and not (sup.pid_alive(self.pid) and job_born(self.pid) == self.born):
+            self.returncode = 0
+        return self.returncode
+
+    def wait(self):
+        while self.poll() is None:
+            time.sleep(0.5)
+        return self.returncode
 
 
 def stray_copies(ent, held=()):
@@ -933,9 +966,7 @@ class Core(object):
         self.log(self.tl.uid, "run-as", a, "ok pid %d" % p.pid)
         self.send(conn, {"ok": True, "pid": p.pid})
         rc = p.wait()
-        with self.lock:
-            if self.jobs.get(key) is p:
-                del self.jobs[key]
+        self.jobs_drop(key, p)
         self.send(conn, {"exit": rc})
         return None
 
@@ -953,8 +984,68 @@ class Core(object):
         self.log(self.tl.uid, "run-as", a, "following pid %d" % old.pid)
         self.send(conn, {"ok": True, "pid": old.pid, "following": True})
         rc = old.wait()
+        self.jobs_drop((a["login"], a["job"]), old)
         self.send(conn, {"exit": rc})
         return None
+
+    # -- the services this core runs, on disk (BREAK-IT core-restart-doubles-service):
+    # a service has its own session and outlives the core — a restart of the core
+    # (every release that brings new core code) forgot it, the daemon's stop-as
+    # then stopped nothing and its next run-as started a second copy: one leaked
+    # generation per restart. <state>/core/jobs.json holds {login, job, pid, the
+    # kernel's start time} of each, written by the core alone; the next core takes
+    # back the one whose pid AND start time still match — never a process found by
+    # its argv. Only services: an account unit runs the release's own code and is
+    # replaced by the next start (stop_strays, #4231).
+    def jobs_file(self):
+        return os.path.join(self.p.core, "jobs.json")
+
+    def jobs_write(self):
+        """The record = every live service of the book. The caller holds self.lock."""
+        rec = {}
+        for (login, job), p in self.jobs.items():
+            born = getattr(p, "born", "")
+            if login != MACHINE and job.startswith("svc:") and born and p.poll() is None:
+                rec["%s\t%s" % (login, job)] = {"pid": p.pid, "born": born}
+        try:
+            os.makedirs(self.p.core, 0o700, exist_ok=True)
+            tmp = "%s.%d" % (self.jobs_file(), os.getpid())
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump(rec, f, sort_keys=True)
+            os.rename(tmp, self.jobs_file())
+        except OSError as e:
+            self.log(os.geteuid(), "jobs", None, "record not written: %s" % e)
+
+    def jobs_drop(self, key, p):
+        with self.lock:
+            if self.jobs.get(key) is p:
+                del self.jobs[key]
+                if key[1].startswith("svc:"):
+                    self.jobs_write()
+
+    def jobs_load(self):
+        """At start: the services an earlier core left running, taken back."""
+        path = self.jobs_file()
+        if not os.path.exists(path):
+            return
+        rec = sup.read_json(path, None) if sup.trusted(path) else None
+        if not isinstance(rec, dict):
+            self.log(os.geteuid(), "jobs", None, "record %s not read (not root's own, or not JSON) — nothing taken back" % path)
+            return
+        with self.lock:
+            for k, v in sorted(rec.items()):
+                login, _, job = k.partition("\t")
+                pid, born = (v.get("pid"), v.get("born")) if isinstance(v, dict) else (None, None)
+                if not (job.startswith("svc:") and isinstance(pid, int) and not isinstance(pid, bool) and pid > 1
+                        and isinstance(born, str) and born):
+                    continue
+                if sup.pid_alive(pid) and job_born(pid) == born:
+                    self.jobs[(login, job)] = KeptJob(pid, born)
+                    self.log(os.geteuid(), "jobs", None, "kept %s %s pid %d (an earlier core's, born %s)" % (login, job, pid, born))
+                else:
+                    self.log(os.geteuid(), "jobs", None, "dropped %s %s pid %d (gone, or not the process recorded)" % (login, job, pid))
+            self.jobs_write()
 
     def run_as_start(self, a, ent, key):
         """Popen <ent> as its login and book it — the caller holds self.lock."""
@@ -968,6 +1059,9 @@ class Core(object):
                              **sup.demote_kw(ent["account"], ent["uid"], ent["gid"], ent["home"]))
         fh.close()
         self.jobs[key] = p
+        if ent.get("service"):
+            p.born = job_born(p.pid)
+            self.jobs_write()
         return p
 
     def op_stop_as(self, conn, a):
@@ -978,6 +1072,8 @@ class Core(object):
         with self.lock:
             p = self.jobs.get((a["login"], a["job"]))
         stopped = stop_group(p.pid) if p is not None and p.poll() is None else False
+        if isinstance(p, KeptJob) and p.poll() is not None:
+            self.jobs_drop((a["login"], a["job"]), p)
         # and a copy an earlier core started (#4231): no book holds it, so before
         # this a login's session unit stopped for «no session» ran on for days
         strays = self.strays_of(a["login"], a["job"])
@@ -1441,6 +1537,8 @@ class Core(object):
             os.unlink(self.p.sock)
         except OSError:
             pass
+        # before the first request can arrive: what an earlier core left running
+        self.jobs_load()
         # bound and listening under a private name first, then renamed in: the path
         # never exists while a connect would be refused (issue #3793)
         tmp = "%s.%d" % (self.p.sock, os.getpid())

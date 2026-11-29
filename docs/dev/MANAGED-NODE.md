@@ -851,7 +851,7 @@ PR 永远不上自家机器。没有 `/var/db/fleet-node/ci.env` = 什么都不�
 
   | op | args | 做什么 |
   |---|---|---|
-  | `run-as` | login, job | 以该登录身份起它的一个任务：账号任务表（运行时的 launchd 模板）里的名字，或 `svc:<name>`（登记表）——从不收 argv；同一连接先回 `{"ok", "pid"}`，结束时回 `{"exit": rc}`；每个 (login, job) 一份——核心名下还在跑的常驻作业（服务、KeepAlive 单元）再起时跟随：回 `{"ok", "pid", "following": true}` 再回它的退出码，周期任务仍回 `{"error": "running"}`（BREAK-IT `service-running-reads-as-crashloop`） |
+  | `run-as` | login, job | 以该登录身份起它的一个任务：账号任务表（运行时的 launchd 模板）里的名字，或 `svc:<name>`（登记表）——从不收 argv；同一连接先回 `{"ok", "pid"}`，结束时回 `{"exit": rc}`；每个 (login, job) 一份——核心名下还在跑的常驻作业（服务、KeepAlive 单元）再起时跟随：回 `{"ok", "pid", "following": true}` 再回它的退出码，周期任务仍回 `{"error": "running"}`（BREAK-IT `service-running-reads-as-crashloop`）；核心起的服务记在 `<state>/core/jobs.json`（pid + 进程起始时刻），核心重启后按这份记录认回同一份、不起第二份（BREAK-IT `core-restart-doubles-service`） |
   | `stop-as` | login, job | 停核心自己起的那个任务（进程组 TERM，5 秒后 KILL） |
   | `exec-as` | login, argv | 以该登录身份跑一次，回 rc 与输出；argv[0] 必须是 `<current>/bin/` 下 root 的文件（runas.go prepCmd 的规矩搬进核心）。请求行随带调用方的 stdin / stdout / stderr（SCM_RIGHTS，恰好 3 个，#3669）时就在它们上跑：先回 `{ok, pid}`、结束回 `{exit}`，连接一断即停整个进程组 |
   | `kill` | pid | 只限受管登录的进程或核心自己的任务 |
