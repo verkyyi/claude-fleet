@@ -20,7 +20,10 @@ holds the wire half). The table, written here and nowhere else:
                           fleet-node-supervisor.py's `account_units` — never an
                           argv) or `svc:<name>` of its service register. Answers
                           {"ok", "pid"} at the start and {"exit": rc} at the end,
-                          on the same connection; one copy per (login, job)
+                          on the same connection; one copy per (login, job) — a
+                          resident one (service, KeepAlive unit) of the core's
+                          still running is followed ({"ok", "pid", "following"},
+                          then its exit), a periodic one answers {"error": "running"}
   stop-as  {login, job}   stop that job (its process group: TERM, 5 s, KILL)
   exec-as  {login, argv}  run argv as <login> and answer its rc + output; argv[0]
                           must be a file under <current>/bin/ (runas.go's
@@ -912,8 +915,8 @@ class Core(object):
         key = (a["login"], a["job"])
         with self.lock:
             old = self.jobs.get(key)
-            if old is not None and old.poll() is None:
-                return {"error": "running", "pid": old.pid}
+        if old is not None and old.poll() is None:
+            return self.run_as_again(conn, a, ent, old)
         if ent.get("keepalive"):
             # one copy of a resident unit (#4231): what an earlier core left running goes first
             n = stop_strays(ent, self.held())
@@ -922,17 +925,11 @@ class Core(object):
         with self.lock:
             old = self.jobs.get(key)
             if old is not None and old.poll() is None:
-                return {"error": "running", "pid": old.pid}
-            e = ent["env"]
-            if ent.get("service"):
-                sup.service_logdir(ent)
-                e = dict(e, **sup.service_creds(sup.Paths(), ent)[0])
-            fh = self.logfile(a["login"])
-            p = subprocess.Popen(sup.periodic_command(ent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=fh,
-                                 env=e, start_new_session=True, close_fds=True,
-                                 **sup.demote_kw(ent["account"], ent["uid"], ent["gid"], ent["home"]))
-            fh.close()
-            self.jobs[key] = p
+                p = None
+            else:
+                p = self.run_as_start(a, ent, key)
+        if p is None:
+            return self.run_as_again(conn, a, ent, old)
         self.log(self.tl.uid, "run-as", a, "ok pid %d" % p.pid)
         self.send(conn, {"ok": True, "pid": p.pid})
         rc = p.wait()
@@ -941,6 +938,37 @@ class Core(object):
                 del self.jobs[key]
         self.send(conn, {"exit": rc})
         return None
+
+    def run_as_again(self, conn, a, ent, old):
+        """A start of a job of mine that still runs. A resident one (a service, a
+        KeepAlive unit) is FOLLOWED — its pid, then its exit — as op_machine's is
+        (task APVZ): the daemon's stand-in for it went (KILLed; a stop-as that
+        never arrived at a daemon restart) and this is the daemon starting its
+        child again. Answered "running", the new stand-in exited rc 1 and the
+        daemon read a healthy service as one that would not start: a start a
+        minute for 11 days on a managed Mac (BREAK-IT
+        service-running-reads-as-crashloop). A periodic job stays one run."""
+        if not ent.get("keepalive"):
+            return {"error": "running", "pid": old.pid}
+        self.log(self.tl.uid, "run-as", a, "following pid %d" % old.pid)
+        self.send(conn, {"ok": True, "pid": old.pid, "following": True})
+        rc = old.wait()
+        self.send(conn, {"exit": rc})
+        return None
+
+    def run_as_start(self, a, ent, key):
+        """Popen <ent> as its login and book it — the caller holds self.lock."""
+        e = ent["env"]
+        if ent.get("service"):
+            sup.service_logdir(ent)
+            e = dict(e, **sup.service_creds(sup.Paths(), ent)[0])
+        fh = self.logfile(a["login"])
+        p = subprocess.Popen(sup.periodic_command(ent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=fh,
+                             env=e, start_new_session=True, close_fds=True,
+                             **sup.demote_kw(ent["account"], ent["uid"], ent["gid"], ent["home"]))
+        fh.close()
+        self.jobs[key] = p
+        return p
 
     def op_stop_as(self, conn, a):
         # only a job of this core's own book: a login being released (no longer

@@ -20,7 +20,9 @@ under a fake passwd); nothing touches /var, /Library or a real login.
      outside the table / an unmanaged login is refused; `call --follow` exits with
      the job's rc and a TERM to it stops the job; a resident job a killed core left
      running is stopped by the next core's run-as / stop-as — one copy, never two —
-     and `call` loads the wire alone, never the supervisor (issue #4231)
+     and `call` loads the wire alone, never the supervisor (issue #4231); a
+     resident job of the core's still running — its stand-in gone — is followed
+     by the next run-as (the same pid, then its exit), never answered "running"
   D  exec-as runs a file under <current>/bin as the login (rc + output); an argv[0]
      elsewhere (/bin/sh, a link out of bin/) is refused
   E  kill: a job of the core's, or a managed login's process; pid ≤ 1 and an
@@ -380,6 +382,36 @@ class C_RunAs(Sandbox):
         r = subprocess.run([sys.executable, "-X", "importtime", os.path.join(self.bin, "fleet-node-core.py"),
                             "call", "rollback"], env=self.env, capture_output=True, text=True, timeout=60)
         self.assertNotIn("fleet_node_supervisor", r.stderr)
+
+    def test_a_resident_job_still_running_is_followed(self):
+        # BREAK-IT service-running-reads-as-crashloop: the daemon's stand-in gone,
+        # the job alive in the core's book — the next start answered "running",
+        # the stand-in exited rc 1, and the daemon started it again every minute
+        with open(os.path.join(self.home, "loop.sh"), "w") as f:
+            f.write("#!/bin/bash\nwhile :; do sleep 1; done\n")
+        self.table([{"name": "loop", "keepalive": True, "argv": ["/bin/bash", "__HOME__/loop.sh"], "env": {}}])
+        self.serve()
+        args = json.dumps({"login": "alice", "job": "loop"})
+        stand, first = self.follow("run-as", args)
+        stand.kill()
+        stand.wait()
+        self.assertEqual(subprocess.call(["kill", "-0", str(first["pid"])]), 0, "the job went with its stand-in")
+        again, second = self.follow("run-as", args)
+        self.assertEqual((second.get("pid"), second.get("following")), (first["pid"], True), second)
+        time.sleep(0.5)
+        self.assertIsNone(again.poll(), "the stand-in of a running job exited")
+        self.assertEqual(self.log().count("following pid %d" % first["pid"]), 1, self.log())
+        # the job's real exit is the stand-in's; the start after it is a new copy
+        os.killpg(first["pid"], signal.SIGKILL)
+        self.assertEqual(again.wait(timeout=20), 128 + signal.SIGKILL)
+        third_stand, third = self.follow("run-as", args)
+        self.assertNotEqual(third["pid"], first["pid"])
+        self.assertNotIn("following", third)
+        # a TERM to a following stand-in stops the job, as the first one's does
+        third_stand.send_signal(signal.SIGTERM)
+        third_stand.wait(timeout=20)
+        self.assertTrue(until(10, lambda: subprocess.call(["kill", "-0", str(third["pid"])],
+                                                          stderr=subprocess.DEVNULL) != 0))
 
     def test_outside_the_account_table(self):
         self.serve()

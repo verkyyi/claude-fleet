@@ -3328,6 +3328,61 @@ class T_RootCore(H_Accounts):
         st = self.run_sup("status").stdout
         self.assertIn("core        serving", st)
 
+    def test_a_service_the_core_still_runs_is_followed(self):
+        # BREAK-IT service-running-reads-as-crashloop: the daemon restarted, its
+        # stand-in for a registered service gone, the service alive under the core.
+        # The core answered the next start "running": the new stand-in exited rc 1
+        # and the daemon started a healthy service again every minute, for good.
+        self.acct_table()
+        self.assertEqual(self.run_sup("account", "adopt", "alice").returncode, 0)
+        pids = os.path.join(self.d, "svc.pids")
+        sh = self.script("report.sh", "echo $$ >> %s\nwhile :; do sleep 1; done\n" % pids)
+
+        def jobs():
+            return [int(x) for x in slurp(pids).split()]
+
+        def reap():
+            for pid in jobs():
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        self.addCleanup(reap)
+        r = self.svc("add", "--login", "alice", "--name", "nightly-report", "--", "/bin/bash", sh)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        key = "svc:alice/nightly-report"
+        sup_err = os.path.join(self.d, "sup.err")
+        first = self.start(FLEET_NODE_BACKOFF_MAX="0.1")
+        self.assertTrue(until(10, lambda: self.child(key).get("pid") and jobs()), "the service never started")
+        stand, job = self.child(key)["pid"], jobs()[0]
+        self.assertNotEqual(stand, job, "the service did not go through the core")
+        # the daemon goes, and its stand-in with it: the service runs on under the core
+        first.kill()
+        first.wait()
+        os.kill(stand, signal.SIGKILL)
+        self.assertTrue(until(10, lambda: not fns.pid_alive(stand)))
+        self.assertTrue(fns.pid_alive(job), "the service went with its stand-in")
+        mark = len(slurp(sup_err))
+        self.start(FLEET_NODE_BACKOFF_MAX="0.1")
+        self.assertTrue(until(10, lambda: (self.state().get("supervisor") or {}).get("starts") == 2))
+        self.assertTrue(until(10, lambda: (self.child(key).get("pid") or stand) != stand), "never started again")
+        stand2 = self.child(key)["pid"]
+        time.sleep(1.5)   # a dozen turns of the old loop at this backoff
+        log = slurp(sup_err)[mark:]
+        self.assertEqual(log.count("child %s started" % key), 1, log)
+        self.assertNotIn("child %s exited" % key, log)
+        self.assertEqual((self.child(key)["pid"], self.child(key).get("restarts") or 0), (stand2, 0))
+        self.assertEqual(jobs(), [job], "a second copy of the running service")
+        self.assertTrue(fns.pid_alive(job))
+        self.assertEqual(self.corelog().count("following pid %d" % job), 1, self.corelog())
+        self.assertEqual(self.services()["nightly-report"]["status"], "running")
+        # a real exit afterwards IS restarted: a new copy, one restart booked
+        os.killpg(job, signal.SIGKILL)
+        self.assertTrue(until(15, lambda: len(jobs()) == 2), "the service that died was not started again")
+        self.assertNotEqual(jobs()[1], job)
+        self.assertTrue(until(5, lambda: self.child(key).get("restarts") == 1), self.child(key))
+        self.assertIn("child %s exited rc=%d" % (key, 128 + signal.SIGKILL), slurp(sup_err)[mark:])
+
     def test_machine_task_through_the_core(self):
         rt_bin = os.path.join(self.d, "rt", "bin")
         put(os.path.join(rt_bin, "fleet-memguard.sh"), "#!/bin/bash\necho \"mg $*\" >> %s/mg.log\n" % self.d, 0o755)

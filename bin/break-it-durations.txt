@@ -1,3 +1,4 @@
+# service-running-reads-as-crashloop: first cost from a local PASS wall time (1.3 s), until the next CI refresh.
 # idle-login-never-wakes: first cost from a local PASS wall time (held by name), until the next CI refresh.
 # guide-region-refused, guide-restore-over (FQAR): first costs guessed (both hold fleet-guide-region-selftest.sh by name), until the next CI refresh.
 # disk-gate-starves-park, native-worktree-pileup, cache-pileup: first costs from local selftest wall times (T1253), until the next CI refresh.
@@ -492,6 +493,7 @@
 1.4 service-login-moved
 0.5 service-orphan-holds-socket
 1.1 service-orphan-shell-holds-socket
+1.3 service-running-reads-as-crashloop
 0.1 services-elsewhere-rollback
 2.4 session-exit
 6.0 session-exited-transient
