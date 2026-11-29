@@ -320,7 +320,15 @@ fresh; launch FLEET_TOOL_YIELD=0 -- --agent claude x
 [ "$(cat "$WORK/prefix.claude")" = "|0" ] || fail "H FLEET_TOOL_YIELD=0 still set a prefix: [$(cat "$WORK/prefix.claude")]"
 fresh; launch CLAUDE_CODE_SHELL_PREFIX=/opt/mine.sh -- --agent claude x
 [ "$(cat "$WORK/prefix.claude")" = "/opt/mine.sh|" ] || fail "H the person's own prefix was replaced: [$(cat "$WORK/prefix.claude")]"
-ok "H Claude's commands go through fleet-tool-yield.sh; 0 or the person's own prefix: untouched"
+# a release dir is pruned once retired, a session's prefix is fixed for its life: when
+# ~/.claude/fleet is this very tree the prefix names that stable path, never the release
+fresh; ln -s "$INST" "$WORK/home/.claude/fleet"; launch -- --agent claude x
+[ "$(cat "$WORK/prefix.claude")" = "$WORK/home/.claude/fleet/bin/fleet-tool-yield.sh|background" ] \
+  || fail "H the prefix pinned the release dir, not ~/.claude/fleet: [$(cat "$WORK/prefix.claude")]"
+fresh; mkdir -p "$WORK/home/.claude/fleet/bin"; launch -- --agent claude x
+[ "$(cat "$WORK/prefix.claude")" = "$IBIN/fleet-tool-yield.sh|background" ] \
+  || fail "H ~/.claude/fleet is another tree, yet the prefix went there: [$(cat "$WORK/prefix.claude")]"
+ok "H Claude's commands go through fleet-tool-yield.sh (the stable ~/.claude/fleet path when it is this tree); 0 or the person's own prefix: untouched"
 case "${OSTYPE:-}" in darwin*) ;; *)
   base=$(ps -o nice= -p $$ | tr -d ' ')
   for a in $AGENTS; do
