@@ -25,6 +25,14 @@ contracts, 12 sweeps a minute.
   E. net     — FLEET_PARK_ORPHAN_SECS past: one sweep again; 0 = never skip.
   F. said    — the skip needs the sweep's OWN word: without wake/.orphans naming
                the contract (a revoke it could not finish) every pass sweeps.
+  G. cold    — no healthy session waits on the skipped sweep. A session holding a
+               timer contract is never cold-parked (bin/fleet-cleanup-idle.py cool():
+               «a park holding a timer contract stays warm» — the window stays), so
+               a contract with no window is a leftover or a window on its way back;
+               and the OLD 5 s sweep (FLEET_PARK_ORPHAN_SECS=0) fired nothing for
+               one either: tick stops at the missing window before it reads the
+               contract — no delivery, no launch, the contract byte for byte. The
+               moment the window is back the next pass sweeps (B).
 """
 import importlib.util
 import json
@@ -212,6 +220,32 @@ class Orphan(unittest.TestCase):
         self.assertEqual(self.passes(s, 2), 0)
         (self.conf / 'wake' / '.orphans').unlink()
         self.assertEqual(self.passes(s), 1, 'F: no word at all — swept')
+
+    def test_g_no_healthy_session_waits_on_the_skipped_sweep(self):
+        path = self.contract()
+        before = path.read_text()
+        # 1. the old clock, three sweeps over a due contract with no window: nothing fires
+        old = self.spinner(FLEET_PARK_ORPHAN_SECS='0')
+        self.assertEqual(self.passes(old, 3), 3)
+        self.assertEqual(path.read_text(), before, 'G: the old sweep never touched a windowless contract')
+        gate_dir = self.conf / 'session-gate' / FID     # fleet_session_gate.fid_dir: its deliveries and seeds
+        self.assertEqual(sorted(p.name for p in gate_dir.glob('*')) if gate_dir.exists() else [], [],
+                         'G: …and delivered nothing')
+        self.assertEqual(self.said(), [FID], 'G: every one of those sweeps stopped at the missing window')
+        # 2. a parked window that holds a contract is kept warm: cool() leaves the window
+        idle = module('orphan_idle', 'fleet-cleanup-idle.py')
+        win = self.tm('new-window', '-d', '-P', '-F', '#{window_id}', '-t', self.label + ':', '-n', 'parked', 'sleep 300')
+        self.tm('set-option', '-w', '-t', win, '@fleet_id', FID)
+        with patch.dict(os.environ, self.env, clear=True):
+            c = idle.Cleaner.__new__(idle.Cleaner)
+            c.why = ''
+            with patch.object(idle.Cleaner, 'park_live', return_value=False):
+                self.assertFalse(c.cool(win, {'@fleet_id': FID, '@worktree': ''}), 'G: a park with a timer contract is not cooled')
+        self.assertEqual(c.why, 'timer')
+        self.assertIn(win, self.tm('list-windows', '-t', self.label, '-F', '#{window_id}').split(), 'G: its window stays')
+        # 3. …so its timer is swept on the 5 s clock, the new spinner included
+        s = self.spinner()
+        self.assertEqual(self.passes(s, 3), 3, 'G: a contract with a window — every pass sweeps')
 
 
 if __name__ == '__main__':
