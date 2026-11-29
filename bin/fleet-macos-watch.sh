@@ -95,9 +95,9 @@ printf '%s\n' "$$" > "$lock/pid"
 trap 'rm -rf "${lock:?}" 2>/dev/null' EXIT
 [ "$dry" = 1 ] || printf '%s\n' "$t" > "$stamp"
 
-# Completed non-PR runs, newest first: id<TAB>head_sha<TAB>conclusion<TAB>event<TAB>created_at.
+# Completed non-PR runs, newest first: id<TAB>head_sha<TAB>conclusion<TAB>event<TAB>run_attempt<TAB>created_at.
 rows=$(gh api "repos/$repo/actions/workflows/$WF/runs?branch=$BRANCH&status=completed&per_page=50" \
-         --jq '.workflow_runs[] | [(.id|tostring), .head_sha, (.conclusion // ""), .event, (.created_at // "")] | @tsv' 2>/dev/null)
+         --jq '.workflow_runs[] | [(.id|tostring), .head_sha, (.conclusion // ""), .event, ((.run_attempt // 1)|tostring), (.created_at // "")] | @tsv' 2>/dev/null)
 rc=$?
 [ "$rc" -eq 0 ] || { log "could not read the $WF runs"; exit 2; }
 rows=$(printf '%s\n' "$rows" | awk -F'\t' 'NF >= 4 && $4 !~ /^pull_request/ && $3 != "skipped" && $3 != "cancelled"')
@@ -105,23 +105,45 @@ rows=$(printf '%s\n' "$rows" | awk -F'\t' 'NF >= 4 && $4 !~ /^pull_request/ && $
 
 # A run's BSD verdict from its macOS shard jobs: prints `green`, or `red` and then
 # one "<job id><TAB><name>" line per failed shard; nothing = no verdict.
-mac_verdict() {
-  gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" \
-      --jq '.jobs[] | [(.id|tostring), (.conclusion // ""), .name] | @tsv' 2>/dev/null |
+#
+# A COMPLETED run's jobs do not change (a re-run is a new attempt of the same id),
+# so the answer GitHub gave for <run id>-<attempt> is kept ($slug.verdict.<id>-<attempt>)
+# and the next read does not ask again: a red streak N runs long was N + 1 calls
+# every FLEET_MACOS_WATCH_SECS, for good — now one (the list) until a new run
+# completes. Only an answer gh gave (exit 0) is kept, an empty one included (no
+# macOS job ran: no verdict, for good); a read that failed is asked again. --dry-run
+# keeps nothing. The files of runs the walk no longer reaches are dropped.
+mac_verdict() {   # <run id> [<attempt>] → the verdict in $v (no subshell: the cache is a builtin read)
+  local id="$1" key="$1-${2:-}" raw rc f
+  v=''
+  case "$key" in *[!0-9-]*) key='' ;; esac
+  f="$SD/$slug.verdict.$key"
+  if [ -n "$key" ] && [ -f "$f" ]; then
+    IFS= read -r -d '' v < "$f"
+    kept="$kept $key "
+    return 0
+  fi
+  raw=$(gh api "repos/$repo/actions/runs/$id/jobs?per_page=100" \
+      --jq '.jobs[] | [(.id|tostring), (.conclusion // ""), .name] | @tsv' 2>/dev/null); rc=$?
+  v=$(printf '%s\n' "$raw" |
     awk -F'\t' 'NF >= 3 && $3 ~ /^macOS( \/)? shard / {
         n++
         if ($2 == "failure" || $2 == "timed_out") bad = bad $1 "\t" $3 "\n"
         else if ($2 == "success") ok++
       }
-      END { if (bad != "") printf "red\n%s", bad; else if (n && ok == n) print "green" }'
+      END { if (bad != "") printf "red\n%s", bad; else if (n && ok == n) print "green" }')
+  if [ "$rc" -eq 0 ] && [ -n "$key" ] && [ "$dry" = 0 ]; then
+    printf '%s' "$v" > "$f.$$" 2>/dev/null && mv -f "$f.$$" "$f" 2>/dev/null
+    kept="$kept $key "
+  fi
 }
 
 walk="${FLEET_MACOS_WATCH_WALK:-25}"; case "$walk" in ''|*[!0-9]*|0) walk=25 ;; esac
-rid='' rsha='' jobs='' start='' seen=0 reds=0 nights=0 gone=''
-while IFS=$'\t' read -r id sha _ ev _; do
+rid='' rsha='' jobs='' start='' seen=0 reds=0 nights=0 gone='' kept='' v=''
+while IFS=$'\t' read -r id sha _ ev att _; do
   [ -n "$id" ] || continue
   seen=$((seen + 1)); [ "$seen" -le "$walk" ] || break
-  v=$(mac_verdict "$id")
+  mac_verdict "$id" "$att"
   case "$v" in
     green*) [ -z "$rid" ] && { gone=$id; break; }
             break ;;                       # the streak's first red is the one before it
@@ -136,6 +158,14 @@ $rows
 EOF
 # a night is a scheduled run; a streak of dispatches alone counts its runs
 [ "$nights" -gt 0 ] || nights=$reds
+# the kept answers of runs this walk did not reach are of no further use
+if [ "$dry" = 0 ]; then
+  for f in "$SD/$slug.verdict."*; do
+    [ -f "$f" ] || continue
+    case "$f" in *.verdict.*.*) rm -f "$f"; continue ;; esac      # a writer's leftover
+    case "$kept" in *" ${f##*.verdict.} "*) ;; *) rm -f "$f" ;; esac
+  done
+fi
 
 alert="${FLEET_MACOS_ALERT_CMD:-$BIN/fleet-alerts.sh}"
 push="${FLEET_MACOS_NOTIFY_CMD:-${FLEET_NOTIFY_CMD:-}}"

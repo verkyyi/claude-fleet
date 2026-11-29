@@ -888,25 +888,68 @@ restore_watch() {
 # workflow (selftests-macos.yml, the nightly full run since #4663) and bin/fleet-stable.sh is read (business repos never are); throttled inside the
 # watcher (FLEET_MACOS_WATCH_SECS); FLEET_MACOS_WATCH=0 turns it off. Each fleet
 # in a subshell, so one conf never colours the next; detached, a read is network.
+# The tick itself costs one `date` while nothing can be due (macos_watch_due): the
+# last fan-out left `global/macos-watch/.scan` — when it ran, then one
+# `<slug>\t<FLEET_MACOS_WATCH_SECS>` line per repo it handed to the watcher — and
+# until one of THOSE repos' stamps is an interval old (5 s of slack: the watcher's
+# own clock decides, as before) no conf is loaded, no repo listed, no watcher
+# started. It was ~40 forks a tick per login for an answer read once in ten
+# minutes — and the same again on a login that hosts no such repo at all, which
+# now looks once an interval (so a repo that newly carries the workflow is first
+# read ≤ FLEET_MACOS_WATCH_SECS later, not ≤ one tick; a red run's alert keeps its
+# bound). A watcher that did not stamp (the previous one still holds the lock, no
+# gh) leaves its stamp old: fanned out again next tick, as before.
+macos_watch_due() {   # <state dir> <now> → 0 fan out · 1 nothing can be due yet
+  local sd="$1" now="$2" every line t0='' slug secs last n=0
+  every="${FLEET_MACOS_WATCH_SECS:-600}"; case "$every" in ''|*[!0-9]*) every=600 ;; esac
+  [ -r "$sd/.scan" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ -z "$t0" ]; then
+      t0="$line"; case "$t0" in ''|*[!0-9]*) return 0 ;; esac
+      continue
+    fi
+    slug="${line%%$'\t'*}"; secs="${line#*$'\t'}"
+    [ -n "$slug" ] || continue
+    case "$secs" in ''|*[!0-9]*) return 0 ;; esac
+    n=$((n + 1)); last=''
+    [ -r "$sd/$slug.stamp" ] && IFS= read -r last < "$sd/$slug.stamp"
+    case "$last" in ''|*[!0-9]*) return 0 ;; esac
+    [ $((now - last)) -lt $((secs - 5)) ] || return 0
+  done < "$sd/.scan"
+  [ -n "$t0" ] || return 0
+  [ "$n" -gt 0 ] || [ $((now - t0)) -lt "$every" ] || return 0
+  return 1
+}
 macos_watch() {
   [ "${FLEET_MACOS_WATCH:-1}" = 0 ] && return 0
   [ -f "$BIN/fleet-macos-watch.sh" ] || return 0
   type fleet_load_conf >/dev/null 2>&1 || return 0
-  local s
-  for s in $(fleet_sockets 2>/dev/null); do
-    [ -f "$(fleet_conf_file "$s")" ] || continue
-    ( ( fleet_load_conf "$s" >/dev/null 2>&1
-      [ "${FLEET_MACOS_WATCH:-1}" = 0 ] && exit 0
-      fleet_repos "$s" | while IFS= read -r r; do
-        [ -n "$r" ] || continue
-        ( fleet_load_repo_conf "$s" "$r" >/dev/null 2>&1
-          main="${FLEET_MAIN:-}"
-          [ -n "$main" ] && [ -f "$main/.github/workflows/${FLEET_MACOS_WORKFLOW:-selftests-macos.yml}" ] && [ -f "$main/bin/fleet-stable.sh" ] || exit 0
-          out=$(bash "$BIN/fleet-macos-watch.sh" --repo "$r" --session "$s" 2>&1)
-          [ -z "$out" ] || { mkdir -p "$GDIR" 2>/dev/null
-            printf '%s %s %s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$s" "$r" "${out//$'\n'/ | }" >> "$GDIR/macos-watch.log" 2>/dev/null; } )
-      done ) & ) 2>/dev/null
-  done
+  local s sd="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/global/macos-watch" now scan
+  now="${EPOCHSECONDS:-}"; [ -n "$now" ] || now=$(date +%s)
+  macos_watch_due "$sd" "$now" || return 0
+  mkdir -p "$sd" 2>/dev/null
+  scan="$sd/.scan.$$"
+  ( ( printf '%s\n' "$now" > "$scan" 2>/dev/null
+    for s in $(fleet_sockets 2>/dev/null); do
+      [ -f "$(fleet_conf_file "$s")" ] || continue
+      ( fleet_load_conf "$s" >/dev/null 2>&1
+        [ "${FLEET_MACOS_WATCH:-1}" = 0 ] && exit 0
+        fleet_repos "$s" | while IFS= read -r r; do
+          [ -n "$r" ] || continue
+          ( fleet_load_repo_conf "$s" "$r" >/dev/null 2>&1
+            main="${FLEET_MAIN:-}"
+            [ -n "$main" ] && [ -f "$main/.github/workflows/${FLEET_MACOS_WORKFLOW:-selftests-macos.yml}" ] && [ -f "$main/bin/fleet-stable.sh" ] || exit 0
+            [ "${FLEET_MACOS_WATCH:-1}" = 0 ] && exit 0     # this repo's conf turned it off: the watcher would leave at once
+            # the watcher's own slug (fleet_slug) and interval: what macos_watch_due reads back
+            if type fleet_slug >/dev/null 2>&1; then slug=$(fleet_slug "$r"); else slug="${r//\//-}"; fi
+            secs="${FLEET_MACOS_WATCH_SECS:-600}"; case "$secs" in ''|*[!0-9]*) secs=600 ;; esac
+            printf '%s\t%s\n' "$slug" "$secs" >> "$scan" 2>/dev/null
+            out=$(bash "$BIN/fleet-macos-watch.sh" --repo "$r" --session "$s" 2>&1)
+            [ -z "$out" ] || { mkdir -p "$GDIR" 2>/dev/null
+              printf '%s %s %s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$s" "$r" "${out//$'\n'/ | }" >> "$GDIR/macos-watch.log" 2>/dev/null; } )
+        done )
+    done
+    mv -f "$scan" "$sd/.scan" 2>/dev/null ) & ) 2>/dev/null
   return 0
 }
 
