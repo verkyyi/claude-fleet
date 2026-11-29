@@ -32,6 +32,11 @@
 #                                                   overlays/prod (only RWX OSS claims) when FLEET_DEPLOY_K8S lays it here
 #   hub-shape-extra-volume                          .github/actions/hub-release/release.sh shape (the data disk is
 #                                                   the claim mounted at /data, not any PVC)
+#   box-pressure-evicts-hub                         deploy/k8s/overlays/aws-k3s (priorityclasses.yaml, the hub's,
+#                                                   the credential proxy's and the provisioner's priorityClassName),
+#                                                   extras/managed-node/render.py (--ops / --door --priority-class;
+#                                                   a person's pod names none), deploy/aws/README.md
+#   cluster-ops-oom                                 extras/managed-node/render.py (ops_resources: fleet-ops' ceiling)
 #   hub-read-refused-silent                         bin/fleet-account.sh (quota_budget_json), fleet-lib.sh
 #   report-expired-unseen                           bin/fleet-peer-queue.sh (note · stale · drain), fleet-peer-hand.py,
 #                                                   fleet-report-parent.sh (the QUEUED row's `report`)
@@ -436,6 +441,109 @@ PY2
     esac
   done
   WHAT='滚动形态 + 一块 RWX 额外卷读作 mode=postgres；挂 /data 的那块才是数据盘；单份形态的四条拒绝、滚动形态的拒绝照旧'
+  SECS=$(since "$t0")
+}
+
+# ---- box-pressure-evicts-hub (2026-11-26): the one-node k3s box ran short of
+# disk and the kubelet evicted every pod, the hub with the people's pods — no
+# pod named a PriorityClass, so nothing ranked the hub above them. The box's
+# render must rank them: every Deployment it applies names a class of the same
+# render, above 0, never the global default (a person's pod would take it),
+# preempting (a hub pod that must be placed again on a full node does not wait
+# behind people's pods), the hub's above the control services'; render.py's
+# fleet-ops and door take the class by flag, the README's commands pass it (a
+# re-render must not drop it), and a person's pod never names one.
+drill_box_pressure_evicts_hub() {
+  CAP=30; local t0 o="$ROOT/deploy/k8s/overlays/aws-k3s" rp="$ROOT/extras/managed-node/render.py" r out k
+  local img="example/image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  t0=$(now)
+  if command -v kubectl >/dev/null 2>&1 && r=$(kubectl kustomize "$o" 2>/dev/null); then
+    out=$(printf '%s\n' "$r" | python3 -c '
+import re, sys
+docs = [d for d in re.split(r"(?m)^---\s*$", sys.stdin.read()) if d.strip()]
+def one(rx, d):
+    m = re.search(rx, d, re.M)
+    return m.group(1) if m else ""
+classes, deps = {}, {}
+for d in docs:
+    kind, name = one(r"^kind: (\S+)", d), one(r"^  name: (\S+)", d)
+    if kind == "PriorityClass":
+        classes[name] = (int(one(r"^value: (\d+)", d) or 0), one(r"^preemptionPolicy: (\S+)", d), one(r"^globalDefault: (\S+)", d))
+    elif kind == "Deployment":
+        deps[name] = one(r"^      priorityClassName: (\S+)", d)
+want = ("ccquota-hub", "fleet-credproxy", "fleet-provisioner")
+for n in want:
+    if n not in deps:
+        sys.exit("the render has no Deployment %s" % n)
+for n, c in sorted(deps.items()):
+    if not c:
+        sys.exit("Deployment %s names no PriorityClass: under node pressure it is evicted with the people\x27s pods" % n)
+    if c not in classes:
+        sys.exit("Deployment %s names PriorityClass %s, which the render does not make (the pod would be refused)" % (n, c))
+    v, pre, glob = classes[c]
+    if v <= 0:
+        sys.exit("PriorityClass %s is %d: not above a person\x27s pod (0)" % (c, v))
+    if glob == "true":
+        sys.exit("PriorityClass %s is the global default: every person\x27s pod would take it" % c)
+    if pre == "Never":
+        sys.exit("PriorityClass %s never preempts: on a full node its pod waits behind the people\x27s pods" % c)
+hub = classes[deps["ccquota-hub"]][0]
+for n in want[1:]:
+    if classes[deps[n]][0] >= hub:
+        sys.exit("%s is not below the hub (%d >= %d)" % (n, classes[deps[n]][0], hub))
+print(deps["fleet-credproxy"])
+' 2>&1) || { WHY="$out"; return 1; }
+  else
+    # no kubectl here: the sources say the same (the PR check renders them)
+    grep -q '^  - priorityclasses.yaml$' "$o/kustomization.yaml" 2>/dev/null \
+      && grep -q '^      priorityClassName: fleet-hub$' "$o/hub/deployment-env.yaml" \
+      && grep -q '^      priorityClassName: fleet-control$' "$o/workers/credproxy/deployment-env.yaml" \
+      && grep -q 'path: /spec/template/spec/priorityClassName' "$o/workers/kustomization.yaml" \
+      || { WHY="the box's overlay ranks nothing above the people's pods (no PriorityClass on the hub / credential proxy / provisioner)"; return 1; }
+    out=fleet-control
+  fi
+  for k in "--ops drill-cluster" "--door"; do
+    # shellcheck disable=SC2086  # two words on purpose
+    r=$(python3 "$rp" $k --image "$img" --hub https://hub.example.com --priority-class "$out" 2>&1) \
+      || { WHY="render.py $k --priority-class $out failed: $(printf '%s' "$r" | tail -1)"; return 1; }
+    case "$r" in *"\"priorityClassName\": \"$out\""*) ;; *) WHY="render.py $k drops --priority-class"; return 1 ;; esac
+    # shellcheck disable=SC2086
+    r=$(python3 "$rp" $k --image "$img" --hub https://hub.example.com 2>&1) || { WHY="render.py $k failed"; return 1; }
+    case "$r" in *priorityClassName*) WHY="render.py $k names a PriorityClass a cluster without one would refuse"; return 1 ;; esac
+  done
+  r=$(python3 "$rp" --image "$img" --hub https://hub.example.com --storage-class local-path --user-pod u-drill1 \
+        --login fleetu7 --uid 10002 --cred-central http://fleet-credproxy.fleet-workers.svc.cluster.local \
+        --priority-class "$out" 2>&1) || { WHY="render.py --user-pod failed: $(printf '%s' "$r" | tail -1)"; return 1; }
+  case "$r" in *priorityClassName*) WHY="a person's pod names a PriorityClass: nothing is ranked above it any more"; return 1 ;; esac
+  [ "$(grep -c -- "--priority-class $out" "$ROOT/deploy/aws/README.md")" -ge 2 ] \
+    || { WHY="deploy/aws/README.md's fleet-ops / door commands do not pass --priority-class $out: the next re-render drops it"; return 1; }
+  WHAT="盒子的渲染：入口、凭据代理、provisioner 各带优先级类（入口最高、不是全局默认、可抢占），render.py 的 fleet-ops / 门按参数带上、README 的命令带着；个人 pod 不带（默认 0）"
+  SECS=$(since "$t0")
+}
+
+# ---- cluster-ops-oom (2026-11-26..28): fleet-ops — the one link every
+# provisioning ticket rides — was OOM-killed at its 256Mi ceiling three days
+# running while sitting near 196 Mi when healthy. Its ceiling leaves room over
+# that; its request (what the node is charged) stays small.
+drill_cluster_ops_oom() {
+  CAP=20; local t0 r out
+  t0=$(now)
+  r=$(python3 "$ROOT/extras/managed-node/render.py" --ops drill-cluster --hub https://hub.example.com \
+        --image "example/image@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" 2>&1) \
+    || { WHY="render.py --ops failed: $(printf '%s' "$r" | tail -1)"; return 1; }
+  out=$(printf '%s' "$r" | python3 -c '
+import json, sys
+res = json.load(sys.stdin)["items"][0]["spec"]["template"]["spec"]["containers"][0]["resources"]
+def mi(q):
+    return int(q[:-2]) * (1024 if q.endswith("Gi") else 1)
+lim, req = mi(res["limits"]["memory"]), mi(res["requests"]["memory"])
+if lim < 392:
+    sys.exit("fleet-ops is capped at %d Mi: under twice the ~196 Mi it uses when healthy (it was OOM-killed at 256)" % lim)
+if req > 128:
+    sys.exit("fleet-ops requests %d Mi: the node is charged for more than an idle one uses" % req)
+print("%d %d" % (req, lim))
+' 2>&1) || { WHY="$out"; return 1; }
+  WHAT="fleet-ops 的内存上限 ${out#* }Mi（健康时约 196 Mi 的两倍以上），请求 ${out% *}Mi 不变"
   SECS=$(since "$t0")
 }
 

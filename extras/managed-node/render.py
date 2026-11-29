@@ -889,8 +889,20 @@ DOOR_LOGS = '1Gi'
 DOOR_EPHEMERAL = {'requests': '2Gi', 'limits': '6Gi'}
 
 
+def _priority(pod_spec, priority_class):
+    """`pod_spec` naming the cluster's PriorityClass for its control services
+    (--priority-class; '' = none, the pod at the default 0, byte for byte). A
+    person's pod never gets one: it is what these are ranked above."""
+    if priority_class:
+        if not re.fullmatch(r'[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?', priority_class) \
+                or priority_class.startswith('system-'):
+            raise ValueError('--priority-class is a PriorityClass of your own (a-z 0-9 - .), not %r' % priority_class)
+        pod_spec['priorityClassName'] = priority_class
+    return pod_spec
+
+
 def door_resources(image, hub, namespace='fleet-workers', replicas=2, entry_spec='slb.s1.small',
-                   pull_secrets=('acr-pull',), entry_host='', server='openssh'):
+                   pull_secrets=('acr-pull',), entry_host='', server='openssh', priority_class=''):
     """The door: its LoadBalancer Service (22022 alone, externalTrafficPolicy
     Local — the client's own address for PerSourcePenalties and the record) and
     its Deployment. No disk, no login, no Kubernetes credential. entry_host is
@@ -952,7 +964,7 @@ def door_resources(image, hub, namespace='fleet-workers', replicas=2, entry_spec
         {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': meta,
          'spec': {'replicas': replicas, 'revisionHistoryLimit': 2,
                   'selector': {'matchLabels': {'fleet/role': 'door'}},
-                  'template': {'metadata': {'labels': labels}, 'spec': {
+                  'template': {'metadata': {'labels': labels}, 'spec': _priority({
                       'serviceAccountName': SA_DOOR,
                       'automountServiceAccountToken': False, 'enableServiceLinks': False,
                       'terminationGracePeriodSeconds': 30,
@@ -964,7 +976,8 @@ def door_resources(image, hub, namespace='fleet-workers', replicas=2, entry_spec
                       'containers': [container],
                       'volumes': [{'name': 'state', 'emptyDir': {'sizeLimit': DOOR_STATE}},
                                   {'name': 'logs', 'emptyDir': {'sizeLimit': DOOR_LOGS}},
-                                  {'name': 'secret', 'secret': {'secretName': DOOR_SECRET, 'defaultMode': 0o400}}]}}}},
+                                  {'name': 'secret', 'secret': {'secretName': DOOR_SECRET, 'defaultMode': 0o400}}]},
+                      priority_class)}}},
     ]
 
 
@@ -991,7 +1004,8 @@ OPS_SECURITY = {'runAsNonRoot': True, 'runAsUser': OPS_UID, 'runAsGroup': OPS_UI
 CLUSTER_RE = r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
 
 
-def ops_resources(image, hub, cluster, namespace='fleet-workers', provisioner='', pull_secrets=('acr-pull',)):
+def ops_resources(image, hub, cluster, namespace='fleet-workers', provisioner='', pull_secrets=('acr-pull',),
+                  priority_class=''):
     """fleet-ops: one Deployment (one replica, Recreate — two would be two ops
     links for one cluster). Nothing listens; it only dials the hub."""
     if not image or not hub or not cluster:
@@ -1023,7 +1037,11 @@ def ops_resources(image, hub, cluster, namespace='fleet-workers', provisioner=''
            'CCQUOTA_TOKEN_FD=3 exec %s agent --state /work/state --sources claude' % OPS_CCQUOTA)
     container = {
         'name': 'ops', 'image': image, 'command': ['/bin/sh', '-ec', run], 'env': env,
-        'resources': {'requests': {'cpu': '20m', 'memory': '64Mi'}, 'limits': {'cpu': '500m', 'memory': '256Mi'}},
+        # 512Mi, not 256Mi (2026-11-29): on the one-node k3s cluster the agent
+        # sits near 196 Mi when healthy and was OOM-killed at 256Mi three days
+        # running — and every provisioning ticket rides this one link. The
+        # request stays 64Mi: a limit charges the node nothing.
+        'resources': {'requests': {'cpu': '20m', 'memory': '64Mi'}, 'limits': {'cpu': '500m', 'memory': '512Mi'}},
         'securityContext': OPS_SECURITY,
         'volumeMounts': [{'name': 'work', 'mountPath': '/work'}, {'name': 'tmp', 'mountPath': '/tmp'},
                          {'name': 'secret', 'mountPath': '/run/fleet-ops', 'readOnly': True}],
@@ -1032,7 +1050,7 @@ def ops_resources(image, hub, cluster, namespace='fleet-workers', provisioner=''
         {'apiVersion': 'apps/v1', 'kind': 'Deployment', 'metadata': meta,
          'spec': {'replicas': 1, 'revisionHistoryLimit': 2, 'strategy': {'type': 'Recreate'},
                   'selector': {'matchLabels': {'app.kubernetes.io/name': 'fleet-ops'}},
-                  'template': {'metadata': {'labels': labels}, 'spec': {
+                  'template': {'metadata': {'labels': labels}, 'spec': _priority({
                       # the hub knows this link by the cluster's name (opsFor)
                       'hostname': cluster,
                       'serviceAccountName': SA_OPS,
@@ -1044,7 +1062,8 @@ def ops_resources(image, hub, cluster, namespace='fleet-workers', provisioner=''
                       'volumes': [{'name': 'work', 'emptyDir': {}},
                                   {'name': 'tmp', 'emptyDir': {}},
                                   {'name': 'secret', 'secret': {'secretName': OPS_SECRET, 'defaultMode': 0o440,
-                                                                'items': [{'key': 'token', 'path': 'token'}]}}]}}}},
+                                                                'items': [{'key': 'token', 'path': 'token'}]}}]},
+                      priority_class)}}},
     ]
 
 
@@ -1388,6 +1407,9 @@ if __name__ == '__main__':
     p.add_argument('--door-replicas', type=int, default=2)
     p.add_argument('--door-server', default='openssh', choices=('openssh', 'ccquota'),
                    help="the door's listener: openssh (the jump account) or ccquota (`ccquota door`: one address routed by username, A5SQ)")
+    p.add_argument('--priority-class', default='', metavar='NAME',
+                   help="--door / --ops: the pods' priorityClassName — a PriorityClass the cluster already has "
+                        "(deploy/k8s/overlays/aws-k3s/priorityclasses.yaml: fleet-control); default none")
     p.add_argument('--ops', default='', metavar='CLUSTER',
                    help="the cluster's one fleet-ops, named as the hub knows the cluster (#3734)")
     p.add_argument('--provisioner', default='', metavar='URL',
@@ -1440,12 +1462,13 @@ if __name__ == '__main__':
         if args.door:
             items = door_resources(args.image, args.hub, args.namespace, args.door_replicas, args.entry_lb_spec,
                                    pull_secrets=args.pull_secrets or ['acr-pull'], entry_host=args.entry_host,
-                                   server=args.door_server)
+                                   server=args.door_server, priority_class=args.priority_class)
             print(json.dumps({'apiVersion': 'v1', 'kind': 'List', 'items': items}, indent=2))
             raise SystemExit(0)
         if args.ops:
             items = ops_resources(args.image, args.hub, args.ops, args.namespace, args.provisioner,
-                                  pull_secrets=args.pull_secrets or ['acr-pull'])
+                                  pull_secrets=args.pull_secrets or ['acr-pull'],
+                                  priority_class=args.priority_class)
             print(json.dumps({'apiVersion': 'v1', 'kind': 'List', 'items': items}, indent=2))
             raise SystemExit(0)
         if args.svc_run:

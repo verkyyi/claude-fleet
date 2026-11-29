@@ -52,12 +52,24 @@ in-cluster roads it needs: the credential proxy and the hub's Service.
 people at once:
 
 - **Fit.** 10 pods × 3 GiB requested = 30 GiB, 10 × 0.5 vCPU = 5 vCPU; the core
-  (two hubs, two proxies, two provisioners, traefik, cert-manager, k3s) asks for
-  about 2.5 GiB and 0.6 vCPU. An m7g.xlarge (≈ 14.5 GiB / 3.9 vCPU allocatable)
-  schedules **3** people's pods at that size. For 10 at once: r7g.2xlarge
-  (8 vCPU / 64 GiB, ≈ $313) — or keep the box and lower the promise
-  (`USER_POD_REQUESTS=cpu=250m,memory=1Gi` fits 10 on the m7g.xlarge; the ceiling
+  asks for about 1.0 GiB and 1.4 vCPU — two hubs 1000m / 512Mi (500m / 256Mi
+  each, `overlays/aws-k3s/hub/deployment-env.yaml`), two proxies 100m / 128Mi,
+  two provisioners 20m / 64Mi, fleet-ops 20m / 64Mi, two doors 100m / 128Mi,
+  and k3s' own (coredns, metrics-server) about 200m / 140Mi. An m7g.xlarge
+  (≈ 14.5 GiB / 3.9 vCPU allocatable) schedules **4** people's pods at that
+  size (a pod is its request + 50m / 64Mi for its sshd). For 10 at once:
+  r7g.2xlarge (8 vCPU / 64 GiB, ≈ $313) — or keep the box and lower the promise
+  (`USER_POD_REQUESTS=cpu=250m,memory=1Gi` fits **8** on the m7g.xlarge — CPU is
+  what runs out: 2.46 vCPU left ÷ 300m; memory would hold 12; the ceiling
   stays 2 vCPU / 6 GiB, so idle people cost little and busy ones share).
+- **Who goes first.** `overlays/aws-k3s/priorityclasses.yaml`: the hub
+  (`fleet-hub`) above the control services (`fleet-control`: the credential
+  proxy, the provisioner, fleet-ops, the door) above people's pods (none, 0).
+  Under node pressure the kubelet evicts in that order from the bottom; on a
+  node whose requests are full, a hub or control pod that must be placed
+  preempts a person's pod — so past the fit above, a hub release (its surge pod
+  asks for 500m) puts one person's pod back in the queue. Keep 0.5 vCPU of
+  requests free (`kubectl describe node | grep -A8 'Allocated resources'`).
 - **Architecture.** m7g is arm64. The hub image builds for arm64 as is (its
   Dockerfile cross-compiles), but **the managed-node image is amd64-only**
   (`extras/managed-node/Dockerfile` fetches the amd64 Go, kubectl and aliyun
@@ -156,10 +168,11 @@ ACK (docs/dev/MANAGED-LINUX.md «fleet-ops», «The door», «Spare pods»):
 # fleet-ops: the cluster's link to the hub (a join code from the hub's admin page)
 kubectl -n fleet-workers create secret generic fleet-ops --from-literal=token="$TOKEN"
 python3 extras/managed-node/render.py --ops aws-k3s --image "$MANAGED_NODE_IMAGE" \
-  --hub https://core.tokenman.io --pull-secret ecr-pull | kubectl apply -f -
+  --hub https://core.tokenman.io --pull-secret ecr-pull --priority-class fleet-control | kubectl apply -f -
 # the door (k3s' servicelb binds 22022 on the box)
 python3 extras/managed-node/render.py --door --image "$MANAGED_NODE_IMAGE" \
-  --hub https://core.tokenman.io --pull-secret ecr-pull --entry-host core.tokenman.io | kubectl apply -f -
+  --hub https://core.tokenman.io --pull-secret ecr-pull --entry-host core.tokenman.io \
+  --priority-class fleet-control | kubectl apply -f -
 # the hub's settings: fleet.clusters=aws-k3s, fleet.spares=on (the admin page or PUT /v1/fleet/settings)
 ```
 

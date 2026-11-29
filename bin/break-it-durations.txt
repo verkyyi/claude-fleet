@@ -49,6 +49,7 @@
 0.2 board-plan-facts
 0.5 bootstrap-abroad
 3.0 bootstrap-reaches-github
+0.9 box-pressure-evicts-hub
 0.9 break-pane
 0.3 brew-keg-700
 1.5 broken-hook-maintenance
@@ -87,6 +88,7 @@
 3.5 client-update-deletes-foreign
 1.0 client-update-silent-fail
 0.9 client-verify-no-ccquota
+0.1 cluster-ops-oom
 0.1 cluster-pod-claude-leak
 0.1 cluster-pod-gone-held
 0.1 cluster-reading-wrong-pod
@@ -693,3 +695,4 @@
 0.1 node-identity-device-road
 0.1 node-identity-machine-report
 # wait-prefilter-misses-window: first cost from a local PASS wall time (holds fleet-wait-reeval-prefilter-selftest.sh by name), until the next CI refresh.
+# box-pressure-evicts-hub, cluster-ops-oom: first costs from local PASS wall times (0.9 s, 0.1 s), until the next CI refresh.

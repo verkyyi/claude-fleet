@@ -1,0 +1,48 @@
+# One node holds the hub, the worker-side control services and every person's
+# pod (u-<nonce>). A person's pod names no PriorityClass (render.py sets none),
+# so it runs at the default 0; these two put what everybody depends on above it.
+#
+#   fleet-hub      the hub (fleet-hub/ccquota-hub)
+#   fleet-control  fleet-workers' control services: the credential proxy and the
+#                  provisioner (this overlay), fleet-ops and the door
+#                  (render.py --ops / --door --priority-class fleet-control)
+#
+# What a priority changes on this box:
+#   - node pressure (disk, memory): among pods in the same «over its request»
+#     bucket the kubelet evicts the lowest priority first — people's pods, then
+#     the control services, the hub last. 2026-11-26: with no class anywhere,
+#     disk pressure evicted every pod, the hub included. A priority orders the
+#     eviction; it does not stop one when the pressure does not go away.
+#   - scheduling: pending pods are placed highest priority first, so after a
+#     reboot or an eviction the hub and the control services take their room
+#     before the people's pods do.
+#   - preemption (PreemptLowerPriority, deliberately): on a node whose requests
+#     are full, a hub or control pod that has to be placed again — its own
+#     restart, a release's surge pod — makes the scheduler evict the fewest,
+#     lowest-priority pods that free the room: a person's pod, which keeps its
+#     home (a claim) and waits Pending. With `Never` that hub pod would wait
+#     behind them instead, which on one node is the hub down for everybody. The
+#     hub is above fleet-control so the victim is never chosen the other way
+#     round; a hub pod preempts a control service only when no set of people's
+#     pods is enough.
+#
+# Far below system-cluster-critical (2000000000): k3s' own (coredns, traefik,
+# metrics-server) and the node's static pods still come first. Neither is the
+# global default — a pod gets one only by naming it.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: fleet-hub
+value: 1000000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "The hub: evicted last under node pressure, placed first, may preempt people's pods on a full node."
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: fleet-control
+value: 900000
+globalDefault: false
+preemptionPolicy: PreemptLowerPriority
+description: "fleet-workers' control services (credential proxy, provisioner, fleet-ops, the door): above people's pods, below the hub."
