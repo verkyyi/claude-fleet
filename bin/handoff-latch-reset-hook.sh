@@ -1,26 +1,18 @@
 #!/bin/sh
-# handoff-latch-reset-hook.sh — clear the auto-handoff debounce latch AND stamp the
+# handoff-latch-reset-hook.sh — clear the handoff latch AND stamp the
 # deterministic fresh-session marker at a session boundary (issues #330, #345).
 # Wired to the Claude Code `SessionStart` hook.
 #
 # Three jobs, in order (the third — recording the pane's session id for
 # crash-restore, issue #1296 — is at the bottom):
 #
-# 1. RESET THE LATCH (unconditional). The Stop hook (bin/set-claude-state.sh) sets
-#    @handoff_armed=1 the first time it nudges a pane to run /fleet-handoff, and
-#    SKIPS while the latch is set — without it the nudge would re-fire every turn
-#    until the context actually drops (a loop), because arming the handoff doesn't
-#    lower the context; only the post-turn /clear does. A SessionStart is exactly
-#    the boundary that ends that high-context session:
-#      • the auto-handoff cycle's /clear fires SessionStart(source=clear) on the SAME
-#        pane — the fresh, low-context session must be able to earn a future nudge;
-#      • a crash-restore / fresh startup also begins a new session, and @handoff_armed
-#        is a tmux WINDOW option that outlives the claude process — a stale latch left
-#        by a crash would otherwise wedge auto-handoff off forever.
-#    So we clear it UNCONDITIONALLY (every session boundary is a clean slate). After a
-#    /clear the context is low anyway, so re-nudging can't happen until it climbs back.
+# 1. RESET THE LATCH (unconditional). @handoff_armed is a tmux WINDOW option that
+#    outlives the claude process; the Stop hook's auto-handoff nudge used to set it
+#    (retired — nothing sets it now), and an agent switch still waits on a window
+#    that carries it (the adapter's `armed_cycle`). Every session boundary is a
+#    clean slate, so a stamp left by an older release never wedges a switch.
 #
-# 2. STAMP THE FRESH-SESSION MARKER (source=clear ONLY). The auto-handoff cycle
+# 2. STAMP THE FRESH-SESSION MARKER (source=clear ONLY). The handoff cycle
 #    (bin/fleet-handoff-cycle.sh §4) used to CONFIRM that its /clear landed by
 #    screen-scraping the live TUI (capture-pane for `❯`/`>`/banner text) — brittle,
 #    TUI-version-dependent, and race-prone (~50% of cycles failed to confirm, #345).
@@ -33,13 +25,12 @@
 #    We stamp on `clear` ONLY (not startup/resume/compact) — those are not the
 #    cycle's /clear and must never be mistaken for a confirmed clear.
 #    On `clear` we ALSO unset @ctx_pct (issue #571): it is the percentage of the
-#    session that just ended, and until the fresh TUI's statusline re-stamps it any
-#    Stop in the gap read "73%" against a 9% session and re-nudged — a loop.
+#    session that just ended, and until the fresh TUI's statusline re-stamps it
+#    every reader in the gap saw "73%" against a 9% session.
 #
 # A HEADLESS claude (`claude -p`: the Stop-hook classifier, a worker's own helper)
-# is not this pane's session (issue #571) — its SessionStart used to clear the
-# pane's latch on EVERY classification, which is what let one pane be re-nudged at
-# every Stop. Same discriminator as bin/set-claude-state.sh: only the TUI (`cli`)
+# is not this pane's session (issue #571) — its SessionStart must not touch the
+# pane's stamps. Same discriminator as bin/set-claude-state.sh: only the TUI (`cli`)
 # owns the pane; anything else exits before touching it.
 #
 # Testable seam: FLEET_LATCH_RESET_SOURCE overrides the stdin source (the selftest
@@ -84,11 +75,10 @@ case "$sid" in
   *) sid='' ;;
 esac
 
-# A fresh context — the handoff cycle's /clear, a manual /clear, a new startup —
-# starts the compaction count over (issue #1316). A compact keeps counting (that
-# IS one) and a resume continues the same conversation, so neither touches it.
-# The hub's context warning (issue #1319) goes with it: a fresh context is no
-# longer at the line, and the dash should not keep `⚠ ctx` until the next Stop.
+# compat-1v: 下一批删 — @compact_count (the in-place compaction count) and
+# @ctx_warn (the hub's context warning) were stamps of the retired automatic
+# context layer; a window opened under an older release may still carry them, and
+# a fresh context drops them.
 case "$src" in clear|startup)
   tmux set-window-option -u -t "$TMUX_PANE" @compact_count 2>/dev/null || true
   tmux set-window-option -u -t "$TMUX_PANE" @ctx_warn 2>/dev/null || true ;;
@@ -99,8 +89,8 @@ if [ "$src" = "clear" ]; then
   now=$(date +%s 2>/dev/null || echo 0)
   tmux set-window-option -t "$TMUX_PANE" @handoff_cleared_at "$now" 2>/dev/null || true
   # …and drop the STALE context stamp (issue #571): @ctx_pct is still the OLD
-  # session's percentage until the fresh TUI re-stamps it. Unset ⇒ the Stop hook
-  # reads -1 ⇒ no nudge until this session has actually been measured.
+  # session's percentage until the fresh TUI re-stamps it. Unset ⇒ unmeasured
+  # until this session has actually been measured.
   tmux set-window-option -u -t "$TMUX_PANE" @ctx_pct 2>/dev/null || true
 fi
 

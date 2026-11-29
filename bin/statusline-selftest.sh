@@ -15,15 +15,9 @@
 #      unchanged @ctx_limit / @model; a model without an effort level UNSETS
 #      @effort; a payload with no model touches neither @model nor @effort; no
 #      context_window touches no @ctx_*
-#   D  @ctx_band follows the fleet's handoff lines, read from the conf layers the
-#      cheap way: nothing set → the 80 default, 65/80 (#1571); 0 → 50/80;
-#      FLEET_AUTO_HANDOFF_PCT from the environment,
-#      then the install's fleet.conf, then $FLEET_CONF_DIR/fleet.settings, then
-#      THIS fleet's fleets/<sess>/conf (legacy <sess>.conf) — each winning over
-#      the previous, quotes + trailing comments stripped, another fleet's overlay
-#      ignored; FLEET_AUTO_HANDOFF_TOKENS wins over the % key, converted against
-#      context_window_size rounded up (#1317), and falls back to the % key when
-#      the payload carries no size
+#   D  @ctx_band is two fixed advisory lines, 50 = watch and 80 = handoff; the
+#      retired FLEET_AUTO_HANDOFF_PCT / _TOKENS — in the environment, the
+#      install's fleet.conf, fleet.settings or this fleet's overlay — move nothing
 #   E  outside tmux: no stdout, no tmux call, exit 0; no jq on PATH: exit 0, silent
 #   F  odd payloads ({} / "weird" rate_limits / a string effort or model / not
 #      JSON) exit 0 with no stdout, no stderr and no @rl stamp
@@ -146,37 +140,15 @@ expect() { # <want> <pct> [size] [VAR=val …]
 }
 expect ok 49;  expect watch 50;  expect watch 79;  expect handoff 80
 st_pass "D nothing set: advisory 50 / 80 bands, no automatic handoff policy"
-expect ok 49 200000 FLEET_AUTO_HANDOFF_PCT=0; expect watch 50 200000 FLEET_AUTO_HANDOFF_PCT=0; expect handoff 80 200000 FLEET_AUTO_HANDOFF_PCT=0
-st_pass "D auto-handoff 0: the 50 / 80 fallback bands"
-expect handoff 30 200000 FLEET_AUTO_HANDOFF_PCT=30; expect watch 15 200000 FLEET_AUTO_HANDOFF_PCT=30; expect ok 14 200000 FLEET_AUTO_HANDOFF_PCT=30
-st_pass "D the environment is the floor: PCT=30 → 15 / 30"
+expect ok 49 200000 FLEET_AUTO_HANDOFF_PCT=30; expect watch 50 200000 FLEET_AUTO_HANDOFF_PCT=30; expect handoff 80 200000 FLEET_AUTO_HANDOFF_PCT=30
+st_pass "D a retired FLEET_AUTO_HANDOFF_PCT in the environment moves nothing"
 printf 'FLEET_AUTO_HANDOFF_PCT=60\n' > "$WORK/inst/fleet.conf"
-expect ok 44; expect watch 45; expect handoff 60
-expect ok 30 200000 FLEET_AUTO_HANDOFF_PCT=30
-st_pass "D the install's fleet.conf (60) wins over the environment"
 printf '# x\nexport FLEET_AUTO_HANDOFF_PCT="70"   # quoted, exported, commented\n' > "$WORK/cfg/fleet.settings"
-expect ok 54; expect watch 55; expect watch 69; expect handoff 70
-st_pass "D fleet.settings (70) wins over fleet.conf; quotes + comment stripped"
-printf "FLEET_AUTO_HANDOFF_PCT='90'\n" > "$WORK/cfg/fleets/fleet-y/conf"
-expect handoff 70
-st_pass "D another fleet's overlay (fleet-y) is ignored"
-printf "FLEET_AUTO_HANDOFF_PCT='50'\n" > "$WORK/cfg/fleets/fleet-x/conf"
-expect ok 34; expect watch 35; expect handoff 50
-st_pass "D this fleet's fleets/fleet-x/conf (50) wins over fleet.settings"
-rm "$WORK/cfg/fleets/fleet-x/conf"; printf 'FLEET_AUTO_HANDOFF_PCT=40\n' > "$WORK/cfg/fleet-x.conf"
-expect ok 24; expect watch 25; expect handoff 40
-rm "$WORK/cfg/fleet-x.conf"
-st_pass "D a legacy <sess>.conf overlay counts too"
-printf 'FLEET_AUTO_HANDOFF_PCT=50\nFLEET_AUTO_HANDOFF_TOKENS=120000\n' > "$WORK/cfg/fleets/fleet-x/conf"
-expect ok 44; expect watch 45; expect watch 59; expect handoff 60
-expect handoff 50 -                                   # no size in the payload → the % key
-expect handoff 12 1000000; expect watch 1 1000000; expect ok 0 1000000   # 120k of a 1M window = 12 (warn floors at 1)
-printf 'FLEET_AUTO_HANDOFF_TOKENS=100001\n' > "$WORK/cfg/fleets/fleet-x/conf"
-expect watch 50; expect handoff 51                    # rounded UP, as set-claude-state.sh does
-printf 'FLEET_AUTO_HANDOFF_TOKENS=900000\n' > "$WORK/cfg/fleets/fleet-x/conf"
-expect watch 99; expect handoff 100                   # clamped to 100
+printf "FLEET_AUTO_HANDOFF_PCT='40'\nFLEET_AUTO_HANDOFF_TOKENS=20000\n" > "$WORK/cfg/fleets/fleet-x/conf"
+expect ok 49; expect watch 50; expect watch 79; expect handoff 80
+expect ok 12 1000000; expect watch 50 -
 rm -f "$WORK/cfg/fleets/fleet-x/conf" "$WORK/cfg/fleet.settings" "$WORK/inst/fleet.conf"
-st_pass "D FLEET_AUTO_HANDOFF_TOKENS wins over the % key, converted against the window size"
+st_pass "D the retired keys in fleet.conf / fleet.settings / the fleet overlay move nothing: still 50 / 80"
 
 # --- E: no bus ------------------------------------------------------------------
 : > "$TMUXLOG"
@@ -242,11 +214,9 @@ FAKE_CUR="$CUR_MOD" feed -- rl5h=37.5 rl7d=12.9 rl_reset5=1 rl_reset7=2
 grep -q '@rl5h 37 ; set-window-option -t %1 @rl7d 12 ; ' "$TMUXLOG" || st_fail "G: decimal rl % must floor" "$(log)"
 FAKE_CUR="$CUR_MOD" feed -- rl5h=37
 [ "$(calls)" = 0 ] || st_fail "G: one rate-limit window alone must stamp nothing" "$(log)"
-# band lines are the same file's: this fleet's overlay moves the mod's band too
-printf "FLEET_AUTO_HANDOFF_PCT='50'\n" > "$WORK/cfg/fleets/fleet-x/conf"
-FAKE_CUR="$CUR_MOD" feed -- ctx_pct=36 ctx_limit=200000
-grep -q '@ctx_band watch' "$TMUXLOG" || st_fail "G: the overlay's 50 line must put 36 in watch on the mod path" "$(log)"
-rm -f "$WORK/cfg/fleets/fleet-x/conf"
+# the band lines are the same fixed two on the mod path
+FAKE_CUR="$CUR_MOD" feed -- ctx_pct=56 ctx_limit=200000
+grep -q '@ctx_band watch' "$TMUXLOG" || st_fail "G: 56 must be in watch on the mod path" "$(log)"
 st_pass "G mod feed: only what changed, absent keys left alone, model alone unsets effort, same rounding + band lines"
 
 # no jq on PATH: the mod path still stamps (the jq gate is the Claude path's); outside tmux: silent
@@ -296,15 +266,13 @@ grep -Eq "^set-window-option -t %1 @ctx_pct 40 ; set-window-option -t %1 @ctx_li
   || st_fail "H: the codex chain must stamp ctx (+ left, @ctx_src codex, ts) → model/effort, no @rl*" "$(log)"
 codex ctx_pct=40 ctx_limit=300000 model=gpt-6-astra effort=high
 grep -Eq '^set-window-option -t %1 @ctx_pct 40 ; set-window-option -t %1 @ctx_limit 300000 ; ' "$TMUXLOG" || st_fail "H: the ctx_ spellings feed the codex path too" "$(log)"
-# unchanged: nothing; the band follows this fleet's handoff line like every feeder's
+# unchanged: nothing; the band is the same fixed two lines as every feeder's
 CUR_CODEX="- - 40${US}300000${US}ok${US}gpt-6-astra${US}high${US}codex${US}60${US}$NOWTS"
 FAKE_CUR="$CUR_CODEX" codex pct=40 limit=300000 model=gpt-6-astra effort=high
 [ "$(calls)" = 0 ] || st_fail "H: an unchanged codex reading must write nothing" "$(log)"
-printf "FLEET_AUTO_HANDOFF_PCT='50'\n" > "$WORK/cfg/fleets/fleet-x/conf"
 FAKE_CUR="$CUR_CODEX" codex pct=52 limit=300000
-grep -Eq "^set-window-option -t %1 @ctx_pct 52 ; set-window-option -t %1 @ctx_band handoff ; set-window-option -t %1 @ctx_left 48 ; set-window-option -t %1 @ctx_ts $TS\$" "$TMUXLOG" \
-  || st_fail "H: a codex measurement alone: pct + band (this fleet's 50 line) + left + ts, model/effort untouched" "$(log)"
-rm -f "$WORK/cfg/fleets/fleet-x/conf"
+grep -Eq "^set-window-option -t %1 @ctx_pct 52 ; set-window-option -t %1 @ctx_band watch ; set-window-option -t %1 @ctx_left 48 ; set-window-option -t %1 @ctx_ts $TS\$" "$TMUXLOG" \
+  || st_fail "H: a codex measurement alone: pct + band + left + ts, model/effort untouched" "$(log)"
 # a model with no effort (the hook could not read one) unsets @effort, as the other feeders do
 FAKE_CUR="$CUR_CODEX" codex model=gpt-6-sol
 [ "$(log)" = 'set-window-option -t %1 @model gpt-6-sol ; set-window-option -u -t %1 @effort' ] \

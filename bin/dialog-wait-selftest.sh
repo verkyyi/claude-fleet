@@ -72,7 +72,7 @@ st() { tf display-message -p -t "$PANE" '#{@claude_state}/#{@claude_needs}'; }
 hook() {  # hook <verb> [payload] [--via mod]
   local verb=$1 payload=${2:-} via=${3:-}
   printf '%s' "$payload" | env TMUX="$TMUXV" TMUX_PANE="$PANE" HOME="$WORK/home" CLAUDE_CODE_ENTRYPOINT=cli \
-    FLEET_AUTO_HANDOFF_PCT=0 sh "$BIN/set-claude-state.sh" $via "$verb" >/dev/null 2>&1
+    sh "$BIN/set-claude-state.sh" $via "$verb" >/dev/null 2>&1
 }
 next=$(( $(date +%s) + 1200 ))
 tf set-window-option -t "$PANE" @cc_session_id "$SID"

@@ -7,12 +7,9 @@
 #      0 ran · 3 no mod (FLEET_MOD=0 / stale beat / no pane / no socket) ·
 #      4 never taken → cancelled, so a late mod can never run it · 5 refused ·
 #      6 taken, not done · 2 usage. The post itself is the documented JSON.
-#   C  bin/fleet-compact-send.sh: mod alive → `/compact …` posted, ZERO send-keys,
-#      `via mod` logged; no mod → today's exact keystrokes (Escape · text · Enter),
-#      `via send-keys` logged.
 #
 # (bin/fleet-handoff-selftest.sh's VIA-MOD legs and bin/fleet-model-switch-
-# selftest.sh's mod leg cover the other two callers.) Hermetic: a fake tmux on
+# selftest.sh's mod leg cover the callers.) Hermetic: a fake tmux on
 # PATH answers the reads from files and records every send-keys; no tmux server
 # is touched.
 set -uo pipefail
@@ -20,7 +17,7 @@ set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
 LIB="$BIN/fleet-lib.sh"
-for f in "$LIB" "$BIN/fleet-session-command.sh" "$BIN/fleet-compact-send.sh"; do
+for f in "$LIB" "$BIN/fleet-session-command.sh"; do
   [ -f "$f" ] || { printf 'selftest: %s missing\n' "$f" >&2; exit 2; }
 done
 
@@ -45,12 +42,9 @@ case "\${1:-}" in
     case "\$args" in
       *pane_id*)        cat "$WORK/pane" 2>/dev/null ;;
       *@mod_alive*)     cat "$WORK/alive" 2>/dev/null ;;
-      *@compact_stage*) cat "$WORK/stage" 2>/dev/null ;;
       *@claude_state*)  printf 'done\n' ;;
       *window_id*)      printf '@7\n' ;;
     esac ;;
-  set-window-option)
-    case "\$args" in *@compact_stage*compacting*) printf 'compacting\n' > "$WORK/stage" ;; esac ;;
 esac
 exit 0
 EOF
@@ -145,31 +139,5 @@ st_pass "H 2: usage"
 sc --  --socket fleet-x %7 /clear; rc=$?
 [ "$rc" = 4 ] || st_fail "H: --socket must address the same inbox (got $rc)"
 st_pass "H --socket: an outside caller lands in the same <label>/<pane> inbox"
-
-# --- C: fleet-compact-send.sh, both paths ---------------------------------------
-compact() {   # compact — run the sender against the fake pane
-  # shellcheck disable=SC2046  # word-split on purpose: one variable name per word
-  ( unset $(env | sed -n 's/^\(FLEET_[A-Za-z0-9_]*\)=.*/\1/p')
-    export PATH="$WORK/fakebin:$PATH" FLEET_CONF_DIR="$WORK/conf" TMUX="/tmp/tmux-1/fleet-x,1,0"
-    export FLEET_COMPACT_SEND_GRACE=0 FLEET_HANDOFF_DEFER_SECS=0 FLEET_HANDOFF_LOG_DIR="$WORK/logs"
-    export FLEET_MOD_TAKE_SECS=1 FLEET_MOD_DONE_SECS=1
-    sh "$BIN/fleet-compact-send.sh" %7 /tmp/map.md ) >/dev/null 2>&1
-}
-fresh; printf 'prep\n' > "$WORK/stage"; : > "$INJECT"; mod ok
-compact
-unmod
-[ -s "$INJECT" ] && st_fail "C: with the mod alive NOTHING may be typed" "$(cat "$INJECT")"
-grep -q '"cmd": "/compact"' "$TOOK" && grep -q 'RECOVERY MAP' "$TOOK" && grep -q '/tmp/map.md' "$TOOK" \
-  || st_fail "C: the mod must take /compact with the keep-the-map instruction" "$(cat "$TOOK")"
-tail -1 "$WORK/logs/compact-send.log" | grep -q '/compact via mod' || st_fail "C: the log must say via mod" "$(cat "$WORK/logs/compact-send.log")"
-[ "$(cat "$WORK/stage")" = compacting ] || st_fail "C: the stage must still flip to compacting first"
-st_pass "C mod alive: /compact posted with the map instruction, zero send-keys, 'via mod' logged"
-
-printf '%s\n' "$(( $(date +%s) - 600 ))" > "$WORK/alive"; printf 'prep\n' > "$WORK/stage"; : > "$INJECT"
-compact
-want=$(printf '%s\n' 'send-keys -t %7 Escape' "send-keys -t %7 -l -- /compact Keep the fleet RECOVERY MAP verbatim (issue, branch, PR, done, in progress, next steps); it is also saved at /tmp/map.md" 'send-keys -t %7 Enter')
-[ "$(cat "$INJECT")" = "$want" ] || st_fail "C: no mod must type exactly today's three keystrokes" "$(cat "$INJECT")"
-tail -1 "$WORK/logs/compact-send.log" | grep -q '/compact via send-keys' || st_fail "C: the log must say via send-keys"
-st_pass "C no mod: today's keystrokes byte for byte (Escape · text · Enter), 'via send-keys' logged"
 
 printf 'fleet-session-command-selftest: %d passed\n' "$pass"

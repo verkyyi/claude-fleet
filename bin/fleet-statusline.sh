@@ -227,7 +227,7 @@ if [ "$MODE" = off ]; then
     printf 'fleet-statusline: REFUSED — FLEET_MOD=0 on this login: the status line is the only measurement bus (--force to drop it anyway)\n' >&2; exit 1
   fi
   if [ "$N_BLIND" -gt 0 ] && [ "$FORCE" = 0 ]; then
-    printf 'fleet-statusline: REFUSED — %s of %s Claude window(s) are not fed by the mod and would go blind (no context %%, no model, no auto-handoff):\n' "$N_BLIND" "$N_WIN" >&2
+    printf 'fleet-statusline: REFUSED — %s of %s Claude window(s) are not fed by the mod and would go blind (no context %%, no model):\n' "$N_BLIND" "$N_WIN" >&2
     for b in ${BLIND[@]+"${BLIND[@]}"}; do
       IFS="$TAB" read -r s n w <<EOF
 $b

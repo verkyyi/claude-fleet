@@ -84,13 +84,9 @@ CODEX_HOME; the fresh conversation and manual recovery recipe use that home.
 The rollout, index and uncommitted files remain available. A missing or stale
 identity never selects a Claude transcript or another Codex session.
 
-`FLEET_AUTO_HANDOFF_PCT` also applies to Codex but defaults to 0 / off: native
-Agent compaction is the normal context-management path. Explicit manual transfer
-does not require enabling auto-handoff. At a clean Stop above an explicitly configured
-threshold, the hook requests notes and this native command; the new launch clears
-the nudge latch. A failed after-turn transfer also releases that latch when the
-same Codex launcher and session are still alive, allowing the next clean Stop to
-retry. A replacement session's latch is never cleared. It never sends Claude's
+Native Agent compaction is the normal context-management path for Codex too;
+nothing requests this transfer by itself (the `FLEET_AUTO_HANDOFF_PCT` nudge is
+retired). A manual transfer never sends Claude's
 slash command to Codex. An active Fleet
 loop keeps its recorded schedule across the cycle; a paused or ambiguous loop
 must be resolved first. Loop dispatch waits while a handoff is pending.

@@ -30,7 +30,7 @@
 | 会话恢复与事件记录（`fleet-codex-session.py`、`fleet-emit.sh`、`handoff-latch-reset-hook.sh`、`fleet_loop_mark.py`、历史/退出/压缩钩子） | 核心 | 维持会话身份、连续性和生命周期；本批不拆执行会话的恢复与合并流程。 |
 | 操作者设备位置（`mod/fleet/hooks/where.ts` / `bin/fleet-where-hook.sh`） | 核心 | 发起人 2026-10-15 拍板 5：保留「你在哪台设备」，让会话知道当前设备及打开网页、接收文件等能力。 |
 | 压缩后任务恢复（`bin/refocus-hook.sh`） | 核心 | 只在执行会话压缩后补回任务说明，保证原任务持续执行（EPIC #4322 统计口径）。 |
-| 上下文阈值自动干预（Stop 中的 auto-handoff / compact-prep） | 按需 | 原生 Agent 默认负责压缩；Fleet 的两个百分比阈值默认 0，不自动写恢复图、输入 `/compact` 或切换会话。显式百分比/Token 配置保留，手动交接、跨节点迁移和任务归属恢复仍属核心。源码候选已改，尚未发布。 |
+| 上下文阈值自动干预（Stop 中的 auto-handoff / compact-prep / hub 提醒） | 移除 | 已完成：原生 Agent 负责压缩；Fleet 不再自动写恢复图、输入 `/compact`、提示交接或提醒 hub。旧配置键（`FLEET_AUTO_HANDOFF_*`、`FLEET_COMPACT_PREP_*`、`FLEET_COMPACT_MAX`、`FLEET_COMPACT_RESUME`、`FLEET_HUB_CTX_ACTION`）不再读取，`fleet-conf.sh migrate` 把它们注释掉。手动交接、原生压缩前后的存档与恢复（PreCompact / refocus）、跨节点迁移和任务归属恢复仍属核心。 |
 | 登录说明规则块（`CLAUDE.md` / `AGENTS.md` 的 `fleet:agent-defaults` 块） | 移除 | 不再默认写入或检查；已有块原样保留，用户可用 `fleet-agent-defaults.py strip` 按需删除。执行会话仍由技能携带规则，守卫照常生效（#3125）。 |
 | 命令误操作守卫（`hooks/bash-guard.py` 的删除、强推、广域信号检查） | 核心 | 防止共享宿主上的误操作；不能替代进程或账号隔离。 |
 | 执行会话守卫（`bash-guard.py` 的 tmux/桥接规则、`base-readonly-guard.py`） | 核心 | 基础检出只读和跨会话协作边界保持；嵌套原生 Worktree 只按 Git 根/common directory/注册反向指针验证当前目录，不按目录名前缀放行，不增加创建或清理所有者。`fleet-hooks-emit.sh --target codex-managed` 从既有表生成两项已审阅 Codex 守卫的原生配置，不新增策略引擎。候选生成不等于在线安装，旧入口保留。 |

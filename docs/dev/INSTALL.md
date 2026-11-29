@@ -49,7 +49,7 @@ login is one fleet; a shared login gives everyone one quota record.
 | Several repos per fleet (`bin/fleet-repo.sh`, issue #788/#795) | `fleet-repo.sh add <owner/repo> [<checkout>] [--base <b>]` registers another repo with a fleet (clone-or-reuse, overlay at `fleets/<sess>/repos/<slug>.conf`); its tasks are hub records (`T<n>`) — the repo holds only code and PRs; who runs its tasks is not the repo's but the login's person's (`FLEET_TASK_AUTHORITY` in fleet.conf [node], switched by `fleet-repo.sh authority`, issue #4901), so `add` writes no authority line; `dash-repo-add.sh` is a popup over the same `add` that asks only `owner/name` (#1103); `list` / `remove [--force]`; `fold <old-fleet> --into <fleet> [--dry-run] [--wait]` moves a whole one-repo fleet in and archives its conf (#796). Nothing to install and no switch to set — a fleet with no overlay behaves exactly as before. Once 2+ repos are hosted, sessions carry `@repo` (the task list groups and badges by it; window names stay bare), and the hub opens in `$HOME`. Proven by `bin/multirepo-e2e-selftest.sh` | git (+ gh to clone) |
 | Fleet commands (optional) | repo-shipped `/skill`s (`commands/`) — fleet-aware slash commands, appended to `~/.claude/commands/` | claude |
 | Fleet skills (optional) | repo-shipped base **skills** (`skills/<name>/` dirs — SKILL.md plus any supporting files) a fleet command or the agent delegates to — e.g. `/fleet-handoff` runs the base `handoff` skill verbatim; `epic-page` ships the `template.html` both EPIC pages render into (issue #809); installed into `~/.claude/skills/` and mirrored into each known `$CODEX_HOME/skills/` whole-dir, marker-gated (`<!-- fleet skill -->` in the SKILL.md) so a personal skill is never clobbered | claude / codex |
-| Status line (optional) | `conf/statusline.sh` — the Claude Code status line as the fleet's measurement bus (issue #1452): it prints nothing, and stamps the context % + window size (`@ctx_pct` / `@ctx_limit` / `@ctx_band` — the auto-handoff nudge, `fleet-context.sh`), the model + effort level (`@model` / `@effort`) and the account's rate limits (`@rl*`) onto the pane's tmux window on every render; the client's top line shows `剩余 62% · Opus 5.5 · high` on its right from those stamps (`bin/fleet-topbar.py`, issue #2717). Wired **install-time only** by pointing `settings.json`'s `statusLine` at the **live-install** path `~/.claude/fleet/conf/statusline.sh`, so improvements flow through `land → /fleet-sync-install` with no copy step. jq-gated — inert without `jq`. NOT auto-wired on sync; opt-in per install (see step 8b). The fleet mod feeds the same script from inside the session (`--from mod`, issue #1459), so once every window carries the mod the key can be dropped — `bin/fleet-statusline.sh off`, step 8c — and the blank bottom row goes with it | jq (soft) |
+| Status line (optional) | `conf/statusline.sh` — the Claude Code status line as the fleet's measurement bus (issue #1452): it prints nothing, and stamps the context % + window size (`@ctx_pct` / `@ctx_limit` / `@ctx_band` — `fleet-context.sh`), the model + effort level (`@model` / `@effort`) and the account's rate limits (`@rl*`) onto the pane's tmux window on every render; the client's top line shows `剩余 62% · Opus 5.5 · high` on its right from those stamps (`bin/fleet-topbar.py`, issue #2717). Wired **install-time only** by pointing `settings.json`'s `statusLine` at the **live-install** path `~/.claude/fleet/conf/statusline.sh`, so improvements flow through `land → /fleet-sync-install` with no copy step. jq-gated — inert without `jq`. NOT auto-wired on sync; opt-in per install (see step 8b). The fleet mod feeds the same script from inside the session (`--from mod`, issue #1459), so once every window carries the mod the key can be dropped — `bin/fleet-statusline.sh off`, step 8c — and the blank bottom row goes with it | jq (soft) |
 
 ### 纯客户端装哪些后台（issue #3534）
 
@@ -255,23 +255,18 @@ runs with the other interval daemons in step 6.
    tmux and always exit 0, so they are safe to add globally.
    The `SessionStart` array also fires
    `handoff-latch-reset-hook.sh` (issue #330):
-   it clears the `@handoff_armed` auto-handoff debounce latch at every session
-   boundary and, on a `/clear`, drops the stale `@ctx_pct` of the session that just
-   ended (issue #571). Both hooks exit untouched for a **headless** `claude -p`
-   child (`CLAUDE_CODE_ENTRYPOINT≠cli`) — not the pane's session — and the nudge
-   is **held** while a client is typing at that window (`FLEET_HANDOFF_DEFER_SECS`,
-   default 30 s; 0 = off). That latch is set by the `Stop` hook's **auto-handoff nudge**: when
-   `FLEET_AUTO_HANDOFF_PCT>0` (opt-in; default 0 / off) and a worker/scratch session's
-   context crosses that %, `set-claude-state.sh done` emits a Stop-hook `block`
-   decision steering the model to run `/fleet-handoff` (store → `/clear` → resume)
-   — reusing the whole existing handoff cycle, only the trigger is new. The `%` is
-   measured by `conf/statusline.sh`, which stamps it onto `@ctx_pct` each render
-   (so this needs the status line wired, step 8b); the threshold is read from the
-   **conf** (global `fleet.conf`, then the fleet's overlay) through
-   `bin/fleet-hook-conf.sh` — nothing to export, and `fleet-doctor.sh`'s `handoff`
-   line shows what the hook actually sees (issue #561). The nudge fires once per session
-   (latch), only from a clean `done` (never a needs-attention turn), and never on
-   panels or the hub pane.
+   it clears the `@handoff_armed` latch at every session boundary and, on a
+   `/clear`, drops the stale `@ctx_pct` of the session that just ended (issue
+   #571) and stamps `@handoff_cleared_at`, the marker a `/fleet-handoff` cycle
+   waits for. Both hooks exit untouched for a **headless** `claude -p` child
+   (`CLAUDE_CODE_ENTRYPOINT≠cli`) — not the pane's session. Nothing hands a
+   session off by itself: the `Stop` hook's auto-handoff nudge
+   (`FLEET_AUTO_HANDOFF_PCT`) is retired, the native Agent compacts its own
+   context, and `/fleet-handoff` is a person's (or the session's own) call — its
+   `/clear` **held** while a client is typing at that window
+   (`FLEET_HANDOFF_DEFER_SECS`, default 30 s; 0 = off). The `%` on the client's
+   top line is measured by `conf/statusline.sh`, which stamps `@ctx_pct` each
+   render (step 8b).
 
    A second `SessionStart` group, matcher `compact`, fires `refocus-hook.sh`
    (issue #1266): right after a context compaction it hands a **worker** its task
@@ -279,36 +274,21 @@ runs with the other interval daemons in step 6.
    `[fleet charter] #<N>` (issue, repo, branch, PR, one-issue-one-PR, how to
    land), so a long auto-compacted worker doesn't drift out of scope. Zero gh
    calls; silent for the hub, headless children and any other source (a scratch
-   gets only its recovery map back, after a fleet compaction — issue #1318).
-   `FLEET_REFOCUS=0` turns it off. When the fleet itself ran that `/compact`
-   (issue #1269 — an opted-in worker or scratch (#1318) in `[FLEET_COMPACT_PREP_PCT` (default 0 / off)`,
-   FLEET_AUTO_HANDOFF_PCT)` is asked at a clean Stop for a recovery map, then
-   compacted in place at the next idle Stop instead of handed off), the same hook
-   adds a "check the map against git and the PR" line and stamps
-   `@compact_stage=restored` and bumps `@compact_count`; after
-   `FLEET_COMPACT_MAX` (default 3) compactions the next one is a `/fleet-handoff`
-   instead (issue #1316). `FLEET_COMPACT_PREP_PCT=0` turns that off. Without an
-   explicit percentage or token threshold, context compaction stays with the
-   native Agent. Existing configured thresholds are not rewritten by this change.
+   gets only its recovery map back — issue #1318).
+   `FLEET_REFOCUS=0` turns it off.
 
    A `PreCompact` group, matcher `auto`, fires `precompact-hook.sh` (issue #1321):
-   when Claude Code's OWN auto-compaction beats the fleet's ladder, the hook writes
-   the recovery map itself just before it — window `@issue`/`@raw`, branch, HEAD,
+   just before Claude Code compacts a session, the hook writes a recovery map
+   itself — window `@issue`/`@raw`, branch, HEAD,
    `git status`, the PR from the prmap, the issue's latest comment link when it has one
    (one `gh` read, bounded by `FLEET_PRECOMPACT_GH_SECS`, default 8) and
-   the operator's last prompts — to the same `fleet_recovery_map_path`, stamps
-   `@compact_native`, and logs a `native-precompact` row (`auto saved`) on the
-   context ladder; `refocus-hook.sh` reads that map back after the compaction.
-   The fleet's own `/compact` is never double-written. `FLEET_PRECOMPACT=0` turns
-   it off.
-   Either line can be set in tokens used instead — `FLEET_AUTO_HANDOFF_TOKENS` /
-   `FLEET_COMPACT_PREP_TOKENS` (issue #1317) — converted per Stop against the
-   pane's `@ctx_limit` and winning over the `%` key, so a model with a different
-   window size needs no re-tuning; `fleet-doctor.sh`'s `handoff` row shows the
-   conversion and checks compact-prep < handoff < Claude's own auto-compaction.
-   The hub itself is never blocked or cleared (issue #1319): at the handoff line
-   it gets `@ctx_warn` (list row `⚠ ctx`) and one `FLEET_NOTIFY_CMD` pointing at
-   `/fleet-handoff`; `FLEET_HUB_CTX_ACTION=off` silences it.
+   the operator's last prompts — to `fleet_recovery_map_path`, stamps
+   `@compact_native`, and logs a `native-precompact` row (`auto saved`) in
+   `logs/context-ladder.log`; `refocus-hook.sh` reads that map back after the
+   compaction. `FLEET_PRECOMPACT=0` turns it off. (The fleet's own compact-prep
+   ladder — `FLEET_COMPACT_PREP_PCT`, `FLEET_COMPACT_MAX`, the hub's context
+   warning — is retired; a conf that still sets those keys is ignored and
+   `fleet-doctor`'s `handoff` row says so.)
 
    The `SessionEnd` array fires `session-end-hook.sh` (issue #403) — the
    event-driven twin of the ledger-watch daemon. Its `matcher`
@@ -684,7 +664,7 @@ runs with the other interval daemons in step 6.
 
 8b. **Status line (optional, opt-in).** Offer to wire the Claude Code status
    line (`conf/statusline.sh` — the measurement bus behind the client top line's
-   `剩余 62% · Opus 5.5 · high`, the auto-handoff nudge and the quota watch; it draws
+   `剩余 62% · Opus 5.5 · high` and the quota watch; it draws
    no visible line of its own since issue #1452).
    Set `~/.claude/settings.json`'s `statusLine` to point at the **live-install**
    path (never the repo copy) so a future `land → /fleet-sync-install` flows
@@ -752,7 +732,7 @@ runs with the other interval daemons in step 6.
 
    Then run the code's own gate — **it is safe to run from the live install**:
    `sh ~/.claude/fleet/bin/run-selftests.sh </dev/null`, expect `all green`.
-   (Redirect stdin: backgrounded without it, `auto-handoff-selftest` blocks
+   (Redirect stdin: backgrounded without it, a test that reads its stdin blocks
    forever on a hook that `cat`s an open stdin.) It re-runs itself from a
    throwaway **shadow install root** — your `bin/` mirrored by symlink, with no
    `fleet.conf` beside it, an empty `logs/`, an empty `FLEET_CONF_DIR`, and every

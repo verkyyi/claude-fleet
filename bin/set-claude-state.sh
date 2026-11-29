@@ -16,8 +16,8 @@ set -u  # POSIX sh: pipefail is bash-only (dash has none)
 # a fleet helper, or any headless claude a
 # worker spawns from its Bash tool — inherits the pane's TMUX/TMUX_PANE *and* the
 # global hooks, so its own Stop landed here: it flipped the pane's @claude_state,
-# and (worse) read the PANE's @ctx_pct, got the auto-handoff block decision meant
-# for the TUI, ran /fleet-handoff on ITSELF and /clear-ed the operator's pane —
+# and (worse) read the PANE's @ctx_pct, got the (since retired) auto-handoff block
+# decision meant for the TUI, ran /fleet-handoff on ITSELF and /clear-ed the operator's pane —
 # 16 cycles in one day, several under the operator's fingers. Claude Code marks
 # the entrypoint in the environment its hooks inherit: `cli` for the interactive
 # TUI, `sdk-cli` for `-p` (verified on 2.1.269). Only the TUI owns the pane;
@@ -29,8 +29,8 @@ case "${CLAUDE_CODE_ENTRYPOINT:-cli}" in cli) : ;; *) exit 0 ;; esac
 # an open AskUserQuestion. Same verbs, same state write, same sticky `blocked`; but
 # the mod is NOT a hook: it has no payload (stdin is pinned to /dev/null here, so no
 # branch below can wait on one) and no Stop decision to print, so it stops right
-# after the state write. Everything past that point — auto-handoff, compaction, hub
-# warning, bell, parent report, session id — stays the Stop hook's, which still
+# after the state write. Everything past that point — the transfer release, bell,
+# parent report, session id — stays the Stop hook's, which still
 # fires for the same turn. Without the flag: byte for byte as before.
 via=''
 src=''
@@ -485,7 +485,7 @@ esac
 # `exited` — a hook's write does not change the state it said: a PreToolUse
 # `working` on a permission dialog the agent reported as blocked, a Stop `done`
 # that races its `working`. HELD writes nothing to the state trio, but everything
-# keyed on the verb below still runs (a Stop's auto-handoff, the parent re-ask).
+# keyed on the verb below still runs (a Stop's transfer release, the parent re-ask).
 # Two hook writes are never held: the worker's own `blocked` (a declaration, not
 # a reading), and the new prompt that clears one. Inline copy of
 # fleet_primary_fresh (bin/fleet-lib.sh) — KEEP IN SYNC.
@@ -622,353 +622,27 @@ fi
 # So does the agent's own report (issue #2536).
 [ -n "$via" ] && exit 0
 
-# ── Auto-handoff nudge (issue #330) ──────────────────────────────────────────
-# At a CLEAN Stop (done), if this session's context has crossed the operator's
-# threshold, emit the Stop-hook block decision that steers the model into
-# /fleet-handoff (cycle) as an explicit alternative to native Agent compaction.
-# This ONLY adds the opt-in trigger; the whole
-# handoff/clear/resume machinery (commands/fleet-handoff.md + fleet-handoff-cycle.sh)
-# is reused unchanged. Knobs: FLEET_AUTO_HANDOFF_PCT (unset / 0 = OFF; mirrors
-# FLEET_RUNAWAY_CPU_PCT), or FLEET_AUTO_HANDOFF_TOKENS to set it in tokens used
-# (issue #1317), and FLEET_HANDOFF_DEFER_SECS (the typing hold, issue #571).
-# Only 'done' (the Stop hook) reaches here, so the JSON is only ever emitted in the
-# Stop-hook context that parses it as a decision.
-#
-# THE KNOB IS READ FROM THE CONF, NOT THIS PROCESS'S ENVIRONMENT (issue #561). A
-# hook inherits the pane's env, and nothing exports fleet.conf into it (the conf is
-# assignments-only; the launcher never `set -a`s it) — so the original
-# `${FLEET_AUTO_HANDOFF_PCT:-0}` read here was 0 in every real session while the
-# operator's global conf said 60, and all 134 logged handoff cycles were the worker
-# nudging itself. Resolution goes through bin/fleet-hook-conf.sh — the ONE
-# hook-side path (global fleet.conf → this fleet's overlay via fleet_load_conf,
-# global-only keys stripped per #237) that fleet-doctor.sh evaluates too. This
-# script is `sh`-wired and cannot source the bash-only fleet-lib itself; the helper
-# is the bash hop (≈20 ms, once per Stop — never on the per-tool hot path). Any
-# failure of the PATH (helper/lib missing) yields OFF: fail-open, exactly as
-# before. A key nothing sets stays OFF; native Agent compaction owns the default.
+# ── What this Stop still does for a context change ───────────────────────────
+# The automatic context layer is retired: this Stop no longer blocks a turn at
+# FLEET_AUTO_HANDOFF_PCT / _TOKENS (the handoff nudge), asks for a recovery map and
+# has `/compact` sent at FLEET_COMPACT_PREP_PCT / _TOKENS (capped by
+# FLEET_COMPACT_MAX), or warns the hub pane at the handoff line
+# (FLEET_HUB_CTX_ACTION). The native agent owns compaction; the fleet keeps the
+# bookkeeping around it (bin/precompact-hook.sh, bin/refocus-hook.sh) and the
+# manual /fleet-handoff. A conf that still sets one of those keys is not read
+# here: `fleet-conf.sh migrate` comments the line out and fleet-doctor's `handoff`
+# row says so. Only 'done' (the Stop hook) reaches here.
 if [ "$sem" = "done" ]; then
-  _bin=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
-  # The language rule this hook's directive ends with (issue #620). This script is
-  # `sh`-wired and cannot source the bash-only fleet-lib.sh, which is exactly why
-  # the rules live in their own POSIX file — sourcing it costs no fork, and the
-  # ${VAR:+ …} at the call site means a missing file costs the rule, not the
-  # directive (and leaves no dangling separator behind).
-  # shellcheck source=/dev/null
-  [ -n "$_bin" ] && [ -r "$_bin/fleet-lang.sh" ] && . "$_bin/fleet-lang.sh"
-  _kv=''
-  [ -n "$_bin" ] && [ -f "$_bin/fleet-hook-conf.sh" ] \
-    && _kv=$(bash "$_bin/fleet-hook-conf.sh" FLEET_AUTO_HANDOFF_PCT FLEET_HANDOFF_DEFER_SECS FLEET_COMPACT_PREP_PCT FLEET_COMPACT_MAX \
-         FLEET_AUTO_HANDOFF_TOKENS FLEET_COMPACT_PREP_TOKENS FLEET_HUB_CTX_ACTION FLEET_NOTIFY_CMD 2>/dev/null)
-  {
-    IFS= read -r _hp
-    IFS= read -r _ds
-    IFS= read -r _cp
-    IFS= read -r _cm
-    IFS= read -r _ht
-    IFS= read -r _ct
-    IFS= read -r _ha
-    IFS= read -r _hcmd
-  } <<EOF
-$_kv
-EOF
-  # The opt-in context ladder's defaults: handoff OFF, compact-prep OFF, at
-  # most 3 compactions — KEEP IN SYNC with conf/fleet.conf.reference, fleet-context.sh,
-  # conf/statusline.sh, fleet-doctor.sh and fleet-codex-session.py
-  # (context-ladder-defaults-selftest.sh pins all of them). Unset ⇒ the default,
-  # but only when the conf path is intact: a missing lib resolves nothing, and that
-  # stays fail-open OFF. Non-numeric ⇒ off; 0 = off.
-  _lad=0
-  [ -n "$_bin" ] && [ -f "$_bin/fleet-lib.sh" ] && [ -f "$_bin/fleet-hook-conf.sh" ] && _lad=1
-  case "$_hp" in
-    ''|*[!0-9]*) _hp=0 ;;
-  esac
-  case "$_cp" in
-    ''|*[!0-9]*) _cp=0 ;;
-  esac
-  case "$_cm" in
-    '') if [ "$_lad" = 1 ]; then _cm=3; else _cm=0; fi ;;
-    *[!0-9]*) _cm=0 ;;
-  esac
-  # Lines set in TOKENS (issue #1317) win over the % keys: converted here against
-  # this pane's window size (@ctx_limit, stamped by the statusline), the same
-  # rounded-up / clamped-to-100 arithmetic as fleet_ctx_line in fleet-lib.sh (this
-  # `sh` script cannot source it; ctx-token-line-selftest.sh pins the lockstep).
-  # 0/unset ⇒ the % key; no readable @ctx_limit ⇒ the % key. One tmux read, and
-  # only when a token key is set — the unset path is byte-for-byte today's.
-  case "$_ht" in ''|*[!0-9]*) _ht=0 ;; esac
-  case "$_ct" in ''|*[!0-9]*) _ct=0 ;; esac
-  if [ "$_ht" -gt 0 ] || [ "$_ct" -gt 0 ]; then
-    _lim=$(tmux display-message -p -t "$TMUX_PANE" '#{@ctx_limit}' 2>/dev/null)
-    case "$_lim" in ''|*[!0-9]*) _lim=0 ;; esac
-    if [ "$_lim" -gt 0 ]; then
-      if [ "$_ht" -gt 0 ]; then _hp=$(( (_ht * 100 + _lim - 1) / _lim )); [ "$_hp" -gt 100 ] && _hp=100; fi
-      if [ "$_ct" -gt 0 ]; then _cp=$(( (_ct * 100 + _lim - 1) / _lim )); [ "$_cp" -gt 100 ] && _cp=100; fi
-    fi
-  fi
-  _hp_conf=$_hp                                      # the configured line, before any suppression below
-  _sha=0                                             # this Stop continues a prior Stop-hook block
-  case "$_stop_payload" in
-    *'"stop_hook_active":true'*|*'"stop_hook_active": true'*) _sha=1 ;;
-  esac
+  # @cc_agent: the completion leg below reads it too.
   _agent=$(tmux display-message -p -t "$TMUX_PANE" '#{@cc_agent}' 2>/dev/null)
-  case "$_ds" in ''|*[!0-9]*) _ds=30 ;; esac         # unset / non-numeric → the 30s default
   # Explicit cross-agent handoff: only this Stop may release the detached waiter.
   # A stale `done` stamp or spinner demotion is NOT proof the arming turn ended.
-  # Suppress the context-cycle nudge while the bounded request owns this Stop.
   _transfer_until=$(tmux display-message -p -t "$TMUX_PANE" '#{@agent_transfer_pending_until}' 2>/dev/null)
   case "$_transfer_until" in ''|*[!0-9]*) _transfer_until=0 ;; esac
   if [ "$_transfer_until" -gt "$(date +%s)" ]; then
     _transfer_request=$(tmux display-message -p -t "$TMUX_PANE" '#{@agent_transfer_request}' 2>/dev/null)
     if [ -n "$_transfer_request" ]; then
-      _hp=0; _cp=0
       [ "$handoff_prev" = needs ] || tmux set-window-option -t "$TMUX_PANE" @agent_transfer_ready "$_transfer_request" 2>/dev/null
-    fi
-  fi
-  # Loop-guard: the Stop-hook stdin carries stop_hook_active=true when the model is
-  # ALREADY continuing because of a prior Stop-hook block — never re-block that
-  # continuation (Claude Code's built-in anti-loop signal, belt-and-suspenders with
-  # the @handoff_armed latch below). Read stdin only when armed and not a tty.
-  [ "$_sha" = 1 ] && _hp=0
-  # Compaction cap (issue #1316). Every in-place compaction loses a little detail;
-  # by the third or fourth a session no longer remembers what it agreed to at the
-  # start. refocus-hook.sh counts each fleet compaction that completes on
-  # @compact_count (handoff-latch-reset-hook.sh zeroes it in a fresh session), and
-  # once it reaches FLEET_COMPACT_MAX (unset ⇒ 3; 0 = no cap) a worker at the
-  # compact-prep line is handed off instead: the handoff below fires with the prep
-  # % as its line, through the same latch and typing hold, and the compaction
-  # section skips. At/over the handoff % the plain handoff keeps its own line. Same
-  # scope as compaction — a Claude worker (@issue), scratch (@raw=1, issue #1318) or
-  # a session with no repo (@norepo 1 — a session template opened bare, issues #2937
-  # #4341); codex is untouched.
-  _cmaxed=''
-  if [ "$_cm" -gt 0 ] && [ "$_cp" -gt 0 ] && [ "$_sha" = 0 ] && [ "$_agent" != codex ] \
-     && [ "$handoff_prev" != needs ] && { [ "$_hp" -eq 0 ] || [ "$_cp" -lt "$_hp" ]; }; then
-    _ccv=$(tmux display-message -p -t "$TMUX_PANE" '#{@compact_count}|#{@issue}|#{@raw}|#{@norepo}|#{@ctx_pct}' 2>/dev/null)
-    _ccn=${_ccv%%|*}; _ccv=${_ccv#*|}
-    case "$_ccn" in ''|*[!0-9]*) _ccn=0 ;; esac
-    _cci=${_ccv%%|*}; _ccv=${_ccv#*|}
-    [ "${_ccv%%|*}" = 1 ] && _cci=${_cci:-raw}
-    _ccv=${_ccv#*|}
-    [ "${_ccv%%|*}" = 1 ] && _cci=${_cci:-norepo}
-    _ccx=${_ccv#*|}
-    case "$_ccx" in ''|*[!0-9]*) _ccx=-1 ;; esac
-    if [ "$_ccn" -ge "$_cm" ] && [ -n "$_cci" ] && [ "$_ccx" -ge "$_cp" ] \
-       && { [ "$_hp" -eq 0 ] || [ "$_ccx" -lt "$_hp" ]; }; then
-      _cmaxed=$_ccn; _hp=$_cp
-    fi
-  fi
-  if [ "$_hp" -gt 0 ]; then
-    # Debounce latch: arming the handoff does NOT drop the context (only the
-    # post-turn /clear does), so the very next Stop would re-nudge → loop. Set
-    # @handoff_armed on the first nudge and skip while set; the SessionStart hook
-    # (bin/handoff-latch-reset-hook.sh) clears it in the fresh, cleared session.
-    _armed=$(tmux display-message -p -t "$TMUX_PANE" '#{@handoff_armed}' 2>/dev/null)
-    # Scope: only a worker (@issue) or scratch (@raw) pane HAS /fleet-handoff.
-    # Panels (dash/plan/backlog) and the operator hub carry neither → never nudged.
-    _issue=$(tmux display-message -p -t "$TMUX_PANE" '#{@issue}' 2>/dev/null)
-    _raw=$(tmux display-message -p -t "$TMUX_PANE" '#{@raw}' 2>/dev/null)
-    # A session with no repo has /fleet-handoff too (issues #2937, #4341): FILE
-    # storage. Before this it fell to the hub warning below — one notice, no
-    # action — and only grew.
-    [ "$(tmux display-message -p -t "$TMUX_PANE" '#{@norepo}' 2>/dev/null)" = 1 ] && _raw=1
-    # Measure: the statusline (conf/statusline.sh) stamps the rounded context %
-    # onto @ctx_pct each render — the Stop-hook stdin doesn't carry it, but the
-    # statusline does. Unstamped / non-numeric ⇒ -1 ⇒ never crosses a positive PCT.
-    _ctx=$(tmux display-message -p -t "$TMUX_PANE" '#{@ctx_pct}' 2>/dev/null)
-    if [ "$_agent" = codex ]; then
-      # Stop hooks may run concurrently: read current telemetry directly rather
-      # than depending on the identity hook having refreshed @ctx_pct already.
-      _ctx=$(python3 "$_bin/fleet-codex-session.py" context --pane "$TMUX_PANE" --pct 2>/dev/null)
-    fi
-    case "$_ctx" in ''|*[!0-9]*) _ctx=-1 ;; esac
-    if [ "$_armed" != "1" ] && [ "$handoff_prev" != "needs" ] \
-       && { [ -n "$_issue" ] || [ "$_raw" = "1" ]; } \
-       && [ "$_ctx" -ge "$_hp" ]; then
-      # Operator-typing deferral (issue #571). A handoff cycle Esc+`/clear`s this
-      # pane a minute from now; typed into an input line holding a half-written
-      # draft, that keeps the draft (a single Esc does not clear it) and submits
-      # it with "/clear" glued on, and a queued message dies with the old session.
-      # Claude Code hands a hook no draft/queue signal, so the proxy is tmux: a
-      # client whose CURRENT window is this one with a keypress (#{client_activity})
-      # within FLEET_HANDOFF_DEFER_SECS ⇒ skip THIS Stop — no nudge, no latch (the
-      # next Stop re-judges) — and stamp @handoff_deferred_ts so the hold is visible.
-      # Ceiling: at threshold+10 the nudge fires anyway, or a long conversation
-      # would defer itself straight into autocompact.
-      _hold=''
-      if [ "$_ds" -gt 0 ] && [ "$_ctx" -lt $(( _hp + 10 )) ]; then
-        _wid=$(tmux display-message -p -t "$TMUX_PANE" '#{window_id}' 2>/dev/null)
-        _now=$(date +%s 2>/dev/null || echo 0)
-        [ -n "$_wid" ] && _hold=$(tmux list-clients -F '#{client_activity} #{window_id}' 2>/dev/null \
-          | awk -v w="$_wid" -v now="$_now" -v ds="$_ds" \
-              '$2 == w && $1 ~ /^[0-9]+$/ && (now - $1) <= ds { print 1; exit }')
-      fi
-      # Person-step hold (issue #2869): a pane waiting on a person's hand — its
-      # `report waiting` page, its Playwright browser (fleet_window_human, the
-      # `human` reason the Stop wait above found) — keeps its process: a cycle
-      # would take the browser and its login with it mid-scan. No ceiling here: an
-      # in-place autocompact keeps the process; the hold ends with the step or at
-      # FLEET_HUMAN_WAIT_SECS, and the next Stop judges again. One attention line.
-      case ",$wwait," in
-        *,human,*)
-          _hold=1; _now=$(date +%s 2>/dev/null || echo 0)
-          _hwhy=$(bash -c '. "$1/fleet-lib.sh"; w=$(tmux display-message -p -t "$2" "#{window_id}"); h=$(fleet_window_human "" "$w") || h=report; fleet_human_hold_note "" "$w" handoff "$h"' \
-                    hold "$_bin" "$TMUX_PANE" 2>/dev/null </dev/null) ;;
-      esac
-      if [ "$_hold" = "1" ]; then
-        tmux set-window-option -t "$TMUX_PANE" @handoff_deferred_ts "$_now" 2>/dev/null
-      else
-        # Latch FIRST (idempotent) so the next Stop skips, THEN emit the directive.
-        tmux set-window-option -t "$TMUX_PANE" @handoff_armed 1 2>/dev/null
-        # The context-ladder ledger (issue #1320): one row per nudge. Silent — this
-        # hook's stdout is the JSON below.
-        _lreason=pct; [ -n "$_cmaxed" ] && _lreason=cap; [ "$_agent" = codex ] && _lreason=codex
-        [ -f "$_bin/fleet-ladder-log.sh" ] && sh "$_bin/fleet-ladder-log.sh" handoff-nudge \
-          --ctx "$_ctx" --reason "$_lreason >= $_hp%" </dev/null >/dev/null 2>&1
-        # The trailing %s is the language rule: this directive is injected as the
-        # LAST instruction of a turn, so without it a session held in Chinese
-        # writes its handoff doc — and every turn after the pickup — in English.
-        # It carries no quotes or backslashes, so it is safe inside this JSON.
-        if [ "$_agent" = codex ]; then
-          python3 - "$_bin/fleet-transfer.sh" "$TMUX_PANE" "$_ctx" "$_hp" "${FLEET_LANG_RULE_RESUME:-}" <<'PYCODEX'
-import json, shlex, sys
-script, pane, pct, threshold, language = sys.argv[1:]
-command = shlex.join(['bash', script, '--window', pane, '--to', 'codex', '--handoff', 'NOTES_PATH', '--after-turn'])
-reason = (f'Context is at {pct}% (>= {threshold}% auto-handoff threshold). Write durable handoff notes '
-          'to a private file outside the worktree: latest user goal, decisions, changes, tests, running jobs '
-          'and the next action. Replace NOTES_PATH in this command and run it as the final tool call: '
-          + command + '. Check that it armed successfully, then end this turn. Fleet waits for this Stop, '
-          'preserves the exact Codex transcript and account home, and starts a fresh context in this pane. '
-          'Do not invoke Claude slash commands or exit the process yourself. ' + language)
-print(json.dumps({'decision': 'block', 'reason': reason}, separators=(',', ':')))
-PYCODEX
-        elif [ -n "$_cmaxed" ]; then
-        printf '{"decision":"block","reason":"Context is at %s%% (>= %s%% compact-prep threshold) and this session has already been compacted in place %s times (FLEET_COMPACT_MAX=%s) — a further compaction would lose more of what was agreed. Run /fleet-handoff now (cycle mode, no arguments): store a durable handoff, then this pane auto-clears and resumes clean. Do this instead of continuing.%s"}\n' "$_ctx" "$_hp" "$_cmaxed" "$_cm" "${FLEET_LANG_RULE_RESUME:+ $FLEET_LANG_RULE_RESUME}"
-        else
-        printf '{"decision":"block","reason":"Context is at %s%% (>= %s%% auto-handoff threshold). Run /fleet-handoff now (cycle mode, no arguments): store a durable handoff, then this pane auto-clears and resumes clean. Do this instead of continuing — a structured handoff preserves task state better than near-limit auto-compaction.%s"}\n' "$_ctx" "$_hp" "${FLEET_LANG_RULE_RESUME:+ $FLEET_LANG_RULE_RESUME}"
-        fi
-      fi
-    fi
-  fi
-
-  # ── Compact in place before handing off (issue #1269, EPIC #1262 R1) ────────
-  # A handoff makes the fresh session re-read the code and re-learn the task —
-  # often dearer than the work left. So in the band [FLEET_COMPACT_PREP_PCT,
-  # handoff %) a WORKER compacts in place first, in three steps on @compact_stage:
-  #   ''|restored → prep   block this Stop: write a recovery map, end the turn
-  #   prep → compacting    next clean Stop: bin/fleet-compact-send.sh (detached)
-  #                        types `/compact <keep the map>` once the pane is idle
-  #   compacting → restored  SessionStart(compact): bin/refocus-hook.sh re-states
-  #                        the charter + asks for a check against the map
-  # Still at/over the handoff % ⇒ none of this; the auto-handoff above owns it.
-  # Re-armed (@compact_rearm=1) only once a Stop sees the context back below the
-  # prep line, ≥ 600 s between compactions, 60 s dedup on each step, and the
-  # operator-typing hold (#571) gates the keystrokes. Claude workers AND scratch
-  # (@raw=1, issue #1318 — the long-lived window that drives a whole EPIC, where a
-  # handoff's re-grounding costs most); a codex pane, hub, panels, a needs stop and
-  # a pending transfer are untouched.
-  # Unset knob / 0 = off. Past the compaction cap (#1316) the handoff owns it.
-  if [ "$_cp" -gt 0 ] && [ -z "$_cmaxed" ] && [ "$_agent" != codex ] && [ "$handoff_prev" != needs ]; then
-    _cissue=$(tmux display-message -p -t "$TMUX_PANE" '#{@issue}|#{@raw}|#{@norepo}' 2>/dev/null)
-    _cnorepo=${_cissue##*|}; _cissue=${_cissue%|*}
-    _craw=${_cissue#*|}; _cissue=$(printf '%s' "${_cissue%%|*}" | tr -cd '0-9')
-    # a session with no repo compacts in place like a scratch (issues #2937, #4341):
-    # its template is its system prompt, and the map rides the compaction
-    [ "$_cnorepo" = 1 ] && _craw=1
-    [ -z "$_cissue" ] && [ "$_craw" = 1 ] || _craw=''
-    if [ -n "$_cissue" ] || [ -n "$_craw" ]; then
-      _cctx=$(tmux display-message -p -t "$TMUX_PANE" '#{@ctx_pct}' 2>/dev/null)
-      case "$_cctx" in ''|*[!0-9]*) _cctx=-1 ;; esac
-      _cst=$(tmux display-message -p -t "$TMUX_PANE" '#{@compact_stage}|#{@compact_rearm}|#{@compact_ts}|#{@compact_prep_ts}|#{@compact_send_ts}' 2>/dev/null)
-      _cstage=$(printf '%s' "$_cst" | cut -d'|' -f1)
-      _crearm=$(printf '%s' "$_cst" | cut -d'|' -f2)
-      _cts=$(printf '%s' "$_cst" | cut -d'|' -f3)
-      _cpts=$(printf '%s' "$_cst" | cut -d'|' -f4)
-      _csts=$(printf '%s' "$_cst" | cut -d'|' -f5)
-      case "$_cts" in ''|*[!0-9]*) _cts=0 ;; esac
-      case "$_cpts" in ''|*[!0-9]*) _cpts=0 ;; esac
-      case "$_csts" in ''|*[!0-9]*) _csts=0 ;; esac
-      _cnow=$(date +%s 2>/dev/null || echo 0)
-      if [ "$_cctx" -lt "$_cp" ]; then
-        # Back below the line (a compaction worked, a /clear, an unstamped fresh
-        # session): re-arm, and drop a step that can no longer complete.
-        [ "$_crearm" = 0 ] && tmux set-window-option -t "$TMUX_PANE" @compact_rearm 1 2>/dev/null
-        case "$_cstage" in prep|compacting) tmux set-window-option -u -t "$TMUX_PANE" @compact_stage 2>/dev/null ;; esac
-      elif [ "$_hp_conf" -eq 0 ] || [ "$_cctx" -lt "$_hp_conf" ]; then
-        # Where the map goes: fleet_recovery_map_path (fleet-lib.sh, issue #1318) —
-        # the worktree's git dir, else (a scratch with none) the fleet's conf dir.
-        # Only this in-band path pays the bash hop.
-        _cmap=$(bash -c '. "$1/fleet-lib.sh" >/dev/null 2>&1 && fleet_recovery_map_path "$2"' \
-          recovery-map "$_bin" "$TMUX_PANE" 2>/dev/null)
-        case "$_cmap" in *'"'*|*'\'*) _cmap='' ;; esac   # it is printed into JSON below
-        case "$_cstage" in
-          prep)
-            # The map turn has ended: compact once the pane is idle. 60 s dedup —
-            # a sender that gave up (operator typing) is re-tried by a later Stop.
-            if [ $(( _cnow - _csts )) -ge 60 ]; then
-              tmux set-window-option -t "$TMUX_PANE" @compact_send_ts "$_cnow" 2>/dev/null
-              FLEET_HANDOFF_DEFER_SECS="$_ds" sh "$_bin/fleet-compact-send.sh" "$TMUX_PANE" "$_cmap" \
-                </dev/null >/dev/null 2>&1 &
-            fi ;;
-          compacting) : ;;   # /compact typed; SessionStart(compact) completes it
-          *)
-            if [ "$_crearm" != 0 ] && [ "$_sha" = 0 ] \
-               && [ $(( _cnow - _cts )) -ge 600 ] && [ $(( _cnow - _cpts )) -ge 60 ]; then
-              tmux set-window-option -t "$TMUX_PANE" @compact_stage prep 2>/dev/null
-              tmux set-window-option -t "$TMUX_PANE" @compact_prep_ts "$_cnow" 2>/dev/null
-              tmux set-window-option -t "$TMUX_PANE" @compact_rearm 0 2>/dev/null
-              [ -f "$_bin/fleet-ladder-log.sh" ] && sh "$_bin/fleet-ladder-log.sh" prep \
-                --ctx "$_cctx" --reason ">= $_cp%" </dev/null >/dev/null 2>&1
-              _cwhere="to $_cmap (overwrite it)"
-              [ -n "$_cmap" ] || _cwhere="as your reply"
-              [ -n "$_cmap" ] && mkdir -p "$(dirname "$_cmap")" 2>/dev/null
-              _cwhat="issue #$_cissue, branch"
-              # A scratch has no issue: the map carries what it is driving instead.
-              [ -n "$_cissue" ] || _cwhat="scratch session — the goal you are driving (EPIC / issues / PRs it covers), cwd + branch if any"
-              [ "$_cnorepo" = 1 ] && [ -z "$_cissue" ] && _cwhat="session with no repo — what you are driving (batches / sessions you dispatched), who you wait on, unread reports, the Loop (ScheduleWakeup prompt + delay), what the person asked last"
-              printf '{"decision":"block","reason":"Context is at %s%% (>= %s%% compact-prep threshold). The fleet will compact this session IN PLACE instead of handing it off. First write a RECOVERY MAP %s: %s, PR (number + state, or none), what is done, what is in progress, the exact next step(s), and any background job still running — under 40 lines. Then end this turn; do not start new work. Once the pane is idle the fleet runs /compact keeping that map, and afterwards asks you to check it against git and the PR.%s"}\n' \
-                "$_cctx" "$_cp" "$_cwhere" "$_cwhat" "${FLEET_LANG_RULE_RESUME:+ $FLEET_LANG_RULE_RESUME}"
-            fi ;;
-        esac
-      fi
-    fi
-  fi
-
-  # ── Hub context warning (issue #1319, EPIC #1315 C4) ────────────────────────
-  # The hub is the operator's own seat: it has no /fleet-handoff cycle to fire and
-  # a /clear there could eat what the operator is typing. So at the handoff line a
-  # hub pane (no @issue, no @raw, not a panel) is NEVER blocked — it gets
-  # @ctx_warn=1 (dash row `⚠ ctx`), one FLEET_NOTIFY_CMD message naming
-  # /fleet-handoff (the hub's doc goes to FILE storage) and one ladder row
-  # `hub-warn`. Once per climb: @ctx_warn is the latch, cleared by the first Stop
-  # that reads the context back under the line. FLEET_HUB_CTX_ACTION=off turns it
-  # off; unset ⇒ notify. The line is the configured handoff line (_hp_conf, tokens
-  # converted) — auto-handoff off ⇒ no line ⇒ nothing here. One tmux read.
-  if [ "$_hp_conf" -gt 0 ] && [ "$_ha" != off ]; then
-    _hv=$(tmux display-message -p -t "$TMUX_PANE" '#{@norepo}|#{@issue}|#{@raw}|#{@ctx_pct}|#{@ctx_warn}|#{?#{session_group},#{session_group},#{session_name}}|#{window_name}' 2>/dev/null)
-    _hnorepo=${_hv%%|*}; _hv=${_hv#*|}
-    _hiss=${_hv%%|*}; _hv=${_hv#*|}
-    [ "$_hnorepo" = 1 ] && _hiss=norepo   # its ladder is above (#2937, #4341), not a hub warning
-    _hraw=${_hv%%|*}; _hv=${_hv#*|}
-    _hctx=${_hv%%|*}; _hv=${_hv#*|}
-    _hwarn=${_hv%%|*}; _hv=${_hv#*|}
-    _hsess=${_hv%%|*}; _hname=${_hv#*|}
-    case "$_hctx" in ''|*[!0-9]*) _hctx=-1 ;; esac
-    case "$_hname" in dash|plan|backlog|home) _hiss=panel ;; esac
-    if [ -z "$_hiss" ] && [ "$_hraw" != 1 ] && [ "$_hctx" -ge 0 ]; then
-      if [ "$_hctx" -ge "$_hp_conf" ]; then
-        if [ "$_hwarn" != 1 ]; then
-          tmux set-window-option -t "$TMUX_PANE" @ctx_warn 1 2>/dev/null
-          [ -f "$_bin/fleet-ladder-log.sh" ] && sh "$_bin/fleet-ladder-log.sh" hub-warn \
-            --ctx "$_hctx" --reason ">= $_hp_conf%" </dev/null >/dev/null 2>&1
-          if [ -n "$_hcmd" ]; then
-            "$_hcmd" "# 📏 hub context at ${_hctx}%
-The operator window \`${_hsess}:${_hname}\` has reached the ${_hp_conf}% handoff line. Nothing is cleared for you: at a stopping point, run \`/fleet-handoff\` in that pane (the hub's handoff doc goes to FILE storage) and it resumes clean." \
-              </dev/null >/dev/null 2>&1 &
-          fi
-        fi
-      elif [ "$_hwarn" = 1 ]; then
-        tmux set-window-option -u -t "$TMUX_PANE" @ctx_warn 2>/dev/null
-      fi
     fi
   fi
 fi

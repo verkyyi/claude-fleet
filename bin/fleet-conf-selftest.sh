@@ -61,6 +61,9 @@
 #                     (a newcomer's mark, still read) stays. (T495) the warm pool's
 #                     FLEET_SCRATCH_POOL / FLEET_POOL_MIN / FLEET_START_WARM … go
 #                     the same way; FLEET_POOL_FETCH_SECS (the scratch fetch) stays
+#                     (auto-context) FLEET_AUTO_HANDOFF_PCT / _TOKENS,
+#                     FLEET_COMPACT_PREP_PCT, FLEET_COMPACT_MAX and
+#                     FLEET_HUB_CTX_ACTION likewise; FLEET_HANDOFF_DEFER_SECS stays
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -89,10 +92,10 @@ mkbox() {   # $1 name → sets INS, H, CD
 run() {
   env -i PATH="$PATH" HOME="$H" FLEET_CONF_DIR="$CD" TMPDIR="$WORK" LANG=C "$@"
 }
-KEYS='CCQUOTA_HUB_URL CCQUOTA_VIEWER_TOKEN CCQUOTA_FLEET FLEET_NODE_ALIASES FLEET_SPAWN_NODE FLEET_COMPACT_PREP_PCT FLEET_REPO FLEET_MAIN FLEET_BASE_BRANCH FLEET_ISSUE_BRIDGE FLEET_SIDEBAR_SOURCE FLEET_SHELL_WIDTH FLEET_UI_LANG'
+KEYS='CCQUOTA_HUB_URL CCQUOTA_VIEWER_TOKEN CCQUOTA_FLEET FLEET_NODE_ALIASES FLEET_SPAWN_NODE FLEET_HANDOFF_MAX_LINES FLEET_REPO FLEET_MAIN FLEET_BASE_BRANCH FLEET_ISSUE_BRIDGE FLEET_SIDEBAR_SOURCE FLEET_SHELL_WIDTH FLEET_UI_LANG'
 # The fleet-wide keys: an old-layout conf's repo is not read before the move
 # (#4806), so "as before" compares these, and the repo is asserted after.
-FLEET_KEYS='CCQUOTA_HUB_URL CCQUOTA_VIEWER_TOKEN CCQUOTA_FLEET FLEET_NODE_ALIASES FLEET_SPAWN_NODE FLEET_COMPACT_PREP_PCT FLEET_ISSUE_BRIDGE FLEET_SIDEBAR_SOURCE FLEET_SHELL_WIDTH FLEET_UI_LANG'
+FLEET_KEYS='CCQUOTA_HUB_URL CCQUOTA_VIEWER_TOKEN CCQUOTA_FLEET FLEET_NODE_ALIASES FLEET_SPAWN_NODE FLEET_HANDOFF_MAX_LINES FLEET_ISSUE_BRIDGE FLEET_SIDEBAR_SOURCE FLEET_SHELL_WIDTH FLEET_UI_LANG'
 # view [shell] → KEY=value for every key a node script (or, with `shell`, the
 # shell) would resolve: fleet-lib's load + the fleet's conf.
 view() {
@@ -122,7 +125,7 @@ FLEET_SPAWN_NODE=local
 FLEET_SIDEBAR_SOURCE=local
 
 # --- 上下文梯子 ---
-FLEET_COMPACT_PREP_PCT=55
+FLEET_HANDOFF_MAX_LINES=55
 EOF
   mkdir -p "$CD/fleets/fleet"
   cat > "$CD/fleets/fleet/conf" <<EOF
@@ -650,6 +653,21 @@ out=$(run bash "$INS/bin/fleet-conf.sh" migrate 2>&1); rc=$?
 is "K: (T548) migrate exits 0" "$rc" 0
 is "K: (T548) the three sleep lines are comments" "$(cat "$CD/fleet.conf" "$CD/fleets/fleet/conf" | grep -c '^# retired #T548: ')" 3
 has "K: (T548) the MCP contract stays" "$(cat "$CD/fleets/fleet/conf")" $'\nFLEET_SLEEP_MCP_RESTARTABLE=github'
+# the automatic context layer's keys (auto-context): the handoff nudge, the
+# in-place compaction and the hub warning go; the typing hold
+# (FLEET_HANDOFF_DEFER_SECS, the manual cycle's) is still read and stays
+mkbox k5
+printf '# claude-fleet — one file\n\n# ---- [common] ----\nFLEET_HOST=1\nFLEET_AUTO_HANDOFF_PCT=80\nexport FLEET_COMPACT_PREP_PCT=60\n' > "$CD/fleet.conf"
+mkdir -p "$CD/fleets/fleet/repos"
+printf 'FLEET_AUTO_HANDOFF_TOKENS=400000\nFLEET_COMPACT_MAX=2\nFLEET_HUB_CTX_ACTION=off\nFLEET_HANDOFF_DEFER_SECS=45\n' > "$CD/fleets/fleet/conf"
+out=$(run bash "$INS/bin/fleet-conf.sh" migrate 2>&1); rc=$?
+is "K: (auto-context) migrate exits 0" "$rc" 0
+is "K: (auto-context) the five context lines are comments" "$(cat "$CD/fleet.conf" "$CD/fleets/fleet/conf" | grep -c '^# retired #auto-context: ')" 5
+has "K: (auto-context) the line is kept as it was written" "$(cat "$CD/fleet.conf")" "# retired #auto-context: FLEET_AUTO_HANDOFF_PCT=80"
+has "K: (auto-context) the typing hold stays" "$(cat "$CD/fleets/fleet/conf")" $'\nFLEET_HANDOFF_DEFER_SECS=45'
+before=$(cat "$CD/fleet.conf" "$CD/fleets/fleet/conf")
+run bash "$INS/bin/fleet-conf.sh" migrate >/dev/null 2>&1
+is "K: (auto-context) a second migrate writes nothing" "$(cat "$CD/fleet.conf" "$CD/fleets/fleet/conf")" "$before"
 
 }
 

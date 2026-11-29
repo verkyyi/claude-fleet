@@ -316,11 +316,6 @@ FLEET_CODEX_PROFILE                handoff: an explicit codex profile for this l
 FLEET_CODEX_REMOTE                 handoff: this launch's private Codex app-server endpoint, passed to native hooks
 FLEET_CODEX_READY_CHECK            knob: 0 skips the Codex-login check before a Codex spawn (fleet-lib.sh fleet_codex_ready, #2562)
 FLEET_CODEX_READY_CMD              seam: prints `ccquota codex list` instead of running it (fleet_codex_ready, #2562)
-FLEET_COMPACT_SEND_GRACE           knob: seconds fleet-compact-send.sh waits for the Stop hook to return before its idle check (2)
-FLEET_COMPACT_RESUME_GRACE         knob: seconds fleet-compact-resume.sh waits after the restore before its idle check (3)
-FLEET_COMPACT_RESUME_TIMEOUT       knob: how long fleet-compact-resume.sh holds for an untyped-at pane before giving up (90)
-FLEET_COMPACT_RESUME_WATCH         knob: how long fleet-compact-resume.sh watches a stale `working` for the pane to settle before skip:stale (600, #1572)
-FLEET_COMPACT_SEND_TIMEOUT         knob: how long fleet-compact-send.sh holds for an idle, untyped-at pane before giving up (90)
 FLEET_CONF_REFERENCE               seam: fleet-conf-example.sh reads another reference file (#3576) — tests only
 FLEET_CONTEXT_LIMIT                alias: retired twin of FLEET_CTX_WINDOW (#1101) — still read, wins when set
 FLEET_DAEMON_IDLE_PROBE_BUDGET     knob: internal pacing/limit, safe in-code default (fleet-daemon-lib.sh)

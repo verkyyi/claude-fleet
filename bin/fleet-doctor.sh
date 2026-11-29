@@ -2588,7 +2588,7 @@ case "$sl_sum" in
         fi ;;
       none)
         if [ "${sl_blind:-0}" -gt 0 ] && [ "$sl_mod" = on ]; then
-          warn statusln "statusLine off, but ${sl_blind} Claude window(s) have no mod heartbeat — no context %, no @model, no auto-handoff there (cycle them, or \`fleet-statusline.sh on\`)"
+          warn statusln "statusLine off, but ${sl_blind} Claude window(s) have no mod heartbeat — no context %, no @model there (cycle them, or \`fleet-statusline.sh on\`)"
         elif [ "$sl_mod" = on ]; then
           pass statusln "off — the mod feeds the bus (${sl_fed:-0}/${sl_n:-0} Claude windows); no blank row at the bottom"
         fi ;;
@@ -2833,136 +2833,41 @@ if [ -n "$_cb" ]; then
 fi
 unset _cb
 
-# --- auto-handoff nudge: does the Stop hook SEE the threshold? (issue #561) ---
-# FLEET_AUTO_HANDOFF_PCT=60 sat in the global fleet.conf for weeks while the Stop
-# hook (bin/set-claude-state.sh) read the knob from its ENVIRONMENT — which nothing
-# exports — so the nudge never fired once (#561; the #472 class: a conf key only a
-# launcher could see). The hook now resolves it through bin/fleet-hook-conf.sh
-# (global conf → per-fleet overlay). Evaluate it HERE the same way, per fleet, and
-# compare with what the conf files literally say — so "configured 60, hook sees 0"
-# is a WARN on this screen instead of a silent no-op. Probed through a LIVE worker
-# pane when the fleet is up ($TMUX + $TMUX_PANE — exactly the hook's inputs, so the
-# pane→session→conf hop is exercised too), else resolved by session name.
-#
-# The row also shows the LADDER the hook will actually use (issue #1317): a line
-# set in tokens (FLEET_*_TOKENS) is printed as "<tokens> tok → <pct>% of <window>"
-# against the probed pane's @ctx_limit — the same rounded-up, clamped-to-100
-# arithmetic as fleet_ctx_line in fleet-lib.sh (this /bin/sh doctor cannot source
-# it; ctx-token-line-selftest.sh pins the lockstep) — and the order
-# compact-prep < handoff < Claude's own auto-compaction is checked: a token line
-# that converts to 100% can never fire, and a prep line at/over the handoff line
-# leaves the compact band empty. Claude's point: CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-# (env, else settings.json env), else ~95 (approximate, not measured).
-_ctx_line() {   # <tokens> <limit> → % (KEEP IN SYNC with fleet_ctx_line)
-  case "$1$2" in *[!0-9]*|'') return 1 ;; esac
-  [ "$1" -gt 0 ] && [ "$2" -gt 0 ] || return 1
-  _cl=$(( ($1 * 100 + $2 - 1) / $2 )); [ "$_cl" -gt 100 ] && _cl=100
-  printf '%s' "$_cl"
-}
-acp="${CLAUDE_AUTOCOMPACT_PCT_OVERRIDE:-}"
-[ -n "$acp" ] || acp=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("env",{}).get("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",""))' "$settings" 2>/dev/null)
-case "$acp" in ''|*[!0-9]*) acp=95; acp_src="~95, Claude default" ;; *) acp_src="CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" ;; esac
-hc="$(dirname "$0")/fleet-hook-conf.sh"
-if [ ! -f "$hc" ]; then
-  warn handoff "bin/fleet-hook-conf.sh missing — the Stop hook cannot read FLEET_AUTO_HANDOFF_PCT from the conf, so the auto-handoff nudge is inert (#561); run /fleet-sync-install"
-elif [ -d "$conf_dir" ]; then
-  while IFS= read -r cf; do
-    [ -n "$cf" ] || continue
-    case "$cf" in */fleets/*/conf) sess=${cf%/conf}; sess=${sess##*/} ;; *) sess=$(basename "$cf" .conf) ;; esac
-    # what the operator SET: the per-fleet line, else the global one, else off.
-    want=$(_conf_val "$cf" FLEET_AUTO_HANDOFF_PCT)
-    [ -n "$want" ] || want=$(_gconf_val FLEET_AUTO_HANDOFF_PCT)
-    case "$want" in ''|*[!0-9]*) want=0 ;; esac
-    wantt=$(_conf_val "$cf" FLEET_AUTO_HANDOFF_TOKENS)
-    [ -n "$wantt" ] || wantt=$(_gconf_val FLEET_AUTO_HANDOFF_TOKENS)
-    case "$wantt" in ''|*[!0-9]*) wantt=0 ;; esac
-    lim=
-    # what the HOOK SEES: the same resolver the hook runs.
-    via="session name (fleet not running)"
-    hkeys="FLEET_AUTO_HANDOFF_PCT FLEET_HANDOFF_DEFER_SECS FLEET_COMPACT_PREP_PCT FLEET_AUTO_HANDOFF_TOKENS FLEET_COMPACT_PREP_TOKENS FLEET_COMPACT_MAX"
-    kv=$(bash "$hc" --session "$sess" $hkeys 2>/dev/null)
-    sock=$(tmux -L "$sess" display-message -p '#{socket_path}' 2>/dev/null)
-    if [ -n "$sock" ]; then
-      # any pane the nudge applies to: an issue-bound worker (@issue) or a scratch (@raw)
-      pane=$(tmux -L "$sess" list-panes -s -t "$sess" -F '#{pane_id} i=#{@issue} r=#{@raw}' 2>/dev/null \
-             | awk '$2!="i=" || $3=="r=1" {print $1; exit}')
-      if [ -n "$pane" ]; then
-        kv=$(TMUX="$sock,0,0" TMUX_PANE="$pane" bash "$hc" $hkeys 2>/dev/null)
-        via="live pane $pane"
-        lim=$(tmux -L "$sess" display-message -p -t "$pane" '#{@ctx_limit}' 2>/dev/null)
-      else
-        via="session name (fleet up, no worker/scratch pane to probe)"
-      fi
-    fi
-    sees=$(printf '%s\n' "$kv" | sed -n 1p)
-    # the operator-typing hold (issue #571) rides the same resolver: unset ⇒ 30s, 0 ⇒ off
-    dsees=$(printf '%s\n' "$kv" | sed -n 2p)
-    csees=$(printf '%s\n' "$kv" | sed -n 3p)
-    tsees=$(printf '%s\n' "$kv" | sed -n 4p)
-    ctsees=$(printf '%s\n' "$kv" | sed -n 5p)
-    msees=$(printf '%s\n' "$kv" | sed -n 6p)
-    # the hook's unset defaults: handoff OFF, compact-prep OFF, cap 3 —
-    # only while its conf path is intact (fleet-lib.sh beside it); else OFF, as the
-    # hook fails open. KEEP IN SYNC with bin/set-claude-state.sh.
-    if [ -f "$(dirname "$0")/fleet-lib.sh" ]; then d_h=0 d_c=0 d_m=3; else d_h=0 d_c=0 d_m=0; fi
-    case "$sees" in '') sees=$d_h ;; *[!0-9]*) sees=0 ;; esac
-    case "$dsees" in ''|*[!0-9]*) dsees=30 ;; esac
-    case "$csees" in '') csees=$d_c ;; *[!0-9]*) csees=0 ;; esac
-    case "$msees" in '') msees=$d_m ;; *[!0-9]*) msees=0 ;; esac
-    case "$tsees" in ''|*[!0-9]*) tsees=0 ;; esac
-    case "$ctsees" in ''|*[!0-9]*) ctsees=0 ;; esac
-    case "$lim" in ''|*[!0-9]*) lim=0 ;; esac
-    if [ "$dsees" -gt 0 ]; then defer="defer ${dsees}s"; else defer="defer off"; fi
-    # the ladder the hook uses: a token line converted against the window, else the %
-    hpct=$sees; hdesc="${sees}%"
-    if [ "$tsees" -gt 0 ]; then
-      if [ "$lim" -gt 0 ]; then hpct=$(_ctx_line "$tsees" "$lim"); hdesc="$tsees tok → ${hpct}% of $lim"
-      else hdesc="$tsees tok (window size unknown → falls back to ${sees}%)"; fi
-    fi
-    hsees=$sees; [ "$tsees" -gt 0 ] && hsees="$tsees tok"
-    cpct=$csees; cdesc="${csees}%"
-    if [ "$ctsees" -gt 0 ]; then
-      if [ "$lim" -gt 0 ]; then cpct=$(_ctx_line "$ctsees" "$lim"); cdesc="$ctsees tok → ${cpct}% of $lim"
-      else cdesc="$ctsees tok (window size unknown → falls back to ${csees}%)"; fi
-    fi
-    [ "$cpct" -gt 0 ] && ladder="compact-prep $cdesc" || ladder="compact-prep off"
-    if [ "$cpct" -gt 0 ]; then
-      if [ "$msees" -gt 0 ]; then ladder="$ladder ×$msees then handoff"; else ladder="$ladder (no cap)"; fi
-    fi
-    # ordering faults (issue #1317): compact-prep < handoff < Claude's auto-compaction
-    lwarn=''
-    if [ "$tsees" -gt 0 ] && [ "$lim" -gt 0 ] && [ "$hpct" -ge 100 ]; then
-      lwarn="FLEET_AUTO_HANDOFF_TOKENS=$tsees is at/over the $lim-token window — the handoff line can never fire"
-    elif [ "$ctsees" -gt 0 ] && [ "$lim" -gt 0 ] && [ "$cpct" -ge 100 ]; then
-      lwarn="FLEET_COMPACT_PREP_TOKENS=$ctsees is at/over the $lim-token window — the compact-prep line can never fire"
-    elif [ "$hpct" -gt 0 ] && [ "$cpct" -gt 0 ] && [ "$cpct" -ge "$hpct" ]; then
-      lwarn="compact-prep (${cpct}%) is not below the handoff line (${hpct}%) — the compact-in-place band is empty"
-    elif [ "$hpct" -ge "$acp" ]; then
-      lwarn="the handoff line (${hpct}%) is not below Claude's own auto-compaction (${acp}%, $acp_src) — Claude compacts first"
-    elif [ "$hpct" -eq 0 ] && [ "$cpct" -ge "$acp" ]; then
-      lwarn="compact-prep (${cpct}%) is not below Claude's own auto-compaction (${acp}%, $acp_src)"
-    fi
-    if [ "$want" -gt 0 ] && [ "$sees" -ne "$want" ]; then
-      warn handoff "$sess: conf says FLEET_AUTO_HANDOFF_PCT=$want but the Stop hook sees $sees via $via — nudge inert (#561); check bin/fleet-lib.sh + the fleet.conf beside bin/"
-    elif [ "$wantt" -gt 0 ] && [ "$tsees" -ne "$wantt" ]; then
-      warn handoff "$sess: conf says FLEET_AUTO_HANDOFF_TOKENS=$wantt but the Stop hook sees $tsees via $via — nudge inert (#561); check bin/fleet-lib.sh + the fleet.conf beside bin/"
-    elif [ -n "$lwarn" ]; then
-      warn handoff "$sess: $lwarn · auto-handoff $hdesc · $ladder (via $via)"
-    elif [ "$hpct" -gt 0 ]; then
-      pass handoff "$sess: auto-handoff at $hdesc · $ladder (hook sees $hsees via $via) · $defer while the operator types at the pane"
-    else
-      pass handoff "$sess: auto-handoff OFF (FLEET_AUTO_HANDOFF_PCT=0, no _TOKENS; hook sees $sees) · $ladder"
-    fi
-  done <<EOF
+# --- the retired context knobs: a conf that still sets one is told so ------------
+# The automatic context layer is retired — the Stop hook's auto-handoff nudge, the
+# compact-prep `/compact`, the hub's context warning. Compaction is the native
+# agent's; /fleet-handoff is a person's (or the session's own) call. A conf line
+# that still sets one of these keys changes NOTHING: no reader is left.
+# `fleet-conf.sh migrate` comments the line out (`# retired #auto-context: …`) on
+# the next install-apply; until then this row names it, once, so "I set 80 and
+# nothing hands off" is answered on this screen.
+_rk_seen=''
+for _rk in FLEET_AUTO_HANDOFF_PCT FLEET_AUTO_HANDOFF_TOKENS FLEET_COMPACT_PREP_PCT \
+           FLEET_COMPACT_PREP_TOKENS FLEET_COMPACT_MAX FLEET_COMPACT_RESUME FLEET_HUB_CTX_ACTION; do
+  _rv=$(_gconf_val "$_rk")
+  if [ -z "$_rv" ] && [ -d "$conf_dir" ]; then
+    while IFS= read -r cf; do
+      [ -n "$cf" ] || continue
+      _rv=$(_conf_val "$cf" "$_rk")
+      [ -n "$_rv" ] && break
+    done <<EOF
 $(_fleet_confs "$conf_dir")
 EOF
+  fi
+  [ -n "$_rv" ] && _rk_seen="${_rk_seen:+$_rk_seen, }$_rk=$_rv"
+done
+if [ -n "$_rk_seen" ]; then
+  warn handoff "retired context knob(s) still set and ignored: $_rk_seen — the fleet no longer hands off or compacts a session by itself (native Agent compaction; /fleet-handoff is manual). \`fleet-conf.sh migrate\` comments the line(s) out"
+else
+  pass handoff "manual (/fleet-handoff); compaction is the native Agent's — no automatic context knob is set"
 fi
+unset _rk _rv _rk_seen
 
-# --- the floor under auto-handoff: spinner alive + the timeout invariant (#677) ---
-# /fleet-handoff's auto-cycle waits for @claude_state to leave `working` and ABORTS
+# --- the floor under the handoff cycle: spinner alive + the timeout invariant (#677) ---
+# /fleet-handoff's cycle waits for @claude_state to leave `working` and ABORTS
 # WITHOUT CLEARING if it never does. For the case that matters most — a turn that
 # emitted no Stop hook at all (a model cap #580, a crash) — the ONLY thing that can
-# ever open that gate is the spinner's stuck-working demotion (#101). So auto-handoff
+# ever open that gate is the spinner's stuck-working demotion (#101). So the cycle
 # rests on two things nobody was checking: that the demoter is RUNNING, and that it
 # lands before the cycle gives up (FLEET_STUCK_WORKING_SECS + 2 sweeps < the wait-idle
 # ceiling). Shipped, the margin was 40s across two files that had never heard of each
@@ -2987,10 +2892,10 @@ if [ -z "$hb_age" ]; then
   if sh "$(dirname "$0")/fleet-daemon-loaded.sh" com.claude-fleet.spinner 2>/dev/null; then
     warn handoff "com.claude-fleet.spinner is loaded but stamps no heartbeat — an install predating #677; run /fleet-sync-install, then \`launchctl kickstart -k gui/\$UID/com.claude-fleet.spinner\`"
   else
-    warn handoff "no spinner heartbeat and com.claude-fleet.spinner is not loaded — nothing demotes a window pinned at \`working\` by a turn that never emitted Stop (#580), so auto-handoff can only ever time out (#101/#677)"
+    warn handoff "no spinner heartbeat and com.claude-fleet.spinner is not loaded — nothing demotes a window pinned at \`working\` by a turn that never emitted Stop (#580), so a /fleet-handoff cycle can only ever time out (#101/#677)"
   fi
 elif [ "$hb_age" -gt 180 ]; then
-  warn handoff "spinner heartbeat is ${hb_age}s old (stamps every ~20-30s) — the stuck-working demoter is stopped or wedged, so auto-handoff has no floor under it (#677); check logs/spinner.launchd.log"
+  warn handoff "spinner heartbeat is ${hb_age}s old (stamps every ~20-30s) — the stuck-working demoter is stopped or wedged, so the /fleet-handoff cycle has no floor under it (#677); check logs/spinner.launchd.log"
 else
   pass handoff "stuck-working demoter alive (heartbeat ${hb_age}s ago)"
 fi
@@ -3150,41 +3055,41 @@ EOF
   [ "$_any" = 0 ] && _inv_line '' ''
 fi
 
-# --- context: the compaction / handoff ladder, from its ledger (issue #1320) ----
-# Every step of an in-place compaction (#1269) and of a handoff writes one row to
-# logs/context-ladder.log (bin/fleet-ladder-log.sh; columns in its `#` header).
-# This row only READS it: the last 24h's completed compactions (`restored`, with
-# the `compacting` starts beside them) and handoffs (`handoff-complete`, with the
-# nudges beside them), then the live window highest on the ladder right now — its
-# context %, the step it is at, and how often it has been compacted. Info, never a
-# verdict: a count is not pass/fail.
+# --- context: compactions and handoffs, from the ledger (issue #1320) -----------
+# Every compaction a session comes back from and every handoff cycle writes a row
+# to logs/context-ladder.log (bin/fleet-ladder-log.sh; columns in its `#` header).
+# This row only READS it: the last 24h's compactions (`restored`, with the
+# `native-precompact` saves beside them) and handoffs (`handoff-complete`), then
+# the live window with the fullest context right now. Info, never a verdict: a
+# count is not pass/fail. Rows the retired automatic layer wrote (`prep`,
+# `compacting`, `handoff-nudge`, `hub-warn`, `resumed`) are not counted.
 ldir="${FLEET_HANDOFF_LOG_DIR:-$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/logs}"
 lf="$ldir/context-ladder.log"
 lc=$(awk -F '\t' -v cut=$(( $(date +%s) - 86400 )) '
   /^#/ || $1 !~ /^[0-9]+$/ || $1 < cut { next }
   { n[$3]++ }
   $3 == "native-precompact" && $9 ~ / (saved|kept)$/ { n["native-saved"]++ }
-  END { printf "%d %d %d %d %d %d", n["restored"], n["compacting"], n["handoff-complete"], n["handoff-nudge"], n["native-precompact"], n["native-saved"] }
+  END { printf "%d %d %d %d", n["restored"], n["handoff-complete"], n["native-precompact"], n["native-saved"] }
 ' "$lf" 2>/dev/null)
-read -r lc_r lc_c lc_h lc_n lc_x lc_xs <<EOF
-${lc:-0 0 0 0 0 0}
+read -r lc_r lc_h lc_x lc_xs <<EOF
+${lc:-0 0 0 0}
 EOF
-if [ "$lc_r$lc_c$lc_h$lc_n$lc_x" = 00000 ]; then
+if [ "$lc_r$lc_h$lc_x" = 000 ]; then
   lmsg="近 24h 无压缩 / 交接 (${lf})"
 else
-  lmsg="近 24h 压缩 ${lc_r} 次（发起 ${lc_c}）、交接 ${lc_h} 次（提示 ${lc_n}）(${lf})"
+  lmsg="近 24h 压缩 ${lc_r} 次、交接 ${lc_h} 次 (${lf})"
 fi
-# Claude Code's own compaction (issue #1321): how often it beat the fleet's ladder,
-# and how many of those bin/precompact-hook.sh had already saved a map for.
+# Before a compaction bin/precompact-hook.sh saves a recovery map (issue #1321):
+# how many compactions were announced, and how many of those got their map.
 [ "${lc_x:-0}" -gt 0 ] && lmsg="${lmsg} · 自带压缩 ${lc_x} 次（已提前存档 ${lc_xs}）"
-# The live ladder, every fleet on this login: one tab row per window.
+# The live reading, every fleet on this login: one tab row per window.
 lwin=''
 if [ -d "$conf_dir" ]; then
   lwin=$(while IFS= read -r cf; do
     [ -n "$cf" ] || continue
     case "$cf" in (*/fleets/*/conf) sess=${cf%/conf}; sess=${sess##*/} ;; (*) sess=$(basename "$cf" .conf) ;; esac
     tmux -L "$sess" list-windows -t "$sess" \
-      -F "#{@ctx_pct}	$sess	#{@handoff_armed}	#{@compact_stage}	#{@compact_count}	#{window_name}" 2>/dev/null
+      -F "#{@ctx_pct}	$sess	#{window_name}" 2>/dev/null
   done <<EOF
 $(_fleet_confs "$conf_dir")
 EOF
@@ -3193,35 +3098,8 @@ fi
 ltop=$(printf '%s\n' "$lwin" | awk -F '\t' '$1 ~ /^[0-9]+$/ && ($1 + 0) > best { best = $1 + 0; row = $0 }
   END { if (row == "") exit
         split(row, f, "\t")
-        st = (f[3] == "1") ? "handoff-nudge" : (f[4] != "" ? f[4] : "—")
-        printf "%s:%s %s%% @ %s, 压过 %d 次", f[2], f[6], f[1], st, f[5] + 0 }')
-# A fleet compaction nobody resumed (issue #1441): a `restored fleet` row older than
-# 5 minutes with no `resumed` row for that pane after it — the session sat idle
-# after /compact. Only rows newer than the ledger's first `resumed` row count, so a
-# log written before the resume sender existed does not WARN for a day. Any
-# `resumed` row settles it, by design: `mod` / `send-keys` (sent), `late:<via>` (a
-# stale `working` settled idle and the turn was sent then, #1572) and every
-# `skip:<why>` — `self-continued` is the harness going on by itself (queued input
-# lands the moment the compaction does; it is NOT a stall), `needs` / `typing` /
-# `codex` / `transfer` / `stage` are a pane that is someone else's to move, `stale`
-# is a pane that could not be read. A watch still running (a stale `working` not
-# yet settled) has no row yet and WARNs past 5 minutes, which is the point.
-lstuck=''
-if [ "${FLEET_COMPACT_RESUME:-1}" != 0 ]; then
-  lstuck=$(awk -F '\t' -v cut=$(( $(date +%s) - 86400 )) -v old=$(( $(date +%s) - 300 )) '
-    /^#/ || $1 !~ /^[0-9]+$/ { next }
-    $3 == "resumed" { if (first == "") first = $1; last[$4 SUBSEP $5] = $1; next }
-    $3 == "restored" && $9 == "fleet" && $1 >= cut && $1 <= old { n++; ep[n] = $1; key[n] = $4 SUBSEP $5; who[n] = $4 ":" $6 }
-    END { if (first == "") exit
-          for (i = 1; i <= n; i++) if (ep[i] >= first && !((key[i]) in last && last[key[i]] >= ep[i])) { c++; w = who[i] }
-          if (c) printf "%d %s", c, w }
-  ' "$lf" 2>/dev/null)
-fi
-if [ -n "$lstuck" ]; then
-  warn context "${lmsg} · ${lstuck%% *} 次压缩后没有续跑（最近 ${lstuck#* }）— 见 context-ladder.log 的 resumed 行 / FLEET_COMPACT_RESUME"
-else
-  pass context "${lmsg}${ltop:+ · 当前最高 ${ltop}}"
-fi
+        printf "%s:%s %s%%", f[2], f[3], f[1] }')
+pass context "${lmsg}${ltop:+ · 当前最高 ${ltop}}"
 
 # --- mod: the in-session fleet extension, per Claude window (issue #1335) --------
 # bin/fleet-claude.sh loads mod/fleet/ into every Claude session it opens while

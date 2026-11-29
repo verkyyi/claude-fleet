@@ -368,10 +368,10 @@ debounce make a false demote of a live session effectively impossible. Set
 worker with neither a registry record nor a bound endpoint; the reconcile above is
 the floor, and it is not fooled by a pane that keeps repainting while idle.
 
-### This backstop is the floor under auto-handoff (#677)
+### This backstop is the floor under the handoff cycle (#677)
 
 It is not only a cosmetic fix for a stale window colour. `/fleet-handoff`'s
-auto-cycle waits for `@claude_state` to leave `working` and, past
+cycle waits for `@claude_state` to leave `working` and, past
 `FLEET_HANDOFF_IDLE_TIMEOUT`, **aborts without clearing**. For the case that
 matters most — a turn that emitted no `Stop` hook *at all* (a model cap, #580; a
 crash), which pins `working` forever — this demotion is the **only** thing that
@@ -626,9 +626,8 @@ Stop hook still owns those. Subagent turns are skipped.
 
 ### The command inbox — commands run, not typed (#1337)
 
-`/clear` + the handoff pickup (`bin/fleet-handoff-cycle.sh`), `/compact …`
-(`bin/fleet-compact-send.sh`) and `/model …` (`bin/fleet-model-switch.sh`) used to
-be TYPED into the pane. Each now goes through `fleet_session_command [--socket L]
+`/clear` + the handoff pickup (`bin/fleet-handoff-cycle.sh`) and `/model …`
+(`bin/fleet-model-switch.sh`) used to be TYPED into the pane. Each now goes through `fleet_session_command [--socket L]
 [--from who] <target> '/cmd args'` (`bin/fleet-lib.sh`; `bin/fleet-session-command.sh`
 is its CLI) first:
 
@@ -659,7 +658,7 @@ of these finds the window, gates on it being idle, delivers (mod first) and chec
 `clear` tool of `fleet-orch`, T592: by ID, this machine only, refused unless the
 turn is over (done / idle) or while a person types there, confirmed by a new native
 segment on the ID's ledger, audited in `logs/clear-send.log`; Claude and Codex
-differ only in its keystroke adapter) · `/compact` — `fleet-compact-send.sh` ·
+differ only in its keystroke adapter) ·
 `/model` — `fleet-model-switch.sh` · a dialog's answer — `answer_dialog`
 (`fleet-dialog-answer.sh`) · a message — `send` (`fleet-peer-send.sh`) · `/exit` —
 the worker stop / migrate / restore scripts.
@@ -667,7 +666,7 @@ the worker stop / migrate / restore scripts.
 The callers' own gates (idle wait, the operator-typing hold, the handoff's
 fresh-session verify, the model switch's status-line verify) are unchanged and
 run on both paths. Logs: `handoff-cycle.log` (`/clear via mod`, `… pickup via
-mod`), `compact-send.log` (`/compact via mod|send-keys`), and the model switch's
+mod`), and the model switch's
 report line (`… in place (Ns) via mod|send-keys`).
 
 Two things a feature file must know about the engine. First, `$` is followed
@@ -681,73 +680,46 @@ return, because that read is what subscribes it to redraws.
 
 ## Related
 
-- **Auto-handoff nudge (#330).** `set-claude-state.sh`'s `done` branch also emits
-  the Stop-hook `block` decision that steers a near-full session into
-  `/fleet-handoff` when context crosses an explicitly enabled `FLEET_AUTO_HANDOFF_PCT`.
-  This is opt-in (default 0 / off); native Agent compaction owns the default. It reads the
-  context % from `@ctx_pct`, which [`conf/statusline.sh`](../../conf/statusline.sh)
-  stamps on the same window-option bus each render, and the threshold from the
-  **conf** — `bin/fleet-hook-conf.sh` (global `fleet.conf` → this fleet's overlay),
-  never the hook's environment, which nothing exports into (#561). That is a
-  separate feature that happens to ride the `done` state edge — see the inline
-  comments in `set-claude-state.sh`. Two rails around it (#571): a **headless**
-  `claude -p` child (`CLAUDE_CODE_ENTRYPOINT≠cli` — the sleep digest, a
-  worker's own helper) is not the pane's session, so `set-claude-state.sh` and
-  `handoff-latch-reset-hook.sh` exit before touching any window option (its Stop
-  used to read the pane's `@ctx_pct`, nudge *itself* into `/fleet-handoff` and
-  `/clear` the operator's pane); and the nudge is **held** — no latch, re-judged
-  at the next Stop, `@handoff_deferred_ts` stamped — while an attached client
-  whose current window is this one has a keypress within
-  `FLEET_HANDOFF_DEFER_SECS` (default 30 s; ceiling: threshold+10 fires anyway).
-  `SessionStart(source=clear)` also unsets `@ctx_pct`, the stale percentage of
-  the session that just ended.
-- **Compact in place before the handoff (#1269).** The same `done` edge runs a
-  three-step compaction for a **worker** or a **scratch** (`@raw=1`, #1318) whose `@ctx_pct` sits in
-  `[FLEET_COMPACT_PREP_PCT, FLEET_AUTO_HANDOFF_PCT)` (both default 0 / off; positive prep opts in, handoff 0 =
-  no upper line; either line set as `FLEET_*_TOKENS` is converted against the
-  pane's `@ctx_limit` and wins, #1317), tracked in the window option `@compact_stage`:
-  `prep` (a `block` asking for a recovery map at `fleet_recovery_map_path`:
-  `<git-dir>/fleet-recovery-map.md`, or — a scratch with no git dir —
-  `$FLEET_CONF_DIR/fleets/<sess>/recovery/w<window-id>.md`)
-  → `compacting` (next clean Stop: `bin/fleet-compact-send.sh`, detached, types
-  `/compact <keep the map>` once the pane is idle and nobody is typing at it)
-  → `restored` (`SessionStart(compact)`: `refocus-hook.sh` re-states the charter
-  plus a "check the map against git and the PR" line — for a scratch, which has
-  no charter, the map itself inline). Hub, panels and codex panes never enter it. Side options:
-  `@compact_rearm` (0 after a prep; 1 once a Stop sees the context below the prep
-  line), `@compact_prep_ts` / `@compact_send_ts` (60 s dedup each) and
-  `@compact_ts` (≥ 600 s between compactions). At or over the handoff line the
-  auto-handoff above owns the Stop and none of this runs.
-- **Compact at most three times, then hand off (#1316).** Each `compacting → restored`
-  bumps `@compact_count`. Once it reaches `FLEET_COMPACT_MAX` (default 3, #1571; 0 = no
-  cap), a Stop in `[FLEET_COMPACT_PREP_PCT, FLEET_AUTO_HANDOFF_PCT)` gets the
-  auto-handoff `block` ("already compacted in place N times") instead of a new
-  `prep` — same `@handoff_armed` latch and typing hold, even with auto-handoff
-  OFF. `SessionStart(clear|startup)` (`handoff-latch-reset-hook.sh`) unsets the
-  count; `compact` and `resume` keep it.
-- **Every step on one ledger (#1320).** `logs/context-ladder.log` (beside
+- **Context is the native agent's (the automatic layer is retired).** The `done`
+  edge used to carry three automatic steps: a Stop-hook `block` steering a
+  near-full session into `/fleet-handoff` (`FLEET_AUTO_HANDOFF_PCT` / `_TOKENS`,
+  #330), an in-place `/compact` the fleet typed itself after asking for a recovery
+  map (`FLEET_COMPACT_PREP_PCT`, capped by `FLEET_COMPACT_MAX`, resumed by
+  `FLEET_COMPACT_RESUME`; #1269, #1316, #1441) and a warning for the hub pane
+  (`FLEET_HUB_CTX_ACTION`, #1319). All three are gone: Claude Code and Codex
+  compact their own context, and `/fleet-handoff` is run by a person or by the
+  session itself. A conf that still sets one of those keys is not read —
+  `fleet-conf.sh migrate` comments the line out and `fleet-doctor`'s `handoff`
+  row names it. What `set-claude-state.sh`'s `done` branch still does for a
+  context change is one stamp: `@agent_transfer_ready`, which releases a
+  cross-agent transfer armed for that Stop.
+- **Two rails stay (#571).** A **headless** `claude -p` child
+  (`CLAUDE_CODE_ENTRYPOINT≠cli` — a worker's own helper) is not the pane's
+  session, so `set-claude-state.sh` and `handoff-latch-reset-hook.sh` exit before
+  touching any window option; and a manual handoff cycle's `/clear` is **held**
+  while an attached client whose current window is this one has a keypress
+  within `FLEET_HANDOFF_DEFER_SECS` (default 30 s). `SessionStart(source=clear)`
+  also unsets `@ctx_pct`, the stale percentage of the session that just ended.
+- **Before and after a compaction (#1321, #1266).** `PreCompact`
+  (`bin/precompact-hook.sh`) writes a recovery map itself — facts only — to
+  `fleet_recovery_map_path` (`<git-dir>/fleet-recovery-map.md`, or — a scratch
+  with no git dir — `$FLEET_CONF_DIR/fleets/<sess>/recovery/w<window-id>.md`) and
+  stamps `@compact_native`; `SessionStart(compact)` (`bin/refocus-hook.sh`)
+  re-states a worker's charter with a "check the map" line — for a scratch, which
+  has no charter, the map itself inline. `/fleet-compact-resume` prints the same
+  map and git state on demand.
+- **One ledger (#1320).** `logs/context-ladder.log` (beside
   `handoff-cycle.log`, same size cap — `FLEET_LADDER_LOG_MAX_BYTES`, default
   1 MiB) gets one tab-separated row per step, written by the script that performs
-  it through `bin/fleet-ladder-log.sh`: `prep` / `handoff-nudge` (the Stop hook;
-  nudge reason `pct`, `cap` or `codex`), `compacting` (`fleet-compact-send.sh`),
-  `restored` (`refocus-hook.sh`; reason `fleet`, or `auto` for Claude Code's own
-  auto-compaction, which left no other trace) and `handoff-complete`
-  (`fleet-handoff-cycle.sh`, with the context % and count from before its
-  `/clear`), plus `native-precompact` (`precompact-hook.sh`, #1321: Claude Code's
-  own compaction is about to run — reason `<trigger> saved` when the hook wrote
-  the recovery map itself, `kept` when the prep step's newer map stands, `no-map`
-  on the hub). Columns — epoch, time, step, session, pane, window, ctx %, count,
-  reason — are in the file's `#` header. `fleet-doctor`'s `context` row reads it:
-  the last 24h's compactions and handoffs, plus the live window highest on the
-  ladder and the step it is at.
-- **The hub is warned, never cleared (#1319).** A pane with no `@issue`, no
-  `@raw` and not a panel has no `/fleet-handoff` cycle to fire and is where the
-  operator types, so at the handoff line (`FLEET_AUTO_HANDOFF_PCT` / `_TOKENS`)
-  its Stop is never blocked: it gets `@ctx_warn=1` (list row `⚠ ctx`), ONE
-  `FLEET_NOTIFY_CMD` message naming `/fleet-handoff` (the hub's doc goes to FILE
-  storage) and one `hub-warn` ladder row. `@ctx_warn` is the once-per-climb latch:
-  the first Stop under the line, or `SessionStart(clear|startup)`, unsets it.
-  `FLEET_HUB_CTX_ACTION=off` turns it off (default `notify`).
+  it through `bin/fleet-ladder-log.sh`: `native-precompact`
+  (`precompact-hook.sh`: reason `<trigger> saved` when the hook wrote the map,
+  `no-map` on the hub), `restored` (`refocus-hook.sh`, reason `auto`),
+  `handoff-complete` and `handoff-failed` (`fleet-handoff-cycle.sh`, with the
+  context % from before its `/clear`). Columns — epoch, time, step, session,
+  pane, window, ctx %, count, reason — are in the file's `#` header; an older
+  file also holds the retired layer's rows (`prep`, `compacting`, `resumed`,
+  `handoff-nudge`, `hub-warn`). `fleet-doctor`'s `context` row reads it: the last
+  24h's compactions and handoffs, plus the live window with the fullest context.
 - [ARCHITECTURE.md](ARCHITECTURE.md) — the shared-vs-per-fleet split and the
   many-fleets-on-one-machine model.
 - [TERMS.md](TERMS.md) — definitions of collector / hub / task record.

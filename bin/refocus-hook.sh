@@ -23,8 +23,8 @@
 #
 # WHO GETS IT. Only a WORKER (fleet_seat, with the issue-<N> worktree fallback
 # fleet-brief.sh uses) gets the charter. A scratch session (@raw=1)
-# gets its recovery map back instead, and only after a FLEET compaction (#1318) or
-# a native one bin/precompact-hook.sh saved a map for (#1321).
+# gets its recovery map back instead, and only after a compaction
+# bin/precompact-hook.sh saved a map for (#1321).
 # The hub has neither ⇒ zero output, as does a pane outside tmux, a headless `claude -p` child
 # (CLAUDE_CODE_ENTRYPOINT ≠ cli, same discriminator as set-claude-state.sh), and
 # a multi-repo window whose repo is unknown (skipped, never guessed — CLAUDE.md).
@@ -50,50 +50,24 @@ else
 fi
 [ "$src" = compact ] || exit 0
 
-# In-place compaction (issue #1269): when the fleet itself typed this /compact
-# (bin/fleet-compact-send.sh stamped @compact_stage=compacting), this is step 3 —
-# mark it restored and ask the worker to check the recovery map it wrote in step 1.
-# Read before any early exit below, so the stage completes even with refocus off.
-# Each completed compaction also bumps @compact_count (issue #1316): the Stop hook
-# hands the session off instead once it reaches FLEET_COMPACT_MAX, and the fresh
-# session's SessionStart (handoff-latch-reset-hook.sh) zeroes it.
-compact_check=''
-cstate=$(tmux display-message -p -t "$TMUX_PANE" '#{@compact_stage}|#{@compact_count}' 2>/dev/null)
-if [ "${cstate%%|*}" = compacting ]; then
-  tmux set-window-option -t "$TMUX_PANE" @compact_stage restored 2>/dev/null
-  ccount=${cstate#*|}
-  case "$ccount" in ''|*[!0-9]*) ccount=0 ;; esac
-  tmux set-window-option -t "$TMUX_PANE" @compact_count $(( ccount + 1 )) 2>/dev/null
-  # The resume sender (issue #1441) dedups on this: one restore, one resume turn.
-  tmux set-window-option -t "$TMUX_PANE" @compact_restored_ts "$(date +%s)" 2>/dev/null
-  compact_check=1
-fi
-# A native compaction the fleet saw coming (issue #1321): bin/precompact-hook.sh
-# wrote the recovery map itself just before Claude Code's own compaction and
-# stamped @compact_native. Read back here like a fleet map (not for a fleet
-# compaction, which has its own), and consumed: one compaction, one read-back.
+# The compaction the fleet saw coming (issue #1321): bin/precompact-hook.sh wrote
+# the recovery map itself just before Claude Code's compaction and stamped
+# @compact_native. Read back here, and consumed: one compaction, one read-back.
 # A stamp older than an hour is stale — the compaction it announced never came.
+# (The fleet no longer types `/compact` itself — the automatic context layer is
+# retired — so there is no `compacting` stage to complete and no resume to send.)
 native=''
 nts=$(tmux display-message -p -t "$TMUX_PANE" '#{@compact_native}' 2>/dev/null)
 case "$nts" in ''|*[!0-9]*) : ;; *)
   tmux set-window-option -u -t "$TMUX_PANE" @compact_native 2>/dev/null
-  [ -z "$compact_check" ] && [ $(( $(date +%s) - nts )) -le 3600 ] && native=1 ;;
+  [ $(( $(date +%s) - nts )) -le 3600 ] && native=1 ;;
 esac
-# The context-ladder ledger (issue #1320): every compaction this pane comes back
-# from — ours (`fleet`, the count just bumped) or Claude Code's own (`auto`, which
-# used to leave no trace outside the transcript). ctx_pct is `-`: @ctx_pct still
-# holds the PRE-compaction reading here — the statusline has not redrawn yet (#1441).
+# The context ledger (issue #1320): every compaction this pane comes back from
+# (reason `auto` — Claude Code's own, which used to leave no trace outside the
+# transcript). ctx_pct is `-`: @ctx_pct still holds the PRE-compaction reading
+# here — the statusline has not redrawn yet (#1441).
 [ -f "$(dirname "$0")/fleet-ladder-log.sh" ] && sh "$(dirname "$0")/fleet-ladder-log.sh" restored \
-  --ctx - --reason "$([ -n "$compact_check" ] && echo fleet || echo auto)" </dev/null >/dev/null 2>&1
-# Nothing in prep → compacting → restored submits the NEXT turn (issue #1441): the
-# prep turn ended on purpose, /compact leaves the REPL idle, and additionalContext
-# only rides a turn something else starts. So after OUR compaction (never Claude
-# Code's own — that one runs mid-turn and carries on) a detached sender submits
-# /fleet-compact-resume once the pane is idle. Detached: SessionStart must return
-# before the engine can take the command. FLEET_COMPACT_RESUME=0 turns it off.
-if [ -n "$compact_check" ] && [ -f "$(dirname "$0")/fleet-compact-resume.sh" ]; then
-  bash "$(dirname "$0")/fleet-compact-resume.sh" "$TMUX_PANE" </dev/null >/dev/null 2>&1 &
-fi
+  --ctx - --reason auto </dev/null >/dev/null 2>&1
 
 BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
@@ -107,24 +81,22 @@ issue="${issue%%|*}"
 issue="${issue//[^0-9]/}"
 
 # A SCRATCH window (@raw=1, no @issue — issue #1318) has no charter to re-state: it
-# was never spawned for one issue. What it does have, after a fleet compaction, is
-# the recovery map it wrote at the prep step (fleet_recovery_map_path: its worktree's
-# git dir, else the fleet's conf dir) — so restate THAT, inline (the summary may have
-# dropped it), with the same "check first" line. An auto compaction (not ours) and a
-# missing map stay silent, as scratch always was. Same ≤ 1.5 KB contract.
+# was never spawned for one issue. What it does have is the recovery map
+# bin/precompact-hook.sh saved (fleet_recovery_map_path: its worktree's git dir,
+# else the fleet's conf dir) — so restate THAT, inline (the summary may have
+# dropped it), with the same "check first" line. A compaction with no saved map
+# stays silent, as scratch always was. Same ≤ 1.5 KB contract.
 if [ -z "$issue" ] && [ "$raw" = 1 ]; then
-  [ -n "$compact_check$native" ] || exit 0
+  [ -n "$native" ] || exit 0
   sess=$(fleet_current_session)
   [ -n "$sess" ] && fleet_load_conf "$sess" 2>/dev/null
   [ "${FLEET_REFOCUS:-1}" = 0 ] && exit 0
   map=$(fleet_recovery_map_path "$TMUX_PANE" "$(pwd -P 2>/dev/null)")
   [ -n "$map" ] && [ -f "$map" ] || exit 0
-  REFOCUS_MAP="$map" REFOCUS_NATIVE="$native" python3 - <<'PY' 2>/dev/null
+  REFOCUS_MAP="$map" python3 - <<'PY' 2>/dev/null
 import json, os
 path = os.environ["REFOCUS_MAP"]
-who = ("Claude Code auto-compacted you; the fleet saved this map just before"
-       if os.environ.get("REFOCUS_NATIVE") else
-       "The fleet compacted you in place to avoid a handoff")
+who = "Claude Code auto-compacted you; the fleet saved this map just before"
 try:
     body = open(path, encoding="utf-8", errors="replace").read().strip()
 except OSError:
@@ -185,7 +157,7 @@ issues="$FLEET_C/fleets/$slug/issues"
 origin_line="This Task owns its work; use native subagents for internal orchestration."
 
 map=''
-if [ -n "$compact_check$native" ]; then
+if [ -n "$native" ]; then
   map=$(fleet_recovery_map_path "$TMUX_PANE" "$cwd")
   [ -n "$map" ] && [ -f "$map" ] || map=''
 fi
@@ -193,7 +165,7 @@ fi
 REFOCUS_ISSUE="$issue" REFOCUS_REPO="$repo" REFOCUS_TITLE="$title" \
 REFOCUS_CWD="$cwd" REFOCUS_BRANCH="$branch" REFOCUS_BASE="$base" \
 REFOCUS_MAIN="$main" REFOCUS_MERGE="$merge" REFOCUS_PR="$pr" \
-REFOCUS_ORIGIN="$origin_line" REFOCUS_CHECK="$compact_check" REFOCUS_MAP="$map" \
+REFOCUS_ORIGIN="$origin_line" REFOCUS_MAP="$map" \
 REFOCUS_NATIVE="$native" \
 python3 - <<'PY' 2>/dev/null
 import json, os
@@ -206,11 +178,7 @@ lines = [
     "[fleet charter] #%s · %s%s" % (n, repo, (" — " + title) if title else ""),
     "Your context was just compacted; this restates the task you were spawned for.",
 ]
-if e("REFOCUS_CHECK"):
-    lines.append("- The fleet compacted you in place to avoid a handoff. CHECK FIRST: compare your "
-                 "recovery map (%s) with `git status`, `git log -3` and the PR; fix any drift, "
-                 "then resume its next step." % (e("REFOCUS_MAP") or "in the summary above"))
-elif e("REFOCUS_NATIVE") and e("REFOCUS_MAP"):
+if e("REFOCUS_NATIVE") and e("REFOCUS_MAP"):
     lines.append("- Claude Code auto-compacted you; the fleet saved a recovery map just before "
                  "(%s: git state, PR, latest issue comment, your last prompts). CHECK FIRST: read it, "
                  "compare with `git status` and the PR, then resume." % e("REFOCUS_MAP"))

@@ -1368,9 +1368,6 @@ while IFS=$US read -r sess idx name path state state_ts wid iss origin wt agent 
   # grown past FLEET_CLAUDE_RSS_WARN_MB. `fat=<size>:` on the same field; the badge
   # names the size (`⚠ mem 4.3G`) — the notification carries the /fleet-handoff line.
   case $qwait in fat=*:*) fatv=${qwait%%:*}; qwait=${qwait#*:}; tagd="${tagd:+$tagd }⚠ mem ${fatv#fat=}" ;; esac
-  # The hub reached the handoff line (issue #1319): the Stop hook never blocks the
-  # operator's own seat, it stamps @ctx_warn and notifies once — `ctxw:` here.
-  case $qwait in ctxw:*) tagd="${tagd:+$tagd }⚠ ctx" ;; esac
 
   # the tree cell (issues #836/#1328): 2 cells, the level said by WHERE the `└`
   # sits — left for a first-level child, right for a second, `┊└` deeper — and a

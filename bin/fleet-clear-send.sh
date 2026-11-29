@@ -5,7 +5,7 @@
 #
 # The sanctioned road for «clear that session's context» — the hand-typed
 # `FLEET_ALLOW_SENDKEYS=1 tmux send-keys … /clear` it replaces is what
-# hooks/bash-guard.py refuses. Same shape as fleet-compact-send.sh (/compact) and
+# hooks/bash-guard.py refuses. Same shape as
 # fleet-model-switch.sh (/model): find the window, gate, deliver, verify.
 #
 #   find     the address goes through fleet_win_for_addr — a full ID or its short

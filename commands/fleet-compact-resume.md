@@ -1,12 +1,13 @@
-# /fleet-compact-resume — pick the work back up after an in-place compaction
+# /fleet-compact-resume — pick the work back up after a context compaction
 
 <!-- fleet skill · owner: either -->
 
-The fleet submits this command itself, right after it compacted your session in
-place (issue #1441) — you rarely type it. The prep step ended your last turn on
-purpose and `/compact` leaves the session idle, so without this turn nothing would
-start the next one. It mutates nothing: it prints your recovery map and git state,
-and you continue from there.
+Run it after your context was compacted (issue #1441) — typed by a person, or
+by you when a summary left you unsure where the work stood. Before every
+compaction the fleet saves a recovery map (`bin/precompact-hook.sh`); this
+command mutates nothing: it prints that map and git state, and you continue from
+there. (The fleet used to submit it by itself after a compaction it had typed;
+that automatic layer is retired.)
 
 **Argument** (`$ARGUMENTS`): none.
 
@@ -15,7 +16,7 @@ and you continue from there.
 Call **`mcp__fleet__brief`** with `kind: resume` (the fleet's tool service — a
 Codex session reaches the same tool on its `fleet` server; docs/dev/FLEET-MCP.md).
 It prints the line for your seat (a worker's issue + ship contract, or a scratch
-session's map check), the recovery map you wrote before the compaction, and
+session's map check), the recovery map saved before the compaction, and
 `git status` + the last three commits.
 
 ## 2. Check, then continue

@@ -116,7 +116,7 @@ fleet doctor | grep -E '^ *(WARN|FAIL) '        # 只看要动的
 | `fzf` | node | [mac-node-prep] | 装 fzf ≥ 0.45 |
 | `gate` | node | [node-doctor] | 只报状态：公开前的七项安全门槛 |
 | `gh` | node | [mac-node-prep] | 装 gh 并 `gh auth login` |
-| `handoff` | node | [release-rules] | 自动交接的阈值读不到：同步安装补上 bin/fleet-hook-conf.sh |
+| `handoff` | node | [release-rules] | 交接周期的地板不在（spinner 心跳停了、超时不变量不成立）：照行内修；配置里还留着已退役的自动交接 / 自动压缩旋钮：`fleet-conf.sh migrate` 会把它注释掉 |
 | `helper` | machine | [release-rules] | 部件缺它的帮手程序：更新器下一轮补 |
 | `hooks` | node | [release-rules] | settings.json 的 hook 表不对：`python3 fleet-hooks-merge.py merge`（同步时也做） |
 | `hub` | node | [mac-node-enroll] | node.env 与 fleet.conf 对入口说法不一：`fleet-conf.sh migrate` |

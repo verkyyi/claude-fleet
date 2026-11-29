@@ -5,7 +5,7 @@
 # THE BUG: a session held entirely in Chinese (or any non-English language) snaps
 # back to English the moment fleet automation touches it. Not a UI-translation
 # problem — the fleet INJECTS English text at the tail of a conversation (a
-# migrate/restore resume nudge, the auto-handoff directive, a quota notice, a
+# migrate/restore resume nudge, a quota notice, a
 # child report), so the MOST RECENT instruction the model sees is English and it
 # follows it. The transcript above is still Chinese; only the last turn moved.
 #
@@ -23,8 +23,7 @@
 # model can SEE the prior conversation:
 #
 #   RESUME  the session continues with its transcript intact (claude --resume
-#           after a migrate/restore, an in-place /model switch, the auto-handoff
-#           directive). The evidence of the language is right there above; the
+#           after a migrate/restore, an in-place /model switch). The evidence of the language is right there above; the
 #           rule only has to stop the English tail from overriding it.
 #   SEED    a NEW session with no prior turns (a freshly spawned worker). Nothing
 #           to continue, so the language is inferred from the work itself — the
@@ -33,8 +32,8 @@
 #           child's outcome report). These need no translation at all: they only
 #           have to declare that they are NOT a language switch.
 #
-# POSIX sh on purpose, and assignments only: bin/set-claude-state.sh is `sh`-wired
-# and cannot source the bash-only fleet-lib.sh, so both shells share this file
+# POSIX sh on purpose, and assignments only: an `sh`-wired hook cannot source the
+# bash-only fleet-lib.sh, so both shells share this file
 # verbatim. bin/fleet-lib.sh sources it, so every bash consumer already has the
 # rules by sourcing the lib as usual.
 #
@@ -43,7 +42,7 @@
 #
 # Keep every rule free of single quotes and backticks: these strings are embedded
 # single-quoted into launch command lines (bin/fleet-migrate.sh, bin/fleet-restore.sh)
-# and into a JSON hook decision (bin/set-claude-state.sh). The apostrophe in the
+# and may ride a JSON hook decision. The apostrophe in the
 # NOTICE rule is the one exception and it rides only over fleet_peer_send, which
 # does no quoting at all.
 

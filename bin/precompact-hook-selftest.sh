@@ -11,10 +11,11 @@
 #             `native-precompact` row reason `auto saved`; stdout stays empty
 #   RESTORE   the SessionStart(compact) that follows restates the charter WITH a
 #             "check the map" line naming it, and consumes @compact_native
-#   FLEET     PreCompact(manual) while @compact_stage=compacting (the fleet's own
-#             /compact) → no map write, no row
-#   KEPT      a native compaction between the fleet's prep and its /compact keeps
-#             the session's own (newer) map → reason `auto kept`
+#   MANUAL    a `/compact` someone typed (trigger manual) is saved the same way →
+#             reason `manual saved` — also on a window that still carries a stale
+#             `@compact_stage compacting` from the retired compact-prep ladder
+#   STALE     a stale `@compact_stage prep` + an existing map file: the map is
+#             rewritten (`auto saved`), never kept
 #   SCRATCH   @raw=1 in a non-git dir → the map under the fleet's conf dir, and
 #             the refocus restates it inline after the native compaction
 #   HUB       no @issue, no @raw → no map, row reason `auto no-map`
@@ -145,27 +146,23 @@ compact_start "$WT"
 case "$OUT" in *'auto-compacted you'*) fail "RESTORE: a second compaction must not re-read a consumed map" "$OUT" ;; esac
 st_ok "RESTORE: SessionStart(compact) reads the native map back once"
 
-# ---- FLEET (manual, the fleet's own /compact) ----------------------------------
+# ---- MANUAL (a typed /compact; the retired ladder's stamp changes nothing) ------
 reset '@compact_stage=compacting' "@compact_prep_ts=$(date +%s)"
 precompact "$WT" manual
-[ -z "$OUT" ] && [ ! -f "$WTMAP" ] && [ "$(rows)" = 0 ] && [ -z "$(getopt @compact_native)" ] \
-  || fail "FLEET: the fleet's own /compact must write no map and no row" "$OUT"
-st_ok "FLEET: PreCompact(manual) during the fleet's compaction writes nothing"
+[ -z "$OUT" ] || fail "MANUAL: PreCompact must print nothing" "$OUT"
+grep -q 'auto-saved' "$WTMAP" 2>/dev/null || fail "MANUAL: a typed /compact must get its map too (a stale compacting stamp must not skip it)"
+expect_row 1 native-precompact 'manual saved'
+[ -n "$(getopt @compact_native)" ] || fail "MANUAL: @compact_native must be stamped for the read-back"
+st_ok "MANUAL: PreCompact(manual) saves the map — a stale compacting stamp does not silence it"
 
-# ---- KEPT ----------------------------------------------------------------------
+# ---- STALE (the retired prep stamp never keeps an old map) ----------------------
 reset '@compact_stage=prep' "@compact_prep_ts=$(( $(date +%s) - 30 ))"
-printf 'SESSION-WRITTEN MAP\n' > "$WTMAP"
-precompact "$WT" auto
-[ "$(cat "$WTMAP")" = 'SESSION-WRITTEN MAP' ] || fail "KEPT: the session's newer map was overwritten" "$(cat "$WTMAP")"
-expect_row 1 native-precompact 'auto kept'
-[ -n "$(getopt @compact_native)" ] || fail "KEPT: @compact_native must still be stamped for the read-back"
-# …but a map OLDER than the prep stamp is stale: rewrite it.
-reset '@compact_stage=prep' "@compact_prep_ts=$(( $(date +%s) + 5 ))"
 printf 'OLD MAP\n' > "$WTMAP"
 precompact "$WT" auto
-grep -q 'auto-saved' "$WTMAP" || fail "KEPT: a map older than the prep stamp must be replaced"
+grep -q 'auto-saved' "$WTMAP" || fail "STALE: the map must be rewritten at every compaction" "$(cat "$WTMAP")"
 expect_row 1 native-precompact 'auto saved'
-st_ok "KEPT: a newer prep map survives; an older one is replaced"
+[ -n "$(getopt @compact_native)" ] || fail "STALE: @compact_native must be stamped for the read-back"
+st_ok "STALE: a leftover prep stamp does not keep an old map"
 
 # ---- SCRATCH -------------------------------------------------------------------
 reset '@issue=' '@raw=1' 'window_name=scratch-3'
