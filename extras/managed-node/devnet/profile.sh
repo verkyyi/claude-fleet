@@ -12,6 +12,14 @@ if [ -r /etc/fleet-devnet.env ] && [ -z "${FLEET_DEVNET_LOADED:-}" ]; then
   unset _fd_k _fd_v
   export FLEET_DEVNET_LOADED=1
 fi
+# The playwright MCP server's browser (BREAK-IT pod-browser-cannot-start). Its
+# default is the Chrome channel — a system package under /opt/google, which a
+# login here cannot install, and whose sandbox needs a privilege a pod does not
+# have. `chromium` is Playwright's own build: downloaded into the login's home,
+# started with no sandbox on Linux and headless when there is no DISPLAY. Only
+# this image sets it — a Mac login's server is untouched — and a value the login
+# already has wins.
+[ -n "${PLAYWRIGHT_MCP_BROWSER:-}" ] || export PLAYWRIGHT_MCP_BROWSER=chromium
 # fnm reads a repo's .nvmrc on cd — interactive shells only, and not for a login
 # that brought its own nvm (its ~/.zshrc puts nvm's node first anyway).
 case "$-" in

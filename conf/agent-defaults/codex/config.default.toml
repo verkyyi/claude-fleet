@@ -6,7 +6,7 @@
 # the login already has is never rewritten; `model` is never shipped. Names /
 # keys listed in ~/.config/claude-fleet/agent-overrides.json are never written.
 # Shape kept deliberately small: top-level scalars + [mcp_servers.<name>] tables
-# with command/args — the merge reads it without tomllib (macOS python 3.9).
+# with command/args (+ env_vars) — the merge reads it without tomllib (macOS python 3.9).
 
 # A fleet session's footing: hooks are the rails (bash-guard, the read-only base
 # checkout), not approval prompts — the same posture fleet-codex.sh passes on the
@@ -26,9 +26,13 @@ check_for_update_on_startup = false
 command = "npx"
 args = ["-y", "@upstash/context7-mcp"]
 
+# env_vars: Codex hands a server a short list of variables only. A managed Linux
+# image names the browser there (PLAYWRIGHT_MCP_BROWSER=chromium — it has no
+# Chrome and cannot install one); unset, as on a Mac, nothing is forwarded.
 [mcp_servers.playwright]
 command = "npx"
 args = ["@playwright/mcp@latest"]
+env_vars = ["PLAYWRIGHT_MCP_BROWSER"]
 
 # github: the token is taken from `gh auth token` when the server STARTS, by the
 # wrapper — it is never written into this file or any merged config.

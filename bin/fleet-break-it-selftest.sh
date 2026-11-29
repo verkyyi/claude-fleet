@@ -5318,6 +5318,20 @@ drill_linux_image_local_owner() {
   WHAT="镜像里每个 tar --no-same-owner，构建断言 /usr/local 是 root 的；启动把 credsep LIB 的上级收回 root、去 go-w"
 }
 
+# ---- pod-browser-cannot-start: the image hands every session a playwright MCP
+# server and carried none of Chromium's shared libraries, no font, and a default
+# browser (the Chrome channel) a non-root pod cannot install.
+drill_pod_browser_cannot_start() {
+  CAP=15; local t0
+  t0=$(now)
+  if ! python3 "$BIN/fleet-node-linux-selftest.py" LinuxNode.test_image_browser_can_start \
+       >"$WORK/linux-browser.out" 2>&1; then
+    WHY="the image advertises a browser tool that cannot start: $(tail -n 3 "$WORK/linux-browser.out")"; return 1
+  fi
+  SECS=$(since "$t0")
+  WHAT="镜像带 Chromium 的 21 个运行库和三套字体，构建时 browser-libs.sh 向 ldconfig / fontconfig 逐个核对；每个 shell 带 PLAYWRIGHT_MCP_BROWSER=chromium，Mac 的默认项不变"
+}
+
 # ---- linux-restart-ui-crashloop (#3421): a restart kept a login's tmux server;
 # install-apply's UI refresh FAILed on it, activate raised, CrashLoop.
 drill_linux_restart_ui_crashloop() {
