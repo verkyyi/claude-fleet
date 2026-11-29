@@ -155,28 +155,7 @@ st_ok "C: a second repo moves no stamped row; an unknown repo is ? (or empty wit
 
 # --- D: the fork budget ------------------------------------------------------------
 # every command on PATH → one counter: a line per exec, then the real one
-CNT="$WORK/cnt"; mkdir -p "$CNT"
-cat > "$CNT/.count" <<'COUNT'
-#!/bin/sh
-n=${0##*/}; echo "$n" >> "$CNT_LOG"
-IFS=:
-for d in $PATH; do
-  [ "$d" = "$CNT_DIR" ] && continue
-  [ -x "$d/$n" ] && [ ! -d "$d/$n" ] && exec "$d/$n" "$@"
-done
-exit 127
-COUNT
-chmod +x "$CNT/.count"
-python3 - "$CNT" <<'PY'
-import os, sys
-cnt = sys.argv[1]; seen = set()
-for d in os.environ["PATH"].split(":"):
-    if not os.path.isdir(d) or os.path.realpath(d) == os.path.realpath(cnt): continue
-    for f in os.listdir(d):
-        p = os.path.join(d, f)
-        if f in seen or f.startswith(".") or os.path.isdir(p) or not os.access(p, os.X_OK): continue
-        seen.add(f); os.symlink(os.path.join(cnt, ".count"), os.path.join(cnt, f))
-PY
+CNT="$WORK/cnt"; st_exec_counter "$CNT"
 execs() {   # → how many commands one whole read ran
   : > "$WORK/cnt.log"
   CNT_LOG="$WORK/cnt.log" CNT_DIR="$CNT" PATH="$CNT:$PATH" bash "$READ" workers "$S" > "$WORK/counted" 2>/dev/null \

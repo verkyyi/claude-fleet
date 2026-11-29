@@ -296,7 +296,14 @@ there is no Parent cascade. A Stop changes only its own window, and the legacy
 `--parent-of` option is a no-op without reading `@origin`. Old children-only
 waits clear on this existing idle pass; native work still holds the session.
 Changes log to `logs/reconcile.log` with
-`via=reeval`; `FLEET_WAIT_REEVAL=0` turns it off.
+`via=reeval`; `FLEET_WAIT_REEVAL=0` turns it off. A quiet window costs the pass
+no process: the tick reads the window options and one process table for the
+whole pass and hands `fleet_window_reeval` only the windows where a wait reason
+is possible (a superset of the probes' own conditions, listed in the script's
+header; anything unreadable ⇒ every window is asked).
+`FLEET_WAIT_REEVAL_PREFILTER=0` asks every window again;
+`fleet-wait-reeval.sh --marks` prints each idle window's `ask` / `quiet`.
+`bin/fleet-wait-reeval-prefilter-selftest.sh` holds the filter to the probes.
 
 What a hook cannot see and nobody recorded — a `/loop` paused between iterations
 with no schedule, a plain-text question at Stop — reads `done`. The screen
