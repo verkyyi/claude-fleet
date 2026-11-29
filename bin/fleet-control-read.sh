@@ -196,7 +196,7 @@ case "$mode" in
         # exists can name its repo by its git origin (derived and stamped, once) —
         # that window, and one the facts list does not answer for, still ask it.
         inv_field "$row" 4; _wt=$FLD
-        _nr=?
+        _nr='?'
         if { [ -z "$_wt" ] || [ ! -d "$_wt" ]; } && inv_pick cwdl "$_ri" "${row%%$'\t'*}"; then
           _nr=${PICK##*$'\t'}
         fi

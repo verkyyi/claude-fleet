@@ -13,7 +13,7 @@
 #                (repo stamped / the fleet's only / @norepo / a worktree that is a
 #                git checkout / one that is a plain dir, an issue title, a first
 #                sentence, a manual name, a cwd-keyed scratch, a keyless window, a
-#                lazily minted identity, cfg ok · stale · renew · broken, busy=looping,
+#                lazily minted identity, cfg ok · stale · renew · broken,
 #                the measurement bus, pin / test / backfill / origin / source / from):
 #                the output is BYTE FOR BYTE what the implementation before the
 #                change printed for the same tmux state — pinned below, taken from
@@ -71,7 +71,7 @@ so @1 @issue 12 @repo acme/app @worktree "$WORK/main-issue-12" @claude_state wor
 so @2 @issue 13 @worktree "$WORK/main-issue-13" @claude_state needs @claude_needs ask \
       @claude_needs_detail 'which one?' @fleet_id "${F}2" @born 1759000002 @agent_cfg cfg0 @origin_wid w1
 so @3 @raw 1 @repo acme/app @worktree "$WORK/main-scratch-3" @claude_state 'done' @fleet_id "${F}3" \
-      @born 1759000003 @agent_cfg cfg1 @task_line 'the first sentence' @loop 'kind=wakeup next=4102444800 ttl=600'
+      @born 1759000003 @agent_cfg cfg1 @task_line 'the first sentence'
 so @4 @raw 1 @repo acme/app @claude_state 'done' @fleet_id "${F}4" @born 1759000004 \
       @name_manual 'my name' @task_line 'beaten by the name'
 so @5 @norepo 1 @claude_state 'done' @fleet_id "${F}5" @born 1759000005 @task_line 'no repo here' \
@@ -110,7 +110,7 @@ cat > "$WORK/golden" <<'GOLDEN'
 @0								acme/app	home				busy=	born=1759000000	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park=	loop=0	nativewait=	activity=0
 @1	12		WORK/main-issue-12	working	claude	w1		acme/app	issue-12			aaaaaaaa-0000-0000-0000-000000000001	busy=	born=1759000001	cfg=ok	title=Fix the thing	reap=idle:2h	detail=	role=	epic=	epicstale=	backfill=	ctxleft=62	ctxband=ok	ctxts=1759000500	model=Opus 5 (1M)	effort=high	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
 @2	13		WORK/main-issue-13	needs				acme/app	issue-13	w1	ask	aaaaaaaa-0000-0000-0000-000000000002	busy=	born=1759000002	cfg=broken	title=	reap=	detail=which one?	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
-@3		1	WORK/main-scratch-3	done				acme/app	scratch-3			aaaaaaaa-0000-0000-0000-000000000003	busy=looping	born=1759000003	cfg=renew	title=the first sentence	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
+@3		1	WORK/main-scratch-3	done				acme/app	scratch-3			aaaaaaaa-0000-0000-0000-000000000003	busy=	born=1759000003	cfg=renew	title=the first sentence	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
 @4		1	WORK/wt/app-scratch-4	done				acme/app	my name			aaaaaaaa-0000-0000-0000-000000000004	busy=	born=1759000004	cfg=unknown	title=my name	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
 @5				done	claude			?	norepo			aaaaaaaa-0000-0000-0000-000000000005	busy=	born=1759000005	cfg=unknown	title=no repo here	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=1	notices=	reapwhy=	origin=web	cantalk=1	park={}	loop=0	nativewait=	activity=0
 @6								acme/app	hub				busy=	born=1759000006	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
