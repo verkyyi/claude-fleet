@@ -48,6 +48,10 @@
 #               an immediate 304 or a failure (an older hub ignores `wait`) falls
 #               back to the 2 s cadence. FLEET_HUB_SESSIONS_LONGPOLL=0 turns it
 #               off; without a recent list request, it is never sent.
+#               «At once» after a 200 is paced: no sooner than
+#               FLEET_HUB_SESSIONS_MIN_GAP (1.5 s) after the round started — on a
+#               busy hub the validator moves with every heartbeat and every ask
+#               is a 200 (THE WATCHED ROUND'S COST, below).
 #   --ensure    start a detached --loop unless one is alive (one per cache: the
 #               loop holds global/hubsess.lock — issue #2630; never via nohup). The collector runs this
 #               every tick (60s), so the fallback needs no daemon of its own and a
@@ -190,6 +194,32 @@ WATCHED_EVERY="${FLEET_HUB_SESSIONS_WATCHED_EVERY:-2}"; case "$WATCHED_EVERY" in
 # Preserve explicit interval overrides (including existing accelerated fixtures).
 IDLE_EVERY="${FLEET_HUB_SESSIONS_IDLE_EVERY:-${FLEET_HUB_SESSIONS_EVERY:+$EVERY}}"
 case "$IDLE_EVERY" in ''|*[!0-9]*|0) IDLE_EVERY=60 ;; esac
+# THE WATCHED ROUND'S COST (2026-11-29). On the busy machine the hub's validator
+# moved with every heartbeat of every visible login, so a long-polled ask came
+# back a 200 at once and the loop ran back to back: 40 rounds a minute, each ~46
+# processes (11 `date`, 5 `mktemp`, a python + two tmux to ask «is anyone
+# looking», ssh-keygen + python for a certificate the node token never needed,
+# the lease beat, hostname, id …) — ~31 process creations a second for one login.
+# Three bounds, each stated:
+#   MIN_GAP     a long-polled 200 is followed by the next ask no sooner than this
+#               many seconds after the round STARTED (1.5 — the pace the 46-process
+#               round kept by its own weight, so the hub is asked no more often
+#               than it was; 0 = off). The wait is the mapper's own (map_write,
+#               after everything is written — no process of its own). A change
+#               after a quiet 1.5 s is still fetched at once; changes closer than
+#               that are one fetch, at most MIN_GAP minus the round's own time
+#               later — where they waited out a whole 1-3 s round before. Without
+#               it a cheaper round only means more rounds (13 a second, measured).
+#   WATCH_KEEP  a YES from the watcher predicate stands this many seconds (5; 0 =
+#               ask every round). Only a yes: «nobody is looking → someone is» is
+#               asked every round as before, so a list that opens waits for
+#               nothing; a list that closed is long-polled ≤ WATCH_KEEP longer.
+#   LEASE_EVERY the thin client's lease beat rides a ROUND at most this often (5 s;
+#               0 = every round). An idle loop already beats every 15 s (idle_nap).
+MIN_GAP="${FLEET_HUB_SESSIONS_MIN_GAP:-1.5}"; case "$MIN_GAP" in ''|*[!0-9.]*|*.*.*|.) MIN_GAP=1.5 ;; esac
+WATCH_KEEP="${FLEET_HUB_SESSIONS_WATCH_KEEP:-5}"; case "$WATCH_KEEP" in ''|*[!0-9]*) WATCH_KEEP=5 ;; esac
+LEASE_EVERY="${FLEET_HUB_SESSIONS_LEASE_EVERY:-5}"; case "$LEASE_EVERY" in ''|*[!0-9]*) LEASE_EVERY=5 ;; esac
+LEASE_AT=''  # the clock second of the last beat a round made ('' = none yet)
 ETAGF="$G/hubsess.etag"      # the validator of the cache on disk (issue #1481)
 # …and what MAPPED that cache (issue #2397): the ETag vouches for the hub's answer,
 # not for the rows this code kept of it. Its second line is this stamp — the code
@@ -238,16 +268,65 @@ REPLF="$G/hubsess.replace"
 HLOG="$FLEET_CONF_DIR/logs/hubsess.log"
 HLOG_MAX="${FLEET_HUB_SESSIONS_LOG_MAX:-1048576}"; case "$HLOG_MAX" in ''|*[!0-9]*|0) HLOG_MAX=1048576 ;; esac
 HLOG_N=0
+# now_s → NOW: the epoch second, with no process. bash 5 has EPOCHSECONDS; bash
+# 3.2 (macOS) has only SECONDS — whole seconds of the same clock since the shell
+# started — so the shell's start second is taken once (one `date`, read between
+# two equal readings of SECONDS so no tick falls in between) and every later
+# reading is that + SECONDS. A wall-clock step moves both. A script that made
+# SECONDS its own variable (a harness) defines its own now_s.
+NOW=0; CLK_BASE=''
+now_s() {
+  local s d i=0
+  if [ -n "${EPOCHSECONDS:-}" ]; then NOW=$EPOCHSECONDS; return 0; fi
+  if [ -z "$CLK_BASE" ]; then
+    while [ "$i" -lt 3 ]; do
+      s=$SECONDS; d=$(date +%s)
+      case "$d" in ''|*[!0-9]*) NOW=0; return 0 ;; esac
+      CLK_BASE=$(( d - s ))
+      [ "$SECONDS" = "$s" ] && break
+      i=$(( i + 1 ))
+    done
+  fi
+  NOW=$(( CLK_BASE + SECONDS ))
+}
+# hlog_stamp → HSTAMP: NOW as local `YYYY-MM-DDTHH:MM:SS`, what `date` printed for
+# every line — by arithmetic (the civil-from-days rule), the zone's offset asked
+# of `date +%z` once per 64 lines (with the rotation check), so a DST change is
+# at most that many lines late. bash ≥ 4.2 formats it itself.
+HSTAMP=''; HTZ=''
+hlog_stamp() {
+  now_s
+  if [ -n "${EPOCHSECONDS:-}" ]; then printf -v HSTAMP '%(%Y-%m-%dT%H:%M:%S)T' "$NOW"; return 0; fi
+  local z sg t days sod era doe yoe y doy mp d m
+  if [ -z "$HTZ" ]; then
+    z=$(date +%z 2>/dev/null)
+    case "$z" in [+-][0-9][0-9][0-9][0-9]) ;; *) HSTAMP=$(date '+%Y-%m-%dT%H:%M:%S'); return 0 ;; esac
+    sg=1; [ "${z:0:1}" = - ] && sg=-1
+    HTZ=$(( sg * (10#${z:1:2} * 3600 + 10#${z:3:2} * 60) ))
+  fi
+  t=$(( NOW + HTZ )); days=$(( t / 86400 )); sod=$(( t % 86400 ))
+  if [ "$sod" -lt 0 ]; then sod=$(( sod + 86400 )); days=$(( days - 1 )); fi
+  days=$(( days + 719468 ))
+  era=$(( days / 146097 )); doe=$(( days - era * 146097 ))
+  yoe=$(( (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365 ))
+  y=$(( yoe + era * 400 )); doy=$(( doe - (365 * yoe + yoe / 4 - yoe / 100) ))
+  mp=$(( (5 * doy + 2) / 153 )); d=$(( doy - (153 * mp + 2) / 5 + 1 ))
+  if [ "$mp" -lt 10 ]; then m=$(( mp + 3 )); else m=$(( mp - 9 )); fi
+  [ "$m" -le 2 ] && y=$(( y + 1 ))
+  printf -v HSTAMP '%04d-%02d-%02dT%02d:%02d:%02d' "$y" "$m" "$d" $(( sod / 3600 )) $(( sod % 3600 / 60 )) $(( sod % 60 ))
+}
 hlog() {
   local sz
   if [ $(( HLOG_N % 64 )) = 0 ]; then
-    mkdir -p "${HLOG%/*}" 2>/dev/null || return 0
+    [ -d "${HLOG%/*}" ] || mkdir -p "${HLOG%/*}" 2>/dev/null || return 0
     sz=$( { wc -c < "$HLOG"; } 2>/dev/null | tr -d ' ')
     case "$sz" in ''|*[!0-9]*) sz=0 ;; esac
     [ "$sz" -lt "$HLOG_MAX" ] || mv -f "$HLOG" "$HLOG.1" 2>/dev/null
+    HTZ=''
   fi
   HLOG_N=$(( HLOG_N + 1 ))
-  { printf '%s %s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$$" "$*" >> "$HLOG"; } 2>/dev/null
+  hlog_stamp
+  { printf '%s %s %s\n' "$HSTAMP" "$$" "$*" >> "$HLOG"; } 2>/dev/null
   return 0
 }
 # ms_now → MS: milliseconds, from bash 5's EPOCHREALTIME (no fork); bash 3.2 has
@@ -256,11 +335,40 @@ MS=0
 ROUNDS_N=0; EXIT_WHY=''; LOOP_T0=''
 ms_now() {
   local t="${EPOCHREALTIME:-}"
-  if [ -n "$t" ]; then t=${t/[.,]/}; MS=$(( t / 1000 )); else MS=$(( $(date +%s) * 1000 )); fi
+  if [ -n "$t" ]; then t=${t/[.,]/}; MS=$(( t / 1000 )); else now_s; MS=$(( NOW * 1000 )); fi
 }
+# The round's temp files: one name per writer (`<stem>.<pid>`), made empty and
+# 0600 by a builtin — `mktemp` was four processes a round. Two writers (the loop,
+# a one-shot --refresh beside it) still never share a file. A loop keeps its own
+# between rounds and removes them when it ends; the loop's start sweeps the ones
+# a killed writer left.
+UMASK0=$(umask)
+tmpf() {   # tmpf <variable> <stem> → the path in <variable>; rc 1 when it cannot be made
+  local _p="$G/$2.$$" _rc
+  umask 077; { : > "$_p"; } 2>/dev/null; _rc=$?; umask "$UMASK0"
+  [ "$_rc" = 0 ] || return 1
+  printf -v "$1" '%s' "$_p"
+}
+# host_s → HOST_S, login_s → LOGIN_S: `hostname` and `id -un`, asked once (the
+# host's name again after a minute — a Mac renames itself with its network).
+HOST_S=''; HOST_AT=0; LOGIN_S=''
+host_s() {
+  now_s
+  if [ -z "$HOST_S" ] || [ $(( NOW - HOST_AT )) -ge 60 ] || [ "$NOW" -lt "$HOST_AT" ]; then
+    HOST_S=$(hostname 2>/dev/null); HOST_AT=$NOW
+  fi
+}
+login_s() { [ -n "$LOGIN_S" ] || LOGIN_S=$(id -un 2>/dev/null); }
 # mtime_of <file> → its mtime in epoch seconds on stdout, 0 when it is absent.
 # GNU stat FIRST: `stat -f %m` on GNU means "filesystem status" and exits 0.
-mtime_of() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0; }
+# mtime_of <file> → its mtime, epoch seconds; 0 when it is not there. GNU stat
+# first (`stat -f %m` on GNU means "filesystem status" and exits 0) — except on a
+# Mac, whose own /usr/bin/stat is asked by its path: one exec, not a miss and one.
+mtime_of() {
+  [ -e "$1" ] || { echo 0; return 0; }
+  case "${OSTYPE:-}" in darwin*) [ -x /usr/bin/stat ] && { /usr/bin/stat -f %m "$1" 2>/dev/null || echo 0; return 0; } ;; esac
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0
+}
 # The code the running loop loaded (its MAPCODE), written at its start: an
 # --ensure of other code replaces the loop (issue #3164). The loop is kept alive
 # by every --ensure, so before this a version switch never reached it — mac-c's
@@ -277,6 +385,22 @@ SUMMARY_NS='fleet-summary@claude-fleet'   # the status bar's two summaries (#150
 # one pseudo-fleet (FLEET_HUB_SESSIONS_CLIENT, issue #1484) went with that client
 # (#3008).
 hub_on() { fleet_hub_any; }
+# fleets_now → LF (local_fleets' lines) and HUB_ANY (0 = hub_on would say yes):
+# both off ONE pass over the conf estate, for a round — hub_on + local_fleets
+# were two passes (a fork each) in every refresh.
+LF=''; HUB_ANY=1
+fleets_now() {
+  local s c n=0
+  LF=''; HUB_ANY=1
+  while IFS=$'\t' read -r s c; do
+    [ -n "$s" ] || continue
+    n=1; fleet_hub_on "$s" && LF+="$s"$'\t'"$c"$'\n'
+  done <<EOF
+$(fleet_each_conf)
+EOF
+  if [ -n "$LF" ]; then HUB_ANY=0
+  elif [ "$n" = 0 ] && [ "${CCQUOTA_FLEET:-0}" = 1 ]; then HUB_ANY=0; fi
+}
 local_fleets() {
   local s c
   while IFS=$'\t' read -r s c; do
@@ -358,15 +482,17 @@ NTOK=''; NURL=''; NPAIR=''; NTOK_AT=0; AUTH_TOK=''
 NODE_PAIR_TTL=300
 NODE_REFUSED_TTL="${FLEET_HUB_SESSIONS_NODE_REFUSED_TTL:-600}"
 case "$NODE_REFUSED_TTL" in ''|*[!0-9]*) NODE_REFUSED_TTL=600 ;; esac
+NODE_ENVF=$(fleet_node_env_file)   # asked once: node_token runs every round
 node_token() {
   local t
   NTOK=''
   [ "${FLEET_HUB_SESSIONS_NODE_TOKEN:-1}" != 0 ] || return 1
-  [ -r "$(fleet_node_env_file)" ] || _fleet_node_separated || return 1
+  [ -r "$NODE_ENVF" ] || _fleet_node_separated || return 1
   { read -r t < "$G/hubsess.nodetok.refused"; } 2>/dev/null || t=''
-  case "$t" in ''|*[!0-9]*) ;; *) [ $(( $(date +%s) - t )) -ge "$NODE_REFUSED_TTL" ] || return 1 ;; esac
-  if [ -n "$NPAIR" ] && [ $(( $(date +%s) - NTOK_AT )) -lt "$NODE_PAIR_TTL" ]; then :
-  else NPAIR=$(fleet_node_pair "$(hub_url 2>/dev/null)") || NPAIR=''; NTOK_AT=$(date +%s); fi
+  now_s
+  case "$t" in ''|*[!0-9]*) ;; *) [ $(( NOW - t )) -ge "$NODE_REFUSED_TTL" ] || return 1 ;; esac
+  if [ -n "$NPAIR" ] && [ $(( NOW - NTOK_AT )) -lt "$NODE_PAIR_TTL" ]; then :
+  else NPAIR=$(fleet_node_pair "$(hub_url 2>/dev/null)") || NPAIR=''; now_s; NTOK_AT=$NOW; fi
   case "$NPAIR" in *"	"*) ;; *) NPAIR=''; return 1 ;; esac
   NURL=${NPAIR%%	*}; NTOK=${NPAIR#*	}
   [ -n "$NTOK" ] && [ -n "$NURL" ]
@@ -402,8 +528,8 @@ identity() {
 # 3 = 304, nothing changed since <etag> (the <out> file is empty); 4 = 401/403,
 # the credential was refused; 1 = anything else.
 curl_sessions() {
-  local out="$1" etag="$2" hdr code max=8; shift 2
-  hdr=$(mktemp "$G/hubsess.hdr.XXXXXX") || return 1
+  local out="$1" etag="$2" hdr code max=8 _k _v _r; shift 2
+  tmpf hdr hubsess.hdr || return 1
   [ "$LP_SENT" = 1 ] && max=$(( WAIT + 5 ))
   set -- -sS -m "$max" -o "$out" -D "$hdr" -w '%{http_code}' "$@"
   [ -n "$etag" ] && set -- "$@" -H "If-None-Match: $etag"
@@ -415,14 +541,18 @@ curl_sessions() {
     code=$(curl "$@" 2>/dev/null)
   fi
   case "$code" in
-    200) etag=$(awk 'tolower($1) == "etag:" { sub(/\r$/, "", $2); print $2; exit }' "$hdr" 2>/dev/null)
-         rm -f "$hdr"
+    200) # the first `ETag:` header's value (its second word, the CR dropped) — by
+         # `read`, where an awk ran every round
+         etag=''
+         while read -r _k _v _r || [ -n "$_k" ]; do
+           case "$_k" in [Ee][Tt][Aa][Gg]:) etag=${_v%$'\r'}; break ;; esac
+         done < "$hdr" 2>/dev/null
          if [ -n "$etag" ]; then printf '%s\n%s\n' "$etag" "$ETAG_STAMP" > "$ETAGF.new.$$" && mv -f "$ETAGF.new.$$" "$ETAGF"
-         else rm -f "$ETAGF"; fi
+         elif [ -e "$ETAGF" ]; then rm -f "$ETAGF"; fi
          return 0 ;;
-    304)     rm -f "$hdr"; return 3 ;;
-    401|403) rm -f "$hdr"; REFUSED_CODE=$code; principal_note "$out"; return 4 ;;
-    *)       rm -f "$hdr"; return 1 ;;
+    304)     return 3 ;;
+    401|403) REFUSED_CODE=$code; principal_note "$out"; return 4 ;;
+    *)       return 1 ;;
   esac
 }
 
@@ -444,7 +574,7 @@ principal_note() {
 # (4 = the hub refused the certificate: fall back).
 fetch_cert() {
   local url="$1" out="$2" etag="$3" ts sig cert body
-  ts=$(date +%s)
+  now_s; ts=$NOW
   sig=$(printf 'fleet-sessions %s' "$ts" | ssh-keygen -Y sign -f "$CERT_KEY" -n "$SESSIONS_NS" 2>/dev/null) || return 1
   cert=$(head -n1 "$CERT_PUB" 2>/dev/null) || return 1
   body=$(python3 -c 'import json, sys
@@ -467,9 +597,15 @@ fetch() {
   fi
   url=$(hub_url) || { printf 'fleet-hub-sessions: no hub URL (CCQUOTA_HUB_URL / FLEET_HUB_URL / hub.json) — no other machine to show\n' >&2; return 1; }
   command -v curl >/dev/null 2>&1 || return 1
-  st=$(cert_state)
-  case "$st" in ok\ *) ETAG_STAMP=cert ;; *) ETAG_STAMP=token ;; esac
-  node_token && ETAG_STAMP=node
+  # The certificate's state (ssh-keygen + python) is asked only when it decides
+  # something: with this login's node token in hand it is the stamp's word and
+  # the road, and the certificate is read only once the hub has refused it.
+  st=''
+  if node_token; then ETAG_STAMP=node
+  else
+    st=$(cert_state)
+    case "$st" in ok\ *) ETAG_STAMP=cert ;; *) ETAG_STAMP=token ;; esac
+  fi
   ETAG_STAMP="map $MAPCODE $ETAG_STAMP node ${FLEET_HUB_SESSIONS_USER:-}"
   if [ -s "$G/hubsess.body" ] && [ -s "$ETAGF" ] && { read -r etag; IFS= read -r stamp || stamp=''; } < "$ETAGF" && [ -n "$etag" ]; then
     [ "$stamp" = "$ETAG_STAMP" ] || etag=''
@@ -489,9 +625,10 @@ fetch() {
     [ "$rc" = 4 ] || { NSCOPED=1; return "$rc"; }
     # A hub older than the node-token door (#2630) says 401: remember it for
     # NODE_REFUSED_TTL, so the 2 s cadence does not ask twice a round.
-    date +%s > "$G/hubsess.nodetok.refused" 2>/dev/null
+    now_s; printf '%s\n' "$NOW" > "$G/hubsess.nodetok.refused" 2>/dev/null
     printf 'fleet-hub-sessions: the hub refused this login'"'"'s node token — trying the certificate / viewer token\n' >&2
     etag=''; q=''; LP_SENT=0
+    st=$(cert_state)
     case "$st" in ok\ *) ETAG_STAMP=${ETAG_STAMP/ node / cert } ;; *) ETAG_STAMP=${ETAG_STAMP/ node / token } ;; esac
   fi
   case "$st" in
@@ -529,7 +666,7 @@ fetch() {
 # newer ETag, which the hub's next heartbeat (a new validator ⇒ a 200) replaces.
 hub_ok() {
   printf '%s\n' "$1" > "$G/hub_ok.new.$$" 2>/dev/null && mv -f "$G/hub_ok.new.$$" "$G/hub_ok"
-  rm -f "$G/hub_why"
+  [ ! -e "$G/hub_why" ] || rm -f "$G/hub_why"
   fleet_hub_auth_note hub-sessions ok
   return 0
 }
@@ -544,7 +681,7 @@ REFUSED_CODE=''
 hub_why() {
   local why="$1" detail="${2:-}" since='' w s _d
   { IFS=$'\t' read -r w s _d < "$G/hub_why"; } 2>/dev/null && [ "$w" = "$why" ] && since=$s
-  case "$since" in ''|*[!0-9]*) since=$(date +%s) ;; esac
+  case "$since" in ''|*[!0-9]*) now_s; since=$NOW ;; esac
   printf '%s\t%s\t%s\n' "$why" "$since" "$detail" > "$G/hub_why.new.$$" 2>/dev/null && mv -f "$G/hub_why.new.$$" "$G/hub_why"
   [ "$why" = refused ] && fleet_hub_auth_note hub-sessions fail "$detail"
   return 0
@@ -555,7 +692,7 @@ hub_why() {
 # hub_ok, plus the C1 locator cache's mtime, which _fleet_hub_node trusts by age.
 restamp() {
   local lf="$1" now sess _c f tmp
-  now=$(date +%s)
+  now_s; now=$NOW
   while IFS=$'\t' read -r sess _c; do
     [ -n "$sess" ] || continue
     f="$G/remote_$sess"; [ -s "$f" ] || continue
@@ -567,14 +704,14 @@ restamp() {
   return 0
 }
 
-# rows_user — whose sessions this round's answer is cut to: FLEET_HUB_SESSIONS_USER,
+# rows_user → ROWS_USER, whose sessions this round's answer is cut to: FLEET_HUB_SESSIONS_USER,
 # else `*` when the answer came over this login's node token (issue #3001: the hub
 # cut it to this login's person — their other logins' sessions, here and on every
 # machine, are theirs too), else `id -un`.
 rows_user() {
-  if [ -n "${FLEET_HUB_SESSIONS_USER:-}" ]; then printf '%s' "$FLEET_HUB_SESSIONS_USER"
-  elif [ "$NSCOPED" = 1 ]; then printf '*'
-  else id -un 2>/dev/null; fi
+  if [ -n "${FLEET_HUB_SESSIONS_USER:-}" ]; then ROWS_USER=$FLEET_HUB_SESSIONS_USER
+  elif [ "$NSCOPED" = 1 ]; then ROWS_USER='*'
+  else login_s; ROWS_USER=$LOGIN_S; fi
 }
 
 # inv_cached <sess> <now> <mf> — the fleet's kept line on stdout and its kept
@@ -608,12 +745,12 @@ inv_keep() {
 }
 
 refresh() {
-  hub_on || return 0
-  local json sess _c u lf mf repos m rc now ok inv_line inv_rows
-  mkdir -p "$G" 2>/dev/null || return 1
-  json=$(mktemp "$G/hubsess.json.XXXXXX") || return 1
-  lf=$(mktemp "$G/hubsess.local.XXXXXX") || { rm -f "$json"; return 1; }
-  mf=$(mktemp "$G/hubsess.map.XXXXXX") || { rm -f "$json" "$lf"; return 1; }
+  fleets_now; [ "$HUB_ANY" = 0 ] || return 0
+  local json sess _c u lf mf repos m rc now ok inv_line inv_rows pace=0
+  [ -d "$G" ] || mkdir -p "$G" 2>/dev/null || return 1
+  tmpf json hubsess.json || return 1
+  tmpf lf hubsess.local || { rm -f "$json"; return 1; }
+  tmpf mf hubsess.map || { rm -f "$json" "$lf"; return 1; }
   # This machine's fleets: name, UUID (may be empty), multi-repo bit, hosted repos —
   # and (issue #1480) each one's live window inventory, through the SAME adapter
   # the node agent reports to the hub with, so a local row's worker_id is derived
@@ -621,8 +758,7 @@ refresh() {
   # Built BEFORE the fetch (issue #1481): `fetch` reads the fleet list to decide
   # whether every cache the hub's answer would replace exists, which is what
   # makes a 304 safe to take.
-  : > "$mf"
-  if [ "$INV_ON" = 1 ]; then now=$(date +%s); : > "$G/hubsess.inv.start" 2>/dev/null; fi
+  if [ "$INV_ON" = 1 ]; then now_s; now=$NOW; : > "$G/hubsess.inv.start" 2>/dev/null; fi
   while IFS=$'\t' read -r sess _c; do
     [ -n "$sess" ] || continue
     # The fleet's line + its window inventory, kept between a loop's rounds (issue
@@ -643,7 +779,7 @@ refresh() {
     [ -z "$inv_rows" ] || printf '%s\n' "$inv_rows" >> "$mf"
     inv_keep "$sess" "${now:-0}" "$inv_line" "$inv_rows"
   done > "$lf" <<EOF
-$(local_fleets)
+$LF
 EOF
   fetch "$json" "$lf"; rc=$?; LAST_FETCH=$rc
   if [ "$rc" = 3 ]; then
@@ -652,7 +788,7 @@ EOF
     if [ -s "$G/hubsess.body" ]; then
       cp "$G/hubsess.body" "$json"; rc=0
     else
-      restamp "$lf"; rm -f "$json" "$lf" "$mf"; return 0
+      restamp "$lf"; refresh_tmp_done "$json" "$lf" "$mf"; return 0
     fi
   fi
   if [ "$rc" != 0 ] || [ ! -s "$json" ]; then
@@ -665,28 +801,47 @@ EOF
     case "$ok" in
       principal) printf 'fleet-hub-sessions: the hub answered but refused this certificate (above) — keeping the last cache\n' >&2 ;;
       ''|*[!0-9]*) printf 'fleet-hub-sessions: hub unreachable — keeping the last cache (its rows read 失联 once hub_ok is older than %ss)\n' "${FLEET_HUB_SESSIONS_STALE_FAIL:-15}" >&2 ;;
-      *) printf 'fleet-hub-sessions: hub unreachable for %ss — keeping the last cache (its rows read 失联 past %ss; the next answer flips them back)\n' "$(( $(date +%s) - ok ))" "${FLEET_HUB_SESSIONS_STALE_FAIL:-15}" >&2 ;;
+      *) now_s; printf 'fleet-hub-sessions: hub unreachable for %ss — keeping the last cache (its rows read 失联 past %ss; the next answer flips them back)\n' "$(( NOW - ok ))" "${FLEET_HUB_SESSIONS_STALE_FAIL:-15}" >&2 ;;
     esac
-    rm -f "$json" "$lf" "$mf"
+    refresh_tmp_done "$json" "$lf" "$mf"
     return 1
   fi
-  now=$(date +%s)
-  map_write "$json" "$lf" "$mf" "$now" hub "$(rows_user)"; rc=$?
-  if [ "$rc" = 0 ]; then mv -f "$json" "$G/hubsess.body"; fi
-  rm -f "$json" "$lf" "$mf"
+  now_s; now=$NOW
+  rows_user
+  # the pace (MIN_GAP, above): only after a long-polled ask that brought a body
+  if [ "$LP_SENT" = 1 ] && [ "$LAST_FETCH" = 0 ]; then pace=$MIN_GAP; fi
+  # The mapper also commits a round that stood — the body (the board every list
+  # reads), hub_ok, hub_why gone — where three `mv` / `rm` followed it: one
+  # process a round, and the body is in place before the pace's wait.
+  HUBSESS_BODY="$G/hubsess.body" HUBSESS_OK="$G/hub_ok" HUBSESS_WHY="$G/hub_why" \
+  HUBSESS_PACE="$pace" HUBSESS_ROUND_START="$G/hubsess.round.start" \
+    map_write "$json" "$lf" "$mf" "$now" hub "$ROWS_USER"; rc=$?
+  refresh_tmp_done "$json" "$lf" "$mf"
   # A cache that failed to write is not vouched for: the next fetch takes the body.
-  # One that stood is the hub answering: hub_ok (#1483).
-  if [ "$rc" = 0 ]; then hub_ok "$now"; else rm -f "$ETAGF"; fi
+  # One that stood is the hub answering: hub_ok (#1483), written by the mapper.
+  if [ "$rc" = 0 ]; then fleet_hub_auth_note hub-sessions ok
+  elif [ -e "$ETAGF" ]; then rm -f "$ETAGF"; fi
   return "$rc"
+}
+# refresh_tmp_done <json> <lf> <mf> — a one-shot removes its temp files (and the
+# header dump); a loop keeps its own names for the next round (loop_cleanup
+# removes them), but never a body it did not commit.
+refresh_tmp_done() {
+  if [ "$INV_ON" = 1 ]; then
+    [ ! -e "$1" ] || rm -f "$1"
+    return 0
+  fi
+  rm -f "$1" "$2" "$3" "$G/hubsess.hdr.$$"
 }
 
 # map_write <json> <local-fleets> <window-map> <now> <via> <user> — the ONE mapping
 # from a fleet_sessions document (the hub's answer, via=hub) to the caches.
 map_write() {
   local json="$1" lf="$2" mf="$3" now="$4" via="$5" user="$6"
+  host_s; login_s
   python3 - "$json" "$lf" "$G" "$FLEET_C" "$FLEET_CONF_DIR/control/hub-workers.tsv" \
-    "$user" "$(hostname 2>/dev/null)" \
-    "${FLEET_NODE_ALIASES:-}" "$now" "$mf" "$BIN" "$via" "$(id -un 2>/dev/null)" "$MAPCODE" <<'PY'
+    "$user" "$HOST_S" \
+    "${FLEET_NODE_ALIASES:-}" "$now" "$mf" "$BIN" "$via" "$LOGIN_S" "$MAPCODE" <<'PY'
 import hashlib, json, os, re, sys, tempfile, time
 from pathlib import Path
 from datetime import datetime, timezone
@@ -723,6 +878,35 @@ def notify_rows(rows):
         except Exception as e:
             sys.stderr.write("fleet-hub-sessions: notify: %s\n" % e)
 
+# A round that stood is committed HERE (refresh passes the paths): the body moved
+# into place, hub_ok written as the shell's `>` would (its mode the umask's),
+# hub_why gone — and then the pace: the rest of FLEET_HUB_SESSIONS_MIN_GAP since
+# the round started (the mtime of the loop's round stamp), slept after every
+# write so nothing a reader sees waits on it. No paths ⇒ nothing (a caller that
+# commits itself); no pace ⇒ no wait.
+def commit():
+    env = os.environ
+    body, okf, whyf = env.get("HUBSESS_BODY"), env.get("HUBSESS_OK"), env.get("HUBSESS_WHY")
+    if body:
+        os.replace(jpath, body)
+    if okf:
+        tmp = "%s.new.%d" % (okf, os.getpid())
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666), "w") as f:
+            f.write("%s\n" % now)
+        os.replace(tmp, okf)
+    if whyf:
+        try:
+            os.unlink(whyf)
+        except OSError:
+            pass
+    try:
+        pace = float(env.get("HUBSESS_PACE") or 0)
+        left = pace - (time.time() - os.stat(env.get("HUBSESS_ROUND_START") or "").st_mtime)
+    except (OSError, ValueError):
+        return
+    if 0 < left <= pace:
+        time.sleep(left)
+
 memo_path = Path(gdir) / "hubsess.map.json"
 def digest_file(path, rows=False):
     try:
@@ -755,6 +939,7 @@ try:
             os.replace(tmp, path)
         os.utime(wpath, None)
         notify_rows(memo["rows"])
+        commit()
         sys.exit(0)
 except (OSError, ValueError, KeyError, TypeError):
     pass
@@ -1152,13 +1337,27 @@ for f in local:
 # lease here — never one, no book, nothing.
 notify_rows(rows)
 write(str(memo_path), json.dumps(dict(key=key, outputs=output_digests(), rows=rows)))
+commit()
 PY
 }
 
 # The shared watcher predicate, qualified by an actual list read in the last 30s.
 # An attached terminal/online lease is not itself an open list (#4357).
+# A YES stands FLEET_HUB_SESSIONS_WATCH_KEEP seconds (5): the question was a tmux
+# call per fleet and a python (which asks tmux for its clients) before EVERY
+# round — three processes, 40 times a minute. Only the yes is kept: a no is asked
+# again at the next round, so a list that opens is seen exactly as before; one
+# that closed is long-polled at most that much longer. The sockets idle_nap
+# watches are the last ones listed.
+WATCH_YES_AT=''
 watched() {
   local sess _c sockpath
+  now_s
+  if [ "${WATCH_KEEP:-0}" -gt 0 ] && [ -n "$WATCH_YES_AT" ] && [ "$NOW" -ge "$WATCH_YES_AT" ] \
+     && [ $(( NOW - WATCH_YES_AT )) -lt "$WATCH_KEEP" ]; then
+    return 0
+  fi
+  WATCH_YES_AT=''
   NAP_SOCKS=()
   while IFS=$'\t' read -r sess _c; do
     [ -n "$sess" ] || continue
@@ -1167,7 +1366,9 @@ watched() {
   done <<EOF
 $(local_fleets)
 EOF
-  python3 "$BIN/fleet-render-watch.py" --view-active "$G/hubsess.view" 1 ${NAP_SOCKS[@]+"${NAP_SOCKS[@]}"}
+  python3 "$BIN/fleet-render-watch.py" --view-active "$G/hubsess.view" 1 ${NAP_SOCKS[@]+"${NAP_SOCKS[@]}"} || return 1
+  now_s; WATCH_YES_AT=$NOW
+  return 0
 }
 
 # --- The status bar's two summaries (issue #1482, EPIC #1479 C3) ---------------
@@ -1209,12 +1410,12 @@ fetch_summary_cert() {
   local url="$1" ts sig cert body code
   if [ -n "$SUMRC" ]; then return "$SUMRC"; fi
   SUMRC=1
-  ts=$(date +%s)
+  now_s; ts=$NOW
   sig=$(printf 'fleet-summary %s' "$ts" | ssh-keygen -Y sign -f "$CERT_KEY" -n "$SUMMARY_NS" 2>/dev/null) || return 1
   cert=$(head -n1 "$CERT_PUB" 2>/dev/null) || return 1
   body=$(python3 -c 'import json, sys; print(json.dumps({"cert": sys.argv[1], "sig": sys.argv[2], "ts": int(sys.argv[3])}))' \
          "$cert" "$sig" "$ts") || return 1
-  SUMJ=$(mktemp "$G/hubsummary.json.XXXXXX") || return 1
+  tmpf SUMJ hubsummary.json || return 1
   code=$(curl -sS -m 8 -o "$SUMJ" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
          --data-binary "$body" "$url/v1/fleet/summary" 2>/dev/null)
   case "$code" in
@@ -1230,12 +1431,12 @@ fetch_summary_node() {
   local url="$1" code
   if [ -n "$SUMRC" ]; then return "$SUMRC"; fi
   SUMRC=1
-  SUMJ=$(mktemp "$G/hubsummary.json.XXXXXX") || return 1
+  tmpf SUMJ hubsummary.json || return 1
   code=$(printf 'header = "Authorization: Bearer %s"\n' "$NTOK" |
          curl -K - -sS -m 8 -o "$SUMJ" -w '%{http_code}' "${NURL:-$url}/v1/fleet/summary" 2>/dev/null)
   case "$code" in
     200)         SUMRC=0 ;;
-    401|403|404) SUMRC=4; date +%s > "$G/hubsess.nodetok.refused" 2>/dev/null ;;
+    401|403|404) SUMRC=4; now_s; printf '%s\n' "$NOW" > "$G/hubsess.nodetok.refused" 2>/dev/null ;;
   esac
   return "$SUMRC"
 }
@@ -1279,15 +1480,17 @@ fetch_limits() {
 SUMMARY_EVERY="${FLEET_HUB_SUMMARY_EVERY:-10}"; case "$SUMMARY_EVERY" in ''|*[!0-9]*) SUMMARY_EVERY=10 ;; esac
 SUMF="$G/hubsum.ts"
 refresh_summaries() {
-  hub_on || return 0
   local nj lj now last=''
-  mkdir -p "$G" 2>/dev/null || return 1
-  now=$(date +%s)
+  # the cadence first (a builtin read): a round inside it costs no process — the
+  # hub switch was a pass over the conf estate (a fork) on every round
+  now_s; now=$NOW
   { read -r last < "$SUMF"; } 2>/dev/null || last=''    # braced: a missing file is silent (#1483 fix in passing)
   case "$last" in ''|*[!0-9]*) ;; *) [ $(( now - last )) -lt "$SUMMARY_EVERY" ] && return 0 ;; esac
+  hub_on || return 0
+  [ -d "$G" ] || mkdir -p "$G" 2>/dev/null || return 1
   printf '%s\n' "$now" > "$SUMF"
   SUMJ=''; SUMRC=''
-  nj=$(mktemp "$G/hubnodes.json.XXXXXX") || return 1
+  tmpf nj hubnodes.json || return 1
   if fetch_nodes >"$nj" && [ -s "$nj" ]; then
     python3 - "$nj" "$G/hub_nodes" "${FLEET_NODE_ALIASES:-}" "$now" "${FLEET_LIVE_DIR:-$HOME/.claude/fleet}" "$BIN" <<'PY' || printf 'fleet-hub-sessions: /v1/nodes did not answer a machine list — keeping the last hub_nodes\n' >&2
 import json, os, re, subprocess, sys, tempfile
@@ -1434,7 +1637,7 @@ os.replace(tmp, hub_repos)
 PY
   fi
   rm -f "$nj"
-  lj=$(mktemp "$G/hublimits.json.XXXXXX") || return 1
+  tmpf lj hublimits.json || return 1
   if fetch_limits >"$lj" && [ -s "$lj" ]; then
     python3 - "$lj" "$G/hub_limits" "${FLEET_ACCOUNTS_DIR:-$FLEET_CONF_DIR/accounts}" "$now" <<'PY' || printf 'fleet-hub-sessions: /v1/limits did not answer a per_account list — keeping the last hub_limits\n' >&2
 import glob, json, os, re, sys, tempfile
@@ -1488,13 +1691,14 @@ refresh_all() { local rc; refresh; rc=$?; refresh_summaries; return "$rc"; }
 backoff_note() {
   [ "$BACKOFF_MAX" -gt 0 ] || return 0
   local n=0 u=0 d i
-  if [ "$1" != fail ]; then rm -f "$BACKOFFF" 2>/dev/null; return 0; fi
+  if [ "$1" != fail ]; then [ ! -e "$BACKOFFF" ] || rm -f "$BACKOFFF" 2>/dev/null; return 0; fi
   { read -r n u < "$BACKOFFF"; } 2>/dev/null
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
   n=$(( n + 1 )); d=$WATCHED_EVERY; i=0
   while [ "$i" -lt "$n" ] && [ "$d" -lt "$BACKOFF_MAX" ]; do d=$(( d * 2 )); i=$(( i + 1 )); done
   [ "$d" -le "$BACKOFF_MAX" ] || d=$BACKOFF_MAX
-  printf '%s %s\n' "$n" "$(( $(date +%s) + d ))" > "$BACKOFFF.new.$$" && mv -f "$BACKOFFF.new.$$" "$BACKOFFF"
+  now_s
+  printf '%s %s\n' "$n" "$(( NOW + d ))" > "$BACKOFFF.new.$$" && mv -f "$BACKOFFF.new.$$" "$BACKOFFF"
   hlog "backoff fails=$n wait=${d}s"
 }
 
@@ -1513,7 +1717,7 @@ loop() {
   unset FLEET_HUBSESS_LOCKED FLEET_HUBSESS_GUARD
   INV_ON=1
   printf '%s\n' "$$" > "$PIDF"
-  EXIT_WHY=''; LOOP_T0=$(date +%s)
+  now_s; EXIT_WHY=''; LOOP_T0=$NOW
   trap 'loop_cleanup' EXIT
   trap 'loop_term' TERM INT
   hlog "start life=${LOOP_SECS}s code=${MAPCODE%%-*}"
@@ -1525,8 +1729,10 @@ loop() {
   find "$G" -maxdepth 1 -type f \( -name 'hubsess.hdr.??????' -o -name 'hubsess.json.??????' \
        -o -name 'hubsess.local.??????' -o -name 'hubsess.map.??????' -o -name 'hub*.json.??????' \
        -o -name '.hubsess.??????' -o -name 'hub_ok.new.*' -o -name 'hub_why.new.*' \
-       -o -name 'hubsess.etag.new.*' \) -mmin +60 -delete 2>/dev/null || :
-  end=$(( $(date +%s) + LOOP_SECS ))
+       -o -name 'hubsess.etag.new.*' -o -name 'hubsess.hdr.[0-9]*' -o -name 'hubsess.json.[0-9]*' \
+       -o -name 'hubsess.local.[0-9]*' -o -name 'hubsess.map.[0-9]*' -o -name 'hub*.json.[0-9]*' \
+       \) -mmin +60 -delete 2>/dev/null || :
+  now_s; end=$(( NOW + LOOP_SECS ))
   while :; do
     # the lock's holder is gone (SIGKILLed): the lock went with it — stop
     if [ -n "$guard" ] && ! kill -0 "$guard" 2>/dev/null; then EXIT_WHY='guard gone'; break; fi
@@ -1538,7 +1744,7 @@ loop() {
     # LOOP_SECS extends nothing, nor does one in the future.
     { read -r want < "$WANTF"; } 2>/dev/null || want=0
     case "$want" in ''|*[!0-9]*) want=0 ;; esac
-    nowt=$(date +%s)
+    now_s; nowt=$NOW
     view=$(mtime_of "$VIEWF"); case "$view" in ''|*[!0-9]*) view=0 ;; esac
     [ "$view" -le $(( nowt + 1 )) ] || view=0   # a future stamp would live for ever
     [ "$view" -le "$want" ] || want=$view
@@ -1549,9 +1755,9 @@ loop() {
     # ${…:-0}: a harness that lifts loop() alone (watch-schedule selftest) has no backoff
     if [ "${BACKOFF_MAX:-0}" -gt 0 ] && { read -r _bf _bu < "$BACKOFFF"; } 2>/dev/null; then
       case "$_bu" in ''|*[!0-9]*) _bu=0 ;; esac
-      while [ "$(date +%s)" -lt "$_bu" ]; do
+      while now_s; [ "$NOW" -lt "$_bu" ]; do
         [ "$_bu" -lt "$end" ] || { EXIT_WHY=backoff; break 2; }
-        idle_nap $(( _bu - $(date +%s) ))
+        idle_nap $(( _bu - NOW ))
       done
       FOLLOWUP=0
     fi
@@ -1563,7 +1769,7 @@ loop() {
       every=$IDLE_EVERY
     fi
     : > "$G/hubsess.round.start"
-    t0=$(date +%s); LP_SENT=0; LAST_FETCH=1
+    now_s; t0=$NOW; LP_SENT=0; LAST_FETCH=1
     ms_now; ms0=$MS
     refresh_all 2>/dev/null; rcw=$?
     ms_now; ROUNDS_N=$(( ROUNDS_N + 1 ))
@@ -1574,15 +1780,21 @@ loop() {
     # follow-up after a local event catches a heartbeat racing the first fetch;
     # it does not keep an unseen list on a timer thereafter.
     if [ "$FOLLOWUP" = 1 ]; then every=1; FOLLOWUP=0; fi
-    # A thin client's 看台 here (issue #3005): its lease is this machine's to keep.
-    thin_lease_beat
+    # A thin client's 看台 here (issue #3005): its lease is this machine's to keep —
+    # on a round at most every LEASE_EVERY seconds (it was a python and a tmux
+    # call after each of 40 rounds a minute; idle_nap's own beat is 15 s).
+    now_s
+    if [ -z "${LEASE_AT:-}" ] || [ "$NOW" -lt "$LEASE_AT" ] || [ $(( NOW - LEASE_AT )) -ge "${LEASE_EVERY:-0}" ]; then
+      LEASE_AT=$NOW; thin_lease_beat
+    fi
     # A long-polled answer paces itself (issue #1526): a 200 (a change) or a
     # 304 the hub held is asked again at once; an immediate 304 or a failure —
     # an older hub that ignores `wait`, or none — keeps the 2 s cadence.
-    if [ "$LP_SENT" = 1 ] && { [ "$LAST_FETCH" = 0 ] || [ $(( $(date +%s) - t0 )) -ge "$WATCHED_EVERY" ]; }; then
+    now_s
+    if [ "$LP_SENT" = 1 ] && { [ "$LAST_FETCH" = 0 ] || [ $(( NOW - t0 )) -ge "$WATCHED_EVERY" ]; }; then
       every=0
     fi
-    left=$(( end - $(date +%s) ))
+    left=$(( end - NOW ))
     [ "$left" -gt 0 ] || { EXIT_WHY=lifetime; break; }
     [ "$every" -le "$left" ] || every=$left
     [ "$every" = 0 ] || idle_nap "$every"
@@ -1601,7 +1813,7 @@ loop_term() {
 
 loop_cleanup() {
   local p wt vw nowt
-  nowt=$(date +%s)
+  now_s; nowt=$NOW
   { read -r wt < "$WANTF"; } 2>/dev/null || wt=''
   case "$wt" in ''|*[!0-9]*) wt=never ;; *) wt="$(( nowt - wt ))s" ;; esac
   vw=$(mtime_of "$VIEWF"); case "$vw" in ''|*[!0-9]*|0) vw=never ;; *) vw="$(( nowt - vw ))s" ;; esac
@@ -1610,7 +1822,8 @@ loop_cleanup() {
     kill "$NAP_PID" 2>/dev/null || :
     wait "$NAP_PID" 2>/dev/null || :
   fi
-  rm -f "$G/hubsess.wake.$$"
+  # …and the round's temp files, which a loop keeps between rounds (tmpf)
+  rm -f "$G/hubsess.wake.$$" "$G/hubsess.json.$$" "$G/hubsess.local.$$" "$G/hubsess.map.$$" "$G/hubsess.hdr.$$"
   { read -r p < "$PIDF"; } 2>/dev/null && [ "$p" = "$$" ] && rm -f "$PIDF"
   return 0
 }
