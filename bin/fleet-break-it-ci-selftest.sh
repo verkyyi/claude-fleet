@@ -63,6 +63,10 @@
 #   train-node-image-stale  the node image is reused when its key is stable's (#4818):
 #                       a change to the updater, the node source, the recipe or the
 #                       pins changes the key; the rest of the release does not
+#   train-registry-unreachable  the registry across the Pacific does not answer: a
+#                       look that got no answer is not "the tag is new" (no blind
+#                       rebuild + push), a copy that hangs is a failed try that is
+#                       retried, and no answer at all is red — never a skip
 #   train-hub-slow      the node image's hub serves 50 KB/s (or is down): every download
 #                       is bounded, says its rate, falls back to the next hub, and all
 #                       of them slow is red within the bound — never the 45-minute hang
@@ -1273,6 +1277,110 @@ train_rig() {   # train_rig <dir>: $1/co, commits named in $1/<name>
     printf 'FROM y\n' > extras/managed-node/Dockerfile; c recipe || exit 1    # the recipe
     printf '{"claude":"2"}\n' > release.json; c pins || exit 1                # the pins
   )
+}
+
+# ---- train-registry-unreachable: the train's steps that talk to the mainland
+# registry from GitHub's runners. The drill runs the two steps' OWN text (cut out
+# of the workflows) against a fake `docker`: a look that got no answer, a refusal
+# or another ref's `not found` builds nothing and is red; only the registry's own
+# `ERROR: <ref>: not found` builds; a push that keeps failing is red after 3; a
+# copy that hangs is cut at its timeout and tried again; one that never arrives
+# is red. No network, no registry.
+drill_train_registry_unreachable() {
+  CAP=40
+  local t0 d root rc tag mode
+  root="$BIN/.."; d=$(mktemp -d "${TMPDIR:-/tmp}/trreg.XXXXXX"); t0=$(now)
+  mkdir -p "$d/bin"
+  step() {   # <workflow> <step name prefix> — the step's `run: |` text
+    python3 - "$root/.github/workflows/$1" "$2" <<'PYEOF'
+import sys
+lines = open(sys.argv[1], encoding='utf-8').read().split('\n')
+i = next(n for n, l in enumerate(lines) if l.strip().startswith('- name: ' + sys.argv[2]))
+i = next(n for n in range(i, len(lines)) if lines[n].strip() == 'run: |')
+pad = len(lines[i]) - len(lines[i].lstrip()) + 2
+out = []
+for l in lines[i + 1:]:
+    if l.strip() and len(l) - len(l.lstrip()) < pad:
+        break
+    out.append(l[pad:])
+print('\n'.join(out))
+PYEOF
+  }
+  step release-train.yml 'the tools image, pushed when its tag is new' > "$d/tools.sh" && [ -s "$d/tools.sh" ] \
+    && step hub-deploy.yml 'Mirror the tag into ACR' > "$d/mirror.sh" && [ -s "$d/mirror.sh" ] \
+    || { WHY="could not cut the two steps out of the workflows"; rm -rf "$d"; return 1; }
+  grep -q 'timeout -k 5 60 docker buildx imagetools inspect "\$REPO:\$tag" 2>&1 >/dev/null' "$d/tools.sh" \
+    && grep -q 'timeout -k 10 360 docker buildx build ' "$d/tools.sh" \
+    && grep -q 'timeout -k 10 240 docker buildx imagetools create ' "$d/mirror.sh" \
+    || { WHY="a registry call of the train has no timeout of its own: a hang holds the job to its 30 minutes"; rm -rf "$d"; return 1; }
+  sed -i.bak 's/timeout -k 10 240 /timeout -k 1 2 /' "$d/mirror.sh"   # the drill's hang: 2 s, not 240
+  cat > "$d/bin/docker" <<'SH'
+#!/bin/bash
+echo "$*" >> "$FAKE/calls"
+case "$*" in
+  *'imagetools inspect'*'--format'*) echo "{\"digest\":\"$FAKE_DIGEST\"}"; exit 0 ;;
+  *'imagetools inspect'*'--raw'*) echo '{}'; exit 0 ;;
+  *'imagetools inspect'*)
+    case "$(cat "$FAKE/mode")" in
+      there) exit 0 ;;
+      absent) echo "ERROR: $REPO:$FAKE_TAG: not found" >&2; exit 1 ;;
+      net) echo 'ERROR: failed to do request: Head "https://registry.invalid/v2/x/manifests/t": dial tcp: i/o timeout' >&2; exit 1 ;;
+      denied) echo 'ERROR: pull access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed' >&2; exit 1 ;;
+      other) echo 'ERROR: registry.invalid/other:tag: not found' >&2; exit 1 ;;
+      flaky) [ "$(grep -c . "$FAKE/calls")" -ge 3 ] && exit 0; echo 'ERROR: failed to do request: EOF' >&2; exit 1 ;;
+    esac ;;
+  *'buildx build'*) [ "$(cat "$FAKE/push")" != fail ] || exit 1; exit 0 ;;
+  *'imagetools create'*)
+    case "$(cat "$FAKE/push")" in
+      fail) exit 1 ;;
+      hang) [ "$(grep -c 'imagetools create' "$FAKE/calls")" -ge 2 ] && exit 0; exec /bin/sleep 30 ;;
+    esac; exit 0 ;;
+esac
+SH
+  printf '#!/bin/bash\nexit 0\n' > "$d/bin/sleep"
+  # macOS has no coreutils `timeout` (the steps run on ubuntu-24.04 only): the drill's own
+  command -v timeout >/dev/null 2>&1 || printf '%s\n' '#!/bin/bash' '[ "$1" != -k ] || shift 2' 'exec perl -e '"'"'alarm shift; exec @ARGV or exit 127'"'"' "$@"' > "$d/bin/timeout"
+  chmod +x "$d/bin/"*
+  tag=$(bash "$root/extras/managed-node/tools-tag.sh") || { WHY="tools-tag.sh named no tag"; rm -rf "$d"; return 1; }
+  tools() {   # <look> [push] — the tools step; sets rc
+    echo "$1" > "$d/mode"; echo "${2:-ok}" > "$d/push"; : > "$d/calls"; : > "$d/out"
+    (cd "$root" && FAKE="$d" FAKE_TAG="$tag" FAKE_DIGEST=sha256:feed REPO=registry.invalid/ns/node PATH="$d/bin:$PATH" \
+      GITHUB_OUTPUT="$d/out" GITHUB_STEP_SUMMARY="$d/sum" bash -e "$d/tools.sh" > "$d/log" 2>&1); rc=$?
+  }
+  n() { grep -c -- "$1" "$d/calls"; }
+  for mode in net denied other; do
+    tools "$mode"
+    [ "$rc" -ne 0 ] && [ "$(n 'buildx build')" = 0 ] && [ "$(n 'imagetools inspect')" = 3 ] && grep -q '::error::node tools: the registry could not be reached' "$d/log" \
+      || { WHY="a look that was not answered ($mode) was read as «the tag is new»: exit $rc, $(n 'buildx build') builds, $(n 'imagetools inspect') looks"; rm -rf "$d"; return 1; }
+  done
+  tools there
+  [ "$rc" = 0 ] && [ "$(n 'buildx build')" = 0 ] && grep -q "^tag=$tag\$" "$d/out" && grep -q '^digest=sha256:feed$' "$d/out" \
+    || { WHY="a tag that is there: exit $rc, $(n 'buildx build') builds"; rm -rf "$d"; return 1; }
+  tools flaky
+  [ "$rc" = 0 ] && [ "$(n 'buildx build')" = 0 ] || { WHY="a look answered on its third try: exit $rc, $(n 'buildx build') builds"; rm -rf "$d"; return 1; }
+  tools absent
+  [ "$rc" = 0 ] && [ "$(n 'buildx build')" = 1 ] && grep -q '^digest=sha256:feed$' "$d/out" \
+    || { WHY="the registry's own not-found did not build once: exit $rc, $(n 'buildx build') builds"; rm -rf "$d"; return 1; }
+  tools absent fail
+  [ "$rc" -ne 0 ] && [ "$(n 'buildx build')" = 3 ] && [ ! -s "$d/out" ] \
+    || { WHY="a push that never lands: exit $rc after $(n 'buildx build') tries (want red after 3, no digest out)"; rm -rf "$d"; return 1; }
+  mirror() {   # <copy: ok|hang|fail> — the mirror step; sets rc
+    echo "$1" > "$d/push"; : > "$d/calls"
+    (FAKE="$d" FAKE_DIGEST="${2:-sha256:$A64}" PATH="$d/bin:$PATH" GITHUB_STEP_SUMMARY="$d/sum" ACR_REPO=registry.invalid/ns/img \
+      PUSH_REPO=ecr.invalid/img TAG=prod-abc1234 DIGEST="sha256:$A64" bash -e "$d/mirror.sh" > "$d/log" 2>&1); rc=$?
+  }
+  local A64=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  mirror hang
+  [ "$rc" = 0 ] && [ "$(n 'imagetools create')" = 2 ] && grep -q 'try 1 of 3' "$d/log" \
+    || { WHY="a copy that hangs was not cut and tried again: exit $rc, $(n 'imagetools create') tries: $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
+  mirror fail
+  [ "$rc" -ne 0 ] && [ "$(n 'imagetools create')" = 3 ] && grep -q '::error::HUB_MIRROR_ACR: could not copy' "$d/log" \
+    || { WHY="a copy that never arrives is not red after 3 tries: exit $rc, $(n 'imagetools create') tries"; rm -rf "$d"; return 1; }
+  mirror ok "sha256:${A64//a/b}"
+  [ "$rc" -ne 0 ] && grep -q "::error::HUB_MIRROR_ACR: .* holds " "$d/log" \
+    || { WHY="a copy holding another digest passed (exit $rc)"; rm -rf "$d"; return 1; }
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="仓库不应答：查询没得到回答（超时 / 拒绝 / 别的 ref 的 not found）不当成「tag 是新的」，不构建不推送、报红说仓库够不着；只有仓库自己的 not found 才构建；推送 3 次不成报红；复制卡住按超时切断重试，3 次不到报红；digest 不一致照旧红"
 }
 
 # The node image is reused when its key is stable's (#4818): a key that misses
