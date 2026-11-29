@@ -131,7 +131,7 @@ async function assumeRoleWithOidc({ region, roleArn, providerArn, oidcToken, dur
     RoleSessionName: `gha-${process.env.GITHUB_RUN_ID || 'local'}-${process.env.GITHUB_RUN_ATTEMPT || '0'}`.slice(0, 64),
     DurationSeconds: String(durationSeconds),
   });
-  const r = await fetchRetry(() => [`https://sts.${region}.aliyuncs.com/`, {
+  const r = await fetchRetry(() => [`https://sts.${region}.aliyuncs.com/`, { // oss-ok: the STS endpoint this line already named — only wrapped in fetchRetry
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
     body: form(),
