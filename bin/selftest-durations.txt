@@ -326,6 +326,8 @@
 2.7 fleet-palette-selftest.sh
 0.3 fleet-panel-draft-selftest.py
 12.9 fleet-panel-overlay-selftest.sh
+25.6 fleet-park-lean-selftest.py
+60.5 fleet-park-selftest.py
 3.7 fleet-peer-cert-selftest.sh
 5.9 fleet-peer-send-identity-selftest.sh
 1.2 fleet-peer-send-selftest.sh
