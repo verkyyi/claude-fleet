@@ -5,8 +5,10 @@ label (its own TMUX_TMPDIR): the first loses its socket file, a second takes the
 path — BREAK-IT `tmux-server-orphaned`.
 
   A  one reachable server                     list: none
+  A2 no tmux to ask / a tmux that cannot answer   exit 3, nothing classified, no USR1 advice
   B  its socket file gone, no successor       list: lost (kill -USR1), release refuses, nothing dies
   C  a second server on the same label        list: orphan — parked / busy panes, their IDs, where they live now
+     both servers unreachable                 ambiguous: no USR1 advice, release refuses
   D  release                                  the parked pane's whole tree goes (its HUP-deaf guard too),
                                               the busy pane and both servers stay, one log line
   E  release --busy                           the rest goes, the old server exits by itself,
@@ -113,6 +115,32 @@ class Orphans(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("none", out)
 
+        # A2: no tmux to ask (a non-login shell) — no verdict, never «lost»
+        nowhere = dict(self.env, PATH="/usr/bin:/bin", FLEET_TOOL_DIRS=str(self.root / "nowhere"),
+                       FLEET_TMUX_BIN=str(self.root / "nowhere/tmux"), XDG_DATA_HOME=str(self.root / "nodata"))
+        if not any(os.access(t, os.X_OK) for t in ("/usr/bin/tmux", "/bin/tmux", str(BIN.parent / "tools/bin/tmux"),
+                                                   "/Library/Application Support/claude-fleet/current/tools/bin/tmux")):
+            for args in (("list",), ("release", "--busy")):
+                p = subprocess.run([sys.executable, str(TOOL), *args, "--socket", self.label], env=nowhere,
+                                   capture_output=True, text=True, timeout=60)
+                self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+                self.assertIn("tmux not found", p.stderr)
+                self.assertNotIn("lost", p.stdout + p.stderr)
+                self.assertNotIn("USR1", p.stdout + p.stderr)
+        # …and a tmux that cannot answer is no verdict either
+        broken = self.root / "broken-tmux"
+        broken.write_text("#!/bin/sh\necho 'lost server' >&2\nexit 1\n")
+        broken.chmod(0o755)
+        p = subprocess.run([sys.executable, str(TOOL), "list", "--socket", self.label],
+                           env=dict(self.env, FLEET_TMUX_BIN=str(broken)), capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
+        self.assertNotIn("USR1", p.stdout + p.stderr)
+        # found off PATH the way fleet_find_tool does
+        p = subprocess.run([sys.executable, str(TOOL), "list", "--socket", self.label],
+                           env=dict(nowhere, FLEET_TMUX_BIN=shutil.which("tmux")), capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("none", p.stdout)
+
         # B: the socket file goes; nobody took its place
         sock = self.root / ("tmux-%d" % os.getuid()) / self.label
         self.assertTrue(sock.is_socket(), sock)
@@ -162,6 +190,18 @@ class Orphans(unittest.TestCase):
         self.assertTrue(alive(old) and alive(new) and alive(new_pane))
         log = (self.root / "conf/logs/tmux-orphans.log").read_text()
         self.assertIn("released pane %d" % parked, log)
+
+        # two servers and neither answers: no USR1 advice for either
+        moved = sock.with_name(sock.name + ".away")
+        sock.rename(moved)
+        rc, out = self.tool("list")
+        self.assertIn("server %d %s ambiguous" % (old, self.label), out)
+        self.assertIn("server %d %s ambiguous" % (new, self.label), out)
+        self.assertNotIn("makes tmux create", out)
+        rc, out = self.tool("release", "--busy")
+        self.assertEqual(rc, 2, out)
+        self.assertTrue(all(alive(p) for p in busy_tree))
+        moved.rename(sock)
 
         # E: --busy takes the rest; the old server leaves by itself, the new one answers
         rc, out = self.tool("release", "--busy", "--server", str(old))

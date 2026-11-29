@@ -32,12 +32,15 @@ by itself once its last pane is gone. Default: `parked`, `page` and `shell` pane
 only; `--busy` takes the rest too. It never runs unless a reachable server
 exists on that label: a server that merely LOST its socket and has no successor
 is not orphaned — `kill -USR1 <pid>` makes tmux create the socket again, and
-`list` says so. Each release is one line in `$FLEET_CONF_DIR/logs/tmux-orphans.log`.
+`list` says so (never when several servers share the label and none answers:
+`ambiguous`). No tmux to ask (not found, cannot run, an unknown error) ⇒ exit 3,
+nothing classified: a missing binary must not read as a lost socket. Each release is one line in `$FLEET_CONF_DIR/logs/tmux-orphans.log`.
 """
 import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -81,25 +84,62 @@ def label_of(cmd):
     return ""
 
 
+class CannotJudge(Exception):
+    """tmux could not be asked: no verdict is better than a wrong one."""
+
+
+def tmux_bin():
+    """tmux as the fleet finds it (fleet_find_tool): FLEET_TMUX_BIN, the vendored
+    static one, PATH, FLEET_TOOL_DIRS, then the managed runtime's tools/bin — a
+    non-login shell has none of those on PATH. None when there is none."""
+    home = Path.home()
+    data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+    here = Path(__file__).resolve().parent.parent
+    dirs = (os.environ.get("FLEET_TOOL_DIRS") or
+            "%s/.local/bin /opt/homebrew/bin /usr/local/bin" % home).split()
+    tried = [os.environ.get("FLEET_TMUX_BIN") or "", str(data / "claude-fleet-vendor/bin/tmux"),
+             shutil.which("tmux") or ""]
+    tried += [d + "/tmux" for d in dirs]
+    tried += [str(here / "tools/bin/tmux"), "/Library/Application Support/claude-fleet/current/tools/bin/tmux"]
+    for t in tried:
+        if t and os.path.isfile(t) and os.access(t, os.X_OK):
+            return t
+    return None
+
+
+def ask(label, *args):
+    """tmux's answer, or None when it says no server is there. Anything else — no
+    tmux, a client that could not run, an error that is not «no server» — raises:
+    a missing binary must never read as a lost socket."""
+    tmux = tmux_bin()
+    if not tmux:
+        raise CannotJudge("tmux not found (FLEET_TMUX_BIN, PATH, FLEET_TOOL_DIRS, the runtime's tools/bin)")
+    try:
+        p = subprocess.run([tmux, "-L", label, *args], capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise CannotJudge("%s could not be run: %s" % (tmux, exc))
+    if p.returncode == 0:
+        return p.stdout
+    err = p.stderr.strip()
+    if any(w in err for w in ("no server running", "error connecting", "No such file or directory")):
+        return None
+    raise CannotJudge("%s -L %s %s failed: %s" % (tmux, label, args[0], err or "rc %d" % p.returncode))
+
+
 def live_pid(label):
     """The pid of the server that answers on this label, None when none does.
     display-message never starts a server."""
-    try:
-        p = subprocess.run(["tmux", "-L", label, "display-message", "-p", "#{pid}"],
-                           capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
+    out = ask(label, "display-message", "-p", "#{pid}")
+    if out is None:
         return None
-    out = p.stdout.strip()
-    return int(out) if p.returncode == 0 and out.isdigit() else None
+    if not out.strip().isdigit():
+        raise CannotJudge("tmux -L %s gave no server pid: %r" % (label, out))
+    return int(out.strip())
 
 
 def live_fids(label):
-    try:
-        p = subprocess.run(["tmux", "-L", label, "list-windows", "-a", "-F", "#{@fleet_id}"],
-                           capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    return set(p.stdout.split())
+    return set((ask(label, "list-windows", "-a", "-F", "#{@fleet_id}") or "").split())
 
 
 def gate_root():
@@ -183,8 +223,10 @@ def scan(only=""):
                     where = "cold"
                 panes.append(dict(pid=pid, state=state, what=what, fid=fid, where=where,
                                   age=rows[pid]["age"], procs=procs))
-            found.append(dict(pid=srv["pid"], label=label, live=live, age=srv["age"],
-                              state="orphan" if live else "lost", panes=panes))
+            # several servers and none answers: which one a recreated socket should
+            # belong to is not ours to guess
+            state = "orphan" if live else ("lost" if len(group) == 1 else "ambiguous")
+            found.append(dict(pid=srv["pid"], label=label, live=live, age=srv["age"], state=state, panes=panes))
     return found
 
 
@@ -197,6 +239,10 @@ def show(found):
         if s["state"] == "orphan":
             print("server %d %s orphan age=%s panes=%d procs=%d — socket now leads to server %d"
                   % (s["pid"], s["label"], s["age"], len(s["panes"]), n, s["live"]))
+        elif s["state"] == "ambiguous":
+            print("server %d %s ambiguous age=%s panes=%d procs=%d — no server answers on this label and it "
+                  "has several server processes; do NOT `kill -USR1` any of them before a person has "
+                  "decided which one keeps the socket" % (s["pid"], s["label"], s["age"], len(s["panes"]), n))
         else:
             print("server %d %s lost age=%s panes=%d procs=%d — no server answers on its socket; "
                   "`kill -USR1 %d` makes tmux create the socket again (nothing to release)"
@@ -264,7 +310,9 @@ def release(found, server=0, busy=False, dry=False):
             continue
         if s["state"] != "orphan":
             print("refused server %d %s: no reachable server on this label — it is not orphaned, its socket is "
-                  "lost; `kill -USR1 %d` brings it back" % (s["pid"], s["label"], s["pid"]), file=sys.stderr)
+                  "lost%s" % (s["pid"], s["label"], "; `kill -USR1 %d` brings it back" % s["pid"]
+                              if s["state"] == "lost" else "; several servers, none answers — a person decides"),
+                  file=sys.stderr)
             rc = 2
             continue
         for p in s["panes"]:
@@ -305,7 +353,12 @@ def main():
     ap.add_argument("--busy", action="store_true", help="release: panes that still run an agent or a tool too")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
-    found = scan(a.socket)
+    try:
+        found = scan(a.socket)
+    except CannotJudge as exc:
+        print("fleet-tmux-orphans: %s — cannot judge which server is reachable; nothing listed, nothing "
+              "released" % exc, file=sys.stderr)
+        return 3
     if a.command == "list":
         show(found)
         return 0
