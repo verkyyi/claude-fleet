@@ -63,6 +63,10 @@ FLEET_NODE_* seams; nothing touches /Library, /var or a real login.
   V  session units (#3671): a `session` unit runs only while its login has a
      session; a restart adopts an account unit (no second copy), an orphaned copy
      is stopped, an earlier daemon's running task is not doubled
+  W  the idle-login clocks: a managed login with nothing to do (0 sessions,
+     `held-v1 0`, a still activity marker) runs its interval units on the idle
+     clock; a touch of the marker or a session count wakes it within one read;
+     a login with a session or a parked one keeps its clocks
   S  can the outside reach the entry port (#3072): `entry reach` posts the port, its
      host key, the global IPv6 (never a tunnel's, a temporary one), the LAN IPv4 with
      the default route's interface first (wired en0, not Wi-Fi), and the router's
@@ -3714,8 +3718,124 @@ class V_SessionUnits(H_Accounts):
                         "once the earlier run ended the task never ran again")
 
 
-# T_RootCore / V_SessionUnits run only their own cases; the rest of H_Accounts is the no-core road
-for _cls in (T_RootCore, V_SessionUnits):
+class W_LoginIdle(H_Accounts):
+    """A managed login with nothing to do costs (near) nothing, and wakes with its
+    first session (BREAK-IT idle-login-never-wakes): its interval units run on
+    the idle clock once its own row says 0 sessions · `held-v1 0` and its activity
+    marker has been still for the hold; a touch of the marker (a spawn, a session
+    start — bin/fleet-idle-activity.sh) or a count above 0 puts every clock back
+    within one read; a login with a session, a parked one, or a row that cannot
+    say never leaves its clocks."""
+
+    def setUp(self):
+        H_Accounts.setUp(self)
+        self.sd = os.path.join(self.d, "sessions")
+        os.makedirs(self.sd)
+        self.env.update({"FLEET_MACHINE_SESSIONS_DIR": self.sd, "FLEET_NODE_SESSION_READ_SECS": "0.2",
+                         "FLEET_NODE_LOGIN_IDLE_HOLD": "1", "FLEET_NODE_LOGIN_IDLE_EVERY": "30"})
+
+    def row(self, who, n, held=0, age=0, still=3600):
+        """<who>'s published row (`held-v1` unless held is None) and its activity
+        marker, last touched <still> s ago (None: no marker)."""
+        put(os.path.join(self.sd, who), "%d %d\n%s" % (n, int(time.time()) - age,
+                                                       "" if held is None else "held-v1 %d\n" % held))
+        mk = os.path.join(self.sd, ".idle-" + who)
+        if still is None:
+            if os.path.exists(mk):
+                os.unlink(mk)
+            return
+        open(mk, "w").close()
+        os.utime(mk, (time.time() - still,) * 2)
+
+    def runs(self, who, unit="tick"):
+        try:
+            with open(os.path.join(self.home(who), unit + "-runs")) as f:
+                return len(f.read().split())
+        except OSError:
+            return 0
+
+    def idle(self):
+        return sorted(self.state().get("login_idle") or {})
+
+    def test_reader_never_slows_a_login_on_a_guess(self):
+        ident = (os.getuid(), os.getgid(), self.home("alice"))
+        with mock.patch.dict(os.environ, {"FLEET_MACHINE_SESSIONS_DIR": self.sd}):
+            q = lambda stale=300, hold=600: fns.login_quiet(ident, time.time(), stale, hold)
+            self.assertFalse(q(), "no row")
+            self.row("alice", 0)
+            self.assertTrue(q(), "0 sessions, held-v1 0, a still marker")
+            for why, kw in (("a session", dict(n=1)), ("a parked session", dict(held=2)),
+                            ("an older publisher: no held-v1 line", dict(held=None)),
+                            ("a stale row", dict(age=900)), ("no activity marker", dict(still=None)),
+                            ("a session event 30 s ago", dict(still=30))):
+                self.row("alice", **dict(dict(n=0), **kw))
+                self.assertFalse(q(), why)
+            self.row("alice", 0, age=400)
+            self.assertTrue(q(stale=900), "asleep, its row may be as old as its long clock")
+            put(os.path.join(self.sd, "alice"), "0 %d 1\nheld-v1 0\n" % int(time.time()))
+            self.assertFalse(q(), "an asleep worker (the row's third field)")
+            self.row("alice", 0)
+            os.unlink(os.path.join(self.sd, ".idle-alice"))
+            os.symlink(os.path.join(self.sd, "alice"), os.path.join(self.sd, ".idle-alice"))
+            self.assertFalse(q(), "a marker that is not a regular file")
+            # the collector writes the row every reader needs fresh: never slower than 0.8 × stale
+            with mock.patch.dict(os.environ, {"FLEET_NODE_LOGIN_IDLE_EVERY": "900"}):
+                self.assertEqual(fns.Supervisor.login_idle_every(None, {"unit": "collect"}), 240)
+                self.assertEqual(fns.Supervisor.login_idle_every(None, {"unit": "diskguard"}), 900)
+
+    def test_idle_login_sleeps_and_wakes(self):
+        os.makedirs(os.path.join(self.home("carol"), ".claude", "fleet", "bin"))
+        os.makedirs(os.path.join(self.home("carol"), "Library", "LaunchAgents"))
+        with open(os.path.join(self.d, "passwd.json")) as f:
+            pw = json.load(f)
+        pw["carol"] = dict(pw["alice"], home=self.home("carol"))
+        put(os.path.join(self.d, "passwd.json"), pw)
+        for who in ("alice", "bob", "carol"):
+            self.acct_script(who, "tick.sh", 'echo x >> "$HOME/tick-runs"\n')
+            self.acct_script(who, "hourly.sh", 'echo x >> "$HOME/hourly-runs"\n')
+            self.assertEqual(self.run_sup("account", "adopt", who).returncode, 0)
+        self.acct_table(
+            {"name": "tick", "argv": ["/bin/bash", "__HOME__/.claude/fleet/bin/tick.sh"], "every": 0.3},
+            {"name": "hourly", "argv": ["/bin/bash", "__HOME__/.claude/fleet/bin/hourly.sh"], "every": 3600})
+        self.row("alice", 0)            # nothing to do
+        self.row("bob", 2)              # two sessions
+        self.row("carol", 0, held=1)    # one parked session, waiting to wake
+        self.start()
+        # idle login => tasks not run: alice goes onto the idle clock, bob and carol never do
+        self.assertTrue(until(10, lambda: self.idle() == ["alice"]), self.state().get("login_idle"))
+        self.assertIn("idle logins  alice", self.run_sup("status").stdout)
+        time.sleep(0.5)                 # a run already started ends
+        a0, b0, c0 = self.runs("alice"), self.runs("bob"), self.runs("carol")
+        time.sleep(2.5)
+        self.assertEqual(self.runs("alice"), a0, "an idle login's task ran off its idle clock")
+        # active login unchanged: a login with a session — or a parked one — keeps its clocks
+        self.assertGreaterEqual(self.runs("bob") - b0, 3, "a login with sessions was slowed")
+        self.assertGreaterEqual(self.runs("carol") - c0, 3, "a login with a parked session was slowed")
+        self.assertEqual(self.idle(), ["alice"])
+        self.assertEqual(self.runs("alice", "hourly"), 1, "a clock already longer than the idle one is its own")
+        # work arrives => tasks resume: a spawn / a session start touches the marker
+        os.utime(os.path.join(self.sd, ".idle-alice"), None)
+        self.assertTrue(until(5, lambda: self.runs("alice") >= a0 + 2), "never woke on the marker's touch")
+        self.assertIn("account alice: work arrived", slurp(os.path.join(self.d, "sup.err")))
+        # quiet again for the hold: asleep again; then its collector counts a session: awake
+        self.row("alice", 0)
+        self.assertTrue(until(10, lambda: self.idle() == ["alice"]), "never slept again")
+        time.sleep(0.5)
+        a1 = self.runs("alice")
+        self.row("alice", 1)
+        self.assertTrue(until(5, lambda: self.runs("alice") >= a1 + 2), "never woke on a session count")
+        # the switch off: every clock as before, whatever the row says
+        self.row("alice", 0)
+        self.procs[-1].send_signal(signal.SIGTERM)
+        self.procs[-1].wait(timeout=15)
+        self.start(FLEET_NODE_LOGIN_IDLE="0")
+        a2 = self.runs("alice")
+        self.assertTrue(until(8, lambda: self.runs("alice") >= a2 + 6), "FLEET_NODE_LOGIN_IDLE=0 still slows")
+        self.assertNotIn("idle logins", self.run_sup("status", env={"FLEET_NODE_LOGIN_IDLE": "0"}).stdout)
+
+
+# T_RootCore / V_SessionUnits / W_LoginIdle run only their own cases; the rest of H_Accounts is the no-core road
+for _cls in (T_RootCore, V_SessionUnits, W_LoginIdle):
     for _n in dir(H_Accounts):
         if _n.startswith("test_") and _n not in _cls.__dict__:
             setattr(_cls, _n, None)

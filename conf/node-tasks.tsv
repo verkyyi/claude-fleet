@@ -22,6 +22,11 @@
 #                     awake OR asleep (the row's third field), so a spare login
 #                     with no session asks GitHub nothing and a hibernated worker
 #                     still gets its comments. No count, or a stale one ⇒ it runs.
+#           A `login` loop on a clock runs on the idle clock while its login has
+#           nothing to do — no session awake, starting, parked or on a recovery
+#           page, and no session event for 10 min (bin/fleet-node-supervisor.py
+#           login_idle, BREAK-IT idle-login-never-wakes) — and on its own again
+#           with the login's first session.
 #   what    one line: what it does and, for a login loop, why it cannot be the machine's
 #
 # A new loop is a new row, and its class is a decision: a machine row's answer

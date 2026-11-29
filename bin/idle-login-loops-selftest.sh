@@ -22,6 +22,15 @@
 #      restore snapshot asked it of every retired mark (~4,000) every minute
 #   F. one tmux a window    fleet-cleanup-idle.py's snapshot reads a window's
 #      options in ONE display-message (it was one per option, 28)
+#   G. the idle-login clocks   what lets the node daemon put a login with nothing to
+#      do on its long clocks and wake it (bin/fleet-node-supervisor.py login_idle,
+#      BREAK-IT idle-login-never-wakes): the collector's row says `held-v1 <n>` —
+#      the worker windows the count leaves out (parked, recovery page), from the
+#      SAME scan — only when it scanned (an explicit count says none: never
+#      slowed on a guess); a spawn (fleet_inflight_mark) and every session start
+#      (bin/fleet-session-wrap.sh) touch the login's activity marker
+#      (bin/fleet-idle-activity.sh), by a builtin. fleet-node-supervisor-selftest.py
+#      W_LoginIdle drives the daemon's half.
 # The spinner's half (no frames for nobody) is spinner-rate-selftest.sh UNWATCHED.
 # Exit 0 = pass.
 set -uo pipefail
@@ -173,6 +182,57 @@ PY
 )
 case "$fout" in "1 12 w a done True "*) ok "F: snapshot reads ${fout##* } options in 1 tmux call" ;;
   *) st_miss "F: snapshot made more than one tmux call, or read wrong values" "$fout" ;; esac
+
+# --- G: the idle-login clocks' two ends in the login -----------------------------------------
+# g_lib <windows: "role:running role:running …"> <cmd…> — the lib with the fleet's
+# windows stubbed (one tmux scan's rows) and no working-state probe
+g_lib() {
+  local wins="$1"; shift
+  env HOME="$WORK/home/g1" FLEET_CONF_DIR="$WORK/gconf" FLEET_MACHINE_SESSIONS_DIR="$WORK/gsess" G_WINS="$wins" \
+    bash -c '. "$1/fleet-lib.sh" >/dev/null 2>&1; shift
+      fleet_list_windows_all() { local w; printf "f =home @A=1\n"; for w in $G_WINS; do printf "f =%s @A=%s\n" "${w%%:*}" "${w##*:}"; done; }
+      fleet_idle_probe() { [ -n "${G_ACTIVITY:-}" ] && printf "%s\n" "$G_ACTIVITY"; }
+      "$@"' _ "$BIN" "$@"
+}
+mkdir -p "$WORK/home/g1" "$WORK/gconf" "$WORK/gsess"
+GROW="$WORK/gsess/g1"
+g_is() { if [ "$2" = "$3" ]; then ok "G: $1"; else st_miss "G: $1 — got '$3', want '$2'"; fi; }
+g_is "the cap's count is unchanged: awake workers only"   2      "$(g_lib 'worker:1 worker:0 worker:1 panel:1' _fleet_session_tally)"
+g_is "the same scan also says what it left out"           "2 1"  "$(g_lib 'worker:1 worker:0 worker:1 panel:1' _fleet_session_tally held)"
+g_lib 'worker:1 worker:0 worker:0' fleet_machine_sessions_publish
+g_is "a row with sessions: the count line as before"      1      "$(sed -n 1p "$GROW" | cut -d' ' -f1)"
+g_is "… two fields, as every cap reader reads it"         2      "$(sed -n 1p "$GROW" | wc -w | tr -d ' ')"
+g_is "… and the parked ones held"                         "held-v1 2" "$(sed -n '$p' "$GROW")"
+g_lib '' fleet_machine_sessions_publish
+g_is "a login with no session window says so"             "0 held-v1 0" "$(sed -n 1p "$GROW" | cut -d' ' -f1) $(sed -n 2p "$GROW")"
+G_ACTIVITY='{"ts":1}' g_lib '' fleet_machine_sessions_publish
+g_is "the working-state line stays second"                "idle-v1 {\"ts\":1}|held-v1 0" "$(sed -n 2p "$GROW")|$(sed -n 3p "$GROW")"
+g_lib 'worker:0' fleet_machine_sessions_publish 0
+g_is "an explicit count says nothing of held: never idle on a guess" 0 "$(grep -c '^held-v1' "$GROW")"
+# the wake: a spawn's first step and every session start touch the activity marker
+GMK="$WORK/gsess/.idle-g1"
+g_lib '' fleet_inflight_mark f >/dev/null
+g_is "no marker (the collector provisions it): a spawn creates none" no "$([ -e "$GMK" ] && echo yes || echo no)"
+: > "$GMK"; touch -t 202001010000 "$GMK"; gold=$(stat -c %Y "$GMK" 2>/dev/null || stat -f %m "$GMK")
+g_lib '' fleet_inflight_mark f >/dev/null
+gnew=$(stat -c %Y "$GMK" 2>/dev/null || stat -f %m "$GMK")
+if [ "$gnew" -gt "$gold" ]; then ok "G: a spawn (fleet_inflight_mark) touches the login's activity marker"
+else st_miss "G: a spawn left the activity marker still — an idle login would sleep through it"; fi
+touch -t 202001010000 "$GMK"
+# the wrapper's own lines, as it runs them: the helper beside it, then the touch
+gwrap=$(grep -n 'fleet_idle_activity' "$BIN/fleet-session-wrap.sh" | grep -v '^[0-9]*:[[:space:]]*#')
+case "$gwrap" in *'. "$BIN/fleet-idle-activity.sh"; fleet_idle_activity'*)
+    env HOME="$WORK/home/g1" FLEET_MACHINE_SESSIONS_DIR="$WORK/gsess" BIN="$BIN" PATH=/nonexistent \
+      /bin/sh -c '. "$BIN/fleet-idle-activity.sh"; fleet_idle_activity'
+    gnew=$(stat -c %Y "$GMK" 2>/dev/null || stat -f %m "$GMK")
+    if [ "$gnew" -gt "$gold" ]; then ok "G: every session start (fleet-session-wrap.sh) touches it, with no program on PATH"
+    else st_miss "G: the wrapper's touch left the marker still"; fi ;;
+  *) st_miss "G: fleet-session-wrap.sh no longer touches the activity marker — a restore / move / wake onto an idle login is not seen" ;; esac
+
+# the daemon's half, for real in its own sandbox: sleeps, wakes on the touch and on a count
+if gout=$(python3 -W ignore::ResourceWarning "$BIN/fleet-node-supervisor-selftest.py" W_LoginIdle 2>&1); then
+  ok "G the daemon: an idle login's tasks leave their clocks; the marker's touch or a session count puts them back; a login with a session or a parked one is never slowed"
+else st_miss "G the daemon: fleet-node-supervisor-selftest.py W_LoginIdle" "$(printf '%s\n' "$gout" | tail -15)"; fi
 
 printf '%d/%d checks passed\n' $((CHECKS - FAIL)) "$CHECKS"
 st_done
