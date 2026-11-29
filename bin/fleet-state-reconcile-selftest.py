@@ -360,5 +360,32 @@ class ReconcileTest(unittest.TestCase):
         self.run_cli('--idle-secs', '0')
         self.assertEqual(self.state(wid)[0], 'working')
 
+    def test_the_window_read_is_one_tmux_client_whatever_the_window_count(self):
+        # Load: a display-message per window was 50 tmux clients a tick at 50
+        # windows. The read is ONE list-windows, and every row is byte for byte
+        # what the per-window read (the old implementation, kept here) printed.
+        made = [self.window(state=st, **opts)[0] for st, opts in (
+            ('working', {}), ('done', {'@claude_state_src': '7501', '@agent_status_ts': '1759000000'}),
+            ('needs', {'@issue': '12', '@hub': '1'}), ('looping', {'@cc_agent': 'codex'}))]
+        self.tm('rename-window', '-t', made[0], 'a|b c')   # the name is the LAST field: a `|` in it stays
+        real, calls = LIVE['tm'], []
+        def counting(session, *args, **kw):
+            calls.append(args[0]); return real(session, *args, **kw)
+        with patch.dict(LIVE, tm=counting):
+            rows = LIVE['window_rows'](self.socket)
+        self.assertEqual(calls, ['list-windows'], 'fork budget: one tmux client a fleet, not one a window')
+        keys = ('pane', 'pane_pid', 'dead', 'state', 'state_ts', 'agent', 'hub', 'issue', 'raw', 'activity',
+                'src', 'status_ts', 'name')
+        old = []
+        for wid in real(self.socket, 'list-windows', '-t', self.socket, '-F', '#{window_id}').splitlines():
+            fields = real(self.socket, 'display-message', '-p', '-t', wid,
+                          '#{pane_id}|#{pane_pid}|#{pane_dead}|#{@claude_state}|#{@claude_state_ts}|'
+                          '#{@cc_agent}|#{@hub}|#{@issue}|#{@raw}|#{window_activity}|'
+                          '#{@claude_state_src}|#{@agent_status_ts}|#{window_name}').split('|', 12)
+            old.append(dict(zip(keys, fields), window=wid))
+        self.assertEqual(rows, old)
+        self.assertEqual([r['name'] for r in rows if r['window'] == made[0]], ['a|b c'])
+        self.assertGreaterEqual(len(rows), 5)
+
 
 if __name__ == '__main__': unittest.main(verbosity=2)
