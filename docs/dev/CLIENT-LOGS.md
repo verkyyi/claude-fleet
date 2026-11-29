@@ -112,6 +112,7 @@ stops at ten):
 | `offline` | three connections failed and the hub did not answer either — this computer's own line is down, so no 换家: the home and the view are kept (#3007) | `home`; reason |
 | `upload` | a drop or a ⌃V picture sent through the home | `ssh_ms` = the one-shot's time; reason `<name> → <path there>` |
 | `show` | a file a session sent (OSC 7502 `show`, issue #3541): fetched over one ssh into `~/Downloads` | `rc` 0 saved · 1 not; reason = why not |
+| `renew` | a side ssh (a receipt, a `show` fetch, a forward, the home's command line, an upload) found the certificate short and its renewal (`fleet-login.py renew --on-use thin`) failed — that ssh then goes with the certificate it has | `rc` 1; reason `side ssh: certificate renewal failed` |
 | `exec` | a new client version between two connections | reason `<old> → <new>` |
 | `say` | a word for the person (a file not sent) — also an OSC 9 notification | the words |
 | `quit` / `end` | ⌘Q or a detach / a signal | `rc` |

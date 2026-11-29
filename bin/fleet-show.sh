@@ -77,7 +77,13 @@
 #     on its tty — the loop fetches the file over its own line (`fleet-show.sh --fetch
 #     <id>` here: the bytes of the file registered under that id, once, within 30 min —
 #     the client never names a path) into its ~/Downloads and answers with the path.
-#     An older loop has no `caps=`: the terminal road below, as before;
+#     An older loop has no `caps=`: the terminal road below, as before. A file the
+#     loop never came for (its record still here at the deadline — the loop gone, or
+#     its line refusing every new ssh, as a view up past its 12-hour certificate
+#     did on 2026-11-29: the fetch AND the fail receipt refused) is not left
+#     `unconfirmed`: it takes the terminal road below too (the download escape on
+#     that 看台's tty, which the loop passes through to iTerm2), stderr saying so.
+#     Fetched but no receipt: `unconfirmed` (取走了文件), never sent twice;
 #   · the iTerm2 download: an `OSC 1337 ; Custom=id=<secret>:<{kind:file,id,name,size}>`
 #     right before the file's escape (the fleet-open secret; none ⇒ no receipt asked):
 #     extras/iterm2/fleet_open.py v3 watches its downloads folder for that file and
@@ -286,7 +292,7 @@ thin_show() {
   # shellcheck source=/dev/null
   . "$BIN/fleet-client-lib.sh" || return 1
   fc_session || return 1
-  local rows ttyp row tok caps dev who f id total=0 size deadline ids=() names=() i
+  local rows ttyp row tok caps dev who f id total=0 size deadline ids=() names=() paths=() left=() i
   rows=$(awk -F '\t' -v s="$FC_SESS" '$2 == s && $3 == "thin" && FILENAME !~ /-via-[^\/]*$/ { print }' "$RV_DIR"/* 2>/dev/null)
   [ -n "$rows" ] || return 1
   ttyp=$(fc_clients '#{client_activity}	#{client_tty}' | sort -t '	' -k1,1nr | head -n 1 | cut -f2)
@@ -317,22 +323,38 @@ try:
 finally:
     os.close(fd)
 PY2
-    ids+=("$id"); names+=("$(basename "$f")"); total=$(( total + size ))
+    ids+=("$id"); names+=("$(basename "$f")"); paths+=("$f"); total=$(( total + size ))
   done
   deadline=$(( $(date +%s) + $(ack_wait_for "$total") ))
   i=0
   for id in ${ids[@]+"${ids[@]}"}; do
     if wait_ack "$id" "$deadline"; then
+      rm -f "$SHOWS/$id"   # a fail receipt before any fetch: nothing left to collect
       result "${names[$i]}" "$ACK_STATE" "${ACK_WHY:-?}" "客户端 ${dev:-?}（瘦客户端）"
-    else
+    elif [ -f "$SHOWS/$id" ]; then
+      # never fetched (--fetch removes the record first): the loop's own line to
+      # this machine did not reach here — not a slow receipt. Its fail receipt
+      # would have ridden that same line, so silence here is a failure, not a
+      # maybe: the file goes the terminal road below instead (issue: a view up
+      # past its 12-hour certificate refused every fetch and every receipt).
       rm -f "$SHOWS/$id"
-      result "${names[$i]}" none "${FLEET_SHOW_ACK_WAIT:-12} 秒内没等到它的回执" "客户端 ${dev:-?}（瘦客户端）"
+      printf 'fleet-show: %s → 客户端 %s（瘦客户端）没来取（%s 秒内没有连回这台机器取文件）— 改走终端下载\n' \
+        "${names[$i]}" "${dev:-?}" "$(ack_wait_for "$total")" >&2
+      left+=("${paths[$i]}")
+    else
+      result "${names[$i]}" none "取走了文件，$(ack_wait_for "$total") 秒内没等到它的回执" "客户端 ${dev:-?}（瘦客户端）"
     fi
     i=$(( i + 1 ))
   done
-  exit "$RC"
+  [ "${#left[@]}" -gt 0 ] || exit "$RC"
+  THIN_LEFT=("${left[@]}")  # bash32-ok: guarded non-empty just above
+  return 2
 }
-case "${cw_src:-}" in "hub active thin"|"local active thin") thin_show ;; esac
+THIN_LEFT=()
+case "${cw_src:-}" in "hub active thin"|"local active thin")
+  # rc 2: the loop never came for these — they alone take the terminal road
+  thin_show; [ "$?" = 2 ] && files=("${THIN_LEFT[@]}") ;;  # bash32-ok: rc 2 ⇒ THIN_LEFT non-empty
+esac
 
 # ---- pick the client (bin/fleet-client-lib.sh — shared with fleet-open) -----------
 [ -n "${TMUX:-}" ] || degrade 'not inside tmux'

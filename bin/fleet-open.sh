@@ -308,7 +308,7 @@ thin_result() {
     printf 'fleet-open: 客户端 %s 没打开：%s\n' "$dev" "${ACK_WHY:-?}" >&2
     finish "failed:${ACK_WHY:-the client could not open it}" "$kind"
   fi
-  unconfirmed "交给了客户端 ${dev}（瘦客户端），${FLEET_OPEN_ACK_WAIT:-12} 秒内没等到它的回执（它可能是旧版本）"
+  unconfirmed "交给了客户端 ${dev}（瘦客户端），${FLEET_OPEN_ACK_WAIT:-12} 秒内没等到它的回执（它可能是旧版本，或它连回这台机器的 ssh 被拒——旧版客户端的证书过了期）"
 }
 # via_relay — the person's newest client here is ANOTHER machine's 看台
 # (`<id>-via-<home>`, C4): hand the open to that home over our peer link; its result
