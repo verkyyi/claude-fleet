@@ -9856,7 +9856,7 @@ fleet_window_tool_busy() {
 # took it: the browser and its login died with the process, the person scanned
 # three times over. The fifth fleet_window_wait reason, so a Stop writes
 # `looping` and every idle judge (cfg-restart, auto-sleep, the idle reap, park)
-# leaves it alone; the auto-handoff nudge holds on it too. One tmux read; the
+# leaves it alone. One tmux read; the
 # ps only when no stamp answers. FLEET_HUMAN_WAIT=0 turns it off.
 fleet_window_human() {
   local sess="${1:-}" win="${2:-}" secs o hw st ts pp now
@@ -10608,44 +10608,16 @@ fleet_heavy_dir() {
   fi
 }
 
-# ------------------------------------------------- context lines in tokens (#1317)
-# The compact-prep / auto-handoff lines may be set as TOKENS USED instead of a %
-# (FLEET_COMPACT_PREP_TOKENS / FLEET_AUTO_HANDOFF_TOKENS; 0/unset = use the *_PCT
-# key). Every window is 1M tokens today, so "70%" meant 700k — long after quality
-# had started to slide, and nobody saw it. A token line survives a model whose
-# window is a different size: it is converted per Stop against the pane's
-# @ctx_limit (the window SIZE conf/statusline.sh stamps), and a pane with no
-# @ctx_limit falls back to the *_PCT key.
-#
-# fleet_ctx_line <tokens> <limit> — the % line <tokens> is in a <limit> window:
-# rounded UP (a token line never fires before that many tokens are used) and
-# clamped to 100 (a line at/over the window can never be crossed — fleet-doctor
-# WARNs on it). Prints nothing and returns 1 on a non-positive / non-numeric input,
-# so a caller keeps its *_PCT value. bin/set-claude-state.sh is `sh`-wired and
-# cannot source this file: it carries the same arithmetic inline, and
-# ctx-token-line-selftest.sh holds the two in lockstep.
-# shellcheck disable=SC2034  # read by bin/fleet-doctor.sh
-FLEET_CLAUDE_AUTOCOMPACT_PCT_DEFAULT=95   # Claude Code's own near-limit compaction (approx.; CLAUDE_AUTOCOMPACT_PCT_OVERRIDE wins)
-fleet_ctx_line() {
-  local t="${1:-}" l="${2:-}" p
-  case "$t" in ''|*[!0-9]*) return 1 ;; esac
-  case "$l" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$t" -gt 0 ] && [ "$l" -gt 0 ] || return 1
-  p=$(( (t * 100 + l - 1) / l ))
-  [ "$p" -gt 100 ] && p=100
-  printf '%s\n' "$p"
-}
-
-# --- where a compact-in-place recovery map lives (issue #1318) -------------------
-# fleet_recovery_map_path [<pane>] [<cwd>] — the file the compact-prep Stop
-# (bin/set-claude-state.sh) asks a session to write its recovery map to, and the one
-# bin/refocus-hook.sh reads back after the /compact. A worker's or scratch's
+# --- where a recovery map lives (issue #1318) -------------------------------------
+# fleet_recovery_map_path [<pane>] [<cwd>] — the file bin/precompact-hook.sh writes
+# a session's recovery map to before a compaction, and the one
+# bin/refocus-hook.sh reads back after it. A worker's or scratch's
 # worktree ⇒ `<git-dir>/fleet-recovery-map.md` (per worktree, never committed — the
 # #1269 rule, unchanged); a scratch with no git dir (opened in $HOME, a 2+ repo hub
 # dir) ⇒ `$FLEET_CONF_DIR/fleets/<sess>/recovery/w<window-id>.md` — one file per
 # window, keyed by tmux's window id (stable for the window's life; a reused id after
-# a server restart just overwrites a stale map, which every prep does anyway). The
-# directory is NOT created here: the prep step does that. Prints nothing and returns
+# a server restart just overwrites a stale map, which every save does anyway). The
+# directory is NOT created here: the writer does that. Prints nothing and returns
 # 1 when neither resolves (no git dir, no fleet session or window).
 fleet_recovery_map_path() {
   local pane="${1:-${TMUX_PANE:-}}" cwd="${2:-}" gd sess wid

@@ -241,8 +241,8 @@ Codex 留着不收时先区分「回报过 merged」与「现在已空闲」：�
 
 方向是能用 Agent 原生能力的地方就不重复造（[产品 Blueprint](PRODUCT-DIRECTION.md#fleet-与原生-agent-的最终职责边界)，
 组件类别以 [COMPONENTS.md](COMPONENTS.md) 为准）。已经交出去的：插件（Codex 原生安装，T589）、
-注意力（原生事件）、默认上下文管理（`FLEET_AUTO_HANDOFF_PCT` / `FLEET_COMPACT_PREP_PCT` 默认 0，
-压缩交给 Agent）、读屏分类器（#2543 删掉）。还停着的有三处，每处卡在哪里都有探针证据：
+注意力（原生事件）、上下文管理（`FLEET_AUTO_HANDOFF_PCT` / `FLEET_COMPACT_PREP_PCT` 这层自动干预已删掉，
+压缩交给 Agent，交接由人或会话自己发起）、读屏分类器（#2543 删掉）。还停着的有三处，每处卡在哪里都有探针证据：
 
 - **worktree。** 两家 CLI 都有 `--worktree`，但 Codex 的只能用于本地会话，而 fleet 的默认路径是私有
   server 加 remote TUI；app-server 协议里也没有创建 worktree 的参数。所以目录仍由

@@ -83,7 +83,7 @@ class Reset(unittest.TestCase):
         self.tmux('set-window-option', '@raw', '1')
         self.tmux('set-window-option', '@claude_state', 'working')
         stop = subprocess.run(['sh', str(ROOT / 'bin/set-claude-state.sh'), '--via', 'mod', 'done'],
-                              env=dict(self.env, FLEET_AUTO_HANDOFF_PCT='80', FLEET_COMPACT_PREP_PCT='50'),
+                              env=self.env,
                               capture_output=True, text=True, timeout=15)
         self.assertEqual(stop.returncode, 0, stop.stderr)
         self.assertNotIn('"decision":"block"', stop.stdout.replace(' ', ''))

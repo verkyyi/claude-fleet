@@ -135,8 +135,6 @@ carries() {
 
 carries bin/fleet-restore.sh      FLEET_LANG_RULE_RESUME 'nudge="The tmux server crashed' \
         'crash-restore resume nudge'
-carries bin/set-claude-state.sh   FLEET_LANG_RULE_RESUME '"decision":"block"' \
-        'auto-handoff Stop-hook directive'
 # Retired report/digest hooks no longer inject any envelope. They therefore need
 # no language suffix, and must not regain an injection path while staying named
 # in the hook table of an older session.

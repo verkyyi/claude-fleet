@@ -10,19 +10,13 @@
 # these numbers. Each render stamps them onto this pane's WINDOW as tmux options —
 # the same state bus as @claude_state / @issue:
 #
-#   .context_window.used_percentage      → @ctx_pct    rounded % (issue #330: the
-#                                           auto-handoff nudge, bin/fleet-context.sh)
+#   .context_window.used_percentage      → @ctx_pct    rounded % (issue #330:
+#                                           bin/fleet-context.sh)
 #   .context_window.context_window_size  → @ctx_limit  the window SIZE — the only
 #                                           place the fleet can learn it (#477)
-#   those two + the fleet's handoff lines → @ctx_band   ok | watch | handoff — the
-#                                           auto-handoff bands (#1452). Same bands
-#                                           as fleet-context.sh: with
-#                                           FLEET_AUTO_HANDOFF_PCT (or _TOKENS,
-#                                           converted against @ctx_limit the way
-#                                           set-claude-state.sh does, #1317) the
-#                                           handoff line is red and 15 points below
-#                                           it is yellow; with
-#                                           it 0 and no _TOKENS, 80 / 50.
+#   @ctx_pct against two fixed lines     → @ctx_band   ok | watch | handoff —
+#                                           advisory (#1452): 50 is yellow, 80 is
+#                                           red, as in fleet-context.sh
 #   100 - @ctx_pct                       → @ctx_left   the context LEFT, % (issue
 #                                           #2431: what the client's top line, `fleet ls` and
 #                                           the node's inventory show — computed
@@ -180,50 +174,11 @@ if [[ "$CTX_PCT" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
   want_left=$(( 100 - want_pct )); (( want_left < 0 )) && want_left=0   # issue #2431
   [[ "$CTX_SIZE" =~ ^[0-9]+(\.[0-9]+)?$ ]] && want_limit=${CTX_SIZE%%.*}
 
-  # The handoff lines, read the CHEAP way — never by sourcing fleet-lib (≈200 ms
-  # through fleet-hook-conf.sh; this is the per-render hot path). Precedence is
-  # what a sourcing script sees (issue #561): the environment is the floor, the
-  # install's fleet.conf overrides it, then $FLEET_CONF_DIR/fleet.settings (the
-  # order fleet-lib sources them), then THIS fleet's overlay — fleets/<sess>/conf,
-  # legacy <sess>.conf — where the socket label is the fleet (issue #159). File
-  # tests and one awk; the last assignment wins, quotes and a trailing comment
-  # are stripped. statusline-selftest.sh pins the layering.
-  SL_PCT="${FLEET_AUTO_HANDOFF_PCT:-}" SL_TOK="${FLEET_AUTO_HANDOFF_TOKENS:-}"
-  SL_CONF_DIR="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"
-  SL_HERE="${BASH_SOURCE[0]%/*}"
-  [[ "$SL_HERE" == "${BASH_SOURCE[0]}" ]] && SL_HERE=.
-  SL_SOCK="${TMUX%%,*}"; SL_SOCK="${SL_SOCK##*/}"
-  SL_FILES=()
-  [[ -f "$SL_HERE/../fleet.conf" ]] && SL_FILES+=("$SL_HERE/../fleet.conf")
-  [[ -f "$SL_CONF_DIR/fleet.settings" ]] && SL_FILES+=("$SL_CONF_DIR/fleet.settings")
-  [[ -f "$SL_CONF_DIR/fleet.conf" ]] && SL_FILES+=("$SL_CONF_DIR/fleet.conf")   # the one file (#1623)
-  if [[ -n "$SL_SOCK" ]]; then
-    if   [[ -f "$SL_CONF_DIR/fleets/$SL_SOCK/conf" ]]; then SL_FILES+=("$SL_CONF_DIR/fleets/$SL_SOCK/conf")
-    elif [[ -f "$SL_CONF_DIR/$SL_SOCK.conf" ]];        then SL_FILES+=("$SL_CONF_DIR/$SL_SOCK.conf")
-    fi
-  fi
-  if [[ ${#SL_FILES[@]} -gt 0 ]]; then
-    SL_KV=$(awk '/^[[:space:]]*(export[[:space:]]+)?FLEET_AUTO_HANDOFF_(PCT|TOKENS)=/ {
-                   k = $0; sub(/^[[:space:]]*(export[[:space:]]+)?/, "", k); sub(/=.*$/, "", k)
-                   v = $0; sub(/^[^=]*=/, "", v); sub(/[[:space:]]+#.*$/, "", v); gsub(/["\047[:space:]]/, "", v)
-                   val[k] = v }
-                 END { print val["FLEET_AUTO_HANDOFF_PCT"]; print val["FLEET_AUTO_HANDOFF_TOKENS"] }' \
-            ${SL_FILES[@]+"${SL_FILES[@]}"} 2>/dev/null)
-    SL_V=${SL_KV%%$'\n'*}; [[ -n "$SL_V" ]] && SL_PCT=$SL_V
-    SL_V=${SL_KV#*$'\n'};  [[ "$SL_V" != "$SL_KV" && -n "$SL_V" ]] && SL_TOK=$SL_V
-  fi
-  [[ -z "$SL_PCT" ]] && SL_PCT=0
-  [[ "$SL_PCT" =~ ^[0-9]+$ ]] || SL_PCT=0
-  [[ "$SL_TOK" =~ ^[0-9]+$ ]] || SL_TOK=0
-  # A line set in TOKENS wins over the % key, converted against this window's
-  # size — rounded up, clamped to 100, exactly as set-claude-state.sh does
-  # (#1317); no readable size ⇒ the % key.
-  hand=$SL_PCT
-  if (( SL_TOK > 0 )) && [[ -n "$want_limit" ]] && (( want_limit > 0 )); then
-    hand=$(( (SL_TOK * 100 + want_limit - 1) / want_limit )); (( hand > 100 )) && hand=100
-  fi
-  if (( hand > 0 )); then warn=$(( hand - 15 )); (( warn < 1 )) && warn=1
-  else hand=80; warn=50; fi                      # fleet-context.sh's own fallback bands
+  # The bands are fixed: 50 = watch, 80 = handoff — advisory colours, the same
+  # two lines bin/fleet-context.sh prints. (They used to follow
+  # FLEET_AUTO_HANDOFF_PCT / _TOKENS; the automatic context layer is retired and
+  # those keys are no longer read.)
+  hand=80; warn=50
   if   (( want_pct >= hand )); then want_band=handoff
   elif (( want_pct >= warn )); then want_band=watch
   else                              want_band=ok; fi

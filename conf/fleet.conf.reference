@@ -1453,12 +1453,12 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # stuck window a tick longer, never toward demoting a busy one. GLOBAL: one spinner
 # daemon serves every fleet.
 #
-# ⚠️ This is also the FLOOR under auto-handoff (issue #677): /fleet-handoff's cycle
+# ⚠️ This is also the FLOOR under the handoff cycle (issue #677): /fleet-handoff's cycle
 # waits for `working` to clear, and on a turn that never emitted Stop (a model cap,
 # #580) this demotion is the only thing that ever clears it — so
 # FLEET_STUCK_WORKING_SECS + 20s must stay well below FLEET_HANDOFF_IDLE_TIMEOUT
-# (above), or auto-handoff silently stops working. Setting it to 0 DISABLES the
-# demoter, which disables auto-handoff along with it — fleet-doctor.sh says so.
+# (above), or the cycle silently stops working. Setting it to 0 DISABLES the
+# demoter, which disables the cycle along with it — fleet-doctor.sh says so.
 # @label=Demote stuck-working after @group=status @tier=internal @scope=global @edit=int @unit=sec
 #FLEET_STUCK_WORKING_SECS=120
 # Native-truth reconcile (issue #806): a `working` window whose Claude session
@@ -1558,35 +1558,25 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # @label=Handoff max lines @group=handoff @tier=internal @scope=fleet @edit=int
 #FLEET_HANDOFF_MAX_LINES=200
 
-# Auto-handoff threshold (issue #330). When a worker/scratch session's context
-# window crosses this %, its Stop hook (bin/set-claude-state.sh) nudges the model
-# to run the /fleet-handoff cycle automatically (store a durable handoff → /clear
-# → resume clean), replacing the default reliance on native Agent compaction.
-# Reuses the WHOLE existing
-# handoff cycle — only the trigger is new. The nudge fires once per session (a
-# @handoff_armed latch, reset at the next SessionStart), only from a clean `done`
-# (never a needs-attention turn), and only on panes that HAVE /fleet-handoff
-# (issue-bound workers + raw scratch; panels and the hub pane are excluded).
-# Spends tokens (the handoff doc + the resume). Default OFF: native Agent
-# compaction owns context management unless the operator opts in; 0 = OFF
-# (mirrors FLEET_RUNAWAY_CPU_PCT). The Stop hook reads it from
-# THIS file (and the per-fleet overlay) via bin/fleet-hook-conf.sh — nothing to
-# export; `fleet-doctor.sh` shows what the hook sees (issue #561).
-# @label=Auto-handoff percent @group=handoff @tier=advanced @scope=fleet @edit=int @unit=%
-#FLEET_AUTO_HANDOFF_PCT=0        # context % that triggers an auto-handoff; 0 = OFF
+# (The automatic context layer is retired: FLEET_AUTO_HANDOFF_PCT / _TOKENS — the
+# Stop hook's handoff nudge —, FLEET_COMPACT_PREP_PCT / _TOKENS, FLEET_COMPACT_MAX
+# and FLEET_COMPACT_RESUME — the fleet's own in-place `/compact` —, and
+# FLEET_HUB_CTX_ACTION — the hub pane's context warning. The native agent compacts
+# its own context; /fleet-handoff is run by a person or by the session itself. A
+# conf that still sets one is not read: `fleet-conf.sh migrate` comments the line
+# out as `# retired #auto-context: …` and fleet-doctor's `handoff` row names it.)
 
-# Hold the auto-handoff while the OPERATOR IS TYPING at that pane (issue #571). A
-# handoff cycle Esc+`/clear`s the pane a minute after the nudge; typed into an input
-# line holding a half-written draft, that submits the draft with "/clear" glued on
-# (a single Esc keeps the draft), and a queued message dies with the old session.
-# Claude Code hands a hook no draft signal, so the proxy is tmux: an attached client
-# whose CURRENT window is the pane's, with a keypress (#{client_activity}) within
-# this many seconds ⇒ the Stop hook skips the nudge for that Stop (no latch — the
-# next Stop re-judges; @handoff_deferred_ts is stamped so the hold is visible), and
-# bin/fleet-handoff-cycle.sh holds its /clear inside its idle deadline (still typing
-# at the deadline ⇒ it aborts without clearing and says so). Ceiling: at
-# threshold+10 the nudge fires anyway, or a long conversation would defer itself
-# into autocompact. 0 = off (clear under the operator's fingers, the pre-#571 way).
+# Hold a handoff's `/clear` while the OPERATOR IS TYPING at that pane (issue #571).
+# A handoff cycle Esc+`/clear`s the pane once its arming turn ends; typed into an
+# input line holding a half-written draft, that submits the draft with "/clear"
+# glued on (a single Esc keeps the draft), and a queued message dies with the old
+# session. Claude Code hands a hook no draft signal, so the proxy is tmux: an
+# attached client whose CURRENT window is the pane's, with a keypress
+# (#{client_activity}) within this many seconds ⇒ bin/fleet-handoff-cycle.sh holds
+# its /clear inside its idle deadline (still typing at the deadline ⇒ it aborts
+# without clearing and says so). The `clear` tool, an agent switch and a dialog
+# answered for a person keep the same hold. 0 = off (clear under the operator's
+# fingers, the pre-#571 way).
 # @label=Handoff typing hold @group=handoff @tier=internal @scope=fleet @edit=int @unit=sec
 #FLEET_HANDOFF_DEFER_SECS=30     # keypress at the pane's window within N s holds the handoff; 0 = off
 
@@ -1594,70 +1584,10 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # session that ran `report waiting` with a page / code to scan or click, or (never
 # having reported) still has a Playwright browser open under its pane, reads
 # `looping` (@claude_wait=human) — no ver-stale / config reopen, sleep, idle reap or
-# park, and the auto-handoff nudge waits (one `hold` line in logs/attention.ndjson).
+# park.
 # Its next report marks the step done; past this many seconds it lets go anyway.
 # @label=Person-step hold @group=handoff @tier=internal @scope=fleet @edit=int @unit=sec
 #FLEET_HUMAN_WAIT_SECS=1800      # how long a person's scan / click step holds reopen + handoff
-
-# Compact a worker IN PLACE before handing it off (issue #1269). A handoff makes
-# the fresh session re-read the code and re-learn the task — often dearer than the
-# work left. So when a worker's context sits at/over this % but under
-# FLEET_AUTO_HANDOFF_PCT (0 there = no upper line), the Stop hook asks it to write a
-# recovery map (branch, PR, next step), then types `/compact <keep the map>` at
-# the next idle Stop (held while the operator is typing — FLEET_HANDOFF_DEFER_SECS),
-# and after the compaction the charter comes back with a "check the map" line.
-# Once per climb: re-armed only after the context drops back below this line,
-# ≥ 10 minutes between compactions. Progress shows in the window option
-# @compact_stage (prep / compacting / restored). Workers only; default OFF.
-# Set a positive threshold to opt in; existing configured thresholds are kept.
-# @label=Compact-in-place percent @group=handoff @tier=internal @scope=fleet @edit=int @unit=%
-#FLEET_COMPACT_PREP_PCT=0        # context % that starts an in-place /compact; 0 = OFF
-
-# Compact a session in place at most this many times, then hand it off (issue
-# #1316). Every compaction loses a little detail; by the third or fourth a session
-# no longer remembers what it agreed to at the start. Each fleet compaction that
-# completes bumps the window option @compact_count; once it reaches this number,
-# the next time the context reaches FLEET_COMPACT_PREP_PCT the Stop hook sends the
-# auto-handoff block (`/fleet-handoff`, cycle mode, "already compacted N times")
-# instead of another recovery map. The fresh session after the handoff starts at
-# 0. Workers only (codex untouched); 0 = no cap.
-# @label=Compactions before handoff @group=handoff @tier=internal @scope=fleet @edit=int
-#FLEET_COMPACT_MAX=3             # in-place compactions per session before a handoff; 0 = no cap
-
-# Carry on by itself after an in-place compaction (issue #1441). The prep step ends
-# the turn and /compact leaves the session idle, so without this nothing starts the
-# next turn until someone types. On a FLEET compaction only (Claude Code's own
-# carries on by itself) bin/fleet-compact-resume.sh submits /fleet-compact-resume
-# once the pane is idle — through the mod's inbox, else keystrokes behind the
-# operator-typing hold — and skips when a turn is already running, the pane waits
-# on a human, a transfer is pending, or it is a Codex pane. Each outcome is a
-# `resumed` row in context-ladder.log; fleet-doctor WARNs on a restore with none.
-# 0 = off (the session waits for input, as before).
-# @label=Resume after compact @group=handoff @tier=internal @scope=fleet @edit=bool
-#FLEET_COMPACT_RESUME=1          # 1 = submit the next turn after an in-place compaction; 0 = off
-
-# Set the two lines above in TOKENS USED instead of a % (issue #1317), so a model
-# with a different window size needs no re-tuning: every window is 1M tokens
-# today, so a 70% line meant 700k — long after quality had started to slide. Each
-# Stop converts tokens / the pane's @ctx_limit (the window size the status line
-# stamps) into that session's %, rounded up, and it WINS over the *_PCT key; a pane
-# with no @ctx_limit falls back to the *_PCT key. A line at/over the window can
-# never fire. `fleet-doctor.sh`'s `handoff` row prints "<tokens> tok → <pct>% of
-# <window>" and WARNs unless compact-prep < handoff < Claude's own auto-compaction.
-# 0/unset = use the *_PCT key.
-# @label=Auto-handoff tokens @group=handoff @tier=internal @scope=fleet @edit=int @unit=tokens
-#FLEET_AUTO_HANDOFF_TOKENS=0     # tokens used that trigger an auto-handoff; 0 = use the PCT key
-# @label=Compact-in-place tokens @group=handoff @tier=internal @scope=fleet @edit=int @unit=tokens
-#FLEET_COMPACT_PREP_TOKENS=0     # tokens used that start an in-place /compact; 0 = use the PCT key
-
-# What the HUB gets at the handoff line (issue #1319). The hub is the operator's
-# own seat — no auto /fleet-handoff, no /clear that could eat what is being typed.
-# notify: at FLEET_AUTO_HANDOFF_PCT (or _TOKENS) the Stop hook stamps @ctx_warn
-# (dash row `⚠ ctx`) and sends ONE FLEET_NOTIFY_CMD message pointing at
-# /fleet-handoff (the hub's doc goes to FILE storage); never blocks. Cleared once
-# the context reads back under the line. Auto-handoff off ⇒ no line ⇒ no warning.
-# @label=Hub context action @group=handoff @tier=internal @scope=fleet @edit=str
-#FLEET_HUB_CTX_ACTION=notify     # notify | off
 
 # Re-state a worker's task charter after a context compaction (issue #1266). The
 # SessionStart(source=compact) hook bin/refocus-hook.sh hands a WORKER pane a
@@ -1668,11 +1598,11 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # @label=Re-state charter after compact @group=handoff @tier=internal @scope=fleet @edit=bool
 #FLEET_REFOCUS=1                 # 1 = re-inject the worker charter after /compact; 0 = off
 
-# Save a recovery map before Claude Code's OWN auto-compaction (issue #1321). With
-# the lines above set right the fleet compacts first, but a window that never took
-# the fleet's path meets the built-in one unprepared; this PreCompact(auto) hook
-# writes the map itself (git, PR, latest issue comment, last prompts), logs
-# `native-precompact` on the context ladder, and the refocus reads it back.
+# Save a recovery map before Claude Code's own compaction (issue #1321). The
+# summary is all that survives a compaction, and nothing records where the work
+# stood; this PreCompact hook writes the map itself (git, PR, latest issue
+# comment, last prompts), logs `native-precompact` in context-ladder.log, and the
+# refocus reads it back.
 # Workers + scratch; the hub only gets the ledger row. 0 = off.
 # @label=Save map before native compact @group=handoff @tier=internal @scope=fleet @edit=bool
 #FLEET_PRECOMPACT=1              # 1 = auto-save a recovery map at PreCompact(auto); 0 = off
@@ -1681,14 +1611,14 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # it waits for the arming turn to end (@claude_state leaves `working`) before it
 # ABORTS WITHOUT CLEARING. A big handoff turn can legitimately run over two minutes.
 #
-# ⚠️ NOT a free number (issue #677). For the case auto-handoff exists to survive —
+# ⚠️ NOT a free number (issue #677). For the case the cycle must survive —
 # a turn that emitted no Stop hook at all (a model cap #580, a crash), which pins
 # @claude_state=working forever — the ONLY thing that can open that gate is the
 # stuck-working demotion below, which lands at worst
 #
 #     FLEET_STUCK_WORKING_SECS + 2 × 10s sweep     (140s at the defaults)
 #
-# Set this at or under that and auto-handoff can NEVER fire on a capped turn, and
+# Set this at or under that and the cycle can NEVER clear after a capped turn, and
 # it fails SILENTLY: the session just fills its context and stops. It must also
 # stay under FLEET_HANDOFF_HARD_TIMEOUT (300s) minus FLEET_HANDOFF_VERIFY_TIMEOUT
 # (25s), or the cycle's own watchdog kills it after /clear but before the pickup.

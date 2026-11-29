@@ -1,30 +1,18 @@
 #!/bin/bash
-# compact-resume-selftest.sh — the turn after an in-place compaction (issue #1441):
-# bin/refocus-hook.sh's SessionStart(compact) spawns bin/fleet-compact-resume.sh on a
-# FLEET compaction, which submits /fleet-compact-resume (commands/fleet-compact-resume.md)
-# and writes a `resumed` row to context-ladder.log. Driven against a STATEFUL fake tmux
-# (window options in a file) and a fake bin/fleet-session-command.sh (the mod's inbox:
-# it records the command and exits FAKE_SC_RC).
+# compact-resume-selftest.sh — /fleet-compact-resume, the manual read after a
+# compaction (issue #1441): bin/fleet-compact-resume.sh --brief prints the seat's
+# check line, the recovery map on disk and git state. The detached sender that
+# submitted the command by itself after a compaction the FLEET had typed is retired
+# with the automatic context layer. Driven against a STATEFUL fake tmux (window
+# options in a file) and a fake bin/fleet-session-command.sh (the mod's inbox: it
+# records the command).
 #
-#   MOD        stage compacting → SessionStart(compact) → the inbox gets exactly one
-#              /fleet-compact-resume, no keystroke; row `resumed mod`; the restored
-#              row's ctx is `-` (the pre-compaction @ctx_pct is stale)
-#   RUNNING    inbox rc 6 (taken, still running) ⇒ never typed as well
-#   NO MOD     inbox rc 3/4/5 ⇒ Escape · text · Enter as separate send-keys; `send-keys`
-#   SELF       a turn running that STARTED after the restore (@claude_state=working,
-#              @claude_state_ts newer than @compact_restored_ts) ⇒ nothing sent;
-#              `skip:self-continued` — at once, or mid-watch when the turn starts
-#              while a stale `working` is being watched (issue #1572)
-#   LATE       a STALE `working` (stamped before the restore) that settles to idle
-#              with no turn in between ⇒ the resume is sent THEN, once: row
-#              `resumed late:mod`, a second sender `skip:dup`
-#   STALE      a stale `working` that never settles within FLEET_COMPACT_RESUME_WATCH
-#              ⇒ nothing sent; `skip:stale`
-#   NATIVE     Claude Code's own compaction (no `compacting` stage, @compact_native) ⇒
-#              no sender at all, no `resumed` row
-#   OFF        FLEET_COMPACT_RESUME=0 in the fleet overlay ⇒ nothing, no row
-#   DUP        a second sender for the same restore ⇒ `skip:dup`, nothing sent
-#   SKIPS      needs / codex / transfer pending / typing hold past the deadline
+#   NO SENDER  SessionStart(compact) (bin/refocus-hook.sh) sends nothing and writes
+#              no `resumed` row — after Claude Code's own compaction, and on a
+#              window that still carries a stale `@compact_stage compacting` from
+#              an older release; the charter block is still emitted
+#   RETIRED    `fleet-compact-resume.sh <pane>` (the old sender's argv) exits 0,
+#              posts nothing, types nothing, writes no row
 #   BRIEF      --brief prints the worker's check line + the map; a scratch gets its own
 # No real tmux server, no gh, no live Claude.
 set -uo pipefail
@@ -70,9 +58,9 @@ fail() { printf 'FAIL %s\n' "$1" >&2; [ -n "${2:-}" ] && printf -- '--- detail -
          printf -- '--- send log ---\n' >&2; cat "$SENDLOG" >&2 2>/dev/null
          printf -- '--- ladder ---\n' >&2; cat "$LOG" >&2 2>/dev/null; exit 1; }
 
-# reset [k=v …] — worker window #12 mid fleet compaction (stage compacting), idle.
+# reset [k=v …] — worker window #12, idle.
 reset() {
-  printf 'session_name\ts1\nwindow_name\tw12\n@issue\t12\n@claude_state\tdone\nwindow_id\t@1\n@compact_stage\tcompacting\n@ctx_pct\t72\n' > "$OPTS"
+  printf 'session_name\ts1\nwindow_name\tw12\n@issue\t12\n@claude_state\tdone\nwindow_id\t@1\n@ctx_pct\t72\n' > "$OPTS"
   for kv in "$@"; do printf '%s\t%s\n' "${kv%%=*}" "${kv#*=}" >> "$OPTS"; done
   : > "$SENDLOG"; : > "$INBOX"; rm -f "$LOG"
   : > "$OVERLAY"; rm -rf "$WORK/conf/fleets/s1/repos"
@@ -82,142 +70,42 @@ getopt() { awk -F'\t' -v k="$1" '$1 == k { print $2 }' "$OPTS"; }
 penv() { env -i PATH="$WORK/fakepath:/usr/bin:/bin" HOME="$WORK" TMPDIR="$WORK/tmp" \
            TMUX="$WORK/sock,1,0" TMUX_PANE='%9' FLEET_CONF_DIR="$WORK/conf" \
            FAKE_OPTS="$OPTS" FAKE_SENDLOG="$SENDLOG" FAKE_INBOX="$INBOX" \
-           FAKE_SC_RC="${SC_RC:-0}" FAKE_CLIENTS="${FAKE_CLIENTS:-}" \
-           FLEET_COMPACT_RESUME_GRACE=0 FLEET_COMPACT_RESUME_TIMEOUT="${RESUME_TIMEOUT:-90}" \
-           FLEET_COMPACT_RESUME_WATCH="${RESUME_WATCH:-600}" "$@"; }
-# setopt k v — a hook edge / the spinner's reconcile stamping the pane mid-watch.
-setopt() { awk -F'\t' -v k="$1" -v v="$2" 'BEGIN{OFS="\t"} $1 == k { $2 = v; d = 1 } { print } END { if (!d) print k, v }' "$OPTS" > "$OPTS.n" && mv "$OPTS.n" "$OPTS"; }
+           FAKE_SC_RC=0 "$@"; }
 # compact_start — SessionStart(source=compact) in the worktree: the refocus hook.
 compact_start() {
   OUT=$(cd "${CWD:-$WORK/widgets-issue-12}" && printf '{"hook_event_name":"SessionStart","source":"compact"}' \
         | penv bash "$REFOCUS" 2>&1)
 }
-resumed() { grep -c "	resumed	" "$LOG" 2>/dev/null || true; }
-# wait_resumed — the sender is detached: wait (≤ 10 s) for its ladder row.
-wait_resumed() { local i=0; while [ "$(resumed)" -lt 1 ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done; }
-reason() { awk -F'\t' '$3 == "resumed" { r = $9 } END { print r }' "$LOG" 2>/dev/null; }
+resumed() { [ -f "$LOG" ] || { echo 0; return; }; awk -F'\t' '$3 == "resumed" { n++ } END { print n + 0 }' "$LOG"; }
 
-# ===== MOD =======================================================================
-reset
+# ===== NO SENDER =================================================================
+for stamp in "@compact_native=$(date +%s)" '@compact_stage=compacting' '@compact_stage=restored'; do
+  reset "$stamp"
+  compact_start
+  case "$OUT" in *'[fleet charter] #12'*) : ;; *) fail "NO SENDER ($stamp): the refocus block must still be emitted" "$OUT" ;; esac
+  sleep 1.5
+  [ "$(resumed)" = 0 ] || fail "NO SENDER ($stamp): no resumed row may be written"
+  [ -s "$INBOX" ] || [ -s "$SENDLOG" ] && fail "NO SENDER ($stamp): nothing may be sent after a compaction"
+  [ -z "$(getopt @compact_restored_ts)$(getopt @compact_resume_ts)" ] || fail "NO SENDER ($stamp): a resume stamp was written"
+  r=$(awk -F'\t' '$3 == "restored"' "$LOG")
+  [ "$(printf '%s' "$r" | cut -f7)" = - ] && [ "$(printf '%s' "$r" | cut -f9)" = auto ] \
+    || fail "NO SENDER ($stamp): the restored row must log ctx '-' and reason auto" "$r"
+done
+reset "@compact_native=$(date +%s)"
 compact_start
-case "$OUT" in *'[fleet charter] #12'*'CHECK FIRST'*) : ;; *) fail "MOD: the refocus block must still be emitted" "$OUT" ;; esac
-wait_resumed
-[ "$(reason)" = mod ] || fail "MOD: want a 'resumed mod' row, got '$(reason)'"
-[ "$(grep -c '' "$INBOX")" = 1 ] && grep -q -- '--from compact-resume %9 /fleet-compact-resume$' "$INBOX" \
-  || fail "MOD: the inbox must get exactly one /fleet-compact-resume for %9"
-[ -s "$SENDLOG" ] && fail "MOD: a command the mod took must never be typed too"
-[ "$(getopt @compact_stage)" = restored ] || fail "MOD: stage must be restored"
-[ -n "$(getopt @compact_resume_ts)" ] && [ "$(getopt @compact_resume_ts)" -ge "$(getopt @compact_restored_ts)" ] \
-  || fail "MOD: @compact_resume_ts must cover @compact_restored_ts"
-r=$(awk -F'\t' '$3 == "restored"' "$LOG")
-[ "$(printf '%s' "$r" | cut -f7)" = - ] || fail "MOD: the restored row must log ctx '-', not the stale 72" "$r"
-st_ok "MOD: SessionStart(compact) after OUR /compact → one /fleet-compact-resume via the inbox, row 'resumed mod'"
+case "$OUT" in *'fleet-recovery-map.md'*'CHECK FIRST'*) : ;; *) fail "NO SENDER: a map saved before the compaction must be pointed at" "$OUT" ;; esac
+st_ok "NO SENDER: a compaction logs one `restored auto` row and submits nothing — a stale compacting stamp too"
 
-# ===== DUP: a second sender for the same restore =================================
-: > "$INBOX"
-penv bash "$RESUME" '%9'
-[ -s "$INBOX" ] && fail "DUP: a second sender must not post again"
-[ "$(reason)" = skip:dup ] || fail "DUP: want skip:dup, got '$(reason)'"
-st_ok "DUP: one restore, one resume turn"
-
-# ===== RUNNING: rc 6 ⇒ taken, never typed ========================================
-reset; SC_RC=6 compact_start; SC_RC=6 wait_resumed
-[ "$(reason)" = mod ] && [ ! -s "$SENDLOG" ] || fail "RUNNING: rc 6 must count as delivered and type nothing"
-st_ok "RUNNING: inbox rc 6 (still running) is delivered — no keystrokes"
-
-# ===== NO MOD: rc 3 / 4 / 5 ⇒ keystrokes =========================================
-for rc in 3 4 5; do
-  reset; SC_RC=$rc; compact_start; wait_resumed; SC_RC=0
-  [ "$(reason)" = send-keys ] || fail "NO MOD rc=$rc: want 'resumed send-keys', got '$(reason)'"
-  [ "$(grep -c '' "$SENDLOG")" = 3 ] && sed -n 1p "$SENDLOG" | grep -q 'Escape$' \
-    && sed -n 2p "$SENDLOG" | grep -q -- '-l -- /fleet-compact-resume$' && sed -n 3p "$SENDLOG" | grep -q 'Enter$' \
-    || fail "NO MOD rc=$rc: keystrokes must be Escape, the command, Enter — three separate send-keys"
-done
-st_ok "NO MOD: inbox rc 3/4/5 → Escape · /fleet-compact-resume · Enter, row 'resumed send-keys'"
-
-# ===== SELF-CONTINUED: a turn that started after the restore (issue #1572) =========
-# `working` stamped AFTER the restore: the harness carried on by itself — nothing sent.
-reset @claude_state=working "@claude_state_ts=$(( $(date +%s) + 60 ))"
-compact_start; wait_resumed
-[ "$(reason)" = skip:self-continued ] || fail "SELF: want skip:self-continued, got '$(reason)'"
-[ -s "$INBOX" ] || [ -s "$SENDLOG" ] && fail "SELF: nothing may be sent"
-st_ok "SELF: a turn stamped after the restore (state working, fresh ts) → nothing sent, skip:self-continued"
-# …and the same verdict when the turn starts MID-WATCH: a stale `working` is being
-# watched, then a hook edge stamps the pane after the restore.
-reset @claude_state=working "@claude_state_ts=$(( $(date +%s) - 60 ))"
-compact_start; sleep 1
-[ "$(resumed)" = 0 ] || fail "SELF mid-watch: a stale working must be WATCHED, not decided (got '$(reason)')"
-setopt @claude_state_ts "$(( $(getopt @compact_restored_ts) + 1 ))"
-wait_resumed
-[ "$(reason)" = skip:self-continued ] || fail "SELF mid-watch: want skip:self-continued, got '$(reason)'"
-[ -s "$INBOX" ] || [ -s "$SENDLOG" ] && fail "SELF mid-watch: nothing may be sent"
-st_ok "SELF mid-watch: a stale working, then a turn after the restore → skip:self-continued, nothing sent"
-
-# ===== LATE: a stale working that settles with no turn in between (issue #1572) ====
-# The pane really sat idle under a `working` nobody cleared: when it settles (a Stop,
-# or the spinner's reconcile) the resume goes out THEN — once.
-reset @claude_state=working "@claude_state_ts=$(( $(date +%s) - 60 ))"
-compact_start; sleep 1
-[ "$(resumed)" = 0 ] && [ ! -s "$INBOX" ] || fail "LATE: nothing may be sent while the stale working is watched"
-setopt @claude_state 'done'; setopt @claude_state_ts "$(( $(getopt @compact_restored_ts) + 1 ))"
-wait_resumed
-[ "$(reason)" = late:mod ] || fail "LATE: want 'resumed late:mod', got '$(reason)'"
-[ "$(grep -c '' "$INBOX")" = 1 ] && grep -q -- '--from compact-resume %9 /fleet-compact-resume$' "$INBOX" \
-  || fail "LATE: exactly one /fleet-compact-resume once the pane settled"
-[ -s "$SENDLOG" ] && fail "LATE: a command the mod took must never be typed too"
-[ "$(getopt @compact_resume_ts)" -ge "$(getopt @compact_restored_ts)" ] || fail "LATE: @compact_resume_ts must cover the restore"
-: > "$INBOX"; penv bash "$RESUME" '%9'
-[ -s "$INBOX" ] && fail "LATE: a second sender must not post again"
-[ "$(reason)" = skip:dup ] || fail "LATE: the second sender must read skip:dup, got '$(reason)'"
-[ "$(resumed)" = 2 ] || fail "LATE: one late row + one dup row, got $(resumed)"
-st_ok "LATE: a stale working that settles idle with no new turn → one late resume (late:mod), then skip:dup"
-# no mod: the late resume types the keystrokes, row late:send-keys
-reset @claude_state=working "@claude_state_ts=$(( $(date +%s) - 60 ))"
-SC_RC=3 compact_start; sleep 1
-setopt @claude_state 'done'; setopt @claude_state_ts "$(( $(getopt @compact_restored_ts) + 1 ))"
-SC_RC=3 wait_resumed; SC_RC=0
-[ "$(reason)" = late:send-keys ] && [ "$(grep -c '' "$SENDLOG")" = 3 ] \
-  || fail "LATE no mod: want late:send-keys with Escape · text · Enter, got '$(reason)'"
-st_ok "LATE no mod: the late resume is typed (late:send-keys)"
-
-# ===== STALE: a stale working that never settles ===================================
-reset @claude_state=working "@claude_state_ts=$(( $(date +%s) - 60 ))"
-RESUME_WATCH=0 compact_start; wait_resumed
-[ "$(reason)" = skip:stale ] || fail "STALE: want skip:stale at the watch bound, got '$(reason)'"
-[ -s "$INBOX" ] || [ -s "$SENDLOG" ] && fail "STALE: nothing may be sent into a pane that cannot be read"
-st_ok "STALE: a working stamped before the restore that never settles → skip:stale, nothing sent"
-
-# ===== NATIVE: Claude Code's own compaction ======================================
-reset @compact_stage= @compact_native="$(date +%s)"
-compact_start; sleep 1.5
-[ "$(resumed)" = 0 ] || fail "NATIVE: Claude Code's own compaction carries on by itself — no resumed row"
-[ -s "$INBOX" ] || [ -s "$SENDLOG" ] && fail "NATIVE: nothing may be sent"
-st_ok "NATIVE: a compaction the fleet did not type spawns no sender"
-
-# ===== OFF =======================================================================
-reset; printf 'FLEET_COMPACT_RESUME=0\n' >> "$OVERLAY"
-compact_start; sleep 1.5
-[ "$(resumed)" = 0 ] || fail "OFF: FLEET_COMPACT_RESUME=0 must write no row"
-[ -s "$INBOX" ] || [ -s "$SENDLOG" ] && fail "OFF: FLEET_COMPACT_RESUME=0 must send nothing"
-[ "$(getopt @compact_stage)" = restored ] || fail "OFF: the stage still completes"
-st_ok "OFF: FLEET_COMPACT_RESUME=0 → no action, no row (the stage still completes)"
-
-# ===== SKIPS ======================================================================
-for c in 'needs:@claude_state=needs' 'codex:@cc_agent=codex' "transfer:@agent_transfer_pending_until=$(( $(date +%s) + 600 ))"; do
-  why=${c%%:*}; kv=${c#*:}
-  reset "$kv"; compact_start; wait_resumed
-  [ "$(reason)" = "skip:$why" ] || fail "SKIP $why: want skip:$why, got '$(reason)'"
-  [ -s "$INBOX" ] || [ -s "$SENDLOG" ] && fail "SKIP $why: nothing may be sent"
-done
-reset
-FAKE_CLIENTS="$(date +%s) @1" RESUME_TIMEOUT=0 compact_start
-wait_resumed
-[ "$(reason)" = skip:typing ] || fail "TYPING: held past the deadline ⇒ skip:typing, got '$(reason)'"
-[ -s "$INBOX" ] || [ -s "$SENDLOG" ] && fail "TYPING: nothing may be sent while the operator types"
-st_ok "SKIPS: needs / codex / transfer pending / typing hold → nothing sent, one skip row each"
+# ===== RETIRED: the old sender's argv ============================================
+reset '@compact_stage=restored' "@compact_restored_ts=$(date +%s)"
+penv bash "$RESUME" '%9'; rc=$?
+[ "$rc" = 0 ] || fail "RETIRED: fleet-compact-resume.sh <pane> must exit 0, got $rc"
+[ -s "$INBOX" ] || [ -s "$SENDLOG" ] && fail "RETIRED: the old sender's argv must send nothing"
+[ "$(resumed)" = 0 ] && [ -z "$(getopt @compact_resume_ts)" ] || fail "RETIRED: the old sender's argv must write nothing"
+st_ok "RETIRED: fleet-compact-resume.sh <pane> exits 0 and does nothing"
 
 # ===== BRIEF =====================================================================
-reset @compact_stage=restored
+reset
 out=$(cd "$WORK/widgets-issue-12" && penv bash "$RESUME" --brief 2>&1)
 case "$out" in *'[fleet compact-resume] worker #12'*'CHECK FIRST'*'next step = push the branch'*'git status'*) : ;;
   *) fail "BRIEF: a worker gets its check line, the map and git state" "$out" ;; esac

@@ -62,11 +62,9 @@ derived figure used the wrong window, and the stamp is the one to trust.
 
 `bus  @ctx_pct is not stamped on this pane …` means this pane's statusline is not
 the fleet's stamping one, so there is no authoritative reading here. It matters
-beyond this command: [`bin/set-claude-state.sh`](../bin/set-claude-state.sh) reads
-the same `@ctx_pct` at every Stop to decide whether to fire the auto-handoff nudge
-(#330), and an unstamped pane reads as `-1` — which never crosses a threshold, so
-**auto-handoff cannot fire at all**. That failure is invisible everywhere else, so
-it is reported here. The fix is install-side: point `settings.json`'s `statusLine`
+beyond this command: the client's top line (`剩余 62%`), `fleet ls` and the node
+inventory read the same stamp, so an unstamped pane is blind there too. That
+failure is invisible everywhere else, so it is reported here. The fix is install-side: point `settings.json`'s `statusLine`
 at `~/.claude/fleet/conf/statusline.sh` (see [`docs/dev/INSTALL.md`](../docs/dev/INSTALL.md)
 step 8b), or add the same stamping block to whatever statusline the machine runs.
 
@@ -85,30 +83,26 @@ remains the bare context verdict. Codex keeps its existing provider-specific out
 | Verdict | Meaning | Do |
 |---|---|---|
 | `OK` | under the watch band | carry on — no action |
-| `WATCH` | getting full | report usage; native Agent compaction remains the default. An explicitly enabled Fleet handoff policy may call for finishing this thread before handoff |
-| `HANDOFF` | at/over the advisory or configured threshold | check `auto_handoff_pct`: 0 means advisory only; a positive value enables Fleet's handoff policy. Do not clear or replace a session just because an advisory band is red |
+| `WATCH` | getting full | report usage; native Agent compaction owns the context. Advisory only |
+| `HANDOFF` | at/over the advisory 80% line | advisory only: `/fleet-handoff` is yours (or the operator's) to run at a stopping point. Do not clear or replace a session just because an advisory band is red |
 | `UNKNOWN` | nothing measurable | no `@ctx_pct` stamp on this pane *and* no usage record yet. Say so; don't guess a number |
 
 A verdict computed on `limit=default` deserves the same caution as `UNKNOWN` if
 the fleet runs a long-context model: report the percentage *and* that the
 denominator was a guess, rather than acting on a `HANDOFF` that may be arithmetic.
 
-The bands agree with the auto-handoff nudge rather than competing with it: when
-`FLEET_AUTO_HANDOFF_PCT` is set (issue #330), `HANDOFF` **is** that threshold and
-`WATCH` the 15 points below it, so this read tells you in advance what the Stop
-hook is about to say. With the knob off, the fallback bands are the statusline's
-own colours — yellow at 50%, red at 80%. Both Fleet auto-handoff and forced
-compact-prep default to OFF. The Agent owns native compaction; Fleet does not
-change its native threshold or model settings. Existing explicit Fleet thresholds
-and token-based opt-ins remain supported.
+The bands are the statusline's own colours — yellow at 50%, red at 80% — and
+they are advisory. The Agent owns native compaction; Fleet does not change its
+native threshold or model settings, and nothing in Fleet hands a session off or
+compacts it by itself (the `FLEET_AUTO_HANDOFF_*` / `FLEET_COMPACT_PREP_*` knobs
+are retired and ignored; the JSON's `auto_handoff_pct` stays `0` for one version).
 
 ## 3. Report (keep it short)
 
 One line: the percentage, the verdict, and — if it isn't `OK` — what you're doing
 about it. Don't paste the whole block back at the operator; they can see the
 statusline. Do not turn this read-only check into an automatic handoff unless the
-operator requested it or enabled that policy. In quiet output the verdict alone
-does not establish whether auto-handoff is enabled; use the full or JSON output.
+operator requested it.
 
 ---
 

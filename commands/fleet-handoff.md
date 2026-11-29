@@ -50,10 +50,10 @@ change coding agent must name the target; don't infer it from context pressure.
 
 > **Not sure it's time yet?** You can't see your own context meter — Claude Code
 > shows it to the human, not to the model — so don't estimate it. Read it:
-> `mcp__fleet__context` (or [`/fleet-context`](fleet-context.md), issue #464) prints the percentage and a verdict on the same bands the
-> auto-handoff nudge uses. `HANDOFF` ⇒ proceed with C1 below; `OK` ⇒ you have room,
+> `mcp__fleet__context` (or [`/fleet-context`](fleet-context.md), issue #464) prints the percentage and a verdict on the statusline's
+> own bands. `HANDOFF` ⇒ proceed with C1 below; `OK` ⇒ you have room,
 > keep working. This is a check *before* handing off, never a gate on one the
-> operator or the Stop hook already asked for.
+> operator already asked for.
 
 ### C1. Compose the handoff doc — delegate to the base skill
 

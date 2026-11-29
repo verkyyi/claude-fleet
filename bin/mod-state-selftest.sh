@@ -9,9 +9,9 @@
 #
 #   VIA-MOD    working → working; ask → needs/ask; done → done; done with a pending
 #              @loop → looping — the same state write the hooks make
-#   STATE-ONLY a `--via mod done` past the auto-handoff line prints NO Stop decision and
-#              arms nothing (the Stop hook owns that) — while the hook path on the same
-#              pane does nudge, so the assertion is load-bearing
+#   STATE-ONLY a `--via mod done` on a nearly full pane prints nothing and arms
+#              nothing — and neither does the Stop hook itself, even with a conf
+#              that still sets the retired FLEET_AUTO_HANDOFF_PCT
 #   NO-STDIN   `--via mod` never waits on stdin: an open pipe returns at once
 #   STICKY     a worker's needs/blocked survives the mod's working/done (#704)
 #
@@ -84,9 +84,10 @@ out=$(hookrun --via mod 'done')
 [ -z "$out" ] || st_fail "STATE-ONLY: --via mod done printed a Stop decision" "$out"
 [ -z "$(wopt @handoff_armed)" ] || st_fail "STATE-ONLY: --via mod done armed the handoff latch"
 out=$(hookrun 'done')
-case "$out" in *'"decision":"block"'*) : ;; *) rm -f "$BIN/../fleet.conf"; st_fail "STATE-ONLY: the hook path did not nudge on the same pane — the assertion above proves nothing" "$out" ;; esac
+[ -z "$out" ] || { rm -f "$BIN/../fleet.conf"; st_fail "STATE-ONLY: the Stop hook printed a decision at a retired FLEET_AUTO_HANDOFF_PCT — the automatic handoff is gone" "$out"; }
+[ -z "$(wopt @handoff_armed)" ] || { rm -f "$BIN/../fleet.conf"; st_fail "STATE-ONLY: the Stop hook armed the handoff latch"; }
 rm -f "$BIN/../fleet.conf"; tmux set-window-option -u -t "$ww" @ctx_pct; tmux set-window-option -u -t "$ww" @handoff_armed
-st_pass "STATE-ONLY: --via mod done writes the state alone; the Stop hook keeps the handoff decision"
+st_pass "STATE-ONLY: --via mod done and the Stop hook both write the state alone; a retired handoff threshold is ignored"
 
 # ================================================================ NO-STDIN
 # stdin = a FIFO whose one writer (fd 9 here) stays open and silent: a reader blocks

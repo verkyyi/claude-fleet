@@ -1859,7 +1859,7 @@ TOOLS = {
                        "fleet, repo, base, merge method, origin, this window's hub task record (or the issue "
                        "number it was opened on), the flow and the directive. Exit 0 go · 2 not in a fleet · 4 "
                        "nothing bound · 5 the record could not be read. kind resume: bin/fleet-compact-resume.sh "
-                       "--brief — the recovery map after an in-place compaction.",
+                       "--brief — the recovery map after a compaction.",
         "inputSchema": {"type": "object", "properties": {
             "kind": {"type": "string", "enum": ["task", "claim", "resume"],
                      "description": "task (default; claim is its old name) or resume."},
@@ -1869,7 +1869,7 @@ TOOLS = {
             "additionalProperties": False}}),
     "context": (tool_context, {
         "description": "How full is THIS session's context window (bin/fleet-context.sh): the percentage and "
-                       "context bands — OK · WATCH · HANDOFF. With auto_handoff_pct=0 (default), bands are "
+                       "context bands — OK · WATCH · HANDOFF. The bands are "
                        "advisory: native Agent compaction owns context; do not automatically hand off. "
                        "Exit 0 OK · 1 any other verdict · 2 nothing to read.",
         "inputSchema": {"type": "object", "properties": {

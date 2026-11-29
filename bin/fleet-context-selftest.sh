@@ -4,8 +4,7 @@
 # bin/fleet-context.sh answers "how full is THIS session's context?" — the read
 # Claude Code exposes to the human but not to the model. It folds TWO sources:
 # a synthetic transcript under a FAKE ~/.claude/projects tree (CLAUDE_PROJECTS_DIR)
-# and the @ctx_pct stamp read off a FAKE tmux (the same PATH-shim shape
-# bin/auto-handoff-selftest.sh uses). No tmux server, no live Claude, no network.
+# and the @ctx_pct stamp read off a FAKE tmux (a PATH shim). No tmux server, no live Claude, no network.
 #
 # Legs:
 #   RESOLVE   a session id globs to its transcript across project dirs, even from
@@ -13,16 +12,16 @@
 #   SUM       live context = the LAST main-thread assistant usage row (input +
 #             cache_creation + cache_read + output); sidechain rows are EXCLUDED;
 #             a torn final line is skipped, not fatal; turns/output/peak fold.
-#   BANDS     FLEET_AUTO_HANDOFF_PCT sets HANDOFF at the threshold and WATCH 15
-#             below; with it off the statusline's own 50/80 bands apply.
+#   BANDS     the statusline's own 50/80 bands, advisory; a conf (or environment)
+#             that still sets the retired FLEET_AUTO_HANDOFF_PCT / _TOKENS /
+#             FLEET_COMPACT_PREP_* moves nothing.
 #   STAMP     a numeric @ctx_pct wins over the derived percentage (src=statusline)
 #             and a non-numeric/absent stamp falls back to the transcript.
 #   LIMIT     the denominator chain (#477): @ctx_limit → FLEET_CONTEXT_LIMIT →
 #             200000, each named in the output, so a default-limit reading is
 #             never mistaken for an authoritative one.
 #   BUS       a pane inside tmux with NO @ctx_pct stamp is reported as a DEAD
-#             measurement bus — the failure that also silently switches off the
-#             auto-handoff nudge — and never reported outside tmux.
+#             measurement bus, and never reported outside tmux.
 #   EXIT      0 for OK, 1 for every other verdict (mirrors fleet-pr-verdict.sh).
 #
 # Exit 0 = pass, non-zero = fail (prints which leg diverged). jq absent → SKIP.
@@ -109,45 +108,29 @@ out=$(run --transcript "$T" -q); is "21% is OK on the default 50/80 bands" "$out
 out=$(FLEET_CONTEXT_LIMIT=100000 run --transcript "$T" -q); is "43% still OK" "$out" "OK"
 out=$(FLEET_CONTEXT_LIMIT=70000  run --transcript "$T" -q); is "61% is WATCH on the default advisory bands" "$out" "WATCH"
 out=$(FLEET_CONTEXT_LIMIT=60000  run --transcript "$T" -q); is "71% is WATCH" "$out" "WATCH"
-out=$(FLEET_AUTO_HANDOFF_PCT=0 FLEET_CONTEXT_LIMIT=70000 run --transcript "$T" -q)
-is "auto-handoff 0 falls back to the statusline's 50/80: 61% is WATCH" "$out" "WATCH"
 out=$(FLEET_CONTEXT_LIMIT=50000  run --transcript "$T" -q); is "86% is HANDOFF" "$out" "HANDOFF"
+# The retired knobs move nothing: the bands stay 50 / 80 whatever a conf still says.
 out=$(FLEET_AUTO_HANDOFF_PCT=60 FLEET_CONTEXT_LIMIT=70000 run --transcript "$T" -q)
-is "threshold 60 makes 61% HANDOFF, not WATCH" "$out" "HANDOFF"
+is "a retired FLEET_AUTO_HANDOFF_PCT=60 leaves 61% at WATCH" "$out" "WATCH"
 out=$(FLEET_AUTO_HANDOFF_PCT=60 FLEET_CONTEXT_LIMIT=90000 run --transcript "$T" -q)
-is "threshold 60 makes 48% WATCH (the 15 points below it)" "$out" "WATCH"
-out=$(FLEET_AUTO_HANDOFF_PCT=60 FLEET_CONTEXT_LIMIT=100000 run --transcript "$T" -q)
-is "43% is still OK — just under the 45% watch floor" "$out" "OK"
-out=$(FLEET_AUTO_HANDOFF_PCT=60 FLEET_CONTEXT_LIMIT=200000 run --transcript "$T" -q)
-is "threshold 60 leaves 21% OK" "$out" "OK"
-
-out=$(FLEET_AUTO_HANDOFF_TOKENS=110001 FLEET_COMPACT_PREP_TOKENS=70000 FAKE_CTX_LIMIT=200000 run --transcript "$T" --json)
-has "token-only handoff opts in with rounded-up native window percentage" "$out" '"auto_handoff_pct":56'
-has "token-only compact-prep opts in" "$out" '"compact_prep_pct":35'
-out=$(FLEET_AUTO_HANDOFF_PCT=80 FLEET_AUTO_HANDOFF_TOKENS=110000 FAKE_CTX_LIMIT=200000 run --transcript "$T" --json)
-has "token handoff beats an explicit percentage" "$out" '"auto_handoff_pct":55'
-out=$(FLEET_AUTO_HANDOFF_TOKENS=900000 FAKE_CTX_LIMIT=200000 run --transcript "$T" --json)
-has "token percentage clamps at 100" "$out" '"auto_handoff_pct":100'
-out=$(FLEET_AUTO_HANDOFF_TOKENS=110000 FAKE_CTX_LIMIT='' run --transcript "$T" --json)
-has "token-only policy without a native size follows Stop's percentage fallback" "$out" '"auto_handoff_pct":0'
-out=$(FLEET_AUTO_HANDOFF_PCT=60 FLEET_AUTO_HANDOFF_TOKENS=110000 FAKE_CTX_LIMIT='' run --transcript "$T" --json)
-has "token policy with no native size retains an explicit percentage" "$out" '"auto_handoff_pct":60'
+is "…and 48% at OK (no line 15 points below it)" "$out" "OK"
+out=$(FLEET_AUTO_HANDOFF_TOKENS=30000 FLEET_COMPACT_PREP_TOKENS=20000 FAKE_CTX_LIMIT=200000 run --transcript "$T" -q)
+is "a retired token line leaves 21% at OK" "$out" "OK"
+out=$(FLEET_AUTO_HANDOFF_PCT=60 FLEET_COMPACT_PREP_PCT=40 FLEET_COMPACT_MAX=2 run --transcript "$T" --json)
+has "the JSON keeps the fixed bands" "$out" '"warn_pct":50,"handoff_pct":80'
+has "…and says the retired knob is 0 for an older reader" "$out" '"auto_handoff_pct":0'
+case "$out" in *compact_prep_pct*|*compact_max*) bad "the compact-prep fields are gone from the JSON" "no compact_prep_pct / compact_max" "$out" ;; *) st_ok "the compact-prep fields are gone from the JSON" ;; esac
+out=$(FLEET_AUTO_HANDOFF_PCT=60 FLEET_COMPACT_PREP_PCT=40 run --transcript "$T")
+has "the handoff line says manual" "$out" "handoff   manual (/fleet-handoff) · advisory bands 50%/80%"
+has "the compact line says native" "$out" "compact   native"
+case "$out" in *auto-handoff*) bad "no auto-handoff wording is left" "no 'auto-handoff'" "$out" ;; *) st_ok "no auto-handoff wording is left" ;; esac
 
 printf '\n-- CONF OVERLAY (#561) --\n'
-# The threshold lives in the CONF, and this read must see THIS fleet's overlay — not
-# just the global file, and never only the env (nothing exports the conf into a
-# pane). FLEET_CONF_DIR is fleet-lib's test seam for the per-fleet estate; the fake
-# tmux names the pane's session.
+# A fleet overlay that still sets the retired threshold is not read either.
 mkdir -p "$WORK/conf/fleets/s1"
 printf 'FLEET_AUTO_HANDOFF_PCT=60\n' > "$WORK/conf/fleets/s1/conf"
 out=$(FLEET_CONF_DIR="$WORK/conf" FAKE_SESSION=s1 FLEET_CONTEXT_LIMIT=70000 run --transcript "$T" -q)
-is "per-fleet conf FLEET_AUTO_HANDOFF_PCT=60 (env empty) makes 61% HANDOFF" "$out" "HANDOFF"
-out=$(FLEET_CONF_DIR="$WORK/conf" FAKE_SESSION=s1 run --transcript "$T")
-has "…and the handoff line reports the conf threshold" "$out" "auto-handoff at 60%"
-out=$(FLEET_CONF_DIR="$WORK/conf" FAKE_SESSION=s2 FLEET_CONTEXT_LIMIT=70000 run --transcript "$T" -q)
-is "another fleet's pane does not see s1's overlay (61% is advisory WATCH)" "$out" "WATCH"
-out=$(FLEET_CONF_DIR="$WORK/conf" FAKE_SESSION=s1 FLEET_CONTEXT_LIMIT=70000 run_notmux --transcript "$T" -q)
-is "outside tmux no overlay is loaded (61% is advisory WATCH)" "$out" "WATCH"
+is "a per-fleet conf FLEET_AUTO_HANDOFF_PCT=60 leaves 61% at advisory WATCH" "$out" "WATCH"
 
 printf '\n-- STAMP --\n'
 out=$(FAKE_CTX_PCT=91 run --transcript "$T" --json)
@@ -196,10 +179,9 @@ out=$(FAKE_CTX_PCT=25 run --transcript "$T")
 has "a narrow gap keeps the reserve explanation" "$out" "autocompact reserve"
 
 printf '\n-- BUS (#477) --\n'
-# In a pane with no stamp: a dead bus, named, with its auto-handoff consequence.
-out=$(FLEET_AUTO_HANDOFF_PCT=60 run --transcript "$T")
+# In a pane with no stamp: a dead bus, named.
+out=$(run --transcript "$T")
 has "an unstamped pane reports a dead bus"    "$out" "@ctx_pct is not stamped on this pane"
-has "…and names the auto-handoff consequence" "$out" "auto-handoff at 60% cannot fire"
 out=$(run --transcript "$T" --json)
 has "the bus state is machine-readable"       "$out" '"bus":"unstamped"'
 # Stamped → nothing to warn about.

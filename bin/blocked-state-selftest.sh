@@ -28,7 +28,7 @@ for f in set-claude-state.sh tmux-spinner.sh tmux-spinner.py fleet-render-watch.
   cp "$BIN/$f" "$WORK/inst/bin/$f"
 done
 TEST_HOOK="$WORK/inst/bin/set-claude-state.sh"
-# Auto-handoff is enabled so preserving blocked at Stop must also suppress its nudge.
+# A stand-in conf resolver beside the hook (the Stop hook prints no decision of its own).
 cat > "$WORK/inst/bin/fleet-hook-conf.sh" <<'SH'
 #!/bin/sh
 printf '1\n0\n'
@@ -102,7 +102,7 @@ hook "$PRE" '{"hook_event_name":"PreToolUse","tool_name":"Bash"}'
 hook "$POST" '{"hook_event_name":"PostToolUse","tool_name":"Bash"}'
 hook "$STOP" '{"hook_event_name":"Stop","stop_hook_active":false}'
 same 'report tool call and Stop preserve blocked' "$(snapshot)" "$BLOCKED"
-same 'blocked Stop emits no auto-handoff nudge' "$(cat "$WORK/hook.out")" ''
+same 'blocked Stop prints no Stop decision' "$(cat "$WORK/hook.out")" ''
 hook needs '{"hook_event_name":"Notification","notification_type":"idle_prompt"}'
 same 'idle notification preserves blocked' "$(snapshot)" "$BLOCKED"
 

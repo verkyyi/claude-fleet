@@ -2079,13 +2079,12 @@ drill_human_step_reopen() {
   printf '' | hw_env TMUX_PANE="$p" bash "$BIN/fleet-report-parent.sh" --state waiting \
     --summary '请扫第 1 张确认码 https://example.invalid/qr.html' >/dev/null 2>&1
   case "$(o "$w" @human_wait)" in ''|*[!0-9]*) WHY="report waiting with a page left @human_wait=[$(o "$w" @human_wait)]"; return 1 ;; esac
-  # the break ①: the turn ends at 90% context — the auto-handoff would cycle the pane
+  # the break ①: the turn ends at 90% context with a conf that still sets the
+  # retired handoff threshold — the Stop prints no decision and cycles nothing
   out=$(printf '' | hw_env TMUX_PANE="$p" sh "$BIN/set-claude-state.sh" 'done' 2>/dev/null)
-  case "$out" in *'"decision":"block"'*) WHY="the Stop nudged a handoff while the person was scanning: $out"; return 1 ;; esac
+  [ -z "$out" ] || { WHY="the Stop printed a decision while the person was scanning: $out"; return 1; }
   st="$(o "$w" @claude_state)/$(o "$w" @claude_wait)/$(o "$w" @handoff_armed)"
   [ "$st" = looping/human/ ] || { WHY="the Stop left state/wait/armed=[$st], want looping/human/"; return 1; }
-  grep -q '"hold": "handoff".*"wid": "'"$w"'"' "$d/conf/logs/attention.ndjson" 2>/dev/null \
-    || { WHY="the held handoff left no attention line: $(tail -1 "$d/conf/logs/attention.ndjson" 2>/dev/null)"; return 1; }
   # the break ②: the ver-stale idle reopen, even on a window stamped `done` long ago
   nt set-option -w -t "$w" @agent_cfg fp-old \; set-option -w -t "$w" @claude_state 'done' \; set-option -w -t "$w" @claude_state_ts 1
   why=$(hw_env bash -c '. "$1/fleet-lib.sh"; fleet_cfg_restart_why hw "$2"' _ "$BIN" "$w")
@@ -2102,9 +2101,9 @@ drill_human_step_reopen() {
   [ "$st" = done/ ] || { WHY="after the step the re-ask left [$st], want done/"; return 1; }
   nt set-option -w -t "$w" @claude_state working
   out=$(printf '' | hw_env TMUX_PANE="$p" sh "$BIN/set-claude-state.sh" 'done' 2>/dev/null)
-  case "$out" in *'"decision":"block"'*) ;; *) WHY="after the step the Stop at 90% nudged no handoff: [$out]"; return 1 ;; esac
-  [ "$(o "$w" @handoff_armed)" = 1 ] || { WHY="the handoff nudge left no @handoff_armed latch"; return 1; }
-  SECS=$(since "$t0"); WHAT="扫码中：Stop 记 looping·human、不接力（attention 记一行）、cfg-restart 答 human 不重开；report 标完成后下一次 Stop 即接力"
+  [ -z "$out" ] && [ -z "$(o "$w" @handoff_armed)" ] \
+    || { WHY="after the step the Stop at 90% still printed a decision or armed a handoff: [$out]"; return 1; }
+  SECS=$(since "$t0"); WHAT="扫码中：Stop 记 looping·human、不打印决定、cfg-restart 答 human 不重开；report 标完成后重判回 done，Stop 仍不自动接力"
 }
 
 # ---- the re-ask tick's pre-filter calls a waiting window quiet ---------------------

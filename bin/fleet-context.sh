@@ -3,10 +3,8 @@
 #
 # Claude Code shows the context meter to the HUMAN (the /context command, the
 # statusline bar) but gives the model no way to ask "how full am I?" about
-# itself. A worker is nonetheless told to `/fleet-handoff` *before* it runs out
-# (its flow says so), and the auto-handoff nudge
-# (issue #330) only fires at a clean Stop — so mid-task, a worker deciding
-# whether to start one more expensive sweep is flying blind. This is the read
+# itself. So mid-task, a session deciding whether to start one more expensive
+# sweep — or to `/fleet-handoff` first — is flying blind. This is the read
 # that closes that gap: ONE command, run from inside the pane, printing what
 # this session has spent and whether to hand off.
 #
@@ -32,23 +30,21 @@
 # and a false HANDOFF, so the `context` line always names which one it used.
 #
 # A DEAD BUS is reported, not silently absorbed (issue #477). Inside tmux with no
-# @ctx_pct stamp, this pane's statusline is not the fleet's stamping one — which
-# also means bin/set-claude-state.sh reads -1 at every Stop and the auto-handoff
-# nudge (#330) CANNOT fire. That failure is invisible by construction, so the
-# `bus` line says so.
+# @ctx_pct stamp, this pane's statusline is not the fleet's stamping one — and
+# every reader of the bus (the client's top line, `fleet ls`) is blind there.
+# That failure is invisible by construction, so the `bus` line says so.
 # Sidechain (subagent) records are excluded: a fanned-out Explore agent's context
 # is not this session's. A `/clear` or an autocompact simply moves the last
 # record, so the live figure follows it down with no special case.
 #
 # Verdicts (the `verdict:` line, one token):
 #   OK        plenty of headroom            → carry on
-#   WATCH     getting full                  → advisory unless a policy is enabled
-#   HANDOFF   at/over the threshold         → check the explicit handoff policy
+#   WATCH     getting full                  → advisory
+#   HANDOFF   at/over the line              → advisory: /fleet-handoff is yours to run
 #   UNKNOWN   nothing measurable yet        → no statusline stamp, no usage record
-# Bands: HANDOFF is FLEET_AUTO_HANDOFF_PCT (unset / 0 ⇒ advisory bands only)
-# and WATCH the 15 points below it — so this read agrees with the nudge that will
-# fire anyway. With it OFF (=0), the fallback bands are the statusline's own colours
-# (conf/statusline.sh: yellow at 50%, red at 80%).
+# Bands: the statusline's own colours (conf/statusline.sh: yellow at 50%, red at
+# 80%). Advisory only — the native agent manages compaction, and nothing in the
+# fleet hands a session off by itself (the automatic context layer is retired).
 #
 # Exit codes (so a caller can branch without parsing): 0 OK · 1 any other verdict
 # · 2 error (no transcript AND no stamp, no jq). Mirrors bin/fleet-pr-verdict.sh.
@@ -62,8 +58,8 @@ BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 [ -f "$BIN/fleet-lib.sh" ] && . "$BIN/fleet-lib.sh"
 # …then THIS fleet's overlay on top of it (issue #561): the global conf above is
-# only the default layer, and a per-fleet FLEET_AUTO_HANDOFF_PCT / FLEET_CONTEXT_LIMIT
-# was invisible here before. Same hop the Stop hook makes (bin/fleet-hook-conf.sh):
+# only the default layer, and a per-fleet FLEET_CONTEXT_LIMIT was invisible here
+# before. Same hop a hook makes (bin/fleet-hook-conf.sh):
 # pane → session → fleet_load_conf. Only inside tmux — outside there is no fleet to
 # overlay, and a bare `tmux display-message` would touch the default socket.
 if [ -n "${TMUX:-}" ] && type fleet_load_conf >/dev/null 2>&1; then
@@ -148,8 +144,8 @@ case "$stamp_limit" in ''|*[!0-9]*) stamp_limit="" ;; esac
 [ -n "$stamp_limit" ] && [ "$stamp_limit" -le 0 ] && stamp_limit=""
 
 # Bus state (issue #477): `ok` when this pane carries a stamp; `unstamped` when we
-# ARE in a pane and it does not — the silent failure that also switches off the
-# auto-handoff nudge; `n/a` outside tmux, where there is nothing to expect.
+# ARE in a pane and it does not — a silent failure everywhere else; `n/a` outside
+# tmux, where there is nothing to expect.
 if   [ "$in_tmux" != 1 ]; then bus="n/a"
 elif [ "$estimated" = 1 ]; then bus="pending"
 elif [ -n "$stamp" ];     then bus="ok"
@@ -210,37 +206,17 @@ else pct=-1; src="none"
 fi
 
 # --- verdict ------------------------------------------------------------------
-# The opt-in ladder's defaults: handoff OFF, compact-prep OFF, at most
-# 3 compactions — KEEP IN SYNC with bin/set-claude-state.sh and conf/fleet.conf.reference
-# (context-ladder-defaults-selftest.sh pins them). 0 = off, as in the hook.
-thr="${FLEET_AUTO_HANDOFF_PCT:-0}"
-case "$thr" in ''|*[!0-9]*) thr=0 ;; esac
-cprep="${FLEET_COMPACT_PREP_PCT:-0}"
-case "$cprep" in ''|*[!0-9]*) cprep=0 ;; esac
-if [ -n "${FLEET_AUTO_HANDOFF_TOKENS:-}" ]; then
-  _line=$(fleet_ctx_line "$FLEET_AUTO_HANDOFF_TOKENS" "${stamp_limit:-0}" 2>/dev/null) && thr=$_line
-fi
-if [ -n "${FLEET_COMPACT_PREP_TOKENS:-}" ]; then
-  _line=$(fleet_ctx_line "$FLEET_COMPACT_PREP_TOKENS" "${stamp_limit:-0}" 2>/dev/null) && cprep=$_line
-fi
-cmax="${FLEET_COMPACT_MAX:-3}"
-case "$cmax" in ''|*[!0-9]*) cmax=0 ;; esac
-if [ "$thr" -gt 0 ]; then
-  hand="$thr"; warn=$(( thr - 15 )); [ "$warn" -lt 1 ] && warn=1
-else
-  hand=80; warn=50                       # conf/statusline.sh's own red/yellow bands
-fi
+# Two fixed advisory lines — conf/statusline.sh's own red/yellow bands.
+hand=80; warn=50
 if   [ "$estimated" = 1 ]; then verdict="UNKNOWN"; why="awaiting the first context measurement after a session boundary"
 elif [ "$pct" -lt 0 ];        then verdict="UNKNOWN"; why="no @ctx_pct stamp and no usage record yet"
 elif [ "$pct" -ge "$hand" ];  then verdict="HANDOFF"; why="at/over ${hand}% — run /fleet-handoff now, before the window forces a compaction"
 elif [ "$pct" -ge "$warn" ];  then verdict="WATCH";   why="past ${warn}% — finish this thread, then /fleet-handoff rather than starting a broad sweep"
 else                               verdict="OK";      why="under ${warn}% — carry on"
 fi
-if [ "$thr" -eq 0 ]; then
-  case "$verdict" in
-    HANDOFF|WATCH) why="context usage advisory only — native Agent manages compaction; Fleet handoff is opt-in" ;;
-  esac
-fi
+case "$verdict" in
+  HANDOFF|WATCH) why="context usage advisory only — native Agent manages compaction; /fleet-handoff is manual" ;;
+esac
 
 if [ "$quiet" = "1" ]; then
   printf '%s\n' "$verdict"
@@ -249,8 +225,8 @@ fi
 
 # --- the last compaction / handoff of THIS pane (issue #2937) -----------------
 # Off the context-ladder ledger (bin/fleet-ladder-log.sh — the same directory the
-# handoff cycle logs to): the newest `compacting` row (a fleet /compact, its ctx the
-# FROM figure) and the newest `handoff-complete` / `handoff-failed` row. A failed
+# handoff cycle logs to): the newest `restored` row (a compaction this pane came
+# back from) and the newest `handoff-complete` / `handoff-failed` row. A failed
 # one is stored-not-cleared: the whole point of the line is that it is never quiet.
 # `<epoch>\t<time>\t<ctx>\t<count>\t<reason>` each, empty when none.
 last_c='' last_h='' last_hs=''
@@ -258,7 +234,7 @@ _llog="${FLEET_HANDOFF_LOG_DIR:-${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/lo
 if [ -n "$pane" ] && [ -f "$_llog" ]; then
   _lv=$(awk -F'\t' -v p="$pane" '
     $1 ~ /^#/ || $5 != p { next }
-    $3 == "compacting" { c = $1 "\t" $2 "\t" $7 "\t" $8 "\t" $9 }
+    $3 == "restored" { c = $1 "\t" $2 "\t" $7 "\t" $8 "\t" $9 }
     $3 == "handoff-complete" || $3 == "handoff-failed" { h = $1 "\t" $2 "\t" $7 "\t" $8 "\t" $9; hs = $3 }
     END { print c; print h; print hs }' "$_llog" 2>/dev/null)
   last_c=$(printf '%s\n' "$_lv" | sed -n 1p)
@@ -298,8 +274,10 @@ if [ "$as_json" = "1" ]; then
   printf '"last_compact_ts":%s,"last_compact_from":%s,"last_handoff_ts":%s,"last_handoff_from":%s,"last_handoff_ok":%s,' \
     "$(_n "$(_lf "$last_c" 1)")" "$(_n "$(_lf "$last_c" 3)")" "$(_n "$(_lf "$last_h" 1)")" "$(_n "$(_lf "$last_h" 3)")" \
     "$_hok"
-  printf '"warn_pct":%s,"handoff_pct":%s,"auto_handoff_pct":%s,"compact_prep_pct":%s,"compact_max":%s,"armed":%s,"transcript":"%s"}\n' \
-    "$warn" "$hand" "$thr" "$cprep" "$cmax" "$([ -n "$armed" ] && echo true || echo false)" "${tpath//\"/}"
+  # compat-1v: 下一批删 — "auto_handoff_pct":0, the retired knob a session launched
+  # before this release was told to read (0 = advisory bands only).
+  printf '"warn_pct":%s,"handoff_pct":%s,"auto_handoff_pct":0,"armed":%s,"transcript":"%s"}\n' \
+    "$warn" "$hand" "$([ -n "$armed" ] && echo true || echo false)" "${tpath//\"/}"
   [ "$verdict" = "OK" ] && exit 0 || exit 1
 fi
 
@@ -331,9 +309,7 @@ else
 fi
 # A dead measurement bus is a SILENT failure everywhere else, so surface it here.
 if [ "$bus" = "unstamped" ]; then
-  printf 'bus       @ctx_pct is not stamped on this pane — the statusline is not the fleet'"'"'s stamping one'
-  [ "$thr" -gt 0 ] && printf ', so auto-handoff at %s%% cannot fire either' "$thr"
-  printf '\n'
+  printf 'bus       @ctx_pct is not stamped on this pane — the statusline is not the fleet'"'"'s stamping one\n'
 fi
 if [ "$turns" -gt 0 ]; then
   printf 'session   %s assistant turns · %s output tokens' "$turns" "$(_k "$out_total")"
@@ -345,24 +321,13 @@ if [ "$turns" -gt 0 ]; then
   fi
   printf '\n'
 fi
-if [ "$thr" -gt 0 ]; then
-  printf 'handoff   auto-handoff at %s%%%s · watch from %s%%\n' \
-    "$thr" "$([ -n "$armed" ] && echo ' (already armed)')" "$warn"
-else
-  printf 'handoff   auto-handoff OFF (FLEET_AUTO_HANDOFF_PCT=0) · bands %s%%/%s%%\n' "$warn" "$hand"
-fi
-if [ "$cprep" -gt 0 ]; then
-  if [ "$cmax" -gt 0 ]; then _cmx="at most $cmax per session, then a handoff"; else _cmx="no cap"; fi
-  printf 'compact   in place from %s%% · %s\n' "$cprep" "$_cmx"
-else
-  printf 'compact   in-place compaction OFF (FLEET_COMPACT_PREP_PCT=0)\n'
-fi
+printf 'handoff   manual (/fleet-handoff) · advisory bands %s%%/%s%%\n' "$warn" "$hand"
+printf 'compact   native — the Agent compacts its own context; the fleet saves a recovery map before it\n'
 # last — when this pane was last compacted / handed off, from how full (issue #2937)
 if [ -n "$last_c$last_h" ]; then
   _lo=''
   if [ -n "$last_c" ]; then
-    _lc=$(_lf "$last_c" 4); case "$_lc" in ''|*[!0-9]*) _lc=0 ;; esac
-    _lo="compacted $(_lt "$last_c") from $(_lf "$last_c" 3)% (compaction #$(( _lc + 1 )))"
+    _lo="compacted $(_lt "$last_c")"
   fi
   if [ -n "$last_h" ]; then
     [ -n "$_lo" ] && _lo="$_lo · "

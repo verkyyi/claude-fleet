@@ -1,40 +1,26 @@
 #!/bin/sh
-# fleet-ladder-log.sh — one ledger line per step of the context ladder (issue #1320,
-# EPIC #1315 C5): every compaction and every handoff a session goes through.
+# fleet-ladder-log.sh — one ledger line per context step (issue #1320, EPIC #1315
+# C5): every compaction a session comes back from and every handoff it goes through.
 #
-# THE GAP. Checking "did auto-handoff fire?" could be answered from
-# logs/handoff-cycle.log, but an in-place compaction (#1269) left no record at all
-# — it lived only on tmux options that the next step overwrites, so the only way
-# to know a session had been compacted was to read its transcript. This ledger is
-# that record: nine steps, each written by the one script that performs it.
+# THE GAP. A compaction left no record outside the transcript, and "did the handoff
+# clear the pane?" could only be answered from logs/handoff-cycle.log. This ledger
+# is that record: four steps, each written by the one script that performs it.
 #
-#   prep              bin/set-claude-state.sh   Stop blocked: write the recovery map
-#   compacting        bin/fleet-compact-send.sh `/compact …` typed into the pane
-#   restored          bin/refocus-hook.sh       SessionStart(compact) — reason
-#                                               `fleet` (ours) or `auto` (Claude
-#                                               Code's own auto-compaction)
-#   handoff-nudge     bin/set-claude-state.sh   Stop blocked: run /fleet-handoff —
-#                                               reason `pct`, `cap` (#1316) or `codex`
+#   native-precompact bin/precompact-hook.sh    PreCompact: a compaction is about to
+#                                               run — reason `<trigger> saved` (map
+#                                               written: 已提前存档), `no-map` (hub),
+#                                               `failed` (#1321)
+#   restored          bin/refocus-hook.sh       SessionStart(compact) — reason `auto`
 #   handoff-complete  bin/fleet-handoff-cycle.sh pane cleared and resumed
 #   handoff-failed    bin/fleet-handoff-cycle.sh a fail-safe abort: the handoff is
 #                                               stored, the context NOT cleared — reason
 #                                               `never-idle`, `operator`, `unconfirmed`,
 #                                               `timeout` (issue #2937; fleet-context.sh's
 #                                               `last` line reads it)
-#   hub-warn          bin/set-claude-state.sh   the HUB reached the handoff line:
-#                                               warned + notified, never blocked (#1319)
-#   native-precompact bin/precompact-hook.sh    PreCompact: Claude Code's OWN compaction
-#                                               is about to run — reason `<trigger> saved`
-#                                               (map written: 已提前存档), `kept` (the
-#                                               prep map is newer), `no-map` (hub) (#1321)
-#   resumed           bin/fleet-compact-resume.sh the turn after a FLEET compaction was
-#                                               submitted — reason `mod` / `send-keys`
-#                                               (sent at once), `late:mod` / `late:send-keys`
-#                                               (sent when a stale `working` settled idle
-#                                               with no turn in between, #1572), or
-#                                               `skip:<why>` (dup, stage, codex, transfer,
-#                                               needs, self-continued, stale, typing)
-#                                               (#1441)
+#
+# An older log also holds `prep` / `compacting` / `resumed` / `handoff-nudge` /
+# `hub-warn` rows (and `restored` with reason `fleet`): the automatic context
+# layer that wrote them is retired, and those step names are no longer accepted.
 #
 # Usage:
 #   fleet-ladder-log.sh <step> [--pane P] [--socket S] [--ctx N] [--count N] [--reason TEXT]
@@ -52,8 +38,10 @@
 #
 #   epoch  time  step  session  pane  window  ctx_pct  count  reason
 #
-# ctx_pct / count are `-` when unknown. bin/fleet-doctor.sh's `context` row reads it
-# (read-only) — 24h counts plus the live window highest on the ladder.
+# ctx_pct / count are `-` when unknown (`count` is the retired in-place compaction
+# count: 0 in every new row, the column kept so old and new rows parse alike).
+# bin/fleet-doctor.sh's `context` row reads it (read-only) — 24h counts plus the
+# live window with the fullest context.
 #
 # ROTATION. Size-capped, the same cap handoff-cycle.log gets (that script calls
 # `--trim` on its own log at start): over FLEET_LADDER_LOG_MAX_BYTES (default 1 MiB)
@@ -90,7 +78,7 @@ fi
 
 STEP="${1:-}"
 case "$STEP" in
-  prep|compacting|restored|resumed|handoff-nudge|handoff-complete|handoff-failed|hub-warn|native-precompact) shift ;;
+  restored|handoff-complete|handoff-failed|native-precompact) shift ;;
   *) exit 0 ;;
 esac
 PANE="${TMUX_PANE:-}" SOCKET='' CTX='' COUNT='' REASON=''

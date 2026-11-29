@@ -3,14 +3,15 @@
 # #1315 C5): logs/context-ladder.log gets one row per step, written by the script
 # that performs it, and bin/fleet-doctor.sh's `context` row reads it.
 #
-#   PREP        a Stop in the compact-prep band (set-claude-state.sh) → `prep`
-#   COMPACTING  the next clean Stop spawns fleet-compact-send.sh → `compacting`
-#   RESTORED    SessionStart(compact) (refocus-hook.sh) → `restored` reason
-#               `fleet` with the bumped count and ctx `-` (the pane's @ctx_pct is
-#               still the pre-compaction reading, #1441); a compaction the fleet did NOT
-#               start (Claude Code's own auto-compact) → `restored` reason `auto`
-#   NUDGE       a Stop at/over the handoff % → `handoff-nudge` reason `pct`; past
-#               FLEET_COMPACT_MAX at the prep line → reason `cap` (#1316)
+#   RETIRED     the automatic context layer is gone: a Stop on a nearly full pane
+#               whose conf still sets FLEET_AUTO_HANDOFF_PCT / FLEET_COMPACT_PREP_PCT
+#               prints NO decision, stamps no @compact_stage / @handoff_armed and
+#               writes no row; the retired step names (`prep`, `compacting`,
+#               `handoff-nudge`, `hub-warn`, `resumed`) are not accepted
+#   RESTORED    SessionStart(compact) (refocus-hook.sh) → `restored` reason `auto`,
+#               ctx `-` (the pane's @ctx_pct is still the pre-compaction reading,
+#               #1441) — also on a window that still carries a stale
+#               `@compact_stage compacting` from an older release: no count bump
 #   COMPLETE    the handoff cycle's row takes the pre-/clear ctx % + count it
 #               passes (--ctx/--count beat the live pane); the cycle wiring itself
 #               is asserted by fleet-handoff-selftest.sh's key-sequence leg
@@ -19,14 +20,15 @@
 #   ROTATION    over FLEET_LADDER_LOG_MAX_BYTES the ladder log is cut to the newest
 #               rows filling half the cap (header kept) — and handoff-cycle.log gets the SAME cap
 #   DOCTOR      empty/missing log ⇒ PASS 「近 24h 无」; populated ⇒ PASS with the
-#               24h counts (a >24h row excluded); the doctor never writes the log;
-#               a fleet restore with no `resumed` row 5 min on ⇒ WARN (#1441)
+#               24h counts (a >24h row and the retired layer's rows excluded); the
+#               doctor never writes the log; a conf that still sets a retired
+#               knob gets ONE `handoff` WARN naming it, none ⇒ PASS
 # No real tmux server, no gh, no live Claude.
 set -uo pipefail
 
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
-FILES="set-claude-state.sh fleet-hook-conf.sh fleet-lib.sh fleet-client-core.sh fleet-lang.sh fleet-compact-send.sh refocus-hook.sh handoff-latch-reset-hook.sh fleet-ladder-log.sh"
+FILES="set-claude-state.sh fleet-hook-conf.sh fleet-lib.sh fleet-client-core.sh fleet-lang.sh refocus-hook.sh handoff-latch-reset-hook.sh fleet-ladder-log.sh"
 for f in $FILES fleet-doctor.sh fleet-daemon-lib.sh fleet-handoff-cycle.sh; do
   [ -f "$BIN/$f" ] || { printf 'selftest: %s not found\n' "$BIN/$f" >&2; exit 2; }
 done
@@ -53,7 +55,7 @@ fail() { printf 'FAIL %s\n' "$1" >&2; [ -n "${2:-}" ] && printf -- '--- detail -
 conf() {
   { printf 'FLEET_HANDOFF_DEFER_SECS=30\n'
     printf 'FLEET_COMPACT_PREP_PCT=%s\nFLEET_AUTO_HANDOFF_PCT=%s\n' "$1" "$2"
-    printf 'FLEET_COMPACT_MAX=2\n'   # the cap leg below counts to 2, whatever the default
+    printf 'FLEET_COMPACT_MAX=2\n'
   } > "$GCONF"; }
 reset() {
   printf 'session_name\ts1\n@issue\t12\n@claude_state\tdone\nwindow_id\t@1\nwindow_name\twidgets-12\n' > "$OPTS"
@@ -63,7 +65,7 @@ reset() {
 getopt() { awk -F'\t' -v k="$1" '$1 == k { print $2 }' "$OPTS"; }
 penv() { env -i PATH="$WORK/fakepath:/usr/bin:/bin" HOME="$WORK" TMPDIR="$WORK/tmp" \
            TMUX="$WORK/sock,1,0" TMUX_PANE='%9' FLEET_CONF_DIR="$WORK/conf" \
-           FAKE_OPTS="$OPTS" FAKE_SENDLOG="$SENDLOG" FLEET_COMPACT_SEND_GRACE=0 "$@"; }
+           FAKE_OPTS="$OPTS" FAKE_SENDLOG="$SENDLOG" "$@"; }
 stop() { OUT=$(cd "$WORK/widgets-issue-12" && printf '{}' | penv sh "$STATE" 'done' 2>&1); }
 compact_start() {
   OUT=$(cd "$WORK/widgets-issue-12" && printf '{"hook_event_name":"SessionStart","source":"compact"}' \
@@ -71,7 +73,7 @@ compact_start() {
 }
 # row <n> — the n-th data row (1-based), tab-separated.
 row() { grep -v '^#' "$LOG" 2>/dev/null | sed -n "${1}p"; }
-rows() { grep -vc '^#' "$LOG" 2>/dev/null; }
+rows() { [ -f "$LOG" ] || { echo 0; return; }; awk '!/^#/ { n++ } END { print n + 0 }' "$LOG"; }
 # expect <n> <step> <ctx> <count> <reason-glob> — check the n-th row's fields.
 expect() {
   local r; r=$(row "$1")
@@ -86,48 +88,43 @@ expect() {
   case "$e_ep" in ''|*[!0-9]*) fail "row $1 ($2): epoch not numeric" "$r" ;; esac
 }
 
-# ---- PREP ----------------------------------------------------------------------
+# ---- RETIRED: no automatic step is left ----------------------------------------
 conf 70 90
-reset '@ctx_pct=75'
+for pct in 75 92; do
+  reset "@ctx_pct=$pct"
+  stop
+  [ -z "$OUT" ] || fail "RETIRED: a Stop at ${pct}% printed a decision — the automatic layer is gone" "$OUT"
+  [ -z "$(getopt @compact_stage)$(getopt @handoff_armed)$(getopt @ctx_warn)" ] \
+    || fail "RETIRED: a Stop at ${pct}% stamped a ladder option"
+done
+reset '@ctx_pct=92' '@compact_count=2'
 stop
-[ "$(getopt @compact_stage)" = prep ] || fail "PREP: the Stop hook did not stamp prep" "$OUT"
-[ "$(rows)" = 1 ] || fail "PREP: want exactly 1 row, got $(rows)"
-expect 1 prep 75 0 '>= 70%'
-case "$OUT" in '{"decision":"block"'*'RECOVERY MAP'*) : ;; *) fail "PREP: the hook's stdout must still be ONLY its JSON" "$OUT" ;; esac
-[ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ] || fail "PREP: the ladder write leaked onto the hook's stdout" "$OUT"
-st_ok "PREP: the compact-prep Stop writes one prep row (stdout stays the JSON)"
+[ -z "$OUT" ] || fail "RETIRED: a Stop past the old compaction cap printed a decision" "$OUT"
+[ ! -s "$SENDLOG" ] || fail "RETIRED: something was typed into the pane" "$(cat "$SENDLOG")"
+[ "$(rows)" = 0 ] || fail "RETIRED: the Stop hook wrote a ledger row" "$(cat "$LOG" 2>/dev/null)"
+for step in prep compacting handoff-nudge hub-warn resumed; do
+  penv sh "$LADDER" "$step" --pane '%9' --reason x
+done
+[ "$(rows)" = 0 ] || fail "RETIRED: a retired step name still writes a row" "$(cat "$LOG" 2>/dev/null)"
+[ ! -e "$BIN/fleet-compact-send.sh" ] || fail "RETIRED: bin/fleet-compact-send.sh is back"
+st_ok "RETIRED: a Stop past the old lines says nothing, stamps nothing, logs nothing; old step names are refused"
 
-# ---- COMPACTING ----------------------------------------------------------------
-stop
-for _ in $(seq 1 50); do [ "$(rows)" -ge 2 ] && break; sleep 0.1; done
-[ "$(getopt @compact_stage)" = compacting ] || fail "COMPACTING: the sender did not stamp compacting"
-expect 2 compacting 75 0 'map'
-st_ok "COMPACTING: fleet-compact-send.sh writes the compacting row as it types /compact"
-
-# ---- RESTORED (fleet, then auto) ----------------------------------------------
+# ---- RESTORED (auto — also over a stale stamp of the old layer) -----------------
+reset '@ctx_pct=75' '@compact_stage=compacting' '@compact_count=1'
 compact_start
-[ "$(getopt @compact_count)" = 1 ] || fail "RESTORED: count not bumped" "$OUT"
-expect 3 restored - 1 fleet
-reset '@ctx_pct=31' '@compact_count=1'
+[ "$(getopt @compact_count)" = 1 ] || fail "RESTORED: the retired compaction count was bumped" "$OUT"
+[ "$(getopt @compact_stage)" = compacting ] || fail "RESTORED: the stale stage stamp was rewritten" "$OUT"
+expect 1 restored - 1 auto
+[ ! -s "$SENDLOG" ] || fail "RESTORED: a resume was sent after the compaction" "$(cat "$SENDLOG")"
+reset '@ctx_pct=31'
 compact_start
-expect 4 restored - 1 auto
-st_ok "RESTORED: SessionStart(compact) logs fleet (count bumped) and Claude's own auto-compact"
-
-# ---- NUDGE (pct, then cap) -----------------------------------------------------
-reset '@ctx_pct=92'
-stop
-[ "$(getopt @handoff_armed)" = 1 ] || fail "NUDGE: the handoff did not arm" "$OUT"
-expect 5 handoff-nudge 92 0 'pct >= 90%'
-reset '@ctx_pct=75' '@compact_count=2'
-stop
-case "$OUT" in *'compacted in place 2 times'*) : ;; *) fail "NUDGE cap: wrong directive" "$OUT" ;; esac
-expect 6 handoff-nudge 75 2 'cap >= 70%'
-st_ok "NUDGE: the auto-handoff Stop logs pct, and the #1316 cap logs cap with the count"
+expect 2 restored - 0 auto
+st_ok "RESTORED: SessionStart(compact) logs one `auto` row; a stale compacting stamp changes nothing"
 
 # ---- COMPLETE: the cycle's pre-/clear capture beats the zeroed live pane --------
 reset '@ctx_pct=4'
 penv sh "$LADDER" handoff-complete --pane '%9' --socket s1 --ctx 88 --count 2 --reason 'resumed from issue #12'
-expect 7 handoff-complete 88 2 'resumed from issue #12'
+expect 3 handoff-complete 88 2 'resumed from issue #12'
 grep -q 'fleet-ladder-log.sh" handoff-complete' "$BIN/fleet-handoff-cycle.sh" \
   || fail "COMPLETE: fleet-handoff-cycle.sh no longer writes the handoff-complete row"
 st_ok "COMPLETE: handoff-complete carries the ctx % + count captured before the /clear"
@@ -138,7 +135,7 @@ bad=$(grep -v '^#' "$LOG" | awk -F '\t' 'NF != 9 { print; next } { for (i = 1; i
 [ "$(grep -c '^# epoch	time	step	session	pane	window	ctx_pct	count	reason$' "$LOG")" = 1 ] \
   || fail "FIELDS: the column header must be written exactly once"
 # a pane-less, tmux-less write still yields a full row (dashes), never a short one
-env -i PATH=/usr/bin:/bin FLEET_HANDOFF_LOG_DIR="$WORK/bare" sh "$LADDER" prep --reason $'a\tb'
+env -i PATH=/usr/bin:/bin FLEET_HANDOFF_LOG_DIR="$WORK/bare" sh "$LADDER" restored --reason $'a\tb'
 r=$(grep -v '^#' "$WORK/bare/context-ladder.log")
 [ "$(printf '%s' "$r" | awk -F '\t' '{ print NF }')" = 9 ] || fail "FIELDS: a tab in the reason split the row" "$r"
 env -i PATH=/usr/bin:/bin FLEET_HANDOFF_LOG_DIR="$WORK/bare" sh "$LADDER" bogus-step
@@ -167,9 +164,9 @@ st_ok "ROTATION: both logs cut to the newest rows filling half the cap past FLEE
 # ---- DOCTOR --------------------------------------------------------------------
 D="$WORK/doc"; mkdir -p "$D/bin" "$D/conf" "$D/logs"
 cp "$BIN/fleet-doctor.sh" "$BIN/fleet-daemon-lib.sh" "$D/bin/"
-doctor() { env -i LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="$WORK/fakepath:/usr/bin:/bin" HOME="$WORK" FLEET_CONF_DIR="$D/conf" \
-             FAKE_OPTS="$WORK/doc-opts" FAKE_SENDLOG=/dev/null "$@" sh "$D/bin/fleet-doctor.sh" 2>&1 \
-           | grep -E '^ *(PASS|WARN|FAIL) +context '; }
+doctor_all() { env -i LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PATH="$WORK/fakepath:/usr/bin:/bin" HOME="$WORK" FLEET_CONF_DIR="$D/conf" \
+             FAKE_OPTS="$WORK/doc-opts" FAKE_SENDLOG=/dev/null "$@" sh "$D/bin/fleet-doctor.sh" 2>&1; }
+doctor() { doctor_all "$@" | grep -E '^ *(PASS|WARN|FAIL) +context '; }
 line=$(doctor)
 case "$line" in *PASS*'近 24h 无'*) : ;; *) fail "DOCTOR: no log ⇒ PASS 「近 24h 无」" "$line" ;; esac
 [ -e "$D/logs/context-ladder.log" ] && fail "DOCTOR: the doctor must not create the log"
@@ -184,31 +181,37 @@ now=$(date +%s)
 } > "$D/logs/context-ladder.log"
 before=$(cksum < "$D/logs/context-ladder.log")
 line=$(doctor)
-case "$line" in *PASS*'近 24h 压缩 2 次（发起 1）、交接 1 次（提示 1）'*) : ;;
+case "$line" in *PASS*'近 24h 压缩 2 次、交接 1 次'*) : ;;
   *) fail "DOCTOR: populated log ⇒ 24h counts (the >24h row excluded)" "$line" ;; esac
+case "$line" in *'发起'*|*'提示'*) fail "DOCTOR: the retired layer's rows must not be counted" "$line" ;; esac
 [ "$(cksum < "$D/logs/context-ladder.log")" = "$before" ] || fail "DOCTOR: the doctor wrote the log"
 line=$(doctor FLEET_HANDOFF_LOG_DIR="$WORK/nowhere")
 case "$line" in *PASS*'近 24h 无'*) : ;; *) fail "DOCTOR: FLEET_HANDOFF_LOG_DIR must steer the read" "$line" ;; esac
 st_ok "DOCTOR: context row PASSes — 「近 24h 无」 when empty, 24h counts when not, read-only"
 
-# ---- DOCTOR: a fleet compaction nobody resumed WARNs (issue #1441) --------------
+# ---- DOCTOR: an old `restored fleet` row with no `resumed` row never WARNs --------
 { printf '# epoch\ttime\tstep\tsession\tpane\twindow\tctx_pct\tcount\treason\n'
   printf '%s\tt\trestored\ts1\t%%9\tw9\t-\t1\tfleet\n' $(( now - 3000 ))
   printf '%s\tt\tresumed\ts1\t%%9\tw9\t30\t1\tmod\n' $(( now - 2990 ))
   printf '%s\tt\trestored\ts1\t%%7\tw7\t-\t1\tfleet\n' $(( now - 900 ))
-  printf '%s\tt\trestored\ts1\t%%8\tw8\t-\t1\tauto\n' $(( now - 900 ))
 } > "$D/logs/context-ladder.log"
 line=$(doctor)
-case "$line" in *WARN*'1 次压缩后没有续跑'*'s1:w7'*) : ;;
-  *) fail "DOCTOR: a fleet restore with no resumed row after 5 min must WARN (auto restores never)" "$line" ;; esac
-line=$(doctor FLEET_COMPACT_RESUME=0)
-case "$line" in *PASS*) : ;; *) fail "DOCTOR: FLEET_COMPACT_RESUME=0 must not WARN" "$line" ;; esac
-printf '%s\tt\tresumed\ts1\t%%7\tw7\t30\t1\tlate:mod\n' $(( now - 890 )) >> "$D/logs/context-ladder.log"
-line=$(doctor)
-case "$line" in *PASS*) : ;; *) fail "DOCTOR: a resumed row (a late resend, #1572; a skip too) settles the restore" "$line" ;; esac
-grep -v resumed "$D/logs/context-ladder.log" > "$D/logs/x" && mv "$D/logs/x" "$D/logs/context-ladder.log"
-line=$(doctor)
-case "$line" in *PASS*) : ;; *) fail "DOCTOR: a ledger with no resumed row yet (pre-#1441) must not WARN" "$line" ;; esac
-st_ok "DOCTOR: an unresumed fleet compaction WARNs; resumed / off / pre-#1441 ledger PASS"
+case "$line" in *PASS*) : ;; *) fail "DOCTOR: the resume sender is retired — an unresumed old row must not WARN" "$line" ;; esac
+st_ok "DOCTOR: rows of the retired resume sender are read as history, never a WARN"
+
+# ---- DOCTOR: a conf that still sets a retired knob is told so, once -------------
+hrow() { doctor_all | grep -E '^ *(PASS|WARN|FAIL) +handoff ' | grep -E 'retired|manual'; }
+line=$(hrow)
+case "$line" in *PASS*'manual'*) : ;; *) fail "DOCTOR: no retired knob set ⇒ one PASS handoff row" "$line" ;; esac
+printf 'FLEET_HOST=1\nFLEET_AUTO_HANDOFF_PCT=80\n' > "$D/conf/fleet.conf"
+mkdir -p "$D/conf/fleets/s1"; printf 'FLEET_COMPACT_PREP_PCT=60\n' > "$D/conf/fleets/s1/conf"
+line=$(hrow)
+[ "$(printf '%s\n' "$line" | wc -l | tr -d ' ')" = 1 ] || fail "DOCTOR: the retired-knob notice must be ONE row" "$line"
+case "$line" in *WARN*'ignored'*'FLEET_AUTO_HANDOFF_PCT=80'*'FLEET_COMPACT_PREP_PCT=60'*) : ;;
+  *) fail "DOCTOR: a conf that still sets FLEET_AUTO_HANDOFF_PCT=80 must get one WARN naming it as ignored" "$line" ;; esac
+printf 'FLEET_HOST=1\n# retired #auto-context: FLEET_AUTO_HANDOFF_PCT=80\n' > "$D/conf/fleet.conf"; rm -f "$D/conf/fleets/s1/conf"
+line=$(hrow)
+case "$line" in *PASS*) : ;; *) fail "DOCTOR: once migrate commented the line out the row is PASS again" "$line" ;; esac
+st_ok "DOCTOR: a still-set retired knob ⇒ one handoff WARN naming it; commented out ⇒ PASS"
 
 printf 'context-ladder-selftest: all legs PASS\n'
