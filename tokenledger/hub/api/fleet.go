@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -544,9 +546,9 @@ func (s *Server) buildFleetSessions(req *http.Request, p fleetPrincipal) (map[st
 	// wins the timestamp, any online fleet makes the machine online, and the
 	// session count is this answer's rows on it.
 	nodes := map[string]*FleetNode{}
-	// The validator's inputs (claude-fleet#1481); the tokens moved too
-	// (claude-fleet#3377), so a session's count is never held behind a 304.
-	var latest time.Time
+	// Beside the validator's digest (claude-fleet#1481, fleetSessionsETag);
+	// the tokens moved too (claude-fleet#3377), so a session's count is never
+	// held behind a 304.
 	lost := 0
 	var tokens int64
 	used, err := s.Store.PoolUsageByWorker(now.UTC().Truncate(24 * time.Hour))
@@ -591,9 +593,6 @@ func (s *Server) buildFleetSessions(req *http.Request, p fleetPrincipal) (map[st
 			n.Sessions = nil
 			n.SessionsUnknown = append(n.SessionsUnknown, r.OSUser+"/"+r.Name)
 		}
-		if r.ObservedAt.After(latest) {
-			latest = r.ObservedAt
-		}
 		if views[i].Availability == "lost" {
 			lost++
 		}
@@ -633,7 +632,7 @@ func (s *Server) buildFleetSessions(req *http.Request, p fleetPrincipal) (map[st
 	}
 	sort.Slice(nodeList, func(a, b int) bool { return nodeList[a].MachineName < nodeList[b].MachineName })
 	res := map[string]any{"machines": hosts, "count": len(out), "sessions": out, "nodes": nodeList,
-		"etag": fleetSessionsETag(latest, len(out), lost, tokens)}
+		"etag": fleetSessionsETag(fleetSessionsDigest(out, nodeList, hosts), len(out), lost, tokens)}
 	// The one session list (A4G2): the caller's own records and sessions, as the
 	// console and the ⌘P panel both draw it — a person's own (their own rows), or
 	// everything at the operator's door; never an admin's everyone's view.
@@ -663,16 +662,96 @@ func boardOwner(ctx context.Context, p fleetPrincipal) (string, bool) {
 }
 
 // fleetSessionsETag is the validator of one fleet_sessions answer
-// (claude-fleet#1481): the newest heartbeat behind it, the row count, how
-// many rows are on a lost machine and, when any, the rows' pool tokens today
-// (claude-fleet#3377 — none ⇒ the tag as before). Any heartbeat moves it, so a poller that
-// sends it back as If-None-Match gets 304 exactly while no node has reported
-// since — the sidebar can ask every 2 s without pulling the list each time.
-func fleetSessionsETag(latest time.Time, rows, lost int, tokens int64) string {
+// (claude-fleet#1481): a digest of what a reader of the list can see
+// (fleetSessionsDigest), then the row count, how many rows are on a lost
+// machine and, when any, the rows' pool tokens today (claude-fleet#3377) —
+// those three are in the digest too, and stay beside it so a log line reads.
+//
+// It used to lead with the newest heartbeat's milliseconds, so every beat of
+// every visible login moved it: a poller that sent it back never got a 304 and
+// a long poll never held (BREAK-IT hubsess-validator-beats). A heartbeat that
+// only says "still here" no longer moves it. A validator of the old form names
+// no answer of this one, so a node that holds one is answered in full once.
+func fleetSessionsETag(digest string, rows, lost int, tokens int64) string {
 	if tokens > 0 {
-		return fmt.Sprintf("\"%d-%d-%d-%d\"", latest.UnixMilli(), rows, lost, tokens)
+		return fmt.Sprintf("\"s%s-%d-%d-%d\"", digest, rows, lost, tokens)
 	}
-	return fmt.Sprintf("\"%d-%d-%d\"", latest.UnixMilli(), rows, lost)
+	return fmt.Sprintf("\"s%s-%d-%d\"", digest, rows, lost)
+}
+
+// fleetSessionsUnseen are the worker fields no reader of the list draws: a
+// session's memory readings (the node's park census, RBQG), which move on
+// every beat of a working session. They still travel in the answer.
+var fleetSessionsUnseen = map[string][]string{"park": {"rss_mb", "saved_mb"}}
+
+// fleetSessionsDigest is what the validator says about the rows and the
+// machine lines: every field of every session and machine as the answer
+// carries it, EXCEPT what only says the node is still reporting —
+//
+//   - age_sec, always: it is the clock's, not the node's;
+//   - observed_at of a row or machine that is heard (online · maintenance ·
+//     disabled): no list draws it — the status word is what a reader sees, and
+//     the word is in the digest. Once the machine is lost, when it was last
+//     heard is what a reader is told about it (the machine line's `seen`), and
+//     it no longer moves: it is covered;
+//   - fleetSessionsUnseen.
+//
+// So the digest moves when a session appears, goes, changes state, words,
+// title, placement or tokens, or a machine changes its status word or count —
+// and stands while the nodes merely beat.
+func fleetSessionsDigest(sessions []FleetSession, nodes []FleetNode, machines []string) string {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	heard := func(at time.Time, availability string) time.Time {
+		if availability == "lost" {
+			return at
+		}
+		return time.Time{}
+	}
+	for _, s := range sessions { // s is a copy: the answer's row is untouched
+		s.ObservedAt, s.AgeSec = heard(s.ObservedAt, s.Availability), 0
+		s.Worker = fleetSessionsSeen(s.Worker)
+		_ = enc.Encode(s)
+	}
+	_ = enc.Encode(len(sessions))
+	for _, n := range nodes {
+		n.ObservedAt, n.AgeSec = heard(n.ObservedAt, n.Availability), 0
+		_ = enc.Encode(n)
+	}
+	_ = enc.Encode(machines)
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// fleetSessionsSeen is w without fleetSessionsUnseen — w itself when it
+// carries none of them, a shallow copy otherwise.
+func fleetSessionsSeen(w map[string]any) map[string]any {
+	var out map[string]any
+	for field, drop := range fleetSessionsUnseen {
+		in, ok := w[field].(map[string]any)
+		if !ok {
+			continue
+		}
+		kept := make(map[string]any, len(in))
+		for k, v := range in {
+			if !hasString(drop, k) {
+				kept[k] = v
+			}
+		}
+		if len(kept) == len(in) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]any, len(w))
+			for k, v := range w {
+				out[k] = v
+			}
+		}
+		out[field] = kept
+	}
+	if out == nil {
+		return w
+	}
+	return out
 }
 
 // etagMatches reports whether an If-None-Match header names tag (or `*`).

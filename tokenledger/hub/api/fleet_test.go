@@ -459,8 +459,9 @@ func TestFleetConfigPage(t *testing.T) {
 }
 
 // fleet_sessions carries a validator (claude-fleet#1481): the same answer
-// twice is a 304 for a poller that sends the ETag back, and any heartbeat
-// moves it.
+// twice is a 304 for a poller that sends the ETag back, and a heartbeat that
+// changes a row moves it (one that changes nothing a list draws does not:
+// fleet_sessions_validator_test.go).
 func TestFleetSessionsETag(t *testing.T) {
 	h := newFleetHarness(t)
 	a := connectFakeNode(t, h, "mac-d", false)
