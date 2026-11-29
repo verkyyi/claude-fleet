@@ -6909,9 +6909,9 @@ drill_park_drops_dialog() {
 drill_park_all_origins() {
   CAP=60; local t0 out
   t0=$(now)
-  # class Lean (what a parked window costs while it waits) is park-holds-procs' and
-  # park-wake-unseen's: its legs wait out real seconds and are no part of this bound
-  out=$(python3 "$BIN/fleet-park-selftest.py" Park NativeReady 2>&1) || { WHY="$out"; return 1; }
+  # what a parked window costs while it waits is fleet-park-lean-selftest.py's
+  # (park-holds-procs, park-wake-unseen): its legs wait out real seconds
+  out=$(python3 "$BIN/fleet-park-selftest.py" 2>&1) || { WHY="$out"; return 1; }
   SECS=$(since "$t0")
   WHAT='所有来源共用停放器：同一窗口与身份，真实进程退出后同会话接回；草稿、后台任务、旧外壳不停'
 }
@@ -7195,7 +7195,7 @@ drill_wake_timeout() {
 drill_park_holds_procs() {
   CAP=60; local t0 out
   t0=$(now)
-  out=$(python3 "$BIN/fleet-park-selftest.py" Lean.test_parked_window_keeps_no_guard_and_forks_nothing 2>&1) || { WHY="$out"; return 1; }
+  out=$(python3 "$BIN/fleet-park-lean-selftest.py" Lean.test_parked_window_keeps_no_guard_and_forks_nothing 2>&1) || { WHY="$out"; return 1; }
   grep -q 'nostop_stop' "$BIN/fleet-session-wrap.sh" \
     || { WHY="fleet-session-wrap.sh park_hold no longer stops the Ctrl+Z guard"; return 1; }
   SECS=$(since "$t0")
@@ -7205,8 +7205,9 @@ drill_park_holds_procs() {
 drill_park_wake_unseen() {
   CAP=60; local t0 out
   t0=$(now)
-  out=$(python3 "$BIN/fleet-park-selftest.py" Lean.test_wake_stamp_past_the_hot_window_is_poked \
-        Lean.test_unpoked_wake_stamp_is_found_by_the_safety_poll Park.test_idle_page_wakes_off_the_gate_dir_not_the_slow_poll 2>&1) \
+  out=$(python3 "$BIN/fleet-park-lean-selftest.py" Lean.test_wake_stamp_past_the_hot_window_is_poked \
+        Lean.test_unpoked_wake_stamp_is_found_by_the_safety_poll 2>&1) \
+    && out=$(python3 "$BIN/fleet-park-selftest.py" Park.test_idle_page_wakes_off_the_gate_dir_not_the_slow_poll 2>&1) \
     || { WHY="$out"; return 1; }
   SECS=$(since "$t0")
   WHAT='晚到的 @park_wake 由门的 wake_poke 立刻送到接回页；不会 poke 的旧门由页面的慢轮询兜住'
