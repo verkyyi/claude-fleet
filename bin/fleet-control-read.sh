@@ -1,7 +1,10 @@
 #!/bin/bash
 # Private, noninteractive adapter for fleet_control.py. All inputs are argv.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+# dirname with no process: `capacity` runs every 20 s per login, twice through
+# this line (fleet_job_guard re-execs the script under its lock)
+case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
+BIN="$(cd "${BIN:-/}" && pwd)"
 if [ "${1:-}" = capacity ]; then
   . "$BIN/fleet-job-lib.sh" || exit 1
   fleet_job_guard capacity "$@"
@@ -617,17 +620,41 @@ for line in sys.stdin:
     gmax="${FLEET_GLOBAL_MAX_SESSIONS:-0}"
     case "$gmax" in ''|*[!0-9]*) gmax=0 ;; esac
     admit=true; why=''; room=''
+    # The gate and the room below ask the machine the same things — its memory,
+    # a session's cost (a ps over every process), the reservations — and each
+    # used to ask for itself: three passes, ~170 processes a read, every 20 s
+    # per login. They are taken ONCE here and handed down through the gate's
+    # own seams (fleet-lib.sh: _FLEET_ADMIT_PRE_*, never exported). Only within
+    # this one read: nothing is kept for the next, and a spawn asks the gate
+    # itself, live. An unreadable reading is left unset — asked again below,
+    # as before.
+    if [ "${FLEET_ADMIT:-1}" != 0 ]; then
+      # one clock for the read too (bash 3.2 has no EPOCHSECONDS: every reading
+      # off machine.json and both books asked `date` for themselves)
+      [ -n "${EPOCHSECONDS:-}" ] || EPOCHSECONDS=$(date +%s 2>/dev/null)
+      _FLEET_ADMIT_PRE_MEM=$(fleet_mem_probe 2>/dev/null)
+      _FLEET_ADMIT_PRE_TOTAL=$(fleet_mem_total_mb 2>/dev/null)
+      if [ -n "$_FLEET_ADMIT_PRE_MEM" ] && [ -n "$_FLEET_ADMIT_PRE_TOTAL" ]; then
+        _FLEET_ADMIT_PRE_COST=$(_fleet_session_cost 2>/dev/null)
+        _FLEET_ADMIT_PRE_ROWS=$(_fleet_admit_rows 2>/dev/null)
+        [ -n "$_FLEET_ADMIT_PRE_ROWS" ] || _FLEET_ADMIT_PRE_ROWS=-
+        _FLEET_ADMIT_PRE_INFLIGHT=$(fleet_inflight_count 2>/dev/null)
+      fi
+    fi
     if why=$(fleet_machine_admit --short 2>/dev/null); then why=''
     else admit=false; why="${why#暂停开新：}"; fi
     # With the gate admitting, room is what it admits (issue #3479): at normal
     # pressure the one-more estimate is advice, so a room below 1 the gate
     # still admits through is not «full» to the hub.
     if [ "${FLEET_ADMIT:-1}" != 0 ]; then
-      hr=$(fleet_machine_headroom 2>/dev/null) && room="${hr%% *}" || hr=''
+      # the room AFTER the gate: its hold file (the hysteresis) is the gate's to
+      # make or clear, so this pass is the arithmetic again, on the same readings
+      _fleet_mem_fields "${_FLEET_ADMIT_PRE_MEM:-}"
+      hr=$(fleet_machine_headroom "${_fleet_mf_avail:-}" 2>/dev/null) && room="${hr%% *}" || hr=''
       [ "$admit" = true ] && [ -n "${hr:-}" ] && room=$(fleet_admit_room_advised "$hr" 2>/dev/null || printf '%s' "$room")
       case "$room" in ''|*[!0-9]*) room='' ;; esac
     fi
-    why=$(printf '%s' "$why" | sed 's/[\\"]/\\&/g')
+    case "$why" in *[\\\"]*) why=$(printf '%s' "$why" | sed 's/[\\"]/\\&/g') ;; esac
     printf '{"sessions":%d,"max_sessions":%d,"admit":%s' "$(fleet_session_count)" "$gmax" "$admit"
     [ -n "$why" ] && printf ',"admit_why":"%s"' "$why"
     [ -n "$room" ] && printf ',"room":%d' "$room"
