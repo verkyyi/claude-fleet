@@ -169,6 +169,37 @@ ST_OPTS
   } > "$_st_dir/tmux" || return 1
   chmod +x "$_st_dir/tmux"
 }
+# st_exec_counter <dir>: the fork-budget counter — <dir> gets one name per command
+# on PATH, each a link to a shim that appends its own name to $CNT_LOG and execs
+# the real one. Run the measured command as
+#   CNT_LOG=<file> CNT_DIR=<dir> PATH="<dir>:$PATH" <cmd>
+# and count the lines of <file>. It counts an EXEC resolved through PATH: a `$(…)`
+# or pipeline subshell that runs only builtins and functions forks unseen, and so
+# does a command called by an absolute path.
+st_exec_counter() {
+  mkdir -p "$1" || return 1
+  cat > "$1/.count" <<'ST_COUNT' || return 1
+#!/bin/sh
+n=${0##*/}; echo "$n" >> "$CNT_LOG"
+IFS=:
+for d in $PATH; do
+  [ "$d" = "$CNT_DIR" ] && continue
+  [ -x "$d/$n" ] && [ ! -d "$d/$n" ] && exec "$d/$n" "$@"
+done
+exit 127
+ST_COUNT
+  chmod +x "$1/.count" || return 1
+  python3 - "$1" <<'ST_COUNT_PY'
+import os, sys
+cnt = sys.argv[1]; seen = set()
+for d in os.environ["PATH"].split(":"):
+    if not os.path.isdir(d) or os.path.realpath(d) == os.path.realpath(cnt): continue
+    for f in os.listdir(d):
+        p = os.path.join(d, f)
+        if f in seen or f.startswith(".") or os.path.isdir(p) or not os.access(p, os.X_OK): continue
+        seen.add(f); os.symlink(os.path.join(cnt, ".count"), os.path.join(cnt, f))
+ST_COUNT_PY
+}
 st_fake_gh() {
   mkdir -p "$1" || return 1
   printf '#!/bin/sh\nexit 1\n' > "$1/gh" || return 1
