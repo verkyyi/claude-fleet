@@ -75,13 +75,32 @@ function signV3({ method, host, path, query, action, version, ak, sk, stsToken, 
   return { headers, canonicalQuery, canonicalRequest };
 }
 
+// One network call, asked up to 3 times. Only a request that got NO answer is
+// asked again (fetch threw: DNS, reset, or 20 s without an answer — one such
+// error after 4 s reddened a whole train); an HTTP answer of any status is
+// returned as it is, so a refusal is still red at once. `request()` builds
+// [url, init] anew each time: a signed call gets a fresh nonce and date. The
+// last error is thrown unchanged — `fetch failed` stays `fetch failed`.
+async function fetchRetry(request, { tries = 3, timeoutMs = 20000, waitMs = 3000, fetchFn = fetch, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  for (let n = 1; ; n++) {
+    const [url, init] = request();
+    try {
+      return await fetchFn(url, { ...(init || {}), signal: AbortSignal.timeout(timeoutMs) });
+    } catch (e) {
+      if (n >= tries) throw e;
+      console.log(`::warning::${new URL(url).host}: ${e.message} (try ${n} of ${tries}) — retrying in ${(n * waitMs) / 1000}s`);
+      await sleep(n * waitMs);
+    }
+  }
+}
+
 async function githubOidcToken() {
   const url = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
   const bearer = process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   if (!url || !bearer) {
     throw new Error('no GitHub OIDC request env — the job lacks `permissions: id-token: write`');
   }
-  const r = await fetch(`${url}&audience=${pct(AUDIENCE)}`, { headers: { authorization: `bearer ${bearer}` } });
+  const r = await fetchRetry(() => [`${url}&audience=${pct(AUDIENCE)}`, { headers: { authorization: `bearer ${bearer}` } }]);
   if (!r.ok) throw new Error(`GitHub OIDC token request: HTTP ${r.status}`);
   const j = await r.json();
   if (!j.value) throw new Error('GitHub OIDC token response has no value');
@@ -99,8 +118,9 @@ function oidcClaims(jwt) {
 }
 
 async function assumeRoleWithOidc({ region, roleArn, providerArn, oidcToken, durationSeconds = 900 }) {
-  // AssumeRoleWithOIDC is anonymous (unsigned). No retry: no STS ⇒ red.
-  const body = new URLSearchParams({
+  // AssumeRoleWithOIDC is anonymous (unsigned). An answer is never asked again
+  // (no STS ⇒ red); only a request that got none is (fetchRetry).
+  const form = () => new URLSearchParams({
     Action: 'AssumeRoleWithOIDC',
     Version: '2015-04-01',
     Format: 'JSON',
@@ -111,11 +131,11 @@ async function assumeRoleWithOidc({ region, roleArn, providerArn, oidcToken, dur
     RoleSessionName: `gha-${process.env.GITHUB_RUN_ID || 'local'}-${process.env.GITHUB_RUN_ATTEMPT || '0'}`.slice(0, 64),
     DurationSeconds: String(durationSeconds),
   });
-  const r = await fetch(`https://sts.${region}.aliyuncs.com/`, {
+  const r = await fetchRetry(() => [`https://sts.${region}.aliyuncs.com/`, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body,
-  });
+    body: form(),
+  }]);
   const j = await r.json().catch(() => ({}));
   if (!r.ok || !j.Credentials) {
     const e = new Error(`AssumeRoleWithOIDC: HTTP ${r.status} ${j.Code || ''} ${j.Message || ''}`.trim());
@@ -143,8 +163,27 @@ async function describeUserKubeconfig({ region, cluster, minutes, creds }) {
   return j; // { config, expiration }
 }
 
-function selftest() {
+async function selftest() {
   const assert = require('assert');
+  // fetchRetry: no answer ⇒ asked again (a new request each time), 3 times at
+  // most, the last error unchanged; an HTTP answer — any status — is not retried.
+  {
+    const quiet = console.log; console.log = () => {};
+    try {
+      const waits = []; const sleep = async (ms) => { waits.push(ms); };
+      let asked = 0; let built = 0;
+      const req = () => { built++; return ['https://sts.example/', { method: 'POST' }]; };
+      const flaky = async (url, init) => { asked++; assert.ok(init.signal); assert.strictEqual(init.method, 'POST'); if (asked < 3) throw new TypeError('fetch failed'); return { ok: true, status: 200 }; };
+      assert.strictEqual((await fetchRetry(req, { fetchFn: flaky, sleep })).status, 200);
+      assert.deepStrictEqual([asked, built, waits], [3, 3, [3000, 6000]]);
+      asked = 0;
+      await assert.rejects(fetchRetry(req, { fetchFn: async () => { asked++; throw new TypeError('fetch failed'); }, sleep }), /^TypeError: fetch failed$/);
+      assert.strictEqual(asked, 3);
+      asked = 0;
+      assert.strictEqual((await fetchRetry(req, { fetchFn: async () => { asked++; return { ok: false, status: 503 }; }, sleep })).status, 503);
+      assert.strictEqual(asked, 1);
+    } finally { console.log = quiet; }
+  }
   assert.strictEqual(pct("a b!'()*~"), 'a%20b%21%27%28%29%2A~');
   const args = {
     method: 'GET', host: 'cs.cn-shenzhen.aliyuncs.com', path: '/k8s/c1/user_config',
@@ -186,4 +225,4 @@ if (require.main === module) {
   main().catch((e) => { console.error(`::error::hub-kubeconfig oidc: ${e.message}`); process.exit(1); });
 }
 
-module.exports = { signV3, pct, oidcClaims, parseArgs, githubOidcToken, assumeRoleWithOidc };
+module.exports = { signV3, pct, oidcClaims, parseArgs, githubOidcToken, assumeRoleWithOidc, fetchRetry };

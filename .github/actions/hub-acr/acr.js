@@ -21,7 +21,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { githubOidcToken, assumeRoleWithOidc, oidcClaims, signV3 } = require('../hub-kubeconfig/oidc.js');
+const { githubOidcToken, assumeRoleWithOidc, oidcClaims, signV3, fetchRetry } = require('../hub-kubeconfig/oidc.js');
 
 const ACCOUNT = '1720148580188583';
 const REGION = 'cn-shenzhen';
@@ -64,14 +64,15 @@ function mergeDockerConfig(existing, user, pass) {
 
 async function getAuthorizationToken(creds) {
   const host = `cr.${REGION}.aliyuncs.com`;
-  const { headers } = signV3({
+  // signed anew for each try (a fresh nonce and date); only a request that got
+  // no answer is asked again — ../hub-kubeconfig/oidc.js fetchRetry
+  const r = await fetchRetry(() => [`https://${host}/tokens`, { headers: signV3({
     method: 'GET', host, path: '/tokens', query: {},
     action: 'GetAuthorizationToken', version: '2016-06-07',
     ak: creds.AccessKeyId, sk: creds.AccessKeySecret, stsToken: creds.SecurityToken,
     date: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
     nonce: crypto.randomUUID(),
-  });
-  const r = await fetch(`https://${host}/tokens`, { headers });
+  }).headers }]);
   const j = await r.json().catch(() => ({}));
   const d = j.data || {};
   if (!r.ok || !d.authorizationToken) {

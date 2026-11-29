@@ -1131,7 +1131,11 @@ jobs:
     # pushed once per text as <repo>:<tools-tag.sh> from here — outside CN, where
     # GitHub's release assets and dl.k8s.io download (issue #3855). Already there
     # = a look and nothing pushed, the usual case. From board on, beside the
-    # tests (issue #3867): a tools layer deploys nothing.
+    # tests (issue #3867): a tools layer deploys nothing. The registry is across
+    # the Pacific from this runner: a look that got no answer is NOT "the tag is
+    # new" (that rebuilt an unchanged layer and hung its push for the job's 30
+    # minutes) — only the registry's own `not found` builds; every call has its
+    # own timeout and is tried 3 times, and no answer at all is red, said as such.
     name: node tools
     needs: board
     if: needs.board.outputs.skip == 'false' && needs.board.outputs.drill != 'true' && vars.NODE_IMAGE_REPO != ''
@@ -1162,13 +1166,42 @@ jobs:
         id: tools
         run: |
           tag=$(bash extras/managed-node/tools-tag.sh)
-          if ! docker buildx imagetools inspect "$REPO:$tag" >/dev/null 2>&1; then
-            docker buildx build --platform linux/amd64 --target tools --provenance=false --sbom=false --push -t "$REPO:$tag" extras/managed-node
+          # there (exit 0) · absent (exit 1 AND buildx's own line, whole and exact:
+          # `ERROR: <ref>: not found`) · anything else — a timeout, a reset, a 5xx,
+          # a refused login, words this does not know — is "could not ask"
+          have=
+          for try in 1 2 3; do
+            rc=0; err=$(timeout -k 5 60 docker buildx imagetools inspect "$REPO:$tag" 2>&1 >/dev/null) || rc=$?
+            if [ "$rc" -eq 0 ]; then have=yes; break; fi
+            if [ "$rc" -eq 1 ] && printf '%s\n' "$err" | grep -Fxq "ERROR: $REPO:$tag: not found"; then have=no; break; fi
+            [ "$rc" -ne 124 ] || err='no answer in 60s'
+            echo "::warning::node tools: could not ask the registry for $REPO:$tag (try $try of 3, exit $rc): $(printf '%s' "$err" | tail -n 1)"
+            [ "$try" -lt 3 ] || break
+            sleep $((try * 15))
+          done
+          [ -n "$have" ] || { echo "::error::node tools: the registry could not be reached — 3 looks for $REPO:$tag got no answer, so whether the tag is there is unknown; nothing was built or pushed"; exit 1; }
+          if [ "$have" = no ]; then
+            # a healthy build + push is about a minute; a retry pushes from the builder's cache
+            ok=
+            for try in 1 2 3; do
+              rc=0; timeout -k 10 360 docker buildx build --platform linux/amd64 --target tools --provenance=false --sbom=false --push -t "$REPO:$tag" extras/managed-node || rc=$?
+              if [ "$rc" -eq 0 ]; then ok=1; break; fi
+              [ "$try" -lt 3 ] || break
+              echo "::warning::node tools: the push of $REPO:$tag failed (try $try of 3, exit $rc; 124 = no end in 360s) — retrying in $((try * 20))s"
+              sleep $((try * 20))
+            done
+            [ -n "$ok" ] || { echo "::error::node tools: could not build and push $REPO:$tag in 3 tries (the last: exit $rc; 124 = no end in 360s)"; exit 1; }
             note='pushed'
           else
             note='already there'
           fi
-          digest=$(docker buildx imagetools inspect "$REPO:$tag" --format '{{json .Manifest}}' | jq -r .digest)
+          digest=
+          for try in 1 2 3; do
+            digest=$(timeout -k 5 60 docker buildx imagetools inspect "$REPO:$tag" --format '{{json .Manifest}}' | jq -r .digest) || digest=
+            case "$digest" in (sha256:*) break ;; esac
+            [ "$try" -lt 3 ] || break
+            sleep $((try * 15))
+          done
           case "$digest" in (sha256:*) ;; (*) echo "::error::cannot read the digest of $REPO:$tag"; exit 1 ;; esac
           printf 'tag=%s\ndigest=%s\n' "$tag" "$digest" >> "$GITHUB_OUTPUT"
           echo "### 节点镜像工具层 \`$tag\`（$note）: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
