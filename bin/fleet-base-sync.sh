@@ -44,7 +44,29 @@
 # a managed login adds the repos its person's other machines host (only adds,
 # throttled, its own record); see that script.
 #
-# ON BY DEFAULT for every fleet, like the collector — cost is one `fetch`/tick,
+# A QUIET REPO COSTS ONE `git ls-remote` A TICK. The mover's fetch + pull is two
+# trips to the remote and — with the lease around them — some twenty commands, for
+# a base that almost never moved: nine hosted repos were ~170 commands (more with
+# git's own children) every 60 s on a managed Mac, each tick saying nine times
+# «already current» (2026-11-29). So before anything else a repo is asked ONE
+# question — `git ls-remote origin 'refs/heads/*' 'refs/tags/*'`, every ref a fetch
+# would mirror — and the tick says «already current» without moving anything when
+# ALL of these hold (repo_quiet):
+#   · the answer is byte for byte the one the last full sync of THIS checkout saw
+#     (kept beside the refs it describes: $FLEET_MAIN/.git/fleet-base-sync, written
+#     only after a pull that succeeded) — nothing on the remote has moved, so a
+#     fetch would fetch nothing;
+#   · the checkout is on $BASE (.git/HEAD) at the commit that sync left it on, and
+#     that commit is the remote's tip of $BASE — so a pull would move nothing;
+#   · nobody holds the land lease (a base-mover is at work: the old road answers);
+#   · that full sync is younger than FLEET_BASE_SYNC_FULL_SECS (3600): the full
+#     fetch + pull still runs hourly whatever the remote says.
+# Anything else — a ref moved, no record yet, an unreadable answer, a side branch,
+# --dry-run — is the mover below, unchanged, plus the record. The cadence is the
+# same 60 s and the question is asked of the remote itself, so a base is exactly
+# as current as before. FLEET_BASE_SYNC_QUIET=0 is the old tick (the rollback).
+#
+# ON BY DEFAULT for every fleet, like the collector — cost is one `ls-remote`/tick,
 # no gh, no LLM (opt out per fleet with FLEET_BASE_SYNC=0). `--dry-run` prints
 # "would ff $MAIN <old>..<new>" without moving the base (it fetches to learn the
 # remote tip but never pulls, takes no lease, and bypasses the disk gate).
@@ -52,6 +74,9 @@
 # Env knobs (all per-fleet, in $FLEET_CONF_DIR/<session>.conf or global fleet.conf):
 #   FLEET_BASE_SYNC             0 to disable for this fleet          (default 1/on)
 #   FLEET_BASE_SYNC_LEASE_TTL   land-lease lifetime, seconds         (default 120)
+#   FLEET_BASE_SYNC_QUIET       0 = fetch + pull every repo every tick (default 1)
+#   FLEET_BASE_SYNC_FULL_SECS   a quiet repo still gets the full fetch + pull this
+#                               often, seconds                       (default 3600)
 #   FLEET_LAND_LEASE_DIR        SHARED land-lease dir (with the cleaner + landers)
 #                                                     (default ~/.claude/leases)
 #   LAND_LEASE_DIR             per-tool override of the lease dir (tests)
@@ -104,8 +129,78 @@ LEASE_TTL="${FLEET_BASE_SYNC_LEASE_TTL:-120}"
 # daemon and the cleaner contend for the SAME land-<slug>.lock in production.
 LEASE_DIR="${LAND_LEASE_DIR:-${FLEET_LAND_LEASE_DIR:-$HOME/.claude/leases}}"
 
+QUIET="${FLEET_BASE_SYNC_QUIET:-1}"
+FULL_SECS="${FLEET_BASE_SYNC_FULL_SECS:-3600}"; case "$FULL_SECS" in ''|*[!0-9]*) FULL_SECS=3600 ;; esac
+
 # All progress goes to stderr — a daemon's stdout is /dev/null; stderr is the log.
-log() { printf '%s fleet-base-sync: %s\n' "$(date '+%H:%M:%S' 2>/dev/null || echo '--:--:--')" "$*" >&2; }
+# ONE `date` a tick: a line's clock is that reading plus the shell's own $SECONDS
+# (a `date` per line was a process per repo per tick). NOW_E is the same reading.
+NOW_E=0 _LOG_T0=''
+_log_t=$(date '+%s %H:%M:%S' 2>/dev/null)
+case "$_log_t" in
+  *[!0-9]*' '[0-9][0-9]:[0-9][0-9]:[0-9][0-9]) ;;
+  [0-9]*' '[0-9][0-9]:[0-9][0-9]:[0-9][0-9])
+    NOW_E=${_log_t%% *}; _log_t=${_log_t#* }
+    _LOG_T0=$(( 10#${_log_t%%:*} * 3600 + 10#${_log_t:3:2} * 60 + 10#${_log_t##*:} - SECONDS )) ;;
+esac
+log() {
+  local t='--:--:--' s
+  if [ -n "$_LOG_T0" ]; then
+    s=$(( (_LOG_T0 + SECONDS) % 86400 ))
+    printf -v t '%02d:%02d:%02d' $(( s / 3600 )) $(( s % 3600 / 60 )) $(( s % 60 ))
+  fi
+  printf '%s fleet-base-sync: %s\n' "$t" "$*" >&2
+}
+
+# --- is there anything to do for this repo? (the header's «a quiet repo») ----------
+# repo_quiet <main> <base> <repo> — rc 0: nothing on the remote moved since this
+# checkout's last full sync and the checkout still sits where that sync left it;
+# RQ_OLD = its short HEAD (what the mover's `rev-parse --short HEAD` printed then).
+# rc 1: ask the mover. RQ_ADV = what the remote answered ('' = not asked / no
+# answer) — the mover records it once its pull has succeeded. One `git ls-remote`;
+# everything else is read with builtins (a packed base ref costs one rev-parse).
+RQ_ADV='' RQ_OLD=''
+repo_quiet() {
+  local main="$1" base="$2" repo="$3" f="$1/.git/fleet-base-sync" h v ts hf hs b r slug rest cur a pre
+  RQ_ADV=''; RQ_OLD=''
+  [ "$QUIET" != 0 ] && [ "$DRY" = 0 ] || return 1
+  # on $base? (a side branch / detached HEAD is the mover's to report, #1044)
+  IFS= read -r h 2>/dev/null < "$main/.git/HEAD" || return 1
+  [ "$h" = "ref: refs/heads/$base" ] || return 1
+  # </dev/null: the caller's loop reads its rows on stdin, and git must not
+  RQ_ADV=$(git -C "$main" ls-remote origin 'refs/heads/*' 'refs/tags/*' 2>/dev/null </dev/null) || { RQ_ADV=''; return 1; }
+  [ -n "$RQ_ADV" ] || return 1
+  [ -f "$f" ] || return 1
+  { IFS=' ' read -r v ts hf hs b r slug && { IFS= read -r -d '' rest || :; }; } 2>/dev/null < "$f" || return 1
+  [ "$v" = v1 ] && [ "$b" = "$base" ] && [ "$r" = "$repo" ] && [ -n "$hf" ] && [ -n "$hs" ] && [ -n "$slug" ] || return 1
+  case "$ts" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$NOW_E" -ge "$ts" ] && [ $(( NOW_E - ts )) -lt "$FULL_SECS" ] || return 1
+  [ "$rest" = "$RQ_ADV"$'\n' ] || return 1                        # a ref moved (or one came, or went)
+  if [ -f "$main/.git/refs/heads/$base" ]; then IFS= read -r cur 2>/dev/null < "$main/.git/refs/heads/$base" || cur=''
+  else cur=$(git -C "$main" rev-parse --verify --quiet HEAD 2>/dev/null </dev/null) || cur=''; fi
+  [ -n "$cur" ] && [ "$cur" = "$hf" ] || return 1                 # the checkout moved under us
+  a="$RQ_ADV"$'\n'; pre=${a%%$'\t'"refs/heads/$base"$'\n'*}
+  [ "$pre" != "$a" ] && [ "${pre##*$'\n'}" = "$hf" ] || return 1   # …or is not the remote's tip
+  [ ! -e "$LEASE_DIR/land-$slug.lock" ] || return 1               # a base-mover is at work
+  RQ_OLD=$hs
+  return 0
+}
+# repo_quiet_record <main> <base> <repo> <slug> <short HEAD> — after a pull that
+# succeeded: what the remote answered BEFORE it (RQ_ADV), and where it left HEAD.
+# A remote that moved in between is simply asked again next tick (the answers differ).
+repo_quiet_record() {
+  local f="$1/.git/fleet-base-sync" hf
+  [ "$QUIET" != 0 ] && [ -n "$RQ_ADV" ] && [ -n "$5" ] && [ "$NOW_E" -gt 0 ] || return 0
+  hf=$(git -C "$1" rev-parse --verify --quiet HEAD 2>/dev/null) && [ -n "$hf" ] || return 0
+  printf 'v1 %s %s %s %s %s %s\n%s\n' "$NOW_E" "$hf" "$5" "$2" "$3" "$4" "$RQ_ADV" > "$f.tmp.$$" 2>/dev/null \
+    && mv -f "$f.tmp.$$" "$f" 2>/dev/null || rm -f "$f.tmp.$$" 2>/dev/null
+  return 0
+}
+# deps_refresh <sess> <main> <old> — shared deps (issue #961), see sync_repo's tail.
+deps_refresh() {
+  "$BIN/fleet-deps-link.sh" --refresh-base "$2" ${3:+"$3"} ${3:+HEAD} 2>/dev/null \
+    | while IFS= read -r l; do log "$1: deps $l"; done
+}
 
 # --- extract ONE fleet's base identities (subshelled so its conf never leaks into
 # the discovery loop). Prints TSV: on-flag \t repo \t main \t base-branch \t deps
@@ -181,6 +276,7 @@ sync_repo() { (
       else
         log "$sess: ff $main ${old:-?}..${new:-?}"
       fi
+      repo_quiet_record "$main" "$base" "$repo" "$slug" "$new"
     else
       log "$sess: base checkout $main would not fast-forward — resolve it by hand (something diverged locally)."
     fi
@@ -193,8 +289,7 @@ sync_repo() { (
   # cleaner's ff, a failed or killed install. AFTER the lease: an install can take
   # minutes and must not hold the cleaner off the base. Never affects the ff.
   if [ "$deps" = 1 ] && [ -x "$BIN/fleet-deps-link.sh" ]; then
-    "$BIN/fleet-deps-link.sh" --refresh-base "$main" ${old:+"$old"} ${old:+HEAD} 2>/dev/null \
-      | while IFS= read -r l; do log "$sess: deps $l"; done
+    deps_refresh "$sess" "$main" "$old"
   fi
 ) }
 
@@ -235,13 +330,25 @@ for sess in ${SESSIONS[@]+"${SESSIONS[@]}"}; do
     fi
     [ -z "$repo" ] && { log "$sess: no repo resolved — skip"; continue; }
     [ -d "$main/.git" ] || { log "$sess: FLEET_MAIN is not a git checkout — skip"; continue; }
-    cmain=$(cd "$main" 2>/dev/null && pwd -P); [ -z "$cmain" ] && cmain="$main"
+    # the resolved path, no fork: `cd -P` leaves it in $PWD (and we go straight back)
+    cmain=''; _owd=$PWD
+    if cd -P "$main" 2>/dev/null; then cmain=$PWD; cd "$_owd" 2>/dev/null || cd / 2>/dev/null || :; fi
+    [ -z "$cmain" ] && cmain="$main"
     case "$synced" in
       *$'\n'"$cmain"$'\n'*)
         log "$sess: base $cmain already synced this tick (same repo as an earlier fleet) — skip"
         continue ;;
     esac
     synced="${synced}${cmain}"$'\n'
+    # Nothing moved on the remote and the checkout is where the last sync left it:
+    # say what the mover would say, refresh the deps as it would, move nothing.
+    if repo_quiet "$main" "$base" "$repo"; then
+      log "$sess: base $main already current at ${RQ_OLD:-?}"
+      if [ "$deps" = 1 ] && [ -x "$BIN/fleet-deps-link.sh" ]; then
+        deps_refresh "$sess" "$main" "$RQ_OLD" </dev/null
+      fi
+      continue
+    fi
     slug=$(fleet_slug "$(fleet_norm_repo "$repo")")
     sync_repo "$sess" "$repo" "$main" "$base" "$slug" "$deps" </dev/null
   done < <(fleet_ident "$sess")

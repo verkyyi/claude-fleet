@@ -14,7 +14,9 @@ A tree is reaped only when ALL hold:
      made it is gone; a test still running keeps its children under itself;
   2. the top's argv or cwd lies under a TEST ROOT: <mktemp root>/<name> with <name>
      matching one of the globs (default `fleet-selftest-root.* fleet-selftest-*
-     *selftest* fns.* fns-*`; FLEET_SELFTEST_PROC_GLOBS replaces it);
+     *selftest* fns.* fns-* fnc.*` — `fnc.*` is fleet-node-core-selftest.py's
+     sandbox, whose stand-in node program ran on for 20 days on a managed Mac,
+     2026-11-29; FLEET_SELFTEST_PROC_GLOBS replaces it);
   3. the top has lived at least <min-age> seconds (default 3600);
   4. no process OUTSIDE every candidate tree names that test root in its argv —
      a live creator (run-selftests.sh re-exec'd from its shadow root) spares
@@ -35,7 +37,7 @@ import subprocess
 import sys
 import time
 
-DEFAULT_GLOBS = "fleet-selftest-root.* fleet-selftest-* *selftest* fns.* fns-*"
+DEFAULT_GLOBS = "fleet-selftest-root.* fleet-selftest-* *selftest* fns.* fns-* fnc.*"
 AGENTS = ("claude", "codex")
 
 

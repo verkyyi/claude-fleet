@@ -38,6 +38,28 @@
 # person's panel each time (2026-10-20, a managed Mac: two sessions, ~70 a day). 会坏 is
 # never held: that one fails if it stays.
 #
+# A QUIET TICK COSTS NO PROCESS PER WINDOW. The train moves stable every 10-30
+# minutes, so on a busy login nearly every window is 待换新 nearly all the time,
+# and the tick used to spend a `tmux display-message` for each one's name, the
+# judge (a second read, then — for a `done` one — python, gh, a process table…)
+# and a printf|grep against the ledger: 5 process creations for a working window,
+# dozens for a finished one that was already reopened today, every 60 s (a managed
+# Mac, 2026-11-29: 56 windows, ~10 creations a second from this script alone).
+# The ONE list-windows now carries what decides most windows — the name,
+# @claude_state, @claude_state_ts, @hub, @cfg_asked — and the judge is asked only
+# about a window it could still say `reopen` for:
+#   · `panel` / `remote` / `state:<s>` are the judge's own first answers, read off
+#     the same options: said here, word for word (--list too);
+#   · on a tick (never --list, which prints the judge's word) a window that this
+#     run cannot reopen whatever the judge says is not judged: policy off, tried
+#     within the idle span (@cfg_restart_ts), reopened once today (the ledger), a
+#     turn that ended less than the idle span ago (the judge's `recent`, or a `reap`
+#     before it), `ask` already asked for this fingerprint.
+# What a skipped judge no longer does for THOSE windows: the transcript replay that
+# writes a missing @loop, and the 「reopen put off, a person is mid-step」 note —
+# both asked only to protect a reopen that is not on the table.
+# FLEET_CFG_RESTART_PREFILTER=0 judges every stale window again (the rollback).
+#
 # FLEET_CFG_RESTART (EPIC #1776 decision 4: default auto):
 #   auto  reopen as above
 #   ask   reopen nothing; one alert per window per fingerprint names it instead
@@ -54,7 +76,8 @@
 # No session = every live fleet (fleet_sockets). Always exits 0 except on a usage
 # error (2).
 set -uo pipefail
-BIN=$(cd "$(dirname "$0")" && pwd)
+case "$0" in */*) BIN=${0%/*} ;; *) BIN=. ;; esac
+BIN=$(cd "$BIN" && pwd)
 . "$BIN/fleet-lib.sh"
 
 DRY='' QUIET='' MODE=tick
@@ -81,13 +104,18 @@ DAY="${FLEET_CFG_RESTART_DAY:-86400}"; case "$DAY" in ''|*[!0-9]*) DAY=86400 ;; 
 MIGRATE="${FLEET_CFG_RESTART_MIGRATE:-$BIN/fleet-migrate.sh}"   # selftest seam
 LOG="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/logs/cfg-restart.log"
 LEDGER="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/global/cfg-restart.ledger"
-NOW=$(date +%s)
+PF="${FLEET_CFG_RESTART_PREFILTER:-1}"
+NOW=$(date +%s); SECONDS=0   # the clock later in the run is NOW + SECONDS: no fork
 # The identities reopened within DAY, one per line (read once per run).
 RECENT=''
 if [ "$DAY" -gt 0 ] && [ -f "$LEDGER" ]; then
   RECENT=$(awk -v cut=$((NOW - DAY)) '$1 ~ /^[0-9]+$/ && $1 >= cut { print $2 }' "$LEDGER" 2>/dev/null)
 fi
-held_today() { [ -n "$1" ] && [ -n "$RECENT" ] && printf '%s\n' "$RECENT" | grep -qxF -- "$1"; }
+held_today() {   # a whole line of RECENT — a case match, no fork
+  [ -n "$1" ] && [ -n "$RECENT" ] || return 1
+  case $'\n'"$RECENT"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac
+  return 1
+}
 # ledger_add <id> — append, dropping the lines older than DAY (one rename).
 ledger_add() {
   [ "$DAY" -gt 0 ] && [ -n "$1" ] || return 0
@@ -104,31 +132,50 @@ say() { [ -n "$QUIET" ] || printf '%s\n' "$*"; }
 
 for sess in $sockets; do
   # The stale ones first, off ONE list-windows: a compare per window, no fork;
-  # only those are judged further.
-  stale=''
-  while IFS='|' read -r wid ag fp av ts fid; do
+  # only those are judged further. The name comes last — it may hold a `|` — and
+  # ends in a `.` the read takes off again, so a name's own trailing `|` survives.
+  n=0
+  while IFS='|' read -r wid ag fp av ts fid hub st sts asked nm; do
     [ -n "$wid" ] || continue
     fleet_cfg_state "$ag" "$fp" "$av" "$sess" "$wid"
     # broken (#2076) is a stale session that will fail too: reopened the same way
-    case "$FCFG_STATE" in stale|renew|broken) stale+="$wid|$fp${av:+/$av}|$ts|$FCFG_STATE|${fid:-$wid}"$'\n' ;; esac
+    case "$FCFG_STATE" in stale|renew|broken) ;; *) continue ;; esac
+    s_wid[n]=$wid; s_fp[n]="$fp${av:+/$av}"; s_ts[n]=$ts; s_st[n]=$FCFG_STATE; s_id[n]=${fid:-$wid}
+    s_hub[n]=$hub; s_cs[n]=$st; s_cts[n]=$sts; s_asked[n]=$asked; s_nm[n]=${nm%.}
+    n=$((n + 1))
   done < <(tmux -L "$sess" list-windows -t "=$sess" \
-             -F '#{window_id}|#{@cc_agent}|#{@agent_cfg}|#{@agent_ver}|#{@cfg_restart_ts}|#{@fleet_id}' 2>/dev/null)
-  [ -n "$stale" ] || continue
-  picked=0
-  while IFS='|' read -r wid fp ts st ident; do
-    [ -n "$wid" ] || continue
-    nm=$(tmux -L "$sess" display-message -p -t "$wid" '#{window_name}' 2>/dev/null)
+             -F '#{window_id}|#{@cc_agent}|#{@agent_cfg}|#{@agent_ver}|#{@cfg_restart_ts}|#{@fleet_id}|#{@hub}|#{@claude_state}|#{@claude_state_ts}|#{@cfg_asked}|#{window_name}.' 2>/dev/null)
+  [ "$n" -gt 0 ] || continue
+  picked=0 i=-1
+  while [ $((i += 1)) -lt "$n" ]; do
+    wid=${s_wid[i]}; fp=${s_fp[i]}; ts=${s_ts[i]}; st=${s_st[i]}; ident=${s_id[i]}; nm=${s_nm[i]}
     case "$nm" in dash|plan|backlog|home) continue ;; esac
     total=$((total + 1))
     case "$st" in renew) nrenew=$((nrenew + 1)) ;; broken) nbroken=$((nbroken + 1)) ;; *) nstale=$((nstale + 1)) ;; esac
     case "$MODE" in count|counts) continue ;; esac
-    why=$(FLEET_CFG_RESTART_IDLE=$IDLE fleet_cfg_restart_why "$sess" "$wid" "$IDLE") && why=reopen
+    case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
+    why=''
+    if [ "$PF" != 0 ]; then
+      # the judge's own first answers, off the options the one scan already read
+      if [ "${s_hub[i]}" = 1 ]; then why=remote
+      elif [ "${s_cs[i]}" != "done" ]; then why="state:${s_cs[i]:-none}"
+      elif [ "$MODE" = tick ]; then
+        # …and a window this run cannot reopen whatever the judge says
+        cts=${s_cts[i]}; case "$cts" in ''|*[!0-9]*) cts=0 ;; esac
+        if [ "$POLICY" = off ] || [ $(( NOW - ts )) -lt "$IDLE" ] \
+           || [ $(( NOW + SECONDS - cts )) -lt "$IDLE" ] \
+           || { [ "$st" != broken ] && held_today "$ident"; } \
+           || { [ "$POLICY" = ask ] && [ "${s_asked[i]}" = "$fp" ]; }; then
+          continue
+        fi
+      fi
+    fi
+    [ -n "$why" ] || { why=$(FLEET_CFG_RESTART_IDLE=$IDLE fleet_cfg_restart_why "$sess" "$wid" "$IDLE") && why=reopen; }
     # once a day per session (T761): the reopen is a new window, so the hold is its identity's
     if [ "$why" = reopen ] && [ "$st" != broken ] && held_today "$ident"; then why=held:day; fi
     if [ "$MODE" = list ]; then printf '%s\t%s\t%s\t%s\n' "$sess" "$wid" "$nm" "$why"; continue; fi
     [ "$why" = reopen ] || continue
     [ "$POLICY" != off ] || continue
-    case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
     [ $(( NOW - ts )) -ge "$IDLE" ] || continue        # tried lately: hold off
     if [ "$POLICY" = ask ]; then
       [ "$(tmux -L "$sess" display-message -p -t "$wid" '#{@cfg_asked}' 2>/dev/null)" = "$fp" ] && continue
@@ -149,7 +196,7 @@ for sess in $sockets; do
     printf '%s reopen %s:%s (%s) reason=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$sess" "$nm" "$wid" \
       "$([ "$st" = renew ] && printf ver-stale || printf cfg-stale)" >> "$LOG" 2>/dev/null
     fleet_bg -L "$sess" "bash '$MIGRATE' --cfg-stale --session '$sess' --alert '$wid'"
-  done <<< "$stale"
+  done
 done
 [ "$MODE" = count ] && printf '%s\n' "$total"
 [ "$MODE" = counts ] && printf '%s %s %s\n' "$nstale" "$nrenew" "$nbroken"

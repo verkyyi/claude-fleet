@@ -695,5 +695,8 @@
 0.1 hub-forwarded-untrusted-peer
 0.1 node-identity-device-road
 0.1 node-identity-machine-report
+0.3 cfg-prefilter-skips-reopen
+0.3 base-sync-quiet-misses-move
 # wait-prefilter-misses-window: first cost from a local PASS wall time (holds fleet-wait-reeval-prefilter-selftest.sh by name), until the next CI refresh.
 # box-pressure-evicts-hub, cluster-ops-oom: first costs from local PASS wall times (0.9 s, 0.1 s), until the next CI refresh.
+# cfg-prefilter-skips-reopen, base-sync-quiet-misses-move: first costs from local PASS wall times (they hold cfg-restart-forks-selftest.sh / fleet-base-sync-quiet-selftest.sh by name), until the next CI refresh.

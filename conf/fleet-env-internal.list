@@ -65,6 +65,8 @@ FLEET_BASE_DEPS_RETRY_BASE         knob: internal pacing/limit, safe in-code def
 FLEET_BASE_DEPS_RETRY_CAP          knob: internal pacing/limit, safe in-code default (fleet-deps-link.sh)
 FLEET_BASE_SYNC                    knob: per-repo 0 opts a repo out of base-branch sync
 FLEET_BASE_SYNC_LEASE_TTL          knob: internal pacing/limit, safe in-code default (fleet-base-sync.sh)
+FLEET_BASE_SYNC_QUIET              knob: 0 turns off base-sync's «nothing moved» check — every repo is fetched and pulled every tick again (fleet-base-sync.sh, on; the rollback switch)
+FLEET_BASE_SYNC_FULL_SECS          knob: seconds a quiet repo's last full fetch + pull stays trusted before the tick runs it again whatever the remote says (fleet-base-sync.sh, 3600)
 FLEET_BG_SOCK                      handoff: the background peer socket a message is sent over
 FLEET_BLANK_ORIGIN_KEY             seam: the origin key in a blank start's request token (fleet_blank_start.py; default hub — T992)
 FLEET_BLANK_START                  knob: 0 = a blank ⌘P start's record goes through fleet-task-record.sh, not in-process (bin/fleet_blank_start.py, T992)
@@ -787,6 +789,7 @@ FLEET_INSTALL_NODE_UPGRADE         seam: the fleet-node-upgrade.sh an install-sy
 FLEET_INSTALL_NODE_SUDO_CHECK      seam: the command that says sudo -n works, so this login upgrades LaunchDaemon logins (default `sudo -n true`) (fleet-install-sync.sh, #1723)
 FLEET_NODE_UPGRADE_DIST_CMD        seam: stands in for the --dist curl — `<cmd> <os-arch> <body> <headers>` prints the HTTP code (fleet-node-upgrade.sh, #1723)
 FLEET_CFG_RESTART_MIGRATE          seam: the fleet-migrate.sh a stale-config reopen hands its window to (fleet-cfg-restart.sh, #1783)
+FLEET_CFG_RESTART_PREFILTER        knob: 0 turns off the reopen tick's pre-filter — every stale window is handed to fleet_cfg_restart_why again (fleet-cfg-restart.sh, on; the rollback switch)
 FLEET_WORKER_CRED                  handoff: the session's worker credential, minted per launch by fleet-session-wrap.sh for the fleet tool service — env only, never written down (fleet-mcp.py, #1809)
 FLEET_CODEX_LAUNCHER_PID           handoff: the Codex launcher's pid, exported by fleet-codex.sh — marks a Codex pane to its hooks (fleet-codex-session.py, fleet-where-hook.sh #1954)
 FLEET_WORKER_ASSERT                handoff: a session's own hub worker assertion (fleet-mcp.py, #1810); fleet-session-cred.sh borrows a hub pass with it (#1972)

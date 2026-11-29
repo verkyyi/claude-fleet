@@ -27,6 +27,7 @@
 1.1 blocked-state-selftest.sh
 11.5 capacity-read-selftest.sh
 6.4 cfg-restart-codex-selftest.sh
+18.0 cfg-restart-forks-selftest.sh
 11.9 cfg-stale-selftest.sh
 2.1 client-core-selftest.sh
 43.1 client-log-selftest.sh
@@ -92,6 +93,7 @@
 0.2 fleet-attach-selftest.sh
 28.7 fleet-await-selftest.sh
 0.2 fleet-base-branch-selftest.sh
+14.0 fleet-base-sync-quiet-selftest.sh
 2.4 fleet-base-sync-selftest.sh
 13.5 fleet-bin-inventory-selftest.sh
 5.6 fleet-break-it-admin-selftest.sh
