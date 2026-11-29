@@ -2533,6 +2533,14 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #FLEET_PANEL_SERVER=1
 # @label=⌘P resident panel refresh (s) @group=spawn @tier=internal @scope=fleet @edit=int
 #FLEET_PANEL_SERVER_REFRESH=2
+# With the hub on, the resident panel listens instead of polling: it reads its
+# list again when a session's state moved (this login's hub-nudge and the hub
+# cache's states, looked at in its own process every 0.25 s; one `tmux
+# list-windows` of what a row shows every FLEET_PANEL_SERVER_REFRESH; never
+# sooner than FLEET_PANEL_SERVER_REFRESH after the last read), and otherwise only
+# every this many seconds. 0 = the old clock: every FLEET_PANEL_SERVER_REFRESH.
+# @label=⌘P resident panel quiet refresh (s) @group=spawn @tier=internal @scope=fleet @edit=int
+#FLEET_PANEL_SERVER_SLOW=8
 # @label=⌘P resident panel idle exit (s) @group=spawn @tier=internal @scope=fleet @edit=int
 #FLEET_PANEL_SERVER_IDLE=1800
 # A list read (the panel's forked worker) running longer than this many seconds is

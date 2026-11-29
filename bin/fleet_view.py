@@ -245,8 +245,14 @@ def switch_log():
 _SOCK = [""]
 
 
+def tm_base():
+    """The tmux argv every call here starts with (the resident panel's window
+    probe starts its own with it — fleet-panel-server.py)."""
+    return ["tmux"] if os.environ.get("TMUX") or not _SOCK[0] else ["tmux", "-L", _SOCK[0]]
+
+
 def tm(*args, timeout=5):
-    base = ["tmux"] if os.environ.get("TMUX") or not _SOCK[0] else ["tmux", "-L", _SOCK[0]]
+    base = tm_base()
     try:
         p = subprocess.run(base + list(args), capture_output=True, text=True, timeout=timeout)
         return p.returncode, p.stdout.rstrip("\n")

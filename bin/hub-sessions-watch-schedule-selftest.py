@@ -30,6 +30,7 @@ PIDF=$G/pid; WANTF=$G/want; LOOPCODEF=$G/code; MAPCODE=''
 # test's: no view stamp, no log line, no real clock read for a round's ms
 VIEWF=$G/view; REPLF=$G/replace; ROUNDS_N=0; EXIT_WHY=''; LOOP_T0=''; MS=0
 hlog() { :; }; ms_now() { MS=0; }; mtime_of() { echo 0; }
+now_s() { NOW=$(cat "$CLOCK"); }   # the loop's clock (no fork in production): the controlled one
 NAP_PID=''; NAP_SOCKS=(); FOLLOWUP=0; LP_WAIT=25
 FLEET_HUBSESS_LOCKED=1; FLEET_HUB_SESSIONS_LONGPOLL=0
 case "$scenario" in *thin*) : > "$FLEET_CONF_DIR/thin-lease.json" ;; esac

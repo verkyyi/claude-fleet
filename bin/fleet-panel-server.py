@@ -34,7 +34,32 @@ global/remote_<fleet>, the hub's fleet_sessions, so it agrees with the web board
 #5185 / #5191), run in a forked worker every FLEET_PANEL_SERVER_REFRESH seconds
 (2) while the 看台's client was active in the last 10 minutes, every 30 s
 otherwise, and once more right after each popup closes; the worker hands back the
-rows and its caches (pickle over a pipe). The child draws what the server holds
+rows and its caches (pickle over a pipe).
+
+That 2 s clock ran the whole producer (bin/tmux-dashboard-rows.sh --rows: ~0.25 s
+of bash for 56 rows, a dozen processes) 27 times a minute for as long as the
+person had touched their terminal — 12 % of a core on the busy machine — whether
+or not anything had moved. So while the hub is on, the clock listens instead of
+polling (2026-11-29): the server looks, in its own process and every 0.25 s, at
+the two things that say «a session's state moved» —
+  * this login's hub-nudge (fleet_hub_nudge: a local write of a state, a spawn,
+    a close touches it), by its mtime;
+  * the hub cache global/remote_<fleet> (every machine's rows), less what moves
+    without a state moving: its #ts line, a machine's last-seen second and each
+    row's context readings and token count — plus whether the hub reads lost —
+and, since not every writer of a window's state nudges (the reconciler's
+working → done, the session gate's needs), every FLEET_PANEL_SERVER_REFRESH at
+this fleet's windows themselves: ONE `tmux list-windows` of what a row shows
+(PROBE_FIELDS — state, needs, wait, name, pin, task, issue, repo, …), read off a
+pipe in the server's own select, never waited for. It reads the list again when
+any of them moved: at once, but no sooner than FLEET_PANEL_SERVER_REFRESH after
+the last read ended — so a local change is in the list no later than the old
+clock put it there, and there are never more reads than it made. With nothing
+moving it reads every FLEET_PANEL_SERVER_SLOW seconds (8, under the stale mark's
+10) — what catches a context reading, an issue title, the hub's board. No nudge
+file (the hub is off here) or FLEET_PANEL_SERVER_SLOW=0 ⇒ the old clock, exactly.
+
+The child draws what the server holds
 and says how old it is when it is older than FLEET_VIEW_STALE_MARK_SECS
 (「2 分钟前 · 刷新中…」); the popup's own Refresh then reads it again. A worker
 still reading after FLEET_PANEL_SERVER_WORKER_SECS (15 s) is SIGKILLed (its process
@@ -66,6 +91,7 @@ import select
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 import traceback
@@ -79,6 +105,16 @@ PROTO = 1
 # what differs from one ⌘P to the next and changes nothing the list reads
 VOLATILE = ("FLEET_PANEL_CTX", "FLEET_PANEL_T0")
 MAX_HEAD = 1 << 20
+# What a local row SHOWS, as the window probe asks tmux for it (one line a
+# window): a change in any of these is a read; what the producer stamps itself
+# (@title_info) and the readings that move with no state moving (@ctx_*, the
+# state's timestamp) are left out — the slow clock carries those.
+PROBE_FIELDS = ("window_id", "window_name", "@claude_state", "@claude_needs", "@claude_wait", "@claude_needs_detail",
+                "@issue", "@origin", "@pin", "@expand", "@repo", "@norepo", "@task", "@task_line", "@name_manual",
+                "@reap_policy", "@epic", "@fleet_role", "@fleet_id", "@cc_agent", "@loop", "@backfill", "@agent_cfg",
+                "@agent_ver", "@turn_activity_at", "@parked", "@test_identity", "@solo_shell")
+PROBE_FMT = "\x1f".join("#{%s}" % f for f in PROBE_FIELDS)
+PROBE_SECS = 3.0      # a probe still running after this is killed (a wedged tmux)
 
 
 def fenv(name, default):
@@ -217,6 +253,14 @@ class Server:
         self.session = "%s@view-%s" % (self.fleet, vid) if self.fleet else ""
         self.items, self.ts, self.wkey = None, 0.0, ""   # wkey: the list's language (ui_lang)
         self.active, self.alive = True, True
+        # the signals the clock listens to (signals): what the last read started
+        # from, when it ended, and the hub cache's digest kept per mtime
+        self.sig_seen, self.last_done, self._remote = None, 0.0, (None, "")
+        self.view_next = 0.0        # the next renewal of the hub's viewing window (view_keep)
+        # the window probe: (Popen, bytes so far, started, read-after) while one
+        # runs; the windows as the last read started from / as last probed
+        self.probe, self.probe_next = None, 0.0
+        self.win_seen, self.win_now, self.win_at = None, None, 0.0
         self.worker = None          # (pid, read fd, bytes so far, started)
         self.hub_next = 0.0         # the next hub_keep look (FLEET_PANEL_SERVER_HUB_EVERY)
         self.due = 0.0
@@ -229,10 +273,183 @@ class Server:
         self.real, self.moved = os.path.realpath(str(BIN)), False
 
     # the list ----------------------------------------------------------------
-    def every(self):
-        return fenv("FLEET_PANEL_SERVER_REFRESH", 2) if self.active else 30.0
+    def every(self, sig=None):
+        """Seconds to the next read with nothing moving: FLEET_PANEL_SERVER_SLOW (8)
+        while the signals can be heard, FLEET_PANEL_SERVER_REFRESH (2) when they
+        cannot or the slow clock is off (0); 30 for a 看台 nobody is at."""
+        if not self.active:
+            return 30.0
+        refresh = fenv("FLEET_PANEL_SERVER_REFRESH", 2)
+        slow = fenv("FLEET_PANEL_SERVER_SLOW", 8)
+        if slow <= 0 or (self.signals() if sig is None else sig) is None:
+            return refresh
+        return max(slow, refresh)
+
+    def signals(self):
+        """What says a session's state moved, read without a process: (hub-nudge's
+        mtime, the hub cache's rows less their volatile parts, the hub lost or
+        not). None when there is no nudge file — the hub is off for this login,
+        nothing would say a local change — or the slow clock is off."""
+        if not self.fleet or fenv("FLEET_PANEL_SERVER_SLOW", 8) <= 0:
+            return None
+        try:
+            nudge = os.stat(str(conf_dir() / "global" / "hub-nudge")).st_mtime_ns
+        except OSError:
+            return None
+        return (nudge, self.remote_digest(), self.hub_lost())
+
+    def hub_lost(self):
+        stale = getattr(self.fv, "hub_stale", None)
+        try:
+            return bool(stale()) if stale is not None else False
+        except Exception:   # noqa: BLE001
+            return False
+
+    def remote_digest(self):
+        """global/remote_<fleet> as the list reads its STATES: every line but #ts,
+        a #node line without its last-seen second, a row without its context
+        readings (fields 21-25) and its tokens (29) — those move every round
+        with no state moving. Re-read only when the file's mtime moved."""
+        try:
+            path = self.fv.dash_global() / ("remote_" + self.fleet)
+            st = os.stat(str(path))
+        except (OSError, AttributeError):
+            self._remote = (None, "")
+            return ""
+        key = (st.st_mtime_ns, st.st_size, st.st_ino)
+        if self._remote[0] == key:
+            return self._remote[1]
+        h = hashlib.sha1()
+        try:
+            with open(str(path), "rb") as f:
+                for line in f:
+                    p = line.rstrip(b"\n").split(b"\x1f")
+                    if p[0] == b"#ts":
+                        continue
+                    if p[0] == b"#node":
+                        del p[4:5]
+                    elif p[0].startswith(b"wid:"):
+                        p = p[:20] + p[25:28] + p[29:]
+                    h.update(b"\x1f".join(p) + b"\n")
+        except OSError:
+            self._remote = (None, "")
+            return ""
+        self._remote = (key, h.hexdigest())
+        return self._remote[1]
+
+    def view_keep(self, now):
+        """A read by an active 看台 renews the hub's viewing window
+        (fleet_view.hub_view_request: global/hubsess.view, #4357), and a stamp it
+        finds older than 5 s is broadcast to every renderer. On the slow clock
+        the reads are 8 s apart, so the server renews a YOUNG stamp itself — a
+        touch, no process — every FLEET_PANEL_SERVER_REFRESH, the stamp's old
+        pace: the hub loop is long-polled exactly as long as before, and nothing
+        is broadcast that was not. An older stamp is left to the read."""
+        if not self.active or not self.fleet or now < self.view_next:
+            return
+        self.view_next = now + fenv("FLEET_PANEL_SERVER_REFRESH", 2)
+        if self.signals() is None:
+            return
+        try:
+            stamp = str(self.fv.dash_global() / "hubsess.view")
+            if 0 <= now - os.stat(stamp).st_mtime <= 5:
+                os.utime(stamp, None)
+        except (OSError, AttributeError):
+            pass
+
+    def heard(self, now):
+        """In the server's loop, with no read running: a signal moved since the
+        last read STARTED ⇒ the next read is due now — but no sooner than
+        FLEET_PANEL_SERVER_REFRESH after the last one ended (the old clock's own
+        spacing: never more reads than it made). Returns the signals."""
+        sig = self.signals() if self.active else None
+        if sig is not None and self.sig_seen is not None and sig != self.sig_seen:
+            self.sooner(now)
+        return sig
+
+    def sooner(self, now):
+        self.due = min(self.due, max(now, self.last_done + fenv("FLEET_PANEL_SERVER_REFRESH", 2)))
+
+    # the window probe ---------------------------------------------------------
+    def probe_argv(self):
+        base = getattr(self.fv, "tm_base", None)
+        if base is None or not self.fleet:
+            return None
+        return list(base()) + ["list-windows", "-t", "=" + self.fleet, "-F", PROBE_FMT]
+
+    def probe_start(self, now, then_read=False):
+        """Start `tmux list-windows` for this fleet's windows, its output read by
+        the server's select (probe_read) — never waited for. then_read: the read
+        that is due starts when it answers, FROM what it answered, so a window
+        that changes while the list is read is still heard afterwards. False when
+        no probe could start (the caller then reads at once)."""
+        argv = self.probe_argv()
+        if argv is None:
+            return False
+        try:
+            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, close_fds=True)
+            os.set_blocking(p.stdout.fileno(), False)
+        except OSError:
+            return False
+        self.probe = (p, bytearray(), now, then_read)
+        self.probe_next = now + fenv("FLEET_PANEL_SERVER_REFRESH", 2)
+        return True
+
+    def probe_end(self, now, ok):
+        """The probe answered (ok) or was given up: the windows as they are now.
+        Changed since the last read started ⇒ that read is due (sooner); a read
+        that waited on this probe starts now."""
+        p, buf, _t0, then_read = self.probe
+        self.probe = None
+        try:
+            p.stdout.close()
+        except OSError:
+            pass
+        if not ok:
+            try:
+                p.kill()
+            except OSError:
+                pass
+        try:
+            p.wait(timeout=0.5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        self.win_now = hashlib.sha1(bytes(buf)).hexdigest() if ok and buf else None
+        self.win_at = now
+        if then_read or self.worker is not None:
+            return then_read
+        if self.win_now is not None and self.win_seen is not None and self.win_now != self.win_seen:
+            self.sooner(now)
+        return False
+
+    def probe_read(self, now):
+        """The probe's pipe is readable: take what is there; at its end, probe_end.
+        True when a read that waited on it should start."""
+        p, buf, _t0, _then = self.probe
+        try:
+            chunk = os.read(p.stdout.fileno(), 1 << 16)
+        except BlockingIOError:
+            return False
+        except OSError:
+            chunk = b""
+        if chunk and len(buf) + len(chunk) <= (4 << 20):
+            buf.extend(chunk)
+            return False
+        return self.probe_end(now, ok=not chunk)
+
+    def probe_watch(self, now):
+        """A probe past PROBE_SECS is a wedged tmux: given up, and the read that
+        waited on it starts anyway (the worker's own watchdog takes it from there)."""
+        if self.probe and now - self.probe[2] > PROBE_SECS:
+            return self.probe_end(now, ok=False)
+        return False
 
     def start_worker(self):
+        # what this read starts from: a signal that moves while it runs is heard
+        # after it (heard), never lost
+        self.sig_seen = self.signals()
+        self.win_seen = self.win_now
         r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
@@ -338,7 +555,8 @@ class Server:
             return
         os.close(r)
         self.worker = None
-        self.due = time.time() + self.every()
+        self.last_done = time.time()
+        self.due = self.last_done + self.every()
         if not buf:
             return
         try:
@@ -349,7 +567,10 @@ class Server:
             log("view %s gone: exiting" % self.vid)
             self.alive = False
             return
+        was = self.active
         self.items, self.ts, self.wkey, self.active = res["items"], res["ts"], res["wkey"], res["active"]
+        if self.active != was:
+            self.due = self.last_done + self.every()
         if res.get("lang") is not None:
             os.environ["FLEET_VIEW_LANG"] = res["lang"]
         self.fv.caches_import(res.get("caches") or {})
@@ -495,10 +716,25 @@ class Server:
                 now = time.time()
                 self.worker_watch(now)
                 self.hub_keep(now)
-                if self.worker is None and now >= self.due:
-                    self.start_worker()
-                rl = [lsock] + ([self.worker[1]] if self.worker else [])
-                wait = 1.0 if self.worker else max(0.05, min(1.0, self.due - now))
+                self.view_keep(now)
+                sig = self.heard(now) if self.worker is None else None
+                go = self.probe_watch(now)
+                if self.worker is None and self.probe is None:
+                    if go or now >= self.due:
+                        # listening: the read starts from a fresh look at the
+                        # windows (the probe answers in milliseconds, or just
+                        # did); not listening, or no probe to be had: the read,
+                        # as before
+                        fresh = self.win_now is not None and 0 <= now - self.win_at <= 0.5
+                        if go or sig is None or fresh or not self.probe_start(now, then_read=True):
+                            self.start_worker()
+                    elif sig is not None and now >= self.probe_next:
+                        self.probe_start(now)
+                rl = [lsock] + ([self.worker[1]] if self.worker else []) + ([self.probe[0].stdout] if self.probe else [])
+                # listening (sig): a look every 0.25 s — two stats, no process
+                wait = 1.0 if self.worker else max(0.05, min(0.25 if sig is not None else 1.0, self.due - now))
+                if self.probe:
+                    wait = min(wait, 0.25)
                 try:
                     r, _, _ = select.select(rl, [], [], wait)
                 except InterruptedError:
@@ -522,6 +758,9 @@ class Server:
                             log("conn: " + traceback.format_exc().replace("\n", " | "))
                 if self.worker and self.worker[1] in r:
                     self.worker_read()
+                if self.probe and self.probe[0].stdout in r:
+                    if self.probe_read(time.time()) and self.worker is None:
+                        self.start_worker()
                 if time.time() - self.last_conn > idle and not self.children:
                     log("idle %ds: exiting" % idle)
                     break
@@ -537,6 +776,8 @@ class Server:
                     log("socket gone: exiting")
                     break
         finally:
+            if self.probe:              # never leave a probe behind
+                self.probe_end(time.time(), ok=False)
             try:
                 if os.stat(str(path)).st_ino == ino:
                     os.unlink(str(path))

@@ -221,6 +221,12 @@
 #                                                   fleet-collect-tick-selftest.sh overrun
 #   panel-worker-hung                               bin/fleet-panel-server.py (worker_watch, hub_keep),
 #                                                   fleet_view.hub_ensure; fleet-panel-server-selftest.sh worker
+#   hubsess-loop-spins                              bin/fleet-hub-sessions.sh (the watched round: now_s, tmpf,
+#                                                   watched, map_write's commit + pace), held by name:
+#                                                   hub-sessions-round-selftest.sh
+#   panel-clock-misses-state                        bin/fleet-panel-server.py (signals, heard, view_keep,
+#                                                   the window probe), held by name:
+#                                                   fleet-panel-clock-selftest.sh
 # Cred half — cred-* rows: bin/fleet-break-it-cred-selftest.sh runs them (its own
 #   test; listed here only through the lockstep lint) — and cred-shared-down,
 #   bin/fleet-break-it-cred-shared-selftest.sh (issue #2217) — and cred-sep-by-agent /
@@ -6058,6 +6064,55 @@ drill_panel_worker_hung() {
   out=$(bash "$BIN/fleet-panel-server-selftest.sh" worker 2>&1) || { WHY=$(printf '%s\n' "$out" | grep -m1 -E 'FAIL|miss'); [ -n "$WHY" ] || WHY=$out; return 1; }
   SECS=$(since "$t0")
   WHAT='常驻面板的读列表子进程卡死：FLEET_PANEL_SERVER_WORKER_SECS 后 SIGKILL、记一行日志、马上再读，列表又动了；入口清单过期且没有循环时它自己起 --ensure（不等、限频）'
+}
+
+# hubsess-loop-spins: a hub whose validator moves with every heartbeat answers a
+# watched long poll at once, every time — the loop ran back to back, 44 commands a
+# round. The recovery is hub-sessions-round-selftest.sh's own run (held by name,
+# never run twice in one suite): B counts a steady round against a 127.0.0.1 hub
+# that always has something new, C holds the asks FLEET_HUB_SESSIONS_MIN_GAP apart
+# (and shows 0 turns it off), D holds what that pace may cost a state change and
+# A that every cache is byte for byte what it was.
+drill_hubsess_loop_spins() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds hub-sessions-round-selftest.sh \
+    'B: fork budget — a steady watched round ran $steady external commands' \
+    'FLEET_HUB_SESSIONS_MIN_GAP (1.5 s) did not hold' \
+    'want ≤ MIN_GAP + 2 s = 3.5 s' \
+    'A: the caches are not byte for byte the pinned ones' \
+    'self.send_header("ETag", ' || return 1
+  grep -qF 'FLEET_HUB_SESSIONS_MIN_GAP' "$BIN/fleet-hub-sessions.sh" \
+    || { WHY="fleet-hub-sessions.sh lost its FLEET_HUB_SESSIONS_MIN_GAP pace: a cheaper round is only more rounds"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="入口每问必答 200：一轮 ≤ 14 条外部命令（hub-sessions-round-selftest.sh B，原 44），两问至少隔 FLEET_HUB_SESSIONS_MIN_GAP（C），新状态 ≤ 节拍 + 2 秒进缓存（D），缓存逐字节不变（A）"
+}
+
+# panel-clock-misses-state: the resident panel reads its list when a state moved,
+# not every 2 s — so a signal it does not hear is a stale first frame. Held by
+# name: fleet-panel-clock-selftest.sh drives the real Server.run and reds when a
+# moved hub-nudge or a remote row's state starts no read in time (B, D), when a
+# window's state nobody nudged for is not seen by the probe within the old clock's
+# bound, or a wedged tmux holds the read (F), when the floor lets it read more
+# often than the old clock (C), when the quiet clock or the viewing window's
+# renewal is off (A), or when «no nudge file» / SLOW=0 is not the old clock
+# exactly (E).
+drill_panel_clock_misses_state() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-panel-clock-selftest.sh \
+    'B: a moved hub-nudge started a read' \
+    "D: a row's state changing in remote_fl started no read" \
+    "D: the cache's #ts / last-seen / context / tokens alone started a read" \
+    'C: two reads %.2fs apart after a nudge' \
+    "F: a window's state changing with no nudge started no read" \
+    'F: with tmux wedged the list was never read again' \
+    'A: the hub' \
+    'on the old 1 s clock' || return 1
+  grep -qF 'FLEET_PANEL_SERVER_SLOW' "$BIN/fleet-panel-server.py" \
+    || { WHY="fleet-panel-server.py lost FLEET_PANEL_SERVER_SLOW: no way back to the old clock"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="常驻面板听信号：hub-nudge 或别的机器的行状态一动就读（fleet-panel-clock-selftest.sh B、D，≤ 0.9 秒），没碰 nudge 的窗口状态由窗口探针在旧节拍内看到、tmux 卡住不挡读（F），不比旧节拍密（C），安静时走慢节拍并续看列表的窗口（A），没有 nudge 文件或 SLOW=0 就是旧节拍（E）"
 }
 
 drill_hubsess_unwatched_poll() {

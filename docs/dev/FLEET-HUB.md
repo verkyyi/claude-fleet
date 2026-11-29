@@ -222,7 +222,12 @@ their old status. Expiry itself is not absence evidence for history hiding.
 the hub's `fleet_sessions` into `global/remote_<sess>` (and the
 `control/hub-workers.tsv` cache above) — every 2 s while a client is attached to
 a fleet session on this machine (`FLEET_HUB_SESSIONS_WATCHED_EVERY`), event-driven with a 60 s fallback
-when nobody is looking (`FLEET_HUB_SESSIONS_IDLE_EVERY`). `tmux-dashboard-rows.sh` only reads that
+when nobody is looking (`FLEET_HUB_SESSIONS_IDLE_EVERY`). While someone is looking the ask is a long
+poll, and a hub whose validator moves with every heartbeat answers it at once: the next ask then waits
+until `FLEET_HUB_SESSIONS_MIN_GAP` (1.5 s) after the round started, and a round is held to ≤ 14 external
+commands (`bin/hub-sessions-round-selftest.sh`; it was 44, 40 times a minute on a busy machine). ⌘P's
+resident panel reads the list on the same signals rather than a 2 s clock
+(`bin/fleet-panel-server.py`, `FLEET_PANEL_SERVER_SLOW`). `tmux-dashboard-rows.sh` only reads that
 file: your sessions on other machines — your login, a `worker_id`, a fleet that is
 not this machine's — render mixed in with the local windows, nested by
 `@origin_wid` (or the issue's sub-issue parent), and **look exactly like the
