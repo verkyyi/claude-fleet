@@ -14,6 +14,12 @@
 #   • YOUNG     with the 1 h gate, a fresh orphan under a test root is spared.
 #   • ARGV      an orphan whose argv names a test root (its dir already removed)
 #               is reaped — TERM then KILL, its child too.
+#   • FNC       the node core selftest's sandbox (`fnc.*`) is a test root too: on
+#               2026-11-29 a managed Mac still ran `…/T/fnc.*/root/rt/bin/
+#               fleet-agentish.sh` (fleet-node-core-selftest.py's stand-in node
+#               program) 20 days after its run, PPID 1, forking a `sleep 0.2` five
+#               times a second — the largest single source of process creations
+#               on that machine; the globs named `fns.*` only.
 #   • CWD       an orphan whose only tie is its cwd inside a test root is reaped.
 #   • CREATOR   a root some live process outside the orphans still names (its
 #               maker, a run in flight) keeps its orphans.
@@ -82,6 +88,9 @@ mkscript() {   # <path> — writes its pid to $1, its sleep child's to $1.child,
 # ARGV: fns.argv/…/keep.sh — the dir is removed once it runs (as the leak was).
 mkscript "$R/fns.argv/Users/alice/.claude/fleet/bin/keep.sh"
 orphan "$WORK" "$R/fns.argv/Users/alice/.claude/fleet/bin/keep.sh"; P_ARGV="$ORPHAN"; C_ARGV="$CHILD"
+# FNC: the node core selftest's stand-in node program, its sandbox removed too.
+mkscript "$R/fnc.argv/root/rt/bin/fleet-agentish.sh"
+orphan "$WORK" "$R/fnc.argv/root/rt/bin/fleet-agentish.sh"; P_FNC="$ORPHAN"; C_FNC="$CHILD"
 # CWD: a `-zsh`-like shell whose argv names nothing, sitting in a shadow root.
 mkdir -p "$R/fleet-selftest-root.cwd/bin"; mkscript "$WORK/cwd.sh"
 orphan "$R/fleet-selftest-root.cwd/bin" "$WORK/cwd.sh"; P_CWD="$ORPHAN"; C_CWD="$CHILD"
@@ -97,7 +106,7 @@ orphan "$R/someapp.xyz" "$WORK/name.sh"; P_NAME="$ORPHAN"
 mkscript "$R/fns.kid/kid.sh"
 bash "$R/fns.kid/kid.sh" "$WORK/kid" >/dev/null 2>&1 & P_KID=$!; PIDS="$PIDS $P_KID"
 sleep 0.3
-rm -rf "$R/fns.argv"
+rm -rf "$R/fns.argv" "$R/fnc.argv"
 
 # ── YOUNG ─────────────────────────────────────────────────────────────────────
 out="$(procs reap --min-age 3600)"
@@ -108,17 +117,19 @@ ok "YOUNG: with the 1 h gate nothing fresh is touched"
 sleep 2
 # ── DRY ───────────────────────────────────────────────────────────────────────
 dry="$(FLEET_SELFTEST_REAP_ROOTS="$R" FLEET_SELFTEST_REAP_SOCKDIR="$WORK/nosock" bash "$REAP" -n --proc-age 1)"
-case "$dry" in *"would reap"*", 2 orphan process tree(s)"*) ;; *) fail "DRY: expected 2 would-reap trees" "$dry" ;; esac
-alive "$P_ARGV" && alive "$P_CWD" || fail "DRY: -n killed something"
-ok "DRY: -n counts the two orphan trees and kills nothing"
+case "$dry" in *"would reap"*", 3 orphan process tree(s)"*) ;; *) fail "DRY: expected 3 would-reap trees" "$dry" ;; esac
+alive "$P_ARGV" && alive "$P_CWD" && alive "$P_FNC" || fail "DRY: -n killed something"
+ok "DRY: -n counts the three orphan trees and kills nothing"
 
 # ── ARGV / CWD / CREATOR / NAME / CHILD ───────────────────────────────────────
 t0=$(date +%s)
 out="$(FLEET_SELFTEST_REAP_ROOTS="$R" FLEET_SELFTEST_REAP_SOCKDIR="$WORK/nosock" bash "$REAP" --proc-age 1 -v)"
-case "$out" in *"reaped 0 dead socket(s), 0 live selftest server(s), 0 orphan temp dir(s), 2 orphan process tree(s)"*) ;;
-  *) fail "the reaper's summary does not say 2 orphan process trees" "$out" ;; esac
+case "$out" in *"reaped 0 dead socket(s), 0 live selftest server(s), 0 orphan temp dir(s), 3 orphan process tree(s)"*) ;;
+  *) fail "the reaper's summary does not say 3 orphan process trees" "$out" ;; esac
 wait_gone 5 "$P_ARGV" "$C_ARGV" || fail "ARGV: the orphan (or its child) naming a removed fns.* root still runs" "$out"
 ok "ARGV: an orphan naming a removed test root is reaped with its child"
+wait_gone 5 "$P_FNC" "$C_FNC" || fail "FNC: the orphan naming a removed fnc.* root (the node core selftest's sandbox) still runs" "$out"
+ok "FNC: an orphan naming a removed node-core sandbox is reaped with its child"
 wait_gone 5 "$P_CWD" "$C_CWD" || fail "CWD: the orphan sitting in a shadow root still runs" "$out"
 ok "CWD: an orphan whose cwd is a test root is reaped"
 alive "$P_LIVE" || fail "CREATOR: an orphan whose root's maker still runs was reaped" "$out"
@@ -139,6 +150,14 @@ ok "CREATOR: once the maker is gone, the next pass reaps its orphans"
 SUPT="$BIN/fleet-node-supervisor-selftest.py"
 grep -q '^def sweep(' "$SUPT" && grep -q 'sweep(self.d, getattr(self, "short", None))' "$SUPT" \
   || fail "TEARDOWN: fleet-node-supervisor-selftest.py's Sandbox no longer sweeps its sandbox's processes"
-ok "TEARDOWN: the supervisor selftest's Sandbox kills every process naming its sandbox"
+CORET="$BIN/fleet-node-core-selftest.py"
+grep -q '^def sweep(' "$CORET" && grep -q '^        sweep(self.d)$' "$CORET" \
+  || fail "TEARDOWN: fleet-node-core-selftest.py's Sandbox no longer sweeps its sandbox's processes"
+# …and a stand-in that only waits does it on ONE sleep that ends by itself: a loop
+# of short sleeps is a process creation every turn for as long as a leftover lives.
+if grep -nE 'while (:|true); do sleep' "$CORET"; then
+  fail "TEARDOWN: a selftest stand-in loops on short sleeps — wait on one bounded sleep (IDLE / IDLE_TERM in fleet-node-core-selftest.py)"
+fi
+ok "TEARDOWN: the supervisor and node core selftests' Sandboxes kill every process naming their sandbox; the node core's stand-ins never loop on sleeps"
 
 printf 'PASS: selftest-procs selftest (%d checks)\n' "$pass"

@@ -55,7 +55,7 @@
 #   FLEET_SELFTEST_PROC_SECS      orphan-process age gate in seconds (default
 #                                 3600; 0 = leave processes alone).
 #   FLEET_SELFTEST_PROC_GLOBS     test-root names (default `fleet-selftest-root.*
-#                                 fleet-selftest-* *selftest* fns.* fns-*`).
+#                                 fleet-selftest-* *selftest* fns.* fns-* fnc.*`).
 # (The two path overrides exist to scope the reaper and to let its own hermetic
 #  selftest sandbox every path — the defaults are what you want in production.)
 #

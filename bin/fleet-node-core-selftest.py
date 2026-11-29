@@ -96,6 +96,55 @@ SECRET = hashlib.sha256(b"fleet-node-core-selftest").digest()
 OTHER = hashlib.sha256(b"someone else").digest()
 
 
+# A stand-in job that only has to BE there. It waits on ONE sleep — never a loop
+# of 0.2 s sleeps, which is five process creations a second for as long as it
+# lives — and ends by itself: a copy that outlives its test (a run
+# killed before teardown) is gone in ten minutes, not found twenty days later
+# still forking (a managed Mac, 2026-11-29: `fnc.*/root/rt/bin/fleet-agentish.sh`,
+# PPID 1). IDLE dies of the signal, as a bare loop did; IDLE_TERM exits 0 on TERM.
+IDLE = "sleep 600 & wait $!\n"
+IDLE_TERM = "sleep 600 & trap 'kill $! 2>/dev/null; exit 0' TERM; wait $!\n"
+
+
+def sweep(*dirs):
+    """Kill every process of ours whose argv names one of <dirs> — a job the core
+    or a seated daemon started, a planted stray, a grandchild: whatever `procs`
+    does not hold (the same rule as fleet-node-supervisor-selftest.py's sweep,
+    issue #4360). A sandbox path is ours alone, so nothing else matches."""
+    keys = set()
+    for d in dirs:
+        if d:
+            keys.update({d.rstrip("/") + "/", os.path.realpath(d).rstrip("/") + "/"})
+    if not keys:
+        return
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,uid=,command="], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    pids = []
+    for line in out.splitlines():
+        f = line.split(None, 2)
+        if len(f) < 3 or not f[0].isdigit() or f[1] != str(os.getuid()):
+            continue
+        if int(f[0]) not in (os.getpid(), os.getppid()) and any(k in f[2] for k in keys):
+            pids.append(int(f[0]))
+
+    def alive(pid):
+        try:
+            os.kill(pid, 0)
+            return True
+        except OSError:
+            return False
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        if sig == signal.SIGTERM and pids:
+            until(0.5, lambda: not any(alive(x) for x in pids), step=0.02)
+
+
 def until(secs, fn, step=0.05):
     end = time.time() + secs
     while time.time() < end:
@@ -206,6 +255,7 @@ class Sandbox(unittest.TestCase):
             if p.poll() is None:
                 p.kill()
                 p.wait()
+        sweep(self.d)
         shutil.rmtree(self.d, ignore_errors=True)
 
     def accounts(self, a):
@@ -346,7 +396,7 @@ class C_RunAs(Sandbox):
         # jobs; they ran on beside the next run-as's copy, and stop-as could not
         # stop them — eight webhooks of one login on a 15-core machine
         with open(os.path.join(self.home, "loop.sh"), "w") as f:
-            f.write("#!/bin/bash\nwhile :; do sleep 1; done\n")
+            f.write("#!/bin/bash\n" + IDLE)
         self.table([{"name": "loop", "keepalive": True, "argv": ["/bin/bash", "__HOME__/loop.sh"], "env": {}}])
         script = os.path.join(self.home, "loop.sh")
 
@@ -391,7 +441,7 @@ class C_RunAs(Sandbox):
         # the job alive in the core's book — the next start answered "running",
         # the stand-in exited rc 1, and the daemon started it again every minute
         with open(os.path.join(self.home, "loop.sh"), "w") as f:
-            f.write("#!/bin/bash\nwhile :; do sleep 1; done\n")
+            f.write("#!/bin/bash\n" + IDLE)
         self.table([{"name": "loop", "keepalive": True, "argv": ["/bin/bash", "__HOME__/loop.sh"], "env": {}}])
         self.serve()
         args = json.dumps({"login": "alice", "job": "loop"})
@@ -421,7 +471,7 @@ class C_RunAs(Sandbox):
         # own session); the next core's book was empty — stop-as stopped nothing,
         # run-as started a second copy, one leaked generation per restart
         script = os.path.join(self.d, "report.sh")
-        wx(script, "#!/bin/bash\nwhile :; do sleep 1; done\n")
+        wx(script, "#!/bin/bash\n" + IDLE)
         svc_dir = os.path.join(self.state, "logins", "alice", "services")
         os.makedirs(svc_dir, exist_ok=True)
         with open(os.path.join(svc_dir, "nightly-report.json"), "w") as f:
@@ -771,7 +821,7 @@ class J_Staged(Sandbox):
 
 class K_Machine(Sandbox):
     def machine_table(self):
-        for n, body in (("fleet-loop.sh", "trap 'exit 0' TERM; echo up; while :; do sleep 0.2; done\n"),
+        for n, body in (("fleet-loop.sh", "echo up; " + IDLE_TERM),
                         ("fleet-once.sh", "echo once $(id -u) HOME=$HOME; exit 4\n")):
             wx(os.path.join(self.bin, n), "#!/bin/bash\n" + body)
         self.loop = ["/bin/bash", os.path.join(self.bin, "fleet-loop.sh")]
@@ -825,7 +875,7 @@ class K_Machine(Sandbox):
         script = os.path.join(self.bin, "fleet-pyloop.py")
         with open(script, "w") as f:
             f.write("import signal, sys, time\nsignal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
-                    "while True:\n    time.sleep(0.2)\n")
+                    "end = time.time() + 600\nwhile time.time() < end:\n    time.sleep(0.2)\n")
         with open(os.path.join(self.d, "table.json"), "w") as f:
             json.dump({"children": [{"name": "pyloop", "cmd": [sys.executable, "-I", script, "loop"]}],
                        "tasks": [], "account": []}, f)
@@ -1263,8 +1313,7 @@ class O_SeatAgent(Sandbox):
 
     def seat_table(self):
         self.agent_args = os.path.join(self.d, "agent.args")
-        agent = self.tool("fleet-agentish.sh", 'echo "$*" >> %s; trap "exit 0" TERM; while :; do sleep 0.2; done\n'
-                          % self.agent_args)
+        agent = self.tool("fleet-agentish.sh", 'echo "$*" >> %s; ' % self.agent_args + IDLE_TERM)
         self.agent_cmd = ["/bin/bash", agent]
         with open(os.path.join(self.d, "table.json"), "w") as f:
             json.dump({"children": [{"name": "node-agent", "cmd": self.agent_cmd, "seat_agent": True}],

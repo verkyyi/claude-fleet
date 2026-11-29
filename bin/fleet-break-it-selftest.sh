@@ -71,6 +71,10 @@
 #                                                   fleet_cfg_restart_why, fleet-wait-reeval.sh
 #   wait-prefilter-misses-window                    bin/fleet-wait-reeval.sh (the pre-filter), held by name:
 #                                                   fleet-wait-reeval-prefilter-selftest.sh
+#   cfg-prefilter-skips-reopen                      bin/fleet-cfg-restart.sh (the pre-filter), held by name:
+#                                                   cfg-restart-forks-selftest.sh
+#   base-sync-quiet-misses-move                     bin/fleet-base-sync.sh (repo_quiet), held by name:
+#                                                   fleet-base-sync-quiet-selftest.sh
 #   cfg-reopen-loop                                 fleet_cfg_restart_why (fleet-lib.sh: the transcript backfill),
 #                                                   bin/fleet-migrate.sh (cfg_update_nudge, the /loop rearm)
 #   fleet-down-confirm                              bin/fleet-down.sh (confirm, --yes), fleet-up.sh --undo,
@@ -2128,6 +2132,58 @@ drill_wait_prefilter_misses_window() {
     || { WHY="fleet-wait-reeval.sh lost its FLEET_WAIT_REEVAL_PREFILTER switch: no way back to asking every window"; return 1; }
   SECS=$(since "$t0")
   WHAT="预筛只多问不少问：探针答「在等」的窗口都交给 fleet_window_reeval（fleet-wait-reeval-prefilter-selftest.sh B，真探针逐窗核对），开关预筛整拍相同（C），读不到就全问（D）"
+}
+
+# ---- the reopen tick's pre-filter skips a window the judge would reopen ------------
+# bin/fleet-cfg-restart.sh asks fleet_cfg_restart_why only about a window that could
+# still be reopened this run. A skip written too wide — a broken session held by the
+# day ledger like any other, a turn called recent that is not — and a session on an
+# old configuration is never reopened. The recovery is cfg-restart-forks-selftest.sh's
+# own run (held by name): A pins every kind of window's line, B the whole pass
+# byte for byte against the pre-filter forced off (make held_today hold a broken
+# window too and B says: the pre-filter changed what the tick prints or leaves behind;
+# skip a reopened-today window whose transcript holds an unmarked Loop and D says:
+# one tick left different window options).
+drill_cfg_prefilter_skips_reopen() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds cfg-restart-forks-selftest.sh \
+    "A: --list — every stale window and the judge's own word for it" \
+    'A: a dry tick — the broken one first (never held)' \
+    'B: the pre-filter changed what the tick prints or leaves behind' \
+    'FLEET_CFG_RESTART_PREFILTER=$pf run --list' \
+    'C: forced off, the tick should judge every stale window' \
+    'D: one tick left different window options or a different attention log' \
+    "D: the reopened-today session's unmarked Loop is written from its transcript" \
+    'C: a reopened-today window with no @loop was not handed to the judge' || return 1
+  grep -qF 'FLEET_CFG_RESTART_PREFILTER' "$BIN/fleet-cfg-restart.sh" \
+    || { WHY="fleet-cfg-restart.sh lost its FLEET_CFG_RESTART_PREFILTER switch: no way back to judging every stale window"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="预筛只在结果已定时省掉裁判：每类窗口的输出逐行钉死（cfg-restart-forks-selftest.sh A），开 / 关预筛整趟输出、重开的窗口、账本、日志、窗口戳逐字节相同（B），会坏的不受「今天重开过」限制"
+}
+
+# ---- the base-sync tick calls a repo quiet whose remote moved ----------------------
+# bin/fleet-base-sync.sh's repo_quiet skips the fetch + pull when the remote's refs
+# are byte for byte what the checkout's last full sync saw and the checkout is where
+# that sync left it. A check that forgets a ref, trusts a record of another checkout
+# state or an expired one, and the base lags its remote with every tick reading
+# «already current». The recovery is fleet-base-sync-quiet-selftest.sh's own run (held
+# by name): A plays one story with the quiet road on and off and compares the log,
+# HEAD and every ref (drop the answer's compare and A says: the quiet road changed
+# what a tick logs or leaves); B counts what a quiet tick ran.
+drill_base_sync_quiet_misses_move() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-base-sync-quiet-selftest.sh \
+    'A: the quiet road changed what a tick logs or leaves' \
+    "step 'a side branch was pushed (the base did not move)'" \
+    'B: a ref moved on the remote (not even the base) — the tick fetches' \
+    'B: a record older than FLEET_BASE_SYNC_FULL_SECS is not trusted' \
+    'B: a HEAD that is not the one the record names — the mover' || return 1
+  grep -qF 'FLEET_BASE_SYNC_QUIET' "$BIN/fleet-base-sync.sh" \
+    || { WHY="fleet-base-sync.sh lost its FLEET_BASE_SYNC_QUIET switch: no way back to a fetch + pull every tick"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="安静 = 远端每个分支和 tag 都与上次完整同步时相同、检出还在那次同步留下的提交上：同一段经过开 / 关各走一遍，日志、HEAD、每个引用逐字节相同（fleet-base-sync-quiet-selftest.sh A）；远端一动就重新 fetch，过期或对不上 HEAD 的记录不信（B）"
 }
 
 # ---- a config reopen dropping a /loop and a ship (issue #2189) ---------------------
