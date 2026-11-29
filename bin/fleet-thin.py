@@ -55,6 +55,15 @@ Each connection:
      path) into ~/Downloads (FLEET_THIN_DOWNLOADS; a taken name gets ` (n)`), checked
      against its size, then `fleet-open.sh --ack <id> ok <the path>` — or `fail
      <why>` — so the session prints `saved:<path>`; a notification line says it.
+     Every such side ssh (the receipt, the fetch, a forward, an upload, the home's
+     command line) rides the certificate ON DISK that the connection's argv names,
+     and a view can outlive it: the certificate is 12 hours, renewed only below
+     20% when a connection is made, so a view up since then holds while every new
+     ssh is refused — the file never fetched and the receipt saying so refused on
+     the same line, which the session could only print as `unconfirmed`. So each
+     side ssh first renews it the way any use does (`fleet-login.py renew --on-use
+     thin`, below the margin only; at most once a FLEET_THIN_RENEW_EVERY (60) s
+     unless the last one failed).
 
 When it ends: ⌘Q (quit) or ssh exit 0 (a detach) — the iTerm2 profile goes
 back (约定 11) and this exits 0. Anything else — the line dropped, the lid
@@ -146,6 +155,7 @@ byte back, first_ms = spawn → the first valid `cur`: the view drawn; net =
 reset · broken-pipe · closed-remote · closed · unreachable · refused ·
 connect-timeout, empty when it said none of them, #4828) · rehome · back (the line came back: a wait cut short, T690) ·
 upload · show · exec · quit · shell (the home's command line, C4: offered · opened · ended) ·
+renew (rc 1: a side ssh's certificate renewal failed) ·
 net (the network changed / a live line ended with it, D4NW) · first (the first-session road, #3054) · offline (no 换家: the hub did not answer either) · run (`--run`: one command on the home, issue #3004 —
 reason = its first word).
 
@@ -170,6 +180,7 @@ FLEET_THIN_FIRST_ROUNDS (3), FLEET_THIN_FETCH_SECS (600), FLEET_THIN_LOG. Seams 
 `fleet-client-update.sh start`), FLEET_THIN_POLL_CMD (in place of
 `fleet-client-update.sh poll`), FLEET_CLIENT_CLIP_CMD (the clipboard),
 FLEET_THIN_FETCH_CMD (in place of the `--fetch` ssh; the id appended),
+FLEET_THIN_RENEW_CMD (in place of `fleet-login.py renew --quiet --on-use thin` before a side ssh),
 FLEET_THIN_HUB_PROBE_CMD (in place of asking the hub's /version before 换家),
 FLEET_THIN_LINE_PROBE_CMD (in place of the line watch's TCP connects; exit 0 = answers),
 FLEET_THIN_NET_KEY_CMD (in place of NetWatch's read: its stdout is the network key),
@@ -260,6 +271,43 @@ def load(name, mod):
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+
+
+RENEWED = {"at": 0.0, "ok": False}
+RENEW_LOCK = threading.Lock()
+
+
+def cert_fresh(base):
+    """Before a side ssh on the connection's line (the receipt, the fetch, a forward,
+    the home's command line): the certificate its argv names renewed when it is short.
+    The view's own ssh authenticated once and holds; a NEW ssh is checked again, and a
+    12-hour certificate kept at connect time (more than 20% left) runs out under a
+    view that stays up — every fetch and every receipt then refused, said nowhere.
+    `fleet-login.py renew --on-use thin` renews below the margin only (one
+    `ssh-keygen -L` otherwise), so this is cheap; it runs at most once a
+    FLEET_THIN_RENEW_EVERY (60) s unless the last one failed. No certificate in the
+    argv (the entry port, `--local`, a seam) ⇒ nothing to renew. True = renewed or
+    fresh enough as far as this can tell; a failure never stops the ssh."""
+    j = base or {}
+    seam = os.environ.get("FLEET_THIN_RENEW_CMD")
+    if not seam and (j.get("local") or not any(
+            isinstance(a, str) and a.startswith("CertificateFile=") for a in (j.get("argv") or []))):
+        return True
+    with RENEW_LOCK:
+        now = time.time()
+        if RENEWED["ok"] and now - RENEWED["at"] < env_num("FLEET_THIN_RENEW_EVERY", 60):
+            return True
+        cmd = shlex.split(seam) if seam else \
+            [sys.executable or "python3", os.path.join(BIN, "fleet-login.py"), "renew", "--quiet", "--on-use", "thin"]
+        try:
+            ok = subprocess.call(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, timeout=40) == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        RENEWED["at"], RENEWED["ok"] = time.time(), ok
+        if not ok:
+            tlog("renew", "", "", "", "", "", 1, "side ssh: certificate renewal failed")
+        return ok
 
 
 TEXT = {}
@@ -1143,6 +1191,7 @@ class Thin:
             j = self.base or {}
             if not j.get("argv"):
                 return None, "no line to the home"
+            cert_fresh(j)
             a, h = list(j["argv"]), int(j["host"])
             cmd = a[:h] + ["-N", "-T", "-o", "ControlMaster=no", "-o", "ControlPath=none",
                            "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15",
@@ -1173,6 +1222,8 @@ class Thin:
         words = ["--ack", oid, "ok" if ok else "fail", (why or "")[:200]]
         seam = os.environ.get("FLEET_THIN_ACK_CMD")
         j = self.base or {}
+        if not j.get("local"):
+            cert_fresh(j)   # the receipt is a new ssh: a short certificate renewed first
         if seam:
             cmd = shlex.split(seam) + words
         elif j.get("local"):
@@ -1282,6 +1333,7 @@ class Thin:
             # a managed machine's own `fleet` over ssh (#3006): the file is already on
             # this machine, and the person is on another device — nowhere else to put it
             return False, "the client runs on the home itself (fleet --local): the file stays where it is"
+        cert_fresh(self.base)   # the fetch is a new ssh: a short certificate renewed first
         cmd = self.fetch_cmd(d["id"])
         if not cmd:
             return False, "no line to the home"
@@ -1395,6 +1447,7 @@ class Thin:
         if not j:
             return False
         home = self.home or j.get("machine") or "?"
+        cert_fresh(j)
         remote = 'cd && FLEET_NO_VIEW=1 exec "${SHELL:-/bin/sh}" -l'
         cmd = self.command(j, ["-tt", "-o", "ControlMaster=no", "-o", "ControlPath=none"] + alive_opts(), remote)
         tlog("shell", home, (j.get("route") or {}).get("name") or ("local" if j.get("local") else ""),

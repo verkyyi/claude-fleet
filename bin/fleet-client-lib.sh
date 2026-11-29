@@ -87,12 +87,18 @@ fc_session() {
 # fc_clients <fmt> — `list-clients -F <fmt>` for every client of FC_SESS, its view
 # sessions' included (`<fleet>@view-<id>`, issue #1489: a shell or proxy sits on
 # one of those, and it is the newest client fleet-open must find). The row is
-# asked for as `$sid:<fleet>\t<fmt>` and the prefix split off again; a row without
-# that shape (a selftest's fake tmux printing canned lines) passes through as it is.
+# asked for as `$sid:<control>:<fleet>\t<fmt>` and the prefix split off again; a row
+# without that shape (a selftest's fake tmux printing canned lines) passes through as
+# it is. A CONTROL-MODE client is nobody's screen and never a row: the fleet's own
+# tmux-spinner.py holds one (`tmux -C … attach -f no-output`), and each time it
+# re-attaches its #{client_activity} is the newest of the session — the operator's
+# iTerm2 lost every fleet-show / fleet-open to it («终端类型未知») until their next
+# keystroke (2026-11-29).
 fc_clients() {
-  tmux list-clients -F "#{session_id}:#{?#{session_group},#{session_group},#{session_name}}	$1" 2>/dev/null \
+  tmux list-clients -F "#{session_id}:#{client_control_mode}:#{?#{session_group},#{session_group},#{session_name}}	$1" 2>/dev/null \
     | awk -F '\t' -v s="$FC_SESS" '$1 !~ /^\$[0-9]+:/ { print; next }
-                               { k = $1; sub(/^[^:]*:/, "", k); if (k != s) next; sub(/^[^\t]*\t/, ""); print }'
+                               { k = $1; sub(/^[^:]*:/, "", k); c = k; sub(/:.*/, "", c); sub(/^[^:]*:/, "", k)
+                                 if (k != s || c == "1") next; sub(/^[^\t]*\t/, ""); print }'
 }
 
 fc_pick() {  # <client tty, or empty> <termtype ERE>

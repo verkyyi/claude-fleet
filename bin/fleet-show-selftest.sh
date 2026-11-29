@@ -32,8 +32,17 @@
 #                  (fleet-thin.py show_req) fetches it through --fetch, saves it in
 #                  its downloads and answers: saved:<path>, bytes identical, a name
 #                  taken → «name (1).ext»; --fetch serves an id once; a fetch that
-#                  fails → failed rc 4; no answer → unconfirmed; a row with no caps
-#                  → the terminal road as before
+#                  fails → failed rc 4; a row with no caps → the terminal road as before
+#        THIN-LINE the loop's side sshes renew a short certificate first (the fetch
+#                  and the receipt each call FLEET_THIN_RENEW_CMD's seam, the fetch
+#                  after it; once a minute at most) — a view outlives its 12-hour
+#                  certificate, and a refused fetch AND a refused receipt was the
+#                  silent `unconfirmed` of 2026-11-29 · a file never fetched (the
+#                  record still there at the deadline: no loop, or a line that
+#                  refuses every ssh) is not left `unconfirmed`: it takes the
+#                  terminal road, stderr says the client never came for it ·
+#                  fetched but no receipt → unconfirmed, «取走了文件»
+#        CONTROL   a control-mode client (tmux-spinner.py) never wins the pick
 #        CLIENT    the lease's result naming a path → saved; the local opener →
 #                  saved:<the file here>
 set -uo pipefail
@@ -271,11 +280,15 @@ row() {  # <caps column or empty>
 printf '{"source":"hub","state":"active","via":"thin"}\n' > "$WORK/where.json"
 DL="$WORK/dl"; mkdir -p "$DL"
 TOUT="$WORK/thin.out"
-thin() {  # <file…> → "rc|stdout" (FETCH= the loop's fetch command)
-  rm -f "$OUT" "$TOUT"
+LINE="$WORK/line.log"   # the loop's side calls, in order: renew · fetch
+printf '#!/bin/sh\necho renew >> "%s"\n' "$LINE" > "$WORK/bin/renew"; chmod +x "$WORK/bin/renew"
+printf '#!/bin/sh\necho fetch >> "%s"\nexec bash "%s" --fetch "$1"\n' "$LINE" "$SHOW" > "$WORK/bin/fetchlog"; chmod +x "$WORK/bin/fetchlog"
+thin() {  # <file…> → "rc|stdout" (FETCH= the loop's fetch command, ACK= its receipt)
+  rm -f "$OUT" "$TOUT" "$LINE"
   ( env FLEET_THIN_DOWNLOADS="$DL" FLEET_THIN_LOG="$WORK/thin.log" FLEET_THIN_FETCH_CMD="${FETCH:-bash $SHOW --fetch}" \
-        FLEET_THIN_ACK_CMD="bash $BIN/fleet-open.sh" python3 "$WORK/thin_peer.py" "$TOUT" tok-1 "$BIN" > "$WORK/peer" 2>&1 & )
-  local out rc; out=$(env FLEET_THIN_SHOW_OUT="$TOUT" FLEET_SHOW_ACK_WAIT=5 "$SHOW" "$@" 2>"$WORK/err"); rc=$?
+        FLEET_THIN_RENEW_CMD="$WORK/bin/renew" \
+        FLEET_THIN_ACK_CMD="${ACK:-bash $BIN/fleet-open.sh}" python3 "$WORK/thin_peer.py" "$TOUT" tok-1 "$BIN" > "$WORK/peer" 2>&1 & )
+  local out rc; out=$(env FLEET_THIN_SHOW_OUT="$TOUT" FLEET_SHOW_ACK_WAIT="${WAIT:-5}" "$SHOW" "$@" 2>"$WORK/err"); rc=$?
   sleep 0.3; printf '%s|%s' "$rc" "$out"
 }
 row "	caps=show"
@@ -291,12 +304,69 @@ bash "$SHOW" --fetch 00ff >/dev/null 2>&1; [ $? = 3 ] && st_ok "THIN --fetch of 
 bash "$SHOW" --fetch '../x' >/dev/null 2>&1; [ $? = 1 ] && st_ok "THIN --fetch refuses a non-hex id" || st_miss "THIN --fetch non-hex"
 got=$(FETCH=false thin "$F")
 case "$got" in "4|failed:fetch failed (rc 1)"*) st_ok "THIN a fetch that fails → failed:<why> rc 4" ;; *) st_miss "THIN fetch fail: $got" ;; esac
+# ---- THIN-LINE: the loop's own line to the home (2026-11-29) ----
+got=$(FETCH="$WORK/bin/fetchlog" thin "$F")
+[ "$got" = "0|saved:$DL/pic one (2).png" ] && [ "$(tr '\n' ' ' < "$LINE")" = "renew fetch " ] \
+  && st_ok "THIN-LINE the fetch renews a short certificate first (once: the receipt within the minute reuses it)" \
+  || st_miss "THIN-LINE renew: $got / $(tr '\n' ' ' < "$LINE" 2>/dev/null)"
+# the incident: the loop's every new ssh refused — no fetch reaches here, no receipt either
+clients '300|/dev/ttyNEW|iTerm2 3.7.7'
+got=$(FETCH=false ACK=false thin "$F")
+[ "$got" = "0|unconfirmed" ] && grep -q '没来取' "$WORK/err" && [ -s "$OUT" ] \
+  && [ "$(decode "$OUT" | cut -d' ' -f1-4)" = "pic one.png 0 200001" ] \
+  && [ -z "$(find "$FLEET_CONF_DIR/show-files" -type f 2>/dev/null)" ] \
+  && st_ok "THIN-LINE never fetched → the terminal road (the download on its 看台's tty), said, no record left" \
+  || st_miss "THIN-LINE never fetched: $got / $(decode "$OUT") / $(find "$FLEET_CONF_DIR/show-files" -type f) / $(cat "$WORK/err")"
 rm -f "$OUT" "$TOUT"; got=$(FLEET_THIN_SHOW_OUT="$TOUT" FLEET_SHOW_ACK_WAIT=1 "$SHOW" "$F" 2>"$WORK/err"); rc=$?
-[ "$rc|$got" = "0|unconfirmed" ] && grep -q 'show;token=tok-1;' "$TOUT" && st_ok "THIN no answer → unconfirmed" || st_miss "THIN none: $rc|$got"
+[ "$rc|$got" = "0|unconfirmed" ] && grep -q 'show;token=tok-1;' "$TOUT" && grep -q '没来取' "$WORK/err" && [ -s "$OUT" ] \
+  && st_ok "THIN-LINE no loop at all → the terminal road, not a bare unconfirmed" || st_miss "THIN none: $rc|$got / $(cat "$WORK/err")"
+# cert_fresh itself, both copies (the loop's, the upload worker's): the real
+# `fleet-login.py renew --on-use thin` only for an argv that names a certificate,
+# once a minute in the loop, once per upload worker, a failure never stops the ssh
+python3 - "$BIN" <<'PY' && st_ok "THIN-LINE cert_fresh: a certificate argv renews (fleet-login.py renew --on-use thin), entry/local do not, throttled, failure retried" || st_miss "THIN-LINE cert_fresh unit"
+import importlib.util, os, subprocess, sys
+b = sys.argv[1]
+os.environ.pop("FLEET_THIN_RENEW_CMD", None)
+def load(n, m):
+    sp = importlib.util.spec_from_file_location(m, os.path.join(b, n)); x = importlib.util.module_from_spec(sp); sp.loader.exec_module(x); return x
+ft = load("fleet-thin.py", "fleet_thin"); up = load("fleet-thin-upload.py", "fleet_thin_upload")
+calls, rc = [], [0]
+def fake(cmd, **kw):
+    calls.append(cmd); return rc[0]
+subprocess.call = fake
+ft.tlog = lambda *a, **k: None
+cert = {"argv": ["ssh", "-i", "/k", "-o", "CertificateFile=/k-cert.pub", "-l", "p", "192.0.2.7"], "host": 7}
+entry = {"argv": ["ssh", "-i", "/k", "-o", "IdentitiesOnly=yes", "192.0.2.7"], "host": 5}
+assert ft.cert_fresh(entry) and ft.cert_fresh({"local": True}) and ft.cert_fresh(None) and calls == [], calls
+rc[0] = 1
+assert not ft.cert_fresh(cert) and len(calls) == 1
+assert calls[0][1].endswith("fleet-login.py") and calls[0][2:] == ["renew", "--quiet", "--on-use", "thin"], calls
+rc[0] = 0
+assert ft.cert_fresh(cert) and len(calls) == 2          # a failure is tried again at once
+assert ft.cert_fresh(cert) and len(calls) == 2          # then once a minute
+ft.RENEWED["at"] -= 61
+assert ft.cert_fresh(cert) and len(calls) == 3
+calls.clear()
+c = up.command({"base": cert}, ["python3", "x"]); up.command({"base": cert}, ["python3", "y"])
+assert len(calls) == 1 and calls[0][2:] == ["renew", "--quiet", "--on-use", "thin"] and c[-2] == "192.0.2.7", (calls, c)
+up.RENEWED.clear(); calls.clear(); up.command({"base": entry}, ["x"])
+assert calls == [], calls
+PY
+got=$(WAIT=10 ACK=false thin "$F")   # the whole wait runs out here: a loaded box must still have fetched
+[ "$got" = "0|unconfirmed" ] && grep -q '取走了文件' "$WORK/err" && [ ! -s "$OUT" ] \
+  && st_ok "THIN-LINE fetched, no receipt → unconfirmed «取走了文件», no second send" || st_miss "THIN-LINE no receipt: $got / $(cat "$WORK/err")"
 row ""
 rm -f "$OUT" "$TOUT"; got=$(FLEET_THIN_SHOW_OUT="$TOUT" "$SHOW" "$F" 2>/dev/null)
 [ "$got" = unconfirmed ] && [ ! -s "$TOUT" ] && [ -s "$OUT" ] && st_ok "THIN a row with no caps (older loop) → the terminal road" || st_miss "THIN no caps: $got"
 rm -f "$VIEWS/v1"
+
+# ---- CONTROL: a control-mode client is nobody's screen (2026-11-29) ----
+# tmux-spinner.py's `tmux -C` re-attached and, newest by #{client_activity}, took
+# every pick from the operator's iTerm2 («终端类型未知»). fc_clients drops it.
+got=$( export FC_SESS=fleet-x; . "$BIN/fleet-client-lib.sh"
+       tmux() { printf '$1:1:fleet-x\t900\t\t\n$2:0:fleet-x\t300\t/dev/ttyNEW\tiTerm2 3.7.7\n$3::fleet-x\t200\t/dev/ttyOLD\txterm\n$4:0:other\t999\t/dev/ttyZ\tiTerm2\n'; }
+       fc_pick "" '^iTerm2' && printf '%s|%s' "$FC_CLIENT" "$FC_TERMTYPE" )
+[ "$got" = "/dev/ttyNEW|iTerm2 3.7.7" ] && st_ok "CONTROL a newer control-mode client (the spinner) never wins the pick; empty flag (old tmux) kept" || st_miss "CONTROL: $got"
 
 # ---- RECEIPT · CLIENT lease + local opener (issue #3541) ---------------------------
 printf '{"source":"hub","state":"active","via":"ssh"}\n' > "$WORK/where.json"

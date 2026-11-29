@@ -356,11 +356,35 @@ def supervise():
             except BrokenPipeError: pass
 
 
+RENEWED = []
+
+
+def cert_fresh(base):
+    """Once per worker, before its first ssh: the certificate the connection's argv
+    names renewed when it is short (fleet-thin.py's cert_fresh — a view outlives a
+    12-hour certificate kept at connect time, and every new ssh is refused then).
+    Below the margin only; a failure never stops the ssh."""
+    if RENEWED:
+        return
+    RENEWED.append(1)
+    seam = os.environ.get('FLEET_THIN_RENEW_CMD')
+    if not seam and not any(isinstance(a, str) and a.startswith('CertificateFile=') for a in base.get('argv') or []):
+        return
+    cmd = shlex.split(seam) if seam else \
+        [sys.executable or 'python3', str(BIN / 'fleet-login.py'), 'renew', '--quiet', '--on-use', 'thin']
+    try:
+        subprocess.call(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def command(req, words):
     remote = ' '.join(shlex.quote(str(w)) for w in words)
     base = req['base']
     if base.get('local'):
         return ['sh', '-c', 'cd && exec sh -c "$1"', 'fleet-thin-upload', remote]
+    cert_fresh(base)
     a, h = list(base['argv']), int(base['host'])
     return a[:h] + ['-o', 'ControlMaster=no', '-o', 'ControlPath=none',
                     '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2'] + [a[h], remote]
