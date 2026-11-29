@@ -174,6 +174,8 @@ class Spinner:
         self.observer = watch.Observer()
         self.children = []
         self.timer_child = None
+        self.orphan_key = None
+        self.orphan_until = 0
         self.stuck_strikes = set()
         self.screens = {}
         self.idle_t0 = None
@@ -188,7 +190,7 @@ class Spinner:
         # a slow gate owns this pass until it exits, never overlapping sweeps.
         if self.timer_child is not None and self.timer_child.poll() is None:
             return
-        due = False
+        due = []
         for path in (self.conf / 'wake').glob('*.json'):
             try:
                 r = json.loads(path.read_text())
@@ -197,15 +199,80 @@ class Spinner:
                     source = json.loads(Path(r['ledger']).read_text())
                     next_at = source['schedule'].get('next_run_at') if source.get('status') in ('active', 'waiting-quota') else 0
                 if next_at and next_at <= time.time():
-                    due = True
-                    break
+                    due.append(path.stem)
             except (OSError, ValueError, TypeError, AttributeError, KeyError):
                 continue
-        if not due:
+        if not due or self.park_orphans(due):
             return
         self.timer_child = subprocess.Popen([sys.executable, str(BIN / 'fleet_park_wake.py'), 'tick'],
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.children.append(self.timer_child)
+
+    def fleet_names(self):
+        names = {p.parent.name for p in (self.conf / 'fleets').glob('*/conf') if p.is_file()}
+        return names | {p.stem for p in self.conf.glob('*.conf') if p.stem not in ('fleet', 'shell', 'hub-defaults')}
+
+    def park_orphans(self, due):
+        """True when the tick these due contracts ask for was already run and
+        nothing it reads has changed — so it is not run again.
+
+        A contract whose window is gone stays due for good (restore owns the
+        missing window; a session that never comes back leaves `next` in the
+        past). fleet_park_wake.tick stops at that missing window after ONE
+        read: the task-stop fence in control/state.sqlite3 (a durable stop
+        revokes the schedules). It reads nothing else, so its outcome is a
+        function of (which contracts are due, the fence database). Every
+        configured fleet is asked for its windows' identities over the
+        transport this spinner already holds (no process); only when ALL due
+        contracts are windowless on ALL of them, and that pair is the one the
+        last sweep ran for, is the sweep skipped — and then for at most
+        FLEET_PARK_ORPHAN_SECS (300; 0 = never skip), the safety net for a
+        reader this proof does not know. One due contract with a window, a
+        fleet this spinner holds no transport to, or a failed read: the sweep
+        runs as before, every 5 s.
+        """
+        every = setting('FLEET_PARK_ORPHAN_SECS', 300)
+        if not every:
+            return False
+        live = self.live_fids()
+        if live is None or any(fid in live for fid in due):
+            self.orphan_key = None
+            return False
+        sig = []
+        for name in ('state.sqlite3', 'state.sqlite3-wal'):
+            try:
+                st = (self.conf / 'control' / name).stat()
+                sig.append((st.st_mtime_ns, st.st_size, st.st_ino))
+            except OSError:
+                sig.append(None)
+        key = (tuple(sorted(due)), tuple(sig))
+        now = clock()
+        if key == self.orphan_key and now < self.orphan_until:
+            # ...and that sweep itself said so for every one of them (a stop it
+            # could not finish revoking is retried on the old 5 s clock)
+            try:
+                said = json.loads((self.conf / 'wake' / '.orphans').read_text())['fids']
+                if set(due) <= set(said):
+                    return True
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+            return False
+        self.orphan_key, self.orphan_until = key, now + every
+        return False
+
+    def live_fids(self):
+        """Every @fleet_id a window of this login's fleets carries, or None when
+        that cannot be said for sure (a fleet with no transport, a failed read)."""
+        if self.fleet_names() - self.controls.keys():
+            return None
+        fids = set()
+        for name, c in list(self.controls.items()):
+            try:
+                fids.update(c.command('list-windows', '-a', '-F', '#{@fleet_id}').split())
+            except (OSError, ValueError):
+                self.drop(name)  # as the main loop does: discovery reconnects
+                return None
+        return fids
 
     def idle_delay(self, now):
         after = setting('FLEET_DAEMON_IDLE_AFTER', 300)
@@ -226,8 +293,7 @@ class Spinner:
         if now < self.next_discovery:
             return
         self.next_discovery = now + 2
-        names = {p.parent.name for p in (self.conf / 'fleets').glob('*/conf') if p.is_file()}
-        names |= {p.stem for p in self.conf.glob('*.conf') if p.stem not in ('fleet', 'shell', 'hub-defaults')}
+        names = self.fleet_names()
         for name in set(self.controls) - names:
             self.drop(name)
         for name in sorted(names - self.controls.keys()):
