@@ -454,10 +454,12 @@ class C_RunAs(Sandbox):
         again, second = self.follow("run-as", args)
         self.assertEqual((second.get("pid"), second.get("following")), (first["pid"], True), second)
         self.assertEqual(copies(), [first["pid"]], "a second copy beside the one the earlier core started")
+        # its end reads rc 0 (not our child: the status is not ours to wait for) —
+        # the daemon restarts on any exit, by uptime, never by this rc
         # stop-as stops it (its group), the follower ends, the record empties
         self.assertEqual(self.req("stop-as", {"login": "alice", "job": "svc:nightly-report"}), {"ok": True, "stopped": True})
         self.assertEqual(copies(), [])
-        again.wait(timeout=20)
+        self.assertEqual(again.wait(timeout=20), 0)
         stand.wait(timeout=20)
         self.assertTrue(until(5, lambda: json.load(open(book)) == {}), open(book).read())
         # a record naming a live pid of another birth is not the job: dropped, the pid untouched

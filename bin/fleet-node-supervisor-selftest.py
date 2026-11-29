@@ -98,6 +98,7 @@ import tempfile
 import time
 import unittest
 import traceback
+import types
 from unittest import mock
 
 BIN = os.path.dirname(os.path.abspath(__file__))
@@ -3894,6 +3895,35 @@ for _cls in (T_RootCore, V_SessionUnits, W_LoginIdle):
     for _n in dir(H_Accounts):
         if _n.startswith("test_") and _n not in _cls.__dict__:
             setattr(_cls, _n, None)
+
+
+class Z_UnknownRc(unittest.TestCase):
+    """A job the core took back after its own restart is not its child: its end
+    reads rc 0 (BREAK-IT core-restart-doubles-service). The restart policy keys on
+    the uptime alone, so a crash read as 0 is still started again with its
+    backoff; only a real 75 is `idle` — an idle exit read as 0 costs one start,
+    and that copy (the core's own child) goes idle by itself."""
+
+    def died(self, name, rc, up):
+        logs = []
+        d = types.SimpleNamespace(backoff_reset=60, backoff_max=60, dirty=False, log=logs.append)
+        cs = {"started": 1000 - up, "fails": 1, "reload_sig": "s"}
+        fns.Supervisor.died(d, name, cs, rc, 1000)
+        return cs, logs[-1]
+
+    def test_rc0_is_restarted_never_idle(self):
+        for name in ("svc:alice/nightly-report", "alice/spinner"):
+            cs, line = self.died(name, 0, 5)            # a crash soon after the start, read as 0
+            self.assertEqual((cs["fails"], cs["next_start"], cs["restarts"]), (2, 1002, 1), name)
+            self.assertNotIn("idle", cs)
+            self.assertIn("restart in 2s", line)
+            cs, _ = self.died(name, 0, 3600)            # after a long run: at once, as any exit
+            self.assertEqual((cs["fails"], cs["next_start"]), (0, 1000), name)
+        cs, line = self.died("svc:alice/nightly-report", fns.SVC_IDLE_RC, 5)
+        self.assertEqual((cs.get("idle"), cs["next_start"]), ("s", None))
+        self.assertIn("went idle", line)
+        cs, _ = self.died("alice/spinner", fns.SVC_IDLE_RC, 5)   # 75 means idle for a service only
+        self.assertNotIn("idle", cs)
 
 
 class Z_ForgetZombie(unittest.TestCase):
