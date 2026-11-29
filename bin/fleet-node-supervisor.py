@@ -229,6 +229,17 @@ Seams (sandbox tests, docs/dev/BREAK-IT.md `node-supervisor-dead`):
                         wins; `"idle": false` keeps its clock); memguard only while the
                         kernel says memory is calm (read in-process). Busy again ⇒ the
                         normal clocks at once. 0 = off. status's `idle` line says which.
+  FLEET_NODE_LOGIN_IDLE (1)  the idle-login clocks: a managed login with nothing to do —
+                        its own row (fleet_machine_sessions_publish) counts 0 sessions
+                        and says `held-v1 0` (none parked, none on a recovery page),
+                        and its activity marker `.idle-<login>` has been still — for
+                        FLEET_NODE_LOGIN_IDLE_HOLD (600 s) runs its interval units
+                        every FLEET_NODE_LOGIN_IDLE_EVERY (300 s; the collector at most
+                        0.8 × FLEET_MACHINE_SESSIONS_STALE, so its row stays fresh)
+                        instead of their own clocks. A spawn, a session start or any
+                        session event touches the marker: every clock back within one
+                        read (5 s). Unreadable = not idle. 0 = off. status's
+                        `idle logins` line names them.
   FLEET_NODE_ATTIC_DAYS (7)  FLEET_NODE_SWEEP_EVERY (3600)  FLEET_NODE_HEARTBEAT_STALE (120)
   FLEET_NODE_WATCHDOG_SECS (300)  a loop that has not come round this long logs the
                         phase it is stuck in, dumps its stacks and exits 70 for launchd
@@ -1713,6 +1724,54 @@ def login_sessions(ident, t=None, asleep=False):
     return int(w[0])
 
 
+def login_quiet(ident, t, stale, hold):
+    """True when a login's OWN published files certify it has nothing to do (the
+    idle-login clocks, Supervisor.login_idle) — one read and one lstat, no fork:
+    its row (fleet_machine_sessions_publish) is at most <stale> s old, counts 0
+    sessions (awake + starting) and 0 asleep, and SAYS `held-v1 0` — no parked
+    session, none on its recovery page; and its activity marker `.idle-<login>`
+    (fleet-idle-activity.sh: every session state change, every spawn, every
+    session start touches it) has been still for <hold> s. Anything it cannot
+    read — no row, no `held-v1` line (an older publisher, an explicit count), no
+    marker, a file that is not the login's own regular file — is False: a login
+    is never slowed on a guess."""
+    uid, _, home = ident
+    name = os.path.basename(home.rstrip("/"))
+    d = machine_sessions_dir()
+    try:
+        fd = os.open(os.path.join(d, name), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return False
+    try:
+        st = os.fstat(fd)
+        data = os.read(fd, 8192)
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != uid:
+        return False
+    lines = data.decode("ascii", "replace").splitlines()
+    w = lines[0].split() if lines else []
+    if len(w) < 2 or not (w[0].isdigit() and w[1].isdigit()):
+        return False
+    age = t - int(w[1])
+    if age > stale or age < -60 or int(w[0]) != 0:
+        return False
+    if len(w) > 2 and w[2] != "0":
+        return False
+    held = [l.split() for l in lines[1:] if l.startswith("held-v1 ")]
+    if len(held) != 1 or held[0][1:] != ["0"]:
+        return False
+    try:
+        mk = os.lstat(os.path.join(d, ".idle-" + name))
+    except OSError:
+        return False
+    if not stat.S_ISREG(mk.st_mode) or mk.st_uid != uid:
+        return False
+    return t - mk.st_mtime >= hold
+
+
 _IDLE_MOD = []
 
 
@@ -2394,6 +2453,8 @@ class Supervisor(object):
         self.idle_since = None    # since when it has said idle
         self.calm_at, self.calm = 0.0, False   # memory_calm(), read at most every 5 s
         self.busy_at = {}     # (login, asleep) -> the last time its count was above 0
+        self.quiet = {}       # login -> (read at, login_quiet's answer) — the idle-login clocks
+        self.quiet_since = {}  # login -> since when every reading has said quiet
         self.strays_at = 0
         # the seat (#3668): this daemon runs as _fleetnode and asks the root core
         # for everything root's — no seat = every branch below is the old road
@@ -3088,8 +3149,72 @@ class Supervisor(object):
             return False
         return t - self.idle_since >= env_num("FLEET_NODE_IDLE_HOLD", 120)
 
+    # -- the idle-login clocks: a managed login with nothing to do
+    def login_idle_every(self, tk):
+        """The clock an idle login's unit runs on: FLEET_NODE_LOGIN_IDLE_EVERY
+        (300 s) — but the collector, which writes the row every reader of the
+        machine's session inventory needs fresh (FLEET_MACHINE_SESSIONS_STALE,
+        300 s: the caps, published_idle, this gate), never slower than 0.8 of that."""
+        le = env_num("FLEET_NODE_LOGIN_IDLE_EVERY", 300)
+        if tk.get("unit") == "collect":
+            le = min(le, 0.8 * env_num("FLEET_MACHINE_SESSIONS_STALE", 300))
+        return le
+
+    def login_idle(self, tk, t):
+        """True while the login of account unit <tk> has had nothing to do for
+        FLEET_NODE_LOGIN_IDLE_HOLD (600 s): no session awake, starting, parked or
+        on its recovery page, and no session event (login_quiet — the login's own
+        published row and activity marker, read at most every
+        FLEET_NODE_SESSION_READ_SECS, no fork). Its interval units then run on
+        login_idle_every. The first reading that is not quiet — a spawn's or a
+        session start's touch of the marker, a count above 0, a row it cannot read
+        — puts every clock back at once; while it sleeps its row may be as old as
+        its long clock. FLEET_NODE_LOGIN_IDLE=0 is off: every clock as before."""
+        if env("FLEET_NODE_LOGIN_IDLE", "1") == "0":
+            return False
+        login = tk["account"]
+        hold = env_num("FLEET_NODE_LOGIN_IDLE_HOLD", 600)
+        at, quiet = self.quiet.get(login, (0, False))
+        if t - at >= env_num("FLEET_NODE_SESSION_READ_SECS", 5):
+            since = self.quiet_since.get(login)
+            slept = since is not None and t - since >= hold
+            stale = env_num("FLEET_MACHINE_SESSIONS_STALE", 300)
+            if slept:
+                stale = max(stale, env_num("FLEET_NODE_LOGIN_IDLE_EVERY", 300))
+            quiet = login_quiet((tk["uid"], tk["gid"], tk["home"]), t, stale, hold)
+            self.quiet[login] = (t, quiet)
+            if quiet:
+                self.quiet_since.setdefault(login, t)
+            else:
+                self.quiet_since.pop(login, None)
+            # the book `status` reads; an earlier daemon's entry goes until the hold is served again
+            book = self.state.get("login_idle") or {}
+            sleeps = quiet and t - self.quiet_since[login] >= hold
+            if sleeps != (login in book):
+                if sleeps:
+                    book[login] = t
+                    self.log("account %s: nothing to do for %ds — its tasks on the idle clock (%ds)"
+                             % (login, hold, env_num("FLEET_NODE_LOGIN_IDLE_EVERY", 300)))
+                else:
+                    del book[login]
+                    if not quiet:
+                        self.log("account %s: work arrived — its tasks back on their own clocks" % login)
+                self.state["login_idle"] = book
+                self.dirty = True
+        return quiet and t - self.quiet_since.get(login, t) >= hold
+
     def task_every(self, tk, t):
-        """A task's clock now: its `every`, stretched while idle_backoff holds."""
+        """A task's clock now: its `every`, stretched while idle_backoff holds —
+        and, for a login's own unit, while that login has nothing to do (login_idle)."""
+        every = self.machine_every(tk, t)
+        if tk.get("account") and tk.get("unit") and not tk.get("want") and tk.get("idle") is not False:
+            le = self.login_idle_every(tk)
+            if every < le and self.login_idle(tk, t):
+                return le
+        return every
+
+    def machine_every(self, tk, t):
+        """A task's `every`, stretched while the whole machine is idle (idle_backoff)."""
         every = float(tk.get("every", 60))
         cap = env_num("FLEET_NODE_IDLE_CAP", 300)
         if every >= cap or tk.get("want") or tk.get("idle") is False or not self.idle_backoff(t):
@@ -5779,6 +5904,10 @@ def status_lines(paths, table, state):
         out.append("idle  %s" % ("yes · since %s ago · clocks under %ss stretch after %ss" % (
             ago(idl.get("since")), int(env_num("FLEET_NODE_IDLE_CAP", 300)), int(env_num("FLEET_NODE_IDLE_HOLD", 120)))
             if idl.get("idle") else "no — %s" % (idl.get("why") or "?")))
+    li = state.get("login_idle")
+    if isinstance(li, dict) and li and env("FLEET_NODE_LOGIN_IDLE", "1") != "0":
+        out.append("idle logins  %s · their tasks every %ss until a session starts" % (
+            " · ".join("%s (%s)" % (l, ago(li[l])) for l in sorted(li)), int(env_num("FLEET_NODE_LOGIN_IDLE_EVERY", 300))))
     cl = core_line(paths)
     if cl:
         down = (state.get("core") or {}).get("down_since")

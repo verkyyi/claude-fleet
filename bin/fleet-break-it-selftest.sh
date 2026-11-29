@@ -183,6 +183,10 @@
 #                                                   and goes the ordinary road), fleet-session-wrap.sh
 #   park-while-watched / wake-timeout / park-gate-killed  bin/fleet_session_gate.py (park · wake: task HHV0),
 #                                                   fleet-session-wrap.sh (park_hold), fleet-cleanup-idle.py web_park
+#   park-holds-procs / park-wake-unseen             bin/fleet-session-wrap.sh (nostop_stop / nostop_start around
+#                                                   park_hold), fleet-park-page.py (no periodic tmux client),
+#                                                   fleet_session_gate.py (wake_poke)
+#   tmux-server-orphaned                            bin/fleet-tmux-orphans.py (list · release)
 #   park-loop-exit-dialog                           bin/fleet_exit_dialog.py (T1385: the timer exit dialog as
 #                                                   drawn), fleet_park_wake.py, fleet_session_gate.py (cancel-exit)
 #   epic-member-dead-record                         bin/fleet-epic-tick.py (a member by its ID chain:
@@ -7181,6 +7185,39 @@ drill_wake_timeout() {
     || { WHY="fleet-session-wrap.sh park_hold no longer claims the wake seed by rename"; return 1; }
   SECS=$(since "$t0")
   WHAT='停放的会话接回超时：这一句退回（wake_timeout），种子被收回，晚到的接回不会再带着它开一轮；按时接回的第一句随启动进去'
+}
+
+# A parked window is no agent: it must not keep the wrapper's Ctrl+Z guard and its
+# minute sleep, nor a hold page that forks a tmux client every few seconds; and
+# the wake that page no longer polls for must still reach it.
+drill_park_holds_procs() {
+  CAP=60; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-park-selftest.py" Park.test_parked_window_keeps_no_guard_and_forks_nothing 2>&1) || { WHY="$out"; return 1; }
+  grep -q 'nostop_stop' "$BIN/fleet-session-wrap.sh" \
+    || { WHY="fleet-session-wrap.sh park_hold no longer stops the Ctrl+Z guard"; return 1; }
+  SECS=$(since "$t0")
+  WHAT='停放窗口只剩包装器和接回页，等待期间没有一次 fork；接回后守卫随智能体回来，同一个对话'
+}
+
+drill_park_wake_unseen() {
+  CAP=60; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-park-selftest.py" Park.test_wake_stamp_past_the_hot_window_is_poked \
+        Park.test_unpoked_wake_stamp_is_found_by_the_safety_poll Park.test_idle_page_wakes_off_the_gate_dir_not_the_slow_poll 2>&1) \
+    || { WHY="$out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT='晚到的 @park_wake 由门的 wake_poke 立刻送到接回页；不会 poke 的旧门由页面的慢轮询兜住'
+}
+
+# A tmux server that lost its socket file to a second server on the same label:
+# its sessions are out of every tool's reach and stay until the machine goes down.
+drill_tmux_server_orphaned() {
+  CAP=60; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-tmux-orphans-selftest.py" 2>&1) || { WHY="$out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT='连不上的旧服务器被列出（停放/在跑、ID 现在在哪）；release 只收没有智能体的 pane，--busy 才全收，旧服务器自己退出，新服务器不受影响'
 }
 
 # A cold park (FLEET_PARK_COLD=1): a held park cooled to no window and no process

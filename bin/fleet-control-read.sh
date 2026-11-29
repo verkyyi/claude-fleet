@@ -75,6 +75,36 @@ workers_busy() {
     }'
 }
 
+# The inventory's per-window lookups, forkless (load: `workers` ran three awk /
+# cut pipelines a window — 761 processes a read at 50 windows, every 15 s per
+# login). Each answers exactly what the pipeline it replaced printed.
+# inv_pick <array name> <index> <window id> → PICK = the array's FIRST line whose
+# first tab field is the id (awk -F'\t' '$1 == w { print; exit }'), '' + rc 1 when
+# none. The lists are one list-windows order, so the line at <index> is tried first.
+inv_pick() {
+  local _n _i _l
+  eval "_l=\${$1[$2]-}"
+  case "$_l" in "$3"|"$3"$'\t'*) PICK=$_l; return 0 ;; esac
+  eval "_n=\${#$1[@]}"; _i=0
+  while [ "$_i" -lt "$_n" ]; do
+    eval "_l=\${$1[$_i]-}"
+    case "$_l" in "$3"|"$3"$'\t'*) PICK=$_l; return 0 ;; esac
+    _i=$((_i + 1))
+  done
+  PICK=''; return 1
+}
+# inv_field <string> <n> → FLD = its n-th tab field (`cut -f<n>` of one line: a
+# string with no tab at all is its own every field, a field past the end is empty).
+inv_field() {
+  local _s=$1 _k=1
+  case "$_s" in *$'\t'*) ;; *) FLD=$_s; return 0 ;; esac
+  while [ "$_k" -lt "$2" ]; do
+    case "$_s" in *$'\t'*) _s=${_s#*$'\t'} ;; *) FLD=''; return 0 ;; esac
+    _k=$((_k + 1))
+  done
+  FLD=${_s%%$'\t'*}
+}
+
 case "$mode" in
   inventory)
     # The fleet's OWN identity — its conf's first repo and checkout — is what the
@@ -143,15 +173,39 @@ case "$mode" in
     # merge, #921). Always present and always `busy=`-prefixed, so a window name
     # holding a tab can never pass for it.
     rows=$(tmux -u -L "$sock" list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "$fmt#{@repo}$xfmt") || exit 1
-    unk='?'; [ -z "$(fleet_repos "$sess")" ] && unk=''
-    rows=$(while IFS= read -r row; do
+    # The per-window facts list (its columns: the long note below), read HERE and
+    # kept as an array walked in step with the rows (inv_pick). Its LAST field is
+    # `norepo=<@norepo>`, read by nothing but the repo fill right below: the
+    # prefix proves the line is this format's answer.
+    cwds=$(tmux -u -L "$sock" list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F $'#{window_id}\t#{pane_current_path}\t#{@norepo}\t#{@cc_agent}\t#{@agent_cfg}#{?@agent_ver,/#{@agent_ver},}\t#{?@born,#{@born},#{window_created}}\t#{@reap_policy}\t#{?#{==:#{@claude_state},needs},#{@claude_needs_detail},}\t\t#{@epic}\t#{?#{==:#{@backfill},failed},failed,}\t#{?#{==:#{@test_identity},1},1,}\t#{@task_line}\t#{?@name_manual,#{?#{==:#{window_name},#{@name_manual}},#{@name_manual},},}\t#{?#{==:#{@pin},1},1,}\t#{@loop}\t#{@claude_wait}\t#{@turn_activity_at}\t#{?@session_source,#{@session_source},#{?#{==:#{@reap_origin}/#{@test_identity},probe/},schedule,}}\t#{@from_fid}\tnorepo=#{@norepo}' 2>/dev/null) || cwds=''
+    cwdl=(); while IFS= read -r _l; do cwdl+=("$_l"); done <<<"$cwds"
+    repos=$(fleet_repos "$sess")
+    unk='?'; [ -z "$repos" ] && unk=''
+    only=''; case "$repos" in ''|*$'\n'*) ;; *) only=$repos ;; esac   # the fleet's ONLY repo
+    rows=$(_ri=-1; while IFS= read -r row; do
+      _ri=$((_ri + 1))
       [ -n "$row" ] || continue
       fi=${row##*$'\t'}; row=${row%$'\t'*}
       nd=${row##*$'\t'}; row=${row%$'\t'*}
       ow=${row##*$'\t'}; row=${row%$'\t'*}
       nm=${row##*$'\t'}; row=${row%$'\t'*}
       r=${row##*$'\t'}; row=${row%$'\t'*}
-      [ -n "$r" ] || r=$(fleet_window_repo "$sess" "${row%%$'\t'*}")
+      if [ -z "$r" ]; then
+        # fleet_window_repo's own steps, without its tmux read + repo count a
+        # window: @norepo ⇒ none, else the fleet's only repo. Only a worktree that
+        # exists can name its repo by its git origin (derived and stamped, once) —
+        # that window, and one the facts list does not answer for, still ask it.
+        inv_field "$row" 4; _wt=$FLD
+        _nr='?'
+        if { [ -z "$_wt" ] || [ ! -d "$_wt" ]; } && inv_pick cwdl "$_ri" "${row%%$'\t'*}"; then
+          _nr=${PICK##*$'\t'}
+        fi
+        case "$_nr" in   # (pat): this loop runs inside $(…), and bash 3.2 reads a bare `pat)` there as its end
+          (norepo=1) ;;
+          (norepo=) r=$only ;;
+          (*) r=$(fleet_window_repo "$sess" "${row%%$'\t'*}") ;;
+        esac
+      fi
       printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$row" "${r:-$unk}" "$nm" "$ow" "$nd" "$fi"
     done <<<"$rows")
     park=$(python3 "$BIN/fleet_park_metrics.py" census --socket "$sock" --session "$sess" 2>/dev/null) || park='{}'
@@ -269,9 +323,8 @@ case "$mode" in
       ttl+=$(FR="$_r" awk -F'\t' '$2 ~ /^#[0-9]+$/ {
           t = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", t); gsub(/[\t\r]/, " ", t)
           print ENVIRON["FR"] "\t" substr($2, 2) "\t" t }' "$_f" 2>/dev/null)$'\n'
-    done < <(fleet_repos "$sess" 2>/dev/null)
+    done <<<"$repos"
     [ "$_nr" = 1 ] || drepo=''   # a window with no repo column falls to the fleet's ONLY repo
-    cwds=$(tmux -u -L "$sock" list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F $'#{window_id}\t#{pane_current_path}\t#{@norepo}\t#{@cc_agent}\t#{@agent_cfg}#{?@agent_ver,/#{@agent_ver},}\t#{?@born,#{@born},#{window_created}}\t#{@reap_policy}\t#{?#{==:#{@claude_state},needs},#{@claude_needs_detail},}\t\t#{@epic}\t#{?#{==:#{@backfill},failed},failed,}\t#{?#{==:#{@test_identity},1},1,}\t#{@task_line}\t#{?@name_manual,#{?#{==:#{window_name},#{@name_manual}},#{@name_manual},},}\t#{?#{==:#{@pin},1},1,}\t#{@loop}\t#{@claude_wait}\t#{@turn_activity_at}\t#{?@session_source,#{@session_source},#{?#{==:#{@reap_origin}/#{@test_identity},probe/},schedule,}}\t#{@from_fid}' 2>/dev/null) || cwds=''
     fleet_cfg_expected_load; fleet_cfg_broken_load     # broken (#2076): judged here too
     orep=''
     [ -s "$FLEET_CONF_DIR/global/orphan-reports.ndjson" ] && orep=$(python3 "$BIN/fleet-orphan-reports.py" cell 2>/dev/null)
@@ -284,14 +337,29 @@ case "$mode" in
       [ -n "$_sr" ] || continue
       estale+="${estale:+$'\036'}$_sr#$_sn"$'\037'"$_sa"$'\037'"${_st//$'\036'/ }"
     done < <(fleet_epic_stale_list "$(printf '%s\n' "$cwds" | awk -F'\t' '$10 != "" { printf "%s ", $10 }')" 2>/dev/null)
+    # The measurement list as an array too, walked in step with the rows.
+    ctxl=(); while IFS= read -r _l; do ctxl+=("$_l"); done <<<"$ctxs"
+    _ri=-1
     # Add the optional census column after assembling the stable inventory shape.
     while IFS= read -r row; do
+      _ri=$((_ri + 1))
       [ -n "$row" ] || continue
       wid=${row%%$'\t'*}; rest=${row#*$'\t'}
       c2=${rest%%$'\t'*}; rest=${rest#*$'\t'}
       c3=${rest%%$'\t'*}; rest=${rest#*$'\t'}
       wt=${rest%%$'\t'*}; rest=${rest#*$'\t'}
-      wrow=$(printf '%s\n' "$cwds" | awk -F'\t' -v w="$wid" '$1 == w { print $2 "\t" $3 "\t" $4 "\t" $5 "\t" $6 "\t" $7 "\t" $8 "\t" $9 "\t" $10 "\t" $11 "\t" $12 "\t" $13 "\t" $14 "\t" $15; exit }')
+      # the window's line of the cwds list, its fields 2..15 (always 14 of them)
+      wrow=''
+      if inv_pick cwdl "$_ri" "$wid"; then
+        case "$PICK" in *$'\t'*) _l=${PICK#*$'\t'} ;; *) _l='' ;; esac
+        _k=0
+        while [ "$_k" -lt 14 ]; do
+          [ "$_k" = 0 ] || wrow+=$'\t'
+          wrow+=${_l%%$'\t'*}
+          case "$_l" in *$'\t'*) _l=${_l#*$'\t'} ;; *) _l='' ;; esac
+          _k=$((_k + 1))
+        done
+      fi
       wpin=${wrow##*$'\t'}; wrow=${wrow%$'\t'*}
       [ "$wpin" = 1 ] || wpin=''
       wman=${wrow##*$'\t'}; wrow=${wrow%$'\t'*}
@@ -328,7 +396,7 @@ case "$mode" in
       elif [ -z "$fi" ]; then
         # column 10 is the window name in both shapes (the multi-repo one put
         # @repo at 9): the 6th field from here, counting from @claude_state
-        nm=$(printf '%s' "$rest" | cut -f6)
+        inv_field "$rest" 6; nm=$FLD
         case "$nm" in ''|dash|plan|backlog|home) ;; *)
           fi=$(fleet_window_fid "$sess" "$wid" "$sock" 2>/dev/null) || fi=''
           rest=${rest%$'\t'*}$'\t'$fi ;;
@@ -336,7 +404,7 @@ case "$mode" in
       fi
       t=''
       case "$c2" in ''|*[!0-9]*) ;; *)
-        rr=$(printf '%s' "$rest" | cut -f5); [ -n "$rr" ] || rr=$drepo   # column 9
+        inv_field "$rest" 5; rr=$FLD; [ -n "$rr" ] || rr=$drepo   # column 9
         case "$ttl" in *$'\n'"$rr"$'\t'"$c2"$'\t'*)
           t=${ttl#*$'\n'"$rr"$'\t'"$c2"$'\t'}; t=${t%%$'\n'*} ;;
         esac ;;
@@ -362,12 +430,16 @@ case "$mode" in
       # driver's title stays its EPIC's (the batch row's theme is read off it).
       [ -n "$wman" ] && [ -z "$wepic" ] && t=$wman
       row=$wid$'\t'$c2$'\t'$c3$'\t'$wt$'\t'$rest
-      b=''; [ -z "$busy" ] || b=$(printf '%s\n' "$busy" | awk -v w="$wid" '$1 == w { print $2; exit }')
+      b=''
+      if [ -n "$busy" ]; then
+        while read -r _bw _bs _; do [ "$_bw" = "$wid" ] && { b=$_bs; break; }; done <<<"$busy"
+      fi
       cl='' cb='' cts='' cm='' ce='' cas='' cw='' cor='' ctk=''
       if [ -n "$ctxs" ]; then
         # each field `=`-led, so no field is ever empty: a TAB is IFS whitespace and
         # `read` would collapse an empty one (no \037 here — an older tmux prints it as _)
-        IFS=$'\t' read -r _ cl cb cts cm ce cas cw cor ctk <<<"$(printf '%s\n' "$ctxs" | awk -F'\t' -v w="$wid" '$1 == w { print; exit }')"
+        inv_pick ctxl "$_ri" "$wid" || :
+        IFS=$'\t' read -r _ cl cb cts cm ce cas cw cor ctk <<<"$PICK"
         cl=${cl#=} cb=${cb#=} cts=${cts#=} cm=${cm#=} ce=${ce#=} cas=${cas#=} cw=${cw#=} cor=${cor#=} ctk=${ctk#=}
         [ "$cor" = web ] || cor=''
         # can_talk (task HHV0): may the web say a sentence into it — a Claude whose

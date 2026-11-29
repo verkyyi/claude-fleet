@@ -47,6 +47,11 @@
 #                         login probed the machine for itself; one table, one reading now;
 #                         + bin/fleet-node-supervisor.py (#3671): session units only with a
 #                         session, a restart adopts instead of doubling
+#   idle-login-never-wakes bin/fleet-node-supervisor.py login_idle / login_quiet + bin/fleet-lib.sh
+#                         fleet_machine_sessions_publish (`held-v1`) · fleet_inflight_mark +
+#                         bin/fleet-session-wrap.sh (bin/fleet-idle-activity.sh): a login with
+#                         nothing to do runs its tasks on the idle clock — and must come back
+#                         with its first session, and never sleep on a parked one
 #   selftest-leftover-overnight bin/fleet_selftest_procs.py + fleet-selftest-reap.sh (#4360):
 #                         a killed selftest's processes are reaped once their maker is gone
 #   service-killed        bin/fleet-node-supervisor.py's login-level register (#2525):
@@ -1928,6 +1933,27 @@ drill_per_login_machine_loops() {
   suite_holds fleet-machine-tasks-selftest.sh 'D switch unset: probes run here, as before' 'D a stale reading is no reading' || return 1
   SECS=$(since "$t0")
   WHAT="新加的后台循环没在 node-tasks.tsv 登记就报红；标 machine 的模板不按登录跑；整机读数 15 秒一份，FLEET_MACHINE_TASKS=off 的登录直接读它、自己一次也不探，过期、空值或没有就照旧自己探；标 session 的单元只在登录有会话时跑，守护被 kill -9 后认领活着的单元、不再多起一份，孤儿副本被清，未跑完的任务不重复（fleet-machine-tasks-selftest.sh 真跑，这里按名守住）"
+}
+
+# ---- idle-login-never-wakes: the node daemon runs a managed login's interval units
+# on a long clock while the login has nothing to do (7 of 9 logins on a managed Mac
+# had no session and still forked ~44% of the machine's new processes, 2026-11-29).
+# The ways that breaks: the login is slowed while it still has something — a parked
+# session, a row from a publisher that cannot say — or a session starts and nothing
+# tells the daemon, so its collector / reconcile / diskguard stay on the long clock.
+# The gate reads only what the login itself published, refuses on anything it cannot
+# read, and a spawn's first step and every session start touch the activity marker.
+drill_idle_login_never_wakes() {
+  CAP=90; local t0
+  t0=$(now)
+  suite_holds idle-login-loops-selftest.sh 'an explicit count says nothing of held: never idle on a guess' \
+    'a spawn (fleet_inflight_mark) touches the login'"'"'s activity marker' \
+    'every session start (fleet-session-wrap.sh) touches it' 'W_LoginIdle' || return 1
+  grep -qF 'never woke on the marker' "$BIN/fleet-node-supervisor-selftest.py" \
+    && grep -qF 'a login with a parked session was slowed' "$BIN/fleet-node-supervisor-selftest.py" \
+    || { WHY="fleet-node-supervisor-selftest.py W_LoginIdle no longer drives the wake / the parked login: this drill held it"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="没有会话的托管登录（行里 0 个会话、held-v1 0，活动标记静止满 10 分钟）各周期任务改按空闲节拍跑；开会话的第一步和每次会话启动都碰一下活动标记，守护一次读数（5 秒）内全部回到原节拍；有会话、有停放会话、行读不到或是老版本发布的登录从不放慢（idle-login-loops-selftest.sh G + fleet-node-supervisor-selftest.py W_LoginIdle 真跑，这里按名守住）"
 }
 
 # ---- managed-cert-lapses-idle (#4594): a login a managed node took over is the

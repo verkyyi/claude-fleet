@@ -8178,17 +8178,20 @@ fleet_hub_sessions() {
 # or the session on its recovery page (`exited`) — FLEET_AGENT_FMT's `@A=0`. On
 # 2026-10-07 three such shells filled a login's 4/4 and refused the one real
 # start.
-_fleet_session_tally() {   # → "<awake>" across every fleet
-  fleet_list_windows_all "#{session_name} $FLEET_ROLE_FMT @A=$FLEET_RUNNING_FMT" | awk "$FLEET_ROLE_AWK"'
+_fleet_session_tally() {   # [held] → "<awake>" across every fleet; `held`: "<awake> <held>"
+  # held = the worker windows the count leaves out — parked, on the recovery page,
+  # their wrapper gone: no runtime capacity, yet a login that keeps one is not
+  # unused (fleet_machine_sessions_publish's `held-v1` line)
+  fleet_list_windows_all "#{session_name} $FLEET_ROLE_FMT @A=$FLEET_RUNNING_FMT" | awk -v held="${1:-}" "$FLEET_ROLE_AWK"'
     { rows[NR]=$0; r=frole($2); if (r=="home" || r=="panel") fleet[$1]=1 }
     END {
       for (i=1; i<=NR; i++) {
         n=split(rows[i], a, " "); s=a[1]; w=frole(a[2]); ag=1
         if (n>=3 && a[n] ~ /^@A=/) ag=substr(a[n], 4)
         if (!fleet[s] || w!="worker") continue
-        if (ag!="0") c++
+        if (ag!="0") c++; else h++
       }
-      print c+0
+      if (held == "") print c+0; else print c+0, h+0
     }'
 }
 fleet_session_count() { _fleet_session_tally; }
@@ -8452,6 +8455,9 @@ fleet_inflight_mark() {   # <sess> → create a marker for THIS process; echo it
   mkdir -p "$FLEET_INFLIGHT_DIR" 2>/dev/null || { printf ''; return; }
   f="$FLEET_INFLIGHT_DIR/$(fleet_slug "$sess").$$"
   : > "$f" 2>/dev/null
+  # the first spawn onto a login the node daemon put on its long clocks wakes it
+  # (bin/fleet-node-supervisor.py login_idle reads the marker's mtime): a builtin, no fork
+  command -v fleet_idle_activity >/dev/null 2>&1 && fleet_idle_activity
   printf '%s' "$f"
 }
 fleet_inflight_count() {  # [sess] → count FRESH markers (all fleets, or one), reaping stale
@@ -8998,11 +9004,18 @@ fleet_machine_login() {
 # The row is `<count> <epoch>`; the third field (#4231, a login's ASLEEP
 # workers) is no longer written since hibernation went (T548, C8) — a reader
 # reads a missing one as none asleep.
+# A computed row also carries `held-v1 <n>` after the working-state line: the
+# worker windows the count leaves out (parked, recovery page — _fleet_session_tally
+# held). The node daemon puts a login on its long clocks only when its row SAYS
+# `held-v1 0` (bin/fleet-node-supervisor.py login_idle): an explicit count, an
+# older publisher or a failed scan writes none, and that login keeps its clocks.
 fleet_machine_sessions_publish() {
-  local n="${1:-}" d f tmp p aw activity
+  local n="${1:-}" d f tmp p aw activity held=''
   if [ -z "$n" ]; then
-    aw=$(_fleet_session_tally)
-    case "$aw" in ''|*[!0-9]*) aw=0 ;; esac
+    aw=$(_fleet_session_tally held)
+    case "$aw" in *' '*) held="${aw#* }"; aw="${aw%% *}" ;; esac
+    case "$held" in *[!0-9]*) held='' ;; esac
+    case "$aw" in ''|*[!0-9]*) aw=0; held='' ;; esac
     n=$(( aw + $(fleet_inflight_count) ))
   fi
   case "$n" in ''|*[!0-9]*) return 1 ;; esac
@@ -9018,7 +9031,7 @@ fleet_machine_sessions_publish() {
   # The optional second line is the idle observer's working-state snapshot. An
   # older publisher (or a failed scan) is UNKNOWN to that observer, never idle.
   activity=$(fleet_idle_probe snapshot 2>/dev/null) || activity=''
-  if { printf '%s %s\n' "$n" "$(date +%s)"; [ -z "$activity" ] || printf 'idle-v1 %s\n' "$activity"; } > "$tmp" 2>/dev/null && chmod 644 "$tmp" 2>/dev/null \
+  if { printf '%s %s\n' "$n" "$(date +%s)"; [ -z "$activity" ] || printf 'idle-v1 %s\n' "$activity"; [ -z "$held" ] || printf 'held-v1 %s\n' "$held"; } > "$tmp" 2>/dev/null && chmod 644 "$tmp" 2>/dev/null \
      && mv -f "$tmp" "$f" 2>/dev/null; then return 0; fi
   rm -f "$tmp" 2>/dev/null; return 1
 }
