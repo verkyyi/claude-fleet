@@ -23,3 +23,7 @@ patches:
       - op: add
         path: /spec/template/spec/imagePullSecrets
         value: [{name: ecr-pull}]
+      # ../priorityclasses.yaml: above every person's pod, below the hub
+      - op: add
+        path: /spec/template/spec/priorityClassName
+        value: fleet-control

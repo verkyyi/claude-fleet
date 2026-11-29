@@ -1000,6 +1000,28 @@ class LinuxNode(unittest.TestCase):
         self.assertIn('CCQUOTA_TOKEN_FD=3', c['command'][-1])
         self.assertIn('/run/fleet-ops/token', c['command'][-1])
         self.assertNotIn('persistentVolumeClaim', json.dumps(pod))
+        # its ceiling has room over what it uses (~196 Mi; OOM-killed at 256Mi),
+        # the request — what the node is charged — stays small
+        self.assertEqual(c['resources'], {'requests': {'cpu': '20m', 'memory': '64Mi'},
+                                          'limits': {'cpu': '500m', 'memory': '512Mi'}})
+        # a PriorityClass only when the cluster names one (--priority-class):
+        # the control services above people's pods, which never get one
+        self.assertNotIn('priorityClassName', pod)
+        base = ['--image', img, '--hub', 'https://hub.example']
+        for kind in (['--ops', 'ack-sz'], ['--door']):
+            plain = rendered([sys.executable, RENDER] + kind + base)
+            self.assertNotIn('priorityClassName', json.dumps(plain), kind)
+            named = rendered([sys.executable, RENDER] + kind + base + ['--priority-class', 'fleet-control'])
+            deps = [i for i in named if i['kind'] == 'Deployment']
+            self.assertEqual([d['spec']['template']['spec']['priorityClassName'] for d in deps], ['fleet-control'], kind)
+            for d in deps:
+                del d['spec']['template']['spec']['priorityClassName']
+            self.assertEqual(named, plain, kind)
+            for bad in ('system-node-critical', 'Not_A_Name'):
+                self.assertNotEqual(subprocess.run([sys.executable, RENDER] + kind + base + ['--priority-class', bad],
+                                                   capture_output=True).returncode, 0, bad)
+        self.assertNotIn('priorityClassName', json.dumps(rendered(USER_POD)))
+        self.assertNotIn('priorityClassName', json.dumps(rendered(USER_POD + ['--priority-class', 'fleet-control'])))
         for bad in (['ack-sz', '--image', 'example/image:latest', '--hub', 'https://hub.example'],
                     ['ack-sz', '--image', img, '--hub', 'http://hub.example'],
                     ['Not_A_Name', '--image', img, '--hub', 'https://hub.example'],

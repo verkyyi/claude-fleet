@@ -11,6 +11,8 @@ spec:
       labels:
         fleet/role: ops
     spec:
+      # ../../priorityclasses.yaml: above every person's pod, below the hub
+      priorityClassName: fleet-control
       serviceAccountName: fleet-credproxy
       automountServiceAccountToken: false
       imagePullSecrets:
