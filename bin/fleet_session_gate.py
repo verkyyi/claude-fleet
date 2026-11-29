@@ -1341,7 +1341,20 @@ def wake_request(w, seed, why, next_at=None, queued_at=None):
         meta["draft"] = str(fid_dir(w["fid"]) / "park-input.txt")
     write_json(str(seed) + ".meta", meta)
     tmux(w["sock"], "set-option", "-w", "-t", w["win"], "@park_wake", str(seed))
+    wake_poke(w["fid"])
     return dict(ok=True, seed=str(seed))
+
+
+def wake_poke(fid):
+    """Tell a parked window's hold page to read @park_wake NOW: the page watches
+    its fid directory's mtime (a stat, no fork) and asks tmux only when it moved.
+    The seed's write moved it BEFORE the stamp; this moves it AFTER, so a stamp
+    that landed late (a loaded tmux server) is still seen at once and the page
+    needs no periodic tmux client of its own (BREAK-IT `park-wake-unseen`)."""
+    try:
+        os.utime(fid_dir(fid))
+    except OSError:
+        pass
 
 
 def wake_ready(pane):

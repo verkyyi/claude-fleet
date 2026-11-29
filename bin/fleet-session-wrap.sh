@@ -203,8 +203,15 @@ trap ':' INT QUIT
 # discarded; `wait` returns at once on a trapped signal), then SIGCONTs the whole
 # group: the agent's own handler redraws it. One log line, and the clients looking
 # at this pane are told. It dies with the wrapper (EXIT below, or its next look).
+#
+# The guard exists for an AGENT's Ctrl+Z, so a parked window — no agent, the hold
+# page reads its keys raw — keeps none: park_hold stops it and starts it again on
+# the way out (nostop_stop / nostop_start). A park that lasts days then holds the
+# pane's shell, this wrapper and the page, and forks nothing while it waits.
 WRAP=$$
-if [ "$intmux" = 1 ]; then
+NOSTOP=''
+nostop_start() {
+  [ "$intmux" = 1 ] && [ -z "$NOSTOP" ] || return 0
   (
     trap '' INT QUIT TTIN TTOU HUP
     log="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/logs/session-ctrl-z.log"
@@ -234,7 +241,16 @@ if [ "$intmux" = 1 ]; then
   # notice onto the pane when the EXIT trap runs anything after the kill, and
   # the sleep page then reads that as what the launcher said (issue #2495).
   disown "$NOSTOP" 2>/dev/null
-  trap 'kill "$NOSTOP" 2>/dev/null' EXIT
+}
+# Its TERM trap takes the pending sleep with it; an empty NOSTOP is «none running».
+nostop_stop() {
+  [ -n "$NOSTOP" ] || return 0
+  kill "$NOSTOP" 2>/dev/null
+  NOSTOP=''
+}
+if [ "$intmux" = 1 ]; then
+  nostop_start
+  trap 'kill "${NOSTOP:-}" 2>/dev/null' EXIT
 fi
 # Whatever the pane runs after this wrapper is gone — the caller's `exec $SHELL`,
 # a fallback — is no agent (issue #2404): stamp it, so the session caps
@@ -391,6 +407,8 @@ park_hold() {
   # Keep HANDOFF_MANIFEST / LOOP_RECORD so the same owner can still defer/stop.
   unset FLEET_LOOP_SPEC FLEET_LOOP_AGENT
   park_act=wake; park_seed=''
+  # No agent here, so no Ctrl+Z guard and no minute sleep (BREAK-IT `park-holds-procs`).
+  nostop_stop
   wset @claude_state_src wrapper
   if [ "$(opt @park_waiting)" = 1 ]; then
     wset @claude_state needs
@@ -451,6 +469,8 @@ park_hold() {
     esac
   done
   wset -u @parked; wset -u @park_since; wset -u @park_why; wset -u @park_held; wset -u @park_waking
+  # the agent comes back next: its guard first
+  [ "$park_act" = quit ] || nostop_start
 }
 cmd=("$@")
 first=1; last=''; last_sid=''; last_agent=''

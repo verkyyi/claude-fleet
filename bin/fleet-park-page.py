@@ -183,9 +183,13 @@ def editor(screen, draft, failed):
     # wake always writes its seed + .meta into the draft's own fid directory before
     # it stamps @park_wake (gate.wake_request), so the directory's mtime — a stat,
     # no fork — says when to look: fast for a few seconds after it moves (the stamp
-    # lands just after the write), otherwise one slow poll as the safety net.
+    # lands just after the write), and the gate moves it once more AFTER the stamp
+    # (gate.wake_poke), so a stamp that landed late is seen too. What is left is a
+    # safety net only — a waker older than that poke, a directory that cannot be
+    # stat'ed: one tmux client every 5 min a parked window, not every 5 s (200
+    # parked windows were 40 forks a second doing nothing).
     watch = draft.parent if draft else None
-    slow = env_secs('FLEET_PARK_WAKE_POLL_SECS', 5)
+    slow = env_secs('FLEET_PARK_WAKE_POLL_SECS', 300 if watch else 5)
     seen = dir_stamp(watch)
     hot_until = time.monotonic() + 3  # a wake stamped just before the page started
     # Zero is a valid monotonic origin (macOS Python 3.9), not a prior input.

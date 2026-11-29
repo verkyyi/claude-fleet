@@ -549,6 +549,16 @@ one-off drill / audit records do not go in the repo (issue #3576).
   road. `logs/park.ndjson` records actions only. Inventory col 36
   `cantalk=`, col 5 `parked`. `fleet-session-gate-selftest.py`, BREAK-IT
   `park-while-watched` · `wake-timeout`, docs/dev/WEB-CHAT.md «会话合一 ①».
+  **A parked window is three processes and no fork while it waits**: the pane's
+  shell, the wrapper, the hold page. `park_hold` stops the wrapper's Ctrl+Z guard
+  (`nostop_stop`, back with the agent: `nostop_start`), and the page asks tmux for
+  `@park_wake` only when its fid directory's mtime moved — so whatever stamps
+  `@park_wake` calls `fleet_session_gate.wake_poke(fid)` AFTER the stamp (the
+  page's own poll, `FLEET_PARK_WAKE_POLL_SECS`, is a 5-minute safety net). BREAK-IT
+  `park-holds-procs` · `park-wake-unseen`. A tmux server that lost its socket to
+  a second server is out of every tool's reach, parker and cooler included:
+  `bin/fleet-tmux-orphans.py list` (read-only) / `release` (a person's call),
+  BREAK-IT `tmux-server-orphaned`.
 - **Orchestrator / EPIC driver platform entrypoints are retired.** The core
   installs only fleet-worker. `fleet-agent-def.py check-role` / `launch` refuse
   old platform role names with `ROLE_RETIRED` (exit 3); callers must not fall back
