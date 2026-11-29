@@ -8896,6 +8896,14 @@ drill_periodic_slow_ps() {
   SECS=$(since "$t0"); WHAT='seven login namespaces, 1200 processes, one slow scan; duplicate ticks skip'
 }
 
+drill_shell_prefix_pruned_release() {
+  local t0; t0=$(now); CAP=150
+  bash "$BIN/fleet-launch-lib-selftest.sh" >"$WORK/shell-prefix.log" 2>&1 || {
+    WHY="shell prefix regression: $(tail -8 "$WORK/shell-prefix.log")"; return 1;
+  }
+  SECS=$(since "$t0"); WHAT='the stable install path is this tree: CLAUDE_CODE_SHELL_PREFIX names the stable path, never a prunable release dir'
+}
+
 FAILS=$LINT; PASSES=0
 printf 'fleet-break-it: %d rows in docs/dev/BREAK-IT.md\n' "$NROWS"
 # BREAK_PART → the ids of this slice (" id id … "); empty = every drill

@@ -460,11 +460,18 @@ fleet_launch_yield   # the agent one scheduling class below the 看台 (T691)
 # bin/fleet-tool-yield.sh (QoS background on a Mac, nice +10 elsewhere; the fleet's
 # own hooks stay at the agent's). FLEET_TOOL_YIELD=0, a prefix of the person's own,
 # or a path Claude Code would split (" -") ⇒ none, the environment as before.
+# The prefix is fixed for the session's whole life, so it names the install's
+# STABLE path (~/.claude/fleet/bin) when that is this very tree — never a release
+# dir (<root>/<sha>/bin) the updater prunes once it is retired: a pinned, pruned
+# prefix made every shell command of a running session exit 127.
 _fc_ty="${FLEET_TOOL_YIELD:-background}"
+_fc_tyb="$BIN"
+[ -n "${HOME:-}" ] && [ "$(cd "$HOME/.claude/fleet/bin" 2>/dev/null && pwd -P)" = "$(cd "$BIN" && pwd -P)" ] \
+  && _fc_tyb="$HOME/.claude/fleet/bin"
 case "$_fc_ty" in 0|off|none) case "${CLAUDE_CODE_SHELL_PREFIX:-}" in */fleet-tool-yield.sh) unset CLAUDE_CODE_SHELL_PREFIX ;; esac ;; *)
-  case "$BIN" in *" -"*|*"'"*) ;; *)
+  case "$_fc_tyb" in *" -"*|*"'"*) ;; *)
     case "${CLAUDE_CODE_SHELL_PREFIX:-}" in ''|*/fleet-tool-yield.sh)   # none, or ours (a nested launch)
-      [ -x "$BIN/fleet-tool-yield.sh" ] && export CLAUDE_CODE_SHELL_PREFIX="$BIN/fleet-tool-yield.sh" FLEET_TOOL_YIELD="$_fc_ty" ;;
+      [ -x "$_fc_tyb/fleet-tool-yield.sh" ] && export CLAUDE_CODE_SHELL_PREFIX="$_fc_tyb/fleet-tool-yield.sh" FLEET_TOOL_YIELD="$_fc_ty" ;;
     esac ;;
   esac ;;
 esac
