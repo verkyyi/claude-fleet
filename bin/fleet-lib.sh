@@ -793,9 +793,20 @@ fleet_repo_conf_file() {
 
 # fleet_repos <sess> → every repo the fleet hosts, owner/name, one per line, in
 # order: repos/.order, then any other repos/*.conf, deduplicated. Nothing for a
-# fleet with no repo. Reads confs in subshells, so the caller's env is untouched.
-fleet_repos() {
-  local sess="${1:-}" d f s _fr_seen=' '
+# fleet with no repo. The caller's env is untouched: a conf that is nothing but
+# literal assignments is READ (_fleet_conf_lit_v, no process); any other is
+# sourced in a subshell, as every one used to be.
+# fleet_repos_v <sess> → the same list in $_frv (each repo ends in a newline),
+# nothing printed: the frame renderers ask through it, so a fleet of plain confs
+# costs them no process (the row producer ran 8 subshells a repo, every render).
+# POSIX sh, like fleet_repos before it: dash and zsh read the list too
+# (fleet_sess_for_repo; portability-selftest.sh runs it under each).
+fleet_repos() { fleet_repos_v "${1:-}"; printf '%s' "$_frv"; }
+fleet_repos_v() {
+  local sess="${1:-}" d f s _fr_seen=' ' _fr_files _fr_nl
+  _fr_nl='
+'
+  _fr_files=$_fr_nl; _frv=''
   [ -n "$sess" ] || return 0
   [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   d="$FLEET_CONF_DIR/fleets/$sess/repos"
@@ -807,17 +818,69 @@ fleet_repos() {
   for f in "$d"/*.conf; do _fleet_repos_one "$f"; done
   return 0
 }
-# _fleet_repos_one <file> — fleet_repos' step: print <file>'s FLEET_REPO unless
-# already seen (the caller's _fr_seen).
+# _fleet_repos_one <file> — fleet_repos_v's step: add <file>'s FLEET_REPO to $_frv
+# unless already seen (the caller's _fr_seen). A file .order already named is
+# not read a second time by the glob (the caller's _fr_files): its repo is seen.
 _fleet_repos_one() {
   local r
   [ -f "$1" ] || return 0
-  r=$( unset FLEET_REPO; . "$1" >/dev/null 2>&1; printf '%s' "${FLEET_REPO:-}" )
-  r=$(fleet_norm_repo "$r")
+  case "$_fr_files" in *"$_fr_nl$1$_fr_nl"*) return 0 ;; esac
+  _fr_files="$_fr_files$1$_fr_nl"
+  if _fleet_conf_lit_v "$1" FLEET_REPO; then r=$_fcl
+  else r=$( unset FLEET_REPO; . "$1" >/dev/null 2>&1; printf '%s' "${FLEET_REPO:-}" ); fi
+  _fleet_norm_repo_v "$r"; r=$_fnr
   case "$r" in ?*/?*) ;; *) return 0 ;; esac
   case "$_fr_seen" in *" $r "*) return 0 ;; esac
   _fr_seen="$_fr_seen$r "
-  printf '%s\n' "$r"
+  _frv="$_frv$r$_fr_nl"
+}
+# _fleet_norm_repo_v <url|owner/name> → $_fnr, fleet_norm_repo without the
+# subshell its caller would capture it in (a value with a newline keeps it).
+_fleet_norm_repo_v() {
+  _fnr="${1:-}"
+  case "$_fnr" in *"
+"*) _fnr=$(fleet_norm_repo "$_fnr"); return 0 ;; esac
+  case "$_fnr" in git@*:*) _fnr="${_fnr#*:}" ;; esac
+  case "$_fnr" in http://*/*|https://*/*) _fnr="${_fnr#*://}"; _fnr="${_fnr#*/}" ;; esac
+  _fnr="${_fnr%.git}"
+  while :; do case "$_fnr" in */) _fnr="${_fnr%/}" ;; *) break ;; esac; done
+  return 0
+}
+# _fleet_conf_lit_v <file> <KEY> → $_fcl = what KEY holds after `unset KEY; .
+# <file>`, read with builtins — rc 0 only for a file sourcing could not read any
+# other way: every line blank, a `#` comment, or ONE literal assignment
+# `[export ]NAME=value` whose value is empty, a bare word of [A-Za-z0-9_./:@%+,-],
+# '…' or "…" (no $ ` \ inside), with nothing after it but blanks or a comment.
+# Anything else — an expansion, a command, a continuation, a carriage return, a
+# name bash keeps read-only — is rc 1 and the caller sources the file as before.
+# bash only (zsh and sh take rc 1). Letters are spelled out: a range collates.
+_fleet_conf_lit_v() {
+  _fcl=''
+  [ -n "${BASH_VERSION:-}" ] && [ -r "$1" ] || return 1
+  local _l _n _v _rest _b=$' \t' _al=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ _dg=0123456789
+  while IFS= read -r _l || [ -n "$_l" ]; do
+    _l=${_l#"${_l%%[!$_b]*}"}
+    case "$_l" in ''|'#'*) continue ;; esac
+    case "$_l" in "export "*|"export	"*) _l=${_l#export}; _l=${_l#"${_l%%[!$_b]*}"} ;; esac
+    _n=${_l%%=*}
+    [ "$_n" != "$_l" ] || return 1
+    case "$_n" in ''|[!${_al}_]*|*[!${_al}${_dg}_]*) return 1 ;; esac
+    case "$_n" in BASHOPTS|BASH_VERSINFO|EUID|PPID|SHELLOPTS|UID) return 1 ;; esac
+    _v=${_l#*=}
+    case "$_v" in
+      '"'*) _v=${_v#\"}; _rest=${_v#*\"}; [ "$_rest" != "$_v" ] || return 1; _v=${_v%%\"*}
+            case "$_v" in *[\$\`\\]*) return 1 ;; esac ;;
+      "'"*) _v=${_v#\'}; _rest=${_v#*\'}; [ "$_rest" != "$_v" ] || return 1; _v=${_v%%\'*} ;;
+      *)    _rest=${_v#"${_v%%[!${_al}${_dg}_./:@%+,-]*}"}; _v=${_v%"$_rest"} ;;
+    esac
+    case "$_rest" in
+      '') ;;
+      [$_b]*) _rest=${_rest#"${_rest%%[!$_b]*}"}; case "$_rest" in ''|'#'*) ;; *) return 1 ;; esac ;;
+      *) return 1 ;;
+    esac
+    [ "$_n" = "$2" ] && _fcl=$_v
+  done < "$1"
+  return 0
 }
 
 # fleet_repo_first <sess> → the fleet's FIRST repo (owner/name), or nothing for a
@@ -1320,8 +1383,80 @@ fleet_repo_short() {
 
 # fleet_repo_shorts <sess> → "<repo>\t<slug>\t<short>" per hosted repo, in
 # fleet_repos order. A short two repos share falls back to each one's full name,
-# so a badge never names the wrong repo. Reads each conf in a subshell.
+# so a badge never names the wrong repo.
+# fleet_repo_shorts_v <sess> → the same rows in $_frs, with no process — rc 1
+# (nothing set) for whatever the builtins below do not cover exactly: a shell
+# that is not bash, a repo name outside [A-Za-z0-9._-], a conf that is not plain
+# literal assignments, an override holding a tab, a newline or a backslash, two
+# shorts that are each shared. The caller then
+# takes _fleet_repo_shorts_slow, the pipelines this was until the row producer
+# paid them 9 processes a repo on every render; fleet_repo_shorts does both.
 fleet_repo_shorts() {
+  if fleet_repo_shorts_v "${1:-}"; then printf '%s' "$_frs"; else _fleet_repo_shorts_slow "${1:-}"; fi
+}
+fleet_repo_shorts_v() {
+  [ -n "${BASH_VERSION:-}" ] || return 1
+  local sess="${1:-}" r f o sl sh dup=$'\n' seen=$'\n' rows='' out='' ndup=0
+  local _ok=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
+  fleet_repos_v "$sess"
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    case "$r" in *[!${_ok}._/-]*) return 1 ;; esac
+    _fleet_norm_repo_v "$r"; [ "$_fnr" = "$r" ] || return 1
+    f="$FLEET_CONF_DIR/fleets/${sess:-_}/repos/${r//\//-}.conf"   # = fleet_repo_conf_file (a slug-clean name)
+    [ -f "$f" ] && _fleet_conf_lit_v "$f" FLEET_REPO_SHORT || return 1
+    o=$_fcl
+    case "$o" in *[$'\t\n\\']*) return 1 ;; esac
+    _fleet_repo_short_v "$r" "$o" || return 1
+    sl=${r//\//-}; sh=$_frsh
+    rows+="$r"$'\t'"$sl"$'\t'"$sh"$'\n'
+    if [ -n "$sh" ]; then
+      case "$seen" in
+        *$'\n'"$sh"$'\n'*) case "$dup" in *$'\n'"$sh"$'\n'*) ;; *) dup+="$sh"$'\n'; ndup=$((ndup + 1)) ;; esac ;;
+        *) seen+="$sh"$'\n' ;;
+      esac
+    fi
+  done <<EOF
+$_frv
+EOF
+  # two shorts each shared: the slow path hands awk a newline in `-v dup=` — its
+  # answer there (BSD awk refuses the program) stays the slow path's to give
+  [ "$ndup" -le 1 ] || return 1
+  while IFS=$'\t' read -r r sl sh; do
+    [ -n "$r" ] || continue
+    case "$dup" in *$'\n'"$sh"$'\n'*) [ -z "$sh" ] || sh=${r##*/} ;; esac
+    out+="$r"$'\t'"$sl"$'\t'"$sh"$'\n'
+  done <<EOF
+$rows
+EOF
+  _frs=$out
+  return 0
+}
+# _fleet_repo_short_v <owner/name> [<override>] → $_frsh, fleet_repo_short with
+# builtins: the override, else the initials of the bare name's -/_/. words (up
+# to three) when it has 2+, else its first two characters, lowercase. rc 1 for
+# a bare name outside [A-Za-z0-9._-] — the caller keeps fleet_repo_short's awk.
+_fleet_repo_short_v() {
+  if [ -n "${2:-}" ]; then _frsh=$2; return 0; fi
+  local s=${1##*/} c w o=''
+  case "$s" in *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-]*) return 1 ;; esac
+  case "$s" in *[ABCDEFGHIJKLMNOPQRSTUVWXYZ]*)
+    s=${s//A/a}; s=${s//B/b}; s=${s//C/c}; s=${s//D/d}; s=${s//E/e}; s=${s//F/f}; s=${s//G/g}
+    s=${s//H/h}; s=${s//I/i}; s=${s//J/j}; s=${s//K/k}; s=${s//L/l}; s=${s//M/m}; s=${s//N/n}
+    s=${s//O/o}; s=${s//P/p}; s=${s//Q/q}; s=${s//R/r}; s=${s//S/s}; s=${s//T/t}; s=${s//U/u}
+    s=${s//V/v}; s=${s//W/w}; s=${s//X/x}; s=${s//Y/y}; s=${s//Z/z} ;;
+  esac
+  s=${s//[._-]/ }
+  local IFS=' '
+  # shellcheck disable=SC2086  # the words split on purpose; no glob character is left
+  set -- $s
+  if [ $# -ge 2 ]; then
+    for w in "$@"; do [ ${#o} -lt 3 ] || break; o+=${w:0:1}; done
+  else c=${1:-}; o=${c:0:2}; fi
+  _frsh=$o
+  return 0
+}
+_fleet_repo_shorts_slow() {
   local sess="${1:-}" r f o rows='' dup
   while IFS= read -r r; do
     [ -n "$r" ] || continue
@@ -1391,7 +1526,10 @@ fleet_dash_repo_frame() {
   local sess="${1:-}" shorts r s sh all=''
   RMANY=0; RSHORTMAP=$'\n'; RGRPMAP=$'\n'; RHEADS=''; RNREPO=0
   [ -d "$FLEET_CONF_DIR/fleets/${sess:-_}/repos" ] || return 0
-  shorts=$(fleet_repo_shorts "$sess")
+  if fleet_repo_shorts_v "$sess"; then                       # no process (plain confs)
+    shorts=$_frs
+    while :; do case "$shorts" in *$'\n') shorts=${shorts%$'\n'} ;; *) break ;; esac; done
+  else shorts=$(_fleet_repo_shorts_slow "$sess"); fi
   case "$shorts" in
     *$'\n'*) ;;
     *) return 0 ;;                                            # one repo: nothing to filter
@@ -2927,6 +3065,45 @@ fleet_lw() {
   out=$("$@" list-windows -a -F "$(fleet_lw_fmt "$fmt")" 2>/dev/null) || return $?
   [ -n "$out" ] || return 0
   printf '%s\n' "$out" | fleet_lw_filter
+}
+
+# fleet_lw_v <fmt> [tmux-cmd…] — fleet_lw into $FLEET_LW_OUT, for a caller on a
+# render path: ONE process (tmux itself — a command on PATH is exec'd in the
+# capture's own subshell) where `$(fleet_lw …)` is seven (the capture, the format,
+# tmux, the pipeline's two halves, awk). The filter is fleet_lw_filter's rule in
+# builtins, KEPT IN SYNC with it (fleet-view-session-selftest.sh B/D compare the
+# two): a row that is not fleet_lw_fmt's passes untouched, a view session's row
+# is dropped, a window is listed once. tmux's exit status is the result's.
+# shellcheck disable=SC2034  # FLEET_LW_OUT is the caller-facing result
+fleet_lw_v() {
+  local fmt="$1" out l pre id rest s seen=' ' res=''
+  shift; FLEET_LW_OUT=''
+  [ $# -gt 0 ] || set -- tmux
+  if ! declare -F -- "$1" >/dev/null 2>&1 && type -P -- "$1" >/dev/null 2>&1; then
+    out=$(exec "$@" list-windows -a -F "#{window_id}:#{session_id}:#{session_name} $fmt" 2>/dev/null) || return $?
+  else
+    out=$("$@" list-windows -a -F "#{window_id}:#{session_id}:#{session_name} $fmt" 2>/dev/null) || return $?
+  fi
+  [ -n "$out" ] || return 0
+  while IFS= read -r l; do
+    pre=${l%% *}; id=${pre%%:*}; rest=${pre#*:}; s=${rest#*:}
+    # fleet_lw_fmt's shape: `@<digits>:$<digits>:<session> ` — else untouched
+    case "$l" in *' '*) ;; *) res+="$l"$'\n'; continue ;; esac
+    case "$pre" in *:*:?*) ;; *) res+="$l"$'\n'; continue ;; esac
+    rest=${rest%%:*}
+    case "$id" in @[0-9]*) ;; *) res+="$l"$'\n'; continue ;; esac
+    case "${id#@}" in *[!0-9]*) res+="$l"$'\n'; continue ;; esac
+    case "$rest" in '$'[0-9]*) ;; *) res+="$l"$'\n'; continue ;; esac
+    case "${rest#\$}" in *[!0-9]*) res+="$l"$'\n'; continue ;; esac
+    case "$s" in *@view-*) continue ;; esac
+    case "$seen" in *" $id "*) continue ;; esac
+    seen+="$id "; res+="${l#* }"$'\n'
+  done <<EOF
+$out
+EOF
+  while :; do case "$res" in *$'\n') res=${res%$'\n'} ;; *) break ;; esac; done
+  FLEET_LW_OUT=$res
+  return 0
 }
 
 # Emulate the old server-wide `tmux list-windows -a -F <fmt>` across EVERY live

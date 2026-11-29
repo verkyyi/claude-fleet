@@ -230,6 +230,9 @@
 #   panel-clock-misses-state                        bin/fleet-panel-server.py (signals, heard, view_keep,
 #                                                   the window probe), held by name:
 #                                                   fleet-panel-clock-selftest.sh
+#   rows-render-forks                               bin/tmux-dashboard-rows.sh (ui_load, the sort stage),
+#                                                   fleet-lib.sh (fleet_repos_v, fleet_repo_shorts_v, fleet_lw_v),
+#                                                   held by name: dash-rows-forks-selftest.sh
 # Cred half — cred-* rows: bin/fleet-break-it-cred-selftest.sh runs them (its own
 #   test; listed here only through the lockstep lint) — and cred-shared-down,
 #   bin/fleet-break-it-cred-shared-selftest.sh (issue #2217) — and cred-sep-by-agent /
@@ -6140,6 +6143,31 @@ drill_panel_clock_misses_state() {
     || { WHY="fleet-panel-server.py lost FLEET_PANEL_SERVER_SLOW: no way back to the old clock"; return 1; }
   SECS=$(since "$t0")
   WHAT="常驻面板听信号：hub-nudge 或别的机器的行状态一动就读（fleet-panel-clock-selftest.sh B、D，≤ 0.9 秒），没碰 nudge 的窗口状态由窗口探针在旧节拍内看到、tmux 卡住不挡读（F），不比旧节拍密（C），安静时走慢节拍并续看列表的窗口（A），没有 nudge 文件或 SLOW=0 就是旧节拍（E）"
+}
+
+# rows-render-forks: one render of the session list was 68–155 processes (14 a
+# repo), nearly all of them subshells no command counter saw. Without them the
+# ways to break are the other side's: a conf read with builtins that is not what
+# sourcing reads, a builtin stand-in that answers differently from its pipeline, a
+# local row's change lost with its echo. Held by name: dash-rows-forks-selftest.sh
+# pins the frames, the options and files a render writes, the stand-ins against
+# their pipelines and the budget; fleet-panel-clock-selftest.sh G the echo.
+drill_rows_render_forks() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds dash-rows-forks-selftest.sh \
+    'is not byte for byte the pre-change one' \
+    'A: the second render wrote no window option' \
+    "B: no mismatch between the lib's no-process answers and the pipelines'" \
+    'C: fork budget — a render at 70 sessions and 6 repos ran $e_big commands' \
+    'C: subshell budget — a render at 70 sessions and 6 repos opened $s_big command substitutions' || return 1
+  suite_holds fleet-panel-clock-selftest.sh \
+    "G: a local row's state echoed by the hub started a read" \
+    'G: a local row moving to another window started no read in time' || return 1
+  grep -qF '_fleet_repo_shorts_slow' "$BIN/fleet-lib.sh" \
+    || { WHY="fleet-lib.sh lost _fleet_repo_shorts_slow: the builtins have no pipeline to fall back to"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="列表一帧 15 个进程、不随窗口和仓库涨（dash-rows-forks-selftest.sh C：≤ 14 条命令、≤ 18 个命令替换）；输出、写的窗口选项和文件逐字节是改动前的（A）；内建版和管道逐条对答、不覆盖的回退（B）；本机行的回显不再多读一次（fleet-panel-clock-selftest.sh G）"
 }
 
 drill_hubsess_unwatched_poll() {
