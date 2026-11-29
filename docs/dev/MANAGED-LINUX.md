@@ -572,6 +572,25 @@ cluster; `bin/mcp-fetch.sh` runs an installed `mcp-server-fetch` before `uvx`.
 A login whose `~/.claude.json` already names other commands keeps them (the
 defaults only fill).
 
+The playwright server can start a browser in a pod (BREAK-IT
+`pod-browser-cannot-start`). A pod runs as its login with every capability
+dropped, so nothing is installed at run time; the image carries the 21 shared
+libraries Playwright names for Debian 13's Chromium and three fonts (Liberation,
+WenQuanYi Zen Hei for Chinese, Noto Color Emoji), and the build runs
+`/usr/local/lib/fleet-devnet/browser-libs.sh`, which asks the linker cache for
+each library and fontconfig for a Latin and a Chinese font — run it in a pod to
+tell an old image from a browser problem. `/etc/profile.d/fleet-devnet.sh`
+exports `PLAYWRIGHT_MCP_BROWSER=chromium` unless the login set one: the server's
+default is the Chrome channel, a system package nobody in a pod can install,
+while `chromium` is Playwright's own build, which it starts with no sandbox on
+Linux (a pod has no user namespaces and no setuid helper) and headless when
+there is no `DISPLAY`. Codex forwards the variable by name (`env_vars` in the
+default `[mcp_servers.playwright]`; a login whose table predates it adds that
+line by hand — the defaults only fill). The browser build is not in the image:
+`@latest` moves its revision, so the first use downloads it into
+`~/.cache/ms-playwright` on the pod's disk (`npx @playwright/mcp install-browser
+chromium`, the command the server's own error names).
+
 Git: fetches from the CI's mirror (`--git-mirror git://git-mirror.arc-runners…`,
 «Dev network»); the network rules let a user pod reach `arc-runners` on 9418.
 

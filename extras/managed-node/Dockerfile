@@ -60,10 +60,25 @@ ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8 LC_ALL=C.UTF-8 \
 # names CN mirrors (train-build.sh); apt checks its signatures either way, and
 # the installed bytes do not depend on the road.
 ARG DEBIAN_MIRROR= NPM_REGISTRY= PIP_INDEX=
+# The second block of packages is what a headless Chromium links (BREAK-IT
+# pod-browser-cannot-start): the image hands every session the playwright MCP
+# server, and a pod — its login's uid, no capability — can apt-install nothing
+# at run time. They are the 21 names Playwright lists for Debian 13's Chromium
+# (what `playwright install-deps chromium` would pick), spelled out so a review
+# reads them; then three fonts, or a page renders boxes: Liberation (Latin),
+# WenQuanYi Zen Hei (Chinese, 16 MB — Noto CJK is 89 MB) and Noto Color Emoji.
+# About 265 MB unpacked, 190 of it Mesa's LLVM that libgbm1 depends on. The
+# browser build itself is NOT here: `@playwright/mcp@latest` moves its revision,
+# so it is downloaded once into the login's home (~/.cache/ms-playwright, on the
+# pod's disk). devnet/browser-libs.sh checks all of it below.
 RUN [ -z "$DEBIAN_MIRROR" ] || sed -i "s#http://deb.debian.org/debian#$DEBIAN_MIRROR#g" /etc/apt/sources.list.d/debian.sources; \
     apt-get update -qq && apt-get install -y --no-install-recommends \
     ca-certificates curl git gh python3 zsh tini procps openssh-client openssh-server \
     jq ripgrep less sudo passwd iptables xz-utils libevent-2.1-7t64 libncursesw6 locales tzdata \
+    libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 \
+    libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 \
+    libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
+    fontconfig fonts-liberation fonts-wqy-zenhei fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/* \
     && { [ -z "$DEBIAN_MIRROR" ] || sed -i "s#$DEBIAN_MIRROR#http://deb.debian.org/debian#g" /etc/apt/sources.list.d/debian.sources; } \
     && groupadd --gid 499 fleetcred \
@@ -106,8 +121,12 @@ RUN set -eu; cd /tmp; \
     for b in context7-mcp playwright-mcp mcp-server-github mcp-server-fetch uv uvx; do command -v "$b"; done
 # Every shell reads the node's machine-wide dev settings (mirrors, the GitHub
 # relay) — written at each start by fleet-node-linux.py, absent = nothing set;
-# gh alone goes through the relay (git is told by /etc/gitconfig).
+# gh alone goes through the relay (git is told by /etc/gitconfig). The same file
+# names the playwright MCP server's browser: Playwright's own Chromium.
 COPY devnet/ /usr/local/lib/fleet-devnet/
+# A base image or a package rename that drops one of Chromium's libraries, or
+# the fonts, fails the build here — not somebody's session.
+RUN sh /usr/local/lib/fleet-devnet/browser-libs.sh
 RUN install -m 755 /usr/local/lib/fleet-devnet/gh /usr/local/bin/gh \
     && install -m 644 /usr/local/lib/fleet-devnet/profile.sh /etc/profile.d/fleet-devnet.sh \
     && printf '\n# fleet: machine-wide dev settings (#3348)\n[ -r /etc/profile.d/fleet-devnet.sh ] && . /etc/profile.d/fleet-devnet.sh\n' \

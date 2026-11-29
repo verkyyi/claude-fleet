@@ -46,6 +46,24 @@ ADMIN_POLICY = ('# administrator requirements\nallowed_approval_policies=["on-re
                 '[features]\nremote_plugin=false\n[mcp_servers.docs.identity]\nurl="https://docs.example/mcp"\n')
 
 
+# What `ldd chrome` (Playwright's Chromium build) asks of the image, and the
+# trixie package that carries each (Contents-amd64); None = already in the base.
+# The first twenty are the ones a live pod printed `not found` (2026-11-29).
+BROWSER_SONAMES = {
+    'libglib-2.0.so.0': 'libglib2.0-0t64', 'libgobject-2.0.so.0': 'libglib2.0-0t64',
+    'libgio-2.0.so.0': 'libglib2.0-0t64', 'libnspr4.so': 'libnspr4', 'libnss3.so': 'libnss3',
+    'libnssutil3.so': 'libnss3', 'libsmime3.so': 'libnss3', 'libatk-1.0.so.0': 'libatk1.0-0t64',
+    'libatk-bridge-2.0.so.0': 'libatk-bridge2.0-0t64', 'libdbus-1.so.3': 'libdbus-1-3',
+    'libcups.so.2': 'libcups2t64', 'libxcb.so.1': 'libxcb1', 'libxkbcommon.so.0': 'libxkbcommon0',
+    'libasound.so.2': 'libasound2t64', 'libgbm.so.1': 'libgbm1', 'libX11.so.6': 'libx11-6',
+    'libXext.so.6': 'libxext6', 'libcairo.so.2': 'libcairo2', 'libpango-1.0.so.0': 'libpango-1.0-0',
+    'libXcomposite.so.1': 'libxcomposite1',
+    'libXdamage.so.1': 'libxdamage1', 'libXfixes.so.3': 'libxfixes3', 'libXrandr.so.2': 'libxrandr2',
+    'libdrm.so.2': 'libdrm2', 'libatspi.so.0': 'libatspi2.0-0t64',
+    'libexpat.so.1': None, 'libudev.so.1': None,
+}
+
+
 def source_profile(d, ef, expr, **env):
     """devnet/profile.sh (reading <ef>) sourced by sh; <expr> echoed."""
     pf = os.path.join(d, 'profile.sh')
@@ -462,6 +480,74 @@ class LinuxNode(unittest.TestCase):
             self.assertTrue(all(v & 0o022 == 0 for v in modes.values()))
             self.assertIn(str(Path(d, 'usr/local')), fixed)
             self.assertNotIn(str(lib), fixed)
+
+    def test_image_browser_can_start(self):
+        """BREAK-IT pod-browser-cannot-start: the image preinstalls the playwright
+        MCP server and every session is handed it, but a pod (non-root, no
+        capability, nothing to apt-install with) had none of Chromium's shared
+        libraries, no font, and the server's default browser is the Chrome channel
+        — a system package. The image carries what `ldd chrome` named on a live
+        pod, the build runs devnet/browser-libs.sh against ldconfig, and every
+        shell in the image names Playwright's own Chromium."""
+        me = BIN.parent / 'extras/managed-node'
+        df = (me / 'Dockerfile').read_text()
+        final = df.split('FROM ${BASE}\n', 1)[1]          # the image itself, never the tools stage
+        apt = re.search(r'apt-get install -y --no-install-recommends(.*?)&& rm -rf /var/lib/apt/lists', final, re.S)
+        pkgs = set(apt.group(1).replace('\\', ' ').split())
+        for so, pkg in BROWSER_SONAMES.items():
+            if pkg:
+                self.assertIn(pkg, pkgs, '%s (it carries %s)' % (pkg, so))
+        for font in ('fontconfig', 'fonts-liberation', 'fonts-wqy-zenhei', 'fonts-noto-color-emoji'):
+            self.assertIn(font, pkgs)
+        code = '\n'.join(l for l in df.splitlines() if not l.lstrip().startswith('#'))
+        self.assertNotIn('install-deps', code)             # names a reviewer can read, not a script's choice
+        self.assertNotIn('playwright install', code)       # no browser build baked in: `@latest` moves its revision
+        # the build asks ldconfig for every soname, after the packages are in
+        check = me / 'devnet/browser-libs.sh'
+        self.assertLess(final.index('COPY devnet/'), final.index('RUN sh /usr/local/lib/fleet-devnet/browser-libs.sh'))
+        listed = re.search(r"^SONAMES='(.*?)'", check.read_text(), re.S | re.M).group(1).split()
+        self.assertEqual(sorted(listed), sorted(BROWSER_SONAMES))
+        with tempfile.TemporaryDirectory() as d:
+            shim = Path(d, 'bin')
+            shim.mkdir()
+
+            def run(sonames, zh='WenQuanYi Zen Hei\n', latin='Liberation Sans\n'):
+                cache = ''.join('\t%s (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/%s\n' % (s, s) for s in sonames)
+                Path(shim, 'ldconfig').write_text('#!/bin/sh\n[ "$1" = -p ] || exit 2\ncat <<\'E\'\n2 libs found\n%sE\n' % cache)
+                Path(shim, 'fc-list').write_text(
+                    '#!/bin/sh\ncase "$1" in *lang=zh*) printf %%s "%s" ;; *) printf %%s "%s" ;; esac\n'
+                    % (zh.replace('\n', '\\n'), latin.replace('\n', '\\n')))
+                for n in ('ldconfig', 'fc-list'):
+                    Path(shim, n).chmod(0o755)
+                return subprocess.run(['sh', str(check)], capture_output=True, text=True,
+                                      env={'PATH': '%s:/usr/bin:/bin' % shim})
+            r = run(list(BROWSER_SONAMES))
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            for gone in ('libnss3.so', 'libgbm.so.1', 'libXdamage.so.1'):
+                r = run([s for s in BROWSER_SONAMES if s != gone])
+                self.assertEqual(r.returncode, 1, gone)
+                self.assertIn(gone, r.stderr)
+            # a longer name never stands in for a shorter one
+            r = run([s for s in BROWSER_SONAMES if s != 'libnss3.so'] + ['libnss3.so.9'])
+            self.assertEqual(r.returncode, 1)
+            r = run(list(BROWSER_SONAMES), zh='')
+            self.assertEqual(r.returncode, 1)
+            self.assertIn('zh', r.stderr)
+            r = run(list(BROWSER_SONAMES), latin='')
+            self.assertEqual(r.returncode, 1)
+            # every shell in the image: Playwright's own Chromium (no sandbox on
+            # Linux, headless with no DISPLAY), unless the login said otherwise
+            ef = os.path.join(d, 'devnet.env')
+            self.assertEqual(source_profile(d, ef, '$PLAYWRIGHT_MCP_BROWSER'), 'chromium')
+            self.assertEqual(source_profile(d, ef, '$PLAYWRIGHT_MCP_BROWSER', PLAYWRIGHT_MCP_BROWSER='firefox'), 'firefox')
+        # a Mac login's server is the same command it was; Codex forwards the name
+        defaults = BIN.parent / 'conf/agent-defaults'
+        mcp = json.loads((defaults / 'claude/mcp.default.json').read_text())['mcpServers']['playwright']
+        self.assertEqual((mcp['command'], mcp['args'], mcp['env']), ('npx', ['@playwright/mcp@latest'], {}))
+        toml = (defaults / 'codex/config.default.toml').read_text()
+        block = toml.split('[mcp_servers.playwright]\n', 1)[1].split('\n[', 1)[0]
+        self.assertIn('args = ["@playwright/mcp@latest"]\n', block)
+        self.assertIn('env_vars = ["PLAYWRIGHT_MCP_BROWSER"]\n', block)
 
     @staticmethod
     def login_open_fixture(m, d, login, uid, hub):
