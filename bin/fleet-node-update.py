@@ -1778,7 +1778,10 @@ class Updater(object):
                 keep.setdefault(sha, why)
         for sha in self.linked_releases():
             keep.setdefault(sha, "login")
-        for sha in process_releases(self.p.root):
+        used = process_releases(self.p.root)
+        if used is None:
+            return None     # who stands on what is unknown: prune takes nothing
+        for sha in used:
             keep.setdefault(sha, "process")
         return keep
 
@@ -1796,6 +1799,12 @@ class Updater(object):
         if not os.path.isdir(self.p.root):
             return []
         keep = self.keep_set()
+        if keep is None:
+            # an unreadable process snapshot (fleet_ps busy / cold / failed) is not
+            # «no session uses a release»: a running session's release dir was
+            # pruned that way and every shell command in it exited 127
+            self.log("prune: process snapshot unreadable — nothing removed this tick")
+            return []
         ttl = env_num("FLEET_NODE_UPDATE_KEEP_SECS", 3600)
         gone = []
         for e in sorted(os.listdir(self.p.root)):
@@ -1938,7 +1947,8 @@ def process_releases(root):
     """The release shas a running process names by path — `<root>/<sha>/…` or a
     login's older `fleet.versions/<sha>[-linked]/…` (issue #3100): a session or daemon
     started from a version keeps it until it ends. One `ps`; FLEET_NODE_PS_CMD
-    is the selftests' seam (a file of `ps` lines)."""
+    is the selftests' seam (a file of `ps` lines). None when the snapshot cannot
+    be read — never an empty set, which would let prune take a release in use."""
     seam = os.environ.get("FLEET_NODE_PS_CMD")
     try:
         if seam:
@@ -1947,7 +1957,7 @@ def process_releases(root):
         else:
             out = process_rows("command=")
     except Exception:
-        return set()
+        return None
     roots = sorted({root.rstrip("/"), os.path.realpath(root).rstrip("/")})
     pat = re.compile(r"(?:%s|fleet\.versions)/([0-9a-f]{40})(?:-linked)?(?:/|\s|$)"
                      % "|".join(re.escape(r) for r in roots))

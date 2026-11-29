@@ -8904,6 +8904,14 @@ drill_shell_prefix_pruned_release() {
   SECS=$(since "$t0"); WHAT='the stable install path is this tree: CLAUDE_CODE_SHELL_PREFIX names the stable path, never a prunable release dir'
 }
 
+drill_prune_unreadable_ps() {
+  local t0; t0=$(now); CAP=60
+  python3 "$BIN/fleet-node-update-selftest.py" R_Prune >"$WORK/prune-unreadable-ps.log" 2>&1 || {
+    WHY="prune on an unreadable snapshot: $(tail -8 "$WORK/prune-unreadable-ps.log")"; return 1;
+  }
+  SECS=$(since "$t0"); WHAT='process snapshot unreadable: prune removes nothing, the in-use release stays'
+}
+
 FAILS=$LINT; PASSES=0
 printf 'fleet-break-it: %d rows in docs/dev/BREAK-IT.md\n' "$NROWS"
 # BREAK_PART → the ids of this slice (" id id … "); empty = every drill
