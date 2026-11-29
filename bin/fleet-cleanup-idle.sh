@@ -156,6 +156,16 @@ case "$limit" in ''|*[!0-9]*) limit=4 ;; esac
 export FLEET_SESSION_PARK_IDLE FLEET_SESSION_PARK_IDLE_UNATTENDED FLEET_SESSION_PARK_PRESENCE
 export FLEET_PARK_MEM_PCT FLEET_GATE_WAKE_SECS FLEET_SESSION_REAP_PARKED
 export FLEET_BG_STALE_SECS
+# One memory reading a tick. Every pass below asks «is memory tight?» (mem_state in
+# fleet-cleanup-idle.py), and each asked by starting a bash that sources fleet-lib.sh
+# for fleet_mem_probe — once per hosted repo plus one, every minute. The passes of
+# one tick run back to back, so they take this tick's reading through the seam they
+# already read (FLEET_PARK_MEM_FREE; set by the caller = left alone). An unreadable
+# probe is the empty word: «not tight», as a probe that printed nothing always was.
+if [ -z "${FLEET_PARK_MEM_FREE+x}" ]; then
+  FLEET_PARK_MEM_FREE=$(fleet_mem_probe 2>/dev/null | awk 'NF{print $2; exit}')
+  export FLEET_PARK_MEM_FREE
+fi
 out=$(python3 "$BIN/fleet-cleanup-idle.py" --session "$FLEET_SESSION" \
   --socket-name "$(fleet_socket "$FLEET_SESSION")" --park-only --limit "$limit" ${rest[@]+"${rest[@]}"})
 rc=$?

@@ -102,12 +102,25 @@ def norm_repo(value):
 class Cleaner:
     def __init__(self, args):
         self.args = args
-        self.tm = tmux(args.socket_name)
+        self._tmux = tmux(args.socket_name)
+        self.tm = self._tm
         self.now = int(time.time())
         self.idle = minutes() * 60
         self.why = ""          # why the window in hand is still open (E101: @reap_why)
         self.records = {}      # one record read a tick per task
         self._mem = None       # HHV0: (tight, the longest-idle web window) once a pass
+        self._bulk = {}        # scan(): the first look at each window, while it is fresh
+        self._side = {}        # …and its @reap_key, until this pass writes anything
+        self._bulk_at = 0.0
+
+    # tmux commands that only read: anything else this pass sends is a write
+    TM_READS = ("display-message", "list-windows", "list-clients", "list-panes", "show-options",  # notice-ok: verbs, not a call
+                "show-option", "has-session", "capture-pane")
+
+    def _tm(self, *args):
+        if self._side and args[:1] and args[0] not in self.TM_READS:
+            self._side.clear()     # this pass wrote: a kept @reap_key is no longer the window's
+        return self._tmux(*args)
 
     def retire(self, window):
         """An idle reap is the fleet's close, never a kill to pull back (#1840)."""
@@ -146,24 +159,26 @@ class Cleaner:
             return ""
         return r.stdout.strip() if r.returncode == 0 else ""
 
+    SNAP_NAMES = ("@raw", "@issue", "@repo", "@norepo", "@worktree", "@claude_state", "@claude_state_ts",
+             "@handoff_manifest", "@agent_transfer_until", "window_name",
+             "@reap_policy", "@loop", "@wrap_gone", "pane_dead",
+             "@fleet_role", "@reap_skip", "@test_identity", "@born", "@fleet_id",
+             "@origin", "@origin_fid", "@epic", "@prompt_track", "@prompted", "@agent_status",
+             "@task", "@task_flow", "@task_execution", "@migrating", "@claude_needs", "@pin", "@agent_def", "pane_pid",
+             # PV5W: who opened it — a cold park's row keeps it on the lists
+             "@from_fid", "@session_source",
+             # T694 (回收 B): where it came from, and what keeps it
+             "@reap_keep_by", "@reap_origin", "@origin_wid", "@reap_unreported",
+             # T810: handed to WebChat — the window is the way back (↵), kept
+             "@handoff_web",
+             # E101: the wrapper's one automatic retry of a temporary error
+             "@auto_resume_at", "@auto_resumed", "@reap_why",
+             # HHV0: a session the web opened, and whether it is parked
+             "@session_origin", "@parked", "@park_wrap_ver", "@park_presence", "@park_watched_at",
+             "@park_held", "@park_since", "@park_wake", "@park_start", "@park_waiting", "@reap_report_pending", "@reap_work_pending")
+
     def snapshot(self, window):
-        names = ("@raw", "@issue", "@repo", "@norepo", "@worktree", "@claude_state", "@claude_state_ts",
-                 "@handoff_manifest", "@agent_transfer_until", "window_name",
-                 "@reap_policy", "@loop", "@wrap_gone", "pane_dead",
-                 "@fleet_role", "@reap_skip", "@test_identity", "@born", "@fleet_id",
-                 "@origin", "@origin_fid", "@epic", "@prompt_track", "@prompted", "@agent_status",
-                 "@task", "@task_flow", "@task_execution", "@migrating", "@claude_needs", "@pin", "@agent_def", "pane_pid",
-                 # PV5W: who opened it — a cold park's row keeps it on the lists
-                 "@from_fid", "@session_source",
-                 # T694 (回收 B): where it came from, and what keeps it
-                 "@reap_keep_by", "@reap_origin", "@origin_wid", "@reap_unreported",
-                 # T810: handed to WebChat — the window is the way back (↵), kept
-                 "@handoff_web",
-                 # E101: the wrapper's one automatic retry of a temporary error
-                 "@auto_resume_at", "@auto_resumed", "@reap_why",
-                 # HHV0: a session the web opened, and whether it is parked
-                 "@session_origin", "@parked", "@park_wrap_ver", "@park_presence", "@park_watched_at",
-                 "@park_held", "@park_since", "@park_wake", "@park_start", "@park_waiting", "@reap_report_pending", "@reap_work_pending")
+        names = self.SNAP_NAMES
         # ONE tmux call for the lot (issue #4261): a call per name was 28 execs a
         # window, every window, every tick — ~600 a minute on a busy login. A
         # TAB survives display-message on older tmux, which escapes C0 separators.
@@ -174,10 +189,97 @@ class Cleaner:
             snap = {n: option(self.tm, window, n) for n in names}
         else:
             snap = {n: v.strip() for n, v in zip(names, vals)}
+        return self.with_work(snap)
+
+    @staticmethod
+    def with_work(snap):
         work = fleet_reap_policy.current_work(snap["@fleet_id"])
         snap["work_token"] = work.get("token", "")
         snap["work_at"] = str(work.get("at", ""))
         return snap
+
+    # The pass's FIRST look at each window comes off one scan. snapshot() above
+    # is a tmux process a window, and a login's tick is one pass per hosted repo
+    # plus the parking pass: 26 windows × 10 passes were 260 `display-message` a
+    # minute on the busy machine (2026-11-29) to learn, almost always, that nothing
+    # is due. scan() asks the session for its window ids — the very call the pass
+    # always made — and, in the same tmux process, for every window's snapshot
+    # line (the same format, evaluated by the same tmux against the same window
+    # and its active pane). A row is used only when it is provably that window's
+    # whole snapshot: it starts and ends with a nonce minted for this scan (a
+    # value carrying a newline or a forged line cannot), has exactly one field a
+    # name (a value carrying a TAB cannot), and its window id appears once. Any
+    # other window is read the old way.
+    #
+    # What a row may be used for is only that first look, and only while the pass
+    # has done nothing: after the first window this pass closed or parked, and
+    # once the scan is FLEET_REAP_BULK_MAX_AGE (2 s) old, every window is read
+    # fresh again — so a decision is never taken on a reading older than that
+    # where it used to be taken on a fresh one, and every close still re-reads
+    # the window first (moved(), notice(), the gates' own proofs: unchanged).
+    # FLEET_REAP_BULK=0 is the old pass, a process a window.
+    #
+    # The same scan carries each window's @reap_key — the countdown's key, which a
+    # window that is not due is asked for once a pass («clear a countdown it no
+    # longer earns») — beside its row, never in it (moved() must not see it). It
+    # answers that ONE question (reap_key()), under the row's rules and a stricter
+    # one: any tmux write this pass makes (a countdown started, a note stamped)
+    # drops every kept key, so a key this pass set is never answered from before it.
+    BULK_MAX_AGE = 2.0
+
+    def bulk_fresh(self):
+        max_age = os.environ.get("FLEET_REAP_BULK_MAX_AGE", "")
+        max_age = float(max_age) if re.fullmatch(r"\d{1,4}(\.\d{1,3})?", max_age) else self.BULK_MAX_AGE
+        return time.monotonic() - self._bulk_at <= max_age
+
+    def reap_key(self, window):
+        """The window's @reap_key: option(), or the scan's while that is as good."""
+        kept = self._side.pop(window, None)
+        if kept is not None and self.bulk_fresh():
+            return kept
+        return option(self.tm, window, "@reap_key")
+
+    def scan(self):
+        """(the session's window ids, {window id: its snapshot row})."""
+        session = self.args.session
+        if os.environ.get("FLEET_REAP_BULK", "1") == "0":
+            return self.tm("list-windows", "-t", session, "-F", "#{window_id}").split(), {}
+        names = self.SNAP_NAMES
+        nonce = os.urandom(12).hex()
+        fmt = "\t".join([nonce, "#{window_id}"] + ["#{" + n + "}" for n in names] + ["#{@reap_key}", nonce])
+        try:
+            out = self.tm("list-windows", "-t", session, "-F", "#{window_id}", ";",
+                          "list-windows", "-t", session, "-F", fmt)
+        except subprocess.CalledProcessError:
+            # a tmux that will not take the pair: the old call, its own errors
+            return self.tm("list-windows", "-t", session, "-F", "#{window_id}").split(), {}
+        lines = out.split("\n")
+        first = next((i for i, line in enumerate(lines) if line.startswith(nonce + "\t")), len(lines))
+        windows = "\n".join(lines[:first]).split()
+        rows, twice = {}, set()
+        self._side = {}
+        for line in lines[first:]:
+            f = line.split("\t")
+            if len(f) != len(names) + 4 or f[0] != nonce or f[-1] != nonce or not re.fullmatch(r"@\d+", f[1]):
+                continue
+            if f[1] in rows:
+                twice.add(f[1])
+            rows[f[1]] = {n: v.strip() for n, v in zip(names, f[2:-2])}
+            self._side[f[1]] = f[-2]
+        for window in twice:
+            del rows[window]
+            del self._side[window]
+        self._bulk_at = time.monotonic()
+        return windows, rows
+
+    def first_snapshot(self, window):
+        """snapshot(window) — off the pass's scan while that is as good as a read."""
+        row = self._bulk.pop(window, None)
+        if row is None or not self.bulk_fresh():
+            self._bulk.clear()
+            self._side.clear()
+            return self.snapshot(window)
+        return self.with_work(row)
 
     def moved(self, window, snap):
         """The window changed since <snap> was read (it came back, was renamed,
@@ -551,7 +653,7 @@ class Cleaner:
                 or snap["window_name"] in ("dash", "plan", "backlog", "home")
                 or (snap["@claude_state"] not in ended
                     and not (probe and (snap["@wrap_gone"] == "1" or snap["pane_dead"] == "1")))):
-            if not self.args.dry_run and option(self.tm, window, "@reap_key").startswith("idle:"):
+            if not self.args.dry_run and self.reap_key(window).startswith("idle:"):
                 clear(self.tm, window)
             return False
         stamp = snap["@claude_state_ts"]
@@ -733,7 +835,7 @@ class Cleaner:
         cleared when there is none (a working window says none); a closed window
         has no window left to carry it."""
         self.why = ""
-        snap = self.snapshot(window)
+        snap = self.first_snapshot(window)
         # Retire the old missing-result mark; it no longer denotes a question or
         # grants permission to close. Do not rewrite any chosen retention policy.
         if snap.get("@reap_unreported") and not self.args.dry_run and not self.theirs(snap):
@@ -744,6 +846,9 @@ class Cleaner:
             closed = self.road(window, snap)
             return closed
         finally:
+            if closed:
+                self._bulk.clear()   # the pass acted: every later window is read fresh
+                self._side.clear()
             if not closed:
                 self.stamp_why(window, snap)
 
@@ -1162,7 +1267,7 @@ class Cleaner:
         if self.route(snap) == "no-pr":
             return self.no_pr(window, snap)
         if not self.eligible(window, snap):
-            if not self.args.dry_run and option(self.tm, window, "@reap_key").startswith("idle:"):
+            if not self.args.dry_run and self.reap_key(window).startswith("idle:"):
                 clear(self.tm, window)
             return False
         pol = self.policy(snap)
@@ -1172,7 +1277,7 @@ class Cleaner:
             return False  # No stable ledger/restore key: never close blindly.
         key = key[1] + "-" + key[2]
         if pol is not None and self.busy(window, snap):
-            if not self.args.dry_run and option(self.tm, window, "@reap_key").startswith("idle:"):
+            if not self.args.dry_run and self.reap_key(window).startswith("idle:"):
                 clear(self.tm, window)
             return False
         head = run("git", "-C", wt, "rev-parse", "HEAD")
@@ -1305,7 +1410,7 @@ class Cleaner:
             return False
         rc = 0 if self.work_over(snap) else (3 if self.task_closed(task) == 3 else 1)
         if rc != 0:
-            if not self.args.dry_run and option(self.tm, window, "@reap_key").startswith("task:"):
+            if not self.args.dry_run and self.reap_key(window).startswith("task:"):
                 clear(self.tm, window)
             self.why = "task-open"
             self.say(window, "skip:task-open" if rc == 1 else "skip:task-unknown", task)
@@ -1662,7 +1767,7 @@ class Cleaner:
         self._park_only = (getattr(self.args, "park_only", False) or not self.idle or not self.args.repo
                            or not (Path(self.args.main) / ".git").is_dir())
         count = 0
-        windows = self.tm("list-windows", "-t", self.args.session, "-F", "#{window_id}").split()
+        windows, self._bulk = self.scan()
         if self.args.only:
             windows = [w for w in windows if w == self.args.only]
         if self.mem_tight:
