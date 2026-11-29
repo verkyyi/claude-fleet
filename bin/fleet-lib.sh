@@ -8472,7 +8472,8 @@ _fleet_fresh_markers() {
   local dir="$1" ttl="$2" pat="$3" now cut n=0 f m
   [ -d "$dir" ] || { printf 0; return; }
   case "$ttl" in ''|*[!0-9]*) ttl=180 ;; esac
-  now=$(date +%s 2>/dev/null || echo 0); cut=$((now - ttl))
+  now="${EPOCHSECONDS:-}"; [ -n "$now" ] || now=$(date +%s 2>/dev/null || echo 0)
+  cut=$((now - ttl))
   while IFS= read -r f; do
     [ -e "$f" ] || continue
     # GNU stat FIRST: `stat -f %m` on GNU means "filesystem status" and exits 0 with
@@ -8546,7 +8547,7 @@ _fleet_admit_rows() {
   local dir="$FLEET_ADMIT_RESERVE_DIR" ttl="${FLEET_ADMIT_SETTLE_SECS:-120}" me now f m n o st
   [ -d "$dir" ] || return 0
   case "$ttl" in ''|*[!0-9]*) ttl=120 ;; esac
-  me=$(_fleet_admit_owner); now=$(date +%s 2>/dev/null || echo 0)
+  me=$(_fleet_admit_owner); now="${EPOCHSECONDS:-}"; [ -n "$now" ] || now=$(date +%s 2>/dev/null || echo 0)
   while IFS= read -r f; do
     [ -e "$f" ] || continue
     m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 0)   # GNU first, as _fleet_fresh_markers
@@ -8568,11 +8569,40 @@ $(find "$dir" -maxdepth 1 -type f 2>/dev/null)
 EOF
 }
 
+# One pass that asks the gate AND the room (the capacity read, bin/fleet-control-read.sh)
+# takes the books once and hands them down, beside _FLEET_ADMIT_PRE_MEM / _TOTAL /
+# _COST (fleet_session_cap_ok): _FLEET_ADMIT_PRE_ROWS is _fleet_admit_rows' output
+# (`-` = asked, none hold), _FLEET_ADMIT_PRE_INFLIGHT is fleet_inflight_count's.
+# Unset or empty ⇒ read here, every time, as every spawn does: a spawn's own
+# reservations are read under its lock, never from a seam. Never exported.
+_fleet_admit_rows_now() {
+  if [ -n "${_FLEET_ADMIT_PRE_ROWS:-}" ]; then
+    [ "$_FLEET_ADMIT_PRE_ROWS" = - ] || printf '%s\n' "$_FLEET_ADMIT_PRE_ROWS"
+    return 0
+  fi
+  _fleet_admit_rows
+}
+# _fleet_admit_rows_count <self|live> → how many rows are NOT self / ARE live.
+_fleet_admit_rows_count() {
+  local want="$1" n=0 r_st r_more
+  while IFS=$'\t' read -r r_st r_more; do
+    : "${r_more:-}"
+    [ -n "$r_st" ] || continue
+    case "$want" in
+      live) [ "$r_st" = live ] && n=$((n + 1)) ;;
+      *)    [ "$r_st" != self ] && n=$((n + 1)) ;;
+    esac
+  done <<EOF
+$(_fleet_admit_rows_now)
+EOF
+  printf '%s\n' "$n"
+}
+
 # fleet_admit_reserved → sessions admitted and not yet in the memory reading.
 fleet_admit_reserved() {
   local r i
-  r=$(_fleet_admit_rows | awk -F'\t' '$1 != "self"' | grep -c .)
-  i=$(fleet_inflight_count)
+  r=$(_fleet_admit_rows_count self)
+  i=${_FLEET_ADMIT_PRE_INFLIGHT:-$(fleet_inflight_count)}
   [ "${i:-0}" -gt "${r:-0}" ] 2>/dev/null && r=$i
   printf '%s\n' "${r:-0}"
 }
@@ -8585,8 +8615,8 @@ fleet_admit_reserved() {
 # first session at normal pressure with 29 % free, all three already in `avail`.
 fleet_admit_pending() {
   local r i
-  r=$(_fleet_admit_rows | awk -F'\t' '$1 == "live"' | grep -c .)
-  i=$(fleet_inflight_count)
+  r=$(_fleet_admit_rows_count live)
+  i=${_FLEET_ADMIT_PRE_INFLIGHT:-$(fleet_inflight_count)}
   [ "${i:-0}" -gt "${r:-0}" ] 2>/dev/null && r=$i
   printf '%s\n' "${r:-0}"
 }
@@ -8673,6 +8703,32 @@ fleet_machine_headroom() {
   room=$(( (avail - floor - hyst - res * cost) / cost ))
   [ "$room" -lt 0 ] && room=0
   printf '%s %s %s %s %s %s %s %s %s\n' "$room" "$cost" "$avail" "$floor" "$res" "$hyst" "${med:-0}" "${agents:-0}" "${pend:-0}"
+}
+
+# _fleet_mem_fields <fleet_mem_probe line> → _fleet_mf_lvl / _fleet_mf_avail: the
+# level and the available % as awk's `$1+0` / `$2+0` say them (empty when the
+# line has no such field). A probe line is plain whole numbers, read here with
+# no process; anything else — a sign, a fraction, a leading zero, a second line —
+# is asked of awk exactly as before.
+_fleet_mem_fields() {
+  local f_l f_a f_more
+  _fleet_mf_lvl=''; _fleet_mf_avail=''
+  [ -n "$1" ] || return 0
+  case "$1" in *'
+'*) f_l=x ;; *) read -r f_l f_a f_more <<EOF
+$1
+EOF
+  esac
+  : "${f_more:-}"
+  case "$f_l" in 0|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) f_l=x ;; esac
+  case "${f_a:-}" in ''|0|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) ;; *) f_l=x ;; esac
+  if [ "$f_l" = x ]; then
+    _fleet_mf_lvl=$(printf '%s\n' "$1" | awk 'NF{print $1+0; exit}')
+    _fleet_mf_avail=$(printf '%s\n' "$1" | awk 'NF>=2{print $2+0; exit}')
+  else
+    _fleet_mf_lvl=$f_l; _fleet_mf_avail=${f_a:-}
+  fi
+  return 0
 }
 
 # _fleet_admit_guide_pass <tight> <headroom line> — rc 0 when the onboarding
@@ -8835,8 +8891,7 @@ fleet_machine_admit() {
   case "$lmax" in ''|*[!0-9.]*) lmax=1.5 ;; esac
   case "$pres" in critical|4) plim=4 ;; off|0|none) plim=0 ;; *) plim=2 ;; esac
   m="${_FLEET_ADMIT_PRE_MEM:-$(fleet_mem_probe 2>/dev/null)}"
-  lvl=$(printf '%s\n' "$m" | awk 'NF{print $1+0; exit}')
-  avail=$(printf '%s\n' "$m" | awk 'NF>=2{print $2+0; exit}')
+  _fleet_mem_fields "$m"; lvl=$_fleet_mf_lvl; avail=$_fleet_mf_avail
   if [ -n "$lvl" ]; then
     [ "$plim" -gt 0 ] && [ "$lvl" -ge "$plim" ] && tight=1
     if [ -n "$avail" ]; then
@@ -8887,13 +8942,17 @@ EOF
   # for byte. FLEET_ADMIT_LOAD_PER_CORE=0 turns the CPU reading off either way.
   local cg cthr cused clim cwin over tmax="${FLEET_ADMIT_CPU_THROTTLE:-25}" smax="${FLEET_ADMIT_CPU_SHARE:-0.9}"
   local busy='' bmax="${FLEET_ADMIT_CPU_BUSY:-${FLEET_MAX_CPU_BUSY:-0.8}}" lhard="${FLEET_ADMIT_LOAD_HARD_PER_CORE:-5}"
-  local cpu_tag='' cpu_why=''
-  bmax=$(printf '%s' "$bmax" | tr -d '%'); case "$bmax" in ''|*[!0-9.]*) bmax=0.8 ;; esac
-  bmax=$(awk -v m="$bmax" 'BEGIN{ if (m > 1) m = m / 100; if (m > 1) m = 1; print m + 0 }')
+  local cpu_tag='' cpu_why='' lpos='' cpu_v='' cpu_pct=''
+  bmax=${bmax//[%]/}; case "$bmax" in ''|*[!0-9.]*) bmax=0.8 ;; esac
+  # ONE awk for the two things the ceilings say before any CPU reading is taken:
+  # the busy ceiling as a share, and whether the CPU readings are on at all.
+  { IFS= read -r bmax; IFS= read -r lpos; } <<EOF || :
+$(awk -v m="$bmax" -v l="$lmax" 'BEGIN{ if (m > 1) m = m / 100; if (m > 1) m = 1; print m + 0; print ((l > 0) ? 1 : 0) }')
+EOF
   case "$lhard" in ''|*[!0-9.]*) lhard=5 ;; esac
   case "$tmax" in ''|*[!0-9]*) tmax=25 ;; esac
   case "$smax" in ''|*[!0-9.]*) smax=0.9 ;; esac
-  cg=''; awk -v m="$lmax" 'BEGIN{ exit !(m > 0) }' && cg=$(_fleet_admit_cpu)
+  cg=''; [ "$lpos" = 1 ] && cg=$(_fleet_admit_cpu)
   if [ -n "$cg" ]; then
     read -r cthr cused clim cwin <<EOF
 $cg
@@ -8909,19 +8968,31 @@ EOF
     per=''
   else
     per="$(_fleet_load_per_core)"
-    awk -v m="$lmax" 'BEGIN{ exit !(m > 0) }' && busy="$(_fleet_cpu_busy)"
+    [ "$lpos" = 1 ] && busy="$(_fleet_cpu_busy)"
   fi
   # With a CPU-busy reading it is the verdict, as the hub's cpuVerdict (issue
   # #4077): busy over FLEET_ADMIT_CPU_BUSY holds; the load only holds past the
   # hard cap FLEET_ADMIT_LOAD_HARD_PER_CORE (5/core base, up to 15/core
   # with Darwin population correction). Without one,
   # load/core against FLEET_ADMIT_LOAD_PER_CORE, byte for byte the old rule.
+  # The readings against their ceilings, ONE awk (it was one a comparison): which
+  # rule holds — busy · hard (past the base hard cap; the population is asked
+  # below) · load (no busy reading) · ok — and the busy share as the words say it.
   if [ -n "$busy" ]; then
-    if awk -v b="$busy" -v m="$bmax" 'BEGIN{ exit !(m > 0 && b > m) }'; then
-      cpu_tag=$(printf '暂停开新：负载过高（CPU %s）' "$(_fleet_pct "$busy")")
+    read -r cpu_v cpu_pct <<EOF || :
+$(awk -v b="$busy" -v m="$bmax" -v p="$per" -v hp="${per:+1}" -v h="$lhard" 'BEGIN{
+    if (m > 0 && b > m) v = "busy"; else if (hp && h > 0 && p > h) v = "hard"; else v = "ok"
+    printf "%s %d%%\n", v, b * 100 + 0.5 }')
+EOF
+  elif [ -n "$per" ]; then
+    cpu_v=$(awk -v p="$per" -v m="$lmax" 'BEGIN{ print ((m > 0 && p > m) ? "load" : "ok") }')
+  fi
+  if [ -n "$busy" ]; then
+    if [ "$cpu_v" = busy ]; then
+      cpu_tag=$(printf '暂停开新：负载过高（CPU %s）' "$cpu_pct")
       cpu_why=$(printf 'machine cpu busy — 暂停开新：负载过高 (CPU busy %s over FLEET_ADMIT_CPU_BUSY=%s; load %s/core)' \
-        "$(_fleet_pct "$busy")" "$bmax" "${per:-?}")
-    elif [ -n "$per" ] && awk -v p="$per" -v m="$lhard" 'BEGIN{ exit !(m > 0 && p > m) }'; then
+        "$cpu_pct" "$bmax" "${per:-?}")
+    elif [ "$cpu_v" = hard ]; then
       local population processes threads popcores hard_base="$lhard"
       population=$(_fleet_load_population)
       read -r processes threads popcores <<EOF
@@ -8931,10 +9002,10 @@ EOF
       if awk -v p="$per" -v m="$lhard" 'BEGIN{ exit !(p > m) }'; then
       cpu_tag=$(printf '暂停开新：负载过高（负载 %s/核，上限 %s）' "$per" "$lhard")
       cpu_why=$(printf 'machine load extreme — 暂停开新：负载过高 (load %s/core over the hard cap FLEET_ADMIT_LOAD_HARD_PER_CORE=%s, CPU busy %s; base %s, processes %s, threads %s)' \
-        "$per" "$lhard" "$(_fleet_pct "$busy")" "$hard_base" "${processes:-?}" "${threads:-?}")
+        "$per" "$lhard" "$cpu_pct" "$hard_base" "${processes:-?}" "${threads:-?}")
       fi
     fi
-  elif [ -n "$per" ] && awk -v p="$per" -v m="$lmax" 'BEGIN{ exit !(m > 0 && p > m) }'; then
+  elif [ "$cpu_v" = load ]; then
     cpu_tag=$(printf '暂停开新：负载过高（负载 %s/核）' "$per")
     cpu_why=$(printf 'machine load high — 暂停开新：负载过高 (%s/core, over FLEET_ADMIT_LOAD_PER_CORE=%s; no CPU-busy reading)' \
       "$per" "$lmax")
@@ -8960,7 +9031,8 @@ EOF
   fi
   # a waived guide or an advised room is no recovery: the hold (and its
   # hysteresis) stays for the strict reading
-  [ -n "$hr" ] && [ "$waived" = 0 ] && [ "$advised" = 0 ] && rm -f "$FLEET_ADMIT_HELD_FILE" 2>/dev/null
+  [ -n "$hr" ] && [ "$waived" = 0 ] && [ "$advised" = 0 ] \
+    && { [ -e "$FLEET_ADMIT_HELD_FILE" ] || [ -L "$FLEET_ADMIT_HELD_FILE" ]; } && rm -f "$FLEET_ADMIT_HELD_FILE" 2>/dev/null
   # the advice is noted by the admission that took it (fleet_session_cap_ok),
   # never by a read (the doctor, the capacity beat)
   _fleet_admit_advised=''; [ "$advised" = 1 ] && _fleet_admit_advised=$hr

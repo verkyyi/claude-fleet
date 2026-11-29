@@ -26,6 +26,7 @@
 16.1 auto-handoff-selftest.sh
 8.6 bash-guard-selftest.sh
 1.1 blocked-state-selftest.sh
+11.5 capacity-read-selftest.sh
 6.4 cfg-restart-codex-selftest.sh
 11.9 cfg-stale-selftest.sh
 2.1 client-core-selftest.sh
