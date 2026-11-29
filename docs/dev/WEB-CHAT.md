@@ -632,6 +632,17 @@ peer 消息和子会话回报也通过 `fleet_agent_deliver` 调这一个唤醒�
 `fleet-peer-queue.sh drain` 沿用投递编号（`--delivery`），认领后的慢启动只等原回执，
 不会在新进程的收件箱再送一次。账本原因分别为「消息」「回报」。
 
+停放着的窗口只有三个进程——pane 的 shell、包装器、停放页——等待期间不 fork：`park_hold` 进门停掉
+包装器的 Ctrl+Z 守卫（`nostop_stop`；它只为智能体而设，每分钟重起一次 `sleep 60`），接回前再起
+（`nostop_start`）。停放页不定时问 tmux：它 stat 会话目录的 mtime，动了才在 3 秒内读 `@park_wake`；
+门在盖 `@park_wake` **之后**再动一次目录（`fleet_session_gate.wake_poke`），所以晚到的章也立刻被看见。
+页面自己的慢轮询 `FLEET_PARK_WAKE_POLL_SECS`（300 秒）只是兜底。BREAK-IT `park-holds-procs` ·
+`park-wake-unseen`。发布前开着的包装器保留启动时读到的函数：守卫到窗口重开才没有，停放页从下一次停放起生效。
+
+tmux 服务器丢了 socket、同一路径上又起了第二个服务器时，旧服务器里的会话谁也够不着（停放、冷停放、
+回收、接回都只连新的）：`bin/fleet-tmux-orphans.py list` 只读列出，`release` 由人决定（默认只收没有
+智能体的 pane，`--busy` 才全收）。BREAK-IT `tmux-server-orphaned`。
+
 停放页的退格在空输入或行首是空操作，不写入 DEL 控制字节。新编辑器读取旧版本留下的
 纯 DEL 文件时按空输入处理；真实文字、Unicode、空白，以及夹有 DEL 的文字草稿仍阻止外部接回。
 已经驻留的旧编辑器不会因磁盘更新而热替换：只有核实该会话草稿纯为 DEL 时，才可在原页

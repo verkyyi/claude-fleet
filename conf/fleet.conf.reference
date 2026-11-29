@@ -365,9 +365,11 @@ FLEET_PROTECTED_RE="^(master|main|develop|test)$"
 #FLEET_PARK_HINT=0
 # A parked page checks for a wake (@park_wake) off its fid directory's mtime —
 # no fork; it asks tmux every .25 s only for a few seconds after that directory
-# moves, and otherwise once every this many seconds as the safety net.
+# moves (the gate moves it once more after stamping the wake), and otherwise once
+# every this many seconds as the safety net — a parked window forks nothing
+# while it waits (BREAK-IT park-holds-procs / park-wake-unseen).
 # @label=Parked page slow wake check @group=janitor @tier=internal @scope=fleet @edit=int @unit=seconds
-#FLEET_PARK_WAKE_POLL_SECS=5
+#FLEET_PARK_WAKE_POLL_SECS=300
 # A sentence the web said waits this long for its session to be free, then goes
 # back to the page's box with its reason; a parked session that does not come
 # back within FLEET_GATE_WAKE_SECS returns its sentence (「这一句没送到 · 重试」).
