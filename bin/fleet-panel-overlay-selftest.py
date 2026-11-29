@@ -106,6 +106,9 @@ class StateTests(unittest.TestCase):
         with patch.object(v, "say", side_effect=lambda k, x: x):
             self.assertEqual(v.session_count(data), "4")
             self.assertEqual(v.session_count(data, "Alpha"), "2/4")
+            data.append(dict(data[1], target="far/old", far=True, lost=True, archived=True))
+            data.append(dict(data[1], target="far/old2", far=True, lost=True, sec="archived"))
+            self.assertEqual(v.session_count(data, "Alpha"), "2/4", "an archived lost row adds no +?")
             data.append(dict(data[1], target="far/fid", far=True, lost=True))
             self.assertEqual(v.session_count(data, "Alpha"), "2+?/4+?")
             self.assertEqual(v.session_count([], remote_unknown=True), "0+?")
