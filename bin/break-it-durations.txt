@@ -515,6 +515,7 @@
 44.8 spinner-process-budget
 44.8 spinner-process-budget-maintenance
 5.3 spinner-protocol-budget
+1.4 spinner-attach-hook-block
 8.4 spinner-unwatched-poll
 0.1 spotlight-on
 0.3 stable-push-no-workflows

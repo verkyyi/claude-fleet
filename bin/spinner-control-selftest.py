@@ -67,6 +67,9 @@ def main():
         def start(label):
             tm(label, '-f', '/dev/null', 'new-session', '-d', '-s', label, '-n', 'work', 'sleep 120')
             tm(label, 'set-window-option', '-t', '@0', '@claude_state', 'working')
+            # The node conf's replay hook runs on every attach and answers the
+            # attaching control client with an extra block (flags 0).
+            tm(label, 'set-hook', '-g', 'client-session-changed[75]', 'if-shell -F 1 { set-option -g @hooked 1 }')
 
         controls, waiters = [], []
         daemon = human = None
@@ -76,6 +79,10 @@ def main():
                 tm(label, 'set-environment', '-g', 'DISPLAY', 'keep-server-environment')
             c1, c2, c3 = w.Control('one'), w.Control('two'), w.Control('one')
             controls.extend((c1, c2, c3))
+            for c, label in ((c1, 'one'), (c2, 'two'), (c3, 'one')):
+                assert c.path == tm(label, 'display-message', '-p', '#{socket_path}'), (label, c.path)
+            assert tm('one', 'show-option', '-gqv', '@hooked') == '1', 'attach hook did not run'
+            print('PASS an attach hook\'s block never answers the next command', flush=True)
             by_path = {c.path: c for c in controls}
             read = lambda path: by_path[path].command('list-clients', '-F', w.CLIENT_FORMAT)
             assert tm('one', 'show-environment', '-g', 'DISPLAY') == 'DISPLAY=keep-server-environment'

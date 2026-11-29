@@ -85,6 +85,8 @@ class Timers(fixture.Park):
         wakes = [r for r in rows if r['act'] == 'wake']
         self.assertEqual(len(wakes), 1)
         self.assertEqual(wakes[0]['next'], self.due)
+        # The park row names the round it handed to the timer, never 0.
+        self.assertEqual([r['next'] for r in rows if r['act'] == 'park'], [self.due])
         self.assertGreaterEqual(wakes[0]['ts'], self.due)
         self.assertLessEqual(wakes[0]['ts'], self.due + 15)
 

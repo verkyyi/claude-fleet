@@ -5945,6 +5945,14 @@ drill_spinner_protocol_budget() {
   WHAT='无人客户端行复用；多 socket、双消费者与断连重连保持；协议总账由两个 process-budget 44 秒独立场景共测'
 }
 
+drill_spinner_attach_hook_block() {
+  CAP=30; local t0
+  t0=$(now)
+  suite_holds spinner-control-selftest.py 'client-session-changed[75]' 'block never answers the next command' || return 1
+  SECS=$(since "$t0")
+  WHAT='连接触发的 hook 多回的一块不再顶替 spinner 第一条命令的回答（由 spinner-control-selftest.py 真跑，这里按名守住）'
+}
+
 drill_codex_resume_history() {
   CAP=120; local t0 out
   t0=$(now)
