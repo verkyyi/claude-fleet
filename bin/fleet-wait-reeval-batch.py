@@ -32,6 +32,12 @@ tick asks the per-window probes as before). `old` is every case this process
 cannot answer exactly: a row it cannot parse, a process table or module it cannot
 read, a stamp bash would read as octal, any error no probe names.
 
+An unreadable process snapshot is `old` too, after the probes' own settled read
+(fleet_ps_settled in fleet-lib.sh: SETTLE_TRIES reads half a second apart — the
+snapshot is unreadable for a moment of every refresh). What a window whose
+snapshot stays unreadable keeps is fleet_window_wait's rule (the reasons it
+shows), and only that function applies it.
+
 A parked native (Codex) window need not be asked at all, and is not: with no
 launcher the job look can only fail. child_busy(<window>, 0) starts with
 Worker.inspect() → .fleet-transfer.py thread_source() → fleet-codex-session.py
@@ -71,6 +77,9 @@ BIN = Path(__file__).absolute().parent
 SESSION_FMT = '#{?#{session_group},#{session_group},#{session_name}}'
 JOB_MARK = '/shell-snapshots/snapshot-'      # fleet_window_bg_busy's quick check
 FRESH = 1.0                                  # seconds a read may serve answers
+SETTLE_TRIES = 5                             # fleet_ps_settled's reads of an unreadable snapshot
+if os.environ.get('_FLEET_PS_SETTLE_TRIES', '').isdigit():
+    SETTLE_TRIES = max(1, int(os.environ['_FLEET_PS_SETTLE_TRIES']))
 LIFETIME = 300
 
 # One row a pane: what every probe, and child_busy's Worker, reads of it.
@@ -226,10 +235,16 @@ class Reads:
         once a read of ours; the two narrower tables the probes ask for are cut from it."""
         if not self._table_read:
             self._table_read = True
-            try:
-                self.table = beside('fleet_ps').rows('pid,ppid,stat,command')
-            except Exception:      # noqa: BLE001 — unreadable: the function's answer, not ours
-                self.table = None
+            # fleet_ps_settled's rule (fleet-lib.sh): the snapshot is unreadable for a
+            # moment of every refresh — ask again, SETTLE_TRIES reads half a second apart
+            for left in range(SETTLE_TRIES - 1, -1, -1):
+                try:
+                    self.table = beside('fleet_ps').rows('pid,ppid,stat,command')
+                    break
+                except Exception:      # noqa: BLE001 — unreadable: the function's answer, not ours
+                    self.table = None
+                    if left:
+                        time.sleep(0.5)
         if self.table is None:
             raise Ask('process table')
         return self.table

@@ -465,6 +465,7 @@
 32.3 fleet-wait-reeval-batch-selftest.sh#3
 31.7 fleet-wait-reeval-batch-selftest.sh#4
 34.1 fleet-wait-reeval-batch-selftest.sh#5
+28.0 fleet-wait-reeval-blind-selftest.sh
 15.1 fleet-wait-reeval-prefilter-selftest.sh
 4.5 fleet-wait-reeval-selftest.sh
 9.5 fleet-wait-selftest.sh

@@ -65,11 +65,11 @@ pin() {   # <probe> <its pinned reads>
   st_eq "A: $1 reads something the pre-filter in fleet-wait-reeval.sh was not derived from — re-derive its superset (header of that script), then update this pin" \
     "$2 " "$(reads "$1")"
 }
-pin fleet_window_wait 'fleet_current_session fleet_window_bg_busy fleet_window_human fleet_window_loop fleet_window_tool_busy fleet_window_wait'
+pin fleet_window_wait 'FLEET_PROBE_TRI FLEET_PS_SETTLE_BY fleet_current_session fleet_window_bg_busy fleet_window_human fleet_window_loop fleet_window_tool_busy fleet_window_wait'
 pin fleet_window_loop '#{@handoff_manifest} #{@loop} _fleet_tmux fleet_loop_mark.py fleet_socket fleet_window_loop'
-pin fleet_window_bg_busy '"/shell-snapshots/snapshot-" #{@cc_agent} _fleet_tmux fleet_agent_get fleet_agent_or_default fleet_current_session fleet_pane_claude_pid fleet_ps fleet_socket fleet_window_bg_busy fleet_worker_life.py'
-pin fleet_window_tool_busy '"Z" #{pane_pid} FLEET_TOOL_WAIT _fleet_tmux fleet-mcp fleet_current_session fleet_ps fleet_window_tool_busy'
-pin fleet_window_human '"--remote-debugging-pipe" "--type=" "playwright" #{@claude_state_ts} #{@claude_state} #{@human_wait} #{pane_pid} FLEET_HUMAN_WAIT FLEET_HUMAN_WAIT_SECS _fleet_tmux fleet_current_session fleet_ps fleet_window_human'
+pin fleet_window_bg_busy '"/shell-snapshots/snapshot-" #{@cc_agent} FLEET_PS_TABLE _fleet_probe_blind _fleet_ps_probe _fleet_tmux fleet_agent_get fleet_agent_or_default fleet_current_session fleet_pane_claude_pid fleet_socket fleet_window_bg_busy fleet_worker_life.py'
+pin fleet_window_tool_busy '"Z" #{pane_pid} FLEET_PS_TABLE FLEET_TOOL_WAIT _fleet_probe_blind _fleet_ps_probe _fleet_tmux fleet-mcp fleet_current_session fleet_window_tool_busy'
+pin fleet_window_human '"--remote-debugging-pipe" "--type=" "playwright" #{@claude_state_ts} #{@claude_state} #{@human_wait} #{pane_pid} FLEET_HUMAN_WAIT FLEET_HUMAN_WAIT_SECS FLEET_PS_TABLE _fleet_probe_blind _fleet_ps_probe _fleet_tmux fleet_current_session fleet_window_human'
 # The probes' process patterns are the awk's, byte for byte ("Z" only narrows —
 # a zombie is no call — so the filter does not read it).
 awkp=$(awk '/^PF_AWK=/ { on = 1 } on { print } on && /^  }\047$/ { exit }' "$TICK")

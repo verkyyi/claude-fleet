@@ -1,5 +1,6 @@
 # spinner-orphan-beside-new, state-second-writer, render-marker-stale: first costs from local PASS wall times (all held by name), until the next CI refresh.
 # wait-batch-misanswers-probe: first cost from a local PASS wall time (it holds fleet-wait-reeval-batch-selftest.sh by name), until the next CI refresh.
+# wait-snapshot-blind-flaps: first cost from a local PASS wall time (it holds fleet-wait-reeval-blind-selftest.sh by name), until the next CI refresh.
 # spinner-conf-unreachable: first cost from a local PASS wall time (it holds spinner-conf-selftest.sh by name), until the next CI refresh.
 # internal-client-read-as-person: first cost from a local PASS wall time (held by name), until the next CI refresh.
 # state-reader-stale, state-reader-wrong-live: first costs from local PASS wall times (both hold fleet-state-snapshot-readers-selftest.sh by name), until the next CI refresh.
@@ -812,6 +813,7 @@
 1.4 view-reconnect-shared
 0.1 wait-batch-misanswers-probe
 0.1 wait-prefilter-misses-window
+0.1 wait-snapshot-blind-flaps
 4.8 wake-fail-silent
 2.7 wake-fair-order
 5.6 wake-full-card

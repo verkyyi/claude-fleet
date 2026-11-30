@@ -259,10 +259,10 @@ sum() { LC_ALL=C cksum | cut -d' ' -f1,2 | tr ' ' ':'; }
 pin() {   # <what> <want> <got>
   st_eq "A: $1 changed — the answer fleet-cleanup-idle.py takes in its own process was derived from the old text: derive it again (the «first look» comment there), hold it with leg B, then update this pin" "$2" "$3"
 }
-pin "fleet_window_bg_busy (bg_here)" 594437368:1548 "$(body fleet_window_bg_busy | sum)"
+pin "fleet_window_bg_busy (bg_here)" 928923116:1604 "$(body fleet_window_bg_busy | sum)"
 pin "fleet_pane_claude_pid (bg_here)" 2415653418:406 "$(body fleet_pane_claude_pid | sum)"
 pin "fleet_pane_claude_pids (bg_here)" 3528815565:137 "$(body fleet_pane_claude_pids | sum)"
-pin "fleet_window_tool_busy (tool_here, tool_walk)" 572895622:1794 "$(body fleet_window_tool_busy | sum)"
+pin "fleet_window_tool_busy (tool_here, tool_walk)" 2789776465:1833 "$(body fleet_window_tool_busy | sum)"
 pin "fleet_rotate_lease_file (lease_free)" 3251156700:388 "$(body fleet_rotate_lease_file | sum)"
 pin "fleet_rotate_lease_held (lease_free)" 2141254062:546 "$(body fleet_rotate_lease_held | sum)"
 pin "fleet_worktree_retire_metadata (retire_hold)" 2374548187:549 "$(body fleet_worktree_retire_metadata | sum)"

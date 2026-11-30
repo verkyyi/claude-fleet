@@ -168,6 +168,37 @@ fi
 _FLEET_LIB_DIR="$_flib_here"
 # Machine-wide, numeric-UID snapshot; an unavailable read never spawns a fallback ps.
 fleet_ps() { python3 "$_FLEET_LIB_DIR/fleet_ps.py" "$@"; }
+# fleet_ps_settled <fields> — fleet_ps for a reader whose answer gets WRITTEN DOWN
+# (a window's wait reasons). The snapshot is unreadable for a moment of every
+# refresh — older than its 5 s, or the publisher mid-write: on a managed machine
+# about one read in seven — and that moment is no fact about any window. So a
+# failed read is asked again, five reads half a second apart, never past the
+# caller's deadline _FLEET_PS_SETTLE_BY (in $SECONDS; a pass sets one for all its
+# windows). The table is left in _FLEET_PS_TABLE — no subshell of its own, so a
+# readable snapshot costs what one fleet_ps did; rc 1, it empty: still unreadable.
+# (Its readers hand it to awk as a here-document: no process, and POSIX — this
+# file is parsed by sh and dash too.)
+fleet_ps_settled() {
+  local n=0
+  while :; do
+    _FLEET_PS_TABLE=$(fleet_ps "$@" 2>/dev/null) && [ -n "$_FLEET_PS_TABLE" ] && return 0
+    _FLEET_PS_TABLE=''
+    n=$((n + 1))
+    [ "$n" -lt "${_FLEET_PS_SETTLE_TRIES:-5}" ] || return 1
+    [ -z "${_FLEET_PS_SETTLE_BY:-}" ] || [ "$SECONDS" -lt "$_FLEET_PS_SETTLE_BY" ] || return 1
+    sleep 0.5
+  done
+}
+# The wait probes' read (fleet_window_bg_busy · _tool_busy · _human), into
+# _FLEET_PS_TABLE. Asked by
+# fleet_window_wait (_FLEET_PROBE_TRI set) it is the settled read, and a table that
+# stays unreadable is its own answer, rc 3 «cannot tell» (_fleet_probe_blind) —
+# never a yes or a no. Asked by anyone else: one read, and the probe's old answer
+# (<default>), byte for byte.
+_fleet_ps_probe() {
+  if [ -n "${_FLEET_PROBE_TRI:-}" ]; then fleet_ps_settled "$@"; else _FLEET_PS_TABLE=$(fleet_ps "$@" 2>/dev/null); fi
+}
+_fleet_probe_blind() { [ -z "${_FLEET_PROBE_TRI:-}" ] || return 3; return "$1"; }
 
 # shellcheck source=/dev/null
 [ ! -f "$_FLEET_LIB_DIR/fleet-idle-activity.sh" ] || . "$_FLEET_LIB_DIR/fleet-idle-activity.sh"
@@ -10630,9 +10661,11 @@ fleet_window_bg_busy() {
   [ "$probe" = native ] || pid=$(fleet_pane_claude_pid "$win" "$sock" 2>/dev/null) || pid=''
   [ "$probe" = native ] || [ -n "$pid" ] || return 1
   if [ "$quick" = 1 ] && [ -n "$pid" ]; then
-    fleet_ps ppid=,command= 2>/dev/null \
-      | awk -v p="$pid" '$1 == p && index($0, "/shell-snapshots/snapshot-") { f = 1 } END { exit !f }' \
+    _fleet_ps_probe ppid=,command= || { _fleet_probe_blind 1; return $?; }
+    <<EOF awk -v p="$pid" '$1 == p && index($0, "/shell-snapshots/snapshot-") { f = 1 } END { exit !f }' \
       || return 1
+$_FLEET_PS_TABLE
+EOF
   fi
   if out=$(python3 "$bin/fleet_worker_life.py" busy --session "$sess" ${pid:+--pid "$pid"} ${reap:+--reap} "$win" \
       2>&1 </dev/null); then return 0; else rc=$?; fi
@@ -10672,7 +10705,8 @@ fleet_window_tool_busy() {
   [ -n "$sess" ] || sess=$(fleet_current_session)
   pp=$(_fleet_tmux "$sess" display-message -p -t "$win" '#{pane_pid}' 2>/dev/null)
   case "$pp" in ''|*[!0-9]*) return 1 ;; esac
-  table=$(fleet_ps pid=,ppid=,stat=,command= 2>/dev/null) || return 0
+  _fleet_ps_probe pid=,ppid=,stat=,command= || { _fleet_probe_blind 0; return $?; }
+  table=$_FLEET_PS_TABLE
   printf '%s\n' "$table" | awk -v root="$pp" '
     {
       pid = $1; ppid = $2; st = $3
@@ -10754,7 +10788,8 @@ fleet_window_human() {
   case "$ts" in ''|*[!0-9]*) ts=$now ;; esac
   [ $(( now - ts )) -lt "$secs" ] || return 1
   case "$pp" in ''|*[!0-9]*) return 1 ;; esac
-  fleet_ps pid=,ppid=,command= 2>/dev/null | awk -v root="$pp" '
+  _fleet_ps_probe pid=,ppid=,command= || { _fleet_probe_blind 1; return $?; }
+  <<EOF awk -v root="$pp" '
     {
       pid = $1; par[pid] = $2; $1 = ""; $2 = ""; cmd[pid] = substr($0, 3)
     }
@@ -10768,6 +10803,8 @@ fleet_window_human() {
       }
       exit 1
     }' || return 1
+$_FLEET_PS_TABLE
+EOF
   echo browser
 }
 
@@ -10835,14 +10872,37 @@ _fleet_remote_tally() { return 1; }
 # The Stop hook writes `looping` + @claude_wait from this; fleet-reap-live.py
 # retains on its native work. Old Parent trees and child-report ledgers are not
 # consulted; each Task owns only its own observed activity.
+#
+# bg / tool / human are read off the machine's process snapshot, and a snapshot
+# that cannot be read says nothing about the window. Each of the three reads it
+# settled (fleet_ps_settled: asked again for up to ~2 s, 3 s a window unless the
+# pass set its own deadline); one that still cannot tell (rc 3) leaves its reason
+# AS IT STANDS — [<held>], the window's @claude_wait now, given by the re-ask
+# (fleet_window_reeval): kept when held, not added when not. With no <held> (the
+# Stop hook: the edge, nothing stands yet) it answers as it always did — `tool`
+# counts as running, bg / human as not. Until 2026-11-30 an unreadable snapshot was
+# «a tool call is running» to the re-ask too, and «no job, no browser»: every idle
+# window whose turn in the pass fell into the refresh flipped done ↔ looping (tool)
+# a minute later, and a window with a real job could read done.
 fleet_window_wait() {
-  local sess="${1:-}" t="${2:-}" out=''
+  local sess="${1:-}" t="${2:-}" out='' held=",${3-}," keep='' rc
+  local _FLEET_PROBE_TRI=1
   [ -n "$t" ] || return 1
+  [ "$#" -lt 3 ] || keep=1
   [ -n "$sess" ] || sess=$(fleet_current_session)
+  [ -n "${_FLEET_PS_SETTLE_BY:-}" ] || local _FLEET_PS_SETTLE_BY=$((SECONDS + 3))
   fleet_window_loop "$sess" "$t" >/dev/null 2>&1 && out=loop
-  fleet_window_bg_busy "$sess" "$t" 1 && out="${out:+$out,}bg"
-  fleet_window_tool_busy "$sess" "$t" && out="${out:+$out,}tool"
-  fleet_window_human "$sess" "$t" >/dev/null && out="${out:+$out,}human"
+  fleet_window_bg_busy "$sess" "$t" 1; rc=$?
+  [ "$rc" != 3 ] || case "$held" in *,bg,*) rc=0 ;; esac
+  [ "$rc" != 0 ] || out="${out:+$out,}bg"
+  fleet_window_tool_busy "$sess" "$t"; rc=$?
+  if [ "$rc" = 3 ]; then
+    if [ -z "$keep" ]; then rc=0; else case "$held" in *,tool,*) rc=0 ;; esac; fi
+  fi
+  [ "$rc" != 0 ] || out="${out:+$out,}tool"
+  fleet_window_human "$sess" "$t" >/dev/null; rc=$?
+  [ "$rc" != 3 ] || case "$held" in *,human,*) rc=0 ;; esac
+  [ "$rc" != 0 ] || out="${out:+$out,}human"
   [ -n "$out" ] || return 1
   printf '%s\n' "$out"
 }
@@ -10894,7 +10954,7 @@ fleet_window_reeval() {
     looping) [ -n "$cw" ] || return 1 ;;
     *) return 1 ;;
   esac
-  nw=$(fleet_window_wait "$sess" "$t" 2>/dev/null) || nw=''
+  nw=$(fleet_window_wait "$sess" "$t" "$cw" 2>/dev/null) || nw=''
   # A native-probe agent (Codex) answers `bg` for a browser beneath an MCP service
   # until its turn is proven settled; this window is idle, so ask with that proof
   # (the reap form) before keeping it looping — never on a Stop, which is too early.

@@ -74,6 +74,9 @@
 #   wait-batch-misanswers-probe                     bin/fleet-wait-reeval-batch.py, bin/fleet-wait-reeval.sh
 #                                                   (FLEET_WAIT_REEVAL_BATCH), held by name:
 #                                                   fleet-wait-reeval-batch-selftest.sh
+#   wait-snapshot-blind-flaps                       fleet_window_wait / fleet_ps_settled (fleet-lib.sh),
+#                                                   bin/fleet-wait-reeval.sh, held by name:
+#                                                   fleet-wait-reeval-blind-selftest.sh
 #   cfg-prefilter-skips-reopen                      bin/fleet-cfg-restart.sh (the pre-filter), held by name:
 #                                                   cfg-restart-forks-selftest.sh
 #   judge-hold-skips-changed                        bin/fleet-cfg-restart.sh (held_can / held_fresh), bin/fleet-held-lib.sh,
@@ -2551,6 +2554,38 @@ drill_wait_batch_misanswers_probe() {
     && { WHY="fleet-wait-reeval-batch.py names a tmux write: the batch only asks, fleet_window_reeval writes"; return 1; }
   SECS=$(since "$t0")
   WHAT="批量应答逐窗按真探针核对过（fleet-wait-reeval-batch-selftest.sh：A 钉住据以推导的函数，B 两段遍历对函数自己的 awk，C 每个夹具窗口对真的 fleet_window_wait 和干跑的重判，D 整拍 0 对 1，E 故意答错的副本被 report 记下、在 1 下让 D 变红）；默认关，写入仍由 fleet_window_reeval 发出"
+}
+
+# ---- the re-ask tick reads an unreadable process snapshot as an answer ---------------
+# bg / tool / human come off the machine's shared snapshot (fleet_ps), unreadable for
+# a moment of every refresh. Taken as an answer — «a tool call is running», «no job» —
+# every idle window whose turn in the pass fell into that moment flipped done <->
+# looping (tool) a minute apart, and a window with a real job could read done. The
+# recovery is fleet-wait-reeval-blind-selftest.sh's own run (held by name): B a pass
+# that stays blind writes nothing on any of the three roads, C the Stop edge and the
+# judges answer as before, D a momentary blind is waited out in the same pass (no
+# flap; a call in flight is seen at once), E a stale reason clears in one readable
+# pass, F a readable pass costs no more processes.
+drill_wait_snapshot_blind_flaps() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-wait-reeval-blind-selftest.sh \
+    'an idle window is not read as waiting on a tool call' \
+    'a held job (really running) is neither dropped nor renamed' \
+    'every window option is byte for byte the same' \
+    'no via=reeval line' \
+    'for mode in 0 1 report; do' \
+    'a Stop (no reason held yet) and a judge still read an unreadable snapshot as a call' \
+    'an idle window does not flap across a refresh' \
+    'a call in flight is seen in this pass' \
+    'E: a held tool with no call clears' \
+    'st_proc_budget "$BUDGET" 5 cost' || return 1
+  grep -qF 'nw=$(fleet_window_wait "$sess" "$t" "$cw" 2>/dev/null)' "$BIN/fleet-lib.sh" \
+    || { WHY="fleet_window_reeval no longer hands fleet_window_wait the reasons the window shows: an unreadable snapshot has nothing to keep"; return 1; }
+  grep -qF '_FLEET_PS_SETTLE_BY=$((SECONDS + 20))' "$BIN/fleet-wait-reeval.sh" \
+    || { WHY="fleet-wait-reeval.sh no longer bounds a pass's waiting for the snapshot: a dead publisher would hold the tick a read a window"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="读不到的进程快照不算答案（fleet-wait-reeval-blind-selftest.sh：B 整拍读不到时三条路都不写，C Stop 和判空闲方照旧，D 一小段读不到当拍等过去、真调用当拍写上，E 读得到后一拍清掉，F 不多起进程）"
 }
 
 # ---- the reopen tick's pre-filter skips a window the judge would reopen ------------
