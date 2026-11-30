@@ -235,12 +235,14 @@ idle_count "$out" park; limit=$(( limit - REPLY ))
 # carries has nothing of its own to decide — and a login hosting ten repos started
 # ten of them a minute. What every pass did whatever its repo — the no-repo
 # sessions, a dead park's heal, an error stop's line — the first pass that RAN
-# does (exit 0; a repo with FLEET_CLEANUP=0 or no conf does not count). So: the
-# first repo pass always runs; a later one runs only for a repo some window
-# carries, and leaves the no-repo sessions to the first (--skip-norepo). Skipped
-# only on a reading that is certain: an @repo this cannot compare byte for byte,
-# an empty list, no hand-off file, a pass that stopped at its --limit with windows
-# still to look at (why_limit), or FLEET_REAP_QUIET=0 → every pass, as before.
+# does — a pass that said `full` in the hand-off file: it looked at every window
+# as a whole pass (a repo with FLEET_CLEANUP=0 or no conf, a pass that stopped at
+# its --limit, a pass cut down to parking only because its main checkout is not a
+# git directory do not count). So: repo passes run as they always did until one
+# was full; after it a pass runs only for a repo some window carries, and leaves
+# the no-repo sessions alone (--skip-norepo). Skipped only on a reading that is
+# certain: an @repo this cannot compare byte for byte, an empty list, no hand-off
+# file, or FLEET_REAP_QUIET=0 → every pass, as before.
 #
 # A window stamped @norepo 1, or with no @worktree, is not asked at all:
 # fleet_window_repo answers nothing for the first and stamps nothing (its rule 2),
@@ -251,12 +253,12 @@ skip_ok=1; have=$'\n'; stamped=0
 [ "${FLEET_REAP_QUIET:-1}" != 0 ] || skip_ok=0
 quiet=$skip_ok
 [ -n "$WHYF" ] || skip_ok=0
-# why_limit: a pass of this tick said `limit` — it left windows unlooked-at
-why_limit() {
+# why_full: a repo pass of this tick said `full` — it looked at every window
+why_full() {
   [ -n "$WHYF" ] && [ -s "$WHYF" ] || return 1
   local kind
   while IFS=$'\t' read -r kind _; do
-    [ "$kind" = limit ] && return 0
+    [ "$kind" = full ] && return 0
   done < "$WHYF"
   return 1
 }
@@ -311,7 +313,7 @@ while IFS= read -r repo; do
   rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
   [ "$rc" = 75 ] && { why_flush; exit 75; }
-  [ "$rc" = 0 ] && ! why_limit && ran=1
+  [ "$rc" = 0 ] && why_full && ran=1
   idle_count "$out" reap; limit=$(( limit - REPLY ))
 done <<EOF
 $(fleet_repos "$FLEET_SESSION")

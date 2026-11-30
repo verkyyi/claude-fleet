@@ -1067,18 +1067,21 @@ class Cleaner:
     # was left with before. No file (a --now watcher, FLEET_REAP_QUIET=0) = stamped
     # at once, as it was.
     #
-    # The same file carries one more word, `limit`: this pass stopped at its
-    # --limit with windows still to look at. The tick then starts every later
-    # pass the way it always did (no repo skipped, the no-repo sessions judged
-    # again) — a pass that did not finish has not «done what every pass does».
+    # The same file carries one more word, `full`: this repo pass looked at every
+    # window as a whole pass — it did not stop at its --limit, and it was not cut
+    # down to parking only (no idle grace, a main checkout that is not a git
+    # directory). Only after such a pass does the tick skip a repo without a
+    # window and tell later passes to leave the no-repo sessions; until one has
+    # run, every pass is started the way it always was. (Said in a dry tick too:
+    # it is the tick's own bookkeeping, emptied when the tick ends.)
     def why_later(self, kind, window, why=""):
         """Append one line for the tick; False = no file, the caller stamps itself."""
         later = os.environ.get("FLEET_REAP_WHY_FILE", "") if self.quiet() else ""
-        if not later or self.args.dry_run or self.args.only:
+        if not later or self.args.only or (self.args.dry_run and kind != "full"):
             return False
         if kind in ("set", "unset") and not getattr(self.args, "park_only", False):
             return False
-        if kind == "own" and not getattr(self.args, "skip_park", False):
+        if kind in ("own", "full") and not getattr(self.args, "skip_park", False):
             return False
         try:
             with open(later, "a", encoding="utf-8") as fh:
@@ -2040,9 +2043,10 @@ class Cleaner:
             stamps = {f[0]: int(f[1]) for line in ages.splitlines()
                       if len(f := line.split("\t")) == 2 and f[1].isdigit()}
             windows.sort(key=lambda w: stamps.get(w, self.now))
+        full = not self._park_only
         for window in windows:
             if count >= self.args.limit:
-                self.why_later("limit", "-")
+                full = False
                 break
             try:
                 if re.fullmatch(r"@\d+", window) and self.candidate(window):
@@ -2052,6 +2056,8 @@ class Cleaner:
                 return 75
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"idle reap deferred {window}: {exc}", file=__import__("sys").stderr)
+        if full:
+            self.why_later("full", "-")
         if not self.args.only:
             self.cold_expire()
         return 0

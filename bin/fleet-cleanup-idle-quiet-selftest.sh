@@ -37,8 +37,9 @@
 #                that runs, then only repos some window carries, each told to leave
 #                the no-repo sessions (--skip-norepo); a repo with its cleanup off
 #                is not «the first that ran», nor is a pass that stopped at its
-#                --limit with windows still to look at; an @repo the tick cannot
-#                compare, or FLEET_REAP_QUIET=0 → every pass, as before.
+#                --limit with windows still to look at, nor one cut down to
+#                parking only (its main checkout no git directory); an @repo the
+#                tick cannot compare, or FLEET_REAP_QUIET=0 → every pass, as before.
 #   E. budget  — 40 more windows that are not due (working, just done, parked,
 #                kept, an issue session inside its two hours, no-repo, a finished
 #                one whose ID has no result) add ≤ 2 commands to a tick; a window
@@ -471,12 +472,19 @@ st_eq "D: FLEET_REAP_QUIET=0 — a pass for every hosted repo, as before" \
   "park acme/app1 acme/app2 acme/app3 acme/app4" "$(plan FLEET_REAP_QUIET=0)"
 # for real, one close allowed: the first repo pass closes the never-typed-into
 # session (a close the tick's own count does not see) and stops there, windows
-# still to look at — so it is not «a pass that ran», and every later pass runs
+# still to look at — so it is not «a pass that ran»: the next repo's pass is
+# started although no window carries it, and judges the no-repo sessions
 PLAN_ARGS='--limit 1'
-st_eq "D: a pass that stopped at its --limit is not «the first pass that ran» — every later pass, none told to skip" \
-  "park acme/app1 acme/app2 acme/app3 acme/app4" "$(plan X=1)"
+st_eq "D: a pass that stopped at its --limit is not «the first pass that ran» — the next one runs, window or not, and is not told to skip" \
+  "park acme/app1 acme/app2 acme/app3+skip-norepo" "$(plan X=1)"
 st_eq "D: …and that tick did close the session its first pass reached" 5 "$("$REAL_TMUX" -S "$WORK/p.s" list-windows -t "$S" -F x | grep -c x)"
 PLAN_ARGS=--dry-run
+# the first repo's main checkout is not a git directory: its pass only parks, so it
+# judged no no-repo session — the next pass is started the way it always was
+mv "$WORK/p/main1/.git" "$WORK/p/main1/.git-away"
+st_eq "D: a pass cut down to parking only is not «the first pass that ran» — the next one runs, window or not, and judges the no-repo sessions" \
+  "park acme/app1 acme/app2 acme/app3+skip-norepo" "$(plan X=1)"
+mv "$WORK/p/main1/.git-away" "$WORK/p/main1/.git"
 printf 'FLEET_CLEANUP="0"\n' >> "$WORK/p/conf/fleets/$S/repos/acme-app1.conf"
 st_eq "D: a repo with its cleanup off is not «the first pass that ran» — the next one is, window or not, and judges the no-repo sessions" \
   "park acme/app2 acme/app3+skip-norepo" "$(plan X=1)"
