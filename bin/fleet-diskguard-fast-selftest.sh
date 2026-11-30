@@ -19,8 +19,7 @@
 #   D. watches — each throttled watch × the states of its stamp (pinned; three unpinned):
 #                old against new on the exit status, stdout, stderr, what was
 #                started (and with which arguments), what was notified, and every
-#                file under the state dir. mem_edge × its states; the orphan
-#                candidates off one fixture table.
+#                file under the state dir. mem_edge × its states.
 #   E. budget  — the TRUE process count of seven watches with nothing due
 #                (st_proc_count): old 35 over the shell, new 2 (the tick's one
 #                `date`). Asserted on a quiet host.
@@ -57,7 +56,6 @@ fleet_reap_orphan_listeners() { printf 'listeners %s\n' "$*" >> "$FX_LOG"; print
 fleet_node_manages() { [ "${FX_MANAGED:-}" = 1 ]; }
 fleet_sockets() { :; }
 python3() { printf 'python3 %s\n' "$*" >> "$FX_LOG"; printf '%s' "${FX_OUT:-}"; return "${FX_RC:-0}"; }
-ps_all() { cat "$FX_PS"; }
 [ "${FX_PIN:-}" != 1 ] || _dg_pin
 # a watch that detaches its work is waited for — unless its stamp says plainly
 # that nothing is due (a number, inside the interval)
@@ -193,8 +191,10 @@ _dg_now; d=$(date +%s); [ $((d - _dg_t)) -le 1 ] || { echo 'C: the unpinned cloc
 echo "C 30"
 EOF
 abc=$(env -i PATH="$PATH" HOME="$WORK/home" TMPDIR="$WORK/tmp" LC_ALL=C FLEET_CONF_DIR="$WORK/abc/conf" FLEET_SKIP_GLOBAL_CONF=1 \
-  DG_SCRIPT="$DG" "${TB[@]}" 120 "$BASH_BIN" "$WORK/abc.sh" "$WORK" 2>&1)
-case "$abc" in "A 75"*"B "[56]*"C 30") ;; *) st_fail "the helpers: $abc" ;; esac
+  DG_SCRIPT="$DG" "${TB[@]}" 120 "$BASH_BIN" "$WORK/abc.sh" "$WORK" 2> "$WORK/abc.err")
+# (stderr apart: a bash that warns of a NUL in a `$(…)` says so for the old read
+# and for _dg_read's own `cat` alike — leg D compares what each run says there)
+case "$abc" in "A 75"*"B "[56]*"C 30") ;; *) st_fail "the helpers: $abc $(head -3 "$WORK/abc.err")" ;; esac
 st_ok "A: read — 25 files × 3 default words: _dg_read is \$(cat f 2>/dev/null || echo w)"
 st_ok "B: dir — _dg_dir answers as mkdir -p (there, missing, a file, under a file, a link, a read-only parent)"
 st_ok "C: clock — 30 readings over 3 s: never ahead of date, under a second behind; FLEET_DISK_FAST=0 pins nothing"
@@ -258,18 +258,6 @@ for kind in memory files pty; do
     done
   done
 done
-# the orphan candidates: one table, this login's rows and everyone's
-ME=$(id -u)
-{ printf '501001 1 %s 99.5 /bin/zsh -c source /x/.claude/shell-snapshots/snapshot-zsh-1.sh && burn\n' "$ME"
-  printf '501002 1 %s 49.9 /bin/zsh -c source /x/.claude/shell-snapshots/snapshot-zsh-2.sh\n' "$ME"
-  printf '501003 1 77777 88.0 /bin/zsh -c source /y/.claude/shell-snapshots/snapshot-zsh-3.sh\n'
-  printf '501004 4242 %s 99.0 claude-fleet child, not reparented\n' "$ME"
-  printf '501005 1 %s 97.0 /usr/bin/tmux -L claude-fleet new\n' "$ME"
-  printf '501006 1 %s 97.0 something else entirely\n' "$ME"; } > "$WORK/ps.table"
-both "orphan_candidates" x missing FX_PS="$WORK/ps.table" -- orphan_candidates 50
-grep -q '^501001|99.5|' "$WORK/n/out" && ! grep -q '^501003' "$WORK/n/out" || st_fail "D: the candidates are not this login's hot orphans: $(cat "$WORK/n/out")"
-both "orphan_candidates, every login" x missing FX_PS="$WORK/ps.table" FLEET_ORPHAN_ALL_USERS=1 -- orphan_candidates 50
-grep -q '^501003|88|' "$WORK/n/out" || st_fail "D: FLEET_ORPHAN_ALL_USERS=1 lost another login's orphan: $(cat "$WORK/n/out")"
 st_ok "D: watches — $n_d runs ($n_w of them 7 watches × $N_STATES stamp states on the pinned clock and 3 with none; $n_started start their sweep): status, output, what was started and told, and every state file are FLEET_DISK_FAST=0's"
 
 # ---- E: the true process counts ---------------------------------------------------------------

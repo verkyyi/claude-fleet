@@ -433,10 +433,7 @@ ps_all() {   # shared machine census; refresh has its own bounded deadline
 }
 
 orphan_candidates() {   # $1=pct → "pid|pcpu|comm" lines
-  local pct="$1" me=''
-  # bash's own effective uid is what `id -u` prints
-  [ "$FAST" != 1 ] || me=${EUID:-}
-  [ -n "$me" ] || me="$(id -u 2>/dev/null)"
+  local pct="$1" me; me="$(id -u 2>/dev/null)"
   [ "${FLEET_ORPHAN_ALL_USERS:-0}" = 1 ] && me='*'
   ps_all | awk -v me="$me" -v pct="$pct" -v re="$ORPHAN_RE" '
     { if (me!="*" && $3!=me) next;                         # ours only (or every login)
