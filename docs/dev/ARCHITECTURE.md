@@ -181,6 +181,38 @@ clock**: it used to count `sleep 1` iterations, which under this daemon's
 load 40+ — the budget loosening by exactly the factor that made the work slow. Ten
 phases holding an elastic budget would have been ten copies of one bug.
 
+**What the budgets cost** is held too (`bin/collect-forks-selftest.sh`). A tick used
+to be about 500 processes for a login with nothing running (391 on the selftest's
+fixture, 1203 at 60 session windows), because each of its fourteen sections paid
+thirteen before its phase worked: a clock (`date` behind two captures), a budget
+lookup, the heartbeat rewritten through a pipe, and a FIFO made and removed for
+its box. The budget is now **≤ 125 processes a quiet tick and ≤ 310 at 60 session
+windows**, a window adding only its phase's own work (three `git` a worktree):
+
+- **One process a section** — the box's job, which is what makes it killable.
+  The clock is pinned once a tick (`fleet_now_pin`: one `date`, then `$SECONDS`);
+  every box of a tick shares one FIFO (`fleet_timebox_open` / `fleet_timebox_fd`
+  in `bin/fleet-lib.sh` — the same process group, wall-clock deadline,
+  kill-and-verify and 124 as `fleet_timebox`; each job signs its wake line, so a
+  line left by an earlier job is dropped, never believed).
+- **None for a phase with nothing to do.** `ph_<name>_idle` is the phase's own
+  first «nothing to do» test, asked in the tick's shell with builtins only
+  (no guide pending, no account registered, no notifier, the usage aggregate
+  inside its 300 s, every issue cache inside its TTL). It is still a boundary:
+  `phases=` lists it at 0.
+- **The heartbeat is written when it has something to say**: at the tick's first
+  boundary and its end, at a boundary once the clock's second has moved, and from
+  inside a phase's box once the phase has lasted a second — so a hung phase is
+  named on disk a second after it starts, with its true start in `phase_ts`. What
+  is on disk is at most about a second behind the tick; the completed file is
+  byte for byte what a write at every boundary left.
+- **One socket probe a tick**: the idle gate is handed the count of the
+  enumeration the tick runs anyway (it used to enumerate for itself).
+- **This login's row** (`fleet_machine_sessions_publish`, which the node daemon's
+  idle-login and session gates read and take as «unknown» past 300 s) is still
+  written by every tick, in the head, before any rotating phase — a truncated or
+  wedged tick writes it too.
+
 Normal completion now wakes the waiting shell through a private FIFO (#701),
 removing the one-second return floor. The FIFO is opened and immediately unlinked;
 its setup costs a fixed mkfifo/rm pair per call. Waiting uses builtin
@@ -608,7 +640,8 @@ number, because the usual shape is degradation: a 60s collector running once per
 7–14 minutes never looked stale against the old 600s threshold. A tighter
 threshold is only safe because an **in-flight** tick counts as evidence of life
 on its own (`global/collect.pid`, while younger than the supersede deadline) — the
-collector's heartbeat advances at phase *boundaries*, and one phase can
+collector's heartbeat advances at phase *boundaries* (at most a second late: it is
+written when the second has moved, or a second into a phase), and one phase can
 legitimately run for minutes.
 
 Two asymmetries make the design work:

@@ -1,5 +1,6 @@
 # internal-client-read-as-person: first cost from a local PASS wall time (held by name), until the next CI refresh.
 # state-events-dropped, state-server-restarted, state-writer-killed: first costs from local PASS wall times (all hold fleet-state-snapshot-faults-selftest.py by name), until the next CI refresh.
+# collect-tick-forks: first cost from a local PASS wall time (it holds collect-forks-selftest.sh by name), until the next CI refresh.
 # service-running-reads-as-crashloop, core-restart-doubles-service: first costs from local PASS wall times (1.3 s, 2.1 s), until the next CI refresh.
 # idle-login-never-wakes: first cost from a local PASS wall time (held by name), until the next CI refresh.
 # guide-region-refused, guide-restore-over (FQAR): first costs guessed (both hold fleet-guide-region-selftest.sh by name), until the next CI refresh.
@@ -126,6 +127,7 @@
 0.2 codex-turn-failed-working
 1.5 cold-fill-fails
 11.4 collect-overrun-hubsess
+0.1 collect-tick-forks
 0.9 conf-keys-lost
 2.0 core-restart-doubles-service
 4.4 core-restart-leaks-loops
