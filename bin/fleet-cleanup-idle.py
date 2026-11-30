@@ -5,7 +5,9 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
+import threading
 import time
 
 from fleet_reap_notice import clear, notice, option, reap_state, tmux
@@ -43,6 +45,81 @@ def beside(name):
     if not os.path.samefile(mod.__file__, BIN / (name + ".py")):
         raise ImportError(name + " is not the one beside this script")
     return mod
+
+
+def beside_file(file, name):
+    """beside() for a script whose file name is no module name (fleet-reap-live.py):
+    bin/<file> beside this script, loaded once as a module of this process's own —
+    nothing else imports it under <name>, so what a caller swaps in it is seen here
+    only. Anything that stops the load raises ImportError: the caller asks the command."""
+    import importlib.util
+    got = beside_file.loaded.get(file)
+    if got is None:
+        path = BIN / file
+        try:
+            spec = importlib.util.spec_from_file_location(name, str(path))
+            got = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(got)
+        except Exception as exc:      # noqa: BLE001 — whatever stops the load, the command is asked
+            raise ImportError(file) from exc
+        beside_file.loaded[file] = got
+    return got
+
+
+beside_file.loaded = {}
+
+
+class _Deadline(BaseException):
+    """bounded()'s alarm. Not an Exception: nothing between the alarm and bounded()
+    may take it for one of its own errors and carry on."""
+
+
+_ALARM = {"on": False}
+
+
+def _alarm(_signum, _frame):
+    if _ALARM["on"]:
+        raise _Deadline()
+
+
+class bounded:
+    """`with bounded(secs, cmd):` — what the command <cmd> answered within its
+    subprocess timeout, asked in this process within the same seconds: past them
+    the body is interrupted and subprocess.TimeoutExpired(cmd, secs) raised, the
+    error the command's caller already handles (the window is kept). The alarm
+    repeats every second until the body is left, so one swallowed interrupt is not
+    the end of the bound. usable() is False where no alarm can be set (not the main
+    thread, somebody else's SIGALRM handler or timer): the caller asks the command.
+    The handler stays installed, inert outside a `with`."""
+
+    def __init__(self, secs, cmd):
+        self.secs, self.cmd = secs, cmd
+
+    @staticmethod
+    def usable():
+        try:
+            return (threading.current_thread() is threading.main_thread()
+                    and not _ALARM["on"]
+                    and signal.getsignal(signal.SIGALRM) in (signal.SIG_DFL, None, _alarm)
+                    and signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0))
+        except (OSError, ValueError, AttributeError):
+            return False
+
+    def __enter__(self):
+        signal.signal(signal.SIGALRM, _alarm)
+        _ALARM["on"] = True
+        signal.setitimer(signal.ITIMER_REAL, self.secs, 1.0)
+        return self
+
+    def __exit__(self, kind, exc, _tb):
+        try:
+            _ALARM["on"] = False
+        except _Deadline:              # fired between the body's end and this line
+            _ALARM["on"] = False
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        if kind is not None and issubclass(kind, _Deadline):
+            raise subprocess.TimeoutExpired(self.cmd, self.secs) from exc
+        return False
 
 
 def run(*args, cwd=None):
@@ -136,6 +213,9 @@ class Cleaner:
     _bg_view = None        # bg_quiet(): (agents, kids, owners, pids) of one read
     _bg_at = 0.0
     _bg_asked = None
+    _live_asked = None     # live(): the windows whose first liveness look this pass took
+    _lease_asked = None    # lease_free(): the worktrees whose first lease look this pass took
+    _here_ok = None        # here(): what the per-call shell would read is what this process reads
 
     @staticmethod
     def quiet():
@@ -453,11 +533,348 @@ class Cleaner:
                 args += ["--manifest", snap["@handoff_manifest"]]
             if subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode == 0:
                 return True
+        first = self._bg_asked is None or window not in self._bg_asked
         if self.bg_quiet(window):
             return False
-        held = run("bash", "-c", '. "$1/fleet-lib.sh"; if fleet_window_bg_busy "$2" "$3" 1; then echo bg; fi',
-                   "idle-reap", str(BIN), self.args.session, window)
+        cmd = ("bash", "-c", '. "$1/fleet-lib.sh"; if fleet_window_bg_busy "$2" "$3" 1; then echo bg; fi',
+               "idle-reap", str(BIN), self.args.session, window)
+        if first and self.here():
+            with bounded(15, cmd):
+                got = self.bg_here(window)
+            if got is not None:
+                return got
+        held = run(*cmd)
         return bool(held)
+
+    # What bg_quiet() cannot answer — an agent that DOES hold a Bash-tool shell, an
+    # agent asked through its own inventory (Codex) — went to the command: a bash
+    # that sources the whole library to run one function, which starts a tmux, a
+    # python + ps for the agent's pid, a python + awk for the process table and a
+    # python for the walk. A window that keeps a job (a PR-gate waiter, a dev server)
+    # paid that every pass for as long as the job lived, and a result's watcher
+    # (--now) paid it every ten seconds. The first look of a pass is now asked HERE,
+    # by the very functions that command ends in (load round 6):
+    #
+    #   busy()    fleet_window_bg_busy <session> <window> 1   → bg_here()
+    #   live()    fleet-reap-live.py <window> --socket-name … → live_here(), its
+    #             `waiting` shell (bg … 1 1, then fleet_window_tool_busy) → wait_here()
+    #   the worktree's rotation lease (fleet_rotate_lease_held) → lease_free(): only
+    #             «there is no lease file», the answer of every tick but a move's
+    #
+    # Rules, all of them:
+    #   * the FIRST look at a window (a worktree, for its lease) in a pass only.
+    #     Every re-check at a close — close()'s recheck, stop_norepo(),
+    #     final_live() — is the command, as it was: no window is closed on a job
+    #     or liveness answer taken here alone. (The lease is asked once on the
+    #     task and no-PR roads, as it always was: there «no lease file» taken here
+    #     is the answer — a file test on the path the function itself spells.)
+    #   * only where this process provably reads what the command's shell would
+    #     (here(): no file that shell sources names one of the settings these
+    #     functions read), on the pass's own fleet socket, outside tmux.
+    #   * what cannot be answered exactly — a native agent's reap proof, a lease
+    #     file that exists, a table or a module that cannot be read — is None: the
+    #     command is asked.
+    #   * within the command's own timeout (bounded): past it the same
+    #     TimeoutExpired, so the window is deferred as it was.
+    # FLEET_REAP_HERE=0 (or FLEET_REAP_QUIET=0) asks the command every time.
+    # fleet-cleanup-idle-here-selftest.sh pins what the functions read (A), holds
+    # each answer to its function on live fixtures (B) and a whole tick to the old
+    # one (C).
+    HERE_KNOBS = ("FLEET_BG_STALE_SECS", "FLEET_TOOL_WAIT", "FLEET_CLAUDE_COMM", "FLEET_CC_SESSIONS_DIR",
+                  "FLEET_ACCOUNTS_DIR", "CLAUDE_CONFIG_DIR", "CLAUDE_PROJECTS_DIR", "FLEET_PS_CACHE_DIR",
+                  "FLEET_PS_COMMAND", "FLEET_CONF_DIR", "FLEET_ROTATE_LEASE_TTL", "FLEET_SKIP_GLOBAL_CONF",
+                  "FLEET_SKIP_HUB_POOL", "TMUX", "TMUX_PANE", "TMPDIR", "PATH", "HOME")
+    HERE_INCLUDE = ('_fcs="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/secrets.env"; '
+                    '[ -f "$_fcs" ] && . "$_fcs"; unset _fcs')
+
+    @staticmethod
+    def conf_home():
+        return os.environ.get("FLEET_CONF_DIR") or str(Path.home() / ".config/claude-fleet")
+
+    def here(self):
+        if not self.quiet() or os.environ.get("FLEET_REAP_HERE", "1") == "0" or not self.bg_ok():
+            return False
+        if not bounded.usable():
+            return False
+        if self._here_ok is None:
+            self._here_ok = self.conf_silent()
+        return self._here_ok
+
+    def conf_silent(self):
+        """A shell that sources fleet-lib.sh reads the login's setting files again
+        (the library's preamble: hub-defaults.conf, hub-pool.env, the install's
+        fleet.conf, fleet.settings, the machine's fleet.conf and its secrets.env).
+        True when none of them names a setting the functions asked here read — then
+        that shell, and every command it starts, sees exactly this process's
+        environment for them. A file that cannot be read, or one that sources
+        anything but the standard secrets.env line, is «cannot tell»: False."""
+        if os.environ.get("FLEET_SKIP_GLOBAL_CONF"):
+            return True                 # that shell sources none of them
+        conf = Path(self.conf_home())
+        files = [conf / "hub-defaults.conf", conf / "hub-pool.env", BIN.parent / "fleet.conf",
+                 conf / "fleet.settings", conf / "fleet.conf", conf / "secrets.env"]
+        names = re.compile(r"(?<![A-Za-z0-9_${])(?:%s)(?![A-Za-z0-9_])" % "|".join(self.HERE_KNOBS))
+        sourced = re.compile(r"(?m)(?:^|[;&|({]|\s)(?:\.|source)\s+\S")
+        for path in files:
+            try:
+                if not path.exists():
+                    continue
+                text = path.read_text(encoding="utf-8", errors="surrogateescape")
+            except OSError:
+                return False
+            text = re.sub(r"(?m)^[ \t]*#.*$", "", text.replace(self.HERE_INCLUDE, ""))   # a comment line sets nothing
+            if names.search(text) or sourced.search(text):
+                return False
+        return True
+
+    def bg_ok(self):
+        """bg_quiet()'s ground: the pass's own fleet socket, from outside tmux."""
+        return not os.environ.get("TMUX") and getattr(self.args, "socket_name", None) == self.args.session
+
+    def bg_here(self, window, reap=False):
+        """fleet_window_bg_busy <session> <window> 1 [<reap>] asked in this process:
+        True busy · False not · None = ask the function. Its steps, in its order —
+        the agent's probe (the adapter table's bg_probe); for `pid` the agent's pid
+        under the pane (fleet_pane_claude_pid: fleet_pending_tool's live walk; none
+        ⇒ not busy), the quick check (a Bash-tool shell whose parent is that pid;
+        none ⇒ not busy), then fleet_worker_life.py busy's own function
+        (child_busy: a list ⇒ busy, nothing or an error ⇒ not). A native probe
+        with <reap> reads that command's output as well as its exit: never here."""
+        import contextlib
+        import io
+        try:
+            adapter = beside("fleet_agent_adapter")
+            life = beside("fleet_worker_life")
+            pending = beside("fleet_pending_tool")
+            agents, _kids, owners, _pids = self.bg_view()
+            agent, pane = agents[window]
+            probe = adapter.ADAPTERS[agent if agent in adapter.ADAPTERS else "claude"]["bg_probe"]
+        except (OSError, ValueError, KeyError, ImportError, subprocess.SubprocessError):
+            return None
+        if probe == "native":
+            if reap:
+                return None
+            pid = 0
+        elif probe == "pid":
+            if not pane.isdigit():
+                return None
+            try:
+                pid = pending.Processes.collect(live=True).claude(pane)
+            except pending.ERRORS:
+                pid = None             # the command printed nothing: no agent, not busy
+            except Exception:      # noqa: BLE001 — not an error that command names: its to answer
+                return None
+            if not pid or str(pid) not in owners:
+                return False
+        else:
+            return None
+        said = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                return bool(life.child_busy(self.args.session, window, pid, reap=reap))
+        except Exception:      # noqa: BLE001 — the command's own `except Exception`: exit 2, «not busy» here
+            return False
+
+    def tool_here(self, window):
+        """fleet_window_tool_busy <session> <window> in this process: True · False ·
+        None = ask the function (its process table cannot be read — the function
+        answers «busy» then, and that is its to say)."""
+        if os.environ.get("FLEET_TOOL_WAIT", "1") == "0":
+            return False
+        try:
+            root = self.tm("display-message", "-p", "-t", window, "#{pane_pid}")
+        except (OSError, subprocess.SubprocessError):
+            root = ""
+        if not re.fullmatch(r"[0-9]+", root):
+            return False
+        try:
+            table = beside("fleet_ps").rows("pid,ppid,stat,command")
+        except Exception:      # noqa: BLE001 — unreadable: the function's answer, not ours
+            return None
+        return self.tool_walk(table, root)
+
+    TOOL_SCRIPT = re.compile(r"(?:^|/)fleet-mcp\.py$")
+    TOOL_PYTHON = re.compile(r"(?:^|/)[Pp]ython[0-9.]*$")
+
+    @classmethod
+    def tool_walk(cls, table, root):
+        """fleet_window_tool_busy's awk program, line for line: a fleet-mcp.py
+        server (or the mod's one-shot `--call`; never --probe / --cred / --spec)
+        under the pane pid <root> with a live child that is not its own `--probe`.
+        Zombies are no process; 64 hops bound a cycle."""
+        def words(text):           # awk's default fields: runs of blanks and tabs
+            return [w for w in re.split(r"[ \t\n]+", text) if w]
+
+        par, cmd, kids = {}, {}, {}
+        for line in table.rstrip("\n").split("\n"):
+            f = words(line)
+            pid, ppid, st = (f + ["", "", ""])[:3]
+            if "Z" in st:
+                continue
+            par[pid] = ppid
+            cmd[pid] = " ".join(f[3:])
+            kids.setdefault(ppid, []).append(pid)
+
+        def under(p):
+            n = 0
+            while p != root and p in par and n < 64:
+                n += 1
+                p = par[p]
+            return p == root
+
+        def mcpw(w):
+            if len(w) >= 1 and cls.TOOL_SCRIPT.search(w[0]):
+                return 1
+            if len(w) >= 2 and cls.TOOL_SCRIPT.search(w[1]) and cls.TOOL_PYTHON.search(w[0]):
+                return 2
+            return 0
+
+        def server(c):
+            w = words(c)
+            s = mcpw(w)
+            return bool(s) and not any(x in ("--probe", "--cred", "--spec") for x in w[s:])
+
+        def probe(c):
+            w = words(c)
+            s = mcpw(w)
+            return bool(s) and "--probe" in w[s:]
+
+        for p, c in cmd.items():
+            if p == root or not server(c) or not under(p):
+                continue
+            for k in kids.get(p, ()):
+                if k == "" or k not in cmd or probe(cmd[k]):
+                    continue
+                return True
+        return False
+
+    def wait_here(self, window, socket_name):
+        """fleet-reap-live.py's waiting(<window>, <socket>) — `bg`, `tool` or '' —
+        from bg_here(reap) and tool_here(); None = its own shell. The session is
+        read as that shell reads it (a view session's group is the fleet)."""
+        if not socket_name or socket_name != self.args.session:
+            return None
+        try:
+            sess = self.tm("display-message", "-p", "-t", window,
+                           "#{?#{session_group},#{session_group},#{session_name}}")
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if sess != self.args.session:
+            return None
+        bg = self.bg_here(window, reap=True)
+        if bg is None:
+            return None
+        if bg:
+            return "bg"
+        tool = self.tool_here(window)
+        if tool is None:
+            return None
+        return "tool" if tool else ""
+
+    def live_cmd(self, window):
+        return ("python3", str(BIN / "fleet-reap-live.py"), window, "--socket-name", self.args.socket_name)
+
+    def live_here(self, window):
+        """`fleet-reap-live.py <window> --socket-name <socket>` → (exit, stdout),
+        from its own live_reason() loaded in this process — its main()'s wrapping,
+        to the letter: the young-agent age off FLEET_REAP_MIN_AGE, a read that
+        fails ⇒ `unknown:liveness-probe`, anything else that would have ended the
+        command on a traceback ⇒ exit 1 with nothing said. None = ask the command."""
+        import contextlib
+        import io
+        try:
+            mod = beside_file("fleet-reap-live.py", "fleet_reap_live_here")
+        except ImportError:
+            return None
+        raw = os.environ.get("FLEET_REAP_MIN_AGE", str(mod.DEFAULT_MIN_AGE))
+        minimum = int(raw) if re.fullmatch(r"\d+", raw) else mod.DEFAULT_MIN_AGE
+        asked = mod.waiting
+
+        def waiting(target, socket_name=None):
+            got = self.wait_here(target, socket_name)
+            return asked(target, socket_name) if got is None else got
+
+        waived, said = [], io.StringIO()
+        mod.waiting = waiting
+        try:
+            with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+                try:
+                    reason = mod.live_reason(window, minimum, self.args.socket_name, None, waived, None, False, False)
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    reason = "unknown:liveness-probe"
+        except Exception:      # noqa: BLE001 — the command's traceback: exit 1, nothing on stdout
+            return 1, ""
+        finally:
+            mod.waiting = asked
+        if reason:
+            return 1, reason + "\n"
+        if waived:
+            return 0, "waived:" + ",".join(w if w in ("looping", "loop", "bg") else "young-agent:" + w
+                                           for w in waived) + "\n"
+        return 0, ""
+
+    def live(self, window, timeout=15, cmd=None):
+        """(exit, stdout) of the liveness gate for a look that is NOT the close's
+        last one (final_live() is, and stays the command): in this process for a
+        window's first look of the pass, else the command <cmd>. A timeout raises
+        as the command's did."""
+        cmd = cmd or self.live_cmd(window)
+        if self.here():
+            if self._live_asked is None:
+                self._live_asked = set()
+            if window not in self._live_asked:
+                self._live_asked.add(window)
+                with bounded(timeout, cmd):
+                    got = self.live_here(window)
+                if got is not None:
+                    return got
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+        return p.returncode, p.stdout
+
+    LEASE_SAFE = re.compile(r"/[A-Za-z0-9._/-]*")
+
+    @staticmethod
+    def kernel_dir(path):
+        """The kernel's own spelling of the directory <path> (what getcwd says
+        inside it), or None where it will not say."""
+        import fcntl
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            if hasattr(fcntl, "F_GETPATH"):
+                return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+            link = "/proc/self/fd/%d" % fd
+            return os.readlink(link) if os.path.islink(link) else None
+        finally:
+            os.close(fd)
+
+    def lease_free(self, wt, make=True):
+        """fleet_rotate_lease_held <wt> answers «no lease» for want of a lease
+        file: True. Anything else — a file is there, a path this cannot spell the
+        way the function's `cd … && pwd -P | tr` does (not an existing directory,
+        a byte outside [A-Za-z0-9._/-]), a state dir that cannot be made — is
+        None: the function is asked. The state dir is made as the function makes
+        it (make=False only looks: retire_hold()'s «is the shell needed anyway?»)."""
+        if not self.here() or not wt or not self.LEASE_SAFE.fullmatch(wt):
+            return None
+        if make:
+            if self._lease_asked is None:
+                self._lease_asked = set()
+            if wt in self._lease_asked:
+                return None                # a re-check (eligible() at a close): the function, as it was
+            self._lease_asked.add(wt)
+        one = wt[:-1] if wt.endswith("/") else wt
+        try:
+            if not one or not os.path.isdir(one) or not os.access(one, os.X_OK):
+                return None
+            phys = os.path.realpath(one)
+            if not self.LEASE_SAFE.fullmatch(phys) or phys != self.kernel_dir(one):
+                return None                # two spellings of one directory: the shell's own is asked
+            state = self.conf_home() + "/rotating"
+            if make:
+                os.makedirs(state, exist_ok=True)
+            return None if os.path.lexists(state + "/" + phys.replace("/", "_")) else True
+        except OSError:
+            return None
 
     # busy()'s question is `fleet_window_bg_busy <session> <window> 1` (fleet-lib.sh):
     # a bash that sources the whole library, a tmux, a python + ps for the agent's
@@ -479,8 +896,7 @@ class Cleaner:
     BG_MARK = "/shell-snapshots/snapshot-"
 
     def bg_quiet(self, window):
-        if (not self.quiet() or os.environ.get("TMUX")
-                or getattr(self.args, "socket_name", None) != self.args.session):
+        if not self.quiet() or not self.bg_ok():
             return False
         if self._bg_asked is None:
             self._bg_asked = set()
@@ -603,6 +1019,29 @@ class Cleaner:
             raise
         flush()
         return due
+
+    def retire_hold(self, wt):
+        """no_pr()'s one shell — fleet_worktree_retire_metadata <wt>'s refusal, else
+        `held` under a rotation lease, else '' — where both halves can be answered
+        here: the function's own git read and its two file tests, then lease_free().
+        None = ask the shell (a lease file exists, or a path lease_free() leaves)."""
+        if not self.here() or not self.lease_free(wt, make=False):
+            return None                    # the shell is needed for the lease: all of it is the shell's
+        try:
+            p = subprocess.run(["git", "-C", wt, "rev-parse", "--absolute-git-dir"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15)
+            metadata = os.fsdecode(p.stdout).rstrip("\n")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+        if p.returncode != 0 or not metadata:
+            return "error:not-a-worktree"
+        if "\n" in metadata:
+            return None
+        if os.path.lexists(metadata + "/CLAUDE_BASE"):
+            return "error:native-owned"
+        if os.path.lexists(metadata + "/locked"):
+            return "error:locked"
+        return "" if self.lease_free(wt) else None
 
     def deadline(self, snap, pol):
         """When this window's own policy lets it go (issue #1902)."""
@@ -786,17 +1225,16 @@ class Cleaner:
             return False
         # Reuse the transfer lease's PID/TTL semantics rather than only trusting
         # window metadata during a migration gap.
-        held = run("bash", "-c", '. "$1/fleet-lib.sh"; if fleet_rotate_lease_held "$2"; then echo held; fi',
-                   "idle-reap", str(BIN), wt)
+        held = "" if self.lease_free(wt) else run(
+            "bash", "-c", '. "$1/fleet-lib.sh"; if fleet_rotate_lease_held "$2"; then echo held; fi',
+            "idle-reap", str(BIN), wt)
         if held:
             self.why = "moving"
             return False
-        try:
-            run("python3", str(BIN / "fleet-reap-live.py"), window,
-                "--socket-name", self.args.socket_name)
-        except subprocess.CalledProcessError:
+        rc, said = self.live(window)
+        if rc != 0:
             self.why = "live"      # someone looks at it, or a draft in its box
-            raise
+            raise subprocess.CalledProcessError(rc, self.live_cmd(window), output=said, stderr="")
         return True
 
     def test_session(self, window, snap):
@@ -1802,10 +2240,12 @@ class Cleaner:
             if not any("worktree " + wt in record.splitlines() for record in records):
                 self.say(window, "skip:foreign-worktree", key)
                 return False
-            held = run("bash", "-c", '. "$1/fleet-lib.sh"; '
-                       'metadata=$(fleet_worktree_retire_metadata "$2") || { printf "%s" "$metadata"; exit 0; }; '
-                       'if fleet_rotate_lease_held "$2"; then echo held; fi',
-                       "idle-reap", str(BIN), wt)
+            held = self.retire_hold(wt)
+            if held is None:
+                held = run("bash", "-c", '. "$1/fleet-lib.sh"; '
+                           'metadata=$(fleet_worktree_retire_metadata "$2") || { printf "%s" "$metadata"; exit 0; }; '
+                           'if fleet_rotate_lease_held "$2"; then echo held; fi',
+                           "idle-reap", str(BIN), wt)
             if held:
                 self.why = "moving" if held == "held" else ""
                 self.say(window, "skip:busy", key + " " + ("rotation" if held == "held" else held))
@@ -1823,9 +2263,7 @@ class Cleaner:
         if self.busy(window, snap):
             self.say(window, "skip:busy", key)
             return False
-        if subprocess.run(["python3", str(BIN / "fleet-reap-live.py"), window, "--socket-name",
-                           self.args.socket_name], stdout=subprocess.DEVNULL,
-                          stderr=subprocess.DEVNULL, timeout=30).returncode != 0:
+        if self.live(window, timeout=30, cmd=list(self.live_cmd(window)))[0] != 0:
             self.why = "live"
             self.say(window, "skip:live", key)
             return False
