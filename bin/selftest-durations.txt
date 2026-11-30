@@ -28,6 +28,7 @@
 11.5 capacity-read-selftest.sh
 6.4 cfg-restart-codex-selftest.sh
 24.0 cfg-restart-forks-selftest.sh
+40.0 cfg-restart-held-selftest.sh
 11.9 cfg-stale-selftest.sh
 2.1 client-core-selftest.sh
 43.1 client-log-selftest.sh
@@ -238,6 +239,7 @@
 1.2 fleet-handoff-invariant-selftest.sh
 19.6 fleet-handoff-selftest.sh
 15.5 fleet-heavy-selftest.sh
+1.0 fleet-held-lib-selftest.sh
 0.2 fleet-help-selftest.sh
 5.7 fleet-history-selftest.sh
 0.4 fleet-home-session-selftest.sh
@@ -275,6 +277,7 @@
 0.1 fleet-lang-selftest.sh
 19.0 fleet-launch-lib-selftest.sh
 15.6 fleet-launchd-probe-selftest.sh
+12.0 fleet-ledger-watch-held-selftest.sh
 1.4 fleet-ledger-watch-selftest.sh
 1.1 fleet-lib-selftest.sh
 0.5 fleet-lifecycle-selftest.py

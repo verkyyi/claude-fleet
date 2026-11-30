@@ -1068,6 +1068,44 @@ A reader may move onto the snapshot only when, on the machine it will run on:
    `state-server-restarted`, `state-events-dropped`, and the readers' own
    `state-reader-wrong-live`, `state-reader-stale`.
 
+## Holds inside a tick
+
+A periodic tick that reaches the same verdict every minute from the same inputs
+may remember the verdict and exactly the inputs it rested on, and skip the
+expensive work while those inputs read the same — keyed on the tick's OWN read,
+with a hard time cap, never on a signal from elsewhere that «something changed».
+`bin/fleet-held-lib.sh` is the shared harness; each hold has one setting with
+three positions, read from the login's own `$FLEET_CONF_DIR/fleet.conf`:
+
+| position | meaning |
+|---|---|
+| `0` (default) | off: the tick is what it was. The kill switch |
+| `report` | compute the skip, run the old path anyway, count whether the old path then changed anything the skip would have suppressed |
+| `1` | skip for real |
+
+| hold | setting · cap | skipped while unchanged |
+|---|---|---|
+| the reopen judge | `FLEET_CFG_RESTART_JUDGED` · `FLEET_CFG_RESTART_JUDGED_SECS` (3600) | `fleet_cfg_restart_why` for a session reopened today that carries no `@loop` (`bin/fleet-cfg-restart.sh`, whose header lists every keyed input and every case it refuses) |
+| the ledger watch | `FLEET_LEDGER_WATCH_HELD` · `FLEET_LEDGER_WATCH_HELD_SECS` (600) | the per-window work of a pass whose window table, repo stamps and snapshot are what the last full pass read and wrote (`bin/fleet-ledger-watch.sh`) |
+
+What a hold keeps, per login:
+
+- `global/<tick>.held-report` — eight lines, rewritten by one rename at most once
+  a tick: `would_skip` · `did_work` · `skipped` · `ran` · `first` · `last` ·
+  `last_did_work <epoch> <window>` · `release <install dir name>`. The totals
+  are never reset, not by a release either (`<tick>` is `cfg-restart` /
+  `ledger-watch`).
+- `logs/held-report.log` — one line only when a would-skip did work:
+  `<epoch> tick=<name> window=<id> what=<names>`. Names only.
+- `global/<tick>.held.<release>/` — the hold files, under the install
+  directory's name: a new release's first tick finds none and runs in full. A
+  hold file that is missing, unreadable or not exactly as written means «run in
+  full».
+
+A hold goes from `report` to `1` on a machine only when its counter there reads
+`did_work 0` over at least 2000 `would_skip`, spanning one release rollover and
+one working day. BREAK-IT `judge-hold-skips-changed`, `ledger-hold-skips-changed`.
+
 ## Related
 
 - **Context is the native agent's (the automatic layer is retired).** The `done`

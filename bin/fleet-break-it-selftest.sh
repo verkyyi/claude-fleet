@@ -73,6 +73,11 @@
 #                                                   fleet-wait-reeval-prefilter-selftest.sh
 #   cfg-prefilter-skips-reopen                      bin/fleet-cfg-restart.sh (the pre-filter), held by name:
 #                                                   cfg-restart-forks-selftest.sh
+#   judge-hold-skips-changed                        bin/fleet-cfg-restart.sh (held_can / held_fresh), bin/fleet-held-lib.sh,
+#                                                   fleet_cfg_restart_why's note (fleet-lib.sh), held by name:
+#                                                   cfg-restart-held-selftest.sh, fleet-held-lib-selftest.sh
+#   ledger-hold-skips-changed                       bin/fleet-ledger-watch.sh (the held pass), bin/fleet-held-lib.sh,
+#                                                   held by name: fleet-ledger-watch-held-selftest.sh
 #   tool-hook-skips-change                          bin/set-claude-state.sh (the per-tool road), held by name:
 #                                                   tool-hook-forks-selftest.sh
 #   base-sync-quiet-misses-move                     bin/fleet-base-sync.sh (repo_quiet), held by name:
@@ -2534,6 +2539,84 @@ drill_cfg_prefilter_skips_reopen() {
     || { WHY="fleet-cfg-restart.sh lost its FLEET_CFG_RESTART_PREFILTER switch: no way back to judging every stale window"; return 1; }
   SECS=$(since "$t0")
   WHAT="预筛只在结果已定时省掉裁判：每类窗口的输出逐行钉死（cfg-restart-forks-selftest.sh A），开 / 关预筛整趟输出、重开的窗口、账本、日志、窗口戳逐字节相同（B），会坏的不受「今天重开过」限制"
+}
+
+# ---- the hold on the reopen judge skips a window whose input changed ------------------
+# With FLEET_CFG_RESTART_JUDGED=1 bin/fleet-cfg-restart.sh does not hand a session
+# reopened today to fleet_cfg_restart_why while everything the judge's writes rest
+# on is what it was when the judge last wrote nothing. A proof that misses one input
+# — the transcript written to since, another session id, a person now mid-step —
+# and the judge's write is lost: an unmarked Loop stays unmarked. The recovery is
+# cfg-restart-held-selftest.sh's own run (held by name): D runs whole ticks on three
+# identical fixtures (old road · hold · report) and compares everything they leave,
+# with twelve single-input changes none of which may be skipped; M drops one input
+# from the proof three ways and has report catch each; L pins every call of the judge.
+drill_judge_hold_skips_changed() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds cfg-restart-held-selftest.sh \
+    'left something else than fixture' \
+    'tick 2 — and the hold judges none' \
+    "whose input changed (judged:" \
+    'tick 3 — the transcript written to: its Loop is marked, as the old road marks it' \
+    'tick 3 — the new session id: ITS transcript' \
+    'tick 3 — the person mid-step is noted' \
+    'tick 3 — the day rolled over: reopened' \
+    'tick 6 — a new release' \
+    'tick 7 (six hold files damaged)' \
+    'tick 8 (the cap elapsed)' \
+    'report: no would-skip did work' \
+    'dropped from the proof, report: the wrong would-skip is counted' \
+    'L: fleet_cfg_restart_why calls something new' \
+    'Z: with the setting 0 the tick left' \
+    'K: a tick cut by TERM' || return 1
+  suite_holds fleet-held-lib-selftest.sh \
+    'B: the eight lines, in order' \
+    'B: a rollover keeps every total and moves the release line' \
+    'C: one line, names only' \
+    "D: the old release's holds outlived the first begin of the new one" || return 1
+  grep -qF 'FLEET_CFG_RESTART_JUDGED' "$BIN/fleet-cfg-restart.sh" \
+    || { WHY="fleet-cfg-restart.sh lost its FLEET_CFG_RESTART_JUDGED switch: no way back to judging every window"; return 1; }
+  # shellcheck disable=SC2016  # the script's own text
+  grep -qF 'case "${FLEET_CFG_RESTART_JUDGED:-0}" in' "$BIN/fleet-cfg-restart.sh" \
+    || { WHY="fleet-cfg-restart.sh no longer defaults FLEET_CFG_RESTART_JUDGED to 0: the hold must be asked for"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="裁判保持只省掉什么都不会写的那一次：旧路 · 保持 · report 三套夹具整拍对比，窗口选项、文件、tmux 写命令、重开、外部读取逐项相同（cfg-restart-held-selftest.sh D），十二种单项输入变化都照旧裁判；少记一项输入的三个副本 report 都抓到（M）；裁判的每个调用按名钉住（L）；默认关"
+}
+
+# ---- the hold on the ledger watch ends a pass whose table changed ---------------------
+# With FLEET_LEDGER_WATCH_HELD=1 bin/fleet-ledger-watch.sh ends a pass before its
+# per-window work while the table, the windows' repo stamps, the fleet's repos and
+# the snapshot file are what the last full pass read and wrote. A proof that misses
+# one of them and a closed window is never recorded, or the snapshot keeps an old
+# key. The recovery is fleet-ledger-watch-held-selftest.sh's own run (held by name).
+drill_ledger_hold_skips_changed() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-ledger-watch-held-selftest.sh \
+    'left something else than fixture' \
+    'nothing the walk reads moved: the held pass reads no window' \
+    'an input moved: the pass walks every window the old road walks' \
+    'a window closed — handed to record-closed under its key' \
+    'a window moved directory' \
+    'a window renamed' \
+    'a new window' \
+    "a window's @repo changed" \
+    'a window whose repo cannot be derived' \
+    'the snapshot file changed from outside' \
+    'the hold file damaged' \
+    'the release changed' \
+    'the cap elapsed' \
+    'report: no would-skip did work' \
+    'dropped from the proof, report: the wrong would-skip is counted' \
+    'Z: with the setting 0 the pass left' || return 1
+  grep -qF 'FLEET_LEDGER_WATCH_HELD' "$BIN/fleet-ledger-watch.sh" \
+    || { WHY="fleet-ledger-watch.sh lost its FLEET_LEDGER_WATCH_HELD switch: no way back to the whole pass"; return 1; }
+  # shellcheck disable=SC2016  # the script's own text
+  grep -qF 'case "${FLEET_LEDGER_WATCH_HELD:-0}" in' "$BIN/fleet-ledger-watch.sh" \
+    || { WHY="fleet-ledger-watch.sh no longer defaults FLEET_LEDGER_WATCH_HELD to 0: the hold must be asked for"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="整趟保持只在逐窗那段读的每一样都没变时提前收工：旧路 · 保持 · report 三套夹具整趟对比（fleet-ledger-watch-held-selftest.sh D），关窗、换目录、改名、新开、改仓库、快照被改、租约被占、换版本、到时限都照旧整趟跑；少记一项输入的两个副本 report 都抓到（M）；默认关"
 }
 
 # ---- the per-tool state hook skips a write that was a change -------------------------
