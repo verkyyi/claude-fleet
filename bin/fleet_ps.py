@@ -98,7 +98,9 @@ def parse(text):
     return result
 
 
-def snapshot(publish_tick=False):
+def snapshot(publish_tick=False, fresh=False):
+    # fresh: a reader about to kill on this table found a pid it does not hold.
+    # Same lock, same publish; a root-published machine still waits for root.
     path = directory()
     if publish_tick and os.geteuid() == 0:
         # Root opts this machine into read-only consumers before the first scan.
@@ -110,7 +112,7 @@ def snapshot(publish_tick=False):
                 raise OSError('unsafe process publisher marker')
             os.fchmod(fd, 0o644)
         finally: os.close(fd)
-    cached = {} if publish_tick else latest(path)
+    cached = {} if publish_tick or fresh else latest(path)
     if cached:
         if 'rows' not in cached: raise OSError('process refresh failed or in progress')
         return cached['rows']
@@ -121,14 +123,14 @@ def snapshot(publish_tick=False):
     try:
         # Readers from another login must be able to flock this same inode.
         if os.fstat(fd).st_uid == os.geteuid(): os.fchmod(fd, 0o644)
-        cached = {} if publish_tick else latest(path)
+        cached = {} if publish_tick or fresh else latest(path)
         if cached:
             if 'rows' not in cached: raise OSError('process refresh failed or in progress')
             return cached['rows']
         # Persist failed attempts too: a broken ps cannot trigger a retry storm.
         # Keep a still-fresh completed sample readable during a proactive
         # publisher refresh: memguard often runs in the very same scheduler pass.
-        if not publish_tick or 'rows' not in latest(path):
+        if not (publish_tick or fresh) or 'rows' not in latest(path):
             publish(path, {'at': time.time()})
         # A non-final comm defaults to 16 columns on BSD. Its header sets a
         # portable minimum width; preserve paths/spaces up to PATH_MAX.
@@ -150,10 +152,10 @@ def snapshot(publish_tick=False):
         os.close(fd)
 
 
-def rows(fields):
+def rows(fields, fresh=False):
     names = fields.replace('=', '').split(',')
     if any(n not in FIELDS.split(',') for n in names): raise ValueError('unsupported process field')
-    data = snapshot()
+    data = snapshot(fresh=fresh)
     # ps lstart uses a fixed 24-column field; pending-tool's parser depends on it.
     def value(row, name):
         if name == 'lstart':
@@ -166,7 +168,7 @@ def rows(fields):
 if __name__ == '__main__':
     try:
         if sys.argv[1:] == ['--publish']: snapshot(publish_tick=True)
-        else: sys.stdout.write(rows(sys.argv[1]))
+        else: sys.stdout.write(rows(sys.argv[1], sys.argv[2:] == ['--fresh']))
     except BrokenPipeError:
         sys.exit(0)
     except (OSError, ValueError, IndexError) as e:

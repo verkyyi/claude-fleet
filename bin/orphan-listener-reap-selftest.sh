@@ -26,7 +26,10 @@
 #   • TEARDOWN    fleet_reap_worktree_listeners kills a listener in the worktree's
 #                 session scratchpad and leaves a NON-listening orphan beside it
 #                 (that one is the age-gated kept-worktree sweep's call, not this).
-#   • PANE        a listener running under a live tmux pane is never a candidate.
+#   • PANE        a listener running under a live tmux pane is never a candidate —
+#                 with a process census (fleet_ps.py) taken BEFORE the pane
+#                 existed, and with no census at all: a pid the table cannot
+#                 place is never read as an orphan.
 #   • DOCTOR      `fleet-doctor.sh` WARNs `listen` naming the LAN orphan, and no
 #                 longer names it once it is reaped (PASS when the box is clean).
 #
@@ -179,6 +182,11 @@ kill -0 "$p_sleep" 2>/dev/null && st_pass "teardown leaves a non-listening orpha
 if command -v tmux >/dev/null 2>&1; then
   PANE_SOCK="$WORK/pane.sock"
   mkdir -p "$WORK/pane-issue-8"
+  # A census taken NOW, before the pane exists, and still current (5 s) when the
+  # reapers below read it: the pane's process is not in it. Dropping the cached
+  # one first is what makes that hold on every run, whatever the legs above cost.
+  rm -f "$FLEET_PS_CACHE_DIR"/*.json
+  fleet_ps pid= >/dev/null 2>&1 || st_fail "no process census to make stale"
   tmux -S "$PANE_SOCK" -f /dev/null new-session -d -s t -c "$WORK/pane-issue-8" \
     "exec python3 -c '$LISTEN_PY' 127.0.0.1 $WORK/.pane.port" 2>/dev/null
   i=0; while [ "$i" -lt 50 ] && [ ! -s "$WORK/.pane.port" ]; do i=$((i+1)); sleep 0.1; done
@@ -189,6 +197,12 @@ if command -v tmux >/dev/null 2>&1; then
     out="$(fleet_reap_worktree_listeners "$WORK/pane-issue-8" 0)"
     kill -0 "$p_pane" 2>/dev/null && st_pass "a listener under a live pane is never reaped (sweep or teardown)" \
       || st_fail "teardown killed a live pane's listener" "$out"
+    # No census at all (a failed read; busy and a root-published machine answer
+    # the same): nothing can be placed, so nothing is reaped.
+    out="$(FLEET_PS_CACHE_DIR="$WORK/ps-none" FLEET_PS_COMMAND=false \
+      fleet_reap_worktree_listeners "$WORK/pane-issue-8" 0)"
+    kill -0 "$p_pane" 2>/dev/null && st_pass "with no process census a live pane's listener is spared" \
+      || st_fail "teardown killed a live pane's listener on a failed census" "$out"
   else
     printf 'skip PANE: private tmux did not come up\n'
   fi
