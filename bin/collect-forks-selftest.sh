@@ -217,8 +217,8 @@ NEW="$WORK/new"; mk_tree "${COLLECT_NEW_BIN:-$BIN}" "$NEW"
 # the budget, however busy the host. (st_proc_count itself also subtracts a second
 # interval, which a burst of foreign forks can make larger than the first — on a
 # busy host it read 2 for a tick of ninety; it is not used for the verdict.) A
-# reading over the budget is a failure only when st_proc_quiet says nobody else
-# was forking; on a busy host it is reported.
+# reading over the budget is a failure only when it repeats on ticks with nobody
+# else forking before and after them (over_budget_for_sure); otherwise reported.
 QUIET_N=''; QUIET_OK=''
 tick_procs() {   # → $PROCS: the least pid delta of 3 warm ticks (empty: the counter wrapped every time)
   local a b d i=0
@@ -232,6 +232,26 @@ tick_procs() {   # → $PROCS: the least pid delta of 3 warm ticks (empty: the c
   done
   [ -n "$PROCS" ]
 }
+# over_budget_for_sure <max> — a reading over the budget is the tick's own only when
+# nobody else forked across it. Foreign forks come in bursts, so «quiet a moment
+# ago» is not that (a 60-window tick read 345 here right after st_proc_quiet said
+# yes; its true count was 264): the verdict needs three ticks that each read over
+# the budget with st_proc_quiet true BEFORE and AFTER them. One reading inside the
+# budget, or no such bracketed tick in eight tries, is not a failure.
+over_budget_for_sure() {
+  local max=$1 a b d sure=0 i=0
+  while [ "$i" -lt 8 ] && [ "$sure" -lt 3 ]; do
+    i=$((i + 1))
+    st_proc_quiet || continue
+    a=$(_st_pid); tick "$NEW"; b=$(_st_pid)
+    d=$((b - a - 2))
+    [ "$d" -gt 0 ] || continue
+    [ "$d" -gt "$max" ] || { PROCS=$d; return 1; }
+    st_proc_quiet || continue
+    PROCS=$d; sure=$((sure + 1))
+  done
+  [ "$sure" -ge 3 ]
+}
 budget() {   # budget <leg> <windows> <max>
   local leg=$1 n=$2 max=$3
   ST_LEG=$leg; BUDGET_OK=''
@@ -242,7 +262,7 @@ budget() {   # budget <leg> <windows> <max>
   if [ "$PROCS" -le "$max" ]; then
     BUDGET_OK=1
     st_ok "$leg: one tick at $n session windows ≤ $PROCS processes (budget $max)"
-  elif st_proc_quiet; then
+  elif over_budget_for_sure "$max"; then
     st_fail "one tick at $n session windows is $PROCS processes, budget $max"
   else
     printf 'note %s: the host is busy — the least pid delta across one tick at %s session windows was %s, other processes included (budget %s); not asserted\n' "$leg" "$n" "$PROCS" "$max"
