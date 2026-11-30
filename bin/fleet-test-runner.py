@@ -39,7 +39,8 @@ def bounded(argv):
 def main():
     argv = bounded(sys.argv[1:])
     env = dict(os.environ, VITEST_MAX_WORKERS='2', VITEST_MIN_WORKERS='1',
-               VITEST_MAX_THREADS='2', VITEST_MIN_THREADS='1')
+               VITEST_MAX_THREADS='2', VITEST_MIN_THREADS='1',
+               VITEST_MAX_FORKS='4', VITEST_MIN_FORKS='1')
     wrapper = Path(__file__).resolve().with_name('fleet-heavy.sh')
     os.execve(str(wrapper), [str(wrapper), '--label', 'js-tests', '--', *argv], env)
 
