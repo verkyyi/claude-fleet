@@ -17,7 +17,10 @@ contracts, 12 sweeps a minute.
                next passes start NO process (the PATH counter stays at 0) while
                the windows and the fence stay as they were.
   B. window  — the session's window comes back (restore): the very next pass
-               sweeps, and every pass after it (the 5 s clock, as before).
+               sweeps. A contract WITH a window is spinner-park-held-selftest.py's:
+               swept every pass (the 5 s clock) unless that sweep itself said it
+               moved nothing — here the window runs no conversation yet — and
+               then again the moment the window says something new.
   C. stop    — a durable task stop lands in the fence: the very next pass sweeps
                and the contract is revoked (next = 0), as before.
   D. unsure  — a configured fleet this spinner has no transport to: every pass
@@ -32,7 +35,8 @@ contracts, 12 sweeps a minute.
                and the OLD 5 s sweep (FLEET_PARK_ORPHAN_SECS=0) fired nothing for
                one either: tick stops at the missing window before it reads the
                contract — no delivery, no launch, the contract byte for byte. The
-               moment the window is back the next pass sweeps (B).
+               moment the window is back the next pass sweeps (B), and with
+               FLEET_PARK_HELD_SECS=0 every pass after it.
 """
 import importlib.util
 import json
@@ -76,6 +80,8 @@ class Orphan(unittest.TestCase):
                         FLEET_PS_CACHE_DIR=str(self.root / 'ps'), HOME=str(self.root / 'home'),
                         FLEET_ID_PUSH='0')
         for key in ('TMUX', 'TMUX_PANE', 'CCQUOTA_FLEET', 'FLEET_SESSION', 'FLEET_PARK_ORPHAN_SECS',
+                    'FLEET_PARK_HELD_SECS', 'FLEET_GATE_LOCATE_NATIVE', 'FLEET_GATE_DIR', 'FLEET_GATE_NOW',
+                    'FLEET_GATE_QUEUE_SECS', 'FLEET_GATE_ACCEPT_CMD', 'FLEET_GATE_CODEX',
                     'FLEET_GATE_WIN_CMD', 'FLEET_GATE_TMUX'):
             self.env.pop(key, None)
         (self.root / 'home').mkdir()
@@ -165,7 +171,12 @@ class Orphan(unittest.TestCase):
         self.assertEqual(self.passes(s, 3), 1, 'B: an orphan — one sweep, then none')
         win = self.tm('new-window', '-d', '-P', '-F', '#{window_id}', '-t', self.label + ':', '-n', 'back', 'sleep 300')
         self.tm('set-option', '-w', '-t', win, '@fleet_id', FID)
-        self.assertEqual(self.passes(s, 3), 3, 'B: its window is back — every pass sweeps, the 5 s clock as before')
+        self.assertEqual(self.passes(s), 1, 'B: its window is back — the very next pass sweeps')
+        self.assertEqual(self.passes(s, 2), 0, 'B: that sweep said the window runs no conversation yet — held')
+        self.tm('set-option', '-w', '-t', win, '@cc_session_id', SID)
+        self.assertEqual(self.passes(s), 1, 'B: the window says something new — the next pass sweeps')
+        old = self.spinner(FLEET_PARK_HELD_SECS='0')
+        self.assertEqual(self.passes(old, 3), 3, 'B: FLEET_PARK_HELD_SECS=0 — a contract with a window is swept every pass, the 5 s clock as before')
         self.tm('kill-window', '-t', win)
         self.assertEqual(self.passes(s, 3), 1, 'B: gone again — one sweep says so, then none')
 
@@ -243,8 +254,11 @@ class Orphan(unittest.TestCase):
                 self.assertFalse(c.cool(win, {'@fleet_id': FID, '@worktree': ''}), 'G: a park with a timer contract is not cooled')
         self.assertEqual(c.why, 'timer')
         self.assertIn(win, self.tm('list-windows', '-t', self.label, '-F', '#{window_id}').split(), 'G: its window stays')
-        # 3. …so its timer is swept on the 5 s clock, the new spinner included
+        # 3. …so its timer is swept: at once by the new spinner, and on the 5 s
+        #    clock whenever the sweep does not itself say it moved nothing
         s = self.spinner()
+        self.assertEqual(self.passes(s), 1, 'G: a contract with a window — swept on the first pass')
+        s = self.spinner(FLEET_PARK_HELD_SECS='0')
         self.assertEqual(self.passes(s, 3), 3, 'G: a contract with a window — every pass sweeps')
 
 

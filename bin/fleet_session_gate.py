@@ -59,7 +59,8 @@ while it answers, has a native choice dialog or progressing background job, or w
 (`watched`: a terminal client showing the window).
 
 Seams (selftest): FLEET_GATE_DIR (the records' root), FLEET_GATE_WIN_CMD (argv
-printing `<socket>\\t<window>` for a fid, else bash fleet_id_window),
+printing `<socket>\\t<window>` for a fid, else locate_native — fleet_id_window's
+rule in this process; FLEET_GATE_LOCATE_NATIVE=0 asks bash fleet_id_window again),
 FLEET_GATE_TMUX (the tmux binary), FLEET_GATE_ACCEPT_CMD (argv run with the inbox
 request on stdin, printing the mod's answer — instead of the inbox slot),
 FLEET_GATE_CODEX (a python file defining identity / client for the Codex road),
@@ -183,9 +184,83 @@ def tmux(sock, *args):
     return p.stdout if p.returncode == 0 else None
 
 
+LW_ROW = re.compile(r"^@[0-9]+:\$[0-9]+:[^ ]+ ")
+LW_FMT = "#{window_id}:#{session_id}:#{session_name} #{window_id}|#{@fleet_id}"
+MACHINE_CONF = "# claude-fleet — this machine's ONE config file".encode()
+
+
+def fleet_labels():
+    """fleet_each_conf (bin/fleet-client-core.sh) without a shell: the socket
+    label of every fleet configured on this login, in its order — fleets/<s>/conf
+    first (a name with a `.` and the machine's own config stranded there are not
+    fleets), then a legacy flat <s>.conf no new-layout conf replaces. KEEP IN
+    SYNC with that function; fleet-gate-locate-selftest.py holds the two together."""
+    root = Path(os.environ.get("FLEET_CONF_DIR") or Path.home() / ".config/claude-fleet")
+    if not root.is_dir():
+        return []
+    names = []
+    try:
+        for d in sorted(p for p in (root / "fleets").iterdir() if not p.name.startswith(".")) if (root / "fleets").is_dir() else []:
+            conf = d / "conf"
+            if not d.is_dir() or not conf.is_file() or "." in d.name:
+                continue
+            try:
+                with conf.open("rb") as f:
+                    if f.readline().startswith(MACHINE_CONF):
+                        continue
+            except OSError:
+                pass  # the shell's `read … || true`: an unreadable conf is still a fleet
+            names.append(d.name)
+        for conf in sorted(p for p in root.iterdir() if p.name.endswith(".conf") and not p.name.startswith(".")):
+            name = conf.name[:-5]
+            if (conf.is_file() and name not in ("fleet", "shell", "hub-defaults")
+                    and not (root / "fleets" / name / "conf").is_file()):
+                names.append(name)
+    except OSError:
+        pass
+    return names
+
+
+def locate_native(fid):
+    """fleet_id_window (bin/fleet-lib.sh) in this process: one tmux per fleet
+    instead of a bash that sources the whole library (≈19 processes on an empty
+    login, ≈44 on a busy one — the timer sweep asked it once per contract).
+    The same answer: fleet_sockets' own liveness test and the scan in ONE tmux
+    command list (a failed `has-session` runs nothing after it), fleet_lw's
+    rule (a view session's rows dropped, a window once), fleet_win_for_fid's
+    refusal of an identity two windows carry. Reads only."""
+    if not FID_RE.fullmatch(fid):
+        return None
+    for label in fleet_labels():
+        try:
+            p = subprocess.run(["tmux", "-L", label, "has-session", "-t", label, ";",
+                                "list-windows", "-a", "-F", LW_FMT],
+                               capture_output=True, encoding="utf-8", errors="replace", timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if p.returncode != 0:
+            continue
+        hits, seen = [], set()
+        for line in p.stdout.split("\n"):
+            if LW_ROW.match(line):
+                head, _, line = line.partition(" ")
+                wid, _, session = head.split(":", 2)
+                if "@view-" in session or wid in seen:
+                    continue
+                seen.add(wid)
+            wid, bar, carried = line.partition("|")
+            if line and (carried if bar else line) == fid:
+                hits.append(wid)
+        if len(hits) == 1:
+            return label, hits[0]
+    return None
+
+
 def locate(fid):
     """(socket, window) for a fleet_id on this login, or None."""
     seam = os.environ.get("FLEET_GATE_WIN_CMD")
+    if not seam and os.environ.get("FLEET_GATE_LOCATE_NATIVE", "1") != "0":
+        return locate_native(fid)
     argv = shlex.split(seam) + [fid] if seam else [
         "bash", "-c", '. "$1/fleet-lib.sh" >/dev/null 2>&1; fleet_id_window "$2"', "gate", str(BIN), fid]
     try:

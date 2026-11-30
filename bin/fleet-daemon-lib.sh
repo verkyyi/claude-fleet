@@ -177,7 +177,9 @@ fleet_daemon_field() {
 # asks it twice per unit per render — 22 `tr` every 5s per attached client. POSIX
 # sh has no case conversion, so it walks the name a character at a time; anything
 # outside a-z and `-` passes through untouched, exactly as `tr` left it.
-_fleet_daemon_key() {
+_fleet_daemon_key() { _fleet_daemon_key_v "${1:-}"; printf '%s' "$_fdk_out"; }
+# _fleet_daemon_key_v <unit> — the same, left in $_fdk_out: no subshell to read it.
+_fleet_daemon_key_v() {
   _fdk_in="${1:-}"; _fdk_out=''
   while [ -n "$_fdk_in" ]; do
     _fdk_rest="${_fdk_in#?}"; _fdk_c="${_fdk_in%"$_fdk_rest"}"; _fdk_in="$_fdk_rest"
@@ -191,7 +193,6 @@ _fleet_daemon_key() {
     esac
     _fdk_out="$_fdk_out$_fdk_c"
   done
-  printf '%s' "$_fdk_out"
 }
 
 # --- the launchd SHAPE of a login's daemons (issue #1495) ------------------------
@@ -460,19 +461,23 @@ fleet_daemon_wedged_secs() {
 # _fleet_daemon_epoch <file> — the first line of <file> iff it is a positive
 # integer, else 0. Builtin `read`, no fork: the status bar calls this ~10× every
 # 5s per attached client.
-_fleet_daemon_epoch() {
+_fleet_daemon_epoch() { _fleet_daemon_epoch_v "${1:-}"; printf '%s' "$_fd_e"; }
+# _fleet_daemon_epoch_v <file> — the same, left in $_fd_e.
+_fleet_daemon_epoch_v() {
   _fd_e=''
   [ -f "${1:-}" ] && IFS= read -r _fd_e < "$1" 2>/dev/null
-  case "$_fd_e" in ''|*[!0-9]*) printf '0' ;; *) printf '%s' "$_fd_e" ;; esac
+  case "$_fd_e" in ''|*[!0-9]*) _fd_e=0 ;; esac
 }
 
 # _fleet_daemon_hb_ts <file> — a daemon's own per-phase heartbeat, as an epoch:
 # `phase_ts` (written at every phase boundary, so it advances mid-tick), then
 # `end`, then `start` for a partial or older file. 0 when there is none. Forkless
 # for the same reason as above.
-_fleet_daemon_hb_ts() {
-  _fd_p=0; _fd_n=0; _fd_s=0
-  [ -f "${1:-}" ] || { printf '0'; return 0; }
+_fleet_daemon_hb_ts() { _fleet_daemon_hb_ts_v "${1:-}"; printf '%s' "$_fd_hb"; }
+# _fleet_daemon_hb_ts_v <file> — the same, left in $_fd_hb.
+_fleet_daemon_hb_ts_v() {
+  _fd_p=0; _fd_n=0; _fd_s=0; _fd_hb=0
+  [ -f "${1:-}" ] || return 0
   while IFS='=' read -r _fd_k _fd_v; do
     case "$_fd_v" in ''|*[!0-9]*) continue ;; esac
     case "$_fd_k" in
@@ -481,9 +486,9 @@ _fleet_daemon_hb_ts() {
       start)    _fd_s="$_fd_v" ;;
     esac
   done < "$1"
-  if [ "$_fd_p" -gt 0 ]; then printf '%s' "$_fd_p"
-  elif [ "$_fd_n" -gt 0 ]; then printf '%s' "$_fd_n"
-  else printf '%s' "$_fd_s"; fi
+  if [ "$_fd_p" -gt 0 ]; then _fd_hb="$_fd_p"
+  elif [ "$_fd_n" -gt 0 ]; then _fd_hb="$_fd_n"
+  else _fd_hb="$_fd_s"; fi
 }
 
 # fleet_daemon_stamp_tick <unit> [root] — the SCHEDULING heartbeat. Called once at
@@ -560,6 +565,115 @@ fleet_daemon_overdue() {
   [ "$_fd_t" -gt 0 ] || return 0
   _fd_a=$(( $(fleet_now) - _fd_t ))
   [ "$_fd_a" -ge "$(fleet_daemon_stale_secs "${1:-}")" ] && printf '%s' "$_fd_a"
+  return 0
+}
+
+# --- the same answers with NO fork: the watch's pass over healthy units ---------
+# bin/fleet-daemon-watch.sh asks fleet_daemon_overdue of every registry unit every
+# 30 s from the spinner, and on a healthy machine that is ALL it does. Each ask was
+# a `$(…)` — a forked subshell — around more of them (tick_ts → epoch, field's
+# pipeline, hb, stale_secs → key, interval → field, key, a `date`): ~15 processes a
+# unit, ~140 a pass, none of which exec'd anything, so no PATH counter saw them
+# (measured by pid delta, 2026-11-29). The functions below give the same answers in
+# the CALLER's shell and leave them in variables: the registry is read once
+# ($_FLEET_DAEMON_REG, one fork — it is a constant of this file), the clock once
+# (fleet_now_pin), and a unit then costs none. They are twins, not replacements:
+# the printing forms above stay what every other reader calls. KEEP IN SYNC —
+# bin/fleet-daemon-watch-selftest.sh (the twins leg) asks both of every unit over
+# every fixture and reds on a difference.
+#
+# fleet_daemon_unit_names_v — fleet_daemon_unit_names, space-separated, in
+# $FLEET_DAEMON_V (the shape `fleet_daemon_unit_names | tr '\n' ' '` gave).
+fleet_daemon_unit_names_v() {
+  [ -n "${_FLEET_DAEMON_REG:-}" ] || _FLEET_DAEMON_REG=$(fleet_daemon_units)
+  FLEET_DAEMON_V=''
+  while read -r _fv_n _fv_i _fv_s; do
+    [ -n "$_fv_n" ] && FLEET_DAEMON_V="$FLEET_DAEMON_V$_fv_n "
+  done <<_FLEET_DAEMON_REG_EOF
+$_FLEET_DAEMON_REG
+_FLEET_DAEMON_REG_EOF
+}
+
+# _fleet_daemon_row_v <unit> — its registry row: $_fv_int (interval) $_fv_src
+# (evidence source), both empty for a unit the registry does not hold.
+_fleet_daemon_row_v() {
+  [ -n "${_FLEET_DAEMON_REG:-}" ] || _FLEET_DAEMON_REG=$(fleet_daemon_units)
+  _fv_int=''; _fv_src=''
+  while read -r _fv_n _fv_i _fv_s; do
+    [ "$_fv_n" = "${1:-}" ] && { _fv_int="$_fv_int$_fv_i"; _fv_src="$_fv_src$_fv_s"; }
+  done <<_FLEET_DAEMON_REG_EOF
+$_FLEET_DAEMON_REG
+_FLEET_DAEMON_REG_EOF
+}
+
+# _fleet_now_v — fleet_now, in $_fv_now.
+# shellcheck disable=SC3028  # see fleet_now
+_fleet_now_v() {
+  if [ -n "${_FLEET_NOW:-}" ] && [ "${_FLEET_NOW_PID:-}" = "$$" ]; then
+    if [ -n "${_FLEET_NOW_S0:-}" ]; then _fv_now=$(( _FLEET_NOW + SECONDS - _FLEET_NOW_S0 ))
+    else _fv_now="$_FLEET_NOW"; fi
+  else
+    _fv_now=$(date +%s)
+  fi
+}
+
+# fleet_daemon_overdue_v <unit> <state-dir> — fleet_daemon_overdue <unit> <root>
+# <state-dir>, in $FLEET_DAEMON_V: the evidence age in seconds iff the unit is past
+# its threshold, empty when it is fresh or has never ticked. Call
+# _fleet_daemon_row_v's registry read and fleet_now_pin are the only forks, once
+# per process. Run under the default IFS, like every reader of the registry.
+fleet_daemon_overdue_v() {
+  FLEET_DAEMON_V=''
+  _fleet_daemon_row_v "${1:-}"
+  # tick_ts: the newest of the scheduling stamp and the row's own evidence
+  _fleet_daemon_epoch_v "${2:-}/${1:-}.tick"; _fv_ts="$_fd_e"
+  [ -n "${_FLEET_DAEMON_GL:-}" ] || _FLEET_DAEMON_GL="${TMPDIR:-/tmp/claude-fleet-$(id -u)}/.claude-dash/global"
+  _fv_ifs="$IFS"; IFS=','
+  for _fv_one in $_fv_src; do
+    IFS="$_fv_ifs"
+    case "$_fv_one" in
+      hb:*)
+        _fleet_daemon_hb_ts_v "$_FLEET_DAEMON_GL/${_fv_one#hb:}"
+        [ "$_fd_hb" -gt "$_fv_ts" ] && _fv_ts="$_fd_hb" ;;
+      pid:*)
+        # _fleet_daemon_inflight: a live tick younger than the supersede deadline is evidence NOW
+        _fv_pf="$_FLEET_DAEMON_GL/${_fv_one#pid:}"; _fv_pid=''; _fv_pts=''
+        if [ -f "$_fv_pf" ]; then
+          IFS='	' read -r _fv_pid _fv_pts < "$_fv_pf" 2>/dev/null
+          case "$_fv_pid" in ''|*[!0-9]*) _fv_pts='' ;; esac
+          case "$_fv_pts" in ''|*[!0-9]*) : ;; *)
+            if kill -0 "$_fv_pid" 2>/dev/null; then
+              _fleet_now_v
+              [ "$(( _fv_now - _fv_pts ))" -lt "${FLEET_COLLECT_DEADLINE:-600}" ] \
+                && [ "$_fv_now" -gt "$_fv_ts" ] && _fv_ts="$_fv_now"
+            fi ;;
+          esac
+        fi ;;
+    esac
+    IFS=','
+  done
+  IFS="$_fv_ifs"
+  [ "$_fv_ts" -gt 0 ] || return 0
+  _fleet_now_v
+  _fv_age=$(( _fv_now - _fv_ts ))
+  # stale_secs: an absolute per-unit override, else max(MULT x interval, FLOOR)
+  _fleet_daemon_key_v "${1:-}"
+  _fv_thr=''
+  eval "_fv_thr=\${FLEET_DAEMON_STALE_$_fdk_out:-}"
+  [ "${1:-}" = collect ] && [ -z "$_fv_thr" ] && _fv_thr="${FLEET_COLLECT_STALE:-}"
+  case "$_fv_thr" in ''|*[!0-9]*)
+    _fv_o=''
+    eval "_fv_o=\${FLEET_DAEMON_INTERVAL_$_fdk_out:-}"
+    case "$_fv_o" in ''|*[!0-9]*) : ;; *) [ "$_fv_o" -gt 0 ] && _fv_int="$_fv_o" ;; esac
+    case "$_fv_int" in ''|*[!0-9]*) _fv_int=60 ;; esac
+    [ "$_fv_int" -gt 0 ] || _fv_int=60
+    _fv_m="${FLEET_DAEMON_STALE_MULT:-5}"; case "$_fv_m" in ''|*[!0-9]*) _fv_m=5 ;; esac
+    [ "$_fv_m" -gt 0 ] || _fv_m=5
+    _fv_f="${FLEET_DAEMON_STALE_FLOOR:-180}"; case "$_fv_f" in ''|*[!0-9]*) _fv_f=180 ;; esac
+    _fv_thr=$(( _fv_m * _fv_int ))
+    [ "$_fv_thr" -ge "$_fv_f" ] || _fv_thr="$_fv_f" ;;
+  esac
+  [ "$_fv_age" -ge "$_fv_thr" ] && FLEET_DAEMON_V="$_fv_age"
   return 0
 }
 

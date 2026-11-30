@@ -117,7 +117,8 @@
 #        before --resident acts: install-apply's own bootout→bootstrap is sub-second)
 #      FLEET_DAEMON_RESIDENT_COOLDOWN (120 — one bootstrap per resident unit per this)
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac   # dirname, without the fork
+BIN="$(cd "$BIN" && pwd)"
 # shellcheck source=/dev/null
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
 _fs="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"; [ -f "$_fs/fleet.settings" ] && . "$_fs/fleet.settings"; [ -f "$_fs/fleet.conf" ] && . "$_fs/fleet.conf"   # the login's settings win (#979); the machine's one file (#1623)
@@ -145,7 +146,14 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-[ -n "$UNITS" ] || UNITS="$(fleet_daemon_unit_names | tr '\n' ' ')"
+# FLEET_DAEMON_WATCH_FORKLESS=0 is the way back to asking each unit in a subshell
+# (the pass every 30 s was ~140 processes on a healthy machine; see the forkless
+# twins in fleet-daemon-lib.sh). Same verdicts either way.
+FORKLESS="${FLEET_DAEMON_WATCH_FORKLESS:-1}"
+if [ -z "$UNITS" ]; then
+  if [ "$FORKLESS" = 0 ]; then UNITS="$(fleet_daemon_unit_names | tr '\n' ' ')"
+  else fleet_daemon_unit_names_v; UNITS="$FLEET_DAEMON_V"; fi
+fi
 
 now() { date +%s; }
 
@@ -270,10 +278,12 @@ fi
 LOCK=''
 trap '[ -n "$LOCK" ] && rm -rf "$LOCK"' EXIT
 
+[ "$FORKLESS" = 0 ] || fleet_now_pin   # the pass's ONE `date`: every age below reads it
 for u in $UNITS; do
   kick_enabled "$u" || continue
 
-  stale=$(fleet_daemon_overdue "$u" "$ROOT" "$STATE")
+  if [ "$FORKLESS" = 0 ]; then stale=$(fleet_daemon_overdue "$u" "$ROOT" "$STATE")
+  else fleet_daemon_overdue_v "$u" "$STATE"; stale="$FLEET_DAEMON_V"; fi
   if [ -z "$stale" ]; then
     # Ticking again ⇒ whatever we last did worked (or nothing was ever wrong), so
     # the escalation ladder resets. Without this, one bad afternoon would leave
