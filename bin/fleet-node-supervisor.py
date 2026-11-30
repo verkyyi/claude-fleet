@@ -1615,11 +1615,20 @@ def fill(s, home, brew):
 # never `:` — dash exits on a special builtin's failed redirection) and
 # takes the login's own TMPDIR, as the system-shape plists did — with none, the
 # per-uid one, never the shared /tmp (issue #2450).
-ACCOUNT_SH = ('TMPDIR="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)"; [ -n "$TMPDIR" ] || { TMPDIR="/tmp/claude-fleet-$(id -u)"; mkdir -p -m 700 "$TMPDIR" 2>/dev/null; }; export TMPDIR; '
-              'mkdir -p "${1%/*}" "${2%/*}" 2>/dev/null; '
-              'if true >>"$1" 2>/dev/null; then exec >>"$1"; else exec >/dev/null; fi; '
-              'if true >>"$2" 2>/dev/null; then exec 2>>"$2"; else exec 2>/dev/null; fi; '
-              'shift 2; exec "$@"')
+#
+# Every periodic launch of every login goes through it, so it is counted: the two
+# log directories are there on every launch but a login's first, and `mkdir -p` of
+# a directory that is there is a process that changes nothing — asked of the shell
+# first. (TMPDIR's `getconf` stays: only the demoted process can ask for its own.)
+# FLEET_ACCOUNT_SH_FAST=0 in the daemon's environment: the wrapper as it was.
+ACCOUNT_SH_HEAD = ('TMPDIR="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)"; [ -n "$TMPDIR" ] || { TMPDIR="/tmp/claude-fleet-$(id -u)"; mkdir -p -m 700 "$TMPDIR" 2>/dev/null; }; export TMPDIR; ')
+ACCOUNT_SH_TAIL = ('if true >>"$1" 2>/dev/null; then exec >>"$1"; else exec >/dev/null; fi; '
+                   'if true >>"$2" 2>/dev/null; then exec 2>>"$2"; else exec 2>/dev/null; fi; '
+                   'shift 2; exec "$@"')
+ACCOUNT_SH_SLOW = ACCOUNT_SH_HEAD + 'mkdir -p "${1%/*}" "${2%/*}" 2>/dev/null; ' + ACCOUNT_SH_TAIL
+ACCOUNT_SH = (ACCOUNT_SH_SLOW if os.environ.get("FLEET_ACCOUNT_SH_FAST") == "0" else
+              ACCOUNT_SH_HEAD + '{ [ -d "${1%/*}" ] && [ -d "${2%/*}" ]; } || mkdir -p "${1%/*}" "${2%/*}" 2>/dev/null; '
+              + ACCOUNT_SH_TAIL)
 
 
 def periodic_command(ent):

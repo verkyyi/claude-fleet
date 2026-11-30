@@ -18,6 +18,7 @@ FLEET_ACCOUNT_LABEL                handoff: the Claude account label a launch wa
 FLEET_ACCOUNT_PAUSED_CMD           seam: prints the hub client-settings JSON instead of curl (fleet-account.sh quota_paused_fetch, #2083)
 FLEET_ACCOUNT_PHASE_WINDOW         knob: internal pacing/limit, safe in-code default (fleet-account.sh)
 FLEET_ACCOUNT_SELECTED             handoff: the account pick already ran for this launch
+FLEET_ACCOUNT_SH_FAST              knob: 0 in the node daemon's environment = the account wrapper as it was — `mkdir -p` of the two log directories on every launch, there or not (fleet-node-supervisor.py ACCOUNT_SH; read from the environment only)
 FLEET_ACCOUNT_TARGET               handoff: the account a migrate/move relaunches on
 FLEET_ADMIN_KEY_REPIN              switch: 1 on `fleet node install` re-pins the hub's account-op key in <state>/admin/account.pub (fleet_admin_seat.py ensure, #3696)
 FLEET_ADMIN_ROLE                   seam: an existing user standing in for _fleetadmin / fleetadmin (fleet_admin_seat.py, #3696)
@@ -333,6 +334,7 @@ FLEET_DEPS_NOW                     seam: a fixed clock for the deps retry backof
 FLEET_DEPS_TOOL_DIRS               seam: extra node/tool dirs the deps linker searches (fleet-deps-link.sh)
 FLEET_DISKGUARD_SOURCE             seam: source fleet-diskguard.sh as a library without running it
 FLEET_DISK_COOLDOWN                knob: internal pacing/limit, safe in-code default (fleet-diskguard.sh)
+FLEET_DISK_FAST                    knob: 0 = diskguard's throttled watches ask the state dir, the clock and their stamp with mkdir / date / cat each, as before (fleet-diskguard.sh, on)
 FLEET_DISK_HOME_FLOOR_GB           knob: the disk floor (GB) a fleet with no session passes when restore brings its home back — ENOSPC, not load (fleet-restore.sh, 1; issue #4266)
 FLEET_DISK_TARGET                  path: the volume diskguard measures (default $TMPDIR, else $HOME)
 FLEET_DISPATCH_LEASE_DIR           path: state/log location override (fleet-ledger-watch.sh — the lease dir the retired dispatcher named, #3120)
@@ -496,6 +498,7 @@ FLEET_LOOP_AGENT                   handoff: which agent the /loop spec belongs t
 FLEET_LOOP_SPEC                    handoff: the /loop spec a relaunched agent restores
 FLEET_CLAUDE_RSS_EVERY             knob: min seconds between memguard fat-session checks (fleet-memguard.sh, 30)
 FLEET_MEM_INTERVAL                 knob: seconds between memguard samples (fleet-memguard.sh, 2)
+FLEET_MEM_FAST                     knob: 0 = memguard reads and pipes its process table the way it did before the one-read --once pass, settings through a subshell each (fleet-memguard.sh, on)
 FLEET_MEM_KILLED_TTL               knob: how long the dash keeps a window's @mem_killed badge (fleet-memguard.sh, 3600)
 FLEET_MEM_MAX_TICKS                seam: stop the memguard loop after N samples (the selftest drives the ring with it)
 FLEET_MEM_ORPHAN_EVERY             knob: min seconds between memguard orphan sweeps (fleet-memguard.sh, 60)
@@ -604,6 +607,7 @@ FLEET_SYSTEMD_USER_DIR             path: systemd user unit dir override (fleet-i
 FLEET_TEAM_BUNDLE_CMD              seam: fleet-agent-team.py prints the hub's team-bundle answer from this command (#1726)
 FLEET_TEAM_TIMEOUT                 knob: seconds fleet-agent-team.py waits on the hub's team-bundle read (8, #1726)
 FLEET_TMUX_BIN                     path: the tmux binary fleet_find_tool tries first (issue #1774)
+FLEET_TOPBAR_ONE_READ              knob: 0 = the 看台's top line asks tmux twice a render (the window's record, then the launchd pair), as before (fleet-topbar.py; read from the environment only)
 FLEET_TOKEN_PROBE                  seam: a fake token-probe command
 FLEET_TOOL_DIRS                    path: where fleet_find_tool / fleet_path_fill look after PATH (~/.local/bin /opt/homebrew/bin /usr/local/bin)
 FLEET_TRANSFER_BOOT_WAIT           knob: internal pacing/limit, safe in-code default (fleet-transfer.sh)

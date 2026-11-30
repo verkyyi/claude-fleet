@@ -85,6 +85,9 @@ tick() {
     BIN=$1; GDIR=$2
     . "$BIN/fleet-daemon-lib.sh"; . "$BIN/fleet-lib.sh" 2>/dev/null
     now() { date +%s; }; tmo() { shift; "$@"; }
+    # …and the three small helpers the tick opens every throttled watch with
+    FAST=1; _DG_T0=""; _DG_S0=""
+    eval "$(awk "/^_dg_(dir|now|read)\(\) \{/{p=1} p{print} p&&/^}/{p=0}" "$BIN/fleet-diskguard.sh")"
     eval "$(awk "/^managed_cert_watch\(\) \{/{p=1} p{print} p&&/^}/{exit}" "$BIN/fleet-diskguard.sh")"
     managed_cert_watch' _ "$BIN" "$FLEET_CONF_DIR/diskguard"
   [ "$1" = 0 ] && return 0

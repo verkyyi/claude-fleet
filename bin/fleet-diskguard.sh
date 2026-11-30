@@ -171,6 +171,49 @@ STAMP="$GDIR/last-capture"
 
 now() { date +%s; }
 
+# --- a quiet tick's three small questions, with no process (FLEET_DISK_FAST) -----
+# Each throttled watch below opens the same way: make sure the state dir is there,
+# read the clock, read its stamp. That was `mkdir`, `$(date +%s)` and `$(cat … ||
+# echo 0)` — five processes — eleven times a tick, to learn that nothing is due.
+# FLEET_DISK_FAST=0 asks all three the way they were asked before
+# (bin/fleet-diskguard-fast-selftest.sh holds the two against each other). The
+# disk's own reading, the low-disk branch, and the clocks of the CPU / orphan
+# sustain windows and of a memory notice are NOT asked through these: they read
+# `date` and `cat` as they always did.
+FAST=1; [ "${FLEET_DISK_FAST:-1}" != 0 ] || FAST=0
+_DG_T0=''; _DG_S0=''
+# _dg_dir — `mkdir -p "$GDIR" 2>/dev/null`: a directory that is there needs none
+_dg_dir() {
+  if [ "$FAST" = 1 ] && [ -d "$GDIR" ]; then return 0; fi
+  mkdir -p "$GDIR" 2>/dev/null
+}
+# _dg_pin — the tick's one `date`; _dg_now reads it plus the shell's own $SECONDS
+# since (fleet_now's rule in fleet-daemon-lib.sh, kept to this script: never ahead
+# of the wall clock, behind it by under a second)
+_dg_pin() {
+  [ "$FAST" = 1 ] || return 0
+  _DG_T0=$(date +%s); _DG_S0=$SECONDS
+  case "$_DG_T0" in ''|*[!0-9]*) _DG_T0='' ;; esac
+}
+# _dg_now → _dg_t: "$(now)"
+_dg_now() {
+  if [ -n "$_DG_T0" ]; then _dg_t=$(( _DG_T0 + SECONDS - _DG_S0 )); else _dg_t="$(now)"; fi
+}
+# _dg_read <file> <word> → _dg_v: "$(cat <file> 2>/dev/null || echo <word>)". A
+# regular file that reads to its end with no NUL byte is its bytes, closing
+# newlines dropped as `$(…)` drops them; anything else is asked of `cat`.
+_dg_read() {
+  local a='' r=9
+  if [ "$FAST" = 1 ] && [ -f "$1" ]; then
+    { IFS= read -r -d '' a; r=$?; } 2>/dev/null < "$1" || r=9
+    if [ "$r" = 1 ]; then
+      while [ "${a%$'\n'}" != "$a" ]; do a=${a%$'\n'}; done
+      _dg_v=$a; return 0
+    fi
+  fi
+  _dg_v="$(cat "$1" 2>/dev/null || echo "$2")"
+}
+
 # Run a command with a hard wall-clock cap so a pathological directory can never
 # hang the watcher. perl's alarm is present on macOS + Linux and needs no module;
 # if perl is somehow absent the command simply doesn't run (the du is best-effort).
@@ -323,7 +366,7 @@ capture_cpu() {   # $1=runaways $2=pct $3=secs $4=action $5=killed-pids
 # returns 0 — a watcher must never fail loud.
 cpu_watch() {
   { [ "$CPU_PCT" -gt 0 ] && [ "$CPU_SECS" -gt 0 ]; } 2>/dev/null || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local state="$GDIR/cpu-seen" nowt runaways; nowt="$(now)"
   runaways="$(cpu_candidates "$CPU_PCT" | cpu_sustain "$CPU_SECS" "$nowt" "$state")"
   [ -n "$runaways" ] || return 0
@@ -441,7 +484,7 @@ capture_orphan() {   # $1=runaways(pid\tpcpu\tcomm) $2=action $3=killed-pids
 # The tick. ON by default, report-only by default, always returns 0.
 orphan_watch() {
   { [ "$ORPHAN_PCT" -gt 0 ] && [ "$ORPHAN_SECS" -gt 0 ]; } 2>/dev/null || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local state="$GDIR/orphan-seen" nowt runaways; nowt="$(now)"
   runaways="$(orphan_candidates "$ORPHAN_PCT" | cpu_sustain "$ORPHAN_SECS" "$nowt" "$state")"
   # The doctor reads this marker, so it is refreshed (or cleared) EVERY tick —
@@ -506,9 +549,9 @@ Stop leaked load experiments with \`bin/fleet-loadgen.sh --stop\`."
 # any file older than FLEET_INBOX_DAYS (7) goes. Every 10 minutes at most.
 inbox_watch() {
   [ -d "$HOME/.cache/claude-fleet/inbox" ] || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local st="$GDIR/last-inbox-sweep" last nowt out
-  nowt="$(now)"; last="$(cat "$st" 2>/dev/null || echo 0)"
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((nowt - last)) -ge 600 ] 2>/dev/null || return 0
   printf '%s\n' "$nowt" > "$st" 2>/dev/null
@@ -527,9 +570,9 @@ inbox_watch() {
 selftest_watch() {
   [ "${FLEET_SELFTEST_REAP:-1}" != 0 ] || return 0
   [ -x "$BIN/fleet-selftest-reap.sh" ] || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local st="$GDIR/last-selftest-reap" last nowt out
-  nowt="$(now)"; last="$(cat "$st" 2>/dev/null || echo 0)"
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((nowt - last)) -ge 3600 ] 2>/dev/null || return 0
   printf '%s\n' "$nowt" > "$st" 2>/dev/null
@@ -549,9 +592,9 @@ selftest_watch() {
 tree_watch() {
   { [ "$TREE_SECS" -gt 0 ]; } 2>/dev/null || return 0
   [ -x "$BIN/fleet-window-reap.sh" ] || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local st="$GDIR/last-tree-sweep" last nowt out
-  nowt="$(now)"; last="$(cat "$st" 2>/dev/null || echo 0)"
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((nowt - last)) -ge "$TREE_EVERY" ] 2>/dev/null || return 0
   printf '%s\n' "$nowt" > "$st" 2>/dev/null
@@ -563,9 +606,9 @@ tree_watch() {
 listen_watch() {
   { [ "$LISTEN_SECS" -gt 0 ]; } 2>/dev/null || return 0
   type fleet_reap_orphan_listeners >/dev/null 2>&1 || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local st="$GDIR/last-listen-sweep" last nowt mode=kill out
-  nowt="$(now)"; last="$(cat "$st" 2>/dev/null || echo 0)"
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((nowt - last)) -ge "${LISTEN_EVERY:-300}" ] 2>/dev/null || return 0
   printf '%s\n' "$nowt" > "$st" 2>/dev/null
@@ -597,9 +640,9 @@ Bind temp servers to 127.0.0.1; show the operator a page with the fleet `open` t
 brew_watch() {
   [ "${FLEET_BREW_PERMS:-1}" = 0 ] && return 0
   [ -x "$BIN/fleet-brew-perms.sh" ] || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local st="$GDIR/last-brew-perms" last nowt
-  nowt="$(now)"; last="$(cat "$st" 2>/dev/null || echo 0)"
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((nowt - last)) -ge "${FLEET_BREW_PERMS_EVERY:-300}" ] 2>/dev/null || return 0
   printf '%s\n' "$nowt" > "$st" 2>/dev/null
@@ -630,9 +673,9 @@ managed_cert_watch() {
   [ "${FLEET_MANAGED_CERT_KEEP:-1}" = 0 ] && return 0
   [ -f "$BIN/fleet-login.py" ] && type fleet_node_manages >/dev/null 2>&1 || return 0
   fleet_node_manages || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local st="$GDIR/last-managed-cert" last nowt
-  nowt="$(now)"; last="$(cat "$st" 2>/dev/null || echo 0)"
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((nowt - last)) -ge "${FLEET_MANAGED_CERT_EVERY:-900}" ] 2>/dev/null || return 0
   printf '%s\n' "$nowt" > "$st" 2>/dev/null
@@ -662,8 +705,9 @@ cache_watch() {
   local free st last nowt
   free=$(free_gb); [ -n "$free" ] || return 0
   [ "$free" -lt "$WARN_GB" ] || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
-  st="$GDIR/last-cache-reclaim"; nowt="$(now)"; last="$(cat "$st" 2>/dev/null || echo 0)"
+  _dg_dir || return 0
+  # (below the warn line: this clock is `date`, as the low-disk branch's is)
+  st="$GDIR/last-cache-reclaim"; nowt="$(now)"; _dg_read "$st" 0; last=$_dg_v
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((nowt - last)) -ge 21600 ] || return 0
   printf '%s\n' "$nowt" > "$st" 2>/dev/null
@@ -674,9 +718,9 @@ cache_watch() {
 transcript_watch() {
   [ "${FLEET_TRANSCRIPT_ARCHIVE:-1}" = 0 ] && return 0
   [ -x "$BIN/fleet-transcript-archive.sh" ] || return 0
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local st="$GDIR/last-transcript-archive" last nowt out rc
-  nowt="$(now)"; last="$(cat "$st" 2>/dev/null || echo 0)"
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((nowt - last)) -ge "${FLEET_TRANSCRIPT_ARCHIVE_EVERY:-86400}" ] 2>/dev/null || return 0
   out="$(tmo 120 "$BIN/fleet-transcript-archive.sh" --run --budget "${FLEET_TRANSCRIPT_ARCHIVE_BUDGET:-30}" 2>&1)"; rc=$?
@@ -739,7 +783,7 @@ fseventsd_watch() {
   mb="$(printf '%s' "$line" | cut -f1)"; cpu="$(printf '%s' "$line" | cut -f2)"
   et="$(printf '%s' "$line" | cut -f3)"
   if ! fseventsd_over "$mb" "$cpu"; then rm -f "$stamp" 2>/dev/null; return 0; fi
-  nowt="$(now)"; last="$(cat "$stamp" 2>/dev/null || echo 0)"
+  nowt="$(now)"; _dg_read "$stamp" 0; last=$_dg_v
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $(( nowt - last )) -lt "$FSEV_REMIND" ] && return 0
   mkdir -p "$GDIR" 2>/dev/null; printf '%s\n' "$nowt" > "$stamp" 2>/dev/null || true
@@ -763,7 +807,7 @@ restarts it immediately. Reported once a day; the fleet never kills it."
 # take. No table (refresh busy/failed) ⇒ readers use the shared cache or return unavailable.
 ps_table() {
   _FLEET_PS_TABLE=
-  mkdir -p "$GDIR" 2>/dev/null || return 0
+  _dg_dir || return 0
   local t="$GDIR/ps-table" tmp="$GDIR/ps-table.$$"
   if ( umask 077; fleet_ps pid=,ppid=,uid=,rss=,etime=,command= > "$tmp" 2>/dev/null ) \
      && [ -s "$tmp" ] && mv -f "$tmp" "$t" 2>/dev/null; then
@@ -825,8 +869,8 @@ over_pct() {
 # per kind in $GDIR/res-<kind>.state; the last notice in .notified.
 mem_edge() {
   local kind="$1" cur="$2" msg="$3" sf prev last nowt
-  sf="$GDIR/res-$kind.state"; mkdir -p "$GDIR" 2>/dev/null
-  prev="$(cat "$sf" 2>/dev/null)"; case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
+  sf="$GDIR/res-$kind.state"; _dg_dir
+  _dg_read "$sf" ''; prev=$_dg_v; case "$prev" in ''|*[!0-9]*) prev=0 ;; esac
   printf '%s\n' "$cur" > "$sf" 2>/dev/null || true
   # memory's "fine" is level 1 (normal); the tables' is 0
   [ "$kind" = memory ] && { [ "$prev" -le 1 ] && prev=0; [ "$cur" -le 1 ] && cur=0; }
@@ -1074,6 +1118,7 @@ EOF2
     :
     ;;
   --watch)
+    _dg_pin                                       # the tick's one clock for its throttles (FLEET_DISK_FAST)
     cpu_watch                                     # runaway-CPU check runs every tick
     orphan_watch                                  # orphaned-runaway check (#697), likewise
     fseventsd_watch                               # fseventsd bloat reminder (#889), report-only

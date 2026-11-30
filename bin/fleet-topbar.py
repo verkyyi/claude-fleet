@@ -400,13 +400,50 @@ def asked(sock, win):
     return FV.one_line(msg if isinstance(msg, str) and msg else opt("@claude_needs_detail"))
 
 
+# What launchd_tag reads, kept by one_read for the render that asked: socket → the
+# two show-options' output, byte for byte as launchd_tag's own call returns it.
+_LAUNCHD = {}
+
+
+def one_read(sock, win):
+    """The line's two reads of its server in ONE tmux client: the launchd pair
+    (launchd_tag) and the window's record (node_record). The line is drawn once per
+    5 s per attached client and each read was a client of its own — a quarter of
+    what a quiet render forks. tmux runs the list in order and stops at the first
+    command that fails, so the pair comes first (with -q it only fails with the
+    server, and then the record's read fails too), then a line no option can hold,
+    then the record: a window that is gone still leaves the pair. No such line in
+    the answer (no server, a tmux that would not take the list) ⇒ None, and each
+    reader asks for itself as before. FLEET_TOPBAR_ONE_READ=0: always as before.
+    No timeout, as the record's own read has none (the pair alone had 2 s: the same
+    server answers both, and the record's read came first and waited for it)."""
+    if os.environ.get("FLEET_TOPBAR_ONE_READ", "1") == "0":
+        return None
+    cut = "fleet-topbar-cut-" + os.urandom(12).hex()
+    try:
+        out = subprocess.run(["tmux", "-S", sock, "show-options", "-gqv", "@launchd_warning",
+                              ";", "show-options", "-gqv", "@launchd_warning_ack",
+                              ";", "display-message", "-p", cut,
+                              ";", "display-message", "-p", "-t", win, NODE_FMT],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+    except OSError:
+        return None
+    pair, found, record = out.partition(cut + "\n")
+    if not found:
+        return None
+    _LAUNCHD[sock] = pair
+    return record
+
+
 def node_record(kv):
     """The record for the 看台's current window, and the route / down words."""
     reg = Path(kv.get("reg") or "")
     row = reg_row(reg / kv.get("view", "")) if kv.get("view") else {}
     sock, win, sess = kv.get("sock") or "", kv.get("w") or "", kv.get("s") or ""
-    out = subprocess.run(["tmux", "-S", sock, "display-message", "-p", "-t", win, NODE_FMT],
-                         capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout if sock and win else ""
+    out = one_read(sock, win) if sock and win else ""
+    if out is None:
+        out = subprocess.run(["tmux", "-S", sock, "display-message", "-p", "-t", win, NODE_FMT],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
     # the name may hold a `|`: it is cut off the front, @task (the last) off the end
     head, _, task = out.rstrip("\n").rpartition("|") if out.count("|") >= 14 else (out.rstrip("\n"), "", "")
     p = head.split("|", 13)
@@ -504,12 +541,15 @@ def launchd_tag(kv):
     """Acknowledge the server's current domain without hiding it from doctor."""
     if not kv.get("sock"):
         return ""
-    try:
-        out = subprocess.run(["tmux", "-S", kv["sock"], "show-options", "-gqv", "@launchd_warning",
-                              ";", "show-options", "-gqv", "@launchd_warning_ack"],
-                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=2).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
+    if kv["sock"] in _LAUNCHD:
+        out = _LAUNCHD[kv["sock"]]   # read with the window's record (one_read)
+    else:
+        try:
+            out = subprocess.run(["tmux", "-S", kv["sock"], "show-options", "-gqv", "@launchd_warning",
+                                  ";", "show-options", "-gqv", "@launchd_warning_ack"],
+                                 capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=2).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
     warning, _, ack = out.partition("\n")
     warning = warning.strip()
     if not warning or warning == ack.strip():
