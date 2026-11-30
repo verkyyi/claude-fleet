@@ -8,6 +8,7 @@
 #
 # Usage: fleet-wait-reeval.sh [--dry-run] [--quiet] [--marks] [--] [<session>...]
 #        fleet-wait-reeval.sh [--dry-run] --window <win> [<session>]
+#        fleet-wait-reeval.sh --serve <win|pane> [--] [<session>]
 # No session = every live fleet (fleet_sockets); inside a pane the current one.
 # Prints one reeval line per change plus changed/windows/fleets counts. Logs to
 # logs/reconcile.log with via=reeval. FLEET_WAIT_REEVAL=0 disables the pass.
@@ -27,31 +28,54 @@
 #   (a native probe keeps its own inventory) · no numeric pane pid · under its pane:
 #   a Bash-tool shell (`/shell-snapshots/snapshot-`), a fleet-mcp.py with a child,
 #   or (unless @human_wait is `off`) a Playwright browser.
+# A window that carries a Loop mark is read the same way (a login whose sessions ever
+# ran /loop keeps the mark on most of them: a `done` one whose Loop lapsed, a
+# `looping` one between two rounds — each was handed to the four probes every tick,
+# ~45 processes a window by pid delta, for the answer it already shows). ONE
+# `fleet_loop_mark.py windows` a fleet gives fleet_window_loop's own answer for each
+# (the same options, the same status()), and a window is quiet only when its state
+# already says exactly what the probes would: `done` with no @claude_wait and no
+# pending Loop, or `looping` with @claude_wait `loop` and a pending one — and, as
+# above, nothing under its pane. Any other wait (bg, tool, human, a mix, a stale
+# one), a Loop that appeared or lapsed, a batch that failed ⇒ asked.
 # The process table unreadable, a row the scan cannot parse, an awk that did not
 # finish ⇒ every window is asked, as before. FLEET_WAIT_REEVAL_PREFILTER=0 turns
 # the pre-filter off (every window asked). --marks prints `mark: <sess>:<win>
 # ask|quiet` per idle window and asks nothing (bin/fleet-wait-reeval-prefilter-selftest.sh).
+#
+# --serve <win|pane>: ONE shell for a caller that re-asks the same window many times
+# (fleet_task_notify.py settle: every 5 s for two minutes after a task's Stop wrote
+# `looping`; it started a new bash and sourced the whole library for each ask). Each
+# line on stdin is one ask; the answer is one line `<rc><TAB><what
+# fleet_window_reeval printed>` — the function's own exit status and words, and its
+# writes. An ask the pre-filter proves changes nothing is answered `1` without the
+# probes; every other one IS fleet_window_reeval. Nothing is logged or counted (the
+# function was called bare before too). Ends when stdin closes.
 set -uo pipefail
-BIN=$(cd "$(dirname "$0")" && pwd)
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the tick and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN=$(cd "$(dirname "$0")" && pwd)
 . "$BIN/fleet-lib.sh"
 
-DRY='' QUIET='' WIN='' PARENT_OF='' MARKS=''
+DRY='' QUIET='' WIN='' PARENT_OF='' MARKS='' SERVE=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY=1 ;;
     --quiet) QUIET=1 ;;
     --marks) MARKS=1 ;;
     --window) WIN=${2:-}; shift ;;
+    --serve) SERVE=${2:-}; shift ;;
     --parent-of) PARENT_OF=1; [ "$#" -gt 1 ] && shift ;;
     --) shift; break ;;
-    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,53p' "$0"; exit 0 ;;
     -*) printf 'fleet-wait-reeval: unknown option %s\n' "$1" >&2; exit 2 ;;
     *) break ;;
   esac
   shift
 done
 
-if [ "${FLEET_WAIT_REEVAL:-1}" = 0 ]; then
+if [ -z "$SERVE" ] && [ "${FLEET_WAIT_REEVAL:-1}" = 0 ]; then
   printf 'changed=0 windows=0 fleets=0\n'; exit 0
 fi
 
@@ -73,7 +97,7 @@ if [ -n "$PARENT_OF" ]; then
   printf 'changed=0 windows=0 fleets=0\n'; exit 0
 fi
 
-if [ -n "$WIN" ]; then
+if [ -n "$WIN" ] && [ -z "$SERVE" ]; then
   sess=${1:-}
   [ -n "$sess" ] || sess=$(fleet_current_session)
   [ -n "$sess" ] || { printf 'fleet-wait-reeval: no session\n' >&2; exit 2; }
@@ -83,7 +107,8 @@ if [ -n "$WIN" ]; then
   exit 0
 fi
 
-if [ $# -gt 0 ]; then sessions="$*"
+if [ -n "$SERVE" ]; then sessions=''
+elif [ $# -gt 0 ]; then sessions="$*"
 elif [ -n "${TMUX:-}" ]; then sessions=$(fleet_current_session)
 else sessions=$(fleet_sockets 2>/dev/null); fi
 
@@ -144,28 +169,72 @@ PF_AWK='
     print "ok"
   }'
 
+# pf_loop <sess> <win> → PF_LOOP: `a` a Loop is pending, `n` none, '' unknown (ask).
+# fleet_window_loop's answer for every window of the fleet, read once a pass by ONE
+# python (fleet_loop_mark.py windows — its window() over one list-windows); only a
+# fleet with a marked idle window pays it.
+PF_LSESS='' PF_LMAP='' PF_LOOP=''
+pf_loop() {
+  local out k w v
+  if [ "$PF_LSESS" != "$1" ]; then
+    PF_LSESS=$1; PF_LMAP=''
+    if [ -n "${TMUX:-}" ]; then out=$(python3 "$BIN/fleet_loop_mark.py" windows "$1" 2>/dev/null </dev/null) || out=''
+    else out=$(python3 "$BIN/fleet_loop_mark.py" windows "$1" --socket-name "$(fleet_socket "$1")" 2>/dev/null </dev/null) || out=''; fi
+    case "$out" in
+      ok|*'
+ok')
+        while read -r k w v; do
+          [ "$k" = L ] || continue
+          case "$v" in active) PF_LMAP="$PF_LMAP|$w=a" ;; none) PF_LMAP="$PF_LMAP|$w=n" ;; esac
+        done <<EOF
+$out
+EOF
+        PF_LMAP="$PF_LMAP|" ;;
+    esac
+  fi
+  case "$PF_LMAP" in
+    *"|$2=a|"*) PF_LOOP=a ;;
+    *"|$2=n|"*) PF_LOOP=n ;;
+    *) PF_LOOP='' ;;
+  esac
+}
+
 # Every fleet's idle windows first — C_SESS / C_WID, C_ASK 1 = hand it to the probes.
 n=0; C_SESS=(); C_WID=(); C_ASK=()
 procq=''
-scan() {   # <sess> <fmt> <prefilter 0|1> — rc 1: no such fleet · 2: a row the pre-filter cannot read
-  local sess="$1" pf="$3" wl wid st cw hw pp ag lp ask rc=0 q='' hoff
+scan() {   # <sess> <fmt> <prefilter 0|1> [<one target>] — rc 1: no such fleet · 2: a row the pre-filter cannot read
+  local sess="$1" pf="$3" wl wid st cw hw pp ag lp ask rc=0 q='' hoff want
   # Not fleet_lw: this is the session-scoped `list-windows -t <fleet>`, which tmux
   # answers with each window ONCE whatever view sessions are grouped onto it — the
   # double listing fleet_lw exists for is `list-windows -a`'s (issue #1489), and the
   # format reads no session name. fleet-view-session-selftest.sh A1 lints `-a` only;
   # its D leg holds fleet_lw to exactly this `-t` listing.
-  wl=$(_fleet_tmux "$sess" list-windows -t "$sess" -F "$2" 2>/dev/null) || return 1
+  if [ -n "${4:-}" ]; then   # --serve: the one window (or pane) asked about, read the probes' way
+    wl=$(_fleet_tmux "$sess" display-message -p -t "$4" "$2" 2>/dev/null) || return 1
+  else
+    wl=$(_fleet_tmux "$sess" list-windows -t "$sess" -F "$2" 2>/dev/null) || return 1
+  fi
   # Only the windows the decision can move: `done`, or a reasoned `looping`.
   while IFS='|' read -r wid st cw hw pp ag lp; do
     [ -n "$wid" ] || continue
     if [ "$pf" = 1 ]; then case "$wid" in @|@*[!0-9]*|[!@]*) rc=2 ;; esac; fi
     case "$st" in 'done') ;; looping) [ -n "$cw" ] || continue ;; *) continue ;; esac
     ask=1
-    if [ "$pf" = 1 ] && [ -z "$cw" ] && [ "$lp" = 1 ]; then   # lp: 1 = no @loop, no manifest
+    # want: what fleet_window_loop must answer for this window to be as it should —
+    # `n` for a `done` with no reason, `a` for a `looping` whose one reason is the Loop
+    want=''
+    if [ "$pf" = 1 ]; then
+      case "$st:$cw" in 'done:') want=n ;; looping:loop) want=a ;; esac
+    fi
+    if [ -n "$want" ]; then
       ask=0
       case "$hw" in ''|off) ;; *) ask=1 ;; esac
       case "$pp" in ''|*[!0-9]*) ask=1 ;; esac
       pf_probe "$ag"; [ "$PF_PROBE" = pid ] || ask=1
+      if [ "$ask" = 0 ]; then
+        if [ "$lp" = 1 ]; then [ "$want" = n ] || ask=1     # lp: 1 = no @loop, no manifest
+        else pf_loop "$sess" "$wid"; [ "$PF_LOOP" = "$want" ] || ask=1; fi
+      fi
       if [ "$ask" = 0 ]; then
         hoff=0; [ "$hw" != off ] || hoff=1
         q="${q}W $n $pp $hoff
@@ -182,17 +251,17 @@ EOF
   return "$rc"
 }
 
-for sess in $sessions; do
-  first=$n
-  if [ "$PF" = 1 ]; then scan "$sess" "$WIDE_FMT" 1; rc=$?; else scan "$sess" "$BASE_FMT" 0; rc=$?; fi
-  if [ "$rc" = 2 ]; then n=$first; scan "$sess" "$BASE_FMT" 0; rc=$?; fi   # unreadable: the old read, all asked
-  [ "$rc" = 0 ] || { n=$first; continue; }
-  fleets=$((fleets + 1))
-done
-windows=$n
-
-if [ -n "$procq" ] && table=$(fleet_ps pid=,ppid=,command= 2>/dev/null) && [ -n "$table" ]; then
-  verdict=$(printf '%s--\n%s\n' "$procq" "$table" | awk "$PF_AWK" 2>/dev/null) || verdict=''
+# pf_join — the candidates' rows against ONE process table: C_ASK 0 for each window
+# with nothing under its pane. awk reads a here-document (it was `printf |`: two
+# more processes a pass for the same bytes).
+pf_join() {
+  local table verdict k i
+  [ -n "$procq" ] && table=$(fleet_ps pid=,ppid=,command= 2>/dev/null) && [ -n "$table" ] || return 0
+  verdict=$(awk "$PF_AWK" 2>/dev/null <<EOF
+${procq}--
+$table
+EOF
+  ) || verdict=''
   case "$verdict" in
     ok|*'
 ok')
@@ -205,7 +274,38 @@ $verdict
 EOF
       ;;
   esac
+  return 0
+}
+
+# --serve: one ask a line (see the header).
+if [ -n "$SERVE" ]; then
+  sess_arg=${1:-}; sess=$sess_arg
+  [ -n "$sess" ] || sess=$(fleet_current_session 2>/dev/null)
+  exec 3>&1 >/dev/null
+  while IFS= read -r _; do
+    {
+      n=0; C_SESS=(); C_WID=(); C_ASK=(); procq=''; PF_LSESS=''; PF_LMAP=''
+      ask=1
+      if [ "$PF" = 1 ] && [ -n "$sess" ] && scan "$sess" "$WIDE_FMT" 1 "$SERVE" && [ "$n" = 1 ]; then
+        pf_join; ask=${C_ASK[0]}
+      fi
+      if [ "$ask" = 0 ]; then rc=1; out=''
+      else out=$(fleet_window_reeval "$sess_arg" "$SERVE" 3>&-); rc=$?; fi
+      printf '%s\t%s\n' "$rc" "${out%%$'\n'*}" >&3
+    } </dev/null
+  done
+  exit 0
 fi
+
+for sess in $sessions; do
+  first=$n
+  if [ "$PF" = 1 ]; then scan "$sess" "$WIDE_FMT" 1; rc=$?; else scan "$sess" "$BASE_FMT" 0; rc=$?; fi
+  if [ "$rc" = 2 ]; then n=$first; scan "$sess" "$BASE_FMT" 0; rc=$?; fi   # unreadable: the old read, all asked
+  [ "$rc" = 0 ] || { n=$first; continue; }
+  fleets=$((fleets + 1))
+done
+windows=$n
+pf_join
 
 i=0
 while [ "$i" -lt "$n" ]; do

@@ -115,7 +115,10 @@
 # subscription path must take over).
 # Exit 0 (per-window outcomes are printed); 2 = usage.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the tick and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
 # shellcheck source=/dev/null
@@ -448,10 +451,14 @@ main() {
       CPIDS="$CPIDS${_row%% *}=${_row##* }|"
     done < <(fleet_pane_claude_pids ${ppids[@]+"${ppids[@]}"} 2>/dev/null)
   fi
-  cpid_of() {   # <pane-pid> → the Claude pid under it, or nothing (exit 1)
+  # In a variable, like _lc/_LC and ledger_until/LEDGER_UNTIL: read through a
+  # `$(…)` it was one more process for every window of every fleet, every tick.
+  local CPID=""
+  cpid_of() {   # <pane-pid> → $CPID, the Claude pid under it; nothing and exit 1 when none
     local hit
+    CPID=""
     case "$CPIDS" in
-      *"|$1="*) hit=${CPIDS#*"|$1="}; printf '%s' "${hit%%|*}"; return 0 ;;
+      *"|$1="*) hit=${CPIDS#*"|$1="}; CPID=${hit%%|*}; return 0 ;;
     esac
     return 1
   }
@@ -480,7 +487,7 @@ main() {
       [ "$MODE" = explicit ] && { printf 'fleet-model-switch: %s runs on a model fixed at creation (%s) — no model switch\n' "$wid" "$M_CCM" >&2; fixed=$((fixed+1)); }
       continue
     fi
-    cpid=$(cpid_of "$M_PPID") || { [ "$MODE" = explicit ] && { printf '  – %s: no Claude process — skipped\n' "$wid"; skipped=$((skipped+1)); }; continue; }
+    cpid_of "$M_PPID" && cpid=$CPID || { [ "$MODE" = explicit ] && { printf '  – %s: no Claude process — skipped\n' "$wid"; skipped=$((skipped+1)); }; continue; }
     [ -n "$cpid" ] || continue
     state="$M_STATE"
     acct="$M_ACCT"

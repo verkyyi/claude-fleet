@@ -315,7 +315,16 @@ Changes log to `logs/reconcile.log` with
 no process: the tick reads the window options and one process table for the
 whole pass and hands `fleet_window_reeval` only the windows where a wait reason
 is possible (a superset of the probes' own conditions, listed in the script's
-header; anything unreadable ⇒ every window is asked).
+header; anything unreadable ⇒ every window is asked). A window that carries a Loop
+mark is read the same way: one `fleet_loop_mark.py windows` a fleet gives
+`fleet_window_loop`'s own answer for each, and a window whose state already says it
+— `done` with a lapsed mark, `looping` + `loop` with a pending one — and has nothing
+under its pane is not asked; a Loop that appeared or ended, any other reason, or a
+batch that failed is.
+`fleet_task_notify.py settle` (a task's Stop wrote `looping`: re-asked every 5 s for
+two minutes) asks ONE `fleet-wait-reeval.sh --serve <pane>` shell — the same
+pre-filter, then `fleet_window_reeval` itself — instead of a new bash and a sourced
+library per ask (`FLEET_TASK_NOTIFY_SERVE=0`: the old way).
 `FLEET_WAIT_REEVAL_PREFILTER=0` asks every window again;
 `fleet-wait-reeval.sh --marks` prints each idle window's `ask` / `quiet`.
 `bin/fleet-wait-reeval-prefilter-selftest.sh` holds the filter to the probes.

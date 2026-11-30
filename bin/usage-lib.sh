@@ -282,9 +282,30 @@ fleet_collect_kick_age() {
 # script re-checks and claims atomically — this is the cheap pre-filter, not the
 # rate limit itself.
 fleet_collect_kick_due() {
-  [ -n "$(fleet_collect_stale_age)" ] || return 1
-  _ka=$(fleet_collect_kick_age)
+  fleet_collect_stale_age_v; [ -n "$FLEET_USAGE_V" ] || return 1
+  fleet_collect_kick_age_v; _ka="$FLEET_USAGE_V"
   [ -n "$_ka" ] || return 0
   [ "$_ka" -ge "${FLEET_COLLECT_KICK_COOLDOWN:-600}" ]
+}
+# fleet_collect_stale_age_v / fleet_collect_kick_age_v — the two ages above in
+# $FLEET_USAGE_V, asked in the caller's shell. The reconcile tick and every alert
+# write ask them once a minute per login and the answer is nearly always "nothing":
+# the printing forms cost 8 processes for it (pid delta, 2026-11-29), these one —
+# the state dir, or the cache dir. Twins, not replacements;
+# bin/reconcile-forks-selftest.sh asks both.
+fleet_collect_stale_age_v() {
+  if command -v fleet_daemon_overdue_v >/dev/null 2>&1; then
+    fleet_daemon_overdue_v collect "$(fleet_daemon_state_dir)"
+    FLEET_USAGE_V="$FLEET_DAEMON_V"; return 0
+  fi
+  FLEET_USAGE_V=$(fleet_collect_stale_age)
+}
+fleet_collect_kick_age_v() {
+  _uf="$(fleet_usage_cache_dir)/collect.kick.ts"
+  FLEET_USAGE_V=''; _kts=''
+  [ -f "$_uf" ] && IFS= read -r _kts < "$_uf" 2>/dev/null
+  case "$_kts" in ''|*[!0-9]*) return 0 ;; esac
+  FLEET_USAGE_V=$(( $(fleet_usage_now) - _kts ))
+  return 0
 }
 

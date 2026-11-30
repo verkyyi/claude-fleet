@@ -66,14 +66,33 @@
 # Sourced (fleet-topbar.py does, every 5s per client) it only defines functions;
 # the caller must already have usage-lib.sh + fleet-daemon-lib.sh loaded.
 
-case "${BASH_SOURCE[0]}" in */*) _FA_BIN="${BASH_SOURCE[0]%/*}" ;; *) _FA_BIN=. ;; esac
-_FA_BIN="$(cd "${_FA_BIN:-/}" && pwd)"
+# its own directory with no process when the path it was run or sourced by is
+# already what `cd … && pwd` prints — absolute, no `//`, `/./`, `/../`
+_FA_BIN=${BASH_SOURCE[0]%/*}; case "$_FA_BIN/" in */./*|*/../*|*//*) _FA_BIN= ;; /*) [ -d "$_FA_BIN" ] || _FA_BIN= ;; *) _FA_BIN= ;; esac
+if [ -z "$_FA_BIN" ]; then
+  case "${BASH_SOURCE[0]}" in */*) _FA_BIN="${BASH_SOURCE[0]%/*}" ;; *) _FA_BIN=. ;; esac
+  _FA_BIN="$(cd "${_FA_BIN:-/}" && pwd)"
+fi
 
 _FA_RE='^\{"id":"([^"]*)","severity":"([^"]*)","subject":"([^"]*)","condition":"([^"]*)","value":"([^"]*)","since":([0-9]+),"action":"([^"]*)","healed_at":([0-9]+),"target":"([^"]*)","detail":"([^"]*)"\}$'
 
-fleet_alerts_file() { printf '%s/alerts.ndjson' "$(fleet_usage_cache_dir)"; }
+# _fa_g_v → $_FA_G, the cache dir (fleet_usage_cache_dir's word — a caller may have
+# its own). ONE `$(…)` a pass: a writer resolves it into its own local _FA_PASS_G,
+# which every function it calls reads; a function called alone asks for itself.
+# (Each of a dozen readers asked through its own subshell, every write.)
+_fa_g_v() {
+  if [ -n "${_FA_PASS_G:-}" ]; then _FA_G=$_FA_PASS_G; else _FA_G=$(fleet_usage_cache_dir); fi
+}
+# _fa_paths_v — where the alert files live, in variables (the ONE spelling of each
+# name; the printing forms below read them): $_FA_G the cache dir, $_FA_F the
+# alert file, $_FA_STALL the stall dir, $_FA_EVENTS the event book.
+_fa_paths_v() {
+  _fa_g_v
+  _FA_F="$_FA_G/alerts.ndjson"; _FA_STALL="$_FA_G/alerts.stall"; _FA_EVENTS="$_FA_G/alerts.events"
+}
+fleet_alerts_file() { _fa_paths_v; printf '%s' "$_FA_F"; }
 fleet_alerts_mute_file() { printf '%s/alerts.mute' "$(fleet_usage_cache_dir)"; }
-fleet_alerts_stall_dir() { printf '%s/alerts.stall' "$(fleet_usage_cache_dir)"; }
+fleet_alerts_stall_dir() { _fa_paths_v; printf '%s' "$_FA_STALL"; }
 
 # fleet_alerts_stall <id> <subject> <target> [detail] / fleet_alerts_unstall <id>
 # — a stall is raised by a PROCESS (fleet-await.sh), not observed by compute, so
@@ -114,7 +133,7 @@ fleet_alerts_unstall() {
 #                  fixes it (issue #1469, EPIC #1665 C2) — its standing row is
 #                  `▲ accounts · reauth`, this is the toast when it first happens
 FLEET_ALERT_FLASH_KINDS='hub-lost disk-red account-reauth'
-fleet_alerts_events_file() { printf '%s/alerts.events' "$(fleet_usage_cache_dir)"; }
+fleet_alerts_events_file() { _fa_paths_v; printf '%s' "$_FA_EVENTS"; }
 fleet_alert_flashes() { case " $FLEET_ALERT_FLASH_KINDS " in *" ${1:-} "*) return 0 ;; esac; return 1; }
 
 # _fa_events_prune <file> <now> — drop rows past FLEET_ALERTS_EVENT_KEEP (30
@@ -217,13 +236,15 @@ _fa_hub_flash() {
 # says `unavailable` and nothing is drawn, retried a minute later.
 _fa_reauth() {
   local now="$1" af py secs="${FLEET_ALERTS_REAUTH_SECS:-60}" at="" old="|" since agent prof acct st cmd key text
-  af="$(fleet_usage_cache_dir)/account.reauth"; py="$_FA_BIN/.fleet-account.py"
+  _fa_g_v; af="$_FA_G/account.reauth"; py="$_FA_BIN/.fleet-account.py"
   case "$secs" in ''|*[!0-9]*) secs=60 ;; esac
   if [ -f "$af" ]; then
     IFS=$'\t' read -r at _ < "$af" 2>/dev/null
-    while IFS=$'\t' read -r since agent prof _; do
-      [ -n "$agent" ] && [ -n "$prof" ] && old="$old$agent/$prof|"
-    done < <(tail -n +2 "$af" 2>/dev/null)
+    # the rows under the header: the file read by the shell (it was a `tail -n +2`)
+    { IFS= read -r _
+      while IFS=$'\t' read -r since agent prof _; do
+        [ -n "$agent" ] && [ -n "$prof" ] && old="$old$agent/$prof|"
+      done; } < "$af" 2>/dev/null
   fi
   case "$at" in ''|*[!0-9]*) at=0 ;; esac
   if [ -f "$py" ] && [ $(( now - at )) -ge "$secs" ]; then
@@ -235,14 +256,15 @@ _fa_reauth() {
     fi
   fi
   [ -s "$af" ] || return 0
-  while IFS=$'\t' read -r since agent prof acct st cmd; do
-    case "$since" in ''|*[!0-9]*) continue ;; esac
-    [ -n "$agent" ] && [ -n "$prof" ] && [ "$st" = reauth_required ] || continue
-    key="$agent/$prof"
-    text="$agent ${acct:-$prof} needs re-login — run: ${cmd:-sign in again}"
-    _fa_row "account-reauth-$(_fa_stall_id "$agent-$prof")" warning accounts reauth "$prof" "$since" relogin 0 "$key" "$text"
-    case "$old" in *"|$key|"*) ;; *) fleet_alert account-reauth "accounts: $text" ;; esac
-  done < <(tail -n +2 "$af")
+  { IFS= read -r _
+    while IFS=$'\t' read -r since agent prof acct st cmd; do
+      case "$since" in ''|*[!0-9]*) continue ;; esac
+      [ -n "$agent" ] && [ -n "$prof" ] && [ "$st" = reauth_required ] || continue
+      key="$agent/$prof"
+      text="$agent ${acct:-$prof} needs re-login — run: ${cmd:-sign in again}"
+      _fa_row "account-reauth-$(_fa_stall_id "$agent-$prof")" warning accounts reauth "$prof" "$since" relogin 0 "$key" "$text"
+      case "$old" in *"|$key|"*) ;; *) fleet_alert account-reauth "accounts: $text" </dev/null ;; esac
+    done; } < "$af"
 }
 
 # _fa_retry_kick — a pending retry record (issue #1669) ⇒ `fleet-relogin.sh resume`,
@@ -263,6 +285,11 @@ _fa_clean() {
   s=${s//\\/}; s=${s//\"/}; s=${s//$'\t'/ }; s=${s//$'\n'/ }
   printf '%s' "$s"
 }
+# _fa_clean_v <s> — the same value in $_FA_V: no subshell (a row cleans three).
+_fa_clean_v() {
+  _FA_V="${1:-}"
+  _FA_V=${_FA_V//\\/}; _FA_V=${_FA_V//\"/}; _FA_V=${_FA_V//$'\t'/ }; _FA_V=${_FA_V//$'\n'/ }
+}
 
 # _fa_row id sev subject condition value since action healed_at target detail
 # → one row on stdout (the compute → write interchange format), fields split by
@@ -270,9 +297,10 @@ _fa_clean() {
 # empty field and shift every one after it.
 _FA_US=$'\037'
 _fa_row() {
+  local v5 v9
+  _fa_clean_v "$5"; v5=$_FA_V; _fa_clean_v "${9:-}"; v9=$_FA_V; _fa_clean_v "${10:-}"
   printf "%s${_FA_US}%s${_FA_US}%s${_FA_US}%s${_FA_US}%s${_FA_US}%s${_FA_US}%s${_FA_US}%s${_FA_US}%s${_FA_US}%s\n" \
-    "$1" "$2" "$3" "$4" "$(_fa_clean "$5")" "${6:-0}" "$7" "${8:-0}" \
-    "$(_fa_clean "${9:-}")" "$(_fa_clean "${10:-}")"
+    "$1" "$2" "$3" "$4" "$v5" "${6:-0}" "$7" "${8:-0}" "$v9" "$_FA_V"
 }
 
 # _fa_detail <text> → at most 120 characters (issue #1951: a needs row's question).
@@ -281,6 +309,13 @@ _fa_detail() {
   local t="${1:-}"
   [ "${#t}" -gt 120 ] && t="${t:0:119}…"
   printf '%s' "$t"
+}
+# _fa_detail_v <text> — the same words in $_FA_V (what a `$(…)` around the one
+# above gives: a trailing newline is not part of them).
+_fa_detail_v() {
+  _FA_V="${1:-}"
+  [ "${#_FA_V}" -gt 120 ] && _FA_V="${_FA_V:0:119}…"
+  while [ "${_FA_V%$'\n'}" != "$_FA_V" ]; do _FA_V=${_FA_V%$'\n'}; done
 }
 
 # _fa_json <tsv row> → the ndjson line.
@@ -363,8 +398,8 @@ _fa_figure() {
 # when it fell back, when it greyed, its peak). A reading between the lines breaks
 # both streaks; an unreadable one changes nothing. Sets FA_H_* to the line.
 _fa_hold() {
-  local f v="$2" hi="$3" lo="$4" now="$5" line="" x
-  f="$(fleet_usage_cache_dir)/alerts.machine.$1"
+  local f v="$2" hi="$3" lo="$4" now="$5" line="" x new
+  _fa_g_v; f="$_FA_G/alerts.machine.$1"
   [ -f "$f" ] && IFS= read -r line < "$f" 2>/dev/null
   read -r FA_H_HI FA_H_LO FA_H_UP FA_H_PEAK FA_H_CUP FA_H_CBACK FA_H_CDONE FA_H_CPEAK <<< "$line"
   for x in FA_H_HI FA_H_LO FA_H_UP FA_H_PEAK FA_H_CUP FA_H_CBACK FA_H_CDONE FA_H_CPEAK; do
@@ -389,9 +424,12 @@ _fa_hold() {
       FA_H_CUP=$FA_H_UP FA_H_CBACK=$FA_H_LO FA_H_CDONE=$now FA_H_CPEAK=$FA_H_PEAK FA_H_UP=0 FA_H_PEAK=0
     fi
   fi
-  mkdir -p "${f%/*}" 2>/dev/null
-  printf '%s %s %s %s %s %s %s %s\n' "$FA_H_HI" "$FA_H_LO" "$FA_H_UP" "$FA_H_PEAK" \
-    "$FA_H_CUP" "$FA_H_CBACK" "$FA_H_CDONE" "$FA_H_CPEAK" > "$f.$$" 2>/dev/null &&
+  # the state line as it stands is not written again (it is, nearly every tick:
+  # eight zeros on a calm machine) — the file's bytes are the same either way
+  new="$FA_H_HI $FA_H_LO $FA_H_UP $FA_H_PEAK $FA_H_CUP $FA_H_CBACK $FA_H_CDONE $FA_H_CPEAK"
+  [ "$new" = "$line" ] && [ -f "$f" ] && return 0
+  [ -d "${f%/*}" ] || mkdir -p "${f%/*}" 2>/dev/null
+  printf '%s\n' "$new" > "$f.$$" 2>/dev/null &&
     mv -f "$f.$$" "$f" 2>/dev/null || rm -f "$f.$$"
 }
 
@@ -402,8 +440,11 @@ _fa_hold() {
 _fa_hold_row() {
   local kind="$1" now="$5" co="$6" host fig unit
   _fa_hold "$kind" "$2" "$3" "$4" "$now"
-  host=$(hostname -s 2>/dev/null | tr '[:upper:]' '[:lower:]'); host=${host%%.*}
   unit=/core; [ "$kind" = mem ] && unit=%
+  # the host is read only when a row is drawn (it was a hostname | tr per kind per tick)
+  if [ "$FA_H_UP" -gt 0 ] || { [ "$FA_H_CDONE" -gt 0 ] && [ $(( now - FA_H_CDONE )) -lt "${FLEET_ALERTS_TRACE:-1800}" ]; }; then
+    host=$(hostname -s 2>/dev/null | tr '[:upper:]' '[:lower:]'); host=${host%%.*}
+  fi
   if [ "$FA_H_UP" -gt 0 ]; then
     case "${2:-}" in ''|*[!0-9]*) fig=$(_fa_figure "$kind" "$FA_H_PEAK") ;; *) fig=$(_fa_figure "$kind" "$2") ;; esac
     _fa_row "machine-$kind" warning machine "$co" "$fig$unit" "$FA_H_UP" machine 0 "machine-$kind-$FA_H_UP" \
@@ -423,12 +464,19 @@ fleet_alerts_compute() {
   local kick=0 now cstale ckick trace dn du dnames
   local dkick dtrace free floor target af at nf label rest model until fb seen
   [ "${1:-}" = --kick ] && kick=1
-  now=${FLEET_ALERTS_NOW:-$(fleet_now)}   # FLEET_ALERTS_NOW: a selftest's clock
+  # FLEET_ALERTS_NOW: a selftest's clock
+  # shellcheck disable=SC2154  # _fv_now: _fleet_now_v (fleet-daemon-lib.sh) leaves it
+  if [ -n "${FLEET_ALERTS_NOW:-}" ]; then now=$FLEET_ALERTS_NOW; else _fleet_now_v; now=$_fv_now; fi
   trace="${FLEET_COLLECT_KICK_TRACE:-1800}"
+  # Every reading below lands in a variable: a `$(…)` is a process whether or not it
+  # runs a command, and this pass asked ~230 of them a tick to say «nothing is wrong»
+  # (pid delta, 2026-11-29; bin/reconcile-forks-selftest.sh holds the count).
+  local G sd _FA_PASS_G="${_FA_PASS_G:-}"
+  _fa_paths_v; G=$_FA_G; _FA_PASS_G=$G
 
   # --- dash = the collector (issue #636): the stale alarm, its self-heal, its trace.
-  cstale=$(fleet_collect_stale_age)
-  ckick=$(fleet_collect_kick_age)
+  fleet_collect_stale_age_v; cstale=$FLEET_USAGE_V
+  fleet_collect_kick_age_v; ckick=$FLEET_USAGE_V
   if [ -n "$cstale" ]; then
     local cv; cv=$(fleet_usage_human_secs "$cstale")
     [ -n "$ckick" ] && [ "$ckick" -lt "$trace" ] && cv="$cv ↻"
@@ -444,10 +492,12 @@ fleet_alerts_compute() {
   # --- every other interval daemon (issue #639). collect is the dash row above.
   dtrace="${FLEET_DAEMON_KICK_TRACE:-$trace}"
   dn=0; dnames=""
-  for du in $(fleet_daemon_overdue_list "$_FA_BIN/.." collect); do
+  sd=$(fleet_daemon_state_dir "$_FA_BIN/..")   # resolved once for both sweeps
+  fleet_daemon_overdue_list_v "$sd" collect
+  for du in $FLEET_DAEMON_V; do
     dn=$((dn + 1)); dnames="${dnames:+$dnames,}$du"
   done
-  dkick=$(fleet_daemon_recent_kick "$_FA_BIN/.." collect)
+  fleet_daemon_recent_kick_v "$sd" collect; dkick=$FLEET_DAEMON_V
   if [ "$dn" -gt 0 ]; then
     local dv="$dn units"; [ "$dn" = 1 ] && dv="1 unit"
     [ -n "$dkick" ] && [ "$dkick" -lt "$dtrace" ] && dv="$dv ↻"
@@ -492,13 +542,14 @@ fleet_alerts_compute() {
   # machine's own daemon for a machine the hub has no word for. One ✖ per entry;
   # since = when the hub first saw it fail. FLEET_ALERTS_SERVICES=0 off.
   local sg sid sval ssince sdet
-  sg="${FLEET_STATUS_G:-$(fleet_usage_cache_dir)}"
+  sg="${FLEET_STATUS_G:-$G}"
   if [ "${FLEET_ALERTS_SERVICES:-1}" != 0 ] && [ -f "$_FA_BIN/fleet-services.py" ] &&
      { [ -s "$sg/hub_services" ] || [ -s "${FLEET_NODE_STATE:-/var/db/fleet-node}/state.json" ]; }; then
     while IFS=$'\t' read -r sid sval ssince sdet; do
       [ -n "$sid" ] || continue
       case "$ssince" in ''|*[!0-9]*) ssince=0 ;; esac
-      _fa_row "$sid" alarm service failed "$sval" "$ssince" services 0 '' "$(_fa_detail "$sdet")"
+      _fa_detail_v "$sdet"
+      _fa_row "$sid" alarm service failed "$sval" "$ssince" services 0 '' "$_FA_V"
     done <<EOF
 $(FLEET_STATUS_G="$sg" python3 "$_FA_BIN/fleet-services.py" --alerts 2>/dev/null)
 EOF
@@ -506,7 +557,7 @@ EOF
 
   # --- accounts: every subscription at its ceiling (stamped by .fleet-account.py
   # when a launch found nothing to pick; FLEET_ALERTS_ALLCAPPED_SECS old at most).
-  af="$(fleet_usage_cache_dir)/account.all-capped"
+  af="$G/account.all-capped"
   if [ -f "$af" ] && IFS=$'\t' read -r at nf < "$af" 2>/dev/null; then
     case "$at" in ''|*[!0-9]*) at=0 ;; esac
     case "$nf" in ''|*[!0-9]*) nf=0 ;; esac
@@ -523,7 +574,7 @@ EOF
   _fa_reauth "$now"
 
   # --- model: a per-model cap (issue #524) on any account, one row per model.
-  af="$(fleet_usage_cache_dir)/account.model-limited"
+  af="$G/account.model-limited"
   if [ -f "$af" ]; then
     seen="|"; fb="${FLEET_MODEL_FALLBACK-opus}"
     while IFS= read -r rest || [ -n "$rest" ]; do
@@ -541,7 +592,7 @@ EOF
   # --- stalled: a child the stall ladder could not move (issue #1268). Raised
   # and cleared by fleet-await.sh; the TTL only ends one whose waiter was killed.
   local sf sid ssince ssub star sdet
-  for sf in "$(fleet_alerts_stall_dir)"/*; do
+  for sf in "$_FA_STALL"/*; do
     [ -f "$sf" ] || continue
     IFS=$'\t' read -r ssince ssub star sdet < "$sf" 2>/dev/null || continue
     case "$ssince" in ''|*[!0-9]*) continue ;; esac
@@ -555,7 +606,7 @@ EOF
   _fa_hub_flash "$now"
   local ef et eid ek ex live="${FLEET_ALERTS_EVENT_LIVE:-3600}"
   case "$live" in ''|*[!0-9]*) live=3600 ;; esac
-  ef=$(fleet_alerts_events_file)
+  ef=$_FA_EVENTS
   if [ -s "$ef" ]; then
     while IFS=$'\t' read -r et eid ek ex; do
       case "$et" in ''|*[!0-9]*) continue ;; esac
@@ -596,7 +647,8 @@ EOF
       case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
       subj="$n"; [ "$i" != - ] && subj="#$i"
       [ "$dt" = - ] && dt=''
-      _fa_row "needs-$s-$w" needs "$subj" "$cond" "$value" "$ts" jump 0 "$s:$w" "$(_fa_detail "$dt")"
+      _fa_detail_v "$dt"
+      _fa_row "needs-$s-$w" needs "$subj" "$cond" "$value" "$ts" jump 0 "$s:$w" "$_FA_V"
     done <<EOF
 $(_fa_lw '#{session_name}	#{window_id}	#{window_name}	#{?@issue,#{@issue},-}	#{?@claude_state,#{@claude_state},-}	#{?@claude_needs,#{@claude_needs},-}	#{?@claude_state_ts,#{@claude_state_ts},0}	#{?window_activity,#{window_activity},0}	#{?@claude_needs_detail,#{@claude_needs_detail},-}')
 EOF
@@ -624,7 +676,7 @@ _fa_entry_hostkey() {
   [[ $d =~ $re_new ]] || return 0
   new=${BASH_REMATCH[1]}
   [[ $d =~ $re_old ]] && old=${BASH_REMATCH[1]}
-  seen="$(fleet_usage_cache_dir)/entry-hostkey.seen"
+  _fa_g_v; seen="$_FA_G/entry-hostkey.seen"
   if [ -f "$seen" ]; then
     local was=""
     IFS= read -r was < "$seen" 2>/dev/null
@@ -648,7 +700,7 @@ _fa_fseventsd() {
   at=${BASH_REMATCH[1]}
   [[ $d =~ $re_message ]] || return 0
   message=${BASH_REMATCH[1]}
-  seen="$(fleet_usage_cache_dir)/fseventsd.seen"
+  _fa_g_v; seen="$_FA_G/fseventsd.seen"
   [ ! -f "$seen" ] || IFS= read -r was < "$seen"
   [ "$was" != "$at" ] || return 0
   mkdir -p "${seen%/*}" 2>/dev/null
@@ -658,9 +710,11 @@ _fa_fseventsd() {
 
 fleet_alerts_write() {
   local f cur prev="" now trace line row id sev su co va si ac he ta de out="" ids="|" carry=0 pid act="|" said=""
-  f=$(fleet_alerts_file)
-  mkdir -p "${f%/*}" 2>/dev/null
-  now=${FLEET_ALERTS_NOW:-$(fleet_now)}
+  local _FA_PASS_G=''
+  _fa_paths_v; f=$_FA_F; _FA_PASS_G=$_FA_G
+  [ -d "${f%/*}" ] || mkdir -p "${f%/*}" 2>/dev/null
+  # shellcheck disable=SC2154  # _fv_now: _fleet_now_v (fleet-daemon-lib.sh) leaves it
+  if [ -n "${FLEET_ALERTS_NOW:-}" ]; then now=$FLEET_ALERTS_NOW; else _fleet_now_v; now=$_fv_now; fi
   trace="${FLEET_ALERTS_TRACE:-1800}"
   cur=$(fleet_alerts_compute "$@")
   _fa_entry_hostkey
@@ -685,7 +739,12 @@ fleet_alerts_write() {
       done <<< "$prev"
     fi
     ids="$ids$id|"
-    out="$out$(_fa_json "$id$_FA_US$sev$_FA_US$su$_FA_US$co$_FA_US$va$_FA_US$si$_FA_US$ac$_FA_US$he$_FA_US$ta$_FA_US$de")"$'\n'
+    # _fa_json's line, built here (a `$(…)` a row): the fields are already split
+    case "$si" in ''|*[!0-9]*) si=0 ;; esac
+    case "$he" in ''|*[!0-9]*) he=0 ;; esac
+    printf -v line '{"id":"%s","severity":"%s","subject":"%s","condition":"%s","value":"%s","since":%s,"action":"%s","healed_at":%s,"target":"%s","detail":"%s"}' \
+      "$id" "$sev" "$su" "$co" "$va" "$si" "$ac" "$he" "$ta" "$de"
+    out="$out$line"$'\n'
     case "$sev:$id:$act" in
       alarm:ev-*|warning:ev-*) ;;
       # a machine row's message is its detail, tagged so the greying amends it (T899)

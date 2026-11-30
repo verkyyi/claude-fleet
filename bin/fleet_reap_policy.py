@@ -35,6 +35,8 @@ CLI (the shell side's one parser — never a second copy):
     fleet_reap_policy.py merged-grace <policy>   seconds, or `keep` / `other` / ``
     fleet_reap_policy.py idle-owned <policy> [--now N]   exit 0 when a finished
                                            session is the idle reaper's to close
+    fleet_reap_policy.py idle-owned-each <policy>...     the same for each: a `y` / `n`
+                                           line a policy, then `ok`
     fleet_reap_policy.py origin [--agent-def N] [--origin K] [--origin-wid W]
                                 [--test-identity 1] [--stamp O]   the origin word
     fleet_reap_policy.py origin-default <origin> [--kind issue|task|scratch|loop]
@@ -576,6 +578,18 @@ def main(argv):
     if cmd == "idle-owned":
         now = int(args[args.index("--now") + 1]) if "--now" in args else None
         return 0 if idle_owned(args[0] if args else "", now) else 1
+    if cmd == "idle-owned-each":
+        # one `y` / `n` line per policy, then `ok`: idle-owned for each (anything
+        # that would not exit 0 there is `n`) — the reopen tick asks a fleet's
+        # policies in ONE process (bin/fleet-cfg-restart.sh)
+        out = []
+        for pol in args:
+            try:
+                out.append("y" if idle_owned(pol) else "n")
+            except Exception:
+                out.append("n")
+        sys.stdout.write("".join(x + "\n" for x in out) + "ok\n")
+        return 0
     if cmd in ("origin", "origin-default", "effective"):
         kv, pos, i = {}, [], 0
         while i < len(args):

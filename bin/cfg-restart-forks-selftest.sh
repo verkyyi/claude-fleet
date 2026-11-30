@@ -88,6 +88,14 @@ W_REMOTE=$(mk faraway done bbbbbbbbbbbb v1 @hub 1)
 W_HELD=$(mk held done bbbbbbbbbbbb v1 @fleet_id "$FH")
 W_TRIED=$(mk tried done bbbbbbbbbbbb v1 @cfg_restart_ts "$NOW")
 W_REAP=$(mk reaper done bbbbbbbbbbbb v1 @reap_policy done:10m)
+# …more policies: the default every new task carries · a time already reached · one
+# still ahead · keep · a value the one scan cannot carry (it holds the separator: the
+# tick leaves it to the judge, whose own `|`-split read takes its first word)
+W_RIDLE=$(mk idler done bbbbbbbbbbbb v1 @reap_policy idle:2h)
+W_RAT=$(mk timed done bbbbbbbbbbbb v1 @reap_policy at:2020-01-01T00:00:00Z @cfg_restart_ts "$NOW")
+W_RLATER=$(mk later done bbbbbbbbbbbb v1 @reap_policy at:2099-01-01T00:00:00Z @cfg_restart_ts "$NOW")
+W_RKEEP=$(mk keeper done bbbbbbbbbbbb v1 @reap_policy keep @cfg_restart_ts "$NOW")
+W_RODD=$(mk 'odd|name' done bbbbbbbbbbbb v1 @reap_policy 'done|x' @cfg_restart_ts "$NOW")
 W_BROKE=$(mk broke done bbbbbbbbbbbb v1 @fleet_id "$FB")
 W_IDLE=$(mk idle done bbbbbbbbbbbb v1)
 W_CDX=$(mk cdx done bbbbbbbbbbbb v2 @cc_agent codex)
@@ -124,6 +132,7 @@ reset() {
   for w in $(T list-windows -t "=$S" -F '#{window_id}'); do T set-option -wu -t "$w" @human_hold_reopen 2>/dev/null; done
   T set-option -wu -t "$W_LOOPY" @loop 2>/dev/null
   T set-option -w -t "$W_TRIED" @cfg_restart_ts "$NOW"
+  for w in "$W_RAT" "$W_RLATER" "$W_RKEEP" "$W_RODD"; do T set-option -w -t "$w" @cfg_restart_ts "$NOW"; done
   ledger; : > "$MLOG"; : > "$LOG"; : > "$ATT"
 }
 waitlog() { local _n; for _n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -s "$MLOG" ] && return 0; sleep 0.2; done; return 1; }
@@ -189,14 +198,19 @@ want_list=$(printf '%s\t%s\t%s\t%s\n' \
   "$S" "$W_HELD" held held:day \
   "$S" "$W_TRIED" tried reopen \
   "$S" "$W_REAP" reaper reap \
+  "$S" "$W_RIDLE" idler reap \
+  "$S" "$W_RAT" timed reap \
+  "$S" "$W_RLATER" later reopen \
+  "$S" "$W_RKEEP" keeper reopen \
+  "$S" "$W_RODD" 'odd|name' reap \
   "$S" "$W_BROKE" broke reopen \
   "$S" "$W_IDLE" idle reopen \
   "$S" "$W_CDX" cdx reopen \
   "$S" "$W_LOOPY" loopy looping \
   "$S" "$W_HUMAN" scanning human)
 st_eq "A: --list — every stale window and the judge's own word for it" "$want_list" "$(sect list)"
-st_eq "A: --count" "15" "$(sect count)"
-st_eq "A: --counts — 配置旧 · 待换新 · 会坏" "13 1 1" "$(sect counts)"
+st_eq "A: --count" "20" "$(sect count)"
+st_eq "A: --counts — 配置旧 · 待换新 · 会坏" "18 1 1" "$(sect counts)"
 want_dry="reopen: $S:broke ($W_BROKE) onto the current configuration
 later: $S:idle ($W_IDLE) — 1 reopen(s) per fleet per tick
 later: $S:cdx ($W_CDX) — 1 reopen(s) per fleet per tick"
@@ -240,7 +254,7 @@ count() {   # <prefilter> → commands one quiet tick ran
 LAPSED='kind=wakeup next=1 ttl=0'
 reset
 for w in "$W_IDLE" "$W_CDX" "$W_REAP" "$W_BROKE"; do T set-option -w -t "$w" @cfg_restart_ts "$NOW"; done
-for w in "$W_IDLE" "$W_REAP" "$W_BROKE" "$W_HELD" "$W_TRIED" "$W_LOOPY" "$W_HUMAN"; do T set-option -w -t "$w" @loop "$LAPSED"; done
+for w in "$W_IDLE" "$W_REAP" "$W_BROKE" "$W_HELD" "$W_TRIED" "$W_LOOPY" "$W_HUMAN" "$W_RLATER" "$W_RKEEP" "$W_RODD"; do T set-option -w -t "$w" @loop "$LAPSED"; done
 T set-option -w -t "$W_HUMAN" @human_wait off
 small=$(count 1); small_off=$(count 0)
 i=0
@@ -251,17 +265,37 @@ while [ "$i" -lt 10 ]; do
   i=$((i + 1))
 done
 big=$(count 1)
-printf 'budget: a quiet tick ran %s commands at 15 stale windows, %s at 35 (forced off, at 15: %s)\n' \
+printf 'budget: a quiet tick ran %s commands at 20 stale windows, %s at 40 (forced off, at 20: %s)\n' \
   "$small" "$big" "$small_off"
-[ "$big" -le 8 ] || st_fail "C: a quiet tick at 35 stale windows ran $big commands (budget 8): $(LC_ALL=C sort "$WORK/cnt.log" | uniq -c | tr '\n' ' ')"
+[ "$big" -le 9 ] || st_fail "C: a quiet tick at 40 stale windows ran $big commands (budget 9): $(LC_ALL=C sort "$WORK/cnt.log" | uniq -c | tr '\n' ' ')"
 [ "$big" -le "$small" ] || st_fail "C: 20 more stale windows added $((big - small)) commands to a quiet tick — the cost is per window again"
 [ "$small_off" -gt $((small + 13)) ] || st_fail "C: forced off, the tick should judge every stale window (got $small_off against $small) — is FLEET_CFG_RESTART_PREFILTER=0 still the old road?"
-st_eq "C: …and at 35 the count is still every stale window" "35" "$(run --count)"
+st_eq "C: …and at 40 the count is still every stale window" "40" "$(run --count)"
+# a finished session its own @reap_policy hands to the idle reaper (every new task:
+# idle:2h) — never tried, not reopened today, no @loop: the judge's `reap`, said for
+# all of them by ONE fleet_reap_policy.py, not one a window
+i=0
+while [ "$i" -lt 10 ]; do mk "r$i" done bbbbbbbbbbbb v1 @reap_policy "idle:$((i + 1))h" >/dev/null; i=$((i + 1)); done
+reaps=$(count 1); reaps_off=$(count 0)
+printf 'budget: +10 finished windows the idle reaper owns: %s commands (forced off: %s)\n' "$reaps" "$reaps_off"
+[ "$reaps" -le "$big" ] || st_fail "C: 10 finished windows with an idle-owned @reap_policy added $((reaps - big)) commands to a quiet tick — a judge a window is back"
+[ "$reaps_off" -ge $((reaps + 20)) ] || st_fail "C: forced off, those ten should each be judged (got $reaps_off against $reaps)"
+st_eq "C: …and --list still says the judge's word for each" 10 "$(run --list | grep -c "	r[0-9]	reap$")"
+for w in $(T list-windows -t "=$S" -F '#{window_id} #{window_name}' | awk '$2 ~ /^r[0-9]$/ { print $1 }'); do T kill-window -t "$w"; done
+# the true count of that quiet tick: every process, subshells included
+if st_proc_count 5 env FLEET_CFG_RESTART_MIGRATE="$FAKE" bash "$TICK" --quiet -- "$S"; then
+  printf 'budget: one quiet tick over 40 stale windows is %s processes, subshells included\n' "$ST_PROCS"
+  if st_proc_quiet; then
+    [ "$ST_PROCS" -le 20 ] || st_fail "C: one quiet tick is $ST_PROCS processes (budget 20)"
+  else
+    printf 'note C: the host is busy — the count is reported, not asserted\n'
+  fi
+fi
 # …but a reopened-today window with NO @loop is the judge's again: its transcript may hold one
 mk hx done bbbbbbbbbbbb v1 @fleet_id cccccccc-3333-4333-8333-000000000099 >/dev/null
 printf '%s cccccccc-3333-4333-8333-000000000099\n' "$NOW" >> "$LEDGER"
 more=$(count 1)
 [ "$more" -gt "$big" ] || st_fail "C: a reopened-today window with no @loop was not handed to the judge ($more commands against $big) — its transcript's Loop would never be marked"
-st_ok "C: no command per stale window; a quiet tick ≤ 8"
+st_ok "C: no command per stale window; a quiet tick ≤ 9"
 
 st_done "cfg-restart forks"

@@ -27,7 +27,19 @@
 #   D. open     — the process table unreadable, a row the scan cannot read, an awk
 #                 that dies: no window is called quiet, and the tick is the old one's.
 #   E. budget   — 50 more quiet idle windows add ≤ 2 commands to a tick (the shared
-#                 counter, st_exec_counter in bin/selftest-lib.sh).
+#                 counter, st_exec_counter in bin/selftest-lib.sh), and 20 more that
+#                 carry a Loop mark — lapsed on a `done` one, pending on a `looping`
+#                 one — add none either; the TRUE process count (st_proc_count: the
+#                 subshells too) of that tick is ≤ 35 on a quiet host.
+#   F. serve    — `--serve <window|pane>` (what fleet_task_notify.py settle asks
+#                 every 5 s) answers each ask with fleet_window_reeval's own exit
+#                 status and words and leaves its writes, for every fixture window,
+#                 with the pre-filter on and off; an ask that changes nothing costs
+#                 no probe.
+# A window with a Loop mark is quiet only when its state already says what the
+# probes would (B: `looping` + `loop` with a pending Loop, `done` with a lapsed one);
+# a Loop that ended or a job beside it is asked, and so is every marked window when
+# the one batch read of the marks (fleet_loop_mark.py windows) fails (D).
 #
 # Real tmux on an isolated socket (the -S shim), a fake `claude`. Exit 0 = pass.
 set -uo pipefail
@@ -72,6 +84,12 @@ fmt=$(grep -E "^(BASE|WIDE)_FMT=" "$TICK")
 for o in '#{@claude_state}' '#{@claude_wait}' '#{@human_wait}' '#{pane_pid}' '#{@cc_agent}' '#{==:#{@loop}#{@handoff_manifest},}'; do
   st_has "A: the tick's scan carries $o" "$fmt" "$o"
 done
+# the Loop marks are judged by fleet_window_loop's own implementation, off the same two options
+st_has "A: the tick reads every window's Loop with fleet_loop_mark.py windows" "$(grep -c 'fleet_loop_mark.py" windows "\$1"' "$TICK")" 2
+lm=$(awk '/^def windows\(/ { on = 1 } on { print } on && /^    return out/ { exit }' "$BIN/fleet_loop_mark.py")
+st_has "A: …which judges with status(), as window() does" "$lm" 'status(value, manifest, now)'
+st_has "A: …off the same two options, split the same way" "$lm" "#{@loop}\\t#{@handoff_manifest}"
+st_has "A: window() still reads them so" "$(awk '/^def window\(/ { on = 1 } on { print } on && /^    return status/ { exit }' "$BIN/fleet_loop_mark.py")" "'#{@loop}\\t#{@handoff_manifest}'"
 st_has "A: the tick asks the adapter table which agents keep a native inventory" \
   "$(grep -c 'fleet_agent_get "$(fleet_agent_or_default "$1" 2>/dev/null)" bg_probe' "$TICK")" 1
 st_ok "A: the probes read what the pre-filter was derived from; their patterns are its own"
@@ -148,7 +166,10 @@ HO=$(win browseroff browser)
 BG=$(win bg bg);        TL=$(win tool tool call);   PR=$(win probing tool probe)
 LP=$(win loop);         HR=$(win report);           HB=$(win browser browser)
 CW=$(win stale);        CX=$(win native);           WK=$(win working);   LR=$(win screenloop)
-ALL="$Q1 $Q2 $Q3 $HO $BG $TL $PR $LP $HR $HB $CW $CX $WK $LR"
+# Loop marks: pending on a `looping` one · lapsed on a `done` one · ended under a
+# `looping` one · pending beside a Bash-tool job
+LL=$(win looploop);     LX=$(win lapsed);           LE=$(win loopended); LB=$(win loopjob bg)
+ALL="$Q1 $Q2 $Q3 $HO $BG $TL $PR $LP $HR $HB $CW $CX $WK $LR $LL $LX $LE $LB"
 NOW=$(date +%s)
 stamp() {   # the fixture's stamps, as a Stop left them
   local w
@@ -163,10 +184,17 @@ stamp() {   # the fixture's stamps, as a Stop left them
   tf set-option -w -t "$CX" @cc_agent codex
   tf set-option -w -t "$WK" @claude_state working
   tf set-option -w -t "$LR" @claude_state looping
+  tf set-option -w -t "$LL" @claude_state looping \; set-option -w -t "$LL" @claude_wait loop \; \
+     set-option -w -t "$LL" @loop "kind=wakeup next=$((NOW + 900)) ttl=900"
+  tf set-option -w -t "$LX" @loop 'kind=wakeup next=1 ttl=0'
+  tf set-option -w -t "$LE" @claude_state looping \; set-option -w -t "$LE" @claude_wait loop \; \
+     set-option -w -t "$LE" @loop 'kind=wakeup next=1 ttl=0'
+  tf set-option -w -t "$LB" @claude_state looping \; set-option -w -t "$LB" @claude_wait loop \; \
+     set-option -w -t "$LB" @loop "kind=wakeup next=$((NOW + 900)) ttl=900"
 }
 stamp
 for _ in $(seq 1 60); do
-  [ "$(pgrep -f "snapshot-$MARK" | grep -c .)" -ge 1 ] && [ "$(pgrep -f "$MARK/ms-playwright" | grep -c .)" -ge 2 ] \
+  [ "$(pgrep -f "snapshot-$MARK" | grep -c .)" -ge 2 ] && [ "$(pgrep -f "$MARK/ms-playwright" | grep -c .)" -ge 2 ] \
     && [ "$(pgrep -f "$WORK/fbin/fleet-mcp.py" | grep -c .)" -ge 4 ] && break
   sleep 0.1
 done
@@ -176,7 +204,7 @@ mark() { printf '%s\n' "$MARKS" | sed -n "s/^mark: $SESS:$1 //p"; }
 
 # --- B. superset --------------------------------------------------------------------
 MARKS=$(tick --marks -- "$SESS")
-st_eq "B: --marks counts the idle windows and changes none" "changed=0 windows=12 fleets=1" "$(printf '%s\n' "$MARKS" | tail -1)"
+st_eq "B: --marks counts the idle windows and changes none" "changed=0 windows=16 fleets=1" "$(printf '%s\n' "$MARKS" | tail -1)"
 census
 # shellcheck source=/dev/null
 . "$LIB"
@@ -185,7 +213,10 @@ want() {   # <win> <the real probes' answer> <the mark>
   local real
   real=$(fleet_window_wait "$SESS" "$1" 2>/dev/null) || real=''
   st_eq "B: fleet_window_wait on $2's window" "$3" "$real"
-  [ -z "$real" ] || st_eq "B: a window the probes answer for ($real) is asked" ask "$(mark "$1")"
+  # the rule itself: whatever the re-ask would CHANGE is asked (dry: nothing is written)
+  if fleet_window_reeval "$SESS" "$1" 1 >/dev/null 2>&1; then
+    st_eq "B: $2 — the re-ask would change it, so it is asked" ask "$(mark "$1")"
+  fi
   st_eq "B: $2's mark" "$4" "$(mark "$1")"
 }
 want "$Q1" 'a plain idle window' '' quiet
@@ -199,12 +230,16 @@ want "$LP" 'a pending Loop' loop ask
 want "$HR" 'a report for a person' human ask
 want "$HB" 'a Playwright browser' human ask
 want "$CW" 'a stale @claude_wait (it must be cleared)' '' ask
+want "$LL" 'a looping window whose Loop is pending (as it says)' loop quiet
+want "$LX" 'a done window whose Loop mark lapsed (as it says)' '' quiet
+want "$LE" 'a looping window whose Loop ended (it must turn done)' '' ask
+want "$LB" 'a looping window with a job beside its Loop' loop,bg ask
 st_eq "B: a native-probe agent is always asked" ask "$(mark "$CX")"
 st_eq "B: a working window is no candidate" '' "$(mark "$WK")"
 st_eq "B: a reasonless looping is no candidate" '' "$(mark "$LR")"
-st_eq "B: with the pre-filter off every idle window is asked" 12 \
+st_eq "B: with the pre-filter off every idle window is asked" 16 \
   "$(FLEET_WAIT_REEVAL_PREFILTER=0 tick --marks -- "$SESS" | grep -c ' ask$')"
-st_ok "B: every window the real probes answer for is asked; 4 quiet ones are not"
+st_ok "B: every window the re-ask would change is asked; the 6 that are as they should be are not"
 
 # --- C. the same tick, on and off ---------------------------------------------------
 snap() { local w; for w in $ALL; do tf display-message -p -t "$w" '#{window_id} #{@claude_state}|#{@claude_wait}|#{@claude_state_ts}'; done; }
@@ -213,12 +248,15 @@ on=$(tick -- "$SESS"); s_on=$(snap); l_on=$(cut -c9- "$LOGF")
 stamp; : > "$LOGF"
 off=$(FLEET_WAIT_REEVAL_PREFILTER=0 tick -- "$SESS"); s_off=$(snap); l_off=$(cut -c9- "$LOGF")
 st_eq "C: a tick prints the same with the pre-filter on and off" "$off" "$on"
-st_eq "C: …and it is the six changes of the fixture" "changed=6 windows=12 fleets=1" "$(printf '%s\n' "$on" | tail -1)"
+st_eq "C: …and it is the eight changes of the fixture" "changed=8 windows=16 fleets=1" "$(printf '%s\n' "$on" | tail -1)"
 st_has "C: the stale reason clears" "$on" "reeval: $SESS:$CW looping (children) -> done"
 st_has "C: the tool call holds" "$on" "reeval: $SESS:$TL done -> looping (tool)"
 st_eq "C: every window ends with the same state, reason and timestamp" "$s_off" "$s_on"
 st_eq "C: the same lines are logged" "$l_off" "$l_on"
-st_eq "C: six lines were logged" 6 "$(printf '%s\n' "$l_on" | grep -c 'via=reeval')"
+st_eq "C: eight lines were logged" 8 "$(printf '%s\n' "$l_on" | grep -c 'via=reeval')"
+st_has "C: the ended Loop turns done" "$on" "reeval: $SESS:$LE looping (loop) -> done"
+st_has "C: the job beside a Loop joins its reason" "$on" "reeval: $SESS:$LB looping (loop) -> looping (loop,bg)"
+st_eq "C: the pending Loop's window is exactly as it was" "$LL looping|loop|$NOW" "$(printf '%s\n' "$s_on" | grep "^$LL ")"
 st_eq "C: the job's window is held" "$BG looping|bg|$NOW" "$(printf '%s\n' "$s_on" | grep "^$BG ")"
 st_eq "C: a quiet window is exactly as it was" "$Q2 done||$NOW" "$(printf '%s\n' "$s_on" | grep "^$Q2 ")"
 st_ok "C: pre-filter on == off — output, log and every window's stamps"
@@ -228,7 +266,28 @@ stamp
 : > "$WORK/notadir"
 m=$(census; FLEET_PS_CACHE_DIR="$WORK/notadir" bash "$TICK" --marks -- "$SESS")
 st_eq "D: no process table ⇒ no window is called quiet" 0 "$(printf '%s\n' "$m" | grep -c ' quiet$')"
-st_eq "D: …and all twelve are asked" 12 "$(printf '%s\n' "$m" | grep -c ' ask$')"
+st_eq "D: …and all sixteen are asked" 16 "$(printf '%s\n' "$m" | grep -c ' ask$')"
+# the one read of the Loop marks fails: every marked window is asked, the unmarked quiet ones are not
+REAL_PY=$(command -v python3)
+mkdir -p "$WORK/nolm"
+cat > "$WORK/nolm/python3" <<SH
+#!/bin/sh
+case " \$* " in *"fleet_loop_mark.py windows "*) exit 1 ;; esac
+exec "$REAL_PY" "\$@"
+SH
+chmod +x "$WORK/nolm/python3"
+m=$(census; PATH="$WORK/nolm:$PATH" bash "$TICK" --marks -- "$SESS")
+MARKS=$m
+st_eq "D: no Loop batch ⇒ the pending Loop's window is asked" ask "$(mark "$LL")"
+st_eq "D: …and the lapsed one" ask "$(mark "$LX")"
+st_eq "D: …an unmarked quiet window is still quiet" quiet "$(mark "$Q2")"
+cat > "$WORK/nolm/python3" <<SH
+#!/bin/sh
+case " \$* " in *"fleet_loop_mark.py windows "*) echo "L $LL none"; echo "L $LX active"; exit 0 ;; esac
+exec "$REAL_PY" "\$@"
+SH
+m=$(census; PATH="$WORK/nolm:$PATH" bash "$TICK" --marks -- "$SESS"); MARKS=$m
+st_eq "D: a batch that did not finish (no ok line) is no answer" "ask ask" "$(mark "$LL") $(mark "$LX")"
 # a tmux whose list-windows carries a row the scan cannot read
 mkdir -p "$WORK/junk"
 cat > "$WORK/junk/tmux" <<SH
@@ -253,11 +312,55 @@ SH
 chmod +x "$WORK/noawk/awk"
 m=$(census; PATH="$WORK/noawk:$PATH" bash "$TICK" --marks -- "$SESS")
 st_eq "D: a join that did not finish ⇒ no window is called quiet" 0 "$(printf '%s\n' "$m" | grep -c ' quiet$')"
-st_ok "D: no process table, an unreadable row, a dead awk — every window is asked"
+st_ok "D: no process table, an unreadable row, a dead awk, a failed Loop batch — nothing is called quiet on a guess"
+
+# --- F. serve -----------------------------------------------------------------------
+serve_all() {   # [VAR=value] → one line a window: `<win> <rc>|<words>|<state>|<wait>|<ts>`, from a fresh fixture
+  local w a
+  stamp; census   # an ask moves its own window only: one fixture serves the pass
+  for w in $ALL; do
+    a=$(printf '\n' | env ${1:+"$1"} bash "$TICK" --serve "$w" -- "$SESS")
+    printf '%s %s|%s\n' "$w" "$(printf '%s' "$a" | tr '\t' '|')" "$(tf display-message -p -t "$w" '#{@claude_state}|#{@claude_wait}|#{@claude_state_ts}')"
+  done
+}
+bare_all() {    # the function itself, asked the way settle asked it before
+  local w out rc
+  stamp; census
+  for w in $ALL; do
+    out=$(bash -c '. "$1/fleet-lib.sh"; fleet_window_reeval "$2" "$3"' - "$BIN" "$SESS" "$w" 2>/dev/null); rc=$?
+    printf '%s %s|%s|%s\n' "$w" "$rc" "$out" "$(tf display-message -p -t "$w" '#{@claude_state}|#{@claude_wait}|#{@claude_state_ts}')"
+  done
+}
+b=$(bare_all)
+st_eq "F: --serve answers and leaves what fleet_window_reeval does, window for window" "$b" "$(serve_all)"
+st_eq "F: …with the pre-filter off too" "$b" "$(serve_all FLEET_WAIT_REEVAL_PREFILTER=0)"
+st_has "F: the fixture's ended Loop is among the answers" "$b" "$LE 0|looping (loop) -> done|done||$NOW"
+st_has "F: …and a window that is not idle answers 1" "$b" "$WK 1||working||$NOW"
+# one shell, many asks: the first changes it, the next two find nothing to change
+stamp; census
+st_eq "F: three asks of one shell are three answers" "0	looping (loop) -> done
+1	
+1	" "$(printf '\n\n\n' | bash "$TICK" --serve "$LE" -- "$SESS")"
+# a pane id, as settle hands it over
+stamp; census
+pn=$(tf display-message -p -t "$LE" '#{pane_id}')
+st_eq "F: a pane is asked like its window" "0	looping (loop) -> done" "$(printf '\n' | bash "$TICK" --serve "$pn" -- "$SESS")"
+st_eq "F: …and it is written" "done|" "$(tf display-message -p -t "$LE" '#{@claude_state}|#{@claude_wait}')"
+# an ask that changes nothing runs no probe: the Loop batch, the table, the join — no python walk, no date
+stamp; census
+: > "$WORK/cnt-serve.log"
+st_exec_counter "$WORK/cnt-s"
+printf '\n\n' | CNT_LOG="$WORK/cnt-serve.log" CNT_DIR="$WORK/cnt-s" PATH="$WORK/cnt-s:$PATH" bash "$TICK" --serve "$LL" -- "$SESS" > "$WORK/serve.out"
+st_eq "F: two quiet asks answer 1 twice" "1	
+1	" "$(cat "$WORK/serve.out")"
+st_eq "F: …with no probe behind them (no fleet_worker_life.py, no date, no ps of their own)" 0 \
+  "$(grep -c -E '^(date|ps)$' "$WORK/cnt-serve.log")"
+stamp
+st_ok "F: --serve is fleet_window_reeval — its status, its words, its writes — for all 18 windows"
 
 # --- E. the fork budget -------------------------------------------------------------
 # The reason windows go: what is left is the cost of QUIET windows alone.
-for w in $BG $TL $PR $LP $HR $HB $CW $CX $WK $LR; do tf kill-window -t "$w"; done
+for w in $BG $TL $PR $LP $HR $HB $CW $CX $WK $LR $LL $LX $LE $LB; do tf kill-window -t "$w"; done
 CNT="$WORK/cnt"; st_exec_counter "$CNT"
 execs() {   # [VAR=value] → how many commands one whole tick ran (see st_exec_counter:
             # an exec through PATH — a $(…) subshell of builtins forks unseen)
@@ -288,6 +391,32 @@ st_eq "E: the big tick saw every quiet window" "changed=0 windows=54 fleets=1" "
 [ "$small_off" -ge $((small + 4 * 8)) ] || st_fail "E: the counter no longer sees the probes ($small_off commands with the pre-filter off at 4 windows, $small on)"
 # PF_BUDGET_BEFORE=1 (by hand, ~12 s): the same 54 windows with the pre-filter off.
 [ -z "${PF_BUDGET_BEFORE:-}" ] || printf 'note E: pre-filter off at 54 quiet windows: %s commands\n' "$(execs FLEET_WAIT_REEVAL_PREFILTER=0)"
+# …and 20 that carry a Loop mark and are as they should be: one batch read for all
+mk=()
+for w in $(tf list-windows -t "$SESS" -F '#{window_id} #{window_name}' | awk '$2 ~ /^q[0-9]$/ { print $1 }'); do
+  mk+=(set-option -w -t "$w" @loop 'kind=wakeup next=1 ttl=0' ';')
+done
+for w in $(tf list-windows -t "$SESS" -F '#{window_id} #{window_name}' | awk '$2 ~ /^q1[0-9]$/ { print $1 }'); do
+  mk+=(set-option -w -t "$w" @claude_state looping ';' set-option -w -t "$w" @claude_wait loop ';' \
+       set-option -w -t "$w" @loop "kind=wakeup next=$((NOW + 3600)) ttl=3600" ';')
+done
+tf ${mk[@]+"${mk[@]}"} display-message -p ok >/dev/null || st_fail "E: fixture Loop marks"
+loops=$(execs)
+st_eq "E: the tick saw the same windows, changed none" "changed=0 windows=54 fleets=1" "$(cat "$WORK/counted")"
+[ "$loops" -le $((big + 3)) ] || st_fail "E: 20 windows with a Loop mark cost $((loops - big)) more commands ($big → $loops): a probe per marked window is back" \
+  "$(sort "$WORK/cnt.log" | uniq -c | sort -rn | head -8)"
+loops_off=$(execs FLEET_WAIT_REEVAL_PREFILTER=0)
+[ "$loops_off" -ge $((loops + 20 * 8)) ] || st_fail "E: the counter no longer sees the marked windows' probes ($loops_off commands with the pre-filter off, $loops on)"
+# the true count: every process the tick made, subshells included
+census
+if st_proc_count 5 bash "$TICK" --quiet -- "$SESS"; then
+  printf 'budget E: one tick over 54 idle windows (20 with a Loop mark) is %s processes, subshells included\n' "$ST_PROCS"
+  if st_proc_quiet; then
+    [ "$ST_PROCS" -le 35 ] || st_fail "E: one tick over 54 quiet idle windows is $ST_PROCS processes (budget 35)"
+  else
+    printf 'note E: the host is busy — the count is reported, not asserted\n'
+  fi
+fi
 st_ok "E: fork budget — $big commands at 54 quiet windows ($small at 4; pre-filter off: $small_off at 4, $(( (small_off - small) / 4 )) a window)"
 
 printf 'fleet-wait-reeval-prefilter-selftest: all green\n'

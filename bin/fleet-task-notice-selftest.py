@@ -16,6 +16,7 @@ conf dir, fake Claude inbox (fleet-agent-deliver-selftest.py's Rig); no hub.
 """
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import unittest
@@ -215,6 +216,39 @@ class TaskNotice(unittest.TestCase):
         self.assertEqual([(e["state"], e["summary"]) for e in evs], [("done", "后台跑完了，全部完成")])
 
     def test_settle_after_a_stale_looping_stop(self):
+        self.settle_after_a_stale_looping_stop({})
+
+    def test_settle_one_bash_an_ask(self):
+        # FLEET_TASK_NOTIFY_SERVE=0: a new bash per ask, as it was — the same outcome
+        self.settle_after_a_stale_looping_stop({"FLEET_TASK_NOTIFY_SERVE": "0"})
+
+    def test_settle_asks_one_serving_shell(self):
+        # a wait that HOLDS (a Loop still pending): every ask goes to the one
+        # `fleet-wait-reeval.sh --serve` shell — no bash sourcing the library per ask
+        import time
+        self.r.opt("@task", "T1482")
+        self.r.opt("@claude_state", "looping")
+        self.r.opt("@claude_wait", "loop")
+        self.r.opt("@loop", "kind=wakeup next=%d ttl=900" % (int(time.time()) + 900))
+        sock = self.r.tm("display-message", "-p", "#{socket_path}")
+        log = self.r.root / "bash.log"
+        shim = self.r.root / "shim"
+        shim.mkdir()
+        real = subprocess.run(["bash", "-c", "command -v bash"], capture_output=True, text=True).stdout.strip()
+        (shim / "bash").write_text('#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s"\nexec "%s" "$@"\n' % (log, real))
+        (shim / "bash").chmod(0o755)
+        env = dict(self.r.env, TMUX=sock + ",1,0", FLEET_TASK_NOTIFY_SETTLE="12",
+                   PATH=str(shim) + os.pathsep + self.r.env.get("PATH", os.environ["PATH"]))
+        self.run_cmd("python3", str(BIN / "fleet_task_notify.py"), "settle", "--pane", self.r.pane, env=env)
+        started = log.read_text().splitlines() if log.exists() else []
+        self.assertEqual(len([x for x in started if "fleet-wait-reeval.sh --serve" in x]), 1, started)
+        self.assertEqual([x for x in started if "fleet_window_reeval" in x], [], started)
+        # still held (the rig's own tool server may join the reason — the function's word)
+        held = self.r.tm("display-message", "-p", "-t", self.r.win, "#{@claude_state}|#{@claude_wait}")
+        self.assertTrue(held.startswith("looping|loop"), held)
+        self.assertEqual([e for e in self.ledger() if e.get("ev") == "turn"], [])
+
+    def settle_after_a_stale_looping_stop(self, more):
         # the Stop wrote `looping` on a wait that clears a moment later: settle
         # re-asks it, the re-ask writes `done`, its hook writes the turn
         import time
@@ -228,7 +262,7 @@ class TaskNotice(unittest.TestCase):
         (proj / (sid + ".jsonl")).write_text(json.dumps({"type": "assistant", "uuid": "u8",
             "message": {"content": [{"type": "text", "text": "等的任务跑完了"}]}}, ensure_ascii=False) + "\n")
         sock = self.r.tm("display-message", "-p", "#{socket_path}")
-        env = dict(self.r.env, HOME=str(home), TMUX=sock + ",1,0", FLEET_TASK_NOTIFY_SETTLE="30")
+        env = dict(self.r.env, HOME=str(home), TMUX=sock + ",1,0", FLEET_TASK_NOTIFY_SETTLE="30", **more)
         self.run_cmd("python3", str(BIN / "fleet_task_notify.py"), "settle", "--pane", self.r.pane, env=env)
         for _ in range(600):
             evs = [e for e in self.ledger() if e.get("ev") == "turn"]
