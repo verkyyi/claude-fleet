@@ -51,6 +51,25 @@
 # writes. An ask the pre-filter proves changes nothing is answered `1` without the
 # probes; every other one IS fleet_window_reeval. Nothing is logged or counted (the
 # function was called bare before too). Ends when stdin closes.
+#
+# FLEET_WAIT_REEVAL_BATCH — who answers the probes for the windows that ARE asked
+# (each cost 45–55 processes: a fresh look a probe a window):
+#   0 (default)  fleet_window_reeval, a window at a time — the pass above, unchanged
+#   1            ONE process a fleet (bin/fleet-wait-reeval-batch.py: one tmux read,
+#                one process table, the probes' own functions) answers every asked
+#                window: `same` costs nothing more, `change` runs the unchanged
+#                fleet_window_reeval with the reasons it gave (the function re-reads
+#                the state and issues every write, as before; `reap`: and asks its
+#                own reap proof of a native agent that reads busy), `old` — whatever
+#                that process cannot answer exactly, or no answer at all — is the row above
+#   report       both: the batch answers, the old path runs anyway and decides, and
+#                every window where the two differ is counted and logged
+# Counters: $FLEET_CONF_DIR/global/wait-reeval.held-report (would_skip = windows the
+# batch answered, did_work = windows where it and the old path disagreed, skipped /
+# ran = windows that did not / did go the old way), rewritten once a tick that asked
+# a window; a disagreement is one line `<epoch> tick=wait-reeval window=<id>
+# what=<names>` in $FLEET_CONF_DIR/logs/held-report.log (names only: changed · state
+# · wait · from). Not used inside tmux, for --window, --serve or --marks.
 set -uo pipefail
 # its own directory with no process when $0 is already what `cd … && pwd` prints
 # — absolute, no `//`, `/./`, `/../`: how the tick and launchd spell it
@@ -68,7 +87,7 @@ while [ $# -gt 0 ]; do
     --serve) SERVE=${2:-}; shift ;;
     --parent-of) PARENT_OF=1; [ "$#" -gt 1 ] && shift ;;
     --) shift; break ;;
-    -h|--help) sed -n '2,53p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,72p' "$0"; exit 0 ;;
     -*) printf 'fleet-wait-reeval: unknown option %s\n' "$1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -82,14 +101,17 @@ fi
 LOG="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/logs/reconcile.log"
 changed=0 windows=0 fleets=0
 
+said() {   # <sess> <win> <what fleet_window_reeval printed> — count, print + log a change
+  changed=$((changed + 1))
+  [ -n "$QUIET" ] || printf 'reeval: %s:%s %s\n' "$1" "$2" "$3"
+  [ -n "$DRY" ] || { mkdir -p "${LOG%/*}" 2>/dev/null
+    printf '%s  %-10s %s via=reeval\n' "$(date +%H:%M:%S)" "$1:$2" "$3" >> "$LOG" 2>/dev/null; }
+  return 0
+}
 one() {   # <sess> <win> — reeval one window, print + log a change
   local out
   out=$(fleet_window_reeval "$1" "$2" "$DRY") || return 1
-  changed=$((changed + 1))
-  [ -n "$QUIET" ] || printf 'reeval: %s:%s %s\n' "$1" "$2" "$out"
-  [ -n "$DRY" ] || { mkdir -p "${LOG%/*}" 2>/dev/null
-    printf '%s  %-10s %s via=reeval\n' "$(date +%H:%M:%S)" "$1:$2" "$out" >> "$LOG" 2>/dev/null; }
-  return 0
+  said "$1" "$2" "$out"
 }
 
 # compat-1v: 下一批删 — old Stop hooks may invoke it, but no other Task is read.
@@ -306,6 +328,176 @@ for sess in $sessions; do
 done
 windows=$n
 pf_join
+
+# --- the batch (see the header): FLEET_WAIT_REEVAL_BATCH = 1 | report -----------------
+WB=${FLEET_WAIT_REEVAL_BATCH:-0}
+case "$WB" in 1|report) ;; *) WB=0 ;; esac
+[ -z "$MARKS" ] && [ -z "${TMUX:-}" ] || WB=0
+if [ "$WB" != 0 ]; then
+  WB_TICK=wait-reeval
+  WB_PID='' WB_SESS='' WB_EPOCH='' WB_REL='' WB_KIND='' WB_NW='' WB_NOW='' WB_LINE='' WB_OUT=''
+  wb_ans=0 wb_diff=0 wb_skip=0 wb_ran=0 wb_last=''
+
+  # wb_open <sess> <first index> — start the fleet's one process and read its hello.
+  wb_open() {
+    local j=$2 wl='' k pid ep rel rest
+    wb_close
+    WB_SESS=$1
+    while [ "$j" -lt "$n" ] && [ "${C_SESS[j]}" = "$1" ]; do
+      [ "${C_ASK[j]}" = 0 ] || wl="$wl ${C_WID[j]}"
+      j=$((j + 1))
+    done
+    # shellcheck disable=SC2086  # window ids, one word each
+    exec 7< <(exec python3 "$BIN/fleet-wait-reeval-batch.py" serve --session "$1" \
+                --tool-wait "${FLEET_TOOL_WAIT:-1}" --human-wait "${FLEET_HUMAN_WAIT:-1}" \
+                --human-secs "${FLEET_HUMAN_WAIT_SECS:-1800}" -- $wl 2>/dev/null </dev/null) || return 1
+    WB_OPEN=1
+    IFS='|' read -r -t 30 -u 7 k pid ep rel rest || return 1
+    [ "$k" = H ] && [ "$rest" = . ] || return 1
+    case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+    case "$ep" in ''|*[!0-9]*) return 1 ;; esac
+    WB_PID=$pid; WB_EPOCH=$ep; WB_REL=$rel
+  }
+  WB_OPEN=''
+  # wb_close — the process ends by itself after its last answer; one we gave up on
+  # mid-way (it did not answer in time) is told to go.
+  wb_close() {
+    [ -n "$WB_OPEN" ] || return 0
+    [ -z "$WB_PID" ] || [ -z "${WB_GAVE_UP:-}" ] || kill -TERM "$WB_PID" 2>/dev/null
+    exec 7<&-
+    WB_OPEN='' WB_PID='' WB_GAVE_UP=''
+  }
+  # wb_read <win> → WB_KIND (same | change | reap | old; '' = no answer) WB_NW WB_NOW WB_LINE
+  wb_read() {
+    local k w rest
+    WB_KIND='' WB_NW='' WB_NOW='' WB_LINE=''
+    [ -n "$WB_PID" ] || return 1
+    if ! IFS='|' read -r -t 60 -u 7 k w WB_KIND WB_NW rest; then
+      WB_KIND=''; WB_GAVE_UP=1; wb_close; return 1
+    fi
+    case "$rest" in *'|.') rest=${rest%'|.'} ;; *) k='' ;; esac
+    if [ "$k" != V ] || [ "$w" != "$1" ]; then WB_KIND=''; WB_GAVE_UP=1; wb_close; return 1; fi
+    case "$WB_KIND" in same|change|reap|old) ;; *) WB_KIND=''; WB_GAVE_UP=1; wb_close; return 1 ;; esac
+    case "$WB_NW" in -|*[!a-z,]*) WB_NW='' ;; esac
+    WB_NOW=${rest%%'|'*}; WB_LINE=${rest#*'|'}   # neither holds a `|` (the batch asks the old way then)
+    return 0
+  }
+  wb_next() { [ -z "$WB_PID" ] || kill -USR1 "$WB_PID" 2>/dev/null || :; }
+  wb_again() { [ -n "$WB_PID" ] && kill -USR2 "$WB_PID" 2>/dev/null && wb_read "$1"; }
+  # the batch's reasons, said as fleet_window_wait says them
+  wb_wait() { [ -n "$WB_NW" ] || return 1; printf '%s\n' "$WB_NW"; }
+  # wb_given <sess> <win> — fleet_window_reeval itself, its one question answered by
+  # the batch: the state is re-read, every write is the function's own.
+  wb_given() {
+    local out
+    out=$(fleet_window_wait() { wb_wait; }
+          fleet_window_reeval "$1" "$2" "$DRY") || return 1
+    said "$1" "$2" "$out"
+  }
+  # wb_old <sess> <win> — one(), keeping what the function said in WB_OUT (rc 1: nothing)
+  wb_old() {
+    WB_OUT=$(fleet_window_reeval "$1" "$2" "$DRY") || { WB_OUT=''; return 1; }
+    said "$1" "$2" "$WB_OUT"
+  }
+  # wb_differs <old rc> [again] → WB_WHAT: how the batch's answer differs from what
+  # the old path did ('' = it does not) — names only. The batch's target is where
+  # its change ends, or the state as it stands; the old path's is what it wrote.
+  # `again`: the batch was asked once more after the old path ran, so it agrees
+  # when it now finds (or would make) the window what the old path left.
+  wb_differs() {
+    local bt ot
+    WB_WHAT=''
+    if [ "$WB_KIND" = change ]; then bt=${WB_LINE#* -> }; else bt=$WB_NOW; fi
+    if [ "$1" != 0 ]; then                 # the old path changed nothing
+      [ "$WB_KIND" = same ] || WB_WHAT=changed
+      return 0
+    fi
+    ot=${WB_OUT#* -> }
+    if [ -n "${2:-}" ]; then [ "$bt" != "$ot" ] || return 0
+    else
+      [ "$WB_KIND" = change ] || { WB_WHAT=changed; return 0; }
+      [ "$WB_LINE" != "$WB_OUT" ] || return 0
+    fi
+    [ "${bt%% *}" = "${ot%% *}" ] || WB_WHAT=state
+    [ "${bt#* }" = "${ot#* }" ] || WB_WHAT="${WB_WHAT:+$WB_WHAT,}wait"
+    [ -n "$WB_WHAT" ] || WB_WHAT=from
+    return 0
+  }
+  # wb_note <win> <names> — one line, names only, in a log that stays bounded
+  wb_note() {
+    local f="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/logs/held-report.log" sz
+    wb_diff=$((wb_diff + 1)); wb_last=$1
+    mkdir -p "${f%/*}" 2>/dev/null || return 0
+    printf '%s tick=%s window=%s what=%s\n' "${WB_EPOCH:-$(date +%s)}" "$WB_TICK" "$1" "$2" >> "$f" 2>/dev/null || return 0
+    sz=$(wc -c < "$f" 2>/dev/null) || return 0
+    if [ "${sz:-0}" -gt 262144 ]; then
+      tail -c 131072 "$f" 2>/dev/null | sed 1d > "$f.$$" 2>/dev/null && mv -f "$f.$$" "$f" 2>/dev/null || rm -f "$f.$$" 2>/dev/null
+    fi
+  }
+  # wb_count — the counters, added to and rewritten by one rename
+  wb_count() {
+    local f="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/global/$WB_TICK.held-report" k v w
+    local ws=0 dw=0 sk=0 rn=0 first='' ldw='' now=${WB_EPOCH:-}
+    [ $((wb_ans + wb_ran)) -gt 0 ] || return 0
+    [ -n "$now" ] || now=$(date +%s)
+    if [ -f "$f" ]; then
+      while read -r k v w; do
+        case "$v" in ''|*[!0-9]*) continue ;; esac
+        case "$k" in
+          would_skip) ws=$v ;; did_work) dw=$v ;; skipped) sk=$v ;; ran) rn=$v ;; first) first=$v ;;
+          last_did_work) case "$w" in @*) ldw="$v $w" ;; esac ;;
+        esac
+      done < "$f" 2>/dev/null
+    fi
+    [ -z "$wb_last" ] || ldw="$now $wb_last"
+    mkdir -p "${f%/*}" 2>/dev/null || return 0
+    {
+      printf 'would_skip %s\ndid_work %s\nskipped %s\nran %s\n' \
+        "$((ws + wb_ans))" "$((dw + wb_diff))" "$((sk + wb_skip))" "$((rn + wb_ran))"
+      printf 'first %s\nlast %s\n' "${first:-$now}" "$now"
+      [ -z "$ldw" ] || printf 'last_did_work %s\n' "$ldw"
+      printf 'release %s\n' "${WB_REL:-unknown}"
+    } > "$f.$$" 2>/dev/null && mv -f "$f.$$" "$f" 2>/dev/null || rm -f "$f.$$" 2>/dev/null
+    return 0
+  }
+
+  i=0
+  while [ "$i" -lt "$n" ]; do
+    if [ "${C_ASK[i]}" != 0 ]; then
+      s=${C_SESS[i]}; w=${C_WID[i]}
+      [ "$s" = "$WB_SESS" ] || wb_open "$s" "$i" || { WB_GAVE_UP=1; wb_close; }
+      wb_read "$w" || :
+      if [ "$WB" = 1 ]; then
+        case "$WB_KIND" in
+          same)   wb_ans=$((wb_ans + 1)); wb_skip=$((wb_skip + 1)) ;;
+          change) wb_ans=$((wb_ans + 1)); wb_skip=$((wb_skip + 1)); wb_given "$s" "$w" || : ;;
+          reap)   wb_ran=$((wb_ran + 1)); wb_given "$s" "$w" || : ;;
+          *)      wb_ran=$((wb_ran + 1)); one "$s" "$w" || : ;;
+        esac
+      else
+        wb_ran=$((wb_ran + 1))
+        wb_old "$s" "$w"; orc=$?
+        case "$WB_KIND" in
+          same|change)
+            wb_ans=$((wb_ans + 1))
+            wb_differs "$orc"
+            # a difference may be the second between the two looks: ask the batch
+            # once more, off fresh reads, before calling it one
+            if [ -n "$WB_WHAT" ] && wb_again "$w"; then
+              case "$WB_KIND" in same|change) wb_differs "$orc" again ;; *) WB_WHAT='' ;; esac
+            fi
+            [ -z "$WB_WHAT" ] || wb_note "$w" "$WB_WHAT" ;;
+        esac
+      fi
+      wb_next
+    fi
+    i=$((i + 1))
+  done
+  wb_close
+  wb_count
+  printf 'changed=%s windows=%s fleets=%s\n' "$changed" "$windows" "$fleets"
+  exit 0
+fi
 
 i=0
 while [ "$i" -lt "$n" ]; do
