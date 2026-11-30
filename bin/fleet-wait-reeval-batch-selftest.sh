@@ -190,6 +190,10 @@ except subprocess.TimeoutExpired:
 sys.exit(rc)
 PYEOF
 capped() { "$REAL_PY" "$WORK/capped.py" "$@"; }
+# The cap counts every process of this login, a neighbour's too: on a runner that
+# hosts several jobs under one account a tight one starves the tick of forks (a
+# shared CI node did exactly that at 600). 3000 still stops a runaway.
+CAP=3000
 
 # A fleet MCP server as fleet_window_tool_busy finds it (python + …/fleet-mcp.py):
 # `call` runs one call as its child, `idle` has none, `probe`'s child is --probe.
@@ -363,7 +367,7 @@ tick() {
   [ "$#" = 0 ] || shift
   census
   env ${ev[@]+"${ev[@]}"} PATH="$d/log:$d/path:$PATH" FLEET_CONF_DIR="$d/conf" \
-    "$REAL_PY" "$WORK/capped.py" 120 600 bash "$TICK" "$@" -- "$SESS" > "$d/out" 2> "$d/err"
+    "$REAL_PY" "$WORK/capped.py" 120 "$CAP" bash "$TICK" "$@" -- "$SESS" > "$d/out" 2> "$d/err"
   printf '%s\n' "$?" > "$d/rc"
 }
 # what a tick left, in a form two servers can be compared by
@@ -481,7 +485,7 @@ server c; build c; settle 1
 once() {   # → the batch's answers for every window of server c
   census
   # shellcheck disable=SC2046
-  PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" capped 120 300 "$REAL_PY" "$BATCH" once --session "$SESS" -- $(tf c list-windows -t "$SESS" -F '#{window_id}' | grep -v '^@0$')
+  PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" capped 120 "$CAP" "$REAL_PY" "$BATCH" once --session "$SESS" -- $(tf c list-windows -t "$SESS" -F '#{window_id}' | grep -v '^@0$')
 }
 ANS=$(once)
 st_has "C: the batch answered to the end" "$(printf '%s\n' "$ANS" | tail -1)" ok
@@ -504,7 +508,7 @@ for k in "$@"; do
 done
 SH
 pairs=(); for k in $KINDS; do pairs+=("${k%%:*}=$(wid "${k%%:*}")"); done
-PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" capped 300 600 bash "$WORK/real.sh" "$LIB" "$BIN/fleet_ps.py" "$SESS" ${pairs[@]+"${pairs[@]}"} > "$WORK/c/real" \
+PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" capped 300 "$CAP" bash "$WORK/real.sh" "$LIB" "$BIN/fleet_ps.py" "$SESS" ${pairs[@]+"${pairs[@]}"} > "$WORK/c/real" \
   || st_fail "C: the real probes did not finish inside their deadline"
 for k in $KINDS; do
   name=${k%%:*}
@@ -769,7 +773,7 @@ big() {   # <tag> <asked>
 one_tick() {   # <tag> <0|1> — a whole quiet tick, bounded
   census
   env FLEET_WAIT_REEVAL_BATCH="$2" PATH="$WORK/$1/path:$PATH" FLEET_CONF_DIR="$WORK/$1/conf" \
-    "$REAL_PY" "$WORK/capped.py" 120 600 bash "$TICK" --quiet -- "$SESS"
+    "$REAL_PY" "$WORK/capped.py" 120 "$CAP" bash "$TICK" --quiet -- "$SESS"
 }
 ms() { "$REAL_PY" -c 'import time; print(int(time.time() * 1000))'; }
 wall() {       # <tag> <0|1> → the lesser wall time of two ticks, ms
@@ -802,7 +806,7 @@ for asked in 0 10 30; do
   if [ "$asked" = 30 ]; then
     CNT="$WORK/cnt"; st_exec_counter "$CNT"
     execs() { census; : > "$WORK/cnt.log"; env FLEET_WAIT_REEVAL_BATCH="$1" CNT_LOG="$WORK/cnt.log" CNT_DIR="$CNT" PATH="$CNT:$WORK/$t/path:$PATH" FLEET_CONF_DIR="$WORK/$t/conf" \
-      "$REAL_PY" "$WORK/capped.py" 120 600 bash "$TICK" --quiet -- "$SESS" >/dev/null 2>&1; grep -c . "$WORK/cnt.log"; }
+      "$REAL_PY" "$WORK/capped.py" 120 "$CAP" bash "$TICK" --quiet -- "$SESS" >/dev/null 2>&1; grep -c . "$WORK/cnt.log"; }
     e0=$(execs 0); e1=$(execs 1)
     [ "$e0" -ge $((30 * 8)) ] || st_fail "F: the counter no longer sees the old path's probes ($e0 commands for 30 asked windows)"
     [ "$e1" -le 20 ] || st_fail "F: at 1 a tick over 30 asked windows ran $e1 commands, want ≤ 20" "$(sort "$WORK/cnt.log" | uniq -c | sort -rn | head -8)"
@@ -815,7 +819,7 @@ done
 # the same call on a window that is no candidate (the call's own floor). Readings are
 # upper bounds (st_proc_count); printed, never asserted.
 server c; build c; settle 1
-one_win() { census; env PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" "$REAL_PY" "$WORK/capped.py" 60 300 bash "$TICK" --dry-run --window "$1" "$SESS"; }
+one_win() { census; env PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" "$REAL_PY" "$WORK/capped.py" 60 "$CAP" bash "$TICK" --dry-run --window "$1" "$SESS"; }
 st_proc_count 2 one_win "$(wid working)"; floor=${ST_PROCS:-?}
 printf 'note F: one --window call on a window that is no candidate: at most %s processes (the floor of the readings below)\n' "$floor"
 for name in quiet job tool browser looplapsed reportold natgone natidle; do
