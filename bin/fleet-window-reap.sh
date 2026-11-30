@@ -27,7 +27,8 @@
 # rerun mark, and the running sweeper starts its schedule over — so a burst of
 # closes costs one schedule, and none is missed.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/fleet-lib.sh"
 
 DIR="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/diskguard"

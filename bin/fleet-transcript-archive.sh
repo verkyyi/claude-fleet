@@ -51,7 +51,8 @@
 #   FLEET_TRANSCRIPT_ARCHIVE            0 = the daily diskguard pass is OFF (default 1)
 #   CLAUDE_PROJECTS_DIR                 transcript root (default ~/.claude/projects)
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
 # shellcheck source=/dev/null

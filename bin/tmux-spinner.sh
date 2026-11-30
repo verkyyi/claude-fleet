@@ -2,7 +2,8 @@
 # Config remains shell syntax; export its values before replacing this PID with
 # the existing spinner loop. No sidecar daemon or per-deadline helper process.
 set -u
-BIN=$(CDPATH='' cd -- "${0%/*}" && pwd)
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN=$(CDPATH='' cd -- "${0%/*}" && pwd)
 set -a
 [ ! -f "$BIN/../fleet.conf" ] || . "$BIN/../fleet.conf"
 # fleet-handoff-invariant.sh reads these same defaults. Export them to the loop

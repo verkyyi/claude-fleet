@@ -86,7 +86,8 @@
 #                               (fleet_base_deps_on, issue #961); 0 = off
 set -uo pipefail
 
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/fleet-job-lib.sh" || exit 1
 fleet_job_guard base-sync "$@"
 # shellcheck source=/dev/null

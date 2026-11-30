@@ -29,7 +29,8 @@
 #      FLEET_COLLECT_KICK_COOLDOWN (600)  FLEET_COLLECT_KICK_TRACE (1800)
 #      FLEET_COLLECT_KICK (1 — set 0 to disable the self-heal and keep the alarm)
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 case "${1:-}" in
   -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
 esac

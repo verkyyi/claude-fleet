@@ -52,7 +52,8 @@
 # Seams (tests): FLEET_CLIENT_WHERE_CMD (the hub read),
 # FLEET_CLIENT_WHERE_THIN_CMD (the 看台's read).
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 
 json=0 maxage=''
 while [ $# -gt 0 ]; do

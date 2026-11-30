@@ -117,8 +117,8 @@
 #        before --resident acts: install-apply's own bootout→bootstrap is sub-second)
 #      FLEET_DAEMON_RESIDENT_COOLDOWN (120 — one bootstrap per resident unit per this)
 set -uo pipefail
-case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac   # dirname, without the fork
-BIN="$(cd "$BIN" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || { case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac; BIN="$(cd "$BIN" && pwd)"; }
 # shellcheck source=/dev/null
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
 _fs="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"; [ -f "$_fs/fleet.settings" ] && . "$_fs/fleet.settings"; [ -f "$_fs/fleet.conf" ] && . "$_fs/fleet.conf"   # the login's settings win (#979); the machine's one file (#1623)

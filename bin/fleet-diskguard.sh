@@ -102,7 +102,8 @@
 #                           issue #1299; bin/fleet-transcript-archive.sh has the
 #                           rules and its own knobs (FLEET_TRANSCRIPT_KEEP_DAYS, …)
 set -uo pipefail
-BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN=${BASH_SOURCE[0]%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$BIN/fleet-job-lib.sh" || exit 1
 case "${1:-}" in
   --watch) fleet_job_guard diskguard "$@" ;;

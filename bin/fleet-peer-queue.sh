@@ -37,7 +37,8 @@
 # Append-only; `rid` joins the rows of one send. The hub's receipts land here too
 # (fleet-hub-node.sh deliver, kind `receipt`), which is what `wait` reads.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 . "$BIN/fleet-lib.sh"
 

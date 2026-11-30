@@ -32,7 +32,8 @@
 #
 # Exit: 0 ok / nothing to do · 1 the hub could not be read · 2 usage.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 CONF_DIR="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"
 TMO="${FLEET_HUB_POOL_TIMEOUT:-5}"
 

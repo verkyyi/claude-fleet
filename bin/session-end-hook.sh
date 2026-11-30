@@ -75,7 +75,8 @@
 # has no real hook payload). Always exits 0 — SessionEnd cannot block.
 set -u
 
-BIN=$(cd "$(dirname "$0")" && pwd)
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
 # Snapshot the GLOBAL close-on-exit value NOW — the moment the global fleet.conf is

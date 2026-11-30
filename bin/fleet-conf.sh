@@ -58,7 +58,8 @@
 #
 # Exit 0 ok (or nothing to do), 1 failed, 2 usage.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 # The client's library (issue #4825): this runs on every computer, a client-only
 # one too. The machine's own steps of `migrate` (a fleet conf to fold, repos to
 # move) load fleet-lib.sh through _host_lib — a computer with a fleet has it.

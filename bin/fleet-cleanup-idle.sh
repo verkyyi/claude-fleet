@@ -3,7 +3,8 @@
 # Also the finished sessions no PR will ever close (issue #1832): `cleaned:done-no-pr`
 # / `skip:<why>` on stdout, one line a window — fleet-cleanup-idle.py no_pr().
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 . "$BIN/fleet-lib.sh"
 
