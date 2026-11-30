@@ -17,6 +17,8 @@
 #                  release's first begin removes the other releases' holds; an
 #                  install whose name is not one plain word gets no hold at all.
 #   E. carry     — counts made in a subshell reach the shell that flushes, once.
+#   G. slots     — a tick with two holds keeps each one's counts and tick name in
+#                  a slot of its own (fleet_held_save / fleet_held_load).
 #   F. forks     — a tick that only counts and flushes starts ONE process (the
 #                  rename), none when it counted nothing.
 #
@@ -124,6 +126,20 @@ st_eq "E: two subshells' counts, one rewrite, the newest clock" "would_skip 1|di
 fleet_held_begin demo "$WORK/fleet/bin" 0; fleet_held_carry_in; fleet_held_flush
 st_has "E: …and are not counted twice" "$(cat "$REP")" "skipped 2"
 st_ok "E: a subshell's counts reach the flush, once"
+
+# --- G. two holds in one tick ---------------------------------------------------
+rm -f "$REP" "$WORK/conf/global/other.held-report"
+fleet_held_begin demo "$WORK/fleet/bin" 6000; fleet_held_save A
+fleet_held_begin other "$WORK/fleet/bin" 6000; fleet_held_save B
+fleet_held_load A; fleet_held_note skipped 3; fleet_held_save A
+fleet_held_load B; fleet_held_note would_skip; fleet_held_did_work @9 verdict; fleet_held_save B
+fleet_held_load A; fleet_held_note ran; fleet_held_save A
+fleet_held_load A; fleet_held_flush 6001; fleet_held_load B; fleet_held_flush 6001
+st_eq "G: the first hold's counts are its own" "would_skip 0|did_work 0|skipped 3|ran 1" "$(sed -n 1,4p "$REP" | tr '\n' '|' | sed 's/|$//')"
+st_eq "G: …and the second's" "would_skip 1|did_work 1|skipped 0|ran 0" "$(sed -n 1,4p "$WORK/conf/global/other.held-report" | tr '\n' '|' | sed 's/|$//')"
+st_eq "G: the did-work line carries the tick it was counted for" "6000 tick=other window=@9 what=verdict" "$(tail -n 1 "$LOGF")"
+if fleet_held_save 'a b'; then st_fail "G: a slot name that is not one word was taken"; fi
+st_ok "G: two holds in one tick — a slot each, a counter file each"
 
 # --- F. forks -------------------------------------------------------------------
 cat > "$WORK/tick.sh" <<EOF

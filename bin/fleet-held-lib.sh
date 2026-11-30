@@ -55,6 +55,11 @@
 #                                      a would-skip whose old path changed <names>:
 #                                      counts did_work and writes the log line
 #   fleet_held_flush [<now>]           the counter file, when this tick counted
+#   fleet_held_save <slot> / fleet_held_load <slot>
+#                                      a tick with TWO holds keeps each one's tick
+#                                      name, directory and counts in a slot of its
+#                                      own (one word, letters) and loads the one
+#                                      it is about to count for
 #   fleet_held_carry_out / fleet_held_carry_in
 #                                      a tick that counts inside a subshell hands
 #                                      its counts to the shell that flushes
@@ -97,6 +102,18 @@ fleet_held_begin() {
   fi
   [ -d "$d" ] && [ -w "$d" ] || return 1
   _FHELD_DIR=$d
+}
+
+_FHELD_VARS='TICK NOW DIR WOULD DID SKIP RAN LDW REPORT LOG REL'
+fleet_held_save() {
+  local v
+  case "${1:-}" in ''|*[!A-Za-z]*) return 1 ;; esac
+  for v in $_FHELD_VARS; do eval "_FHELD_$1_$v=\${_FHELD_$v:-}"; done
+}
+fleet_held_load() {
+  local v
+  case "${1:-}" in ''|*[!A-Za-z]*) return 1 ;; esac
+  for v in $_FHELD_VARS; do eval "_FHELD_$v=\${_FHELD_$1_$v:-}"; done
 }
 
 fleet_held_note() {

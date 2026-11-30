@@ -1101,6 +1101,7 @@ three positions, read from the login's own `$FLEET_CONF_DIR/fleet.conf`:
 | hold | setting · cap | skipped while unchanged |
 |---|---|---|
 | the reopen judge | `FLEET_CFG_RESTART_JUDGED` · `FLEET_CFG_RESTART_JUDGED_SECS` (3600) | `fleet_cfg_restart_why` for a session reopened today that carries no `@loop` (`bin/fleet-cfg-restart.sh`, whose header lists every keyed input and every case it refuses) |
+| a session whose work is over | `FLEET_CFG_RESTART_REAPED` · `FLEET_CFG_RESTART_REAPED_SECS` (3600) | `fleet_cfg_restart_why` for a finished session it answers `reap` for through `fleet_cfg_work_over` — its ID's result on this machine, or its task record closed — day ledger or not, Claude or Codex. One thing is not keyed: a record the hub re-opens with nothing local to say so, seen at the cap (`bin/fleet-cfg-restart.sh`'s header) |
 | the ledger watch | `FLEET_LEDGER_WATCH_HELD` · `FLEET_LEDGER_WATCH_HELD_SECS` (600) | the per-window work of a pass whose window table, repo stamps and snapshot are what the last full pass read and wrote (`bin/fleet-ledger-watch.sh`) |
 
 What a hold keeps, per login:
@@ -1109,7 +1110,7 @@ What a hold keeps, per login:
   a tick: `would_skip` · `did_work` · `skipped` · `ran` · `first` · `last` ·
   `last_did_work <epoch> <window>` · `release <install dir name>`. The totals
   are never reset, not by a release either (`<tick>` is `cfg-restart` /
-  `ledger-watch`).
+  `cfg-restart-reaped` / `ledger-watch`).
 - `logs/held-report.log` — one line only when a would-skip did work:
   `<epoch> tick=<name> window=<id> what=<names>`. Names only.
 - `global/<tick>.held.<release>/` — the hold files, under the install
@@ -1119,7 +1120,8 @@ What a hold keeps, per login:
 
 A hold goes from `report` to `1` on a machine only when its counter there reads
 `did_work 0` over at least 2000 `would_skip`, spanning one release rollover and
-one working day. BREAK-IT `judge-hold-skips-changed`, `ledger-hold-skips-changed`.
+one working day. BREAK-IT `judge-hold-skips-changed`, `reap-hold-skips-changed`,
+`ledger-hold-skips-changed`.
 
 ## Related
 

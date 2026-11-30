@@ -79,6 +79,9 @@
 #   judge-hold-skips-changed                        bin/fleet-cfg-restart.sh (held_can / held_fresh), bin/fleet-held-lib.sh,
 #                                                   fleet_cfg_restart_why's note (fleet-lib.sh), held by name:
 #                                                   cfg-restart-held-selftest.sh, fleet-held-lib-selftest.sh
+#   reap-hold-skips-changed                         bin/fleet-cfg-restart.sh (reaped_can / reaped_fresh), fleet_cfg_work_over's
+#                                                   word in fleet_cfg_restart_why's note (fleet-lib.sh), held by name:
+#                                                   cfg-restart-reaped-selftest.sh
 #   ledger-hold-skips-changed                       bin/fleet-ledger-watch.sh (the held pass), bin/fleet-held-lib.sh,
 #                                                   held by name: fleet-ledger-watch-held-selftest.sh
 #   tool-hook-skips-change                          bin/set-claude-state.sh (the per-tool road), held by name:
@@ -2619,6 +2622,39 @@ drill_judge_hold_skips_changed() {
     || { WHY="fleet-cfg-restart.sh no longer defaults FLEET_CFG_RESTART_JUDGED to 0: the hold must be asked for"; return 1; }
   SECS=$(since "$t0")
   WHAT="裁判保持只省掉什么都不会写的那一次：旧路 · 保持 · report 三套夹具整拍对比，窗口选项、文件、tmux 写命令、重开、外部读取逐项相同（cfg-restart-held-selftest.sh D），十二种单项输入变化都照旧裁判；少记一项输入的三个副本 report 都抓到（M）；裁判的每个调用按名钉住（L）；默认关"
+}
+
+# ---- the hold on a finished session skips one that is no longer the reaper's -----------
+# With FLEET_CFG_RESTART_REAPED=1 bin/fleet-cfg-restart.sh does not judge again a
+# session the judge answered `reap` for through fleet_cfg_work_over, while its
+# window and its own record files are what they were. A proof that misses one —
+# new words handed over, a report pending, the ledger written to, another @task —
+# and a session with work to do stays «the reaper's». The recovery is
+# cfg-restart-reaped-selftest.sh's own run (held by name).
+drill_reap_hold_skips_changed() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds cfg-restart-reaped-selftest.sh \
+    'left something else than fixture' \
+    "whose input changed (judged:" \
+    'tick 2 — eight skips counted' \
+    'tick 3 — new words handed over' \
+    'tick 3 — a report pending' \
+    "tick 3 — a new attempt on the ID's ledger" \
+    'tick 3 — the other @task' \
+    'tick 5 — a new release' \
+    'tick 6 (four hold files damaged)' \
+    'tick 7 (the cap elapsed)' \
+    'report: no would-skip did work' \
+    'dropped from the proof, report: the wrong would-skip is counted' \
+    'U: a record re-opened with no local trace, report: counted' \
+    'C: FLEET_ID_DIR set in a conf file but not exported' \
+    'Z: with the setting 0 the tick left' || return 1
+  # shellcheck disable=SC2016  # the script's own text
+  grep -qF 'case "${FLEET_CFG_RESTART_REAPED:-0}" in' "$BIN/fleet-cfg-restart.sh" \
+    || { WHY="fleet-cfg-restart.sh no longer defaults FLEET_CFG_RESTART_REAPED to 0: the hold must be asked for"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="做完保持只省掉还会答 reap 的那一次：旧路 · 保持 · report 三套夹具整拍对比（cfg-restart-reaped-selftest.sh D），新的话、在途回报、账本新写、换任务、出现 issue 都照旧裁判；任务窗口上少记一项输入的两个副本 report 都抓到（M）；Hub 重新打开记录而本机无痕迹的那一种 report 记到、到时限照旧裁判（U）；默认关"
 }
 
 # ---- the hold on the ledger watch ends a pass whose table changed ---------------------
