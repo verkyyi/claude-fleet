@@ -32,6 +32,7 @@
 2.1 client-core-selftest.sh
 43.1 client-log-selftest.sh
 16.2 clipboard-osc52-selftest.sh
+45.0 collect-forks-selftest.sh
 6.0 compact-resume-selftest.sh
 0.2 conf-surface-selftest.sh
 6.7 context-ladder-selftest.sh

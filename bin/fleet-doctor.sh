@@ -1392,7 +1392,8 @@ EOF
 fi
 
 # --- collector heartbeat (issue #551) -------------------------------------------
-# global/collect.heartbeat: key=value written at every phase boundary of a tick —
+# global/collect.heartbeat: key=value written at a tick's phase boundaries (at most a
+# second behind the tick: bin/tmux-dash-collect.sh hb_phase) —
 # last complete tick's end/dur/phases, or the phase a dying tick was in. A stale
 # heartbeat means the dash caches (git/ctx/usage)
 # are not moving: wedged tick (past FLEET_COLLECT_DEADLINE it is killed + superseded

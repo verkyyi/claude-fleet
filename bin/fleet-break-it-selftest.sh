@@ -238,6 +238,9 @@
 #                                                   OR hubsess.view), fleet-view-hub-fresh-selftest.sh G
 #   collect-overrun-hubsess                         bin/tmux-dash-collect.sh (ph_hubsess in the tick's head),
 #                                                   fleet-collect-tick-selftest.sh overrun
+#   collect-tick-forks                              bin/tmux-dash-collect.sh (run_phase, hb_phase, ph_*_idle),
+#                                                   bin/fleet-lib.sh (fleet_timebox_fd), held by name:
+#                                                   collect-forks-selftest.sh
 #   panel-worker-hung                               bin/fleet-panel-server.py (worker_watch, hub_keep),
 #                                                   fleet_view.hub_ensure; fleet-panel-server-selftest.sh worker
 #   hubsess-loop-spins                              bin/fleet-hub-sessions.sh (the watched round: now_s, tmpf,
@@ -6258,6 +6261,28 @@ drill_collect_overrun_hubsess() {
   out=$(bash "$BIN/fleet-collect-tick-selftest.sh" overrun 2>&1) || { WHY=$(printf '%s\n' "$out" | grep -m1 FAIL); return 1; }
   SECS=$(since "$t0")
   WHAT='采集器一拍撞上 FLEET_COLLECT_TICK_BUDGET、后面的阶段延到下一拍：hubsess 在拍头先跑，hubsess.want 照样盖上；入口关着什么都不跑'
+}
+
+# collect-tick-forks: the collector paid thirteen processes a section before any
+# phase worked — about 500 a tick for a login with nothing running. Held by name
+# (collect-forks-selftest.sh, never run twice in one suite): A and B hold the budget
+# on the true process count, C that a phase is still boxed, killed with its tree,
+# the tick still capped and the login's row still written every tick.
+drill_collect_tick_forks() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds collect-forks-selftest.sh \
+    'one tick at $n session windows is $PROCS processes, budget $max' \
+    'a session window adds $((per / 10)).$((per % 10)) processes a tick' \
+    'the heartbeat on disk names the hung phase two seconds into it' \
+    "the hung phase's process tree is gone" \
+    'past the tick budget the remaining phases are deferred' \
+    'the row the node daemon reads is written by a tick with a hung phase' \
+    'a stale wake line was believed' || return 1
+  grep -qF 'fleet_timebox_fd "$b" "ph_$name"' "$BIN/tmux-dash-collect.sh" \
+    || { WHY="tmux-dash-collect.sh run_phase no longer boxes its phase on the tick's FIFO"; return 1; }
+  SECS=$(since "$t0")
+  WHAT='采集器一拍的进程数有预算（collect-forks-selftest.sh A：安静登录 ≤ 125；B：60 个窗口 ≤ 310，每个窗口只多三个 git）；阶段照旧装在时限盒里：卡住的一秒后在心跳里点名、到预算整树杀掉、整拍封顶、登录那一行每拍照写（C）'
 }
 
 drill_panel_worker_hung() {

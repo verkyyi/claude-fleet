@@ -2967,6 +2967,16 @@ fleet_server_tmpdir() {
 # on a row that has to stay split on spaces, or the caller cuts it off itself.
 FLEET_ROLE_FMT='#{?@fleet_role,=#{@fleet_role},#{window_name}}'
 FLEET_ROLE_AWK='function frole(t) { if (t ~ /^=/) return substr(t, 2); if (t == "home") return "home"; if (t == "plan" || t == "dash" || t == "backlog") return "panel"; return "worker" }'
+# _fleet_role_v <FLEET_ROLE_FMT's text> → $_frole: frole() above in builtins, KEPT IN
+# SYNC with it, for a loop that would otherwise pay an awk a window.
+_fleet_role_v() {
+  case "${1:-}" in
+    =*) _frole=${1#=} ;;
+    home) _frole=home ;;
+    plan|dash|backlog) _frole=panel ;;
+    *) _frole=worker ;;
+  esac
+}
 
 # fleet_win_role <window> [socket] → home | panel | worker (rc 1: no such window)
 fleet_win_role() {
@@ -4318,6 +4328,75 @@ _fleet_timebox_run() {
   # SAY SO when the kill did not take. Before #682 this path returned 124 either
   # way and every caller printed "killed", which is how a machine came to be
   # running fifty-four minutes of phases that the log said had been killed.
+  if ! fleet_kill_tree "$job" 1; then
+    printf 'fleet_timebox: %s (pid %s) SURVIVED its %ss budget and the SIGKILL — orphans are still running; the next tick will start another one on top\n' \
+      "$name" "$job" "$budget" >&2
+  fi
+  wait "$job" 2>/dev/null
+  return 124
+}
+
+# fleet_timebox_open / fleet_timebox_fd — fleet_timebox for a caller that boxes MANY
+# commands in a row (the collector: one a phase, every tick). fleet_timebox pays a
+# mkfifo and an rm a call; here the caller opens ONE private FIFO on fd 9 for its
+# whole run and every box after it costs exactly the job's own process.
+#
+#   fleet_timebox_open            once, in the caller's own shell (never a subshell)
+#   fleet_timebox_fd <secs> cmd…  as fleet_timebox: the command's status, or 124
+#                                 after the budget — the tree killed, by the same
+#                                 fleet_kill_tree, and said so when it survives
+#
+# Nothing of the box is weaker: the job is still its own process-group leader, its
+# stdin is /dev/null, it does not hold fd 9, the deadline is the same wall clock
+# read off $SECONDS, and a job that ends wakes the caller at once. What a shared
+# FIFO adds is a wake that is not this job's — a job killed at its deadline can
+# have written its line a moment before — so every job writes its own sequence
+# number and a line that is not the running job's is dropped, never believed.
+# No FIFO (fd 9 already somebody's, mkfifo refused, a subshell of the opener) ⇒
+# fleet_timebox_fd IS fleet_timebox, each call on its own.
+# _FLEET_TBX_ONWAIT names a function called each time a one-second wait ends
+# with the job still running: the caller's «still alive» hook (the collector
+# writes its heartbeat there). It runs in the caller's shell and must not block.
+fleet_timebox_open() {
+  _FLEET_TBX_PID=''; _FLEET_TBX_SEQ=0
+  if { : >&9; } 2>/dev/null; then return 1; fi
+  local wake="${TMPDIR:-/tmp}/fleet-timebox.$$.$RANDOM.$RANDOM"
+  mkfifo -m 600 "$wake" 2>/dev/null || return 1
+  # read/write: no open rendezvous, no EOF spin; unlinked as soon as it is open
+  if { exec 9<> "$wake"; } 2>/dev/null; then
+    rm -f "$wake"
+    _FLEET_TBX_PID="$$:${BASH_SUBSHELL:-0}"
+    return 0
+  fi
+  rm -f "$wake"
+  return 1
+}
+fleet_timebox_fd() {
+  local budget="${1:-0}"; shift
+  case "$budget" in ''|*[!0-9]*) budget=0 ;; esac
+  [ "$budget" -gt 0 ] || { "$@"; return $?; }
+  if [ "${_FLEET_TBX_PID:-}" != "$$:${BASH_SUBSHELL:-0}" ] || ! { : >&9; } 2>/dev/null; then
+    fleet_timebox "$budget" "$@"; return $?
+  fi
+  _FLEET_TBX_SEQ=$(( ${_FLEET_TBX_SEQ:-0} + 1 ))
+  local tok="$_FLEET_TBX_SEQ" mflag=0 job start=$SECONDS name="${1:-job}" notice=''
+  case "$-" in *m*) mflag=1 ;; esac
+  set -m
+  # shellcheck disable=SC2064  # the token is this job's, fixed now
+  ( trap "printf '%s\\n' '$tok' 2>/dev/null >&9" EXIT; "$@" 9>&- ) </dev/null &
+  job=$!
+  [ "$mflag" = 1 ] || set +m
+  while :; do
+    kill -0 "$job" 2>/dev/null || { wait "$job"; return $?; }
+    [ $(( SECONDS - start )) -lt "$budget" ] || break
+    if IFS= read -r -t 1 -u 9 notice; then
+      # only the running job's own line means «it is exiting»; an older job's is dropped
+      [ "$notice" = "$tok" ] && { wait "$job"; return $?; }
+    elif [ -n "${_FLEET_TBX_ONWAIT:-}" ]; then
+      "$_FLEET_TBX_ONWAIT"
+    fi
+  done
+  kill -0 "$job" 2>/dev/null || { wait "$job"; return $?; }
   if ! fleet_kill_tree "$job" 1; then
     printf 'fleet_timebox: %s (pid %s) SURVIVED its %ss budget and the SIGKILL — orphans are still running; the next tick will start another one on top\n' \
       "$name" "$job" "$budget" >&2
@@ -8506,6 +8585,20 @@ $(tmux -L "$(fleet_socket "$sess")" list-windows -t "$sess" -F '#{pane_current_p
 EOF
   fleet_norm_repo "${FLEET_REPO:-}"
 }
+# _fleet_resolve_repo_for_session_v <sess> → $_frr: the same answer with no process
+# for a fleet whose conf names its repo (every fleet fleet-up made); any other —
+# no conf, a conf with no repo — asks fleet_resolve_repo_for_session as before.
+_fleet_resolve_repo_for_session_v() {
+  local sess="${1:-}"
+  _fleet_conf_file_v "$sess"
+  if [ -f "$_fcf" ]; then
+    fleet_repos_v "$sess"
+    if [ -n "${_frv%%
+*}" ]; then _fleet_norm_repo_v "${_frv%%
+*}"; _frr=$_fnr; return 0; fi
+  fi
+  _frr=$(fleet_resolve_repo_for_session "$sess")
+}
 
 # CHEAP: session → slug from the collector's sessmap (single awk, no forks into
 # git/tmux). Prints slug or empty.
@@ -9725,6 +9818,126 @@ fleet_login_unused() {
   done
   return 0
 }
+# ---- the same row, from a caller that already holds the socket list ---------------
+# The collector publishes this login's row every tick and asks fleet_login_unused
+# right after; between them the two cost about fifty processes a tick a login, most
+# of them captures around a builtin answer. These are the same readings for a caller
+# that has just enumerated the live sockets itself: one tmux read a socket, the
+# idle observer's python, and what a file's mode and name need (mktemp, chmod, mv).
+# The printing functions above are untouched and stay the reference — the
+# collector's differential selftest compares the row byte for byte.
+# _fleet_machine_sessions_dir_v → $_fmsd (uname asked once a process).
+_fleet_machine_sessions_dir_v() {
+  if [ -n "${FLEET_MACHINE_SESSIONS_DIR:-}" ]; then _fmsd=$FLEET_MACHINE_SESSIONS_DIR; return 0; fi
+  if [ "${_FLEET_UNAME_PID:-}" != "$$" ]; then _FLEET_UNAME_S=$(exec uname -s 2>/dev/null); _FLEET_UNAME_PID=$$; fi
+  if [ "$_FLEET_UNAME_S" = Darwin ]; then _fmsd=/Users/Shared/claude-fleet/sessions
+  else _fmsd=/var/tmp/claude-fleet/sessions; fi
+}
+# _fleet_machine_login_v → $_fml.
+_fleet_machine_login_v() {
+  _fml="${HOME%/}"; _fml="${_fml##*/}"
+  [ -n "$_fml" ] || _fml="$(id -un 2>/dev/null)"
+  _fml=${_fml:-unknown}
+}
+# fleet_machine_sessions_publish_socks <live sockets> [<fleet_each_conf rows>] —
+# fleet_machine_sessions_publish with no argument, for the sockets given: the same
+# row (count + epoch, `idle-v1`, `held-v1`), the same temp-then-rename, the same
+# dir repair. A caller inside a pane keeps the old road (its probe names itself).
+fleet_machine_sessions_publish_socks() {
+  if [ -n "${TMUX_PANE:-}" ] || [ -z "${BASH_VERSION:-}" ]; then fleet_machine_sessions_publish; return $?; fi
+  local socks="${1:-}" configs sock l aw=0 held=0 fleets=' ' rows='' n d f tmp p own='' activity nl='
+'
+  local IFS=$' \t\n'
+  if [ $# -ge 2 ]; then configs=$2; else configs=$(fleet_each_conf); fi
+  # _fleet_session_tally held, in builtins: a fleet is a session with a home or a
+  # panel; its worker windows count awake unless @A=0 (parked, recovery page,
+  # wrapper gone), and those are the held ones.
+  for sock in $socks; do
+    fleet_lw_v "#{session_name} $FLEET_ROLE_FMT @A=$FLEET_RUNNING_FMT" tmux -L "$sock" || continue
+    [ -n "$FLEET_LW_OUT" ] || continue
+    rows="$rows$FLEET_LW_OUT$nl"
+  done
+  # awk's own field rule (runs of blanks and tabs), globbing off for the split; no
+  # array — this file is also read by dash, which cannot parse one
+  local gflag=0 s ag last workers=''
+  case "$-" in *f*) gflag=1 ;; esac
+  set -f
+  while IFS= read -r l; do
+    # shellcheck disable=SC2086  # the split IS the point
+    set -- $l
+    [ $# -gt 0 ] || continue
+    s=$1; ag=1
+    _fleet_role_v "${2:-}"
+    if [ $# -ge 3 ]; then
+      for last in "$@"; do :; done
+      case "$last" in @A=*) ag=${last#@A=} ;; esac
+    fi
+    case "$_frole" in
+      home|panel) fleets="$fleets$s " ;;
+      worker) workers="$workers$s $ag$nl" ;;
+    esac
+  done <<EOF_ROWS
+$rows
+EOF_ROWS
+  [ "$gflag" = 1 ] || set +f
+  while read -r s ag; do
+    [ -n "$s" ] || continue
+    case "$fleets" in *" $s "*)
+      if [ "$ag" != 0 ]; then aw=$((aw + 1)); else held=$((held + 1)); fi ;;
+    esac
+  done <<EOF_WORKERS
+$workers
+EOF_WORKERS
+  # in-flight spawns: an empty book is 0 with no process; any entry asks the counter
+  n=0
+  if [ -d "$FLEET_INFLIGHT_DIR" ]; then
+    for f in "$FLEET_INFLIGHT_DIR"/* "$FLEET_INFLIGHT_DIR"/.[!.]* "$FLEET_INFLIGHT_DIR"/..?*; do
+      if [ -e "$f" ] || [ -L "$f" ]; then n=$(fleet_inflight_count); break; fi
+    done
+  fi
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  n=$(( aw + n ))
+  _fleet_machine_sessions_dir_v; d=$_fmsd
+  for p in "${d%/*}" "$d"; do
+    [ -d "$p" ] || (umask 0; mkdir "$p") 2>/dev/null
+  done
+  # one chmod for the dirs this login owns (it was one each, every tick)
+  [ -O "${d%/*}" ] && own=1
+  if [ -O "$d" ]; then
+    if [ -n "$own" ]; then chmod 1777 "${d%/*}" "$d" 2>/dev/null; else chmod 1777 "$d" 2>/dev/null; fi
+  elif [ -n "$own" ]; then chmod 1777 "${d%/*}" 2>/dev/null
+  fi
+  [ -d "$d" ] || return 1
+  _fleet_machine_login_v; f="$d/$_fml"
+  tmp=$(exec mktemp "$d/.$_fml.XXXXXX" 2>/dev/null) || return 1
+  # fleet_idle_probe snapshot, its arguments already in hand (KEEP IN SYNC with it)
+  activity=$(exec python3 "$_FLEET_LIB_DIR/fleet-idle-cost.py" snapshot \
+    --configs "$configs" --conf-dir "$FLEET_CONF_DIR" \
+    --sessions-dir "$d" --login "$_fml" \
+    --self-window "${FLEET_IDLE_SELF_WIN:-}" --self-socket "${FLEET_IDLE_SELF_SOCKET:-}" \
+    --window-format "#{window_id}:#{session_id}:#{session_name} #{socket_path}|#{window_id}|$FLEET_ROLE_FMT|#{@claude_state}|#{@claude_state_ts}" 2>/dev/null) || activity=''
+  if command -v _fleet_now_v >/dev/null 2>&1; then _fleet_now_v; else _fv_now=$(date +%s); fi
+  if { printf '%s %s\n' "$n" "$_fv_now"; [ -z "$activity" ] || printf 'idle-v1 %s\n' "$activity"; printf 'held-v1 %s\n' "$held"; } > "$tmp" 2>/dev/null && chmod 644 "$tmp" 2>/dev/null \
+     && mv -f "$tmp" "$f" 2>/dev/null; then return 0; fi
+  rm -f "$tmp" 2>/dev/null; return 1
+}
+# fleet_login_unused_v [<socket label>...] — fleet_login_unused, same answer, no
+# process (the clock is the caller's pinned one when it has pinned it).
+fleet_login_unused_v() {
+  local n ts z s d
+  [ -n "${BASH_VERSION:-}" ] || { fleet_login_unused "$@"; return $?; }
+  [ "${FLEET_HUBSESS_IDLE_SKIP:-1}" != 0 ] || return 1
+  _fleet_machine_sessions_dir_v; _fleet_machine_login_v
+  { read -r n ts z < "$_fmsd/$_fml"; } 2>/dev/null || return 1
+  [ "$n" = 0 ] || return 1
+  [ -z "${z:-}" ] || [ "$z" = 0 ] || return 1
+  case "$ts" in ''|*[!0-9]*) return 1 ;; esac
+  if command -v _fleet_now_v >/dev/null 2>&1; then _fleet_now_v; else _fv_now=$(date +%s); fi
+  [ $(( _fv_now - ts )) -le 300 ] || return 1
+  d="${TMUX_TMPDIR:-/tmp}/tmux-${EUID:-$(id -u)}"
+  for s in "$@"; do [ -x "$d/$s" ] && return 1; done
+  return 0
+}
 # fleet_idle_now — the ONE "nobody is working" predicate (issue #4355, EPIC #4354
 # 共同约定 1): rc 0 = idle, rc 1 = busy with one reason line on stdout. Busy is a
 # worker window on this login's sockets, another login's published working
@@ -10126,6 +10339,33 @@ fleet_cfg_expected_load() {
     case "$ag" in claude) FCFG_EXP_CLAUDE=$fp ;; codex) FCFG_EXP_CODEX=$fp ;; ver) FCFG_EXP_VER=$fp ;; esac
   done < "$f"
   return 0
+}
+# FLEET_CFG_SWEEP_FMT — the one window row bin/fleet-oldcfg-check.sh --sweep reads
+# (and fleet_cfg_stale_any below, so the two can never split a row differently).
+FLEET_CFG_SWEEP_FMT="#{window_id}|$FLEET_ROLE_FMT|#{window_name}|#{@cc_agent}|#{@agent_cfg}|#{@agent_ver}|#{@agent_cfg_manifest}|#{@claude_state}|#{@loop}|#{@issue}|#{@repo}"
+# fleet_cfg_stale_any <fleet session>… → rc 0 when the sweep would have a window to
+# judge: some session window of the named fleets reads stale / renew
+# (fleet_cfg_state — the sweep's own selection, row for row). rc 1: none, so a
+# sweep would write the empty list it wrote last time. One tmux a fleet and
+# builtins; the collector asks it every tick before paying for the sweep.
+fleet_cfg_stale_any() {
+  local sess rows wid role name ag fp av _rest x=''
+  fleet_cfg_expected_load
+  declare -F tmux >/dev/null 2>&1 || { type -P tmux >/dev/null 2>&1 && x='exec'; }
+  for sess in "$@"; do
+    rows=$($x tmux -L "$sess" list-windows -t "=$sess" -F "$FLEET_CFG_SWEEP_FMT" 2>/dev/null) || continue
+    [ -n "$rows" ] || continue
+    while IFS='|' read -r wid role name ag fp av _rest; do
+      [ -n "$wid" ] || continue
+      _fleet_role_v "$role"
+      case "$_frole" in home|panel) continue ;; esac
+      fleet_cfg_state "$ag" "$fp" "$av"
+      case "$FCFG_STATE" in stale|renew) return 0 ;; esac
+    done <<EOF_CFG
+$rows
+EOF_CFG
+  done
+  return 1
 }
 # fleet_cfg_broken_load — read $FLEET_CONF_DIR/global/agent-cfg.broken ONCE into
 # FCFG_BROKEN (issue #2076, EPIC #2074 C3): one `<session>\t<window id>\t<manifest

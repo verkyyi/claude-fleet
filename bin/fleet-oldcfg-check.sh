@@ -96,7 +96,11 @@ MANS=''      # the distinct manifest paths
 for sess in $sessions; do
   while IFS='|' read -r wid role name ag fp av man st lp iss repo; do
     [ -n "$wid" ] || continue
-    case "$(printf '%s\n' "$role" | awk "$FLEET_ROLE_AWK"' { print frole($0) }')" in home|panel) continue ;; esac
+    # the role rule in builtins (_fleet_role_v, bin/fleet-lib.sh): it was an awk behind
+    # a pipe for every window of every fleet, every collector tick
+    _fleet_role_v "$role"
+    # shellcheck disable=SC2154  # _frole: _fleet_role_v's result
+    case "$_frole" in home|panel) continue ;; esac
     fleet_cfg_state "$ag" "$fp" "$av"
     case "$FCFG_STATE" in stale|renew) ;; *) continue ;; esac
     loop=''
@@ -105,8 +109,7 @@ for sess in $sessions; do
          && python3 "$BIN/fleet_loop_mark.py" status --value "$lp" >/dev/null 2>&1; then loop=1; fi
     ROWS="$ROWS$sess|$wid|$name|${repo:--}|${iss:--}|${st:-none}|$FCFG_STATE|$loop|$man"$'\n'
     [ -n "$man" ] && case "$MANS" in *"$man"$'\n'*) ;; *) MANS="$MANS$man"$'\n' ;; esac
-  done < <(tmux -L "$sess" list-windows -t "=$sess" \
-             -F "#{window_id}|$FLEET_ROLE_FMT|#{window_name}|#{@cc_agent}|#{@agent_cfg}|#{@agent_ver}|#{@agent_cfg_manifest}|#{@claude_state}|#{@loop}|#{@issue}|#{@repo}" 2>/dev/null)
+  done < <(tmux -L "$sess" list-windows -t "=$sess" -F "$FLEET_CFG_SWEEP_FMT" 2>/dev/null)
 done
 
 # Each distinct manifest judged once: `<path>\t<sha>\t<verdict>\t<what>` lines.
@@ -147,7 +150,7 @@ EOF
 }
 
 BF="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/global/agent-cfg.broken"
-mkdir -p "${BF%/*}" 2>/dev/null
+[ -d "${BF%/*}" ] || mkdir -p "${BF%/*}" 2>/dev/null
 OUT='' NB=0
 while IFS='|' read -r sess wid name repo iss st cfgst loop man; do
   [ -n "$wid" ] || continue
