@@ -139,6 +139,7 @@ FLEET_PRESTART_ON                  knob: 0 = no prestart — a start's record-fr
 FLEET_REAP_NOW_EVERY               knob: internal pacing/limit, safe in-code default (fleet-cleanup-idle.sh --now, T680)
 FLEET_REAP_NOW_MAX                 knob: internal pacing/limit, safe in-code default (fleet-cleanup-idle.sh --now, T680)
 FLEET_REAP_QUIET                   knob: 0 turns off the idle reaper's quiet-tick short cuts — a pass per hosted repo, every window asked by itself (fleet-cleanup-idle.sh / .py, on; the rollback switch)
+FLEET_REAP_HERE                    knob: 0 makes the idle reaper ask a command for every job / liveness / lease question again — no first look taken in the pass (fleet-cleanup-idle.py / .sh, on; the rollback switch)
 FLEET_PLACED                       handoff: @placed (hub | fallback-local) carried to dash-issue-session.sh's --async tail (T672)
 FLEET_PLACE_AS                     handoff: a shipped agent file fleet_hub_place sends as `--as` (T672)
 FLEET_PLACE_BODY_FILE              handoff: a seeded scratch's words fleet_hub_place sends as `--body-file` (T672)

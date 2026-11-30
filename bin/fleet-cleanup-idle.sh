@@ -162,8 +162,21 @@ export FLEET_BG_STALE_SECS
 # one tick run back to back, so they take this tick's reading through the seam they
 # already read (FLEET_PARK_MEM_FREE; set by the caller = left alone). An unreadable
 # probe is the empty word: «not tight», as a probe that printed nothing always was.
+# The reading itself comes off the machine's one published reading when there is
+# one (_fleet_mem_probe_v: no process), and its second field is cut here, not by
+# an awk: `fleet_mem_probe | awk` was a subshell, the probe and an awk a tick.
 if [ -z "${FLEET_PARK_MEM_FREE+x}" ]; then
-  FLEET_PARK_MEM_FREE=$(fleet_mem_probe 2>/dev/null | awk 'NF{print $2; exit}')
+  if [ "${FLEET_REAP_QUIET:-1}" != 0 ] && [ "${FLEET_REAP_HERE:-1}" != 0 ]; then
+    FLEET_PARK_MEM_FREE=''; _fleet_mp=''; _fleet_mem_probe_v
+    while read -r _mp_a _mp_b _mp_rest; do
+      [ -n "$_mp_a" ] || continue
+      FLEET_PARK_MEM_FREE=$_mp_b; break
+    done <<MEM_PROBE_EOF
+$_fleet_mp
+MEM_PROBE_EOF
+  else
+    FLEET_PARK_MEM_FREE=$(fleet_mem_probe 2>/dev/null | awk 'NF{print $2; exit}')
+  fi
   export FLEET_PARK_MEM_FREE
 fi
 _sock=$(fleet_socket "$FLEET_SESSION")

@@ -84,6 +84,9 @@
 #                                                   why_later), bin/fleet-cleanup-idle.sh (the passes a tick
 #                                                   starts, why_flush), held by name:
 #                                                   fleet-cleanup-idle-quiet-selftest.sh
+#   reap-first-look-wrong                           bin/fleet-cleanup-idle.py (bg_here / live_here / wait_here /
+#                                                   tool_here / lease_free / retire_hold), held by name:
+#                                                   fleet-cleanup-idle-here-selftest.sh
 #   park-timer-orphan                               bin/tmux-spinner.py (park_orphans / live_fids),
 #                                                   bin/fleet_park_wake.py (tick's ORPHAN, wake/.orphans), held by
 #                                                   name: spinner-park-orphan-selftest.py
@@ -2197,6 +2200,38 @@ drill_reap_quiet_shortcut_wrong() {
     || { WHY="bg_quiet() no longer answers a window's FIRST ask only: a close's re-check could be answered by the short cut"; return 1; }
   SECS=$(since "$t0")
   WHAT="安静节拍的每条近路都按原来的问法核对过（fleet-cleanup-idle-quiet-selftest.sh：B 逐窗对照真的 fleet_window_bg_busy，C 整拍与 FLEET_REAP_QUIET=0 对照输出、窗口、选项、文件，D 起哪些趟，E 进程预算）"
+}
+
+# ---- a first look taken in the pass answers otherwise than its command ----------------
+# The idle reaper asks a window's FIRST job / liveness / lease question of a pass in
+# its own process (bg_here, live_here + wait_here + tool_here, lease_free,
+# retire_hold) instead of a shell that sources fleet-lib.sh for one function. Any of
+# them wrong and a session with a job or a tool call in flight counts down, a
+# worktree mid-move reads free, or a finished one is kept. The recovery is
+# fleet-cleanup-idle-here-selftest.sh's own run (held by name): A pins what the
+# functions read, B asks each REAL function / command about live fixtures, C runs a
+# whole tick the new way and with FLEET_REAP_HERE=0 and compares lines, windows,
+# options, files and worktrees.
+drill_reap_first_look_wrong() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-cleanup-idle-here-selftest.sh \
+    'the answer fleet-cleanup-idle.py takes in its own process was derived from the old text' \
+    'B: an answer taken in the pass differs from its function' \
+    'B: the process walk is the function'"'"'s awk on every made-up table' \
+    'B: only while no file a library shell sources names a setting these functions read' \
+    'the windows left and every option on them' \
+    'the files under the conf dir' \
+    'D: the new tick runs a command more often than the old one' || return 1
+  grep -qF 'FLEET_REAP_HERE' "$BIN/fleet-cleanup-idle.py" \
+    || { WHY="the idle reaper lost its FLEET_REAP_HERE switch: no way back to asking the command every time"; return 1; }
+  grep -qF 'if window not in self._live_asked:' "$BIN/fleet-cleanup-idle.py" \
+    && grep -qF 'first = self._bg_asked is None or window not in self._bg_asked' "$BIN/fleet-cleanup-idle.py" \
+    || { WHY="a look taken in the pass is no longer a window's FIRST only: a close's re-check could be answered by it"; return 1; }
+  awk '/^    def final_live\(/ { on = 1; next } on && /^    def / { exit } on' "$BIN/fleet-cleanup-idle.py" | grep -qF 'run("python3", str(BIN / "fleet-reap-live.py")' \
+    || { WHY="the close's last liveness look (final_live) is no longer the command itself"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="本进程里问的每个「第一眼」都按原来的命令核对过（fleet-cleanup-idle-here-selftest.sh：A 钉住函数读什么，B 在活的夹具上逐窗对照真的函数/命令，C 整拍与 FLEET_REAP_HERE=0 对照输出、窗口、选项、文件、工作树，D 进程预算）；关窗前的最后一眼仍是命令"
 }
 
 drill_park_timer_orphan() {
