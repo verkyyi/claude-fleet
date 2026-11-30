@@ -2302,15 +2302,17 @@ drill_wait_prefilter_misses_window() {
   CAP=5; local t0
   t0=$(now)
   suite_holds fleet-wait-reeval-prefilter-selftest.sh \
-    'B: a window the probes answer for ($real) is asked' \
+    'the re-ask would change it, so it is asked' \
+    'if fleet_window_reeval "$SESS" "$1" 1 >/dev/null 2>&1; then' \
     'real=$(fleet_window_wait "$SESS" "$1" 2>/dev/null)' \
+    'D: no Loop batch ⇒ the pending Loop' \
     'reads something the pre-filter in fleet-wait-reeval.sh was not derived from' \
     'C: every window ends with the same state, reason and timestamp' \
     'D: no process table ⇒ no window is called quiet' || return 1
   grep -qF 'FLEET_WAIT_REEVAL_PREFILTER' "$BIN/fleet-wait-reeval.sh" \
     || { WHY="fleet-wait-reeval.sh lost its FLEET_WAIT_REEVAL_PREFILTER switch: no way back to asking every window"; return 1; }
   SECS=$(since "$t0")
-  WHAT="预筛只多问不少问：探针答「在等」的窗口都交给 fleet_window_reeval（fleet-wait-reeval-prefilter-selftest.sh B，真探针逐窗核对），开关预筛整拍相同（C），读不到就全问（D）"
+  WHAT="预筛只多问不少问：重判会改的窗口都交给 fleet_window_reeval（fleet-wait-reeval-prefilter-selftest.sh B，真探针和真重判逐窗核对；带 Loop 标记的也一样），开关预筛整拍相同（C），读不到就全问（D）"
 }
 
 # ---- the reopen tick's pre-filter skips a window the judge would reopen ------------
