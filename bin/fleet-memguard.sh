@@ -85,6 +85,16 @@
 #   FLEET_TRIAL_DIR           the trial guard's dir (default <FLEET_NODE_STATE>/trial)
 # Stubs (selftests): FLEET_MEM_PS_CMD, FLEET_MEM_PROBE_CMD, FLEET_MEM_TOTAL_MB,
 # FLEET_MEM_TRIAL_PS_CMD (rule T's `uid pid rssKB comm` rows).
+#
+# What a pass costs: `--once` is what a managed machine's node daemon runs every
+# 10 s, as root, and a pass that finds nothing was ~65 processes — two thirds of
+# them `$(…)` subshells and pipeline stages that exec nothing. It reads the process
+# table ONCE now and asks it its three questions (the candidates, the fat sessions,
+# the old orphans) and the report's top five in one awk; the settings are set with
+# no subshell. The rules are the same lines of awk and the actions the same code:
+# only how the rows reach them changed. FLEET_MEM_FAST=0 runs every step the way
+# it ran before (bin/fleet-memguard-fast-selftest.sh holds the two against each
+# other: output, files, tmux options, signals).
 set -uo pipefail
 # its own directory with no process when $0 is already what `cd … && pwd` prints
 # — absolute, no `//`, `/./`, `/../`: how the node daemon and launchd spell it
@@ -100,26 +110,33 @@ _fs="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"; [ -f "$_fs/fleet.settings" 
 # shellcheck source=/dev/null
 [ -f "$BIN/fleet-daemon-lib.sh" ] && . "$BIN/fleet-daemon-lib.sh"
 
+# FLEET_MEM_FAST=0: every step below as it was before the one-read pass (see the header)
+FAST=1; [ "${FLEET_MEM_FAST:-1}" != 0 ] || FAST=0
 num() { case "${1:-}" in ''|*[!0-9]*) printf '%s' "$2" ;; *) printf '%s' "$1" ;; esac; }
-INTERVAL=$(num "${FLEET_MEM_INTERVAL:-}" 2); [ "$INTERVAL" -ge 1 ] || INTERVAL=1
+# setnum <var> <value> <default> — var=$(num value default), without the subshell
+setnum() {
+  if [ "$FAST" = 1 ]; then case "${2:-}" in ''|*[!0-9]*) printf -v "$1" '%s' "$3" ;; *) printf -v "$1" '%s' "$2" ;; esac
+  else printf -v "$1" '%s' "$(num "$2" "$3")"; fi
+}
+setnum INTERVAL "${FLEET_MEM_INTERVAL:-}" 2; [ "$INTERVAL" -ge 1 ] || INTERVAL=1
 METRICS_EVERY=$(( 10 / INTERVAL )); [ "$METRICS_EVERY" -ge 1 ] || METRICS_EVERY=1   # samples per ~10s metrics row
-GROW_MB=$(num "${FLEET_MEM_SPIKE_GROW_MB:-}" 4096)
-WINDOW=$(num "${FLEET_MEM_SPIKE_WINDOW:-}" 10)
-HARD_PCT=$(num "${FLEET_MEM_PROC_HARD_PCT:-}" 50)
+setnum GROW_MB "${FLEET_MEM_SPIKE_GROW_MB:-}" 4096
+setnum WINDOW "${FLEET_MEM_SPIKE_WINDOW:-}" 10
+setnum HARD_PCT "${FLEET_MEM_PROC_HARD_PCT:-}" 50
 SPIKE_ACTION="${FLEET_MEM_SPIKE_ACTION:-kill}"
-ORPHAN_MB=$(num "${FLEET_MEM_ORPHAN_MB:-}" 2048)
-ORPHAN_SECS=$(num "${FLEET_MEM_ORPHAN_SECS:-}" 21600)
+setnum ORPHAN_MB "${FLEET_MEM_ORPHAN_MB:-}" 2048
+setnum ORPHAN_SECS "${FLEET_MEM_ORPHAN_SECS:-}" 21600
 ORPHAN_ACTION="${FLEET_MEM_ORPHAN_ACTION:-report}"
-ORPHAN_EVERY=$(num "${FLEET_MEM_ORPHAN_EVERY:-}" 60)
+setnum ORPHAN_EVERY "${FLEET_MEM_ORPHAN_EVERY:-}" 60
 EXEMPT_RE="${FLEET_MEM_EXEMPT_RE:-}"
 GDIR="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/diskguard"
 SEEN="$GDIR/memguard-seen"          # "<pid>:<argv-cksum>" per line — notify once per process
 MARKS="$GDIR/memguard-marks"        # "<epoch>\t<socket>\t<window_id>" — @mem_killed to clear
-MARK_TTL=$(num "${FLEET_MEM_KILLED_TTL:-}" 3600)
-WARN_MB=$(num "${FLEET_CLAUDE_RSS_WARN_MB:-}" 4096)
-WARN_EVERY=$(num "${FLEET_CLAUDE_RSS_EVERY:-}" 30)
+setnum MARK_TTL "${FLEET_MEM_KILLED_TTL:-}" 3600
+setnum WARN_MB "${FLEET_CLAUDE_RSS_WARN_MB:-}" 4096
+setnum WARN_EVERY "${FLEET_CLAUDE_RSS_EVERY:-}" 30
 WARNS="$GDIR/memguard-warns"        # "<socket>\t<window_id>\t<pid>" — windows carrying @claude_mem_warn
-TAB="$(printf '\t')"
+if [ "$FAST" = 1 ]; then TAB=$'\t'; else TAB="$(printf '\t')"; fi
 
 now() { date +%s; }
 
@@ -244,10 +261,13 @@ clear_marks() {
 # there is something to badge or to clear.
 fat_pass() {
   local low=$(( WARN_MB * 9 / 10 )) prev='' fat pmap s hits sock win pid rss name issue gb key short fid parked_reply
+  if [ "$PRE" = 1 ]; then prev=$PRE_PREV; fat=$PRE_F   # the one pass's answer (pre_pass)
+  else
   [ -s "$WARNS" ] && prev="$(cat "$WARNS" 2>/dev/null)"
   fat="$(printf '%s\n' "$ROWS" | awk -F'\t' -v m="$WARN_MB" -v lo="$low" -v pv="$(printf '%s\n' "$prev" | awk -F'\t' '{printf "%s ", $3}')" '
     BEGIN { n = split(pv, a, / +/); for (i = 1; i <= n; i++) if (a[i] != "") was[a[i]] = 1 }
     $5 == "agent" && ($3 >= m || (($1 in was) && $3 >= lo))')"
+  fi
   [ -n "$fat" ] || [ -n "$prev" ] || return 0
   pmap=''
   if command -v fleet_sockets >/dev/null 2>&1; then
@@ -352,16 +372,85 @@ exempt() { [ -n "$EXEMPT_RE" ] && printf '%s' "$1" | grep -Eq -- "$EXEMPT_RE"; }
 # Is an orphan row ours? Only asked for a row that has already crossed a line.
 orphan_ours() { [ -n "$(fleet_listen_anchor "$(fleet_proc_cwd "$1")")" ]; }
 
-TOTAL_MB=$(num "$(fleet_mem_total_mb)" 0)
+# the machine's memory, asked once: TOTAL_RAW is what fleet_mem_total_mb printed
+if [ "$FAST" = 1 ]; then
+  case "${FLEET_MEM_TOTAL_MB:-}" in ''|*[!0-9]*) TOTAL_RAW="$(fleet_mem_total_mb)" ;; *) TOTAL_RAW=$FLEET_MEM_TOTAL_MB ;; esac
+  setnum TOTAL_MB "$TOTAL_RAW" 0
+else TOTAL_MB=$(num "$(fleet_mem_total_mb)" 0); fi
 HIST=''          # "<ts>\t<pid>\t<rssMB>" samples inside the window (daemon only)
 LAST_ORPHAN=0
 LAST_WARN=0
 PRIMED=0         # 1 once the ring holds a sample (see tick)
 ROWS=''
+# pre_pass's answers (--once, FAST): PRE=1 ⇒ PRE_C the candidates, PRE_F the fat
+# sessions, PRE_O the old orphans, PRE_T the report's top five, PRE_PREV the badges
+PRE=0; PRE_C=''; PRE_F=''; PRE_O=''; PRE_T=''; PRE_PREV=''
+
+# pre_pass — the --once pass's ONE look at its table. tick, fat_pass, the orphan
+# rule and the report each piped $ROWS through an awk of their own (and the
+# candidates through two seds first): four `printf | …` pipelines, twenty
+# processes, over rows that do not change in between. Here each row is asked the
+# same questions by the same expressions, in one awk, and the four answers come
+# back in one string cut at a byte no row may hold (\036 — a row that holds one,
+# or an awk that says anything else, leaves PRE=0 and every reader asks for itself
+# as before). --once keeps no ring (HIST is empty, PRIMED 0), so a candidate's
+# growth has no history term: that is the daemon's, and the daemon does not come here.
+# The rows go down a pipe, never a here-document: nothing here may need the disk.
+pre_pass() {
+  local hard=0 low=$(( WARN_MB * 9 / 10 )) pv=' ' all rest sep=$'\036\n'
+  PRE=0
+  [ -n "$ROWS" ] || return 0
+  [ "$HARD_PCT" -gt 0 ] && [ "$TOTAL_MB" -gt 0 ] && hard=$(( TOTAL_MB * HARD_PCT / 100 ))
+  PRE_PREV=''
+  [ -s "$WARNS" ] && PRE_PREV="$(cat "$WARNS" 2>/dev/null)"
+  # no badge up: the old `printf '%s\n' "" | awk '{printf "%s ", $3}'` printed one blank
+  [ -z "$PRE_PREV" ] || pv="$(printf '%s\n' "$PRE_PREV" | awk -F'\t' '{printf "%s ", $3}')"
+  all="$(printf '%s\n' "$ROWS" | awk -F'\t' -v w="$WINDOW" -v g="$GROW_MB" -v hard="$hard" -v primed=0 \
+      -v m="$WARN_MB" -v lo="$low" -v pv="$pv" -v om="$ORPHAN_MB" -v os="$ORPHAN_SECS" '
+    BEGIN { n = split(pv, pa, / +/); for (i = 1; i <= n; i++) if (pa[i] != "") was[pa[i]] = 1 }
+    index($0, "\036") { bad = 1 }
+    # C (fat_pass): a session at the line, or one already badged still at 90% of it
+    $5 == "agent" && ($3 >= m || (($1 in was) && $3 >= lo)) { F = F $0 "\n" }
+    # B (tick): an orphan over the line for long enough
+    $5 == "orphan" && $3 > om && $4 > os { O = O $0 "\n" }
+    # the report: the first five rows that are not `other`
+    $5 != "other" && nt < 5 { nt++; T = T sprintf("%s\t%s\t%s\t%s\t%s\n", $1, $3, $4, $5, substr($6, 1, 100)) }
+    # A (tick): the candidates: the program tick runs, on the row as tick sees it (R first), no ring
+    { $0 = "R\t" $0 }
+    $1 == "R" { pid = $2; rss = $4; age = $5; cls = $6
+      if (cls == "other") next
+      base = (age <= w ? 0 : ((pid in mn) ? mn[pid] : (primed && age > w ? 0 : rss))); grew = rss - base
+      if (grew < 0) grew = 0
+      r = ""
+      if (hard > 0 && rss >= hard) r = "hard"
+      else if (grew >= g) r = "spike"
+      if (r != "") { a = ""; for (i = 7; i <= NF; i++) a = a (i > 7 ? "\t" : "") $i
+        C = C sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r, pid, rss, grew, age, cls, a) } }
+    END { if (bad) { printf "!"; exit }
+          printf "%s\036\n%s\036\n%s\036\n%s\036\n=", C, F, O, T }')"
+  # four cuts and the closing mark, or it is not the answer of this awk
+  case "$all" in *"$sep"*"$sep"*"$sep"*"$sep"=) ;; *) return 0 ;; esac
+  PRE_C=${all%%"$sep"*}; rest=${all#*"$sep"}
+  PRE_F=${rest%%"$sep"*}; rest=${rest#*"$sep"}
+  PRE_O=${rest%%"$sep"*}; rest=${rest#*"$sep"}
+  PRE_T=${rest%"$sep"=}
+  case "$PRE_T" in *"$sep"*) return 0 ;; esac
+  # each answer as its `$(…)` had it: no closing newline
+  PRE_C=${PRE_C%$'\n'}; PRE_F=${PRE_F%$'\n'}; PRE_O=${PRE_O%$'\n'}; PRE_T=${PRE_T%$'\n'}
+  PRE=1
+}
 
 tick() {
-  local t; t=$(now)
-  ROWS="$(fleet_proc_mem_rows)"
+  local t
+  if [ "$PRE" = 1 ]; then
+    # --once with the table read and asked already (pre_pass). Its clock is compared
+    # with nothing — no ring row, and both throttles pass on ONCE — so the second
+    # the job's lock was handed over stands in for a `date`.
+    case "${FLEET_JOB_AT:-}" in ''|*[!0-9]*) t=$(now) ;; *) t=$FLEET_JOB_AT ;; esac
+  else
+    t=$(now)
+    ROWS="$(fleet_proc_mem_rows)"
+  fi
   # T — a trial login over its memory share (claude-fleet WACK C4): its own ps,
   # whoever's processes fleet_proc_mem_rows counts
   trial_pass
@@ -374,6 +463,8 @@ tick() {
   # moment ago and counts from 0 — a 100 MB node that jumps to 5 GB is a spike.
   # Before the first sample (a fresh daemon, --once) absence means nothing.
   local cands
+  if [ "$PRE" = 1 ]; then cands=$PRE_C
+  else
   cands="$( { printf '%s\n' "$HIST" | sed 's/^/H\t/'; printf '%s\n' "$ROWS" | sed 's/^/R\t/'; } | awk -F'\t' \
     -v t="$t" -v w="$WINDOW" -v g="$GROW_MB" -v hard="$hard" -v primed="$PRIMED" '
     $1 == "H" && $2 != "" { if ($2 >= t - w) { if (!($3 in mn) || $4 < mn[$3]) mn[$3] = $4 }; next }
@@ -386,6 +477,7 @@ tick() {
       else if (grew >= g) r = "spike"
       if (r != "") { a = ""; for (i = 7; i <= NF; i++) a = a (i > 7 ? "\t" : "") $i
         printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r, pid, rss, grew, age, cls, a } }')"
+  fi
   if [ "$ONCE" = 0 ]; then
     HIST="$( { printf '%s\n' "$HIST"; printf '%s\n' "$ROWS" | awk -F'\t' -v t="$t" '$3 >= 256 { print t "\t" $1 "\t" $3 }'; } \
       | awk -F'\t' -v c="$(( t - WINDOW - INTERVAL ))" 'NF == 3 && $1 >= c')"
@@ -419,8 +511,11 @@ EOF
   if [ "$ONCE" = 1 ] || [ $(( t - LAST_ORPHAN )) -ge "$ORPHAN_EVERY" ]; then
     LAST_ORPHAN=$t
 
-    printf '%s\n' "$ROWS" | awk -F'\t' -v m="$ORPHAN_MB" -v s="$ORPHAN_SECS" \
-      '$5 == "orphan" && $3 > m && $4 > s' | while IFS="$TAB" read -r pid _ rss age cls cmdline; do
+    # pre_pass found no orphan over the line: the loop below would read nothing
+    if [ "$PRE" = 1 ] && [ -z "$PRE_O" ]; then return 0; fi
+    { if [ "$PRE" = 1 ]; then printf '%s\n' "$PRE_O"
+      else printf '%s\n' "$ROWS" | awk -F'\t' -v m="$ORPHAN_MB" -v s="$ORPHAN_SECS" \
+      '$5 == "orphan" && $3 > m && $4 > s'; fi; } | while IFS="$TAB" read -r pid _ rss age cls cmdline; do
       [ -n "$pid" ] || continue
       orphan_ours "$pid" || continue
       exempt "$cmdline" && continue
@@ -445,15 +540,32 @@ done
 case "$MODE" in
   once)
     ONCE=1
+    if [ "$FAST" = 1 ]; then
+      dryw=''; [ "$DRY" != 1 ] || dryw=' --dry-run'
+      printf '# fleet-memguard --once%s — %s · pressure %s · %s MB physical · spike ≥+%sMB/%ss · hard ≥%s%% · orphan >%sMB >%ss\n' \
+        "$dryw" "$(date '+%Y-%m-%dT%H:%M:%S')" "$(fleet_mem_probe)" "$TOTAL_RAW" \
+        "$GROW_MB" "$WINDOW" "$HARD_PCT" "$ORPHAN_MB" "$ORPHAN_SECS"
+      printf '# rule\taction\tpid\trss\tgrew\tclass\targv\n'
+      # the pass's one table, read where tick read it (before rule T) and asked once
+      ROWS="$(fleet_proc_mem_rows)"
+      pre_pass
+    else
     printf '# fleet-memguard --once%s — %s · pressure %s · %s MB physical · spike ≥+%sMB/%ss · hard ≥%s%% · orphan >%sMB >%ss\n' \
       "$([ "$DRY" = 1 ] && echo ' --dry-run')" "$(date '+%Y-%m-%dT%H:%M:%S')" "$(fleet_mem_probe)" "$(fleet_mem_total_mb)" \
       "$GROW_MB" "$WINDOW" "$HARD_PCT" "$ORPHAN_MB" "$ORPHAN_SECS"
     printf '# rule\taction\tpid\trss\tgrew\tclass\targv\n'
+    fi
     out="$(tick)"; [ -n "$out" ] && printf '%s\n' "$out" || printf '(no candidates)\n'
-    ROWS="$(fleet_proc_mem_rows)"
     printf '# top fleet processes by RSS (pid rssMB age_s class argv)\n'
+    if [ "$PRE" = 1 ] && [ -z "$out" ]; then
+      # the pass printed no row, so it stopped, parked and badged nothing (every
+      # action prints its row first): the table it read is the table to report
+      [ -z "$PRE_T" ] || printf '%s\n' "$PRE_T"
+    else
+    ROWS="$(fleet_proc_mem_rows)"
     printf '%s\n' "$ROWS" | awk -F'\t' '$5 != "other"' | head -5 \
       | awk -F'\t' '{ printf "%s\t%s\t%s\t%s\t%s\n", $1, $3, $4, $5, substr($6, 1, 100) }'
+    fi
     if [ -f "$BIN/fleet-diskguard.sh" ]; then
       printf '# diskguard --orphans (CPU: pid %%cpu etime rssMB argv)\n'
       dg="$(bash "$BIN/fleet-diskguard.sh" --orphans 2>/dev/null)"
