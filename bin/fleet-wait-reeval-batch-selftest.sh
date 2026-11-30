@@ -782,7 +782,8 @@ wall() {       # <tag> <0|1> → the lesser wall time of two ticks, ms
   printf '%s' "$best"
 }
 # The runner itself (python + its `ps` + the setsid'd bash) is in every reading: ~4.
-NEW_MAX=45
+# CI (ubuntu-24.04) reads 19 with nothing asked and 26 with 10 or 30; the old path 381 and 1102.
+NEW_MAX=35
 for asked in 0 10 30; do
   t="f$asked"; big "$t" "$asked"
   st_eq "F: the tick over $asked asked windows changes none of the 60" "changed=0 windows=60 fleets=1" "$(one_tick "$t" 1 2>/dev/null | tail -1)"
