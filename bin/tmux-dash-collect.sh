@@ -62,14 +62,12 @@
 # previous tick younger than FLEET_COLLECT_DEADLINE (600s) ⇒ this one skips; older
 # ⇒ it is killed (whole process tree) and superseded.
 set -uo pipefail
-# An absolute, already-normal $0 (how the node daemon and the job lock start this) is
-# its own answer; anything else asks cd/pwd as before. This line runs twice a tick —
-# before and after fleet_job_guard's re-exec — and was three processes each time.
-case "$0" in
-  /./*|/../*|/*/./*|/*/../*|*//*) BIN="$(cd "$(dirname "$0")" && pwd)" ;;
-  /?*/*) BIN="${0%/*}" ;;
-  *) BIN="$(cd "$(dirname "$0")" && pwd)" ;;
-esac
+# The script's own directory from $0 with no process when the path is already normal
+# (how the node daemon and the job lock start this) — the same two lines as the
+# other periodic scripts. This runs twice a tick, before and after fleet_job_guard's
+# re-exec, and was three processes each time.
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/fleet-job-lib.sh" || exit 1
 fleet_job_guard collect "$@"
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
