@@ -33,7 +33,7 @@ import importlib.util
 import os
 import subprocess
 
-SEP = '\x1f'
+SEP = '\t'     # TAB, not a C0 byte: an older tmux prints \\037 as four characters
 PREFIX = SEP.join(('#{client_pid}', '#{client_created}', '#{client_flags}', '#{socket_path}', ''))
 
 _rule = None
@@ -67,7 +67,7 @@ def persons(out):
         parts = line.split(SEP, 4)
         if len(parts) == 4 and parts[0].isdigit() and parts[1].isdigit():
             parts.append('')                  # an empty format whose last SEP a caller's .strip() ate
-        if len(parts) < 5:
+        if len(parts) < 5 or not (parts[0].isdigit() and parts[1].isdigit()):
             if line:
                 rows.append(line)             # not ours to judge: a person
             continue

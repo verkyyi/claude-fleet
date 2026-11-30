@@ -9597,7 +9597,7 @@ fleet_machine_sessions_publish() {
 #   control-mode client is named by a marker, i.e. only when there is an
 #   internal client to tell apart.
 fleet_person_clients() {
-  local tgt='' fmt rows rc row cpid ccr cfl csp rest us=$'\037' nl=$'\n' _fleet_pc_sock='' _fleet_pc_id=''
+  local tgt='' fmt rows rc row cpid ccr cfl csp rest us=$'\t' nl=$'\n' _fleet_pc_sock='' _fleet_pc_id=''
   _FLEET_PC=''; _FLEET_PC_N=0
   if [ "${1:-}" = -t ]; then tgt="${2:-}"; shift 2; fi
   fmt="${1:-}"; shift
@@ -9613,9 +9613,15 @@ fleet_person_clients() {
         cpid=${row%%"$us"*}; rest=${row#*"$us"}
         ccr=${rest%%"$us"*}; rest=${rest#*"$us"}
         cfl=${rest%%"$us"*}; rest=${rest#*"$us"}
-        csp=${rest%%"$us"*}; row=${rest#*"$us"}
-        case ",$cfl," in
-          *,control-mode,*) _fleet_client_internal "$csp" "$cpid" "$ccr" && continue ;;
+        csp=${rest%%"$us"*}
+        # the rule's four fields lead the row only when the first two are numbers
+        # (TAB, not a C0 byte: an older tmux prints \037 as four characters)
+        case "$cpid$ccr" in
+          ''|*[!0-9]*) ;;
+          *) row=${rest#*"$us"}
+             case ",$cfl," in
+               *,control-mode,*) _fleet_client_internal "$csp" "$cpid" "$ccr" && continue ;;
+             esac ;;
         esac ;;
     esac
     [ "$_FLEET_PC_N" = 0 ] || _FLEET_PC="${_FLEET_PC}${nl}"

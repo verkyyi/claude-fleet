@@ -170,7 +170,7 @@ r_escalate() {   # r_escalate <old|new> [FLEET_ESCALATE_PERSON_ONLY]
   T set-window-option -t "$WID" @claude_state needs; T set-window-option -t "$WID" @claude_state_ts "$(( $(date +%s) - 1000 ))"
   T set-window-option -u -t "$WID" @escalated 2>/dev/null
   PH="$body" FLEET_NOTIFY_CMD="$WORK/notify.sh" FLEET_ESCALATE_PERSON_ONLY="${2:-0}" \
-    lib new 'US=$(printf "\037"); SOCKETS=$L; now() { date +%s; }; eval "$PH"; ph_escalate'
+    lib new 'US=$(printf "\t"); SOCKETS=$L; now() { date +%s; }; eval "$PH"; ph_escalate'
   printf 'sent=%s escalated=%s' "$(grep -c 'waiting for your input' "$WORK/notify.log")" \
     "$([ -n "$(T show-options -wqv -t "$WID" @escalated)" ] && echo yes || echo no)"
   T set-window-option -t "$WID" @claude_state 'done'
