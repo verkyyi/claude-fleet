@@ -446,19 +446,21 @@ st_ok "D: fork budget — $plain external commands a read, ≤ $BUDGET ($booked 
 # D's shim sees an exec through PATH; a `$(…)`, a pipeline stage or a `( )` that
 # runs only builtins is a process it never sees, and those were three quarters
 # of a read (67 processes where D counted 17 commands). So the kernel's own pid
-# counter is read across one whole read (st_proc_count: three no-op forks a try,
-# nothing intercepted) — the least of 5 tries, asserted on a quiet host and only
-# reported on a busy one (others' forks only ever add).
+# counter is read across one whole read (st_proc_budget: two no-op forks a probe,
+# nothing intercepted). Others' forks only ever add to a reading, so the least of
+# 5 within the budget proves it on any host; one over it is a failure only when
+# three reads between quiet windows are all over, and is reported otherwise.
 PROCS="${CAP_PROC_BUDGET:-28}"
 fresh
-st_proc_count 5 env FLEET_MACHINE_TASKS=off FLEET_MEM_TOTAL_MB= bash "$READ" capacity || st_fail "E: the pid counter gave no reading"
+st_proc_budget "$PROCS" 5 env FLEET_MACHINE_TASKS=off FLEET_MEM_TOTAL_MB= bash "$READ" capacity; verdict=$?
 procs=$ST_PROCS
-if [ "$procs" -le "$PROCS" ]; then
+[ -n "$procs" ] || st_fail "E: the pid counter gave no reading"
+if [ "$verdict" = 0 ]; then
   st_ok "E: true process count — $procs processes a read, subshells included, ≤ $PROCS (it was 67)"
-elif st_proc_quiet; then
+elif [ "$verdict" = 1 ]; then
   st_fail "E: a managed login's read created $procs processes on a quiet host, want ≤ $PROCS (it was 67): a subshell a reading is back"
 else
-  st_ok "E: true process count — $procs processes a read (NOT asserted: the host is busy, others' forks are in the count)"
+  st_ok "E: true process count — at most $procs processes a read (NOT asserted against $PROCS: the host is busy, others' forks are in the count)"
 fi
 
 # --- F: what a read leaves on disk -----------------------------------------------------------

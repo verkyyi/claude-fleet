@@ -279,16 +279,30 @@ quiet() {   # <fast> [base]
       FLEET_SKIP_GLOBAL_CONF=1 DG_SCRIPT="$DG" FX_STUB="$WORK/stub" FX_LOG="$WORK/e/log" FLEET_DISK_FAST="$1" \
       "${TB[@]}" 60 "$BASH_BIN" "$WORK/e.sh" "${2:-}" )
 }
-st_proc_count 25 quiet 1 base || st_fail "E: the pid counter gave no reading"; base=$ST_PROCS
-st_proc_count 25 quiet 0 || st_fail "E: the pid counter gave no reading"; was=$((ST_PROCS - base))
-st_proc_count 25 quiet 1 || st_fail "E: the pid counter gave no reading"; now_n=$((ST_PROCS - base))
-[ ! -s "$WORK/e/log" ] || st_fail "E: a watch with a fresh stamp started its sweep: $(head -2 "$WORK/e/log")"
-if [ "$now_n" -le 2 ]; then
-  st_ok "E: budget — seven watches with nothing due add $now_n processes to the shell, ≤ 2 (FLEET_DISK_FAST=0: $was)"
-elif st_proc_quiet; then
-  st_fail "E: seven watches with nothing due add $now_n processes on a quiet host, want ≤ 2 (FLEET_DISK_FAST=0: $was)"
+# «the watches add ≤ 2 to the shell» is a difference, and a reading is only an
+# upper bound (others' forks add to it): the shell's number must be its OWN count
+# — three equal readings between quiet windows (st_proc_exact) — before «+ 2» is a
+# budget. Then: a reading within it is proof, one over it is red only when it
+# repeats between quiet windows (st_proc_budget). No own count ⇒ reported only.
+st_proc_count 25 quiet 0 || st_fail "E: the pid counter gave no reading"; was=$ST_PROCS
+if st_proc_exact quiet 1 base; then
+  base=$ST_PROCS
+  st_proc_budget "$((base + 2))" 25 quiet 1; verdict=$?
+  [ -n "$ST_PROCS" ] || st_fail "E: the pid counter gave no reading"
+  now_n=$((ST_PROCS - base)); was=$((was - base))
 else
-  st_ok "E: budget — $now_n (NOT asserted: the host is busy, others' forks are in the count; FLEET_DISK_FAST=0: $was)"
+  verdict=2
+  st_proc_count 25 quiet 1 base || st_fail "E: the pid counter gave no reading"; base=$ST_PROCS
+  st_proc_count 25 quiet 1 || st_fail "E: the pid counter gave no reading"
+  now_n="$ST_PROCS − $base"; was="$was − $base"
+fi
+[ ! -s "$WORK/e/log" ] || st_fail "E: a watch with a fresh stamp started its sweep: $(head -2 "$WORK/e/log")"
+if [ "$verdict" = 0 ]; then
+  st_ok "E: budget — seven watches with nothing due add $now_n processes to the shell, ≤ 2 (FLEET_DISK_FAST=0: at most $was)"
+elif [ "$verdict" = 1 ]; then
+  st_fail "E: seven watches with nothing due add $now_n processes on a quiet host, want ≤ 2 (FLEET_DISK_FAST=0: at most $was)"
+else
+  st_ok "E: budget — $now_n (NOT asserted against 2: the host is busy, others' forks are in the counts; FLEET_DISK_FAST=0: $was)"
 fi
 
 printf 'PASS %s: the throttled watches open with no process and decide what they decided\n' "${0##*/}"

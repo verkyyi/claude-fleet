@@ -342,15 +342,19 @@ quiet_run() {   # <fast>
       FLEET_CLAUDE_TMP_ROOT="$WORK/no-claude-root" FLEET_MEM_TOTAL_MB=65536 FLEET_MEM_PS_CMD="cat $WORK/c/table" \
       FLEET_MEM_PROBE_CMD='echo 1 60 5 0' FLEET_MEM_FAST="$1" "${TB[@]}" 120 "$BASH_BIN" "$MG" --once )
 }
+# A reading is an upper bound (others' forks only add): within the budget is proof
+# on any host, over it is red only on three passes between quiet windows
+# (st_proc_budget). The old pass's number is a bound too, and only reported.
 st_proc_count 9 quiet_run 0 || st_fail "C: the pid counter gave no reading"; was=$ST_PROCS
-st_proc_count 9 quiet_run 1 || st_fail "C: the pid counter gave no reading"; now_n=$ST_PROCS
 BUDGET=30
-if [ "$now_n" -le "$BUDGET" ]; then
-  st_ok "C: budget — a pass that finds nothing is $now_n processes, ≤ $BUDGET (FLEET_MEM_FAST=0: $was)"
-elif st_proc_quiet; then
-  st_fail "C: a pass that finds nothing is $now_n processes on a quiet host, want ≤ $BUDGET (FLEET_MEM_FAST=0: $was)"
+st_proc_budget "$BUDGET" 9 quiet_run 1; verdict=$?; now_n=$ST_PROCS
+[ -n "$now_n" ] || st_fail "C: the pid counter gave no reading"
+if [ "$verdict" = 0 ]; then
+  st_ok "C: budget — a pass that finds nothing is $now_n processes, ≤ $BUDGET (FLEET_MEM_FAST=0: at most $was)"
+elif [ "$verdict" = 1 ]; then
+  st_fail "C: a pass that finds nothing is $now_n processes on a quiet host, want ≤ $BUDGET (FLEET_MEM_FAST=0: at most $was)"
 else
-  st_ok "C: budget — $now_n (NOT asserted: the host is busy, others' forks are in the count; FLEET_MEM_FAST=0: $was)"
+  st_ok "C: budget — at most $now_n (NOT asserted against $BUDGET: the host is busy, others' forks are in the count; FLEET_MEM_FAST=0: at most $was)"
 fi
 
 printf 'PASS %s: the one-read --once pass is the old pass on %s fixtures, at a third of its processes\n' "${0##*/}" "$n_cmp"

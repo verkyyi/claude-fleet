@@ -407,16 +407,17 @@ st_eq "E: the tick saw the same windows, changed none" "changed=0 windows=54 fle
   "$(sort "$WORK/cnt.log" | uniq -c | sort -rn | head -8)"
 loops_off=$(execs FLEET_WAIT_REEVAL_PREFILTER=0)
 [ "$loops_off" -ge $((loops + 20 * 8)) ] || st_fail "E: the counter no longer sees the marked windows' probes ($loops_off commands with the pre-filter off, $loops on)"
-# the true count: every process the tick made, subshells included
+# the true count: every process the tick made, subshells included. A reading is an
+# upper bound (others' forks only add): within 35 is proof on any host, over it is
+# red only on three ticks between quiet windows (st_proc_budget)
 census
-if st_proc_count 5 bash "$TICK" --quiet -- "$SESS"; then
-  printf 'budget E: one tick over 54 idle windows (20 with a Loop mark) is %s processes, subshells included\n' "$ST_PROCS"
-  if st_proc_quiet; then
-    [ "$ST_PROCS" -le 35 ] || st_fail "E: one tick over 54 quiet idle windows is $ST_PROCS processes (budget 35)"
-  else
-    printf 'note E: the host is busy — the count is reported, not asserted\n'
-  fi
-fi
+st_proc_budget 35 5 bash "$TICK" --quiet -- "$SESS"; verdict=$?
+printf 'budget E: one tick over 54 idle windows (20 with a Loop mark) is at most %s processes, subshells included (budget 35)\n' "${ST_PROCS:-?}"
+case "$verdict" in
+  0) ;;
+  1) st_fail "E: one tick over 54 quiet idle windows is $ST_PROCS processes on a quiet host (budget 35)" ;;
+  *) printf 'note E: the host is busy (or the pid counter wrapped) — the count is over the budget of 35 with others'"'"' forks in it: reported, not asserted\n' ;;
+esac
 st_ok "E: fork budget — $big commands at 54 quiet windows ($small at 4; pre-filter off: $small_off at 4, $(( (small_off - small) / 4 )) a window)"
 
 printf 'fleet-wait-reeval-prefilter-selftest: all green\n'

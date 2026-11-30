@@ -622,10 +622,18 @@ elif what == "lease":
     print(c.lease_free(w) or idle.run("bash", "-c", '. "$1/fleet-lib.sh"; if fleet_rotate_lease_held "$2"; then echo held; fi',
                                       "idle-reap", str(idle.BIN), w))
 PYEOF
-look() {   # <what> <window|path> [env…] → ST_PROCS: the least pid delta of three
+# A reading is an upper bound (others' forks only add to it), and «fewer than the
+# old look» is a difference: the old look's number must be its OWN count — three
+# equal readings between quiet windows (st_proc_exact) — before «one less» is a
+# budget; then a new reading over it is red only when it repeats between quiet
+# windows (st_proc_budget). On a host that is forking the counts are reported.
+looked() {   # <what> <window|path> [env…]: one first look, capped
   local what="$1" w="$2"; shift 2
-  st_proc_count 3 capped 120 800 - env "$@" FLEET_CONF_DIR="$WORK/g/conf" FLEET_PS_CACHE_DIR="$WORK/g/ps" PATH="$WORK/g/bin:$PATH" \
-    python3 "$WORK/d.py" "$PY" "$S" "$what" "$w" || ST_PROCS='?'
+  capped 120 800 - env "$@" FLEET_CONF_DIR="$WORK/g/conf" FLEET_PS_CACHE_DIR="$WORK/g/ps" PATH="$WORK/g/bin:$PATH" \
+    python3 "$WORK/d.py" "$PY" "$S" "$what" "$w"
+}
+look() {   # <what> <window|path> [env…] → ST_PROCS: the least pid delta of three
+  st_proc_count 3 looked "$@" || ST_PROCS='?'
 }
 QUIET=0; st_proc_quiet && QUIET=1
 [ "$QUIET" = 1 ] || printf 'info D: this host is creating processes of its own — the counts below are upper bounds and are not asserted\n'
@@ -634,9 +642,15 @@ for q in "busy $D_JOB a job held" "busy $D_NATIVE a native agent" "live $D_SCR t
   set -- $q; what=$1; w=$2; shift 2
   look "$what" "$w" FLEET_REAP_HERE=0; old=$ST_PROCS
   look "$what" "$w" X=1; new=$ST_PROCS
-  printf 'info D: TRUE processes of one first look (%s): %s → %s\n' "$*" "$old" "$new"
-  if [ "$QUIET" = 1 ] && [ "$old" != '?' ] && [ "$new" != '?' ]; then
-    [ "$new" -lt "$old" ] || st_fail "D: $* — the first look costs $new processes in the pass, $old as a command: nothing was saved"
+  printf 'info D: TRUE processes of one first look (%s): at most %s → at most %s\n' "$*" "$old" "$new"
+  if [ "$QUIET" = 1 ] && st_proc_exact looked "$what" "$w" FLEET_REAP_HERE=0; then
+    old=$ST_PROCS
+    st_proc_budget "$((old - 1))" 3 looked "$what" "$w" X=1
+    case $? in
+      0) ;;
+      1) st_fail "D: $* — the first look costs $ST_PROCS processes in the pass, $old as a command: nothing was saved" ;;
+      *) printf 'info D: %s — not asserted: the host went busy (at most %s against %s)\n' "$*" "${ST_PROCS:-?}" "$old" ;;
+    esac
   fi
 done
 "$REAL_TMUX" -S "$WORK/g.s" kill-server 2>/dev/null; pkill -f "$MARK" 2>/dev/null
@@ -662,7 +676,11 @@ least() {   # <log> [env…] → the least pid delta of two ticks
   done
   printf '%s' "${m:-?}"
 }
-T_OLD=$(least "$WORK/cnt.old" FLEET_REAP_HERE=0); T_NEW=$(least "$WORK/cnt.new" X=1)
+# both ticks are upper bounds: their difference is worth a verdict only when a quiet
+# window (st_proc_quiet) stood before, between and after them
+QUIET=0; st_proc_quiet && QUIET=1
+T_OLD=$(least "$WORK/cnt.old" FLEET_REAP_HERE=0); st_proc_quiet || QUIET=0
+T_NEW=$(least "$WORK/cnt.new" X=1); st_proc_quiet || QUIET=0
 C_OLD=$(grep -c . "$WORK/cnt.old"); C_NEW=$(grep -c . "$WORK/cnt.new")
 MORE=$(sort "$WORK/cnt.old" | uniq -c | awk '{ o[$2] = $1 } END { while ((getline l < f) > 0) { split(l, a, " "); n[a[2]] = a[1] }
   for (k in n) if (n[k] > o[k] + 0) printf "%s %d→%d  ", k, o[k], n[k] }' f=<(sort "$WORK/cnt.new" | uniq -c))

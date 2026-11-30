@@ -319,11 +319,18 @@ st_ok "C: the hub-pool gate, the heartbeat and the model-cap stamp"
 box budget
 printf '%s\tchecked\n' "$(($(date +%s) + 600))" > "$C/tmp/.claude-dash/global/account.reauth"
 printf '%s\tchecked\n' "$(($(date +%s) + 600))" > "$G/account.reauth"
-count() { st_proc_count 5 "$@" && printf '%s' "$ST_PROCS"; }
-a_n=$(count env HOME="$D/home" TMPDIR="$D/tmp" FLEET_CONF_DIR="$D/conf" FLEET_NODE_STATE="$D/node" \
-        bash "$BIN/fleet-alerts.sh" write)
-t_small=$(count env HOME="$C/home" TMPDIR="$C/tmp" FLEET_CONF_DIR="$C/conf" FLEET_NODE_STATE="$C/node" \
-        FLEET_PS_CACHE_DIR="$C/ps" FLEET_TASK_NOTIFY=0 bash "$SB/fleet-reconcile-tick.sh")
+# A reading is an upper bound (others' forks only add to it): one within a budget
+# proves it on any host; one over it is a failure only when three runs between
+# quiet windows are all over (st_proc_budget: 0 within · 1 over for sure · 2 cannot
+# tell), and is reported otherwise. «30 more windows add ≤ 30» is a difference, so
+# the small tick's number must be its OWN count — the least of three ticks between
+# quiet windows (st_proc_sure) — before «+ 30» is a budget.
+alert_write() { env HOME="$D/home" TMPDIR="$D/tmp" FLEET_CONF_DIR="$D/conf" FLEET_NODE_STATE="$D/node" bash "$BIN/fleet-alerts.sh" write; }
+a_tick() { env HOME="$C/home" TMPDIR="$C/tmp" FLEET_CONF_DIR="$C/conf" FLEET_NODE_STATE="$C/node" \
+        FLEET_PS_CACHE_DIR="$C/ps" FLEET_TASK_NOTIFY=0 bash "$SB/fleet-reconcile-tick.sh"; }
+st_proc_budget 40 5 alert_write; a_v=$?; a_n=$ST_PROCS
+st_proc_budget 150 5 a_tick; s_v=$?; t_small=$ST_PROCS
+t_own=''; if st_proc_sure a_tick; then t_own=$ST_PROCS; fi
 i=0
 while [ "$i" -lt 30 ]; do
   case $((i % 3)) in
@@ -333,17 +340,18 @@ while [ "$i" -lt 30 ]; do
   esac
   i=$((i + 1))
 done
-t_big=$(count env HOME="$C/home" TMPDIR="$C/tmp" FLEET_CONF_DIR="$C/conf" FLEET_NODE_STATE="$C/node" \
-        FLEET_PS_CACHE_DIR="$C/ps" FLEET_TASK_NOTIFY=0 bash "$SB/fleet-reconcile-tick.sh")
-printf 'budget: processes, subshells included — one alert write %s; a whole tick %s over 4 windows, %s over 34\n' \
-  "${a_n:-?}" "${t_small:-?}" "${t_big:-?}"
-if [ -n "$a_n" ] && [ -n "$t_small" ] && [ -n "$t_big" ] && st_proc_quiet; then
-  [ "$a_n" -le 40 ] || st_miss "D: one alert write is $a_n processes (budget 40)"
-  [ "$t_small" -le 150 ] || st_miss "D: a quiet tick over 4 windows is $t_small processes (budget 150)"
-  [ "$t_big" -le $((t_small + 30)) ] || st_miss "D: 30 more quiet windows added $((t_big - t_small)) processes to a tick (budget 30): a process a window is back"
-  CHECKS=$((CHECKS + 3))
-  st_ok "D: the budgets hold"
-else
-  printf 'note D: the host is busy (or the pid counter wrapped) — counts reported, not asserted\n'
-fi
+if [ -n "$t_own" ]; then st_proc_budget $((t_own + 30)) 5 a_tick; b_v=$?
+else st_proc_count 5 a_tick; b_v=2; fi
+t_big=$ST_PROCS
+printf 'budget: processes, subshells included, each an upper bound — one alert write %s; a whole tick %s over 4 windows (its own count: %s), %s over 34\n' \
+  "${a_n:-?}" "${t_small:-?}" "${t_own:-not read, the host is busy}" "${t_big:-?}"
+[ "$a_v" != 1 ] || st_miss "D: one alert write is $a_n processes on a quiet host (budget 40)"
+[ "$s_v" != 1 ] || st_miss "D: a quiet tick over 4 windows is $t_small processes on a quiet host (budget 150)"
+[ "$b_v" != 1 ] || st_miss "D: 30 more quiet windows added $((t_big - t_own)) processes to a tick on a quiet host (budget 30): a process a window is back"
+CHECKS=$((CHECKS + 3))
+case "$a_v$s_v$b_v" in
+  000) st_ok "D: the budgets hold" ;;
+  *1*) ;;
+  *) printf 'note D: the host is busy (or the pid counter wrapped) — verdicts: alert write %s · tick %s · 30 more windows %s (0 within · 2 not asserted)\n' "$a_v" "$s_v" "$b_v" ;;
+esac
 st_done

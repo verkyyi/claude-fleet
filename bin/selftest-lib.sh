@@ -200,35 +200,126 @@ for d in os.environ["PATH"].split(":"):
         seen.add(f); os.symlink(os.path.join(cnt, ".count"), os.path.join(cnt, f))
 ST_COUNT_PY
 }
-# st_proc_count <tries> <cmd>...: ST_PROCS = how many processes ONE run of the command
-# created, the `$(…)` / pipeline / `( )` subshells st_exec_counter cannot see included
-# and the command's own process too — how far the kernel's pid counter moved across
-# it, less what a probe costs. No shim and no trace: three no-op forks a try,
-# nothing intercepted, so nothing here can recurse. Empty when every try wrapped
-# the counter. The command's output is discarded.
-# The two readings are each the least of <tries>, taken apart: whatever else forks
-# on the host only ever ADDS to the stretch it lands in, so the least run and the
-# least probe are the true ones. (Subtracting within one try let a stranger's fork
-# during that try's probe pass for a process the command had not made — on a busy
-# host a 7-process run read 1.)
-_st_pid() { /bin/sh -c 'echo $$'; }
+# --- how many processes a command really creates --------------------------------------
+# The kernel's pid counter read before and after the command, `$(…)` / pipeline /
+# `( )` subshells st_exec_counter cannot see included and the command's own process
+# too. No shim and no trace: two no-op forks a probe, nothing intercepted, so
+# nothing here can recurse. The command's output is discarded.
+#
+# ONE reading is `after − before − ST_PROC_PROBE`, and nothing else is subtracted:
+# whatever else forks on the host between the two probes only ever ADDS to it. So
+# a reading is an UPPER BOUND on the command's own count on any host, however busy:
+#   · a reading AT OR UNDER a budget proves the budget — pass, quiet host or not;
+#   · a reading OVER it proves nothing by itself (it may be a neighbour's burst):
+#     it is a failure only when it repeats on runs with a quiet window before AND
+#     after each (st_proc_over) — otherwise print it and assert nothing.
+# (The first version, #5691 · #5695, subtracted a second interval to cancel the probe. A neighbour's
+# fork landing in THAT interval was taken off the command's count, so a reading
+# could be anything down to 0 and every `-le budget` could pass whatever the code
+# did. Never subtract a measured interval; a difference of two readings is not a
+# bound either — compare against a number, or against st_proc_sure's reading.)
+#
+#   st_proc_count <tries> <cmd>...        ST_PROCS = the least of <tries> readings
+#   st_proc_quiet                         one window with (almost) nobody forking?
+#   st_proc_over <max> <cmd>...           rc 0 = over <max> for sure · 2 = a run came in within it · 1 = cannot tell
+#   st_proc_budget <max> <tries> <cmd>... rc 0 = within <max> (proof) · 1 = over for sure · 2 = cannot tell
+#   st_proc_sure <cmd>...                 rc 0 = three undisturbed readings, ST_PROCS..ST_PROCS_HI
+#   st_proc_exact <cmd>...                rc 0 = …and all three the same number
+#
+# A probe is the `$(…)` subshell and its /bin/sh: 2 pids, in every shell — the
+# `return` keeps a shell from exec'ing the /bin/sh in the subshell's place.
+# A pid counter that wrapped (or a kernel that hands pids out at random) gives a
+# delta under the probe's own two: that run is no reading. No reading at all is
+# rc 1 from st_proc_count / st_proc_sure and «cannot tell» from the others.
+ST_PROC_PROBE=2
+_st_pid() { /bin/sh -c 'echo $$'; return 0; }
+# _st_proc_once <cmd>...: one reading in _st_d (rc 1: none — the counter wrapped)
+_st_proc_once() {
+  _st_a=$(_st_pid); "$@" >/dev/null 2>&1; _st_b=$(_st_pid)
+  _st_d=$((_st_b - _st_a - ST_PROC_PROBE))
+  [ "$_st_d" -ge 0 ]
+}
+# st_proc_count <tries> <cmd>...: ST_PROCS = the least of <tries> readings — an upper
+# bound on what ONE run of the command creates. Empty + rc 1 when no run gave one.
 st_proc_count() {
-  _st_tries=$1; shift; ST_PROCS=''; _st_run=''; _st_probe=''
+  _st_tries=$1; shift; ST_PROCS=''
   while [ "$_st_tries" -gt 0 ]; do
     _st_tries=$((_st_tries - 1))
-    _st_a=$(_st_pid); "$@" >/dev/null 2>&1; _st_b=$(_st_pid); _st_c=$(_st_pid)
-    [ "$_st_b" -gt "$_st_a" ] && [ "$_st_c" -gt "$_st_b" ] || continue
-    if [ -z "$_st_run" ] || [ $((_st_b - _st_a)) -lt "$_st_run" ]; then _st_run=$((_st_b - _st_a)); fi
-    if [ -z "$_st_probe" ] || [ $((_st_c - _st_b)) -lt "$_st_probe" ]; then _st_probe=$((_st_c - _st_b)); fi
+    _st_proc_once "$@" || continue
+    if [ -z "$ST_PROCS" ] || [ "$_st_d" -lt "$ST_PROCS" ]; then ST_PROCS=$_st_d; fi
   done
-  [ -n "$_st_run" ] || return 1
-  ST_PROCS=$((_st_run - _st_probe))
+  [ -n "$ST_PROCS" ]
 }
-# st_proc_quiet: is the host quiet enough for st_proc_count to be a measurement —
-# at most 2 processes created by anyone else across 0.4 s, the least of 4 askings?
-# A busy host (a shared runner) says no and the caller reports, never asserts.
+# st_proc_quiet: ONE window of ST_PROC_QUIET_SECS (1 s) in which everybody else on
+# the host together created at most ST_PROC_QUIET_MAX (2) processes; the count is
+# left in ST_PROC_QUIET_N (empty: the counter wrapped). One window, not the best of
+# several: forks come in bursts, and the gap between two bursts is not a quiet host.
+# It leaves ST_PROCS alone.
 st_proc_quiet() {
-  st_proc_count 4 sleep 0.4 && [ "$ST_PROCS" -le 3 ]
+  ST_PROC_QUIET_N=''
+  _st_qa=$(_st_pid); sleep "${ST_PROC_QUIET_SECS:-1}"; _st_qb=$(_st_pid)
+  _st_qd=$((_st_qb - _st_qa - ST_PROC_PROBE - 1))
+  [ "$_st_qd" -ge 0 ] || return 1
+  # shellcheck disable=SC2034  # read by the caller, for its report
+  ST_PROC_QUIET_N=$_st_qd
+  [ "$_st_qd" -le "${ST_PROC_QUIET_MAX:-2}" ]
+}
+# _st_proc_bracket <max|''> <cmd>...: up to 8 runs, each wanted with a quiet window
+# before it and after it (the window after one run is the window before the next).
+# rc 0 = three such runs: ST_PROCS their least reading, ST_PROCS_HI their greatest.
+# rc 2 = <max> was given and a run read at or under it, bracketed or not (ST_PROCS
+#        that reading): the budget is proved, stop there.
+# rc 1 = no three in eight, or a third window that was not quiet (the host is busy:
+#        give up, do not wait for it), or the counter wrapped; ST_PROCS is the least
+#        reading seen, bracketed or not (empty: none).
+_st_proc_bracket() {
+  _st_max=$1; shift
+  ST_PROCS=''; ST_PROCS_HI=''; _st_lo=''; _st_any=''; _st_n=0; _st_i=0; _st_q=''; _st_loud=0
+  while [ "$_st_i" -lt 8 ] && [ "$_st_n" -lt 3 ] && [ "$_st_loud" -lt 3 ]; do
+    _st_i=$((_st_i + 1))
+    [ -n "$_st_q" ] || st_proc_quiet || { _st_loud=$((_st_loud + 1)); continue; }
+    _st_q=''
+    _st_proc_once "$@" || continue
+    if [ -n "$_st_max" ] && [ "$_st_d" -le "$_st_max" ]; then ST_PROCS=$_st_d; return 2; fi
+    if [ -z "$_st_any" ] || [ "$_st_d" -lt "$_st_any" ]; then _st_any=$_st_d; fi
+    _st_r=$_st_d
+    st_proc_quiet || { _st_loud=$((_st_loud + 1)); continue; }
+    _st_q=1; _st_n=$((_st_n + 1))
+    if [ -z "$_st_lo" ] || [ "$_st_r" -lt "$_st_lo" ]; then _st_lo=$_st_r; fi
+    if [ -z "$ST_PROCS_HI" ] || [ "$_st_r" -gt "$ST_PROCS_HI" ]; then ST_PROCS_HI=$_st_r; fi
+  done
+  if [ "$_st_n" -ge 3 ]; then ST_PROCS=$_st_lo; return 0; fi
+  ST_PROCS=$_st_any; ST_PROCS_HI=''
+  return 1
+}
+# st_proc_over <max> <cmd>...: is the command over <max> FOR SURE — three runs that
+# each read over it with a quiet window before and after (rc 0, ST_PROCS the least
+# of the three)? rc 2: a run read at or under <max> — it is within the budget.
+# rc 1: cannot tell; report ST_PROCS (the least seen, maybe empty), assert nothing.
+st_proc_over() { _st_proc_bracket "$@"; }
+# st_proc_sure <cmd>...: the command's own count, not a bound — three runs with a
+# quiet window before and after each: ST_PROCS the least, ST_PROCS_HI the greatest.
+# rc 1: the host gave no three such runs (ST_PROCS is then only an upper bound).
+# st_proc_exact: …and the three agree, so ST_PROCS is THE count — what a relative
+# budget («no more than the old one», «the empty shell + 2») may be measured from.
+st_proc_sure() { _st_proc_bracket '' "$@"; }
+st_proc_exact() { _st_proc_bracket '' "$@" && [ "$ST_PROCS" = "$ST_PROCS_HI" ]; }
+# st_proc_budget <max> <tries> <cmd>...: the whole verdict, ST_PROCS the reading.
+#   rc 0  within <max> — proved, on any host
+#   rc 1  over <max> for sure (st_proc_over): fail
+#   rc 2  cannot tell — over on a busy host, or no reading: print ST_PROCS, assert nothing
+st_proc_budget() {
+  _st_bmax=$1; _st_btries=$2; shift 2
+  st_proc_count "$_st_btries" "$@" || return 2
+  [ "$ST_PROCS" -le "$_st_bmax" ] && return 0
+  _st_first=$ST_PROCS
+  _st_proc_bracket "$_st_bmax" "$@"
+  case $? in
+    0) return 1 ;;
+    2) return 0 ;;
+  esac
+  if [ -z "$ST_PROCS" ] || [ "$_st_first" -lt "$ST_PROCS" ]; then ST_PROCS=$_st_first; fi
+  return 2
 }
 st_fake_gh() {
   mkdir -p "$1" || return 1

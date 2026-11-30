@@ -336,7 +336,9 @@ T kill-session -t "=$L@view-a" 2>/dev/null
 
 # ---- H: processes one call makes, before and after ------------------------------------------
 # before = the old test (`$(tmux … list-clients)`, or the socket's u+x); the count
-# is the kernel's pid counter, so it is asserted only on a quiet host
+# is the kernel's pid counter — an upper bound, others' forks add to it — and the
+# legs below are EQUALITIES of two counts, so they are asserted only when every
+# asking had a quiet window (st_proc_quiet: 1 s, ≤ 2 forks) before it and after it
 procs() {   # procs <snippet run with the lib loaded> → ST_PROCS of one run
   env FLEET_MACHINE_SESSIONS_DIR="$WORK/sess" L="$L" bash -c '. "$1/fleet-lib.sh" >/dev/null 2>&1; . "$1/selftest-lib.sh"
     old_any() { [ -n "$(tmux -L "$L" list-clients 2>/dev/null)" ]; }
@@ -369,12 +371,13 @@ procs() {   # procs <snippet run with the lib loaded> → ST_PROCS of one run
 for st in none person internal both; do
   state "$st"; printf '0 %s 0\n' "$(date +%s)" > "$WORK/sess/home"
   # the least of two askings each: whatever else forks on the host only ever adds
-  quiet=no oa='' na='' ou='' nu='' ew='' os=''
-  st_proc_quiet && quiet=yes
+  quiet=yes oa='' na='' ou='' nu='' ew='' os=''
+  st_proc_quiet || quiet=no
   for _ in 1 2; do
     read -r a b c d e f <<EOF
 $(procs)
 EOF
+    st_proc_quiet || quiet=no
     case "$a$b$c$d$e$f" in *[!0-9]*|'') quiet=no; continue ;; esac
     { [ -z "$oa" ] || [ "$a" -lt "$oa" ]; } && oa=$a; { [ -z "$na" ] || [ "$b" -lt "$na" ]; } && na=$b
     { [ -z "$ou" ] || [ "$c" -lt "$ou" ]; } && ou=$c; { [ -z "$nu" ] || [ "$d" -lt "$nu" ]; } && nu=$d
