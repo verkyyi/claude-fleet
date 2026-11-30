@@ -103,7 +103,8 @@
 # 2 usage, no mark (--status), or a bare --clear with several batches marked.
 set -uo pipefail
 
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 . "$BIN/fleet-lib.sh"
 

@@ -19,7 +19,8 @@
 # FLEET_HUB_TIMEOUT (10).
 set -uo pipefail
 
-BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN=${BASH_SOURCE[0]%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=fleet-lib.sh
 . "$BIN/fleet-lib.sh"
 

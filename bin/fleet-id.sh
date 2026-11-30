@@ -114,7 +114,8 @@
 # segments, results, parent and close (EPIC T497; the task record is only a ticket).
 # The hook never fails and never prints; FLEET_ID_HOOK=0 turns it off.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 case "${1:-}" in
   hook) exec python3 "$BIN/fleet_id.py" hook ;;
   clear) shift; exec bash "$BIN/fleet-clear-send.sh" "$@" ;;

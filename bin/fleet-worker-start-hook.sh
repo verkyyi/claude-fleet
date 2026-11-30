@@ -24,8 +24,8 @@
 #
 #   fleet-worker-start-hook.sh     (stdin: the hook's JSON)
 set -uo pipefail
-case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
-BIN="$(cd "${BIN:-/}" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || { case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac; BIN="$(cd "${BIN:-/}" && pwd)"; }
 
 ev=$(cat 2>/dev/null)
 src=$(printf '%s' "$ev" | python3 -c 'import json,sys

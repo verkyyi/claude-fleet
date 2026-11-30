@@ -73,7 +73,8 @@
 # maintenance paths (--flush, --queue-depth) exit 0 too; only a usage error is 2.
 set -u
 
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 
 # ── config resolution ─────────────────────────────────────────────────────────
 # Same rule as every other hook-side read (issue #561): a hook inherits the pane's

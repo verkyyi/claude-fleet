@@ -52,7 +52,8 @@
 # The rule bin/session-wrap-selftest.sh lints: no spawn path runs fleet-claude.sh
 # directly in a new window / respawned pane — it names this script.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 LAUNCH="${FLEET_WRAP_LAUNCH:-$BIN/fleet-claude.sh}"   # selftest seam: a fake launcher
 FAST="${FLEET_WRAP_FAST_FAIL:-5}"
 case "$FAST" in ''|*[!0-9]*) FAST=5 ;; esac

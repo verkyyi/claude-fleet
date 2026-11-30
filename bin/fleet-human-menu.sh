@@ -17,7 +17,8 @@
 # Nothing here closes, restarts or renames anything. Every outcome is one
 # display-message line; exit 0 unless the arguments are wrong.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 act="${1:-}"; t="${2:-}"
 say() { python3 "$BIN/fleet_notice.py" notify info "$1" --secs 4 --source human-menu </dev/null >/dev/null 2>&1; return 0; }
 if [ "$act" = sweep ]; then

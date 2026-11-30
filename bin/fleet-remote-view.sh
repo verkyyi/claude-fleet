@@ -62,7 +62,8 @@
 # does not count and is pruned at the next attach, so a tty the next login reuses
 # is never mistaken for a client.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 
 # --- a registry row's key=value columns (issue #2763) ------------------------------
 # A row is `<tty> <session> <kind> <since> <pid>` and, for a thin 看台, key=value

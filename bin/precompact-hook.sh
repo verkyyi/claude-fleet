@@ -43,7 +43,8 @@ trigger="${FLEET_PRECOMPACT_TRIGGER:-$(field trigger)}"
 transcript=$(field transcript_path)
 case "$trigger" in auto|manual) : ;; *) exit 0 ;; esac
 
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 LADDER="$BIN/fleet-ladder-log.sh"
 ladder() { [ -f "$LADDER" ] && sh "$LADDER" native-precompact --reason "$trigger $1" </dev/null >/dev/null 2>&1; }
 

@@ -120,7 +120,8 @@
 # Shell-options policy: this is EXECUTED (not sourced), so `set -uo pipefail` is fine.
 set -uo pipefail
 
-BIN="$(cd "$(dirname "$0")" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 # fleet-lib gives fleet_slug / fleet_repo_cached / fleet_load_conf; sourced
 # best-effort (record/list work without it as long as --repo is passed).
 # shellcheck source=/dev/null

@@ -24,8 +24,8 @@
 #
 #   fleet-where-hook.sh            (stdin: the hook's JSON, unread)
 set -uo pipefail
-case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
-BIN="$(cd "${BIN:-/}" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || { case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac; BIN="$(cd "${BIN:-/}" && pwd)"; }
 
 [ -n "${FLEET_CODEX_LAUNCHER_PID:-}" ] || exit 0
 [ -f "$BIN/fleet-client-where.sh" ] || exit 0

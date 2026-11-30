@@ -88,8 +88,8 @@
 #   FLEET_DISPATCH_LEASE_DIR    lease dir (shared)    (default ~/.claude/leases)
 set -uo pipefail
 
-case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac   # forkless dirname (issue #888)
-BIN="$(cd "${BIN:-/}" && pwd)"
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || { case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac; BIN="$(cd "${BIN:-/}" && pwd)"; }
 . "$BIN/fleet-job-lib.sh" || exit 1
 fleet_job_guard ledger-watch "$@"
 # shellcheck source=/dev/null
