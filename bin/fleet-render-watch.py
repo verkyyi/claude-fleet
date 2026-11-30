@@ -293,10 +293,36 @@ class Control:
             self.marker = Path(self.path + '.render-' + str(self.proc.pid))
             self.marker.write_text(json.dumps(dict(pid=row[0], created=row[1],
                                                   socket=[sock.st_dev, sock.st_ino])))
+            self.sweep_markers()
             self.command('refresh-client', '-B', 'fleet-state:@*:#{@claude_state}|#{@claude_needs}')
         except BaseException:
             self.close()
             raise
+
+    def sweep_markers(self):
+        """This socket's markers whose client process is gone: a transport that
+        was killed outright never ran close(), and its marker stayed for good
+        (internal_clients() reads every one of them on every visibility check).
+        Only `<this socket>.render-<pid>` with no such pid; a live process's —
+        another spinner's transport — is never touched."""
+        prefix = Path(self.path).name + '.render-'
+        try:
+            names = [e.name for e in os.scandir(Path(self.path).parent) if e.name.startswith(prefix)]
+        except OSError:
+            return
+        for name in names:
+            pid = name[len(prefix):]
+            if not (pid.isascii() and pid.isdigit()) or int(pid) in (0, self.proc.pid):
+                continue
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                try:
+                    (Path(self.path).parent / name).unlink()
+                except OSError:
+                    pass
+            except OSError:
+                pass  # alive, somebody else's
 
     @staticmethod
     def quote(value):

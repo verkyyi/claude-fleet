@@ -279,6 +279,24 @@ class Orphans(ct.Sandbox):
         self.assertFalse(sup.account_proc_is(e, "/usr/bin/python3 /tmp/active-job.py " + path))
         self.assertFalse(sup.account_proc_is(e, "/bin/bash " + path + " --handler"))
 
+    def test_a_launcher_that_execs_python_is_its_unit(self):
+        # BREAK-IT spinner-orphan-beside-new: tmux-spinner.sh execs python3
+        # tmux-spinner.py (#4455) — the live process is the .py with the
+        # launcher's own arguments, as fleet-peerlink.sh's is
+        for name, args in (("tmux-spinner", []), ("fleet-peerlink", ["run"])):
+            sh = os.path.join(self.home, ".claude", "fleet", "bin", name + ".sh")
+            e = sup.account_entry({"name": name, "argv": ["/bin/sh", "__HOME__/.claude/fleet/bin/%s.sh" % name] + args,
+                                   "keepalive": True}, "alice", (501, 20, self.home), "/usr/local")
+            tail = "".join(" " + a for a in args)
+            with self.subTest(unit=name):
+                self.assertTrue(sup.account_proc_is(e, "/bin/sh " + sh + tail))
+                for py in ("python3", "/usr/bin/python3", "/opt/py/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python"):
+                    self.assertTrue(sup.account_proc_is(e, py + " " + sh[:-3] + ".py" + tail), py)
+                # a one-shot of the same script, another login's copy, a mention in someone's arguments
+                self.assertFalse(sup.account_proc_is(e, "python3 " + sh[:-3] + ".py" + tail + " --needs-check"))
+                self.assertFalse(sup.account_proc_is(e, "python3 /Users/bob/.claude/fleet/bin/%s.py%s" % (name, tail)))
+                self.assertFalse(sup.account_proc_is(e, "python3 /tmp/other.py " + sh[:-3] + ".py" + tail))
+
     def test_versioned_python_script_identity(self):
         # sys.executable is python3.15 on CI, python3.14 on Homebrew, and
         # Python in a macOS framework. Exercise these even on /usr/bin/python3.

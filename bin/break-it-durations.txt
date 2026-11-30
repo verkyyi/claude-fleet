@@ -1,3 +1,4 @@
+# spinner-orphan-beside-new, state-second-writer, render-marker-stale: first costs from local PASS wall times (all held by name), until the next CI refresh.
 # spinner-conf-unreachable: first cost from a local PASS wall time (it holds spinner-conf-selftest.sh by name), until the next CI refresh.
 # internal-client-read-as-person: first cost from a local PASS wall time (held by name), until the next CI refresh.
 # state-reader-stale, state-reader-wrong-live: first costs from local PASS wall times (both hold fleet-state-snapshot-readers-selftest.sh by name), until the next CI refresh.
@@ -538,6 +539,7 @@
 0.1 release-tampered
 9.6 release-unverified
 0.1 remove-pending-machine-gone
+0.1 render-marker-stale
 3.7 reopen-claude-on-codex-fleet
 0.2 reopen-every-release
 0.9 reopen-folding-session
@@ -624,6 +626,7 @@
 0.2 spinner-booted-out
 0.1 spinner-conf-unreachable
 0.2 spinner-maintenance-starved
+0.1 spinner-orphan-beside-new
 45.1 spinner-process-budget
 44.8 spinner-process-budget-maintenance
 5.3 spinner-protocol-budget
@@ -636,6 +639,7 @@
 0.1 state-events-dropped
 0.1 state-reader-stale
 0.1 state-reader-wrong-live
+0.1 state-second-writer
 0.1 state-server-restarted
 0.1 state-writer-killed
 0.1 start-unwitnessed

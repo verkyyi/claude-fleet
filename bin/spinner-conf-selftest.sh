@@ -191,7 +191,7 @@ exported = set(re.findall(r'\bFLEET_[A-Z0-9_]+', entry[entry.index('\nexport FLE
 other = {
     # where things are (path) / what the daemon hands over (handoff)
     'FLEET_CONF_DIR', 'FLEET_LIVE_ROOT', 'FLEET_GATE_DIR', 'FLEET_CC_SESSIONS_DIR', 'FLEET_CC_PROJECTS_DIR',
-    'FLEET_ALLOW_SENDKEYS', 'FLEET_DELIVER_NOTE',
+    'FLEET_ALLOW_SENDKEYS', 'FLEET_DELIVER_NOTE', 'FLEET_NODE_ACCOUNT',
     # test seams
     'FLEET_CLAUDE_COMM', 'FLEET_WAKE_NATIVE_HOME', 'FLEET_GATE_NOW', 'FLEET_GATE_TMUX', 'FLEET_GATE_CODEX',
     'FLEET_GATE_ALERTS', 'FLEET_GATE_ACCEPT_CMD', 'FLEET_GATE_BG_CMD', 'FLEET_GATE_DIALOG_CMD', 'FLEET_GATE_EXIT_CMD',

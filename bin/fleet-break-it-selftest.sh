@@ -102,6 +102,14 @@
 #                                                   name: fleet-state-snapshot-readers-selftest.sh
 #   spinner-conf-unreachable                        bin/tmux-spinner.sh (the settings chain, its rehearsal, the
 #                                                   exported names), held by name: spinner-conf-selftest.sh
+#   spinner-orphan-beside-new                       bin/fleet-node-supervisor.py (account_proc_is / ACCOUNT_PY_LAUNCHERS),
+#                                                   bin/tmux-spinner.py (Owner), held by name: fleet-node-core-selftest.py,
+#                                                   fleet-node-supervisor-selftest.py, fleet-node-orphans-selftest.py,
+#                                                   spinner-single-selftest.py
+#   state-second-writer                             bin/fleet_state_snapshot.py (Fleet's writer.lock, Held), held by
+#                                                   name: spinner-single-selftest.py
+#   render-marker-stale                             bin/fleet-render-watch.py (Control.sweep_markers), held by name:
+#                                                   spinner-single-selftest.py
 #   peerlink-mux-check-wrong                        bin/fleet-peerlink.py (mux_alive / master_check_rc), held by
 #                                                   name: fleet-peerlink-mux-selftest.py
 #   macos-watch-kept-verdict                        bin/fleet-macos-watch.sh (mac_verdict's kept answers),
@@ -2396,6 +2404,63 @@ drill_spinner_conf_unreachable() {
     || { WHY="tmux-spinner.sh no longer rehearses a conf before sourcing it: a broken one ends the spinner"; return 1; }
   SECS=$(since "$t0")
   WHAT="托管登录写在自己 fleet.conf 里的开关到得了 spinner：只导出点名的那组键（spinner-conf-selftest.sh A），登录那份赢（B），写坏的 conf 被跳过、spinner 照常起（C、E），真 spinner 关掉后不写快照、改回并重启后又写（D），spinner 的 Python 读的每个 FLEET_* 名字不是导出的就是登记过的接缝（F）"
+}
+
+drill_spinner_orphan_beside_new() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-node-core-selftest.py \
+    'def test_a_core_restart_leaves_no_second_spinner' \
+    "the earlier core's spinner runs on beside the new one" || return 1
+  suite_holds fleet-node-orphans-selftest.py 'def test_a_launcher_that_execs_python_is_its_unit' || return 1
+  # the unseated daemon's half: its cases live in the .py the entry's parts run
+  suite_holds fleet-node-supervisor-selftest.sh 'fleet-node-supervisor-selftest.py' || return 1
+  grep -qF 'def test_restart_adopts_a_spinner_that_execd_python' "$BIN/fleet-node-supervisor-selftest.py" \
+    || { WHY="fleet-node-supervisor-selftest.py no longer restarts a daemon over a spinner that exec'd its Python"; return 1; }
+  suite_holds spinner-single-selftest.py \
+    'A: the orphaned spinner gave way to the new one' \
+    'A: an orphan with no successor must keep serving' \
+    'A: one control client again' \
+    'B: a start beside a healthy spinner exits 75' \
+    'B: the newcomer ended a healthy spinner its parent still owns' \
+    'C: unmanaged, neither ends the other' || return 1
+  grep -qF '"tmux-spinner.sh"' "$BIN/fleet-node-supervisor.py" \
+    || { WHY="fleet-node-supervisor.py no longer reads the spinner's exec'd Python as its unit: every daemon restart leaves one more spinner"; return 1; }
+  grep -qF 'os.getppid() == self.parent' "$BIN/tmux-spinner.py" \
+    || { WHY="tmux-spinner.py no longer asks whether it is an orphan before giving way: a newcomer could end a healthy spinner, or an orphan never leaves"; return 1; }
+  if grep -nE 'pkill|killall|pgrep' "$BIN/tmux-spinner.py" "$BIN/tmux-spinner.sh" >/dev/null; then
+    WHY="the spinner ends another process by its name"; return 1
+  fi
+  SECS=$(since "$t0")
+  WHAT="守护重启留下的旧 spinner：新核心 run-as 前认得出那个 exec 成 Python 的进程并先停掉它，未入座守护重启后认领它（fleet-node-core-selftest.py、fleet-node-supervisor-selftest.py、fleet-node-orphans-selftest.py）；spinner 自己一把锁，孤儿等到继任来就让位，健康的不让、新来的 rc 75 自己走，未托管登录照旧（spinner-single-selftest.py A、B、C）"
+}
+
+drill_state_second_writer() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds spinner-single-selftest.py \
+    'C: two writers of one snapshot' \
+    'C: the second process wrote the counters' \
+    'C: the writer gone, the other took over' \
+    'E: a second Fleet for the same directory was not refused' \
+    'E: the refused one removed the writer' || return 1
+  grep -qF "fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)" "$BIN/fleet_state_snapshot.py" \
+    || { WHY="fleet_state_snapshot.py no longer takes state/<fleet>/writer.lock before it writes: two spinners write one snapshot"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="一个 fleet 的快照只有一个写者：第二份 spinner 拿不到 writer.lock，不订阅、不读、不写、不碰临时文件，写者走了才接手（spinner-single-selftest.py C、E）"
+}
+
+drill_render_marker_stale() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds spinner-single-selftest.py \
+    'D: the marker of a client process that is gone is still there' \
+    'D: a live process' \
+    'B: a clean stop leaves no marker' || return 1
+  grep -qF 'self.sweep_markers()' "$BIN/fleet-render-watch.py" \
+    || { WHY="fleet-render-watch.py no longer removes the markers of dead clients when a transport connects"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="被杀掉的 spinner 留下的 .render-<pid> 标记：下一条 control 连接连上时删掉 pid 已不在的，活着的不动（spinner-single-selftest.py D）；正常停止不留标记（B）"
 }
 
 drill_peerlink_mux_check_wrong() {
