@@ -55,6 +55,16 @@ OPS_LOG_MAX = 1 << 20
 # ARE the state, and a nudge still makes them fresh at once.
 READ_CACHE_TTL = {"inventory": 300, "capacity": 20, "workers": 15}
 READ_CACHE_FLOOR = {"capacity": 10}
+# macOS' per-user temp dir, as `getconf DARWIN_USER_TEMP_DIR` prints it
+# (_CS_DARWIN_USER_TEMP_DIR; Python's confstr knows the number, not the name).
+CS_DARWIN_USER_TEMP_DIR = 65537
+
+
+class Borrowed:
+    """An answer some other reader took (the shared window rows): returned by
+    cached(), never kept as this controller's own — its age is not ours to restart."""
+    def __init__(self, value):
+        self.value = value
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS operations (
@@ -172,6 +182,17 @@ class Control(NativeExitSubmission):
         # command exports; a whole PATH passes through unchanged.
         env["PATH"] = tool_path(env.get("PATH"), env.get("HOME"))
         env["FLEET_CONF_DIR"] = str(self.conf_dir)
+        # A launchd job has no TMPDIR, and the adapter then asks `getconf
+        # DARWIN_USER_TEMP_DIR` on every call (a subshell and a process, issue
+        # #2355). The same confstr, asked here with no process; the adapter's own
+        # test (`-d`) is applied, and anything else leaves it to ask as before.
+        if "TMPDIR" not in env and sys.platform == "darwin":
+            try:
+                user_tmp = os.confstr(CS_DARWIN_USER_TEMP_DIR)
+            except (OSError, ValueError):
+                user_tmp = None
+            if user_tmp and "\n" not in user_tmp and os.path.isdir(user_tmp):
+                env["TMPDIR"] = user_tmp
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         # The ready watch's bound (issue #2238) reaches the detached executor.
         if os.environ.get("FLEET_TIMING_READY_SECS"):
@@ -270,10 +291,13 @@ class Control(NativeExitSubmission):
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
         at, value = time.time(), read()
+        if isinstance(value, Borrowed):
+            return value.value
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             tmp = path.with_name(".%s.%d" % (path.name, os.getpid()))
             tmp.write_text(json.dumps({"at": at, "nudge": nudge, "value": value}))
+            os.chmod(tmp, 0o600)   # the park sample reads through here too, under the collector's umask
             os.replace(tmp, path)
         except OSError:
             pass
@@ -405,14 +429,90 @@ class Control(NativeExitSubmission):
                 return fleet
         raise Fault("NOT_FOUND", "Fleet is no longer configured on this machine")
 
-    def workers(self, fleet, window="", cache=False):
+    # The window rows are read by two loops on one login — this controller for the
+    # node agent's beat, and the hub refresh loop (bin/fleet-hub-sessions.sh) — and
+    # each kept its own copy under the same rule (15 s, and never past a nudge), so
+    # every state change was read twice. They now leave the adapter's rows where
+    # the other finds them: control/read-cache/workers-<fleet>.rows, its first line
+    # the second the read began, its mtime that same moment on the FILE clock (a
+    # stamp file's, so it compares with hub-nudge's mtime on one clock). A reader
+    # takes them only under its own rule — here: younger than the TTL, and the read
+    # began strictly after the last nudge (no nudge file: by age alone, as the
+    # controller's own copy is) — so nobody sees an older answer than its own copy
+    # could have been. FLEET_CONTROL_READ_CACHE=0 neither reads nor writes them.
+    def rows_path(self, name):
+        return self.conf_dir / "control" / "read-cache" / ("workers-%s.rows" % name)
+
+    def rows_borrow(self, name):
+        """(at, rows) another reader left and this controller may use, else None."""
+        if os.environ.get("FLEET_CONTROL_READ_CACHE", "1") == "0":
+            return None
+        try:
+            with open(self.rows_path(name), "rb") as book:
+                began = os.fstat(book.fileno()).st_mtime_ns
+                at = int(book.readline())
+                rows = book.read()
+            if not rows or not 0 <= time.time() - at < READ_CACHE_TTL["workers"]:
+                return None
+            try:
+                nudge = (self.conf_dir / "global" / "hub-nudge").stat().st_mtime_ns
+            except OSError:
+                return at, rows
+            return (at, rows) if began > nudge else None
+        except (OSError, ValueError):
+            return None
+
+    def rows_begin(self, name):
+        """Mark the start of a whole read: (wall second, file-clock ns), or None."""
+        if os.environ.get("FLEET_CONTROL_READ_CACHE", "1") == "0":
+            return None
+        path = self.rows_path(name)
+        stamp = path.with_name(".%s.%d.start" % (path.name, os.getpid()))
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            at = int(time.time())
+            os.close(os.open(stamp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
+            began = stamp.stat().st_mtime_ns
+            stamp.unlink()
+            return at, began
+        except OSError:
+            return None
+
+    def rows_keep(self, name, begun, rows):
+        if not begun or not rows:
+            return
+        path = self.rows_path(name)
+        tmp = path.with_name(".%s.%d" % (path.name, os.getpid()))
+        try:
+            # the login's own, whatever umask the caller runs under (a collector tick)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as book:
+                book.write(b"%d\n" % begun[0] + rows)
+            os.utime(tmp, ns=(begun[1], begun[1]))
+            os.replace(tmp, path)
+        except OSError:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+    def workers(self, fleet, window="", cache=False, borrow=False):
         if cache and not window:
             return self.cached("workers-" + fleet["name"], READ_CACHE_TTL["workers"],
-                               lambda: self.workers(fleet))
+                               lambda: self.workers(fleet, borrow=True))
         # window (issue #2237): that one window's rows by the same reads — a start's
         # post-condition check, which over the whole fleet cost seconds.
         whole = not window   # the loop below reuses `window` for each row's
-        code, output, err = self.adapter("workers", fleet["name"], *([window] if window else []))
+        borrowed = self.rows_borrow(fleet["name"]) if borrow and whole else None
+        if borrowed:
+            code, output, err = 0, borrowed[1], b""
+        else:
+            # only the beat's own read is left for the other loop (an operation's
+            # live read is its own business, and a stand-in controller has no conf dir)
+            begun = self.rows_begin(fleet["name"]) if borrow and whole else None
+            code, output, err = self.adapter("workers", fleet["name"], *([window] if window else []))
+            if not code:
+                self.rows_keep(fleet["name"], begun, output)
         if code == 3:
             return {"state": "down", "workers": [], "park_metrics": park_summary([]), "observed_at": now()}
         if code:
@@ -460,7 +560,9 @@ class Control(NativeExitSubmission):
         if whole:
             seen = {w.get("identity") for w in workers}
             workers += [w for w in cold_workers(fleet) if w["identity"] not in seen]
-        return {"state": "running", "workers": workers, "park_metrics": park_summary(workers), "observed_at": now()}
+        result = {"state": "running", "workers": workers, "park_metrics": park_summary(workers),
+                  "observed_at": float(borrowed[0]) if borrowed else now()}
+        return Borrowed(result) if borrowed else result
 
     def id_presence(self):
         """Every fleet's windows and their @fleet_id, read now (EPIC T497 C6): the

@@ -200,6 +200,31 @@ for d in os.environ["PATH"].split(":"):
         seen.add(f); os.symlink(os.path.join(cnt, ".count"), os.path.join(cnt, f))
 ST_COUNT_PY
 }
+# st_proc_count <tries> <cmd>...: ST_PROCS = how many processes ONE run of the command
+# created, the `$(…)` / pipeline / `( )` subshells st_exec_counter cannot see included
+# and the command's own process too — how far the kernel's pid counter moved across
+# it, less what the two probes cost, the least of <tries> runs (whatever else forks
+# on the host meanwhile only ever adds). No shim and no trace: three no-op forks a
+# try, nothing intercepted, so nothing here can recurse. Empty when every try
+# wrapped the counter. The command's output is discarded.
+_st_pid() { /bin/sh -c 'echo $$'; }
+st_proc_count() {
+  _st_tries=$1; shift; ST_PROCS=''
+  while [ "$_st_tries" -gt 0 ]; do
+    _st_tries=$((_st_tries - 1))
+    _st_a=$(_st_pid); "$@" >/dev/null 2>&1; _st_b=$(_st_pid); _st_c=$(_st_pid)
+    _st_d=$(( (_st_b - _st_a) - (_st_c - _st_b) ))
+    [ "$_st_d" -ge 0 ] && [ "$_st_c" -gt "$_st_b" ] || continue
+    if [ -z "$ST_PROCS" ] || [ "$_st_d" -lt "$ST_PROCS" ]; then ST_PROCS=$_st_d; fi
+  done
+  [ -n "$ST_PROCS" ]
+}
+# st_proc_quiet: is the host quiet enough for st_proc_count to be a measurement —
+# at most 2 processes created by anyone else across 0.4 s, the least of 4 askings?
+# A busy host (a shared runner) says no and the caller reports, never asserts.
+st_proc_quiet() {
+  st_proc_count 4 sleep 0.4 && [ "$ST_PROCS" -le 3 ]
+}
 st_fake_gh() {
   mkdir -p "$1" || return 1
   printf '#!/bin/sh\nexit 1\n' > "$1/gh" || return 1

@@ -60,6 +60,30 @@ class Sandbox:
         self.script(self.tools / "tmux", '''#!/usr/bin/env python3
 import os, pathlib, sys
 root=pathlib.Path(os.environ["FLEET_CONF_DIR"])
+if ";" in sys.argv and "has-session" in sys.argv and "list-windows" in sys.argv:
+    # the inventory's ONE read (fleet-control-read.sh workers): a command sequence.
+    # Each command is answered as when it came alone; a list's lines are led by
+    # the letter its format starts with, as real tmux prints a format's literal
+    # text; a failing command ends the sequence with its own words and status.
+    import subprocess
+    part, parts = [], []
+    for arg in sys.argv[1:]:
+        if arg == ";":
+            parts.append(part); part = []
+        else:
+            part.append(arg)
+    parts.append(part)
+    for part in parts:
+        lead = ""
+        if "-F" in part:
+            at = part.index("-F") + 1
+            if part[at][:2] in ("R:", "C:", "X:", "B:", "P:"):
+                lead, part = part[at][:2], part[:at] + [part[at][2:]] + part[at + 1:]
+        got = subprocess.run([sys.executable, sys.argv[0]] + part, capture_output=True, text=True)
+        sys.stdout.write("".join(lead + line + "\\n" for line in got.stdout.splitlines()))
+        if got.returncode:
+            sys.stderr.write(got.stderr); sys.exit(got.returncode)
+    sys.exit(0)
 if "has-session" in sys.argv:
     # issue #2477: `server-down` = this fleet's tmux server is not running
     if (root / "server-down").exists():

@@ -4,7 +4,12 @@ set -uo pipefail
 # dirname with no process: `capacity` runs every 20 s per login, twice through
 # this line (fleet_job_guard re-execs the script under its lock)
 case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac
-BIN="$(cd "${BIN:-/}" && pwd)"
+# …and no subshell either when the path is already what `cd … && pwd` would print:
+# absolute, no `//`, `/./` or `/../` (every caller hands this script that way).
+case "$BIN" in
+  /*) case "$BIN/" in *//*|*/./*|*/../*) BIN="$(cd "${BIN:-/}" && pwd)" ;; esac ;;
+  *) BIN="$(cd "${BIN:-/}" && pwd)" ;;
+esac
 if [ "${1:-}" = capacity ]; then
   . "$BIN/fleet-job-lib.sh" || exit 1
   fleet_job_guard capacity "$@"
@@ -35,48 +40,22 @@ key_repo_split() { # <key> → sets krepo (hosted owner/name, or empty) + kbare
     kbare=${1#*:} ;;
   esac
 }
-# workers_busy <socket> <session> → `<window_id> <looping|bg>` per window whose
-# turn is over but whose work is not (issue #1607). One list-windows, and the
-# process table read only when a window could hold a Bash-tool job: a window
-# mid-turn is already `working`, and a Codex agent has no cheap answer (its
-# column stays empty — the hub then knows what it knew before).
-workers_busy() {
-  local sock="$1" s="$2" wid ppid st loop agent cands='' pairs lf=()
-  # $3 (issue #2237): one window id — the same read, scoped to it.
-  [ -n "${3:-}" ] && lf=(-f "#{==:#{window_id},$3}")
-  # US-separated: a TAB is IFS whitespace, so `read` would collapse an empty @loop
-  while IFS=$'\037' read -r wid ppid st loop agent; do
-    [ -n "$wid" ] || continue
-    case "$st" in working|looping|waking) continue ;; esac
-    if [ "$st" = 'done' ] && [ -n "$loop" ] \
-       && python3 "$BIN/fleet_loop_mark.py" status --value "$loop" >/dev/null 2>&1; then
-      printf '%s looping\n' "$wid"; continue
-    fi
-    [ "$agent" = codex ] || [ -z "$ppid" ] || cands="$cands $wid:$ppid"
-  done < <(tmux -u -L "$sock" list-windows -t "=$s" ${lf[@]+"${lf[@]}"} \
-             -F $'#{window_id}\037#{pane_pid}\037#{@claude_state}\037#{@loop}\037#{@cc_agent}' 2>/dev/null)
-  [ -n "$cands" ] || return 0
-  # `<pane pid> <claude pid>` pairs, then: does that Claude have a Bash-tool
-  # shell (`…/shell-snapshots/snapshot-…` in its argv) among its direct children?
-  # shellcheck disable=SC2046,SC2086  # the pane pids are one word each
-  pairs=$(fleet_pane_claude_pids $(printf '%s\n' $cands | sed 's/^.*://')) || pairs=''
-  [ -n "$pairs" ] || return 0
-  # The pairs ride the environment, not -v: BSD awk refuses a newline in a -v
-  # value ("newline in string") and printed nothing — no `bg` on any Mac.
-  fleet_ps ppid=,command= 2>/dev/null | WB_PAIRS="$pairs" awk -v cands="$cands" '
-    BEGIN {
-      n = split(ENVIRON["WB_PAIRS"], pl, "\n")
-      for (i = 1; i <= n; i++) { split(pl[i], f, " "); cl[f[1]] = f[2] }
-    }
-    index($0, "/shell-snapshots/snapshot-") { bg[$1] = 1 }
-    END {
-      n = split(cands, c, " ")
-      for (i = 1; i <= n; i++) {
-        w = c[i]; p = w; sub(/:.*/, "", w); sub(/^[^:]*:/, "", p)
-        if ((p in cl) && (cl[p] in bg)) print w " bg"
-      }
-    }'
-}
+# The `busy=` column's facts (issue #1607): `<window_id> <pane_pid> <@claude_state>
+# <@loop> <@cc_agent>` per window, US-separated — is a window whose turn is over
+# still working? `looping`: a `done` window whose @loop still holds a round
+# (fleet_loop_mark.status); `bg`: its Claude still owns a Bash-tool shell
+# (`…/shell-snapshots/snapshot-…` in the argv of one of its direct children). A
+# window mid-turn is already `working`, and a Codex agent has no cheap answer (its
+# column stays empty — the hub then knows what it knew before). The answer is the
+# join's (the python that ends `workers`): one process for every window, where a
+# python a looping candidate, a python for the pane→Claude walk, a ps reader and
+# an awk used to run.
+WORKERS_BUSY_FMT=$'#{window_id}\037#{pane_pid}\037#{@claude_state}\037#{@loop}\037#{@cc_agent}'
+# the sentinels the rows carry in `busy=`, `orphanrep=` and `notices=` until the
+# join fills them
+WORKERS_BUSY_MARK=$'\001busy\001'
+WORKERS_OREP_MARK=$'\001orphanrep\001'
+WORKERS_NTC_MARK=$'\001notices\001'
 
 # The inventory's per-window lookups, forkless (load: `workers` ran three awk /
 # cut pipelines a window — 761 processes a read at 50 windows, every 15 s per
@@ -141,12 +120,6 @@ case "$mode" in
     # else differs; no $3 is byte for byte the whole list.
     one=''; lwf=()
     case "${3:-}" in @[0-9]*) case "${3#@}" in *[!0-9]*) ;; *) one=$3; lwf=(-f "#{==:#{window_id},$one}") ;; esac ;; esac
-    if ! failure=$(tmux -L "$sock" has-session -t "=$sess" 2>&1); then
-      case "$failure" in
-        *'no server running'*|*'No such file or directory'*|*"can't find session"*) exit 3 ;;
-        *) printf '%s\n' "$failure" >&2; exit 1 ;;
-      esac
-    fi
     # SSH forced commands often have no UTF-8 locale. Without -u, tmux
     # replaces tabs/non-ASCII in format output with underscores.
     # Column 5 says `parked` for a parked session (task HHV0: its agent's process
@@ -175,17 +148,62 @@ case "$mode" in
     # another machine reads it off the hub (a worker mid-acceptance owns its
     # merge, #921). Always present and always `busy=`-prefixed, so a window name
     # holding a tab can never pass for it.
-    rows=$(tmux -u -L "$sock" list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "$fmt#{@repo}$xfmt") || exit 1
-    # The per-window facts list (its columns: the long note below), read HERE and
-    # kept as an array walked in step with the rows (inv_pick). Its LAST field is
-    # `norepo=<@norepo>`, read by nothing but the repo fill right below: the
-    # prefix proves the line is this format's answer.
-    cwds=$(tmux -u -L "$sock" list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F $'#{window_id}\t#{pane_current_path}\t#{@norepo}\t#{@cc_agent}\t#{@agent_cfg}#{?@agent_ver,/#{@agent_ver},}\t#{?@born,#{@born},#{window_created}}\t#{@reap_policy}\t#{?#{==:#{@claude_state},needs},#{@claude_needs_detail},}\t\t#{@epic}\t#{?#{==:#{@backfill},failed},failed,}\t#{?#{==:#{@test_identity},1},1,}\t#{@task_line}\t#{?@name_manual,#{?#{==:#{window_name},#{@name_manual}},#{@name_manual},},}\t#{?#{==:#{@pin},1},1,}\t#{@loop}\t#{@claude_wait}\t#{@turn_activity_at}\t#{?@session_source,#{@session_source},#{?#{==:#{@reap_origin}/#{@test_identity},probe/},schedule,}}\t#{@from_fid}\tnorepo=#{@norepo}' 2>/dev/null) || cwds=''
-    cwdl=(); while IFS= read -r _l; do cwdl+=("$_l"); done <<<"$cwds"
-    repos=$(fleet_repos "$sess")
+    # The per-window facts list (its columns: the long note below), read in the
+    # same call and kept as an array walked in step with the rows (inv_pick). Its
+    # LAST field is `norepo=<@norepo>`, read by nothing but the repo fill right
+    # below: the prefix proves the line is this format's answer.
+    cfmt=$'#{window_id}\t#{pane_current_path}\t#{@norepo}\t#{@cc_agent}\t#{@agent_cfg}#{?@agent_ver,/#{@agent_ver},}\t#{?@born,#{@born},#{window_created}}\t#{@reap_policy}\t#{?#{==:#{@claude_state},needs},#{@claude_needs_detail},}\t\t#{@epic}\t#{?#{==:#{@backfill},failed},failed,}\t#{?#{==:#{@test_identity},1},1,}\t#{@task_line}\t#{?@name_manual,#{?#{==:#{window_name},#{@name_manual}},#{@name_manual},},}\t#{?#{==:#{@pin},1},1,}\t#{@loop}\t#{@claude_wait}\t#{@turn_activity_at}\t#{?@session_source,#{@session_source},#{?#{==:#{@reap_origin}/#{@test_identity},probe/},schedule,}}\t#{@from_fid}\tnorepo=#{@norepo}'
+    # The measurement list (columns 24-29 and 34-36, noted below), each field
+    # `=`-led so none is ever empty.
+    tfmt=$'#{window_id}\t=#{?#{!=:#{@ctx_left},},#{@ctx_left},#{?@ctx_pct,#{e|-:100,#{@ctx_pct}},}}\t=#{?#{&&:#{@ctx_est},#{==:#{@ctx_pct},}},#{?#{!=:#{@ctx_left},},est,reset},#{@ctx_band}}\t=#{@ctx_ts}\t=#{@model}\t=#{@effort}\t=#{@agent_status}\t=#{@reap_why}\t=#{@session_origin}\t=#{@cc_agent}:#{@mod_accept}:#{?@parked,1,}:#{?@codex_identity,1,}'
+    # The park census' own window list (fleet_park_metrics.census), read for it
+    # here: every window of the session, never the one-window filter.
+    pfmt=$'#{window_id}\037#{pane_pid}\037#{@fleet_role}\037#{window_name}\037#{@parked}\037#{@park_saved_mb}\037#{@park_wrap_ver}\037#{@park_since}\037#{@fleet_id}\037#{@park_why}\037#{@park_held}\037#{@park_start}'
+    # ONE tmux client for the whole read (it was six: has-session, three lists
+    # here, workers_busy's and the census'): the session check, then every list
+    # of the same instant, each line led by its list's letter. A command that
+    # fails ends the sequence, so the failure reads as it did: has-session's own
+    # words decide «down» (exit 3) — a list failing after it answered is exit 1,
+    # its words on stderr, as when each was its own client.
+    all=$(tmux -u -L "$sock" has-session -t "=$sess" \; \
+      list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "R:$fmt#{@repo}$xfmt" \; \
+      list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "C:$cfmt" \; \
+      list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "X:$tfmt" \; \
+      list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "B:$WORKERS_BUSY_FMT" \; \
+      list-windows -t "=$sess" -F "P:$pfmt" 2>&1); rc=$?
+    if [ "$rc" != 0 ]; then
+      case $'\n'"$all" in
+        *$'\n'[RCXBP]:*)
+          while IFS= read -r _l; do
+            case "$_l" in [RCXBP]:*) ;; *) printf '%s\n' "$_l" >&2 ;; esac
+          done <<<"$all"
+          exit 1 ;;
+      esac
+      case "$all" in
+        *'no server running'*|*'No such file or directory'*|*"can't find session"*) exit 3 ;;
+        *) printf '%s\n' "$all" >&2; exit 1 ;;
+      esac
+    fi
+    rowl=(); cwdl=(); ctxl=(); cwds=''; busyf=''; parkf=''
+    while IFS= read -r _l; do
+      case "$_l" in
+        R:*) rowl+=("${_l#R:}") ;;
+        C:*) cwdl+=("${_l#C:}"); cwds+=${cwds:+$'\n'}${_l#C:} ;;
+        X:*) ctxl+=("${_l#X:}") ;;
+        B:*) busyf+=${_l#B:}$'\n' ;;
+        P:*) parkf+=${_l#P:}$'\n' ;;
+      esac
+    done <<<"$all"
+    # fleet_repos' list, in a variable (fleet_repos_v: no process for plain overlays)
+    fleet_repos_v "$sess"; repos=${_frv:-}
+    while :; do case "$repos" in *$'\n') repos=${repos%$'\n'} ;; *) break ;; esac; done
     unk='?'; [ -z "$repos" ] && unk=''
     only=''; case "$repos" in ''|*$'\n'*) ;; *) only=$repos ;; esac   # the fleet's ONLY repo
-    rows=$(_ri=-1; while IFS= read -r row; do
+    # The repo fill, in this shell (it was a `$(…)` around the loop). `needttl`:
+    # does any window name an issue or drive an EPIC — the only rows a title is
+    # looked up for (the issue cache is not read otherwise).
+    outl=(); _ri=-1; needttl=0
+    for row in ${rowl[@]+"${rowl[@]}"}; do
       _ri=$((_ri + 1))
       [ -n "$row" ] || continue
       fi=${row##*$'\t'}; row=${row%$'\t'*}
@@ -194,25 +212,34 @@ case "$mode" in
       nm=${row##*$'\t'}; row=${row%$'\t'*}
       r=${row##*$'\t'}; row=${row%$'\t'*}
       if [ -z "$r" ]; then
-        # fleet_window_repo's own steps, without its tmux read + repo count a
-        # window: @norepo ⇒ none, else the fleet's only repo. Only a worktree that
-        # exists can name its repo by its git origin (derived and stamped, once) —
-        # that window, and one the facts list does not answer for, still ask it.
+        # fleet_window_repo's own steps on what this read already holds (it asks
+        # tmux again and counts the repos, a window): @norepo ⇒ none; a worktree
+        # that exists names its repo by its git origin, derived and stamped once;
+        # else the fleet's only repo. A window the facts list does not answer
+        # for, or one whose @norepo is anything else, still asks the function.
         inv_field "$row" 4; _wt=$FLD
         _nr='?'
-        if { [ -z "$_wt" ] || [ ! -d "$_wt" ]; } && inv_pick cwdl "$_ri" "${row%%$'\t'*}"; then
-          _nr=${PICK##*$'\t'}
-        fi
-        case "$_nr" in   # (pat): this loop runs inside $(…), and bash 3.2 reads a bare `pat)` there as its end
-          (norepo=1) ;;
-          (norepo=) r=$only ;;
-          (*) r=$(fleet_window_repo "$sess" "${row%%$'\t'*}") ;;
+        if inv_pick cwdl "$_ri" "${row%%$'\t'*}"; then _nr=${PICK##*$'\t'}; fi
+        case "$_nr" in
+          norepo=1) ;;
+          norepo=)
+            if [ -n "$_wt" ] && [ -d "$_wt" ]; then
+              _u=$(fleet_origin_url "$_wt")
+              [ -z "$_u" ] || r=$(fleet_norm_repo "$_u")
+              case "$r" in
+                ?*/?*) _fleet_tmux "$sess" set-option -w -t "${row%%$'\t'*}" @repo "$r" 2>/dev/null ;;
+                *) r=$only ;;
+              esac
+            else
+              r=$only
+            fi ;;
+          *) r=$(fleet_window_repo "$sess" "${row%%$'\t'*}") ;;
         esac
       fi
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$row" "${r:-$unk}" "$nm" "$ow" "$nd" "$fi"
-    done <<<"$rows")
-    park=$(python3 "$BIN/fleet_park_metrics.py" census --socket "$sock" --session "$sess" 2>/dev/null) || park='{}'
-    busy=$(workers_busy "$sock" "$sess" "$one")
+      inv_field "$row" 2
+      case "$FLD" in ''|*[!0-9]*) ;; *) needttl=1 ;; esac
+      outl+=("$row"$'\t'"${r:-$unk}"$'\t'"$nm"$'\t'"$ow"$'\t'"$nd"$'\t'"$fi")
+    done
     # Two fills (issue #1749), so every session the operator's own list shows is
     # one the other machines see too:
     # - an empty @worktree takes the pane cwd when — and only when — its basename
@@ -278,7 +305,6 @@ case "$mode" in
     # own report, @agent_status as bin/fleet-status-7501.py stamped it (one line of
     # JSON, no tab); inventory_row turns it into the worker's `status_kind` /
     # `status_msg`. Empty on a window whose agent never said anything.
-    ctxs=$(tmux -u -L "$sock" list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F $'#{window_id}\t=#{?#{!=:#{@ctx_left},},#{@ctx_left},#{?@ctx_pct,#{e|-:100,#{@ctx_pct}},}}\t=#{?#{&&:#{@ctx_est},#{==:#{@ctx_pct},}},#{?#{!=:#{@ctx_left},},est,reset},#{@ctx_band}}\t=#{@ctx_ts}\t=#{@model}\t=#{@effort}\t=#{@agent_status}\t=#{@reap_why}\t=#{@session_origin}\t=#{@cc_agent}:#{@mod_accept}:#{?@parked,1,}:#{?@codex_identity,1,}' 2>/dev/null) || ctxs=''
     # Column 30 (issue #2505): `test=1` on a session the TEST identity's client
     # placed (@test_identity, `fleet --test-identity`): the person's list hides
     # it, `fleet ls` marks it 测试. Empty on every other window.
@@ -317,34 +343,63 @@ case "$mode" in
     # After it (task PV5W): `from=<ID>` — the @fleet_id of the session whose spawn /
     # task tool opened this one (@from_fid); the hub's list draws it under that
     # session. Display only. Absent when it has none.
-    ttl=$'\n'; drepo=''; _nr=0
+    # The windows that drive an EPIC (the facts list's field 10, @epic): what
+    # fleet_epic_stale_list skips, and a second reason to read the titles.
+    driven=''
+    for _l in ${cwdl[@]+"${cwdl[@]}"}; do
+      case "$_l" in *$'\t'*) ;; *) continue ;; esac
+      inv_field "$_l" 10
+      [ -z "$FLD" ] || { driven+="$FLD "; needttl=1; }
+    done
+    # The issue cache of every hosted repo, ONE awk for them all (it was one a
+    # repo) and none when no window names an issue or an EPIC — a title is looked
+    # up for nothing else. FRS: the repo of each file argument, in order.
+    ttl=$'\n'; drepo=''; _nr=0; _tf=(); _tr=''
     while IFS= read -r _r; do
       [ -n "$_r" ] || continue
       _nr=$((_nr + 1)); drepo=$_r
-      _f="$FLEET_C/fleets/$(fleet_slug "$_r")/issues"
-      [ -s "$_f" ] || continue
-      ttl+=$(FR="$_r" awk -F'\t' '$2 ~ /^#[0-9]+$/ {
-          t = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", t); gsub(/[\t\r]/, " ", t)
-          print ENVIRON["FR"] "\t" substr($2, 2) "\t" t }' "$_f" 2>/dev/null)$'\n'
+      [ "$needttl" = 1 ] || continue
+      case "$_r" in   # fleet_slug's own forkless case; anything else asks it
+        *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-]*) _f=$(fleet_slug "$_r") ;;
+        *) _f=${_r//\//-} ;;
+      esac
+      _f="$FLEET_C/fleets/$_f/issues"
+      [ -s "$_f" ] && [ -r "$_f" ] || continue
+      _tf+=("$_f"); _tr+=$_r$'\n'
     done <<<"$repos"
+    if [ "${#_tf[@]}" -gt 0 ]; then
+      ttl+=$(FRS="$_tr" awk -F'\t' 'BEGIN { split(ENVIRON["FRS"], fr, "\n") }
+        FNR == 1 { k++ }
+        $2 ~ /^#[0-9]+$/ {
+          t = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", t); gsub(/[\t\r]/, " ", t)
+          print fr[k] "\t" substr($2, 2) "\t" t }' ${_tf[@]+"${_tf[@]}"} 2>/dev/null)$'\n'
+    fi
     [ "$_nr" = 1 ] || drepo=''   # a window with no repo column falls to the fleet's ONLY repo
     fleet_cfg_expected_load; fleet_cfg_broken_load     # broken (#2076): judged here too
-    orep=''
-    [ -s "$FLEET_CONF_DIR/global/orphan-reports.ndjson" ] && orep=$(python3 "$BIN/fleet-orphan-reports.py" cell 2>/dev/null)
-    orep=${orep//$'\t'/ }; orep=${orep//$'\n'/ }
-    ntc=''
-    [ -s "$FLEET_CONF_DIR/logs/notices.ndjson" ] && ntc=$(python3 "$BIN/fleet_notice.py" cell 2>/dev/null)
-    ntc=${ntc//$'\t'/ }; ntc=${ntc//$'\n'/ }
-    estale=''
-    while IFS=$'\t' read -r _sr _sn _sa _st; do
-      [ -n "$_sr" ] || continue
-      estale+="${estale:+$'\036'}$_sr#$_sn"$'\037'"$_sa"$'\037'"${_st//$'\036'/ }"
-    done < <(fleet_epic_stale_list "$(printf '%s\n' "$cwds" | awk -F'\t' '$10 != "" { printf "%s ", $10 }')" 2>/dev/null)
-    # The measurement list as an array too, walked in step with the rows.
-    ctxl=(); while IFS= read -r _l; do ctxl+=("$_l"); done <<<"$ctxs"
+    # The two cells that are the LOGIN's (orphanrep=, notices=): asked only when
+    # their book exists, as before — and of the join, which runs the same `cell`
+    # command of each script inside its own process (it was a python each a read).
+    orep=''; orepmark=''
+    [ -s "$FLEET_CONF_DIR/global/orphan-reports.ndjson" ] && { orep=$WORKERS_OREP_MARK; orepmark=$orep; }
+    ntc=''; ntcmark=''
+    [ -s "$FLEET_CONF_DIR/logs/notices.ndjson" ] && { ntc=$WORKERS_NTC_MARK; ntcmark=$ntc; }
+    # No batch mark on this login (the common case since the EPIC driver retired)
+    # ⇒ nothing is stale and nothing is asked: the list is fleet_epic_running_marks'
+    # own directory, looked at with globs first.
+    estale=''; _any=0
+    for _f in "$FLEET_CONF_DIR/global/epic-running.d"/* "$FLEET_CONF_DIR/global/epic-running.d"/.[!.]* \
+              "$FLEET_CONF_DIR/global/epic-running.d"/..?*; do
+      { [ -e "$_f" ] || [ -L "$_f" ]; } && { _any=1; break; }
+    done
+    if [ "$_any" = 1 ]; then
+      while IFS=$'\t' read -r _sr _sn _sa _st; do
+        [ -n "$_sr" ] || continue
+        estale+="${estale:+$'\036'}$_sr#$_sn"$'\037'"$_sa"$'\037'"${_st//$'\036'/ }"
+      done < <(fleet_epic_stale_list "$driven" 2>/dev/null)
+    fi
     _ri=-1
     # Add the optional census column after assembling the stable inventory shape.
-    while IFS= read -r row; do
+    for row in ${outl[@]+"${outl[@]}"}; do
       _ri=$((_ri + 1))
       [ -n "$row" ] || continue
       wid=${row%%$'\t'*}; rest=${row#*$'\t'}
@@ -418,9 +473,23 @@ case "$mode" in
           case "$ttl" in *$'\n'"$_er"$'\t'"$_en"$'\t'*)
             t=${ttl#*$'\n'"$_er"$'\t'"$_en"$'\t'}; t=${t%%$'\n'*} ;;
           esac
-          _ef=$(fleet_epic_mark_file "${_er:--}" "$_en")
-          _el=$(sed -n 's/^landed: //p' "$_ef" 2>/dev/null | head -1)
-          _em=$(sed -n 's/^members: //p' "$_ef" 2>/dev/null | head -1)
+          # fleet_epic_mark_file's path and the mark's first `landed:` / `members:`
+          # lines, read here (it was three subshells and two sed | head a window)
+          case "${_er:--}" in
+            -) _ef=_ ;;
+            *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-]*) _ef=$(fleet_slug "$_er") ;;
+            *) _ef=${_er//\//-} ;;
+          esac
+          _ef="$FLEET_CONF_DIR/global/epic-running.d/$_ef-$_en"
+          _el=''; _em=''; _eh=''
+          if [ -f "$_ef" ] && [ -r "$_ef" ]; then
+            while IFS= read -r _l || [ -n "$_l" ]; do
+              case "$_l" in
+                'landed: '*) case "$_eh" in *l*) ;; *) _el=${_l#landed: }; _eh+=l ;; esac ;;
+                'members: '*) case "$_eh" in *m*) ;; *) _em=${_l#members: }; _eh+=m ;; esac ;;
+              esac
+            done < "$_ef"
+          fi
           case "$_el:$_em" in *[!0-9:]*|:*|*:) ;; *) wepic="$wepic:$_el/$_em" ;; esac ;;
         esac
       fi
@@ -433,12 +502,9 @@ case "$mode" in
       # driver's title stays its EPIC's (the batch row's theme is read off it).
       [ -n "$wman" ] && [ -z "$wepic" ] && t=$wman
       row=$wid$'\t'$c2$'\t'$c3$'\t'$wt$'\t'$rest
-      b=''
-      if [ -n "$busy" ]; then
-        while read -r _bw _bs _; do [ "$_bw" = "$wid" ] && { b=$_bs; break; }; done <<<"$busy"
-      fi
+      b=$WORKERS_BUSY_MARK   # the join fills it (WORKERS_BUSY_FMT, above)
       cl='' cb='' cts='' cm='' ce='' cas='' cw='' cor='' ctk=''
-      if [ -n "$ctxs" ]; then
+      if [ "${#ctxl[@]}" -gt 0 ]; then
         # each field `=`-led, so no field is ever empty: a TAB is IFS whitespace and
         # `read` would collapse an empty one (no \037 here — an older tmux prints it as _)
         inv_pick ctxl "$_ri" "$wid" || :
@@ -459,11 +525,14 @@ case "$mode" in
       fi
       orole=''   # column 20 is always empty (issue #4341)
       printf '%s\tbusy=%s\tborn=%s\tcfg=%s\ttitle=%s\treap=%s\tdetail=%s\trole=%s\tepic=%s\tepicstale=%s\tbackfill=%s\tctxleft=%s\tctxband=%s\tctxts=%s\tmodel=%s\teffort=%s\tagentstatus=%s\ttest=%s\torphanrep=%s\tpin=%s\tnotices=%s\treapwhy=%s\torigin=%s\tcantalk=%s\n' "$row" "$b" "$born" "$FCFG_STATE" "$t" "$wreap" "$wdet" "$orole" "$wepic" "$estale" "$wbf" "$cl" "$cb" "$cts" "$cm" "$ce" "$cas" "$wtest" "$orep" "$wpin" "$ntc" "$cw" "$cor" "$ctk"
-    done <<<"$rows" | TASK_FACTS="$cwds" PARK_CENSUS="$park" PYTHONPATH="$BIN${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
-import json, os, sys
+    done | TASK_FACTS="$cwds" BUSY_FACTS="$busyf" BUSY_MARK="$WORKERS_BUSY_MARK" PARK_ROWS="$parkf" \
+      OREP_MARK="$orepmark" NTC_MARK="$ntcmark" JOIN_BIN="$BIN" \
+      PARK_SOCKET="$sock" PARK_SESSION="$sess" PYTHONPATH="$BIN${PYTHONPATH:+:$PYTHONPATH}" python3 -c '
+import contextlib, io, json, os, sys
+from pathlib import Path
 from fleet_hub_common import inventory_row
-from fleet_park_metrics import inventory_park
-from fleet_loop_mark import parse, prune
+from fleet_park_metrics import census as park_census, inventory_park
+from fleet_loop_mark import parse, prune, status as loop_status
 import re, time
 facts, sources, froms = {}, {}, {}
 FID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -478,20 +547,95 @@ for raw in os.environ["TASK_FACTS"].splitlines():
             sources[cells[0]] = cells[18]
         if len(cells) > 19 and FID.fullmatch(cells[19]):
             froms[cells[0]] = cells[19]
-census = json.loads(os.environ["PARK_CENSUS"])
+# The park census, in this process (it was a python of its own before the rows):
+# the same function on the window list the one tmux read took; anything it
+# cannot say is no census at all, as when that process failed.
+try:
+    conf = Path(os.environ.get("FLEET_CONF_DIR", Path.home() / ".config/claude-fleet"))
+    census = json.loads(json.dumps(park_census(os.environ["PARK_SOCKET"], os.environ["PARK_SESSION"], conf / "global",
+                                               rows=os.environ["PARK_ROWS"])))
+except Exception:
+    census = {}
+# busy= (issue #1607), each window once: `looping` first, then `bg` — the pane to
+# its Claude by the one process walk (fleet_pending_tool), a Bash-tool shell among
+# the direct children of that Claude off the same process snapshot. A walk or a snapshot
+# that fails says nothing for any window, as the two commands it replaces did.
+busy, cands = {}, []
+for raw in os.environ["BUSY_FACTS"].split("\n"):
+    wid, ppid, st, loop, agent = (raw.split("\x1f", 4) + [""] * 4)[:5]
+    if not wid or st in ("working", "looping", "waking"):
+        continue
+    if st == "done" and loop:
+        try:
+            live = loop_status(loop)[0] == "active"
+        except Exception:
+            live = False
+        if live:
+            busy.setdefault(wid, "looping")
+            continue
+    if agent != "codex" and ppid:
+        cands.append((wid, ppid))
+if cands:
+    try:
+        from fleet_pending_tool import Processes
+        from fleet_ps import rows as ps_rows
+        procs, claude = Processes.collect(), {}
+        for _w, pane in cands:
+            pid = procs.claude(pane)
+            if pid:
+                claude[pane] = str(pid)
+        owners = set()
+        if claude:
+            for row in ps_rows("ppid,command").splitlines():
+                if "/shell-snapshots/snapshot-" in row and row.split():
+                    owners.add(row.split()[0])
+        for w, pane in cands:
+            if claude.get(pane) in owners:
+                busy.setdefault(w, "bg")
+    except Exception:
+        pass
+# orphanrep= / notices=: what each script prints for `cell`, read as the shell read
+# it — the trailing newlines dropped, a tab or a newline a space; whatever it
+# said before failing is what it said, and its stderr is nobody business.
+def said(run):
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            run()
+    except BaseException:
+        pass
+    return out.getvalue().rstrip("\n").replace("\t", " ").replace("\n", " ")
+def orphan_cell():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fleet_orphan_reports", os.path.join(os.environ["JOIN_BIN"], "fleet-orphan-reports.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.main(["fleet-orphan-reports.py", "cell"])
+def notice_cell():
+    import fleet_notice
+    fleet_notice.main(["cell"])
+fills = []
+for key, name, run in (("OREP_MARK", "orphanrep", orphan_cell), ("NTC_MARK", "notices", notice_cell)):
+    if os.environ.get(key):
+        fills.append(("\t%s=%s\t" % (name, os.environ[key]), "\t%s=%s\t" % (name, said(run))))
+mark = "\tbusy=" + os.environ["BUSY_MARK"] + "\t"
 for line in sys.stdin:
     line = line.rstrip("\n")
-    p = census.get(line.split("\t", 1)[0])
+    wid = line.split("\t", 1)[0]
+    line = line.replace(mark, "\tbusy=" + busy.get(wid, "") + "\t", 1)
+    for held, cell in fills:
+        line = line.replace(held, cell, 1)
+    p = census.get(wid)
     if p:
         parts, extra = inventory_row(line.split("\t"))
         p = inventory_park(p, parts[4], extra.get("busy"))
-    mark = facts.get(line.split("\t", 1)[0])
-    suffix = ("\tloop=%d\tnativewait=%s\tactivity=%d" % mark) if mark is not None else ""
+    mark_ = facts.get(wid)
+    suffix = ("\tloop=%d\tnativewait=%s\tactivity=%d" % mark_) if mark_ is not None else ""
     # who opened it (task DDBQ): last, and only for a session a person did not open
-    src = sources.get(line.split("\t", 1)[0])
+    src = sources.get(wid)
     suffix += ("\tsource=" + src) if src else ""
     # who opened it, by ID (task PV5W): after source=
-    fid = froms.get(line.split("\t", 1)[0])
+    fid = froms.get(wid)
     suffix += ("\tfrom=" + fid) if fid else ""
     print(line + "\tpark=" + (json.dumps(p, separators=(",", ":")) if p else "") + suffix)'
 
@@ -631,14 +775,31 @@ for line in sys.stdin:
     if [ "${FLEET_ADMIT:-1}" != 0 ]; then
       # one clock for the read too (bash 3.2 has no EPOCHSECONDS: every reading
       # off machine.json and both books asked `date` for themselves)
-      [ -n "${EPOCHSECONDS:-}" ] || EPOCHSECONDS=$(date +%s 2>/dev/null)
-      _FLEET_ADMIT_PRE_MEM=$(fleet_mem_probe 2>/dev/null)
-      _FLEET_ADMIT_PRE_TOTAL=$(fleet_mem_total_mb 2>/dev/null)
+      # …and that clock is the job lock's own when this process IS the locked
+      # job (fleet_job_guard above; fleet_tick_lock.py notes the second it handed
+      # the lock over, a few ms ago): no `date`.
+      if [ -z "${EPOCHSECONDS:-}" ]; then
+        case "${FLEET_JOB_AT:-}" in ''|*[!0-9]*) FLEET_JOB_AT='' ;; esac
+        if [ -n "$FLEET_JOB_AT" ] && [ "${FLEET_JOB_PID:-}" = "$$" ] && [ "${FLEET_JOB_KEY:-}" = capacity ]; then
+          EPOCHSECONDS=$FLEET_JOB_AT
+        else
+          EPOCHSECONDS=$(date +%s 2>/dev/null)
+        fi
+      fi
+      # each reading in a variable (the _v twins, fleet-lib.sh): a managed login's
+      # come off the machine's one reading, and capturing a function's output
+      # was a process each
+      _fleet_mem_probe_v; _FLEET_ADMIT_PRE_MEM=${_fleet_mp:-}
+      _fleet_mem_total_mb_v; _FLEET_ADMIT_PRE_TOTAL=${_fleet_mt:-}
       if [ -n "$_FLEET_ADMIT_PRE_MEM" ] && [ -n "$_FLEET_ADMIT_PRE_TOTAL" ]; then
         _FLEET_ADMIT_PRE_COST=$(_fleet_session_cost 2>/dev/null)
-        _FLEET_ADMIT_PRE_ROWS=$(_fleet_admit_rows 2>/dev/null)
+        # the two books are empty on nearly every read: looked at with a glob
+        # before a `find` is spent on them (an empty one says what it said)
+        _FLEET_ADMIT_PRE_ROWS=''
+        if _fleet_dir_any "$FLEET_ADMIT_RESERVE_DIR"; then _FLEET_ADMIT_PRE_ROWS=$(_fleet_admit_rows 2>/dev/null); fi
         [ -n "$_FLEET_ADMIT_PRE_ROWS" ] || _FLEET_ADMIT_PRE_ROWS=-
-        _FLEET_ADMIT_PRE_INFLIGHT=$(fleet_inflight_count 2>/dev/null)
+        _FLEET_ADMIT_PRE_INFLIGHT=0
+        if _fleet_dir_any "$FLEET_INFLIGHT_DIR"; then _FLEET_ADMIT_PRE_INFLIGHT=$(fleet_inflight_count 2>/dev/null); fi
       fi
     fi
     if why=$(fleet_machine_admit --short 2>/dev/null); then why=''
@@ -650,8 +811,10 @@ for line in sys.stdin:
       # the room AFTER the gate: its hold file (the hysteresis) is the gate's to
       # make or clear, so this pass is the arithmetic again, on the same readings
       _fleet_mem_fields "${_FLEET_ADMIT_PRE_MEM:-}"
-      hr=$(fleet_machine_headroom "${_fleet_mf_avail:-}" 2>/dev/null) && room="${hr%% *}" || hr=''
-      [ "$admit" = true ] && [ -n "${hr:-}" ] && room=$(fleet_admit_room_advised "$hr" 2>/dev/null || printf '%s' "$room")
+      if _fleet_machine_headroom_v "${_fleet_mf_avail:-}" 2>/dev/null; then hr=${_fleet_hr:-}; room="${hr%% *}"; else hr=''; fi
+      if [ "$admit" = true ] && [ -n "${hr:-}" ]; then
+        _fleet_admit_room_advised_v "$hr" 2>/dev/null && room=${_fleet_ra:-}
+      fi
       case "$room" in ''|*[!0-9]*) room='' ;; esac
     fi
     case "$why" in *[\\\"]*) why=$(printf '%s' "$why" | sed 's/[\\"]/\\&/g') ;; esac

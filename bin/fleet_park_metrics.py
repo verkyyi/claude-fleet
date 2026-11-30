@@ -77,13 +77,20 @@ def latest_park_rss(path):
     return saved
 
 
-def census(socket, session, cache_dir):
-    # Exact session, one row per window: grouped views never duplicate a pane.
-    fmt = "\x1f".join(["#{window_id}", "#{pane_pid}", "#{@fleet_role}", "#{window_name}",
+# The census' window list. bin/fleet-control-read.sh spells the same format for
+# its one tmux read (`pfmt`); bin/inventory-forks-selftest.sh holds the two equal.
+CENSUS_FMT = "\x1f".join(["#{window_id}", "#{pane_pid}", "#{@fleet_role}", "#{window_name}",
                           "#{@parked}", "#{@park_saved_mb}", "#{@park_wrap_ver}",
                           "#{@park_since}", "#{@fleet_id}", "#{@park_why}",
                           "#{@park_held}", "#{@park_start}"])
-    rows = command(["tmux", "-u", "-L", socket, "list-windows", "-t", "=" + session, "-F", fmt])
+
+
+def census(socket, session, cache_dir, rows=None):
+    # Exact session, one row per window: grouped views never duplicate a pane.
+    # rows: that window list as a caller already read it (the node inventory's
+    # one tmux call, bin/fleet-control-read.sh) — the same format, asked `-u`.
+    if rows is None:
+        rows = command(["tmux", "-u", "-L", socket, "list-windows", "-t", "=" + session, "-F", CENSUS_FMT])
     clients = command(["tmux", "-L", socket, "list-clients", "-F", "#{client_control_mode}\x1f#{window_id}"])
     watched = {wid for row in clients.split("\n") for control, sep, wid in [row.replace("\\037", "\x1f").partition("\x1f")]
                if sep and control != "1"}
@@ -328,8 +335,11 @@ def sample():
     import socket
     from fleet_control import Control
     ctl = Control()
-    fleets = ctl.inventory()
-    values = [ctl.workers(fleet)["park_metrics"]["sessions_idle"] for fleet in fleets]
+    # Through the controller's read cache, as the node agent's beat reads (the
+    # same rows, kept 15 s and never past a state change): a minute's sample of
+    # an idle COUNT needs no read of its own. FLEET_CONTROL_READ_CACHE=0 reads live.
+    fleets = ctl.inventory(cache=True)
+    values = [ctl.workers(fleet, cache=True)["park_metrics"]["sessions_idle"] for fleet in fleets]
     return dict(ts=time.time(), scope=socket.gethostname() + "/" + getpass.getuser(),
                 idle_count=None if any(v is None for v in values) else sum(values),
                 fleet_count=len(fleets))
