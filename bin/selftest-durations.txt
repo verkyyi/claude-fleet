@@ -546,6 +546,7 @@
 20.4 spinner-park-held-selftest.py
 2.2 spinner-park-orphan-selftest.py
 36.0 spinner-rate-selftest.sh
+23.3 spinner-single-selftest.py
 34.2 spinner-wait-selftest.sh
 5.2 state-primary-selftest.sh
 1.1 statusline-selftest.sh

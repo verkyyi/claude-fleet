@@ -436,6 +436,42 @@ class C_RunAs(Sandbox):
                             "call", "rollback"], env=self.env, capture_output=True, text=True, timeout=60)
         self.assertNotIn("fleet_node_supervisor", r.stderr)
 
+    def test_a_core_restart_leaves_no_second_spinner(self):
+        # BREAK-IT spinner-orphan-beside-new: the spinner's entry is a launcher
+        # that execs a Python (tmux-spinner.sh → python3 tmux-spinner.py, #4455),
+        # so the live process read as nobody's unit — the new core's run-as found
+        # no stray and started a second spinner beside the first at every restart
+        # (four of one login on a managed Mac, three of them PPID 1)
+        launcher, script = os.path.join(self.home, "tmux-spinner.sh"), os.path.join(self.home, "tmux-spinner.py")
+        wx(launcher, "#!/bin/sh\nexec '%s' \"${0%%.sh}.py\" \"$@\"\n" % sys.executable)
+        with open(script, "w") as f:
+            f.write("import signal, time\nsignal.alarm(600)\ntime.sleep(600)\n")
+        self.table([{"name": "spinner", "keepalive": True, "argv": ["/bin/sh", "__HOME__/tmux-spinner.sh"], "env": {}}])
+        args = json.dumps({"login": "alice", "job": "spinner"})
+
+        def copies():
+            out = subprocess.check_output(["ps", "-axo", "pid=,ppid=,command="]).decode()
+            return [l.split()[:2] for l in out.splitlines() if l.rstrip().endswith(" " + script)]
+
+        core = self.serve()
+        stand, first = self.follow("run-as", args)
+        pid = first["pid"]
+        self.assertTrue(until(10, lambda: [c[0] for c in copies()] == [str(pid)]), "the launcher never exec'd its Python: %s" % copies())
+        core.kill()
+        core.wait()
+        os.remove(self.env["FLEET_NODE_CORE_SOCK"])
+        if not until(10, lambda: [str(pid), "1"] in copies()):
+            self.skipTest("orphans are not reparented to pid 1 here (a subreaper)")
+        self.serve()
+        stand2, second = self.follow("run-as", args)
+        self.assertTrue(until(10, lambda: [c[0] for c in copies()] == [str(second["pid"])]),
+                        "the earlier core's spinner runs on beside the new one: %s" % copies())
+        self.assertIn("stopped 1 stray copy", self.log())
+        stand.wait(timeout=20)
+        self.assertEqual(self.req("stop-as", {"login": "alice", "job": "spinner"}), {"ok": True, "stopped": True})
+        self.assertTrue(until(10, lambda: copies() == []), copies())
+        stand2.wait(timeout=20)
+
     def test_a_resident_job_still_running_is_followed(self):
         # BREAK-IT service-running-reads-as-crashloop: the daemon's stand-in gone,
         # the job alive in the core's book — the next start answered "running",

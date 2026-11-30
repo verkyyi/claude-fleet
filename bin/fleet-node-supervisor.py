@@ -1828,13 +1828,21 @@ def memory_calm():
         return False
 
 
+# The account units whose launcher `exec`s `python3 <same name>.py "$@"`: the live
+# process reads as the .py, with the launcher's own arguments.
+ACCOUNT_PY_LAUNCHERS = ("fleet-peerlink.sh", "tmux-spinner.sh")
+
+
 def account_proc_is(ent, cmd):
     """Does a `ps` command line read as this account unit's own process? The
     state records the wrapper's line (`/bin/sh -c ACCOUNT_SH …`), but ACCOUNT_SH
     execs the unit's argv and a launcher may exec an interpreter in turn
-    (fleet-peerlink.sh → python3 fleet-peerlink.py run). Match the executing
-    script under this login's home and its arguments, never a stem mentioned
-    inside some other job's command line (#3135)."""
+    (fleet-peerlink.sh → python3 fleet-peerlink.py run; tmux-spinner.sh →
+    python3 tmux-spinner.py, since #4455 — unlisted here, the spinner read as
+    nobody's: never adopted, never found as a stray, one more left running at
+    every restart of the daemon or the core). Match the executing script under
+    this login's home and its arguments, never a stem mentioned inside some
+    other job's command line (#3135)."""
     argv = (ent.get("cmd") or [])[6:]
     script = ent.get("script") or ""
     w = (cmd or "").split()
@@ -1844,7 +1852,7 @@ def account_proc_is(ent, cmd):
         return False
     args = argv[argv.index(script) + 1:]
     scripts = [script]
-    if script.endswith("fleet-peerlink.sh"):
+    if script.endswith(ACCOUNT_PY_LAUNCHERS):
         scripts.append(script[:-3] + ".py")  # the table's launcher execs Python
     return any(script_process_is(s, args, cmd) for s in scripts)
 

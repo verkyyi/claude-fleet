@@ -20,6 +20,10 @@ no daemon, no socket, no process of its own:
     heartbeat rewrite every HEARTBEAT seconds with nothing changed.
   * the service only READS tmux. A failure makes readers slower (they find the
     snapshot stale and read tmux themselves), never wrong.
+  * ONE writer a fleet: a Fleet exists only while it holds state/<fleet>/writer.lock
+    (flock, for the process's life). A second spinner of the same login — an
+    orphan beside its successor — is refused before it touches a file, stands
+    by, and takes over when the writer is gone.
 
 The comparator is shadow mode's point: every COMPARE seconds one more read over
 the transport (no process), every FULL seconds one `tmux list-windows` of its
@@ -31,6 +35,7 @@ only (no value, no window name), counted, and repaired by that read.
 Readers (unused for decisions in this step): load() here, and
 fleet_state_snapshot_load in bin/fleet-state-snapshot.sh (bash 3.2, builtins).
 """
+import fcntl
 import os
 from pathlib import Path
 import re
@@ -43,6 +48,7 @@ MAGIC = 'fleet-state'
 SUB = 'fleet-snap'
 HEARTBEAT = 5       # a live snapshot is rewritten at least this often
 STALE = 15          # a reader's bound: a heartbeat older than this is stale
+HELD_RETRY = 5      # a fleet another process writes is asked for again this often
 WRITE_GAP = .25     # at most one snapshot write per this many seconds
 READ_GAP = .25      # at most one signal-driven read per this many seconds
 SETTLE = 2.0        # tmux checks subscriptions once a second: a change in flight has landed by then
@@ -228,6 +234,10 @@ def load(conf, fleet, now=None, max_age=STALE):
     return rows, None
 
 
+class Held(Exception):
+    """Another process is this fleet's writer (it holds state/<fleet>/writer.lock)."""
+
+
 class Transport(Exception):
     """The control transport failed under a command of ours (a file error is not this)."""
 
@@ -246,6 +256,18 @@ class Fleet:
         self.dir = state_dir(conf, name)
         self.dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.dir.mkdir(mode=0o700, exist_ok=True)
+        # ONE writer a fleet: everything below — the temp files, the counters, the
+        # snapshot — is written only by the process holding this lock, for as
+        # long as it lives (the kernel lets go when it dies, however it dies).
+        # A second spinner of the same login (an orphan beside its successor, two
+        # started by hand) gets Held before it touches a file.
+        self.lock = os.open(self.dir / 'writer.lock', os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(self.lock)
+            self.lock = None
+            raise Held(str(exc)) from exc
         for old in self.dir.glob('*.tmp'):   # a write cut short by a kill
             old.unlink(missing_ok=True)
         self.nonce = os.urandom(4).hex()
@@ -288,10 +310,14 @@ class Fleet:
         self.save_book()
 
     def save_book(self):
+        if self.lock is None:
+            return   # not (or no longer) this fleet's writer
         atomic(self.dir / 'counters', 'schema %s\n' % SCHEMA + ''.join('%s %s\n' % kv for kv in sorted(self.book.items())))
 
     def record(self, kind, result, fields, slow, wall):
         """One comparison: a line (names and counts only) and the counters."""
+        if self.lock is None:
+            return
         book = self.book
         if result in ('ok', 'settled', 'mismatch'):
             book['comparisons'] += 1
@@ -338,6 +364,8 @@ class Fleet:
     def write(self, wall, now, reason=None):
         """The snapshot, or (reason) its tombstone: never a table for a server
         this service can no longer see."""
+        if self.lock is None:
+            return
         head = ['%s %s' % (MAGIC, SCHEMA), 'fleet ' + self.name, 'status ' + ('down' if reason else 'live'),
                 'reason ' + (reason or '-'), 'writer %s' % os.getpid(), 'release ' + self.book['release'],
                 'seq %s' % self.seq, 'heartbeat %s' % int(wall), 'changed %s' % int(self.changed_at),
@@ -362,6 +390,15 @@ class Fleet:
             except OSError:
                 pass
 
+    def release(self):
+        """Stop being the writer (the last thing this object does)."""
+        lock, self.lock = self.lock, None
+        if lock is not None:
+            try:
+                os.close(lock)
+            except OSError:
+                pass
+
     def stop_child(self):
         child, self.child = self.child, None
         if child:
@@ -380,6 +417,7 @@ class Service:
     def __init__(self, conf):
         self.conf = Path(conf)
         self.fleets = {}
+        self.held = {}   # fleet → when to ask for its writer lock again
         self.dead = not enabled()
         self.compare = os.environ.get('FLEET_STATE_COMPARE', '1') != '0'
 
@@ -393,6 +431,7 @@ class Service:
                 st.mark_down('error')
             except Exception:  # noqa: BLE001 — the spinner outranks this file
                 pass
+            st.release()
         try:
             logs = self.conf / 'logs'
             logs.mkdir(parents=True, exist_ok=True)
@@ -410,13 +449,34 @@ class Service:
                 began = monotonic()
                 st = self.fleets.get(name)
                 if st is None:
-                    st = self.fleets[name] = Fleet(self.conf, name, began)
+                    if began < self.held.get(name, 0):
+                        continue
+                    try:
+                        st = self.fleets[name] = Fleet(self.conf, name, began)
+                    except Held as held:
+                        # another process writes this fleet's snapshot: this one
+                        # subscribes to nothing, reads nothing and writes nothing
+                        # for it, and asks again later (that writer may go)
+                        if name not in self.held:
+                            self.note('another process writes state/%s — this one stands by (%s)' % (name, held))
+                        self.held[name] = began + HELD_RETRY
+                        continue
+                    self.held.pop(name, None)
                 self.step(spinner, st, control, began)
                 took = int((monotonic() - began) * 1000)
                 if took > st.book['tick_max_ms']:
                     st.book['tick_max_ms'] = took  # saved with the next comparison
         except Exception as exc:  # noqa: BLE001
             self.fail(exc)
+
+    def note(self, message):
+        try:
+            logs = self.conf / 'logs'
+            logs.mkdir(parents=True, exist_ok=True)
+            with open(logs / 'state-service.log', 'a') as handle:
+                handle.write('%s  %s\n' % (time.strftime('%Y-%m-%dT%H:%M:%S'), message))
+        except Exception:  # noqa: BLE001
+            pass
 
     def dropped(self, name):
         """The spinner let this fleet's transport go (server gone, a failed read)."""
@@ -438,6 +498,8 @@ class Service:
                     st.mark_down('exit')
         except Exception:  # noqa: BLE001
             pass
+        for st in self.fleets.values():
+            st.release()
 
     def read(self, control, st):
         # no -t: the transport's own session — the fleet's, whatever it is called now

@@ -334,6 +334,8 @@ class Compare(Fixture):
         self.assertEqual(fleet.book['comparisons'], 200)
         real = snap.release_id
         snap.release_id = lambda: 'another-release'
+        self.assertRaises(snap.Held, snap.Fleet, self.conf, 'unit', 0)   # one writer: the first still holds the directory
+        fleet.release()                                                  # that process is gone; the next one starts
         try:
             again = snap.Fleet(self.conf, 'unit', 0)
         finally:
@@ -556,7 +558,8 @@ class Shadow(Fixture):
         time.sleep(.5)
         self.server()
         off = self.picture('0')
-        self.assertEqual(on[2], ['compare.log', 'counters', 'snapshot'], 'K: on, the service wrote its three files')
+        self.assertEqual(on[2], ['compare.log', 'counters', 'snapshot', 'writer.lock'],
+                         'K: on, the service wrote its three files beside its lock')
         self.assertEqual(off[2], [], 'K: off, none')
         self.assertEqual(on[0], off[0], 'K: every tmux option is the same with the switch on and off')
         self.assertEqual(on[1], off[1], 'K: every file outside state/ is the same with the switch on and off')

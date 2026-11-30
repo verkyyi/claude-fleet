@@ -3757,6 +3757,42 @@ class V_SessionUnits(H_Accounts):
                         "the orphaned copy still runs: %s" % self.copies("alice", "keep.sh"))
         self.assertTrue(fns.pid_alive(pid), "the sweep stopped the unit it tends")
 
+    def test_restart_adopts_a_spinner_that_execd_python(self):
+        # BREAK-IT spinner-orphan-beside-new: the spinner's launcher execs a Python
+        # (tmux-spinner.sh → python3 tmux-spinner.py), so the live process is not
+        # the script the table names — it was never adopted (a second one started
+        # beside it at every restart) and a stray copy was never seen
+        self.acct_script("alice", "tmux-spinner.sh", "exec '%s' \"${0%%.sh}.py\" \"$@\"\n" % sys.executable)
+        script = os.path.join(self.home("alice"), ".claude", "fleet", "bin", "tmux-spinner.py")
+        put(script, "import signal, time\nsignal.alarm(600)\ntime.sleep(600)\n")
+        self.acct_table({"name": "spinner", "argv": ["/bin/sh", "__HOME__/.claude/fleet/bin/tmux-spinner.sh"],
+                         "keepalive": True})
+
+        def copies():
+            out = subprocess.check_output(["ps", "-axo", "pid=,ppid=,command="]).decode()
+            return [l.split()[:2] for l in out.splitlines() if l.rstrip().endswith(" " + script)]
+
+        self.assertEqual(self.run_sup("account", "adopt", "alice").returncode, 0)
+        sup = self.start()
+        pid = until(10, lambda: self.child("alice/spinner").get("pid"))
+        self.assertTrue(pid)
+        self.assertTrue(until(5, lambda: [c[0] for c in copies()] == [str(pid)]), copies())
+        sup.kill()
+        sup.wait()
+        self.start()
+        time.sleep(2)
+        self.assertEqual(self.child("alice/spinner").get("pid"), pid, "the live spinner was not adopted")
+        self.assertEqual([c[0] for c in copies()], [str(pid)], "a restart started a second spinner beside the first")
+        subprocess.run(["/bin/bash", "-c", '"$1" "$2" </dev/null >/dev/null 2>&1 &', "_", sys.executable, script],
+                       start_new_session=True)
+        stray = until(5, lambda: [c for c in copies() if c[0] != str(pid)])
+        self.assertTrue(stray, "the stray never started")
+        if stray[0][1] != "1":
+            self.skipTest("orphans are not reparented to pid 1 here (a subreaper)")
+        self.assertTrue(until(10, lambda: [c[0] for c in copies()] == [str(pid)]),
+                        "the orphaned spinner still runs: %s" % copies())
+        self.assertTrue(fns.pid_alive(pid), "the sweep stopped the spinner it tends")
+
     def test_earlier_daemons_task_not_doubled(self):
         slow = self.script("slow.sh", 'echo $$ >> "%s/runs"; sleep 4\n' % self.d)
         self.table(tasks=[{"name": "slow", "cmd": ["/bin/bash", slow], "every": 0.2, "timeout": 30}])

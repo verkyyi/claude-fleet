@@ -5,6 +5,7 @@ The shell entry only loads the install's config and execs this process. Deadline
 use the kernel monotonic clock (including time spent doing maintenance). No extra
 scheduler/daemon, no per-frame files, and no subprocess for clocks or formatting.
 """
+import fcntl
 import importlib.util
 import json
 import math
@@ -161,6 +162,103 @@ def daemon_state_dir(root):
     return base / ('dev-%s%s' % (crc ^ 0xffffffff, len(data)))
 
 
+class Owner:
+    """One resident spinner a login, where a node daemon runs it (FLEET_NODE_ACCOUNT).
+
+    A daemon's book of what it started dies with it — the root core restarts at
+    every release that brings new core code, a daemon can be killed — and the
+    spinner it ran lives on in its own session, nobody's child: the next start
+    put a second one beside it (a second control client, a second timer sweep).
+    Finding the old one by its command line is the daemon's road, and it broke
+    silently when this entry became a Python (#4455). This is the spinner's own:
+
+    logs/spinner.owner is held with flock for the process's life. A start that
+    finds it held leaves a claim (logs/spinner.claim, its pid) and waits
+    CLAIM_SECS. The holder gives way — a clean exit, markers and snapshot closed
+    — only when it is an ORPHAN: the parent that started it is gone, so no
+    daemon tends it. A healthy holder, still its daemon's child, never yields;
+    the newcomer leaves instead (rc 75), having ended nothing.
+
+    An orphan nobody has claimed from keeps serving: the timers and wakes are
+    worth more than the tidiness, and its daemon may be down for a while.
+    With no node daemon (launchd / systemd run one unit a login) none of this
+    is on: nothing is locked and nothing ends by itself, as before.
+    """
+    CLAIM_SECS = 10
+
+    def __init__(self, logs):
+        self.on = bool(os.environ.get('FLEET_NODE_ACCOUNT'))
+        self.parent = os.getppid()
+        self.lock = logs / 'spinner.owner'
+        self.claim = logs / 'spinner.claim'
+        self.fd = None
+
+    def claimant(self):
+        try:
+            return int(self.claim.read_text().strip() or 0)
+        except (OSError, ValueError):
+            return 0
+
+    def take(self):
+        """True: this process is the login's spinner. False: another one is, and
+        it did not give way (it is not an orphan)."""
+        if not self.on:
+            return True
+        deadline, claimed, fd = clock() + self.CLAIM_SECS, False, None
+        try:
+            fd = os.open(self.lock, os.O_RDWR | os.O_CREAT, 0o600)
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if clock() >= deadline:
+                        os.close(fd)
+                        return False
+                    if not claimed:
+                        atomic(self.claim, '%s\n' % os.getpid())
+                        claimed = True
+                    time.sleep(.1)
+            os.ftruncate(fd, 0)
+            os.pwrite(fd, b'%d\n' % os.getpid(), 0)
+            self.fd = fd
+            return True
+        except OSError as exc:
+            # a lock that cannot be had at all (the file, a filesystem with no
+            # flock) must not keep the login without a spinner: run, unlocked
+            print('tmux-spinner: %s cannot be locked (%s) — running without it' % (self.lock, exc),
+                  file=sys.stderr, flush=True)
+            self.on = False
+            if fd is not None:
+                os.close(fd)
+            return True
+        finally:
+            if claimed and self.claimant() == os.getpid():
+                self.claim.unlink(missing_ok=True)
+
+    def holder(self):
+        try:
+            return self.lock.read_text().strip() or '?'
+        except OSError:
+            return '?'
+
+    def superseded(self):
+        """This process is an orphan and a live start is waiting for its place.
+        One getppid() a pass; the claim is looked at only once orphaned."""
+        if not self.on or os.getppid() == self.parent:
+            return False
+        pid = self.claimant()
+        if pid <= 0 or pid == os.getpid():
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            pass
+        return True
+
+
 class Spinner:
     def __init__(self):
         self.conf = Path(os.environ.get('FLEET_CONF_DIR', str(Path.home() / '.config/claude-fleet')))
@@ -204,6 +302,7 @@ class Spinner:
         self.hb_count = 0
         # The state service (shadow mode): rides this loop and these transports.
         # It may fail in any way and this process goes on as if it were not here.
+        self.owner = Owner(self.logs)
         self.state = None
         try:
             import fleet_state_snapshot
@@ -656,6 +755,10 @@ class Spinner:
                 child.wait(timeout=10)
             return 0
         while True:
+            if self.owner.superseded():
+                print('tmux-spinner: orphaned (the daemon that started this process is gone) and pid %s is '
+                      'starting in its place — leaving' % self.owner.claimant(), file=sys.stderr, flush=True)
+                return 0
             self.discover()
             if not self.controls:
                 self.hb_stamp()
@@ -730,8 +833,13 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
     spinner = Spinner()
+    once = sys.argv[1] if len(sys.argv) > 1 else None
     try:
-        return spinner.run(sys.argv[1] if len(sys.argv) > 1 else None)
+        if not once and not spinner.owner.take():
+            print('tmux-spinner: another spinner of this login (pid %s) is running and is not an orphan — '
+                  'not starting a second one' % spinner.owner.holder(), file=sys.stderr, flush=True)
+            return 75
+        return spinner.run(once)
     finally:
         spinner.close()
 

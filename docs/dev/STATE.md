@@ -914,6 +914,21 @@ leaves the heartbeat to age. Either way readers fall back for the gap (a few
 seconds), and the new process counts one `starts` and — when the install
 directory changed — one `rollovers`, keeping `seq` and the counters.
 
+### One writer
+
+`state/<fleet>/` has one writer by construction: the service takes
+`state/<fleet>/writer.lock` (an `flock`, held for the life of the process)
+before it touches anything in that directory — the leftover temp files, the
+counters, the comparison log, the snapshot. A second spinner of the same login
+(an orphan left by a daemon restart, running beside its successor) is refused
+there: it subscribes to nothing and writes nothing for that fleet, says so once
+in `logs/state-service.log`, and asks again every 5 s — so it takes over when
+the writer is gone, however it went (the kernel drops the lock with the
+process). Where a node daemon runs the spinner there is also only one spinner a
+login: `logs/spinner.owner`, and an orphan gives way to the next start
+(`bin/tmux-spinner.py` `Owner`; BREAK-IT `spinner-orphan-beside-new`,
+`state-second-writer`).
+
 ### Switches
 
 - `FLEET_STATE_SNAPSHOT=0` — no service: no subscription, no file.
