@@ -316,3 +316,6 @@ path bin/hub-ctx-warn-selftest.sh      #5683
 path bin/context-ladder-defaults-selftest.sh #5683
 path bin/ctx-token-line-selftest.sh    #5683
 func fleet_ctx_line                    #5683
+
+# the busy= answer moved into the inventory's join (one process for every window)
+func workers_busy #5691 bin/fleet-control-read.sh
