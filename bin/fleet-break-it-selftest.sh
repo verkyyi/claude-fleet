@@ -2240,6 +2240,19 @@ drill_reap_first_look_wrong() {
   WHAT="本进程里问的每个「第一眼」都按原来的命令核对过（fleet-cleanup-idle-here-selftest.sh：A 钉住函数读什么，B 在活的夹具上逐窗对照真的函数/命令，C 整拍与 FLEET_REAP_HERE=0 对照输出、窗口、选项、文件、工作树，D 进程预算）；关窗前的最后一眼仍是命令"
 }
 
+drill_reap_live_pane_stale_census() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds orphan-listener-reap-selftest.sh \
+    'fleet_ps pid= >/dev/null 2>&1 || st_fail "no process census to make stale"' \
+    'a listener under a live pane is never reaped (sweep or teardown)' \
+    'with no process census a live pane' || return 1
+  grep -qF 'if (!(pid in par)) { if (fresh == "") print "?" pid; continue }' "$BIN/fleet-lib.sh" \
+    || { WHY="fleet_pids_under_tmux reads a pid the census does not hold as not under tmux again"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="进程表里查不到的进程不当孤儿（orphan-listener-reap-selftest.sh：先取一份早于 pane 的进程表再收尾，活 pane 的监听进程还在；没有进程表时同样不杀）"
+}
+
 drill_park_timer_orphan() {
   CAP=5; local t0
   t0=$(now)

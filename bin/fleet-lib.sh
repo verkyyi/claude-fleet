@@ -167,7 +167,7 @@ fi
 # from a clean slate (issue #1498).
 _FLEET_LIB_DIR="$_flib_here"
 # Machine-wide, numeric-UID snapshot; an unavailable read never spawns a fallback ps.
-fleet_ps() { python3 "$_FLEET_LIB_DIR/fleet_ps.py" "$1"; }
+fleet_ps() { python3 "$_FLEET_LIB_DIR/fleet_ps.py" "$@"; }
 
 # shellcheck source=/dev/null
 [ ! -f "$_FLEET_LIB_DIR/fleet-idle-activity.sh" ] || . "$_FLEET_LIB_DIR/fleet-idle-activity.sh"
@@ -4551,18 +4551,41 @@ fleet_tmux_server_pids() {
 # ONE `ps` snapshot — parent map and server set from the same rows, so the two can
 # never disagree — walked upward per pid with a hop cap (a table read while the
 # machine forks can contain a cycle). `want` is SPACE-joined because macOS awk
-# rejects a literal newline inside a -v assignment. No usable ps → prints nothing,
-# which leaves every caller exactly as conservative as it was before this existed.
+# rejects a literal newline inside a -v assignment.
+#
+# Every caller KILLS what this does not print, and the table is the machine census:
+# up to five seconds old, unreadable while another reader refreshes it. So a pid
+# the table does not hold is never read as "not under tmux" — a listener started
+# in a live pane after the snapshot was being reaped at a sibling window's
+# teardown. Such a pid is marked `?`, and the census is asked ONCE for a snapshot
+# taken now (`--fresh`: the shared refresh under the census lock, published for
+# every other reader — never a private ps). A pid that one lacks too has exited.
+# No snapshot to be had (busy, failed, a machine whose publisher is root: `!`)
+# keeps the first answer and prints the pids it could not place with the live
+# ones: spared this pass, judged by the next snapshot.
 fleet_pids_under_tmux() {
   [ "$#" -gt 0 ] || return 0
-  fleet_ps pid=,ppid=,comm= 2>/dev/null | awk -v want="$(printf '%s ' "$@")" '
+  local out again
+  out="$(_fleet_pids_under_tmux '' "$@")"
+  case "$out" in *'?'*)
+    again="$(_fleet_pids_under_tmux --fresh "$@")"
+    [ "$again" = '!' ] || out="$again" ;;
+  esac
+  [ -n "$out" ] && printf '%s\n' "$out" | tr -d '?'
+  return 0
+}
+_fleet_pids_under_tmux() {   # <''|--fresh> <pid>…
+  local fresh="$1"; shift
+  fleet_ps pid=,ppid=,comm= $fresh 2>/dev/null | awk -v fresh="$fresh" -v want="$(printf '%s ' "$@")" '
     { p = $1 + 0; par[p] = $2 + 0
       c = $3; sub(/.*\//, "", c)
       if (c == "tmux" || c ~ /^tmux:/) srv[p] = 1 }
     END {
+      if (!NR && fresh != "") { print "!"; exit }
       m = split(want, w, /[ \t\n]+/)
       for (i = 1; i <= m; i++) {
         pid = w[i] + 0; if (pid <= 1) continue
+        if (!(pid in par)) { if (fresh == "") print "?" pid; continue }
         p = pid; hops = 0
         while (p > 1 && hops++ < 64) {
           if (srv[p]) { print pid; break }
