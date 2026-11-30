@@ -426,7 +426,7 @@ fleet_dialog_answer.py 2 rule
 fleet_notice.py 2 noctl
 fleet_park_metrics.py 1 noctl
 fleet_session_gate.py 1 noctl
-fleet_thin_lease.py 1 any
+fleet_thin_lease.py 1 view
 fleet_transfer_source.py 2 rule
 fleet_view.py 4 view'
 census_now() {
