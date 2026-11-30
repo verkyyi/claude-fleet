@@ -253,8 +253,9 @@ func (s *Store) AdmitSchedule(owner, endpoint, id, slot string, revision int64, 
 	return s.AdmitScheduleWithin(DefaultScheduleLimits, owner, endpoint, id, slot, revision, attempt, manual, now)
 }
 
-// AdmitScheduleWithin is AdmitSchedule against lim's daily starts; one running
-// at a time and the hourly minimum are the same for every owner.
+// AdmitScheduleWithin is AdmitSchedule against lim's daily starts and its runs
+// at once (one by default); one run at a time for a schedule and the hourly
+// minimum are the same for every owner.
 func (s *Store) AdmitScheduleWithin(lim ScheduleLimits, owner, endpoint, id, slot string, revision int64, attempt int, manual bool, now time.Time) (ScheduleRun, error) {
 	tx, e := s.write.Begin()
 	if e != nil {
@@ -298,12 +299,12 @@ func (s *Store) AdmitScheduleWithin(lim ScheduleLimits, owner, endpoint, id, slo
 	}
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	day := now.In(loc).Format("2006-01-02")
-	var count, running int
-	e = tx.QueryRow(`SELECT COUNT(*),COALESCE(SUM(CASE WHEN state='running' THEN 1 ELSE 0 END),0) FROM fleet_schedule_runs WHERE owner=? AND (day=? OR state='running')`, owner, day).Scan(&count, &running)
+	var count, running, same int
+	e = tx.QueryRow(`SELECT COUNT(*),COALESCE(SUM(CASE WHEN state='running' THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN state='running' AND schedule_id=? THEN 1 ELSE 0 END),0) FROM fleet_schedule_runs WHERE owner=? AND (day=? OR state='running')`, id, owner, day).Scan(&count, &running, &same)
 	if e != nil {
 		return ScheduleRun{}, e
 	}
-	if running > 0 || count >= lim.DailyStarts {
+	if same > 0 || running >= lim.MaxRunning() || count >= lim.DailyStarts {
 		return ScheduleRun{}, ErrScheduleLimit
 	}
 	if attempt == 1 && !manual {

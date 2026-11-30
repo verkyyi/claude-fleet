@@ -20,11 +20,11 @@ func TestScheduleLimitsFromEnv(t *testing.T) {
 	if o := scheduleLimitsFromEnv(env("")); o != nil {
 		t.Fatal("unset", o)
 	}
-	o := scheduleLimitsFromEnv(env(`{"gh:1":{"tasks":20,"daily_slots":72,"daily_starts":60}}`))
-	if o.For("gh:1") != (store.ScheduleLimits{Tasks: 20, DailySlots: 72, DailyStarts: 60}) || o.For("gh:2") != store.DefaultScheduleLimits {
+	o := scheduleLimitsFromEnv(env(`{"gh:1":{"tasks":20,"daily_slots":72,"daily_starts":60,"concurrent":3}}`))
+	if o.For("gh:1") != (store.ScheduleLimits{Tasks: 20, DailySlots: 72, DailyStarts: 60, Concurrent: 3}) || o.For("gh:2") != store.DefaultScheduleLimits {
 		t.Fatal(o)
 	}
-	for _, bad := range []string{`{"gh:1":`, `{"gh:1":{"tasks":0}}`, `{"gh:1":{"tasks":1000}}`} {
+	for _, bad := range []string{`{"gh:1":`, `{"gh:1":{"tasks":0}}`, `{"gh:1":{"tasks":1000}}`, `{"gh:1":{"concurrent":9}}`} {
 		if o := scheduleLimitsFromEnv(env(bad)); o.For("gh:1") != store.DefaultScheduleLimits {
 			t.Fatal(bad, o)
 		}
