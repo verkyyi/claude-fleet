@@ -786,13 +786,24 @@ fleet_daemon_kick_due() {
 # drops one name (the bar renders `collect` in its own `✖ dash · stale` alert,
 # because a frozen dash is the symptom operators already know that phrase for).
 fleet_daemon_overdue_list() {
-  _fd_out=''
-  for _fd_u in $(fleet_daemon_unit_names); do
+  fleet_daemon_overdue_list_v "$(fleet_daemon_state_dir "${1:-}")" "${2:-}"
+  printf '%s' "$FLEET_DAEMON_V"
+}
+# fleet_daemon_overdue_list_v <state-dir> [skip-unit] — the same list in
+# $FLEET_DAEMON_V, from the state dir the caller already resolved: no process a
+# unit (the registry's one read aside — see the twins above). It was a `$(…)`
+# around fleet_daemon_overdue per unit, each resolving the state dir again: 115
+# processes a call, every alert write (pid delta, 2026-11-29).
+fleet_daemon_overdue_list_v() {
+  _fd_out=''; _fd_sd="${1:-}"
+  fleet_daemon_unit_names_v; _fd_names="$FLEET_DAEMON_V"
+  for _fd_u in $_fd_names; do
     [ "$_fd_u" = "${2:-}" ] && continue
-    [ -n "$(fleet_daemon_overdue "$_fd_u" "${1:-}")" ] || continue
+    fleet_daemon_overdue_v "$_fd_u" "$_fd_sd"
+    [ -n "$FLEET_DAEMON_V" ] || continue
     _fd_out="${_fd_out:+$_fd_out }$_fd_u"
   done
-  printf '%s' "$_fd_out"
+  FLEET_DAEMON_V="$_fd_out"
 }
 
 # fleet_daemon_recent_kick [root] [skip-unit] — age in seconds of the MOST RECENT
@@ -801,14 +812,23 @@ fleet_daemon_overdue_list() {
 # after the units recover, so a self-heal is never a silent one — #636's whole
 # complaint was that the outage left no mark once it was over.
 fleet_daemon_recent_kick() {
-  _fd_min=''
-  for _fd_u in $(fleet_daemon_unit_names); do
+  fleet_daemon_recent_kick_v "$(fleet_daemon_state_dir "${1:-}")" "${2:-}"
+  printf '%s' "$FLEET_DAEMON_V"
+}
+# fleet_daemon_recent_kick_v <state-dir> [skip-unit] — the same age in
+# $FLEET_DAEMON_V, from the state dir the caller already resolved (it was 75
+# processes a call: fleet_daemon_kick_age in a `$(…)` per unit).
+fleet_daemon_recent_kick_v() {
+  _fd_min=''; _fd_sd="${1:-}"
+  fleet_daemon_unit_names_v; _fd_names="$FLEET_DAEMON_V"
+  for _fd_u in $_fd_names; do
     [ "$_fd_u" = "${2:-}" ] && continue
-    _fd_ka=$(fleet_daemon_kick_age "$_fd_u" "${1:-}")
-    [ -n "$_fd_ka" ] || continue
+    _fleet_daemon_epoch_v "$_fd_sd/$_fd_u.kick.ts"
+    [ "$_fd_e" -gt 0 ] || continue
+    _fleet_now_v; _fd_ka=$(( _fv_now - _fd_e ))
     { [ -z "$_fd_min" ] || [ "$_fd_ka" -lt "$_fd_min" ]; } && _fd_min="$_fd_ka"
   done
-  printf '%s' "$_fd_min"
+  FLEET_DAEMON_V="$_fd_min"
 }
 
 # --- the launchd DOMAIN verdict (issue #711) -----------------------------------

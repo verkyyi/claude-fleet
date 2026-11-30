@@ -22,6 +22,16 @@
 # heartbeat global/reconcile.heartbeat; logs/reconcile.log holds only the lines
 # that changed something. The whole tick stays ≤ 55 s under the 60 s interval.
 # All state and tmux calls stay on fleet sockets.
+#
+# A TICK WITH NOTHING TO DO IS A SMALL CONSTANT. Counted by pid delta — a `$(…)`,
+# a pipeline stage, a `( )` is a process whether or not it runs a command — one
+# quiet tick was ~460 processes for a login with three sessions, ~1840 with sixty
+# (2026-11-29): the alert write asked every unit of the daemon registry through
+# nested `$(…)`, the re-ask handed every window that ever ran /loop to four probes,
+# and this script's own bookkeeping (a `$(…)` a phase, `sed | head` a stamp, `grep`
+# a heartbeat line) was a process each. The phases' budgets land in variables now,
+# the stamps are read by the shell, and the clock is the job lock's.
+# bin/reconcile-forks-selftest.sh holds the count per child.
 set -uo pipefail
 BIN=$(cd "$(dirname "$0")" && pwd)
 . "$BIN/fleet-job-lib.sh" || exit 1
@@ -31,13 +41,19 @@ fleet_job_guard reconcile "$@"
 fleet_daemon_stamp_tick reconcile "$BIN/.."
 deadline=$((SECONDS + 55))
 sockets=$(fleet_sockets)
+# The tick's clock, no `date` per stamp: the second the job lock was handed to this
+# very process (fleet_tick_lock.py, FLEET_JOB_AT) plus bash's own SECONDS.
+T0=''; [ "${FLEET_JOB_PID:-}" != "$$" ] || T0=${FLEET_JOB_AT:-}
+case "$T0" in ''|*[!0-9]*) T0=$(date +%s); T0=$((T0 - SECONDS)) ;; esac
+tick_now() { NOW=$((T0 + SECONDS)); }
+G=$(fleet_cache_global)     # made on the way when it is not there
 # State truth first (issue #806): a `working` window whose agent is natively idle
 # (Claude's session registry, a bound Codex's RPC) past the grace is demoted here,
 # so a Stop hook that never fired cannot pin the dash forever. It lives on its own
 # tick, not in the spinner, so a wedged spinner no longer takes state truth down
 # with it. Its heartbeat feeds fleet-doctor's `state` line.
 # shellcheck disable=SC2086  # the socket list is newline-separated words by design
-fleet_timebox 15 python3 "$BIN/fleet-state-reconcile.py" --cache-dir "$(fleet_cache_global)" -- $sockets || :
+fleet_timebox 15 python3 "$BIN/fleet-state-reconcile.py" --cache-dir "$G" -- $sockets || :
 # …and the other half of that truth (issue #1376): an IDLE window's `done` ↔
 # `looping` + @claude_wait, decided once at its Stop, is re-asked here — a child
 # that finished, a background job that ended, a fleet tool call that returned
@@ -54,13 +70,13 @@ fleet_timebox 10 bash "$BIN/fleet-cfg-restart.sh" --quiet -- $sockets >/dev/null
 # The watch's own job — read every pool account's quota and warn / bench / move —
 # is gone: a full subscription is the credential pool's to change. What it ran
 # on the side still matters, so it runs here, each phase clamped to the tick.
-G=$(fleet_cache_global); mkdir -p "$G" 2>/dev/null || :
+[ -d "$G" ] || mkdir -p "$G" 2>/dev/null || :
 PH_T=""; PH_SKIP=""
-ph_left() {   # ph_left <own budget> — the smaller of it and the tick's remainder
-  local l=$(( deadline - SECONDS - 5 ))
-  [ "$l" -gt "$1" ] && l="$1"
-  [ "$l" -lt 0 ] && l=0
-  printf '%s' "$l"
+ph_left() {   # ph_left <own budget> → $PH_LEFT, the smaller of it and the tick's remainder
+  PH_LEFT=$(( deadline - SECONDS - 5 ))
+  [ "$PH_LEFT" -gt "$1" ] && PH_LEFT="$1"
+  [ "$PH_LEFT" -lt 0 ] && PH_LEFT=0
+  return 0
 }
 ph_done() { PH_T="${PH_T}t_$1=$(( SECONDS - $2 ))"$'\n'; }
 ph_skip() { PH_SKIP="${PH_SKIP}${PH_SKIP:+ }$1"; }
@@ -72,26 +88,37 @@ ph_skip() { PH_SKIP="${PH_SKIP}${PH_SKIP:+ }$1"; }
 # next tick, and a timeout STREAK per fleet (reconcile.modelcap.<fleet>) is what
 # fleet-doctor's modelcap row FAILs on (#706).
 modelcap_health() {   # <fleet> ok|timeout [step]
-  local f="$G/reconcile.modelcap.$1" st=0 lo=0
-  [ -f "$f" ] && { st=$(sed -n 's/^streak=//p' "$f" | head -1); lo=$(sed -n 's/^lastok=//p' "$f" | head -1); }
+  local f="$G/reconcile.modelcap.$1" st='' lo='' l got_st='' got_lo=''
+  # the first `streak=` and the first `lastok=` line, read by the shell (it was a
+  # `sed | head` each: six processes a fleet a tick)
+  if [ -f "$f" ]; then
+    while IFS= read -r l || [ -n "$l" ]; do
+      case "$l" in
+        streak=*) [ -n "$got_st" ] || { st=${l#streak=}; got_st=1; } ;;
+        lastok=*) [ -n "$got_lo" ] || { lo=${l#lastok=}; got_lo=1; } ;;
+      esac
+    done < "$f" 2>/dev/null
+  fi
   case "$st" in ''|*[!0-9]*) st=0 ;; esac
   case "$lo" in ''|*[!0-9]*) lo=0 ;; esac
-  if [ "$2" = ok ]; then st=0; lo=$(date +%s); else st=$(( st + 1 )); fi
-  printf 'streak=%s\nlastok=%s\nstep=%s\nat=%s\n' "$st" "$lo" "${3:-}" "$(date +%s)" > "$f" 2>/dev/null || :
+  tick_now
+  if [ "$2" = ok ]; then st=0; lo=$NOW; else st=$(( st + 1 )); fi
+  printf 'streak=%s\nlastok=%s\nstep=%s\nat=%s\n' "$st" "$lo" "${3:-}" "$NOW" > "$f" 2>/dev/null || :
 }
 if [ -n "$sockets" ] && [ -x "$BIN/fleet-model-switch.sh" ] \
    && [ -d "${FLEET_ACCOUNTS_DIR:-${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/accounts}" ]; then
   m0=$SECONDS
   mprobe="${FLEET_MODELCAP_PROBE_BUDGET:-20}"
   case "$mprobe" in ''|*[!0-9]*) mprobe=20 ;; esac
-  mfirst=$(cat "$G/reconcile.modelcap.start" 2>/dev/null)
+  mfirst=''
+  [ -f "$G/reconcile.modelcap.start" ] && { IFS= read -r mfirst < "$G/reconcile.modelcap.start" 2>/dev/null || :; }
   msweep="$sockets"
   if [ -n "$mfirst" ] && printf '%s\n' "$sockets" | grep -qxF "$mfirst"; then
     msweep=$(printf '%s\n' "$sockets" | grep -xF "$mfirst"; printf '%s\n' "$sockets" | grep -vxF "$mfirst")
   fi
   : > "$G/reconcile.modelcap.start"
   for ms in $msweep; do
-    mb=$(ph_left 25); [ "$(( 25 - (SECONDS - m0) ))" -lt "$mb" ] && mb=$(( 25 - (SECONDS - m0) ))
+    ph_left 25; mb=$PH_LEFT; [ "$(( 25 - (SECONDS - m0) ))" -lt "$mb" ] && mb=$(( 25 - (SECONDS - m0) ))
     [ "$mb" -gt "$mprobe" ] && mb="$mprobe"
     if [ "$mb" -lt 1 ]; then
       [ -s "$G/reconcile.modelcap.start" ] || printf '%s' "$ms" > "$G/reconcile.modelcap.start"
@@ -107,8 +134,12 @@ if [ -n "$sockets" ] && [ -x "$BIN/fleet-model-switch.sh" ] \
       continue
     fi
     modelcap_health "$ms" ok
-    mplan=$(printf '%s\n' "$mout" | grep -c '^  would:')
-    case "$mplan" in ''|*[!0-9]*) mplan=0 ;; esac
+    mplan=0   # the lines that begin `  would:` (it was `printf | grep -c`)
+    while IFS= read -r ml; do
+      case "$ml" in '  would:'*) mplan=$((mplan + 1)) ;; esac
+    done <<EOF
+$mout
+EOF
     [ "$mplan" -gt 0 ] || continue
     printf 'fleet-reconcile-tick: %s walled window(s) on %s — switching in place\n' "$mplan" "$ms" >&2
     fleet_bg -L "$ms" "bash '$BIN/fleet-model-switch.sh' --capped --session '$ms' --alert"
@@ -120,7 +151,7 @@ fi
 # headers go onto its window (@rl*, `--from proxy`), so the top line's 剩余 % is
 # the session's own (#1978). Nothing else writes those stamps on a proxy login.
 if [ "${FLEET_CRED_PROXY:-0}" = 1 ] && [ -n "$sockets" ] && [ -x "$BIN/fleet-proxy-quota.sh" ]; then
-  q0=$SECONDS; qb=$(ph_left 5)
+  q0=$SECONDS; ph_left 5; qb=$PH_LEFT
   if [ "$qb" -ge 1 ]; then
     qpa=()
     for qs in $sockets; do qpa+=(--socket "$qs"); done
@@ -137,7 +168,7 @@ if [ -f "$BIN/usage-lib.sh" ] && [ -f "$BIN/fleet-collect-kick.sh" ]; then
   # shellcheck source=/dev/null
   . "$BIN/usage-lib.sh"
   if command -v fleet_collect_kick_due >/dev/null 2>&1 && fleet_collect_kick_due; then
-    k0=$SECONDS; kb=$(ph_left 5)
+    k0=$SECONDS; ph_left 5; kb=$PH_LEFT
     if [ "$kb" -ge 1 ]; then fleet_timebox "$kb" bash "$BIN/fleet-collect-kick.sh" >/dev/null 2>&1 || :; ph_done collectkick "$k0"
     else ph_skip collectkick; fi
   fi
@@ -146,18 +177,39 @@ fi
 # 7. alerts — the alert set is written once a minute even when nothing else
 # changed, so a condition that ended heals and one that holds is re-raised (#1238).
 if [ -f "$BIN/fleet-alerts.sh" ]; then
-  a0=$SECONDS; ab=$(ph_left 5)
+  a0=$SECONDS; ph_left 5; ab=$PH_LEFT
   if [ "$ab" -ge 1 ]; then fleet_timebox "$ab" bash "$BIN/fleet-alerts.sh" write >/dev/null 2>&1 || :; ph_done alerts "$a0"
   else ph_skip alerts; fi
 fi
 
 # The pool's settings from the hub (issue #2029): detached and TTL-gated inside,
 # so a slow hub never costs this tick.
-[ -f "$BIN/fleet-hub-pool.sh" ] && ( nohup bash "$BIN/fleet-hub-pool.sh" fetch </dev/null >/dev/null 2>&1 & )
+# …and its own gate is asked HERE first, off the same two facts it reads (the hub's
+# address, the second it last asked): inside the TTL the script would source the
+# library, look at its stamp and leave — a detached bash a tick for nothing. With
+# no hub it only removes a hub-pool.env left behind, so it starts only for one.
+hp_dir="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"
+hp_hub="${FLEET_HUB_URL:-${CCQUOTA_HUB_URL:-}}"; hp_hub=${hp_hub%/}
+hp_go=1
+if [ -z "$hp_hub" ]; then
+  [ -e "$hp_dir/hub-pool.env" ] || hp_go=0
+elif [ -f "$hp_dir/.hub-pool.checked" ]; then
+  hp_secs="${FLEET_HUB_POOL_SECS:-300}"; case "$hp_secs" in ''|*[!0-9]*) hp_secs=300 ;; esac
+  hp_at=''; IFS= read -r hp_at < "$hp_dir/.hub-pool.checked" 2>/dev/null || :
+  tick_now
+  # only a clean stamp inside the TTL is answered here; anything else is the script's
+  case "$hp_at" in ''|*[!0-9]*) ;; *) [ $(( NOW - hp_at )) -lt "$hp_secs" ] && hp_go=0 ;; esac
+fi
+[ "$hp_go" = 1 ] && [ -f "$BIN/fleet-hub-pool.sh" ] && ( nohup bash "$BIN/fleet-hub-pool.sh" fetch </dev/null >/dev/null 2>&1 & )
 
 # The phases' seconds go into the state reconcile's own heartbeat (it rewrites
 # the file every tick; an earlier tick's t_ lines are dropped either way).
 rhb="$G/reconcile.heartbeat"
-{ grep -Ev '^(t_|skipped_phases=)' "$rhb" 2>/dev/null
+{ # every line but an earlier tick's t_* / skipped_phases= (it was a `grep -Ev`)
+  if [ -f "$rhb" ]; then
+    while IFS= read -r hl || [ -n "$hl" ]; do
+      case "$hl" in t_*|skipped_phases=*) ;; *) printf '%s\n' "$hl" ;; esac
+    done < "$rhb" 2>/dev/null
+  fi
   printf '%sskipped_phases=%s\n' "$PH_T" "$PH_SKIP"; } > "$rhb.$$" && mv -f "$rhb.$$" "$rhb"
 exit 0

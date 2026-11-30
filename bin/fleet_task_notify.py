@@ -4,6 +4,9 @@
     fleet_task_notify.py turn --pane %P --state done|needs [--transcript F] [--socket S]
     fleet_task_notify.py settle --pane %P [--socket S]   a Stop that wrote `looping`: re-ask
                                                     every 5 s for FLEET_TASK_NOTIFY_SETTLE (120) s
+                                                    (one `fleet-wait-reeval.sh --serve` shell for
+                                                    the whole wait; FLEET_TASK_NOTIFY_SERVE=0 = a
+                                                    new bash per ask, as before)
     fleet_task_notify.py summary <transcript>      → the last reply's (uuid, text), for tests
 
 set-claude-state.sh runs `turn` in the background after it writes `done` or
@@ -161,6 +164,58 @@ def turn(pane, state, transcript):
     return 0
 
 
+class _Reask:
+    """fleet_window_reeval for ONE window, asked many times of ONE shell
+    (`fleet-wait-reeval.sh --serve`): it was a new bash sourcing the whole library
+    per ask — 22 of them for a two-minute settle, ~50 processes each. ask() is the
+    function's (exit status, stdout); None when the shell is gone or silent — the
+    caller then asks the old way."""
+
+    def __init__(self, sess, pane):
+        self.proc = None
+        try:
+            self.proc = subprocess.Popen(
+                ["bash", os.path.join(BIN, "fleet-wait-reeval.sh"), "--serve", pane, "--", sess],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            self.proc = None
+
+    def ask(self, timeout=30):
+        import select
+        p = self.proc
+        if p is None or p.poll() is not None:
+            return None
+        try:
+            p.stdin.write(b"\n")
+            p.stdin.flush()
+            fd, buf = p.stdout.fileno(), b""
+            while not buf.endswith(b"\n"):
+                if not select.select([fd], [], [], timeout)[0]:
+                    raise subprocess.TimeoutExpired("fleet-wait-reeval.sh --serve", timeout)
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    return None
+                buf += chunk
+        except (OSError, ValueError):
+            return None
+        rc, _, out = buf.decode("utf-8", "replace").rstrip("\n").partition("\t")
+        return (int(rc), out) if rc.isdigit() else None
+
+    def close(self):
+        p, self.proc = self.proc, None
+        if p is None:
+            return
+        try:
+            p.stdin.close()
+            p.wait(timeout=5)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            try:
+                p.kill()
+                p.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+
 def settle(pane, secs=None):
     """A task window's Stop wrote `looping` (a wait the turn left behind — often a
     background job's last word still settling). Re-ask it (fleet_window_reeval) a
@@ -175,16 +230,26 @@ def settle(pane, secs=None):
     except ValueError:
         secs = 120
     end = time.time() + max(0, secs)
-    while time.time() < end:
-        time.sleep(5)
-        if tmux("display-message", "-p", "-t", pane, "#{@claude_state}").strip() != "looping":
-            return 0   # a prompt, a new Stop or another re-ask decided it
-        sock = SOCKET[1] if SOCKET else ""
-        r = subprocess.run(["bash", "-c", '. "$1/fleet-lib.sh"; fleet_window_reeval "$2" "$3"', "-", BIN,
-                            os.path.basename(sock) if sock else "", pane],
-                           capture_output=True, text=True, timeout=30)
-        if r.returncode == 0 and "-> done" in r.stdout:
-            return 0
+    sock = SOCKET[1] if SOCKET else ""
+    sess = os.path.basename(sock) if sock else ""
+    reask = None
+    try:
+        while time.time() < end:
+            time.sleep(5)
+            if tmux("display-message", "-p", "-t", pane, "#{@claude_state}").strip() != "looping":
+                return 0   # a prompt, a new Stop or another re-ask decided it
+            if reask is None and os.environ.get("FLEET_TASK_NOTIFY_SERVE", "1") != "0":
+                reask = _Reask(sess, pane)
+            got = reask.ask() if reask is not None else None
+            if got is None:   # no serving shell (or FLEET_TASK_NOTIFY_SERVE=0): one bash an ask, as before
+                r = subprocess.run(["bash", "-c", '. "$1/fleet-lib.sh"; fleet_window_reeval "$2" "$3"', "-", BIN,
+                                    sess, pane], capture_output=True, text=True, timeout=30)
+                got = (r.returncode, r.stdout)
+            if got[0] == 0 and "-> done" in got[1]:
+                return 0
+    finally:
+        if reask is not None:
+            reask.close()
     return 0
 
 

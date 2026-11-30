@@ -1,0 +1,250 @@
+== quiet
+rc=0
+-- tmp/.claude-dash/global/account.reauth
+N	checked
+-- tmp/.claude-dash/global/alerts.machine.load
+0 N 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.machine.mem
+N 0 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.ndjson
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N
+== units
+rc=0
+-- conf/logs/notices.ndjson
+{"ts":N,"id":"X","level":"error","text":"dash · stale · 2h ↻","source":"alert:appear","kind":"alert"}
+{"ts":N,"id":"X","level":"error","text":"daemon · stale · 2 units ↻","source":"alert:appear","kind":"alert"}
+-- tmp/.claude-dash/global/account.reauth
+N	checked
+-- tmp/.claude-dash/global/alerts.machine.load
+0 N 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.machine.mem
+N 0 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.ndjson
+{"id":"dash-stale","severity":"alarm","subject":"dash","condition":"stale","value":"2h ↻","since":N,"action":"kick-collect","healed_at":0,"target":"","detail":"the collector stopped: every number on the dash is frozen"}
+{"id":"daemon-stale","severity":"alarm","subject":"daemon","condition":"stale","value":"2 units ↻","since":N,"action":"kick-daemons","healed_at":0,"target":"","detail":"cleanup,base-sync"}
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N
+-- tmp/.claude-dash/global/base-sync.tick
+N
+-- tmp/.claude-dash/global/cleanup.tick
+N
+-- tmp/.claude-dash/global/collect.heartbeat
+start=N
+phase_ts=N
+-- tmp/.claude-dash/global/collect.kick.ts
+N
+-- tmp/.claude-dash/global/diskguard.kick.ts
+N
+-- tmp/.claude-dash/global/diskguard.tick
+N
+== units healed
+rc=0
+-- conf/logs/notices.ndjson
+{"ts":N,"id":"X","level":"error","text":"dash · stale · 2h ↻","source":"alert:appear","kind":"alert"}
+{"ts":N,"id":"X","level":"error","text":"daemon · stale · 2 units ↻","source":"alert:appear","kind":"alert"}
+-- tmp/.claude-dash/global/account.reauth
+N	checked
+-- tmp/.claude-dash/global/alerts.machine.load
+0 N 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.machine.mem
+N 0 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.ndjson
+{"id":"dash-stale","severity":"healed","subject":"dash","condition":"stale","value":"kicked","since":0,"action":"kick-collect","healed_at":N,"target":"","detail":"self-healed by a kick"}
+{"id":"daemon-stale","severity":"healed","subject":"daemon","condition":"stale","value":"kicked","since":0,"action":"kick-daemons","healed_at":N,"target":"","detail":"self-healed by a kick"}
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N
+-- tmp/.claude-dash/global/base-sync.tick
+N
+-- tmp/.claude-dash/global/cleanup.tick
+N
+-- tmp/.claude-dash/global/collect.heartbeat
+phase_ts=N
+-- tmp/.claude-dash/global/collect.kick.ts
+N
+-- tmp/.claude-dash/global/diskguard.kick.ts
+N
+-- tmp/.claude-dash/global/diskguard.tick
+N
+== disk
+rc=0
+rc=0
+rc=0
+-- conf/logs/notices.ndjson
+{"ts":N,"id":"X","level":"error","text":"disk · low · 5 GB","source":"alert:appear","kind":"alert"}
+{"ts":N,"id":"X","level":"info","text":"recovered: disk · low","source":"alert:healed","kind":"alert"}
+-- tmp/.claude-dash/global/account.reauth
+N	checked
+-- tmp/.claude-dash/global/alerts.machine.load
+0 N 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.machine.mem
+N 0 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.ndjson
+{"id":"disk-low","severity":"healed","subject":"disk","condition":"low","value":"16 GB","since":N,"action":"disk","healed_at":N,"target":"BOX/tmp","detail":"within 1.5x of the 12 GB floor"}
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N
+== machine
+rc=0
+-- conf/logs/notices.ndjson
+{"ts":N,"id":"X","level":"warn","text":"High load · testhost · 0.2/core for 0 min — sessions and tests run slow","source":"alert:appear","tag":"machine-load-N","kind":"alert"}
+{"ts":N,"id":"X","level":"warn","text":"High memory · testhost · 87% used for 0 min — the machine is about to swap","source":"alert:appear","tag":"machine-mem-N","kind":"alert"}
+-- tmp/.claude-dash/global/account.reauth
+N	checked
+-- tmp/.claude-dash/global/alerts.machine.load
+N 0 N 15 0 0 0 0
+-- tmp/.claude-dash/global/alerts.machine.mem
+N 0 N 87 0 0 0 0
+-- tmp/.claude-dash/global/alerts.ndjson
+{"id":"machine-load","severity":"warning","subject":"machine","condition":"load high","value":"0.2/core","since":N,"action":"machine","healed_at":0,"target":"machine-load-N","detail":"High load · testhost · 0.2/core for 0 min — sessions and tests run slow"}
+{"id":"machine-mem","severity":"warning","subject":"machine","condition":"memory high","value":"87%","since":N,"action":"machine","healed_at":0,"target":"machine-mem-N","detail":"High memory · testhost · 87% used for 0 min — the machine is about to swap"}
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N
+== machine stands
+rc=0
+-- conf/logs/notices.ndjson
+{"ts":N,"id":"X","level":"warn","text":"High load · testhost · 0.2/core for 0 min — sessions and tests run slow","source":"alert:appear","tag":"machine-load-N","kind":"alert"}
+{"ts":N,"id":"X","level":"warn","text":"High memory · testhost · 87% used for 0 min — the machine is about to swap","source":"alert:appear","tag":"machine-mem-N","kind":"alert"}
+-- tmp/.claude-dash/global/account.reauth
+N	checked
+-- tmp/.claude-dash/global/alerts.machine.load
+N 0 N 15 0 0 0 0
+-- tmp/.claude-dash/global/alerts.machine.mem
+N 0 N 87 0 0 0 0
+-- tmp/.claude-dash/global/alerts.ndjson
+{"id":"machine-load","severity":"warning","subject":"machine","condition":"load high","value":"0.2/core","since":N,"action":"machine","healed_at":0,"target":"machine-load-N","detail":"High load · testhost · 0.2/core for 0 min — sessions and tests run slow"}
+{"id":"machine-mem","severity":"warning","subject":"machine","condition":"memory high","value":"87%","since":N,"action":"machine","healed_at":0,"target":"machine-mem-N","detail":"High memory · testhost · 87% used for 0 min — the machine is about to swap"}
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N
+== machine greys
+rc=0
+-- conf/logs/notices.ndjson
+{"ts":N,"id":"X","level":"info","text":"High load · testhost · 0.2/core for 0 min (back to normal HH:MM)","source":"alert:appear","tag":"machine-load-N","kind":"alert","amended":N}
+{"ts":N,"id":"X","level":"info","text":"High memory · testhost · 87% used for 0 min (back to normal HH:MM)","source":"alert:appear","tag":"machine-mem-N","kind":"alert","amended":N}
+-- tmp/.claude-dash/global/account.reauth
+N	checked
+-- tmp/.claude-dash/global/alerts.machine.load
+0 N 0 0 N N N 15
+-- tmp/.claude-dash/global/alerts.machine.mem
+0 N 0 0 N N N 87
+-- tmp/.claude-dash/global/alerts.ndjson
+{"id":"machine-load","severity":"healed","subject":"machine","condition":"load high","value":"0.2/core","since":N,"action":"machine","healed_at":N,"target":"machine-load-N","detail":"High load · testhost · 0.2/core for 0 min (back to normal HH:MM)"}
+{"id":"machine-mem","severity":"healed","subject":"machine","condition":"memory high","value":"87%","since":N,"action":"machine","healed_at":N,"target":"machine-mem-N","detail":"High memory · testhost · 87% used for 0 min (back to normal HH:MM)"}
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N
+== books
+rc=0
+-- conf/logs/notices.ndjson
+{"ts":N,"id":"X","level":"error","text":"这台机器的入口主机钥匙换了：SHA256:aaaa → SHA256:bbbb","next":"手机 / Termius 连它会报「钥匙变了」；不是你换的家或重装，就先别认新钥匙，查那个地址后面是谁","source":"entry","tag":"entry-hostkey-SHA256:bbbb","kind":"alert"}
+{"ts":N,"id":"X","level":"info","text":"fseventsd restarted","source":"alert:fseventsd","kind":"alert"}
+{"ts":N,"id":"X","level":"warn","text":"accounts · all capped · next free HH:MM","source":"alert:appear","kind":"alert"}
+{"ts":N,"id":"X","level":"warn","text":"accounts · reauth · work","source":"alert:appear","kind":"alert"}
+{"ts":N,"id":"X","level":"warn","text":"model · capped · fable → opus","source":"alert:appear","kind":"alert"}
+{"ts":N,"id":"X","level":"info","text":"recovered: daemon · stale","source":"alert:healed","kind":"alert"}
+-- node/entry/reach.json
+{"host_key_changed": {"old": "SHA256:aaaa", "new": "SHA256:bbbb"}}-- node/fseventsd/alert.json
+{"at": 1.5, "message": "fseventsd restarted"}
+-- tmp/.claude-dash/global/account.all-capped
+N	N
+-- tmp/.claude-dash/global/account.model-limited
+work	fable	N
+work	fable	N
+work	old	N
+-- tmp/.claude-dash/global/account.reauth
+N	ok
+N	claude	work	alice@example.com	reauth_required	claude /login
+N	codex	main		ok	
+-- tmp/.claude-dash/global/alerts.events
+N	ev-1	cfg-stale	w1: 配置旧，空闲中 · runs an old configuration
+N	ev-2	breakage	a "quoted" \ word
+N	ev-3	account-reauth	never a row of its own
+N	ev-4	old	past its hour
+x	ev-5	junk	no time
+N	ev-ID	fseventsd	fseventsd restarted
+-- tmp/.claude-dash/global/alerts.machine.load
+0 N 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.machine.mem
+N 0 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.ndjson
+{"id":"accounts-capped","severity":"warning","subject":"accounts","condition":"all capped","value":"next free HH:MM","since":N,"action":"accounts","healed_at":0,"target":"","detail":"no reachable, readable subscription is under the ceiling"}
+{"id":"account-reauth-claude-work","severity":"warning","subject":"accounts","condition":"reauth","value":"work","since":N,"action":"relogin","healed_at":0,"target":"claude/work","detail":"claude alice@example.com needs re-login — run: claude /login"}
+{"id":"model-capped-fable","severity":"warning","subject":"model","condition":"capped","value":"fable → opus","since":N,"action":"accounts","healed_at":0,"target":"","detail":"capped on work until HH:MM"}
+{"id":"stall-acme:issue-7","severity":"needs","subject":"issue-7","condition":"stalled","value":"20m","since":N,"action":"jump","healed_at":0,"target":"acme:issue-7","detail":"no answer for 20 min"}
+{"id":"ev-1","severity":"warning","subject":"cfg-stale","condition":"event","value":"","since":N,"action":"event","healed_at":0,"target":"","detail":"w1: 配置旧，空闲中 · runs an old configuration"}
+{"id":"ev-2","severity":"warning","subject":"breakage","condition":"event","value":"","since":N,"action":"event","healed_at":0,"target":"","detail":"a quoted  word"}
+{"id":"gone-alarm","severity":"healed","subject":"daemon","condition":"stale","value":"2 units","since":N,"action":"kick-daemons","healed_at":N,"target":"","detail":"x"}
+{"id":"new-trace","severity":"healed","subject":"disk","condition":"low","value":"4 GB","since":N,"action":"disk","healed_at":N,"target":"","detail":""}
+{"id":"needs-f-@3","severity":"needs","subject":"#12","condition":"question","value":"","since":N,"action":"jump","healed_at":0,"target":"f:@3","detail":"which one?"}
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N
+-- tmp/.claude-dash/global/alerts.stall/acme:issue-7
+N	issue-7	acme:issue-7	no answer for 20 min
+-- tmp/.claude-dash/global/entry-hostkey.seen
+SHA256:bbbb
+-- tmp/.claude-dash/global/fseventsd.seen
+1.5
+== books again
+rc=0
+-- conf/logs/notices.ndjson
+{"ts":N,"id":"X","level":"error","text":"这台机器的入口主机钥匙换了：SHA256:aaaa → SHA256:bbbb","next":"手机 / Termius 连它会报「钥匙变了」；不是你换的家或重装，就先别认新钥匙，查那个地址后面是谁","source":"entry","tag":"entry-hostkey-SHA256:bbbb","kind":"alert"}
+{"ts":N,"id":"X","level":"info","text":"fseventsd restarted","source":"alert:fseventsd","kind":"alert"}
+{"ts":N,"id":"X","level":"warn","text":"accounts · all capped · next free HH:MM","source":"alert:appear","kind":"alert"}
+{"ts":N,"id":"X","level":"warn","text":"accounts · reauth · work","source":"alert:appear","kind":"alert"}
+{"ts":N,"id":"X","level":"warn","text":"model · capped · fable → opus","source":"alert:appear","kind":"alert"}
+{"ts":N,"id":"X","level":"info","text":"recovered: daemon · stale","source":"alert:healed","kind":"alert"}
+-- node/entry/reach.json
+{"host_key_changed": {"old": "SHA256:aaaa", "new": "SHA256:bbbb"}}-- node/fseventsd/alert.json
+{"at": 1.5, "message": "fseventsd restarted"}
+-- tmp/.claude-dash/global/account.all-capped
+N	N
+-- tmp/.claude-dash/global/account.model-limited
+work	fable	N
+work	fable	N
+work	old	N
+-- tmp/.claude-dash/global/account.reauth
+N	ok
+N	claude	work	alice@example.com	reauth_required	claude /login
+N	codex	main		ok	
+-- tmp/.claude-dash/global/alerts.events
+N	ev-1	cfg-stale	w1: 配置旧，空闲中 · runs an old configuration
+N	ev-2	breakage	a "quoted" \ word
+N	ev-3	account-reauth	never a row of its own
+N	ev-4	old	past its hour
+x	ev-5	junk	no time
+N	ev-ID	fseventsd	fseventsd restarted
+-- tmp/.claude-dash/global/alerts.machine.load
+0 N 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.machine.mem
+N 0 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.ndjson
+{"id":"accounts-capped","severity":"warning","subject":"accounts","condition":"all capped","value":"next free HH:MM","since":N,"action":"accounts","healed_at":0,"target":"","detail":"no reachable, readable subscription is under the ceiling"}
+{"id":"account-reauth-claude-work","severity":"warning","subject":"accounts","condition":"reauth","value":"work","since":N,"action":"relogin","healed_at":0,"target":"claude/work","detail":"claude alice@example.com needs re-login — run: claude /login"}
+{"id":"model-capped-fable","severity":"warning","subject":"model","condition":"capped","value":"fable → opus","since":N,"action":"accounts","healed_at":0,"target":"","detail":"capped on work until HH:MM"}
+{"id":"stall-acme:issue-7","severity":"needs","subject":"issue-7","condition":"stalled","value":"20m","since":N,"action":"jump","healed_at":0,"target":"acme:issue-7","detail":"no answer for 20 min"}
+{"id":"ev-1","severity":"warning","subject":"cfg-stale","condition":"event","value":"","since":N,"action":"event","healed_at":0,"target":"","detail":"w1: 配置旧，空闲中 · runs an old configuration"}
+{"id":"ev-2","severity":"warning","subject":"breakage","condition":"event","value":"","since":N,"action":"event","healed_at":0,"target":"","detail":"a quoted  word"}
+{"id":"ev-ID","severity":"warning","subject":"fseventsd","condition":"event","value":"","since":N,"action":"event","healed_at":0,"target":"","detail":"fseventsd restarted"}
+{"id":"gone-alarm","severity":"healed","subject":"daemon","condition":"stale","value":"2 units","since":N,"action":"kick-daemons","healed_at":N,"target":"","detail":"x"}
+{"id":"new-trace","severity":"healed","subject":"disk","condition":"low","value":"4 GB","since":N,"action":"disk","healed_at":N,"target":"","detail":""}
+{"id":"needs-f-@3","severity":"needs","subject":"#12","condition":"question","value":"","since":N,"action":"jump","healed_at":0,"target":"f:@3","detail":"which one?"}
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N
+-- tmp/.claude-dash/global/alerts.stall/acme:issue-7
+N	issue-7	acme:issue-7	no answer for 20 min
+-- tmp/.claude-dash/global/entry-hostkey.seen
+SHA256:bbbb
+-- tmp/.claude-dash/global/fseventsd.seen
+1.5
+== needs
+rc=0
+-- tmp/.claude-dash/global/account.reauth
+N	checked
+-- tmp/.claude-dash/global/alerts.machine.load
+0 N 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.machine.mem
+N 0 0 0 0 0 0 0
+-- tmp/.claude-dash/global/alerts.ndjson
+{"id":"needs-S-@W","severity":"needs","subject":"#12","condition":"question","value":"","since":N,"action":"jump","healed_at":0,"target":"S:@W","detail":"which of the two plans do you want: N…"}
+{"id":"needs-S-@W","severity":"needs","subject":"perm","condition":"permission","value":"","since":N,"action":"jump","healed_at":0,"target":"S:@W","detail":""}
+{"id":"needs-S-@W","severity":"needs","subject":"broke","condition":"failed","value":"","since":N,"action":"jump","healed_at":0,"target":"S:@W","detail":""}
+-- tmp/.claude-dash/global/alerts.ndjson.ts
+N

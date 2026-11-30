@@ -50,6 +50,14 @@
 # about a window it could still say `reopen` for:
 #   · `panel` / `remote` / `state:<s>` are the judge's own first answers, read off
 #     the same options: said here, word for word (--list too);
+#   · so is its next one, `reap` for a finished session whose own @reap_policy hands
+#     it to the idle reaper (done / idle / loop-end / an `at:` reached — new tasks
+#     all carry `idle:2h`): the judge asks fleet_reap_policy.py idle-owned before
+#     it reads or writes anything else, a python a window a tick for every idle
+#     session of a login, for as long as it stays open. The tick asks the same
+#     function about every distinct policy of the fleet in ONE process
+#     (idle-owned-each) and says the judge's word itself (--list too); a policy it
+#     cannot pass as one word, or a batch that failed, goes to the judge;
 #   · on a tick (never --list, which prints the judge's word) a window whose turn
 #     ended less than the idle span ago is not judged: the judge answers `recent`
 #     (or a `reap` before it) and has written nothing by then;
@@ -155,6 +163,39 @@ judge_writes_nothing() {
   [ $(( $5 - $4 )) -ge $(( HW_SECS + 5 )) ]
 }
 
+# reap_owned <@reap_policy> — rc 0 iff the judge would answer `reap` for it off the
+# policy alone: fleet_reap_policy.py idle-owned, asked once per run for every
+# distinct policy handed to reap_note first (RP_MAP `|<policy>=y|…`). rc 1 = not
+# idle-owned, or not known here (the judge is asked).
+RP_ASK='' RP_MAP='' RP_DONE=''
+reap_note() {   # a one-word policy joins the batch
+  case "$1" in ''|*[!A-Za-z0-9:._+-]*) return 0 ;; esac
+  case " $RP_ASK " in *" $1 "*) ;; *) RP_ASK="$RP_ASK $1" ;; esac
+}
+reap_owned() {
+  local out p v
+  [ -n "$1" ] || return 1
+  if [ -z "$RP_DONE" ]; then
+    RP_DONE=1
+    if [ -n "$RP_ASK" ] && [ -f "$BIN/fleet_reap_policy.py" ]; then
+      # shellcheck disable=SC2086  # one-word policies (reap_note), split on purpose
+      out=$(python3 "$BIN/fleet_reap_policy.py" idle-owned-each $RP_ASK 2>/dev/null </dev/null) || out=''
+      # one answer a policy, in order, then `ok` — anything else and nothing is known here
+      { for p in $RP_ASK; do
+          IFS= read -r v <&3 || { RP_MAP=''; break; }
+          [ "$v" != y ] || RP_MAP="$RP_MAP|$p=y"
+        done
+        v=''; IFS= read -r v <&3 || :
+        if [ "$v" = ok ]; then RP_MAP="$RP_MAP|"; else RP_MAP=''; fi
+      } 3<<EOF
+$out
+EOF
+    fi
+  fi
+  case "$RP_MAP" in *"|$1=y|"*) return 0 ;; esac
+  return 1
+}
+
 if [ $# -gt 0 ]; then sockets=$*; else sockets=$(fleet_sockets); fi
 fleet_cfg_expected_load; fleet_cfg_broken_load
 total=0 nstale=0 nrenew=0 nbroken=0
@@ -164,18 +205,20 @@ for sess in $sockets; do
   # The stale ones first, off ONE list-windows: a compare per window, no fork;
   # only those are judged further. The name comes last — it may hold a `|` — and
   # ends in a `.` the read takes off again, so a name's own trailing `|` survives.
+  # (@reap_policy rides along only when it holds no `|`: any other is the judge's.)
   n=0
-  while IFS='|' read -r wid ag fp av ts fid hub st sts asked noloop hw nm; do
+  while IFS='|' read -r wid ag fp av ts fid hub st sts asked noloop hw rp nm; do
     [ -n "$wid" ] || continue
     fleet_cfg_state "$ag" "$fp" "$av" "$sess" "$wid"
     # broken (#2076) is a stale session that will fail too: reopened the same way
     case "$FCFG_STATE" in stale|renew|broken) ;; *) continue ;; esac
     s_wid[n]=$wid; s_fp[n]="$fp${av:+/$av}"; s_ts[n]=$ts; s_st[n]=$FCFG_STATE; s_id[n]=${fid:-$wid}
     s_hub[n]=$hub; s_cs[n]=$st; s_cts[n]=$sts; s_asked[n]=$asked; s_nm[n]=${nm%.}
-    s_ag[n]=$ag; s_noloop[n]=$noloop; s_hw[n]=$hw
+    s_ag[n]=$ag; s_noloop[n]=$noloop; s_hw[n]=$hw; s_rp[n]=$rp
+    [ "$PF" = 0 ] || [ "$hub" = 1 ] || [ "$st" != "done" ] || reap_note "$rp"
     n=$((n + 1))
   done < <(tmux -L "$sess" list-windows -t "=$sess" \
-             -F '#{window_id}|#{@cc_agent}|#{@agent_cfg}|#{@agent_ver}|#{@cfg_restart_ts}|#{@fleet_id}|#{@hub}|#{@claude_state}|#{@claude_state_ts}|#{@cfg_asked}|#{==:#{@loop},}|#{@human_wait}|#{window_name}.' 2>/dev/null)
+             -F '#{window_id}|#{@cc_agent}|#{@agent_cfg}|#{@agent_ver}|#{@cfg_restart_ts}|#{@fleet_id}|#{@hub}|#{@claude_state}|#{@claude_state_ts}|#{@cfg_asked}|#{==:#{@loop},}|#{@human_wait}|#{?#{m:*|*,#{@reap_policy}},,#{@reap_policy}}|#{window_name}.' 2>/dev/null)
   [ "$n" -gt 0 ] || continue
   picked=0 i=-1
   while [ $((i += 1)) -lt "$n" ]; do
@@ -190,6 +233,7 @@ for sess in $sockets; do
       # the judge's own first answers, off the options the one scan already read
       if [ "${s_hub[i]}" = 1 ]; then why=remote
       elif [ "${s_cs[i]}" != "done" ]; then why="state:${s_cs[i]:-none}"
+      elif reap_owned "${s_rp[i]}"; then why=reap
       elif [ "$MODE" = tick ]; then
         cts=${s_cts[i]}; case "$cts" in ''|*[!0-9]*) cts=0 ;; esac
         cur=$(( NOW + SECONDS ))

@@ -547,6 +547,31 @@ def window(target, socket_name=None, now=None):
     return status(value, manifest, now)
 
 
+def windows(session, socket_name=None, now=None):
+    """[(window id, 'active'|'none')] for every window of <session> — window()'s
+    answer for each, off ONE list-windows: the same two options in the same
+    format, parsed the same way, judged by the same status(). The re-ask tick
+    (bin/fleet-wait-reeval.sh) reads its idle windows' Loops with it, one process
+    for a fleet instead of three a window. Raises ValueError on a row that does not
+    start with a window id (a value that held a line break): the caller asks each
+    window as before."""
+    tm = ['tmux'] + (['-L', socket_name] if socket_name else [])
+    raw = subprocess.check_output(
+        tm + ['list-windows', '-t', session, '-F', '#{window_id} #{@loop}\t#{@handoff_manifest}'],
+        text=True, stderr=subprocess.DEVNULL, timeout=10)
+    now = int(time.time()) if now is None else int(now)
+    out = []
+    for row in raw.split('\n'):
+        if not row:
+            continue
+        wid, sep, rest = row.partition(' ')
+        if not sep or not re.fullmatch(r'@[0-9]+', wid):
+            raise ValueError('not a window row')
+        value, _, manifest = rest.partition('\t')
+        out.append((wid, status(value, manifest, now)[0]))
+    return out
+
+
 def hook():
     # Only the interactive TUI owns the pane (issue #571): a headless `claude -p`
     # inherits TMUX_PANE and the global hooks, and its schedule is not this pane's.
@@ -598,6 +623,10 @@ def main():
     b.add_argument('--socket-name')
     b.add_argument('--max-bytes', type=int, default=TAIL_BYTES)
     b.add_argument('--now', type=int)
+    ws = sub.add_parser('windows')
+    ws.add_argument('session')
+    ws.add_argument('--socket-name')
+    ws.add_argument('--now', type=int)
     w2 = sub.add_parser('sweep')
     w2.add_argument('--socket-name')
     s = sub.add_parser('status')
@@ -632,6 +661,13 @@ def main():
         return 0 if line else 1
     if a.cmd == 'hook':
         return hook()
+    if a.cmd == 'windows':
+        try:
+            rows = windows(a.session, a.socket_name, a.now)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return 1
+        sys.stdout.write(''.join('L %s %s\n' % r for r in rows) + 'ok\n')
+        return 0
     if a.cmd == 'sweep':
         try:
             marked, seen = sweep(a.socket_name)
