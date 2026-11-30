@@ -124,6 +124,21 @@ for `UserPromptSubmit`, which clears it. `AskUserQuestion` still takes precedenc
 Because Claude Code **re-reads `settings.json` hooks every turn**, a running
 session picks up hook changes with no restart.
 
+**What a tool call costs.** `PreToolUse` and `PostToolUse` are every tool call of
+every session, and nearly all of them find the window already `working`. Those
+two verbs read the window **once** (one `tmux display-message` carrying the state
+trio, the agent's own report, `@prompted`, `@task_line`, `@agent_cwd` and the
+clock) and every rule in the script answers from that read. When the write that
+would follow sets every option to the value it already holds — the same second in
+`@claude_state_ts` included, nothing to clear — it is not sent, and neither is
+the `fleet-state-changed` signal: two processes (the hook's shell, the read), a
+third (`cat`) for a payload over 8192 characters. Anything that differs is the
+full write and the signal, in the order they always had: four processes. The idle
+marks and `<socket>.dirty` are builtin writes and are made either way. Every other
+verb, the mod's and the agent's own writes, and a window still being checked out
+take no snapshot. `FLEET_STATE_FAST=0` (in the agent's environment) is the road
+before it; `bin/tool-hook-forks-selftest.sh` holds the two against each other.
+
 `set-claude-state.sh` is more than a bare write — it carries two important
 discriminations so the fast signal does not cry wolf:
 

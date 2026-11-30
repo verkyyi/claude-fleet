@@ -73,6 +73,8 @@
 #                                                   fleet-wait-reeval-prefilter-selftest.sh
 #   cfg-prefilter-skips-reopen                      bin/fleet-cfg-restart.sh (the pre-filter), held by name:
 #                                                   cfg-restart-forks-selftest.sh
+#   tool-hook-skips-change                          bin/set-claude-state.sh (the per-tool road), held by name:
+#                                                   tool-hook-forks-selftest.sh
 #   base-sync-quiet-misses-move                     bin/fleet-base-sync.sh (repo_quiet), held by name:
 #                                                   fleet-base-sync-quiet-selftest.sh
 #   reap-scan-misreads-window                       bin/fleet-cleanup-idle.py (scan / first_snapshot / reap_key),
@@ -2277,6 +2279,34 @@ drill_cfg_prefilter_skips_reopen() {
     || { WHY="fleet-cfg-restart.sh lost its FLEET_CFG_RESTART_PREFILTER switch: no way back to judging every stale window"; return 1; }
   SECS=$(since "$t0")
   WHAT="预筛只在结果已定时省掉裁判：每类窗口的输出逐行钉死（cfg-restart-forks-selftest.sh A），开 / 关预筛整趟输出、重开的窗口、账本、日志、窗口戳逐字节相同（B），会坏的不受「今天重开过」限制"
+}
+
+# ---- the per-tool state hook skips a write that was a change -------------------------
+# bin/set-claude-state.sh reads the window once per tool call and sends neither the
+# write nor the fleet-state-changed signal when every option already holds the value
+# it would get. A «nothing changed» judged too wide — another writer's label, an
+# option the write clears, a stamp a second old — and a window stays done / needs
+# while its session works, and nobody waiting on the signal wakes. The recovery is
+# tool-hook-forks-selftest.sh's own run (held by name): A leaves every edge's
+# options, files and signal the same on both roads, B pins the one skipped edge
+# from both sides (drop the same-second test from _same and B says: one second
+# after the stamp it is written and signalled).
+drill_tool_hook_skips_change() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds tool-hook-forks-selftest.sh \
+    'the per-tool road left something else than the road it replaced' \
+    'A: a real change is signalled' \
+    'AT-SIGNAL working//hook dirty=1 nudge=1' \
+    'the per-tool road sends no signal for no change' \
+    'every option is what the old road rewrites it to' \
+    'B: one second after the stamp it is written and signalled' \
+    "must_write '@sleep_evidence set, to nothing'" \
+    'C: FLEET_STATE_FAST=0 ran no more than the per-tool road' || return 1
+  grep -qF 'FLEET_STATE_FAST' "$BIN/set-claude-state.sh" \
+    || { WHY="set-claude-state.sh lost its FLEET_STATE_FAST switch: no way back to the write on every tool call"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="每次工具调用只读一次窗口，状态没变才省掉写入和信号：每种状态变化新旧两条路逐字节相同（tool-hook-forks-selftest.sh A），「没变」那一种和八种「有一点不同」从两边钉死（B）"
 }
 
 # ---- the base-sync tick calls a repo quiet whose remote moved ----------------------
