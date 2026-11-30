@@ -525,6 +525,7 @@
 14.9 sync-logins-selftest.sh
 0.7 task-line-selftest.sh
 0.1 tmux-conf-reload-selftest.sh
+40.0 tool-hook-forks-selftest.sh
 0.7 topbar-ctx-selftest.sh
 0.0 topbar-peer-down-selftest.sh
 3.2 topbar-switch-selftest.sh

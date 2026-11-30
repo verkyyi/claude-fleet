@@ -63,9 +63,104 @@ esac
 if [ "$via" = 7501 ]; then
   case "${1:-}" in working|done|exited|needs7501) : ;; *) exit 0 ;; esac
 fi
+# ── The per-tool road: ONE read, and a write only when something changes ─────
+# PreToolUse (`busy`) and PostToolUse (`working`) are every tool call of every
+# session — most of what this script is run for — and nearly all of them find the
+# window already `working`. That edge used to be 12 processes (a subshell and a
+# `cat` for the payload, a subshell and a tmux for each of three reads, two
+# subshells and two `date`s, the write, the signal). It is now the hook's own
+# shell and ONE tmux read (`_snap`): everything the rules below ask the window —
+# the state trio, the agent's own report, @prompted, @task_line, @agent_cwd, the
+# idle counter's identity — and the clock (`%s`, which display-message runs
+# through strftime), in one answer. Each rule below takes its answer from the
+# snapshot when there is one and reads the window itself when there is not, so
+# what it decides is the same either way; `$(date +%s)` is the snapshot's second.
+# The payload is read by the shell itself when it is small (`_slurp`).
+#
+# And when the write that follows would set every option to the value it already
+# holds — same state, source, subtype, turn mark, the same second in
+# @claude_state_ts, nothing to clear — it is not sent, and neither is the
+# `fleet-state-changed` signal that would publish it: there is no change to
+# publish. The idle marks and `<socket>.dirty` are builtin writes and are still
+# made. Any difference at all — another second, another writer's value, an option
+# this run wrote (@prompted, @agent_cwd, @task_line) — is the full write and the
+# signal, in the order they always had.
+#
+# No snapshot is taken — and every line below is the road it always was — for a
+# verb that is not busy|working, for the mod and the agent's own report (`--via`),
+# while the tree is still being checked out (FLEET_WT_PENDING), when tmux does not
+# answer in the expected shape (a value holding `|` or a newline), and with
+# FLEET_STATE_FAST=0. A slow step (python) drops the snapshot: what follows it
+# reads the window again, as it did. bin/tool-hook-forks-selftest.sh holds both
+# halves: fast against FLEET_STATE_FAST=0 on every option, file and signal, and
+# the process budget.
+_snap=0; _wrote=0; _in=''; _in_head=''; _in_read=0
+_nl='
+'
+_snap_take() {
+  _sq=$(exec tmux display-message -p -t "$TMUX_PANE" \
+    "%s|#{@claude_state}|#{@claude_needs}|#{@claude_state_src}|#{@agent_status_ts}|#{@claude_state_ts}|#{@prompted}|#{@turn_activity_state}|#{==:#{@task_line},}|=snap=${_nl}#{@agent_status}${_nl}#{?@fleet_role,=#{@fleet_role},#{window_name}}|#{socket_path}/#{pid}/#{window_id}${_nl}#{@agent_cwd}${_nl}=snap=" \
+    \; show-options -w -t "$TMUX_PANE" 2>/dev/null) || return 1
+  # five lines of ours, then the window's own options (which ones are SET: an
+  # unset option and an empty one read the same through a format)
+  _s1=${_sq%%"$_nl"*}; _sr=${_sq#*"$_nl"}; [ "$_sr" != "$_sq" ] || return 1
+  S_status=${_sr%%"$_nl"*}; _st=${_sr#*"$_nl"}; [ "$_st" != "$_sr" ] || return 1
+  S_idrow=${_st%%"$_nl"*}; _sr=${_st#*"$_nl"}; [ "$_sr" != "$_st" ] || return 1
+  S_cwd=${_sr%%"$_nl"*}; _st=${_sr#*"$_nl"}; [ "$_st" != "$_sr" ] || return 1
+  case "$_st" in '=snap=') S_set='' ;; "=snap=$_nl"*) S_set=${_st#*"$_nl"} ;; *) return 1 ;; esac
+  # line 1: ten `|`-separated fields, the last the sentinel — a value that itself
+  # holds a `|` shifts it, and the snapshot is refused
+  S_now=${_s1%%|*}; _s1=${_s1#*|}; S_state=${_s1%%|*}; _s1=${_s1#*|}
+  S_needs=${_s1%%|*}; _s1=${_s1#*|}; S_src=${_s1%%|*}; _s1=${_s1#*|}
+  S_ats=${_s1%%|*}; _s1=${_s1#*|}; S_ts=${_s1%%|*}; _s1=${_s1#*|}
+  S_prompted=${_s1%%|*}; _s1=${_s1#*|}; S_tas=${_s1%%|*}; _s1=${_s1#*|}
+  S_noline=${_s1%%|*}; _s1=${_s1#*|}
+  [ "$_s1" = '=snap=' ] || return 1
+  case "$S_now" in ''|*[!0-9]*) return 1 ;; esac
+  case "$S_noline" in 0|1) : ;; *) return 1 ;; esac
+  return 0
+}
+# _snap_set <@option> — is it SET on the window (to anything, the empty string too)?
+_snap_set() {
+  case "$_nl$S_set$_nl" in *"$_nl$1 "*|*"$_nl$1$_nl"*) return 0 ;; esac
+  return 1
+}
+# _slurp — the hook's stdin into $_in, once: what `$(cat)` gives. With a snapshot
+# under bash (a Mac's `sh`) the first 8192 characters are read by the shell itself
+# — a tool call's payload is usually smaller, and that many cost about what
+# starting `cat` does — and only a longer one (or one holding a NUL) has `cat`
+# read the rest. $_in_head is that first read.
+_slurp() {
+  [ "$_in_read" = 1 ] && return 0
+  _in_read=1
+  if [ "$_snap" = 1 ] && [ -n "${BASH_VERSION:-}" ]; then
+    # shellcheck disable=SC3045  # bash only, and only under bash (the test above)
+    if IFS= read -r -d '' -n 8192 _in_head 2>/dev/null; then
+      _in="$_in_head$(exec cat 2>/dev/null)"
+    else
+      _in=$_in_head
+    fi
+    # `$(cat)` drops every trailing newline
+    while :; do case "$_in" in *"$_nl") _in=${_in%"$_nl"} ;; *) break ;; esac; done
+  else
+    _in=$(cat 2>/dev/null)
+  fi
+}
+if [ -z "$via" ] && [ "${FLEET_STATE_FAST:-1}" != 0 ]; then
+  case "${1:-}" in busy|working)
+    if [ -z "${FLEET_WT_PENDING:-}" ] || [ ! -f "$FLEET_WT_PENDING" ]; then
+      _snap_take && _snap=1
+    fi ;;
+  esac
+fi
+
 # A turn ever taken (issue #4000): before any rule below may leave the state alone —
 # an empty session (@prompt_track, never @prompted) is the idle reaper's to close.
-[ "${1:-}" = working ] && tmux set-option -wq -t "$TMUX_PANE" @prompted 1 2>/dev/null
+if [ "${1:-}" = working ]; then
+  if [ "$_snap" != 1 ] || [ "$S_prompted" != 1 ]; then
+    tmux set-option -wq -t "$TMUX_PANE" @prompted 1 2>/dev/null; _wrote=1
+  fi
+fi
 
 # The tree is still being checked out (issue #2237): dash-issue-session.sh opened
 # this window on a worktree whose files fill in beside the agent's start, and
@@ -267,10 +362,10 @@ case "${1:-}" in
     # tool_name. PostToolUse (arg 'working') fires when the user answers -> working.
     sem="working"
     if [ ! -t 0 ]; then
-      _payload=$(cat 2>/dev/null)
+      _slurp; _payload=$_in
       case "$_payload" in
         *'"tool_name":"AskUserQuestion"'*|*'"tool_name": "AskUserQuestion"'*)
-          sem="needs"; sub="ask"; set -- needs bell
+          sem="needs"; sub="ask"; set -- needs bell; _snap=0
           detail=$(printf '%s' "$_payload" | _needs_detail payload) ;;
       esac
     fi
@@ -337,10 +432,15 @@ fi
 # tmux read the blocked check below makes; until then a PostToolUse pays a `cat`
 # (a session's first event is its first prompt, so that is a turn at most).
 _hp=''; _hp_read=0
+# (the snapshot says whether the line is empty: S_noline, tmux's own comparison)
+if [ "$_snap" = 1 ]; then _noline=$S_noline; else _noline=''; fi
 if [ -z "$via" ] && [ "${1:-}" = working ] && [ ! -t 0 ] \
-   && [ -z "$(tmux display-message -p -t "$TMUX_PANE" '#{@task_line}' 2>/dev/null)" ]; then
-  _hp=$(cat 2>/dev/null); _hp_read=1
+   && { [ "$_noline" = 1 ] || { [ -z "$_noline" ] \
+        && [ -z "$(tmux display-message -p -t "$TMUX_PANE" '#{@task_line}' 2>/dev/null)" ]; }; }; then
+  _slurp; _hp=$_in; _hp_read=1
   case "$_hp" in *UserPromptSubmit*)
+    # the first prompt: python, a rename, a hub record — nothing here is per tool
+    _snap=0; _wrote=1
     _tl=$(printf '%s' "$_hp" | python3 -c '
 import json, re, sys
 try:
@@ -423,18 +523,48 @@ fi
 # copy the blocked check below parses. A Bash call only, one tmux write, no parse
 # beyond the first `"cwd"` (it precedes tool_input in Claude Code's payload).
 if [ -z "$via" ] && [ "${1:-}" = working ] && [ ! -t 0 ]; then
-  [ "$_hp_read" = 1 ] || { _hp=$(cat 2>/dev/null); _hp_read=1; }
+  [ "$_hp_read" = 1 ] || { _slurp; _hp=$_in; _hp_read=1; }
   case "$_hp" in *UserPromptSubmit*)
     # The Python reader checks the root event, so tool text mentioning the
     # hook does not invalidate the report made by that very tool call.
+    _snap=0; _wrote=1
     printf '%s' "$_hp" | python3 "$(dirname "$0")/fleet_session_gate.py" prompt-input >/dev/null 2>&1 ;;
   esac
   case "$_hp" in *'"tool_name":"Bash"'*|*'"tool_name": "Bash"'*)
-    _cwd=$(printf '%s\n' "$_hp" | awk '{ i = index($0, "\"cwd\""); if (!i) next
-      s = substr($0, i + 5); if (!sub(/^[ \t]*:[ \t]*"/, "", s)) exit
-      j = index(s, "\""); if (j > 1) print substr(s, 1, j - 1); exit }')
+    # The first `"cwd"` of the payload, by the shell itself when it stands whole in
+    # the first 1024 characters of the snapshot's read (bash strips a prefix in time
+    # that grows with the square of where it ends: 28 ms at 8000 characters, nothing
+    # at the 150 Claude Code writes it at) and is plain ASCII with no quote,
+    # backslash or control character to argue about; anything else is awk's answer,
+    # as before.
+    _cwd=''; _cwd_ok=0
+    if [ "$_snap" = 1 ] && [ -n "$_in_head" ]; then
+      # (eval: a substring is bash's, and dash refuses to even parse one)
+      eval '_ch=${_in_head:0:1024}'
+      # shellcheck disable=SC2154  # _ch is set by the eval above
+      case "$_ch" in *'"cwd"'*)
+        _cs=${_ch#*'"cwd"'}
+        while :; do case "$_cs" in ' '*|'	'*) _cs=${_cs#?} ;; *) break ;; esac; done
+        case "$_cs" in :*)
+          _cs=${_cs#:}
+          while :; do case "$_cs" in ' '*|'	'*) _cs=${_cs#?} ;; *) break ;; esac; done
+          case "$_cs" in \"*\"*)
+            _cs=${_cs#\"}; _cs=${_cs%%\"*}
+            case "$_cs" in ''|*[!A-Za-z0-9/._@+,=:~\ -]*) : ;; *) _cwd=$_cs; _cwd_ok=1 ;; esac ;;
+          esac ;;
+        esac ;;
+      esac
+    fi
+    if [ "$_cwd_ok" != 1 ]; then
+      _cwd=$(printf '%s\n' "$_hp" | awk '{ i = index($0, "\"cwd\""); if (!i) next
+        s = substr($0, i + 5); if (!sub(/^[ \t]*:[ \t]*"/, "", s)) exit
+        j = index(s, "\""); if (j > 1) print substr(s, 1, j - 1); exit }')
+    fi
     case "$_cwd" in /*) case "$_cwd" in *\\*) ;; *)
-      tmux set-window-option -t "$TMUX_PANE" @agent_cwd "$_cwd" 2>/dev/null ;; esac ;; esac ;;
+      # the value it already holds is not written again
+      if [ "$_snap" != 1 ] || [ "$S_cwd" != "$_cwd" ]; then
+        tmux set-window-option -t "$TMUX_PANE" @agent_cwd "$_cwd" 2>/dev/null; _wrote=1
+      fi ;; esac ;; esac ;;
   esac
 fi
 
@@ -461,8 +591,10 @@ fi
 # honours the subtype the same way (they skip it; only `dead` clears it).
 case "$sem" in
   working|done)
-    if [ "$(tmux display-message -p -t "$TMUX_PANE" '#{@claude_state}/#{@claude_needs}' 2>/dev/null)" = needs/blocked ]; then
-      _ev=''
+    if [ "$_snap" = 1 ]; then _bcur="$S_state/$S_needs"
+    else _bcur=$(tmux display-message -p -t "$TMUX_PANE" '#{@claude_state}/#{@claude_needs}' 2>/dev/null); fi
+    if [ "$_bcur" = needs/blocked ]; then
+      _ev=''; _snap=0
       # `busy` (PreToolUse) already drained its stdin above and is never a prompt.
       if [ "$sem" = working ] && [ "${1:-}" != busy ] && [ ! -t 0 ]; then
         # Parse the root field: JSON whitespace and a nested tool result mentioning
@@ -495,7 +627,8 @@ esac
 held=''
 keep_src=''
 if [ "$sem" != leave ] && [ "$src" != 7501 ]; then
-  _pv=$(tmux display-message -p -t "$TMUX_PANE" '#{@agent_status_ts}|#{@claude_state}/#{@claude_needs}|#{@claude_state_src}|#{@agent_status}' 2>/dev/null)
+  if [ "$_snap" = 1 ]; then _pv="$S_ats|$S_state/$S_needs|$S_src|$S_status"
+  else _pv=$(tmux display-message -p -t "$TMUX_PANE" '#{@agent_status_ts}|#{@claude_state}/#{@claude_needs}|#{@claude_state_src}|#{@agent_status}' 2>/dev/null); fi
   _pts=${_pv%%|*}; _pr=${_pv#*|}; _pcur=${_pr%%|*}; _pr=${_pr#*|}; _psrc=${_pr%%|*}
   _pmax=${FLEET_STATE_PRIMARY_SECS:-120}
   case "$_pmax" in ''|*[!0-9]*) _pmax=120 ;; esac
@@ -503,7 +636,10 @@ if [ "$sem" != leave ] && [ "$src" != 7501 ]; then
   case "$_pts" in
     ''|*[!0-9]*) : ;;
     *) case "$_pv" in *'"state":"exited"'*) : ;;
-         *) [ "$_pmax" -gt 0 ] && [ $(( $(date +%s) - _pts )) -lt "$_pmax" ] && _pfresh=1 ;;
+         *) if [ "$_pmax" -gt 0 ]; then
+              if [ "$_snap" = 1 ]; then _pnow=$S_now; else _pnow=$(date +%s); fi
+              [ $(( _pnow - _pts )) -lt "$_pmax" ] && _pfresh=1
+            fi ;;
        esac ;;
   esac
   if [ "$_pfresh" = 1 ] && [ "${1:-}" != blocked ] && [ "${_ev:-}" != UserPromptSubmit ]; then
@@ -523,6 +659,15 @@ if [ "$sem" != "leave" ] && [ -z "$held" ]; then
   if [ -f "$_idle_lib" ]; then
     # shellcheck source=/dev/null
     . "$_idle_lib"
+    # the window counter's identity, from the snapshot's row: the same words
+    # fleet_idle_window_activity makes of its own read
+    if [ "$_snap" = 1 ] && [ -z "${_fiw_identity:-}" ]; then
+      case "${S_idrow%%|*}" in
+        =worker) _fiw_identity=${S_idrow#*|} ;;
+        =*|home|plan|dash|backlog) _fiw_identity=- ;;
+        *) _fiw_identity=${S_idrow#*|} ;;
+      esac
+    fi
     fleet_idle_activity
     fleet_idle_window_activity
   fi
@@ -530,7 +675,24 @@ if [ "$sem" != "leave" ] && [ -z "$held" ]; then
   # (issue #1481, below): the nudge is for a CHANGE, and a per-tool `working`
   # re-stamp is not one. Off, no extra fork.
   _hubprev=''
-  [ "${CCQUOTA_FLEET:-0}" = 1 ] && _hubprev=$(tmux display-message -p -t "$TMUX_PANE" '#{@claude_state}/#{@claude_needs}' 2>/dev/null)
+  if [ "${CCQUOTA_FLEET:-0}" = 1 ]; then
+    if [ "$_snap" = 1 ]; then _hubprev="$S_state/$S_needs"
+    else _hubprev=$(tmux display-message -p -t "$TMUX_PANE" '#{@claude_state}/#{@claude_needs}' 2>/dev/null); fi
+  fi
+  # Nothing to write (the per-tool road, above): every option the write below sets
+  # already holds that value, in this very second, and nothing it clears is set.
+  _same=0
+  if [ "$_snap" = 1 ] && [ "$_wrote" = 0 ] && [ "$sem" = working ] && [ -z "$wstate" ] \
+     && [ -z "$sub" ] && [ -z "$detail" ] \
+     && [ "$S_state" = working ] && [ -z "$S_needs" ] && [ "$S_ts" = "$S_now" ] \
+     && { [ -n "$keep_src" ] || [ "$S_src" = "$src" ]; } \
+     && { [ "$src" = classifier ] || [ "$S_tas" = working ]; } \
+     && _snap_set @claude_state && _snap_set @claude_state_ts && _snap_set @claude_needs \
+     && _snap_set @claude_state_src && { [ "$src" = classifier ] || _snap_set @turn_activity_state; } \
+     && ! _snap_set @agent_transfer_ready && ! _snap_set @sleep_evidence \
+     && ! _snap_set @claude_needs_detail; then
+    _same=1
+  fi
   # A tool, new prompt, or needs-attention event invalidates the previous Stop.
   # In particular, a typing hold must not let a later stale `done` stamp reuse it.
   _write_state() {
@@ -570,9 +732,10 @@ if [ "$sem" != "leave" ] && [ -z "$held" ]; then
       esac
     fi
   # last-activity stamp (drives the dashboard's "Nm ago" column).
-    tmux "$@" \; set-window-option -t "$TMUX_PANE" @claude_state_ts "$(date +%s)" 2>/dev/null
+    if [ "$_snap" = 1 ]; then _wts=$S_now; else _wts=$(date +%s); fi
+    tmux "$@" \; set-window-option -t "$TMUX_PANE" @claude_state_ts "$_wts" 2>/dev/null
   }
-  _write_state
+  [ "$_same" = 1 ] || _write_state
   # A task session's turn that ended (done) or waits on a person (needs) goes on
   # its ID ledger — the hub tells the task's dispatcher, once per state (task
   # T9AQ). Backgrounded; the script itself skips a window with no @task.
@@ -615,7 +778,7 @@ if [ "$sem" != "leave" ] && [ -z "$held" ]; then
   fi
   # Publish after inventory invalidation too (#4357): a woken list must not
   # reuse the pre-change inventory. The same channel broadcasts to all waiters.
-  tmux wait-for -S fleet-state-changed 2>/dev/null
+  [ "$_same" = 1 ] || tmux wait-for -S fleet-state-changed 2>/dev/null
 fi
 
 # The mod's write ends here (issue #1336): the rest belongs to the Stop hook.

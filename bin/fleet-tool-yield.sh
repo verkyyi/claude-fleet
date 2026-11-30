@@ -21,7 +21,17 @@
 cmd=${1-}
 sh_=${CLAUDE_CODE_SHELL:-${SHELL:-/bin/sh}}
 lvl=${FLEET_TOOL_YIELD:-background}
-here=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)
+# The install's root with no process (a tool call is this script once, then each of
+# the fleet's hooks once more — two subshells and a `dirname` apiece was most of
+# what a hook cost here): Claude Code runs the prefix by the absolute path the door
+# exported, and for a path with nothing to normalise `cd <dir>/.. && pwd` IS the
+# path minus its last two names. Anything else — relative, `//`, `/./`, `/../`, a
+# script directly under `/` — is resolved the way it always was.
+case "$0" in
+  *//*|*/./*|*/../*) here=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd) ;;
+  /*/*/*) here=${0%/*}; here=${here%/*} ;;
+  *) here=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd) ;;
+esac
 case "$lvl" in 0|off|none) exec "$sh_" -c "$cmd" ;; utility) ;; *) lvl=background ;; esac
 # the fleet's own hooks, as the hook table spells them — `bash ~/.claude/fleet/bin/…`,
 # `python3 ~/.claude/fleet/hooks/…`: an interpreter, then the install's path, first.
@@ -31,7 +41,16 @@ case "$cmd" in bash\ *|sh\ *|python3\ *) p=${cmd#* } ;; *) p=$cmd ;; esac
 # shellcheck disable=SC2088  # the literal `~/` the hook table writes, never expanded here
 case "$p" in "~/.claude/fleet/"*|"$HOME/.claude/fleet/"*) exec "$sh_" -c "$cmd" ;; esac
 [ -n "$here" ] && case "$p" in "$here/"*) exec "$sh_" -c "$cmd" ;; esac
-case "$(uname -s)" in
+# Which system, from the shell's own word where it has one (bash, which is `sh` on a
+# Mac, compiles OSTYPE in): no `uname` per Bash tool command. Any other shell, or a
+# value that is neither, asks `uname` as before.
+# shellcheck disable=SC3028  # OSTYPE is read only where bash defines it
+case "${BASH_VERSION:+bash}/${OSTYPE:-}" in
+  bash/darwin*) os_=Darwin ;;
+  bash/linux*) os_=Linux ;;
+  *) os_=$(uname -s) ;;
+esac
+case "$os_" in
   Darwin) [ -x /usr/sbin/taskpolicy ] && exec /usr/sbin/taskpolicy -c "$lvl" "$sh_" -c "$cmd" ;;
   *) if [ "$lvl" = background ]; then exec nice -n 10 "$sh_" -c "$cmd"; else exec nice -n 5 "$sh_" -c "$cmd"; fi ;;
 esac
