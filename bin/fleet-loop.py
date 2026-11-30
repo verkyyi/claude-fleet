@@ -25,6 +25,7 @@ import sys
 import time
 import uuid
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fleet_clients  # noqa: E402  whose client is a person's
 import fleet_cron
 import fleet_iso  # noqa: E402  the one ISO reader (issue #2024)
 
@@ -435,7 +436,9 @@ def hold(r, now):
     waits = wait_reasons(r)
     if waits:
         return 'wait:' + ','.join(waits)
-    for line in tm(r, 'list-clients', '-F', '#{client_activity}|#{window_id}').splitlines():
+    # a PERSON's client only (fleet_clients): the fleet's own resident control
+    # client's activity is its attach time, never a keypress
+    for line in fleet_clients.persons(tm(r, 'list-clients', '-F', fleet_clients.fmt('#{client_activity}|#{window_id}'))):
         activity, win = line.split('|', 1)
         if win == r['fleet']['window_id'] and now - int(activity) <= 30:
             return 'recent_input'

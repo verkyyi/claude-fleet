@@ -1847,6 +1847,16 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #FLEET_NOTIFY_CMD="$HOME/.claude/fleet/extras/wecom-webhook-notify.sh"
 # @label=Escalate unattended after @group=notify @tier=advanced @scope=global @edit=int @unit=sec
 #FLEET_ESCALATE_AFTER=300
+# WHO counts as "attached" for that escalation. 0 (the default): ANY tmux client
+# — the fleet's own resident control-mode client included (tmux-spinner.py holds
+# one per fleet, never a screen). While that client is attached nothing is
+# escalated, which is what every install has done since the spinner began to
+# hold one; it stays the default so no login starts receiving messages it has
+# not been receiving. 1: only a PERSON's client suppresses (fleet_person_clients,
+# bin/fleet-lib.sh — a terminal, or a control-mode client the fleet did not
+# start), so a fleet nobody looks at escalates after FLEET_ESCALATE_AFTER again.
+# @label=Escalate unless a person is attached @group=notify @tier=advanced @scope=global @edit=bool
+#FLEET_ESCALATE_PERSON_ONLY=0
 
 # --- Auto-refuse a blocked command (No only; OFF by default) -----------------
 # A `needs` window may be parked on a PERMISSION prompt, and a permission prompt is

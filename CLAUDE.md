@@ -258,6 +258,23 @@ one-off drill / audit records do not go in the repo (issue #3576).
   no view session every output is byte for byte what it was. A view session is
   never a fleet (`fleet_is_view_session`): restore and the collector skip it, and
   `fleet-window-reap.sh --hook` ignores the unlinks its going fires.
+- **"A client is attached" is not "a person is watching"** — a fleet server
+  carries the fleet's own resident control-mode client (`Control` in
+  `bin/fleet-render-watch.py`, one per fleet, held by `tmux-spinner.py`), attached
+  all the time. Whose client is a person's has ONE rule, the render watch's own:
+  internal = control mode AND named by a `<socket>.render-<pid>` marker (pid,
+  created, the socket's dev/ino); every other client is a person's — an unmarked
+  control-mode client too (iTerm2 `tmux -CC`) — and what cannot be read is a
+  person. A reader that means a person asks `fleet_person_clients [-t <target>]
+  <format> <tmux words…>` (`bin/fleet-lib.sh`: the people's rows in `_FLEET_PC`,
+  rc 0/1/2) or `fleet_clients.fmt` + `fleet_clients.persons` (`bin/fleet_clients.py`)
+  — each is the caller's one `list-clients`; never a bare `list-clients`,
+  `#{session_attached}` or the socket's u+x. `bin/person-clients-selftest.sh` runs
+  every moved reader on a real server in four states (none · person · internal ·
+  both) and carries the census: a new reader of the attached clients reds until
+  it is classified there. The detached-attention escalation keeps the old
+  any-client test unless `FLEET_ESCALATE_PERSON_ONLY=1`. BREAK-IT
+  `internal-client-read-as-person`.
 - **Every session opens through `bin/fleet-session-wrap.sh`, and the fleet never
   stays down** (issue #1784). Spawners, restore, migrate, move, transfer and a
   sleeper's wake all launch the wrapper (never `fleet-claude.sh`

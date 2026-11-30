@@ -1088,7 +1088,7 @@ ESC_AFTER="${FLEET_ESCALATE_AFTER:-300}"
 if [ -n "${FLEET_NOTIFY_CMD:-}" ]; then
   nowts=$(now)
   for sock in $SOCKETS; do
-  [ -z "$(tmux -L "$sock" list-clients 2>/dev/null)" ] || continue   # someone's watching THIS fleet → skip it
+  fleet_escalate_watched "$sock" && continue   # someone's watching THIS fleet → skip it (who counts: FLEET_ESCALATE_PERSON_ONLY)
   fleet_lw "#{session_name}:#{window_index}${US}#{window_name}${US}#{@claude_state}${US}#{@claude_state_ts}${US}#{@escalated}${US}#{window_id}" tmux -L "$sock" | \
   while IFS="$US" read -r win name st ts esc wid; do
     [ "$st" = "needs" ] || continue

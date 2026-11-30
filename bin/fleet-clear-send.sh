@@ -123,8 +123,13 @@ case "${st:-}" in
 esac
 if [ "$DEFER" -gt 0 ]; then
   now=$(date +%s)
-  held=$(tm list-clients -F '#{client_activity} #{window_id}' 2>/dev/null \
-    | awk -v w="$WIN" -v now="$now" -v ds="$DEFER" '$2 == w && $1 ~ /^[0-9]+$/ && (now - $1) <= ds { print 1; exit }')
+  # a PERSON's keypress only (fleet_person_clients): the fleet's own resident
+  # control client's #{client_activity} is its attach time, never a keypress
+  fleet_person_clients '#{client_activity} #{window_id}' tm
+  held=$(awk -v w="$WIN" -v now="$now" -v ds="$DEFER" '$2 == w && $1 ~ /^[0-9]+$/ && (now - $1) <= ds { print 1; exit }' <<EOF
+$_FLEET_PC
+EOF
+  )
   [ "$held" != 1 ] || die 5 "a person is typing at ${short:-$FID} (a keypress within ${DEFER}s) — not typing over it"
 fi
 
