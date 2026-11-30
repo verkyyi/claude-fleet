@@ -19,6 +19,14 @@ control=1; parked=1; held=1; saved=2048
 [ ! -f "$fixture_dir/held" ] || held=$(cat "$fixture_dir/held")
 [ ! -f "$fixture_dir/saved" ] || saved=$(cat "$fixture_dir/saved")
 case "$*" in
+  # the inventory's ONE read: the session check and every list in one client,
+  # each list's lines led by its letter (bin/fleet-control-read.sh workers)
+  *has-session*list-windows*)
+    "$0" list-windows -F rows | sed 's/^/R:/'
+    "$0" list-windows -F '#{pane_current_path}' | sed 's/^/C:/'
+    "$0" list-windows -F '#{@ctx_left}' | sed 's/^/X:/'
+    "$0" list-windows -F '#{@park_saved_mb}#{@park_wrap_ver}#{@park_since}' | sed 's/^/P:/'
+    exit 0 ;;
   *has-session*) exit 0 ;;
   *list-clients*) printf '%s\037@2\n' "$control" ;;
   *list-windows*)

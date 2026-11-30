@@ -174,7 +174,7 @@ fleet_socket() { printf '%s' "$1"; }
 fleet_sockets() {
   local sess conf tab
   [ -d "$FLEET_CONF_DIR" ] || return 0
-  tab=$(printf '\t')                                 # POSIX tab (ANSI-C quoting is a bashism dash ignores)
+  tab='	'                                            # a literal tab (ANSI-C quoting is a bashism dash ignores; no printf: a process a scan)
   while IFS="$tab" read -r sess conf; do
     [ -n "$sess" ] || continue
     tmux -L "$sess" has-session -t "$sess" 2>/dev/null && printf '%s\n' "$sess"

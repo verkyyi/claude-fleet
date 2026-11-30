@@ -72,7 +72,7 @@ check("B: a migration carries it", "@session_source @from_fid\"" in read("bin", 
 
 # ---- C: the column ----------------------------------------------------------------
 ctl = read("bin", "fleet-control-read.sh")
-check("C: the inventory reads @from_fid", "\\t#{@from_fid}\\tnorepo=#{@norepo}' 2>/dev/null) || cwds=''" in ctl
+check("C: the inventory reads @from_fid", "\\t#{@from_fid}\\tnorepo=#{@norepo}'\n" in ctl
       and 'suffix += ("\\tfrom=" + fid) if fid else ""' in ctl)
 base = ["@1", "", "1", "/w", "idle", "claude", "h", "", "o/r"] + [""] * 27   # 36 columns
 _, extra = inventory_row(base + ["park=", "source=agent", "from=" + FID])

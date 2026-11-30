@@ -50,6 +50,10 @@ def main(argv):
     if fd != 198: os.close(fd)
     os.environ['FLEET_JOB_PID'] = str(os.getpid())
     os.environ['FLEET_JOB_KEY'] = key
+    # The second the lock was handed over: a job that is this very process may
+    # take it for its clock instead of forking `date` (bash 3.2 has no
+    # EPOCHSECONDS) — bin/fleet-control-read.sh capacity. Never a child's clock.
+    os.environ['FLEET_JOB_AT'] = str(int(time.time()))
     os.execvp(argv[2], argv[2:])
 
 

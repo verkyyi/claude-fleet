@@ -22,11 +22,20 @@
 #   B. one     — `workers <fleet> <@id>` is exactly that window's row of A.
 #   C. repos   — a second hosted repo changes NOT ONE BYTE of the rows whose
 #                window carries its repo; the others answer `?`; no repo ⇒ empty.
-#   D. budget  — 50 more windows: a whole read stays ≤ 30 external commands (it
-#                was 186), and no more than the small fixture's + 2: none per window.
+#   D. budget  — 50 more windows: a whole read stays ≤ 12 external commands (it
+#                was 186, then 22), and no more than the small fixture's + 2: none
+#                per window.
+#   E. procs   — the TRUE count, subshells included (the pid counter's advance
+#                across one read): ≤ 25 processes at 66 windows (it was 66; D's
+#                shim never saw two thirds of them). Asserted on a quiet host.
+#   F. effects — what a read leaves besides its rows (two window options on the
+#                first read, two state files) is what the old one left.
+#   H. census  — the read's copy of the park census' window format is the census'.
+#   I. cells   — orphanrep= / notices= on every row are what each script's own
+#                `cell` command prints, with no process of their own.
 #
 # Real tmux on an isolated socket (the -S shim), a PATH shim that counts every
-# command resolved through PATH. Exit 0 = pass.
+# command resolved through PATH, the pid counter for the rest. Exit 0 = pass.
 set -uo pipefail
 
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -34,7 +43,7 @@ BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-repo-fixture.sh"
 st_need python3 git
 st_real_tmux
-READ="$BIN/fleet-control-read.sh"
+READ="${INV_READ_BIN:-$BIN}/fleet-control-read.sh"
 
 st_sandbox "${TMPDIR:-/tmp}/invforks-selftest.XXXXXX" physical
 trap '"$REAL_TMUX" -S "$WORK/s" kill-server 2>/dev/null; rm -rf "$WORK"' EXIT INT TERM
@@ -62,6 +71,17 @@ tm -f /dev/null new-session -d -s "$S" -n home -x 120 -y 30 -c "$WORK" 'sleep 30
 nw() { tm new-window -d -t "$S:" -n "$1" -c "${2:-$WORK}" 'sleep 3000'; }
 nw issue-12; nw issue-13; nw scratch-3; nw 'my name' "$WORK/wt/app-scratch-4"; nw norepo; nw hub
 nw issue-20; nw epic; nw codex-9; nw probe; nw ctx; nw plain; nw other
+# busy= (issue #1607): a `done` window whose @loop still holds a round, and one
+# whose agent still owns a Bash-tool shell — a stand-in agent (FLEET_CLAUDE_COMM
+# names it) with a child whose argv is a shell snapshot's
+nw looping
+mkdir -p "$WORK/fake/shell-snapshots"
+printf '#!/bin/bash\n: > "%s/bg.up"\nsleep 3000\n:\n' "$WORK" > "$WORK/fake/shell-snapshots/snapshot-bash-1.sh"
+printf '#!/bin/bash\nbash "%s/fake/shell-snapshots/snapshot-bash-1.sh" &\nwait\n' "$WORK" > "$WORK/fake/INVFAKEAGENT.sh"
+tm new-window -d -t "$S:" -n bg -c "$WORK" "exec bash '$WORK/fake/INVFAKEAGENT.sh'"
+export FLEET_CLAUDE_COMM=INVFAKEAGENT
+_i=0; while [ ! -e "$WORK/bg.up" ] && [ "$_i" -lt 50 ]; do sleep 0.1; _i=$((_i + 1)); done
+[ -e "$WORK/bg.up" ] || st_fail "fixture: the stand-in agent's Bash-tool shell did not start"
 so() { local w=$1; shift; while [ $# -gt 1 ]; do tm set-option -w -t "$w" "$1" "$2"; shift 2; done; }
 F=aaaaaaaa-0000-0000-0000-00000000000
 so @0 @fleet_role home @born 1759000000
@@ -91,6 +111,10 @@ so @11 @raw 1 @repo acme/app @worktree "$WORK/main-scratch-11" @claude_state wor
       @reap_origin probe
 so @12 @raw 1 @worktree "$WORK/wt/plain" @claude_state working @fleet_id "${F}c" @born 1759000012
 so @13 @raw 1 @worktree "$WORK/wt/other" @claude_state working @fleet_id "${F}d" @born 1759000013
+so @14 @raw 1 @repo acme/app @worktree "$WORK/main-scratch-14" @claude_state 'done' @fleet_id "${F}e" \
+      @born 1759000014 @loop 'next=4102444800 ttl=600'
+so @15 @raw 1 @repo acme/app @worktree "$WORK/main-scratch-15" @claude_state 'done' @fleet_id "${F}f" \
+      @born 1759000015
 printf '%s\t@2\tsha\thook gone\n' "$S" > "$WORK/conf/global/agent-cfg.broken"
 
 # mask: the sandbox path, the park census (a live process reading — python's, not
@@ -102,8 +126,25 @@ norm() {
 }
 inv() { bash "$READ" workers "$S" "$@"; }
 
+# What a read leaves behind besides its rows: every window's @options and every
+# file where the fleet keeps state (conf dir, home, dash cache, the process
+# snapshot's cache, the checkouts), taken before the first read and after — leg F
+# pins the difference.
+SE="$WORK/.se"; mkdir -p "$SE"
+left() {   # <name> → $SE/<name>: `opt <window> <option> <value>` and `file <path>` lines
+  { tm list-windows -t "=$S" -F '#{window_id}' | while IFS= read -r _w; do
+      tm show-options -w -t "$_w" | sed -n "s/^@/opt $_w @/p"
+    done
+    (cd "$WORK" && find ./conf ./home ./ps ./.claude-dash ./main ./wt -type f ! -path '*/.git/*' 2>/dev/null | sed 's/^/file /')
+  } | sed -e "s|$WORK|WORK|g" -e "s/$S/SESS/g" -e "s|/$(id -u)\\.json|/UID.json|" | LC_ALL=C sed -E \
+      -e 's/[0-9a-f]{8}-[0-9a-f]{4}-[1-9][0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}/MINTED/' | LC_ALL=C sort > "$SE/$1"
+}
+left before
+
 # --- A: golden ---------------------------------------------------------------------
 inv > "$WORK/raw.1" 2> "$WORK/err.1" || st_fail "A: workers exited $?" "$(cat "$WORK/err.1")"
+[ ! -s "$WORK/err.1" ] || st_fail "A: the read wrote to stderr" "$(cat "$WORK/err.1")"
+left after1
 norm < "$WORK/raw.1" > "$WORK/actual"
 [ -z "${INV_GOLDEN_WRITE:-}" ] || cp "$WORK/actual" "$INV_GOLDEN_WRITE"
 cat > "$WORK/golden" <<'GOLDEN'
@@ -121,19 +162,53 @@ cat > "$WORK/golden" <<'GOLDEN'
 @11		1	WORK/main-scratch-11	working				acme/app	ctx			aaaaaaaa-0000-0000-0000-00000000000b	busy=	born=1759000011	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=70	ctxband=	ctxts=	model=	effort=	agentstatus={"state":"working","kind":"","ts":1759000700}	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0	source=schedule
 @12		1	WORK/wt/plain	working				acme/app	plain			aaaaaaaa-0000-0000-0000-00000000000c	busy=	born=1759000012	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
 @13		1	WORK/wt/other	working				other/thing	other			aaaaaaaa-0000-0000-0000-00000000000d	busy=	born=1759000013	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
+@14		1	WORK/main-scratch-14	done				acme/app	looping			aaaaaaaa-0000-0000-0000-00000000000e	busy=looping	born=1759000014	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
+@15		1	WORK/main-scratch-15	done				acme/app	bg			aaaaaaaa-0000-0000-0000-00000000000f	busy=bg	born=1759000015	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
 GOLDEN
+# tmux ≤ 3.4 prints a control byte in a format as the text `\037` even under -u,
+# so the busy= facts never split there and the column is empty on every window
+# (before the change as after): the two busy rows are pinned empty on such a tmux.
+case "$(tm -u display-message -p -t "$S:" $'a\037b' 2>/dev/null)" in
+  *$'\037'*) BUSYNOTE='' ;;
+  *) BUSYNOTE=' (this tmux escapes the US byte: busy= is empty, as it always was there)'
+     LC_ALL=C sed -e $'s/\tbusy=looping\t/\tbusy=\t/' -e $'s/\tbusy=bg\t/\tbusy=\t/' "$WORK/golden" > "$WORK/golden.e"
+     mv "$WORK/golden.e" "$WORK/golden" ;;
+esac
 if ! cmp -s "$WORK/golden" "$WORK/actual"; then
   st_fail "A: the inventory is not byte for byte the pinned one" "$(diff "$WORK/golden" "$WORK/actual" | cat -v | head -20)"
 fi
 st_eq "A: the git worktree's repo was stamped once, as fleet_window_repo does" other/thing \
   "$(tm display-message -p -t @13 '#{@repo}')"
 inv | norm > "$WORK/actual.2"
+left after2
 cmp -s "$WORK/actual" "$WORK/actual.2" || st_fail "A: a second read differs from the first" \
   "$(diff "$WORK/actual" "$WORK/actual.2" | cat -v | head -10)"
-st_ok "A: 14 windows of every kind — byte for byte the pre-change inventory"
+st_ok "A: 16 windows of every kind — byte for byte the pre-change inventory$BUSYNOTE"
+
+# --- F: side effects ---------------------------------------------------------------
+# The read is not a pure read, and never was. Pinned from the implementation
+# before the change, on this fixture: the FIRST read stamps the repo a git
+# worktree names (@13) and mints the identity a session window lacks (@7) — two
+# window options, nothing else on tmux — and leaves the park census' CPU sample
+# and the machine's process snapshot (its lock beside it) on disk. A SECOND read
+# sets no option and adds no file. No log line, no cache of its own.
+LC_ALL=C comm -13 "$SE/before" "$SE/after1" > "$SE/first"
+[ -z "${INV_SE_WRITE:-}" ] || cp "$SE/first" "$INV_SE_WRITE"
+cat > "$SE/golden" <<'GOLDEN'
+file ./conf/global/park-cpu-SESS.json
+file ./ps/UID.json
+file ./ps/refresh.lock
+opt @13 @repo other/thing
+opt @7 @fleet_id MINTED
+GOLDEN
+cmp -s "$SE/golden" "$SE/first" || st_fail "F: the first read left something else behind" \
+  "$(diff "$SE/golden" "$SE/first" | cat -v | head -12)"
+st_eq "F: the first read removed nothing" '' "$(LC_ALL=C comm -23 "$SE/before" "$SE/after1")"
+st_eq "F: a second read sets no option and adds no file" '' "$(diff "$SE/after1" "$SE/after2")"
+st_ok "F: side effects — 2 window options on the first read, the census sample and the process snapshot on disk, nothing after"
 
 # --- B: one window -----------------------------------------------------------------
-for w in @0 @2 @5 @13; do
+for w in @0 @2 @5 @13 @14 @15; do
   st_eq "B: workers $w is that window's row" "$(grep "^$w	" "$WORK/actual.2")" "$(inv "$w" | norm)"
 done
 st_ok "B: a one-window read is that window's row of the whole list"
@@ -162,6 +237,7 @@ execs() {   # → how many commands one whole read ran
     || st_fail "D: the counted read exited $?"
   grep -c . "$WORK/cnt.log"
 }
+BUDGET="${INV_FORK_BUDGET:-12}"
 small=$(execs)
 norm < "$WORK/counted" > "$WORK/counted.n"
 cmp -s "$WORK/counted.n" "$WORK/actual.2" || st_fail "D: the counted read is not the inventory" \
@@ -174,7 +250,7 @@ done
 tm ${mk[@]+"${mk[@]}"} display-message -p ok >/dev/null
 i=0; mk=()
 while [ "$i" -lt 50 ]; do
-  w="@$((14 + i))"
+  w="@$((16 + i))"
   mk+=(set-option -w -t "$w" @issue "$((100 + i))" ';' set-option -w -t "$w" @claude_state 'done' ';'
        set-option -w -t "$w" @fleet_id "$(printf 'bbbbbbbb-0000-0000-0000-%012d' "$i")" ';'
        set-option -w -t "$w" @worktree "$WORK/main-issue-$((100 + i))" ';'
@@ -186,13 +262,70 @@ while [ "$i" -lt 50 ]; do
   [ $((i % 10)) = 0 ] && { tm ${mk[@]+"${mk[@]}"} display-message -p ok >/dev/null || st_fail "D: fixture"; mk=(); }
 done
 big=$(execs)
-st_eq "D: the big read lists every window" 64 "$(grep -c . "$WORK/counted")"
-st_eq "D: the added windows are sessions" '149 done' "$(awk -F'\t' '$1 == "@63" { print $2, $5 }' "$WORK/counted")"
-st_eq "D: an unstamped window is the fleet's only repo" acme/app "$(col9 @14 "$WORK/counted")"
-[ "$big" -le 30 ] || st_fail "D: fork budget — a read at 64 windows ran $big external commands, want ≤ 30 (it was 186 at 50)" \
+st_eq "D: the big read lists every window" 66 "$(grep -c . "$WORK/counted")"
+st_eq "D: the added windows are sessions" '149 done' "$(awk -F'\t' '$1 == "@65" { print $2, $5 }' "$WORK/counted")"
+st_eq "D: an unstamped window is the fleet's only repo" acme/app "$(col9 @16 "$WORK/counted")"
+[ "$big" -le "$BUDGET" ] || st_fail "D: fork budget — a read at 66 windows ran $big external commands, want ≤ $BUDGET (it was 186 at 50, then 22)" \
   "$(sort "$WORK/cnt.log" | uniq -c | sort -rn | head -8)"
 [ "$big" -le $((small + 2)) ] || st_fail "D: 50 more windows cost $((big - small)) more commands ($small → $big): a process per window is back" \
   "$(sort "$WORK/cnt.log" | uniq -c | sort -rn | head -8)"
-st_ok "D: fork budget — $big external commands at 64 windows ($small at 14), ≤ 30"
+st_ok "D: fork budget — $big external commands at 66 windows ($small at 16), ≤ $BUDGET"
+
+# --- E: the true process count -----------------------------------------------------
+# D's shim sees an exec through PATH. A `$(…)`, a pipeline stage or a `( )` that
+# runs only builtins is a process it never sees — and those were most of a read:
+# 66 processes here where D counted 22 commands. So the kernel's own pid counter
+# is read across one whole read (st_proc_count: three no-op forks a try, nothing
+# intercepted). Another process forking on the host only ever adds to it, so the
+# least of 5 tries is the reading, asserted on a quiet host and only reported on
+# a busy one (a shared runner).
+PROCS="${INV_PROC_BUDGET:-25}"
+st_proc_count 5 bash "$READ" workers "$S" || st_fail "E: the pid counter gave no reading"
+procs=$ST_PROCS
+if [ "$procs" -le "$PROCS" ]; then
+  st_ok "E: true process count — $procs processes a read at 66 windows, subshells included, ≤ $PROCS (it was 66)"
+elif st_proc_quiet; then
+  st_fail "E: a read at 66 windows created $procs processes on a quiet host, want ≤ $PROCS (it was 66): a subshell per window, or per list, is back"
+else
+  st_ok "E: true process count — $procs processes a read at 66 windows (NOT asserted: the host is busy, others' forks are in the count)"
+fi
+[ -z "${INV_HOLD:-}" ] || { echo "HOLD: WORK=$WORK S=$S PATH=$WORK/bin"; sleep "${INV_HOLD}"; }
+
+# --- H: one census format ----------------------------------------------------------
+# the read asks tmux for the park census' window list itself (one client for
+# every list) and hands it over: the format it spells must be the census' own
+pf=$(sed -n "s/^    pfmt=\(\$'.*'\)\$/\1/p" "$READ")
+[ -n "$pf" ] || st_fail "H: no pfmt line in the read script"
+eval "pf=$pf"
+st_eq "H: the read's census format is fleet_park_metrics.CENSUS_FMT" \
+  "$(PYTHONPATH="$BIN" python3 -c 'import fleet_park_metrics as m; print(m.CENSUS_FMT)')" "$pf"
+st_ok "H: the read hands the census the list its own format asks for"
+
+# --- I: the login's two cells --------------------------------------------------------
+# orphanrep= and notices= are the same on every row, and each was a python of
+# its own a read (when its book exists). The join now runs the same `cell`
+# command of each script inside its own process: every row must carry exactly
+# what the command prints, read the way the shell read it (a tab or a newline
+# a space) — the framing bytes (RS, US) included.
+export FLEET_ORPHAN_REPORT_DAYS=0
+printf '%s\n' '{"ts":1759000100,"child_key":"acme/app:issue-12","repo":"acme/app","state":"done","pr":"#7","summary":"landed\tit"}' \
+  '{"ts":1759000200,"child_key":"acme/app:scratch-3","repo":"acme/app","state":"failed","pr":"","summary":"could not"}' \
+  > "$WORK/conf/global/orphan-reports.ndjson"
+mkdir -p "$WORK/conf/logs"
+python3 "$BIN/fleet_notice.py" notify warn 'the disk is filling' --no-draw --source selftest >/dev/null 2>&1 \
+  || st_fail "I: fixture — no notice written"
+want_o=$(python3 "$BIN/fleet-orphan-reports.py" cell 2>/dev/null); want_o=${want_o//$'\t'/ }; want_o=${want_o//$'\n'/ }
+want_n=$(python3 "$BIN/fleet_notice.py" cell 2>/dev/null); want_n=${want_n//$'\t'/ }; want_n=${want_n//$'\n'/ }
+case "$want_o" in *$'\036'*$'\037'*) ;; *) st_fail "I: fixture — the orphan cell holds no two framed reports" "$want_o" ;; esac
+case "$want_n" in *$'\037'*'the disk is filling'*) ;; *) st_fail "I: fixture — the notices cell holds no notice" "$want_n" ;; esac
+inv > "$WORK/cells" 2>/dev/null || st_fail "I: workers exited $?"
+st_eq "I: every row carries both cells, byte for byte the scripts' own" 66 \
+  "$(WO="$want_o" WN="$want_n" awk 'index($0, "\torphanrep=" ENVIRON["WO"] "\tpin=") && index($0, "\tnotices=" ENVIRON["WN"] "\treapwhy=") { n++ } END { print n + 0 }' "$WORK/cells")"
+st_eq "I: no sentinel is left in a row" 0 "$(LC_ALL=C grep -c $'\001' "$WORK/cells")"
+small=$(execs)
+[ "$small" -le "$BUDGET" ] || st_fail "I: with both books, a read ran $small external commands, want ≤ $BUDGET" \
+  "$(sort "$WORK/cnt.log" | uniq -c | sort -rn | head -8)"
+rm -f "$WORK/conf/global/orphan-reports.ndjson" "$WORK/conf/logs/notices.ndjson"
+st_ok "I: orphanrep= and notices= are the scripts' own cells on every row — no process of their own ($small commands a read)"
 
 printf 'inventory-forks-selftest: all green\n'

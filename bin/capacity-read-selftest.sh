@@ -34,9 +34,13 @@
 #                these functions does; a seam that is set is what the pass reads.
 #   C. live    — nothing outlives a read: the reading moves, the next read's
 #                verdict moves with it, and no seam is exported.
-#   D. budget  — a managed login's whole read stays ≤ 20 external commands (it
-#                was 60); reservations and in-flight spawns on the books add one
-#                look at each file a read, not one a pass.
+#   D. budget  — a managed login's whole read stays ≤ 12 external commands (it
+#                was 60, then 17); reservations and in-flight spawns on the books
+#                add one look at each file a read, not one a pass.
+#   E. procs   — the TRUE count, subshells included (the pid counter's advance
+#                across one read): ≤ 28 processes (it was 67). Asserted on a
+#                quiet host.
+#   F. files   — a read leaves its job lock (a hold: the hold file too), as before.
 #
 # Real tmux on an isolated socket (the -S shim) for the session count, every
 # probe a stub. tmux or python3 absent → SKIP. Exit 0 = pass.
@@ -421,13 +425,13 @@ execs() {   # [VAR=val …] → how many commands one whole read ran; its output
   grep -c . "$WORK/cnt.log"
 }
 top() { sort "$WORK/cnt.log" | uniq -c | sort -rn | head -8; }
-BUDGET="${CAP_FORK_BUDGET:-20}"
+BUDGET="${CAP_FORK_BUDGET:-12}"
 # what runs every 20 s: a managed login's read, its readings off machine.json
 mjson '1 66 5 6' 16000 1.00 0.400
 fresh
 plain=$(execs FLEET_MACHINE_TASKS=off FLEET_MEM_TOTAL_MB=)
 st_eq "D: the counted read is the read" '{"sessions":2,"max_sessions":0,"admit":true,"room":14}' "$(cat "$WORK/counted")"
-[ "$plain" -le "$BUDGET" ] || st_fail "D: fork budget — a read ran $plain external commands, want ≤ $BUDGET (it was 60)" "$(top)"
+[ "$plain" -le "$BUDGET" ] || st_fail "D: fork budget — a read ran $plain external commands, want ≤ $BUDGET (it was 60, then 17)" "$(top)"
 # the books not empty — three reservations, three spawns in flight: each file's
 # age is asked ONCE a read (a stat, two where GNU's spelling is tried first), not
 # once a pass (it was 8 commands a file)
@@ -435,8 +439,43 @@ fresh; : > "$G/admit-reserve/a.ok.1"; : > "$G/admit-reserve/b.$LIVE.2"; : > "$G/
 : > "$G/spawn-inflight/x.1"; : > "$G/spawn-inflight/x.2"; : > "$G/spawn-inflight/y.3"
 booked=$(execs FLEET_MACHINE_TASKS=off FLEET_MEM_TOTAL_MB=)
 st_eq "D: the booked read is the read" '{"sessions":2,"max_sessions":0,"admit":true,"room":11}' "$(cat "$WORK/counted")"
-[ "$booked" -le $((plain + 12)) ] || st_fail "D: 3 reservations + 3 in flight cost $((booked - plain)) more commands ($plain → $booked), want ≤ 12: the books are read once a pass again" "$(top)"
-rm -rf "$WORK/conf/cluster"
+[ "$booked" -le $((plain + 14)) ] || st_fail "D: 3 reservations + 3 in flight cost $((booked - plain)) more commands ($plain → $booked), want ≤ 14 (a find a book, 12 stats): the books are read once a pass again" "$(top)"
 st_ok "D: fork budget — $plain external commands a read, ≤ $BUDGET ($booked with 3 reservations + 3 in flight)"
+
+# --- E: the true process count -------------------------------------------------------------
+# D's shim sees an exec through PATH; a `$(…)`, a pipeline stage or a `( )` that
+# runs only builtins is a process it never sees, and those were three quarters
+# of a read (67 processes where D counted 17 commands). So the kernel's own pid
+# counter is read across one whole read (st_proc_count: three no-op forks a try,
+# nothing intercepted) — the least of 5 tries, asserted on a quiet host and only
+# reported on a busy one (others' forks only ever add).
+PROCS="${CAP_PROC_BUDGET:-28}"
+fresh
+st_proc_count 5 env FLEET_MACHINE_TASKS=off FLEET_MEM_TOTAL_MB= bash "$READ" capacity || st_fail "E: the pid counter gave no reading"
+procs=$ST_PROCS
+if [ "$procs" -le "$PROCS" ]; then
+  st_ok "E: true process count — $procs processes a read, subshells included, ≤ $PROCS (it was 67)"
+elif st_proc_quiet; then
+  st_fail "E: a managed login's read created $procs processes on a quiet host, want ≤ $PROCS (it was 67): a subshell a reading is back"
+else
+  st_ok "E: true process count — $procs processes a read (NOT asserted: the host is busy, others' forks are in the count)"
+fi
+
+# --- F: what a read leaves on disk -----------------------------------------------------------
+# Leg A pins the three books (the hold file, the reservations, the in-flight
+# markers). Everything else a read writes, pinned from the read before the
+# change: the job lock it runs under (fleet_job_guard), and nothing more — no
+# cache of its own, no log line; a hold adds the hold file and only that.
+wrote() {   # [VAR=val …] → the files under the sandbox after one read on a fresh state
+  fresh; rm -rf "${WORK:?}/conf/job-locks" "${WORK:?}/conf/global" "${WORK:?}/conf/logs" "${WORK:?}/home"; mkdir -p "$WORK/home"
+  env "$@" bash "$READ" capacity >/dev/null 2>&1
+  (cd "$WORK" && find ./conf ./home ./t -type f ! -name conf ! -name machine.json | LC_ALL=C sort | tr '\n' ' ')
+}
+st_eq "F: an admitting read leaves its job lock" './conf/job-locks/capacity.lock ' \
+  "$(wrote FLEET_MACHINE_TASKS=off FLEET_MEM_TOTAL_MB=)"
+st_eq "F: a holding read leaves its job lock and the hold" './conf/job-locks/capacity.lock ./t/.claude-dash/global/admit-held ' \
+  "$(wrote "$M 4 5 97 0" "$L 0.50")"
+rm -rf "$WORK/conf/cluster"
+st_ok "F: a read leaves its job lock (and a hold its hold file) — no cache, no log"
 
 printf 'capacity-read-selftest: all green\n'
