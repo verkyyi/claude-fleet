@@ -94,6 +94,9 @@
 #                                                   bin/fleet_park_wake.py (tick's held(), wake/.orphans `held`),
 #                                                   bin/fleet_session_gate.py (locate_native), held by name:
 #                                                   spinner-park-held-selftest.py, fleet-gate-locate-selftest.py
+#   state-writer-killed / state-server-restarted /  bin/fleet_state_snapshot.py (the state service inside
+#   state-events-dropped                            bin/tmux-spinner.py), bin/fleet-state-snapshot.sh (the reader),
+#                                                   held by name: fleet-state-snapshot-faults-selftest.py, fleet-state-snapshot-selftest.py
 #   peerlink-mux-check-wrong                        bin/fleet-peerlink.py (mux_alive / master_check_rc), held by
 #                                                   name: fleet-peerlink-mux-selftest.py
 #   macos-watch-kept-verdict                        bin/fleet-macos-watch.sh (mac_verdict's kept answers),
@@ -2268,6 +2271,49 @@ drill_park_timer_held() {
     || { WHY="fleet_session_gate.py lost its FLEET_GATE_LOCATE_NATIVE switch: no way back to bash fleet_id_window"; return 1; }
   SECS=$(since "$t0")
   WHAT="窗口在却送不出去的到期约定：整扫点名 held 后、它读过的东西都没变时不再起进程（spinner-park-held-selftest.py A）；窗口一有新状态下一拍就送到（B），钟点到了照扫（C），看不见的原因和不是自己那趟的点名照旧每拍扫（D），新旧两条路留下的东西一样（F）；找窗口进程内一次 tmux，答案和 bash 一样（fleet-gate-locate-selftest.py）"
+}
+
+drill_state_writer_killed() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-state-snapshot-faults-selftest.py \
+    'E: writer killed -9 — the Python reader says stale at once' \
+    'E: the heartbeat went stale within the bound' \
+    'E: the bash reader says stale too' || return 1
+  suite_holds fleet-state-snapshot-selftest.py \
+    'I: the bash reader says missing, never an empty fleet' || return 1
+  grep -qF "kill -0" "$BIN/fleet-state-snapshot.sh" \
+    || { WHY="fleet-state-snapshot.sh no longer asks whether the writer is alive"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="状态服务被 kill -9：读取库立刻答 stale writer，心跳过 15 秒答 stale old，bash 与 Python 一致（fleet-state-snapshot-faults-selftest.py E）；没有会话 = 没有快照 = missing，不是空 fleet（I）"
+}
+
+drill_state_server_restarted() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-state-snapshot-faults-selftest.py \
+    'F: the snapshot still describes the dead server' \
+    'F: a live snapshot of the dead server' \
+    'F: the service reattached to the new server' \
+    'F: the service itself did not restart' || return 1
+  SECS=$(since "$t0")
+  WHAT="tmux 服务器重启：快照当拍变 down，从不把旧服务器的窗口说成活的；重连新服务器后整表重读（fleet-state-snapshot-faults-selftest.py F）"
+}
+
+drill_state_events_dropped() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-state-snapshot-faults-selftest.py \
+    'G: the drop is real — the snapshot is wrong and still says live' \
+    'G: the full read repaired it' \
+    'G: the comparator recorded the mismatch' \
+    'G: never its value' || return 1
+  suite_holds fleet-state-snapshot-selftest.py \
+    'H: the full read still repairs with the comparator off' || return 1
+  grep -qF 'FLEET_STATE_SNAPSHOT' "$BIN/fleet_state_snapshot.py" \
+    || { WHY="fleet_state_snapshot.py lost its FLEET_STATE_SNAPSHOT switch: no way to turn the service off"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="订阅被摘掉、变更没推到：快照确实错着；全量直读修好它，比对器记一次 mismatch——只有字段名没有值（fleet-state-snapshot-faults-selftest.py G）；比对关掉时全量读照样修（H）"
 }
 
 drill_peerlink_mux_check_wrong() {

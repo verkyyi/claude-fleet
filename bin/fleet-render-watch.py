@@ -275,6 +275,13 @@ class Control:
         self.clients = ''
         self.marker = None
         self.path = None
+        # The state service's subscription (fleet_state_snapshot.py sets `snap` to
+        # its line prefix and value terminator). Its pushes are a signal for the
+        # service alone: they never wake the renderer or reach the block parser.
+        self.snap = None
+        self.snap_dirty = False
+        self.snap_open = 0
+        self.snap_broken = False
         self.selector = selectors.DefaultSelector()
         self.selector.register(self.proc.stdout, selectors.EVENT_READ)
         try:
@@ -308,6 +315,19 @@ class Control:
         self.buffer = lines.pop()
         for raw in lines:
             line = raw.decode('utf-8', 'replace')
+            if self.snap is not None and self.block is None:
+                # A pushed value may hold newlines: its later lines are swallowed
+                # up to the terminator BEFORE any is read as protocol (a value
+                # line `%begin …` / `%exit` must not become one). Bounded: past
+                # 65536 lines the service is told and takes its subscription off.
+                if self.snap_open:
+                    self.snap_open = 0 if line.endswith(self.snap[1]) else self.snap_open - 1
+                    self.snap_broken = self.snap_broken or (self.snap_open == 0 and not line.endswith(self.snap[1]))
+                    continue
+                if line.startswith(self.snap[0]):
+                    self.snap_dirty = True
+                    self.snap_open = 0 if line.endswith(self.snap[1]) else 65536
+                    continue
             if self.block is None and re.fullmatch(r'%begin [0-9]+ [0-9]+ [01]', line):
                 self.block = []
                 self.block_id = line[7:]
@@ -322,6 +342,7 @@ class Control:
                 raise OSError('tmux control exited')
             else:
                 self.changed = True
+                self.snap_dirty = True  # any notification: the service re-reads (no process)
                 if line.startswith(('%client-', '%session-changed', '%sessions-changed')):
                     self.clients_until = 0
 

@@ -77,6 +77,7 @@
 | 宿主清理与保护（memguard / diskguard / cleanup / worktree-autoclean） | 核心 | 维持共享宿主稳定，回收退出会话资源；周期任务共用非阻塞锁；节点现有 supervisor 每五秒以 root 发布进程快照供所有登录读取，避免慢 tick 与 ps 叠加；Git 锁和已识别的原生 Worktree 所有权先于 Fleet 回收，不能因目录干净/已合并或 `--force` 而接管原生清理。 |
 | 休眠（sleep） | 移除 | 已于 T548（EPIC T542 C8）删除：闲着的会话就是闲着；`fleet-sleep*` 与 `fleet_sleep_*` 只剩一版兼容转发。 |
 | 收集与账本观察（collect / ledger-watch） | 待定 | 待发起人定：逐项区分计量、恢复必需的数据和可选遥测。 |
+| 窗口状态服务（`fleet_state_snapshot.py`，影子模式；读取库 `fleet-state-snapshot.sh`） | 核心 | 把一个 fleet 的窗口表按 tmux 的推送保持最新、写成快照文件，给各读者共用，省掉各自定时重读；不新增常驻进程——住在 spinner 里、复用它手里的 control 连接，只读 tmux。第一步只写不读：比对器记录快照与直读的差异，过了影子门才逐个读者切换；`FLEET_STATE_SNAPSHOT=0` 关掉。见 [STATE.md](STATE.md)「The state service」。 |
 | 终端状态与节点连接（spinner / peerlink） | 待定 | 待发起人定：草稿建议按需，但现有看台、状态恢复和跨机链路也使用它们，须先核实再拆。 |
 
 | 用户定时任务（`schedule` MCP、Web 定时任务页、hub 准入与结果投递） | 核心 | 所有成员自助使用；定义写入原服务注册表，由既有节点 daemon 调度，沿用个人凭据、用量和失败告警。 |
@@ -152,6 +153,7 @@ Codex 映射和插件管理器的文件依赖，相关改动会进入 PR 的自�
 | 压缩后任务恢复 | `refocus-hook*` | 压缩恢复 |
 | 登录说明规则块 | `fleet-agent-defaults*` | 已退出默认，保留显式清理 |
 | 会话状态钩子 | `set-claude-state*` | 状态写入 |
+| 窗口状态服务 | `fleet_state_snapshot.py fleet-state-snapshot*` | spinner 进程内的快照写入与比对；shell 读取库（影子模式下无调用方）；排在 `fleet-state-*` 之前 |
 | 会话恢复与事件记录 | `classify-* fleet-codex-session* fleet-id.sh fleet-id-selftest* fleet-id-results-selftest* fleet-id-migrate-selftest* fleet_id.py fleet-emit* handoff-latch-reset-hook* fleet_loop_mark* precompact-hook* session-end-hook* fleet-restore* .fleet-restore* fleet-state-* fleet-status* fleet-sessions-snapshot* fleet-transcript* fleet-idle-* fleet-loop* fleet_cron* fleet_sample* fleet_timing* fleet_runtime.py fleet-compat* fleet-stream-resume*` | 状态、历史与恢复；mod 的 lifecycle/state 钩子通过 fleet_runtime.py 记录原生运行态观察 |
 | 上下文连续性 | `fleet-ladder-log* fleet-context* fleet-ctx-baseline* fleet-compact* fleet-handoff* fleet-transfer* .fleet-transfer* fleet_transfer*` | 上下文与代理交接 |
 | 会话迁移与历史 | `fleet-move* fleet_move_codex.py fleet-history* fleet_history_read.py fleet-migrate* dash-restore-session*` | 迁移与恢复历史；原生历史读取保留已关闭会话的查看入口 |

@@ -202,6 +202,16 @@ class Spinner:
         self.tmux_count = 0
         self.hb_time = None
         self.hb_count = 0
+        # The state service (shadow mode): rides this loop and these transports.
+        # It may fail in any way and this process goes on as if it were not here.
+        self.state = None
+        try:
+            import fleet_state_snapshot
+            if fleet_state_snapshot.enabled():
+                self.state = fleet_state_snapshot.Service(self.conf)
+        except Exception as exc:  # noqa: BLE001
+            self.state = None
+            self.log('state-service.log', 'state service not loaded: %s: %s' % (type(exc).__name__, str(exc)[:200]))
         self.hb_stamp()
 
     def park_timers(self):
@@ -387,6 +397,8 @@ class Spinner:
         control = self.controls.pop(name, None)
         if control:
             control.close()
+        if self.state:
+            self.state.dropped(name)  # its snapshot says «down», never a table of a server now gone
         self.tables.pop(name, None)
         self.rendered = {key: value for key, value in self.rendered.items() if key[0] != name}
         self.counts = {key: value for key, value in self.counts.items() if key[0] != name}
@@ -690,6 +702,8 @@ class Spinner:
                 self.frame = (self.frame + 1) % len(GLYPHS)
                 self.next_frame = now + self.interval
             self.render(watched)
+            if self.state:
+                self.state.tick(self)  # never raises; at most one transport command a fleet
             self.children = [p for p in self.children if p.poll() is None]
             animating = watched and any(r['state'] in ANIMATED for rows in self.tables.values() for r in rows)
             deadline = min(self.deadlines.values())
@@ -704,6 +718,8 @@ class Spinner:
 
     def close(self):
         self.observer.close()
+        if self.state:
+            self.state.close()
         for c in self.controls.values():
             c.close()
         for child in self.children:
