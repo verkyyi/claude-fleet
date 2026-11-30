@@ -725,7 +725,10 @@ books every difference. Readers move later, one at a time, each behind its own
 switch, only after the gate below. `fleet-state-snapshot-selftest.py` K holds
 «nothing reads it» as a lint over the tree.
 
-### What tmux pushes (measured on 3.2a · 3.3a · 3.4 · 3.5a · 3.7b — the same on all)
+### What tmux pushes (measured on 3.2a · 3.3a · 3.4 · 3.5a · 3.7b)
+
+One probe, the same transcript on all five apart from what the last two bullets
+of this list say about escaping and names.
 
 `refresh-client -B <name>:@*:<format>` exists since tmux 3.2, the oldest the
 fleet accepts (`fleet-install` counts 3.1 as none).
@@ -741,9 +744,12 @@ fleet accepts (`fleet-install` counts 3.1 as none).
   `%window-add`, a rename as `%window-renamed`, a session rename as
   `%session-renamed`. With a grouped session these come doubled and with
   `%window-add` for windows that did not move — they are only good as signals.
-- A pushed value is raw: a newline in an option splits the line, and tmux 3.4
-  prints a unit separator as `\037` in `list-windows` but raw in a push. Window
-  names never hold a control character (≤ 3.5 stores `\n` escaped, 3.7 refuses it).
+- A pushed value is raw on every version: a newline in an option splits the
+  line. `list-windows` prints a unit separator raw on 3.2a, 3.3a and 3.7b and as
+  the four bytes `\037` on 3.4 and 3.5a — so there a push and a direct read of
+  the same value differ.
+- Window names never hold a control character: 3.2a – 3.5a store `\n` / `\t`
+  escaped at the rename, 3.7b refuses the rename.
 - Values up to 1.1 MB were pushed whole; no size limit was found.
 - Cost in the server, 40 windows × 64 option fields: about 0.5 ms of CPU a
   second with nothing changing; adding `pane_current_path` (tmux asks the OS for
