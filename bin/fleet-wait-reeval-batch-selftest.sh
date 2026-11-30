@@ -481,25 +481,31 @@ server c; build c; settle 1
 once() {   # → the batch's answers for every window of server c
   census
   # shellcheck disable=SC2046
-  PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" "$REAL_PY" "$BATCH" once --session "$SESS" -- $(tf c list-windows -t "$SESS" -F '#{window_id}' | grep -v '^@0$')
+  PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" capped 120 300 "$REAL_PY" "$BATCH" once --session "$SESS" -- $(tf c list-windows -t "$SESS" -F '#{window_id}' | grep -v '^@0$')
 }
 ANS=$(once)
 st_has "C: the batch answered to the end" "$(printf '%s\n' "$ANS" | tail -1)" ok
 st_eq "C: one answer a window, after its hello" "$((NWIN + 2))" "$(printf '%s\n' "$ANS" | grep -c .)"
 ans() { printf '%s\n' "$ANS" | awk -F'|' -v w="$(wid "$1")" '$1 == "V" && $2 == w { print $3 "|" $4 "|" $6 }'; }
-(
-  PATH="$WORK/c/path:$PATH"; export PATH FLEET_CONF_DIR="$WORK/c/conf"
-  # shellcheck source=/dev/null
-  . "$LIB"
-  set +e
-  for k in $KINDS; do
-    name=${k%%:*}; w=$(wid "$name")
-    census
-    real=$(fleet_window_wait "$SESS" "$w" 2>/dev/null) || real=''
-    said=$(fleet_window_reeval "$SESS" "$w" 1 2>/dev/null); rc=$?
-    printf '%s %s|%s|%s\n' "$name" "$rc" "$real" "$said"
-  done
-) > "$WORK/c/real"
+# the real probes, a window at a time — in a script of its own, under the deadline and the cap
+cat > "$WORK/real.sh" <<'SH'
+#!/bin/bash
+# <lib> <fleet_ps.py> <session> <name=window>…
+LIB=$1; PS=$2; SESS=$3; shift 3
+# shellcheck source=/dev/null
+. "$LIB"
+set +e
+for k in "$@"; do
+  name=${k%%=*}; w=${k#*=}
+  python3 "$PS" --publish >/dev/null
+  real=$(fleet_window_wait "$SESS" "$w" 2>/dev/null) || real=''
+  said=$(fleet_window_reeval "$SESS" "$w" 1 2>/dev/null); rc=$?
+  printf '%s %s|%s|%s\n' "$name" "$rc" "$real" "$said"
+done
+SH
+pairs=(); for k in $KINDS; do pairs+=("${k%%:*}=$(wid "${k%%:*}")"); done
+PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" capped 300 600 bash "$WORK/real.sh" "$LIB" "$BIN/fleet_ps.py" "$SESS" "${pairs[@]}" > "$WORK/c/real" \
+  || st_fail "C: the real probes did not finish inside their deadline"
 for k in $KINDS; do
   name=${k%%:*}
   r=$(sed -n "s/^$name //p" "$WORK/c/real"); rrc=${r%%|*}; r=${r#*|}; rnw=${r%%|*}; rsaid=${r#*|}
