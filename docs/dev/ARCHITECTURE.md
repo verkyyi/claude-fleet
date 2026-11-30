@@ -182,8 +182,8 @@ load 40+ — the budget loosening by exactly the factor that made the work slow.
 phases holding an elastic budget would have been ten copies of one bug.
 
 **What the budgets cost** is held too (`bin/collect-forks-selftest.sh`). A tick used
-to be about 500 processes for a login with nothing running (391 on the selftest's
-fixture, 1203 at 60 session windows), because each of its fourteen sections paid
+to be about 500 processes for a login with nothing running (388 on the selftest's
+fixture, 1200 at 60 session windows), because each of its fourteen sections paid
 thirteen before its phase worked: a clock (`date` behind two captures), a budget
 lookup, the heartbeat rewritten through a pipe, and a FIFO made and removed for
 its box. The budget is now **≤ 125 processes a quiet tick and ≤ 310 at 60 session

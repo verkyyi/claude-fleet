@@ -11,8 +11,8 @@
 #
 #   A. quiet   — a login with 2 session windows: one whole tick, the TRUE process
 #                count (the kernel pid counter's advance across it, so `$(…)`,
-#                pipeline and `( )` subshells count), ≤ QUIET_MAX. It was 391.
-#   B. busy    — 60 session windows: ≤ BUSY_MAX (it was 1203), and what a window
+#                pipeline and `( )` subshells count), ≤ QUIET_MAX. It was 388.
+#   B. busy    — 60 session windows: ≤ BUSY_MAX (it was 1200), and what a window
 #                adds is the phase's real work — three `git` a worktree — and
 #                nothing else: (busy − quiet) / 58 ≤ 3.5.
 #   C. boxes   — what the scaffolding is FOR, on the real tick:
