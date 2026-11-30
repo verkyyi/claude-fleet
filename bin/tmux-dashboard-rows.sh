@@ -15,6 +15,20 @@
 # Execs per render: tmux + sort + perl(sub-second clock) + one fleet_cache slug
 # lookup ≈ 4. ~30ms total. (The #566 @wid backfill adds a handful of forks for a
 # window that carries no handle yet — once in that window's life, not per tick.)
+# THE BUDGET (2026-11-29): that «≈ 4» counted commands, never processes — every
+# `$(…)`, each half of a pipeline and every `( )` is a fork too. Counted whole
+# (the pid delta across one run), a --rows render at 60 windows was 68 processes
+# in a one-repo fleet and 155 with six repos — 14 more a repo: fleet_repos
+# sourced every conf twice in a subshell (three callers a frame), the short tags
+# ran 9 a repo; and two more for every word looked up — while ⌘P's resident
+# panel renders every few seconds. It is 15 now, whatever the windows and the
+# repos: this shell, sourcing the lib (3), fleet_load_conf (5 — the lib's own,
+# every fleet script pays them), perl, tmux, the two word lookups (ui_load), the
+# issue-title awk, sort. A frame adds only what it really needs once: a broken
+# chain's ledger lookup (1 with no child ledger, 6 with one: fleet_origin_map's
+# own), a terminal's width (1), a person's language file (2), a @title_info
+# that changed (1 each).
+# bin/dash-rows-forks-selftest.sh holds the budget, the bytes and the marks.
 # --time (issue #1530) appends one `#took <ms>` line: the wall time of this run,
 # from before the libraries load to the last row. Two perl forks, paid only by a
 # caller that asks — the sidebar's 1 s tick never does.
@@ -22,7 +36,8 @@ set -uo pipefail
 TIMEIT=0; case " $* " in *" --time "*) TIMEIT=1; T0=$(perl -MTime::HiRes=time -e 'printf "%d", time*1000' 2>/dev/null) ;; esac
 export LANG="${LANG:-en_US.UTF-8}" LC_ALL="${LC_ALL:-en_US.UTF-8}"   # ${#s} must count chars, not bytes
 case "$0" in */*) BIN="${0%/*}" ;; *) BIN=. ;; esac   # forkless dirname (issue #888)
-BIN="$(cd "${BIN:-/}" && pwd)"
+# absolute, with no process: there and back in this shell, not a `$(cd … && pwd)`
+_rows_od=$PWD; if cd "${BIN:-/}" >/dev/null; then BIN=$PWD; cd "$_rows_od" >/dev/null 2>&1 || :; else BIN=''; fi; unset _rows_od
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
 . "$BIN/fleet-lib.sh"   # fleet_cache: route the caches through THIS fleet's slug'd dir
 . "$BIN/fleet-ui-lang.sh"
@@ -42,6 +57,56 @@ _rows_fg IN "${PAL_MAGENTA:-}"; _rows_fg GY "${PAL_DIM:-}"; _rows_fg TX "${PAL_F
 _rows_fg AM "${PAL_YELLOW:-}"   # amber — green PR that isn't land-ready (behind/blocked)
 GYU=${GY/38;/4;38;}             # the header row: underlined, dim
 R="${E}0m"; US=$'\x1f'
+
+# Every word a frame can draw, looked up ONCE (2026-11-29). `$(fleet_ui_t <key>)`
+# is a subshell with a second one inside it for the language: two processes a
+# word, a dozen words a frame. The language is pinned here and ONE capture holds
+# all of them, cut on \036 — UI_<key>, exactly the string the lookup printed.
+# The five `…_fmt` words that take a count are fetched with a token where the
+# count goes (each is a single `%s`) and filled by ui_fmt_v once the count is
+# known; a word that no longer carries its token (its format changed under us)
+# is looked up the old way, never guessed.
+_UI_KEYS='repo_none_tag needs_ask needs_perm needs_auth needs_blocked needs_restore needs_failed needs_other needs_exited title_kids wait_children wait_bg wait_human wait_tool title_loop title_needs title_parent sidebar_cfg_stale sidebar_cfg_broken sidebar_cfg_renew sidebar_epic_stale sidebar_orphan_rep unknown_repo_heading no_repo empty_sidebar empty_dash'
+_UI_FMTS='pin_heading_fmt ended_heading_fmt attn_summary_fmt attn_summary_dash_fmt sidebar_epic_stale_detail_fmt'
+_UI_TOK='@@COUNT@@'
+# (named here so a lookup that could not run leaves them empty, never unset)
+UI_repo_none_tag='' UI_title_kids='' UI_wait_children='' UI_wait_bg='' UI_wait_human='' UI_wait_tool='' UI_title_loop=''
+UI_title_loop_fmt='' UI_title_needs='' UI_title_parent='' UI_sidebar_cfg_stale='' UI_sidebar_cfg_broken=''
+UI_sidebar_cfg_renew='' UI_sidebar_epic_stale='' UI_sidebar_orphan_rep='' UI_unknown_repo_heading='' UI_no_repo=''
+UI_empty_sidebar='' UI_empty_dash=''
+ui_load() {
+  local raw k v i=0
+  local -a rec
+  fleet_ui_pin
+  # shellcheck disable=SC2086  # the key lists split on purpose
+  raw=$(for k in $_UI_KEYS; do fleet_ui_t "$k"; printf '\036'; done
+        fleet_ui_t title_loop_fmt '%02d:%02d'; printf '\036'
+        for k in $_UI_FMTS; do fleet_ui_t "$k" "$_UI_TOK"; printf '\036'; done)
+  IFS=$'\036' read -r -d '' -a rec <<< "$raw" || :
+  # shellcheck disable=SC2086
+  for k in $_UI_KEYS title_loop_fmt $_UI_FMTS; do
+    v=${rec[i]-}; i=$((i + 1))
+    while :; do case "$v" in *$'\n') v=${v%$'\n'} ;; *) break ;; esac; done   # as `$(…)` cut it
+    printf -v "UI_$k" '%s' "$v"
+  done
+}
+# ui_fmt_v <…_fmt key> <count> → $ui_out, `$(fleet_ui_t <key> <count>)` with no process.
+ui_fmt_v() {
+  eval "ui_out=\${UI_$1-}"
+  case "$ui_out" in
+    *"$_UI_TOK"*) ui_out=${ui_out//"$_UI_TOK"/$2} ;;
+    *) ui_out=$(fleet_ui_t "$1" "$2") ;;
+  esac
+}
+ui_load
+# slurp_v <file> → $slurp, `$(cat <file>)` with builtins: the text, its trailing
+# newlines cut. Empty for a file that cannot be read.
+slurp_v() {
+  slurp=''
+  [ -r "$1" ] || return 0
+  IFS= read -r -d '' slurp < "$1" || :
+  while :; do case "$slurp" in *$'\n') slurp=${slurp%$'\n'} ;; *) break ;; esac; done
+}
 # @pin (issue #623) is LAST on purpose: both passes below read it with `read`'s
 # last-name-takes-the-rest rule, so a field appended AFTER it would arrive glued to
 # the pin value. A new field goes BEFORE @pin, or pin_v's strict `1` test silently
@@ -102,7 +167,7 @@ fld() { local w="$1" s="$2" n=${#2}
 # forced command, a bare daemon) bash slices BYTES, and a lone 0xe2 on every
 # working row made the readers' strict UTF-8 decode fail — `fleet ls` died on it.
 SPINF=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
-TICK=$(perl -MTime::HiRes=time -e '$t=time; @l=localtime($t); @g=gmtime($t); $d=$l[7]-$g[7]; $d=$d>1?-1:$d<-1?1:$d; printf "%d %d", $t*4, $d*86400+($l[2]-$g[2])*3600+($l[1]-$g[1])*60' 2>/dev/null)
+TICK=$(exec perl -MTime::HiRes=time -e '$t=time; @l=localtime($t); @g=gmtime($t); $d=$l[7]-$g[7]; $d=$d>1?-1:$d<-1?1:$d; printf "%d %d", $t*4, $d*86400+($l[2]-$g[2])*3600+($l[1]-$g[1])*60' 2>/dev/null)
 TZOFF=${TICK#* }; TICK=${TICK%% *}
 if [ -n "$TICK" ]; then NOW=$(( TICK / 4 )); else TICK=$(date +%s); NOW=$TICK; TZOFF=''; fi
 FRAME=${SPINF[TICK % 10]}
@@ -255,7 +320,10 @@ model_v() {
 RLIST_DONE=0; RONLY=''; RZERO=0; RCSLUG=''
 rlist_v() {
   [ "$RLIST_DONE" = 1 ] && return 0
-  RLIST_DONE=1; RONLY=$(fleet_repos "${FLEET_SESSION:-}")
+  RLIST_DONE=1; fleet_repos_v "${FLEET_SESSION:-}"     # no process (fleet-lib.sh)
+  # shellcheck disable=SC2154  # _frv is fleet_repos_v's answer
+  RONLY=$_frv
+  while :; do case "$RONLY" in *$'\n') RONLY=${RONLY%$'\n'} ;; *) break ;; esac; done
   [ -z "$RONLY" ] && { RZERO=1; RCSLUG=$(fleet_slug_cached "${FLEET_SESSION:-}"); }
   case "$RONLY" in *$'\n'*) RONLY='' ;; esac              # 2+ repos: no default
 }
@@ -362,7 +430,7 @@ if [ "$RGRP" = 1 ]; then
   while IFS=$'\t' read -r _g _nm _; do
     [ -n "$_g" ] || continue; _nm=${_nm##*/}; RGTAG[_g]="⇢${_nm:0:3}"
   done <<< "$RHEADS"
-  RGTAG[RNREPO]='⇢?'; RGTAG[RNREPO + 1]="$(fleet_ui_t repo_none_tag)"
+  RGTAG[RNREPO]='⇢?'; RGTAG[RNREPO + 1]=$UI_repo_none_tag
 fi
 
 
@@ -382,7 +450,12 @@ ckey_v() { ckey=${1//_/_u}; ckey=${ckey//\//_s}; ckey=${ckey// /_w}; }
 # NB: LEFTW/ACTW/RIGHTW MUST stay in step with fleet-history.sh cmd_rows so the
 # live list and the landed history list render the SAME aligned columns (#228).
 COLS=${FZF_COLUMNS:-}
-case "$COLS" in ''|*[!0-9]*) COLS=$( { tput cols </dev/tty; } 2>/dev/null );; esac
+# No terminal to ask (⌘P's resident panel, a daemon): the open fails HERE, in this
+# shell, and nothing is forked for a `tput` that could never run — it was a
+# subshell every render. With one: tput itself, exec'd in the capture's subshell.
+case "$COLS" in ''|*[!0-9]*)
+  if { true </dev/tty; } 2>/dev/null; then COLS=$(exec tput cols </dev/tty 2>/dev/null); else COLS=''; fi ;;
+esac
 case "$COLS" in ''|*[!0-9]*) COLS=120;; esac
 LEFTW=38; ACTW=8; RIGHTW=21; USABLE=$(( COLS - 4 ))
 [ "$USABLE" -lt $(( LEFTW + RIGHTW + 1 )) ] && USABLE=$(( LEFTW + RIGHTW + 1 ))
@@ -390,7 +463,7 @@ LEFTW=38; ACTW=8; RIGHTW=21; USABLE=$(( COLS - 4 ))
 # One tmux read, iterated twice (issue #503): pass A below builds the parent
 # lookup table the grouping needs (a child can appear BEFORE its parent in window
 # order); pass B renders. Herestring iteration, no extra forks.
-WLIST=$(fleet_lw "$WFMT")
+fleet_lw_v "$WFMT"; WLIST=$FLEET_LW_OUT    # fleet_lw, one process instead of seven
 # tmux 3.4 escapes a control separator as the literal four bytes `\037`;
 # newer versions return the byte. Accept both at the serialization boundary.
 WLIST=${WLIST//\\037/$US}
@@ -453,7 +526,7 @@ HUBSRC=0; [ "$SIDEBAR" = 1 ] && [ "${FLEET_SIDEBAR_SOURCE:-local}" = hub ] && HU
 if [ -n "${FLEET_SESSION:-}" ] && fleet_hub_on "$FLEET_SESSION" && [ -s "$G/remote_$FLEET_SESSION" ]; then
   RLIST=''; _rn=90000; _rstale=0; _rlostn=' '; _rrows=(); _lwids=' '
   # the remote rows' fold bits (issue #1749): the worker_ids opened on THIS machine
-  _rexpd=$'\n'; [ -s "$G/remote_fold_$FLEET_SESSION" ] && _rexpd+="$(cat "$G/remote_fold_$FLEET_SESSION")"$'\n'
+  _rexpd=$'\n'; [ -s "$G/remote_fold_$FLEET_SESSION" ] && { slurp_v "$G/remote_fold_$FLEET_SESSION"; _rexpd+="$slurp"$'\n'; }
   # 失联 is decided ONCE, off global/hub_ok (#1483) — the cache's own #ts only
   # for a cache from before that file existed (fleet_status_hub_ok's fallback)
   # shellcheck disable=SC2034  # FLEET_STATUS_G is read by the lib sourced on the same line
@@ -652,7 +725,7 @@ if [ -n "$ITWANT" ]; then
     # …and per repo one `=<slug>\t<lowest #>\t<rows>` line (issue #4225): the
     # list is the newest 300 open issues, so a number missing from a FULL list
     # is closed only when it is newer than the oldest one listed
-    ITTL=$'\n'$(ITWANT="$ITWANT" awk -F'\t' '
+    ITTL=$'\n'$(ITWANT="$ITWANT" exec awk -F'\t' '
       BEGIN { n = split(ENVIRON["ITWANT"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") want[a[i]] = 1 }
       { d = FILENAME; sub(/\/issues$/, "", d); sub(/.*\//, "", d); k = d "\t" $2
         num = $2; sub(/^#/, "", num); num += 0; cnt[d]++
@@ -709,7 +782,7 @@ lparent_v() { lpar=''
     OMAP_LOADED=1
     local f
     [ -n "${FLEET_SESSION:-}" ] && f=$(fleet_origin_map "$FLEET_SESSION") \
-      && [ -s "$f" ] && OMAP=$'\n'$(awk -F '\t' -v CM="$CHAIN_MAX" '
+      && [ -s "$f" ] && OMAP=$'\n'$(exec awk -F '\t' -v CM="$CHAIN_MAX" '
         FILENAME == "-" { if (NF >= 7 && $7 != "") s[$7] = 1; next }
         !($1 in m) { m[$1] = $2 }
         END {
@@ -811,7 +884,6 @@ buf=""
 # 配置旧 (issue #1783): the fingerprint a fresh session would get NOW, read once a
 # frame — every row below is a compare against it, no fork.
 fleet_cfg_expected_load; fleet_cfg_broken_load
-CFG_STALE_T='' CFG_RENEW_T='' CFG_BROKEN_T=''
 while IFS=$US read -r sess idx name path state state_ts wid iss origin wt agent hnd nsub exp pin qwait reap_due reap_seen reap_stamp wrepo wnorepo _ _ wloop wtitle wborn wcfg wittl wreap wepic wbf wakind wask wctx wman _ wtask wactivity _; do
   [ -z "$name" ] && continue
   # A local window's title slot is its @task_line (issue #2359): the first
@@ -959,8 +1031,8 @@ while IFS=$US read -r sess idx name path state state_ts wid iss origin wt agent 
   acol=$GY; [ -z "$act" ] && act='·'
   # WHICH `!` this is (issue #1328): the five needs glyphs are one red `!` now,
   # so the kind moves into words — the hub's act cell, the sidebar's selected-row
-  # line. @claude_needs is unchanged; only its display moved. One lookup per
-  # kind a frame (fleet_ui_t forks), cached in ND_<kind>.
+  # line. @claude_needs is unchanged; only its display moved. The words are
+  # the frame's one lookup (UI_needs_<kind>, ui_load above).
   ndet=''
   case "$state" in
     needs)  case "$nsub" in ask|perm|auth|blocked|restore) _nk=$nsub ;; error) _nk=failed ;; *) _nk=other ;; esac ;;
@@ -968,10 +1040,7 @@ while IFS=$US read -r sess idx name path state state_ts wid iss origin wt agent 
     exited) _nk=exited ;;
     *)      _nk='' ;;
   esac
-  if [ -n "$_nk" ]; then
-    eval "ndet=\${ND_$_nk-}"
-    [ -n "$ndet" ] || { ndet=$(fleet_ui_t "needs_$_nk"); eval "ND_$_nk=\$ndet"; }
-  fi
+  [ -z "$_nk" ] || eval "ndet=\${UI_needs_$_nk-}"
   # A fresh daemon notice is tied to this exact done turn. Activity invalidates
   # it immediately; a stopped daemon cannot leave a misleading permanent marker.
   if [ "$state" = "done" ] && [ "$reap_stamp" = "$state_ts" ]; then
@@ -1151,16 +1220,10 @@ while IFS=$US read -r sess idx name path state state_ts wid iss origin wt agent 
   # the old ` name #issue `. Parent = @origin as stamped (#1352's nearest-live
   # ancestor replaces it when that lands).
   tinfo=''
-  [ -n "$kidd" ] && { [ -n "${TL_kids-}" ] || TL_kids=$(fleet_ui_t title_kids); tinfo="$TL_kids $kidd"; }
+  [ -n "$kidd" ] && tinfo="$UI_title_kids $kidd"
   if [ "$state" = looping ]; then
-    case ",$nsub," in *,children,*)
-      [ -n "${WD_children-}" ] || WD_children=$(fleet_ui_t wait_children)
-      tinfo="${tinfo:+$tinfo · }$WD_children" ;;
-    esac
-    case ",$nsub," in *,bg,*)
-      [ -n "${WD_bg-}" ] || WD_bg=$(fleet_ui_t wait_bg)
-      tinfo="${tinfo:+$tinfo · }$WD_bg" ;;
-    esac
+    case ",$nsub," in *,children,*) tinfo="${tinfo:+$tinfo · }$UI_wait_children" ;; esac
+    case ",$nsub," in *,bg,*) tinfo="${tinfo:+$tinfo · }$UI_wait_bg" ;; esac
   fi
   # …but never on a row that waits on its person (issue #2958): a question asked
   # from inside a /loop wake is the row's news, not the round after it.
@@ -1171,26 +1234,22 @@ while IFS=$US read -r sess idx name path state state_ts wid iss origin wt agent 
     case "$wloop" in *next=*) _ln=${wloop#*next=}; _ln=${_ln%% *} ;; esac
     case "$_ln:$TZOFF" in
       *[!0-9:-]*|:*|*:)
-         [ -n "${TL_loop-}" ] || TL_loop=$(fleet_ui_t title_loop)
-         tinfo="${tinfo:+$tinfo · }$TL_loop" ;;
+         tinfo="${tinfo:+$tinfo · }$UI_title_loop" ;;
       *) _ln=$(( (_ln + TZOFF) % 86400 )); [ "$_ln" -lt 0 ] && _ln=$((_ln + 86400))
-         [ -n "${TL_loopf-}" ] || TL_loopf=$(fleet_ui_t title_loop_fmt '%02d:%02d')
-         printf -v _ln "$TL_loopf" $((_ln / 3600)) $((_ln % 3600 / 60))
+         printf -v _ln "$UI_title_loop_fmt" $((_ln / 3600)) $((_ln % 3600 / 60))
          tinfo="${tinfo:+$tinfo · }$_ln" ;;
     esac
   fi
   if [ -n "$ndet" ]; then
     if [ "$_nk" = other ]; then tinfo="${tinfo:+$tinfo · }$ndet"
     else
-      [ -n "${TL_needs-}" ] || TL_needs=$(fleet_ui_t title_needs)
-      tinfo="${tinfo:+$tinfo · }$TL_needs$ndet"
+      tinfo="${tinfo:+$tinfo · }$UI_title_needs$ndet"
     fi
   fi
   case "$origin" in
     issue-*|scratch-*|*:issue-*|*:scratch-*)
       _po=${origin##*:}; case "$_po" in issue-*) _po="#${_po#issue-}" ;; esac
-      [ -n "${TL_parent-}" ] || TL_parent=$(fleet_ui_t title_parent)
-      tinfo="${tinfo:+$tinfo · }$TL_parent $_po" ;;
+      tinfo="${tinfo:+$tinfo · }$UI_title_parent $_po" ;;
   esac
   if [ "$tinfo" != "$wtitle" ] && [ -z "$rnode" ]; then
     if [ -n "$tinfo" ]; then tmux set-option -wq -t "$wid" @title_info "$tinfo" 2>/dev/null
@@ -1404,11 +1463,10 @@ while IFS=$US read -r sess idx name path state state_ts wid iss origin wt agent 
     # cell is the red `!` column, and a ↻ is not one.
     if [ -z "$ndet" ] && [ "$state" = looping ]; then
       case ",$nsub," in
-        *,human,*)    [ -n "${WD_human-}" ] || WD_human=$(fleet_ui_t wait_human); ndet=$WD_human ;;   # #2869
-        *,children,*) [ -n "${WD_children-}" ] || WD_children=$(fleet_ui_t wait_children)
-                      ndet="$WD_children${kidd:+ $kidd}" ;;
-        *,bg,*)       [ -n "${WD_bg-}" ] || WD_bg=$(fleet_ui_t wait_bg); ndet=$WD_bg ;;
-        *,tool,*)     [ -n "${WD_tool-}" ] || WD_tool=$(fleet_ui_t wait_tool); ndet=$WD_tool ;;   # #1880
+        *,human,*)    ndet=$UI_wait_human ;;   # #2869
+        *,children,*) ndet="$UI_wait_children${kidd:+ $kidd}" ;;
+        *,bg,*)       ndet=$UI_wait_bg ;;
+        *,tool,*)     ndet=$UI_wait_tool ;;   # #1880
       esac
     fi
     # field 9 (issue #1475): the machine of a row on another machine — `mac-a`,
@@ -1499,14 +1557,11 @@ while IFS=$US read -r sess idx name path state state_ts wid iss origin wt agent 
   if [ "$cfgst" = stale ] || [ "$cfgst" = renew ] || [ "$cfgst" = broken ]; then
     _cc=$AM
     if [ "$cfgst" = stale ]; then
-      [ -n "$CFG_STALE_T" ] || CFG_STALE_T=$(fleet_ui_t sidebar_cfg_stale)
-      _ct=$CFG_STALE_T
+      _ct=$UI_sidebar_cfg_stale
     elif [ "$cfgst" = broken ]; then
-      [ -n "$CFG_BROKEN_T" ] || CFG_BROKEN_T=$(fleet_ui_t sidebar_cfg_broken)
-      _ct=$CFG_BROKEN_T; _cc=$RD
+      _ct=$UI_sidebar_cfg_broken; _cc=$RD
     else
-      [ -n "$CFG_RENEW_T" ] || CFG_RENEW_T=$(fleet_ui_t sidebar_cfg_renew)
-      _ct=$CFG_RENEW_T
+      _ct=$UI_sidebar_cfg_renew
     fi
     _a=${_ct//[![:ascii:]]/}
     [ -n "$tagpfx" ] && { tagpfx+=' '; dwidth=$((dwidth+1)); }
@@ -1571,12 +1626,12 @@ if [ "$SIDEBAR" = 1 ]; then
     done < "$G/epicstale_$FLEET_SESSION"
   fi
   if [ -n "$_erows" ]; then
-    [ -n "${ES_BADGE-}" ] || ES_BADGE=$(fleet_ui_t sidebar_epic_stale)
+    ES_BADGE=$UI_sidebar_epic_stale
     while IFS=$US read -r _ref _enode _eage _et; do
       [ -n "$_ref" ] || continue
       _er=${_ref%#*}; _en=${_ref##*#}
       rgrp_v "$_er" ''
-      _ed=$(fleet_ui_t sidebar_epic_stale_detail_fmt "$(( _eage / 60 ))")
+      ui_fmt_v sidebar_epic_stale_detail_fmt "$(( _eage / 60 ))"; _ed=$ui_out
       buf+="$rgrp	1	0	epicstale:$_ref${_enode:+@${_enode%!}}${US}epicstale${US}○${US}#$_en${_et:+ $_et}${US} ${US}$ES_BADGE${US}0${US}$_ed${US}$_enode${US}#$_en"$'\n'
     done <<< "$_erows"
   fi
@@ -1604,7 +1659,7 @@ if [ "$SIDEBAR" = 1 ]; then
     done < <(python3 "$BIN/fleet-orphan-reports.py" list --us 2>/dev/null)
   fi
   if [ -n "${FLEET_SESSION:-}" ] && [ -s "$G/orphanrep_$FLEET_SESSION" ] && fleet_hub_on "$FLEET_SESSION"; then
-    _oread=$'\n'; [ -s "$G/orphanrep_read" ] && _oread+=$(cat "$G/orphanrep_read" 2>/dev/null)$'\n'
+    _oread=$'\n'; [ -s "$G/orphanrep_read" ] && { slurp_v "$G/orphanrep_read"; _oread+=$slurp$'\n'; }
     while IFS=$US read -r _oid _onode _oav _ots _orepo _ochild _ost _opr _osum _oloc; do
       [ -n "$_oid" ] && [ -n "$_onode" ] || continue
       [ "$_oloc" = 1 ] && continue
@@ -1614,7 +1669,7 @@ if [ "$SIDEBAR" = 1 ]; then
     done < "$G/orphanrep_$FLEET_SESSION"
   fi
   if [ -n "$_orows" ]; then
-    [ -n "${OR_BADGE-}" ] || OR_BADGE=$(fleet_ui_t sidebar_orphan_rep)
+    OR_BADGE=$UI_sidebar_orphan_rep
     while IFS=$US read -r _oid _onode _orepo _ochild _ost _opr _osum; do
       [ -n "$_oid" ] || continue
       if [ -n "$_orepo" ]; then rgrp_v "$_orepo" ''; else rgrp_v '' 1; fi
@@ -1640,7 +1695,7 @@ fi
 # sidebar's rule is longer than any pane and the view clips it to its width;
 # the hub's is the list's own width, in the column header's grey.
 if [ "$PINCNT" -gt 0 ]; then
-  t=$(fleet_ui_t pin_heading_fmt "$PINCNT"); [ "$PINFOLD" = 1 ] && t="▸ $t"
+  ui_fmt_v pin_heading_fmt "$PINCNT"; t=$ui_out; [ "$PINFOLD" = 1 ] && t="▸ $t"
   printf -v rule '%*s' $(( USABLE > 200 ? USABLE : 200 )) ''; rule=${rule// /─}
   if [ "$SIDEBAR" = 1 ]; then
     buf+="$PGRP	-1	0	hdr${US}pin$US$US$t$US "$'\n'
@@ -1656,7 +1711,7 @@ fi
 # ended renders byte for byte as before. Its fold target is `ended` — the
 # sidebar's `hdr:ended` key, the hub's 4th field; like `pin` it names no repo.
 if [ "$ENDCNT" -gt 0 ]; then
-  t=$(fleet_ui_t ended_heading_fmt "$ENDCNT"); [ "$ENDFOLD" = 1 ] && t="▸ $t"
+  ui_fmt_v ended_heading_fmt "$ENDCNT"; t=$ui_out; [ "$ENDFOLD" = 1 ] && t="▸ $t"
   if [ "$SIDEBAR" = 1 ]; then
     buf+="$EGRP	-1	0	hdr${US}ended$US$US$t$US "$'\n'
   else
@@ -1703,8 +1758,8 @@ if [ "$RGRP" = 1 ]; then
   while IFS=$'\t' read -r g nm rp; do
     [ -n "$g" ] && hd_v "$g" "$nm" "$rp"
   done <<< "$RHEADS"
-  hd_v "$RNREPO" "$(fleet_ui_t unknown_repo_heading)" ''
-  hd_v "$((RNREPO + 1))" "$(fleet_ui_t no_repo)" '' none
+  hd_v "$RNREPO" "$UI_unknown_repo_heading" ''
+  hd_v "$((RNREPO + 1))" "$UI_no_repo" '' none
 fi
 
 # --- the other machines (issues #1475, #1882) -------------------------------
@@ -1724,10 +1779,10 @@ fi
 # order has no line — the rows themselves still rise — so it stays byte for byte.
 if [ "$ORDER" != status ] && [ "$ATTN" -gt 0 ]; then
   if [ "$SIDEBAR" = 1 ]; then
-    t=$(fleet_ui_t attn_summary_fmt "$ATTN")
+    ui_fmt_v attn_summary_fmt "$ATTN"; t=$ui_out
     buf+="-3	-1	0	hdr$US$US!$US$t$US "$'\n'
   else
-    t=$(fleet_ui_t attn_summary_dash_fmt "$ATTN")
+    ui_fmt_v attn_summary_dash_fmt "$ATTN"; t=$ui_out
     buf+="-3	-1	0	hdr${US}hdr${US}${RD}${t}${R}"$'\n'
   fi
 fi
@@ -1737,10 +1792,10 @@ fi
 # column header (⌘P's ⚡ row opens one, issue #4902 — the dash's keys are gone).
 if [ "$NSESS" = 0 ]; then
   if [ "$SIDEBAR" = 1 ]; then
-    t=$(fleet_ui_t empty_sidebar)
+    t=$UI_empty_sidebar
     buf+="-1	-1	0	hdr$US$US$US$t$US "$'\n'
   else
-    t=$(fleet_ui_t empty_dash)
+    t=$UI_empty_dash
     buf+="-1	-1	0	hdr${US}hdr${US}${GY}  ${t}${R}"$'\n'
   fi
 fi
@@ -1756,11 +1811,16 @@ fi
 # a byte sort, hence LC_ALL=C); orphans — children whose parent window closed —
 # sink below every live group. Pins sort AMONG themselves by the same path, so
 # the pinned block is the ordinary list in miniature.
-printf '%s' "$buf" | LC_ALL=C sort -t'	' -k1,1n -k2,2n -k3,3 \
-| while IFS='	' read -r _ _ _ line; do
+# ONE process, sort itself (exec'd in the capture's subshell, the rows on a
+# here-string): the `printf | sort | while` pipeline was three — both of its
+# other halves a fork of this whole shell. A line whose row is empty (the
+# here-string's own last newline) is skipped, as it was.
+out=''
+while IFS='	' read -r _ _ _ line; do
   [ -z "$line" ] && continue
-  printf '%s\n' "$line"
-done
+  out+="$line"$'\n'
+done <<< "$(LC_ALL=C exec sort -t'	' -k1,1n -k2,2n -k3,3 <<< "$buf")"
+printf '%s' "$out"
 if [ "$TIMEIT" = 1 ] && [ -n "${T0:-}" ]; then
   printf '#took %d\n' "$(( $(perl -MTime::HiRes=time -e 'printf "%d", time*1000' 2>/dev/null) - T0 ))"
 fi

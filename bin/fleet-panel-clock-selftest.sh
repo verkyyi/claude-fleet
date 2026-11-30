@@ -28,6 +28,12 @@
 #   E. old clock  — no nudge file (the hub is off for this login), or
 #                   FLEET_PANEL_SERVER_SLOW=0: every REFRESH, exactly as before —
 #                   and no window probe at all
+#   G. a local row — this machine's own row in global/remote_<fleet> (field 11):
+#                   the list draws it off its tmux window, so its state changing
+#                   there — the hub handing a local change back a moment after
+#                   the nudge — starts NO read (it made every local change two
+#                   reads, ~2 s apart); which window holds it, or that it is
+#                   listed at all, still does, and so does another machine's state
 #   F. a window   — a window's state changes with NO nudge (the reconciler, the
 #                   session gate): the probe sees it and ONE read starts within
 #                   REFRESH + slack — the old clock's own bound; the probe asks
@@ -118,17 +124,22 @@ def probes():
         return []
 windows("working")
 US = "\x1f"
-def remote(ts, seen, state, ctx, tok):
-    """The hub cache: #ts, #me, a machine, two rows (31 fields a row)."""
-    def row(wid, st, cx, tk):
+def remote(ts, seen, state, ctx, tok, local=None):
+    """The hub cache: #ts, #me, a machine, two rows (31 fields a row) — and, with
+    local=(state, window id, needs), a third: one of THIS machine's own (field 11)."""
+    def row(wid, st, cx, tk, node="mac-b", loc=None):
         f = [""] * 31
-        f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7] = "wid:u/" + wid, "mac-b", "online", "7", "acme/app", st, "claude", wid
+        f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7] = "wid:u/" + wid, node, "online", "7", "acme/app", st, "claude", wid
         f[20], f[21], f[22], f[23], f[24] = str(cx), "ok", str(ts), "Opus 5", "high"
         f[28] = str(tk)
+        if loc:
+            f[9], f[10], f[11], f[30] = loc[2], "1", loc[1], str(ts)
         return US.join(f)
+    rows = [row("issue-7", state, ctx, tok), row("issue-8", "done", 40, 9)]
+    if local:
+        rows.append(row("scratch-1", local[0], 30, 5, node="mac-a", loc=local))
     text = "\n".join(["#ts" + US + str(ts), "#me" + US + "mac-a",
-                      US.join(["#node", "mac-b", "online", "2", str(seen), "hub"]),
-                      row("issue-7", state, ctx, tok), row("issue-8", "done", 40, 9)]) + "\n"
+                      US.join(["#node", "mac-b", "online", "2", str(seen), "hub"])] + rows) + "\n"
     tmp = REMOTE + ".new"
     with open(tmp, "w") as f:
         f.write(text)
@@ -167,7 +178,7 @@ if leg != "nonudge":
     os.utime(NUDGE, (old, old))
 if leg == "slow0":
     env["FLEET_PANEL_SERVER_SLOW"] = "0"
-remote(1000, 2000, "working", 60, 100)
+remote(1000, 2000, "working", 60, 100, local=("working", "@5", "") if leg == "local" else None)
 open(VIEW, "w").close()
 p = subprocess.Popen([sys.executable, os.path.join(W, "drv.py"), BIN, D], env=env, stdin=subprocess.DEVNULL)
 try:
@@ -223,6 +234,28 @@ try:
         got = wait_read(n, 3)
         assert got is not None and got - t <= 0.9, "D: the hub reading lost started no read in time"
         print("D the hub's: volatile fields alone — no read; a remote state — a read %.2fs later; lost — a read" % lat)
+    elif leg == "local":
+        # G: this machine's own row in the cache. Its state there is the hub's
+        # echo of a change the nudge (B) / the probe (F) already read for…
+        n = settle()
+        remote(1001, 2001, "working", 60, 100, local=("needs", "@5", "ask"))
+        time.sleep(1.2)
+        assert len(reads()) == n, "G: a local row's state echoed by the hub started a read: %r" % reads()[n:]
+        # …which window holds it, or that it is listed at all, is a read
+        n = settle()
+        t = time.time(); remote(1002, 2002, "working", 60, 100, local=("needs", "@6", "ask"))
+        got = wait_read(n, 3)
+        assert got is not None and got - t <= 0.9, "G: a local row moving to another window started no read in time"
+        n = settle()
+        t = time.time(); remote(1003, 2003, "working", 60, 100)
+        got = wait_read(n, 3)
+        assert got is not None and got - t <= 0.9, "G: a local row leaving the hub's list started no read in time"
+        # and another machine's state is still heard beside one
+        n = settle()
+        t = time.time(); remote(1004, 2004, "needs", 60, 100, local=("done", "@6", ""))
+        got = wait_read(n, 3)
+        assert got is not None and got - t <= 0.9, "G: a remote state beside a local row started no read in time"
+        print("G a local row: its state echoed by the hub — no read; its window, its leaving, a remote state beside it — a read")
     elif leg == "window":
         # F: a state nobody nudged for — the probe's to see
         time.sleep(max(0.0, t0 + 3.2 - time.time()))
@@ -266,7 +299,7 @@ PY
 
 FAIL=0
 pids=''
-for leg in quiet remote window nonudge slow0; do
+for leg in quiet remote local window nonudge slow0; do
   python3 "$W/lane.py" "$BIN" "$W" "$leg" > "$W/$leg.out" 2>&1 & pids="$pids $leg:$!"
 done
 for lp in $pids; do

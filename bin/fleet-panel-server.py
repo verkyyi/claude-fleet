@@ -46,7 +46,11 @@ the two things that say «a session's state moved» —
     a close touches it), by its mtime;
   * the hub cache global/remote_<fleet> (every machine's rows), less what moves
     without a state moving: its #ts line, a machine's last-seen second and each
-    row's context readings and token count — plus whether the hub reads lost —
+    row's context readings and token count — and less what this machine's own
+    rows say beyond «listed, in this window»: the list draws those off tmux, and
+    their state in the cache is the hub's echo of a change already read for (it
+    made every local change two reads, ~2 s apart) — plus whether the hub reads
+    lost —
 and, since not every writer of a window's state nudges (the reconciler's
 working → done, the session gate's needs), every FLEET_PANEL_SERVER_REFRESH at
 this fleet's windows themselves: ONE `tmux list-windows` of what a row shows
@@ -309,7 +313,10 @@ class Server:
         """global/remote_<fleet> as the list reads its STATES: every line but #ts,
         a #node line without its last-seen second, a row without its context
         readings (fields 21-25) and its tokens (29) — those move every round
-        with no state moving. Re-read only when the file's mtime moved."""
+        with no state moving — and of a row of this machine's own (local=1)
+        only its id and window: the hub hands every local change back a moment
+        after the nudge, and that echo read the whole list a second time for
+        nothing it draws. Re-read only when the file's mtime moved."""
         try:
             path = self.fv.dash_global() / ("remote_" + self.fleet)
             st = os.stat(str(path))
@@ -329,7 +336,15 @@ class Server:
                     if p[0] == b"#node":
                         del p[4:5]
                     elif p[0].startswith(b"wid:"):
-                        p = p[:20] + p[25:28] + p[29:]
+                        if len(p) > 10 and p[10] == b"1":
+                            # THIS machine's row (field 11): the list draws it
+                            # off its own tmux window, never off this line, so
+                            # only that it is listed (and in which window) is
+                            # a read — its state here is the echo of a change
+                            # the nudge / the probe already read the list for
+                            p = [p[0], b"1", p[11] if len(p) > 11 else b""]
+                        else:
+                            p = p[:20] + p[25:28] + p[29:]
                     h.update(b"\x1f".join(p) + b"\n")
         except OSError:
             self._remote = (None, "")
