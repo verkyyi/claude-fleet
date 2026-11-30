@@ -166,39 +166,157 @@ if [ -z "${FLEET_PARK_MEM_FREE+x}" ]; then
   FLEET_PARK_MEM_FREE=$(fleet_mem_probe 2>/dev/null | awk 'NF{print $2; exit}')
   export FLEET_PARK_MEM_FREE
 fi
-out=$(python3 "$BIN/fleet-cleanup-idle.py" --session "$FLEET_SESSION" \
-  --socket-name "$(fleet_socket "$FLEET_SESSION")" --park-only --limit "$limit" ${rest[@]+"${rest[@]}"})
+_sock=$(fleet_socket "$FLEET_SESSION")
+# idle_count <text> park|reap: the lines of <text> that open with one of that
+# kind's tokens → REPLY. What `printf | grep -c` answered, without its processes.
+idle_count() {
+  local l n=0
+  while IFS= read -r l; do
+    case "$2:$l" in
+      park:parked-web:*|reap:reaped-idle*|reap:reaped-task*|reap:cleaned:done-no-pr*) n=$((n + 1)) ;;
+    esac
+  done <<IDLE_COUNT_EOF
+$1
+IDLE_COUNT_EOF
+  REPLY=$n
+}
+# idle_norm <repo>: norm_repo of fleet-cleanup-idle.py (owner/name from a remote
+# URL or owner/name) → REPLY, no process.
+idle_norm() {
+  local v="${1:-}"
+  case "$v" in git@*:*) v=${v#git@*:} ;; esac
+  case "$v" in http://*/*|https://*/*) v=${v#*://}; v=${v#*/} ;; esac
+  case "$v" in *.git) v=${v%.git} ;; esac
+  while :; do case "$v" in */) v=${v%/} ;; *) break ;; esac; done
+  REPLY=$v
+}
+# One file a tick for the passes' @reap_why notes (stamp_why in fleet-cleanup-idle.py):
+# the parking pass writes the note it would stamp (`set|unset <window> [<note>]`), a
+# repo pass names each window it stamps itself (`own <window>`), and why_flush
+# applies the parking pass's note to the windows no repo pass named — so the two
+# no longer write each other's answer back every minute, and a window is left with
+# the note it was left with before. Emptied at the start: a killed tick's leftovers
+# are never applied to a later one.
+WHYF=''
+if [ "${FLEET_REAP_QUIET:-1}" != 0 ]; then
+  WHYF="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/reap-why.$FLEET_SESSION"
+  : 2>/dev/null > "$WHYF" || WHYF=''
+fi
+why_flush() {
+  [ -n "$WHYF" ] && [ -s "$WHYF" ] || return 0
+  local kind w v own=$'\n'
+  while IFS=$'\t' read -r kind w v; do
+    [ "$kind" = own ] && own="$own$w"$'\n'
+  done < "$WHYF"
+  while IFS=$'\t' read -r kind w v; do
+    case "$w" in @*[!0-9]*|@|'') continue ;; @[0-9]*) ;; *) continue ;; esac
+    case "$own" in *$'\n'"$w"$'\n'*) continue ;; esac
+    case "$kind" in
+      set) case "$v" in ''|*[!a-z0-9:-]*) continue ;; esac
+           tmux -L "$_sock" set-option -w -t "$w" @reap_why "$v" 2>/dev/null ;;
+      unset) tmux -L "$_sock" set-option -wu -t "$w" @reap_why 2>/dev/null ;;
+    esac
+  done < "$WHYF"
+  : > "$WHYF"
+}
+out=$(FLEET_REAP_WHY_FILE="$WHYF" python3 "$BIN/fleet-cleanup-idle.py" --session "$FLEET_SESSION" \
+  --socket-name "$_sock" --park-only --limit "$limit" ${rest[@]+"${rest[@]}"})
 rc=$?
 [ -z "$out" ] || printf '%s\n' "$out"
-[ "$rc" = 75 ] && exit 75
-limit=$(( limit - $(printf '%s\n' "$out" | grep -c '^parked-web:') ))
+[ "$rc" = 75 ] && { why_flush; exit 75; }
+idle_count "$out" park; limit=$(( limit - REPLY ))
 # Resolve every window's repo ONCE first — @repo is the only field the per-repo
 # pass reads. fleet_window_repo stamps it from the window's @worktree; a worktree
 # window it answers by the fleet's ONLY repo (a worktree with no origin) is
 # stamped here too, so adding a second repo later cannot orphan it (#1941).
-_sock=$(fleet_socket "$FLEET_SESSION")
-while IFS='|' read -r w wr wt; do   # '|', not a space: an empty @repo must not collapse
+#
+# The same read says which hosted repos HAVE a window (load round 5). A per-repo
+# pass closes only windows stamped with its repo, so the pass of a repo no window
+# carries has nothing of its own to decide — and a login hosting ten repos started
+# ten of them a minute. What every pass did whatever its repo — the no-repo
+# sessions, a dead park's heal, an error stop's line — the first pass that RAN
+# does — a pass that said `full` in the hand-off file: it looked at every window
+# as a whole pass (a repo with FLEET_CLEANUP=0 or no conf, a pass that stopped at
+# its --limit, a pass cut down to parking only because its main checkout is not a
+# git directory do not count). So: repo passes run as they always did until one
+# was full; after it a pass runs only for a repo some window carries, and leaves
+# the no-repo sessions alone (--skip-norepo). Skipped only on a reading that is
+# certain: an @repo this cannot compare byte for byte, an empty list, no hand-off
+# file, or FLEET_REAP_QUIET=0 → every pass, as before.
+#
+# A window stamped @norepo 1, or with no @worktree, is not asked at all:
+# fleet_window_repo answers nothing for the first and stamps nothing (its rule 2),
+# and what it answers for the second is thrown away below (only a worktree window
+# is stamped here) — yet asking was a subshell and a tmux for every no-repo
+# session, and a walk of every hosted repo's conf for `home`, every minute.
+skip_ok=1; have=$'\n'; stamped=0
+[ "${FLEET_REAP_QUIET:-1}" != 0 ] || skip_ok=0
+quiet=$skip_ok
+[ -n "$WHYF" ] || skip_ok=0
+# why_full: a repo pass of this tick said `full` — it looked at every window
+why_full() {
+  [ -n "$WHYF" ] && [ -s "$WHYF" ] || return 1
+  local kind
+  while IFS=$'\t' read -r kind _; do
+    [ "$kind" = full ] && return 0
+  done < "$WHYF"
+  return 1
+}
+WFMT='#{window_id}|#{@repo}|#{@norepo}|#{@worktree}'
+wins=$(tmux -L "$_sock" list-windows -t "$FLEET_SESSION" -F "$WFMT" 2>/dev/null)
+while IFS='|' read -r w wr wn wt; do   # '|', not a space: an empty @repo must not collapse
   [ -n "$w" ] && [ -z "$wr" ] || continue
+  [ "$quiet" = 1 ] && { [ "$wn" = 1 ] || [ -z "$wt" ]; } && continue
   r=$(fleet_window_repo "$FLEET_SESSION" "$w")
-  [ -n "$r" ] && [ -n "$wt" ] && tmux -L "$_sock" set-option -w -t "$w" @repo "$r" 2>/dev/null
+  [ -n "$r" ] && [ -n "$wt" ] && tmux -L "$_sock" set-option -w -t "$w" @repo "$r" 2>/dev/null && stamped=1
 done <<EOF
-$(tmux -L "$_sock" list-windows -t "$FLEET_SESSION" -F '#{window_id}|#{@repo}|#{@worktree}' 2>/dev/null)
+$wins
 EOF
+if [ "$skip_ok" = 1 ]; then
+  [ "$stamped" = 0 ] || wins=$(tmux -L "$_sock" list-windows -t "$FLEET_SESSION" -F "$WFMT" 2>/dev/null)
+  [ -n "$wins" ] || skip_ok=0
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    case "$l" in @[0-9]*\|*) ;; *) skip_ok=0; break ;; esac
+    wr=${l#*|}; wr=${wr%%|*}
+    case "$wr" in *[!A-Za-z0-9@:/._-]*) skip_ok=0; break ;; esac
+    idle_norm "$wr"; have="$have$REPLY"$'\n'
+  done <<EOF
+$wins
+EOF
+fi
+ran=0
 while IFS= read -r repo; do
   [ -n "$repo" ] || continue
   [ "$limit" -gt 0 ] || break
-  out=$( fleet_load_repo_conf "$FLEET_SESSION" "$repo" || exit 0
-    [ "${FLEET_CLEANUP:-1}" != 0 ] || exit 0
-    python3 "$BIN/fleet-cleanup-idle.py" --session "$FLEET_SESSION" \
-      --socket-name "$(fleet_socket "$FLEET_SESSION")" --main "${FLEET_MAIN:-}" \
+  later=()
+  if [ "$skip_ok" = 1 ] && [ "$ran" = 1 ]; then
+    later=(--skip-norepo)
+    case "$repo" in
+      *[!A-Za-z0-9@:/._-]*) ;;   # a name this cannot compare: its pass runs
+      *) idle_norm "$repo"
+         case "$have" in *$'\n'"$REPLY"$'\n'*) ;; *) continue ;; esac ;;
+    esac
+  fi
+  # 90 = no pass ran for this repo (its conf would not load, or its cleanup is off)
+  out=$( fleet_load_repo_conf "$FLEET_SESSION" "$repo" || exit 90
+    [ "${FLEET_CLEANUP:-1}" != 0 ] || exit 90
+    forge=()
+    if [ -n "${FLEET_FORGE:-}" ]; then
+      if [ "$FLEET_FORGE" = none ]; then forge=(--forge none); else forge=(--forge github); fi
+    fi
+    FLEET_REAP_WHY_FILE="$WHYF" python3 "$BIN/fleet-cleanup-idle.py" --session "$FLEET_SESSION" \
+      --socket-name "$_sock" --main "${FLEET_MAIN:-}" \
       --repo "$repo" --base "${FLEET_BASE_BRANCH:-master}" --window-repo --skip-park \
-      ${FLEET_FORGE:+--forge "$( [ "$FLEET_FORGE" = none ] && echo none || echo github )"} \
+      ${forge[@]+"${forge[@]}"} ${later[@]+"${later[@]}"} \
       --limit "$limit" ${rest[@]+"${rest[@]}"} )
   rc=$?
   [ -z "$out" ] || printf '%s\n' "$out"
-  [ "$rc" = 75 ] && exit 75
-  limit=$(( limit - $(printf '%s\n' "$out" | grep -cE '^(reaped-idle|reaped-task|cleaned:done-no-pr)') ))
+  [ "$rc" = 75 ] && { why_flush; exit 75; }
+  [ "$rc" = 0 ] && why_full && ran=1
+  idle_count "$out" reap; limit=$(( limit - REPLY ))
 done <<EOF
 $(fleet_repos "$FLEET_SESSION")
 EOF
+why_flush
 exit 0
