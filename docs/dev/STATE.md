@@ -1100,7 +1100,7 @@ three positions, read from the login's own `$FLEET_CONF_DIR/fleet.conf`:
 
 | hold | setting · cap | skipped while unchanged |
 |---|---|---|
-| the reopen judge | `FLEET_CFG_RESTART_JUDGED` · `FLEET_CFG_RESTART_JUDGED_SECS` (3600) | `fleet_cfg_restart_why` for a session reopened today that carries no `@loop` (`bin/fleet-cfg-restart.sh`, whose header lists every keyed input and every case it refuses) |
+| the reopen judge | `FLEET_CFG_RESTART_JUDGED` · `FLEET_CFG_RESTART_JUDGED_SECS` (3600) | `fleet_cfg_restart_why` for a finished session with no `@loop` that the tick cannot reopen whatever the judge says — the day ledger holds it, it was handed over within the idle span, or the tick's reopens are used up — task sessions included once their record's code is written down (`bin/fleet-cfg-restart.sh`, whose header lists every keyed input and every case it refuses) |
 | a session whose work is over | `FLEET_CFG_RESTART_REAPED` · `FLEET_CFG_RESTART_REAPED_SECS` (3600) | `fleet_cfg_restart_why` for a finished session it answers `reap` for through `fleet_cfg_work_over` — its ID's result on this machine, or its task record closed — day ledger or not, Claude or Codex. One thing is not keyed: a record the hub re-opens with nothing local to say so, seen at the cap (`bin/fleet-cfg-restart.sh`'s header) |
 | the ledger watch | `FLEET_LEDGER_WATCH_HELD` · `FLEET_LEDGER_WATCH_HELD_SECS` (600) | the per-window work of a pass whose window table, repo stamps and snapshot are what the last full pass read and wrote (`bin/fleet-ledger-watch.sh`) |
 
@@ -1108,7 +1108,11 @@ What a hold keeps, per login:
 
 - `global/<tick>.held-report` — eight lines, rewritten by one rename at most once
   a tick: `would_skip` · `did_work` · `skipped` · `ran` · `first` · `last` ·
-  `last_did_work <epoch> <window>` · `release <install dir name>`. The totals
+  `last_did_work <epoch> <window>` · `release <install dir name>`. The reopen
+  tick's two files go on with `refused.<reason> <n>` lines: for every judgement
+  that was not a skip, the first thing that stopped the hold (`open`, `task`,
+  `no-prior`, `changed`, `verdict`, `transcript`, `cap`, … — the list is in the
+  script's header), so «why is `would_skip` 0» is answered by the file. The totals
   are never reset, not by a release either (`<tick>` is `cfg-restart` /
   `cfg-restart-reaped` / `ledger-watch`).
 - `logs/held-report.log` — one line only when a would-skip did work:

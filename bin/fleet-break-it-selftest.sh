@@ -2609,7 +2609,10 @@ drill_judge_hold_skips_changed() {
     'dropped from the proof, report: the wrong would-skip is counted' \
     'L: fleet_cfg_restart_why calls something new' \
     'Z: with the setting 0 the tick left' \
-    'K: a tick cut by TERM' || return 1
+    'K: a tick cut by TERM' \
+    'T: tick 2 — three skips' \
+    'taken for true, report: the wrong would-skip is counted' \
+    'T: report — every judgement is a would-skip or a refusal with its reason' || return 1
   suite_holds fleet-held-lib-selftest.sh \
     'B: the eight lines, in order' \
     'B: a rollover keeps every total and moves the release line' \

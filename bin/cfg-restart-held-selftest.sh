@@ -33,6 +33,12 @@
 #   C. conf — the setting is the login's own: read from $FLEET_CONF_DIR/fleet.conf.
 #   K. boxed — a tick cut by its time box (TERM to the group, as fleet_timebox in
 #      bin/fleet-reconcile-tick.sh does) still writes what it counted.
+#   T. tasks — the three reasons a tick cannot reopen a window, on finished TASK
+#      sessions with an open record (the day ledger holds it · handed over less
+#      than the idle span ago · this tick's reopens used up), --quiet ticks, old
+#      road · hold · report: skipped, and everything left as the old road leaves
+#      it but the record reads the hold does not make; the counter file says why
+#      each judgement that was not skipped was not (refused.<reason>).
 #   M. mutations — report must be able to catch a WRONG hold. Three copies of the
 #      tick, each with one input dropped from the proof (the transcript's age · the
 #      session id · the person mid-step), each on a fixture where that input moved:
@@ -152,9 +158,16 @@ tick() {
   local t=$1 bin=$2 mode=$3 d; shift 3; d=$(D "$t")
   : > "$d/tmux.calls"
   inx "$t" env FLEET_CFG_RESTART_MAX=2 ${mode:+FLEET_CFG_RESTART_JUDGED=$mode} "$@" \
-    perl -e 'alarm shift; exec @ARGV' "$TICK_SECS" bash "$bin/fleet-cfg-restart.sh" -- "$S" > "$d/out" 2>&1
+    perl -e 'alarm shift; exec @ARGV' "$TICK_SECS" bash "$bin/fleet-cfg-restart.sh" ${TICK_QUIET:+--quiet} -- "$S" > "$d/out" 2>&1
   printf '%s\n' "$?" > "$d/rc"
 }
+TICK_QUIET=''
+# coded <tag> <T>… — the login has these records' codes written down (ids/task-codes.tsv)
+coded() {
+  local d t; d="$(D "$1")/conf/ids"; shift; mkdir -p "$d"
+  for t in "$@"; do printf '%s\tK%s\t\n' "$t" "${t#T}" >> "$d/task-codes.tsv"; done
+}
+reads() { wc -l < "$(D "$1")/closed.log" | tr -d ' '; }
 # judged <tag> → the windows the judge was asked about in the last tick, by its own
 # first read (the one line that names @reap_due), sorted
 judged() {
@@ -179,7 +192,7 @@ capture() {
     grep -Ev '^(list-windows|display-message|show-options|has-session|list-panes|list-clients|list-sessions|show-environment) ' "$d/tmux.calls"
     printf '== migrate\n'; LC_ALL=C sort "$d/migrate.log"
     printf '== gh\n'; cat "$d/gh.log"
-    printf '== task record\n'; cat "$d/closed.log"
+    [ -n "${CAP_NO_RECORD:-}" ] || { printf '== task record\n'; cat "$d/closed.log"; }
   } 2>&1 | sed -E "s#$d#ROOT#g; s/[0-9]{9,}/N/g; s/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z/ISO/g"
 }
 settle() { sleep 0.6; }   # a reopen's fake migrate runs detached (tmux run-shell -b)
@@ -269,7 +282,10 @@ st_ok "D: tick 3 — twelve windows, one changed input each: none skipped, each 
 # 4. nothing changed again: the windows whose judge wrote nothing at tick 3 are held again
 round "tick 4 (nothing changed)"
 need_held "tick 4" u1 u2 u3 turn
-need_judged "tick 4" human task issue nosid tgone day gone
+need_judged "tick 4" human task issue nosid tgone
+# (`day` and `gone` were reopened at tick 3 and are booked again: the judgement of
+# tick 1 still stands for them — nothing it rested on has moved)
+need_held "tick 4" day gone
 # 5. the expected version moves: every hold is void
 for t in O N R; do printf 'claude aaaaaaaaaaaa fleet=1\ncodex cccccccccccc fleet=1\nver v3\n' > "$(D "$t")/conf/global/agent-cfg.expected"; done
 round "tick 5 (the expected version changed)"
@@ -293,7 +309,7 @@ for t in N R; do
   printf 'extra\n' >> "$h/$S.$(fid 3).note"                                   # more than the judge wrote
   rm -f "$h/$S.$(fid 4).key"                                                  # missing
   sed "s/^at .*/at $((NOW + 99999))/" "$h/$S.$(fid 9).key" > "$h/x" && mv "$h/x" "$h/$S.$(fid 9).key"       # judged in the future
-  sed 's/^until .*/until 1/' "$h/$S.$(fid 10).key" > "$h/x" && mv "$h/x" "$h/$S.$(fid 10).key"              # another day hold
+  printf 'skip none\ntranscript /x\nend\nsomething else\n' > "$h/$S.$(fid 10).note"                           # not the tick's word under the judge's
 done
 round "tick 7 (six hold files damaged)"
 need_judged "tick 7" u1 u2 u3 turn day gone
@@ -360,7 +376,7 @@ mutant() {
   bash -n "$WORK/mut-$nm/bin/fleet-cfg-restart.sh" || st_fail "M: the mutation «${nm}» is not a script any more"
 }
 # shellcheck disable=SC2016  # sed patterns over the script's own text
-mutant age 's|^  \[ -f "\$p" \] && \[ "\$HKF" -nt "\$p" \]$|  [ -f "$p" ]|'
+mutant age 's|^  \[ -f "\$p" \] && \[ "\$HKF" -nt "\$p" \] \|\| { HWHY=transcript; return 1; }$|  [ -f "$p" ] \|\| return 1|'
 # shellcheck disable=SC2016
 mutant sid 's/|\$sid|\${s_hw\[i\]}|/|${s_hw[i]}|/'
 # shellcheck disable=SC2016
@@ -383,7 +399,8 @@ for m in age sid person; do
   for run in "report mut-$m" "1 mut-$m" "report true" "1 true"; do
     mode=${run% *}; tree=${run#* }; t="M$m${mode%eport}${tree%%-*}"
     case "$tree" in true) mbin="$WORK/rel2/bin" ;; *) mbin="$WORK/$tree/bin" ;; esac
-    fx "$t" m1 m2
+    fx "$t" m1 m2; coded "$t" T41 T42      # two TASK sessions, their records open
+    T "$t" set-option -w -t "$(wid "$t" m1)" @task T41; T "$t" set-option -w -t "$(wid "$t" m2)" @task T42
     tick "$t" "$mbin" "$mode"; move "$t" "$m"; tick "$t" "$mbin" "$mode"
     case "$run" in
       "report mut-"*)
@@ -404,7 +421,102 @@ for m in age sid person; do
     "$REAL_TMUX" -S "$(D "$t")/sock" kill-server 2>/dev/null
   done
 done
-st_ok "M: three wrong holds (the transcript's age · the session id · the person mid-step): report counts each and names what was written; the true tick never skips them"
+st_ok "M: three wrong holds on task windows (the transcript's age · the session id · the person mid-step): report counts each and names what was written; the true tick never skips them"
+
+# …and the two reasons a tick cannot reopen that are read off a clock and a count: a
+# hold that takes «tried lately» or «the quota is used» for true when it is not
+# skips a window the tick would have REOPENED.
+# shellcheck disable=SC2016
+mutant tried 's/if \[ \$(( NOW - ts )) -lt "\$IDLE" \]; then HCANT=tried/if :; then HCANT=tried/'
+# shellcheck disable=SC2016
+mutant quota 's/\[ "\$picked" -ge "\$MAX" \]; then HCANT=quota/[ 1 = 1 ]; then HCANT=quota/'
+TICK_QUIET=1
+for m in tried quota; do
+  for run in "report mut-$m" "1 mut-$m" "report true"; do
+    mode=${run% *}; tree=${run#* }; t="N$m${mode%eport}${tree%%-*}"
+    case "$tree" in true) mbin="$WORK/rel2/bin" ;; *) mbin="$WORK/$tree/bin" ;; esac
+    fx "$t" m1; coded "$t" T41; : > "$(D "$t")/conf/global/cfg-restart.ledger"      # a task session, not reopened today
+    T "$t" set-option -w -t "$(wid "$t" m1)" @task T41
+    case "$m" in
+      tried) T "$t" set-option -w -t "$(wid "$t" m1)" @cfg_restart_ts "$(date +%s)"
+             tick "$t" "$mbin" "$mode"
+             T "$t" set-option -w -t "$(wid "$t" m1)" @cfg_restart_ts "$OLD"       # the idle span is over
+             tick "$t" "$mbin" "$mode" ;;
+      quota) tick "$t" "$mbin" "$mode" FLEET_CFG_RESTART_MAX=0
+             tick "$t" "$mbin" "$mode" FLEET_CFG_RESTART_MAX=1 ;;                  # now there is room for one
+    esac
+    settle
+    case "$run" in
+      "report mut-"*)
+        st_eq "M: «${m}» taken for true, report: the wrong would-skip is counted" 1 "$(counter "$t" did_work)"
+        st_eq "M: «${m}» …and named: the tick went on to reopen the window" \
+          "tick=cfg-restart window=$(wid "$t" m1) what=reopen" "$(sed -E 's/^[0-9]+ //' "$(D "$t")/conf/logs/held-report.log")"
+        st_has "M: «${m}» …which report still let it do" "$(cat "$(D "$t")/migrate.log")" "--alert $(wid "$t" m1)" ;;
+      "1 mut-"*)
+        st_eq "M: «${m}» taken for true, at 1: the reopen is really lost" "" "$(cat "$(D "$t")/migrate.log")" ;;
+      "report true")
+        st_eq "M: «${m}» over, the true tick, report: not a would-skip, nothing counted" "0 0" "$(counter "$t" would_skip) $(counter "$t" did_work)"
+        st_has "M: «${m}» …and the window is reopened" "$(cat "$(D "$t")/migrate.log")" "--alert $(wid "$t" m1)" ;;
+    esac
+    "$REAL_TMUX" -S "$(D "$t")/sock" kill-server 2>/dev/null
+  done
+done
+TICK_QUIET=''
+st_ok "M: «tried lately» and «the quota is used» taken for true when they are not: report counts the lost reopen"
+
+# --- T. the three classes on task windows: old road · hold · report ---------------------------
+# What production is made of: finished TASK sessions with an OPEN record. (a) the day
+# ledger holds it · (b) it was handed over less than the idle span ago · (c) this
+# tick's one reopen is already used. A --quiet tick, as fleet-reconcile-tick.sh runs it.
+TICK_QUIET=1; CAP_NO_RECORD=1
+for t in O2 N2 R2; do
+  fx "$t" ta tb tc1 tc2 tc3 tn; coded "$t" T51 T52 T53 T54 T55
+  n=0; for w in ta tb tc1 tc2 tc3 tn; do n=$((n + 1)); T "$t" set-option -w -t "$(wid "$t" "$w")" @task "T$((50 + n))"; done
+  printf '%s %s\n' "$NOW" "$(fid 1)" > "$(D "$t")/conf/global/cfg-restart.ledger"       # only `ta` was reopened today
+  T "$t" set-option -w -t "$(wid "$t" tb)" @cfg_restart_ts "$(date +%s)"                # `tb` was handed over just now
+  T "$t" set-option -w -t "$(wid "$t" tn)" @cfg_restart_ts "$(date +%s)"                # `tn` too — its record's code is not written down
+done
+tround() {   # <what> — the same quiet tick on all three, one reopen a tick
+  local what=$1 t
+  for t in O2 N2 R2; do : > "$(D "$t")/closed.log"; done
+  tick O2 "$OLD_BIN" '' FLEET_CFG_RESTART_MAX=1 & tick N2 "$WORK/rel2/bin" 1 FLEET_CFG_RESTART_MAX=1 & tick R2 "$WORK/rel2/bin" report FLEET_CFG_RESTART_MAX=1 & wait
+  settle
+  same "$what" O2 N2 R2
+  st_eq "T: $what — report judged exactly the windows the old road judged" "$(judged O2)" "$(judged R2)"
+  st_eq "T: $what — report would have skipped exactly what the hold has skipped so far" "$(counter N2 skipped)" "$(counter R2 would_skip)"
+  st_eq "T: $what — report: no would-skip did work" 0 "$(counter R2 did_work)"
+}
+tj() { case " $(judged N2) " in *" $(wid N2 "$1") "*) return 0 ;; esac; return 1; }
+tround "tick 1"
+st_eq "T: tick 1 — all six judged, the first reopenable one reopened" "6 --cfg-stale --session $S --alert $(wid N2 tc1)" "$(judged N2 | wc -w | tr -d ' ') $(cat "$(D N2)/migrate.log")"
+tround "tick 2"
+for w in ta tb tc3; do ! tj "$w" || st_fail "T: tick 2 — «${w}» was judged again (a: the day ledger · b: tried lately · c: the quota used by tc2)"; done
+for w in tc1 tc2 tn; do tj "$w" || st_fail "T: tick 2 — «${w}» was not judged (tc1: no judgement to rest on yet · tc2: it is the one that can be reopened · tn: its code is not written down)"; done
+st_eq "T: tick 2 — three skips" 3 "$(counter N2 skipped)"
+st_eq "T: tick 2 — the old road read the hub for six records, the hold for three" "6 3" "$(reads O2) $(reads N2)"
+st_has "T: tick 2 — the reopen went to the next in line, as on the old road" "$(cat "$(D N2)/migrate.log")" "--alert $(wid N2 tc2)"
+tround "tick 3"
+for w in ta tb tc1; do ! tj "$w" || st_fail "T: tick 3 — «${w}» was judged again"; done
+tj tc3 || st_fail "T: tick 3 — tc3's turn came and it was not judged"
+st_has "T: tick 3 — and it is reopened" "$(cat "$(D N2)/migrate.log")" "--alert $(wid N2 tc3)"
+# one input moves on the day-held task window: judged, and left as the old road leaves it
+for t in O2 N2 R2; do cat "$WORK/pending.jsonl" >> "$(D "$t")/projects/p/$(sid 1).jsonl"; done
+tround "tick 4 (the task window's transcript written to)"
+tj ta || st_fail "T: tick 4 — the day-held task window's transcript was written to and it was not judged"
+st_has "T: tick 4 — its Loop is marked" "$(T N2 show-options -w -t "$(wid N2 ta)")" "@loop \"kind=wakeup"
+# what a person reading the host sees
+rf() { sed -n "s/^refused\\.$2 //p" "$(D "$1")/conf/global/cfg-restart.held-report"; }
+st_has "T: the hold file says which class — the judge's word under its own lines" "$(cat "$(D N2)/conf/global/cfg-restart.held.rel2/$S.$(fid 2).note")" "verdict reopen"
+st_has "T: …and why the tick could not reopen it" "$(cat "$(D N2)/conf/global/cfg-restart.held.rel2/$S.$(fid 2).key")" " tried"
+[ "$(rf N2 task)" -ge 3 ] 2>/dev/null || st_fail "T: the counter file does not say «refused.task» for the record whose code is not written down ($(grep refused "$(D N2)/conf/global/cfg-restart.held-report" | tr '\n' ' '))"
+[ "$(rf N2 open)" -ge 3 ] 2>/dev/null || st_fail "T: the counter file does not say «refused.open» for the windows that could be reopened"
+[ "$(rf N2 no-prior)" -ge 3 ] 2>/dev/null || st_fail "T: the counter file does not say «refused.no-prior» for first judgements"
+sum=0; for v in $(sed -n 's/^refused\.[a-z-]* //p' "$(D R2)/conf/global/cfg-restart.held-report"); do sum=$((sum + v)); done
+st_eq "T: report — every judgement is a would-skip or a refusal with its reason" "$(counter R2 ran)" "$(( sum + $(counter R2 would_skip) ))"
+TICK_QUIET=''; CAP_NO_RECORD=''
+printf 'task windows: 4 quiet ticks; the hold skipped %s judgements (%s judged — why not skipped: %s)\n' "$(counter N2 skipped)" "$(counter N2 ran)" \
+  "$(sed -n 's/^refused\.//p' "$(D N2)/conf/global/cfg-restart.held-report" | tr '\n' ' ')"
+st_ok "T: task windows with an open record — the day ledger, tried lately, the quota used: skipped; everything left as the old road leaves it"
 
 # --- L. lint: what the judge calls is pinned -------------------------------------------
 calls=$(awk '/^fleet_cfg_restart_why\(\) \{/ { on = 1 } on { print } on && /^}/ { exit }' "$BIN/fleet-lib.sh" \
