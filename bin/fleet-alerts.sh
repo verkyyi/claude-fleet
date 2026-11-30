@@ -66,8 +66,13 @@
 # Sourced (fleet-topbar.py does, every 5s per client) it only defines functions;
 # the caller must already have usage-lib.sh + fleet-daemon-lib.sh loaded.
 
-case "${BASH_SOURCE[0]}" in */*) _FA_BIN="${BASH_SOURCE[0]%/*}" ;; *) _FA_BIN=. ;; esac
-_FA_BIN="$(cd "${_FA_BIN:-/}" && pwd)"
+# its own directory with no process when the path it was run or sourced by is
+# already what `cd … && pwd` prints — absolute, no `//`, `/./`, `/../`
+_FA_BIN=${BASH_SOURCE[0]%/*}; case "$_FA_BIN/" in */./*|*/../*|*//*) _FA_BIN= ;; /*) [ -d "$_FA_BIN" ] || _FA_BIN= ;; *) _FA_BIN= ;; esac
+if [ -z "$_FA_BIN" ]; then
+  case "${BASH_SOURCE[0]}" in */*) _FA_BIN="${BASH_SOURCE[0]%/*}" ;; *) _FA_BIN=. ;; esac
+  _FA_BIN="$(cd "${_FA_BIN:-/}" && pwd)"
+fi
 
 _FA_RE='^\{"id":"([^"]*)","severity":"([^"]*)","subject":"([^"]*)","condition":"([^"]*)","value":"([^"]*)","since":([0-9]+),"action":"([^"]*)","healed_at":([0-9]+),"target":"([^"]*)","detail":"([^"]*)"\}$'
 

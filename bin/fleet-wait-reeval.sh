@@ -52,7 +52,10 @@
 # probes; every other one IS fleet_window_reeval. Nothing is logged or counted (the
 # function was called bare before too). Ends when stdin closes.
 set -uo pipefail
-BIN=$(cd "$(dirname "$0")" && pwd)
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the tick and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN=$(cd "$(dirname "$0")" && pwd)
 . "$BIN/fleet-lib.sh"
 
 DRY='' QUIET='' WIN='' PARENT_OF='' MARKS='' SERVE=''

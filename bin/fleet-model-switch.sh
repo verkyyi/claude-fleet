@@ -115,7 +115,10 @@
 # subscription path must take over).
 # Exit 0 (per-window outcomes are printed); 2 = usage.
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the tick and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
 # shellcheck source=/dev/null

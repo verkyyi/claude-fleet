@@ -286,7 +286,7 @@ for w in $(T list-windows -t "=$S" -F '#{window_id} #{window_name}' | awk '$2 ~ 
 if st_proc_count 5 env FLEET_CFG_RESTART_MIGRATE="$FAKE" bash "$TICK" --quiet -- "$S"; then
   printf 'budget: one quiet tick over 40 stale windows is %s processes, subshells included\n' "$ST_PROCS"
   if st_proc_quiet; then
-    [ "$ST_PROCS" -le 30 ] || st_fail "C: one quiet tick is $ST_PROCS processes (budget 30)"
+    [ "$ST_PROCS" -le 20 ] || st_fail "C: one quiet tick is $ST_PROCS processes (budget 20)"
   else
     printf 'note C: the host is busy — the count is reported, not asserted\n'
   fi

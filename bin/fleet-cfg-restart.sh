@@ -94,8 +94,10 @@
 # No session = every live fleet (fleet_sockets). Always exits 0 except on a usage
 # error (2).
 set -uo pipefail
-case "$0" in */*) BIN=${0%/*} ;; *) BIN=. ;; esac
-BIN=$(cd "$BIN" && pwd)
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the tick and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || { case "$0" in */*) BIN=${0%/*} ;; *) BIN=. ;; esac; BIN=$(cd "$BIN" && pwd); }
 . "$BIN/fleet-lib.sh"
 
 DRY='' QUIET='' MODE=tick

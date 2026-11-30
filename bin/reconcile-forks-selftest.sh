@@ -33,7 +33,7 @@
 #                own gate would let it do something.
 #   D. budget  — true process counts (asserted only on a quiet host, reported
 #                otherwise): one alert write ≤ 40 (it was 239); a whole tick over 4
-#                windows ≤ 200 (457) and over 34 no more than 30 above it (the 30
+#                windows ≤ 150 (457) and over 34 no more than 30 above it (the 30
 #                more used to cost ~2000: a third of them carry a Loop mark).
 #
 # Real tmux on an isolated socket for C and D. Exit 0 = pass.
@@ -339,7 +339,7 @@ printf 'budget: processes, subshells included — one alert write %s; a whole ti
   "${a_n:-?}" "${t_small:-?}" "${t_big:-?}"
 if [ -n "$a_n" ] && [ -n "$t_small" ] && [ -n "$t_big" ] && st_proc_quiet; then
   [ "$a_n" -le 40 ] || st_miss "D: one alert write is $a_n processes (budget 40)"
-  [ "$t_small" -le 200 ] || st_miss "D: a quiet tick over 4 windows is $t_small processes (budget 200)"
+  [ "$t_small" -le 150 ] || st_miss "D: a quiet tick over 4 windows is $t_small processes (budget 150)"
   [ "$t_big" -le $((t_small + 30)) ] || st_miss "D: 30 more quiet windows added $((t_big - t_small)) processes to a tick (budget 30): a process a window is back"
   CHECKS=$((CHECKS + 3))
   st_ok "D: the budgets hold"

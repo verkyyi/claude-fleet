@@ -33,7 +33,10 @@
 # the stamps are read by the shell, and the clock is the job lock's.
 # bin/reconcile-forks-selftest.sh holds the count per child.
 set -uo pipefail
-BIN=$(cd "$(dirname "$0")" && pwd)
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the tick and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN=$(cd "$(dirname "$0")" && pwd)
 . "$BIN/fleet-job-lib.sh" || exit 1
 fleet_job_guard reconcile "$@"
 . "$BIN/fleet-lib.sh"
