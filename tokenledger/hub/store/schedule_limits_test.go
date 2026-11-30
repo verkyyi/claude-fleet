@@ -8,19 +8,19 @@ import (
 )
 
 // Task PVG9: the operator may raise one owner's limits; everyone else keeps
-// the documented 10 / 24 / 30.
+// the documented 10 / 24 / 30, one running at a time.
 func TestScheduleOverridesParse(t *testing.T) {
-	if DefaultScheduleLimits != (ScheduleLimits{Tasks: 10, DailySlots: 24, DailyStarts: 30}) {
+	if DefaultScheduleLimits != (ScheduleLimits{Tasks: 10, DailySlots: 24, DailyStarts: 30, Concurrent: 1}) {
 		t.Fatalf("defaults changed: %+v", DefaultScheduleLimits)
 	}
-	o, e := ParseScheduleOverrides(`{"gh:1":{"tasks":20,"daily_slots":72,"daily_starts":60},"p:x":{"tasks":12}}`)
+	o, e := ParseScheduleOverrides(`{"gh:1":{"tasks":20,"daily_slots":72,"daily_starts":60,"concurrent":3},"p:x":{"tasks":12}}`)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if got := o.For("gh:1"); got != (ScheduleLimits{20, 72, 60}) {
+	if got := o.For("gh:1"); got != (ScheduleLimits{20, 72, 60, 3}) {
 		t.Fatalf("override: %+v", got)
 	}
-	if got := o.For("p:x"); got != (ScheduleLimits{12, 24, 30}) {
+	if got := o.For("p:x"); got != (ScheduleLimits{12, 24, 30, 1}) {
 		t.Fatalf("partial override keeps the rest: %+v", got)
 	}
 	if got := o.For("gh:2"); got != DefaultScheduleLimits {
@@ -37,6 +37,7 @@ func TestScheduleOverridesParse(t *testing.T) {
 		`{"gh:1":{"tasks":0}}`, `{"gh:1":{"tasks":-3}}`, `{"gh:1":{"daily_slots":100000}}`,
 		`{"gh:1":{"daily_starts":501}}`, `{"gh:1":{"task":20}}`, `{"gh:1":{"tasks":"20"}}`,
 		`{"":{"tasks":20}}`, `{" gh:1":{"tasks":20}}`, `{"gh:1":{"tasks":20},"gh:2":{"tasks":0}}`,
+		`{"gh:1":{"concurrent":0}}`, `{"gh:1":{"concurrent":9}}`,
 	} {
 		if o, e := ParseScheduleOverrides(bad); e == nil {
 			t.Fatalf("%s accepted: %+v", bad, o)
@@ -122,5 +123,50 @@ func TestScheduleOverrideCountSlotsAndStarts(t *testing.T) {
 	// The row carries the slots it holds.
 	if row, _ := s.Schedule("olga", "schedule-olga-h"); row.Slots != 24 {
 		t.Fatal("slots", row.Slots)
+	}
+}
+
+// An owner's runs at once: one by default, the override's number for a named
+// owner; one schedule never has two runs at once.
+func TestScheduleOverrideConcurrent(t *testing.T) {
+	s := newStore(t)
+	now := time.Now()
+	two := ScheduleLimits{Tasks: 10, DailySlots: 24, DailyStarts: 30, Concurrent: 2}
+	three := ScheduleLimits{Tasks: 10, DailySlots: 24, DailyStarts: 30, Concurrent: 3}
+	if (ScheduleLimits{}).MaxRunning() != 1 || two.MaxRunning() != 2 {
+		t.Fatal("limits built without a number run one at a time")
+	}
+	for _, id := range []string{"schedule-carol-1", "schedule-carol-2", "schedule-carol-3"} {
+		row, e := s.SaveSchedule("carol", id, id, scheduleFixture(id), 0, now)
+		if e != nil {
+			t.Fatal(id, e)
+		}
+		_ = s.ScheduleSynced(row, "synced", "", "{}")
+	}
+	admit := func(lim ScheduleLimits, id, slot string) (ScheduleRun, error) {
+		_ = s.ScheduleManual("carol", id, slot, now)
+		return s.AdmitScheduleWithin(lim, "carol", "node-a", id, slot, 1, 1, true, now)
+	}
+	first, e := admit(DefaultScheduleLimits, "schedule-carol-1", "manual-carol-a")
+	if e != nil {
+		t.Fatal("first run", e)
+	}
+	if _, e := admit(DefaultScheduleLimits, "schedule-carol-2", "manual-carol-b"); !errors.Is(e, ErrScheduleLimit) {
+		t.Fatal("default owner's second run at once", e)
+	}
+	if _, e := admit(two, "schedule-carol-2", "manual-carol-b"); e != nil {
+		t.Fatal("override second run at once", e)
+	}
+	if _, e := admit(two, "schedule-carol-3", "manual-carol-c"); !errors.Is(e, ErrScheduleLimit) {
+		t.Fatal("override still capped at two at once", e)
+	}
+	if _, e := admit(three, "schedule-carol-1", "manual-carol-d"); !errors.Is(e, ErrScheduleLimit) {
+		t.Fatal("one schedule ran twice at once", e)
+	}
+	if _, e := s.FinishSchedule("carol", "node-a", first.ID, "succeeded", "done", "", "fid", now); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := admit(two, "schedule-carol-3", "manual-carol-c"); e != nil {
+		t.Fatal("a finished run frees its place", e)
 	}
 }

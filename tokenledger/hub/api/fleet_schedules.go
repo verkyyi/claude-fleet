@@ -186,7 +186,7 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 		unread, _ := s.Store.ScheduleUnread(owner)
 		lim := s.scheduleLimitsFor(owner)
 		resp := map[string]any{"schedules": out, "unread": unread, "used": used,
-			"limits": map[string]int{"tasks": lim.Tasks, "daily_slots": lim.DailySlots, "daily_starts": lim.DailyStarts, "concurrent": 1}}
+			"limits": map[string]int{"tasks": lim.Tasks, "daily_slots": lim.DailySlots, "daily_starts": lim.DailyStarts, "concurrent": lim.MaxRunning()}}
 		if ep != nil {
 			resp["others"] = others
 		}

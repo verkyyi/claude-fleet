@@ -28,7 +28,7 @@ func TestScheduleLimitsOverridePerOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.srv.ScheduleLimits = store.ScheduleOverrides{pAlice: {Tasks: 12, DailySlots: 72, DailyStarts: 31}}
+	h.srv.ScheduleLimits = store.ScheduleOverrides{pAlice: {Tasks: 12, DailySlots: 72, DailyStarts: 31, Concurrent: 3}}
 	now := time.Now()
 	spec := func(id, at, cron string) schedule.Spec {
 		return schedule.Spec{ID: id, Revision: 1, Name: id, Prompt: "secret prompt", At: at, Cron: cron, Timezone: "Asia/Shanghai", Enabled: true}
@@ -73,7 +73,7 @@ func TestScheduleLimitsOverridePerOwner(t *testing.T) {
 	// login's as a compact read-only row (no prompt).
 	w := node("GET", NodeSchedulesPath, "")
 	b := decode(w)
-	if fmt.Sprint(b.Limits) != fmt.Sprint(map[string]int{"tasks": 12, "daily_slots": 72, "daily_starts": 31, "concurrent": 1}) {
+	if fmt.Sprint(b.Limits) != fmt.Sprint(map[string]int{"tasks": 12, "daily_slots": 72, "daily_starts": 31, "concurrent": 3}) {
 		t.Fatal("limits", b.Limits)
 	}
 	if len(b.Schedules) != 1 || b.Others == nil || len(*b.Others) != 1 {

@@ -240,7 +240,7 @@ func fleetEnabled() bool {
 }
 
 // scheduleLimitsFromEnv reads CCQUOTA_FLEET_SCHEDULE_LIMITS (task PVG9):
-// {"<principal>":{"tasks":N,"daily_slots":N,"daily_starts":N}}. Unset is no
+// {"<principal>":{"tasks":N,"daily_slots":N,"daily_starts":N,"concurrent":N}}. Unset is no
 // overrides. A value that does not parse, or names a number out of range, is
 // logged and dropped as a whole — the hub still starts, on the defaults.
 func scheduleLimitsFromEnv(getenv func(string) string) store.ScheduleOverrides {
