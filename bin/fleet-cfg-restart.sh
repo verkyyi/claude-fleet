@@ -79,14 +79,25 @@
 # FLEET_CFG_RESTART_PREFILTER=0 judges every stale window again (the rollback).
 #
 # THE HOLD ON THE JUDGE (FLEET_CFG_RESTART_JUDGED: 0 off, the default · report · 1;
-# bin/fleet-held-lib.sh). What is left after the pre-filter is the session reopened
-# today that carries no @loop: it cannot be reopened this tick, yet it is judged
-# every tick, ~50 processes each time, because the judge may write a missing @loop
-# back from its transcript. A tick (never --list) may skip that judgement when it
-# can show, with no process, that the judge would again write nothing:
+# bin/fleet-held-lib.sh). What is left after the pre-filter is the finished session
+# with no @loop that THIS TICK CANNOT REOPEN whatever the judge says — and is judged
+# all the same, ~50 processes and for a task a request to the hub, because the judge
+# may write a missing @loop back from its transcript. Three reasons a tick cannot
+# reopen, each read fresh every tick, never remembered:
+#   day    the day ledger books the session's identity (never a broken one);
+#   tried  it was handed to fleet-migrate.sh less than the idle span ago
+#          (@cfg_restart_ts) — a reopen that was picked and has not happened;
+#   quota  this tick's reopens are used up (FLEET_CFG_RESTART_MAX: after a release
+#          every candidate is judged every tick until its turn) — only on a --quiet
+#          run under `auto`: otherwise the tick prints a `later:` line for a window
+#          the judge says could be reopened, and that line is the judge's word.
+# For such a window every word of the judge is one the tick does nothing with, so
+# only the judge's WRITES matter, and a tick (never --list) may skip the judgement
+# when it can show, with no process, that the judge would again write nothing:
 #   · the last judgement of this window by this release got to the judge's last
 #     line and wrote nothing — said by the judge itself (FLEET_CFG_RESTART_NOTE:
-#     the backfill's `skip none`, the transcript it replayed, then `end`);
+#     the backfill's `skip none`, the transcript it replayed, then `end`; the tick
+#     writes the judge's word under them, `verdict <word>`, for a person reading);
 #   · everything the judge's writes depend on reads as it did then, off this
 #     tick's one list-windows and its own conf: the tmux server, the window and
 #     its identity, @cc_agent, @agent_cfg / @agent_ver and the expected ones,
@@ -95,20 +106,31 @@
 #     policy, the human-wait settings and the transcripts' directory;
 #   · that transcript is still there and strictly older than the hold (a builtin
 #     -nt: a line added since is a newer file);
-#   · the day hold stands (the ledger still books this identity, to the same
-#     moment, and that moment is ahead) and FLEET_CFG_RESTART_JUDGED_SECS (3600)
-#     have not passed since the judgement.
+#   · FLEET_CFG_RESTART_JUDGED_SECS (3600) have not passed since the judgement.
+# A TASK session (@task) is held on those terms too. The judge reads the hub's
+# record for it; whatever the record says — open, or closed since — only chooses a
+# word the tick discards. The read writes ONE thing on this machine, once: the
+# record's code, a line in ids/task-codes.tsv — so the hold speaks for a task only
+# when that line is already there (and the login's record directories are the ones
+# the judge's python would use). ids/.switch, which the read also learns on an
+# ID_SWITCH answer, is the cleanup tick's to keep (fleet-id.sh switch, every pass).
 # It is refused outright — judged as before — where the judge reads something no
-# builtin can key: a numeric @issue (a gh read, and @repo may be stamped), an
-# @task (the hub's record), no usable @cc_session_id (the transcript is found
-# through the process table), a person who may be mid-step (the browser check
-# reads the process table), a Codex session, a broken one. What the judge reads
-# only to choose its WORD (the reap policy, the ID's ledger, a handoff, a
-# Bash-tool job, a fleet tool call) is not keyed: a tick does nothing with any
-# word for a window the day ledger holds. `report` runs the judge anyway and
-# counts a would-skip whose judge then wrote @loop / @human_hold_reopen / @repo /
-# an attention line, or was reopened: global/cfg-restart.held-report,
-# logs/held-report.log.
+# builtin can key and may then write: a numeric @issue (a gh read, and @repo may be
+# stamped), no usable @cc_session_id (the transcript is found through the process
+# table), a person who may be mid-step (the browser check reads the process
+# table), a Codex session. What the judge reads only to choose its WORD (the reap
+# policy, the ID's ledger, the task record, a handoff, a Bash-tool job, a fleet
+# tool call) is not keyed. `report` runs the judge anyway and counts a would-skip
+# whose judge then wrote @loop / @human_hold_reopen / @repo / an attention line, or
+# that the tick went on to reopen or ask about: global/cfg-restart.held-report,
+# logs/held-report.log. The counter file also says, for every judgement that was
+# NOT a skip, the first thing that stopped the hold — `refused.<reason> <n>`:
+#   open (the tick could reopen it) · codex · loop · sid · issue · task (its code
+#   is not written down) · person · conf · no-prior (no judgement to rest on yet)
+#   · changed (an input moved) · verdict (the judge did not get to its last line
+#   having written nothing) · transcript (gone, or written to) · cap
+# and for the hold below: conf · issue · no-id · no-prior · changed · verdict (not
+# `reap`) · task · files (a record file written to) · cap.
 #
 # THE HOLD ON A SESSION WHOSE WORK IS OVER (FLEET_CFG_RESTART_REAPED: 0 off, the
 # default · report · 1; cap FLEET_CFG_RESTART_REAPED_SECS, 3600). A finished session
@@ -195,7 +217,7 @@ HELD=0 HELD_X='' LMAP='' SPID=''
 HELD_SECS="${FLEET_CFG_RESTART_JUDGED_SECS:-3600}"; case "$HELD_SECS" in ''|*[!0-9]*) HELD_SECS=3600 ;; esac
 case "${FLEET_CFG_RESTART_JUDGED:-0}" in
   1|report)
-    if [ "$MODE" = tick ] && [ "$PF" != 0 ] && [ "$DAY" -gt 0 ] && [ -f "$BIN/fleet-held-lib.sh" ]; then
+    if [ "$MODE" = tick ] && [ "$PF" != 0 ] && [ -f "$BIN/fleet-held-lib.sh" ]; then
       # shellcheck source=/dev/null
       . "$BIN/fleet-held-lib.sh"
       if fleet_held_begin cfg-restart "$BIN" "$NOW"; then
@@ -234,7 +256,8 @@ held_flush_all() {
 # the reconcile tick boxes this run (fleet_timebox: TERM, then KILL a second
 # later): what was counted up to there is still written
 [ "$HELD$RHELD" = 00 ] || trap 'held_flush_all; exit 143' TERM
-if [ "$RHELD" != 0 ]; then
+if [ "$HELD$RHELD" != 00 ]; then
+  [ "$RHELD" != 0 ] || RDIR=$JDIR
   # Where the judge's python reads a session's record files is its ENVIRONMENT's
   # word; this shell's may be a conf file's. The hold is used only when they are
   # one place: each directory variable exported, or left at its default.
@@ -318,50 +341,88 @@ held_until_v() {
   case "$r" in ''|*[!0-9]*) return 1 ;; esac
   HUNTIL=$(( r + DAY ))
 }
-# held_can — window i (the loop's $sess $wid $st $ident $cur) is one the hold may
-# speak for at all; sets HKEY (every keyed input, one line) and its two files.
+# held_cannot_v — why THIS tick cannot reopen window i whatever the judge says →
+# HCANT, and HUNTIL where a clock ends it; rc 1 when it can. Read fresh every tick,
+# never remembered:
+#   day    the day ledger books its identity (never a broken one)
+#   tried  it was handed over less than the idle span ago (@cfg_restart_ts)
+#   quota  this tick's reopens are used up (FLEET_CFG_RESTART_MAX) — only on a
+#          --quiet run under `auto`: otherwise the tick PRINTS a `later:` line for
+#          a window the judge says could be reopened, and that line is the judge's
+held_cannot_v() {
+  HCANT=''
+  if [ "$st" != broken ] && held_today "$ident" && held_until_v "$ident" && [ "$cur" -lt "$HUNTIL" ]; then HCANT=day; return 0; fi
+  if [ $(( NOW - ts )) -lt "$IDLE" ]; then HCANT=tried; HUNTIL=$(( ts + IDLE )); return 0; fi
+  HUNTIL=0
+  if [ "$POLICY" = auto ] && [ -n "$QUIET" ] && [ "$picked" -ge "$MAX" ]; then HCANT=quota; return 0; fi
+  return 1
+}
+# held_can — window i (the loop's $sess $wid $st $ident $ts $cur $picked) is one the
+# hold may speak for at all; sets HKEY (every keyed input, one line) and its two
+# files. rc 1: HWHY is the fixed word for what stopped it.
 held_can() {
   local sid=${s_sid[i]} iss=${s_iss[i]} tsk=${s_tsk[i]}
-  [ "$st" != broken ] && held_today "$ident" || return 1
-  [ "${s_ag[i]}" != codex ] && [ "${s_noloop[i]}" = 1 ] || return 1
+  held_cannot_v || { HWHY=open; return 1; }
+  [ "${s_ag[i]}" != codex ] || { HWHY=codex; return 1; }
+  [ "${s_noloop[i]}" = 1 ] || { HWHY=loop; return 1; }
   # the transcript is this session id's file — or the judge goes to the process table
-  [ "${#sid}" -eq 36 ] || return 1
-  case "$sid" in *[!0-9a-fA-F-]*) return 1 ;; esac
-  case "$iss" in ''|*[!0-9]*) ;; *) return 1 ;; esac      # a ticket: gh, and @repo may be stamped
-  case "$tsk" in T[1-9]*) return 1 ;; esac                # a record: the hub is read
+  [ "${#sid}" -eq 36 ] || { HWHY=sid; return 1; }
+  case "$sid" in *[!0-9a-fA-F-]*) HWHY=sid; return 1 ;; esac
+  case "$iss" in ''|*[!0-9]*) ;; *) HWHY=issue; return 1 ;; esac      # a ticket: gh, and @repo may be stamped
+  # a record: the hub is read, and whatever it answers is a word this tick does
+  # nothing with. The read writes ONE thing down, once — the record's code — so
+  # the hold speaks only for a record whose code is already written
+  case "$tsk" in T[1-9]*)
+    [ -n "$RDIRS" ] || { HWHY=conf; return 1; }
+    case "$RCODES" in *$'\n'"$tsk"$'\t'*) ;; *) HWHY=task; return 1 ;; esac ;;
+  esac
   # a person who may be mid-step: the judge's note, and its browser check
-  judge_writes_nothing x 0 "${s_hw[i]}" "${s_cts[i]}" "$cur" || return 1
-  held_until_v "$ident" && [ "$cur" -lt "$HUNTIL" ] || return 1
-  case "$sess$ident" in ''|*[!A-Za-z0-9@%._-]*) return 1 ;; esac
+  judge_writes_nothing x 0 "${s_hw[i]}" "${s_cts[i]}" "$cur" || { HWHY=person; return 1; }
+  case "$sess$ident" in ''|*[!A-Za-z0-9@%._-]*) HWHY=conf; return 1 ;; esac
   HKEY="v1|$sess|$SPID|$wid|$ident|${s_ag[i]}|${s_fp[i]}|$st|${FCFG_EXP_CLAUDE:-}|${FCFG_EXP_CODEX:-}|${FCFG_EXP_VER:-}|${s_cs[i]}|${s_cts[i]}|$sid|${s_hw[i]}|${s_noloop[i]}|${s_rp[i]}|$iss|$tsk|${s_hub[i]}|$IDLE|$DAY|$POLICY|$HW_ON|$HW_SECS|$PROJ"
   HKF="$JDIR/$sess.$ident.key"; HNF="$JDIR/$sess.$ident.note"
 }
 # held_fresh — rc 0 iff the judge need not be asked (see the header). Anything
-# missing, unreadable or not exactly as written ⇒ rc 1: judged in full.
+# missing, unreadable or not exactly as written ⇒ rc 1 (HWHY says which): judged.
 held_fresh() {
-  local k='' a='' at='' u='' ut='' ok='' l1='' l2='' l3='' l4='' p
+  local k='' a='' at='' u='' ut='' ok='' l1='' l2='' l3='' l4='' l5='' p
+  HWHY=no-prior
   [ -f "$HKF" ] && [ -f "$HNF" ] || return 1
-  { IFS= read -r k && read -r a at && read -r u ut && IFS= read -r ok; } < "$HKF" 2>/dev/null || return 1
-  [ "$k" = "$HKEY" ] && [ "$a" = at ] && [ "$u" = until ] && [ "$ok" = ok ] || return 1
-  case "$at" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$ut" = "$HUNTIL" ] || return 1
-  [ "$at" -le "$cur" ] && [ $(( cur - at )) -lt "$HELD_SECS" ] || return 1
-  { IFS= read -r l1 && IFS= read -r l2 && IFS= read -r l3 && IFS= read -r l4; } < "$HNF" 2>/dev/null
-  [ "$l1" = 'skip none' ] && [ "$l3" = end ] && [ -z "$l4" ] || return 1
+  { IFS= read -r k && read -r a at && read -r u ut _ && IFS= read -r ok; } < "$HKF" 2>/dev/null || return 1
+  [ "$a" = at ] && [ "$u" = until ] && [ "$ok" = ok ] || return 1
+  case "$at$ut" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$k" = "$HKEY" ] || { HWHY=changed; return 1; }
+  [ "$at" -le "$cur" ] && [ $(( cur - at )) -lt "$HELD_SECS" ] || { HWHY=cap; return 1; }
+  { IFS= read -r l1 && IFS= read -r l2 && IFS= read -r l3 && IFS= read -r l4 && IFS= read -r l5; } < "$HNF" 2>/dev/null
+  # the judge's own three lines, then the word the tick wrote under them
+  HWHY=verdict
+  [ "$l1" = 'skip none' ] && [ "$l3" = end ] && [ -z "$l5" ] || return 1
+  case "$l4" in ''|'verdict '*) ;; *) return 1 ;; esac
   case "$l2" in 'transcript /'*) p=${l2#transcript } ;; *) return 1 ;; esac
   # written BEFORE the judge read it: strictly newer than the transcript, or judged
-  [ -f "$p" ] && [ "$HKF" -nt "$p" ]
+  [ -f "$p" ] && [ "$HKF" -nt "$p" ] || { HWHY=transcript; return 1; }
+  HWHY=''
 }
 # held_open — the key, stamped before the judge reads anything, and an empty note
 # for the judge to fill. rc 1: nothing to hand the judge, so nothing is held later.
 held_open() {
-  printf '%s\nat %s\nuntil %s\nok\n' "$HKEY" "$cur" "$HUNTIL" > "$HKF" 2>/dev/null && : > "$HNF" 2>/dev/null
+  printf '%s\nat %s\nuntil %s %s\nok\n' "$HKEY" "$cur" "${HUNTIL:-0}" "$HCANT" > "$HKF" 2>/dev/null && : > "$HNF" 2>/dev/null
 }
 # held_seen_v (report only) → HSEEN: everything the judge can write for the window
 held_seen_v() {
   local n=0
   [ ! -f "$ATT" ] || n=$(grep -cF "\"hold\": \"reopen\", \"session\": \"$sess\", \"wid\": \"$wid\"" "$ATT" 2>/dev/null)
   HSEEN="$(tmux -L "$sess" display-message -p -t "$wid" '#{@loop}|#{@human_hold_reopen}|#{@repo}' 2>/dev/null)|${n:-0}"
+}
+# held_settle (report only) — the window a would-skip was observed on has had its
+# turn: count it when its judge wrote something, or the tick acted on it.
+hpend='' hact=''
+held_settle() {
+  hpend=''
+  [ -z "$hact" ] || { hp_whatj="${hp_whatj:+$hp_whatj,}$hact"; hp_whatr="${hp_whatr:+$hp_whatr,}$hact"; }
+  [ -z "$hp_j" ] || [ -z "$hp_whatj" ] || hj fleet_held_did_work "$hp_wid" "$hp_whatj"
+  [ -z "$hp_r" ] || [ -z "$hp_whatr" ] || hr fleet_held_did_work "$hp_wid" "$hp_whatr"
+  return 0
 }
 # held_changed_v <before> <after> → HWHAT: the names of what differs
 held_changed_v() {
@@ -378,9 +439,9 @@ held_changed_v() {
 # session's record files (RL its ID's ledger, RR / RW the gate's report and work).
 reaped_can() {
   local iss=${s_iss[i]} tsk=${s_tsk[i]} fl=---
-  [ -n "$RDIRS" ] || return 1
-  case "$iss" in ''|*[!0-9]*) ;; *) return 1 ;; esac      # a ticket: gh is read before the work
-  case "$sess$ident" in ''|*[!A-Za-z0-9@%._-]*) return 1 ;; esac
+  [ -n "$RDIRS" ] || { RWHY=conf; return 1; }
+  case "$iss" in ''|*[!0-9]*) ;; *) RWHY=issue; return 1 ;; esac      # a ticket: gh is read before the work
+  case "$sess$ident" in ''|*[!A-Za-z0-9@%._-]*) RWHY=conf; return 1 ;; esac
   RL='' RR='' RW=''
   if fleet_is_fid "$ident"; then
     RL="$RIDS/$ident.ndjson"; RR="$RGATE/$ident/report.json"; RW="$RGATE/$ident/work.json"
@@ -388,33 +449,38 @@ reaped_can() {
     if [ -f "$RR" ]; then fl="${fl}1"; else fl="${fl}0"; fi
     if [ -f "$RW" ]; then fl="${fl}1"; else fl="${fl}0"; fi
   else
-    case "$tsk" in T[1-9]*) ;; *) return 1 ;; esac        # neither an ID nor a record
+    case "$tsk" in T[1-9]*) ;; *) RWHY=no-id; return 1 ;; esac        # neither an ID nor a record
   fi
   RKEY="v1|$sess|$SPID|$wid|$ident|${s_ag[i]}|${s_fp[i]}|$st|${FCFG_EXP_CLAUDE:-}|${FCFG_EXP_CODEX:-}|${FCFG_EXP_VER:-}|${s_cs[i]}|${s_cts[i]}|${s_rp[i]}|$iss|$tsk|${s_hub[i]}|$IDLE|$fl|$RGATE|$RIDS"
   RKF="$RDIR/$sess.$ident.key"; RNF="$RDIR/$sess.$ident.note"
 }
 # reaped_fresh — rc 0 iff the judge would say `reap` again by the road it took
 reaped_fresh() {
-  local k='' a='' at='' ok='' l1='' l2='' f
+  local k='' a='' at='' ok='' l1='' l2='' l3='' f
+  RWHY=no-prior
   [ -f "$RKF" ] && [ -f "$RNF" ] || return 1
   { IFS= read -r k && read -r a at && IFS= read -r ok; } < "$RKF" 2>/dev/null || return 1
-  [ "$k" = "$RKEY" ] && [ "$a" = at ] && [ "$ok" = ok ] || return 1
+  [ "$a" = at ] && [ "$ok" = ok ] || return 1
   case "$at" in ''|*[!0-9]*) return 1 ;; esac
-  [ "$at" -le "$cur" ] && [ $(( cur - at )) -lt "$RSECS" ] || return 1
-  { IFS= read -r l1 && IFS= read -r l2; } < "$RNF" 2>/dev/null
-  [ -z "$l2" ] || return 1
+  [ "$k" = "$RKEY" ] || { RWHY=changed; return 1; }
+  [ "$at" -le "$cur" ] && [ $(( cur - at )) -lt "$RSECS" ] || { RWHY=cap; return 1; }
+  { IFS= read -r l1 && IFS= read -r l2 && IFS= read -r l3; } < "$RNF" 2>/dev/null
+  # the judge's own line, then the word the tick wrote under it
+  RWHY=verdict
+  [ -z "$l3" ] || return 1
+  case "$l2" in ''|'verdict '*) ;; *) return 1 ;; esac
   case "$l1" in
     'reap id') [ -n "$RL" ] && [ -f "$RL" ] || return 1 ;;
     'reap record')
       case "${s_tsk[i]}" in T[1-9]*) ;; *) return 1 ;; esac
-      case "$RCODES" in *$'\n'"${s_tsk[i]}"$'\t'*) ;; *) return 1 ;; esac ;;   # its code is written down
+      case "$RCODES" in *$'\n'"${s_tsk[i]}"$'\t'*) ;; *) RWHY=task; return 1 ;; esac ;;   # its code is written down
     *) return 1 ;;
   esac
   # stamped BEFORE the judge read them: strictly newer than each, or judged
   for f in "$RL" "$RR" "$RW"; do
-    [ -z "$f" ] || [ ! -f "$f" ] || [ "$RKF" -nt "$f" ] || return 1
+    [ -z "$f" ] || [ ! -f "$f" ] || [ "$RKF" -nt "$f" ] || { RWHY=files; return 1; }
   done
-  return 0
+  RWHY=''
 }
 reaped_open() {
   printf '%s\nat %s\nok\n' "$RKEY" "$cur" > "$RKF" 2>/dev/null && : > "$RNF" 2>/dev/null
@@ -491,6 +557,7 @@ for sess in $sockets; do
   [ "$n" -gt 0 ] || continue
   picked=0 i=-1
   while [ $((i += 1)) -lt "$n" ]; do
+    [ -z "$hpend" ] || held_settle
     wid=${s_wid[i]}; fp=${s_fp[i]}; ts=${s_ts[i]}; st=${s_st[i]}; ident=${s_id[i]}; nm=${s_nm[i]}
     case "$nm" in dash|plan|backlog|home) continue ;; esac
     total=$((total + 1))
@@ -518,7 +585,7 @@ for sess in $sockets; do
         fi
       fi
     fi
-    hrep='' hnote='' rrep='' rnote=''
+    hrep='' hnote='' rrep='' rnote='' HWHY='' RWHY=''
     if [ -z "$why" ] && [ "$HELD" != 0 ]; then
       if held_can; then
         if held_fresh; then
@@ -526,6 +593,7 @@ for sess in $sockets; do
           if [ "$HELD" = 1 ]; then hj fleet_held_note skipped; continue; fi
           hj fleet_held_note would_skip; hrep=1; held_seen_v; hbefore=$HSEEN
         elif held_open; then hnote=$HNF      # this judgement is the next ticks' hold
+        else HWHY=conf
         fi
       fi
     fi
@@ -541,18 +609,24 @@ for sess in $sockets; do
           hr fleet_held_note would_skip; rrep=1; reaped_code_v; rcoded=$RCODED
           [ -n "$hrep" ] || { held_seen_v; hbefore=$HSEEN; }
         elif reaped_open; then rnote=$RNF
+        else RWHY=conf
         fi
       fi
       hr fleet_held_note ran
+      [ -n "$rrep" ] || hr fleet_held_refuse "$RWHY"
     fi
-    [ -n "$why" ] || [ "$HELD" = 0 ] || hj fleet_held_note ran
+    if [ -z "$why" ] && [ "$HELD" != 0 ]; then
+      hj fleet_held_note ran
+      [ -n "$hrep" ] || hj fleet_held_refuse "$HWHY"
+    fi
     [ -n "$hnote" ] || hnote=$rnote     # one note a judgement; copied below when both rest on it
     if [ -n "$hnote" ]; then
       [ -n "$why" ] || { why=$(FLEET_CFG_RESTART_IDLE=$IDLE FLEET_CFG_RESTART_NOTE=$hnote fleet_cfg_restart_why "$sess" "$wid" "$IDLE") && why=reopen; }
+      # the judge's word, under its own lines: which class the window is in, for a
+      # person reading the hold directory (letters only — a name, never a value)
+      printf 'verdict %s\n' "${why//[^a-z:-]/}" >> "$hnote" 2>/dev/null
       if [ -n "$rnote" ] && [ "$hnote" != "$rnote" ]; then
-        _n1='' _n2=''
-        { IFS= read -r _n1 && IFS= read -r _n2; } < "$hnote" 2>/dev/null
-        [ -n "$_n2" ] || [ -z "$_n1" ] || printf '%s\n' "$_n1" > "$rnote" 2>/dev/null
+        while IFS= read -r _n1; do printf '%s\n' "$_n1"; done < "$hnote" > "$rnote" 2>/dev/null
       fi
     else
     [ -n "$why" ] || { why=$(FLEET_CFG_RESTART_IDLE=$IDLE fleet_cfg_restart_why "$sess" "$wid" "$IDLE") && why=reopen; }
@@ -560,14 +634,15 @@ for sess in $sockets; do
     # once a day per session (T761): the reopen is a new window, so the hold is its identity's
     if [ "$why" = reopen ] && [ "$st" != broken ] && held_today "$ident"; then why=held:day; fi
     if [ -n "$hrep$rrep" ]; then   # report: did the judgement a hold would have skipped do anything?
+      # what it wrote is known now; whether the tick goes on to ACT on the window
+      # (hact, set where it reopens or asks) only when its turn is over: held_settle
       held_seen_v; held_changed_v "$hbefore" "$HSEEN"
-      [ "$why" != reopen ] || HWHAT="${HWHAT:+$HWHAT,}reopen"
-      [ -z "$hrep" ] || [ -z "$HWHAT" ] || hj fleet_held_did_work "$wid" "$HWHAT"
+      hpend=1 hact='' hp_wid=$wid hp_j=$hrep hp_r=$rrep hp_whatj=$HWHAT
       if [ -n "$rrep" ]; then
         [ "$why" = reap ] || HWHAT="${HWHAT:+$HWHAT,}verdict"
         reaped_code_v; [ "$RCODED" = "$rcoded" ] || HWHAT="${HWHAT:+$HWHAT,}task-codes"
-        [ -z "$HWHAT" ] || hr fleet_held_did_work "$wid" "$HWHAT"
       fi
+      hp_whatr=$HWHAT
     fi
     if [ "$MODE" = list ]; then printf '%s\t%s\t%s\t%s\n' "$sess" "$wid" "$nm" "$why"; continue; fi
     [ "$why" = reopen ] || continue
@@ -575,6 +650,7 @@ for sess in $sockets; do
     [ $(( NOW - ts )) -ge "$IDLE" ] || continue        # tried lately: hold off
     if [ "$POLICY" = ask ]; then
       [ "$(tmux -L "$sess" display-message -p -t "$wid" '#{@cfg_asked}' 2>/dev/null)" = "$fp" ] && continue
+      hact=ask
       say "ask: $sess:$nm ($wid) runs an old configuration or fleet version and is idle"
       [ -n "$DRY" ] && continue
       tmux -L "$sess" set-option -w -t "$wid" @cfg_asked "$fp" 2>/dev/null
@@ -583,7 +659,7 @@ for sess in $sockets; do
       continue
     fi
     [ "$picked" -lt "$MAX" ] || { say "later: $sess:$nm ($wid) — $MAX reopen(s) per fleet per tick"; continue; }
-    picked=$((picked + 1))
+    picked=$((picked + 1)); hact=reopen
     say "reopen: $sess:$nm ($wid) onto the current configuration"
     [ -n "$DRY" ] && continue
     tmux -L "$sess" set-option -w -t "$wid" @cfg_restart_ts "$(date +%s)" 2>/dev/null
@@ -593,6 +669,7 @@ for sess in $sockets; do
       "$([ "$st" = renew ] && printf ver-stale || printf cfg-stale)" >> "$LOG" 2>/dev/null
     fleet_bg -L "$sess" "bash '$MIGRATE' --cfg-stale --session '$sess' --alert '$wid'"
   done
+  [ -z "$hpend" ] || held_settle
 done
 [ "$HELD$RHELD" = 00 ] || held_flush_all
 [ "$MODE" = count ] && printf '%s\n' "$total"

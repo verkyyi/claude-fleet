@@ -28,6 +28,9 @@
 #                                    last <epoch>       the last one
 #                                    last_did_work <epoch> <window>
 #                                    release <install dir name>
+#                                    refused.<reason> <n>   (a tick that says why:
+#                                      judgements a hold did NOT speak for, by the
+#                                      first thing that stopped it — fixed words)
 #                                  The totals are never reset — not by a release
 #                                  (the `release` line just moves on), not by the
 #                                  setting going 0 and back.
@@ -51,6 +54,7 @@
 #                                      rc 1: it may not (no release name, no
 #                                      directory): the caller runs in full.
 #   fleet_held_note <field> [<n>]      count would_skip | did_work | skipped | ran
+#   fleet_held_refuse <reason>         count one refusal under a fixed word
 #   fleet_held_did_work <window id> <names>
 #                                      a would-skip whose old path changed <names>:
 #                                      counts did_work and writes the log line
@@ -86,7 +90,7 @@ fleet_held_release_v() {
 fleet_held_begin() {
   local g d
   _FHELD_TICK=${1:-}; _FHELD_NOW=${3:-0}; _FHELD_DIR=''
-  _FHELD_WOULD=0; _FHELD_DID=0; _FHELD_SKIP=0; _FHELD_RAN=0; _FHELD_LDW=''
+  _FHELD_WOULD=0; _FHELD_DID=0; _FHELD_SKIP=0; _FHELD_RAN=0; _FHELD_LDW=''; _FHELD_REF=''
   case "$_FHELD_TICK" in ''|*[!a-z0-9-]*) return 1 ;; esac
   g="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/global"
   _FHELD_REPORT="$g/$_FHELD_TICK.held-report"
@@ -104,7 +108,7 @@ fleet_held_begin() {
   _FHELD_DIR=$d
 }
 
-_FHELD_VARS='TICK NOW DIR WOULD DID SKIP RAN LDW REPORT LOG REL'
+_FHELD_VARS='TICK NOW DIR WOULD DID SKIP RAN LDW REPORT LOG REL REF'
 fleet_held_save() {
   local v
   case "${1:-}" in ''|*[!A-Za-z]*) return 1 ;; esac
@@ -124,6 +128,12 @@ fleet_held_note() {
     skipped)    _FHELD_SKIP=$(( _FHELD_SKIP + n )) ;;
     ran)        _FHELD_RAN=$(( _FHELD_RAN + n )) ;;
   esac
+}
+
+# fleet_held_refuse <reason> — one judgement the hold did not speak for, and the
+# word for why (letters and `-` only; anything else is counted as `other`).
+fleet_held_refuse() {
+  case "${1:-}" in ''|*[!a-z-]*) _FHELD_REF="${_FHELD_REF:-} other" ;; *) _FHELD_REF="${_FHELD_REF:-} $1" ;; esac
 }
 
 # The log's bound: past FLEET_HELD_LOG_MAX bytes (262144) the older half goes.
@@ -177,8 +187,8 @@ fleet_held_carry_in() {   # the clock comes with the counts: the newest one carr
 
 fleet_held_flush() {
   local now=${1:-$_FHELD_NOW} f=$_FHELD_REPORT k v rest
-  local would=0 did=0 skip=0 ran=0 first='' ldw='0 -'
-  [ $(( _FHELD_WOULD + _FHELD_DID + _FHELD_SKIP + _FHELD_RAN )) -gt 0 ] || return 0
+  local would=0 did=0 skip=0 ran=0 first='' ldw='0 -' rn='' rc='' w i n out
+  [ $(( _FHELD_WOULD + _FHELD_DID + _FHELD_SKIP + _FHELD_RAN )) -gt 0 ] || [ -n "${_FHELD_REF:-}" ] || return 0
   if [ -f "$f" ]; then
     while read -r k v rest; do
       case "$k" in
@@ -189,14 +199,32 @@ fleet_held_flush() {
           case "$v" in ''|*[!0-9]*) continue ;; esac
           case "$rest" in ''|*[!A-Za-z0-9@%._-]*) rest=- ;; esac
           ldw="$v $rest" ;;
+        refused.*)   # kept, in the order they first appeared: two words in step
+          case "$v" in ''|*[!0-9]*) continue ;; esac
+          k=${k#refused.}; case "$k" in ''|*[!a-z-]*) continue ;; esac
+          rn="$rn $k"; rc="$rc $v" ;;
       esac
     done < "$f" 2>/dev/null
   fi
   [ -z "$_FHELD_LDW" ] || ldw=$_FHELD_LDW
   [ -d "${f%/*}" ] || mkdir -p "${f%/*}" 2>/dev/null || return 0
-  printf 'would_skip %s\ndid_work %s\nskipped %s\nran %s\nfirst %s\nlast %s\nlast_did_work %s\nrelease %s\n' \
+  # this tick's refusals onto the kept ones (a handful of words: a loop, no process)
+  for w in ${_FHELD_REF:-}; do
+    out='' i=0 n=''
+    set -- $rc
+    for k in $rn; do
+      i=$((i + 1)); eval "v=\${$i}"
+      if [ "$k" = "$w" ]; then v=$((v + 1)); n=1; fi
+      out="$out $v"
+    done
+    if [ -n "$n" ]; then rc=$out; else rn="$rn $w"; rc="$rc 1"; fi
+  done
+  out='' i=0
+  set -- $rc
+  for k in $rn; do i=$((i + 1)); eval "v=\${$i}"; out="${out}refused.$k $v"$'\n'; done
+  printf 'would_skip %s\ndid_work %s\nskipped %s\nran %s\nfirst %s\nlast %s\nlast_did_work %s\nrelease %s\n%s' \
     "$(( would + _FHELD_WOULD ))" "$(( did + _FHELD_DID ))" "$(( skip + _FHELD_SKIP ))" "$(( ran + _FHELD_RAN ))" \
-    "${first:-$now}" "$now" "$ldw" "$_FHELD_REL" > "$f.tmp.$$" 2>/dev/null \
+    "${first:-$now}" "$now" "$ldw" "$_FHELD_REL" "$out" > "$f.tmp.$$" 2>/dev/null \
     && mv -f "$f.tmp.$$" "$f" 2>/dev/null
-  _FHELD_WOULD=0; _FHELD_DID=0; _FHELD_SKIP=0; _FHELD_RAN=0; _FHELD_LDW=''
+  _FHELD_WOULD=0; _FHELD_DID=0; _FHELD_SKIP=0; _FHELD_RAN=0; _FHELD_LDW=''; _FHELD_REF=''
 }
