@@ -89,9 +89,22 @@ st_ok "A: same — $n_a launches: the job's status, TMPDIR and arguments, and ev
 
 mkdir -p "$WORK/c/logs" "$WORK/c/home"
 launch() { ( cd "$WORK/c" && "${TB[@]}" 30 env -i PATH="$PATH" HOME="$WORK/c/home" /bin/sh -c "$1" fleet-account logs/o.log logs/e.log /bin/sh -c ':' ); }
-st_proc_count 25 launch "$OLD" || st_fail "C: the pid counter gave no reading"; was=$ST_PROCS
+# «fewer than the old wrapper» is a difference, and a reading is only an upper
+# bound (others' forks add to it): the old wrapper's number must be its OWN count
+# — three equal readings between quiet windows (st_proc_exact) — before «one less»
+# is a budget. Then: a reading within it is proof, one over it is red only when it
+# repeats between quiet windows (st_proc_budget). No own count ⇒ reported only.
 st_proc_count 25 launch "$NEW" || st_fail "C: the pid counter gave no reading"; now_n=$ST_PROCS
-if [ "$now_n" -lt "$was" ]; then st_ok "C: budget — a launch with its log directories there is $now_n processes (it was $was)"
-elif st_proc_quiet; then st_fail "C: a launch is $now_n processes on a quiet host, it was $was: the mkdir is back"
-else st_ok "C: budget — $now_n against $was (NOT asserted: the host is busy)"; fi
+if st_proc_exact launch "$OLD"; then
+  was=$ST_PROCS
+  st_proc_budget "$((was - 1))" 25 launch "$NEW"
+  case $? in
+    0) st_ok "C: budget — a launch with its log directories there is $ST_PROCS processes (it was $was)" ;;
+    1) st_fail "C: a launch is $ST_PROCS processes on a quiet host, it was $was: the mkdir is back" ;;
+    *) st_ok "C: budget — at most ${ST_PROCS:-$now_n} against $was (NOT asserted: the host is busy, others' forks are in the count)" ;;
+  esac
+else
+  st_proc_count 25 launch "$OLD" || st_fail "C: the pid counter gave no reading"
+  st_ok "C: budget — at most $now_n against at most $ST_PROCS (NOT asserted: the host is busy, neither is the wrapper's own count)"
+fi
 printf 'PASS %s: the account wrapper skips a mkdir that changes nothing\n' "${0##*/}"

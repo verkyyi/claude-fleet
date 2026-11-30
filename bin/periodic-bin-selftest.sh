@@ -189,23 +189,39 @@ st_ok "B: same — $n_b runs: every pair names the directory its old line names,
 # ---- C: the true process counts ---------------------------------------------------------------
 _n=$(ps -u "$(id -u)" 2>/dev/null | wc -l | tr -d ' ')
 case "$_n" in ''|*[!0-9]*) ;; *) ulimit -u $((_n + 1024)) 2>/dev/null || true ;; esac
+# A reading is an upper bound (others' forks only add to it). So: a reading within
+# a budget proves it on any host; one over it is red only when three runs between
+# quiet windows are all over (st_proc_budget), and is reported otherwise. A budget
+# of «the empty shell's count» needs that shell's OWN count, not a bound on it: it
+# cannot be under 1 (the shell itself), so a reading of 1 is it; anything else has
+# to be three equal readings between quiet windows (st_proc_exact) — or the
+# budgets measured from it are reported, not asserted.
 count() { st_proc_count 25 "${TB[@]}" 60 "$@" || st_fail "C: the pid counter gave no reading"; }
-quiet=''
-budget() {   # <label> <budget> <was>
-  if [ "$ST_PROCS" -le "$2" ]; then
-    st_ok "C: $1 — $ST_PROCS, ≤ $2 (the old line: $3)"
-  else
-    [ -n "$quiet" ] || { if st_proc_quiet; then quiet=yes; else quiet=no; fi; }
-    if [ "$quiet" = yes ]; then st_fail "C: $1 — $ST_PROCS processes on a quiet host, want ≤ $2 (the old line: $3)"
-    else st_ok "C: $1 — $ST_PROCS (NOT asserted: the host is busy, others' forks are in the count)"; fi
+budget() {   # <label> <budget|base> <was> <cmd>... — the command against it
+  local label=$1 max=$2 was=$3 v; shift 3
+  if [ "$max" = base ]; then
+    max=$base
+    if [ -z "$base_ok" ]; then
+      count "$@"
+      st_ok "C: $label — at most $ST_PROCS (NOT asserted: no undisturbed count of the empty shell on this host — at most $base)"
+      return 0
+    fi
   fi
+  st_proc_budget "$max" 25 "${TB[@]}" 60 "$@"; v=$?
+  case "$v" in
+    0) st_ok "C: $label — $ST_PROCS, ≤ $max (the old line: $was)" ;;
+    1) st_fail "C: $label — $ST_PROCS processes on a quiet host, want ≤ $max (the old line: $was)" ;;
+    *) st_ok "C: $label — at most ${ST_PROCS:-?} (NOT asserted against $max: the host is busy, others' forks are in the count)" ;;
+  esac
 }
-count "$BASH_BIN" -c ':'; base=$ST_PROCS
+count "$BASH_BIN" -c ':'; base=$ST_PROCS; base_ok=1
+if [ "$base" != 1 ]; then
+  if st_proc_exact "${TB[@]}" 60 "$BASH_BIN" -c ':'; then base=$ST_PROCS; else base_ok=''; fi
+fi
 for pair in "$WORK"/pairs/*.pair; do
   pid=${pair##*/}; pid=${pid%.pair}
   count "$BASH_BIN" "$WORK/b$pid/bin/old.sh"; was=$ST_PROCS
-  count "$BASH_BIN" "$WORK/b$pid/bin/new.sh"
-  budget "pair $pid ($(wc -l < "${pair%.pair}.users" | tr -d ' ') scripts), an absolute plain \$0" "$base" "$was"
+  budget "pair $pid ($(wc -l < "${pair%.pair}.users" | tr -d ' ') scripts), an absolute plain \$0" base "at most $was" "$BASH_BIN" "$WORK/b$pid/bin/new.sh"
 done
 
 printf 'PASS %s: %s periodic scripts find their own directory with no process, and it is the directory the old line found\n' "${0##*/}" "$n_a"

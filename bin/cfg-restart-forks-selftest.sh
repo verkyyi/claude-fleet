@@ -282,15 +282,16 @@ printf 'budget: +10 finished windows the idle reaper owns: %s commands (forced o
 [ "$reaps_off" -ge $((reaps + 20)) ] || st_fail "C: forced off, those ten should each be judged (got $reaps_off against $reaps)"
 st_eq "C: …and --list still says the judge's word for each" 10 "$(run --list | grep -c "	r[0-9]	reap$")"
 for w in $(T list-windows -t "=$S" -F '#{window_id} #{window_name}' | awk '$2 ~ /^r[0-9]$/ { print $1 }'); do T kill-window -t "$w"; done
-# the true count of that quiet tick: every process, subshells included
-if st_proc_count 5 env FLEET_CFG_RESTART_MIGRATE="$FAKE" bash "$TICK" --quiet -- "$S"; then
-  printf 'budget: one quiet tick over 40 stale windows is %s processes, subshells included\n' "$ST_PROCS"
-  if st_proc_quiet; then
-    [ "$ST_PROCS" -le 20 ] || st_fail "C: one quiet tick is $ST_PROCS processes (budget 20)"
-  else
-    printf 'note C: the host is busy — the count is reported, not asserted\n'
-  fi
-fi
+# the true count of that quiet tick: every process, subshells included. A reading
+# is an upper bound (others' forks only add): within 20 is proof on any host, over
+# it is red only on three ticks between quiet windows (st_proc_budget)
+st_proc_budget 20 5 env FLEET_CFG_RESTART_MIGRATE="$FAKE" bash "$TICK" --quiet -- "$S"; verdict=$?
+printf 'budget: one quiet tick over 40 stale windows is at most %s processes, subshells included (budget 20)\n' "${ST_PROCS:-?}"
+case "$verdict" in
+  0) ;;
+  1) st_fail "C: one quiet tick is $ST_PROCS processes on a quiet host (budget 20)" ;;
+  *) printf 'note C: the host is busy (or the pid counter wrapped) — the count is over the budget of 20 with others'"'"' forks in it: reported, not asserted\n' ;;
+esac
 # …but a reopened-today window with NO @loop is the judge's again: its transcript may hold one
 mk hx done bbbbbbbbbbbb v1 @fleet_id cccccccc-3333-4333-8333-000000000099 >/dev/null
 printf '%s cccccccc-3333-4333-8333-000000000099\n' "$NOW" >> "$LEDGER"

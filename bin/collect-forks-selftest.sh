@@ -211,58 +211,29 @@ NEW="$WORK/new"; mk_tree "${COLLECT_NEW_BIN:-$BIN}" "$NEW"
 
 # --- A / B: the budget ---------------------------------------------------------------
 # How far the kernel's pid counter moved across one tick, less the probe's own two
-# (selftest-lib.sh's _st_pid — st_proc_count's probe). Whatever else forks on the
-# host meanwhile only ever ADDS to that, so the least of a few ticks is an UPPER
-# bound on the tick's own count on any host: a reading inside the budget proves
-# the budget, however busy the host. (st_proc_count itself also subtracts a second
-# interval, which a burst of foreign forks can make larger than the first — on a
-# busy host it read 2 for a tick of ninety; it is not used for the verdict.) A
-# reading over the budget is a failure only when it repeats on ticks with nobody
-# else forking before and after them (over_budget_for_sure); otherwise reported.
+# (selftest-lib.sh's st_proc_budget, which took this test's two functions as the
+# shared helpers). Whatever else forks on the host meanwhile only ever ADDS to
+# that, so the least of a few ticks is an UPPER bound on the tick's own count on
+# any host: a reading inside the budget proves the budget, however busy the host.
+# A reading over it is a failure only when it repeats on three ticks with a quiet
+# window before and after each — foreign forks come in bursts, so «quiet a moment
+# ago» is not that (a 60-window tick read 345 here right after the host looked
+# quiet; its true count was 264). One reading inside the budget, or no three such
+# ticks, is not a failure: reported.
 QUIET_N=''; QUIET_OK=''
-tick_procs() {   # → $PROCS: the least pid delta of 3 warm ticks (empty: the counter wrapped every time)
-  local a b d i=0
-  PROCS=''
-  while [ "$i" -lt 3 ]; do
-    i=$((i + 1))
-    a=$(_st_pid); tick "$NEW"; b=$(_st_pid)
-    d=$((b - a - 2))
-    [ "$d" -gt 0 ] || continue
-    if [ -z "$PROCS" ] || [ "$d" -lt "$PROCS" ]; then PROCS=$d; fi
-  done
-  [ -n "$PROCS" ]
-}
-# over_budget_for_sure <max> — a reading over the budget is the tick's own only when
-# nobody else forked across it. Foreign forks come in bursts, so «quiet a moment
-# ago» is not that (a 60-window tick read 345 here right after st_proc_quiet said
-# yes; its true count was 264): the verdict needs three ticks that each read over
-# the budget with st_proc_quiet true BEFORE and AFTER them. One reading inside the
-# budget, or no such bracketed tick in eight tries, is not a failure.
-over_budget_for_sure() {
-  local max=$1 a b d sure=0 i=0
-  while [ "$i" -lt 8 ] && [ "$sure" -lt 3 ]; do
-    i=$((i + 1))
-    st_proc_quiet || continue
-    a=$(_st_pid); tick "$NEW"; b=$(_st_pid)
-    d=$((b - a - 2))
-    [ "$d" -gt 0 ] || continue
-    [ "$d" -gt "$max" ] || { PROCS=$d; return 1; }
-    st_proc_quiet || continue
-    PROCS=$d; sure=$((sure + 1))
-  done
-  [ "$sure" -ge 3 ]
-}
 budget() {   # budget <leg> <windows> <max>
-  local leg=$1 n=$2 max=$3
+  local leg=$1 n=$2 max=$3 v
   ST_LEG=$leg; BUDGET_OK=''
   fx_up "$n"
   tick "$NEW"; [ "$(cat "$SB/rc")" = 0 ] || { dump; st_fail "the tick exits 0"; }   # warm: the first tick fetches and writes every cache
-  tick_procs || st_fail "no reading"
+  st_proc_budget "$max" 3 tick "$NEW"; v=$?
+  PROCS=$ST_PROCS
+  [ -n "$PROCS" ] || st_fail "no reading"
   [ -z "${COLLECT_DEBUG:-}" ] || { cat "$SB/rc"; dump; }
-  if [ "$PROCS" -le "$max" ]; then
+  if [ "$v" = 0 ]; then
     BUDGET_OK=1
     st_ok "$leg: one tick at $n session windows ≤ $PROCS processes (budget $max)"
-  elif over_budget_for_sure "$max"; then
+  elif [ "$v" = 1 ]; then
     st_fail "one tick at $n session windows is $PROCS processes, budget $max"
   else
     printf 'note %s: the host is busy — the least pid delta across one tick at %s session windows was %s, other processes included (budget %s); not asserted\n' "$leg" "$n" "$PROCS" "$max"

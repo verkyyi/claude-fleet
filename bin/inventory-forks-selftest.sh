@@ -275,19 +275,21 @@ st_ok "D: fork budget — $big external commands at 66 windows ($small at 16), �
 # D's shim sees an exec through PATH. A `$(…)`, a pipeline stage or a `( )` that
 # runs only builtins is a process it never sees — and those were most of a read:
 # 66 processes here where D counted 22 commands. So the kernel's own pid counter
-# is read across one whole read (st_proc_count: three no-op forks a try, nothing
-# intercepted). Another process forking on the host only ever adds to it, so the
-# least of 5 tries is the reading, asserted on a quiet host and only reported on
-# a busy one (a shared runner).
+# is read across one whole read (st_proc_budget: two no-op forks a probe, nothing
+# intercepted). Another process forking on the host only ever adds to a reading,
+# so the least of 5 within the budget proves it on any host; one over it is a
+# failure only when three reads between quiet windows are all over, and is
+# reported otherwise (a shared runner).
 PROCS="${INV_PROC_BUDGET:-25}"
-st_proc_count 5 bash "$READ" workers "$S" || st_fail "E: the pid counter gave no reading"
+st_proc_budget "$PROCS" 5 bash "$READ" workers "$S"; verdict=$?
 procs=$ST_PROCS
-if [ "$procs" -le "$PROCS" ]; then
+[ -n "$procs" ] || st_fail "E: the pid counter gave no reading"
+if [ "$verdict" = 0 ]; then
   st_ok "E: true process count — $procs processes a read at 66 windows, subshells included, ≤ $PROCS (it was 66)"
-elif st_proc_quiet; then
+elif [ "$verdict" = 1 ]; then
   st_fail "E: a read at 66 windows created $procs processes on a quiet host, want ≤ $PROCS (it was 66): a subshell per window, or per list, is back"
 else
-  st_ok "E: true process count — $procs processes a read at 66 windows (NOT asserted: the host is busy, others' forks are in the count)"
+  st_ok "E: true process count — at most $procs processes a read at 66 windows (NOT asserted against $PROCS: the host is busy, others' forks are in the count)"
 fi
 [ -z "${INV_HOLD:-}" ] || { echo "HOLD: WORK=$WORK S=$S PATH=$WORK/bin"; sleep "${INV_HOLD}"; }
 

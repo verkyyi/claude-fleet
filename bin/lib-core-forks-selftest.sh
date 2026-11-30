@@ -473,29 +473,46 @@ export FLEET_SKIP_GLOBAL_CONF=1 FLEET_CONF_DIR="$WORK/a/conf" FLEET_JOB_LOCK_DIR
 unset TMUX TMUX_PANE
 { printf '#!/bin/bash\nset -uo pipefail\n%s\n' "$IDIOM"
   printf '. "%s/fleet-job-lib.sh" || exit 1\nfleet_job_guard l6-probe "$@"\nprintf "%%s %%s\\n" "$$" "$FLEET_JOB_PID" > "%s/f/ran"\n' "$BIN" "$WORK"; } > "$WORK/f/job.sh"
+# A reading is an upper bound (others' forks only add to it). So: a reading within
+# a budget proves it on any host; one over it is red only when three runs between
+# quiet windows are all over (st_proc_budget), and is reported otherwise. A budget
+# of «the empty shell's count» needs that shell's OWN count, not a bound on it: it
+# cannot be under 1 (the shell itself), so a reading of 1 is it; anything else has
+# to be three equal readings between quiet windows (st_proc_exact) — or the
+# budgets measured from it are reported, not asserted.
 count() { st_proc_count 7 "${TB[@]}" 60 "$@" || st_fail "F: the pid counter gave no reading"; }
-quiet=''
-budget() {   # <label> <budget> <was> — ST_PROCS against it
-  if [ "$ST_PROCS" -le "$2" ]; then
-    st_ok "F: $1 — $ST_PROCS, ≤ $2 (it was $3)"
-  else
-    [ -n "$quiet" ] || { if st_proc_quiet; then quiet=yes; else quiet=no; fi; }
-    if [ "$quiet" = yes ]; then st_fail "F: $1 — $ST_PROCS processes on a quiet host, want ≤ $2 (it was $3): a subshell is back"
-    else st_ok "F: $1 — $ST_PROCS (NOT asserted: the host is busy, others' forks are in the count)"; fi
+budget() {   # <label> <budget|base> <was> <cmd>... — the command against it
+  local label=$1 max=$2 was=$3 v; shift 3
+  if [ "$max" = base ]; then
+    max=$base
+    if [ -z "$base_ok" ]; then
+      count "$@"
+      st_ok "F: $label — at most $ST_PROCS (NOT asserted: no undisturbed count of the empty shell on this host — at most $base)"
+      return 0
+    fi
   fi
+  st_proc_budget "$max" 7 "${TB[@]}" 60 "$@"; v=$?
+  case "$v" in
+    0) st_ok "F: $label — $ST_PROCS, ≤ $max (it was $was)" ;;
+    1) st_fail "F: $label — $ST_PROCS processes on a quiet host, want ≤ $max (it was $was): a subshell is back" ;;
+    *) st_ok "F: $label — at most ${ST_PROCS:-?} (NOT asserted against $max: the host is busy, others' forks are in the count)" ;;
+  esac
 }
-count "$BASH_BIN" -c ':'; base=$ST_PROCS
-count "$BASH_BIN" -c ". '$LIB'"; budget "a shell that sources fleet-lib.sh" "$base" "$((base + 3))"
+count "$BASH_BIN" -c ':'; base=$ST_PROCS; base_ok=1
+if [ "$base" != 1 ]; then
+  if st_proc_exact "${TB[@]}" 60 "$BASH_BIN" -c ':'; then base=$ST_PROCS; else base_ok=''; fi
+fi
+budget "a shell that sources fleet-lib.sh" base "$((base + 3))" "$BASH_BIN" -c ". '$LIB'"
 count "$BASH_BIN" -c ". '$LIB'; . '$WORK/ref.sh'; fleet_load_conf demo"; was=$ST_PROCS
-count "$BASH_BIN" -c ". '$LIB'; fleet_load_conf demo"; budget "… and loads a fleet conf" "$base" "$was"
+budget "… and loads a fleet conf" base "at most $was" "$BASH_BIN" -c ". '$LIB'; fleet_load_conf demo"
 count "$BASH_BIN" -c ". '$LIB'; . '$WORK/ref.sh'; fleet_load_repo_conf demo acme/widgets"; was=$ST_PROCS
-count "$BASH_BIN" -c ". '$LIB'; fleet_load_repo_conf demo acme/widgets"; budget "… and loads a repo's conf" "$base" "$was"
+budget "… and loads a repo's conf" base "at most $was" "$BASH_BIN" -c ". '$LIB'; fleet_load_repo_conf demo acme/widgets"
 rm -f "$WORK/f/ran"
-count python3 "$BIN/fleet_tick_lock.py" run l6-probe "$BASH_BIN" "$WORK/f/job.sh"; budget "a guarded periodic script, started under its lock as the node daemon starts it" 1 4
+budget "a guarded periodic script, started under its lock as the node daemon starts it" 1 4 python3 "$BIN/fleet_tick_lock.py" run l6-probe "$BASH_BIN" "$WORK/f/job.sh"
 read -r _a _b < "$WORK/f/ran" 2>/dev/null || st_fail "F: the guarded script never reached its work"
 st_eq "F: the lock's holder is the script itself (one process, no second exec)" "$_a" "$_b"
 rm -f "$WORK/f/ran"
-count "$BASH_BIN" "$WORK/f/job.sh"; budget "the same script taking the lock itself (bash → python → bash, one pid)" 1 7
+budget "the same script taking the lock itself (bash → python → bash, one pid)" 1 7 "$BASH_BIN" "$WORK/f/job.sh"
 read -r _a _b < "$WORK/f/ran" 2>/dev/null || st_fail "F: the self-locking script never reached its work"
 st_eq "F: …and it is still the process that holds the lock" "$_a" "$_b"
 
