@@ -10497,7 +10497,11 @@ fleet_cfg_restart_why() {
   # its hub task record is closed (the old road, kept beside it). A reopen
   # brought T477's and T372's finished windows back the very tick the reaper
   # closed the old one, and nothing closed the new one. Unknown ⇒ reopened as before.
-  fleet_cfg_work_over "$tsk" "$fid" && { echo reap; return 1; }
+  # (with a note: which of the two said so — `id`, this machine's ledger of the ID;
+  # `record`, the hub's task record)
+  fleet_cfg_work_over "$tsk" "$fid" && {
+    [ -z "$note" ] || printf 'reap %s\n' "${_FCWO:-}" > "$note" 2>/dev/null
+    echo reap; return 1; }
   # …and one a reaper is already counting down (T695, 回收 C: 闲置待收起) — its
   # @reap_due a time, seen by a pass in the last 180 s (fleet_reap_notice.py's
   # freshness): it is about to be folded, and a reopen would restart the idle
@@ -10544,15 +10548,16 @@ fleet_cfg_restart_why() {
 # (fleet_task_closed rc 0); else rc 1 — open, unknown or nothing to ask.
 fleet_cfg_work_over() {
   local t="${1:-}" f="${2:-}" w
+  _FCWO=''   # which one said «over»: id | record (fleet_cfg_restart_why's note)
   if fleet_is_fid "$f"; then
     python3 "$_FLEET_LIB_DIR/fleet_reap_policy.py" completion-ready "$f" "$t" || return 1
   fi
   if fleet_is_fid "$f" && [ -f "${FLEET_ID_DIR:-${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/ids}/$f.ndjson" ]; then
     w=$(env -u FLEET_ID_LIVE python3 "$_FLEET_LIB_DIR/fleet_id.py" status "$f" 2>/dev/null \
           | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state",""))' 2>/dev/null)
-    case "$w" in done|failed) return 0 ;; esac
+    case "$w" in done|failed) _FCWO=id; return 0 ;; esac
   fi
-  case "$t" in T[1-9]*) fleet_task_closed "$t" >/dev/null && return 0 ;; esac
+  case "$t" in T[1-9]*) fleet_task_closed "$t" >/dev/null && { _FCWO=record; return 0; } ;; esac
   return 1
 }
 
