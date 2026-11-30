@@ -81,6 +81,10 @@
 #   park-timer-orphan                               bin/tmux-spinner.py (park_orphans / live_fids),
 #                                                   bin/fleet_park_wake.py (tick's ORPHAN, wake/.orphans), held by
 #                                                   name: spinner-park-orphan-selftest.py
+#   park-timer-held                                 bin/tmux-spinner.py (park_orphans / park_windows / park_files),
+#                                                   bin/fleet_park_wake.py (tick's held(), wake/.orphans `held`),
+#                                                   bin/fleet_session_gate.py (locate_native), held by name:
+#                                                   spinner-park-held-selftest.py, fleet-gate-locate-selftest.py
 #   peerlink-mux-check-wrong                        bin/fleet-peerlink.py (mux_alive / master_check_rc), held by
 #                                                   name: fleet-peerlink-mux-selftest.py
 #   macos-watch-kept-verdict                        bin/fleet-macos-watch.sh (mac_verdict's kept answers),
@@ -2164,7 +2168,7 @@ drill_park_timer_orphan() {
   t0=$(now)
   suite_holds spinner-park-orphan-selftest.py \
     'A: a minute of passes (12) starts no sweep' \
-    'B: its window is back — every pass sweeps, the 5 s clock as before' \
+    'B: its window is back — the very next pass sweeps' \
     'C: the stop revoked the schedule' \
     'D: cannot say «no window» for every fleet — every pass sweeps' \
     'F: not named an orphan by the last sweep — swept again' || return 1
@@ -2172,6 +2176,27 @@ drill_park_timer_orphan() {
     || { WHY="tmux-spinner.py lost its FLEET_PARK_ORPHAN_SECS switch: no way back to a sweep every pass"; return 1; }
   SECS=$(since "$t0")
   WHAT="窗口不在的到期约定：整扫点过名、窗口和任务围栏都没变时不再起进程（spinner-park-orphan-selftest.py A）；窗口回来、任务被停、连不上某个 fleet、上一趟没点名都立刻照旧扫（B/C/D/F）"
+}
+
+drill_park_timer_held() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds spinner-park-held-selftest.py \
+    'A: a minute of passes (12) starts no sweep' \
+    'the very next pass sweeps — no pass is added to the wake' \
+    'C: the queue deadline is here — the next pass sweeps' \
+    'D: a Codex server still coming up (`checking`) — every pass sweeps' \
+    'D: the word is older than the sweep it would speak for — swept' \
+    'both roads leave the same %s behind' || return 1
+  suite_holds fleet-gate-locate-selftest.py \
+    'the new road answers what bash fleet_id_window answered' \
+    'B: fleet_labels is fleet_each_conf, in its order' || return 1
+  grep -qF 'FLEET_PARK_HELD_SECS' "$BIN/tmux-spinner.py" \
+    || { WHY="tmux-spinner.py lost its FLEET_PARK_HELD_SECS switch: no way back to a sweep every pass"; return 1; }
+  grep -qF 'FLEET_GATE_LOCATE_NATIVE' "$BIN/fleet_session_gate.py" \
+    || { WHY="fleet_session_gate.py lost its FLEET_GATE_LOCATE_NATIVE switch: no way back to bash fleet_id_window"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="窗口在却送不出去的到期约定：整扫点名 held 后、它读过的东西都没变时不再起进程（spinner-park-held-selftest.py A）；窗口一有新状态下一拍就送到（B），钟点到了照扫（C），看不见的原因和不是自己那趟的点名照旧每拍扫（D），新旧两条路留下的东西一样（F）；找窗口进程内一次 tmux，答案和 bash 一样（fleet-gate-locate-selftest.py）"
 }
 
 drill_peerlink_mux_check_wrong() {

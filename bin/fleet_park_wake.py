@@ -7,10 +7,11 @@ daemon. A delivery ID is written before calling the gate, so overlapping ticks
 and a killed dispatcher settle the same delivery, never post a second one.
 """
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 import fcntl
 import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -384,6 +385,54 @@ ORPHAN = 'orphan'
 ORPHANS = '.orphans'   # wake/.orphans: the fids the last whole sweep answered ORPHAN for
 
 
+def held(why, until=0):
+    """tick's answer for a contract WITH a window that this pass could not move
+    and wrote nothing for: the next pass would read the same things and stop at
+    the same place. `why` names the place; `until` (epoch, 0 = none) is when
+    the clock alone would change the answer. The spinner (tmux-spinner.py
+    park_orphans) re-reads what each of these depends on — the contract, its
+    ledger, the session's gate directory, the task fence and the window's own
+    options — on every pass, without a process, and sweeps again the moment one
+    of them moved or `until` came. Everything else tick answers (None) keeps
+    the 5 s clock: a delivery in flight, a wake being started, an agent whose
+    readiness this file cannot see from those inputs.
+
+      fence         the task fence refuses this session and asks no stop
+      conversation  the window runs another conversation / agent than the contract's
+      phase         the contract is not active (a park that never finished)
+      ledger        the loop ledger is not this contract's to deliver
+      returned      the delivery was returned (attention is on the contract);
+                    until = when the gate forgets the returned record and the
+                    same delivery may be said again
+      refused:<r>   the gate refuses the session, no record written — exited,
+                    an agent the gate does not speak to, a Claude mod without
+                    idle.v2: each a window option
+      busy          queued behind a running turn / an open question, nothing
+                    posted this pass; until = when the queue gives it back
+      deferred      the wrapper deferred the wake; until = its retry time
+    """
+    return dict(held=why, until=until)
+
+
+REFUSED_BY_WINDOW = ('exited', 'agent')   # + old_version on a Claude pane (@mod_accept)
+
+
+def say(fid, pending):
+    """gate.say for a timer; its one JSON line still goes to stdout, and comes back."""
+    text = io.StringIO()
+    try:
+        with redirect_stdout(text):
+            gate.say(SimpleNamespace(fid=fid, text_file=None, text=pending['prompt'], image=[],
+                                     delivery=pending['delivery'], why='定时', next_at=pending['next']))
+    finally:
+        sys.stdout.write(text.getvalue())
+    try:
+        answer = json.loads(text.getvalue().strip().splitlines()[-1])
+        return answer if isinstance(answer, dict) else {}
+    except (ValueError, IndexError):
+        return {}
+
+
 def tick(fid, at=None):
     at = time.time() if at is None else at
     w = gate.window(fid)
@@ -395,7 +444,10 @@ def tick(fid, at=None):
             return
         if stopped and stopped['cancel_request']:
             gate.revoke_task_work(fid)
-        return  # unknown authority holds; only a durable stop revokes schedules
+            return
+        # unknown authority holds; only a durable stop revokes schedules. Asked
+        # twice: a fence that was only busy the first time is not a refusal.
+        return held('fence') if w and gate.execution_reason(w, fid) else None
     if not w:
         return ORPHAN  # restore owns the missing window, identity and worktree.
     prepared = durable.read(path_for(fid))
@@ -407,8 +459,8 @@ def tick(fid, at=None):
             if not w['parked']:
                 abort(fid)  # parker died before requesting exit; old owner continues
             elif not w.get('relay'):
-                held = gate.tmux(w['sock'], 'display-message', '-p', '-t', w['win'], '#{@park_held}')
-                if held and held.strip():
+                ack = gate.tmux(w['sock'], 'display-message', '-p', '-t', w['win'], '#{@park_held}')
+                if ack and ack.strip():
                     activate(fid)  # died after exit, before held acknowledgement
     if prepared and prepared.get('pending'):
         # Lock order is the parker's: gate -> contract. Never take the gate
@@ -427,17 +479,21 @@ def tick(fid, at=None):
                         save(path, record)
     with locked(fid) as path:
         r = durable.read(path)
-        if not r or r['sid'] != w['sid'] or r['agent'] != w['agent']:
+        if not r:
             return
+        if r['sid'] != w['sid'] or r['agent'] != w['agent']:
+            return held('conversation')
         if r.get('phase') != 'active':
-            return  # An exit refused by the native engine never enables timers.
+            return held('phase')  # An exit refused by the native engine never enables timers.
         pending = r.get('pending')
         ledger = Path(r['ledger']) if r.get('ledger') else None
         if ledger:
             loop = loop_module()
             with loop.locked(ledger) as source:
                 next_at = ledger_due(r)
-                if not pending and (not next_at or next_at > at or not loop.durable_ready(source, at)):
+                if not pending and not next_at:
+                    return held('ledger')
+                if not pending and (next_at > at or not loop.durable_ready(source, at)):
                     return
                 if not pending:
                     due_ids = [j['id'] for j in fleet_cron.pending(source['schedule'], at)] if 'jobs' in source['schedule'] else []
@@ -464,8 +520,8 @@ def tick(fid, at=None):
             save(path, r)  # write-ahead, before gate.say may launch the first turn
     # Never hold the contract lock while taking the session gate's fid lock.
     # The same ID enters the same existing gate record on every retry.
-    gate.say(SimpleNamespace(fid=fid, text_file=None, text=pending['prompt'], image=[],
-                             delivery=pending['delivery'], why='定时', next_at=pending['next']))
+    tried = (gate.find(gate.records(fid), pending['delivery']) or {}).get('tries', 0)
+    answer = say(fid, pending)
     delivery = gate.find(gate.records(fid), pending['delivery'])
     if not delivery or delivery.get('state') != 'sent':
         gate.settle(fid, pending['delivery'])
@@ -482,6 +538,18 @@ def tick(fid, at=None):
                     if (not delivery.get('wake_failure_logged') and
                             not Path(str(gate.wake_path(fid, pending['delivery'])) + '.meta.failed').exists()):
                         gate.park_log(fid, 'fail', '定时', result=r['attention'], next_at=pending['next'])
+            kept = delivery.get('returned_at')
+            return held('returned', kept + gate.KEEP_RETURNED if kept else 0)
+        if not delivery:
+            why = answer.get('reason', '') if answer.get('state') == 'refused' else ''
+            if why in REFUSED_BY_WINDOW or (why == 'old_version' and w['agent'] == 'claude'):
+                return held('refused:' + why)
+        elif delivery.get('state') == 'queued' and delivery.get('tries', 0) == tried:
+            retry = delivery.get('wake_retry_at') or 0
+            if retry > gate.now():
+                return held('deferred', retry)
+            if not retry and delivery.get('why') in ('busy', 'asking'):
+                return held('busy', delivery.get('at', at) + gate.num_env('FLEET_GATE_QUEUE_SECS', 1800))
         return
     with locked(fid) as path:
         r = durable.read(path)
@@ -541,11 +609,14 @@ def main():
         else:
             paths = [path_for(a.fid)] if a.fid else sorted((gate.conf_dir() / 'wake').glob('*.json'))
             failed = False
-            orphans = []
+            orphans, holds = [], {}
             for path in paths:
                 try:
-                    if tick(path.stem, a.now) == ORPHAN:
+                    said = tick(path.stem, a.now)
+                    if said == ORPHAN:
                         orphans.append(path.stem)
+                    elif isinstance(said, dict):
+                        holds[path.stem] = said
                 except (OSError, ValueError, KeyError, TypeError) as error:
                     print('park wake ' + path.stem + ': ' + str(error), file=sys.stderr)
                     failed = True
@@ -555,8 +626,9 @@ def main():
                 # contract had no window and no stop to act on, and neither the
                 # windows nor the fence changed since. Always rewritten, so a
                 # sweep that could not say so (a busy revoke, an error) takes it back.
+                # `held`: the same word for a contract WITH a window (held(), above).
                 try:
-                    durable.atomic(gate.conf_dir() / 'wake' / ORPHANS, dict(fids=orphans))
+                    durable.atomic(gate.conf_dir() / 'wake' / ORPHANS, dict(fids=orphans, held=holds))
                 except (OSError, ValueError):
                     pass
             return int(failed)

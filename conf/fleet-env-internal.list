@@ -322,6 +322,7 @@ FLEET_CONF_REFERENCE               seam: fleet-conf-example.sh reads another ref
 FLEET_CONTEXT_LIMIT                alias: retired twin of FLEET_CTX_WINDOW (#1101) — still read, wins when set
 FLEET_DAEMON_IDLE_PROBE_BUDGET     knob: internal pacing/limit, safe in-code default (fleet-daemon-lib.sh)
 FLEET_DAEMON_ROOT                  path: state/log location override (fleet-daemon-lib.sh)
+FLEET_DAEMON_WATCH_FORKLESS        switch: 0 = the watch asks each unit in a subshell again, the pass before the forkless twins (fleet-daemon-watch.sh)
 FLEET_DAEMON_WEDGED_MULT           knob: internal pacing/limit, safe in-code default (fleet-daemon-lib.sh)
 FLEET_DEPS_LOGIN_SHELL             seam: the login shell the deps probe asks for PATH (fleet-deps-link.sh)
 FLEET_DEPS_NOW                     seam: a fixed clock for the deps retry backoff

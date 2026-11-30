@@ -572,5 +572,163 @@ fb() { lib "fleet_daemon_fair_budget $1 $2 ${3:-5}"; }
 [ "$(fb 60 3 15)" = 20 ] || st_fail "fair_budget: an explicit floor below the share is inert"; st_count
 [ "$(fb 10 3 15)" = 10 ] || st_fail "fair_budget: an explicit floor is still capped at what remains"; st_count
 
-printf 'selftest PASS: %s assertions (registry · relative · never · pended · running · per-unit · scoping · status · bar · stamps · off · escalate · inflight · dry-run · lock · wedged · fair-budget)\n' "$CHECKS"
+# ------------------------------------------------------- 17. forkless twins ----
+# The watch's pass asks the forkless twins (fleet_daemon_overdue_v,
+# fleet_daemon_unit_names_v); every other reader still calls the printing forms.
+# Both are asked of every unit over every evidence shape and every knob, on ONE
+# held clock, and must answer the same.
+wipe; rm -f "$G/collect.heartbeat" "$G/collect.pid"
+twins() {   # [VAR=value …] — every unit, both forms; prints one DIFF line per disagreement
+  env "$@" bash -c 'set -uo pipefail; . "$1/fleet-daemon-lib.sh"
+    _FLEET_NOW=$(date +%s); _FLEET_NOW_S0=""; _FLEET_NOW_PID=$$      # held: both forms read one second
+    S=$(fleet_daemon_state_dir "$1/..")
+    a=$(fleet_daemon_unit_names | tr "\n" " "); fleet_daemon_unit_names_v
+    [ "$a" = "$FLEET_DAEMON_V" ] || printf "DIFF names <%s> <%s>\n" "$a" "$FLEET_DAEMON_V"
+    for u in $a nosuch-unit; do
+      a=$(fleet_daemon_overdue "$u" "$1/.." "$S"); fleet_daemon_overdue_v "$u" "$S"
+      [ "$a" = "$FLEET_DAEMON_V" ] || printf "DIFF %s <%s> <%s>\n" "$u" "$a" "$FLEET_DAEMON_V"
+      printf "%s=%s\n" "$u" "$a"
+    done' _ "$WORK/bin"
+}
+ALL_KNOBS='X=1 FLEET_DAEMON_STALE_MULT=2 FLEET_DAEMON_STALE_MULT=0 FLEET_DAEMON_STALE_FLOOR=10
+  FLEET_DAEMON_STALE_FLOOR=x FLEET_DAEMON_STALE_BASE_SYNC=50 FLEET_COLLECT_STALE=100 FLEET_DAEMON_STALE_COLLECT=90
+  FLEET_DAEMON_INTERVAL_CLEANUP=7 FLEET_DAEMON_INTERVAL_CLEANUP=0 FLEET_COLLECT_DEADLINE=5 FLEET_DAEMON_STALE_MEMGUARD=1'
+twin_shapes() {   # $1 = the label of the evidence on disk, $2 = the knobs to turn (default: none, and two)
+  local knobs out
+  for knobs in ${2:-X=1 FLEET_DAEMON_STALE_MULT=2 FLEET_COLLECT_DEADLINE=5}; do
+    out=$(twins "$knobs")
+    case "$out" in *DIFF*) st_fail "17: $1 · $knobs: the forkless twin disagrees: $(printf '%s' "$out" | grep DIFF | tr '\n' ' ')" ;; esac
+    st_count
+  done
+}
+twin_shapes 'no evidence'
+tw=$(twins X=1)   # captured: a `| grep -q` under pipefail fails on the writer's SIGPIPE
+case "$tw" in *=[0-9]*) st_fail "17: a unit that never ticked must answer nothing in both forms: $tw" ;; esac; st_count
+for u in $(lib 'fleet_daemon_unit_names'); do tick "$u" 10; done
+twin_shapes 'every unit fresh' "$ALL_KNOBS"
+tick cleanup 200; tick reconcile 400; tick base-sync 20000; tick memguard 9; printf 'garbage\n' > "$G/diskguard.tick"; : > "$G/ledger-watch.tick"
+twin_shapes 'mixed ages, a garbage stamp, an empty one' "$ALL_KNOBS"
+tw=$(twins X=1)
+case "$tw" in *reconcile=40[0-9]*) ;; *) st_fail "17: a 400s-old 60s unit must be overdue in both forms: $tw" ;; esac; st_count
+case "$tw" in *cleanup=[0-9]*) st_fail "17: a 200s-old 60s unit is inside its 300s threshold in both forms: $tw" ;; esac; st_count
+tick collect 5000; printf 'start=%s\nphase_ts=%s\n' "$(( $(now) - 900 ))" "$(( $(now) - 20 ))" > "$G/collect.heartbeat"
+twin_shapes 'collect: an old tick, a fresh phase heartbeat' "$ALL_KNOBS"
+printf 'start=%s\nend=%s\n' "$(( $(now) - 900 ))" "$(( $(now) - 700 ))" > "$G/collect.heartbeat"
+twin_shapes 'collect: a stale heartbeat (end only)'
+printf '%s\t%s\n' "$$" "$(( $(now) - 30 ))" > "$G/collect.pid"
+twin_shapes 'collect: a live tick inside the deadline'
+printf '%s\t%s\n' "$$" "$(( $(now) - 3000 ))" > "$G/collect.pid"
+twin_shapes 'collect: a live tick past the deadline'
+printf '999999\t%s\n' "$(( $(now) - 30 ))" > "$G/collect.pid"
+twin_shapes 'collect: a pid nobody holds'
+printf 'x\ty\n' > "$G/collect.pid"
+twin_shapes 'collect: a garbage pid file'
+rm -f "$G/collect.heartbeat" "$G/collect.pid"
+
+# ------------------------------------------- 18. the pass, old road and new ----
+# FLEET_DAEMON_WATCH_FORKLESS=0 is the old pass (a subshell per question). The
+# same disk, the same launchd, both roads: what is printed, what is logged, what
+# launchctl is asked, and every stamp / counter / lock left behind must be the
+# same (ages and epochs aside: the two runs are a moment apart).
+snap() {   # everything a pass can leave behind, ages and epochs masked
+  { for f in "$G"/*; do
+      [ -e "$f" ] || continue
+      case "$f" in
+        *.tick|*.heartbeat|*.pid) ;;                     # the fixture's own evidence
+        *.kick.ts|*.reload.ts|*.resident.ts) printf '%s: <epoch>\n' "${f##*/}" ;;
+        *) if [ -d "$f" ]; then printf '%s/\n' "${f##*/}"; else printf '%s: %s\n' "${f##*/}" "$(cat "$f")"; fi ;;
+      esac
+    done
+    printf -- '-- launchctl\n'; cat "$FAKE_KICK_LOG"
+    printf -- '-- log\n'; sed -e 's/^[^ ]* //' -e 's/[0-9][0-9]*s/Ns/g' "$KICKLOG" 2>/dev/null
+    printf -- '-- stderr\n'; sed 's/[0-9][0-9]*s/Ns/g' "$WORK/pass.err"
+    printf -- '-- lcstate\n'; ls "$FAKE_LC_STATE"
+  } 2>/dev/null
+}
+both() {   # <label> <setup fn> [watch args…] — run the pass on each road from the same start
+  local label="$1" setup="$2" mode; shift 2
+  for mode in 0 1; do
+    wipe; rm -rf "$G"/*.kick.lock; : > "$FAKE_KICK_LOG"; : > "$KICKLOG"
+    "$setup"
+    FLEET_DAEMON_WATCH_FORKLESS=$mode bash "$WORK/bin/fleet-daemon-watch.sh" "$@" >"$WORK/pass.out" 2>"$WORK/pass.err"
+    printf 'rc=%s\n' "$?" > "$WORK/snap.$mode"; cat "$WORK/pass.out" >> "$WORK/snap.$mode"; snap >> "$WORK/snap.$mode"
+  done
+  cmp -s "$WORK/snap.0" "$WORK/snap.1" \
+    || st_fail "18: $label: the forkless pass differs from the old one: $(diff "$WORK/snap.0" "$WORK/snap.1" | head -8 | tr '\n' '|')"
+  st_count
+}
+UNIT_NAMES=$(lib 'fleet_daemon_unit_names')
+s_fresh()   { local u t; t=$(( $(now) - 10 )); for u in $UNIT_NAMES; do printf '%s\n' "$t" > "$G/$u.tick"; done; }
+s_never()   { :; }
+s_healed()  { s_fresh; printf '2\n' > "$G/cleanup.kick.fails"; }
+s_pended()  { s_fresh; tick cleanup 400; tick ledger-watch 900; }
+s_cooling() { s_pended; now > "$G/cleanup.kick.ts"; }
+s_esc()     { s_fresh; tick base-sync 400; printf '3\n' > "$G/base-sync.kick.fails"; }
+s_peer()    { s_pended; mkdir -p "$G/cleanup.kick.lock"; now > "$G/cleanup.kick.lock/ts"; }
+unset FLEET_DAEMON_KICK_COOLDOWN
+both 'every unit fresh'                    s_fresh
+both 'no unit ever ticked'                 s_never
+both 'a healed unit drops its fail count'  s_healed
+[ ! -f "$G/cleanup.kick.fails" ] || st_fail "18: a unit ticking again must lose its fail counter"; st_count
+both 'two pended units are kicked'         s_pended
+[ "$(kicks)" -eq 2 ] || st_fail "18: two pended units, two kicks — got $(kicks)"; st_count
+both 'a pended unit inside its cooldown'   s_cooling
+FAKE_RUNNING='cleanup ledger-watch' both 'slow: running units are left alone' s_pended
+FAKE_UNLOADED='cleanup' both 'not loaded, no plist'  s_pended
+both 'escalation to a reload'              s_esc
+both 'a peer holds the lock'               s_peer
+both '--dry-run'                           s_pended --dry-run
+both '--force over fresh units'            s_fresh --force
+both '--unit, one pended'                  s_pended --unit ledger-watch
+FLEET_DAEMON_KICK=0 both 'the switch off'  s_pended
+export FLEET_DAEMON_KICK_COOLDOWN=600
+rm -rf "$G"/*.kick.lock
+
+# ------------------------------------------------- 19. the pass's processes ----
+# The budget, counted for real: every process the pass creates — a `$(…)` and a
+# pipeline stage included, which a PATH shim never sees — is one pid. A no-op is
+# forked before and after and the pids subtracted; the smallest of five runs is
+# the pass (anything else on the machine only adds). Nothing is intercepted and
+# nothing wraps the pass, so the measurement cannot multiply processes.
+BUDGET=10
+pid_delta() {   # <cmd…> → the pids handed out while it ran, itself included
+  local a b
+  a=$(sh -c 'echo $$'); "$@" >/dev/null 2>&1; b=$(sh -c 'echo $$')
+  printf '%s' "$(( b - a - 1 ))"
+}
+pass_forks() {   # <mode> <samples> [<enough>] → the smallest delta seen ('' = pids are not sequential here)
+  local mode="$1" n="$2" enough="${3:-0}" i=0 d best=''
+  while [ "$i" -lt "$n" ]; do
+    i=$((i + 1))
+    d=$(FLEET_DAEMON_WATCH_FORKLESS=$mode pid_delta bash "$WORK/bin/fleet-daemon-watch.sh")
+    [ "$d" -ge 1 ] && [ "$d" -lt 5000 ] || continue
+    if [ -z "$best" ] || [ "$d" -lt "$best" ]; then best=$d; fi
+    [ "$best" -le "$enough" ] && break      # anything else running only ADDS: one sample inside the budget settles it
+  done
+  printf '%s' "$best"
+}
+wipe; s_fresh
+old_forks=$(pass_forks 0 3); new_forks=$(pass_forks 1 60 "$BUDGET")
+# how much the rest of the machine forks right now: a 0.1 s sleep is ONE process
+noise=''
+for _ in 1 2 3 4 5; do
+  d=$(pid_delta sleep 0.1)
+  [ "$d" -ge 1 ] || continue
+  if [ -z "$noise" ] || [ "$d" -lt "$noise" ]; then noise=$d; fi
+done
+if [ -z "$new_forks" ] || [ -z "$old_forks" ] || [ "$old_forks" -lt 40 ]; then
+  # pids handed out at random (or a wrapped counter): nothing to subtract. The
+  # twins and both-roads legs above still hold the answers; only the count is unread.
+  printf 'forks: SKIP — pids are not sequential on this host (new=%s old=%s)\n' "${new_forks:-?}" "${old_forks:-?}"
+elif [ "$new_forks" -le "$BUDGET" ]; then
+  printf 'forks: a healthy pass is inside its budget — %s processes ≤ %s (FLEET_DAEMON_WATCH_FORKLESS=0: %s)\n' "$new_forks" "$BUDGET" "$old_forks"
+elif [ "${noise:-9}" -ge 4 ]; then
+  # 30+ foreign forks a second at the quietest of five looks: sixty samples never caught the pass alone
+  printf 'forks: SKIP — the host forks too much to count a pass (quietest pass %s, a 0.1 s sleep reads %s)\n' "$new_forks" "${noise:-?}"
+else
+  st_fail "19: a pass over 9 healthy units created $new_forks processes — the budget is $BUDGET (the old pass: $old_forks; a 0.1 s sleep reads $noise)"
+fi
+st_count
+
+printf 'selftest PASS: %s assertions (registry · relative · never · pended · running · per-unit · scoping · status · bar · stamps · off · escalate · inflight · dry-run · lock · wedged · fair-budget · twins · both-roads · forks)\n' "$CHECKS"
 exit 0

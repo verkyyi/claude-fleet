@@ -196,7 +196,7 @@
 1.7 fleet-creds-import-selftest.sh
 6.2 fleet-credsep-selftest.sh
 0.5 fleet-daemon-loaded-selftest.sh
-2.3 fleet-daemon-watch-selftest.sh
+14.0 fleet-daemon-watch-selftest.sh
 2.7 fleet-default-audit-selftest.sh
 2.4 fleet-degenerate-selftest.sh
 6.3 fleet-deps-link-selftest.sh
@@ -219,6 +219,7 @@
 2.3 fleet-evacuate-selftest.sh
 4.8 fleet-fold-selftest.sh
 0.7 fleet-gate-check-selftest.sh
+2.5 fleet-gate-locate-selftest.py
 1.1 fleet-handoff-file-selftest.sh
 1.2 fleet-handoff-invariant-selftest.sh
 19.6 fleet-handoff-selftest.sh
@@ -512,6 +513,7 @@
 0.3 spinner-budget-contract-selftest.sh
 5.3 spinner-control-selftest.py
 40.2 spinner-maintenance-selftest.sh
+20.0 spinner-park-held-selftest.py
 5.5 spinner-park-orphan-selftest.py
 35.9 spinner-rate-selftest.sh
 35.9 spinner-wait-selftest.sh

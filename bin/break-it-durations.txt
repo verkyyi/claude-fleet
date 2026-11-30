@@ -674,6 +674,7 @@
 0.3 wait-prefilter-misses-window
 0.3 reap-scan-misreads-window
 0.3 park-timer-orphan
+0.3 park-timer-held
 0.3 peerlink-mux-check-wrong
 0.3 macos-watch-kept-verdict
 4.5 wake-fail-silent
@@ -709,6 +710,7 @@
 # wait-prefilter-misses-window: first cost from a local PASS wall time (holds fleet-wait-reeval-prefilter-selftest.sh by name), until the next CI refresh.
 # box-pressure-evicts-hub, cluster-ops-oom: first costs from local PASS wall times (0.9 s, 0.1 s), until the next CI refresh.
 # cfg-prefilter-skips-reopen, base-sync-quiet-misses-move: first costs from local PASS wall times (they hold cfg-restart-forks-selftest.sh / fleet-base-sync-quiet-selftest.sh by name), until the next CI refresh.
+# park-timer-held: first cost from a local PASS wall time (it holds two selftests by name), until the next CI refresh.
 # reap-scan-misreads-window, park-timer-orphan, peerlink-mux-check-wrong, macos-watch-kept-verdict: first costs from local PASS wall times (each holds a selftest by name), until the next CI refresh.
 # hubsess-loop-spins, panel-clock-misses-state: first costs from local PASS wall times (both hold their selftest by name), until the next CI refresh.
 # rows-render-forks: first cost from a local PASS wall time (holds dash-rows-forks-selftest.sh by name), until the next CI refresh.
