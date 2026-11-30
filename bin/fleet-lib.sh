@@ -91,7 +91,7 @@ fleet_dispatch_default() {
 # fleet_load_conf strips these from the per-fleet overlay so GLOBAL always wins.
 # Keep this list in step with the @scope=global tags in conf/fleet.conf.reference —
 # conf-surface-selftest.sh cross-checks the two so they can't drift.
-_FLEET_GLOBAL_ONLY="FLEET_SESSION_WAKE_SLOTS FLEET_WAKE_SLOT_DIR FLEET_GLOBAL_MAX_SESSIONS FLEET_GH_TTL FLEET_STUCK_WORKING_SECS FLEET_STATE_IDLE_SECS FLEET_DEGENERATE_SECS FLEET_DEGENERATE_LINES FLEET_DEGENERATE_COOLDOWN_SECS FLEET_DEGENERATE_MARK_SECS FLEET_ACCOUNTS FLEET_ACCOUNT_LIMIT_TTL FLEET_ACCOUNT_CEILING FLEET_ACCOUNT_WARN_PCT FLEET_ACCOUNT_PAUSED FLEET_ACCOUNT_QUOTA_TTL FLEET_ACCOUNT_QUOTA_STALE FLEET_QUOTA_STALE_OK FLEET_ACCOUNT_VERDICT_REFETCH FLEET_ACCOUNT_PICK FLEET_ACCOUNT_PACE_LEAD FLEET_ACCOUNT_PACE_HOLD FLEET_ACCOUNT_PACE_MARGIN FLEET_ACCOUNT_PHASE FLEET_COLLECT_DEADLINE FLEET_COLLECT_GIT_BUDGET FLEET_COLLECT_GIT_SLOW FLEET_COLLECT_TICK_BUDGET FLEET_COLLECT_SOCKETS_BUDGET FLEET_COLLECT_SESSMAP_BUDGET FLEET_COLLECT_ISSUES_BUDGET FLEET_COLLECT_CTX_BUDGET FLEET_COLLECT_USAGE_BUDGET FLEET_COLLECT_SCRAPE_BUDGET FLEET_COLLECT_BANNER_BUDGET FLEET_COLLECT_BANNER_PER_WINDOW_MS FLEET_COLLECT_ESCALATE_BUDGET FLEET_COLLECT_AGENTCFG_BUDGET FLEET_COLLECT_SNAPSHOT_BUDGET FLEET_COLLECT_HUBSESS_BUDGET FLEET_COLLECT_VIEWS_BUDGET FLEET_NODE_ALIASES FLEET_COLLECT_STALE FLEET_COLLECT_KICK FLEET_COLLECT_KICK_COOLDOWN FLEET_COLLECT_KICK_TRACE FLEET_DAEMON_STALE_MULT FLEET_DAEMON_STALE_FLOOR FLEET_DAEMON_KICK FLEET_DAEMON_KICK_COOLDOWN FLEET_DAEMON_KICK_COOLDOWN_MULT FLEET_DAEMON_KICK_COOLDOWN_FLOOR FLEET_DAEMON_KICK_TRACE FLEET_DAEMON_RELOAD_AFTER FLEET_DAEMON_RELOAD_COOLDOWN FLEET_RESIDENT_WATCH FLEET_DAEMON_RESIDENT_GRACE FLEET_DAEMON_RESIDENT_COOLDOWN FLEET_DAEMON_DOMAIN_MIN FLEET_DAEMON_DOMAIN_KICK_WINDOW FLEET_DAEMON_IDLE_AFTER FLEET_LAUNCHD_PROBE FLEET_LAUNCHD_PROBE_WINDOW FLEET_LAUNCHD_PROBE_INTERVAL FLEET_LAUNCHD_PROBE_TTL FLEET_MODEL_FALLBACK FLEET_MODEL_LIMIT_TTL FLEET_MODEL_CAP_PCT FLEET_CLOSE_ON_EXIT FLEET_NOTIFY_CMD FLEET_ESCALATE_AFTER FLEET_DISK_FLOOR_GB FLEET_DISK_WARN_GB FLEET_QUOTA_GATE FLEET_QUOTA_CEILING FLEET_QUOTA_ACCOUNT FLEET_QUOTA_BIN FLEET_RUNAWAY_CPU_PCT FLEET_RUNAWAY_CPU_SECS FLEET_RUNAWAY_CPU_ACTION FLEET_ORPHAN_CPU_PCT FLEET_ORPHAN_CPU_SECS FLEET_ORPHAN_CPU_ACTION FLEET_ORPHAN_EXTRA_RE FLEET_ORPHAN_LISTEN_SECS FLEET_ORPHAN_LISTEN_ACTION FLEET_ORPHAN_LISTEN_EVERY FLEET_ORPHAN_TREE_SECS FLEET_ORPHAN_TREE_EVERY FLEET_SELFTEST_REAP FLEET_SELFTEST_PROC_SECS FLEET_SELFTEST_PROC_GLOBS FLEET_DOCTOR_TESTTMUX_LIVE FLEET_DOCTOR_TESTTMUX_DEAD FLEET_ID_RECONCILE FLEET_DOCTOR_IDS_SLACK FLEET_LISTEN_EXEMPT_RE FLEET_LOAD_WARN_PER_CORE FLEET_FSEVENTSD_WARN_MB FLEET_FSEVENTSD_WATCHDOG FLEET_FSEVENTSD_RESTART_MB FLEET_FSEVENTSD_SWAP_MB FLEET_FSEVENTSD_COOLDOWN FLEET_DOCTOR_SPOTLIGHT FLEET_CODEX_VERSION_CHECK FLEET_DOCTOR_SLEEP FLEET_DOCTOR_SIRI FLEET_DOCTOR_ICLOUD FLEET_DOCTOR_NETWORK FLEET_DOCTOR_MCP FLEET_LOADGEN_MAX_PROCS FLEET_LOADGEN_MAX_SECS FLEET_LOADGEN_LOAD_PER_CORE FLEET_LOADGEN_CORE_PCT FLEET_USAGE_WARN_PCT FLEET_USAGE_CRIT_PCT FLEET_RATELIMIT_TTL FLEET_OPEN_LAPTOP FLEET_REAP_KEPT_PROCS FLEET_REAP_KEPT_MINAGE FLEET_ROTATE_LEASE_TTL FLEET_HELPER_NO_MCP FLEET_INFLIGHT_TTL FLEET_INSTALL_SYNC FLEET_INSTALL_SYNC_TIMEOUT FLEET_INSTALL_LOOP_MARGIN_SECS FLEET_KEEP_AGENTS_KEY FLEET_INSTALL_FOLLOW_STUCK_SECS FLEET_INSTALL_VERSIONS_KEEP_SECS FLEET_NODE_FOLLOW FLEET_NODE_FOLLOW_RETRY_SECS FLEET_ONBOARD FLEET_GUIDE_WAIT_SECS FLEET_GUIDE_COOLDOWN FLEET_GUIDE_SPEAK_SECS FLEET_GUIDE_MAX_TRIES FLEET_GUIDE_STUCK_SECS FLEET_GUIDE_OPEN_SECS FLEET_EXIT_CLOSE_SECS FLEET_AUTO_RESUME_SECS FLEET_CRED_REPORT_SECS FLEET_REPO_FOLLOW FLEET_REPO_FOLLOW_SECS FLEET_COLLECT_GUIDE_BUDGET FLEET_SSH_PUBLIC_HOST FLEET_SSH_PUBLIC_PORT FLEET_HEAVY FLEET_HEAVY_SLOTS FLEET_HEAVY_WAIT FLEET_HEAVY_RE FLEET_HEAVY_LIGHT_RE FLEET_MEMGUARD FLEET_MEM_SPIKE_GROW_MB FLEET_MEM_SPIKE_WINDOW FLEET_MEM_SPIKE_ACTION FLEET_MEM_PROC_HARD_PCT FLEET_MEM_EXEMPT_RE FLEET_MEM_ORPHAN_MB FLEET_MEM_ORPHAN_SECS FLEET_MEM_ORPHAN_ACTION FLEET_CRED_PROXY FLEET_CRED_MINT_WAIT FLEET_CRED_RELAY_URL FLEET_CRED_CENTRAL_URL FLEET_CRED_BUDGET FLEET_CRED_BUDGET_SECS FLEET_CRED_SEPARATE FLEET_CLAUDE_RSS_WARN_MB FLEET_ADMIT FLEET_ADMIT_MEM_FREE_PCT FLEET_ADMIT_PRESSURE FLEET_ADMIT_LOAD_PER_CORE FLEET_ADMIT_CPU_BUSY FLEET_ADMIT_LOAD_HARD_PER_CORE FLEET_ADMIT_RESERVE_MB FLEET_ADMIT_HYST_MB FLEET_ADMIT_SESSION_MB FLEET_ADMIT_SESSION_MB_MIN FLEET_ADMIT_SESSION_GROWTH FLEET_ADMIT_SETTLE_SECS FLEET_ADMIT_MAKE_ROOM FLEET_ADMIT_MAKE_ROOM_IDLE_SECS FLEET_ADMIT_MAKE_ROOM_MB FLEET_ADMIT_MAKE_ROOM_SECS FLEET_ADMIT_MAKE_ROOM_SETTLE FLEET_ADMIT_GUIDE_PASS FLEET_ADMIT_ROOM FLEET_ADMIT_CPU_SHARE FLEET_ADMIT_CPU_THROTTLE FLEET_ADMIT_CPU_SAMPLE_SECS FLEET_ADMIT_CPU_WINDOW_SECS FLEET_ADMIT_POD_CPU FLEET_FILES_WARN_PCT FLEET_PTY_WARN_PCT FLEET_MEM_NOTIFY_COOLDOWN FLEET_TRANSCRIPT_KEEP_DAYS FLEET_TRANSCRIPT_HELPER_KEEP_HOURS FLEET_TRANSCRIPT_ARCHIVE FLEET_TRANSCRIPT_ARCHIVE_EVERY FLEET_TRANSCRIPT_ARCHIVE_BUDGET FLEET_DISK_CACHE_RECLAIM FLEET_NATIVE_WORKTREE_IDLE FLEET_BREW_PERMS FLEET_BREW_PERMS_EVERY FLEET_MACHINE_MAX_SESSIONS FLEET_MACHINE_SESSIONS_STALE FLEET_MOD FLEET_STATUS_7501 FLEET_STATUS_REPLAY_DEPTH FLEET_AGENT_YIELD FLEET_TOOL_YIELD FLEET_STREAM_RESUME FLEET_STREAM_RESUME_SECS FLEET_STREAM_RESUME_MAX FLEET_STREAM_RESUME_WINDOW FLEET_CODEX_TURN_RETRY FLEET_CODEX_TURN_RETRY_SECS FLEET_CODEX_TURN_RETRY_MAX FLEET_CODEX_TURN_RETRY_WINDOW FLEET_STALE_WORKING_SECS FLEET_AGENT_CFG FLEET_AGENT_LOCK FLEET_CFG_RESTART FLEET_CFG_RESTART_IDLE FLEET_CFG_RESTART_MAX FLEET_CFG_RESTART_DAY FLEET_NOTIFY FLEET_NOTIFY_JUMP_SECS FLEET_NOTIFY_DONE FLEET_NOTIFY_QUIET FLEET_CLIENT_PASTE FLEET_KEYS_PARITY FLEET_DASH_ORDER FLEET_KEY_PANEL FLEET_KEYS_EXTRA FLEET_KEY_PHONE FLEET_KEYS_PHONE_EXTRA FLEET_VIEW_CLOSED_HOURS FLEET_VIEW_LAND FLEET_VIEW_LANDED_SECS FLEET_TASK_AUTHORITY"
+_FLEET_GLOBAL_ONLY="FLEET_SESSION_WAKE_SLOTS FLEET_WAKE_SLOT_DIR FLEET_GLOBAL_MAX_SESSIONS FLEET_GH_TTL FLEET_STUCK_WORKING_SECS FLEET_STATE_IDLE_SECS FLEET_DEGENERATE_SECS FLEET_DEGENERATE_LINES FLEET_DEGENERATE_COOLDOWN_SECS FLEET_DEGENERATE_MARK_SECS FLEET_ACCOUNTS FLEET_ACCOUNT_LIMIT_TTL FLEET_ACCOUNT_CEILING FLEET_ACCOUNT_WARN_PCT FLEET_ACCOUNT_PAUSED FLEET_ACCOUNT_QUOTA_TTL FLEET_ACCOUNT_QUOTA_STALE FLEET_QUOTA_STALE_OK FLEET_ACCOUNT_VERDICT_REFETCH FLEET_ACCOUNT_PICK FLEET_ACCOUNT_PACE_LEAD FLEET_ACCOUNT_PACE_HOLD FLEET_ACCOUNT_PACE_MARGIN FLEET_ACCOUNT_PHASE FLEET_COLLECT_DEADLINE FLEET_COLLECT_GIT_BUDGET FLEET_COLLECT_GIT_SLOW FLEET_COLLECT_TICK_BUDGET FLEET_COLLECT_SOCKETS_BUDGET FLEET_COLLECT_SESSMAP_BUDGET FLEET_COLLECT_ISSUES_BUDGET FLEET_COLLECT_CTX_BUDGET FLEET_COLLECT_USAGE_BUDGET FLEET_COLLECT_SCRAPE_BUDGET FLEET_COLLECT_BANNER_BUDGET FLEET_COLLECT_BANNER_PER_WINDOW_MS FLEET_COLLECT_ESCALATE_BUDGET FLEET_COLLECT_AGENTCFG_BUDGET FLEET_COLLECT_SNAPSHOT_BUDGET FLEET_COLLECT_HUBSESS_BUDGET FLEET_COLLECT_VIEWS_BUDGET FLEET_NODE_ALIASES FLEET_COLLECT_STALE FLEET_COLLECT_KICK FLEET_COLLECT_KICK_COOLDOWN FLEET_COLLECT_KICK_TRACE FLEET_DAEMON_STALE_MULT FLEET_DAEMON_STALE_FLOOR FLEET_DAEMON_KICK FLEET_DAEMON_KICK_COOLDOWN FLEET_DAEMON_KICK_COOLDOWN_MULT FLEET_DAEMON_KICK_COOLDOWN_FLOOR FLEET_DAEMON_KICK_TRACE FLEET_DAEMON_RELOAD_AFTER FLEET_DAEMON_RELOAD_COOLDOWN FLEET_RESIDENT_WATCH FLEET_DAEMON_RESIDENT_GRACE FLEET_DAEMON_RESIDENT_COOLDOWN FLEET_DAEMON_DOMAIN_MIN FLEET_DAEMON_DOMAIN_KICK_WINDOW FLEET_DAEMON_IDLE_AFTER FLEET_LAUNCHD_PROBE FLEET_LAUNCHD_PROBE_WINDOW FLEET_LAUNCHD_PROBE_INTERVAL FLEET_LAUNCHD_PROBE_TTL FLEET_MODEL_FALLBACK FLEET_MODEL_LIMIT_TTL FLEET_MODEL_CAP_PCT FLEET_CLOSE_ON_EXIT FLEET_NOTIFY_CMD FLEET_ESCALATE_AFTER FLEET_ESCALATE_PERSON_ONLY FLEET_DISK_FLOOR_GB FLEET_DISK_WARN_GB FLEET_QUOTA_GATE FLEET_QUOTA_CEILING FLEET_QUOTA_ACCOUNT FLEET_QUOTA_BIN FLEET_RUNAWAY_CPU_PCT FLEET_RUNAWAY_CPU_SECS FLEET_RUNAWAY_CPU_ACTION FLEET_ORPHAN_CPU_PCT FLEET_ORPHAN_CPU_SECS FLEET_ORPHAN_CPU_ACTION FLEET_ORPHAN_EXTRA_RE FLEET_ORPHAN_LISTEN_SECS FLEET_ORPHAN_LISTEN_ACTION FLEET_ORPHAN_LISTEN_EVERY FLEET_ORPHAN_TREE_SECS FLEET_ORPHAN_TREE_EVERY FLEET_SELFTEST_REAP FLEET_SELFTEST_PROC_SECS FLEET_SELFTEST_PROC_GLOBS FLEET_DOCTOR_TESTTMUX_LIVE FLEET_DOCTOR_TESTTMUX_DEAD FLEET_ID_RECONCILE FLEET_DOCTOR_IDS_SLACK FLEET_LISTEN_EXEMPT_RE FLEET_LOAD_WARN_PER_CORE FLEET_FSEVENTSD_WARN_MB FLEET_FSEVENTSD_WATCHDOG FLEET_FSEVENTSD_RESTART_MB FLEET_FSEVENTSD_SWAP_MB FLEET_FSEVENTSD_COOLDOWN FLEET_DOCTOR_SPOTLIGHT FLEET_CODEX_VERSION_CHECK FLEET_DOCTOR_SLEEP FLEET_DOCTOR_SIRI FLEET_DOCTOR_ICLOUD FLEET_DOCTOR_NETWORK FLEET_DOCTOR_MCP FLEET_LOADGEN_MAX_PROCS FLEET_LOADGEN_MAX_SECS FLEET_LOADGEN_LOAD_PER_CORE FLEET_LOADGEN_CORE_PCT FLEET_USAGE_WARN_PCT FLEET_USAGE_CRIT_PCT FLEET_RATELIMIT_TTL FLEET_OPEN_LAPTOP FLEET_REAP_KEPT_PROCS FLEET_REAP_KEPT_MINAGE FLEET_ROTATE_LEASE_TTL FLEET_HELPER_NO_MCP FLEET_INFLIGHT_TTL FLEET_INSTALL_SYNC FLEET_INSTALL_SYNC_TIMEOUT FLEET_INSTALL_LOOP_MARGIN_SECS FLEET_KEEP_AGENTS_KEY FLEET_INSTALL_FOLLOW_STUCK_SECS FLEET_INSTALL_VERSIONS_KEEP_SECS FLEET_NODE_FOLLOW FLEET_NODE_FOLLOW_RETRY_SECS FLEET_ONBOARD FLEET_GUIDE_WAIT_SECS FLEET_GUIDE_COOLDOWN FLEET_GUIDE_SPEAK_SECS FLEET_GUIDE_MAX_TRIES FLEET_GUIDE_STUCK_SECS FLEET_GUIDE_OPEN_SECS FLEET_EXIT_CLOSE_SECS FLEET_AUTO_RESUME_SECS FLEET_CRED_REPORT_SECS FLEET_REPO_FOLLOW FLEET_REPO_FOLLOW_SECS FLEET_COLLECT_GUIDE_BUDGET FLEET_SSH_PUBLIC_HOST FLEET_SSH_PUBLIC_PORT FLEET_HEAVY FLEET_HEAVY_SLOTS FLEET_HEAVY_WAIT FLEET_HEAVY_RE FLEET_HEAVY_LIGHT_RE FLEET_MEMGUARD FLEET_MEM_SPIKE_GROW_MB FLEET_MEM_SPIKE_WINDOW FLEET_MEM_SPIKE_ACTION FLEET_MEM_PROC_HARD_PCT FLEET_MEM_EXEMPT_RE FLEET_MEM_ORPHAN_MB FLEET_MEM_ORPHAN_SECS FLEET_MEM_ORPHAN_ACTION FLEET_CRED_PROXY FLEET_CRED_MINT_WAIT FLEET_CRED_RELAY_URL FLEET_CRED_CENTRAL_URL FLEET_CRED_BUDGET FLEET_CRED_BUDGET_SECS FLEET_CRED_SEPARATE FLEET_CLAUDE_RSS_WARN_MB FLEET_ADMIT FLEET_ADMIT_MEM_FREE_PCT FLEET_ADMIT_PRESSURE FLEET_ADMIT_LOAD_PER_CORE FLEET_ADMIT_CPU_BUSY FLEET_ADMIT_LOAD_HARD_PER_CORE FLEET_ADMIT_RESERVE_MB FLEET_ADMIT_HYST_MB FLEET_ADMIT_SESSION_MB FLEET_ADMIT_SESSION_MB_MIN FLEET_ADMIT_SESSION_GROWTH FLEET_ADMIT_SETTLE_SECS FLEET_ADMIT_MAKE_ROOM FLEET_ADMIT_MAKE_ROOM_IDLE_SECS FLEET_ADMIT_MAKE_ROOM_MB FLEET_ADMIT_MAKE_ROOM_SECS FLEET_ADMIT_MAKE_ROOM_SETTLE FLEET_ADMIT_GUIDE_PASS FLEET_ADMIT_ROOM FLEET_ADMIT_CPU_SHARE FLEET_ADMIT_CPU_THROTTLE FLEET_ADMIT_CPU_SAMPLE_SECS FLEET_ADMIT_CPU_WINDOW_SECS FLEET_ADMIT_POD_CPU FLEET_FILES_WARN_PCT FLEET_PTY_WARN_PCT FLEET_MEM_NOTIFY_COOLDOWN FLEET_TRANSCRIPT_KEEP_DAYS FLEET_TRANSCRIPT_HELPER_KEEP_HOURS FLEET_TRANSCRIPT_ARCHIVE FLEET_TRANSCRIPT_ARCHIVE_EVERY FLEET_TRANSCRIPT_ARCHIVE_BUDGET FLEET_DISK_CACHE_RECLAIM FLEET_NATIVE_WORKTREE_IDLE FLEET_BREW_PERMS FLEET_BREW_PERMS_EVERY FLEET_MACHINE_MAX_SESSIONS FLEET_MACHINE_SESSIONS_STALE FLEET_MOD FLEET_STATUS_7501 FLEET_STATUS_REPLAY_DEPTH FLEET_AGENT_YIELD FLEET_TOOL_YIELD FLEET_STREAM_RESUME FLEET_STREAM_RESUME_SECS FLEET_STREAM_RESUME_MAX FLEET_STREAM_RESUME_WINDOW FLEET_CODEX_TURN_RETRY FLEET_CODEX_TURN_RETRY_SECS FLEET_CODEX_TURN_RETRY_MAX FLEET_CODEX_TURN_RETRY_WINDOW FLEET_STALE_WORKING_SECS FLEET_AGENT_CFG FLEET_AGENT_LOCK FLEET_CFG_RESTART FLEET_CFG_RESTART_IDLE FLEET_CFG_RESTART_MAX FLEET_CFG_RESTART_DAY FLEET_NOTIFY FLEET_NOTIFY_JUMP_SECS FLEET_NOTIFY_DONE FLEET_NOTIFY_QUIET FLEET_CLIENT_PASTE FLEET_KEYS_PARITY FLEET_DASH_ORDER FLEET_KEY_PANEL FLEET_KEYS_EXTRA FLEET_KEY_PHONE FLEET_KEYS_PHONE_EXTRA FLEET_VIEW_CLOSED_HOURS FLEET_VIEW_LAND FLEET_VIEW_LANDED_SECS FLEET_TASK_AUTHORITY"
 
 # Source the GLOBAL fleet.conf on load + EXPORT the global-only keys (issue #399).
 # ---------------------------------------------------------------------------------
@@ -9569,14 +9569,138 @@ fleet_machine_sessions_publish() {
      && mv -f "$tmp" "$f" 2>/dev/null; then return 0; fi
   rm -f "$tmp" 2>/dev/null; return 1
 }
+# --- whose client is it: a PERSON's, or the fleet's own -----------------------------
+# A fleet server may carry a client nobody sits behind: the resident control-mode
+# client of bin/fleet-render-watch.py (`Control`: `tmux -C … attach-session -f
+# no-output,ignore-size`, one per fleet, held by tmux-spinner.py). Read as "a
+# client is attached ⇒ a person is watching", it suppresses whatever waits for
+# nobody to be there and holds whatever waits for somebody to leave.
+#
+# THE RULE (one — fleet-render-watch.py's own `attached()` / `internal_clients()`):
+# a client is INTERNAL when it is in control mode AND a `<socket>.render-<pid>`
+# marker names its (client_pid, client_created) on THIS socket (st_dev, st_ino);
+# every other client is a PERSON's — a terminal, and an UNMARKED control-mode
+# client too (an iTerm2 `tmux -CC` user is a person). What cannot be read (no
+# marker, a torn one, a row of another shape) is a person: unknown never hides
+# somebody. The Python half is bin/fleet_clients.py (`persons`); the two are held
+# to one answer by bin/person-clients-selftest.sh.
+#
+# fleet_person_clients [-t <target>] <format> <tmux command words…>
+#   ONE tmux call (`<words…> list-clients [-t <target>] -F …`, the rule's four
+#   fields in front of the caller's format). The people's rows — the caller's
+#   format only — land in _FLEET_PC (one a line), their count in _FLEET_PC_N.
+#   rc 0 somebody · 1 nobody · 2 tmux could not be asked (_FLEET_PC empty: a
+#   caller that used to test `[ -n "$(tmux list-clients)" ]` reads 2 as nobody,
+#   exactly as before). A row without the four fields (a selftest's canned line)
+#   passes through as it is.
+#   No process but that tmux — plus ONE `stat` (the socket's dev,ino) when a
+#   control-mode client is named by a marker, i.e. only when there is an
+#   internal client to tell apart.
+fleet_person_clients() {
+  local tgt='' fmt rows rc row cpid ccr cfl csp rest us=$'\037' nl=$'\n' _fleet_pc_sock='' _fleet_pc_id=''
+  _FLEET_PC=''; _FLEET_PC_N=0
+  if [ "${1:-}" = -t ]; then tgt="${2:-}"; shift 2; fi
+  fmt="${1:-}"; shift
+  fmt="#{client_pid}${us}#{client_created}${us}#{client_flags}${us}#{socket_path}${us}${fmt}"
+  if [ -n "$tgt" ]; then rows=$("$@" list-clients -t "$tgt" -F "$fmt" 2>/dev/null); rc=$?
+  else rows=$("$@" list-clients -F "$fmt" 2>/dev/null); rc=$?; fi
+  [ "$rc" = 0 ] || return 2
+  [ -n "$rows" ] || return 1
+  while IFS= read -r row; do
+    [ -n "$row" ] || continue
+    case "$row" in
+      *"$us"*"$us"*"$us"*"$us"*)
+        cpid=${row%%"$us"*}; rest=${row#*"$us"}
+        ccr=${rest%%"$us"*}; rest=${rest#*"$us"}
+        cfl=${rest%%"$us"*}; rest=${rest#*"$us"}
+        csp=${rest%%"$us"*}; row=${rest#*"$us"}
+        case ",$cfl," in
+          *,control-mode,*) _fleet_client_internal "$csp" "$cpid" "$ccr" && continue ;;
+        esac ;;
+    esac
+    [ "$_FLEET_PC_N" = 0 ] || _FLEET_PC="${_FLEET_PC}${nl}"
+    _FLEET_PC="${_FLEET_PC}${row}"; _FLEET_PC_N=$((_FLEET_PC_N + 1))
+  done <<EOF
+$rows
+EOF
+  [ "$_FLEET_PC_N" -gt 0 ]
+}
+# _fleet_client_internal <socket path> <client pid> <client created> — rc 0 when a
+# `<socket path>.render-*` marker names exactly this client on exactly this socket
+# (fleet-render-watch.py's internal_clients). The marker is one JSON object,
+# `{"pid": …, "created": …, "socket": [dev, ino]}`, read with no process; the
+# socket's own dev,ino is asked of `stat` once per fleet_person_clients call and
+# only after a marker matched the client (its caller's _fleet_pc_sock/_fleet_pc_id).
+_fleet_client_internal() {
+  local sp="$1" m s v mp mc ms
+  [ -n "$sp" ] || return 1
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
+  for m in "$sp".render-*; do
+    [ -f "$m" ] || continue
+    s=''
+    while IFS= read -r v || [ -n "$v" ]; do s="$s$v"; done < "$m" 2>/dev/null
+    _fleet_json_word "$s" pid || continue;     mp=$_fleet_jw
+    _fleet_json_word "$s" created || continue; mc=$_fleet_jw
+    [ "$mp" = "$2" ] && [ "$mc" = "$3" ] || continue
+    v=${s#*\"socket\"}; [ "$v" != "$s" ] || continue
+    v=${v#"${v%%[![:space:]]*}"}; case "$v" in :*) v=${v#:} ;; *) continue ;; esac
+    v=${v#"${v%%[![:space:]]*}"}; case "$v" in \[*\]*) v=${v#\[}; v=${v%%\]*} ;; *) continue ;; esac
+    ms=''
+    while [ -n "$v" ]; do case "$v" in [[:space:]]*) ;; *) ms="$ms${v%"${v#?}"}" ;; esac; v=${v#?}; done
+    if [ "${_fleet_pc_sock:-}" != "$sp" ] || [ -z "${_fleet_pc_id:-}" ]; then
+      _fleet_pc_sock=$sp
+      case "${OSTYPE:-}" in   # the BSD spelling first where it is the one that works: one process, not two
+        darwin*|*bsd*) _fleet_pc_id=$(stat -L -f '%d,%i' "$sp" 2>/dev/null || stat -L -c '%d,%i' "$sp" 2>/dev/null) || _fleet_pc_id='' ;;
+        *) _fleet_pc_id=$(stat -L -c '%d,%i' "$sp" 2>/dev/null || stat -L -f '%d,%i' "$sp" 2>/dev/null) || _fleet_pc_id='' ;;
+      esac
+    fi
+    [ -n "$_fleet_pc_id" ] && [ "$ms" = "$_fleet_pc_id" ] && return 0
+  done
+  return 1
+}
+# _fleet_json_word <one JSON object> <key> → _fleet_jw: the key's scalar value, a
+# string's quotes dropped (what Python's str() makes of it); rc 1 when the key is
+# not there. Enough for a marker's flat object, not a JSON parser.
+_fleet_json_word() {
+  local v
+  _fleet_jw=''
+  v=${1#*\""$2"\"}; [ "$v" != "$1" ] || return 1
+  v=${v#"${v%%[![:space:]]*}"}; case "$v" in :*) v=${v#:} ;; *) return 1 ;; esac
+  v=${v#"${v%%[![:space:]]*}"}; v=${v#\"}
+  v=${v%%[\",\}]*}; v=${v%"${v##*[![:space:]]}"}
+  _fleet_jw=$v
+  [ -n "$v" ]
+}
+# fleet_escalate_watched <socket label> — rc 0 when the detached-attention
+# escalation (tmux-dash-collect.sh ph_escalate) must skip this fleet because
+# somebody is attached to it. Which "somebody" is FLEET_ESCALATE_PERSON_ONLY:
+#   0 (default)  ANY client — the fleet's own resident control client included.
+#                That is what every tick has done since the spinner began to hold
+#                one per fleet: while it is attached nothing is ever escalated.
+#                Kept as the default so no login starts receiving notifications
+#                it has not been receiving; byte for byte the old test.
+#   1            only a PERSON's client (fleet_person_clients): a fleet nobody
+#                looks at escalates again, the resident client or not.
+fleet_escalate_watched() {
+  if [ "${FLEET_ESCALATE_PERSON_ONLY:-0}" = 1 ]; then
+    fleet_person_clients '' tmux -L "$1"
+    return
+  fi
+  [ -n "$(tmux -L "$1" list-clients 2>/dev/null)" ]
+}
 # fleet_login_unused [<socket label>...] — rc 0 when nobody uses THIS login right
 # now (issue #4261): its published row (fleet_machine_sessions_publish, at most
 # 300 s old) says 0 sessions awake and 0 asleep, and none of the given fleet
-# sockets has a client attached (tmux keeps a socket u+x while one is — a builtin
-# test, no fork). A row it cannot read, or a stale one, is "in use": never a reason
-# to stop something. FLEET_HUBSESS_IDLE_SKIP=0 ⇒ always in use.
+# sockets has a PERSON's client attached. tmux keeps a socket u+x while ANY client
+# is attached — a builtin test, no fork — and that is the whole answer unless the
+# socket carries a `.render-<pid>` marker (a builtin glob): then the fleet's own
+# resident control client may be the only one there, and the clients are asked
+# (fleet_person_clients: one tmux, one stat). A row it cannot read, a stale one,
+# or a tmux that will not answer is "in use": never a reason to stop something.
+# FLEET_HUBSESS_IDLE_SKIP=0 ⇒ always in use.
 fleet_login_unused() {
-  local f n ts z s d
+  local f n ts z s d m marked
+  [ -n "${ZSH_VERSION:-}" ] && setopt local_options null_glob
   [ "${FLEET_HUBSESS_IDLE_SKIP:-1}" != 0 ] || return 1
   f="$(fleet_machine_sessions_dir)/$(fleet_machine_login)"
   { read -r n ts z < "$f"; } 2>/dev/null || return 1
@@ -9585,7 +9709,14 @@ fleet_login_unused() {
   case "$ts" in ''|*[!0-9]*) return 1 ;; esac
   [ $(( $(date +%s) - ts )) -le 300 ] || return 1
   d="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
-  for s in "$@"; do [ -x "$d/$s" ] && return 1; done
+  for s in "$@"; do
+    [ -x "$d/$s" ] || continue
+    marked=''
+    for m in "$d/$s".render-*; do [ -f "$m" ] && { marked=1; break; }; done
+    [ -n "$marked" ] || return 1
+    fleet_person_clients '' tmux -L "$s"
+    [ "$?" = 1 ] || return 1
+  done
   return 0
 }
 # fleet_idle_now — the ONE "nobody is working" predicate (issue #4355, EPIC #4354

@@ -159,12 +159,22 @@ unlatch() { TM set-window-option -u -t "$PANE" @handoff_armed 2>/dev/null || tru
 OP_AGE=''
 operator_present() {
   [ "$DEFER_SECS" -gt 0 ] && [ -n "${WID:-}" ] || return 1
-  local now
+  local now rows
   now=$(date +%s 2>/dev/null || echo 0)
-  OP_AGE=$(TM list-clients -F '#{client_activity} #{window_id}' 2>/dev/null \
-    | awk -v w="$WID" -v now="$now" -v ds="$DEFER_SECS" '
+  # a PERSON's keypress: the fleet's own resident control client (fleet_person_clients,
+  # bin/fleet-lib.sh) types nothing, yet its #{client_activity} is its attach time —
+  # for DEFER_SECS after each re-attach it read as somebody at this window
+  if command -v fleet_person_clients >/dev/null 2>&1; then
+    fleet_person_clients '#{client_activity} #{window_id}' TM; rows=$_FLEET_PC
+  else
+    rows=$(TM list-clients -F '#{client_activity} #{window_id}' 2>/dev/null)
+  fi
+  OP_AGE=$(awk -v w="$WID" -v now="$now" -v ds="$DEFER_SECS" '
         $2 == w && $1 ~ /^[0-9]+$/ { a = now - $1; if (a <= ds && (best == "" || a < best)) best = a }
-        END { if (best != "") print best }')
+        END { if (best != "") print best }' <<EOF
+$rows
+EOF
+  )
   [ -n "$OP_AGE" ]
 }
 

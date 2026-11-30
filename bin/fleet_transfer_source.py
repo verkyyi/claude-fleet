@@ -32,6 +32,7 @@ import sys
 import time
 import tempfile
 
+import fleet_clients
 import fleet_session_fallback as fallback
 
 BIN = Path(__file__).absolute().parent
@@ -370,8 +371,9 @@ def quota_dialog_check(session, pane, sid):
     if not signal:
         raise ValueError('source has no exact native hard-quota error')
     # No typing over an attached person, including a live terminal view.
-    clients = run(['tmux', '-L', session, 'list-clients', '-F', '#{client_activity} #{window_id}'])
-    for row in clients.splitlines():
+    # (a PERSON's client — fleet_clients: the fleet's own resident control client is nobody)
+    clients = run(['tmux', '-L', session, 'list-clients', '-F', fleet_clients.fmt('#{client_activity} #{window_id}')])
+    for row in fleet_clients.persons(clients):
         activity, _, window = row.partition(' ')
         if window == source['window'] and (not activity.isdigit() or time.time() - int(activity) <= 30):
             raise ValueError('a person is using the quota dialog')

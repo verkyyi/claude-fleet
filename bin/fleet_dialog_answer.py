@@ -59,6 +59,7 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
+import fleet_clients  # noqa: E402  whose client is a person's
 import fleet_needs_detail as nd  # noqa: E402
 
 RULE_RE = re.compile(r"^\s*[─━]{8,}\s*$")
@@ -122,9 +123,11 @@ def typing(sock, w):
     except ValueError:
         defer = 30
     if defer > 0:
-        _, out = tm(sock, "list-clients", "-F", "#{client_activity} #{window_id}")
+        # a PERSON's client only (fleet_clients): the fleet's own resident control
+        # client's activity is its attach time, never a keypress
+        _, out = tm(sock, "list-clients", "-F", fleet_clients.fmt("#{client_activity} #{window_id}"))
         now = int(dt.datetime.now().timestamp())
-        for line in out.splitlines():
+        for line in fleet_clients.persons(out):
             act, _, wid = line.partition(" ")
             if wid == w["window_id"] and act.isdigit() and now - int(act) <= defer:
                 return "a keypress %ds ago" % (now - int(act))

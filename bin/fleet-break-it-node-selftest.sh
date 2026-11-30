@@ -47,6 +47,9 @@
 #                         login probed the machine for itself; one table, one reading now;
 #                         + bin/fleet-node-supervisor.py (#3671): session units only with a
 #                         session, a restart adopts instead of doubling
+#   internal-client-read-as-person bin/fleet-lib.sh fleet_person_clients / fleet_login_unused /
+#                         fleet_escalate_watched + bin/fleet_clients.py: the fleet's own resident
+#                         control client is nobody (bin/person-clients-selftest.sh, held by name)
 #   idle-login-never-wakes bin/fleet-node-supervisor.py login_idle / login_quiet + bin/fleet-lib.sh
 #                         fleet_machine_sessions_publish (`held-v1`) · fleet_inflight_mark +
 #                         bin/fleet-session-wrap.sh (bin/fleet-idle-activity.sh): a login with
@@ -1954,6 +1957,31 @@ drill_idle_login_never_wakes() {
     || { WHY="fleet-node-supervisor-selftest.py W_LoginIdle no longer drives the wake / the parked login: this drill held it"; return 1; }
   SECS=$(since "$t0")
   WHAT="没有会话的托管登录（行里 0 个会话、held-v1 0，活动标记静止满 10 分钟）各周期任务改按空闲节拍跑；开会话的第一步和每次会话启动都碰一下活动标记，守护一次读数（5 秒）内全部回到原节拍；有会话、有停放会话、行读不到或是老版本发布的登录从不放慢（idle-login-loops-selftest.sh G + fleet-node-supervisor-selftest.py W_LoginIdle 真跑，这里按名守住）"
+}
+
+# ---- internal-client-read-as-person: the fleet's own resident control-mode client
+# (bin/fleet-render-watch.py `Control`, one per fleet, held by tmux-spinner.py) is
+# attached all the time, and every reader that took "a client is attached" for "a
+# person is watching" answered for it: the socket stays u+x (a login with no session
+# never read as unused), `list-clients` is never empty (the detached-attention
+# escalation never fired, a reap's y/n was drawn for nobody), and its attach time
+# is a "keypress" for 30 s. One rule tells it apart — fleet_person_clients
+# (bin/fleet-lib.sh) / fleet_clients.persons (bin/fleet_clients.py), a marked
+# control client is internal, every other client a person's — on a real server
+# with the real resident client, in bin/person-clients-selftest.sh.
+drill_internal_client_read_as_person() {
+  CAP=60; local t0
+  t0=$(now)
+  suite_holds person-clients-selftest.sh 'only the resident client == no client' \
+    'before, the resident client read as a person' \
+    'B: an unused login with only the resident client attached is unused' \
+    'C: =1 — only the resident client attached: escalates' \
+    'C: default — the resident client still suppresses (as shipped)' \
+    'D: nobody to answer a y/n with only the resident client' \
+    'A: an UNMARKED control-mode client is a person' \
+    'I: every reader of the attached clients in bin/ is classified' || return 1
+  SECS=$(since "$t0")
+  WHAT="只有 fleet 自己的常驻 control 客户端连着时，每个问「有没有人」的读者都答「没人」：没有会话的登录算空闲、回收的 y/n 不画给空屏幕、接力 / /clear / loop / 代答不把它的连接时间当按键；FLEET_ESCALATE_PERSON_ONLY=1 时没人看的 fleet 照常升级通知，默认 0 保持现状；没有标记的 control 客户端（iTerm2 tmux -CC）仍是人；另外三种状态（没客户端 / 有人 / 两者都在）每个读者的答案与副作用与改前一致（person-clients-selftest.sh 在真 tmux 上跑，这里按名守住）"
 }
 
 # ---- managed-cert-lapses-idle (#4594): a login a managed node took over is the

@@ -125,7 +125,10 @@ refuse() { local slug="$1"; shift; emit "refused:$slug"; fleet_ui_fail "reap: $*
 # this is exactly "is an operator looking at this fleet". With none, a confirm
 # popup is drawn into the void — nobody can answer it, so the reap would hang on a
 # `y` that can never arrive while the caller walked away thinking it was done.
-have_client() { [ -n "$(tmux list-clients -F '#{client_name}' 2>/dev/null)" ]; }
+# A PERSON's client (fleet_person_clients, bin/fleet-lib.sh): the fleet's own
+# resident control client answers no y/n — with only that one attached the
+# confirm was drawn for nobody, exactly the hang this guards against.
+have_client() { fleet_person_clients '#{client_name}' tmux; }
 # ask_yes <question> — the y/n on the status line (confirm-before), never a popup
 # (issue #1620): y re-runs this reap with --yes, detached. The question is
 # shown as a format, so a `#` in it is doubled.

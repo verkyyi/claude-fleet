@@ -16,6 +16,8 @@ import time
 # The agent adapter table (T620, C4; C7's transfer_* columns): never a test of a name.
 _TABLE = runpy.run_path(str(Path(__file__).with_name('fleet_agent_adapter.py')))
 ADAPTER, AGENTS = _TABLE['get'], tuple(_TABLE['ADAPTERS'])
+sys.path.insert(0, str(Path(__file__).absolute().parent))
+import fleet_clients  # noqa: E402  whose client is a person's
 
 
 def tm(session, *args):
@@ -181,8 +183,10 @@ def wait(request):
             ready = (option(r, "@agent_transfer_ready") == str(request)
                      and option(r, "@claude_state") == "done")
             if ready and r["defer"]:
-                clients = tm(r["session"], "list-clients", "-F", "#{client_activity} #{window_id}")
-                for line in clients.splitlines():
+                # a PERSON's client only (fleet_clients): the fleet's own resident
+                # control client's activity is its attach time, never a keypress
+                clients = tm(r["session"], "list-clients", "-F", fleet_clients.fmt("#{client_activity} #{window_id}"))
+                for line in fleet_clients.persons(clients):
                     fields = line.split()
                     if (len(fields) == 2 and fields[1] == r["window"] and fields[0].isdigit()
                             and time.time() - int(fields[0]) <= r["defer"]):
