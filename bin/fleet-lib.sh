@@ -27,7 +27,25 @@
 # dash repaint, every status render and every daemon tick. Inside the $(…) on
 # purpose: `${BASH_SOURCE[0]}` is a "Bad substitution" under dash, and there it
 # must kill only this subshell (→ empty, the blocks no-op), never the source.
-_flib_here="$(_s="${BASH_SOURCE[0]:-$0}"; [ "${_s#*/}" = "$_s" ] && _s="./$_s"
+# bash, sourced by an absolute plain path — how every daemon, hook and tick spells
+# it — asks nobody: `cd <dir> && pwd` prints <dir> itself when <dir> is absolute,
+# has no `.` / `..` / empty component and can be entered, and the shell is not
+# `set -P`. Any other spelling (relative, `..`, a doubled slash, a directory that
+# is gone), and zsh / sh, take the subshell as before. The eval keeps
+# `${BASH_SOURCE[0]}` away from a POSIX sh's parser.
+_flib_here=''
+if [ -n "${BASH_VERSION:-}" ]; then
+  eval '_flib_here=${BASH_SOURCE[0]:-}'
+  _flib_here=${_flib_here%/*}
+  case "$_flib_here/" in
+    */./*|*/../*|*//*|*"
+"*) _flib_here='' ;;
+    /*) { [ -d "$_flib_here" ] && [ -x "$_flib_here" ]; } || _flib_here='' ;;
+    *) _flib_here='' ;;
+  esac
+  case "$-" in *P*) _flib_here='' ;; esac
+fi
+[ -n "$_flib_here" ] || _flib_here="$(_s="${BASH_SOURCE[0]:-$0}"; [ "${_s#*/}" = "$_s" ] && _s="./$_s"
   cd "${_s%/*}/" 2>/dev/null && pwd)" 2>/dev/null
 if [ -f "$_flib_here/fleet-client-core.sh" ]; then
   _FLEET_CORE_DIR=$_flib_here
@@ -335,15 +353,18 @@ EOF_STALE
 # A session's conf path for READING, dual-layout: the new fleets/<sess>/conf if it
 # exists, else the legacy flat <sess>.conf, else the NEW path (so passing this to a
 # create still lands in the new layout). Never creates directories.
-fleet_conf_file() {
+# _fleet_conf_file_v <sess> → the same path in $_fcf, nothing printed: fleet_load_conf
+# and fleet_load_repo_conf ask through it, so finding the conf costs no process.
+fleet_conf_file() { _fleet_conf_file_v "${1:-}"; printf '%s' "$_fcf"; }
+_fleet_conf_file_v() {
   local sess="${1:-}" new old
   new="$FLEET_CONF_DIR/fleets/$sess/conf"; old="$FLEET_CONF_DIR/$sess.conf"
   # $FLEET_CONF_DIR/fleet.conf is the MACHINE's config (issue #1623), never the
   # legacy flat conf of a fleet named `fleet` — the default session name.
   fleet_conf_reserved "$sess" && old=''     # …nor the shell's shell.conf, nor the hub's defaults (#1722)
-  if   [ -f "$new" ]; then printf '%s' "$new"
-  elif [ -n "$old" ] && [ -f "$old" ]; then printf '%s' "$old"
-  else                     printf '%s' "$new"; fi
+  if   [ -f "$new" ]; then _fcf=$new
+  elif [ -n "$old" ] && [ -f "$old" ]; then _fcf=$old
+  else                     _fcf=$new; fi
 }
 
 # repo (owner/name or any remote URL) → the tmux SESSION name of the configured
@@ -598,6 +619,85 @@ _fleet_conf_sans_global() {
   }' "$1"
 }
 
+# _fleet_conf_sans_global_v <conf> → the very same text in $_fcsg, read with
+# builtins (bash; rc 1 = not read, the caller runs the awk): the line rule above,
+# spelled out — leading blanks and one `export` aside, a line whose text up to its
+# first `=` is a $_FLEET_GLOBAL_ONLY name is dropped, every other line is kept as
+# it is — and the trailing newlines a `$(…)` would strip are stripped. A conf load
+# was a subshell and an awk for this on every tick of every daemon; the text the
+# caller evals is byte for byte the awk's, so what a conf DOES is untouched
+# (bin/lib-core-forks-selftest.sh holds the two together over a corpus). The
+# caller EMPTIES $_fcsg as it takes the text: a conf's lines left in a global
+# would answer every `set | grep '^FLEET_'` a second time.
+# Declined (rc 1, the awk answers as it always did) wherever the two could part,
+# or the awk is the faster one:
+#   · a NUL byte — bash 5's `$(…)` says so on stderr, a `read` does not;
+#   · a byte ≥ 0x80 that is not well-formed UTF-8 — macOS awk stops at it under a
+#     UTF-8 locale («towc: multibyte conversion failure», the conf is not loaded
+#     from that line on), and well-formed UTF-8 under a locale that is neither
+#     UTF-8 nor C — whatever that awk makes of it;
+#   · a file that cannot be read;
+#   · a conf over 1 KB (the ones on the machines are 0.2–0.8 KB): bash 3.2 reads
+#     a file a byte at a time and looks each name up in a 3.7 KB list — about
+#     50 µs a line — so past ~50 lines one awk is as quick as this loop.
+# The loop runs in the C locale: bash 3.2 turns both sides of every match into
+# wide characters under UTF-8, which made even a 30-line conf slower than the awk
+# (the #1530 trap); bytes are what the rule is about anyway. The locale is the
+# function's own (`local`) — bash 3.2 and 5 put the caller's back on return (the
+# selftest checks); a bash 4, where nobody has checked, keeps its locale and reads
+# only an all-ASCII conf.
+_fleet_conf_sans_global_v() {
+  _fcsg=''
+  { [ -n "${BASH_VERSION:-}" ] && [ -f "$1" ] && [ -r "$1" ]; } || return 1
+  local _t _l _k _n _o='' _hi=0 _nl='
+' _b=' 	' _g=" $_FLEET_GLOBAL_ONLY "
+  for _l in "${LC_ALL-}" "${LC_CTYPE-}" "${LANG-}"; do
+    case "$_l" in ''|C|POSIX|*.UTF-8|*.utf8|*.UTF8|*.utf-8) ;; *) _hi=2 ;; esac
+  done
+  case "$BASH_VERSION" in
+    3.*|[5-9].*|[1-9][0-9].*) local LC_ALL=C 2>/dev/null || return 1 ;;
+    *) _hi=2 ;;
+  esac
+  # the whole file in ONE read: it ends at a NUL (rc 0), at 1025 bytes (rc 0), or
+  # at the end of the file (rc 1) — only the last is a conf this road takes
+  if IFS= read -r -d '' -n 1025 _t < "$1"; then return 1; fi
+  [ "${#_t}" -le 1024 ] || return 1
+  case "$_t" in *[!$'\x01'-$'\x7f']*) [ "$_hi" = 0 ] || return 1; _hi=1 ;; esac
+  while [ -n "$_t" ]; do
+    case "$_t" in *"$_nl"*) _l=${_t%%"$_nl"*}; _t=${_t#*"$_nl"} ;; *) _l=$_t; _t='' ;; esac
+    if [ "$_hi" = 1 ]; then
+      case "$_l" in *[!$'\x01'-$'\x7f']*) _fleet_utf8_ok "$_l" || return 1 ;; esac
+    fi
+    _k=$_l
+    case "$_k" in [$_b]*) _k=${_k#"${_k%%[!$_b]*}"} ;; esac
+    case "$_k" in "export "*|"export	"*) _k=${_k#export}; _k=${_k#"${_k%%[!$_b]*}"} ;; esac
+    case "$_k" in
+      *=*) _n=${_k%%=*}
+           case "$_n" in ''|*" "*) ;; *) case "$_g" in *" $_n "*) continue ;; esac ;; esac ;;
+    esac
+    _o="$_o$_l$_nl"
+  done
+  while :; do case "$_o" in *"$_nl") _o=${_o%"$_nl"} ;; *) break ;; esac; done
+  _fcsg=$_o
+  return 0
+}
+# _fleet_utf8_ok <text> → 0 iff every byte ≥ 0x80 in it belongs to a well-formed
+# UTF-8 sequence (RFC 3629: no overlong form, no surrogate, nothing past U+10FFFF).
+# Bytes, so the caller has LC_ALL=C in force (_fleet_conf_sans_global_v's own).
+_fleet_utf8_ok() {
+  local _s=$1 _c=$'[\x80-\xbf]'
+  while :; do
+    _s=${_s#"${_s%%[!$'\x01'-$'\x7f']*}"}
+    case "$_s" in
+      '') return 0 ;;
+      [$'\xc2'-$'\xdf']$_c*) _s=${_s:2} ;;
+      $'\xe0'[$'\xa0'-$'\xbf']$_c*|[$'\xe1'-$'\xec']$_c$_c*|$'\xed'[$'\x80'-$'\x9f']$_c*|[$'\xee'-$'\xef']$_c$_c*) _s=${_s:3} ;;
+      $'\xf0'[$'\x90'-$'\xbf']$_c$_c*|[$'\xf1'-$'\xf3']$_c$_c$_c*|$'\xf4'[$'\x80'-$'\x8f']$_c$_c*) _s=${_s:4} ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
 # Overlay a fleet's per-session conf ON TOP of the already-sourced global
 # fleet.conf, so FLEET_REPO/FLEET_MAIN/FLEET_BASE_BRANCH/... target THIS fleet.
 # Sources into the caller's shell (call it non-subshelled). No-op if absent.
@@ -611,14 +711,20 @@ _fleet_conf_sans_global() {
 # write-side, and everything else — comments, `source` includes, per-fleet keys —
 # passes through verbatim.
 fleet_load_conf() {
-  local conf; conf=$(fleet_conf_file "$1")
+  # no argument at all: the capture as it was — under a caller's `set -u` the
+  # unbound `$1` ends that subshell (a no-op load), not the caller's shell
+  local conf
+  if [ "$#" -gt 0 ]; then _fleet_conf_file_v "$1"; conf=$_fcf
+  else conf=$(fleet_conf_file "$1"); fi
   [ -f "$conf" ] || return 0
   # eval the conf with global-only lines filtered out (rather than `. <(grep …)`:
   # process substitution is unreliable when this function runs inside a command
   # substitution, as the dispatch/watch subshell-capture paths do). Confs are
   # trusted assignments-only content, so eval-ing the filtered text is exactly what
   # sourcing would do, minus the stripped keys.
-  local _flc_txt; _flc_txt=$(_fleet_conf_sans_global "$conf")
+  local _flc_txt
+  if _fleet_conf_sans_global_v "$conf"; then _flc_txt=$_fcsg; _fcsg=''
+  else _flc_txt=$(_fleet_conf_sans_global "$conf"); fi
   eval "$_flc_txt"
   # The hub switch is per fleet (issue #1539): a conf that spells CCQUOTA_FLEET
   # hands ITS value to whatever this shell spawns (the claude in a pane, its hooks),
@@ -707,7 +813,10 @@ _fleet_repo_first_file() {
 _fleet_repo_overlay_first() {
   _fleet_repo_first_file "${1:-}" || return 1
   eval "unset $_FLEET_REPO_SCOPED"
-  eval "$(_fleet_conf_sans_global "$_FLEET_FIRST_F")"
+  # `_fcsg=;` first: the text is nobody's variable while it runs, as it was not
+  # when it came out of a `$(…)` — a `set | grep ^FLEET_` must not find it twice
+  if _fleet_conf_sans_global_v "$_FLEET_FIRST_F"; then eval "_fcsg=; $_fcsg"
+  else eval "$(_fleet_conf_sans_global "$_FLEET_FIRST_F")"; fi
   return 0
 }
 
@@ -787,8 +896,11 @@ _fleet_bak_path() {
 }
 
 # fleet_repo_conf_file <sess> <repo> → the overlay path for <repo> (may not exist).
-fleet_repo_conf_file() {
-  printf '%s/fleets/%s/repos/%s.conf' "$FLEET_CONF_DIR" "${1:-_}" "$(fleet_slug "$(fleet_norm_repo "${2:-}")")"
+# _fleet_repo_conf_file_v <sess> <repo> → the same path in $_frcf, nothing printed.
+fleet_repo_conf_file() { _fleet_repo_conf_file_v "${1:-}" "${2:-}"; printf '%s' "$_frcf"; }
+_fleet_repo_conf_file_v() {
+  _fleet_norm_repo_v "${2:-}"; _fleet_slug_v "$_fnr"
+  _frcf="$FLEET_CONF_DIR/fleets/${1:-_}/repos/$_fslug.conf"
 }
 
 # fleet_repos <sess> → every repo the fleet hosts, owner/name, one per line, in
@@ -973,11 +1085,12 @@ fleet_window_repo() {
 # is not hosted — has no overlay.
 _fleet_repo_overlay() {
   local want f
-  want=$(fleet_norm_repo "${2:-}"); [ -n "$want" ] || return 1
-  f=$(fleet_repo_conf_file "$1" "$want")
+  _fleet_norm_repo_v "${2:-}"; want=$_fnr; [ -n "$want" ] || return 1
+  _fleet_repo_conf_file_v "$1" "$want"; f=$_frcf
   [ -f "$f" ] || return 1
   eval "unset $_FLEET_REPO_SCOPED"
-  eval "$(_fleet_conf_sans_global "$f")"
+  if _fleet_conf_sans_global_v "$f"; then eval "_fcsg=; $_fcsg"
+  else eval "$(_fleet_conf_sans_global "$f")"; fi
   return 0
 }
 
@@ -985,7 +1098,7 @@ _fleet_repo_overlay() {
 # rather than the caller's window: the fleet conf, then <repo>'s overlay. Returns 1
 # when the fleet does not host <repo> (the fleet conf is still loaded).
 fleet_load_repo_conf() {
-  local conf; conf=$(fleet_conf_file "${1:-}")
+  local conf; _fleet_conf_file_v "${1:-}"; conf=$_fcf
   # First the per-repo keys go back to what they were before ANY conf was loaded
   # (issue #978): else, in a shell that already applied repo B's overlay (a pane of
   # B spawning for A), a key A's overlay leaves unset would keep B's value instead
@@ -993,7 +1106,8 @@ fleet_load_repo_conf() {
   _fleet_repo_keys_reset
   local _flr_txt=''
   if [ -f "$conf" ]; then
-    _flr_txt=$(_fleet_conf_sans_global "$conf")
+    if _fleet_conf_sans_global_v "$conf"; then _flr_txt=$_fcsg; _fcsg=''
+    else _flr_txt=$(_fleet_conf_sans_global "$conf"); fi
     eval "$_flr_txt"
   fi
   # A fleet conf names no repo (issue #1937): one that still does is not read
@@ -1171,7 +1285,27 @@ _fleet_repo_keys_snapshot() {
     fi
   done
 }
-_fleet_repo_keys_base=$(_fleet_repo_keys_snapshot)
+# _fleet_repo_keys_snapshot_v → the same text in $_fleet_repo_keys_base, built with
+# `printf -v` (bash): every script that sources this file took the snapshot through
+# a `$(…)` with a `$(printf …)` inside it — two processes a source, for a value
+# most callers never read. zsh and sh still capture it.
+_fleet_repo_keys_snapshot_v() {
+  local _k _o='' _l
+  for _k in $_FLEET_REPO_OVERRIDABLE; do
+    if eval "[ -n \"\${$_k+x}\" ]"; then
+      eval "printf -v _l '%s=%q' \"\$_k\" \"\${$_k}\""
+      _o="$_o$_l
+"
+    else
+      _o="${_o}unset $_k
+"
+    fi
+  done
+  _fleet_repo_keys_base=${_o%
+}
+}
+if [ -n "${BASH_VERSION:-}" ]; then _fleet_repo_keys_snapshot_v
+else _fleet_repo_keys_base=$(_fleet_repo_keys_snapshot); fi
 _fleet_repo_keys_reset() { eval "$_fleet_repo_keys_base"; }
 
 # fleet_repo_conf_get <sess> <repo> <KEY> → KEY's value as a reader loading <repo>'s
@@ -2047,7 +2181,7 @@ fleet_repo_checkout() {
 # Silent when trusted, unknown, or fleet-trust.sh is absent. Always returns 0.
 fleet_repo_trust_warn() {
   local dir="${1:-}" tag="${2:-fleet}" bin pad
-  bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
   [ -n "$bin" ] && [ -f "$bin/fleet-trust.sh" ] || return 0
   case "$(sh "$bin/fleet-trust.sh" check "$dir" 2>/dev/null)" in
     untrusted)
@@ -2175,7 +2309,7 @@ fleet_repo_register() {
   [ "$seed" = 1 ] && echo "fleet-repo: $repo is this fleet's seed repo (FLEET_SEED=1)" >&2
   # --- the follow-through ---
   fleet_repo_trust_warn "$dir" fleet-repo
-  bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
   [ -f "$bin/fleet-daemon-lib.sh" ] && ( . "$bin/fleet-daemon-lib.sh" && fleet_daemon_wake "$bin/.." ) 2>/dev/null
   # The collector walks fleet_repos per live fleet, so this tick already fetches the
   # new repo's backlog — no need to wait out its 60s interval (or an idle cycle).
@@ -2377,7 +2511,7 @@ fleet_guide_alive() { fleet_guide_spoke && fleet_guide_running "$1"; }
 # (its command would be refused the same).
 fleet_guide_respawn() {
   local sess="$1" bin name wid pin nsid wmodel gm sep='|'
-  bin="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
   gm=$(fleet_region_model) || gm=''
   while IFS="$sep" read -r name wid pin nsid wmodel; do
     [ "$name" = guide ] || continue
@@ -2602,7 +2736,7 @@ fleet_guide_open() {
 # the budget decides when to stop.
 fleet_guide_open_detached() {
   local sess="$1" lib g="$FLEET_CONF_DIR/global" mflag=0 pid
-  lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fleet-lib.sh"
+  lib="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/fleet-lib.sh"
   case "$-" in *m*) mflag=1 ;; esac
   set -m
   (
@@ -2699,7 +2833,7 @@ fleet_guide_tick() {
     printf '%s\n' "$refused" > "$g/onboard.stuck.refused"
     printf '%s\n' "$stamp" > "$g/onboard.stuck.ts"
     fleet_guide_stuck_mark "$sock"
-    local ab; ab="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fleet-alerts.sh"
+    local ab; ab="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/fleet-alerts.sh"
     [ -f "$ab" ] && bash "$ab" event onboard-stuck "新手引导没开：$(head -n 1 "$g/onboard.stuck" 2>/dev/null)（fleet guide 重试）" >/dev/null 2>&1
     return 0
   fi
@@ -2762,7 +2896,7 @@ fleet_guide_tick() {
     fleet_guide_stuck_mark "$sock"
     # and said, not only filed (issue #3472): a refused open leaves no window to
     # wear the reason, so it goes out through the one exit for background news
-    local ab; ab="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fleet-alerts.sh"
+    local ab; ab="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}/fleet-alerts.sh"
     [ -f "$ab" ] && bash "$ab" event onboard-stuck "新手引导没开：$(head -n 1 "$g/onboard.stuck" 2>/dev/null)（fleet guide 重试）" >/dev/null 2>&1
     return 0
   fi
@@ -3423,7 +3557,7 @@ fleet_reap_ok() {
   if [ -n "$wtdir" ]; then
     _reap_sockets=$(fleet_sockets)
     if [ -n "$_reap_sockets" ]; then
-      _reap_bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+      _reap_bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
       if ! _reap_why=$(FLEET_REAP_MIN_AGE="${FLEET_REAP_MIN_AGE:-300}" \
         python3 "$_reap_bin/fleet-reap-live.py" --worktree "$wtdir" \
           --socket-names "$_reap_sockets" ${merged_at:+--merged-at "$merged_at"} \
@@ -3798,7 +3932,7 @@ fleet_park_wake() {
   local fid="${1:-}" bin
   [ -n "$fid" ] || return 2
   shift
-  bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
   python3 "$bin/fleet_session_gate.py" wake --fid "$fid" "$@"
 }
 
@@ -5361,7 +5495,7 @@ fleet_worktree_setup() {
   [ -n "$cmd" ] || { fleet_worktree_deps_share "$main" "$wt"; return 0; }
   budget="${FLEET_WORKTREE_SETUP_TIMEOUT:-120}"
   case "$budget" in ''|*[!0-9]*) budget=120 ;; esac
-  bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
   # shellcheck disable=SC2088  # a LITERAL ~ from a quoted conf value, expanded by hand
   case "$cmd" in
     '~/'*) cmd="$HOME/${cmd#\~/}" ;;
@@ -5403,7 +5537,7 @@ fleet_worktree_deps_share() {
   [ -d "$wt" ] || return 0
   budget="${FLEET_DEPS_SHARE_TIMEOUT:-60}"
   case "$budget" in ''|*[!0-9]*) budget=60 ;; esac
-  bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
   [ -x "$bin/fleet-deps-share.sh" ] || return 0
   ( cd "$wt" && fleet_timebox "$budget" "$bin/fleet-deps-share.sh" "$wt" "$main" ) </dev/null >/dev/null 2>&1
   return 0
@@ -7876,7 +8010,7 @@ fleet_reap_record() {
   fi
   [ -n "$key" ] || return 0
   local _bin hist
-  _bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  _bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
 
   # Resolve the merged PR for the branch when the caller didn't hand us one
   # (worktree-autoclean knows the branch, not the PR number). Hoisted out of the
@@ -7947,6 +8081,16 @@ fleet_slug() {
     *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-]*)
       printf '%s' "$1" | tr '/' '-' | tr -cd '[:alnum:]._-' ;;
     *) printf '%s' "${1//\//-}" ;;
+  esac
+}
+# _fleet_slug_v <owner/name> → the same slug in $_fslug; a plain name costs bash and
+# zsh no process. A POSIX sh has no `${v//…}`: there the capture stands, as it was
+# (a bad substitution must end that subshell, never the shell that asked).
+_fleet_slug_v() {
+  if [ -z "${BASH_VERSION:-}${ZSH_VERSION:-}" ]; then _fslug=$(fleet_slug "${1:-}"); return 0; fi
+  case "${1:-}" in
+    *[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-]*) _fslug=$(fleet_slug "$1") ;;
+    *) _fslug=${1:-}; _fslug=${_fslug//\//-} ;;
   esac
 }
 
@@ -9926,7 +10070,7 @@ fleet_cfg_restart_why() {
   # broken (#2076) is a stale session that will fail too: reopened the same way
   case "$FCFG_STATE" in stale|renew|broken) ;; *) echo "$FCFG_STATE"; return 1 ;; esac
   [ "$st" = "done" ] || { echo "state:${st:-none}"; return 1; }
-  bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
   if [ -n "$rp" ] && [ -f "$bin/fleet_reap_policy.py" ] \
      && python3 "$bin/fleet_reap_policy.py" idle-owned "$rp" >/dev/null 2>&1; then
     echo reap; return 1
@@ -10299,7 +10443,7 @@ fleet_stop_wait() {
   local t="${1:-}" tp="${2:-}" bin n="${FLEET_LOOP_BACKFILL_BYTES:-262144}"
   [ -n "$t" ] || return 1
   case "$n" in ''|*[!0-9]*) n=262144 ;; esac
-  bin="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"
+  bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
   if [ -n "$tp" ] && [ -f "$tp" ] \
      && [ -z "$(tmux display-message -p -t "$t" '#{@loop}' 2>/dev/null)" ] \
      && ! fleet_mod_alive "$t" \

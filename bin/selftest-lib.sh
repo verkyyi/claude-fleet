@@ -203,21 +203,26 @@ ST_COUNT_PY
 # st_proc_count <tries> <cmd>...: ST_PROCS = how many processes ONE run of the command
 # created, the `$(…)` / pipeline / `( )` subshells st_exec_counter cannot see included
 # and the command's own process too — how far the kernel's pid counter moved across
-# it, less what the two probes cost, the least of <tries> runs (whatever else forks
-# on the host meanwhile only ever adds). No shim and no trace: three no-op forks a
-# try, nothing intercepted, so nothing here can recurse. Empty when every try
-# wrapped the counter. The command's output is discarded.
+# it, less what a probe costs. No shim and no trace: three no-op forks a try,
+# nothing intercepted, so nothing here can recurse. Empty when every try wrapped
+# the counter. The command's output is discarded.
+# The two readings are each the least of <tries>, taken apart: whatever else forks
+# on the host only ever ADDS to the stretch it lands in, so the least run and the
+# least probe are the true ones. (Subtracting within one try let a stranger's fork
+# during that try's probe pass for a process the command had not made — on a busy
+# host a 7-process run read 1.)
 _st_pid() { /bin/sh -c 'echo $$'; }
 st_proc_count() {
-  _st_tries=$1; shift; ST_PROCS=''
+  _st_tries=$1; shift; ST_PROCS=''; _st_run=''; _st_probe=''
   while [ "$_st_tries" -gt 0 ]; do
     _st_tries=$((_st_tries - 1))
     _st_a=$(_st_pid); "$@" >/dev/null 2>&1; _st_b=$(_st_pid); _st_c=$(_st_pid)
-    _st_d=$(( (_st_b - _st_a) - (_st_c - _st_b) ))
-    [ "$_st_d" -ge 0 ] && [ "$_st_c" -gt "$_st_b" ] || continue
-    if [ -z "$ST_PROCS" ] || [ "$_st_d" -lt "$ST_PROCS" ]; then ST_PROCS=$_st_d; fi
+    [ "$_st_b" -gt "$_st_a" ] && [ "$_st_c" -gt "$_st_b" ] || continue
+    if [ -z "$_st_run" ] || [ $((_st_b - _st_a)) -lt "$_st_run" ]; then _st_run=$((_st_b - _st_a)); fi
+    if [ -z "$_st_probe" ] || [ $((_st_c - _st_b)) -lt "$_st_probe" ]; then _st_probe=$((_st_c - _st_b)); fi
   done
-  [ -n "$ST_PROCS" ]
+  [ -n "$_st_run" ] || return 1
+  ST_PROCS=$((_st_run - _st_probe))
 }
 # st_proc_quiet: is the host quiet enough for st_proc_count to be a measurement —
 # at most 2 processes created by anyone else across 0.4 s, the least of 4 askings?

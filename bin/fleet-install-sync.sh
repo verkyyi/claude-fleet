@@ -229,7 +229,10 @@
 # state file is); 2 on a usage error; --status exits 0 (state printed) / 1 (none).
 set -uo pipefail
 
-BIN="$(cd "$(dirname "$0")" && pwd)"
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the node daemon and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/fleet-job-lib.sh" || exit 1
 case "${1:-}" in --status|--help|-h) ;; *) fleet_job_guard install-sync "$@" ;; esac
 # scheduling heartbeat (issue #639) — guarded source, stamped before any exit
