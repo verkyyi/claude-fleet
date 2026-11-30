@@ -100,6 +100,8 @@
 #   state-reader-wrong-live / state-reader-stale    bin/fleet-state-snapshot.sh (fleet_state_read_open), bin/tmux-dashboard-rows.sh
 #                                                   (rows_snap_v), bin/fleet-control-read.sh (workers_snap_v), held by
 #                                                   name: fleet-state-snapshot-readers-selftest.sh
+#   spinner-conf-unreachable                        bin/tmux-spinner.sh (the settings chain, its rehearsal, the
+#                                                   exported names), held by name: spinner-conf-selftest.sh
 #   peerlink-mux-check-wrong                        bin/fleet-peerlink.py (mux_alive / master_check_rc), held by
 #                                                   name: fleet-peerlink-mux-selftest.py
 #   macos-watch-kept-verdict                        bin/fleet-macos-watch.sh (mac_verdict's kept answers),
@@ -2375,6 +2377,25 @@ drill_state_reader_stale() {
     || { WHY="a reader's switch no longer defaults to off"; return 1; }
   SECS=$(since "$t0")
   WHAT="写快照的进程卡住或被杀：带着信号来的读者当场直读，心跳过 15 秒谁来都直读（old），写者不在立刻直读（writer），没有一次读超过 6 秒；回退按原因记数；开关默认关，关着时不碰快照（fleet-state-snapshot-readers-selftest.sh T、O）"
+}
+
+drill_spinner_conf_unreachable() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds spinner-conf-selftest.sh \
+    'exactly these names reach the loop' \
+    'fleet.conf wins over fleet.settings' \
+    'a broken login conf stopped the spinner from starting' \
+    "FLEET_STATE_SNAPSHOT=0 in the login's fleet.conf, and the state service wrote a snapshot" \
+    'the line taken out and the spinner started again, and still no snapshot' \
+    "a FLEET_* name the spinner's Python reads that the entry does not export" || return 1
+  # shellcheck disable=SC2016
+  grep -qF '"$_sp_conf/fleet.settings" "$_sp_conf/fleet.conf"' "$BIN/tmux-spinner.sh" \
+    || { WHY="tmux-spinner.sh no longer reads the login's fleet.settings / fleet.conf: a managed login's switches are out of its reach again"; return 1; }
+  grep -qF 'exit 91' "$BIN/tmux-spinner.sh" \
+    || { WHY="tmux-spinner.sh no longer rehearses a conf before sourcing it: a broken one ends the spinner"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="托管登录写在自己 fleet.conf 里的开关到得了 spinner：只导出点名的那组键（spinner-conf-selftest.sh A），登录那份赢（B），写坏的 conf 被跳过、spinner 照常起（C、E），真 spinner 关掉后不写快照、改回并重启后又写（D），spinner 的 Python 读的每个 FLEET_* 名字不是导出的就是登记过的接缝（F）"
 }
 
 drill_peerlink_mux_check_wrong() {

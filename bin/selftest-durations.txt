@@ -540,6 +540,7 @@
 0.5 skill-tools-selftest.sh
 1.9 spawn-origin-gate-selftest.sh
 0.3 spinner-budget-contract-selftest.sh
+16.0 spinner-conf-selftest.sh
 5.4 spinner-control-selftest.py
 30.2 spinner-maintenance-selftest.sh
 20.4 spinner-park-held-selftest.py
