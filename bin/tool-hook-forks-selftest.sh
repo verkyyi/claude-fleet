@@ -63,6 +63,9 @@ BIN="$(cd "$(dirname "$0")" && pwd)"
 st_need python3 tmux
 REAL_TMUX=$(command -v tmux)
 HOOK="$BIN/set-claude-state.sh"
+# the session's shell in D: one that execs a lone `-c` command, as a login's bash or
+# zsh does (dash forks for it — a process that is the test's own, not the hook's)
+BASH_BIN=$(command -v bash)
 YIELD="$BIN/fleet-tool-yield.sh"
 REF="${TOOL_HOOK_REF:-}"          # a previous release's set-claude-state.sh, else the knob
 REF_YIELD="${TOOL_HOOK_REF_YIELD:-}"
@@ -478,7 +481,7 @@ true_count() {   # <road> <budget> <payload> <verb> <stamp: now|old|reset> <wind
     old)   prep="'$REAL_TMUX' -L '$S' set-option -w -t '$p' @claude_state_ts 1700000000" ;;
     *)     prep="'$REAL_TMUX' -L '$S' set-option -w -t '$p' @claude_state done" ;;
   esac
-  hook_env "$road" "$p"; HENV[2]="PATH=$PATH"; HENV+=("SHELL=/bin/sh")
+  hook_env "$road" "$p"; HENV[2]="PATH=$PATH"; HENV+=("SHELL=$BASH_BIN")
   y=$YIELD; [ "$road" != ref ] || [ -z "$REF_YIELD" ] || y=$REF_YIELD
   [ "$road" != ref ] && [ "$budget" != 0 ] || { runs=${TOOL_HOOK_PID_RUNS:-10}; budget=0; }
   python3 "$WORK/drive.py" pids "$runs" "$budget" "$WORK/pl.$payload" "$prep" -- "${HENV[@]}" "$y" "sh $HSCRIPT $verb"
@@ -555,8 +558,8 @@ if [ -n "${TOOL_HOOK_LATENCY:-}" ]; then
     p=$(win lat "${WK[@]}")
     # fresh: a session's first prompt — no @task_line, no @prompted — before every run
     [ "$before" != fresh ] || { before=done; more=" \\; set-option -wu -t '$p' @task_line \\; set-option -wu -t '$p' @prompted"; }
-    hook_env fast "$p"; HENV[2]="PATH=$PATH"; HENV+=("SHELL=/bin/sh"); a=("${HENV[@]}" "$YIELD" "sh $HSCRIPT $*")
-    hook_env ref "$p"; HENV[2]="PATH=$PATH"; HENV+=("SHELL=/bin/sh")
+    hook_env fast "$p"; HENV[2]="PATH=$PATH"; HENV+=("SHELL=$BASH_BIN"); a=("${HENV[@]}" "$YIELD" "sh $HSCRIPT $*")
+    hook_env ref "$p"; HENV[2]="PATH=$PATH"; HENV+=("SHELL=$BASH_BIN")
     y=$YIELD; [ -z "$REF_YIELD" ] || y=$REF_YIELD
     b=("${HENV[@]}" "$y" "sh $HSCRIPT $*")
     python3 "$WORK/drive.py" latency "$TOOL_HOOK_LATENCY" "$WORK/pl.$payload" \
