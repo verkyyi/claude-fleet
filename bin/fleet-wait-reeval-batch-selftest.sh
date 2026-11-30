@@ -504,7 +504,7 @@ for k in "$@"; do
 done
 SH
 pairs=(); for k in $KINDS; do pairs+=("${k%%:*}=$(wid "${k%%:*}")"); done
-PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" capped 300 600 bash "$WORK/real.sh" "$LIB" "$BIN/fleet_ps.py" "$SESS" "${pairs[@]}" > "$WORK/c/real" \
+PATH="$WORK/c/path:$PATH" FLEET_CONF_DIR="$WORK/c/conf" capped 300 600 bash "$WORK/real.sh" "$LIB" "$BIN/fleet_ps.py" "$SESS" ${pairs[@]+"${pairs[@]}"} > "$WORK/c/real" \
   || st_fail "C: the real probes did not finish inside their deadline"
 for k in $KINDS; do
   name=${k%%:*}
