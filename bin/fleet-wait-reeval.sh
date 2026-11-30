@@ -15,6 +15,13 @@
 # Legacy --parent-of remains a no-op for callers started before retirement.
 # Always exits 0 except on a usage error (2).
 #
+# A process snapshot that cannot be read changes nothing: bg / tool / human come off
+# the machine's shared snapshot (fleet_ps), unreadable for a moment of every refresh.
+# The probes ask again (fleet_ps_settled, ~2 s a read; a whole pass waits 20 s at
+# most) and one that still cannot tell keeps its reason as the window shows it — see
+# fleet_window_wait. The batch never answers off an unreadable snapshot either
+# (`old`), so both paths hold the one rule.
+#
 # The pre-filter: a quiet window costs no process. fleet_window_reeval asks four
 # probes (fleet_window_loop / _bg_busy / _tool_busy / _human), about a dozen
 # commands a window, and on a quiet one every answer is "no" and nothing is
@@ -87,7 +94,7 @@ while [ $# -gt 0 ]; do
     --serve) SERVE=${2:-}; shift ;;
     --parent-of) PARENT_OF=1; [ "$#" -gt 1 ] && shift ;;
     --) shift; break ;;
-    -h|--help) sed -n '2,72p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,79p' "$0"; exit 0 ;;
     -*) printf 'fleet-wait-reeval: unknown option %s\n' "$1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -328,6 +335,10 @@ for sess in $sessions; do
 done
 windows=$n
 pf_join
+# The probes' process reads are asked again while the snapshot refreshes
+# (fleet_ps_settled); a snapshot that stays unreadable costs the whole pass at most
+# 20 s of waiting, then every window keeps the reasons it shows.
+_FLEET_PS_SETTLE_BY=$((SECONDS + 20))
 
 # --- the batch (see the header): FLEET_WAIT_REEVAL_BATCH = 1 | report -----------------
 WB=${FLEET_WAIT_REEVAL_BATCH:-0}

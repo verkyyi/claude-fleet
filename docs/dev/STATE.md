@@ -311,7 +311,15 @@ there is no Parent cascade. A Stop changes only its own window, and the legacy
 `--parent-of` option is a no-op without reading `@origin`. Old children-only
 waits clear on this existing idle pass; native work still holds the session.
 Changes log to `logs/reconcile.log` with
-`via=reeval`; `FLEET_WAIT_REEVAL=0` turns it off. A quiet window costs the pass
+`via=reeval`; `FLEET_WAIT_REEVAL=0` turns it off. **A process snapshot that cannot
+be read is no answer**: bg / tool / human come off the machine's shared snapshot
+(`fleet_ps`), unreadable for a moment of every refresh. The probes read it settled
+(`fleet_ps_settled`: five reads half a second apart, a whole pass waits 20 s at
+most), and one that still cannot tell leaves its reason as the window shows it —
+kept when held, not added when not — so the pass writes nothing for it; the batch
+hands such a window back to the same function. The Stop edge and the idle judges
+that ask a probe directly still read an unreadable snapshot as «a call is running»
+(BREAK-IT `wait-snapshot-blind-flaps`, `fleet-wait-reeval-blind-selftest.sh`). A quiet window costs the pass
 no process: the tick reads the window options and one process table for the
 whole pass and hands `fleet_window_reeval` only the windows where a wait reason
 is possible (a superset of the probes' own conditions, listed in the script's

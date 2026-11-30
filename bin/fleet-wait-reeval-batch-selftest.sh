@@ -76,12 +76,12 @@ sum() { LC_ALL=C cksum | cut -d' ' -f1,2 | tr ' ' ':'; }
 pin() {    # <what> <pinned> <now>
   st_eq "A: $1 changed — the batch in fleet-wait-reeval-batch.py answers by it: derive its answer again (the script's header), run this test's C and D, then update this pin" "$2" "$3"
 }
-pin "fleet_window_wait" 2167433760:453 "$(body fleet_window_wait | sum)"
+pin "fleet_window_wait" 412420548:916 "$(body fleet_window_wait | sum)"
 pin "fleet_window_loop" 4050381727:513 "$(body fleet_window_loop | sum)"
-pin "fleet_window_bg_busy" 594437368:1548 "$(body fleet_window_bg_busy | sum)"
-pin "fleet_window_tool_busy" 572895622:1794 "$(body fleet_window_tool_busy | sum)"
-pin "fleet_window_human" 535944835:1404 "$(body fleet_window_human | sum)"
-pin "fleet_window_reeval" 719547123:1857 "$(body fleet_window_reeval | sum)"
+pin "fleet_window_bg_busy" 928923116:1604 "$(body fleet_window_bg_busy | sum)"
+pin "fleet_window_tool_busy" 2789776465:1833 "$(body fleet_window_tool_busy | sum)"
+pin "fleet_window_human" 1959305708:1466 "$(body fleet_window_human | sum)"
+pin "fleet_window_reeval" 3165404850:1863 "$(body fleet_window_reeval | sum)"
 pin "fleet_pane_claude_pid" 2415653418:406 "$(body fleet_pane_claude_pid | sum)"
 pin "fleet_pane_claude_pids" 3528815565:137 "$(body fleet_pane_claude_pids | sum)"
 pin "fleet_pending_tool.py --pids" 839889:390 \

@@ -249,7 +249,7 @@ reads() {
     | sed -E 's/index\([^,]+, //; s/\)$//' | LC_ALL=C sort -u | tr '\n' ' '
 }
 st_eq "A: fleet_window_bg_busy reads something bg_quiet() in fleet-cleanup-idle.py was not derived from — derive it again (its comment there), then update this pin" \
-  '"/shell-snapshots/snapshot-" #{@cc_agent} _fleet_tmux fleet_agent_get fleet_agent_or_default fleet_current_session fleet_pane_claude_pid fleet_ps fleet_socket fleet_window_bg_busy fleet_worker_life.py ' \
+  '"/shell-snapshots/snapshot-" #{@cc_agent} FLEET_PS_TABLE _fleet_probe_blind _fleet_ps_probe _fleet_tmux fleet_agent_get fleet_agent_or_default fleet_current_session fleet_pane_claude_pid fleet_socket fleet_window_bg_busy fleet_worker_life.py ' \
   "$(reads fleet_window_bg_busy)"
 st_eq "A: fleet_pane_claude_pid finds the agent under the pane pid (bg_quiet walks the pane's descendants)" \
   '#{pane_pid} fleet_pane_claude_pid fleet_pane_claude_pids ' "$(reads fleet_pane_claude_pid)"
