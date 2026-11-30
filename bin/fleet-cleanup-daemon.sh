@@ -64,7 +64,10 @@
 #                              any per-fleet conf — global fleet.conf / env only.
 set -uo pipefail
 
-BIN="$(cd "$(dirname "$0")" && pwd)"
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the node daemon and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/fleet-job-lib.sh" || exit 1
 fleet_job_guard cleanup "$@"
 # shellcheck source=/dev/null

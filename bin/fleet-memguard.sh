@@ -86,7 +86,10 @@
 # Stubs (selftests): FLEET_MEM_PS_CMD, FLEET_MEM_PROBE_CMD, FLEET_MEM_TOTAL_MB,
 # FLEET_MEM_TRIAL_PS_CMD (rule T's `uid pid rssKB comm` rows).
 set -uo pipefail
-BIN="$(cd "$(dirname "$0")" && pwd)"
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the node daemon and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/fleet-job-lib.sh" || exit 1
 fleet_job_guard memguard "$@"
 # shellcheck source=/dev/null

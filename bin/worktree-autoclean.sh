@@ -53,7 +53,10 @@
 set -uo pipefail
 DRY=0; [ "${1:-}" = "--dry-run" ] && DRY=1
 
-BIN="$(cd "$(dirname "$0")" && pwd)"
+# its own directory with no process when $0 is already what `cd … && pwd` prints
+# — absolute, no `//`, `/./`, `/../`: how the node daemon and launchd spell it
+BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN= ;; *) BIN= ;; esac
+[ -n "$BIN" ] || BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/fleet-job-lib.sh" || exit 1
 fleet_job_guard worktree-autoclean "$@"
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
