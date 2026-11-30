@@ -666,6 +666,13 @@ def atomic_write(path, text):
             os.unlink(tmp)
 
 
+# What the resident panel's worker tells the producer about the read it started
+# (bin/fleet-panel-server.py read_list: FLEET_STATE_READ_AFTER / _NOW, docs/dev/STATE.md
+# «The readers»). Handed to the producer's own process and to nothing else this
+# process starts; empty everywhere else — every other caller's read is tmux's.
+ROWS_HINTS = {}
+
+
 def produce(fleet, kept=False):
     """tmux-dashboard-rows.sh --rows, every subtree open: the rows the old list
     drew, the same producer (it reads remote_<sess>, so other machines come too).
@@ -689,6 +696,7 @@ def produce(fleet, kept=False):
             pass
     # FLEET_ROWS_COLS=1: the plan-B columns' fields 22-24 (ID · agent · repo, T493)
     env = dict(os.environ, FLEET_SESSION=fleet, FLEET_ROWS_UNFOLD="1", FLEET_ROWS_COLS="1")
+    env.update(ROWS_HINTS)
     seam = os.environ.get("FLEET_VIEW_ROWS_CMD")
     argv = ["sh", "-c", seam] if seam else ["bash", str(Path(__file__).absolute().parent / "tmux-dashboard-rows.sh"), "--rows"]
     try:

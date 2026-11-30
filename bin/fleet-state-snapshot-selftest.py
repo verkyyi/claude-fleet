@@ -26,7 +26,8 @@ model, no live login, no process shim.
                  line; the spinner goes on rendering and stamping its heartbeat.
                  A pushed value holding protocol-looking lines never reaches the
                  transport's parser.
-  K. shadow    — nothing in the tree reads the snapshot; a fixture run with the
+  K. shadow    — nothing in the tree reads the snapshot but the two readers of
+                 step 2, each behind its switch (off by default); a fixture run with the
                  switch on and off leaves the same tmux options and the same files
                  apart from state/.
   L. internal  — the transport is still registered as an internal client: with
@@ -477,17 +478,23 @@ class Cost(Fixture):
 
 
 class Shadow(Fixture):
-    # the writer, its transport, its host, the reader library nobody calls yet, and the release list
+    # the writer, its transport, its host, the reader library and the release list
     ALLOWED = ('fleet_state_snapshot.py', 'fleet-state-snapshot.sh', 'tmux-spinner.py', 'fleet-render-watch.py',
                'fleet-install-apply.sh')
+    # step 2: the readers that MAY take the table from the snapshot, each behind
+    # its own switch, off by default (fleet-state-snapshot-readers-selftest.sh).
+    # A third reader is added here in the PR that moves it — with its switch.
+    READERS = {'tmux-dashboard-rows.sh': 'FLEET_STATE_READ_PANEL', 'fleet-control-read.sh': 'FLEET_STATE_READ_WORKERS'}
 
     def test_nothing_reads_the_snapshot(self):
-        """Step 1 is shadow mode: no script but the writer and its tests names the snapshot."""
+        """No script but the writer, its tests and the switched readers names the snapshot."""
         root = BIN.parent
         found = []
         for directory in ('bin', 'hooks', 'shell', 'extras', 'commands', 'skills', 'conf', 'mod', 'plugins', 'launchd', 'systemd'):
             for path in (root / directory).rglob('*'):
                 if not path.is_file() or path.name in self.ALLOWED or 'selftest' in path.name or path.stat().st_size > 4 << 20:
+                    continue
+                if directory == 'bin' and path.name in self.READERS:
                     continue
                 # lists of names (settings, test costs) are not readers
                 if path.suffix in ('.list', '.txt') or {'node_modules', 'dist', '__pycache__'} & set(path.parts):
@@ -498,7 +505,16 @@ class Shadow(Fixture):
                     continue
                 if re.search(r'fleet_state_snapshot|fleet-state-snapshot|FLEET_SNAP_|state/[^ ]*/snapshot', text):
                     found.append(str(path.relative_to(root)))
-        self.assertEqual(found, [], 'K: shadow mode — nothing may read the snapshot yet')
+        self.assertEqual(found, [], 'K: nothing but the switched readers may read the snapshot')
+        for name, switch in self.READERS.items():
+            text = (BIN / name).read_text()
+            # the library is sourced in ONE place, inside the test of the reader's
+            # own switch (default 0): off, not a line of it runs and no file is opened
+            sourced = [m.start() for m in re.finditer(r'^\s*\. "\$BIN/fleet-state-snapshot\.sh"', text, re.M)]
+            self.assertEqual(len(sourced), 1, 'K: %s sources the reader library once' % name)
+            guard = text.rfind('\n', 0, text.rfind('if [ ', 0, sourced[0])) + 1
+            self.assertRegex(text[guard:sourced[0]], r'"\$\{%s:-0\}" = 1 \]' % switch,
+                             'K: %s reads the snapshot only behind %s=1' % (name, switch))
         spinner = (BIN / 'tmux-spinner.py').read_text()
         self.assertNotIn('snapshot.load', spinner)
         self.assertNotRegex(spinner, r'self\.state\.(?!tick\(self\)|dropped\(name\)|close\(\))', 'K: the spinner only drives the service')

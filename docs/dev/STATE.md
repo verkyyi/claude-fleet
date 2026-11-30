@@ -721,9 +721,12 @@ action.
 
 **Step 1 is SHADOW MODE: the service writes the snapshot and nothing reads it
 for a decision.** A comparator checks the snapshot against direct reads and
-books every difference. Readers move later, one at a time, each behind its own
-switch, only after the gate below. `fleet-state-snapshot-selftest.py` K holds
-«nothing reads it» as a lint over the tree.
+books every difference. Readers move one at a time, each behind its own
+switch, only after the gate below. **Step 2 moved the first two — the task
+list's rows and the hub report's inventory — each behind a switch that is OFF
+by default** («The readers» below): until a login turns one on, that login is
+still in shadow mode. `fleet-state-snapshot-selftest.py` K holds «nothing reads
+it but the switched readers» as a lint over the tree.
 
 ### What tmux pushes (measured on 3.2a · 3.3a · 3.4 · 3.5a · 3.7b)
 
@@ -841,7 +844,8 @@ with none has no snapshot — `missing`.
 `fleet_state_snapshot_load <fleet> <now>` (`bin/fleet-state-snapshot.sh` — bash
 3.2, builtins only, no process; bash 3.2 has no clock builtin, so the caller
 passes the clock it already read, and without one the answer is `clock`) return
-the rows or the reason. Nothing calls them for a decision yet.
+the rows or the reason. The two readers of step 2 go through
+`fleet_state_read_open`, which adds a reader's own rules («The readers»).
 
 ### The spinner comes first
 
@@ -913,7 +917,114 @@ directory changed — one `rollovers`, keeping `seq` and the counters.
 ### Switches
 
 - `FLEET_STATE_SNAPSHOT=0` — no service: no subscription, no file.
-- `FLEET_STATE_COMPARE=0` — no comparisons; the full read still repairs.
+- `FLEET_STATE_COMPARE=0` — no comparisons; the full read still repairs (and
+  every switched reader then answers `unchecked` and reads tmux).
+- `FLEET_STATE_READ_PANEL=1` · `FLEET_STATE_READ_WORKERS=1` — a reader may take
+  its table from the snapshot («The readers»; default 0).
+- `FLEET_STATE_READ_MISMATCH_SECS` — how long a reader distrusts the snapshot
+  after a mismatch (600).
+
+### The readers (step 2 — both switches OFF by default)
+
+| reader | switch | who is answered from the snapshot |
+|---|---|---|
+| the task list: `tmux-dashboard-rows.sh --rows` | `FLEET_STATE_READ_PANEL=1` | the resident panel's worker (`fleet-panel-server.py`) only — a person's `fleet ls`, the hub list, the full-screen list read tmux |
+| the hub report: `fleet-control-read.sh workers <fleet>` | `FLEET_STATE_READ_WORKERS=1` | the BEAT's whole-list read (`fleet_control.py` `workers(cache=True)` — the node agent's `fleet_status`, the park sample) only — every operation's read (start, stop, message, wake, reap, a start's one-window check), `id_presence`, the doctor and the hub refresh loop's own read (`fleet-hub-sessions.sh`) read tmux |
+
+Set per login, in that login's `$FLEET_CONF_DIR/fleet.conf` (both scripts
+source it); nothing restarts. Off — the default — is one `[ … = 1 ]` test and
+the old read: the reader library is not sourced and no file is opened
+(`fleet-state-snapshot-readers-selftest.sh` O).
+
+**A reader is answered from the snapshot only when ALL hold — else it reads
+tmux itself, in the same call, with nothing waited for.** The staleness rule
+above (`missing` · `torn` · `schema` · `fleet` · `down` · `old` · `writer` ·
+`clock`), and the reader's own (`fleet_state_read_open`, file reads and
+builtins only):
+
+- `hint` — the caller said what it needs. A caller that passes no
+  `FLEET_STATE_READ_AFTER` is never answered from the snapshot (and is not
+  counted): that is how an operation's read stays tmux's own.
+- `behind` — **the snapshot learns of a change up to a second after tmux has
+  it** (tmux checks a subscription about once a second; the service then reads
+  at most once per 250 ms and writes at most once per 250 ms). A nudge
+  (`global/hub-nudge`, written on every state change) and the panel's window
+  probe say «something changed, read now» — and a read started for that must
+  not be answered from before it. So the caller hands over the second of the
+  last signal it heard (`FLEET_STATE_READ_AFTER`: the nudge's mtime + 20 ms,
+  the second the probe last answered something new) and the snapshot is taken
+  only when its header's `read` — the service's own last read of tmux — is a
+  strictly later second. A list read taken after the change holds the change,
+  however late tmux's push was. `read` is whole seconds, so a service read that
+  falls in the SAME second as the signal does not count, and the reader stays
+  on tmux until the service reads again (a later change, or the next
+  comparison — 60 s — plus the heartbeat's 5 s).
+- `unchecked` — the comparator's book (`counters`) cannot be read, or its last
+  comparison is more than 900 s old: nobody is holding this snapshot against
+  tmux (`FLEET_STATE_COMPARE=0` is this).
+- `mismatch` — the comparator found the snapshot WRONG less than
+  `FLEET_STATE_READ_MISMATCH_SECS` (600) ago. The snapshot was repaired by that
+  very comparison; it is not believed again until the window has passed.
+- `slow` — `pane_current_path` is as old as the service's last read, so the
+  header's `read` must be at most 90 s old; and `workers` is never answered
+  from the snapshot while a window's KEY would be cut from its pane's directory
+  (a raw scratch with no `@worktree`).
+- `field` — a field the reader needs is not a column (an older service's file).
+- `value` — a value tmux would do arithmetic on (`#{e|-:100,#{@ctx_pct}}`) is
+  not a plain whole number, or a row's session is not the fleet's.
+- `locale` (panel) — the locale is not UTF-8: tmux prints `_` for a byte the
+  snapshot holds.
+- `learn` (workers) — how THIS tmux server prints the US byte in a format (the
+  text `\037` up to 3.5, the byte after) is not known for the service's current
+  transport: the busy and census lists are cut on it. A direct read learns it
+  (`state/<fleet>/read-workers.tmux`, keyed by `connects`).
+
+**What each reader takes from where.**
+
+| field | panel | workers |
+|---|---|---|
+| every `@option` its format names; `window_id` · `window_index` · `window_name` · `session_name` · `window_created` · `pane_pid` | snapshot | snapshot |
+| each `#{?…}` / `#{==:…}` / `#{e|-:…}` of the formats | spelled in bash beside the format (`rows_snap_v`, `workers_snap_v`); `fleet-state-snapshot-readers-selftest.sh` X reds on a field one side lacks | the same |
+| `pane_current_path` (`slow`) | snapshot, from a read ≤ 90 s old — a row's cache key, an unstamped scratch's display key | snapshot, ≤ 90 s old, for the `worktree` column of a window that has no `@worktree` and is not a raw scratch; a raw scratch with no `@worktree` ⇒ the whole read is tmux's |
+| does the session exist (`has-session`) | not asked | `status live` (the service holds a transport into it); «down» and every error are only ever tmux's own words |
+| the attached clients (the park census: is a person watching) | not needed | **still direct: one `tmux list-clients`** inside the join — a client is not a window's fact and is not in the snapshot |
+| `@repo` stamped from a worktree's git origin, `@fleet_id` minted, `@title_info` / `@wid` written | still direct (a write; once in a window's life) | still direct |
+
+So a served panel render starts no tmux; a served `workers` read starts one
+(`list-clients`) where it started two.
+
+**How old can a served table be?**
+
+- A change the caller was told of (a nudge; for the panel also what its window
+  probe compares): never older than a direct read — `behind` sends that read to
+  tmux. A change landing in the ~0.1–0.3 s between the caller reading its
+  signals and the reader opening the file is in today's read and may not be in
+  the snapshot; its own nudge starts the next read (the agent's extra beat
+  within ~0.35 s, the panel's next read within `REFRESH`).
+- A change nothing signals (a context reading, `@agent_status`, a window
+  opened by hand — and, for the hub report, the tmux server dying): usually
+  ≤ 1.5 s older than a direct read; at worst as old as the heartbeat bound,
+  15 s, when the spinner is alive but not running (stopped, or stuck in its
+  loop) — on top of the 15 s (`workers`) / 8 s (panel) these reads already
+  wait for such a change today.
+- A snapshot that is wrong and says live (a push lost): served to a reader
+  that was told of nothing until the comparator's next look (≤ 60 s over the
+  transport, ≤ 5 min by the full read), then `mismatch` — BREAK-IT
+  `state-reader-wrong-live`.
+
+Nothing on dispatch → wake → follow-up reads the snapshot: those are
+operations, and an operation's read carries no hint.
+
+**The counter.** `state/<fleet>/read-panel` and `read-workers`, rewritten in
+place by each read that was offered the snapshot (builtins; no log line a
+call): `served <n>` · `fallback <n>` · `why.<reason> <n>` · `last_served
+<epoch>` · `last_fallback <epoch> <reason>`. Written only where the service's
+directory exists. Two reads at once can lose a count; nothing is decided from it.
+
+```sh
+cat "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"/state/*/read-panel     # the task list
+cat "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"/state/*/read-workers   # the hub report
+```
 
 ### The shadow gate
 
@@ -923,7 +1034,8 @@ A reader may move onto the snapshot only when, on the machine it will run on:
 2. `rollovers` ≥ 1 (one release switch survived);
 3. `hours` covers one working day's busy hours;
 4. the fault drills are green — BREAK-IT `state-writer-killed`,
-   `state-server-restarted`, `state-events-dropped`.
+   `state-server-restarted`, `state-events-dropped`, and the readers' own
+   `state-reader-wrong-live`, `state-reader-stale`.
 
 ## Related
 

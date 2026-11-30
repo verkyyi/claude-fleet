@@ -87,6 +87,106 @@ inv_field() {
   FLD=${_s%%$'\t'*}
 }
 
+# THE STATE SERVICE (docs/dev/STATE.md «The readers»): with
+# FLEET_STATE_READ_WORKERS=1 the BEAT's whole-list read takes its window lists
+# from the snapshot the resident spinner keeps — a file, no tmux client — and
+# hands the rest of `workers` the very text the one tmux call prints (each list
+# led by its letter), so everything below it is unchanged. OFF by default.
+#   · only a caller that says what it needs is served (FLEET_STATE_READ_NOW /
+#     _AFTER, bin/fleet_control.py state_hints — the beat's read): an operation's
+#     read and the one-window form are always tmux's own answer;
+#   · a window whose KEY is cut from its pane's directory (a raw scratch with no
+#     @worktree) is never answered from the snapshot — pane_current_path is its
+#     `slow` class, as old as the service's last read;
+#   · the US byte: tmux ≤ 3.5 prints it in a format as the text `\037`, newer ones
+#     as the byte, and the busy / census lists are cut on it. Which this SERVER
+#     does is learned from a direct read (workers_snap_learn) and kept beside the
+#     counter, keyed by the service's transport count — a server restart is a new
+#     transport, and the next read is tmux's again.
+# workers_snap_v <fleet> → $all ; rc 1 + $WORKERS_SNAP_WHY = read tmux.
+workers_snap_v() {
+  local _fl=$1 _dir _c='' _sty='' _u _r _o='' _w _st _ag _nm _tid _cfg _born _left _pct _est _band _src _man
+  WORKERS_SNAP_WHY=''
+  fleet_state_read_open "$_fl" "${FLEET_STATE_READ_NOW:-}" "${FLEET_STATE_READ_AFTER:-}" || { WORKERS_SNAP_WHY=$FLEET_SNAP_STALE; return 1; }
+  [ $((FLEET_STATE_READ_NOW - FLEET_SNAP_READ)) -le 90 ] || { WORKERS_SNAP_WHY=slow; return 1; }
+  _dir="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/state/$_fl"
+  [ -r "$_dir/read-workers.tmux" ] && IFS=' ' read -r _c _sty < "$_dir/read-workers.tmux" 2>/dev/null
+  [ -n "$_c" ] && [ "$_c" = "$FLEET_SNAP_CONNECTS" ] || { WORKERS_SNAP_WHY=learn; return 1; }
+  case "$_sty" in raw) _u=$'\037' ;; esc) _u='\037' ;; *) WORKERS_SNAP_WHY=learn; return 1 ;; esac
+  fleet_state_read_cols session_name window_id window_name window_created pane_current_path pane_pid \
+    @issue @raw @worktree @parked @park_held @claude_state @cc_agent @wid @repo @origin_wid @claude_needs @fleet_id \
+    @norepo @agent_cfg @agent_ver @born @reap_policy @claude_needs_detail @epic @backfill @test_identity @task_line \
+    @name_manual @pin @loop @claude_wait @turn_activity_at @session_source @reap_origin @from_fid @ctx_left @ctx_pct \
+    @ctx_est @ctx_band @ctx_ts @model @effort @agent_status @reap_why @session_origin @mod_accept @codex_identity \
+    @fleet_role @park_saved_mb @park_wrap_ver @park_since @park_why @park_start \
+    || { WORKERS_SNAP_WHY=field; return 1; }
+  local _R='' _C='' _X='' _B='' _P=''
+  for _r in ${FLEET_SNAP_ROWS[@]+"${FLEET_SNAP_ROWS[@]}"}; do
+    fleet_state_snapshot_row "$_r"
+    [ "${#FLEET_SNAP_ROW[@]}" = "${#FLEET_SNAP_FIELDS[@]}" ] || { WORKERS_SNAP_WHY=torn; return 1; }
+    [ "${FLEET_SNAP_ROW[_fsc_session_name]}" = "$_fl" ] || { WORKERS_SNAP_WHY=value; return 1; }
+    _w=${FLEET_SNAP_ROW[_fsc_window_id]}; _ag=${FLEET_SNAP_ROW[_fsc_cc_agent]}; _nm=${FLEET_SNAP_ROW[_fsc_window_name]}
+    # its key would be cut from the pane's directory: tmux's own answer, not a slow field's
+    if [ "${FLEET_SNAP_ROW[_fsc_raw]}" = 1 ] && [ -z "${FLEET_SNAP_ROW[_fsc_worktree]}" ]; then WORKERS_SNAP_WHY=slow; return 1; fi
+    _st=${FLEET_SNAP_ROW[_fsc_claude_state]}
+    if fleet_state_true "${FLEET_SNAP_ROW[_fsc_parked]}" && fleet_state_true "${FLEET_SNAP_ROW[_fsc_park_held]}"; then _st=parked; fi
+    _R+="R:$_w"$'\t'"${FLEET_SNAP_ROW[_fsc_issue]}"$'\t'"${FLEET_SNAP_ROW[_fsc_raw]}"$'\t'"${FLEET_SNAP_ROW[_fsc_worktree]}"$'\t'"$_st"$'\t'"$_ag"$'\t'"${FLEET_SNAP_ROW[_fsc_wid]}"$'\t\t'"${FLEET_SNAP_ROW[_fsc_repo]}"$'\t'"$_nm"$'\t'"${FLEET_SNAP_ROW[_fsc_origin_wid]}"$'\t'"${FLEET_SNAP_ROW[_fsc_claude_needs]}"$'\t'"${FLEET_SNAP_ROW[_fsc_fleet_id]}"$'\n'
+    _cfg=${FLEET_SNAP_ROW[_fsc_agent_cfg]}
+    ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_agent_ver]}" || _cfg+="/${FLEET_SNAP_ROW[_fsc_agent_ver]}"
+    _born=${FLEET_SNAP_ROW[_fsc_born]}; fleet_state_true "$_born" || _born=${FLEET_SNAP_ROW[_fsc_window_created]}
+    _tid=${FLEET_SNAP_ROW[_fsc_test_identity]}
+    _src=${FLEET_SNAP_ROW[_fsc_session_source]}
+    if ! fleet_state_true "$_src"; then
+      _src=''; [ "${FLEET_SNAP_ROW[_fsc_reap_origin]}/$_tid" != probe/ ] || _src=schedule
+    fi
+    _man=''
+    if fleet_state_true "${FLEET_SNAP_ROW[_fsc_name_manual]}" && [ "$_nm" = "${FLEET_SNAP_ROW[_fsc_name_manual]}" ]; then _man=$_nm; fi
+    _C+="C:$_w"$'\t'"${FLEET_SNAP_ROW[_fsc_pane_current_path]}"$'\t'"${FLEET_SNAP_ROW[_fsc_norepo]}"$'\t'"$_ag"$'\t'"$_cfg"$'\t'"$_born"$'\t'"${FLEET_SNAP_ROW[_fsc_reap_policy]}"$'\t'
+    [ "${FLEET_SNAP_ROW[_fsc_claude_state]}" != needs ] || _C+=${FLEET_SNAP_ROW[_fsc_claude_needs_detail]}
+    _C+=$'\t\t'"${FLEET_SNAP_ROW[_fsc_epic]}"$'\t'
+    [ "${FLEET_SNAP_ROW[_fsc_backfill]}" != failed ] || _C+=failed
+    _C+=$'\t'; [ "$_tid" != 1 ] || _C+='1'
+    _C+=$'\t'"${FLEET_SNAP_ROW[_fsc_task_line]}"$'\t'"$_man"$'\t'
+    [ "${FLEET_SNAP_ROW[_fsc_pin]}" != 1 ] || _C+='1'
+    _C+=$'\t'"${FLEET_SNAP_ROW[_fsc_loop]}"$'\t'"${FLEET_SNAP_ROW[_fsc_claude_wait]}"$'\t'"${FLEET_SNAP_ROW[_fsc_turn_activity_at]}"$'\t'"$_src"$'\t'"${FLEET_SNAP_ROW[_fsc_from_fid]}"$'\t'"norepo=${FLEET_SNAP_ROW[_fsc_norepo]}"$'\n'
+    _left=${FLEET_SNAP_ROW[_fsc_ctx_left]}; _pct=${FLEET_SNAP_ROW[_fsc_ctx_pct]}; _est=${FLEET_SNAP_ROW[_fsc_ctx_est]}
+    if [ -z "$_left" ] && fleet_state_true "$_pct"; then
+      # #{e|-:100,…}: spelled here for a plain whole number only; anything else is tmux's to print
+      case "$_pct" in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) _left=$((100 - _pct)) ;; *) WORKERS_SNAP_WHY=value; return 1 ;; esac
+    fi
+    if fleet_state_true "$_est" && [ -z "$_pct" ]; then
+      if [ -n "${FLEET_SNAP_ROW[_fsc_ctx_left]}" ]; then _band=est; else _band=reset; fi
+    else _band=${FLEET_SNAP_ROW[_fsc_ctx_band]}; fi
+    _X+="X:$_w"$'\t'"=$_left"$'\t'"=$_band"$'\t'"=${FLEET_SNAP_ROW[_fsc_ctx_ts]}"$'\t'"=${FLEET_SNAP_ROW[_fsc_model]}"$'\t'"=${FLEET_SNAP_ROW[_fsc_effort]}"$'\t'"=${FLEET_SNAP_ROW[_fsc_agent_status]}"$'\t'"=${FLEET_SNAP_ROW[_fsc_reap_why]}"$'\t'"=${FLEET_SNAP_ROW[_fsc_session_origin]}"$'\t'"=$_ag:${FLEET_SNAP_ROW[_fsc_mod_accept]}:"
+    ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_parked]}" || _X+='1'
+    _X+=:; ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_codex_identity]}" || _X+='1'
+    _X+=$'\n'
+    _B+="B:$_w$_u${FLEET_SNAP_ROW[_fsc_pane_pid]}$_u${FLEET_SNAP_ROW[_fsc_claude_state]}$_u${FLEET_SNAP_ROW[_fsc_loop]}$_u$_ag"$'\n'
+    _P+="P:$_w$_u${FLEET_SNAP_ROW[_fsc_pane_pid]}$_u${FLEET_SNAP_ROW[_fsc_fleet_role]}$_u$_nm$_u${FLEET_SNAP_ROW[_fsc_parked]}$_u${FLEET_SNAP_ROW[_fsc_park_saved_mb]}$_u${FLEET_SNAP_ROW[_fsc_park_wrap_ver]}$_u${FLEET_SNAP_ROW[_fsc_park_since]}$_u${FLEET_SNAP_ROW[_fsc_fleet_id]}$_u${FLEET_SNAP_ROW[_fsc_park_why]}$_u${FLEET_SNAP_ROW[_fsc_park_held]}$_u${FLEET_SNAP_ROW[_fsc_park_start]}"$'\n'
+  done
+  _o=$_R$_C$_X$_B$_P
+  all=${_o%$'\n'}
+  return 0
+}
+# workers_snap_learn <fleet> — after a direct read that answered: how this server
+# prints the US byte, off the busy list it just printed, under the service's
+# transport count. File reads and one small write; nothing when no service runs.
+workers_snap_learn() {
+  local _dir="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/state/$1" _k _v _cn='' _l _sty=''
+  [ -d "$_dir" ] && [ -r "$_dir/counters" ] || return 0
+  while IFS=' ' read -r _k _v; do [ "$_k" != connects ] || _cn=$_v; done < "$_dir/counters" 2>/dev/null
+  case "$_cn" in ''|*[!0-9]*) return 0 ;; esac
+  while IFS= read -r _l; do
+    case "$_l" in
+      B:*$'\037'*) _sty=raw; break ;;
+      B:*'\037'*) _sty=esc; break ;;
+    esac
+  done <<<"$all"
+  [ -n "$_sty" ] || return 0
+  { printf '%s %s\n' "$_cn" "$_sty" > "$_dir/read-workers.tmux"; } 2>/dev/null
+  return 0
+}
+
 case "$mode" in
   inventory)
     # The fleet's OWN identity — its conf's first repo and checkout — is what the
@@ -165,12 +265,24 @@ case "$mode" in
     # fails ends the sequence, so the failure reads as it did: has-session's own
     # words decide «down» (exit 3) — a list failing after it answered is exit 1,
     # its words on stderr, as when each was its own client.
+    # …or none: the beat's whole-list read, from the state service's snapshot
+    # (workers_snap_v, above) when its login switched that on. Off, the one-window
+    # form or a caller that says nothing ⇒ this test and the tmux call, as before.
+    snapwhy=''
+    if [ "${FLEET_STATE_READ_WORKERS:-0}" = 1 ] && [ -z "$one" ] && [ -n "${FLEET_STATE_READ_AFTER:-}" ]; then
+      . "$BIN/fleet-state-snapshot.sh"
+      if workers_snap_v "$sess"; then snapwhy=served; rc=0; else snapwhy=$WORKERS_SNAP_WHY; fi
+    fi
+    if [ "$snapwhy" != served ]; then
     all=$(tmux -u -L "$sock" has-session -t "=$sess" \; \
       list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "R:$fmt#{@repo}$xfmt" \; \
       list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "C:$cfmt" \; \
       list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "X:$tfmt" \; \
       list-windows -t "=$sess" ${lwf[@]+"${lwf[@]}"} -F "B:$WORKERS_BUSY_FMT" \; \
       list-windows -t "=$sess" -F "P:$pfmt" 2>&1); rc=$?
+      [ -z "$snapwhy" ] || [ "$rc" != 0 ] || workers_snap_learn "$sess"
+    fi
+    [ -z "$snapwhy" ] || fleet_state_read_count workers "$sess" "${FLEET_STATE_READ_NOW:-}" "$snapwhy"
     if [ "$rc" != 0 ]; then
       case $'\n'"$all" in
         *$'\n'[RCXBP]:*)

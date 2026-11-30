@@ -200,8 +200,12 @@ class Control(NativeExitSubmission):
         return env
 
     def adapter(self, mode, *args, timeout=20, payload=None, op_id=None, task=None, draft=False, dispatch=None, as_file=None,
-                t0=None, execution=None, continuation=None, model=None):
+                t0=None, execution=None, continuation=None, model=None, hints=None):
         env = self.environment()
+        if hints:
+            # what a beat's read tells the adapter about itself (state_hints): the
+            # environment only, the argv is what it was
+            env.update(hints)
         env.pop("FLEET_CONTROL_DRAFT", None)
         env.pop("FLEET_CONTROL_MODEL", None)
         if t0:
@@ -496,6 +500,26 @@ class Control(NativeExitSubmission):
             except OSError:
                 pass
 
+    def state_hints(self):
+        """What the BEAT's read of the window rows tells the adapter, for the day
+        its login lets it answer from the state service's snapshot
+        (FLEET_STATE_READ_WORKERS, read by the adapter from the login's conf;
+        docs/dev/STATE.md «The readers»): this clock, and the second of the last
+        nudge. The snapshot learns of a change up to a second after tmux has it,
+        and a nudge is what says «a state changed, read now» — so the adapter
+        takes only a snapshot whose own read of tmux is strictly later than the
+        nudge's second, and reads tmux itself otherwise. No nudge file (nothing
+        nudges this login): 0. 20 ms: a file's mtime can trail the clock by a tick.
+        Only the beat's read carries them: an operation's read (start, stop,
+        message, wake, reap, a start's one-window check) says nothing and is
+        always tmux's own answer."""
+        try:
+            nudge = (self.conf_dir / "global" / "hub-nudge").stat().st_mtime_ns
+        except OSError:
+            nudge = None
+        after = 0 if nudge is None else (nudge + 20000000) // 1000000000
+        return {"FLEET_STATE_READ_NOW": str(int(time.time())), "FLEET_STATE_READ_AFTER": str(after)}
+
     def workers(self, fleet, window="", cache=False, borrow=False):
         if cache and not window:
             return self.cached("workers-" + fleet["name"], READ_CACHE_TTL["workers"],
@@ -510,7 +534,8 @@ class Control(NativeExitSubmission):
             # only the beat's own read is left for the other loop (an operation's
             # live read is its own business, and a stand-in controller has no conf dir)
             begun = self.rows_begin(fleet["name"]) if borrow and whole else None
-            code, output, err = self.adapter("workers", fleet["name"], *([window] if window else []))
+            code, output, err = self.adapter("workers", fleet["name"], *([window] if window else []),
+                                             **({"hints": self.state_hints()} if borrow and whole else {}))
             if not code:
                 self.rows_keep(fleet["name"], begun, output)
         if code == 3:

@@ -97,6 +97,9 @@
 #   state-writer-killed / state-server-restarted /  bin/fleet_state_snapshot.py (the state service inside
 #   state-events-dropped                            bin/tmux-spinner.py), bin/fleet-state-snapshot.sh (the reader),
 #                                                   held by name: fleet-state-snapshot-faults-selftest.py, fleet-state-snapshot-selftest.py
+#   state-reader-wrong-live / state-reader-stale    bin/fleet-state-snapshot.sh (fleet_state_read_open), bin/tmux-dashboard-rows.sh
+#                                                   (rows_snap_v), bin/fleet-control-read.sh (workers_snap_v), held by
+#                                                   name: fleet-state-snapshot-readers-selftest.sh
 #   peerlink-mux-check-wrong                        bin/fleet-peerlink.py (mux_alive / master_check_rc), held by
 #                                                   name: fleet-peerlink-mux-selftest.py
 #   macos-watch-kept-verdict                        bin/fleet-macos-watch.sh (mac_verdict's kept answers),
@@ -2330,6 +2333,48 @@ drill_state_events_dropped() {
     || { WHY="fleet_state_snapshot.py lost its FLEET_STATE_SNAPSHOT switch: no way to turn the service off"; return 1; }
   SECS=$(since "$t0")
   WHAT="订阅被摘掉、变更没推到：快照确实错着；全量直读修好它，比对器记一次 mismatch——只有字段名没有值（fleet-state-snapshot-faults-selftest.py G）；比对关掉时全量读照样修（H）"
+}
+
+drill_state_reader_wrong_live() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-state-snapshot-readers-selftest.sh \
+    'M: a reader told of the change read tmux (panel)' \
+    'M: a reader told of the change read tmux (inventory)' \
+    'M: after the mismatch the panel reads tmux' \
+    'M: after the mismatch the inventory reads tmux' \
+    'M: a repaired snapshot is not believed inside the window' \
+    'reason mismatch pw' \
+    'unchecked pw' || return 1
+  grep -qF '_fss_stale mismatch' "$BIN/fleet-state-snapshot.sh" && grep -qF '_fss_stale behind' "$BIN/fleet-state-snapshot.sh" \
+    && grep -qF '_fss_stale unchecked' "$BIN/fleet-state-snapshot.sh" \
+    || { WHY="fleet_state_read_open lost one of its guards (mismatch · behind · unchecked): a wrong snapshot that says live would be served"; return 1; }
+  local f
+  for f in tmux-dashboard-rows.sh fleet-control-read.sh; do
+    grep -qF 'fleet_state_read_open' "$BIN/$f" \
+      || { WHY="$f no longer goes through fleet_state_read_open: it would take a snapshot the comparator found wrong"; return 1; }
+  done
+  SECS=$(since "$t0")
+  WHAT="快照错了还写着 live（订阅被摘、选项变了）：带着信号来的读者直读（behind）；比对器一记 mismatch 两个读者都改直读，修好了也要过 FLEET_STATE_READ_MISMATCH_SECS 才再信；没人比对就不信（unchecked）（fleet-state-snapshot-readers-selftest.sh M、R）"
+}
+
+drill_state_reader_stale() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-state-snapshot-readers-selftest.sh \
+    'T: a reader told of the change never answers from before it (panel)' \
+    'T: a reader told of the change never answers from before it (inventory)' \
+    'T: a frozen writer' \
+    'T: a killed writer' \
+    'T: a reader took' \
+    'O: switch off' || return 1
+  grep -qF 'fleet_state_read_count' "$BIN/tmux-dashboard-rows.sh" && grep -qF 'fleet_state_read_count' "$BIN/fleet-control-read.sh" \
+    || { WHY="a reader no longer counts its fallbacks: a snapshot that is never served would go unseen"; return 1; }
+  grep -qF '"${FLEET_STATE_READ_PANEL:-0}" = 1' "$BIN/tmux-dashboard-rows.sh" \
+    && grep -qF '"${FLEET_STATE_READ_WORKERS:-0}" = 1' "$BIN/fleet-control-read.sh" \
+    || { WHY="a reader's switch no longer defaults to off"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="写快照的进程卡住或被杀：带着信号来的读者当场直读，心跳过 15 秒谁来都直读（old），写者不在立刻直读（writer），没有一次读超过 6 秒；回退按原因记数；开关默认关，关着时不碰快照（fleet-state-snapshot-readers-selftest.sh T、O）"
 }
 
 drill_peerlink_mux_check_wrong() {

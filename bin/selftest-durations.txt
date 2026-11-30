@@ -405,6 +405,7 @@
 8.4 fleet-state-reconcile-selftest.py
 31.8 fleet-state-snapshot-faults-selftest.py
 44.1 fleet-state-snapshot-procs-selftest.sh
+131.0 fleet-state-snapshot-readers-selftest.sh
 53.3 fleet-state-snapshot-selftest.py
 6.8 fleet-status-7501-selftest.sh
 3.9 fleet-status-lib-selftest.sh

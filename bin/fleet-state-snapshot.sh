@@ -3,8 +3,12 @@
 # (bin/fleet_state_snapshot.py writes it; docs/dev/STATE.md «The state service»).
 # Sourced. bash 3.2, builtins only: loading a snapshot starts NO process.
 #
-# SHADOW MODE (step 1): nothing calls this for a decision yet. A later step moves
-# one reader at a time onto it, each behind its own switch.
+# Step 2: two readers may take their window table from it, each behind its own
+# switch, OFF by default — the task list's rows (bin/tmux-dashboard-rows.sh --rows,
+# FLEET_STATE_READ_PANEL) and the hub report's inventory (bin/fleet-control-read.sh
+# workers, FLEET_STATE_READ_WORKERS). They go through fleet_state_read_open, which
+# adds the READER's rules to the staleness rule below; a reader that is refused
+# reads tmux itself, in the same call.
 #
 #   fleet_state_snapshot_load <fleet> <now> [max-age]
 #       rc 0 — the snapshot is whole, live and fresh:
@@ -22,6 +26,32 @@
 #                a caller there passes the one it already read)
 #   fleet_state_snapshot_row <row>    FLEET_SNAP_ROW = its values, unescaped
 #   fleet_state_snapshot_col <name>   FLEET_SNAP_COL = that column's index; rc 1 unknown
+#
+#   fleet_state_read_open <fleet> <now> <after>
+#       fleet_state_snapshot_load, then what only a reader that ACTS on the table
+#       must also hold (rc 1 + FLEET_SNAP_STALE otherwise):
+#         unchecked — the service's counters cannot be read, or its comparator has
+#                     not compared for 900 seconds (three full reads):
+#                     nobody is holding this snapshot against tmux
+#         mismatch  — the comparator found the snapshot WRONG less than
+#                     FLEET_STATE_READ_MISMATCH_SECS (600) ago: it has been
+#                     repaired since, and is not believed yet
+#         hint      — the caller did not say what it needs (<after> is no number)
+#         behind    — the service last read tmux at second FLEET_SNAP_READ, and the
+#                     caller needs a read strictly AFTER second <after> (the last
+#                     signal it heard: a nudge, a window probe). tmux tells the
+#                     service about a change up to a second after it happened, so
+#                     a read asked for because of that change must not be answered
+#                     from before it
+#       FLEET_SNAP_CONNECTS = the transports the service has opened (a tmux
+#       server restart is one more): what a per-server fact is keyed by
+#   fleet_state_read_cols <name>…     the columns a reader needs: _fsc_<name> (the
+#       `@` dropped) = its index; rc 1 + FLEET_SNAP_STALE=field when one is missing
+#   fleet_state_read_count <reader> <fleet> <now> served|<reason>
+#       one line of state/<fleet>/read-<reader>, rewritten in place (builtins, no
+#       process, no log line a call): `served <n>` · `fallback <n>` ·
+#       `why.<reason> <n>` · `last_served <epoch>` · `last_fallback <epoch> <reason>`.
+#       Two readers at once can lose a count; nothing is decided from this file.
 #
 # A sourced library: no `set` here (CONTRIBUTING «set -u + pipefail policy»).
 # shellcheck disable=SC2034  # the FLEET_SNAP_* names are this library's answers
@@ -104,4 +134,87 @@ fleet_state_snapshot_col() {
     [ "${FLEET_SNAP_FIELDS[_i]}" = "${1:-}" ] && { FLEET_SNAP_COL=$_i; return 0; }
   done
   return 1
+}
+
+# ---- step 2: the readers' gate ------------------------------------------------
+# A truth test as tmux's own (#{?x,…}): empty and the single character 0 are false.
+fleet_state_true() { case "${1:-}" in ''|0) return 1 ;; esac; return 0; }
+
+fleet_state_read_open() {
+  local _fl=${1:-} _now=${2:-} _after=${3:-} _k _v _lm='' _lc='' _cn='' _win _unc
+  FLEET_SNAP_CONNECTS=''
+  # the caller's clock, always: a reader's rules are arithmetic on it
+  case "$_now" in ''|*[!0-9]*) _fss_stale clock; return 1 ;; esac
+  fleet_state_snapshot_load "$_fl" "$_now" || return 1
+  # the comparator's book: who holds this snapshot against tmux, and what it found
+  [ -r "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/state/$_fl/counters" ] || { _fss_stale unchecked; return 1; }
+  {
+    while IFS=' ' read -r _k _v; do
+      case "$_k" in last_mismatch) _lm=$_v ;; last_compare) _lc=$_v ;; connects) _cn=$_v ;; esac
+    done
+  } 2>/dev/null < "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/state/$_fl/counters" || { _fss_stale unchecked; return 1; }
+  case "$_lm$_lc$_cn" in ''|*[!0-9]*) _fss_stale unchecked; return 1 ;; esac
+  [ -n "$_lm" ] && [ -n "$_lc" ] && [ -n "$_cn" ] || { _fss_stale unchecked; return 1; }
+  _win=${FLEET_STATE_READ_MISMATCH_SECS:-600}; case "$_win" in ''|*[!0-9]*) _win=600 ;; esac
+  _unc=900
+  # a mismatch stamped in the future (a clock that stepped back) is a recent one
+  if [ "$_lm" -gt 0 ] && [ $((_now - _lm)) -lt "$_win" ]; then _fss_stale mismatch; return 1; fi
+  if [ "$_lc" -le 0 ] || [ $((_now - _lc)) -gt "$_unc" ]; then _fss_stale unchecked; return 1; fi
+  case "$_after" in ''|*[!0-9]*) _fss_stale hint; return 1 ;; esac
+  case "$FLEET_SNAP_READ" in ''|*[!0-9]*) _fss_stale torn; return 1 ;; esac
+  [ "$FLEET_SNAP_READ" -gt "$_after" ] || { _fss_stale behind; return 1; }
+  FLEET_SNAP_CONNECTS=$_cn
+  return 0
+}
+
+fleet_state_read_cols() {
+  local _n
+  for _n in "$@"; do
+    fleet_state_snapshot_col "$_n" || { FLEET_SNAP_STALE=field; return 1; }
+    eval "_fsc_${_n#@}=\$FLEET_SNAP_COL"
+  done
+  return 0
+}
+
+fleet_state_read_count() {
+  local _f _k _v _what=${4:-} _now=${3:-} _i=0 _n _ls='' _lf='' _bump _seen
+  local -a _keys _vals
+  _f="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/state/${2:-_}"
+  # the service's directory (0700): no service ever ran here ⇒ nowhere to count
+  [ -d "$_f" ] && [ -n "$_what" ] || return 0
+  _f="$_f/read-${1:-_}"
+  case "$_now" in ''|*[!0-9]*) _now=0 ;; esac
+  _keys=(); _vals=()
+  if [ -r "$_f" ]; then
+    while IFS=' ' read -r _k _v; do
+      case "$_k" in
+        last_served) _ls=$_v; continue ;;
+        last_fallback) _lf=$_v; continue ;;
+        served|fallback|why.?*) ;;
+        *) continue ;;
+      esac
+      case "$_v" in ''|*[!0-9]*) continue ;; esac
+      _keys[_i]=$_k; _vals[_i]=$_v; _i=$((_i + 1))
+    done < "$_f" 2>/dev/null
+  fi
+  _n=$_i
+  if [ "$_what" = served ]; then _ls=$_now; set -- served
+  else _lf="$_now $_what"; set -- fallback "why.$_what"; fi
+  for _bump in "$@"; do
+    _seen=0; _i=0
+    while [ "$_i" -lt "$_n" ]; do
+      [ "${_keys[_i]}" = "$_bump" ] && { _vals[_i]=$((_vals[_i] + 1)); _seen=1; }
+      _i=$((_i + 1))
+    done
+    [ "$_seen" = 1 ] || { _keys[_n]=$_bump; _vals[_n]=1; _n=$((_n + 1)); }
+  done
+  {
+    {
+      _i=0
+      while [ "$_i" -lt "$_n" ]; do printf '%s %s\n' "${_keys[_i]}" "${_vals[_i]}"; _i=$((_i + 1)); done
+      [ -z "$_ls" ] || printf 'last_served %s\n' "$_ls"
+      [ -z "$_lf" ] || printf 'last_fallback %s\n' "$_lf"
+    } > "$_f"
+  } 2>/dev/null
+  return 0
 }
