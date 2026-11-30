@@ -1026,6 +1026,22 @@ cat "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"/state/*/read-panel     # the
 cat "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"/state/*/read-workers   # the hub report
 ```
 
+Written in the login's own settings file — `$FLEET_CONF_DIR/fleet.conf`
+(`~/.config/claude-fleet/fleet.conf`; on a hosting machine inside its `[node]`
+section), or `fleet.settings` beside it — one line, `FLEET_STATE_SNAPSHOT=0`.
+The spinner's entry (`bin/tmux-spinner.sh`) reads the same chain as every
+daemon — the install's `fleet.conf`, then those two, the last winning — so a
+managed login, whose install is the root-owned runtime with no `fleet.conf` of
+its own, sets them the same way; of the login's files only the names the
+spinner's process tree reads from its environment are exported
+(`spinner-conf-selftest.sh` holds the list). A file that is not shell to its
+end is left out with one line on the spinner's stderr and the spinner starts on
+defaults. **The values are read when the spinner starts**: nothing watches the
+file, so a changed line takes effect when the spinner is started again — end
+that login's `tmux-spinner.py` process (its pid is the snapshot's `writer`
+line) and launchd / systemd / the node supervisor starts it again within
+seconds, or wait for the next release switch.
+
 ### The shadow gate
 
 A reader may move onto the snapshot only when, on the machine it will run on:
