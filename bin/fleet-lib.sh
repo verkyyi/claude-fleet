@@ -10454,6 +10454,10 @@ fleet_cfg_state() {
 # So does one a reaper is already counting down (@reap_due, T695).
 fleet_cfg_restart_why() {
   local sess="${1:-}" win="${2:-}" idle="${3:-${FLEET_CFG_RESTART_IDLE:-600}}" o ag fp av st ts lp hub nm bin h rp iss wrepo tsk fid rdue rseen
+  # FLEET_CFG_RESTART_NOTE=<file> (the reopen tick's hold, FLEET_CFG_RESTART_JUDGED):
+  # this run says there what it did — the backfill's own words and the transcript
+  # it replayed, then `end` when it got to the last line having written nothing.
+  local note="${FLEET_CFG_RESTART_NOTE:-}"
   case "$idle" in ''|*[!0-9]*) idle=600 ;; esac
   o=$(_fleet_tmux "$sess" display-message -p -t "$win" \
         '#{@cc_agent}|#{@agent_cfg}|#{@agent_ver}|#{@claude_state}|#{@claude_state_ts}|#{@loop}|#{@hub}|#{@reap_policy}|#{@issue}|#{@task}|#{@fleet_id}|#{@reap_due}|#{@reap_seen}|#{window_name}' 2>/dev/null) \
@@ -10515,8 +10519,13 @@ fleet_cfg_restart_why() {
   # reopen — the same replay backfill does, which also writes the missing @loop.
   if [ -z "$lp" ] && [ "$ag" != codex ] && [ -f "$bin/fleet_loop_mark.py" ]; then
     lp=''; [ -n "${TMUX:-}" ] || lp=$(fleet_socket "$sess")
-    python3 "$bin/fleet_loop_mark.py" backfill "$win" ${lp:+--socket-name "$lp"} >/dev/null 2>&1 \
-      && { echo looping; return 1; }
+    if [ -n "$note" ]; then
+      python3 "$bin/fleet_loop_mark.py" backfill "$win" ${lp:+--socket-name "$lp"} --say-transcript > "$note" 2>/dev/null \
+        && { echo looping; return 1; }
+    else
+      python3 "$bin/fleet_loop_mark.py" backfill "$win" ${lp:+--socket-name "$lp"} >/dev/null 2>&1 \
+        && { echo looping; return 1; }
+    fi
   fi
   fleet_window_bg_busy "$sess" "$win" 1 && { echo bg; return 1; }
   fleet_window_tool_busy "$sess" "$win" && { echo tool; return 1; }
@@ -10525,6 +10534,7 @@ fleet_cfg_restart_why() {
   if h=$(fleet_window_human "$sess" "$win"); then
     fleet_human_hold_note "$sess" "$win" reopen "$h"; echo human; return 1
   fi
+  [ -z "$note" ] || printf 'end\n' >> "$note" 2>/dev/null
   return 0
 }
 

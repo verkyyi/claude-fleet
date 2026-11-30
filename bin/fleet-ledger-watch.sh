@@ -82,6 +82,31 @@
 #   (dedup the append-only landed path, or suppress recording for a worker-less
 #   fleet) each break a legitimate case that matters more.
 #
+# A PASS OVER A TABLE THAT DID NOT MOVE IS HELD (FLEET_LEDGER_WATCH_HELD: 0 off,
+# the default · report · 1; bin/fleet-held-lib.sh). Nearly every pass reads the
+# table it read a minute ago and then walks it window by window — a subshell for
+# the scratch key, a tmux and more for the window's repo — to write the snapshot
+# it wrote a minute ago. With the hold on, the one tmux read also carries each
+# window's @repo / @norepo, and the pass ends before the per-window work when
+# EVERYTHING that work reads is what the last full pass read:
+#   · the window table, byte for byte (the same format, the same one process);
+#   · each window's @repo and @norepo — what fleet_window_repo answers from;
+#   · the fleet's first repo, and its repo list when a window's repo is the
+#     fleet's only one;
+#   · the durable snapshot: the file still holds, byte for byte, what that pass
+#     wrote (so no key of it can have vanished);
+#   · FLEET_LEDGER_WATCH_HELD_SECS (600) have not passed: a full pass at least
+#     that often, whatever the table says.
+# It is refused — the whole pass as before — while a session window's repo would
+# be derived from its worktree's git origin (no @repo yet): that is a read no
+# builtin can key. The lease, the sweep of dead passes' files, the log line and
+# the exit status of a held pass are the full pass's own; the snapshot file is
+# not rewritten with the bytes it already holds. --dry-run is never held. No
+# clock decides anything in the per-window work, so the hold carries none but its
+# cap. `report` runs the whole pass anyway and counts a would-skip that then
+# recorded a vanished window, wrote a different snapshot or stamped a window:
+# global/ledger-watch.held-report, logs/held-report.log.
+#
 # Env knobs (all per-fleet, in $FLEET_CONF_DIR/<session>.conf or global fleet.conf):
 #   FLEET_LEDGER_WATCH          0 to disable for this fleet          (default 1/on)
 #   FLEET_LEDGER_WATCH_LEASE_TTL lease lifetime, seconds             (default 300)
@@ -181,8 +206,33 @@ watch_fleet() { (
   # Raw window list (PIPE-delimited: tmux < 3.5 mangles a TAB in -F output; a
   # printable '|' survives — same reasoning as fleet-restore.sh's snapshot).
   #   window-id | @issue | @raw | @worktree | pane_current_path | window_name | @origin
-  raw=$(ftmux list-windows -t "$sess" \
-        -F '#{window_id}|#{@issue}|#{@raw}|#{@worktree}|#{pane_current_path}|#{window_name}|#{@origin}|#{@cc_agent}|#{@cc_launcher_pid}|#{?@codex_identity,#{@codex_identity},#{@codex_pending}}|#{@task}|#{@fleet_id}|#{@cc_model_fixed}|#{@cc_model}|#{@task_line}' 2>/dev/null)
+  # The hold (see the header): the same read, and behind a line no window can
+  # print, each window's repo stamps and whether its repo would have to be worked
+  # out (DERIVE: from its worktree's git origin; ONLY: the fleet's only repo).
+  lwh=0 lw_x='' lw_now=0 lw_hold=''
+  case "${FLEET_LEDGER_WATCH_HELD:-0}" in
+    1|report)
+      if [ "$DRY" = 0 ] && [ -f "$BIN/fleet-held-lib.sh" ]; then
+        # shellcheck source=/dev/null
+        . "$BIN/fleet-held-lib.sh"
+        lw_now=$(now)
+        if fleet_held_begin ledger-watch "$BIN" "$lw_now"; then
+          fleet_held_mode_v "$FLEET_LEDGER_WATCH_HELD"; lwh=$_FHELD_MODE
+        fi
+      fi ;;
+  esac
+  LW_FMT='#{window_id}|#{@issue}|#{@raw}|#{@worktree}|#{pane_current_path}|#{window_name}|#{@origin}|#{@cc_agent}|#{@cc_launcher_pid}|#{?@codex_identity,#{@codex_identity},#{@codex_pending}}|#{@task}|#{@fleet_id}|#{@cc_model_fixed}|#{@cc_model}|#{@task_line}'
+  LW_FMT2='#{window_id}|#{@repo}|#{@norepo}|#{?#{&&:#{||:#{==:#{@raw},1},#{!=:#{@issue},}},#{&&:#{==:#{@repo},},#{!=:#{@norepo},1}}},#{?#{@worktree},DERIVE,ONLY},}'
+  if [ "$lwh" != 0 ]; then
+    lw_mark="==ledger-watch:$$:$RANDOM$RANDOM=="
+    raw=$(ftmux list-windows -t "$sess" -F "$LW_FMT" \; display-message -p -t "$sess" "$lw_mark" \; \
+            list-windows -t "$sess" -F "$LW_FMT2" 2>/dev/null)
+    case "$raw" in
+      *$'\n'"$lw_mark"$'\n'*) lw_x=${raw#*$'\n'"$lw_mark"$'\n'}; raw=${raw%%$'\n'"$lw_mark"$'\n'*} ;;
+      *) lwh=0 ;;      # not the two tables: the plain read, the plain pass
+    esac
+  fi
+  [ "$lwh" != 0 ] || raw=$(ftmux list-windows -t "$sess" -F "$LW_FMT" 2>/dev/null)
   # A LIVE fleet always has ≥1 hub window (dash/plan/backlog). An empty read here
   # means the session is gone or tmux glitched — either way do NOT diff (that would
   # false-record still-live workers as closed) and do NOT overwrite the snapshot.
@@ -220,6 +270,36 @@ watch_fleet() { (
   done
   if [ "$DRY" = 0 ]; then trap 'rm -f "$cur" "$cur.err"; lease_release "$lease" "$me"' EXIT
   else trap 'rm -f "$cur" "$cur.err"' EXIT; fi
+  # --- the hold: nothing the per-window work reads has moved since the last full pass
+  if [ "$lwh" != 0 ]; then
+    lw_file="$_FHELD_DIR/$sess.read"; lw_snap="${cur%/*}/ledgerwatch.snap"; lw_key='' lw_old=''
+    lw_secs="${FLEET_LEDGER_WATCH_HELD_SECS:-600}"; case "$lw_secs" in ''|*[!0-9]*) lw_secs=600 ;; esac
+    case "$sess" in ''|*[!A-Za-z0-9@%._-]*) lwh=0 ;; esac
+    # everything but the snapshot's bytes; none while a repo must be derived
+    case $'\n'"$lw_x"$'\n' in
+      *'|DERIVE'$'\n'*) ;;
+      *'|ONLY'$'\n'*) lw_key="v1"$'\n'"repo $repo"$'\n'"repos $(fleet_repos "$sess")"$'\n'"--"$'\n'"$raw"$'\n'"--"$'\n'"$lw_x"$'\n'"--"$'\n' ;;
+      *) lw_key="v1"$'\n'"repo $repo"$'\n'"repos -"$'\n'"--"$'\n'"$raw"$'\n'"--"$'\n'"$lw_x"$'\n'"--"$'\n' ;;
+    esac
+  fi
+  if [ "$lwh" != 0 ]; then
+    [ ! -f "$lw_snap" ] || IFS= read -r -d '' lw_old < "$lw_snap" 2>/dev/null || :
+    if [ -n "$lw_key" ] && [ -f "$lw_file" ] && [ -f "$lw_snap" ]; then
+      lw_a='' lw_at='' lw_saved=''
+      { read -r lw_a lw_at; IFS= read -r -d '' lw_saved; } < "$lw_file" 2>/dev/null || :
+      case "$lw_at" in ''|*[!0-9]*) lw_at='' ;; esac
+      if [ "$lw_a" = at ] && [ -n "$lw_at" ] && [ "$lw_saved" = "$lw_key$lw_old--ok" ] \
+         && [ "$lw_at" -le "$lw_now" ] && [ $(( lw_now - lw_at )) -lt "$lw_secs" ]; then
+        if [ "$lwh" = 1 ]; then
+          fleet_held_note skipped; fleet_held_carry_out
+          log "$sess: no session window vanished since last tick"
+          exit 0
+        fi
+        fleet_held_note would_skip; lw_hold=1
+      fi
+    fi
+    fleet_held_note ran
+  fi
   # Repo-qualified keys, however many repos the fleet hosts (issues #790, #1941):
   # two repos can both have a #12 (and a scratch-3), so the snapshot key is
   # `<owner/name>#<key>` and a vanished row is recorded into ITS repo's ledger. A
@@ -319,9 +399,29 @@ EOF
   # Overwrite the durable snapshot with the fresh one (atomic). On --dry-run leave
   # the prior snapshot untouched so a real run still sees the same diff.
   if [ "$DRY" = 0 ]; then
-    mv "$cur" "$snap" 2>/dev/null || rm -f "$cur"
+    if mv "$cur" "$snap" 2>/dev/null; then lw_moved=1; else lw_moved=''; rm -f "$cur"; fi
   else
     rm -f "$cur"
+  fi
+  if [ "$lwh" != 0 ]; then
+    lw_new=''; [ ! -f "$snap" ] || IFS= read -r -d '' lw_new < "$snap" 2>/dev/null || :
+    lw_what=''
+    if [ -n "$lw_hold" ]; then   # report: did the pass a hold would have skipped do anything?
+      [ "$vanished" -eq 0 ] || lw_what=vanished
+      [ "$lw_new" = "$lw_old" ] || lw_what="${lw_what:+$lw_what,}snapshot"
+      [ "$(ftmux list-windows -t "$sess" -F "$LW_FMT2" 2>/dev/null)" = "$lw_x" ] || lw_what="${lw_what:+$lw_what,}@repo"
+      [ -z "$lw_what" ] || fleet_held_did_work - "$lw_what"
+    fi
+    # this pass is the next ones' hold — unless it was a would-skip that held
+    # (its hold keeps the time of the pass it rests on, as position 1 would)
+    if [ -z "$lw_hold" ] || [ -n "$lw_what" ]; then
+      if [ -n "$lw_key" ] && [ -n "$lw_moved" ]; then
+        printf 'at %s\n%s%s--ok' "$lw_now" "$lw_key" "$lw_new" > "$lw_file" 2>/dev/null || :
+      else
+        : > "$lw_file" 2>/dev/null || :
+      fi
+    fi
+    fleet_held_carry_out
   fi
 
   if [ "$vanished" -eq 0 ]; then
@@ -358,4 +458,11 @@ fi
 for s in ${SESSIONS[@]+"${SESSIONS[@]}"}; do
   watch_fleet "$s"
 done
+# What the passes counted (FLEET_LEDGER_WATCH_HELD): ONE rewrite of the counter
+# file a tick, here — a pass counts inside its own subshell and leaves a line.
+if [ -s "$FLEET_CONF_DIR/global/ledger-watch.held-report.carry" ] && [ -f "$BIN/fleet-held-lib.sh" ]; then
+  # shellcheck source=/dev/null
+  . "$BIN/fleet-held-lib.sh"
+  if fleet_held_begin ledger-watch "$BIN" 0; then fleet_held_carry_in; fleet_held_flush; fi
+fi
 exit 0

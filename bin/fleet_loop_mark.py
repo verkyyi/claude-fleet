@@ -5,7 +5,7 @@ Usage: fleet_loop_mark.py hook                         (PostToolUse, stdin JSON)
        fleet_loop_mark.py window <target> [--socket-name S]
        fleet_loop_mark.py status --value V [--manifest M] [--now N]
        fleet_loop_mark.py due --value V [--manifest M] --within S [--now N]
-       fleet_loop_mark.py backfill <target> [--transcript P] [--socket-name S]
+       fleet_loop_mark.py backfill <target> [--transcript P] [--socket-name S] [--say-transcript]
                                              [--max-bytes N] [--now N]
        fleet_loop_mark.py sweep [--socket-name S]      (every window of one fleet)
        fleet_loop_mark.py rearm --transcript P [--now N]
@@ -361,8 +361,9 @@ def transcript_for(opt):
     return hits[0] if len(hits) == 1 else None
 
 
-def backfill(target, transcript=None, socket_name=None, max_bytes=TAIL_BYTES, now=None):
-    """('marked', value) | ('skip', why). Writes @loop only where none is set."""
+def backfill(target, transcript=None, socket_name=None, max_bytes=TAIL_BYTES, now=None, seen=None):
+    """('marked', value) | ('skip', why). Writes @loop only where none is set.
+    <seen> (a dict) is told the transcript that was replayed: seen['path']."""
     tm = ['tmux'] + (['-L', socket_name] if socket_name else [])
 
     def opt(name):
@@ -377,6 +378,8 @@ def backfill(target, transcript=None, socket_name=None, max_bytes=TAIL_BYTES, no
     path = Path(transcript) if transcript else transcript_for(opt)
     if path is None or not path.is_file():
         return 'skip', 'no-transcript'
+    if seen is not None:
+        seen['path'] = str(path)
     value = replay(tail_lines(path, max_bytes), now)
     if not value:
         return 'skip', 'none'
@@ -623,6 +626,8 @@ def main():
     b.add_argument('--socket-name')
     b.add_argument('--max-bytes', type=int, default=TAIL_BYTES)
     b.add_argument('--now', type=int)
+    b.add_argument('--say-transcript', action='store_true',
+                   help='a second line, `transcript <path>`: the file that was replayed')
     ws = sub.add_parser('windows')
     ws.add_argument('session')
     ws.add_argument('--socket-name')
@@ -677,11 +682,14 @@ def main():
         print('marked=%d windows=%d' % (marked, seen))
         return 0
     if a.cmd == 'backfill':
+        seen = {}
         try:
-            st, why = backfill(a.target, a.transcript, a.socket_name, a.max_bytes, a.now)
+            st, why = backfill(a.target, a.transcript, a.socket_name, a.max_bytes, a.now, seen)
         except (OSError, subprocess.SubprocessError):
             st, why = 'skip', 'unreadable'
         print(st, why)
+        if a.say_transcript and seen.get('path') and '\n' not in seen['path']:
+            print('transcript', seen['path'])
         return 0 if st == 'marked' else 1
     if a.cmd == 'due':
         st, why = due(a.value, a.manifest, a.within, a.now)

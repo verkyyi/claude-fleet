@@ -363,6 +363,7 @@ FLEET_HISTORY_ROWS_SECS            handoff: fleet_view.py bounds its background 
 FLEET_HISTORY_ROWS_ENGINE          seam: `bash` forces rows' reference loop over its one-pass perl render (fleet-history-selftest.sh R)
 FLEET_HANDOFF_RETRY_AFTER          knob: internal pacing/limit, safe in-code default (fleet-handoff-cycle.sh)
 FLEET_HANDOFF_VERIFY_TIMEOUT       knob: internal pacing/limit, safe in-code default (fleet-handoff-cycle.sh)
+FLEET_HELD_LOG_MAX                 knob: bytes logs/held-report.log may reach before its older half is dropped (262144; fleet-held-lib.sh)
 FLEET_HEAVY_BIN                    seam: the fleet-heavy.sh path bash-guard.py prefixes (fleet-heavy-selftest.sh)
 FLEET_HEAVY_DIR                    path: the machine-wide heavy-slot dir (default /Users/Shared/claude-fleet/heavy)
 FLEET_HUB_RECEIPT_WAIT             knob: seconds a cross-machine send waits for the hub's delivery receipt before saying queued (fleet-report-parent.sh / fleet-peer-send.sh, 10 — the hub round trip is 4–7 s, T756; #1647)
@@ -460,6 +461,8 @@ FLEET_LEAVE_HOME                   seam: the home fleet-node-leave.sh stops the 
 FLEET_LEAVE_OS                     seam: the OS fleet-node-leave.sh picks launchd/systemd by (default uname -s; selftest, #1928)
 FLEET_LEAVE_UNIT_DIR               seam: where fleet-node-leave.sh looks for the system systemd unit (default /etc/systemd/system; selftest sandbox, #1928)
 FLEET_LEDGER_WATCH                 knob: 0 turns the ledger-watch daemon into a no-op
+FLEET_LEDGER_WATCH_HELD            switch: 0 (default) · report · 1 — the hold on the ledger watch's pass: it ends before the per-window work while the window table, each window's @repo / @norepo, the fleet's repos and the snapshot file are byte for byte what the last full pass read and wrote; report runs the pass anyway and counts in global/ledger-watch.held-report (fleet-ledger-watch.sh, fleet-held-lib.sh)
+FLEET_LEDGER_WATCH_HELD_SECS       knob: the longest a pass is held, seconds (600) — a full pass at least that often (fleet-ledger-watch.sh)
 FLEET_LEDGER_WATCH_LEASE_TTL       knob: internal pacing/limit, safe in-code default (fleet-ledger-watch.sh)
 FLEET_LIVE_DIR                     path: the live install checkout (default ~/.claude/fleet) — fleet-install-version.sh, fleet-doctor.sh, and the hub refresh loop's stable mark (its local refs/tags/stable judges every machine's version, #644)
 FLEET_LIVE_ROOT                    path: state/log location override (fleet-daemon-lib.sh)
@@ -802,6 +805,9 @@ FLEET_INSTALL_NODE_SUDO_CHECK      seam: the command that says sudo -n works, so
 FLEET_NODE_UPGRADE_DIST_CMD        seam: stands in for the --dist curl — `<cmd> <os-arch> <body> <headers>` prints the HTTP code (fleet-node-upgrade.sh, #1723)
 FLEET_CFG_RESTART_MIGRATE          seam: the fleet-migrate.sh a stale-config reopen hands its window to (fleet-cfg-restart.sh, #1783)
 FLEET_CFG_RESTART_PREFILTER        knob: 0 turns off the reopen tick's pre-filter — every stale window is handed to fleet_cfg_restart_why again (fleet-cfg-restart.sh, on; the rollback switch)
+FLEET_CFG_RESTART_JUDGED           switch: 0 (default) · report · 1 — the hold on the reopen judge: a session reopened today with no @loop is not handed to fleet_cfg_restart_why again while everything the judge's writes rest on (the one scan's options, its transcript's age, the day ledger) is what it was when the judge last wrote nothing; report runs the judge anyway and counts in global/cfg-restart.held-report (fleet-cfg-restart.sh, fleet-held-lib.sh)
+FLEET_CFG_RESTART_JUDGED_SECS      knob: the longest a judgement is held, seconds (3600) — a full judgement at least that often whatever the inputs say (fleet-cfg-restart.sh)
+FLEET_CFG_RESTART_NOTE             handoff: the file fleet_cfg_restart_why writes what its run did into — the backfill's word, the transcript it replayed, `end` — set by fleet-cfg-restart.sh for a judgement a hold may rest on
 FLEET_WORKER_CRED                  handoff: the session's worker credential, minted per launch by fleet-session-wrap.sh for the fleet tool service — env only, never written down (fleet-mcp.py, #1809)
 FLEET_CODEX_LAUNCHER_PID           handoff: the Codex launcher's pid, exported by fleet-codex.sh — marks a Codex pane to its hooks (fleet-codex-session.py, fleet-where-hook.sh #1954)
 FLEET_WORKER_ASSERT                handoff: a session's own hub worker assertion (fleet-mcp.py, #1810); fleet-session-cred.sh borrows a hub pass with it (#1972)
