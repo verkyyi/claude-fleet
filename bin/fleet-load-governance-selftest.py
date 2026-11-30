@@ -116,6 +116,16 @@ fleet_machine_admit --short
         self.assertLess(after.index('--maxWorkers=2'), after.index('--'))
         self.assertEqual(after[-1], '--maxWorkers=32')
 
+    def test_session_bounds_the_forks_pool_too(self):
+        # vitest 2.x: VITEST_MAX_WORKERS is not read and VITEST_MAX_THREADS bounds only the
+        # threads pools; the default pool is forks. Both places that bound a session's test
+        # workers must name the forks pair, MIN with MAX (a lone MAX conflicts with the default MIN).
+        wrap = (BIN/'fleet-session-wrap.sh').read_text()
+        runner = (BIN/'fleet-test-runner.py').read_text()
+        for name in ('VITEST_MAX_FORKS', 'VITEST_MIN_FORKS', 'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS'):
+            self.assertRegex(wrap, r'(?m)^export .*\b%s=[1-9]' % name)
+            self.assertRegex(runner, r"%s='[1-9]" % name)
+
     def test_unknown_probe_and_draft_never_authorize_park(self):
         import fleet_session_gate as gate
         w = dict(agent='codex', sock='isolated', win='@1')

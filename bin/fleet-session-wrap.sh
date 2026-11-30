@@ -98,7 +98,12 @@ fi
 # Every package-script test runner inherits a bounded node entry, including
 # Codex exec commands (whose hook protocol cannot rewrite shell commands).
 PATH="$BIN/test-shim:$PATH"
+# vitest 2.x does not read VITEST_MAX_WORKERS, and VITEST_MAX_THREADS bounds only the
+# threads pools; its default pool is forks, which went unbounded (cores - 1 workers).
+# A repo gate that defers to "the caller already set VITEST_MAX_THREADS" then set
+# nothing either. Bound the forks pool too.
 export VITEST_MAX_WORKERS=2 VITEST_MIN_WORKERS=1 VITEST_MAX_THREADS=2 VITEST_MIN_THREADS=1
+export VITEST_MAX_FORKS=4 VITEST_MIN_FORKS=1
 SHIM_PATH="$PATH"
 [ -x "$BIN/tmux-shim/tmux" ] && case ":$PATH:" in
   *":$BIN/tmux-shim:"*) ;;
