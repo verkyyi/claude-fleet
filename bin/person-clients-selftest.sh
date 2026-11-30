@@ -120,10 +120,10 @@ state() {
   down; await 0
   case "$1" in
     none) ;;
-    person) python3 "$WORK/ptyhold.py" "$REAL_TMUX" -L "$L" attach-session -t "=$L" >/dev/null 2>&1 & PERSON=$!; await 1 ;;
+    person) TERM=xterm-256color python3 "$WORK/ptyhold.py" "$REAL_TMUX" -L "$L" attach-session -t "=$L" >/dev/null 2>&1 & PERSON=$!; await 1 ;;
     internal) python3 "$WORK/internal.py" "$BIN/fleet-render-watch.py" "$L" >/dev/null 2>&1 & INTERNAL=$!; await 1 marker ;;
     both) python3 "$WORK/internal.py" "$BIN/fleet-render-watch.py" "$L" >/dev/null 2>&1 & INTERNAL=$!; await 1 marker
-          python3 "$WORK/ptyhold.py" "$REAL_TMUX" -L "$L" attach-session -t "=$L" >/dev/null 2>&1 & PERSON=$!; await 2 ;;
+          TERM=xterm-256color python3 "$WORK/ptyhold.py" "$REAL_TMUX" -L "$L" attach-session -t "=$L" >/dev/null 2>&1 & PERSON=$!; await 2 ;;
     control) rm -f "$WORK/ctl"; mkfifo "$WORK/ctl"
           "$REAL_TMUX" -L "$L" -C attach-session -t "=$L" < "$WORK/ctl" >/dev/null 2>&1 & CONTROL=$!
           exec 7> "$WORK/ctl"; await 1 ;;
@@ -352,7 +352,14 @@ procs() {   # procs <snippet run with the lib loaded> → ST_PROCS of one run
       return 0
     }
     new_unused() { fleet_login_unused "$@"; }
-    one_stat() { local v; v=$(stat -L -f "%d,%i" "$1" 2>/dev/null || stat -L -c "%d,%i" "$1" 2>/dev/null); }
+    # the stat of the rule, spelled as fleet-lib.sh spells it for this OS (the one that works first)
+    one_stat() {
+      local v
+      case "${OSTYPE:-}" in
+        darwin*|*bsd*) v=$(stat -L -f "%d,%i" "$1" 2>/dev/null || stat -L -c "%d,%i" "$1" 2>/dev/null) ;;
+        *) v=$(stat -L -c "%d,%i" "$1" 2>/dev/null || stat -L -f "%d,%i" "$1" 2>/dev/null) ;;
+      esac
+    }
     out=""
     for f in old_any new_any "old_unused $L" "new_unused $L" "fleet_escalate_watched $L" "one_stat /"; do
       st_proc_count 10 $f; out="$out ${ST_PROCS:-?}"
