@@ -956,3 +956,7 @@ FLEET_PEER_ROUTE                  seam: Python route resolver used by the cross-
 FLEET_CODEX_REMOTE_MCP            knob: 0 hands a Codex session none of the login's remote MCP servers (bin/mcp-remote.py, S9F7)
 FLEET_MCP_REMOTE_SECS             knob: seconds one relayed remote MCP call may take (bin/mcp-remote.py, S9F7)
 FLEET_MCP_REMOTE_TEST             seam: lets mcp-remote-selftest.py relay to a 127.0.0.1 http fake (S9F7)
+FLEET_STATE_SNAPSHOT               switch: 0 = no state service — the spinner subscribes to nothing more and writes no snapshot (bin/fleet_state_snapshot.py; shadow mode, on by default)
+FLEET_STATE_COMPARE                switch: 0 = the state service compares nothing; its full read still repairs the snapshot (bin/fleet_state_snapshot.py)
+FLEET_STATE_COMPARE_SECS           knob: seconds between the state service's comparisons over its transport (60; bin/fleet_state_snapshot.py)
+FLEET_STATE_FULL_SECS              knob: seconds between the state service's full reads of tmux (300; bin/fleet_state_snapshot.py)

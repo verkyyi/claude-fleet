@@ -402,6 +402,9 @@
 0.2 fleet-src-digest-selftest.sh
 13.8 fleet-stable-selftest.sh
 8.4 fleet-state-reconcile-selftest.py
+31.8 fleet-state-snapshot-faults-selftest.py
+44.1 fleet-state-snapshot-procs-selftest.sh
+53.3 fleet-state-snapshot-selftest.py
 6.8 fleet-status-7501-selftest.sh
 3.9 fleet-status-lib-selftest.sh
 15.7 fleet-status-replay-selftest.sh

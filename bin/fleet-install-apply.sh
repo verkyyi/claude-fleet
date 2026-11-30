@@ -658,7 +658,7 @@ touched() { printf '%s\n' "$CHANGED" | grep -qx "$1"; }
 # These Python modules remain loaded in the resident spinner until its restart.
 spinner_changed() {
   local file
-  for file in tmux-spinner.sh tmux-spinner.py fleet-render-watch.py fleet_pending_tool.py \
+  for file in tmux-spinner.sh tmux-spinner.py fleet-render-watch.py fleet_state_snapshot.py fleet_pending_tool.py \
       fleet_native_proc.py fleet_launch.py fleet_agent_argv.py fleet_runtime.py fleet-codex-rpc.py fleet-codex-session.py; do
     touched "bin/$file" && return 0
   done

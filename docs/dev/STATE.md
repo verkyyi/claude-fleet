@@ -702,6 +702,229 @@ a `ui.render` hook is pure: a state write made while it is drawing is denied. A
 render hook also has to `read()` its atom on **every** draw, before any early
 return, because that read is what subscribes it to redraws.
 
+## The state service — the window table as a snapshot file (shadow mode)
+
+Half a dozen readers ask tmux for the same window table on their own clocks
+whether or not anything changed: the task list (`tmux-dashboard-rows.sh --rows`
+behind `fleet-panel-server.py`), the hub report (`fleet-control-read.sh
+workers`), the collector, the wait re-evaluation's prefilter, the idle reaper.
+The state service keeps that table current once, from what tmux pushes, and
+publishes it as a FILE.
+
+**It is not a daemon.** `bin/fleet_state_snapshot.py` lives inside the resident
+spinner (`bin/tmux-spinner.py`) and rides the control-mode transport that process
+already holds for each fleet (`fleet-render-watch.py` `Control`, registered as an
+internal client by its `<socket>.render-<pid>` marker, so «is a person watching»
+still ignores it). It only READS tmux. Its worst failure is that readers get
+slower — they find the snapshot stale and read tmux themselves — never a wrong
+action.
+
+**Step 1 is SHADOW MODE: the service writes the snapshot and nothing reads it
+for a decision.** A comparator checks the snapshot against direct reads and
+books every difference. Readers move later, one at a time, each behind its own
+switch, only after the gate below. `fleet-state-snapshot-selftest.py` K holds
+«nothing reads it» as a lint over the tree.
+
+### What tmux pushes (measured on 3.2a · 3.3a · 3.4 · 3.5a · 3.7b)
+
+One probe, the same transcript on all five apart from what the last two bullets
+of this list say about escaping and names.
+
+`refresh-client -B <name>:@*:<format>` exists since tmux 3.2, the oldest the
+fleet accepts (`fleet-install` counts 3.1 as none).
+
+- tmux evaluates a subscription about **once a second** and pushes
+  `%subscription-changed <name> $s @w <index> - : <value>` for each window whose
+  value differs from what it last pushed. 200 changes inside one second are ONE
+  push carrying the last value. A new subscription pushes every window once.
+- `@*` covers the windows of the session the transport is **attached to** only —
+  the fleet's. A grouped view session shares those windows and is not listed twice.
+- A window **closing** is never pushed (there is no value to push). It arrives at
+  once as `%window-close` / `%unlinked-window-close @id`; a new window as
+  `%window-add`, a rename as `%window-renamed`, a session rename as
+  `%session-renamed`. With a grouped session these come doubled and with
+  `%window-add` for windows that did not move — they are only good as signals.
+- A pushed value is raw on every version: a newline in an option splits the
+  line. `list-windows` prints a unit separator raw on 3.2a, 3.3a and 3.7b and as
+  the four bytes `\037` on 3.4 and 3.5a — so there a push and a direct read of
+  the same value differ.
+- Window names never hold a control character: 3.2a – 3.5a store `\n` / `\t`
+  escaped at the rename, 3.7b refuses the rename.
+- Values up to 1.1 MB were pushed whole; no size limit was found.
+- Cost in the server, 40 windows × 64 option fields: about 0.5 ms of CPU a
+  second with nothing changing; adding `pane_current_path` (tmux asks the OS for
+  each pane's directory every second) about 1.5 ms.
+
+So every push and every notification is treated as a **signal** and nothing
+more. The table itself is always one `list-windows` over the same transport (no
+process), which makes the snapshot exactly what a direct read prints on every
+version; one read answers a whole burst.
+
+### Fields
+
+The union of what the five readers ask for (`FIELDS` in the module — append
+only; any other change bumps the schema):
+
+| field | how it stays current |
+|---|---|
+| every `@option` the readers read (state, needs, waits, ctx, reap, park, task, repo, identity … 76 of them) | pushed: named in the subscription |
+| `window_name` · `window_index` · `session_name` · `pane_id` · `pane_pid` · `window_created` | pushed (in the subscription), and signalled at once by `%window-renamed` / `%window-add` / `%session-renamed` |
+| a window existing | add: notification, then its first push. **Close: notification only** — a missed one is found by the next comparison or full read |
+| `pane_current_path` (class `slow`) | read only: refreshed by every read the service makes, at the latest by the full read. Not subscribed, so tmux is not made to ask the OS for every pane each second |
+| `window_activity`, `pane_current_command` and other fields that move with no state moving | not in the snapshot; a reader that needs one keeps its own read |
+
+Who reads what: the task list — name, index, path, state/needs/wait, issue,
+origin, worktree, agent identity, wid, expand, pin, the warn flags, reap_*, repo,
+norepo, repo_fold, loop, title_info, born, agent_cfg/ver, task_line, epic,
+backfill, ctx_*, model, effort, name_manual, fleet_id, task, turn_activity_at ·
+the hub report — those plus raw, parked/park_*, origin_wid, session_source,
+session_origin, reap_origin, from_fid, agent_status, reap_why, mod_accept,
+codex_identity, fleet_role, pane_pid · the collector — state, state_ts,
+escalated, model_migrating, migrated_banner, codex_identity, cc_launcher_pid ·
+the wait re-evaluation — state, claude_wait, human_wait, pane_pid, agent, loop,
+handoff_manifest · the reaper — agent, park_wrap_ver, parked, park_held,
+reap_policy/key/due/why/skip, task_flow, task, task_execution, norepo, issue,
+raw, state, park_refusal, park_since, fleet_id, state_ts.
+
+### The file
+
+`$FLEET_CONF_DIR/state/<fleet>/snapshot` — per login, per fleet, `0600` in a
+`0700` directory. Written to `snapshot.<pid>.tmp` beside it and renamed over.
+Line oriented, so bash 3.2 parses it with `read` and no process:
+
+```
+fleet-state 1                 schema
+fleet <name>
+status live|down
+reason -|exit|transport|read|error
+writer <pid>
+release <install directory name: the version on a managed install>
+seq <n>                       +1 each time the table changes; never runs backwards
+heartbeat <epoch>             when this file was written
+changed <epoch>               when seq last moved
+read <epoch>                  the last read of tmux: how fresh the `slow` fields are
+full <epoch>                  the last full read
+fresh fast=heartbeat slow=read
+slow pane_current_path
+windows <count>
+fields <name> <name> …        the columns, in order
+rows
+<one line a window: the values joined by \037>
+end <seq>                     the trailer: a file without it is torn
+```
+
+A value is escaped `\\` · `\n` · `\r` · `\_` (the separator); a TAB and
+non-ASCII are kept as they are. The separator is `\037` and not a TAB because
+bash's `read` folds consecutive whitespace separators — empty fields would vanish.
+
+Writes are coalesced: at most one read per 250 ms and one write per 250 ms
+however many signals arrive, and a heartbeat rewrite every 5 s with nothing
+changed.
+
+### The staleness rule (the reader's)
+
+A reader uses the snapshot only if ALL hold; otherwise it is **stale** and the
+reader reads tmux directly — its existing path:
+
+1. the file is there, whole (`end <seq>`, the row count is `windows`), schema 1,
+   for this fleet — else `missing` · `torn` · `schema` · `fleet`;
+2. `status live` — else `down` (the service said its transport is gone: the tmux
+   server was restarted, the spinner stopped cleanly, a read failed);
+3. `heartbeat` is at most **15 s** old (three missed beats) — else `old`;
+4. the writer's pid is alive (`kill -0`, a builtin) — else `writer`.
+
+**Stale never means «no windows».** The spinner runs only while a login has
+sessions (the node supervisor's `session` class, `conf/node-tasks.tsv`): a login
+with none has no snapshot — `missing`.
+
+`fleet_state_snapshot.load(conf, fleet)` (Python) and
+`fleet_state_snapshot_load <fleet> <now>` (`bin/fleet-state-snapshot.sh` — bash
+3.2, builtins only, no process; bash 3.2 has no clock builtin, so the caller
+passes the clock it already read, and without one the answer is `clock`) return
+the rows or the reason. Nothing calls them for a decision yet.
+
+### The spinner comes first
+
+The spinner drives park timers and the wake path. The service is built so it
+cannot take it down or slow it:
+
+- one `tick()` a loop, wrapped whole: any unexpected error marks every snapshot
+  `down`, writes one line to `logs/state-service.log` and turns the service off
+  until the spinner restarts;
+- at most ONE command on the transport per fleet per loop, bounded by the
+  transport's own 2 s reply clock like every spinner read; a transport that
+  times out is dropped and reconnected by the spinner as for its own reads, and
+  the service then backs off (10 s doubling to 5 min);
+- its pushes never wake the renderer (`Control.pump` routes them to
+  `snap_dirty`, not `changed`) and a pushed value's lines are swallowed before
+  the protocol parser sees them;
+- `spinner-budget-selftest.py` (BREAK-IT `spinner-process-budget*`,
+  `spinner-protocol-budget`) passes unchanged.
+
+Process cost: 0 per state change, 0 per snapshot write, 0 per comparison over
+the transport, 1 per full read (`fleet-state-snapshot-selftest.py` M counts what
+the spinner process itself reports starting; `fleet-state-snapshot-procs-selftest.sh`
+reads the kernel's pid counter).
+
+### The comparator and the full read
+
+- every 60 s (`FLEET_STATE_COMPARE_SECS`): one more `list-windows` over the
+  transport, compared with the table as it stood;
+- every 5 min (`FLEET_STATE_FULL_SECS`): a full read by a process of its own
+  (`tmux -S <socket> list-windows`), a second road that shares nothing with the
+  transport's parser — a watch can miss events, so this one always runs. With
+  the comparator off it is a read over the transport and still repairs.
+
+A difference is given 2 s (tmux pushes within one) and judged again: a cell the
+snapshot moved on its own, or that tmux now reads as the snapshot does, was a
+change in flight (`settled`). Still different with the snapshot unmoved =
+`mismatch`: counted, repaired by that read, and the subscription is set again.
+`slow` fields that drifted are counted apart (`slow=`), never as a mismatch.
+
+`$FLEET_CONF_DIR/state/<fleet>/compare.log` — one line a comparison, field
+NAMES and counts only (no value, no window name, no path); rotated to
+`compare.log.1` past 512 KB:
+
+```
+2026-11-29T21:30:35-0800 kind=exec result=ok windows=12 fields=- slow=0 seq=345 age=4
+```
+
+`$FLEET_CONF_DIR/state/<fleet>/counters` — `comparisons` · `ok` · `settled` ·
+`mismatches` · `slow_diffs` · `read_failures` · `starts` (service restarts) ·
+`connects` (transports: a tmux restart is one) · `rollovers` (releases seen
+change) · `first_compare` · `last_compare` · `last_mismatch` · `last_full` ·
+`hours` (comparisons by hour of day) · `tick_max_ms` · `release`.
+
+```sh
+cat "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"/state/*/counters
+```
+
+### Release rollover and lifetime
+
+The service is the spinner's: a release that touches `tmux-spinner.py`,
+`fleet-render-watch.py` or `fleet_state_snapshot.py` restarts it
+(`fleet-install-apply.sh` `spinner_changed` → `launchctl kickstart -k` /
+`systemctl --user restart`; on a managed machine the node supervisor restarts
+its account children with the core). A clean stop writes `status down`; a kill
+leaves the heartbeat to age. Either way readers fall back for the gap (a few
+seconds), and the new process counts one `starts` and — when the install
+directory changed — one `rollovers`, keeping `seq` and the counters.
+
+### Switches
+
+- `FLEET_STATE_SNAPSHOT=0` — no service: no subscription, no file.
+- `FLEET_STATE_COMPARE=0` — no comparisons; the full read still repairs.
+
+### The shadow gate
+
+A reader may move onto the snapshot only when, on the machine it will run on:
+
+1. `comparisons` ≥ 500 with `mismatches` 0;
+2. `rollovers` ≥ 1 (one release switch survived);
+3. `hours` covers one working day's busy hours;
+4. the fault drills are green — BREAK-IT `state-writer-killed`,
+   `state-server-restarted`, `state-events-dropped`.
+
 ## Related
 
 - **Context is the native agent's (the automatic layer is retired).** The `done`
