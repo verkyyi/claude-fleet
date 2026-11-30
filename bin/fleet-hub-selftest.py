@@ -60,7 +60,7 @@ class Sandbox:
         self.script(self.tools / "tmux", '''#!/usr/bin/env python3
 import os, pathlib, sys
 root=pathlib.Path(os.environ["FLEET_CONF_DIR"])
-if ";" in sys.argv:
+if ";" in sys.argv and "has-session" in sys.argv and "list-windows" in sys.argv:
     # the inventory's ONE read (fleet-control-read.sh workers): a command sequence.
     # Each command is answered as when it came alone; a list's lines are led by
     # the letter its format starts with, as real tmux prints a format's literal
