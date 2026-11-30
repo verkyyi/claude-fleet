@@ -463,7 +463,99 @@ LEFTW=38; ACTW=8; RIGHTW=21; USABLE=$(( COLS - 4 ))
 # One tmux read, iterated twice (issue #503): pass A below builds the parent
 # lookup table the grouping needs (a child can appear BEFORE its parent in window
 # order); pass B renders. Herestring iteration, no extra forks.
-fleet_lw_v "$WFMT"; WLIST=$FLEET_LW_OUT    # fleet_lw, one process instead of seven
+# THE STATE SERVICE (docs/dev/STATE.md «The readers»): with FLEET_STATE_READ_PANEL=1
+# the panel's read takes the window table from the snapshot the resident spinner
+# keeps — a file, no tmux client, no process — when the snapshot is fresh, checked
+# and not behind the signal this read was started for; anything else is today's
+# read, right here. OFF by default: the three tests below are all that runs, and
+# no file is opened. Only a caller that says what it needs is served
+# (FLEET_STATE_READ_AFTER, set by bin/fleet-panel-server.py for its worker): a
+# person's `fleet ls`, the hub list and every other --rows read stay direct.
+# rows_snap_v → WLIST, the bytes `fleet_lw_v "$WFMT"` prints for the same table
+# (each #{?…} of WFMT spelled in bash; bin/state-readers-selftest.sh holds the two
+# together — a field added to WFMT is added here, or that test reds); rc 1 +
+# $ROWS_SNAP_WHY = read tmux.
+rows_snap_v() {
+  local _now=$NOW _r _o='' _nm _ag _st _mk _born _cfg _ctx _left _band _pct _est _model _man _name
+  ROWS_SNAP_WHY=''; ROWS_SNAP_NOW=$NOW
+  case "${FLEET_STATE_READ_NOW:-}" in ''|*[!0-9]*) ;; *) [ "$FLEET_STATE_READ_NOW" -gt "$_now" ] && _now=$FLEET_STATE_READ_NOW ;; esac
+  ROWS_SNAP_NOW=$_now
+  # tmux prints `_` for a non-ASCII byte to a client whose locale is not UTF-8;
+  # the snapshot holds the bytes themselves
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) ;; *) ROWS_SNAP_WHY='locale'; return 1 ;; esac
+  fleet_state_read_open "$FLEET_SESSION" "$_now" "${FLEET_STATE_READ_AFTER:-}" || { ROWS_SNAP_WHY=$FLEET_SNAP_STALE; return 1; }
+  # pane_current_path is the snapshot's `slow` class — as old as the service's
+  # last read of tmux. A row's cache key and an unstamped scratch's key are cut
+  # from it, so it is taken only from a read no older than this.
+  [ $((_now - FLEET_SNAP_READ)) -le 90 ] || { ROWS_SNAP_WHY=slow; return 1; }
+  fleet_state_read_cols session_name window_index window_name pane_current_path window_id window_created \
+    @claude_state @claude_state_ts @issue @origin @worktree @cc_agent @cc_launcher_pid @codex_session_id @wid \
+    @claude_wait @claude_needs @expand @pin @degenerate_ts @mem_killed @claude_mem_warn @ctx_warn @reap_due \
+    @reap_seen @reap_state_ts @repo @norepo @repo_fold @loop @title_info @born @agent_cfg @agent_ver @task_line \
+    @reap_policy @epic @backfill @claude_needs_detail @ctx_pct @ctx_est @ctx_left @ctx_band @ctx_ts @model \
+    @cc_model @effort @name_manual @fleet_id @task @turn_activity_at @solo_shell @test_identity \
+    || { ROWS_SNAP_WHY=field; return 1; }
+  for _r in ${FLEET_SNAP_ROWS[@]+"${FLEET_SNAP_ROWS[@]}"}; do
+    fleet_state_snapshot_row "$_r"
+    [ "${#FLEET_SNAP_ROW[@]}" = "${#FLEET_SNAP_FIELDS[@]}" ] || { ROWS_SNAP_WHY=torn; return 1; }
+    # the transport's session is the fleet's; anything else is not this reader's table
+    [ "${FLEET_SNAP_ROW[_fsc_session_name]}" = "$FLEET_SESSION" ] || { ROWS_SNAP_WHY=value; return 1; }
+    _name=${FLEET_SNAP_ROW[_fsc_window_name]}; _st=${FLEET_SNAP_ROW[_fsc_claude_state]}
+    _nm=$_name
+    if fleet_state_true "${FLEET_SNAP_ROW[_fsc_solo_shell]}"; then _nm=''
+    elif [ "${FLEET_ROWS_TEST:-0}" != 1 ] && fleet_state_true "${FLEET_SNAP_ROW[_fsc_test_identity]}"; then _nm=''; fi
+    _ag=${FLEET_SNAP_ROW[_fsc_cc_agent]}
+    [ "$_ag" != codex ] || _ag="codex:${FLEET_SNAP_ROW[_fsc_cc_launcher_pid]}_${FLEET_SNAP_ROW[_fsc_codex_session_id]}"
+    _mk=''
+    ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_degenerate_ts]}" || _mk+="degen=${FLEET_SNAP_ROW[_fsc_degenerate_ts]}:"
+    ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_mem_killed]}" || _mk+='mem:'
+    ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_claude_mem_warn]}" || _mk+="fat=${FLEET_SNAP_ROW[_fsc_claude_mem_warn]}:"
+    ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_ctx_warn]}" || _mk+='ctxw:'
+    _born=${FLEET_SNAP_ROW[_fsc_born]}; fleet_state_true "$_born" || _born=${FLEET_SNAP_ROW[_fsc_window_created]}
+    _cfg=${FLEET_SNAP_ROW[_fsc_agent_cfg]}
+    ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_agent_ver]}" || _cfg+="/${FLEET_SNAP_ROW[_fsc_agent_ver]}"
+    _pct=${FLEET_SNAP_ROW[_fsc_ctx_pct]}; _est=${FLEET_SNAP_ROW[_fsc_ctx_est]}; _left=${FLEET_SNAP_ROW[_fsc_ctx_left]}
+    _ctx=''
+    if [ -n "$_pct" ] || fleet_state_true "$_est"; then
+      if [ -z "$_left" ] && fleet_state_true "$_pct"; then
+        # #{e|-:100,…}: tmux's own arithmetic — spelled here for a plain whole
+        # number only; anything else is tmux's to print
+        case "$_pct" in [1-9]|[1-9][0-9]|[1-9][0-9][0-9]) _left=$((100 - _pct)) ;; *) ROWS_SNAP_WHY=value; return 1 ;; esac
+      fi
+      if fleet_state_true "$_est" && [ -z "$_pct" ]; then
+        if [ -n "${FLEET_SNAP_ROW[_fsc_ctx_left]}" ]; then _band=est; else _band=reset; fi
+      else _band=${FLEET_SNAP_ROW[_fsc_ctx_band]}; fi
+      _model=${FLEET_SNAP_ROW[_fsc_model]}
+      if ! fleet_state_true "$_model"; then
+        _model=''; [ "${FLEET_SNAP_ROW[_fsc_cc_agent]}" != codex ] || _model=${FLEET_SNAP_ROW[_fsc_cc_model]}
+      fi
+      _ctx="$_left|$_band|${FLEET_SNAP_ROW[_fsc_ctx_ts]}|$_model|${FLEET_SNAP_ROW[_fsc_effort]}"
+    fi
+    _man=''
+    if fleet_state_true "${FLEET_SNAP_ROW[_fsc_name_manual]}" && [ "$_name" = "${FLEET_SNAP_ROW[_fsc_name_manual]}" ]; then
+      _man=$_name
+    fi
+    _o+="${FLEET_SNAP_ROW[_fsc_session_name]}$US${FLEET_SNAP_ROW[_fsc_window_index]}$US$_nm$US${FLEET_SNAP_ROW[_fsc_pane_current_path]}$US$_st$US${FLEET_SNAP_ROW[_fsc_claude_state_ts]}$US${FLEET_SNAP_ROW[_fsc_window_id]}$US${FLEET_SNAP_ROW[_fsc_issue]}$US${FLEET_SNAP_ROW[_fsc_origin]}$US${FLEET_SNAP_ROW[_fsc_worktree]}$US$_ag$US${FLEET_SNAP_ROW[_fsc_wid]}$US"
+    if [ "$_st" = looping ]; then _o+=${FLEET_SNAP_ROW[_fsc_claude_wait]}; else _o+=${FLEET_SNAP_ROW[_fsc_claude_needs]}; fi
+    _o+="$US${FLEET_SNAP_ROW[_fsc_expand]}$US${FLEET_SNAP_ROW[_fsc_pin]}$US$_mk$US${FLEET_SNAP_ROW[_fsc_reap_due]}$US${FLEET_SNAP_ROW[_fsc_reap_seen]}$US${FLEET_SNAP_ROW[_fsc_reap_state_ts]}$US${FLEET_SNAP_ROW[_fsc_repo]}$US${FLEET_SNAP_ROW[_fsc_norepo]}$US$US${FLEET_SNAP_ROW[_fsc_repo_fold]}$US${FLEET_SNAP_ROW[_fsc_loop]}$US${FLEET_SNAP_ROW[_fsc_title_info]}$US$_born$US$_cfg$US${FLEET_SNAP_ROW[_fsc_task_line]}$US${FLEET_SNAP_ROW[_fsc_reap_policy]}$US${FLEET_SNAP_ROW[_fsc_epic]}$US"
+    [ "${FLEET_SNAP_ROW[_fsc_backfill]}" != failed ] || _o+=failed
+    _o+="$US$US"
+    [ "$_st" != needs ] || _o+=${FLEET_SNAP_ROW[_fsc_claude_needs_detail]}
+    _o+="$US$_ctx$US$_man$US${FLEET_SNAP_ROW[_fsc_fleet_id]}$US${FLEET_SNAP_ROW[_fsc_task]}$US${FLEET_SNAP_ROW[_fsc_turn_activity_at]}"$'\n'
+  done
+  # as `$(…)` and fleet_lw_v leave it: no trailing newline
+  while :; do case "$_o" in *$'\n') _o=${_o%$'\n'} ;; *) break ;; esac; done
+  WLIST=$_o
+  return 0
+}
+_rows_snap=0
+if [ "$SIDEBAR" = 1 ] && [ "${FLEET_STATE_READ_PANEL:-0}" = 1 ] && [ -n "${FLEET_STATE_READ_AFTER:-}" ] \
+   && [ -n "${FLEET_SESSION:-}" ]; then
+  . "$BIN/fleet-state-snapshot.sh"
+  if rows_snap_v; then _rows_snap=1; ROWS_SNAP_WHY=served; fi
+  fleet_state_read_count panel "$FLEET_SESSION" "$ROWS_SNAP_NOW" "$ROWS_SNAP_WHY"
+fi
+[ "$_rows_snap" = 1 ] || { fleet_lw_v "$WFMT"; WLIST=$FLEET_LW_OUT; }    # fleet_lw, one process instead of seven
 # tmux 3.4 escapes a control separator as the literal four bytes `\037`;
 # newer versions return the byte. Accept both at the serialization boundary.
 WLIST=${WLIST//\\037/$US}

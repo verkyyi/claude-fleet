@@ -265,6 +265,8 @@ class Server:
         # runs; the windows as the last read started from / as last probed
         self.probe, self.probe_next = None, 0.0
         self.win_seen, self.win_now, self.win_at = None, None, 0.0
+        self.win_moved = 0.0        # when the probe last answered something else than before
+        self.after = None           # what the read in flight tells the producer (state_after)
         self.worker = None          # (pid, read fd, bytes so far, started)
         self.hub_next = 0.0         # the next hub_keep look (FLEET_PANEL_SERVER_HUB_EVERY)
         self.due = 0.0
@@ -382,6 +384,22 @@ class Server:
             self.sooner(now)
         return sig
 
+    def state_after(self):
+        """What this read may be answered from when the producer takes its window
+        table from the state service's snapshot (FLEET_STATE_READ_PANEL, read by
+        the producer; docs/dev/STATE.md «The readers»): the last second a signal
+        of a LOCAL change moved — the nudge's mtime, the window probe answering
+        something new. The snapshot learns of a change up to a second after tmux
+        has it, so the producer takes only a snapshot whose own read of tmux is
+        strictly later than this second, and reads tmux itself otherwise. None —
+        nothing says when a local change happened (no nudge file: the hub is off
+        here) — and the producer is told nothing: its own read, as before.
+        20 ms: a file's mtime can trail the clock by a tick."""
+        sig = self.sig_seen
+        if sig is None:
+            return None
+        return max((sig[0] + 20000000) // 1000000000, int(self.win_moved))
+
     def sooner(self, now):
         self.due = min(self.due, max(now, self.last_done + fenv("FLEET_PANEL_SERVER_REFRESH", 2)))
 
@@ -430,8 +448,11 @@ class Server:
             p.wait(timeout=0.5)
         except (OSError, subprocess.SubprocessError):
             pass
+        was = self.win_now
         self.win_now = hashlib.sha1(bytes(buf)).hexdigest() if ok and buf else None
         self.win_at = now
+        if self.win_now != was:
+            self.win_moved = now
         if then_read or self.worker is not None:
             return then_read
         if self.win_now is not None and self.win_seen is not None and self.win_now != self.win_seen:
@@ -465,6 +486,7 @@ class Server:
         # after it (heard), never lost
         self.sig_seen = self.signals()
         self.win_seen = self.win_now
+        self.after = self.state_after()
         r, w = os.pipe()
         pid = os.fork()
         if pid == 0:
@@ -555,6 +577,13 @@ class Server:
         if "FLEET_VIEW_LANG" not in os.environ and lang_said == "1":
             os.environ["FLEET_VIEW_LANG"] = lang
         ts = time.time()
+        # hints for the producer's own process, and nothing else this worker
+        # starts: the clock, and what the read must not be older than (state_after)
+        if getattr(self, "after", None) is not None:
+            try:
+                fv.ROWS_HINTS = {"FLEET_STATE_READ_AFTER": str(self.after), "FLEET_STATE_READ_NOW": str(int(ts))}
+            except Exception:   # noqa: BLE001 — a stand-in view: its producer is told nothing
+                pass
         items = fv.entries(self.vid, hub=False, kept=False, view_request=active)
         return {"alive": True, "active": active, "items": items, "ts": ts, "wkey": fv.ui_lang(),
                 "lang": os.environ.get("FLEET_VIEW_LANG"), "caches": fv.caches_export()}
