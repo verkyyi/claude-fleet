@@ -41,6 +41,7 @@ bin/tmux-dashboard-rows.sh
 bin/tmux-spinner.sh
 bin/tmux-spinner.py
 bin/fleet-render-watch.py
+bin/fleet_state_snapshot.py
 bin/fleet_pending_tool.py
 bin/fleet_native_proc.py
 bin/fleet_launch.py

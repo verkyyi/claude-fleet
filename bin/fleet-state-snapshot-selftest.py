@@ -293,6 +293,11 @@ class Compare(Fixture):
         proc = self.spinner(FLEET_STATE_COMPARE_SECS='1', FLEET_STATE_FULL_SECS='3')
         self.equal('D: live')
         self.tm('set-option', '-w', '-t', self.FLEET + ':w1', '@task_line', 'a private sentence')
+        # a unit separator in a value: tmux 3.4 / 3.5a print it as the four bytes \037 in
+        # list-windows — over the transport AND from the full read's own tmux, so the
+        # two roads and the snapshot agree and this is never a mismatch
+        self.tm('source-file', '-', stdin="set-option -w -t %s:w1 @title_info 'us\x1fsep\ttab\\back'\n" % self.FLEET)
+        self.equal('D: a value with a unit separator')
         self.wait('D: comparisons of both kinds', lambda: int(self.book().get('comparisons', 0)) >= 5
                   and 'kind=exec result=ok' in self.state('compare.log').read_text(), 20)
         log = self.state('compare.log').read_text()
@@ -521,7 +526,7 @@ class Shadow(Fixture):
         for path in sorted(self.conf.rglob('*')):
             rel = str(path.relative_to(self.conf))
             if path.is_file() and not rel.startswith('state/'):
-                files[rel] = re.sub(r'\d{5,}(\.\d+)?', 'T', path.read_text(errors='replace'))
+                files[rel] = re.sub(r'\d+\.\d+|\d{5,}', 'T', path.read_text(errors='replace'))
         files.update((str(p.relative_to(self.root)), '') for p in sorted((self.root / 'tmp').rglob('*')) if p.is_file())
         state = sorted(p.name for p in (self.conf / 'state').rglob('*') if p.is_file()) if (self.conf / 'state').exists() else []
         self.tm('kill-server', check=False)

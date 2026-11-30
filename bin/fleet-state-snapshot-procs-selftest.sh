@@ -12,9 +12,10 @@
 #      the service adds 0 processes per change, and 0 for the snapshot writes.
 #   B. a comparison over the transport — 0 processes.
 #   C. the full read (FLEET_STATE_FULL_SECS) — its own `tmux list-windows`: 1.
-#   D. six idle seconds (heartbeat rewrites) — 0.
+#   D. two idle seconds (a heartbeat rewrite or none; shorter than the full read's
+#      period, so the least of three stretches holds none) — 0.
 #
-# On a busy host (st_proc_quiet says no) the numbers are printed, never asserted.
+# A reading above its expected number is the host's other work: printed, not red.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -49,18 +50,28 @@ ask() { ANSWER=''; printf '%s\n' "$*" >&7; IFS= read -r -t 60 ANSWER <&8; [ "$AN
 ask change 2 || st_fail "the service never published a change (answer: ${ANSWER:-none})"
 ask idle 3 || st_fail "the helper stopped answering"   # past the spinner's startup (its one lease read)
 
-quiet=1; st_proc_quiet || quiet=0
+# Somebody else's fork can only ADD to a reading, and a stretch here is seconds
+# long: a reading that equals the expected number is a measurement, a higher one
+# is the host (quiet between two bursts is still busy) and is printed, never
+# red — the exact count is asserted where no neighbour can touch it,
+# fleet-state-snapshot-selftest.py M. A reading BELOW the expected number is red.
+busy=0; measured=0
 measure() {  # <label> <expected> <request...>
-  local label=$1 want=$2; shift 2
-  st_proc_count 3 ask "$@" || { printf 'procs %-42s (the pid counter wrapped — not measured)\n' "$label"; return 0; }
-  [ "$ANSWER" = "done" ] || st_fail "$label: the helper answered ${ANSWER:-nothing}"
-  printf 'procs %-42s %s (expected %s)\n' "$label" "$ST_PROCS" "$want"
-  [ "$quiet" = 0 ] || st_eq "$label" "$want" "$ST_PROCS"
+  local label=$1 want=$2 got _; shift 2
+  for _ in 1 2; do
+    st_proc_count 2 ask "$@" || { printf 'procs %-42s (the pid counter wrapped — not measured)\n' "$label"; return 0; }
+    [ "$ANSWER" = "done" ] || st_fail "$label: the helper answered ${ANSWER:-nothing}"
+    got=$ST_PROCS
+    printf 'procs %-42s %s (expected %s)\n' "$label" "$got" "$want"
+    [ "$got" = "$want" ] && { measured=$((measured + 1)); return 0; }
+    [ "$got" -lt "$want" ] && st_fail "$label — expected [$want], got [$got]"
+  done
+  busy=1
 }
 measure 'A: 200 state changes, one tmux to make them' 1 change 200
 measure 'B: a comparison over the transport' 0 compare control
 measure 'C: the full read, its own tmux' 1 compare exec
-measure 'D: six idle seconds of heartbeats' 0 idle 6
+measure 'D: two idle seconds, heartbeats only' 0 idle 2
 grep -q 'result=mismatch' "$FLEET_CONF_DIR/state/$FLEET/compare.log" && st_fail "a mismatch on a fixture nobody disturbed"
-[ "$quiet" = 1 ] || echo "busy host: reported, not asserted"
-st_ok "fleet-state-snapshot-procs-selftest: 0 processes a state change, 0 a comparison, 1 a full read"
+[ "$busy" = 0 ] || echo "busy host: a reading above its expected number is reported, not asserted"
+st_ok "fleet-state-snapshot-procs-selftest: $measured of 4 readings measured at exactly the expected count (1 · 0 · 1 · 0)"
