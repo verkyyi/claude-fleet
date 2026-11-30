@@ -76,7 +76,13 @@ _lim=$(ulimit -u 2>/dev/null || echo unlimited)
 case "$_lim" in ''|*[!0-9]*) ;; *) [ "$CAP" -lt "$_lim" ] || CAP=$_lim ;; esac
 
 fx_down() {
+  local i=0
   "$RT" -L cfk kill-server 2>/dev/null
+  # kill-server answers before the server is gone: wait for its socket to go, or the
+  # next fixture's client finds a server that is still leaving («server exited
+  # unexpectedly» on a Linux runner, after the 60-window fixture)
+  while [ "$i" -lt 100 ] && "$RT" -L cfk has-session 2>/dev/null; do sleep 0.05; i=$((i + 1)); done
+  i=0; while [ "$i" -lt 100 ] && [ -S "$TMUX_TMPDIR/tmux-$(id -u)/cfk" ] && pgrep -f "tmux.* -L cfk " >/dev/null 2>&1; do sleep 0.05; i=$((i + 1)); done
   pkill -9 -f "$HANG" >/dev/null 2>&1
   rm -rf "$SB"
 }
@@ -154,8 +160,11 @@ FAKE
   printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$CFK_SB/tmux.log"\nexec "%s" "$@"\n' "$RT" > "$SB/rec/tmux"
   printf '#!/bin/bash\nprintf "notify %%s\\n" "$(printf "%%s" "$1" | tr "\\n" " ")" >> "$CFK_SB/children.log"\nexit 0\n' > "$SB/fake/notify"
   chmod +x "$SB/fake/"* "$SB/rec/tmux"
-  "$RT" -L cfk -f /dev/null new-session -d -s cfk -n home -c "$SB/home" 'exec sleep 36000' \
-    || st_fail "fixture: no tmux server"
+  i=0
+  until "$RT" -L cfk -f /dev/null new-session -d -s cfk -n home -c "$SB/home" 'exec sleep 36000' 2>/dev/null; do
+    i=$((i + 1)); [ "$i" -lt 20 ] || st_fail "fixture: no tmux server"
+    sleep 0.25
+  done
   "$RT" -L cfk set-window-option -t cfk:home @fleet_role home
   i=1
   while [ "$i" -le "$n" ]; do
