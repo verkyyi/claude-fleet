@@ -732,21 +732,60 @@ inv_cached() {
     while IFS= read -r row; do printf '%s\n' "$row"; done >> "$3"
   } < "$f"
 }
-# inv_keep <sess> <now> <line> <rows> — keep this round's read for inv_cached,
-# only when hub-nudge is strictly older than the round's start (same second on a
-# filesystem test that reads seconds = not kept: read again next round).
+# inv_keep <sess> <at> <line> <rows> [<began>] — keep this round's read for
+# inv_cached, only when hub-nudge is strictly older than the read's start (same
+# second on a filesystem test that reads seconds = not kept: read again next
+# round). <began>: the file whose mtime IS that start — the round's own stamp, or
+# the shared rows another reader took (inv_shared), whose <at> is then theirs.
 inv_keep() {
-  local f="$G/hubsess.inv.$1" n="$FLEET_CONF_DIR/global/hub-nudge" st="$G/hubsess.inv.start"
+  local f="$G/hubsess.inv.$1" n="$FLEET_CONF_DIR/global/hub-nudge" st="${5:-$G/hubsess.inv.start}"
   [ "$INV_ON" = 1 ] || return 0
   [ "$INV_TTL" -gt 0 ] && [ -f "$n" ] && [ "$st" -nt "$n" ] || { rm -f "$f" 2>/dev/null; return 0; }
   { printf '%s\n%s\n' "$2" "$3"; [ -z "$4" ] || printf '%s\n' "$4"; } > "$f.new" 2>/dev/null \
     && touch -r "$st" "$f.new" 2>/dev/null && mv -f "$f.new" "$f" 2>/dev/null
   return 0
 }
+# The window rows this loop reads are the ones the node agent's controller reads
+# for its beat (bin/fleet_control.py, `fleet_status`), under the same rule — 15 s,
+# and never past a nudge — so each state change used to be read twice on one
+# login. Both now leave the adapter's rows where the other finds them:
+# $FLEET_CONF_DIR/control/read-cache/workers-<sess>.rows, line 1 the second the
+# read began, the file's mtime that same start.
+# inv_shared <sess> <now> — rows another reader left that THIS loop may use, by
+# inv_cached's own rule (a loop only, younger than the TTL, the read begun
+# strictly after the last nudge): SHARED_AT / SHARED_ROWS / SHARED_FILE, rc 0.
+inv_shared() {
+  local f="$FLEET_CONF_DIR/control/read-cache/workers-$1.rows" n="$FLEET_CONF_DIR/global/hub-nudge" at row
+  SHARED_AT=''; SHARED_ROWS=''; SHARED_FILE=$f
+  [ "$INV_ON" = 1 ] && [ "$INV_TTL" -gt 0 ] && [ "${FLEET_CONTROL_READ_CACHE:-1}" != 0 ] \
+    && [ -f "$n" ] && [ "$f" -nt "$n" ] || return 1
+  {
+    IFS= read -r at || return 1
+    case "$at" in ''|*[!0-9]*) return 1 ;; esac
+    [ $(( $2 - at )) -ge 0 ] && [ $(( $2 - at )) -lt "$INV_TTL" ] || return 1
+    while IFS= read -r row; do SHARED_ROWS+=$row$'\n'; done
+  } < "$f" 2>/dev/null || return 1
+  [ -n "$SHARED_ROWS" ] || return 1
+  SHARED_ROWS=${SHARED_ROWS%$'\n'}; SHARED_AT=$at
+}
+# inv_share <sess> <now> <raw rows> — leave this round's read for the controller,
+# under inv_keep's condition. Only into a directory the controller made (0700, the
+# login's own): no controller caching here ⇒ nobody to share with, nothing written.
+inv_share() {
+  local d="$FLEET_CONF_DIR/control/read-cache" n="$FLEET_CONF_DIR/global/hub-nudge" st="$G/hubsess.inv.start" f
+  [ "$INV_ON" = 1 ] && [ "$INV_TTL" -gt 0 ] && [ "${FLEET_CONTROL_READ_CACHE:-1}" != 0 ] && [ -n "$3" ] \
+    && [ -d "$d" ] && [ -f "$n" ] && [ "$st" -nt "$n" ] || return 0
+  f="$d/workers-$1.rows"
+  umask 077   # the login's own, as the controller writes it
+  printf '%s\n%s\n' "$2" "$3" > "$f.$$" 2>/dev/null \
+    && touch -r "$st" "$f.$$" 2>/dev/null && mv -f "$f.$$" "$f" 2>/dev/null || rm -f "$f.$$" 2>/dev/null
+  umask "$UMASK0"
+  return 0
+}
 
 refresh() {
   fleets_now; [ "$HUB_ANY" = 0 ] || return 0
-  local json sess _c u lf mf repos m rc now ok inv_line inv_rows pace=0
+  local json sess _c u lf mf repos m rc now ok inv_line inv_rows inv_raw inv_at inv_began line pace=0
   [ -d "$G" ] || mkdir -p "$G" 2>/dev/null || return 1
   tmpf json hubsess.json || return 1
   tmpf lf hubsess.local || { rm -f "$json"; return 1; }
@@ -770,14 +809,27 @@ refresh() {
     # nudges here) or 0 ⇒ read every round, byte for byte as before.
     inv_cached "$sess" "${now:-0}" "$mf" && continue
     u=$(fleet_uuid "$sess" 2>/dev/null) || u=''
-    repos=$(fleet_repos "$sess" 2>/dev/null | tr '\n' ' ')
+    # one repo a word, each followed by a space — what `| tr '\n' ' '` printed,
+    # without the pipeline (and the line below without a `$(printf …)`)
+    repos=$(fleet_repos "$sess" 2>/dev/null)
+    [ -z "$repos" ] || repos="${repos//$'\n'/ } "
     m=1   # every key carries its repo (issue #1939) — the bit stays for an older reader
-    inv_line=$(printf '%s\t%s\t%s\t%s' "$sess" "$u" "$m" "$repos")
-    inv_rows=$(bash "$BIN/fleet-control-read.sh" workers "$sess" 2>/dev/null \
-      | while IFS= read -r line; do [ -n "$line" ] && printf '%s\t%s\n' "$sess" "$line"; done)
+    inv_line=$sess$'\t'$u$'\t'$m$'\t'$repos
+    # the rows: the controller's, when it read them after the last nudge (no
+    # process); else the adapter's, left for the controller in turn
+    if inv_shared "$sess" "${now:-0}"; then
+      inv_raw=$SHARED_ROWS; inv_at=$SHARED_AT; inv_began=$SHARED_FILE
+    else
+      inv_raw=$(bash "$BIN/fleet-control-read.sh" workers "$sess" 2>/dev/null) && inv_share "$sess" "${now:-0}" "$inv_raw"
+      inv_at=${now:-0}; inv_began=''
+    fi
+    inv_rows=''
+    while IFS= read -r line; do
+      [ -z "$line" ] || inv_rows+=${inv_rows:+$'\n'}$sess$'\t'$line
+    done <<<"$inv_raw"
     printf '%s\n' "$inv_line"
     [ -z "$inv_rows" ] || printf '%s\n' "$inv_rows" >> "$mf"
-    inv_keep "$sess" "${now:-0}" "$inv_line" "$inv_rows"
+    inv_keep "$sess" "$inv_at" "$inv_line" "$inv_rows" "$inv_began"
   done > "$lf" <<EOF
 $LF
 EOF

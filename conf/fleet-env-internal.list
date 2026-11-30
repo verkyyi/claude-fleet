@@ -251,6 +251,7 @@ FLEET_CODEX_SEED_SECS              knob: seconds a Codex launch watches its comp
 FLEET_CODEX_SEED_TICK              test seam: the seed watcher's poll interval when run standalone (fleet-codex-seed.py, 1 s, #2430)
 FLEET_CONTROL_DRAFT                handoff: stdin is an unsent draft, not a submitted seed; fleet_control.py or fleet-client-place.sh to fleet-control-read.sh
 FLEET_CONTROL_TASK                 handoff: the hub task record (T<n>) a start belongs to, fleet_control.py → fleet-control-read.sh → dash-*-session.sh --task (#3325)
+FLEET_CONTROL_READ_CACHE           knob: 0 = the node controller reuses no kept read (fleet_control.py, #3514) — and the hub refresh loop then neither takes nor leaves the window rows the two share (fleet-hub-sessions.sh inv_shared)
 FLEET_PRETRUST_NODE_MAX_AGE        knob: how old (s, default 86400) the proxy's cached hub trust word may be for the trusted-node wide pre-trust (#2282)
 FLEET_TIMING_T0                    handoff: a 看台's new-session ↵ (epoch s), carried go_new → fleet-task-record.sh / dash-raw-session.sh so each stage is clocked from it (fleet_timing.py, T684)
 FLEET_FETCH_FRESH_SECS             knob: a base fetched this recently is used as it is by a new start (fleet_fetch_bounded, 60; 0 = always fetch — T716)
@@ -940,6 +941,7 @@ FLEET_PS_COMMAND                    seam: bounded numeric ps snapshot producer f
 FLEET_JOB_LOCK_DIR                  path: periodic job lock directory; defaults to this login's conf/job-locks
 FLEET_JOB_PID                       handoff: PID holding periodic entrypoint descriptor 198 across exec
 FLEET_JOB_KEY                       handoff: name of periodic entrypoint held by FLEET_JOB_PID
+FLEET_JOB_AT                       handoff: the second fleet_tick_lock.py handed a job its lock; the job that IS that process takes it for its clock, no `date` (fleet-control-read.sh capacity)
 
 FLEET_PEER_RELAY_RETRY            handoff: hub-node retains this relay for retry; peer-send must not create a second local queue (T1380)
 FLEET_PEER_ROUTE                  seam: Python route resolver used by the cross-machine send selftest (T1380)
