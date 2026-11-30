@@ -71,6 +71,9 @@
 #                                                   fleet_cfg_restart_why, fleet-wait-reeval.sh
 #   wait-prefilter-misses-window                    bin/fleet-wait-reeval.sh (the pre-filter), held by name:
 #                                                   fleet-wait-reeval-prefilter-selftest.sh
+#   wait-batch-misanswers-probe                     bin/fleet-wait-reeval-batch.py, bin/fleet-wait-reeval.sh
+#                                                   (FLEET_WAIT_REEVAL_BATCH), held by name:
+#                                                   fleet-wait-reeval-batch-selftest.sh
 #   cfg-prefilter-skips-reopen                      bin/fleet-cfg-restart.sh (the pre-filter), held by name:
 #                                                   cfg-restart-forks-selftest.sh
 #   tool-hook-skips-change                          bin/set-claude-state.sh (the per-tool road), held by name:
@@ -2506,6 +2509,40 @@ drill_wait_prefilter_misses_window() {
     || { WHY="fleet-wait-reeval.sh lost its FLEET_WAIT_REEVAL_PREFILTER switch: no way back to asking every window"; return 1; }
   SECS=$(since "$t0")
   WHAT="预筛只多问不少问：重判会改的窗口都交给 fleet_window_reeval（fleet-wait-reeval-prefilter-selftest.sh B，真探针和真重判逐窗核对；带 Loop 标记的也一样），开关预筛整拍相同（C），读不到就全问（D）"
+}
+
+# ---- the re-ask tick's batch mis-answers a probe --------------------------------------
+# With FLEET_WAIT_REEVAL_BATCH=1 one process (bin/fleet-wait-reeval-batch.py) answers
+# fleet_window_wait's four probes for every asked window off one tmux read and one
+# process table. An answer that is not the probe's — a tool call in flight not seen, a
+# lapsed wait kept — and a waiting session reads `done` (reopened, reaped, parked as
+# idle), or a finished one never tells its dispatcher. The recovery is
+# fleet-wait-reeval-batch-selftest.sh's own run (held by name): A pins the text the
+# answers were derived from, B the two ported walks against the functions' awk, C
+# every fixture window against the real fleet_window_wait and a dry
+# fleet_window_reeval, D a whole tick at 0 against 1, E a deliberately wrong batch —
+# recorded by `report`, red in D at 1. Default off; every write stays the function's.
+drill_wait_batch_misanswers_probe() {
+  CAP=5; local t0
+  t0=$(now)
+  suite_holds fleet-wait-reeval-batch-selftest.sh \
+    'answers by it: derive its answer again' \
+    'B: a ported walk answers as the function'"'"'s own awk does' \
+    'real=$(fleet_window_wait "$SESS" "$w" 2>/dev/null)' \
+    'said=$(fleet_window_reeval "$SESS" "$w" 1 2>/dev/null)' \
+    'the batch gave no answer of its own' \
+    ': every option of every window' \
+    ': the tmux writes, in order' \
+    'E: a batch that mis-answers the tool probe was not recorded in report mode' \
+    'E: a wrong batch at 1 left the same options as the old tick' || return 1
+  grep -qF 'WB=${FLEET_WAIT_REEVAL_BATCH:-0}' "$BIN/fleet-wait-reeval.sh" \
+    || { WHY="fleet-wait-reeval.sh no longer defaults FLEET_WAIT_REEVAL_BATCH to 0: the batch is not opt-in, or its kill switch is gone"; return 1; }
+  grep -qF 'case "$WB" in 1|report) ;; *) WB=0 ;; esac' "$BIN/fleet-wait-reeval.sh" \
+    || { WHY="fleet-wait-reeval.sh takes a setting other than 1 / report for the batch: an unknown word must be the old path"; return 1; }
+  grep -qE 'set-option|if-shell|send-keys|kill-|respawn|run-shell' "$BIN/fleet-wait-reeval-batch.py" \
+    && { WHY="fleet-wait-reeval-batch.py names a tmux write: the batch only asks, fleet_window_reeval writes"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="批量应答逐窗按真探针核对过（fleet-wait-reeval-batch-selftest.sh：A 钉住据以推导的函数，B 两段遍历对函数自己的 awk，C 每个夹具窗口对真的 fleet_window_wait 和干跑的重判，D 整拍 0 对 1，E 故意答错的副本被 report 记下、在 1 下让 D 变红）；默认关，写入仍由 fleet_window_reeval 发出"
 }
 
 # ---- the reopen tick's pre-filter skips a window the judge would reopen ------------

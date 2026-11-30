@@ -328,6 +328,21 @@ library per ask (`FLEET_TASK_NOTIFY_SERVE=0`: the old way).
 `FLEET_WAIT_REEVAL_PREFILTER=0` asks every window again;
 `fleet-wait-reeval.sh --marks` prints each idle window's `ask` / `quiet`.
 `bin/fleet-wait-reeval-prefilter-selftest.sh` holds the filter to the probes.
+The windows that ARE asked cost 45–55 processes each (a fresh look a probe).
+`FLEET_WAIT_REEVAL_BATCH=1` has ONE process a fleet answer them all
+(`bin/fleet-wait-reeval-batch.py`: one tmux read of every pane, one process table,
+the probes' own functions — `fleet_loop_mark.status`, `fleet_pending_tool`'s agent
+walk, `fleet_worker_life.child_busy`, the reaper's `tool_walk`, a line-for-line
+port of `fleet_window_human`), asked a window at a time so the job walk's own
+`@bg_stale` stamp lands where it did. It only asks: a window that would change is
+handed to the unchanged `fleet_window_reeval` with the reasons, and that function
+re-reads the state and issues every write; a parked native (Codex) window, whose
+job look can only fail, is answered with no process; whatever the batch cannot
+answer exactly goes to the per-window probes. `report` runs both, lets the old
+path decide and records every difference (`global/wait-reeval.held-report`,
+`logs/held-report.log`); `0`, the default, is the pass as it was.
+`bin/fleet-wait-reeval-batch-selftest.sh` holds the batch to the probes and the
+whole tick to the old one.
 
 What a hook cannot see and nobody recorded — a `/loop` paused between iterations
 with no schedule, a plain-text question at Stop — reads `done`. The screen
