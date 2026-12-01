@@ -74,7 +74,7 @@ rc 3; its pane lands there when the link is back. The windows go with their 看�
 Every go appends one line to `$FLEET_CONF_DIR/logs/view-switch.ndjson` — ts ·
 view · from · to · machine · login · method (`select-window` | `peer-window` (the
 far 看台 already there) | `peer-select` (+ `peer_ms`, the channel) | `peer-wait` |
-`far-none` (no machine known) | `gone`) · ms (the decision and every call, until
+`far-none` (no machine known, or your login there unknown) | `gone`) · ms (the decision and every call, until
 select-window returned) · how (popup | next | back …) — C10's reading. The history (⌘[ ⌘]) lives beside the 看台's registry row,
 `$FLEET_CONF_DIR/remote-views/<id>.d/history.json` (rv_prune takes it with the
 row), in fleet-quickopen.py's own stack / at / mru shape; beside it `order.json`,
@@ -3892,7 +3892,10 @@ def view_peers(vid):
 
 def far_where(target, meta, fleet):
     """(machine, login) of a far worker id: the go's meta (the list's), else the
-    hub's row for it (global/remote_<fleet>)."""
+    hub's row for it (global/remote_<fleet>). The login: the meta's, else yours ON
+    THAT MACHINE (fleet-peerlink.py far_login: the hub's fleet → login map, else
+    its peer list's one login there) — "" when unknown, never this home's own login
+    as a guess (BREAK-IT peer-window-other-login)."""
     m, l = (meta or {}).get("machine") or "", (meta or {}).get("login") or ""
     if not m and fleet:
         try:
@@ -3904,7 +3907,13 @@ def far_where(target, meta, fleet):
         except OSError:
             pass
     if m and not l:
-        l = fleet_logins().get(target.split("/", 1)[0], "") or getpass.getuser()
+        fid = target.split("/", 1)[0]
+        l = fleet_logins().get(fid, "")
+        if not l:
+            try:
+                l = peerlink().far_login(m, fid)
+            except Exception:  # noqa: BLE001 — a broken peerlink knows no login: refuse
+                l = ""
     return m, l
 
 
@@ -3948,6 +3957,10 @@ def go_far(vid, fleet, g, target, meta, client, panel_entry=False):
     m, l = far_where(target, meta, fleet)
     if not m:
         toast(client, say("view_far_fmt", "?"), draw_it=not panel_entry)
+        return "far-none", 3, m, l, {}
+    if not l:
+        # whose login on m is not known: no window dialling a guessed one
+        toast(client, say("view_far_login_fmt", m), draw_it=not panel_entry)
         return "far-none", 3, m, l, {}
     key = "%s@%s" % (m, l)
     w, _ = peer_windows(fleet, vid).get(key, ("", ""))
@@ -4723,7 +4736,10 @@ def open_shell(qo, vid, client="", target=None, meta=None):
             if not m:
                 toast(client, say("view_gone"))
                 return 3
-            m, l, wid, name, prog = m, l or me, t, far_name(fleet, t), "far"
+            if not l:
+                toast(client, say("view_far_login_fmt", m))
+                return 3
+            m, l, wid, name, prog = m, l, t, far_name(fleet, t), "far"
         else:
             rc, wname = tm("display-message", "-p", "-t", w, "#{window_name}") if w else (1, "")
             if rc != 0 or w not in windows(fleet):

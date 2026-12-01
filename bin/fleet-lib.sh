@@ -6623,6 +6623,9 @@ fleet_retired_dir() { printf '%s' "${FLEET_PULLBACK_RETIRED_DIR:-$FLEET_CONF_DIR
 # every fleet_sessions round (fleet-hub-sessions.sh, the rows' fleet_id +
 # os_user); read by fleet-remote-view.sh before it connects. No line for a
 # fleet ⇒ no login named ⇒ the person's default login, byte for byte as before.
+# The 看台's peer windows (fleet_view.far_where, fleet-peerlink.py wanted_targets)
+# never guess: no line ⇒ the hub's peer list's one login there, else no window
+# (fleet-peerlink.py far_login, BREAK-IT peer-window-other-login).
 fleet_login_map_file() { printf '%s/global/fleet_logins' "$FLEET_C"; }
 # fleet_fleet_login <worker_id | fleet UUID> → its login on stdout; rc 1 unknown
 fleet_fleet_login() {
@@ -6636,7 +6639,7 @@ fleet_fleet_login() {
 fleet_fleet_login_put() {
   local u="${1:-}" l="${2:-}" f
   case "$u" in ''|*[!0-9A-Za-z-]*) return 1 ;; esac
-  case "$l" in ''|[!a-z_]*|*[!a-z0-9_.-]*) return 1 ;; esac
+  case "$l" in ''|[!a-z0-9_]*|*[!a-z0-9_.-]*) return 1 ;; esac   # a digit first too (a Mac short name)
   [ "$(fleet_fleet_login "$u" 2>/dev/null)" = "$l" ] && return 0
   f=$(fleet_login_map_file)
   mkdir -p "${f%/*}" 2>/dev/null || return 1

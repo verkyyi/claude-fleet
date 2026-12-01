@@ -21,6 +21,11 @@
 #                 FLEET_VIEW_PEER_SLACK_MS (default 150 — the target is 50, an idle
 #                 box's reading; a shared CI runner gets the slack); a switch
 #                 across clears no whole screen on the client
+#   D. login    — whose login a far window dials (BREAK-IT peer-window-other-login):
+#                 the rig's same login byte for byte (`@far1`, far1@you); a sandbox
+#                 home whose login is not yours on mac-a — the hub's map (2alice),
+#                 else the peer list's one login there, else no window and a line
+#                 saying why, never the home's own login as a guess
 # The line dying under a window and a 看台 reaped with its windows still open are
 # docs/dev/BREAK-IT.md rows, drilled on the same rig by
 # bin/fleet-break-it-peerlink-selftest.sh (peer-window-ssh-killed / -left-behind).
@@ -122,5 +127,66 @@ import sys
 b = open(sys.argv[1], "rb").read()
 sys.exit(1 if (b"\x1b[2J" in b or b"\x1b[H\x1b[J" in b or b"\x1bc" in b) else 0)
 PY
+
+# --- D. whose login there (BREAK-IT peer-window-other-login) -------------------------------
+# D0 the rig, same login everywhere: byte for byte what it was — far_where names
+#    your own login, the window is the bare `@far1`, the wanted set is the two machines
+D0=$(pr_in home python3 - "$BIN" "$PR_U_far1/fid-a" "$PR_HS" <<'PY'
+import importlib.util, sys
+def load(n, f):
+    s = importlib.util.spec_from_file_location(n, sys.argv[1] + "/" + f); m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m); return m
+sys.path.insert(0, sys.argv[1])
+v, p = load("fleet_view", "fleet_view.py"), load("fleet_peerlink", "fleet-peerlink.py")
+print("%s@%s" % v.far_where(sys.argv[2], {}, sys.argv[3]), " ".join("%s@%s" % t for t in sorted(p.wanted_targets())))
+PY
+)
+[ "$D0" = "far1@$PR_ME far1@$PR_ME far2@$PR_ME" ] && st_count || st_miss "D0: same login: [$D0]"
+[ "$(pr_t home display-message -p -t "$P1" '#{window_name}')" = "@far1" ] && st_count \
+  || st_miss "D0: same login: the window is not the bare @far1: $(pr_t home display-message -p -t "$P1" '#{window_name}')"
+# D1..D4 a sandbox home whose login is not yours on mac-a (no tmux: the go's far half
+# with tmux and the toast recorded)
+DW="$PR_WORK/d"; mkdir -p "$DW/t/.claude-dash/global" "$DW/conf/peerlink"
+DU=5e5e5e5e-0000-4000-8000-000000000005
+printf '#me%shome\nwid:%s/issue-3%smac-a%sonline%s3%sacme/app%sworking%sclaude%solder\n' \
+  "$PR_US" "$DU" "$PR_US" "$PR_US" "$PR_US" "$PR_US" "$PR_US" "$PR_US" "$PR_US" > "$DW/t/.claude-dash/global/remote_fleet"
+d_ask() {   # → "<far_where> | <wanted> | <go_far method rc> | <new-window calls> | <toast>"
+  env -u FLEET_C -u FLEET_STATUS_G TMPDIR="$DW/t" FLEET_CONF_DIR="$DW/conf" FLEET_PEERLINK_HOME=home FLEET_UI_LANG=en \
+    python3 - "$BIN" "$DU/issue-3" <<'PY'
+import importlib.util, sys
+def load(n, f):
+    s = importlib.util.spec_from_file_location(n, sys.argv[1] + "/" + f); m = importlib.util.module_from_spec(s)
+    s.loader.exec_module(m); return m
+sys.path.insert(0, sys.argv[1])
+v, p = load("fleet_view", "fleet_view.py"), load("fleet_peerlink", "fleet-peerlink.py")
+calls, said = [], []
+v.tm = lambda *a, **k: (calls.append(a), (1, ""))[1]
+v.toast = lambda client, text, *a, **k: said.append(text)
+fw = "%s@%s" % v.far_where(sys.argv[2], {}, "fleet")
+want = " ".join("%s@%s" % t for t in sorted(p.wanted_targets()))
+method, rc = v.go_far("v1", "fleet", "fleet@view-v1", sys.argv[2], {}, "")[:2]
+panes = ",".join(a[-1].split(" pane ", 1)[-1] for a in calls if a[:1] == ("new-window",))
+print("%s | %s | %s %s | %s | %s" % (fw, want, method, rc, panes or "-", " / ".join(said)))
+PY
+}
+G_D="$DW/t/.claude-dash/global"
+# D1 the hub's map names 2alice for that fleet: the window and the link are mac-a@2alice
+printf '%s\t2alice\n' "$DU" > "$G_D/fleet_logins"
+out=$(d_ask)
+case "$out" in "mac-a@2alice | mac-a@2alice | far-none 3 | mac-a 2alice v1 | "*) st_count ;; *) st_miss "D1: home login ≠ far login: [$out]" ;; esac
+# D2 no map line, the hub's peer list shows ONE login of yours there: that one
+: > "$G_D/fleet_logins"
+printf '{"peers":[{"hostname":"mac-a.local","login":"2alice","routes":[]}]}\n' > "$DW/conf/peerlink/peers.json"
+out=$(d_ask)
+case "$out" in "mac-a@2alice | mac-a@2alice | "*) st_count ;; *) st_miss "D2: the peer list's one login: [$out]" ;; esac
+# D3 no map line, two logins there: never a guess — no window, no link, a line that says why
+printf '{"peers":[{"hostname":"mac-a","login":"2alice"},{"hostname":"mac-a","login":"fleetu9"}]}\n' > "$DW/conf/peerlink/peers.json"
+out=$(d_ask)
+case "$out" in "mac-a@ |  | far-none 3 | - | Your login on mac-a is not known yet"*) st_count ;; *) st_miss "D3: two logins there: [$out]" ;; esac
+# D4 nothing known at all (no map line, no peer list): the same refusal, never `id -un`
+rm -f "$DW/conf/peerlink/peers.json"
+out=$(d_ask)
+case "$out" in "mac-a@ |  | far-none 3 | - | "*) st_count ;; *) st_miss "D4: nothing known: [$out]" ;; esac
+case "$out" in *"@$PR_ME"*) st_miss "D4: guessed the home's login: [$out]" ;; *) st_count ;; esac
 
 st_done

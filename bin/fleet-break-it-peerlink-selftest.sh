@@ -46,6 +46,10 @@
 #                          看台's window onto another machine dies with its link
 #   peer-window-left-behind bin/fleet-remote-view.sh rv_peer_sweep (C4): a 看台 reaped
 #                          while its windows onto other machines still run
+#   peer-window-other-login bin/fleet-peerlink.py far_login + fleet-hub-sessions.sh's
+#                          fleet → login map: your login on the far machine is not
+#                          the home's (and starts with a digit) — its window and link
+#                          dial THAT login, never the home's as a guess
 #
 # No network and no sshd: bin/fleet-peerlink-fake-ssh.py plays ssh (a master is a
 # process serving its -S socket), a shell script plays fleet-peer-cert.sh (its
@@ -541,6 +545,66 @@ drill_peer_window_left_behind() {
   pr_t home list-windows -t "=$PR_HS" -F '#{window_name}' | grep -qx l1 || { WHY="the fleet's own windows went too"; pw_end; return 1; }
   pw_end
   WHAT="看台过了保留期被收：它的两个别机窗口一起关，窗格里的 python / ssh / 远端 attach 全部退出，fleet 自己的窗口不动"
+}
+
+# ol_cap <secs> <cmd…> — run it with a wall-clock cap (no `timeout` on every macOS)
+ol_cap() { python3 -c 'import subprocess, sys
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=float(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)' "$@"; }
+drill_peer_window_other_login() {
+  CAP=8   # one hub round + the keeper's first beat to open the link
+  local t0 s=fleet u=4d4d4d4d-0000-4000-8000-000000000004 far=2alice me got
+  me=$(id -un)
+  # the person's login on mac-a is not this one's, and starts with a digit (a
+  # Mac account name may; live: the pod home's peer window dialled ITS OWN login
+  # on the Mac, ~260 refusals in 2 h, while the right link sat up beside it)
+  pl_box ol
+  mkdir -p "$B/conf/fleets/$s" "$B/home" "$B/bin"
+  printf 'FLEET_REPO=acme/app\nFLEET_MAIN=%s/main\n' "$B" > "$B/conf/fleets/$s/conf"
+  printf 'CCQUOTA_TOKEN=node-tok\n' > "$B/conf/node.env"
+  cat > "$B/sessions.json" <<EOF
+{"sessions": [
+ {"worker_id": "$u/issue-3", "fleet_id": "$u", "machine_name": "mac-a", "os_user": "${far}", "availability": "online",
+  "worker": {"issue": 3, "repo": "acme/app", "state": "working", "agent": "claude", "name": "older", "needs": ""}}],
+ "nodes": [{"machine_name": "mac-a", "availability": "online", "sessions": 1}]}
+EOF
+  cat > "$B/bin/curl" <<SHIM
+#!/bin/sh
+out=''
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && { out=\$2; shift; }; shift; done
+[ -n "\$out" ] && cat '$B/sessions.json' > "\$out"
+printf 200
+SHIM
+  chmod +x "$B/bin/curl"
+  # the hub's peers list knows both logins of the person on mac-a … this home's
+  # own name there is NOT one of them
+  printf '{"peers":[{"hostname":"mac-a","login":"%s","routes":[]}]}\n' "${far}" > "$B/peers.json"
+  # one round of the hub's session table, as the home's loop runs it (node token)
+  ( PATH="$B/bin:$PATH" HOME="$B/home" FLEET_SKIP_GLOBAL_CONF=1 CCQUOTA_FLEET=1 CCQUOTA_HUB_URL=http://hub.test \
+      ol_cap 30 bash "$BIN/fleet-hub-sessions.sh" --refresh ) >/dev/null 2>"$B/hubs.err" \
+    || { WHY="the hub round failed: $(tail -3 "$B/hubs.err" | tr '\n' ' ')"; return 1; }
+  grep -q "^wid:$u/issue-3$US" "$B/t/.claude-dash/global/remote_$s" 2>/dev/null \
+    || { WHY="the round wrote no row for mac-a: $(cat "$B/t/.claude-dash/global/remote_$s" 2>&1 | tr '\n' ' ')"; return 1; }
+  # the 看台's go to that session: which login does its window dial?
+  got=$(ol_cap 10 python3 - "$BIN" "$u/issue-3" "$s" <<'PY'
+import importlib.util, sys
+sp = importlib.util.spec_from_file_location("fleet_view", sys.argv[1] + "/fleet_view.py")
+m = importlib.util.module_from_spec(sp); sys.path.insert(0, sys.argv[1]); sp.loader.exec_module(m)
+print("%s@%s" % m.far_where(sys.argv[2], {}, sys.argv[3]))
+PY
+)
+  [ "$got" = "mac-a@${far}" ] || { WHY="the go's window would dial [$got], not mac-a@${far} (the home's own login is a guess)"; return 1; }
+  t0=$(now); pl_start
+  until_ok 8 pl_up "mac-a@${far}" || { WHY="mac-a@${far} never came up: $(python3 "$PL" status | tr '\n' ' ')"; pl_stop; return 1; }
+  SECS=$(since "$t0")
+  sleep 1
+  awk -v l="${me}" '$1 == "master" && $2 == "mac-a" && $3 == l' "$B/fs/log" | grep -q . \
+    && { WHY="a master to mac-a was dialled as this home's login ${me}"; pl_stop; return 1; }
+  pl_link "mac-a@${me}" 'True' >/dev/null && { WHY="a link mac-a@${me} is held beside mac-a@${far}"; pl_stop; return 1; }
+  pl_stop
+  WHAT="你在 mac-a 上的登录（${far}，数字开头）和家里的不同：入口这一轮的 fleet → 登录表照实记下 ${far}，看台去那台的窗口、常开连接都按 mac-a@${far}，不拿家里的 ${me} 去猜"
 }
 
 drill_peerlink_dials_client() {

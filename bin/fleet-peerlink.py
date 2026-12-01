@@ -544,11 +544,33 @@ def fleet_logins():
     return m
 
 
-def wanted_targets():
+def far_login(machine, fid, logins=None, peers=None):
+    """Your login on `machine` for a session of fleet `fid` (its UUID): the hub's
+    fleet → login map (global/fleet_logins, every session's fleet_id + os_user);
+    else the ONE login of yours the hub's peer list (peerlink/peers.json) shows
+    there; else "" — unknown. Never this home's own login as a guess: a person's
+    login on another machine may be named otherwise (a pod home `fleetu9`, a Mac
+    `2alice`), and the guess dialled the wrong login there for hours
+    (BREAK-IT peer-window-other-login)."""
+    lg = (fleet_logins() if logins is None else logins).get(fid or "", "")
+    if lg:
+        return lg
+    if peers is None:
+        peers = read_json(PEERS, {}).get("peers")
+    found = {p.get("login") for p in (peers if isinstance(peers, list) else [])
+             if isinstance(p, dict) and safe(p.get("login") or "") and label(p.get("hostname") or "") == machine}
+    return found.pop() if len(found) == 1 else ""
+
+
+def wanted_targets(peers=None):
     """{(machine, login)} the hub's session table shows your sessions on — every
-    fleet's global/remote_<sess> — minus this machine's own login and lost machines."""
+    fleet's global/remote_<sess> — minus this machine's own login and lost machines.
+    A row whose login is not known (far_login "") is left out, never guessed.
+    `peers`: the hub's peer list when the caller holds it (else peers.json)."""
     me, mine = home_label(), me_login()
     logins = fleet_logins()
+    if peers is None:
+        peers = read_json(PEERS, {}).get("peers")
     out = set()
     try:
         names = os.listdir(GLOBAL)
@@ -574,7 +596,7 @@ def wanted_targets():
             if av == "lost" or not safe(node):
                 continue
             fid = p[0][4:].split("/", 1)[0]
-            login = logins.get(fid) or mine
+            login = mine if node in (here, me) and fid not in logins else far_login(node, fid, logins, peers)
             if not safe(login):
                 continue
             if node in (here, me) and login == mine:
@@ -1348,9 +1370,9 @@ class Keeper:
         self.refresh_peers(now)
         peers = peer_map(self.peers)
         if self.mode == "all":
-            want = set(peers) | wanted_targets()
+            want = set(peers) | wanted_targets(self.peers)
         else:
-            want = wanted_targets() if self.views else set()
+            want = wanted_targets(self.peers) if self.views else set()
         for k in want:
             if k not in self.links:
                 self.links[k] = Link(k[0], k[1], self.prev.get(k))

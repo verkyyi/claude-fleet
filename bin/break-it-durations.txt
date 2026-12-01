@@ -460,6 +460,7 @@
 0.3 park-web-probe-old-api
 0.9 park-while-watched
 4.8 peer-window-left-behind
+4.0 peer-window-other-login
 4.6 peer-window-ssh-killed
 3.1 peerlink-cert-expiry
 15.2 peerlink-check-slow
