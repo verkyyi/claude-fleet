@@ -304,7 +304,7 @@ IDENTITY=''; LEASE_KEY=''
 if [ "$NOREPO" = 1 ]; then
   WT=$(opt '#{pane_current_path}')
   IDENTITY=$(python3 "$BIN/.fleet-transfer-norepo.py" identity "$SOCK" "$PANE" "$WT") || exit 1
-  WT=$(cd "$WT" && pwd -P) || die 'cannot resolve HOME'
+  WT=$(cd "$WT" && pwd -P) || die 'cannot resolve the no-repo directory'
   MAIN='' FLEET_REPO='' ISSUE=''
   LEASE_KEY="$FLEET_CONF_DIR/session-transitions/$(opt '#{@fleet_id}')"
 else
@@ -496,7 +496,7 @@ armed_cycle_free() { [ "$(fleet_agent_get "$SOURCE_AGENT" armed_cycle)" != 1 ] |
 # HOME, where the adapter's trust column keeps it in the agent's own config.
 target_trust() {
   [ "$(fleet_agent_get "$TO" trust)" = codex-toml ] || return 0
-  python3 "$BIN/.fleet-transfer-norepo.py" trust "${CODEX_TARGET_HOME:-${FLEET_CODEX_HOME:-${CODEX_HOME:-$HOME/.codex}}}" "$@"
+  python3 "$BIN/.fleet-transfer-norepo.py" trust "${CODEX_TARGET_HOME:-${FLEET_CODEX_HOME:-${CODEX_HOME:-$HOME/.codex}}}" --dir "$WT" "$@"
 }
 # A native subscription-limit menu is not idle. Only this narrowly verified
 # controller preflight can dismiss it. The normal input/scheduler/source checks
@@ -649,7 +649,8 @@ fi
 
 # Road 2: stage the source's own durable tasks (inert) while it still runs.
 if [ "$TAKEOVER" = 1 ] && [ "$NOREPO" = 1 ] && [ "$NATIVE_CRON" = 1 ] && [ "$PREPARE" != 1 ]; then
-  TAKEOVER_PLAN=$(python3 "$DURABLE" stage-takeover "$(opt '#{@fleet_id}')" "$HOME" "$PID" "$SID" "$TRANSCRIPT" "$$") \
+  # the session's own project — HOME, or the home base (issue #5716): $WT, checked above
+  TAKEOVER_PLAN=$(python3 "$DURABLE" stage-takeover "$(opt '#{@fleet_id}')" "$WT" "$PID" "$SID" "$TRANSCRIPT" "$$") \
     || die 'durable takeover refused; source and its tasks stay as they are'
   [ -z "$TAKEOVER_PLAN" ] || [ -z "$LOOP" ] \
     || die 'durable takeover carries the durable tasks alone: a source with a verified plan can run its own CronDelete'

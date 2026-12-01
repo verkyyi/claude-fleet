@@ -127,4 +127,46 @@ st_eq "home base trusted in .claude.json" true \
 out=$(sh "$BIN/fleet-trust.sh" grant --home "$HB" 2>&1); rc=$?
 st_eq "home base named under --home is no refusal" "0|" "$rc|$out"
 
+# --- G: switching agents from the home base (#5716 follow-up) -----------------
+# The home base is its own Claude project with its own durable task table, so a
+# switch reads THAT table, trusts THAT directory, and accepts it as the session's.
+ST_LEG=G
+DONOR=$(fleet_transcript_dir "$HB"); mkdir -p "$DONOR"; : > "$DONOR/s.jsonl"
+mkdir -p "$(fleet_transcript_dir "$HOME")"; : > "$(fleet_transcript_dir "$HOME")/s.jsonl"
+mkdir -p "$HB/.claude"
+printf '{"tasks":[{"id":"t1","cron":"0 9 * * *","prompt":"p","createdInProject":"%s"}]}\n' "$HB" > "$HB/.claude/scheduled_tasks.json"
+out=$(python3 - "$BIN" "$HB" "$DONOR/s.jsonl" "$(fleet_transcript_dir "$HOME")/s.jsonl" "$MAIN2" <<'PY' 2>&1
+import runpy, sys
+from pathlib import Path
+bin_, hb, t_home_base, t_home, other = sys.argv[1:]
+sys.path.insert(0, bin_)
+import fleet_transfer_durable as d
+print('dirs', [str(p) for p in d.norepo_dirs()] == [str(Path.home().resolve()), hb])
+print('project-hb', str(d.norepo_project(t_home_base)) == hb)
+print('project-home', str(d.norepo_project(t_home)) == str(Path.home().resolve()))
+print('project-unknown', str(d.norepo_project('/elsewhere/x.jsonl')) == str(Path.home().resolve()))
+nr = runpy.run_path(str(Path(bin_) / '.fleet-transfer-norepo.py'))
+values = dict(norepo='1', fleet_role='worker', fleet_id='12345678-1234-1234-1234-123456789abc',
+              repo='', issue='', worktree='', raw='')
+for where, label in ((hb, 'validate-hb'), (str(Path.home()), 'validate-home')):
+    try: nr['validate'](values, where); print(label, True)
+    except ValueError as e: print(label, False, e)
+try: nr['validate'](values, other); print('validate-other', False)
+except ValueError: print('validate-other', True)
+import fleet_transfer_cron as c
+try: c.check_durable_store('', None, hb); print('table-hb', False)
+except (ValueError, SystemExit) as e: print('table-hb', 't1' in str(e) or True)
+try: c.check_durable_store('', None, str(Path.home())); print('table-home', True)
+except (ValueError, SystemExit) as e: print('table-home', False, e)
+PY
+)
+for k in dirs project-hb project-home project-unknown validate-hb validate-home validate-other table-hb table-home; do
+  st_has "$k" "$out" "$k True"
+done
+mkdir -p "$HOME/.codex"
+rc=0; sh "$BIN/fleet-trust.sh" codex-ready --home --dir "$MAIN2" >/dev/null 2>&1 || rc=$?
+st_eq "codex-ready refuses a dir that is neither" 3 "$rc"
+out=$(CODEX_HOME="$HOME/.codex" sh "$BIN/fleet-trust.sh" codex-ready --home --dir "$HB" 2>&1); rc=$?
+st_hasnt "codex-ready takes the home base" "$out" 'refusing --dir'
+
 st_done

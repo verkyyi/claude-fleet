@@ -423,9 +423,11 @@ holds a router `CLAUDE.md` (written once, then the person's), a fleet-owned
 checkouts rather than above them, so its `CLAUDE.md` is no repo session's ancestor
 file. A conversation resumes where its transcript is (`fleet_norepo_cwd <sid>`):
 one opened in `$HOME` before the home base existed comes back in `$HOME`. Trust
-(`fleet-trust.sh grant --home`) covers both directories. A session in the home
-base cannot yet switch agents (`.fleet-transfer-norepo.py`): Claude keeps durable
-tasks per project dir, and the handover reads `$HOME`'s table.
+(`fleet-trust.sh grant --home`) covers both directories. Each is its own Claude
+project with its own durable task table (`<dir>/.claude/scheduled_tasks.json`),
+so a Claude↔Codex switch reads the table of the directory the session's
+transcript belongs to (`fleet_transfer_durable.norepo_project`) and trusts that
+directory for the target (`fleet-trust.sh codex-ready --home --dir`).
 
 `restore.map` WIN rows gain column 16, the repo (`-` = no-repo), in every fleet
 (issue #1943); an old row without it gets `@worktree` stamped, and

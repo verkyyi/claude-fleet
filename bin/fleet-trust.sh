@@ -17,7 +17,7 @@
 #                                                         $CODEX_HOME/config.toml (#2401)
 #   fleet-trust.sh codex-grant --home                     trusted node's HOME entry,
 #                                                         fill only (#3029)
-#   fleet-trust.sh codex-ready --home [--apply]           read-only readiness; --apply
+#   fleet-trust.sh codex-ready --home [--dir <d>] [--apply] read-only readiness; --apply
 #                                                         grants eligible missing entry
 #   fleet-trust.sh codex-check <dir>                     shared TOML trust reader
 #   fleet-trust.sh check <dir>                             trusted | untrusted | unknown
@@ -238,6 +238,15 @@ case "$cmd" in
     [ "${1:-}" = --home ] || { usage; exit 2; }; shift
     hp=$(phys "${HOME:-/nonexistent}") || exit 3
     [ "$hp" != / ] || exit 3
+    # --dir <d>: the no-repo session's own directory — $HOME, or the home base
+    # $HOME/home (issue #5716); anything else is refused, never trusted
+    if [ "${1:-}" = --dir ]; then
+      dp=$(phys "${2:-/nonexistent}") || exit 3
+      hb=$(phys "$HOME/home") || hb=''
+      [ "$dp" = "$hp" ] || { [ -n "$hb" ] && [ "$dp" = "$hb" ]; } \
+        || { note "refusing --dir ${2:-}: not \$HOME or its home base"; exit 3; }
+      hp=$dp; shift 2
+    fi
     python3 "$(dirname "$0")/fleet_codex_trust.py" ready "$hp" "$@"
     ;;
   codex-grant)
