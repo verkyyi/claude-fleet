@@ -707,6 +707,66 @@ pod.
   The image's seed is copied to the disk at each start.
 - The readiness probe asks for the node program once a login is declared.
 
+### The runtime moved in place: the updater sidecar
+
+`render.py --runtime-owner sidecar` (the provisioner template's
+`user_pod.runtime_owner`; on the AWS box `USER_POD_RUNTIME=sidecar` in
+`deploy.env`) gives a person's pod the Mac's road to stable — a release switched
+in place in about a minute, no image, no pod restart — **without** letting the
+login write its own runtime and without root: a THIRD uid owns it.
+
+| Container | Runs as | The runtime (`upd-runtime`) | Its state (`upd-state`) | `/run/fleet-pod-report` |
+|---|---|---|---|---|
+| `pod-update` (native sidecar) | 497 `fleetupd` — drop ALL, read-only root, no token, join code or home | read-write | read-write | read-only |
+| `fleet` | the login | read-only at `/var/lib/fleet-runtime` | read-only | read-write |
+| `sshd` | root (its six caps) | read-only | — | — |
+
+- **The sidecar** runs the IMAGE's `bin/fleet-pod-update.py` (never the volume's).
+  It seeds an empty volume from the image's seed, then follows the hub's
+  `/version` stable — woken by the release push (the node program lists
+  `CapRelease` again and touches `<report>/update-now`), else every 60 s. Each
+  release is checked against the image's anchor `/etc/fleet-release.pub` through
+  the manifest's own key chain (`fleet-release-verify.py`), revoked ids only grow,
+  every tree file and artifact by digest; a pod only moves forward (signed `seq`
+  required, never below the highest it switched to). Switch = one rename of
+  `current`; artifacts land in the content-addressed `tools/` cache, so a
+  release that pins the same Claude Code downloads only its tree and ccquota.
+  At start and hourly it checks `current` whole against the signed manifest and
+  puts back anything altered (`repaired`).
+- **The `fleet` container** never seeds (its entrypoint waits for the sidecar's
+  `current`, bounded by `FLEET_NODE_SIDECAR_WAIT`). Its daemon restarts when
+  `current` no longer names the release it runs — the container, tmux and every
+  session stay, as on a Mac; `pod-follow` points the login's `~/.claude/fleet`
+  at `current` and runs the apply once per home-inputs change; `pod-report`
+  writes the doctor's FAIL rows on the release the daemon *runs* and the
+  releases its processes stand on. Old sessions keep what they read at start and
+  run hooks from the new tree — the old-session replay that gates every stable.
+- **Verify and rollback**: 30 s after a switch the sidecar reads the report; a
+  FAIL row the old release lacked, or no report on the new release within
+  180 s, puts `current` back to `.prev` and skips that release (6 h, doubling).
+  The report is the login's word: a forged FAIL rolls its own pod back one step,
+  never further. `fleet doctor --machine`'s `pod-update` row reads the sidecar's
+  record (WARN at worst); `kubectl logs <pod> -c pod-update` is its log.
+- **Guards**: the provisioner's `off_template` and the admission policy refuse any
+  container but `pod-update` mounting the runtime writable, and a `pod-update`
+  that is not 497 on a read-only root or mounts anything more. BREAK-IT
+  `pod-runtime-*`, `pod-update-*`, `pod-switch-*`, `pod-prune-in-use`,
+  `pod-sidecar-no-current`, `pod-updater-compromised`, `pod-image-stale-sidecar`.
+- **When it still needs a pod roll**: only when a release changes what the pod
+  takes from its image — `conf/pod-image-inputs.list` (the recipe, the root keys,
+  the updater's own code, the pod-etc init). The beat's `image.behind` says so,
+  and the hub's roll (above) then moves just that pod; a lagging runtime is never
+  a reason. With the repo variable `NODE_IMAGE_KEY=pod` the train builds a node
+  image only for such a release and re-tags stable's otherwise — set it once
+  every pod runs the sidecar (an image-owned pod still needs an image per
+  release).
+- **Moving pods onto it**: set the template's owner; each existing pod is laid
+  out again at its next `roll-user-pod` (the provisioner renders it for its own
+  login, number, placement and ceiling — one Recreate, sessions back through
+  restore); its old login-owned `/var/db/fleet-node/runtime` goes once nothing
+  stands on it. Back: set `image`, the next roll takes the sidecar away.
+  Template with no owner: everything above is off, byte for byte.
+
 An image older than this change has no `pod-etc`: the init fails and the pod never
 starts — render a user pod only with an image built after it. A user pod that ran
 as root (before #3757) is not converted in place: its disk's files are root's;
@@ -1201,6 +1261,9 @@ tmux / claude / codex / ccquota and the image's PATH point at the disk's
 `current/`, never the image's. The hub's `CCQUOTA_FLEET_RELEASE_PLATFORMS` lists
 `linux-amd64`, so a release without the Linux artifacts is neither built nor
 moved to stable (`fleet-stable.sh move` refuses, `artifacts:`).
+
+A person's pod with the updater sidecar follows stable the same way from a
+container of its own («The runtime moved in place: the updater sidecar» above).
 
 The image is rebuilt only when the system layer changes (Debian, OpenSSH,
 python). The StatefulSet uses `OnDelete`: update its image digest, arrange a

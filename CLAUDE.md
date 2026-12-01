@@ -1028,6 +1028,21 @@ spot node was reclaimed is rerun on ubuntu-24.04 — BREAK-IT `train-ack-down` /
   (BREAK-IT `release-ccquota-stale`). The pinned
   Claude Code is the hub's to fetch (npm, sha512 integrity), never a person's upload. `docs/dev/MANAGED-NODE.md` §7; BREAK-IT `node-update-half`,
   `credsep-stale-after-switch`.
+- **A person's pod may follow stable in place — from a container that is not
+  the login** (render.py `--runtime-owner sidecar`, template `user_pod.runtime_owner`;
+  off by default). The `pod-update` native sidecar (uid 497, no capability, no
+  token, read-only root) runs the IMAGE's `bin/fleet-pod-update.py` and alone
+  writes the runtime volume; `fleet` / `sshd` mount it read-only at
+  `/var/lib/fleet-runtime` — both guards (`fleet-provisioner.py off_template`, the
+  admission policy) refuse anything else. Trust is the image's anchor + the
+  manifest's chain, forward-only by signed `seq` and a high-water mark;
+  `current` is checked whole at start / hourly. `fleet`'s daemon restarts when
+  `current` moves (`restart_requested`), `pod-follow` / `pod-report` are its two
+  tasks; verify/rollback on the login's health report (one step at most). A pod
+  roll is needed only for `conf/pod-image-inputs.list` (`image.behind` in the
+  beat; the train's `NODE_IMAGE_KEY=pod`); a roll of a pod laid out for the other
+  owner is the provisioner's relayout. docs/dev/MANAGED-LINUX.md «The runtime
+  moved in place»; BREAK-IT `pod-*`.
 - **Root is ONE small core with a fixed table** (issue #3555, EPIC #3500 C13).
   `bin/fleet-node-core.py` (`com.claude-fleet.node-core` / `fleet-node-core.service`,
   root) opens no port and reads nothing from the hub: one socket,
