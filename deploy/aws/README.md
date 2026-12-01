@@ -176,6 +176,15 @@ python3 extras/managed-node/render.py --door --image "$MANAGED_NODE_IMAGE" \
 # the hub's settings: fleet.clusters=aws-k3s, fleet.spares=on (the admin page or PUT /v1/fleet/settings)
 ```
 
+**Pods that follow stable in place** (docs/dev/MANAGED-LINUX.md «The runtime moved
+in place: the updater sidecar»): `USER_POD_RUNTIME=sidecar` in `deploy.env`, then
+`bootstrap.sh apply` — the template says `"runtime_owner": "sidecar"`, new pods get
+the `pod-update` sidecar, and each existing pod is laid out again at its next
+`roll-user-pod` (one Recreate). Once every pod runs it, set the repo variable
+`NODE_IMAGE_KEY=pod` so the train builds a node image only when
+`conf/pod-image-inputs.list` changed. Back: `USER_POD_RUNTIME=image`, unset
+`NODE_IMAGE_KEY` first.
+
 Not set up on this box: throwaway Jobs and service runs (no egress proxy for
 them; `default-deny` keeps any job pod closed), private git mirrors, the
 「正在更新」 page (nginx-only — with two replicas there is always one up), the

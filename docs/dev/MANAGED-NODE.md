@@ -296,6 +296,10 @@ Claude Code 解析插件文件真实路径时都落在目录内（不报「Path 
 `fleet doctor --installs`（#2692）一张表列本机的运行时、每个登录安装、每份客户端壳，各自是否等于 stable。
 非托管机器照旧走 install-sync，一字不差。
 
+个人 pod 也能走这条路（`render.py --runtime-owner sidecar`，默认关）：更新器是 pod 里另一个容器 `pod-update`
+（uid 497、不是登录也不是 root），跑镜像里的 `bin/fleet-pod-update.py`，同一条信任规则、同样只前进；登录只读挂运行时。
+见 docs/dev/MANAGED-LINUX.md «The runtime moved in place: the updater sidecar»。
+
 ### `release.json`（仓库根，随发布包一起签名）
 
 ```json
