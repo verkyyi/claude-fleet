@@ -108,10 +108,15 @@ def grant(config,target):
 def eligible():
     if os.environ.get('FLEET_PRETRUST','1')=='0':
         raise ValueError('HOME pre-trust is opted out')
+    # A person's OWN pod (FLEET_USER_POD=1, render.py) is that one login's
+    # machine: its HOME (and home base) is pre-trusted there as Claude's is
+    # (fleet-launch-lib.sh, task J7BN) — fleet-trust.sh names only those two.
+    if os.environ.get('FLEET_USER_POD')=='1':
+        return
     result=subprocess.run(['sh',str(Path(__file__).with_name('fleet-trust.sh')),'node'],
                           stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,timeout=10)
     if result.returncode:
-        raise ValueError('HOME pre-trust requires a currently trusted node')
+        raise ValueError('HOME pre-trust requires a currently trusted node or a person\'s own pod')
 
 
 def main():
