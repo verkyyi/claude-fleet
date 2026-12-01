@@ -138,7 +138,9 @@ W2=$(ti new-window -d -P -F '#{window_id}' -t fl -n beta "sh -c 'echo BETA; exec
 W0=$(ti display-message -p -t 'fl:orch' '#{window_id}')
 ti set-option -w -t "$W0" @fleet_role orchestrator; ti set-option -w -t "$W1" @fleet_id f1; ti set-option -w -t "$W2" @fleet_id f2
 UU=11111111-2222-3333-4444-555555555555; MU=22222222-3333-4444-5555-666666666666; OU=99999999-8888-7777-6666-555555555555
-printf '%s\t%s\n' "$OU" other > "$W/g/fleet_logins"
+# the hub round's fleet → login map (fleet_id + os_user): mac-a's fleet is yours,
+# nodeA's other fleet another login — a far window never guesses (peer-window-other-login)
+printf '%s\t%s\n%s\t%s\n' "$OU" other "$MU" "$ME" > "$W/g/fleet_logins"
 row() { local IFS="$US"; printf '%s\n' "$*"; }
 {
   row hdr verkyyi/claude-fleet '' 'claude-fleet (4)' ' '
