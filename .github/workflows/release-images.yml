@@ -212,6 +212,9 @@ jobs:
         env:
           TRAIN_SHA: ${{ inputs.sha }}
           STABLE_SHA: ${{ inputs.prev }}
+          # pod = every person's pod runs its updater sidecar: only what a pod takes
+          # from its image keys a build (conf/pod-image-inputs.list); unset = as before
+          FLEET_NODE_IMAGE_KEY_MODE: ${{ vars.NODE_IMAGE_KEY }}
         run: |
           set -u
           key=$(bash bin/fleet-node-image-key.sh . "$TRAIN_SHA") || exit 0
@@ -411,6 +414,8 @@ jobs:
       - name: the node image to reuse
         id: reuse
         continue-on-error: true
+        env:
+          FLEET_NODE_IMAGE_KEY_MODE: ${{ vars.NODE_IMAGE_KEY }}
         run: |
           set -u
           key=$(bash bin/fleet-node-image-key.sh . "$TRAIN_SHA") || exit 0

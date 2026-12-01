@@ -950,8 +950,21 @@ type Versions struct {
 	// Update is the updater's own record (update.json): its last result,
 	// the phase a tick is in, when, and why.
 	Update *UpdateState `json:"update,omitempty"`
+	// Image is a person's pod whose runtime is its updater sidecar's
+	// (FLEET_NODE_UPDATE_OWNER=sidecar): its image's seed release and whether
+	// that image is behind what its runtime needs from an image
+	// (conf/pod-image-inputs.list). Absent everywhere else.
+	Image *PodImage `json:"image,omitempty"`
 	// Error says why the read failed; the rest is then absent.
 	Error string `json:"error,omitempty"`
+}
+
+// PodImage is Versions.Image: Owner "sidecar"; Seed the image's seed release;
+// Behind set only when both the image's and the runtime's inputs were read.
+type PodImage struct {
+	Owner  string `json:"owner,omitempty"`
+	Seed   string `json:"seed,omitempty"`
+	Behind *bool  `json:"behind,omitempty"`
 }
 
 // Installs is one login's reading of fleet-installs.sh (claude-fleet#2697),

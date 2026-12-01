@@ -1,0 +1,19 @@
+# conf/pod-image-inputs.list — what a person's pod whose runtime is its updater
+# sidecar's (render.py --runtime-owner sidecar) takes from its IMAGE rather than
+# from the runtime the sidecar moves in place: change one of these and such a
+# pod needs a new image (a pod roll); change anything else and it does not.
+#
+# Read twice, from the same list: by bin/fleet-node-image-key.sh with
+# FLEET_NODE_IMAGE_KEY_MODE=pod (the release train builds a node image only when
+# this set changed, else re-tags stable's), and by bin/fleet-node-update.py
+# (`versions --json` → the beat's image.behind: the pod's image seed and its
+# runtime disagree on this set ⇒ the hub rolls the pod). `dir/` = every file
+# under it; a path = that file. Selftests are never inputs.
+extras/managed-node/
+conf/release-keys/
+conf/pod-image-inputs.list
+# the updater sidecar runs the image's copy of these, never the volume's
+bin/fleet-pod-update.py
+bin/fleet-release-verify.py
+# the pod-etc init runs the image's seed copy (pod_etc, pod_sshd_text)
+bin/fleet-node-linux.py
