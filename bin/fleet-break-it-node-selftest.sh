@@ -1270,7 +1270,7 @@ pod_update_case() {   # "<test method> …" <what> — bounded at 120 s, one pro
   [ -f "$BIN/fleet-pod-update-selftest.py" ] || { WHY="no bin/fleet-pod-update-selftest.py: the pod has no updater of its own"; return 1; }
   for m in $1; do args+=("Pod.$m"); done
   if ! out=$(python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=120).returncode)' \
-      python3 "$BIN/fleet-pod-update-selftest.py" "${args[@]}" 2>&1); then
+      python3 "$BIN/fleet-pod-update-selftest.py" ${args[@]+"${args[@]}"} 2>&1); then
     WHY="$1: $(printf '%s' "$out" | grep -E 'Error|FAIL|Timeout' | head -3 | tr '\n' ' ')"; return 1
   fi
   SECS=$(since "$t0")
