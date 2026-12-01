@@ -425,6 +425,9 @@ TAG_RE = re.compile(r"\s*⇢\S*$")
 # --- the rows -------------------------------------------------------------------------
 
 def fleet_logins():
+    """The hub round's fleet UUID → login map (global/fleet_logins, the session
+    rows' os_user). ROUTING only — which fleet a (machine, login) is
+    (far_reopen_wid); never which login to dial: that is person_login."""
     out = {}
     try:
         for line in (dash_global() / "fleet_logins").read_text().splitlines():
@@ -434,6 +437,27 @@ def fleet_logins():
     except OSError:
         pass
     return out
+
+
+def person_login(machine, here=None, doc=None):
+    """Your login on `machine`: fleet-peerlink.py person_login — the hub's account
+    table (peerlink/peers.json `accounts`), one login there or "" (refuse). `here`:
+    this 看台's machine (a row there is another login of yours, never this one);
+    `doc`: the answer already read (one read per list). Session rows' os_user are
+    not read for it (BREAK-IT peer-login-not-from-accounts)."""
+    try:
+        pl = peerlink()
+        return pl.person_login(machine, doc, home=True if here is not None and machine == here else None)
+    except Exception:  # noqa: BLE001 — a broken peerlink knows no login: refuse
+        return ""
+
+
+def person_doc():
+    """The hub's last answer for person_login (one read per list), {} when none."""
+    try:
+        return peerlink().accounts_doc()
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def hub_age(now=None):
@@ -1987,7 +2011,7 @@ def entries(vid, now=None, hub=True, kept=None, view_request=True):
     if view_request:
         hub_view_request(fleet)
     here, me = here_label(row), getpass.getuser()
-    logins = fleet_logins()
+    pdoc = None     # the hub's account rows, read at the first far row
     wins = windows(fleet) if fleet else {}
     held0 = names_raw(fleet) if fleet else {}
     held = names_live(held0, now)
@@ -2049,7 +2073,9 @@ def entries(vid, now=None, hub=True, kept=None, view_request=True):
         mark = f[8]
         machine = mark.rstrip("!~") or here
         lost, direct = mark.endswith("!"), mark.endswith("~")
-        login = me if local else logins.get(target.split("/", 1)[0], "")
+        if not local and pdoc is None:
+            pdoc = person_doc()
+        login = me if local else person_login(machine, here, pdoc)
         name = TAG_RE.sub("", f[3]).strip()
         title = (f[13] or "").strip()
         # a name the person gave it (issue #3317) is already the title cell — the
@@ -3890,13 +3916,13 @@ def view_peers(vid):
     return 0
 
 
-def far_where(target, meta, fleet):
+def far_where(target, meta, fleet, here=None):
     """(machine, login) of a far worker id: the go's meta (the list's), else the
-    hub's row for it (global/remote_<fleet>). The login: the meta's, else yours ON
-    THAT MACHINE (fleet-peerlink.py far_login: the hub's fleet → login map, else
-    its peer list's one login there) — "" when unknown, never this home's own login
-    as a guess (BREAK-IT peer-window-other-login)."""
-    m, l = (meta or {}).get("machine") or "", (meta or {}).get("login") or ""
+    hub's row for it (global/remote_<fleet>). The login: yours ON THAT MACHINE as
+    the hub's account table says (person_login) — "" when it names none or two,
+    never this home's own login as a guess and never a session row's os_user, the
+    meta's included (BREAK-IT peer-window-other-login, peer-login-not-from-accounts)."""
+    m, l = (meta or {}).get("machine") or "", ""
     if not m and fleet:
         try:
             for line in (dash_global() / ("remote_" + fleet)).read_text().splitlines():
@@ -3906,14 +3932,8 @@ def far_where(target, meta, fleet):
                     break
         except OSError:
             pass
-    if m and not l:
-        fid = target.split("/", 1)[0]
-        l = fleet_logins().get(fid, "")
-        if not l:
-            try:
-                l = peerlink().far_login(m, fid)
-            except Exception:  # noqa: BLE001 — a broken peerlink knows no login: refuse
-                l = ""
+    if m:
+        l = person_login(m, here)
     return m, l
 
 
@@ -3954,7 +3974,7 @@ def switch_args(client, g, w):
 
 def go_far(vid, fleet, g, target, meta, client, panel_entry=False):
     """go()'s other-machine half: (method, rc, machine, login, extra)."""
-    m, l = far_where(target, meta, fleet)
+    m, l = far_where(target, meta, fleet, here_label(view_row(vid)))
     if not m:
         toast(client, say("view_far_fmt", "?"), draw_it=not panel_entry)
         return "far-none", 3, m, l, {}
@@ -4732,7 +4752,7 @@ def open_shell(qo, vid, client="", target=None, meta=None):
             t = next((w for w, v in windows(fleet).items() if v[0] == t), "")
         w, far = resolve(vid, t, row, fleet) if t else ("", False)
         if far:
-            m, l = far_where(t, meta, fleet)
+            m, l = far_where(t, meta, fleet, here)
             if not m:
                 toast(client, say("view_gone"))
                 return 3
@@ -4756,7 +4776,11 @@ def open_shell(qo, vid, client="", target=None, meta=None):
             code, _ = tm("last-window", "-t", "=" + g)
             return 0 if code == 0 else 1
         if pcur.startswith("wid:") and pnode:
-            m, l, wid, name, prog = pnode, plogin or me, pcur[4:], far_name(fleet, pcur[4:]), "far"
+            if not plogin:
+                # a peer window that names no login: never this home's as a guess
+                toast(client, say("view_far_login_fmt", pnode))
+                return 3
+            m, l, wid, name, prog = pnode, plogin, pcur[4:], far_name(fleet, pcur[4:]), "far"
         elif fid:
             m, l, wid, name, prog = here, me, w, TAG_RE.sub("", wname).strip() or w, "here"
         else:

@@ -65,7 +65,7 @@ fv.epic_windows = lambda fleet: dict(marks)
 fv.view_row = lambda vid: {}
 fv.view_fleet = lambda vid, row=None: "fl"
 fv.here_label = lambda row: "nodeA"
-fv.fleet_logins = lambda: {}
+fv.person_login = lambda m, here=None, doc=None: ""
 fv.windows = lambda fleet: {"@%d" % i: ("", "worker", now - 60) for i in range(10, 16)}
 fv.gone_text = lambda fleet: ""
 fv.produce = lambda fleet, **kw: rows

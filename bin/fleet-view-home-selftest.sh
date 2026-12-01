@@ -118,7 +118,7 @@ open(os.path.join(W, "A", "g", "wid_ids"), "w").write("".join("%s/k-%s\t%s\n" % 
 fv.view_row = lambda vid: {}
 fv.view_fleet = lambda vid, row=None: "fl"
 fv.here_label = lambda row: "here"
-fv.fleet_logins = lambda: {}
+fv.person_login = lambda m, here=None, doc=None: ""
 fv.gone_text = lambda fleet: ""
 fv.hub_view_request = lambda f: None
 fv.hub_fresh = lambda f: None

@@ -80,7 +80,7 @@ rows = "\n".join([
 fv.view_row = lambda vid: {}
 fv.view_fleet = lambda vid, row=None: "fl"
 fv.here_label = lambda row: "nodeA"
-fv.fleet_logins = lambda: {"MU": "carol"}
+fv.person_login = lambda m, here=None, doc=None: "carol"   # the account table's answer
 fv.windows = lambda fleet: {"@%d" % i: ("", "worker", now - 60) for i in range(1, 8)}
 fv.gone_text = lambda fleet: ""
 fv.produce = lambda fleet, **kw: rows

@@ -196,6 +196,15 @@ linux-a）也连得上，认证仍是上面那张五分钟证书。fleet.conf �
 退回按需（只在有看台时连、看台走后 10 分钟关）。`fleet doctor` 的 `peerlink` 行逐台写 已连上 /
 重连中 / 连不上（原因），连不上报 WARN。
 
+**「你在机器 M 上用哪个登录」只有一个来源：入口的账户表。** 同一个回答带 `accounts`：这个人每一条
+active 的账户行（每台机器，含家这台；有没有会话、节点在不在线都列；没人认领的登录按发证书的规则——各台
+同名的登录），原样写进 `peerlink/peers.json`（60 秒一问，新分配的账户下一问就到，不用重启）。
+`fleet-peerlink.py` 的 `person_login(machine)` 是唯一的读者：那台恰好一个登录就是它，零个或两个以上
+⇒ 不开窗口、不连，看台说「不知道你在 <机器> 上用哪个登录」；入口不在 ⇒ 用盘上最后一份（`status` 写它
+多久前），绝不拿家里的登录或会话行的 `os_user`（`global/fleet_logins` 只剩路由用）去猜。看台的别机窗口、
+`far_where` / `go_far`、`open_shell`、常开连接的 `wanted_targets` 都走它（BREAK-IT
+`peer-login-not-from-accounts`）。
+
 **断线的账、重试的规矩、退路（FQAR）。** 每次转换（`up` · `down` · `retry` · 每分钟一次的 `probe`）
 写一行 `$FLEET_CONF_DIR/logs/peerlink.ndjson`：`{ts, machine, login, route, event, cause, detail, gap_s, rtt_ms}`，
 `route` 是 tailnet · lan · entry · peer-relay · hub-relay，`cause` 是 ok · auth · hostkey · http4xx · http5xx ·

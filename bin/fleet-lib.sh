@@ -6659,9 +6659,12 @@ fleet_retired_dir() { printf '%s' "${FLEET_PULLBACK_RETIRED_DIR:-$FLEET_CONF_DIR
 # every fleet_sessions round (fleet-hub-sessions.sh, the rows' fleet_id +
 # os_user); read by fleet-remote-view.sh before it connects. No line for a
 # fleet ⇒ no login named ⇒ the person's default login, byte for byte as before.
-# The 看台's peer windows (fleet_view.far_where, fleet-peerlink.py wanted_targets)
-# never guess: no line ⇒ the hub's peer list's one login there, else no window
-# (fleet-peerlink.py far_login, BREAK-IT peer-window-other-login).
+# It is a ROUTING map (which fleet a (machine, login) is — fleet_view.far_reopen_wid)
+# and is NOT read to choose a login: the 看台's peer windows, far_where, go_far,
+# open_shell and fleet-peerlink.py wanted_targets ask the hub's account table
+# (fleet-peerlink.py person_login: /v1/node/peers `accounts`, kept in
+# peerlink/peers.json) — one login there, else no window, never a guess
+# (BREAK-IT peer-window-other-login, peer-login-not-from-accounts).
 fleet_login_map_file() { printf '%s/global/fleet_logins' "$FLEET_C"; }
 # fleet_fleet_login <worker_id | fleet UUID> → its login on stdout; rc 1 unknown
 fleet_fleet_login() {
