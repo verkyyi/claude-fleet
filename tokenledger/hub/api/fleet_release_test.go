@@ -336,6 +336,76 @@ func TestReleasePruneDefaultKeepsThree(t *testing.T) {
 	}
 }
 
+// pruneChain publishes n stable-chain releases, link i created at(i) and
+// sealed with its prev and seq i+1, points stable at the last, and returns
+// them oldest first. Keep is lifted while it builds: each publish prunes.
+func pruneChain(t *testing.T, r *releaseRig, tag, n int, at func(i int) time.Time) []string {
+	t.Helper()
+	r.rs.Source = nil
+	r.rs.Keep = 100
+	files := map[string][]byte{"bin/x": []byte("x")}
+	var chain []string
+	prev := ""
+	for i := 0; i < n; i++ {
+		sha := fmt.Sprintf("%040x", tag<<8+i)
+		must(t, r.rs.publish(sha, files, nil, at(i), release.Seal{Prev: prev, Seq: int64(i + 1)}))
+		chain, prev = append(chain, sha), sha
+	}
+	setStable(t, r.rs, prev, int64(n))
+	return chain
+}
+
+// A release something still uses is never pruned, whatever Keep says: the
+// one the canary's hold keeps the rest on, one a live machine or pod runs
+// (InUse — Server.ReleasesInUse) — 2026-11-26's disk had no room for 10, so
+// the default is 3, and 3 must not cost a machine the release it runs.
+func TestReleasePruneKeepsInUse(t *testing.T) {
+	r := newReleaseRig(t)
+	now := time.Now()
+	chain := pruneChain(t, r, 0xa1, 6, func(i int) time.Time { return now.Add(-time.Duration(20-i) * time.Hour) })
+	files := map[string][]byte{"bin/x": []byte("x")}
+	other := fmt.Sprintf("%040x", 0xa2ff)
+	must(t, r.rs.publish(other, files, nil, now.Add(-50*time.Hour), release.Seal{}))
+	r.rs.InUse = func() []string { return []string{chain[1], other, "not-a-sha", ""} }
+	r.rs.Keep = 1
+	r.rs.prune()
+	want := map[string]bool{chain[5]: true, chain[1]: true, other: true}
+	for _, sha := range append(chain, other) {
+		if r.rs.Has(sha) != want[sha] {
+			t.Errorf("%.7s kept=%v, want %v", sha, r.rs.Has(sha), want[sha])
+		}
+	}
+	// nothing in use any more: the same store prunes them
+	r.rs.InUse = nil
+	r.rs.prune()
+	for _, sha := range []string{chain[1], other} {
+		if r.rs.Has(sha) {
+			t.Errorf("%.7s kept once nothing used it", sha)
+		}
+	}
+}
+
+// A stable replaced less than ReleaseRollbackWindow ago is kept: the
+// post-release watch and the rollback it may start still hand machines back
+// to it. Older ones go as Keep says.
+func TestReleasePruneKeepsRollbackWindow(t *testing.T) {
+	if ReleaseRollbackWindow != time.Hour {
+		t.Fatalf("ReleaseRollbackWindow %s, want 1h", ReleaseRollbackWindow)
+	}
+	r := newReleaseRig(t)
+	now := time.Now()
+	ages := []time.Duration{10 * time.Hour, 5 * time.Hour, 30 * time.Minute, 10 * time.Minute}
+	chain := pruneChain(t, r, 0xb1, len(ages), func(i int) time.Time { return now.Add(-ages[i]) })
+	r.rs.Keep = 1
+	r.rs.prune()
+	// c3 stable; c2 replaced 10 min ago, c1 30 min ago: kept; c0 replaced 5 h ago: gone
+	for i, want := range []bool{false, true, true, true} {
+		if r.rs.Has(chain[i]) != want {
+			t.Errorf("link %d kept=%v, want %v", i, r.rs.Has(chain[i]), want)
+		}
+	}
+}
+
 // No store: every release route is a 404 — the hub as before.
 func TestReleaseOffIs404(t *testing.T) {
 	s := &Server{}

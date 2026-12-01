@@ -489,6 +489,9 @@ func loadFleetReleases(srv *api.Server) error {
 	srv.Stable.OnStable = srv.Releases.OnStable
 	// each new stable told to every node at once (claude-fleet#3146)
 	srv.Releases.OnPromote = srv.BroadcastRelease
+	// never prune a release the canary's hold or a live machine / pod still
+	// needs (hub-release-store-fills-disk)
+	srv.Releases.InUse = func() []string { return srv.ReleasesInUse(time.Now()) }
 	srv.Stable.Local = srv.Releases
 	// who may push a stable (claude-fleet#2772): the release workflows' GitHub
 	// OIDC token, or a publish-only bearer (its own k8s Secret) as the fallback

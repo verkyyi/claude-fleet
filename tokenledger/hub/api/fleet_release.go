@@ -81,6 +81,12 @@ import (
 // each is GBs: 10 filled the hub's disk on 2026-11-26 and evicted its pods.
 const ReleaseKeep = 3
 
+// ReleaseRollbackWindow: a stable replaced less than this long ago is never
+// pruned, whatever Keep says — the post-release watch (15 min) and the
+// rollback it may start (a revert through the train) still hand machines back
+// to it. Replaced = its successor's manifest time. A variable for the tests.
+var ReleaseRollbackWindow = time.Hour
+
 // releaseBuildTime bounds one build (a GitHub tarball + the copies).
 const releaseBuildTime = 8 * time.Minute // room for a Claude Code fetch (claude-fleet#2631)
 
@@ -101,6 +107,10 @@ type ReleaseStore struct {
 	Client        *http.Client       // the fetches' client (tests); nil = one per call
 	Keep          int                // CCQUOTA_FLEET_RELEASE_KEEP; <1 = ReleaseKeep
 	Publish       *PublishAuth       // who may POST …/publish (claude-fleet#2772); nil = the route is off
+	// InUse names releases something still uses — the one the canary's hold
+	// keeps the rest on, every release a live machine or pod runs
+	// (Server.ReleasesInUse); prune never removes them. nil = none.
+	InUse func() []string
 	// OnPromote runs (in its own goroutine) each time the stable pointer moves
 	// — Server.BroadcastRelease tells every node at once (claude-fleet#3146).
 	OnPromote func(sha string, seq int64)
@@ -689,7 +699,9 @@ func (rs *ReleaseStore) reseal(sha string, seal release.Seal) error {
 }
 
 // prune keeps the newest Keep releases (by their manifest's time) and never
-// the one stable names now. Inside a kept release, builds current does not
+// the one stable names now, one being built or signed, one InUse names, nor
+// a stable replaced inside ReleaseRollbackWindow (hub-release-store-fills-disk:
+// on 2026-11-26 ten of them filled the box). Inside a kept release, builds current does not
 // name (a lost race, a build that died) go once they are older than any build
 // still running; so do stray entries from the layout before #2366.
 func (rs *ReleaseStore) prune() {
@@ -768,10 +780,23 @@ func (rs *ReleaseStore) prune() {
 			}
 		}
 	}
+	if rs.InUse != nil {
+		for _, sha := range rs.InUse() {
+			if release.ValidSHA(sha) {
+				keep[sha] = true
+			}
+		}
+	}
 	order := rs.chain(ptr)
 	onChain := map[string]bool{}
-	for _, sha := range order {
+	for i, sha := range order {
 		onChain[sha] = true
+		// order[i-1] replaced it: kept while that is inside the window
+		if i > 0 {
+			if m := rs.manifest(order[i-1]); m != nil && time.Since(m.Created) < ReleaseRollbackWindow {
+				keep[sha] = true
+			}
+		}
 	}
 	sort.Slice(rels, func(i, j int) bool { return rels[i].at.After(rels[j].at) })
 	for _, r := range rels {
@@ -784,6 +809,22 @@ func (rs *ReleaseStore) prune() {
 			_ = os.RemoveAll(filepath.Join(rs.Dir, sha))
 		}
 	}
+}
+
+// all is every release dir on disk (a ReleasesInUse that cannot read the
+// machines keeps them all).
+func (rs *ReleaseStore) all() []string {
+	ents, err := os.ReadDir(rs.Dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range ents {
+		if e.IsDir() && release.ValidSHA(e.Name()) {
+			out = append(out, e.Name())
+		}
+	}
+	return out
 }
 
 // chain: from sha back along prev, every release on disk, each seq below the

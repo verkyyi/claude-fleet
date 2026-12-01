@@ -59,6 +59,10 @@ const (
 	holdBlocked  = "blocked"
 )
 
+// releaseInUseHeard: how recent a machine's versions must be for the release
+// it runs to be kept (ReleasesInUse).
+const releaseInUseHeard = 24 * time.Hour
+
 // Variables so tests can move them.
 var (
 	releaseCanaryWait = 2 * time.Minute
@@ -165,6 +169,40 @@ func (s *Server) followerStable(machine string) (string, bool) {
 		return "", false
 	}
 	return v.forMachine(machine).SHA, true
+}
+
+// ReleasesInUse is ReleaseStore.InUse (hub-release-store-fills-disk): the
+// releases the store must keep whatever its Keep says — the stable and, while
+// the canary holds, the one the rest are kept on; and every release a machine
+// (a person's pod too) said it runs within releaseInUseHeard, its runtime and
+// its daemon's. One silent longer names none: back, it fetches stable, not
+// its old one.
+func (s *Server) ReleasesInUse(now time.Time) []string {
+	if s.Releases == nil {
+		return nil
+	}
+	var out []string
+	v := s.releaseGate(now)
+	out = append(out, v.p.SHA)
+	if v.holding {
+		out = append(out, v.held.SHA)
+	}
+	if s.Store == nil {
+		return out
+	}
+	snap, err := s.Nodes(now)
+	if err != nil {
+		log.Printf("fleet: release prune: machines unread (%v) — nothing pruned this time", err)
+		// unread is not "none": keep every release this pass
+		return append(out, s.Releases.all()...)
+	}
+	for _, m := range snap.Machines {
+		if m.Versions == nil || m.VersionsAt == nil || now.Sub(*m.VersionsAt) > releaseInUseHeard {
+			continue
+		}
+		out = append(out, m.Versions.Runtime, m.Versions.Daemon)
+	}
+	return out
 }
 
 // RunReleaseGate judges the hold every releaseGateEvery until ctx ends.

@@ -36,6 +36,9 @@
 #                                                   the credential proxy's and the provisioner's priorityClassName),
 #                                                   extras/managed-node/render.py (--ops / --door --priority-class;
 #                                                   a person's pod names none), deploy/aws/README.md
+#   hub-release-store-fills-disk                    tokenledger/hub/api fleet_release.go (prune: Keep, InUse,
+#                                                   ReleaseRollbackWindow) + fleet_release_canary.go (ReleasesInUse),
+#                                                   hub/cmd/ccquota hub.go (CCQUOTA_FLEET_RELEASE_KEEP); go test
 #   cluster-ops-oom                                 extras/managed-node/render.py (ops_resources: fleet-ops' ceiling)
 #   hub-read-refused-silent                         bin/fleet-account.sh (quota_budget_json), fleet-lib.sh
 #   report-expired-unseen                           bin/fleet-peer-queue.sh (note · stale · drain), fleet-peer-hand.py,
@@ -518,6 +521,26 @@ print(deps["fleet-credproxy"])
   [ "$(grep -c -- "--priority-class $out" "$ROOT/deploy/aws/README.md")" -ge 2 ] \
     || { WHY="deploy/aws/README.md's fleet-ops / door commands do not pass --priority-class $out: the next re-render drops it"; return 1; }
   WHAT="盒子的渲染：入口、凭据代理、provisioner 各带优先级类（入口最高、不是全局默认、可抢占），render.py 的 fleet-ops / 门按参数带上、README 的命令带着；个人 pod 不带（默认 0）"
+  SECS=$(since "$t0")
+}
+
+# ---- hub-release-store-fills-disk (2026-11-26): the release store kept the
+# newest 10 releases, 8–9 G each, on a local-path claim the box does not bound
+# — it filled the root disk and the kubelet evicted the hub. The store keeps
+# CCQUOTA_FLEET_RELEASE_KEEP (default 3) and, whatever that says, never the
+# stable, a release being built, the one the canary's hold keeps the rest on,
+# one a live machine or pod runs, or one replaced inside the rollback window.
+# The Go half is the prune itself; the shell half: the key is in the one list.
+drill_hub_release_store_fills_disk() {
+  CAP=120; local t0
+  t0=$(now)
+  grep -q '^#   CCQUOTA_FLEET_RELEASE_KEEP ' "$ROOT/conf/fleet.conf.reference" \
+    || { WHY="conf/fleet.conf.reference does not list CCQUOTA_FLEET_RELEASE_KEEP"; return 1; }
+  WHAT='发布包仓库默认留 3 个（CCQUOTA_FLEET_RELEASE_KEEP）；stable、在建、金丝雀留住的上一版、在线机器 / pod 在跑的、回退窗口内的永不删（Go 门验证）'
+  go_half '^(TestReleaseKeepFromEnv|TestReleasePruneDefaultKeepsThree|TestReleasePruneKeepsInUse|TestReleasePruneKeepsRollbackWindow|TestReleasesInUse)$' ./hub/api ./hub/cmd/ccquota; case $? in
+    0) WHAT='go test：默认留 3 个、坏值按 3；stable、金丝雀留住的上一版、在线机器 / pod 在跑的、回退窗口内的都留，窗口外的照删' ;;
+    1) return 1 ;;
+  esac
   SECS=$(since "$t0")
 }
 
