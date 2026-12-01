@@ -117,6 +117,10 @@
 #                         runs the image's runtime and no update task, and nothing
 #                         rolls it (no provisioner in its cluster) — the doctor says
 #                         how far behind stable it is and how to roll it
+#   pod-runtime-unsigned · pod-runtime-replay-older · pod-runtime-tampered ·
+#   pod-update-wake-hostile · pod-switch-rollback · pod-prune-in-use
+#                         bin/fleet-pod-update.py (the updater sidecar of a person's
+#                         pod): each one case of bin/fleet-pod-update-selftest.py
 #   node-update-stale-fail  bin/fleet-node-update.py key_row + skip_retry (#2906): one
 #                         torn read an older updater never cleared rolled every new
 #                         release back as a «new FAIL» and skipped each sha for good
@@ -1254,6 +1258,54 @@ drill_user_pod_no_roll_road() {
   case "$out" in *" image "*) WHY="a machine whose updater runs grew an image row"; return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="镜像归属的运行时（个人 pod，没有更新任务）落后 hub 的 stable：机器体检 image 行 WARN，写出两边的版本和滚动的两条路（入口 roll-user-pod / render.py --image-patch + kubectl patch）；在 stable 上 PASS；自己会更新的机器没有这一行"
+}
+
+# A person's pod moves its runtime in place (the updater sidecar,
+# bin/fleet-pod-update.py, FLEET_NODE_UPDATE_OWNER=sidecar): each row below is one
+# case of bin/fleet-pod-update-selftest.py run for real — signed fixtures, a fake
+# fetch, a sandboxed runtime volume — bounded (timeout) and alone.
+pod_update_case() {   # "<test method> …" <what> — bounded at 120 s, one process
+  local t0 out m args=()
+  t0=$(now)
+  [ -f "$BIN/fleet-pod-update-selftest.py" ] || { WHY="no bin/fleet-pod-update-selftest.py: the pod has no updater of its own"; return 1; }
+  for m in $1; do args+=("Pod.$m"); done
+  if ! out=$(python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=120).returncode)' \
+      python3 "$BIN/fleet-pod-update-selftest.py" ${args[@]+"${args[@]}"} 2>&1); then
+    WHY="$1: $(printf '%s' "$out" | grep -E 'Error|FAIL|Timeout' | head -3 | tr '\n' ' ')"; return 1
+  fi
+  SECS=$(since "$t0")
+  WHAT="$2"
+}
+
+drill_pod_runtime_unsigned() {
+  CAP=30
+  pod_update_case test_E_unsigned_never_moves "别的钥匙签的、根吊销了的钥匙签的、制品字节不对的发布：边车拿镜像的锚验，一律 failed，current 不动、取回的目录删掉；锚担保的签名钥匙照收，吊销之后 pod 记住"
+}
+
+drill_pod_runtime_replay_older() {
+  CAP=30
+  pod_update_case test_F_only_forward "比 pod 跑过的最高 seq 低的、没有 seq 的、同 seq 换 sha 的发布一律 refused；比盘上旧的镜像种子不取；current 不动"
+}
+
+drill_pod_runtime_tampered() {
+  CAP=30
+  pod_update_case test_G_tampered_put_back "current 里改了脚本、塞了文件、工具链接指去 /bin/sh：整棵核对点名每一处，再取同一版逐个放回，核对归零、记 repaired"
+}
+
+drill_pod_update_wake_hostile() {
+  CAP=60
+  pod_update_case test_H_hostile_report_dir "报告目录里的符号链接、FIFO、超大文件、乱写的 JSON：从不跟随、从不卡住、不当体检；唤醒文件是 FIFO 也只看 lstat；循环照常跑完"
+}
+
+drill_pod_switch_rollback() {
+  CAP=30
+  pod_update_case "test_C_new_fail_rolls_back_one_step test_D_no_report_rolls_back" \
+    "新版多出 FAIL ⇒ 回到 .prev、这一版 skip；伪造的 FAIL 也只退一步、high 不降；新版上一直没有体检报告同样回退"
+}
+
+drill_pod_prune_in_use() {
+  CAP=30
+  pod_update_case test_I_prune_spares_in_use "有会话站着的旧版不删；没有 in-use 报告这一拍什么都不删；报告说没人用了才删，.prev 永远留"
 }
 
 # node-update-stale-fail (#2906): mac-c sat on ee7099a for hours — a torn read

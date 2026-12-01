@@ -841,3 +841,9 @@
 3.2 worker-inventory-rs
 0.5 worker-issue-write
 0.1 wx-relay-forged
+0.5 pod-runtime-unsigned
+0.5 pod-runtime-replay-older
+0.5 pod-runtime-tampered
+0.5 pod-update-wake-hostile
+0.5 pod-switch-rollback
+0.5 pod-prune-in-use
