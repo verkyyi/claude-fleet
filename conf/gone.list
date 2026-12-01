@@ -319,3 +319,8 @@ func fleet_ctx_line                    #5683
 
 # the busy= answer moved into the inventory's join (one process for every window)
 func workers_busy #5691 bin/fleet-control-read.sh
+
+# #5721: your login on a machine is the hub's account table (person_login); the
+# session-row fleet → login map is routing only and no longer picks a login
+func far_login                         #5721  bin/fleet-peerlink.py
+func fleet_logins                      #5721  bin/fleet-peerlink.py
