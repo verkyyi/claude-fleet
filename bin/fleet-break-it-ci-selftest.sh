@@ -1927,7 +1927,7 @@ drill_train_image_holds_lane() {
   names=$(sed -n 's/^    name: //p' "$ri")
   while IFS= read -r n; do
     [ -n "$n" ] || continue
-    grep -qF -- "--ignore-check '$n'" "$tr" || { WHY="release-images.yml's job «$n» is not --ignore-check'ed by the move: a red one would hold the next train"; return 1; }
+    grep -qF -- "--ignore-check '$n'" "$tr" || { WHY="release-images.yml's job «${n}» is not --ignore-check'ed by the move: a red one would hold the next train"; return 1; }
   done <<EOF
 $names
 EOF
