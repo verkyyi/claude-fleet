@@ -40,6 +40,9 @@
 #   peerlink-refused-hammer bin/fleet-peerlink.py fail()/on_wake (task FQAR): every
 #                          master is refused (the hub's 426) while a 看台 waits and asks
 #                          every second — not redialled each time; a notice names it
+#   peerlink-entry-refused-not-home bin/fleet-peerlink.py fail()/cands(): the far
+#                          machine's entry door refuses a login whose home is elsewhere
+#                          (auth) — that route closes for the link, the hub's relay at once
 #   peerlink-pod-rekeyed   bin/fleet-peerlink.py + fleet-peer-cert.sh FLEET_PEER_CERT_FRESH
 #                          (task FQAR): a pod rebuilt with a new host key — re-pinned once
 #   peer-window-ssh-killed bin/fleet-peerlink.py pane (C4, issue #2751): the ssh under a
@@ -811,6 +814,51 @@ PY2
   unset FLEET_PEERLINK_NOTICE_CMD FLEET_PEERLINK_ALERT_REFUSED_SECS
   SECS=$(since "$t0")
   WHAT="入口 426 拒绝时不再每秒重拨（连串请求下只拨 ${n} 次，之后按分钟退避）；state.json 记 http4xx，一分钟内一条提醒，台账记 down"
+}
+
+drill_peerlink_entry_refused_not_home() {
+  CAP=6   # the reconnect after the control file goes: ≤ one beat to see it + the relay
+  local t0 up n1 n2
+  pl_box en mac-a:2alice
+  # the person's home is this pod; mac-a's entry door admits only the logins whose
+  # home IS mac-a (AllowUsers, MANAGED-NODE §16), so both its entry routes refuse
+  cat > "$B/peers.json" <<'EOF'
+{"peers":[{"hostname":"mac-a","login":"2alice","routes":[{"name":"entry","host":"mac-a.example.net","port":22022},{"name":"entry-2","host":"203.0.113.7","port":22022}]}]}
+EOF
+  # a keeper that already holds the hub's answer (the live pod did): its first
+  # attempt dials the routes, not the bare name
+  mkdir -p "$B/conf/peerlink" && chmod 700 "$B/conf/peerlink" && cp "$B/peers.json" "$B/conf/peerlink/peers.json"
+  cat > "$B/ssh.py" <<'PY2'
+import os, sys
+args = sys.argv[2:]
+if "-M" in args and not any(a.startswith("ProxyCommand=") and " peer-proxy " in a for a in args):
+    with open(os.environ["FAKESSH_DIR"] + "/entry-tries", "a") as f:
+        f.write("x\n")
+    sys.stderr.write("2alice@203.0.113.7: Permission denied (publickey).\n")
+    sys.exit(255)
+os.execv(sys.executable, [sys.executable, sys.argv[1]] + args)
+PY2
+  export FLEET_PEERLINK_SSH="python3 $B/ssh.py $BIN/fleet-peerlink-fake-ssh.py"
+  mkdir -p "$B/fs/relay" && : > "$B/fs/relay/mac-a"   # the hub relays to mac-a
+  t0=$(now)
+  pl_start
+  until_ok 10 pl_up mac-a@2alice \
+    || { WHY="the link did not come up over the hub's relay within 10 s (the entry door refused: refused backoff before the relay): $(tail -3 "$B/run.err" | tr '\n' ' ')"; pl_stop; return 1; }
+  up=$(since "$t0")
+  [ "$(pl_link mac-a@2alice 'l["route_kind"]')" = hub-relay ] || { WHY="up, but not over the relay"; pl_stop; return 1; }
+  n1=$(wc -l < "$B/fs/entry-tries" | tr -d ' ')
+  # the live loss: the control file vanished (cause check) — the reconnect must not
+  # knock on the refusing door again
+  rm -f "$B/conf/peerlink/mac-a@2alice.sock"; t0=$(now)
+  sleep 0.3
+  until_ok 10 sh -c 'test -S "$1" && python3 "$2" sock mac-a 2alice >/dev/null' _ "$B/conf/peerlink/mac-a@2alice.sock" "$PL" \
+    || { WHY="not back within 10 s after the control file went: $(python3 "$PL" status | tail -5 | tr '\n' ' ')"; pl_stop; return 1; }
+  SECS=$(since "$t0")
+  n2=$(wc -l < "$B/fs/entry-tries" | tr -d ' ')
+  [ "$n2" = "$n1" ] || { WHY="the reconnect dialled the refusing entry door again ($n1 → $n2)"; pl_stop; return 1; }
+  [ "$(pl_link mac-a@2alice 'l["route_kind"]')" = hub-relay ] || { WHY="back, but not over the relay"; pl_stop; return 1; }
+  pl_stop
+  WHAT="家在 pod、mac-a 的门只收以它为家的登录：门拒（auth）记下这条路，当拍改走入口中转，首次 ${up}s 连上；控制文件没了后不再敲门（原来先敲两次门、等 60 s 拒绝退避）（门试 ${n1} 次后不变），${SECS}s 经中转回来"
 }
 
 drill_peerlink_pod_rekeyed() {
