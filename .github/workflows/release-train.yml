@@ -1129,7 +1129,7 @@ jobs:
         env:
           STABLE_SHA: ${{ needs.board.outputs.stable_sha }}
           MOVED: ${{ needs.release.outputs.moved }}
-          NODE: ${{ vars.NODE_IMAGE_REPO != '' }}
+          NODE: ${{ vars.NODE_IMAGE_REPO != '' || vars.NODE_IMAGE_REPO_AWS != '' }}
           HUB_DEPLOYED: ${{ needs.hub.outputs.deployed }}
           HUB_DIGEST: ${{ needs.hub-build.outputs.digest }}
           ACR: ${{ vars.FLEET_HUB_TARGET == 'aws-k3s' && vars.HUB_MIRROR_ACR == '1' }}

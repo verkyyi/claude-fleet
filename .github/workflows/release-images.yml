@@ -11,8 +11,16 @@ name: release images
 #   * the ACR copy was a step of `hub build`, so a slow or failed copy (2 of 9
 #     attempts red, 3 × 240 s) held — or failed — `hub` and `release`.
 # The train's `next` job now dispatches this workflow (like release-watch.yml):
-#   what=node     once `release` MOVED stable to <sha> — the whole node chain, with
-#                 <prev> (the stable before it) for the image-key reuse (#4818).
+#   what=node     once `release` MOVED stable to <sha>, with <prev> (the stable
+#                 before it) for the image-key reuse (#4818). Two halves, apart:
+#                   AWS (the one people's pods use): `node image · AWS` BUILDS the
+#                   image on GitHub's ubuntu-24.04 next to its consumer — release
+#                   from the AWS hub, pushed straight to ECR — then `node image ·
+#                   AWS template` moves the box's template onto it. No fleet-ack,
+#                   no ACR, no cluster git mirror on this road.
+#                   Shenzhen (async, may lag or stay red): `node tools` → `node
+#                   image` builds the ACR copy on fleet-ack as before; nothing on
+#                   the AWS half needs it, and a red one changes nothing there.
 #                 Latest wins: a newer release's run cancels an older one still
 #                 building; `still` skips a run whose release is already behind
 #                 stable, and the template job asks again right before the box
@@ -25,8 +33,9 @@ name: release images
 #                 never a red train. One run per sha, never cancelled.
 # A red run here is the image's alone: stable has already moved, and its job names
 # are --ignore-check'ed by the train's move (they land on master's head).
-# The fleet-ack runner set's job gate must list this file (CI_GATE_WORKFLOWS,
-# deploy/k8s/runners/fleet-ack.example.yaml): `node image` builds there.
+# The Shenzhen half's `node image` builds on fleet-ack, whose job gate must list
+# this file (CI_GATE_WORKFLOWS, deploy/k8s/runners/fleet-ack.example.yaml) — until
+# it does, that job alone is refused (red); the AWS half never runs there.
 run-name: ${{ format('release images ({0} {1})', inputs.what, inputs.sha) }}
 
 on:
@@ -219,6 +228,9 @@ jobs:
           echo "### 节点镜像：键与 stable \`${STABLE_SHA:0:7}\` 相同，复用 \`${img#"$REPO"@}\`（发布后只打 tag）" >> "$GITHUB_STEP_SUMMARY"
 
   node-image:
+    # THE SHENZHEN HALF, async: the ACR copy for the Shenzhen cluster's pods. Its
+    # red (or a refusal by fleet-ack's job gate) is its own — the AWS half above
+    # neither waits for nor reads it.
     # The managed node image of the release this train just shipped (issue
     # #3855): built in the Shenzhen cluster on the fleet-ack runner set (ARC,
     # deploy/k8s/runners/) by its buildkitd, native amd64, pushed over ACR's VPC
@@ -352,56 +364,97 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   node-image-ecr:
-    # The same node image in ECR (task APVZ): people's pods on the AWS k3s box
-    # pull from ECR, never from Shenzhen's ACR, and until this job their template
-    # stayed on the image copied by hand at the box's set-up (2026-10-25) — every
-    # pod made there since ran a week-old runtime. On GitHub's runner (outside CN):
-    # ACR read with the node-image role, ECR push with tokenman-node-image (that
-    # repository only, this environment only). By digest, amd64 only.
+    # The AWS node image, built NEXT TO ITS CONSUMER (Phase 1; task APVZ for why
+    # it exists): people's pods on the AWS k3s box pull from ECR. Until now it was
+    # the Shenzhen image (built on fleet-ack by the cluster's buildkitd, pushed to
+    # ACR) copied across the Pacific into ECR — so the AWS pods depended on the
+    # cluster's runner set, its job gate and ACR. Now it is built here, on GitHub's
+    # ubuntu-24.04: train-build.sh with TRAIN_BUILD_WITH=buildx (the runner's own
+    # builder, no buildkitd), the release fetched from the AWS hub (FLEET_HUB_URL,
+    # then HUB_URLS_AWS) and verified against the pinned root as always, the
+    # Dockerfile's `tools` stage and Docker Hub's base built in place (no ACR copy),
+    # the upstream package indexes (no CN mirrors), the layer cache in ECR
+    # (<repo>:buildcache) — pushed straight to <NODE_IMAGE_REPO_AWS>:<sha>. The
+    # same image key as stable's ⇒ stable's ECR image is only tagged (#4818).
+    # Nothing here waits for, or reads, the Shenzhen half (`node tools` /
+    # `node image`): that one may lag or stay red.
     name: node image · AWS
-    needs: [node-image]
+    needs: [still]
     if: >-
+      needs.still.outputs.go == 'true' &&
       vars.FLEET_HUB_TARGET == 'aws-k3s' && vars.NODE_IMAGE_REPO_AWS != '' && vars.AWS_NODE_IMAGE_ROLE_ARN != ''
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     environment: node-image
     permissions:
       contents: read
       id-token: write
     outputs:
-      image: ${{ steps.copy.outputs.image }}
+      image: ${{ steps.image.outputs.image }}
     env:
       TRAIN_SHA: ${{ inputs.sha }}
-      REPO: ${{ vars.NODE_IMAGE_REPO }}
+      STABLE_SHA: ${{ inputs.prev }}
       ECR_REPO: ${{ vars.NODE_IMAGE_REPO_AWS }}
+      HUB_URLS_AWS: ${{ vars.HUB_URLS_AWS }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
-      - uses: ./.github/actions/hub-acr
-        with:
-          role: gha-claudefleet-node-image
+          fetch-depth: 0   # stable's commit too: its image key (#4818)
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_NODE_IMAGE_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION || 'us-west-2' }}
       - uses: aws-actions/amazon-ecr-login@v2
       - uses: docker/setup-buildx-action@v3
-      - name: copy <acr>:<TRAIN_SHA> into ECR
-        id: copy
+      # the same key as stable's (fleet-node-image-key.sh) and stable's image in ECR ⇒ reuse
+      - name: the node image to reuse
+        id: reuse
+        continue-on-error: true
+        run: |
+          set -u
+          key=$(bash bin/fleet-node-image-key.sh . "$TRAIN_SHA") || exit 0
+          was=''; [ -z "$STABLE_SHA" ] || was=$(bash bin/fleet-node-image-key.sh . "$STABLE_SHA" 2>/dev/null)
+          [ "$was" = "$key" ] || { echo "key ${key:0:12} ≠ stable's ${was:0:12} — building"; exit 0; }
+          dg=$(timeout -k 5 60 docker buildx imagetools inspect "$ECR_REPO:$STABLE_SHA" --format '{{json .Manifest}}' 2>/dev/null | jq -r '.digest // ""') || dg=''
+          case "$dg" in (sha256:*) echo "reuse=$dg" >> "$GITHUB_OUTPUT"; echo "same key as stable ${STABLE_SHA:0:7}: reusing $dg" ;; (*) echo "no ECR image of stable ${STABLE_SHA:0:7} — building" ;; esac
+      - name: build and push (train-build.sh, buildx)
+        id: build
+        if: steps.reuse.outputs.reuse == ''
+        env:
+          TRAIN_BUILD_WITH: buildx
+          # outside CN: the upstream package indexes, not the Dockerfile's CN mirrors
+          FLEET_IMAGE_DEBIAN_MIRROR: ''
+          FLEET_IMAGE_NPM_REGISTRY: ''
+          FLEET_IMAGE_PIP_INDEX: ''
+        run: |
+          t0=$(date +%s)
+          # TOOLS=tools: the Dockerfile's own stage (cached in ECR), not ACR's copy
+          bash extras/managed-node/train-build.sh "$FLEET_HUB_URL $HUB_URLS_AWS" "$TRAIN_SHA" "$ECR_REPO" tools
+          echo "secs=$(( $(date +%s) - t0 ))" >> "$GITHUB_OUTPUT"
+      - name: tag stable's image (same key)
+        id: tag
+        if: steps.reuse.outputs.reuse != ''
+        env:
+          REUSE: ${{ steps.reuse.outputs.reuse }}
         run: |
           set -euo pipefail
-          src=$(docker buildx imagetools inspect "$REPO:$TRAIN_SHA" --format '{{json .Manifest}}' | jq -r '.digest // ""')
-          [[ "$src" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no node image $REPO:$TRAIN_SHA"; exit 1; }
           for try in 1 2 3; do
-            docker buildx imagetools create --platform linux/amd64 -t "$ECR_REPO:$TRAIN_SHA" "$REPO@$src" && break
-            [ "$try" -lt 3 ] || { echo "::error::cannot copy $REPO@$src into $ECR_REPO"; exit 1; }
-            sleep $((try * 15))
+            docker buildx imagetools create -t "$ECR_REPO:$TRAIN_SHA" "$ECR_REPO@$REUSE" && break
+            [ "$try" -lt 3 ] || { echo "::error::cannot tag $ECR_REPO@$REUSE as $ECR_REPO:$TRAIN_SHA"; exit 1; }
+            sleep $((try * 10))
           done
-          dg=$(docker buildx imagetools inspect "$ECR_REPO:$TRAIN_SHA" --format '{{json .Manifest}}' | jq -r '.digest // ""')
-          [[ "$dg" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::ECR names no digest for $ECR_REPO:$TRAIN_SHA"; exit 1; }
-          echo "image=$ECR_REPO@$dg" >> "$GITHUB_OUTPUT"
-          echo "### 节点镜像 · AWS \`${TRAIN_SHA:0:7}\`"$'\n'"\`$ECR_REPO@$dg\`（自 \`$REPO@$src\`）" >> "$GITHUB_STEP_SUMMARY"
+          echo "digest=$REUSE" >> "$GITHUB_OUTPUT"
+      - name: the image
+        id: image
+        env:
+          DIGEST: ${{ steps.build.outputs.digest || steps.tag.outputs.digest }}
+          SECS: ${{ steps.build.outputs.secs }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $ECR_REPO:$TRAIN_SHA"; exit 1; }
+          echo "image=$ECR_REPO@$DIGEST" >> "$GITHUB_OUTPUT"
+          how='built on ubuntu-24.04'; [ -z "$SECS" ] || how="$how in ${SECS}s"; [ -n "$SECS" ] || how='same key as stable: tagged'
+          echo "### 节点镜像 · AWS \`${TRAIN_SHA:0:7}\`（$how）"$'\n'"\`$ECR_REPO@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
 
   node-image-aws:
     # …and the AWS box's provisioner template onto it (task APVZ): new pods start

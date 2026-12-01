@@ -1469,7 +1469,14 @@ CCQ
 m=''; p=''; for a in "$@"; do [ "$p" = --metadata-file ] && m=$a; p=$a; done
 [ -z "$m" ] || printf '{"containerimage.digest": "sha256:%s"}' "$(printf 'b%.0s' $(seq 64))" > "$m"
 BCTL
-  chmod +x "$d/fakebin/buildctl"
+  # docker buildx (TRAIN_BUILD_WITH=buildx — the AWS node image on GitHub's runner): argv logged
+  cat > "$d/fakebin/docker" <<'DKR'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+m=''; p=''; for a in "$@"; do [ "$p" = --metadata-file ] && m=$a; p=$a; done
+[ -z "$m" ] || printf '{"containerimage.digest": "sha256:%s"}' "$(printf 'c%.0s' $(seq 64))" > "$m"
+DKR
+  chmod +x "$d/fakebin/buildctl" "$d/fakebin/docker"
   # sign the release with the drill's own root
   SHA_T=$(printf 'c%.0s' $(seq 40))
   python3 -I - "$BIN/fleet-release-verify.py" "$d" "$SHA_T" <<'PY' || { WHY="could not sign the drill's release"; rm -rf "$d"; return 1; }
@@ -1544,6 +1551,14 @@ PY
     || { WHY="the fallback did not say which hub carried what, at what rate: $(printf '%s' "$out" | tr '\n' '|')"; stop; return 1; }
   ! grep -qx /big "$d/slow.log" 2>/dev/null && grep -qx /big "$d/slowrel.log" && grep -qx /big "$d/fast.log" \
     || { WHY="a hub dropped for ccquota was asked for the release again, or the release hubs were not asked in order"; stop; return 1; }
+  # 3. the AWS node image on GitHub's runner (train-image-holds-lane): buildx, no buildkitd
+  ( exec env -u GITHUB_OUTPUT -u BUILDKIT_HOST PATH="$d/fakebin:$PATH" GITHUB_ACTIONS=true TRAIN_BUILD_WITH=buildx \
+      FAKE_DOCKER_LOG="$d/docker.log" FLEET_TRAIN_FETCH_SECS=60 FLEET_TRAIN_FETCH_CONNECT=3 FLEET_IMAGE_FETCH_TICK=1 \
+      bash "$d/rig/extras/managed-node/train-build.sh" "$fast" "$SHA_T" ecr.example/node tools > "$d/out" 2>&1 ); rc=$?
+  out=$(cat "$d/out")
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^digest=sha256:c" \
+    && grep -q "^buildx build .*--platform linux/amd64.*--build-arg TOOLS=tools.*--tag ecr.example/node:$SHA_T --push.*--cache-to type=registry,ref=ecr.example/node:buildcache,mode=max,image-manifest=true" "$d/docker.log" \
+    || { WHY="train-build.sh with TRAIN_BUILD_WITH=buildx did not build and push through docker buildx ($rc): $(printf '%s' "$out" | tail -n 4 | tr '\n' '|') $(cat "$d/docker.log" 2>/dev/null)"; stop; return 1; }
   SECS=$(since "$t0"); stop
   WHAT="节点镜像取发布包：每次下载有连接超时、速度下限（低于下限持续一段时间即放弃）和总时限，每个制品打出来自哪个入口、多大、多久、多快；只有一个慢入口 ⇒ 时限内放弃、::error:: 写明入口与速率；慢入口、只有发布包慢的入口依次跳过，换下一个入口照样构建（作业时限 20 分钟，不再占住列车 45 分钟）"
 }
@@ -1923,6 +1938,14 @@ drill_train_image_holds_lane() {
     && sed -n '/^  next:/,$p' "$tr" | grep -q 'gh workflow run release-images.yml .*-f what=hub-acr' \
     && sed -n '/^  next:/,$p' "$tr" | grep -q "needs.release.outputs.moved == 'true' || needs.hub.outputs.deployed == 'success'" \
     || { WHY="the train's next job does not dispatch release-images.yml (node on a move, hub-acr on a deploy)"; return 1; }
+  # the AWS half is built next to its consumer: GitHub's runner, buildx, ECR — it
+  # never needs the Shenzhen half (fleet-ack, ACR), which may lag or stay red
+  local ecr tpl
+  ecr=$(sed -n '/^  node-image-ecr:/,/^  node-image-aws:/p' "$ri" | grep -v '^ *#'); tpl=$(sed -n '/^  node-image-aws:/,/^  hub-acr:/p' "$ri")
+  printf '%s\n' "$ecr" | grep -q '^    needs: \[still\]$' && printf '%s\n' "$ecr" | grep -q '^    runs-on: ubuntu-24.04$' \
+    && printf '%s\n' "$ecr" | grep -q 'TRAIN_BUILD_WITH: buildx' && ! printf '%s\n' "$ecr" | grep -qE 'fleet-ack|hub-acr|FLEET_TRAIN_GIT_MIRROR|NODE_IMAGE_REPO }}' \
+    && printf '%s\n' "$tpl" | grep -q '^    needs: \[node-image-ecr\]$' \
+    || { WHY="the AWS node image still hangs on the Shenzhen half (fleet-ack / ACR / the cluster mirror) or is not built on GitHub's runner"; return 1; }
   # its jobs land on master's head — maybe the next train's TRAIN_SHA: never a gate of the move
   names=$(sed -n 's/^    name: //p' "$ri")
   while IFS= read -r n; do
