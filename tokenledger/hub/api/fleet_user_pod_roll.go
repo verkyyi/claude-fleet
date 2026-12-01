@@ -24,7 +24,7 @@ import (
 // So once stable moves, the hub rolls the pods still on an older runtime:
 //
 //   - Which: every pod fleet_cluster_pods holds in a cluster fleet.clusters
-//     names whose ops link this replica holds, whose machine beat last named a
+//     names whose ops link either replica holds (opsReachable), whose machine beat last named a
 //     runtime (Versions.Runtime) other than stable's — a pod that never said
 //     is never guessed at.
 //   - How: one roll-user-pod ticket each; the provisioner patches the pod's
@@ -306,7 +306,7 @@ func (s *Server) PodRollTick(now time.Time, force bool) []string {
 	var busy, runtimes = map[string]bool(nil), map[string]podRuntime(nil)
 	inflight := 0
 	for _, cluster := range s.clusters() {
-		if _, c := s.nodes.opsFor(cluster); c == nil {
+		if !s.opsReachable(cluster) {
 			continue
 		}
 		pods, err := s.Store.ClusterPods(cluster)
