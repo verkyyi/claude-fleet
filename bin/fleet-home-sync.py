@@ -309,8 +309,16 @@ def sync():
         break
     else:
         raise RuntimeError('the hub kept changing: gave up after %d tries, the next tick tries again' % MAX_TRIES)
+    keep_dirs()
     if did:
         say(', '.join(did))
+
+
+def keep_dirs():
+    """git keeps no empty directory: taking or merging a history, or a deletion,
+    can leave the template's folders gone. They are the layout CLAUDE.md promises."""
+    for d in ('memory', 'inbox', 'projects', 'wiki', 'scratch'):
+        (HB / d).mkdir(exist_ok=True)
 
 
 def tick():

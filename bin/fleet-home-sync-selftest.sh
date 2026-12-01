@@ -51,6 +51,13 @@ make_home beta
 out=$(sync beta 2>&1)
 st_has "a template-only machine takes the hub's history" "$out" 'took the home base from the hub'
 st_eq "its memory arrived" 'alpha remembers' "$(cat "$WORK/beta/home/memory/a.md" 2>&1)"
+# the last file of a folder deleted on one machine: git drops the folder on the
+# other — the layout CLAUDE.md promises comes back
+printf 'handoff\n' > "$WORK/alpha/home/inbox/h.md"; sync alpha >/dev/null 2>&1; sync beta >/dev/null 2>&1
+rm "$WORK/alpha/home/inbox/h.md"; sync alpha >/dev/null 2>&1; sync beta >/dev/null 2>&1
+for m in alpha beta; do
+  st_eq "$m keeps inbox/ after its last file went" yes "$([ -d "$WORK/$m/home/inbox" ] && echo yes || echo no)"
+done
 
 # --- C ---------------------------------------------------------------------------
 ST_LEG=C
@@ -60,7 +67,8 @@ printf 'alpha again\n' > "$WORK/alpha/home/memory/a2.md"
 printf -- '- [a2](a2.md) — alpha again\n' >> "$WORK/alpha/home/memory/$IDX"
 sync alpha >/dev/null 2>&1
 out=$(sync beta 2>&1)
-st_has "beta merges and sends" "$out" 'sent version 3'
+st_has "beta merges" "$out" 'merged version'
+st_has "beta sends" "$out" 'sent version'
 sync alpha >/dev/null 2>&1
 for m in alpha beta; do
   idx=$(cat "$WORK/$m/home/memory/$IDX")
