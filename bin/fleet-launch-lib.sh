@@ -100,7 +100,8 @@ fleet_launch_browser() {
 # fleet's OWN directories through bin/fleet-trust.sh — scoped, atomic, fill only.
 # A TRUSTED NODE (`fleet-trust.sh node`, the credential proxy's word from the hub)
 # goes wider: every hosted repo's checkout, and — for a window the fleet opened with
-# no repo (@norepo 1) whose cwd is the login's $HOME — that one directory (#2282).
+# no repo (@norepo 1) whose cwd is the login's $HOME or its home base ~/home — that
+# one directory (#2282, #5716).
 # That $HOME is also pre-trusted in a person's OWN pod (FLEET_USER_POD=1, set by
 # extras/managed-node/render.py — task J7BN): the pod is that one login's machine,
 # and without it the first turn parks on the dialog. Any other untrusted node: no.
@@ -115,7 +116,9 @@ fleet_launch_trust() {
   [ -f "$BIN/fleet-trust.sh" ] && ft=1
   if [ -n "${TMUX_PANE:-}" ]; then
     nr=$(tmux display-message -p -t "$TMUX_PANE" '#{@norepo}' 2>/dev/null)
-    [ "$nr" = 1 ] && [ "$(cd "$PWD" 2>/dev/null && pwd -P)" = "$(cd "${HOME:-/nonexistent}" 2>/dev/null && pwd -P)" ] && home=1
+    # its cwd is $HOME, or the login's home base ~/home (issue #5716): both are
+    # what `fleet-trust.sh --home` grants, each that one directory
+    [ "$nr" = 1 ] && fleet_is_norepo_dir "$PWD" && home=1
   fi
   case "$(fleet_agent_get "$LAUNCH_AGENT" trust)" in
   claude-json)

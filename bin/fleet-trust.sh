@@ -65,7 +65,9 @@
 # every hosted repo's base checkout (+ its worktrees) — `--main` repeats — and,
 # for a window the fleet opened with no repo (@norepo 1) whose
 # cwd is the login's home, `--home`: the physical $HOME, that one directory, never
-# an ancestor or any other path. Still a whitelist, still per directory.
+# an ancestor or any other path — and the login's home base `$HOME/home` when it is
+# a directory (issue #5716: no-repo sessions start there), that one directory too.
+# Still a whitelist, still per directory.
 #   `node` is the ONE reader of "is this a trusted node": the credential proxy's
 # cached word ($FLEET_CONF_DIR/cred-proxy/trust.json — the hub's
 # fleet.node_trust.<machine> via GET /v1/node/self, or "no hub: a standalone
@@ -242,7 +244,11 @@ case "$cmd" in
     if [ "${1:-}" = --home ] && [ "$#" = 1 ]; then
       hp=$(phys "${HOME:-/nonexistent}") || exit 3
       [ "$hp" != / ] || exit 3
-      python3 "$(dirname "$0")/fleet_codex_trust.py" grant-home "$hp"
+      python3 "$(dirname "$0")/fleet_codex_trust.py" grant-home "$hp" || exit $?
+      # the home base (issue #5716), when this login has one
+      if hb=$(phys "$HOME/home") && [ "$hb" != / ] && [ "$hb" != "$hp" ]; then
+        python3 "$(dirname "$0")/fleet_codex_trust.py" grant-home "$hb"
+      fi
     else
       m=''
       case "${1:-}" in --main) m="${2:-}" ;; --main=*) m="${1#--main=}" ;; esac
@@ -296,7 +302,7 @@ $dp"
     # The wide form (#2282): every --main that is a checkout, $HOME with --home,
     # and each <dir> that is one of them or a worktree of one. A refused path is
     # noted and skipped; the rest are still written; exit 3 if any was refused.
-    refused=0 targets='' mps='' hp=''
+    refused=0 targets='' mps='' hp='' hb=''
     mains="$main$mains"
     while IFS= read -r m; do
       [ -n "$m" ] || continue
@@ -315,10 +321,16 @@ EOF
         *) targets="$targets
 $hp" ;;
       esac
+      # the home base (issue #5716), when this login has one
+      if [ -n "$hp" ] && hb=$(phys "$HOME/home") && [ "$hb" != / ] && [ "$hb" != "$hp" ]; then
+        targets="$targets
+$hb"
+      else hb=''; fi
     fi
     for d in "$@"; do
       dp=$(phys "$d") || { note "refusing $d: not a directory"; refused=1; continue; }
       [ -n "$hp" ] && [ "$dp" = "$hp" ] && continue
+      [ -n "$hb" ] && [ "$dp" = "$hb" ] && continue
       ok=0
       while IFS= read -r mp; do
         [ -n "$mp" ] || continue

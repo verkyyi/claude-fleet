@@ -444,7 +444,10 @@ EOF
     # One implementation (fleet_repo_register, issue #1104): stdout is its result
     # token, the human lines are on stderr.
     fleet_repo_register "$SESS" "$REPO" ${DIR:+"$DIR"} ${BASE:+--base "$BASE"} ${AS:+--as "$AS"}
-    exit $?
+    rc=$?
+    # the home base's repo list follows (issue #5716); a login with none: nothing
+    [ "$rc" = 0 ] && [ -f "$BIN/fleet-home-base.sh" ] && bash "$BIN/fleet-home-base.sh" repos >/dev/null 2>&1
+    exit "$rc"
     ;;
 
   remove)
@@ -481,6 +484,8 @@ EOF
     fi
     left=$(fleet_repos "$SESS" | grep -c .)
     echo "fleet-repo: $SESS no longer hosts $REPO ($left repo(s) left)"
+    # the home base's repo list follows (issue #5716); a login with none: nothing
+    [ -f "$BIN/fleet-home-base.sh" ] && bash "$BIN/fleet-home-base.sh" repos >/dev/null 2>&1
     # The repos changed under the daemons: wake them so the dash reads it on its
     # next tick rather than an idle cycle later (#1077).
     [ -f "$BIN/fleet-daemon-lib.sh" ] && ( . "$BIN/fleet-daemon-lib.sh" && fleet_daemon_wake "$BIN/.." ) 2>/dev/null

@@ -147,10 +147,10 @@ restore() {
   # shellcheck disable=SC2064
   trap "rm -rf '$lk'" EXIT
 
-  local skip="$SDIR/.skip.$$" sess key cwd fid issue repo st mf tmp
+  local skip="$SDIR/.skip.$$" sess key cwd sid fid issue repo st mf tmp
   : > "$skip"
   # 1. what must NOT come back: closed issue · retired · worktree gone · fleet down
-  while IFS=$'\t' read -r sess key cwd _ _ fid issue _ repo; do
+  while IFS=$'\t' read -r sess key cwd sid _ fid issue _ repo; do
     case "$sess" in ''|'#'*) continue ;; esac
     if [ -f "$FLEET_CONF_DIR/fleets/$sess/restore.down" ]; then
       printf '%s\t%s\tdown\n' "$sess" "$key" >> "$skip"; continue
@@ -160,7 +160,7 @@ restore() {
     fi
     st=$(issue_state "$repo" "$issue")
     if [ "$st" = CLOSED ]; then printf '%s\t%s\tclosed\n' "$sess" "$key" >> "$skip"; continue; fi
-    [ "$repo" = - ] && cwd="$HOME"
+    [ "$repo" = - ] && cwd=$(fleet_norepo_cwd "${sid#-}")
     [ -d "$cwd" ] || { printf '%s\t%s\tgone\n' "$sess" "$key" >> "$skip"; continue; }
   done < "$SNAP"
 
@@ -191,12 +191,12 @@ restore() {
   done
 
   # 3. one line per pinned session: did it come back?
-  local miss=0 why sock
-  while IFS=$'\t' read -r sess key cwd _ _ fid _ _ repo; do
+  local miss=0 why sock sid
+  while IFS=$'\t' read -r sess key cwd sid _ fid _ _ repo; do
     case "$sess" in ''|'#'*) continue ;; esac
     why=$(awk -F'\t' -v s="$sess" -v k="$key" '$1 == s && $2 == k { print $3; exit }' "$skip")
     if [ -n "$why" ]; then printf '%s\t%s\t%s\t%s\n' "$why" "$sess" "$key" "$cwd"; continue; fi
-    [ "$repo" = - ] && cwd="$HOME"
+    [ "$repo" = - ] && cwd=$(fleet_norepo_cwd "${sid#-}")
     sock=$(fleet_socket "$sess")
     if live_has "$sock" "$sess" "$fid" "$key" "$cwd"; then printf 'back\t%s\t%s\t%s\n' "$sess" "$key" "$cwd"
     else printf 'missing\t%s\t%s\t%s\n' "$sess" "$key" "$cwd"; miss=$((miss + 1)); fi

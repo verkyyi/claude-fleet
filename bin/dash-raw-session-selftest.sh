@@ -553,6 +553,25 @@ grep -q '^dash-raw-session: exact codex transcript .* resume refused' "$WORK/err
 unset CLAUDE_PROJECTS_DIR
 ok "R2 a Claude session on a codex fleet resumes as Claude; a strict refusal is rc 5, no window"
 
+# R3 (issue #5716): with a home base ~/home, a NEW no-repo session opens there; a
+# conversation whose transcript is in $HOME's project dir (opened before the home
+# base existed) still resumes in $HOME, where Claude looks for it.
+reset_scratch
+mkdir -p "$HOME/home"; hb=$(cd "$HOME/home" && pwd -P)
+WINS=plan FLEET_MAX_SESSIONS=0 run_raw --no-repo --agent claude
+grep -qF -- "-c $hb " "$NEWWIN_LOG" || fail "R3 a new no-repo session did not open in ~/home" "$(cat "$NEWWIN_LOG") $(cat "$WORK/err")"
+reset_scratch
+sid=44444444-5555-4666-8777-888888888888
+export CLAUDE_PROJECTS_DIR="$WORK/claude-projects-r3"
+hproj=$(bash -c '. "$1/fleet-lib.sh"; fleet_transcript_dir "$HOME"' _ "$BIN")
+mkdir -p "$hproj"; printf '{"sessionId":"%s"}\n' "$sid" > "$hproj/$sid.jsonl"
+WINS=plan FLEET_MAX_SESSIONS=0 run_raw --no-repo --agent claude --resume "$sid" --strict-resume
+grep -qF -- "-c $HOME " "$NEWWIN_LOG" && grep -q -- "--resume $sid" "$NEWWIN_LOG" \
+  || fail "R3 a conversation from \$HOME did not resume in \$HOME" "$(cat "$NEWWIN_LOG") $(cat "$WORK/err")"
+unset CLAUDE_PROJECTS_DIR
+rm -rf "${HOME:?}/home"
+ok "R3 a new no-repo session opens in ~/home; an older one resumes in \$HOME"
+
 # S: a cancellation while setup ran must not open a window or leave the new
 # scratch tree behind. The authenticated reader is replaced only in this fixture.
 reset_scratch
