@@ -138,6 +138,7 @@ class TransferAuth(TransferAuthFixture):
         self.tenant.router.candidates = lambda *a: (['central'], 'untrusted')
         self.assertEqual(accounts.target_auth('codex')['verdict'], 'refuse')
 
+
     def test_other_tenants_lease_cannot_satisfy_target(self):
         self.auth.unlink()
         other = self.root / 'other-login' / 'auth.json'
@@ -168,6 +169,63 @@ class TransferAuth(TransferAuthFixture):
         (self.state / 'pool.json').write_text(json.dumps({'codex:default': 'fixture'}))
         self.assertEqual(accounts.target_auth('codex')['verdict'], 'ok')
 
+
+class CentralTargetAuth(TransferAuthFixture):
+    """A central-route Codex target is the hub's to vouch for (claude-fleet#5715
+    follow-up): GET /v1/fleet/session-cred/target, fail closed on any doubt.
+    The pod case has no credsep.json: FLEET_CRED_PROXY=1 and the central route."""
+
+    def hub(self, code=200, body=None, pair=True, boom=False):
+        calls = []
+        def call(method, path, body_=None):
+            calls.append((method, path))
+            if boom:
+                raise OSError('hub down')
+            return code, json.dumps(body) if body is not None else ''
+        nh = SimpleNamespace(pair=lambda: ('https://hub', 'tok') if pair else None, call=call)
+        return calls, patch.dict('sys.modules', {'fleet_node_http': nh})
+
+    def central(self):
+        return patch.object(accounts, 'codex_route', return_value='central')
+
+    def test_hub_ok_admits_without_any_local_login(self):
+        calls, mod = self.hub(body={'verdict': 'ok', 'reason': '', 'accounts': 2})
+        with self.central(), mod:
+            r = accounts.target_auth('codex')
+        self.assertEqual(r['verdict'], 'ok', r)
+        self.assertEqual(r['key'], 'codex/central')
+        self.assertEqual(calls, [('GET', '/v1/fleet/session-cred/target?provider=codex')])
+
+    def test_pod_without_credsep_asks_the_hub(self):
+        (self.conf / 'credsep.json').unlink()   # a person's pod: FLEET_CRED_PROXY=1, central
+        calls, mod = self.hub(body={'verdict': 'ok', 'reason': '', 'accounts': 1})
+        with self.central(), mod:
+            r = accounts.target_auth('codex')
+        self.assertEqual(r['verdict'], 'ok', r)
+        self.assertTrue(calls)
+
+    def test_hub_refusal_and_doubt_refuse(self):
+        cases = {'refused': dict(body={'verdict': 'refuse', 'reason': 'no codex subscription this person may use'}),
+                 'http 503': dict(code=503, body={'error': 'x'}),
+                 'no verdict': dict(body={}),
+                 'unreachable': dict(boom=True),
+                 'no node token': dict(pair=False)}
+        for name, kw in cases.items():
+            with self.subTest(case=name):
+                _, mod = self.hub(**kw)
+                with self.central(), mod:
+                    r = accounts.target_auth('codex')
+                self.assertEqual(r['verdict'], 'refuse', r)
+        _, mod = self.hub(body={'verdict': 'refuse', 'reason': 'no codex subscription this person may use'})
+        with self.central(), mod:
+            self.assertIn('no codex subscription', accounts.target_auth('codex')['reason'])
+
+    def test_not_central_keeps_the_local_road(self):
+        calls, mod = self.hub(body={'verdict': 'ok'})
+        with patch.object(accounts, 'codex_route', return_value='direct'), mod:
+            r = accounts.target_auth('codex')
+        self.assertEqual(r['key'], 'codex/proxy', r)   # the local proxy's own road, as before
+        self.assertEqual(calls, [])
 
 class ProxyHomeAuth(TransferAuthFixture):
     """The active proxy mirror is a reference, never an auth verdict (#4435)."""
