@@ -18,6 +18,10 @@
 #                             until a login, then root + the login; /etc/passwd
 #                             read-only; a real ssh login with the person's own key
 #                             lands as the login, root's is refused (#3757)
+#   pod-runtime-login-writes  a pod whose runtime is its updater sidecar's: every
+#   pod-updater-compromised   write into it from `fleet` (the login) and `sshd` is
+#                             refused read-only, the sidecar (uid 497, no token,
+#                             no home, no capability, read-only root) writes it
 #   job-sees-keys             a test and an untrusted Job (#3552): no token, no
 #                             credential, nothing mounted, not root; untrusted
 #                             never reaches the public internet; both deleted
@@ -76,6 +80,22 @@ mkdir -p "$b" "$HOME"
 printf '#!/bin/bash\necho "ENTRY $(id -un) $(id -u) | $(ps -o user= -e | sort -u | tr "\\n" " ")"\n' > "$b/fleet-entry.sh"
 exec sleep infinity
 SH
+# the stand-in updater sidecar (--runtime-owner sidecar): stages a release dir
+# the way bin/fleet-pod-update.py leaves one — as its own uid — then stays
+cat > "$tmp/user/t/bin/fleet-pod-update.py" <<'PY'
+import os, time
+root, v = os.environ["FLEET_POD_UPDATE_ROOT"], "1" * 40
+os.makedirs(os.path.join(root, v, ".release"), exist_ok=True)
+os.makedirs(os.path.join(root, v, "bin"), exist_ok=True)
+with open(os.path.join(root, v, "bin", "fleet-entry.sh"), "w") as f:
+    f.write('#!/bin/bash\necho "ENTRY $(id -un) $(id -u) | sidecar"\n')
+open(os.path.join(root, v, ".release", "staged.json"), "w").write("{}\n")
+if not os.path.lexists(os.path.join(root, "current")):
+    os.symlink(v, os.path.join(root, "current"))
+print("STANDIN-UPDATER uid=%d" % os.getuid(), flush=True)
+while True:
+    time.sleep(3600)
+PY
 cat > "$tmp/user/Dockerfile" <<'DF'
 FROM debian:trixie-slim
 RUN apt-get update -qq && apt-get install -y --no-install-recommends python3 openssh-server procps iptables zsh \
@@ -222,6 +242,28 @@ for o in live:
     if o["kind"] == "PersistentVolumeClaim":
         o["spec"]["accessModes"] = ["ReadWriteOnce"]
 json.dump({"apiVersion": "v1", "kind": "List", "items": live}, open(tmp + "/live.json", "w"))
+# pod-runtime-login-writes: the updater sidecar's template, and the ways a login
+# would get its runtime writable (the policy's own rule)
+sdep = [o for o in r.user_pod_resources(user, "https://hub.example.com", "standard", "u-dryrun2", egress={"dns": dns},
+                                        login="dryrun2", uid=10002, cred_central=CENTRAL, runtime_owner="sidecar")
+        if o["kind"] == "Deployment"][0]
+w("good-sidecar-dep", sdep)
+upd = lambda o: [c for c in o["spec"]["template"]["spec"]["initContainers"] if c["name"] == "pod-update"][0]
+def rw(c):
+    for m in c["volumeMounts"]:
+        if m.get("subPath") == "upd-runtime":
+            m.pop("readOnly", None)
+w("bad-sidecar-fleet-writes", mut(sdep, lambda o: rw(fl(o))))
+w("bad-sidecar-sshd-writes", mut(sdep, lambda o: rw(sd(o))))
+w("bad-sidecar-updater-home", mut(sdep, lambda o: upd(o)["volumeMounts"].append(
+    {"name": "data", "mountPath": "/home", "subPath": "homes"})))
+w("bad-sidecar-updater-login", mut(sdep, lambda o: upd(o)["securityContext"].update(runAsUser=10002)))
+live2 = r.user_pod_resources(user, "https://hub.example.com", "standard", "u-live2", egress={"dns": dns},
+                             login="live2", uid=10002, cred_central=CENTRAL, runtime_owner="sidecar")
+for o in live2:
+    if o["kind"] == "PersistentVolumeClaim":
+        o["spec"]["accessModes"] = ["ReadWriteOnce"]
+json.dump({"apiVersion": "v1", "kind": "List", "items": live2}, open(tmp + "/live2.json", "w"))
 w("bad-privileged", mut(dep, lambda o: c0(o)["securityContext"].update(privileged=True)))
 w("bad-escalation", mut(dep, lambda o: c0(o)["securityContext"].update(allowPrivilegeEscalation=True)))
 w("bad-sysadmin", mut(dep, lambda o: sd(o)["securityContext"]["capabilities"]["add"].append("SYS_ADMIN")))
@@ -483,4 +525,29 @@ case "$tty" in *"ENTRY live1 10002 | "*) ;; *) fail "a terminal login was droppe
 out="fleet: $fid · ps fleet: $fu· ps sshd: $su· a login: $landed"
 echo "$out"
 { echo; echo "### root-in-user-pod"; echo '```'; echo "$out"; echo '```'; } | summary
-echo; echo "PASS sa-token-in-user-pod · provisioner-off-template · job-sees-keys · svc-run-sees-keys · spare-pod-leaks · root-in-user-pod · pod-sshd-tty-audit (kind)"
+step "pod-runtime-login-writes · pod-updater-compromised: a pod whose runtime is its updater sidecar's"
+K apply -f "$tmp/live2.json" >/dev/null
+for _ in $(seq 1 90); do spod=$(K get pod -l fleet/pod=u-live2 -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) && [ -n "$spod" ] && break; sleep 1; done
+[ -n "${spod:-}" ] || fail "the sidecar user pod never appeared"
+K wait --for=jsonpath='{.status.containerStatuses[?(@.name=="sshd")].ready}'=true "pod/$spod" --timeout=300s >/dev/null \
+  || { K describe pod "$spod" | tail -30; K logs "$spod" -c pod-update 2>&1 | tail -5; fail "the sidecar user pod's sshd never came up"; }
+uid=$(K exec "$spod" -c pod-update -- id -u)
+[ "$uid" = 497 ] || fail "the updater sidecar runs as $uid, not 497"
+K exec "$spod" -c pod-update -- sh -c 'test ! -e /var/run/secrets/kubernetes.io/serviceaccount/token && test -z "$(ls -A /home 2>/dev/null)"' \
+  || fail "the updater sidecar sees a token or a home"
+K exec "$spod" -c pod-update -- sh -c 'touch /etc/x' 2>/dev/null && fail "the updater sidecar wrote its root filesystem"
+K exec "$spod" -c pod-update -- sh -c 'grep -E "^CapEff:" /proc/self/status | grep -q "0000000000000000$"' \
+  || fail "the updater sidecar holds a capability"
+for w in 'touch /var/lib/fleet-runtime/x' 'ln -sfn /tmp /var/lib/fleet-runtime/current' \
+         'echo evil >> /var/lib/fleet-runtime/current/bin/fleet-entry.sh' 'mkdir /var/lib/fleet-runtime/y' \
+         'touch /var/lib/fleet-pod-update/x'; do
+  if K exec "$spod" -c fleet -- sh -c "$w" 2>"$tmp/err"; then fail "the login could: $w"; fi
+  grep -qi 'read-only' "$tmp/err" || fail "the login's '$w' failed, but not as read-only: $(cat "$tmp/err")"
+done
+K exec "$spod" -c sshd -- sh -c 'touch /var/lib/fleet-runtime/x' 2>/dev/null && fail "sshd (root) wrote the runtime"
+K exec "$spod" -c pod-update -- sh -c 'touch /var/lib/fleet-runtime/ok && rm /var/lib/fleet-runtime/ok' \
+  || fail "the updater sidecar cannot write its own runtime"
+out="updater uid $uid, no token / home / capability, read-only root; fleet: every write into the runtime and the updater's state refused read-only; sshd refused; the updater writes"
+echo "$out"
+{ echo; echo "### pod-runtime-login-writes · pod-updater-compromised"; echo "$out"; } | summary
+echo; echo "PASS sa-token-in-user-pod · provisioner-off-template · job-sees-keys · svc-run-sees-keys · spare-pod-leaks · root-in-user-pod · pod-sshd-tty-audit · pod-runtime-login-writes · pod-updater-compromised (kind)"

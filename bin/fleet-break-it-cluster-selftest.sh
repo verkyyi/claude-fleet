@@ -36,6 +36,9 @@
 #                            bin/fleet_cluster_ticket.py + bin/fleet-svc-runner.py +
 #                            deploy/k8s/fleet-workers/networkpolicy.yaml + deploy/k8s/egress/run +
 #                            tokenledger/hub/api/svc_runner.go (issue #4005)
+#   pod-runtime-login-writes extras/managed-node/render.py (--runtime-owner sidecar) +
+#                            bin/fleet-provisioner.py (off_template, roll) + deploy/k8s/provisioner/policy.yaml
+#   pod-updater-compromised  extras/managed-node/render.py (pod_update_container) + bin/fleet-pod-update.py
 #   pod-disk-unasked         extras/managed-node/render.py (user pod, door) +
 #                            deploy/k8s/{egress,credproxy,caches}/base (issue #4729)
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
@@ -486,6 +489,144 @@ PY
   [ ! -e "$d/bad/passwd" ] || { WHY="a refused pod-etc left a passwd behind"; return 1; }
   SECS=$(since "$t0")
   WHAT="用户 pod 模板：fleet 容器以登录的 UID 跑（非 root、drop ALL、不加能力），sshd 只加 CHOWN SETUID SETGID SYS_CHROOT KILL AUDIT_WRITE，pod-etc 既不是 root 也不是登录；没给登录不渲染；执行器拒 root 的 fleet · 关掉 runAsNonRoot · fleet 加能力 · sshd 加 DAC_OVERRIDE · 多一个 root 容器；pod-etc 只加该登录一行，拒 root 名 / uid 0 / 系统号"
+}
+
+# pod-runtime-login-writes: a person's pod whose runtime moves in place
+# (render.py --runtime-owner sidecar). The runtime is the updater sidecar's
+# alone: `fleet` and `sshd` mount it read-only (a kernel read-only bind — no
+# permission and no fsGroup pass makes it writable there), only `pod-update`
+# mounts it writable, and both guards — the provisioner's and the admission
+# policy's (same rule, deploy/k8s/provisioner/policy.yaml) — refuse a template
+# that gives the login a writable mount of it. The image-owned render is byte
+# for byte as before. The kind half writes into it as the login.
+drill_pod_runtime_login_writes() {
+  CAP=30
+  local t0 why
+  t0=$(now)
+  why=$(python3 - "$BIN" "$D64" <<'PY'
+import copy, importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("p", sys.argv[1] + "/fleet-provisioner.py")
+p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
+r = p.render()
+kw = dict(login="drill1", uid=10002, cred_central="http://fleet-credproxy.fleet-workers.svc.cluster.local")
+img = "x@sha256:" + sys.argv[2]
+bad = []
+off = r.user_pod_resources(img, "https://hub.example.com", "csi", "u-drill1", **kw)
+if json.dumps(off, sort_keys=True) != json.dumps(r.user_pod_resources(img, "https://hub.example.com", "csi", "u-drill1",
+                                                                       runtime_owner="image", **kw), sort_keys=True):
+    bad.append("--runtime-owner image is not the default render")
+if "pod-update" in json.dumps(off):
+    bad.append("the image-owned render carries the updater sidecar")
+objs = r.user_pod_resources(img, "https://hub.example.com", "csi", "u-drill1", runtime_owner="sidecar", **kw)
+dep = [o for o in objs if o["kind"] == "Deployment"][0]
+ps = dep["spec"]["template"]["spec"]
+allc = ps.get("initContainers", []) + ps["containers"]
+for c in allc:
+    for m in c.get("volumeMounts") or []:
+        if m.get("subPath") in ("upd-runtime", "upd-state") and not m.get("readOnly") and c["name"] != "pod-update":
+            bad.append("%s mounts %s writable" % (c["name"], m["subPath"]))
+        if m.get("name") == "data" and not m.get("subPath"):
+            bad.append("%s mounts the whole disk" % c["name"])
+fl = [c for c in ps["containers"] if c["name"] == "fleet"][0]
+if not any(m.get("subPath") == "upd-runtime" and m.get("readOnly") and m["mountPath"] == r.POD_RUNTIME
+           for m in fl["volumeMounts"]):
+    bad.append("fleet does not see the runtime read-only at %s" % r.POD_RUNTIME)
+env = {e["name"]: e["value"] for e in fl["env"]}
+if env.get("FLEET_NODE_UPDATE_OWNER") != "sidecar" or env.get("FLEET_NODE_ROOT") != r.POD_RUNTIME:
+    bad.append("fleet's environment does not say sidecar / %s" % r.POD_RUNTIME)
+names = [c["name"] for c in ps.get("initContainers", [])]
+if names[:1] != ["egress-guard"] or "pod-update" not in names:
+    bad.append("init order %s: the egress guard must be first, the updater sidecar there" % names)
+why = p.off_template(dep, "fleet-workers")
+if why:
+    bad.append("the provisioner refuses the sidecar pod: %s" % why)
+def mut(f):
+    o = copy.deepcopy(dep); f(o["spec"]["template"]["spec"]); return o
+def cont(s, n):
+    return [c for c in s.get("initContainers", []) + s["containers"] if c["name"] == n][0]
+def rw(s, n):
+    for m in cont(s, n)["volumeMounts"]:
+        if m.get("subPath") == "upd-runtime":
+            m.pop("readOnly", None)
+cases = {
+    "fleet mounts the runtime writable": mut(lambda s: rw(s, "fleet")),
+    "sshd mounts the runtime writable": mut(lambda s: rw(s, "sshd")),
+    "fleet mounts the updater's state writable": mut(lambda s: [m.pop("readOnly", None) for m in cont(s, "fleet")["volumeMounts"]
+                                                               if m.get("subPath") == "upd-state"]),
+    "the updater mounts the homes": mut(lambda s: cont(s, "pod-update")["volumeMounts"].append(
+        {"name": "data", "mountPath": "/home", "subPath": "homes"})),
+    "the updater writes the report": mut(lambda s: [m.pop("readOnly", None) for m in cont(s, "pod-update")["volumeMounts"]
+                                                    if m["name"] == "pod-report"]),
+    "the updater runs as the login": mut(lambda s: cont(s, "pod-update")["securityContext"].update(runAsUser=10002)),
+}
+let = [k for k, o in cases.items() if not p.off_template(o, "fleet-workers")]
+if let:
+    bad.append("the provisioner lets through: " + ", ".join(let))
+pol = open(sys.argv[1] + "/../deploy/k8s/provisioner/policy.yaml").read()
+for need in ("'upd-runtime', 'upd-state'", "c.name == 'pod-update'", "runAsUser == 497"):
+    if need not in pol:
+        bad.append("the admission policy lacks %r" % need)
+patch = r.user_pod_image_patch(img, sidecar=True)["spec"]["template"]["spec"]
+if "pod-update" not in [c["name"] for c in patch.get("initContainers", [])]:
+    bad.append("a roll of a sidecar pod would leave the updater on the old image")
+print("; ".join(bad))
+PY
+) || { WHY="template check crashed: $why"; return 1; }
+  [ -z "$why" ] || { WHY="$why"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="--runtime-owner sidecar：fleet、sshd 只读挂运行时（fleet 只读看边车的状态），只有 pod-update 可写；出网守卫仍是第一个 init；执行器与准入策略都拒 fleet / sshd 可写挂运行时、边车挂家目录、边车写报告目录、边车以登录身份跑；滚 pod 连边车一起换；默认渲染与 --runtime-owner image 逐字节相同"
+}
+
+# pod-updater-compromised: the updater sidecar is taken over (a bug in what it
+# parses before a signature is checked). What it then holds is enumerated here
+# and is the person's own pod at most: no service-account token, no join code,
+# no home, no capability, a read-only root, not root and not the login, behind
+# the same egress guard (first init), no port; it runs the IMAGE's code and the
+# image's ccquota, never the volume's; its trust anchor is the image's file. The
+# kind half runs it and reads /proc/self/status, the mounts and the network.
+drill_pod_updater_compromised() {
+  CAP=30
+  local t0 why
+  t0=$(now)
+  why=$(python3 - "$BIN" "$D64" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("p", sys.argv[1] + "/fleet-provisioner.py")
+p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
+r = p.render()
+objs = r.user_pod_resources("x@sha256:" + sys.argv[2], "https://hub.example.com", "csi", "u-drill1", login="drill1",
+                            uid=10002, cred_central="http://fleet-credproxy.fleet-workers.svc.cluster.local",
+                            runtime_owner="sidecar")
+ps = [o for o in objs if o["kind"] == "Deployment"][0]["spec"]["template"]["spec"]
+u = [c for c in ps["initContainers"] if c["name"] == "pod-update"][0]
+sc = u["securityContext"]
+bad = []
+if ps.get("automountServiceAccountToken") is not False:
+    bad.append("the pod mounts a token")
+if sc.get("runAsUser") in (0, 10002, None) or not r.POD_UID_RANGE[0] > sc["runAsUser"] or not sc.get("runAsNonRoot"):
+    bad.append("the updater runs as %r (root, the login or a login's range)" % sc.get("runAsUser"))
+if (sc.get("capabilities") or {}).get("add") or "ALL" not in (sc.get("capabilities") or {}).get("drop", []):
+    bad.append("the updater holds a capability")
+if not sc.get("readOnlyRootFilesystem") or sc.get("allowPrivilegeEscalation") is not False:
+    bad.append("the updater's root is writable or it may escalate")
+if u.get("ports"):
+    bad.append("the updater listens")
+for m in u["volumeMounts"]:
+    if m["name"] in ("join", "sshd-key") or m.get("subPath") in ("homes", "node", "credentials", "logs", "sshd-hostkey"):
+        bad.append("the updater mounts %s" % (m.get("subPath") or m["name"]))
+if u["command"][-2] != r.POD_UPDATE_SCRIPT or not r.POD_UPDATE_SCRIPT.startswith("/opt/claude-fleet/seed/"):
+    bad.append("the updater runs %s, not the image's" % u["command"])
+if any(k in e["name"] for e in u["env"] for k in ("TOKEN", "SECRET", "KEY", "JOIN")):
+    bad.append("a credential in the updater's environment")
+src = open(sys.argv[1] + "/fleet-pod-update.py").read()
+for need in ('"/etc/fleet-release.pub"', '"/opt/claude-fleet/seed/current/bin/ccquota"', "O_NOFOLLOW"):
+    if need not in src:
+        bad.append("fleet-pod-update.py lost %s" % need)
+print("; ".join(bad))
+PY
+) || { WHY="template check crashed: $why"; return 1; }
+  [ -z "$why" ] || { WHY="$why"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="更新器边车被拿到时手里只有：自己的运行时与状态两个子目录；没有令牌、加入码、家目录、能力、可写根，不是 root 也不是登录，不监听端口，同一个出网守卫；跑的是镜像里的代码和 ccquota，信任锚是镜像的 /etc/fleet-release.pub"
 }
 
 # pod-sshd-tty-audit (#4167): a person's pod's sshd lets a key in and then drops
