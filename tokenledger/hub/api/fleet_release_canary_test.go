@@ -202,6 +202,10 @@ func TestReleasesInUse(t *testing.T) {
 	if got := (&Server{}).ReleasesInUse(time.Now()); len(got) != 0 {
 		t.Fatalf("no store: in use = %v", got)
 	}
+	// every beat starts a release push that reads the gate: let mac-d's finish
+	// (it sends nothing — held on what it heard) before the next test moves
+	// releaseCanaryWait under it
+	silent(t, o, "mac-d is held on the release it already heard")
 }
 
 func TestReleaseCanaryQuietReleasesAfterWait(t *testing.T) {
