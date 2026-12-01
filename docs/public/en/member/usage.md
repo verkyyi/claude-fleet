@@ -117,7 +117,7 @@ A session opened with “No repo” starts in your home base, `~/home`. It holds
 - `memory/`: what Claude remembers from sessions here; the next session without a repository reads it.
 - `inbox/`, `projects/`, `wiki/`, `scratch/`: handoffs and loose material, material per piece of work, reference that spans them, throwaway.
 
-A session on a repository does not read this `CLAUDE.md` or memory. The home base lives on this machine only for now; it does not follow you to another one. A session started in the home base cannot yet switch to Codex from the list menu; a session without a repository opened before the upgrade stays in its old directory and switches as before.
+A session on a repository does not read this `CLAUDE.md` or memory. A session without a repository opened before the upgrade keeps resuming in its old directory.
 
 ## Working in a code repository
 

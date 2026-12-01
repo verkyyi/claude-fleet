@@ -38,24 +38,29 @@ def identity(session, pane):
     return dict(zip(FIELDS, (value.rstrip('\n') for value in values[:-1])))
 
 
+def _durable_mod():
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import fleet_transfer_durable
+    return fleet_transfer_durable
+
+
 def validate(values, cwd):
-    home = Path.home().resolve()
     if (values['norepo'] != '1' or values['fleet_role'] != 'worker'
             or not re.fullmatch(r'[0-9a-fA-F-]{36}', values['fleet_id'])
             or any(values[k] for k in ('repo', 'issue', 'worktree', 'raw'))):
         raise ValueError('no-repo transfer requires a managed HOME worker with lifelong identity and no repository binding')
-    if Path(cwd).resolve() != home or (home / '.git').exists():
-        # A session in the home base ~/home (issue #5716) is refused too, for now:
-        # Claude keeps its durable tasks per project dir, and every check of the
-        # handover reads $HOME's table — moving it there would miss its tasks.
-        raise ValueError('no-repo transfer only supports the physical login HOME, never an arbitrary directory or checkout'
-                         + (' (a session in the home base ~/home cannot switch agents yet, #5716)'
-                            if Path(cwd).resolve() == (home / 'home').resolve() else ''))
+    # The physical login HOME, or its home base HOME/home (issue #5716): the two
+    # directories a no-repo session runs in. Each is its own Claude project, with
+    # its own durable task table — every check below reads the session's own.
+    here = Path(cwd).resolve()
+    if here not in _durable_mod().norepo_dirs() or (here / '.git').exists():
+        raise ValueError('no-repo transfer only supports the physical login HOME or its home base, never an arbitrary directory or checkout')
     return values
 
 
-def trust(home, apply=False):
+def trust(home, apply=False, where=''):
     argv = ['sh',str(Path(__file__).with_name('fleet-trust.sh')),'codex-ready','--home']
+    if where: argv += ['--dir', where]
     if apply: argv.append('--apply')
     subprocess.run(argv, env=dict(os.environ,CODEX_HOME=home), check=True)
 
@@ -178,7 +183,9 @@ def preparation_reject(session, pane, request_id, abort=False):
 
 def request_preparation(session, pane, transcript, pid, sid, target):
     values = identity(session, pane)
-    validate(values, str(Path.home()))
+    project = _durable_mod().norepo_project(transcript)
+    validate(values, str(project))
+    table = _durable_mod().native_paths(project)[0]
     view = runpy.run_path(str(Path(__file__).with_name('fleet-input.py')))['snapshot'](session,pane,agent='claude')
     if view['state'] != 'empty':
         raise ValueError('finish the source input before requesting schedule preparation')
@@ -214,7 +221,7 @@ def request_preparation(session, pane, transcript, pid, sid, target):
                 "Start the handoff notes with this exact first line: Fleet-Preparation-Request: "+request['request_id']+"\n"
                 "If you refuse or cannot finish preparation, run "+reject+" to explicitly end ONLY this request; a later panel click may then try again. "
                 "Write private handoff notes covering this current task inventory, role, task record, parent/children, latest user requests, pending decisions, current work and next action. "
-                "A durable task (one in ~/.claude/scheduled_tasks.json) moves only on the single-owner road, in this order: include it in the plan below like the others (durable evidence true); the export stages Fleet's inert copy and reads it back; then run "+shlex.join(['python3', str(durable_tool), 'begin', values['fleet_id']])+
+                "A durable task (one in "+str(table)+") moves only on the single-owner road, in this order: include it in the plan below like the others (durable evidence true); the export stages Fleet's inert copy and reads it back; then run "+shlex.join(['python3', str(durable_tool), 'begin', values['fleet_id']])+
                 "; then call native CronDelete with each durable task's id; then call native CronList; then run "+shlex.join(['python3', str(durable_tool), 'confirm', values['fleet_id'], transcript])+
                 ". Arm only after confirm succeeds. If begin, CronDelete, CronList or confirm fails, do not arm: run "+shlex.join(['python3', str(durable_tool), 'abort', values['fleet_id']])+
                 "; if it prints a restore request, do exactly that (native CronCreate, then confirm-restored); then run the rejection command above. Never create a durable task's timer any other way. "
@@ -260,7 +267,8 @@ def schedule_readiness(session, pane, transcript, pid, sid, loop, agent):
             if os.environ.get('FLEET_DURABLE_TAKEOVER') == '1':
                 import fleet_transfer_durable as durable
                 try:
-                    taken = durable.precheck_takeover(Path.home(), pid, durable.transcript_version(transcript))
+                    taken = durable.precheck_takeover(durable.norepo_project(transcript), pid,
+                                                      durable.transcript_version(transcript))
                 except durable.Refused as error:
                     raise TakeoverRefused(str(error)) from error
                 if taken and not loop:
@@ -278,7 +286,8 @@ def schedule_readiness(session, pane, transcript, pid, sid, loop, agent):
                     return None
                 journal = None
             else:
-                journal = check_durable_store(values['fleet_id'], pid)
+                journal = check_durable_store(values['fleet_id'], pid,
+                                              _durable_mod().norepo_project(transcript))
             native = has_native_activity(transcript, pid)
             if native and not active['ids'] and not active['next'] and not loop:
                 if live_list(transcript, pid, time.time()):
@@ -329,7 +338,8 @@ def main():
     elif action == 'schedule-readiness':
         schedule_readiness(*args)
     elif action == 'trust':
-        trust(args[0], '--apply' in args[1:])
+        where = args[args.index('--dir') + 1] if '--dir' in args[1:] else ''
+        trust(args[0], '--apply' in args[1:], where)
     else:
         raise ValueError('unknown no-repo transfer operation')
 

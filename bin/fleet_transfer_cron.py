@@ -28,13 +28,14 @@ def durable_journal(fid):
     return r if r and r.get('state') not in durable.TERMINAL else None
 
 
-def check_durable_store(fid='', source_pid=None):
+def check_durable_store(fid='', source_pid=None, project=None):
     """Persistence is not execution. Check even without a process-local marker:
     another session may have created this project's task. Never mutate the table
     or infer that an overdue task has already fired. A durable task may only move
     on the single-owner road (fleet_transfer_durable.py): the exact source's
-    confirmed native CronDelete, recorded in its journal (#4280)."""
-    home = Path.home().resolve()
+    confirmed native CronDelete, recorded in its journal (#4280). <project> is the
+    session's own directory — HOME, or the home base (#5716); HOME by default."""
+    home = Path(project or Path.home()).resolve()
     try:
         data = json.loads((home/'.claude/scheduled_tasks.json').read_text())
     except FileNotFoundError:
@@ -232,8 +233,10 @@ def export(jobs_file, session, pane):
     version = durable.transcript_version(source['transcript'])
     # Only the source's own durable records stage; another process's (live, or
     # an orphan whose creator is gone) stay in the table untouched (#4758).
-    staging = (durable.inspect(Path.home(), source['pid'], version)['records'] if durable.tasks(
-        durable.read(durable.native_paths(Path.home())[0])) else None) or None
+    # the source's own project: HOME, or the home base (#5716)
+    project = durable.norepo_project(source['transcript'])
+    staging = (durable.inspect(project, source['pid'], version)['records'] if durable.tasks(
+        durable.read(durable.native_paths(project)[0])) else None) or None
     if staging is not None:
         if durable_journal(fid) and durable_journal(fid)['state'] != 'staged':
             raise ValueError('an unresolved durable handover exists for this session; resolve it first')
@@ -251,7 +254,7 @@ def export(jobs_file, session, pane):
     temp.replace(path)
     if staging is not None:
         jobs = [j for j in schedule['jobs'] if j['id'] in schedule.get('durable_ids', [])]
-        journal = durable.stage(fid, Path.home(), source['pid'], source['session_id'], version, jobs,
+        journal = durable.stage(fid, project, source['pid'], source['session_id'], version, jobs,
                                source['transcript'])
         print('staged durable handover (inert until the switch activates it): ' + str(journal))
     print(path)

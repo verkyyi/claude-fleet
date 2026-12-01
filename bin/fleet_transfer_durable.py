@@ -135,6 +135,35 @@ def atomic(path, value, mode=0o600):
             os.unlink(name)
 
 
+def norepo_dirs():
+    """The directories a no-repo session may run in, physical: the login's HOME,
+    and its home base HOME/home when that is a directory (issue #5716)."""
+    home = Path.home().resolve()
+    dirs = [home]
+    base = Path.home() / 'home'
+    if base.is_dir() and base.resolve() != home:
+        dirs.append(base.resolve())
+    return dirs
+
+
+def _project_name(path):
+    return ''.join(c if c.isascii() and c.isalnum() else '-' for c in str(path))
+
+
+def norepo_project(transcript):
+    """The no-repo directory a Claude transcript belongs to. Claude keeps it in
+    the project dir named after the cwd it ran in, so a transcript there names
+    the home base (issue #5716); any other — HOME's own, or one this rule cannot
+    read — is HOME, the directory every no-repo session used before it."""
+    dirs = norepo_dirs()
+    if transcript and len(dirs) > 1:
+        name = Path(transcript).resolve().parent.name
+        # as Claude may have spelled its cwd: physical, or as HOME reads
+        if name in (_project_name(dirs[1]), _project_name(Path.home() / 'home')):
+            return dirs[1]
+    return dirs[0]
+
+
 def native_paths(home):
     home = Path(home).resolve()
     return home / '.claude/scheduled_tasks.json', home / '.claude/scheduled_tasks.lock'
