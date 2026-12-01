@@ -61,6 +61,25 @@ class HomeTrustTests(unittest.TestCase):
         self.assertEqual(self.run_trust('codex-ready','--home','--apply').returncode,0)
         self.assertTrue(self.config.exists())
 
+    def test_own_pod_trusts_home_and_home_base_on_an_untrusted_node(self):
+        # a person's own pod (FLEET_USER_POD=1) is one login's machine: HOME and
+        # its home base are pre-trusted there, as Claude's are; nothing else is
+        (self.conf/'cred-proxy/trust.json').write_text(json.dumps(dict(trust='untrusted',ts=time.time())))
+        base=self.home/'home'; base.mkdir()
+        self.assertNotEqual(self.run_trust('codex-ready','--home','--dir',str(base),'--apply').returncode,0)
+        self.env['FLEET_USER_POD']='1'
+        for d in (self.home, base):
+            r=self.run_trust('codex-ready','--home','--dir',str(d),'--apply')
+            self.assertEqual(r.returncode,0,r.stderr)
+            self.assertEqual(self.run_trust('codex-check',str(d)).stdout.strip(),'trusted')
+        other=self.home/'elsewhere'; other.mkdir()
+        self.assertNotEqual(self.run_trust('codex-ready','--home','--dir',str(other),'--apply').returncode,0)
+        self.assertEqual(self.run_trust('codex-check',str(other)).stdout.strip(),'missing')
+        # the opt-out still holds in a pod
+        self.env['FLEET_PRETRUST']='0'; fresh=self.home/'fresh'
+        self.config.unlink()
+        self.assertNotEqual(self.run_trust('codex-ready','--home','--apply').returncode,0)
+
     def test_concurrent_config_update_preserves_other_settings_and_mode(self):
         ns=runpy.run_path(str(BIN/'fleet_codex_trust.py'))
         self.config.write_text("model = 'first'\n")
