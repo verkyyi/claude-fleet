@@ -707,6 +707,8 @@ func (s *Server) routes() *routeMux {
 		mux.HandleFunc("/v1/node/move", s.handleNodeMove)
 		mux.HandleFunc("/v1/node/move/bundle", s.handleNodeMoveBundle)
 		mux.HandleFunc("/v1/node/move/bundle/", s.handleNodeMoveBundle)
+		// A person's home base, one git bundle (claude-fleet#5715), the same way.
+		mux.HandleFunc("/v1/node/home-base", s.handleNodeHomeBase)
 		// A writing area's attachments, for the start's node (claude-fleet#2393).
 		mux.HandleFunc("/v1/node/attachment/", s.handleNodeAttachment)
 		// Adding a machine in one command (claude-fleet#1418): join trades a
