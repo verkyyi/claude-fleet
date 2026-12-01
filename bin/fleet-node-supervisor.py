@@ -1018,14 +1018,15 @@ def pod_sidecar_tasks(rt_bin):
     """A person's pod whose runtime is its updater sidecar's
     (FLEET_NODE_UPDATE_OWNER=sidecar, render.py --runtime-owner sidecar): the
     two things only this container can do for it, as the login — `pod-report`
-    (the pod's health on the release it runs and the releases its processes stand
+    (every 30 s — well inside the sidecar's 180 s wait after a switch: the
+    pod's health on the release it runs and the releases its processes stand
     on, into the report directory the sidecar reads) and `pod-follow` (the
     login's ~/.claude/fleet onto `current` and its apply, when the sidecar moved
     it). [] anywhere else: an image-owned pod runs no task, byte for byte."""
     if env("FLEET_NODE_UPDATE_OWNER", "hub") != "sidecar":
         return []
     upd = os.path.join(rt_bin, "fleet-node-update.py")
-    return [{"name": "pod-report", "every": env_num("FLEET_POD_REPORT_EVERY", 15), "timeout": 120,
+    return [{"name": "pod-report", "every": env_num("FLEET_POD_REPORT_EVERY", 30), "timeout": 120,
              "cmd": ["/usr/bin/python3", "-I", upd, "pod-report"]},
             {"name": "pod-follow", "every": 60, "timeout": 1200,
              "cmd": ["/usr/bin/python3", "-I", upd, "pod-follow"]}]
