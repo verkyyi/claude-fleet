@@ -14,6 +14,9 @@
   D. relay     — RELAY_AFTER failures in a row and a hub that can relay: the hub's
                  relay is one more route, dialled through `peer-proxy`; never with
                  FLEET_PEERLINK_RELAY_FALLBACK=0 or no hub
+  D2. entry    — an entry door refusing the login (auth: not its home) is shut for the
+                 link and the relay dialled at once, no refused backoff; no relay ⇒ as
+                 before; a door that admits you ⇒ the hub's candidates byte for byte
   E. hostkey   — «Host key verification failed»: the certificate asked afresh once
                  (host keys re-pinned), at once; again ⇒ a refusal's backoff
   F. alert     — down ALERT_SECS (a refusal: ALERT_REFUSED_SECS) ⇒ one notice naming
@@ -244,6 +247,72 @@ class D_Relay(Base):
         jump = [{"name": "entry", "host": "203.0.113.9", "port": 22022, "jump": "door"}]
         l.routes = jump
         self.assertEqual([c[3] for c in self.k.cands(l)], ["peer-relay"])   # already the relay
+
+
+class D2_EntryNotHome(Base):
+    """An entry door admits only the logins whose home it is (MANAGED-NODE §16):
+    an auth refusal there shuts that route for the link and the relay goes next,
+    at once (BREAK-IT peerlink-entry-refused-not-home)."""
+    DOORS = [{"name": "entry", "host": "mac-a.example.net", "port": 22022},
+             {"name": "entry-2", "host": "203.0.113.7", "port": 22022}]
+    DENIED = "2alice@203.0.113.7: Permission denied (publickey)."
+
+    def dial(self, l):
+        """What start() picks, without an ssh."""
+        c = self.k.cands(l)
+        l.host, l.port, l.route, l.kind = c[l.route_i % len(c)]
+        return l.kind, l.host
+
+    def test_door_shut_relay_at_once(self):
+        l = self.link(self.DOORS)
+        l.hub_relay = True
+        self.assertEqual(self.dial(l), ("entry", "mac-a.example.net"))
+        self.k.fail(l, self.DENIED, 100.0)
+        self.assertEqual(l.next_try, 100.0)
+        self.assertEqual(self.dial(l), ("entry", "203.0.113.7"))
+        self.k.fail(l, self.DENIED, 100.5)
+        self.assertEqual(l.next_try, 100.5)            # no refused backoff
+        self.assertEqual(self.dial(l), ("hub-relay", "mac-a"))
+        self.assertEqual(l.dump()["closed"], ["203.0.113.7:22022", "mac-a.example.net:22022"])
+        # up over the relay, then lost (控制文件没了): the reconnect skips the doors
+        l.streak, l.route_i = 0, 0
+        self.assertEqual([c[3] for c in self.k.cands(l)], ["hub-relay"])
+
+    def test_other_routes_kept_first(self):
+        l = self.link([{"name": "lan", "host": "192.168.1.9", "port": 22}] + self.DOORS[:1])
+        l.hub_relay = True
+        l.closed.add(("mac-a.example.net", 22022))
+        with patch.object(self.pl, "route_candidates_k",
+                          return_value=[("192.168.1.9", 22, "lan", "lan"), ("mac-a.example.net", 22022, "e", "entry")]):
+            self.assertEqual([c[3] for c in self.k.cands(l)], ["lan", "hub-relay"])
+
+    def test_no_relay_old_way(self):
+        # no node credential / RELAY_FALLBACK=0: nothing shut, the refusal's backoff as before
+        for relay, fb in ((False, "1"), (True, "0")):
+            with patch.dict(os.environ, {"FLEET_PEERLINK_RELAY_FALLBACK": fb}):
+                l = self.link(self.DOORS)
+                l.hub_relay = relay
+                self.dial(l)
+                self.k.fail(l, self.DENIED, 100.0)
+                self.assertEqual((l.route_i, l.next_try, l.closed), (1, 100.0, set()))
+                self.dial(l)
+                self.k.fail(l, self.DENIED, 101.0)
+                self.assertEqual(l.next_try, 101.0 + self.pl.REFUSED_BACKOFF)
+
+    def test_same_home_unchanged(self):
+        # a door that lets you in is never refused: the candidates are the hub's, byte for byte
+        l = self.link(self.DOORS)
+        l.hub_relay = True
+        self.assertEqual(self.k.cands(l), self.pl.route_candidates_k("mac-a", self.DOORS))
+        # a door that is down (not a refusal) is not shut
+        self.dial(l)
+        self.k.fail(l, "ssh: connect to host mac-a.example.net port 22022: Connection refused", 5.0)
+        self.assertEqual((l.closed, l.route_i), (set(), 1))
+        # an auth refusal on the relay itself shuts nothing
+        l2 = self.link(self.DOORS)
+        l2.hub_relay, l2.kind, l2.host, l2.port = True, "hub-relay", "mac-a", 0
+        self.k.fail(l2, self.DENIED, 5.0)
+        self.assertEqual(l2.closed, set())
 
 
 class E_Hostkey(Base):

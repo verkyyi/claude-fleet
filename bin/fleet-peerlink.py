@@ -106,7 +106,10 @@ the hub ingests this exact shape. Failures by class: a refusal (4xx · auth · a
 waits FLEET_PEERLINK_REFUSED_BACKOFF (60 s) doubling to _MAX (600 s) and a request does
 not hurry it; anything else 1 → BACKOFF_MAX, a request hurrying it to WAKE_MIN (5 s) after
 the last try. FLEET_PEERLINK_RELAY_AFTER (3) failures in a row add the hub's relay as one
-more route (`hub-relay`, FLEET_PEERLINK_RELAY_FALLBACK=0: never); a host key mismatch
+more route (`hub-relay`, FLEET_PEERLINK_RELAY_FALLBACK=0: never); an `entry` door that
+refuses the login (auth — it admits only the logins whose home it is) is shut for the
+link while the hub can relay: never dialled again, the relay at once, no refusal's
+backoff (BREAK-IT peerlink-entry-refused-not-home); a host key mismatch
 asks the hub afresh once (FLEET_PEER_CERT_FRESH=1: re-pinned); a link down
 FLEET_PEERLINK_ALERT_SECS (120 s; a refusal _ALERT_REFUSED_SECS, 60 s) leaves one notice;
 every up link is probed end to end (`-O check` + `true`) at least every
@@ -876,6 +879,10 @@ class Link:
         self.ledger_probe = 0.0
         self.relay_err = ""
         self.new_routes = False
+        # entry doors that refused this login (auth): a machine's entry port admits
+        # only the logins whose home it is (MANAGED-NODE §16) — shut for this link's
+        # life, or until the hub's routes change
+        self.closed = set()
 
     def name(self):
         return "%s@%s" % (self.machine, self.login)
@@ -894,7 +901,8 @@ class Link:
                 "strikes": self.strikes, "probe_strikes": self.probe_strikes,
                 "cause": self.cause, "err_ts": self.err_ts, "down_since": self.down_since,
                 "up_since": self.up_since, "route_kind": self.kind, "streak": self.streak,
-                "next_try": round(self.next_try, 3), "check_ms": self.check_ms, "relay_err": self.relay_err}
+                "next_try": round(self.next_try, 3), "check_ms": self.check_ms, "relay_err": self.relay_err,
+                "closed": sorted("%s:%s" % hp for hp in self.closed)}
 
 
 class Keeper:
@@ -979,12 +987,22 @@ class Keeper:
         else:
             self.ledger(l, "retry", cause, why, now)
 
+    def relay_ok(self, l, c):
+        return (l.hub_relay and env("FLEET_PEERLINK_RELAY_FALLBACK", "1") != "0"
+                and not any(x[3] in ("peer-relay", "hub-relay") for x in c))
+
     def cands(self, l):
         """The routes this link dials: the hub's, plus (FQAR) the hub's relay once
-        RELAY_AFTER attempts in a row failed — when the hub can relay at all."""
+        RELAY_AFTER attempts in a row failed — when the hub can relay at all. An
+        entry door that refused this login (l.closed) is left out and the relay
+        offered at once in its place — only when the hub can relay; else every
+        route as before."""
         c = route_candidates_k(l.machine, l.routes)
-        if (l.streak >= RELAY_AFTER and l.hub_relay and env("FLEET_PEERLINK_RELAY_FALLBACK", "1") != "0"
-                and not any(x[3] in ("peer-relay", "hub-relay") for x in c)):
+        if not self.relay_ok(l, c):
+            return c
+        if l.closed:
+            return [x for x in c if (x[0], x[1]) not in l.closed] + [(l.machine, 0, "hub-relay", "hub-relay")]
+        if l.streak >= RELAY_AFTER:
             c = c + [(l.machine, 0, "hub-relay", "hub-relay")]
         return c
 
@@ -1008,6 +1026,15 @@ class Keeper:
         l.phase = "down"
         l.streak += 1
         self.went_down(l, why, cause, now)
+        shut = False
+        if cause == "auth" and l.kind == "entry" and (l.host, l.port) not in l.closed \
+                and self.relay_ok(l, route_candidates_k(l.machine, l.routes)):
+            # the door does not take this login (its home is elsewhere): never
+            # knocked on again for this link, and no refusal's backoff — the
+            # relay takes its place in this very round
+            l.closed.add((l.host, l.port))
+            shut = True
+            self.event(l, "门不收这个登录（%s:%s 认证被拒）：这条连接不再走它，改走入口中转" % (l.host, l.port or 22))
         if cause == "hostkey" and not l.repinned:
             l.repinned = l.fresh_cert = True
             l.next_try = now
@@ -1020,7 +1047,8 @@ class Keeper:
             return
         if cause not in REFUSED:
             l.round_soft = True
-        l.route_i += 1
+        if not shut:
+            l.route_i += 1      # a shut route left the list: the next one slid into its place
         if l.route_i < len(self.cands(l)):
             l.next_try = now
             return
@@ -1392,6 +1420,7 @@ class Keeper:
         for k, l in self.links.items():
             routes = (peers.get(k) or {}).get("routes") or []
             if routes != l.routes:
+                l.closed = set()    # the doors may be others now
                 # new ways in: a down link tries them on this beat, not after the
                 # backoff the old ones built up (issue #3968)
                 if l.phase == "down" and l.next_try > now:
