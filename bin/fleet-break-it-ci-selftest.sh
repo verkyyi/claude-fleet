@@ -27,6 +27,8 @@
 #   nightly-refused-by-runner  the nightly's shards sent to the train's pool, whose
 #                       job gate refused every one: it runs on ubuntu-24.04, and a
 #                       shard that never ran is said 拒收, not a red test (T517)
+#   train-mirror-herd   a 14-wide train's shards all fetch the cluster git mirror at
+#                       once: blobless, one bounded fetch then GitHub, never 12 × 60 s
 #   train-ack-reclaimed a spot node reclaimed mid-shard: the lost shard is not red,
 #                       fail-fast waits for its rescue; a test's red still cancels (#3864)
 #   train-shard-timeout  stable far behind, a near-full selection: the train sizes
@@ -1794,6 +1796,106 @@ drill_selftest_part_id_mismatch() {
     || { WHY="every part once with its K/N: exit $rc, ran [$(tr '\n' ' ' < "$d/ran" 2>/dev/null)]"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
   WHAT="片在测试头部声明：默认只跑 1/N 却没声明的测试，运行器拒绝（exit 2），不再把一片当整个测试跑绿；声明了就每片一个编号、各拿自己的 K/N"
+}
+
+# A workflow step's `run: |` text: wf_step <workflow file> <step name prefix>
+wf_step() {
+  python3 - "$BIN/../.github/workflows/$1" "$2" <<'PYEOF'
+import sys
+lines = open(sys.argv[1], encoding='utf-8').read().split('\n')
+i = next(n for n, l in enumerate(lines) if l.strip().startswith('- name: ' + sys.argv[2]))
+i = next(n for n in range(i, len(lines)) if lines[n].strip() == 'run: |')
+pad = len(lines[i]) - len(lines[i].lstrip()) + 2
+out = []
+for l in lines[i + 1:]:
+    if l.strip() and len(l) - len(l.lstrip()) < pad:
+        break
+    out.append(l[pad:])
+print('\n'.join(out))
+PYEOF
+}
+
+# ---- train-mirror-herd: a wide train's shards all fetch from the one cluster git
+# mirror at once (2026-12-01: 117 shard fetches, every one 780 s = 12 × a fetch
+# killed at 60 s, then GitHub anyway). The drill runs the shard step's OWN text
+# against a real bare repo on file://: the fetch is blobless (every commit and
+# tree, the old files on demand) and still exact for --changed <base>; a fetch that
+# hangs is given up ONCE, at its bound, never retried; a mirror only late (it
+# answers, without TRAIN_SHA yet) is asked again until it has it.
+drill_train_mirror_herd() {
+  CAP=60
+  local t0 d rc realgit sha base n
+  d=$(mktemp -d "${TMPDIR:-/tmp}/mherd.XXXXXX"); t0=$(now)
+  wf_step selftests-shards.yml "Fetch the commit from the cluster's git mirror" > "$d/step.sh" && [ -s "$d/step.sh" ] \
+    || { WHY="could not cut the mirror step out of selftests-shards.yml"; rm -rf "$d"; return 1; }
+  grep -q -- '--filter=blob:none' "$d/step.sh" \
+    || { WHY="the shards fetch the mirror's whole history, blobs and all (~100 MB a shard)"; rm -rf "$d"; return 1; }
+  realgit=$(command -v git)
+  ( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+    git init -q -b master "$d/src" && cd "$d/src" || exit 1
+    mkdir bin
+    for i in 1 2 3 4 5; do
+      printf 'v%s\n' "$i" > bin/x.sh; head -c 2000 /dev/urandom | od -An > "blob$i"
+      git add -A && git commit -qm "c$i" || exit 1
+      [ "$i" != 2 ] || git rev-parse HEAD > "$d/base"
+      [ "$i" != 4 ] || git rev-parse HEAD > "$d/older"
+    done
+    git rev-parse HEAD > "$d/sha"
+    git clone -q --bare "$d/src" "$d/mirror.git" && git -C "$d/mirror.git" config uploadpack.allowFilter true \
+      && git -C "$d/mirror.git" config uploadpack.allowAnySHA1InWant true
+  ) || { WHY="could not build the drill's mirror"; rm -rf "$d"; return 1; }
+  sha=$(cat "$d/sha"); base=$(cat "$d/base")
+  mkdir -p "$d/bin"
+  # git: every call logged; `fetch` hangs while $d/hang exists; after the first fetch
+  # of a late mirror, its master moves to TRAIN_SHA (the mirror caught up)
+  cat > "$d/bin/git" <<SH
+#!/bin/bash
+case " \$* " in *' fetch '*)
+  echo fetch >> "$d/calls"
+  [ ! -e "$d/hang" ] || exec /bin/sleep 30
+  "$realgit" "\$@"; rc=\$?
+  if [ -e "$d/late" ]; then rm -f "$d/late"; "$realgit" -C "$d/mirror.git" update-ref refs/heads/master "$sha"; fi
+  exit \$rc ;;
+esac
+exec "$realgit" "\$@"
+SH
+  printf '#!/bin/bash\nexit 0\n' > "$d/bin/sleep"
+  command -v timeout >/dev/null 2>&1 || printf '%s\n' '#!/bin/bash' '[ "$1" != -k ] || shift 2' 'exec perl -e '"'"'alarm shift; exec @ARGV or exit 127'"'"' "$@"' > "$d/bin/timeout"
+  chmod +x "$d/bin/"*
+  shard() {   # <fetch secs> <late secs> — one shard's step in a fresh workspace; sets rc
+    rm -rf "$d/ws"; mkdir "$d/ws"; : > "$d/calls"; : > "$d/out"
+    (cd "$d/ws" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null PATH="$d/bin:$PATH" \
+      MIRROR="file://$d/mirror.git" SHA="$sha" MIRROR_FETCH_SECS="$1" MIRROR_LATE_SECS="$2" GITHUB_OUTPUT="$d/out" \
+      GITHUB_SERVER_URL=https://github.invalid GITHUB_REPOSITORY=o/r bash "$d/step.sh" > "$d/log" 2>&1); rc=$?
+  }
+  # healthy: blobless, TRAIN_SHA checked out, the base's merge-base and its old files at hand
+  shard 90 60
+  [ "$rc" = 0 ] && grep -q '^ok=true$' "$d/out" && [ "$(git -C "$d/ws" rev-parse HEAD)" = "$sha" ] \
+    || { WHY="a healthy mirror: exit $rc, $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
+  n=$(git -C "$d/ws" rev-list --objects --missing=print --all 2>/dev/null | grep -c '^?')
+  [ "$n" -gt 0 ] || { WHY="the shard holds every old blob — the fetch was not blobless"; rm -rf "$d"; return 1; }
+  [ "$(git -C "$d/ws" merge-base "$base" HEAD)" = "$base" ] \
+    && [ "$(git -C "$d/ws" diff --no-renames --name-only "$base" HEAD | grep -c .)" = 4 ] \
+    && [ "$(git -C "$d/ws" show "$base:bin/x.sh")" = v2 ] \
+    || { WHY="a blobless shard cannot answer --changed <base> exactly (merge-base, diff, git show)"; rm -rf "$d"; return 1; }
+  # a mirror that hangs (the herd): ONE fetch, given up at its bound, the workspace left empty
+  : > "$d/hang"; shard 2 60; rm -f "$d/hang"
+  [ "$rc" != 0 ] && [ "$(grep -c fetch "$d/calls")" = 1 ] && ! grep -q ok=true "$d/out" \
+    && [ -z "$(ls -A "$d/ws")" ] && grep -q 'checking out from GitHub' "$d/log" \
+    || { WHY="a hung fetch: exit $rc after $(grep -c fetch "$d/calls") fetches (want 1, then GitHub), workspace [$(ls -A "$d/ws" | tr '\n' ' ')]"; rm -rf "$d"; return 1; }
+  # a late mirror: it answers without TRAIN_SHA, then has it — asked again, no GitHub
+  git -C "$d/mirror.git" update-ref refs/heads/master "$(cat "$d/older")"; : > "$d/late"
+  shard 90 60
+  [ "$rc" = 0 ] && [ "$(grep -c fetch "$d/calls")" = 2 ] && grep -q '^ok=true$' "$d/out" \
+    || { WHY="a late mirror: exit $rc, $(grep -c fetch "$d/calls") fetches: $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
+  # a mirror that never gets it: GitHub once MIRROR_LATE_SECS is up
+  git -C "$d/mirror.git" update-ref refs/heads/master "$(cat "$d/older")"
+  shard 90 0
+  [ "$rc" != 0 ] && grep -q "no ${sha:0:7} on its master" "$d/log" \
+    || { WHY="a mirror without TRAIN_SHA: exit $rc, $(tail -n 1 "$d/log")"; rm -rf "$d"; return 1; }
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="集群 git 镜像被整趟分片同时拉：每片只拉提交与树（blobless，--changed 照样精确，旧文件按需取），拉取卡住或失败只试一次、到时限立刻改走 GitHub，不再 12 次 × 60 s；镜像只是晚了几秒才再问，问到就用"
 }
 
 cred_run_drills "$0"

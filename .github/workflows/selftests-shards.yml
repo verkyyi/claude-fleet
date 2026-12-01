@@ -142,31 +142,51 @@ jobs:
     steps:
       - name: Fetch the commit from the cluster's git mirror
         # issue #3864: GitHub is far from the Shenzhen cluster; its mirror fetches
-        # GitHub every 5 s, now and then late. Not there within ~60 s (or no
-        # mirror) ⇒ the GitHub checkout below (~45 s from there), as anywhere else.
+        # GitHub every 5 s, now and then late. Not there (or no mirror) ⇒ the
+        # GitHub checkout below, as anywhere else.
+        # BREAK-IT train-mirror-herd: a train 14 shards wide sent 14 fresh FULL
+        # fetches (~100 MB each) at the one mirror pod at once; none finished
+        # inside `timeout 60`, each was killed and started over from nothing, 12
+        # times — 780 s on every shard of every wide train, then GitHub anyway.
+        # Now each shard fetches BLOBLESS (every commit and tree, so merge-base and
+        # --changed <base> are exact, but only TRAIN_SHA's files — ~28 MB; an older
+        # file, `git show <base>:<f>`, comes from the mirror when asked), and a
+        # fetch that fails or runs out its bound is NOT retried: the GitHub
+        # checkout at once. Only a mirror that answered without TRAIN_SHA (late)
+        # is asked again, incrementally, every 5 s up to MIRROR_LATE_SECS.
         id: mirror
         if: inputs.mirror != '' && inputs.sha != ''
         continue-on-error: true
         env:
           MIRROR: ${{ inputs.mirror }}
           SHA: ${{ inputs.sha }}
+          MIRROR_FETCH_SECS: '90'
+          MIRROR_LATE_SECS: '60'
         run: |
           set -u
-          t0=$(date +%s)
+          t0=$(date +%s); took() { echo "$(( $(date +%s) - t0 ))s"; }
+          give_up() {
+            echo "::warning::the cluster mirror ($MIRROR): $1 after $(took) — checking out from GitHub"
+            find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +   # actions/checkout wants it empty
+            exit 1
+          }
           git init -q . && git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" || exit 1
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            if timeout 60 git fetch -q --no-tags "$MIRROR" '+refs/heads/master:refs/remotes/origin/master' \
-               && git cat-file -e "$SHA^{commit}" 2>/dev/null; then
-              git checkout -q --detach "$SHA" || break
-              echo "ok=true" >> "$GITHUB_OUTPUT"
-              echo "fetched ${SHA:0:7} from the cluster mirror in $(( $(date +%s) - t0 ))s (try $i)"
-              exit 0
-            fi
+          n=0
+          while :; do
+            n=$((n + 1))
+            timeout "$MIRROR_FETCH_SECS" git fetch -q --no-tags --filter=blob:none "$MIRROR" \
+              '+refs/heads/master:refs/remotes/origin/master' \
+              || give_up "fetch $n failed or ran past ${MIRROR_FETCH_SECS}s (exit $?)"
+            # on the master it fetched — never `cat-file -e`, which in a partial clone
+            # would ask the mirror for the one commit by itself, unbounded
+            git rev-list origin/master 2>/dev/null | grep -qx "$SHA" && break
+            [ $(( $(date +%s) - t0 )) -lt "$MIRROR_LATE_SECS" ] || give_up "no ${SHA:0:7} on its master"
             sleep 5
           done
-          echo "::warning::the cluster mirror ($MIRROR) has no ${SHA:0:7} after $(( $(date +%s) - t0 ))s — checking out from GitHub"
-          rm -rf .git
-          exit 1
+          timeout "$MIRROR_FETCH_SECS" git checkout -q --detach "$SHA" \
+            || give_up "the checkout of ${SHA:0:7} (its files) failed or ran past ${MIRROR_FETCH_SECS}s"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+          echo "fetched ${SHA:0:7} from the cluster mirror in $(took) (blobless, fetch $n)"
 
       - uses: actions/checkout@v4
         if: steps.mirror.outputs.ok != 'true'
