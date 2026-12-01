@@ -153,7 +153,7 @@ var hubSettings = map[string]hubSetting{
 			}
 			return v, ""
 		}},
-	DoorAddressKey: {def: "", help: "the door's one address for everyone (A5SQ): host or host:port (default port 22022) — the phone page's default way in; \"\" = none",
+	DoorAddressKey: {def: "", help: "the door's one address for everyone (A5SQ): host or host:port (default port 22022) — the phone page's default way in; \"\" = none. A pod's jump goes to fleet.door_address.<door> instead when its door has one (door-geodns-wrong-cluster)",
 		check: func(_ *Server, v string) (string, string) {
 			v = strings.ToLower(strings.TrimSpace(v))
 			if v == "" {

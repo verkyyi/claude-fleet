@@ -253,6 +253,9 @@ func (s *Server) entryPublicPort(machine string, now time.Time) int {
 	if machine == "" {
 		return entryPort
 	}
+	if _, port, ok := s.podDoorAddress(machine, now); ok {
+		return port // its door's own address (fleet.door_address.<door>)
+	}
 	machine = s.entryAddrMachine(machine, now)
 	if reach, err := s.EntryReachable(machine, now); err == nil && len(reach) > 0 && reach[0].Port > 0 {
 		return reach[0].Port // IPv4 first: the A's port, else the AAAA's

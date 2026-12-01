@@ -2320,6 +2320,18 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			body.Value = v
+		case strings.HasPrefix(body.Key, DoorAddressPrefix):
+			// One door's own address (BREAK-IT door-geodns-wrong-cluster).
+			if d := body.Key[len(DoorAddressPrefix):]; !nodeNameRE.MatchString(d) || isUserPodName(d) {
+				httpError(w, http.StatusBadRequest, DoorAddressPrefix+"<door> names a door machine, not "+strconv.Quote(d))
+				return
+			}
+			v := strings.ToLower(strings.TrimSpace(body.Value))
+			if _, _, ok := doorAddress(v); v != "" && !ok {
+				httpError(w, http.StatusBadRequest, DoorAddressPrefix+"<door> is that door's own address from outside, a host name or address, optionally :port (door-b.example.com:22022), or \"\" for none")
+				return
+			}
+			body.Value = v
 		case strings.HasPrefix(body.Key, CredPodProvidersPrefix) && clusterNameRE.MatchString(body.Key[len(CredPodProvidersPrefix):]):
 			// One cluster's pod providers (task J7BN), over fleet.cred_pod_providers.
 			if strings.TrimSpace(body.Value) != "" {
@@ -2350,7 +2362,7 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		default:
-			httpError(w, http.StatusBadRequest, "only fleet.node_cap.<machine>, "+SvcLoginsKey+", "+SvcPerLoginKey+", "+NodeUserCapPrefix+"<machine>, "+SpareMaxPrefix+"<cluster>, "+ClusterRegionPrefix+"<cluster>, "+DoorClusterPrefix+"<door>, "+CredPodProvidersPrefix+"<cluster>, "+NodeLoginPrefix+"<machine>, "+NodeMaintenancePrefix+"<machine>, "+NodeTrustPrefix+"<machine>, "+NodeRelayPrefix+"<machine> (\"\" only), "+ClientDefaultsPrefix+"<KEY>, "+PersonBudgetPrefix+"<principal>, "+OrgBudgetPrefix+"<org>, "+MemberLimitsPrefix+"<principal>, "+SvcBudgetPrefix+"<svc>, "+SvcTenantBudgetPrefix+"<svc>[.<tenant>], fleet.svc.<svc>.tenants, fleet.svc.<svc>.yield_pct, "+ComputeAutoKey+", "+userSettingPrefix+"<id>"+machineLoginSuffix+" and "+strings.Join(hubSettingKeys(), ", ")+" are settable")
+			httpError(w, http.StatusBadRequest, "only fleet.node_cap.<machine>, "+SvcLoginsKey+", "+SvcPerLoginKey+", "+NodeUserCapPrefix+"<machine>, "+SpareMaxPrefix+"<cluster>, "+ClusterRegionPrefix+"<cluster>, "+DoorClusterPrefix+"<door>, "+DoorAddressPrefix+"<door>, "+CredPodProvidersPrefix+"<cluster>, "+NodeLoginPrefix+"<machine>, "+NodeMaintenancePrefix+"<machine>, "+NodeTrustPrefix+"<machine>, "+NodeRelayPrefix+"<machine> (\"\" only), "+ClientDefaultsPrefix+"<KEY>, "+PersonBudgetPrefix+"<principal>, "+OrgBudgetPrefix+"<org>, "+MemberLimitsPrefix+"<principal>, "+SvcBudgetPrefix+"<svc>, "+SvcTenantBudgetPrefix+"<svc>[.<tenant>], fleet.svc.<svc>.tenants, fleet.svc.<svc>.yield_pct, "+ComputeAutoKey+", "+userSettingPrefix+"<id>"+machineLoginSuffix+" and "+strings.Join(hubSettingKeys(), ", ")+" are settable")
 			return
 		}
 		now := time.Now()
