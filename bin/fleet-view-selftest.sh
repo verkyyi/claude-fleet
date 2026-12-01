@@ -138,9 +138,14 @@ W2=$(ti new-window -d -P -F '#{window_id}' -t fl -n beta "sh -c 'echo BETA; exec
 W0=$(ti display-message -p -t 'fl:orch' '#{window_id}')
 ti set-option -w -t "$W0" @fleet_role orchestrator; ti set-option -w -t "$W1" @fleet_id f1; ti set-option -w -t "$W2" @fleet_id f2
 UU=11111111-2222-3333-4444-555555555555; MU=22222222-3333-4444-5555-666666666666; OU=99999999-8888-7777-6666-555555555555
-# the hub round's fleet → login map (fleet_id + os_user): mac-a's fleet is yours,
-# nodeA's other fleet another login — a far window never guesses (peer-window-other-login)
+# the hub round's fleet → login map (fleet_id + os_user) — routing only
 printf '%s\t%s\n%s\t%s\n' "$OU" other "$MU" "$ME" > "$W/g/fleet_logins"
+# the hub's account table (its last answer on disk): your login on mac-a is yours,
+# and nodeA holds another login of yours beside this one — a far window never
+# guesses (peer-window-other-login, peer-login-not-from-accounts)
+mkdir -p "$W/conf/peerlink"; chmod 700 "$W/conf/peerlink"
+printf '{"ts":0,"peers":[],"accounts":[{"hostname":"mac-a","login":"%s"},{"hostname":"nodeA","login":"%s"},{"hostname":"nodeA","login":"other"}]}\n' \
+  "$ME" "$ME" > "$W/conf/peerlink/peers.json"
 row() { local IFS="$US"; printf '%s\n' "$*"; }
 {
   row hdr verkyyi/claude-fleet '' 'claude-fleet (4)' ' '
@@ -369,7 +374,7 @@ fv.dash_global = lambda: g
 fv.view_row = lambda vid: {}
 fv.view_fleet = lambda vid, row=None: "fl"
 fv.here_label = lambda row: "mac-a"
-fv.fleet_logins = lambda: {"UU": "carol"}
+fv.person_login = lambda m, here=None, doc=None: "carol"   # the account table's answer
 fv.windows = lambda fleet: {"@3": ("f3", "orchestrator", 0)}   # the holder here, too
 fv.produce = lambda fleet, **kw: ""
 assert fv.entries("v1") == [], fv.entries("v1")
@@ -415,7 +420,7 @@ def body(repos):
 fv.view_row = lambda vid: {}
 fv.view_fleet = lambda vid, row=None: "fl"
 fv.here_label = lambda row: "nodeA"
-fv.fleet_logins = lambda: {"MU": "carol"}
+fv.person_login = lambda m, here=None, doc=None: "carol"   # the account table's answer
 fv.windows = lambda fleet: {"@5": ("", "worker", now - 600), "@6": ("", "worker", now - 3 * 86400), "@9": ("", "worker", now - 60)}
 os.environ["FLEET_UI_LANG"] = "zh"
 fv.gone_text = lambda fleet: ""
@@ -524,7 +529,7 @@ open_rows = "\n".join([
 fv.view_row = lambda vid: {}
 fv.view_fleet = lambda vid, row=None: "fl"
 fv.here_label = lambda row: "nodeA"
-fv.fleet_logins = lambda: {}
+fv.person_login = lambda m, here=None, doc=None: ""
 fv.windows = lambda fleet: {"@9": ("", "worker", int(time.time()) - 3 * 86400)}   # merged days ago: 已结束
 fv.produce = lambda fleet, **kw: open_rows
 fv.gone_text = lambda fleet: gone
@@ -650,7 +655,7 @@ open_rows = "\n".join([
 fv.view_row = lambda vid: {}
 fv.view_fleet = lambda vid, row=None: "fl"
 fv.here_label = lambda row: "nodeA"
-fv.fleet_logins = lambda: {}
+fv.person_login = lambda m, here=None, doc=None: ""
 fv.windows = lambda fleet: {}
 fv.produce = lambda fleet, **kw: open_rows
 fv.gone_text = lambda fleet: gone

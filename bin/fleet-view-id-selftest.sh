@@ -132,7 +132,7 @@ STATES = {"@1": "idle", "@2": "working", "@3": "idle", "@4": "idle", "@5": "idle
 fv.view_row = lambda vid: {}
 fv.view_fleet = lambda vid, row=None: "fl"
 fv.here_label = lambda row: "nodeA"
-fv.fleet_logins = lambda: {"MU": "carol"}
+fv.person_login = lambda m, here=None, doc=None: "carol"   # the account table's answer
 fv.hub_view_request = lambda f: None
 fv.hub_fresh = lambda f: None
 fv.gone_text = lambda fleet: "x"
@@ -389,7 +389,7 @@ def full(*f, task="", agent="claude", repo="o/claude-fleet"):
     f = list(f) + [""] * (20 - len(f))
     return US.join(f + ["", task, agent, repo])
 for k, v in dict(view_row=lambda vid: {}, view_fleet=lambda vid, row=None: "fl", here_label=lambda row: "nodeA",
-                 fleet_logins=lambda: {}, hub_view_request=lambda f: None, hub_fresh=lambda f: None,
+                 person_login=lambda m, here=None, doc=None: "", hub_view_request=lambda f: None, hub_fresh=lambda f: None,
                  gone_text=lambda fleet: "", gone_rows=lambda text, _now=None: []).items():
     setattr(fv, k, v)
 def read(wins):

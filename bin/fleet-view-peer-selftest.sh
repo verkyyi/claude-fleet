@@ -21,11 +21,16 @@
 #                 FLEET_VIEW_PEER_SLACK_MS (default 150 — the target is 50, an idle
 #                 box's reading; a shared CI runner gets the slack); a switch
 #                 across clears no whole screen on the client
-#   D. login    — whose login a far window dials (BREAK-IT peer-window-other-login):
-#                 the rig's same login byte for byte (`@far1`, far1@you); a sandbox
-#                 home whose login is not yours on mac-a — the hub's map (2alice),
-#                 else the peer list's one login there, else no window and a line
-#                 saying why, never the home's own login as a guess
+#   D. login    — whose login a far window dials (BREAK-IT peer-window-other-login,
+#                 peer-login-not-from-accounts): the rig's same login byte for byte
+#                 (`@far1`, far1@you); a sandbox home whose login is not yours on
+#                 mac-a — the hub's ACCOUNT TABLE (peers.json `accounts`, 2alice) even
+#                 when the session row / fleet_logins / the go's meta say fleetu9 and
+#                 no live node of mac-a is listed; two logins there or nothing known ⇒
+#                 no window and a line saying why, never the home's own login; the
+#                 hub down ⇒ its last answer on disk, whatever its age; a new account
+#                 read on the next call, no restart; a hub older than `accounts` ⇒ its
+#                 peer list's one login there (compat-1v)
 # The line dying under a window and a 看台 reaped with its windows still open are
 # docs/dev/BREAK-IT.md rows, drilled on the same rig by
 # bin/fleet-break-it-peerlink-selftest.sh (peer-window-ssh-killed / -left-behind).
@@ -144,7 +149,7 @@ PY
 [ "$D0" = "far1@$PR_ME far1@$PR_ME far2@$PR_ME" ] && st_count || st_miss "D0: same login: [$D0]"
 [ "$(pr_t home display-message -p -t "$P1" '#{window_name}')" = "@far1" ] && st_count \
   || st_miss "D0: same login: the window is not the bare @far1: $(pr_t home display-message -p -t "$P1" '#{window_name}')"
-# D1..D4 a sandbox home whose login is not yours on mac-a (no tmux: the go's far half
+# D1..D6 a sandbox home whose login is not yours on mac-a (no tmux: the go's far half
 # with tmux and the toast recorded)
 DW="$PR_WORK/d"; mkdir -p "$DW/t/.claude-dash/global" "$DW/conf/peerlink"
 DU=5e5e5e5e-0000-4000-8000-000000000005
@@ -162,31 +167,54 @@ v, p = load("fleet_view", "fleet_view.py"), load("fleet_peerlink", "fleet-peerli
 calls, said = [], []
 v.tm = lambda *a, **k: (calls.append(a), (1, ""))[1]
 v.toast = lambda client, text, *a, **k: said.append(text)
-fw = "%s@%s" % v.far_where(sys.argv[2], {}, "fleet")
+meta = {"login": "fleetu9"}   # the list row's word (a session row's os_user): never the answer
+fw = "%s@%s" % v.far_where(sys.argv[2], meta, "fleet")
 want = " ".join("%s@%s" % t for t in sorted(p.wanted_targets()))
-method, rc = v.go_far("v1", "fleet", "fleet@view-v1", sys.argv[2], {}, "")[:2]
+method, rc = v.go_far("v1", "fleet", "fleet@view-v1", sys.argv[2], meta, "")[:2]
 panes = ",".join(a[-1].split(" pane ", 1)[-1] for a in calls if a[:1] == ("new-window",))
 print("%s | %s | %s %s | %s | %s" % (fw, want, method, rc, panes or "-", " / ".join(said)))
 PY
 }
 G_D="$DW/t/.claude-dash/global"
-# D1 the hub's map names 2alice for that fleet: the window and the link are mac-a@2alice
-printf '%s\t2alice\n' "$DU" > "$G_D/fleet_logins"
+# D1 the session row says fleetu9 (fleet_logins, the go's meta), the account table
+#    says 2alice and no live node of mac-a is on the peer list: 2alice everywhere
+printf '%s\tfleetu9\n' "$DU" > "$G_D/fleet_logins"
+printf '{"ts":%s,"peers":[],"accounts":[{"hostname":"home","login":"%s"},{"hostname":"mac-a.local","login":"2alice"}]}\n' \
+  "$(date +%s)" "$PR_ME" > "$DW/conf/peerlink/peers.json"
 out=$(d_ask)
-case "$out" in "mac-a@2alice | mac-a@2alice | far-none 3 | mac-a 2alice v1 | "*) st_count ;; *) st_miss "D1: home login ≠ far login: [$out]" ;; esac
-# D2 no map line, the hub's peer list shows ONE login of yours there: that one
-: > "$G_D/fleet_logins"
-printf '{"peers":[{"hostname":"mac-a.local","login":"2alice","routes":[]}]}\n' > "$DW/conf/peerlink/peers.json"
+case "$out" in "mac-a@2alice | mac-a@2alice | far-none 3 | mac-a 2alice v1 | "*) st_count ;; *) st_miss "D1: account ≠ session row: [$out]" ;; esac
+case "$out" in *fleetu9*) st_miss "D1: the session row's login was used: [$out]" ;; *) st_count ;; esac
+# D2 the hub down: its last answer on disk, a day old, still answers — never a guess
+printf '{"ts":%s,"peers":[],"accounts":[{"hostname":"mac-a","login":"2alice"}]}\n' \
+  "$(( $(date +%s) - 86400 ))" > "$DW/conf/peerlink/peers.json"
 out=$(d_ask)
-case "$out" in "mac-a@2alice | mac-a@2alice | "*) st_count ;; *) st_miss "D2: the peer list's one login: [$out]" ;; esac
-# D3 no map line, two logins there: never a guess — no window, no link, a line that says why
-printf '{"peers":[{"hostname":"mac-a","login":"2alice"},{"hostname":"mac-a","login":"fleetu9"}]}\n' > "$DW/conf/peerlink/peers.json"
+case "$out" in "mac-a@2alice | mac-a@2alice | "*) st_count ;; *) st_miss "D2: the last good copy: [$out]" ;; esac
+# D3 two logins of yours there in the table: never a guess — no window, no link, a line
+printf '{"peers":[],"accounts":[{"hostname":"mac-a","login":"2alice"},{"hostname":"mac-a.local","login":"fleetu9"}]}\n' > "$DW/conf/peerlink/peers.json"
 out=$(d_ask)
 case "$out" in "mac-a@ |  | far-none 3 | - | Your login on mac-a is not known yet"*) st_count ;; *) st_miss "D3: two logins there: [$out]" ;; esac
-# D4 nothing known at all (no map line, no peer list): the same refusal, never `id -un`
+# D4 nothing known at all (the hub never answered here): the same refusal, never `id -un`
 rm -f "$DW/conf/peerlink/peers.json"
 out=$(d_ask)
 case "$out" in "mac-a@ |  | far-none 3 | - | "*) st_count ;; *) st_miss "D4: nothing known: [$out]" ;; esac
-case "$out" in *"@$PR_ME"*) st_miss "D4: guessed the home's login: [$out]" ;; *) st_count ;; esac
+case "$out" in *"@$PR_ME"*|*fleetu9*) st_miss "D4: guessed a login: [$out]" ;; *) st_count ;; esac
+# D5 freshness: the keeper rewrites peers.json on its next ask (every
+#    FLEET_PEERLINK_PEERS_SECS, 60 s) — an account assigned since is read on the
+#    very next call of the SAME process, nothing restarted
+D5=$(env -u FLEET_C -u FLEET_STATUS_G TMPDIR="$DW/t" FLEET_CONF_DIR="$DW/conf" FLEET_PEERLINK_HOME=home \
+  python3 - "$BIN" "$DU/issue-3" "$DW/conf/peerlink/peers.json" <<'PY'
+import importlib.util, json, sys
+s = importlib.util.spec_from_file_location("fleet_view", sys.argv[1] + "/fleet_view.py"); v = importlib.util.module_from_spec(s)
+sys.path.insert(0, sys.argv[1]); s.loader.exec_module(v)
+before = "%s@%s" % v.far_where(sys.argv[2], {}, "fleet")
+json.dump({"ts": 1, "peers": [], "accounts": [{"hostname": "mac-a", "login": "2alice"}]}, open(sys.argv[3], "w"))
+print(before, "%s@%s" % v.far_where(sys.argv[2], {}, "fleet"))
+PY
+)
+[ "$D5" = "mac-a@ mac-a@2alice" ] && st_count || st_miss "D5: a new account is not read on the next call: [$D5]"
+# D6 compat-1v: a hub older than `accounts` — its peer list's ONE login there
+printf '{"peers":[{"hostname":"mac-a","login":"2alice","routes":[]}]}\n' > "$DW/conf/peerlink/peers.json"
+out=$(d_ask)
+case "$out" in "mac-a@2alice | mac-a@2alice | "*) st_count ;; *) st_miss "D6: an older hub's peer list: [$out]" ;; esac
 
 st_done

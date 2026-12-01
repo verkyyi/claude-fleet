@@ -123,7 +123,7 @@ class StateTests(unittest.TestCase):
                                                         "@3": ("b", "worker", 0), "@4": ("c", "panel", 0)}), \
                 patch.object(v, "produce", return_value=source), patch.object(v, "names_raw", return_value={}), \
                 patch.object(v, "fleet_only_slug", return_value=""), patch.object(v, "gone_text", return_value=""), \
-                patch.object(v, "fleet_logins", return_value={}), patch.object(v, "conf_word", return_value=""), \
+                patch.object(v, "person_login", return_value=""), patch.object(v, "conf_word", return_value=""), \
                 patch.object(v, "hub_age", return_value=None):
             entries = v.entries("test", hub=False)
         self.assertEqual([e["target"] for e in entries if e["kind"] == "sess"], ["@1", "@2", "@3"])

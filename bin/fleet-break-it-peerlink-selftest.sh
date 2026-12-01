@@ -46,10 +46,15 @@
 #                          看台's window onto another machine dies with its link
 #   peer-window-left-behind bin/fleet-remote-view.sh rv_peer_sweep (C4): a 看台 reaped
 #                          while its windows onto other machines still run
-#   peer-window-other-login bin/fleet-peerlink.py far_login + fleet-hub-sessions.sh's
-#                          fleet → login map: your login on the far machine is not
-#                          the home's (and starts with a digit) — its window and link
-#                          dial THAT login, never the home's as a guess
+#   peer-window-other-login bin/fleet-peerlink.py person_login (the hub's account
+#                          table): your login on the far machine is not the home's
+#                          (and starts with a digit) — its window and link dial THAT
+#                          login, never the home's as a guess
+#   peer-login-not-from-accounts bin/fleet-peerlink.py person_login + fleet_view.far_where:
+#                          the hub's session row names another os_user for the machine
+#                          than the person's account there, and no live node of it is
+#                          on the peer list — the window and the link follow the
+#                          account table, never the session row
 #
 # No network and no sshd: bin/fleet-peerlink-fake-ssh.py plays ssh (a master is a
 # process serving its -S socket), a shell script plays fleet-peer-cert.sh (its
@@ -75,6 +80,7 @@ pl_box() {
   : > "$B/t/.claude-dash/global/fleet_logins"
   printf '#me%shome\n' "$US" > "$B/t/.claude-dash/global/remote_fleet"
   for t in "$@"; do pl_row "$t"; done
+  pl_accounts "$@"
   cat > "$B/cert.sh" <<EOF
 #!/bin/bash
 [ -f "$B/hubdown" ] && { echo 'fleet-peer-cert: the hub could not be reached (https://hub.example)' >&2; exit 1; }
@@ -90,13 +96,47 @@ EOF
     FLEET_PEERLINK_PEERS_CMD="$B/peers.sh"
   unset FLEET_C
 }
-# pl_row <machine:login> — one session of yours there (its fleet UUID → that login)
+# acct_add <peers.json> <machine> <login> — the person's account there, added to the
+# hub's last answer as kept on disk (a session shows up only where an account is)
+acct_add() {
+  mkdir -p "${1%/*}"; chmod 700 "${1%/*}"
+  python3 - "$@" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    d = {"ts": 0, "peers": []}
+acc = d.setdefault("accounts", [])
+a = {"hostname": sys.argv[2], "login": sys.argv[3]}
+if a not in acc:
+    acc.append(a)
+json.dump(d, open(sys.argv[1], "w"))
+PY
+}
+# pl_row <machine:login> — one session of yours there (its fleet UUID → that login,
+# the session row's os_user: a routing map, never what picks the login)
 pl_row() {
   local m="${1%%:*}" l="${1#*:}" u
   u="U$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
   printf '%s\t%s\n' "$u" "$l" >> "$B/t/.claude-dash/global/fleet_logins"
+  [ -f "$B/conf/peerlink/peers.json" ] && acct_add "$B/conf/peerlink/peers.json" "$m" "$l"
   printf 'wid:%s/f1%s%s%sonline%s1%so/r%sworking%sclaude%sn%s%s%s0\n' "$u" "$US" "$m" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" \
     >> "$B/t/.claude-dash/global/remote_fleet"
+}
+# pl_accounts <machine:login>… — the hub's account table for this person (its last
+# answer as kept on disk, peerlink/peers.json `accounts`: what person_login reads),
+# this home's own login included; a drill whose hub answers rewrites it
+pl_accounts() {
+  mkdir -p "$B/conf/peerlink"; chmod 700 "$B/conf/peerlink"
+  python3 - "$B/conf/peerlink/peers.json" "$(id -un)" "$@" <<'PY'
+import json, sys
+acc = [{"hostname": "home", "login": sys.argv[2]}]
+for a in sys.argv[3:]:
+    m, _, l = a.partition(":")
+    if l and {"hostname": m, "login": l} not in acc:
+        acc.append({"hostname": m, "login": l})
+json.dump({"ts": 0, "peers": [], "accounts": acc}, open(sys.argv[1], "w"))
+PY
 }
 pl_start() { python3 "$PL" run 2>>"$B/run.err" & KP=$!; printf '%s\n' "$KP" >> "$WORK/cred-pids"; }
 pl_stop() {
@@ -580,13 +620,17 @@ SHIM
   chmod +x "$B/bin/curl"
   # the hub's peers list knows both logins of the person on mac-a … this home's
   # own name there is NOT one of them
-  printf '{"peers":[{"hostname":"mac-a","login":"%s","routes":[]}]}\n' "${far}" > "$B/peers.json"
+  printf '{"peers":[{"hostname":"mac-a","login":"%s","routes":[]}],"accounts":[{"hostname":"home","login":"%s"},{"hostname":"mac-a","login":"%s"}]}\n' \
+    "${far}" "${me}" "${far}" > "$B/peers.json"
   # one round of the hub's session table, as the home's loop runs it (node token)
   ( PATH="$B/bin:$PATH" HOME="$B/home" FLEET_SKIP_GLOBAL_CONF=1 CCQUOTA_FLEET=1 CCQUOTA_HUB_URL=http://hub.test \
       ol_cap 30 bash "$BIN/fleet-hub-sessions.sh" --refresh ) >/dev/null 2>"$B/hubs.err" \
     || { WHY="the hub round failed: $(tail -3 "$B/hubs.err" | tr '\n' ' ')"; return 1; }
   grep -q "^wid:$u/issue-3$US" "$B/t/.claude-dash/global/remote_$s" 2>/dev/null \
     || { WHY="the round wrote no row for mac-a: $(cat "$B/t/.claude-dash/global/remote_$s" 2>&1 | tr '\n' ' ')"; return 1; }
+  t0=$(now); pl_start
+  until_ok 8 pl_up "mac-a@${far}" || { WHY="mac-a@${far} never came up: $(python3 "$PL" status | tr '\n' ' ')"; pl_stop; return 1; }
+  SECS=$(since "$t0")
   # the 看台's go to that session: which login does its window dial?
   got=$(ol_cap 10 python3 - "$BIN" "$u/issue-3" "$s" <<'PY'
 import importlib.util, sys
@@ -595,16 +639,66 @@ m = importlib.util.module_from_spec(sp); sys.path.insert(0, sys.argv[1]); sp.loa
 print("%s@%s" % m.far_where(sys.argv[2], {}, sys.argv[3]))
 PY
 )
-  [ "$got" = "mac-a@${far}" ] || { WHY="the go's window would dial [$got], not mac-a@${far} (the home's own login is a guess)"; return 1; }
-  t0=$(now); pl_start
-  until_ok 8 pl_up "mac-a@${far}" || { WHY="mac-a@${far} never came up: $(python3 "$PL" status | tr '\n' ' ')"; pl_stop; return 1; }
-  SECS=$(since "$t0")
+  [ "$got" = "mac-a@${far}" ] || { WHY="the go's window would dial [$got], not mac-a@${far} (the home's own login is a guess)"; pl_stop; return 1; }
   sleep 1
   awk -v l="${me}" '$1 == "master" && $2 == "mac-a" && $3 == l' "$B/fs/log" | grep -q . \
     && { WHY="a master to mac-a was dialled as this home's login ${me}"; pl_stop; return 1; }
   pl_link "mac-a@${me}" 'True' >/dev/null && { WHY="a link mac-a@${me} is held beside mac-a@${far}"; pl_stop; return 1; }
   pl_stop
-  WHAT="你在 mac-a 上的登录（${far}，数字开头）和家里的不同：入口这一轮的 fleet → 登录表照实记下 ${far}，看台去那台的窗口、常开连接都按 mac-a@${far}，不拿家里的 ${me} 去猜"
+  WHAT="你在 mac-a 上的登录（${far}，数字开头）和家里的不同：入口的账户表记着 ${far}，看台去那台的窗口、常开连接都按 mac-a@${far}，不拿家里的 ${me} 去猜"
+}
+
+drill_peer_login_not_from_accounts() {
+  CAP=8   # the keeper's first ask of the hub + one beat to open the link
+  local t0 s=fleet u=6f6f6f6f-0000-4000-8000-000000000006 me got
+  me=$(id -un)
+  # the session table's row for mac-a says os_user fleetu9 (another login's word,
+  # or a stale one) — the hub's ACCOUNT TABLE says this person's login on mac-a is
+  # 2alice; mac-a's node is not on the live peer list (no heartbeat right now)
+  pl_box na
+  mkdir -p "$B/conf/fleets/$s" "$B/home" "$B/bin"
+  printf 'FLEET_REPO=acme/app\nFLEET_MAIN=%s/main\n' "$B" > "$B/conf/fleets/$s/conf"
+  printf 'CCQUOTA_TOKEN=node-tok\n' > "$B/conf/node.env"
+  cat > "$B/sessions.json" <<EOF
+{"sessions": [
+ {"worker_id": "$u/issue-4", "fleet_id": "$u", "machine_name": "mac-a", "os_user": "fleetu9", "availability": "online",
+  "worker": {"issue": 4, "repo": "acme/app", "state": "working", "agent": "claude", "name": "older", "needs": ""}}],
+ "nodes": [{"machine_name": "mac-a", "availability": "online", "sessions": 1}]}
+EOF
+  cat > "$B/bin/curl" <<SHIM
+#!/bin/sh
+out=''
+while [ \$# -gt 0 ]; do [ "\$1" = -o ] && { out=\$2; shift; }; shift; done
+[ -n "\$out" ] && cat '$B/sessions.json' > "\$out"
+printf 200
+SHIM
+  chmod +x "$B/bin/curl"
+  printf '{"hostname":"home","login":"%s","peers":[],"accounts":[{"hostname":"home","login":"%s"},{"hostname":"mac-a","login":"2alice"}]}\n' \
+    "$me" "$me" > "$B/peers.json"
+  ( PATH="$B/bin:$PATH" HOME="$B/home" FLEET_SKIP_GLOBAL_CONF=1 CCQUOTA_FLEET=1 CCQUOTA_HUB_URL=http://hub.test \
+      ol_cap 30 bash "$BIN/fleet-hub-sessions.sh" --refresh ) >/dev/null 2>"$B/hubs.err" \
+    || { WHY="the hub round failed: $(tail -3 "$B/hubs.err" | tr '\n' ' ')"; return 1; }
+  grep -q "^wid:$u/issue-4$US" "$B/t/.claude-dash/global/remote_$s" 2>/dev/null \
+    || { WHY="the round wrote no row for mac-a"; return 1; }
+  t0=$(now); pl_start
+  until_ok 8 pl_up "mac-a@2alice" \
+    || { WHY="mac-a@2alice (the account) never came up: $(python3 "$PL" status | tr '\n' ' ') · $(tail -2 "$B/run.err" | tr '\n' ' ')"; pl_stop; return 1; }
+  SECS=$(since "$t0")
+  # the 看台's go to that session: which login does its window dial?
+  got=$(ol_cap 10 python3 - "$BIN" "$u/issue-4" "$s" <<'PY2'
+import importlib.util, sys
+sp = importlib.util.spec_from_file_location("fleet_view", sys.argv[1] + "/fleet_view.py")
+m = importlib.util.module_from_spec(sp); sys.path.insert(0, sys.argv[1]); sp.loader.exec_module(m)
+print("%s@%s" % m.far_where(sys.argv[2], {"machine": "mac-a", "login": "fleetu9"}, sys.argv[3]))
+PY2
+)
+  [ "$got" = "mac-a@2alice" ] || { WHY="the go's window would dial [$got], not mac-a@2alice (the account table's)"; pl_stop; return 1; }
+  sleep 1
+  awk '$1 == "master" && $2 == "mac-a" && $3 != "2alice"' "$B/fs/log" | grep -q . \
+    && { WHY="mac-a was dialled as a session row's login: $(awk '$1 == "master" && $2 == "mac-a"' "$B/fs/log" | tr '\n' ' ')"; pl_stop; return 1; }
+  pl_link "mac-a@fleetu9" 'True' >/dev/null && { WHY="a link mac-a@fleetu9 (the session row's os_user) is held"; pl_stop; return 1; }
+  pl_stop
+  WHAT="会话行说 mac-a 上是 fleetu9、账户表说你在 mac-a 上是 2alice（那台此刻不在对端名单）：看台的窗口、常开连接都按账户表的 mac-a@2alice，会话行的 os_user 不参与选登录"
 }
 
 drill_peerlink_dials_client() {

@@ -1232,7 +1232,10 @@ for lb in sorted(nodes):
 # on one machine, and a row opens over ssh AS ITS fleet's login. Every session's
 # fleet_id + os_user goes into the client's fleet → login map (fleet_fleet_login
 # in fleet-lib.sh owns the format: `<fleet UUID>\t<login>`, the last line wins),
-# rewritten whole so it never grows past the fleets the hub shows. A login may
+# rewritten whole so it never grows past the fleets the hub shows. ROUTING only
+# (which fleet a (machine, login) is): no peer / view road reads it to choose a
+# login — that is the hub's account table (fleet-peerlink.py person_login,
+# BREAK-IT peer-login-not-from-accounts). A login may
 # start with a digit (a Mac short name may: `2alice`) — dropping it left the
 # client guessing its OWN login for that machine (BREAK-IT peer-window-other-login).
 def write_logins():

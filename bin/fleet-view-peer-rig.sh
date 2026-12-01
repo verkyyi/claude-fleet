@@ -101,7 +101,12 @@ EOF
       printf 'wid:%s%s%s%sonline%s1%sacme/app%sworking%sclaude%sn%s%s%s0\n' "$1" "$PR_US" "$2" "$PR_US" "$PR_US" "$PR_US" "$PR_US" "$PR_US" "$PR_US" "$PR_US" "$PR_US" "$PR_US"
     done
   } > "$g/remote_$PR_HS"
-  printf '%s\t%s\n%s\t%s\n' "$PR_U_far1" "$PR_ME" "$PR_U_far2" "$PR_ME" > "$g/fleet_logins"
+  printf '%s\t%s\n%s\t%s\n' "$PR_U_far1" "$PR_ME" "$PR_U_far2" "$PR_ME" > "$g/fleet_logins"   # routing only
+  # the hub's account table (its last answer as kept on disk — fleet-peerlink.py
+  # person_login reads it): your login on each machine, the same one here
+  mkdir -p "$PR_WORK/m/home/conf/peerlink"; chmod 700 "$PR_WORK/m/home/conf/peerlink"
+  printf '{"ts":0,"peers":[],"accounts":[{"hostname":"home","login":"%s"},{"hostname":"far1","login":"%s"},{"hostname":"far2","login":"%s"}]}\n' \
+    "$PR_ME" "$PR_ME" "$PR_ME" > "$PR_WORK/m/home/conf/peerlink/peers.json"
   # the keeper (C5)
   # straight through env (exec), so $! IS the keeper — pr_in in the background
   # would be a subshell, and killing it would leave the keeper running

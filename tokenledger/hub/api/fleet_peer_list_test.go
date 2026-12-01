@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -84,5 +85,56 @@ func TestNodePeersSkipsClient(t *testing.T) {
 	// The client itself still sees the hosting machine.
 	if st, got, raw := peersGet(t, h, n["verk5"].token); st != 200 || len(got.Peers) != 1 || got.Peers[0].Hostname != "mac-e-mac-c" {
 		t.Fatalf("frank@mac-e (client): HTTP %d %+v %s; want frank on mac-e-mac-c", st, got.Peers, raw)
+	}
+}
+
+func acctSet(as []PeerAccount) string {
+	out := []string{}
+	for _, a := range as {
+		out = append(out, a.Hostname+"="+a.Login)
+	}
+	return strings.Join(out, " ")
+}
+
+// BREAK-IT peer-login-not-from-accounts: "this person's login on machine M"
+// is the hub's account table — every active row of the person, the caller's
+// own machine included, a machine with no node and no session too, read fresh
+// on every ask (an account assigned now is in the next answer, no restart).
+func TestNodePeersAccountsAreTheAccountTable(t *testing.T) {
+	h, _, n := peerHarness(t)
+
+	st, got, raw := peersGet(t, h, n["alice5"].token)
+	if st != 200 || acctSet(got.Accounts) != "mac-e=alice mac-e-mac-c=alice" {
+		t.Fatalf("alice@mac-e accounts: HTTP %d %+v %s; want both of alice's rows, her own machine too", st, got.Accounts, raw)
+	}
+	if got.Accounts[1].Alias != "mac-c" {
+		t.Fatalf("mac-e-mac-c's alias %q; want mac-c", got.Accounts[1].Alias)
+	}
+	// a new account for alice on a machine with no node and no session: in the
+	// very next answer
+	if code := operatorPost(t, h, FleetAccountRequest{Action: "adopt", PrincipalID: pAlice, Hostname: "pod-a", Login: "alice"}); code != 200 {
+		t.Fatalf("adopt alice on pod-a: HTTP %d", code)
+	}
+	if _, got, raw := peersGet(t, h, n["alice4"].token); acctSet(got.Accounts) != "mac-e=alice mac-e-mac-c=alice pod-a=alice" {
+		t.Fatalf("after the adopt: %+v %s; want pod-a=alice listed at once", got.Accounts, raw)
+	}
+	// the peers list (live nodes) is unchanged by it: no node on pod-a
+	if _, got, _ := peersGet(t, h, n["alice4"].token); len(got.Peers) != 1 || got.Peers[0].Hostname != "mac-e" {
+		t.Fatalf("peers %+v; want mac-e only", got.Peers)
+	}
+	// Bob: his one row; never alice's or frank's
+	if _, got, raw := peersGet(t, h, n["bob4"].token); acctSet(got.Accounts) != "mac-e-mac-c=bob" {
+		t.Fatalf("bob accounts %+v %s", got.Accounts, raw)
+	}
+	// frank (no person owns it): the same name on every active node no person owns
+	if _, got, raw := peersGet(t, h, n["verk4"].token); acctSet(got.Accounts) != "mac-e=frank mac-e-mac-c=frank" {
+		t.Fatalf("frank accounts %+v %s", got.Accounts, raw)
+	}
+	// an account on its way out (no longer active) leaves the answer
+	if code := operatorPost(t, h, FleetAccountRequest{Action: "remove", PrincipalID: pAlice, Hostname: "pod-a", Delete: true}); code != 200 {
+		t.Fatalf("remove alice on pod-a: HTTP %d", code)
+	}
+	if _, got, raw := peersGet(t, h, n["alice4"].token); acctSet(got.Accounts) != "mac-e=alice mac-e-mac-c=alice" {
+		t.Fatalf("after the remove: %+v %s", got.Accounts, raw)
 	}
 }

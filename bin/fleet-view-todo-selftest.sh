@@ -125,7 +125,7 @@ fleet = os.environ["FV_FLEET"]
 fv.view_row = lambda vid: {}
 fv.view_fleet = lambda vid, row=None: fleet
 fv.here_label = lambda row: "nodeA"
-fv.fleet_logins = lambda: {}
+fv.person_login = lambda m, here=None, doc=None: ""
 import time
 t = int(time.time())
 # window activity: 「刚落地」's clock — the old ones two days quiet, the rest an hour

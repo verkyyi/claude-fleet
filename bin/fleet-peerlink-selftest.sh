@@ -5,11 +5,12 @@
 # this pins the rest:
 #
 #   A. want     — which (machine, login): your sessions' machines from every
-#                 remote_<sess>, each row's login off fleet_logins (else the hub's
-#                 peer list's one login there, else NO link — never this login as a
-#                 guess, BREAK-IT peer-window-other-login), this machine's own login
-#                 and a lost machine left out — and nothing at all while no thin
-#                 view has a client
+#                 remote_<sess>, each row's login off the hub's ACCOUNT TABLE
+#                 (person_login: one login of yours there, else NO link — never this
+#                 login as a guess, never the session row's os_user / fleet_logins;
+#                 two logins there ⇒ none; BREAK-IT peer-login-not-from-accounts),
+#                 this machine's own login and a lost machine left out — and nothing
+#                 at all while no thin view has a client
 #   B. linger   — the last view gone, every link closes FLEET_PEERLINK_LINGER
 #                 later: zero masters left
 #   C. doctor   — status: no state ⇒ rc 2, no row; healthy ⇒ rc 0, one line per
@@ -89,7 +90,9 @@ box() {   # box <name> <view: 1|0> <machine:login[:lost]>…
   printf '/dev/ttys1\tfleet@view-b\tview\t%s\t%s\n' "$(date +%s)" "$$" > "$B/conf/remote-views/b"
   : > "$B/t/.claude-dash/global/fleet_logins"
   printf '#me%shome\n' "$US" > "$B/t/.claude-dash/global/remote_fleet"
+  : > "$B/acct.list"
   for t in "$@"; do row "$t"; done
+  accounts_disk
   printf '#!/bin/bash\nprintf "%%s\\n" -o IdentitiesOnly=yes -l hubsays\n' > "$B/cert.sh"; chmod +x "$B/cert.sh"
   # the hub's /v1/node/peers (fleet-peer-list.sh): $B/peers.json, none ⇒ no hub (rc 3)
   cat > "$B/peers.sh" <<EOS
@@ -117,7 +120,47 @@ for a in sys.argv[2:]:
         host, _, port = hp.partition("/")
         routes.append(dict({"name": n, "host": host}, **({"port": int(port)} if port else {})))
     out.append({"hostname": h, "login": l, "routes": routes})
-json.dump({"hostname": "home", "login": "me", "peers": out}, open(sys.argv[1], "w"))
+# the hub's account table rides the same answer: the box's rows' logins + these
+acc = []
+for line in open(sys.argv[1].rsplit("/", 1)[0] + "/acct.list"):
+    m, _, l = line.strip().partition(" ")
+    if l and {"hostname": m, "login": l} not in acc:
+        acc.append({"hostname": m, "login": l})
+for p in out:
+    if {"hostname": p["hostname"], "login": p["login"]} not in acc:
+        acc.append({"hostname": p["hostname"], "login": p["login"]})
+json.dump({"hostname": "home", "login": "me", "peers": out, "accounts": acc}, open(sys.argv[1], "w"))
+PY
+}
+# accounts_disk — the hub's last answer as kept on disk (peerlink/peers.json): the
+# account rows person_login reads while no hub answers (rc 3 keeps it)
+accounts_disk() {
+  mkdir -p "$B/conf/peerlink"; chmod 700 "$B/conf/peerlink"
+  python3 - "$B/acct.list" "$B/conf/peerlink/peers.json" <<'PY'
+import json, sys
+acc = []
+for line in open(sys.argv[1]):
+    m, _, l = line.strip().partition(" ")
+    if l and {"hostname": m, "login": l} not in acc:
+        acc.append({"hostname": m, "login": l})
+json.dump({"ts": 0, "peers": [], "accounts": acc}, open(sys.argv[2], "w"))
+PY
+}
+# acct_add <peers.json> <machine> <login> — the person's account there, added to the
+# hub's last answer as kept on disk (a session shows up only where an account is)
+acct_add() {
+  mkdir -p "${1%/*}"; chmod 700 "${1%/*}"
+  python3 - "$@" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    d = {"ts": 0, "peers": []}
+acc = d.setdefault("accounts", [])
+a = {"hostname": sys.argv[2], "login": sys.argv[3]}
+if a not in acc:
+    acc.append(a)
+json.dump(d, open(sys.argv[1], "w"))
 PY
 }
 row() {   # row <machine:login[:lost]>
@@ -126,7 +169,9 @@ row() {   # row <machine:login[:lost]>
 $1
 EOF
   u="U$(printf '%s:%s' "$m" "$l" | cksum | cut -d' ' -f1)"
-  [ "$l" = "-" ] || printf '%s\t%s\n' "$u" "$l" >> "$B/t/.claude-dash/global/fleet_logins"
+  [ "$l" = "-" ] || printf '%s\t%s\n' "$u" "$l" >> "$B/t/.claude-dash/global/fleet_logins"   # routing only
+  [ "$l" = "-" ] || printf '%s %s\n' "$m" "$l" >> "$B/acct.list"
+  [ "$l" != "-" ] && [ -f "$B/conf/peerlink/peers.json" ] && acct_add "$B/conf/peerlink/peers.json" "$m" "$l"
   printf 'wid:%s/f1%s%s%s%s%s1%so/r%sworking%sclaude%sn%s%s%s0\n' "$u" "$US" "$m" "$US" "${av:-online}" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" \
     >> "$B/t/.claude-dash/global/remote_fleet"
 }
@@ -146,13 +191,18 @@ export FLEET_PEERLINK_IDLE_TICK=2
 # subshell: its exports stay in it, its counts come back in $WORK/res.<group>.
 # --- A. want ------------------------------------------------------------------
 leg_A() {
-box a 1 mac-a:bob mac-a:carol "home:$ME" home:dave mac-n:bob:lost "mac-b:-"
+box a 1 mac-a:bob mac-c:carol mac-c:erin "home:$ME" home:dave mac-n:bob:lost "mac-b:-"
+# the session rows' os_user say NOTHING about the login: mac-a's row claims carol
+# (fleet_logins), the account table says bob — bob it is
+printf 'U%s\tcarol\n' "$(printf '%s:%s' mac-a bob | cksum | cut -d' ' -f1)" >> "$B/t/.claude-dash/global/fleet_logins"
 start
-until_ok 8 sh -c '[ "$(python3 -c "import json,sys; print(sum(l[\"phase\"] == \"up\" for l in json.load(open(sys.argv[1]))[\"links\"]))" "$1" 2>/dev/null)" = 3 ]' _ "$B/conf/peerlink/state.json" \
-  || st_miss "A: three links never came up: $(links) · $(tail -3 "$B/run.err")"
-[ "$(links)" = "home@dave:up mac-a@bob:up mac-a@carol:up" ] && st_count \
-  || st_miss "A: want set: got [$(links)] — want mac-a@bob mac-a@carol (two logins on one machine), home@dave (this machine, another login); not mac-b (no login known: never guessed as $ME), not home@$ME, not the lost mac-n"
+until_ok 8 sh -c '[ "$(python3 -c "import json,sys; print(sum(l[\"phase\"] == \"up\" for l in json.load(open(sys.argv[1]))[\"links\"]))" "$1" 2>/dev/null)" = 2 ]' _ "$B/conf/peerlink/state.json" \
+  || st_miss "A: two links never came up: $(links) · $(tail -3 "$B/run.err")"
+[ "$(links)" = "home@dave:up mac-a@bob:up" ] && st_count \
+  || st_miss "A: want set: got [$(links)] — want mac-a@bob (the account table's, not the row's carol), home@dave (this machine, another login); not mac-c (two logins there: never a guess), not mac-b (no login known: never guessed as $ME), not home@$ME, not the lost mac-n"
 grep -q "^master mac-b " "$B/fs/log" && st_miss "A: mac-b was dialled with no login known: $(grep '^master mac-b ' "$B/fs/log")" || st_count
+grep -q "^master mac-c " "$B/fs/log" && st_miss "A: mac-c was dialled with two logins there: $(grep '^master mac-c ' "$B/fs/log")" || st_count
+grep -q "^master mac-a carol " "$B/fs/log" && st_miss "A: mac-a was dialled as the session row's carol" || st_count
 grep -q "^channel mac-a bob id -un" "$B/fs/log" && grep -q "^master mac-a bob " "$B/fs/log" && st_count || st_miss "A: mac-a@bob was not opened as bob"
 grep -q "^master mac-n " "$B/fs/log" && st_miss "A: a lost machine was dialled" || st_count
 stop

@@ -66,7 +66,10 @@ environment else fleet.conf's line (issue #3482):
                       /v1/node/peers (bin/fleet-peer-list.sh, asked every
                       FLEET_PEERLINK_PEERS_SECS, 60 s; its last answer kept in
                       peerlink/peers.json for a hub that is down) plus every
-                      (machine, login) the session table shows your sessions on.
+                      (machine, login) the session table shows your sessions on —
+                      the machine off the session row, the login off the hub's
+                      account table (person_login: the answer's `accounts`, the
+                      ONE source of "your login there"; none or two ⇒ no link).
                       Held whether or not a view is attached, never closed for
                       want of use; a link that drops is rebuilt with backoff. Only
                       one the hub answers is no longer yours (and no session of
@@ -531,46 +534,49 @@ def live_thin_views():
     return out
 
 
-def fleet_logins():
-    m = {}
-    try:
-        with open(os.path.join(GLOBAL, "fleet_logins"), encoding="utf-8") as f:
-            for line in f:
-                u, _, lg = line.rstrip("\n").partition("\t")
-                if u and lg:
-                    m[u] = lg
-    except OSError:
-        pass
-    return m
+def accounts_doc():
+    """The hub's last answer as kept on disk (peerlink/peers.json, written by the
+    keeper on every answer of /v1/node/peers): {"ts", "peers", "accounts"}; {} when
+    never answered. A hub that is down leaves the last good copy in place, so a
+    reader goes by it (its age is `ts`, said by `status`) — never by a guess."""
+    d = read_json(PEERS, {})
+    return d if isinstance(d, dict) else {}
 
 
-def far_login(machine, fid, logins=None, peers=None):
-    """Your login on `machine` for a session of fleet `fid` (its UUID): the hub's
-    fleet → login map (global/fleet_logins, every session's fleet_id + os_user);
-    else the ONE login of yours the hub's peer list (peerlink/peers.json) shows
-    there; else "" — unknown. Never this home's own login as a guess: a person's
-    login on another machine may be named otherwise (a pod home `fleetu9`, a Mac
-    `2alice`), and the guess dialled the wrong login there for hours
-    (BREAK-IT peer-window-other-login)."""
-    lg = (fleet_logins() if logins is None else logins).get(fid or "", "")
-    if lg:
-        return lg
-    if peers is None:
-        peers = read_json(PEERS, {}).get("peers")
-    found = {p.get("login") for p in (peers if isinstance(peers, list) else [])
-             if isinstance(p, dict) and safe(p.get("login") or "") and label(p.get("hostname") or "") == machine}
+def person_login(machine, doc=None, home=None):
+    """THE answer to "this person's login on `machine`" for every peer / view road
+    (the 看台's peer windows, far_where, wanted_targets, go_far, open_shell): the
+    hub's account table — person → (machine, login) — as /v1/node/peers' `accounts`
+    carries it (accounts_doc). Exactly one login of the person there ⇒ it; zero or
+    two-plus ⇒ "" (the caller refuses: never a guess, never this home's own login).
+    `home` (default: `machine` is this machine's label): this login itself is not
+    an answer there — a row on the home that is not this login's is another one.
+    Session rows' os_user (global/fleet_logins) are NOT read for this
+    (BREAK-IT peer-login-not-from-accounts)."""
+    d = accounts_doc() if doc is None else doc
+    rows = d.get("accounts")
+    if not isinstance(rows, list):
+        # compat-1v: 下一批删 — a hub older than `accounts`: its per-person peer
+        # list (other machines only), still the hub's word, never a session row
+        rows = d.get("peers")
+    if home is None:
+        home = machine == home_label()
+    want = label(machine)     # the session table's own rule, either spelling
+    found = {a.get("login") for a in (rows if isinstance(rows, list) else [])
+             if isinstance(a, dict) and safe(a.get("login") or "") and label(a.get("hostname") or "") == want}
+    if home:
+        found.discard(me_login())
     return found.pop() if len(found) == 1 else ""
 
 
-def wanted_targets(peers=None):
+def wanted_targets():
     """{(machine, login)} the hub's session table shows your sessions on — every
-    fleet's global/remote_<sess> — minus this machine's own login and lost machines.
-    A row whose login is not known (far_login "") is left out, never guessed.
-    `peers`: the hub's peer list when the caller holds it (else peers.json)."""
+    fleet's global/remote_<sess> — minus this login's own rows (`local` 1, or this
+    login on this machine) and lost machines. Each row's login is person_login
+    (the hub's account table); a machine with no answer there is left out, never
+    guessed (BREAK-IT peer-login-not-from-accounts)."""
     me, mine = home_label(), me_login()
-    logins = fleet_logins()
-    if peers is None:
-        peers = read_json(PEERS, {}).get("peers")
+    doc = accounts_doc()
     out = set()
     try:
         names = os.listdir(GLOBAL)
@@ -593,10 +599,9 @@ def wanted_targets(peers=None):
             if not p[0].startswith("wid:") or len(p) < 3:
                 continue
             node, av = p[1], p[2]
-            if av == "lost" or not safe(node):
+            if av == "lost" or not safe(node) or (len(p) > 10 and p[10] == "1"):
                 continue
-            fid = p[0][4:].split("/", 1)[0]
-            login = mine if node in (here, me) and fid not in logins else far_login(node, fid, logins, peers)
+            login = person_login(node, doc, home=node in (here, me))
             if not safe(login):
                 continue
             if node in (here, me) and login == mine:
@@ -611,8 +616,9 @@ def peers_cmd():
 
 
 def fetch_peers():
-    """(peers list | None, err): the hub's answer — a list (maybe empty) on rc 0,
-    None + "" with no hub here (rc 3), None + why when it is down or refused."""
+    """(answer | None, err): the hub's answer — {"peers": [...], "accounts": [...]}
+    (`accounts` absent from a hub older than it) on rc 0, None + "" with no hub
+    here (rc 3), None + why when it is down or refused."""
     try:
         r = subprocess.run(peers_cmd(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=20)
@@ -628,9 +634,13 @@ def fetch_peers():
         peers = d.get("peers")
         if not isinstance(peers, list):
             raise ValueError("no peers")
+        accts = d.get("accounts")
     except (ValueError, AttributeError) as e:
         return None, "入口的回答读不懂：%s" % e
-    return [p for p in peers if isinstance(p, dict)], ""
+    out = {"peers": [p for p in peers if isinstance(p, dict)]}
+    if isinstance(accts, list):
+        out["accounts"] = [a for a in accts if isinstance(a, dict)]
+    return out, ""
 
 
 def peer_map(peers):
@@ -1343,13 +1353,15 @@ class Keeper:
             if not res:
                 return
             self.peers_job = None
-            peers, err = res[0]
+            ans, err = res[0]
             self.peers_err = err
-            self.peers_ok = peers is not None
-            if peers is not None:
-                self.peers = peers
+            self.peers_ok = ans is not None
+            if ans is not None:
+                self.peers = ans["peers"]
+                # the one copy person_login reads (the account table's rows): a
+                # new account is in it on the next ask, no restart of anything
                 try:
-                    write_json(PEERS, {"ts": round(now, 3), "peers": peers})
+                    write_json(PEERS, dict(ans, ts=round(now, 3)))
                 except OSError:
                     pass
             elif not err:
@@ -1370,9 +1382,9 @@ class Keeper:
         self.refresh_peers(now)
         peers = peer_map(self.peers)
         if self.mode == "all":
-            want = set(peers) | wanted_targets(self.peers)
+            want = set(peers) | wanted_targets()
         else:
-            want = wanted_targets(self.peers) if self.views else set()
+            want = wanted_targets() if self.views else set()
         for k in want:
             if k not in self.links:
                 self.links[k] = Link(k[0], k[1], self.prev.get(k))
@@ -1740,7 +1752,9 @@ def judge():
     else:
         head = "没有常开连接（无看台）" if not st.get("views") else "没有常开连接"
     if st.get("peers_err"):
-        head += "；对端名单用上次的（%s）" % st.get("peers_err")
+        ts = accounts_doc().get("ts")
+        age = " · %s 前的" % ago(time.time() - ts) if isinstance(ts, (int, float)) else ""
+        head += "；对端名单用上次的（%s%s）" % (st.get("peers_err"), age)
     line = head + ("：" + " ; ".join(parts) if parts else "")
     if warns:
         return 1, "；".join(warns) + " — " + line, st

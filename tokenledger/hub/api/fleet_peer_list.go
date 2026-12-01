@@ -33,11 +33,26 @@ type PeerLogin struct {
 	LastSeen string `json:"last_seen,omitempty"`
 }
 
+// PeerAccount is one (machine, login) of the caller's person as the hub's
+// account table holds it (claude-fleet BREAK-IT peer-login-not-from-accounts).
+type PeerAccount struct {
+	Hostname string `json:"hostname"` // the account row's hostname
+	Alias    string `json:"alias,omitempty"`
+	Login    string `json:"login"`
+}
+
 // PeersResponse is the body of GET /v1/node/peers.
 type PeersResponse struct {
 	Hostname string      `json:"hostname"` // the caller's own machine
 	Login    string      `json:"login"`
 	Peers    []PeerLogin `json:"peers"`
+	// Accounts is the ONE answer to "this person's login on machine M"
+	// (fleet-peerlink.py person_login): every active account row of the
+	// caller's person — every machine, the caller's own included, whether or
+	// not a session or a live node is there. A login no person owns gets the
+	// rule /v1/node/peer-cert signs by instead: the same login name on every
+	// active node no person owns. Read fresh from the store on every ask.
+	Accounts []PeerAccount `json:"accounts"`
 }
 
 // handleNodePeers serves GET /v1/node/peers, authenticated by the calling
@@ -115,6 +130,12 @@ func (s *Server) handleNodePeers(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Peers = append(out.Peers, p)
 	}
+	accts, err := s.peerAccounts(owner, srcUser, rows, active, machines)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	out.Accounts = accts
 	sort.SliceStable(out.Peers, func(i, j int) bool {
 		if out.Peers[i].Hostname != out.Peers[j].Hostname {
 			return out.Peers[i].Hostname < out.Peers[j].Hostname
@@ -122,4 +143,58 @@ func (s *Server) handleNodePeers(w http.ResponseWriter, r *http.Request) {
 		return out.Peers[i].Login < out.Peers[j].Login
 	})
 	writeJSON(w, http.StatusOK, out)
+}
+
+// peerAccounts is the caller's person's (machine, login) rows — the account
+// table's active rows for an owned login; for a login no person owns, the same
+// name on every active node no person owns (peerSameOwner's rule), its own
+// machine included. Sorted by hostname, then login; never nil.
+func (s *Server) peerAccounts(owner, srcUser string, rows []store.Node, active map[string]bool,
+	machines map[string]FleetMachine) ([]PeerAccount, error) {
+	out := []PeerAccount{}
+	seen := map[[2]string]bool{}
+	add := func(host, login string) {
+		k := [2]string{strings.ToLower(host), login}
+		if host == "" || login == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		a := PeerAccount{Hostname: host, Login: login}
+		if m, ok := machines[strings.ToLower(host)]; ok {
+			a.Alias = m.Alias
+		}
+		out = append(out, a)
+	}
+	if owner != "" {
+		all, err := s.Store.FleetAccounts(owner)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range all {
+			if a.State == store.AccountActive {
+				add(a.Hostname, a.Login)
+			}
+		}
+	} else {
+		for i := range rows {
+			n := &rows[i]
+			if !active[n.EndpointID] || n.OSUser != srcUser {
+				continue
+			}
+			mine, err := s.peerSameOwner("", srcUser, n)
+			if err != nil {
+				return nil, err
+			}
+			if mine {
+				add(n.Hostname, n.OSUser)
+			}
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Hostname != out[j].Hostname {
+			return out[i].Hostname < out[j].Hostname
+		}
+		return out[i].Login < out[j].Login
+	})
+	return out, nil
 }
