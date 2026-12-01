@@ -21,6 +21,7 @@ plugins/
 skills/
 systemd/
 bin/fleet-install-apply.sh
+bin/fleet-home-base.sh
 bin/fleet-agent-def.py
 bin/fleet-agent-defaults.py
 bin/fleet-agent-team.py
