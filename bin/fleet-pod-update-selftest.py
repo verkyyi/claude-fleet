@@ -25,6 +25,8 @@ path goes through the FLEET_POD_UPDATE_* seams; nothing touches /var or a pod.
   H  hostile report dir: a link, a FIFO, a huge file, garbage — never followed,
      never blocking, never a health report; the loop keeps going
   I  prune: a release a process stands on stays; no in-use report = nothing removed
+  Boot  the `fleet` container's entrypoint never seeds a sidecar-owned runtime,
+     waits for its `current` (bounded) and runs it
 """
 import base64
 import hashlib
@@ -391,6 +393,56 @@ class Pod(unittest.TestCase):
         self.tick(V4)
         self.assertFalse(os.path.isdir(os.path.join(self.root, V1)))
         self.assertTrue(os.path.isdir(os.path.join(self.root, V3)))   # .prev
+
+
+class Boot(unittest.TestCase):
+    """the `fleet` container's entrypoint (extras/managed-node/image-stage.py boot)
+    under FLEET_NODE_UPDATE_OWNER=sidecar: never seeds (the runtime is read-only
+    there), waits — bounded — for the sidecar's `current`, then runs it."""
+    STAGE = os.path.join(REPO, "extras", "managed-node", "image-stage.py")
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="fpu-boot.")
+        self.root, self.state, self.seed = (os.path.join(self.d, x) for x in ("rt", "st", "seed"))
+        for x in (self.root, self.state):
+            os.makedirs(x)
+        make_release(self.seed, V1)
+        os.symlink(V1, os.path.join(self.seed, "current"))
+        with open(os.path.join(self.seed, V1, STAGED), "w") as f:
+            f.write("{}\n")
+        self.e = {k: v for k, v in os.environ.items() if not k.startswith("FLEET_")}
+        self.e.update(FLEET_NODE_ROOT=self.root, FLEET_NODE_STATE=self.state, FLEET_NODE_SEED=self.seed,
+                      FLEET_NODE_UPDATE_OWNER="sidecar", FLEET_NODE_SIDECAR_WAIT="1")
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def boot(self):
+        return subprocess.run([sys.executable, self.STAGE, "boot", "--marker"], env=self.e, capture_output=True,
+                              text=True, timeout=60)
+
+    def test_never_seeds_and_says_why(self):
+        r = self.boot()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("updater sidecar", r.stderr)
+        self.assertEqual(os.listdir(self.root), [], "the fleet container seeded the sidecar's runtime")
+
+    def test_runs_the_sidecars_current(self):
+        d = os.path.join(self.root, V2)
+        os.makedirs(os.path.join(d, "bin"))
+        os.makedirs(os.path.join(d, ".release"))
+        with open(os.path.join(d, STAGED), "w") as f:
+            f.write("{}\n")
+        with open(os.path.join(d, "bin", "fleet-node-linux.py"), "w") as f:
+            f.write("import sys\nprint('ran', sys.argv[1:])\n")
+        os.symlink(V2, os.path.join(self.root, "current"))
+        r = self.boot()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("ran ['foreground', '--marker']", r.stdout)
+        self.assertEqual(sorted(os.listdir(self.root)), sorted([V2, "current"]), "the seed was copied anyway")
+
+
+STAGED = os.path.join(".release", "staged.json")
 
 
 if __name__ == "__main__":

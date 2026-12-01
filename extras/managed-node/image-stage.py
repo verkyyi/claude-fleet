@@ -602,10 +602,38 @@ def _seed(seed_root, root, state, force):
     return 'newer' if disk is not None else 'seeded'
 
 
+def await_sidecar(root, wait=None):
+    """FLEET_NODE_UPDATE_OWNER=sidecar (a person's pod, render.py --runtime-owner
+    sidecar): the runtime is the updater sidecar's — mounted read-only here, never
+    seeded or pruned by this container. Its native-sidecar startup probe holds
+    this container until `current` is staged; this is the bound for a cluster
+    that started it anyway. -> (sha, seq), or SystemExit naming what is missing."""
+    wait = float(os.environ.get('FLEET_NODE_SIDECAR_WAIT', '300') if wait is None else wait)
+    end = time.time() + wait
+    said = False
+    while True:
+        cur = release(os.path.join(root, 'current'))
+        if cur is not None:
+            return cur
+        if time.time() >= end:
+            raise SystemExit('fleet-image: no staged runtime at %s/current after %ds — the runtime is the pod\'s '
+                             'updater sidecar\'s (container pod-update: `fleet-pod-update.py status`); this '
+                             'container never seeds it' % (root, int(wait)))
+        if not said:
+            print('fleet-image: waiting for the updater sidecar to stage %s/current' % root, file=sys.stderr)
+            said = True
+        time.sleep(1)
+
+
 def boot(args):
     root = os.environ.get('FLEET_NODE_ROOT', '/var/db/fleet-node/runtime')
     state = os.environ.get('FLEET_NODE_STATE', '/var/db/fleet-node')
     os.makedirs(state, exist_ok=True)
+    if os.environ.get('FLEET_NODE_UPDATE_OWNER') == 'sidecar':
+        cur = await_sidecar(root)
+        print('fleet-image: runtime %s (the updater sidecar\'s, read-only here)' % cur[0][:12], file=sys.stderr)
+        script = os.path.join(root, cur[0], 'bin', 'fleet-node-linux.py')
+        os.execv(sys.executable, [sys.executable, '-I', script, 'foreground'] + list(args))
     # the same PVC lock foreground holds: one writer seeds
     with open(os.path.join(state, 'container.lock'), 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

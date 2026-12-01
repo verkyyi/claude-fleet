@@ -315,6 +315,13 @@ fleet doctor --json
 - **是什么**：只在个人 pod 这类「运行时归镜像」的机器上有：它没有更新任务，只有 pod 被滚到新镜像才会跟上 stable；这一行拿入口的 stable 比本机运行时。
 - **WARN / FAIL 怎么办**：WARN = 落后 stable、本机不会自己追上：集群有开号执行器时入口会自动滚（`roll-user-pod`）；没有的话照提示用 `render.py --image-patch` 换成 stable 那一版的节点镜像，再 `kubectl patch deploy <pod>`。
 
+#### `pod-update`
+
+来自 `fleet doctor --machine`。
+
+- **是什么**：只在运行时归「更新器边车」的个人 pod 上有：pod 里另一个容器（`pod-update`）原地把运行时换到 stable，这一行读它的记录（只读）。
+- **WARN / FAIL 怎么办**：WARN = 边车这次没换成（取包或验签失败、比这台跑过的版本旧被拒、新版体检多出 FAIL 已回退）、落后 stable，或运行时被改过（边车已重取放回）：看 `kubectl logs <pod> -c pod-update`；这一行从不 FAIL。
+
 #### `credpool`
 
 来自 `fleet doctor --machine`。

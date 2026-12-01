@@ -284,7 +284,8 @@ if [ -n "$TOKEN" ] && [ "$(envval CCQUOTA_HUB_URL)" = "$HUB" ] \
 else
   # a container (image-owned, or a self-updating one on its volume — #3212) is
   # never re-enrolled behind its operator's back
-  if { [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = image ] || [ "${FLEET_NODE_SERVICE:-}" = foreground ]; } && [ -n "$TOKEN" ]; then
+  if { [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = image ] || [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = sidecar ] \
+       || [ "${FLEET_NODE_SERVICE:-}" = foreground ]; } && [ -n "$TOKEN" ]; then
     fail 加入 "persisted machine identity could not be verified; retry connectivity or repair enrollment explicitly (never re-enroll a pod automatically)"
   fi
   if [ -z "$CODE" ]; then
@@ -391,6 +392,11 @@ if [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = image ]; then
   staged || fail 运行时 "the image must contain a complete pinned runtime at $CUR"
   [ -z "$TARGET" ] || [ "$(cur_sha)" = "$TARGET" ] || fail 运行时 "change the image to select another runtime"
   skip 运行时 "image-owned runtime $(cur_sha); Kubernetes owns upgrades"
+elif [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = sidecar ]; then
+  # a person's pod whose runtime is its updater sidecar's: read-only here; the
+  # sidecar follows stable (its target, never expected.json's)
+  staged || fail 运行时 "the updater sidecar has not staged a runtime at $CUR yet"
+  skip 运行时 "sidecar-owned runtime $(cur_sha | cut -c1-12)（the pod's updater sidecar follows stable）"
 elif staged && [ -z "$TARGET" ]; then
   skip 运行时 "current = $(cur_sha | cut -c1-12)（之后由守护的更新器跟发布版走）"
 else

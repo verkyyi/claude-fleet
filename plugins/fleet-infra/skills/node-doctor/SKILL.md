@@ -191,6 +191,7 @@ fleet doctor | grep -E '^ *(WARN|FAIL) '        # 只看要动的
 | `update` | node | [release-rules] | 整机更新器报错：/var/log/fleet-node/update.log，`fleet doctor --machine` |
 | `versions` | machine | [release-rules] | 只报状态：本机留着几个发布版、占多少盘 |
 | `image` | machine | [release-rules] | 运行时归镜像的 pod 落后 stable：本机不会自己追上，要把 pod 滚到 stable 的节点镜像（入口 roll-user-pod，或 render.py --image-patch + kubectl patch） |
+| `pod-update` | machine | [release-rules] | 运行时归更新器边车的 pod：边车的最后结果（failed / refused / rolled-back / skipped）或落后 stable、或运行时被改过（边车已重取放回）：`kubectl logs <pod> -c pod-update`，`fleet-pod-update.py status` |
 | `wallpaper` | node | [mac-node-prep] | 不接显示器的托管 Mac 还在跑动态桌面：守护每小时换一次（只换一次）；现在就换 `sudo ~/.claude/fleet/bin/fleet-wallpaper.sh off`，换回过的是人的选择 |
 | `wtroot` | node | [node-doctor] | worktree 根目录：照行内修 |
 | `上游` | node | [node-doctor] | 本机凭据代理到上游的失败（重置 / 超时 / 拒连 / TLS / DNS / 429 / 5xx / 529）：`fleet-cred-proxy.sh upstream --since 24h` 看是哪一类、哪个账号、何时；连接类多是出口 / 网络，5xx / 529 是上游过载，429 是账号限流 |

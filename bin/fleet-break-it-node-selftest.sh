@@ -121,6 +121,10 @@
 #   pod-update-wake-hostile · pod-switch-rollback · pod-prune-in-use
 #                         bin/fleet-pod-update.py (the updater sidecar of a person's
 #                         pod): each one case of bin/fleet-pod-update-selftest.py
+#   pod-switch-keeps-sessions · pod-sidecar-no-current  the `fleet` container's half:
+#                         bin/fleet-node-supervisor.py restart_requested / pod_sidecar_tasks,
+#                         bin/fleet-node-update.py pod-report / pod-follow,
+#                         extras/managed-node/image-stage.py boot (await_sidecar)
 #   node-update-stale-fail  bin/fleet-node-update.py key_row + skip_retry (#2906): one
 #                         torn read an older updater never cleared rolled every new
 #                         release back as a «new FAIL» and skipped each sha for good
@@ -1301,6 +1305,31 @@ drill_pod_switch_rollback() {
   CAP=30
   pod_update_case "test_C_new_fail_rolls_back_one_step test_D_no_report_rolls_back" \
     "新版多出 FAIL ⇒ 回到 .prev、这一版 skip；伪造的 FAIL 也只退一步、high 不降；新版上一直没有体检报告同样回退"
+}
+
+drill_pod_switch_keeps_sessions() {
+  CAP=90
+  local t0 out
+  t0=$(now)
+  if ! out=$(python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=180).returncode)' \
+      python3 "$BIN/fleet-node-update-selftest.py" --drill-pod-sidecar 2>&1); then
+    WHY="$(printf '%s' "$out" | grep -E 'Error|FAIL|Timeout' | head -3 | tr '\n' ' ')"; return 1
+  fi
+  SECS=$(since "$t0")
+  WHAT="边车改了 current（没有请求文件）：fleet 容器的守护自己退出、在新版上回来，会话进程不受影响；pod-follow 把登录的 ~/.claude/fleet 指过去、apply 只跑一次；pod-report 报守护在跑的版本；镜像归属的守护照旧不动；tick 什么都不换"
+}
+
+drill_pod_sidecar_no_current() {
+  CAP=30
+  local t0 out
+  t0=$(now)
+  [ -f "$BIN/fleet-pod-update-selftest.py" ] || { WHY="no bin/fleet-pod-update-selftest.py"; return 1; }
+  if ! out=$(python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=120).returncode)' \
+      python3 "$BIN/fleet-pod-update-selftest.py" Boot 2>&1); then
+    WHY="$(printf '%s' "$out" | grep -E 'Error|FAIL|Timeout' | head -3 | tr '\n' ' ')"; return 1
+  fi
+  SECS=$(since "$t0")
+  WHAT="运行时归边车的 pod：fleet 容器的入口从不播种（只读挂载），等边车的 current（有上限），没有就说清是边车的事并退出；有了就从它起"
 }
 
 drill_pod_prune_in_use() {
