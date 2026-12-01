@@ -47,8 +47,10 @@ import (
 //     asked again if it still does not after podRollSettle.
 //   - Pace (operator 2026-12-01): every idle pod at once, at most
 //     fleet.user_pod_roll_concurrency (default 4) in flight at a time; a pod
-//     with a session working or asking a person (somebody typing there) is
-//     looked at again every tick (15 s) and rolls as soon as it is idle.
+//     with live work — an agent still running that is working or asking a
+//     person (podBusy) — is looked at again every tick (15 s) and rolls as
+//     soon as it is idle. A session restore brings back as it is (needs=restore,
+//     its agent exited, parked) holds nothing.
 //     fleet.user_pod_roll_window, when set, still bounds when a roll may start.
 //   - A failed roll (rc ≠ 0) is asked again after podRollRetry and holds back
 //     nobody else's.
@@ -242,13 +244,37 @@ func (s *Server) podRollConcurrency() int {
 // the pod already has, nothing was sent.
 func rollAnsweredAlreadyOn(line string) bool { return strings.Contains(line, " already on ") }
 
-// podBusyStates: a session in one of these is somebody's turn in flight or a
-// question waiting on a person — a roll there would cut it.
-func podBusy(state string) bool {
-	return state == "working" || state == "waiting" || state == "blocked" || strings.HasPrefix(state, "needs")
+// podWorker is what the roll reads of one session in a pod's inventory row.
+type podWorker struct {
+	State string `json:"state"`
+	Needs string `json:"needs"`
+	// AgentExited: the agent's own last 7501 word is exited / error
+	// (bin/fleet_hub_common.py agent_status_cell) — no agent runs there.
+	AgentExited bool `json:"agent_exited"`
 }
 
-// busyPods names the pods with a session working or asking right now.
+// podBusy: only LIVE work holds a roll (BREAK-IT pod-roll-held-by-resumable,
+// operator 2026-12-01) — an agent still running that is working (working /
+// waiting / blocked) or asking its person something (needs: permission,
+// question, auth…): a roll there cuts the turn in flight. A session restore
+// brings back exactly as it is holds nothing: one waiting to be resumed after
+// an earlier restart (needs=restore), one whose agent has exited whatever its
+// stamp still says, parked, done, exited. A node too old to say agent_exited is
+// judged by its state alone, as before.
+func podBusy(w podWorker) bool {
+	if w.AgentExited {
+		return false
+	}
+	switch {
+	case w.State == "working" || w.State == "waiting" || w.State == "blocked":
+		return true
+	case strings.HasPrefix(w.State, "needs"):
+		return w.Needs != "restore" && w.Needs != "exited"
+	}
+	return false
+}
+
+// busyPods names the pods with live work on them right now.
 func (s *Server) busyPods() map[string]bool {
 	out := map[string]bool{}
 	rows, err := s.Store.Fleets()
@@ -260,12 +286,10 @@ func (s *Server) busyPods() map[string]bool {
 		if !r.Present || !isUserPodName(r.Hostname) {
 			continue
 		}
-		var ws []struct {
-			State string `json:"state"`
-		}
+		var ws []podWorker
 		_ = json.Unmarshal([]byte(r.WorkersJSON), &ws)
 		for _, w := range ws {
-			if podBusy(w.State) {
+			if podBusy(w) {
 				out[podKey(r.Hostname)] = true
 			}
 		}

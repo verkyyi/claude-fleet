@@ -59,6 +59,15 @@ func sessionOn(t *testing.T, h *harness, pod, state string) {
 	}
 }
 
+// workersOn records one fleet on pod whose windows are workers (a JSON list).
+func workersOn(t *testing.T, h *harness, pod, workers string) {
+	t.Helper()
+	if _, err := h.srv.Store.RecordFleetSnapshot("ep-"+pod, pod, "fleetu1", "m-"+pod, []store.FleetReport{{
+		FleetID: "f-" + pod, Name: "fleet", State: "ok", WorkerCount: 1, WorkersJSON: workers}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func rolled(t *testing.T, ops *fakeOps, n int) []string {
 	t.Helper()
 	var got []string
@@ -131,6 +140,79 @@ func TestUserPodRollIdleAtOnceSkipsBusy(t *testing.T) {
 	}
 	if h.srv.podRollFor("mac-a", rollOld, now) != nil {
 		t.Fatal("a machine that is not a pod has a roll view")
+	}
+}
+
+// BREAK-IT pod-roll-held-by-resumable (2026-12-01): only LIVE work holds a
+// roll. A session that restore brings back exactly as it is — waiting on a
+// person to resume it after an earlier restart (needs=restore), or whose agent
+// has exited (the relay's 7501 `exited`, agent_exited) whatever its stamp still
+// says — holds nothing; a live agent working or asking its person does.
+func TestUserPodRollResumableDoesNotHold(t *testing.T) {
+	h, ops, pods, rts, _ := rollRig(t, 7)
+	for _, p := range pods {
+		rts[p] = podRuntime{SHA: rollOld}
+	}
+	// pods[0]: three windows waiting to be resumed after a restart, one done
+	workersOn(t, h, pods[0], `[{"key":"issue-1","state":"needs","needs":"restore"},`+
+		`{"key":"issue-2","state":"needs","needs":"restore","agent_exited":true},`+
+		`{"key":"issue-3","state":"needs","needs":"restore"},{"key":"issue-4","state":"done"}]`)
+	// pods[1]: needs=blocked, its agent gone (rc 0)
+	workersOn(t, h, pods[1], `[{"key":"issue-1","state":"needs","needs":"blocked","agent_exited":true}]`)
+	// pods[2]: a parked one and one that exited mid-question
+	workersOn(t, h, pods[2], `[{"key":"issue-1","state":"parked","needs":"ask"},`+
+		`{"key":"issue-2","state":"needs","needs":"ask","status_kind":"question","agent_exited":true}]`)
+	// pods[3..6]: live work — working, a permission ask, blocked, waiting
+	workersOn(t, h, pods[3], `[{"key":"issue-1","state":"working"},{"key":"issue-2","state":"needs","needs":"restore"}]`)
+	workersOn(t, h, pods[4], `[{"key":"issue-1","state":"needs","needs":"perm","status_kind":"permission"}]`)
+	workersOn(t, h, pods[5], `[{"key":"issue-1","state":"blocked","status_kind":"permission"}]`)
+	workersOn(t, h, pods[6], `[{"key":"issue-1","state":"waiting"}]`)
+
+	now := time.Now()
+	want := strings.Join(pods[:3], ",")
+	if got := h.srv.PodRollTick(now, false); strings.Join(got, ",") != want {
+		t.Fatalf("rolled %v; want %s (resumable sessions hold nothing, live ones do)", got, want)
+	}
+	if got := rolled(t, ops, 3); strings.Join(got, ",") != want {
+		t.Fatalf("tickets %v", got)
+	}
+	// the working agent exits: nothing live is left on pods[3], it rolls
+	workersOn(t, h, pods[3], `[{"key":"issue-1","state":"working","agent_exited":true},{"key":"issue-2","state":"needs","needs":"restore"}]`)
+	if got := h.srv.PodRollTick(now.Add(15*time.Second), false); len(got) != 1 || got[0] != pods[3] {
+		t.Fatalf("after its agent exited = %v; want [%s]", got, pods[3])
+	}
+	ops.expect(control.ClusterRollUserPod)
+	ops.quiet(100 * time.Millisecond)
+}
+
+// The rule row by row: live work holds, a resumable session never does.
+func TestPodBusyLiveOnly(t *testing.T) {
+	for _, c := range []struct {
+		w    podWorker
+		want bool
+	}{
+		{podWorker{State: "working"}, true},
+		{podWorker{State: "waiting"}, true},
+		{podWorker{State: "blocked"}, true},
+		{podWorker{State: "needs", Needs: "perm"}, true},
+		{podWorker{State: "needs", Needs: "ask"}, true},
+		{podWorker{State: "needs", Needs: "auth"}, true},
+		{podWorker{State: "needs", Needs: "blocked"}, true}, // an older node: no agent_exited, judged by state
+		{podWorker{State: "needs_ask"}, true},
+		{podWorker{State: "needs", Needs: "restore"}, false},
+		{podWorker{State: "needs", Needs: "exited"}, false},
+		{podWorker{State: "needs", Needs: "blocked", AgentExited: true}, false},
+		{podWorker{State: "needs", Needs: "perm", AgentExited: true}, false},
+		{podWorker{State: "working", AgentExited: true}, false},
+		{podWorker{State: "blocked", AgentExited: true}, false},
+		{podWorker{State: "parked", Needs: "ask"}, false},
+		{podWorker{State: "done"}, false},
+		{podWorker{State: "exited"}, false},
+		{podWorker{}, false},
+	} {
+		if got := podBusy(c.w); got != c.want {
+			t.Errorf("podBusy(%+v) = %v; want %v", c.w, got, c.want)
+		}
 	}
 }
 

@@ -32,6 +32,8 @@
 #                            tokenledger/hub/api/fleet_user_pod_roll.go (issue #4174)
 #   pod-roll-before-template bin/fleet-provisioner.py (roll-user-pod) +
 #                            tokenledger/hub/api/fleet_user_pod_roll.go (2026-12-01 audit)
+#   pod-roll-held-by-resumable bin/fleet_hub_common.py (agent_status_cell → agent_exited) +
+#                            tokenledger/hub/api/fleet_user_pod_roll.go (podBusy, 2026-12-01)
 #   svc-run-sees-keys        extras/managed-node/render.py (svc_run_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet_cluster_ticket.py + bin/fleet-svc-runner.py +
 #                            deploy/k8s/fleet-workers/networkpolicy.yaml + deploy/k8s/egress/run +
@@ -1498,6 +1500,44 @@ drill_pod_roll_before_template() {
   go_half '^TestUserPodRoll(BeforeTemplate|ProbeBounded)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 「already on」不算滚过、一分钟后再探、模板一换闲着的全滚、探测两小时后降为每小时 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="stable 已动、模板还没换：roll-user-pod 答「already on」rc 0、一个请求都没发；模板换后再问就 PATCH；${gohalf}"
+}
+
+# pod-roll-held-by-resumable (2026-12-01): the pod roll skipped a pod while any
+# session read working / waiting / blocked / needs* — and a person's pod sat
+# skipped for days with nothing running on it: three windows `needs=restore`
+# (waiting for their person to resume them after an earlier restart, agent gone,
+# the conversation on disk) and one `needs=blocked` whose agent had exited rc 0.
+# Restore brings each back exactly as it is, so only LIVE work may hold a roll.
+# The node half: the inventory row carries the agent's own 7501 `exited` (or
+# `error`) as agent_exited — a live word never does. The hub half:
+# TestUserPodRollResumableDoesNotHold — a pod with only needs=restore / parked /
+# exited-agent sessions rolls; a live working session, a live permission ask,
+# blocked or waiting does not; TestPodBusyLiveOnly — the rule, row by row.
+drill_pod_roll_held_by_resumable() {
+  CAP=60
+  local t0 out gohalf
+  t0=$(now)
+  out=$(python3 -I - "$BIN" <<'PY2'
+import sys
+sys.path.insert(0, sys.argv[1])
+from fleet_hub_common import agent_status_cell
+bad = []
+for state, want in (("exited", True), ("error", True), ("working", None), ("blocked", None), ("done", None), ("idle", None)):
+    got = agent_status_cell('{"state":"%s","kind":"","msg":"","app":"claude-code","ts":1}' % state).get("agent_exited")
+    if got is not want:
+        bad.append("7501 %s -> agent_exited %r, want %r" % (state, got, want))
+if agent_status_cell("").get("agent_exited") is not None or agent_status_cell("nope").get("agent_exited") is not None:
+    bad.append("no 7501 word reads as an exited agent")
+print("; ".join(bad))
+PY2
+) || { WHY="the node half crashed: $out"; return 1; }
+  [ -z "$out" ] || { WHY="the inventory does not say the agent exited: $out"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestUserPodRollResumableDoesNotHold"
+  grep -q '^func TestUserPodRollResumableDoesNotHold(' "$ROOT/tokenledger/hub/api/fleet_user_pod_roll_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestUserPodRollResumableDoesNotHold is gone"; return 1; }
+  go_half '^(TestUserPodRollResumableDoesNotHold|TestPodBusyLiveOnly)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 只有等恢复 / 已停放 / agent 已退出的会话的 pod 照滚，活着在干活、在问权限、blocked、waiting 的不滚，agent 一退出就滚 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="节点清单把 agent 自己的 7501 exited / error 报成 agent_exited（活着的词从不）；${gohalf}"
 }
 
 # user-pod-opener-group-write (#4301): a person's pod runs as its login with

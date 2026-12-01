@@ -282,7 +282,11 @@ def orphan_rep_cell(cell):
 
 def agent_status_cell(raw):
     """@agent_status's JSON (bin/fleet-status-7501.py) → {status_kind, status_msg},
-    each only when present and well-formed (issue #2536)."""
+    each only when present and well-formed (issue #2536), and `agent_exited: True`
+    when the agent's own last word is `exited` / `error` (the relay's, as the
+    reapers read it — fleet-reap-live.py SELF_STATES): no agent runs there, so
+    the hub's pod roll counts nothing on it as live work, whatever @claude_state
+    still says (BREAK-IT pod-roll-held-by-resumable). Absent otherwise."""
     out = {}
     try:
         st = json.loads(raw) if raw else None
@@ -295,6 +299,8 @@ def agent_status_cell(raw):
         out["status_kind"] = k
     if isinstance(m, str) and m.strip():
         out["status_msg"] = re.sub(r"[\x00-\x1f\x7f]+", " ", m).strip()[:200]
+    if st.get("state") in ("exited", "error"):
+        out["agent_exited"] = True
     return out
 
 
