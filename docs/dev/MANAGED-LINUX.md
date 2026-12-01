@@ -779,6 +779,12 @@ door's key landing as the login and root's refused
 (`deploy/k8s/provisioner/kind-drill.sh`); the install and `login open` as a real
 non-root uid with no capability on a Linux runner (`extras/managed-node/smoke.py`).
 
+
+On k3s (v1.36, the AWS box) the first pod laid out this way came up as on kind:
+the `upd-runtime` / `upd-state` subPath directories are made setgid for the pod's
+`fsGroup` and the sidecar (uid 497) writes them; the login's `touch` into
+`/var/lib/fleet-runtime/current/bin` and its `ln -sfn` on `current` both get
+«Read-only file system», and `/proc/mounts` lists the runtime `ro`.
 ### Moving a person onto their own pod
 
 (issue #3554, EPIC #3500 C10) A person who lives on the shared node moves to a pod
