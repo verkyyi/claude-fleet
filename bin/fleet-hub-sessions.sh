@@ -1232,7 +1232,9 @@ for lb in sorted(nodes):
 # on one machine, and a row opens over ssh AS ITS fleet's login. Every session's
 # fleet_id + os_user goes into the client's fleet → login map (fleet_fleet_login
 # in fleet-lib.sh owns the format: `<fleet UUID>\t<login>`, the last line wins),
-# rewritten whole so it never grows past the fleets the hub shows.
+# rewritten whole so it never grows past the fleets the hub shows. A login may
+# start with a digit (a Mac short name may: `2alice`) — dropping it left the
+# client guessing its OWN login for that machine (BREAK-IT peer-window-other-login).
 def write_logins():
     mp = os.path.join(gdir, "fleet_logins")
     seen = {}
@@ -1247,7 +1249,7 @@ def write_logins():
     for s in sessions:
         u, lg = s.get("fleet_id"), s.get("os_user")
         if isinstance(u, str) and isinstance(lg, str) and re.fullmatch(r"[0-9A-Za-z-]{1,64}", u) \
-                and re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", lg):
+                and re.fullmatch(r"[a-z0-9_][a-z0-9_.-]{0,31}", lg):
             new[u] = lg
     if new != seen:
         write(mp, "".join("%s\t%s\n" % kv for kv in sorted(new.items())))

@@ -5,9 +5,11 @@
 # this pins the rest:
 #
 #   A. want     — which (machine, login): your sessions' machines from every
-#                 remote_<sess>, each row's login off fleet_logins (else this
-#                 login), this machine's own login and a lost machine left out —
-#                 and nothing at all while no thin view has a client
+#                 remote_<sess>, each row's login off fleet_logins (else the hub's
+#                 peer list's one login there, else NO link — never this login as a
+#                 guess, BREAK-IT peer-window-other-login), this machine's own login
+#                 and a lost machine left out — and nothing at all while no thin
+#                 view has a client
 #   B. linger   — the last view gone, every link closes FLEET_PEERLINK_LINGER
 #                 later: zero masters left
 #   C. doctor   — status: no state ⇒ rc 2, no row; healthy ⇒ rc 0, one line per
@@ -146,10 +148,11 @@ export FLEET_PEERLINK_IDLE_TICK=2
 leg_A() {
 box a 1 mac-a:bob mac-a:carol "home:$ME" home:dave mac-n:bob:lost "mac-b:-"
 start
-until_ok 8 sh -c '[ "$(python3 -c "import json,sys; print(sum(l[\"phase\"] == \"up\" for l in json.load(open(sys.argv[1]))[\"links\"]))" "$1" 2>/dev/null)" = 4 ]' _ "$B/conf/peerlink/state.json" \
-  || st_miss "A: four links never came up: $(links) · $(tail -3 "$B/run.err")"
-[ "$(links)" = "home@dave:up mac-a@bob:up mac-a@carol:up mac-b@$ME:up" ] && st_count \
-  || st_miss "A: want set: got [$(links)] — want mac-a@bob mac-a@carol (two logins on one machine), home@dave (this machine, another login), mac-b as $ME (no login known); not home@$ME, not the lost mac-n"
+until_ok 8 sh -c '[ "$(python3 -c "import json,sys; print(sum(l[\"phase\"] == \"up\" for l in json.load(open(sys.argv[1]))[\"links\"]))" "$1" 2>/dev/null)" = 3 ]' _ "$B/conf/peerlink/state.json" \
+  || st_miss "A: three links never came up: $(links) · $(tail -3 "$B/run.err")"
+[ "$(links)" = "home@dave:up mac-a@bob:up mac-a@carol:up" ] && st_count \
+  || st_miss "A: want set: got [$(links)] — want mac-a@bob mac-a@carol (two logins on one machine), home@dave (this machine, another login); not mac-b (no login known: never guessed as $ME), not home@$ME, not the lost mac-n"
+grep -q "^master mac-b " "$B/fs/log" && st_miss "A: mac-b was dialled with no login known: $(grep '^master mac-b ' "$B/fs/log")" || st_count
 grep -q "^channel mac-a bob id -un" "$B/fs/log" && grep -q "^master mac-a bob " "$B/fs/log" && st_count || st_miss "A: mac-a@bob was not opened as bob"
 grep -q "^master mac-n " "$B/fs/log" && st_miss "A: a lost machine was dialled" || st_count
 stop

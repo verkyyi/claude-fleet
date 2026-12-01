@@ -1601,7 +1601,7 @@ def login_override(login):
     of the person's logins on that machine — the certificate carries every one),
     else the person's default from the hub."""
     want = os.environ.get("FLEET_CONNECT_LOGIN") or ""
-    if want and re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", want):
+    if want and re.fullmatch(r"[a-z0-9_][a-z0-9_.-]{0,31}", want):   # a digit first too (a Mac short name)
         return want
     return login
 

@@ -476,6 +476,8 @@ fleet_ui_t() {
     en:view_reap_keep) printf 'never closed by itself' ;;
     zh:view_far_fmt) printf '%s 这台还没接上' "${1:-}" ;;
     en:view_far_fmt) printf '%s is not connected yet' "${1:-}" ;;
+    zh:view_far_login_fmt) printf '不知道你在 %s 上用哪个登录——没开这个窗口（入口下一轮会补上）' "${1:-}" ;;
+    en:view_far_login_fmt) printf 'Your login on %s is not known yet — no window opened (the hub fills it in on its next round)' "${1:-}" ;;
     # T685: the one key left — said once per login (keys_notice)
     zh:view_order_moved) printf '新会话和命令行现在在列表最上面' ;;
     en:view_order_moved) printf 'New session and Shell are at the top of the list now' ;;
