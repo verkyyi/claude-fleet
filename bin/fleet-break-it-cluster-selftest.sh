@@ -1130,9 +1130,10 @@ PY
 # the template's image in ONE patch; a second roll sends nothing; a roll of
 # somebody else's Deployment, of no pod, or onto an image by tag is refused with
 # nothing sent; a pod on two images is off the template here and in the
-# admission policy. The hub half: TestUserPodRollBatchesSkipsBusyOncePerRelease —
-# stable moves ⇒ the stale pods are rolled two a batch, a busy one waits, each
-# once per release — run here with a Go toolchain, else by the Go gate.
+# admission policy. The hub half: TestUserPodRollIdleAtOnceSkipsBusy —
+# stable moves ⇒ every idle stale pod is rolled at once up to the concurrency
+# cap, a busy one waits and rolls the tick it is idle, done only once its
+# runtime reads stable — run here with a Go toolchain, else by the Go gate.
 drill_user_pod_image_stale() {
   CAP=60
   local d="$WORK/stale" t0 api exp out rc gohalf
@@ -1207,10 +1208,10 @@ PY2
   prov "$(tk '{"op":"roll-user-pod","cluster":"drill","pod":"u-stale01","nonce":"c0000000000000000000000000000006"}')"
   [ "$RC" = 3 ] && [ ! -s "$d/writes" ] || { WHY="a roll onto an image by tag: rc $RC: $OUT"; return 1; }
   # the hub half
-  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestUserPodRollBatchesSkipsBusyOncePerRelease"
-  grep -q '^func TestUserPodRollBatchesSkipsBusyOncePerRelease(' "$ROOT/tokenledger/hub/api/fleet_user_pod_roll_test.go" 2>/dev/null \
-    || { WHY="the hub half's test TestUserPodRollBatchesSkipsBusyOncePerRelease is gone"; return 1; }
-  go_half '^TestUserPodRoll' ./hub/api; case $? in 0) gohalf="入口一半：go test 换版后分批滚、忙的等、一个版本只问一次、失败不连坐 通过" ;; 1) return 1 ;; esac
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestUserPodRollIdleAtOnceSkipsBusy"
+  grep -q '^func TestUserPodRollIdleAtOnceSkipsBusy(' "$ROOT/tokenledger/hub/api/fleet_user_pod_roll_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestUserPodRollIdleAtOnceSkipsBusy is gone"; return 1; }
+  go_half '^TestUserPodRoll' ./hub/api; case $? in 0) gohalf="入口一半：go test 换版后闲着的同时滚（至多并发上限）、忙的每拍重看闲了就滚、回到 stable 才算完、失败不连坐 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="旧镜像上建的个人 pod 在模板换新镜像后原地不动（修复到不了）；roll-user-pod 一个 PATCH 把四个容器换到新镜像、别的一样不改（与新镜像现渲染的一字不差）；再滚一次什么都不发；滚别人的 Deployment / 不存在的 pod / 按标签的镜像都拒、一个请求都没发；一个 pod 两种镜像，执行器和准入策略都拦；${gohalf}"
 }

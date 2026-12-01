@@ -32,12 +32,24 @@ import (
 //     cluster's word, never the hub's), Recreate, and the sessions come back
 //     through restore. A pod already on that image is answered «already on»,
 //     nothing sent.
-//   - Pace: at most fleet.user_pod_roll_batch pods (default 2) every
-//     podRollEvery (10 min), one after the other — never the whole cluster at
-//     once — and a pod with a session working or asking a person (somebody
-//     typing there) waits for the next batch.
-//   - Once per release: a pod is asked once per stable sha; a failed roll is
-//     asked again after podRollRetry, and it holds back nobody else's.
+//   - Done is the pod's word, never the ticket's (BREAK-IT
+//     pod-roll-before-template): stable moves at the train's release, the
+//     template's image ~12 minutes later, so a roll asked in between is
+//     answered «already on <old digest>» rc 0 with nothing rolled. Such an
+//     answer is booked NoOp: the template lags, so that cluster is probed again
+//     (one pod) after podRollProbe — every podRollProbe for podRollProbeFor of
+//     «already on» for this stable, then every podRollRetry. A pod the
+//     provisioner did patch is Rolled: in flight until its runtime reads stable,
+//     asked again if it still does not after podRollSettle.
+//   - Pace (operator 2026-12-01): every idle pod at once, at most
+//     fleet.user_pod_roll_concurrency (default 4) in flight at a time; a pod
+//     with a session working or asking a person (somebody typing there) is
+//     looked at again every tick (15 s) and rolls as soon as it is idle.
+//     fleet.user_pod_roll_window, when set, still bounds when a roll may start.
+//   - A failed roll (rc ≠ 0) is asked again after podRollRetry and holds back
+//     nobody else's.
+//   - Cost: a pass reads the roster only while some pod is behind; with
+//     nothing to do the next pass waits podRollQuiet (or the soonest retry).
 //
 // fleet.user_pod_roll off, no account key, no clusters, no ops link or no
 // stable ⇒ nothing is sent (TestUserPodRollOffAddsNothing). The node page
@@ -45,8 +57,12 @@ import (
 // last roll (podRollView).
 
 const (
-	UserPodRollKey      = "fleet.user_pod_roll"
+	UserPodRollKey = "fleet.user_pod_roll"
+	// UserPodRollBatchKey is retired (operator 2026-12-01: idle pods roll at
+	// once); still accepted so a hub that has it set keeps starting, never read.
 	UserPodRollBatchKey = "fleet.user_pod_roll_batch"
+	// UserPodRollConcurrencyKey is how many pods may be rolling at once.
+	UserPodRollConcurrencyKey = "fleet.user_pod_roll_concurrency"
 	// UserPodRollWindowKey (task APVZ): "HH-HH", UTC hours a roll may start in
 	// (09-14 = 02:00–07:00 PDT, nobody at work), across midnight when the first is
 	// later ("22-05"); "" = any time, as before.
@@ -91,16 +107,20 @@ func checkRollWindow(_ *Server, v string) (string, string) {
 	return fmt.Sprintf("%02d-%02d", from, to), ""
 }
 
-// podRollEvery spaces two batches; podRollRetry is how long a failed roll
-// waits before it is asked again; podRuntimeFresh is how old a runtime
-// reading may be and still be acted on. Variables so tests can move them.
+// podRollRetry is how long a failed roll waits before it is asked again (and
+// the probe's pace past podRollProbeFor); podRollProbe how long a cluster whose
+// template lags stable («already on») waits before one pod is asked again;
+// podRollSettle how long a patched pod has to come back on stable before it is
+// asked again; podRollQuiet the longest a pass with nothing to do waits;
+// podRuntimeFresh how old a runtime reading may be and still be acted on.
+// Variables so tests can move them.
 var (
-	podRollEvery    = 10 * time.Minute
 	podRollRetry    = time.Hour
 	podRuntimeFresh = time.Hour
 	podRollProbe    = time.Minute
 	podRollProbeFor = 2 * time.Hour
 	podRollSettle   = 10 * time.Minute
+	podRollQuiet    = 2 * time.Minute
 )
 
 // podRuntime is the runtime a pod's machine beat last named.
@@ -113,20 +133,34 @@ type podRuntime struct {
 type podRollTry struct {
 	Stable  string    `json:"stable"`
 	At      time.Time `json:"at"`
-	Done    bool      `json:"done"` // answered (rc 0)
+	Done    bool      `json:"done"` // answered (rc 0) — not «on stable»: Rolled / NoOp say which
 	Pending bool      `json:"pending,omitempty"`
 	Result  string    `json:"result,omitempty"`
-	Rolled  bool      `json:"rolled,omitempty"`
-	NoOp    bool      `json:"noop,omitempty"`
+	// Rolled: the provisioner patched the Deployment (in flight until the
+	// pod's runtime reads stable); NoOp: answered «already on» — its template
+	// has not moved, nothing was rolled.
+	Rolled bool `json:"rolled,omitempty"`
+	NoOp   bool `json:"noop,omitempty"`
+}
+
+// podRollProbeAt is a cluster whose template lagged stable: the first and the
+// last «already on» for Stable.
+type podRollProbeAt struct {
+	Stable      string
+	First, Last time.Time
 }
 
 // podRollBook is the hub's memory of the rolls it asked. In memory only: after
-// a restart a pod asked again for the same release is answered «already on».
-// The runtimes are the roster's (every replica's beats, through the store).
+// a restart every pod still behind stable is asked once more — one whose
+// template lags, or that is mid-recreate, answers «already on» (nothing sent,
+// a probe a minute later), one on stable is never asked. The runtimes are the
+// roster's (every replica's beats, through the store).
 type podRollBook struct {
 	mu      sync.Mutex
 	tried   map[string]podRollTry
-	last    time.Time
+	probe   map[string]podRollProbeAt // by cluster
+	wake    time.Time                 // no pass before (unless stable moves)
+	wakeFor string                    // the stable wake was set for
 	running atomic.Bool
 }
 
@@ -170,12 +204,18 @@ func (s *Server) podRollStableSHA() string {
 	return s.Releases.StableSHA()
 }
 
-func (s *Server) podRollBatch() int {
-	if n, err := strconv.Atoi(strings.TrimSpace(s.setting(UserPodRollBatchKey))); err == nil && n >= 1 && n <= 20 {
+// podRollConcurrency is how many pods may be rolling at once.
+func (s *Server) podRollConcurrency() int {
+	if n, err := strconv.Atoi(strings.TrimSpace(s.setting(UserPodRollConcurrencyKey))); err == nil && n >= 1 && n <= 20 {
 		return n
 	}
-	return 2
+	return 4
 }
+
+// rollAnsweredAlreadyOn is the provisioner's «Deployment <pod> already on
+// <digest>» (bin/fleet-provisioner.py roll): its template's image is the one
+// the pod already has, nothing was sent.
+func rollAnsweredAlreadyOn(line string) bool { return strings.Contains(line, " already on ") }
 
 // podBusyStates: a session in one of these is somebody's turn in flight or a
 // question waiting on a person — a roll there would cut it.
@@ -211,9 +251,21 @@ func (s *Server) busyPods() map[string]bool {
 // podRollCandidate is one pod to roll.
 type podRollCandidate struct{ cluster, pod, from string }
 
-// PodRollTick is one pass at now: picks this batch and rolls it, one pod at a
-// time (each a ticket through the cluster's ops link). force skips the pacing
-// (tests). It returns the pods it asked.
+// probeWait is when cluster's lagging template is next probed for stable.
+func (b *podRollBook) probeWait(cluster, stable string) (time.Time, bool) {
+	p, ok := b.probe[cluster]
+	if !ok || p.Stable != stable {
+		return time.Time{}, false
+	}
+	if p.Last.Sub(p.First) < podRollProbeFor {
+		return p.Last.Add(podRollProbe), true
+	}
+	return p.Last.Add(podRollRetry), true
+}
+
+// PodRollTick is one pass at now: every idle pod behind stable is rolled, up
+// to the concurrency cap, one ticket after another through its cluster's ops
+// link. force skips the quiet wait (tests). It returns the pods it asked.
 func (s *Server) PodRollTick(now time.Time, force bool) []string {
 	if !s.Fleet || s.Store == nil || s.accountKey == nil || s.setting(UserPodRollKey) == "off" {
 		return nil
@@ -231,14 +283,28 @@ func (s *Server) PodRollTick(now time.Time, force bool) []string {
 	}
 	defer b.running.Store(false)
 	b.mu.Lock()
-	if !force && now.Sub(b.last) < podRollEvery {
+	if !force && b.wakeFor == stable && now.Before(b.wake) {
 		b.mu.Unlock()
 		return nil
 	}
 	b.mu.Unlock()
 
+	// wake: the soonest anything this pass skipped may change; at most podRollQuiet
+	wake := now.Add(podRollQuiet)
+	soon := func(t time.Time) {
+		if t.Before(wake) {
+			wake = t
+		}
+	}
+	defer func() {
+		b.mu.Lock()
+		b.wake, b.wakeFor = wake, stable
+		b.mu.Unlock()
+	}()
+
 	var picked []podRollCandidate
 	var busy, runtimes = map[string]bool(nil), map[string]podRuntime(nil)
+	inflight := 0
 	for _, cluster := range s.clusters() {
 		if _, c := s.nodes.opsFor(cluster); c == nil {
 			continue
@@ -259,11 +325,28 @@ func (s *Server) PodRollTick(now time.Time, force bool) []string {
 			}
 			b.mu.Lock()
 			rt, tried := runtimes[p.Pod], b.tried[p.Pod]
+			probeAt, lagging := b.probeWait(cluster, stable)
 			b.mu.Unlock()
 			if rt.SHA == "" || rt.SHA == stable || now.Sub(rt.At) > podRuntimeFresh {
 				continue
 			}
-			if tried.Stable == stable && (tried.Done || tried.Pending || now.Sub(tried.At) < podRollRetry) {
+			if tried.Stable == stable {
+				switch {
+				case tried.Pending:
+					inflight++
+					continue
+				case tried.Rolled && now.Sub(tried.At) < podRollSettle:
+					// patched, coming back: in flight until its runtime reads stable
+					inflight++
+					soon(tried.At.Add(podRollSettle))
+					continue
+				case !tried.Done && now.Sub(tried.At) < podRollRetry:
+					soon(tried.At.Add(podRollRetry))
+					continue
+				}
+			}
+			if lagging && now.Before(probeAt) {
+				soon(probeAt)
 				continue
 			}
 			if busy == nil {
@@ -272,6 +355,7 @@ func (s *Server) PodRollTick(now time.Time, force bool) []string {
 				}
 			}
 			if busy[p.Pod] {
+				soon(now) // looked at again next tick
 				continue
 			}
 			picked = append(picked, podRollCandidate{cluster: cluster, pod: p.Pod, from: rt.SHA})
@@ -280,28 +364,63 @@ func (s *Server) PodRollTick(now time.Time, force bool) []string {
 	if len(picked) == 0 {
 		return nil
 	}
-	sort.SliceStable(picked, func(i, j int) bool { return picked[i].pod < picked[j].pod })
-	if n := s.podRollBatch(); len(picked) > n {
-		picked = picked[:n]
+	sort.SliceStable(picked, func(i, j int) bool {
+		if picked[i].cluster != picked[j].cluster {
+			return picked[i].cluster < picked[j].cluster
+		}
+		return picked[i].pod < picked[j].pod
+	})
+	free := s.podRollConcurrency() - inflight
+	if free < 0 {
+		free = 0
 	}
-	b.mu.Lock()
-	b.last = now
-	if b.tried == nil {
-		b.tried = map[string]podRollTry{}
+	if len(picked) > free {
+		soon(now) // capped: the rest as soon as a slot frees
+		picked = picked[:free]
 	}
-	for _, c := range picked {
-		b.tried[c.pod] = podRollTry{Stable: stable, At: now, Pending: true}
-	}
-	b.mu.Unlock()
 
 	var asked []string
 	for _, c := range picked {
+		b.mu.Lock()
+		if at, lagging := b.probeWait(c.cluster, stable); lagging && now.Before(at) {
+			// this pass already found the cluster's template behind: one probe is enough
+			b.mu.Unlock()
+			soon(at)
+			continue
+		}
+		if b.tried == nil {
+			b.tried = map[string]podRollTry{}
+		}
+		b.tried[c.pod] = podRollTry{Stable: stable, At: now, Pending: true}
+		b.mu.Unlock()
+
 		res, err := s.clusterOp(context.Background(), c.cluster, control.ClusterTicket{Op: control.ClusterRollUserPod, Pod: c.pod})
 		try := podRollTry{Stable: stable, At: now, Done: err == nil && res.RC == 0, Result: res.Line}
-		if !try.Done {
-			try.Result = clusterOpWhy(res, err)
-		}
 		b.mu.Lock()
+		switch {
+		case !try.Done:
+			try.Result = clusterOpWhy(res, err)
+			soon(now.Add(podRollRetry))
+		case rollAnsweredAlreadyOn(res.Line):
+			// the template has not moved to stable's image yet (or the pod is
+			// mid-recreate): nothing rolled, probe the cluster again
+			try.NoOp = true
+			if b.probe == nil {
+				b.probe = map[string]podRollProbeAt{}
+			}
+			p := b.probe[c.cluster]
+			if p.Stable != stable {
+				p = podRollProbeAt{Stable: stable, First: now}
+			}
+			p.Last = now
+			b.probe[c.cluster] = p
+			at, _ := b.probeWait(c.cluster, stable)
+			soon(at)
+		default:
+			try.Rolled = true
+			delete(b.probe, c.cluster) // the template moved
+			soon(now.Add(podRollSettle))
+		}
 		b.tried[c.pod] = try
 		b.mu.Unlock()
 		log.Printf("fleet: pod roll %s (%s, runtime %s → stable %s): %s", c.pod, c.cluster, short(c.from), short(stable), try.Result)

@@ -74,8 +74,14 @@ func TestUserPodRollBeforeTemplate(t *testing.T) {
 func TestUserPodRollProbeBounded(t *testing.T) {
 	h, ops, pods, rts, _ := rollRig(t, 1)
 	rts[pods[0]] = podRuntime{SHA: rollOld}
+	// the rig's readings are taken at the wall clock; this test walks hours ahead
+	oldFresh := podRuntimeFresh
+	podRuntimeFresh = 24 * time.Hour
+	defer func() { podRuntimeFresh = oldFresh }()
 	ops.mu.Lock()
-	ops.say = func(tk control.ClusterTicket) string { return "Deployment " + tk.Pod + " already on sha256:bbbbbbbbbbbb" }
+	ops.say = func(tk control.ClusterTicket) string {
+		return "Deployment " + tk.Pod + " already on sha256:bbbbbbbbbbbb"
+	}
 	ops.mu.Unlock()
 	now := time.Now()
 	if got := h.srv.PodRollTick(now, false); len(got) != 1 {

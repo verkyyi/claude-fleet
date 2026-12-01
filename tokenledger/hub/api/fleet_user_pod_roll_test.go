@@ -11,9 +11,10 @@ import (
 )
 
 // claude-fleet#4174: once stable moves, a person's pod still on an older
-// runtime is rolled onto the cluster's new image — a few at a time, a batch
-// every podRollEvery, never one with a session working or asking, once per
-// release, and a failed one asked again later without holding back the rest.
+// runtime is rolled onto the cluster's new image — every idle pod at once up to
+// fleet.user_pod_roll_concurrency in flight, never one with a session working
+// or asking (looked at again each tick), done only when its runtime reads
+// stable, and a failed one asked again later without holding back the rest.
 
 var (
 	rollOld    = strings.Repeat("b", 40)
@@ -68,54 +69,64 @@ func rolled(t *testing.T, ops *fakeOps, n int) []string {
 	return got
 }
 
-func TestUserPodRollBatchesSkipsBusyOncePerRelease(t *testing.T) {
-	h, ops, pods, rts, stable := rollRig(t, 5)
-	// pods[0..2] old and idle, pods[3] old with a session working, pods[4] on stable
-	for _, p := range pods[:4] {
+func TestUserPodRollIdleAtOnceSkipsBusy(t *testing.T) {
+	h, ops, pods, rts, stable := rollRig(t, 7)
+	// pods[0..4] old and idle, pods[5] old with a session working, pods[6] on stable
+	for _, p := range pods[:6] {
 		rts[p] = podRuntime{SHA: rollOld}
 	}
-	rts[pods[4]] = podRuntime{SHA: rollStable}
-	sessionOn(t, h, pods[3], "working")
+	rts[pods[6]] = podRuntime{SHA: rollStable}
+	sessionOn(t, h, pods[5], "working")
 
 	now := time.Now()
-	if got := h.srv.PodRollTick(now, true); strings.Join(got, ",") != strings.Join(pods[:2], ",") {
-		t.Fatalf("first batch = %v; want %v (batch 2, in name order)", got, pods[:2])
+	// every idle one at once, up to the cap (default 4), in name order
+	if got := h.srv.PodRollTick(now, false); strings.Join(got, ",") != strings.Join(pods[:4], ",") {
+		t.Fatalf("first pass = %v; want %v (concurrency 4)", got, pods[:4])
 	}
-	if got := rolled(t, ops, 2); strings.Join(got, ",") != strings.Join(pods[:2], ",") {
+	if got := rolled(t, ops, 4); strings.Join(got, ",") != strings.Join(pods[:4], ",") {
 		t.Fatalf("tickets = %v", got)
 	}
-	// the next batch waits podRollEvery
-	if got := h.srv.PodRollTick(now.Add(time.Minute), false); got != nil {
-		t.Fatalf("a batch inside podRollEvery: %v", got)
+	// four in flight: the fifth waits for a slot, not for a batch clock
+	if got := h.srv.PodRollTick(now.Add(15*time.Second), false); got != nil {
+		t.Fatalf("past the cap: %v", got)
 	}
-	if got := h.srv.PodRollTick(now.Add(podRollEvery), false); len(got) != 1 || got[0] != pods[2] {
-		t.Fatalf("second batch = %v; want [%s]", got, pods[2])
+	// two come back on stable: the fifth goes on the next tick
+	rts[pods[0]], rts[pods[1]] = podRuntime{SHA: rollStable}, podRuntime{SHA: rollStable}
+	if got := h.srv.PodRollTick(now.Add(30*time.Second), false); len(got) != 1 || got[0] != pods[4] {
+		t.Fatalf("a freed slot = %v; want [%s]", got, pods[4])
 	}
 	ops.expect(control.ClusterRollUserPod)
-	// the busy pod is left; one on stable is never asked; nothing twice for one release
-	if got := h.srv.PodRollTick(now.Add(3*podRollEvery), true); got != nil {
-		t.Fatalf("asked again: %v", got)
-	}
-	ops.quiet(200 * time.Millisecond)
-	// a pod waiting on its person is still busy; once idle it rolls
-	sessionOn(t, h, pods[3], "needs_ask")
-	if got := h.srv.PodRollTick(now, true); got != nil {
+	// the busy pod is looked at each tick; asking its person is still busy
+	sessionOn(t, h, pods[5], "needs_ask")
+	if got := h.srv.PodRollTick(now.Add(45*time.Second), false); got != nil {
 		t.Fatalf("a pod asking its person was rolled: %v", got)
 	}
-	sessionOn(t, h, pods[3], "done")
-	if got := h.srv.PodRollTick(now, true); len(got) != 1 || got[0] != pods[3] {
-		t.Fatalf("the idle pod = %v", got)
+	ops.quiet(100 * time.Millisecond)
+	// idle now, and a slot free (pods[2] back): rolled on the very next tick
+	rts[pods[2]] = podRuntime{SHA: rollStable}
+	sessionOn(t, h, pods[5], "done")
+	if got := h.srv.PodRollTick(now.Add(60*time.Second), false); len(got) != 1 || got[0] != pods[5] {
+		t.Fatalf("the pod turned idle = %v; want [%s]", got, pods[5])
 	}
 	ops.expect(control.ClusterRollUserPod)
-	// a new stable: the old ones are asked again (their runtimes did not move)
-	*stable = strings.Repeat("c", 40)
-	if got := h.srv.PodRollTick(now, true); len(got) != 2 {
-		t.Fatalf("after a new stable: %v", got)
+	// a patched pod that never comes back on stable is asked again past podRollSettle
+	if got := h.srv.PodRollTick(now.Add(podRollSettle+time.Second), true); strings.Join(got, ",") != pods[3] {
+		t.Fatalf("past podRollSettle = %v; want [%s]", got, pods[3])
 	}
-	rolled(t, ops, 2)
+	ops.expect(control.ClusterRollUserPod)
+	// the cap is a setting
+	setHubSetting(t, h.srv, UserPodRollConcurrencyKey, "1")
+	*stable = strings.Repeat("c", 40)
+	for _, p := range pods {
+		rts[p] = podRuntime{SHA: rollOld}
+	}
+	if got := h.srv.PodRollTick(now.Add(time.Hour), false); len(got) != 1 || got[0] != pods[0] {
+		t.Fatalf("concurrency 1 after a new stable = %v", got)
+	}
+	ops.expect(control.ClusterRollUserPod)
 	// the node page says it
 	v := h.srv.podRollFor(pods[0], rollOld, now)
-	if v == nil || v.Stable != *stable || v.Last == nil || !v.Last.Done || v.Last.Stable != *stable {
+	if v == nil || v.Stable != *stable || v.Last == nil || !v.Last.Done || !v.Last.Rolled || v.Last.Stable != *stable {
 		t.Fatalf("podRollFor = %+v", v)
 	}
 	if h.srv.podRollFor("mac-a", rollOld, now) != nil {
