@@ -25,6 +25,10 @@
 #    the caller's ~/.docker/config.json (the train's hub-acr step). A registry
 #    that answered 5xx / did not resolve is tried again (3 tries, 30 s · 60 s
 #    apart — issue #4159); any other failure is red at once.
+#    TRAIN_BUILD_WITH=buildx (BREAK-IT train-image-holds-lane: the AWS node image
+#    built next to its consumer, on GitHub's runner): the same build through
+#    `docker buildx build` on the runner's own builder instead of a buildkitd —
+#    no BUILDKIT_HOST; the layer cache is <repo>:buildcache all the same.
 #
 # Which hub carries the bytes never matters: the manifest verifies against the
 # pinned root and every artifact against the sha256 it signs, here and in
@@ -55,7 +59,12 @@ if [ -z "$HUBS" ] || [ -z "$REPO" ] || [ -z "$TOOLS" ] \
   echo 'usage: train-build.sh <hubs> <sha> <image repo> <tools image> [<base image>]' >&2
   exit 2
 fi
-: "${BUILDKIT_HOST:?train-build.sh: BUILDKIT_HOST is not set (the cluster buildkitd)}"
+WITH=${TRAIN_BUILD_WITH:-buildctl}
+case "$WITH" in
+  buildctl) : "${BUILDKIT_HOST:?train-build.sh: BUILDKIT_HOST is not set (the cluster buildkitd)}" ;;
+  buildx) ;;
+  *) echo "train-build.sh: TRAIN_BUILD_WITH is buildctl or buildx, not '$WITH'" >&2; exit 2 ;;
+esac
 DEBIAN_MIRROR=${FLEET_IMAGE_DEBIAN_MIRROR-http://mirrors.aliyun.com/debian}
 NPM_REGISTRY=${FLEET_IMAGE_NPM_REGISTRY-https://registry.npmmirror.com}
 PIP_INDEX=${FLEET_IMAGE_PIP_INDEX-https://mirrors.aliyun.com/pypi/simple}
@@ -150,12 +159,26 @@ FLEET_IMAGE_FETCH_SECS=$(left) FLEET_IMAGE_FETCH_FLOOR=$FLOOR FLEET_IMAGE_FETCH_
   CCQUOTA="$W/ccquota" bash "$HERE/prepare-image.sh" "$PHUBS" "$W/release.pub" "$SHA" "$W/ctx" linux-amd64 >&2 \
   || { fail "no build context for $SHA (prepare-image.sh above names each hub and its rate)"; exit 1; }
 
-step "buildctl → $REPO:$SHA (TOOLS=$TOOLS${BASE:+ BASE=$BASE})"
+step "$WITH → $REPO:$SHA (TOOLS=$TOOLS${BASE:+ BASE=$BASE})"
 tls=(); [ -z "${BUILDKIT_TLSDIR:-}" ] || tls=(--tlsdir "$BUILDKIT_TLSDIR")
 base=(); [ -z "$BASE" ] || base=(--opt "build-arg:BASE=$BASE")
 start=$(date +%s)
 try=1
-while :; do
+build() {
+  if [ "$WITH" = buildx ]; then
+    docker buildx build "$W/ctx" \
+      --platform linux/amd64 --provenance=false --sbom=false \
+      --build-arg TOOLS="$TOOLS" ${BASE:+--build-arg "BASE=$BASE"} \
+      --build-arg DEBIAN_MIRROR="$DEBIAN_MIRROR" \
+      --build-arg NPM_REGISTRY="$NPM_REGISTRY" \
+      --build-arg PIP_INDEX="$PIP_INDEX" \
+      --tag "$REPO:$SHA" --push \
+      --cache-from "type=registry,ref=$REPO:buildcache" \
+      --cache-to "type=registry,ref=$REPO:buildcache,mode=max,image-manifest=true,oci-mediatypes=true" \
+      --metadata-file "$W/meta.json" \
+      --progress plain
+    return
+  fi
   buildctl --addr "$BUILDKIT_HOST" ${tls[@]+"${tls[@]}"} build \
     --frontend dockerfile.v0 \
     --local context="$W/ctx" --local dockerfile="$W/ctx" \
@@ -168,7 +191,10 @@ while :; do
     --import-cache "type=registry,ref=$REPO:buildcache" \
     --export-cache "type=registry,ref=$REPO:buildcache,mode=max" \
     --metadata-file "$W/meta.json" \
-    --progress plain 2>&1 | tee "$W/build.log" >&2
+    --progress plain
+}
+while :; do
+  build 2>&1 | tee "$W/build.log" >&2
   [ "${PIPESTATUS[0]}" -ne 0 ] || break
   if [ "$try" -lt 3 ] && grep -Eq 'failed to resolve source metadata|unexpected status from (HEAD|GET) request.*: 5[0-9][0-9]|(502|503|504) (Bad Gateway|Service Unavailable|Gateway Time-?out)|TLS handshake timeout|i/o timeout' "$W/build.log"; then
     step "a registry did not answer (try $try of 3) — again in $((try * 30))s"
@@ -178,7 +204,7 @@ while :; do
 done
 digest=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("containerimage.digest") or "")' "$W/meta.json")
 printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$' \
-  || { echo "train-build.sh: pushed, but buildctl named no digest" >&2; exit 1; }
+  || { echo "train-build.sh: pushed, but $WITH named no digest" >&2; exit 1; }
 step "pushed in $(( $(date +%s) - start ))s"
 printf 'image=%s:%s\ndigest=%s\n' "$REPO" "$SHA" "$digest"
 [ -z "${GITHUB_OUTPUT:-}" ] || printf 'image=%s:%s\ndigest=%s\n' "$REPO" "$SHA" "$digest" >> "$GITHUB_OUTPUT"

@@ -2424,11 +2424,15 @@ done
         for want in ('conf/release-keys/root.pub', 'fleet-release-verify.py', 'ccquota-linux-amd64',
                      'prepare-image.sh', 'build-arg:TOOLS=', 'push=true', 'containerimage.digest'):
             self.assertIn(want, tb)
-        wf = (BIN.parent / '.github/workflows/release-train.yml').read_text()
+        train = (BIN.parent / '.github/workflows/release-train.yml').read_text()
+        # out of the train's lane (BREAK-IT train-image-holds-lane): release-images.yml,
+        # dispatched by the train's `next` once stable moved; still never a gate of the move
+        wf = (BIN.parent / '.github/workflows/release-images.yml').read_text()
+        self.assertIn('gh workflow run release-images.yml', train)
+        self.assertIn("--ignore-check 'node tools' --ignore-check 'node image'", train)
         # the cluster builds it; a reused image (#4818, the same key as stable's) is only tagged
         self.assertIn("runs-on: ${{ needs.node-tools.outputs.reuse != '' && 'ubuntu-24.04' || 'fleet-ack' }}", wf)
         self.assertIn('extras/managed-node/train-build.sh', wf)
-        self.assertIn("--ignore-check 'node tools' --ignore-check 'node image'", wf)
         self.assertIn('role: gha-claudefleet-node-image', wf)
         self.assertIn('--target tools --provenance=false', wf)   # ACR refuses an attestation manifest
         # #4159: node tools copies the amd64 base beside it; node image builds FROM that copy, retrying a 5xx

@@ -69,9 +69,10 @@ name: hub-deploy
 # failed apply puts the previous release back on the box), then the same health
 # check on HUB_URLS_AWS (else FLEET_HUB_URL_AWS, else https://core.tokenman.io);
 # a red health check rolls the box back. BREAK-IT train-aws-ssm-fails.
-# With repo variable HUB_MIRROR_ACR=1 (task J7BN; unset = nothing) the build job
-# also logs into ACR (hub-acr) and copies the tag it just pushed to ECR into
-# HUB_PUSH_REPO, digest checked — the mainland region's credproxy pulls it there.
+# With repo variable HUB_MIRROR_ACR=1 (task J7BN; unset = nothing) the tag the
+# train deployed is copied from ECR into HUB_PUSH_REPO (ACR), digest checked — the
+# mainland region's credproxy pulls it there — by release-images.yml (what=hub-acr)
+# after the train, never in it (BREAK-IT train-image-holds-lane).
 #
 # The `check` job (hub-deploy-check.yml, issue #4815) runs on every PR that
 # touches any of it — the PR gate calls it — and needs no credential: the
@@ -362,44 +363,10 @@ jobs:
           [ "$AWS" != true ] || where="ubuntu-24.04 · ECR · $HUB_PLATFORM"
           echo "### 入口镜像 \`$TAG\`：$how · $where · \`$d\`" >> "$GITHUB_STEP_SUMMARY"
 
-      # FLEET_HUB_TARGET=aws-k3s + HUB_MIRROR_ACR=1 (task J7BN): the mainland
-      # execution region (deploy/k8s/overlays/ack-sz-cn) runs `ccquota credproxy`
-      # from this image and pulls from ACR, so the same tag is copied there,
-      # registry to registry (no local pull), and must arrive with the same
-      # digest. Unset = no ACR login, no copy, byte for byte as before. A failed
-      # copy is red — never a quiet skip. Each try has 240 s (a healthy copy is
-      # seconds to a couple of minutes; one that hung 25 minutes never reached
-      # its retry), and so has each look at the copy: a hang is a failed try.
-      - uses: ./.github/actions/hub-acr
-        if: env.AWS == 'true' && vars.HUB_MIRROR_ACR == '1'
-      - name: Mirror the tag into ACR (HUB_MIRROR_ACR)
-        if: env.AWS == 'true' && vars.HUB_MIRROR_ACR == '1'
-        env:
-          ACR_REPO: ${{ vars.HUB_PUSH_REPO }}
-          DIGEST: ${{ steps.digest.outputs.digest }}
-        run: |
-          set -euo pipefail
-          [ -n "$ACR_REPO" ] || { echo "::error::HUB_MIRROR_ACR=1 but repo variable HUB_PUSH_REPO (the ACR public endpoint …/ccquota) is not set"; exit 1; }
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::HUB_MIRROR_ACR: no digest for $PUSH_REPO:$TAG to copy"; exit 1; }
-          ok=
-          for try in 1 2 3; do
-            rc=0; timeout -k 10 240 docker buildx imagetools create --tag "$ACR_REPO:$TAG" "$PUSH_REPO@$DIGEST" || rc=$?
-            if [ "$rc" -eq 0 ]; then ok=1; break; fi
-            [ "$try" -lt 3 ] || break
-            echo "::warning::HUB_MIRROR_ACR: copy to $ACR_REPO:$TAG failed (try $try of 3, exit $rc; 124 = no end in 240s) — retrying in $((try * 20))s"
-            sleep $((try * 20))
-          done
-          [ -n "$ok" ] || { echo "::error::HUB_MIRROR_ACR: could not copy $PUSH_REPO@$DIGEST to $ACR_REPO:$TAG in 3 tries (the last: exit $rc; 124 = no end in 240s — the mainland region's credproxy would stay on an old image)"; exit 1; }
-          # imagetools create writes a NEW index (its own digest), so the copy is
-          # held to the same platform images: the image manifests it lists, by digest
-          plats() { timeout -k 5 120 docker buildx imagetools inspect --raw "$1" | python3 -c 'import json,sys
-          m=json.load(sys.stdin); ms=m.get("manifests")
-          print(" ".join(sorted(x["digest"] for x in ms if (x.get("platform") or {}).get("os") not in (None, "unknown"))) if ms else "")'; }
-          want=$(plats "$PUSH_REPO@$DIGEST"); got=$(plats "$ACR_REPO:$TAG")
-          [ -n "$want" ] || want=$DIGEST   # a single-platform image: its own manifest
-          [ -n "$got" ] || got=$(timeout -k 5 120 docker buildx imagetools inspect "$ACR_REPO:$TAG" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("digest") or "")')
-          [ "$got" = "$want" ] || { echo "::error::HUB_MIRROR_ACR: $ACR_REPO:$TAG holds '$got', not ECR's images $want"; exit 1; }
-          echo "### ACR 镜像副本 \`$ACR_REPO:$TAG\` · 平台镜像与 ECR 一致（\`$got\`）" >> "$GITHUB_STEP_SUMMARY"
+      # The mainland copy (HUB_MIRROR_ACR=1, task J7BN) is no longer a step here:
+      # release-images.yml (what=hub-acr) copies the DEPLOYED tag into ACR after
+      # the train, so a slow or red copy never holds `hub` or `release` (BREAK-IT
+      # train-image-holds-lane; the mainland copy lags a release by minutes).
 
   deploy:
     # FLEET_HUB_TARGET=aws-k3s: `deploy-aws` below instead (unset = this job, as always)

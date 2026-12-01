@@ -180,7 +180,7 @@ spec:
         - name: CI_GATE_REPO
           value: verkyyi/claude-fleet
         - name: CI_GATE_WORKFLOWS
-          value: release-train.yml selftests.yml ci-runner-image.yml
+          value: release-train.yml release-images.yml selftests.yml ci-runner-image.yml
         - name: CI_GATE_PR_WORKFLOWS
           value: ci.yml
         - name: BUILDKIT_HOST

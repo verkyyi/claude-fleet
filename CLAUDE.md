@@ -728,7 +728,8 @@ spot node was reclaimed is rerun on ubuntu-24.04 — BREAK-IT `train-ack-down` /
   then ONE commit goes out (#3142) — the hub via `hub-deploy.yml`'s own job called
   with `sha=TRAIN_SHA` (built BESIDE the tests since #3867: `hub plan` right after board, `hub build` = phase build on the train's Linux runner — fleet-ack's buildkitd + the registry's layer cache — pushing `prod-<sha7>` labelled TRAIN_SHA; `hub / deploy` = phase deploy, no build, refuses a tag whose digest / revision is not that build's — `bin/fleet-train-prebuild.sh`, BREAK-IT `train-prebuild-wrong-sha`; a train whose hub keeps TRAIN_SHA's node source (no redeploy, or a hub-only one — `hub plan`'s `node=same`, #4818) stages its release meanwhile, `fleet-release-publish.sh --stage`, and `release` only `--commit`s it: check · sign · one POST, a stage lives 30 min; skipped when `bin/fleet-train-hub.sh` finds the hub already
   TRAIN_SHA's Go source and `deploy/k8s/`, and never backwards: a hub on a later or forked commit is left as `hub superseded`, an unreadable `/version` is red — #3319, BREAK-IT `train-hub-backwards`), `fleet-release-publish.sh TRAIN_SHA`,
-  `fleet-stable.sh move TRAIN_SHA --train <run>` (gate 3 reads the run's jobs) —
+  `fleet-stable.sh move TRAIN_SHA --train <run>` (gate 3 reads the run's jobs; the node image and the hub's ACR copy are
+  NOT in the train: `next` dispatches `release-images.yml`, its own latest-wins, forward-only lane — BREAK-IT `train-image-holds-lane`) —
   so the hub and stable never come from two commits; the doctor's `hub-image` row
   WARNs 不同源 when a hand rollback splits them, BREAK-IT `train-hub-stable-split`;
   a red stage cancels the whole train at once, `bin/fleet-train-failfast.sh`, BREAK-IT

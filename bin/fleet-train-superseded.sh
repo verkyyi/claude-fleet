@@ -1,5 +1,5 @@
 #!/bin/bash
-# fleet-train-superseded.sh <train sha> [--dir <checkout>] [--remote <name>] [--hub <url>]
+# fleet-train-superseded.sh <train sha> [--dir <checkout>] [--remote <name>] [--hub <url>] [--past]
 #   — is this train already overtaken? (issue #3143, EPIC #3139 C4; BREAK-IT
 #   `train-superseded-red`)
 #
@@ -17,6 +17,11 @@
 # and exits 0. Otherwise it exits 1 (and writes `superseded=false`). A stable
 # that cannot be read is not "ahead" — that side simply does not count.
 #
+# --past: only a stable strictly PAST TRAIN_SHA counts (stable == TRAIN_SHA is
+# not superseded) — release-images.yml (BREAK-IT train-image-holds-lane) asks it
+# before building a release's node image and before moving the pod template onto
+# it: a later release's run does that one, and the template only moves forward.
+#
 # The release job asks it before publishing, and again when the publish answers
 # 409 (not forward) or the move refuses on a stable that no longer is TRAIN_SHA's
 # ancestor.
@@ -24,13 +29,14 @@
 # Exit: 0 superseded · 1 not · 2 usage
 set -u
 die() { printf 'fleet-train-superseded: %s\n' "$*" >&2; exit 2; }
-sha='' dir=. remote=origin hub=${FLEET_HUB_URL:-}
+sha='' dir=. remote=origin hub=${FLEET_HUB_URL:-} past=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --dir)    shift; dir="${1:-}" ;;
     --remote) shift; remote="${1:-}" ;;
     --hub)    shift; hub="${1:-}" ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --past)   past=1 ;;
+    -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown flag $1" ;;
     *) [ -z "$sha" ] || die "one train sha only"; sha="$1" ;;
   esac
@@ -58,6 +64,7 @@ if [ -n "$hub" ]; then
 fi
 
 for s in "$tag" "$hubsha"; do
+  [ "$past" = 0 ] || [ "$s" != "$sha" ] || continue
   if ahead "$s"; then
     if [ "$s" = "$tag" ]; then where="the stable tag"; else where="the hub's stable"; fi
     line="superseded: stable is at ${s:0:7}, already ahead of ${sha:0:7} ($where) — nothing left for this train to ship"

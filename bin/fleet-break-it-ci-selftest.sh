@@ -69,6 +69,8 @@
 #                       look that got no answer is not "the tag is new" (no blind
 #                       rebuild + push), a copy that hangs is a failed try that is
 #                       retried, and no answer at all is red — never a skip
+#   train-image-holds-lane  the node image chain / the hub ACR copy held the train's
+#                       one lane (or its hub + release): release-images.yml, its own lane
 #   train-hub-slow      the node image's hub serves 50 KB/s (or is down): every download
 #                       is bounded, says its rate, falls back to the next hub, and all
 #                       of them slow is red within the bound — never the 45-minute hang
@@ -1308,8 +1310,9 @@ for l in lines[i + 1:]:
 print('\n'.join(out))
 PYEOF
   }
-  step release-train.yml 'the tools image, pushed when its tag is new' > "$d/tools.sh" && [ -s "$d/tools.sh" ] \
-    && step hub-deploy.yml 'Mirror the tag into ACR' > "$d/mirror.sh" && [ -s "$d/mirror.sh" ] \
+  # both in release-images.yml since BREAK-IT train-image-holds-lane
+  step release-images.yml 'the tools image, pushed when its tag is new' > "$d/tools.sh" && [ -s "$d/tools.sh" ] \
+    && step release-images.yml 'Mirror the tag into ACR' > "$d/mirror.sh" && [ -s "$d/mirror.sh" ] \
     || { WHY="could not cut the two steps out of the workflows"; rm -rf "$d"; return 1; }
   grep -q 'timeout -k 5 60 docker buildx imagetools inspect "\$REPO:\$tag" 2>&1 >/dev/null' "$d/tools.sh" \
     && grep -q 'timeout -k 10 360 docker buildx build ' "$d/tools.sh" \
@@ -1391,7 +1394,7 @@ SH
 drill_train_node_image_stale() {
   CAP=30
   local t0 d k wf prev c
-  wf="$BIN/../.github/workflows/release-train.yml"
+  wf="$BIN/../.github/workflows/release-images.yml"   # out of the train's lane (train-image-holds-lane)
   sed -n '/^  node-tools:/,/^  node-image:/p' "$wf" | grep -q 'bash bin/fleet-node-image-key.sh . "$TRAIN_SHA"' \
     && sed -n '/^  node-tools:/,/^  node-image:/p' "$wf" | grep -q 'bash bin/fleet-node-image-key.sh . "$STABLE_SHA"' \
     && sed -n '/^  node-tools:/,/^  node-image:/p' "$wf" | grep -q 'imagetools inspect "$REPO:$STABLE_SHA"' \
@@ -1422,10 +1425,10 @@ drill_train_node_image_stale() {
 drill_train_hub_slow() {
   CAP=60
   local t0 d wf node rc out p ok hub_pids='' m f slow slowrel fast
-  wf="$BIN/../.github/workflows/release-train.yml"
+  wf="$BIN/../.github/workflows/release-images.yml"   # out of the train's lane (train-image-holds-lane)
   node=$(sed -n '/^  node-image:/,/^  [a-z][a-z-]*:$/p' "$wf")
   printf '%s\n' "$node" | grep -q '^    timeout-minutes: 20$' \
-    || { WHY="node image's timeout-minutes is not 20: one hang holds the release-train lane that long"; return 1; }
+    || { WHY="node image's timeout-minutes is not 20: one hang holds the next release's image that long"; return 1; }
   printf '%s\n' "$node" | grep -qF 'train-build.sh "$HUB_INTERNAL_URL $FLEET_HUB_URL $HUB_URLS"' \
     && printf '%s\n' "$node" | grep -qF "HUB_INTERNAL_URL: \${{ vars.FLEET_HUB_TARGET != 'aws-k3s' && vars.HUB_INTERNAL_URL || '' }}" \
     || { WHY="node image does not hand train-build.sh the in-cluster hub, the train's hub and every public name, in that order"; return 1; }
@@ -1466,7 +1469,14 @@ CCQ
 m=''; p=''; for a in "$@"; do [ "$p" = --metadata-file ] && m=$a; p=$a; done
 [ -z "$m" ] || printf '{"containerimage.digest": "sha256:%s"}' "$(printf 'b%.0s' $(seq 64))" > "$m"
 BCTL
-  chmod +x "$d/fakebin/buildctl"
+  # docker buildx (TRAIN_BUILD_WITH=buildx — the AWS node image on GitHub's runner): argv logged
+  cat > "$d/fakebin/docker" <<'DKR'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+m=''; p=''; for a in "$@"; do [ "$p" = --metadata-file ] && m=$a; p=$a; done
+[ -z "$m" ] || printf '{"containerimage.digest": "sha256:%s"}' "$(printf 'c%.0s' $(seq 64))" > "$m"
+DKR
+  chmod +x "$d/fakebin/buildctl" "$d/fakebin/docker"
   # sign the release with the drill's own root
   SHA_T=$(printf 'c%.0s' $(seq 40))
   python3 -I - "$BIN/fleet-release-verify.py" "$d" "$SHA_T" <<'PY' || { WHY="could not sign the drill's release"; rm -rf "$d"; return 1; }
@@ -1541,6 +1551,14 @@ PY
     || { WHY="the fallback did not say which hub carried what, at what rate: $(printf '%s' "$out" | tr '\n' '|')"; stop; return 1; }
   ! grep -qx /big "$d/slow.log" 2>/dev/null && grep -qx /big "$d/slowrel.log" && grep -qx /big "$d/fast.log" \
     || { WHY="a hub dropped for ccquota was asked for the release again, or the release hubs were not asked in order"; stop; return 1; }
+  # 3. the AWS node image on GitHub's runner (train-image-holds-lane): buildx, no buildkitd
+  ( exec env -u GITHUB_OUTPUT -u BUILDKIT_HOST PATH="$d/fakebin:$PATH" GITHUB_ACTIONS=true TRAIN_BUILD_WITH=buildx \
+      FAKE_DOCKER_LOG="$d/docker.log" FLEET_TRAIN_FETCH_SECS=60 FLEET_TRAIN_FETCH_CONNECT=3 FLEET_IMAGE_FETCH_TICK=1 \
+      bash "$d/rig/extras/managed-node/train-build.sh" "$fast" "$SHA_T" ecr.example/node tools > "$d/out" 2>&1 ); rc=$?
+  out=$(cat "$d/out")
+  [ "$rc" = 0 ] && printf '%s\n' "$out" | grep -q "^digest=sha256:c" \
+    && grep -q "^buildx build .*--platform linux/amd64.*--build-arg TOOLS=tools.*--tag ecr.example/node:$SHA_T --push.*--cache-to type=registry,ref=ecr.example/node:buildcache,mode=max,image-manifest=true" "$d/docker.log" \
+    || { WHY="train-build.sh with TRAIN_BUILD_WITH=buildx did not build and push through docker buildx ($rc): $(printf '%s' "$out" | tail -n 4 | tr '\n' '|') $(cat "$d/docker.log" 2>/dev/null)"; stop; return 1; }
   SECS=$(since "$t0"); stop
   WHAT="节点镜像取发布包：每次下载有连接超时、速度下限（低于下限持续一段时间即放弃）和总时限，每个制品打出来自哪个入口、多大、多久、多快；只有一个慢入口 ⇒ 时限内放弃、::error:: 写明入口与速率；慢入口、只有发布包慢的入口依次跳过，换下一个入口照样构建（作业时限 20 分钟，不再占住列车 45 分钟）"
 }
@@ -1896,6 +1914,91 @@ SH
     || { WHY="a mirror without TRAIN_SHA: exit $rc, $(tail -n 1 "$d/log")"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
   WHAT="集群 git 镜像被整趟分片同时拉：每片只拉提交与树（blobless，--changed 照样精确，旧文件按需取），拉取卡住或失败只试一次、到时限立刻改走 GitHub，不再 12 次 × 60 s；镜像只是晚了几秒才再问，问到就用"
+}
+
+# ---- train-image-holds-lane: the node image chain ran inside release-train.yml
+# after `release` (stable already moved) and held the ONE train lane ~12 minutes;
+# the hub image's ACR copy was a step of `hub build` that held / failed `hub` and
+# `release`. Both now live in release-images.yml, dispatched by `next`. The drill
+# holds the wiring, runs fleet-train-superseded.sh --past (the forward check) on a
+# rig repo, and — where flock exists — two box changes at once on a sandbox box:
+# the second waits for the first.
+drill_train_image_holds_lane() {
+  CAP=60
+  local t0 d wfd tr ri hd n names rc out A B C
+  wfd="$BIN/../.github/workflows"; tr="$wfd/release-train.yml"; ri="$wfd/release-images.yml"; hd="$wfd/hub-deploy.yml"
+  [ -f "$ri" ] || { WHY="no release-images.yml — the images still ride the train's lane"; return 1; }
+  ! grep -Eq '^  node-(tools|image|image-ecr|image-aws):' "$tr" \
+    || { WHY="release-train.yml still runs the node image chain inside the release-train lane"; return 1; }
+  ! grep -q 'Mirror the tag into ACR' "$hd" \
+    || { WHY="hub-deploy.yml's build still mirrors into ACR — hub and release wait for it"; return 1; }
+  grep -q "cancel-in-progress: \${{ inputs.what == 'node' }}" "$ri" && ! grep -q '^  group: release-train' "$ri" \
+    || { WHY="release-images.yml's node runs are not their own latest-wins lane"; return 1; }
+  sed -n '/^  next:/,$p' "$tr" | grep -q 'gh workflow run release-images.yml .*-f what=node' \
+    && sed -n '/^  next:/,$p' "$tr" | grep -q 'gh workflow run release-images.yml .*-f what=hub-acr' \
+    && sed -n '/^  next:/,$p' "$tr" | grep -q "needs.release.outputs.moved == 'true' || needs.hub.outputs.deployed == 'success'" \
+    || { WHY="the train's next job does not dispatch release-images.yml (node on a move, hub-acr on a deploy)"; return 1; }
+  # the AWS half is built next to its consumer: GitHub's runner, buildx, ECR — it
+  # never needs the Shenzhen half (fleet-ack, ACR), which may lag or stay red
+  local ecr tpl
+  ecr=$(sed -n '/^  node-image-ecr:/,/^  node-image-aws:/p' "$ri" | grep -v '^ *#'); tpl=$(sed -n '/^  node-image-aws:/,/^  hub-acr:/p' "$ri")
+  printf '%s\n' "$ecr" | grep -q '^    needs: \[still\]$' && printf '%s\n' "$ecr" | grep -q '^    runs-on: ubuntu-24.04$' \
+    && printf '%s\n' "$ecr" | grep -q 'TRAIN_BUILD_WITH: buildx' && ! printf '%s\n' "$ecr" | grep -qE 'fleet-ack|hub-acr|FLEET_TRAIN_GIT_MIRROR|NODE_IMAGE_REPO }}' \
+    && printf '%s\n' "$tpl" | grep -q '^    needs: \[node-image-ecr\]$' \
+    || { WHY="the AWS node image still hangs on the Shenzhen half (fleet-ack / ACR / the cluster mirror) or is not built on GitHub's runner"; return 1; }
+  # its jobs land on master's head — maybe the next train's TRAIN_SHA: never a gate of the move
+  names=$(sed -n 's/^    name: //p' "$ri")
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    grep -qF -- "--ignore-check '$n'" "$tr" || { WHY="release-images.yml's job «${n}» is not --ignore-check'ed by the move: a red one would hold the next train"; return 1; }
+  done <<EOF
+$names
+EOF
+  # the template only moves forward: --past and its checks before the box
+  [ "$(grep -c 'fleet-train-superseded.sh "$SHA" --past' "$ri")" = 2 ] \
+    && sed -n '/^  node-image-aws:/,$p' "$ri" | grep -B3 'fleet-hub-aws-deploy.sh node-image' | grep -q "steps.still.outputs.go == 'true'" \
+    || { WHY="release-images.yml does not ask --past before building and again before the template"; return 1; }
+  d=$(mktemp -d "${TMPDIR:-/tmp}/imglane.XXXXXX"); t0=$(now)
+  ( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+    git init -q -b master "$d/o" && cd "$d/o" || exit 1
+    for c in A B C; do echo "$c" > f; git add f && git commit -qm "$c" && git rev-parse HEAD > "$d/$c"; done
+    git clone -q "$d/o" "$d/co"
+  ) || { WHY="could not build the rig repo"; rm -rf "$d"; return 1; }
+  A=$(cat "$d/A") B=$(cat "$d/B") C=$(cat "$d/C")
+  sup() {   # <stable> <sha> [--past] — sets rc
+    git -C "$d/o" tag -f stable "$1" >/dev/null 2>&1
+    out=$(cd "$d" && env -u FLEET_HUB_URL -u GITHUB_OUTPUT -u GITHUB_STEP_SUMMARY GIT_CONFIG_GLOBAL=/dev/null \
+      bash "$BIN/fleet-train-superseded.sh" "$2" --dir "$d/co" ${3:+"$3"} 2>&1); rc=$?
+  }
+  sup "$B" "$B" --past; [ "$rc" = 1 ] || { WHY="--past: stable AT the release counted as past it ($rc): $out"; rm -rf "$d"; return 1; }
+  sup "$B" "$B";        [ "$rc" = 0 ] || { WHY="without --past stable at the release is no longer superseded ($rc): $out"; rm -rf "$d"; return 1; }
+  sup "$C" "$B" --past; [ "$rc" = 0 ] || { WHY="--past: a newer stable did not supersede an older release's image ($rc): $out"; rm -rf "$d"; return 1; }
+  sup "$A" "$B" --past; [ "$rc" = 1 ] || { WHY="--past: an older stable superseded the release ($rc): $out"; rm -rf "$d"; return 1; }
+  WHAT="节点镜像链与入口镜像大陆副本移出 release-train 车道（release-images.yml，next 派发；节点镜像最新者胜、只前进；副本几分钟后到、红了单独报）；--past：stable 在本版之后才算被超过"
+  if command -v flock >/dev/null 2>&1; then
+    # the box: the train's hub deploy and the template move at once — one after the other
+    mkdir -p "$d/box/.git" "$d/box/deploy/aws/k3s-box"
+    ( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+      rm -rf "$d/box"; git init -q "$d/box" && mkdir -p "$d/box/deploy/aws/k3s-box"
+      printf '#!/bin/bash\necho "start $(date +%%s.%%N)" >> "$FAKE_LOG"; sleep 1; echo "end $(date +%%s.%%N)" >> "$FAKE_LOG"\n' > "$d/box/deploy/aws/k3s-box/bootstrap.sh"
+      git -C "$d/box" add -A && git -C "$d/box" commit -qm A ) >/dev/null 2>&1
+    printf 'HUB_IMAGE=r/hub:a\n' > "$d/deploy.env"; : > "$d/log"
+    box() { AWS_BOX_REPO_DIR="$d/box" AWS_BOX_CONF="$d/deploy.env" bash "$BIN/fleet-hub-aws-deploy.sh" script "$@" \
+      | GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null FAKE_LOG="$d/log" bash > /dev/null 2>&1; }
+    box deploy "$(git -C "$d/box" rev-parse HEAD)" r/hub:b & local p1=$!
+    box node-image "r/node@sha256:$(printf '1%.0s' $(seq 64))" & local p2=$!
+    wait "$p1"; wait "$p2"
+    python3 - "$d/log" <<'PY' || { WHY="two box changes ran bootstrap.sh apply at once: $(tr '\n' ' ' < "$d/log")"; rm -rf "$d"; return 1; }
+import sys
+ev = [l.split() for l in open(sys.argv[1]) if l.strip()]
+assert [e[0] for e in ev] == ["start", "end", "start", "end"], ev
+PY
+    grep -qx 'HUB_IMAGE=r/hub:b' "$d/deploy.env" && grep -q '^MANAGED_NODE_IMAGE=r/node@' "$d/deploy.env" \
+      || { WHY="one of two box changes at once was lost: $(tr '\n' ' ' < "$d/deploy.env")"; rm -rf "$d"; return 1; }
+    WHAT="${WHAT}；盒子上入口部署与模板同时到：后一个等前一个 apply 完，deploy.env 两项都在"
+  fi
+  SECS=$(since "$t0"); rm -rf "$d"
 }
 
 cred_run_drills "$0"

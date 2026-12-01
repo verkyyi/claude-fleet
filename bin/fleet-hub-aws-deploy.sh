@@ -95,6 +95,12 @@ remote_script() {   # remote_script deploy|rollback [<sha> <image>]
 say() { printf '[hub-deploy@box] %s\n' "$*"; }
 [ -d "$repo/.git" ] || { say "no checkout at $repo — nothing changed"; exit 3; }
 [ -f "$conf" ] || { say "no $conf — nothing changed"; exit 3; }
+# one change to the box at a time: the train's hub deploy and release-images.yml's
+# template move run in two lanes (BREAK-IT train-image-holds-lane), and both
+# rewrite $conf and run bootstrap.sh apply — the second waits for the first
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$conf.lock" && flock -w 1500 9 || { say "another change has held $conf.lock for 1500 s — nothing changed"; exit 3; }
+fi
 # the checkout's owner runs git (root in another user's tree: «dubious ownership»)
 owner=$(stat -c %U "$repo" 2>/dev/null || stat -f %Su "$repo")
 g() {
