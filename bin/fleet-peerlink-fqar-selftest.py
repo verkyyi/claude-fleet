@@ -279,11 +279,11 @@ class D2_EntryNotHome(Base):
         self.assertEqual([c[3] for c in self.k.cands(l)], ["hub-relay"])
 
     def test_other_routes_kept_first(self):
-        l = self.link([{"name": "lan", "host": "192.168.1.9", "port": 22}] + self.DOORS[:1])
+        l = self.link([{"name": "lan", "host": "198.51.100.9", "port": 22}] + self.DOORS[:1])
         l.hub_relay = True
         l.closed.add(("mac-a.example.net", 22022))
         with patch.object(self.pl, "route_candidates_k",
-                          return_value=[("192.168.1.9", 22, "lan", "lan"), ("mac-a.example.net", 22022, "e", "entry")]):
+                          return_value=[("198.51.100.9", 22, "lan", "lan"), ("mac-a.example.net", 22022, "e", "entry")]):
             self.assertEqual([c[3] for c in self.k.cands(l)], ["lan", "hub-relay"])
 
     def test_no_relay_old_way(self):
