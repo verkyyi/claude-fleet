@@ -120,6 +120,10 @@ def render():
     return mod
 
 
+POD_UPDATE_UID = 497                        # render.py POD_UPDATE_UID
+POD_UPDATE_SUBS = ('upd-runtime', 'upd-state')   # render.py POD_RUNTIME_SUB / POD_UPDATE_SUB
+
+
 def off_template(o, ns):
     """Why o is not something the provisioner may send, or None."""
     meta = o.get('metadata') or {}
@@ -212,6 +216,22 @@ def off_template(o, ns):
                 return 'a Job never runs as uid 0'
         if guard and not sc.get('readOnlyRootFilesystem'):
             return 'a run\'s egress guard runs on a read-only root'
+    if kind == 'Deployment':
+        # a person's pod's runtime is its updater sidecar's alone (--runtime-owner sidecar)
+        for c in (p.get('initContainers') or []) + (p.get('containers') or []):
+            mounts = c.get('volumeMounts') or []
+            if c.get('name') == 'pod-update':
+                sc = c.get('securityContext') or {}
+                if sc.get('runAsUser') != POD_UPDATE_UID or not sc.get('readOnlyRootFilesystem'):
+                    return 'the updater sidecar runs as %d on a read-only root' % POD_UPDATE_UID
+                for m in mounts:
+                    if not ((m.get('name') == 'data' and m.get('subPath') in POD_UPDATE_SUBS)
+                            or (m.get('name') == 'pod-report' and m.get('readOnly'))):
+                        return 'the updater sidecar mounts only its runtime, its state and the report (read-only)'
+                continue
+            for m in mounts:
+                if m.get('subPath') in POD_UPDATE_SUBS and not m.get('readOnly'):
+                    return 'container %s mounts the runtime writable: it is the updater sidecar\'s alone' % c.get('name')
     if kind == 'Deployment' and len(set(c.get('image') for c in (p.get('initContainers') or []) + (p.get('containers') or []))) > 1:
         return 'a person\'s pod runs one image in every container (#4174)'
     return None
@@ -312,17 +332,20 @@ def pod_images(dep):
 def roll(api, ns, pod, image, r):
     """roll-user-pod (#4174): the pod's Deployment onto image, its four
     containers by name and nothing else; one already on it is left alone."""
-    try:
-        patch = r.user_pod_image_patch(image)
-    except ValueError as e:
-        raise Refused('the template\'s user_pod.image: %s' % e)
     dep = user_pod_of(api, ns, 'Deployment', pod)
     if dep is None:
         raise Refused('no user pod %s to roll' % pod)
     have = pod_images(dep)
     want = set(n for _, names in r.USER_POD_IMAGE_CONTAINERS for n in names)
-    if set(have) != want:
+    # the updater sidecar's container, when the pod has one (--runtime-owner sidecar)
+    side = set(n for _, names in getattr(r, 'USER_POD_SIDECAR_CONTAINERS', ()) for n in names)
+    sidecar = bool(side) and set(have) == want | side
+    if set(have) != want and not sidecar:
         raise Refused('Deployment %s is not the template\'s person pod (containers %s)' % (pod, ' '.join(sorted(have))))
+    try:
+        patch = r.user_pod_image_patch(image, sidecar=True) if sidecar else r.user_pod_image_patch(image)
+    except ValueError as e:
+        raise Refused('the template\'s user_pod.image: %s' % e)
     if all(v == image for v in have.values()):
         return ['Deployment %s already on %s' % (pod, image.rsplit('@', 1)[-1][:19])]
     new = json.loads(json.dumps(dep))

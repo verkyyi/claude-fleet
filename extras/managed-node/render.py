@@ -418,11 +418,12 @@ def _relay_env(relay):
     return [{'name': 'FLEET_CRED_RELAY_URL', 'value': relay}]
 
 
-def _probes():
+def _probes(runtime=None):
+    runtime = runtime or RUNTIME
     return {
         'startupProbe': {'exec': {'command': ['test', '-f', '/run/fleet-node-ready']},
                          'periodSeconds': 10, 'failureThreshold': 90},
-        'readinessProbe': {'exec': {'command': ['python3', '-I', RUNTIME + '/current/bin/fleet-node-linux.py',
+        'readinessProbe': {'exec': {'command': ['python3', '-I', runtime + '/current/bin/fleet-node-linux.py',
                                                'ready']}, 'periodSeconds': 15},
         # the resident loop only (#3212): a supervisor restarting onto a new
         # release is never a reason to restart the container
@@ -720,6 +721,59 @@ def toleration_arg(text):
     return t
 
 
+# A person's pod whose runtime is its updater sidecar's (--runtime-owner sidecar;
+# docs/dev/MANAGED-LINUX.md «User pods»): a THIRD uid owns the runtime. The
+# `pod-update` container — a native sidecar (an init container that keeps
+# running), the same image, uid POD_UPDATE_UID, nothing added, a read-only root,
+# no token, no home — runs the IMAGE's bin/fleet-pod-update.py and is the only
+# writer of two subPaths of the person's disk: the runtime (POD_RUNTIME_SUB) and
+# its own state (POD_UPDATE_SUB). `fleet` and `sshd` mount the runtime
+# READ-ONLY at POD_RUNTIME (a kernel read-only bind: neither the login's
+# permissions nor an fsGroup pass can make it writable there); `fleet` also reads
+# the sidecar's state. The one way back from `fleet` is the report emptyDir
+# (POD_REPORT): `fleet` writes it, the sidecar mounts it read-only and treats
+# every byte as untrusted (fleet-pod-update.py read_untrusted).
+# '' / 'image' = the image-owned layout, byte for byte.
+RUNTIME_OWNERS = ('', 'image', 'sidecar')
+POD_RUNTIME = '/var/lib/fleet-runtime'
+POD_UPDATE_STATE = '/var/lib/fleet-pod-update'
+POD_REPORT = '/run/fleet-pod-report'
+POD_RUNTIME_SUB = 'upd-runtime'
+POD_UPDATE_SUB = 'upd-state'
+POD_UPDATE_UID = 497
+POD_UPDATE_SCRIPT = '/opt/claude-fleet/seed/current/bin/fleet-pod-update.py'
+POD_UPDATE_PATH = ('%s/current/tools/bin:%s/current/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+                   % (POD_RUNTIME, POD_RUNTIME))
+POD_UPDATE_EPHEMERAL = {'requests': '16Mi', 'limits': '256Mi'}
+
+
+def pod_update_container(image, hub, hub_internal=''):
+    """The updater sidecar of a person's pod (see POD_RUNTIME above)."""
+    env = [{'name': 'FLEET_HUB_URL', 'value': hub},
+           {'name': 'FLEET_POD_UPDATE_ROOT', 'value': POD_RUNTIME},
+           {'name': 'FLEET_POD_UPDATE_STATE', 'value': POD_UPDATE_STATE},
+           {'name': 'FLEET_POD_UPDATE_REPORT', 'value': POD_REPORT},
+           {'name': 'TMPDIR', 'value': POD_UPDATE_STATE + '/tmp'},
+           {'name': 'HOME', 'value': POD_UPDATE_STATE}] + hub_internal_env(hub_internal)
+    return {
+        'name': 'pod-update', 'image': image, 'restartPolicy': 'Always',
+        'command': ['/usr/bin/python3', '-I', POD_UPDATE_SCRIPT, 'run'],
+        'env': env,
+        'resources': _ephemeral({'requests': {'cpu': '20m', 'memory': '64Mi'},
+                                 'limits': {'cpu': '1', 'memory': '512Mi'}}, POD_UPDATE_EPHEMERAL),
+        'securityContext': {'runAsUser': POD_UPDATE_UID, 'runAsGroup': POD_UPDATE_UID, 'runAsNonRoot': True,
+                            'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
+                            'capabilities': {'drop': ['ALL']}, 'seccompProfile': {'type': 'RuntimeDefault'}},
+        'volumeMounts': [{'name': 'data', 'mountPath': POD_RUNTIME, 'subPath': POD_RUNTIME_SUB},
+                         {'name': 'data', 'mountPath': POD_UPDATE_STATE, 'subPath': POD_UPDATE_SUB},
+                         {'name': 'pod-report', 'mountPath': POD_REPORT, 'readOnly': True}],
+        # the person's containers start only once a verified runtime is staged:
+        # the first seed of an empty disk copies and checks the whole release
+        'startupProbe': {'exec': {'command': ['test', '-f', POD_RUNTIME + '/current/.release/staged.json']},
+                         'periodSeconds': 5, 'failureThreshold': 360},
+    }
+
+
 def _etc_mounts(names):
     return [{'name': 'pod-etc', 'mountPath': POD_ETC_FILES.get(n, '/etc/ssh/' + n), 'subPath': n,
              'readOnly': True} for n in names]
@@ -729,7 +783,7 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                        pull_secrets=('acr-pull',), github_proxy='', git_mirrors=(), cn_mirrors=False,
                        cred_central='', egress_proxy='', egress_closed=False, cluster_caches=False, relay='',
                        login='', uid=0, private_mirrors=(), hub_internal='', requests=None,
-                       node_selector=None, tolerations=None, exec_region=''):
+                       node_selector=None, tolerations=None, exec_region='', runtime_owner=''):
     """One person's pod: a Deployment (one replica, Recreate), its ClusterIP
     Service (22, reached only through the cluster's door — C4) and its home disk
     (ReadWriteOncePod). Inside: one login, the one it was made for (--login /
@@ -740,7 +794,12 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
     `private_mirrors` (#4002): the mirrors only their lists may read; this pod
     gets the ones whose list names its login, and nothing of the others.
     `hub_internal` (#4175): the hub's Service its machine-to-hub calls dial.
-    `node_selector` / `tolerations` / `exec_region` (J7BN P1): pod_placement()."""
+    `node_selector` / `tolerations` / `exec_region` (J7BN P1): pod_placement().
+    `runtime_owner` 'sidecar': the runtime is the pod's updater sidecar's
+    (pod_update_container) — '' / 'image' = the image's, byte for byte."""
+    if runtime_owner not in RUNTIME_OWNERS:
+        raise ValueError('runtime_owner is image or sidecar, not %r' % (runtime_owner,))
+    sidecar = runtime_owner == 'sidecar'
     node_selector, tolerations, exec_region = pod_placement(node_selector, tolerations, exec_region)
     dns, blocked, metadata, allow = _checked(image, hub, storage_class, pull_secrets, egress, github_proxy,
                                              git_mirrors, cred_central, egress_proxy, egress_closed,
@@ -777,9 +836,15 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
            {'name': 'FLEET_NODE_PROFILE', 'value': 'user-pod'},
            # the machine hello says CapUserPod: the hub's machine is this pod
            {'name': 'FLEET_USER_POD', 'value': '1'},
-           # the image's runtime: the login cannot (and need not) switch it
-           {'name': 'FLEET_NODE_UPDATE_OWNER', 'value': 'image'},
+           # the image's runtime: the login cannot (and need not) switch it —
+           # or, with the updater sidecar, its: read-only here either way
+           {'name': 'FLEET_NODE_UPDATE_OWNER', 'value': 'sidecar' if sidecar else 'image'},
            {'name': 'HOME', 'value': '/home/' + login}] + who
+    if sidecar:
+        env += [{'name': 'FLEET_NODE_ROOT', 'value': POD_RUNTIME},
+                {'name': 'FLEET_POD_REPORT_DIR', 'value': POD_REPORT},
+                {'name': 'FLEET_POD_UPDATE_STATE', 'value': POD_UPDATE_STATE},
+                {'name': 'PATH', 'value': POD_UPDATE_PATH}]
     env += hub_internal_env(hub_internal)
     env += devnet
     env += _relay_env(relay)
@@ -799,7 +864,12 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                            # the sshd's host.pub (claude-fleet#4149): a relayed login
                            # meets that sshd, so the heartbeat carries its key
                            {'name': 'sshd-key', 'mountPath': '/run/sshd-key', 'readOnly': True}],
-    }, **_probes())
+    }, **_probes(POD_RUNTIME if sidecar else None))
+    runtime_ro = [{'name': 'data', 'mountPath': POD_RUNTIME, 'subPath': POD_RUNTIME_SUB, 'readOnly': True}]
+    if sidecar:
+        fleet['volumeMounts'] += runtime_ro + [
+            {'name': 'data', 'mountPath': POD_UPDATE_STATE, 'subPath': POD_UPDATE_SUB, 'readOnly': True},
+            {'name': 'pod-report', 'mountPath': POD_REPORT}]
     # sshd: a host key of its own, made ONCE and kept on the person's disk (T743 —
     # a new one each start was 「REMOTE HOST IDENTIFICATION HAS CHANGED」 on every
     # pod rebuild): only this container mounts its subPath; a lost .pub is derived
@@ -820,12 +890,13 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                         + [dict(m, readOnly=True) for m in data if m['subPath'] == 'node']
                         + shared + _etc_mounts(['passwd', 'group', 'gitconfig', 'fleet-devnet.env', 'sshd_config'])
                         + [{'name': 'sshd-key', 'mountPath': '/run/sshd-key'},
-                           {'name': 'data', 'mountPath': POD_SSHD_KEEP, 'subPath': 'sshd-hostkey'}],
+                           {'name': 'data', 'mountPath': POD_SSHD_KEEP, 'subPath': 'sshd-hostkey'}]
+                        + (runtime_ro if sidecar else []),
     }
     etc = {
         'name': 'pod-etc', 'image': image,
         'command': ['/usr/bin/python3', '-I', SEED_LINUX, 'pod-etc', '--out', '/pod-etc'],
-        'env': who + devnet,
+        'env': who + devnet + ([{'name': 'FLEET_NODE_ROOT', 'value': POD_RUNTIME}] if sidecar else []),
         'resources': {'requests': {'cpu': '10m', 'memory': '16Mi'}, 'limits': {'cpu': '200m', 'memory': '64Mi'}},
         'securityContext': {'runAsUser': POD_ETC_UID, 'runAsGroup': POD_ETC_UID, 'runAsNonRoot': True,
                             'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
@@ -853,7 +924,8 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                                           'seccompProfile': rt()},
                       'imagePullSecrets': [{'name': n} for n in pull_secrets],
                       'initContainers': [egress_guard(image, dns, blocked, metadata, allow, egress_closed,
-                                                      tmp_sticky=True), etc],
+                                                      tmp_sticky=True), etc]
+                                        + ([pod_update_container(image, hub, hub_internal)] if sidecar else []),
                       'containers': [fleet, sshd],
                       'volumes': [{'name': 'data', 'persistentVolumeClaim': {'claimName': name}},
                                   # 0440 with fsGroup: the login reads its machine join code
@@ -866,6 +938,8 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                                   {'name': 'egress-run', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Mi'}}]}}}},
     ]
     pod = items[2]['spec']['template']['spec']
+    if sidecar:
+        pod['volumes'].append({'name': 'pod-report', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Mi'}})
     if node_selector:
         pod['nodeSelector'] = node_selector
     if tolerations:
@@ -1312,15 +1386,23 @@ def svc_run_key_secret(job, namespace, token, owner_uid=''):
 USER_POD_IMAGE_CONTAINERS = (('initContainers', ('egress-guard', 'pod-etc')), ('containers', ('fleet', 'sshd')))
 
 
-def user_pod_image_patch(image):
+# the updater sidecar's, when the pod has one (--runtime-owner sidecar)
+USER_POD_SIDECAR_CONTAINERS = (('initContainers', ('pod-update',)),)
+
+
+def user_pod_image_patch(image, sidecar=False):
     """The patch that moves one pod onto image (kubectl patch deploy <name>
     --type strategic; the provisioner's roll-user-pod, #4174): the image of its
-    four containers, by name, nothing else — Recreate, so the old pod lets go of
-    the disk first and the sessions come back through restore."""
+    four containers — five with the updater sidecar — by name, nothing else —
+    Recreate, so the old pod lets go of the disk first and the sessions come
+    back through restore."""
     if not re.fullmatch(r'[^\s]+@sha256:[a-f0-9]{64}', image or ''):
         raise ValueError('--image-patch needs an --image pinned by digest, not %r' % image)
-    return {'spec': {'template': {'spec': {k: [{'name': n, 'image': image} for n in names]
-                                           for k, names in USER_POD_IMAGE_CONTAINERS}}}}
+    out = {k: [{'name': n, 'image': image} for n in names] for k, names in USER_POD_IMAGE_CONTAINERS}
+    if sidecar:
+        for k, names in USER_POD_SIDECAR_CONTAINERS:
+            out[k] += [{'name': n, 'image': image} for n in names]
+    return {'spec': {'template': {'spec': out}}}
 
 
 def user_pod_limits_patch(limits, requests=None):
@@ -1399,6 +1481,9 @@ if __name__ == '__main__':
                    help="a --user-pod's nodeSelector label (repeatable), e.g. fleet/region=cn")
     p.add_argument('--toleration', action='append', default=[], metavar='KEY[=VALUE]:EFFECT',
                    help="a taint a --user-pod tolerates (repeatable), e.g. fleet/region=cn:NoSchedule")
+    p.add_argument('--runtime-owner', default='', choices=RUNTIME_OWNERS,
+                   help="a --user-pod's runtime: image (default, the image's) or sidecar (its updater "
+                        "sidecar's, moved in place; docs/dev/MANAGED-LINUX.md «User pods»)")
     p.add_argument('--exec-region', default='', choices=('',) + EXEC_REGIONS,
                    help="a --user-pod's execution region: cn = FLEET_EXEC_REGION=cn, DeepSeek sessions only")
     # the cluster's one door (#3549; docs/dev/MANAGED-LINUX.md «The door»)
@@ -1453,8 +1538,10 @@ if __name__ == '__main__':
             raise ValueError('--node-selector / --toleration / --exec-region are a --user-pod\'s')
         if private and not args.user_pod:
             raise ValueError('--private-mirrors is per login: a --user-pod only (a shared node has many logins)')
+        if args.runtime_owner and not args.user_pod and not args.image_patch:
+            raise ValueError('--runtime-owner is a --user-pod\'s')
         if args.image_patch:
-            print(json.dumps(user_pod_image_patch(args.image), indent=2))
+            print(json.dumps(user_pod_image_patch(args.image, args.runtime_owner == 'sidecar'), indent=2))
             raise SystemExit(0)
         if args.limits_patch:
             print(json.dumps(user_pod_limits_patch(user_pod_limits(args.limits)), indent=2))
@@ -1499,7 +1586,7 @@ if __name__ == '__main__':
                                        hub_internal=args.hub_internal,
                                        node_selector=dict(kv.partition('=')[::2] for kv in args.node_selector),
                                        tolerations=[toleration_arg(t) for t in args.toleration],
-                                       exec_region=args.exec_region)
+                                       exec_region=args.exec_region, runtime_owner=args.runtime_owner)
         else:
             items = resources(args.image, args.hub, args.storage_class, args.namespace,
                               entry_host=args.entry_host, entry_spec=args.entry_lb_spec, egress=egress,

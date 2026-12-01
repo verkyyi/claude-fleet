@@ -83,6 +83,10 @@ RUN [ -z "$DEBIAN_MIRROR" ] || sed -i "s#http://deb.debian.org/debian#$DEBIAN_MI
     && { [ -z "$DEBIAN_MIRROR" ] || sed -i "s#$DEBIAN_MIRROR#http://deb.debian.org/debian#g" /etc/apt/sources.list.d/debian.sources; } \
     && groupadd --gid 499 fleetcred \
     && useradd --uid 499 --gid 499 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin fleetcred \
+    # a person's pod's updater sidecar (render.py --runtime-owner sidecar): the
+    # one writer of its runtime volume, neither root nor any login
+    && groupadd --gid 497 fleetupd \
+    && useradd --uid 497 --gid 497 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin fleetupd \
     # the door's one jump account (claude-fleet#4193): no shell, no session, a tunnel
     # to its key owner's own pod only (bin/fleet-door-keys.py). `*`, never `!` —
     # the door's `UsePAM no` sshd refuses a locked account even with its key (#4161)
@@ -137,10 +141,15 @@ COPY image-stage.py /usr/local/lib/fleet-image-stage.py
 # persistent volume (FLEET_NODE_ROOT), and from then on the machine updater moves
 # `current` there as on a Mac — a container restart never goes back to it. The
 # tools on PATH follow the disk's `current`, never the image's (#3030 item 1).
+# /var/lib/fleet-runtime is where the tools are found whoever owns the runtime:
+# a person's pod with the updater sidecar mounts its runtime volume there
+# (read-only); everywhere else nothing is mounted and its `current` is this
+# layer's link to the volume's /var/db/fleet-node/runtime/current, as before.
 RUN python3 /usr/local/lib/fleet-image-stage.py stage /opt/fleet-release /opt/claude-fleet/seed \
-    && mkdir -p /run/sshd /var/db/fleet-node /var/db/fleet-cred /home \
-    && for t in tmux claude codex; do ln -sfn /var/db/fleet-node/runtime/current/tools/bin/$t /usr/local/bin/$t; done \
-    && ln -sfn /var/db/fleet-node/runtime/current/bin/ccquota /usr/local/bin/ccquota
+    && mkdir -p /run/sshd /var/db/fleet-node /var/db/fleet-cred /home /var/lib/fleet-pod-update /run/fleet-pod-report \
+    && mkdir -p /var/lib/fleet-runtime && ln -sfn /var/db/fleet-node/runtime/current /var/lib/fleet-runtime/current \
+    && for t in tmux claude codex; do ln -sfn /var/lib/fleet-runtime/current/tools/bin/$t /usr/local/bin/$t; done \
+    && ln -sfn /var/lib/fleet-runtime/current/bin/ccquota /usr/local/bin/ccquota
 COPY release.pub /etc/fleet-release.pub
 # Root runs only root-owned code from a root-owned path (fleet-node-supervisor.py
 # trusted()); credsep's LIB is /usr/local/lib/claude-fleet/credsep (#3421).

@@ -849,3 +849,5 @@
 0.5 pod-prune-in-use
 1.5 pod-switch-keeps-sessions
 0.5 pod-sidecar-no-current
+0.5 pod-runtime-login-writes
+0.4 pod-updater-compromised

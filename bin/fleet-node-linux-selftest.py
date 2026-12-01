@@ -2457,7 +2457,10 @@ done
         self.assertIn('FLEET_NODE_UPDATE_OWNER=node', df)
         self.assertIn('"/usr/local/lib/fleet-image-stage.py", "boot"]', df)
         self.assertIn('PATH=/var/db/fleet-node/runtime/current/tools/bin:', df)
-        self.assertIn('/var/db/fleet-node/runtime/current/tools/bin/$t /usr/local/bin/$t', df)
+        # /usr/local/bin through the owner-neutral /var/lib/fleet-runtime (a sidecar-owned
+        # pod mounts its runtime there; elsewhere it is this layer's link to the disk's current)
+        self.assertIn('/var/lib/fleet-runtime/current/tools/bin/$t /usr/local/bin/$t', df)
+        self.assertIn('ln -sfn /var/db/fleet-node/runtime/current /var/lib/fleet-runtime/current', df)
         self.assertNotIn('/opt/claude-fleet/current', df)
         s = module('fleet-node-supervisor')
         with patch.dict(os.environ, {'FLEET_NODE_UPDATE_OWNER': 'node'}):

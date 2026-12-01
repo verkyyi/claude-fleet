@@ -116,6 +116,10 @@ spec:
       message: "a person's pod is root only in sshd's login step: every other container runs non-root (#3757)"
     - expression: "!variables.workload || !variables.isJob || variables.containers.all(c, has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem && ((variables.svcJob && c.name == 'egress-guard') || (((has(c.securityContext.runAsNonRoot) && c.securityContext.runAsNonRoot) || (has(variables.pod.securityContext) && has(variables.pod.securityContext.runAsNonRoot) && variables.pod.securityContext.runAsNonRoot)) && (has(c.securityContext.runAsUser) ? c.securityContext.runAsUser != 0 : (has(variables.pod.securityContext) && has(variables.pod.securityContext.runAsUser) && variables.pod.securityContext.runAsUser != 0)))))"
       message: "a Job runs non-root on a read-only root (a service run's egress guard is root for its rules alone)"
+    - expression: "!variables.workload || variables.isJob || variables.containers.all(c, c.name == 'pod-update' || !has(c.volumeMounts) || c.volumeMounts.all(m, !has(m.subPath) || !(m.subPath in ['upd-runtime', 'upd-state']) || (has(m.readOnly) && m.readOnly)))"
+      message: "a person's pod's runtime is its updater sidecar's alone: every other container mounts it read-only"
+    - expression: "!variables.workload || variables.isJob || variables.containers.all(c, c.name != 'pod-update' || (c.securityContext.runAsUser == 497 && has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem && (!has(c.volumeMounts) || c.volumeMounts.all(m, (m.name == 'data' && has(m.subPath) && m.subPath in ['upd-runtime', 'upd-state']) || (m.name == 'pod-report' && has(m.readOnly) && m.readOnly)))))"
+      message: "the updater sidecar is uid 497 on a read-only root and mounts only its runtime, its state and the pod's report (read-only)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
