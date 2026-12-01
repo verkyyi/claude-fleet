@@ -101,6 +101,11 @@
 #                       a hub-only change would hold stable (or a hub-only digest stop
 #                       the hub redeploy) — the Dockerfile, fleet-src-digest.py (node ·
 #                       --image) and the stable gate
+#   release-ccquota-from-train  a release's ccquota-* could only be the hub image's
+#                       dist, so a node-only change waited for a hub redeploy; now the
+#                       train uploads its own build and the hub checks each binary's
+#                       stamp against the commit's node source (422 ccquota:), never
+#                       mixing in the image's (go test, hub/api)
 #   module-skip-wrong   the PR gate's Go map forgets a block (shared ⇒ hub only): a
 #                       shared change skips the node's and the 联调 tests and 「CI 结论」
 #                       reads green — bin/ci-plan-selftest.sh B reds on the broken plan
@@ -1213,6 +1218,39 @@ drill_module_split_digest() {
   [ "$(git --git-dir="$d/origin.git" rev-parse refs/tags/stable)" = "$c4" ] || { WHY="stable is not at the target after the green move"; rm -rf "$d"; return 1; }
   rm -rf "$d"
   WHAT="发布的 ccquota 从 agent 模块编、盖节点源（shared+agent）的摘要：只改 hub 节点摘要不动、--image 照样变（列车照常重部署 hub）；盖整树摘要的入口拒；节点改了而入口没跟上 ⇒ stable 拒挪 ccquota:，跟上后放行"
+}
+
+# ---- release-ccquota-from-train: the ccquota-<os>-<arch> a release carries came only
+# from the hub image's dist, so a change to the node's Go alone held stable for a hub
+# rebuild + redeploy (3.5–7 minutes of the train's critical path) that no machine
+# needed. Now the train builds them from TRAIN_SHA (bin/fleet-node-dist.sh) and uploads
+# them with the publish (`dist` parts); the hub takes them only when every binary is
+# stamped with that commit's node source (422 `ccquota:` naming the file otherwise),
+# builds the release from that set alone, and /v1/node/dist follows the stable release.
+# No upload ⇒ the image's dist and the old 422 (compat-1v). The Go half is the proof.
+drill_release_ccquota_from_train() {
+  CAP=240
+  local t0 f out rc t tests="TestPublishTakesTheTrainsCCQuota TestReleaseTrainSignedTakesTheTrainsCCQuota TestNodeDistFollowsStable"
+  f="$ROOT/tokenledger/hub/api/fleet_publish.go"
+  grep -q 'case "dist":' "$f" || { WHY="the publish takes no dist part: a release's ccquota can only be the hub image's"; return 1; }
+  grep -q 'distUploadCheck' "$f" || { WHY="the publish does not hold an uploaded ccquota to the commit's node source"; return 1; }
+  for t in $tests; do
+    grep -rq "^func $t(" "$ROOT/tokenledger/hub/api/" || { WHY="the Go test $t is not in tokenledger/hub/api"; return 1; }
+  done
+  t0=$(now)
+  if [ "${BREAK_GO:-1}" != 0 ] && command -v go >/dev/null 2>&1; then
+    out=$(cd "$ROOT/tokenledger/hub" && GOFLAGS='' timeout 200 go test -count=1 -run "^($(printf '%s' "$tests" | tr ' ' '|'))\$" ./api/ 2>&1); rc=$?
+    case "$rc:$out" in
+      0:*'no tests to run'*) WHY="go test ran none of $tests"; return 1 ;;
+      0:*) WHAT="列车上传自己编的 ccquota：入口逐个核对二进制里盖的节点源摘要（错的 422 ccquota: 点名文件），只用上传的那一套建发布版、清单 ccquota_src 照签；训练签名版同样；/v1/node/dist 跟 stable 发布版；不上传仍是镜像 dist + 旧 422（go test）" ;;
+      *GOPROXY=off*|*'module lookup disabled'*|*'cannot find module'*|*'missing go.sum entry'*|*'requires go >= '*|*'toolchain not available'*)
+         WHAT='入口的 Go 测试在这台没有模块缓存 / 工具链——Go 门跑它们；测试按名核对在' ;;
+      *) WHY="the Go half is red: $(printf '%s' "$out" | grep -v '^ok' | head -6 | tr '\n' ' ')"; return 1 ;;
+    esac
+  else
+    WHAT='没有 go：测试按名核对在，Go 门跑它们'
+  fi
+  SECS=$(since "$t0")
 }
 
 # ---- module-skip-wrong (#4815, EPIC #4810 C5): the PR gate runs a Go block only

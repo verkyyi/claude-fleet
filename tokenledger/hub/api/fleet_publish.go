@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,10 @@ import (
 //	  prev     the stable the CI read from this hub (/v1/fleet/release/stable); "" for the first
 //	  commits  `git rev-list --first-parent <prev>..<sha> | git cat-file --batch`
 //	  tree     `git archive --format=tar <sha>` (gzip or not) — the WHOLE commit
+//	  dist     (any number, optional) one ccquota-<os>-<arch> the train built from
+//	           sha's node source (bin/fleet-node-dist.sh), the part's filename its
+//	           name — the release carries this set instead of the hub image's
+//	           dist, each binary held to the commit (distUploadCheck)
 //
 // The hub trusts none of the road: it hashes the archive file by file into a
 // git tree (release.TreeFromArchive), checks that tree is the one sha's commit
@@ -47,7 +52,8 @@ import (
 //
 //	200 stored (or already stable — a re-run is a no-op) · 400 the bytes are not
 //	that commit · 401 not our CI · 409 not forward of this hub's stable ·
-//	422 a pinned artifact the hub cannot supply (as claude-fleet#2631)
+//	422 a pinned artifact the hub cannot supply (as claude-fleet#2631), or a
+//	ccquota not built from this commit's node source (`ccquota:`)
 //
 // WHO may publish: a GitHub Actions OIDC token (PublishAuth) — this repo, this
 // branch, one of the two publishing workflows; no long-lived secret. The
@@ -363,6 +369,8 @@ type publishForm struct {
 	// on the first half, sig (+ sshsig) on the second
 	signer      string
 	sig, sshsig string
+	// the train's own ccquota-<os>-<arch>, built from sha's node source
+	dist map[string][]byte
 }
 
 func readPublishForm(r *http.Request) (*publishForm, error) {
@@ -404,6 +412,18 @@ func readPublishForm(r *http.Request) (*publishForm, error) {
 			f.sig = strings.TrimSpace(string(b))
 		case "sshsig":
 			f.sshsig = strings.TrimSpace(string(b))
+		case "dist":
+			n := p.FileName()
+			if !distArtifactRe.MatchString(n) {
+				return nil, publishErr(http.StatusBadRequest, "dist: %q is not a ccquota-<darwin|linux>-<amd64|arm64>", firstLine(n))
+			}
+			if _, dup := f.dist[n]; dup {
+				return nil, publishErr(http.StatusBadRequest, "dist: %s twice", n)
+			}
+			if f.dist == nil {
+				f.dist = map[string][]byte{}
+			}
+			f.dist[n] = b
 		}
 	}
 	switch f.ref {
@@ -411,6 +431,9 @@ func readPublishForm(r *http.Request) (*publishForm, error) {
 		f.ref = ""
 	default:
 		return nil, publishErr(http.StatusBadRequest, "ref: want stable, got %q", f.ref)
+	}
+	if f.sig != "" && len(f.dist) > 0 {
+		return nil, publishErr(http.StatusBadRequest, "dist: rides with the commit's publish, not with its signatures")
 	}
 	if f.sig != "" {
 		// the second half: the signatures over what the first half built
@@ -608,22 +631,32 @@ func (rs *ReleaseStore) Accept(ctx context.Context, f *publishForm) (map[string]
 	if err != nil {
 		return nil, publishErr(http.StatusBadRequest, "release-tree.list: %v", err)
 	}
-	arts := rs.artifacts()
+	src := rs.srcFor(all)
+	// the train's own ccquota (no part: the image's dist, as before —
+	// compat-1v: 下一批删, once every train uploads)
+	up, err := distUploadCheck(src, f.dist)
+	if err != nil {
+		return nil, err
+	}
+	defer up.remove()
+	arts := withDist(rs.artifacts(), up.arts)
 	missing, err := rs.missingPinned(files, arts)
 	if err != nil {
 		return nil, publishErr(http.StatusBadRequest, "release.json: %v", err)
 	}
 	if len(missing) > 0 && len(rs.fillPinned(ctx, missing)) < len(missing) {
-		if missing, err = rs.missingPinned(files, rs.artifacts()); err != nil {
+		arts = withDist(rs.artifacts(), up.arts)
+		if missing, err = rs.missingPinned(files, arts); err != nil {
 			return nil, publishErr(http.StatusBadRequest, "release.json: %v", err)
 		}
 	}
 	if len(missing) > 0 {
 		return nil, publishErr(http.StatusUnprocessableEntity, "%s", rs.missingPinnedNote(f.sha, missing))
 	}
-	if err := rs.distSrcCheck(rs.srcFor(all), rs.artifacts()); err != nil {
+	if err := rs.distSrcCheck(src, arts, up.srcOr(rs.DistSrc)); err != nil {
 		// a new runtime with an old ccquota is how #2928 reran a login's
-		// creation (claude-fleet#2930): stable waits for the hub image
+		// creation (claude-fleet#2930): stable waits for the train's build or
+		// the hub image
 		return nil, publishErr(http.StatusUnprocessableEntity, "ccquota: %v", err)
 	}
 	// verified and ours: from here on GitHub is never asked — marked before the
@@ -637,7 +670,21 @@ func (rs *ReleaseStore) Accept(ctx context.Context, f *publishForm) (map[string]
 		if p := rs.stable(); p.SHA != cur.SHA {
 			return nil, publishErr(http.StatusConflict, "stable moved to %s meanwhile", short(p.SHA))
 		}
-		return rs.stage(f.sha, all, signer)
+		return rs.stage(f.sha, all, signer, arts)
+	}
+	if up.arts != nil {
+		// the build promote starts takes this set (ReleaseStore.build)
+		rs.mu.Lock()
+		if rs.uploaded == nil {
+			rs.uploaded = map[string]distUpload{}
+		}
+		rs.uploaded[f.sha] = up
+		rs.mu.Unlock()
+		defer func() {
+			rs.mu.Lock()
+			delete(rs.uploaded, f.sha)
+			rs.mu.Unlock()
+		}()
 	}
 	if err := rs.promoteWith(ctx, f.sha, all); err != nil {
 		return nil, err
@@ -707,4 +754,67 @@ func (rs *ReleaseStore) PublishedTree(sha string) (map[string][]byte, error) {
 		return nil, errStableNotFound
 	}
 	return treeFiles(filepath.Join(base, release.TreeName))
+}
+
+// distUpload is the train's own ccquota build handed over with a publish:
+// name → a file of its bytes, and the node source every one of them carries.
+type distUpload struct {
+	arts map[string]string
+	src  string
+	dir  string
+}
+
+// srcOr: the source the upload was checked against, else the image's.
+func (u distUpload) srcOr(image string) string {
+	if u.arts != nil {
+		return u.src
+	}
+	return image
+}
+
+func (u distUpload) remove() {
+	if u.dir != "" {
+		_ = os.RemoveAll(u.dir)
+	}
+}
+
+// distUploadCheck holds every uploaded ccquota-* to the commit's node source
+// src: the binary must carry it — the -X main.SrcDigest stamp
+// bin/fleet-node-dist.sh (as the Dockerfile) builds in, which `ccquota version`
+// prints as its src line and a machine's doctor holds to the manifest. A
+// binary built from another source carries another digest: 422 `ccquota:`
+// naming it, nothing kept. Checked, the set is written to a scratch directory
+// for the build (remove when done). No upload ⇒ the zero distUpload.
+func distUploadCheck(src string, dist map[string][]byte) (distUpload, error) {
+	if len(dist) == 0 {
+		return distUpload{}, nil
+	}
+	if src == "" {
+		return distUpload{}, publishErr(http.StatusUnprocessableEntity, "ccquota: this commit has no node source (tokenledger/shared + agent) to hold the uploaded ccquota to")
+	}
+	names := make([]string, 0, len(dist))
+	for n := range dist {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if !bytes.Contains(dist[n], []byte(src)) {
+			return distUpload{}, publishErr(http.StatusUnprocessableEntity,
+				"ccquota: the uploaded %s was not built from this commit's node source %s (it carries no stamp of it) — rebuild it from this commit (bin/fleet-node-dist.sh)", n, src[:12])
+		}
+	}
+	dir, err := os.MkdirTemp("", "ccquota-dist-")
+	if err != nil {
+		return distUpload{}, err
+	}
+	up := distUpload{arts: map[string]string{}, src: src, dir: dir}
+	for _, n := range names {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, dist[n], 0o755); err != nil {
+			up.remove()
+			return distUpload{}, err
+		}
+		up.arts[n] = p
+	}
+	return up, nil
 }

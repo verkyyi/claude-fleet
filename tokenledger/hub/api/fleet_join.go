@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/release"
 )
 
 // Adding a machine in one command (claude-fleet#1418).
@@ -355,20 +356,49 @@ func sanitizeJoinField(v string) string {
 	return b.String()
 }
 
-// distNames lists the binaries in FleetDistDir, by their <os>-<arch> name.
+// distNames lists the binaries this hub serves, by their <os>-<arch> name.
 func (s *Server) distNames() []string {
 	out := []string{}
-	if s.FleetDistDir == "" {
-		return out
-	}
 	for _, os_ := range []string{"darwin", "linux"} {
 		for _, arch := range []string{"amd64", "arm64"} {
-			if st, err := os.Stat(filepath.Join(s.FleetDistDir, "ccquota-"+os_+"-"+arch)); err == nil && st.Mode().IsRegular() {
+			if s.distPath(os_+"-"+arch) != "" {
 				out = append(out, os_+"-"+arch)
 			}
 		}
 	}
 	return out
+}
+
+// distPath is the ccquota for one <os>-<arch> a node downloads: the stable
+// release's own (the one every follower is handed — held back while a canary
+// tries a new one), else the image's FleetDistDir. A release's ccquota is
+// built from its commit by the train (fleet_publish.go's dist), and the hub is
+// no longer redeployed for a node-only change — so the image's copy can be
+// older than stable, and install-sync holds a login's agent to
+// prod-<stable short>. "" = none.
+func (s *Server) distPath(name string) string {
+	regular := func(p string) bool {
+		st, err := os.Stat(p)
+		return err == nil && st.Mode().IsRegular()
+	}
+	if rs := s.Releases; rs != nil {
+		sha := rs.stable().SHA
+		if held, ok := s.followerStable(""); ok {
+			sha = held
+		}
+		if base := rs.dir(sha); base != "" && release.ValidSHA(sha) {
+			if p := filepath.Join(base, release.ArtifactDir, "ccquota-"+name); regular(p) {
+				return p
+			}
+		}
+	}
+	if s.FleetDistDir == "" {
+		return ""
+	}
+	if p := filepath.Join(s.FleetDistDir, "ccquota-"+name); regular(p) {
+		return p
+	}
+	return ""
 }
 
 // handleNodeDist serves the agent binary for one platform, with its SHA-256
@@ -383,11 +413,15 @@ func (s *Server) handleNodeDist(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(r.URL.Path, "/v1/node/dist/")
-	if !distNameRE.MatchString(name) || s.FleetDistDir == "" {
+	path := ""
+	if distNameRE.MatchString(name) {
+		path = s.distPath(name)
+	}
+	if path == "" {
 		http.NotFound(w, r)
 		return
 	}
-	f, err := os.Open(filepath.Join(s.FleetDistDir, "ccquota-"+name))
+	f, err := os.Open(path)
 	if err != nil {
 		http.NotFound(w, r)
 		return
