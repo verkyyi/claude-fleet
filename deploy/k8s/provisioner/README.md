@@ -74,9 +74,12 @@ before. The mainland cluster's template is `../overlays/ack-sz-cn/template.json.
 `template.json`'s `user_pod.image` (the ConfigMap above, then
 `kubectl -n $NS rollout restart deploy/fleet-provisioner`). A pod already made
 does not move by itself — it runs its image's runtime. Once stable moves past a
-pod's runtime the hub sends `roll-user-pod` for it, `fleet.user_pod_roll_batch`
-(2) at a time, a batch every 10 minutes, never a pod with a session working or
-asking (`fleet.user_pod_roll=off` stops it); by hand it is
+pod's runtime the hub sends `roll-user-pod` for it: every idle pod at once, at
+most `fleet.user_pod_roll_concurrency` (4) rolling at a time, never a pod with a
+session working or asking (looked at again every 15 s, rolled once idle;
+`fleet.user_pod_roll=off` stops it). Until this template has the new image the
+answer is «already on <old digest>»: the hub books no roll and probes again a
+minute later (BREAK-IT `pod-roll-before-template`); by hand it is
 `python3 extras/managed-node/render.py --image-patch --image "$IMAGE"` into
 `kubectl -n $NS patch deploy u-<nonce> --type strategic -p …`.
 
