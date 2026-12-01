@@ -52,8 +52,11 @@ def validate(values, cwd):
     # The physical login HOME, or its home base HOME/home (issue #5716): the two
     # directories a no-repo session runs in. Each is its own Claude project, with
     # its own durable task table — every check below reads the session's own.
+    # A .git in HOME means a checkout there: refused. The home base carries one of
+    # its own — fleet-home-sync.py keeps ~/home as a git repository (phase 2).
     here = Path(cwd).resolve()
-    if here not in _durable_mod().norepo_dirs() or (here / '.git').exists():
+    dirs = _durable_mod().norepo_dirs()
+    if here not in dirs or (here == dirs[0] and (here / '.git').exists()):
         raise ValueError('no-repo transfer only supports the physical login HOME or its home base, never an arbitrary directory or checkout')
     return values
 
