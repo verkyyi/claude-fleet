@@ -561,8 +561,9 @@ def person_login(machine, doc=None, home=None):
         rows = d.get("peers")
     if home is None:
         home = machine == home_label()
+    want = label(machine)     # the session table's own rule, either spelling
     found = {a.get("login") for a in (rows if isinstance(rows, list) else [])
-             if isinstance(a, dict) and safe(a.get("login") or "") and label(a.get("hostname") or "") == machine}
+             if isinstance(a, dict) and safe(a.get("login") or "") and label(a.get("hostname") or "") == want}
     if home:
         found.discard(me_login())
     return found.pop() if len(found) == 1 else ""

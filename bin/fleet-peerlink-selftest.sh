@@ -146,6 +146,23 @@ for line in open(sys.argv[1]):
 json.dump({"ts": 0, "peers": [], "accounts": acc}, open(sys.argv[2], "w"))
 PY
 }
+# acct_add <peers.json> <machine> <login> — the person's account there, added to the
+# hub's last answer as kept on disk (a session shows up only where an account is)
+acct_add() {
+  mkdir -p "${1%/*}"; chmod 700 "${1%/*}"
+  python3 - "$@" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    d = {"ts": 0, "peers": []}
+acc = d.setdefault("accounts", [])
+a = {"hostname": sys.argv[2], "login": sys.argv[3]}
+if a not in acc:
+    acc.append(a)
+json.dump(d, open(sys.argv[1], "w"))
+PY
+}
 row() {   # row <machine:login[:lost]>
   local m l av u
   IFS=: read -r m l av <<EOF
@@ -154,6 +171,7 @@ EOF
   u="U$(printf '%s:%s' "$m" "$l" | cksum | cut -d' ' -f1)"
   [ "$l" = "-" ] || printf '%s\t%s\n' "$u" "$l" >> "$B/t/.claude-dash/global/fleet_logins"   # routing only
   [ "$l" = "-" ] || printf '%s %s\n' "$m" "$l" >> "$B/acct.list"
+  [ "$l" != "-" ] && [ -f "$B/conf/peerlink/peers.json" ] && acct_add "$B/conf/peerlink/peers.json" "$m" "$l"
   printf 'wid:%s/f1%s%s%s%s%s1%so/r%sworking%sclaude%sn%s%s%s0\n' "$u" "$US" "$m" "$US" "${av:-online}" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" \
     >> "$B/t/.claude-dash/global/remote_fleet"
 }

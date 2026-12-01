@@ -96,12 +96,30 @@ EOF
     FLEET_PEERLINK_PEERS_CMD="$B/peers.sh"
   unset FLEET_C
 }
+# acct_add <peers.json> <machine> <login> — the person's account there, added to the
+# hub's last answer as kept on disk (a session shows up only where an account is)
+acct_add() {
+  mkdir -p "${1%/*}"; chmod 700 "${1%/*}"
+  python3 - "$@" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    d = {"ts": 0, "peers": []}
+acc = d.setdefault("accounts", [])
+a = {"hostname": sys.argv[2], "login": sys.argv[3]}
+if a not in acc:
+    acc.append(a)
+json.dump(d, open(sys.argv[1], "w"))
+PY
+}
 # pl_row <machine:login> — one session of yours there (its fleet UUID → that login,
 # the session row's os_user: a routing map, never what picks the login)
 pl_row() {
   local m="${1%%:*}" l="${1#*:}" u
   u="U$(printf '%s' "$1" | cksum | cut -d' ' -f1)"
   printf '%s\t%s\n' "$u" "$l" >> "$B/t/.claude-dash/global/fleet_logins"
+  [ -f "$B/conf/peerlink/peers.json" ] && acct_add "$B/conf/peerlink/peers.json" "$m" "$l"
   printf 'wid:%s/f1%s%s%sonline%s1%so/r%sworking%sclaude%sn%s%s%s0\n' "$u" "$US" "$m" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" "$US" \
     >> "$B/t/.claude-dash/global/remote_fleet"
 }
