@@ -62,6 +62,8 @@ import (
 //	POST   ""        issue — the node's enrollment token + the session's own
 //	                 worker assertion (X-Fleet-Worker, #1810); body
 //	                 {providers?, ttl_seconds?, kind?}
+//	GET    /target   the issuing node: ?provider= → would a session started
+//	                 now be issued a pass and an account (a switch's preflight)
 //	POST   /renew    the issuing node: {cred} → the same pass, a new exp
 //	POST   /verify   the verifiers (CCQUOTA_FLEET_SESSION_CRED_VERIFY_TOKEN)
 //	                 or the operator: {cred, principal?, provider?} →
@@ -513,20 +515,27 @@ func (s *Server) handleSessionCred(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		operator(func(w http.ResponseWriter, r *http.Request) { s.handleSessionBind(w, r, nil) })
+	case sub == "target" && r.Method == http.MethodGet:
+		// a switch's preflight on a central-route machine (fleet_session_cred_target.go)
+		if ep == nil {
+			sessionCredRefuse(w, http.StatusUnauthorized, "unauthenticated", "a node's enrollment token is required")
+			return
+		}
+		s.sessionCredTarget(w, r, ep)
 	case sub == "renew" && r.Method == http.MethodPost:
 		if ep == nil {
 			sessionCredRefuse(w, http.StatusUnauthorized, "unauthenticated", "the issuing node's enrollment token is required")
 			return
 		}
 		s.renewSessionCred(w, r, ep)
-	case sub != "" && !strings.Contains(sub, "/") && sub != "verify" && sub != "renew" && sub != "bind" && sub != "inspect" && r.Method == http.MethodDelete:
+	case sub != "" && !strings.Contains(sub, "/") && sub != "verify" && sub != "renew" && sub != "bind" && sub != "inspect" && sub != "target" && r.Method == http.MethodDelete:
 		if ep != nil {
 			s.revokeSessionCred(w, r, sub, ep)
 			return
 		}
 		operator(func(w http.ResponseWriter, r *http.Request) { s.revokeSessionCred(w, r, sub, nil) })
 	default:
-		httpError(w, http.StatusMethodNotAllowed, "POST (issue) · GET (list) · POST /verify · POST /inspect · POST /renew · GET|PUT /bind · DELETE /<id>")
+		httpError(w, http.StatusMethodNotAllowed, "POST (issue) · GET (list) · POST /verify · POST /inspect · GET /target · POST /renew · GET|PUT /bind · DELETE /<id>")
 	}
 }
 

@@ -439,6 +439,40 @@ def codex_real_home(home, recovery=None):
         raise ValueError('cannot verify Codex proxy home mapping: ' + str(error)) from None
 
 
+def codex_route():
+    """The route a Codex session of this login would take now (the proxy's own
+    `route` answer: direct · relay · central), '' when it cannot say."""
+    try:
+        route = json.loads(run(['bash', BIN / 'fleet-cred-proxy.sh', 'route', '--provider', 'codex', '--json']))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ''
+    return route.get('route', '') if isinstance(route, dict) else ''
+
+
+def codex_central_auth(row):
+    """A Codex target on the CENTRAL route (claude-fleet#5715 follow-up): the
+    pass and the account are the hub's, so the local proxy cannot vouch for
+    them — ask the hub whether a session started now would be issued a pass
+    and handed an account (GET /v1/fleet/session-cred/target). None when the
+    route is not central; a hub that cannot answer is a refusal."""
+    if codex_route() != 'central':
+        return None
+    row = dict(row, key='codex/central', profile='central')
+    try:
+        sys.path.insert(0, str(BIN))
+        import fleet_node_http as nh
+        if not nh.pair():
+            return dict(row, verdict='refuse', reason='central Codex target: no node token to ask the hub')
+        code, text = nh.call('GET', '/v1/fleet/session-cred/target?provider=codex')
+        ans = json.loads(text) if text.strip() else {}
+    except Exception as error:   # the hub could not answer: fail closed
+        return dict(row, verdict='refuse', reason='central Codex target: the hub did not answer (%s)' % type(error).__name__)
+    if code != 200 or ans.get('verdict') not in ('ok', 'refuse'):
+        return dict(row, verdict='refuse', reason='central Codex target: the hub cannot verify it (HTTP %s)' % code)
+    return dict(row, verdict=ans['verdict'], login='valid' if ans['verdict'] == 'ok' else 'unavailable',
+                reason='' if ans['verdict'] == 'ok' else 'central Codex target: ' + str(ans.get('reason') or 'refused'))
+
+
 def codex_proxy_auth(home=''):
     """Check the exact proxy account fleet-session-cred.sh would mint for.
 
@@ -447,13 +481,21 @@ def codex_proxy_auth(home=''):
     None means the launcher would still use the local profile road.
     """
     conf = Path(os.environ.get('FLEET_CONF_DIR', str(Path.home() / '.config/claude-fleet')))
-    if not (conf / 'credsep.json').is_file():
-        return None
+    separated = (conf / 'credsep.json').is_file()
     row = dict(agent='codex', source='proxy', key='codex/proxy', login='unknown')
     try:
+        # the launcher's own rule (fleet-session-cred.sh on): separated, or
+        # FLEET_CRED_PROXY=1 — a person's pod is the second
         run(['bash', BIN / 'fleet-session-cred.sh', 'on'])
     except (OSError, subprocess.SubprocessError):
+        if not separated:
+            return None
         return dict(row, verdict='refuse', reason='separated Codex login needs its credential proxy enabled')
+    central = codex_central_auth(row)
+    if central is not None:
+        return central
+    if not separated:
+        return None
     home = home or os.environ.get('FLEET_CODEX_HOME', '')
     home = Path(home or Path.home() / '.codex').resolve()
     if not home.is_dir():
