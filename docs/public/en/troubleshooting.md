@@ -315,6 +315,13 @@ From `fleet doctor --machine`.
 - **What it is**: only on a machine whose runtime is its image's (a person's pod): it runs no update task and reaches stable only when the pod is rolled onto a newer image; this row compares the runtime with the hub's stable.
 - **On WARN / FAIL**: WARN = behind stable, and nothing here will catch up: with a provisioner in the cluster the hub rolls it (`roll-user-pod`); without one, follow the hint — `render.py --image-patch` with stable's node image, then `kubectl patch deploy <pod>`.
 
+#### `pod-update`
+
+From `fleet doctor --machine`.
+
+- **What it is**: only on a person's pod whose runtime is its updater sidecar's: another container of the pod (`pod-update`) moves the runtime to stable in place; this row reads its record (read-only).
+- **On WARN / FAIL**: WARN = the sidecar's last try did not switch (a fetch or signature failure, a release older than this pod ran refused, a new doctor FAIL rolled back), it is behind stable, or the runtime was altered (the sidecar fetched it again and put it back): read `kubectl logs <pod> -c pod-update`. This row never FAILs.
+
 #### `credpool`
 
 From `fleet doctor --machine`.

@@ -63,5 +63,7 @@ update	machine	machine	the one updater
 credsep-enforce	machine	machine	every human fleet login credential-separated, by root (#4607)
 trial-guard	machine	machine	every trial login held to fleet.trial.limits (renice → pause, miner / scan paused), by root (WACK C4)
 credential-pool	machine	machine	the subscription pool sync (an image-updated node)
+pod-report	machine	machine	a person's pod whose runtime is its updater sidecar's: the health on the release the daemon runs and the releases in use, for the sidecar (one login per pod)
+pod-follow	machine	machine	a person's pod whose runtime is its updater sidecar's: the login's ~/.claude/fleet onto the moved current, apply once (one login per pod)
 machine-reading	machine	machine	memory pressure, total memory and load per core, once every 15 s → cluster/machine.json (in a cluster: fleet-ops reads each user pod against its own limits and the hub pushes it into the pod login's $FLEET_CONF_DIR/cluster/, #3734)
 process-snapshot	machine	machine	one numeric-UID process census every five seconds, shared by every login
