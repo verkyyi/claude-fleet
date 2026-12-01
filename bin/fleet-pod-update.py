@@ -907,6 +907,14 @@ def cmd_run():
 
 def main(argv):
     verb = argv[0] if argv else ""
+    # the container's root is read-only: its scratch (TMPDIR, set to a dir under
+    # the state by render.py) must exist before Python or ccquota reaches for it
+    tmp = os.environ.get("TMPDIR")
+    if tmp:
+        try:
+            os.makedirs(tmp, exist_ok=True)
+        except OSError:
+            pass
     if verb == "run":
         return cmd_run()
     if verb == "tick":
