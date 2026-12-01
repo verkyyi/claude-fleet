@@ -538,11 +538,17 @@ K exec "$spod" -c pod-update -- sh -c 'test ! -e /var/run/secrets/kubernetes.io/
 K exec "$spod" -c pod-update -- sh -c 'touch /etc/x' 2>/dev/null && fail "the updater sidecar wrote its root filesystem"
 K exec "$spod" -c pod-update -- sh -c 'grep -E "^CapEff:" /proc/self/status | grep -q "0000000000000000$"' \
   || fail "the updater sidecar holds a capability"
+# the mount itself is read-only (what holds even if a permission ever let the login in)
+for m in /var/lib/fleet-runtime /var/lib/fleet-pod-update; do
+  K exec "$spod" -c fleet -- awk -v m="$m" '$2 == m { split($4, o, ","); print o[1] }' /proc/mounts | grep -qx ro \
+    || fail "$m is not mounted read-only in the fleet container"
+done
 for w in 'touch /var/lib/fleet-runtime/x' 'ln -sfn /tmp /var/lib/fleet-runtime/current' \
          'echo evil >> /var/lib/fleet-runtime/current/bin/fleet-entry.sh' 'mkdir /var/lib/fleet-runtime/y' \
          'touch /var/lib/fleet-pod-update/x'; do
   if K exec "$spod" -c fleet -- sh -c "$w" 2>"$tmp/err"; then fail "the login could: $w"; fi
-  grep -qi 'read-only' "$tmp/err" || fail "the login's '$w' failed, but not as read-only: $(cat "$tmp/err")"
+  # a file that is the sidecar's answers EACCES before the mount's EROFS
+  grep -qiE 'read-only|permission denied' "$tmp/err" || fail "the login's '$w' failed oddly: $(cat "$tmp/err")"
 done
 K exec "$spod" -c sshd -- sh -c 'touch /var/lib/fleet-runtime/x' 2>/dev/null && fail "sshd (root) wrote the runtime"
 K exec "$spod" -c pod-update -- sh -c 'touch /var/lib/fleet-runtime/ok && rm /var/lib/fleet-runtime/ok' \
