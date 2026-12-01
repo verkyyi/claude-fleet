@@ -324,3 +324,7 @@ func workers_busy #5691 bin/fleet-control-read.sh
 # session-row fleet → login map is routing only and no longer picks a login
 func far_login                         #5721  bin/fleet-peerlink.py
 func fleet_logins                      #5721  bin/fleet-peerlink.py
+
+# pod roll paces by a concurrency cap, not a batch clock (#5728)
+func podRollBatch                      #5728  tokenledger/hub/api/
+word podRollEvery                      #5728  tokenledger/

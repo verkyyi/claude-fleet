@@ -693,11 +693,16 @@ pod.
   and moving a pod onto it is the provisioner's `roll-user-pod` (claude-fleet#4174:
   the four containers' image, by digest, onto the template's `user_pod.image`;
   Recreate, and the pod's sessions come back through restore). The hub sends it
-  once stable moves past the runtime a pod's beat names — `fleet.user_pod_roll_batch`
-  (2) a batch, a batch every 10 minutes, a pod with a session working or asking
-  left for the next one, each pod once per release, a failure asked again after
-  an hour and holding back no other pod (`fleet_user_pod_roll.go`;
-  `fleet.user_pod_roll=off` stops it). `fleet.user_pod_roll_window` (`"HH-HH"`, UTC hours; `""` = any time) limits when a batch may start — e.g. `09-14` for 02:00–07:00 PDT (task APVZ). The node page's 版本 card says how many
+  once stable moves past the runtime a pod's beat names — every idle pod at once,
+  at most `fleet.user_pod_roll_concurrency` (4) rolling at a time (a pod counts
+  until its runtime reads stable, or 10 minutes), a pod with a session working or
+  asking looked at again every 15 s and rolled once idle, a failure asked again
+  after an hour and holding back no other pod (`fleet_user_pod_roll.go`;
+  `fleet.user_pod_roll=off` stops it). A roll is done only when the pod's runtime
+  reads stable: an «already on» answer (the template's image not moved yet — it
+  moves ~12 min after stable) books nothing and the cluster is probed again a
+  minute later, hourly past two hours (BREAK-IT `pod-roll-before-template`).
+  `fleet.user_pod_roll_window` (`"HH-HH"`, UTC hours; `""` = any time) limits when a roll may start — e.g. `09-14` for 02:00–07:00 PDT (task APVZ). The node page's 版本 card says how many
   releases behind a pod is and its last roll. BREAK-IT `user-pod-image-stale`.
   The image's seed is copied to the disk at each start.
 - The readiness probe asks for the node program once a login is declared.

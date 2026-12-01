@@ -30,6 +30,8 @@
 #   user-pod-image-stale     bin/fleet-provisioner.py (roll-user-pod) + bin/fleet_cluster_ticket.py +
 #                            extras/managed-node/render.py (user_pod_image_patch) + deploy/k8s/provisioner/policy.yaml +
 #                            tokenledger/hub/api/fleet_user_pod_roll.go (issue #4174)
+#   pod-roll-before-template bin/fleet-provisioner.py (roll-user-pod) +
+#                            tokenledger/hub/api/fleet_user_pod_roll.go (2026-12-01 audit)
 #   svc-run-sees-keys        extras/managed-node/render.py (svc_run_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet_cluster_ticket.py + bin/fleet-svc-runner.py +
 #                            deploy/k8s/fleet-workers/networkpolicy.yaml + deploy/k8s/egress/run +
@@ -1128,9 +1130,10 @@ PY
 # the template's image in ONE patch; a second roll sends nothing; a roll of
 # somebody else's Deployment, of no pod, or onto an image by tag is refused with
 # nothing sent; a pod on two images is off the template here and in the
-# admission policy. The hub half: TestUserPodRollBatchesSkipsBusyOncePerRelease —
-# stable moves ⇒ the stale pods are rolled two a batch, a busy one waits, each
-# once per release — run here with a Go toolchain, else by the Go gate.
+# admission policy. The hub half: TestUserPodRollIdleAtOnceSkipsBusy —
+# stable moves ⇒ every idle stale pod is rolled at once up to the concurrency
+# cap, a busy one waits and rolls the tick it is idle, done only once its
+# runtime reads stable — run here with a Go toolchain, else by the Go gate.
 drill_user_pod_image_stale() {
   CAP=60
   local d="$WORK/stale" t0 api exp out rc gohalf
@@ -1205,12 +1208,61 @@ PY2
   prov "$(tk '{"op":"roll-user-pod","cluster":"drill","pod":"u-stale01","nonce":"c0000000000000000000000000000006"}')"
   [ "$RC" = 3 ] && [ ! -s "$d/writes" ] || { WHY="a roll onto an image by tag: rc $RC: $OUT"; return 1; }
   # the hub half
-  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestUserPodRollBatchesSkipsBusyOncePerRelease"
-  grep -q '^func TestUserPodRollBatchesSkipsBusyOncePerRelease(' "$ROOT/tokenledger/hub/api/fleet_user_pod_roll_test.go" 2>/dev/null \
-    || { WHY="the hub half's test TestUserPodRollBatchesSkipsBusyOncePerRelease is gone"; return 1; }
-  go_half '^TestUserPodRoll' ./hub/api; case $? in 0) gohalf="入口一半：go test 换版后分批滚、忙的等、一个版本只问一次、失败不连坐 通过" ;; 1) return 1 ;; esac
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestUserPodRollIdleAtOnceSkipsBusy"
+  grep -q '^func TestUserPodRollIdleAtOnceSkipsBusy(' "$ROOT/tokenledger/hub/api/fleet_user_pod_roll_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestUserPodRollIdleAtOnceSkipsBusy is gone"; return 1; }
+  go_half '^TestUserPodRoll' ./hub/api; case $? in 0) gohalf="入口一半：go test 换版后闲着的同时滚（至多并发上限）、忙的每拍重看闲了就滚、回到 stable 才算完、失败不连坐 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="旧镜像上建的个人 pod 在模板换新镜像后原地不动（修复到不了）；roll-user-pod 一个 PATCH 把四个容器换到新镜像、别的一样不改（与新镜像现渲染的一字不差）；再滚一次什么都不发；滚别人的 Deployment / 不存在的 pod / 按标签的镜像都拒、一个请求都没发；一个 pod 两种镜像，执行器和准入策略都拦；${gohalf}"
+}
+
+# pod-roll-before-template (2026-12-01 audit): stable moves at the train's
+# release, the cluster template's user_pod.image only at its later «node image ·
+# AWS template» job (~12 min). A roll asked in between is answered «already on
+# <old digest>» rc 0 with nothing sent — and the hub booked it done for that
+# stable, so an idle pod stayed on the old runtime until the NEXT release (one
+# was rolled by hand 30+ min after). The provisioner half: that answer is real
+# (template behind, pod on it ⇒ rc 0, «already on», nothing written) and a roll
+# after the template moved patches. The hub half: TestUserPodRollBeforeTemplate —
+# an «already on» answer is no roll, the cluster is probed a minute later and
+# every idle pod rolls once the template moved; TestUserPodRollProbeBounded — the
+# probe drops to hourly past two hours of «already on».
+drill_pod_roll_before_template() {
+  CAP=60
+  local d="$WORK/beforetpl" t0 api exp gohalf old new
+  mkdir -p "$d/sa"; t0=$(now)
+  api=$(stub_api "$d") || { WHY="no stand-in API"; return 1; }
+  printf 'drill-token\n' > "$d/sa/token"
+  head -c 32 /dev/urandom > "$d/key"
+  python3 "$BIN/fleet_cluster_ticket.py" pub "$d/key" > "$d/account.pub"
+  tpl() { printf '{"cluster": "drill", "namespace": "fleet-workers", "user_pod": {"image": "%s", "hub": "https://hub.example.com", "storage_class": "csi", "cred_central": "http://fleet-credproxy.fleet-workers.svc.cluster.local"}}\n' "$1" > "$d/template.json"; }
+  old="x@sha256:$(printf 'a%.0s' $(seq 1 64))" new="x@sha256:$(printf 'c%.0s' $(seq 1 64))"
+  tpl "$old"
+  export FLEET_PROVISIONER_CONF="$d/template.json" FLEET_PROVISIONER_PUB="$d/account.pub" \
+    FLEET_PROVISIONER_API="$api" FLEET_PROVISIONER_SA_DIR="$d/sa"
+  exp=$(( $(date +%s) + 300 ))
+  tk() { python3 "$BIN/fleet_cluster_ticket.py" sign "$d/key" "$(python3 -c 'import json,sys; f=json.loads(sys.argv[1]); f.update(exp=int(sys.argv[2])); print(json.dumps(f))' "$1" "$exp")"; }
+  prov() { OUT=$(python3 "$BIN/fleet-provisioner.py" once "$1" 2>&1); RC=$?; }
+  prov "$(tk '{"op":"create-user-pod","cluster":"drill","pod":"u-tpl01","limits":"","login":"tpl","uid":10002,"join":"fj_aaaaaaaaaaaaaaaaaaaaaaaaaa","nonce":"d0000000000000000000000000000001"}')"
+  [ "$RC" = 0 ] || { WHY="the pod's create: rc $RC: $OUT"; return 1; }
+  # stable moved, the template not yet: the roll is answered «already on», rc 0, nothing sent
+  : > "$d/writes"
+  prov "$(tk '{"op":"roll-user-pod","cluster":"drill","pod":"u-tpl01","nonce":"d0000000000000000000000000000002"}')"
+  [ "$RC" = 0 ] && [ ! -s "$d/writes" ] && printf '%s' "$OUT" | grep -q 'already on' \
+    || { WHY="a roll before the template moved: rc $RC, wrote: $(cat "$d/writes"): $OUT"; return 1; }
+  # the template moves: the next ask patches
+  tpl "$new"
+  : > "$d/writes"
+  prov "$(tk '{"op":"roll-user-pod","cluster":"drill","pod":"u-tpl01","nonce":"d0000000000000000000000000000003"}')"
+  [ "$RC" = 0 ] && [ -s "$d/writes" ] && printf '%s' "$OUT" | grep -q ' rolled ' \
+    || { WHY="a roll after the template moved: rc $RC, wrote: $(cat "$d/writes"): $OUT"; return 1; }
+  # the hub half
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestUserPodRollBeforeTemplate"
+  grep -q '^func TestUserPodRollBeforeTemplate(' "$ROOT/tokenledger/hub/api/fleet_user_pod_roll_template_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestUserPodRollBeforeTemplate is gone"; return 1; }
+  go_half '^TestUserPodRoll(BeforeTemplate|ProbeBounded)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 「already on」不算滚过、一分钟后再探、模板一换闲着的全滚、探测两小时后降为每小时 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="stable 已动、模板还没换：roll-user-pod 答「already on」rc 0、一个请求都没发；模板换后再问就 PATCH；${gohalf}"
 }
 
 # user-pod-opener-group-write (#4301): a person's pod runs as its login with

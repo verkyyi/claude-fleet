@@ -37,6 +37,9 @@ type fakeOps struct {
 	seen []control.ClusterTicket
 	// jobs: each create-job's Job → the pod it is for (claude-fleet#3552)
 	jobs map[string]string
+	// say, when set, is the provisioner's line for a ticket answered rc 0
+	// (claude-fleet: a roll answered «already on» while the template lags stable)
+	say func(control.ClusterTicket) string
 }
 
 // fakeJobLog is every fake Job's log.
@@ -90,6 +93,9 @@ func startFakeOps(t *testing.T, h *harness, pub ed25519.PublicKey) *fakeOps {
 			if err == nil && tk.Cluster == testCluster {
 				f.mu.Lock()
 				res = control.ClusterOpResult{RC: f.rc, Line: tk.Op + " " + tk.Pod + ": done"}
+				if f.say != nil && f.rc == 0 {
+					res.Line = f.say(tk)
+				}
 				f.seen = append(f.seen, tk)
 				if tk.Op == control.ClusterCreateJob && f.rc == 0 {
 					f.jobs["job-"+tk.Nonce[:12]] = tk.Pod

@@ -801,6 +801,7 @@
 0.1 two-hubs-double-refresh
 0.1 usage-unattributed
 1.1 user-pod-image-stale
+2.0 pod-roll-before-template
 0.3 user-pod-login-reissued
 0.9 user-pod-no-roll-road
 0.1 user-pod-opener-group-write
