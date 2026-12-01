@@ -82,6 +82,7 @@ spec:
               fleet/role: door
       ports:
         - {protocol: TCP, port: 22}
+        - {protocol: TCP, port: 2222}  # the pod's sshd listens here (Service 22 → targetPort 2222); a policy matches the pod port
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -114,6 +115,7 @@ spec:
               fleet/role: user
       ports:
         - {protocol: TCP, port: 22}
+        - {protocol: TCP, port: 2222}  # the pod's sshd listens here (Service 22 → targetPort 2222); a policy matches the pod port
     - to:
         - namespaceSelector:
             matchLabels:
