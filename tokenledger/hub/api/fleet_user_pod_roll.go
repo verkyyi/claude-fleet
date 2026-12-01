@@ -98,6 +98,9 @@ var (
 	podRollEvery    = 10 * time.Minute
 	podRollRetry    = time.Hour
 	podRuntimeFresh = time.Hour
+	podRollProbe    = time.Minute
+	podRollProbeFor = 2 * time.Hour
+	podRollSettle   = 10 * time.Minute
 )
 
 // podRuntime is the runtime a pod's machine beat last named.
@@ -113,6 +116,8 @@ type podRollTry struct {
 	Done    bool      `json:"done"` // answered (rc 0)
 	Pending bool      `json:"pending,omitempty"`
 	Result  string    `json:"result,omitempty"`
+	Rolled  bool      `json:"rolled,omitempty"`
+	NoOp    bool      `json:"noop,omitempty"`
 }
 
 // podRollBook is the hub's memory of the rolls it asked. In memory only: after
