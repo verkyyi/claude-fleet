@@ -672,6 +672,10 @@ func (s *Store) ForgetPrincipal(principalID, hostname string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNoPrincipal
 	}
+	// the person's home base goes with them (claude-fleet#5715)
+	if _, err := tx.Exec(`DELETE FROM fleet_home_bases WHERE `+s.d.eqNocase("principal"), principalID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

@@ -149,6 +149,7 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 		log.Printf("fleet alerts: prune: %v", err)
 	}
 	s.expireMoveBundles(now)
+	s.dropOrphanHomeBases()
 	// Every alert to the admins (claude-fleet QSSW), last: this pass's raises
 	// go out on it.
 	s.AlertNotifyTick(since, now)

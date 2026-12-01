@@ -429,6 +429,23 @@ so a Claude↔Codex switch reads the table of the directory the session's
 transcript belongs to (`fleet_transfer_durable.norepo_project`) and trusts that
 directory for the target (`fleet-trust.sh codex-ready --home --dir`).
 
+The home base follows its person (EPIC #5715, phase 2). Each machine keeps
+`~/home` as a git repository; the hub keeps ONE git bundle of it per person
+(`fleet_home_bases`, `GET`/`PUT /v1/node/home-base`, the node's own enrollment
+token speaking for the person its login is bound to; at most 32 MiB). A write
+names the version it was made on and a stale one is 409, so the node merges and
+sends again; the hub never reads the bundle. `bin/fleet-home-sync.py tick` runs
+from the base-sync daemon at most every `FLEET_HOME_SYNC_SECS`: it commits local
+changes (holding back any file whose new lines look like a secret), merges the
+hub's history (`memory/MEMORY.md` as a union of lines; any other file both sides
+changed keeps this machine's copy and puts the other beside it as
+`<file>.from-<host>`, with a note in `inbox/`), and sends a new bundle. A machine
+whose `~/home` is still the untouched template takes the hub's history whole — a
+new or rebuilt machine gets everything back. Per-machine files stay out of it:
+`REPOS.md`, `scratch/`, `.claude/settings.local.json`. The row is deleted with
+its person (`ForgetPrincipal`) and by the alerts sweep for any principal the hub
+no longer knows.
+
 `restore.map` WIN rows gain column 16, the repo (`-` = no-repo), in every fleet
 (issue #1943); an old row without it gets `@worktree` stamped, and
 `fleet_window_repo` derives the repo from that. Provenance keys are

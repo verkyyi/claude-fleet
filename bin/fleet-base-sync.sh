@@ -364,4 +364,13 @@ if [ -f "$BIN/fleet-repo-follow.py" ]; then
     python3 "$BIN/fleet-repo-follow.py" tick ${_rf[@]+"${_rf[@]}"} </dev/null 2>/dev/null \
     | while IFS= read -r l; do log "repos: $l"; done
 fi
+# The home base follows its person (claude-fleet#5715): ~/home is synced through the
+# hub at most once per FLEET_HOME_SYNC_SECS — committed here, merged with what the
+# person's other machines sent, sent back (bin/fleet-home-sync.py). Bounded, so a slow
+# hub never holds the base sync up; a login without ~/home or a hub: nothing.
+if [ "$DRY" != 1 ] && [ -f "$BIN/fleet-home-sync.py" ]; then
+  FLEET_HOME_SYNC="${FLEET_HOME_SYNC:-1}" FLEET_HOME_SYNC_SECS="${FLEET_HOME_SYNC_SECS:-600}" \
+    perl -e 'alarm 120; exec @ARGV' python3 "$BIN/fleet-home-sync.py" tick </dev/null 2>&1 \
+    | while IFS= read -r l; do log "$l"; done
+fi
 exit 0

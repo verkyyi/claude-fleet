@@ -119,6 +119,8 @@ A session opened with “No repo” starts in your home base, `~/home`. It holds
 
 A session on a repository does not read this `CLAUDE.md` or memory. A session without a repository opened before the upgrade keeps resuming in its old directory.
 
+**It follows you to other machines.** The home base syncs through tokenman about every 10 minutes: memory and notes written on one machine reach your others, and a new or rebuilt machine gets the whole of it back on its first sync. `REPOS.md`, `scratch/` and each machine's own settings stay put. When two machines changed the same file, this machine keeps its copy and puts the other one beside it as `<file>.from-<machine>`, with a note in `inbox/`; merge them and delete the extra file. Anything that looks like a secret (a token, a private key, a password) is never synced, and the sync names the file; write where a secret lives, never its value. tokenman keeps one copy per person and deletes it with the account.
+
 ## Working in a code repository
 
 For a task in a repository, the session changes **its own copy of the code** and touches nobody else's; when it is done it opens a pull request, merges it itself once the checks pass, and then tells you the result. Its row stays in place; read what changed on the PR.

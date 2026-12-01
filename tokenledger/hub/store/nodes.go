@@ -202,6 +202,10 @@ func (s *Store) EnsureNodes() error {
 	if err := s.ensureFleetMoves(); err != nil {
 		return err
 	}
+	// Each person's home base, one git bundle (claude-fleet#5715).
+	if err := s.ensureFleetHomeBases(); err != nil {
+		return err
+	}
 	// Writing-area attachments in transit (claude-fleet#2393).
 	if err := s.ensureFleetAttachments(); err != nil {
 		return err
