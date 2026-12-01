@@ -97,6 +97,7 @@ VER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$")
 TOOLS = ("claude", "codex", "tmux")
 STAGED = os.path.join(".release", "staged.json")
 REPORT_MAX = 64 * 1024
+SAY_EVERY = 10      # s: a verify wait's unchanged line is logged at most this often (the loop ticks each second)
 
 
 def env(k, d=""):
@@ -636,14 +637,27 @@ class Updater(object):
         self.st.update(phase="idle")
         return self.end("rolled-back", "%s → back to %s: %s" % (to[:12], frm[:12], why), current=frm)
 
+    def waiting(self, reason):
+        """a verify tick that is still waiting: the state is saved every tick, but the
+        line is logged once when this wait starts (or changes), then at most every
+        SAY_EVERY s — the loop ticks each second while a switch is unverified."""
+        t = now()
+        if (self.st.get("result") == "switched" and self.st.get("reason") == reason
+                and t - float(self.st.get("said_at") or 0) < SAY_EVERY):
+            self.st.update(at=t)
+            self.save()
+            return 0
+        self.st["said_at"] = t
+        return self.end("switched", reason)
+
     def verify(self):
         to, t0 = self.st["to"], float(self.st.get("switched_at") or 0)
         if now() - t0 < env_num("FLEET_POD_UPDATE_SETTLE", 30):
-            return self.end("switched", "verifying %s" % to[:12])
+            return self.waiting("verifying %s" % to[:12])
         h = self.health()
         if not h or h["runtime"] != to or h["at"] < t0:
             if now() - t0 < env_num("FLEET_POD_UPDATE_VERIFY_WAIT", 180):
-                return self.end("switched", "waiting for the pod's health report on %s" % to[:12])
+                return self.waiting("waiting for the pod's health report on %s" % to[:12])
             if self.st.get("from"):
                 self.st["phase"] = "rolling-back"
                 self.st["rollback_reason"] = "no health report from the pod on %s" % to[:12]

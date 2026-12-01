@@ -25,6 +25,8 @@ path goes through the FLEET_POD_UPDATE_* seams; nothing touches /var or a pod.
   H  hostile report dir: a link, a FIFO, a huge file, garbage — never followed,
      never blocking, never a health report; the loop keeps going
   I  prune: a release a process stands on stays; no in-use report = nothing removed
+  J  a verify wait ticked each second logs `verifying` once (bounded), not per tick;
+     `switched` and `committed` are still said
   Boot  the `fleet` container's entrypoint never seeds a sidecar-owned runtime,
      waits for its `current` (bounded) and runs it
 """
@@ -393,6 +395,45 @@ class Pod(unittest.TestCase):
         self.tick(V4)
         self.assertFalse(os.path.isdir(os.path.join(self.root, V1)))
         self.assertTrue(os.path.isdir(os.path.join(self.root, V3)))   # .prev
+
+    # -- J
+    def test_J_verify_wait_said_once(self):
+        """the loop ticks each second through a 30 s settle and a health wait: the
+        `verifying` line is said when the wait starts (then at most every SAY_EVERY s),
+        the health-report wait is its own line, and `committed` still lands."""
+        self.seed_image(V1, seq=1)
+        self.tick(V1)
+        make_release(self.rel, V2, seq=2)
+        clock = [time.time()]
+        real_now = pu.now
+        pu.now = lambda: clock[0]
+        try:
+            st = self.tick(V2)
+            self.assertEqual(st["phase"], "switched", st)
+            os.environ["FLEET_POD_UPDATE_SETTLE"] = "30"
+            for _ in range(29):                       # the settle window, one tick a second
+                clock[0] += 1
+                st = self.tick(V2)
+                self.assertEqual((st["phase"], st["result"], st["reason"]),
+                                 ("switched", "switched", "verifying %s" % V2[:12]), st)
+            for _ in range(5):                        # settled, no report yet
+                clock[0] += 1
+                st = self.tick(V2)
+            self.assertIn("waiting for the pod's health report", st["reason"])
+            self.health(V2, at=clock[0] + 1)
+            clock[0] += 1
+            st = self.tick(V2)
+            self.assertEqual(st["result"], "committed", st)
+        finally:
+            pu.now = real_now
+        with open(os.path.join(self.state, "update.log")) as f:
+            log = f.read().splitlines()
+        verifying = [ln for ln in log if ln.endswith("switched — verifying %s" % V2[:12])]
+        waiting = [ln for ln in log if "waiting for the pod's health report on %s" % V2[:12] in ln]
+        self.assertTrue(1 <= len(verifying) <= 3, log)    # 29 s at most every 10 s, not 29 lines
+        self.assertEqual(len(waiting), 1, log)
+        self.assertEqual(sum(1 for ln in log if ln.endswith("committed — %s" % V2[:12])), 1, log)
+        self.assertEqual(sum(1 for ln in log if "switched %s → %s" % (V1[:12], V2[:12]) in ln), 1, log)
 
 
 class Boot(unittest.TestCase):
