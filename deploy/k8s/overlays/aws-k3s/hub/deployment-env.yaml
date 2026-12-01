@@ -73,6 +73,12 @@ spec:
             # the spare / own pods' tickets (docs/dev/MANAGED-LINUX.md «Spare pods»)
             - name: CCQUOTA_FLEET_ACCOUNT_KEY
               value: "/secrets/account-key/key"
+            # the box's root disk, read through the release claim (local-path,
+            # so statfs answers for the box): box_disk_high at 75% used,
+            # box_disk_full at 80%, the kubelet evicts at 85% — deploy/aws/README.md
+            # «Box disk», BREAK-IT box-disk-near-eviction
+            - name: CCQUOTA_BOX_DISK_PATH
+              value: "/releases"
           volumeMounts:
             - name: account-key
               mountPath: /secrets/account-key

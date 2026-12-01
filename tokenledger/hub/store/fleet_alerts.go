@@ -97,6 +97,12 @@ const (
 	// login has gone bad. Subject "<provider>/<account>"; cleared by the
 	// next good read.
 	AlertPoolRelogin = "pool_relogin"
+	// AlertBoxDiskHigh / AlertBoxDiskFull: the box's root filesystem (the
+	// node's nodefs and imagefs, CCQUOTA_BOX_DISK_PATH) at 75% / 80% used —
+	// the kubelet evicts at 85% (BREAK-IT box-disk-near-eviction). Subject
+	// "box"; each cleared once use is 2 points under its line.
+	AlertBoxDiskHigh = "box_disk_high"
+	AlertBoxDiskFull = "box_disk_full"
 )
 
 // How a raised row was handed to the hub's notifier (claude-fleet QSSW): ""

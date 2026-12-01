@@ -88,6 +88,8 @@ var alertWords = map[string]string{
 	store.AlertEntryHostKeyChanged: "入口主机钥匙换了 / entry host key changed",
 	store.AlertFleetUnderived:      "机器的会话不在 hub 名单里 / a machine's sessions are off the hub's list",
 	store.AlertPoolRelogin:         "订阅需重新登录 / a subscription needs a new login",
+	store.AlertBoxDiskHigh:         "盒子根盘偏满 / box disk filling",
+	store.AlertBoxDiskFull:         "盒子根盘将满、快驱逐 / box disk near eviction",
 }
 
 // queueLongDetail is queue_long's detail.
@@ -209,6 +211,8 @@ func alertMessage(a store.FleetAlert) string {
 				line += "：" + d.Last[n-1].Why
 			}
 		}
+	case store.AlertBoxDiskHigh, store.AlertBoxDiskFull:
+		line = boxDiskLine(a)
 	case store.AlertFleetUnderived, store.AlertPoolRelogin:
 		line = alertLine(a)
 	case store.AlertNodeLost:
