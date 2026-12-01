@@ -45,7 +45,12 @@ def validate(values, cwd):
             or any(values[k] for k in ('repo', 'issue', 'worktree', 'raw'))):
         raise ValueError('no-repo transfer requires a managed HOME worker with lifelong identity and no repository binding')
     if Path(cwd).resolve() != home or (home / '.git').exists():
-        raise ValueError('no-repo transfer only supports the physical login HOME, never an arbitrary directory or checkout')
+        # A session in the home base ~/home (issue #5716) is refused too, for now:
+        # Claude keeps its durable tasks per project dir, and every check of the
+        # handover reads $HOME's table — moving it there would miss its tasks.
+        raise ValueError('no-repo transfer only supports the physical login HOME, never an arbitrary directory or checkout'
+                         + (' (a session in the home base ~/home cannot switch agents yet, #5716)'
+                            if Path(cwd).resolve() == (home / 'home').resolve() else ''))
     return values
 
 

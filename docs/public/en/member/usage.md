@@ -108,6 +108,17 @@ Output and resizing continue while tokenman prepares and uploads attachments. Th
 
 Each operation allows 16 files: 10 MiB per image, 100 MiB per other file, and 100 MiB total. It times out after 120 seconds. If tokenman cannot verify the current session, attachments fail visibly while ordinary text input remains available.
 
+### Sessions without a repository: your home base `~/home`
+
+A session opened with “No repo” starts in your home base, `~/home`. It holds context, not code:
+
+- `CLAUDE.md`: what this directory is for; every session here reads it. It is written once and is yours from then on; an upgrade never overwrites it.
+- `REPOS.md`: the repositories your login hosts and where their code is, updated whenever one is added or removed. Do not edit it.
+- `memory/`: what Claude remembers from sessions here; the next session without a repository reads it.
+- `inbox/`, `projects/`, `wiki/`, `scratch/`: handoffs and loose material, material per piece of work, reference that spans them, throwaway.
+
+A session on a repository does not read this `CLAUDE.md` or memory. The home base lives on this machine only for now; it does not follow you to another one. A session started in the home base cannot yet switch to Codex from the list menu; a session without a repository opened before the upgrade stays in its old directory and switches as before.
+
 ## Working in a code repository
 
 For a task in a repository, the session changes **its own copy of the code** and touches nobody else's; when it is done it opens a pull request, merges it itself once the checks pass, and then tells you the result. Its row stays in place; read what changed on the PR.

@@ -3316,6 +3316,42 @@ fleet_transcript_dir() {
   printf '%s/%s' "${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}" "$enc"
 }
 
+# A no-repo session's directory (issue #5716, EPIC #5715): the login's home base
+# `~/home` when it is a directory — a router CLAUDE.md, memory/, inbox/, … made by
+# bin/fleet-home-base.sh — else `$HOME`, as every no-repo session ran before it.
+# Printed physical, the form Claude Code keys its project dir by. A repo session
+# never runs under it, so its CLAUDE.md is no repo session's ancestor file.
+fleet_norepo_home() {
+  local hb
+  if hb=$(cd "$HOME/home" 2>/dev/null && pwd -P) && [ -n "$hb" ] && [ "$hb" != / ]; then
+    printf '%s' "$hb"
+  else
+    printf '%s' "$HOME"
+  fi
+}
+
+# Where an EXISTING no-repo conversation lives: Claude finds a transcript only in
+# the project dir of the cwd it ran in, so one opened in $HOME before the home
+# base existed comes back in $HOME, and one opened in the home base comes back
+# there. <native sid> → that directory; no sid, or no transcript in either →
+# fleet_norepo_home (a Codex rollout is not keyed by cwd: a new one goes home).
+fleet_norepo_cwd() {   # [<native sid>]
+  local sid="${1:-}" hb
+  hb=$(fleet_norepo_home)
+  if [ -n "$sid" ] && [ "$hb" != "$HOME" ] \
+     && [ ! -f "$(fleet_transcript_dir "$hb")/$sid.jsonl" ] \
+     && [ -f "$(fleet_transcript_dir "$HOME")/$sid.jsonl" ]; then
+    printf '%s' "$HOME"; return 0
+  fi
+  printf '%s' "$hb"
+}
+
+# Is <dir> a directory a no-repo session may run in: $HOME, or the home base?
+fleet_is_norepo_dir() {   # <dir>
+  local d; d=$(cd "${1:-/nonexistent}" 2>/dev/null && pwd -P) || return 1
+  [ "$d" = "$(cd "$HOME" 2>/dev/null && pwd -P)" ] || [ "$d" = "$(fleet_norepo_home)" ]
+}
+
 # Both spawners resume only the requested agent's surviving conversation (T965).
 # A same-named Claude project transcript is not evidence of a Codex rollout.
 fleet_resume_transcript_exists() {   # <agent> <cwd> <native sid>

@@ -288,13 +288,13 @@ print("refused\t-\t" + p.get("reason", "Native history is not verified; nothing 
   # The exact transcript, read the way the spawner will read it (its strict resume,
   # fleet_resume_transcript_exists): under the session's OWN agent — a Claude
   # session on a FLEET_AGENT=codex fleet is still looked for in its Claude project
-  # dir — in the cwd it ran in (its worktree; $HOME for a no-repo one), so --check
+  # dir — in the cwd it ran in (its worktree; $HOME or ~/home for a no-repo one), so --check
   # refuses with the reason instead of passing and the exec refusing after it.
   # Asked after the worktree's own refusals, before anything is made again.
   reopen_transcript_ok() {
     local r_agent=$p_agent r_cwd=$p_wt r_home=${FLEET_CODEX_HOME:-}
     [ "$r_agent" = - ] && r_agent=${FLEET_AGENT:-}
-    [ "$p_repo" = - ] && r_cwd=$HOME
+    [ "$p_repo" = - ] && r_cwd=$(fleet_norepo_cwd "$p_native")
     [ "$p_home" = - ] || r_home=$p_home
     [ "$r_cwd" = - ] && return 0
     FLEET_CODEX_HOME=$r_home fleet_resume_transcript_exists "$r_agent" "$r_cwd" "$p_native" && return 0

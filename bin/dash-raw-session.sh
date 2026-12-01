@@ -72,7 +72,9 @@
 # `hdr:<owner/name>`, `hdr:none`, fleet_selection_repo) takes THAT row's repo, or
 # $HOME for a no-repo row, and anything it cannot resolve keeps the rule above.
 # A one-repo fleet takes its only repo.
-# --no-repo starts the agent in $HOME with no worktree, for work that spans repos:
+# --no-repo starts the agent with no worktree, for work that spans repos, in the
+# login's home base `~/home` when it exists (issue #5716; fleet_norepo_home), else
+# in $HOME; a resumed conversation comes back where it ran (fleet_norepo_cwd):
 # stamped `@norepo 1` (never mistaken for a legacy untagged window) with no
 # @repo/@worktree/@raw, so no reaper ever resolves a worktree to remove; a Claude
 # one launches with `--session-id <uuid>`, stamped as @norepo_sid, so fleet-restore
@@ -87,7 +89,7 @@
 # session with no issue coming back (a park's wake; the parker left with #4339) — the scratch
 # counterpart of dash-issue-session.sh --resume. The window opens on the same
 # conversation (`--resume <sid>`, Claude only, and only while its transcript is
-# still in the project dir of where it ran — $HOME for --no-repo, else the
+# still in the project dir of where it ran — $HOME or ~/home for --no-repo, else the
 # worktree) and its first turn is the file's text. --worktree reopens it in its
 # OWN kept scratch worktree (with --repo; the dir must be a `*-scratch-<N>`
 # worktree that still exists) instead of allocating a new one. No transcript ⇒ a
@@ -618,7 +620,7 @@ fi
 AS_KV=''; TEMPLATE_AGENT=''
 if [ -n "$AS_ARG" ]; then
   python3 "$BIN/fleet-agent-def.py" check-role "$AS_ARG" || exit 3
-  _asdir=$HOME; [ "$NOREPO" != 1 ] && [ -n "$MAIN" ] && _asdir=$MAIN
+  _asdir=$(fleet_norepo_cwd "$RESUME_SID"); [ "$NOREPO" != 1 ] && [ -n "$MAIN" ] && _asdir=$MAIN
   # A file shipped with the release is on every machine (issue T672): it travels;
   # a file only here opens here.
   if [ -n "$NODE_ARG" ] && ! fleet_node_is_self "$NODE_ARG" && ! fleet_agent_file_travels "$AS_ARG"; then
@@ -1082,7 +1084,9 @@ win=""; slug=""; wt=""
 # (fleet_scratch_alloc); `git worktree add -b` is itself the serialization point
 # vs concurrent ⌃s presses.
 if [ "$NOREPO" = 1 ]; then
-  slug=norepo; wt="$HOME"                        # no worktree: the agent runs in $HOME
+  # no worktree: the agent runs in the login's home base (issue #5716), or in
+  # $HOME — where a conversation it resumes ran, else where a new one belongs
+  slug=norepo; wt=$(fleet_norepo_cwd "$RESUME_SID")
 elif [ -n "$WT_ARG" ]; then
   # A parked scratch's own kept worktree (issue #3387): reopened, never allocated.
   if [ -n "$CONTINUATION_ID" ]; then

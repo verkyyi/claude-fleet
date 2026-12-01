@@ -86,6 +86,9 @@
 #             written. The github token is read by bin/mcp-github.sh from
 #             `gh auth token` at start — no merged file carries one. Skills are
 #             the two passes above; this one only counts them.
+#   home      every apply on a hosting login -> fleet-home-base.sh ensure (issue
+#             #5716): the home base ~/home a no-repo session starts in, filled
+#             only — a file the person has is never rewritten.
 #   codex-plugins  every apply -> fleet-codex-plugins.py sync (issue #3123, T589):
 #             every Codex home follows the optional plugins Claude has installed
 #             with Codex's OWN installer (`codex plugin marketplace add` · `add` ·
@@ -1360,6 +1363,23 @@ if [ -d "$ROOT/conf/agent-defaults" ] && [ -f "$ROOT/bin/fleet-agent-defaults.py
   fi
 else
   say 'agents: skip — no conf/agent-defaults in this version'
+fi
+# --- home (issue #5716, EPIC #5715) -----------------------------------------------
+# The login's home base ~/home: where a no-repo session starts, with a router
+# CLAUDE.md, the auto memory and REPOS.md (bin/fleet-home-base.sh). Fill only — a
+# file the person has is never rewritten — on every apply of a login that hosts
+# sessions, so a new login gets it from its bootstrap's apply and an old one from
+# its next upgrade. A pure client opens no session: nothing.
+if [ "$CLIENT" != 1 ] && [ -f "$ROOT/bin/fleet-home-base.sh" ] && client_only; then
+  say 'home: skip — this computer hosts no sessions'
+elif [ "$CLIENT" != 1 ] && [ -f "$ROOT/bin/fleet-home-base.sh" ]; then
+  if out=$(bash "$ROOT/bin/fleet-home-base.sh" ensure ${DRYFLAG:+"$DRYFLAG"} 2>&1); then
+    n=$(printf '%s\n' "$out" | grep -c '^made ')
+    if [ "$n" -gt 0 ]; then say "home: $([ "$DRY" = 1 ] && echo 'would make' || echo made) $n item(s) in ~/home"
+    else say 'home: ok — ~/home in place'; fi
+  else
+    fail home "fleet-home-base.sh ensure: $(printf '%s\n' "$out" | grep -v '^made ' | tail -1)"
+  fi
 fi
 # Codex follows the optional plugins Claude has installed (issue #3123; T589):
 # fleet-codex-plugins.py has Codex's own installer add / upgrade / remove them in

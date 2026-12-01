@@ -686,9 +686,10 @@ restore() {
     local wname wpath wid wissue wstate wagent whome wmanifest wraw wrepo reopened=0
     while IFS=$'\t' read -r wtag wname wpath wid wissue wstate _ _ _ wagent whome _ wmanifest wraw _ wrepo; do
       [ -z "$wname" ] && continue
-      # A no-repo session (issue #789) lives in $HOME, not a worktree: its transcript
-      # belongs to $HOME's project dir, so it resumes there whatever its cwd was.
-      [ "${wrepo:-}" = - ] && wpath="$HOME"
+      # A no-repo session (issue #789) lives in the home base or $HOME, not a
+      # worktree: its transcript belongs to that dir's project dir, so it resumes
+      # there whatever its cwd was (fleet_norepo_cwd, issue #5716).
+      [ "${wrepo:-}" = - ] && wpath=$(fleet_norepo_cwd "${wid#-}")
       echo "$wname" | grep -qE "$PANEL_RE" && continue
       # The pinned first-login guide once it is no longer wanted (FQAR): onboarded,
       # dismissed or switched off, it is nobody's session to bring back — a crash
@@ -701,7 +702,7 @@ restore() {
       # A 看台's peer window (`@<machine>[·<login>]`, issue #3829) is an ssh onto
       # another machine, never a session here; a map written before the snapshot
       # learned to drop it still names one, with a conversation guessed by mtime.
-      case "$wname" in @*) if [ "$wpath" = "$HOME" ]; then
+      case "$wname" in @*) if fleet_is_norepo_dir "$wpath"; then
         say "    · $wname: a 看台's peer window, not a session — not reopened"
         log "skip $sess/$wname peer-window (another machine's view, not a session)"
         continue
@@ -733,8 +734,8 @@ restore() {
       # One worktree, one session window (issue #3352): a live window BOUND to this
       # row's worktree (@worktree — never a helper shell's cwd) is that session,
       # whatever its name or identity says; and two map rows naming one worktree
-      # reopen once. $HOME (a no-repo session) and the base checkout are shared.
-      case "$wpath" in "$HOME"|"$main"|'') ;; *)
+      # reopen once. $HOME / the home base (a no-repo session) and the base checkout are shared.
+      case "$wpath" in "$HOME"|"$main"|"$(fleet_norepo_home)"|'') ;; *)
         if printf '%s\n' "$livebound" | grep -qxF "$wpath"; then
           say "    · $wname: a live window already works in $wpath — not reopened"
           log "skip $sess/$wname worktree-live $wpath"

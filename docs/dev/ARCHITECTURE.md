@@ -41,7 +41,7 @@ and the migrator all agree on:
 | `@raw` | `1` ⇒ a scratch session: no issue, its own `scratch-<N>` worktree |
 | `@worktree` | the git worktree the window owns (survives the pane `cd`-ing away) |
 | `@repo` | the hosted repo (`owner/name`) the window belongs to — stamped at spawn, derived once from `@worktree` for an older window (#789) |
-| `@norepo` | `1` ⇒ a session that deliberately belongs to no repo: runs in `$HOME`, no worktree, never reaped automatically (#789) |
+| `@norepo` | `1` ⇒ a session that deliberately belongs to no repo: runs in the login's home base `~/home` (else `$HOME`), no worktree, never reaped automatically (#789, #5716) |
 | `@origin` | spawn provenance — `issue-<N>` / `scratch-<N>` / `autofill` / … — and, since #574, an **address**: `fleet_win_for_key` resolves it back to the parent's live window. The parent's key also names its children ledger (`$FLEET_STATE/children/<key>.ndjson`, #937), which `bin/fleet-children.sh` reads — the one command a parent uses to check its children (#940) |
 | `@reported` | `1` ⇒ this window already pushed its outcome to its `@origin` parent (the reap-time backstop skips it) |
 | `@expand` | `1` ⇒ this window's `@origin` children are UNFOLDED in the task list. Absent ⇒ folded, which is the default: the list shows one line per parent and `→`/`←` open and shut the block. Inverted against `@pin` on purpose — a window nobody has touched must start collapsed |
@@ -406,11 +406,26 @@ because the launcher's window-aware `fleet_load_conf` would otherwise race a
 set-option from the spawner and pick up the wrong repo's trust, model and MCP.
 Spawn dedup is keyed on (repo, N); a window whose repo is unknown still blocks.
 
-A **no-repo** session (`dash-raw-session.sh --no-repo`) runs in `$HOME` with no
-worktree and is stamped `@norepo 1` — never `@raw`/`@worktree`, so no reaper can
-resolve a worktree to remove, and no ledger row is written. A Claude one launches
-with `--session-id <uuid>` (`@norepo_sid`), so restore resumes exactly that
-conversation rather than whatever else ran last in `$HOME`.
+A **no-repo** session (`dash-raw-session.sh --no-repo`) runs with no worktree and
+is stamped `@norepo 1` — never `@raw`/`@worktree`, so no reaper can resolve a
+worktree to remove, and no ledger row is written. A Claude one launches with
+`--session-id <uuid>` (`@norepo_sid`), so restore resumes exactly that
+conversation rather than whatever else ran last in the same directory.
+
+Its directory is the login's **home base** `~/home` (issue #5716, EPIC #5715) when
+that is a directory, else `$HOME` as before — `fleet_norepo_home`. The home base
+holds a router `CLAUDE.md` (written once, then the person's), a fleet-owned
+`REPOS.md` (the hosted repos and their checkouts, rewritten by `fleet-repo.sh add`
+/ `remove`), `memory/` — Claude's auto memory, pointed there by
+`~/home/.claude/settings.local.json` — and `inbox/`, `projects/`, `wiki/`,
+`scratch/`. `bin/fleet-home-base.sh ensure` makes it, fill only, on every
+`fleet-install-apply.sh` of a hosting login. It sits below `$HOME`, beside the
+checkouts rather than above them, so its `CLAUDE.md` is no repo session's ancestor
+file. A conversation resumes where its transcript is (`fleet_norepo_cwd <sid>`):
+one opened in `$HOME` before the home base existed comes back in `$HOME`. Trust
+(`fleet-trust.sh grant --home`) covers both directories. A session in the home
+base cannot yet switch agents (`.fleet-transfer-norepo.py`): Claude keeps durable
+tasks per project dir, and the handover reads `$HOME`'s table.
 
 `restore.map` WIN rows gain column 16, the repo (`-` = no-repo), in every fleet
 (issue #1943); an old row without it gets `@worktree` stamped, and
