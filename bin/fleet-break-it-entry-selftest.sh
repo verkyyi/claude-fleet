@@ -85,6 +85,13 @@
 #                         (fleet.door_cluster.<door>, the pod's fleet_cluster_pods row;
 #                         go test TestDoorPerClusterTwoDoors / …UnlabeledAsBefore /
 #                         …FallbackLogged)
+#   door-geodns-wrong-cluster  the doors of two clusters behind ONE region-resolved
+#                         name with one shared host key: the hub picked the pod's own
+#                         cluster's door, but the route's address was the name as the
+#                         HUB resolved it — from the person's region the other
+#                         cluster's door, 「your pod does not answer」; the operator
+#                         now writes each door's own address (fleet.door_address.<door>;
+#                         go test TestDoorAddressPerDoor / …UnsetAsBefore / …Setting)
 #   pod-relay-loopback    the relay into a person's pod (issue #4149): the pod's
 #                         agent splices it onto 127.0.0.1:2222, whose sshd once took
 #                         the door's key alone — a real sshd on pod_sshd_text: a hub-CA
@@ -1048,6 +1055,19 @@ drill_door_wrong_cluster() {
   done
   SECS=$(since "$t0")
   WHAT="两个集群各一扇门：ack-sz 的 pod 走深圳门、aws-usw2 的走 AWS 门，各门的名单只有本集群的 pod、DNS 各指各的门；没写集群 ⇒ 逐字节如前；本集群的门敲不到仍留在本集群并记一行，没门的集群按原逻辑并记一行;${g}"
+}
+
+drill_door_geodns_wrong_cluster() {
+  CAP=60   # three Go tests
+  local t0 t g=""; t0=$(now)
+  grep -q 'DoorAddressPrefix' "$ROOT/tokenledger/hub/api/fleet_door.go" \
+    || { WHY="the hub has no per-door address (fleet.door_address.<door>): a pod's route is the door's reach row, the shared name as the HUB resolved it"; return 1; }
+  for t in TestDoorAddressPerDoor TestDoorAddressUnsetAsBefore TestDoorAddressSetting; do
+    gotest "$t" fleet_door_address_test.go || return 1
+    g="${g} ${GOHALF};"
+  done
+  SECS=$(since "$t0")
+  WHAT="两扇门共用一把钥匙、一个按地区解析的名字：入口挑对了 AWS 门，给客户端的却是入口自己解析出的地址；写了 fleet.door_address.<门> ⇒ 该门的 pod 路由与跳转行用这个地址（端口缺省 22022），别的门的 pod 逐字节不变；没写 ⇒ 逐字节如前;${g}"
 }
 
 drill_pod_relay_loopback() {

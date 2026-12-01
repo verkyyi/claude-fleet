@@ -111,6 +111,13 @@ func (s *Server) withEntryReachRelay(m FleetMachine, now time.Time, relay bool) 
 	orig := m
 	door := s.entryAddrMachine(m.Hostname, now)
 	addrs, err := s.EntryReachable(door, now)
+	if pod && door != m.Hostname {
+		// the door's own address, the operator's word (BREAK-IT
+		// door-geodns-wrong-cluster): it alone, whatever the hub reached
+		if host, port, ok := doorOwnAddress(s.doorSettings(), door); ok {
+			addrs, err = []EntryReachable{{Addr: host, Family: "name", Port: port}}, nil
+		}
+	}
 	if err != nil || len(addrs) == 0 {
 		if pod && door != m.Hostname {
 			noteJumpWhy(m.Hostname, door, "", "the door "+door+" has no address the outside reached lately")

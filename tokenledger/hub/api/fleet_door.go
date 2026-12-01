@@ -37,6 +37,42 @@ const DoorKey = "fleet.door"
 // cluster ⇒ every pod through every door, byte for byte as before.
 const DoorClusterPrefix = "fleet.door_cluster."
 
+// DoorAddressPrefix + <door> is where that one door answers from outside:
+// host or host:port (default the entry port) — BREAK-IT
+// door-geodns-wrong-cluster. Doors of two clusters may share one
+// region-resolved name (DoorAddressKey) and one host key, so the hub's reach
+// check (the name resolved where the HUB stands, then dialled) cannot tell
+// which door answered: a pod sent to its own cluster's door was handed an
+// address that, from the person's region, is the other cluster's door. The
+// operator's word on the hub, never the door's own (as DoorClusterPrefix).
+// Set, a pod behind that door is reached there — its entry route, the
+// console's jump line, its public port; unset = the door's reach rows, byte
+// for byte as before.
+const DoorAddressPrefix = DoorAddressKey + "."
+
+// doorOwnAddress is fleet.door_address.<door>: host, port; ok false = unset.
+func doorOwnAddress(settings map[string]string, door string) (string, int, bool) {
+	v := strings.ToLower(strings.TrimSpace(settings[DoorAddressPrefix+strings.ToLower(firstLabel(door))]))
+	if v == "" {
+		return "", 0, false
+	}
+	return doorAddress(v)
+}
+
+// podDoorAddress is the address pod is reached at when the door
+// entryAddrMachine picks for it has its own (DoorAddressPrefix); ok false =
+// pod is no pod behind a door, or that door has none (the reach rows).
+func (s *Server) podDoorAddress(pod string, now time.Time) (string, int, bool) {
+	if !s.podBehindDoor(pod) {
+		return "", 0, false
+	}
+	door := s.entryAddrMachine(pod, now)
+	if sameMachine(door, pod) || !s.isDoor(door) {
+		return "", 0, false
+	}
+	return doorOwnAddress(s.doorSettings(), door)
+}
+
 // userPodNameRE is render.py's USER_POD_RE: a person's pod is named
 // u-<nonce>, a generic name, never the person's.
 var userPodNameRE = regexp.MustCompile(`^u-[a-z0-9]{4,20}$`)

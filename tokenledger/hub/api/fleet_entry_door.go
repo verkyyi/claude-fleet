@@ -153,9 +153,17 @@ func (s *Server) entryDoorOf(v EntryView, now time.Time) EntryDoor {
 		}
 		// a pod is reached only through the door's jump: no ssh://login@door
 		// code (that was the door's per-login account, retired by T643)
-		if d.Address != "" && pod {
-			d.Jump = entryJumpLine(d.Address, d.Port, d.Login,
-				s.jumpTarget(page.Home.Machine, s.entryAddrMachine(page.Home.Machine, now), now))
+		if pod {
+			// the person's name, else its door's own address when the
+			// operator wrote one (BREAK-IT door-geodns-wrong-cluster)
+			at := d.Address
+			if host, port, ok := s.podDoorAddress(page.Home.Machine, now); ok {
+				at, d.Port = host, port
+			}
+			if at != "" {
+				d.Jump = entryJumpLine(at, d.Port, d.Login,
+					s.jumpTarget(page.Home.Machine, s.entryAddrMachine(page.Home.Machine, now), now))
+			}
 		}
 		d.Shared = s.doorShared(page.Home.Machine, d.Login, now)
 	}

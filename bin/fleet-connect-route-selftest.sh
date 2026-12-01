@@ -264,6 +264,12 @@ for mb in (dict(m, target_host_keys=[]), dict(m, routes=[dict(jr, target="evil.e
 print()
 # 4 the cache keeps the jump (a remembered route reconnects the same way)
 print(sorted(k for k in fc.route_rec(r) if k.startswith(("jump", "target"))))
+# 5 the door's own address as a NAME on its own port (fleet.door_address.<door>, BREAK-IT
+# door-geodns-wrong-cluster): measured, and the outer hop dials exactly it
+nm = dict(m, routes=[dict(jr, host="door-b.example.com", port=2222)])
+rn = fc.pinned_row(fc.route_rows(nm, ""), "entry")
+pn = next(x for x in fc.ssh_command(nm, rn, "alice", "") if x.startswith("ProxyCommand="))
+print(rn["skip"], pn.endswith("-p 2222 -W %h:%p -l fleet-jump door-b.example.com"), "203.0.113.10" not in pn)
 EOF4
 )
 [ "$(sed -n 1p <<<"$out")" = "u-aaaa1.fleet-workers.svc.cluster.local True True True True" ] \
@@ -275,6 +281,8 @@ EOF4
   || bad "jump fallback: got [$(sed -n 3p <<<"$out")]"
 [ "$(sed -n 4p <<<"$out")" = "['jump', 'target', 'target_host_keys', 'target_port']" ] && ok "jump: a remembered route keeps it" \
   || bad "jump cache: got $(sed -n 4p <<<"$out")"
+[ "$(sed -n 5p <<<"$out")" = "None True True" ] && ok "jump: the door's own address (a name, its own port) is the outer hop as given — never another door's (door-geodns-wrong-cluster)" \
+  || bad "jump door address: got $(sed -n 5p <<<"$out")"
 
 # ── the fake hub + fake sshd ────────────────────────────────────────────────
 # $WORK/state (JSON, re-read on every request): tailnet_up, relay_ok, down.

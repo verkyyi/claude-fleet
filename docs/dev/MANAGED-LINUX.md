@@ -843,6 +843,28 @@ loop points `<name>.cf` at the first door the outside can reach (`entry reach`,
 as any home). Every arrival is the door sshd's own log line, sent to the hub as the
 entry's record (`POST /v1/node/entry-audit`).
 
+**Pods in two clusters** (task P0D4): a door reaches only its own cluster's pods
+(it dials `u-<nonce>.<ns>.svc.cluster.local`), so the operator names each door's
+cluster on the hub — `fleet.door_cluster.<door>=<cluster>` — and a pod goes
+through a door of the cluster its `fleet_cluster_pods` row names (BREAK-IT
+`door-wrong-cluster`). **Each such door's own address**: when the doors share one
+region-resolved name (`fleet.door_address`) and one host key, the hub's reach
+check resolves that name where the HUB stands and cannot tell which door
+answered — the route it hands a person abroad can land on the other cluster's
+door (「your pod does not answer」, BREAK-IT `door-geodns-wrong-cluster`). Write
+where that one door answers from outside:
+
+```sh
+fleet hub set fleet.door_address.fleet-door-b <door-b public host>[:<port>]   # port defaults to 22022
+```
+
+Set, a pod behind that door gets it as its one `entry` route (the jump account,
+target and host keys unchanged), the console's jump line and public port follow,
+and it stands even when the hub cannot dial the door itself (the door's 15 s pull
+— the jump word — is its liveness). The person's DNS name is not changed. Unset
+(or `""`) ⇒ the door's reach rows, byte for byte as before; only that door's pods
+move. Like the cluster, it is the operator's word, never the door's own report.
+
 Setting it up (once):
 
 ```sh
