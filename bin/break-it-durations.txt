@@ -847,3 +847,5 @@
 0.5 pod-update-wake-hostile
 0.5 pod-switch-rollback
 0.5 pod-prune-in-use
+1.5 pod-switch-keeps-sessions
+0.5 pod-sidecar-no-current

@@ -100,3 +100,21 @@ func TestAgentMachineEmptyLoginsReachesRunMachine(t *testing.T) {
 		t.Fatalf("the directory read refused it before RunMachine: %v", err)
 	}
 }
+
+// A person's pod: image-owned lists no CapRelease (""), sidecar-owned wakes the
+// updater sidecar through the report directory (claude-fleet pod runtime).
+func TestUpdateNowByRuntimeOwner(t *testing.T) {
+	t.Setenv("FLEET_NODE_UPDATE_OWNER", "image")
+	if got := updateNow("/x/state"); got != "" {
+		t.Fatalf("image-owned: %q, want none", got)
+	}
+	t.Setenv("FLEET_NODE_UPDATE_OWNER", "sidecar")
+	t.Setenv("FLEET_POD_REPORT_DIR", "/run/r")
+	if got := updateNow("/x/state"); got != "/run/r/update-now" {
+		t.Fatalf("sidecar-owned: %q", got)
+	}
+	t.Setenv("FLEET_POD_REPORT_DIR", "")
+	if got := updateNow("/x/state"); got != "/run/fleet-pod-report/update-now" {
+		t.Fatalf("sidecar-owned default: %q", got)
+	}
+}

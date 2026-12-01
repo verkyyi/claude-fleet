@@ -985,6 +985,135 @@ class G_DaemonRestart(Sandbox):
         p2.wait(timeout=15)
 
 
+class V_PodSidecar(Sandbox):
+    """A person's pod whose runtime is its updater sidecar's
+    (FLEET_NODE_UPDATE_OWNER=sidecar, bin/fleet-pod-update.py in its own
+    container): this container never moves `current`, its daemon comes back on
+    whatever the sidecar moved it to (no request file: the sidecar cannot write
+    here), pod-follow moves the login's install with it, pod-report tells the
+    sidecar the release the daemon RUNS and what is in use; image-owned stays as it
+    was (the daemon ignores a moved `current`)."""
+
+    def setUp(self):
+        Sandbox.setUp(self)
+        self.rep = os.path.join(self.d, "report")
+        os.makedirs(self.rep)
+        self.A = os.path.join(self.d, "apply.log")
+        self.wj(os.path.join(self.d, "db", "accounts.json"), {})
+        self.env.update(FLEET_NODE_UPDATE_OWNER="sidecar", FLEET_NODE_ROOT=self.root, FLEET_POD_REPORT_DIR=self.rep,
+                        FLEET_POD_UPDATE_STATE=os.path.join(self.d, "pod-update"),
+                        FLEET_POD_OLD_ROOT=os.path.join(self.d, "old-root"))
+
+    def staged(self, sha):
+        """<sha> as the sidecar leaves it under <root> (staged, its tools beside)."""
+        d = make_release(self.rel, sha, apply_log=self.A, home_list=True)
+        dst = os.path.join(self.root, sha)
+        shutil.copytree(d, dst, symlinks=True)
+        os.makedirs(os.path.join(dst, "tools", "bin"), exist_ok=True)
+        self.wj(os.path.join(dst, ".release", "staged.json"), {"release": sha})
+
+    def move(self, sha):
+        cur = os.path.join(self.root, "current")
+        if os.path.lexists(cur):
+            os.remove(cur)
+        os.symlink(sha, cur)
+
+    def test_daemon_follows_a_moved_current(self):
+        self.staged(V1)
+        self.staged(V2)
+        self.move(V1)
+        # a session: its own process tree, nothing of the daemon's
+        sess = subprocess.Popen(["sleep", "60"], start_new_session=True)
+        self.procs.append(sess)
+        p = self.sup(wait_up=True)
+        time.sleep(0.5)
+        self.assertIsNone(p.poll(), "the daemon left with nothing moved")
+        self.move(V2)                      # the sidecar's one rename; no request file
+        self.assertEqual(p.wait(timeout=15), 0)
+        self.assertIsNone(sess.poll(), "the switch took a session with it")
+        self.assertFalse(os.path.exists(os.path.join(self.d, "db", "update-restart.json")))
+        p2 = self.sup(wait_up=True)
+        self.assertTrue(until(lambda: (self.rj(os.path.join(self.d, "db", "state.json")).get("supervisor") or {})
+                              .get("runtime") == V2, 10))
+        time.sleep(0.5)
+        self.assertIsNone(p2.poll(), "the daemon on the new release left again")
+        p2.send_signal(signal.SIGTERM)
+        p2.wait(timeout=15)
+
+    def test_image_owned_daemon_stays(self):
+        self.staged(V1)
+        self.staged(V2)
+        self.move(V1)
+        self.env["FLEET_NODE_UPDATE_OWNER"] = "image"
+        p = self.sup(wait_up=True)
+        self.move(V2)
+        time.sleep(1.5)
+        self.assertIsNone(p.poll(), "an image-owned daemon restarted on a moved current")
+        p.send_signal(signal.SIGTERM)
+        p.wait(timeout=15)
+
+    def test_tick_moves_nothing(self):
+        self.staged(V1)
+        self.staged(V2)
+        self.move(V1)
+        r = self.cmd("tick", FLEET_NODE_UPDATE_TARGET=V2)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("sidecar-managed", r.stdout)
+        self.assertEqual(self.current(), V1)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "db", "update.json")))
+
+    def test_report_and_follow(self):
+        self.staged(V1)
+        self.staged(V2)
+        self.move(V1)
+        self.daemon_on(V1)
+        sc = dict(FLEET_NODE_UPDATE_OWNER="sidecar", HOME=self.home)
+        r = self.cmd("pod-report", **sc)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        h = self.rj(os.path.join(self.rep, "health.json"))
+        self.assertEqual((h["runtime"], h["current"]), (V1, V1))
+        self.assertIsInstance(h["fail"], list)
+        self.assertIn(V1, self.rj(os.path.join(self.rep, "in-use.json"))["releases"])
+        # the first follow points the login, a second with nothing moved does nothing
+        r = self.cmd("pod-follow", **sc)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        live = os.path.join(self.home, ".claude", "fleet")
+        self.assertEqual(os.readlink(live), os.path.join(self.root, "current"))
+        # the sidecar moves current: the next follow applies V1 → V2 once
+        self.move(V2)
+        r = self.cmd("pod-follow", **sc)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(self.A) as f:
+            applies = f.read().splitlines()
+        self.assertEqual(len(applies), 1, applies)
+        self.assertIn("--tree-from %s" % os.path.join(self.root, V1), applies[0])
+        self.assertIn("--tree-to %s" % os.path.join(self.root, V2), applies[0])
+        self.cmd("pod-follow", **sc)
+        with open(self.A) as f:
+            self.assertEqual(len(f.read().splitlines()), 1, "a follow with nothing moved applied again")
+        # not for an image-owned pod (or a machine): refused, nothing written
+        r = self.cmd("pod-report", FLEET_NODE_UPDATE_OWNER="image")
+        self.assertEqual(r.returncode, 2)
+
+    def test_doctor_reads_the_sidecar(self):
+        self.staged(V1)
+        self.move(V1)
+        self.daemon_on(V1)
+        st = os.path.join(self.d, "pod-update")
+        os.makedirs(st)
+        self.wj(os.path.join(st, "update.json"), {"result": "refused", "reason": "older than #9", "phase": "idle"})
+        r = self.cmd("doctor", FLEET_NODE_UPDATE_OWNER="sidecar")
+        self.assertRegex(r.stdout, r"WARN\s+pod-update .*refused")
+        self.assertNotRegex(r.stdout, r"FAIL\s+pod-update")
+        self.assertNotRegex(r.stdout, r"\bimage\b.*roll-user-pod")
+        self.wj(os.path.join(st, "update.json"), {"result": "committed", "phase": "idle",
+                                                  "target_seen": {"sha": V1}})
+        r = self.cmd("doctor", FLEET_NODE_UPDATE_OWNER="sidecar")
+        self.assertRegex(r.stdout, r"PASS\s+pod-update")
+        r = self.cmd("doctor", FLEET_NODE_UPDATE_OWNER="node")
+        self.assertNotIn("pod-update", r.stdout)
+
+
 class H_ReleaseJson(Sandbox):
     def test_validator(self):
         r = self.cmd("check-release", os.path.join(REPO, "release.json"))
@@ -2086,6 +2215,8 @@ DRILLS = {
     "--drill-fetch": ["L_ResumableFetch"],
     # managed-login-install-stale: the doctor half
     "--drill-login-install": ["K_LoginInstall"],
+    # pod-switch-keeps-sessions: a pod whose runtime is its updater sidecar's
+    "--drill-pod-sidecar": ["V_PodSidecar"],
 }
 
 
