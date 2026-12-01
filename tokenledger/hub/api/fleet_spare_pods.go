@@ -157,6 +157,19 @@ func (s *Server) clusterOp(ctx context.Context, cluster string, t control.Cluste
 	return s.clusterOpLocal(ctx, cluster, t)
 }
 
+// opsReachable says a cluster op can be sent from this replica: its own ops
+// link, or the other replica's (clusterOp forwards). A pass that skipped a
+// cluster with no link HERE rolled and replenished nothing while the link sat on
+// the other replica (claude-fleet#5715 follow-up: the alerts leader and the ops
+// link on different replicas left every pod days behind stable).
+func (s *Server) opsReachable(cluster string) bool {
+	if _, c := s.nodes.opsFor(cluster); c != nil {
+		return true
+	}
+	_, ok := s.peerOpsLink(cluster)
+	return ok
+}
+
 // peerOpsLink is the other replica's ops link of cluster (the lowest endpoint
 // id first); false when none holds one.
 func (s *Server) peerOpsLink(cluster string) (store.NodeConn, bool) {
@@ -320,7 +333,7 @@ func (s *Server) replenishClusterSpares(now time.Time) bool {
 	}
 	queued := false
 	for _, cluster := range s.clusters() {
-		if _, c := s.nodes.opsFor(cluster); c == nil {
+		if !s.opsReachable(cluster) {
 			continue
 		}
 		pic, err := s.clusterPicture(cluster)
