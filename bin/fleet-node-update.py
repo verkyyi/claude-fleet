@@ -1849,7 +1849,7 @@ class Updater(object):
         rc = self._tick()
         # every tick at rest, not only after a switch (issue #3100: a week of
         # releases at ~20 a day was 56 dirs, 18 GB on mac-e)
-        if self.st.get("phase") == "idle" and env("FLEET_NODE_UPDATE_OWNER", "hub") != "image":
+        if self.st.get("phase") == "idle" and env("FLEET_NODE_UPDATE_OWNER", "hub") not in ("image", "sidecar"):
             try:
                 self.prune()
                 self.save()
@@ -1862,6 +1862,10 @@ class Updater(object):
         if env("FLEET_NODE_UPDATE_OWNER", "hub") == "image":
             print("image-managed: runtime updates belong to Kubernetes (its pod is rolled onto a new image; "
                   "`fleet doctor --machine` says when it is behind stable)")
+            return 0
+        if env("FLEET_NODE_UPDATE_OWNER", "hub") == "sidecar":
+            print("sidecar-managed: runtime updates belong to the pod's updater sidecar (bin/fleet-pod-update.py, "
+                  "its own container; `fleet doctor --machine` reads its state)")
             return 0
         ph = self.st["phase"]
         if ph == "switching":
@@ -1973,6 +1977,33 @@ def runtime_usage(p):
     rc, out, _ = run(["du", "-sk"] + dirs, timeout=120)
     kb = sum(int(l.split()[0]) for l in out.splitlines() if l.split() and l.split()[0].isdigit())
     return len(dirs), kb * 1024
+
+
+def pod_update_row(p, cur):
+    """A person's pod whose runtime is its updater sidecar's
+    (FLEET_NODE_UPDATE_OWNER=sidecar): the sidecar's own record, read-only
+    (FLEET_POD_UPDATE_STATE/update.json). WARN, never FAIL — it is the pod's
+    health report the sidecar judges by, and nothing in this container can fix
+    the sidecar. None anywhere else."""
+    if env("FLEET_NODE_UPDATE_OWNER", "hub") != "sidecar":
+        return None
+    f = os.path.join(env("FLEET_POD_UPDATE_STATE", "/var/lib/fleet-pod-update"), "update.json")
+    st = read_json(f, None)
+    if not isinstance(st, dict):
+        return ("WARN", "pod-update", "runtime %s; the updater sidecar has no record (%s)" % ((cur or "?")[:12], f))
+    res = str(st.get("result") or "-")
+    seen = ((st.get("target_seen") or {}).get("sha") or "")
+    if st.get("tampered"):
+        return ("WARN", "pod-update", "runtime %s is not the signed release: %s" % (
+            (cur or "?")[:12], "; ".join((st["tampered"].get("what") or [])[:3])))
+    if res in ("failed", "refused", "rolled-back", "skipped", "backoff", "unknown"):
+        return ("WARN", "pod-update", "runtime %s · the updater sidecar: %s — %s" % (
+            (cur or "?")[:12], res, str(st.get("reason") or "")[:200]))
+    if seen and seen != cur and st.get("phase") == "idle":
+        return ("WARN", "pod-update", "runtime %s, stable %s — the updater sidecar has not moved it (%s)" % (
+            (cur or "?")[:12], seen[:12], res))
+    return ("PASS", "pod-update", "runtime %s · the updater sidecar: %s %s" % (
+        (cur or "?")[:12], res, "" if st.get("phase") == "idle" else "(%s)" % st.get("phase")))
 
 
 def image_row(p, cur):
@@ -2140,7 +2171,7 @@ def doctor_rows(p):
         rows.append(hr)
     rows.append(shell_row(p, st))
     rows.append(versions_row(p))
-    ir = image_row(p, cur)
+    ir = image_row(p, cur) or pod_update_row(p, cur)
     if ir:
         rows.append(ir)
     # the drill's deliberate failure (issue #2336): a release carrying this marker
@@ -2773,6 +2804,100 @@ def point(sha, frm=None, apply=True):
     return 0
 
 
+# ------------------------------------------- a pod whose runtime is the sidecar's
+POD_REPORT_DEFAULT = "/run/fleet-pod-report"
+POD_OLD_ROOT = "/var/db/fleet-node/runtime"    # the image-owned layout's, the login's own
+
+
+def _write_report(d, name, obj):
+    os.makedirs(d, exist_ok=True)
+    tmp = os.path.join(d, ".%s.%d" % (name, os.getpid()))
+    with open(tmp, "w") as f:
+        json.dump(obj, f, sort_keys=True)
+    os.replace(tmp, os.path.join(d, name))
+
+
+def proc_releases(root):
+    """Release shas a process here stands on by its executable or working
+    directory under <root> (Linux /proc; what `ps` argv cannot say for a binary
+    started through `current`). An unreadable /proc says nothing."""
+    out = set()
+    roots = {os.path.realpath(root).rstrip("/") + os.sep}
+    try:
+        pids = [x for x in os.listdir("/proc") if x.isdigit()]
+    except OSError:
+        return out
+    for pid in pids:
+        for what in ("exe", "cwd"):
+            try:
+                t = os.path.realpath(os.path.join("/proc", pid, what))
+            except OSError:
+                continue
+            for r in roots:
+                if t.startswith(r):
+                    head = t[len(r):].split(os.sep, 1)[0]
+                    if SHA_RE.match(head):
+                        out.add(head)
+    return out
+
+
+def pod_report(p):
+    """Run AS the login in the pod's `fleet` container (the supervisor's
+    pod-report task): <report>/health.json — the release the daemon RUNS (so the
+    sidecar waits for the restart), the FAIL rows of this machine's doctor, now —
+    and <report>/in-use.json — every release a process here stands on. The
+    sidecar trusts neither for anything but its own pod's verify and prune."""
+    d = env("FLEET_POD_REPORT_DIR", POD_REPORT_DEFAULT)
+    st = read_json(p.sup.state_file, {}) or {}
+    runtime = (st.get("supervisor") or {}).get("runtime")
+    rows = doctor_rows(p)
+    fail = sorted(set(r[1] for r in rows if r[0] == "FAIL"))
+    _write_report(d, "health.json", {"runtime": runtime, "current": link_sha(p.current), "at": now(),
+                                     "fail": fail})
+    used = process_releases(p.root)
+    if used is not None:
+        used = set(used) | proc_releases(p.root) | ({runtime} if runtime else set())
+        _write_report(d, "in-use.json", {"at": now(), "releases": sorted(used)})
+    print("pod-report: %s · %d FAIL%s" % ((runtime or "?")[:12], len(fail), (" (%s)" % ", ".join(fail)) if fail else ""))
+    return 0
+
+
+def pod_follow(p):
+    """Run AS the login (the supervisor's pod-follow task): the login's
+    ~/.claude/fleet onto <root>/current and that release's apply, once per move
+    of what its apply reads (#4670's rule: the release's home inputs hash). The
+    first time on the sidecar's runtime it comes from the image-owned layout's
+    own copy (POD_OLD_ROOT), which goes once nothing stands on it."""
+    cur = link_sha(p.current)
+    if not cur:
+        print("pod-follow: no %s yet" % p.current, file=sys.stderr)
+        return 1
+    home = os.environ.get("HOME") or os.path.expanduser("~")
+    live = os.path.join(home, ".claude", "fleet")
+    rec_f = os.path.join(p.state, "pod-follow.json")
+    rec = read_json(rec_f, {}) or {}
+    want = home_hash(p.rel(cur))
+    if pointed(live, p.root) and rec.get("sha") == cur:
+        rc = 0
+    elif pointed(live, p.root) and want is not None and rec.get("applied") == want:
+        rec["sha"] = cur
+        rc = 0
+    else:
+        frm = rec.get("sha") if rec.get("sha") and os.path.isdir(p.rel(rec["sha"])) else None
+        rc = point(cur, frm=frm)
+        if rc == 0:
+            rec.update(sha=cur, applied=want, at=now())
+    write_json(rec_f, rec)
+    old = env("FLEET_POD_OLD_ROOT", POD_OLD_ROOT)
+    if rc == 0 and pointed(live, p.root) and os.path.realpath(old) != os.path.realpath(p.root) \
+            and os.path.isdir(old) and not os.path.islink(old):
+        used = process_releases(old)
+        if used is not None and not used and not proc_releases(old):
+            shutil.rmtree(old, ignore_errors=True)
+            print("pod-follow: removed the image-owned layout's runtime %s" % old)
+    return rc
+
+
 def release_copy():
     """Run AS the login being released (`account release`, issue #2774): its
     ~/.claude/fleet (a link to <root>/current) becomes an OWN copy — the same
@@ -2908,6 +3033,12 @@ def main(argv):
         return point(rest[0], frm=frm, apply="--no-apply" not in rest[1:])
     if cmd == "release-copy":
         return release_copy()
+    if cmd in ("pod-report", "pod-follow"):
+        if env("FLEET_NODE_UPDATE_OWNER", "hub") != "sidecar":
+            print("fleet-node-update: %s is for a pod whose runtime is its updater sidecar's "
+                  "(FLEET_NODE_UPDATE_OWNER=sidecar)" % cmd, file=sys.stderr)
+            return 2
+        return (pod_report if cmd == "pod-report" else pod_follow)(P())
     if cmd == "install-state" and rest:
         # (internal, AS the login, #3670) what the seat may not read in its home
         login = env("USER", "") or pwd_name()

@@ -212,9 +212,23 @@ var accountGOOS = runtime.GOOS
 
 // updateNow is the daemon's update-now beside the agent's state directory, or
 // "" where this machine has no updater (an image-managed one: Kubernetes owns
-// the runtime) — then the hello lists no CapRelease.
+// the runtime) — then the hello lists no CapRelease. A person's pod whose
+// runtime is its updater sidecar's (FLEET_NODE_UPDATE_OWNER=sidecar) wakes that
+// container instead: update-now in the report directory the sidecar reads
+// (FLEET_POD_REPORT_DIR, /run/fleet-pod-report) — only its mtime is read there,
+// the target still comes from the hub.
 func updateNow(stateDir string) string {
-	if os.Getenv("FLEET_NODE_UPDATE_OWNER") == "image" || machineScript("fleet-node-update.py") == "" && os.Getenv("CCQUOTA_MACHINE_UPDATER") == "" {
+	switch os.Getenv("FLEET_NODE_UPDATE_OWNER") {
+	case "image":
+		return ""
+	case "sidecar":
+		dir := os.Getenv("FLEET_POD_REPORT_DIR")
+		if dir == "" {
+			dir = "/run/fleet-pod-report"
+		}
+		return filepath.Join(dir, "update-now")
+	}
+	if machineScript("fleet-node-update.py") == "" && os.Getenv("CCQUOTA_MACHINE_UPDATER") == "" {
 		return ""
 	}
 	return envOr("CCQUOTA_MACHINE_UPDATE_NOW", filepath.Join(stateDir, "update-now"))

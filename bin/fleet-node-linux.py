@@ -1731,7 +1731,10 @@ def pod_foreground(a):
     state.mkdir(parents=True, exist_ok=True)
     with open(state / 'container.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        os.environ.update(FLEET_NODE_SERVICE='foreground', FLEET_NODE_UPDATE_OWNER='image',
+        # the runtime is the image's — or, rendered with --runtime-owner sidecar,
+        # the pod's updater sidecar's (read-only here); never this login's
+        owner = 'sidecar' if os.environ.get('FLEET_NODE_UPDATE_OWNER') == 'sidecar' else 'image'
+        os.environ.update(FLEET_NODE_SERVICE='foreground', FLEET_NODE_UPDATE_OWNER=owner,
                           FLEET_NODE_BOOT_ID=uuid.uuid4().hex, FLEET_NODE_RUN_SSHD='0')
         why = pod_privileges()
         if why:

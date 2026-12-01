@@ -326,6 +326,9 @@ NODE_ENV_KEYS = ("FLEET_NODE_ROOT", "FLEET_NODE_STATE", "FLEET_NODE_RUNTIME", "F
                  # the hub's in-cluster Service a pod's machine-to-hub calls dial
                  # (#4175): the node program's control link, a login's own proxy
                  "FLEET_HUB_INTERNAL_URL",
+                 # a pod whose runtime is its updater sidecar's: where the node
+                 # program wakes it and pod-report writes, where its state is read
+                 "FLEET_POD_REPORT_DIR", "FLEET_POD_UPDATE_STATE",
                  # the cluster's one door (#3549): its switch and where its host key is mounted
                  "FLEET_DOOR", "FLEET_DOOR_NAMESPACE", "FLEET_DOOR_SECRET",
                  # a container's entry= route (#3213): `entry reach` runs under the node
@@ -949,7 +952,7 @@ def default_table(paths):
         # give the list itself, in account_units' shape.
         "account": None,
     }
-    if env("FLEET_NODE_UPDATE_OWNER", "hub") == "image":
+    if env("FLEET_NODE_UPDATE_OWNER", "hub") in ("image", "sidecar"):
         table["tasks"] = [t for t in table["tasks"] if t["name"] != "update"]
         table["tasks"].append({"name": "credential-pool", "every": 300, "timeout": 180,
                                "cmd": ["/usr/bin/python3", "-I", os.path.join(rt_bin, "fleet-credsep.py"),
@@ -981,7 +984,7 @@ def default_table(paths):
         # managed machine runs, as the login, its one tenant routing central
         # (pod_login_open writes <conf>/cred-proxy/machine.json); sshd is the
         # pod's other container
-        table["tasks"] = []
+        table["tasks"] = pod_sidecar_tasks(rt_bin)
         table["children"] = [c for c in table["children"] if c["name"] == "node-agent"] + pod_proxy_child(paths)
         # …which starts with no login: the hub's create for the pod's one login
         # comes down this program's own machine link, so it may not wait for a
@@ -1009,6 +1012,23 @@ def pod_own():
     """A person's pod run as its one login (render.py --user-pod --login, #3757):
     the whole daemon is that login, nothing in it is root."""
     return user_pod() and bool(env("FLEET_POD_LOGIN", ""))
+
+
+def pod_sidecar_tasks(rt_bin):
+    """A person's pod whose runtime is its updater sidecar's
+    (FLEET_NODE_UPDATE_OWNER=sidecar, render.py --runtime-owner sidecar): the
+    two things only this container can do for it, as the login — `pod-report`
+    (the pod's health on the release it runs and the releases its processes stand
+    on, into the report directory the sidecar reads) and `pod-follow` (the
+    login's ~/.claude/fleet onto `current` and its apply, when the sidecar moved
+    it). [] anywhere else: an image-owned pod runs no task, byte for byte."""
+    if env("FLEET_NODE_UPDATE_OWNER", "hub") != "sidecar":
+        return []
+    upd = os.path.join(rt_bin, "fleet-node-update.py")
+    return [{"name": "pod-report", "every": env_num("FLEET_POD_REPORT_EVERY", 15), "timeout": 120,
+             "cmd": ["/usr/bin/python3", "-I", upd, "pod-report"]},
+            {"name": "pod-follow", "every": 60, "timeout": 1200,
+             "cmd": ["/usr/bin/python3", "-I", upd, "pod-follow"]}]
 
 
 def pod_proxy_child(paths):
@@ -4097,7 +4117,18 @@ class Supervisor(object):
         code and its children the old binaries — stop them all and exit; launchd's
         KeepAlive starts the new one from `current`. A request naming the version
         this process already runs is done: removed."""
-        if env("FLEET_NODE_UPDATE_OWNER", "hub") == "image":
+        owner = env("FLEET_NODE_UPDATE_OWNER", "hub")
+        if owner == "image":
+            return False
+        if owner == "sidecar":
+            # the pod's updater sidecar moved `current` (it cannot write here, and
+            # the move itself is the request): come back on it; the new daemon's
+            # pod-follow then moves the login's install, its pod-report tells the
+            # sidecar it runs the new release
+            cur, mine = runtime_sha(self.p), self.state["supervisor"].get("runtime")
+            if cur and mine and cur != mine:
+                self.log("current is %s (the pod's updater sidecar) — stopping to come back on it" % cur[:12])
+                return True
             return False
         req = os.path.join(self.p.state, "update-restart.json")
         if not os.path.exists(req):
