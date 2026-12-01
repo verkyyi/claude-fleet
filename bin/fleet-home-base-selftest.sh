@@ -151,6 +151,13 @@ values = dict(norepo='1', fleet_role='worker', fleet_id='12345678-1234-1234-1234
 for where, label in ((hb, 'validate-hb'), (str(Path.home()), 'validate-home')):
     try: nr['validate'](values, where); print(label, True)
     except ValueError as e: print(label, False, e)
+(Path(hb) / '.git').mkdir(exist_ok=True)   # phase 2 keeps ~/home as a git repository
+try: nr['validate'](values, hb); print('validate-hb-git', True)
+except ValueError as e: print('validate-hb-git', False, e)
+(Path.home() / '.git').mkdir(exist_ok=True)
+try: nr['validate'](values, str(Path.home())); print('validate-home-git', False)
+except ValueError: print('validate-home-git', True)
+(Path.home() / '.git').rmdir()
 try: nr['validate'](values, other); print('validate-other', False)
 except ValueError: print('validate-other', True)
 import fleet_transfer_cron as c
@@ -160,7 +167,7 @@ try: c.check_durable_store('', None, str(Path.home())); print('table-home', True
 except (ValueError, SystemExit) as e: print('table-home', False, e)
 PY
 )
-for k in dirs project-hb project-home project-unknown validate-hb validate-home validate-other table-hb table-home; do
+for k in dirs project-hb project-home project-unknown validate-hb validate-home validate-hb-git validate-home-git validate-other table-hb table-home; do
   st_has "$k" "$out" "$k True"
 done
 mkdir -p "$HOME/.codex"
