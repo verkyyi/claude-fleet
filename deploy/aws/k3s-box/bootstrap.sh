@@ -35,6 +35,10 @@
 #   CERT_MANAGER_VERSION v1.16.3
 #   CLUSTER_NAME         aws-k3s (the name fleet-ops and the hub's fleet.clusters say)
 #   USER_POD_REQUESTS    cpu=500m,memory=3Gi        USER_POD_LIMITS  disk=20Gi
+#   USER_POD_RUNTIME     image (default: a pod's runtime is its image's, moved by a pod
+#                        roll) | sidecar (its updater sidecar moves it in place; the next
+#                        roll-user-pod lays each existing pod out again — MANAGED-LINUX.md
+#                        «User pods»)
 #   SECRETS_DIR          /etc/fleet-core/secrets (0700; generated keys land here — back it up)
 #   DB_URL_SSM_PARAM     an SSM SecureString holding the Postgres URL, read with the
 #                        instance role when SECRETS_DIR/db-url is missing (e.g. /fleet-core/db-url)
@@ -60,6 +64,7 @@ CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.16.3}
 CLUSTER_NAME=${CLUSTER_NAME:-aws-k3s}
 USER_POD_REQUESTS=${USER_POD_REQUESTS:-cpu=500m,memory=3Gi}
 USER_POD_LIMITS=${USER_POD_LIMITS:-disk=20Gi}
+USER_POD_RUNTIME=${USER_POD_RUNTIME:-image}
 SECRETS_DIR=${SECRETS_DIR:-/etc/fleet-core/secrets}
 MANAGED_NODE_IMAGE=${MANAGED_NODE_IMAGE:-}
 WORKERS=${WORKERS:-$([ -n "$MANAGED_NODE_IMAGE" ] && echo 1 || echo 0)}
@@ -74,6 +79,7 @@ need_settings() {
   [ -n "${ACME_EMAIL:-}" ] || die "ACME_EMAIL is not set (Let's Encrypt's contact)"
   [ "$WORKERS" = 0 ] || [ -n "$MANAGED_NODE_IMAGE" ] || die "WORKERS=1 needs MANAGED_NODE_IMAGE"
   case $MANAGED_NODE_IMAGE in ''|*@sha256:*) ;; *) die "MANAGED_NODE_IMAGE must be pinned by digest (…@sha256:…)" ;; esac
+  case $USER_POD_RUNTIME in image|sidecar) ;; *) die "USER_POD_RUNTIME is image or sidecar, not '$USER_POD_RUNTIME'" ;; esac
   case $STORAGE_CLASS in local-path|gp3) ;; *) die "STORAGE_CLASS is local-path or gp3, not $STORAGE_CLASS" ;; esac
   [ -f "$OVERLAY/kustomization.yaml" ] || die "no overlay at $OVERLAY (REPO_DIR=$REPO_DIR)"
 }
@@ -531,7 +537,7 @@ json.dump({"cluster": "$CLUSTER_NAME", "namespace": "fleet-workers",
                "allow": ["$cp_ip:80", "$hub_ip:80"]},
     "pull_secrets": ["ecr-pull"],
     "requests": $(kv_json "$USER_POD_REQUESTS"),
-    "limits": "$USER_POD_LIMITS"}}, open(sys.argv[1], "w"), indent=1)
+    "limits": "$USER_POD_LIMITS"$([ "$USER_POD_RUNTIME" = sidecar ] && printf ', "runtime_owner": "sidecar"')}}, open(sys.argv[1], "w"), indent=1)
 EOF
   k -n fleet-workers create configmap fleet-provisioner --from-file="$tmp/template.json" \
     --from-file="$tmp/account.pub" --dry-run=client -o yaml | k apply -f - >/dev/null

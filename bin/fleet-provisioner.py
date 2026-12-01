@@ -26,7 +26,12 @@ done. The ops are typed, never a manifest:
   roll-user-pod    pod             that pod's Deployment onto the template's
                                    user_pod.image: its four containers' image,
                                    by digest, nothing else (#4174) — Recreate;
-                                   already on it = nothing sent
+                                   already on it = nothing sent. A pod laid out
+                                   for another runtime owner than the template's
+                                   user_pod.runtime_owner (image | sidecar) is
+                                   rendered again for its own login, number,
+                                   placement and ceiling, its pod template
+                                   replaced (relayout)
   create-job       pod repo ref    render.py's throwaway Job for that pod: the
                    kind cmd        ticket's kind and command line, the template's
                                    job.{image, git_mirror, caches, egress_proxy,
@@ -329,12 +334,78 @@ def pod_images(dep):
     return dict((c.get('name'), c.get('image')) for c in (p.get('initContainers') or []) + (p.get('containers') or []))
 
 
-def roll(api, ns, pod, image, r):
+def pod_uid_of(dep):
+    """The login's number a user pod's `fleet` container runs as (#3757), or 0."""
+    for c in ((dep.get('spec') or {}).get('template') or {}).get('spec', {}).get('containers') or []:
+        if c.get('name') == 'fleet':
+            v = (c.get('securityContext') or {}).get('runAsUser')
+            return v if isinstance(v, int) and not isinstance(v, bool) else 0
+    return 0
+
+
+def relayout(api, ns, pod, dep, up, r):
+    """roll-user-pod onto the template's runtime owner (user_pod.runtime_owner:
+    image | sidecar — docs/dev/MANAGED-LINUX.md «User pods»): the pod's template
+    rendered again from the provisioner template, as create-user-pod renders
+    it, for the pod's OWN login, number, placement and ceiling (its `fleet`
+    container's resources as they stand — a set-limits stays) — then the whole
+    pod template replaced (a merge patch: a container the new layout lacks
+    goes). Recreate; the sessions come back through restore. Its claim, Service,
+    join Secret and labels are not touched."""
+    login, uid = pod_login_of(dep), pod_uid_of(dep)
+    if not login or not uid:
+        raise Refused('Deployment %s names no login / number: not the template\'s person pod' % pod)
+    kw = dict(up)
+    kw['pull_secrets'] = tuple(kw.get('pull_secrets') or ('acr-pull',))
+    default = kw.pop('limits', '')
+    old = dep['spec']['template']['spec']
+    fl = [c for c in old.get('containers') or [] if c.get('name') == 'fleet'][0]
+    try:
+        limits = r.user_pod_limits('', kw.get('requests'), default)
+        env = {e.get('name'): e.get('value') for e in fl.get('env') or []}
+        if env.get('FLEET_EXEC_REGION') and not kw.get('exec_region'):
+            kw['exec_region'] = env['FLEET_EXEC_REGION']
+        if old.get('nodeSelector') and not kw.get('node_selector'):
+            kw['node_selector'] = old['nodeSelector']
+        if old.get('tolerations') and not kw.get('tolerations'):
+            kw['tolerations'] = old['tolerations']
+        objs = r.user_pod_resources(name=pod, namespace=ns, limits=limits, login=login, uid=uid, **kw)
+    except (ValueError, TypeError) as e:
+        raise Refused('cannot render the user pod again: %s' % e)
+    new_dep = [o for o in objs if o['kind'] == 'Deployment'][0]
+    tpl = new_dep['spec']['template']
+    for c in tpl['spec']['containers']:
+        if c['name'] == 'fleet' and fl.get('resources'):
+            c['resources'] = fl['resources']    # the person's ceiling as it stands
+    want = json.loads(json.dumps(dep))
+    want['spec']['template'] = tpl
+    why = off_template(want, ns)
+    if why:
+        raise Refused('off the template: ' + why)
+    st, out = api.call('PATCH', (PATHS['Deployment'] % ns) + '/' + pod, {'spec': {'template': tpl}},
+                       'application/merge-patch+json')
+    _ok(st, out, 'patch Deployment %s' % pod)
+    owner = 'sidecar' if 'pod-update' in pod_images(want) else 'image'
+    return ['Deployment %s re-laid out: runtime owned by the %s, image %s' % (
+        pod, 'updater sidecar' if owner == 'sidecar' else 'image', str(up.get('image', '')).rsplit('@', 1)[-1][:19])]
+
+
+def roll(api, ns, pod, image, r, up=None):
     """roll-user-pod (#4174): the pod's Deployment onto image, its four
-    containers by name and nothing else; one already on it is left alone."""
+    containers by name and nothing else; one already on it is left alone.
+    A pod laid out for another runtime owner than the template's
+    (user_pod.runtime_owner) is laid out again instead (relayout)."""
     dep = user_pod_of(api, ns, 'Deployment', pod)
     if dep is None:
         raise Refused('no user pod %s to roll' % pod)
+    up = up or {}
+    owner = up.get('runtime_owner') or 'image'
+    if owner not in ('image', 'sidecar'):
+        raise Refused('the template\'s user_pod.runtime_owner is image or sidecar, not %r' % owner)
+    if ('pod-update' in pod_images(dep)) != (owner == 'sidecar'):
+        if not re.fullmatch(r'[^\s]+@sha256:[a-f0-9]{64}', image or ''):
+            raise Refused('the template\'s user_pod.image is not pinned by digest: %r' % image)
+        return relayout(api, ns, pod, dep, up, r)
     have = pod_images(dep)
     want = set(n for _, names in r.USER_POD_IMAGE_CONTAINERS for n in names)
     # the updater sidecar's container, when the pod has one (--runtime-owner sidecar)
@@ -462,7 +533,8 @@ def act(t, conf, api, r=None):
         _ok(st, out, 'patch Deployment %s' % pod)
         return ['Deployment %s limits %s' % (pod, t['limits'])]
     if op == 'roll-user-pod':
-        return roll(api, ns, pod, (conf.get('user_pod') or {}).get('image', ''), r)
+        up = conf.get('user_pod') or {}
+        return roll(api, ns, pod, up.get('image', ''), r, up)
     if op == 'destroy-user-pod':
         # check all three first: a name that is somebody else's stops the whole op
         found = [(k, user_pod_of(api, ns, k, pod)) for k in ('Deployment', 'Service', 'PersistentVolumeClaim')]
