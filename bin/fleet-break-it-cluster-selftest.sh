@@ -39,6 +39,7 @@
 #   pod-runtime-login-writes extras/managed-node/render.py (--runtime-owner sidecar) +
 #                            bin/fleet-provisioner.py (off_template, roll) + deploy/k8s/provisioner/policy.yaml
 #   pod-updater-compromised  extras/managed-node/render.py (pod_update_container) + bin/fleet-pod-update.py
+#   pod-runtime-relayout     bin/fleet-provisioner.py (roll → relayout) on the template's user_pod.runtime_owner
 #   pod-disk-unasked         extras/managed-node/render.py (user pod, door) +
 #                            deploy/k8s/{egress,credproxy,caches}/base (issue #4729)
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
@@ -161,6 +162,14 @@ def merge(o, p):
                 merge(have[0], x) if have else o[k].append(x)
         else:
             o[k] = v
+def jmerge(o, p):
+    for k, v in p.items():
+        if v is None:
+            o.pop(k, None)
+        elif isinstance(v, dict) and isinstance(o.get(k), dict):
+            jmerge(o[k], v)
+        else:
+            o[k] = v
 class H(http.server.BaseHTTPRequestHandler):
     def out(self, st, o):
         b = json.dumps(o).encode()
@@ -194,7 +203,11 @@ class H(http.server.BaseHTTPRequestHandler):
         b = self.body(); self.log("PATCH %s" % self.path)
         if self.path not in objs:
             return self.out(404, {"message": "not found"})
-        merge(objs[self.path], b); self.out(200, objs[self.path])
+        if (self.headers.get("Content-Type") or "").startswith("application/merge-patch+json"):
+            jmerge(objs[self.path], b)    # RFC 7386: a list is replaced whole
+        else:
+            merge(objs[self.path], b)
+        self.out(200, objs[self.path])
     def do_DELETE(self):
         self.body(); self.log("DELETE %s" % self.path); objs.pop(self.path, None); self.out(200, {})
     def log_message(self, *a): pass
@@ -1355,6 +1368,87 @@ PY2
   go_half '^TestUserPodRoll' ./hub/api; case $? in 0) gohalf="入口一半：go test 换版后闲着的同时滚（至多并发上限）、忙的每拍重看闲了就滚、回到 stable 才算完、失败不连坐 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="旧镜像上建的个人 pod 在模板换新镜像后原地不动（修复到不了）；roll-user-pod 一个 PATCH 把四个容器换到新镜像、别的一样不改（与新镜像现渲染的一字不差）；再滚一次什么都不发；滚别人的 Deployment / 不存在的 pod / 按标签的镜像都拒、一个请求都没发；一个 pod 两种镜像，执行器和准入策略都拦；${gohalf}"
+}
+
+# pod-runtime-relayout: the template's user_pod.runtime_owner moves to the
+# updater sidecar (the one rollout step), but roll-user-pod only ever changed
+# images — every pod made before stayed image-owned, so the switch would reach
+# new pods alone. A roll of a pod laid out for the other owner now renders it
+# again for its own login, number and ceiling (a set-limits stays), replaces its
+# pod template whole, and is then a plain roll again («already on», nothing
+# sent); back to image takes the sidecar away; a template naming no owner leaves
+# an image-owned pod's roll byte for byte as before.
+drill_pod_runtime_relayout() {
+  CAP=60
+  local d="$WORK/relayout" t0 api exp img out
+  mkdir -p "$d/sa"; t0=$(now)
+  api=$(stub_api "$d") || { WHY="no stand-in API"; return 1; }
+  printf 'drill-token\n' > "$d/sa/token"
+  head -c 32 /dev/urandom > "$d/key"
+  python3 "$BIN/fleet_cluster_ticket.py" pub "$d/key" > "$d/account.pub"
+  img="x@sha256:$(printf 'a%.0s' $(seq 1 64))"
+  tpl() { printf '{"cluster": "drill", "namespace": "fleet-workers", "user_pod": {"image": "%s", "hub": "https://hub.example.com", "storage_class": "csi", "cred_central": "http://fleet-credproxy.fleet-workers.svc.cluster.local"%s}}\n' "$img" "${1:+, \"runtime_owner\": \"$1\"}" > "$d/template.json"; }
+  tpl ""
+  export FLEET_PROVISIONER_CONF="$d/template.json" FLEET_PROVISIONER_PUB="$d/account.pub" \
+    FLEET_PROVISIONER_API="$api" FLEET_PROVISIONER_SA_DIR="$d/sa"
+  exp=$(( $(date +%s) + 300 ))
+  tk() { python3 "$BIN/fleet_cluster_ticket.py" sign "$d/key" "$(python3 -c 'import json,sys; f=json.loads(sys.argv[1]); f.update(exp=int(sys.argv[2])); print(json.dumps(f))' "$1" "$exp")"; }
+  prov() { OUT=$(python3 "$BIN/fleet-provisioner.py" once "$1" 2>&1); RC=$?; }
+  check() { python3 - "$BIN" "$api" "$1" <<'PY2'
+import importlib.util, json, sys, urllib.request
+spec = importlib.util.spec_from_file_location("p", sys.argv[1] + "/fleet-provisioner.py")
+p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
+r = urllib.request.Request(sys.argv[2] + "/apis/apps/v1/namespaces/fleet-workers/deployments/u-relay01",
+                           headers={"Authorization": "Bearer drill-token"})
+have = json.load(urllib.request.urlopen(r))
+want = [o for o in p.render().user_pod_resources("x@sha256:" + "a" * 64, "https://hub.example.com", "csi", "u-relay01",
+        login="relay", uid=10007, cred_central="http://fleet-credproxy.fleet-workers.svc.cluster.local",
+        limits=p.render().user_pod_limits("cpu=4,memory=8Gi"), runtime_owner=sys.argv[3])
+        if o["kind"] == "Deployment"][0]
+bad = []
+if have["spec"]["template"] != want["spec"]["template"]:
+    bad.append("the pod template is not a fresh %s render for relay/10007 with its own ceiling" % sys.argv[3])
+if have["metadata"]["labels"].get("fleet/principal") != "gh.9":
+    bad.append("the Deployment lost its fleet/principal label")
+why = p.off_template(have, "fleet-workers")
+if why:
+    bad.append("off the template: " + why)
+print("; ".join(bad))
+PY2
+  }
+  prov "$(tk '{"op":"create-user-pod","cluster":"drill","pod":"u-relay01","limits":"","login":"relay","uid":10007,"join":"fj_aaaaaaaaaaaaaaaaaaaaaaaaaa","nonce":"e0000000000000000000000000000001"}')"
+  [ "$RC" = 0 ] || { WHY="the pod's create: rc $RC: $OUT"; return 1; }
+  prov "$(tk '{"op":"set-limits","cluster":"drill","pod":"u-relay01","limits":"cpu=4,memory=8Gi","nonce":"e0000000000000000000000000000002"}')"
+  [ "$RC" = 0 ] || { WHY="set-limits: rc $RC: $OUT"; return 1; }
+  prov "$(tk '{"op":"bind-user-pod","cluster":"drill","pod":"u-relay01","principal":"gh.9","nonce":"e0000000000000000000000000000003"}')"
+  [ "$RC" = 0 ] || { WHY="bind: rc $RC: $OUT"; return 1; }
+  # a template naming no owner: an image-owned pod's roll is the old one («already on», nothing sent)
+  : > "$d/writes"
+  prov "$(tk '{"op":"roll-user-pod","cluster":"drill","pod":"u-relay01","nonce":"e0000000000000000000000000000004"}')"
+  [ "$RC" = 0 ] && [ ! -s "$d/writes" ] && printf '%s' "$OUT" | grep -q 'already on' \
+    || { WHY="a roll with no owner in the template: rc $RC, wrote $(cat "$d/writes"): $OUT"; return 1; }
+  # the rollout step: the template says sidecar — the pod made before moves at its next roll
+  tpl sidecar; : > "$d/writes"
+  prov "$(tk '{"op":"roll-user-pod","cluster":"drill","pod":"u-relay01","nonce":"e0000000000000000000000000000005"}')"
+  [ "$RC" = 0 ] && [ "$(cat "$d/writes")" = 'PATCH /apis/apps/v1/namespaces/fleet-workers/deployments/u-relay01' ] \
+    && printf '%s' "$OUT" | grep -q 're-laid out' || { WHY="the relayout: rc $RC, wrote $(cat "$d/writes"): $OUT"; return 1; }
+  out=$(check sidecar) || { WHY="checking the relayout crashed: $out"; return 1; }
+  [ -z "$out" ] || { WHY="$out"; return 1; }
+  : > "$d/writes"
+  prov "$(tk '{"op":"roll-user-pod","cluster":"drill","pod":"u-relay01","nonce":"e0000000000000000000000000000006"}')"
+  [ "$RC" = 0 ] && [ ! -s "$d/writes" ] && printf '%s' "$OUT" | grep -q 'already on' \
+    || { WHY="a roll of the re-laid pod: rc $RC, wrote $(cat "$d/writes"): $OUT"; return 1; }
+  # the way back: the template says image — the sidecar goes, nothing of it stays
+  tpl image
+  prov "$(tk '{"op":"roll-user-pod","cluster":"drill","pod":"u-relay01","nonce":"e0000000000000000000000000000007"}')"
+  [ "$RC" = 0 ] || { WHY="the way back: rc $RC: $OUT"; return 1; }
+  out=$(check image) || { WHY="checking the way back crashed: $out"; return 1; }
+  [ -z "$out" ] || { WHY="back to image: $out"; return 1; }
+  tpl bogus
+  prov "$(tk '{"op":"roll-user-pod","cluster":"drill","pod":"u-relay01","nonce":"e0000000000000000000000000000008"}')"
+  [ "$RC" = 3 ] || { WHY="a template naming an unknown owner: rc $RC: $OUT"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="模板的 runtime_owner 改成 sidecar：之前建的个人 pod 在下一次 roll-user-pod 时按自己的登录、号码和上限（set-limits 的留着）重新渲染、整份 pod 模板换掉（与新渲染一字不差，fleet/principal 留着）；之后照旧「already on」什么都不发；改回 image 边车整个拿掉；模板不写 owner 时镜像归属的 pod 照旧；写错的 owner 拒绝"
 }
 
 # pod-roll-before-template (2026-12-01 audit): stable moves at the train's
