@@ -121,6 +121,9 @@
 #   pod-update-wake-hostile · pod-switch-rollback · pod-prune-in-use
 #                         bin/fleet-pod-update.py (the updater sidecar of a person's
 #                         pod): each one case of bin/fleet-pod-update-selftest.py
+#   pod-image-stale-sidecar  bin/fleet-node-update.py versions (pod_image_reading) +
+#                         bin/fleet-node-image-key.sh (FLEET_NODE_IMAGE_KEY_MODE=pod) +
+#                         tokenledger/hub/api/fleet_user_pod_roll.go (rollWanted)
 #   pod-switch-keeps-sessions · pod-sidecar-no-current  the `fleet` container's half:
 #                         bin/fleet-node-supervisor.py restart_requested / pod_sidecar_tasks,
 #                         bin/fleet-node-update.py pod-report / pod-follow,
@@ -1330,6 +1333,45 @@ drill_pod_sidecar_no_current() {
   fi
   SECS=$(since "$t0")
   WHAT="运行时归边车的 pod：fleet 容器的入口从不播种（只读挂载），等边车的 current（有上限），没有就说清是边车的事并退出；有了就从它起"
+}
+
+# pod-image-stale-sidecar: a pod whose runtime is its updater sidecar's follows
+# stable by itself, so «runtime behind stable» can no longer be what rolls it —
+# yet a release that changes what the pod takes from its IMAGE (the recipe, the
+# root, the updater's own code: conf/pod-image-inputs.list) must still reach it.
+# The pod's beat says when its image's seed and its runtime disagree on that set
+# (fleet-node-update.py versions → image.behind), the hub rolls only then
+# (TestUserPodRollSidecarOnlyWhenImageBehind), and the train's key in pod mode
+# builds an image only for that set (fleet-node-image-key.sh).
+drill_pod_image_stale_sidecar() {
+  CAP=120
+  local t0 out d k1 k2 k3 k4 gohalf
+  t0=$(now)
+  if ! out=$(python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=180).returncode)' \
+      python3 "$BIN/fleet-node-update-selftest.py" --drill-pod-image 2>&1); then
+    WHY="$(printf '%s' "$out" | grep -E 'Error|FAIL|Timeout' | head -3 | tr '\n' ' ')"; return 1
+  fi
+  d="$WORK/podkey"; mkdir -p "$d/r/conf" "$d/r/extras/managed-node" "$d/r/bin"
+  cp "$ROOT/conf/pod-image-inputs.list" "$d/r/conf/"
+  printf 'FROM base\n' > "$d/r/extras/managed-node/Dockerfile"; printf 'x\n' > "$d/r/bin/fleet-pod-update.py"
+  printf 'y\n' > "$d/r/bin/fleet-lib.sh"; printf 'pass\n' > "$d/r/release.json"
+  g() { git -C "$d/r" -c user.name=d -c user.email=d@example.com "$@" >/dev/null 2>&1; }
+  key() { FLEET_NODE_IMAGE_KEY_MODE=pod bash "$BIN/fleet-node-image-key.sh" "$d/r" HEAD; }
+  g init -q && g add -A && g commit -qm one || { WHY="no git fixture"; return 1; }
+  k1=$(key) || { WHY="pod mode gave no key"; return 1; }
+  printf 'z\n' >> "$d/r/bin/fleet-lib.sh"; printf 'pins\n' >> "$d/r/release.json"; g commit -qam rest; k2=$(key)
+  printf 'w\n' > "$d/r/extras/managed-node/x-selftest.py"; g add -A; g commit -qm st; k3=$(key)
+  printf 'RUN true\n' >> "$d/r/extras/managed-node/Dockerfile"; g commit -qam recipe; k4=$(key)
+  [ "$k1" = "$k2" ] && [ "$k2" = "$k3" ] || { WHY="pod mode rebuilds for a change outside the pod's image inputs"; return 1; }
+  [ "$k3" != "$k4" ] || { WHY="pod mode reuses an image across a recipe change"; return 1; }
+  [ "$(bash "$BIN/fleet-node-image-key.sh" "$d/r" HEAD~3)" != "$(bash "$BIN/fleet-node-image-key.sh" "$d/r" HEAD~2)" ] \
+    || { WHY="the default key stopped rebuilding for every tree"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestUserPodRollSidecarOnlyWhenImageBehind"
+  grep -q '^func TestUserPodRollSidecarOnlyWhenImageBehind(' "$ROOT/tokenledger/hub/api/fleet_user_pod_roll_test.go" 2>/dev/null \
+    || { WHY="the hub half's test is gone"; return 1; }
+  go_half '^TestUserPodRollSidecarOnlyWhenImageBehind$' ./hub/api; case $? in 0) gohalf="入口一半：go test 边车 pod 只在镜像落后时滚、运行时落后不滚、镜像归属的照旧 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="运行时归边车的 pod：心跳的 image.behind 只在镜像种子与运行时对 pod-image-inputs.list 的文件看法不同时为真（测试文件不算，任一边没有清单就不说）；列车的 pod 模式键只为这些文件重建镜像、别的改动只打 tag，默认键照旧每棵树都建；${gohalf}"
 }
 
 drill_pod_prune_in_use() {

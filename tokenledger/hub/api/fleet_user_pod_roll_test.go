@@ -42,7 +42,7 @@ func rollRig(t *testing.T, n int) (*harness, *fakeOps, []string, map[string]podR
 	h.srv.podRollRuntimes = func(time.Time) map[string]podRuntime {
 		out := map[string]podRuntime{}
 		for k, v := range rts {
-			out[k] = podRuntime{SHA: v.SHA, At: time.Now()}
+			out[k] = podRuntime{SHA: v.SHA, At: time.Now(), Sidecar: v.Sidecar, ImageBehind: v.ImageBehind}
 		}
 		return out
 	}
@@ -216,6 +216,47 @@ func TestReleasesBehind(t *testing.T) {
 	} {
 		if n, ok := h.srv.releasesBehind(c.runtime, c.stable, now); n != c.want || ok != c.ok {
 			t.Errorf("releasesBehind(%.4s, %.4s) = %d %v; want %d %v", c.runtime, c.stable, n, ok, c.want, c.ok)
+		}
+	}
+}
+
+// A pod whose runtime is its updater sidecar's follows stable in place: a
+// runtime that lags stable is never rolled for (the sidecar is on it), its
+// IMAGE behind (conf/pod-image-inputs.list) is; an image-owned pod beside it
+// rolls as before.
+func TestUserPodRollSidecarOnlyWhenImageBehind(t *testing.T) {
+	h, ops, pods, rts, _ := rollRig(t, 4)
+	rts[pods[0]] = podRuntime{SHA: rollOld, Sidecar: true}                       // lagging: the sidecar's
+	rts[pods[1]] = podRuntime{SHA: rollStable, Sidecar: true, ImageBehind: true} // a base-image change
+	rts[pods[2]] = podRuntime{SHA: rollOld}                                      // image-owned, behind
+	rts[pods[3]] = podRuntime{SHA: rollStable, Sidecar: true}                    // nothing to do
+	now := time.Now()
+	got := h.srv.PodRollTick(now, false)
+	if strings.Join(got, ",") != pods[1]+","+pods[2] {
+		t.Fatalf("rolled %v; want [%s %s]", got, pods[1], pods[2])
+	}
+	if r := rolled(t, ops, 2); strings.Join(r, ",") != pods[1]+","+pods[2] {
+		t.Fatalf("tickets %v", r)
+	}
+	// on the new image the sidecar pod is done; past the settle nothing is asked again
+	rts[pods[1]] = podRuntime{SHA: rollStable, Sidecar: true}
+	rts[pods[2]] = podRuntime{SHA: rollStable}
+	if got := h.srv.PodRollTick(now.Add(podRollSettle+time.Minute), true); got != nil {
+		t.Fatalf("after the roll: %v", got)
+	}
+	ops.quiet(100 * time.Millisecond)
+	for _, c := range []struct {
+		rt   podRuntime
+		want bool
+	}{
+		{podRuntime{SHA: rollOld}, true},
+		{podRuntime{SHA: rollStable}, false},
+		{podRuntime{SHA: rollOld, Sidecar: true}, false},
+		{podRuntime{SHA: rollOld, Sidecar: true, ImageBehind: true}, true},
+		{podRuntime{Sidecar: true, ImageBehind: true}, false},
+	} {
+		if c.rt.rollWanted(rollStable) != c.want {
+			t.Fatalf("rollWanted(%+v) = %v", c.rt, !c.want)
 		}
 	}
 }

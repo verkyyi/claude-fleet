@@ -2438,6 +2438,55 @@ def credpool_row(p):
 _VER_RE = re.compile(r"\d+(?:\.\d+)+[0-9A-Za-z.+-]*")
 
 
+POD_IMAGE_LIST = os.path.join("conf", "pod-image-inputs.list")
+
+
+def pod_image_key(tree):
+    """sha256 over what a pod whose runtime is its updater sidecar's takes from
+    its IMAGE (the files <tree>'s own conf/pod-image-inputs.list names, by path
+    and content, selftests left out — the set bin/fleet-node-image-key.sh keys a
+    build on in its pod mode), or None: no list, or unreadable."""
+    try:
+        with open(os.path.join(tree, POD_IMAGE_LIST)) as f:
+            pats = [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
+    except OSError:
+        return None
+    d = hashlib.sha256()
+    try:
+        files = []
+        for pat in sorted(set(pats)):
+            base = os.path.join(tree, pat.rstrip("/"))
+            if pat.endswith("/"):
+                for dp, dns, fs in os.walk(base):
+                    dns[:] = [n for n in dns if n != "__pycache__"]
+                    files += [os.path.relpath(os.path.join(dp, n), tree) for n in fs]
+            elif os.path.isfile(base):
+                files.append(pat)
+        for rel in sorted(set(f for f in files if "selftest" not in f)):
+            with open(os.path.join(tree, rel), "rb") as fh:
+                d.update(rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest() + b"\0")
+    except OSError:
+        return None
+    return d.hexdigest()
+
+
+def pod_image_reading(p, cur):
+    """{owner, seed, behind} of a pod whose runtime is its updater sidecar's: the
+    image's seed release, and whether the image and the runtime disagree on what
+    the pod takes from its image (then the hub rolls it onto the node image the
+    cluster's template names). behind is only ever said when both keys are read."""
+    seed_root = env("FLEET_NODE_SEED", "/opt/claude-fleet/seed")
+    seed = link_sha(os.path.join(seed_root, "current"))
+    out = {"owner": "sidecar"}
+    if seed:
+        out["seed"] = seed
+    if seed and cur:
+        a, b = pod_image_key(os.path.join(seed_root, seed)), pod_image_key(p.rel(cur))
+        if a and b:
+            out["behind"] = a != b
+    return out
+
+
 def versions_json(p):
     """The machine's 版本与更新 as the machine link's beat carries it (issue
     #2798, control.Versions): the release sha, what each part answers, what
@@ -2465,7 +2514,12 @@ def versions_json(p):
     rt = (st.get("supervisor") or {}).get("runtime")
     if rt:
         out["daemon"] = rt
-    u = read_json(p.file, None)
+    sidecar = env("FLEET_NODE_UPDATE_OWNER", "hub") == "sidecar"
+    if sidecar:
+        out["image"] = pod_image_reading(p, cur)
+    # a sidecar-owned pod's updater is its sidecar: its record, read-only
+    u = read_json(os.path.join(env("FLEET_POD_UPDATE_STATE", "/var/lib/fleet-pod-update"), "update.json")
+                  if sidecar else p.file, None)
     if isinstance(u, dict):
         upd = {k: u[k] for k in ("result", "phase", "reason") if u.get(k)}
         if u.get("at"):

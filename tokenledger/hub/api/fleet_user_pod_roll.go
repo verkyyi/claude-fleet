@@ -26,7 +26,11 @@ import (
 //   - Which: every pod fleet_cluster_pods holds in a cluster fleet.clusters
 //     names whose ops link either replica holds (opsReachable), whose machine beat last named a
 //     runtime (Versions.Runtime) other than stable's — a pod that never said
-//     is never guessed at.
+//     is never guessed at. A pod whose runtime is its updater sidecar's
+//     (Versions.Image.Owner "sidecar") follows stable by itself: it is rolled
+//     only when its beat says its IMAGE is behind (Versions.Image.Behind), and
+//     a roll of a pod laid out for another runtime owner than the template's is
+//     the provisioner's relayout.
 //   - How: one roll-user-pod ticket each; the provisioner patches the pod's
 //     Deployment onto its template's user_pod.image (the image is the
 //     cluster's word, never the hub's), Recreate, and the sessions come back
@@ -123,10 +127,26 @@ var (
 	podRollQuiet    = 2 * time.Minute
 )
 
-// podRuntime is the runtime a pod's machine beat last named.
+// podRuntime is the runtime a pod's machine beat last named. Sidecar: the
+// pod's runtime is its updater sidecar's (Versions.Image.Owner) — it follows
+// stable in place, so the hub rolls it only when its IMAGE is behind
+// (ImageBehind, conf/pod-image-inputs.list), never for a runtime that lags.
 type podRuntime struct {
-	SHA string
-	At  time.Time
+	SHA         string
+	At          time.Time
+	Sidecar     bool
+	ImageBehind bool
+}
+
+// rollWanted: is this pod's reading one the hub rolls for stable?
+func (rt podRuntime) rollWanted(stable string) bool {
+	if rt.SHA == "" {
+		return false
+	}
+	if rt.Sidecar {
+		return rt.ImageBehind
+	}
+	return rt.SHA != stable
 }
 
 // podRollTry is the last roll asked of a pod.
@@ -189,7 +209,12 @@ func (s *Server) podRuntimes(now time.Time) map[string]podRuntime {
 		if at == nil {
 			continue
 		}
-		out[podKey(m.Hostname)] = podRuntime{SHA: m.Versions.Runtime, At: *at}
+		rt := podRuntime{SHA: m.Versions.Runtime, At: *at}
+		if im := m.Versions.Image; im != nil && im.Owner == "sidecar" {
+			rt.Sidecar = true
+			rt.ImageBehind = im.Behind != nil && *im.Behind
+		}
+		out[podKey(m.Hostname)] = rt
 	}
 	return out
 }
@@ -327,7 +352,7 @@ func (s *Server) PodRollTick(now time.Time, force bool) []string {
 			rt, tried := runtimes[p.Pod], b.tried[p.Pod]
 			probeAt, lagging := b.probeWait(cluster, stable)
 			b.mu.Unlock()
-			if rt.SHA == "" || rt.SHA == stable || now.Sub(rt.At) > podRuntimeFresh {
+			if !rt.rollWanted(stable) || now.Sub(rt.At) > podRuntimeFresh {
 				continue
 			}
 			if tried.Stable == stable {

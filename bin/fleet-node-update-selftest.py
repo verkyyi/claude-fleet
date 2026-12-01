@@ -1095,6 +1095,44 @@ class V_PodSidecar(Sandbox):
         r = self.cmd("pod-report", FLEET_NODE_UPDATE_OWNER="image")
         self.assertEqual(r.returncode, 2)
 
+    def test_image_behind(self):
+        """versions --json (the beat): the sidecar's record as `update`, and
+        `image` — the image's seed and whether it disagrees with the runtime on
+        what the pod takes from its image (conf/pod-image-inputs.list)."""
+        seed = os.path.join(self.d, "seed")
+        self.staged(V1)
+        self.staged(V2)
+        for sha in (V1, V2):
+            os.makedirs(os.path.join(self.root, sha, "extras", "managed-node"))
+            shutil.copy(os.path.join(REPO, "conf", "pod-image-inputs.list"), os.path.join(self.root, sha, "conf"))
+            with open(os.path.join(self.root, sha, "extras", "managed-node", "Dockerfile"), "w") as f:
+                f.write("FROM base\n")
+        os.makedirs(seed)
+        shutil.copytree(os.path.join(self.root, V1), os.path.join(seed, V1), symlinks=True)
+        os.symlink(V1, os.path.join(seed, "current"))
+        st = os.path.join(self.d, "pod-update")
+        os.makedirs(st)
+        self.wj(os.path.join(st, "update.json"), {"result": "committed", "phase": "idle", "at": 1})
+        self.move(V2)
+        ver = lambda: json.loads(self.cmd("versions", "--json", FLEET_NODE_SEED=seed).stdout)  # noqa: E731
+        v = ver()
+        self.assertEqual(v["image"], {"owner": "sidecar", "seed": V1, "behind": False})
+        self.assertEqual(v["update"]["result"], "committed")
+        # a release that changes the recipe: this pod's image is behind
+        with open(os.path.join(self.root, V2, "extras", "managed-node", "Dockerfile"), "a") as f:
+            f.write("RUN true\n")
+        self.assertTrue(ver()["image"]["behind"])
+        # a selftest is never an input; and no list on either side says nothing
+        with open(os.path.join(self.root, V2, "extras", "managed-node", "Dockerfile"), "w") as f:
+            f.write("FROM base\n")
+        with open(os.path.join(self.root, V2, "extras", "managed-node", "x-selftest.py"), "w") as f:
+            f.write("pass\n")
+        self.assertFalse(ver()["image"]["behind"])
+        os.remove(os.path.join(seed, V1, "conf", "pod-image-inputs.list"))
+        self.assertNotIn("behind", ver()["image"])
+        # an image-owned pod's beat carries no image reading
+        self.assertNotIn("image", json.loads(self.cmd("versions", "--json", FLEET_NODE_UPDATE_OWNER="image").stdout))
+
     def test_doctor_reads_the_sidecar(self):
         self.staged(V1)
         self.move(V1)
@@ -2217,6 +2255,8 @@ DRILLS = {
     "--drill-login-install": ["K_LoginInstall"],
     # pod-switch-keeps-sessions: a pod whose runtime is its updater sidecar's
     "--drill-pod-sidecar": ["V_PodSidecar"],
+    # pod-image-stale-sidecar: the beat's image reading
+    "--drill-pod-image": ["V_PodSidecar.test_image_behind"],
 }
 
 
