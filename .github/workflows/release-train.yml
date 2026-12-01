@@ -61,12 +61,12 @@ name: release train
 #                   `fleet-stable.sh move TRAIN_SHA --train <run>`:
 #                   its CI gate reads THIS run's jobs (macOS holds no release, #4671), its ccquota gate
 #                   holds the hub to TRAIN_SHA's source; no --force, ever.
-#       `node tools` / `node image` (issue #3855) the managed node image of that
-#                   release: the Dockerfile's tools stage pushed from a GitHub
-#                   runner when its tag is new (from board on, beside the tests —
-#                   #3867), then — it needs the signed release — the image built in the
-#                   Shenzhen cluster (runs-on: fleet-ack, its buildkitd) and pushed
-#                   as <NODE_IMAGE_REPO>:<TRAIN_SHA> — never a gate of the move.
+#       the images (issue #3855) the managed node image of that release and the
+#                   hub image's mainland copy are NOT the train's (BREAK-IT
+#                   train-image-holds-lane): they held this one lane ~12 minutes
+#                   after stable had moved. `next` dispatches release-images.yml —
+#                   its own lane, latest wins, only forward — what=node once the move
+#                   happened, what=hub-acr once the hub was deployed (HUB_MIRROR_ACR).
 #     Any red stops the train where it is: a hub already rolled stays (it serves
 #     older machines too), a publish is idempotent, and the next train starts over
 #     (拍板 7 / 8 — the hub's rollback is still hub-deploy's dispatch with `tag`).
@@ -939,10 +939,11 @@ jobs:
         if: steps.sup.outputs.superseded != 'true' && steps.hold.outputs.held == '' && steps.pub.outputs.superseded != 'true'
         run: |
           set +e
-          # node tools / node image (#3855) build the node image beside the
-          # release, never gate it: a registry hiccup does not hold stable back;
-          # nor does the ledger (#3870), which waits for this job
-          set -- --ignore-check release --ignore-check 'node tools' --ignore-check 'node image' --ignore-check 'node image · AWS' --ignore-check 'node image · AWS template' --ignore-check ledger --ignore-check next
+          # the node image (#3855) never gates the release: a registry hiccup does
+          # not hold stable back; nor does the ledger (#3870), which waits for this job
+          # release-images.yml's jobs (BREAK-IT train-image-holds-lane) run on master's head
+          # after an earlier train — the next train's TRAIN_SHA — and never gate a move
+          set -- --ignore-check release --ignore-check 'node tools' --ignore-check 'node image' --ignore-check 'node image · AWS' --ignore-check 'node image · AWS template' --ignore-check 'still the release?' --ignore-check 'hub image · ACR' --ignore-check ledger --ignore-check next
           # a Linux shard whose cluster runner went away and that `Linux rescue`
           # reran green (issue #3864): its red job is not this train's verdict
           for k in $(printf '%s' "$LOST" | tr -c '0-9' ' '); do set -- "$@" --ignore-check "Linux / shard $k"; done
@@ -1028,7 +1029,7 @@ jobs:
     # (release-train-next.yml), and ONE line to the hub's notifier
     # (POST /v1/fleet/release/notice). Bookkeeping: it never reds the train.
     name: next
-    needs: [board, linux, linux-rescue-plan, linux-rescue, hub-plan, hub, release, ledger]
+    needs: [board, linux, linux-rescue-plan, linux-rescue, hub-plan, hub-build, hub, release, ledger]
     if: always() && needs.board.outputs.skip == 'false' && needs.board.outputs.drill != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -1117,6 +1118,34 @@ jobs:
             -f sha="$TRAIN_SHA" -f prev="$STABLE_SHA" -f hub_live="$HUB_LIVE" \
             && echo "### 👀 发布后 15 分钟监视：release-watch ${TRAIN_SHA:0:7}（出问题回退到 ${STABLE_SHA:0:7}）" >> "$GITHUB_STEP_SUMMARY" \
             || echo "::warning::could not start release-watch — this release is not watched"
+      # The release's images, in their own lane (BREAK-IT train-image-holds-lane):
+      # release-images.yml builds the node image of a release that MOVED stable
+      # (node tools → node image → ECR → the AWS template, latest wins, only
+      # forward), and copies the hub image this train DEPLOYED into ACR for the
+      # mainland (HUB_MIRROR_ACR — minutes behind the release). Neither holds
+      # this lane: the next train boards as soon as this run ends.
+      - name: the release's images
+        if: always() && (needs.release.outputs.moved == 'true' || needs.hub.outputs.deployed == 'success')
+        env:
+          STABLE_SHA: ${{ needs.board.outputs.stable_sha }}
+          MOVED: ${{ needs.release.outputs.moved }}
+          NODE: ${{ vars.NODE_IMAGE_REPO != '' }}
+          HUB_DEPLOYED: ${{ needs.hub.outputs.deployed }}
+          HUB_DIGEST: ${{ needs.hub-build.outputs.digest }}
+          ACR: ${{ vars.FLEET_HUB_TARGET == 'aws-k3s' && vars.HUB_MIRROR_ACR == '1' }}
+        run: |
+          R=$GITHUB_REPOSITORY
+          if [ "$MOVED" = true ] && [ "$NODE" = true ]; then
+            gh workflow run release-images.yml --repo "$R" --ref master -f what=node -f sha="$TRAIN_SHA" -f prev="$STABLE_SHA" \
+              && echo "### 🧱 节点镜像：release-images ${TRAIN_SHA:0:7}（列车车道之外）" >> "$GITHUB_STEP_SUMMARY" \
+              || echo "::warning::could not start release-images (node) — this release has no node image until a later one"
+          fi
+          if [ "$HUB_DEPLOYED" = success ] && [ "$ACR" = true ] && [ -n "$HUB_DIGEST" ]; then
+            gh workflow run release-images.yml --repo "$R" --ref master -f what=hub-acr -f sha="$TRAIN_SHA" -f hub_digest="$HUB_DIGEST" \
+              && echo "### 🇨🇳 入口镜像大陆副本：release-images ${TRAIN_SHA:0:7}（发布后几分钟内到 ACR）" >> "$GITHUB_STEP_SUMMARY" \
+              || echo "::warning::could not start release-images (hub-acr) — the mainland copy of prod-${TRAIN_SHA:0:7} is not made"
+          fi
+          exit 0
       - name: the verdict for the backstop
         if: always()
         uses: actions/upload-artifact@v4
@@ -1125,350 +1154,3 @@ jobs:
           path: verdict.json
           retention-days: 7
           if-no-files-found: ignore
-
-  node-tools:
-    # The managed node image's `tools` stage (extras/managed-node/Dockerfile),
-    # pushed once per text as <repo>:<tools-tag.sh> from here — outside CN, where
-    # GitHub's release assets and dl.k8s.io download (issue #3855). Already there
-    # = a look and nothing pushed, the usual case. From board on, beside the
-    # tests (issue #3867): a tools layer deploys nothing. The registry is across
-    # the Pacific from this runner: a look that got no answer is NOT "the tag is
-    # new" (that rebuilt an unchanged layer and hung its push for the job's 30
-    # minutes) — only the registry's own `not found` builds; every call has its
-    # own timeout and is tried 3 times, and no answer at all is red, said as such.
-    name: node tools
-    needs: board
-    if: needs.board.outputs.skip == 'false' && needs.board.outputs.drill != 'true' && vars.NODE_IMAGE_REPO != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: node-image
-    permissions:
-      contents: read
-      id-token: write   # OIDC → STS as gha-claudefleet-node-image (acme/fleet-managed-node only)
-    outputs:
-      tag: ${{ steps.tools.outputs.tag }}
-      digest: ${{ steps.tools.outputs.digest }}
-      base: ${{ steps.base.outputs.digest }}
-      key: ${{ steps.reuse.outputs.key }}
-      reuse: ${{ steps.reuse.outputs.reuse }}
-    env:
-      REPO: ${{ vars.NODE_IMAGE_REPO }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.board.outputs.train_sha }}
-          fetch-depth: 0   # stable's commit too: its image key (#4818)
-      - uses: ./.github/actions/hub-acr
-        with:
-          role: gha-claudefleet-node-image
-      - uses: docker/setup-buildx-action@v3
-      - name: the tools image, pushed when its tag is new
-        id: tools
-        run: |
-          tag=$(bash extras/managed-node/tools-tag.sh)
-          # there (exit 0) · absent (exit 1 AND buildx's own line, whole and exact:
-          # `ERROR: <ref>: not found`) · anything else — a timeout, a reset, a 5xx,
-          # a refused login, words this does not know — is "could not ask"
-          have=
-          for try in 1 2 3; do
-            rc=0; err=$(timeout -k 5 60 docker buildx imagetools inspect "$REPO:$tag" 2>&1 >/dev/null) || rc=$?
-            if [ "$rc" -eq 0 ]; then have=yes; break; fi
-            if [ "$rc" -eq 1 ] && printf '%s\n' "$err" | grep -Fxq "ERROR: $REPO:$tag: not found"; then have=no; break; fi
-            [ "$rc" -ne 124 ] || err='no answer in 60s'
-            echo "::warning::node tools: could not ask the registry for $REPO:$tag (try $try of 3, exit $rc): $(printf '%s' "$err" | tail -n 1)"
-            [ "$try" -lt 3 ] || break
-            sleep $((try * 15))
-          done
-          [ -n "$have" ] || { echo "::error::node tools: the registry could not be reached — 3 looks for $REPO:$tag got no answer, so whether the tag is there is unknown; nothing was built or pushed"; exit 1; }
-          if [ "$have" = no ]; then
-            # a healthy build + push is about a minute; a retry pushes from the builder's cache
-            ok=
-            for try in 1 2 3; do
-              rc=0; timeout -k 10 360 docker buildx build --platform linux/amd64 --target tools --provenance=false --sbom=false --push -t "$REPO:$tag" extras/managed-node || rc=$?
-              if [ "$rc" -eq 0 ]; then ok=1; break; fi
-              [ "$try" -lt 3 ] || break
-              echo "::warning::node tools: the push of $REPO:$tag failed (try $try of 3, exit $rc; 124 = no end in 360s) — retrying in $((try * 20))s"
-              sleep $((try * 20))
-            done
-            [ -n "$ok" ] || { echo "::error::node tools: could not build and push $REPO:$tag in 3 tries (the last: exit $rc; 124 = no end in 360s)"; exit 1; }
-            note='pushed'
-          else
-            note='already there'
-          fi
-          digest=
-          for try in 1 2 3; do
-            digest=$(timeout -k 5 60 docker buildx imagetools inspect "$REPO:$tag" --format '{{json .Manifest}}' | jq -r .digest) || digest=
-            case "$digest" in (sha256:*) break ;; esac
-            [ "$try" -lt 3 ] || break
-            sleep $((try * 15))
-          done
-          case "$digest" in (sha256:*) ;; (*) echo "::error::cannot read the digest of $REPO:$tag"; exit 1 ;; esac
-          printf 'tag=%s\ndigest=%s\n' "$tag" "$digest" >> "$GITHUB_OUTPUT"
-          echo "### 节点镜像工具层 \`$tag\`（$note）: \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
-      # The image's own base (Dockerfile ARG BASE), copied beside the tools image
-      # from here: Docker Hub's mirror from Shenzhen answered 502 for a whole
-      # train (#4159). Only the linux/amd64 manifest — ACR refuses an attestation
-      # manifest, and the cluster builds amd64 alone; by digest, so a red copy
-      # never builds a different base than the one named.
-      - name: the base image, copied into the node image repository
-        id: base
-        run: |
-          set -euo pipefail
-          src=docker.io/library/debian:trixie-slim
-          for try in 1 2 3; do
-            amd=$(docker buildx imagetools inspect "$src" --raw \
-              | jq -r '[.manifests[]? | select(.platform.os == "linux" and .platform.architecture == "amd64")][0].digest // empty') && [ -n "$amd" ] && break
-            [ "$try" -lt 3 ] || { echo "::error::cannot read the linux/amd64 digest of $src"; exit 1; }
-            sleep $((try * 15))
-          done
-          docker buildx imagetools create -t "$REPO:base-debian-trixie-slim" "docker.io/library/debian@$amd"
-          digest=$(docker buildx imagetools inspect "$REPO:base-debian-trixie-slim" --format '{{json .Manifest}}' | jq -r .digest)
-          case "$digest" in (sha256:*) ;; (*) echo "::error::cannot read the digest of $REPO:base-debian-trixie-slim"; exit 1 ;; esac
-          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
-          echo "### 节点镜像基础层 \`$src\` (linux/amd64 \`$amd\`): \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
-      # The node image of TRAIN_SHA, found beside the tests (issue #4818): when its
-      # key (bin/fleet-node-image-key.sh — the recipe, the root, the pins, the node
-      # source and the node's root-run programs) is stable's, stable's image (its
-      # <repo>:<stable sha> tag, by digest) is this release's too — its runtime is
-      # only a seed the updater moves on. `node image` then only tags it. Anything
-      # unreadable ⇒ no reuse: the build after the release, as before.
-      - name: the node image to reuse
-        id: reuse
-        continue-on-error: true
-        env:
-          TRAIN_SHA: ${{ needs.board.outputs.train_sha }}
-          STABLE_SHA: ${{ needs.board.outputs.stable_sha }}
-        run: |
-          set -u
-          key=$(bash bin/fleet-node-image-key.sh . "$TRAIN_SHA") || exit 0
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-          was=''; [ -z "$STABLE_SHA" ] || was=$(bash bin/fleet-node-image-key.sh . "$STABLE_SHA" 2>/dev/null)
-          if [ "$was" != "$key" ]; then
-            echo "### 节点镜像：键 \`${key:0:12}\` ≠ stable \`${STABLE_SHA:0:7}\` 的 \`${was:0:12}\` — 发布后重新构建" >> "$GITHUB_STEP_SUMMARY"; exit 0
-          fi
-          # stable's image: the tag its train pushed (built, or itself reused), by digest
-          dg=$(docker buildx imagetools inspect "$REPO:$STABLE_SHA" --format '{{json .Manifest}}' 2>/dev/null | jq -r '.digest // ""') || dg=''
-          case "$dg" in (sha256:*) ;; (*) echo "### 节点镜像：仓库里没有 stable \`${STABLE_SHA:0:7}\` 的镜像 — 发布后重新构建" >> "$GITHUB_STEP_SUMMARY"; exit 0 ;; esac
-          img="$REPO@$dg"
-          echo "reuse=${img#"$REPO"@}" >> "$GITHUB_OUTPUT"
-          echo "### 节点镜像：键与 stable \`${STABLE_SHA:0:7}\` 相同，复用 \`${img#"$REPO"@}\`（发布后只打 tag）" >> "$GITHUB_STEP_SUMMARY"
-
-  node-image:
-    # The managed node image of the release this train just shipped (issue
-    # #3855): built in the Shenzhen cluster on the fleet-ack runner set (ARC,
-    # deploy/k8s/runners/) by its buildkitd, native amd64, pushed over ACR's VPC
-    # endpoint as <repo>:<TRAIN_SHA> — the image a person deploys by its digest.
-    # Red here is the image's alone: stable has already moved.
-    # node tools found stable's image reusable (issue #4818: the same image key)
-    # ⇒ no build: on GitHub's runner, that digest is tagged <repo>:<TRAIN_SHA> —
-    # seconds after the release instead of minutes.
-    # 20 minutes (45 before BREAK-IT train-hub-slow): a real build is ~2.5
-    # minutes, train-build.sh gives up on its hubs within 12 (FLEET_TRAIN_FETCH_SECS),
-    # and this job holds the one `release-train` lane — the next train waits
-    # behind it, so a hang must end soon, not when a slow hub finally finishes.
-    name: node image
-    needs: [board, release, node-tools]
-    if: >-
-      always() && needs.release.outputs.moved == 'true' &&
-      needs.node-tools.result == 'success'
-    runs-on: ${{ needs.node-tools.outputs.reuse != '' && 'ubuntu-24.04' || 'fleet-ack' }}
-    timeout-minutes: 20
-    environment: node-image
-    permissions:
-      contents: read
-      id-token: write
-      statuses: write   # the `node image` status (issue #4180)
-    env:
-      TRAIN_SHA: ${{ needs.board.outputs.train_sha }}
-      HUB_URLS: ${{ vars.HUB_URLS }}   # the hub's public addresses (hub-deploy's): train-build.sh's fallbacks
-      REPO: ${{ vars.NODE_IMAGE_REPO }}
-      BUILD_REPO: ${{ vars.NODE_IMAGE_BUILD_REPO || vars.NODE_IMAGE_REPO }}
-      TOOLS_DIGEST: ${{ needs.node-tools.outputs.digest }}
-      BASE_DIGEST: ${{ needs.node-tools.outputs.base }}
-      REUSE: ${{ needs.node-tools.outputs.reuse }}
-    steps:
-      # The cluster's git mirror first (vars.FLEET_TRAIN_GIT_MIRROR, issue #4109):
-      # github.com from Shenzhen now and then does not connect at all (run
-      # 38484652776: 130 s to a refused 443, then no HEAD). TRAIN_SHA is
-      # origin/master's head when the train boarded, so the mirror's master holds
-      # it once it has caught up (it fetches GitHub every 5 s).
-      - name: Fetch the commit from the cluster's git mirror
-        id: mirror
-        if: vars.FLEET_TRAIN_GIT_MIRROR != '' && needs.node-tools.outputs.reuse == ''
-        continue-on-error: true
-        env:
-          MIRROR: ${{ vars.FLEET_TRAIN_GIT_MIRROR }}
-        run: |
-          set -u
-          t0=$(date +%s)
-          git init -q . && git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" || exit 1
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            if timeout 60 git fetch -q --no-tags "$MIRROR" '+refs/heads/master:refs/remotes/origin/master' \
-               && git cat-file -e "$TRAIN_SHA^{commit}" 2>/dev/null; then
-              git checkout -q --detach "$TRAIN_SHA" || break
-              echo "ok=true" >> "$GITHUB_OUTPUT"
-              echo "fetched ${TRAIN_SHA:0:7} from the cluster mirror in $(( $(date +%s) - t0 ))s (try $i)"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "::warning::the cluster mirror ($MIRROR) has no ${TRAIN_SHA:0:7} after $(( $(date +%s) - t0 ))s — checking out from GitHub"
-          rm -rf .git
-          exit 1
-      # else GitHub: a sparse, shallow checkout, tried twice, each bounded
-      - uses: actions/checkout@v4
-        id: co
-        if: steps.mirror.outputs.ok != 'true'
-        continue-on-error: true
-        timeout-minutes: 5
-        with:
-          ref: ${{ needs.board.outputs.train_sha }}
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /extras/managed-node/
-            /conf/release-keys/
-            /bin/fleet-release-verify.py
-            /.github/actions/hub-acr/
-            /.github/actions/hub-kubeconfig/
-      - if: steps.mirror.outputs.ok != 'true' && steps.co.outcome == 'failure'
-        uses: actions/checkout@v4
-        timeout-minutes: 5
-        with:
-          ref: ${{ needs.board.outputs.train_sha }}
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /extras/managed-node/
-            /conf/release-keys/
-            /bin/fleet-release-verify.py
-            /.github/actions/hub-acr/
-            /.github/actions/hub-kubeconfig/
-      - uses: ./.github/actions/hub-acr
-        with:
-          role: gha-claudefleet-node-image
-      # The hubs, asked in order (BREAK-IT train-hub-slow): the hub's in-cluster
-      # Service while it runs in this cluster (vars.HUB_INTERNAL_URL, e.g.
-      # http://<service>.<namespace>.svc.cluster.local — not with
-      # FLEET_HUB_TARGET=aws-k3s, whose hub is not here), the hub this train
-      # released to (FLEET_HUB_URL), then every public name (HUB_URLS). The
-      # transport is untrusted either way: train-build.sh and ccquota verify the
-      # manifest against the pinned root and each artifact by its signed sha256,
-      # whichever hub carried it. Each download is bounded and says its rate; a
-      # hub too slow or down is passed over, and all of them failing is red in
-      # ≤ 12 minutes with an ::error:: naming each hub and its rate.
-      - name: build and push (train-build.sh)
-        id: build
-        if: needs.node-tools.outputs.reuse == ''
-        env:
-          HUB_INTERNAL_URL: ${{ vars.FLEET_HUB_TARGET != 'aws-k3s' && vars.HUB_INTERNAL_URL || '' }}
-        run: bash extras/managed-node/train-build.sh "$HUB_INTERNAL_URL $FLEET_HUB_URL $HUB_URLS" "$TRAIN_SHA" "$BUILD_REPO" "$BUILD_REPO@$TOOLS_DIGEST" "$BUILD_REPO@$BASE_DIGEST"
-      - uses: docker/setup-buildx-action@v3
-        if: needs.node-tools.outputs.reuse != ''
-      # the same image key as stable's: stable's image, tagged for this release
-      - name: tag stable's image (same key)
-        id: tag
-        if: needs.node-tools.outputs.reuse != ''
-        run: |
-          set -euo pipefail
-          for try in 1 2 3; do
-            docker buildx imagetools create -t "$REPO:$TRAIN_SHA" "$REPO@$REUSE" && break
-            [ "$try" -lt 3 ] || { echo "::error::cannot tag $REPO@$REUSE as $REPO:$TRAIN_SHA"; exit 1; }
-            sleep $((try * 10))
-          done
-          echo "digest=$REUSE" >> "$GITHUB_OUTPUT"
-          echo "tagged $REPO:$TRAIN_SHA → $REUSE (key ${{ needs.node-tools.outputs.key }})"
-      - name: summary
-        env:
-          DIGEST: ${{ steps.build.outputs.digest || steps.tag.outputs.digest }}
-        run: |
-          {
-            echo "### 节点镜像 \`${TRAIN_SHA:0:7}\`$([ -z "$REUSE" ] || echo '（与 stable 同键，复用、只打 tag）')"
-            echo '```'
-            echo "$REPO:$TRAIN_SHA"
-            echo "$REPO@$DIGEST"
-            echo '```'
-            echo "部署按 digest 引用（render.py --image $REPO@$DIGEST）。"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  node-image-ecr:
-    # The same node image in ECR (task APVZ): people's pods on the AWS k3s box
-    # pull from ECR, never from Shenzhen's ACR, and until this job their template
-    # stayed on the image copied by hand at the box's set-up (2026-10-25) — every
-    # pod made there since ran a week-old runtime. On GitHub's runner (outside CN):
-    # ACR read with the node-image role, ECR push with tokenman-node-image (that
-    # repository only, this environment only). By digest, amd64 only.
-    name: node image · AWS
-    needs: [board, node-image]
-    if: >-
-      always() && needs.node-image.result == 'success' &&
-      vars.FLEET_HUB_TARGET == 'aws-k3s' && vars.NODE_IMAGE_REPO_AWS != '' && vars.AWS_NODE_IMAGE_ROLE_ARN != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    environment: node-image
-    permissions:
-      contents: read
-      id-token: write
-    outputs:
-      image: ${{ steps.copy.outputs.image }}
-    env:
-      TRAIN_SHA: ${{ needs.board.outputs.train_sha }}
-      REPO: ${{ vars.NODE_IMAGE_REPO }}
-      ECR_REPO: ${{ vars.NODE_IMAGE_REPO_AWS }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.board.outputs.train_sha }}
-      - uses: ./.github/actions/hub-acr
-        with:
-          role: gha-claudefleet-node-image
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_NODE_IMAGE_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION || 'us-west-2' }}
-      - uses: aws-actions/amazon-ecr-login@v2
-      - uses: docker/setup-buildx-action@v3
-      - name: copy <acr>:<TRAIN_SHA> into ECR
-        id: copy
-        run: |
-          set -euo pipefail
-          src=$(docker buildx imagetools inspect "$REPO:$TRAIN_SHA" --format '{{json .Manifest}}' | jq -r '.digest // ""')
-          [[ "$src" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no node image $REPO:$TRAIN_SHA"; exit 1; }
-          for try in 1 2 3; do
-            docker buildx imagetools create --platform linux/amd64 -t "$ECR_REPO:$TRAIN_SHA" "$REPO@$src" && break
-            [ "$try" -lt 3 ] || { echo "::error::cannot copy $REPO@$src into $ECR_REPO"; exit 1; }
-            sleep $((try * 15))
-          done
-          dg=$(docker buildx imagetools inspect "$ECR_REPO:$TRAIN_SHA" --format '{{json .Manifest}}' | jq -r '.digest // ""')
-          [[ "$dg" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::ECR names no digest for $ECR_REPO:$TRAIN_SHA"; exit 1; }
-          echo "image=$ECR_REPO@$dg" >> "$GITHUB_OUTPUT"
-          echo "### 节点镜像 · AWS \`${TRAIN_SHA:0:7}\`"$'\n'"\`$ECR_REPO@$dg\`（自 \`$REPO@$src\`）" >> "$GITHUB_STEP_SUMMARY"
-
-  node-image-aws:
-    # …and the AWS box's provisioner template onto it (task APVZ): new pods start
-    # on this release, and the hub's pod rolls (fleet.user_pod_roll) move the old
-    # ones, a batch at a time (fleet_user_pod_roll.go). Through SSM like the hub's
-    # release (bin/fleet-hub-aws-deploy.sh node-image); a failed apply puts the old
-    # template image back. Red here is the pods' alone: stable has already moved.
-    name: node image · AWS template
-    needs: [node-image-ecr]
-    if: always() && needs.node-image-ecr.result == 'success' && needs.node-image-ecr.outputs.image != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    environment: prod
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      AWS_REGION: ${{ vars.AWS_REGION || 'us-west-2' }}
-      AWS_BOX_INSTANCE_ID: ${{ vars.AWS_BOX_INSTANCE_ID }}
-      AWS_BOX_TAG: ${{ vars.AWS_BOX_TAG || 'tokenman-core' }}
-      AWS_BOX_REPO_DIR: ${{ vars.AWS_BOX_REPO_DIR || '/home/ubuntu/src' }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN || secrets.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ env.AWS_REGION }}
-      - name: the template onto the new image
-        env:
-          IMAGE: ${{ needs.node-image-ecr.outputs.image }}
-        run: bin/fleet-hub-aws-deploy.sh node-image "$IMAGE"
