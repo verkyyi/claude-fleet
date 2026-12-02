@@ -294,7 +294,7 @@ func (s *Server) peerLoginLink(host, login, cap string) (store.NodeConn, bool) {
 	if len(peers) == 0 {
 		return store.NodeConn{}, false
 	}
-	nodes, err := s.Store.Nodes()
+	nodes, err := s.Store.NodesOf(host, login)
 	if err != nil {
 		log.Printf("fleet: read nodes for a login relay: %v", err)
 		return store.NodeConn{}, false
@@ -355,7 +355,7 @@ func (s *Server) chatLinkUp(r *http.Request, host, login string) (up, offline bo
 
 // chatLinkLately: the login's link was up within chatLinkRecent.
 func (s *Server) chatLinkLately(host, login string, now time.Time) bool {
-	nodes, err := s.Store.Nodes()
+	nodes, err := s.Store.NodesOf(host, login)
 	if err != nil {
 		return false
 	}

@@ -333,12 +333,34 @@ func (s *Store) NodeHeartbeat(endpointID, hostname, osUser, machineID string, pr
 // Nodes lists the roster, by hostname then login. Lost nodes are listed too:
 // a lost node is reported as lost, never dropped and never read as idle.
 func (s *Store) Nodes() ([]Node, error) {
+	return s.nodesWhere(``)
+}
+
+// Node is one endpoint's roster row — Nodes' row for it, by its key — nil
+// when it never connected (or is retired). A caller that wants one node reads
+// one row (claude-fleet#5749): the whole roster carries every node's status
+// document, and was read once per request on a node's own routes.
+func (s *Store) Node(endpointID string) (*Node, error) {
+	rows, err := s.nodesWhere(` AND endpoint_id = ?`, endpointID)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
+}
+
+// NodesOf is Nodes' rows for one login on one machine (exact names), in
+// Nodes' order.
+func (s *Store) NodesOf(hostname, osUser string) ([]Node, error) {
+	return s.nodesWhere(` AND hostname = ? AND os_user = ?`, hostname, osUser)
+}
+
+func (s *Store) nodesWhere(and string, args ...any) ([]Node, error) {
 	rows, err := s.read.Query(`
 		SELECT endpoint_id, hostname, os_user, machine_id, proto, heartbeat_ms,
 		       agent_version, connected_at, last_heartbeat, status_json
 		  FROM nodes WHERE NOT EXISTS
-		  (SELECT 1 FROM endpoints e WHERE e.endpoint_id = nodes.endpoint_id AND e.retired_at IS NOT NULL)
-		 ORDER BY hostname, os_user, endpoint_id`)
+		  (SELECT 1 FROM endpoints e WHERE e.endpoint_id = nodes.endpoint_id AND e.retired_at IS NOT NULL)`+and+`
+		 ORDER BY hostname, os_user, endpoint_id`, args...)
 	if err != nil {
 		return nil, err
 	}

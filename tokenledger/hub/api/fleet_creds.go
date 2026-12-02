@@ -192,16 +192,12 @@ func (s *Server) vaultOff(w http.ResponseWriter) bool {
 // disagrees with its enrollment moves no lease, pass or ticket.
 func (s *Server) nodeIdentity(ep *store.Endpoint) (hostname, osUser string) {
 	hostname, osUser = ep.Hostname, ep.OSUser
-	if nodes, err := s.Store.Nodes(); err == nil {
-		for _, n := range nodes {
-			if n.EndpointID == ep.ID {
-				if n.Hostname != "" {
-					hostname = n.Hostname
-				}
-				if n.OSUser != "" {
-					osUser = n.OSUser
-				}
-			}
+	if n, err := s.Store.Node(ep.ID); err == nil && n != nil {
+		if n.Hostname != "" {
+			hostname = n.Hostname
+		}
+		if n.OSUser != "" {
+			osUser = n.OSUser
 		}
 	}
 	id := s.nodeSelfFrom(ep, hostname, osUser)

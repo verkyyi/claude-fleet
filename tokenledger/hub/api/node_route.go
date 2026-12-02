@@ -500,7 +500,7 @@ func (s *Server) homeReconnecting(host, login string) bool {
 	if len(stale) == 0 {
 		return false
 	}
-	nodes, err := s.Store.Nodes()
+	nodes, err := s.Store.NodesOf(host, login)
 	if err != nil {
 		return false
 	}

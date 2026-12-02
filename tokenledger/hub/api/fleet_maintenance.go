@@ -269,14 +269,9 @@ func (s *Server) handleNodeMaintenance(w http.ResponseWriter, r *http.Request) {
 
 // nodeRow is one endpoint's roster row, nil when it never connected.
 func (s *Server) nodeRow(endpointID string) *store.Node {
-	rows, err := s.Store.Nodes()
+	n, err := s.Store.Node(endpointID)
 	if err != nil {
 		return nil
 	}
-	for i := range rows {
-		if rows[i].EndpointID == endpointID {
-			return &rows[i]
-		}
-	}
-	return nil
+	return n
 }
