@@ -9,6 +9,7 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/schedule"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -90,6 +91,9 @@ func TestScheduleNoticeNeverUsesToolTranscript(t *testing.T) {
 	raw, _ := json.Marshal(msg)
 	if bytes.Contains(raw, []byte("private prompt")) || !bytes.Contains(raw, []byte("final conclusion")) {
 		t.Fatal(string(raw))
+	}
+	if !strings.Contains(msg.Text+msg.Body+msg.Subject, "已完成") || strings.Contains(msg.Text+msg.Body, "succeeded") {
+		t.Fatalf("a Chinese notice says the run's state in Chinese: %s", raw)
 	}
 }
 func TestScheduleCreateRejectsAdministrativeFields(t *testing.T) {

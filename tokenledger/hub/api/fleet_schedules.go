@@ -153,6 +153,11 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 					if n.Channel != "" {
 						d["wechat_channel"] = n.Channel
 					}
+					if n.State == "sent" && n.Channel == viaMail {
+						// sent, but not on WeChat: say so, or an agent reading
+						// "wechat: sent" tells the person to look in WeChat
+						d["wechat"] = "sent_by_email"
+					}
 				}
 				if n, _ := s.Store.Notice("np-schedule-" + runs[i].ID); n != nil && d["livepage"] == nil {
 					d["livepage"] = n.State

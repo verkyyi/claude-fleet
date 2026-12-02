@@ -149,7 +149,7 @@ func sessionToolSpecs() []toolSpec {
 		{
 			Name:        "schedule_get",
 			Title:       "One scheduled task and its runs",
-			Description: "One scheduled task by id: its definition (with the revision schedule_update needs) and its recent runs, each with its state, its session and how its result was delivered (wechat · livepage)." + scheduleCaveat,
+			Description: "One scheduled task by id: its definition (with the revision schedule_update needs) and its recent runs, each with its state, its session and how its result was delivered: delivery.wechat sent (on WeChat, delivery.wechat_channel says which road) · sent_by_email (WeChat could not be reached; it went by mail) · pending · undelivered; delivery.livepage likewise." + scheduleCaveat,
 			InputSchema: obj(map[string]any{"id": scheduleIDProp}, "id"),
 		},
 		{
