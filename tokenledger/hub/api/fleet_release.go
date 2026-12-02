@@ -106,8 +106,9 @@ type ReleaseStore struct {
 	building  map[string]*releaseBuild
 	pending   map[string]release.Seal // sha → the seal promote wants its build to carry
 	promoteMu sync.Mutex
-	whole     map[string]bool      // build dirs found carrying every pin (heal)
-	healTried map[string]time.Time // sha → last heal look
+	whole     map[string]bool       // build dirs found carrying every pin (heal)
+	uploaded  map[string]distUpload // sha → the train's ccquota a publish handed over (fleet_publish.go)
+	healTried map[string]time.Time  // sha → last heal look
 	pubMu     sync.Mutex
 	pubAt     time.Time // when PublishedStable last read the disk
 	pubSHA    string
@@ -251,13 +252,15 @@ func (rs *ReleaseStore) srcFor(all map[string][]byte) string {
 }
 
 // distSrcCheck: may a release whose commit's node source digests to src carry
-// arts' ccquota binaries? Only when they were built from that very source
-// (claude-fleet#2930): a release used to take whatever ccquota the hub image
-// had, so a new runtime went out with an old ccquota — and a release is built
-// once, never again. Refused like a missing pin, the next request after the
-// image catches up builds it whole. No ccquota in arts, or a commit with no Go
-// source (src ""), is nothing to check.
-func (rs *ReleaseStore) distSrcCheck(src string, arts map[string]string) error {
+// arts' ccquota binaries, built from distSrc? Only when they were built from
+// that very source (claude-fleet#2930): a release used to take whatever ccquota
+// the hub image had, so a new runtime went out with an old ccquota — and a
+// release is built once, never again. Refused like a missing pin, the next
+// request after the image catches up builds it whole. No ccquota in arts, or a
+// commit with no Go source (src ""), is nothing to check. distSrc is the
+// image's (rs.DistSrc) unless the train uploaded its own build — then the
+// commit's own, each binary checked (distUploadCheck).
+func (rs *ReleaseStore) distSrcCheck(src string, arts map[string]string, distSrc string) error {
 	if src == "" {
 		return nil
 	}
@@ -268,12 +271,30 @@ func (rs *ReleaseStore) distSrcCheck(src string, arts map[string]string) error {
 		}
 	}
 	switch {
-	case !carries || rs.DistSrc == src:
+	case !carries || distSrc == src:
 		return nil
-	case rs.DistSrc == "":
-		return fmt.Errorf("the hub's ccquota binaries name no Go source (an image built without the Dockerfile's src stamp) — cannot vouch they are this commit's (Go source %s); redeploy the hub image", src[:12])
+	case distSrc == "":
+		return fmt.Errorf("the hub's ccquota binaries name no Go source (an image built without the Dockerfile's src stamp) — cannot vouch they are this commit's (Go source %s); redeploy the hub image, or publish with the train's own build (fleet-release-publish.sh --dist)", src[:12])
 	}
-	return fmt.Errorf("the hub's ccquota binaries were built from Go source %s, this commit's node source (tokenledger/shared + agent) is %s — redeploy the hub image from this commit (or a later one with the same node source) first", rs.DistSrc[:min(12, len(rs.DistSrc))], src[:12])
+	return fmt.Errorf("the hub's ccquota binaries were built from Go source %s, this commit's node source (tokenledger/shared + agent) is %s — publish with the train's own build of this commit (fleet-release-publish.sh --dist), or redeploy the hub image from this commit (or a later one with the same node source) first", distSrc[:min(12, len(distSrc))], src[:12])
+}
+
+// withDist is arts with every ccquota-* replaced by the upload's: a release
+// carries one ccquota set, never the image's mixed with the train's.
+func withDist(arts, dist map[string]string) map[string]string {
+	if len(dist) == 0 {
+		return arts
+	}
+	out := make(map[string]string, len(arts)+len(dist))
+	for n, p := range arts {
+		if !distArtifactRe.MatchString(n) {
+			out[n] = p
+		}
+	}
+	for n, p := range dist {
+		out[n] = p
+	}
+	return out
 }
 
 // Ensure builds <sha> unless it is on disk; concurrent callers share one build.
@@ -361,20 +382,28 @@ func (rs *ReleaseStore) build(ctx context.Context, sha string, all map[string][]
 	if err != nil {
 		return err
 	}
-	arts := rs.buildArtifacts(rebuilt)
+	// the train's own ccquota, when a publish handed one over (an upload is
+	// only ever for a build from the publish's files, never a heal)
+	var up distUpload
+	if rebuilt == "" {
+		rs.mu.Lock()
+		up = rs.uploaded[sha]
+		rs.mu.Unlock()
+	}
+	arts := withDist(rs.buildArtifacts(rebuilt), up.arts)
 	missing, err := rs.missingPinned(files, arts)
 	if err != nil {
 		return err
 	}
 	if len(missing) > 0 && len(rs.fillPinned(ctx, missing)) < len(missing) {
 		// the hub fetched some (claude-fleet#2631): read the dir again
-		arts = rs.buildArtifacts(rebuilt)
+		arts = withDist(rs.buildArtifacts(rebuilt), up.arts)
 		if missing, err = rs.missingPinned(files, arts); err != nil {
 			return err
 		}
 	}
 	if rebuilt == "" {
-		if err := rs.distSrcCheck(seal.Src, arts); err != nil {
+		if err := rs.distSrcCheck(seal.Src, arts, up.srcOr(rs.DistSrc)); err != nil {
 			return err
 		}
 	}
@@ -868,10 +897,12 @@ func (s *Server) handleRelease(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		// ccquota_src: the Go source the ccquota-* were built from — fleet-stable.sh
-		// move holds the target commit to it (claude-fleet#2930)
+		// ccquota_src: the Go source the image's ccquota-* were built from —
+		// fleet-stable.sh move holds the target commit to it (claude-fleet#2930)
+		// unless dist_upload: this hub takes the train's own build with a
+		// publish (fleet_publish.go), held to the commit there
 		_ = json.NewEncoder(w).Encode(map[string]any{"artifacts": names, "platforms": rs.platforms(),
-			"fetchable": rs.fetchable(r.Context(), have, want), "ccquota_src": rs.DistSrc})
+			"fetchable": rs.fetchable(r.Context(), have, want), "ccquota_src": rs.DistSrc, "dist_upload": true})
 		return
 	}
 	sha, sub, _ := strings.Cut(rest, "/")

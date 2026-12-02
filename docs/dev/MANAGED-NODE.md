@@ -262,6 +262,7 @@ root 的钥匙串不是任何账号的，机器模式下不读。
 `tokenledger/`（hub 镜像编的全部）是另一个摘要（`release.ImageSourceDigest` / `fleet-src-digest.py --image`），列车靠它
 决定要不要重部署入口，入口与第 8 道门都不拿它比 ccquota。入口建发布版时按该提交
 算同一摘要：不等就不建（发布 422 `ccquota:`，等入口镜像重新部署），等了就签进清单的 `ccquota_src`；补建沿用原包的 ccquota。
+**发布也可以自带 ccquota**（BREAK-IT `release-ccquota-from-train`）：发布请求每带一个 `dist` 部分（文件名 `ccquota-<os>-<arch>`）——列车从该提交的节点源编的那一套——入口就逐个核对二进制里盖的是不是该提交的节点源摘要（不是 ⇒ 422 `ccquota:` 点名那个文件，什么都不留），核对过的这一套**整套替换**镜像的 dist 建发布版（缺的平台不从镜像补），清单照签 `ccquota_src`；`/v1/fleet/release/artifacts` 报 `dist_upload: true` 表示入口收这种上传，`/v1/node/dist/<平台>` 先给入口手上 stable 发布版（金丝雀压着时是放给大家的那一版）里的 ccquota，没有才给镜像的。不带 `dist` ⇒ 镜像的 dist 与上面的 422，照旧（`# compat-1v: 下一批删`）。
 所以 **节点源改了的提交要先重新部署入口镜像，stable 才挪得过去**：`fleet-stable.sh move` 第 8 道门先比入口
 `/v1/fleet/release/artifacts` 的 `ccquota_src` 与目标提交的摘要（`ccquota:`；入口不报 `ccquota_src` 时退回 #2927 按 `/version` 查提交的那条）。机器上 `fleet doctor --machine` 的 `ccquota`
 行：清单记了源、二进制的 `src` 不是它 → FAIL（整机退回）；旧发布版没记源、构建提交又不是 runtime → WARN。

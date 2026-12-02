@@ -137,7 +137,9 @@ func (rs *ReleaseStore) revokedDoc() *release.Doc {
 
 // stage builds sha unsigned for signer: the publish's first half in a
 // train-signed store. promoteMu is held by the caller.
-func (rs *ReleaseStore) stage(sha string, all map[string][]byte, signer ed25519.PublicKey) (map[string]any, error) {
+// arts is what the release carries (the hub's, with the train's ccquota when
+// the publish brought one).
+func (rs *ReleaseStore) stage(sha string, all map[string][]byte, signer ed25519.PublicKey, arts map[string]string) (map[string]any, error) {
 	chain, rev, err := releaseKeys(all)
 	if err != nil {
 		return nil, publishErr(http.StatusBadRequest, "%v", err)
@@ -166,7 +168,7 @@ func (rs *ReleaseStore) stage(sha string, all map[string][]byte, signer ed25519.
 	}
 	now := time.Now()
 	bid := newBuildID(now)
-	m, err := release.BuildSealed(filepath.Join(shaDir, bid), rs.Repo, sha, files, rs.artifacts(), nil, now, seal)
+	m, err := release.BuildSealed(filepath.Join(shaDir, bid), rs.Repo, sha, files, arts, nil, now, seal)
 	if err != nil {
 		_ = os.RemoveAll(filepath.Join(shaDir, bid))
 		return nil, err
