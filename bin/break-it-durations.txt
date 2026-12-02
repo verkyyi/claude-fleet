@@ -245,6 +245,7 @@
 0.1 github-signin-unreachable
 5.4 go-install-replace
 0.6 go-shard-drops-test
+2.1 go-shard-parts-short
 0.5 guide-admission-room
 3.8 guide-killed-midopen
 0.1 guide-region-refused

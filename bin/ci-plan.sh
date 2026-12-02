@@ -315,33 +315,38 @@ go_narrow() {
   GO_PKGNOTE='packages: narrowed by go list -test'
 }
 
-# api_shards <table> → how many shards hub/api's tests take on that leg: its
-# recorded seconds ÷ GO_SHARD_SECS (240 — four minutes a shard), 1..GO_SHARD_MAX
-# (8, the runners' headroom), 3 (the old fixed count) with no row (issue #4817)
-api_shards() {
-  bash "$bin/go-test-shard.sh" count --table "$root/tokenledger/$1" --pkg hub/api \
-    --per "${GO_SHARD_SECS:-240}" --max "${GO_SHARD_MAX:-8}" --default 3 2>/dev/null || echo 3
+# pkg_shards <table> <pkg> <default> → how many shards a dealt package's tests take
+# on that leg: its recorded seconds ÷ GO_SHARD_SECS (150 — a shard's tests in 2½
+# minutes, so the job with its ~1½ minutes of setup, the -race compile and the
+# cache save ends inside four), 1..GO_SHARD_MAX (12), <default> with no row
+# (issue #4817; hub/store dealt too and the budget cut from 240, as the api parts
+# ran 7–10 minutes off a table a third short of what they took)
+pkg_shards() {
+  bash "$bin/go-test-shard.sh" count --table "$root/tokenledger/$1" --pkg "$2" \
+    --per "${GO_SHARD_SECS:-150}" --max "${GO_SHARD_MAX:-12}" --default "$3" 2>/dev/null || echo "$3"
 }
 
-# api_parts <n> → `"api-1", …, "api-<n>",`
-api_parts() {
+# dealt_parts <name> <n> → `"<name>-1", …, "<name>-<n>",` — every K of 1..n, as the
+# deal in tokenledger.yml partitions the package over exactly these n parts
+dealt_parts() {
   local i=1 out=''
-  while [ "$i" -le "$1" ]; do out="$out \"api-$i\","; i=$((i + 1)); done
+  while [ "$i" -le "$2" ]; do out="$out \"$1-$i\","; i=$((i + 1)); done
   printf '%s' "$out"
 }
 
 # go_outputs — the matrices tokenledger.yml takes
 go_outputs() {
-  local k parts='' pg='' build='' pk ap=0 st=0 rest=0 sr=0 an pn
-  an=$(api_shards test-durations.txt) pn=$(api_shards test-durations-pg.txt)
+  local k parts='' pg='' build='' pk ap=0 st=0 rest=0 sr=0 an pn sn psn
+  an=$(pkg_shards test-durations.txt hub/api 3) pn=$(pkg_shards test-durations-pg.txt hub/api 3)
+  sn=$(pkg_shards test-durations.txt hub/store 1) psn=$(pkg_shards test-durations-pg.txt hub/store 1)
   case " $GO_SELECTED " in *" hub "*)
     if [ "$GO_PKGS_hub" = ./... ]; then ap=1 st=1 rest=1 sr=1
     else
       for pk in $GO_PKGS_hub; do
         case "$pk" in
           "$MODPFX/hub/api") ap=1 ;;
-          # hub/store is its own -race part (claude-fleet#4817): ~300s alone, it
-          # was the `rest` part's long pole
+          # hub/store is its own -race parts (claude-fleet#4817): ~300s alone, it
+          # was the `rest` part's long pole; dealt into store-K like hub/api
           "$MODPFX/hub/store"|"$MODPFX/hub/store/"*) st=1 sr=1 ;;
           "$MODPFX/hub/leader"|"$MODPFX/hub/leader/"*) st=1 rest=1 ;;
           *) rest=1 ;;
@@ -350,9 +355,9 @@ go_outputs() {
     fi
     build="$build hub"
     [ "$rest" = 1 ] && parts="$parts \"rest\","
-    [ "$sr" = 1 ] && parts="$parts \"store\","
-    [ "$ap" = 1 ] && { parts="$parts$(api_parts "$an")"; pg="$pg$(api_parts "$pn")"; }
-    [ "$st" = 1 ] && pg="\"store\",$pg" ;;
+    [ "$sr" = 1 ] && parts="$parts$(dealt_parts store "$sn")"
+    [ "$ap" = 1 ] && { parts="$parts$(dealt_parts api "$an")"; pg="$pg$(dealt_parts api "$pn")"; }
+    [ "$st" = 1 ] && pg="$(dealt_parts store "$psn")$pg" ;;
   esac
   for k in shared agent e2e; do
     case " $GO_SELECTED " in *" $k "*) parts="$parts \"$k\"," ;; esac
@@ -366,6 +371,8 @@ go_outputs() {
   printf 'go_modules=%s\n' "$GO_SELECTED"
   printf 'go_api_shards=%s\n' "$an"
   printf 'go_pg_api_shards=%s\n' "$pn"
+  printf 'go_store_shards=%s\n' "$sn"
+  printf 'go_pg_store_shards=%s\n' "$psn"
   for k in shared agent hub e2e; do eval "printf 'go_pkgs_%s=%s\n' \"$k\" \"\$GO_PKGS_$k\""; done
 }
 
