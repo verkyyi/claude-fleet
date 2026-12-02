@@ -92,7 +92,7 @@
   "p3_btn": "Buy a top-up",
   "pn_token": "<b>What counts as a token:</b> input + output + cache writes; cache reads are not counted.",
   "pn_out": "<b>When the allowance runs out:</b> scheduled tasks pause, with no automatic charge; they resume after a top-up or at the monthly reset.",
-  "pn_pay": "<b>Payment:</b> WeChat Pay. Click Get to sign in first; how to subscribe is explained in the console.",
+  "pn_pay": "<b>Payment:</b> WeChat Pay. Click Get, sign in, and order under Me · Plan in the console; tokens arrive as soon as you pay. Need an invoice? Contact support.",
   "q_h": "FAQ",
   "q1_q": "What counts as a token?",
   "q1_a": "A token is the unit a model reads and writes text in. {brand} counts input + output + cache writes; cache reads are not counted. A daily AI industry brief uses about 100K tokens, so the trial's 1M covers about 7 to 10, and the base plan's 4M a month about 40.",

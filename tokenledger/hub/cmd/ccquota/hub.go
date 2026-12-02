@@ -971,6 +971,7 @@ func runHub(args []string) error {
 		WeChat:              wx,
 		Email:               mailIn,
 		ReviewLogin:         reviewLoginFromEnv(os.Getenv),
+		WxPay:               wxPayFromEnv(os.Getenv),
 		WxGW:                wxGatewayFromEnv(os.Getenv),
 		LivePage:            livePagePartnerFromEnv(os.Getenv),
 		SessionSecret:       os.Getenv("CCQUOTA_SESSION_SECRET"),
@@ -1826,6 +1827,25 @@ func recordFilePlanPrices(st *store.Store, plans []model.SubscriptionPlan, file 
 		log.Printf("pricing: recorded %d subscription plan price(s) from %s", recorded, file)
 	}
 	return nil
+}
+
+// wxPayFromEnv wires Tokenman's 收银 (CCQUOTA_WXPAY_*): MODE on | probe |
+// off (unset); probe sells only to CCQUOTA_WXPAY_PROBE_PEOPLE, at 1 fen. A
+// mode with a missing or bad credential logs why and stays off.
+func wxPayFromEnv(getenv func(string) string) *api.WxPay {
+	p, err := api.NewWxPay(api.WxPayConfig{Mode: getenv("CCQUOTA_WXPAY_MODE"), MchID: getenv("CCQUOTA_WXPAY_MCHID"),
+		AppID: getenv("CCQUOTA_WXPAY_APPID"), SerialNo: getenv("CCQUOTA_WXPAY_SERIAL_NO"), KeyPEM: getenv("CCQUOTA_WXPAY_KEY_PEM"),
+		APIv3Key: getenv("CCQUOTA_WXPAY_APIV3_KEY"), PlatformKeyPEM: getenv("CCQUOTA_WXPAY_PLATFORM_KEY_PEM"),
+		PlatformKeyID: getenv("CCQUOTA_WXPAY_PLATFORM_KEY_ID"), NotifyURL: getenv("CCQUOTA_WXPAY_NOTIFY_URL"),
+		ProbePeople: getenv("CCQUOTA_WXPAY_PROBE_PEOPLE")})
+	if err != nil {
+		log.Printf("tokenman pay: off: %v", err)
+		return nil
+	}
+	if p != nil {
+		log.Printf("tokenman pay: on (merchant %s, probe=%v)", p.MchID, p.Probe)
+	}
+	return p
 }
 
 // reviewLoginFromEnv wires the platform reviewers' account

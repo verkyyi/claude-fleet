@@ -83,6 +83,9 @@ export const TrialBar: FC<{ trial: Trial | null; onAsked: (t: Trial) => void }> 
         {trialParts(trial).map((p) => <span key={p}> · {p}</span>)}
         {over ? <span className="block sm:inline"> <span className="hidden sm:inline">— </span>{trialWhy(trial)}</span> : null}
       </span>
+      {over || soon ? (
+        <Link to="/me/plan" className="shrink-0 font-semibold underline underline-offset-2">{tr("开通套餐", "Get a plan")}</Link>
+      ) : null}
       {trial.upgrade_asked ? (
         <span className="shrink-0 opacity-90">{tr("已申请转正", "Asked to become a member")}</span>
       ) : over || soon ? (

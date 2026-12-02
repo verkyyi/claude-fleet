@@ -463,7 +463,7 @@ func (s *Server) wxTemplate(kind string) string {
 	switch kind {
 	case store.NotifyKindNewReq, store.NotifyKindUpgrade, store.NotifyKindQRBurst, store.NotifyKindPoolReauth, store.NotifyKindPoolBack:
 		return s.WxGW.TplNewReq
-	case store.NotifyKindNotice, store.NotifyKindTrialPurge, "schedule_result":
+	case store.NotifyKindNotice, store.NotifyKindTrialPurge, "schedule_result", tmNoticeKind:
 		return s.WxGW.TplNotice
 	}
 	return s.WxGW.TplReview
@@ -550,6 +550,8 @@ func (s *Server) noticeMsg(n store.Notice) (noticeMsg, bool, error) {
 	base := s.humanURL(nil)
 	rq := s.Store.Requests()
 	switch n.Kind {
+	case tmNoticeKind:
+		return s.tmNoticeMsg(n, en, base)
 	case "schedule_result":
 		if len(n.Refs) == 0 {
 			return noticeMsg{}, false, nil

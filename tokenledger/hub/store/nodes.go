@@ -195,6 +195,10 @@ func (s *Store) EnsureNodes() error {
 	if err := s.ensurePoolUsage(); err != nil {
 		return err
 	}
+	// Tokenman's 收银: orders, the token grants they buy, the usage cursor.
+	if err := s.ensureTmPay(); err != nil {
+		return err
+	}
 	// The vault's KMS-wrapped data key (claude-fleet#1417).
 	if err := s.ensureFleetCredKey(); err != nil {
 		return err

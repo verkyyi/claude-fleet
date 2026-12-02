@@ -2729,6 +2729,13 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #   CCQUOTA_REVIEW_LOGIN_EMAIL / CCQUOTA_REVIEW_LOGIN_PASSWORD_HASH   the ONE platform review account
 #                                 (marketplace reviewers who cannot scan WeChat; /auth/review) · 成对 (half set = off)
 #                                 · admitted as a mail sign-in (listed person, or new on an invite) · HASH bcrypt, 密钥
+# Tokenman 收银 (WeChat Pay v3 Native; tokenledger/hub/api/tm_plan.go) — off unless MODE is set:
+#   CCQUOTA_WXPAY_MODE            on | probe (only _PROBE_PEOPLE may buy, at 1 fen) | off · 可选
+#   CCQUOTA_WXPAY_MCHID / CCQUOTA_WXPAY_APPID / CCQUOTA_WXPAY_SERIAL_NO   the merchant, its app, its API cert's serial
+#   CCQUOTA_WXPAY_KEY_PEM         the merchant's API private key (\n escaped on one line) · 密钥
+#   CCQUOTA_WXPAY_APIV3_KEY       32 bytes · 密钥
+#   CCQUOTA_WXPAY_PLATFORM_KEY_PEM / CCQUOTA_WXPAY_PLATFORM_KEY_ID   WeChat Pay's public key (or platform cert) + its id
+#   CCQUOTA_WXPAY_NOTIFY_URL      https://…/pay/wx/notify · CCQUOTA_WXPAY_PROBE_PEOPLE  principals, comma-separated
 #   CCQUOTA_WECHAT_WEB_APPID / CCQUOTA_WECHAT_WEB_SECRET      WeChat scan (website app) · 成对 · SECRET 密钥
 #   CCQUOTA_WECHAT_MP_APPID / CCQUOTA_WECHAT_MP_SECRET        WeChat in-app (service account) · 成对 · SECRET 密钥
 #   CCQUOTA_WX_INTERNAL_URL / CCQUOTA_WX_INTERNAL_TOKEN       follow the company service account to sign in,
