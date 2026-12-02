@@ -18,9 +18,11 @@ import (
 // connector by signing in through its OAuth page, and its people cannot scan
 // our WeChat code. ONE account, named by the deploy:
 //
-//	CCQUOTA_REVIEW_LOGIN_EMAIL          the account: an email that is a listed
-//	                                    person's way in (an ordinary person —
-//	                                    its role, limits and grants are theirs)
+//	CCQUOTA_REVIEW_LOGIN_EMAIL          the account: an email way in, admitted as a
+//	                                    mail sign-in would be — a listed person's,
+//	                                    or a new person on the invite the browser
+//	                                    carries (an ordinary person: its role,
+//	                                    limits and grants are theirs)
 //	CCQUOTA_REVIEW_LOGIN_PASSWORD_HASH  bcrypt of its password (Secret only;
 //	                                    the password itself is never deployed)
 //
@@ -131,22 +133,20 @@ func (s *Server) handleReviewLogin(w http.ResponseWriter, r *http.Request) {
 		again(http.StatusUnauthorized, "review.note.wrong")
 		return
 	}
-	pid, err := s.Store.IdentityPrincipal(store.IdentityEmail, s.ReviewLogin.Email)
+	// What the account opens is decided as for a mail sign-in (admitPerson):
+	// the listed person who signs in with the address; else, on the invite
+	// this browser carries, a new person. Never a trial, never an applicant.
+	invite := s.takeInviteCookie(w, r)
+	pid, role, refusal, err := s.admitPerson(store.IdentityEmail, s.ReviewLogin.Email, "", invite, now)
 	if err != nil {
+		log.Printf("review sign-in: %v", err)
 		httpError(w, http.StatusInternalServerError, "could not read the people list")
 		return
 	}
-	role := ""
-	if pid != "" {
-		if role, err = s.personRole(pid); err != nil {
-			httpError(w, http.StatusInternalServerError, "could not read the people list")
-			return
-		}
-	}
-	if pid == "" || role == "" {
-		// Configured, but no listed person carries the address: the operator's
-		// half is missing — say so plainly, never make the person here.
-		_ = s.Store.HubAudit("review:?", "signin.review", s.ReviewLogin.Email, "refused", "no listed person signs in with this address", now)
+	if role == "" {
+		// Configured, but nobody listed carries the address and no invite came
+		// with it: the operator's half is missing — say so plainly.
+		_ = s.Store.HubAudit("review:?", "signin.review", s.ReviewLogin.Email, "refused", "not listed ("+refusal+")", now)
 		again(http.StatusForbidden, "review.note.unlisted")
 		return
 	}

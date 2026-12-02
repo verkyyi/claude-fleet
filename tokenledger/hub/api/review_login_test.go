@@ -46,7 +46,7 @@ func TestReviewLogin(t *testing.T) {
 		t.Fatalf("on: GET %s = %d %q", ReviewLoginPath, resp.StatusCode, body)
 	}
 
-	// Configured but nobody listed carries the address: refused, nobody made.
+	// Configured but nobody listed carries the address, no invite: refused, nobody made.
 	form := url.Values{"user": {"review@example.com"}, "password": {"s3cret-pass"}}
 	if resp, _ := b.do(http.MethodPost, h.http.URL+ReviewLoginPath, form); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("unlisted: %d; want 403", resp.StatusCode)
@@ -103,5 +103,46 @@ func TestReviewLoginLocks(t *testing.T) {
 func TestReviewLoginBadHashIsOff(t *testing.T) {
 	if NewReviewLogin("review@example.com", "plaintext") != nil || NewReviewLogin("", "x") != nil {
 		t.Fatal("a missing or non-bcrypt hash must leave the way off")
+	}
+}
+
+// With no listed person behind the address, an invite the browser carries
+// lets the review account in as a new person, spending the invite — the
+// operator's way to set the account up.
+func TestReviewLoginAdmitsOnInvite(t *testing.T) {
+	h := inviteHarness(t)
+	h.srv.ReviewLogin = NewReviewLogin("review@example.com", reviewHash(t, "s3cret-pass"))
+	inv := h.mintInvite(t, "")
+	post := func(withInvite bool) *http.Response {
+		req, _ := http.NewRequest(http.MethodPost, h.http.URL+ReviewLoginPath,
+			strings.NewReader(url.Values{"user": {"review@example.com"}, "password": {"s3cret-pass"}}.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Accept", "text/html")
+		if withInvite {
+			req.AddCookie(inviteCookieOf(inv.Code))
+		}
+		resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	if resp := post(false); resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("no invite: %d; want 403", resp.StatusCode)
+	}
+	if resp := post(true); resp.StatusCode != http.StatusFound {
+		t.Fatalf("with invite: %d; want 302", resp.StatusCode)
+	}
+	pid, err := h.srv.Store.IdentityPrincipal(store.IdentityEmail, "review@example.com")
+	if err != nil || pid == "" {
+		t.Fatalf("no person carries the address after the invite: %q %v", pid, err)
+	}
+	if role, _ := h.srv.personRole(pid); role != roleUser {
+		t.Fatalf("role %q; want %s", role, roleUser)
+	}
+	// Listed now: no invite needed any more.
+	if resp := post(false); resp.StatusCode != http.StatusFound {
+		t.Fatalf("listed, no invite: %d; want 302", resp.StatusCode)
 	}
 }
