@@ -1164,6 +1164,14 @@ var sessionWaits = struct {
 // waitPoll is how often a wait reads the list again with no heartbeat.
 var waitPoll = 2 * time.Second
 
+// waitHoldMax is the longest one wait is held before it answers timed_out
+// with its cursor: under the 120 s a CDN in front waits for an answer
+// (deploy/aws/cloudfront: CloudFront's origin response timeout), since the
+// MCP endpoint answers application/json — not one byte flows until the call
+// returns. timeout_s still takes up to 300 (older callers); past this it is
+// clamped, and the caller waits again from the cursor, nothing missed.
+var waitHoldMax = 110 * time.Second
+
 // waitMark is one session's word in a cursor.
 type waitMark struct {
 	S string `json:"s"` // status
@@ -1274,7 +1282,7 @@ func (s *Server) waitTool(r *http.Request, p fleetPrincipal, args map[string]any
 		}
 		return true
 	}
-	deadline := time.NewTimer(time.Duration(timeout) * time.Second)
+	deadline := time.NewTimer(min(time.Duration(timeout)*time.Second, waitHoldMax))
 	defer deadline.Stop()
 	poll := time.NewTicker(waitPoll)
 	defer poll.Stop()

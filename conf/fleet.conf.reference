@@ -2820,6 +2820,11 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #                                 requests that carried them from outside the list —
 #                                 to learn the list before enforcing it · 可选
 #                                 (unset = enforce once a list is set)
+#   CCQUOTA_CDN_EDGE_SECRET       the secret a CDN in front adds as X-Tokenman-Edge on
+#                                 every origin request (deploy/aws/cloudfront): such a
+#                                 request is taken from CloudFront-Viewer-Address;
+#                                 without it that header is dropped unread · 可选
+#                                 (unset = neither header is read)
 #   CCQUOTA_OAUTH_CLIENT_HOSTS    hosts whose OAuth client metadata documents an agent's
 #                                 consent page treats as known, space- or comma-separated
 #                                 (each also covers the names under it): a known client

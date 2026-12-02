@@ -129,6 +129,10 @@ type Server struct {
 	TrustedProxiesLogOnly bool
 	// untrusted counts X-Forwarded-* from peers outside TrustedProxies.
 	untrusted untrustedForwarded
+	// CDNEdgeSecret is CCQUOTA_CDN_EDGE_SECRET (edge.go, deploy/aws/cloudfront):
+	// a request whose X-Tokenman-Edge carries it is taken from
+	// CloudFront-Viewer-Address; empty reads neither header.
+	CDNEdgeSecret string
 	// OAuthClientHosts is CCQUOTA_OAUTH_CLIENT_HOSTS (oauth.go): the hosts
 	// whose client metadata documents the consent page treats as known — the
 	// longer connection and the asked permissions ticked. nil is the default

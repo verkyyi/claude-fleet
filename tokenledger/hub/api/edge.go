@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/subtle"
 	"errors"
 	"log"
 	"net"
@@ -56,6 +57,18 @@ import (
 //	                              the list, by peer — to learn the list before
 //	                              enforcing it.
 //
+// A CDN in front (deploy/aws/cloudfront) is a fifth, off when unset:
+//
+//	CCQUOTA_CDN_EDGE_SECRET  the value CloudFront adds as X-Tokenman-Edge on
+//	                         every origin request. A request carrying it is
+//	                         taken from CloudFront-Viewer-Address (the viewer
+//	                         CloudFront saw); traefik's own X-Forwarded-For
+//	                         would name CloudFront's edge, and every client of
+//	                         an edge would share one rate-limit bucket. Without
+//	                         the secret, a CloudFront-Viewer-Address header is
+//	                         dropped unread — anyone can send one straight to
+//	                         the origin.
+//
 // The edge is taken once, at the top of the chain (forwardedTrust): it
 // rewrites r.Host, X-Forwarded-For / RemoteAddr and X-Forwarded-Proto, so every
 // reader below — the preview host match, the client IP (chatClientIP,
@@ -68,7 +81,7 @@ import (
 // (log mode: keeps them, counted); then a request whose X-Forwarded-Host is a
 // listed host is rewritten to it, any other passes untouched.
 func (s *Server) forwardedTrust(next http.Handler) http.Handler {
-	if len(s.ForwardedHosts) == 0 && len(s.TrustedProxies) == 0 {
+	if len(s.ForwardedHosts) == 0 && len(s.TrustedProxies) == 0 && s.CDNEdgeSecret == "" {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,6 +93,7 @@ func (s *Server) forwardedTrust(next http.Handler) http.Handler {
 				}
 			}
 		}
+		s.cdnViewer(r)
 		if len(s.ForwardedHosts) == 0 {
 			next.ServeHTTP(w, r)
 			return
@@ -104,6 +118,55 @@ func (s *Server) forwardedTrust(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// CDNEdgeHeader carries CCQUOTA_CDN_EDGE_SECRET on a request CloudFront
+// forwarded (the distribution's origin custom header, deploy/aws/cloudfront).
+const CDNEdgeHeader = "X-Tokenman-Edge"
+
+// cdnViewerHeader is where CloudFront puts the viewer's address and port
+// ("198.51.100.1:443", "2001:db8::1:443" — an IPv6 address unbracketed).
+const cdnViewerHeader = "CloudFront-Viewer-Address"
+
+// cdnViewer: a request with the CDN's secret is the viewer's — its address
+// becomes X-Forwarded-For and RemoteAddr, as forwardedTrust does for the
+// Shenzhen edge, so every reader below (chatClientIP, the client budgets, the
+// entry report) needs no change. Both headers are removed either way: the
+// secret goes no further than here, and a viewer address without it is a
+// stranger's claim.
+func (s *Server) cdnViewer(r *http.Request) {
+	got := r.Header.Get(CDNEdgeHeader)
+	va := r.Header.Get(cdnViewerHeader)
+	r.Header.Del(CDNEdgeHeader)
+	r.Header.Del(cdnViewerHeader)
+	if s.CDNEdgeSecret == "" || got == "" ||
+		subtle.ConstantTimeCompare([]byte(got), []byte(s.CDNEdgeSecret)) != 1 {
+		return
+	}
+	a, ok := cdnViewerAddr(va)
+	if !ok {
+		return
+	}
+	r.Header.Set("X-Forwarded-For", a.String())
+	r.RemoteAddr = net.JoinHostPort(a.String(), "0")
+}
+
+// cdnViewerAddr reads CloudFront-Viewer-Address: the address before the last
+// colon (the port after it).
+func cdnViewerAddr(v string) (netip.Addr, bool) {
+	v = strings.TrimSpace(v)
+	i := strings.LastIndexByte(v, ':')
+	if i <= 0 {
+		return netip.Addr{}, false
+	}
+	if _, err := strconv.Atoi(v[i+1:]); err != nil {
+		return netip.Addr{}, false
+	}
+	a, err := netip.ParseAddr(strings.Trim(v[:i], "[]"))
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return a.Unmap(), true
 }
 
 // forwardedHeaders are the headers a proxy in front speaks in: the client's
