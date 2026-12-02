@@ -234,6 +234,23 @@ func TestSessionWaitWakesOnChangeAndTimesOut(t *testing.T) {
 		t.Fatalf("quiet wait = %v; want timed_out with a cursor", m)
 	}
 
+	// a timeout_s past the hold cap is taken (older callers) and clamped:
+	// it answers timed_out with a cursor at the cap, not at timeout_s
+	oldMax := waitHoldMax
+	waitHoldMax = 300 * time.Millisecond
+	start := time.Now()
+	out, err = h.srv.CallSessionTool(agentReq(pAlice), "wait", map[string]any{"timeout_s": 300, "cursor": cursor})
+	waitHoldMax = oldMax
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("timeout_s 300 held %s; want the cap", took)
+	}
+	if mm := out.(map[string]any); mm["timed_out"] != true || mm["cursor"] == "" {
+		t.Fatalf("clamped wait = %v; want timed_out with a cursor", mm)
+	}
+
 	// until done: the working session's turn ends
 	type answer struct {
 		out any

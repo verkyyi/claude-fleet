@@ -44,21 +44,30 @@ deploy/aws/cloudfront/
 
 ## What CloudFront changes, and the answers
 
-- **Time limits.** CloudFront waits **at most 60 s** for the first byte of
-  an answer and between bytes (origin response timeout; 60 s is the most
-  without a quota increase). Keep-alive to the origin is set to 60 s.
+- **Time limits.** CloudFront waits for the first byte of an answer, and
+  between bytes, for the distribution's origin response timeout: **120 s** on
+  both distributions (`OriginReadTimeout`). 1–120 s needs no request — this
+  account's quota L-AECE9FA7 «Response timeout per origin» is 120 s by
+  default; only more than 120 s takes a quota increase. Keep-alive to the
+  origin is 60 s.
   - `GET /v1/fleet/fleet_sessions?wait=…` holds up to 25 s (`fleetSessionsMaxWait`) — fits.
-  - A remote start (`POST /v1/fleet/place`, `fleet_place.go`) waits **up to 60 s**
-    for its outcome by default — at the edge. A start that takes the full minute
-    gets CloudFront's 504 where it used to get the hub's answer.
-  - The MCP tool `wait` (`timeout_s` default 60, **up to 300**) answers on
+  - A remote start (`POST /v1/node/place`, `fleet_place.go`) waits up to 60 s
+    for its outcome — fits.
+  - The MCP tool `wait` (`timeout_s` default 60, accepted up to 300) answers on
     the MCP endpoint, which replies `application/json` (`JSONResponse: true`
-    in `hub/mcp/mcp.go`), so no byte flows until it returns: anything over
-    ~60 s is a 504. Same for `chatCall` (60 s).
-  - Before the switch: raise the quota «Response timeout per origin»
-    (Service Quotas → CloudFront) to 180 s and set the distribution to it, or
-    cap these waits at 50 s. Otherwise MCP `wait` with `timeout_s > 55`
-    breaks.
+    in `hub/mcp/mcp.go`), so no byte flows until it returns. One call is now
+    held **at most 110 s** (`waitHoldMax`, `api/agent_sessions.go`): past that
+    it answers `timed_out` with its cursor and the caller waits again — what
+    an older caller asking 300 s already handles. `chatCall` is 60 s.
+  - **Release publish** (`POST /v1/fleet/release/publish`, the train) may build
+    for up to 8 min (`releaseBuildTime`) and answers only at the end: a build
+    over 120 s through CloudFront is a 504 and, the connection dropped, the
+    build is cancelled with it. Before the switch, check how long publishes
+    take (`kubectl -n fleet-hub logs deploy/ccquota-hub | grep 'release/publish'`)
+    — or have the train reach the box directly (`curl --resolve
+    core.tokenman.io:443:44.242.37.244`, or a name that stays on the EIP).
+  - Chat uploads (`chat_upload.go`) allow 3 min for a 20 MiB file through
+    the relay; at the relay's 1 MiB/s that is ~20 s, well under 120.
   - **WebSockets** (the node link, terminal / SSH / chat relays, previews,
     attachments) pass through CloudFront, which forwards the upgrade. A link
     still goes through CloudFront's idle timeout: the node link pings, so it
@@ -101,8 +110,8 @@ the relay canary's WebSocket upgrade `101`, an authenticated
 `fleet_sessions` (750 KB) 200, held long polls with `If-None-Match` (200
 after 2–10 s, the body intact), `/v1/live/stream` (SSE) 100 s open with the
 same 54 events as direct, and an **MCP `wait` with `timeout_s=75`: 504 at
-60.3 s through CloudFront, 200 at 75.3 s direct** — the 60 s limit below is
-real.
+60.3 s through CloudFront, 200 at 75.3 s direct** — with the distributions
+then at a 60 s origin timeout. They are at 120 s since 2026-12-02.
 
 ## The two distributions
 
@@ -113,7 +122,7 @@ real.
 | for | pointing a client at it (`FLEET_HUB_URL=https://cdn.tokenman.io`) | the switch; rehearsed with `curl --resolve core.tokenman.io:443:<CloudFront IP>` |
 
 Both: `CachingDisabled`, all methods, redirect to https, origin https only
-(TLS 1.2), origin timeout 60 s, keep-alive 60 s, PriceClass_200, IPv4 only (a
+(TLS 1.2), origin timeout 120 s, keep-alive 60 s, PriceClass_200, IPv4 only (a
 geo record's default AAAA would also answer mainland IPv6 clients).
 
 ```sh
@@ -139,9 +148,9 @@ deploy/aws/cloudfront/hub-edge.sh probe https://core.tokenman.io "$(dig +short d
    `CCQUOTA_CDN_EDGE_SECRET=$(aws ssm get-parameter --name /fleet-core/cdn-edge-secret --with-decryption …)`
    in `/etc/fleet-core/secrets/site.env`, `bootstrap.sh apply`, roll the hub.
    It reads nothing until CloudFront sends the header.
-3. **Long holds.** Raise «Response timeout per origin» and set the prod
-   distribution's `OriginReadTimeout` to it, or accept that MCP `wait` over
-   ~55 s and a remote start waiting the full minute get a 504.
+3. **Long holds.** A hub with `waitHoldMax` (MCP `wait` ≤ 110 s) under the
+   120 s origin timeout; the release train's publish measured or kept off
+   CloudFront (above).
 4. **TTL.** Lower `core.tokenman.io` to 60 s a day ahead (it is 300 s; the
    geo records are already 60 s), so the switch and its undo take a minute.
 5. **A soak on the test name.** One fleet node (`FLEET_HUB_URL=https://cdn.tokenman.io`)

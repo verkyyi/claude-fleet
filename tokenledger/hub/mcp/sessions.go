@@ -127,7 +127,7 @@ func sessionToolSpecs() []toolSpec {
 				"asking / fails / parks waiting on you — with no cursor, those already waiting are returned at once), " +
 				"done (a working session stops working) or any (any change of state). ids narrows it to some sessions. " +
 				"Returns {events: [{id, title, from, to, state, asking?, at, url}], cursor, timed_out}; pass cursor back " +
-				"to wait from where this answer left off, nothing missed or repeated. timeout_s ≤300 (default 60). Reads " +
+				"to wait from where this answer left off, nothing missed or repeated. timeout_s ≤300 (default 60; one call is held at most 110 s, then answers timed_out — wait again with the cursor). Reads " +
 				"the hub's cached list (never a machine); at most 3 waits per person at once." + sessionCaveat,
 			InputSchema: obj(map[string]any{
 				"ids":       map[string]any{"type": "array", "items": map[string]any{"type": "string"}},

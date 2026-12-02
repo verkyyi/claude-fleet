@@ -134,9 +134,10 @@ def origin(oid, proto):
     o = {"Id": oid, "DomainName": e["ORIGIN"] if prod else e["LIVE"], "OriginPath": "",
          "CustomOriginConfig": {"HTTPPort": 80, "HTTPSPort": 443, "OriginProtocolPolicy": proto,
              "OriginSslProtocols": {"Quantity": 1, "Items": ["TLSv1.2"]},
-             # 60 s is the most without a quota increase; the hub holds a
-             # fleet_sessions long poll 25 s, a remote start up to 60 s
-             "OriginReadTimeout": 60, "OriginKeepaliveTimeout": 60},
+             # 120 s: the default quota (1-120 s, more needs an increase);
+             # the hub holds a fleet_sessions long poll 25 s, a remote start
+             # 60 s, an MCP wait 110 s (waitHoldMax)
+             "OriginReadTimeout": 120, "OriginKeepaliveTimeout": 60},
          "CustomHeaders": {"Quantity": 0},
          "ConnectionAttempts": 3, "ConnectionTimeout": 10,
          "OriginShield": {"Enabled": False}}
