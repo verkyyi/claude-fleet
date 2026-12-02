@@ -16,6 +16,9 @@ deploy/aws/k3s-box/
   bootstrap.sh                 k3s · cert-manager · ECR pull secret · Secrets · overlay · template (idempotent)
   rollout-drill.sh             a rolling restart with machines connected, read back from the hub
   restore-user-data.yaml       user data for a box rebuilt from a snapshot (pins the k3s node name)
+deploy/aws/cloudfront/
+  hub-edge.sh                  CloudFront in front of the box (free origin egress): the certificate,
+                               the distributions, the DNS switch and its undo — cloudfront/README.md
 ```
 
 ## What runs where

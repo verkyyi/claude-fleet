@@ -1,6 +1,7 @@
 package api
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -354,5 +355,67 @@ func TestTrustedProxies(t *testing.T) {
 	}
 	if _, err := ParseTrustedProxiesMode("off"); err == nil {
 		t.Error("ParseTrustedProxiesMode accepted off")
+	}
+}
+
+// A CDN in front (CCQUOTA_CDN_EDGE_SECRET, deploy/aws/cloudfront): with the
+// secret, the client is CloudFront-Viewer-Address; without it, that header is
+// dropped unread and the request is as it came; the secret never goes further.
+func TestCDNViewer(t *testing.T) {
+	s := &Server{CDNEdgeSecret: "s3cret"}
+	cdn := func(secret, viewer string) func(*http.Request) {
+		return func(r *http.Request) {
+			// traefik overwrote X-Forwarded-For with CloudFront's edge
+			r.Header.Set("X-Forwarded-For", "203.0.113.9")
+			if secret != "" {
+				r.Header.Set(CDNEdgeHeader, secret)
+			}
+			if viewer != "" {
+				r.Header.Set(cdnViewerHeader, viewer)
+			}
+		}
+	}
+	for viewer, want := range map[string]string{
+		"198.51.100.1:443":        "198.51.100.1",
+		"2001:db8::1:51234":       "2001:db8::1",
+		"[2001:db8::2]:51234":     "2001:db8::2",
+		"::ffff:198.51.100.5:443": "198.51.100.5",
+	} {
+		got := edgeRun(s, cdn("s3cret", viewer))
+		if got.ip != want || got.xff != want || got.remote != net.JoinHostPort(want, "0") {
+			t.Errorf("viewer %q: %+v; want %s", viewer, got, want)
+		}
+	}
+	asCame := func(name string, srv *Server, mod func(*http.Request)) {
+		t.Helper()
+		if got := edgeRun(srv, mod); got.ip != "203.0.113.9" || got.remote != "192.0.2.7:4444" {
+			t.Errorf("%s: %+v; want the request as it came", name, got)
+		}
+	}
+	asCame("no secret", s, cdn("", "198.51.100.1:443"))
+	asCame("wrong secret", s, cdn("guess", "198.51.100.1:443"))
+	asCame("secret, no viewer", s, cdn("s3cret", ""))
+	asCame("secret, bad viewer", s, cdn("s3cret", "not-an-address"))
+	asCame("secret, no port", s, cdn("s3cret", "198.51.100.1"))
+	asCame("off", &Server{}, cdn("s3cret", "198.51.100.1:443"))
+
+	// neither header reaches the handler
+	var left []string
+	h := s.forwardedTrust(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		left = append(r.Header.Values(CDNEdgeHeader), r.Header.Values(cdnViewerHeader)...)
+	}))
+	for _, mod := range []func(*http.Request){cdn("s3cret", "198.51.100.1:443"), cdn("guess", "198.51.100.1:443")} {
+		r := httptest.NewRequest(http.MethodGet, "http://core.tokenman.io/x", nil)
+		mod(r)
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		if len(left) != 0 {
+			t.Errorf("headers left for the handler: %q", left)
+		}
+	}
+
+	// with the Shenzhen edge configured too, an edge request is untouched
+	both := &Server{CDNEdgeSecret: "s3cret", ForwardedHosts: testForwarded}
+	if got := edgeRun(both, fwdHost("hub.example.com")); got.host != "hub.example.com" || got.ip != "198.51.100.1" {
+		t.Errorf("Shenzhen edge beside the CDN: %+v", got)
 	}
 }
