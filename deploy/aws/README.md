@@ -300,7 +300,7 @@ do not block the current deployment.
 | `AWS_BOX_REPO_DIR` | optional, default `/home/ubuntu/src` (the box's checkout `bootstrap.sh` runs from) |
 | `HUB_AWS_PLATFORM` | optional, default `linux/amd64`; `linux/arm64` for a Graviton box |
 | `HUB_MIRROR_ACR` | optional: `1` = after the ECR push, `hub build` also logs into ACR (`.github/actions/hub-acr`) and copies the same tag into `HUB_PUSH_REPO` (ACR's public endpoint, `…/ccquota`), registry to registry, red unless the digest matches — for the mainland region ([`../k8s/overlays/ack-sz-cn`](../k8s/overlays/ack-sz-cn/README.md)); unset = no copy |
-| `FLEET_HUB_URL_AWS` | optional, default `https://core.tokenman.io` (the train's stages) |
+| `FLEET_HUB_URL_AWS` | optional, default `https://core.tokenman.io` (the train's stages); `https://origin.tokenman.io` keeps the train off a CDN in front (`ORIGIN_HOSTS` in deploy.env — [cloudfront/README.md](cloudfront/README.md)) |
 | `HUB_URLS_AWS` | optional: the addresses the health check reads, space-separated (default `FLEET_HUB_URL_AWS`) |
 
 ### The release train's role

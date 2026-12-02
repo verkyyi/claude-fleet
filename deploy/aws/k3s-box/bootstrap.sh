@@ -28,6 +28,12 @@
 #                        the certificate extra-tls (e.g. HUB_HOST=tokenman.io
 #                        EXTRA_HOSTS="www.tokenman.io core.tokenman.io": the apex
 #                        is the address, the old one keeps answering nodes)
+#   ORIGIN_HOSTS         names that reach the box directly, never through a CDN in front
+#                        (deploy/aws/cloudfront): one more Ingress to the hub with its
+#                        OWN certificate (origin-tls), so adding one never re-issues
+#                        the live names' certificates. The release train dials one
+#                        (FLEET_HUB_URL_AWS=https://origin.tokenman.io): its publish
+#                        holds up to 8 min, past CloudFront's 120 s. Unset = none
 #   AWS_REGION           us-west-2
 #   STORAGE_CLASS        local-path (k3s') · gp3 (EBS CSI, needs the instance role — README)
 #   LETSENCRYPT_SERVER   prod · staging
@@ -54,6 +60,7 @@ REPO_DIR=${REPO_DIR:-$(cd "$here/../../.." && pwd)}
 OVERLAY=$REPO_DIR/deploy/k8s/overlays/aws-k3s
 HUB_HOST=${HUB_HOST:-core.tokenman.io}
 EXTRA_HOSTS=${EXTRA_HOSTS:-}
+ORIGIN_HOSTS=${ORIGIN_HOSTS:-}
 EDGE_TRUSTED_IPS=${EDGE_TRUSTED_IPS:-}
 PROXY_PROTOCOL_IPS=${PROXY_PROTOCOL_IPS:-}
 AWS_REGION=${AWS_REGION:-us-west-2}
@@ -441,6 +448,7 @@ render() {
     | edge_trust
   rm -rf "$tree"
   extra_ingress
+  origin_ingress
   credproxy_ingress
 }
 
@@ -490,6 +498,24 @@ extra_ingress() {
   for h in $EXTRA_HOSTS; do printf '        - %s\n' "$h"; done
   printf '  rules:\n'
   for h in $EXTRA_HOSTS; do
+    printf '    - host: %s\n      http:\n        paths:\n          - path: /\n            pathType: Prefix\n' "$h"
+    printf '            backend:\n              service:\n                name: ccquota-hub\n                port:\n                  number: 80\n'
+  done
+}
+
+# ORIGIN_HOSTS: the hub on names a CDN never fronts (above), their own
+# certificate. HTTP-01 reaches the box on them directly (an A record on the EIP).
+origin_ingress() {
+  local h
+  [ -n "$ORIGIN_HOSTS" ] || return 0
+  printf -- '---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n'
+  printf '  name: ccquota-hub-origin\n  namespace: fleet-hub\n  annotations:\n'
+  printf '    cert-manager.io/cluster-issuer: letsencrypt\n'
+  printf '    traefik.ingress.kubernetes.io/router.middlewares: fleet-hub-redirect-https@kubernetescrd\n'
+  printf 'spec:\n  ingressClassName: traefik\n  tls:\n    - secretName: origin-tls\n      hosts:\n'
+  for h in $ORIGIN_HOSTS; do printf '        - %s\n' "$h"; done
+  printf '  rules:\n'
+  for h in $ORIGIN_HOSTS; do
     printf '    - host: %s\n      http:\n        paths:\n          - path: /\n            pathType: Prefix\n' "$h"
     printf '            backend:\n              service:\n                name: ccquota-hub\n                port:\n                  number: 80\n'
   done
