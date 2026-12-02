@@ -33,7 +33,9 @@
 #                        OWN certificate (origin-tls), so adding one never re-issues
 #                        the live names' certificates. The release train dials one
 #                        (FLEET_HUB_URL_AWS=https://origin.tokenman.io): its publish
-#                        holds up to 8 min, past CloudFront's 120 s. Unset = none
+#                        holds up to 8 min, past CloudFront's 120 s. Each name must
+#                        also be in CCQUOTA_PUBLIC_HOSTS (site.env), or the hub's
+#                        preview gate answers 421 there. Unset = none
 #   AWS_REGION           us-west-2
 #   STORAGE_CLASS        local-path (k3s') · gp3 (EBS CSI, needs the instance role — README)
 #   LETSENCRYPT_SERVER   prod · staging

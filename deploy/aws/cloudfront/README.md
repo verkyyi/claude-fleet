@@ -165,10 +165,17 @@ reads `FLEET_HUB_URL_AWS`, set to `https://origin.tokenman.io`: an A record on
 the EIP that no CDN fronts, served by the hub through its own Ingress
 (`ORIGIN_HOSTS=origin.tokenman.io` in `/etc/fleet-core/deploy.env`, read by
 `bootstrap.sh`; certificate `origin-tls`, HTTP-01 straight to the box). The
-publish POST (up to 8 min) never meets CloudFront's 120 s. The hub answers the
-train's calls there as on `core`: the host is not a portal alias or a public
-host, so `/version`, `/v1/fleet/release/*` and the ledger posts are unchanged;
-browser pages there get the hub's default edition (no link points at it).
+publish POST (up to 8 min) never meets CloudFront's 120 s. The hub must know
+the name, or its preview gate answers **421 `unknown preview host`** to
+everything there (`preview.go`: with previews on, a host that is neither the
+hub's public URL, a `CCQUOTA_PUBLIC_HOSTS` key nor a preview alias is taken for
+a preview). So the box's `site.env` lists it exactly as `core`:
+`CCQUOTA_PUBLIC_HOSTS=… origin.tokenman.io=https://tokenman.io` and
+`CCQUOTA_SITE_HOSTS=… origin.tokenman.io=sandbox` (then `bootstrap.sh apply`
+and roll the hub). `CCQUOTA_PREVIEW_HUB_ALIASES` cannot take it: an alias
+must be on the hub's own registrable domain. Answers there are then the same
+as on `core`; publish is authorized by the run's GitHub OIDC token, not the
+host.
 After the switch, set `HUB_URLS_AWS="https://origin.tokenman.io https://core.tokenman.io"`
 so the post-release health check also reads the hub through CloudFront.
 
