@@ -125,6 +125,9 @@
 #   pr-ack-down         FLEET_PR_RUNNER=fleet-ack but the cluster's last word is old,
 #                       missing or «down», or the PR is a fork's: its checks run on
 #                       ubuntu-24.04, never queued for a day on fleet-ack (#4821)
+#   pr-ack-stacked-base a stacked PR (base another branch) sent to fleet-ack, whose
+#                       job gate takes only a PR into master: every heavy job refused
+#                       before a step; pr-pick now reads --base, not master ⇒ GitHub
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -1887,6 +1890,34 @@ drill_pr_ack_down() {
   grep -q '^pr_runs_on=' "$d/out" || { WHY="the pick wrote nothing to GITHUB_OUTPUT"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
   WHAT="PR 的重检查：集群最近一句是「在」且不超过 30 分钟、本仓库分支 ⇒ fleet-ack；过期 / 没有 / 不在 / fork ⇒ ubuntu-24.04；变量空什么都不读"
+}
+
+# A stacked PR (its base another branch, not master) sent to fleet-ack: the runners'
+# job gate takes only a PR into master, so every heavy job was refused before a step
+# (runs 46639468761 … 46639906314: 5 stacked PRs, ~20 red jobs each). pr-pick reads
+# the PR's base; anything but master runs on ubuntu-24.04.
+drill_pr_ack_stacked_base() {
+  CAP=30
+  local t0 d out ci
+  ci="$BIN/../.github/workflows/ci.yml"
+  grep -q -- '--base "$BASE_REF"' "$ci" && grep -q 'BASE_REF: ${{ github.event.pull_request.base.ref }}' "$ci" \
+    || { WHY="ci.yml's pick is not told the PR's base"; return 1; }
+  grep -q 'pull request base' "$BIN/fleet-ci-job-gate.sh" 2>/dev/null \
+    || { WHY="the job gate no longer refuses a non-master base — this row's premise changed"; return 1; }
+  d=$(mktemp -d "${TMPDIR:-/tmp}/pr-ack-base.XXXXXX"); t0=$(now)
+  printf 'ts=%s\nlinux_where=fleet-ack\nlinux_why=fleet-ack: 2 online (0 busy)\n' "$(date +%s)" > "$d/up"
+  pick() { GITHUB_OUTPUT="$d/out" GITHUB_REPOSITORY=o/r FLEET_PR_RUNNER=fleet-ack bash "$BIN/fleet-train-runner.sh" pr-pick --status "$d/up" --head-repo o/r --fork false "$@" 2>/dev/null; }
+  out=$(pick --base pod-sidecar-1-updater)
+  case "$out" in *'pr_runs_on=ubuntu-24.04'*'pr_where=github'*'pr_why='*pod-sidecar-1-updater*) ;;
+    *) WHY="a stacked PR (base pod-sidecar-1-updater) was sent to fleet-ack: $out"; rm -rf "$d"; return 1 ;; esac
+  out=$(pick --base '')
+  case "$out" in *'pr_runs_on=ubuntu-24.04'*) ;;
+    *) WHY="an unknown base was sent to fleet-ack: $out"; rm -rf "$d"; return 1 ;; esac
+  out=$(pick --base master)
+  case "$out" in *'pr_runs_on=["fleet-ack"]'*) ;;
+    *) WHY="a PR into master, up and fresh, was not sent to fleet-ack: $out"; rm -rf "$d"; return 1 ;; esac
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="叠在分支上的 PR（base 不是 master）：pr-pick 退回 ubuntu-24.04、写明为什么；进 master 的照旧上 fleet-ack——任务门不再整批拒收"
 }
 
 # The nightly full run sent to a runner that refuses it (T517, EPIC T516 C1): its

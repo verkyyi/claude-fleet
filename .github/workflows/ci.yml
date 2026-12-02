@@ -125,9 +125,10 @@ jobs:
           FLEET_PR_RUNNER: ${{ vars.FLEET_PR_RUNNER }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: |
           bash bin/fleet-train-runner.sh pr-pick --status fleet-ack-status.txt \
-            --head-repo "$HEAD_REPO" --fork "$HEAD_FORK" 2> where.err
+            --head-repo "$HEAD_REPO" --fork "$HEAD_FORK" --base "$BASE_REF" 2> where.err
           cat where.err
           echo "### $(cat where.err)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

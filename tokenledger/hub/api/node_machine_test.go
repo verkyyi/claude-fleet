@@ -26,6 +26,7 @@ import (
 // writeNode does for a plain link.
 type machNode struct {
 	t  *testing.T
+	h  *harness
 	c  *websocket.Conn
 	mu sync.Mutex
 	in map[string]chan control.Message
@@ -61,7 +62,8 @@ func dialMachine(t *testing.T, h *harness, token string, caps ...string) *machNo
 	if err := wsjson.Read(ctx, c, &reply); err != nil || reply.Type != control.TypeWelcome {
 		t.Fatalf("machine hello: %v %+v", err, reply)
 	}
-	n := &machNode{t: t, c: c, in: map[string]chan control.Message{}, writes: map[string][]map[string]any{}}
+	awaitLinked(t, h, token, false)
+	n := &machNode{t: t, h: h, c: c, in: map[string]chan control.Message{}, writes: map[string][]map[string]any{}}
 	go n.serve()
 	return n
 }
@@ -130,6 +132,9 @@ func (n *machNode) login(login, token string, admin bool, caps ...string) contro
 	r, ok := readMsg(&tnode{in: n.inbox(login)}, 5*time.Second)
 	if !ok {
 		n.t.Fatalf("no answer to %s's hello", login)
+	}
+	if r.Type == control.TypeWelcome && n.h != nil {
+		awaitLinked(n.t, n.h, token, true) // the lane is put after its welcome
 	}
 	return r
 }

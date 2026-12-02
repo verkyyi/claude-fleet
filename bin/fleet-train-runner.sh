@@ -3,7 +3,7 @@
 # fleet-train-runner.sh lost    [--repo <owner/name>] [--run <id>] [--prefix <job name>]
 # fleet-train-runner.sh is-lost [--repo <owner/name>] --job <id>
 # fleet-train-runner.sh pr-pick [--runner <name>] [--repo <owner/name>] --head-repo <owner/name>
-#                               --fork true|false [--status <file>] [--max-age <secs>]
+#                               --fork true|false [--base <ref>] [--status <file>] [--max-age <secs>]
 #   — where one release train runs its Linux half (issue #3864, EPIC #3863 C1).
 #
 # pick (the train's `board` job): the Shenzhen cluster's fleet-ack runners when the
@@ -51,7 +51,10 @@
 #   + pick's lines — which ci.yml restores as --status. `fleet-ack` only when the
 #   repo variable FLEET_PR_RUNNER (--runner) names the set, the PR's head is this
 #   repo's own branch (--head-repo = --repo and --fork false: a fork's PR never runs
-#   on our runners) and the status is fresh (≤ --max-age, 1800 s) and «up»;
+#   on our runners), its base is master (--base: the runners' job gate,
+#   bin/fleet-ci-job-gate.sh, refuses any other base — a stacked PR on a branch
+#   was sent there and every heavy job died «refused: pull request base …»
+#   before a step) and the status is fresh (≤ --max-age, 1800 s) and «up»;
 #   otherwise ubuntu-24.04 and the why says which. No variable ⇒ nothing read.
 #   Prints (and to $GITHUB_OUTPUT): pr_runs_on · pr_where · pr_why.
 #
@@ -138,13 +141,14 @@ else:
 }
 
 pr_pick() {
-  local runner=${FLEET_PR_RUNNER:-} repo=${GITHUB_REPOSITORY:-} head='' fork='' stfile='' maxage=1800
+  local runner=${FLEET_PR_RUNNER:-} repo=${GITHUB_REPOSITORY:-} head='' fork='' stfile='' maxage=1800 base=master
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --runner)    shift; runner="${1:-}" ;;
       --repo)      shift; repo="${1:-}" ;;
       --head-repo) shift; head="${1:-}" ;;
       --fork)      shift; fork="${1:-}" ;;
+      --base)      shift; base="${1:-}" ;;
       --status)    shift; stfile="${1:-}" ;;
       --max-age)   shift; maxage="${1:-}" ;;
       *) die "pr-pick: unknown argument $1" ;;
@@ -161,6 +165,8 @@ pr_pick() {
   case "$runner" in *[!A-Za-z0-9_.-]*) die "pr-pick: not a runner set name: $runner" ;; esac
   if [ -z "$repo" ] || [ "$head" != "$repo" ] || [ "$fork" != false ]; then
     why="不是本仓库自己的分支（head ${head:-?}, fork ${fork:-?}）：自建机器不跑外来的代码"
+  elif [ "$base" != master ]; then
+    why="叠在分支 ${base:-?} 上的 PR：自建机器的任务门只收合进 master 的 PR，退回 GitHub"
   elif [ -z "$stfile" ] || [ ! -r "$stfile" ]; then
     why="深圳不可用，退回 GitHub（没有集群的最近状态：fleet-ack-status.yml 没留下缓存）"
   else

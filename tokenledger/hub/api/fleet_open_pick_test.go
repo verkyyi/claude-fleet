@@ -62,6 +62,25 @@ func TestOpenPickSkipsAnUntrustedMachineOpener(t *testing.T) {
 	}
 }
 
+// bothHeard: mac-c's and mac-d's openers are both linked and both loads are
+// recorded. mac-c is the idle one, so "mac-c picked" alone held while mac-d's
+// beat was still in flight — and the test then read mac-d's missing opener
+// (a nil conn) or found mac-d no candidate at all.
+func bothHeard(h *harness) bool {
+	for _, m := range []struct {
+		host string
+		load float64
+	}{{"mac-c", 0}, {"mac-d", 6}} {
+		if _, ok := h.srv.nodes.openerFor(m.host); !ok {
+			return false
+		}
+		if hb, _, ok := h.srv.nodeStatusOf("ep_"+m.host+"-op", time.Now()); !ok || hb.Hostname != m.host || hb.Load1 != m.load {
+			return false
+		}
+	}
+	return true
+}
+
 // An opener whose link came up a minute ago (a restarting pod) waits behind
 // one that has stayed up, whatever their load.
 func TestOpenPickPrefersASettledOpener(t *testing.T) {
@@ -75,8 +94,8 @@ func TestOpenPickPrefersASettledOpener(t *testing.T) {
 		n := connectNode(t, h, m.host+"-op", m.host, "ivan", true)
 		beat(t, n.c, control.Proto, control.Heartbeat{Hostname: m.host, OSUser: "ivan", NCPU: 8, Load1: m.load})
 	}
-	waitFor(t, 3*time.Second, "both fresh: the idle mac-c", func() bool {
-		return h.srv.leastBusyMachine(time.Now()) == "mac-c"
+	waitFor(t, 3*time.Second, "both fresh and heard: the idle mac-c", func() bool {
+		return bothHeard(h) && h.srv.leastBusyMachine(time.Now()) == "mac-c"
 	})
 	// mac-d's opener has stayed up openerSettle; mac-c's (as of then) just came up.
 	id, _ := h.srv.nodes.openerFor("mac-d")
@@ -101,8 +120,8 @@ func TestOpenPickPrefersAMachineThatOpenedOne(t *testing.T) {
 		n := connectNode(t, h, m.host+"-op", m.host, "ivan", true)
 		beat(t, n.c, control.Proto, control.Heartbeat{Hostname: m.host, OSUser: "ivan", NCPU: 8, Load1: m.load})
 	}
-	waitFor(t, 3*time.Second, "neither opened one: the idle mac-c", func() bool {
-		return h.srv.leastBusyMachine(time.Now()) == "mac-c"
+	waitFor(t, 3*time.Second, "neither opened one, both heard: the idle mac-c", func() bool {
+		return bothHeard(h) && h.srv.leastBusyMachine(time.Now()) == "mac-c"
 	})
 	p, err := h.srv.Store.EnsurePrincipal("gh:3294", "Old", control.MaxLoginLen, control.ValidLogin, time.Now())
 	if err != nil {

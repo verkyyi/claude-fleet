@@ -251,9 +251,22 @@ class Server(ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_name, self.server_port = self.server_address[:2]
 
-    def process_request_thread(self, request, client_address):
+    # A connection counts from its accept, in the serving thread — not from the
+    # moment its own thread first runs. Counted there, a connection accepted just
+    # before a handoff could be 0 to drain_out, which then os._exit'ed with the
+    # client's request unread: "Remote end closed connection without response"
+    # (fleet-cred-handoff-selftest A, a train's Linux shard).
+    def process_request(self, request, client_address):
         with DRAIN_LOCK:
             DRAIN["conns"] += 1
+        try:
+            ThreadingHTTPServer.process_request(self, request, client_address)
+        except BaseException:
+            with DRAIN_LOCK:
+                DRAIN["conns"] -= 1
+            raise
+
+    def process_request_thread(self, request, client_address):
         try:
             ThreadingHTTPServer.process_request_thread(self, request, client_address)
         finally:

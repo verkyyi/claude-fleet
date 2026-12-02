@@ -31,6 +31,11 @@
 #              a FAIL and the shard red; --drill-red stays red on the rerun; a TIMEOUT
 #              is never rerun; more than one rerun is refused; only the train passes
 #              retry_red — never the PR gate nor the nightly
+#   retry-infra  the PR gate's --retry-infra 1: a red whose output says tmux could
+#              not start a server (or a network fetch failed) runs once more and its
+#              rerun is the verdict (INFRA-RETRY said); an assertion's red, a TIMEOUT,
+#              and a red with the same infra line on its rerun are never green;
+#              only selftests.yml passes retry_infra
 set -u
 BIN=$(cd -- "$(dirname -- "$0")" && pwd)
 . "$BIN/selftest-lib.sh"
@@ -390,8 +395,43 @@ leg_retry_red() {
     && st_ok_all "retry-red: the shards' input defaults to empty" || fail "retry-red: inputs.retry_red has no empty default"
 }
 
+leg_retry_infra() {
+  # gamma: its first run (flip.gamma) dies the way the runner killed
+  # cross-send-queued-receipt; delta: an assertion, red every time
+  printf '#!/bin/sh\nif [ -f "%s/flip.gamma" ]; then rm -f "%s/flip.gamma"; echo "subprocess.CalledProcessError: Command '"'"'['"'"'/usr/bin/tmux'"'"', '"'"'-L'"'"', '"'"'x'"'"', '"'"'new-session'"'"', '"'"'-d'"'"']'"'"' returned non-zero exit status 1."; exit 1; fi\necho gamma ok\n' "$T" "$T" > "$R/bin/gamma-selftest.sh"
+  printf '#!/bin/sh\necho "FAIL want 3 got 4"\nexit 1\n' > "$R/bin/delta-selftest.sh"
+  ri() { out=$(env -u FLEET_SELFTEST_ROOT FLEET_SELFTEST_NO_SHADOW=1 FLEET_HEAVY=0 \
+        sh "$R/bin/run-selftests.sh" "$@" </dev/null 2>&1); rc=$?; }
+  : > "$T/flip.gamma"; ri --retry-infra 1 gamma
+  if [ "$rc" -eq 0 ] && has '^INFRA-RETRY gamma-selftest.sh .*new-session' && has '^=== gamma-selftest.sh \(rerun: an infrastructure' \
+     && has '^PASS  gamma-selftest.sh' && has '^rerun once for an infrastructure failure'; then
+    st_ok_all "retry-infra: tmux could not start a server — rerun once, its green is the verdict, INFRA-RETRY said"
+  else fail "retry-infra: infra red rc=$rc"; show; fi
+  : > "$T/flip.gamma"; ri gamma
+  [ "$rc" -ne 0 ] && has '^FAIL  gamma-selftest.sh' && ! has 'INFRA-RETRY' \
+    && st_ok_all "retry-infra: without it (the train, the nightly) the same red is a FAIL" || { fail "retry-infra: no-option rc=$rc"; show; }
+  ri --retry-infra 1 delta
+  [ "$rc" -ne 0 ] && has '^FAIL  delta-selftest.sh' && ! has 'INFRA-RETRY' && ! has '\(rerun' \
+    && st_ok_all "retry-infra: an assertion's red is never rerun" || { fail "retry-infra: assertion rc=$rc"; show; }
+  printf '#!/bin/sh\necho "fatal: unable to access '"'"'https://github.com/o/r/'"'"': Could not resolve host: github.com"\nexit 128\n' > "$R/bin/delta-selftest.sh"
+  ri --retry-infra 1 delta
+  [ "$rc" -ne 0 ] && has '^INFRA-RETRY delta-selftest.sh' && has '^FAIL  delta-selftest.sh' \
+    && st_ok_all "retry-infra: red on its rerun too — the FAIL stands (one rerun, never more)" || { fail "retry-infra: twice rc=$rc"; show; }
+  rm -f "$R/bin/gamma-selftest.sh" "$R/bin/delta-selftest.sh"
+  out=$(env -u FLEET_SELFTEST_ROOT FLEET_SELFTEST_NO_SHADOW=1 sh "$R/bin/run-selftests.sh" --retry-infra 2 alpha 2>&1); rc=$?
+  [ "$rc" = 2 ] && st_ok_all "retry-infra: more than one rerun is refused (exit 2)" || { fail "retry-infra: --retry-infra 2 rc=$rc"; show; }
+  wf="$ROOT/.github/workflows"
+  grep -qE "^[[:space:]]+retry_infra: '1'" "$wf/selftests.yml" && st_ok_all "retry-infra: the PR gate (selftests.yml) passes it" \
+    || fail "retry-infra: selftests.yml does not pass retry_infra"
+  for f in release-train.yml selftests-nightly.yml selftests-macos.yml mac-follow.yml; do
+    [ -f "$wf/$f" ] || continue
+    grep -nE '^[[:space:]]+retry_infra:' "$wf/$f" && fail "retry-infra: $f passes retry_infra" || st_ok_all "retry-infra: $f does not"
+  done
+}
+
 case "${TQ_LEG:-all}" in
-  all)       leg_one_red; leg_two_red; leg_touched; leg_expired; leg_pr_skips; leg_fetch; leg_flaky; leg_retry_red ;;
+  all)       leg_one_red; leg_two_red; leg_touched; leg_expired; leg_pr_skips; leg_fetch; leg_flaky; leg_retry_red; leg_retry_infra ;;
+  retry-infra) leg_retry_infra ;;
   flaky)     leg_flaky ;;
   retry-red) leg_retry_red ;;
   one-red)   leg_one_red ;;

@@ -115,6 +115,26 @@ func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
 	t.Fatalf("timed out after %s waiting for %s", d, what)
 }
 
+// awaitLinked waits until the hub has put the link a welcome just answered
+// into its registry. serveNode writes the welcome BEFORE s.nodes.put, so a test
+// that reads s.nodes (an opener, a machine-served lane) right after its hello
+// raced the hub: TestOpenPickPrefersASettledOpener's nil conn, and
+// TestReissueKeepsTheMachineLane's reissue that found no machine serving beta.
+// lane: a machine link's login lane (its wire names the machine). A token the
+// store does not know, or a link the hub never keeps, is not waited for long.
+func awaitLinked(t *testing.T, h *harness, tok string, lane bool) {
+	t.Helper()
+	ep, err := h.srv.Store.EndpointByTokenHash(HashToken(tok))
+	if err != nil || ep == nil {
+		return
+	}
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if c := h.srv.nodes.get(ep.ID); c != nil && (!lane || c.wire.machine() != "") {
+			return
+		}
+	}
+}
+
 // Off is today's hub: no route, no table.
 func TestFleetModuleOffAddsNothing(t *testing.T) {
 	h := newHarness(t)

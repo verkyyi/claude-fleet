@@ -43,6 +43,7 @@
 1.6 admin-agent-gui-converted
 0.1 admin-agent-stale
 3.2 admin-handover-cut-op
+4.3 admit-lock-live-holder
 0.6 admit-open-window-twice
 0.8 admit-room-advice
 0.9 admit-tight-done-windows
@@ -509,6 +510,8 @@
 0.1 pool-usage-silent
 0.1 pool-usage-unattributed
 0.1 pr-ack-down
+0.2 pr-ack-stacked-base
+1.0 pr-infra-retry-hides-red
 0.6 pretrust-norepo
 0.1 preview-blocks-cluster-hub
 1.6 preview-bridge-foreign-port
