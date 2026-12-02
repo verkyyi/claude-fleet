@@ -300,6 +300,26 @@ func TestTmPlanBuyAndHold(t *testing.T) {
 		t.Fatalf("drawn %d; want 4000000 (the plan's)", used)
 	}
 
+	// an admin who bought (to test) is shown the plan, never held to it;
+	// paying leaves an admin's settings alone (no trial to lift)
+	admin := "p:admin"
+	_ = s.Store.UpsertHubUser(store.HubUser{PrincipalID: admin, Login: "admin", Role: roleAdmin, AddedBy: "test", AddedAt: time.Now()})
+	code, out = tmCall(t, s, s.handleTmOrders, http.MethodPost, TmOrdersPath, admin, map[string]string{"product": "basic_month"})
+	if code != http.StatusOK {
+		t.Fatalf("admin order: %d %v", code, out)
+	}
+	f.pay(out["id"].(string))
+	if _, err := s.tmSettle(context.Background(), out["id"].(string), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if set, _ := s.Store.FleetSettings(); set[MemberLimitsPrefix+admin] != "" {
+		t.Fatalf("admin's limits written: %q", set[MemberLimitsPrefix+admin])
+	}
+	tmUse(t, s, admin, 9_000_000)
+	if st, _ := s.personBudgetState(admin, time.Now()); st.Over || st.Plan == nil {
+		t.Fatalf("admin held: over=%v plan=%+v", st.Over, st.Plan)
+	}
+
 	// someone who never bought is untouched
 	tmUse(t, s, "p:free", 50_000_000)
 	if st, _ := s.personBudgetState("p:free", time.Now()); st.Over || st.Plan != nil {
