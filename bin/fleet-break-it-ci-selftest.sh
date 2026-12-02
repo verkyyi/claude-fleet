@@ -76,6 +76,11 @@
 #                       of them slow is red within the bound — never the 45-minute hang
 #   train-stage-node-changed  the release staged on the hub a deploy replaces: only
 #                       when the node source is TRAIN_SHA's (node=same, #4818)
+#   node-only-change-skips-hub  a train that changed only the node's Go (agent/) rebuilt
+#                       and redeployed the hub for its dist: now the train builds the
+#                       ccquota itself and hub plan compares the hub's OWN source
+#                       (--hub digest) when the hub takes uploads; the doctor's
+#                       hub-image row reads such a hub SAMESRC, not behind
 #   train-all-proven-skips  every test proven on its PR: no Linux shard is started,
 #                       and only a plan of 0 tests reads that skip as green (#4818)
 #   train-call-permissions  a caller job grants less than a job of the workflow it
@@ -1628,6 +1633,117 @@ drill_train_stage_node_changed() {
     || { WHY="a node source change did not read node=changed: $(printf '%s' "$out" | tr '\n' '|')"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
   WHAT="入口要重部署但只改了 hub 自己的源：node=same、发布包照样在测试旁暂存，release 只签名；节点源变了：node=changed、不在旧入口上暂存（否则带着旧 ccquota 被挪动门打红）；部署等暂存做完"
+}
+
+# ---- node-only-change-skips-hub: a train that changed only tokenledger/agent rebuilt
+# and redeployed the hub (3.5–7 minutes on the critical path) for the dist its image
+# carried. Now the train builds the ccquota (node dist) and uploads it with the
+# publish; hub plan, told the train brings one (--node-dist) by a hub that takes it
+# (dist_upload), compares the hub's own source (fleet-src-digest.py --hub) — agent/
+# alone skips the hub, hub/ or shared/ still deploy it first. An older hub, or no
+# --node-dist: the image's digest, as before. The doctor's hub-image row judges a hub
+# left behind that way by the same rule (fleet-train-hub.sh --same): SAMESRC, not BEHIND.
+drill_node_only_change_skips_hub() {
+  CAP=60
+  local t0 d wf out rc dep dist j
+  wf="$BIN/../.github/workflows/release-train.yml"
+  j=$(sed -n '/^  node-dist:/,/^  [a-z][a-z-]*:$/p' "$wf")
+  printf '%s' "$j" | grep -q 'bin/fleet-node-dist.sh "$TRAIN_SHA"' \
+    || { WHY="release-train.yml has no node-dist job building TRAIN_SHA's ccquota"; return 1; }
+  sed -n '/^  hub-plan:/,/^  hub:/p' "$wf" | grep -q 'fleet-train-hub.sh "$SHA" .*--node-dist' \
+    || { WHY="hub plan does not tell fleet-train-hub.sh that the train brings its own ccquota (--node-dist)"; return 1; }
+  sed -n '/^  release-stage:/,/^  release:/p' "$wf" | grep -q "needs.hub-plan.outputs.dist == 'upload'" \
+    || { WHY="发布包 does not stage over a node change when the train uploads its ccquota"; return 1; }
+  sed -n '/^  release:/,/^  ledger:/p' "$wf" | grep -q 'fleet-release-publish.sh "$TRAIN_SHA" .*--dist' \
+    && sed -n '/^  release:/,/^  ledger:/p' "$wf" | grep -q 'fleet-stable.sh move "$TRAIN_SHA" .*--dist' \
+    || { WHY="release does not publish (or move) with the train's own ccquota (--dist)"; return 1; }
+  d=$(mktemp -d "${TMPDIR:-/tmp}/nodeskip.XXXXXX"); t0=$(now); mkdir -p "$d/hub/v1/fleet/release"
+  train_rig "$d" || { WHY="could not build the rig repo"; rm -rf "$d"; return 1; }
+  ( cd "$d/co" && export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+    printf 'package s // 2\n' > tokenledger/shared/s.go && git add -A && git commit -qm shared && git rev-parse HEAD > ../shared ) \
+    || { WHY="could not commit the shared change"; rm -rf "$d"; return 1; }
+  upload() { printf '{"artifacts":["ccquota-darwin-arm64"],"ccquota_src":"x","dist_upload":%s}\n' "$1" > "$d/hub/v1/fleet/release/artifacts"; }
+  plan() {   # <live> <train> [--node-dist]
+    printf '{"commit":"%s"}\n' "$(cat "$d/$1")" > "$d/hub/version"
+    out=$(env -u RELEASE_TRAIN_HUB GITHUB_OUTPUT='' bash "$BIN/fleet-train-hub.sh" "$(cat "$d/$2")" --dir "$d/co" --hub "file://$d/hub" --timeout 5 ${3:+"$3"} 2>&1); rc=$?
+    dep=$(printf '%s\n' "$out" | sed -n 's/^deploy=//p' | head -1); dist=$(printf '%s\n' "$out" | sed -n 's/^dist=//p' | head -1); }
+  fail() { WHY="$1: $rc $(printf '%s' "$out" | tr '\n' '|')"; rm -rf "$d"; return 1; }
+  # the hub takes the train's ccquota and the train brings one: agent/ alone skips the hub
+  upload true; plan updater agent --node-dist
+  [ "$rc" = 0 ] && [ "$dep" = false ] && [ "$dist" = upload ] || { fail "a node-only change still redeployed the hub"; return 1; }
+  # the hub's own source, or shared/ (the hub builds it too): deployed first, as before
+  plan other hubonly --node-dist
+  [ "$rc" = 0 ] && [ "$dep" = true ] || { fail "a hub change was not deployed"; return 1; }
+  plan agent shared --node-dist
+  [ "$rc" = 0 ] && [ "$dep" = true ] || { fail "a shared/ change was not deployed"; return 1; }
+  # no --node-dist (the train brings none): the image's dist is the release's — deployed
+  plan updater agent
+  [ "$rc" = 0 ] && [ "$dep" = true ] && [ "$dist" = image ] || { fail "a node change with no train build skipped the hub"; return 1; }
+  # an older hub (no dist_upload): it would 422 the upload's set away — deployed
+  upload false; plan updater agent --node-dist
+  [ "$rc" = 0 ] && [ "$dep" = true ] && [ "$dist" = image ] || { fail "a hub that takes no upload was skipped"; return 1; }
+  # one rule for "the hub is stable's source": --same, and the doctor's row reads it
+  upload true
+  bash "$BIN/fleet-train-hub.sh" --same "$(cat "$d/updater")" "$(cat "$d/agent")" --dir "$d/co" --digest hub >/dev/null 2>&1 \
+    || { WHY="--same: a hub behind only by agent/ is not stable's hub source"; rm -rf "$d"; return 1; }
+  ! bash "$BIN/fleet-train-hub.sh" --same "$(cat "$d/other")" "$(cat "$d/hubonly")" --dir "$d/co" --digest hub >/dev/null 2>&1 \
+    || { WHY="--same: a hub behind a hub/ change read as the same source"; rm -rf "$d"; return 1; }
+  git -C "$d/co" tag -f stable "$(cat "$d/agent")" >/dev/null 2>&1
+  printf '{"commit":"%.7s","version":"prod-%.7s"}\n' "$(cat "$d/updater")" "$(cat "$d/updater")" > "$d/hub/version"
+  printf '{"sha":"%s","ccquota_src":"y"}\n' "$(cat "$d/agent")" > "$d/hub/v1/fleet/release/stable"
+  out=$(sh "$BIN/fleet-hub-image.sh" --dir "$d/co" --remote "$d/co" --hub "file://$d/hub" 2>&1)
+  printf '%s\n' "$out" | grep -q '^verdict: *SAMESRC$' && printf '%s\n' "$out" | grep -q '^source: *TRAIN$' \
+    || { WHY="fleet-hub-image.sh: a hub left behind by a node-only release is not SAMESRC / TRAIN: $(printf '%s' "$out" | tr '\n' '|')"; rm -rf "$d"; return 1; }
+  grep -q 'SAMESRC)' "$BIN/fleet-doctor.sh" || { WHY="fleet-doctor.sh's hub-image row does not know SAMESRC (it would read as unknown)"; rm -rf "$d"; return 1; }
+  git -C "$d/co" tag -f stable "$(cat "$d/hubonly")" >/dev/null 2>&1
+  printf '{"commit":"%.7s","version":"prod-%.7s"}\n' "$(cat "$d/other")" "$(cat "$d/other")" > "$d/hub/version"
+  out=$(sh "$BIN/fleet-hub-image.sh" --dir "$d/co" --remote "$d/co" --hub "file://$d/hub" 2>&1)
+  printf '%s\n' "$out" | grep -q '^verdict: *BEHIND$' \
+    || { WHY="fleet-hub-image.sh: a hub behind a hub/ change no longer reads BEHIND: $(printf '%s' "$out" | tr '\n' '|')"; rm -rf "$d"; return 1; }
+  rm -rf "$d"
+  # gate 8 of the move: the target's OWN release decides once it is published —
+  # its ccquota_src and (with --dist) its every ccquota-* = the train's build
+  local c1 c2 n2 pins
+  d=$(mktemp -d "${TMPDIR:-/tmp}/nodeskip8.XXXXXX"); mkdir -p "$d/shim" "$d/seed" "$d/conf" "$d/hub/v1/fleet/release" "$d/dist"
+  printf '#!/bin/sh\nprintf "completed success ci\\n"\n' > "$d/shim/gh"; chmod +x "$d/shim/gh"
+  ( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+    git init -q --bare -b master "$d/origin.git" && git clone -q "$d/origin.git" "$d/seed" 2>/dev/null || exit 1
+    s=$d/seed/tokenledger; mkdir -p "$d/seed/bin" "$s/agent/cmd/ccquota" "$s/shared/release"
+    printf '#!/usr/bin/env python3\n' > "$d/seed/bin/fleet-node-update.py"; cp "$ROOT/release.json" "$d/seed/release.json"
+    printf 'module x/agent\n' > "$s/agent/go.mod"; printf 'package main\n' > "$s/agent/cmd/ccquota/main.go"
+    printf 'module x/shared\n' > "$s/shared/go.mod"
+    git -C "$d/seed" add -A && git -C "$d/seed" commit -qm base && git -C "$d/seed" rev-parse HEAD > "$d/c1" || exit 1
+    printf 'package main\n\nconst Node = 2\n' > "$s/agent/cmd/ccquota/main.go"
+    git -C "$d/seed" commit -qam node && git -C "$d/seed" rev-parse HEAD > "$d/c2" && git -C "$d/seed" push -q origin HEAD:master || exit 1
+    git --git-dir="$d/origin.git" update-ref refs/tags/stable "$(cat "$d/c1")" && git clone -q "$d/origin.git" "$d/co" 2>/dev/null
+  ) || { WHY="could not build the move rig"; rm -rf "$d"; return 1; }
+  c1=$(cat "$d/c1"); c2=$(cat "$d/c2"); n2=$(python3 "$BIN/fleet-src-digest.py" "$d/co" "$c2")
+  pins=$(python3 "$BIN/fleet-node-update.py" pinned-artifacts - darwin-arm64 < "$ROOT/release.json" | tr -s ' \n' ' ')
+  # the hub's image is c1's (its /artifacts names c1's node source) and it takes uploads
+  printf '{"artifacts":[%s],"platforms":["darwin-arm64"],"ccquota_src":"%s","dist_upload":true}\n' \
+    "$(for n in $pins; do printf '"%s",' "$n"; done | sed 's/,$//')" "$(python3 "$BIN/fleet-src-digest.py" "$d/co" "$c1")" > "$d/hub/v1/fleet/release/artifacts"
+  printf 'ELF src %s\n' "$n2" > "$d/dist/ccquota-darwin-arm64"
+  rel() {   # <ccquota_src> <a file: the release's ccquota bytes>
+    python3 -c 'import hashlib,json,sys; b=open(sys.argv[3],"rb").read()
+print(json.dumps({"sha": sys.argv[1], "ccquota_src": sys.argv[2], "artifacts": [{"name": "ccquota-darwin-arm64", "sha256": hashlib.sha256(b).hexdigest(), "size": len(b)}]}))' \
+      "$c2" "$1" "$2" > "$d/hub/v1/fleet/release/$c2"; }
+  mv8() { out=$(PATH="$d/shim:$PATH" FLEET_CONF_DIR="$d/conf" XDG_CONFIG_HOME="$d/conf" CCQUOTA_HUB_URL='' FLEET_HUB_URL="file://$d/hub" \
+              sh "$BIN/fleet-stable.sh" move "$c2" --dir "$d/co" --repo o/r --dry-run "$@" 2>&1); rc=$?; }
+  # the release of c2 signed with c1's source: refused
+  rel "$(python3 "$BIN/fleet-src-digest.py" "$d/co" "$c1")" "$d/dist/ccquota-darwin-arm64"; mv8 --dist "$d/dist"
+  [ "$rc" = 3 ] && printf '%s' "$out" | grep -q 'REFUSED — ccquota:' || { fail "gate 8 took a release signed with another node source"; return 1; }
+  # c2's source but not the train's bytes (the image's, say): refused with --dist
+  printf 'an image binary\n' > "$d/image.bin"; rel "$n2" "$d/image.bin"; mv8 --dist "$d/dist"
+  [ "$rc" = 3 ] && printf '%s' "$out" | grep -q "not the train's build" || { fail "gate 8 took a release whose ccquota is not the train's build"; return 1; }
+  # the train's build: passes, though the hub image is c1's
+  rel "$n2" "$d/dist/ccquota-darwin-arm64"; mv8 --dist "$d/dist"
+  [ "$rc" = 0 ] && printf '%s' "$out" | grep -q "carries the train's own build" || { fail "gate 8 refused the train's own build over an older hub image"; return 1; }
+  # not published yet (a hand move publishes after it): the hub takes uploads ⇒ said, passes
+  rm -f "$d/hub/v1/fleet/release/$c2"; mv8
+  [ "$rc" = 0 ] && printf '%s' "$out" | grep -q "takes the train's own build (dist_upload)" || { fail "gate 8 on an unpublished target over an upload-taking hub"; return 1; }
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="列车自己编 ccquota（node dist）并随发布上传；入口收上传且列车带了（--node-dist）⇒ hub plan 比入口源（--hub）：只改 agent/ 不部署入口，改 hub/ 或 shared/ 照旧先部署；旧入口或没带 ⇒ 比镜像源照旧部署；入口落在只差节点改动的旧提交上，hub-image 行报 SAMESRC（--same 一条判法）、source TRAIN"
 }
 
 # No runner for a shard that would run nothing (#4818): skipping the Linux half is

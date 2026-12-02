@@ -263,8 +263,17 @@ root 的钥匙串不是任何账号的，机器模式下不读。
 决定要不要重部署入口，入口与第 8 道门都不拿它比 ccquota。入口建发布版时按该提交
 算同一摘要：不等就不建（发布 422 `ccquota:`，等入口镜像重新部署），等了就签进清单的 `ccquota_src`；补建沿用原包的 ccquota。
 **发布也可以自带 ccquota**（BREAK-IT `release-ccquota-from-train`）：发布请求每带一个 `dist` 部分（文件名 `ccquota-<os>-<arch>`）——列车从该提交的节点源编的那一套——入口就逐个核对二进制里盖的是不是该提交的节点源摘要（不是 ⇒ 422 `ccquota:` 点名那个文件，什么都不留），核对过的这一套**整套替换**镜像的 dist 建发布版（缺的平台不从镜像补），清单照签 `ccquota_src`；`/v1/fleet/release/artifacts` 报 `dist_upload: true` 表示入口收这种上传，`/v1/node/dist/<平台>` 先给入口手上 stable 发布版（金丝雀压着时是放给大家的那一版）里的 ccquota，没有才给镜像的。不带 `dist` ⇒ 镜像的 dist 与上面的 422，照旧（`# compat-1v: 下一批删`）。
-所以 **节点源改了的提交要先重新部署入口镜像，stable 才挪得过去**：`fleet-stable.sh move` 第 8 道门先比入口
-`/v1/fleet/release/artifacts` 的 `ccquota_src` 与目标提交的摘要（`ccquota:`；入口不报 `ccquota_src` 时退回 #2927 按 `/version` 查提交的那条）。机器上 `fleet doctor --machine` 的 `ccquota`
+**发布列车自己编 ccquota**（BREAK-IT `node-only-change-skips-hub`）：`node dist` 作业在测试旁用 `bin/fleet-node-dist.sh` 从 TRAIN_SHA 的
+节点源编四个平台（与 Dockerfile 同样的 `-X main.Version=prod-<sha7>` · `-X main.SrcDigest=<节点源摘要>`），`发布包` / `release`
+用 `fleet-release-publish.sh --dist` 随发布上传，入口逐个核对（422 `ccquota:`），签名前 `fleet-release-sign.py check --dist`
+按 sha256 比清单里的每个 `ccquota-*`。于是入口报 `dist_upload: true` 时，`hub plan`（`fleet-train-hub.sh --node-dist`）只比**入口
+自己的源**（`fleet-src-digest.py --hub`：`hub/` + `shared/` + 旧路径，不含 `agent/`）：只改 `agent/` 的一趟不重部署入口，改了
+`hub/` 或 `shared/` 照旧先部署再挪 stable。入口没报（旧镜像）或列车没带：仍是 **节点源改了的提交要先重新部署入口镜像，stable
+才挪得过去**（`# compat-1v`）。`fleet-stable.sh move` 第 8 道门先读入口上**目标提交自己的发布版**（`/v1/fleet/release/<sha>`，
+发布已落地时）：签进的 `ccquota_src` 必须是目标的节点源，带 `--dist` 时每个 `ccquota-*` 必须正是列车编的那份；还没发布而入口收上传 ⇒ 说明后放行；
+否则比入口 `/v1/fleet/release/artifacts` 的 `ccquota_src` 与目标提交的摘要（`ccquota:`；入口不报 `ccquota_src` 时退回 #2927 按 `/version` 查提交的那条）。
+入口因此可以停在 stable 的祖先提交上：只要两者之间没动入口自己的源、`deploy/k8s/` 与站点/文档/控制台（`fleet-train-hub.sh --same`），
+`fleet-hub-image.sh` 报 `SAMESRC`、体检 `hub-image` 行是 INFO 不是 WARN；入口收上传时 `source:` 报 `TRAIN`，不再拿镜像 dist 比。机器上 `fleet doctor --machine` 的 `ccquota`
 行：清单记了源、二进制的 `src` 不是它 → FAIL（整机退回）；旧发布版没记源、构建提交又不是 runtime → WARN。
 更新器是 `bin/fleet-node-update.py`，守护（C3）的 `update` 任务（每 5 分钟一次，`FLEET_NODE_UPDATE_EVERY`），
 root 运行。**新 stable 推过来就当拍跑**（#3146，EPIC #3139 C7）：入口的稳定指针一动、以及每条连接第一拍，给报了

@@ -22,10 +22,13 @@ computer and in the train's job alike — never on the hub, never in a session.
     fleet-release-sign.py manifest --key <key> <manifest file>
         the two signatures a release carries, one per line: the base64
         Ed25519 (manifest.sig) and the base64 SSHSIG blob (manifest.sshsig)
-    fleet-release-sign.py check --key <key> --dir <checkout> --sha S [--prev P] <manifest file>
+    fleet-release-sign.py check --key <key> --dir <checkout> --sha S [--prev P] [--dist <dir>] <manifest file>
         the train's look at what the hub built before it signs: the commit,
         its place on the chain, the signer, the key_chain / revoked the commit
-        carries, and every file byte for byte against the checkout
+        carries, and every file byte for byte against the checkout; with
+        --dist (the train's own ccquota build, bin/fleet-node-dist.sh) the
+        manifest's ccquota-* must be exactly those binaries (sha256, size) and
+        its ccquota_src the commit's node source (fleet-src-digest.py)
     fleet-release-sign.py scan [--pin <release.pub>] [--manifest <manifest.json>] [<path>…]
         is a release signing PRIVATE key here (BREAK-IT release-key-outside-train)?
         Every small file under <path> (and this process's environment) is read
@@ -267,8 +270,38 @@ def git_blobs(d, sha, paths):
     return got
 
 
+def dist_problems(m, dist, d, sha):
+    """what the manifest's ccquota-* / ccquota_src get wrong against the
+    train's own build in <dist> (BREAK-IT release-ccquota-from-train)"""
+    bad = []
+    want = {}
+    for n in sorted(os.listdir(dist)):
+        if re.match(r"^ccquota-(darwin|linux)-(amd64|arm64)$", n):
+            with open(os.path.join(dist, n), "rb") as f:
+                b = f.read()
+            want[n] = (hashlib.sha256(b).hexdigest(), len(b))
+    if not want:
+        return ["--dist %s holds no ccquota-<os>-<arch>" % dist]
+    have = {x.get("name"): (x.get("sha256"), x.get("size")) for x in (m.get("artifacts") or [])
+            if str(x.get("name", "")).startswith("ccquota-")}
+    for n in sorted(set(want) | set(have)):
+        if n not in have:
+            bad.append("%s: the train built it, the release lacks it" % n)
+        elif n not in want:
+            bad.append("%s: in the release, not the train's build (the hub image's?)" % n)
+        elif have[n] != want[n]:
+            bad.append("%s: not the train's build" % n)
+    spec = importlib.util.spec_from_file_location("fleet_src_digest", os.path.join(HERE, "fleet-src-digest.py"))
+    sd = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sd)
+    src = sd.from_git(d, sha)
+    if m.get("ccquota_src") != src:
+        bad.append("ccquota_src %s, the commit's node source is %s" % (str(m.get("ccquota_src"))[:12], src[:12]))
+    return bad
+
+
 def check(a):
-    o, rest = opts(a, ("--key", "--dir", "--sha", "--prev"))
+    o, rest = opts(a, ("--key", "--dir", "--sha", "--prev", "--dist"))
     if len(rest) != 1 or not o.get("--key") or not o.get("--sha"):
         raise SystemExit(2)
     d = o.get("--dir") or "."
@@ -306,11 +339,14 @@ def check(a):
             bad.append("%s: not the commit's bytes" % f["path"])
     if not files:
         bad.append("no files")
+    if o.get("--dist"):
+        bad.extend(dist_problems(m, o["--dist"], d, sha))
     if bad:
         raise Refused("the hub's release of %s is not what the train checked out: %s%s"
                       % (sha[:7], "; ".join(bad[:8]), " …" if len(bad) > 8 else ""))
-    print("checked %s seq %s: %d files = the commit's, signer %s, key_chain %d, revoked %s"
-          % (sha[:7], m.get("seq"), len(files), V.key_id(key), len(want_chain), "yes" if want_rev else "none"))
+    print("checked %s seq %s: %d files = the commit's, signer %s, key_chain %d, revoked %s%s"
+          % (sha[:7], m.get("seq"), len(files), V.key_id(key), len(want_chain), "yes" if want_rev else "none",
+             ", ccquota = the train's build" if o.get("--dist") else ""))
 
 
 SIGN_ENV = ("CCQUOTA_FLEET_RELEASE_KEY", "CCQUOTA_FLEET_RELEASE_PREV_KEY", "FLEET_RELEASE_SIGN_KEY")
