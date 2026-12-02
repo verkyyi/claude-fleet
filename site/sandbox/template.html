@@ -67,13 +67,22 @@ html[lang=zh-CN] .hero h1{font-size:50px;line-height:1.16;letter-spacing:0}
 .chips li{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;background:var(--fleet-surface);border:1px solid var(--fleet-line-2);border-radius:999px;padding:6px 12px 6px 10px}
 .chips svg{width:16px;height:16px;color:var(--fleet-clay)}
 
-/* the terminal: the task list as `fleet` draws it (sample data) */
-.term{background:var(--fleet-term);border:1px solid var(--fleet-line);border-radius:14px;box-shadow:0 40px 80px -40px rgba(0,0,0,.8);overflow:hidden;font:400 13px/1.75 var(--fleet-font-mono)}
-.term .tb{display:flex;align-items:center;gap:7px;height:34px;padding:0 12px;border-bottom:1px solid var(--fleet-line-2);color:var(--fleet-muted);font-size:12px}
-.term .tb i{width:10px;height:10px;border-radius:50%;background:var(--fleet-line)}
-.term .tb span{margin-left:14px}
-.term pre{margin:0;padding:16px 18px 18px;color:var(--fleet-ink-2);white-space:pre;overflow-x:auto;font:inherit}
-.term .p{color:var(--fleet-sand)} .term .w{color:var(--fleet-blue)} .term .n{color:var(--fleet-bad);font-weight:500} .term .k{color:var(--fleet-ok)} .term .m{color:var(--fleet-muted)}
+/* the hero picture: one sentence in your agent, the result on your phone (an illustration, not a screenshot) */
+.demo{display:grid;gap:14px}
+.pane{background:var(--fleet-surface);border:1px solid var(--fleet-line);border-radius:16px;box-shadow:0 40px 80px -40px rgba(0,0,0,.8);overflow:hidden}
+.pane .tb{display:flex;align-items:center;gap:8px;height:36px;padding:0 14px;border-bottom:1px solid var(--fleet-line-2);color:var(--fleet-muted);font:500 12.5px/1 var(--fleet-font-mono)}
+.pane .tb svg{width:15px;height:15px;color:var(--fleet-clay)}
+.pane .bd{padding:16px;display:grid;gap:10px}
+.bub{max-width:88%;padding:10px 14px;border-radius:14px;font-size:15px;line-height:1.55}
+.bub.me{justify-self:end;background:var(--fleet-clay);color:var(--fleet-on-clay);border-bottom-right-radius:4px}
+.bub.ai{justify-self:start;background:var(--fleet-bg-2);border:1px solid var(--fleet-line-2);color:var(--fleet-ink-2);border-bottom-left-radius:4px}
+.bub.ai b{color:var(--fleet-ink);font-weight:600}
+.note{display:flex;gap:12px;align-items:flex-start;padding:14px 16px}
+.note .ic{flex:none;width:36px;height:36px;border-radius:10px;display:grid;place-items:center;background:var(--fleet-clay-soft);border:1px solid var(--fleet-clay-line);color:var(--fleet-clay)}
+.note .ic svg{width:19px;height:19px}
+.note .t{font-size:13px;color:var(--fleet-muted)}
+.note .h{margin-top:2px;font-weight:600;font-size:15.5px}
+.note .x{margin-top:4px;font-size:14px;line-height:1.55;color:var(--fleet-ink-2)}
 .cap{margin-top:10px;font-size:13px;color:var(--fleet-muted)}
 
 section.band{padding:56px 0;border-top:1px solid var(--fleet-line-2)}
@@ -92,6 +101,35 @@ section.band{padding:56px 0;border-top:1px solid var(--fleet-line-2)}
 .end{text-align:center}
 .end .ctas{justify-content:center}
 .end .sub{margin-left:auto;margin-right:auto}
+.cards.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.card .say{margin-top:12px;padding:10px 14px;border-radius:12px;background:var(--fleet-bg-2);border:1px solid var(--fleet-line-2);font-size:15px;line-height:1.55;color:var(--fleet-ink)}
+.card ul{margin:12px 0 0;padding-left:18px;font-size:15px;line-height:1.6;color:var(--fleet-ink-2)}
+.card li+li{margin-top:4px}
+.steps.four{grid-template-columns:repeat(4,minmax(0,1fr))}
+.alt{margin-top:18px;font-size:15px;color:var(--fleet-ink-2)}
+.alt code{word-break:break-all}
+.plans{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:30px;align-items:stretch}
+.plan{display:flex;flex-direction:column;background:var(--fleet-surface);border:1px solid var(--fleet-line-2);border-radius:16px;padding:24px}
+.plan.hi{border-color:var(--fleet-clay-line);box-shadow:0 0 0 1px var(--fleet-clay-line) inset}
+.plan h3{font-size:19px;font-weight:650}
+.plan .tag{display:inline-block;margin-left:8px;padding:2px 9px;border-radius:999px;background:var(--fleet-clay-soft);border:1px solid var(--fleet-clay-line);color:var(--fleet-clay);font:500 12.5px/1.5 var(--fleet-font-ui);vertical-align:middle}
+.price{margin-top:12px;font:700 40px/1.1 var(--fleet-font-display);letter-spacing:-.01em}
+.price small{font:400 16px/1 var(--fleet-font-ui);color:var(--fleet-muted);margin-left:4px}
+.plan .pd{margin-top:6px;font-size:14.5px;color:var(--fleet-muted)}
+.plan ul{list-style:none;margin:18px 0 0;padding:0;flex:1 0 auto;font-size:15px;line-height:1.55;color:var(--fleet-ink-2)}
+.plan li{position:relative;padding-left:22px}
+.plan li+li{margin-top:8px}
+.plan li::before{content:"";position:absolute;left:2px;top:.5em;width:10px;height:6px;border-left:2px solid var(--fleet-clay);border-bottom:2px solid var(--fleet-clay);transform:rotate(-45deg)}
+.plan .btn{margin-top:22px;height:46px;font-size:16px}
+.pnotes{margin:22px 0 0;padding:0;list-style:none;display:grid;gap:8px;font-size:14.5px;line-height:1.6;color:var(--fleet-ink-2)}
+.pnotes b{color:var(--fleet-ink);font-weight:600}
+.faq{margin-top:26px;display:grid;gap:10px;max-width:820px}
+.faq details{background:var(--fleet-surface);border:1px solid var(--fleet-line-2);border-radius:14px;padding:0 20px}
+.faq summary{cursor:pointer;list-style:none;padding:16px 0;font:650 17px/1.4 var(--fleet-font-display);display:flex;justify-content:space-between;gap:16px}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:"+";color:var(--fleet-clay);font:500 20px/1 var(--fleet-font-ui)}
+.faq details[open] summary::after{content:"-"}
+.faq details p{padding:0 0 18px;font-size:15.5px;line-height:1.65;color:var(--fleet-ink-2)}
 
 footer{border-top:1px solid var(--fleet-line-2);background:var(--fleet-bg-2);padding:13px 0;font-size:13.5px;color:var(--fleet-muted)}
 footer .wrap{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center}
@@ -112,9 +150,8 @@ footer .fr{margin-left:auto;display:flex;align-items:center;gap:18px;font-size:1
   .hgrid{grid-template-columns:minmax(0,1fr);gap:32px}
   .hero h1,html[lang=zh-CN] .hero h1{font-size:38px}
   .lede{font-size:17px}
-  .cards,.steps{grid-template-columns:1fr}
+  .cards,.cards.two,.steps,.steps.four,.plans{grid-template-columns:1fr}
   .band h2{font-size:28px}
-  .term{font-size:12px}
 }
 </style>
 </head>
@@ -125,7 +162,8 @@ footer .fr{margin-left:auto;display:flex;align-items:center;gap:18px;font-size:1
 <header class="nav"><div class="wrap">
   <a class="brand" href="{{path}}" aria-label="{{brand}}"><svg class="wm" aria-hidden="true"><use href="#wm"/></svg></a>
   <div class="nav-r">
-    <a href="{{docs_path}}">{{docs}}</a>
+    <a href="#pricing">{{nav_pricing}}</a>
+    <a href="#connect">{{nav_connect}}</a>
     <a href="/app" data-out>{{signin}}</a>
     <a class="btn btn-p" href="/app" data-in hidden>{{console}}</a>
   </div>
@@ -138,60 +176,115 @@ footer .fr{margin-left:auto;display:flex;align-items:center;gap:18px;font-size:1
     <h1>{{h1}}</h1>
     <p class="lede">{{lede}}</p>
     <div class="ctas" data-out>
-      <a class="btn btn-p" href="/auth/github/start"><svg aria-hidden="true"><use href="#gh"/></svg>{{cta_github}}</a>
-      <a class="btn" href="/apply">{{cta_apply}}</a>
+      <a class="btn btn-p" href="#connect">{{cta_connect}}</a>
+      <a class="btn" href="/auth/github/start"><svg aria-hidden="true"><use href="#gh"/></svg>{{cta_github}}</a>
     </div>
-    <div class="ctas" data-in hidden><a class="btn btn-p" href="/app">{{console}}</a></div>
+    <div class="ctas" data-in hidden><a class="btn btn-p" href="/app">{{console}}</a><a class="btn" href="#connect">{{cta_connect}}</a></div>
     <p class="fine">{{fine}}</p>
     <ul class="chips">
-      <li><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>{{c1}}</li>
+      <li><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{{c1}}</li>
       <li><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 17l6-6-6-6M12 19h8"/></svg>{{c2}}</li>
       <li><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>{{c3}}</li>
     </ul>
   </div>
   <div>
-    <div class="term" role="img" aria-label="{{term_label}}">
-      <div class="tb" aria-hidden="true"><i></i><i></i><i></i><span>fleet</span></div>
-<pre aria-hidden="true"><span class="p">$</span> fleet ls
-  <span class="w">&#x21BB;</span> K3F9  Claude  {{term_1}}  api     <span class="w">{{term_working}}</span>
-  <span class="n">!</span> B8D2  Codex   {{term_2}}  web-app <span class="n">{{term_needs}}</span>
-  <span class="k">&#x2713;</span> A7P4  Claude  {{term_3}}  hub     <span class="k">PR #219 {{term_merged}}</span>
-  <span class="m">&#x25F7;</span> C9W1  Claude  {{term_4}}  api     <span class="m">{{term_parked}}</span>
-
-<span class="m"># {{term_note}}</span>
-<span class="p">$</span> fleet</pre>
+    <div class="demo" role="img" aria-label="{{demo_label}}">
+      <div class="pane" aria-hidden="true">
+        <div class="tb"><svg class="i" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>{{demo_agent}}</div>
+        <div class="bd">
+          <p class="bub me">{{demo_ask}}</p>
+          <p class="bub ai">{{demo_reply}}</p>
+        </div>
+      </div>
+      <div class="pane note" aria-hidden="true">
+        <span class="ic"><svg class="i" viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg></span>
+        <div><p class="t">{{demo_when}}</p><p class="h">{{demo_title}}</p><p class="x">{{demo_body}}</p></div>
+      </div>
     </div>
-    <p class="cap">{{term_cap}}</p>
+    <p class="cap">{{demo_cap}}</p>
   </div>
 </div></div></section>
 
 <section class="band"><div class="wrap">
-  <h2>{{f_h}}</h2>
-  <p class="sub">{{f_sub}}</p>
-  <div class="cards">
-    <div class="card"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9"/></svg><h3>{{f1_h}}</h3><p>{{f1_p}}</p></div>
-    <div class="card"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><h3>{{f2_h}}</h3><p>{{f2_p}}</p></div>
-    <div class="card"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg><h3>{{f3_h}}</h3><p>{{f3_p}}</p></div>
-    <div class="card"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v12M13 6h3a2 2 0 0 1 2 2v7"/></svg><h3>{{f4_h}}</h3><p>{{f4_p}}</p></div>
-    <div class="card"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><h3>{{f5_h}}</h3><p>{{f5_p}}</p></div>
-    <div class="card"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 4a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 6"/></svg><h3>{{f6_h}}</h3><p>{{f6_p}}</p></div>
-  </div>
+  <h2>{{w_h}}</h2>
+  <p class="sub">{{w_sub}}</p>
+  <ol class="steps">
+    <li><b>{{w1_h}}</b><span>{{w1_p}}</span></li>
+    <li><b>{{w2_h}}</b><span>{{w2_p}}</span></li>
+    <li><b>{{w3_h}}</b><span>{{w3_p}}</span></li>
+  </ol>
+</div></section>
+
+<section class="band" id="connect"><div class="wrap">
+  <h2>{{k_h}}</h2>
+  <p class="sub">{{k_sub}}</p>
+  <ol class="steps four">
+    <li><b>{{k1_h}}</b><span>{{k1_p}}</span></li>
+    <li><b>{{k2_h}}</b><span>{{k2_p}}</span></li>
+    <li><b>{{k3_h}}</b><span>{{k3_p}}</span></li>
+    <li><b>{{k4_h}}</b><span>{{k4_p}}</span></li>
+  </ol>
+  <p class="alt">{{k_alt}} <code>__ORIGIN__/mcp</code></p>
 </div></section>
 
 <section class="band"><div class="wrap">
-  <h2>{{s_h}}</h2>
-  <ol class="steps">
-    <li><b>{{s1_h}}</b><span>{{s1_p}}</span></li>
-    <li><b>{{s2_h}}</b><span>{{s2_p}}</span></li>
-    <li><b>{{s3_h}}</b><span>{{s3_p}}</span></li>
-  </ol>
+  <h2>{{e_h}}</h2>
+  <p class="sub">{{e_sub}}</p>
+  <div class="cards two">
+    <div class="card"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg><h3>{{e1_h}}</h3><p class="say">{{e1_say}}</p><ul><li>{{e1_a}}</li><li>{{e1_b}}</li><li>{{e1_c}}</li></ul></div>
+    <div class="card"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><h3>{{e2_h}}</h3><p class="say">{{e2_say}}</p><ul><li>{{e2_a}}</li><li>{{e2_b}}</li><li>{{e2_c}}</li></ul></div>
+  </div>
+</div></section>
+
+<section class="band" id="pricing"><div class="wrap">
+  <h2>{{p_h}}</h2>
+  <p class="sub">{{p_sub}}</p>
+  <div class="plans">
+    <div class="plan">
+      <h3>{{p1_h}}</h3>
+      <p class="price">{{p1_price}}</p>
+      <p class="pd">{{p1_pd}}</p>
+      <ul><li>{{p1_a}}</li><li>{{p1_b}}</li><li>{{p1_c}}</li></ul>
+      <a class="btn" href="#connect">{{p1_btn}}</a>
+    </div>
+    <div class="plan hi">
+      <h3>{{p2_h}}<span class="tag">{{p2_tag}}</span></h3>
+      <p class="price">{{p2_price}}<small>{{p2_unit}}</small></p>
+      <p class="pd">{{p2_pd}}</p>
+      <ul><li>{{p2_a}}</li><li>{{p2_b}}</li><li>{{p2_c}}</li><li>{{p2_d}}</li></ul>
+      <a class="btn btn-p" href="/app">{{p2_btn}}</a>
+    </div>
+    <div class="plan">
+      <h3>{{p3_h}}</h3>
+      <p class="price">{{p3_price}}<small>{{p3_unit}}</small></p>
+      <p class="pd">{{p3_pd}}</p>
+      <ul><li>{{p3_a}}</li><li>{{p3_b}}</li><li>{{p3_c}}</li></ul>
+      <a class="btn" href="/app">{{p3_btn}}</a>
+    </div>
+  </div>
+  <ul class="pnotes">
+    <li>{{pn_token}}</li>
+    <li>{{pn_out}}</li>
+    <li>{{pn_pay}}</li>
+  </ul>
+</div></section>
+
+<section class="band" id="faq"><div class="wrap">
+  <h2>{{q_h}}</h2>
+  <div class="faq">
+    <details><summary>{{q1_q}}</summary><p>{{q1_a}}</p></details>
+    <details><summary>{{q2_q}}</summary><p>{{q2_a}}</p></details>
+    <details><summary>{{q3_q}}</summary><p>{{q3_a}}</p></details>
+    <details><summary>{{q4_q}}</summary><p>{{q4_a}}</p></details>
+  </div>
 </div></section>
 
 <section class="band end"><div class="wrap">
   <h2>{{end_h}}</h2>
   <p class="sub">{{end_p}}</p>
   <div class="ctas" data-out>
-    <a class="btn btn-p" href="/auth/github/start"><svg aria-hidden="true"><use href="#gh"/></svg>{{cta_github}}</a>
+    <a class="btn btn-p" href="#connect">{{cta_connect}}</a>
+    <a class="btn" href="/auth/github/start"><svg aria-hidden="true"><use href="#gh"/></svg>{{cta_github}}</a>
     <a class="btn" href="/apply">{{cta_apply}}</a>
   </div>
   <div class="ctas" data-in hidden><a class="btn btn-p" href="/app">{{console}}</a></div>
