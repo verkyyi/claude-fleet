@@ -446,6 +446,7 @@ class Updater(object):
         got = {"release": sha, "seq": seq, "by": "pod-update"}
         shutil.rmtree(os.path.join(d, "tools", "bin"), ignore_errors=True)
         os.makedirs(os.path.join(d, "tools", "bin"))
+        tool_dirs = {}   # tool -> its binary's directory (wanted_bins lists a tool before its helpers)
         for rel, name, tool in wanted_bins(comps):
             a = arts.get(name)
             src = os.path.join(d, ".release", "artifacts", name)
@@ -460,7 +461,15 @@ class Updater(object):
                 os.replace(tmp, dst)
                 got["ccquota"] = h
                 continue
-            tdir = os.path.join(self.p.tools, tool, h)
+            if os.path.basename(rel) == tool:
+                tdir = os.path.join(self.p.tools, tool, h)
+                tool_dirs[tool] = tdir
+            else:
+                # a helper sits BESIDE its tool's binary, in the tool's own
+                # content-addressed directory: codex finds codex-code-mode-host
+                # next to its real path (#3017), never in a directory of its own
+                # — fleet-node-update.py's install_bin / ensure_helpers rule
+                tdir = tool_dirs[tool]
             tbin = os.path.join(tdir, os.path.basename(rel))
             if not (os.path.isfile(tbin) and sha256_file(tbin) == h):
                 os.makedirs(tdir, exist_ok=True)
@@ -799,6 +808,11 @@ class Updater(object):
                 continue
             if h != arts.get(name):
                 bad.append("%s: not the artifact %s" % (rel, name))
+            elif tool and os.path.basename(rel) != tool and os.path.dirname(os.path.realpath(full)) != \
+                    os.path.dirname(os.path.realpath(os.path.join(d, "tools", "bin", tool))):
+                # a release staged before helpers sat beside their tool (#3017):
+                # repair() installs it again, the helper where codex looks
+                bad.append("%s: not beside %s" % (rel, tool))
             expect.add(rel)
         for top, dirs, files in os.walk(d):
             r = os.path.relpath(top, d)

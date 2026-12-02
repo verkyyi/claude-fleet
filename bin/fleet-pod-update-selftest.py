@@ -210,7 +210,22 @@ class Pod(unittest.TestCase):
         self.assertTrue(os.path.realpath(cl).startswith(os.path.realpath(os.path.join(self.root, "tools", "claude"))))
         out = subprocess.run([cl], capture_output=True, text=True, timeout=10).stdout
         self.assertIn("claude", out)
+        # a helper lives beside its tool's real binary (#3017): codex looks for
+        # codex-code-mode-host next to where it really is
+        bind = os.path.join(self.root, V1, "tools", "bin")
+        self.assertEqual(os.path.dirname(os.path.realpath(os.path.join(bind, "codex-code-mode-host"))),
+                         os.path.dirname(os.path.realpath(os.path.join(bind, "codex"))))
         self.assertEqual(st["high"]["seq"], 3)
+        self.assertEqual(pu.Updater(pu.P()).check(), [])
+        # a current staged the old way (the helper in a directory of its own) is
+        # not whole: check names it, so integrity's repair puts it beside codex
+        hl = os.path.join(bind, "codex-code-mode-host")
+        real, orig = os.path.realpath(hl), os.readlink(hl)
+        apart = os.path.join(self.root, "tools", "codex", "apart"); os.makedirs(apart)
+        shutil.copy2(real, os.path.join(apart, "codex-code-mode-host"))
+        os.remove(hl); os.symlink(os.path.join("..", "..", "..", "tools", "codex", "apart", "codex-code-mode-host"), hl)
+        self.assertEqual(pu.Updater(pu.P()).check(), ["tools/bin/codex-code-mode-host: not beside codex"])
+        os.remove(hl); os.symlink(orig, hl)
         self.assertEqual(pu.Updater(pu.P()).check(), [])
         # a seed signed by another key is never taken, even onto an empty volume
         shutil.rmtree(self.root)
