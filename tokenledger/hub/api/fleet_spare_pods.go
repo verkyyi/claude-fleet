@@ -126,8 +126,8 @@ func (s *Server) clusterPoolOn() bool {
 func (s *Server) clusterSpareMax(cluster string, settings map[string]string) int {
 	if v, ok := settings[SpareMaxPrefix+cluster]; ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
-			if n > spareMaxCeiling {
-				n = spareMaxCeiling
+			if n > spareMaxCeiling() {
+				n = spareMaxCeiling()
 			}
 			return n
 		}

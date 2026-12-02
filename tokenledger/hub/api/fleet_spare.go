@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -23,7 +24,7 @@ import (
 //     roster, whatever stands behind it), the machine's own desired state
 //     spare_accounts when the operator wrote one, else fleet.spare_max
 //     (default 1, at most 2 — claude-fleet#4673; either way never above
-//     spareMaxCeiling) — and never more than
+//     spareMaxCeiling()) — and never more than
 //     fleet.node_user_cap.<machine> (default 10) − the logins already handed
 //     out there. A spare runs no session and holds no subscription; measured
 //     on mac-b (2026-10-08, idle fleet logins zx / vincent / erin) one costs
@@ -90,10 +91,14 @@ const (
 	defaultNodeUserCap = 10
 )
 
-// spareMaxCeiling bounds fleet.spare_max and every place's count: at most two
-// a machine (claude-fleet#4673). A variable so tests that seat several people
+// spareMaxCeilingV bounds fleet.spare_max and every place's count: at most two
+// a machine (claude-fleet#4673). Atomic so tests that seat several people
 // on one machine can move it.
-var spareMaxCeiling = 2
+var spareMaxCeilingV = func() *atomic.Int64 { v := new(atomic.Int64); v.Store(2); return v }()
+
+// spareMaxCeiling reads the bound; atomic because a test widens it while the
+// hub's background loops of an earlier test may still read it.
+func spareMaxCeiling() int { return int(spareMaxCeilingV.Load()) }
 
 // spareScanEvery is how often a beat may run the refill scan. A variable so
 // tests can move it.
@@ -101,8 +106,8 @@ var spareScanEvery = 30 * time.Second
 
 func checkSpareMax(_ *Server, v string) (string, string) {
 	n, err := strconv.Atoi(strings.TrimSpace(v))
-	if err != nil || n < 0 || n > spareMaxCeiling {
-		return "", SpareMaxKey + " is an integer 0–" + strconv.Itoa(spareMaxCeiling) + ", or \"\" for the default (" + strconv.Itoa(defaultSpareMax) + ")"
+	if err != nil || n < 0 || n > spareMaxCeiling() {
+		return "", SpareMaxKey + " is an integer 0–" + strconv.Itoa(spareMaxCeiling()) + ", or \"\" for the default (" + strconv.Itoa(defaultSpareMax) + ")"
 	}
 	return strconv.Itoa(n), ""
 }
@@ -116,8 +121,8 @@ func (s *Server) spareMax() int {
 	if err != nil || n < 0 {
 		return defaultSpareMax
 	}
-	if n > spareMaxCeiling {
-		return spareMaxCeiling
+	if n > spareMaxCeiling() {
+		return spareMaxCeiling()
 	}
 	return n
 }
@@ -244,7 +249,7 @@ func (s *Server) sparePicture(machines ...string) (map[string]*spareMachine, err
 }
 
 // desiredSpares is, per machine (lower-cased), the spare_accounts its desired
-// state names (claude-fleet#3501), at most spareMaxCeiling — the one
+// state names (claude-fleet#3501), at most spareMaxCeiling() — the one
 // per-machine source, ahead of fleet.spare_max. A machine whose desired state never wrote the key is not
 // in it; 0 written is 0. Several endpoints of one machine: the newest write.
 func (s *Server) desiredSpares() map[string]int {
@@ -273,8 +278,8 @@ func (s *Server) desiredSpares() map[string]int {
 		if v < 0 {
 			v = 0
 		}
-		if v > spareMaxCeiling {
-			v = spareMaxCeiling // a machine keeps at most two (claude-fleet#4673)
+		if v > spareMaxCeiling() {
+			v = spareMaxCeiling() // a machine keeps at most two (claude-fleet#4673)
 		}
 		out[k], at[k] = v, d.UpdatedAt
 	}
