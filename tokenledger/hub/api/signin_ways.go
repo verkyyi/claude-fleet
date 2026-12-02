@@ -98,13 +98,15 @@ type signinWaysPage struct {
 	// TrialOn: fleet.trial is on — only then does the lead offer the trial
 	// (claude-fleet#4269: off, a stranger is told one way, to apply).
 	TrialOn bool
+	// Review: the platform review account is configured (review_login.go).
+	Review bool
 }
 
 // renderSigninWays draws /signin with every way that is on, in the one order.
 func (s *Server) renderSigninWays(w http.ResponseWriter, r *http.Request, loc, note string) {
 	page := signinWaysPage{pageView: newPageView(r, loc), Note: note,
 		WeChat: s.WeChat.ready() && (s.WeChat.webReady() || inWeChat(r)), InWeChat: inWeChat(r) && s.WeChat.mpReady(),
-		Email: s.Email.ready(), GitHub: s.GitHub.ready(), Apply: toApply(r), TrialOn: s.trialOn()}
+		Email: s.Email.ready(), GitHub: s.GitHub.ready(), Apply: toApply(r), TrialOn: s.trialOn(), Review: s.ReviewLogin.ready()}
 	page.Code = page.Email && r.URL.Query().Get("step") == "code"
 	writeAuthPage(w, http.StatusOK, signinWaysTmpl, loc, page)
 }
@@ -136,6 +138,7 @@ var signinWaysTmpl = template.Must(template.New("signin-ways").Funcs(pageFuncs(i
 {{if .GitHub}}{{if or .WeChat .Email}}<div class="or">{{t "signin.or"}}</div>{{end}}<a class="btn {{if or .WeChat .Email}}outline{{else}}primary{{end}}" href="/auth/github/start">` + gitIcon + `{{t "signin.button"}}</a>{{end}}
 ` + signinAgree + `
 <p class="fine">{{if .WeChat}}{{t "signin.ways.fine.wechat"}}{{else}}{{t "signin.ways.fine"}}{{end}}</p>{{end}}
+` + reviewLoginLink + `
 </main></div></body></html>`))
 
 // signinWaysText is the words the page with several ways adds; merged into

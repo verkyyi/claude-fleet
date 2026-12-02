@@ -428,6 +428,8 @@ type signinScanPage struct {
 	TrialOn bool
 	// The other ways; OtherOpen unfolds them (WeChat is not answering).
 	Email, GitHub, OtherOpen bool
+	// Review: the platform review account is configured (review_login.go).
+	Review bool
 }
 
 // mobileBrowser: a phone's browser — it cannot scan its own screen.
@@ -442,7 +444,7 @@ func mobileBrowser(r *http.Request) bool {
 func (s *Server) renderSigninScan(w http.ResponseWriter, r *http.Request, loc, e string) {
 	now := time.Now()
 	page := signinScanPage{pageView: newPageView(r, loc), Mode: "qr", Apply: toApply(r), Trial: s.trialAsked(r), TrialOn: s.trialOn(),
-		Email: s.Email.ready(), GitHub: s.GitHub.ready(), PageURL: s.wechatURL(r) + appURL("/signin")}
+		Email: s.Email.ready(), GitHub: s.GitHub.ready(), Review: s.ReviewLogin.ready(), PageURL: s.wechatURL(r) + appURL("/signin")}
 	purpose := wxPurposeLogin
 	if page.Trial {
 		purpose = wxPurposeTrial
@@ -597,6 +599,7 @@ var signinScanTmpl = template.Must(template.New("signin-scan").Funcs(pageFuncs(i
 {{if .GitHub}}<div class="lk"><a href="/auth/github/start">{{t "signin.wx.github"}}</a></div>{{end}}
 </div></details>{{end}}
 <p class="fine">{{t "signin.ways.fine.wechat"}}</p>
+` + reviewLoginLink + `
 </main></div><script src="` + signinPollScriptPath + `"></script></body></html>`))
 
 // serveSigninPollScript is the sign-in page's script.

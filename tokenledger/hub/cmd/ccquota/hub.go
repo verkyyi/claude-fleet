@@ -970,6 +970,7 @@ func runHub(args []string) error {
 		// The ways in that need no GitHub (claude-fleet#3604).
 		WeChat:              wx,
 		Email:               mailIn,
+		ReviewLogin:         reviewLoginFromEnv(os.Getenv),
 		WxGW:                wxGatewayFromEnv(os.Getenv),
 		LivePage:            livePagePartnerFromEnv(os.Getenv),
 		SessionSecret:       os.Getenv("CCQUOTA_SESSION_SECRET"),
@@ -1825,4 +1826,15 @@ func recordFilePlanPrices(st *store.Store, plans []model.SubscriptionPlan, file 
 		log.Printf("pricing: recorded %d subscription plan price(s) from %s", recorded, file)
 	}
 	return nil
+}
+
+// reviewLoginFromEnv wires the platform reviewers' account
+// (CCQUOTA_REVIEW_LOGIN_EMAIL + CCQUOTA_REVIEW_LOGIN_PASSWORD_HASH, bcrypt);
+// either unset ⇒ nil, no way in.
+func reviewLoginFromEnv(getenv func(string) string) *api.ReviewLogin {
+	x := api.NewReviewLogin(getenv("CCQUOTA_REVIEW_LOGIN_EMAIL"), getenv("CCQUOTA_REVIEW_LOGIN_PASSWORD_HASH"))
+	if x != nil {
+		log.Printf("review sign-in: on, for %s", x.Email)
+	}
+	return x
 }

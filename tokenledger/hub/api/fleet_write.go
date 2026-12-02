@@ -2295,8 +2295,8 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 		case strings.HasPrefix(body.Key, SpareMaxPrefix) && clusterNameRE.MatchString(body.Key[len(SpareMaxPrefix):]):
 			// One cluster's spare pods (claude-fleet#3553).
 			if body.Value != "" {
-				if n, err := strconv.Atoi(body.Value); err != nil || n < 0 || n > spareMaxCeiling {
-					httpError(w, http.StatusBadRequest, "a cluster's spare count is an integer 0–"+strconv.Itoa(spareMaxCeiling)+", or \"\" for fleet.spare_max")
+				if n, err := strconv.Atoi(body.Value); err != nil || n < 0 || n > spareMaxCeiling() {
+					httpError(w, http.StatusBadRequest, "a cluster's spare count is an integer 0–"+strconv.Itoa(spareMaxCeiling())+", or \"\" for fleet.spare_max")
 					return
 				}
 			}
