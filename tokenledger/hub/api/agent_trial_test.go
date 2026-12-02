@@ -276,6 +276,15 @@ func TestAgentTrialQueuedOnce(t *testing.T) {
 func TestAgentTrialEmail(t *testing.T) {
 	h := newAgentTrialHarness(t)
 	h.on(t)
+	// By default only WeChat takes the agent trial: an address is refused as today.
+	b0 := h.toConsent(t)
+	h.startMail(t, b0, "Cheap@Example.com")
+	m0 := h.mail(t)
+	resp0, _ := b0.do(http.MethodGet, mailLinkRE.FindString(m0.body), nil)
+	if resp0.Header.Get("Location") == h.consentURL() {
+		t.Fatal("an email sign-in took the agent trial with fleet.agent_trial_ways at its default (wechat)")
+	}
+	setHubSetting(t, h.srv, AgentTrialWaysKey, "wechat,email")
 	b := h.toConsent(t)
 	h.startMail(t, b, "New@Example.com")
 	m := h.mail(t)
