@@ -762,3 +762,27 @@ func TestOAuthIssuerForListedConnector(t *testing.T) {
 		t.Errorf("unset: oauthIssuer(tokenman.io) = %q; want the configured address, as before", got)
 	}
 }
+
+// WorkBuddy hands the sign-in back to the app on its own scheme; only the
+// listed native apps' schemes pass, never an arbitrary one.
+func TestRedirectAllowsListedAppSchemes(t *testing.T) {
+	for uri, want := range map[string]bool{
+		"workbuddy://workbuddy/mcp/Tokenman/oauth/callback": true,
+		"codebuddy://codebuddy/mcp/x/oauth/callback":        true,
+		"https://claude.ai/api/mcp/auth_callback":           true,
+		"http://127.0.0.1:3000/cb":                          true,
+		"myapp://x/cb":                                      false,
+		"javascript://x/%0aalert(1)":                        false,
+		"workbuddy:///no-host":                              false,
+		"workbuddy://workbuddy/cb#frag":                     false,
+		"http://example.com/cb":                             false,
+	} {
+		if got := redirectAllowed(uri); got != want {
+			t.Errorf("redirectAllowed(%q) = %v, want %v", uri, got, want)
+		}
+	}
+	if !redirectMatches("workbuddy://workbuddy/mcp/T/oauth/callback", "workbuddy://workbuddy/mcp/T/oauth/callback") ||
+		redirectMatches("workbuddy://workbuddy/mcp/T/oauth/callback", "workbuddy://workbuddy/mcp/U/oauth/callback") {
+		t.Error("a private-use redirect must match exactly")
+	}
+}
