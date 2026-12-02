@@ -188,9 +188,15 @@ func isLoopbackHost(h string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "[::1]"
 }
 
-// redirectAllowed says whether a client may register uri: https anywhere, or
-// http to a loopback address (a CLI's local callback). Nothing else — no
-// custom scheme, no fragment, no userinfo.
+// privateUseSchemes are the native apps' own callback schemes a client may
+// register (RFC 8252 §7.1): WorkBuddy (and its sibling CodeBuddy) hand the
+// sign-in back to the app as workbuddy://workbuddy/mcp/<server>/oauth/callback.
+// Only these names — never an arbitrary scheme another app could claim.
+var privateUseSchemes = map[string]bool{"workbuddy": true, "codebuddy": true}
+
+// redirectAllowed says whether a client may register uri: https anywhere,
+// http to a loopback address (a CLI's local callback), or a listed native
+// app's own scheme. Nothing else — no other scheme, no fragment, no userinfo.
 func redirectAllowed(uri string) bool {
 	u, err := url.Parse(uri)
 	if err != nil || u.Fragment != "" || u.User != nil || u.Host == "" || len(uri) > 512 {
@@ -202,7 +208,7 @@ func redirectAllowed(uri string) bool {
 	case "http":
 		return isLoopbackHost(u.Hostname())
 	}
-	return false
+	return privateUseSchemes[u.Scheme]
 }
 
 // redirectMatches compares the redirect an authorize request names with one
@@ -257,7 +263,7 @@ func (s *Server) handleOAuthRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, u := range in.RedirectURIs {
 		if !redirectAllowed(u) {
-			oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "https, or http to a loopback address: "+u)
+			oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "https, http to a loopback address, or workbuddy:// / codebuddy://: "+u)
 			return
 		}
 	}
