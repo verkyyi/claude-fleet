@@ -158,6 +158,20 @@ deploy/aws/cloudfront/hub-edge.sh probe https://core.tokenman.io "$(dig +short d
    and the console in a browser for a day: the node link stays up through
    CloudFront, spawns, the terminal, MCP.
 
+## The release train's road: `origin.tokenman.io`
+
+The train (release-train.yml, release-images.yml, hub-deploy's health check)
+reads `FLEET_HUB_URL_AWS`, set to `https://origin.tokenman.io`: an A record on
+the EIP that no CDN fronts, served by the hub through its own Ingress
+(`ORIGIN_HOSTS=origin.tokenman.io` in `/etc/fleet-core/deploy.env`, read by
+`bootstrap.sh`; certificate `origin-tls`, HTTP-01 straight to the box). The
+publish POST (up to 8 min) never meets CloudFront's 120 s. The hub answers the
+train's calls there as on `core`: the host is not a portal alias or a public
+host, so `/version`, `/v1/fleet/release/*` and the ledger posts are unchanged;
+browser pages there get the hub's default edition (no link points at it).
+After the switch, set `HUB_URLS_AWS="https://origin.tokenman.io https://core.tokenman.io"`
+so the post-release health check also reads the hub through CloudFront.
+
 ## The switch
 
 ```sh
@@ -188,3 +202,25 @@ its free egress). Once every client is through CloudFront, allow 80/443 only fro
 Anyone else then times out instead of reaching traefik. With the origin locked, the
 secret header still matters: it is what proves a `CloudFront-Viewer-Address` came
 from **our** distribution, not someone else's distribution aimed at this origin.
+
+**The release train is the catch.** It talks to the hub on `origin.tokenman.io`
+(`FLEET_HUB_URL_AWS`; an Ingress of its own, `ORIGIN_HOSTS` in `deploy.env`,
+certificate `origin-tls`) because its publish holds up to 8 min — past
+CloudFront's 120 s — and it runs on GitHub-hosted runners, whose addresses are
+thousands of changing ranges (`api.github.com/meta` `actions`): no security
+group can list them. The release-images build in the ACK cluster dials the
+same name from Shenzhen. So the lock-down needs, first, another road for those:
+
+- **SSM port forwarding** from the runner: the train's OIDC role already runs
+  `AWS-RunShellScript` on the box; add `ssm:StartSession` on the box with the
+  document `AWS-StartPortForwardingSession` (portNumber 443), install the
+  session-manager plugin in the job, and point the train at
+  `https://origin.tokenman.io` with `curl --resolve origin.tokenman.io:<local port>:127.0.0.1`
+  (or `FLEET_HUB_URL_AWS=https://origin.tokenman.io:<local port>` and an
+  `/etc/hosts` line on the runner). Inbound stays closed; the ACK build would
+  need the same, or to fetch the release through CloudFront (a GET that streams,
+  no long hold);
+- or **don't lock 443** — the egress saving does not depend on it: clients
+  follow DNS to CloudFront either way, and the secret header is what keeps a
+  forged viewer address out. Lock port 80 only to CloudFront + the GA if
+  anything.
