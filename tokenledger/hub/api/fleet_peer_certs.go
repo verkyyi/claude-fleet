@@ -218,25 +218,37 @@ func (s *Server) peerTarget(ep *store.Endpoint, target string) (*store.Node, err
 		return nil, &errPeer{http.StatusBadRequest, "the target is this machine"}
 	}
 	// The target login: the owner's login there (or, unowned, the same name).
-	var hit *store.Node
-	for i := range rows {
-		n := &rows[i]
-		if n.Hostname != tHost || !active[n.EndpointID] || n.OSUser == "" {
-			continue
-		}
-		mine, err := s.peerSameOwner(owner, srcUser, n)
-		if err != nil {
-			return nil, err
-		}
-		if mine {
-			hit = n
-			break
-		}
+	hit, err := peerLoginOn(rows, active, tHost, func(n *store.Node) (bool, error) { return s.peerSameOwner(owner, srcUser, n) })
+	if err != nil {
+		return nil, err
 	}
 	if hit == nil {
 		return nil, &errPeer{http.StatusForbidden, fmt.Sprintf("%s@%s has no login of its owner on %s", srcUser, firstLabel(srcHost), firstLabel(tHost))}
 	}
 	return hit, nil
+}
+
+// peerLoginOn is THE login a peer certificate for machine host is signed
+// for: the first active row there that mine says is the caller's person's.
+// A machine can carry two logins of one person (the operator's own login and
+// a managed one); a certificate names one principal, so only this one is
+// reachable — /v1/node/peers lists only it (a second login listed was dialled
+// with the first one's certificate and refused every beat, 2026-12-02).
+func peerLoginOn(rows []store.Node, active map[string]bool, host string, mine func(*store.Node) (bool, error)) (*store.Node, error) {
+	for i := range rows {
+		n := &rows[i]
+		if n.Hostname != host || !active[n.EndpointID] || n.OSUser == "" {
+			continue
+		}
+		ok, err := mine(n)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return n, nil
+		}
+	}
+	return nil, nil
 }
 
 // issuePeerCert and the peer SSH relay use exactly the same ownership gate.

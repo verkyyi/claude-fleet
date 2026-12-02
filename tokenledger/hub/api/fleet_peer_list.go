@@ -95,6 +95,7 @@ func (s *Server) handleNodePeers(w http.ResponseWriter, r *http.Request) {
 	}
 	out := PeersResponse{Hostname: srcHost, Login: srcUser, Peers: []PeerLogin{}}
 	seen := map[[2]string]bool{}
+	picked := map[string]*store.Node{}
 	for i := range rows {
 		n := &rows[i]
 		if !active[n.EndpointID] || n.OSUser == "" || n.Hostname == "" || sameMachine(n.Hostname, srcHost) {
@@ -110,6 +111,20 @@ func (s *Server) handleNodePeers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !mine {
+			continue
+		}
+		// Only the login a peer certificate for that machine is signed for
+		// (peerLoginOn): a second login of the same person there would be
+		// dialled with the first one's certificate and refused every beat.
+		if _, done := picked[n.Hostname]; !done {
+			hit, err := peerLoginOn(rows, active, n.Hostname, func(x *store.Node) (bool, error) { return s.peerSameOwner(owner, srcUser, x) })
+			if err != nil {
+				httpError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			picked[n.Hostname] = hit
+		}
+		if hit := picked[n.Hostname]; hit == nil || hit.EndpointID != n.EndpointID || hit.OSUser != n.OSUser {
 			continue
 		}
 		// A client is a person's terminal and runs no session

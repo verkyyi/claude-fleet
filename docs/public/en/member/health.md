@@ -16,7 +16,7 @@ First reply measures the time from pressing Start to the first assistant text di
 
 Only web sessions that receive and report a reply within ten minutes are counted. Empty sessions, pages closed before a reply, timeouts and reports blocked by the browser are excluded. This is not a success rate for all session starts. Small samples should not be treated as stable performance estimates.
 
-The public page shows overall mean and maximum round-trip latency and the failure rate over the last 24 hours. It does not list individual machines, machine counts, people counts or identifying information. Old sample hours are marked stale.
+The public page shows overall mean, p50 and p95 (histogram bucket upper bounds: ≤150 / 200 / 300 / 500 / 1000 ms, past the last bound the maximum) and maximum round-trip latency, and the failure rate over the last 24 hours. A single slow ping sets a whole day's maximum; the percentiles are not moved by it. It does not list individual machines, machine counts, people counts or identifying information. Old sample hours are marked stale.
 
 Choose **Show signed-in details** to additionally see **Your home**. If signed out, a sign-in link appears. Members only see their own connection. Administrators can also see anonymous machine aggregates and operations details. These details are never shared in public caches; the existing signed-in `/app/health` page remains available.
 
@@ -30,7 +30,7 @@ Views report hourly totals of how entering sessions and the standing links to yo
 
 Only totals are published: no machines, logins, people or counts. A view never sends machine or login names — a link is an unreadable hash. Any figure with fewer than 20 samples shows a dash.
 
-The **Session relay** component is a server-side check: every minute the service opens a relay echo through its own public entry, the same WebSocket road views use to reach another machine. It does not reach anyone's machine.
+The **Session relay** component is a server-side check: every minute the service opens a relay echo through its own public entry, the same WebSocket road views use to reach another machine. It does not reach anyone's machine. A relay echo that opens, says hello and echoes correctly but slowly fails only past 6 seconds (the entry probes: 3 seconds): a WebSocket open plus an echo takes about twice the round trips of a plain request, and the service going out through its public entry and back crosses the Pacific twice. A failed open, a wrong hello or echo, or the 8-second timeout still fails at once.
 
 ## Incidents and explanations
 

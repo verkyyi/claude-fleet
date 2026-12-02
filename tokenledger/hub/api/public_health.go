@@ -114,8 +114,13 @@ type publicHealthSpread struct {
 	P90Secs    *float64 `json:"p90_secs"`
 }
 type publicHealthLatency struct {
-	MeanMS      *float64 `json:"mean_ms"`
-	MaxMS       *int64   `json:"max_ms"`
+	MeanMS *float64 `json:"mean_ms"`
+	MaxMS  *int64   `json:"max_ms"`
+	// P50MS / P95MS: the histogram bucket's upper bound the half / 95 % of
+	// answered pings fall within (store.LinkRTTBounds; past the last bound,
+	// the maximum). One slow ping sets max_ms for a whole day; these do not.
+	P50MS       *int64   `json:"p50_ms"`
+	P95MS       *int64   `json:"p95_ms"`
 	FailureRate *float64 `json:"failure_rate"`
 	At          int64    `json:"at"`
 }
@@ -180,7 +185,11 @@ func (s *Server) publicHealthSnapshot(now time.Time) (publicHealthData, error) {
 		return out, err
 	}
 	var n, fails, sum, max int64
+	var hist [len(store.LinkRTT{}.Buckets)]int64
 	for _, x := range rtts {
+		for i := range hist {
+			hist[i] += x.Buckets[i]
+		}
 		n += x.N
 		fails += x.Fails
 		sum += x.SumMS
@@ -195,6 +204,8 @@ func (s *Server) publicHealthSnapshot(now time.Time) (publicHealthData, error) {
 		mean := float64(sum) / float64(n-fails)
 		out.Latency.MeanMS = &mean
 		out.Latency.MaxMS = &max
+		out.Latency.P50MS = rttQuantile(hist[:], 0.50, max)
+		out.Latency.P95MS = rttQuantile(hist[:], 0.95, max)
 	}
 	if n > 0 {
 		ratio := float64(fails) / float64(n)
@@ -207,6 +218,31 @@ func (s *Server) publicHealthSnapshot(now time.Time) (publicHealthData, error) {
 	out.Reach24 = publicReachOf(reach, now.Add(-24*time.Hour))
 	out.Reach30 = publicReachOf(reach, now.Add(-30*24*time.Hour))
 	return out, nil
+}
+
+// rttQuantile is the upper bound of the bucket holding the q-th answered
+// ping (store.LinkRTTBounds), max past the last bound; nil with no pings.
+func rttQuantile(hist []int64, q float64, max int64) *int64 {
+	var total int64
+	for _, v := range hist {
+		total += v
+	}
+	if total == 0 {
+		return nil
+	}
+	need := int64(float64(total)*q + 0.999999)
+	var acc int64
+	for i, v := range hist {
+		acc += v
+		if acc >= need {
+			b := max
+			if i < len(store.LinkRTTBounds) && store.LinkRTTBounds[i] < max {
+				b = store.LinkRTTBounds[i]
+			}
+			return &b
+		}
+	}
+	return &max
 }
 
 func (s *Server) handlePublicHealth(w http.ResponseWriter, r *http.Request) {

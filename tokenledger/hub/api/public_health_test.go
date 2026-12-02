@@ -32,6 +32,9 @@ func TestPublicHealthAnonymousPrivacyAndPrivateExtension(t *testing.T) {
 	if data["state"] != "ok" || data["latency"].(map[string]any)["mean_ms"] != float64(200) {
 		t.Fatal(data)
 	}
+	if l := data["latency"].(map[string]any); l["p50_ms"] != float64(150) || l["p95_ms"] != float64(300) {
+		t.Fatalf("latency percentiles %v; want p50 ≤150 · p95 ≤300", l)
+	}
 	for _, forbidden := range []string{"secret-", "other-", `"links"`, `"admin"`, `"n"`, `"fails"`, `"machine"`, `"login"`, `"requests_1h_replica"`, `"release"`} {
 		if strings.Contains(string(body), forbidden) {
 			t.Fatalf("public field %s: %s", forbidden, body)
@@ -208,5 +211,35 @@ func TestPublicHealthStaysOnEditionHostWithPortal(t *testing.T) {
 		if w.Code != 301 || w.Header().Get("Location") != "https://portal.example.com/app" {
 			t.Fatal("ordinary portal redirect changed", w)
 		}
+	}
+}
+
+// One slow ping sets a day's max; the percentiles are the buckets' bounds.
+func TestRTTQuantile(t *testing.T) {
+	v := func(p *int64) int64 {
+		if p == nil {
+			return -1
+		}
+		return *p
+	}
+	// 96 pings ≤150 ms, 3 ≤300, 1 past 1000 (the 7 s one)
+	hist := []int64{96, 0, 3, 0, 0, 1}
+	if got := v(rttQuantile(hist, 0.50, 7057)); got != 150 {
+		t.Fatalf("p50 %d; want 150", got)
+	}
+	if got := v(rttQuantile(hist, 0.95, 7057)); got != 150 {
+		t.Fatalf("p95 %d; want 150", got)
+	}
+	if got := v(rttQuantile(hist, 0.99, 7057)); got != 300 {
+		t.Fatalf("p99 %d; want 300", got)
+	}
+	if got := v(rttQuantile([]int64{0, 0, 0, 0, 0, 5}, 0.5, 1800)); got != 1800 {
+		t.Fatalf("past the last bound %d; want the max", got)
+	}
+	if got := v(rttQuantile([]int64{4, 0, 0, 0, 0, 0}, 0.95, 40)); got != 40 {
+		t.Fatalf("max below the bound %d; want the max 40", got)
+	}
+	if rttQuantile(make([]int64, 6), 0.5, 0) != nil {
+		t.Fatal("no pings: want nil")
 	}
 }

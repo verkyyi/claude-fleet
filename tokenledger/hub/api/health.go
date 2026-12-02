@@ -64,6 +64,16 @@ func (s *Server) RunHealth(ctx context.Context) {
 // page stayed green. Slow is that outage's shape, so slow fails too.
 const healthSlow = 3 * time.Second
 
+// healthRelaySlow is the relay canary's own bound. A WebSocket open, its
+// `ready` hello and one echoed frame take about twice the round trips of an
+// HTTP GET, and the canary goes out through the public entry (from the AWS
+// hub to the Shenzhen edge and back across the Pacific — twice the crossing
+// a person in China makes). Held to 3 s it read ~5 % of minutes as failed with
+// every upgrade, hello and echo good (2026-12-02: 72 of 1408 failed, all 3–5 s
+// — p50 1.7 s), opening 2–3 incidents a day nobody felt. A broken upgrade,
+// hello or echo still fails at once, and so does the 8 s timeout.
+const healthRelaySlow = 2 * healthSlow
+
 // healthHubPath is what a probe of the hub's own entries asks: /readyz (a
 // database read with a 2 s deadline), never the always-200 /healthz.
 const healthHubPath = "/readyz"
@@ -182,7 +192,7 @@ func (s *Server) probeHealth(ctx context.Context, now time.Time) {
 			if target := targets[k]; target != "" {
 				state = "ok"
 				err = probeReachCanary(c, target)
-				if err == nil && time.Since(start) > healthSlow {
+				if err == nil && time.Since(start) > healthRelaySlow {
 					err = errors.New("slow")
 				}
 			}
