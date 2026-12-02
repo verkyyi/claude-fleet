@@ -72,6 +72,8 @@ jobs:
       go_modules: ${{ steps.plan.outputs.go_modules }}
       go_api_shards: ${{ steps.plan.outputs.go_api_shards }}
       go_pg_api_shards: ${{ steps.plan.outputs.go_pg_api_shards }}
+      go_store_shards: ${{ steps.plan.outputs.go_store_shards }}
+      go_pg_store_shards: ${{ steps.plan.outputs.go_pg_store_shards }}
       go_pkgs_shared: ${{ steps.plan.outputs.go_pkgs_shared }}
       go_pkgs_agent: ${{ steps.plan.outputs.go_pkgs_agent }}
       go_pkgs_hub: ${{ steps.plan.outputs.go_pkgs_hub }}
@@ -157,6 +159,8 @@ jobs:
       modules: ${{ needs.plan.outputs.go_modules }}
       api_shards: ${{ needs.plan.outputs.go_api_shards }}
       pg_api_shards: ${{ needs.plan.outputs.go_pg_api_shards }}
+      store_shards: ${{ needs.plan.outputs.go_store_shards }}
+      pg_store_shards: ${{ needs.plan.outputs.go_pg_store_shards }}
       pkgs_shared: ${{ needs.plan.outputs.go_pkgs_shared }}
       pkgs_agent: ${{ needs.plan.outputs.go_pkgs_agent }}
       pkgs_hub: ${{ needs.plan.outputs.go_pkgs_hub }}

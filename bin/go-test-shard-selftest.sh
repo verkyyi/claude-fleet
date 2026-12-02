@@ -3,7 +3,7 @@
 # #4810 C7): bin/go-test-shard.sh and bin/go-test-durations.sh.
 #
 #   A  every deal partitions the list: the N shards' union is the input, no test
-#      twice, no test lost — for N 1..7, with and without a table
+#      twice, no test lost — for N 1..12 (1 2 3 7 10 12), with and without a table
 #   B  longest first into the lightest shard: known costs give the known loads, and
 #      a skewed package the round-robin stacked comes out level
 #   C  count: ⌈seconds ÷ per⌉ clamped, the default with no row; sum
@@ -34,7 +34,7 @@ printf '99\thub/apitest.Test001\n# a comment\n' >> "$d/table"
 
 # --- A ---------------------------------------------------------------------
 for tbl in "$d/table" ''; do
-  for n in 1 2 3 7; do
+  for n in 1 2 3 7 10 12; do
     : > "$d/union"
     k=1
     while [ "$k" -le "$n" ]; do

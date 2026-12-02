@@ -118,6 +118,10 @@
 #   go-shard-drops-test the Go tests' cost-dealt shards (#4817) lose a test (the
 #                       heaviest one goes to no shard): bin/go-test-shard-selftest.sh
 #                       A reds on the broken dealer and is green on ours
+#   go-shard-parts-short the plan counts N dealt parts (api-K, store-K) off the cost
+#                       table but hands tokenledger.yml one fewer: part N's tests run
+#                       nowhere — bin/ci-plan-selftest.sh G reds on the broken plan
+#                       and is green on ours
 #   ci-ack-pr-fork      the PR gate's heavy checks on fleet-ack (#4821): the job gate
 #                       takes a pull request only from THIS repo's branch, of a
 #                       workflow in CI_GATE_PR_WORKFLOWS — a fork's, a bot's, another
@@ -1300,6 +1304,27 @@ drill_go_shard_drops_test() {
     || { WHY="the real dealer reds its own selftest: $(printf '%s' "$out" | grep '^FAIL' | head -2 | tr '\n' '|')"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
   WHAT="分片发牌丢了最重的测试：分片自测 A 当场红、点名「the union is the list」；真发牌绿——没有哪个测试会悄悄没人跑"
+}
+
+# ---- go-shard-parts-short (#4817): ci-plan.sh counts each dealt package's parts off
+# the cost table (seconds ÷ 150, 1..12) and lists api-1..N / store-1..M for
+# tokenledger.yml; each part deals over the count it is handed. A list one short
+# (here: `-lt` for `-le`) leaves the last part's deal unrun on every PR, green.
+drill_go_shard_parts_short() {
+  CAP=90
+  local t0 d out rc
+  [ -f "$BIN/ci-plan-selftest.sh" ] || { WHY="no bin/ci-plan-selftest.sh — nothing pins the dealt parts"; return 1; }
+  grep -q 'while \[ "\$i" -le "\$2" \]; do out="\$out \\"\$1-\$i' "$BIN/ci-plan.sh" \
+    || { WHY="bin/ci-plan.sh's dealt_parts no longer lists 1..n with -le"; return 1; }
+  d=$(mktemp -d "${TMPDIR:-/tmp}/goparts.XXXXXX"); t0=$(now)
+  sed 's/while \[ "\$i" -le "\$2" \]; do out=/while [ "$i" -lt "$2" ]; do out=/' "$BIN/ci-plan.sh" > "$d/ci-plan.sh"
+  out=$(CI_PLAN_UNDER_TEST="$d/ci-plan.sh" CI_PLAN_LEG=G bash "$BIN/ci-plan-selftest.sh" 2>&1); rc=$?
+  [ "$rc" != 0 ] && printf '%s' "$out" | grep -q '^FAIL G -race: api-1..N' \
+    || { WHY="a plan that lists one dealt part short passed the plan selftest (rc $rc)"; rm -rf "$d"; return 1; }
+  out=$(CI_PLAN_LEG=G bash "$BIN/ci-plan-selftest.sh" 2>&1) \
+    || { WHY="the real plan reds its own selftest: $(printf '%s' "$out" | grep '^FAIL' | head -2 | tr '\n' '|')"; rm -rf "$d"; return 1; }
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="计划数出 N 片却只交出 N-1 片：计划自测 G 当场红、点名「api-1..N」；真计划绿——最后一片的测试不会悄悄没人跑"
 }
 
 # ---- the train's critical path (issue #4818, EPIC #4810 R1) -----------------------

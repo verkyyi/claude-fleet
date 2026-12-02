@@ -23,11 +23,16 @@
 #      change runs neither; the attachment / terminal / chat files run the browser
 #      check only; the manifests, hub start and migrations run the drill only; a
 #      go.mod or an unknown tokenledger/ path runs both
+#   G  the dealt parts (issue #4817): a hub change hands tokenledger.yml api-1..N and
+#      store-1..M on each leg, N and M the plan's own counts off the cost tables
+#      (seconds ÷ 150, Postgres ÷ 120, 1..12; no row ⇒ 3 api, 1 store) — a part short and that
+#      shard's tests run nowhere while 「CI 结论」 reads green
 #   E  `CI 结论`'s fold: selected must be success, unselected skipped, a failed plan
 #      or a cancelled check is red (the job's own python, run on fixtures)
 #
-# CI_PLAN_UNDER_TEST=<path> runs B–D against another copy (the BREAK-IT drill
-# module-skip-wrong hands it a plan whose shared rule forgot a block).
+# CI_PLAN_UNDER_TEST=<path> runs B–D, F, G against another copy (the BREAK-IT drills
+# module-skip-wrong — a plan whose shared rule forgot a block — and
+# go-shard-parts-short — a plan that hands one dealt part fewer than it counted).
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$BIN/.." && pwd)"
@@ -81,6 +86,7 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 mkdir -p "$G/bin" "$G/.github/workflows" "$G/docs"
 cp "$PLAN" "$G/bin/ci-plan.sh"
 cp "$BIN/run-selftests.sh" "$G/bin/" 2>/dev/null
+cp "$BIN/go-test-shard.sh" "$G/bin/" 2>/dev/null
 P=github.com/verkyyi/claude-fleet/tokenledger
 mod() {  # mod <name> <requires…>
   local m=$1; shift
@@ -131,6 +137,10 @@ gof tokenledger/e2e/e2e_test.go "package e2e
 import (\"testing\"; \"$P/agent/node\"; \"$P/hub/api\")
 func TestE(t *testing.T) { _ = node.N; _ = api.X }"
 gof tokenledger/go.work 'go 1.21'
+# the cost tables: hub/api 1000s ⇒ 7 parts (÷ 150), hub/store 400s ⇒ 3 on the -race
+# leg; on Postgres (÷ 120) hub/api 500s ⇒ 5 and no hub/store row ⇒ 1
+printf '600\thub/api.TestX\n400\thub/api.TestY\n400\thub/store.TestS\n' > "$G/tokenledger/test-durations.txt"
+printf '500\thub/api.TestX\n' > "$G/tokenledger/test-durations-pg.txt"
 gof tokenledger/README.md 'readme'
 gof docs/a.md 'doc'
 gof .github/workflows/tokenledger.yml 'name: tokenledger'
@@ -176,11 +186,11 @@ if leg C; then
     eq "C agent/cli: only the cli package" "$P/agent/cli" "$(gout go_pkgs_agent)"
     change tokenledger/shared/b/b.go
     eq "C shared/b: only store's dependents — agent and e2e skipped" "shared hub" "$(blocks)"
-    eq "C shared/b: hub store (its own -race part), no api shard" '["store", "shared"]' "$(gout go_parts)"
-    eq "C shared/b: Postgres store only" '["store"]' "$(gout go_pg_parts)"
+    eq "C shared/b: hub store (its own -race parts), no api shard" '["store-1", "store-2", "store-3", "shared"]' "$(gout go_parts)"
+    eq "C shared/b: Postgres store only" '["store-1"]' "$(gout go_pg_parts)"
     change tokenledger/hub/api/api.go
     eq "C hub/api: hub + e2e (e2e imports api)" "hub e2e" "$(blocks)"
-    eq "C hub/api: the api shards, no rest" '["api-1", "api-2", "api-3", "e2e"]' "$(gout go_parts)"
+    eq "C hub/api: the api shards, no rest" '["api-1", "api-2", "api-3", "api-4", "api-5", "api-6", "api-7", "e2e"]' "$(gout go_parts)"
     change tokenledger/hub/store/testdata/x.json
     eq "C testdata belongs to its package" "$P/hub/store" "$(gout go_pkgs_hub)"
     change bin/run-me.sh
@@ -226,6 +236,25 @@ if leg F; then
   change tokenledger/shared/control/term_relay.go; eq "F the terminal's control message runs the browser check" "true false" "$(two)"
   change tokenledger/hub/go.sum;                eq "F a module's dependencies run both" "true true" "$(two)"
   change tokenledger/brand-new/x.go;            eq "F an unknown tokenledger/ path runs both (unsure)" "true true" "$(two)"
+fi
+
+# ---- G. the dealt parts ------------------------------------------------------------
+if leg G; then
+  change tokenledger/hub/store/store.go
+  gn() { (cd "$G" && bash bin/ci-plan.sh go "$BASE" --no-pkgs 2>/dev/null) | sed -n "s/^$1=//p"; }
+  eq "G the counts off the tables (api 7, store 3; Postgres api 5, store 1)" "7 3 5 1" \
+    "$(gn go_api_shards) $(gn go_store_shards) $(gn go_pg_api_shards) $(gn go_pg_store_shards)"
+  # every K of 1..N, once, for each dealt package on each leg
+  want() { local i=1 o=''; while [ "$i" -le "$2" ]; do o="$o $1-$i"; i=$((i + 1)); done; printf '%s' "${o# }"; }
+  got() { printf '%s' "$1" | tr -d '[]",' | tr ' ' '\n' | grep -E "^$2-[0-9]+\$" | tr '\n' ' ' | sed 's/ $//'; }
+  parts=$(gn go_parts) pg=$(gn go_pg_parts)
+  eq "G -race: api-1..N, every part once" "$(want api "$(gn go_api_shards)")" "$(got "$parts" api)"
+  eq "G -race: store-1..M, every part once" "$(want store "$(gn go_store_shards)")" "$(got "$parts" store)"
+  eq "G Postgres: api-1..N, every part once" "$(want api "$(gn go_pg_api_shards)")" "$(got "$pg" api)"
+  eq "G Postgres: store-1..M, every part once" "$(want store "$(gn go_pg_store_shards)")" "$(got "$pg" store)"
+  case "$pg" in *'"e2e"'*) ok "G Postgres: e2e beside them" ;; *) fail "G Postgres: no e2e part" "$pg" ;; esac
+  big=$(cd "$G" && GO_SHARD_SECS=1 bash bin/ci-plan.sh go "$BASE" --no-pkgs 2>/dev/null | sed -n 's/^go_api_shards=//p')
+  eq "G clamped at 12 parts" 12 "$big"
 fi
 
 # ---- E. CI 结论's fold -----------------------------------------------------------

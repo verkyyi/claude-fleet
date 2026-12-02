@@ -49,7 +49,8 @@ with tempfile.TemporaryDirectory(prefix='revoke-go-gate.') as tmp:
 # whole package, go-test-shard-selftest.sh A); the six revocation tests must each
 # belong to exactly one API shard.
 workflow = (root / '.github/workflows/tokenledger.yml').read_text()
-assert "go test -race -list '.*' ./api/" in workflow
+assert "go test -race -list '.*' $pk" in workflow
+assert 'api) n=$API_SHARDS pk=./api/' in workflow
 assert 'go-test-shard.sh deal' in workflow
 assert re.search(r'go test -race -v \$COUNT -timeout 20m', workflow)
 names = sorted(re.findall(r'^func (Test\w+)\(', (root / 'tokenledger/hub/api/fleet_revocations_test.go').read_text(), re.M))

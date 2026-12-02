@@ -31,11 +31,11 @@ on:
       parts:
         description: 'the `test` matrix (bin/ci-plan.sh go: go_parts)'
         type: string
-        default: '["rest", "store", "api-1", "api-2", "api-3", "shared", "agent", "e2e"]'
+        default: '["rest", "store-1", "store-2", "store-3", "api-1", "api-2", "api-3", "api-4", "api-5", "api-6", "api-7", "api-8", "api-9", "api-10", "shared", "agent", "e2e"]'
       pg_parts:
         description: 'the Postgres matrix (go_pg_parts); [] = no Postgres leg'
         type: string
-        default: '["store", "api-1", "api-2", "api-3", "e2e"]'
+        default: '["store-1", "store-2", "store-3", "api-1", "api-2", "api-3", "api-4", "api-5", "e2e"]'
       build:
         description: 'which binaries cross-compile: hub, agent (go_build)'
         type: string
@@ -44,12 +44,22 @@ on:
         description: 'the modules vet runs in (go_modules)'
         type: string
         default: 'shared agent hub e2e'
+      # the defaults (a dispatch, the nightly) match the parts above; the PR gate
+      # hands in what bin/ci-plan.sh sized off the tables
       api_shards:
         description: 'how many api-K parts the -race leg has (go_api_shards — off tokenledger/test-durations.txt)'
         type: string
-        default: '3'
+        default: '10'
       pg_api_shards:
         description: 'how many api-K parts the Postgres leg has (go_pg_api_shards — off test-durations-pg.txt)'
+        type: string
+        default: '5'
+      store_shards:
+        description: 'how many store-K parts the -race leg has (go_store_shards)'
+        type: string
+        default: '3'
+      pg_store_shards:
+        description: 'how many store-K parts the Postgres leg has (go_pg_store_shards)'
         type: string
         default: '3'
       pkgs_shared:
@@ -83,11 +93,11 @@ env:
 
 jobs:
   # hub/api's tests are dealt into API_SHARDS parts by their recorded cost
-  # (claude-fleet#4817): bin/ci-plan.sh sizes the count off
-  # tokenledger/test-durations.txt (recorded seconds ÷ 240, 1..8), each
-  # `api-K` lists the package (`go test -list`) and keeps its deal from
-  # bin/go-test-shard.sh — longest first into the lightest part, so the union is
-  # the whole package by construction. `store` runs hub/store (and below), `rest`
+  # (claude-fleet#4817), hub/store's (and below) into STORE_SHARDS: bin/ci-plan.sh
+  # sizes each count off tokenledger/test-durations.txt (recorded seconds ÷ 150,
+  # 1..12 — a job inside ~4 minutes), each `api-K` / `store-K` lists its packages
+  # (`go test -list`) and keeps its deal from bin/go-test-shard.sh — longest first
+  # into the lightest part, so the union is the whole package by construction. `rest`
   # every other selected hub package but hub/api; `shared`, `agent` and `e2e` are the other three modules, their
   # selected packages. Every part prints its predicted load against what it
   # took; refresh the table with bin/go-test-durations.sh --run <run>, off the
@@ -152,9 +162,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.parts || '["rest", "store", "api-1", "api-2", "api-3", "shared", "agent", "e2e"]') }}
+        part: ${{ fromJSON(inputs.parts || '["rest", "store-1", "store-2", "store-3", "api-1", "api-2", "api-3", "api-4", "api-5", "api-6", "api-7", "api-8", "api-9", "api-10", "shared", "agent", "e2e"]') }}
     env:
-      API_SHARDS: ${{ inputs.api_shards || '3' }}
+      API_SHARDS: ${{ inputs.api_shards || '10' }}
+      STORE_SHARDS: ${{ inputs.store_shards || '3' }}
       TABLE: test-durations.txt
       PKGS_SHARED: ${{ inputs.pkgs_shared || './...' }}
       PKGS_AGENT: ${{ inputs.pkgs_agent || './...' }}
@@ -167,6 +178,19 @@ jobs:
         with:
           go-version: '1.25'
           cache: false
+      # one cache per dealt package, not per part: api-1..N build the same -race
+      # test binary, so they share `api` (api-1 saves it) — 17 per-part caches
+      # would not fit the repo's 10 GB
+      - name: cache group
+        id: ck
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+            *-[0-9]*) echo "group=${PART%-*}" >> "$GITHUB_OUTPUT"
+                      [ "${PART##*-}" = 1 ] && echo save=1 >> "$GITHUB_OUTPUT" || echo save=0 >> "$GITHUB_OUTPUT" ;;
+            *) echo "group=$PART" >> "$GITHUB_OUTPUT"; echo save=1 >> "$GITHUB_OUTPUT" ;;
+          esac
       - name: Go caches (restore — a PR only)
         if: github.event_name == 'pull_request' && !startsWith(inputs.runs_on, '[')
         uses: actions/cache/restore@v4
@@ -174,10 +198,10 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-race-${{ matrix.part }}-${{ hashFiles('tokenledger/*/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: go-${{ runner.os }}-race-${{ steps.ck.outputs.group }}-${{ hashFiles('tokenledger/*/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            go-${{ runner.os }}-race-${{ matrix.part }}-${{ hashFiles('tokenledger/*/go.sum') }}-
-            go-${{ runner.os }}-race-${{ matrix.part }}-
+            go-${{ runner.os }}-race-${{ steps.ck.outputs.group }}-${{ hashFiles('tokenledger/*/go.sum') }}-
+            go-${{ runner.os }}-race-${{ steps.ck.outputs.group }}-
             go-${{ runner.os }}-race-
             go-${{ runner.os }}-
       - run: python3 ../bin/go-ci-cache.py mark
@@ -198,35 +222,34 @@ jobs:
           fi
           echo 'PRED=' >> "$GITHUB_ENV"
           case "$PART" in
-            rest|store)
+            rest)
               # the plan's hub packages (./... = all of them): hub/api is api-K's,
-              # hub/store (and below) the `store` part's, the rest `rest`'s
+              # hub/store (and below) store-K's, the rest `rest`'s
               if [ "$PKGS_HUB" = ./... ]; then all=$(cd hub && go list ./...); else all=$(printf '%s\n' $PKGS_HUB); fi
               st='^github\.com/verkyyi/claude-fleet/tokenledger/hub/store(/|$)'
-              if [ "$PART" = store ]; then
-                pkgs=$(printf '%s\n' "$all" | grep -E "$st" | paste -sd' ' -)
-              else
-                pkgs=$(printf '%s\n' "$all" | grep -vx 'github.com/verkyyi/claude-fleet/tokenledger/hub/api' | grep -vE "$st" | paste -sd' ' -)
-              fi
+              pkgs=$(printf '%s\n' "$all" | grep -vx 'github.com/verkyyi/claude-fleet/tokenledger/hub/api' | grep -vE "$st" | paste -sd' ' -)
               [ -n "$pkgs" ] || { echo "::error::$PART picked no hub package"; exit 1; }
               echo "MOD=hub" >> "$GITHUB_ENV"
               echo "PKGS=$pkgs" >> "$GITHUB_ENV"
               echo 'RUN=' >> "$GITHUB_ENV" ;;
-            api-*)
-              k=${PART#api-}
-              [ "$k" -ge 1 ] && [ "$k" -le "$API_SHARDS" ] || { echo "::error::$PART is outside API_SHARDS=$API_SHARDS"; exit 1; }
+            api-*|store-*)
+              # api-K: hub/api; store-K: hub/store and below (storetest …)
+              name=${PART%-*} k=${PART##*-}
+              case "$name" in api) n=$API_SHARDS pk=./api/ ;; store) n=$STORE_SHARDS pk=./store/... ;; esac
+              [ "$k" -ge 1 ] && [ "$k" -le "$n" ] || { echo "::error::$PART is outside $name's $n shards"; exit 1; }
               # by recorded cost (claude-fleet#4817): longest first, into the lightest
               # shard — every part deals the same list the same way, so the union is
-              # the whole package; a test with no row costs the package's median
-              (cd hub && go test -race -list '.*' ./api/) > /tmp/list.txt
-              grep -E '^(Test|Example|Fuzz)' /tmp/list.txt > /tmp/all.txt
-              ../bin/go-test-shard.sh deal --table "$TABLE" --pkg hub/api --shard "$k/$API_SHARDS" < /tmp/all.txt > /tmp/mine.txt 2> /tmp/pred.txt
+              # every test of the packages (a name two packages share is dealt once,
+              # and -run runs it in both); a test with no row costs the package's median
+              (cd hub && go test -race -list '.*' $pk) > /tmp/list.txt
+              grep -E '^(Test|Example|Fuzz)' /tmp/list.txt | LC_ALL=C sort -u > /tmp/all.txt
+              ../bin/go-test-shard.sh deal --table "$TABLE" --pkg "hub/$name" --shard "$k/$n" < /tmp/all.txt > /tmp/mine.txt 2> /tmp/pred.txt
               cat /tmp/pred.txt
-              ../bin/go-test-shard.sh loads --table "$TABLE" --pkg hub/api --shards "$API_SHARDS" < /tmp/all.txt
+              ../bin/go-test-shard.sh loads --table "$TABLE" --pkg "hub/$name" --shards "$n" < /tmp/all.txt
               echo "PRED=$(sed -nE 's/.*, ~([0-9]+)s \(all.*/\1/p' /tmp/pred.txt)" >> "$GITHUB_ENV"
               [ -s /tmp/mine.txt ] || { echo "::error::$PART picked no test"; exit 1; }
               echo "MOD=hub" >> "$GITHUB_ENV"
-              echo 'PKGS=./api/' >> "$GITHUB_ENV"
+              echo "PKGS=$pk" >> "$GITHUB_ENV"
               echo "RUN=^($(paste -sd'|' /tmp/mine.txt))\$" >> "$GITHUB_ENV" ;;
             shared|agent|e2e)
               case "$PART" in shared) p=$PKGS_SHARED ;; agent) p=$PKGS_AGENT ;; e2e) p=$PKGS_E2E ;; esac
@@ -288,15 +311,15 @@ jobs:
             echo "$cache"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Go caches (save what this job used)
-        if: always() && steps.gotest.outcome != 'skipped' && !startsWith(inputs.runs_on, '[')
+        if: always() && steps.gotest.outcome != 'skipped' && !startsWith(inputs.runs_on, '[') && steps.ck.outputs.save == '1'
         run: python3 ../bin/go-ci-cache.py prune
-      - if: always() && steps.gotest.outcome != 'skipped' && !startsWith(inputs.runs_on, '[')
+      - if: always() && steps.gotest.outcome != 'skipped' && !startsWith(inputs.runs_on, '[') && steps.ck.outputs.save == '1'
         uses: actions/cache/save@v4
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-race-${{ matrix.part }}-${{ hashFiles('tokenledger/*/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: go-${{ runner.os }}-race-${{ steps.ck.outputs.group }}-${{ hashFiles('tokenledger/*/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The Postgres leg (claude-fleet#2120, #2121; EPIC #2119): the same
   # hub/store AND hub/api tests (and since claude-fleet#4814 the联调 tests in
@@ -316,16 +339,17 @@ jobs:
   # paid ~1.3s for its own schema + migrations on Postgres under -race — until
   # claude-fleet#4817 made a test's store a `CREATE DATABASE … TEMPLATE` copy of
   # one migrated database (store.PGTemplate; the log's `pg leg: … per test` line
-  # is the cost). `store` runs store + leader + the migrate timing; each `api-K`
-  # keeps its deal of `go test -list` by tokenledger/test-durations-pg.txt
-  # (bin/go-test-shard.sh), PG_API_SHARDS of them as the plan sized it.
+  # is the cost). Each `store-K` (store + leader; store-1 also the migrate timing)
+  # and `api-K` keeps its deal of `go test -list` by
+  # tokenledger/test-durations-pg.txt (bin/go-test-shard.sh), as many as the plan
+  # sized them (go_pg_store_shards, go_pg_api_shards).
   tokenledger-pg:
     if: github.event_name == 'workflow_dispatch' || inputs.pg_parts != '[]'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.pg_parts || '["store", "api-1", "api-2", "api-3", "e2e"]') }}
+        part: ${{ fromJSON(inputs.pg_parts || '["store-1", "store-2", "store-3", "api-1", "api-2", "api-3", "api-4", "api-5", "e2e"]') }}
     services:
       postgres:
         image: mirror.gcr.io/library/postgres:16
@@ -336,7 +360,8 @@ jobs:
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
     env:
       CCQUOTA_DB_URL: postgres://postgres:ci-only@localhost:5432/postgres?sslmode=disable
-      API_SHARDS: ${{ inputs.pg_api_shards || '3' }}
+      API_SHARDS: ${{ inputs.pg_api_shards || '5' }}
+      STORE_SHARDS: ${{ inputs.pg_store_shards || '3' }}
       TABLE: test-durations-pg.txt
       PKGS_E2E: ${{ inputs.pkgs_e2e || './...' }}
     steps:
@@ -345,6 +370,19 @@ jobs:
         with:
           go-version: '1.25'
           cache: false
+      # one cache per dealt package, not per part: api-1..N build the same -race
+      # test binary, so they share `api` (api-1 saves it) — 17 per-part caches
+      # would not fit the repo's 10 GB
+      - name: cache group
+        id: ck
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+            *-[0-9]*) echo "group=${PART%-*}" >> "$GITHUB_OUTPUT"
+                      [ "${PART##*-}" = 1 ] && echo save=1 >> "$GITHUB_OUTPUT" || echo save=0 >> "$GITHUB_OUTPUT" ;;
+            *) echo "group=$PART" >> "$GITHUB_OUTPUT"; echo save=1 >> "$GITHUB_OUTPUT" ;;
+          esac
       - name: Go caches (restore — a PR only)
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@v4
@@ -352,10 +390,10 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-pg-${{ matrix.part }}-${{ hashFiles('tokenledger/*/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: go-${{ runner.os }}-pg-${{ steps.ck.outputs.group }}-${{ hashFiles('tokenledger/*/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            go-${{ runner.os }}-pg-${{ matrix.part }}-${{ hashFiles('tokenledger/*/go.sum') }}-
-            go-${{ runner.os }}-pg-${{ matrix.part }}-
+            go-${{ runner.os }}-pg-${{ steps.ck.outputs.group }}-${{ hashFiles('tokenledger/*/go.sum') }}-
+            go-${{ runner.os }}-pg-${{ steps.ck.outputs.group }}-
             go-${{ runner.os }}-pg-
             go-${{ runner.os }}-
       - run: python3 ../bin/go-ci-cache.py mark
@@ -374,25 +412,25 @@ jobs:
           fi
           echo 'PRED=' >> "$GITHUB_ENV"
           case "$PART" in
-            store)
-              echo "MOD=hub" >> "$GITHUB_ENV"
-              echo 'PKGS=./store/... ./leader/...' >> "$GITHUB_ENV"
-              echo 'RUN=' >> "$GITHUB_ENV" ;;
-            api-*)
-              k=${PART#api-}
-              [ "$k" -ge 1 ] && [ "$k" -le "$API_SHARDS" ] || { echo "::error::$PART is outside API_SHARDS=$API_SHARDS"; exit 1; }
+            api-*|store-*)
+              # api-K: hub/api; store-K: hub/store and below + hub/leader (what the
+              # one `store` part ran before it was dealt)
+              name=${PART%-*} k=${PART##*-}
+              case "$name" in api) n=$API_SHARDS pk=./api/ ;; store) n=$STORE_SHARDS pk='./store/... ./leader/...' ;; esac
+              [ "$k" -ge 1 ] && [ "$k" -le "$n" ] || { echo "::error::$PART is outside $name's $n shards"; exit 1; }
               # by recorded cost (claude-fleet#4817): longest first, into the lightest
               # shard — every part deals the same list the same way, so the union is
-              # the whole package; a test with no row costs the package's median
-              (cd hub && go test -race -list '.*' ./api/) > /tmp/list.txt
-              grep -E '^(Test|Example|Fuzz)' /tmp/list.txt > /tmp/all.txt
-              ../bin/go-test-shard.sh deal --table "$TABLE" --pkg hub/api --shard "$k/$API_SHARDS" < /tmp/all.txt > /tmp/mine.txt 2> /tmp/pred.txt
+              # every test of the packages (a name two packages share is dealt once,
+              # and -run runs it in both); a test with no row costs the package's median
+              (cd hub && go test -race -list '.*' $pk) > /tmp/list.txt
+              grep -E '^(Test|Example|Fuzz)' /tmp/list.txt | LC_ALL=C sort -u > /tmp/all.txt
+              ../bin/go-test-shard.sh deal --table "$TABLE" --pkg "hub/$name" --shard "$k/$n" < /tmp/all.txt > /tmp/mine.txt 2> /tmp/pred.txt
               cat /tmp/pred.txt
-              ../bin/go-test-shard.sh loads --table "$TABLE" --pkg hub/api --shards "$API_SHARDS" < /tmp/all.txt
+              ../bin/go-test-shard.sh loads --table "$TABLE" --pkg "hub/$name" --shards "$n" < /tmp/all.txt
               echo "PRED=$(sed -nE 's/.*, ~([0-9]+)s \(all.*/\1/p' /tmp/pred.txt)" >> "$GITHUB_ENV"
               [ -s /tmp/mine.txt ] || { echo "::error::$PART picked no test"; exit 1; }
               echo "MOD=hub" >> "$GITHUB_ENV"
-              echo 'PKGS=./api/' >> "$GITHUB_ENV"
+              echo "PKGS=$pk" >> "$GITHUB_ENV"
               echo "RUN=^($(paste -sd'|' /tmp/mine.txt))\$" >> "$GITHUB_ENV" ;;
             e2e)
               echo "MOD=e2e" >> "$GITHUB_ENV"
@@ -420,7 +458,7 @@ jobs:
       # claude-fleet#2216: `ccquota db migrate` on a million usage_events
       # rows, without -race, each table's and phase's time in the summary.
       - name: db migrate timing (1M rows)
-        if: matrix.part == 'store'
+        if: matrix.part == 'store-1'
         env:
           CCQUOTA_MOVE_SPEED_ROWS: '1000000'
         run: |
@@ -488,15 +526,15 @@ jobs:
             echo "$cache"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Go caches (save what this job used)
-        if: always() && steps.gotest.outcome != 'skipped'
+        if: always() && steps.gotest.outcome != 'skipped' && steps.ck.outputs.save == '1'
         run: python3 ../bin/go-ci-cache.py prune
-      - if: always() && steps.gotest.outcome != 'skipped'
+      - if: always() && steps.gotest.outcome != 'skipped' && steps.ck.outputs.save == '1'
         uses: actions/cache/save@v4
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-pg-${{ matrix.part }}-${{ hashFiles('tokenledger/*/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: go-${{ runner.os }}-pg-${{ steps.ck.outputs.group }}-${{ hashFiles('tokenledger/*/go.sum') }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The whole adoption story is "download one binary", so a platform that stops
   # building is a release-blocking bug, not a nice-to-have. The plan builds the
