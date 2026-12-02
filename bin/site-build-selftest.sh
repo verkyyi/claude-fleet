@@ -40,8 +40,10 @@
 #      number (ZCKT) — every footer key in both string tables; a
 #      legal source missing in one language fails the build
 #   X  the sandbox edition (task PNWW): sandbox/index.html + sandbox/zh/index.html,
-#      the Claude Code sandbox runtime — built in the theme, GitHub sign-in and
-#      Request access, no WeChat / QR / mainland / trial, nothing from elsewhere
+#      tokenman.io's front page (the WorkBuddy connector + pricing, 2026-12-02) —
+#      built in the theme, GitHub sign-in and Request access, the connect steps
+#      with the MCP address and the decided prices; no QR / mainland / China-page
+#      trial, no subscription pool or vendor plan, nothing from elsewhere
 #   T  fleet.trial off (issue #4269): the apply/ pages and llms files offer no
 #      trial — the scan card is 申请使用 → /apply (T794), no drill seconds — and
 #      the trial pages keep theirs
@@ -517,9 +519,12 @@ else bad "L missing legal page: $out"; fi
 # X — the sandbox edition (task PNWW): sandbox/index.html (en, at /) and
 #     sandbox/zh/index.html (中文, at /zh/) are built in the theme, every slot
 #     filled; the way in is Sign in with GitHub → /auth/github/start and Request
-#     access → /apply; no WeChat, QR code, mainland positioning or trial; nothing
-#     loaded from elsewhere; every local link a path the hub answers — and a
-#     sandbox string saying WeChat, or a missing language, fails the build
+#     access → /apply; the connect section names the connector's MCP address
+#     (__ORIGIN__/mcp) and the pricing section the decided prices; no QR code,
+#     mainland positioning or China-page trial (/app/try), and no subscription
+#     pool or vendor plan; nothing loaded from elsewhere; every local link a path
+#     the hub answers — and a sandbox string saying QR code or a subscription
+#     pool, or a missing language, fails the build
 python3 - "$T/a" <<'PY' || fail=1
 import os, re, sys
 OUT = sys.argv[1]
@@ -540,9 +545,16 @@ for lang, rel, path, other in pages:
         bad.append('X %s: the theme (tokens, wordmark) is not inlined' % rel)
     if 'href="/auth/github/start"' not in p or 'href="/apply"' not in p:
         bad.append('X %s: no Sign in with GitHub (/auth/github/start) and Request access (/apply)' % rel)
-    m = re.search(r'wechat|微信|weixin|mainland|china|大陆|中国|二四网络|qrcode|\bqr\b|扫码|/app/try|/auth/wechat|试用|trial', p, re.I)
+    m = re.search(r'mainland|china|大陆|中国|二四网络|qrcode|\bqr\b|扫码|/app/try|/auth/wechat', p, re.I)
     if m:
         bad.append('X %s: says %r — the sandbox page is not the China one' % (rel, m.group(0)))
+    m = re.search(r'合池|号池|订阅池|拼车|共享订阅|账号池|pooled|\bpool\b|shared subscription|ChatGPT|Claude (?:Pro|Max|Team)\b', p, re.I)
+    if m:
+        bad.append('X %s: says %r — no subscription pool or vendor plan on this page' % (rel, m.group(0)))
+    if '<code>__ORIGIN__/mcp</code>' not in p or 'id="connect"' not in p or 'WorkBuddy' not in p:
+        bad.append('X %s: no WorkBuddy connect section with the MCP address (__ORIGIN__/mcp)' % rel)
+    if 'id="pricing"' not in p or not all(x in p for x in ('¥49', '¥29', '¥470')):
+        bad.append('X %s: no pricing section with ¥49 / ¥29 / ¥470' % rel)
     if re.search(r'''(?:\bsrc|srcset)\s*=\s*["']?(?:https?:)?//|url\(\s*["']?(?:https?:)?//|@import''', p):
         bad.append('X %s: loads something from elsewhere' % rel)
     if 'href="%s"' % other not in p:
@@ -557,7 +569,7 @@ for lang, rel, path, other in pages:
 for x in bad:
     print('FAIL ' + x)
 if not bad:
-    print('ok   X sandbox edition: / (en) and /zh/ built in the theme, GitHub sign-in + Request access, no WeChat / QR / trial, nothing from elsewhere')
+    print('ok   X sandbox edition: / (en) and /zh/ built in the theme, GitHub sign-in + Request access, WorkBuddy connect + pricing, no QR / China trial / subscription pool, nothing from elsewhere')
 sys.exit(1 if bad else 0)
 PY
 # Unified portal is a separate opt-in output; off keeps the sandbox pages above.
@@ -577,12 +589,15 @@ mkdir -p "${T:?}/xsite" && cp -RL "$ROOT/site/." "${T:?}/xsite/"
 python3 - "$T/xsite/sandbox/strings.en.json" <<'PY'
 import json, sys
 p = sys.argv[1]; d = json.load(open(p, encoding='utf-8'))
-d['fine'] = 'Scan with WeChat to apply'
+d['fine'] = 'Scan the QR code to apply'
+d['c1'] = 'Claude and Codex subscriptions, pooled'
 json.dump(d, open(p, 'w', encoding='utf-8'), ensure_ascii=False)
 PY
 out="$("$BUILD" --site "$T/xsite" --out "$T/x" --drill "$T/none.json" --now "$NOW" 2>&1)"; rc=$?
-if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q 'sandbox en: says WeChat'; then st_ok_all "X a sandbox string saying WeChat fails the build"
-else bad "X the sandbox build took WeChat (rc $rc): $out"; fi
+if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q 'sandbox en: says QR'; then st_ok_all "X a sandbox string saying QR code fails the build"
+else bad "X the sandbox build took a QR code (rc $rc): $out"; fi
+if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q 'sandbox en: says pooled (no subscription pool'; then st_ok_all "X a sandbox string pitching a subscription pool fails the build"
+else bad "X the sandbox build took a subscription pool (rc $rc): $out"; fi
 mkdir -p "${T:?}/xsite2" && cp -RL "$ROOT/site/." "${T:?}/xsite2/" && rm -f "${T:?}/xsite2/sandbox/strings.zh.json"
 out="$("$BUILD" --site "$T/xsite2" --out "$T/x2" --drill "$T/none.json" --now "$NOW" 2>&1)"; rc=$?
 if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q 'sandbox/strings.zh.json is missing'; then st_ok_all "X a sandbox language missing fails the build"

@@ -43,8 +43,10 @@
 #                                 seconds, no <!--trial--> block, and each
 #                                 <key>_apply string in place of <key>
 #   <out>/sandbox/index.html  <out>/sandbox/zh/index.html
-#                                 the sandbox edition (task PNWW): the Claude Code
-#                                 sandbox runtime, from site/sandbox/template.html +
+#                                 the sandbox edition (task PNWW): tokenman.io's front
+#                                 page — the WorkBuddy connector (scheduled and long
+#                                 agent work in the cloud, results on WeChat) and its
+#                                 pricing — from site/sandbox/template.html +
 #                                 strings.{en,zh}.json — served at / and /zh/ by a hub
 #                                 run with CCQUOTA_SITE=sandbox
 #
@@ -461,12 +463,17 @@ else:
 # site/sandbox/template.html + strings.{en,zh}.json → <out>/sandbox/index.html and
 # <out>/sandbox/zh/index.html, in the same theme (the same slots), checked the same
 # way (every slot filled, keys alike, no double quotes) and more: nothing loaded
-# from anywhere else, no WeChat, no QR code, no mainland positioning, and no word
-# of the trial (fleet.trial is the China page's).
+# from anywhere else, no QR code, no mainland positioning, nothing of the China
+# page's WeChat-scan trial (/app/try, /auth/wechat — fleet.trial is the China
+# page's). Since the WorkBuddy repositioning (2026-12-02) the page is the
+# Tokenman connector's: results reach the reader on WeChat, so the word is
+# allowed — but never a pooled / shared subscription, an account pool, or an
+# AI vendor's subscription plan (the owner's rule for this page).
 SB = os.path.join(SITE, 'sandbox')
 SB_LANGS = (('en', 'sandbox'), ('zh', os.path.join('sandbox', 'zh')))
 sandbox_pages = {}   # lang → (its directory under OUT, page)
-SB_NO = re.compile(r'wechat|微信|weixin|mainland|china|大陆|中国|二四网络|qrcode|\bqr\b|扫码|/app/try|/auth/wechat', re.I)
+SB_NO = re.compile(r'mainland|china|大陆|中国|二四网络|qrcode|\bqr\b|扫码|/app/try|/auth/wechat', re.I)
+SB_POOL = re.compile(r'合池|号池|订阅池|拼车|共享订阅|账号池|pooled|\bpool\b|shared subscription|ChatGPT|Claude (?:Pro|Max|Team)\b', re.I)
 sb_tables = {}
 SB_LOAD = re.compile(r'''(?:\bsrc|srcset)\s*=\s*["']?(?:https?:)?//|<link\b[^>]*\brel=["']?(?:stylesheet|preload|modulepreload|prefetch)[^>]*\bhref=["']?(?:https?:)?//|url\(\s*["']?(?:https?:)?//|@import''', re.I)
 if os.path.isfile(os.path.join(SB, 'template.html')):
@@ -513,6 +520,7 @@ if os.path.isfile(os.path.join(SB, 'template.html')):
         if re.search(r'\{\{|\{brand\}', page):
             fail('sandbox %s: an unfilled slot is left on the page' % l)
         for rx, what in ((SB_NO, 'says %s (the sandbox page is not the China one)'),
+                         (SB_POOL, 'says %s (no subscription pool or vendor plan on this page)'),
                          (SB_LOAD, 'loads %s from elsewhere (CSP: self only)')):
             for m in rx.finditer(page):
                 fail('sandbox %s: %s' % (l, what % m.group(0)))
