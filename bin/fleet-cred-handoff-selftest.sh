@@ -14,6 +14,9 @@
 #      T595): the new start stops it as a stale one and serves (the old road)
 #   D  without FLEET_CRED_HANDOFF an identical proxy is «already running» (exit 0),
 #      as before
+#   E  a connection counts toward the drain from its accept: process_request has
+#      counted it before its handler thread runs at all — counted in the thread, a
+#      connection accepted at a handoff read 0 and drain_out exited under it
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 SB=$(mktemp -d "${TMPDIR:-/tmp}/cred-handoff-st.XXXXXX")
@@ -152,5 +155,35 @@ serve 2>"$SB/d.err"; rc=$?
 [ "$rc" = 0 ] && grep -q "already running" "$SB/d.err" && kill -0 "$PREV" 2>/dev/null \
   && pass "D no FLEET_CRED_HANDOFF: «already running», the serving one untouched" \
   || fail "D rc=$rc $(cat "$SB/d.err")"
+
+# ── E: counted at accept, before its thread runs ─────────────────────────────
+e=$(python3 -I - "$BIN/fleet-cred-proxy.py" <<'PY' 2>&1
+import importlib.util, socket, sys, threading
+spec = importlib.util.spec_from_file_location("fcp", sys.argv[1]); m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+gate, seen = threading.Event(), []
+class S(m.Server):
+    def process_request_thread(self, request, client_address):
+        gate.wait(5)   # the handler thread has not run yet
+        m.Server.process_request_thread(self, request, client_address)
+    def finish_request(self, request, client_address):
+        request.close()
+srv = S(("127.0.0.1", 0), m.BaseHTTPRequestHandler)
+a, b = socket.socketpair()
+srv.process_request(a, ("127.0.0.1", 1))
+seen.append(m.DRAIN["conns"])
+gate.set()
+import time
+for _ in range(500):   # the thread ran and finished: back to 0
+    if m.DRAIN["conns"] == 0:
+        break
+    time.sleep(0.01)
+srv.server_close(); b.close()
+seen.append(m.DRAIN["conns"])
+print(seen)
+PY
+)
+[ "$e" = "[1, 0]" ] && pass "E a connection counts toward the drain from its accept, before its thread runs ($e)" \
+  || fail "E counted only once its thread ran — drain_out could read 0 under an accepted request: $e"
 
 [ "$fails" = 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; exit 1; }

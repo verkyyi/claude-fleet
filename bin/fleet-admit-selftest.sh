@@ -37,6 +37,13 @@
 #      numbers: 3.1/core at 40 % CPU): load high + CPU idle admits, CPU really busy
 #      holds naming CPU, the hard load cap still holds, no busy reading = the old
 #      load rule, the ceiling knobs and FLEET_ADMIT_LOAD_PER_CORE=0.
+#   L. the admission lock is taken over only from a holder that is gone: a LIVE
+#      holder past the old 10 s (eight spawns queued on a slow runner) keeps it, a
+#      dead holder's or a silent one's is taken (FLEET_ADMIT_LOCK_*_TICKS shrink
+#      the waits here)
+#   M. a reservation confirmed (renamed <sess>.<pid>.<r> -> <sess>.ok.<r>, outside
+#      the lock) while another admission counts is still counted, once: a `find`
+#      on PATH lists the old name and renames it before the count reads it
 #   F/G pin the strict room arithmetic, so they run with FLEET_ADMIT_ROOM=hold.
 set -uo pipefail
 unset FLEET_ADMIT FLEET_ADMIT_MEM_FREE_PCT FLEET_ADMIT_PRESSURE FLEET_ADMIT_LOAD_PER_CORE \
@@ -392,6 +399,47 @@ grep -q '4751 MB available, 2457 MB kept back, 3 admitted not yet counted (0 sti
 r=$(env TMPDIR="$WORK/t" bash -c 'source "$1/fleet-lib.sh"; fleet_admit_room_advised "0 822 4751 2457 3 0 274 3 0"; fleet_admit_room_advised "0 822 4751 2457 3 0 274 3"' _ "$BIN" | paste -sd, -)
 [ "$r" = "3,0" ] || st_fail "J advised room counts only the spawns still opening; an 8-field line keeps #3480's sum (got '$r')"
 st_pass "J drill 36 on mac-d: open windows are not charged twice — the first session is admitted; pressure still binds"
+
+# ===== L: the lock is taken over only from a holder that is gone ====================
+lkt() {  # lkt <lock dir> → "<seconds waited>" once _fleet_admit_lock got it
+  env FLEET_ADMIT_LOCK_UNKNOWN_TICKS=25 FLEET_ADMIT_LOCK_MAX_TICKS=150 bash -c '
+    source "$1/fleet-lib.sh"; t0=$SECONDS; _fleet_admit_lock "$2"; echo $((SECONDS - t0)); _fleet_admit_unlock "$2"' _ "$BIN" "$1"; }
+LK="$WORK/lk.d"; rm -rf "$LK"
+sleep 30 & HOLD=$!
+mkdir "$LK" && echo "$HOLD" > "$LK/pid"
+lkt "$LK" > "$WORK/lk.out" & W=$!
+sleep 3
+[ ! -s "$WORK/lk.out" ] && [ "$(cat "$LK/pid" 2>/dev/null)" = "$HOLD" ] \
+  || st_fail "L a LIVE holder past the silent-holder wait lost its lock (waiter: '$(cat "$WORK/lk.out")')"
+rm -f "$LK/pid"; rmdir "$LK"; kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null
+wait "$W"; [ -s "$WORK/lk.out" ] || st_fail "L the waiter never took the lock its holder released"
+sh -c 'exit 0' & DEAD=$!; wait "$DEAD"
+mkdir "$LK" && echo "$DEAD" > "$LK/pid"
+w=$(lkt "$LK"); [ "${w:-99}" -le 2 ] || st_fail "L a DEAD holder's lock is taken within a second or two (took ${w}s)"
+mkdir "$LK"
+w=$(lkt "$LK"); [ "${w:-99}" -le 3 ] || st_fail "L a silent holder's lock (no pid) is taken after its wait (took ${w}s)"
+st_pass "L the admission lock: a live holder keeps it past 10 s, a dead or silent one's is taken"
+
+# ===== M: a reservation confirmed mid-count is still counted, once ==================
+MD="$WORK/m"; rm -rf "$MD"; mkdir -p "$MD/fb" "$MD/res"
+sleep 30 & MP=$!
+: > "$MD/res/testsess.$MP.77"
+REAL_FIND=$(command -v find)
+cat > "$MD/fb/find" <<FIND
+#!/bin/sh
+# the listing, then fleet_admit_confirm's rename lands before the count reads it
+"$REAL_FIND" "\$@"
+for f in "$MD"/res/*.$MP.*; do [ -e "\$f" ] && mv -f "\$f" "$MD/res/testsess.ok.77"; done
+exit 0
+FIND
+chmod +x "$MD/fb/find"
+mcount() { bash -c 'source "$1/fleet-lib.sh"; FLEET_ADMIT_RESERVE_DIR=$2; _FLEET_ADMIT_PRE_INFLIGHT=0; fleet_admit_reserved' _ "$BIN" "$MD/res"; }
+r=$(PATH="$MD/fb:$PATH" mcount)
+[ "$r" = 1 ] || st_fail "M a reservation renamed to .ok between the listing and the read must still count once (got '$r')"
+r=$(mcount)
+[ "$r" = 1 ] || st_fail "M the confirmed reservation counts once afterwards (got '$r')"
+kill "$MP" 2>/dev/null; wait "$MP" 2>/dev/null
+st_pass "M a reservation confirmed while another admission counts is still counted, once"
 
 printf '\nselftest OK: %s assertions passed (machine admission, issues #1090 #1831 #3472 #3479 #3487 #4077)\n' "$pass"
 exit 0

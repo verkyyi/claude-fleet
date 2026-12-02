@@ -18,6 +18,10 @@
 
 `ci-nightly.yml`（#4816）把每一项整项跑一遍，`汇总` 一步把各项结果列进运行摘要；`selftests-nightly.yml` 跑 Linux 全量自测。红了就是那次运行红——GitHub 的失败通知就是提醒，不开单（#4900 去掉了 #3871 / #4816 的漏测自动开单）。要查一个红测试是不是哪次合并没选中：在那次合并 M 上问 `run-selftests.sh --changed <M^> --list-only`（自测）或 `bin/ci-plan.sh go <M^>` / `bin/ci-plan.sh <检查> <M^>`（Go 和检查）；修法是在测试里点名它读的文件。
 
+## 基础设施的红：PR 门重跑一次
+
+`selftests.yml` 给分片传 `retry_infra: '1'`（`run-selftests.sh --retry-infra 1`）：一个红了的测试，只有它**自己的输出**里有 runner 的那几句——tmux `new-session` 起不来、`server exited unexpectedly`、`create window failed: fork failed`，或网络取不到（`Could not resolve host`、`Temporary failure in name resolution`、`fatal: unable to access 'https://`、curl 6 / 35）——才单独再跑一次，重跑的结果就是结论，前面留一行 `INFRA-RETRY <测试> … <那一行>`，摘要列出重跑过的。断言的红、超时从不重跑；只一次。列车有自己的 `--retry-red`（两者同在时这个不做事），每晚不重跑（BREAK-IT `pr-infra-retry-hides-red`）。Go 测试没有这种重跑：它们的红都是测试自己的。
+
 ## 「CI 结论」怎么判
 
 `ci.yml` 先跑 `plan`，再按计划调用各检查（每个检查是自己的工作流，`workflow_call`），最后 `CI 结论` 这一项 `needs` 全部、`if: always()`：
@@ -95,7 +99,7 @@ pkgs agent: github.com/verkyyi/claude-fleet/tokenledger/agent/cli
 ### 本仓库自己的 PR 上深圳集群（#4821，EPIC #4810 C18）
 
 - **跑哪些**：tokenledger 的 lint、`-race` 测试各片、交叉编译，和自测分片。Postgres 腿留在 GitHub（服务容器要 Docker，runner pod 里没有）。
-- **谁上**：只有 head 是本仓库分支的 PR（不是 fork）；fork 的、机器人的永远在 `ubuntu-24.04`。`ci.yml` 的 plan 里 `bin/fleet-train-runner.sh pr-pick` 决定，输出 `runs_on` 传给两个被调用的工作流；摘要写为什么。
+- **谁上**：只有 head 是本仓库分支、base 是 master 的 PR（不是 fork；叠在别的分支上的 PR 也不上——任务门只收进 master 的，`pr-pick --base`，BREAK-IT `pr-ack-stacked-base`）；fork 的、机器人的永远在 `ubuntu-24.04`。`ci.yml` 的 plan 里 `bin/fleet-train-runner.sh pr-pick` 决定，输出 `runs_on` 传给两个被调用的工作流；摘要写为什么。
 - **集群在不在**：PR 读不到 runner 列表（runner 应用的密钥只给 master 的环境 `fleet-ack-probe`），所以 `fleet-ack-status.yml` 每 10 分钟在 master 上跑列车同一个 `pick`，把答案（`ts=` + pick 的几行）存进 Actions 缓存 `fleet-ack-status-<run>`；plan 恢复最新那份，30 分钟内说「在」才上 fleet-ack，否则 `ubuntu-24.04`（BREAK-IT `pr-ack-down`）。
 - **机器那头**：任务开始钩子 `bin/fleet-ci-job-gate.sh` 设了 `CI_GATE_PR_WORKFLOWS=ci.yml` 才收 PR，且从事件文件核对 head 是本仓库、非 fork、base master、作者非 `[bot]`（BREAK-IT `ci-ack-pr-fork`）。镜像就是常驻的 Go 缓存：Go、模块和 `-race` 的编译产物都烤在 `fleet-ci-runner` 里，fleet-ack 上不跑 `setup-go`、不读写 Actions 缓存。
 - **开关**：仓库变量 `FLEET_PR_RUNNER=fleet-ack`；空 ⇒ 什么都不读、全在 `ubuntu-24.04`，和以前一字不差。打开前先把伸缩组换到带新钩子的镜像、加上 `CI_GATE_PR_WORKFLOWS`（`deploy/k8s/runners/README.md`），否则 PR 的 job 会被旧钩子拒掉。

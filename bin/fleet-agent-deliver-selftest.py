@@ -14,6 +14,7 @@
 #   exited    nobody there to take it: exit 3 held — queued for the window's identity, never «sent»
 # Plus the table: the deliver column and the one held code (its shell copy generated).
 # selftest-entry  (run-selftests.sh runs this file by its shebang; T525)
+import itertools
 import json
 import os
 from pathlib import Path
@@ -75,13 +76,20 @@ class Inbox:
             pass
 
 
+_RIGS = itertools.count(1)
+
+
 class Rig:
     """One isolated tmux server, one recipient window of `agent`."""
 
     def __init__(self, test, agent):
         self.test, self.agent = test, agent
         self.root = Path(tempfile.mkdtemp(prefix='fad-', dir='/tmp'))
-        self.label = 'fad%s%d' % (agent[:2], os.getpid())
+        # one tmux server per Rig, never reused: every test of a file shares the pid,
+        # and `kill-server` returns before the old server is gone, so the next
+        # test's new-session on the same -L label met the dying server and exited 1
+        # (cross-send-queued-receipt on the train's Linux runners)
+        self.label = 'fad%s%d_%d' % (agent[:2], os.getpid(), next(_RIGS))
         self.conf = self.root / 'conf'
         fleet = self.conf / 'fleets' / self.label
         fleet.mkdir(parents=True)
@@ -109,7 +117,11 @@ class Rig:
         getattr(self, 'start_' + agent)()
 
     def tm(self, *args):
-        return subprocess.check_output([TMUX, '-L', self.label, *args], text=True, env=self.env).strip()
+        p = subprocess.run([TMUX, '-L', self.label, *args], text=True, capture_output=True, env=self.env)
+        if p.returncode:  # tmux's own words in the failure, not just its exit code
+            raise subprocess.CalledProcessError(p.returncode, p.args, p.stdout, p.stderr) from RuntimeError(
+                'tmux said: ' + (p.stderr.strip() or '(nothing)'))
+        return p.stdout.strip()
 
     def opt(self, name, value):
         self.tm('set-option', '-w', '-t', self.win, name, value)

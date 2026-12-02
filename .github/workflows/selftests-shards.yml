@@ -67,6 +67,14 @@ on:
         type: string
         required: false
         default: ''
+      # The PR gate's one rerun for an INFRASTRUCTURE red only (run-selftests.sh
+      # --retry-infra): a test whose own output says tmux could not start a server or
+      # a network fetch failed runs once more; an assertion's red never reruns.
+      retry_infra:
+        description: 'run-selftests.sh --retry-infra <n> (0 or 1) — the PR gate only'
+        type: string
+        required: false
+        default: ''
       drill_flaky:
         description: 'a test whose FIRST run is counted red (the flaky drill) — the train only'
         type: string
@@ -279,6 +287,7 @@ jobs:
           DRILL_RED: ${{ inputs.drill_red }}
           # The train's one rerun (issue #3866): empty everywhere but the train.
           RETRY_RED: ${{ inputs.retry_red }}
+          RETRY_INFRA: ${{ inputs.retry_infra }}
           DRILL_FLAKY: ${{ inputs.drill_flaky }}
           # The train's per-attempt budget (issue #3241); empty on the PR gate.
           # Never a bare BUDGET: the step's env is every test's env, and a test
@@ -314,6 +323,7 @@ jobs:
           fi
           [ -z "$DRILL_RED" ] || ! has --drill-red || set -- --drill-red "$DRILL_RED" "$@"
           [ -z "$RETRY_RED" ] || ! has --retry-red || set -- --retry-red "$RETRY_RED" "$@"
+          [ -z "$RETRY_INFRA" ] || ! has --retry-infra || set -- --retry-infra "$RETRY_INFRA" "$@"
           [ -z "$DRILL_FLAKY" ] || ! has --drill-flaky || set -- --drill-flaky "$DRILL_FLAKY" "$@"
           [ -z "$CHANGED_BASE" ] || set -- --changed "$CHANGED_BASE" "$@"
           if [ -n "$SHARD_BUDGET_SECS" ] && [ -f bin/fleet-shard-run.sh ]; then

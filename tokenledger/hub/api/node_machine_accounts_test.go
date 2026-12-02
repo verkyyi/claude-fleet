@@ -31,7 +31,8 @@ func dialMachineCaps(t *testing.T, h *harness, token string, caps ...string) *ma
 	if err := wsjson.Read(ctx, c, &reply); err != nil || reply.Type != control.TypeWelcome {
 		t.Fatalf("machine hello: %v %+v", err, reply)
 	}
-	n := &machNode{t: t, c: c, in: map[string]chan control.Message{}, writes: map[string][]map[string]any{}}
+	awaitLinked(t, h, token, false)
+	n := &machNode{t: t, h: h, c: c, in: map[string]chan control.Message{}, writes: map[string][]map[string]any{}}
 	go n.serve()
 	return n
 }

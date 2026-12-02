@@ -190,6 +190,9 @@ jobs:
       step_minutes: ${{ needs.plan.outputs.step_minutes || '' }}
       job_minutes: ${{ needs.plan.outputs.job_minutes || '' }}
       shards: ${{ inputs.shards || needs.plan.outputs.shards || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]' }}
+      # a red the RUNNER caused (tmux could not start a server, a network fetch
+      # failed — run-selftests.sh --retry-infra) runs once more; an assertion never
+      retry_infra: '1'
 
   # The repeat proof (EPIC T516 C7): a test that was red once and green on its
   # rerun is called fixed only when it runs <times> times in a row green here —

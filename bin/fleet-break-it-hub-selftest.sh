@@ -1753,6 +1753,35 @@ drill_linux_admit_burst() {
   WHAT="1 核 pod，最近一分钟均 0.2 核 / 限流 5%，采样那半秒满核被限流：放行；旧的 0.5 秒采样（WINDOW_SECS=0）照旧拦；还没有记录时照采样拦并留下记录；一分钟真用 0.95 核时拦，写明「over the last 60s」"
 }
 
+# admit-lock-live-holder: the admission's read + reserve lock (issue #1831) was
+# broken by any waiter that had itself waited 10 s, whoever held it. Eight spawns at
+# once on a slow runner queue longer than that behind LIVE holders, and the last
+# walked in beside one: 4 admitted into room for 3 (fleet-admit-selftest F, red by
+# luck). For real, on a lock dir with the waits shrunk (FLEET_ADMIT_LOCK_*_TICKS):
+# a live holder keeps it past the silent-holder wait; a dead holder's is taken.
+drill_admit_lock_live_holder() {
+  CAP=20; local t0 d="$WORK/alk" hold dead w
+  t0=$(now); rm -rf "$d"; mkdir -p "$d"
+  grep -q '^_fleet_admit_lock()' "$BIN/fleet-lib.sh" || { WHY="fleet-lib.sh has no _fleet_admit_lock"; return 1; }
+  take() { env FLEET_ADMIT_LOCK_UNKNOWN_TICKS=25 FLEET_ADMIT_LOCK_MAX_TICKS=150 bash -c '
+    source "$1/fleet-lib.sh"; t0=$SECONDS; _fleet_admit_lock "$2"; echo $((SECONDS - t0)); _fleet_admit_unlock "$2"' _ "$BIN" "$d/lk"; }
+  sleep 30 & hold=$!
+  mkdir "$d/lk" && echo "$hold" > "$d/lk/pid"
+  take > "$d/out" & w=$!
+  sleep 3
+  if [ -s "$d/out" ] || [ "$(cat "$d/lk/pid" 2>/dev/null)" != "$hold" ]; then
+    kill "$hold" "$w" 2>/dev/null; wait "$hold" "$w" 2>/dev/null
+    WHY="a live holder lost the admission lock to a waiter after ~1 s of waiting"; return 1
+  fi
+  rm -f "$d/lk/pid"; rmdir "$d/lk"; kill "$hold" 2>/dev/null; wait "$hold" 2>/dev/null; wait "$w"
+  [ -s "$d/out" ] || { WHY="the waiter never took the lock its holder released"; return 1; }
+  sh -c 'exit 0' & dead=$!; wait "$dead"
+  mkdir "$d/lk" && echo "$dead" > "$d/lk/pid"
+  w=$(take); [ "${w:-99}" -le 2 ] || { WHY="a dead holder's lock was not taken over within 2 s (${w}s)"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="准入锁：活着的持有者超过旧的 10 秒也不被抢；持有者已死 1–2 秒内接手、没写 pid 的照旧等过再接手——八个并发开会话不再放进第四个"
+}
+
 # linux-admit-pod-start (issue #4290): a person's pod (FLEET_USER_POD=1) runs its
 # fleet container at a 1-core limit and rolls to a new image on every release; in
 # the minutes after a roll the gate read 1.51 of 1.00 cores / 59 % throttled over

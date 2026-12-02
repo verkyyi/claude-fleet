@@ -3780,6 +3780,7 @@ drill_quarantine_touched()  { quarantine_leg touched  "条目还在期内，但�
 drill_quarantine_expired()  { quarantine_leg expired  "过期条目视为不存在、测试照跑，摘要写「已过期，恢复」；没有隔离就不出「隔离了」那行"; }
 drill_quarantine_pr_skips() { quarantine_leg pr-skips "不带 --quarantine 什么都不跳；没有 --changed 就拒（exit 2）；PR 门和夜里全量的工作流不传隔离输入，只有列车传"; }
 drill_train_flaky_retry_hides_red() { quarantine_leg retry-red "重跑还红是 FAIL、这一片红（一个确定红的测试不能靠重跑发出）；--drill-red 重跑也记红；超时不重跑；--retry-red 只收 0 或 1；只有列车传 retry_red"; }
+drill_pr_infra_retry_hides_red() { quarantine_leg retry-infra "PR 门只为基础设施的红重跑一次（tmux 起不来、网络取不到，看测试自己的输出）：重跑的结果算数并写 INFRA-RETRY；断言的红、超时、重跑还红一律 FAIL；--retry-infra 只收 0 或 1；只有 selftests.yml 传"; }
 
 
 

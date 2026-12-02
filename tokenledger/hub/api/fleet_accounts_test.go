@@ -86,6 +86,7 @@ func dialHello(t *testing.T, h *harness, tok string, hello control.Hello) *tnode
 	if err := wsjson.Read(ctx, c, &reply); err != nil || reply.Type != control.TypeWelcome {
 		t.Fatalf("hello: %v %+v", err, reply)
 	}
+	awaitLinked(t, h, tok, false)
 	n := &tnode{c: c, in: make(chan control.Message, 16)}
 	go func() {
 		defer close(n.in)

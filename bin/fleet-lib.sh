@@ -9134,9 +9134,28 @@ _fleet_admit_rows() {
   case "$ttl" in ''|*[!0-9]*) ttl=120 ;; esac
   me=${FLEET_ADMIT_OWNER:-$$}   # _fleet_admit_owner's, without its process
   now="${EPOCHSECONDS:-}"; [ -n "$now" ] || now=$(date +%s 2>/dev/null || echo 0)
+  local seen='
+' k
   while IFS= read -r f; do
-    [ -e "$f" ] || continue
-    m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 0)   # GNU first, as _fleet_fresh_markers
+    [ -n "$f" ] || continue
+    # fleet_admit_confirm renames <sess>.<owner>.<r> to <sess>.ok.<r> OUTSIDE the
+    # admission lock: a listing taken before the rename and read after it found the
+    # old name gone and counted nothing — one reservation short, and a concurrent
+    # burst admitted 4 into room for 3 (fleet-admit-selftest F). Follow it to its
+    # confirmed name; count each reservation once.
+    m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)   # GNU first, as _fleet_fresh_markers
+    if [ -z "$m" ] && [ ! -e "$f" ]; then
+      n=${f##*/}; o=${n%.*}; o=${o##*.}
+      [ "$o" != ok ] || continue
+      f="${f%/*}/${n%%."$o".*}.ok.${n##*.}"
+      m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) || continue
+    fi
+    k=${f##*/}
+    case "$seen" in *"
+$k
+"*) continue ;; esac
+    seen="$seen$k
+"
     case "$m" in ''|*[!0-9]*) m=0;; esac
     [ "$m" -ge $((now - ttl)) ] || { rm -f "$f" 2>/dev/null; continue; }
     n=${f##*/}; o=${n%.*}; o=${o##*.}
@@ -10211,24 +10230,16 @@ fleet_session_cap_ok() {
   _FLEET_ADMIT_PRE_MEM=$(fleet_mem_probe 2>/dev/null)
   _FLEET_ADMIT_PRE_TOTAL=$(fleet_mem_total_mb 2>/dev/null)
   _FLEET_ADMIT_PRE_COST=$(_fleet_session_cost 2>/dev/null)
-  while ! mkdir "$lk" 2>/dev/null; do   # a holder dead > 10 s left it behind
-    i=$((i + 1))
-    [ "$i" -ge 250 ] && { rmdir "$lk" 2>/dev/null; mkdir "$lk" 2>/dev/null; break; }
-    sleep 0.04 2>/dev/null || sleep 1
-  done
+  _fleet_admit_lock "$lk"
   _fleet_admit_advised='' _fleet_admit_cpu_advised=''
   fleet_machine_admit >"$lk.why.$$"; rc=$?
   # Memory held it: fold what can go first (T695), outside the lock — a fold
   # takes seconds, and a waiter past 10 s would break the lock — then ask again.
   if [ "$rc" != 0 ] && grep -q '^machine memory tight' "$lk.why.$$" 2>/dev/null \
      && fleet_admit_make_room >&2; then
-    rm -f "$lk.why.$$"; rmdir "$lk" 2>/dev/null; i=0
+    rm -f "$lk.why.$$"; _fleet_admit_unlock "$lk"
     _FLEET_ADMIT_PRE_MEM='' _FLEET_ADMIT_PRE_COST=''   # sessions were folded: read again
-    while ! mkdir "$lk" 2>/dev/null; do
-      i=$((i + 1))
-      [ "$i" -ge 250 ] && { rmdir "$lk" 2>/dev/null; mkdir "$lk" 2>/dev/null; break; }
-      sleep 0.04 2>/dev/null || sleep 1
-    done
+    _fleet_admit_lock "$lk"
     _fleet_admit_advised='' _fleet_admit_cpu_advised=''
     fleet_machine_admit >"$lk.why.$$"; rc=$?
   fi
@@ -10236,9 +10247,34 @@ fleet_session_cap_ok() {
   [ "$rc" = 0 ] && fleet_admit_reserve "$sess"
   [ "$rc" = 0 ] && [ -n "${_fleet_admit_advised:-}" ] && _fleet_admit_advice_note "$_fleet_admit_advised"
   [ "$rc" = 0 ] && [ -n "${_fleet_admit_cpu_advised:-}" ] && _fleet_admit_cpu_advice_note "$_fleet_admit_cpu_advised"
-  rmdir "$lk" 2>/dev/null
+  _fleet_admit_unlock "$lk"
   return "$rc"
 }
+
+# _fleet_admit_lock <dir> — the admission's read + reserve lock (issue #1831). Its
+# holder's pid is <dir>/pid. A waiter takes it over only from a holder that is GONE
+# (its pid no longer runs), from one that never said who it is after 10 s (a holder
+# killed between mkdir and its pid, or an older release's), or after 60 s whatever
+# the holder — never merely because it has waited 10 s itself: eight spawns at once
+# on a slow runner queued longer than that behind LIVE holders, and the last walked
+# in beside one (fleet-admit-selftest F: 4 admitted into room for 3).
+_fleet_admit_lock() {
+  local lk=$1 i=0 o un=${FLEET_ADMIT_LOCK_UNKNOWN_TICKS:-250} cap=${FLEET_ADMIT_LOCK_MAX_TICKS:-1500}
+  while ! mkdir "$lk" 2>/dev/null; do
+    i=$((i + 1))
+    if [ $((i % 25)) = 0 ]; then   # about once a second (a tick is 0.04 s)
+      o=$(cat "$lk/pid" 2>/dev/null)
+      if { [ -n "$o" ] && ! kill -0 "$o" 2>/dev/null; } || { [ -z "$o" ] && [ "$i" -ge "$un" ]; } || [ "$i" -ge "$cap" ]; then
+        rm -f "$lk/pid" 2>/dev/null; rmdir "$lk" 2>/dev/null
+        mkdir "$lk" 2>/dev/null && break
+      fi
+    fi
+    sleep 0.04 2>/dev/null || sleep 1
+  done
+  printf '%s\n' "$$" > "$lk/pid" 2>/dev/null
+  return 0
+}
+_fleet_admit_unlock() { rm -f "$1/pid" 2>/dev/null; rmdir "$1" 2>/dev/null; return 0; }
 
 # Compact "slots N/max" chip (issue #331; its backlog header went with #4902): the
 # GLOBAL session cap (FLEET_GLOBAL_MAX_SESSIONS, default 0 = off) silently blocks EVERY

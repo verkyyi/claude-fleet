@@ -103,6 +103,16 @@
 #               the old verdict (QUARANTINE / FAIL). N is 0 or 1 — never more than one
 #               rerun; a TIMEOUT is never rerun. The PR gate and the nightly never pass it.
 #   --drill-flaky TEST  count TEST's FIRST run red; its rerun is its own (the flaky drill).
+#   --retry-infra N (the PR GATE — selftests.yml) a red test whose own output says the
+#               RUNNER failed it — tmux could not start a server (`'new-session' …
+#               returned non-zero exit status`, `server exited unexpectedly`,
+#               `create window failed: fork failed`) or a network fetch did (`Could
+#               not resolve host`, `Temporary failure in name resolution`, `fatal:
+#               unable to access 'https://`, curl exit 6 / 35) — runs ONCE more, alone;
+#               the first run is said `INFRA-RETRY <test> … <the line>`. Green then is
+#               a PASS with that line above it; red again is the FAIL it was. A red
+#               with none of those lines (an assertion) is never rerun, nor a TIMEOUT;
+#               N is 0 or 1; with --retry-red (the train's own rerun) it does nothing.
 #   --plan      run nothing: print ONE line `plan tests=<n> total=<s> shards=<N>
 #               heaviest=<s>` — the selection's recorded cost, and the heaviest of
 #               the N slices --shard K/N would deal (K is ignored). The release
@@ -308,7 +318,7 @@ unset FLEET_SELFTEST_REAL_CONF notice_home
 # works. Forwarded verbatim through the shadow re-exec above, so it is only ever
 # parsed here, in the inner run.
 shard_k=1 shard_n=1 changed_base='' dur_spec='' q_list='' q_prev='' drill_red='' plan=0
-retry_red=0 drill_flaky='' solo=0 list_only=0 among='' exact=0 proven='' passed_before='' ids_only=0
+retry_red=0 retry_infra=0 drill_flaky='' solo=0 list_only=0 among='' exact=0 proven='' passed_before='' ids_only=0
 # a relative path is the caller's, not this bin dir's
 abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$start_dir" "$1" ;; esac; }
 
@@ -326,6 +336,9 @@ while [ "$#" -gt 0 ]; do
     --drill-flaky) [ "$#" -ge 2 ] && [ -n "$2" ] \
                     || { echo "run-selftests: --drill-flaky needs a test name" >&2; exit 2; }
                   drill_flaky=$2; shift 2; continue ;;
+    --retry-infra) case "${2:-}" in 0|1) retry_infra=$2 ;;
+                    *) echo "run-selftests: --retry-infra takes 0 or 1 (one rerun at most)" >&2; exit 2 ;; esac
+                  shift 2; continue ;;
     --retry-red)  case "${2:-}" in 0|1) retry_red=$2 ;;
                     *) echo "run-selftests: --retry-red takes 0 or 1 (one rerun at most)" >&2; exit 2 ;; esac
                   shift 2; continue ;;
@@ -954,7 +967,16 @@ trap 'tt_sweep' EXIT
 trap 'tt_sweep; exit 130' INT HUP
 trap 'tt_sweep; exit 143' TERM
 
-total=0 passed=0 failed=0 quarantined=0 flaky=0
+total=0 passed=0 failed=0 quarantined=0 flaky=0 infra=0 infras=''
+# what says the RUNNER failed a test, not the test (--retry-infra): tmux could not
+# start a server, or a network fetch failed. Nothing an assertion prints.
+INFRA_RE="'new-session'.*returned non-zero exit status|server exited unexpectedly|create window failed: fork failed|Could not resolve host|Temporary failure in name resolution|fatal: unable to access 'https://|curl: \((6|35)\)"
+# run_test_cap <id> <file> → run_test's exit code, its output also kept in <file>
+run_test_cap() {
+  { run_test "$1"; echo "$?" > "$2.rc"; } 2>&1 | tee "$2"
+  rtc=$(cat "$2.rc" 2>/dev/null); rm -f "$2.rc"
+  return "${rtc:-1}"
+}
 failures='' timings='' quarantines='' flakies=''
 
 # run_test <id> → its exit code: the test under the supervisor (or bare), in its
@@ -996,7 +1018,12 @@ for t in $tests; do
   total=$((total + 1))
   printf '\n=== %s ===\n' "$t"
   start_ms=$(now_ms)
-  if run_test "$t"; then rc=0; else rc=$?; fi
+  if [ "$retry_infra" -gt 0 ] && [ "$retry_red" = 0 ]; then
+    cap=$(mktemp /tmp/selftest-cap.XXXXXX 2>/dev/null) || cap=''
+  else cap=''; fi
+  if [ -n "$cap" ]; then
+    if run_test_cap "$t" "$cap"; then rc=0; else rc=$?; fi
+  elif run_test "$t"; then rc=0; else rc=$?; fi
   ms=$(( $(now_ms) - start_ms ))
   if [ "$t" = "$drill_red" ] && [ "$rc" -eq 0 ]; then
     rc=1; echo "run-selftests: drill — $t counted red (--drill-red)"
@@ -1008,6 +1035,24 @@ for t in $tests; do
 "
   timed_out=0
   [ "$supervise" -eq 1 ] && [ "$rc" -eq 124 ] && [ "$ms" -ge $((test_timeout * 1000)) ] && timed_out=1
+  # THE PR GATE'S ONE INFRA RERUN (--retry-infra): only a red whose own output says
+  # the runner failed it (INFRA_RE) — never an assertion, never a TIMEOUT.
+  if [ -n "$cap" ]; then
+    iline=''
+    if [ "$rc" -ne 0 ] && [ "$timed_out" = 0 ]; then
+      iline=$(grep -E -m 1 -- "$INFRA_RE" "$cap" 2>/dev/null | cut -c1-200)
+    fi
+    rm -f "$cap"
+    if [ -n "$iline" ]; then
+      printf 'INFRA-RETRY %s %ss (exit %s) — the runner, not the test: %s\n' "$t" "$(secs "$ms")" "$rc" "$iline"
+      printf '\n=== %s (rerun: an infrastructure failure — once more, alone) ===\n' "$t"
+      r_ms=$(now_ms)
+      if run_test "$t"; then rc=0; else rc=$?; fi
+      r_ms=$(( $(now_ms) - r_ms )); ms=$((ms + r_ms))
+      [ "$supervise" -eq 1 ] && [ "$rc" -eq 124 ] && [ "$r_ms" -ge $((test_timeout * 1000)) ] && timed_out=1
+      infra=$((infra + 1)); infras="${infras} ${t}"
+    fi
+  fi
   # THE TRAIN'S ONE RERUN (issue #3866): a red test — never a TIMEOUT, which would
   # cost its whole ceiling again — runs once more, alone. Green ⇒ FLAKY (the shard
   # stays green, the train files it); red again ⇒ the verdict below, as before.
@@ -1068,6 +1113,7 @@ printf '\n================ selftest summary ================\n'
 printf '%s test(s): %s passed, %s failed\n' "$total" "$passed" "$failed"
 [ "$quarantined" -eq 0 ] || printf 'quarantined (red twice in a row, the train files and skips them):%s\n' "$quarantines"
 [ "$flaky" -eq 0 ] || printf 'flaky (red, then green on their one rerun — the train ships and files them):%s\n' "$flakies"
+[ "$infra" -eq 0 ] || printf 'rerun once for an infrastructure failure (tmux / network — the verdict is the rerun'"'"'s):%s\n' "$infras"
 printf 'wall %ss\n' "$(secs "$(( $(now_ms) - run_start ))")"
 if [ "$failed" -ne 0 ]; then
   printf 'failed:%s\n' "$failures"
