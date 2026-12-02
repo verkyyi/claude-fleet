@@ -2,6 +2,20 @@
 
 When something is wrong, run the check-up first, then look up the symptom. Every row the check-up prints has a section under "Every row of the check-up" on this page (its heading is the row's name): what it checks, and what to do when it reports WARN / FAIL.
 
+## WorkBuddy and scheduled tasks
+
+### A task did not run on time
+Ask WorkBuddy "how did X's last run go", or open [tokenman.io/app/schedules](https://tokenman.io/app/schedules) for the task's runs. Usual reasons: the task is paused (say "resume X"); times are Beijing time unless you name a time zone; tasks pause when the trial ends, the tokens run out or the plan ends (next section); past your per-person limits you get "schedule limit reached".
+
+### It ran but no WeChat message came
+Check you follow the service account 「二四 活页」 and have not muted it; pin it (top-right of the chat → pin) so messages are not buried. When WeChat cannot be reached the result goes by email, so check your sign-in mailbox. The run's record says whether it went to WeChat, by email, or was not delivered.
+
+### The tokens ran out and tasks paused
+The service account tells you "本期 token 额度已用完" (tokens used up) or "套餐已到期" (plan ended). Buy an add-on or renew at [tokenman.io/app/me/plan](https://tokenman.io/app/me/plan); the tokens are in once paid, and paused tasks resume on their next run — nothing to recreate. Nothing is charged by itself.
+
+### WorkBuddy asks to authorise again, or cannot reach Tokenman
+An authorisation lasts a set time; once it lapses or is revoked, connect again: in WorkBuddy's connectors, disconnect Tokenman and reconnect, scan with WeChat, press Allow. Your tasks live in the cloud and are not affected. Still stuck: leave a message on the service account 「二四 活页」.
+
 ## Run `fleet doctor` first
 
 ```sh

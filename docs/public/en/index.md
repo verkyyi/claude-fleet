@@ -1,6 +1,15 @@
 # tokenman help
 
-Sign in, say in a chat what you need done, and a session does it and tells you when it is finished — on your computer or your phone. Find where to start by who you are.
+Tokenman runs **cloud scheduled and long tasks**: say in WorkBuddy what you need done (say, "an industry brief every morning at 8"), and it runs Claude or Codex for you in the cloud — it keeps running with your computer off — and sends the result to your WeChat. Find where to start by who you are.
+
+## Use it from WorkBuddy (where most people start)
+
+1. Among WorkBuddy's connectors, add "Tokenman 云端定时任务" (or a custom connector `https://tokenman.io/mcp`).
+2. On the sign-in page that opens, **scan with WeChat**, then press Allow. A first WeChat sign-in opens a **7-day trial with 1 million tokens** by itself.
+3. Back in WorkBuddy, say in one sentence what you want and when, e.g. "every weekday at 7:45, collect AI chip news and send it to my WeChat". It sets up the scheduled task for you.
+4. Each run's result reaches your WeChat from the service account 「二四 活页」; follow it and pin it so the messages are not buried.
+
+After the trial: the basic plan is ¥49 a month (4 million tokens) or ¥470 a year, and a ¥29 add-on gives 2 million more; buy them at [tokenman.io/app/me/plan](https://tokenman.io/app/me/plan) with WeChat Pay. Details under "Plans and tokens" in the [FAQ](faq.md); a task that did not run or a missing WeChat message, under "WorkBuddy and scheduled tasks" in [Troubleshooting](troubleshooting.md). Your tasks and their runs are at [tokenman.io/app/schedules](https://tokenman.io/app/schedules).
 
 ## Use it
 

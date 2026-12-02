@@ -4,6 +4,17 @@ This page is about every day: one key opens the panel, where you open sessions, 
 
 Remember one sentence: **sessions run on tokenman's machines, not on your computer.** Close the terminal, shut the laptop, go offline — sessions keep working; come back, type `fleet`, and everything is as you left it — you land on the session you looked at last; if it has closed, ⌘P's list opens with the cursor on your most recently active session (Enter goes back to it), and only when you have no session on any machine is a new one opened (setting `FLEET_VIEW_LAND`: `panel` default · `last` straight back to the most recent · `new` a new one every time).
 
+## Scheduled tasks, plans and tokens (WorkBuddy users)
+
+### Manage scheduled tasks
+Just say it in WorkBuddy: "list my scheduled tasks", "change X to 9:00 every day", "pause / resume / delete X", "run X once now", "how did X's last run go". Every run is a new session that starts from the task's instruction, so write it in full (what to look at, where to find it, how long, nothing made up). Tasks and each run's result on the web: [tokenman.io/app/schedules](https://tokenman.io/app/schedules).
+
+### How results arrive
+On WeChat by default (service account 「二四 活页」); when WeChat cannot be reached, by email. Say "also keep it as a LivePage page" when setting it up and each result is also kept as a private LivePage page.
+
+### Tokens and plans
+"Me · Plan" at [tokenman.io/app/me/plan](https://tokenman.io/app/me/plan) shows the tokens left, when the plan ends and your orders; buy the basic plan or an add-on there with WeChat Pay. When the tokens run out or the plan ends, tasks pause and nothing is charged; once there are tokens again, the next run resumes by itself. Prices and rules: "Plans and tokens" in the [FAQ](../faq.md).
+
 ## One key: the panel
 
 Everything starts from one key. The tables below are generated from tokenman's key configuration, so when a default key changes, this page follows:

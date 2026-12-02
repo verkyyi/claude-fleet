@@ -60,7 +60,7 @@ Your everyday agent can see and run your tokenman sessions and scheduled tasks f
 claude mcp add --transport http tokenman https://hub.example.com/mcp   # Claude Code; then /mcp → sign in
 ```
 
-- WorkBuddy: find "Tokenman" among the connectors, or add a custom connector `https://tokenman.io/mcp` → sign in.
+- WorkBuddy: add "Tokenman 云端定时任务" from the connectors, or a custom connector `https://tokenman.io/mcp` → scan with WeChat → Allow. A first WeChat sign-in opens a 7-day trial.
 - claude.ai, Claude desktop or mobile: Settings → Connectors → Add custom connector → `https://hub.example.com/mcp` → sign in.
 - Gemini CLI, in `~/.gemini/settings.json`: `"mcpServers": {"tokenman": {"httpUrl": "https://hub.example.com/mcp", "oauth": {"enabled": true}}}`.
 
