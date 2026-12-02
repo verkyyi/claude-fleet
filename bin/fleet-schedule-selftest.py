@@ -256,6 +256,20 @@ class RunnerTests(unittest.TestCase):
             self.assertTrue(argv[0].endswith('fleet-id.sh'))
             self.assertEqual(argv[1:],['result','fid-1','--state','succeeded','--summary','done'])
 
+    def test_parked_window_is_not_busy(self):
+        from unittest.mock import patch
+        run=module('fleet_schedule_run')
+        opts={'#{@parked}':'1796181571','#{@park_wake}':''}
+        def tmux(session,*args):return opts.get(args[-1],'')
+        with patch.object(run,'tmux',side_effect=tmux),patch.object(run.subprocess,'run') as sp:
+            self.assertFalse(run.busy('fleet','@250'))  # parked after its final answer: idle
+            sp.assert_not_called()  # the native probe (which cannot tell once parked) is not asked
+            opts['#{@park_wake}']='1'
+            sp.return_value=types.SimpleNamespace(returncode=2)
+            self.assertTrue(run.busy('fleet','@250'))  # being woken: ask the probe, unknown holds
+            opts['#{@parked}']=''; opts['#{@park_wake}']=''
+            self.assertTrue(run.busy('fleet','@250'))  # not parked: as before
+
     def test_run_title_is_readable(self):
         run=module('fleet_schedule_run')
         t=1793350000  # 2026-10-30 Asia/Shanghai

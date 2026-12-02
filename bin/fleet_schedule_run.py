@@ -147,6 +147,14 @@ def mark_over(fid,summary):
     except (OSError,subprocess.SubprocessError):pass
 
 def busy(session,wid):
+    # A parked window is idle by construction: the parker never parks one that is
+    # answering, asking, holding a job or has words waiting, and its agent has
+    # exited, so the native probe below can only answer "cannot tell" — which
+    # held every run whose window parked after its final answer (a Codex brief
+    # done in 3 min, parked 6 min later) until the one-hour limit, failed and
+    # undelivered. A wake in progress (@park_wake) is not idle.
+    if tmux(session,'display-message','-p','-t',wid,'#{@parked}') and not tmux(session,'display-message','-p','-t',wid,'#{@park_wake}'):
+        return False
     loop=tmux(session,'display-message','-p','-t',wid,'#{@loop}')
     if loop:
         manifest=tmux(session,'display-message','-p','-t',wid,'#{@handoff_manifest}')
