@@ -195,6 +195,11 @@ func (s *Server) applyTmPlan(st *PersonBudgetState, now time.Time) {
 	if st.Over || p.Left > 0 {
 		return
 	}
+	// an admin is never held to a plan: one bought to test the 收银 is not
+	// the hub's own budget (2026-12-02, the first live purchase)
+	if u, err := s.Store.HubUserByPrincipal(st.Principal); err == nil && u != nil && u.Role == roleAdmin {
+		return
+	}
 	link := s.humanURL(nil) + tmPlanPage
 	st.Over, st.Error = true, PersonBudgetExceeded
 	if p.PlanUntil == nil || !p.PlanUntil.After(now) {
@@ -413,6 +418,12 @@ func (s *Server) tmEndTrial(pid string, now time.Time) {
 		return
 	}
 	old := settings[key]
+	// only a trial is lifted: someone with no limits (an admin, a member)
+	// keeps none, and a member's own session count stays
+	l, ok := memberLimitsOf(settings, pid)
+	if !ok || (l.Until.IsZero() && l.Tokens <= 0 && l.USD <= 0) {
+		return
+	}
 	v := MemberLimits{Sessions: tmPlanSessions}.String()
 	if old == v {
 		return
