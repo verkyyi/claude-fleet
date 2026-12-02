@@ -111,6 +111,15 @@ st_eq "no sid goes home" "$HB" "$(fleet_norepo_cwd)"
 fleet_is_norepo_dir "$HOME" && a=yes || a=no; st_eq "\$HOME is a no-repo dir" yes "$a"
 fleet_is_norepo_dir "$HB" && a=yes || a=no; st_eq "home base is a no-repo dir" yes "$a"
 fleet_is_norepo_dir "$MAIN2" && a=yes || a=no; st_eq "a checkout is not" no "$a"
+# Codex: the rollout's session_meta names the cwd it ran in (#5757) — a thread
+# from $HOME resumes in $HOME, one from the home base there, an unknown one home
+CXH="$HOME/.codex"; mkdir -p "$CXH/sessions/2026/12/01"
+CXOLD=01a1b1bd-0395-71c3-a57c-e218f0f9d6d7 CXNEW=01a1b1bd-0395-71c3-a57c-e218f0f9d6d8
+printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$CXOLD" "$HOME" > "$CXH/sessions/2026/12/01/rollout-2026-12-01T00-00-00-$CXOLD.jsonl"
+printf '{"type":"session_meta","payload":{"id":"%s","cwd":"%s"}}\n' "$CXNEW" "$HB" > "$CXH/sessions/2026/12/01/rollout-2026-12-01T00-00-01-$CXNEW.jsonl"
+st_eq "a Codex thread from \$HOME resumes in \$HOME" "$HOME" "$(fleet_norepo_cwd "$CXOLD")"
+st_eq "a Codex thread from the home base resumes there" "$HB" "$(fleet_norepo_cwd "$CXNEW")"
+st_eq "a Codex home named by the caller is read" "$HOME" "$(CODEX_HOME=/nonexistent fleet_norepo_cwd "$CXOLD" "$CXH")"
 ( export HOME="$WORK/bare"; mkdir -p "$HOME"; . "$BIN/fleet-lib.sh"
   printf '%s|%s' "$(fleet_norepo_home)" "$(fleet_norepo_cwd "$OLD")" ) > "$WORK/d.out"
 st_eq "without ~/home everything stays in \$HOME" "$WORK/bare|$WORK/bare" "$(cat "$WORK/d.out")"

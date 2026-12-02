@@ -3330,19 +3330,34 @@ fleet_norepo_home() {
   fi
 }
 
-# Where an EXISTING no-repo conversation lives: Claude finds a transcript only in
-# the project dir of the cwd it ran in, so one opened in $HOME before the home
-# base existed comes back in $HOME, and one opened in the home base comes back
-# there. <native sid> → that directory; no sid, or no transcript in either →
-# fleet_norepo_home (a Codex rollout is not keyed by cwd: a new one goes home).
-fleet_norepo_cwd() {   # [<native sid>]
-  local sid="${1:-}" hb
+# Where an EXISTING no-repo conversation lives, so it resumes where it ran:
+#   Claude — the project dir of the cwd it ran in holds its transcript, so one
+#     opened in $HOME before the home base existed comes back in $HOME;
+#   Codex — its rollout's session_meta names the cwd it ran in (a resume there
+#     keeps the native identity and the pane on one directory: #5757, a Codex
+#     resumed into the home base kept its thread's $HOME and the busy check, the
+#     park gate and the pod roll all refused it).
+# <native sid> [<codex home>] → $HOME or the home base; no sid, nothing found, or
+# a recorded cwd that is neither → fleet_norepo_home.
+fleet_norepo_cwd() {   # [<native sid>] [<codex home>]
+  local sid="${1:-}" hb r d home
   hb=$(fleet_norepo_home)
-  if [ -n "$sid" ] && [ "$hb" != "$HOME" ] \
-     && [ ! -f "$(fleet_transcript_dir "$hb")/$sid.jsonl" ] \
-     && [ -f "$(fleet_transcript_dir "$HOME")/$sid.jsonl" ]; then
-    printf '%s' "$HOME"; return 0
-  fi
+  if [ -z "$sid" ] || [ "$hb" = "$HOME" ]; then printf '%s' "$hb"; return 0; fi
+  if [ -f "$(fleet_transcript_dir "$hb")/$sid.jsonl" ]; then printf '%s' "$hb"; return 0; fi
+  if [ -f "$(fleet_transcript_dir "$HOME")/$sid.jsonl" ]; then printf '%s' "$HOME"; return 0; fi
+  for home in "${2:-}" "${FLEET_CODEX_HOME:-}" "${CODEX_HOME:-}" "$HOME/.codex"; do
+    [ -n "$home" ] && [ -d "$home" ] || continue
+    r=$(python3 "$_FLEET_LIB_DIR/fleet-codex-session.py" locate --session "$sid" --home "$home" 2>/dev/null) || continue
+    [ -f "$r" ] || continue
+    d=$(python3 -c 'import json,sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    m = json.loads(f.readline() or "{}")
+print(((m.get("payload") or {}) if m.get("type") == "session_meta" else {}).get("cwd") or "")' "$r" 2>/dev/null)
+    d=$(cd "$d" 2>/dev/null && pwd -P) || d=''
+    if [ -n "$d" ] && [ "$d" = "$(cd "$HOME" && pwd -P)" ]; then printf '%s' "$HOME"; return 0; fi
+    if [ -n "$d" ] && [ "$d" = "$hb" ]; then printf '%s' "$hb"; return 0; fi
+    break
+  done
   printf '%s' "$hb"
 }
 

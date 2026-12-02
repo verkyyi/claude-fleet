@@ -689,7 +689,7 @@ restore() {
       # A no-repo session (issue #789) lives in the home base or $HOME, not a
       # worktree: its transcript belongs to that dir's project dir, so it resumes
       # there whatever its cwd was (fleet_norepo_cwd, issue #5716).
-      [ "${wrepo:-}" = - ] && wpath=$(fleet_norepo_cwd "${wid#-}")
+      [ "${wrepo:-}" = - ] && wpath=$(fleet_norepo_cwd "${wid#-}" "${whome#-}")
       echo "$wname" | grep -qE "$PANEL_RE" && continue
       # The pinned first-login guide once it is no longer wanted (FQAR): onboarded,
       # dismissed or switched off, it is nobody's session to bring back — a crash
