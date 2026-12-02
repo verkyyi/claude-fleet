@@ -465,6 +465,47 @@ namespace, new connections pass — the day's shape) and passes when no
 60 s, with no restart. Its rules are gone at the end, or after 5 minutes by a
 systemd timer if the script is killed.
 
+### Box disk
+
+The hub, the control services and every person's pod share the box's ONE root
+filesystem: the release store (`ccquota-releases`) and each pod's home are
+local-path volumes on it (local-path does not enforce a claim's size), and so
+are the kubelet's nodefs (`/var/lib/kubelet`) and containerd's images (imagefs,
+`/var/lib/rancher/k3s/agent/containerd`). The kubelet's default hard eviction
+is `nodefs.available<10%` / `imagefs.available<15%`; with one filesystem for
+both, **DiskPressure — and eviction of every pod, the hub's last — starts at
+85% used** (2026-11-26: the release store filled it, the hub was down ~7 h).
+
+The hub reads that filesystem through `CCQUOTA_BOX_DISK_PATH=/releases`
+(`overlays/aws-k3s/hub/deployment-env.yaml`) every 15 s on the alerts replica
+and raises, through the alerts every admin already hears (the notifier push,
+`GET /v1/fleet/fleet_alerts`, the hub log line `fleet alert: box_disk_…`):
+
+| Alert | Used | Means |
+|---|---|---|
+| `box_disk_high` | ≥ 75% | 10 points (~24 GB on 242 GB) before eviction — make room this week |
+| `box_disk_full` | ≥ 80% | 5 points (~12 GB: one release, a few pods' homes) — make room now |
+
+Each is raised once per episode and cleared once use is 2 points under its line.
+
+Make room (`ssh box`, or SSM):
+
+```sh
+df -h / ; sudo du -xsh /var/lib/rancher/k3s/storage/* | sort -h | tail   # who holds it
+sudo k3s kubectl get pvc -A -o wide                                      # claims (local-path: size is not enforced)
+sudo k3s crictl rmi --prune                                              # images no container uses
+# the release store: CCQUOTA_FLEET_RELEASE_KEEP (default 3) — the hub prunes on
+# its next publish; to trim now, keep stable's chain and remove older <sha>/ dirs
+sudo k3s kubectl -n fleet-hub exec deploy/ccquota-hub -- sh -c 'cat /releases/stable; du -sh /releases/*/ | sort -h'
+sudo journalctl --vacuum-size=500M
+```
+
+A person's pod's home is theirs: ask before deleting in it. The thresholds are
+the kubelet's defaults; if the box ever sets its own `--eviction-hard`
+(`kubectl get --raw /api/v1/nodes/<node>/proxy/configz`), move
+`boxDiskWarnPct` / `boxDiskPagePct` (`tokenledger/hub/api/box_disk_alerts.go`)
+to stay 10 and 5 points under it.
+
 ## Roll back
 
 - **The hub image**: put the previous tag back in `HUB_IMAGE` and run

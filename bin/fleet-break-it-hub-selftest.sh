@@ -39,6 +39,9 @@
 #   hub-release-store-fills-disk                    tokenledger/hub/api fleet_release.go (prune: Keep, InUse,
 #                                                   ReleaseRollbackWindow) + fleet_release_canary.go (ReleasesInUse),
 #                                                   hub/cmd/ccquota hub.go (CCQUOTA_FLEET_RELEASE_KEEP); go test
+#   box-disk-near-eviction                          tokenledger/hub/api box_disk_alerts.go (BoxDiskTick, go test),
+#                                                   deploy/k8s/overlays/aws-k3s/hub/deployment-env.yaml
+#                                                   (CCQUOTA_BOX_DISK_PATH), deploy/aws/README.md («Box disk»)
 #   cluster-ops-oom                                 extras/managed-node/render.py (ops_resources: fleet-ops' ceiling)
 #   hub-read-refused-silent                         bin/fleet-account.sh (quota_budget_json), fleet-lib.sh
 #   report-expired-unseen                           bin/fleet-peer-queue.sh (note · stale · drain), fleet-peer-hand.py,
@@ -539,6 +542,34 @@ drill_hub_release_store_fills_disk() {
   WHAT='发布包仓库默认留 3 个（CCQUOTA_FLEET_RELEASE_KEEP）；stable、在建、金丝雀留住的上一版、在线机器 / pod 在跑的、回退窗口内的永不删（Go 门验证）'
   go_half '^(TestReleaseKeepFromEnv|TestReleasePruneDefaultKeepsThree|TestReleasePruneKeepsInUse|TestReleasePruneKeepsRollbackWindow|TestReleasesInUse)$' ./hub/api ./hub/cmd/ccquota; case $? in
     0) WHAT='go test：默认留 3 个、坏值按 3；stable、金丝雀留住的上一版、在线机器 / pod 在跑的、回退窗口内的都留，窗口外的照删' ;;
+    1) return 1 ;;
+  esac
+  SECS=$(since "$t0")
+}
+
+# ---- box-disk-near-eviction (2026-11-26): the box's one root filesystem
+# filled and nothing said so before the kubelet evicted every pod (imagefs
+# < 15% free = 85% used on one disk). The hub reads that filesystem through
+# CCQUOTA_BOX_DISK_PATH — the box's overlay points it at the local-path release
+# claim — and raises box_disk_high (75%) / box_disk_full (80%) once per
+# episode; the README says the lines and how to make room.
+drill_box_disk_near_eviction() {
+  CAP=120; local t0 env="$ROOT/deploy/k8s/overlays/aws-k3s/hub/deployment-env.yaml" rd="$ROOT/deploy/aws/README.md" w
+  t0=$(now)
+  python3 - "$env" <<'PY' || { WHY="the box's hub does not read its root disk: CCQUOTA_BOX_DISK_PATH must be /releases, the local-path claim's mount"; return 1; }
+import re, sys
+d = open(sys.argv[1]).read()
+m = re.search(r'- name: CCQUOTA_BOX_DISK_PATH\s*\n\s*value: "?([^"\n]+)"?', d)
+sys.exit(0 if m and m.group(1) == "/releases" and re.search(r'mountPath: /releases\b', d) and "claimName: ccquota-releases" in d else 1)
+PY
+  grep -q '^#   CCQUOTA_BOX_DISK_PATH ' "$ROOT/conf/fleet.conf.reference" \
+    || { WHY="conf/fleet.conf.reference does not list CCQUOTA_BOX_DISK_PATH"; return 1; }
+  for w in '### Box disk' 'box_disk_high' 'box_disk_full' '75%' '80%' '85%' 'crictl rmi --prune' 'CCQUOTA_FLEET_RELEASE_KEEP' 'get pvc -A'; do
+    grep -qF -- "$w" "$rd" || { WHY="deploy/aws/README.md «Box disk» lacks [$w]: the person paged has no runbook"; return 1; }
+  done
+  WHAT='盒子入口读根盘（/releases 的 local-path 卷）；README 写清 75/80/85 与腾盘步骤（Go 门验证告警）'
+  go_half '^(TestBoxDiskAlarmEpisodes|TestBoxDiskAlarmOffAddsNothing)$' ./hub/api; case $? in
+    0) WHAT='go test：75% 开 box_disk_high、80% 开 box_disk_full，一次跨线一条、回落 2 点才关；不设路径什么都不读；覆盖层与 README 齐' ;;
     1) return 1 ;;
   esac
   SECS=$(since "$t0")

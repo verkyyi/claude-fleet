@@ -380,6 +380,9 @@ type Server struct {
 	// node_lost alert (FLEET_NODE_LOST_ALERT_SECS, claude-fleet#1630); zero =
 	// the 120 s default.
 	NodeLostAfter time.Duration
+	// BoxDiskPath is a path on the box's root filesystem
+	// (CCQUOTA_BOX_DISK_PATH): box_disk_high / box_disk_full read it. "" = off.
+	BoxDiskPath string
 	// UsageSilentAfter is how long a login may have a session working with no
 	// usage reaching the hub before usage_silent is raised (claude-fleet#3204;
 	// FLEET_USAGE_SILENT_ALERT_SECS, 30 min). Negative turns it off; zero is

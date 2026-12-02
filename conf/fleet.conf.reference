@@ -2712,6 +2712,11 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #                                 again (the way out of GitHub's rate limit)
 #   CCQUOTA_FLEET_RELEASE_ROOT    the offline root's public key (train-signed
 #                                 releases) · 可选
+#   CCQUOTA_BOX_DISK_PATH         a path on the node's root filesystem (one-box
+#                                 k3s: a local-path volume, e.g. /releases):
+#                                 box_disk_high at 75% used, box_disk_full at
+#                                 80% — the kubelet evicts at 85% · 可选 (unset
+#                                 = nothing read)
 # Admins:
 #   CCQUOTA_GITHUB_ADMINS         admins by GitHub username, comma-separated · 必填
 #                                 unless CCQUOTA_ADMINS names them
