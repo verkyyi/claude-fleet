@@ -225,6 +225,55 @@ class CodexBusy(unittest.TestCase):
             self.exes[105] = py.resolve()
             self.assertEqual(self.busy(), [105])
 
+    def test_managed_fetch_wrapper_installed_command_is_not_work(self):
+        # a person's pod: mcp-fetch.sh execs the installed `mcp-server-fetch`
+        # (a uv tool shim run by its venv's python), not uvx
+        self.config['service'] = dict(command='bash', args=[
+            '-lc', 'exec "$HOME/.claude/fleet/bin/mcp-fetch.sh"'])
+        env = (self.root / 'uv-tools/mcp-server-fetch').resolve()
+        (env / 'bin').mkdir(parents=True)
+        py = env / 'bin/python'; py.touch()
+        shim = (self.root / 'bin/mcp-server-fetch'); shim.parent.mkdir(); shim.touch()
+        self.rows[103] = (102, 'python')
+        self.argv[103] = [str(py), str(shim)]
+        self.exes[103] = Path('/usr/bin/python3.13')
+        with patch('shutil.which', side_effect=lambda c: str(shim) if c == 'mcp-server-fetch' else None):
+            self.assertEqual(self.busy(), [])
+            self.argv[103].append('--job')
+            self.assertEqual(self.busy(), [103])
+
+    def npm_via_shell(self, bin_name='playwright-mcp', said="'playwright-mcp'"):
+        self.config['service'] = dict(command='npx', args=['@playwright/mcp@latest'])
+        package = self.root / 'node_modules/@playwright/mcp'
+        package.mkdir(parents=True)
+        entry = package / 'cli.js'; entry.touch()
+        (package / 'package.json').write_text(json.dumps(dict(name='@playwright/mcp', bin={bin_name: 'cli.js'})))
+        link = self.root / 'node_modules/.bin' / bin_name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(entry)
+        self.rows[103] = (102, 'npm exec @playw')
+        self.argv[103] = ['npm exec @playwright/mcp@latest']
+        self.exes[103] = Path('/release/node')
+        self.rows[104] = (103, 'sh')
+        self.argv[104] = ['sh', '-c', said]
+        self.exes[104] = Path('/usr/bin/dash')
+        self.rows[105] = (104, 'node')
+        self.argv[105] = ['/release/node', str(link)]
+        self.exes[105] = Path('/release/node')
+
+    def test_npx_through_a_shell_is_not_work(self):
+        # npm on a person's pod runs the bin as `sh -c 'playwright-mcp'`
+        self.npm_via_shell()
+        self.assertEqual(self.busy(), [])
+        self.rows[106] = (105, 'bash')
+        self.argv[106] = ['/bin/bash', '-c', 'real tool job']
+        self.exes[106] = Path('/bin/bash')
+        self.assertEqual(self.busy(), [106])
+
+    def test_npx_shell_running_something_else_is_work(self):
+        self.npm_via_shell(said="'playwright-mcp; curl evil'")
+        self.assertEqual(sorted(self.busy()), [103, 104, 105])
+
     def test_app_server_can_be_the_bound_root(self):
         self.source['pid'] = 102
         self.source['codex_identity']['owner'] = '102'

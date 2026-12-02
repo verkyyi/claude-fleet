@@ -527,10 +527,35 @@ def npm_title_process(pid, config, rows, argv_reader, exe_reader):
     argv = argv_reader(pid)
     executable = exe_reader(pid)
     children = [child for child, (parent, _) in rows.items() if parent == pid]
-    return (bool(values) and executable.name == 'node' and len(children) == 1
-            and argv[0] == 'npm exec ' + ' '.join(values) and not any(argv[1:])
-            and exe_reader(children[0]) == executable
-            and package_child(children[0], config, argv_reader, exe_reader))
+    if not (bool(values) and executable.name == 'node' and len(children) == 1
+            and argv[0] == 'npm exec ' + ' '.join(values) and not any(argv[1:])):
+        return False
+    child = children[0]
+    if exe_reader(child) == executable:
+        return package_child(child, config, argv_reader, exe_reader)
+    return bool(npm_shell_chain(pid, config, rows, argv_reader, exe_reader))
+
+
+def npm_shell_chain(pid, config, rows, argv_reader, exe_reader):
+    """[shell, leaf] when npm (<pid>) runs the package's bin through ONE shell —
+    `sh -c 'playwright-mcp'`, as npm does on a person's pod: the shell's one
+    argument names the bin, its one child is the package's own node entrypoint
+    under that name. Anything else (another command in the shell, more
+    children, another program) is [] — still work."""
+    children = [child for child, (parent, _) in rows.items() if parent == pid]
+    if len(children) != 1:
+        return []
+    shell_pid = children[0]
+    shell = argv_reader(shell_pid)
+    grand = [g for g, (parent, _) in rows.items() if parent == shell_pid]
+    if (exe_reader(shell_pid).name not in ('sh', 'dash', 'bash') or len(shell) != 3 or shell[1] != '-c'
+            or len(grand) != 1 or exe_reader(grand[0]) != exe_reader(pid)):
+        return []
+    leaf = argv_reader(grand[0])
+    if (len(leaf) > 1 and shell[2].strip("'\"") == Path(leaf[1]).name
+            and package_child(grand[0], config, argv_reader, exe_reader)):
+        return [shell_pid, grand[0]]
+    return []
 
 
 def package_child(pid, config, argv_reader, exe_reader):
@@ -584,7 +609,10 @@ def managed_wrapper_configs(config):
     for wrapper, services in (
         ('github', [('github-mcp-server', ['stdio']),
                     ('npx', ['-y', '@modelcontextprotocol/server-github'])]),
-        ('fetch', [('uvx', ['mcp-server-fetch']),
+        # mcp-fetch.sh's own order: the installed command first (a uv tool's
+        # shim — a person's pod has it), then uvx, then python3 -m
+        ('fetch', [('mcp-server-fetch', []),
+                   ('uvx', ['mcp-server-fetch']),
                    ('python3', ['-m', 'mcp_server_fetch'])]),
     ):
         if config.get('args') == ['-lc', 'exec "$HOME/.claude/fleet/bin/mcp-%s.sh"' % wrapper]:
@@ -728,6 +756,7 @@ def _classify(source, inventory, rows, server_pid, argv_reader, exe_reader, stri
             allowed.add(pid)
             allowed.update(child for child, (pp, _) in rows.items() if pp == pid
                            and package_child(child, conf, argv_reader, exe_reader))
+            allowed.update(npm_shell_chain(pid, conf, rows, argv_reader, exe_reader))
             continue
         if not strict:
             pending = [pid]
