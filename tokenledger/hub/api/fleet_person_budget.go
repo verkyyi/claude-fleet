@@ -143,6 +143,8 @@ type PersonBudgetState struct {
 	TrialSessions   int        `json:"trial_sessions,omitempty"`
 	TrialSince      *time.Time `json:"trial_since,omitempty"`
 	UpgradeAsked    *time.Time `json:"upgrade_asked,omitempty"`
+	// A Tokenman buyer's plan (tm_plan.go): what they may still use.
+	Plan *TmPlanState `json:"plan,omitempty"`
 }
 
 func (s *Server) budgetClock() time.Time {
@@ -210,6 +212,7 @@ func (s *Server) personBudgetStates(principal string, now time.Time) ([]PersonBu
 			s.applyMemberLimits(&st, l, now)
 			st.UpgradeAsked = upgradeAskedOf(settings, id)
 		}
+		s.applyTmPlan(&st, now)
 		out = append(out, st)
 	}
 	return out, nil

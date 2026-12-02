@@ -17,7 +17,7 @@
 // the list, and a phone's /?about= (a link into the conversation) opens it too.
 import { lazy, useEffect, useRef, useState, type ComponentType } from "react";
 import { Navigate, useLocation } from "react-router";
-import { Bot, Gauge, Layers, MessageCircle, MonitorSmartphone, Plus, Settings, CircleUserRound, type LucideIcon } from "lucide-react";
+import { Bot, Gauge, Layers, MessageCircle, MonitorSmartphone, Plus, Settings, CircleUserRound, Wallet, type LucideIcon } from "lucide-react";
 import { tr } from "@/shared/i18n";
 // the front page is in the first bundle: the conversation is the first screen
 import ChatPage, { ChatThread } from "./pages/chat";
@@ -116,6 +116,8 @@ export const PAGES: PageDef[] = [
 export type MeTab = { id: string; path: string; label: string; icon: LucideIcon; page: ComponentType; wide?: boolean };
 export const ME_TABS: MeTab[] = [
   { id: "usage", path: "/me/usage", label: tr("用量", "Usage"), icon: Gauge, page: lazy(() => import("./pages/usage")), wide: true },
+  // 套餐 (Tokenman 收银): the plan, what is on sale, WeChat Pay
+  { id: "plan", path: "/me/plan", label: tr("套餐", "Plan"), icon: Wallet, page: lazy(() => import("./pages/plan")) },
   { id: "devices", path: "/me/devices", label: tr("设备", "Devices"), icon: MonitorSmartphone, page: lazy(() => import("./pages/devices")) },
   // Agent 连接 (T4DN): outside agents let in over the MCP door — keys and browser sign-ins
   { id: "agents", path: "/me/agents", label: tr("Agent", "Agents"), icon: Bot, page: lazy(() => import("./pages/agents")) },

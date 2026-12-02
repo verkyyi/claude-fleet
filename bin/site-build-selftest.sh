@@ -561,7 +561,7 @@ for lang, rel, path, other in pages:
         bad.append('X %s: no switch to the other language (%s)' % (rel, other))
     for h in re.findall(r'(?:href|src)="(/[^"#]*)"', p):
         h = h.split('?')[0]
-        served = (h in ('/', '/zh/', '/app', '/apply', '/status', '/auth/github/start', '/favicon.ico', '/favicon.svg', '/apple-touch-icon.png',
+        served = (h in ('/', '/zh/', '/app', '/app/me/plan', '/apply', '/status', '/auth/github/start', '/favicon.ico', '/favicon.svg', '/apple-touch-icon.png',
                         '/terms', '/privacy', '/en/terms', '/en/privacy', '/docs/', '/en/docs/', '/architecture', '/zh/architecture')
                   or (h.startswith('/site/') and os.path.isfile(os.path.join(OUT, h[len('/site/'):]))))
         if not served:

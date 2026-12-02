@@ -86,6 +86,8 @@ type Server struct {
 	// ReviewLogin is the platform reviewers' account (CCQUOTA_REVIEW_LOGIN_*,
 	// review_login.go). Nil means /auth/review answers 404.
 	ReviewLogin *ReviewLogin
+	// WxPay is Tokenman's 收银 (wxpay.go, tm_plan.go); nil = off.
+	WxPay *WxPay
 	// WxGW is the company service account's road through workbench
 	// (claude-fleet#4054, CCQUOTA_WX_INTERNAL_URL / _TOKEN): sign in by
 	// following it. Nil means /signin is what it was.
@@ -1060,6 +1062,12 @@ func (s *Server) routes() *routeMux {
 		mux.Handle("/v1/me/usage", s.viewerOnly(http.HandlerFunc(s.handleMeUsage)))
 		// 申请转正 (claude-fleet T796): a trial member asks; the admin's 成员 list shows it.
 		mux.Handle(MeTrialUpgradePath, s.viewerOnly(http.HandlerFunc(s.handleMeTrialUpgrade)))
+		// Tokenman plans (tm_plan.go): the buyer's own; WeChat Pay's notify
+		// proves itself (signed); the admin's list and grants.
+		mux.Handle(TmPlanPath, s.viewerOnly(http.HandlerFunc(s.handleTmPlan)))
+		mux.Handle(TmOrdersPath, s.viewerOnly(http.HandlerFunc(s.handleTmOrders)))
+		mux.HandleFunc(TmNotifyPath, s.handleTmNotify)
+		mux.Handle(TmAdminPath, s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleTmAdmin))))
 		// The relay (claude-fleet#1413). Both halves authenticate
 		// themselves: the client by session, token or certificate (the
 		// last proven in-band, so outside the viewer gate), the agent by
