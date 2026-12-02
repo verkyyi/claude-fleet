@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -168,6 +169,43 @@ func TestReleaseCanaryRollbackBlocks(t *testing.T) {
 	if !saw {
 		t.Fatal("nobody was told the canary stopped it")
 	}
+}
+
+// What the release store must not prune (hub-release-store-fills-disk): the
+// stable, the release the canary's hold keeps the rest on, and every release a
+// heard machine (or pod) says it runs — its runtime and its daemon's.
+func TestReleasesInUse(t *testing.T) {
+	r := newCanaryRig(t)
+	r.setting(t, ReleaseCanaryKey, "canary-m")
+	k, o := canaryLinks(t, r)
+	r.promoteB(t)
+	nextRelease(t, k, shaB, 2, "canary")
+	r.waitHold(t, holdCanary)
+	run, daemon := fmt.Sprintf("%040x", 0xc1), fmt.Sprintf("%040x", 0xc2)
+	beat(t, o, control.Proto, r.hb("mac-d", &control.Versions{Runtime: run, Daemon: daemon}))
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := map[string]bool{}
+		for _, sha := range r.h.srv.ReleasesInUse(time.Now()) {
+			got[sha] = true
+		}
+		if got[shaA] && got[shaB] && got[run] && got[daemon] {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("in use = %v, want the held %.7s, the stable %.7s, mac-d's runtime %.7s and daemon %.7s",
+				got, shaA, shaB, run, daemon)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// no store: nothing, and no panic
+	if got := (&Server{}).ReleasesInUse(time.Now()); len(got) != 0 {
+		t.Fatalf("no store: in use = %v", got)
+	}
+	// every beat starts a release push that reads the gate: let mac-d's finish
+	// (it sends nothing — held on what it heard) before the next test moves
+	// releaseCanaryWait under it
+	silent(t, o, "mac-d is held on the release it already heard")
 }
 
 func TestReleaseCanaryQuietReleasesAfterWait(t *testing.T) {

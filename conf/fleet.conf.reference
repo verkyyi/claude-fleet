@@ -2681,6 +2681,13 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #                                 (unset = no node releases, machines never update)
 #   CCQUOTA_FLEET_RELEASE_DIR     where releases are kept · 成对: required once
 #                                 RELEASE_KEY is set (the hub refuses to start)
+#   CCQUOTA_FLEET_RELEASE_KEEP    how many releases the store keeps, the stable
+#                                 chain first · 可选 (unset, not a number or
+#                                 < 1 = 3; never pruned, whatever it says: the
+#                                 current stable, a release being built /
+#                                 signed, the one a canary hold keeps the rest
+#                                 on, one a machine / pod heard in 24 h runs,
+#                                 a stable replaced < 1 h ago)
 #   CCQUOTA_FLEET_RELEASE_NPM     npm registries a release's pinned Claude Code
 #                                 is fetched from, space-separated, tried in
 #                                 order · 可选 (unset = registry.npmjs.org, then

@@ -145,6 +145,11 @@ func TestReleaseSealSigned(t *testing.T) {
 // link's prev is still there but the oldest's, however many newer non-stable
 // builds come after them.
 func TestReleasePrunePrevChainUnbroken(t *testing.T) {
+	// every link is promoted just now: no rollback window, Keep alone
+	// (TestReleasePruneKeepsRollbackWindow holds the window)
+	w := ReleaseRollbackWindow
+	ReleaseRollbackWindow = 0
+	t.Cleanup(func() { ReleaseRollbackWindow = w })
 	r := newReleaseRig(t)
 	r.rs.Source = nil
 	r.rs.Keep = 100
