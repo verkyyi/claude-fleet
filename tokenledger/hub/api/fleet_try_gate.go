@@ -341,6 +341,9 @@ func (s *Server) trialSignIn(w http.ResponseWriter, r *http.Request, asked bool,
 	if !asked || !s.trialOn() || s.Store == nil {
 		return false
 	}
+	if s.agentTrialWanted(r) {
+		return false // on its way to an agent's consent: notListedSignIn's road
+	}
 	subject = store.NormIdentitySubject(kind, subject)
 	if pid == "" {
 		var err error

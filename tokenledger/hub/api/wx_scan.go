@@ -344,6 +344,9 @@ func (s *Server) wxLand(w http.ResponseWriter, r *http.Request, u wxUser, trial 
 			log.Printf("wechat scan: reach: %v", err)
 		}
 	}
+	if role == "" && refusal == denyNotListed && s.agentTrialSignIn(w, r, wxTrialSeeker(u, kind, subject), kind, subject, name, now) {
+		return // on its way to an agent's consent: a trial member (agent_trial.go)
+	}
 	if role == "" && refusal == denyNotListed && s.trialSignIn(w, r, trial || s.trialAsked(r), kind, subject, name, "", now) {
 		if pid, err := s.Store.IdentityPrincipal(kind, subject); err == nil && pid != "" {
 			// Reach the trial person where they scanned: their turn, their

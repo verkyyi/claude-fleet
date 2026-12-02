@@ -32,6 +32,9 @@ const notListedAudit = "not on the list applicant=1"
 // display; a waiting `fleet login` hears where to apply; the browser goes
 // to /apply.
 func (s *Server) notListedSignIn(w http.ResponseWriter, r *http.Request, kind, subject, display string, now time.Time) {
+	if s.agentTrialSignIn(w, r, wayTrialSeeker(kind, subject), kind, subject, display, now) {
+		return // on its way to an agent's consent: a trial member (agent_trial.go)
+	}
 	s.issueApplicant(w, r, kind, subject, display)
 	if to := s.loginRefusedHop(w, r, denyNotListed, display, now); to != "" {
 		http.Redirect(w, r, to, http.StatusFound)

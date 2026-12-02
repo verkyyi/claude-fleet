@@ -201,79 +201,150 @@ func trialWho(u wxUser) string {
 }
 
 func (s *Server) trialScanDecide(ctx context.Context, code *store.TrialCode, u wxUser, lang string, now time.Time) (string, trialScanAnswer) {
-	text := func(outcome string) (string, trialScanAnswer) {
-		return outcome, trialScanAnswer{Reply: s.qrText(lang, outcome, code)}
+	var kind, subject string
+	t := trialSeeker{Who: trialWho(u), OpenID: u.OpenID, Identity: func() (string, string, error) {
+		var err error
+		kind, subject, err = s.wxIdentity(u, now)
+		return kind, subject, err
+	}}
+	if u.UnionID != "" {
+		t.Before = "mp:" + u.OpenID // reached before WeChat named the unionid
 	}
-	// A WeChat a code reached before: its one trial, wherever it stands.
-	who := trialWho(u)
-	g, err := s.Store.TrialGrantOf(who)
-	if err == nil && g == nil && u.UnionID != "" {
-		g, err = s.Store.TrialGrantOf("mp:" + u.OpenID) // reached before WeChat named the unionid
+	d := s.trialDecide(code, t, lang, now)
+	switch {
+	case d.Approval:
+		return s.trialScanApproval(code, u, kind, subject, lang, now)
+	case d.Outcome == qrQueued:
+		return qrQueued, s.queueAnswer(lang, d.Grant)
+	case d.ByPerson:
+		return d.Outcome, trialScanAnswer{News: s.trialCard(lang, d.Outcome, nil, d.Person, now)}
+	case d.Outcome == qrGranted:
+		return qrGranted, trialScanAnswer{News: s.trialCard(lang, qrGranted, code, d.Person, now)}
+	}
+	return d.Outcome, trialScanAnswer{Reply: s.qrText(lang, d.Outcome, code)}
+}
+
+// trialSeeker is who asks a code for a trial: a WeChat that scanned it, or a
+// sign-in on its way to an agent's consent (agent_trial.go).
+type trialSeeker struct {
+	// Who is the one-trial key: trialWho for a WeChat, <kind>:<subject>
+	// for another way (trialWayKey). Before is a key the same person may
+	// have been reached by earlier ("" none).
+	Who, Before string
+	// OpenID is where the service account reaches them, "" when the road
+	// gave none.
+	OpenID string
+	// Identity is the way they sign in, asked only once no grant answers.
+	Identity func() (kind, subject string, err error)
+}
+
+// trialDecision is what a code does for a seeker.
+type trialDecision struct {
+	Outcome string
+	Grant   *store.TrialGrant // qrQueued: their place in line
+	// Person is who was granted, or whom their grant or way names already;
+	// ByPerson: the outcome is about that person (on / member / tried).
+	Person   string
+	ByPerson bool
+	// Approval: the code needs an admin — nothing decided, the caller files it.
+	Approval bool
+	// Kind, Subject: the seeker's way, once read.
+	Kind, Subject string
+}
+
+// trialDecide is a code's one road to a trial (claude-fleet MRGB): one per
+// seeker ever, the code's state and date, the cooldown, the day's cap, the
+// code's cap, the line when the machines are busy, the burst alarm.
+func (s *Server) trialDecide(code *store.TrialCode, t trialSeeker, lang string, now time.Time) trialDecision {
+	// Someone a code reached before: their one trial, wherever it stands.
+	g, err := s.Store.TrialGrantOf(t.Who)
+	if err == nil && g == nil && t.Before != "" {
+		g, err = s.Store.TrialGrantOf(t.Before)
 	}
 	if err != nil {
 		log.Printf("trial code %s: %v", code.ID, err)
-		return text(qrRefused)
+		return trialDecision{Outcome: qrRefused}
 	}
 	if g != nil {
 		switch g.State {
 		case store.GrantQueued:
-			return qrQueued, s.queueAnswer(lang, g)
+			return trialDecision{Outcome: qrQueued, Grant: g}
 		case store.GrantPending:
-			return text(qrPending)
+			return trialDecision{Outcome: qrPending}
 		}
-		return s.personAnswer(lang, g.Principal, now)
+		return s.personDecision(g.Principal, now)
 	}
-	kind, subject, err := s.wxIdentity(u, now)
+	kind, subject, err := t.Identity()
 	if err != nil {
 		log.Printf("trial code %s: identity: %v", code.ID, err)
-		return text(qrRefused)
+		return trialDecision{Outcome: qrRefused}
+	}
+	d := func(outcome string) trialDecision {
+		return trialDecision{Outcome: outcome, Kind: kind, Subject: subject}
 	}
 	if pid, err := s.Store.IdentityPrincipal(kind, subject); err == nil && pid != "" {
 		if role, _ := s.personRole(pid); role == roleUser || role == roleAdmin {
-			return s.personAnswer(lang, pid, now) // on the list already
+			return s.personDecision(pid, now) // on the list already
 		}
 	}
 	if s.trialHalted() {
-		return text(qrHalted) // the emergency brake: no one new, the code untouched
+		return d(qrHalted) // the emergency brake: no one new, the code untouched
 	}
 	switch {
 	case code.State != store.TrialCodeLive:
-		return text(qrStopped)
+		return d(qrStopped)
 	case !code.Until.IsZero() && now.After(code.Until):
-		return text(qrExpired)
+		return d(qrExpired)
 	}
 	if s.inCooldown(kind, subject, now) {
-		return text(qrRefused) // turned down at /apply lately: not by a code either
+		return d(qrRefused) // turned down at /apply lately: not by a code either
 	}
 	if code.Approval {
-		return s.trialScanApproval(code, u, kind, subject, lang, now)
+		a := d(qrPending)
+		a.Approval = true
+		return a
 	}
 	if n, err := s.Store.TrialGrantedSince("", trialDayStart(now)); err == nil && n >= s.qrDaily() {
-		return text(qrDaily)
+		return d(qrDaily)
 	}
 	hold := s.qrHold(now)
-	g = &store.TrialGrant{Who: who, CodeID: code.ID, OpenID: u.OpenID, State: store.GrantQueued, Lang: lang, ScannedAt: now}
+	g = &store.TrialGrant{Who: t.Who, CodeID: code.ID, OpenID: t.OpenID, State: store.GrantQueued, Lang: lang, ScannedAt: now}
 	ok, err := s.Store.ClaimTrialGrant(*g, code.Cap)
 	switch {
 	case errors.Is(err, store.ErrTrialCodeFull):
-		return text(qrFull)
+		return d(qrFull)
 	case err != nil:
 		log.Printf("trial code %s: claim: %v", code.ID, err)
-		return text(qrRefused)
+		return d(qrRefused)
 	case !ok:
-		return text(qrTried) // the same WeChat, a moment ago, on another replica
+		return d(qrTried) // the same seeker, a moment ago, on another replica
 	}
 	if hold != "" {
-		log.Printf("trial code %s: %s waits in line (%s)", code.ID, u.OpenID, hold)
-		return qrQueued, s.queueAnswer(lang, g)
+		log.Printf("trial code %s: %s waits in line (%s)", code.ID, trialSeekerName(g), hold)
+		q := d(qrQueued)
+		q.Grant = g
+		return q
 	}
 	pid, err := s.trialAdmit(code, g, kind, subject, now)
 	if err != nil {
 		log.Printf("trial code %s: admit: %v — left in line", code.ID, err)
-		return qrQueued, s.queueAnswer(lang, g)
+		q := d(qrQueued)
+		q.Grant = g
+		return q
 	}
 	s.trialBurstCheck(code, now)
-	return qrGranted, trialScanAnswer{News: s.trialCard(lang, qrGranted, code, pid, now)}
+	a := d(qrGranted)
+	a.Person = pid
+	return a
+}
+
+// trialSeekerName is how a log line names g's seeker: the openid as before,
+// else the grant's key.
+func trialSeekerName(g *store.TrialGrant) string {
+	if g.OpenID != "" {
+		return g.OpenID
+	}
+	return g.Who
 }
 
 // trialScanApproval files an approval code's scan as a pending request.
@@ -372,8 +443,8 @@ func (s *Server) trialAdmit(code *store.TrialCode, g *store.TrialGrant, kind, su
 		return "", err
 	}
 	rq := s.Store.Requests()
-	req, err := rq.Create(store.AccessRequest{ID: "rq-" + rid, Kind: kind, Subject: subject, Display: wxDisplay(g.Lang, g.OpenID),
-		Use: qrUse(code), Referrer: trialReferrer(code.ID), NotifyChannel: store.NotifyWeChat, CreatedAt: now})
+	req, err := rq.Create(store.AccessRequest{ID: "rq-" + rid, Kind: kind, Subject: subject, Display: trialDisplay(g, kind, subject),
+		Use: qrUse(code), Referrer: trialReferrer(code.ID), NotifyChannel: trialNotifyChannel(g, kind), CreatedAt: now})
 	if errors.Is(err, store.ErrRequestPending) {
 		// They had asked at /apply already: that request is the one decided.
 		reqs, lerr := rq.ByIdentity(kind, subject)
@@ -413,13 +484,40 @@ func (s *Server) trialAdmit(code *store.TrialCode, g *store.TrialGrant, kind, su
 	if _, err := s.Store.SetTrialGrant(g.Who, "", store.GrantGranted, pid, now); err != nil {
 		return "", err
 	}
-	if err := s.Store.SetHubReach(store.HubReach{Owner: pid, Channel: store.ReachWeChatMP, Addr: g.OpenID,
-		Followed: true, UpdatedAt: now}); err != nil {
-		log.Printf("trial code %s: reach: %v", code.ID, err)
+	if g.OpenID != "" {
+		if err := s.Store.SetHubReach(store.HubReach{Owner: pid, Channel: store.ReachWeChatMP, Addr: g.OpenID,
+			Followed: true, UpdatedAt: now}); err != nil {
+			log.Printf("trial code %s: reach: %v", code.ID, err)
+		}
 	}
 	g.State, g.Principal, g.GrantedAt = store.GrantGranted, pid, now
 	go s.placePrincipal(pid, req.Display, by)
 	return pid, nil
+}
+
+// trialDisplay is how g's request names its person: 微信用户·<tail> for a
+// WeChat, the address, else the way's subject.
+func trialDisplay(g *store.TrialGrant, kind, subject string) string {
+	switch {
+	case g.OpenID != "":
+		return wxDisplay(g.Lang, g.OpenID)
+	case isWeChatKind(kind):
+		return wxDisplay(g.Lang, subject)
+	case kind == store.IdentityGitHub:
+		return "github·" + subject
+	}
+	return subject
+}
+
+// trialNotifyChannel is where g's request says its person hears back.
+func trialNotifyChannel(g *store.TrialGrant, kind string) string {
+	switch {
+	case g.OpenID != "" || isWeChatKind(kind):
+		return store.NotifyWeChat
+	case kind == store.IdentityEmail:
+		return store.NotifyEmail
+	}
+	return store.NotifyPage
 }
 
 // trialBurstCheck pauses code when it gave more than fleet.qr.burst trials in
@@ -459,20 +557,23 @@ func burstWords(why string, en bool) string {
 	return "10 分钟内开通 " + n + " 人，超过告警线 " + limit
 }
 
-// personAnswer is the card for a WeChat that has its trial (or is on the
-// list): go on, a member's console, or — the trial over — 申请转正.
-func (s *Server) personAnswer(lang, pid string, now time.Time) (string, trialScanAnswer) {
+// personDecision is the outcome for someone who has their trial (or is on
+// the list): on, a member, or — the trial over — tried.
+func (s *Server) personDecision(pid string, now time.Time) trialDecision {
+	d := trialDecision{Person: pid, ByPerson: true}
 	set, _ := s.Store.FleetSettings()
 	l, limited := memberLimitsOf(set, pid)
 	switch {
 	case pid == "":
-		return qrTried, trialScanAnswer{News: s.trialCard(lang, qrTried, nil, "", now)}
+		d.Outcome = qrTried
 	case !limited:
-		return qrMember, trialScanAnswer{News: s.trialCard(lang, qrMember, nil, pid, now)}
+		d.Outcome = qrMember
 	case !l.Until.IsZero() && now.After(l.Until):
-		return qrTried, trialScanAnswer{News: s.trialCard(lang, qrTried, nil, pid, now)}
+		d.Outcome = qrTried
+	default:
+		d.Outcome = qrOn
 	}
-	return qrOn, trialScanAnswer{News: s.trialCard(lang, qrOn, nil, pid, now)}
+	return d
 }
 
 // queueAnswer is a person in line's card: how many are ahead.
@@ -641,13 +742,17 @@ func (s *Server) trialQueuePass(ctx context.Context, now time.Time) {
 		if err != nil || code == nil {
 			continue
 		}
-		u, err := s.WxGW.userInfo(ctx, g.OpenID)
-		if err != nil {
-			u = wxUser{OpenID: g.OpenID, Followed: true}
-		}
-		kind, subject, err := s.wxIdentity(u, now)
-		if err != nil {
-			continue
+		var kind, subject string
+		if g.OpenID != "" {
+			u, err := s.WxGW.userInfo(ctx, g.OpenID)
+			if err != nil {
+				u = wxUser{OpenID: g.OpenID, Followed: true}
+			}
+			if kind, subject, err = s.wxIdentity(u, now); err != nil {
+				continue
+			}
+		} else if kind, subject = trialWayOf(g.Who); kind == "" {
+			continue // a key no road writes
 		}
 		// the claim: one replica serves each place in line
 		if ok, err := s.Store.SetTrialGrant(g.Who, store.GrantQueued, store.GrantGranted, "", now); err != nil || !ok {
@@ -659,17 +764,24 @@ func (s *Server) trialQueuePass(ctx context.Context, now time.Time) {
 			_, _ = s.Store.SetTrialGrant(g.Who, store.GrantGranted, store.GrantQueued, "", now)
 			continue
 		}
-		card := s.trialCard(g.Lang, qrGranted, code, pid, now)
-		if g.Lang == "en" {
-			card.Title, card.Description = "Your turn — your "+Brand+" trial is on", "Opens straight into the chat."
-		} else {
-			card.Title, card.Description = "轮到你了 · "+Brand+" 试用已开通", "点开直接对话。"
-		}
-		if err := s.WxGW.customNews(ctx, g.OpenID, wxArticle{Title: card.Title, Description: card.Description,
-			URL: card.URL, PicURL: card.PicURL}); err != nil {
-			log.Printf("trial code %s: tell %s it is their turn: %s", code.ID, pid, wxWhy(wxCode(err)))
+		if g.OpenID != "" {
+			s.tellTrialTurn(ctx, code, g, pid, now)
 		}
 		s.trialBurstCheck(code, now)
+	}
+}
+
+// tellTrialTurn sends g's WeChat the card saying its turn came.
+func (s *Server) tellTrialTurn(ctx context.Context, code *store.TrialCode, g *store.TrialGrant, pid string, now time.Time) {
+	card := s.trialCard(g.Lang, qrGranted, code, pid, now)
+	if g.Lang == "en" {
+		card.Title, card.Description = "Your turn — your "+Brand+" trial is on", "Opens straight into the chat."
+	} else {
+		card.Title, card.Description = "轮到你了 · "+Brand+" 试用已开通", "点开直接对话。"
+	}
+	if err := s.WxGW.customNews(ctx, g.OpenID, wxArticle{Title: card.Title, Description: card.Description,
+		URL: card.URL, PicURL: card.PicURL}); err != nil {
+		log.Printf("trial code %s: tell %s it is their turn: %s", code.ID, pid, wxWhy(wxCode(err)))
 	}
 }
 
