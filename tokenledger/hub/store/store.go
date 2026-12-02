@@ -85,6 +85,9 @@ type Store struct {
 
 	// identGen is IdentityGen (task MPCX).
 	identGen atomic.Uint64
+
+	// settings caches FleetSettings (fleet_settings_cache.go).
+	settings settingsCache
 }
 
 // Open opens (creating if needed) the database at path and applies the schema.

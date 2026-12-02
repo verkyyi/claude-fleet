@@ -409,6 +409,7 @@ func saveOwnerAuthority(tx *sql.Tx, a OwnerAuthority, now time.Time) error {
 // idempotency key per owner (an exact replay returns the first answer, a
 // changed one conflicts), journalled as a repo_authority operation.
 func (s *Store) ChangeOwnerAuthority(owner string, c OwnerAuthorityChange, now time.Time) (OwnerAuthority, error) {
+	defer s.settingsChanged()
 	if owner == "" || c.Key == "" {
 		return OwnerAuthority{}, ErrTaskInvalid
 	}
