@@ -2796,6 +2796,10 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #                                 that host; any other host, and what a machine is told
 #                                 to dial or WeChat calls back on, keeps
 #                                 CCQUOTA_FLEET_PUBLIC_URL · 可选
+#   CCQUOTA_MCP_PUBLIC_URL        https origin the MCP connector is listed under (e.g.
+#                                 https://tokenman.io): requests to that host name it as
+#                                 /mcp's resource and OAuth issuer; the browser's sign-in
+#                                 and consent stay on CCQUOTA_FLEET_PUBLIC_URL · 可选
 #   CCQUOTA_FORWARDED_HOSTS       hosts a trusted edge proxy forwards, space-separated
 #                                 ("*.<suffix>" = any name under it): a request whose
 #                                 X-Forwarded-Host is one is taken at that host, over

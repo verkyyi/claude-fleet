@@ -266,6 +266,13 @@ func loadFleetCerts(srv *api.Server) error {
 	}
 	srv.FleetRoutes = routes
 	srv.FleetPublicURL = os.Getenv("CCQUOTA_FLEET_PUBLIC_URL")
+	if v := strings.TrimSpace(os.Getenv("CCQUOTA_MCP_PUBLIC_URL")); v != "" {
+		o, err := api.PublicHostOrigin(v)
+		if err != nil || !strings.HasPrefix(o, "https://") {
+			return fmt.Errorf("CCQUOTA_MCP_PUBLIC_URL: want an https origin, got %q", v)
+		}
+		srv.MCPPublicURL = o
+	}
 	if err := srv.ConfigurePortal(os.Getenv("CCQUOTA_PORTAL"), os.Getenv("CCQUOTA_PORTAL_ALIASES"), os.Getenv("CCQUOTA_WECHAT_PUBLIC_URL")); err != nil {
 		return err
 	}

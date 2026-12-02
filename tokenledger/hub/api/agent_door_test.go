@@ -733,18 +733,32 @@ func TestOAuthClientBounds(t *testing.T) {
 	}
 }
 
-// The WorkBuddy connector is listed at tokenman.io: a sign-in that starts on a
-// CCQUOTA_PUBLIC_HOSTS host names that host as issuer and resource all the way
-// through; one that starts on the configured address keeps it (connectors
-// already added at claudefleet are unchanged).
-func TestOAuthIssuerFollowsPublicHost(t *testing.T) {
-	s := &Server{FleetPublicURL: "https://hub.example.com", PublicHosts: map[string]string{"tokenman.io": "https://tokenman.io"}}
+// The WorkBuddy connector is listed at tokenman.io (CCQUOTA_MCP_PUBLIC_URL):
+// there /mcp and its metadata name tokenman.io as resource and issuer, the
+// browser's sign-in stays on the configured address, a resource on either is
+// accepted and the redirect's iss follows the resource. Requests on the
+// configured address are unchanged.
+func TestOAuthIssuerForListedConnector(t *testing.T) {
+	s := &Server{FleetPublicURL: "https://hub.example.com", MCPPublicURL: "https://tokenman.io"}
 	at := func(host string) *http.Request {
 		return httptest.NewRequest(http.MethodGet, "http://"+host+"/mcp", nil)
 	}
-	for host, want := range map[string]string{"tokenman.io": "https://tokenman.io", "hub.example.com": "https://hub.example.com", "other.example": "https://hub.example.com"} {
+	for host, want := range map[string]string{"tokenman.io": "https://tokenman.io", "TOKENMAN.IO:443": "https://tokenman.io",
+		"hub.example.com": "https://hub.example.com", "other.example": "https://hub.example.com"} {
 		if got := s.oauthIssuer(at(host)); got != want {
 			t.Errorf("oauthIssuer(%s) = %q, want %q", host, got, want)
 		}
+	}
+	for res, want := range map[string]string{"https://tokenman.io/mcp": "https://tokenman.io", "https://tokenman.io/": "https://tokenman.io",
+		"https://hub.example.com/mcp": "https://hub.example.com", "": "https://hub.example.com"} {
+		if got := s.issuerForResource(at("hub.example.com"), res); got != want {
+			t.Errorf("issuerForResource(%q) = %q, want %q", res, got, want)
+		}
+	}
+	if got := s.oauthIssuers(at("hub.example.com")); len(got) != 2 {
+		t.Errorf("oauthIssuers = %v; want both addresses", got)
+	}
+	if got := (&Server{FleetPublicURL: "https://hub.example.com"}).oauthIssuer(at("tokenman.io")); got != "https://hub.example.com" {
+		t.Errorf("unset: oauthIssuer(tokenman.io) = %q; want the configured address, as before", got)
 	}
 }

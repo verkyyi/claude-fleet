@@ -420,6 +420,12 @@ type Server struct {
 	// FleetPublicURL is the hub's address as people know it
 	// (CCQUOTA_FLEET_PUBLIC_URL); empty means "as this request reached us".
 	FleetPublicURL string
+	// MCPPublicURL is the address the Tokenman connector is listed under
+	// (CCQUOTA_MCP_PUBLIC_URL, e.g. https://tokenman.io): on that host /mcp and
+	// its OAuth metadata name it as resource and issuer, while the browser's
+	// sign-in and consent stay on FleetPublicURL, where people's sign-in works.
+	// Empty = everything on the request's own address, as before.
+	MCPPublicURL string
 	// FleetDistDir holds the agent binaries a joining machine downloads,
 	// named ccquota-<os>-<arch> (CCQUOTA_FLEET_DIST_DIR, claude-fleet#1418).
 	// Empty: the hub serves none and the join script falls back to a local
