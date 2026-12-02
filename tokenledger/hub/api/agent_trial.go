@@ -51,6 +51,24 @@ func init() {
 			}
 			return "", AgentTrialCodeKey + " is a trial code's id (tc-…, from 试用二维码) or off"
 		}}
+	hubSettings[AgentTrialWaysKey] = hubSetting{def: "wechat",
+		help: "which sign-in ways take the agent trial (fleet.agent_trial_code): wechat (default), or a comma list of wechat, email, github",
+		check: func(_ *Server, v string) (string, string) {
+			out := []string{}
+			for _, w := range strings.Split(strings.ToLower(v), ",") {
+				switch w = strings.TrimSpace(w); w {
+				case "wechat", "email", "github":
+					out = append(out, w)
+				case "":
+				default:
+					return "", AgentTrialWaysKey + " is a comma list of wechat, email, github"
+				}
+			}
+			if len(out) == 0 {
+				return "", AgentTrialWaysKey + " names at least one way (wechat, email, github)"
+			}
+			return strings.Join(out, ","), ""
+		}}
 	for k, v := range map[string]i18n.Text{
 		"at.title":        {i18n.EN: "Connect an agent · {brand}", i18n.ZhCN: "连接 Agent · {brand}"},
 		"at.queued.h1":    {i18n.EN: "Your trial is in line", i18n.ZhCN: "试用排队中"},
@@ -71,6 +89,28 @@ func init() {
 	} {
 		pageText[k] = v
 	}
+}
+
+// AgentTrialWaysKey limits the agent trial to some sign-in ways: an email
+// address costs nothing to make, so by default only WeChat (one per person,
+// and the service account its results are delivered on) takes it.
+const AgentTrialWaysKey = "fleet.agent_trial_ways"
+
+// agentTrialWay says whether a sign-in of kind may take the agent trial.
+func (s *Server) agentTrialWay(kind string) bool {
+	v := strings.TrimSpace(s.setting(AgentTrialWaysKey))
+	if v == "" {
+		v = "wechat"
+	}
+	if kind == store.IdentityWeChatMP {
+		kind = store.IdentityWeChat
+	}
+	for _, w := range strings.Split(strings.ToLower(v), ",") {
+		if strings.TrimSpace(w) == kind {
+			return true
+		}
+	}
+	return false
 }
 
 // trialWayKey is the one-trial key of a way that is not a WeChat scan.
@@ -145,7 +185,7 @@ func (s *Server) agentTrialWanted(r *http.Request) bool {
 // sent on to the consent card; otherwise a page says why. false: not this
 // road — the caller answers the refusal as before.
 func (s *Server) agentTrialSignIn(w http.ResponseWriter, r *http.Request, t trialSeeker, kind, subject, name string, now time.Time) bool {
-	if s.Store == nil || !s.agentTrialWanted(r) {
+	if s.Store == nil || !s.agentTrialWanted(r) || !s.agentTrialWay(kind) {
 		return false
 	}
 	subject = store.NormIdentitySubject(kind, subject)
