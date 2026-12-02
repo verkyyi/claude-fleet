@@ -64,7 +64,47 @@ const (
 // oauthDefaultPermissions are what a client that asks for nothing recognisable gets offered.
 var oauthDefaultPermissions = []string{"read", "talk"}
 
-func (s *Server) oauthIssuer(r *http.Request) string { return s.nodeHubURL(r) }
+// oauthIssuer is the issuer (and /mcp's resource) as the request's host knows
+// it: the connector's listed address (MCPPublicURL, tokenman.io) when the
+// request came in there, else the hub's one configured address.
+func (s *Server) oauthIssuer(r *http.Request) string {
+	if m := s.mcpPublicFor(r); m != "" {
+		return m
+	}
+	return s.nodeHubURL(r)
+}
+
+// mcpPublicFor is MCPPublicURL when r arrived on its host, else "".
+func (s *Server) mcpPublicFor(r *http.Request) string {
+	if s.MCPPublicURL == "" || r == nil {
+		return ""
+	}
+	if u, err := url.Parse(s.MCPPublicURL); err == nil && strings.EqualFold(u.Hostname(), reqHostname(r)) {
+		return s.MCPPublicURL
+	}
+	return ""
+}
+
+// oauthIssuers are the issuers this hub answers for: the configured address
+// and the connector's listed one.
+func (s *Server) oauthIssuers(r *http.Request) []string {
+	out := []string{s.nodeHubURL(r)}
+	if s.MCPPublicURL != "" && s.MCPPublicURL != out[0] {
+		out = append(out, s.MCPPublicURL)
+	}
+	return out
+}
+
+// issuerForResource is the issuer a sign-in for resource belongs to (the
+// redirect's iss): the listed address when resource is its /mcp, else this
+// request's own.
+func (s *Server) issuerForResource(r *http.Request, resource string) string {
+	res := strings.TrimRight(resource, "/")
+	if s.MCPPublicURL != "" && (res == s.MCPPublicURL+"/mcp" || res == s.MCPPublicURL) {
+		return s.MCPPublicURL
+	}
+	return s.oauthIssuer(r)
+}
 
 func oauthCORS(w http.ResponseWriter, r *http.Request) bool {
 	h := w.Header()
@@ -123,7 +163,7 @@ func (s *Server) handleAuthServerMeta(w http.ResponseWriter, r *http.Request) {
 	base := s.oauthIssuer(r)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                           base,
-		"authorization_endpoint":                           base + OAuthAuthorizePath,
+		"authorization_endpoint":                           s.nodeHubURL(r) + OAuthAuthorizePath, // the browser's sign-in lives there
 		"token_endpoint":                                   base + OAuthTokenPath,
 		"registration_endpoint":                            base + OAuthRegisterPath,
 		"response_types_supported":                         []string{"code"},
@@ -573,9 +613,14 @@ func (s *Server) checkAuthorize(r *http.Request, q url.Values) (a authzRequest, 
 		return a, true, "invalid_request", "PKCE is required: code_challenge with code_challenge_method S256"
 	}
 	if res := q.Get("resource"); res != "" {
-		base := s.oauthIssuer(r)
-		if strings.TrimRight(res, "/") != base+"/mcp" && strings.TrimRight(res, "/") != base {
-			return a, true, "invalid_target", "this server only issues tokens for " + base + "/mcp"
+		ok := false
+		for _, base := range s.oauthIssuers(r) {
+			if strings.TrimRight(res, "/") == base+"/mcp" || strings.TrimRight(res, "/") == base {
+				ok = true
+			}
+		}
+		if !ok {
+			return a, true, "invalid_target", "this server only issues tokens for " + s.oauthIssuer(r) + "/mcp"
 		}
 		a.resource = res
 	}
@@ -609,7 +654,7 @@ func (s *Server) authzRedirect(r *http.Request, a authzRequest, params url.Value
 	if a.state != "" {
 		q.Set("state", a.state)
 	}
-	q.Set("iss", s.oauthIssuer(r))
+	q.Set("iss", s.issuerForResource(r, a.resource))
 	u.RawQuery = q.Encode()
 	return u.String()
 }

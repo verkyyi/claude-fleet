@@ -52,7 +52,7 @@ After that, on the phone:
 
 ## From your own AI agent (Claude Code, Codex, Gemini CLI, claude.ai)
 
-Your everyday agent can see and run your tokenman sessions for you: ask it "what needs me in tokenman?", have it reply to a session, answer a session's question, stop one, or start new ones on Claude or Codex. It connects over MCP to `https://<hub>/mcp` as **you** — only your own sessions, only what you allowed — and you can cut it off at any time.
+Your everyday agent can see and run your tokenman sessions and scheduled tasks for you: ask it "what needs me in tokenman?", have it reply to a session, answer a session's question, stop one, start new ones on Claude or Codex, or set up a scheduled task ("every morning at 8, brief me on AI news on WeChat") — it runs in the cloud on your own machine, so it keeps running when your computer is off. It connects over MCP to `https://<hub>/mcp` as **you** — only your own sessions, only what you allowed — and you can cut it off at any time.
 
 **Sign in with the browser (claude.ai, Claude Code, Gemini CLI):** add the address and approve once.
 
@@ -60,6 +60,7 @@ Your everyday agent can see and run your tokenman sessions for you: ask it "what
 claude mcp add --transport http tokenman https://hub.example.com/mcp   # Claude Code; then /mcp → sign in
 ```
 
+- WorkBuddy: find "Tokenman" among the connectors, or add a custom connector `https://tokenman.io/mcp` → sign in.
 - claude.ai, Claude desktop or mobile: Settings → Connectors → Add custom connector → `https://hub.example.com/mcp` → sign in.
 - Gemini CLI, in `~/.gemini/settings.json`: `"mcpServers": {"tokenman": {"httpUrl": "https://hub.example.com/mcp", "oauth": {"enabled": true}}}`.
 

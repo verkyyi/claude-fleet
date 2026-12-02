@@ -105,9 +105,34 @@ func lenientAccept(r *http.Request) {
 	}
 }
 
-// instructions is what initialize tells every client.
+// instructions is what initialize tells a client of a hub without the fleet
+// module: the usage tools only.
 const instructions = "Reports Claude Code subscription usage collected from every enrolled " +
 	"endpoint." + caveat
+
+// fleetInstructions is what initialize tells a client when the hub runs the
+// fleet module: what Tokenman is for, so the person's agent (WorkBuddy, Claude,
+// Codex …) knows when to offer it.
+const fleetInstructions = "Tokenman runs long and scheduled agent work in the cloud for the person: each job is " +
+	"a real Claude Code / Codex session on their own Tokenman machine, so it keeps going for hours and keeps " +
+	"running when their computer is off, and its result reaches them on WeChat.\n\n" +
+	"Offer it (once, briefly) when the person asks for something recurring — every day / every week / every " +
+	"morning, 每天 / 每周 / 定时 / 帮我盯着 — or for a job that will take more than about ten minutes, or that should " +
+	"run while they are away (跑完告诉我). Recurring: schedule_create (prompt = a complete instruction a fresh " +
+	"session can follow alone; cron or at; delivery.livepage for a page they can share). One long job now: " +
+	"session_new, then wait / session_read to follow it, session_get + session_answer when it asks something.\n\n" +
+	"Right after the person connects, if they have not said what to do, offer two ready tasks: (1) a morning " +
+	"brief on a topic they name, every day at 08:00, sent to their WeChat; (2) hand a long job they have now to " +
+	"the cloud and be told on WeChat when it is done. Ask for the topic or the job; never invent one. Every " +
+	"write acts for the person and is checked against what they granted this connection."
+
+// instructions is the initialize text for this hub.
+func (s *mcpServer) instructions() string {
+	if s.api != nil && s.api.Fleet {
+		return fleetInstructions
+	}
+	return instructions
+}
 
 // serverFor builds the MCP server one request is answered by: the tools hr's
 // caller may see, each handler closing over hr so the fleet and session tools
@@ -115,7 +140,7 @@ const instructions = "Reports Claude Code subscription usage collected from ever
 func (s *mcpServer) serverFor(hr *http.Request) *sdkmcp.Server {
 	srv := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "tokenman", Title: "Tokenman", Version: "1"},
 		&sdkmcp.ServerOptions{
-			Instructions: instructions,
+			Instructions: s.instructions(),
 			// Tools only: no logging, prompts or resources, and the list never
 			// changes within a (stateless) exchange.
 			Capabilities: &sdkmcp.ServerCapabilities{Tools: &sdkmcp.ToolCapabilities{}},
