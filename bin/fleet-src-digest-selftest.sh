@@ -6,7 +6,8 @@
 # committed into a sandbox repo here and the python must print the same value —
 # so the two can never drift apart without one side going red. Both digests
 # (issue #4813): the node's (default, sourceDigestWant) and the hub image's
-# (--image, imageSourceDigestWant). No Go needed.
+# (--image, imageSourceDigestWant); and --hub, the image's less agent/ (python
+# only: the train's hub decision). No Go needed.
 set -u
 BIN=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$BIN/.." && pwd)
 . "$BIN/selftest-lib.sh"
@@ -84,6 +85,19 @@ git -C "$WORK/r" add -A && git -C "$WORK/r" commit -qm hubnoise
 printf '// edit\n' >> "$WORK/r/tokenledger/hub/api/a.go"
 git -C "$WORK/r" commit -qam hubedit
 [ "$(sd)" = "$prev" ] && [ "$(isd)" != "$iprev" ] && st_ok "a hub/ edit moves the image's digest, not the node's" || st_miss "a hub/ edit: node ${prev}→$(sd), image ${iprev}→$(isd)"
+
+# --hub (BREAK-IT node-only-change-skips-hub): the hub's own source — the image's
+# less agent/. agent/ alone leaves it; hub/ and shared/ move it.
+hsd() { python3 "$BIN/fleet-src-digest.py" --hub "$WORK/r" HEAD; }
+hprev=$(hsd); iprev=$(isd)
+[ -n "$hprev" ] && [ "$hprev" != "$(isd)" ] && st_ok "--hub is its own digest (not the image's)" || st_miss "--hub printed '$hprev' (image $(isd))"
+printf '// hub-agent\n' >> "$WORK/r/tokenledger/agent/cli/run.go"; git -C "$WORK/r" commit -qam hubagent
+[ "$(hsd)" = "$hprev" ] && [ "$(isd)" != "$iprev" ] && st_ok "--hub: an agent/ edit leaves it (the image's moves)" || st_miss "--hub moved on an agent/ edit"
+printf '// hub-shared\n' >> "$WORK/r/tokenledger/shared/release/r.go"; git -C "$WORK/r" commit -qam hubshared
+[ "$(hsd)" != "$hprev" ] && st_ok "--hub: a shared/ edit moves it" || st_miss "--hub did not move on a shared/ edit"
+hprev=$(hsd)
+printf '// hub-hub\n' >> "$WORK/r/tokenledger/hub/api/a.go"; git -C "$WORK/r" commit -qam hubhub
+[ "$(hsd)" != "$hprev" ] && st_ok "--hub: a hub/ edit moves it" || st_miss "--hub did not move on a hub/ edit"
 
 # no Go source: empty, exit 0; an unknown rev: exit 2
 git -C "$WORK/r" rm -rq tokenledger/shared tokenledger/agent && git -C "$WORK/r" commit -qm node-gone

@@ -1,6 +1,6 @@
 #!/bin/bash
 # fleet-release-publish.sh <sha> [--hub <url>] [--dir <checkout>] [--train <json file>] [--dry-run]
-#                          [--stage <dir> | --commit <dir>]
+#                          [--stage <dir> | --commit <dir>] [--dist <dir>]
 #   — hand the hub a stable it then serves to every machine (issue #2772,
 #   EPIC #2770 C2). Run by CI: the release train's `release` job (before its
 #   move, issue #3142), and stable-publish.yml (dispatch only — the repair road,
@@ -27,6 +27,15 @@
 #            signatures; only then is it stable. The key comes from the
 #            release-sign environment's secret and is only ever read from the
 #            environment — never an argv, a file or a log line.
+#
+#   dist     with --dist <dir> (BREAK-IT release-ccquota-from-train): each
+#            ccquota-<os>-<arch> there — the train's own build of <sha>
+#            (bin/fleet-node-dist.sh) — as one `dist` part. The hub holds every
+#            binary to the commit's node source (422 `ccquota:` naming it) and
+#            builds the release from that set instead of its image's dist; the
+#            check before signing (fleet-release-sign.py check --dist) holds the
+#            manifest's ccquota-* to these very bytes. A hub that does not take
+#            the part ignores it and uses its image's dist, as before.
 #
 # One release line (issue #4671): the hub's Mac lane is gone.
 #
@@ -61,7 +70,7 @@
 #      2 usage / git / no identity · 3 the hub could not be reached
 set -uo pipefail
 
-sha="" hub="${FLEET_HUB_URL:-${CCQUOTA_HUB_URL:-}}" dir="" dry=0 train="" stage="" commit=""
+sha="" hub="${FLEET_HUB_URL:-${CCQUOTA_HUB_URL:-}}" dir="" dry=0 train="" stage="" commit="" dist=""
 die() { printf 'fleet-release-publish: %s\n' "$*" >&2; exit 2; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -70,8 +79,9 @@ while [ "$#" -gt 0 ]; do
     --train) shift; train="${1:-}" ;;
     --stage) shift; stage="${1:-}"; [ -n "$stage" ] || die "--stage takes a directory" ;;
     --commit) shift; commit="${1:-}"; [ -n "$commit" ] || die "--commit takes a directory" ;;
+    --dist) shift; dist="${1:-}"; [ -n "$dist" ] || die "--dist takes a directory" ;;
     --dry-run|-n) dry=1 ;;
-    -h|--help) sed -n '2,52p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,70p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option $1" ;;
     *) [ -z "$sha" ] || die "one sha only"; sha="$1" ;;
   esac
@@ -85,6 +95,16 @@ here="$(cd "$(dirname "$0")" && pwd)"
 [ -n "$hub" ] || die "no hub — pass --hub <url> or set FLEET_HUB_URL"
 hub="${hub%/}"
 sha=$(git -C "$dir" rev-parse -q --verify "${sha:-HEAD}^{commit}") || die "unknown commit ${sha:-HEAD} in $dir"
+# the train's own ccquota (--dist): every ccquota-<os>-<arch> in the directory
+distparts=()
+if [ -n "$dist" ]; then
+  [ -d "$dist" ] || die "--dist $dist is not a directory"
+  for f in "$dist"/ccquota-darwin-amd64 "$dist"/ccquota-darwin-arm64 "$dist"/ccquota-linux-amd64 "$dist"/ccquota-linux-arm64; do
+    [ -f "$f" ] || continue
+    distparts+=(-F "dist=@$f;filename=${f##*/};type=application/octet-stream")
+  done
+  [ "${#distparts[@]}" -gt 0 ] || die "--dist $dist holds no ccquota-<os>-<arch>"
+fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/fleet-publish.XXXXXX") || die "mktemp failed"
 trap 'rm -rf "$work"' EXIT
@@ -163,7 +183,8 @@ sign_staged() {
   local withtrain="${3:-}"
   python3 -c 'import base64, json, sys; sys.stdout.buffer.write(base64.b64decode(json.load(open(sys.argv[1]))["manifest"]))' \
     "$1" > "$work/manifest.json" || { printf 'fleet-release-publish: the hub answered 202 without a manifest: %s\n' "$(cat "$1")" >&2; return 1; }
-  python3 "$here/fleet-release-sign.py" check --key env:FLEET_RELEASE_SIGN_KEY --dir "$dir" --sha "$sha" --prev "$2" "$work/manifest.json" ||
+  python3 "$here/fleet-release-sign.py" check --key env:FLEET_RELEASE_SIGN_KEY --dir "$dir" --sha "$sha" --prev "$2" \
+    ${dist:+--dist "$dist"} "$work/manifest.json" ||
     { printf 'fleet-release-publish: NOT signed — the hub built something else than this commit\n' >&2; return 1; }
   python3 "$here/fleet-release-sign.py" manifest --key env:FLEET_RELEASE_SIGN_KEY "$work/manifest.json" > "$work/sigs" ||
     { printf 'fleet-release-publish: signing failed\n' >&2; return 1; }
@@ -236,7 +257,8 @@ git -C "$dir" archive --format=tar "$sha" | gzip -n > "$work/tree.tar.gz" || die
 n=$(grep -c . "$work/list")
 size=$(wc -c < "$work/tree.tar.gz" | tr -d ' ')
 from="${prev:0:7}"; [ -n "$from" ] || from=none
-printf 'publish: %s → %s  (%s commit(s), tree %s bytes) to %s\n' "$from" "${sha:0:7}" "$n" "$size" "$hub"
+printf 'publish: %s → %s  (%s commit(s), tree %s bytes%s) to %s\n' "$from" "${sha:0:7}" "$n" "$size" \
+  "$([ -z "$dist" ] || printf ', the train'"'"'s ccquota: %s binaries' "$((${#distparts[@]} / 2))")" "$hub"
 if [ "$dry" -eq 1 ]; then
   printf 'dry-run: would POST %s/v1/fleet/release/publish\n' "$hub"
   exit 0
@@ -254,7 +276,7 @@ if [ -n "${FLEET_RELEASE_SIGN_KEY:-}" ]; then
 fi
 code=$(curl -sS -m 900 -K "$work/auth.cfg" -o "$work/answer" -w '%{http_code}' "$@" \
   -F "commits=@$work/commits;type=application/octet-stream" \
-  -F "tree=@$work/tree.tar.gz;type=application/gzip" \
+  -F "tree=@$work/tree.tar.gz;type=application/gzip" ${distparts[@]+"${distparts[@]}"} \
   "$hub/v1/fleet/release/publish") || { printf 'fleet-release-publish: POST to %s failed\n' "$hub" >&2; exit 3; }
 answer=$(cat "$work/answer" 2>/dev/null)
 if [ "$code" = 200 ]; then

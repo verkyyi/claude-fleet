@@ -662,6 +662,7 @@ jobs:
       live: ${{ steps.plan.outputs.live }}
       why: ${{ steps.plan.outputs.why }}
       node: ${{ steps.plan.outputs.node }}
+      dist: ${{ steps.plan.outputs.dist }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -674,8 +675,11 @@ jobs:
           RELEASE_TRAIN_HUB: ${{ vars.RELEASE_TRAIN_HUB }}
         run: |
           # only forward (#3319): a hub on TRAIN_SHA or past it / on a fork is never
-          # redeployed (deploy=false, "hub superseded"); an unreadable /version is red
-          bash bin/fleet-train-hub.sh "$SHA" --dir . --hub "$FLEET_HUB_URL" || exit 1
+          # redeployed (deploy=false, "hub superseded"); an unreadable /version is red.
+          # --node-dist: this train builds the release's ccquota itself (node dist) —
+          # a hub that takes it (dist_upload) is compared by its OWN source, so a
+          # node-only change leaves it (dist=upload, BREAK-IT node-only-change-skips-hub)
+          bash bin/fleet-train-hub.sh "$SHA" --dir . --hub "$FLEET_HUB_URL" --node-dist || exit 1
           echo "### 入口 → \`${SHA:0:7}\`: $(sed -n 's/^why=//p' "$GITHUB_OUTPUT" | tail -1)" >> "$GITHUB_STEP_SUMMARY"
 
   hub:
@@ -701,6 +705,40 @@ jobs:
     # own environment's (claude-fleet#3860: FLEET_DEPLOY_OVERLAY_SSH_KEY arrived
     # empty and checkout asked the REST API for the private overlay repo, 404).
     secrets: inherit
+
+  node-dist:
+    # The release's ccquota-<os>-<arch>, built from TRAIN_SHA's node source BESIDE
+    # the tests (BREAK-IT node-only-change-skips-hub): `发布包` / `release` upload
+    # them with the publish (--dist), the hub holds each to the commit (422
+    # ccquota:), the check before signing holds the manifest to these bytes and the
+    # move's gate 8 again — so the hub image's dist no longer has to be TRAIN_SHA's
+    # and a change to the node alone redeploys no hub. Same flags as the
+    # Dockerfile's dist (bin/fleet-node-dist.sh). A red build holds only a train
+    # whose hub plan counted on it (dist=upload).
+    name: node dist
+    needs: board
+    if: needs.board.outputs.skip == 'false' && needs.board.outputs.drill != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      TRAIN_SHA: ${{ needs.board.outputs.train_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.board.outputs.train_sha }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: tokenledger/agent/go.sum
+      - name: fleet-node-dist.sh
+        run: |
+          bash bin/fleet-node-dist.sh "$TRAIN_SHA" --dir . --out node-dist | tee nd.txt
+          { echo "### node dist \`${TRAIN_SHA:0:7}\`"; echo '```'; cat nd.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-dist
+          path: node-dist/
+          retention-days: 1
 
   hub-build:
     # The hub image of TRAIN_SHA, built BESIDE the tests (issue #3867): pushing it
@@ -738,11 +776,15 @@ jobs:
     # built from TRAIN_SHA's node source): the stage is on the release volume the
     # new hub mounts, so `release` only signs it — not a whole publish after the
     # deploy. `hub` waits for this job, so the old hub is never replaced mid-stage.
+    # And whenever the train brings the release's ccquota itself (hub-plan's
+    # dist=upload, BREAK-IT node-only-change-skips-hub): the stage carries node
+    # dist's build, never the running hub's, so a node change stages too.
     name: 发布包
-    needs: [board, hub-plan]
+    needs: [board, hub-plan, node-dist]
     if: >-
       needs.board.outputs.skip == 'false' && needs.board.outputs.drill != 'true' &&
-      (needs.hub-plan.outputs.deploy == 'false' || needs.hub-plan.outputs.node == 'same')
+      (needs.hub-plan.outputs.deploy == 'false' || needs.hub-plan.outputs.node == 'same' || needs.hub-plan.outputs.dist == 'upload') &&
+      (needs.hub-plan.outputs.dist != 'upload' || needs.node-dist.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # the signer's public half is computed from the key here; nothing is signed
@@ -759,13 +801,20 @@ jobs:
         with:
           ref: ${{ needs.board.outputs.train_sha }}
           fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        if: needs.node-dist.result == 'success'
+        continue-on-error: true   # none ⇒ the hub image's dist, as before
+        with:
+          name: node-dist
+          path: node-dist
       - name: fleet-release-publish.sh --stage
         id: stage
         env:
           FLEET_RELEASE_SIGN_KEY: ${{ secrets.RELEASE_SIGN_KEY }}
         run: |
           set +e
-          bash bin/fleet-release-publish.sh "$TRAIN_SHA" --dir . --stage stage > st.txt 2>&1
+          NODE_DIST=''; [ ! -s node-dist/SHA256SUMS ] || NODE_DIST=node-dist
+          bash bin/fleet-release-publish.sh "$TRAIN_SHA" --dir . --stage stage ${NODE_DIST:+--dist "$NODE_DIST"} > st.txt 2>&1
           rc=$?
           cat st.txt
           { echo "### 发布包 \`${TRAIN_SHA:0:7}\`（exit $rc）"; echo '```'; cat st.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -781,12 +830,13 @@ jobs:
   release:
     # The last job, so `--train` finds every other job of this run finished.
     name: release
-    needs: [board, train, hub-plan, hub-build, hub, release-stage, linux-rescue-plan]
+    needs: [board, train, hub-plan, hub-build, hub, release-stage, linux-rescue-plan, node-dist]
     if: >-
       always() && needs.board.outputs.skip == 'false' &&
       needs.train.result == 'success' && needs.hub-plan.result == 'success' &&
       (needs.hub-build.result == 'success' || needs.hub-build.result == 'skipped') &&
-      (needs.hub.result == 'success' || needs.hub.result == 'skipped')
+      (needs.hub.result == 'success' || needs.hub.result == 'skipped') &&
+      (needs.hub-plan.outputs.dist != 'upload' || needs.node-dist.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # The release signing key lives here and nowhere else (issue #3559): the
@@ -882,6 +932,15 @@ jobs:
             --prev "$STABLE_SHA" > train.json || { echo "::warning::no ledger: $(cat train.json)"; rm -f train.json; }
           [ ! -s train.json ] || python3 -c 'import json; d=json.load(open("train.json")); print("ledger: %d merge(s), stages %s" % (len(d["merges"]), ", ".join(s["name"] for s in d["stages"])))'
 
+      # the train's own ccquota (node dist): published with, checked before signing
+      # and held by the move's gate 8 (BREAK-IT node-only-change-skips-hub)
+      - uses: actions/download-artifact@v4
+        if: steps.sup.outputs.superseded != 'true' && steps.hold.outputs.held == '' && needs.node-dist.result == 'success'
+        continue-on-error: true   # none ⇒ the hub image's dist, as before (dist=upload cannot reach here without it)
+        with:
+          name: node-dist
+          path: node-dist
+
       # the stage `发布包` kept while the tests ran (issue #3867)
       - uses: actions/download-artifact@v4
         if: steps.sup.outputs.superseded != 'true' && steps.hold.outputs.held == '' && needs.release-stage.outputs.staged == 'true'
@@ -902,8 +961,9 @@ jobs:
           train=''; [ ! -s train.json ] || train='--train train.json'
           # staged beside the tests: check + sign + one POST; none / expired ⇒ whole
           commit=''; [ ! -s stage/answer.json ] || commit='--commit stage'
+          NODE_DIST=''; [ ! -s node-dist/SHA256SUMS ] || NODE_DIST=node-dist
           # shellcheck disable=SC2086  # $train / $commit are one flag and its path, or nothing
-          bash bin/fleet-release-publish.sh "$TRAIN_SHA" --dir . $train $commit > pub.txt 2>&1
+          bash bin/fleet-release-publish.sh "$TRAIN_SHA" --dir . $train $commit ${NODE_DIST:+--dist "$NODE_DIST"} > pub.txt 2>&1
           rc=$?
           cat pub.txt
           { echo "### publish \`${TRAIN_SHA:0:7}\` → hub"; echo '```'; cat pub.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -943,11 +1003,12 @@ jobs:
           # not hold stable back; nor does the ledger (#3870), which waits for this job
           # release-images.yml's jobs (BREAK-IT train-image-holds-lane) run on master's head
           # after an earlier train — the next train's TRAIN_SHA — and never gate a move
-          set -- --ignore-check release --ignore-check 'node tools' --ignore-check 'node image' --ignore-check 'node image · AWS' --ignore-check 'node image · AWS template' --ignore-check 'still the release?' --ignore-check 'hub image · ACR' --ignore-check ledger --ignore-check next
+          set -- --ignore-check release --ignore-check 'node dist' --ignore-check 'node tools' --ignore-check 'node image' --ignore-check 'node image · AWS' --ignore-check 'node image · AWS template' --ignore-check 'still the release?' --ignore-check 'hub image · ACR' --ignore-check ledger --ignore-check next
           # a Linux shard whose cluster runner went away and that `Linux rescue`
           # reran green (issue #3864): its red job is not this train's verdict
           for k in $(printf '%s' "$LOST" | tr -c '0-9' ' '); do set -- "$@" --ignore-check "Linux / shard $k"; done
-          sh bin/fleet-stable.sh move "$TRAIN_SHA" --train "$GITHUB_RUN_ID" "$@" \
+          NODE_DIST=''; [ ! -s node-dist/SHA256SUMS ] || NODE_DIST=node-dist
+          sh bin/fleet-stable.sh move "$TRAIN_SHA" --train "$GITHUB_RUN_ID" "$@" ${NODE_DIST:+--dist "$NODE_DIST"} \
             --dir . --repo "$GITHUB_REPOSITORY" > out.txt 2>&1
           rc=$?
           cat out.txt
@@ -969,7 +1030,7 @@ jobs:
     # /v1/fleet/release/train with this run's OIDC, and puts the hub's 「卡在…」 line
     # on the summary. Bookkeeping: it never reds, and the move ignores it.
     name: ledger
-    needs: [board, quarantine, plan, linux-pick, linux, linux-rescue-plan, linux-rescue, record, fail-fast, gate, train, hub-plan, hub-build, hub, release-stage, release]
+    needs: [board, quarantine, plan, linux-pick, linux, linux-rescue-plan, linux-rescue, record, fail-fast, gate, train, hub-plan, node-dist, hub-build, hub, release-stage, release]
     if: always() && needs.board.outputs.skip == 'false' && needs.board.outputs.drill != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

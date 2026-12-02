@@ -33,6 +33,11 @@
 #      carries no ledger and keeps the 202 in its dir; --commit signs that, one POST
 #      with the ledger and no tree; a stage the hub no longer waits for (409), or
 #      none in the dir, is the whole publish.
+#   I. --dist <dir> (BREAK-IT release-ccquota-from-train): each ccquota-<os>-<arch>
+#      there goes as one `dist` part (its filename the name), nothing else from
+#      the dir; no --dist sends none; a dir with none is refused before anything
+#      is sent; before signing, the manifest's ccquota-* must be exactly those
+#      bytes and its ccquota_src the commit's node source — else not signed.
 # Hermetic: a sandbox repo, a loopback hub. Exit 0 = pass.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -126,6 +131,8 @@ class H(http.server.BaseHTTPRequestHandler):
             b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + body)
         for part in msg.iter_parts():
             name = part.get_param("name", header="content-disposition")
+            if name == "dist":   # one part per binary: kept under its filename
+                name = "dist-" + os.path.basename(part.get_filename() or "?")
             open(os.path.join(d, name), "wb").write(part.get_payload(decode=True) or b"")
         if os.path.exists(os.path.join(d, "sig")) and os.path.exists(os.path.join(W, "sig409")):
             os.remove(os.path.join(W, "sig409"))
@@ -341,6 +348,63 @@ before=$(posts)
 run env FLEET_PUBLISH_TOKEN=x FLEET_RELEASE_SIGN_KEY="$KEY" "$PUB" "$C" --hub "$HUB" --dir "$REPO" --commit "$WORK/no-stage"
 eq "H: no stage → exit 0" 0 "$RC"; has "H: says no stage" "$OUT" "no stage of ${C:0:7}"
 eq "H: the whole publish: two POSTs" "$((before + 2))" "$(posts)"
+rm -f "$WORK/signer" "$WORK/unsigned"
+
+# --- I. the train's own ccquota (--dist) --------------------------------------------------
+mkdir -p "$REPO/tokenledger/agent"; printf 'package agent\n' > "$REPO/tokenledger/agent/a.go"
+git -C "$REPO" add -A; git -C "$REPO" commit -qm node; D=$(git -C "$REPO" rev-parse HEAD)
+SRC=$(python3 "$BIN/fleet-src-digest.py" "$REPO" "$D")
+DIST="$WORK/dist"; mkdir -p "$DIST" "$WORK/nodist"
+for n in ccquota-darwin-arm64 ccquota-linux-amd64; do printf 'ELF %s src %s\n' "$n" "$SRC" > "$DIST/$n"; done
+printf 'x\n' > "$DIST/SHA256SUMS"; printf '%s\n' "$SRC" > "$DIST/src"
+echo "$C" > "$WORK/stable"; before=$(posts)
+run env FLEET_PUBLISH_TOKEN=x "$PUB" "$D" --hub "$HUB" --dir "$REPO" --dist "$DIST"
+eq "I: exit 0" 0 "$RC"; has "I: says the train's ccquota rides" "$OUT" "the train's ccquota: 2 binaries"
+eq "I: one POST" "$((before + 1))" "$(posts)"
+eq "I: darwin-arm64 byte for byte" "$(cksum < "$DIST/ccquota-darwin-arm64")" "$(part dist-ccquota-darwin-arm64 | cksum)"
+eq "I: linux-amd64 byte for byte" "$(cksum < "$DIST/ccquota-linux-amd64")" "$(part dist-ccquota-linux-amd64 | cksum)"
+distparts() { local f; for f in "$WORK/post/$(($(posts) - 1))"/dist-*; do [ -e "$f" ] && printf '%s\n' "${f##*/}"; done; }
+eq "I: nothing else from the dir" "dist-ccquota-darwin-arm64 dist-ccquota-linux-amd64" "$(distparts | sort | tr '\n' ' ' | sed 's/ $//')"
+run env FLEET_PUBLISH_TOKEN=x "$PUB" "$D" --hub "$HUB" --dir "$REPO"
+eq "I: no --dist sends no dist part" "" "$(distparts)"
+before=$(posts)
+run env FLEET_PUBLISH_TOKEN=x "$PUB" "$D" --hub "$HUB" --dir "$REPO" --dist "$WORK/nodist"
+eq "I: a dir with no ccquota → exit 2" 2 "$RC"; eq "I: … nothing POSTed" "$before" "$(posts)"
+# the keyless hub's 202 for D: the manifest's ccquota-* (and ccquota_src) checked against the build
+mkmanD() {   # <ccquota_src> <extra artifact name or -> <tamper 0|1>
+  git -C "$REPO" ls-tree -r --name-only "$D" | python3 -c '
+import hashlib, json, os, subprocess, sys
+repo, sha, key, prev, src, extra, tamper, dist = sys.argv[1:9]
+files = []
+for p in sys.stdin.read().split():
+    b = subprocess.run(["git", "-C", repo, "show", "%s:%s" % (sha, p)], stdout=subprocess.PIPE, check=True).stdout
+    files.append({"path": p, "sha256": hashlib.sha256(b).hexdigest(), "size": len(b),
+                  "mode": 0o755 if p.startswith("bin/") or b.startswith(b"#!") else 0o644})
+arts = []
+for n in ("ccquota-darwin-arm64", "ccquota-linux-amd64"):
+    b = open(os.path.join(dist, n), "rb").read()
+    if tamper == "1" and n.endswith("amd64"):
+        b += b"image"
+    arts.append({"name": n, "sha256": hashlib.sha256(b).hexdigest(), "size": len(b)})
+if extra != "-":
+    arts.append({"name": extra, "sha256": "0" * 64, "size": 1})
+arts.append({"name": "claude-code-2.1.0-darwin-arm64", "sha256": "1" * 64, "size": 2})
+sys.stdout.write(json.dumps({"schema": 1, "repo": "o/r", "sha": sha, "key": key, "prev": prev, "seq": 3, "ccquota_src": src,
+                             "files": files, "artifacts": arts, "tree": {}}, indent=2) + "\n")
+' "$REPO" "$D" "$KID" "$C" "$1" "$2" "$3" "$DIST" > "$WORK/unsigned"; }
+echo train > "$WORK/signer"
+mkmanD "$SRC" - 0
+run env FLEET_PUBLISH_TOKEN=x FLEET_RELEASE_SIGN_KEY="$KEY" "$PUB" "$D" --hub "$HUB" --dir "$REPO" --dist "$DIST"
+eq "I: the train's build in the manifest → signed (exit 0)" 0 "$RC"; has "I: says so" "$OUT" "signed by the train"
+mkmanD "$SRC" - 1
+run env FLEET_PUBLISH_TOKEN=x FLEET_RELEASE_SIGN_KEY="$KEY" "$PUB" "$D" --hub "$HUB" --dir "$REPO" --dist "$DIST"
+eq "I: another ccquota in the manifest → exit 1" 1 "$RC"; has "I: names it" "$OUT" "ccquota-linux-amd64: not the train's build"
+mkmanD "$SRC" ccquota-linux-arm64 0
+run env FLEET_PUBLISH_TOKEN=x FLEET_RELEASE_SIGN_KEY="$KEY" "$PUB" "$D" --hub "$HUB" --dir "$REPO" --dist "$DIST"
+eq "I: an image binary mixed in → exit 1" 1 "$RC"; has "I: names it" "$OUT" "ccquota-linux-arm64: in the release, not the train's build"
+mkmanD "$(printf '%064d' 0)" - 0
+run env FLEET_PUBLISH_TOKEN=x FLEET_RELEASE_SIGN_KEY="$KEY" "$PUB" "$D" --hub "$HUB" --dir "$REPO" --dist "$DIST"
+eq "I: ccquota_src not the commit's → exit 1" 1 "$RC"; has "I: says so" "$OUT" "the commit's node source is ${SRC:0:12}"
 rm -f "$WORK/signer" "$WORK/unsigned"
 
 printf 'fleet-release-publish-selftest: %d checks, %d failed\n' "$N" "$BAD"

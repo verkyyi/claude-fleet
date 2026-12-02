@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""fleet-src-digest.py [--image] <git dir> <rev> — the digest of the Go source a
+"""fleet-src-digest.py [--image | --hub] <git dir> <rev> — the digest of the Go source a
 commit's ccquota is built from (issue #2930), read from git: the same value
 tokenledger/shared/release/srcdigest.go computes from the commit's files (the
 hub, building a release) and from a checkout (the Dockerfile, stamping
@@ -17,6 +17,13 @@ hub/api/fleetclient/manifest and hub/api/fleetclient/pack/ (internal/ before #48
             hub/apitest/, #4814), shared/ and agent/, and the hub's paths
             before it was a module (go.mod, go.sum, cmd/, internal/): what
             fleet-train-hub.sh reads to redeploy the hub
+  --hub     the hub's OWN source — --image less agent/: hub/ (less hub/web/ and
+            hub/apitest/), shared/ (the hub builds it too) and the pre-module
+            paths. What fleet-train-hub.sh compares once the train builds and
+            uploads the release's ccquota itself (fleet-node-dist.sh, BREAK-IT
+            node-only-change-skips-hub): the image's dist no longer reaches a
+            machine, so a change to agent/ alone needs no hub. Python only — the
+            train's decision; the hub never computes it.
 sha256 over "<path>\\0<sha256 hex>\\n" per file, paths relative to
 tokenledger/, sorted.
 """
@@ -42,6 +49,11 @@ def image_source_input(p):
             or p.startswith("shared/") or p.startswith("agent/")):
         return False
     return build_file(p)
+
+
+def hub_source_input(p):
+    """The hub's own inputs: the image's less the node's module."""
+    return image_source_input(p) and not p.startswith("agent/")
 
 
 def build_file(p):
@@ -90,10 +102,11 @@ def from_git(gitdir, rev, inputs=source_input):
 
 def main(argv):
     inputs = source_input
-    if len(argv) > 1 and argv[1] == "--image":
-        inputs, argv = image_source_input, argv[:1] + argv[2:]
+    if len(argv) > 1 and argv[1] in ("--image", "--hub"):
+        inputs = image_source_input if argv[1] == "--image" else hub_source_input
+        argv = argv[:1] + argv[2:]
     if len(argv) != 3:
-        sys.stderr.write("usage: fleet-src-digest.py [--image] <git dir> <rev>\n")
+        sys.stderr.write("usage: fleet-src-digest.py [--image | --hub] <git dir> <rev>\n")
         return 2
     try:
         print(from_git(argv[1], argv[2], inputs))

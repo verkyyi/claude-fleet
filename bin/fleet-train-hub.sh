@@ -1,5 +1,6 @@
 #!/bin/bash
-# fleet-train-hub.sh <train_sha> [--dir <checkout>] [--hub <url>] [--timeout <s>]
+# fleet-train-hub.sh <train_sha> [--dir <checkout>] [--hub <url>] [--timeout <s>] [--node-dist]
+# fleet-train-hub.sh --same <live> <stable> [--dir <checkout>] [--digest hub|image]
 #   — does this release train deploy the hub (入口), or is the hub already
 #   TRAIN_SHA's? (issue #3142, EPIC #3139 C3)
 #
@@ -21,6 +22,24 @@
 # changed between the commit the hub runs (its GET /version `commit`) and
 # TRAIN_SHA. When it is skipped, gate 8 of the train's move still holds the hub's
 # ccquota to TRAIN_SHA's source.
+#
+# --node-dist: the train brings the release's ccquota itself (BREAK-IT
+# node-only-change-skips-hub — `node dist` builds it from TRAIN_SHA with
+# bin/fleet-node-dist.sh, the publish uploads it). A hub that takes such an
+# upload (/v1/fleet/release/artifacts `dist_upload: true`) no longer ships its
+# image's dist to anyone, so the Go test above compares the hub's OWN source
+# (fleet-src-digest.py --hub: hub/ + shared/ + the pre-module paths, not agent/):
+# a change to agent/ alone leaves the hub where it is; hub/ or shared/ still
+# deploys it first. A hub that does not say dist_upload (an older image), or no
+# --node-dist: the image's digest, exactly as before (compat-1v: 下一批删).
+#
+# "The hub and stable come from one commit" (CLAUDE.md) is then: the hub runs
+# stable's commit, or an ANCESTOR of it from which the hub's source (the digest
+# below), deploy/k8s/ and site/ · docs/public/ · the theme · the console are
+# unchanged — `--same <live> <stable>` is that judgement, the one rule this script
+# deploys by and bin/fleet-hub-image.sh (the doctor's hub-image row: SAMESRC)
+# reads. Exit 0 same · 1 not (one line why) · 2 usage. --digest hub|image picks
+# the source digest (default hub).
 #
 # The deploy only moves forward (issue #3319, BREAK-IT train-hub-backwards): run
 # 38139898013 rolled a hand-deployed prod-15d87a1 back to its older TRAIN_SHA. So
@@ -44,6 +63,8 @@
 #   deploy   true | false
 #   live     the commit the hub runs (full sha), or empty when unknown
 #   why      one line
+#   dist     upload | image — whose ccquota the release carries: the train's
+#            (--node-dist and the hub takes it) or the hub image's
 #   node     same | changed — the NODE's source (fleet-src-digest.py, shared/ +
 #            agent/: what a release's ccquota is built from) of the hub's commit
 #            vs TRAIN_SHA's; empty when not asked (no deploy, or unknown). `same`
@@ -52,18 +73,50 @@
 # Exit: 0 decided · 1 the hub's commit unreadable / unknown · 2 usage / TRAIN_SHA not in the checkout
 set -u
 BIN_DIR=$(cd "$(dirname "$0")" && pwd)
-dir=. hub="" timeout=15 train=""
+dir=. hub="" timeout=15 train="" nodedist=0 same="" kind=hub
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --dir)     shift; dir="${1:-}" ;;
-    --hub)     shift; hub="${1:-}" ;;
-    --timeout) shift; timeout="${1:-15}" ;;
-    -h|--help) sed -n '2,39p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    -*)        printf 'fleet-train-hub: unknown argument %s\n' "$1" >&2; exit 2 ;;
-    *)         [ -z "$train" ] || { printf 'fleet-train-hub: one sha only\n' >&2; exit 2; }; train="$1" ;;
+    --dir)       shift; dir="${1:-}" ;;
+    --hub)       shift; hub="${1:-}" ;;
+    --timeout)   shift; timeout="${1:-15}" ;;
+    --node-dist) nodedist=1 ;;
+    --same)      shift; same="${1:-}" ;;
+    --digest)    shift; kind="${1:-}"; case "$kind" in hub|image) ;; *) printf 'fleet-train-hub: --digest hub|image\n' >&2; exit 2 ;; esac ;;
+    -h|--help)   sed -n '2,64p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -*)          printf 'fleet-train-hub: unknown argument %s\n' "$1" >&2; exit 2 ;;
+    *)           [ -z "$train" ] || { printf 'fleet-train-hub: one sha only\n' >&2; exit 2; }; train="$1" ;;
   esac
   shift
 done
+
+# hub_differs <live> <train> <hub|image>: what of the hub's inputs changed from
+# live to train — one line, rc 0; nothing ⇒ rc 1 (the same hub)
+hub_differs() {
+  local a b
+  a=$(python3 "$BIN_DIR/fleet-src-digest.py" "--$3" "$dir" "$1" 2>/dev/null) || a="?live"
+  b=$(python3 "$BIN_DIR/fleet-src-digest.py" "--$3" "$dir" "$2" 2>/dev/null) || b="?train"
+  if [ "$a" != "$b" ]; then
+    if [ "$3" = hub ]; then printf "the hub's own Go source (hub/ + shared/) changed\n"; else printf 'the Go source changed\n'; fi
+    return 0
+  fi
+  if ! git -C "$dir" diff --quiet "$1" "$2" -- deploy/k8s 2>/dev/null; then printf 'deploy/k8s/ changed\n'; return 0; fi
+  if ! git -C "$dir" diff --quiet "$1" "$2" -- site docs/public extras/fleet-theme extras/web-console 2>/dev/null; then
+    printf 'the website, its docs or the console changed\n'; return 0
+  fi
+  return 1
+}
+
+if [ -n "$same" ]; then
+  # --same <live> <stable>: is the hub on <live> stable's hub (see the header)?
+  [ -n "$train" ] || { printf 'fleet-train-hub: --same <live> <stable>\n' >&2; exit 2; }
+  l=$(git -C "$dir" rev-parse -q --verify "$same^{commit}" 2>/dev/null) || { printf 'not: %s is not a commit here\n' "$same"; exit 1; }
+  t=$(git -C "$dir" rev-parse -q --verify "$train^{commit}" 2>/dev/null) || { printf 'not: %s is not a commit here\n' "$train"; exit 1; }
+  [ "$l" != "$t" ] || { printf 'same: one commit\n'; exit 0; }
+  git -C "$dir" merge-base --is-ancestor "$l" "$t" || { printf 'not: %.7s is not behind %.7s\n' "$l" "$t"; exit 1; }
+  if why=$(hub_differs "$l" "$t" "$kind"); then printf 'not: %s since %.7s\n' "$why" "$l"; exit 1; fi
+  printf "same: %.7s is behind %.7s by nothing the hub is built from (%s source, deploy/k8s, site/docs/console)\n" "$l" "$t" "$kind"
+  exit 0
+fi
 case "$timeout" in ''|*[!0-9]*|0) timeout=15 ;; esac
 [ -n "$hub" ] || hub="${FLEET_HUB_URL:-${CCQUOTA_HUB_URL:-}}"
 hub="${hub%/}"
@@ -71,10 +124,10 @@ hub="${hub%/}"
 train=$(git -C "$dir" rev-parse -q --verify "$train^{commit}") \
   || { printf 'fleet-train-hub: %s is not a commit in %s\n' "$train" "$dir" >&2; exit 2; }
 
-node=''
+node='' dist=image
 say() {   # say <deploy> <live> <why>
-  printf 'deploy=%s\nlive=%s\nwhy=%s\nnode=%s\n' "$1" "$2" "$3" "$node"
-  [ -z "${GITHUB_OUTPUT:-}" ] || printf 'deploy=%s\nlive=%s\nwhy=%s\nnode=%s\n' "$1" "$2" "$3" "$node" >> "$GITHUB_OUTPUT"
+  printf 'deploy=%s\nlive=%s\nwhy=%s\nnode=%s\ndist=%s\n' "$1" "$2" "$3" "$node" "$dist"
+  [ -z "${GITHUB_OUTPUT:-}" ] || printf 'deploy=%s\nlive=%s\nwhy=%s\nnode=%s\ndist=%s\n' "$1" "$2" "$3" "$node" "$dist" >> "$GITHUB_OUTPUT"
   exit 0
 }
 
@@ -98,20 +151,24 @@ live=$(git -C "$dir" rev-parse -q --verify "$short^{commit}" 2>/dev/null) || {
 [ "$live" != "$train" ] || say false "$live" "the hub already runs $(printf '%.7s' "$train")"
 git -C "$dir" merge-base --is-ancestor "$live" "$train" \
   || say false "$live" "hub superseded: live is $(printf '%.7s' "$live"), not behind $(printf '%.7s' "$train") — the train never deploys the hub backwards; the publish's forward gate judges the release"
-src_live=$(python3 "$BIN_DIR/fleet-src-digest.py" --image "$dir" "$live" 2>/dev/null) || src_live="?live"
+# whose ccquota the release carries: the train's own when it brings one and the
+# hub takes it (BREAK-IT node-only-change-skips-hub), else the hub image's
+if [ "$nodedist" = 1 ]; then
+  up=$(curl -fsS -m "$timeout" "$hub/v1/fleet/release/artifacts" 2>/dev/null | python3 -c 'import json,sys
+try: print("upload" if json.load(sys.stdin).get("dist_upload") is True else "")
+except Exception: pass' 2>/dev/null)
+  [ "$up" != upload ] || dist=upload
+fi
+kind=image; [ "$dist" != upload ] || kind=hub
 # the node's source (issue #4818): a hub redeployed for a hub-only change still
 # builds TRAIN_SHA's release — its ccquota — the same; unreadable ⇒ changed
 node_live=$(python3 "$BIN_DIR/fleet-src-digest.py" "$dir" "$live" 2>/dev/null) || node_live="?live"
 node_train=$(python3 "$BIN_DIR/fleet-src-digest.py" "$dir" "$train" 2>/dev/null) || node_train="?train"
 node=changed; [ "$node_live" != "$node_train" ] || node=same
-src_train=$(python3 "$BIN_DIR/fleet-src-digest.py" --image "$dir" "$train" 2>/dev/null) || src_train="?train"
-if [ "$src_live" != "$src_train" ]; then
-  say true "$live" "the Go source changed since the hub's $ver — deploying $(printf '%.7s' "$train")"
+if why=$(hub_differs "$live" "$train" "$kind"); then
+  say true "$live" "$why since the hub's $ver — deploying $(printf '%.7s' "$train")"
 fi
-if ! git -C "$dir" diff --quiet "$live" "$train" -- deploy/k8s 2>/dev/null; then
-  say true "$live" "deploy/k8s/ changed since the hub's $ver — deploying $(printf '%.7s' "$train")"
-fi
-if ! git -C "$dir" diff --quiet "$live" "$train" -- site docs/public extras/fleet-theme extras/web-console 2>/dev/null; then
-  say true "$live" "the website, its docs or the console changed since the hub's $ver — deploying $(printf '%.7s' "$train")"
+if [ "$kind" = hub ]; then
+  say false "$live" "the hub's $ver already is $(printf '%.7s' "$train")'s hub source (hub/ + shared/), deploy/k8s/, site/, docs/public/ and the console — no new image; the release carries the train's own ccquota"
 fi
 say false "$live" "the hub's $ver already is $(printf '%.7s' "$train")'s Go source, deploy/k8s/, site/, docs/public/ and the console — no new image"

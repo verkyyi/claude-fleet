@@ -20,9 +20,9 @@
 #   hub:     <url>|none          image:   <version stamp>|?
 #   commit:  <sha>|?             stable:  <sha>|none|?
 #   behind:  <n>|?               ahead:   <n>|?
-#   verdict: CURRENT|BEHIND|AHEAD|DIVERGED|NOHUB|UNREACHABLE|UNSTAMPED|UNKNOWN
+#   verdict: CURRENT|SAMESRC|BEHIND|AHEAD|DIVERGED|NOHUB|UNREACHABLE|UNSTAMPED|UNKNOWN
 #   note:    <why, for anything but CURRENT>
-#   source:  SAME|SPLIT|?        srcnote: <why, for SPLIT and ?>
+#   source:  SAME|SPLIT|TRAIN|?  srcnote: <why, for SPLIT, TRAIN and ?>
 #            (issue #3142) the Go source the hub image's ccquota was built from
 #            (/v1/fleet/release/artifacts `ccquota_src`) against the one the hub's
 #            stable release was signed with (/v1/fleet/release/stable
@@ -31,6 +31,14 @@
 #            to publish; the next green train closes it. `?` = either side names
 #            none (releases off, an older hub). Printed whenever /version stamps a
 #            commit, before the commit-distance lines.
+#            TRAIN (BREAK-IT node-only-change-skips-hub): the hub takes the
+#            train's own ccquota with each publish (/artifacts `dist_upload`) —
+#            no release carries its image's dist, so the two are not compared.
+#   SAMESRC  the image is behind stable, but by nothing the hub is built from:
+#            bin/fleet-train-hub.sh --same (the train's own rule — the hub's
+#            source digest, --hub when it takes uploads else --image, plus
+#            deploy/k8s/ and site/docs/console unchanged). A train whose change
+#            was the node's alone leaves the hub there on purpose: not a fault
 #   BEHIND   the image lacks N commits stable has (the hub serves an older client)
 #   AHEAD    the image is newer than stable (deployed from trunk) — not a fault
 #   UNSTAMPED the hub answers but names no commit: built before #1696 (no
@@ -115,7 +123,13 @@ try: print(json.load(sys.stdin).get("ccquota_src") or "")
 except Exception: pass' 2>/dev/null
 }
 src_img=$(src_of v1/fleet/release/artifacts); src_st=$(src_of v1/fleet/release/stable)
-if [ -z "$src_img" ] || [ -z "$src_st" ]; then
+upload=$(curl -fsS --max-time "$timeout" "$hub/v1/fleet/release/artifacts" 2>/dev/null | python3 -c 'import json,sys
+try: print("yes" if json.load(sys.stdin).get("dist_upload") is True else "")
+except Exception: pass' 2>/dev/null)
+if [ "$upload" = yes ]; then
+  out source TRAIN
+  out srcnote "the hub builds each release from the train's own ccquota, held to that commit at the publish — its image's dist ($(printf '%.12s' "${src_img:-?}")) is only the fallback"
+elif [ -z "$src_img" ] || [ -z "$src_st" ]; then
   side="its image"; [ -z "$src_img" ] || side="its stable release"
   out source '?'; out srcnote "the hub names no ccquota_src for $side (releases off, or a hub older than #2930) — not compared"
 elif [ "$src_img" = "$src_st" ]; then
@@ -154,6 +168,10 @@ ahead=$(git -C "$dir" rev-list --count "$st..$full")
 out behind "$behind"; out ahead "$ahead"
 if [ "$behind" -eq 0 ] && [ "$ahead" -eq 0 ]; then
   out verdict CURRENT
+elif [ "$ahead" -eq 0 ] && same=$(bash "$BIN_DIR/fleet-train-hub.sh" --same "$full" "$st" --dir "$dir" \
+         --digest "$([ "$upload" = yes ] && echo hub || echo image)" 2>/dev/null); then
+  out verdict SAMESRC
+  out note "the hub runs $commit, $behind commit(s) behind stable, none of them in what the hub is built from (${same#same: }) — the train left it on purpose"
 elif [ "$ahead" -eq 0 ]; then
   out verdict BEHIND
   out note "the hub serves the client from $commit, $behind commit(s) older than stable — redeploy the hub image at stable"

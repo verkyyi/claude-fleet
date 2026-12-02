@@ -730,7 +730,18 @@ spot node was reclaimed is rerun on ubuntu-24.04 — BREAK-IT `train-ack-down` /
   TRAIN_SHA's Go source and `deploy/k8s/`, and never backwards: a hub on a later or forked commit is left as `hub superseded`, an unreadable `/version` is red — #3319, BREAK-IT `train-hub-backwards`), `fleet-release-publish.sh TRAIN_SHA`,
   `fleet-stable.sh move TRAIN_SHA --train <run>` (gate 3 reads the run's jobs; the node image and the hub's ACR copy are
   NOT in the train: `next` dispatches `release-images.yml`, its own latest-wins, forward-only lane — BREAK-IT `train-image-holds-lane`) —
-  so the hub and stable never come from two commits; the doctor's `hub-image` row
+  so the hub and stable never come from two commits — precisely: the hub runs
+  stable's commit or an ANCESTOR of it whose hub source (`fleet-src-digest.py
+  --hub` once the hub takes the train's ccquota, else `--image`), `deploy/k8s/`
+  and site/docs/console are stable's (`fleet-train-hub.sh --same`, the one rule;
+  `fleet-hub-image.sh` reads it as `SAMESRC`, INFO). **The train builds the release's
+  ccquota itself** (`node dist`: `bin/fleet-node-dist.sh` beside the tests; the
+  publish uploads it `--dist`, the hub holds each binary to the commit, `check --dist`
+  before signing and gate 8 `move --dist` hold the manifest to those bytes), so with
+  `hub plan --node-dist` against a hub saying `dist_upload` a change to `agent/` alone
+  redeploys no hub — `hub/` or `shared/` still do, first (BREAK-IT
+  `node-only-change-skips-hub`, `release-ccquota-from-train`; an older hub or no
+  `--node-dist` ⇒ the image's dist, `# compat-1v`); the doctor's `hub-image` row
   WARNs 不同源 when a hand rollback splits them, BREAK-IT `train-hub-stable-split`;
   a red stage cancels the whole train at once, `bin/fleet-train-failfast.sh`, BREAK-IT
   `train-red-holds-lane`). **The train is the ONLY road that releases by itself**
@@ -1023,8 +1034,11 @@ spot node was reclaimed is rerun on ubuntu-24.04 — BREAK-IT `train-ack-down` /
   version`'s `src` line), the hub refuses a build whose commit's node source
   digests otherwise (422 `ccquota:`) and signs `ccquota_src` in — the whole
   tree's digest (`ImageSourceDigest`, `fleet-src-digest.py --image`) is what
-  `fleet-train-hub.sh` redeploys the hub on (BREAK-IT `module-split-digest`); `fleet-stable.sh move` refuses first (`ccquota:` —
-  redeploy the hub image), the node doctor's `ccquota` row FAILs on a mismatch
+  `fleet-train-hub.sh` redeploys the hub on (BREAK-IT `module-split-digest`); the
+  train's own build of it uploaded with the publish replaces the image's dist (each
+  binary held to the commit, `/v1/node/dist` follows the stable release) and then
+  the hub's own digest (`--hub`, no `agent/`) decides; `fleet-stable.sh move` refuses first (`ccquota:` —
+  the target's own release on the hub, else the hub image), the node doctor's `ccquota` row FAILs on a mismatch
   (BREAK-IT `release-ccquota-stale`). The pinned
   Claude Code is the hub's to fetch (npm, sha512 integrity), never a person's upload. `docs/dev/MANAGED-NODE.md` §7; BREAK-IT `node-update-half`,
   `credsep-stale-after-switch`.

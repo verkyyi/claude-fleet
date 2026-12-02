@@ -2,7 +2,7 @@
 # fleet-stable.sh show | move [<sha>] [--dry-run] [--precheck] [--allow-no-checks] [--force]
 #                 [--dir <checkout>] [--remote <name>] [--branch <trunk>]
 #                 [--repo <owner/name>] [--timeout <s>]
-#                 [--ignore-check <name>]... [--train <run id>]
+#                 [--ignore-check <name>]... [--train <run id>] [--dist <dir>]
 #   — the "stable" mark every install follows (issue #1118, EPIC #1117 C1).
 #
 # Merging to master used to be the same event as "this reaches all my machines"
@@ -86,6 +86,15 @@
 #               already carry every tokenledger/ commit the target has (tests and
 #               *.md aside), else REFUSED `ccquota:` listing them. No hub
 #               address, or a target with no Go source / no updater: said, passes.
+#               FIRST, though (BREAK-IT release-ccquota-from-train): the target's
+#               OWN release on the hub (/v1/fleet/release/<sha>, there once its
+#               publish landed — the train publishes before it moves) decides:
+#               its signed ccquota_src must be the target's node source, and with
+#               --dist <dir> (the train's own build, bin/fleet-node-dist.sh) its
+#               every ccquota-* must be exactly those bytes; else REFUSED
+#               `ccquota:`. Not published yet and the hub takes the train's build
+#               (/artifacts dist_upload: the publish holds it, 422 `ccquota:`):
+#               said, passes — the image's dist is no longer what ships.
 #            9. retired (issue #4904): the China real-user path probe left with
 #               its watcher; a `cn path` status on a commit gates nothing.
 #          There is ONE release line (issue #4671): refs/tags/stable-macos and
@@ -132,7 +141,7 @@ set -u
 
 BIN_DIR=$(cd "$(dirname "$0")" && pwd)
 dir="$(cd "$BIN_DIR/.." && pwd)"
-remote=origin branch=master repo="" timeout=15 dry=0 precheck=0 allow_nochecks=0 force=0 ignore_check="" train_run=""
+remote=origin branch=master repo="" timeout=15 dry=0 precheck=0 allow_nochecks=0 force=0 ignore_check="" train_run="" ndist=""
 cmd="" target=""
 TAG=stable
 US=$(printf '\037')   # joins the --ignore-check names (a name may hold spaces)
@@ -141,7 +150,7 @@ DERIVED_RE=${FLEET_STABLE_DERIVED_RE-'^(release-train(-next)?|stable-[a-z0-9-]+|
 die() { printf 'fleet-stable: %s\n' "$*" >&2; exit 2; }
 refuse() { printf 'fleet-stable: REFUSED — %s\n' "$*" >&2; exit 3; }
 
-[ "$#" -gt 0 ] || { sed -n '2,80p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+[ "$#" -gt 0 ] || { sed -n '2,89p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ "$#" -gt 0 ]; do
   case "$1" in
     show|move)         [ -z "$cmd" ] || die "one subcommand only"; cmd="$1" ;;
@@ -157,7 +166,8 @@ while [ "$#" -gt 0 ]; do
     --ignore-check)    shift; ignore_check="$ignore_check${1:-}$US" ;;   # repeats
     --train)           shift; train_run="${1:-}"
                        case "$train_run" in ''|*[!0-9]*) die "--train takes a workflow run id" ;; esac ;;
-    -h|--help)         sed -n '2,80p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --dist)            shift; ndist="${1:-}"; [ -d "$ndist" ] || die "--dist takes the train's ccquota directory" ;;
+    -h|--help)         sed -n '2,89p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*)                die "unknown flag $1" ;;
     *)                 [ "$cmd" = move ] && [ -z "$target" ] || die "unexpected argument $1"
                        target="$1" ;;
@@ -389,6 +399,35 @@ ccquota_gate() {   # ccquota_gate <old> <new>
   _hub=$(hub_url)
   [ -n "$_hub" ] || { printf 'ccquota: no hub address here — the hub image'"'"'s ccquota not checked against %s\n' "$(short "$2")"; return 0; }
   _tmp=$(mktemp "${TMPDIR:-/tmp}/fleet-stable-cq.XXXXXX") || die "mktemp failed"
+  # the target's own release, once published: what it carries is what ships
+  # (file:// — a test's hub — answers 000 on a read that worked, as for /artifacts below)
+  _code=$(curl -sS -m "$timeout" -o "$_tmp" -w '%{http_code}' "$_hub/v1/fleet/release/$2" 2>/dev/null) || _code=fail
+  if { [ "$_code" = 200 ] || [ "$_code" = 000 ]; } && _rel=$(python3 -c 'import hashlib, json, os, re, sys
+m = json.load(open(sys.argv[1])); want, dist = sys.argv[2], sys.argv[3]
+cq = {a.get("name"): (a.get("sha256"), a.get("size")) for a in m.get("artifacts") or [] if str(a.get("name", "")).startswith("ccquota-")}
+if not cq: print("none"); sys.exit(0)
+if m.get("ccquota_src") != want: print("src %s" % (m.get("ccquota_src") or "-")); sys.exit(0)
+if dist:
+    mine = {}
+    for n in os.listdir(dist):
+        if re.match(r"^ccquota-(darwin|linux)-(amd64|arm64)$", n):
+            b = open(os.path.join(dist, n), "rb").read(); mine[n] = (hashlib.sha256(b).hexdigest(), len(b))
+    if mine != cq:
+        print("bytes %s" % ",".join(sorted(n for n in set(mine) | set(cq) if mine.get(n) != cq.get(n)))); sys.exit(0)
+    print("train"); sys.exit(0)
+print("ok")' "$_tmp" "$_want" "$ndist" 2>/dev/null); then
+    rm -f "$_tmp"
+    case "$_rel" in
+      none)  printf 'ccquota: %s'"'"'s release on the hub carries no ccquota — nothing to check\n' "$(short "$2")"; return 0 ;;
+      ok)    printf 'ccquota: %s'"'"'s release on the hub carries its node source'"'"'s ccquota (%s)\n' "$(short "$2")" "$(printf '%.12s' "$_want")"; return 0 ;;
+      train) printf 'ccquota: %s'"'"'s release on the hub carries the train'"'"'s own build of its node source (%s)\n' "$(short "$2")" "$(printf '%.12s' "$_want")"; return 0 ;;
+      src\ *)   _why="$(short "$2")'s release on the hub was signed with ccquota_src $(printf '%.12s' "${_rel#src }"), its node source is $(printf '%.12s' "$_want")" ;;
+      bytes\ *) _why="$(short "$2")'s release on the hub carries ccquota that is not the train's build (${_rel#bytes })" ;;
+      *)     _why="$(short "$2")'s release on the hub could not be read" ;;
+    esac
+    if [ "$force" -eq 1 ]; then force_log "$1" "$2" ccquota "$_why" "the release's ccquota"; return 0; fi
+    refuse "ccquota: $_why — publish it again with the train's own build (fleet-release-publish.sh --dist), or --force to move anyway (logged)"
+  fi
   _code=$(curl -sS -m "$timeout" -o "$_tmp" -w '%{http_code}' "$_hub/v1/fleet/release/artifacts" 2>/dev/null); _rc=$?
   _have=""
   if [ "$_rc" -ne 0 ] || { [ "$_code" != 200 ] && [ "$_code" != 000 ]; } \
@@ -402,6 +441,7 @@ print(("%s" % (d.get("ccquota_src") or "-")) if cq else "none")' "$_tmp" 2>/dev/
   else
     _ver=$(curl -sS -m "$timeout" "$_hub/version" 2>/dev/null | python3 -c 'import json,sys
 print(json.load(sys.stdin).get("version") or "")' 2>/dev/null)
+    _up=$(python3 -c 'import json,sys; print("upload" if json.load(open(sys.argv[1])).get("dist_upload") is True else "")' "$_tmp" 2>/dev/null)
     rm -f "$_tmp"
     case "$_have" in
       none) printf 'ccquota: %s carries no ccquota binaries — nothing to check\n' "$_hub"; return 0 ;;
@@ -409,6 +449,13 @@ print(json.load(sys.stdin).get("version") or "")' 2>/dev/null)
     esac
     if [ "$_have" = "$_want" ]; then
       printf 'ccquota: the hub'"'"'s ccquota %sis %s'"'"'s node source (%s)\n' "${_ver:+$_ver }" "$(short "$2")" "$(printf '%.12s' "$_want")"; return 0
+    fi
+    if [ "$_up" = upload ]; then
+      # the target is not published yet (a hand move publishes after it), and this
+      # hub builds its release from the train's own ccquota, held to the target at
+      # the publish (422 ccquota:) — the image's dist is only the fallback
+      printf 'ccquota: %s is not on the hub yet; the hub takes the train'"'"'s own build (dist_upload) and holds it to %s at the publish — the image'"'"'s (%s) no longer ships\n' \
+        "$(short "$2")" "$(printf '%.12s' "$_want")" "$(printf '%.12s' "$_have")"; return 0
     fi
     _why="the hub's ccquota ${_ver:+$_ver }was built from Go source $(printf '%.12s' "$_have"), $(short "$2")'s node source (tokenledger/shared + agent) is $(printf '%.12s' "$_want") — the hub would refuse the release (or a machine would run new scripts on an old ccquota, #2928)"
   fi

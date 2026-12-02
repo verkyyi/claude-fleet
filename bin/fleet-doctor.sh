@@ -1152,7 +1152,9 @@ fi
 # image tag (cluster access to read). bin/fleet-hub-image.sh reads the hub's
 # public GET /version and compares it with refs/tags/stable: behind = WARN with
 # the count (the hub hands out an older client than installs follow), anything
-# else INFO with the sha. No hub URL configured prints nothing: the degenerate case.
+# else INFO with the sha — SAMESRC too: behind only by what the hub is not built
+# from (a node-only release, BREAK-IT node-only-change-skips-hub). No hub URL
+# configured prints nothing: the degenerate case.
 _hi="$(dirname "$0")/fleet-hub-image.sh"
 if [ -f "$_hi" ]; then
   _hi_dir="${FLEET_LIVE_DIR:-$HOME/.claude/fleet}"
@@ -1162,6 +1164,7 @@ if [ -f "$_hi" ]; then
   _hi_c=$(_hif commit); _hi_s=$(_hif stable); _hi_img=$(_hif image)
   case "$(_hif verdict)" in
     CURRENT)  info hub-image "入口镜像 $_hi_img (commit $_hi_c) — 与 stable 同一 commit" ;;
+    SAMESRC)  info hub-image "入口镜像 $_hi_img (commit $_hi_c) 落后 stable ($_hi_s) $(_hif behind) 个 commit，但入口自己的源、deploy/k8s、站点/文档/控制台都没变（fleet-train-hub.sh --same）— 同源，列车有意不重部署" ;;
     BEHIND)   warn hub-image "入口镜像 commit $_hi_c 落后 stable ($_hi_s) $(_hif behind) 个 commit — 入口发的客户端比各机 install 旧；按 stable 重新发布入口镜像" ;;
     AHEAD)    info hub-image "入口镜像 commit $_hi_c 比 stable ($_hi_s) 新 $(_hif ahead) 个 commit" ;;
     DIVERGED) warn hub-image "入口镜像 commit $_hi_c 与 stable ($_hi_s) 分叉 — 镜像独有 $(_hif ahead) 个、stable 独有 $(_hif behind) 个 commit" ;;

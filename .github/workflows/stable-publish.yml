@@ -39,6 +39,12 @@ jobs:
         with:
           ref: master
           fetch-depth: 0
+      # the release's ccquota, built from the commit (BREAK-IT
+      # node-only-change-skips-hub): a hub left on an older image takes it
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache-dependency-path: tokenledger/agent/go.sum
 
       - name: publish to the hub
         env:
@@ -51,7 +57,11 @@ jobs:
           fi
           case "$SHA" in *[!0-9a-f]*|'') echo "::error::not a commit sha: $SHA"; exit 1 ;; esac
           set +e
-          bash bin/fleet-release-publish.sh "$SHA" --dir . > pub.txt 2>&1
+          # the train's own ccquota build of SHA; a failed build ⇒ the hub image's, as before
+          NODE_DIST=''
+          if bash bin/fleet-node-dist.sh "$SHA" --dir . --out node-dist; then NODE_DIST=node-dist
+          else echo "::warning::could not build ${SHA:0:7}'s ccquota — publishing with the hub image's"; fi
+          bash bin/fleet-release-publish.sh "$SHA" --dir . ${NODE_DIST:+--dist "$NODE_DIST"} > pub.txt 2>&1
           rc=$?
           cat pub.txt
           {
