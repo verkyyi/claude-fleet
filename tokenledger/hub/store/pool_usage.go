@@ -106,7 +106,19 @@ func (s *Store) ensurePoolUsage() error {
 		return err
 	}
 	// Where it was served (task PNWW): every older row is the subscription pool.
-	return s.addColumn("pool_usage", "source", "TEXT NOT NULL DEFAULT 'subscription'")
+	if err := s.addColumn("pool_usage", "source", "TEXT NOT NULL DEFAULT 'subscription'"); err != nil {
+		return err
+	}
+	// A person's budget is summed from their rows of the last week on every
+	// pool request — twice: the credential proxy's resolve and its usage report
+	// (PersonUsageSince), and a trial member's limits since the trial began
+	// (PersonModelUsageSince). On (principal, at_unix) each sum fetched every
+	// row from the table — 69 billion rows in 33 days, ~24k a second
+	// (claude-fleet#5749). This index holds every column those sums and
+	// SvcUsageSince read, so they are answered from the index alone.
+	_, err := s.write.Exec(`CREATE INDEX IF NOT EXISTS pool_usage_principal_at_sums ON pool_usage(principal, at_unix,
+		provider, model, tenant, tokens_in, cache_write, cache_read, tokens_out, requests)`)
+	return err
 }
 
 // UsageSourceBedrock is a pool_usage row the Bedrock fallback served (task
