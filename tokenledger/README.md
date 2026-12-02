@@ -1285,7 +1285,12 @@ connected agent's key or OAuth, or the person's own sign-in): `sessions_list`
 `session_read` (its last turns, a step's output never included),
 `session_say`, `session_answer`, `session_stop`, `session_new` (1–8 at once,
 per-item answers), `task_list` / `task_get` and `wait` (a long poll on the
-hub's cached list, with a cursor; at most 3 per person). Each goes through the
+hub's cached list, with a cursor; at most 3 per person). The schedule tools —
+`schedules_list`, `schedule_get`, `schedule_create`, `schedule_update` (update ·
+pause · resume · delete, by revision) and `schedule_run_now` — are the console's
+定时任务 page over the same road (`scheduleRequest`, its limits and install).
+A sign-in that starts on a `CCQUOTA_PUBLIC_HOSTS` host (tokenman.io, where the
+WorkBuddy connector is listed) has that host as its OAuth issuer and resource. Each goes through the
 console's own road (`/v1/chat/say|answer|stop|open|view`, the one session
 list) inside the hub, as that person: only their own sessions, never the
 operator's door, and each write checked against the scope the agent was given.

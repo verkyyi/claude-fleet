@@ -46,7 +46,8 @@ import (
 
 // SessionTools are the tools CallSessionTool serves.
 var SessionTools = []string{"sessions_list", "session_get", "session_read", "session_say", "session_answer",
-	"session_stop", "session_new", "task_list", "task_get", "wait"}
+	"session_stop", "session_new", "task_list", "task_get", "wait",
+	"schedules_list", "schedule_get", "schedule_create", "schedule_update", "schedule_run_now"}
 
 // IsSessionTool is whether name is one of SessionTools.
 func IsSessionTool(name string) bool {
@@ -64,6 +65,8 @@ var sessionToolScope = map[string]string{
 	"task_list": "fleet:read", "task_get": "fleet:read", "wait": "fleet:read",
 	"session_say": "worker:message", "session_answer": "worker:answer",
 	"session_stop": "worker:stop", "session_new": "worker:start",
+	"schedules_list": "fleet:read", "schedule_get": "fleet:read",
+	"schedule_create": "worker:start", "schedule_update": "worker:start", "schedule_run_now": "worker:start",
 }
 
 // CallSessionTool runs one session tool for the caller of r.
@@ -109,6 +112,8 @@ func (s *Server) CallSessionTool(r *http.Request, name string, args map[string]a
 		return s.taskGetTool(p, args)
 	case "wait":
 		return s.waitTool(r, p, args)
+	case "schedules_list", "schedule_get", "schedule_create", "schedule_update", "schedule_run_now":
+		return s.callScheduleTool(r, p, name, args)
 	}
 	return nil, fault("INVALID_ARGUMENT", "Unknown session tool")
 }

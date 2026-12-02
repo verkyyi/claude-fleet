@@ -64,7 +64,18 @@ const (
 // oauthDefaultPermissions are what a client that asks for nothing recognisable gets offered.
 var oauthDefaultPermissions = []string{"read", "talk"}
 
-func (s *Server) oauthIssuer(r *http.Request) string { return s.nodeHubURL(r) }
+// oauthIssuer is the address an agent signs in at: the per-host public origin
+// when the request came in on one (CCQUOTA_PUBLIC_HOSTS — tokenman.io, the
+// address the WorkBuddy connector is listed under), else the hub's one
+// configured address. One request's whole sign-in (metadata, authorize,
+// consent page, token) stays on the host it started on, so a connector added
+// at claudefleet keeps claudefleet as its issuer and resource.
+func (s *Server) oauthIssuer(r *http.Request) string {
+	if o := s.publicHostURL(r); o != "" {
+		return o
+	}
+	return s.nodeHubURL(r)
+}
 
 func oauthCORS(w http.ResponseWriter, r *http.Request) bool {
 	h := w.Header()

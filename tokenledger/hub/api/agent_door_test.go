@@ -732,3 +732,19 @@ func TestOAuthClientBounds(t *testing.T) {
 		t.Fatal("40 registrations from one address were all taken")
 	}
 }
+
+// The WorkBuddy connector is listed at tokenman.io: a sign-in that starts on a
+// CCQUOTA_PUBLIC_HOSTS host names that host as issuer and resource all the way
+// through; one that starts on the configured address keeps it (connectors
+// already added at claudefleet are unchanged).
+func TestOAuthIssuerFollowsPublicHost(t *testing.T) {
+	s := &Server{FleetPublicURL: "https://hub.example.com", PublicHosts: map[string]string{"tokenman.io": "https://tokenman.io"}}
+	at := func(host string) *http.Request {
+		return httptest.NewRequest(http.MethodGet, "http://"+host+"/mcp", nil)
+	}
+	for host, want := range map[string]string{"tokenman.io": "https://tokenman.io", "hub.example.com": "https://hub.example.com", "other.example": "https://hub.example.com"} {
+		if got := s.oauthIssuer(at(host)); got != want {
+			t.Errorf("oauthIssuer(%s) = %q, want %q", host, got, want)
+		}
+	}
+}

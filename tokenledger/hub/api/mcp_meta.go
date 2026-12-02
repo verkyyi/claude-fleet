@@ -17,7 +17,7 @@ import (
 // MCPResourceMetadataURL is /mcp's RFC 9728 protected-resource metadata, the
 // same address the 401 challenge names (agentUnauthorized).
 func (s *Server) MCPResourceMetadataURL(r *http.Request) string {
-	return s.nodeHubURL(r) + protectedResourcePath + "/mcp"
+	return s.oauthIssuer(r) + protectedResourcePath + "/mcp"
 }
 
 // MCPToolScope is the one scope a tool needs: a session tool's

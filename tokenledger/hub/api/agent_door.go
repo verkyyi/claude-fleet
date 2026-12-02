@@ -213,7 +213,7 @@ func (s *Server) agentPathOK(r *http.Request) bool {
 func (s *Server) agentUnauthorized(w http.ResponseWriter, r *http.Request, invalid bool) {
 	v := `Bearer realm="ccquota"`
 	if s.agentDoorOn() {
-		v += `, resource_metadata="` + s.nodeHubURL(r) + protectedResourcePath + `/mcp"`
+		v += `, resource_metadata="` + s.oauthIssuer(r) + protectedResourcePath + `/mcp"`
 		if invalid {
 			v += `, error="invalid_token"`
 		}

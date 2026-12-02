@@ -136,5 +136,77 @@ func sessionToolSpecs() []toolSpec {
 				"timeout_s": map[string]any{"type": "integer", "minimum": 1, "maximum": 300},
 			}),
 		},
+		{
+			Name:  "schedules_list",
+			Title: "My scheduled tasks",
+			Description: "The caller's scheduled tasks — the console's 定时任务 page: each schedule {spec {id, revision, " +
+				"name, prompt, agent, cron | at, timezone, enabled, delivery {wechat, livepage}}, sync_state, observed (its " +
+				"last run as the machine reported it)}, plus used and limits (tasks · daily_slots · daily_starts · " +
+				"concurrent) and unread. A scheduled task runs in the cloud on the person's own Tokenman machine, so " +
+				"it keeps running when their computer is off." + scheduleCaveat,
+			InputSchema: obj(map[string]any{}),
+		},
+		{
+			Name:        "schedule_get",
+			Title:       "One scheduled task and its runs",
+			Description: "One scheduled task by id: its definition (with the revision schedule_update needs) and its recent runs, each with its state, its session and how its result was delivered (wechat · livepage)." + scheduleCaveat,
+			InputSchema: obj(map[string]any{"id": scheduleIDProp}, "id"),
+		},
+		{
+			Name:  "schedule_create",
+			Title: "Set up a scheduled task",
+			Description: "Set up a task that runs on a schedule in the cloud — every day at 08:00, every Monday, once at a " +
+				"time — on the person's own Tokenman machine, so it keeps running when their computer is off. Each run " +
+				"is a fresh Claude Code / Codex session given prompt as its first turn (up to an hour); its result " +
+				"reaches the person on WeChat (default) and, with delivery.livepage, as a private 活页 page. Give cron " +
+				"(five fields, minute hour day month weekday, at most hourly) OR at (HH:MM, once a day); timezone " +
+				"defaults to Asia/Shanghai. Write prompt as a complete instruction a new session can follow alone. " +
+				"Refused past the person's limits (schedules_list shows them). The same idempotency_key never creates " +
+				"twice. Needs worker:start." + scheduleCaveat,
+			InputSchema: obj(map[string]any{
+				"name":            map[string]any{"type": "string", "description": "A short name, 1–120 characters."},
+				"prompt":          map[string]any{"type": "string", "description": "What each run does, as its first turn (1–16000 characters)."},
+				"agent":           map[string]any{"type": "string", "enum": []string{"claude", "codex"}, "description": "Default: the hub's default agent."},
+				"cron":            map[string]any{"type": "string", "description": "e.g. \"0 8 * * *\" (08:00 every day), \"30 9 * * 1\" (Mondays 09:30)."},
+				"at":              map[string]any{"type": "string", "description": "HH:MM, once a day (instead of cron)."},
+				"timezone":        map[string]any{"type": "string", "description": "IANA name, default Asia/Shanghai."},
+				"delivery":        scheduleDeliveryProp,
+				"idempotency_key": idemProp}, "name", "prompt", "idempotency_key"),
+		},
+		{
+			Name:  "schedule_update",
+			Title: "Change, pause, resume or delete a scheduled task",
+			Description: "action update (with the fields to change), pause, resume or delete one scheduled task. revision " +
+				"is its current revision from schedule_get; an older one is refused (someone changed it since) — read " +
+				"again and retry. Needs worker:start." + scheduleCaveat,
+			InputSchema: obj(map[string]any{
+				"id":              scheduleIDProp,
+				"revision":        map[string]any{"type": "integer", "minimum": 1},
+				"action":          map[string]any{"type": "string", "enum": []string{"update", "pause", "resume", "delete"}},
+				"name":            map[string]any{"type": "string"},
+				"prompt":          map[string]any{"type": "string"},
+				"agent":           map[string]any{"type": "string", "enum": []string{"claude", "codex"}},
+				"cron":            map[string]any{"type": "string"},
+				"at":              map[string]any{"type": "string"},
+				"timezone":        map[string]any{"type": "string"},
+				"delivery":        scheduleDeliveryProp,
+				"idempotency_key": idemProp}, "id", "revision", "action", "idempotency_key"),
+		},
+		{
+			Name:  "schedule_run_now",
+			Title: "Run a scheduled task now",
+			Description: "Start one run of a scheduled task now, outside its schedule (counts toward the day's starts). " +
+				"Answers with the run; follow it with schedule_get or the session tools. Needs worker:start." + scheduleCaveat,
+			InputSchema: obj(map[string]any{"id": scheduleIDProp, "idempotency_key": idemProp}, "id", "idempotency_key"),
+		},
 	}
 }
+
+// scheduleCaveat rides every schedule tool.
+const scheduleCaveat = " Only ever the caller's own schedules, through the console's own road: the same limits, " +
+	"checks and install onto their machine."
+
+var scheduleIDProp = map[string]any{"type": "string", "description": "A schedule's id from schedules_list (schedule-…)."}
+
+var scheduleDeliveryProp = map[string]any{"type": "object", "description": "Where each run's result goes. Default on create: {wechat: true}.",
+	"properties": map[string]any{"wechat": map[string]any{"type": "boolean"}, "livepage": map[string]any{"type": "boolean"}}}
