@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/schedule"
 	"net/http"
 	"net/http/httptest"
@@ -390,5 +391,37 @@ func TestScheduleConversationProvenance(t *testing.T) {
 	board, err = h.srv.buildBoard("alice", nil, now)
 	if err != nil || len(board.Rows) != 1 || board.Rows[0].Title != "My chosen title" || board.Rows[0].RunID != run.ID {
 		t.Fatalf("closed/manual source: %+v %v", board, err)
+	}
+}
+
+// On a person's pod the machine program runs as the login, so (host, login)
+// has two links: a schedule goes to the login's own, the one that takes
+// schedules, and one already bound to the machine's moves there (2026-12-02).
+func TestScheduleBindsTheLoginsLinkNotTheMachines(t *testing.T) {
+	h := newFleetHarness(t)
+	now := time.Now()
+	for _, label := range []string{"machine", "login"} {
+		h.enroll(t, label)
+		if err := h.srv.Store.NodeConnected("ep_"+label, "u-pod", "fleetu24", "test", control.Proto, 5000, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.srv.nodes.put("ep_machine", &nodeConn{machineLink: true})
+	h.srv.nodes.put("ep_login", &nodeConn{canSchedule: true, canScheduleAgent: true})
+	if got := h.srv.scheduleEndpoint(context.Background(), "u-pod", "fleetu24"); got != "ep_login" {
+		t.Fatalf("scheduleEndpoint = %q; want the login's link", got)
+	}
+	row, e := h.srv.Store.SaveSchedule("alice", "create", "create", store.Schedule{Endpoint: "ep_machine", Hostname: "u-pod", Login: "fleetu24",
+		Spec: schedule.Spec{ID: "schedule-pod", Revision: 1, Name: "Brief", Prompt: "brief", At: "08:00", Timezone: "Asia/Shanghai", Enabled: true}}, 0, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	h.srv.installSchedule(context.Background(), row)
+	got, e := h.srv.Store.Schedule("alice", row.Spec.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if got.Endpoint != "ep_login" {
+		t.Fatalf("schedule stays on %q; want it moved to the login's link", got.Endpoint)
 	}
 }

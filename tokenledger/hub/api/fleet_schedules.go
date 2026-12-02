@@ -461,6 +461,30 @@ func (s *Server) scheduleSend(ctx context.Context, row store.Schedule, action, r
 	}
 	return operationView(op), nil
 }
+
+// scheduleCapable says whether endpoint's link (here or on a sibling replica)
+// says it takes schedules.
+func (s *Server) scheduleCapable(ctx context.Context, endpoint string) bool {
+	if c := s.nodes.get(endpoint); c != nil {
+		return c.canSchedule
+	}
+	peer, ok := s.peerOf(ctx, endpoint)
+	return ok && peer.HasCap(schedule.Capability)
+}
+
+// scheduleEndpoint is the link of (host, login) a schedule goes to: the one
+// that takes schedules — never the machine program's, which on a person's
+// pod runs as the same login — else "" (wait for it to come up).
+func (s *Server) scheduleEndpoint(ctx context.Context, host, login string) string {
+	nodes, _ := s.Store.Nodes()
+	for _, n := range nodes {
+		if n.Hostname == host && n.OSUser == login && s.scheduleCapable(ctx, n.EndpointID) {
+			return n.EndpointID
+		}
+	}
+	return ""
+}
+
 func (s *Server) installSchedule(ctx context.Context, row store.Schedule) {
 	if row.Endpoint == "" {
 		if !s.holdsLogin(row.Owner) {
@@ -475,13 +499,18 @@ func (s *Server) installSchedule(ctx context.Context, row store.Schedule) {
 		if e != nil || !ok {
 			return
 		}
-		nodes, _ := s.Store.Nodes()
-		for _, n := range nodes {
-			if n.Hostname == home.Machine.Hostname && n.OSUser == login {
-				if s.Store.BindSchedule(row, n.EndpointID, n.Hostname, login) == nil {
-					row.Endpoint, row.Hostname, row.Login = n.EndpointID, n.Hostname, login
-				}
-				break
+		if ep := s.scheduleEndpoint(ctx, home.Machine.Hostname, login); ep != "" {
+			if s.Store.BindSchedule(row, ep, home.Machine.Hostname, login) == nil {
+				row.Endpoint, row.Hostname, row.Login = ep, home.Machine.Hostname, login
+			}
+		}
+	} else if !s.scheduleCapable(ctx, row.Endpoint) {
+		// Bound to a link that cannot take a schedule — on a person's pod the
+		// machine program runs AS the login, so its roster row matched first
+		// (2026-12-02): move it to that login's own link when one can.
+		if ep := s.scheduleEndpoint(ctx, row.Hostname, row.Login); ep != "" && ep != row.Endpoint {
+			if s.Store.RebindSchedule(row, row.Endpoint, ep) == nil {
+				row.Endpoint = ep
 			}
 		}
 	}
