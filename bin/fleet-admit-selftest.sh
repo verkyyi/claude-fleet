@@ -41,6 +41,9 @@
 #      holder past the old 10 s (eight spawns queued on a slow runner) keeps it, a
 #      dead holder's or a silent one's is taken (FLEET_ADMIT_LOCK_*_TICKS shrink
 #      the waits here)
+#   M. a reservation confirmed (renamed <sess>.<pid>.<r> -> <sess>.ok.<r>, outside
+#      the lock) while another admission counts is still counted, once: a `find`
+#      on PATH lists the old name and renames it before the count reads it
 #   F/G pin the strict room arithmetic, so they run with FLEET_ADMIT_ROOM=hold.
 set -uo pipefail
 unset FLEET_ADMIT FLEET_ADMIT_MEM_FREE_PCT FLEET_ADMIT_PRESSURE FLEET_ADMIT_LOAD_PER_CORE \
@@ -416,6 +419,27 @@ w=$(lkt "$LK"); [ "${w:-99}" -le 2 ] || st_fail "L a DEAD holder's lock is taken
 mkdir "$LK"
 w=$(lkt "$LK"); [ "${w:-99}" -le 3 ] || st_fail "L a silent holder's lock (no pid) is taken after its wait (took ${w}s)"
 st_pass "L the admission lock: a live holder keeps it past 10 s, a dead or silent one's is taken"
+
+# ===== M: a reservation confirmed mid-count is still counted, once ==================
+MD="$WORK/m"; rm -rf "$MD"; mkdir -p "$MD/fb" "$MD/res"
+sleep 30 & MP=$!
+: > "$MD/res/testsess.$MP.77"
+REAL_FIND=$(command -v find)
+cat > "$MD/fb/find" <<FIND
+#!/bin/sh
+# the listing, then fleet_admit_confirm's rename lands before the count reads it
+"$REAL_FIND" "\$@"
+for f in "$MD"/res/*.$MP.*; do [ -e "\$f" ] && mv -f "\$f" "$MD/res/testsess.ok.77"; done
+exit 0
+FIND
+chmod +x "$MD/fb/find"
+mcount() { bash -c 'source "$1/fleet-lib.sh"; FLEET_ADMIT_RESERVE_DIR=$2; _FLEET_ADMIT_PRE_INFLIGHT=0; fleet_admit_reserved' _ "$BIN" "$MD/res"; }
+r=$(PATH="$MD/fb:$PATH" mcount)
+[ "$r" = 1 ] || st_fail "M a reservation renamed to .ok between the listing and the read must still count once (got '$r')"
+r=$(mcount)
+[ "$r" = 1 ] || st_fail "M the confirmed reservation counts once afterwards (got '$r')"
+kill "$MP" 2>/dev/null; wait "$MP" 2>/dev/null
+st_pass "M a reservation confirmed while another admission counts is still counted, once"
 
 printf '\nselftest OK: %s assertions passed (machine admission, issues #1090 #1831 #3472 #3479 #3487 #4077)\n' "$pass"
 exit 0

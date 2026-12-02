@@ -9119,9 +9119,28 @@ _fleet_admit_rows() {
   case "$ttl" in ''|*[!0-9]*) ttl=120 ;; esac
   me=${FLEET_ADMIT_OWNER:-$$}   # _fleet_admit_owner's, without its process
   now="${EPOCHSECONDS:-}"; [ -n "$now" ] || now=$(date +%s 2>/dev/null || echo 0)
+  local seen='
+' k
   while IFS= read -r f; do
-    [ -e "$f" ] || continue
-    m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null || echo 0)   # GNU first, as _fleet_fresh_markers
+    [ -n "$f" ] || continue
+    # fleet_admit_confirm renames <sess>.<owner>.<r> to <sess>.ok.<r> OUTSIDE the
+    # admission lock: a listing taken before the rename and read after it found the
+    # old name gone and counted nothing — one reservation short, and a concurrent
+    # burst admitted 4 into room for 3 (fleet-admit-selftest F). Follow it to its
+    # confirmed name; count each reservation once.
+    m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)   # GNU first, as _fleet_fresh_markers
+    if [ -z "$m" ] && [ ! -e "$f" ]; then
+      n=${f##*/}; o=${n%.*}; o=${o##*.}
+      [ "$o" != ok ] || continue
+      f="${f%/*}/${n%%."$o".*}.ok.${n##*.}"
+      m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null) || continue
+    fi
+    k=${f##*/}
+    case "$seen" in *"
+$k
+"*) continue ;; esac
+    seen="$seen$k
+"
     case "$m" in ''|*[!0-9]*) m=0;; esac
     [ "$m" -ge $((now - ttl)) ] || { rm -f "$f" 2>/dev/null; continue; }
     n=${f##*/}; o=${n%.*}; o=${o##*.}
