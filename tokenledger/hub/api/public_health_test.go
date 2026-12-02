@@ -62,9 +62,15 @@ func TestPublicHealthCacheCoalescingEditionAndFailures(t *testing.T) {
 	h := newFleetHarness(t)
 	h.srv.SiteHosts = map[string]string{"tokenman.io": SiteEditionSandbox}
 	hd := h.srv.Handler()
+	// The page asks for its language (?lang=); tokenman.io's page is English
+	// only when the reader chose it, so these ask for it the way that page would.
 	get := func(host string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		hd.ServeHTTP(w, httptest.NewRequest("GET", "https://"+host+PublicHealthPath, nil))
+		q := ""
+		if host == "tokenman.io" {
+			q = "?lang=en"
+		}
+		hd.ServeHTTP(w, httptest.NewRequest("GET", "https://"+host+PublicHealthPath+q, nil))
 		return w
 	}
 	first := get("claudefleet.example.com")
@@ -197,10 +203,8 @@ func TestPublicHealthStaysOnEditionHostWithPortal(t *testing.T) {
 				t.Fatalf("%s%s: %d %s", host, path, w.Code, w.Header().Get("Location"))
 			}
 			if path == PublicHealthPath {
+				// 中文 unless the page asks for English (?lang=en)
 				want := `"language":"zh"`
-				if host == "tokenman.example.com" {
-					want = `"language":"en"`
-				}
 				if !strings.Contains(w.Body.String(), want) {
 					t.Fatal(w.Body.String())
 				}
@@ -241,5 +245,59 @@ func TestRTTQuantile(t *testing.T) {
 	}
 	if rttQuantile(make([]int64, 6), 0.5, 0) != nil {
 		t.Fatal("no pings: want nil")
+	}
+}
+
+// tokenman.io's status page is 中文 first like the rest of the site
+// (2026-12-02): /zh/status and /en/status pick a language and remember it,
+// a first visit is told 中文 through cf_lang (the page's script reads it),
+// and that answer is never kept by a shared cache.
+func TestPublicStatusLanguage(t *testing.T) {
+	h := newFleetHarness(t)
+	h.srv.ConsoleFS = fstest.MapFS{"app/index.html": {Data: []byte("PUBLIC-STATUS-ENTRY")}}
+	h.srv.SiteHosts = map[string]string{"tokenman.io": SiteEditionSandbox}
+	hd := h.srv.Handler()
+	for _, tc := range []struct{ path, loc string }{{"/zh/status", "/status?lang=zh"}, {"/en/status", "/status?lang=en"}} {
+		w := httptest.NewRecorder()
+		hd.ServeHTTP(w, httptest.NewRequest("GET", "https://tokenman.io"+tc.path, nil))
+		if w.Code != http.StatusFound || w.Header().Get("Location") != tc.loc {
+			t.Fatalf("%s: %d %q", tc.path, w.Code, w.Header().Get("Location"))
+		}
+	}
+	cookie := func(w *httptest.ResponseRecorder) string {
+		for _, c := range w.Result().Cookies() {
+			if c.Name == langCookie {
+				return c.Value
+			}
+		}
+		return ""
+	}
+	r := httptest.NewRequest("GET", "https://tokenman.io/status", nil)
+	r.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	w := httptest.NewRecorder()
+	hd.ServeHTTP(w, r)
+	if w.Code != 200 || cookie(w) != "zh-CN" || !strings.Contains(w.Header().Get("Cache-Control"), "private") {
+		t.Fatalf("first visit: %d %q %q", w.Code, cookie(w), w.Header().Get("Cache-Control"))
+	}
+	w = httptest.NewRecorder()
+	hd.ServeHTTP(w, httptest.NewRequest("GET", "https://tokenman.io/status?lang=en", nil))
+	if cookie(w) != "en" {
+		t.Fatalf("?lang=en not remembered: %q", cookie(w))
+	}
+	// another hub keeps the browser's guess and leaves no cookie behind
+	r = httptest.NewRequest("GET", "https://claudefleet.example.com/status", nil)
+	r.Header.Set("Accept-Language", "en-US")
+	w = httptest.NewRecorder()
+	hd.ServeHTTP(w, r)
+	if w.Code != 200 || cookie(w) != "" {
+		t.Fatalf("other hub: %d %q", w.Code, cookie(w))
+	}
+	// the data: one body per ?lang=, 中文 without one
+	for q, want := range map[string]string{"": `"language":"zh"`, "?lang=zh": `"language":"zh"`, "?lang=en": `"language":"en"`} {
+		w = httptest.NewRecorder()
+		hd.ServeHTTP(w, httptest.NewRequest("GET", "https://tokenman.io"+PublicHealthPath+q, nil))
+		if !strings.Contains(w.Body.String(), want) {
+			t.Fatalf("%q: %s", q, w.Body.String())
+		}
 	}
 }

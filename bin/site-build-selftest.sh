@@ -583,7 +583,13 @@ for suffix in ('sandbox/index.html', 'sandbox/zh/index.html'):
     assert 'href="/apply"' in page and 'href="/app/try"' in page
     assert 'href="/?lang=' in page
     assert 'href="/app/try"' not in (root / 'apply/portal' / suffix).read_text()
-print('ok   portal: shared login, apply/trial and remembered language; trial-off omits trial')
+    # 中文 first on tokenman.io: English lives at /en/, / is x-default
+    assert '<link rel="alternate" hreflang="en" href="__ORIGIN__/en/">' in page, suffix
+    assert '<link rel="alternate" hreflang="zh-CN" href="__ORIGIN__/zh/">' in page, suffix
+    assert '<link rel="alternate" hreflang="x-default" href="__ORIGIN__/">' in page, suffix
+    want = '/en/' if suffix == 'sandbox/index.html' else '/zh/'
+    assert '<link rel="canonical" href="__ORIGIN__%s">' % want in page, suffix
+print('ok   portal: shared login, apply/trial and remembered language (en at /en/); trial-off omits trial')
 PYPORTAL
 mkdir -p "${T:?}/xsite" && cp -RL "$ROOT/site/." "${T:?}/xsite/"
 python3 - "$T/xsite/sandbox/strings.en.json" <<'PY'

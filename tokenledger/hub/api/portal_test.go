@@ -88,9 +88,12 @@ func TestPortalLanguageAndLinks(t *testing.T) {
 		"index.html":                   {Data: []byte("OLD ZH")},
 	}
 	for _, tc := range []struct{ path, accept, cookie, want string }{
-		{"/", "zh-CN,zh;q=0.9", "", "PORTAL ZH"}, {"/", "en-US,en;q=0.9", "", "PORTAL EN"},
+		// 中文 first (2026-12-02): an English browser still gets 中文 until it
+		// chooses English — by the switch (?lang=en, remembered) or at /en/.
+		{"/", "zh-CN,zh;q=0.9", "", "PORTAL ZH"}, {"/", "en-US,en;q=0.9", "", "PORTAL ZH"}, {"/", "", "", "PORTAL ZH"},
 		{"/", "zh", "en", "PORTAL EN"}, {"/?lang=zh", "en", "en", "PORTAL ZH"},
 		{"/?lang=en", "zh", "zh-CN", "PORTAL EN"}, {"/zh/", "en", "en", "PORTAL ZH"},
+		{"/en/", "zh", "zh-CN", "PORTAL EN"},
 	} {
 		r := httptest.NewRequest("GET", s.PortalURL+tc.path, nil)
 		r.Header.Set("Accept-Language", tc.accept)
