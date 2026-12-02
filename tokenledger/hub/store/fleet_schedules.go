@@ -177,6 +177,20 @@ func (s *Store) BindSchedule(r Schedule, endpoint, host, login string) error {
 	_, e := s.write.Exec(`UPDATE fleet_schedules SET endpoint=?,hostname=?,login=? WHERE id=? AND owner=? AND endpoint='' AND revision=?`, endpoint, host, login, r.Spec.ID, r.Owner, r.Spec.Revision)
 	return e
 }
+
+// RebindSchedule moves a schedule from one link of its (host, login) to
+// another — only from the link it is on now, never to another machine or login.
+func (s *Store) RebindSchedule(r Schedule, from, to string) error {
+	res, e := s.write.Exec(`UPDATE fleet_schedules SET endpoint=? WHERE id=? AND owner=? AND endpoint=? AND hostname=? AND login=? AND revision=?`,
+		to, r.Spec.ID, r.Owner, from, r.Hostname, r.Login, r.Spec.Revision)
+	if e != nil {
+		return e
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
 func (s *Store) ScheduleSynced(r Schedule, state, note, observed string) error {
 	if observed == "" {
 		observed = "{}"
