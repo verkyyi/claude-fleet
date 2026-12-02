@@ -92,7 +92,8 @@ func sessionToolSpecs() []toolSpec {
 		{
 			Name:  "session_new",
 			Title: "Start new sessions",
-			Description: "Start 1–8 new sessions, each with its first line as its first turn — the console's 新会话 " +
+			Description: "在云端新开 Agent 会话跑长任务，电脑关机也照跑（Start cloud agent sessions for long tasks）. " +
+				"Start 1–8 new sessions, each with its first line as its first turn — the console's 新会话 " +
 				"(POST /v1/chat/open): on the caller's home machine, with no repo. A repo or machine given is not " +
 				"used and the item's note says so (worker_start opens an issue in a repo). Returns per item {id, " +
 				"url, state opened | failed, error}; one item failing never fails the others. The same " +
@@ -139,7 +140,8 @@ func sessionToolSpecs() []toolSpec {
 		{
 			Name:  "schedules_list",
 			Title: "My scheduled tasks",
-			Description: "The caller's scheduled tasks — the console's 定时任务 page: each schedule {spec {id, revision, " +
+			Description: "我的云端定时任务列表与用量（My scheduled tasks and usage）. " +
+				"The caller's scheduled tasks — the console's 定时任务 page: each schedule {spec {id, revision, " +
 				"name, prompt, agent, cron | at, timezone, enabled, delivery {wechat, livepage}}, sync_state, observed (its " +
 				"last run as the machine reported it)}, plus used and limits (tasks · daily_slots · daily_starts · " +
 				"concurrent) and unread. A scheduled task runs in the cloud on the person's own Tokenman machine, so " +
@@ -155,7 +157,8 @@ func sessionToolSpecs() []toolSpec {
 		{
 			Name:  "schedule_create",
 			Title: "Set up a scheduled task",
-			Description: "Set up a task that runs on a schedule in the cloud — every day at 08:00, every Monday, once at a " +
+			Description: "云端定时任务：每天/每周定时自动跑，电脑关机也照跑，结果推送到微信（Cloud scheduled task, results to WeChat）. " +
+				"Set up a task that runs on a schedule in the cloud — every day at 08:00, every Monday, once at a " +
 				"time — on the person's own Tokenman machine, so it keeps running when their computer is off. Each run " +
 				"is a fresh Claude Code / Codex session given prompt as its first turn (up to an hour); its result " +
 				"reaches the person on WeChat (default) and, with delivery.livepage, as a private 活页 page. Give cron " +
