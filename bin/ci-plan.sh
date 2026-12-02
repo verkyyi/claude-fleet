@@ -320,10 +320,14 @@ go_narrow() {
 # minutes, so the job with its ~1½ minutes of setup, the -race compile and the
 # cache save ends inside four), 1..GO_SHARD_MAX (12), <default> with no row
 # (issue #4817; hub/store dealt too and the budget cut from 240, as the api parts
-# ran 7–10 minutes off a table a third short of what they took)
+# ran 7–10 minutes off a table a third short of what they took). The Postgres leg
+# (test-durations-pg.txt) gets GO_PG_SHARD_SECS, 120: its job also starts the
+# database container, and its per-test copy cost swings ~2x between runners.
 pkg_shards() {
+  local per=${GO_SHARD_SECS:-150}
+  case "$1" in *-pg.txt) per=${GO_PG_SHARD_SECS:-120} ;; esac
   bash "$bin/go-test-shard.sh" count --table "$root/tokenledger/$1" --pkg "$2" \
-    --per "${GO_SHARD_SECS:-150}" --max "${GO_SHARD_MAX:-12}" --default "$3" 2>/dev/null || echo "$3"
+    --per "$per" --max "${GO_SHARD_MAX:-12}" --default "$3" 2>/dev/null || echo "$3"
 }
 
 # dealt_parts <name> <n> → `"<name>-1", …, "<name>-<n>",` — every K of 1..n, as the

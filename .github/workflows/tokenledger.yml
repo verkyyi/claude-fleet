@@ -35,7 +35,7 @@ on:
       pg_parts:
         description: 'the Postgres matrix (go_pg_parts); [] = no Postgres leg'
         type: string
-        default: '["store-1", "store-2", "api-1", "api-2", "api-3", "api-4", "e2e"]'
+        default: '["store-1", "store-2", "store-3", "api-1", "api-2", "api-3", "api-4", "api-5", "e2e"]'
       build:
         description: 'which binaries cross-compile: hub, agent (go_build)'
         type: string
@@ -53,7 +53,7 @@ on:
       pg_api_shards:
         description: 'how many api-K parts the Postgres leg has (go_pg_api_shards — off test-durations-pg.txt)'
         type: string
-        default: '4'
+        default: '5'
       store_shards:
         description: 'how many store-K parts the -race leg has (go_store_shards)'
         type: string
@@ -61,7 +61,7 @@ on:
       pg_store_shards:
         description: 'how many store-K parts the Postgres leg has (go_pg_store_shards)'
         type: string
-        default: '2'
+        default: '3'
       pkgs_shared:
         description: 'import paths to test, or ./... (go_pkgs_shared)'
         type: string
@@ -349,7 +349,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.pg_parts || '["store-1", "store-2", "api-1", "api-2", "api-3", "api-4", "e2e"]') }}
+        part: ${{ fromJSON(inputs.pg_parts || '["store-1", "store-2", "store-3", "api-1", "api-2", "api-3", "api-4", "api-5", "e2e"]') }}
     services:
       postgres:
         image: mirror.gcr.io/library/postgres:16
@@ -360,8 +360,8 @@ jobs:
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 12
     env:
       CCQUOTA_DB_URL: postgres://postgres:ci-only@localhost:5432/postgres?sslmode=disable
-      API_SHARDS: ${{ inputs.pg_api_shards || '4' }}
-      STORE_SHARDS: ${{ inputs.pg_store_shards || '2' }}
+      API_SHARDS: ${{ inputs.pg_api_shards || '5' }}
+      STORE_SHARDS: ${{ inputs.pg_store_shards || '3' }}
       TABLE: test-durations-pg.txt
       PKGS_E2E: ${{ inputs.pkgs_e2e || './...' }}
     steps:

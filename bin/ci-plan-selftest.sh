@@ -25,7 +25,7 @@
 #      go.mod or an unknown tokenledger/ path runs both
 #   G  the dealt parts (issue #4817): a hub change hands tokenledger.yml api-1..N and
 #      store-1..M on each leg, N and M the plan's own counts off the cost tables
-#      (seconds ÷ 150, 1..12; no row ⇒ 3 api, 1 store) — a part short and that
+#      (seconds ÷ 150, Postgres ÷ 120, 1..12; no row ⇒ 3 api, 1 store) — a part short and that
 #      shard's tests run nowhere while 「CI 结论」 reads green
 #   E  `CI 结论`'s fold: selected must be success, unselected skipped, a failed plan
 #      or a cancelled check is red (the job's own python, run on fixtures)
@@ -138,7 +138,7 @@ import (\"testing\"; \"$P/agent/node\"; \"$P/hub/api\")
 func TestE(t *testing.T) { _ = node.N; _ = api.X }"
 gof tokenledger/go.work 'go 1.21'
 # the cost tables: hub/api 1000s ⇒ 7 parts (÷ 150), hub/store 400s ⇒ 3 on the -race
-# leg; on Postgres hub/api 500s ⇒ 4 and no hub/store row ⇒ 1
+# leg; on Postgres (÷ 120) hub/api 500s ⇒ 5 and no hub/store row ⇒ 1
 printf '600\thub/api.TestX\n400\thub/api.TestY\n400\thub/store.TestS\n' > "$G/tokenledger/test-durations.txt"
 printf '500\thub/api.TestX\n' > "$G/tokenledger/test-durations-pg.txt"
 gof tokenledger/README.md 'readme'
@@ -242,7 +242,7 @@ fi
 if leg G; then
   change tokenledger/hub/store/store.go
   gn() { (cd "$G" && bash bin/ci-plan.sh go "$BASE" --no-pkgs 2>/dev/null) | sed -n "s/^$1=//p"; }
-  eq "G the counts off the tables (api 7, store 3; Postgres api 4, store 1)" "7 3 4 1" \
+  eq "G the counts off the tables (api 7, store 3; Postgres api 5, store 1)" "7 3 5 1" \
     "$(gn go_api_shards) $(gn go_store_shards) $(gn go_pg_api_shards) $(gn go_pg_store_shards)"
   # every K of 1..N, once, for each dealt package on each leg
   want() { local i=1 o=''; while [ "$i" -le "$2" ]; do o="$o $1-$i"; i=$((i + 1)); done; printf '%s' "${o# }"; }
