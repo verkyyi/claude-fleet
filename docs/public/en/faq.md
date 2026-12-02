@@ -4,9 +4,32 @@ Questions are written on this page only. The FAQ on the website's front page, th
 
 ## The basics
 
-### Why do I need to apply?
+### How do I start? Do I need to apply?
 <!-- faq: site -->
-tokenman is in limited access for now: every account stands for a real machine and real quota, so we open it in batches, as many people as we can look after. To use it, apply: tell us what you want it for, and we usually answer within a working day — on your WeChat if you signed in with WeChat. An application keeps only how you signed in, what you wrote on the form and the decision.
+Not from WorkBuddy: add the connector "Tokenman 云端定时任务", sign in by scanning with WeChat and press Allow; the first time opens a 7-day trial (1 million tokens) by itself, and from then on one sentence in WorkBuddy sets up a scheduled task. Hosted teams and self-hosting still go by application or by installing it, see below.
+
+### What does Tokenman do now?
+It runs tasks for you in the cloud on a schedule: every day, every week or every hour (at most hourly). Each run opens a fresh Claude or Codex session that follows your instruction (up to an hour per run) and keeps going with your computer off; the result goes to your WeChat by default, and can also be kept as a private LivePage page. From WorkBuddy you can have it list, change, pause, resume or delete tasks, or run one right now.
+
+## Plans and tokens
+
+### How is it charged?
+By tokens (input + output + cache writes, added up). The trial is 7 days with 1 million tokens; the basic plan is ¥49 a month with 4 million tokens a month; yearly is ¥470, 4 million a month for 12 months; an add-on is ¥29 for 2 million tokens, valid for 3 months, and needs a running plan.
+
+### Where do I buy, and how do I pay?
+Open [tokenman.io/app/me/plan](https://tokenman.io/app/me/plan) ("Me · Plan"), pick one and pay by scanning with WeChat Pay; the page updates once paid and the tokens are in at once. It also shows what is left, when the plan ends and your orders.
+
+### What happens when the tokens run out? Am I charged by itself?
+Never. When the tokens run out or the plan ends, scheduled tasks pause and stay as they are; after an add-on, a renewal or the next month's tokens, a paused task resumes on its next run — nothing to recreate. The service account tells you at 80% used, when they run out and 3 days before the plan ends.
+
+### Do unused tokens expire?
+Unused monthly tokens carry over while the plan keeps being renewed; an add-on's tokens last its 3 months.
+
+### How many scheduled tasks can I have?
+There are per-person limits: by default at most 10 scheduled tasks, 24 run slots and 30 starts a day, 1 running at a time; past them you get "schedule limit reached". Ask WorkBuddy to "list my scheduled tasks" to see your usage and limits.
+
+### Invoices and refunds?
+Handled by hand for now: leave a message on the service account 「二四 活页」 with the order number (in the orders list under "Me · Plan").
 
 ### How is it different from installing Claude Code myself?
 <!-- faq: site -->

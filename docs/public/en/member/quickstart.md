@@ -1,5 +1,16 @@
 # Member · Quickstart
 
+## Start from WorkBuddy (nothing to install)
+
+To use cloud scheduled tasks from WorkBuddy only, four steps — no software, no terminal:
+
+1. WorkBuddy → connectors → "Tokenman 云端定时任务" → add (custom connector address `https://tokenman.io/mcp`).
+2. Scan the sign-in page with WeChat, then press Allow. A first WeChat sign-in opens a 7-day trial (1 million tokens).
+3. Say in WorkBuddy: "every day at 8:00, make me a brief on X and send it to my WeChat". It sets up the task and tells you when it runs next; to see it now, say "run it once now".
+4. Follow and pin the service account 「二四 活页」; each result arrives there.
+
+Plans and tokens after the trial: "Plans and tokens" in the [FAQ](../faq.md). The steps below are for members **who got an invite and open sessions in a terminal**.
+
 Goal: from the invite your admin sent to your own first session, in about 5 minutes. You need a Mac or Linux computer and its terminal (on a Mac, iTerm2 is recommended).
 
 ## 1. Install

@@ -61,7 +61,7 @@ Mac 上推荐用 iTerm2，⌘P 打开总面板；别的终端和手机用 `F12` 
 claude mcp add --transport http tokenman https://hub.example.com/mcp   # Claude Code；之后 /mcp → 登录
 ```
 
-- WorkBuddy：在连接器里搜「Tokenman」添加，或者添加自定义连接器 `https://tokenman.io/mcp` → 登录。
+- WorkBuddy：在连接器里找到「Tokenman 云端定时任务」添加，或者添加自定义连接器 `https://tokenman.io/mcp` → 微信扫码登录 → 点「允许」。第一次用微信登录自动开通 7 天试用。
 - claude.ai、Claude 桌面版或手机版：设置 → Connectors → 添加自定义连接器 → `https://hub.example.com/mcp` → 登录。
 - Gemini CLI，写在 `~/.gemini/settings.json`：`"mcpServers": {"tokenman": {"httpUrl": "https://hub.example.com/mcp", "oauth": {"enabled": true}}}`。
 
