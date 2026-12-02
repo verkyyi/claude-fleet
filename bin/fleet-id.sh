@@ -294,8 +294,8 @@ print("refused\t-\t" + p.get("reason", "Native history is not verified; nothing 
   reopen_transcript_ok() {
     local r_agent=$p_agent r_cwd=$p_wt r_home=${FLEET_CODEX_HOME:-}
     [ "$r_agent" = - ] && r_agent=${FLEET_AGENT:-}
-    [ "$p_repo" = - ] && r_cwd=$(fleet_norepo_cwd "$p_native")
     [ "$p_home" = - ] || r_home=$p_home
+    [ "$p_repo" = - ] && r_cwd=$(fleet_norepo_cwd "$p_native" "$r_home")
     [ "$r_cwd" = - ] && return 0
     FLEET_CODEX_HOME=$r_home fleet_resume_transcript_exists "$r_agent" "$r_cwd" "$p_native" && return 0
     printf 'fleet-id: %s has no %s transcript %s where it ran — nothing to resume\n' \
