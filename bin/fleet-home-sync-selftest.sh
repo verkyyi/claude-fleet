@@ -15,6 +15,8 @@
 #   G  the ignored files stay per machine (REPOS.md, .claude/settings.local.json,
 #      scratch/); a tick inside FLEET_HOME_SYNC_SECS does nothing; FLEET_HOME_SYNC=0
 #      turns it off; no ~/home: nothing
+#   H  Playwright MCP's .playwright-mcp/ is never synced; one already synced before
+#      it was ignored leaves the synced tree on the next sync and stays on disk here
 #
 # Hermetic: temp HOMEs, a temp hub directory; no network, no tmux.
 set -uo pipefail
@@ -134,5 +136,31 @@ st_has "an elapsed interval syncs" "$out" 'sent version'
 mkdir -p "$WORK/none"
 out=$(machine none python3 "$BIN/fleet-home-sync.py" tick 2>&1); rc=$?
 st_eq "no ~/home: nothing" "0|" "$rc|$out"
+
+# --- H ---------------------------------------------------------------------------
+ST_LEG=H
+mkdir -p "$WORK/alpha/home/.playwright-mcp"
+printf 'log\n' > "$WORK/alpha/home/.playwright-mcp/console-1.log"
+sync alpha >/dev/null 2>&1
+st_eq ".playwright-mcp/ is not synced" '' "$(git -C "$WORK/alpha/home" ls-files -- .playwright-mcp)"
+# a home base that synced it before the pattern was ignored: the script as it was
+# then (no .playwright-mcp/ in IGNORE) sends it, and beta takes it
+OLD="$WORK/old-home-sync.py"
+python3 - "$BIN/fleet-home-sync.py" "$OLD" <<'PY'
+import sys; s = open(sys.argv[1]).read()
+open(sys.argv[2], 'w').write(s.replace(", '.playwright-mcp/']", "]").replace('    untrack_ignored()\n', ''))
+PY
+sed -i.bak '/^\.playwright-mcp\/$/d' "$WORK/alpha/home/.gitignore"; rm -f "$WORK/alpha/home/.gitignore.bak"
+machine alpha python3 "$OLD" sync >/dev/null 2>&1
+sync beta >/dev/null 2>&1
+st_eq "(setup) the old script synced it" '.playwright-mcp/console-1.log' "$(git -C "$WORK/beta/home" ls-files -- .playwright-mcp)"
+out=$(sync alpha 2>&1)
+st_eq "an already-synced ignored file leaves the tree" '' "$(git -C "$WORK/alpha/home" ls-files -- .playwright-mcp)"
+st_eq "and stays on disk" 'log' "$(cat "$WORK/alpha/home/.playwright-mcp/console-1.log" 2>&1)"
+st_eq "alpha's tree is clean" '' "$(git -C "$WORK/alpha/home" status --porcelain)"
+sync beta >/dev/null 2>&1
+st_eq "the hub's tree no longer has it" '' "$(git -C "$WORK/beta/home" ls-tree -r --name-only HEAD -- .playwright-mcp)"
+out=$(sync alpha 2>&1)
+st_hasnt "nothing tracked to drop: no-op" "$out" 'committed'
 
 st_done

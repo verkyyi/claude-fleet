@@ -5,7 +5,9 @@ Each machine keeps ~/home (bin/fleet-home-base.sh) as a git repository; the hub 
 one git bundle of it per person (/v1/node/home-base). A sync:
 
   1. commits what changed here — every file but the ignored ones (scratch/, the
-     per-machine REPOS.md and .claude/settings.local.json). A file whose new lines look
+     per-machine REPOS.md and .claude/settings.local.json, Playwright MCP's
+     .playwright-mcp/ logs and snapshots). A file already synced that is now ignored
+     leaves the synced tree, and stays on disk. A file whose new lines look
      like a secret (a token, a private key, a password value) is left uncommitted and
      named: it never reaches the hub;
   2. fetches the hub's bundle when its version moved, and merges it. memory/MEMORY.md
@@ -45,7 +47,7 @@ sys.path.insert(0, str(BIN))
 HB = Path.home() / 'home'
 TEMPLATE_MSG = 'fleet: home base'
 IGNORE = ['scratch/', 'REPOS.md', '.claude/settings.local.json', '.DS_Store', '*.tmp', '.REPOS.md.tmp.*',
-          '*.from-*.tmp']
+          '*.from-*.tmp', '.playwright-mcp/']
 ATTRS = ['memory/MEMORY.md merge=union']
 MAX_TRIES = 3
 SECRET_RES = [re.compile(p) for p in (
@@ -149,7 +151,17 @@ def secret_hits():
     return hits
 
 
+def untrack_ignored():
+    """Files committed before a pattern joined IGNORE leave the synced tree (the
+    next commit removes them; the files here stay on disk). Nothing matches: no-op."""
+    paths = git('ls-files', '-z', '-c', '-i', '--exclude-standard', check=False).stdout
+    if paths.strip('\0'):
+        git('--literal-pathspecs', 'rm', '-r', '-q', '--cached', '--ignore-unmatch',
+            '--pathspec-from-file=-', '--pathspec-file-nul', input=paths, check=False)
+
+
 def commit_local():
+    untrack_ignored()
     git('add', '-A')
     held = secret_hits()
     for path in held:
