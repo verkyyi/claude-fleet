@@ -36,7 +36,8 @@ deploy/aws/cloudfront/
 |---|---|---|
 | browsers, MCP clients, fleet nodes, the credential proxy outside the cluster (`/v1/proxy/`) | `tokenman.io`, `www.tokenman.io`, `core.tokenman.io` (Route 53: the default set of the geo records, and `core`'s plain A) | **yes** — these are the bytes |
 | mainland China | `tokenman.io` / `www` geo record **CN** → Aliyun GA (`8.212.8.11`, `8.212.12.97`), TCP + PROXY protocol to the EIP (`PROXY_PROTOCOL_IPS`) | no — GA dials the Elastic IP; it keeps working unchanged |
-| the Shenzhen ingress (`claudefleet.24haowan.com`, `ccquota.24haowan.com`, previews) | HTTP proxy from `47.106.171.142` with `X-Forwarded-Host` (`EDGE_TRUSTED_IPS`) | **must not** — see «Before the switch» |
+| the Shenzhen ingress (`claudefleet.24haowan.com`, `ccquota.24haowan.com`, `*.preview.24gmweb.com`) | ACK `new-deploy` Ingresses `fleet-edge-hub` / `fleet-edge-preview` → Service `fleet-core-aws` (ExternalName **`edge-origin.tokenman.io`** = the GA addresses), Host/SNI `core.tokenman.io`; the GA's endpoint groups name the EIP by IP (PROXY protocol on); traefik keeps its `X-Forwarded-Host` because the PROXY header names `47.106.171.142` (`EDGE_TRUSTED_IPS`) | no — it never resolves `core.tokenman.io`; nothing to change |
+| the ACK clusters' own pods (`ack-sz-cn`: credproxy, the provisioner's template) | `https://core.tokenman.io` — `core` has no CN geo record | **yes** — mainland → CloudFront (no mainland edges; HK and nearby). Soak from there first (below) |
 | `fleet connect` / the door (`fleet-door-aws`, servicelb on 22022) | `CCQUOTA_FLEET_NODE_ROUTES=entry=44.242.37.244:22022` — the IP, not a name | no — the DNS switch does not touch it |
 | people's pods on the box | `https://core.tokenman.io` (the provisioner's template, `FLEET_HUB_URL`) | yes (today they leave by the EIP and come back in; after, by CloudFront) |
 | SSM, the release train | the SSM agent dials out; nothing comes in | no |
@@ -137,13 +138,13 @@ deploy/aws/cloudfront/hub-edge.sh probe https://core.tokenman.io "$(dig +short d
 
 ## Before the switch
 
-1. **The Shenzhen ingress dials the origin, not CloudFront.** Its
-   `X-Forwarded-Host` is honoured only from `47.106.171.142` (traefik
-   `forwardedHeaders.trustedIPs`); through CloudFront the peer would be an
-   edge and `claudefleet.24haowan.com` would land on the hub as plain
-   `core.tokenman.io`. Point its upstream at `origin.tokenman.io` (or the EIP
-   with `Host: core.tokenman.io`) in the ACK deploy repo, and verify
-   (`curl -sI https://claudefleet.24haowan.com/`, the hub log's host) before step 4.
+1. **Mainland callers of `core.tokenman.io`.** The Shenzhen ingress is not one
+   (it dials `edge-origin.tokenman.io`, the GA, which names the EIP by IP —
+   checked 2026-12-02: `aliyun ga ListEndpointGroups` → `44.242.37.244`, `Ip`).
+   But anything in mainland that uses `core.tokenman.io` directly (the
+   `ack-sz-cn` credproxy and template) moves to CloudFront with the switch.
+   Try one of them against `cdn.tokenman.io` first, or give `core` a CN geo
+   record on the GA (as `tokenman.io` / `www` have) in the same change.
 2. **The hub reads the viewer.** Release a hub with this change, put
    `CCQUOTA_CDN_EDGE_SECRET=$(aws ssm get-parameter --name /fleet-core/cdn-edge-secret --with-decryption …)`
    in `/etc/fleet-core/secrets/site.env`, `bootstrap.sh apply`, roll the hub.
