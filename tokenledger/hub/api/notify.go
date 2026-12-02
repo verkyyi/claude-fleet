@@ -565,7 +565,16 @@ func (s *Server) noticeMsg(n store.Notice) (noticeMsg, bool, error) {
 		if row.Spec.Deleted || !row.Spec.Delivery.WeChat {
 			return noticeMsg{}, false, nil
 		}
-		body := row.Spec.Name + " · " + run.State + "\n" + clipText(run.Summary, 180)
+		state := run.State
+		if !en {
+			switch state {
+			case "succeeded":
+				state = "已完成"
+			case "failed":
+				state = "运行失败"
+			}
+		}
+		body := row.Spec.Name + " · " + state + "\n" + clipText(run.Summary, 180)
 		if run.Error != "" {
 			body = row.Spec.Name + " · 运行失败\n" + clipText(run.Error, 180)
 		}
