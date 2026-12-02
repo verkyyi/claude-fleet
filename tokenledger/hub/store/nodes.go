@@ -50,6 +50,7 @@ type Node struct {
 // (claude-fleet#1412), the credential vault (claude-fleet#1415), the issue
 // leases (claude-fleet#1422) and the relay audit (claude-fleet#1413). Idempotent.
 func (s *Store) EnsureNodes() error {
+	defer s.settingsChanged()
 	existing, err := hasColumn(s.write, "fleet_settings", "key")
 	if err != nil {
 		return err

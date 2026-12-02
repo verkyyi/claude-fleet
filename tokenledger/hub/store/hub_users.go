@@ -209,6 +209,7 @@ func (s *Store) UpsertHubUser(u HubUser) error { return s.upsertHubUser(u, false
 func (s *Store) AdmitHubUser(u HubUser) error { return s.upsertHubUser(u, true) }
 
 func (s *Store) upsertHubUser(u HubUser, admit bool) error {
+	defer s.settingsChanged()
 	defer s.identityChanged()
 	if u.PrincipalID == "" && u.GitHubID > 0 {
 		u.PrincipalID = GitHubPrincipalPrefix + strconv.FormatInt(u.GitHubID, 10)

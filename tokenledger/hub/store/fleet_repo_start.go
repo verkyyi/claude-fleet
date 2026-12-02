@@ -195,6 +195,7 @@ func stopRepoNativeTx(tx *sql.Tx, owner, endpoint string, proof *RepoNativeIdent
 }
 
 func (s *Store) RepoLocalStart(repo, owner, endpoint, key, action, worker string, native *RepoNativeIdentity, now time.Time) (RepoLocalStart, error) {
+	defer s.settingsChanged()
 	repo = NormRepo(repo)
 	if repo == "" || owner == "" || endpoint == "" || key == "" {
 		return RepoLocalStart{}, ErrTaskInvalid

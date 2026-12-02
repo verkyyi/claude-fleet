@@ -594,9 +594,9 @@ func (s *Store) addColumn(table, col, spec string) error {
 	return nil
 }
 
-// FleetSettings returns the hub's fleet settings (claude-fleet#1410), key →
-// value. Only keys someone set are here; defaults live with their readers.
-func (s *Store) FleetSettings() (map[string]string, error) {
+// readFleetSettings reads every fleet setting from the database;
+// FleetSettings serves it through the in-process cache.
+func (s *Store) readFleetSettings() (map[string]string, error) {
 	rows, err := s.read.Query(`SELECT key, value FROM fleet_settings`)
 	if err != nil {
 		return nil, err
@@ -617,6 +617,7 @@ func (s *Store) FleetSettings() (map[string]string, error) {
 // default applies again.
 func (s *Store) SetFleetSetting(key, value string, at time.Time) error {
 	defer s.identityChanged()
+	defer s.settingsChanged()
 	if value == "" {
 		_, err := s.write.Exec(`DELETE FROM fleet_settings WHERE key = ?`, key)
 		return err
