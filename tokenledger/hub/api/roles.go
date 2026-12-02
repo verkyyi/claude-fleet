@@ -63,6 +63,7 @@ var routeAccess = map[string]string{
 	// workbench handing over a 试用二维码 scan (MRGB): its own gate, the internal token
 	WxTrialScanPath:     accessPublic,
 	"/auth/email/start": accessPublic, "/auth/email/link": accessPublic, "/auth/email/code": accessPublic,
+	ReviewLoginPath:   accessPublic,
 	ConsoleTicketPath: accessPublic, ConsoleTicketNodePath: accessSelf,
 	// The applicant note (ccq_applicant) is its own credential, read only
 	// here (claude-fleet#4051).

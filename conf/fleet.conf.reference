@@ -2726,6 +2726,9 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # Sign-in (at least one way; a half-set pair refuses to start):
 #   CCQUOTA_GITHUB_CLIENT_ID / CCQUOTA_GITHUB_CLIENT_SECRET   GitHub OAuth app · 成对 · SECRET 密钥
 #   CCQUOTA_SMTP_URL / CCQUOTA_SMTP_FROM   e-mail code sign-in · URL 密钥 (carries the password)
+#   CCQUOTA_REVIEW_LOGIN_EMAIL / CCQUOTA_REVIEW_LOGIN_PASSWORD_HASH   the ONE platform review account
+#                                 (marketplace reviewers who cannot scan WeChat; /auth/review) · 成对 (half set = off)
+#                                 · the email must be a listed person's way in · HASH is bcrypt, 密钥
 #   CCQUOTA_WECHAT_WEB_APPID / CCQUOTA_WECHAT_WEB_SECRET      WeChat scan (website app) · 成对 · SECRET 密钥
 #   CCQUOTA_WECHAT_MP_APPID / CCQUOTA_WECHAT_MP_SECRET        WeChat in-app (service account) · 成对 · SECRET 密钥
 #   CCQUOTA_WX_INTERNAL_URL / CCQUOTA_WX_INTERNAL_TOKEN       follow the company service account to sign in,

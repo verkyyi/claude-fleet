@@ -83,6 +83,9 @@ type Server struct {
 	// there is no sign-in at all, as before.
 	WeChat *WeChatAuth
 	Email  *EmailAuth
+	// ReviewLogin is the platform reviewers' account (CCQUOTA_REVIEW_LOGIN_*,
+	// review_login.go). Nil means /auth/review answers 404.
+	ReviewLogin *ReviewLogin
 	// WxGW is the company service account's road through workbench
 	// (claude-fleet#4054, CCQUOTA_WX_INTERNAL_URL / _TOKEN): sign in by
 	// following it. Nil means /signin is what it was.
@@ -682,6 +685,7 @@ func (s *Server) routes() *routeMux {
 	mux.HandleFunc("/auth/email/start", s.handleEmailStart)
 	mux.HandleFunc("/auth/email/link", s.handleEmailLink)
 	mux.HandleFunc("/auth/email/code", s.handleEmailCode)
+	mux.HandleFunc(ReviewLoginPath, s.handleReviewLogin)
 	// A read-only console ticket's link (task T844): 404 when off.
 	mux.HandleFunc(ConsoleTicketPath, s.handleConsoleTicket)
 	// 申请 (claude-fleet#4051): a person the list does not name asks to be

@@ -84,6 +84,7 @@ type HubFacts struct {
 	// WeChat / Email: the ways in that need no GitHub (claude-fleet#3604).
 	WeChat bool `json:"wechat"`
 	Email  bool `json:"email"`
+	Review bool `json:"review"`
 	// ViewerAuth is "token" or "off (--no-auth)". The token itself never
 	// appears, here or anywhere else this package writes.
 	ViewerAuth  string         `json:"viewer_auth"`
@@ -142,6 +143,7 @@ func (s *Server) hubFacts() HubFacts {
 		f.GitHub, f.GitHubAdmins = true, len(s.GitHub.Admins)
 	}
 	f.WeChat, f.Email = s.WeChat.ready(), s.Email.ready()
+	f.Review = s.ReviewLogin.ready()
 	// Best-effort. A hub whose database hiccups should still be able to tell a
 	// reader where the doors are; a zero count is reported as what it is by
 	// the note beside it, never dressed up as "none".
@@ -229,6 +231,16 @@ func (s *Server) doors(f HubFacts) []Door {
 				"unknown address is answered the same and mailed nothing.",
 			State: pick(f.Email, "open", "off"),
 			Note:  pick(f.Email, "Here: wired up.", "Here: NOT configured (CCQUOTA_SMTP_URL), so /auth/email/* answers 404."),
+		},
+		{
+			ID: "review", Name: "Platform review account", Via: "http",
+			Where:      []string{ReviewLoginPath},
+			Credential: "the ONE review account's address and password (bcrypt hash in the deploy)",
+			Can: "Let a marketplace's reviewers (who cannot scan our WeChat code) sign in as the one listed " +
+				"person the deploy names, as a mail sign-in would. Ten wrong tries in 15 minutes lock the form; " +
+				"every try is a hub_audit row.",
+			State: pick(f.Review, "open", "off"),
+			Note:  pick(f.Review, "Here: wired up.", "Here: NOT configured (CCQUOTA_REVIEW_LOGIN_*), so /auth/review answers 404."),
 		},
 		{
 			ID: "ticket", Name: "Read-only console ticket", Via: "http",
