@@ -264,8 +264,13 @@ type Pricing = pricing.Table
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(v); err != nil {
+	body, err := encodeJSON(v)
+	if err != nil {
+		w.WriteHeader(status)
+		log.Printf("write response: %v", err)
+		return
+	}
+	if err := writeJSONBody(w, status, body); err != nil {
 		log.Printf("write response: %v", err)
 	}
 }

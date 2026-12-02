@@ -1300,7 +1300,7 @@ func stripToken(r *http.Request) string {
 func (s *Server) logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK, gzipOK: acceptsGzip(r)}
 		// The gate fills this in if it grants by identity; the pointer is
 		// how a value set downstream reaches this outer layer.
 		var viewer string
@@ -1316,6 +1316,11 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		}
 		took := time.Since(start).Round(time.Millisecond)
 		line := fmt.Sprintf("%s %s %d %s", r.Method, path, sw.status, took)
+		if sw.bytes > 0 {
+			// what went out on the wire, after any compression
+			// (claude-fleet#5749): the egress, attributed per route
+			line += " bytes=" + strconv.FormatInt(sw.bytes, 10)
+		}
 		if sw.status == http.StatusUnauthorized || sw.status == http.StatusForbidden {
 			// A refusal names its source, once a window per source (T906).
 			if line = s.rejectedLine(r, path, sw.status, took, time.Now()); line == "" {
@@ -1341,12 +1346,24 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 type statusWriter struct {
 	http.ResponseWriter
 	status int
+	// bytes is the body written, as sent (compressed when it was).
+	bytes int64
+	// gzipOK: the request takes gzip, so writeJSON may compress (json_gzip.go).
+	gzipOK bool
 }
 
 func (w *statusWriter) WriteHeader(code int) {
 	w.status = code
 	w.ResponseWriter.WriteHeader(code)
 }
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += int64(n)
+	return n, err
+}
+
+func (w *statusWriter) gzipJSON() bool { return w.gzipOK }
 
 // Unwrap lets http.ResponseController (and the websocket upgrade on the node
 // control channel) reach the connection underneath.
