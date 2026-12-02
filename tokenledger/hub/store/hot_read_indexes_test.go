@@ -62,7 +62,7 @@ func TestLimitSnapshotLookupsAreIndexed(t *testing.T) {
 		}
 	}
 	ins("acct-a", "hub", base, &reset) // the hub's one old reading, with a reset
-	for i := 1; i <= 3000; i++ {        // then node readings without one
+	for i := 1; i <= 3000; i++ {       // then node readings without one
 		ins("acct-a", "node", base.Add(time.Duration(i)*time.Minute), nil)
 	}
 	for a := 0; a < 20; a++ {
