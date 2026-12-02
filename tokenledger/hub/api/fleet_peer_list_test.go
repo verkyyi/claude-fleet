@@ -153,7 +153,9 @@ func TestPeerLoginOnIsTheOneLogin(t *testing.T) {
 		{EndpointID: "ep-c", Hostname: "n", OSUser: "alice"},
 	}
 	active := map[string]bool{"ep-other": true, "ep-a": true, "ep-b": true, "ep-c": true}
-	mine := func(n *store.Node) (bool, error) { return strings.HasPrefix(n.OSUser, "alice") || n.OSUser == "ghost", nil }
+	mine := func(n *store.Node) (bool, error) {
+		return strings.HasPrefix(n.OSUser, "alice") || n.OSUser == "ghost", nil
+	}
 	hit, err := peerLoginOn(rows, active, "m", mine)
 	if err != nil || hit == nil || hit.EndpointID != "ep-a" {
 		t.Fatalf("pick on m: %+v %v; want ep-a (first active row of the person's)", hit, err)
