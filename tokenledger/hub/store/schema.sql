@@ -260,6 +260,18 @@ CREATE TABLE IF NOT EXISTS limit_snapshots (
 CREATE INDEX IF NOT EXISTS idx_snapshots_account_time
   ON limit_snapshots(account_uuid, observed_at DESC);
 
+-- The newest reading of an account from ONE endpoint (LatestLimitsFrom with an
+-- endpoint: the hub's own reading, asked for on every limits view) and the
+-- newest reading that carries a seven-day reset (ResolveFingerprint on every
+-- fingerprinted ingest, DuplicateAccountsBySchedule, PruneObservations). On
+-- idx_snapshots_account_time alone each walked the account's readings newest
+-- first until one matched -- the whole history when none was recent: 7.1
+-- billion rows fetched in 33 days on a 283k-row table (claude-fleet#5749).
+CREATE INDEX IF NOT EXISTS idx_snapshots_account_endpoint_time
+  ON limit_snapshots(account_uuid, endpoint_id, observed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_snapshots_account_reset_time
+  ON limit_snapshots(account_uuid, observed_at DESC) WHERE seven_day_resets_at IS NOT NULL;
+
 -- The latest reading of each per-model cap (the weekly Fable cap: claim
 -- "7d_oi"), per account. A table of its own, not a column on the snapshot, and
 -- latest-only: most snapshots come from a session's statusLine, which never sees
