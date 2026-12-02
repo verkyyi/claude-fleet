@@ -138,3 +138,36 @@ func TestNodePeersAccountsAreTheAccountTable(t *testing.T) {
 		t.Fatalf("after the remove: %+v %s", got.Accounts, raw)
 	}
 }
+
+// 2026-12-02: one person, two logins on one machine (the operator's own and a
+// managed one). A peer certificate names one principal — peerLoginOn's pick —
+// so the peers list carries that login only; the other was dialled with the
+// pick's certificate and refused every beat (link availability 0 %, the
+// status page's relay figure at 80 %).
+func TestPeerLoginOnIsTheOneLogin(t *testing.T) {
+	rows := []store.Node{
+		{EndpointID: "ep-off", Hostname: "m", OSUser: "ghost"},
+		{EndpointID: "ep-other", Hostname: "m", OSUser: "bob"},
+		{EndpointID: "ep-a", Hostname: "m", OSUser: "alice"},
+		{EndpointID: "ep-b", Hostname: "m", OSUser: "alice-admin"},
+		{EndpointID: "ep-c", Hostname: "n", OSUser: "alice"},
+	}
+	active := map[string]bool{"ep-other": true, "ep-a": true, "ep-b": true, "ep-c": true}
+	mine := func(n *store.Node) (bool, error) {
+		return strings.HasPrefix(n.OSUser, "alice") || n.OSUser == "ghost", nil
+	}
+	hit, err := peerLoginOn(rows, active, "m", mine)
+	if err != nil || hit == nil || hit.EndpointID != "ep-a" {
+		t.Fatalf("pick on m: %+v %v; want ep-a (first active row of the person's)", hit, err)
+	}
+	if hit, _ := peerLoginOn(rows, active, "n", mine); hit == nil || hit.EndpointID != "ep-c" {
+		t.Fatalf("pick on n: %+v; want ep-c", hit)
+	}
+	if hit, _ := peerLoginOn(rows, active, "nowhere", mine); hit != nil {
+		t.Fatalf("pick on an unknown machine: %+v; want none", hit)
+	}
+	none := func(*store.Node) (bool, error) { return false, nil }
+	if hit, _ := peerLoginOn(rows, active, "m", none); hit != nil {
+		t.Fatalf("nobody's: %+v; want none", hit)
+	}
+}
