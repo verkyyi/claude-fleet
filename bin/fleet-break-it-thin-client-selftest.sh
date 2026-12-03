@@ -12,6 +12,11 @@
 #                           anywhere after a session with an upload
 #   thin-loop-orphan        the terminal SIGKILLed, then the loop itself
 #                           SIGKILLed: nothing of ours left
+#   thin-loop-no-terminal   (issue #5788) the terminal closes while the loop is
+#                           asking where to reconnect (nothing reads it) and the
+#                           SIGHUP never arrives: the loop ends within seconds,
+#                           nothing reconnects; a next start stops an older
+#                           version's loop left with no terminal
 #   thin-goto-spoof         a program inside a session prints OSC 7502 (bare and
 #                           through tmux passthrough, a real isolated tmux with
 #                           allow-passthrough on): no quit, the upload still goes
@@ -202,8 +207,10 @@ for k in ("TMUX", "TMUX_PANE", "FLEET_CLIENT_UPDATED", "LC_TERMINAL", "FLEET_HUB
 env.update(json.loads(os.environ.get("THIN_ENV", "{}")))   # a drill's own knobs / seams
 pid, fd = pty.fork()
 if pid == 0:
+    if os.environ.get("DRIVE_BLOCK_HUP") == "1":   # thin-loop-no-terminal: the SIGHUP that never comes
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP})
     prog = os.environ.get("DRIVE_PROG") or "fleet-thin.py"   # shell-hub-down drives fleet-shell.py
-    os.execvpe(sys.executable, [sys.executable, BIN + "/" + prog] + json.loads(os.environ.get("THIN_ARGS", "[]")), env)
+    os.execvpe(sys.executable, [sys.executable, os.path.join(BIN, prog)] + json.loads(os.environ.get("THIN_ARGS", "[]")), env)
 open(R + "/thin.pid", "w").write(str(pid))
 buf = b""
 def pump(tmo):
@@ -245,6 +252,17 @@ for step in json.load(open(script)):
         end = time.time() + arg
         while time.time() < end:
             pump(0.05)
+    elif kind == "close":   # the terminal closes; then wait up to arg s for the loop
+        os.close(fd)
+        t0, rc = time.time(), None
+        while time.time() - t0 < arg:
+            done, st = os.waitpid(pid, os.WNOHANG)
+            if done == pid:
+                rc = os.WEXITSTATUS(st) if os.WIFEXITED(st) else 128 + os.WTERMSIG(st)
+                break
+            time.sleep(0.05)
+        print("CLOSED RC %s %.2f" % (rc, time.time() - t0), flush=True)
+        break
     elif kind == "wait":
         end, rc = time.time() + arg, None
         while time.time() < end:
@@ -338,6 +356,58 @@ drill_thin_loop_orphan() {
   SECS=$(python3 -c 'import sys; print(max(float(sys.argv[1]), float(sys.argv[2])))' "$a" "$b")
   tc_done
   WHAT="终端被 SIGKILL：${a}s 内循环和 ssh 都没了；循环自己被 SIGKILL：${b}s 内它的 ssh 随 pty 收掉；什么都不剩"
+}
+
+drill_thin_loop_no_terminal() {
+  CAP=3   # the terminal closed, no SIGHUP → the loop gone within this
+  local res n0 n1 old
+  tc_rig
+  # the pick of a reconnect blocks (a slow fleet-connect): nothing reads the terminal
+  cat > "$R/argv.sh" <<EOF
+#!/bin/sh
+[ -e "$R/slowpick" ] && sleep 30
+exec python3 "$BIN/fleet-connect.py" --argv "\$@"
+EOF
+  chmod +x "$R/argv.sh"
+  ( DRIVE_BLOCK_HUP=1 THIN_ARGS='["--home", "m1", "s1"]' \
+    THIN_ENV='{"FLEET_THIN_ARGV_CMD": "'"$R"'/argv.sh", "FLEET_THIN_TTY_SECS": "0.5", "FLEET_THIN_SWEEP": "0"}' \
+    tc_drive nt '[["expect", "VIEW s1 ON m1"], ["sh", "touch '"$R"'/slowpick; kill $(cat '"$R"'/rv.pid)"],
+                  ["linger", 1.5], ["close", 10]]' & ) 2>/dev/null
+  until_ok 10 grep -q 'True' "$R/res.nt" || { WHY="the view never came up: $(cat "$R/res.nt")"; tc_done; return 1; }
+  n0=$(grep -c . "$R/ssh.ndjson")
+  until_ok 15 grep -q 'CLOSED' "$R/res.nt" || { WHY="the driver never closed the terminal: $(cat "$R/res.nt")"; tc_done; return 1; }
+  res=$(grep CLOSED "$R/res.nt")
+  case $res in "CLOSED RC 129 "*) ;; *) WHY="the terminal closed, no SIGHUP — the loop stayed: $res; $(tail -n 3 "$R/thin.log" | tr '\t' ' ')"; tc_done; return 1 ;; esac
+  SECS=${res##* }
+  python3 -c 'import sys; sys.exit(float(sys.argv[1]) > float(sys.argv[2]))' "$SECS" "$CAP" \
+    || { WHY="the loop took ${SECS}s to notice its terminal was gone"; tc_done; return 1; }
+  sleep 1.5; n1=$(grep -c . "$R/ssh.ndjson")
+  [ "$n1" = "$n0" ] || { WHY="it reconnected after the terminal went ($n0 → $n1 ssh)"; tc_done; return 1; }
+  grep -aq '	orphan	' "$R/thin.log" || { WHY="no orphan line in thin.log"; tc_done; return 1; }
+  # an older version's loop with no terminal and no parent: the next start stops it
+  mkdir -p "$R/inst.versions/vOLD/bin" "$R/inst.versions/vNEW"
+  printf 'import time\ntime.sleep(60)\n' > "$R/inst.versions/vOLD/bin/fleet-thin.py"
+  ln -s "$BIN" "$R/inst.versions/vNEW/bin"; ln -s "$R/inst.versions/vNEW" "$R/inst"
+  old=$(python3 -c '
+import os, sys
+if os.fork() == 0:
+    os.setsid(); p = os.fork()
+    if p == 0:
+        fd = os.open(os.devnull, os.O_RDWR); [os.dup2(fd, i) for i in (0, 1, 2)]
+        os.execv(sys.executable, [sys.executable, sys.argv[1], "--view", "x"])
+    print(p, flush=True); os._exit(0)
+os.wait()' "$R/inst.versions/vOLD/bin/fleet-thin.py")
+  rm -f "$R/slowpick"; sleep 0.3
+  if [ "$(ps -o ppid= -p "$old" | tr -d ' ')" = 1 ]; then
+    ( THIN_ARGS='["--home", "m1", "s1"]' DRIVE_PROG="$R/inst/bin/fleet-thin.py" \
+      tc_drive sw '[["expect", "VIEW s1 ON m1"], ["linger", 4]]' & ) 2>/dev/null
+    until_ok 10 grep -q 'True' "$R/res.sw" || { kill -9 "$old"; WHY="the next start never came up: $(cat "$R/res.sw")"; tc_done; return 1; }
+    until_ok 4 sh -c "! kill -0 $old 2>/dev/null" || { kill -9 "$old"; WHY="the next start left the old loop ($old)"; tc_done; return 1; }
+  else
+    kill -9 "$old" 2>/dev/null   # reparented to a subreaper here: fleet-thin-orphan-selftest D covers the rule
+  fi
+  tc_done; wait 2>/dev/null
+  WHAT="重连选路卡住时终端关掉、SIGHUP 被挡：${SECS}s 内循环退出、之后没有再连；下一次启动收掉同一安装旧版本留下的无终端循环"
 }
 
 drill_thin_goto_spoof() {
