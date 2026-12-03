@@ -116,6 +116,27 @@ type RunnerTask struct {
 	Updated    time.Time
 	Started    *time.Time
 	Finished   *time.Time
+	// Site is where the person asked it to run: auto · cn · global ("" =
+	// auto, a row from before sites). Placed is the pool whose runners may
+	// take its queued turn: aws ("" too) or ack — never ack for a Claude task
+	// (docs/dev/TASK-RUNNER.md «Sites»). PlacedAt is when it was put there.
+	Site     string
+	Placed   string
+	PlacedAt *time.Time
+}
+
+// Runner pools: where a runner runs (it says so when it claims).
+const (
+	RunnerSiteAWS = "aws"
+	RunnerSiteACK = "ack"
+)
+
+// RunnerPool is a row's pool: "" reads as aws.
+func (t RunnerTask) Pool() string {
+	if t.Placed == RunnerSiteACK {
+		return RunnerSiteACK
+	}
+	return RunnerSiteAWS
 }
 
 // RunnerTaskRef is a runner task's id as the MCP tools show it: rt42.
@@ -150,17 +171,19 @@ type RunnerEvent struct {
 
 const runnerTaskCols = `id, principal, agent, model, title, idem_key, state, turn, prompt, attempt, cancel, lease_owner,
 	lease_until, pass_id, deadline_at, thread_id, archive, archive_at, final, files_json, usage_json, error_code, error,
-	created, updated, started, finished`
+	created, updated, started, finished, site, placed, placed_at`
 
 func scanRunnerTask(sc interface{ Scan(...any) error }) (RunnerTask, error) {
 	var t RunnerTask
 	var cancel int
-	var lease, deadline, archiveAt, created, updated, started, finished string
+	var lease, deadline, archiveAt, created, updated, started, finished, placedAt string
 	if err := sc.Scan(&t.ID, &t.Principal, &t.Agent, &t.Model, &t.Title, &t.IdemKey, &t.State, &t.Turn, &t.Prompt,
 		&t.Attempt, &cancel, &t.LeaseOwner, &lease, &t.PassID, &deadline, &t.ThreadID, &t.Archive, &archiveAt,
-		&t.Final, &t.FilesJSON, &t.UsageJSON, &t.ErrorCode, &t.Error, &created, &updated, &started, &finished); err != nil {
+		&t.Final, &t.FilesJSON, &t.UsageJSON, &t.ErrorCode, &t.Error, &created, &updated, &started, &finished,
+		&t.Site, &t.Placed, &placedAt); err != nil {
 		return t, err
 	}
+	t.PlacedAt = svcTimeRead(placedAt)
 	t.Cancel = cancel != 0
 	t.LeaseUntil, t.DeadlineAt, t.ArchiveAt = svcTimeRead(lease), svcTimeRead(deadline), svcTimeRead(archiveAt)
 	t.Started, t.Finished = svcTimeRead(started), svcTimeRead(finished)
@@ -175,8 +198,14 @@ func scanRunnerTask(sc interface{ Scan(...any) error }) (RunnerTask, error) {
 
 // EnsureRunnerTasks creates the runner's tables (idempotent).
 func (s *Store) EnsureRunnerTasks() error {
-	if _, err := s.write.Exec(s.d.ddl(runnerTasksSchema)); err != nil {
+	if _, err := s.write.Exec(s.d.ddl(runnerTasksSchema + runnerSitesSchema)); err != nil {
 		return fmt.Errorf("create runner tables: %w", err)
+	}
+	for _, c := range [][2]string{{"site", "TEXT NOT NULL DEFAULT ''"}, {"placed", "TEXT NOT NULL DEFAULT ''"},
+		{"placed_at", "TEXT NOT NULL DEFAULT ''"}} {
+		if err := s.addColumn("runner_tasks", c[0], c[1]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -190,14 +219,17 @@ func (s *Store) CreateRunnerTask(t RunnerTask, now time.Time) (task RunnerTask, 
 	if t.Principal == "" || t.Agent == "" || t.IdemKey == "" || t.Prompt == "" {
 		return RunnerTask{}, false, errors.New("a runner task needs a principal, an agent, a key and its first words")
 	}
+	if err := runnerPoolAllows(t.Placed, t.Agent); err != nil {
+		return RunnerTask{}, false, err
+	}
 	tx, err := s.write.Begin()
 	if err != nil {
 		return RunnerTask{}, false, err
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(s.d.insertIgnore(`INSERT OR IGNORE INTO runner_tasks (principal, agent, model, title, idem_key,
-		state, turn, prompt, created, updated) VALUES (?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?)`),
-		t.Principal, t.Agent, t.Model, t.Title, t.IdemKey, t.Prompt, svcTime(now), svcTime(now))
+		state, turn, prompt, created, updated, site, placed, placed_at) VALUES (?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?, ?, ?, ?)`),
+		t.Principal, t.Agent, t.Model, t.Title, t.IdemKey, t.Prompt, svcTime(now), svcTime(now), t.Site, t.Placed, svcTime(now))
 	if err != nil {
 		return RunnerTask{}, false, err
 	}
@@ -249,12 +281,13 @@ func (s *Store) runnerTasksWhere(where string, args ...any) ([]RunnerTask, error
 	return out, rows.Err()
 }
 
-// RunnerDemand is how many turns wait and how many run.
+// RunnerDemand is how many turns wait and how many run in the aws pool (the
+// one the hub scales; a turn placed on ack is the mainland runners').
 func (s *Store) RunnerDemand() (queued, running int, err error) {
 	err = s.write.QueryRow(`SELECT
 		COALESCE(SUM(CASE WHEN state = 'queued' THEN 1 ELSE 0 END), 0),
 		COALESCE(SUM(CASE WHEN state = 'running' THEN 1 ELSE 0 END), 0)
-		FROM runner_tasks WHERE state IN ('queued', 'running')`).Scan(&queued, &running)
+		FROM runner_tasks WHERE state IN ('queued', 'running') AND placed <> 'ack'`).Scan(&queued, &running)
 	return queued, running, err
 }
 
@@ -267,6 +300,31 @@ type RunnerClaim struct {
 	PerPerson func(principal string) int
 	Lease     time.Duration
 	Turn      time.Duration
+	// Site is the claiming runner's pool ("" = aws); it takes only rows
+	// placed there. Agents is what it can run (empty = claude and codex).
+	// An ack runner is never handed a Claude task, whatever it says.
+	Site   string
+	Agents []string
+}
+
+// takes says whether a runner of c may run t.
+func (c RunnerClaim) takes(t RunnerTask) bool {
+	site := c.Site
+	if site != RunnerSiteACK {
+		site = RunnerSiteAWS
+	}
+	if t.Pool() != site || runnerPoolAllows(site, t.Agent) != nil {
+		return false
+	}
+	if len(c.Agents) == 0 {
+		return true
+	}
+	for _, a := range c.Agents {
+		if a == t.Agent {
+			return true
+		}
+	}
+	return false
 }
 
 // ClaimRunnerTasks moves queued turns to running for c.Owner, oldest first,
@@ -326,16 +384,18 @@ func (s *Store) ClaimRunnerTasks(c RunnerClaim, now time.Time) ([]RunnerTask, er
 		if len(out) >= c.Max || (c.GlobalMax > 0 && running >= c.GlobalMax) {
 			break
 		}
-		if t.State != RunnerQueued || t.Cancel {
+		if t.State != RunnerQueued || t.Cancel || !c.takes(t) {
 			continue
 		}
 		if lim := limits[t.Principal]; lim > 0 && per[t.Principal] >= lim {
 			continue
 		}
 		lease, deadline := now.Add(c.Lease), now.Add(c.Turn)
+		// the pool's rule once more in the write itself: an ack claim moves a Codex row only
 		res, err := tx.Exec(`UPDATE runner_tasks SET state = 'running', attempt = attempt + 1, lease_owner = ?,
-			lease_until = ?, deadline_at = ?, started = ?, updated = ? WHERE id = ? AND state = 'queued'`,
-			c.Owner, svcTime(lease), svcTime(deadline), svcTime(now), svcTime(now), t.ID)
+			lease_until = ?, deadline_at = ?, started = ?, updated = ? WHERE id = ? AND state = 'queued'
+			AND (? <> 'ack' OR (agent = 'codex' AND placed = 'ack'))`,
+			c.Owner, svcTime(lease), svcTime(deadline), svcTime(now), svcTime(now), t.ID, c.Site)
 		if err != nil {
 			return nil, err
 		}
@@ -425,7 +485,17 @@ func (s *Store) RequeueRunnerTask(id int64, now time.Time) (bool, error) {
 }
 
 // FollowUpRunnerTask queues the next turn of an idle or failed conversation.
-func (s *Store) FollowUpRunnerTask(id int64, principal, prompt string, now time.Time) (RunnerTask, error) {
+// placed is the pool the new turn waits in (aws · ack; "" keeps the row's).
+func (s *Store) FollowUpRunnerTask(id int64, principal, prompt, placed string, now time.Time) (RunnerTask, error) {
+	if placed == RunnerSiteACK {
+		cur, err := s.RunnerTask(id)
+		if err != nil {
+			return RunnerTask{}, err
+		}
+		if err := runnerPoolAllows(placed, cur.Agent); err != nil {
+			return RunnerTask{}, err
+		}
+	}
 	tx, err := s.write.Begin()
 	if err != nil {
 		return RunnerTask{}, err
@@ -433,8 +503,10 @@ func (s *Store) FollowUpRunnerTask(id int64, principal, prompt string, now time.
 	defer tx.Rollback()
 	res, err := tx.Exec(`UPDATE runner_tasks SET state = 'queued', turn = turn + 1, prompt = ?, attempt = 0, cancel = 0,
 		final = '', error_code = '', error = '', pass_id = '', deadline_at = '', started = '',
-		finished = '', updated = ? WHERE id = ? AND principal = ? AND state IN ('idle', 'failed')`,
-		prompt, svcTime(now), id, principal)
+		finished = '', updated = ?,
+		placed = CASE WHEN ? <> '' THEN ? ELSE placed END, placed_at = CASE WHEN ? <> '' THEN ? ELSE placed_at END
+		WHERE id = ? AND principal = ? AND state IN ('idle', 'failed') AND (? <> 'ack' OR agent = 'codex')`,
+		prompt, svcTime(now), placed, placed, placed, svcTime(now), id, principal, placed)
 	if err != nil {
 		return RunnerTask{}, err
 	}

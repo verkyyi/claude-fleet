@@ -233,12 +233,26 @@ type runnerTaskView struct {
 func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	p, _, _ := SvcCallerOf(r.Context())
 	var req struct {
-		Runner string `json:"runner"`
-		Max    int    `json:"max"`
-		WaitS  int    `json:"wait_s"`
+		Runner string   `json:"runner"`
+		Max    int      `json:"max"`
+		WaitS  int      `json:"wait_s"`
+		Site   string   `json:"site"`
+		Agents []string `json:"agents"`
 	}
 	if err := readOptionalJSON(r, &req); err != nil || !runnerIDRE.MatchString(req.Runner) {
-		svcRunError(w, http.StatusBadRequest, "invalid_argument", "body is {runner: <id>, max: 1–8}")
+		svcRunError(w, http.StatusBadRequest, "invalid_argument", "body is {runner: <id>, max: 1–8, site?: aws|ack, agents?: [claude, codex]}")
+		return
+	}
+	if req.Site = strings.ToLower(strings.TrimSpace(req.Site)); req.Site != "" && req.Site != store.RunnerSiteAWS && req.Site != store.RunnerSiteACK {
+		svcRunError(w, http.StatusBadRequest, "invalid_argument", "site is aws or ack")
+		return
+	}
+	// the runner's pool: ack when it says so or its principal is listed — and
+	// then Codex only, whatever it said it runs (docs/dev/TASK-RUNNER.md «Sites»)
+	site := s.runnerSiteOf(p.ID, req.Site)
+	agents, err := runnerClaimAgents(site, req.Agents)
+	if err != nil {
+		svcRunError(w, http.StatusBadRequest, "invalid_argument", err.Error())
 		return
 	}
 	if req.Max <= 0 {
@@ -258,6 +272,14 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := p.ID + "/" + req.Runner
+	if err := s.Store.RunnerSeen(owner, site, agents, now); err != nil {
+		log.Printf("task runner: seen %s: %v", owner, err)
+	}
+	if site == store.RunnerSiteACK && (!s.runnerACKOn() || len(agents) == 0) {
+		// the ack pool is off here (or this runner runs nothing ack may): no work
+		writeJSON(w, http.StatusOK, map[string]any{"tasks": []runnerTaskView{}, "site": site})
+		return
+	}
 	turn := time.Duration(s.taskRunnerInt(TaskRunnerTurnMinsKey, 60)) * time.Minute
 	// a long poll: nothing to claim ⇒ held up to wait_s (≤ 25) for a new turn,
 	// so an idle runner asks a few times a minute, not every few seconds
@@ -268,7 +290,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	for {
 		changed := s.sessionsChanged.wait() // subscribe before claiming
 		claimed, err = s.Store.ClaimRunnerTasks(store.RunnerClaim{Owner: owner, Max: req.Max,
-			GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn,
+			GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn, Site: site, Agents: agents,
 			PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) }}, now)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
@@ -288,6 +310,14 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []runnerTaskView{}
 	for _, t := range claimed {
+		if site == store.RunnerSiteACK && t.Agent != "codex" {
+			// never reached (the store's claim refuses it too); if it ever is,
+			// the turn goes back to the queue and the runner gets nothing of it
+			log.Printf("task runner: %s: a %s turn claimed by ack runner %s — put back", t.Ref(), t.Agent, owner)
+			_, _ = s.Store.RequeueRunnerTask(t.ID, now)
+			_ = s.Store.FleetAudit(p.ID, "task.runner.claim", t.Ref(), "refused", "claude turn to an ack runner", now)
+			continue
+		}
 		pass, passID, err := s.runnerPass(t, now)
 		if err != nil {
 			log.Printf("task runner: %s: pass: %v", t.Ref(), err)
@@ -304,7 +334,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.Store.FleetAudit(p.ID, "task.runner.claim", t.Ref(), "ok",
-			fmt.Sprintf("%s turn %d attempt %d for %s · pass %s", t.Agent, t.Turn, t.Attempt, t.Principal, passID), now)
+			fmt.Sprintf("%s turn %d attempt %d for %s · pass %s · %s", t.Agent, t.Turn, t.Attempt, t.Principal, passID, site), now)
 		var files []runnerFile
 		if full.FilesJSON != "" {
 			_ = json.Unmarshal([]byte(full.FilesJSON), &files)
@@ -313,7 +343,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			Prompt: t.Prompt, ThreadID: full.ThreadID, Archive: full.Archive, DeadlineS: int(turn.Seconds()),
 			LeaseS: int(taskRunnerLease.Seconds()), Pass: pass})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": out, "site": site})
 }
 
 // runnerPass mints the model pass of one claimed turn: the task's OWN person,
@@ -619,6 +649,9 @@ func (s *Server) TaskRunnerSweep(now time.Time) {
 			}
 		}
 	}
+	if s.runnerSitesSweep(now) {
+		changed = true
+	}
 	if _, err := s.Store.DropRunnerArchives(now.Add(-taskRunnerArchiveKeep)); err != nil {
 		log.Printf("task runner: drop archives: %v", err)
 	}
@@ -751,8 +784,9 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 	opened := 0
 	for i, it := range items {
 		res := map[string]any{"index": i, "agent": it.Agent}
+		placed, siteNote := s.runnerPlace(it.Agent, it.Site, now)
 		t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: p.Person, Agent: it.Agent, Model: it.Model,
-			Title: runnerTitle(it.Text), IdemKey: key + "#" + strconv.Itoa(i), Prompt: it.Text}, now)
+			Title: runnerTitle(it.Text), IdemKey: key + "#" + strconv.Itoa(i), Prompt: it.Text, Site: it.Site, Placed: placed}, now)
 		if err != nil {
 			res["state"], res["error"] = "failed", errorObject(err)
 			results[i] = res
@@ -767,7 +801,12 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 		if !created {
 			res["replayed"] = true
 		}
+		res["site"] = runnerSiteWord(t.Pool())
 		var notes []string
+		if created && siteNote != "" {
+			notes = append(notes, siteNote)
+			_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: 1, Role: "system", Kind: "note", Text: siteNote}}, now)
+		}
 		if it.Repo != "" {
 			notes = append(notes, "repo "+it.Repo+" was not used: a task here starts in a fresh, empty directory")
 		}
@@ -851,7 +890,12 @@ func (s *Server) runnerSay(r *http.Request, p fleetPrincipal, t store.RunnerTask
 		return nil, fault("INVALID_ARGUMENT", "text is at most 20000 characters")
 	}
 	out, err, replay := sessionIdems.once("say\x00"+p.Actor+"\x00"+key, argsDigest([]string{t.Ref(), text}), func() (any, error) {
-		next, err := s.Store.FollowUpRunnerTask(t.ID, p.Person, text, time.Now())
+		now := time.Now()
+		placed, siteNote := s.runnerPlace(t.Agent, t.Site, now)
+		next, err := s.Store.FollowUpRunnerTask(t.ID, p.Person, text, placed, now)
+		if err == nil && siteNote != "" {
+			_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: next.Turn, Role: "system", Kind: "note", Text: siteNote}}, now)
+		}
 		if errors.Is(err, store.ErrRunnerState) {
 			cur, _ := s.Store.RunnerTask(t.ID)
 			if cur.State == store.RunnerCancelled {

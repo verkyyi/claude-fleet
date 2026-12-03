@@ -1960,6 +1960,10 @@ only. Code: `tokenledger/hub/api/fleet_region.go`.
 | `fleet.task_runner.idle_minutes` | 1–240 (default 10) | Idle minutes before the runner is put back to 0 replicas (autoscale on). |
 | `fleet.task_runner.bucket` | an S3 bucket name, or `""` (default) | Where the hub keeps the files a runner task leaves in `outputs/` (`runner/rt<n>/t<turn>/<path>`, ≤ 20 files, ≤ 25 MB a turn), with the hub's own AWS credentials (the box role through IMDSv2, else `AWS_*`); `session_read`'s `output_files` carry 1-hour signed links. Empty: Postgres, ≤ 2 MB a turn, linked through the task's page. The bucket's lifecycle rule ends objects after 30 days; the hub forgets the rows after 30 days. Code: `tokenledger/hub/api/task_runner_outputs.go`, `tokenledger/hub/objstore`. |
 | `fleet.task_runner.bucket_region` | an AWS region, or `""` (default) | The bucket's region; empty = the hub's `AWS_REGION`, else `us-east-1`. |
+| `fleet.task_runner.sites` | `aws` (default) · `aws,ack` | The runner's pools ([TASK-RUNNER.md](TASK-RUNNER.md) «Sites»). `aws,ack`: Codex turns asked for `site` `cn` (or `auto` while an ack runner is live) wait for the Shenzhen ACK runners; Claude never does. `aws`: every turn waits in aws, and an ack runner's claim is empty. Code: `tokenledger/hub/api/task_runner_sites.go`. |
+| `fleet.task_runner.cn_wait_seconds` | 10–3600 (default 60) | How long a turn placed on ack waits with no ack runner claiming before it runs in aws; the task's events say so. |
+| `fleet.task_runner.ack_live_minutes` | 1–60 (default 5) | An ack runner that claimed within this is live: `site auto` Codex tasks go to ack only then. |
+| `fleet.task_runner.ack_runners` | `svc:<name>,…` or `""` | Service principals whose runners are ack whatever they report — never handed a Claude turn. |
 | `fleet.cred_pod_providers.<cluster>` | as `fleet.cred_pod_providers` | That cluster's pods' providers, over the fleet-wide value. A `cn` cluster without its own key reads `deepseek`. |
 
 **Placement** (`computeFor`, the one rule every road asks): a `cn` machine takes
