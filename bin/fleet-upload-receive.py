@@ -80,7 +80,11 @@ tmux -L "$s" display-message -p -t "$w" "$3"
     for line in processes.splitlines():
         parts = line.split(None, 2)
         if len(parts) == 3 and parts[1] == pid:
-            children.append(parts[0] + ':' + parts[2])
+            # macOS pads lstart with trailing blanks; a peer's answer reaches
+            # its caller through run()'s strip, so collapse the blanks here or
+            # the two copies of one identity never compare equal (cross-machine
+            # paste failed with 'target replaced').
+            children.append(parts[0] + ':' + ' '.join(parts[2].split()))
     return snap + '|' + ','.join(sorted(children))
 
 
