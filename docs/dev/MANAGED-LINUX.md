@@ -809,6 +809,13 @@ fleet-ops a `sleep-user-pod` ticket. The provisioner sends one merge-patch,
 the pod is asked about again an hour later. A spare pod or a pod being rolled
 never sleeps, and neither does a person with `fleet.user_pod_sleep.<principal>=off`.
 
+**On demand** (2026-12-03, the operator's policy: a pod runs only while there is
+work). `fleet.user_pod_sleep_idle` goes down to 1 minute, so a pod sleeps as soon
+as its work ends. A pod the hub has not heard from at all for 15 minutes
+(`podSilentSleep`: it never came up, or it crash-loops), with no live work booked
+and not being rolled, sleeps too. Before this it held its node forever. A waking
+pod is never judged this way.
+
 While a pod sleeps:
 
 - it is neither retired as gone (`cluster-pod-gone-held` above) nor alerted
