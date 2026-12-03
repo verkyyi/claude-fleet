@@ -1,0 +1,146 @@
+# tokenman-runner-ack: the Codex-ONLY task runner in the Shenzhen ACK cluster
+# (docs/dev/TASK-RUNNER.md «Sites»). Claude may not run inside ACK: the image is
+# built --target codex (no Claude SDK or CLI in it at all), the runner says
+# site ack + agents codex, and the hub — which lists this runner's principal in
+# fleet.task_runner.ack_runners — never hands it a Claude turn whatever it says.
+#
+# replicas 0: the operator scales it (the hub's autoscaler is the AWS cluster's).
+# Same shape as the AWS runner (../../aws-k3s/task-runner): non-root, read-only
+# root, no account token, every capability dropped, seccomp Unconfined for the
+# Codex shell sandbox (bubblewrap), TASK_RUNNER_REQUIRE_SANDBOX=1.
+#
+# The network: ACK's flannel enforces no NetworkPolicy, so the wall is the
+# `egress-guard` init container — it writes the pod's own iptables before the
+# runner starts and the pod does not start when it cannot (fail closed): out
+# only to the cluster DNS and the public internet; the Aliyun metadata address,
+# the VPC (its nodes, RDS, Redis — the 活页 databases), the pod and service
+# ranges (every other namespace, 活页's included) and the other private ranges
+# are refused. networkpolicy.yaml says the same for a CNI that enforces it.
+# The hub and the model are both https://core.tokenman.io (public).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tokenman-runner-ack
+  labels: {app: tokenman-runner-ack, fleet/role: runner}
+spec:
+  replicas: 0
+  revisionHistoryLimit: 2
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: tokenman-runner-ack}
+  template:
+    metadata:
+      labels: {app: tokenman-runner-ack, fleet/role: runner}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 90
+      # the ACR password-free plugin's Secret for the registry's VPC endpoint
+      # (the same name as fleet-workers'; the plugin must watch this namespace)
+      imagePullSecrets:
+        - name: acr-credential-6731ef77d88edc24b279ebf20860f30f
+      # the idle node pool, nothing else of fleet's or 活页's on it
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: alibabacloud.com/nodepool-id
+                    operator: In
+                    values: [npd2dc6ce9873c4afea0d28d60ca835bd9]
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: Unconfined}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 8Gi}
+        - name: guard-run
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: token
+          secret:
+            secretName: tokenman-runner-ack
+            defaultMode: 0400
+            items: [{key: token, path: token}]
+      initContainers:
+        # root with NET_ADMIN/NET_RAW only, and only here; the runner below has none
+        - name: egress-guard
+          image: fleet-task-runner-codex-image
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL], add: [NET_ADMIN, NET_RAW]}
+          volumeMounts:
+            - {name: guard-run, mountPath: /run}
+          env:
+            # this cluster's kube-dns ClusterIP and its ranges (ACK sz: pods
+            # 172.20.0.0/16, services 172.21.0.0/20 — both inside 172.16.0.0/12)
+            - {name: GUARD_DNS, value: "172.21.0.10"}
+            - {name: GUARD_METADATA, value: "100.100.100.200/32"}
+            - {name: GUARD_DENY, value: "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 0.0.0.0/8 224.0.0.0/4 240.0.0.0/4"}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              rules() {
+                echo '*filter'
+                echo ':INPUT ACCEPT [0:0]'
+                echo ':FORWARD DROP [0:0]'
+                echo ':OUTPUT ACCEPT [0:0]'
+                echo '-A OUTPUT -o lo -j ACCEPT'
+                echo "-A OUTPUT -d $GUARD_METADATA -j REJECT"
+                echo "-A OUTPUT -d $GUARD_DNS/32 -p udp --dport 53 -j ACCEPT"
+                echo "-A OUTPUT -d $GUARD_DNS/32 -p tcp --dport 53 -j ACCEPT"
+                for c in $GUARD_DENY; do echo "-A OUTPUT -d $c -j REJECT"; done
+                echo 'COMMIT'
+              }
+              rules6() {
+                printf '%s\n' '*filter' ':INPUT ACCEPT [0:0]' ':FORWARD DROP [0:0]' ':OUTPUT DROP [0:0]' \
+                  '-A OUTPUT -o lo -j ACCEPT' 'COMMIT'
+              }
+              # nft first, legacy if the kernel has no nf_tables; neither ⇒ exit 1, the pod never starts
+              if rules | iptables-nft-restore; then b=nft
+              elif rules | iptables-legacy-restore; then b=legacy
+              else echo 'egress-guard: no iptables backend took the rules' >&2; exit 1; fi
+              if [ -e /proc/net/if_inet6 ]; then rules6 | "ip6tables-$b-restore"; fi
+              # read the wall back: the metadata refusal is there, or nothing starts
+              "iptables-$b-save" | grep -q -- "-d $GUARD_METADATA .*REJECT"
+              echo "egress-guard: $b rules in place"
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+      containers:
+        - name: runner
+          image: fleet-task-runner-codex-image
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: token, mountPath: /var/run/task-runner, readOnly: true}
+          env:
+            - {name: HOME, value: /tmp/runner-home}
+            - {name: TASK_RUNNER_SITE, value: ack}
+            - {name: TASK_RUNNER_AGENTS, value: codex}
+            # the hub and the model over the hub's public address: the claim gives
+            # each turn the owner's own per-turn pass for /v1/proxy/codex
+            - {name: TASK_RUNNER_HUB_URL, value: "https://core.tokenman.io"}
+            - {name: TASK_RUNNER_CREDPROXY, value: "https://core.tokenman.io"}
+            - {name: TASK_RUNNER_TOKEN_FILE, value: /var/run/task-runner/token}
+            - {name: TASK_RUNNER_CONCURRENCY, value: "3"}
+            - {name: TASK_RUNNER_WORKDIR, value: /tmp/tasks}
+            - {name: TASK_RUNNER_REQUIRE_SANDBOX, value: "1"}
+            - {name: TASK_RUNNER_CODEX_MODEL, value: ""}
+            - name: TASK_RUNNER_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+          resources:
+            requests: {cpu: 250m, memory: 1Gi, ephemeral-storage: 256Mi}
+            limits: {cpu: "4", memory: 6Gi, ephemeral-storage: 8Gi}

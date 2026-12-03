@@ -1,0 +1,21 @@
+# The Codex-only task runner in the Shenzhen ACK cluster (docs/dev/TASK-RUNNER.md
+# «Sites» / «The ACK runner»): its own namespace, replicas 0, on the idle node
+# pool, walled by its egress guard. Applied BY HAND (the steps are in that doc),
+# never by hub-deploy, the release train or ../kustomization.yaml (it is not
+# listed there).
+#
+# Placeholder the apply replaces (no registry is committed):
+#   acr.invalid/fleet/task-runner-codex:set-by-person  the --target codex image, by digest
+# Secret tokenman-runner-ack (key `token`: svc:tokenman-runner-ack, scope
+# tasks:run) is made in the cluster, never here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tokenman-runner
+resources:
+  - namespace.yaml
+  - deployment.yaml
+  - networkpolicy.yaml
+images:
+  - name: fleet-task-runner-codex-image
+    newName: acr.invalid/fleet/task-runner-codex
+    newTag: set-by-person

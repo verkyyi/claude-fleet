@@ -4,7 +4,11 @@
 # drives src/engine.ts, src/worker.ts, src/agents.ts and src/util.ts with a fake
 # agent and an in-memory hub — the child's environment is an allowlist, a turn's
 # directory goes, a follow-up resumes from the archive, an output carrying the
-# pass is dropped, the worker beats, hears a stop and hands in.
+# pass is dropped, the worker beats, hears a stop and hands in; test/site.test.ts
+# drives src/site.ts (an ack runner is Codex only). Then the ACK runner's files,
+# read statically: the Dockerfile's codex target (os-setup.sh) carries no Claude,
+# and deploy/k8s/overlays/ack-sz-cn/task-runner runs that image as site ack behind
+# its egress guard.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 DIR="$BIN/../extras/task-runner"
@@ -16,8 +20,34 @@ if ! node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.
   echo "SKIP task-runner-selftest: node >= 22.18 not found ($(node --version))"; exit 0
 fi
 cd "$DIR" || exit 1
-if node --test test/*.test.ts; then
-  echo "task-runner-selftest OK"
-else
-  echo "FAIL: task-runner-selftest: node --test"; exit 1
-fi
+node --test test/*.test.ts || { echo "FAIL: task-runner-selftest: node --test"; exit 1; }
+ACK="$BIN/../deploy/k8s/overlays/ack-sz-cn/task-runner"
+python3 - "$DIR/Dockerfile" "$ACK/deployment.yaml" "$ACK/kustomization.yaml" "$ACK/networkpolicy.yaml" <<'PY' || exit 1
+import re, sys
+df, dep, kus, np = (open(p).read() for p in sys.argv[1:])
+fails = []
+codex = df.split('AS codex', 1)[1].split('\nFROM ', 1)[0]
+if 'deps-codex' not in codex or "-iname '*anthropic*'" not in codex:
+    fails.append('Dockerfile: the codex target must take deps-codex and check for anything anthropic')
+if 'COPY --from=deps /app/node_modules' in codex:
+    fails.append('Dockerfile: the codex target copies the full (Claude) node_modules')
+if 'rm -rf node_modules/@anthropic-ai' not in df.split('AS deps-codex', 1)[1].split('FROM ', 1)[0]:
+    fails.append('Dockerfile: deps-codex must delete @anthropic-ai')
+if not df.rstrip().split('\nFROM ')[-1].startswith('debian:bookworm-slim AS full'):
+    fails.append('Dockerfile: the default (last) stage must be the aws image, full')
+for want in ('fleet-task-runner-codex-image', '{name: TASK_RUNNER_SITE, value: ack}', '{name: TASK_RUNNER_AGENTS, value: codex}',
+             'name: egress-guard', '100.100.100.200/32', '10.0.0.0/8 172.16.0.0/12', 'replicas: 0',
+             'npd2dc6ce9873c4afea0d28d60ca835bd9', 'runAsNonRoot: true'):
+    if want not in dep:
+        fails.append('ack deployment.yaml lacks %r' % want)
+if re.search(r'(?i)anthropic|claude', dep.split('containers:\n        - name: runner', 1)[1]):
+    fails.append('ack deployment.yaml: the runner container names Claude')
+if 'namespace: tokenman-runner' not in kus or 'task-runner-codex' not in kus:
+    fails.append('ack kustomization.yaml: namespace tokenman-runner and the codex image')
+if 'name: default-deny' not in np or '100.100.100.200/32' not in np:
+    fails.append('ack networkpolicy.yaml: default deny and the metadata address refused')
+for f in fails:
+    print('FAIL: task-runner-selftest:', f)
+sys.exit(1 if fails else 0)
+PY
+echo "task-runner-selftest OK"
