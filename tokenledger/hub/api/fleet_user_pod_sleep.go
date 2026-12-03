@@ -81,7 +81,13 @@ var (
 	podScheduleKeep  = 10 * time.Minute // no sleep with a schedule due this soon
 	podScheduleWake  = 3 * time.Minute  // a sleeping pod wakes this long before its schedule
 	podActivityFresh = 3 * time.Minute  // a census older than this says nothing
-	podWakeKeep      = 30 * 24 * time.Hour
+	// podSilentSleep: a pod the hub has not heard for this long — it never
+	// came up, or it crash-loops — with no live work booked for it sleeps
+	// too (the operator's word, 2026-12-03: a pod runs only while there is
+	// work; a silent one only holds the node). A waking pod is never judged
+	// here (PodWaking has its own road).
+	podSilentSleep = 15 * time.Minute
+	podWakeKeep    = 30 * 24 * time.Hour
 )
 
 // podActivity is what the sleep pass reads of one pod's node.
@@ -91,6 +97,11 @@ type podActivity struct {
 	Working *int
 	Idle    *int
 	Viewers *int
+}
+
+// silent says the hub has no fresh word from the pod at all.
+func (a podActivity) silent(now time.Time) bool {
+	return !a.Online || a.At.IsZero() || now.Sub(a.At) > podActivityFresh
 }
 
 // quiet says nobody works on the pod and nobody looks at it.
@@ -113,7 +124,7 @@ func (s *Server) podSleepOn() bool {
 }
 
 func (s *Server) podSleepIdle() time.Duration {
-	if n, err := strconv.Atoi(strings.TrimSpace(s.setting(UserPodSleepIdleKey))); err == nil && n >= 5 && n <= 1440 {
+	if n, err := strconv.Atoi(strings.TrimSpace(s.setting(UserPodSleepIdleKey))); err == nil && n >= 1 && n <= 1440 {
 		return time.Duration(n) * time.Minute
 	}
 	return 30 * time.Minute
@@ -396,7 +407,7 @@ func (s *Server) PodSleepTick(now time.Time) []string {
 		from, had := b.quietFrom[p.Pod]
 		failed := b.failed[p.Pod]
 		b.mu.Unlock()
-		hold := ""
+		hold, silent := "", false
 		switch {
 		case !on:
 			hold = "off"
@@ -404,10 +415,15 @@ func (s *Server) PodSleepTick(now time.Time) []string {
 			hold = "spare"
 		case s.setting(UserPodSleepPrefix+p.PrincipalID) == "off":
 			hold = "opted out"
+		case a.silent(now):
+			silent = true
 		case !a.quiet(now):
 			hold = "working"
 		case s.podRolling(p.Pod, now):
 			hold = "rolling"
+		}
+		if hold == "" && silent && s.podRolling(p.Pod, now) {
+			hold = "rolling" // a pod being Recreated is silent for a while
 		}
 		if hold == "" {
 			if at, ok := due[p.Pod]; ok && at.Sub(now) <= podScheduleKeep {
@@ -432,7 +448,11 @@ func (s *Server) PodSleepTick(now time.Time) []string {
 			b.quietFrom[p.Pod] = now
 		}
 		b.mu.Unlock()
-		if hold != "" || !had || now.Sub(from) < idle || (!failed.IsZero() && now.Sub(failed) < podSleepRetry) {
+		need := idle
+		if silent && need < podSilentSleep {
+			need = podSilentSleep
+		}
+		if hold != "" || !had || now.Sub(from) < need || (!failed.IsZero() && now.Sub(failed) < podSleepRetry) {
 			continue
 		}
 		if s.putPodToSleep(p, now) {

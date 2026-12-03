@@ -316,3 +316,39 @@ func TestUserPodSleepScheduleWakesAndHolds(t *testing.T) {
 		t.Fatalf("wake why = %q", cp.WakeWhy)
 	}
 }
+
+// 2026-12-03: a pod runs only while there is work. One the hub has not heard
+// for podSilentSleep (never came up, crash-looping) sleeps too; one heard
+// working, or silent only briefly, does not; the idle may be one minute.
+func TestUserPodSleepSilentPodSleeps(t *testing.T) {
+	h, ops, pods, acts, _ := sleepRig(t, 3)
+	setHubSetting(t, h.srv, UserPodSleepKey, "on")
+	setHubSetting(t, h.srv, UserPodSleepIdleKey, "1")
+	if got := h.srv.podSleepIdle(); got != time.Minute {
+		t.Fatalf("idle 1 read as %s", got)
+	}
+	t0 := time.Now()
+	// pods[0] never heard · [1] heard working · [2] quiet
+	set := func(at time.Time) {
+		delete(acts, pods[0])
+		acts[pods[1]] = podActivity{Online: true, At: at, Working: ip(1), Idle: ip(0), Viewers: ip(0)}
+		acts[pods[2]] = quietAt(at)
+	}
+	set(t0)
+	h.srv.PodSleepTick(t0)
+	t1 := t0.Add(2 * time.Minute)
+	set(t1)
+	if got := h.srv.PodSleepTick(t1); len(got) != 1 || got[0] != pods[2] {
+		t.Fatalf("after 2 minutes = %v; want the quiet one [%s] alone (silent waits %s)", got, pods[2], podSilentSleep)
+	}
+	ops.expect(control.ClusterSleepUserPod)
+	ops.quiet(100 * time.Millisecond)
+	t2 := t0.Add(podSilentSleep + time.Minute)
+	set(t2)
+	if got := h.srv.PodSleepTick(t2); len(got) != 1 || got[0] != pods[0] {
+		t.Fatalf("after %s silent = %v; want [%s] alone (the working one stays)", podSilentSleep, got, pods[0])
+	}
+	if tk := ops.expect(control.ClusterSleepUserPod); tk.Pod != pods[0] {
+		t.Fatalf("sleep ticket for %s", tk.Pod)
+	}
+}
