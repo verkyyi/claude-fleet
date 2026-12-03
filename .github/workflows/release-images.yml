@@ -614,6 +614,7 @@ jobs:
           sparse-checkout: |
             /extras/task-runner/
             /.github/actions/hub-acr/
+            /.github/actions/hub-kubeconfig/
       - uses: ./.github/actions/hub-acr
         with:
           role: gha-claudefleet-node-image
