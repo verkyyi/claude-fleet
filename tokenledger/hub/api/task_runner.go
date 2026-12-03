@@ -538,10 +538,21 @@ func (s *Server) RunTaskRunner(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-t.C:
-			if s.taskRunnerMode() == "off" || s.Store == nil || !s.Elector.Leader(ctx, "task-runner") {
+			if s.Store == nil {
+				continue
+			}
+			if s.taskRunnerMode() == "off" {
+				// only to hand runner-bound schedules back to their pods
+				if s.runnerSchedulesBound() && s.Elector.Leader(ctx, "task-runner") {
+					s.taskRunnerSchedules(now)
+				}
+				continue
+			}
+			if !s.Elector.Leader(ctx, "task-runner") {
 				continue
 			}
 			s.TaskRunnerSweep(now)
+			s.taskRunnerSchedules(now)
 			s.taskRunnerScaleStep(now, true)
 		}
 	}

@@ -265,6 +265,16 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 				return
 			}
 			run := "manual-" + scheduleHash(owner, in.Key)
+			if row.Endpoint == taskRunnerEndpoint {
+				// on the shared task runner: the hub starts it itself
+				out, e := s.runnerScheduleRunNow(row, run, time.Now())
+				if e != nil {
+					scheduleError(w, e)
+					return
+				}
+				writeJSON(w, 200, out)
+				return
+			}
 			if e = s.Store.ScheduleManual(owner, row.Spec.ID, run, time.Now()); e != nil {
 				scheduleError(w, e)
 				return
@@ -380,6 +390,11 @@ type scheduleOther struct {
 }
 
 func (s *Server) scheduleView(row store.Schedule) any {
+	if row.Endpoint == taskRunnerEndpoint {
+		// the hub is its clock: nothing on a node to observe
+		row.Observed = []byte(`{"runner":true}`)
+		return row
+	}
 	// Use the existing heartbeat as the live read, with an explicit observed time.
 	nodes, _ := s.Store.Nodes()
 	var observedAt *time.Time
@@ -507,6 +522,9 @@ func (s *Server) scheduleEndpoint(ctx context.Context, host, login string) strin
 }
 
 func (s *Server) installSchedule(ctx context.Context, row store.Schedule) {
+	if s.runnerScheduleInstall(&row) {
+		return
+	}
 	if row.Endpoint == "" {
 		if !s.holdsLogin(row.Owner) {
 			s.placePrincipalRuntime(row.Owner, "", row.Owner, true)
@@ -628,6 +646,12 @@ func (s *Server) scheduleRunRequest(w http.ResponseWriter, r *http.Request, owne
 		rid := fmt.Sprintf("%s-%s-%d", in.ID, in.Slot, in.Attempt)
 		if previous, err := s.Store.ScheduleRun(owner, rid); err == nil && previous.Endpoint == ep.ID {
 			writeJSON(w, 200, map[string]any{"run": previous, "run_limits": scheduleRunLimits(s.scheduleLimitsFor(owner))})
+			return
+		}
+		if row.Endpoint != ep.ID {
+			// moved off this login (to the shared task runner, say): the
+			// definition still here is stale, never run
+			httpError(w, 409, "schedule moved off this login")
 			return
 		}
 		if !in.Manual && !schedule.DueSlot(row.Spec, in.Slot, time.Now()) {
