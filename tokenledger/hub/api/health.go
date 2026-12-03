@@ -28,7 +28,7 @@ const HealthPath = "/v1/health"
 
 // Only fixed display identifiers cross the API. URLs and upstream responses
 // never enter the status tables, including the administrator's response.
-var healthComponents = []string{"claudefleet", "ccquota", "tokenman", "core", "wechat", "workbench", "notify", "releases", "relay"}
+var healthComponents = []string{"claudefleet", "ccquota", "tokenman", "core", "wechat", "workbench", "notify", "releases", "relay", "schedules"}
 
 func healthKnown(k string) bool {
 	for _, v := range healthComponents {
@@ -189,6 +189,15 @@ func (s *Server) probeHealth(ctx context.Context, now time.Time) {
 					}
 				}
 			}
+		case "schedules":
+			// The scheduled-task road end to end (health_vantage.go): real runs,
+			// no probe schedule. A hub without the fleet module has no runs.
+			if s.Fleet {
+				state, err = s.scheduleHealthProbe(now)
+				if state == "failed" && err == nil {
+					err = errors.New("stuck")
+				}
+			}
 		case "relay":
 			if target := targets[k]; target != "" {
 				state = "ok"
@@ -222,6 +231,7 @@ func (s *Server) probeHealth(ctx context.Context, now time.Time) {
 		}
 	}
 	_ = s.Store.PruneHealth(now.Add(-8 * 24 * time.Hour))
+	_ = s.Store.PruneVantage(now.Add(-8 * 24 * time.Hour))
 	// The views' reach rows go 90 days on (task FQAR); nothing else prunes them.
 	_ = s.Store.PruneReachStats(now.Add(-store.ReachKeep))
 }

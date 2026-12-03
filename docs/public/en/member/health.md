@@ -32,6 +32,18 @@ Only totals are published: no machines, logins, people or counts. A view never s
 
 The **Session relay** component is a server-side check: every minute the service opens a relay echo through its own public entry, the same WebSocket road views use to reach another machine. It does not reach anyone's machine. A relay echo that opens, says hello and echoes correctly but slowly fails only past 6 seconds (the entry probes: 3 seconds): a WebSocket open plus an echo takes about twice the round trips of a plain request, and the service going out through its public entry and back crosses the Pacific twice. A failed open, a wrong hello or echo, or the 8-second timeout still fails at once.
 
+## Access from elsewhere
+
+The checks above run from the service, so they cannot see your network. **Access from elsewhere** comes from probes placed elsewhere: one in Shanghai (mainland China) and one in California. Once a minute each visits the way a person there would: the home page, service readiness, the connector sign-in page, one connector call (an MCP handshake that lists the tools) and the ClaudeFleet entry.
+
+Each probe shows the success rate and the p50 / p95 latency of successful requests over the last 24 hours and seven days. Fewer than 20 samples show a dash. Only aggregates are published, never addresses.
+
+- Three consecutive minutes with any failure open an incident; the next good minute resolves it.
+- When the probe's own network is down, it reports those minutes once it can, so they count as failures, not gaps.
+- A probe silent for more than five minutes shows **Probe offline (not a service outage)** — for example, its computer is asleep.
+
+**Scheduled task delivery** is a service-side check: after a task runs, its result must be handed on and its WeChat notice sent within 15 minutes. Below it, the page shows the run success rate and WeChat notice delivery rate of real tasks over 24 hours and seven days. A failed run includes the task itself not succeeding.
+
 ## Incidents and explanations
 
 Three consecutive failed minute checks open an incident. Further failures do not create duplicates. The first successful check resolves it. The page includes incidents opened or resolved in the last seven days and any ongoing incidents. Administrators can add public explanations in Chinese and English. Anyone can read them: describe service impact and progress only, without machine names, login names, internal addresses, IPs, tokens or user identities.

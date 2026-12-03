@@ -575,6 +575,7 @@ type Server struct {
 	// post-release watch (fleet_release_canary.go, claude-fleet#4915).
 	httpStats    httpStats
 	publicHealth publicHealthCache
+	vantages     vantageCache
 	// healthUnrecorded alerts on failed probes the database would not record
 	// (health.go): the database-down case the stored count cannot see.
 	healthUnrecorded healthUnrecorded
@@ -1179,6 +1180,8 @@ func (s *Server) routes() *routeMux {
 	// homepage takes it straight from here instead of through a token.
 	mux.HandleFunc("/meter.json", s.handleMeter)
 	// Also intercepted before auth/trial gates: public snapshots never inspect identity.
+	// A vantage's report proves itself with its agent key (health_vantage.go).
+	mux.HandleFunc(HealthVantagePath, s.handleHealthVantage)
 	mux.Handle(PublicHealthPath, s.publicHealthRoutes(http.NotFoundHandler()))
 
 	// The tab icon (claude-fleet#3946): the site's own logo, copied into

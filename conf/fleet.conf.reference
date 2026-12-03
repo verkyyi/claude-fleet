@@ -2729,6 +2729,8 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #   CCQUOTA_REVIEW_LOGIN_EMAIL / CCQUOTA_REVIEW_LOGIN_PASSWORD_HASH   the ONE platform review account
 #                                 (marketplace reviewers who cannot scan WeChat; /auth/review) · 成对 (half set = off)
 #                                 · admitted as a mail sign-in (listed person, or new on an invite) · HASH bcrypt, 密钥
+#   CCQUOTA_HEALTH_VANTAGES       {"cn":"<grant id>","us":"<grant id>"}: which agent grant may report for which
+#                                 status-page vantage (POST /v1/health/vantage; health_vantage.go) · ids only · 可选
 # Tokenman 收银 (WeChat Pay v3 Native; tokenledger/hub/api/tm_plan.go) — off unless MODE is set:
 #   CCQUOTA_WXPAY_MODE            on | probe (only _PROBE_PEOPLE may buy, at 1 fen) | off · 可选
 #   CCQUOTA_WXPAY_MCHID / CCQUOTA_WXPAY_APPID / CCQUOTA_WXPAY_SERIAL_NO   the merchant, its app, its API cert's serial
