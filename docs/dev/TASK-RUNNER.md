@@ -90,6 +90,10 @@ thread.
   2 minutes as news (a 2 s turn often ends before the caller's first wait reads anything);
   `session_read` reads the turns; `session_say` = the next turn; `session_stop` = cancel;
   `session_answer` has nothing to answer (runner tasks never ask).
+- Page: a runner row's `url`, `/app/s/rt<n>`, is a read-only page the hub draws itself
+  (`task_runner_page.go`, behind the console's sign-in): the turns (last 200 lines), the outputs,
+  refreshing every 10 s while a turn waits or runs. Only the task's owner reads it; anyone else gets
+  the 404. Talking to it stays the agent's (`session_say`).
 - Schedules (`task_runner_schedules.go`): a routed person's schedules are bound to the runner
   (endpoint `machine:task-runner`, machine `task-runner`) instead of their pod — a new one at
   install, one already on a pod by the leader's next tick (audit `schedule.runner.bind`). The hub
@@ -188,9 +192,7 @@ even while other machines have lists.
 
 ## Not in P1
 
-Moving people off their pods, deleting pods, S3 outputs, a console page for runner tasks
-(the `url` of a runner row opens the console's session page, which does not know it yet),
-billing changes.
+Moving people off their pods, deleting pods, S3 outputs, billing changes.
 
 ## Risks
 

@@ -574,6 +574,13 @@ func (s *Server) appMount(next http.Handler) http.Handler {
 		case p == AppPrefix || strings.HasPrefix(p, AppPrefix+"/"):
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			s.moveOn(w, r, func(w http.ResponseWriter, r *http.Request) {
+				if id := runnerPageRef(p); id > 0 && s.Store != nil {
+					// a shared-task-runner conversation: the hub's own read-only page
+					s.withPageLang(s.viewerOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						s.serveRunnerPage(w, r, id)
+					}))).ServeHTTP(w, r)
+					return
+				}
 				if (consoleNewLive(strings.TrimSuffix(p, "/")) || isMeTab(p) || isSessionPage(p) || isAgentPage(p)) && s.consoleBuilt("app") {
 					// a page the new console has taken over (claude-fleet#3926)
 					s.appSide().ServeHTTP(w, r)
