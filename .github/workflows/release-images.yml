@@ -587,7 +587,7 @@ jobs:
     # The Codex-only task runner for the Shenzhen ACK pool (docs/dev/TASK-RUNNER.md
     # «The ACK runner»): extras/task-runner's `codex` target, built by the cluster's
     # buildkitd (native amd64, base images through its docker.io mirror) and pushed
-    # over ACR's VPC endpoint as <vars.TASK_RUNNER_CODEX_REPO>:<sha7>. The image carries
+    # over ACR's VPC endpoint as <vars.TASK_RUNNER_CODEX_REPO>:task-runner-codex-<sha7>. The image carries
     # no Anthropic package (the Dockerfile's own check). Nothing deploys it: the
     # operator applies ack-sz-cn/task-runner with the digest this run prints.
     name: task runner · codex · ACR
@@ -623,7 +623,7 @@ jobs:
           set -euo pipefail
           : "${BUILDKIT_HOST:?BUILDKIT_HOST is not set on this runner (the cluster buildkitd)}"
           tls=(); [ -z "${BUILDKIT_TLSDIR:-}" ] || tls=(--tlsdir "$BUILDKIT_TLSDIR")
-          tag="$REPO:${SHA:0:7}"
+          tag="$REPO:task-runner-codex-${SHA:0:7}"   # a prefixed tag: the repository may be shared (e.g. the node image's, whose role can push)
           buildctl --addr "$BUILDKIT_HOST" ${tls[@]+"${tls[@]}"} build \
             --frontend dockerfile.v0 \
             --local context=extras/task-runner --local dockerfile=extras/task-runner \
