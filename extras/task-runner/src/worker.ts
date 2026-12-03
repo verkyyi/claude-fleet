@@ -78,7 +78,7 @@ export const createWorker = (c: WorkerConfig) => {
         } catch (err) {
           log(`task-runner: claim: ${(err as Error).message}`);
         }
-        if (!got) await new Promise((r) => setTimeout(r, c.idleMs ?? 3000));
+        if (!got) await new Promise((r) => setTimeout(r, c.idleMs ?? 1000)); // the claim itself waited
       }
     },
     /** Stop claiming; give running turns until graceMs, then abort them (the hub re-queues). */

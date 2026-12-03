@@ -30,7 +30,8 @@ export const httpHub = (base: string, token: string, runner: string, fetchFn: ty
   };
   return {
     async claim(max) {
-      const r = await post("claim", { max });
+      // a long poll: the hub holds an empty claim up to wait_s for a new turn
+      const r = await post("claim", { max, wait_s: 20 }, 45_000);
       if (r.status !== 200) throw new HubError(r.status, `claim: HTTP ${r.status} ${String(r.json?.error ?? "").slice(0, 160)}`);
       return (r.json?.tasks ?? []) as Task[];
     },
