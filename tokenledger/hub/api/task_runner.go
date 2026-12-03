@@ -53,7 +53,7 @@ const (
 	taskRunnerQueueTTL     = 24 * time.Hour
 	taskRunnerArchiveKeep  = 14 * 24 * time.Hour
 	taskRunnerAttempts     = 2
-	taskRunnerBodyMax      = 16 << 20
+	taskRunnerBodyMax      = 64 << 20 // an archive and up to 25 MB of outputs, base64
 	taskRunnerArchiveMax   = 12 << 20 // base64 of ≤ 8 MB gzip, with room
 	taskRunnerFilesMax     = 20
 	taskRunnerFilesBytes   = 512 << 10
@@ -442,15 +442,16 @@ var runnerPathRE = regexp.MustCompile(`^[^/\\\x00][^\\\x00]{0,199}$`)
 
 func (s *Server) taskRunnerResult(w http.ResponseWriter, id int64, body []byte) {
 	var in struct {
-		Runner    string          `json:"runner"`
-		OK        bool            `json:"ok"`
-		Final     string          `json:"final"`
-		ThreadID  string          `json:"thread_id"`
-		Archive   string          `json:"archive"`
-		Files     []runnerFile    `json:"files"`
-		Usage     json.RawMessage `json:"usage"`
-		ErrorCode string          `json:"error_code"`
-		Error     string          `json:"error"`
+		Runner    string           `json:"runner"`
+		OK        bool             `json:"ok"`
+		Final     string           `json:"final"`
+		ThreadID  string           `json:"thread_id"`
+		Archive   string           `json:"archive"`
+		Files     []runnerFile     `json:"files"`
+		Outputs   []runnerOutputIn `json:"outputs"`
+		Usage     json.RawMessage  `json:"usage"`
+		ErrorCode string           `json:"error_code"`
+		Error     string           `json:"error"`
 	}
 	if json.Unmarshal(body, &in) != nil || !runnerIDRE.MatchString(in.Runner) {
 		svcRunError(w, http.StatusBadRequest, "invalid_argument", "body is {runner, ok, final, thread_id?, archive?, files?, usage?, error_code?, error?}")
@@ -519,6 +520,16 @@ func (s *Server) taskRunnerResult(w http.ResponseWriter, id int64, body []byte) 
 	}
 	if err := s.Store.AddRunnerEvents(evs, now); err != nil {
 		log.Printf("task runner: %s: events: %v", t.Ref(), err)
+	}
+	if len(in.Outputs) > 0 {
+		kept := t
+		kept.Turn = ended.Turn
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		note := s.keepRunnerOutputs(ctx, kept, in.Outputs, now)
+		cancel()
+		if note != "" {
+			_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: id, Turn: t.Turn, Role: "system", Kind: "note", Text: note}}, now)
+		}
 	}
 	s.runnerPassEnd(t.PassID, "turn ended", now)
 	_ = s.Store.FleetAudit(t.LeaseOwner, "task.runner.end", t.Ref(), ended.State, end.ErrorCode, now)
@@ -610,6 +621,9 @@ func (s *Server) TaskRunnerSweep(now time.Time) {
 	}
 	if _, err := s.Store.DropRunnerArchives(now.Add(-taskRunnerArchiveKeep)); err != nil {
 		log.Printf("task runner: drop archives: %v", err)
+	}
+	if _, err := s.Store.DropRunnerOutputs(now.Add(-taskRunnerOutputsKeep)); err != nil {
+		log.Printf("task runner: drop outputs: %v", err)
 	}
 	if changed {
 		s.sessionsChanged.fire()
@@ -813,6 +827,10 @@ func (s *Server) runnerRead(r *http.Request, t store.RunnerTask, args map[string
 		if json.Unmarshal([]byte(t.FilesJSON), &files) == nil && len(files) > 0 {
 			out["outputs"] = files
 		}
+	}
+	if links := s.runnerOutputLinks(r, t); len(links) > 0 {
+		out["output_files"] = links
+		out["note"] = out["note"].(string) + " output_files are the files the task left in outputs/ (kept 30 days); each url opens or downloads one (a signed link lasts an hour — read again for a fresh one)."
 	}
 	return out, nil
 }

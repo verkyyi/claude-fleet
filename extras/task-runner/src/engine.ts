@@ -1,9 +1,9 @@
 // One turn of one task: a fresh HOME and work directory, the agent's SDK run
 // with an allowlisted environment, the result handed back. The two agents
 // differ only in how they are started and where they keep their thread.
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { baseEnv, clip, collectDir, leaksSecret, packDir, seedDir, turnDirs, unpackDir, type TaskFile } from "./util.ts";
+import { baseEnv, clip, collectDir, collectOutputs, leaksSecret, packDir, seedDir, turnDirs, unpackDir, type TaskFile, type TaskOutput } from "./util.ts";
 
 /** A claimed turn, as the hub hands it (api/task_runner.go runnerTaskView). */
 export interface Task {
@@ -27,6 +27,8 @@ export interface TurnResult {
   thread_id?: string;
   archive?: string;
   files?: TaskFile[];
+  /** What the task left in outputs/ (any bytes): the hub keeps them (S3, else Postgres). */
+  outputs?: TaskOutput[];
   usage?: Record<string, number>;
   error_code?: string;
   error?: string;
@@ -65,8 +67,13 @@ export interface EngineConfig {
   agents: Record<string, Agent>;
   archiveMax?: number;
   files?: { maxFiles: number; maxBytes: number };
+  outputs?: { maxFiles: number; maxBytes: number };
   keep?: boolean;
 }
+
+/** Where a task leaves files to hand back, under its working directory. */
+export const OUTPUTS = "outputs";
+const OUTPUTS_NOTE = "(Files you want to hand back to the person — reports, images, data — go in ./outputs/ in the working directory; they are kept for 30 days.)";
 
 export const runTurn = async (cfg: EngineConfig, t: Task, onProgress: AgentRun["onProgress"], signal: AbortSignal): Promise<TurnResult> => {
   const agent = cfg.agents[t.agent];
@@ -74,6 +81,7 @@ export const runTurn = async (cfg: EngineConfig, t: Task, onProgress: AgentRun["
   const { dir, home, work } = turnDirs(cfg.workRoot, t.id);
   try {
     seedDir(work, t.files);
+    mkdirSync(join(work, OUTPUTS), { recursive: true });
     let resume = t.thread_id || undefined;
     let prompt = t.prompt;
     if (resume && !(t.archive && unpackDir(t.archive, join(home, agent.threadDir)))) {
@@ -82,17 +90,20 @@ export const runTurn = async (cfg: EngineConfig, t: Task, onProgress: AgentRun["
       resume = undefined;
       prompt = `(This continues an earlier task whose conversation is no longer available; its files are in the working directory.)\n\n${t.prompt}`;
     }
+    if (t.turn <= 1 && !resume) prompt = `${prompt}\n\n${OUTPUTS_NOTE}`;
     const env = { ...baseEnv(home), ...agent.env(t.pass) };
     const out = await agent.run({ home, work, env, prompt, model: t.model, resume, signal, onProgress });
     const files = collectDir(work, cfg.files ?? { maxFiles: 20, maxBytes: 512 * 1024 });
-    if (leaksSecret(t.pass, [out.final, ...files.map((f) => f.content)])) {
+    const { outputs, dropped } = collectOutputs(join(work, OUTPUTS), cfg.outputs ?? { maxFiles: 20, maxBytes: 25 * 1024 * 1024 });
+    if (dropped) onProgress("note", `${dropped} file(s) in ${OUTPUTS}/ were over the limits (20 files, 25 MB) and not kept`);
+    if (leaksSecret(t.pass, [out.final, ...files.map((f) => f.content), ...outputs.map((o) => Buffer.from(o.data, "base64").toString("latin1"))])) {
       return { ok: false, final: "", thread_id: out.threadId, error_code: "secret_leak", error: "the output carried the turn's model pass; it was dropped" };
     }
     const archive = out.threadId ? packDir(join(home, agent.threadDir), cfg.archiveMax ?? 12 * 1024 * 1024) : "";
     if (out.failed) {
-      return { ok: false, final: out.final, thread_id: out.threadId, archive, files, usage: out.usage, error_code: "turn_failed", error: clip(out.failed, 900) };
+      return { ok: false, final: out.final, thread_id: out.threadId, archive, files, outputs, usage: out.usage, error_code: "turn_failed", error: clip(out.failed, 900) };
     }
-    return { ok: true, final: out.final, thread_id: out.threadId, archive, files, usage: out.usage };
+    return { ok: true, final: out.final, thread_id: out.threadId, archive, files, outputs, usage: out.usage };
   } catch (err) {
     const why = signal.aborted ? String((signal.reason as Error | undefined)?.message ?? "aborted") : "";
     return { ok: false, final: "", error_code: why === "timeout" ? "turn_timeout" : why ? "aborted" : "engine_error",

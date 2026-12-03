@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"html/template"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,13 +17,23 @@ import (
 // and outputs; anyone else gets the 404 an unknown session gets. To talk to
 // the task, an agent uses session_say as before.
 
-// runnerPageRef is the rt<n> of a runner page's path, 0 when p is not one.
-func runnerPageRef(p string) int64 {
+// runnerPageRef is the rt<n> of a runner page's path, 0 when p is not one;
+// oid is the output a /o/<id> under it names (0: the page itself).
+func runnerPageRef(p string) (id, oid int64) {
 	ref, ok := strings.CutPrefix(p, AppPrefix+"/s/")
 	if !ok {
-		return 0
+		return 0, 0
 	}
-	return store.ParseRunnerTaskRef(strings.TrimSuffix(ref, "/"))
+	ref, out, hasOut := strings.Cut(strings.TrimSuffix(ref, "/"), "/o/")
+	id = store.ParseRunnerTaskRef(ref)
+	if id == 0 || !hasOut {
+		return id, 0
+	}
+	n, err := strconv.ParseInt(out, 10, 64)
+	if err != nil || n <= 0 || strconv.FormatInt(n, 10) != out {
+		return 0, 0
+	}
+	return id, n
 }
 
 var runnerPageTmpl = template.Must(template.New("runner").Parse(`<!DOCTYPE html>
@@ -42,7 +53,10 @@ h1{font-size:20px;margin:0 0 4px}.meta{color:#59636e;font-size:13px;margin-botto
 {{if .More}}<div class="k">（更早的内容未显示）</div>{{end}}
 {{range .Events}}<div class="turn {{.Role}}"><div class="k">{{.Role}} · {{.Kind}} · 第 {{.Turn}} 轮</div>{{.Text}}</div>
 {{end}}
-{{if .Files}}<h2 style="font-size:16px">输出文件</h2>
+{{if .Outputs}}<h2 style="font-size:16px">输出（outputs/，保留 30 天）</h2>
+<ul>{{range .Outputs}}<li><a href="{{.URL}}" rel="noopener">{{.Path}}</a> <span class="k">{{.Size}} 字节 · 第 {{.Turn}} 轮</span></li>
+{{end}}</ul>{{end}}
+{{if .Files}}<h2 style="font-size:16px">工作目录里的文本文件</h2>
 {{range .Files}}<details><summary>{{.Path}} ({{len .Content}} 字节)</summary><pre>{{.Content}}</pre></details>
 {{end}}{{end}}
 <p class="k">只读页面。要继续这个任务，请在你的 Agent 里对 {{.Ref}} 用 session_say。</p>
@@ -69,6 +83,17 @@ func (s *Server) serveRunnerPage(w http.ResponseWriter, r *http.Request, id int6
 	if t.FilesJSON != "" {
 		_ = json.Unmarshal([]byte(t.FilesJSON), &files)
 	}
+	type outLink struct {
+		Path, URL string
+		Size      int64
+		Turn      int
+	}
+	var outs []outLink
+	if list, err := s.Store.RunnerOutputs(t.ID); err == nil {
+		for _, o := range list {
+			outs = append(outs, outLink{Path: o.Path, URL: runnerOutputPath(t, o.ID), Size: o.Size, Turn: o.Turn})
+		}
+	}
 	title := t.Title
 	if title == "" {
 		title = t.Ref()
@@ -81,6 +106,6 @@ func (s *Server) serveRunnerPage(w http.ResponseWriter, r *http.Request, id int6
 		"Ref": t.Ref(), "Title": title, "Agent": t.Agent, "Model": t.Model, "State": t.State, "Turn": t.Turn,
 		"Updated": t.Updated.In(time.FixedZone("CST", 8*3600)).Format("2006-01-02 15:04"),
 		"Live":    t.State == store.RunnerQueued || t.State == store.RunnerRunning,
-		"Events":  evs, "More": more, "Files": files,
+		"Events":  evs, "More": more, "Files": files, "Outputs": outs,
 	})
 }
