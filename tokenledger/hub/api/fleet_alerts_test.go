@@ -237,3 +237,52 @@ func mustFleets(t *testing.T, h *harness) []store.FleetRow {
 	}
 	return fs
 }
+
+// A node_lost on an endpoint the sweep no longer watches is closed
+// (claude-fleet#5810): one past the 7-day horizon, one retired, one whose
+// roster row is gone. Only a heartbeat closed it before, and such an endpoint
+// never beats again — 109 sat open on aws-k3s, many from October.
+func TestNodeLostClearedWhenNotWatched(t *testing.T) {
+	h := newFleetHarness(t)
+	n := connectFakeNode(t, h, "mac-e", false)
+	n.beat("mac-e", "ivan", machineA)
+	waitFor(t, 3*time.Second, "mac-e beat recorded", func() bool {
+		ns, _ := h.srv.Store.Nodes()
+		return len(ns) == 1 && ns[0].LastHeartbeat != nil && ns[0].OSUser == "ivan"
+	})
+	n.settle()
+	last := lastBeat(t, h)
+	since := last.Add(-time.Hour)
+	ns, _ := h.srv.Store.Nodes()
+	ep := ns[0].EndpointID
+
+	// an endpoint nobody has any more (its row gone long ago)
+	if _, err := h.srv.Store.RaiseFleetAlert(store.AlertNodeLost, "ep-gone-in-october", `{}`, since); err != nil {
+		t.Fatal(err)
+	}
+	at := last.Add(121 * time.Second)
+	h.srv.NodeAlertTick(since, at)
+	lost := openAlerts(t, h, store.AlertNodeLost)
+	if len(lost) != 1 || lost[0].Subject != ep {
+		t.Fatalf("after one sweep: open node_lost = %+v, want only the live silent %s", lost, ep)
+	}
+
+	// past the horizon: no longer judged, so no longer open
+	h.srv.NodeAlertTick(since, last.Add(nodeLostHorizon+time.Minute))
+	if a := openAlerts(t, h, store.AlertNodeLost); len(a) != 0 {
+		t.Fatalf("node_lost past the %s horizon stays open: %+v", nodeLostHorizon, a)
+	}
+
+	// retired while lost: closed on the next sweep
+	h.srv.NodeAlertTick(since, at) // raised again (a fresh row)
+	if a := openAlerts(t, h, store.AlertNodeLost); len(a) != 1 {
+		t.Fatalf("want node_lost raised again, have %+v", a)
+	}
+	if _, err := h.srv.Store.RetireEndpoint(ep); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.NodeAlertTick(since, at.Add(15*time.Second))
+	if a := openAlerts(t, h, store.AlertNodeLost); len(a) != 0 {
+		t.Fatalf("node_lost on a retired endpoint stays open: %+v", a)
+	}
+}

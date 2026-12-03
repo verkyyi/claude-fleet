@@ -127,10 +127,12 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 	settings, _ := s.Store.FleetSettings()
 	after := s.nodeLostAfter()
 	pods := podLostBook{s: s, queued: map[string]map[string]bool{}}
+	watched := make(map[string]bool, len(nodes))
 	for _, n := range nodes {
 		if n.LastHeartbeat == nil || now.Sub(*n.LastHeartbeat) > nodeLostHorizon {
 			continue
 		}
+		watched[n.EndpointID] = true
 		// A machine the operator took down on purpose (claude-fleet#1427)
 		// is expected to be silent.
 		if _, ok := maintenanceOf(n.Hostname, settings); ok {
@@ -171,6 +173,7 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 				n.OSUser, nodeLabel(n.Hostname), n.EndpointID, n.LastHeartbeat.UTC().Format(time.RFC3339))
 		}
 	}
+	s.clearUnwatchedNodeLost(watched, now)
 	s.clearSettledConflicts(now)
 	s.UsageSilentTick(now, false)
 	s.PoolUsageSilentTick(now, false)
@@ -262,6 +265,32 @@ func (b *podLostBook) supersede(n store.Node, why string, now time.Time) {
 	} else if cleared {
 		log.Printf("fleet alert cleared: node_lost %s@%s (%s) — %s, not a lost machine",
 			n.OSUser, nodeLabel(n.Hostname), n.EndpointID, why)
+	}
+}
+
+// clearUnwatchedNodeLost closes every open node_lost whose endpoint the sweep
+// no longer watches (claude-fleet#5810): retired (the machines page's 「移除」,
+// a cluster pod retired as gone), its roster row deleted, or silent past
+// nodeLostHorizon. Only a heartbeat cleared node_lost before, and such an
+// endpoint never beats again — on 2026-12-03 109 were open on aws-k3s, many
+// from October, for machines that no longer exist, burying the live ones.
+// watched is the endpoints this sweep judged (heartbeat within the horizon).
+func (s *Server) clearUnwatchedNodeLost(watched map[string]bool, now time.Time) {
+	subs, err := s.Store.OpenFleetAlertSubjects(store.AlertNodeLost, "")
+	if err != nil {
+		log.Printf("fleet alerts: list node_lost: %v", err)
+		return
+	}
+	for _, sub := range subs {
+		if watched[sub] {
+			continue
+		}
+		if cleared, err := s.Store.ClearFleetAlert(store.AlertNodeLost, sub, now); err != nil {
+			log.Printf("fleet alerts: clear node_lost %s: %v", sub, err)
+		} else if cleared {
+			log.Printf("fleet alert cleared: node_lost %s — endpoint retired, removed or silent past %s, not watched any more",
+				sub, nodeLostHorizon)
+		}
 	}
 }
 
