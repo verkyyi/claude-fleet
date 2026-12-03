@@ -53,6 +53,11 @@ export const claudeAgent = (c: AgentsConfig, load = () => import("@anthropic-ai/
         autoAllowBashIfSandboxed: true,
         allowUnsandboxedCommands: false,
         filesystem: { denyRead: c.denyRead },
+        // the turn's pass and the runner's token mount are unset / unreadable for the shell
+        credentials: {
+          envVars: [{ name: "ANTHROPIC_AUTH_TOKEN", mode: "deny" }],
+          files: c.denyRead.map((path) => ({ path, mode: "deny" })),
+        },
       },
     };
     if (r.model) options.model = r.model;

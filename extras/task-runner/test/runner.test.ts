@@ -157,6 +157,7 @@ test("the claude adapter: sandbox on, resume, model, progress (a fake SDK)", asy
   assert.equal(got.options.sandbox.enabled, true);
   assert.equal(got.options.sandbox.allowUnsandboxedCommands, false);
   assert.deepEqual(got.options.sandbox.filesystem.denyRead, ["/run/t"]);
+  assert.deepEqual(got.options.sandbox.credentials.envVars, [{ name: "ANTHROPIC_AUTH_TOKEN", mode: "deny" }]);
   assert.deepEqual(got.options.settingSources, []);
   assert.equal(got.options.env.CLAUDE_CONFIG_DIR, "/h/.claude");
 });
