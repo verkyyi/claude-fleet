@@ -770,13 +770,8 @@ def pod_update_container(image, hub, hub_internal=''):
         'name': 'pod-update', 'image': image, 'restartPolicy': 'Always',
         'command': ['/usr/bin/python3', '-I', POD_UPDATE_SCRIPT, 'run'],
         'env': env,
-        # 1536Mi: staging a release into a NEW pod (seed → switch → verify)
-        # peaked past 512Mi and was OOM-killed (exit 137) on every try; as a
-        # native sidecar it then held the person's pod short of its start —
-        # 「正在准备你的运行环境」 for hours (2026-12-03, AWS k3s). Idle it
-        # stays at its 64Mi request.
         'resources': _ephemeral({'requests': {'cpu': '20m', 'memory': '64Mi'},
-                                 'limits': {'cpu': '1', 'memory': '1536Mi'}}, POD_UPDATE_EPHEMERAL),
+                                 'limits': {'cpu': '1', 'memory': '512Mi'}}, POD_UPDATE_EPHEMERAL),
         'securityContext': {'runAsUser': POD_UPDATE_UID, 'runAsGroup': POD_UPDATE_UID, 'runAsNonRoot': True,
                             'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
                             'capabilities': {'drop': ['ALL']}, 'seccompProfile': {'type': 'RuntimeDefault'}},
@@ -799,8 +794,7 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                        pull_secrets=('acr-pull',), github_proxy='', git_mirrors=(), cn_mirrors=False,
                        cred_central='', egress_proxy='', egress_closed=False, cluster_caches=False, relay='',
                        login='', uid=0, private_mirrors=(), hub_internal='', requests=None,
-                       node_selector=None, tolerations=None, exec_region='', runtime_owner='',
-                       priority_class=''):
+                       node_selector=None, tolerations=None, exec_region='', runtime_owner=''):
     """One person's pod: a Deployment (one replica, Recreate), its ClusterIP
     Service (22, reached only through the cluster's door — C4) and its home disk
     (ReadWriteOncePod). Inside: one login, the one it was made for (--login /
@@ -813,12 +807,7 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
     `hub_internal` (#4175): the hub's Service its machine-to-hub calls dial.
     `node_selector` / `tolerations` / `exec_region` (J7BN P1): pod_placement().
     `runtime_owner` 'sidecar': the runtime is the pod's updater sidecar's
-    (pod_update_container) — '' / 'image' = the image's, byte for byte.
-    `priority_class` (#5794): only USER_PRIORITY_CLASS — a restart keeps its
-    slot (preemptionPolicy Never: it never takes another's); '' = none, byte
-    for byte."""
-    if priority_class and priority_class != USER_PRIORITY_CLASS:
-        raise ValueError('a person\'s pod names only the PriorityClass %s, not %r' % (USER_PRIORITY_CLASS, priority_class))
+    (pod_update_container) — '' / 'image' = the image's, byte for byte."""
     if runtime_owner not in RUNTIME_OWNERS:
         raise ValueError('runtime_owner is image or sidecar, not %r' % (runtime_owner,))
     sidecar = runtime_owner == 'sidecar'
@@ -966,7 +955,6 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
         pod['nodeSelector'] = node_selector
     if tolerations:
         pod['tolerations'] = tolerations
-    _priority(pod, priority_class)
     return items
 
 
@@ -986,16 +974,10 @@ DOOR_LOGS = '1Gi'
 DOOR_EPHEMERAL = {'requests': '2Gi', 'limits': '6Gi'}
 
 
-# The one PriorityClass a person's pod may name (#5794, the provisioner's
-# USER_PRIORITY_CLASSES): value 1000, preemptionPolicy Never — far below the
-# control services' (deploy/k8s/overlays/aws-k3s/priorityclasses.yaml).
-USER_PRIORITY_CLASS = 'fleet-user-keep'
-
-
 def _priority(pod_spec, priority_class):
-    """`pod_spec` naming the cluster's PriorityClass (--priority-class; '' =
-    none, the pod at the default 0, byte for byte): the control services' — and
-    a person's pod only USER_PRIORITY_CLASS, ranked far below them."""
+    """`pod_spec` naming the cluster's PriorityClass for its control services
+    (--priority-class; '' = none, the pod at the default 0, byte for byte). A
+    person's pod never gets one: it is what these are ranked above."""
     if priority_class:
         if not re.fullmatch(r'[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?', priority_class) \
                 or priority_class.startswith('system-'):
@@ -1522,9 +1504,8 @@ if __name__ == '__main__':
     p.add_argument('--door-server', default='openssh', choices=('openssh', 'ccquota'),
                    help="the door's listener: openssh (the jump account) or ccquota (`ccquota door`: one address routed by username, A5SQ)")
     p.add_argument('--priority-class', default='', metavar='NAME',
-                   help="--door / --ops / --user-pod: the pods' priorityClassName — a PriorityClass the cluster already has "
-                        "(deploy/k8s/overlays/aws-k3s/priorityclasses.yaml: fleet-control; a person's pod only "
-                        "fleet-user-keep, #5794); default none")
+                   help="--door / --ops: the pods' priorityClassName — a PriorityClass the cluster already has "
+                        "(deploy/k8s/overlays/aws-k3s/priorityclasses.yaml: fleet-control); default none")
     p.add_argument('--ops', default='', metavar='CLUSTER',
                    help="the cluster's one fleet-ops, named as the hub knows the cluster (#3734)")
     p.add_argument('--provisioner', default='', metavar='URL',
@@ -1616,8 +1597,7 @@ if __name__ == '__main__':
                                        hub_internal=args.hub_internal,
                                        node_selector=dict(kv.partition('=')[::2] for kv in args.node_selector),
                                        tolerations=[toleration_arg(t) for t in args.toleration],
-                                       exec_region=args.exec_region, runtime_owner=args.runtime_owner,
-                                       priority_class=args.priority_class)
+                                       exec_region=args.exec_region, runtime_owner=args.runtime_owner)
         else:
             items = resources(args.image, args.hub, args.storage_class, args.namespace,
                               entry_host=args.entry_host, entry_spec=args.entry_lb_spec, egress=egress,

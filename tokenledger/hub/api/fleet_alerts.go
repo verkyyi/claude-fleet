@@ -187,9 +187,6 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 	// person pods onto the new image (claude-fleet#4174): its own goroutine —
 	// each roll waits on the cluster's ops link
 	go s.PodRollTick(now, false)
-	// person pods asleep while nobody works there, and back (claude-fleet#5794):
-	// its own goroutine — each ticket waits on the cluster's ops link
-	go s.PodSleepTick(now)
 	if err := s.Store.PruneFleetAlerts(now.Add(-fleetAlertKeep)); err != nil {
 		log.Printf("fleet alerts: prune: %v", err)
 	}
@@ -238,9 +235,6 @@ func (b *podLostBook) of(host string) *store.ClusterPod {
 
 // quiet is why p's silence is not a node_lost, "" when it is one.
 func (b *podLostBook) quiet(p *store.ClusterPod) string {
-	if p.Sleep != "" { // claude-fleet#5794: put to sleep on purpose; a slow wake is the wake alert's
-		return "pod " + p.Sleep
-	}
 	if !p.Held() {
 		return "pod " + p.State
 	}

@@ -41,9 +41,6 @@
 #   user-pod-image-stale     bin/fleet-provisioner.py (roll-user-pod) + bin/fleet_cluster_ticket.py +
 #                            extras/managed-node/render.py (user_pod_image_patch) + deploy/k8s/provisioner/policy.yaml +
 #                            tokenledger/hub/api/fleet_user_pod_roll.go (issue #4174)
-#   pod-sleep-mistaken       bin/fleet-provisioner.py (sleep-/wake-user-pod) + bin/fleet_cluster_ticket.py +
-#                            deploy/k8s/provisioner/policy.yaml + extras/managed-node/render.py (priority_class) +
-#                            tokenledger/hub/api/fleet_user_pod_sleep.go (issue #5794)
 #   pod-roll-before-template bin/fleet-provisioner.py (roll-user-pod) +
 #                            tokenledger/hub/api/fleet_user_pod_roll.go (2026-12-01 audit)
 #   pod-roll-held-by-resumable bin/fleet_hub_common.py (agent_status_cell → agent_exited) +
@@ -1583,100 +1580,6 @@ PY2
   go_half '^TestUserPodRoll' ./hub/api; case $? in 0) gohalf="入口一半：go test 换版后闲着的同时滚（至多并发上限）、忙的每拍重看闲了就滚、回到 stable 才算完、失败不连坐 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="旧镜像上建的个人 pod 在模板换新镜像后原地不动（修复到不了）；roll-user-pod 一个 PATCH 把四个容器换到新镜像、别的一样不改（与新镜像现渲染的一字不差）；再滚一次什么都不发；滚别人的 Deployment / 不存在的 pod / 按标签的镜像都拒、一个请求都没发；一个 pod 两种镜像，执行器和准入策略都拦；${gohalf}"
-}
-
-# pod-sleep-mistaken (#5794): a person's pod is scaled to 0 while nobody works
-# there. The ways it breaks: the hub reads the pod put to sleep as gone (and
-# retires its machine) or rolls it; it is put to sleep while somebody is attached
-# or a session still runs; or the provisioner, asked to sleep or wake, touches
-# more than the replica count. The provisioner half, here: sleep-user-pod sends
-# ONE merge-patch of spec.replicas 0 and nothing else, a second sends nothing,
-# wake-user-pod puts 1 back; somebody else's Deployment or no pod is refused with
-# nothing sent; a person's pod of 2 replicas, or naming a PriorityClass other than
-# fleet-user-keep, is off the template here and in the admission policy. The hub
-# half: TestUserPodSleep* / TestUserPodWake* — only a quiet, unwatched, claimed
-# pod sleeps, asleep it is neither retired as gone nor rolled, every road wakes it.
-drill_pod_sleep_mistaken() {
-  CAP=60
-  local d="$WORK/sleep" t0 api exp out gohalf
-  mkdir -p "$d/sa"; t0=$(now)
-  api=$(stub_api "$d") || { WHY="no stand-in API"; return 1; }
-  printf 'drill-token\n' > "$d/sa/token"
-  head -c 32 /dev/urandom > "$d/key"
-  python3 "$BIN/fleet_cluster_ticket.py" pub "$d/key" > "$d/account.pub"
-  printf '{"cluster": "drill", "namespace": "fleet-workers", "user_pod": {"image": "x@sha256:%s", "hub": "https://hub.example.com", "storage_class": "csi", "cred_central": "http://fleet-credproxy.fleet-workers.svc.cluster.local", "priority_class": "fleet-user-keep"}}\n' "$D64" > "$d/template.json"
-  export FLEET_PROVISIONER_CONF="$d/template.json" FLEET_PROVISIONER_PUB="$d/account.pub" \
-    FLEET_PROVISIONER_API="$api" FLEET_PROVISIONER_SA_DIR="$d/sa"
-  exp=$(( $(date +%s) + 300 ))
-  tk() { python3 "$BIN/fleet_cluster_ticket.py" sign "$d/key" "$(python3 -c 'import json,sys; f=json.loads(sys.argv[1]); f.update(exp=int(sys.argv[2])); print(json.dumps(f))' "$1" "$exp")"; }
-  prov() { OUT=$(python3 "$BIN/fleet-provisioner.py" once "$1" 2>&1); RC=$?; }
-  dep() { python3 - "$api" <<'PY2'
-import json, sys, urllib.request
-r = urllib.request.Request(sys.argv[1] + "/apis/apps/v1/namespaces/fleet-workers/deployments/u-sleep01",
-                           headers={"Authorization": "Bearer drill-token"})
-print(json.dumps(json.load(urllib.request.urlopen(r)), sort_keys=True))
-PY2
-  }
-  prov "$(tk '{"op":"create-user-pod","cluster":"drill","pod":"u-sleep01","limits":"","login":"sleep","uid":10002,"join":"fj_aaaaaaaaaaaaaaaaaaaaaaaaaa","nonce":"d0000000000000000000000000000001"}')"
-  [ "$RC" = 0 ] || { WHY="the pod's create: rc $RC: $OUT"; return 1; }
-  dep | grep -q '"priorityClassName": "fleet-user-keep"' || { WHY="the template's priority_class did not reach the pod"; return 1; }
-  local before after
-  before=$(dep | python3 -c 'import json,sys; d=json.load(sys.stdin); d["spec"].pop("replicas",None); print(json.dumps(d["spec"],sort_keys=True))')
-  : > "$d/writes"
-  prov "$(tk '{"op":"sleep-user-pod","cluster":"drill","pod":"u-sleep01","nonce":"d0000000000000000000000000000002"}')"
-  [ "$RC" = 0 ] && [ "$(cat "$d/writes")" = 'PATCH /apis/apps/v1/namespaces/fleet-workers/deployments/u-sleep01' ] \
-    || { WHY="the sleep: rc $RC, wrote: $(cat "$d/writes"): $OUT"; return 1; }
-  [ "$(dep | python3 -c 'import json,sys; print(json.load(sys.stdin)["spec"]["replicas"])')" = 0 ] || { WHY="asleep, replicas is not 0"; return 1; }
-  after=$(dep | python3 -c 'import json,sys; d=json.load(sys.stdin); d["spec"].pop("replicas",None); print(json.dumps(d["spec"],sort_keys=True))')
-  [ "$before" = "$after" ] || { WHY="the sleep changed more than spec.replicas"; return 1; }
-  : > "$d/writes"
-  prov "$(tk '{"op":"sleep-user-pod","cluster":"drill","pod":"u-sleep01","nonce":"d0000000000000000000000000000003"}')"
-  [ "$RC" = 0 ] && [ ! -s "$d/writes" ] && printf '%s' "$OUT" | grep -q 'already asleep' \
-    || { WHY="a second sleep: rc $RC, wrote: $(cat "$d/writes"): $OUT"; return 1; }
-  prov "$(tk '{"op":"wake-user-pod","cluster":"drill","pod":"u-sleep01","nonce":"d0000000000000000000000000000004"}')"
-  [ "$RC" = 0 ] && [ "$(dep | python3 -c 'import json,sys; print(json.load(sys.stdin)["spec"]["replicas"])')" = 1 ] \
-    || { WHY="the wake: rc $RC: $OUT"; return 1; }
-  : > "$d/writes"
-  prov "$(tk '{"op":"sleep-user-pod","cluster":"drill","pod":"u-door1","nonce":"d0000000000000000000000000000005"}')"
-  [ "$RC" = 3 ] && [ ! -s "$d/writes" ] || { WHY="a sleep of somebody else's Deployment: rc $RC: $OUT"; return 1; }
-  prov "$(tk '{"op":"wake-user-pod","cluster":"drill","pod":"u-none01","nonce":"d0000000000000000000000000000006"}')"
-  [ "$RC" = 3 ] && [ ! -s "$d/writes" ] || { WHY="a wake of no pod: rc $RC: $OUT"; return 1; }
-  out=$(python3 - "$BIN" "$d" <<'PY2'
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("p", sys.argv[1] + "/fleet-provisioner.py")
-p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
-dep = [o for o in p.render().user_pod_resources("x@sha256:" + "a" * 64, "https://hub.example.com", "csi", "u-sleep01",
-       login="sleep", uid=10002, cred_central="http://fleet-credproxy.fleet-workers.svc.cluster.local",
-       priority_class="fleet-user-keep") if o["kind"] == "Deployment"][0]
-bad = []
-if p.off_template(dep, "fleet-workers"):
-    bad.append("the template's pod is off the template: " + p.off_template(dep, "fleet-workers"))
-two = json.loads(json.dumps(dep)); two["spec"]["replicas"] = 2
-if not p.off_template(two, "fleet-workers"):
-    bad.append("a person's pod of 2 replicas passes the guard")
-hub = json.loads(json.dumps(dep)); hub["spec"]["template"]["spec"]["priorityClassName"] = "fleet-hub"
-if not p.off_template(hub, "fleet-workers"):
-    bad.append("a person's pod at the hub's priority passes the guard")
-try:
-    p.render().user_pod_resources("x@sha256:" + "a" * 64, "https://hub.example.com", "csi", "u-sleep01", login="sleep",
-                                  uid=10002, cred_central="http://fleet-credproxy.fleet-workers.svc.cluster.local",
-                                  priority_class="fleet-control")
-    bad.append("render.py gave a person's pod the control services' priority")
-except ValueError:
-    pass
-print("; ".join(bad))
-PY2
-) || { WHY="checking the guard crashed: $out"; return 1; }
-  [ -z "$out" ] || { WHY="$out"; return 1; }
-  grep -q "object.spec.replicas <= 1" "$ROOT/deploy/k8s/provisioner/policy.yaml" \
-    && grep -q "priorityClassName == 'fleet-user-keep'" "$ROOT/deploy/k8s/provisioner/policy.yaml" \
-    || { WHY="the admission policy lets a person's pod run 2 replicas or another PriorityClass"; return 1; }
-  grep -q "asleep\[p\] != \"\"" "$ROOT/tokenledger/hub/api/fleet_cluster_pod_gone.go" \
-    || { WHY="the pod-gone retire no longer skips a pod put to sleep"; return 1; }
-  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestUserPodSleep* / TestUserPodWake*"
-  go_half '^TestUserPod(Sleep|Wake)' ./hub/api; case $? in 0) gohalf="入口一半：go test 只有认领了、没在跑、没人连、没 schedule 将到的 pod 安静满时长才睡；睡着不算消失、不滚；进门 / 派单 / schedule 都叫醒，唤醒票失败每分钟重发、超线告警一次；开关关时谁也不睡、睡着的照样叫醒" ;; 1) return 1 ;; esac
-  SECS=$(since "$t0")
-  WHAT="sleep-user-pod 一个 merge-patch 只把 replicas 改 0、别的一字不动，再睡一次什么都不发，wake-user-pod 改回 1；睡/叫别人的 Deployment、不存在的 pod 都拒、一个请求都没发；两副本或别的 PriorityClass 的个人 pod 执行器和准入策略都拦；${gohalf}"
 }
 
 # pod-runtime-relayout: the template's user_pod.runtime_owner moves to the

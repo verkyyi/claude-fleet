@@ -371,8 +371,7 @@ func (s *Server) PodRollTick(now time.Time, force bool) []string {
 			continue
 		}
 		for _, p := range pods {
-			if !p.Held() || p.Sleep != "" {
-				// asleep (claude-fleet#5794): rolled once it is up again
+			if !p.Held() {
 				continue
 			}
 			if runtimes == nil {

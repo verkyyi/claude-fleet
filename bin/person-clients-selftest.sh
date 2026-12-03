@@ -432,7 +432,6 @@ fleet-remote-view.sh 6 view
 fleet-session-wrap.sh 1 open
 fleet-status-7501.py 1 noctl
 fleet-webterm.py 1 view
-fleet_control.py 1 rule
 fleet_dialog_answer.py 2 rule
 fleet_notice.py 2 noctl
 fleet_park_metrics.py 1 noctl

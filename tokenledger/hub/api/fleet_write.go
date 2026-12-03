@@ -1784,10 +1784,6 @@ func (s *Server) pickNodeAfter(p fleetPrincipal, repo, node, provider string, no
 		pl.Candidates = append(pl.Candidates, c)
 	}
 	if len(pl.Candidates) == 0 {
-		// their pod asleep (claude-fleet#5794): woken, and the start asked again
-		if err := s.dispatchWaking(p.Person, now); err != nil {
-			return pl, err
-		}
 		where := "any of your machines"
 		if node != "auto" {
 			where = node
@@ -1845,9 +1841,6 @@ func (s *Server) pickNodeAfter(p fleetPrincipal, repo, node, provider string, no
 		return pl, fault("ALL_DECLINED", "every machine that could take it said no — "+strings.Join(reasons, "; "))
 	}
 	if best < 0 {
-		if err := s.dispatchWaking(p.Person, now); err != nil {
-			return pl, err // claude-fleet#5794
-		}
 		// Every other machine the hub could place on, and why it is not a
 		// candidate (claude-fleet#2882): a refusal naming one machine read as
 		// "there is only one". They are no candidates, so the all-full
@@ -2278,12 +2271,6 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				body.Value = l.String()
-			}
-		case strings.HasPrefix(body.Key, UserPodSleepPrefix) && principalKeyRE.MatchString(body.Key[len(UserPodSleepPrefix):]):
-			// A person kept awake (claude-fleet#5794): off, or "" (the pass decides).
-			if body.Value != "" && body.Value != "off" {
-				httpError(w, http.StatusBadRequest, UserPodSleepPrefix+"<principal> is off, or \"\" (sleeps when quiet)")
-				return
 			}
 		case strings.HasPrefix(body.Key, UserPodSplitPrefix) && principalKeyRE.MatchString(body.Key[len(UserPodSplitPrefix):]):
 			// A person's second pod (claude-fleet#3562): owner/name,…;

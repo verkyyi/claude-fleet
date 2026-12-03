@@ -492,10 +492,6 @@ func (s *Server) installSchedule(ctx context.Context, row store.Schedule) {
 			s.placePrincipalRuntime(row.Owner, "", row.Owner, true)
 		}
 		home, e := s.homePick(row.Owner, "", time.Now())
-		if e == nil && home.Machine == nil {
-			// their pod asleep (claude-fleet#5794): woken, installed on a later pass
-			s.wakePersonPods(row.Owner, "", "schedule", time.Now())
-		}
 		if e != nil || home.Machine == nil {
 			_ = s.Store.ScheduleSynced(row, "pending", "正在准备你的运行环境", "{}")
 			return

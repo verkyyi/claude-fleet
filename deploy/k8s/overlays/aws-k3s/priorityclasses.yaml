@@ -1,16 +1,11 @@
 # One node holds the hub, the worker-side control services and every person's
-# pod (u-<nonce>). These put what everybody depends on above the people's pods:
+# pod (u-<nonce>). A person's pod names no PriorityClass (render.py sets none),
+# so it runs at the default 0; these two put what everybody depends on above it.
 #
-#   fleet-hub        the hub (fleet-hub/ccquota-hub)
-#   fleet-control    fleet-workers' control services: the credential proxy and the
-#                    provisioner (this overlay), fleet-ops and the door
-#                    (render.py --ops / --door --priority-class fleet-control)
-#   fleet-user-keep  a person's pod (claude-fleet#5794; hand-applied 2026-12-03,
-#                    rendered from the provisioner template's
-#                    user_pod.priority_class): 1000 with preemptionPolicy Never —
-#                    a running pod restarting (a roll, a wake) is placed before
-#                    the default-0 pods waiting, yet never evicts one to get in.
-#                    A pod that names none runs at the default 0, as before.
+#   fleet-hub      the hub (fleet-hub/ccquota-hub)
+#   fleet-control  fleet-workers' control services: the credential proxy and the
+#                  provisioner (this overlay), fleet-ops and the door
+#                  (render.py --ops / --door --priority-class fleet-control)
 #
 # What a priority changes on this box:
 #   - node pressure (disk, memory): among pods in the same «over its request»
@@ -51,12 +46,3 @@ value: 900000
 globalDefault: false
 preemptionPolicy: PreemptLowerPriority
 description: "fleet-workers' control services (credential proxy, provisioner, fleet-ops, the door): above people's pods, below the hub."
----
-apiVersion: scheduling.k8s.io/v1
-kind: PriorityClass
-metadata:
-  name: fleet-user-keep
-value: 1000
-globalDefault: false
-preemptionPolicy: Never
-description: "A person's pod (claude-fleet#5794): placed before default-0 pods waiting, never preempts anyone; far below the control services."

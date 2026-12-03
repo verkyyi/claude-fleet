@@ -68,13 +68,6 @@ type ClusterPod struct {
 	// Split is the repos a person's SECOND pod takes (claude-fleet#3562),
 	// comma-separated owner/name; "" for their one pod and for a spare.
 	Split string `json:"split,omitempty"`
-	// Sleep is where the pod's sleep stands (claude-fleet#5794): "" awake,
-	// PodAsleep (its Deployment at 0) or PodWaking (asked back to 1, its node
-	// not heard yet). SleepAt / WakeAt are when each began, WakeWhy what woke it.
-	Sleep   string     `json:"sleep,omitempty"`
-	SleepAt *time.Time `json:"sleep_at,omitempty"`
-	WakeAt  *time.Time `json:"wake_at,omitempty"`
-	WakeWhy string     `json:"wake_why,omitempty"`
 }
 
 // Held says the pod still stands (or is on its way up).
@@ -92,21 +85,10 @@ func (s *Store) ensureFleetClusterPods() error {
 	}
 	// split (claude-fleet#3562): a person's second pod names the repos it
 	// takes; "" = their one pod (or a spare).
-	if err := s.addColumn("fleet_cluster_pods", "split", "TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
-	}
-	// sleep (claude-fleet#5794): a person's pod scaled to 0 while nobody works there.
-	for _, c := range [][2]string{{"sleep", "TEXT NOT NULL DEFAULT ''"}, {"sleep_at", "TEXT"},
-		{"wake_at", "TEXT"}, {"wake_why", "TEXT NOT NULL DEFAULT ''"}} {
-		if err := s.addColumn("fleet_cluster_pods", c[0], c[1]); err != nil {
-			return err
-		}
-	}
-	return s.ensureFleetPodWakes()
+	return s.addColumn("fleet_cluster_pods", "split", "TEXT NOT NULL DEFAULT ''")
 }
 
-const clusterPodColumns = `SELECT pod, cluster, principal_id, state, detail, created_at, claimed_at, destroyed_at, updated_at, split,
-	sleep, sleep_at, wake_at, wake_why
+const clusterPodColumns = `SELECT pod, cluster, principal_id, state, detail, created_at, claimed_at, destroyed_at, updated_at, split
 	FROM fleet_cluster_pods`
 
 func scanClusterPods(rows *sql.Rows) ([]ClusterPod, error) {
@@ -115,12 +97,10 @@ func scanClusterPods(rows *sql.Rows) ([]ClusterPod, error) {
 	for rows.Next() {
 		var p ClusterPod
 		var created, updated string
-		var claimed, destroyed, sleepAt, wakeAt sql.NullString
-		if err := rows.Scan(&p.Pod, &p.Cluster, &p.PrincipalID, &p.State, &p.Detail, &created, &claimed, &destroyed, &updated, &p.Split,
-			&p.Sleep, &sleepAt, &wakeAt, &p.WakeWhy); err != nil {
+		var claimed, destroyed sql.NullString
+		if err := rows.Scan(&p.Pod, &p.Cluster, &p.PrincipalID, &p.State, &p.Detail, &created, &claimed, &destroyed, &updated, &p.Split); err != nil {
 			return nil, err
 		}
-		p.SleepAt, p.WakeAt = parseTimePtr(sleepAt), parseTimePtr(wakeAt)
 		p.CreatedAt, _ = time.Parse(rfc, created)
 		p.UpdatedAt, _ = time.Parse(rfc, updated)
 		p.ClaimedAt, p.DestroyedAt = parseTimePtr(claimed), parseTimePtr(destroyed)

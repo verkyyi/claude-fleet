@@ -69,8 +69,6 @@
 #   4  REFUSED <code>\t<message>                    no machine can take it — every
 #                                                   machine's reason, as the hub said it
 #   4  REFUSED ALL_DECLINED\t<message>              every machine tried said no (#1610)
-#      (REFUSED WAKING — the person's pod is waking, #5794 — is asked again for
-#      FLEET_CLIENT_PLACE_WAKE seconds, 180, before it is the answer)
 #   5  DECLINED <m> <op> <exit>\t<line>             that machine's spawn said no
 #   6  UNKNOWN <m> <op>\t<message>                  no final state within the wait
 #                                                   (FLEET_CLIENT_PLACE_WAIT, 60 s)
@@ -404,19 +402,6 @@ def note_tried(o):
 
 try:
     out = ask(req)
-    # the person's pod asleep (claude-fleet#5794): the hub wakes it and answers
-    # REFUSED WAKING — said once, the same request (same idempotency key) asked
-    # again every 5 s for at most FLEET_CLIENT_PLACE_WAKE seconds (180)
-    wake_end, waking_said = time.time() + float(os.environ.get("FLEET_CLIENT_PLACE_WAKE") or 180), ""
-    while (out.get("line") or "").startswith("REFUSED WAKING") and time.time() < wake_end:
-        word = (out.get("line") or "").partition("\t")[2]
-        if word and word != waking_said:
-            waking_said = word
-            sys.stderr.write("fleet-client-place: %s\n" % word)
-        time.sleep(float(os.environ.get("FLEET_CLIENT_PLACE_WAKE_POLL") or 5))
-        deadline = time.time() + total
-        req["wait"] = rnd()
-        out = ask(req)
     note_tried(out)
     carried = out.get("attached") or 0   # a status poll does not repeat it
     carried_note = out.get("attach_note") or ""

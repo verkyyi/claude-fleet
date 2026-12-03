@@ -130,13 +130,8 @@ func (s *Server) observeClusterPods(cluster string, present []string, now time.T
 		}
 	}
 	var due []string
-	asleep := s.sleepingPods() // claude-fleet#5794: scaled to 0 on purpose, not gone
 	for p := range pods {
 		if standing[p] {
-			continue
-		}
-		if asleep == nil || asleep[p] != "" {
-			delete(b.missing, p)
 			continue
 		}
 		cp, err := s.Store.ClusterPodOf(p)

@@ -587,14 +587,6 @@ class Control(NativeExitSubmission):
             workers += [w for w in cold_workers(fleet) if w["identity"] not in seen]
         result = {"state": "running", "workers": workers, "park_metrics": park_summary(workers),
                   "observed_at": float(borrowed[0]) if borrowed else now()}
-        if whole and result["park_metrics"] is not None and os.environ.get("FLEET_USER_POD") == "1":
-            # A person's pod sleeps only while nobody looks at it (issue #5794):
-            # the PEOPLE's clients on this fleet's server (bin/fleet_clients.py's
-            # rule — the resident control client is nobody); unknown stays unknown.
-            import fleet_clients
-            seen = fleet_clients.person_clients(["tmux", "-L", fleet["name"]])
-            if seen is not None:
-                result["park_metrics"]["viewers"] = len(seen)
         return Borrowed(result) if borrowed else result
 
     def id_presence(self):

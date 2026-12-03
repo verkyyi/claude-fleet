@@ -1152,9 +1152,7 @@ class LinuxNode(unittest.TestCase):
                 self.assertNotEqual(subprocess.run([sys.executable, RENDER] + kind + base + ['--priority-class', bad],
                                                    capture_output=True).returncode, 0, bad)
         self.assertNotIn('priorityClassName', json.dumps(rendered(USER_POD)))
-        # a person's pod takes only fleet-user-keep (claude-fleet#5794), never the control services' class
-        self.assertNotEqual(subprocess.run(USER_POD + ['--priority-class', 'fleet-control'], capture_output=True).returncode, 0)
-        self.assertIn('"priorityClassName": "fleet-user-keep"', json.dumps(rendered(USER_POD + ['--priority-class', 'fleet-user-keep'])))
+        self.assertNotIn('priorityClassName', json.dumps(rendered(USER_POD + ['--priority-class', 'fleet-control'])))
         for bad in (['ack-sz', '--image', 'example/image:latest', '--hub', 'https://hub.example'],
                     ['ack-sz', '--image', img, '--hub', 'http://hub.example'],
                     ['Not_A_Name', '--image', img, '--hub', 'https://hub.example'],

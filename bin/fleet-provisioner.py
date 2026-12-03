@@ -42,10 +42,6 @@ done. The ops are typed, never a manifest:
                                    user_pod.private_mirrors whose list does not
                                    name the pod's login (#4002)
   bind-user-pod    pod principal   a claimed pod's fleet/principal label (#3553)
-  sleep-user-pod   pod             that pod's Deployment to 0 replicas (#5794):
-                                   the disk, Service and join Secret stay
-  wake-user-pod    pod             that pod's Deployment back to 1 replica — a
-                                   Recreate; its sessions come back through restore
   create-svc-run   run attempt svc render.py's svc Job for one service run (#4005):
                    deadline token  the template's svc.{image, hub, cred_central,
                                    egress_proxy, egress, pull_secrets, ttl}; then
@@ -103,9 +99,6 @@ SERVICE_ACCOUNT = {'Deployment': 'fleet-user', 'Job': 'fleet-job'}
 # other container is runAsNonRoot, not uid 0, and adds nothing.
 ROOT_CAPS = {'sshd': {'CHOWN', 'SETUID', 'SETGID', 'SYS_CHROOT', 'KILL', 'AUDIT_WRITE'},
              'egress-guard': {'NET_ADMIN', 'NET_RAW'}}
-# the one PriorityClass a person's pod may name (#5794): fleet-user-keep (1000,
-# preemptionPolicy Never — a restart keeps its slot, it never takes another's)
-USER_PRIORITY_CLASSES = ('fleet-user-keep',)
 DIGEST = re.compile(r'^[^\s]+@sha256:[a-f0-9]{64}$')
 PATHS = {
     'PersistentVolumeClaim': '/api/v1/namespaces/%s/persistentvolumeclaims',
@@ -188,11 +181,6 @@ def off_template(o, ns):
         return 'a %s runs as %s, not %r' % (kind, SERVICE_ACCOUNT[kind], p.get('serviceAccountName'))
     if p.get('nodeName') or p.get('hostAliases') or p.get('ephemeralContainers'):
         return 'nodeName / hostAliases / ephemeralContainers are not the template\'s'
-    if 'priorityClassName' in p and (kind != 'Deployment' or p['priorityClassName'] not in USER_PRIORITY_CLASSES):
-        return 'priorityClassName %r: a person\'s pod names only %s, a Job none' % (
-            p['priorityClassName'], ' '.join(USER_PRIORITY_CLASSES))
-    if kind == 'Deployment' and s.get('replicas', 1) not in (0, 1):
-        return 'a person\'s pod is one replica (0 asleep), not %r' % s.get('replicas')
     svc_job = kind == 'Job' and meta['labels'].get('fleet/job-kind') == 'svc'
     if svc_job and svc_job_name(meta['labels']) != meta.get('name'):
         return 'a service run\'s Job is svc-r<n>-a<k>, its fleet/run and fleet/attempt'
@@ -384,8 +372,6 @@ def relayout(api, ns, pod, dep, up, r):
             kw['node_selector'] = old['nodeSelector']
         if old.get('tolerations') and not kw.get('tolerations'):
             kw['tolerations'] = old['tolerations']
-        if old.get('priorityClassName') and not kw.get('priority_class'):
-            kw['priority_class'] = old['priorityClassName']   # a class it already holds stays (#5794)
         objs = r.user_pod_resources(name=pod, namespace=ns, limits=limits, login=login, uid=uid, **kw)
     except (ValueError, TypeError) as e:
         raise Refused('cannot render the user pod again: %s' % e)
@@ -484,27 +470,6 @@ def roll(api, ns, pod, image, r, up=None):
     if same_image:
         return ['Deployment %s requests moved%s' % (pod, asks)]
     return ['Deployment %s rolled %s -> %s%s' % (pod, ','.join(olds), image.rsplit('@', 1)[-1][:19], asks)]
-
-
-def scale(api, ns, pod, replicas):
-    """sleep-user-pod / wake-user-pod (#5794): the pod's Deployment's
-    spec.replicas to 0 / 1 and nothing else. Already there = nothing sent."""
-    dep = user_pod_of(api, ns, 'Deployment', pod)
-    if dep is None:
-        raise Refused('no user pod %s to %s' % (pod, 'wake' if replicas else 'put to sleep'))
-    have = (dep.get('spec') or {}).get('replicas', 1)
-    word = 'awake' if replicas else 'asleep'
-    if have == replicas:
-        return ['Deployment %s already %s' % (pod, word)]
-    want = json.loads(json.dumps(dep))
-    want['spec']['replicas'] = replicas
-    why = off_template(want, ns)
-    if why:
-        raise Refused('off the template: ' + why)
-    st, out = api.call('PATCH', (PATHS['Deployment'] % ns) + '/' + pod, {'spec': {'replicas': replicas}},
-                       'application/merge-patch+json')
-    _ok(st, out, 'scale Deployment %s' % pod)
-    return ['Deployment %s %s (replicas %s -> %d)' % (pod, word, have, replicas)]
 
 
 def pod_login_of(dep):
@@ -630,8 +595,6 @@ def act(t, conf, api, r=None):
             _ok(st, out, 'delete Secret %s-join' % pod)
             done.append('Secret %s-join deleted' % pod)
         return done
-    if op in ('sleep-user-pod', 'wake-user-pod'):
-        return scale(api, ns, pod, 0 if op == 'sleep-user-pod' else 1)
     if op == 'bind-user-pod':
         if user_pod_of(api, ns, 'Deployment', pod) is None:
             raise Refused('no user pod %s to bind' % pod)

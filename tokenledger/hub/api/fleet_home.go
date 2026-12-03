@@ -82,9 +82,6 @@ type HomeResponse struct {
 	Reason     string          `json:"reason"`
 	Online     int             `json:"online"`
 	Candidates []HomeCandidate `json:"candidates"`
-	// Waking is set while the person's home pod comes back from sleep
-	// (claude-fleet#5794): Machine is then nil and the client asks again.
-	Waking *HomeWaking `json:"waking,omitempty"`
 }
 
 // homePick decides for pid (""= the operator, who sees every machine) given
@@ -446,19 +443,6 @@ func (s *Server) handleFleetHome(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
-	}
-	if pid != "" {
-		// The person's home pod asleep (claude-fleet#5794): it is woken now and
-		// the person waits for it — never put on another machine meanwhile.
-		if h, ok, herr := s.Store.EntryHomeOf(pid); herr == nil && ok {
-			if wk := s.homeWaking(pid, h.Machine, now); wk != nil {
-				out.Machine, out.Rule, out.Reason, out.Waking = nil, "waking", wk.Reason, wk
-				w.Header().Set("Cache-Control", "no-store")
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": wk.Reason, "code": "waking",
-					"eta_s": wk.ETASecs, "stuck": wk.Stuck, "home": out})
-				return
-			}
-		}
 	}
 	if dev != nil {
 		machine := ""

@@ -1039,7 +1039,6 @@ func (s *Server) handleNodeEntryAudit(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.doorJumpWakes(host, lines, now) // claude-fleet#5794: a jump to a pod asleep wakes it
 	for _, l := range lines {
 		if l.Person != "" && l.FP != "" && (l.Result == "ok" || l.Result == "accepted") {
 			if err := s.Store.TouchEntryKey(l.Person, l.FP, l.At); err != nil {
