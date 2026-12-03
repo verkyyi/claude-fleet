@@ -91,6 +91,10 @@ func (s *Store) EnsureNodes() error {
 	if err := s.EnsureSvc(); err != nil {
 		return err
 	}
+	// The task runner's queue (docs/dev/TASK-RUNNER.md).
+	if err := s.EnsureRunnerTasks(); err != nil {
+		return err
+	}
 	// Machine-to-machine certificates (claude-fleet#1626).
 	if err := s.ensureFleetPeerCerts(); err != nil {
 		return err

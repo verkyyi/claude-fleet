@@ -1171,6 +1171,9 @@ func runHub(args []string) error {
 		// Service runs (claude-fleet#4004): the queue's sweep and the
 		// callbacks; no runner ⇒ runs queue and expire.
 		go srv.RunSvcRuns(ctx)
+		// The shared task runner's sweep (docs/dev/TASK-RUNNER.md); idle
+		// while fleet.task_runner is off.
+		go srv.RunTaskRunner(ctx)
 		// /install answers 503 until it can sign someone in (claude-fleet#4009):
 		// said once here too, so the log names the missing half.
 		if why := srv.InstallOffReason(); why != "" {

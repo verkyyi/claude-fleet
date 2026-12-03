@@ -91,6 +91,12 @@ func (s *Server) CallSessionTool(r *http.Request, name string, args map[string]a
 		// a cookie's write must come as JSON, which no cross-site form can send
 		return nil, fault("FORBIDDEN", "send the call as application/json")
 	}
+	if s.taskRunnerFor(p.Person) {
+		// a person the shared task runner holds (docs/dev/TASK-RUNNER.md)
+		if out, handled, err := s.runnerSessionTool(r, p, name, args); handled {
+			return out, err
+		}
+	}
 	switch name {
 	case "sessions_list":
 		return s.sessionsListTool(r, args)
@@ -150,6 +156,7 @@ type SessionRow struct {
 	histID  string // the session's own ID, for an ended one's history
 	tokens  int64
 	aliases []string
+	runner  int64 // a task-runner conversation's id (task_runner.go), else 0
 }
 
 // sessionStatus folds the list's tag into four words.
@@ -166,8 +173,23 @@ func sessionStatus(group, tag string) string {
 	return "idle"
 }
 
-// sessionSnapshot is the caller's sessions, from the hub's cached inventory.
+// sessionSnapshot is the caller's sessions, from the hub's cached inventory —
+// and, for a person the shared task runner holds, their runner conversations
+// after them (task_runner.go).
 func (s *Server) sessionSnapshot(r *http.Request) ([]SessionRow, error) {
+	pid := principalOf(r.Context())
+	if !s.taskRunnerFor(pid) {
+		return s.sessionSnapshotBoard(r)
+	}
+	rows, err := s.sessionSnapshotBoard(r)
+	if err != nil {
+		rows = nil // no pod, no list: the runner's rows alone
+	}
+	return append(rows, s.runnerRows(r, pid)...), nil
+}
+
+// sessionSnapshotBoard is the caller's sessions off the board.
+func (s *Server) sessionSnapshotBoard(r *http.Request) ([]SessionRow, error) {
 	res, err := s.FleetSessions(r)
 	if err != nil {
 		return nil, err
@@ -1026,22 +1048,19 @@ func sessionModelResult(res, answer map[string]any, model string) {
 // sessionNewMax is how many sessions one session_new may open.
 const sessionNewMax = 8
 
-func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[string]any) (any, error) {
-	if err := checkFields(args, []string{"items", "idempotency_key"}); err != nil {
-		return nil, err
-	}
-	key, err := idemKey(args)
-	if err != nil {
-		return nil, err
-	}
+// sessionNewItem is one session_new item, checked.
+type sessionNewItem struct {
+	Text, Agent, Model, Repo, Machine string
+}
+
+// sessionNewItems reads and checks session_new's items (the pod's road and the
+// task runner's alike).
+func (s *Server) sessionNewItems(args map[string]any) ([]sessionNewItem, error) {
 	items, ok := args["items"].([]any)
 	if !ok || len(items) == 0 || len(items) > sessionNewMax {
 		return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items is a list of 1–%d {text, agent, model?, repo?, machine?}", sessionNewMax))
 	}
-	type item struct {
-		Text, Agent, Model, Repo, Machine string
-	}
-	parsed := make([]item, len(items))
+	parsed := make([]sessionNewItem, len(items))
 	for i, raw := range items {
 		m, ok := raw.(map[string]any)
 		if !ok {
@@ -1050,7 +1069,7 @@ func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[stri
 		if err := checkFields(m, []string{"text"}, "agent", "model", "repo", "machine"); err != nil {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d]: text is required; agent, model, repo, machine optional", i))
 		}
-		it := item{}
+		it := sessionNewItem{}
 		it.Text, _ = m["text"].(string)
 		it.Agent, _ = m["agent"].(string)
 		it.Repo, _ = m["repo"].(string)
@@ -1077,11 +1096,26 @@ func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[stri
 		}
 		parsed[i] = it
 	}
+	return parsed, nil
+}
+
+func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[string]any) (any, error) {
+	if err := checkFields(args, []string{"items", "idempotency_key"}); err != nil {
+		return nil, err
+	}
+	key, err := idemKey(args)
+	if err != nil {
+		return nil, err
+	}
+	parsed, err := s.sessionNewItems(args)
+	if err != nil {
+		return nil, err
+	}
 	results := make([]map[string]any, len(parsed))
 	var wg sync.WaitGroup
 	for i, it := range parsed {
 		wg.Add(1)
-		go func(i int, it item) {
+		go func(i int, it sessionNewItem) {
 			defer wg.Done()
 			ik := key + "#" + strconv.Itoa(i)
 			out, err, replay := sessionIdems.once("new\x00"+p.Actor+"\x00"+ik, argsDigest(it), func() (any, error) {
