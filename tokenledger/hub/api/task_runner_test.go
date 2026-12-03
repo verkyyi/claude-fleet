@@ -1,0 +1,286 @@
+package api
+
+import (
+	"bytes"
+	"fmt"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+)
+
+// The shared task runner (task_runner.go, docs/dev/TASK-RUNNER.md): off adds
+// nothing; on, a named person's session_new queues a runner conversation, the
+// runner claims it with a pass for that person alone, and the MCP tools see it
+// in the same shapes as a pod's session.
+
+func runnerRig(t *testing.T) (*harness, string) {
+	t.Helper()
+	runnerKeyRun.Add(1)
+	h := newFleetHarness(t)
+	h.srv.SessionCredKey = bytes.Repeat([]byte{7}, 32)
+	enablePeople(t, h, pAlice, pBob)
+	tok := svcSetup(t, h, "tokenman-runner", "tasks:run")
+	return h, tok
+}
+
+func runnerSet(t *testing.T, h *harness, kv ...string) {
+	t.Helper()
+	for i := 0; i+1 < len(kv); i += 2 {
+		if err := h.srv.Store.SetFleetSetting(kv[i], kv[i+1], time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// runnerKeyRun keeps idempotency keys apart between runs: sessionIdems is
+// process-wide, and a fresh store numbers its tasks from rt1 again, so a
+// repeated test (-count) would otherwise replay the last run's answer.
+// runnerRig starts a new run; within one run a key stays the same key.
+var runnerKeyRun atomic.Int64
+
+func runnerKey(k string) string { return fmt.Sprintf("%s-%d", k, runnerKeyRun.Load()) }
+
+func runnerNewTask(t *testing.T, h *harness, who, key, text string) string {
+	t.Helper()
+	out, err := h.srv.CallSessionTool(agentReq(who, "worker:start"), "session_new", map[string]any{
+		"idempotency_key": runnerKey(key), "items": []any{map[string]any{"text": text, "agent": "claude"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := out.(map[string]any)["sessions"].([]map[string]any)
+	if items[0]["state"] != "opened" {
+		t.Fatalf("session_new: %v", items[0])
+	}
+	return items[0]["id"].(string)
+}
+
+func runnerClaim(t *testing.T, h *harness, tok, runner string, max int) []any {
+	t.Helper()
+	st, out := svcDo(t, h, http.MethodPost, TaskRunnerPath+"claim", tok, map[string]any{"runner": runner, "max": max})
+	if st != http.StatusOK {
+		t.Fatalf("claim: %d %v", st, out)
+	}
+	tasks, _ := out["tasks"].([]any)
+	return tasks
+}
+
+func runnerRowOf(t *testing.T, h *harness, who, id string) SessionRow {
+	t.Helper()
+	out, err := h.srv.CallSessionTool(agentReq(who), "session_get", map[string]any{"id": id})
+	if err != nil {
+		t.Fatalf("session_get %s: %v", id, err)
+	}
+	return out.(map[string]any)["session"].(SessionRow)
+}
+
+func TestTaskRunnerOffAddsNothing(t *testing.T) {
+	h, tok := runnerRig(t)
+	runnerSet(t, h, TaskRunnerPrefix+pAlice, "on") // named, but the switch is off
+	if h.srv.taskRunnerFor(pAlice) {
+		t.Fatal("off routes a person")
+	}
+	if st, _ := svcDo(t, h, http.MethodPost, TaskRunnerPath+"claim", tok, map[string]any{"runner": "r1"}); st != http.StatusServiceUnavailable {
+		t.Fatalf("claim with the switch off: %d; want 503", st)
+	}
+	runnerSet(t, h, TaskRunnerKey, "shadow")
+	if h.srv.taskRunnerFor(pAlice) {
+		t.Fatal("shadow routes a person")
+	}
+	if tasks := runnerClaim(t, h, tok, "r1", 1); len(tasks) != 0 {
+		t.Fatalf("shadow claimed %v", tasks)
+	}
+	// a token without tasks:run never reaches the routes
+	other := svcSetup(t, h, "livepage", "runs:write")
+	if st, _ := svcDo(t, h, http.MethodPost, TaskRunnerPath+"claim", other, map[string]any{"runner": "r1"}); st != http.StatusForbidden {
+		t.Fatalf("claim without tasks:run: %d; want 403", st)
+	}
+}
+
+func TestTaskRunnerRoundTrip(t *testing.T) {
+	h, tok := runnerRig(t)
+	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on", TaskRunnerPrefix+pBob, "on")
+	id := runnerNewTask(t, h, pAlice, "k1", "write hello.txt")
+	if again := runnerNewTask(t, h, pAlice, "k1", "write hello.txt"); again != id {
+		t.Fatalf("a retried session_new opened %s beside %s", again, id)
+	}
+	if row := runnerRowOf(t, h, pAlice, id); row.Status != "working" || row.State != "queued" || row.Agent != "claude" {
+		t.Fatalf("queued row %+v", row)
+	}
+	// bob neither sees nor reads alice's
+	out, err := h.srv.CallSessionTool(agentReq(pBob), "sessions_list", map[string]any{"view": "all"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range listOf(t, out) {
+		if r.ID == id {
+			t.Fatalf("bob sees alice's runner task %+v", r)
+		}
+	}
+	if _, err := h.srv.CallSessionTool(agentReq(pBob), "session_read", map[string]any{"id": id}); err == nil {
+		t.Fatal("bob read alice's runner task")
+	}
+
+	tasks := runnerClaim(t, h, tok, "r1", 4)
+	if len(tasks) != 1 {
+		t.Fatalf("claimed %v", tasks)
+	}
+	task := tasks[0].(map[string]any)
+	pass := task["pass"].(string)
+	c, why := h.srv.parseSessionPass(pass, time.Now())
+	if c == nil || why != "" || c.Principal != pAlice || c.Machine != taskRunnerMachine || len(c.Providers) != 1 || c.Providers[0] != credvault.Claude {
+		t.Fatalf("pass claims %+v %q", c, why)
+	}
+	if v, _ := h.srv.verifySessionCred(pass, pAlice, credvault.Claude, true, time.Now()); !v.Valid {
+		t.Fatalf("pass does not verify for claude: %+v", v)
+	}
+	if v, _ := h.srv.verifySessionCred(pass, "", credvault.Codex, true, time.Now()); v.Valid {
+		t.Fatal("a claude task's pass covers codex")
+	}
+	if more := runnerClaim(t, h, tok, "r2", 4); len(more) != 0 {
+		t.Fatalf("a running turn was claimed twice: %v", more)
+	}
+	// another runner may not report on it
+	if st, _ := svcDo(t, h, http.MethodPost, TaskRunnerPath+id+"/events", tok, map[string]any{"runner": "r2",
+		"events": []any{map[string]any{"kind": "tool", "text": "x"}}}); st != http.StatusConflict {
+		t.Fatalf("another runner's events: %d; want 409", st)
+	}
+	st, ev := svcDo(t, h, http.MethodPost, TaskRunnerPath+id+"/events", tok, map[string]any{"runner": "r1",
+		"events": []any{map[string]any{"kind": "tool", "text": "Write hello.txt"}}})
+	if st != http.StatusOK || ev["cancel"] != false {
+		t.Fatalf("events: %d %v", st, ev)
+	}
+	st, res := svcDo(t, h, http.MethodPost, TaskRunnerPath+id+"/result", tok, map[string]any{"runner": "r1", "ok": true,
+		"final": "Done: hello.txt", "thread_id": "th-1", "archive": "QUJD",
+		"files": []any{map[string]any{"path": "hello.txt", "content": "hi"}, map[string]any{"path": "../x", "content": "no"}}})
+	if st != http.StatusOK || res["state"] != store.RunnerIdle {
+		t.Fatalf("result: %d %v", st, res)
+	}
+	if v, _ := h.srv.verifySessionCred(pass, pAlice, credvault.Claude, true, time.Now()); v.Valid {
+		t.Fatal("the turn's pass outlived the turn")
+	}
+	if row := runnerRowOf(t, h, pAlice, id); row.Status != "idle" || row.State != "turn_done" || !row.CanTalk {
+		t.Fatalf("done row %+v", row)
+	}
+	rd, err := h.srv.CallSessionTool(agentReq(pAlice), "session_read", map[string]any{"id": id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := rd.(map[string]any)
+	turns := m["turns"].([]map[string]any)
+	if len(turns) != 4 || turns[0]["role"] != "user" || turns[1]["kind"] != "tool" || turns[2]["text"] != "Done: hello.txt" || turns[3]["kind"] != "file" {
+		t.Fatalf("turns %v", turns)
+	}
+	if files, _ := m["outputs"].([]runnerFile); len(files) != 1 || files[0].Path != "hello.txt" {
+		t.Fatalf("outputs %v", m["outputs"])
+	}
+
+	// a follow-up resumes the thread
+	if _, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:message"), "session_say",
+		map[string]any{"id": id, "text": "now add a line", "idempotency_key": runnerKey("s1")}); err != nil {
+		t.Fatal(err)
+	}
+	tasks = runnerClaim(t, h, tok, "r1", 4)
+	if len(tasks) != 1 {
+		t.Fatalf("follow-up claimed %v", tasks)
+	}
+	task = tasks[0].(map[string]any)
+	if task["turn"] != float64(2) || task["thread_id"] != "th-1" || task["archive"] != "QUJD" || task["prompt"] != "now add a line" {
+		t.Fatalf("follow-up turn %v", task)
+	}
+	if _, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:message"), "session_say",
+		map[string]any{"id": id, "text": "and more", "idempotency_key": runnerKey("s2")}); err == nil {
+		t.Fatal("a say while the turn runs was taken")
+	}
+	// stop: the runner hears it, the conversation stays open
+	if _, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:stop"), "session_stop", map[string]any{"id": id}); err != nil {
+		t.Fatal(err)
+	}
+	_, ev = svcDo(t, h, http.MethodPost, TaskRunnerPath+id+"/events", tok, map[string]any{"runner": "r1", "events": []any{}})
+	if ev["cancel"] != true {
+		t.Fatalf("the runner did not hear the stop: %v", ev)
+	}
+	svcDo(t, h, http.MethodPost, TaskRunnerPath+id+"/result", tok, map[string]any{"runner": "r1", "ok": false, "error_code": "aborted"})
+	if row := runnerRowOf(t, h, pAlice, id); row.Status != "idle" || row.State != "stopped" {
+		t.Fatalf("stopped row %+v", row)
+	}
+}
+
+func TestTaskRunnerLimits(t *testing.T) {
+	h, tok := runnerRig(t)
+	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on", TaskRunnerPrefix+pBob, "on",
+		WorkingLimitPrefix+pAlice, "1", TaskRunnerMaxKey, "2")
+	for _, k := range []string{"a1", "a2", "a3"} {
+		runnerNewTask(t, h, pAlice, k, "task "+k)
+	}
+	runnerNewTask(t, h, pBob, "b1", "bob's")
+	runnerNewTask(t, h, pBob, "b2", "bob's too")
+	tasks := runnerClaim(t, h, tok, "r1", 8)
+	if len(tasks) != 2 {
+		t.Fatalf("claimed %d; want 2 (alice 1 by her limit, then the global cap)", len(tasks))
+	}
+	who := map[string]int{}
+	for _, x := range tasks {
+		p, _ := h.srv.parseSessionPass(x.(map[string]any)["pass"].(string), time.Now())
+		who[p.Principal]++
+	}
+	if who[pAlice] != 1 || who[pBob] != 1 {
+		t.Fatalf("claimed per person %v", who)
+	}
+	if more := runnerClaim(t, h, tok, "r1", 8); len(more) != 0 {
+		t.Fatalf("past the global cap: %v", more)
+	}
+}
+
+func TestTaskRunnerSweep(t *testing.T) {
+	h, tok := runnerRig(t)
+	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on")
+	id := runnerNewTask(t, h, pAlice, "k", "hello")
+	first := runnerClaim(t, h, tok, "r1", 1)[0].(map[string]any)["pass"].(string)
+	// the runner goes silent: re-queued once, its pass revoked
+	h.srv.TaskRunnerSweep(time.Now().Add(taskRunnerLease + time.Second))
+	if row := runnerRowOf(t, h, pAlice, id); row.State != "queued" {
+		t.Fatalf("after one silence %+v", row)
+	}
+	if v, _ := h.srv.verifySessionCred(first, pAlice, credvault.Claude, true, time.Now()); v.Valid {
+		t.Fatal("a lost runner's pass still holds")
+	}
+	runnerClaim(t, h, tok, "r1", 1)
+	h.srv.TaskRunnerSweep(time.Now().Add(taskRunnerLease + time.Second))
+	row := runnerRowOf(t, h, pAlice, id)
+	if row.Status != "needs_you" || row.State != "failed" {
+		t.Fatalf("after two silences %+v", row)
+	}
+}
+
+func TestTaskRunnerClaimWaits(t *testing.T) {
+	h, tok := runnerRig(t)
+	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on")
+	done := make(chan []any, 1)
+	go func() {
+		st, out := svcDo(t, h, http.MethodPost, TaskRunnerPath+"claim", tok, map[string]any{"runner": "r1", "max": 1, "wait_s": 20})
+		if st != http.StatusOK {
+			done <- nil
+			return
+		}
+		tasks, _ := out["tasks"].([]any)
+		done <- tasks
+	}()
+	time.Sleep(300 * time.Millisecond)
+	start := time.Now()
+	runnerNewTask(t, h, pAlice, "k", "hello")
+	select {
+	case tasks := <-done:
+		if len(tasks) != 1 {
+			t.Fatalf("the held claim answered %v", tasks)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("the held claim took %v to see a new task", time.Since(start))
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the held claim never woke")
+	}
+}

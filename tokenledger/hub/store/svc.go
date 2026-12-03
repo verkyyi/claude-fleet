@@ -54,10 +54,14 @@ const (
 	// pass (claude-fleet svc pass, api/svc_pass.go). Granted only by name:
 	// no principal holds it without an admin listing it.
 	SvcPassIssue = "pass:issue"
+	// SvcTasksRun is the shared task runner's (docs/dev/TASK-RUNNER.md):
+	// claim people's queued turns, report on them, end them. Granted only by
+	// name, to the runner's own principal.
+	SvcTasksRun = "tasks:run"
 )
 
 // SvcScopes is every scope, in the order they print.
-var SvcScopes = []string{SvcRunsWrite, SvcRunsRead, SvcTemplatesWrite, SvcRunsEval, SvcTemplatesQualify, SvcPassIssue}
+var SvcScopes = []string{SvcRunsWrite, SvcRunsRead, SvcTemplatesWrite, SvcRunsEval, SvcTemplatesQualify, SvcPassIssue, SvcTasksRun}
 
 // SvcLiveTokensMax is how many unrevoked, unexpired tokens one principal may
 // hold: the current one and its replacement during a rotation.

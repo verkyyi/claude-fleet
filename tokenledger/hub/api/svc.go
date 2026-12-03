@@ -175,6 +175,7 @@ func (s *Server) svcMux() http.Handler {
 	s.svcRunsMux(m)
 	s.svcTemplatesMux(m)
 	s.svcPassMux(m)
+	s.taskRunnerMux(m)
 	m.Handle(SvcUsagePath, s.svcOnly(store.SvcRunsRead, http.HandlerFunc(s.handleSvcUsage)))
 	m.Handle(svcEvalRunsPath, s.svcOnly("", http.HandlerFunc(s.handleSvcEvalRun)))
 	m.Handle(svcQualificationsPath, s.svcOnly("", http.HandlerFunc(s.handleSvcQualifications)))

@@ -2344,6 +2344,15 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 				}
 				body.Value = strconv.Itoa(n)
 			}
+		case func() bool { _, ok := taskRunnerPersonKey(body.Key); return ok }():
+			// A person the shared task runner holds (docs/dev/TASK-RUNNER.md):
+			// on, or "" to remove them (back to their pod).
+			if v := strings.ToLower(strings.TrimSpace(body.Value)); v != "" && v != "on" {
+				httpError(w, http.StatusBadRequest, TaskRunnerPrefix+"<person> is on, or \"\" to remove it")
+				return
+			} else {
+				body.Value = v
+			}
 		case strings.HasPrefix(body.Key, OrgBudgetPrefix) && orgIDRE.MatchString(body.Key[len(OrgBudgetPrefix):]):
 			// An organization's budget (task PNWW): 5h=…,week=…,month=…; "" removes it.
 			if body.Value != "" {

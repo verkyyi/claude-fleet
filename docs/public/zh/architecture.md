@@ -48,6 +48,8 @@ Tokenman 是原生 AI 编程 agent 的运行时：Claude Code、Codex 等由模�
 
 新建 macOS 会话服务器需要该账户的图形登录域（Aqua），由 GUI LaunchAgent 前台运行 tmux；后台恢复在 GUI 域不可用时拒绝新建服务器。已有服务器保留运行并显示域异常提示，迁移需操作者确认。
 
+共享任务执行器（默认关闭，按人开启）替只通过 MCP 交任务的人跑任务：每一轮任务一次 agent 运行、一个用完即删的目录，模型走集群凭据代理、通行证只属于本人，无人干活时缩到零——不再叫醒这个人自己的节点。
+
 <!-- blueprint:external -->
 ## 外部服务 External services
 

@@ -1,0 +1,843 @@
+package api
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+)
+
+// The task runner (docs/dev/TASK-RUNNER.md): a person who drives the hub over
+// MCP has their tasks run by ONE shared runner Deployment instead of waking
+// their own pod. The hub keeps the queue (store/runner_tasks.go); the runner,
+// a service principal holding the scope tasks:run, claims turns, streams
+// progress and hands in each turn's end over three routes of the service door:
+//
+//	POST /v1/svc/tasks/claim          {runner, max, wait_s?} → {tasks: [...]}, each with a
+//	                                  model pass for the task's OWN person
+//	POST /v1/svc/tasks/rt<n>/events   {runner, events} → {cancel}; extends the lease
+//	POST /v1/svc/tasks/rt<n>/result   {runner, ok, final, thread_id, archive, files, usage, …}
+//
+// The switch: fleet.task_runner = off (default: the routes answer 503 and the
+// MCP tools are untouched) | shadow (the routes serve; MCP untouched) | on (MCP
+// routes the people named fleet.task_runner.<principal> = on). Nothing else
+// changes for anyone not named.
+const (
+	TaskRunnerKey          = "fleet.task_runner"
+	TaskRunnerPrefix       = "fleet.task_runner."
+	TaskRunnerMaxKey       = "fleet.task_runner.max"
+	TaskRunnerTurnMinsKey  = "fleet.task_runner.turn_minutes"
+	TaskRunnerClusterKey   = "fleet.task_runner.cluster"
+	TaskRunnerPath         = "/v1/svc/tasks/"
+	taskRunnerMachine      = "task-runner"
+	taskRunnerWorkerPrefix = "runner/"
+	taskRunnerLease        = 90 * time.Second
+	taskRunnerPassGrace    = 2 * time.Minute
+	taskRunnerQueueTTL     = 24 * time.Hour
+	taskRunnerArchiveKeep  = 14 * 24 * time.Hour
+	taskRunnerAttempts     = 2
+	taskRunnerBodyMax      = 16 << 20
+	taskRunnerArchiveMax   = 12 << 20 // base64 of ≤ 8 MB gzip, with room
+	taskRunnerFilesMax     = 20
+	taskRunnerFilesBytes   = 512 << 10
+	taskRunnerTextMax      = 20000
+	taskRunnerTick         = 15 * time.Second
+)
+
+// taskRunnerSettingKeys are the hub settings this file owns (not the
+// per-person keys, which fleet_write.go checks).
+var taskRunnerSettingKeys = map[string]bool{TaskRunnerKey: true, TaskRunnerMaxKey: true,
+	TaskRunnerTurnMinsKey: true, TaskRunnerClusterKey: true}
+
+var runnerIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
+func init() {
+	hubSettings[TaskRunnerKey] = hubSetting{def: "off",
+		help: "the shared task runner (docs/dev/TASK-RUNNER.md): off (default) · shadow (the runner's routes serve, MCP untouched) · on (MCP routes each person named " + TaskRunnerPrefix + "<principal>=on to it)",
+		check: func(_ *Server, v string) (string, string) {
+			switch v = strings.ToLower(strings.TrimSpace(v)); v {
+			case "off", "shadow", "on":
+				return v, ""
+			}
+			return "", TaskRunnerKey + " is off, shadow or on"
+		}}
+	hubSettings[TaskRunnerMaxKey] = hubSetting{def: "6",
+		help:  "turns the shared task runner runs at once, all people together (1–50)",
+		check: intSettingCheck(TaskRunnerMaxKey, 1, 50)}
+	hubSettings[TaskRunnerTurnMinsKey] = hubSetting{def: "60",
+		help:  "the longest one task-runner turn may run, in minutes (5–240)",
+		check: intSettingCheck(TaskRunnerTurnMinsKey, 5, 240)}
+	hubSettings[TaskRunnerClusterKey] = hubSetting{def: "",
+		help: "the cluster whose tokenman-runner Deployment the hub scales 0 ↔ 1 with demand; empty = the operator's replicas",
+		check: func(_ *Server, v string) (string, string) {
+			v = strings.TrimSpace(v)
+			if v != "" && !clusterNameRE.MatchString(v) {
+				return "", TaskRunnerClusterKey + " is a cluster name, or empty"
+			}
+			return v, ""
+		}}
+}
+
+func intSettingCheck(key string, lo, hi int) func(*Server, string) (string, string) {
+	return func(_ *Server, v string) (string, string) {
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err != nil || n < lo || n > hi {
+			return "", fmt.Sprintf("%s is an integer %d–%d", key, lo, hi)
+		}
+		return strconv.Itoa(n), ""
+	}
+}
+
+// taskRunnerPersonKey parses fleet.task_runner.<person>.
+func taskRunnerPersonKey(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, TaskRunnerPrefix)
+	if !ok || taskRunnerSettingKeys[key] || !isPerson(rest) {
+		return "", false
+	}
+	return rest, true
+}
+
+// taskRunnerMode is off, shadow or on.
+func (s *Server) taskRunnerMode() string {
+	switch v := strings.ToLower(strings.TrimSpace(s.setting(TaskRunnerKey))); v {
+	case "shadow", "on":
+		return v
+	}
+	return "off"
+}
+
+// taskRunnerFor says whether pid's MCP session tools go to the runner.
+func (s *Server) taskRunnerFor(pid string) bool {
+	if pid == "" || s.Store == nil || s.taskRunnerMode() != "on" {
+		return false
+	}
+	settings, err := s.Store.FleetSettings()
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(settings[TaskRunnerPrefix+pid]), "on")
+}
+
+func (s *Server) taskRunnerInt(key string, def int) int {
+	n, err := strconv.Atoi(strings.TrimSpace(s.setting(key)))
+	if err != nil || n <= 0 {
+		return def
+	}
+	return n
+}
+
+// runnerPersonLimit is how many of pid's turns may run at once: their own
+// fleet.working_limit.<pid>, else their class's (trial 2 · paid 4) — read
+// even while fleet.working_limits is off; a class of 0 (members, admins)
+// takes paid's.
+func (s *Server) runnerPersonLimit(pid string, settings map[string]string, now time.Time) int {
+	if v := strings.TrimSpace(settings[WorkingLimitPrefix+pid]); v != "" {
+		if n, err := parseWorkingCount(WorkingLimitPrefix+pid, v); err == nil && n > 0 {
+			return n
+		}
+	}
+	l, err := ParseWorkingLimits(settings[WorkingLimitsKey])
+	if err != nil || l.Off {
+		l = defaultWorkingLimits
+	}
+	n := 0
+	switch s.workingClass(pid, settings, now) {
+	case "trial":
+		n = l.Trial
+	case "paid":
+		n = l.Paid
+	case "member":
+		n = l.Member
+	}
+	if n <= 0 {
+		n = defaultWorkingLimits.Paid
+	}
+	return n
+}
+
+// --- the runner's routes ------------------------------------------------------
+
+func (s *Server) taskRunnerMux(m *http.ServeMux) {
+	m.Handle(TaskRunnerPath, s.svcOnly(store.SvcTasksRun, http.HandlerFunc(s.handleTaskRunner)))
+}
+
+func (s *Server) handleTaskRunner(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		httpError(w, http.StatusMethodNotAllowed, "POST")
+		return
+	}
+	if s.taskRunnerMode() == "off" {
+		svcRunError(w, http.StatusServiceUnavailable, "task_runner_off", "the task runner is off on this hub ("+TaskRunnerKey+")")
+		return
+	}
+	rest := strings.TrimPrefix(r.URL.Path, TaskRunnerPath)
+	if rest == "claim" {
+		s.taskRunnerClaim(w, r)
+		return
+	}
+	ref, what, _ := strings.Cut(rest, "/")
+	id := store.ParseRunnerTaskRef(ref)
+	if id == 0 || (what != "events" && what != "result") {
+		httpError(w, http.StatusNotFound, "POST "+TaskRunnerPath+"claim, …/rt<n>/events or …/rt<n>/result")
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, taskRunnerBodyMax))
+	if err != nil {
+		httpError(w, http.StatusRequestEntityTooLarge, "the body is at most 16 MB")
+		return
+	}
+	if what == "events" {
+		s.taskRunnerEvents(w, id, body)
+		return
+	}
+	s.taskRunnerResult(w, id, body)
+}
+
+// runnerTaskView is one claimed turn as the runner gets it.
+type runnerTaskView struct {
+	ID       string `json:"id"`
+	Agent    string `json:"agent"`
+	Model    string `json:"model,omitempty"`
+	Turn     int    `json:"turn"`
+	Attempt  int    `json:"attempt"`
+	Prompt   string `json:"prompt"`
+	ThreadID string `json:"thread_id,omitempty"`
+	Archive  string `json:"archive,omitempty"`
+	// Files is what the last turn left in its directory, put back before
+	// this one starts (the directory itself is thrown away after each turn).
+	Files     []runnerFile `json:"files,omitempty"`
+	DeadlineS int          `json:"deadline_s"`
+	LeaseS    int          `json:"lease_s"`
+	Pass      string       `json:"pass"`
+}
+
+func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
+	p, _, _ := SvcCallerOf(r.Context())
+	var req struct {
+		Runner string `json:"runner"`
+		Max    int    `json:"max"`
+		WaitS  int    `json:"wait_s"`
+	}
+	if err := readOptionalJSON(r, &req); err != nil || !runnerIDRE.MatchString(req.Runner) {
+		svcRunError(w, http.StatusBadRequest, "invalid_argument", "body is {runner: <id>, max: 1–8}")
+		return
+	}
+	if req.Max <= 0 {
+		req.Max = 1
+	}
+	if req.Max > 8 {
+		req.Max = 8
+	}
+	if len(s.SessionCredKey) == 0 {
+		svcRunError(w, http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
+		return
+	}
+	now := time.Now()
+	settings, err := s.Store.FleetSettings()
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	owner := p.ID + "/" + req.Runner
+	turn := time.Duration(s.taskRunnerInt(TaskRunnerTurnMinsKey, 60)) * time.Minute
+	// a long poll: nothing to claim ⇒ held up to wait_s (≤ 25) for a new turn,
+	// so an idle runner asks a few times a minute, not every few seconds
+	hold := time.Duration(min(max(req.WaitS, 0), 25)) * time.Second
+	deadline := time.NewTimer(hold)
+	defer deadline.Stop()
+	var claimed []store.RunnerTask
+	for {
+		changed := s.sessionsChanged.wait() // subscribe before claiming
+		claimed, err = s.Store.ClaimRunnerTasks(store.RunnerClaim{Owner: owner, Max: req.Max,
+			GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn,
+			PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) }}, now)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if len(claimed) > 0 || hold == 0 {
+			break
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-deadline.C:
+			hold = 0
+		case <-changed:
+		}
+		now = time.Now()
+	}
+	out := []runnerTaskView{}
+	for _, t := range claimed {
+		pass, passID, err := s.runnerPass(t, now)
+		if err != nil {
+			log.Printf("task runner: %s: pass: %v", t.Ref(), err)
+			_, _, _ = s.Store.FinishRunnerTurn(t.ID, owner, store.RunnerTurnEnd{State: store.RunnerFailed,
+				ErrorCode: "infra_error", Error: "no model pass: " + err.Error()}, now)
+			continue
+		}
+		if err := s.Store.SetRunnerPass(t.ID, owner, passID); err != nil {
+			log.Printf("task runner: %s: record pass: %v", t.Ref(), err)
+		}
+		full, err := s.Store.RunnerTask(t.ID)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = s.Store.FleetAudit(p.ID, "task.runner.claim", t.Ref(), "ok",
+			fmt.Sprintf("%s turn %d attempt %d for %s · pass %s", t.Agent, t.Turn, t.Attempt, t.Principal, passID), now)
+		var files []runnerFile
+		if full.FilesJSON != "" {
+			_ = json.Unmarshal([]byte(full.FilesJSON), &files)
+		}
+		out = append(out, runnerTaskView{Files: files, ID: t.Ref(), Agent: t.Agent, Model: t.Model, Turn: t.Turn, Attempt: t.Attempt,
+			Prompt: t.Prompt, ThreadID: full.ThreadID, Archive: full.Archive, DeadlineS: int(turn.Seconds()),
+			LeaseS: int(taskRunnerLease.Seconds()), Pass: pass})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": out})
+}
+
+// runnerPass mints the model pass of one claimed turn: the task's OWN person,
+// exactly its agent, good until its deadline (and a little after).
+func (s *Server) runnerPass(t store.RunnerTask, now time.Time) (string, string, error) {
+	var rnd [16]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return "", "", err
+	}
+	iat := now.Truncate(time.Second)
+	exp := iat.Add(SessionCredTTL)
+	if t.DeadlineAt != nil && t.DeadlineAt.Add(taskRunnerPassGrace).Before(exp) {
+		exp = t.DeadlineAt.Add(taskRunnerPassGrace)
+	}
+	v := 1
+	if len(s.RelaySignKey) == ed25519.PrivateKeySize {
+		v = 2
+	}
+	worker := taskRunnerWorkerPrefix + t.Ref()
+	c := sessionCredClaims{V: v, ID: "sc_" + hex.EncodeToString(rnd[:]), Principal: t.Principal, WorkerID: worker,
+		Machine: taskRunnerMachine, Providers: []string{t.Agent}, Iat: iat.Unix(), Exp: exp.Unix()}
+	if err := s.Store.AddSessionCred(store.SessionCred{ID: c.ID, PrincipalID: t.Principal, WorkerID: worker,
+		WorkerKey: worker, Machine: taskRunnerMachine, Providers: c.Providers, IssuedAt: iat,
+		ExpiresAt: time.Unix(c.Exp, 0)}); err != nil {
+		return "", "", err
+	}
+	return s.signSessionPass(c), c.ID, nil
+}
+
+// runnerPassEnd revokes a turn's pass.
+func (s *Server) runnerPassEnd(passID, why string, now time.Time) {
+	if passID == "" {
+		return
+	}
+	ok, err := s.Store.RevokeSessionCred(passID, "task-runner", why, now)
+	if err != nil {
+		log.Printf("task runner: revoke pass %s: %v", passID, err)
+	}
+	s.sessCred.drop(passID)
+	if row, err := s.Store.SessionCredByID(passID); ok && err == nil {
+		s.revRecord([]store.Revocation{{JTI: "fcp:" + row.ID, Machine: revMachine(row.Machine), Principal: row.PrincipalID,
+			Exp: row.ExpiresAt.Unix(), Src: "session:" + row.ID, Reason: why}}, now)
+	}
+}
+
+var runnerEventKinds = map[string]bool{"tool": true, "note": true, "error": true, "message": true}
+
+func (s *Server) taskRunnerEvents(w http.ResponseWriter, id int64, body []byte) {
+	var in struct {
+		Runner string `json:"runner"`
+		Events []struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		} `json:"events"`
+	}
+	if json.Unmarshal(body, &in) != nil || !runnerIDRE.MatchString(in.Runner) || len(in.Events) > 50 {
+		svcRunError(w, http.StatusBadRequest, "invalid_argument", "body is {runner, events: [{kind, text}] (≤ 50)}")
+		return
+	}
+	now := time.Now()
+	t, ok, err := s.runnerOwned(w, id, in.Runner, now)
+	if !ok {
+		_ = err
+		return
+	}
+	var evs []store.RunnerEvent
+	for _, e := range in.Events {
+		if !runnerEventKinds[e.Kind] || strings.TrimSpace(e.Text) == "" {
+			continue
+		}
+		role := "assistant"
+		if e.Kind == "note" || e.Kind == "error" {
+			role = "system"
+		}
+		evs = append(evs, store.RunnerEvent{TaskID: id, Turn: t.Turn, Role: role, Kind: e.Kind, Text: clipTurn(e.Text, 4000)})
+	}
+	if err := s.Store.AddRunnerEvents(evs, now); err != nil {
+		httpError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if len(evs) > 0 {
+		s.sessionsChanged.fire()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cancel": t.Cancel, "lease_s": int(taskRunnerLease.Seconds())})
+}
+
+// runnerOwned extends id's lease for the runner that holds it, or answers why
+// not (409: not running under that runner any more — stop the turn).
+func (s *Server) runnerOwned(w http.ResponseWriter, id int64, runner string, now time.Time) (store.RunnerTask, bool, error) {
+	t, err := s.Store.RunnerTask(id)
+	if errors.Is(err, sql.ErrNoRows) {
+		httpError(w, http.StatusNotFound, "no such task")
+		return t, false, err
+	}
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err.Error())
+		return t, false, err
+	}
+	owner := ""
+	if i := strings.LastIndex(t.LeaseOwner, "/"); i >= 0 {
+		owner = t.LeaseOwner[i+1:]
+	}
+	if t.State != store.RunnerRunning || owner != runner {
+		httpError(w, http.StatusConflict, "this turn is not yours to run any more (state "+t.State+")")
+		return t, false, nil
+	}
+	t, ok, err := s.Store.HeartbeatRunnerTask(id, t.LeaseOwner, now.Add(taskRunnerLease), now)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err.Error())
+		return t, false, err
+	}
+	if !ok {
+		httpError(w, http.StatusConflict, "this turn is not yours to run any more")
+		return t, false, nil
+	}
+	return t, true, nil
+}
+
+// runnerFile is one text file a turn handed in.
+type runnerFile struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+var runnerPathRE = regexp.MustCompile(`^[^/\\\x00][^\\\x00]{0,199}$`)
+
+func (s *Server) taskRunnerResult(w http.ResponseWriter, id int64, body []byte) {
+	var in struct {
+		Runner    string          `json:"runner"`
+		OK        bool            `json:"ok"`
+		Final     string          `json:"final"`
+		ThreadID  string          `json:"thread_id"`
+		Archive   string          `json:"archive"`
+		Files     []runnerFile    `json:"files"`
+		Usage     json.RawMessage `json:"usage"`
+		ErrorCode string          `json:"error_code"`
+		Error     string          `json:"error"`
+	}
+	if json.Unmarshal(body, &in) != nil || !runnerIDRE.MatchString(in.Runner) {
+		svcRunError(w, http.StatusBadRequest, "invalid_argument", "body is {runner, ok, final, thread_id?, archive?, files?, usage?, error_code?, error?}")
+		return
+	}
+	if len(in.Archive) > taskRunnerArchiveMax {
+		in.Archive = "" // too big to keep: a follow-up starts a fresh thread
+	}
+	size := 0
+	var files []runnerFile
+	for _, f := range in.Files {
+		if len(files) >= taskRunnerFilesMax || !runnerPathRE.MatchString(f.Path) || strings.Contains("/"+f.Path+"/", "/../") {
+			continue
+		}
+		if size += len(f.Content); size > taskRunnerFilesBytes {
+			break
+		}
+		files = append(files, f)
+	}
+	now := time.Now()
+	t, ok, _ := s.runnerOwned(w, id, in.Runner, now)
+	if !ok {
+		return
+	}
+	end := store.RunnerTurnEnd{State: store.RunnerIdle, Final: clipTurn(in.Final, taskRunnerTextMax), ThreadID: in.ThreadID,
+		Archive: in.Archive, ErrorCode: clip(in.ErrorCode, 64), Error: clip(in.Error, 1000)}
+	if len(in.Usage) > 0 && json.Valid(in.Usage) && len(in.Usage) < 4096 {
+		end.UsageJSON = string(in.Usage)
+	}
+	if len(files) > 0 {
+		b, _ := json.Marshal(files)
+		end.FilesJSON = string(b)
+	}
+	switch {
+	case t.Cancel:
+		end.State, end.ErrorCode = store.RunnerIdle, "stopped"
+	case !in.OK:
+		end.State = store.RunnerFailed
+		if end.ErrorCode == "" {
+			end.ErrorCode = "failed"
+		}
+	}
+	ended, changed, err := s.Store.FinishRunnerTurn(id, t.LeaseOwner, end, now)
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !changed {
+		httpError(w, http.StatusConflict, "this turn is not yours to end any more")
+		return
+	}
+	var evs []store.RunnerEvent
+	if end.Final != "" {
+		evs = append(evs, store.RunnerEvent{TaskID: id, Turn: t.Turn, Role: "assistant", Kind: "message", Text: end.Final})
+	}
+	for _, f := range files {
+		evs = append(evs, store.RunnerEvent{TaskID: id, Turn: t.Turn, Role: "assistant", Kind: "file",
+			Text: fmt.Sprintf("%s (%d bytes)", f.Path, len(f.Content))})
+	}
+	switch {
+	case end.ErrorCode == "stopped":
+		evs = append(evs, store.RunnerEvent{TaskID: id, Turn: t.Turn, Role: "system", Kind: "stopped", Text: "the turn was stopped"})
+	case end.State == store.RunnerFailed:
+		evs = append(evs, store.RunnerEvent{TaskID: id, Turn: t.Turn, Role: "system", Kind: "error",
+			Text: strings.TrimSpace(end.ErrorCode + ": " + end.Error)})
+	}
+	if err := s.Store.AddRunnerEvents(evs, now); err != nil {
+		log.Printf("task runner: %s: events: %v", t.Ref(), err)
+	}
+	s.runnerPassEnd(t.PassID, "turn ended", now)
+	_ = s.Store.FleetAudit(t.LeaseOwner, "task.runner.end", t.Ref(), ended.State, end.ErrorCode, now)
+	s.sessionsChanged.fire()
+	writeJSON(w, http.StatusOK, map[string]any{"id": ended.Ref(), "state": ended.State})
+}
+
+// --- the sweep ------------------------------------------------------------------
+
+// RunTaskRunner sweeps the runner's queue until ctx ends (on the replica that
+// leads it); with the switch off it does nothing.
+func (s *Server) RunTaskRunner(ctx context.Context) {
+	t := time.NewTicker(taskRunnerTick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			if s.taskRunnerMode() == "off" || s.Store == nil || !s.Elector.Leader(ctx, "task-runner") {
+				continue
+			}
+			s.TaskRunnerSweep(now)
+		}
+	}
+}
+
+// TaskRunnerSweep ends what no runner will: a lapsed lease (re-queued once,
+// then failed runner_lost), a turn past its deadline, a queued turn nobody
+// took in a day; and forgets archives past their 14 days.
+func (s *Server) TaskRunnerSweep(now time.Time) {
+	running, err := s.Store.RunnerTasksIn(store.RunnerRunning)
+	if err != nil {
+		log.Printf("task runner: sweep: %v", err)
+		return
+	}
+	changed := false
+	for _, t := range running {
+		end := func(e store.RunnerTurnEnd, text string) {
+			if _, ok, err := s.Store.FinishRunnerTurn(t.ID, "", e, now); err == nil && ok {
+				_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: t.Turn, Role: "system", Kind: "error", Text: text}}, now)
+				s.runnerPassEnd(t.PassID, e.ErrorCode, now)
+				changed = true
+			}
+		}
+		switch {
+		case t.DeadlineAt != nil && now.After(*t.DeadlineAt):
+			end(store.RunnerTurnEnd{State: store.RunnerFailed, ErrorCode: "turn_timeout", Error: "the turn ran past its deadline"},
+				"turn_timeout: the turn ran past its deadline")
+		case t.LeaseUntil != nil && now.After(*t.LeaseUntil):
+			if t.Cancel {
+				end(store.RunnerTurnEnd{State: store.RunnerIdle, ErrorCode: "stopped"}, "the turn was stopped")
+				continue
+			}
+			if t.Attempt < taskRunnerAttempts {
+				if ok, err := s.Store.RequeueRunnerTask(t.ID, now); err == nil && ok {
+					s.runnerPassEnd(t.PassID, "runner went silent", now)
+					changed = true
+				}
+				continue
+			}
+			end(store.RunnerTurnEnd{State: store.RunnerFailed, ErrorCode: "runner_lost", Error: "the runner went silent twice"},
+				"runner_lost: the runner went silent twice")
+		}
+	}
+	if queued, err := s.Store.RunnerTasksIn(store.RunnerQueued); err == nil {
+		for _, t := range queued {
+			if now.Sub(t.Updated) < taskRunnerQueueTTL {
+				continue
+			}
+			if ok, err := s.Store.ExpireRunnerTask(t.ID, now); err == nil && ok {
+				_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: t.Turn, Role: "system", Kind: "error",
+					Text: "queue_timeout: no runner took the turn in a day"}}, now)
+				changed = true
+			}
+		}
+	}
+	if _, err := s.Store.DropRunnerArchives(now.Add(-taskRunnerArchiveKeep)); err != nil {
+		log.Printf("task runner: drop archives: %v", err)
+	}
+	if changed {
+		s.sessionsChanged.fire()
+	}
+}
+
+// --- the MCP side -----------------------------------------------------------------
+
+// runnerRow is a runner task as the session tools show it.
+func (s *Server) runnerRow(r *http.Request, t store.RunnerTask) SessionRow {
+	ref := t.Ref()
+	row := SessionRow{ID: ref, Title: t.Title, Agent: t.Agent, Machine: taskRunnerMachine, ref: ref, histID: ref,
+		aliases: []string{ref}, runner: t.ID}
+	switch t.State {
+	case store.RunnerQueued:
+		row.Status, row.State = "working", "queued"
+	case store.RunnerRunning:
+		row.Status, row.State = "working", "working"
+	case store.RunnerIdle:
+		row.Status, row.State, row.CanTalk = "idle", "turn_done", true
+		if t.ErrorCode == "stopped" {
+			row.State = "stopped"
+		}
+	case store.RunnerFailed:
+		row.Status, row.State, row.CanTalk = "needs_you", "failed", true
+		row.Why = strings.TrimSpace(t.ErrorCode + ": " + t.Error)
+		row.Asking = &SessionAsk{Kind: "failed", Text: clip(row.Why, 500)}
+	default:
+		row.Status, row.State = "ended", "stopped"
+	}
+	row.Updated = t.Updated.UTC().Format(time.RFC3339)
+	row.URL = s.nodeHubURL(r) + AppPrefix + "/s/" + ref
+	return row
+}
+
+// runnerRows is pid's runner conversations of the last boardGoneDays, as rows.
+func (s *Server) runnerRows(r *http.Request, pid string) []SessionRow {
+	ts, err := s.Store.RunnerTasksOf(pid, time.Now().Add(-time.Duration(boardGoneDays)*24*time.Hour))
+	if err != nil {
+		log.Printf("task runner: rows of %s: %v", pid, err)
+		return nil
+	}
+	out := make([]SessionRow, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, s.runnerRow(r, t))
+	}
+	return out
+}
+
+// runnerTaskOf is the caller's own runner task args["id"] names; ok false when
+// it names none (the caller falls through to the pod's road).
+func (s *Server) runnerTaskOf(pid string, args map[string]any) (store.RunnerTask, bool) {
+	id, _ := args["id"].(string)
+	n := store.ParseRunnerTaskRef(strings.TrimPrefix(strings.TrimSpace(id), "fid:"))
+	if n == 0 {
+		return store.RunnerTask{}, false
+	}
+	t, err := s.Store.RunnerTask(n)
+	if err != nil || t.Principal != pid {
+		return store.RunnerTask{}, false
+	}
+	return t, true
+}
+
+// runnerSessionTool serves a session tool for a person the runner holds.
+// handled false: not the runner's (a pod session of theirs, or a list tool —
+// sessionSnapshot merges those).
+func (s *Server) runnerSessionTool(r *http.Request, p fleetPrincipal, name string, args map[string]any) (any, bool, error) {
+	pid := p.Person
+	switch name {
+	case "session_new":
+		out, err := s.runnerNew(r, p, args)
+		return out, true, err
+	case "session_read", "session_say", "session_stop", "session_answer":
+	default:
+		return nil, false, nil
+	}
+	t, ok := s.runnerTaskOf(pid, args)
+	if !ok {
+		if id, _ := args["id"].(string); store.ParseRunnerTaskRef(id) != 0 {
+			return nil, true, fault("NOT_FOUND", "no such session of yours")
+		}
+		return nil, false, nil
+	}
+	switch name {
+	case "session_read":
+		out, err := s.runnerRead(r, t, args)
+		return out, true, err
+	case "session_say":
+		out, err := s.runnerSay(r, p, t, args)
+		return out, true, err
+	case "session_stop":
+		if err := checkFields(args, []string{"id"}); err != nil {
+			return nil, true, err
+		}
+		after, err := s.Store.StopRunnerTask(t.ID, pid, time.Now())
+		if err != nil {
+			return nil, true, err
+		}
+		s.sessionsChanged.fire()
+		row := s.runnerRow(r, after)
+		return map[string]any{"id": row.ID, "url": row.URL, "state": row.State,
+			"meaning": "The task's current turn is being stopped; the conversation stays open (session_say starts its next turn)."}, true, nil
+	}
+	return nil, true, fault("INVALID_STATE", "this session is not asking anything: a runner task never asks")
+}
+
+func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]any) (any, error) {
+	if err := checkFields(args, []string{"items", "idempotency_key"}); err != nil {
+		return nil, err
+	}
+	key, err := idemKey(args)
+	if err != nil {
+		return nil, err
+	}
+	items, err := s.sessionNewItems(args)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	results := make([]map[string]any, len(items))
+	opened := 0
+	for i, it := range items {
+		res := map[string]any{"index": i, "agent": it.Agent}
+		t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: p.Person, Agent: it.Agent, Model: it.Model,
+			Title: runnerTitle(it.Text), IdemKey: key + "#" + strconv.Itoa(i), Prompt: it.Text}, now)
+		if err != nil {
+			res["state"], res["error"] = "failed", errorObject(err)
+			results[i] = res
+			continue
+		}
+		opened++
+		row := s.runnerRow(r, t)
+		res["state"], res["id"], res["url"] = "opened", row.ID, row.URL
+		if t.Model != "" {
+			res["model"] = t.Model
+		}
+		if !created {
+			res["replayed"] = true
+		}
+		var notes []string
+		if it.Repo != "" {
+			notes = append(notes, "repo "+it.Repo+" was not used: a task here starts in a fresh, empty directory")
+		}
+		if it.Machine != "" && it.Machine != "auto" {
+			notes = append(notes, "machine "+it.Machine+" was not used: tasks run on the shared task runner")
+		}
+		if len(notes) > 0 {
+			res["note"] = strings.Join(notes, "; ")
+		}
+		results[i] = res
+	}
+	if opened > 0 {
+		s.sessionsChanged.fire()
+	}
+	return map[string]any{"sessions": results, "opened": opened, "failed": len(results) - opened,
+		"meaning": "Each opened session has its first line as its first turn. A session's row can take a few seconds to reach sessions_list."}, nil
+}
+
+func runnerTitle(text string) string {
+	line := strings.TrimSpace(text)
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	if utf8.RuneCountInString(line) > 80 {
+		line = string([]rune(line)[:80]) + "…"
+	}
+	return line
+}
+
+func (s *Server) runnerRead(r *http.Request, t store.RunnerTask, args map[string]any) (any, error) {
+	if err := checkFields(args, []string{"id"}, "limit"); err != nil {
+		return nil, err
+	}
+	limit := 20
+	if v, ok := args["limit"]; ok {
+		n, err := argInt(v, "limit", 1, 50)
+		if err != nil {
+			return nil, err
+		}
+		limit = n
+	}
+	evs, more, err := s.Store.RunnerEvents(t.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	turns := []map[string]any{}
+	for _, e := range evs {
+		turns = append(turns, map[string]any{"role": e.Role, "kind": e.Kind, "text": clipTurn(e.Text, 2000)})
+	}
+	row := s.runnerRow(r, t)
+	out := map[string]any{"id": row.ID, "turns": turns, "more_before": more, "source": "task-runner",
+		"note": "Each turn's text is clipped to 2000 characters; a step's output is never included. outputs holds the files the last turn left in its directory.",
+		"url":  row.URL}
+	if t.FilesJSON != "" {
+		var files []runnerFile
+		if json.Unmarshal([]byte(t.FilesJSON), &files) == nil && len(files) > 0 {
+			out["outputs"] = files
+		}
+	}
+	return out, nil
+}
+
+func (s *Server) runnerSay(r *http.Request, p fleetPrincipal, t store.RunnerTask, args map[string]any) (any, error) {
+	if err := checkFields(args, []string{"id", "text", "idempotency_key"}); err != nil {
+		return nil, err
+	}
+	key, err := idemKey(args)
+	if err != nil {
+		return nil, err
+	}
+	text, _ := args["text"].(string)
+	if strings.TrimSpace(text) == "" {
+		return nil, fault("INVALID_ARGUMENT", "text is empty")
+	}
+	if utf8.RuneCountInString(text) > taskRunnerTextMax {
+		return nil, fault("INVALID_ARGUMENT", "text is at most 20000 characters")
+	}
+	out, err, replay := sessionIdems.once("say\x00"+p.Actor+"\x00"+key, argsDigest([]string{t.Ref(), text}), func() (any, error) {
+		next, err := s.Store.FollowUpRunnerTask(t.ID, p.Person, text, time.Now())
+		if errors.Is(err, store.ErrRunnerState) {
+			cur, _ := s.Store.RunnerTask(t.ID)
+			if cur.State == store.RunnerCancelled {
+				return nil, fault("INVALID_STATE", "this session has ended; start a new one with session_new")
+			}
+			return nil, fault("INVALID_STATE", "this session is still working on its turn; wait until it is done, then say")
+		}
+		if err != nil {
+			return nil, err
+		}
+		s.sessionsChanged.fire()
+		row := s.runnerRow(r, next)
+		return map[string]any{"id": row.ID, "delivery": deliveryID(p.Actor, key), "state": "sent", "url": row.URL,
+			"meaning": "The session took the line as its next turn. Read it with session_read or wait."}, nil
+	})
+	if replay && err == nil {
+		if m, ok := out.(map[string]any); ok {
+			c := map[string]any{"replayed": true}
+			for k, v := range m {
+				c[k] = v
+			}
+			return c, nil
+		}
+	}
+	return out, err
+}

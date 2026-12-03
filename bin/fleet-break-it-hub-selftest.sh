@@ -188,6 +188,10 @@
 #                                                   pass:issue, codex only, the minting token on the row and re-read at
 #                                                   verify) + fleet_credproxy.go (sessionBind: a standing pass yields at
 #                                                   every request); go test, when a toolchain is here
+#   task-runner-crosses-people                      tokenledger/hub/api task_runner.go (/v1/svc/tasks/* behind
+#                                                   tasks:run, a pass per turn for the task's own person and agent,
+#                                                   revoked at its end; the off switch) + store/runner_tasks.go
+#                                                   (claim under the person's and the global limit); go test
 #   preview-blocks-cluster-hub                      tokenledger/hub/api preview.go (previewClusterHost: in-cluster
 #                                                   Service names served as the hub with previews on); go test, when a
 #                                                   toolchain is here
@@ -3174,6 +3178,25 @@ drill_status_relay_blind() {
   go_half '^(TestReachCanaryProbeAndRelayComponent|TestReachStatsIngest|TestReachPublicFoldAndSuppression|TestPublicHealthReachShape)$' ./hub/api; case $? in
     1) return 1 ;;
   esac
+  SECS=$(since "$t0")
+}
+
+# ---- task-runner-crosses-people: the shared task runner (docs/dev/TASK-RUNNER.md)
+# runs every opted-in person's turns in one Deployment. The break: a token without
+# tasks:run claiming, a turn's pass that covers another person, another agent or
+# outlives its turn, one person seeing or reading another's task, a person past
+# their working limit or everyone past the global cap, the switch off still
+# serving.
+drill_task_runner_crosses_people() {
+  CAP=120; local t0 tl="$ROOT/tokenledger/hub/api"; GO_RAN=0
+  t0=$(now)
+  grep -q 's.svcOnly(store.SvcTasksRun' "$tl/task_runner.go" 2>/dev/null \
+    || { WHY="the runner's routes are no longer behind tasks:run (task_runner.go)"; return 1; }
+  grep -q 'Providers: \[\]string{t.Agent}' "$tl/task_runner.go" \
+    || { WHY="a turn's pass no longer covers exactly its own agent (task_runner.go)"; return 1; }
+  c11_go_tests task_runner_test.go TestTaskRunnerOffAddsNothing TestTaskRunnerRoundTrip TestTaskRunnerLimits TestTaskRunnerSweep || return 1
+  WHAT='执行器的路只认 tasks:run；每一轮的通行证只给任务本人、只含它的 agent、轮结束即吊销；人看不到别人的任务；按人与全局上限领（Go 测试按名核对在，Go 门跑它们）'
+  [ "$GO_RAN" = 1 ] && WHAT='关时 503、shadow 不改 MCP、无 tasks:run 403；本人 claude 通行证不含 codex、交结果后失效；bob 列不出读不到 alice 的；另一个 runner 报进度 409；按人 1、全局 2 领；两次失联 failed（go test 四条）'
   SECS=$(since "$t0")
 }
 
