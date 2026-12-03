@@ -1096,6 +1096,11 @@ python3 extras/managed-node/render.py --ops "$CLUSTER" --image "$IMAGE" --hub "$
 
 Its pod's hostname is the cluster's name (what the hub's `opsFor` looks for); the
 token reaches the agent down a pipe (`CCQUOTA_TOKEN_FD`), never its environment.
+It is as new as the image it names, so it must follow the template's image
+(issue #5810): on the AWS box `bootstrap.sh apply` re-renders it on
+`MANAGED_NODE_IMAGE` every time (the train's template step included); on ACK, run
+the render above again with the template's new image. Which ccquota it runs: the
+hub's `nodes.agent_version` for `os_user = 'fleet-ops'`. BREAK-IT `cluster-ops-image-stale`.
 `--provisioner` overrides `http://fleet-provisioner.<ns>.svc.cluster.local:8790`.
 
 ## Spare pods

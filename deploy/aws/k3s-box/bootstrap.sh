@@ -6,7 +6,8 @@
 # release of the hub). Runs as root, on the box. deploy/aws/README.md.
 #
 #   bootstrap.sh            everything
-#   bootstrap.sh apply      the overlay + template only (k3s and cert-manager already up)
+#   bootstrap.sh apply      the overlay + template + fleet-ops' image only (k3s and
+#                           cert-manager already up)
 #   bootstrap.sh host       the host hardening only (networkd · needrestart — task N9GH)
 #   bootstrap.sh template   the provisioner's template only (USER_POD_REQUESTS … —
 #                           reaches NEW pods; a running one: user-pod-requests.sh)
@@ -50,6 +51,8 @@
 #   K3S_CHANNEL          stable          INSTALL_K3S_VERSION pins one instead
 #   CERT_MANAGER_VERSION v1.16.3
 #   CLUSTER_NAME         aws-k3s (the name fleet-ops and the hub's fleet.clusters say)
+#   OPS_FOLLOW           1 (default): every apply re-renders fleet-ops on MANAGED_NODE_IMAGE
+#                        (claude-fleet#5810); 0 leaves it on the image it has
 #   USER_POD_REQUESTS    cpu=50m,memory=512Mi       USER_POD_LIMITS  disk=20Gi
 #                        (measured idle use, claude-fleet#5793 — README «Cost»)
 #   USER_POD_RUNTIME     image (default: a pod's runtime is its image's, moved by a pod
@@ -644,10 +647,39 @@ EOF
   k -n fleet-workers rollout status deploy/fleet-provisioner --timeout=5m
 }
 
+# ── 7. fleet-ops onto the same image (claude-fleet#5810) ───────────────────
+# fleet-ops runs the managed-node image's own ccquota (render.py --ops), so it
+# is as new as the image its Deployment names — and nothing moved that: the
+# train's "node image · AWS template" step (fleet-hub-aws-deploy.sh node-image →
+# `bootstrap.sh apply`) moved only the template, and fleet-ops stayed on the
+# image it was first applied with (on 2026-12-03 older than #5797, so no
+# cluster_full while 15 pods waited). So every apply re-renders it on
+# MANAGED_NODE_IMAGE: an unchanged render is a no-op for kubectl, a new image is
+# one Recreate (seconds without the ops link; a create ticket in that gap is
+# retried by the hub, #5808). Its Secret stays a person's step (README «People's
+# pods»): no Secret ⇒ not set up here, nothing applied. OPS_FOLLOW=0 leaves it.
+apply_ops() {
+  [ "$WORKERS" = 0 ] && return 0
+  [ "${OPS_FOLLOW:-1}" = 0 ] && { say "fleet-ops: OPS_FOLLOW=0 — left on the image it has"; return 0; }
+  if ! k -n fleet-workers get secret fleet-ops >/dev/null 2>&1; then
+    say "fleet-ops: not set up (no Secret fleet-workers/fleet-ops — deploy/aws/README.md «People's pods»)"
+    return 0
+  fi
+  local out
+  out=$(mktemp)
+  python3 "$REPO_DIR/extras/managed-node/render.py" --ops "$CLUSTER_NAME" --image "$MANAGED_NODE_IMAGE" \
+    --hub "https://$HUB_HOST" --pull-secret ecr-pull --priority-class fleet-control > "$out" \
+    || { rm -f "$out"; die "render.py --ops failed"; }
+  say "fleet-ops → $MANAGED_NODE_IMAGE"
+  k apply -f "$out" >/dev/null || { rm -f "$out"; die "kubectl apply of fleet-ops failed"; }
+  rm -f "$out"
+  k -n fleet-workers rollout status deploy/fleet-ops --timeout=5m
+}
+
 main() {
   case ${1:-all} in
     render) need_settings; render ;;
-    apply) need_settings; ensure_secrets; apply_overlay; apply_template ;;
+    apply) need_settings; ensure_secrets; apply_overlay; apply_template; apply_ops ;;
     host) harden_host ;;
     template) need_settings; apply_template ;;
     all)
@@ -660,6 +692,7 @@ main() {
       ensure_secrets
       apply_overlay
       apply_template
+      apply_ops
       say "done: https://$HUB_HOST (the certificate may take a minute: k -n fleet-hub get certificate)"
       ;;
     *) die "usage: bootstrap.sh [all|apply|host|template|render]" ;;

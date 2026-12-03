@@ -28,6 +28,9 @@
 #   pod-join-code-expired    tokenledger/hub/api/fleet_spare_pods.go (renewPodJoinCodes) +
 #                            tokenledger/hub/store/fleet_join.go (RenewPodJoinCodes) (issue #5808)
 #   pod-create-retry-storm   tokenledger/hub/api/fleet_spare_pods.go (startClusterPod retry) (issue #5808)
+#   cluster-ops-image-stale  deploy/aws/k3s-box/bootstrap.sh (apply_ops) + bin/fleet-hub-aws-deploy.sh (node-image) +
+#                            extras/managed-node/render.py (ops_resources) (issue #5810)
+#   node-lost-stale          tokenledger/hub/api/fleet_alerts.go (clearUnwatchedNodeLost) (issue #5810)
 #   job-sees-keys            extras/managed-node/render.py (job_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet-job-runner.sh + deploy/k8s/fleet-workers/networkpolicy.yaml +
 #                            tokenledger/hub/api/fleet_jobs.go
@@ -1017,6 +1020,81 @@ drill_pod_create_retry_storm() {
   go_half '^(TestPodCreate|TestPodLostCreateIsFailed)' ./hub/api; case $? in 0) gohalf="入口一半：go test 503 时重发同一个 pod（同码、新票）、其间不开第二个、全失败才清理、丢了的 create 30 分钟判失败 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="路上的失败退避重发同一个 pod，行保持 provisioning、本人不会多开；${gohalf}"
+}
+
+# cluster-ops-image-stale (#5810): fleet-ops runs the managed-node image's own
+# ccquota, and the train moved only the provisioner's template onto a new image
+# (fleet-hub-aws-deploy.sh node-image → bootstrap.sh apply) — fleet-ops stayed
+# on the image it was first applied with, older than #5797, so no cluster_full
+# while 15 pods waited on 2026-12-03. bootstrap.sh's apply now re-renders it on
+# MANAGED_NODE_IMAGE; driven here with a stand-in kubectl: no Secret ⇒ nothing
+# applied, with it ⇒ the Deployment on that image, its cluster hostname, the
+# box's pull secret and priority class, waited for.
+drill_cluster_ops_image_stale() {
+  CAP=30
+  local t0 f d out
+  t0=$(now)
+  f="$ROOT/deploy/aws/k3s-box/bootstrap.sh"
+  grep -q 'boot() { bash "$repo/deploy/aws/k3s-box/bootstrap.sh" apply; }' "$BIN/fleet-hub-aws-deploy.sh" \
+    || { WHY="fleet-hub-aws-deploy.sh node-image no longer runs bootstrap.sh apply"; return 1; }
+  grep -Eq '^    apply\) .*apply_template; apply_ops ;;$' "$f" \
+    || { WHY="bootstrap.sh apply (the train's node-image road) no longer moves fleet-ops"; return 1; }
+  d="$WORK/ops-follow"; mkdir -p "$d"
+  sed -n '/^apply_ops() {$/,/^}$/p' "$f" > "$d/fn.sh"
+  [ -s "$d/fn.sh" ] || { WHY="bootstrap.sh has no apply_ops"; return 1; }
+  out=$(cd "$d" && REPO_DIR="$ROOT" WORKERS=1 CLUSTER_NAME=aws-k3s HUB_HOST=hub.example.com \
+    MANAGED_NODE_IMAGE="x.example/fleet/managed-node@sha256:$D64" bash -c '
+    set -euo pipefail
+    say() { :; }; die() { echo "die: $*"; exit 1; }
+    k() {
+      case "$*" in
+        "-n fleet-workers get secret fleet-ops") [ -f secret ] ;;
+        "apply -f "*) cp "$3" applied.json ;;
+        "-n fleet-workers rollout status deploy/fleet-ops "*) echo waited > rolled ;;
+        *) echo "unexpected kubectl: $*"; exit 1 ;;
+      esac
+    }
+    . ./fn.sh
+    apply_ops
+    [ ! -f applied.json ] || { echo "applied with no Secret fleet-ops"; exit 1; }
+    touch secret; apply_ops
+    [ -f rolled ] || { echo "did not wait for the rollout"; exit 1; }
+    python3 - "$MANAGED_NODE_IMAGE" <<"PY"
+import json, sys
+items = json.load(open("applied.json"))["items"]
+dep = [i for i in items if i["kind"] == "Deployment"][0]
+spec = dep["spec"]["template"]["spec"]
+bad = []
+if spec["containers"][0]["image"] != sys.argv[1]: bad.append("image %s" % spec["containers"][0]["image"])
+if spec.get("hostname") != "aws-k3s": bad.append("hostname %s" % spec.get("hostname"))
+if spec.get("priorityClassName") != "fleet-control": bad.append("priority %s" % spec.get("priorityClassName"))
+if [p["name"] for p in spec["imagePullSecrets"]] != ["ecr-pull"]: bad.append("pull secret %s" % spec["imagePullSecrets"])
+env = {e["name"]: e.get("value") for e in spec["containers"][0]["env"]}
+if env.get("CCQUOTA_HUB_URL") != "https://hub.example.com": bad.append("hub %s" % env.get("CCQUOTA_HUB_URL"))
+print("; ".join(bad) or "ok")
+sys.exit(1 if bad else 0)
+PY
+  ' 2>&1) || { WHY="apply_ops: $out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="盒子每次 apply（列车换模板镜像那一步也是）把 fleet-ops 重新渲染到 MANAGED_NODE_IMAGE：主机名 aws-k3s、ecr-pull、fleet-control、等它滚完；没 Secret 不动（${out}）"
+}
+
+# node-lost-stale (#5810): only a heartbeat cleared node_lost, and an endpoint
+# retired, removed from the roster or silent past the 7-day horizon never beats
+# again — 109 sat open on aws-k3s on 2026-12-03, many from October, burying the
+# live ones. Each sweep now closes every open node_lost it no longer judges.
+drill_node_lost_stale() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  grep -q 's.clearUnwatchedNodeLost(watched, now)' "$ROOT/tokenledger/hub/api/fleet_alerts.go" \
+    || { WHY="the node alert sweep no longer closes node_lost on endpoints it stopped watching"; return 1; }
+  grep -q '^func TestNodeLostClearedWhenNotWatched(' "$ROOT/tokenledger/hub/api/fleet_alerts_test.go" \
+    || { WHY="the hub half's test TestNodeLostClearedWhenNotWatched is gone"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestNodeLostClearedWhenNotWatched"
+  go_half '^TestNodeLostClearedWhenNotWatched$' ./hub/api; case $? in 0) gohalf="入口一半：go test 已移除 / 超 7 天 / 早没了的端点的 node_lost 下一拍关掉、活着的照报 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="每拍关掉不再看的端点（已移除、名册没了、静默超 7 天）的 node_lost；${gohalf}"
 }
 
 # mirror-private-unlisted (#4002): an internal repo's in-cluster mirror speaks
