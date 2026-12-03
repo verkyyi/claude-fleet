@@ -20,6 +20,11 @@
 #                         + bin/fleet-hub-move.py (proxy_reload): the machine's shared
 #                         credential proxy, started on the old hub, carries /hub/v1/
 #                         to the new one after the store's node.env moved — no restart
+#   hub-move-bundle-cut   bin/fleet-move.sh (plan-time refused:too-large) +
+#                         tokenledger/shared/hubfwd (the bundle path's 64 MiB), via
+#                         bin/hub-move-selftest.sh
+#   pod-mem-page-cache-tight  bin/fleet-lib.sh (_fleet_cgroup_mem_v), via
+#                         bin/pod-mem-cgroup-selftest.sh
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -171,6 +176,42 @@ PY
   rm -rf "$d"
   case "$res" in "OK "*) SECS=${res#OK } ;; *) WHY=${res#WHY }; return 1 ;; esac
   WHAT="入口搬家、唯一写入者改了凭据存储里的 node.env：共享代理不重启，下一次 /hub/v1/ 就转到新入口（新 host 进允许名单），不再 403"
+}
+
+# hub-move-bundle-cut (issue #5789): `fleet-move.sh --via hub` with a transcript of
+# a few MB. The node's warm forwarder (shared/hubfwd) bounded EVERY body at 1 MiB,
+# so the cred-proxy's upload of a 4.8 / 8 / 18.9 MB bundle broke mid-body
+# (BrokenPipeError → 502 → failed:target), after the source agent was already
+# stopped. Now the bundle path carries 64 MiB (go test TestForwarderCarriesMoveBundles)
+# and a bundle past that is refused at PLAN time, before anything is stopped. The
+# drill is bin/hub-move-selftest.sh's rig for real (two HOMEs, isolated tmux
+# sockets, the real fleet-move.sh / fleet-control-read.sh movein): leg 2b refuses an
+# over-size bundle with nothing stopped, nothing sent (HUB_MOVE_UNTIL=2b: the
+# ordinary move, leg 4, is the selftest's own).
+drill_hub_move_bundle_cut() {
+  CAP=60
+  local t0 out
+  t0=$(now)
+  out=$(HUB_MOVE_UNTIL=2b bash "$BIN/hub-move-selftest.sh" </dev/null 2>&1) \
+    || { WHY="hub-move-selftest: $(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ')"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="搬家的包几 MB 也整份送到入口（本机转发器给这条路 64 MiB）；超过上限的在 plan 阶段就拒（refused:too-large），什么都没停、没发"
+}
+
+# pod-mem-page-cache-tight (issue #5789): a person's pod read its memory off the
+# k3s node (/proc/meminfo) or metrics-server's working set — after a moved transcript
+# was unpacked, memory.current 2.4 of 3 GiB with processes at ~373 MB, and the pod
+# held new sessions with 「暂停开新：内存紧张」. Now it reads its own cgroup (page
+# cache is free) — bin/pod-mem-cgroup-selftest.sh on cgroup fixtures; the agent's
+# beat and the hub's placement are go test TestCgroupMem* / TestPodMem*.
+drill_pod_mem_page_cache_tight() {
+  CAP=20
+  local t0 out
+  t0=$(now)
+  out=$(bash "$BIN/pod-mem-cgroup-selftest.sh" </dev/null 2>&1) \
+    || { WHY="pod-mem-cgroup-selftest: $(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ')"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="个人 pod 按自己 cgroup 的上限算内存，page cache 算空闲：解包后 2.4/3 GiB 仍照常接新"
 }
 
 cred_run_drills "$0"

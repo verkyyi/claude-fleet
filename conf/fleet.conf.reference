@@ -2196,6 +2196,9 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # its window) — so a burst of spawns cannot all read the same free memory. After a
 # hold, FLEET_ADMIT_HYST_MB more must free up before it reopens. `fleet-doctor`'s
 # `admit` row shows the room left.
+# In a person's pod (FLEET_USER_POD=1) memory is the container's own cgroup —
+# memory.max, used = memory.current less its file page cache — and the reserve
+# defaults to 0 there (no OS shares the limit; the % floor still holds; #5789).
 # @label=Admission reserve MB @group=disk @tier=internal @scope=global @edit=int @unit=MB
 #FLEET_ADMIT_RESERVE_MB=2048        # never hand out the last this-many MB (the % floor above wins when larger)
 # @label=Admission recovery MB @group=disk @tier=internal @scope=global @edit=int @unit=MB

@@ -1,8 +1,10 @@
 package hubfwd
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -195,5 +197,54 @@ func TestTransportHTTPSHubOverSocket(t *testing.T) {
 	st, body, _ := post(t, c, h.URL+"/v1/node/place", "")
 	if st != 200 || body != "tls /v1/node/place" || host.Load() != strings.TrimPrefix(h.URL, "https://") {
 		t.Fatalf("= %d %q host %v", st, body, host.Load())
+	}
+}
+
+// claude-fleet#5789: a moved session's transcript bundle (5–20 MiB in real
+// sessions) is carried whole; every other path keeps the 1 MiB bound, and a
+// body declared past the bundle bound is refused before anything is sent.
+func TestForwarderCarriesMoveBundles(t *testing.T) {
+	h, _, hits := hub(t)
+	p := sock(t)
+	t.Setenv(SockEnv, p)
+	serve(t, &Forwarder{Hub: h.URL, Client: &http.Client{Transport: &http.Transport{}}}, p)
+	c := &http.Client{Transport: Transport(h.URL, nil)}
+
+	big := strings.Repeat("x", 8<<20) // the issue's 8.0 MB transcript
+	st, body, _ := post(t, c, h.URL+MoveBundlePath, big)
+	if st != 200 || len(body) != len("POST "+MoveBundlePath+" ")+len(big) {
+		t.Fatalf("8 MiB bundle: %d, %d bytes back", st, len(body))
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, h.URL+"/v1/node/place", bytes.NewReader([]byte(strings.Repeat("x", 2<<20))))
+	if resp, err := c.Do(req); err == nil {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode == 200 && len(b) > 2<<20 {
+			t.Fatal("a 2 MiB body on another path was carried whole")
+		}
+	}
+
+	// declared past the bound: 413 from the forwarder before any body is
+	// read, the hub never asked (a raw request: only the header is sent)
+	n := hits.Load()
+	conn, err := net.Dial("unix", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\n%s: %s\r\nAuthorization: Bearer tok\r\nContent-Length: %d\r\n\r\n",
+		MoveBundlePath, HubHeader, h.URL, int64(MoveBundleMax)+1)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || resp.Header.Get(ViaHeader) != "too-large" || !strings.Contains(string(b), "64 MiB") {
+		t.Fatalf("over the bound: %d %q %v", resp.StatusCode, b, resp.Header)
+	}
+	if hits.Load() != n {
+		t.Fatal("an over-size bundle reached the hub")
 	}
 }
