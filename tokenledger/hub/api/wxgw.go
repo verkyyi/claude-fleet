@@ -248,6 +248,10 @@ func (g *WxGateway) wxDoInternal(ctx context.Context, target string) (*http.Resp
 	return nil, errWxDown
 }
 
+// signGate puts workbench's gate on req (the message book's POST,
+// oa_log.go): the token is read here alone.
+func (g *WxGateway) signGate(req *http.Request) { req.Header.Set("x-internal-token", g.Token) }
+
 // accessToken is the service account's current token, from workbench, kept
 // until a minute before it expires. drop forgets the kept one first (WeChat
 // said it is no longer good).

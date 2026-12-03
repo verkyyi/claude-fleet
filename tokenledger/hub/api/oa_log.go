@@ -20,7 +20,7 @@ import (
 //
 // The road is CCQUOTA_WX_OA_LOG_URL (e.g.
 // http://workbench-backend.new-deploy.svc.cluster.local/internal/oa/log),
-// gated by the same x-internal-token as /internal/wx. Unset = off: nothing is
+// gated by the same workbench token as /internal/wx (wxgw.go signGate). Unset = off: nothing is
 // queued, nothing is sent, every send is byte for byte what it was.
 //
 // A report never blocks or fails a send: it is queued (dropped when the queue
@@ -142,7 +142,7 @@ func (g *WxGateway) oaPost(batch []oaLogItem) {
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-internal-token", g.Token)
+	g.signGate(req)
 	resp, err := g.client().Do(req)
 	if err != nil {
 		log.Printf("oa log: %d reports not recorded: %s", len(batch), wxNetWhy(err))
