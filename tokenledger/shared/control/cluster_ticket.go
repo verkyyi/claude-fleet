@@ -45,6 +45,11 @@ const (
 	// through restore.
 	ClusterSleepUserPod = "sleep-user-pod"
 	ClusterWakeUserPod  = "wake-user-pod"
+	// sleep-task-runner / wake-task-runner scale the shared task runner's
+	// Deployment (tokenman-runner, docs/dev/TASK-RUNNER.md) to 0 / 1: the op
+	// alone names it — the ticket carries nothing but the common fields.
+	ClusterSleepTaskRunner = "sleep-task-runner"
+	ClusterWakeTaskRunner  = "wake-task-runner"
 	// A service run's throwaway environment (claude-fleet#4005): create-svc-run
 	// carries the run, its attempt, its principal's name, its deadline and the
 	// Job's one-time key to the hub (written into its Secret); delete-svc-run
@@ -127,7 +132,7 @@ func SignClusterTicket(key ed25519.PrivateKey, t ClusterTicket) (string, error) 
 	}
 	switch t.Op {
 	case ClusterCreateUserPod, ClusterDestroyUserPod, ClusterSetLimits, ClusterCreateJob, ClusterBindUserPod, ClusterRollUserPod,
-		ClusterSleepUserPod, ClusterWakeUserPod, ClusterCreateSvcRun, ClusterDeleteSvcRun:
+		ClusterSleepUserPod, ClusterWakeUserPod, ClusterSleepTaskRunner, ClusterWakeTaskRunner, ClusterCreateSvcRun, ClusterDeleteSvcRun:
 	default:
 		return "", errors.New("not a provisioner op: " + t.Op)
 	}

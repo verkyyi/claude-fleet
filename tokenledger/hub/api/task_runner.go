@@ -85,7 +85,7 @@ func init() {
 		help:  "the longest one task-runner turn may run, in minutes (5–240)",
 		check: intSettingCheck(TaskRunnerTurnMinsKey, 5, 240)}
 	hubSettings[TaskRunnerClusterKey] = hubSetting{def: "",
-		help: "the cluster whose tokenman-runner Deployment the hub scales 0 ↔ 1 with demand; empty = the operator's replicas",
+		help: "the cluster whose tokenman-runner Deployment the hub scales 0 ↔ 1 with demand when " + TaskRunnerAutoscaleKey + " is on; empty = the operator's replicas",
 		check: func(_ *Server, v string) (string, string) {
 			v = strings.TrimSpace(v)
 			if v != "" && !clusterNameRE.MatchString(v) {
@@ -542,6 +542,7 @@ func (s *Server) RunTaskRunner(ctx context.Context) {
 				continue
 			}
 			s.TaskRunnerSweep(now)
+			s.taskRunnerScaleStep(now, true)
 		}
 	}
 }
@@ -755,6 +756,7 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 	}
 	if opened > 0 {
 		s.sessionsChanged.fire()
+		s.taskRunnerNudge()
 	}
 	return map[string]any{"sessions": results, "opened": opened, "failed": len(results) - opened,
 		"meaning": "Each opened session has its first line as its first turn. A session's row can take a few seconds to reach sessions_list."}, nil
@@ -832,6 +834,7 @@ func (s *Server) runnerSay(r *http.Request, p fleetPrincipal, t store.RunnerTask
 			return nil, err
 		}
 		s.sessionsChanged.fire()
+		s.taskRunnerNudge()
 		row := s.runnerRow(r, next)
 		return map[string]any{"id": row.ID, "delivery": deliveryID(p.Actor, key), "state": "sent", "url": row.URL,
 			"meaning": "The session took the line as its next turn. Read it with session_read or wait."}, nil

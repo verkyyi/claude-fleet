@@ -46,6 +46,10 @@ done. The ops are typed, never a manifest:
                                    the disk, Service and join Secret stay
   wake-user-pod    pod             that pod's Deployment back to 1 replica — a
                                    Recreate; its sessions come back through restore
+  wake-task-runner (none)          the shared task runner's Deployment,
+  sleep-task-runner                tokenman-runner, to 1 / 0 replicas through
+                                   its scale subresource — that name only,
+                                   nothing but the count (docs/dev/TASK-RUNNER.md)
   create-svc-run   run attempt svc render.py's svc Job for one service run (#4005):
                    deadline token  the template's svc.{image, hub, cred_central,
                                    egress_proxy, egress, pull_secrets, ttl}; then
@@ -507,6 +511,30 @@ def scale(api, ns, pod, replicas):
     return ['Deployment %s %s (replicas %s -> %d)' % (pod, word, have, replicas)]
 
 
+TASK_RUNNER = 'tokenman-runner'
+
+
+def scale_task_runner(api, ns, replicas):
+    """wake-task-runner / sleep-task-runner: Deployment tokenman-runner's
+    replica count to 1 / 0 through its scale subresource and nothing else —
+    the one name the Role's deployments/scale rule and
+    policy-task-runner.yaml allow. Already there = nothing sent."""
+    if replicas not in (0, 1):
+        raise Refused('the task runner is scaled to 0 or 1, not %r' % (replicas,))
+    path = (PATHS['Deployment'] % ns) + '/' + TASK_RUNNER + '/scale'
+    st, out = api.call('GET', path)
+    if st == 404:
+        raise Refused('no task runner Deployment %s in %s' % (TASK_RUNNER, ns))
+    _ok(st, out, 'read the scale of %s' % TASK_RUNNER)
+    have = (out.get('spec') or {}).get('replicas', 0)
+    word = 'awake' if replicas else 'asleep'
+    if have == replicas:
+        return ['task runner %s already %s' % (TASK_RUNNER, word)]
+    st, out = api.call('PATCH', path, {'spec': {'replicas': replicas}}, 'application/merge-patch+json')
+    _ok(st, out, 'scale %s' % TASK_RUNNER)
+    return ['task runner %s %s (replicas %s -> %d)' % (TASK_RUNNER, word, have, replicas)]
+
+
 def pod_login_of(dep):
     """The one login a user pod's Deployment was rendered for (#3757), or ''."""
     for c in ((dep.get('spec') or {}).get('template') or {}).get('spec', {}).get('containers') or []:
@@ -632,6 +660,8 @@ def act(t, conf, api, r=None):
         return done
     if op in ('sleep-user-pod', 'wake-user-pod'):
         return scale(api, ns, pod, 0 if op == 'sleep-user-pod' else 1)
+    if op in ('sleep-task-runner', 'wake-task-runner'):
+        return scale_task_runner(api, ns, 0 if op == 'sleep-task-runner' else 1)
     if op == 'bind-user-pod':
         if user_pod_of(api, ns, 'Deployment', pod) is None:
             raise Refused('no user pod %s to bind' % pod)

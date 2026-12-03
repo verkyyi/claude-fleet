@@ -1955,7 +1955,9 @@ only. Code: `tokenledger/hub/api/fleet_region.go`.
 | `fleet.task_runner.<principal>` | `on` · `""` | One person on the runner (above); `""` puts them back on their pod's road. |
 | `fleet.task_runner.max` | 1–50 (default 6) | Runner turns at once, all people together; a person also holds to their working limit (`fleet.working_limit.<pid>`, else trial 2 · paid 4 — read even while `fleet.working_limits` is off). |
 | `fleet.task_runner.turn_minutes` | 5–240 (default 60) | The longest one runner turn runs; its model pass ends 2 minutes after. |
-| `fleet.task_runner.cluster` | a cluster name, or `""` (default) | Where the hub will scale the runner Deployment 0 ↔ 1 with demand (not read yet — the scaler is the next step); empty = the operator sets its replicas. |
+| `fleet.task_runner.cluster` | a cluster name, or `""` (default) | The cluster whose runner Deployment (`tokenman-runner`) the hub scales 0 ↔ 1 when `fleet.task_runner.autoscale` is on; empty = the operator sets its replicas. |
+| `fleet.task_runner.autoscale` | `off` (default) · `on` | The hub sends `wake-task-runner` (any replica, at once when a turn is queued; again every 2 min while turns wait) and `sleep-task-runner` (the leader, after `fleet.task_runner.idle_minutes` with nothing queued or running) to the cluster's provisioner — the runner's scale subresource only (`deploy/k8s/provisioner/policy-task-runner.yaml`). Audit `task.runner.scale`. Code: `tokenledger/hub/api/task_runner_scale.go`. |
+| `fleet.task_runner.idle_minutes` | 1–240 (default 10) | Idle minutes before the runner is put back to 0 replicas (autoscale on). |
 | `fleet.cred_pod_providers.<cluster>` | as `fleet.cred_pod_providers` | That cluster's pods' providers, over the fleet-wide value. A `cn` cluster without its own key reads `deepseek`. |
 
 **Placement** (`computeFor`, the one rule every road asks): a `cn` machine takes

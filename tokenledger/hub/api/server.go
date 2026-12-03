@@ -192,7 +192,10 @@ type Server struct {
 	podRollRuntimes func(now time.Time) map[string]podRuntime
 	// podSleep is the person pods' sleep pass (fleet_user_pod_sleep.go,
 	// claude-fleet#5794); podSleepActivity the pods' nodes — nil = the roster.
-	podSleep         podSleepBook
+	podSleep podSleepBook
+	// runnerScale is the shared task runner's replicas as this replica last
+	// set them (task_runner_scale.go).
+	runnerScale      runnerScaleBook
 	podSleepActivity func(now time.Time) map[string]podActivity
 	podSleepDue      func(now time.Time) map[string]time.Time // nil = the schedules' next runs
 	// podChannelRunning keeps one pod channel pass at a time (fleet_pod_channel.go).
