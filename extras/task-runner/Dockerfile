@@ -20,6 +20,9 @@
 # time), npm/corepack and the node headers (the runner needs the node binary
 # alone), ripgrep (each CLI carries its own) and Perl (~50 MB, which git
 # depends on only for its Perl scripts — send-email, svn, …; git itself is C).
+# The light engine (src/light.ts) adds @openai/agents-core + agents-openai, openai
+# and zod (~50 MB as installed); its type declarations, source maps and openai's
+# TypeScript sources are dropped (nothing loads them at run time).
 FROM node:22.20.0-bookworm-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -28,6 +31,8 @@ RUN npm ci --omit=dev --no-audit --no-fund \
  && rm -rf node_modules/@openai/codex-linux-*/vendor/*/codex-resources \
  && rm -f node_modules/@openai/codex-linux-*/vendor/*/bin/codex-code-mode-host \
  && rm -rf node_modules/@anthropic-ai/sdk \
+ && find node_modules -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete \
+ && rm -rf node_modules/openai/src \
  && test -x "$(ls -d node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude)" \
  && test -x "$(ls -d node_modules/@openai/codex-linux-*/vendor/*/bin/codex)"
 

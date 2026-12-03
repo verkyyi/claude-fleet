@@ -50,6 +50,12 @@ type Spec struct {
 	// Site is where a run on the hub's task runner goes: "" (auto) · cn
 	// (mainland runners, Codex only) · global. A pod runs it where it is.
 	Site string `json:"site,omitempty"`
+	// Engine is how a run on the task runner runs: light (the agent's SDK
+	// in-process — search, fetch, write; no shell) or full (a shell in a
+	// sandbox); "" = full. The hub classifies it from the prompt at create and
+	// update; EngineSet says the person named it (then a new prompt keeps it).
+	Engine    string `json:"engine,omitempty"`
+	EngineSet bool   `json:"engine_set,omitempty"`
 }
 
 var ID = regexp.MustCompile(`^schedule-[a-z0-9-]{1,38}$`)
@@ -120,6 +126,11 @@ func Validate(s Spec) (int, error) {
 		}
 	default:
 		return 0, errors.New("site must be auto, cn or global")
+	}
+	switch s.Engine {
+	case "", "light", "full":
+	default:
+		return 0, errors.New("engine must be auto, light or full")
 	}
 	if !ID.MatchString(s.ID) || s.Revision < 1 {
 		return 0, errors.New("invalid id or revision")

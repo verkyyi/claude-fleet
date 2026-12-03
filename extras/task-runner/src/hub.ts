@@ -2,7 +2,8 @@
 import type { Task, TurnResult } from "./engine.ts";
 
 export interface Hub {
-  claim(max: number): Promise<Task[]>;
+  /** max turns; maxFull of them full (light-capable runners only; undefined = max) */
+  claim(max: number, maxFull?: number): Promise<Task[]>;
   events(id: string, events: Array<{ kind: string; text: string }>): Promise<{ cancel: boolean; gone: boolean }>;
   result(id: string, r: TurnResult): Promise<void>;
 }
@@ -16,7 +17,7 @@ export class HubError extends Error {
 }
 
 export const httpHub = (base: string, token: string, runner: string, fetchFn: typeof fetch = fetch,
-  where: { site?: string; agents?: string[] } = {}): Hub => {
+  where: { site?: string; agents?: string[]; engines?: string[] } = {}): Hub => {
   const post = async (path: string, body: unknown, timeoutMs = 30_000): Promise<{ status: number; json: any }> => {
     const res = await fetchFn(`${base.replace(/\/+$/, "")}/v1/svc/tasks/${path}`, {
       method: "POST",
@@ -30,11 +31,15 @@ export const httpHub = (base: string, token: string, runner: string, fetchFn: ty
     return { status: res.status, json };
   };
   return {
-    async claim(max) {
+    async claim(max, maxFull) {
       // a long poll: the hub holds an empty claim up to wait_s for a new turn
-      // site + agents: the hub hands this runner only its own pool's turns
+      // site + agents: the hub hands this runner only its own pool's turns;
+      // engines: what it runs (none said: full only) — no full slot free ⇒ light only
+      let engines = where.engines;
+      if (engines?.includes("light") && maxFull === 0) engines = ["light"];
       const r = await post("claim", { max, wait_s: 20, ...(where.site ? { site: where.site } : {}),
-        ...(where.agents ? { agents: where.agents } : {}) }, 45_000);
+        ...(where.agents ? { agents: where.agents } : {}),
+        ...(engines ? { engines } : {}), ...(engines && maxFull ? { max_full: maxFull } : {}) }, 45_000);
       if (r.status !== 200) throw new HubError(r.status, `claim: HTTP ${r.status} ${String(r.json?.error ?? "").slice(0, 160)}`);
       return (r.json?.tasks ?? []) as Task[];
     },

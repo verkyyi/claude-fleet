@@ -2344,6 +2344,15 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 				}
 				body.Value = strconv.Itoa(n)
 			}
+		case func() bool { _, ok := taskRunnerEnginePersonKey(body.Key); return ok }():
+			// A person's task runner engine (docs/dev/TASK-RUNNER.md «Engines»):
+			// full · light, or "" to remove it (= fleet.task_runner.engine).
+			if v := strings.ToLower(strings.TrimSpace(body.Value)); v != "" && v != store.RunnerEngineFull && v != store.RunnerEngineLight {
+				httpError(w, http.StatusBadRequest, TaskRunnerEnginePrefix+"<person> is full or light, or \"\" to remove it")
+				return
+			} else {
+				body.Value = v
+			}
 		case func() bool { _, ok := taskRunnerPersonKey(body.Key); return ok }():
 			// A person the shared task runner holds (docs/dev/TASK-RUNNER.md):
 			// on, or "" to remove them (back to their pod).

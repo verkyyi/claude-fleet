@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -214,8 +215,11 @@ func (s *Server) handleTaskRunner(w http.ResponseWriter, r *http.Request) {
 
 // runnerTaskView is one claimed turn as the runner gets it.
 type runnerTaskView struct {
-	ID       string `json:"id"`
-	Agent    string `json:"agent"`
+	ID    string `json:"id"`
+	Agent string `json:"agent"`
+	// Engine is full (the CLI, a sandboxed shell) or light (the SDK in-process,
+	// search/fetch/answer only); a runner from before engines never gets light.
+	Engine   string `json:"engine"`
 	Model    string `json:"model,omitempty"`
 	Turn     int    `json:"turn"`
 	Attempt  int    `json:"attempt"`
@@ -228,6 +232,9 @@ type runnerTaskView struct {
 	DeadlineS int          `json:"deadline_s"`
 	LeaseS    int          `json:"lease_s"`
 	Pass      string       `json:"pass"`
+	// History (a light turn after the first): the conversation's earlier
+	// lines and answers, oldest first — a light run keeps no thread of its own
+	History []runnerHistoryItem `json:"history,omitempty"`
 }
 
 func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
@@ -238,6 +245,10 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		WaitS  int      `json:"wait_s"`
 		Site   string   `json:"site"`
 		Agents []string `json:"agents"`
+		// Engines is what it runs (none said: full only); MaxFull caps its
+		// full turns apart from max (0: max is the only cap).
+		Engines []string `json:"engines"`
+		MaxFull int      `json:"max_full"`
 	}
 	if err := readOptionalJSON(r, &req); err != nil || !runnerIDRE.MatchString(req.Runner) {
 		svcRunError(w, http.StatusBadRequest, "invalid_argument", "body is {runner: <id>, max: 1–8, site?: aws|ack, agents?: [claude, codex]}")
@@ -255,12 +266,22 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		svcRunError(w, http.StatusBadRequest, "invalid_argument", err.Error())
 		return
 	}
+	engines, err := runnerClaimEngines(req.Engines)
+	if err != nil {
+		svcRunError(w, http.StatusBadRequest, "invalid_argument", err.Error())
+		return
+	}
+	// a light-capable runner takes up to 32 at once (each a few MB in one
+	// process); full turns stay under max_full, else 8
+	top := 8
+	if slices.Contains(engines, store.RunnerEngineLight) {
+		top = 32
+	}
 	if req.Max <= 0 {
 		req.Max = 1
 	}
-	if req.Max > 8 {
-		req.Max = 8
-	}
+	req.Max = min(req.Max, top)
+	req.MaxFull = min(max(req.MaxFull, 0), 8)
 	if len(s.SessionCredKey) == 0 {
 		svcRunError(w, http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
 		return
@@ -272,7 +293,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	owner := p.ID + "/" + req.Runner
-	if err := s.Store.RunnerSeen(owner, site, agents, now); err != nil {
+	if err := s.Store.RunnerSeen(owner, site, agents, engines, now); err != nil {
 		log.Printf("task runner: seen %s: %v", owner, err)
 	}
 	if site == store.RunnerSiteACK && (!s.runnerACKOn() || len(agents) == 0) {
@@ -291,7 +312,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		changed := s.sessionsChanged.wait() // subscribe before claiming
 		claimed, err = s.Store.ClaimRunnerTasks(store.RunnerClaim{Owner: owner, Max: req.Max,
 			GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn, Site: site, Agents: agents,
-			PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) }}, now)
+			Engines: engines, MaxFull: req.MaxFull, PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) }}, now)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -334,12 +355,16 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.Store.FleetAudit(p.ID, "task.runner.claim", t.Ref(), "ok",
-			fmt.Sprintf("%s turn %d attempt %d for %s · pass %s · %s", t.Agent, t.Turn, t.Attempt, t.Principal, passID, site), now)
+			fmt.Sprintf("%s %s turn %d attempt %d for %s · pass %s · %s", t.Agent, t.EngineOf(), t.Turn, t.Attempt, t.Principal, passID, site), now)
 		var files []runnerFile
 		if full.FilesJSON != "" {
 			_ = json.Unmarshal([]byte(full.FilesJSON), &files)
 		}
-		out = append(out, runnerTaskView{Files: files, ID: t.Ref(), Agent: t.Agent, Model: t.Model, Turn: t.Turn, Attempt: t.Attempt,
+		var history []runnerHistoryItem
+		if t.EngineOf() == store.RunnerEngineLight && t.Turn > 1 {
+			history = s.runnerLightHistory(t)
+		}
+		out = append(out, runnerTaskView{History: history, Files: files, ID: t.Ref(), Agent: t.Agent, Engine: t.EngineOf(), Model: t.Model, Turn: t.Turn, Attempt: t.Attempt,
 			Prompt: t.Prompt, ThreadID: full.ThreadID, Archive: full.Archive, DeadlineS: int(turn.Seconds()),
 			LeaseS: int(taskRunnerLease.Seconds()), Pass: pass})
 	}
@@ -472,16 +497,19 @@ var runnerPathRE = regexp.MustCompile(`^[^/\\\x00][^\\\x00]{0,199}$`)
 
 func (s *Server) taskRunnerResult(w http.ResponseWriter, id int64, body []byte) {
 	var in struct {
-		Runner    string           `json:"runner"`
-		OK        bool             `json:"ok"`
-		Final     string           `json:"final"`
-		ThreadID  string           `json:"thread_id"`
-		Archive   string           `json:"archive"`
-		Files     []runnerFile     `json:"files"`
-		Outputs   []runnerOutputIn `json:"outputs"`
-		Usage     json.RawMessage  `json:"usage"`
-		ErrorCode string           `json:"error_code"`
-		Error     string           `json:"error"`
+		Runner   string           `json:"runner"`
+		OK       bool             `json:"ok"`
+		Final    string           `json:"final"`
+		ThreadID string           `json:"thread_id"`
+		Archive  string           `json:"archive"`
+		Files    []runnerFile     `json:"files"`
+		Outputs  []runnerOutputIn `json:"outputs"`
+		Usage    json.RawMessage  `json:"usage"`
+		// Escalate (a light turn only): the turn needs the full engine, for
+		// this reason — it is queued again there, once a turn
+		Escalate  string `json:"escalate"`
+		ErrorCode string `json:"error_code"`
+		Error     string `json:"error"`
 	}
 	if json.Unmarshal(body, &in) != nil || !runnerIDRE.MatchString(in.Runner) {
 		svcRunError(w, http.StatusBadRequest, "invalid_argument", "body is {runner, ok, final, thread_id?, archive?, files?, usage?, error_code?, error?}")
@@ -505,6 +533,15 @@ func (s *Server) taskRunnerResult(w http.ResponseWriter, id int64, body []byte) 
 	t, ok, _ := s.runnerOwned(w, id, in.Runner, now)
 	if !ok {
 		return
+	}
+	if esc := strings.TrimSpace(in.Escalate); esc != "" && !t.Cancel {
+		if s.runnerEscalate(t, t.LeaseOwner, esc, in.Usage, now) {
+			writeJSON(w, http.StatusOK, map[string]any{"id": t.Ref(), "state": store.RunnerQueued, "engine": store.RunnerEngineFull})
+			return
+		}
+		// not light, or escalated once already this turn: the turn fails, saying so
+		in.OK, in.ErrorCode = false, "escalate_refused"
+		in.Error = clip("the turn asked for the full engine again ("+esc+"); a turn escalates once", 1000)
 	}
 	end := store.RunnerTurnEnd{State: store.RunnerIdle, Final: clipTurn(in.Final, taskRunnerTextMax), ThreadID: in.ThreadID,
 		Archive: in.Archive, ErrorCode: clip(in.ErrorCode, 64), Error: clip(in.Error, 1000)}
@@ -547,6 +584,9 @@ func (s *Server) taskRunnerResult(w http.ResponseWriter, id int64, body []byte) 
 	case end.State == store.RunnerFailed:
 		evs = append(evs, store.RunnerEvent{TaskID: id, Turn: t.Turn, Role: "system", Kind: "error",
 			Text: strings.TrimSpace(end.ErrorCode + ": " + end.Error)})
+	}
+	if ev, ok := runnerUsageEvent(t, in.Usage); ok {
+		evs = append(evs, ev)
 	}
 	if err := s.Store.AddRunnerEvents(evs, now); err != nil {
 		log.Printf("task runner: %s: events: %v", t.Ref(), err)
@@ -638,6 +678,9 @@ func (s *Server) TaskRunnerSweep(now time.Time) {
 		}
 	}
 	if queued, err := s.Store.RunnerTasksIn(store.RunnerQueued); err == nil {
+		if s.runnerEnginesSweep(queued, now) {
+			changed = true
+		}
 		for _, t := range queued {
 			if now.Sub(t.Updated) < taskRunnerQueueTTL {
 				continue
@@ -783,10 +826,16 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 	results := make([]map[string]any, len(items))
 	opened := 0
 	for i, it := range items {
-		res := map[string]any{"index": i, "agent": it.Agent}
-		placed, siteNote := s.runnerPlace(it.Agent, it.Site, now)
-		t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: p.Person, Agent: it.Agent, Model: it.Model,
-			Title: runnerTitle(it.Text), IdemKey: key + "#" + strconv.Itoa(i), Prompt: it.Text, Site: it.Site, Placed: placed}, now)
+		res := map[string]any{"index": i}
+		agent := it.Agent
+		if !it.AgentSaid && it.Model == "" && s.runnerEngineFor(p.Person) == store.RunnerEngineLight {
+			agent = "codex" // no agent named, the light engine on: Codex, so it may run in either cluster
+		}
+		placed, siteNote := s.runnerPlace(agent, it.Site, now)
+		engine, engineNote := s.runnerEngine(p.Person, agent, it.Engine, it.Text, placed, now)
+		t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: p.Person, Agent: agent, Model: it.Model,
+			Title: runnerTitle(it.Text), IdemKey: key + "#" + strconv.Itoa(i), Prompt: it.Text, Site: it.Site, Placed: placed,
+			Engine: engine}, now)
 		if err != nil {
 			res["state"], res["error"] = "failed", errorObject(err)
 			results[i] = res
@@ -794,7 +843,7 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 		}
 		opened++
 		row := s.runnerRow(r, t)
-		res["state"], res["id"], res["url"] = "opened", row.ID, row.URL
+		res["state"], res["id"], res["url"], res["agent"], res["engine"] = "opened", row.ID, row.URL, t.Agent, t.EngineOf()
 		if t.Model != "" {
 			res["model"] = t.Model
 		}
@@ -803,9 +852,11 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 		}
 		res["site"] = runnerSiteWord(t.Pool())
 		var notes []string
-		if created && siteNote != "" {
-			notes = append(notes, siteNote)
-			_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: 1, Role: "system", Kind: "note", Text: siteNote}}, now)
+		for _, n := range []string{siteNote, engineNote} {
+			if created && n != "" {
+				notes = append(notes, n)
+				_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: 1, Role: "system", Kind: "note", Text: n}}, now)
+			}
 		}
 		if it.Repo != "" {
 			notes = append(notes, "repo "+it.Repo+" was not used: a task here starts in a fresh, empty directory")
@@ -875,7 +926,11 @@ func (s *Server) runnerRead(r *http.Request, t store.RunnerTask, args map[string
 }
 
 func (s *Server) runnerSay(r *http.Request, p fleetPrincipal, t store.RunnerTask, args map[string]any) (any, error) {
-	if err := checkFields(args, []string{"id", "text", "idempotency_key"}); err != nil {
+	if err := checkFields(args, []string{"id", "text", "idempotency_key"}, "engine"); err != nil {
+		return nil, err
+	}
+	asked, err := parseRunnerEngine(args["engine"])
+	if err != nil {
 		return nil, err
 	}
 	key, err := idemKey(args)
@@ -889,12 +944,15 @@ func (s *Server) runnerSay(r *http.Request, p fleetPrincipal, t store.RunnerTask
 	if utf8.RuneCountInString(text) > taskRunnerTextMax {
 		return nil, fault("INVALID_ARGUMENT", "text is at most 20000 characters")
 	}
-	out, err, replay := sessionIdems.once("say\x00"+p.Actor+"\x00"+key, argsDigest([]string{t.Ref(), text}), func() (any, error) {
+	out, err, replay := sessionIdems.once("say\x00"+p.Actor+"\x00"+key, argsDigest([]string{t.Ref(), text, asked}), func() (any, error) {
 		now := time.Now()
 		placed, siteNote := s.runnerPlace(t.Agent, t.Site, now)
-		next, err := s.Store.FollowUpRunnerTask(t.ID, p.Person, text, placed, now)
-		if err == nil && siteNote != "" {
-			_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: next.Turn, Role: "system", Kind: "note", Text: siteNote}}, now)
+		engine, engineNote := s.runnerEngine(p.Person, t.Agent, asked, text, placed, now)
+		next, err := s.Store.FollowUpRunnerTask(t.ID, p.Person, text, placed, engine, now)
+		for _, n := range []string{siteNote, engineNote} {
+			if err == nil && n != "" {
+				_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: next.Turn, Role: "system", Kind: "note", Text: n}}, now)
+			}
 		}
 		if errors.Is(err, store.ErrRunnerState) {
 			cur, _ := s.Store.RunnerTask(t.ID)

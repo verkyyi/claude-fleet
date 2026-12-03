@@ -320,7 +320,7 @@ SHA=$(git rev-parse --short=12 HEAD)
    then `fleet hub set fleet.task_runner.sites aws,ack` (optional
    `fleet.task_runner.cn_wait_seconds`, `fleet.task_runner.ack_live_minutes`).
 7. **Start** — `kubectl -n tokenman-runner scale deploy/tokenman-runner-ack --replicas=1`; the
-   init log says `egress-guard: nft rules in place`, the runner's `(site ack: codex) claiming from …`. Check the wall from the pod:
+   init log says `egress-guard: nft rules in place`, the runner's `(site ack: codex · engines full,light) claiming from …`. Check the wall from the pod:
    `kubectl -n tokenman-runner exec deploy/tokenman-runner-ack -- curl -sS -m 3 http://100.100.100.200/`
    must fail, `curl -sS -m 5 https://core.tokenman.io/healthz` must answer.
 8. **First task** — a `session_new` with `agent codex`, `site cn` for an opted-in person: the
@@ -331,6 +331,100 @@ SHA=$(git rev-parse --short=12 HEAD)
 
 The aws runner's image needs no rebuild for this: a claim with no `site` is aws (both agents).
 Rebuild it at the next release so its claims say `site aws` too.
+
+## Engines — full and light
+
+Two engines per turn. **Full** is the road above: the agent's CLI in a throwaway HOME and
+directory, its shell in a sandbox. **Light** is for search / fetch / write / deliver work: the
+agent's SDK runs **in the runner's own process** — no shell, no files, no sandbox, no directory
+for Codex — so one runner takes many at once (`TASK_RUNNER_LIGHT_CONCURRENCY`, default 16, beside
+the full slots). Code: hub `tokenledger/hub/api/task_runner_engine.go`, runner
+`extras/task-runner/src/light.ts`, `src/ssrf.ts`, `src/fetch.ts`.
+
+- **Light Codex** — `@openai/agents-core` + `@openai/agents-openai` (pinned 0.21.0, not the
+  `@openai/agents` umbrella: no realtime package), the Responses API on the Codex subscription
+  through the credential proxy's codex road (`<credproxy>/v1/proxy/codex`, the turn's pass as the
+  key — the same road and pass as full Codex), `store:false`, streaming. Tools: the hosted
+  `web_search`, `web_fetch`, `final_answer`, `escalate` — nothing else. The model class fills the
+  Codex backend's empty final output from the streamed items (the 活页 report worker's
+  `CodexResponsesModel`, copied) and meters usage. Runs on aws and ack (the codex image carries
+  it). Model: the task's, else `TASK_RUNNER_LIGHT_CODEX_MODEL`, else `TASK_RUNNER_CODEX_MODEL`,
+  else `gpt-6-sol`.
+- **Light Claude** (aws only) — the Claude Agent SDK with our own short `systemPrompt` string (not
+  the `claude_code` preset), `settingSources: []`, an empty working directory and config
+  directory (removed after), `tools: [WebSearch, WebFetch]`, `allowedTools` those two plus our
+  `mcp__light__final_answer` / `mcp__light__escalate` (an in-process MCP server,
+  `strictMcpConfig`), `disallowedTools` Bash, Write, Edit, Read, Glob, Grep, NotebookEdit, Task, …,
+  and `canUseTool` denying anything off the list. No sandbox: there is no shell to put in one.
+  Claude never runs on ack — the rule is the agent's, so it holds for light unchanged (a light
+  Claude turn, escalated or not, stays in the aws pool).
+- **web_fetch** (Codex's; Claude's WebFetch is Claude Code's own, behind the aws runner's
+  NetworkPolicy) — a copy of the 活页 report worker's guarded fetch: http(s) only, no
+  `user:pass@`, internal names (`localhost`, single-label, `*.svc`, `*.cluster.local`,
+  `*.internal`, …) and non-public literals (private, loopback, link-local incl. 169.254.169.254,
+  shared 100.64/10 incl. Alibaba's 100.100.100.200, reserved; IPv6 only 2000::/3) refused before
+  any lookup; the name is resolved in the request's own `lookup`, so the addresses checked are the
+  ones connected to (DNS rebinding has no gap) and ANY non-public answer refuses; every redirect
+  hop is checked again (≤ 4), 15 s, ≤ 2 MB, its own HTTP agents (never a proxy-swapped
+  `globalAgent`). The text (≤ 12000 characters) is cached in-process for 30 minutes under the
+  normalized URL. ≤ 20 fetches a run.
+- **Escalate.** A light run that finds it needs a shell or files calls `escalate` with a reason:
+  the run ends, the result carries `escalate`, and the hub puts the SAME turn (words, pool) back
+  in the queue on full (`EscalateRunnerTask`: only a running light row, only
+  `escalations < 1`), adds a `note` event «the light engine handed this turn to the full engine:
+  <reason>» and the light run's `usage` event, revokes the pass, audit `task.runner.escalate`. A
+  second escalate in the same turn fails it (`escalate_refused`). A follow-up turn starts at 0.
+- **Classification** (hub, at `session_new`, each `session_say` turn, each scheduled run; schedules
+  also at create / update): `engine` named by the caller (`auto` · `light` · `full`, an optional
+  argument of `session_new` items, `session_say`, `schedule_create` / `schedule_update`) wins;
+  else a rule on the words — `python`, `pip`, `script`, `code`, `.py`, `file`, `repo`, `git`,
+  `shell`, `bash`, `terminal`, `csv`, `excel` / `xlsx`, `spreadsheet`, `akshare`, `pandas`, `sql`,
+  `database`, `pdf`, `chart`, `download`, 代码 / 脚本 / 文件 / 仓库 / 表格 / 数据库 / 下载 / 画图 /
+  运行 … ⇒ full; otherwise light. A schedule with a `repo` is full. A schedule stores the answer
+  in its spec (`engine`, `engine_set` when the person named it — then a new prompt keeps it).
+- **The switch.** `fleet.task_runner.engine` = `full` (default — nothing changes: every turn full,
+  an unnamed agent is Claude) · `light`; `fleet.task_runner.engine.<principal>` overrides it for
+  one person (`""` removes). Light applies only where the person's switch is light. Then an
+  unnamed agent is **Codex** (so the task may run on ack) — a schedule's named agent is kept.
+- **No light runner, no light.** A turn the rule calls light runs full when no light-capable
+  runner of its pool and agent claimed within `fleet.task_runner.ack_live_minutes` (it says so in
+  a note). The leader's sweep moves a queued light turn to full at once when the person's switch
+  goes back to full, and after `fleet.task_runner.cn_wait_seconds` with no light runner live
+  (`task.runner.engine.fallback`).
+- **The runner's word.** A claim carries `engines` (`TASK_RUNNER_ENGINES`, default `full,light`;
+  none = an older runner: full only) and `max_full` (its free full slots; none free ⇒ it claims
+  `engines: [light]`). A light-capable claim may take up to 32. `runner_sites.engines` records it.
+  The claimed turn carries `engine`, and a light turn after the first carries `history` (the
+  conversation's last 8 lines and answers: a light run keeps no thread).
+- **Usage.** Every result's `usage` becomes one `usage` event (`kind usage`, JSON with `engine`,
+  `agent` and the numbers: Codex `input_tokens` · `cached_input_tokens` · `output_tokens` ·
+  `model_calls` · `searches` · `fetches`; Claude its result's usage) — so light and full can be
+  compared per run: `SELECT text FROM runner_task_events WHERE kind = 'usage'`.
+- Tests: hub `task_runner_engine_test.go` (`TestTaskRunnerEngineClassify`,
+  `TestTaskRunnerEngineOffAddsNothing`, `TestTaskRunnerLightCodexTurn`,
+  `TestTaskRunnerLightClaudeNeverOnACK`, `TestTaskRunnerEscalate`,
+  `TestTaskRunnerLightFallsBackToFull`, `TestTaskRunnerEngineSettings`,
+  `TestTaskRunnerScheduleEngine`); runner `test/light.test.ts` (SSRF: literals, a private
+  answer among public ones, a redirect to metadata, DNS rebinding against a live local server;
+  light Claude has no Bash when the prompt asks for it; escalate / final on both; the two slot
+  pools) and `test/light-sdk.test.ts` (the real Agents SDK against a fake Responses endpoint;
+  skipped without node_modules). BREAK-IT `task-runner-light-escapes`; the
+  `task-runner-crosses-people` drill runs one light Codex and one light Claude turn.
+
+### Turning light on
+
+1. Roll the runner images that carry it (both: the aws `full` target and the ack `codex` target).
+   Their start line says `engines full,light`.
+2. `fleet hub set fleet.task_runner.engine.<principal> light` for one person first; check a
+   search-type task opens with `engine: light`, an `rt<n>` `usage` event says `"engine":"light"`,
+   and a code-type task opens `engine: full`.
+3. Backfill: nothing to run by hand — with the switch light for a person, the leader's schedule
+   pass gives each of their runner-bound schedules that has no `engine` the rule's answer (spec
+   revision unchanged, audit `schedule.runner.engine`). To see it:
+   `SELECT id, json_extract(spec,'$.engine') FROM fleet_schedules WHERE endpoint = 'task-runner'`
+   (Postgres: `spec::json->>'engine'`).
+4. Everyone: `fleet hub set fleet.task_runner.engine light`. Back: `fleet hub set
+   fleet.task_runner.engine full` (queued light turns move to full at once, saying so).
 
 ## Not in P1
 

@@ -123,6 +123,26 @@ type RunnerTask struct {
 	Site     string
 	Placed   string
 	PlacedAt *time.Time
+	// Engine is how its queued turn runs (docs/dev/TASK-RUNNER.md «Engines»):
+	// full ("" too — a shell in a sandbox, today's road) or light (the agent's
+	// SDK in-process: web search, fetch, write, no shell). Escalations counts
+	// the light runs that handed this turn to full (at most one a turn).
+	Engine      string
+	Escalations int
+}
+
+// Runner engines.
+const (
+	RunnerEngineFull  = "full"
+	RunnerEngineLight = "light"
+)
+
+// EngineOf is a row's engine: "" reads as full.
+func (t RunnerTask) EngineOf() string {
+	if t.Engine == RunnerEngineLight {
+		return RunnerEngineLight
+	}
+	return RunnerEngineFull
 }
 
 // Runner pools: where a runner runs (it says so when it claims).
@@ -171,7 +191,7 @@ type RunnerEvent struct {
 
 const runnerTaskCols = `id, principal, agent, model, title, idem_key, state, turn, prompt, attempt, cancel, lease_owner,
 	lease_until, pass_id, deadline_at, thread_id, archive, archive_at, final, files_json, usage_json, error_code, error,
-	created, updated, started, finished, site, placed, placed_at`
+	created, updated, started, finished, site, placed, placed_at, engine, escalations`
 
 func scanRunnerTask(sc interface{ Scan(...any) error }) (RunnerTask, error) {
 	var t RunnerTask
@@ -180,7 +200,7 @@ func scanRunnerTask(sc interface{ Scan(...any) error }) (RunnerTask, error) {
 	if err := sc.Scan(&t.ID, &t.Principal, &t.Agent, &t.Model, &t.Title, &t.IdemKey, &t.State, &t.Turn, &t.Prompt,
 		&t.Attempt, &cancel, &t.LeaseOwner, &lease, &t.PassID, &deadline, &t.ThreadID, &t.Archive, &archiveAt,
 		&t.Final, &t.FilesJSON, &t.UsageJSON, &t.ErrorCode, &t.Error, &created, &updated, &started, &finished,
-		&t.Site, &t.Placed, &placedAt); err != nil {
+		&t.Site, &t.Placed, &placedAt, &t.Engine, &t.Escalations); err != nil {
 		return t, err
 	}
 	t.PlacedAt = svcTimeRead(placedAt)
@@ -202,10 +222,14 @@ func (s *Store) EnsureRunnerTasks() error {
 		return fmt.Errorf("create runner tables: %w", err)
 	}
 	for _, c := range [][2]string{{"site", "TEXT NOT NULL DEFAULT ''"}, {"placed", "TEXT NOT NULL DEFAULT ''"},
-		{"placed_at", "TEXT NOT NULL DEFAULT ''"}} {
+		{"placed_at", "TEXT NOT NULL DEFAULT ''"}, {"engine", "TEXT NOT NULL DEFAULT ''"},
+		{"escalations", "INTEGER NOT NULL DEFAULT 0"}} {
 		if err := s.addColumn("runner_tasks", c[0], c[1]); err != nil {
 			return err
 		}
+	}
+	if err := s.addColumn("runner_sites", "engines", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
 	}
 	return nil
 }
@@ -228,8 +252,8 @@ func (s *Store) CreateRunnerTask(t RunnerTask, now time.Time) (task RunnerTask, 
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(s.d.insertIgnore(`INSERT OR IGNORE INTO runner_tasks (principal, agent, model, title, idem_key,
-		state, turn, prompt, created, updated, site, placed, placed_at) VALUES (?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?, ?, ?, ?)`),
-		t.Principal, t.Agent, t.Model, t.Title, t.IdemKey, t.Prompt, svcTime(now), svcTime(now), t.Site, t.Placed, svcTime(now))
+		state, turn, prompt, created, updated, site, placed, placed_at, engine) VALUES (?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?, ?, ?, ?, ?)`),
+		t.Principal, t.Agent, t.Model, t.Title, t.IdemKey, t.Prompt, svcTime(now), svcTime(now), t.Site, t.Placed, svcTime(now), t.Engine)
 	if err != nil {
 		return RunnerTask{}, false, err
 	}
@@ -305,6 +329,23 @@ type RunnerClaim struct {
 	// An ack runner is never handed a Claude task, whatever it says.
 	Site   string
 	Agents []string
+	// Engines is what it runs (empty = full only: a runner from before
+	// engines); MaxFull caps the full turns of this claim (0 = Max alone).
+	Engines []string
+	MaxFull int
+}
+
+// runs says whether c runs engine.
+func (c RunnerClaim) runs(engine string) bool {
+	if len(c.Engines) == 0 {
+		return engine == RunnerEngineFull
+	}
+	for _, e := range c.Engines {
+		if e == engine {
+			return true
+		}
+	}
+	return false
 }
 
 // takes says whether a runner of c may run t.
@@ -313,7 +354,7 @@ func (c RunnerClaim) takes(t RunnerTask) bool {
 	if site != RunnerSiteACK {
 		site = RunnerSiteAWS
 	}
-	if t.Pool() != site || runnerPoolAllows(site, t.Agent) != nil {
+	if t.Pool() != site || runnerPoolAllows(site, t.Agent) != nil || !c.runs(t.EngineOf()) {
 		return false
 	}
 	if len(c.Agents) == 0 {
@@ -372,7 +413,7 @@ func (s *Store) ClaimRunnerTasks(c RunnerClaim, now time.Time) ([]RunnerTask, er
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	running, per := 0, map[string]int{}
+	running, per, full := 0, map[string]int{}, 0
 	for _, t := range live {
 		if t.State == RunnerRunning {
 			running++
@@ -390,6 +431,9 @@ func (s *Store) ClaimRunnerTasks(c RunnerClaim, now time.Time) ([]RunnerTask, er
 		if lim := limits[t.Principal]; lim > 0 && per[t.Principal] >= lim {
 			continue
 		}
+		if c.MaxFull > 0 && t.EngineOf() == RunnerEngineFull && full >= c.MaxFull {
+			continue
+		}
 		lease, deadline := now.Add(c.Lease), now.Add(c.Turn)
 		// the pool's rule once more in the write itself: an ack claim moves a Codex row only
 		res, err := tx.Exec(`UPDATE runner_tasks SET state = 'running', attempt = attempt + 1, lease_owner = ?,
@@ -401,6 +445,9 @@ func (s *Store) ClaimRunnerTasks(c RunnerClaim, now time.Time) ([]RunnerTask, er
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			continue
+		}
+		if t.EngineOf() == RunnerEngineFull {
+			full++
 		}
 		t.State, t.Attempt, t.LeaseOwner = RunnerRunning, t.Attempt+1, c.Owner
 		t.LeaseUntil, t.DeadlineAt = &lease, &deadline
@@ -484,9 +531,49 @@ func (s *Store) RequeueRunnerTask(id int64, now time.Time) (bool, error) {
 	return n == 1, nil
 }
 
+// RunnerEscalateMax is how many times one turn may be handed from the light
+// engine to the full one.
+const RunnerEscalateMax = 1
+
+// EscalateRunnerTask puts owner's running LIGHT turn back in the queue on the
+// full engine — the same turn, the same words, the same pool (a Codex turn on
+// ack stays there; a Claude turn is never on ack) — once a turn at most; ok
+// is false when it is not running light under owner or already escalated.
+func (s *Store) EscalateRunnerTask(id int64, owner string, now time.Time) (bool, error) {
+	res, err := s.write.Exec(`UPDATE runner_tasks SET state = 'queued', engine = 'full', escalations = escalations + 1,
+		attempt = 0, lease_owner = '', lease_until = '', pass_id = '', deadline_at = '', updated = ?
+		WHERE id = ? AND state = 'running' AND lease_owner = ? AND engine = 'light' AND escalations < ?`,
+		svcTime(now), id, owner, RunnerEscalateMax)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// SetRunnerEngine moves a queued turn from one engine to the other; ok is
+// false when it is no longer queued on from.
+func (s *Store) SetRunnerEngine(id int64, from, to string, now time.Time) (bool, error) {
+	if to != RunnerEngineFull && to != RunnerEngineLight {
+		return false, errors.New("an engine is full or light")
+	}
+	cond := `engine <> 'light'`
+	if from == RunnerEngineLight {
+		cond = `engine = 'light'`
+	}
+	res, err := s.write.Exec(`UPDATE runner_tasks SET engine = ?, updated = ? WHERE id = ? AND state = 'queued' AND `+cond,
+		to, svcTime(now), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
 // FollowUpRunnerTask queues the next turn of an idle or failed conversation.
-// placed is the pool the new turn waits in (aws · ack; "" keeps the row's).
-func (s *Store) FollowUpRunnerTask(id int64, principal, prompt, placed string, now time.Time) (RunnerTask, error) {
+// placed is the pool the new turn waits in (aws · ack; "" keeps the row's);
+// engine is how it runs (full · light; "" keeps the row's).
+func (s *Store) FollowUpRunnerTask(id int64, principal, prompt, placed, engine string, now time.Time) (RunnerTask, error) {
 	if placed == RunnerSiteACK {
 		cur, err := s.RunnerTask(id)
 		if err != nil {
@@ -504,9 +591,10 @@ func (s *Store) FollowUpRunnerTask(id int64, principal, prompt, placed string, n
 	res, err := tx.Exec(`UPDATE runner_tasks SET state = 'queued', turn = turn + 1, prompt = ?, attempt = 0, cancel = 0,
 		final = '', error_code = '', error = '', pass_id = '', deadline_at = '', started = '',
 		finished = '', updated = ?,
-		placed = CASE WHEN ? <> '' THEN ? ELSE placed END, placed_at = CASE WHEN ? <> '' THEN ? ELSE placed_at END
+		placed = CASE WHEN ? <> '' THEN ? ELSE placed END, placed_at = CASE WHEN ? <> '' THEN ? ELSE placed_at END,
+		engine = CASE WHEN ? <> '' THEN ? ELSE engine END, escalations = 0
 		WHERE id = ? AND principal = ? AND state IN ('idle', 'failed') AND (? <> 'ack' OR agent = 'codex')`,
-		prompt, svcTime(now), placed, placed, placed, svcTime(now), id, principal, placed)
+		prompt, svcTime(now), placed, placed, placed, svcTime(now), engine, engine, id, principal, placed)
 	if err != nil {
 		return RunnerTask{}, err
 	}

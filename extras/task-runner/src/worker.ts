@@ -1,12 +1,16 @@
 // The loop: claim up to the free slots, run each turn with a heartbeat that
-// carries its progress and hears a stop, hand the end in.
+// carries its progress and hears a stop, hand the end in. Full turns (a CLI
+// and a sandbox each) and light turns (in-process, light.ts) have slots apart.
 import { runTurn, type EngineConfig, type Task, type TurnResult } from "./engine.ts";
+import { runLightTurn, type LightAgent } from "./light.ts";
 import type { Hub } from "./hub.ts";
 
 export interface WorkerConfig {
   hub: Hub;
   engine: EngineConfig;
   concurrency: number;
+  /** the light engine's agents (none: this runner runs full only) and its slots */
+  light?: { agents: Record<string, LightAgent | undefined>; concurrency: number };
   heartbeatMs?: number;
   idleMs?: number;
   log?: (line: string) => void;
@@ -15,7 +19,9 @@ export interface WorkerConfig {
 export const createWorker = (c: WorkerConfig) => {
   const log = c.log ?? ((l: string) => console.log(l));
   const running = new Map<string, AbortController>();
+  const lightRunning = new Set<string>();
   let stopping = false;
+  const isLight = (t: Task) => t.engine === "light";
 
   const runOne = async (t: Task): Promise<TurnResult> => {
     const stop = new AbortController();
@@ -34,7 +40,10 @@ export const createWorker = (c: WorkerConfig) => {
     };
     const hb = setInterval(() => void beat(), c.heartbeatMs ?? 20_000);
     try {
-      const res = await runTurn(c.engine, t, (kind, text) => pending.push({ kind, text }), stop.signal);
+      const progress = (kind: "tool" | "note", text: string) => { pending.push({ kind, text }); };
+      const res = isLight(t)
+        ? await runLightTurn(c.light?.agents ?? {}, t, progress, stop.signal)
+        : await runTurn(c.engine, t, progress, stop.signal);
       if (stop.signal.aborted && String((stop.signal.reason as Error)?.message) === "stopped") res.error_code = "stopped";
       await beat();
       return res;
@@ -47,7 +56,13 @@ export const createWorker = (c: WorkerConfig) => {
 
   const handle = async (t: Task) => {
     const started = Date.now();
-    const res = await runOne(t);
+    if (isLight(t)) lightRunning.add(t.id);
+    let res: TurnResult;
+    try {
+      res = await runOne(t);
+    } finally {
+      lightRunning.delete(t.id);
+    }
     for (let i = 0; i < 3; i++) {
       try {
         await c.hub.result(t.id, res);
@@ -57,16 +72,18 @@ export const createWorker = (c: WorkerConfig) => {
         await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
       }
     }
-    log(`task-runner: ${t.id} turn ${t.turn} ${t.agent} ${res.ok ? "ok" : res.error_code} ${Math.round((Date.now() - started) / 1000)}s`);
+    log(`task-runner: ${t.id} turn ${t.turn} ${t.agent} ${t.engine ?? "full"} ${res.ok ? "ok" : res.escalate ? "escalated" : res.error_code} ${Math.round((Date.now() - started) / 1000)}s`);
   };
 
   return {
     running,
     /** One claim pass: how many turns it started. */
     async tick(): Promise<number> {
-      const free = c.concurrency - running.size;
-      if (free <= 0 || stopping) return 0;
-      const tasks = await c.hub.claim(free);
+      if (stopping) return 0;
+      const freeFull = Math.max(0, c.concurrency - (running.size - lightRunning.size));
+      const freeLight = c.light ? Math.max(0, c.light.concurrency - lightRunning.size) : 0;
+      if (freeFull + freeLight <= 0) return 0;
+      const tasks = c.light ? await c.hub.claim(freeFull + freeLight, freeFull) : await c.hub.claim(freeFull);
       for (const t of tasks) void handle(t);
       return tasks.length;
     },

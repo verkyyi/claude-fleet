@@ -32,34 +32,46 @@ CREATE TABLE IF NOT EXISTS runner_sites (
 CREATE INDEX IF NOT EXISTS runner_sites_seen ON runner_sites(site, seen);`
 
 // RunnerSeen records that owner (svc principal/runner id) claimed from site,
-// able to run agents.
-func (s *Store) RunnerSeen(owner, site string, agents []string, now time.Time) error {
-	_, err := s.write.Exec(`INSERT INTO runner_sites (owner, site, agents, seen) VALUES (?, ?, ?, ?)
-		ON CONFLICT(owner) DO UPDATE SET site = excluded.site, agents = excluded.agents, seen = excluded.seen`,
-		owner, site, strings.Join(agents, ","), svcTime(now))
+// able to run agents on engines (nil: full only, a runner from before engines).
+func (s *Store) RunnerSeen(owner, site string, agents, engines []string, now time.Time) error {
+	_, err := s.write.Exec(`INSERT INTO runner_sites (owner, site, agents, engines, seen) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(owner) DO UPDATE SET site = excluded.site, agents = excluded.agents, engines = excluded.engines,
+		seen = excluded.seen`, owner, site, strings.Join(agents, ","), strings.Join(engines, ","), svcTime(now))
 	return err
 }
 
 // RunnerSiteLive says whether a runner of site able to run agent claimed at
 // or after since.
 func (s *Store) RunnerSiteLive(site, agent string, since time.Time) (bool, error) {
-	rows, err := s.write.Query(`SELECT agents FROM runner_sites WHERE site = ? AND seen >= ?`, site, svcTime(since))
+	return s.RunnerLive(site, agent, "", since)
+}
+
+// RunnerLive says whether a runner of site able to run agent on engine ("" =
+// any) claimed at or after since.
+func (s *Store) RunnerLive(site, agent, engine string, since time.Time) (bool, error) {
+	rows, err := s.write.Query(`SELECT agents, engines FROM runner_sites WHERE site = ? AND seen >= ?`, site, svcTime(since))
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
+	has := func(list, v, empty string) bool {
+		if list == "" {
+			return empty == "" || v == empty
+		}
+		for _, a := range strings.Split(list, ",") {
+			if a == v {
+				return true
+			}
+		}
+		return false
+	}
 	for rows.Next() {
-		var agents string
-		if err := rows.Scan(&agents); err != nil {
+		var agents, engines string
+		if err := rows.Scan(&agents, &engines); err != nil {
 			return false, err
 		}
-		if agents == "" {
+		if has(agents, agent, "") && (engine == "" || has(engines, engine, RunnerEngineFull)) {
 			return true, rows.Err()
-		}
-		for _, a := range strings.Split(agents, ",") {
-			if a == agent {
-				return true, rows.Err()
-			}
 		}
 	}
 	return false, rows.Err()

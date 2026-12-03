@@ -9,6 +9,8 @@ import { baseEnv, clip, collectDir, collectOutputs, leaksSecret, packDir, seedDi
 export interface Task {
   id: string;
   agent: "claude" | "codex";
+  /** full (the CLI, a sandboxed shell — absent from an older hub) or light (light.ts) */
+  engine?: "full" | "light";
   model?: string;
   turn: number;
   attempt: number;
@@ -19,6 +21,8 @@ export interface Task {
   deadline_s: number;
   lease_s: number;
   pass: string;
+  /** a light turn after the first: the conversation's earlier lines and answers */
+  history?: Array<{ role: "user" | "assistant"; text: string }>;
 }
 
 export interface TurnResult {
@@ -32,6 +36,8 @@ export interface TurnResult {
   usage?: Record<string, number>;
   error_code?: string;
   error?: string;
+  /** a light turn that needs the full engine, and why: the hub queues it there (once a turn) */
+  escalate?: string;
 }
 
 /** What an agent adapter is given for one turn. */

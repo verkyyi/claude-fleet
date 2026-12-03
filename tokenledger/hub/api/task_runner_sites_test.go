@@ -170,7 +170,7 @@ func TestTaskRunnerSiteAutoAndValidation(t *testing.T) {
 
 	runnerSet(t, h, TaskRunnerSitesKey, "aws,ack")
 	// no live ack runner within ack_live_minutes: auto = aws (the claim above is fresh, so age it)
-	if err := h.srv.Store.RunnerSeen("svc:tokenman-runner-ack/a1", "ack", []string{"codex"}, time.Now().Add(-time.Hour)); err != nil {
+	if err := h.srv.Store.RunnerSeen("svc:tokenman-runner-ack/a1", "ack", []string{"codex"}, nil, time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	a1, _ := runnerSiteNew(t, h, pAlice, "au1", "codex", "auto")

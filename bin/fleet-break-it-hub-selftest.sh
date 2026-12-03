@@ -196,6 +196,10 @@
 #                                                   word OR fleet.task_runner.ack_runners, ack ⇒ codex only, cn
 #                                                   fallback to aws) + store/runner_sites.go / runner_tasks.go (no
 #                                                   Claude row on ack, the claim's UPDATE guard); go test
+#   task-runner-light-escapes                       tokenledger/hub/api task_runner_engine.go (the engine switch,
+#                                                   escalate once, light→full fallback) + extras/task-runner
+#                                                   src/light.ts (no shell, no files) / src/ssrf.ts (web_fetch's
+#                                                   gate); go test + node --test, when they are here
 #   preview-blocks-cluster-hub                      tokenledger/hub/api preview.go (previewClusterHost: in-cluster
 #                                                   Service names served as the hub with previews on); go test, when a
 #                                                   toolchain is here
@@ -3219,8 +3223,36 @@ drill_task_runner_crosses_people() {
     || { WHY="a turn's pass no longer covers exactly its own agent (task_runner.go)"; return 1; }
   c11_go_tests task_runner_test.go TestTaskRunnerOffAddsNothing TestTaskRunnerRoundTrip TestTaskRunnerLimits TestTaskRunnerSweep TestTaskRunnerCodexTurn || return 1
   c11_go_tests task_runner_outputs_test.go TestTaskRunnerOutputsInPostgres || return 1
+  # one light Codex turn and one light Claude turn, end to end through the claim and the result
+  c11_go_tests task_runner_engine_test.go TestTaskRunnerLightCodexTurn TestTaskRunnerLightClaudeNeverOnACK || return 1
   WHAT='执行器的路只认 tasks:run；每一轮的通行证只给任务本人、只含它的 agent、轮结束即吊销；人看不到别人的任务；按人与全局上限领（Go 测试按名核对在，Go 门跑它们）'
   [ "$GO_RAN" = 1 ] && WHAT='关时 503、shadow 不改 MCP、无 tasks:run 403；本人 claude 通行证不含 codex、交结果后失效；bob 列不出读不到 alice 的；另一个 runner 报进度 409；按人 1、全局 2 领；两次失联 failed（go test 四条）'
+  SECS=$(since "$t0")
+}
+
+# ---- task-runner-light-escapes: the runner's light engine (docs/dev/TASK-RUNNER.md
+# «Engines») runs a turn in-process with no shell and no sandbox. The break: a
+# light run that gets a shell or files (Claude's Bash because the prompt asked,
+# a Codex shell tool), its web_fetch reaching a private / metadata address (a
+# literal, a redirect, a name that rebinds), a light Claude turn on an ack
+# runner, a light turn escalating to full forever, the switch off still
+# changing anything, or light wanted with no light runner left queued.
+drill_task_runner_light_escapes() {
+  CAP=180; local t0 tl="$ROOT/tokenledger/hub" tr="$ROOT/extras/task-runner"; GO_RAN=0
+  t0=$(now)
+  grep -q "engine = 'light' AND escalations < ?" "$tl/store/runner_tasks.go" 2>/dev/null \
+    || { WHY="escalation is no longer held to a running light turn, once (store/runner_tasks.go)"; return 1; }
+  grep -q 'disallowedTools: CLAUDE_LIGHT_DENY' "$tr/src/light.ts" 2>/dev/null \
+    || { WHY="a light Claude run no longer disallows the shell and file tools (extras/task-runner/src/light.ts)"; return 1; }
+  grep -q 'lookup: lookup as never' "$tr/src/ssrf.ts" 2>/dev/null \
+    || { WHY="web_fetch no longer checks the address it connects to (extras/task-runner/src/ssrf.ts)"; return 1; }
+  if command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number); process.exit(a>22||(a===22&&b>=18)?0:1)'; then
+    ( cd "$tr" && node --test test/light.test.ts >/dev/null 2>&1 ) \
+      || { WHY="extras/task-runner/test/light.test.ts is red (SSRF gate, no Bash, escalate)"; return 1; }
+  fi
+  c11_go_tests task_runner_engine_test.go TestTaskRunnerEngineOffAddsNothing TestTaskRunnerEscalate TestTaskRunnerLightClaudeNeverOnACK TestTaskRunnerLightFallsBackToFull || return 1
+  WHAT='轻引擎：Claude 只有 WebSearch/WebFetch + 我们的两件工具、Bash 等一律拒；web_fetch 拒内网 / 元数据 / 跳转到内网 / 解析换成内网；轻 Claude 不进 ack；升级一轮一次；开关关时什么都不变；没有轻执行器就跑 full（Go 测试按名核对在，Go 门跑它们）'
+  [ "$GO_RAN" = 1 ] && WHAT='关着：未指名 agent 仍是 claude、全走 full；升级一次后再升级 escalate_refused；ack 轻执行器领不到轻 Claude（升级后也留 aws）；开关撤回 / 轻执行器失联 → 排队的轻任务改 full 并写事件；node 测试：私网、跳转、DNS 换绑、提示要 Bash 都拒（go test 四条 + node）'
   SECS=$(since "$t0")
 }
 
