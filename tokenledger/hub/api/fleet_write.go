@@ -154,6 +154,31 @@ const ghReadTimeout = 35 * time.Second
 
 // --- grants ----------------------------------------------------------------
 
+// scopeWords is the consent page's word for each scope, as the person saw it.
+var scopeWords = map[string][2]string{
+	"worker:start":   {"新建会话和定时任务", "start sessions and schedules"},
+	"worker:message": {"给会话发消息", "message your sessions"},
+	"worker:stop":    {"停止和恢复会话", "stop and resume sessions"},
+	"worker:resume":  {"停止和恢复会话", "stop and resume sessions"},
+	"worker:answer":  {"替你回答权限提问", "answer permission prompts"},
+}
+
+// grantMissingScopeMessage is what an agent whose connection lacks scope is
+// told — words it can pass to the person as they are: what is missing, and
+// how to get it (connect again and leave the box ticked). The scope name stays
+// in it for the agent.
+func grantMissingScopeMessage(scope string) string {
+	w, ok := scopeWords[scope]
+	if !ok {
+		w = [2]string{scope, scope}
+	}
+	return "This connected agent was not given " + scope + " (" + w[1] + "). " +
+		"Tell the person: in their AI app (e.g. WorkBuddy → 连接器 → Tokenman), disconnect Tokenman and connect it again, " +
+		"and on the Tokenman authorization page keep 「" + w[0] + "」 ticked before pressing 允许. " +
+		"告诉用户：Tokenman 的授权里没有「" + w[0] + "」权限，所以这一步做不了。请在 WorkBuddy 的连接器里断开 Tokenman 再重新连接，" +
+		"在 Tokenman 授权页保持勾选「" + w[0] + "」后点「允许」，然后再试一次。"
+}
+
 // authorize checks one scope (and, for config:write, the key) against the
 // caller's grant. The operator's doors hold every scope and key, as a
 // break-glass grant does; a person holds PersonScopes, on their own logins
@@ -170,7 +195,7 @@ func (s *Server) authorize(p fleetPrincipal, scope, configKey string) error {
 		return fault("FORBIDDEN", "Operation is outside this caller's Fleet grant ("+scope+")")
 	}
 	if p.Grant != nil && !hasString(p.Grant, scope) {
-		f := fault("FORBIDDEN", "This connected agent was not given "+scope+"; the person can widen it on the console (已连接的 Agent)")
+		f := fault("FORBIDDEN", grantMissingScopeMessage(scope))
 		f.Scope = scope
 		return f
 	}

@@ -61,8 +61,14 @@ const (
 	cimdMaxBytes     = 64 << 10
 )
 
-// oauthDefaultPermissions are what a client that asks for nothing recognisable gets offered.
-var oauthDefaultPermissions = []string{"read", "talk"}
+// oauthDefaultPermissions are what a client that asks for nothing beyond read
+// gets offered: what Tokenman's connector needs to be of use — look, talk to a
+// session, start one or a schedule (schedule_create is worker:start), stop it.
+// answer stays off unless asked: it answers a session's questions for the
+// person. Until 2026-12-03 this was read + talk, and an unverified client's
+// page started at read alone, so WorkBuddy users who just pressed 允许 got a
+// read-only grant and every schedule_create was refused.
+var oauthDefaultPermissions = []string{"read", "talk", "start", "stop"}
 
 // oauthIssuer is the issuer (and /mcp's resource) as the request's host knows
 // it: the connector's listed address (MCPPublicURL, tokenman.io) when the
@@ -495,7 +501,9 @@ const dcrGrantMaxTTL = 30 * 24 * time.Hour
 
 // oauthDefaultClientHosts are the hosts known without configuration: the
 // first-party ones clientKind already names.
-var oauthDefaultClientHosts = []string{"claude.ai", "claude.com"}
+// workbuddy.cn: Tencent WorkBuddy's connector service registers itself (DCR)
+// with its callbacks there (knownClient).
+var oauthDefaultClientHosts = []string{"claude.ai", "claude.com", "workbuddy.cn"}
 
 // ParseOAuthClientHosts reads CCQUOTA_OAUTH_CLIENT_HOSTS: space- or
 // comma-separated hostnames, each also covering the names under it. Unset is
@@ -540,13 +548,33 @@ func (s *Server) knownClientHost(host string) bool {
 // knownClient says c is a metadata-document client at a listed host: the one
 // kind of client the hub has checked something about (its document is served
 // from that host) AND the operator vouches for.
+//
+// A registered (DCR) client is known too when every address it registered to
+// be sent back to is https on a listed host: whatever it calls itself, a code
+// it is given can only land on that host, so the operator's word for the host
+// is the word for the client (WorkBuddy registers this way, with callbacks on
+// workbuddy.cn).
 func (s *Server) knownClient(c store.OAuthClient) bool {
-	return c.Kind == "cimd" && s.knownClientHost(clientHost(c))
+	if c.Kind == "cimd" {
+		return s.knownClientHost(clientHost(c))
+	}
+	if c.Kind != "dcr" || len(c.RedirectURIs) == 0 {
+		return false
+	}
+	for _, ru := range c.RedirectURIs {
+		u, err := url.Parse(ru)
+		if err != nil || u.Scheme != "https" || u.User != nil || !s.knownClientHost(u.Hostname()) {
+			return false
+		}
+	}
+	return true
 }
 
 // clientGrantMaxTTL is the longest connection c may be given.
 func (s *Server) clientGrantMaxTTL(c store.OAuthClient) time.Duration {
-	if s.knownClient(c) {
+	// a registered client keeps the 30-day cap even when its callbacks are on
+	// a listed host (knownClient): the year is a metadata document's
+	if c.Kind == "cimd" && s.knownClient(c) {
 		return agentGrantMaxTTL
 	}
 	return dcrGrantMaxTTL
@@ -641,7 +669,7 @@ func (s *Server) checkAuthorize(r *http.Request, q url.Values) (a authzRequest, 
 			}
 		}
 	}
-	if len(a.permissions) == 0 {
+	if len(a.permissions) == 0 || (len(a.permissions) == 1 && a.permissions[0] == "read") {
 		a.permissions = append([]string{}, oauthDefaultPermissions...)
 	}
 	if !hasString(a.permissions, "read") {
@@ -773,7 +801,14 @@ func (s *Server) handleMeOAuthApprove(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"redirect": s.authzRedirect(r, a, url.Values{"error": {"access_denied"}})})
 		return
 	}
-	scopes, err := agentScopes(in.Permissions)
+	words := in.Permissions
+	if len(words) == 0 && s.knownClient(a.client) {
+		// a page that posted no ticks at all (a script that lost its state)
+		// gets what the page offered a known client, never silently read
+		// alone; the page itself always posts read at least
+		words = a.permissions
+	}
+	scopes, err := agentScopes(words)
 	if err != nil {
 		httpError(w, http.StatusBadRequest, err.Error())
 		return

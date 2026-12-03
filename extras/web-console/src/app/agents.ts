@@ -14,7 +14,7 @@ export const PERMS: Perm[] = ["read", "talk", "start", "stop", "answer"];
 const LABEL: Record<Perm, [string, string]> = {
   read: ["查看会话和任务", "See your sessions and tasks"],
   talk: ["给会话发消息", "Message your sessions"],
-  start: ["新建会话", "Start new sessions"],
+  start: ["新建会话和定时任务", "Start sessions and schedules"],
   stop: ["停止和恢复会话", "Stop and resume sessions"],
   answer: ["替你回答权限提问", "Answer permission prompts for you"],
 };
