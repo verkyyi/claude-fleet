@@ -64,11 +64,11 @@ func TestCallerIPSkipsFrontDoor(t *testing.T) {
 	s := &Server{FrontDoorIPs: []netip.Prefix{netip.MustParsePrefix("47.251.150.0/24")}}
 	for _, c := range []struct{ xff, remote, want string }{
 		// the accelerator ends TLS and appends itself: the caller is left of it
-		{"81.69.1.2, 47.251.150.9", "10.42.0.5:1234", "81.69.1.2"},
+		{"81.69.1.2, 47.251.150.9", "[fd00::5]:1234", "81.69.1.2"},
 		// PROXY protocol: traefik appends the client itself
-		{"81.69.1.2", "10.42.0.5:1234", "81.69.1.2"},
+		{"81.69.1.2", "[fd00::5]:1234", "81.69.1.2"},
 		// a replica handed it on: its private hop is skipped
-		{"81.69.1.2, 10.42.0.7", "10.42.0.7:1", "81.69.1.2"},
+		{"81.69.1.2, fd00::7", "[fd00::7]:1", "81.69.1.2"},
 		{"", "81.69.1.2:443", "81.69.1.2"},
 		{"", "47.251.150.9:443", ""}, // only the front door: no caller
 	} {
@@ -96,7 +96,7 @@ func TestCallerNetCounts(t *testing.T) {
 	})))
 	send := func(method, path, xff, sid string) {
 		r := httptest.NewRequest(method, path, strings.NewReader("{}"))
-		r.RemoteAddr = "10.42.0.5:1234"
+		r.RemoteAddr = "[fd00::5]:1234"
 		r.Header.Set("X-Forwarded-For", xff)
 		if sid != "" {
 			r.Header.Set("Mcp-Session-Id", sid)
