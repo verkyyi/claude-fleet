@@ -107,7 +107,7 @@ func TestWorkerAssertionForgedRefused(t *testing.T) {
 	long.Exp = now.Add(48 * time.Hour).Unix()
 	cases := map[string]string{
 		"another node's key": signWorkerAssertion(c, HashToken(h.tokens["mac-c"])),
-		"tampered":           good[:len(good)-2] + "xx",
+		"tampered":           tamperSig(good),
 		"expired":            signWorkerAssertion(old, HashToken(tok5)),
 		"over 24h":           signWorkerAssertion(long, HashToken(tok5)),
 		"malformed":          "fwc1.e30.e30",
@@ -205,4 +205,17 @@ func TestWorkerAssertionRelay(t *testing.T) {
 	if _, err := check(rel(fa.FleetID+"/issue-3", signWorkerAssertion(c, hash)), hash); errorObject(err)["code"] != "NOT_FOUND" {
 		t.Fatalf("another session's relay: %v; want NOT_FOUND", err)
 	}
+}
+
+// tamperSig changes the signature's first character, which always changes
+// the decoded MAC. Overwriting the last two characters did not: the final
+// character of an unpadded 32-byte MAC carries only 4 bits, so "xx" decoded
+// to the same bytes about once in 1,100 runs.
+func tamperSig(a string) string {
+	i := strings.LastIndex(a, ".") + 1
+	c := byte('A')
+	if a[i] == 'A' {
+		c = 'B'
+	}
+	return a[:i] + string(c) + a[i+1:]
 }

@@ -2,7 +2,9 @@ package api
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 
 func runnerRig(t *testing.T) (*harness, string) {
 	t.Helper()
+	runnerKeyRun.Add(1)
 	h := newFleetHarness(t)
 	h.srv.SessionCredKey = bytes.Repeat([]byte{7}, 32)
 	enablePeople(t, h, pAlice, pBob)
@@ -33,10 +36,18 @@ func runnerSet(t *testing.T, h *harness, kv ...string) {
 	}
 }
 
+// runnerKeyRun keeps idempotency keys apart between runs: sessionIdems is
+// process-wide, and a fresh store numbers its tasks from rt1 again, so a
+// repeated test (-count) would otherwise replay the last run's answer.
+// runnerRig starts a new run; within one run a key stays the same key.
+var runnerKeyRun atomic.Int64
+
+func runnerKey(k string) string { return fmt.Sprintf("%s-%d", k, runnerKeyRun.Load()) }
+
 func runnerNewTask(t *testing.T, h *harness, who, key, text string) string {
 	t.Helper()
 	out, err := h.srv.CallSessionTool(agentReq(who, "worker:start"), "session_new", map[string]any{
-		"idempotency_key": key, "items": []any{map[string]any{"text": text, "agent": "claude"}}})
+		"idempotency_key": runnerKey(key), "items": []any{map[string]any{"text": text, "agent": "claude"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +180,7 @@ func TestTaskRunnerRoundTrip(t *testing.T) {
 
 	// a follow-up resumes the thread
 	if _, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:message"), "session_say",
-		map[string]any{"id": id, "text": "now add a line", "idempotency_key": "s1"}); err != nil {
+		map[string]any{"id": id, "text": "now add a line", "idempotency_key": runnerKey("s1")}); err != nil {
 		t.Fatal(err)
 	}
 	tasks = runnerClaim(t, h, tok, "r1", 4)
@@ -181,7 +192,7 @@ func TestTaskRunnerRoundTrip(t *testing.T) {
 		t.Fatalf("follow-up turn %v", task)
 	}
 	if _, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:message"), "session_say",
-		map[string]any{"id": id, "text": "and more", "idempotency_key": "s2"}); err == nil {
+		map[string]any{"id": id, "text": "and more", "idempotency_key": runnerKey("s2")}); err == nil {
 		t.Fatal("a say while the turn runs was taken")
 	}
 	// stop: the runner hears it, the conversation stays open
