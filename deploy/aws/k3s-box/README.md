@@ -95,3 +95,96 @@ room: `fit`), at a quiet time;
 only when no PersistentVolume has the node in its node affinity
 (`k3s kubectl get pv -o wide`) `k3s kubectl drain <node> --ignore-daemonsets`,
 `k3s kubectl delete node <node>`, terminate.
+
+## The k3s datastore off the workload disk
+
+**Why** (#5813, 2026-12-03): k3s keeps its datastore in kine/sqlite at
+`/var/lib/rancher/k3s/server/db` on the box's one gp3 volume (3000 IOPS ·
+125 MB/s), the same volume that holds every image, every person's home
+(`local-path`) and every pod's runtime. A cold boot of ~30 user pods pinned that
+volume at its cap; kine's commits slowed until k3s exited
+(`Transaction commit failed`) and restarted, starting another round. The
+datastore is small (≈190 MB with its WAL) but every API write is an fsync on it.
+
+**The way chosen: its own gp3 volume.** A 20 GiB gp3 gets its own 3000 IOPS /
+125 MB/s baseline, so no pod's reads can starve kine; sqlite, k3s flags and the
+backups stay as they are; the cutover is a copy while k3s is stopped (running
+pods keep running: `systemctl stop k3s` leaves the containerd shims up — only
+the API is away for a minute or two). Not chosen:
+
+- `--datastore-endpoint` on the existing RDS Postgres: k3s has no sqlite →
+  external-datastore migration, so it means rebuilding the cluster's state from
+  manifests and re-registering the node (every PV's node affinity, every Secret)
+  — a far riskier step for the same isolation, and it ties the API server to the
+  database the hub already leans on.
+- embedded etcd (`--cluster-init`): k3s can migrate sqlite to it, but etcd is
+  *more* fsync-sensitive than kine/sqlite; it only makes sense together with a
+  separate volume, and then the volume alone is the fix.
+
+Costs money (≈ USD 1.6 a month for 20 GiB gp3 at baseline): **the operator's
+go first.** Run at a quiet time.
+
+**1. Make and attach the volume** (a machine with the `admin` AWS profile):
+
+```sh
+export AWS_PROFILE=admin AWS_REGION=us-west-2
+VOL=$(aws ec2 create-volume --availability-zone us-west-2a --volume-type gp3 --size 20 \
+  --iops 3000 --throughput 125 --encrypted \
+  --tag-specifications 'ResourceType=volume,Tags=[{Key=Name,Value=tokenman-core-1-k3sdb}]' \
+  --query VolumeId --output text); echo "$VOL"
+aws ec2 wait volume-available --volume-ids "$VOL"
+aws ec2 attach-volume --volume-id "$VOL" --instance-id i-044a7c4cf759512e3 --device /dev/sdf
+aws ec2 wait volume-in-use --volume-ids "$VOL"
+# so a terminated box takes it along, like its root volume:
+aws ec2 modify-instance-attribute --instance-id i-044a7c4cf759512e3 \
+  --block-device-mappings "[{\"DeviceName\":\"/dev/sdf\",\"Ebs\":{\"DeleteOnTermination\":false}}]"
+```
+
+**2. On the box, as root** (`VOL` = the id above; the NVMe serial is the id
+without its dash):
+
+```sh
+VOL=vol-xxxxxxxxxxxxxxxxx
+DEV=/dev/$(lsblk -dno NAME,SERIAL | awk -v s="${VOL/-/}" '$2==s{print $1}'); echo "$DEV"
+[ -b "$DEV" ] && ! blkid "$DEV"            # a block device with no filesystem yet — else stop
+mkfs.ext4 -L k3sdb "$DEV"
+DB=/var/lib/rancher/k3s/server/db
+systemctl stop k3s                         # the API goes away; pods keep running
+mkdir -p /mnt/k3sdb && mount "$DEV" /mnt/k3sdb
+cp -a "$DB"/. /mnt/k3sdb/ && sync
+sqlite3 /mnt/k3sdb/state.db 'PRAGMA integrity_check;'   # ok (apt install sqlite3 if missing)
+umount /mnt/k3sdb
+mv "$DB" "$DB.root-$(date +%F)" && mkdir -m 700 "$DB"
+echo "LABEL=k3sdb $DB ext4 defaults,noatime,nofail 0 2" >> /etc/fstab
+# k3s never starts on an empty db dir (a missing volume would make a NEW cluster):
+mkdir -p /etc/systemd/system/k3s.service.d
+printf '[Unit]\nRequiresMountsFor=%s\n' "$DB" > /etc/systemd/system/k3s.service.d/k3sdb.conf
+systemctl daemon-reload && mount "$DB" && findmnt "$DB"
+systemctl start k3s
+```
+
+**3. Read back:** `findmnt /var/lib/rancher/k3s/server/db` (on the new device),
+`k3s kubectl get nodes` (Ready), `k3s kubectl get pods -A | grep -vc Running`
+(no new failures), `journalctl -u k3s --since -10min | grep -c fatal` (0),
+`iostat -x 5 2` (the new device's `w/s` is kine's alone). Keep
+`db.root-<date>` for a week, then remove it.
+
+**Rollback** (k3s back on the root volume, with what it wrote meanwhile):
+
+```sh
+DB=/var/lib/rancher/k3s/server/db
+systemctl stop k3s
+OLD=$(ls -d "$DB".root-* | tail -n 1)
+cp -a "$DB"/. "$OLD"/ && sync              # carry the new writes back
+umount "$DB" && rmdir "$DB" && mv "$OLD" "$DB"
+sed -i '\#LABEL=k3sdb #d' /etc/fstab
+rm -f /etc/systemd/system/k3s.service.d/k3sdb.conf && systemctl daemon-reload
+systemctl start k3s
+```
+
+A box rebuilt from a snapshot («A lost box») must snapshot and attach this
+volume too, or the restore user data stops at `RequiresMountsFor`.
+
+The same move for `local-path` (people's homes) onto a volume of their own is
+the next step if the root volume stays the bottleneck — it needs the homes
+copied, so it is a separate, longer window.
