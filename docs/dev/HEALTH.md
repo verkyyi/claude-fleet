@@ -34,6 +34,8 @@ T1111 / K2CN，PNWW R3、S4、C3。公开入口 `/status`，接口 `GET /v1/stat
 
 连续 **3** 个相邻分钟失败才创建事件；中间缺一分钟、成功或未配置都会打断序列。事件首次创建调用既有 `s.notify`（FLEET_NOTIFY_CMD → ccquota notify → FLEET_NOTIFY_KF_*）；持续失败不重复通知。沿用通知器现有交付语义，不新增推送渠道。kf-notify 只入 ops 收件箱，企微策略不变。首次成功将事件 ended 写为毫秒。
 
+**零散失败也要说**（#5798）。连续三分钟才开事件，所以 2026-12-02 12–16 UTC relay 每小时失败 9–16 分钟、wechat 9–10 分钟，却没有一条事件、没人知道。探测的 leader 在内存里记每个组件最近 60 分钟的失败分钟数，达到 `CCQUOTA_HEALTH_HOURLY_FAILS`（默认 10，`0` 关）时调一次 `s.notify`（「failed N of the last 60 probes」），同一组件一小时最多一次。换 leader 重新计数；不写库、不开事件、不进公开页。
+
 ## 公开接口与缓存
 
 `/status` 和 `/v1/status` 在身份、trial、view-as 中间件之前处理，使用严格路径匹配和 GET / HEAD，不读取 cookie 或身份。带管理员 cookie、Authorization、as 或任意查询参数的请求也只返回相同公开内容。页面单独渲染，不启动登录后控制台的用户、配额或会话请求。

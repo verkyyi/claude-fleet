@@ -229,6 +229,11 @@ func (s *Server) probeHealth(ctx context.Context, now time.Time) {
 		if s.healthUnrecorded.miss(k, p.State, e) {
 			s.notify("Service health: " + k + " failed 3 consecutive probes and the hub could not record them (database?). /app/health")
 		}
+		// Scattered failures never make three in a row, so no incident opens;
+		// N of the last 60 minutes still says so once an hour (#5798).
+		if n := s.healthFlap.fail(k, p.State, now, healthHourlyFails()); n > 0 {
+			s.notify("Service health: " + k + " failed " + strconv.Itoa(n) + " of the last 60 probes (no incident: never 3 in a row). /app/health")
+		}
 	}
 	_ = s.Store.PruneHealth(now.Add(-8 * 24 * time.Hour))
 	_ = s.Store.PruneVantage(now.Add(-8 * 24 * time.Hour))
@@ -433,6 +438,60 @@ func healthOverview(probes []store.HealthProbe, now time.Time) (string, map[stri
 
 func healthNotePublic(v string) bool {
 	return !strings.ContainsAny(v, "<>@/\\=") && !strings.Contains(strings.ToLower(v), "token") && !strings.Contains(v, "::") && !healthIPv6.MatchString(v) && !healthAddress.MatchString(v)
+}
+
+// healthHourlyFailsDefault is how many failed minutes in one hour alert even
+// with no incident (three in a row) among them. On 2026-12-02 the relay probe
+// failed 9–16 minutes an hour at 12–16 UTC, the wechat probe 9–10, and nobody
+// was told: every failure stood alone. CCQUOTA_HEALTH_HOURLY_FAILS sets it; 0
+// turns it off.
+const healthHourlyFailsDefault = 10
+
+func healthHourlyFails() int {
+	if v := strings.TrimSpace(os.Getenv("CCQUOTA_HEALTH_HOURLY_FAILS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return healthHourlyFailsDefault
+}
+
+// healthFlap keeps, per component, the minutes this replica's probes failed in
+// the last hour, and says at most once an hour when they reach the bound. Only
+// the health leader probes, so a new leader starts counting afresh.
+type healthFlap struct {
+	mu     sync.Mutex
+	fails  map[string][]time.Time
+	warned map[string]time.Time
+}
+
+// fail takes one probe's state; > 0 = notify now, with that many failures.
+func (f *healthFlap) fail(k, state string, now time.Time, bound int) int {
+	if bound <= 0 || state != "failed" {
+		return 0
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fails == nil {
+		f.fails, f.warned = map[string][]time.Time{}, map[string]time.Time{}
+	}
+	cut := now.Add(-time.Hour)
+	kept := f.fails[k][:0]
+	for _, t := range f.fails[k] {
+		if t.After(cut) {
+			kept = append(kept, t)
+		}
+	}
+	kept = append(kept, now)
+	f.fails[k] = kept
+	if len(kept) < bound {
+		return 0
+	}
+	if w, ok := f.warned[k]; ok && now.Sub(w) < time.Hour {
+		return 0
+	}
+	f.warned[k] = now
+	return len(kept)
 }
 
 // healthUnrecorded counts, per component, consecutive failed probes whose

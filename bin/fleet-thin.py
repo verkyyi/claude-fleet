@@ -1083,6 +1083,7 @@ class Thin:
         self.net_changed = False   # since the last view: every route measured again, never the old one first
         self.net_at = 0.0
         self.net_cut = False    # this connection was ended by a network change
+        self.hub_said = (0.0, None)   # (when, hub_answers()) asked after a failed pick
         self.banner = None      # (text, until): 「已恢复」 over the view's top row
         self.nudge = 0          # the view redrawn after the banner: 0 · 1 shrunk · 2 done
         self.progress = ""      # FLEET_CONNECT_PROGRESS: each route's result for the page
@@ -1391,7 +1392,15 @@ class Thin:
         if j is None:
             tlog("connect", self.home or "-", "", pick, "", "", 1, why)
             hc = "" if why == OPENING else home_code(t_pick)
-            self.ev_fail(OPENING if why == OPENING else ("home:" + hc if hc else "pick"), 1)
+            reason = OPENING if why == OPENING else ("home:" + hc if hc else "pick")
+            if reason == "pick" and not self.local:
+                # no route answered: with the hub silent too this computer is
+                # off the network (a closed lid, Wi-Fi gone) — said apart, so a
+                # pick failure is a line the fleet could not open (#5798)
+                self.hub_said = (time.time(), hub_answers())
+                if self.hub_said[1] is False:
+                    reason = "pick:offline"
+            self.ev_fail(reason, 1)
             return 1, False, why
         self.base = j
         home = j.get("machine") or self.home or ""
@@ -1421,7 +1430,9 @@ class Thin:
             self.down_since = self.down_since or self.drop_at
             self.ev("drop", home=home, route=route, rc=rc, ms=ms(t0),
                     reason="netchange" if self.net_cut else (ssh_end(self.tail) or "rc%d" % rc))
-        elif not up and not self.quit and not self.updating:
+        elif not up and not self.quit and not self.updating and not self.cut_back:
+            # a cut-back is ours (the line came back / the network changed / a key:
+            # SIGKILL, rc 137) and connects again at once — never a failure (#5798)
             self.ev_fail("no_fleet" if rc == NO_FLEET else (ssh_end(self.tail) or "never_up"), rc, home, route)
         if up:
             self.resume = True
@@ -2464,7 +2475,10 @@ class Thin:
         elif not vb:
             fails += 1   # a 看台 that broke reached the home: never a reason to 换家
         k += 1
-        if fails >= rehome and self.home and not self.local and hub_answers() is False:
+        said = self.hub_said if time.time() - self.hub_said[0] < 10 else (0.0, None)
+        self.hub_said = (0.0, None)
+        if fails >= rehome and self.home and not self.local and (
+                said[1] if said[0] else hub_answers()) is False:
             # the hub does not answer either: our own line is down, not the home —
             # stay, keep the view, and need one more failure with the hub back (#3007)
             tlog("offline", self.home, "", "", "", "", "", "the hub does not answer either: keeping %s" % self.home)
