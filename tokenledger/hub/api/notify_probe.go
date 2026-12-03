@@ -100,7 +100,7 @@ func (s *Server) ProbeWxNewRequest(ctx context.Context, login string, dryRun boo
 	if dryRun {
 		return out, nil
 	}
-	err = s.WxGW.templateSend(ctx, reach.OpenID, out.Template, s.wechatNotice(s.humanURL(nil)+AdminPrefix+"/requests"), out.Fields)
+	err = s.WxGW.templateSend(withOAScene(ctx, "probe.newreq"), reach.OpenID, out.Template, s.wechatNotice(s.humanURL(nil)+AdminPrefix+"/requests"), out.Fields)
 	if err != nil {
 		out.ErrCode = wxCode(err)
 		return out, err
@@ -151,7 +151,7 @@ func (s *Server) ProbeWxReview(ctx context.Context, login string, dryRun bool) (
 	if dryRun {
 		return out, nil
 	}
-	if err := s.WxGW.templateSend(ctx, reach.OpenID, out.Template, s.wechatNotice(m.Link), out.Fields); err != nil {
+	if err := s.WxGW.templateSend(withOAScene(ctx, "probe.review"), reach.OpenID, out.Template, s.wechatNotice(m.Link), out.Fields); err != nil {
 		out.ErrCode = wxCode(err)
 		return out, err
 	}

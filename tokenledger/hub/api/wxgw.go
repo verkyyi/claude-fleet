@@ -75,6 +75,15 @@ type WxGateway struct {
 	// authorize host (empty means the real one; tests point it at a fake).
 	RelayURL, RelayTarget, ComponentAppID, AuthorizeBase string
 
+	// OALogURL is workbench's POST /internal/oa/log (CCQUOTA_WX_OA_LOG_URL,
+	// oa_log.go): every message sent is reported there. Empty = off.
+	OALogURL  string
+	oaOnce    sync.Once
+	oaQ       chan oaLogItem
+	oaMu      sync.Mutex
+	oaPosted  int
+	oaDropped int
+
 	mu          sync.Mutex
 	jsMu        sync.Mutex
 	tok         string
@@ -486,8 +495,7 @@ func (g *WxGateway) templateSend(ctx context.Context, openid, tpl, link string, 
 	if link != "" {
 		body["url"] = link
 	}
-	var out wxErr
-	return g.call(ctx, "/cgi-bin/message/template/send", body, &out)
+	return g.sendMsg(ctx, "/cgi-bin/message/template/send", "template", "template", "template", openid, body)
 }
 
 // wxArticle is one card of a news message (a customer-service message, or
@@ -503,8 +511,7 @@ type wxArticle struct {
 // same 48-hour window as customSend).
 func (g *WxGateway) customNews(ctx context.Context, openid string, a wxArticle) error {
 	body := map[string]any{"touser": openid, "msgtype": "news", "news": map[string]any{"articles": []wxArticle{a}}}
-	var out wxErr
-	return g.call(ctx, "/cgi-bin/message/custom/send", body, &out)
+	return g.sendMsg(ctx, "/cgi-bin/message/custom/send", "custom", "news", "custom.news", openid, body)
 }
 
 // customSend sends text to openid as a customer-service message: allowed
@@ -512,6 +519,5 @@ func (g *WxGateway) customNews(ctx context.Context, openid string, a wxArticle) 
 // otherwise).
 func (g *WxGateway) customSend(ctx context.Context, openid, text string) error {
 	body := map[string]any{"touser": openid, "msgtype": "text", "text": map[string]string{"content": text}}
-	var out wxErr
-	return g.call(ctx, "/cgi-bin/message/custom/send", body, &out)
+	return g.sendMsg(ctx, "/cgi-bin/message/custom/send", "custom", "text", "custom.text", openid, body)
 }

@@ -143,8 +143,8 @@ func (g *WxGateway) subscribeSend(ctx context.Context, openid, tpl, link string,
 	for k, v := range data {
 		d[k] = wxTplField{v}
 	}
-	var out wxErr
-	return g.call(ctx, "/cgi-bin/message/subscribe/bizsend", map[string]any{"touser": openid, "template_id": tpl, "page": link, "data": d}, &out)
+	body := map[string]any{"touser": openid, "template_id": tpl, "page": link, "data": d}
+	return g.sendMsg(ctx, "/cgi-bin/message/subscribe/bizsend", "bizsend", "subscribe", "subscribe", openid, body)
 }
 
 func (s *Server) handleApplySubscribeJS(w http.ResponseWriter, r *http.Request) {
