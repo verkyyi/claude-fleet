@@ -89,6 +89,7 @@
 | Hub（`tokenledger`） | 核心 | 接入、计量与任务调度。 |
 | Web 接入（web-chat / web-console） | 核心 | 产品近期的网页使用入口；`fleet_webchat_legacy.py` 将旧网页记录登记进标准会话历史，迁移不启动 Agent。 |
 | 私人实时开发预览 | 按需 | 显式独立域开启；复用节点 outbound relay，每连接短时 UID 助手，访问 Task 正在运行的 Unix HTTP/WS 服务；成果仍归 Space / 活页。 |
+| 任务执行器（task-runner，`extras/task-runner`） | 按需 | P1 默认关（`fleet.task_runner=off`）：只给点名的人；一个共享 Deployment 无人干活时缩到 0，每份任务一次 SDK 运行、一次性 HOME，模型走现有凭据代理与本人通行证，不新增凭据面（[TASK-RUNNER.md](TASK-RUNNER.md)）。 |
 | 承载节点（managed-node） | 核心 | 提供任务执行环境；托管镜像候选沿用版本暂存、种子复制与回退，在既有 staged 元数据内保存未启用的原生守卫预览。既有 image stager 增加显式 root-only 守卫安装入口，保留现存策略、冲突拒绝，不自动激活。个人 POD 使用镜像种子，不把可写 PVC 当管理层代码；原生权限 CI 和线上生命周期独立验收。 |
 | 接入中继（cred-relay / gh-relay） | 核心 | 支持现有接入路径，保持凭据只在启动时读取的边界。 |
 | 网页主题（fleet-theme） | 核心 | Web 产品共享界面。 |

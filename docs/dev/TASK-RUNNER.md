@@ -1,0 +1,147 @@
+# Task runner — 外部用户的任务不再叫醒个人 pod
+
+Status: P1 (dark — `fleet.task_runner=off` by default). Nothing here changes a person's
+pod, a session or a schedule until an admin turns the switch on **and** names the person.
+
+## Why
+
+A Tokenman user who drives the hub over MCP (`session_new` · `wait` · `session_read` …) today
+owns a personal pod in `fleet-workers` (`u-<nonce>`: the managed-node image, a home PVC, the
+node + sshd + pod-update sidecar). Every task wakes that pod, and the pod idles for minutes
+after. For people who only ever hand tasks over MCP, all of that is overhead: a task needs a
+throwaway directory, an agent and a model pass — nothing else.
+
+The task runner is ONE shared Deployment (`tokenman-runner`) that runs each task as one agent
+SDK run in a throwaway HOME and work directory, and scales to zero when nobody has work. It
+follows the shape of an existing in-cluster Codex worker: one task = one SDK thread, a temp
+HOME per task, a child environment that is an allowlist, follow-ups resumed from an archived
+thread.
+
+## The model pass — where it comes from (the open question)
+
+**Answer: the same road a person's pod takes today, in the same cluster — a person session pass
+(`fcp-h1` / `fcp-h2`) used against the in-cluster credential proxy `fleet-credproxy`.**
+
+- The hub mints, per task, a session pass for the **task's owner** (the person's principal, not
+  a service), `worker_id runner/rt<n>`, `machine task-runner`, providers = exactly the task's
+  agent (`claude` or `codex`), lifetime = the turn's deadline + 2 min (≤ `SessionCredTTL`). It is
+  a `fleet_session_creds` row like any other: revoked when the turn ends, verified on every
+  resolve.
+- The runner gives it to the agent CLI as its API key and points the CLI at
+  `http://fleet-credproxy.fleet-workers.svc.cluster.local/v1/proxy/anthropic` (Claude:
+  `ANTHROPIC_BASE_URL` + `ANTHROPIC_AUTH_TOKEN`) or `…/v1/proxy/codex` (Codex: a custom
+  `model_provider` with `wire_api = responses`, `env_key` = the pass). The proxy resolves the pass
+  with the hub (`/v1/fleet/credproxy/resolve`), picks the account through the person's own
+  allowlist (`sessionBind`), holds the person's and organization's budgets, swaps in the account's
+  access token and goes out directly (`--direct`, the AWS region needs no relay). Usage is
+  metered to the person exactly as on their pod.
+- Both providers work: on the AWS cluster `fleet-credproxy` already serves Claude **and** Codex to
+  people's pods. The rule «in the cluster only Codex; Claude only on the Mac» belongs to
+  **service** passes (`/v1/svc/pass`, `svc_pass.go`) and to the mainland (ACK) cluster; the
+  runner never mints a service pass and never runs in ACK.
+- **No on-prem dependency on the request path.** `fleet.svc.logins` (a Mac's service login) is
+  the road of *service runs* (`NodeSvcRunner`, Claude for `svc:*` tenants) and is not used here.
+  The subscription credentials live in the hub's vault; their refresh happens in the hub (relayed
+  through an admin node only where the hub's own egress is refused — not the case for the AWS
+  core). If a person has a machine allowlist (`fleet.machine_allow.*`), it must allow
+  `task-runner` or the resolve refuses — said in the error.
+
+## Shape
+
+```
+ MCP caller ──session_new──▶ hub ──INSERT runner_tasks (queued)──┐
+                                   ▲                             │
+            wait / session_read ───┤ (sessionSnapshot merges     │   leader tick: queued>0 &&
+                                   │  the person's runner rows)  │   replicas=0 → wake-task-runner
+                                   │                             ▼   idle 10 min → sleep-task-runner
+ tokenman-runner ──POST /v1/svc/tasks/claim (svc token, tasks:run)──▶ hub: lease + task + pass
+        │   └── POST …/rt<n>/events (heartbeat + progress; answer says cancel?)
+        │   └── POST …/rt<n>/result (final text, thread id, archive, small files, usage)
+        └── per task: mkdtemp HOME + work, child env = {PATH, HOME, pass, base URL}, SDK run
+                      ──▶ fleet-credproxy ──▶ provider
+```
+
+### Hub (Go, `tokenledger/hub/api/task_runner*.go`, store `runner_tasks`, `runner_task_events`)
+
+- Settings: `fleet.task_runner = off | shadow | on` (default off); `fleet.task_runner.<principal>
+  = on | ""`; `fleet.task_runner.max` (global running cap, default 6); `fleet.task_runner.turn_minutes`
+  (default 60); `fleet.task_runner.cluster` (the ops link the scaler sends tickets to; "" = no
+  scaling, replicas are the operator's). **off**: the runner API answers 503, MCP is untouched.
+  **shadow**: the runner API serves (an admin can drive a test task), MCP is untouched.
+  **on**: MCP routes the opted-in principals.
+- Queue: one row per conversation (`rt<n>`), one *turn* at a time. States `queued → running →
+  idle | failed | cancelled`; a follow-up (`session_say`) re-queues the same row with the next turn,
+  resuming the agent's thread from the archive the last turn handed in (gzip, ≤ 8 MB, kept 14 days;
+  past that the follow-up starts a fresh thread). Small text outputs (≤ 20 files, ≤ 512 KB) are kept
+  with the turn in Postgres; S3 with signed links is a follow-up.
+- Claim: oldest first, a person at most their working limit at once (`fleet.working_limit.<pid>`,
+  else the class default: trial 2 · paid 4 — read even when `fleet.working_limits` is off), all
+  people at most `fleet.task_runner.max`. A claim takes a 90 s lease the runner's heartbeat
+  extends; a lapsed lease is re-queued once, then failed `runner_lost`. Every turn's pass is
+  revoked when the turn ends (result, cancel, sweep).
+- Runner identity: a service principal (`svc:tokenman-runner`) whose token holds the new scope
+  `tasks:run` and nothing else; `tasks:run` opens the three runner routes only.
+- MCP (same tool names and answer shapes; the connector's published schema does not change):
+  `session_new` → a queued row per item (agent + model as #5820, `fleet.mcp_models`);
+  `sessions_list` · `session_get` · `wait` see runner rows next to the board's (queued/running =
+  `working`, idle = `idle`/`turn_done`, failed = `needs_you`/`failed`, cancelled = `ended`);
+  `session_read` reads the turns; `session_say` = the next turn; `session_stop` = cancel;
+  `session_answer` has nothing to answer (runner tasks never ask).
+- Schedules (P1b): a due schedule of an opted-in person enqueues a runner task instead of being
+  installed on their pod.
+
+### Runner (`extras/task-runner/`, Node 22, TypeScript run by Node's type stripping)
+
+- Loop: claim up to `TASK_RUNNER_CONCURRENCY` (default 3), run, heartbeat every 20 s, post result.
+- Per task: `mkdtemp` → `home/`, `work/`; restore the thread archive into `home/` when resuming;
+  child env = `PATH`, `HOME`, `LANG`, the provider's base URL and the pass — nothing of the
+  runner's own (its service token is never in a child's environment).
+  - Claude: `@anthropic-ai/claude-agent-sdk` `query()`; `cwd` = work, `permissionMode
+    bypassPermissions`, `settingSources []`, Bash sandbox on (`sandbox.enabled`,
+    `autoAllowBashIfSandboxed`, `allowUnsandboxedCommands: false`) where the kernel has user
+    namespaces, `persistSession` on so the session file can be archived and resumed.
+  - Codex: `@openai/codex-sdk`; `sandboxMode workspace-write`, network on, `approvalPolicy never`,
+    the `lane`-style custom provider.
+- Out: the final message, the session/thread id, the archive (gzip+base64), text files of the work
+  directory, usage. A result containing the pass (plain, base64, hex, reversed) is voided
+  (`secret_leak`).
+
+### Cluster (`deploy/k8s/overlays/aws-k3s/workers/task-runner/`)
+
+- Deployment `tokenman-runner`, `replicas: 0`, label `fleet/role: runner`, non-root, read-only
+  root, `/tmp` emptyDir, no service-account token, `fleet-control` priority not used (it is
+  people's work: default priority). Secret `tokenman-runner` holds the service token (mounted as a
+  file, read once at start).
+- NetworkPolicy `runner-out`: DNS, `fleet-credproxy:8788`, the hub's pods `:8787`, the internet
+  except every private range and `169.254.0.0/16`. Not Postgres/RDS (private range), not the
+  metadata address, not another pod. `user-in`-style ingress: none.
+- Scaling: two provisioner ops, `wake-task-runner` / `sleep-task-runner` (no fields but the
+  cluster), scale exactly that Deployment 0 ↔ 1; the admission policy admits that one change to
+  that one object.
+
+## PRs
+
+| # | What | Dark how |
+|---|---|---|
+| 1 | This note + component row | doc only |
+| 2 | Hub: tables, settings, runner API (`/v1/svc/tasks/*`, scope `tasks:run`), sweep, MCP routing | `fleet.task_runner=off` |
+| 3 | Runner: `extras/task-runner` + Dockerfile + manifests + NetworkPolicy | replicas 0, not in any kustomization the box applies until named |
+| 4 | Scale to zero: provisioner ops + policy + hub scaler | `fleet.task_runner.cluster=""` |
+| 5 (P1b) | Schedules enqueue runner tasks | same switch |
+
+## Not in P1
+
+Moving people off their pods, deleting pods, S3 outputs, a console page for runner tasks
+(the `url` of a runner row opens the console's session page, which does not know it yet),
+billing changes.
+
+## Risks
+
+- A task's shell runs as the runner's uid. The runner's service token is read from a file at
+  start and is never in a child's environment; the Claude sandbox and Codex's bwrap sandbox put
+  the shell in its own PID namespace (no `/proc/<runner>/environ`) and the Claude sandbox
+  denies reading the token's mount. Where the node has no user namespaces the sandbox cannot
+  start and the runner refuses Claude/Codex shell work rather than run it unsandboxed
+  (`TASK_RUNNER_REQUIRE_SANDBOX=1`, default).
+- A token leak lets its holder claim (and so read) queued tasks: the token's only scope is
+  `tasks:run`, it is revocable at once (`ccquota svc revoke`), and every claim is one audit row.
