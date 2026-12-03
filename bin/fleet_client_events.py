@@ -11,8 +11,9 @@ the doctor read: what the line did, as events of METADATA only —
     drop     the line ended while up, not by the person — reason = what ssh said
              last (timeout · reset · broken-pipe · closed-remote · …) else rc<N>
     fail     a connection that did not come up — phase start (起不来) or
-             reconnect; reason = home:<the hub's code> · pick · no_fleet ·
-             opening · first_session · never_up · <ssh's word>
+             reconnect; reason = home:<the hub's code> · pick · pick:offline
+             (the hub silent too, #5798) · no_fleet · opening · first_session ·
+             never_up · <ssh's word>; an ssh the loop cut itself is none
     rehome   the home changed (home → to), or `no_other` (back to the same)
     net      this computer's network changed (D4NW) — reason = lan · hotspot ·
              other · none, never an address; the next `up` says reason=net and

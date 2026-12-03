@@ -589,6 +589,9 @@ type Server struct {
 	// healthUnrecorded alerts on failed probes the database would not record
 	// (health.go): the database-down case the stored count cannot see.
 	healthUnrecorded healthUnrecorded
+	// healthFlap alerts on scattered failed probes: N in an hour, none three in
+	// a row (health.go, #5798).
+	healthFlap healthFlap
 	// reachCanary bounds the relay canary's open echoes (task FQAR).
 	reachCanary reachCanaryGate
 	// logQuiet keeps a repeating line to once a window per signature (T906).

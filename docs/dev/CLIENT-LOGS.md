@@ -166,7 +166,7 @@ goes there as **connection events**, metadata only (稳定性①):
 | `start` | a `fleet` start (its id rides every later event) | — |
 | `up` | the view drawn | `phase` start (`ms` from the start) · reconnect (`ms` = drop → drawn: the reconnect time; after a network change `reason` net and `ms` from the change — D4NW) · `home` · `route` |
 | `drop` | the line ended while up, not by the person | `home` · `route` · `rc` · `ms` (how long it was up) · `reason` = ssh's last word (`timeout` · `reset` · …) else `rc<N>` |
-| `fail` | a connection that did not come up | `phase` start (起不来) · reconnect; `reason` = `home:<the hub's code>` (connect.log's `home` line) · `pick` · `opening` · `no_fleet` · `first_session` · `never_up` · ssh's word; `rc` |
+| `fail` | a connection that did not come up | `phase` start (起不来) · reconnect; `reason` = `home:<the hub's code>` (connect.log's `home` line) · `pick` (no route answered, the hub did) · `pick:offline` (no route answered and the hub did not either: this computer was off the network — #5798) · `opening` · `no_fleet` · `first_session` · `never_up` · ssh's word; `rc`. An ssh the loop cut itself (`back`: the line came back, the network changed, a key — SIGKILL, rc 137) reconnects at once and is no `fail` (#5798) |
 | `rehome` | the home changed | `home` → `to`; `reason` `no_other` when the 换家 found no other and went back |
 | `offline` | three tries failed and the hub did not answer either | `home` |
 | `net` | (D4NW) this computer's network changed | `home` · `reason` lan · hotspot · other · none (never an address) |

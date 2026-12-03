@@ -287,3 +287,42 @@ func TestHealthUnrecordedNotifiesOnce(t *testing.T) {
 		t.Fatal("three after reset did not notify")
 	}
 }
+
+// Scattered failures (never three in a row) still alert once they reach the
+// hourly bound — once an hour, per component; older than an hour drop out (#5798).
+func TestHealthFlapHourlyBound(t *testing.T) {
+	var f healthFlap
+	t0 := time.Unix(1796200000, 0)
+	for i := 0; i < 9; i++ {
+		if f.fail("relay", "failed", t0.Add(time.Duration(i*5)*time.Minute), 10) != 0 {
+			t.Fatalf("alerted at %d failures", i+1)
+		}
+		if f.fail("relay", "ok", t0.Add(time.Duration(i*5+1)*time.Minute), 10) != 0 {
+			t.Fatal("an ok alerted")
+		}
+	}
+	if n := f.fail("relay", "failed", t0.Add(45*time.Minute), 10); n != 10 {
+		t.Fatalf("10th failure in the hour: got %d, want 10", n)
+	}
+	if f.fail("relay", "failed", t0.Add(46*time.Minute), 10) != 0 {
+		t.Fatal("alerted twice in one hour")
+	}
+	if f.fail("wechat", "failed", t0.Add(46*time.Minute), 1) != 1 {
+		t.Fatal("components share a bound")
+	}
+	// two hours on: the old failures are gone, one alone is under the bound
+	if f.fail("relay", "failed", t0.Add(3*time.Hour), 10) != 0 {
+		t.Fatal("failures older than an hour still counted")
+	}
+	if f.fail("relay", "failed", t0, 0) != 0 {
+		t.Fatal("bound 0 must turn it off")
+	}
+	t.Setenv("CCQUOTA_HEALTH_HOURLY_FAILS", "0")
+	if healthHourlyFails() != 0 {
+		t.Fatal("env 0 not read")
+	}
+	t.Setenv("CCQUOTA_HEALTH_HOURLY_FAILS", "x")
+	if healthHourlyFails() != healthHourlyFailsDefault {
+		t.Fatal("a bad value must keep the default")
+	}
+}
