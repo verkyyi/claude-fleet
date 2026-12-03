@@ -31,6 +31,8 @@
 #   cluster-ops-image-stale  deploy/aws/k3s-box/bootstrap.sh (apply_ops) + bin/fleet-hub-aws-deploy.sh (node-image) +
 #                            extras/managed-node/render.py (ops_resources) (issue #5810)
 #   node-lost-stale          tokenledger/hub/api/fleet_alerts.go (clearUnwatchedNodeLost) (issue #5810)
+#   pod-every-stable-at-once tokenledger/hub/api/fleet_pod_channel.go + fleet_release_canary.go (followerStable) +
+#                            tokenledger/agent/node_cluster_reading.go (nodeName) (2026-12-03)
 #   job-sees-keys            extras/managed-node/render.py (job_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet-job-runner.sh + deploy/k8s/fleet-workers/networkpolicy.yaml +
 #                            tokenledger/hub/api/fleet_jobs.go
@@ -1098,6 +1100,34 @@ drill_node_lost_stale() {
   go_half '^TestNodeLostClearedWhenNotWatched$' ./hub/api; case $? in 0) gohalf="入口一半：go test 已移除 / 超 7 天 / 早没了的端点的 node_lost 下一拍关掉、活着的照报 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="每拍关掉不再看的端点（已移除、名册没了、静默超 7 天）的 node_lost；${gohalf}"
+}
+
+# pod-every-stable-at-once (2026-12-03): every person's pod's pod-update
+# sidecar asks /version?machine=<pod> every 60 s and switches to its `stable`.
+# Stable moved ~8 times that day; each time ~40 pods on one 4-vCPU node
+# switched within a minute — load 250–330, starved pods missed their 180 s
+# health report and rolled back, ~30 GB of disk a release. The hub now hands a
+# pod the POD CHANNEL (moves at most every fleet.pod_channel_every hours; hold /
+# pin) and admits pods onto a new one in waves: one idle canary, then
+# fleet.pod_switch_slots per cluster node. The sidecar is unchanged. The hub
+# half: TestPodChannel* — a Mac sees stable, a pod the channel; no move before
+# `every`; hold / pin; slots per node; canary first and a failed canary stops
+# the wave with one alert; an asleep pod gets the target at once; idle before
+# working; never backwards; every=0 is byte for byte as before.
+drill_pod_every_stable_at_once() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  grep -q 'podChannelFor(machine' "$ROOT/tokenledger/hub/api/fleet_release_canary.go" \
+    || { WHY="followerStable no longer hands a person's pod the pod channel"; return 1; }
+  grep -q 'go s.PodChannelTick(now)' "$ROOT/tokenledger/hub/api/fleet_alerts.go" \
+    || { WHY="the alerts tick no longer runs the pod channel's waves"; return 1; }
+  grep -q '^func TestPodChannelCanaryThenWavesPerNode(' "$ROOT/tokenledger/hub/api/fleet_pod_channel_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestPodChannelCanaryThenWavesPerNode is gone"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestPodChannel*"
+  go_half '^TestPodChannel' ./hub/api; case $? in 0) gohalf="入口一半：go test 非 pod 照拿 stable、pod 拿频道；不到间隔不动、hold / 钉版；金丝雀先、每节点限槽；金丝雀失败停波并只告警一次；睡着的直接给；闲的先；不倒退；every=0 一字不差 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="个人 pod 的 /version 只给 pod 频道（最多每 6 小时跟一次 stable），新版按波次放：先一台闲的金丝雀，再每个集群节点至多 2 台同时换；${gohalf}"
 }
 
 # mirror-private-unlisted (#4002): an internal repo's in-cluster mirror speaks

@@ -94,6 +94,7 @@ func parseMem(q string) (float64, bool) {
 type podLimits struct {
 	pod      string // the fleet/pod label: u-<nonce>, the machine the hub knows
 	cpu, mem float64
+	node     string // spec.nodeName: the cluster node it runs on
 }
 
 // userPodLimits reads the pods list (labelSelector fleet/role=user).
@@ -105,6 +106,7 @@ func userPodLimits(raw []byte) (map[string]podLimits, error) {
 				Labels map[string]string `json:"labels"`
 			} `json:"metadata"`
 			Spec struct {
+				NodeName   string `json:"nodeName"`
 				Containers []struct {
 					Name      string `json:"name"`
 					Resources struct {
@@ -126,7 +128,7 @@ func userPodLimits(raw []byte) (map[string]podLimits, error) {
 		if it.Metadata.Labels["fleet/role"] != "user" || !jobOwnerRE.MatchString(pod) || it.Status.Phase != "Running" {
 			continue
 		}
-		pl := podLimits{pod: pod}
+		pl := podLimits{pod: pod, node: it.Spec.NodeName}
 		for _, c := range it.Spec.Containers {
 			if c.Name != clusterPodContainer {
 				continue
@@ -325,7 +327,7 @@ func (a *Agent) readClusterReadings(ctx context.Context) (control.ClusterReading
 		if !ok {
 			continue // no metrics yet: the pod's login probes for itself
 		}
-		out = append(out, control.PodReading{Pod: l.pod, Reading: podReading(l, u, now)})
+		out = append(out, control.PodReading{Pod: l.pod, Reading: podReading(l, u, now), Node: l.node})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Pod < out[j].Pod })
 	if len(out) > control.MaxClusterReadings {

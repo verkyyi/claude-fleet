@@ -1,0 +1,438 @@
+package api
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/release"
+)
+
+// The pod channel (BREAK-IT pod-every-stable-at-once): people's pods are
+// handed a release that follows stable at most every fleet.pod_channel_every
+// hours, and switch onto it in waves — one canary, then
+// fleet.pod_switch_slots per cluster node.
+
+const shaD = "dddddddddddddddddddddddddddddddddddddddd"
+
+type chanRig struct {
+	h     *harness
+	rs    *ReleaseStore
+	pods  []string
+	acts  map[string]podActivity
+	notes *[]string
+	mu    sync.Mutex
+	rts   map[string]string
+	nodes map[string]string
+}
+
+// putRelease makes sha #seq a release the store has (manifest + signature).
+func putRelease(t *testing.T, rs *ReleaseStore, sha string, seq int64) {
+	t.Helper()
+	id := "b2-" + sha[:12]
+	must(t, os.MkdirAll(filepath.Join(rs.Dir, sha, id), 0o755))
+	must(t, os.WriteFile(filepath.Join(rs.Dir, sha, releaseCurrent), []byte(id+"\n"), 0o644))
+	mb, _ := json.Marshal(release.Manifest{Seq: seq})
+	must(t, os.WriteFile(filepath.Join(rs.Dir, sha, id, release.ManifestName), mb, 0o644))
+	must(t, os.WriteFile(filepath.Join(rs.Dir, sha, id, release.SigName), []byte("AAAA\n"), 0o644))
+}
+
+// newChanRig: n live pods, all quiet and on shaA; releases A #1, B #2, C #3;
+// stable A long ago.
+func newChanRig(t *testing.T, n int) *chanRig {
+	t.Helper()
+	h, _, pods, acts, notes := sleepRig(t, n)
+	rs := &ReleaseStore{Dir: t.TempDir()}
+	h.srv.Releases = rs
+	putRelease(t, rs, shaA, 1)
+	putRelease(t, rs, shaB, 2)
+	putRelease(t, rs, shaC, 3)
+	setStable(t, rs, shaA, 1)
+	old := time.Now().Add(-time.Hour)
+	must(t, os.Chtimes(filepath.Join(rs.Dir, releaseStable), old, old))
+	// in the order the waves take equal pods: the sidecar's spread, soonest first
+	sort.SliceStable(pods, func(i, j int) bool { return podSpreadShare(pods[i]) < podSpreadShare(pods[j]) })
+	r := &chanRig{h: h, rs: rs, pods: pods, acts: acts, notes: notes, rts: map[string]string{}, nodes: map[string]string{}}
+	for _, p := range pods {
+		r.rts[p] = shaA
+	}
+	h.srv.podRollRuntimes = func(now time.Time) map[string]podRuntime {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		out := map[string]podRuntime{}
+		for k, v := range r.rts {
+			if v != "" {
+				out[k] = podRuntime{SHA: v, At: now}
+			}
+		}
+		return out
+	}
+	return r
+}
+
+func (r *chanRig) on(pod, sha string) {
+	r.mu.Lock()
+	r.rts[pod] = sha
+	r.mu.Unlock()
+}
+
+// quiet marks every pod heard and idle at now (busy ones keep working).
+func (r *chanRig) heard(now time.Time, working ...string) {
+	for _, p := range r.pods {
+		r.acts[p] = quietAt(now)
+	}
+	for _, p := range working {
+		r.acts[p] = podActivity{Online: true, At: now, Working: ip(1), Idle: ip(0), Viewers: ip(0)}
+	}
+}
+
+func (r *chanRig) node(t *testing.T, pod, node string) {
+	t.Helper()
+	r.nodes[pod] = node
+}
+
+func (r *chanRig) tick(now time.Time, working ...string) []string {
+	// fleet-ops reads each pod's node every 15 s
+	for pod, node := range r.nodes {
+		_ = r.h.srv.Store.PutClusterReading(store.ClusterReading{Pod: pod, Cluster: testCluster, Body: "{}", TS: now.Unix(), Node: node}, now)
+	}
+	r.heard(now, working...)
+	return r.h.srv.PodChannelTick(now)
+}
+
+func (r *chanRig) rec(t *testing.T) podChannelRec {
+	t.Helper()
+	s, err := r.h.srv.Store.FleetSettings()
+	must(t, err)
+	rec, _ := parsePodChannel(s[podChannelStateKey])
+	return rec
+}
+
+// answer is what /version hands machine as stable ("" = as before: the gate).
+func (r *chanRig) answer(machine string) string {
+	sha, ok := r.h.srv.followerStable(machine)
+	if !ok {
+		return r.h.srv.releaseGate(time.Now()).forMachine(machine).SHA
+	}
+	return sha
+}
+
+func TestPodChannelOffAddsNothing(t *testing.T) {
+	// no pods at all, the channel on by default: nobody's answer changes
+	r := newChanRig(t, 0)
+	if got := r.h.srv.PodChannelTick(time.Now()); got != nil {
+		t.Fatalf("no pods: admitted %v", got)
+	}
+	if sha, ok := r.h.srv.followerStable("mac-d"); ok || sha != "" {
+		t.Fatalf("a Mac with no pods: followerStable = %q %v, want as before", sha, ok)
+	}
+
+	// pods, every = 0 (auto): no record, every pod handed stable at once
+	r = newChanRig(t, 3)
+	setHubSetting(t, r.h.srv, PodChannelEveryKey, "0")
+	now := time.Now()
+	r.tick(now)
+	if rec := r.rec(t); rec.SHA != "" {
+		t.Fatalf("off: a record was written: %+v", rec)
+	}
+	setStable(t, r.rs, shaB, 2)
+	r.tick(now.Add(time.Minute))
+	for _, p := range r.pods {
+		if sha, ok := r.h.srv.followerStable(p); ok || sha != "" {
+			t.Fatalf("off: pod %s answered by the channel (%q)", p, sha)
+		}
+		if got := r.answer(p); got != shaB {
+			t.Fatalf("off: pod %s handed %.7s, want stable %.7s at once", p, got, shaB)
+		}
+	}
+	// turned off with a record standing: the record goes
+	setHubSetting(t, r.h.srv, PodChannelEveryKey, "")
+	r.tick(now.Add(2 * time.Minute))
+	if r.rec(t).SHA == "" {
+		t.Fatal("on: no record")
+	}
+	setHubSetting(t, r.h.srv, PodChannelEveryKey, "0")
+	r.tick(now.Add(3 * time.Minute))
+	if rec := r.rec(t); rec.SHA != "" {
+		t.Fatalf("turned off: the record stayed: %+v", rec)
+	}
+}
+
+func TestPodChannelNonPodSeesStable(t *testing.T) {
+	r := newChanRig(t, 2)
+	now := time.Now()
+	r.tick(now) // opens at A
+	setStable(t, r.rs, shaB, 2)
+	r.tick(now.Add(time.Minute))
+	for _, m := range []string{"mac-d", "fleet-door", "aws-k3s", ""} {
+		if sha, ok := r.h.srv.followerStable(m); ok || sha != "" {
+			t.Fatalf("%q: followerStable = %q %v, want as before", m, sha, ok)
+		}
+		if got := r.answer(m); got != shaB {
+			t.Fatalf("%q handed %.7s, want the global stable %.7s", m, got, shaB)
+		}
+	}
+	for _, p := range r.pods {
+		if got := r.answer(p); got != shaA {
+			t.Fatalf("pod %s handed %.7s, want the channel's %.7s", p, got, shaA)
+		}
+	}
+	// a pod with no reading yet (new) is handed the global stable, never older
+	r.on(r.pods[0], "")
+	r.tick(now.Add(2 * time.Minute))
+	if got := r.answer(r.pods[0]); got != shaB {
+		t.Fatalf("a pod never heard is handed %.7s, want stable %.7s", got, shaB)
+	}
+}
+
+func TestPodChannelMovesOnlyEvery(t *testing.T) {
+	r := newChanRig(t, 2)
+	now := time.Now()
+	r.tick(now)
+	if rec := r.rec(t); rec.SHA != shaA {
+		t.Fatalf("opened at %.7s, want %.7s", rec.SHA, shaA)
+	}
+	setStable(t, r.rs, shaB, 2)
+	r.tick(now.Add(5*time.Hour + 59*time.Minute))
+	if rec := r.rec(t); rec.SHA != shaA {
+		t.Fatalf("moved to %.7s before 6 h", rec.SHA)
+	}
+	setStable(t, r.rs, shaC, 3)
+	r.tick(now.Add(6 * time.Hour))
+	rec := r.rec(t)
+	if rec.SHA != shaC || rec.Prev != shaA || rec.State != waveCanary {
+		t.Fatalf("after 6 h: %+v, want C from A, canary", rec)
+	}
+	// and not again for 6 h
+	setStable(t, r.rs, shaD, 4)
+	putRelease(t, r.rs, shaD, 4)
+	r.tick(now.Add(7 * time.Hour))
+	if rec := r.rec(t); rec.SHA != shaC {
+		t.Fatalf("moved again after 1 h: %.7s", rec.SHA)
+	}
+}
+
+func TestPodChannelHoldAndPin(t *testing.T) {
+	r := newChanRig(t, 2)
+	now := time.Now()
+	r.tick(now)
+	setHubSetting(t, r.h.srv, PodChannelKey, "hold")
+	setStable(t, r.rs, shaB, 2)
+	r.tick(now.Add(7 * time.Hour))
+	if rec := r.rec(t); rec.SHA != shaA {
+		t.Fatalf("hold: moved to %.7s", rec.SHA)
+	}
+	// a pin moves it at once, whatever every says
+	if v, why := checkPodChannel(r.h.srv, shaC); v != shaC || why != "" {
+		t.Fatalf("pin C refused: %q %q", v, why)
+	}
+	setHubSetting(t, r.h.srv, PodChannelKey, shaC)
+	r.tick(now.Add(7*time.Hour + time.Minute))
+	if rec := r.rec(t); rec.SHA != shaC || rec.Prev != shaA {
+		t.Fatalf("pin: %+v, want C from A", rec)
+	}
+	// a sha this hub has no release of is refused by the setting, ignored by the tick
+	const unknown = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+	if _, why := checkPodChannel(r.h.srv, unknown); why == "" {
+		t.Fatal("pin to an unknown release accepted")
+	}
+	if _, why := checkPodChannel(r.h.srv, "now"); why == "" {
+		t.Fatal("a bad word accepted")
+	}
+	setHubSetting(t, r.h.srv, PodChannelKey, unknown)
+	r.tick(now.Add(8 * time.Hour))
+	if rec := r.rec(t); rec.SHA != shaC {
+		t.Fatalf("pinned to an unknown release: %.7s", rec.SHA)
+	}
+}
+
+// open at A, stable B, a move 6 h on.
+func (r *chanRig) moveToB(t *testing.T, now time.Time, working ...string) time.Time {
+	t.Helper()
+	r.tick(now, working...)
+	setStable(t, r.rs, shaB, 2)
+	at := now.Add(6 * time.Hour)
+	r.tick(at, working...)
+	return at
+}
+
+func (r *chanRig) handed(t *testing.T, want map[string]string) {
+	t.Helper()
+	for p, w := range want {
+		if got := r.answer(p); got != w {
+			t.Errorf("pod %s handed %.7s, want %.7s", p, got, w)
+		}
+	}
+}
+
+func TestPodChannelCanaryThenWavesPerNode(t *testing.T) {
+	r := newChanRig(t, 7)
+	p := r.pods
+	// n1: p0..p3 · n2: p4, p5 · p6 placed nowhere
+	for i, n := range []string{"n1", "n1", "n1", "n1", "n2", "n2"} {
+		r.node(t, p[i], n)
+	}
+	now := r.moveToB(t, time.Now())
+	rec := r.rec(t)
+	if rec.Canary != p[0] {
+		t.Fatalf("canary %q, want %s (idle, placed, first)", rec.Canary, p[0])
+	}
+	r.handed(t, map[string]string{p[0]: shaB, p[1]: shaA, p[4]: shaA, p[6]: shaA})
+	// the canary has not switched: nobody else
+	if got := r.tick(now.Add(time.Minute)); len(got) != 0 {
+		t.Fatalf("admitted %v before the canary was on B", got)
+	}
+	// the canary on B and heard: 2 per node
+	r.on(p[0], shaB)
+	got := r.tick(now.Add(2 * time.Minute))
+	if strings.Join(got, ",") != strings.Join([]string{p[1], p[2], p[4], p[5]}, ",") {
+		t.Fatalf("first wave %v, want %v", got, []string{p[1], p[2], p[4], p[5]})
+	}
+	r.handed(t, map[string]string{p[1]: shaB, p[2]: shaB, p[3]: shaA, p[4]: shaB, p[6]: shaA})
+	// nothing frees: nothing more
+	if got := r.tick(now.Add(3 * time.Minute)); len(got) != 0 {
+		t.Fatalf("admitted %v with every slot busy", got)
+	}
+	// p1 on B frees n1's slot: p3; the unplaced p6 still last
+	r.on(p[1], shaB)
+	if got := r.tick(now.Add(4 * time.Minute)); strings.Join(got, ",") != p[3] {
+		t.Fatalf("second wave %v, want [%s] (the unplaced %s after every placed one)", got, p[3], p[6])
+	}
+	if got := r.tick(now.Add(4*time.Minute + 15*time.Second)); strings.Join(got, ",") != p[6] {
+		t.Fatalf("third wave %v, want [%s]", got, p[6])
+	}
+	r.tick(now.Add(4*time.Minute + 30*time.Second))
+	if rec := r.rec(t); rec.State != waveDone {
+		t.Fatalf("every pod admitted, state %q", rec.State)
+	}
+	v, err := r.h.srv.podChannelView(now.Add(5 * time.Minute))
+	must(t, err)
+	if v.Channel.SHA != shaB || v.Wave.Canary != p[0] || v.Wave.CanaryState != "on-target" || v.Wave.Switched != 2 || v.Wave.Admitted != 7 {
+		t.Fatalf("view %+v", v)
+	}
+}
+
+func TestPodChannelSlotFreesAfterWait(t *testing.T) {
+	r := newChanRig(t, 4)
+	setHubSetting(t, r.h.srv, PodSwitchSlotsKey, "1")
+	for _, pod := range r.pods {
+		r.node(t, pod, "n1")
+	}
+	now := r.moveToB(t, time.Now())
+	r.on(r.pods[0], shaB)
+	if got := r.tick(now.Add(time.Minute)); len(got) != 1 || got[0] != r.pods[1] {
+		t.Fatalf("one slot: admitted %v", got)
+	}
+	if got := r.tick(now.Add(10 * time.Minute)); len(got) != 0 {
+		t.Fatalf("slot still held: admitted %v", got)
+	}
+	if got := r.tick(now.Add(17 * time.Minute)); len(got) != 1 || got[0] != r.pods[2] {
+		t.Fatalf("after 15 min the slot frees: admitted %v", got)
+	}
+	r.handed(t, map[string]string{r.pods[1]: shaB}) // still admitted
+}
+
+func TestPodChannelCanaryFailStops(t *testing.T) {
+	r := newChanRig(t, 3)
+	now := r.moveToB(t, time.Now())
+	canary := r.rec(t).Canary
+	r.tick(now.Add(16 * time.Minute))
+	rec := r.rec(t)
+	if rec.State != waveStopped {
+		t.Fatalf("canary not on B after 16 min: state %q", rec.State)
+	}
+	r.tick(now.Add(20 * time.Minute))
+	r.tick(now.Add(40 * time.Minute))
+	n := 0
+	for _, m := range *r.notes {
+		if strings.Contains(m, "金丝雀 "+canary) {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("operator told %d times, want once: %v", n, *r.notes)
+	}
+	for _, p := range r.pods {
+		if p != canary {
+			r.handed(t, map[string]string{p: shaA})
+		}
+	}
+}
+
+func TestPodChannelAsleepGetsTargetDirectly(t *testing.T) {
+	r := newChanRig(t, 3)
+	for _, pod := range r.pods {
+		r.node(t, pod, "n1")
+	}
+	if ok, err := r.h.srv.Store.SetPodAsleep(r.pods[2], time.Now()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	r.moveToB(t, time.Now())
+	rec := r.rec(t)
+	if rec.Canary == r.pods[2] || !rec.Direct[r.pods[2]] {
+		t.Fatalf("asleep pod: %+v", rec)
+	}
+	// handed B while the canary still switches; it takes no slot
+	r.handed(t, map[string]string{r.pods[2]: shaB, r.pods[1]: shaA})
+}
+
+func TestPodChannelIdleBeforeWorking(t *testing.T) {
+	r := newChanRig(t, 3)
+	setHubSetting(t, r.h.srv, PodSwitchSlotsKey, "1")
+	for _, pod := range r.pods {
+		r.node(t, pod, "n1")
+	}
+	p := r.pods
+	// p0 has work running: never the canary
+	now := r.moveToB(t, time.Now(), p[0])
+	if c := r.rec(t).Canary; c != p[1] {
+		t.Fatalf("canary %s, want the idle %s", c, p[1])
+	}
+	r.on(p[1], shaB)
+	if got := r.tick(now.Add(time.Minute), p[0]); len(got) != 1 || got[0] != p[2] {
+		t.Fatalf("idle before working: admitted %v, want [%s]", got, p[2])
+	}
+	r.on(p[2], shaB)
+	if got := r.tick(now.Add(2*time.Minute), p[0]); len(got) != 1 || got[0] != p[0] {
+		t.Fatalf("the working pod last: admitted %v", got)
+	}
+
+	// only busy pods: no canary at all
+	r2 := newChanRig(t, 2)
+	r2.moveToB(t, time.Now(), r2.pods...)
+	if rec := r2.rec(t); rec.Canary != "" || len(rec.Admitted) != 0 {
+		t.Fatalf("a busy pod was made the canary: %+v", rec)
+	}
+}
+
+func TestPodChannelNeverBackwards(t *testing.T) {
+	r := newChanRig(t, 2)
+	r.on(r.pods[1], shaC) // a newer image's seed
+	now := r.moveToB(t, time.Now())
+	rec := r.rec(t)
+	if !rec.Ahead[r.pods[1]] {
+		t.Fatalf("pod on C not ahead of B: %+v", rec)
+	}
+	r.on(r.pods[0], shaB)
+	r.tick(now.Add(time.Minute))
+	if _, ok := r.rec(t).Admitted[r.pods[1]]; ok {
+		t.Fatal("a pod ahead of the channel was admitted")
+	}
+	r.handed(t, map[string]string{r.pods[1]: shaC})
+}
+
+// podSpreadShare is bin/fleet-pod-update.py's spread_delay at its default
+// (python3: int.from_bytes(sha256(name)[:4], "big") % 900).
+func TestPodSpreadShareMatchesSidecar(t *testing.T) {
+	for name, want := range map[string]int{"u-test1234": 673, "u-abcd": 728} {
+		if got := podSpreadShare(name); got != want {
+			t.Fatalf("podSpreadShare(%s) = %d, want %d (the sidecar's)", name, got, want)
+		}
+	}
+}

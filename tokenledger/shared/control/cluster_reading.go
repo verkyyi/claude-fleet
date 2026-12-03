@@ -60,6 +60,10 @@ func (r MachineReading) Valid() bool {
 type PodReading struct {
 	Pod     string         `json:"pod"`
 	Reading MachineReading `json:"reading"`
+	// Node is the cluster node the pod runs on (its spec.nodeName): the hub's
+	// pod channel lets only so many pods of one node switch release at once.
+	// An older fleet-ops sends none.
+	Node string `json:"node,omitempty"`
 }
 
 // ClusterReadings is TypeClusterReadings' payload.

@@ -257,6 +257,8 @@ var routeAccess = map[string]string{
 	"/v1/fleet/connect": accessUser, "/v1/fleet/cert": accessUser,
 	// a person wakes their own pod (claude-fleet#5794); the sleep view is an admin's
 	UserPodsWakePath: accessUser, UserPodsSleepPath: accessAdmin,
+	// the pod channel and its waves: the operator's
+	PodChannelPath: accessAdmin,
 	"/fleet/login": accessUser,
 	// 我的 (claude-fleet#3926): a page of the new console only, each person their own
 	mePagePath: accessUser,

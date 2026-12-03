@@ -71,7 +71,7 @@ func TestClusterReadingsArePerPod(t *testing.T) {
 		case "/api/v1/namespaces/fleet-workers/pods":
 			w.Write([]byte(`{"items":[
  {"metadata":{"name":"u-busy1-5f-x","labels":{"fleet/role":"user","fleet/pod":"u-busy1"}},"status":{"phase":"Running"},
-  "spec":{"containers":[{"name":"fleet","resources":{"limits":{"cpu":"4","memory":"8Gi"}}},
+  "spec":{"nodeName":"ip-10-0-1-5","containers":[{"name":"fleet","resources":{"limits":{"cpu":"4","memory":"8Gi"}}},
                         {"name":"sshd","resources":{"limits":{"cpu":"1","memory":"1Gi"}}}]}},
  {"metadata":{"name":"u-free1-5f-y","labels":{"fleet/role":"user","fleet/pod":"u-free1"}},"status":{"phase":"Running"},
   "spec":{"containers":[{"name":"fleet","resources":{}}]}},
@@ -105,6 +105,10 @@ func TestClusterReadingsArePerPod(t *testing.T) {
 	}
 	if len(got) != 2 || got[0].Pod != "u-busy1" || got[1].Pod != "u-free1" {
 		t.Fatalf("pods = %+v; want u-busy1, u-free1 (no metrics yet / not running: none)", got)
+	}
+	// the node each runs on, for the hub's pod channel (none said: "")
+	if got[0].Node != "ip-10-0-1-5" || got[1].Node != "" {
+		t.Fatalf("nodes = %q %q; want ip-10-0-1-5 and none", got[0].Node, got[1].Node)
 	}
 	busy, free := got[0].Reading, got[1].Reading
 	// 7782 Mi of 8 Gi: 5 % free → warn (2); 3.2 of 4 cores

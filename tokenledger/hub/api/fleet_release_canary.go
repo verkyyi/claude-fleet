@@ -164,6 +164,12 @@ func (s *Server) releaseGate(now time.Time) gateView {
 // followerStable is the stable sha a follower request is handed: /version
 // and /v1/fleet/release/stable. machine is its ?machine= ("" = not said).
 func (s *Server) followerStable(machine string) (string, bool) {
+	// a person's pod is handed the pod channel's release (fleet_pod_channel.go)
+	if machine != "" && isUserPodName(machine) {
+		if sha, ok := s.podChannelFor(machine, time.Now()); ok {
+			return sha, true
+		}
+	}
 	v := s.releaseGate(time.Now())
 	if !v.holding {
 		return "", false
@@ -189,6 +195,12 @@ func (s *Server) ReleasesInUse(now time.Time) []string {
 	}
 	if s.Store == nil {
 		return out
+	}
+	// the pod channel's release and the one before it: pods are handed them
+	if settings, err := s.Store.FleetSettings(); err == nil {
+		if rec, ok := parsePodChannel(settings[podChannelStateKey]); ok {
+			out = append(out, rec.SHA, rec.Prev)
+		}
 	}
 	snap, err := s.Nodes(now)
 	if err != nil {

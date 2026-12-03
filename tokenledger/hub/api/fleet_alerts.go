@@ -190,6 +190,9 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 	// person pods asleep while nobody works there, and back (claude-fleet#5794):
 	// its own goroutine — each ticket waits on the cluster's ops link
 	go s.PodSleepTick(now)
+	// person pods onto a new release slowly and in waves (fleet_pod_channel.go):
+	// its own goroutine — it reads the roster
+	go s.PodChannelTick(now)
 	if err := s.Store.PruneFleetAlerts(now.Add(-fleetAlertKeep)); err != nil {
 		log.Printf("fleet alerts: prune: %v", err)
 	}
