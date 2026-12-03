@@ -17,11 +17,19 @@ func TestScheduleOverridesParse(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if got := o.For("gh:1"); got != (ScheduleLimits{20, 72, 60, 3}) {
+	if got := o.For("gh:1"); got != (ScheduleLimits{20, 72, 60, 3, 0, 0}) {
 		t.Fatalf("override: %+v", got)
 	}
-	if got := o.For("p:x"); got != (ScheduleLimits{12, 24, 30, 1}) {
+	if got := o.For("p:x"); got != (ScheduleLimits{12, 24, 30, 1, 0, 0}) {
 		t.Fatalf("partial override keeps the rest: %+v", got)
+	}
+	// Issue #5800: the run ceiling and the idle window, four hours and twenty
+	// minutes unless the operator names an owner's.
+	if d := DefaultScheduleLimits; d.RunCeiling() != 240 || d.RunIdle() != 20 {
+		t.Fatalf("run defaults: %d %d", d.RunCeiling(), d.RunIdle())
+	}
+	if o, e := ParseScheduleOverrides(`{"gh:9":{"run_minutes":480,"idle_minutes":45}}`); e != nil || o.For("gh:9").RunCeiling() != 480 || o.For("gh:9").RunIdle() != 45 || o.For("gh:9").Tasks != 10 {
+		t.Fatalf("run override: %+v %v", o, e)
 	}
 	if got := o.For("gh:2"); got != DefaultScheduleLimits {
 		t.Fatalf("other owner: %+v", got)
@@ -38,6 +46,7 @@ func TestScheduleOverridesParse(t *testing.T) {
 		`{"gh:1":{"daily_starts":501}}`, `{"gh:1":{"task":20}}`, `{"gh:1":{"tasks":"20"}}`,
 		`{"":{"tasks":20}}`, `{" gh:1":{"tasks":20}}`, `{"gh:1":{"tasks":20},"gh:2":{"tasks":0}}`,
 		`{"gh:1":{"concurrent":0}}`, `{"gh:1":{"concurrent":9}}`,
+		`{"gh:1":{"run_minutes":30}}`, `{"gh:1":{"run_minutes":721}}`, `{"gh:1":{"idle_minutes":0}}`, `{"gh:1":{"idle_minutes":121}}`,
 	} {
 		if o, e := ParseScheduleOverrides(bad); e == nil {
 			t.Fatalf("%s accepted: %+v", bad, o)

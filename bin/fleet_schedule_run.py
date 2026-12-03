@@ -164,6 +164,59 @@ def busy(session,wid):
     p=subprocess.run(['bash','-c','. "$1/fleet-lib.sh"; fleet_window_bg_busy "$2" "$3" "" 1','_',str(BIN),session,wid],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
     return p.returncode!=1  # missing evidence holds the admission
 
+# How long an admitted run may go on (issue #5800). The hub's admission answers
+# them per owner (run_limits); an older hub says nothing and these hold: every
+# run has its first hour, then goes on only while its transcript keeps growing —
+# IDLE without growth ends it — and never past CEILING.
+BASE_MIN,CEILING_MIN,IDLE_MIN=60,240,20
+# A spawn this machine refuses for capacity (dash-raw-session exit 2 with the
+# admission's words) waits for a slot instead of failing an attempt: the daemon
+# runs this again in a minute (exit 75), for at most QUEUE_MIN.
+QUEUE_MIN=int(os.environ.get('FLEET_SCHEDULE_QUEUE_MIN') or 30)
+CAPACITY_RE=re.compile(r'at capacity|暂停开新|已满')
+
+def run_limits(answer):
+    """(base, ceiling, idle) in seconds from the admission's run_limits."""
+    lim=answer.get('run_limits') if isinstance(answer,dict) else None
+    lim=lim if isinstance(lim,dict) else {}
+    def m(k,d):
+        try:v=int(lim.get(k,d))
+        except (TypeError,ValueError):v=d
+        return max(1,v)*60
+    base=m('base_minutes',BASE_MIN)
+    return base,max(base,m('run_minutes',CEILING_MIN)),m('idle_minutes',IDLE_MIN)
+
+def progress_sig(path):
+    """What moves while the agent works: its transcript (Claude's jsonl, Codex's
+    rollout) and Claude's subagent transcripts beside it. '' = nothing readable."""
+    if not path:return ''
+    parts=[]
+    try:
+        st=os.stat(path);parts.append('%d:%d'%(st.st_size,st.st_mtime_ns))
+    except OSError:pass
+    side=Path(path[:-6] if path.endswith('.jsonl') else path+'.d')/'subagents'
+    try:
+        for e in os.scandir(side):
+            try:st=e.stat();parts.append('%s:%d:%d'%(e.name,st.st_size,st.st_mtime_ns))
+            except OSError:pass
+    except OSError:pass
+    return '|'.join(sorted(parts))
+
+def limit_reached(now,opened,last_progress,base,ceiling,idle):
+    """None while the run may go on; else the words naming the limit that ends it.
+    The first hour is every run's; past it a run goes on while it made progress
+    within the idle window, up to the ceiling."""
+    ran=now-opened
+    if ran<base:return None
+    if ran>=ceiling:return 'run ceiling reached: still working after %d min'%(ceiling//60)
+    if now-last_progress>=idle:
+        return 'idle limit reached: no progress for %d min (ran %d min)'%(int(now-last_progress)//60,int(ran)//60)
+    return None
+
+def refusal_words(err):
+    lines=[l.strip() for l in (err or '').splitlines() if l.strip()]
+    return re.sub(r'^dash-raw-session: ','',lines[-1])[:300] if lines else ''
+
 def run():
     doc=json.loads(os.environ['FLEET_MANAGED_SCHEDULE'])
     slot=os.environ['FLEET_MANAGED_SLOT'];attempt=int(os.environ['FLEET_TASK_ATTEMPT'])
@@ -187,7 +240,8 @@ def run():
             session=fleets[0].parent.name
         spawn=Path.home()/'.claude/fleet/bin/dash-raw-session.sh'
         if not spawn.is_file() or not os.access(spawn,os.X_OK):raise ValueError('personal runtime is still being prepared')
-        ans=http('admit',{'id':doc['id'],'revision':doc['revision'],'slot':slot,'attempt':attempt,'manual':manual})['run']
+        adm=http('admit',{'id':doc['id'],'revision':doc['revision'],'slot':slot,'attempt':attempt,'manual':manual})
+        ans=adm['run'];base,ceiling,idle=run_limits(adm)
         if ans['state']!='running':return 0 if ans['state']=='succeeded' else 13
         name='schedule-'+key
         wid=attempt_window(session,name,rec)
@@ -207,12 +261,24 @@ def run():
                 wid=receipt[0] if receipt else attempt_window(session,name,rec)
                 if len(receipt)>3:rec['fid']=receipt[3]
                 if p.returncode and not wid:
-                    rec['result']={'run_id':ans['id'],'state':'failed','summary':'','error':'session start refused','session_id':''}
+                    words=refusal_words(p.stderr)
+                    if p.returncode==2 and CAPACITY_RE.search(words):
+                        # Full here: nothing opened (no window holds the attempt's
+                        # identity), so the launch may be tried again — queued, not failed.
+                        queued=rec.get('queued_since') or time.time()
+                        if time.time()-queued<QUEUE_MIN*60:
+                            rec.update(launch_intent=False,queued_since=queued,queued_why=words);atomic(local,rec)
+                            print('schedule: queued %d min — %s'%(int(time.time()-queued)//60,words),file=sys.stderr)
+                            return 75
+                        why='start queue limit reached: no free session slot for %d min — %s'%(QUEUE_MIN,words)
+                    else:
+                        why='session start refused'+(' — '+words if words else '')
+                    rec['result']={'run_id':ans['id'],'state':'failed','summary':'','error':why[:2000],'session_id':''}
                     atomic(local,rec);http('finish',rec['result']);return 11
             except subprocess.TimeoutExpired:
                 wid=attempt_window(session,name,rec)
             if wid:
-                rec.update(spawned=True,wid=wid)
+                rec.update(spawned=True,wid=wid,opened=time.time())
                 rec['fid']=rec.get('fid') or tmux(session,'display-message','-p','-t',wid,'#{@fleet_id}')
             atomic(local,rec)
         if wid:
@@ -220,7 +286,11 @@ def run():
             tmux(session,'set-option','-w','-t',wid,'@schedule_key',name)
             tmux(session,'set-option','-w','-t',wid,'@schedule_run_id',ans['id'])
         started=rec.get('started',ans['started']);last=rec.get('native',{});summary='';why=''
-        while time.time()-started<3600:
+        # The run's clock starts when its session opened — a queued start does not
+        # eat its hour; a record from before #5800 has only the admission's time.
+        opened=rec.get('opened') or started
+        prog=rec.get('progress') or {}
+        while True:
             if not wid:wid=attempt_window(session,name,rec)
             current=native(session,wid) if wid else {}
             if current:
@@ -229,12 +299,16 @@ def run():
             if summary and (not current or current.get('state') in ('done','idle','exited')):
                 done=os.environ.get('FLEET_TASK_DONE_FILE')
                 if (not done or Path(done).exists()) and (not current or not busy(session,wid)):break
-            if not current and time.time()-started>120:
+            if not current and time.time()-opened>120:
                 why='session start or completion could not be confirmed';break
             if current.get('state') in ('needs','blocked','ask'):
                 why='task needs your input';break
+            now=time.time();sig=progress_sig(last.get('path',''))
+            if sig!=prog.get('sig') or not prog.get('at'):
+                prog={'sig':sig,'at':now};rec['progress']=prog;atomic(local,rec)
+            why=limit_reached(now,opened,prog['at'],base,ceiling,idle) or ''
+            if why:break
             time.sleep(5)
-        else:why='task exceeded its one-hour limit'
         if why:
             summary=''
             fid=last.get('fid') or rec.get('fid')

@@ -326,4 +326,115 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(calls,['admit','finish','finish'])
                 over.assert_called_once()  # a replayed upload does not write the result twice
 
+class RunLengthTests(unittest.TestCase):
+    """Issue #5800: a run goes on past its first hour while it makes progress, up
+    to the owner's ceiling; a start refused for capacity waits for a slot."""
+    def setUp(self):self.run=module('fleet_schedule_run')
+
+    def test_limits_from_the_admission(self):
+        r=self.run
+        self.assertEqual(r.run_limits({'run':{}}),(3600,14400,1200))  # an older hub: the defaults
+        self.assertEqual(r.run_limits({'run_limits':{'base_minutes':60,'run_minutes':480,'idle_minutes':45}}),(3600,28800,2700))
+        self.assertEqual(r.run_limits({'run_limits':{'run_minutes':30}}),(3600,3600,1200))  # never under the first hour
+        self.assertEqual(r.run_limits({'run_limits':{'run_minutes':'x'}}),(3600,14400,1200))
+
+    def test_which_limit_ends_a_run(self):
+        r=self.run;b,c,i=3600,14400,1200
+        self.assertIsNone(r.limit_reached(3000,0,0,b,c,i))           # first hour: always
+        self.assertIsNone(r.limit_reached(5000,0,4500,b,c,i))        # past it, progressing
+        self.assertIsNone(r.limit_reached(14000,0,13990,b,c,i))
+        self.assertRegex(r.limit_reached(3600,0,1000,b,c,i),r'^idle limit reached: no progress for 43 min \(ran 60 min\)$')
+        self.assertRegex(r.limit_reached(14400,0,14399,b,c,i),r'^run ceiling reached: still working after 240 min$')
+
+    def test_progress_is_the_transcript_and_its_subagents(self):
+        r=self.run
+        with tempfile.TemporaryDirectory() as d:
+            t=pathlib.Path(d)/'sid.jsonl'
+            self.assertEqual(r.progress_sig(str(t)),'')
+            t.write_text('a\n');one=r.progress_sig(str(t))
+            self.assertEqual(one,r.progress_sig(str(t)))
+            t.write_text('a\nb\n');two=r.progress_sig(str(t))
+            self.assertNotEqual(one,two)
+            sub=pathlib.Path(d)/'sid'/'subagents';sub.mkdir(parents=True)
+            (sub/'agent-1.jsonl').write_text('x')
+            self.assertNotEqual(two,r.progress_sig(str(t)))  # a subagent working is progress
+            self.assertEqual(r.progress_sig(''),'')
+
+    def start(self,d,stderr,rc=2,queue_min=None,rec=None):
+        import json,os,time,subprocess,hashlib
+        from unittest.mock import patch,Mock
+        run=self.run
+        home=pathlib.Path(d)
+        script=home/'.claude/fleet/bin/dash-raw-session.sh'
+        script.parent.mkdir(parents=True,exist_ok=True);script.touch();script.chmod(0o700)
+        env={'FLEET_CONF_DIR':d,'FLEET_TASK_FLEET':'test','FLEET_MANAGED_SCHEDULE':json.dumps({'id':'schedule-q','revision':1}),
+             'FLEET_MANAGED_SLOT':'manual-q','FLEET_TASK_ATTEMPT':'1','FLEET_TASK_PROMPT':'p'}
+        key=hashlib.sha256(b'schedule-q:manual-q:1').hexdigest()[:24]
+        local=home/'schedule-runs'/(key+'.json')
+        if rec is not None:
+            local.parent.mkdir(parents=True,exist_ok=True);local.write_text(json.dumps(rec))
+        finished=[]
+        def http(path,body):
+            if path=='finish':finished.append(body)
+            return {'run':{'id':'one','state':'running','started':time.time()}}
+        spawn=Mock(return_value=subprocess.CompletedProcess([],rc,'',stderr))
+        if queue_min is not None:patch.object(run,'QUEUE_MIN',queue_min).start()
+        with patch.dict(os.environ,env),patch.object(run.Path,'home',return_value=home),patch.object(run,'http',side_effect=http),\
+             patch.object(run,'attempt_window',return_value=''),patch.object(run.subprocess,'run',spawn),patch.object(run,'tmux',return_value=''):
+            code=run.run()
+        patch.stopall()
+        return code,finished,json.loads(local.read_text()),spawn
+
+    def test_capacity_waits_for_a_slot_then_says_so(self):
+        full='dash-raw-session: machine at capacity — 全机会话已满: 8/8 Claude sessions across all logins (x) — raise FLEET_MACHINE_MAX_SESSIONS or close one first\n'
+        with tempfile.TemporaryDirectory() as d:
+            code,fin,rec,_=self.start(d,full)
+            self.assertEqual(code,75)        # the daemon tries again in a minute
+            self.assertEqual(fin,[])         # no failed attempt, no retry burned
+            self.assertFalse(rec['launch_intent']);self.assertIn('queued_since',rec)
+            code,fin,rec2,spawn=self.start(d,full)
+            self.assertEqual((code,fin,spawn.call_count),(75,[],1))  # tried again, still queued
+            self.assertEqual(rec2['queued_since'],rec['queued_since'])
+            code,fin,_,_=self.start(d,full,queue_min=0)  # the bounded wait is over
+            self.assertEqual(code,11)
+            self.assertRegex(fin[0]['error'],r'^start queue limit reached: no free session slot for 0 min — machine at capacity')
+
+    def test_other_refusal_fails_with_its_reason(self):
+        with tempfile.TemporaryDirectory() as d:
+            code,fin,_,_=self.start(d,'dash-raw-session: no target tmux session\n',rc=1)
+            self.assertEqual(code,11)
+            self.assertEqual(fin[0]['error'],'session start refused — no target tmux session')
+
+    def test_a_progressing_run_passes_its_first_hour_then_idle_ends_it(self):
+        import json,os,subprocess
+        from unittest.mock import patch,Mock
+        run=self.run
+        with tempfile.TemporaryDirectory() as d:
+            home=pathlib.Path(d)
+            script=home/'.claude/fleet/bin/dash-raw-session.sh'
+            script.parent.mkdir(parents=True);script.touch();script.chmod(0o700)
+            tr=home/'t.jsonl';tr.write_text('')
+            clock=[1000.0];grows=[13]  # 13 × 10 min of growth: 130 min, then nothing
+            def sleep(_):
+                clock[0]+=600
+                if grows[0]>0:grows[0]-=1;tr.write_text(tr.read_text()+'x\n')
+            env={'FLEET_CONF_DIR':d,'FLEET_TASK_FLEET':'test','FLEET_MANAGED_SCHEDULE':json.dumps({'id':'schedule-l','revision':1}),
+                 'FLEET_MANAGED_SLOT':'manual-l','FLEET_TASK_ATTEMPT':'1','FLEET_TASK_PROMPT':'p'}
+            fin=[]
+            def http(path,body):
+                if path=='finish':fin.append(body)
+                return {'run':{'id':'one','state':'running','started':1000.0},'run_limits':{'base_minutes':60,'run_minutes':240,'idle_minutes':20}}
+            proc=Mock(return_value=subprocess.CompletedProcess([],0,'@1\tname\t\tfid\n',''))
+            with patch.dict(os.environ,env),patch.object(run.Path,'home',return_value=home),patch.object(run,'http',side_effect=http),\
+                 patch.object(run,'attempt_window',return_value=''),patch.object(run.subprocess,'run',proc),patch.object(run,'tmux',return_value=''),\
+                 patch.object(run,'native',return_value={'fid':'fid','sid':'sid','state':'working','path':str(tr)}),\
+                 patch.object(run.time,'time',side_effect=lambda:clock[0]),patch.object(run.time,'sleep',side_effect=sleep):
+                self.assertEqual(run.run(),13)
+            self.assertEqual(fin[0]['error'],'idle limit reached: no progress for 20 min (ran 150 min)')
+            self.assertTrue(any('fleet-worker-stop.sh' in str(c.args[0][0]) for c in proc.call_args_list))  # this attempt stopped
+
+    def test_daemon_lets_a_managed_run_pass_its_first_hour(self):
+        sup=module('fleet-node-supervisor')
+        self.assertGreaterEqual(sup.SCHEDULE_RUN_GUARD,12*3600)
+
 if __name__ == '__main__': unittest.main()

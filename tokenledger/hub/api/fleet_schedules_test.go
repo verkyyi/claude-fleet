@@ -425,3 +425,45 @@ func TestScheduleBindsTheLoginsLinkNotTheMachines(t *testing.T) {
 		t.Fatalf("schedule stays on %q; want it moved to the login's link", got.Endpoint)
 	}
 }
+
+// Issue #5800: the owner's notice says which limit ended a run, in plain words.
+func TestScheduleNoticeSaysWhichLimitEnded(t *testing.T) {
+	for _, c := range []struct{ err, want string }{
+		{"run ceiling reached: still working after 240 min", "运行到上限 240 分钟时仍在工作"},
+		{"idle limit reached: no progress for 20 min (ran 85 min)", "连续 20 分钟没有进展"},
+		{"start queue limit reached: no free session slot for 30 min — 本机会话已满 (8/8)", "排队 30 分钟仍没有空出会话位置，没能开始：本机会话已满 (8/8)"},
+		{"session start refused — raw: no target tmux session", "会话没能开始：raw: no target tmux session"},
+		{"task exceeded its one-hour limit", "运行超过一小时"},
+		{"something new", "something new"},
+	} {
+		if got := scheduleErrorWords(c.err, false); !strings.Contains(got, c.want) {
+			t.Errorf("%q → %q, want %q", c.err, got, c.want)
+		}
+		if got := scheduleErrorWords(c.err, true); got != c.err {
+			t.Errorf("English keeps the words: %q → %q", c.err, got)
+		}
+	}
+	h := newFleetHarness(t)
+	now := time.Now()
+	fixture := store.Schedule{Endpoint: "node", Spec: schedule.Spec{ID: "schedule-limit", Revision: 1, Name: "Long", Prompt: "p", Delivery: schedule.Delivery{WeChat: true}, At: "07:00", Timezone: "Asia/Shanghai", Enabled: true}}
+	row, e := h.srv.Store.SaveSchedule("alice", "create", "create", fixture, 0, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_ = h.srv.Store.ScheduleSynced(row, "synced", "", "{}")
+	run, e := h.srv.Store.AdmitSchedule("alice", "node", row.Spec.ID, "slot", 1, 1, false, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	run, e = h.srv.Store.FinishSchedule("alice", "node", run.ID, "failed", "", "idle limit reached: no progress for 20 min (ran 85 min)", "fid", now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	msg, ok, e := h.srv.noticeMsg(store.Notice{Owner: "alice", Kind: "schedule_result", Refs: []string{run.ID}})
+	if e != nil || !ok {
+		t.Fatal(e)
+	}
+	if all := msg.Text + msg.Body + msg.Subject; !strings.Contains(all, "连续 20 分钟没有进展") || !strings.Contains(all, "运行失败") {
+		t.Fatalf("notice: %+v", msg)
+	}
+}

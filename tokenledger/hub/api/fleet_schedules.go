@@ -191,7 +191,8 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 		unread, _ := s.Store.ScheduleUnread(owner)
 		lim := s.scheduleLimitsFor(owner)
 		resp := map[string]any{"schedules": out, "unread": unread, "used": used,
-			"limits": map[string]int{"tasks": lim.Tasks, "daily_slots": lim.DailySlots, "daily_starts": lim.DailyStarts, "concurrent": lim.MaxRunning()}}
+			"limits": map[string]int{"tasks": lim.Tasks, "daily_slots": lim.DailySlots, "daily_starts": lim.DailyStarts, "concurrent": lim.MaxRunning(),
+				"run_minutes": lim.RunCeiling(), "idle_minutes": lim.RunIdle()}}
 		if ep != nil {
 			resp["others"] = others
 		}
@@ -602,7 +603,7 @@ func (s *Server) scheduleRunRequest(w http.ResponseWriter, r *http.Request, owne
 		// that this very run occupies, or by a later pause/edit.
 		rid := fmt.Sprintf("%s-%s-%d", in.ID, in.Slot, in.Attempt)
 		if previous, err := s.Store.ScheduleRun(owner, rid); err == nil && previous.Endpoint == ep.ID {
-			writeJSON(w, 200, map[string]any{"run": previous})
+			writeJSON(w, 200, map[string]any{"run": previous, "run_limits": scheduleRunLimits(s.scheduleLimitsFor(owner))})
 			return
 		}
 		if !in.Manual && !schedule.DueSlot(row.Spec, in.Slot, time.Now()) {
@@ -642,7 +643,19 @@ func (s *Server) scheduleRunRequest(w http.ResponseWriter, r *http.Request, owne
 		scheduleError(w, e)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"run": run})
+	out := map[string]any{"run": run}
+	if strings.HasSuffix(r.URL.Path, "/admit") {
+		out["run_limits"] = scheduleRunLimits(s.scheduleLimitsFor(owner))
+	}
+	writeJSON(w, 200, out)
+}
+
+// scheduleRunLimits is what the node's runner holds an admitted run to (issue
+// #5800): its first hour always, then on while its transcript keeps growing
+// (idle_minutes without growth ends it) up to run_minutes. A node that reads no
+// run_limits (an older hub) keeps its own defaults, the same numbers.
+func scheduleRunLimits(lim store.ScheduleLimits) map[string]int {
+	return map[string]int{"base_minutes": store.ScheduleBaseRunMinutes, "run_minutes": lim.RunCeiling(), "idle_minutes": lim.RunIdle()}
 }
 func (s *Server) scheduleNotify(run store.ScheduleRun) {
 	row, e := s.Store.Schedule(run.Owner, run.ScheduleID)
