@@ -424,6 +424,26 @@ class Receiver(unittest.TestCase):
             book.clear(); row['upload_target'] = 'replacement'
             with self.assertRaises(ValueError): self.mod.target(self.up, h)
 
+    def test_identity_ignores_ps_column_padding(self):
+        # macOS `ps -o lstart=` pads its last column; the peer hop strips the
+        # reply, so the identity must not depend on trailing blanks.
+        from unittest.mock import patch
+        wid = '00000000-0000-0000-0000-000000000001/00000000-0000-0000-0000-000000000002'
+        snap = '@19|' + wid.split('/')[1] + '||%19|56414||s||zsh|0'
+        def fake(pad):
+            def run(cmd, data=None, source=None, limit=65536):
+                if cmd[0] == 'ps':
+                    return '  1     0 Mon Nov  9 01:00:00 2026\n56464 56414 Tue Nov 10 05:43:34 2026' + pad + '\n  999  1 Tue Nov 10 05:43:34 2026'
+                return snap
+            return run
+        with patch.object(self.mod, 'run', fake('    ')):
+            padded = self.mod.identity(wid)
+        with patch.object(self.mod, 'run', fake('')):
+            plain = self.mod.identity(wid)
+        self.assertEqual(padded, plain)
+        self.assertEqual(padded, padded.strip())
+        self.assertTrue(padded.endswith('|56464:Tue Nov 10 05:43:34 2026'))
+
     def test_integrity_atomic_commit_and_no_rollback_of_completed_file(self):
         import hashlib, io
         from unittest.mock import patch
