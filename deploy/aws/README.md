@@ -190,15 +190,6 @@ python3 extras/managed-node/render.py --door --image "$MANAGED_NODE_IMAGE" \
 # the hub's settings: fleet.clusters=aws-k3s, fleet.spares=on (the admin page or PUT /v1/fleet/settings)
 ```
 
-After that first apply, fleet-ops follows the template's image by itself
-(claude-fleet#5810): every `bootstrap.sh apply` — the train's «node image · AWS
-template» step runs one — re-renders it on `MANAGED_NODE_IMAGE` with exactly the
-flags above (`apply_ops`; an unchanged render is a no-op, a new image one Recreate).
-It runs the image's own ccquota, so before this it stayed on the image it was first
-applied with and missed every agent change since (on 2026-12-03 #5797's
-`cluster_full`). `OPS_FOLLOW=0` in `deploy.env` leaves it alone; no Secret
-`fleet-ops` = not set up, nothing applied. The door is not moved (a person's step).
-
 **Pods that follow stable in place** (docs/dev/MANAGED-LINUX.md «The runtime moved
 in place: the updater sidecar»): `USER_POD_RUNTIME=sidecar` in `deploy.env`, then
 `bootstrap.sh apply` — the template says `"runtime_owner": "sidecar"`, new pods get
