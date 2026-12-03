@@ -254,6 +254,8 @@ var routeAccess = map[string]string{
 	// One machine (claude-fleet#2796): 404 unless one of their logins is on it.
 	NodeDetailPrefix:    accessUser,
 	"/v1/fleet/connect": accessUser, "/v1/fleet/cert": accessUser,
+	// a person wakes their own pod (claude-fleet#5794); the sleep view is an admin's
+	UserPodsWakePath: accessUser, UserPodsSleepPath: accessAdmin,
 	"/fleet/login": accessUser,
 	// 我的 (claude-fleet#3926): a page of the new console only, each person their own
 	mePagePath: accessUser,

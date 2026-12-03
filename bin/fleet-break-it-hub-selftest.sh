@@ -517,13 +517,28 @@ print(deps["fleet-credproxy"])
     r=$(python3 "$rp" $k --image "$img" --hub https://hub.example.com 2>&1) || { WHY="render.py $k failed"; return 1; }
     case "$r" in *priorityClassName*) WHY="render.py $k names a PriorityClass a cluster without one would refuse"; return 1 ;; esac
   done
-  r=$(python3 "$rp" --image "$img" --hub https://hub.example.com --storage-class local-path --user-pod u-drill1 \
-        --login fleetu7 --uid 10002 --cred-central http://fleet-credproxy.fleet-workers.svc.cluster.local \
-        --priority-class "$out" 2>&1) || { WHY="render.py --user-pod failed: $(printf '%s' "$r" | tail -1)"; return 1; }
-  case "$r" in *priorityClassName*) WHY="a person's pod names a PriorityClass: nothing is ranked above it any more"; return 1 ;; esac
+  local up="--image $img --hub https://hub.example.com --storage-class local-path --user-pod u-drill1 --login fleetu7 --uid 10002 --cred-central http://fleet-credproxy.fleet-workers.svc.cluster.local"
+  # shellcheck disable=SC2086  # the words on purpose
+  python3 "$rp" $up --priority-class "$out" >/dev/null 2>&1 \
+    && { WHY="a person's pod takes the control services' PriorityClass $out: nothing is ranked above it any more"; return 1; }
+  # shellcheck disable=SC2086
+  r=$(python3 "$rp" $up 2>&1) || { WHY="render.py --user-pod failed: $(printf '%s' "$r" | tail -1)"; return 1; }
+  case "$r" in *priorityClassName*) WHY="a person's pod names a PriorityClass unasked"; return 1 ;; esac
+  # a person's own class (claude-fleet#5794) sits below the hub's and evicts nobody
+  python3 - "$ROOT/deploy/k8s/overlays/aws-k3s/priorityclasses.yaml" <<'PY2' || { WHY="fleet-user-keep is not below every control class, or may preempt"; return 1; }
+import re, sys
+docs = open(sys.argv[1]).read().split("\n---")
+v = {}
+for d in docs:
+    m = re.search(r"name: *([\w-]+)", d); n = re.search(r"^value: *(\d+)", d, re.M)
+    if m and n:
+        v[m.group(1)] = (int(n.group(1)), "preemptionPolicy: Never" in d)
+k = v.get("fleet-user-keep")
+sys.exit(0 if k and k[1] and all(k[0] < x[0] for n, x in v.items() if n != "fleet-user-keep") else 1)
+PY2
   [ "$(grep -c -- "--priority-class $out" "$ROOT/deploy/aws/README.md")" -ge 2 ] \
     || { WHY="deploy/aws/README.md's fleet-ops / door commands do not pass --priority-class $out: the next re-render drops it"; return 1; }
-  WHAT="盒子的渲染：入口、凭据代理、provisioner 各带优先级类（入口最高、不是全局默认、可抢占），render.py 的 fleet-ops / 门按参数带上、README 的命令带着；个人 pod 不带（默认 0）"
+  WHAT="盒子的渲染：入口、凭据代理、provisioner 各带优先级类（入口最高、不是全局默认、可抢占），render.py 的 fleet-ops / 门按参数带上、README 的命令带着；个人 pod 不带（默认 0），带控制服务的优先级类直接拒；它自己的 fleet-user-keep 低于所有控制服务、不抢占"
   SECS=$(since "$t0")
 }
 
