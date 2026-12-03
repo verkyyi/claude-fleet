@@ -90,8 +90,22 @@ thread.
   2 minutes as news (a 2 s turn often ends before the caller's first wait reads anything);
   `session_read` reads the turns; `session_say` = the next turn; `session_stop` = cancel;
   `session_answer` has nothing to answer (runner tasks never ask).
-- Schedules (P1b): a due schedule of an opted-in person enqueues a runner task instead of being
-  installed on their pod.
+- Schedules (`task_runner_schedules.go`): a routed person's schedules are bound to the runner
+  (endpoint `machine:task-runner`, machine `task-runner`) instead of their pod — a new one at
+  install, one already on a pod by the leader's next tick (audit `schedule.runner.bind`). The hub
+  is then their clock: each tick (15 s) the leader takes the latest occurrence of the last 30 min
+  that `DueSlot` still admits, checks the person's usage budget, admits it through the same
+  `AdmitScheduleWithin` a node's daemon uses (daily starts, runs at once, the hourly minimum — the
+  person's schedule limits, unchanged) and opens a runner task (idempotency key
+  `schedule:<run id>`; the run's `session_id` is the `rt<n>`). `run-now` does the same at once.
+  The task's turn end finishes the run — `succeeded` with the final answer, else `failed` with
+  why — and `scheduleNotify` queues the same WeChat / LivePage notices; a failed attempt below the
+  third is tried again at once, as the node's runner does. The pod is never woken for it
+  (`podSchedulesDue` wakes only for a pod-bound schedule), and a pod still holding the definition
+  is refused at admit (409 «schedule moved off this login»). Not routed any more (or the runner
+  off) ⇒ the leader hands it back unbound and the install loop puts it on their pod again (audit
+  `schedule.runner.unbind`). A schedule's `repo` is not checked out (the run starts in an empty
+  directory and is told so).
 
 ### Runner (`extras/task-runner/`, Node 22, TypeScript run by Node's type stripping)
 
@@ -138,7 +152,7 @@ thread.
 | 2 | Hub: tables, settings, runner API (`/v1/svc/tasks/*`, scope `tasks:run`), sweep, MCP routing | `fleet.task_runner=off` |
 | 3 | Runner: `extras/task-runner` + Dockerfile + manifests + NetworkPolicy | replicas 0, not in any kustomization the box applies until named |
 | 4 | Scale to zero: provisioner ops + policy + hub scaler | `fleet.task_runner.autoscale=off` |
-| 5 (P1b) | Schedules enqueue runner tasks | same switch |
+| 5 | Schedules enqueue runner tasks | `fleet.task_runner=on` + the person's key |
 
 ## Turning it on for one person
 
