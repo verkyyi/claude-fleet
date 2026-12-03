@@ -30,6 +30,10 @@ path goes through the FLEET_POD_UPDATE_* seams; nothing touches /var or a pod.
   K  skip when current (#5813): after a seed the loop's integrity pass reads no
      file while the stat print holds; a same-size edit with its mtime set back
      (ctime moved) is caught and put back; a due full re-read reads again
+  N  a seed cut short (OOM, reboot) resumes from what it copied
+  O  a switch to a release pinning the same tools: the artifacts the fetch hard-
+     linked from a stamped current are not read again, nor their tool binaries;
+     current's stamp survives the links
   Boot  the `fleet` container's entrypoint never seeds a sidecar-owned runtime,
      waits for its `current` (bounded) and runs it
 """
@@ -66,12 +70,21 @@ OTHER = b"\x22" * 32
 FAKE_CCQUOTA = r"""#!/bin/bash
 [ "$1" = release ] && [ "$2" = fetch ] || { echo "fake ccquota: $*" >&2; exit 2; }
 shift 2
-while [ "$#" -gt 2 ]; do shift; done
+cache=
+while [ "$#" -gt 2 ]; do [ "$1" = --cache ] && cache=$2; shift; done
 sha=$1 dest=$2
 echo "$sha" >> "$FAKE_REL/.fetched"
 [ -d "$FAKE_REL/$sha" ] || { echo "HTTP 404 no release $sha" >&2; exit 1; }
 [ -e "$dest" ] && { echo "$dest already exists" >&2; exit 1; }
 cp -Rp "$FAKE_REL/$sha" "$dest"
+# an artifact the cache already holds is placed as a hard link (ccquota's place)
+if [ -n "$FAKE_LINK" ] && [ -n "$cache" ]; then
+  for a in "$dest"/.release/artifacts/*; do
+    h=$(shasum -a 256 "$a" | cut -d' ' -f1)
+    [ -f "$cache/$h" ] && ln -f "$cache/$h" "$a"
+  done
+fi
+exit 0
 """
 
 
@@ -537,6 +550,57 @@ class Pod(unittest.TestCase):
             self.assertTrue(reads)
         finally:
             pu.sha256_file = real
+
+    # -- N
+    def test_N_seed_resumes(self):
+        self.seed_image(V1, seq=1)
+        src = os.path.join(self.seed, V1)
+        part = os.path.join(self.root, V1 + ".seed-partial")
+        # the last container copied half the seed, then died mid-file
+        pu.mirror(src, part)
+        files = sorted(os.path.join(t, n) for t, _, fs in os.walk(part) for n in fs)
+        for f in files[len(files) // 2:]:
+            os.remove(f)
+        with open(files[-1] + ".tmp", "w") as fh:
+            fh.write("torn")
+        total = sum(os.path.getsize(os.path.join(t, n)) for t, _, fs in os.walk(src) for n in fs)
+        st = self.tick(V1)
+        self.assertEqual(st["result"], "seeded", st)
+        with open(os.path.join(self.state, "update.log")) as fh:
+            log = fh.read()
+        self.assertIn("seed: %s resumed" % V1[:12], log)
+        self.assertFalse(os.path.exists(part))
+        self.assertEqual(self.u().check(), [])
+        self.assertEqual(pu.mirror(src, part), total)
+        self.assertEqual(pu.mirror(src, part), 0, "an unchanged copy was copied again")
+        shutil.rmtree(part)
+
+    # -- O
+    def test_O_linked_artifacts_not_reread(self):
+        os.environ["FAKE_LINK"] = "1"
+        self.seed_image(V1, seq=1)
+        self.tick(V1)
+        make_release(self.rel, V2, seq=2)        # the same tool pins, a new tree
+        reads = []
+        real = pu.sha256_file
+        pu.sha256_file = lambda p: reads.append(p) or real(p)
+        try:
+            st = self.tick(V2)
+        finally:
+            pu.sha256_file = real
+        self.assertEqual((st["phase"], self.cur()), ("switched", V2), st)
+        big = [r for r in reads if "/tools/" in r or ("/.release/artifacts/" in r and "ccquota" not in r)]
+        self.assertEqual(big, [], "a tool the pod already held was read again")
+        self.assertTrue(any(r.endswith("fleet-entry.sh") for r in reads), reads)
+        self.assertEqual(self.u().check(), [])
+        # V2 is stamped (switch); a pass reads nothing
+        reads2 = []
+        pu.sha256_file = lambda p: reads2.append(p) or real(p)
+        try:
+            self.assertTrue(self.u().integrity(quick=True))
+        finally:
+            pu.sha256_file = real
+        self.assertEqual(reads2, [])
 
 
 class Boot(unittest.TestCase):

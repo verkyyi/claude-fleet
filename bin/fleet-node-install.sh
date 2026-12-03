@@ -278,14 +278,36 @@ ok 检查 "$([ -n "$POD" ] && echo "${FLEET_POD_LOGIN}（一个人的 pod，不�
 # ---------------------------------------------------------------- 加入 ----------
 TOKEN="$(envval CCQUOTA_TOKEN)"
 joined=""
-if [ -n "$TOKEN" ] && [ "$(envval CCQUOTA_HUB_URL)" = "$HUB" ] \
-   && [ "$(req GET /v1/node/self "$WORK/self" "" "$TOKEN")" = 200 ]; then
+in_container() {
+  [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = image ] || [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = sidecar ] \
+    || [ "${FLEET_NODE_SERVICE:-}" = foreground ]
+}
+SELF=""
+if [ -n "$TOKEN" ] && [ "$(envval CCQUOTA_HUB_URL)" = "$HUB" ]; then
+  SELF=$(req GET /v1/node/self "$WORK/self" "" "$TOKEN")
+  # A container that already holds its identity waits out a hub that does not
+  # answer (no answer, 5xx, 429) instead of exiting: an exit is a restart, and a
+  # node full of pods restarting at once re-read their runtimes off the disk the
+  # hub was slow on — the 2026-12-03 cold boot fed itself that way (#5813). Only
+  # the hub's own word (401 / 403 / 404) or FLEET_NODE_JOIN_WAIT seconds end it.
+  if in_container; then
+    waited=0 nap=5 cap="${FLEET_NODE_JOIN_WAIT:-900}"
+    while case "$SELF" in 200|401|403|404) false ;; *) true ;; esac && [ "$waited" -lt "$cap" ]; do
+      [ "$waited" = 0 ] && printf '… 加入：入口暂时没有答（%s），等它回来（最多 %s 秒），不重启\n' "${SELF:-000}" "$cap"
+      s=$((nap + RANDOM % nap))
+      sleep "$s"
+      waited=$((waited + s))
+      [ "$nap" -lt 60 ] && nap=$((nap * 2))
+      SELF=$(req GET /v1/node/self "$WORK/self" "" "$TOKEN")
+    done
+  fi
+fi
+if [ "$SELF" = 200 ]; then
   skip 加入 "这台机器已加入 ${HUB}（入口仍认 $ENVF 里的令牌）"
 else
   # a container (image-owned, or a self-updating one on its volume — #3212) is
   # never re-enrolled behind its operator's back
-  if { [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = image ] || [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = sidecar ] \
-       || [ "${FLEET_NODE_SERVICE:-}" = foreground ]; } && [ -n "$TOKEN" ]; then
+  if in_container && [ -n "$TOKEN" ]; then
     fail 加入 "persisted machine identity could not be verified; retry connectivity or repair enrollment explicitly (never re-enroll a pod automatically)"
   fi
   if [ -z "$CODE" ]; then

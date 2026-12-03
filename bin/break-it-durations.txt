@@ -853,6 +853,8 @@
 0.5 pod-runtime-replay-older
 0.5 pod-runtime-tampered
 0.5 pod-cold-boot-rehash
+0.5 pod-update-all-at-once
+6.0 pod-hub-slow-crashloop
 0.5 pod-update-wake-hostile
 0.5 pod-switch-rollback
 0.5 pod-prune-in-use

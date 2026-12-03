@@ -119,7 +119,7 @@
 #                         how far behind stable it is and how to roll it
 #   pod-runtime-unsigned · pod-runtime-replay-older · pod-runtime-tampered ·
 #   pod-update-wake-hostile · pod-switch-rollback · pod-prune-in-use ·
-#   pod-cold-boot-rehash
+#   pod-cold-boot-rehash · pod-update-all-at-once
 #                         bin/fleet-pod-update.py (the updater sidecar of a person's
 #                         pod): each one case of bin/fleet-pod-update-selftest.py
 #   pod-image-stale-sidecar  bin/fleet-node-update.py versions (pod_image_reading) +
@@ -1303,6 +1303,37 @@ drill_pod_runtime_tampered() {
 drill_pod_cold_boot_rehash() {
   CAP=30
   pod_update_case test_K_skip_when_current "重启后、每小时的核对：current 自上次整棵核过没动（每个条目的 size/mtime/ctime/inode 指纹一致）就一个文件都不读；同样大小的改动连 mtime 改回去也被 ctime 抓到、整棵核对并放回；到期的整棵重读照常（#5813）"
+}
+
+drill_pod_update_all_at_once() {
+  CAP=30
+  pod_update_case "test_N_seed_resumes test_O_linked_artifacts_not_reread" "被杀掉的种子拷贝从断处接着拷、不从零开始；同样工具的新版本，取回时硬链接过来的制品和工具不再读一遍（#5813）"
+}
+
+# pod-hub-slow-crashloop (#5813): a pod holding its identity exited when the hub
+# did not answer its /v1/node/self (the box under load after a reboot), so every
+# pod crash-looped and each restart read its runtime off the same saturated
+# disk. Its join step now waits out no answer / 5xx / 429; only the hub's own
+# 401 / 403 / 404, or FLEET_NODE_JOIN_WAIT, ends it.
+drill_pod_hub_slow_crashloop() {
+  CAP=60
+  (
+    TMPDIR="$WORK" FNI_LIB=1 . "$BIN/fleet-node-install-selftest.sh"
+    sandbox
+    res() { printf '%s\n%s\n' "${1:-}" "${2:-}" > "$WORK/fni.res"; exit 0; }
+    run --join "$CODE1"
+    [ "$RC" = 0 ] || res "" "the first join failed"
+    t0=$(now)
+    touch "$HUBD/down"
+    ( sleep 3; rm -f "$HUBD/down" ) &
+    OUT="$(FLEET_NODE_UPDATE_OWNER=sidecar FLEET_NODE_JOIN_WAIT=60 bash "$INST" --hub https://hub.test 2>&1)"; RC=$?
+    wait
+    printf '%s' "$OUT" | grep -q '^跳过 加入' || res "" "a silent hub still ended the pod's install: $(printf '%s' "$OUT" | grep '^✗' | head -n 1)"
+    [ "$(cat "$HUBD/joins")" = 1 ] || res "" "the pod was re-enrolled"
+    res "$(since "$t0")" ""
+  )
+  { read -r SECS; read -r WHY; } < "$WORK/fni.res"
+  WHAT="已有身份的 pod 连不上入口（不答 / 5xx / 429）就在里面等、退避重试，入口回来接着走，不退出、不重启、不重新加入；入口明说 401/403/404 或等满 FLEET_NODE_JOIN_WAIT 才照旧失败（#5813）"
 }
 
 drill_pod_update_wake_hostile() {
