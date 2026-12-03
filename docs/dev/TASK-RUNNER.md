@@ -38,7 +38,8 @@ thread.
 - Both providers work: on the AWS cluster `fleet-credproxy` already serves Claude **and** Codex to
   people's pods. The rule «in the cluster only Codex; Claude only on the Mac» belongs to
   **service** passes (`/v1/svc/pass`, `svc_pass.go`) and to the mainland (ACK) cluster; the
-  runner never mints a service pass and never runs in ACK.
+  runner never mints a service pass. Its **Codex-only** pool in ACK (below, «Sites») uses the
+  same per-person pass; Claude never runs there.
 - **No on-prem dependency on the request path.** `fleet.svc.logins` (a Mac's service login) is
   the road of *service runs* (`NodeSvcRunner`, Claude for `svc:*` tenants) and is not used here.
   The subscription credentials live in the hub's vault; their refresh happens in the hub (relayed
@@ -204,6 +205,46 @@ Check the first turn end to end: `sessions_list` shows `rt<n>` working → idle;
 The subscription policy reads the pass as machine `task-runner`: `fleet.cred_allow.node.task-runner`
 narrows it when set; unset, only the person's own list and pools apply (like a person's own pod),
 even while other machines have lists.
+
+## Sites — the aws pool and the Codex-only ack pool
+
+Runners live in two pools: **aws** (the AWS k3s cluster — Claude and Codex) and **ack** (the
+Shenzhen ACK cluster — **Codex only**). Each task says where it wants to run; the hub places each
+queued turn in one pool, and a runner takes only its own pool's turns. Code:
+`tokenledger/hub/api/task_runner_sites.go`, `store/runner_sites.go`.
+
+- **The task's word.** `session_new` items and `schedule_create` / `schedule_update` take an
+  optional `site`: `auto` (default; a call without it is unchanged) · `cn` · `global`. `cn` is for
+  Codex only: `agent claude` with `site cn` is `INVALID_ARGUMENT`. A schedule stores `cn` /
+  `global` in its spec (`auto` is stored as nothing). On a person's pod the word is not used (an
+  item with `cn` says so in its `note`).
+- **Placement** (at `session_new`, at each `session_say` turn, at each scheduled run):
+  Claude → aws, always. Codex `global` → aws. Codex `cn` → ack. Codex `auto` → ack if an ack
+  runner able to run Codex claimed within `fleet.task_runner.ack_live_minutes` (default 5), else
+  aws. With `fleet.task_runner.sites=aws` (the default) everything is aws, and a `cn` task says
+  so in its note. `session_new` answers each item's `site` (`cn` / `global`).
+- **Fallback.** The leader's sweep moves a queued ack turn to aws when no ack runner has claimed
+  within `fleet.task_runner.cn_wait_seconds` (default 60) since it was placed — or at once when
+  the ack pool is switched off — and adds a `note` event to the task («no mainland runner
+  answered within 60 s; this turn runs in the global cluster instead»), audit
+  `task.runner.site.fallback`. A live ack runner that is only busy keeps its queue.
+- **The runner's word.** A claim carries `site` (`aws` | `ack`, from the runner's
+  `TASK_RUNNER_SITE`) and `agents` (`TASK_RUNNER_AGENTS`). An old claim with neither is aws, both
+  agents. The hub records each runner's last claim in `runner_sites` (owner, site, agents, seen).
+- **The hard rule, in the hub.** Claude never runs inside ACK, whatever a runner or a manifest
+  says:
+  - a runner is ack when it says `ack` **or** its service principal is listed in
+    `fleet.task_runner.ack_runners` (give the ACK runner its own token, `svc:tokenman-runner-ack`,
+    and list it: a leaked ACK token that claims to be aws is still ack);
+  - an ack runner's agents are cut to Codex whatever it says;
+  - a Claude row is never placed on ack: refused at the argument, at the store's insert and
+    follow-up (`ErrRunnerClaudeInACK`), at `PlaceRunnerTask`, and the claim's own `UPDATE` moves a
+    row for an ack claim only `WHERE agent = 'codex' AND placed = 'ack'`;
+  - a non-Codex turn an ack claim ever returned is re-queued, never handed out (audit `refused`).
+  - Tests: `TestTaskRunnerClaudeNeverReachesACK`, `TestTaskRunnerCNFallsBackToAWS`,
+    `TestTaskRunnerSiteAutoAndValidation`; BREAK-IT `task-runner-claude-in-ack`.
+- **Scaling.** The aws scaler counts only aws-placed turns; the ack Deployment's replicas are the
+  operator's.
 
 ## Not in P1
 

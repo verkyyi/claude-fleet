@@ -1054,6 +1054,8 @@ const sessionNewMax = 8
 // sessionNewItem is one session_new item, checked.
 type sessionNewItem struct {
 	Text, Agent, Model, Repo, Machine string
+	// Site is where it asked to run: auto · cn · global (the task runner reads it; a pod is global)
+	Site string
 }
 
 // sessionNewItems reads and checks session_new's items (the pod's road and the
@@ -1069,8 +1071,8 @@ func (s *Server) sessionNewItems(args map[string]any) ([]sessionNewItem, error) 
 		if !ok {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d] is an object", i))
 		}
-		if err := checkFields(m, []string{"text"}, "agent", "model", "repo", "machine"); err != nil {
-			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d]: text is required; agent, model, repo, machine optional", i))
+		if err := checkFields(m, []string{"text"}, "agent", "model", "repo", "machine", "site"); err != nil {
+			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d]: text is required; agent, model, repo, machine, site optional", i))
 		}
 		it := sessionNewItem{}
 		it.Text, _ = m["text"].(string)
@@ -1086,6 +1088,11 @@ func (s *Server) sessionNewItems(args map[string]any) ([]sessionNewItem, error) 
 		if it.Agent != "claude" && it.Agent != "codex" {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d].agent is claude or codex", i))
 		}
+		site, err := parseRunnerSite(m["site"], it.Agent)
+		if err != nil {
+			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d].%s", i, err.(*FleetFault).Message))
+		}
+		it.Site = site
 		if v, ok := m["model"]; ok && v != nil {
 			ms, isStr := v.(string)
 			if !isStr {
@@ -1175,6 +1182,9 @@ func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[stri
 			}
 			if it.Machine != "" && it.Machine != "auto" {
 				notes = append(notes, "machine "+it.Machine+" was not used: a session opened here starts on your home machine")
+			}
+			if it.Site == runnerSiteCN {
+				notes = append(notes, "site cn was not used: a session opened here starts on your home machine (site applies to the shared task runner)")
 			}
 			if len(notes) > 0 {
 				res["note"] = strings.Join(notes, "; ")

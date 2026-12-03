@@ -192,6 +192,10 @@
 #                                                   tasks:run, a pass per turn for the task's own person and agent,
 #                                                   revoked at its end; the off switch) + store/runner_tasks.go
 #                                                   (claim under the person's and the global limit); go test
+#   task-runner-claude-in-ack                       tokenledger/hub/api task_runner_sites.go (a runner's pool from its
+#                                                   word OR fleet.task_runner.ack_runners, ack ⇒ codex only, cn
+#                                                   fallback to aws) + store/runner_sites.go / runner_tasks.go (no
+#                                                   Claude row on ack, the claim's UPDATE guard); go test
 #   preview-blocks-cluster-hub                      tokenledger/hub/api preview.go (previewClusterHost: in-cluster
 #                                                   Service names served as the hub with previews on); go test, when a
 #                                                   toolchain is here
@@ -3178,6 +3182,25 @@ drill_status_relay_blind() {
   go_half '^(TestReachCanaryProbeAndRelayComponent|TestReachStatsIngest|TestReachPublicFoldAndSuppression|TestPublicHealthReachShape)$' ./hub/api; case $? in
     1) return 1 ;;
   esac
+  SECS=$(since "$t0")
+}
+
+# ---- task-runner-claude-in-ack: the runner's Codex-only pool in the Shenzhen ACK
+# cluster (docs/dev/TASK-RUNNER.md «Sites»). The break: a Claude turn handed to an
+# ack runner — one that says aws, says it runs claude, or a Claude task asking
+# site cn — or a cn turn left queued forever with no ack runner up.
+drill_task_runner_claude_in_ack() {
+  CAP=120; local t0 tl="$ROOT/tokenledger/hub"; GO_RAN=0
+  t0=$(now)
+  grep -q "agent = 'codex' AND placed = 'ack'" "$tl/store/runner_tasks.go" 2>/dev/null \
+    || { WHY="the claim's UPDATE no longer holds an ack claim to Codex rows (store/runner_tasks.go)"; return 1; }
+  grep -q 'ErrRunnerClaudeInACK' "$tl/store/runner_sites.go" 2>/dev/null \
+    || { WHY="the store no longer refuses a Claude row on ack (store/runner_sites.go)"; return 1; }
+  grep -q 'TaskRunnerAckRunnersKey' "$tl/api/task_runner_sites.go" 2>/dev/null \
+    || { WHY="a runner's pool no longer reads fleet.task_runner.ack_runners (task_runner_sites.go)"; return 1; }
+  c11_go_tests task_runner_sites_test.go TestTaskRunnerClaudeNeverReachesACK TestTaskRunnerCNFallsBackToAWS TestTaskRunnerSiteAutoAndValidation || return 1
+  WHAT='Claude 只放 aws 池：ack 执行器（自称或名单里）只领 codex，store 与领取的 UPDATE 都拒；cn 无人领 60 秒挪 aws 并写事件（Go 测试按名核对在，Go 门跑它们）'
+  [ "$GO_RAN" = 1 ] && WHAT='ack 执行器自称 aws / 自称能跑 claude / 列在 ack_runners 都领不到 Claude；claude+cn 被拒；store 不收 ack 上的 Claude；cn 等 60 秒后挪 aws、事件写明；auto 只在 ack 执行器活着时去 ack（go test 三条）'
   SECS=$(since "$t0")
 }
 

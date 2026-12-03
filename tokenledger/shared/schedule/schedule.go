@@ -47,6 +47,9 @@ type Spec struct {
 	Delivery Delivery `json:"delivery"`
 	Repo     string   `json:"repo,omitempty"`
 	Entry    string   `json:"entry,omitempty"`
+	// Site is where a run on the hub's task runner goes: "" (auto) · cn
+	// (mainland runners, Codex only) · global. A pod runs it where it is.
+	Site string `json:"site,omitempty"`
 }
 
 var ID = regexp.MustCompile(`^schedule-[a-z0-9-]{1,38}$`)
@@ -108,6 +111,15 @@ func Validate(s Spec) (int, error) {
 	}
 	if s.Model != "" && (!Models[s.Model] || s.Agent == "codex") {
 		return 0, errors.New("model must be opus, sonnet or haiku for a claude schedule (empty uses the machine's default)")
+	}
+	switch s.Site {
+	case "", "global":
+	case "cn":
+		if s.Agent != "codex" {
+			return 0, errors.New("site cn runs Codex only (Claude never runs in the mainland cluster); use agent codex")
+		}
+	default:
+		return 0, errors.New("site must be auto, cn or global")
 	}
 	if !ID.MatchString(s.ID) || s.Revision < 1 {
 		return 0, errors.New("invalid id or revision")

@@ -107,6 +107,7 @@ func sessionToolSpecs() []toolSpec {
 						"model":   modelProp,
 						"repo":    map[string]any{"type": "string", "description": "Not used yet (see above)."},
 						"machine": map[string]any{"type": "string", "description": "auto (default); another is not used yet."},
+						"site":    siteProp,
 					}}},
 				"idempotency_key": idemProp}, "items", "idempotency_key"),
 		},
@@ -177,6 +178,7 @@ func sessionToolSpecs() []toolSpec {
 				"at":              map[string]any{"type": "string", "description": "HH:MM, once a day (instead of cron)."},
 				"timezone":        map[string]any{"type": "string", "description": "IANA name, default Asia/Shanghai."},
 				"delivery":        scheduleDeliveryProp,
+				"site":            siteProp,
 				"idempotency_key": idemProp}, "name", "prompt", "idempotency_key"),
 		},
 		{
@@ -197,6 +199,7 @@ func sessionToolSpecs() []toolSpec {
 				"at":              map[string]any{"type": "string"},
 				"timezone":        map[string]any{"type": "string"},
 				"delivery":        scheduleDeliveryProp,
+				"site":            siteProp,
 				"idempotency_key": idemProp}, "id", "revision", "action", "idempotency_key"),
 		},
 		{
@@ -224,3 +227,10 @@ var modelProp = map[string]any{"type": "string",
 
 var scheduleDeliveryProp = map[string]any{"type": "object", "description": "Where each run's result goes. Default on create: {wechat: true}.",
 	"properties": map[string]any{"wechat": map[string]any{"type": "boolean"}, "livepage": map[string]any{"type": "boolean"}}}
+
+// siteProp is where a task runs on the shared task runner: auto (default:
+// Codex on the mainland runners when one is up, else global; Claude always
+// global) · cn (the mainland runners; Codex only — falls back to global
+// after a short wait when none answers, and says so) · global.
+var siteProp = map[string]any{"type": "string", "enum": []string{"auto", "cn", "global"},
+	"description": "Where it runs on the shared task runner: auto (default) · cn (mainland, Codex only; falls back to global after a short wait if no mainland runner answers, said in the task) · global. Claude always runs global."}

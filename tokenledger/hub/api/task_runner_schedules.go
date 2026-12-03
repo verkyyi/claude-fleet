@@ -182,10 +182,18 @@ func (s *Server) runnerScheduleTask(row store.Schedule, run store.ScheduleRun, n
 	if row.Spec.Repo != "" {
 		prompt += "\n\n(Note: this scheduled task runs in a fresh, empty directory; the repository " + row.Spec.Repo + " is not checked out here.)"
 	}
+	site := row.Spec.Site
+	if site == "" || (site == runnerSiteCN && agent != "codex") {
+		site = runnerSiteAuto // (Validate refuses cn for Claude; the rule holds here too)
+	}
+	placed, siteNote := s.runnerPlace(agent, site, now)
 	t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: row.Owner, Agent: agent, Model: row.Spec.Model,
-		Title: title, IdemKey: taskRunnerScheduleIdem + run.ID, Prompt: prompt}, now)
+		Title: title, IdemKey: taskRunnerScheduleIdem + run.ID, Prompt: prompt, Site: site, Placed: placed}, now)
 	if err != nil {
 		return run, err
+	}
+	if created && siteNote != "" {
+		_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: 1, Role: "system", Kind: "note", Text: siteNote}}, now)
 	}
 	if run.SessionID != t.Ref() {
 		_ = s.Store.SetScheduleRunSession(row.Owner, run.ID, t.Ref())

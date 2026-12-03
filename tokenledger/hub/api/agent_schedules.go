@@ -18,7 +18,7 @@ import (
 // person's machine are that road's; nothing is re-implemented here.
 
 // scheduleFields are the definition's fields an agent may set.
-var scheduleFields = []string{"name", "prompt", "agent", "model", "cron", "at", "timezone", "delivery"}
+var scheduleFields = []string{"name", "prompt", "agent", "model", "cron", "at", "timezone", "delivery", "site"}
 
 // scheduleCall runs the console's schedule road inside the hub for owner.
 func (s *Server) scheduleCall(r *http.Request, owner, method string, q url.Values, body any) (map[string]any, error) {
@@ -102,6 +102,9 @@ func scheduleBody(args map[string]any, req *scheduleRequest) error {
 		return err
 	}
 	if req.Timezone, err = str("timezone"); err != nil {
+		return err
+	}
+	if req.Site, err = str("site"); err != nil {
 		return err
 	}
 	if v, ok := args["delivery"]; ok {

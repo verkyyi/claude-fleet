@@ -35,6 +35,7 @@ type scheduleRequest struct {
 	Timezone *string            `json:"timezone,omitempty"`
 	Delivery *schedule.Delivery `json:"delivery,omitempty"`
 	Repo     *string            `json:"repo,omitempty"`
+	Site     *string            `json:"site,omitempty"`
 }
 
 func scheduleHash(parts ...string) string {
@@ -300,6 +301,13 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 	}
 	if in.Model != nil {
 		row.Spec.Model = strings.ToLower(strings.TrimSpace(*in.Model))
+	}
+	if in.Site != nil {
+		// auto is the default and is stored as nothing (a spec without a site reads auto)
+		row.Spec.Site = strings.ToLower(strings.TrimSpace(*in.Site))
+		if row.Spec.Site == runnerSiteAuto {
+			row.Spec.Site = ""
+		}
 	}
 	// A model each run starts on (opus · sonnet · haiku): the hub's
 	// fleet.mcp_models allowlist, held whenever the model or the agent changes;
