@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 )
 
 // What the hub's own scheduler needs for schedules that run on the shared task
@@ -81,4 +82,42 @@ func (r ScheduleRun) SessionTitle() string {
 	}
 	_ = json.Unmarshal(r.Delivery, &snapshot)
 	return snapshot.Title
+}
+
+// SetScheduleEngine writes engine into owner's schedule id at revision — the
+// light engine's backfill (docs/dev/TASK-RUNNER.md «Engines»): the spec's
+// revision stays (nothing the person wrote changed), an edit in between wins
+// (sql.ErrNoRows), and a spec that already carries an engine is left alone.
+func (s *Store) SetScheduleEngine(owner, id string, revision int64, engine string) error {
+	tx, e := s.write.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	var raw string
+	if e := tx.QueryRow(`SELECT spec FROM fleet_schedules WHERE owner=? AND id=? AND revision=? AND deleted=0`, owner, id, revision).Scan(&raw); e != nil {
+		return e
+	}
+	var spec map[string]any
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber() // every other value byte-for-byte what it was
+	if e := dec.Decode(&spec); e != nil {
+		return e
+	}
+	if v, _ := spec["engine"].(string); v != "" {
+		return nil
+	}
+	spec["engine"] = engine
+	b, e := json.Marshal(spec)
+	if e != nil {
+		return e
+	}
+	res, e := tx.Exec(`UPDATE fleet_schedules SET spec=? WHERE owner=? AND id=? AND revision=?`, string(b), owner, id, revision)
+	if e != nil {
+		return e
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
 }

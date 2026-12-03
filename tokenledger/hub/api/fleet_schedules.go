@@ -36,6 +36,8 @@ type scheduleRequest struct {
 	Delivery *schedule.Delivery `json:"delivery,omitempty"`
 	Repo     *string            `json:"repo,omitempty"`
 	Site     *string            `json:"site,omitempty"`
+	// Engine is the task runner's engine: auto (the rule on the prompt) · light · full
+	Engine *string `json:"engine,omitempty"`
 }
 
 func scheduleHash(parts ...string) string {
@@ -342,6 +344,17 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 	}
 	if in.Repo != nil {
 		row.Spec.Repo = *in.Repo
+	}
+	if in.Engine != nil {
+		eng, f := parseRunnerEngine(*in.Engine)
+		if f != nil {
+			httpError(w, 400, f.(*FleetFault).Message)
+			return
+		}
+		row.Spec.Engine, row.Spec.EngineSet = eng, eng != ""
+	}
+	if in.Action == "create" || in.Action == "update" {
+		row.Spec.Engine = scheduleEngine(row.Spec)
 	}
 	switch in.Action {
 	case "create", "update":

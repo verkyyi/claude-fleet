@@ -10,6 +10,9 @@
 //   TASK_RUNNER_REQUIRE_SANDBOX  1 (default): a Claude turn whose shell sandbox cannot start fails instead of running unsandboxed
 //   TASK_RUNNER_SITE             aws (default) · ack (the Shenzhen ACK cluster: Codex only — src/site.ts)
 //   TASK_RUNNER_AGENTS           claude,codex (default); an ack runner keeps codex alone
+//   TASK_RUNNER_ENGINES          full,light (default) · full — light = in-process SDK runs, no shell (src/light.ts)
+//   TASK_RUNNER_LIGHT_CONCURRENCY light turns at once, beside the full ones (default 16)
+//   TASK_RUNNER_LIGHT_CODEX_MODEL a light Codex turn's model when the task names none (default TASK_RUNNER_CODEX_MODEL, else gpt-6-sol)
 //
 // The token is never put in any child's environment: each agent gets PATH,
 // HOME, its proxy's address and the turn's own pass, nothing else.
@@ -17,6 +20,7 @@ import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { hostname } from "node:os";
 import { claudeAgent, codexAgent } from "./agents.ts";
+import { claudeLight, codexLight, createFetchCache, type LightAgent } from "./light.ts";
 import type { Agent } from "./engine.ts";
 import { httpHub } from "./hub.ts";
 import { siteConfig } from "./site.ts";
@@ -63,15 +67,29 @@ const agents: Record<string, Agent> = {};
 if (where.agents.includes("claude")) agents.claude = claudeAgent(agentsCfg);
 if (where.agents.includes("codex")) agents.codex = codexAgent(agentsCfg);
 
+// the light engine: the same agents, in-process (an ack runner: Codex alone, as above)
+const engines = env("TASK_RUNNER_ENGINES", "full,light").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+if (engines.some((e) => e !== "full" && e !== "light") || !engines.includes("full")) {
+  console.error(`task-runner: TASK_RUNNER_ENGINES is full or full,light, not ${JSON.stringify(engines.join(","))}; not starting`);
+  process.exit(2);
+}
+const lightOn = engines.includes("light");
+const lightCfg = { credproxy, codexModel: env("TASK_RUNNER_LIGHT_CODEX_MODEL") || agentsCfg.codexModel, cache: createFetchCache(),
+  ...(agentsCfg.claudePath ? { claudePath: agentsCfg.claudePath } : {}) };
+const lightAgents: Record<string, LightAgent> = {};
+if (lightOn && agents.claude) lightAgents.claude = claudeLight(lightCfg);
+if (lightOn && agents.codex) lightAgents.codex = codexLight(lightCfg);
+
 const worker = createWorker({
-  hub: httpHub(hubURL, token, runner, fetch, { site: where.site, agents: where.agents }),
+  hub: httpHub(hubURL, token, runner, fetch, { site: where.site, agents: where.agents, ...(lightOn ? { engines } : {}) }),
   engine: { workRoot: env("TASK_RUNNER_WORKDIR", "/tmp/tasks"), agents },
   concurrency: Math.max(1, Math.min(8, Number(env("TASK_RUNNER_CONCURRENCY", "3")) || 3)),
+  ...(lightOn ? { light: { agents: lightAgents, concurrency: Math.max(1, Math.min(24, Number(env("TASK_RUNNER_LIGHT_CONCURRENCY", "16")) || 16)) } } : {}),
 });
 
 process.on("SIGTERM", () => {
   console.log("task-runner: SIGTERM — no new claims; running turns get 60 s");
   void worker.stop(60_000).then(() => process.exit(0));
 });
-console.log(`task-runner: ${runner} (site ${where.site}: ${where.agents.join(",")}) claiming from ${hubURL} (models via ${credproxy})`);
+console.log(`task-runner: ${runner} (site ${where.site}: ${where.agents.join(",")} · engines ${lightOn ? "full,light" : "full"}) claiming from ${hubURL} (models via ${credproxy})`);
 await worker.loop();

@@ -93,6 +93,9 @@ func (s *Server) taskRunnerSchedules(now time.Time) {
 		log.Printf("task runner: schedules: %v", err)
 		return
 	}
+	if on {
+		s.runnerSchedulesEngineBackfill(rows, now)
+	}
 	for _, row := range rows {
 		if !on || !s.taskRunnerFor(row.Owner) {
 			// back to their pod: the install loop binds and installs it there
@@ -171,6 +174,9 @@ func (s *Server) runnerScheduleStart(row store.Schedule, slot string, attempt in
 // session.
 func (s *Server) runnerScheduleTask(row store.Schedule, run store.ScheduleRun, now time.Time) (store.ScheduleRun, error) {
 	agent := row.Spec.Agent
+	if agent == "" && row.Spec.Model == "" && s.runnerEngineFor(row.Owner) == store.RunnerEngineLight {
+		agent = "codex" // none named, the light engine on: Codex, so it may run in either cluster
+	}
 	if agent != "codex" {
 		agent = "claude"
 	}
@@ -187,13 +193,16 @@ func (s *Server) runnerScheduleTask(row store.Schedule, run store.ScheduleRun, n
 		site = runnerSiteAuto // (Validate refuses cn for Claude; the rule holds here too)
 	}
 	placed, siteNote := s.runnerPlace(agent, site, now)
+	engine, engineNote := s.runnerEngine(row.Owner, agent, scheduleEngine(row.Spec), prompt, placed, now)
 	t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: row.Owner, Agent: agent, Model: row.Spec.Model,
-		Title: title, IdemKey: taskRunnerScheduleIdem + run.ID, Prompt: prompt, Site: site, Placed: placed}, now)
+		Title: title, IdemKey: taskRunnerScheduleIdem + run.ID, Prompt: prompt, Site: site, Placed: placed, Engine: engine}, now)
 	if err != nil {
 		return run, err
 	}
-	if created && siteNote != "" {
-		_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: 1, Role: "system", Kind: "note", Text: siteNote}}, now)
+	for _, n := range []string{siteNote, engineNote} {
+		if created && n != "" {
+			_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: 1, Role: "system", Kind: "note", Text: n}}, now)
+		}
 	}
 	if run.SessionID != t.Ref() {
 		_ = s.Store.SetScheduleRunSession(row.Owner, run.ID, t.Ref())

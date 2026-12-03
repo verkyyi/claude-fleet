@@ -854,7 +854,8 @@ func argsDigest(v any) string {
 }
 
 func (s *Server) sessionSayTool(r *http.Request, p fleetPrincipal, args map[string]any) (any, error) {
-	if err := checkFields(args, []string{"id", "text", "idempotency_key"}); err != nil {
+	// engine is the task runner's (session_say's schema carries it); a pod ignores it
+	if err := checkFields(args, []string{"id", "text", "idempotency_key"}, "engine"); err != nil {
 		return nil, err
 	}
 	key, err := idemKey(args)
@@ -1056,6 +1057,11 @@ type sessionNewItem struct {
 	Text, Agent, Model, Repo, Machine string
 	// Site is where it asked to run: auto · cn · global (the task runner reads it; a pod is global)
 	Site string
+	// AgentSaid is whether the item named its agent (unnamed: claude, or codex
+	// on the task runner's light engine — task_runner_engine.go)
+	AgentSaid bool
+	// Engine is the task runner's engine it asked for: "" (the rule decides) · light · full
+	Engine string
 }
 
 // sessionNewItems reads and checks session_new's items (the pod's road and the
@@ -1071,8 +1077,8 @@ func (s *Server) sessionNewItems(args map[string]any) ([]sessionNewItem, error) 
 		if !ok {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d] is an object", i))
 		}
-		if err := checkFields(m, []string{"text"}, "agent", "model", "repo", "machine", "site"); err != nil {
-			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d]: text is required; agent, model, repo, machine, site optional", i))
+		if err := checkFields(m, []string{"text"}, "agent", "model", "repo", "machine", "site", "engine"); err != nil {
+			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d]: text is required; agent, model, repo, machine, site, engine optional", i))
 		}
 		it := sessionNewItem{}
 		it.Text, _ = m["text"].(string)
@@ -1082,8 +1088,12 @@ func (s *Server) sessionNewItems(args map[string]any) ([]sessionNewItem, error) 
 		if strings.TrimSpace(it.Text) == "" || utf8.RuneCountInString(it.Text) > 20000 {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d].text: 1–20000 characters", i))
 		}
+		it.AgentSaid = it.Agent != ""
 		if it.Agent == "" {
 			it.Agent = "claude"
+			if sv, _ := m["site"].(string); strings.EqualFold(strings.TrimSpace(sv), runnerSiteCN) {
+				it.Agent = "codex" // cn runs Codex only: an unnamed agent there is Codex
+			}
 		}
 		if it.Agent != "claude" && it.Agent != "codex" {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d].agent is claude or codex", i))
@@ -1093,6 +1103,9 @@ func (s *Server) sessionNewItems(args map[string]any) ([]sessionNewItem, error) 
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d].%s", i, err.(*FleetFault).Message))
 		}
 		it.Site = site
+		if it.Engine, err = parseRunnerEngine(m["engine"]); err != nil {
+			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d].%s", i, err.(*FleetFault).Message))
+		}
 		if v, ok := m["model"]; ok && v != nil {
 			ms, isStr := v.(string)
 			if !isStr {

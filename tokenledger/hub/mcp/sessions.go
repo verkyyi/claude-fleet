@@ -65,6 +65,7 @@ func sessionToolSpecs() []toolSpec {
 				"Needs worker:message." + sessionWriteCaveat + sessionCaveat,
 			InputSchema: obj(map[string]any{"id": sessionIDProp,
 				"text":            map[string]any{"type": "string", "description": "The line, up to 20000 characters."},
+				"engine":          engineProp,
 				"idempotency_key": idemProp}, "id", "text", "idempotency_key"),
 		},
 		{
@@ -108,6 +109,7 @@ func sessionToolSpecs() []toolSpec {
 						"repo":    map[string]any{"type": "string", "description": "Not used yet (see above)."},
 						"machine": map[string]any{"type": "string", "description": "auto (default); another is not used yet."},
 						"site":    siteProp,
+						"engine":  engineProp,
 					}}},
 				"idempotency_key": idemProp}, "items", "idempotency_key"),
 		},
@@ -179,6 +181,7 @@ func sessionToolSpecs() []toolSpec {
 				"timezone":        map[string]any{"type": "string", "description": "IANA name, default Asia/Shanghai."},
 				"delivery":        scheduleDeliveryProp,
 				"site":            siteProp,
+				"engine":          engineProp,
 				"idempotency_key": idemProp}, "name", "prompt", "idempotency_key"),
 		},
 		{
@@ -200,6 +203,7 @@ func sessionToolSpecs() []toolSpec {
 				"timezone":        map[string]any{"type": "string"},
 				"delivery":        scheduleDeliveryProp,
 				"site":            siteProp,
+				"engine":          engineProp,
 				"idempotency_key": idemProp}, "id", "revision", "action", "idempotency_key"),
 		},
 		{
@@ -232,5 +236,8 @@ var scheduleDeliveryProp = map[string]any{"type": "object", "description": "Wher
 // Codex on the mainland runners when one is up, else global; Claude always
 // global) · cn (the mainland runners; Codex only — falls back to global
 // after a short wait when none answers, and says so) · global.
+var engineProp = map[string]any{"type": "string", "enum": []string{"auto", "light", "full"},
+	"description": "How it runs on the shared task runner: auto (default — read from the words: code, files, repos, data processing need full) · light (web search, fetch and writing only: no shell, no files; it hands itself to full when it finds it needs one) · full (a shell in a sandbox). Ignored where the light engine is off and on a machine session."}
+
 var siteProp = map[string]any{"type": "string", "enum": []string{"auto", "cn", "global"},
 	"description": "Where it runs on the shared task runner: auto (default) · cn (mainland, Codex only; falls back to global after a short wait if no mainland runner answers, said in the task) · global. Claude always runs global."}

@@ -5,7 +5,13 @@
 # agent and an in-memory hub — the child's environment is an allowlist, a turn's
 # directory goes, a follow-up resumes from the archive, an output carrying the
 # pass is dropped, the worker beats, hears a stop and hands in; test/site.test.ts
-# drives src/site.ts (an ack runner is Codex only). Then the ACK runner's files,
+# drives src/site.ts (an ack runner is Codex only); test/light.test.ts drives the
+# light engine — src/light.ts (a light Claude run has no Bash, whatever the prompt
+# says; escalate / final_answer on both agents), src/ssrf.ts + src/fetch.ts
+# (web_fetch refuses private / metadata addresses, a redirect to one, a name that
+# rebinds) and the worker's two slot pools; test/light-sdk.test.ts runs the real
+# Agents SDK against a fake Responses endpoint (skipped with no node_modules,
+# as here). Then the ACK runner's files,
 # read statically: the Dockerfile's codex target (os-setup.sh) carries no Claude,
 # and deploy/k8s/overlays/ack-sz-cn/task-runner runs that image as site ack behind
 # its egress guard.
