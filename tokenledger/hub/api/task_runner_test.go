@@ -244,3 +244,32 @@ func TestTaskRunnerSweep(t *testing.T) {
 		t.Fatalf("after two silences %+v", row)
 	}
 }
+
+func TestTaskRunnerClaimWaits(t *testing.T) {
+	h, tok := runnerRig(t)
+	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on")
+	done := make(chan []any, 1)
+	go func() {
+		st, out := svcDo(t, h, http.MethodPost, TaskRunnerPath+"claim", tok, map[string]any{"runner": "r1", "max": 1, "wait_s": 20})
+		if st != http.StatusOK {
+			done <- nil
+			return
+		}
+		tasks, _ := out["tasks"].([]any)
+		done <- tasks
+	}()
+	time.Sleep(300 * time.Millisecond)
+	start := time.Now()
+	runnerNewTask(t, h, pAlice, "k", "hello")
+	select {
+	case tasks := <-done:
+		if len(tasks) != 1 {
+			t.Fatalf("the held claim answered %v", tasks)
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatalf("the held claim took %v to see a new task", time.Since(start))
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the held claim never woke")
+	}
+}

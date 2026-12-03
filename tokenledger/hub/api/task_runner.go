@@ -27,7 +27,7 @@ import (
 // a service principal holding the scope tasks:run, claims turns, streams
 // progress and hands in each turn's end over three routes of the service door:
 //
-//	POST /v1/svc/tasks/claim          {runner, max} → {tasks: [...]}, each with a
+//	POST /v1/svc/tasks/claim          {runner, max, wait_s?} → {tasks: [...]}, each with a
 //	                                  model pass for the task's OWN person
 //	POST /v1/svc/tasks/rt<n>/events   {runner, events} → {cancel}; extends the lease
 //	POST /v1/svc/tasks/rt<n>/result   {runner, ok, final, thread_id, archive, files, usage, …}
@@ -232,6 +232,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Runner string `json:"runner"`
 		Max    int    `json:"max"`
+		WaitS  int    `json:"wait_s"`
 	}
 	if err := readOptionalJSON(r, &req); err != nil || !runnerIDRE.MatchString(req.Runner) {
 		svcRunError(w, http.StatusBadRequest, "invalid_argument", "body is {runner: <id>, max: 1–8}")
@@ -255,12 +256,32 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	owner := p.ID + "/" + req.Runner
 	turn := time.Duration(s.taskRunnerInt(TaskRunnerTurnMinsKey, 60)) * time.Minute
-	claimed, err := s.Store.ClaimRunnerTasks(store.RunnerClaim{Owner: owner, Max: req.Max,
-		GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn,
-		PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) }}, now)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
+	// a long poll: nothing to claim ⇒ held up to wait_s (≤ 25) for a new turn,
+	// so an idle runner asks a few times a minute, not every few seconds
+	hold := time.Duration(min(max(req.WaitS, 0), 25)) * time.Second
+	deadline := time.NewTimer(hold)
+	defer deadline.Stop()
+	var claimed []store.RunnerTask
+	for {
+		changed := s.sessionsChanged.wait() // subscribe before claiming
+		claimed, err = s.Store.ClaimRunnerTasks(store.RunnerClaim{Owner: owner, Max: req.Max,
+			GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn,
+			PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) }}, now)
+		if err != nil {
+			httpError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if len(claimed) > 0 || hold == 0 {
+			break
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-deadline.C:
+			hold = 0
+		case <-changed:
+		}
+		now = time.Now()
 	}
 	out := []runnerTaskView{}
 	for _, t := range claimed {
