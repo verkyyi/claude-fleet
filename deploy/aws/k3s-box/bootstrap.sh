@@ -36,6 +36,12 @@
 #                        holds up to 8 min, past CloudFront's 120 s. Each name must
 #                        also be in CCQUOTA_PUBLIC_HOSTS (site.env), or the hub's
 #                        preview gate answers 421 there. Unset = none
+#   GA_CERT_HOSTS        names the mainland L7 accelerator terminates TLS for
+#                        (deploy/aws/cloudfront/README.md «Mainland TLS»), space-separated:
+#                        a certificate ga-tls of its own and the CronJob ga-cert-sync that
+#                        uploads it to Alibaba Cloud and points GA_LISTENER_ID at it (its
+#                        access key: Secret fleet-hub/aliyun-ga-certsync). Unset = none
+#   GA_LISTENER_ID       that accelerator's HTTPS listener; unset = upload only
 #   AWS_REGION           us-west-2
 #   STORAGE_CLASS        local-path (k3s') · gp3 (EBS CSI, needs the instance role — README)
 #   LETSENCRYPT_SERVER   prod · staging
@@ -63,6 +69,8 @@ OVERLAY=$REPO_DIR/deploy/k8s/overlays/aws-k3s
 HUB_HOST=${HUB_HOST:-core.tokenman.io}
 EXTRA_HOSTS=${EXTRA_HOSTS:-}
 ORIGIN_HOSTS=${ORIGIN_HOSTS:-}
+GA_CERT_HOSTS=${GA_CERT_HOSTS:-}
+GA_LISTENER_ID=${GA_LISTENER_ID:-}
 EDGE_TRUSTED_IPS=${EDGE_TRUSTED_IPS:-}
 PROXY_PROTOCOL_IPS=${PROXY_PROTOCOL_IPS:-}
 AWS_REGION=${AWS_REGION:-us-west-2}
@@ -452,6 +460,7 @@ render() {
   extra_ingress
   origin_ingress
   credproxy_ingress
+  ga_cert_sync
 }
 
 # EDGE_TRUSTED_IPS: traefik keeps those sources' X-Forwarded-* (the line is
@@ -521,6 +530,64 @@ origin_ingress() {
     printf '    - host: %s\n      http:\n        paths:\n          - path: /\n            pathType: Prefix\n' "$h"
     printf '            backend:\n              service:\n                name: ccquota-hub\n                port:\n                  number: 80\n'
   done
+}
+
+# GA_CERT_HOSTS: the mainland L7 accelerator's certificate (its own, so adding
+# it re-issues nothing live) and the job that keeps Alibaba Cloud's copy current.
+ga_cert_sync() {
+  local h
+  [ -n "$GA_CERT_HOSTS" ] || return 0
+  printf -- '---\napiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n'
+  printf '  name: ga-tls\n  namespace: fleet-hub\nspec:\n  secretName: ga-tls\n'
+  printf '  issuerRef: {kind: ClusterIssuer, name: letsencrypt}\n  dnsNames:\n'
+  for h in $GA_CERT_HOSTS; do printf '    - %s\n' "$h"; done
+  printf -- '---\n'
+  k -n fleet-hub create configmap ga-cert-sync \
+    --from-file=ga-cert-sync.py="$REPO_DIR/deploy/aws/ga-cert-sync/ga-cert-sync.py" \
+    --dry-run=client -o yaml
+  cat <<YAML
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: ga-cert-sync, namespace: fleet-hub}
+spec:
+  schedule: "17 */6 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 300
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext: {runAsNonRoot: true, runAsUser: 65534, runAsGroup: 65534}
+          containers:
+            - name: sync
+              image: public.ecr.aws/docker/library/python:3.12-alpine
+              command: [python3, -I, /app/ga-cert-sync.py]
+              env:
+                - {name: CERT_DIR, value: /tls}
+                - {name: GA_LISTENER_ID, value: "$GA_LISTENER_ID"}
+                - name: ALIYUN_AK_ID
+                  valueFrom: {secretKeyRef: {name: aliyun-ga-certsync, key: id}}
+                - name: ALIYUN_AK_SECRET
+                  valueFrom: {secretKeyRef: {name: aliyun-ga-certsync, key: secret}}
+              resources:
+                requests: {cpu: 10m, memory: 32Mi}
+                limits: {memory: 128Mi}
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+              volumeMounts:
+                - {name: tls, mountPath: /tls, readOnly: true}
+                - {name: app, mountPath: /app, readOnly: true}
+          volumes:
+            - name: tls
+              secret: {secretName: ga-tls}
+            - name: app
+              configMap: {name: ga-cert-sync}
+YAML
 }
 
 apply_overlay() {

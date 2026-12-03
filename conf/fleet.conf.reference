@@ -2843,6 +2843,12 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #                                 request is taken from CloudFront-Viewer-Address;
 #                                 without it that header is dropped unread · 可选
 #                                 (unset = neither header is read)
+#   CCQUOTA_GA_EDGE_IDS           the Aliyun GA instances (ga-…) that terminate TLS for
+#                                 mainland viewers (deploy/aws/cloudfront «Mainland TLS»):
+#                                 a request whose GA-ID is listed is taken from X-Real-IP
+#                                 and loses its X-Forwarded-Host; traefik must trust that
+#                                 GA's egress (EDGE_TRUSTED_IPS) · 可选 (unset = GA-ID is
+#                                 not read)
 #   CCQUOTA_OAUTH_CLIENT_HOSTS    hosts whose OAuth client metadata documents an agent's
 #                                 consent page treats as known, space- or comma-separated
 #                                 (each also covers the names under it): a known client

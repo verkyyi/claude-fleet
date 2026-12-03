@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,6 +71,23 @@ import (
 //	                         dropped unread — anyone can send one straight to
 //	                         the origin.
 //
+// The mainland L7 accelerator is a sixth, off when unset:
+//
+//	CCQUOTA_GA_EDGE_IDS      the Aliyun GA instances (ga-…) that terminate TLS in
+//	                         front of the hub for mainland viewers
+//	                         (deploy/aws/cloudfront/README.md «Mainland TLS»). GA
+//	                         cannot add a secret header there, but it OVERWRITES
+//	                         GA-ID with its own id and X-Real-IP with the viewer it
+//	                         saw (both checked 2026-12-03), and traefik keeps them
+//	                         only from the GA's own egress (EDGE_TRUSTED_IPS). A
+//	                         request whose GA-ID is listed — and that the CDN did not
+//	                         claim — is taken from X-Real-IP, over https, and loses
+//	                         its X-Forwarded-Host: GA passes a viewer's own straight
+//	                         through, and no mainland edge host (CCQUOTA_FORWARDED_
+//	                         HOSTS) is ever reached this way. A GA-ID sent another
+//	                         way at worst names the sender's own socket address
+//	                         (traefik's X-Real-IP for an untrusted peer).
+//
 // The edge is taken once, at the top of the chain (forwardedTrust): it
 // rewrites r.Host, X-Forwarded-For / RemoteAddr and X-Forwarded-Proto, so every
 // reader below — the preview host match, the client IP (chatClientIP,
@@ -82,7 +100,7 @@ import (
 // (log mode: keeps them, counted); then a request whose X-Forwarded-Host is a
 // listed host is rewritten to it, any other passes untouched.
 func (s *Server) forwardedTrust(next http.Handler) http.Handler {
-	if len(s.ForwardedHosts) == 0 && len(s.TrustedProxies) == 0 && s.CDNEdgeSecret == "" {
+	if len(s.ForwardedHosts) == 0 && len(s.TrustedProxies) == 0 && s.CDNEdgeSecret == "" && len(s.GAEdgeIDs) == 0 {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,9 +112,13 @@ func (s *Server) forwardedTrust(next http.Handler) http.Handler {
 				}
 			}
 		}
+		// the mainland L7 accelerator keeps entry "direct": in mainland DNS the
+		// direct road IS the accelerator (the TCP one before it, this one now)
 		entry := entryDirect
 		if s.cdnViewer(r) {
 			entry = entryCDN
+		} else {
+			s.gaViewer(r)
 		}
 		if len(s.ForwardedHosts) == 0 {
 			next.ServeHTTP(w, withEntry(r, entry))
@@ -178,6 +200,35 @@ func (s *Server) cdnViewer(r *http.Request) bool {
 	r.Header.Set("X-Forwarded-For", a.String())
 	r.RemoteAddr = net.JoinHostPort(a.String(), "0")
 	return true
+}
+
+// gaIDHeader / gaRealIPHeader: what the mainland L7 accelerator writes over
+// whatever the viewer sent (CCQUOTA_GA_EDGE_IDS above).
+const (
+	gaIDHeader     = "GA-ID"
+	gaRealIPHeader = "X-Real-IP"
+)
+
+// gaViewer: a request a listed GA forwarded is the viewer's — X-Real-IP
+// becomes X-Forwarded-For and RemoteAddr, the scheme is https, and the
+// viewer's own X-Forwarded-Host goes.
+func (s *Server) gaViewer(r *http.Request) {
+	if len(s.GAEdgeIDs) == 0 {
+		return
+	}
+	id := strings.TrimSpace(r.Header.Get(gaIDHeader))
+	if id == "" || !slices.Contains(s.GAEdgeIDs, id) {
+		return
+	}
+	a, err := netip.ParseAddr(strings.TrimSpace(r.Header.Get(gaRealIPHeader)))
+	if err != nil {
+		return
+	}
+	a = a.Unmap()
+	r.Header.Del("X-Forwarded-Host")
+	r.Header.Set("X-Forwarded-Proto", "https")
+	r.Header.Set("X-Forwarded-For", a.String())
+	r.RemoteAddr = net.JoinHostPort(a.String(), "0")
 }
 
 // cdnViewerAddr reads CloudFront-Viewer-Address: the address before the last

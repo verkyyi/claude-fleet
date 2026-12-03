@@ -419,3 +419,58 @@ func TestCDNViewer(t *testing.T) {
 		t.Errorf("Shenzhen edge beside the CDN: %+v", got)
 	}
 }
+
+// The mainland L7 accelerator (CCQUOTA_GA_EDGE_IDS): a listed GA-ID makes the
+// request X-Real-IP's, over https, with no X-Forwarded-Host — so a viewer's own
+// X-Forwarded-Host (GA passes it through) never reaches a mainland edge host.
+func TestGAViewer(t *testing.T) {
+	const id = "ga-test0001"
+	s := &Server{GAEdgeIDs: []string{id}, ForwardedHosts: testForwarded}
+	ga := func(gaID, realIP string, extra func(*http.Request)) func(*http.Request) {
+		return func(r *http.Request) {
+			// GA appended the viewer to their own X-Forwarded-For, traefik its egress
+			r.Header.Set("X-Forwarded-For", "198.51.100.66, 198.51.100.5, 203.0.113.40")
+			if gaID != "" {
+				r.Header.Set(gaIDHeader, gaID)
+			}
+			if realIP != "" {
+				r.Header.Set(gaRealIPHeader, realIP)
+			}
+			if extra != nil {
+				extra(r)
+			}
+		}
+	}
+	got := edgeRun(s, ga(id, "198.51.100.5", fwdHost("hub.example.com")))
+	if got.ip != "198.51.100.5" || got.xff != "198.51.100.5" || got.remote != "198.51.100.5:0" ||
+		got.xfh != "" || got.host != "core.tokenman.io" || got.proto != "https" || !got.https {
+		t.Errorf("listed GA: %+v", got)
+	}
+	if got := edgeRun(s, ga(id, "::ffff:198.51.100.6", nil)); got.ip != "198.51.100.6" {
+		t.Errorf("mapped address: %+v", got)
+	}
+	// not ours, no id, no usable address: the request as it came (the edge
+	// host still honoured — traefik only keeps it from a trusted peer)
+	for name, mod := range map[string]func(*http.Request){
+		"other GA":   ga("ga-someone-else", "198.51.100.5", nil),
+		"no GA-ID":   ga("", "198.51.100.5", nil),
+		"bad X-Real": ga(id, "not-an-ip", nil),
+	} {
+		if got := edgeRun(s, mod); got.ip != "203.0.113.40" || got.remote != "192.0.2.7:4444" {
+			t.Errorf("%s: %+v; want the request as it came", name, got)
+		}
+	}
+	// the CDN's own request wins over a GA-ID it carried
+	both := &Server{GAEdgeIDs: []string{id}, CDNEdgeSecret: "s3cret"}
+	got = edgeRun(both, ga(id, "203.0.113.77", func(r *http.Request) {
+		r.Header.Set(CDNEdgeHeader, "s3cret")
+		r.Header.Set(cdnViewerHeader, "198.51.100.9:443")
+	}))
+	if got.ip != "198.51.100.9" {
+		t.Errorf("CDN beside a GA-ID: %+v; want CloudFront's viewer", got)
+	}
+	// off: GA-ID is not read
+	if got := edgeRun(&Server{ForwardedHosts: testForwarded}, ga(id, "198.51.100.5", nil)); got.ip != "203.0.113.40" {
+		t.Errorf("off: %+v", got)
+	}
+}
