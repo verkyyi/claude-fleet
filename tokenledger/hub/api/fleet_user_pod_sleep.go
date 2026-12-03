@@ -100,6 +100,48 @@ type podActivity struct {
 	Viewers *int
 }
 
+// fillSessionless gives a pod with no census (ParkMetrics absent) a census
+// of nothing when its inventory holds no agent session at all — only the
+// home shell or another non-session window (state "unknown"). A runtime
+// before the fix counts the home window as a worker without a park cell and
+// so sends no census for exactly the pods that have nothing to do; read as
+// "no census" they never slept (prod 2026-12-03: 15 of 19 awake pods).
+// Viewers are taken as 0: a person on a home shell is not work.
+func (s *Server) fillSessionless(acts map[string]podActivity) {
+	rows, err := s.Store.Fleets()
+	if err != nil {
+		return
+	}
+	seen := map[string]bool{}
+	empty := map[string]bool{}
+	for _, r := range rows {
+		if !r.Present || !isUserPodName(r.Hostname) {
+			continue
+		}
+		k := podKey(r.Hostname)
+		var ws []podWorker
+		if json.Unmarshal([]byte(r.WorkersJSON), &ws) != nil {
+			seen[k], empty[k] = true, false
+			continue
+		}
+		none := !seen[k] || empty[k]
+		for _, w := range ws {
+			if w.State != "" && w.State != "unknown" {
+				none = false
+			}
+		}
+		seen[k], empty[k] = true, none
+	}
+	for k, a := range acts {
+		if !empty[k] || a.Working != nil || a.Idle != nil || !a.Online {
+			continue
+		}
+		zero := 0
+		a.Working, a.Idle, a.Viewers = &zero, &zero, &zero
+		acts[k] = a
+	}
+}
+
 // silent says the hub has no fresh word from the pod at all.
 func (a podActivity) silent(now time.Time) bool {
 	return !a.Online || a.At.IsZero() || now.Sub(a.At) > podActivityFresh
@@ -401,6 +443,7 @@ func (s *Server) PodSleepTick(now time.Time) []string {
 	if acts == nil {
 		return nil
 	}
+	s.fillSessionless(acts)
 	due := s.podSchedulesDue(now)
 	on := s.podSleepOn()
 	var busy map[string]bool
@@ -408,6 +451,12 @@ func (s *Server) PodSleepTick(now time.Time) []string {
 	idle := s.podSleepIdle()
 	for _, p := range pods {
 		a := acts[p.Pod]
+		switch p.Sleep {
+		case store.PodWaking, store.PodAsleep:
+			b.mu.Lock()
+			delete(b.holds, p.Pod) // the summary counts awake pods only
+			b.mu.Unlock()
+		}
 		switch p.Sleep {
 		case store.PodWaking:
 			s.podWakeStep(p, a, now)
