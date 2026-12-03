@@ -121,7 +121,9 @@ EOF
   case "$_v" in *-via-*) exit 0 ;; esac
   _t=$(rv_row_get "$_f" token)
   case "$_t" in ''|*[!A-Za-z0-9._:-]*) exit 0 ;; esac
-  _y=$(tmux -S "$3" list-clients -t "=$4" -F '#{client_tty}' 2>/dev/null | head -n 1)
+  read -r _y _cp <<EOF
+$(tmux -S "$3" list-clients -t "=$4" -F '#{client_tty} #{client_pid}' 2>/dev/null | head -n 1)
+EOF
   case "$_y" in /dev/*) ;; *) exit 0 ;; esac
   _m=- _l=-
   if [ -n "${_pc:-}" ]; then
@@ -138,7 +140,32 @@ EOF
   # Invalidate a cached upload line before this selection's first redraw.
   tmux -S "$3" set-option -t "=$4:" @view_upload_id '' \; \
     set-option -t "=$4:" @view_upload_gen "$_g" 2>/dev/null
-  printf '\033]7502;cur;token=%s;m=%s;l=%s;w=%s;g=%s\007' "$_t" "$(_ok "$_m")" "$(_ok "$_l")" "$(_ok "$_c")" "$_g" 2>/dev/null > "$_y"
+  # Issue #5785: WHO writes the OSC. The attach keeps a relay on its own tty
+  # (rv_osc_relay) behind a FIFO beside the row, `.osc-<view>` (a dot name: no
+  # `$VIEWS/*` scan opens it): the hook only hands it the line. On a user pod the
+  # hook runs in the fleet container and the tmux client in the sshd container —
+  # two devpts, so `#{client_tty}` named some other terminal here (a pane's,
+  # usually) and every switch's `cur` was lost. `1<>` opens a FIFO without
+  # blocking, reader or none. No FIFO (an attach from before this) ⇒ the tty
+  # itself, but only when it is provably the client's: the client pid's own tty,
+  # and no pane's — never a token into a pane's pty. (The row moved on above
+  # either way: an upload told nothing is refused, never sent to the old session.)
+  _o="${2:-}/.osc-$_v"
+  if [ ! -p "$_o" ]; then
+    _o=''
+    case "${_cp:-}" in ''|*[!0-9]*) exit 0 ;; esac
+    # no `| grep -q`: under an inherited pipefail its early exit reads as no match
+    _pt=$(tmux -S "$3" list-panes -a -F '#{pane_tty}' 2>/dev/null)
+    case "
+$_pt
+" in *"
+$_y
+"*) exit 0 ;; esac
+    [ "$(ps -o tty= -p "$_cp" 2>/dev/null | tr -d ' ')" = "${_y#/dev/}" ] || exit 0
+  fi
+  _osc=$(printf '\033]7502;cur;token=%s;m=%s;l=%s;w=%s;g=%s\007' "$_t" "$(_ok "$_m")" "$(_ok "$_l")" "$(_ok "$_c")" "$_g")
+  if [ -n "$_o" ]; then printf '%s\n' "$_osc" 2>/dev/null 1<>"$_o"
+  else printf '%s' "$_osc" 2>/dev/null > "$_y"; fi
   exit 0
 fi
 
@@ -262,7 +289,7 @@ rv_prune() {
     kill -0 "$pid" 2>/dev/null && continue
     # a thin 看台 outlives its client for FLEET_VIEW_KEEP_SECS (issue #2763)
     [ "$kind" = thin ] && rv_thin_kept "$f" && continue
-    rm -rf "$f" "$f.d"
+    rm -rf "$f" "$f.d" "$VIEWS/.osc-${f##*/}"
   done
   # A view session with no client (issue #1489): destroy-unattached takes it when
   # its client goes; this is the belt for one left detached by an attach that
@@ -655,8 +682,29 @@ rv_browser_cleanup() {
   return 0
 }
 
+# rv_osc_relay <fifo> <tty> <attach pid> (issue #5785) — the attach's side of the
+# `cur` hook: each line the hook hands the FIFO, if it is one 7502 OSC, written to
+# THIS attach's own tty, from the attach's own container. It holds the FIFO
+# read-write (never an EOF, a writer never blocks) and goes when the attach does
+# (killed at its end; a SIGKILLed attach is seen within 5 s) or when its FIFO is
+# no longer the one at that path (a newer attach of the same view made its own).
+rv_osc_relay() {
+  local line rc ino
+  exec 3<>"$1" || return 0
+  ino=$(ls -di "$1" 2>/dev/null | awk '{ print $1 }')
+  while :; do
+    if IFS= read -r -t 5 line <&3; then
+      case "$line" in $'\033]7502;'*$'\007') printf '%s' "$line" 2>/dev/null > "$2" ;; esac
+    else
+      rc=$?; [ "$rc" -gt 128 ] || return 0
+      kill -0 "$3" 2>/dev/null || return 0
+      [ "$(ls -di "$1" 2>/dev/null | awk '{ print $1 }')" = "$ino" ] || return 0
+    fi
+  done
+}
+
 rv_attach_thin() {
-  local view='' want='' resume='' device='' route='' token='' lang='' setlang='' hint='' s w='' g gid='' tty f p fu cur rc kept wfar newfar sp last lastgone caps rh
+  local view='' want='' resume='' device='' route='' token='' lang='' setlang='' hint='' s w='' g gid='' tty f p fu cur rc kept wfar newfar sp last lastgone caps rh relay=''
   local browser='' bhome=''
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -846,6 +894,17 @@ rv_attach_thin() {
   fu=$(fleet_uuid "$s" 2>/dev/null) || fu=''
   mkdir -p "$VIEWS" 2>/dev/null
   w=$(T display-message -p -t "$gid:" '#{window_id}' 2>/dev/null)
+  # the `cur` hook's line in (issue #5785): a FIFO beside the row, read here, so
+  # the OSC is written by the process that owns this tty — before the row, which
+  # is what arms the hook. No tty or no FIFO ⇒ the hook's old, guarded write.
+  relay=''
+  case "$tty:$view" in -:*|*:*-via-*) ;; *)
+    rm -f "$VIEWS/.osc-$view.$$" 2>/dev/null
+    if mkfifo -m 600 "$VIEWS/.osc-$view.$$" 2>/dev/null && mv -f "$VIEWS/.osc-$view.$$" "$VIEWS/.osc-$view"; then
+      ( rv_osc_relay "$VIEWS/.osc-$view" "$tty" "$$" ) </dev/null >/dev/null 2>&1 &
+      relay=$!
+    fi ;;
+  esac
   ( umask 077
     printf '%s\t%s\tthin\t%s\t%s\tcur=%s\troute=%s\tdevice=%s\ttoken=%s\tfuid=%s\tnode=%s%s\n' \
       "$tty" "$s" "$(date +%s)" "$$" "$(rv_thin_cur "$s" "$w" "$fu")" "$route" "$device" "$token" "$fu" "$(rv_node_label)" "$caps" \
@@ -870,7 +929,12 @@ rv_attach_thin() {
     T attach-session -t "$gid"; rc=$?
   fi
   # The 看台 stays: its row says since when nobody looks (only while it is ours).
-  [ "$(cut -f5 "$f" 2>/dev/null)" = "$$" ] && rv_row_set "$f" left "$(date +%s)"
+  # Its relay goes with the attach; the FIFO too, while the row is still ours.
+  [ -z "$relay" ] || kill "$relay" 2>/dev/null
+  if [ "$(cut -f5 "$f" 2>/dev/null)" = "$$" ]; then
+    rv_row_set "$f" left "$(date +%s)"
+    [ -z "$relay" ] || rm -f "$VIEWS/.osc-$view"
+  fi
   return "$rc"
 }
 

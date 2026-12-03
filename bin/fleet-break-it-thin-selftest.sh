@@ -11,6 +11,11 @@
 #   thin-open-no-loop      bin/fleet-open.sh with a thin lease: no hub action, no
 #                          spool — OSC 7502 open with the 看台's token on its own
 #                          terminal (issue #3538: the escape reached no one)
+#   thin-cur-other-devpts  bin/fleet-remote-view.sh `cur` (issue #5785): the hook's
+#                          `#{client_tty}` names a PANE's pty (a user pod: the hook in
+#                          the fleet container, the client in the sshd container) —
+#                          with the attach's FIFO the line goes there, never to a tty;
+#                          without one nothing is written, and the row still moves on
 #   open-via-home-lost     bin/fleet-open.sh (issue #3538): the person watches this
 #                          machine's session through ANOTHER machine's 看台 (经 mac-d);
 #                          the open goes to that home (--from-peer, FLEET_OPEN_RELAY_CMD
@@ -194,6 +199,43 @@ drill_thin_open_no_loop() {
   for d in "$B"/conf/remote-views/*.d/[0-9]*-[0-9]*.json; do [ -f "$d" ] && { WHY="a spool nobody reads was made"; th_done; return 1; }; done
   th_done
   WHAT="租约 via=thin：fleet open 不进入口的动作队列、不建 spool，OSC 7502 open 带看台令牌直接到它的终端；没回执报 ${r}"
+}
+
+drill_thin_cur_other_devpts() {
+  CAP=3
+  local t0 pt pp
+  th_box || { WHY="the two 看台 terminals did not attach"; th_done; return 1; }
+  read -r pt pp <<EOF
+$(TT list-panes -t fl -F '#{pane_tty} #{pane_pid}' | head -n 1)
+EOF
+  TT pipe-pane -O -t fl "cat >> '$B/pane.out'"
+  # what the fleet container sees: the client's tty + pid name that pane
+  mkdir -p "$B/shim"
+  cat > "$B/shim/tmux" <<EOS
+#!/bin/bash
+out=\$("$RT" "\$@"); rc=\$?
+case "\$*" in *list-clients*'#{client_tty} #{client_pid}'*) [ -z "\$out" ] || out="$pt $pp" ;; esac
+[ -z "\$out" ] || printf '%s\n' "\$out"
+exit \$rc
+EOS
+  chmod +x "$B/shim/tmux"
+  : > "$B/out-a"
+  # an attach with no FIFO: nothing is written anywhere, the row moves on
+  PATH="$B/shim:$PATH" bash "$BIN/fleet-remote-view.sh" cur "$B/conf/remote-views" "$B/s/fl" fl@view-a
+  grep -q 'upload_gen=' "$B/conf/remote-views/a" || { WHY="no FIFO: the row did not move on (an old selection would still take an upload)"; th_done; return 1; }
+  # the attach's relay: a reader on the FIFO beside the row (its own container)
+  mkfifo -m 600 "$B/conf/remote-views/.osc-a"
+  ( exec 3<>"$B/conf/remote-views/.osc-a"; IFS= read -r -t 4 l <&3 && printf '%s' "$l" > "$B/relay.got" ) </dev/null >/dev/null 2>&1 &
+  t0=$(now)
+  PATH="$B/shim:$PATH" bash "$BIN/fleet-remote-view.sh" cur "$B/conf/remote-views" "$B/s/fl" fl@view-a
+  until_ok 3 grep -aq $'\033]7502;cur;token=t;' "$B/relay.got" \
+    || { WHY="the FIFO's reader got no OSC 7502 cur"; th_done; return 1; }
+  SECS=$(since "$t0")
+  sleep 0.3
+  grep -aq '7502' "$B/pane.out" 2>/dev/null && { WHY="a token went into the pane whose pty client_tty named"; th_done; return 1; }
+  grep -aq '7502;cur' "$B/out-a" && { WHY="the hook wrote a tty itself"; th_done; return 1; }
+  th_done
+  WHAT="client_tty 指向窗格的 pty（pod 两个容器）：有 FIFO 时 cur 交给 attach 一侧，没有时什么都不写；窗格里没有 token，登记行照样换代"
 }
 
 drill_open_via_home_lost() {

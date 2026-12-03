@@ -59,6 +59,10 @@
 #                   7502 cur with the 看台's token on its client's tty, at the
 #                   attach and on every switch (m=- l=- here, a peer window's
 #                   @peer there); a far 看台 says nothing
+#   X. two devpts — the hook's `#{client_tty}` names a pane's pty (a user pod's
+#                   fleet container, issue #5785): the OSC goes through the
+#                   attach's FIFO relay to its own tty, never into the pane; with
+#                   no FIFO the direct write needs the client pid's own tty
 #   R. bell       — a 看台 rings only for the window it shows (issue #3090): with the
 #                   node's `bell-action any`, a BEL in another window reaches neither
 #                   a 看台's terminal nor a far 看台's (`<id>-via-<home>`, the client
@@ -549,6 +553,73 @@ tn select-window -t "=$(vs devo2-via-home):$W8"; sleep 2
 st_hasnt "O: a far 看台 says nothing" "$(osc osc2)" "7502;cur"
 for w in osc1 osc2; do tt kill-window -t "=$TL:$w" 2>/dev/null; done
 tn kill-window -t "$PX" 2>/dev/null
+
+# ============================================================================
+# X. the hook and the attach on two devpts (issue #5785, a user pod: the hook in
+#    the fleet container, the tmux client in the sshd container). A tmux shim on
+#    the node server's PATH makes `list-clients` answer what the fleet container
+#    sees there: the client's tty + pid name worker 8's PANE. The OSC must still
+#    reach the attach's terminal (its relay, through `.osc-<view>`), and never
+#    the pane. An attach with no FIFO (one from before) writes the tty itself
+#    only when it is provably the client's.
+# ============================================================================
+SHIM="$WORK/shim"; mkdir -p "$SHIM"
+P8=$(tn display-message -p -t "$W8" '#{pane_tty} #{pane_pid}')
+cat > "$SHIM/tmux" <<EOF
+#!/bin/bash
+out=\$('$REAL_TMUX' "\$@"); rc=\$?
+case "\$*" in
+  *list-clients*'#{client_tty} #{client_pid}'*) [ -z "\$out" ] || out=\$(printf '%s\n' "\$out" | sed 's|.*|$P8|') ;;
+  *list-clients*'#{client_tty}'*) [ -z "\$out" ] || out=\$(printf '%s\n' "\$out" | sed 's|.*|${P8%% *}|') ;;
+esac
+[ -z "\$out" ] || printf '%s\n' "\$out"
+exit \$rc
+EOF
+chmod +x "$SHIM/tmux"
+NPATH=$(tn show-environment -g PATH 2>/dev/null); NPATH=${NPATH#PATH=}; [ -n "$NPATH" ] || NPATH=$PATH
+shim_on() { tn set-environment -g PATH "$SHIM:$NPATH"; }
+shim_off() { tn set-environment -g PATH "$NPATH"; }
+tn pipe-pane -O -t "$W8" "cat >> '$WORK/pane.w8'"
+nosc() { osc "$1" | grep -o "7502;cur;token=[^;]*;m=-;l=-;w=$2;" | wc -l | tr -d ' '; }
+tt new-window -d -t "=$TL:" -n oscx "sleep 300"
+tt pipe-pane -O -t "=$TL:oscx" "cat >> '$WORK/osc.oscx'"
+tt respawn-pane -k -t "=$TL:oscx" "env -u TMUX FLEET_CONF_DIR='$FLEET_CONF_DIR' TMPDIR='$TMPDIR' bash '$BIN/fleet-remote-view.sh' attach --thin --view devx1 --want $U/fid-7 --device $DEV --route lan --token tkx; sleep 300"
+tt pipe-pane -O -t "=$TL:oscx" "cat >> '$WORK/osc.oscx'"
+waitfor 8 sh -c "tr '\033\007' '<>' < '$WORK/osc.oscx' 2>/dev/null | grep -qF '<]7502;cur;token=tkx;m=-;l=-;w=$U/fid-7;g='" \
+  || st_miss "X: the attach says the session in view" "$(osc oscx | grep -o '7502;cur[^>]*' | tail -n 3)"
+st_eq "X: the attach keeps a FIFO beside its row" "yes" "$([ -p "$FLEET_CONF_DIR/remote-views/.osc-devx1" ] && echo yes)"
+shim_on
+tn select-window -t "=$(vs devx1):$OW"
+waitfor 5 sh -c "tr '\033\007' '<>' < '$WORK/osc.oscx' 2>/dev/null | grep -qF '<]7502;cur;token=tkx;m=-;l=-;w=$U/fid-orch;g='" \
+  || st_miss "X: client_tty names a pane here — the switch's OSC still reaches the attach (its relay)" "$(osc oscx | grep -o '7502;cur[^>]*' | tail -n 3)"
+tn select-window -t "=$(vs devx1):$W7"
+waitfor 5 sh -c "[ \"\$(tr '\033\007' '<>' < '$WORK/osc.oscx' 2>/dev/null | grep -o 'w=$U/fid-7;' | wc -l | tr -d ' ')\" -ge 2 ]" \
+  || st_miss "X: …and the next switch too" "$(osc oscx | grep -o '7502;cur[^>]*' | tail -n 3)"
+sleep 0.5
+st_hasnt "X: the pane whose pty client_tty named got no OSC" "$(tr '\033\007' '<>' < "$WORK/pane.w8" 2>/dev/null)" "7502"
+tn detach-client -s "$(vs devx1)" 2>/dev/null
+waitfor 5 sh -c "[ ! -e '$FLEET_CONF_DIR/remote-views/.osc-devx1' ]" || st_miss "X: the attach's end takes its FIFO"
+# an attach with no FIFO (from before this change): the guarded direct write
+tn select-window -t "=$RS:home"
+tt new-window -d -t "=$TL:" -n oscy "sleep 300"
+tt pipe-pane -O -t "=$TL:oscy" "cat >> '$WORK/osc.oscy'"
+shim_off
+tt respawn-pane -k -t "=$TL:oscy" "env -u TMUX FLEET_CONF_DIR='$FLEET_CONF_DIR' TMPDIR='$TMPDIR' bash '$BIN/fleet-remote-view.sh' attach --thin --view devx2 --want $U/fid-7 --device $DEV --route lan --token tky; sleep 300"
+tt pipe-pane -O -t "=$TL:oscy" "cat >> '$WORK/osc.oscy'"
+waitfor 8 sh -c "tr '\033\007' '<>' < '$WORK/osc.oscy' 2>/dev/null | grep -qF '<]7502;cur;token=tky;m=-;l=-;w=$U/fid-7;g='" \
+  || st_miss "X: (no FIFO) the attach says the session in view" "$(osc oscy | grep -o '7502;cur[^>]*' | tail -n 3)"
+rm -f "$FLEET_CONF_DIR/remote-views/.osc-devx2"
+shim_on
+tn select-window -t "=$(vs devx2):$OW"; sleep 2
+st_eq "X: no FIFO, client_tty is a pane's: nothing written to the attach" "0" "$(nosc oscy "$U/fid-orch")"
+st_hasnt "X: …nor to the pane" "$(tr '\033\007' '<>' < "$WORK/pane.w8" 2>/dev/null)" "7502"
+shim_off
+tn select-window -t "=$(vs devx2):$W7"
+waitfor 5 sh -c "[ \"\$(tr '\033\007' '<>' < '$WORK/osc.oscy' 2>/dev/null | grep -o 'w=$U/fid-7;' | wc -l | tr -d ' ')\" -ge 2 ]" \
+  || st_miss "X: no FIFO, one namespace (a Mac before this change): the client's own tty still gets it" "$(osc oscy | grep -o '7502;cur[^>]*' | tail -n 3)"
+tn pipe-pane -t "$W8" 2>/dev/null
+for w in oscx oscy; do tt kill-window -t "=$TL:$w" 2>/dev/null; done
+tn select-window -t "=$RS:home"
 
 # ============================================================================
 # R. a restore under way (issue #3511): the home's tmux was restarted, the fleet is
