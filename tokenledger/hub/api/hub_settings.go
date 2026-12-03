@@ -233,6 +233,8 @@ var hubSettings = map[string]hubSetting{
 		check: checkIntSetting(PodChannelEveryKey, 0, 168, 6)},
 	PodSwitchSlotsKey: {def: "2", help: "at most this many people's pods of one cluster node switching onto the pod channel's new release at once (1–20); a pod holds its slot until it is on it, or 15 minutes",
 		check: checkIntSetting(PodSwitchSlotsKey, 1, 20, 2)},
+	PodSwitchWaitMaxKey: {def: "6", help: "hours a person's pod with work running (sessions working, a person attached, or no census) is held back from the pod channel's wave, counted from the channel's move (0–168; 0 = no cap: held until idle); past it the pod is admitted anyway (BREAK-IT pod-switched-mid-task)",
+		check: checkIntSetting(PodSwitchWaitMaxKey, 0, 168, 6)},
 	UserPodRollWindowKey: {def: "", help: "the UTC hours a person pod's roll may start, \"HH-HH\" (task APVZ: 09-14 = 02:00–07:00 PDT); \"\" = any time",
 		check: checkRollWindow},
 	UserPodRollBatchKey: {def: "2", help: "retired (2026-12-01): idle person pods now roll at once, at most fleet.user_pod_roll_concurrency at a time; this value is no longer read",

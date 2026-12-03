@@ -33,6 +33,8 @@
 #   node-lost-stale          tokenledger/hub/api/fleet_alerts.go (clearUnwatchedNodeLost) (issue #5810)
 #   pod-every-stable-at-once tokenledger/hub/api/fleet_pod_channel.go + fleet_release_canary.go (followerStable) +
 #                            tokenledger/agent/node_cluster_reading.go (nodeName) (2026-12-03)
+#   pod-switched-mid-task    tokenledger/hub/api/fleet_pod_channel.go (podWaveStep held) +
+#                            fleet_user_pod_sleep.go (fillSessionless) + fleet_user_pod_roll.go (busyPods)
 #   job-sees-keys            extras/managed-node/render.py (job_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet-job-runner.sh + deploy/k8s/fleet-workers/networkpolicy.yaml +
 #                            tokenledger/hub/api/fleet_jobs.go
@@ -1128,6 +1130,32 @@ drill_pod_every_stable_at_once() {
   go_half '^TestPodChannel' ./hub/api; case $? in 0) gohalf="入口一半：go test 非 pod 照拿 stable、pod 拿频道；不到间隔不动、hold / 钉版；金丝雀先、每节点限槽；金丝雀失败停波并只告警一次；睡着的直接给；闲的先；不倒退；every=0 一字不差 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="个人 pod 的 /version 只给 pod 频道（最多每 6 小时跟一次 stable），新版按波次放：先一台闲的金丝雀，再每个集群节点至多 2 台同时换；${gohalf}"
+}
+
+# pod-switched-mid-task (2026-12-03, step 2 of the runtime-switch redesign):
+# the pod channel admitted a pod with work running once the idle ones were
+# done — its daemon restarted under a session working, a person attached.
+# The hub now holds a working pod (sessions working, viewers, the inventory's
+# live work, or a heard pod with no census unless it holds no agent session)
+# out of the canary and the waves until it reads idle, or until
+# fleet.pod_switch_wait_max hours (default 6) since the channel moved; an
+# admitted pod that turns busy keeps its admission and its slot. The hub half:
+# TestPodChannelWorkingHeldUntilIdle · WaitMaxAdmitsWorking ·
+# SessionlessNoCensusAdmitted · AdmittedTurningBusyKeepsAdmission.
+drill_pod_switched_mid_task() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  grep -q 'held := func(p podChannelPod) bool { return p.working && !pastCap }' "$ROOT/tokenledger/hub/api/fleet_pod_channel.go" \
+    || { WHY="the pod channel's waves no longer hold a working pod back"; return 1; }
+  grep -q 's.fillSessionless(acts)' "$ROOT/tokenledger/hub/api/fleet_pod_channel.go" \
+    || { WHY="the pod channel no longer reads a sessionless pod with no census as idle"; return 1; }
+  grep -q '^func TestPodChannelWorkingHeldUntilIdle(' "$ROOT/tokenledger/hub/api/fleet_pod_channel_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestPodChannelWorkingHeldUntilIdle is gone"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestPodChannel*"
+  go_half '^TestPodChannel(WorkingHeldUntilIdle|WaitMaxAdmitsWorking|SessionlessNoCensusAdmitted|AdmittedTurningBusyKeepsAdmission|IdleBeforeWorking)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 有活的 pod 不放（金丝雀、波次都不）、闲下来就放；超过等待上限照放；没会话的无普查 pod 照放；放行后变忙不收回且占着位子 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="pod 频道的波次不放正在干活的 pod（会话在跑、有人连着、清单说有活、听得到却没普查），等它闲下来或频道移动满 fleet.pod_switch_wait_max 小时（默认 6）；${gohalf}"
 }
 
 # mirror-private-unlisted (#4002): an internal repo's in-cluster mirror speaks
