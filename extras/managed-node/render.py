@@ -770,8 +770,13 @@ def pod_update_container(image, hub, hub_internal=''):
         'name': 'pod-update', 'image': image, 'restartPolicy': 'Always',
         'command': ['/usr/bin/python3', '-I', POD_UPDATE_SCRIPT, 'run'],
         'env': env,
+        # 1536Mi: staging a release into a NEW pod (seed → switch → verify)
+        # peaked past 512Mi and was OOM-killed (exit 137) on every try; as a
+        # native sidecar it then held the person's pod short of its start —
+        # 「正在准备你的运行环境」 for hours (2026-12-03, AWS k3s). Idle it
+        # stays at its 64Mi request.
         'resources': _ephemeral({'requests': {'cpu': '20m', 'memory': '64Mi'},
-                                 'limits': {'cpu': '1', 'memory': '512Mi'}}, POD_UPDATE_EPHEMERAL),
+                                 'limits': {'cpu': '1', 'memory': '1536Mi'}}, POD_UPDATE_EPHEMERAL),
         'securityContext': {'runAsUser': POD_UPDATE_UID, 'runAsGroup': POD_UPDATE_UID, 'runAsNonRoot': True,
                             'allowPrivilegeEscalation': False, 'readOnlyRootFilesystem': True,
                             'capabilities': {'drop': ['ALL']}, 'seccompProfile': {'type': 'RuntimeDefault'}},
