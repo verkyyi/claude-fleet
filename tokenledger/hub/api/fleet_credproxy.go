@@ -239,13 +239,24 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 // passEndpoint is the endpoint pass id was issued to — the machine whose
 // subscription allowlist binds its session (claude-fleet#3043); "" when its
 // record cannot be read, which machine allowlists then refuse.
+//
+// A task-runner pass (the hub's own, machine task-runner, no endpoint) answers
+// taskRunnerEndpoint, so its policy is machine task-runner's, never «unknown».
 func (s *Server) passEndpoint(id string, now time.Time) string {
 	if e, ok := s.sessCred.get(id, now); ok {
-		return e.row.EndpointID
+		return policyEndpointOf(e.row)
 	}
 	row, err := s.Store.SessionCredByID(id)
 	if err != nil {
 		return ""
+	}
+	return policyEndpointOf(row)
+}
+
+// policyEndpointOf is the endpoint a pass's subscription policy is read for.
+func policyEndpointOf(row store.SessionCred) string {
+	if row.EndpointID == "" && row.Machine == taskRunnerMachine {
+		return taskRunnerEndpoint
 	}
 	return row.EndpointID
 }

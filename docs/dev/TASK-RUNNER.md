@@ -152,6 +152,9 @@ Nothing below is automatic; each step is the operator's.
 Check the first turn end to end: `sessions_list` shows `rt<n>` working → idle; the hub's audit has
 `task.runner.claim` / `task.runner.end`; the credential proxy's log has the person's principal with
 `worker_id runner/rt<n>`. If the person has a machine allowlist, it must name `task-runner`.
+The subscription policy reads the pass as machine `task-runner`: `fleet.cred_allow.node.task-runner`
+narrows it when set; unset, only the person's own list and pools apply (like a person's own pod),
+even while other machines have lists.
 
 ## Not in P1
 
