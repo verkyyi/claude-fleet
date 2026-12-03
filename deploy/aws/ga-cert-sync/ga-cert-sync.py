@@ -55,11 +55,11 @@ def call(endpoint, version, action, **params):
 
 
 def cas(action, **p):
-    return call("cas.aliyuncs.com", "2020-04-07", action, **p)
+    return call("cas.aliyuncs.com", "2020-04-07", action, **p)  # oss-ok: Alibaba Cloud public API endpoint
 
 
 def ga(action, **p):
-    return call("ga.cn-hangzhou.aliyuncs.com", "2019-11-20", action, RegionId="cn-hangzhou", **p)
+    return call("ga.cn-hangzhou.aliyuncs.com", "2019-11-20", action, RegionId="cn-hangzhou", **p)  # oss-ok: Alibaba Cloud public API endpoint
 
 
 def ours():
