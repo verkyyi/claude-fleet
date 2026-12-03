@@ -173,6 +173,8 @@ def inventory_park(reading, state, busy):
 
 
 def summarize(workers):
+    # a window with an empty park column is no agent session: nothing to sum
+    workers = [w for w in workers if not w.get("park_na")]
     if any("park" not in w for w in workers):
         return None  # An older adapter cannot supply a partial, optimistic sum.
     out = dict(sessions_working=0, sessions_idle=0, sessions_parked=0,

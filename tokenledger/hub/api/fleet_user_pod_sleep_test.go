@@ -371,3 +371,32 @@ func TestUserPodSleepSilentSurvivesRestart(t *testing.T) {
 		t.Fatalf("hold of a pod with no viewers count = %q", hold)
 	}
 }
+
+// 2026-12-03: a runtime that counts the home shell as a worker sends no
+// census for a pod with no session at all; such a pod reads as a census of
+// nothing and sleeps, while one with a real session (or no inventory) stays.
+func TestUserPodSleepSessionlessNoCensusSleeps(t *testing.T) {
+	h, ops, pods, acts, _ := sleepRig(t, 3)
+	setHubSetting(t, h.srv, UserPodSleepKey, "on")
+	setHubSetting(t, h.srv, UserPodSleepIdleKey, "1")
+	workersOn(t, h, pods[0], `[{"key":null,"state":"unknown"}]`)                                  // home shell only
+	workersOn(t, h, pods[1], `[{"key":null,"state":"unknown"},{"key":"issue-1","state":"idle"}]`) // a session
+	// pods[2]: no inventory at all
+	t0 := time.Now()
+	set := func(at time.Time) {
+		for _, p := range pods {
+			acts[p] = podActivity{Online: true, At: at} // no census
+		}
+	}
+	set(t0)
+	h.srv.PodSleepTick(t0)
+	t1 := t0.Add(2 * time.Minute)
+	set(t1)
+	if got := h.srv.PodSleepTick(t1); len(got) != 1 || got[0] != pods[0] {
+		t.Fatalf("no census, 2 quiet minutes = %v; want the sessionless [%s] alone", got, pods[0])
+	}
+	ops.expect(control.ClusterSleepUserPod)
+	if hold := h.srv.podHold(pods[1]); hold != "no census" {
+		t.Fatalf("a pod with a session and no census: hold %q", hold)
+	}
+}

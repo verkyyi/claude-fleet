@@ -411,8 +411,15 @@ def inventory_row(parts):
             extra["loop"] = value == "1"
     # Column 37 (RBQG): read-only park census; absent from older adapters.
     if len(parts) >= 37 and parts[-1].startswith("park="):
+        raw = parts.pop()[5:]
+        if raw == "":
+            # the column is there but empty: not an agent session (the home
+            # shell, a guide) — it has nothing to sum, and is not an older
+            # adapter's missing cell (2026-12-03: it blanked the whole census)
+            extra["park_na"] = True
+            raw = "null"
         try:
-            p = json.loads(parts.pop()[5:])
+            p = json.loads(raw)
             if (all(k in p for k in ("rss_mb", "saved_mb", "why", "eligible"))
                     and p.get("state") in ("awake", "parked")
                     and (p["eligible"] is None or type(p["eligible"]) is bool)
