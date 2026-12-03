@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -104,6 +105,21 @@ func (a podActivity) silent(now time.Time) bool {
 	return !a.Online || a.At.IsZero() || now.Sub(a.At) > podActivityFresh
 }
 
+// why names what keeps a heard pod from reading quiet.
+func (a podActivity) why() string {
+	switch {
+	case a.Working == nil || a.Idle == nil:
+		return "no census"
+	case *a.Working > 0:
+		return "working"
+	case a.Viewers == nil:
+		return "viewers unknown"
+	case *a.Viewers > 0:
+		return "attached"
+	}
+	return "working"
+}
+
 // quiet says nobody works on the pod and nobody looks at it.
 func (a podActivity) quiet(now time.Time) bool {
 	return a.Online && now.Sub(a.At) <= podActivityFresh && a.Working != nil && *a.Working == 0 &&
@@ -116,6 +132,8 @@ type podSleepBook struct {
 	quietFrom map[string]time.Time // pod → since when it has read quiet
 	failed    map[string]time.Time // pod → its last sleep ticket that failed
 	wakeSent  map[string]time.Time // pod → its last wake ticket sent
+	holds     map[string]string    // pod → why the last pass kept it awake ("" = counting down)
+	saidAt    time.Time            // the last hold summary logged
 	running   atomic.Bool
 }
 
@@ -418,7 +436,7 @@ func (s *Server) PodSleepTick(now time.Time) []string {
 		case a.silent(now):
 			silent = true
 		case !a.quiet(now):
-			hold = "working"
+			hold = a.why()
 		case s.podRolling(p.Pod, now):
 			hold = "rolling"
 		}
@@ -447,10 +465,26 @@ func (s *Server) PodSleepTick(now time.Time) []string {
 		case !had:
 			b.quietFrom[p.Pod] = now
 		}
+		if b.holds == nil {
+			b.holds = map[string]string{}
+		}
+		b.holds[p.Pod] = hold
+		if hold == "" && silent {
+			b.holds[p.Pod] = "silent"
+		}
 		b.mu.Unlock()
 		need := idle
-		if silent && need < podSilentSleep {
-			need = podSilentSleep
+		if silent {
+			// the silence is measured from the pod's last beat (kept in the
+			// store, so a hub restart — a release every 20 minutes — does not
+			// start it again); never heard: from its row's last change
+			if need < podSilentSleep {
+				need = podSilentSleep
+			}
+			had, from = true, a.At
+			if from.IsZero() {
+				from = p.UpdatedAt
+			}
 		}
 		if hold != "" || !had || now.Sub(from) < need || (!failed.IsZero() && now.Sub(failed) < podSleepRetry) {
 			continue
@@ -459,6 +493,7 @@ func (s *Server) PodSleepTick(now time.Time) []string {
 			slept = append(slept, p.Pod)
 		}
 	}
+	s.sayPodHolds(now)
 	if err := s.Store.PrunePodWakes(now.Add(-podWakeKeep)); err != nil {
 		log.Printf("fleet: pod sleep: prune wakes: %v", err)
 	}
@@ -526,6 +561,43 @@ func (s *Server) podWakeStep(p store.ClusterPod, a podActivity, now time.Time) {
 	}
 }
 
+// sayPodHolds logs, at most every 10 minutes, why awake pods stay awake —
+// the one line that says whether sleep is doing anything.
+func (s *Server) sayPodHolds(now time.Time) {
+	b := &s.podSleep
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.holds) == 0 || now.Sub(b.saidAt) < 10*time.Minute {
+		return
+	}
+	b.saidAt = now
+	n := map[string]int{}
+	for _, h := range b.holds {
+		if h == "" {
+			h = "counting down"
+		}
+		n[h]++
+	}
+	keys := make([]string, 0, len(n))
+	for k := range n {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s %d", k, n[k]))
+	}
+	log.Printf("fleet: pod sleep: %d awake pods: %s", len(b.holds), strings.Join(parts, ", "))
+}
+
+// podHold is why the last pass kept a pod awake ("" unknown or counting down).
+func (s *Server) podHold(pod string) string {
+	b := &s.podSleep
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.holds[pod]
+}
+
 // podQuietFor is how long each pod has been quiet (the node page / view).
 func (s *Server) podQuietFor(pod string, now time.Time) time.Duration {
 	b := &s.podSleep
@@ -557,6 +629,7 @@ type PodSleepPod struct {
 	Sleep     string     `json:"sleep"` // awake · asleep · waking
 	Since     *time.Time `json:"since,omitempty"`
 	QuietSecs int        `json:"quiet_secs,omitempty"`
+	Hold      string     `json:"hold,omitempty"` // why it stays awake (the alerts replica's last pass)
 	WakeWhy   string     `json:"wake_why,omitempty"`
 }
 
@@ -583,7 +656,8 @@ func (s *Server) podSleepView(now time.Time) (PodSleepView, error) {
 			if p.State != store.PodLive {
 				continue
 			}
-			line := PodSleepPod{Pod: p.Pod, Cluster: p.Cluster, Principal: p.PrincipalID, Sleep: "awake", WakeWhy: p.WakeWhy}
+			line := PodSleepPod{Pod: p.Pod, Cluster: p.Cluster, Principal: p.PrincipalID, Sleep: "awake", WakeWhy: p.WakeWhy,
+				Hold: s.podHold(p.Pod)}
 			v.Total++
 			switch p.Sleep {
 			case store.PodAsleep:
