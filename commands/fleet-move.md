@@ -139,6 +139,10 @@ applies the same way. What differs:
 
 - **Only an idle session moves** — a window whose `@claude_state` is `working`
   is `refused:busy` (exit 11); a move never cuts a turn in half.
+- **A transcript bundle carries at most 64 MB** (`FLEET_MOVE_BUNDLE_MAX_MB`,
+  the hub's and its ingress's bound): a larger one is `refused:too-large`
+  (exit 12) at plan time, before anything stops — move it over ssh
+  (`--to <user>@<host>`). The dry run prints the bundle's size.
 - The hub chooses the target fleet on that machine (it must host the repo and
   pass the placement gates a new session pays) and is asked BEFORE anything
   stops. Then the agent is stopped, the transcript is uploaded, the issue's
