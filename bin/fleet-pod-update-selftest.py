@@ -147,7 +147,8 @@ class Pod(unittest.TestCase):
             "FLEET_POD_UPDATE_REPORT": self.report, "FLEET_POD_UPDATE_SEED": self.seed,
             "FLEET_POD_UPDATE_ANCHOR": j("anchor.pub"), "FLEET_POD_UPDATE_CCQUOTA": cq,
             "FLEET_POD_UPDATE_HUB": "http://hub.invalid", "FLEET_POD_UPDATE_SETTLE": "0",
-            "FLEET_POD_UPDATE_KEEP_SECS": "0", "FLEET_NODE_UPDATE_PLATFORM": "linux-amd64",
+            "FLEET_POD_UPDATE_KEEP_SECS": "0", "FLEET_POD_UPDATE_SPREAD": "0",
+            "FLEET_NODE_UPDATE_PLATFORM": "linux-amd64",
             "FAKE_REL": self.rel,
         })
 
@@ -413,6 +414,42 @@ class Pod(unittest.TestCase):
         self.tick(V4)
         self.assertFalse(os.path.isdir(os.path.join(self.root, V1)))
         self.assertTrue(os.path.isdir(os.path.join(self.root, V3)))   # .prev
+
+    # -- K (2026-12-03: a pod's volume held 5 releases and 3 dead stages)
+    def test_K_prune_unfinished_stages(self):
+        self.seed_image(V1, seq=1)
+        self.tick(V1)
+        self.in_use(V1)
+        old, young = os.path.join(self.root, V3 + ".partial.partial"), os.path.join(self.root, V4 + ".partial")
+        for d in (old, young):
+            os.makedirs(os.path.join(d, "bin"))
+        t = time.time() - 3600
+        os.utime(old, (t, t))
+        self.tick(V1)   # current: prune runs
+        self.assertFalse(os.path.isdir(old), "a dead stage was kept")
+        self.assertTrue(os.path.isdir(young), "a stage under 10 minutes old was removed")
+        self.assertTrue(os.path.isdir(os.path.join(self.root, V1)))
+
+    # -- L (2026-12-03: 36 pods staged one release in the same minute)
+    def test_L_spread_waits_its_turn(self):
+        self.seed_image(V1, seq=1)
+        self.tick(V1)
+        self.in_use(V1)
+        make_release(self.rel, V2, seq=2)
+        os.environ["FLEET_POD_UPDATE_SPREAD"] = "100000"
+        lag = pu.spread_delay(100000)
+        if lag == 0:
+            self.skipTest("this host's share is 0")
+        st = self.tick(V2)
+        self.assertEqual((st["result"], self.cur()), ("waiting", V1), st)
+        # its turn comes: the target first seen long enough ago
+        st["target_seen"]["at"] = time.time() - lag - 1
+        pu.write_json(os.path.join(self.state, "update.json"), st)
+        st = self.tick(V2)
+        self.assertEqual(st["phase"], "switched", st)
+        self.assertEqual(self.cur(), V2)
+        # an empty pod never waits (spread is for a running one)
+        self.assertEqual(pu.spread_delay(0), 0)
 
     # -- J
     def test_J_verify_wait_said_once(self):
