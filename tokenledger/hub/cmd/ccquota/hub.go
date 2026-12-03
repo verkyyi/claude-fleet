@@ -1130,6 +1130,7 @@ func runHub(args []string) error {
 	if srv.Fleet {
 		// Node-lost / lease-conflict alerts (claude-fleet#1630).
 		srv.NodeLostAfter = api.NodeLostAfterFromEnv()
+		srv.PodLostAfter = api.PodLostAfterFromEnv()
 		srv.BoxDiskPath = api.BoxDiskPathFromEnv() // box_disk_* (BREAK-IT box-disk-near-eviction)
 		srv.UsageSilentAfter = api.UsageSilentAfterFromEnv()
 		srv.PoolUsageSilentAfter = api.PoolUsageSilentAfterFromEnv()

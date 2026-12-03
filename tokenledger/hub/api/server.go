@@ -395,6 +395,10 @@ type Server struct {
 	// node_lost alert (FLEET_NODE_LOST_ALERT_SECS, claude-fleet#1630); zero =
 	// the 120 s default.
 	NodeLostAfter time.Duration
+	// PodLostAfter is the same for a machine that is a hub-made cluster pod
+	// (FLEET_POD_LOST_ALERT_SECS, claude-fleet#5799); zero = the 10 min
+	// default.
+	PodLostAfter time.Duration
 	// BoxDiskPath is a path on the box's root filesystem
 	// (CCQUOTA_BOX_DISK_PATH): box_disk_high / box_disk_full read it. "" = off.
 	BoxDiskPath string

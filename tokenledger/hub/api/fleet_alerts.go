@@ -42,6 +42,9 @@ const nodeAlertTick = 15 * time.Second
 // alerting on it forever would bury the live ones.
 const nodeLostHorizon = 7 * 24 * time.Hour
 
+// defaultPodLostAfter is FLEET_POD_LOST_ALERT_SECS's default (claude-fleet#5799).
+const defaultPodLostAfter = 10 * time.Minute
+
 // fleetAlertKeep is how long a cleared alert is kept.
 const fleetAlertKeep = 30 * 24 * time.Hour
 
@@ -52,6 +55,22 @@ func NodeLostAfterFromEnv() time.Duration {
 		return time.Duration(n) * time.Second
 	}
 	return defaultNodeLostAfter
+}
+
+// PodLostAfterFromEnv reads FLEET_POD_LOST_ALERT_SECS: unset, empty or not a
+// positive integer → the 10 min default.
+func PodLostAfterFromEnv() time.Duration {
+	if n, err := strconv.Atoi(strings.TrimSpace(os.Getenv("FLEET_POD_LOST_ALERT_SECS"))); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	return defaultPodLostAfter
+}
+
+func (s *Server) podLostAfter() time.Duration {
+	if s.PodLostAfter > 0 {
+		return s.PodLostAfter
+	}
+	return defaultPodLostAfter
 }
 
 func (s *Server) nodeLostAfter() time.Duration {
@@ -107,6 +126,7 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 	}
 	settings, _ := s.Store.FleetSettings()
 	after := s.nodeLostAfter()
+	pods := podLostBook{s: s, queued: map[string]map[string]bool{}}
 	for _, n := range nodes {
 		if n.LastHeartbeat == nil || now.Sub(*n.LastHeartbeat) > nodeLostHorizon {
 			continue
@@ -120,13 +140,29 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 		if silent.Before(since) {
 			silent = since
 		}
-		if now.Sub(silent) <= after {
+		// A person's cluster pod (claude-fleet#5799) is judged as a pod: a
+		// planned restart is not a loss, and a pod the cluster cannot place
+		// or the hub took down is another alert's to say.
+		lostAfter := after
+		pod := pods.of(n.Hostname)
+		if pod != nil {
+			if why := pods.quiet(pod); why != "" {
+				pods.supersede(n, why, now)
+				continue
+			}
+			lostAfter = s.podLostAfter()
+		}
+		if now.Sub(silent) <= lostAfter {
 			continue
 		}
-		detail, _ := json.Marshal(map[string]any{
+		fields := map[string]any{
 			"endpoint_id": n.EndpointID, "hostname": n.Hostname, "os_user": n.OSUser,
-			"last_heartbeat": n.LastHeartbeat.UTC(), "after_secs": int(after / time.Second),
-		})
+			"last_heartbeat": n.LastHeartbeat.UTC(), "after_secs": int(lostAfter / time.Second),
+		}
+		if pod != nil {
+			fields["pod"], fields["cluster"] = pod.Pod, pod.Cluster
+		}
+		detail, _ := json.Marshal(fields)
 		raised, err := s.Store.RaiseFleetAlert(store.AlertNodeLost, n.EndpointID, string(detail), now)
 		if err != nil {
 			log.Printf("fleet alerts: raise node_lost %s: %v", n.EndpointID, err)
@@ -156,6 +192,77 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 	// Every alert to the admins (claude-fleet QSSW), last: this pass's raises
 	// go out on it.
 	s.AlertNotifyTick(since, now)
+}
+
+// podLostBook is one sweep's view of the cluster pods behind the roster's
+// machines (claude-fleet#5799). Of the 47 node_lost raised on 2026-12-02/03,
+// none was a machine lost: 18 were one batch of pods restarted by hand (back
+// within 2-9 min), 14 pods that sat Pending for hours on a full node, 6 one
+// hub replica's links dropping at once, the rest short pod restarts. So for
+// an endpoint whose machine is a pod the hub made:
+//
+//   - the threshold is PodLostAfter (FLEET_POD_LOST_ALERT_SECS, 10 min), not
+//     120 s: a roll, an image patch or a pod deleted and recreated comes back
+//     within it;
+//   - a pod its cluster's open cluster_full names (claude-fleet#5793: the
+//     scheduler cannot place it) raises nothing — cluster_full already says
+//     it, once for the cluster — and an open node_lost on it is cleared;
+//   - a pod the hub records as no longer standing (destroying · gone ·
+//     failed) raises nothing either: it was taken down, not lost.
+//
+// A machine that is not a hub-made pod — a Mac, a cluster's ops link, a pod
+// moved in by hand — keeps the 120 s rule, byte for byte.
+type podLostBook struct {
+	s      *Server
+	queued map[string]map[string]bool // cluster → pods its open cluster_full names
+}
+
+// of is host's cluster pod, nil when host is not one the hub made.
+func (b *podLostBook) of(host string) *store.ClusterPod {
+	name := podKey(host)
+	if !clusterReadingPodRE.MatchString(name) {
+		return nil
+	}
+	p, err := b.s.Store.ClusterPodOf(name)
+	if err != nil {
+		return nil
+	}
+	return p
+}
+
+// quiet is why p's silence is not a node_lost, "" when it is one.
+func (b *podLostBook) quiet(p *store.ClusterPod) string {
+	if !p.Held() {
+		return "pod " + p.State
+	}
+	cluster := strings.ToLower(p.Cluster)
+	q, ok := b.queued[cluster]
+	if !ok {
+		q = map[string]bool{}
+		if raw, _, open, err := b.s.Store.OpenFleetAlert(store.AlertClusterFull, cluster); err == nil && open {
+			var d clusterFullDetail
+			if json.Unmarshal([]byte(raw), &d) == nil {
+				for _, r := range d.Pods {
+					q[r.Pod] = true
+				}
+			}
+		}
+		b.queued[cluster] = q
+	}
+	if q[strings.ToLower(p.Pod)] {
+		return "cluster_full"
+	}
+	return ""
+}
+
+// supersede clears n's open node_lost: what kept it quiet says it instead.
+func (b *podLostBook) supersede(n store.Node, why string, now time.Time) {
+	if cleared, err := b.s.Store.ClearFleetAlert(store.AlertNodeLost, n.EndpointID, now); err != nil {
+		log.Printf("fleet alerts: clear node_lost %s: %v", n.EndpointID, err)
+	} else if cleared {
+		log.Printf("fleet alert cleared: node_lost %s@%s (%s) — %s, not a lost machine",
+			n.OSUser, nodeLabel(n.Hostname), n.EndpointID, why)
+	}
 }
 
 // nodeBack clears a node's node_lost: called on every heartbeat.
