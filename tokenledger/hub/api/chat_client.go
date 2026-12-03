@@ -135,6 +135,32 @@ func (g *geoDB) lookup(ip netip.Addr) (country, province, city string) {
 	}
 }
 
+// fields → country, province, ISP ("" each when unknown or not IPv4): the
+// caller-network classing (caller_net.go) reads the ISP column.
+func (g *geoDB) fields(ip netip.Addr) (country, province, isp string) {
+	region := g.region(ip)
+	if region == "" {
+		return "", "", ""
+	}
+	f := strings.Split(region, "|")
+	at := func(i int) string {
+		if i < len(f) && f[i] != "0" {
+			return strings.TrimSpace(f[i])
+		}
+		return ""
+	}
+	switch {
+	case len(f) == 5 && len(at(4)) == 2 && strings.ToUpper(at(4)) == at(4): // v3: 国家|省份|城市|ISP|ISO
+		return at(0), at(1), at(3)
+	case len(f) >= 5: // v2: 国家|区域|省份|城市|ISP
+		return at(0), at(2), at(4)
+	case len(f) == 4: // 国家|省份|城市|ISP
+		return at(0), at(1), at(3)
+	default:
+		return at(0), "", ""
+	}
+}
+
 func (g *geoDB) region(ip netip.Addr) string {
 	if !ip.Is4() {
 		return ""

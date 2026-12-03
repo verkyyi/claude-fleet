@@ -91,3 +91,13 @@ Store 测试覆盖秒迁移、重复迁移、混合单位、事务上报去重�
 - 每分钟写 `fleet_health_vantage`（只存目标名、ok、各段耗时）和 `fleet_health_probes` 的 `vantage-<id>` 一行（有一项失败即 failed）：连续三分钟失败开事件、走 `s.notify`，复用同一条规则。超过 5 分钟没有上报 = 「探测点离线」，不开事件、不算故障。公开页只给成功率与 p50 / p95（成功的请求），样本 < 20 显示「—」，7 天聚合缓存 2 分钟。
 - `schedules` 组件：真实定时任务那条路——近 24 小时内运行超过 3 小时还没结束、结束超过 15 分钟结果没交出（`delivery_queued=0`）、`schedule_result` 通知 15 分钟没发出，任一项即 failed。不建探测用的定时任务（那要一台机器和每天的 token）；公开页另给近 24 小时 / 7 天的运行成功率与微信通知送达率。
 - 部署：国内点在上海一台 Mac mini（用户 crontab，每分钟一次，不让机器保持唤醒），美国点是加州一台托管 Mac 上的 fleet service（`--every 60`）。key 放在各自机器的 `~/.config/fleet-vantage/env`（0600）。
+
+## 调用方网络（管理员）
+
+谁在调用 Agent 入口：`/mcp`（POST = 一次 JSON-RPC，GET = SSE 流）、`/oauth/token`、`/oauth/authorize`、`/oauth/register`，按**网络类型**按小时计数（`api/caller_net.go`，表 `fleet_caller_net`，留 31 天）。
+
+- **调用方地址**：X-Forwarded-For 里最右边一个公网、且不在 `CCQUOTA_FRONT_DOOR_IPS` 里的地址，否则 socket 对端。今天三条路都在 forwardedTrust 之前把地址交好：加速器（PROXY protocol → traefik 追加客户端）、深圳入口（X-Forwarded-For 最左）、CDN（CloudFront-Viewer-Address）。加速器改成「在边缘卸 TLS、按 HTTP 回源」时，把它的回源地址写进 `CCQUOTA_FRONT_DOOR_IPS`，否则所有调用都会被算成阿里云。
+- **分类**：用聊天入口已加载的离线 ip2region 库（`CCQUOTA_FLEET_CHAT_GEO_DB`）的 ISP 字段：腾讯云 · 阿里云 · AWS · 其他云 · 运营商（`isp`）· 不明；地区 `cn`（大陆）/ `intl`（含港澳台）。库里没有的记 `unknown`。
+- **入口**：`cdn`（带 CDN 密钥）· `edge`（深圳入口转发的主机）· `direct`（直达集群前端 —— tokenman.io 大陆解析时就是加速器）。
+- **存什么**：小时 × 路由 × 入口 × 类型 × 地区的次数、5xx 次数、新 MCP 会话数（不带 Mcp-Session-Id 的 POST，即 initialize）、hub 自己的处理时间（分档 ≤100/300/1000/3000 ms，SSE 流不计时）。**不存地址、人、会话号。**
+- **在哪看**：`/v1/health` 管理员段的 `callers_24h` / `callers_7d`（每行均值、最大、p50/p95 分档上限，-1 = 超过 3 s）；公开 `/v1/status` 不带。

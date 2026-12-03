@@ -573,7 +573,14 @@ type Server struct {
 
 	// httpStats counts this replica's requests and 5xx per minute, for the
 	// post-release watch (fleet_release_canary.go, claude-fleet#4915).
-	httpStats    httpStats
+	httpStats httpStats
+	// callerNet counts who calls the agent door by kind of network
+	// (caller_net.go): this replica's counts, flushed to the store each minute.
+	callerNet callerNetCounts
+	// FrontDoorIPs are a front door's own addresses (an accelerator that
+	// ends TLS and forwards over HTTP, CCQUOTA_FRONT_DOOR_IPS): never taken as
+	// a caller when reading X-Forwarded-For.
+	FrontDoorIPs []netip.Prefix
 	publicHealth publicHealthCache
 	vantages     vantageCache
 	// healthUnrecorded alerts on failed probes the database would not record
@@ -1338,6 +1345,8 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		next.ServeHTTP(sw, r)
 		// the post-release watch's 5xx count (claude-fleet#4915)
 		s.httpStats.add(sw.status, time.Now())
+		// who calls the agent door, by kind of network (caller_net.go)
+		s.noteCaller(r, sw.status, time.Since(start)-held, time.Now())
 		path := r.URL.Path
 		if strings.HasPrefix(path, InvitePath) {
 			path = InvitePath + "…"
