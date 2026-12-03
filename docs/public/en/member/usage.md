@@ -177,6 +177,12 @@ The line at the top of the panel is only about the session you are looking at: h
 
 When the context is nearly full, a repository task's session hands itself off to a new session that carries on; in a blank session you can just say "hand off".
 
+### A limit on sessions working at once
+
+When the admin turns this limit on, the sessions you have **working at once** (running a turn) are capped, counted across all your machines; sessions that are open but idle do not count. The default is 2 on a trial and 4 on a paid plan, and the admin can set yours by hand.
+
+Opening a new session at the limit (⌘P, a session dispatching a task, a scheduled task) does not fail: it queues, you see 「排队中（第 N 个）」 (queued, number N), and it starts by itself when one of your sessions finishes. Talking to a session that is already open is not affected.
+
 ## Optional: your own keys for common actions
 
 tokenman uses one key, ⌘P (phone: `F12` or `⌃] p`); everything else is in the panel: New session, Shell and Quit tokenman are rows of it — pick one and press ↵, or type a few letters ("shell", "quit") to land on it; quitting asks first. ⌘K (clear), ⌘T (new tab), ⌘N (new window) and ⌘Q (quit) are iTerm2's again. If you are used to the old shortcuts, add them back in `~/.config/claude-fleet/fleet.conf` on your own computer:

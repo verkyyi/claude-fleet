@@ -246,6 +246,11 @@ printf '%s\n' "\$*" >> "$PLACE_LOG"
 printf '%s\n' "\${CCQUOTA_TOKEN:-<unset>}" > "$WORK/place.env"
 # the seed a scratch carries (T672): --body-file's contents, before the caller removes it
 prev=''; for a in "\$@"; do [ "\$prev" = --body-file ] && cat "\$a" > "$WORK/place.body"; prev=\$a; done
+# PLACE_QUEUED_TIMES=N (claude-fleet#5795): the first N asks are held in the line
+if [ -n "\${PLACE_QUEUED_TIMES:-}" ]; then
+  n=\$(( \$(cat "$WORK/place.queued" 2>/dev/null || echo 0) + 1 )); echo "\$n" > "$WORK/place.queued"
+  if [ "\$n" -le "\$PLACE_QUEUED_TIMES" ]; then printf 'REFUSED QUEUED\t排队中（第 %s 个）：同时在干活的会话已到上限 2 个\n' "\$n"; exit 4; fi
+fi
 [ -z "\${PLACE_DISPATCH:-}" ] || printf '%s\n' "\$PLACE_DISPATCH" > "\$FLEET_DISPATCH_RESULT"
 [ -z "\${PLACE_EXECUTION:-}" ] || printf '%s\n' "\$PLACE_EXECUTION" > "\$FLEET_EXECUTION_RESULT"
 [ -n "\${PLACE_ANSWER:-}" ] && printf '%s\n' "\$PLACE_ANSWER"
@@ -279,7 +284,7 @@ PY
 
 run_spawn() { # $@ = args to dash-issue-session.sh
   : > "$GH_LOG"; : > "$TMUX_LOG"; : > "$GIT_LOG"; : > "$DISPLAY_LOG"; : > "$LEASE_LOG"; : > "$PLACE_LOG"
-  rm -f "$WORK/place.env" "$WORK/tmux.env" "$WORK/ccq.log"
+  rm -f "$WORK/place.env" "$WORK/tmux.env" "$WORK/ccq.log" "$WORK/place.queued"
   rm -rf "$WORK/dash/.claude-dash"
   # HUBCACHE=1: a fresh hub session table with no session in it (issue #1610).
   if [ "${HUBCACHE:-0}" = 1 ]; then
@@ -358,6 +363,24 @@ gh_has '--add-assignee'                          && fail "REMOTE leaves the GitH
 lease_has release                                && fail "REMOTE the lease is the remote fleet's now — never given back"
 head -n1 "$LEASE_LOG" | grep -q '^acquire' || fail "REMOTE the lease is taken BEFORE placing"
 ok "REMOTE mac-b busy → sent to mac-a with its reason; no window, no claim, lease kept"
+
+# ===== QUEUED (claude-fleet#5795): over the person's working limit =================
+# The hub keeps the start's place while the SAME key asks again: asked until let
+# in, each place said once; past FLEET_PLACE_QUEUE_WAIT refused, never opened here.
+CLAIM_STATE=$'0\tOPEN' LEASE_ANSWER="GRANTED mac-b" PLACE_ANSWER="$REMOTE_LINE" PLACE_QUEUED_TIMES=2 \
+  FLEET_PLACE_QUEUE_POLL=1 FLEET_PLACE_QUEUE_WAIT=30 run_spawn 258
+[ "$(rc)" = 0 ]                                  || fail "QUEUED let in after two asks exits 0 (rc=$(rc))" "$(cat "$WORK/spawn.err")"
+[ "$(wc -l < "$PLACE_LOG" | tr -d ' ')" = 3 ]   || fail "QUEUED asks three times" "$(cat "$PLACE_LOG")"
+# the same ask each time: the same --key, or the dispatch's own request id
+[ "$(sort -u "$PLACE_LOG" | wc -l | tr -d ' ')" = 1 ] || fail "QUEUED every ask is the same ask (same key)" "$(cat "$PLACE_LOG")"
+{ err_has '排队中（第 1 个）' && err_has '排队中（第 2 个）'; } || fail "QUEUED says each place" "$(cat "$WORK/spawn.err")"
+tmux_has 'new-window'                            && fail "QUEUED a start sent elsewhere opens nothing here"
+CLAIM_STATE=$'0\tOPEN' LEASE_ANSWER="GRANTED mac-b" PLACE_ANSWER="$REMOTE_LINE" PLACE_QUEUED_TIMES=9 \
+  FLEET_PLACE_QUEUE_POLL=1 FLEET_PLACE_QUEUE_WAIT=0 run_spawn 258
+[ "$(rc)" = 2 ]                                  || fail "QUEUED still waiting refuses as full (rc=$(rc))" "$(cat "$WORK/spawn.err")"
+err_has '排队中（第 1 个）'                      || fail "QUEUED the refusal says the place"
+tmux_has 'new-window'                            && fail "QUEUED must never open here instead (that walks past the line)"
+ok "QUEUED the same key asks again until let in; still waiting ⇒ refused with its place, never opened here"
 
 # an explicit --as of a file the release ships is still the hub's to place (T672)
 CLAIM_STATE=$'0\tOPEN' LEASE_ANSWER="GRANTED mac-b" PLACE_ANSWER="$REMOTE_LINE" run_spawn 258 --as fleet-worker

@@ -627,6 +627,12 @@ func (s *Server) scheduleRunRequest(w http.ResponseWriter, r *http.Request, owne
 			httpError(w, 429, err.Error())
 			return
 		}
+		// The owner's line for a working slot (claude-fleet#5795): a 429 makes
+		// the runner defer (exit 75) and ask again with the same run id.
+		if err = s.workGate(owner, workLineRef("schedule", rid), "schedule", row.Spec.ID, time.Now()); err != nil {
+			httpError(w, 429, err.Error())
+			return
+		}
 		run, e = s.Store.AdmitScheduleWithin(s.scheduleLimitsFor(owner), owner, ep.ID, in.ID, in.Slot, in.Revision, in.Attempt, in.Manual, time.Now())
 	} else {
 		if len(in.Summary) > 128<<10 || len(in.Error) > 2000 || len(in.SessionID) > 200 {
