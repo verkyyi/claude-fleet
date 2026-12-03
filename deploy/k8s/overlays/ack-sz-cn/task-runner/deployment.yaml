@@ -78,9 +78,10 @@ spec:
           volumeMounts:
             - {name: guard-run, mountPath: /run}
           env:
-            # this cluster's kube-dns ClusterIP and its ranges (ACK sz: pods
-            # 172.20.0.0/16, services 172.21.0.0/20 — both inside 172.16.0.0/12)
-            - {name: GUARD_DNS, value: "172.21.0.10"}
+            # this cluster's kube-dns ClusterIP, filled at apply (the README's
+            # steps: kubectl -n kube-system get svc kube-dns); the pod and service
+            # ranges both sit inside 172.16.0.0/12, refused below
+            - {name: GUARD_DNS, value: "set-by-person"}
             - {name: GUARD_METADATA, value: "100.100.100.200/32"}
             - {name: GUARD_DENY, value: "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 0.0.0.0/8 224.0.0.0/4 240.0.0.0/4"}
           command: ["/bin/sh", "-c"]

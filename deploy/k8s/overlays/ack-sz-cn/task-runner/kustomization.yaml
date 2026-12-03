@@ -6,6 +6,7 @@
 #
 # Placeholder the apply replaces (no registry is committed):
 #   acr.invalid/fleet/task-runner-codex:set-by-person  the --target codex image, by digest
+#   GUARD_DNS set-by-person                            the cluster's kube-dns ClusterIP
 # Secret tokenman-runner-ack (key `token`: svc:tokenman-runner-ack, scope
 # tasks:run) is made in the cluster, never here.
 apiVersion: kustomize.config.k8s.io/v1beta1

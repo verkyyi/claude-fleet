@@ -276,9 +276,9 @@ principal, listed in `fleet.task_runner.ack_runners`).
 **Its network.** ACK's flannel enforces no NetworkPolicy, so the wall is the pod's
 `egress-guard` init container (root with `NET_ADMIN`/`NET_RAW` only, the runner itself has no
 capability): its own iptables, nft else legacy, and the pod does not start when neither takes the
-rules. Out: the cluster DNS (`172.21.0.10:53`) and the public internet. Refused: the Aliyun
+rules. Out: the cluster DNS (kube-dns's ClusterIP, port 53) and the public internet. Refused: the Aliyun
 metadata address `100.100.100.200`, `10.0.0.0/8` (the VPC — nodes, RDS, Redis: the 活页
-databases), `172.16.0.0/12` (the pod `172.20.0.0/16` and service `172.21.0.0/20` ranges — every
+databases), `172.16.0.0/12` (the cluster's pod and service ranges both sit in it — every
 other namespace, 活页's included), `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`; IPv6 out is
 dropped. `networkpolicy.yaml` (default deny + DNS + public) says the same for a CNI that enforces
 it. The pod sits on the idle node pool (`alibabacloud.com/nodepool-id`
@@ -310,10 +310,11 @@ SHA=$(git rev-parse --short=12 HEAD)
 4. **Token Secret** — `kubectl -n tokenman-runner create secret generic tokenman-runner-ack --from-file=token=<file>`
    (the file, never a command line), then delete the file.
 5. **Apply** —
-   `kubectl kustomize deploy/k8s/overlays/ack-sz-cn/task-runner | sed "s#acr.invalid/fleet/task-runner-codex:set-by-person\$#$IMAGE#" > /tmp/tr-ack.yaml`,
-   check no `acr.invalid` is left, `kubectl apply --dry-run=server -f /tmp/tr-ack.yaml`, then
-   `kubectl apply -f /tmp/tr-ack.yaml`. Check first: `kubectl -n kube-system get svc kube-dns`
-   is `172.21.0.10` (else change `GUARD_DNS`), and the pool's nodes carry no taint the pod does
+   `DNS=$(kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}')` (the egress
+   guard's `GUARD_DNS`), then
+   `kubectl kustomize deploy/k8s/overlays/ack-sz-cn/task-runner | sed -e "s#acr.invalid/fleet/task-runner-codex:set-by-person\$#$IMAGE#" -e "s#value: set-by-person\$#value: \"$DNS\"#" > /tmp/tr-ack.yaml`,
+   check no `set-by-person` / `acr.invalid` is left, `kubectl apply --dry-run=server -f /tmp/tr-ack.yaml`, then
+   `kubectl apply -f /tmp/tr-ack.yaml`. Check first that the pool's nodes carry no taint the pod does
    not tolerate (`kubectl describe node` on the two pool nodes).
 6. **Settings** — `fleet hub set fleet.task_runner.ack_runners svc:tokenman-runner-ack` FIRST,
    then `fleet hub set fleet.task_runner.sites aws,ack` (optional
