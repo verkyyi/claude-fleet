@@ -59,6 +59,7 @@
 - [DOMESTIC-MODELS.md](dev/DOMESTIC-MODELS.md) — 国内模型直连：评估与实现路线（DeepSeek 已上线，P1–P3 待定）
 - [MANAGED-NODE.md](dev/MANAGED-NODE.md) · [MANAGED-LINUX.md](dev/MANAGED-LINUX.md) — 托管机器（macOS / Linux）
 - [DOOR-SIMPLIFY.md](dev/DOOR-SIMPLIFY.md) — 门简化方案（设计，待确认）
+- [TASK-RUNNER.md](dev/TASK-RUNNER.md) — 外部用户的任务交给共享执行器（不叫醒个人 pod）
 - [HOST.md](dev/HOST.md) — 只跑会话的 Mac 怎么设
 - [SHARED-MACHINE.md](dev/SHARED-MACHINE.md) — 一台机器一人一个登录
 - [MULTI-MACHINE-OPS.md](dev/MULTI-MACHINE-OPS.md) — 多机运维手册
