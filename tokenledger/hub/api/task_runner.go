@@ -610,7 +610,10 @@ func (s *Server) TaskRunnerSweep(now time.Time) {
 func (s *Server) runnerRow(r *http.Request, t store.RunnerTask) SessionRow {
 	ref := t.Ref()
 	row := SessionRow{ID: ref, Title: t.Title, Agent: t.Agent, Machine: taskRunnerMachine, ref: ref, histID: ref,
-		aliases: []string{ref}, runner: t.ID}
+		aliases: []string{ref}, runner: t.ID, turn: t.Turn}
+	if t.Finished != nil && t.State != store.RunnerQueued && t.State != store.RunnerRunning {
+		row.turnEnded = *t.Finished
+	}
 	switch t.State {
 	case store.RunnerQueued:
 		row.Status, row.State = "working", "queued"

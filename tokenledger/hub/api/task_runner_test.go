@@ -317,3 +317,103 @@ func TestTaskRunnerPassResolvesUnderMachineLists(t *testing.T) {
 		t.Fatalf("an endpoint-less node pass reads as %q", got)
 	}
 }
+
+// wait wakes when a runner turn ends, as it does for a pod session: until=done
+// on a queued/running task answers working → idle at the turn's end, not at
+// its timeout; until=needs_you answers a failed turn.
+func TestTaskRunnerWaitWakesOnTurnEnd(t *testing.T) {
+	h, tok := runnerRig(t)
+	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on")
+	for _, tc := range []struct {
+		until, want string
+		ok          bool
+	}{{"done", "idle", true}, {"needs_you", "needs_you", false}, {"any", "idle", true}} {
+		id := runnerNewTask(t, h, pAlice, "w-"+tc.until, "task "+tc.until)
+		type res struct {
+			out any
+			err error
+		}
+		got := make(chan res, 1)
+		go func() {
+			out, err := h.srv.CallSessionTool(agentReq(pAlice), "wait", map[string]any{"ids": []any{id}, "until": tc.until, "timeout_s": 30})
+			got <- res{out, err}
+		}()
+		time.Sleep(300 * time.Millisecond) // the wait has read its baseline
+		tasks := runnerClaim(t, h, tok, "r1", 1)
+		if len(tasks) != 1 {
+			t.Fatalf("%s: claimed %v", tc.until, tasks)
+		}
+		if st, out := svcDo(t, h, http.MethodPost, TaskRunnerPath+id+"/result", tok, map[string]any{"runner": "r1", "ok": tc.ok,
+			"final": "answer", "error_code": map[bool]string{true: "", false: "engine_error"}[tc.ok], "error": map[bool]string{true: "", false: "boom"}[tc.ok]}); st != http.StatusOK {
+			t.Fatalf("%s: result %d %v", tc.until, st, out)
+		}
+		start := time.Now()
+		select {
+		case r := <-got:
+			if r.err != nil {
+				t.Fatalf("%s: wait: %v", tc.until, r.err)
+			}
+			m := r.out.(map[string]any)
+			evs, _ := m["events"].([]map[string]any)
+			if m["timed_out"] != false || len(evs) != 1 || evs[0]["id"] != id || evs[0]["to"] != tc.want {
+				t.Fatalf("%s: wait answered %v", tc.until, m)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: wait did not wake within 5 s of the turn's end", tc.until)
+		}
+		if d := time.Since(start); d > 3*time.Second {
+			t.Fatalf("%s: wait woke %s after the turn's end", tc.until, d)
+		}
+	}
+}
+
+// A runner turn can end before the caller's wait reads anything (a 2 s turn):
+// a cursor-less wait still answers it at once, and a wait holding a cursor from
+// the last turn answers a follow-up turn that started and ended between reads.
+func TestTaskRunnerWaitSeesATurnThatEndedFirst(t *testing.T) {
+	h, tok := runnerRig(t)
+	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on")
+	id := runnerNewTask(t, h, pAlice, "fast", "quick one")
+	finish := func() {
+		t.Helper()
+		if tasks := runnerClaim(t, h, tok, "r1", 1); len(tasks) != 1 {
+			t.Fatalf("claimed %v", tasks)
+		}
+		if st, out := svcDo(t, h, http.MethodPost, TaskRunnerPath+id+"/result", tok, map[string]any{"runner": "r1", "ok": true, "final": "42"}); st != http.StatusOK {
+			t.Fatalf("result %d %v", st, out)
+		}
+	}
+	wait := func(args map[string]any) map[string]any {
+		t.Helper()
+		start := time.Now()
+		out, err := h.srv.CallSessionTool(agentReq(pAlice), "wait", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d > 3*time.Second {
+			t.Fatalf("wait %v took %s", args, d)
+		}
+		return out.(map[string]any)
+	}
+	finish() // the turn is over before anyone waits
+	m := wait(map[string]any{"ids": []any{id}, "until": "done", "timeout_s": 20})
+	evs, _ := m["events"].([]map[string]any)
+	if m["timed_out"] != false || len(evs) != 1 || evs[0]["to"] != "idle" {
+		t.Fatalf("a cursor-less wait after a fast turn: %v", m)
+	}
+	cursor := m["cursor"].(string)
+	// the cursor holds the ended turn: nothing new
+	if m := wait(map[string]any{"ids": []any{id}, "until": "done", "timeout_s": 1, "cursor": cursor}); m["timed_out"] != true {
+		t.Fatalf("the same turn answered twice: %v", m)
+	}
+	// a follow-up turn starts and ends between two reads
+	if _, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:message"), "session_say",
+		map[string]any{"id": id, "text": "again", "idempotency_key": runnerKey("again")}); err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	m = wait(map[string]any{"ids": []any{id}, "until": "done", "timeout_s": 20, "cursor": cursor})
+	if evs, _ := m["events"].([]map[string]any); m["timed_out"] != false || len(evs) != 1 || evs[0]["to"] != "idle" {
+		t.Fatalf("a follow-up turn that ended between reads: %v", m)
+	}
+}

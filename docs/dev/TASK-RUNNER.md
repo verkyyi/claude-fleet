@@ -85,6 +85,9 @@ thread.
   `session_new` → a queued row per item (agent + model as #5820, `fleet.mcp_models`);
   `sessions_list` · `session_get` · `wait` see runner rows next to the board's (queued/running =
   `working`, idle = `idle`/`turn_done`, failed = `needs_you`/`failed`, cancelled = `ended`);
+  a runner row's cursor mark carries its turn number, so `wait(until=done)` answers a turn that
+  started and ended between two reads, and a cursor-less wait counts a turn that ended in the last
+  2 minutes as news (a 2 s turn often ends before the caller's first wait reads anything);
   `session_read` reads the turns; `session_say` = the next turn; `session_stop` = cancel;
   `session_answer` has nothing to answer (runner tasks never ask).
 - Schedules (P1b): a due schedule of an opted-in person enqueues a runner task instead of being
