@@ -979,6 +979,7 @@ func runHub(args []string) error {
 		WxPay:               wxPayFromEnv(os.Getenv),
 		WxGW:                wxGatewayFromEnv(os.Getenv),
 		LivePage:            livePagePartnerFromEnv(os.Getenv),
+		KfProfileToken:      strings.TrimSpace(os.Getenv("KF_PROFILE_TOKEN")),
 		SessionSecret:       os.Getenv("CCQUOTA_SESSION_SECRET"),
 		Pricing:             table,
 		ViewerToken:         *token,
@@ -1448,6 +1449,13 @@ func wxGatewayFromEnv(getenv func(string) string) *api.WxGateway {
 	// An admin's service notice (claude-fleet#4063): unset ⇒ the same fallback.
 	g.TplNotice = strings.TrimSpace(getenv("CCQUOTA_WX_TPL_NOTICE"))
 	g.TplNoticeFields = strings.TrimSpace(getenv("CCQUOTA_WX_TPL_NOTICE_FIELDS"))
+	// The service account's message book (企微客服「客户档案」第二版): every
+	// message sent is reported to workbench's POST /internal/oa/log, with the
+	// same gate token. Unset ⇒ nothing reported.
+	if u := strings.TrimSpace(getenv("CCQUOTA_WX_OA_LOG_URL")); u != "" {
+		g.OALogURL = u
+		log.Printf("wechat message book: on, reporting to %s", u)
+	}
 	return g
 }
 

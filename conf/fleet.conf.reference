@@ -2768,6 +2768,10 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #   CCQUOTA_WX_TPL_NOTICE         an admin's service notice to members (/admin/notices): a 「系统维护通知」-like
 #                                 template · _FIELDS names its fields (default thing1=title,thing2=body,time3=time;
 #                                 what: title · body · time · link) · unset = chat message, else mail
+#   CCQUOTA_WX_OA_LOG_URL         workbench's POST /internal/oa/log (企微客服「客户档案」消息账): every message sent
+#                                 through the service account is reported there, async, same x-internal-token
+#                                 · unset = nothing reported
+#   KF_PROFILE_TOKEN              Bearer gate of GET /internal/kf/profile (企微客服「客户档案」) · unset = 404 · 密钥
 #   CCQUOTA_SESSION_SECRET        signs sessions on a hub without GitHub · 必填 then · 密钥
 # Other:
 #   CCQUOTA_FLEET                 1 = fleet on · 必填

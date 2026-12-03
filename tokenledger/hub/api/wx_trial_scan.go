@@ -779,7 +779,7 @@ func (s *Server) tellTrialTurn(ctx context.Context, code *store.TrialCode, g *st
 	} else {
 		card.Title, card.Description = "轮到你了 · "+Brand+" 试用已开通", "点开直接对话。"
 	}
-	if err := s.WxGW.customNews(ctx, g.OpenID, wxArticle{Title: card.Title, Description: card.Description,
+	if err := s.WxGW.customNews(withOAScene(ctx, "trial.turn"), g.OpenID, wxArticle{Title: card.Title, Description: card.Description,
 		URL: card.URL, PicURL: card.PicURL}); err != nil {
 		log.Printf("trial code %s: tell %s it is their turn: %s", code.ID, pid, wxWhy(wxCode(err)))
 	}
