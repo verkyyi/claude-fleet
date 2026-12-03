@@ -1731,6 +1731,9 @@ const codex = codexSide({ E, STATE, CWD, CODEX, SESSION_CRED, MEDIA, IMAGE_EXT_M
   budgetRefusal, setBudget, budgetView, budget: () => budget,
   holder: (sid) => lockHolder("codex", sid), owner: (sid) => ownerNow("codex", sid) });
 const PROVIDERS_RE = /^(claude|codex)$/;
+// the models a new session may be opened on (/api/open's model): Claude Code's
+// own aliases — dash-raw-session.sh --model takes the same three
+const OPEN_MODEL_RE = /^(opus|sonnet|haiku)$/;
 // what a side's page shows of the other one: running now · its last finished turn
 const sides = () => ({ providers: codex.available() ? ["claude", "codex"] : ["claude"],
   claude: { busy: !!live, last: conv.last || "" }, codex: codex.side() });
@@ -1864,6 +1867,14 @@ async function gateOpen(req, res, person, requiredPurpose = "") {
   // the agent the page chose; none ⇒ the fleet's default (FLEET_AGENT, dash-raw-session.sh decides)
   const agent = tb.body.agent == null || tb.body.agent === "" ? "" : String(tb.body.agent);
   if (agent && !PROVIDERS_RE.test(agent)) return send(res, 400, { error: "unknown agent", code: "agent" });
+  // the model the asker chose (an MCP session_new's, held to the hub's allowlist
+  // there): a Claude Code alias only, checked here too — none ⇒ the machine's
+  // default. Applied ⇒ echoed in the answer, so the hub can tell an old service
+  // (which ignores the field) from a new one.
+  const model = tb.body.model == null || tb.body.model === "" ? "" : String(tb.body.model).toLowerCase();
+  if (model && (!OPEN_MODEL_RE.test(model) || agent === "codex")) {
+    return send(res, 400, { error: "model must be opus, sonnet or haiku for a claude session", code: "model" });
+  }
   // A temporary probe is explicitly owned. The official spawner verifies that
   // this identity still has a live parent; ordinary web sessions retain keep.
   if (requiredPurpose && tb.body.purpose != null && tb.body.purpose !== requiredPurpose) {
@@ -1881,19 +1892,19 @@ async function gateOpen(req, res, person, requiredPurpose = "") {
     if (!k || k.big) return send(res, 400, { error: "图太大或不是图", code: "bad_image" });
     text += `\n\n[附图] ${join(MEDIA, k.ref)}`;
   }
-  const result = await spawnNativeSession(text, agent, "", purpose, parent);
+  const result = await spawnNativeSession(text, agent, "", purpose, parent, model);
   if (!result.fid) return send(res, 503, { state: "refused", reason: "open_failed", error: result.error });
-  log("open", { person, agent: agent || "default" });
-  return send(res, 200, { fid: result.fid, ...(agent ? { agent } : {}), delivery: randomUUIDish(), state: "sent",
+  log("open", { person, agent: agent || "default", ...(model ? { model } : {}) });
+  return send(res, 200, { fid: result.fid, ...(agent ? { agent } : {}), ...(model ? { model } : {}), delivery: randomUUIDish(), state: "sent",
     ...(purpose === "probe" ? { reap_origin: "probe", origin_fid: parent } : {}) });
 }
-async function spawnNativeSession(text, agent, profile = "", purpose = "", parent = "") {
+async function spawnNativeSession(text, agent, profile = "", purpose = "", parent = "", model = "") {
   const target = await firstFleet();
   const pf = join(STATE, `open-${randomUUIDish()}.txt`);
   writeFileSync(pf, text, { mode: 0o600 });
   const args = [...(target ? [target] : []), "--origin", purpose === "probe" ? parent : "hub", "--print", "--no-repo", "--node", "local",
     "--reap-origin", purpose === "probe" ? "probe" : "web", ...(agent ? ["--agent", agent] : []),
-    ...(profile ? ["--as", profile] : []), `--prompt-file=${pf}`];
+    ...(profile ? ["--as", profile] : []), ...(model && OPEN_MODEL_RE.test(model) ? ["--model", model] : []), `--prompt-file=${pf}`];
   const r = await run(RAW, args);
   try { unlinkSync(pf); } catch { /* read by the spawn */ }
   const line = (r.stdout || "").trim().split("\n").filter((l) => l.includes("\t")).pop() || "";

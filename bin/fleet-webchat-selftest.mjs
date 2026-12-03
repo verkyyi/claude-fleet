@@ -1025,6 +1025,17 @@ exit 2
   r = await sreq("/api/open", { method: "POST", headers: PAGE, body: { text: "默认的" } });
   const rl2 = readFileSync(RLOG, "utf8").trim().split("\n").filter((l) => l.startsWith("fleet ")).pop() || "";
   ok(r.status === 200 && !/--agent/.test(rl2), `Y open: no agent chosen ⇒ none passed, the fleet's default decides (${rl2})`);
+  ok(r.status === 200 && !/--model/.test(rl2) && !("model" in JSON.parse(r.body)), `Y open: no model chosen ⇒ none passed, none echoed (${rl2} ${r.body})`);
+  // a model (an MCP session_new's): a Claude Code alias reaches the spawner and is
+  // echoed — the hub reads the echo to tell an old service (which ignores it) apart
+  r = await sreq("/api/open", { method: "POST", headers: PAGE, body: { agent: "claude", model: "Sonnet", text: "用 sonnet" } });
+  const rl3 = readFileSync(RLOG, "utf8").trim().split("\n").filter((l) => l.startsWith("fleet ")).pop() || "";
+  ok(r.status === 200 && JSON.parse(r.body).model === "sonnet" && / --model sonnet /.test(rl3),
+    `Y open: model sonnet passed to the spawner and echoed (${rl3} ${r.body})`);
+  for (const bad of [{ model: "deepseek" }, { model: "gpt-5" }, { agent: "codex", model: "opus" }]) {
+    r = await sreq("/api/open", { method: "POST", headers: PAGE, body: { text: "x", ...bad } });
+    ok(r.status === 400 && JSON.parse(r.body).code === "model", `Y open: ${JSON.stringify(bad)} is 400 model (${r.body})`);
+  }
   // C6 / T965: only an explicitly owned temporary probe gets the probe policy.
   r = await sreq("/api/open", { method: "POST", headers: PAGE,
     body: { purpose: "probe", parent_fid: FID, text: "临时验收" } });

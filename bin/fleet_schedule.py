@@ -10,7 +10,10 @@ import os
 import re
 
 ID = re.compile(r'^schedule-[a-z0-9-]{1,38}$')
-FIELDS = {'id','revision','name','prompt','at','cron','timezone','enabled','deleted','delivery','repo','entry','agent'}
+FIELDS = {'id','revision','name','prompt','at','cron','timezone','enabled','deleted','delivery','repo','entry','agent','model'}
+# the model each run starts on (schedule_model_v1): a Claude Code alias, never a
+# DeepSeek profile (that needs its region's placement); '' = the machine's default
+MODELS = ('', 'opus', 'sonnet', 'haiku')
 
 def validate(sup, doc):
     if not isinstance(doc, dict) or set(doc) - FIELDS:
@@ -27,6 +30,8 @@ def validate(sup, doc):
         raise ValueError('enabled and deleted must be booleans')
     if doc.get('agent','') not in ('','claude','codex'):
         raise ValueError('agent must be claude or codex (empty uses fleet default)')
+    if doc.get('model','') not in MODELS or (doc.get('model') and doc.get('agent')=='codex'):
+        raise ValueError('model must be opus, sonnet or haiku for a claude schedule (empty uses the machine default)')
     delivery=doc.get('delivery') or {}
     if not isinstance(delivery,dict) or set(delivery)-{'wechat','livepage'} or any(type(v) is not bool for v in delivery.values()):
         raise ValueError('invalid delivery')

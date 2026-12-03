@@ -308,11 +308,30 @@ case "$AS_ARG" in
   *[!A-Za-z0-9_.:-]*|[!A-Za-z0-9]*) printf 'dash-raw-session: not an agent name: %s\n' "$AS_ARG" >&2; exit 1 ;;
   *) ;;
 esac
+# --model opus|sonnet|haiku (an MCP session_new / schedule / worker_start): a
+# Claude Code model by name — CC_MODEL, not MODEL_ARG, so none of the DeepSeek
+# road (fixed for life, the hub's region placement) applies. It rides the
+# launcher's argv (the wrapper keeps it for every resume), is stamped
+# @cc_model_pick (fleet-restore.sh's MODEL row brings it back) and goes into
+# the ID's record (a cold park's reopen). Opens on THIS machine only.
+CC_MODEL=''
+if [ -n "$MODEL_ARG" ]; then
+  case "$(printf '%s' "$MODEL_ARG" | tr '[:upper:]' '[:lower:]')" in
+    opus|sonnet|haiku) CC_MODEL=$(printf '%s' "$MODEL_ARG" | tr '[:upper:]' '[:lower:]'); MODEL_ARG='' ;;
+  esac
+fi
+if [ -n "$CC_MODEL" ]; then
+  [ -z "$CX_HOME" ] || { printf 'dash-raw-session: --model %s is a Claude Code session; it cannot resume a Codex home\n' "$CC_MODEL" >&2; exit 2; }
+  case "$AGENT" in
+    ''|claude) AGENT=claude ;;   # a Claude model is Claude Code, whatever the fleet's agent
+    *) printf 'dash-raw-session: --model %s is a Claude Code model; --agent %s cannot run it\n' "$CC_MODEL" "$AGENT" >&2; exit 2 ;;
+  esac
+fi
 if [ -n "$MODEL_ARG" ]; then
   case "$(printf '%s' "$MODEL_ARG" | tr '[:upper:]' '[:lower:]')" in
     deepseek)     MODEL_ARG=deepseek ;;
     deepseek-pro) MODEL_ARG=deepseek-pro ;;
-    *) printf 'dash-raw-session: --model must be deepseek or deepseek-pro (got %s)\n' "$MODEL_ARG" >&2; exit 2 ;;
+    *) printf 'dash-raw-session: --model must be deepseek, deepseek-pro, opus, sonnet or haiku (got %s)\n' "$MODEL_ARG" >&2; exit 2 ;;
   esac
   [ -z "$CX_HOME" ] || { printf 'dash-raw-session: --model %s is a Claude Code session; it cannot resume a Codex home\n' "$MODEL_ARG" >&2; exit 2; }
   AGENT=claude   # a DeepSeek profile is Claude Code, whatever the fleet's agent
@@ -740,6 +759,7 @@ if [ "$BG" = 1 ]; then
   [ "$PLACEHOLDER" = 1 ] && owarg="$owarg --placeholder"
   [ -n "$TASK_REF" ] && owarg="$owarg --task=$TASK_REF"   # T<n>, checked above
   [ -n "$MODEL_ARG" ] && owarg="$owarg --model=$MODEL_ARG"   # deepseek[-pro], checked above
+  [ -n "$CC_MODEL" ] && owarg="$owarg --model=$CC_MODEL"   # opus|sonnet|haiku, checked above
   [ -n "$RESUME_SID" ] && owarg="$owarg --resume=$RESUME_SID"   # hex + dashes, checked above
   case "$WT_ARG" in '') ;; *"'"*) refuse "raw: --worktree path has a quote"; exit 1 ;;
     *) owarg="$owarg --worktree='$WT_ARG'" ;; esac
@@ -784,9 +804,10 @@ fi
 # A model chosen at creation (--model, task J7BN) rides the placement
 # (FLEET_PLACE_MODEL → ccquota place --model) — except where nothing travels.
 if [ "$PLACING" = 1 ]; then
-  if { [ "$NOREPO" = 1 ] && [ -z "$TASK_REF" ]; } || [ -n "$DRAFT" ] || [ -n "${_as_here:-}" ]; then
+  if { [ "$NOREPO" = 1 ] && [ -z "$TASK_REF" ]; } || [ -n "$DRAFT" ] || [ -n "${_as_here:-}" ] || [ -n "$CC_MODEL" ]; then
     _why='a no-repo scratch with no task record'
     [ -n "$DRAFT" ] && _why='a draft scratch (--draft)'
+    [ -n "$CC_MODEL" ] && _why="a session on a chosen model (--model $CC_MODEL)"
     [ -n "${_as_here:-}" ] && _why="a session as $AS_ARG (the agent file is here)"
     if [ "$NODE" != auto ]; then refuse "raw: $_why opens on this machine only — not opening it on $NODE"; exit 1; fi
     PLACING=0
@@ -1209,7 +1230,9 @@ fi
   # --model (task J7BN P1, deepseek[-pro] checked above) rides the launcher's
   # argv — fleet-claude.sh reads it as the DeepSeek profile, the wrapper keeps it
   # for every resume of this window.
-  launch="'$BIN/fleet-session-wrap.sh'${AGENT:+ --agent $AGENT}${AS_ARG:+ --as $AS_ARG}${MODEL_ARG:+ --model $MODEL_ARG}"
+  # --model opus|sonnet|haiku (CC_MODEL, checked above) rides the same way:
+  # fleet-claude.sh hands it to claude and stamps @cc_model.
+  launch="'$BIN/fleet-session-wrap.sh'${AGENT:+ --agent $AGENT}${AS_ARG:+ --as $AS_ARG}${MODEL_ARG:+ --model $MODEL_ARG}${CC_MODEL:+ --model $CC_MODEL}"
   [ -n "$FILL_MARK" ] && launch="FLEET_WT_PENDING=$(printf '%q' "$FILL_MARK") $launch"
   # A cold park's wake (fleet_park_cold.py warm → fleet-id.sh reopen): the wrapper
   # holds the reopened window parked instead of starting the agent — only for a
@@ -1275,6 +1298,9 @@ fi
   # a model chosen at creation is the session's for life (J7BN P1): no switch,
   # no transfer; restore carries it (fleet-restore.sh's MODEL row)
   [ -n "$MODEL_ARG" ] && stamp="$stamp$(fleet_win_stamp_cmd @cc_model_fixed 1 @cc_model "$MODEL_ARG")"
+  # a Claude model chosen at creation: picked, never fixed — restore's MODEL
+  # row carries @cc_model_pick, a cap switch / move still may change it
+  [ -n "$CC_MODEL" ] && stamp="$stamp$(fleet_win_stamp_cmd @cc_model_pick "$CC_MODEL" @cc_model "$CC_MODEL")"
   # a blank session's placeholder name, renamed by its first prompt (T652)
   [ "$PLACEHOLDER" = 1 ] && [ -n "$NAME" ] && stamp="$stamp$(fleet_win_stamp_cmd @title_pending "$NAME")"
   # C2: the task's ID, and — a redo here — its next attempt opened before the agent
@@ -1392,7 +1418,7 @@ fi
 fleet_is_fid "$fid" && bash "$BIN/fleet-id.sh" open "$fid" --window "$win" --socket "$SOCK" \
   --agent "${AGENT:-claude}" ${REPO_ARG:+--repo "$REPO_ARG"} ${NAME:+--title "$NAME"} \
   ${TASK_REF:+--task "$TASK_REF"} ${ID_TASK:+--task "$ID_TASK"} ${PREV_ID:+--prev "$PREV_ID"} \
-  ${RESUME_SID:+--from-native "$RESUME_SID"} ${_idwt:+--worktree "$_idwt"} ${MODEL_ARG:+--model "$MODEL_ARG"} \
+  ${RESUME_SID:+--from-native "$RESUME_SID"} ${_idwt:+--worktree "$_idwt"} ${MODEL_ARG:+--model "$MODEL_ARG"} ${CC_MODEL:+--model "$CC_MODEL"} \
   ${SOURCE:+--session_source "$SOURCE"} ${_idkey:+--key "$_idkey"} >/dev/null 2>&1
 # The worktree remembers its ID beside its record (C4): `fleet-id` in its git dir.
 [ -n "$_idwt" ] && fleet_is_fid "$fid" && fleet_worktree_id_mark "$_idwt" "$fid"

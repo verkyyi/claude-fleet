@@ -606,6 +606,21 @@ func parseWrite(tool string, args map[string]any) (writeRequest, string, error) 
 				break
 			}
 			m, why := checkStartModel(ms, agent)
+			if why != "" && !startModels[strings.ToLower(strings.TrimSpace(ms))] {
+				// a Claude model (opus · sonnet · haiku) the node launches by
+				// name; the hub's fleet.mcp_models allowlist is held by the
+				// caller (submitWrite), which has the settings
+				cm := strings.ToLower(strings.TrimSpace(ms))
+				a := agent
+				if a == "" {
+					a = credvault.Claude
+				}
+				if !mcpModelKnown[a][cm] {
+					err = fault("INVALID_ARGUMENT", "model for agent "+a+" is one of "+strings.Join(mcpKnownList(a), ", ")+", deepseek or deepseek-pro, or absent for the machine's default")
+					break
+				}
+				m, why = cm, ""
+			}
 			if why != "" {
 				err = fault("INVALID_ARGUMENT", why)
 				break
@@ -903,6 +918,14 @@ func (s *Server) submitWrite(ctx context.Context, p fleetPrincipal, tool string,
 	w, idem, err := parseWrite(tool, args)
 	if err != nil {
 		return nil, err
+	}
+	// A Claude model asked over MCP is held to the hub's allowlist
+	// (fleet.mcp_models); a DeepSeek one keeps its own road (J7BN).
+	if m, _ := w.params["model"].(string); tool == "worker_start" && m != "" && !startModels[m] {
+		agent, _ := w.params["agent"].(string)
+		if _, f := s.checkMCPModel(agent, m); f != nil {
+			return nil, f
+		}
 	}
 	if err := s.authorize(p, fleetScopeOf[tool], w.configKey); err != nil {
 		return nil, err

@@ -337,7 +337,8 @@ print("refused\t-\t" + p.get("reason", "Native history is not verified; nothing 
   [ "$p_title" = - ] || rargs+=(--name "$p_title")
   # the model it was opened on for life (task J7BN: deepseek[-pro]) — else the
   # fleet's default would answer the reopen
-  case "${p_model:--}" in deepseek|deepseek-pro) rargs+=(--model "$p_model") ;; esac
+  # — or a Claude model picked at creation (opus|sonnet|haiku, an MCP open's)
+  case "${p_model:--}" in deepseek|deepseek-pro|opus|sonnet|haiku) rargs+=(--model "$p_model") ;; esac
   if [ "$p_repo" != - ] && [ "$p_wt" != - ] && [ -d "$p_wt" ]; then rargs+=(--repo "$p_repo" --worktree "$p_wt")
   elif [ "$p_repo" = - ]; then rargs+=(--no-repo)
   else

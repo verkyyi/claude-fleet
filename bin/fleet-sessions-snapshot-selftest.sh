@@ -184,6 +184,10 @@ nt set-window-option -t oc:scratch-3 @agent_def snapshot-reviewer
 # MODEL row rides the map and the resume starts `--model <m>` again
 nt set-window-option -t oc:issue-4 @cc_model_fixed 1
 nt set-window-option -t oc:issue-4 @cc_model deepseek
+# A Claude model picked at creation (an MCP session_new's, @cc_model_pick):
+# the same MODEL row, resumed `--model <m>` again — picked, never fixed
+nt set-window-option -t oc:issue-2 @cc_model_pick sonnet
+nt set-window-option -t oc:issue-2 @cc_model sonnet
 
 # ---- A. save ---------------------------------------------------------------
 out=$(ss save) || fail "A: save exited non-zero ($out)"
@@ -206,7 +210,9 @@ grep -qx $'AGENTDEF\tf0000000-0000-4000-8000-000000000003\tsnapshot-reviewer' "$
 [ "$(grep -c '^AGENTDEF' "$WORK/conf/global/sessions.snapshot.d/oc.map")" = 1 ] || fail "A: a plain session got an AGENTDEF row"
 grep -qx $'MODEL\tf0000000-0000-4000-8000-000000000004\tdeepseek' "$WORK/conf/global/sessions.snapshot.d/oc.map" \
   || fail "A: the fixed-model session has no MODEL row in the map (J7BN)"
-[ "$(grep -c '^MODEL' "$WORK/conf/global/sessions.snapshot.d/oc.map")" = 1 ] || fail "A: a plain session got a MODEL row"
+grep -qx $'MODEL\tf0000000-0000-4000-8000-000000000002\tsonnet' "$WORK/conf/global/sessions.snapshot.d/oc.map" \
+  || fail "A: the picked-model session has no MODEL row in the map"
+[ "$(grep -c '^MODEL' "$WORK/conf/global/sessions.snapshot.d/oc.map")" = 2 ] || fail "A: a plain session got a MODEL row"
 
 # ---- B. kill-server → restore ------------------------------------------------
 echo 5 > "$WORK/closed"
@@ -240,6 +246,10 @@ nt display-message -p -t oc:issue-1 '#{pane_start_command}' | grep -q -- '--as' 
 nt display-message -p -t oc:issue-4 '#{pane_start_command}' | grep -q -- "--model deepseek --resume 'sid-4'" \
   || fail "B: the fixed-model session was resumed without --model (J7BN): $(nt display-message -p -t oc:issue-4 '#{pane_start_command}')"
 [ "$(nt show-window-options -v -t oc:issue-4 @cc_model_fixed 2>/dev/null)" = 1 ] || fail "B: the fixed-model session came back unfixed (J7BN)"
+nt display-message -p -t oc:issue-2 '#{pane_start_command}' | grep -q -- "--model sonnet --resume 'sid-2'" \
+  || fail "B: the picked-model session was resumed without --model sonnet: $(nt display-message -p -t oc:issue-2 '#{pane_start_command}')"
+[ "$(nt show-window-options -v -t oc:issue-2 @cc_model_pick 2>/dev/null)" = sonnet ] || fail "B: the picked-model session came back unpicked"
+[ -z "$(nt show-window-options -v -t oc:issue-2 @cc_model_fixed 2>/dev/null)" ] || fail "B: a picked Claude model came back fixed"
 nt display-message -p -t oc:issue-1 '#{pane_start_command}' | grep -q -- '--model' \
   && fail "B: a plain session was resumed with --model"
 until_ok 15 grep -q -- '--resume 70000000-0000-4000-8000-000000000007' "$WORK/claude-argv" || fail "B: the no-repo session not resumed on its sid ($(cat "$WORK/claude-argv"))"

@@ -63,6 +63,14 @@ class ScheduleTests(unittest.TestCase):
             self.assertEqual(entry['env'].get('FLEET_TASK_AGENT',''),agent)
         with self.assertRaises(ValueError):
             self.schedule.apply(self.sup,self.paths,'alice',dict(self.doc,revision=4,agent='other'))
+    def test_model_is_kept_and_held(self):
+        # the model each run starts on (schedule_model_v1): opus|sonnet|haiku kept in
+        # the managed spec; a DeepSeek profile, an unknown name or codex refused
+        svc=self.schedule.apply(self.sup,self.paths,'alice',dict(self.doc,agent='claude',model='sonnet'))
+        self.assertEqual(svc['managed_schedule']['model'],'sonnet')
+        for bad in (dict(model='deepseek'),dict(model='gpt-5'),dict(agent='codex',model='opus')):
+            with self.assertRaises(ValueError):
+                self.schedule.validate(self.sup,dict(self.doc,revision=2,**bad))
     def test_delete_preserves_entry_and_prevents_revival(self):
         self.schedule.apply(self.sup,self.paths,'alice',self.doc)
         dead=dict(self.doc,revision=2,deleted=True,enabled=False)
@@ -245,6 +253,7 @@ class RunnerTests(unittest.TestCase):
     def test_finish_outage_replays_upload_without_spawning(self):
         for agent in ('', 'claude', 'codex'):
             with self.subTest(agent=agent):self.check_replay(agent)
+        with self.subTest(model='haiku'):self.check_replay('claude','haiku')
 
     def test_mark_over_writes_the_ids_result(self):
         from unittest.mock import patch
@@ -289,7 +298,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(run.attempt_window('test','schedule-k2',{}),'@2')  # an older run: by its name
             self.assertEqual(run.attempt_window('test','schedule-k3',{}),'')
 
-    def check_replay(self,agent):
+    def check_replay(self,agent,model=''):
         import json,os,time,subprocess,hashlib
         from unittest.mock import patch,Mock
         run=module('fleet_schedule_run')
@@ -297,7 +306,7 @@ class RunnerTests(unittest.TestCase):
             home=pathlib.Path(d)
             script=home/'.claude/fleet/bin/dash-raw-session.sh'
             script.parent.mkdir(parents=True);script.touch();script.chmod(0o700)
-            env={'FLEET_CONF_DIR':d,'FLEET_TASK_FLEET':'test','FLEET_MANAGED_SCHEDULE':json.dumps({'id':'schedule-a','revision':1,'agent':agent}),
+            env={'FLEET_CONF_DIR':d,'FLEET_TASK_FLEET':'test','FLEET_MANAGED_SCHEDULE':json.dumps(dict({'id':'schedule-a','revision':1,'agent':agent},**({'model':model} if model else {}))),
                  'FLEET_MANAGED_SLOT':'manual-one','FLEET_TASK_ATTEMPT':'1','FLEET_TASK_PROMPT':'summary'}
             calls=[];fail=[True]
             def http(path,body):
@@ -320,6 +329,8 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(argv[argv.index('--fid')+1],str(uuid.uuid5(uuid.NAMESPACE_URL,'schedule-a:manual-one:1')))
                 if agent:self.assertEqual(argv[argv.index('--agent')+1],agent)
                 else:self.assertNotIn('--agent',argv)
+                if model:self.assertEqual(argv[argv.index('--model')+1],model)  # the run starts on its model
+                else:self.assertNotIn('--model',argv)  # none ⇒ the machine's default, as before
                 fail[0]=False
                 self.assertEqual(run.run(),0)
                 self.assertEqual(spawn.call_count,1)

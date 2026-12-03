@@ -212,8 +212,22 @@ label="${FLEET_ACCOUNT_LABEL:-}"
 [ "$_fc_sep" = 1 ] && label=''      # the proxy picks (issue #2412)
 model_flag=()
 launch_model=""
+# A caller's own --model (a session opened on a chosen model — dash-raw-session
+# --model opus|sonnet|haiku, kept by the wrapper for every resume — or a migrate
+# carrying one): claude gets it as given, and it is the EFFECTIVE model below
+# (@cc_model, the subagent tier).
+_fc_caller_model=''
+_fc_prev=''
+for _fc_a in "$@"; do
+  [ "$_fc_prev" = --model ] && _fc_caller_model="$_fc_a"
+  case "$_fc_a" in --model=*) _fc_caller_model="${_fc_a#--model=}" ;; esac
+  _fc_prev="$_fc_a"
+done
+unset _fc_prev _fc_a
 if [ -n "$_fc_ds" ]; then
   : # a DeepSeek profile: the model rides ANTHROPIC_MODEL & co. (below), never --model
+elif [ -n "$_fc_caller_model" ]; then
+  : # caller already chose a model: claude gets theirs, never ours beside it
 elif [ -n "$FLEET_MODEL" ]; then
   case " $* " in
     *" --model "*|*" --model="*) : ;;               # caller already chose a model
@@ -222,6 +236,7 @@ elif [ -n "$FLEET_MODEL" ]; then
       model_flag=(--model "$launch_model") ;;
   esac
 fi
+[ -z "$_fc_ds" ] && [ -z "$launch_model" ] && [ -n "$_fc_caller_model" ] && launch_model="$_fc_caller_model"
 # The agent this window runs (T493): every Claude launch says so itself — a
 # restore, a move, a resume or a window someone opened by hand — so no list
 # reads Claude off a blank @cc_agent (fleet-codex.sh stamps codex the same way).

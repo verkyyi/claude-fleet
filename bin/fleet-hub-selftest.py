@@ -1515,9 +1515,10 @@ exec bash "$(dirname "$0")/fleet-control-read-real.sh" "$@"
                          "131 demo --print --agent claude --origin hub --repo example/project --model deepseek-pro\n")
         seen = []
         with patch.object(control, "run", side_effect=lambda argv, **kw: seen.append(kw["env"]) or (0, "", "")):
-            for odd in ("opus", "deepseek; rm -rf ~", 7, "DEEPSEEK"):
+            # a Claude model by name (an MCP worker_start's opus|sonnet|haiku) travels too
+            for odd in ("opus", "deepseek; rm -rf ~", 7, "DEEPSEEK", "gpt-5", "Sonnet"):
                 self.node.controller.adapter("start", "demo", "132", model=odd)
-        self.assertEqual([e.get("FLEET_CONTROL_MODEL") for e in seen], [None, None, None, "deepseek"])
+        self.assertEqual([e.get("FLEET_CONTROL_MODEL") for e in seen], ["opus", None, None, "deepseek", None, "sonnet"])
         scratch = self.call("worker_start", dict(fleet_id=self.fleet, idempotency_key="ds-scratch",
                                                  params={"kind": "scratch", "model": "deepseek"}))
         self.assertEqual(self.node.wait(scratch["operation_id"])["status"], "succeeded")

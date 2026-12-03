@@ -76,4 +76,6 @@ bearer_token_env_var = "TOKENMAN_TOKEN"
 
 **What it may do** — you choose per connection: see your sessions and tasks (always), message your sessions, start new sessions, stop and resume them, and answer permission prompts for you (an agent that answers prompts approves actions in your name). Every box starts ticked on the authorization page; untick what you do not want to give.
 
+**Choosing the model:** when it starts a Claude session or sets up a scheduled task, it may name the model (`model`: `opus`, `sonnet` or `haiku` — whichever your hub allows); leave it out for the machine's default. For example, "start a session on sonnet that …".
+
 **Cut it off:** **Me → Agents → Revoke**. Its next call is refused. Every connection shows when it was last used.

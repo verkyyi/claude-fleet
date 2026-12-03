@@ -173,11 +173,27 @@ case "$AS_ARG" in
 esac
 [ "$_want" != agent ] || { printf 'dash-issue-session: --agent needs a value\n' >&2; exit 2; }
 [ "$_want" != model ] || { printf 'dash-issue-session: --model needs a value\n' >&2; exit 2; }
+# --model opus|sonnet|haiku (an MCP worker_start's): a Claude Code model by
+# name — CC_MODEL, none of the DeepSeek road (fixed, region placement); it rides
+# the launcher's argv and @cc_model_pick, and opens on this machine under auto
+# (dash-raw-session.sh's rule).
+CC_MODEL=''
+if [ -n "$MODEL_ARG" ]; then
+  case "$(printf '%s' "$MODEL_ARG" | tr '[:upper:]' '[:lower:]')" in
+    opus|sonnet|haiku) CC_MODEL=$(printf '%s' "$MODEL_ARG" | tr '[:upper:]' '[:lower:]'); MODEL_ARG='' ;;
+  esac
+fi
+if [ -n "$CC_MODEL" ]; then
+  case "$AGENT" in
+    ''|claude) AGENT=claude ;;
+    *) printf 'dash-issue-session: --model %s is a Claude Code model; --agent %s cannot run it\n' "$CC_MODEL" "$AGENT" >&2; exit 2 ;;
+  esac
+fi
 if [ -n "$MODEL_ARG" ]; then
   case "$(printf '%s' "$MODEL_ARG" | tr '[:upper:]' '[:lower:]')" in
     deepseek)     MODEL_ARG=deepseek ;;
     deepseek-pro) MODEL_ARG=deepseek-pro ;;
-    *) printf 'dash-issue-session: --model must be deepseek or deepseek-pro (got %s)\n' "$MODEL_ARG" >&2; exit 2 ;;
+    *) printf 'dash-issue-session: --model must be deepseek, deepseek-pro, opus, sonnet or haiku (got %s)\n' "$MODEL_ARG" >&2; exit 2 ;;
   esac
   AGENT=claude                              # a DeepSeek profile is Claude Code, whatever the fleet's agent
 fi
@@ -390,6 +406,12 @@ PLACE_AS=''
 if [ -n "$AS_ARG" ]; then
   if fleet_agent_file_travels "$AS_ARG"; then PLACE_AS=$AS_ARG
   elif [ "$NODE" = auto ]; then PLACING=0; fi
+fi
+# A Claude model chosen at creation (CC_MODEL) does not ride a placement: under
+# auto it opens here; a named other machine is refused, nothing opened.
+if [ -n "$CC_MODEL" ] && [ "$PLACING" = 1 ]; then
+  if [ "$NODE" = auto ]; then PLACING=0
+  else printf 'dash-issue-session: #%s on a chosen model (--model %s) opens on this machine only — not opening it on %s\n' "$num" "$CC_MODEL" "$NODE" >&2; exit 2; fi
 fi
 # A model chosen at creation (--model, task J7BN) rides the placement: the hub
 # sends a DeepSeek session to its region's machine (FLEET_PLACE_MODEL → ccquota
@@ -716,7 +738,7 @@ if [ "$ASYNC_FLAG" = 1 ] && [ "$TAIL_ONLY" != 1 ] && [ -z "$TARGET_SESS" ]; then
   # this redirect drops, and the tail has no caller left to read it — the
   # interactive --async path is toast-only by construction).
   _bg="$_bg FLEET_SPAWN_WNAME=$(shq "$wname")"
-  _bg="$_bg exec $(shq "$SELF") $(shq "$num") --title $(shq "$title")${AGENT:+ --agent $AGENT}${REPO_ARG:+ --repo $(shq "$REPO_ARG")}${ACCOUNT_ARG:+ --account $ACCOUNT_ARG}${REAP:+ --reap $REAP}${AS_ARG:+ --as $AS_ARG}${MODEL_ARG:+ --model $MODEL_ARG}${TASK_REF:+ --task $(shq "$TASK_REF")}${WORDS_FILE:+ --words-file $(shq "$WORDS_FILE")} >/dev/null 2>&1"
+  _bg="$_bg exec $(shq "$SELF") $(shq "$num") --title $(shq "$title")${AGENT:+ --agent $AGENT}${REPO_ARG:+ --repo $(shq "$REPO_ARG")}${ACCOUNT_ARG:+ --account $ACCOUNT_ARG}${REAP:+ --reap $REAP}${AS_ARG:+ --as $AS_ARG}${MODEL_ARG:+ --model $MODEL_ARG}${CC_MODEL:+ --model $CC_MODEL}${TASK_REF:+ --task $(shq "$TASK_REF")}${WORDS_FILE:+ --words-file $(shq "$WORDS_FILE")} >/dev/null 2>&1"
   TM run-shell -b "$_bg" 2>/dev/null \
     || { refuse "spawn failed for #$num: dispatch"; exit "$RC_INFRA"; }
   exit 0
@@ -829,6 +851,8 @@ stamp=''; [ -n "$REPO" ] && stamp=$(fleet_win_stamp_cmd @repo "$REPO" @worktree 
 # a model chosen at creation is the session's for life (J7BN P1): no switch, no
 # transfer; restore carries it (fleet-restore.sh's MODEL row)
 [ -n "$MODEL_ARG" ] && stamp="$stamp$(fleet_win_stamp_cmd @cc_model_fixed 1 @cc_model "$MODEL_ARG")"
+# a Claude model picked at creation: never fixed; restore's MODEL row carries it
+[ -n "$CC_MODEL" ] && stamp="$stamp$(fleet_win_stamp_cmd @cc_model_pick "$CC_MODEL" @cc_model "$CC_MODEL")"
 # A task's record rides on the window before its agent starts (EPIC T497 C8: no
 # claim, no launch binding — the window's ID is the session).
 if [ -n "$TASK_REF" ]; then
@@ -860,7 +884,7 @@ fi
 if [ -n "$EXECUTION" ]; then
   python3 "$BIN/fleet_task_execution.py" reserve-window --snapshot "$EXECUTION" || exit 2
 fi
-win=$(TM new-window ${detach[@]+"${detach[@]}"} -P -F '#{window_id}' -t "$SESS:" -n "$wname" -c "$wt" "$stamp$pend'$BIN/fleet-session-wrap.sh'${AGENT:+ --agent $AGENT}${AS_ARG:+ --as $AS_ARG}${MODEL_ARG:+ --model $MODEL_ARG}$RESUME_ARG \"\$(cat '$tf')\"; exec \$SHELL") \
+win=$(TM new-window ${detach[@]+"${detach[@]}"} -P -F '#{window_id}' -t "$SESS:" -n "$wname" -c "$wt" "$stamp$pend'$BIN/fleet-session-wrap.sh'${AGENT:+ --agent $AGENT}${AS_ARG:+ --as $AS_ARG}${MODEL_ARG:+ --model $MODEL_ARG}${CC_MODEL:+ --model $CC_MODEL}$RESUME_ARG \"\$(cat '$tf')\"; exec \$SHELL") \
   || { [ -n "$FILL_PID" ] && { wait "$FILL_PID" 2>/dev/null; rm -f "$FILL_MARK"; }
        _why=''; _down=$(fleet_server_down "$SESS") && _why=" — $_down"  # issue #2477
        fleet_socket_wedged "$SOCK" && _why=" — this fleet's tmux server is gone: its socket $(fleet_socket_path "$SOCK") is held by a dying server that drops every client (tmux says \"server exited unexpectedly\"); fleet-up.sh clears it and brings the fleet back"  # issue #1729
@@ -942,7 +966,7 @@ _idf=$(TM show-options -wqv -t "$win" @fleet_id 2>/dev/null)
 fleet_is_fid "$_idf" && ( bash "$BIN/fleet-id.sh" open "$_idf" --window "$win" --socket "$SOCK" \
   --agent "${AGENT:-claude}" --key "issue-$num" ${REPO:+--repo "$REPO"} ${title:+--title "$title"} \
   ${TASK_REF:+--task "$TASK_REF"} ${_tprev:+--prev "$_tprev"} ${RESUME_SID:+--from-native "$RESUME_SID"} \
-  ${wt:+--worktree "$wt"} ${MODEL_ARG:+--model "$MODEL_ARG"} >/dev/null 2>&1 & )
+  ${wt:+--worktree "$wt"} ${MODEL_ARG:+--model "$MODEL_ARG"} ${CC_MODEL:+--model "$CC_MODEL"} >/dev/null 2>&1 & )
 # The worktree remembers its ID beside its record (C4).
 fleet_is_fid "$_idf" && [ -n "${wt:-}" ] && fleet_worktree_id_mark "$wt" "$_idf"
 fleet_win_role_stamp "$win" worker "$SOCK"   # what it IS, whatever it is renamed to (#1844) — every opener's one stamper

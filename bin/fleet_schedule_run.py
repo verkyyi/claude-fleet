@@ -254,6 +254,9 @@ def run():
             # (a false 'could not be confirmed') and they ran unstamped, in the main list
             args=[str(spawn),'--node','local','--origin','hub','--source','schedule','--reap-origin','probe','--reap','done:15m','--print','--fid',rec['fid'],'--name',run_title(doc,ans['started'],attempt),'--prompt',os.environ['FLEET_TASK_PROMPT']]
             if doc.get('agent'):args+=['--agent',doc['agent']]
+            # the model each run starts on (opus|sonnet|haiku, held by the hub's
+            # allowlist and fleet_schedule.validate); none ⇒ the machine's default
+            if doc.get('model') in ('opus','sonnet','haiku'):args+=['--model',doc['model']]
             args+=['--repo',doc['repo']] if doc.get('repo') else ['--no-repo']
             try:
                 p=subprocess.run(args+[session],text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120)

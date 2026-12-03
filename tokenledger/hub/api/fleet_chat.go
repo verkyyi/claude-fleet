@@ -438,6 +438,19 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		openBody = body
+		// A Claude model (opus · sonnet · haiku, the hub's fleet.mcp_models)
+		// is the home's to apply: relayed with the body, byte for byte.
+		if model != "" && !startModels[strings.ToLower(strings.TrimSpace(model))] {
+			agent := ""
+			if v := body["agent"]; len(v) != 0 && string(v) != "null" {
+				_ = json.Unmarshal(v, &agent)
+			}
+			if _, f := s.checkMCPModel(agent, model); f != nil {
+				s.chatRefuse(w, person, "open", http.StatusBadRequest, "model", f.Message)
+				return
+			}
+			model = ""
+		}
 		if model != "" {
 			s.chatOpenRegion(w, r, person, model, body)
 			return

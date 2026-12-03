@@ -602,10 +602,32 @@ cat "$NEWWIN_LOG" "$OPTS_LOG" | grep -q "@cc_model_fixed '1'\|@cc_model_fixed 1"
 cat "$NEWWIN_LOG" "$OPTS_LOG" | grep -q "@cc_model 'deepseek-pro'\|@cc_model deepseek-pro" \
   || fail "T the window was not stamped @cc_model deepseek-pro" "$(cat "$NEWWIN_LOG" "$OPTS_LOG")"
 reset_scratch
-WINS=plan FLEET_MAX_SESSIONS=0 run_raw --model opus; rc=$?
-[ "$rc" = 2 ] && [ ! -s "$NEWWIN_LOG" ] && [ "$(grep -c 'must be deepseek or deepseek-pro' "$WORK/err")" = 1 ] \
-  || fail "T --model opus should be refused, exit 2, one line, no window (rc $rc)" "$(cat "$WORK/err")"
-ok "T --model deepseek-pro: Claude on a codex fleet, --model in the launch, @cc_model_fixed; --model opus refused"
+WINS=plan FLEET_MAX_SESSIONS=0 run_raw --model gpt-5; rc=$?
+[ "$rc" = 2 ] && [ ! -s "$NEWWIN_LOG" ] && [ "$(grep -c 'must be deepseek, deepseek-pro, opus, sonnet or haiku' "$WORK/err")" = 1 ] \
+  || fail "T --model gpt-5 should be refused, exit 2, one line, no window (rc $rc)" "$(cat "$WORK/err")"
+ok "T --model deepseek-pro: Claude on a codex fleet, --model in the launch, @cc_model_fixed; --model gpt-5 refused"
+
+# U: --model sonnet (an MCP session_new / schedule's model) — a Claude Code model
+# by name: it reaches the launcher's argv (fleet-session-wrap.sh … --model sonnet,
+# which the wrapper keeps for every resume and fleet-claude.sh launches), is
+# Claude even on a codex fleet, stamps @cc_model_pick + @cc_model (restore's
+# MODEL row) and NEVER @cc_model_fixed (no DeepSeek road: switchable, movable);
+# with --agent codex it is refused, exit 2, no window.
+reset_scratch
+: > "$OPTS_LOG"
+WINS=plan FLEET_MAX_SESSIONS=0 FLEET_AGENT=codex run_raw --model Sonnet; rc=$?
+[ "$rc" = 0 ] || fail "U a --model sonnet scratch was refused (rc $rc)" "$(cat "$WORK/err")"
+grep -q -- "fleet-session-wrap.sh' --agent claude --model sonnet" "$NEWWIN_LOG" \
+  || fail "U --model sonnet did not reach the launcher as Claude" "$(cat "$NEWWIN_LOG")"
+cat "$NEWWIN_LOG" "$OPTS_LOG" | grep -q "@cc_model_pick 'sonnet'\|@cc_model_pick sonnet" \
+  || fail "U the window was not stamped @cc_model_pick sonnet" "$(cat "$NEWWIN_LOG" "$OPTS_LOG")"
+cat "$NEWWIN_LOG" "$OPTS_LOG" | grep -q "@cc_model_fixed" \
+  && fail "U a Claude model must not be fixed for life (@cc_model_fixed)" "$(cat "$NEWWIN_LOG" "$OPTS_LOG")"
+reset_scratch
+WINS=plan FLEET_MAX_SESSIONS=0 run_raw --model haiku --agent codex; rc=$?
+[ "$rc" = 2 ] && [ ! -s "$NEWWIN_LOG" ] && [ "$(grep -c 'is a Claude Code model; --agent codex cannot run it' "$WORK/err")" = 1 ] \
+  || fail "U --model haiku --agent codex should be refused, exit 2, one line, no window (rc $rc)" "$(cat "$WORK/err")"
+ok "U --model sonnet: Claude on a codex fleet, --model in the launch, @cc_model_pick, not fixed; with codex refused"
 
 printf '\nselftest OK: %s assertions passed (raw scratch worktree session, #214/#290/#531)\n' "$pass"
 exit 0
