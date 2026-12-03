@@ -263,6 +263,10 @@ win_alive TSRC "$w1" || st_fail "an over-size refusal must not touch the source 
 git -C "$WORK/origin.git" show-ref --verify --quiet refs/heads/issue-42 && st_fail "an over-size refusal must not push"
 cp "$WORK/sid1.keep" "$PD1/$SID1.jsonl"
 st_count
+# BREAK-IT hub-move-bundle-cut stops here: its row is the plan-time refusal.
+if [ "${HUB_MOVE_UNTIL:-}" = 2b ]; then
+  printf 'hub-move selftest: OK (%d checks, through leg 2b)\n' "$CHECKS"; exit 0
+fi
 
 # ============================================================ 3: refused:busy
 SID2="22222222-2222-4222-8222-222222222222"

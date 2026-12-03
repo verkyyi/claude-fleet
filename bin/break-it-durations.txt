@@ -32,6 +32,7 @@
 # BREAK_PART slices by these numbers; a drill with no row costs the median.
 # Main/node/thin observations: Ubuntu run 38873016506 (issue #4500); other families retained.
 # Refresh with `bin/selftest-durations.sh --drills --run <selftests run id>` — never by hand.
+# hub-move-bundle-cut, pod-mem-page-cache-tight: first costs from local PASS wall times (#5789), until the next CI refresh.
 0.3 accepted-await-by-number
 1.6 account-adopt-agent-left
 1.7 account-adopt-stuck
@@ -264,6 +265,7 @@
 2.8 hub-disk-attach-stuck
 0.1 hub-drain-waiting-links
 0.1 hub-forwarded-untrusted-peer
+10.1 hub-move-bundle-cut
 0.6 hub-moved-unverified
 7.3 hub-read-refused-silent
 0.3 hub-refused-cert
@@ -504,6 +506,7 @@
 0.2 pod-browser-cannot-start
 0.2 pod-disk-node-tmp
 0.4 pod-disk-unasked
+1.9 pod-mem-page-cache-tight
 0.1 pod-sshd-tty-audit
 0.7 pool-admit-phantoms
 1.6 pool-quota-unread

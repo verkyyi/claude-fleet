@@ -186,12 +186,13 @@ PY
 # and a bundle past that is refused at PLAN time, before anything is stopped. The
 # drill is bin/hub-move-selftest.sh's rig for real (two HOMEs, isolated tmux
 # sockets, the real fleet-move.sh / fleet-control-read.sh movein): leg 2b refuses an
-# over-size bundle with nothing stopped, nothing sent; leg 4 moves an ordinary one.
+# over-size bundle with nothing stopped, nothing sent (HUB_MOVE_UNTIL=2b: the
+# ordinary move, leg 4, is the selftest's own).
 drill_hub_move_bundle_cut() {
-  CAP=150
+  CAP=60
   local t0 out
   t0=$(now)
-  out=$(bash "$BIN/hub-move-selftest.sh" </dev/null 2>&1) \
+  out=$(HUB_MOVE_UNTIL=2b bash "$BIN/hub-move-selftest.sh" </dev/null 2>&1) \
     || { WHY="hub-move-selftest: $(printf '%s\n' "$out" | tail -n 2 | tr '\n' ' ')"; return 1; }
   SECS=$(since "$t0")
   WHAT="搬家的包几 MB 也整份送到入口（本机转发器给这条路 64 MiB）；超过上限的在 plan 阶段就拒（refused:too-large），什么都没停、没发"
