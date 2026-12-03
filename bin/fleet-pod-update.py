@@ -13,7 +13,7 @@ anything from the volume it writes.
   runtime   <root>/<sha>/, <root>/current, <root>/.prev, the content-addressed
             <root>/tools/<tool>/<sha256>/ — Mac's <root> shape (fleet-node-update.py),
             every link RELATIVE so the volume reads the same wherever it is mounted
-  state     <state>/update.json · revoked.json · update.log · .pin/ · .fetch/
+  state     <state>/update.json · verified.json · revoked.json · update.log · .pin/ · .fetch/
 
 One tick, in order (each a `result` in update.json, one log line):
 
@@ -45,6 +45,12 @@ Integrity: `run` checks `current` against its signed manifest at start and every
 FLEET_POD_UPDATE_CHECK_EVERY seconds — every tree file and artifact by digest, the
 staged ccquota and tool links by their artifact's digest, nothing extra — and on a
 mismatch fetches the same release again and puts each file back (`repaired`).
+A full check (or a seed / switch / repair, which digest every byte) leaves
+<state>/verified.json: the release and a stat-only print of its tree (size, mtime,
+ctime, inode of every entry — tree_print). While `current` is that release and
+its print holds, the check reads no file (#5813: a node's cold boot re-hashed every
+pod's runtime at once); a full re-read still comes every FLEET_POD_UPDATE_FULL_EVERY
+(7 days, +0–25% per pod), and at once on any changed entry.
 
 What it reads from the `fleet` container (<report>, a directory the login
 writes): `update-now` (only its mtime: a wake-up, the target still comes from the
@@ -58,7 +64,7 @@ Usage:
   fleet-pod-update.py status [--json]
 
 Seams (selftests): FLEET_POD_UPDATE_{ROOT,STATE,REPORT,SEED,ANCHOR,CCQUOTA,HUB,
-TARGET,SETTLE,VERIFY_WAIT,POLL,MIN_GAP,KEEP_SECS,SKIP_RETRY,CHECK_EVERY,FETCH_TIMEOUT}
+TARGET,SETTLE,VERIFY_WAIT,POLL,MIN_GAP,KEEP_SECS,SKIP_RETRY,CHECK_EVERY,FULL_EVERY,FETCH_TIMEOUT}
 and FLEET_NODE_UPDATE_PLATFORM.
 """
 import errno
@@ -66,6 +72,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import random
 import re
 import shutil
 import socket
@@ -136,6 +143,7 @@ class P(object):
         self.log = os.path.join(self.state, "update.log")
         self.fetch_cache = os.path.join(self.state, ".fetch")
         self.progress = os.path.join(self.state, "fetch.progress")
+        self.verified = os.path.join(self.state, "verified.json")
 
     def rel(self, sha):
         return os.path.join(self.root, sha)
@@ -220,6 +228,41 @@ def sha256_file(path):
     with open(path, "rb") as f:
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
+    return h.hexdigest()
+
+
+def tree_print(d):
+    """A stat-only fingerprint of release dir <d> and of every tool binary its
+    tools/bin links name: each entry's (path, mode, size, mtime, ctime, inode, link
+    target) — no file is opened (#5813: a cold boot of ~30 pods re-hashed every
+    pod's whole runtime and pinned the node's disk). ctime moves on every write,
+    rename, chmod or link and cannot be set back from user space, so an entry that
+    prints the same was not touched since the print was taken. None when <d> is
+    not there."""
+    if not os.path.isdir(d) or os.path.islink(d):
+        return None
+    h = hashlib.sha256()
+
+    def add(rel, full):
+        try:
+            st = os.lstat(full)
+            link = os.readlink(full) if stat.S_ISLNK(st.st_mode) else ""
+        except OSError:
+            link, st = "?", None
+        row = "%s\0%s\n" % (rel, "-" if st is None else "%o\0%d\0%d\0%d\0%d\0%s" % (
+            st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino, link))
+        h.update(row.encode("utf-8", "surrogateescape"))
+
+    for top, dirs, files in os.walk(d):
+        dirs.sort()
+        r = os.path.relpath(top, d)
+        add(r, top)
+        for n in sorted(files + [x for x in dirs if os.path.islink(os.path.join(top, x))]):
+            add(os.path.join(r, n), os.path.join(top, n))
+    bd = os.path.join(d, "tools", "bin")
+    for n in sorted(os.listdir(bd)) if os.path.isdir(bd) else []:
+        real = os.path.realpath(os.path.join(bd, n))
+        add("=>" + real, real)
     return h.hexdigest()
 
 
@@ -362,6 +405,35 @@ class Updater(object):
 
     def save(self):
         write_json(self.p.file, self.st)
+
+    # -- the verified stamp (#5813): what a full digest check last found whole
+    def stamp(self, sha):
+        """`current` = <sha> was just checked whole by digest (a full check, a seed,
+        a staged switch, a repair): remember its stat print, so a restart or the
+        hourly check reads nothing while the print holds."""
+        fp = tree_print(self.p.rel(sha))
+        if not fp:
+            return
+        full = env_num("FLEET_POD_UPDATE_FULL_EVERY", 7 * 86400)
+        t = now()
+        # the next full re-read lands somewhere in [full, 1.25 × full): pods made
+        # together do not all re-read on the same hour
+        write_json(self.p.verified, {"sha": sha, "print": fp, "at": t,
+                                     "next_full": t + full * (1 + 0.25 * random.random())})
+
+    def unchanged(self):
+        """the stamp names `current`, its print still holds and no full re-read is
+        due -> the stamp; else None (then the full check runs)."""
+        cur = link_sha(self.p.current)
+        v = read_json(self.p.verified, None)
+        if not cur or not isinstance(v, dict) or v.get("sha") != cur:
+            return None
+        try:
+            if now() >= float(v.get("next_full") or 0):
+                return None
+        except (TypeError, ValueError):
+            return None
+        return v if v.get("print") and tree_print(self.p.rel(cur)) == v["print"] else None
 
     def log(self, msg):
         line = "%s %s" % (iso(now()), msg)
@@ -579,11 +651,15 @@ class Updater(object):
                 self.end("failed", "the image's seed %s: %s" % (img[:12], e), current=cur)
                 return "failed"
             os.rename(part, d)
+            fresh = True
         else:
             got = read_json(os.path.join(d, STAGED), {})
+            fresh = False
         if cur and os.path.isdir(self.p.rel(cur)):
             swap_link(self.p.prev, cur)
         swap_link(self.p.current, img)
+        if fresh:
+            self.stamp(img)     # every byte digested just now (install)
         self.raise_high(img, int(got.get("seq") or 0))
         self.st.update(phase="idle", current=img)
         self.record("seeded", cur, img, "the image's seed")
@@ -625,6 +701,7 @@ class Updater(object):
         if frm and os.path.isdir(self.p.rel(frm)):
             swap_link(self.p.prev, frm)
         swap_link(self.p.current, to)
+        self.stamp(to)
         self.raise_high(to, self.seq_of(to))
         self.st.update(phase="switched", switched_at=now())
         if frm:
@@ -638,6 +715,10 @@ class Updater(object):
         frm, to = self.st.get("from"), self.st["to"]
         swap_link(self.p.current, frm)
         swap_link(self.p.prev, to)
+        try:
+            os.remove(self.p.verified)      # back on <frm>: the loop's next pass reads it whole
+        except OSError:
+            pass
         prev = self.st["skip"].get(to) or {}
         self.st["skip"] = {to: {"at": now(), "reason": why, "tries": int(prev.get("tries") or 0) + 1}}
         self.st["retired"][to] = now()
@@ -876,16 +957,23 @@ class Updater(object):
         if left:
             self.log("integrity: %s still not whole: %s" % (cur[:12], "; ".join(left[:3])))
             return False
+        self.stamp(cur)
         self.record("repaired", cur, cur, "; ".join(bad[:5]))
         self.end("repaired", "%s was not the signed release (%s) — every file put back" % (
             cur[:12], "; ".join(bad[:3])), current=cur)
         return True
 
-    def integrity(self):
+    def integrity(self, quick=False):
+        """the integrity pass. quick (the loop's): `current` unchanged since its
+        last full check (unchanged()) -> True at once, nothing read."""
+        if quick and self.unchanged():
+            return True
         bad = self.check()
         if not bad or bad == ["no current"]:
             self.st.pop("tampered", None)
             self.save()
+            if not bad:
+                self.stamp(link_sha(self.p.current))
             return True
         self.st["tampered"] = {"at": now(), "what": bad[:10]}
         self.save()
@@ -914,7 +1002,7 @@ def cmd_run():
         u = Updater(p)
         if t - last_check >= every and link_sha(p.current):
             try:
-                u.integrity()
+                u.integrity(quick=True)
             except Exception as e:  # noqa: BLE001 — never the loop's end
                 u.log("integrity: %s" % e)
             last_check = t

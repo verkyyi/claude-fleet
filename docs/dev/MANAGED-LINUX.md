@@ -731,8 +731,13 @@ login write its own runtime and without root: a THIRD uid owns it.
   required, never below the highest it switched to). Switch = one rename of
   `current`; artifacts land in the content-addressed `tools/` cache, so a
   release that pins the same Claude Code downloads only its tree and ccquota.
-  At start and hourly it checks `current` whole against the signed manifest and
-  puts back anything altered (`repaired`).
+  At start and hourly it checks `current` against the signed manifest and puts
+  back anything altered (`repaired`) — a full digest read only when the tree's
+  stat print (size · mtime · ctime · inode of every entry, `verified.json`, left
+  by the last full check / seed / switch / repair) moved, or every
+  `FLEET_POD_UPDATE_FULL_EVERY` (7 days, +0–25% per pod); an unchanged `current`
+  is not re-read, so a node's cold boot does not re-hash every pod's runtime at
+  once (#5813, BREAK-IT `pod-cold-boot-rehash`).
 - **The `fleet` container** never seeds (its entrypoint waits for the sidecar's
   `current`, bounded by `FLEET_NODE_SIDECAR_WAIT`). Its daemon restarts when
   `current` no longer names the release it runs — the container, tmux and every
