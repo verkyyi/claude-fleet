@@ -64,11 +64,13 @@ const (
 // oauthDefaultPermissions are what a client that asks for nothing beyond read
 // gets offered: what Tokenman's connector needs to be of use — look, talk to a
 // session, start one or a schedule (schedule_create is worker:start), stop it.
-// answer stays off unless asked: it answers a session's questions for the
-// person. Until 2026-12-03 this was read + talk, and an unverified client's
-// page started at read alone, so WorkBuddy users who just pressed 允许 got a
-// read-only grant and every schedule_create was refused.
-var oauthDefaultPermissions = []string{"read", "talk", "start", "stop"}
+// Until 2026-12-03 this was read + talk, and an unverified client's page
+// started at read alone, so WorkBuddy users who just pressed 允许 got a
+// read-only grant and every schedule_create was refused. Since 2026-12-03 the
+// operator's call: every box starts ticked, answer (it answers a session's
+// permission questions for the person) included; the person may untick
+// any of them, and an unlisted client's page still starts at read alone.
+var oauthDefaultPermissions = append([]string{}, agentPermissionOrder...)
 
 // oauthIssuer is the issuer (and /mcp's resource) as the request's host knows
 // it: the connector's listed address (MCPPublicURL, tokenman.io) when the
