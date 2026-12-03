@@ -68,18 +68,15 @@ func TestOAuthWorkBuddyStartsWithWhatTheConnectorNeeds(t *testing.T) {
 		"https://www.workbuddy.cn/console/as/p/connector/oauth/tokenman/connect"} {
 		id := registerDCR(t, h, "WorkBuddy Connector", ru)
 		for _, scope := range []string{"", "read", "fleet:read"} {
-			req, _ := consentScope(t, h, id, ru, scope, []string{"read", "talk", "start", "stop"})
+			req, _ := consentScope(t, h, id, ru, scope, []string{"read", "talk", "start", "stop", "answer"})
 			if req["verified"] != true {
 				t.Errorf("%s scope %q: verified %v; want true (https on a listed host)", ru, scope, req["verified"])
 			}
 			got := fmt.Sprint(req["permissions"])
-			for _, p := range []string{"read", "talk", "start", "stop"} {
+			for _, p := range agentPermissionOrder {
 				if !strings.Contains(got, p) {
 					t.Errorf("%s scope %q: offered %s; want %s among them", ru, scope, got, p)
 				}
-			}
-			if strings.Contains(got, "answer") {
-				t.Errorf("%s scope %q: offered %s; answer must stay off unless asked", ru, scope, got)
 			}
 		}
 		// a script that lost its state posts no ticks: the page's offer, never read alone
