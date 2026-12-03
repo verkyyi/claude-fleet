@@ -27,6 +27,9 @@ path goes through the FLEET_POD_UPDATE_* seams; nothing touches /var or a pod.
   I  prune: a release a process stands on stays; no in-use report = nothing removed
   J  a verify wait ticked each second logs `verifying` once (bounded), not per tick;
      `switched` and `committed` are still said
+  K  skip when current (#5813): after a seed the loop's integrity pass reads no
+     file while the stat print holds; a same-size edit with its mtime set back
+     (ctime moved) is caught and put back; a due full re-read reads again
   Boot  the `fleet` container's entrypoint never seeds a sidecar-owned runtime,
      waits for its `current` (bounded) and runs it
 """
@@ -449,6 +452,54 @@ class Pod(unittest.TestCase):
         self.assertEqual(len(waiting), 1, log)
         self.assertEqual(sum(1 for ln in log if ln.endswith("committed — %s" % V2[:12])), 1, log)
         self.assertEqual(sum(1 for ln in log if "switched %s → %s" % (V1[:12], V2[:12]) in ln), 1, log)
+
+    # -- K
+    def test_K_skip_when_current(self):
+        self.seed_image(V1, seq=1)
+        make_release(self.rel, V1, seq=1)       # what a repair's fetch brings again
+        st = self.tick(V1)
+        self.assertEqual(st["result"], "seeded", st)
+        self.assertTrue(os.path.isfile(os.path.join(self.state, "verified.json")))
+        reads = []
+        real = pu.sha256_file
+        pu.sha256_file = lambda p: reads.append(p) or real(p)
+        try:
+            # a restart, then an hourly pass: nothing read
+            self.assertTrue(self.u().integrity(quick=True))
+            self.assertTrue(self.u().integrity(quick=True))
+            self.assertEqual(reads, [], "an unchanged current was re-hashed")
+            # a same-size edit, mtime put back: the ctime still moved
+            f = os.path.join(self.root, V1, "bin", "fleet-entry.sh")
+            st0 = os.stat(f)
+            with open(f, "r+b") as fh:
+                b = fh.read()
+                fh.seek(0)
+                fh.write(bytes([b[0] ^ 1]) + b[1:])
+            os.utime(f, ns=(st0.st_atime_ns, st0.st_mtime_ns))
+            self.assertTrue(self.u().integrity(quick=True))
+            self.assertTrue(reads, "a changed entry did not bring the full check")
+            st = pu.read_json(os.path.join(self.state, "update.json"))
+            self.assertEqual(st["result"], "repaired", st)
+            # repaired: stamped again, quiet again
+            del reads[:]
+            self.assertTrue(self.u().integrity(quick=True))
+            self.assertEqual(reads, [])
+            # a full re-read that is due reads whole, then stamps the next one
+            v = pu.read_json(os.path.join(self.state, "verified.json"))
+            v["next_full"] = time.time() - 1
+            pu.write_json(os.path.join(self.state, "verified.json"), v)
+            self.assertTrue(self.u().integrity(quick=True))
+            self.assertTrue(reads)
+            self.assertGreater(pu.read_json(os.path.join(self.state, "verified.json"))["next_full"], time.time())
+            # a stamp for another release counts for nothing
+            del reads[:]
+            v = pu.read_json(os.path.join(self.state, "verified.json"))
+            v["sha"] = V2
+            pu.write_json(os.path.join(self.state, "verified.json"), v)
+            self.assertTrue(self.u().integrity(quick=True))
+            self.assertTrue(reads)
+        finally:
+            pu.sha256_file = real
 
 
 class Boot(unittest.TestCase):

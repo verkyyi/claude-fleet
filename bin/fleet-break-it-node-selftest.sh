@@ -118,7 +118,8 @@
 #                         rolls it (no provisioner in its cluster) — the doctor says
 #                         how far behind stable it is and how to roll it
 #   pod-runtime-unsigned · pod-runtime-replay-older · pod-runtime-tampered ·
-#   pod-update-wake-hostile · pod-switch-rollback · pod-prune-in-use
+#   pod-update-wake-hostile · pod-switch-rollback · pod-prune-in-use ·
+#   pod-cold-boot-rehash
 #                         bin/fleet-pod-update.py (the updater sidecar of a person's
 #                         pod): each one case of bin/fleet-pod-update-selftest.py
 #   pod-image-stale-sidecar  bin/fleet-node-update.py versions (pod_image_reading) +
@@ -1297,6 +1298,11 @@ drill_pod_runtime_replay_older() {
 drill_pod_runtime_tampered() {
   CAP=30
   pod_update_case test_G_tampered_put_back "current 里改了脚本、塞了文件、工具链接指去 /bin/sh：整棵核对点名每一处，再取同一版逐个放回，核对归零、记 repaired"
+}
+
+drill_pod_cold_boot_rehash() {
+  CAP=30
+  pod_update_case test_K_skip_when_current "重启后、每小时的核对：current 自上次整棵核过没动（每个条目的 size/mtime/ctime/inode 指纹一致）就一个文件都不读；同样大小的改动连 mtime 改回去也被 ctime 抓到、整棵核对并放回；到期的整棵重读照常（#5813）"
 }
 
 drill_pod_update_wake_hostile() {

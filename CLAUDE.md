@@ -1050,7 +1050,8 @@ spot node was reclaimed is rerun on ubuntu-24.04 — BREAK-IT `train-ack-down` /
   `/var/lib/fleet-runtime` — both guards (`fleet-provisioner.py off_template`, the
   admission policy) refuse anything else. Trust is the image's anchor + the
   manifest's chain, forward-only by signed `seq` and a high-water mark;
-  `current` is checked whole at start / hourly. `fleet`'s daemon restarts when
+  `current` is checked at start / hourly — by digest only when its stat print
+  (`verified.json`) moved or the weekly full read is due (#5813). `fleet`'s daemon restarts when
   `current` moves (`restart_requested`), `pod-follow` / `pod-report` are its two
   tasks; verify/rollback on the login's health report (one step at most). A pod
   roll is needed only for `conf/pod-image-inputs.list` (`image.behind` in the
