@@ -15,7 +15,8 @@ export class HubError extends Error {
   }
 }
 
-export const httpHub = (base: string, token: string, runner: string, fetchFn: typeof fetch = fetch): Hub => {
+export const httpHub = (base: string, token: string, runner: string, fetchFn: typeof fetch = fetch,
+  where: { site?: string; agents?: string[] } = {}): Hub => {
   const post = async (path: string, body: unknown, timeoutMs = 30_000): Promise<{ status: number; json: any }> => {
     const res = await fetchFn(`${base.replace(/\/+$/, "")}/v1/svc/tasks/${path}`, {
       method: "POST",
@@ -31,7 +32,9 @@ export const httpHub = (base: string, token: string, runner: string, fetchFn: ty
   return {
     async claim(max) {
       // a long poll: the hub holds an empty claim up to wait_s for a new turn
-      const r = await post("claim", { max, wait_s: 20 }, 45_000);
+      // site + agents: the hub hands this runner only its own pool's turns
+      const r = await post("claim", { max, wait_s: 20, ...(where.site ? { site: where.site } : {}),
+        ...(where.agents ? { agents: where.agents } : {}) }, 45_000);
       if (r.status !== 200) throw new HubError(r.status, `claim: HTTP ${r.status} ${String(r.json?.error ?? "").slice(0, 160)}`);
       return (r.json?.tasks ?? []) as Task[];
     },

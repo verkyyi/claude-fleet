@@ -1,0 +1,49 @@
+# Default deny, then out to the cluster DNS and the public internet only —
+# never the Aliyun metadata address, the VPC (nodes, RDS, Redis: the 活页
+# databases), the pod and service ranges (every other namespace, 活页's
+# included) or another private range; in: nothing.
+#
+# ACK's flannel does NOT enforce NetworkPolicy: this is the declared intent (and
+# the wall the day the CNI enforces it). What enforces it today is the
+# Deployment's egress-guard init container — the same ranges, in the pod's own
+# iptables.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runner-out
+spec:
+  podSelector:
+    matchLabels: {app: tokenman-runner-ack}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 100.100.100.200/32

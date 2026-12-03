@@ -1,0 +1,8 @@
+# The Codex-only task runner's own namespace in the Shenzhen ACK cluster: nothing
+# else runs here, so no other workload's Secret, ServiceAccount or Service is in
+# reach of a mistake in this one.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: tokenman-runner
+  labels: {fleet/role: runner}

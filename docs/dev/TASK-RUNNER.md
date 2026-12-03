@@ -246,6 +246,92 @@ queued turn in one pool, and a runner takes only its own pool's turns. Code:
 - **Scaling.** The aws scaler counts only aws-placed turns; the ack Deployment's replicas are the
   operator's.
 
+### The ACK runner (`deploy/k8s/overlays/ack-sz-cn/task-runner/`)
+
+**How it reaches the hub and the model — the answer.** Both over the AWS hub's public address,
+`https://core.tokenman.io`, which is already how the ACK cluster reaches the hub (its
+`fleet-credproxy` and provisioner use it, `../README.md`):
+
+- **Hub:** `TASK_RUNNER_HUB_URL=https://core.tokenman.io` — the claim / heartbeat / events routes
+  under the runner's own service token (`svc:tokenman-runner-ack`, scope `tasks:run`).
+- **Model:** `TASK_RUNNER_CREDPROXY=https://core.tokenman.io` — the runner points Codex at
+  `…/v1/proxy/codex`, the hub's public Ingress path to the AWS cluster's `fleet-credproxy`
+  (`--direct`). The key is the **per-person pass** the claim hands out for each turn (the task
+  owner's `fcp-h*` session pass, providers = `codex`, revoked at the turn's end) — the same pass
+  and the same metering as on the aws runner; only the proxy's address differs.
+- **Why not the other roads.** The 活页 codex-lane / report-worker reach Codex through the hub's
+  `svc` pass (`/v1/svc/pass`, `codexTarget`) — a **service** principal's pass, metered to the
+  service, not to a person: wrong for a person's task. The ACK cluster's own `fleet-credproxy`
+  (`ack-sz-cn/credproxy/`) serves the mainland people's pods and their DeepSeek route; it is not
+  needed here and the runner stays out of `fleet-workers` (its own namespace, no Service to reach).
+  If the public path from Shenzhen to the AWS hub proves slow or blocked, the mainland entry the
+  活页 workers use is the alternative for both URLs (same routes, same passes) — one env change.
+
+**What keeps Claude out (compliance), layer by layer:** the image (`--target codex`: every
+`@anthropic-ai` package deleted, the build fails if anything named `anthropic` / `claude` is
+left), the runner (`TASK_RUNNER_SITE=ack` cuts its agents to Codex and never builds the Claude
+agent), the hub (the hard rule above — placement, claim, `ack_runners`), and the token (its own
+principal, listed in `fleet.task_runner.ack_runners`).
+
+**Its network.** ACK's flannel enforces no NetworkPolicy, so the wall is the pod's
+`egress-guard` init container (root with `NET_ADMIN`/`NET_RAW` only, the runner itself has no
+capability): its own iptables, nft else legacy, and the pod does not start when neither takes the
+rules. Out: the cluster DNS (kube-dns's ClusterIP, port 53) and the public internet. Refused: the Aliyun
+metadata address `100.100.100.200`, `10.0.0.0/8` (the VPC — nodes, RDS, Redis: the 活页
+databases), `172.16.0.0/12` (the cluster's pod and service ranges both sit in it — every
+other namespace, 活页's included), `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`; IPv6 out is
+dropped. `networkpolicy.yaml` (default deny + DNS + public) says the same for a CNI that enforces
+it. The pod sits on the idle node pool (`alibabacloud.com/nodepool-id`
+`npd2dc6ce9873c4afea0d28d60ca835bd9`), replicas 0, in namespace `tokenman-runner`.
+
+**Prod steps (each the operator's, in order).** Variables as in `../README.md`:
+
+```sh
+NODE_REPO=$(gh variable get NODE_IMAGE_BUILD_REPO)   # ACR VPC endpoint, …/fleet-managed-node
+ACR_PUSH=$(gh variable get HUB_PUSH_REPO)            # ACR public endpoint, …/ccquota
+SHA=$(git rev-parse --short=12 HEAD)
+```
+
+1. **Image** — build `--target codex` and push to the ACR namespace the cluster already pulls
+   from (a pushing ACR login: `docker login "${ACR_PUSH%%/*}"`):
+   `docker buildx build --platform linux/amd64 --target codex -t "${ACR_PUSH%/*}/task-runner-codex:$SHA" --push extras/task-runner`
+   — or, from the `fleet-ack` runner set, the same build on its in-cluster buildkitd
+   (`BUILDKIT_HOST`, `buildctl build --frontend dockerfile.v0 --local context=extras/task-runner
+   --local dockerfile=extras/task-runner --opt target=codex --output type=image,name=…,push=true`).
+   Read the digest back (`docker buildx imagetools inspect`); the cluster pulls it through the VPC
+   endpoint: `IMAGE=${NODE_REPO%/*}/task-runner-codex@sha256:<digest>`.
+2. **Identity** — on the hub: `ccquota svc create tokenman-runner-ack --scopes tasks:run`, then
+   `ccquota svc token issue tokenman-runner-ack` into a file (printed once).
+3. **Namespace + pull Secret** — `kubectl apply -f deploy/k8s/overlays/ack-sz-cn/task-runner/namespace.yaml`;
+   add `tokenman-runner` to the ACR password-free plugin's watched namespaces (its
+   `acr-configuration` ConfigMap, `watch-namespace`) and check
+   `kubectl -n tokenman-runner get secret acr-credential-6731ef77d88edc24b279ebf20860f30f` (a
+   hand copy would expire with its token).
+4. **Token Secret** — `kubectl -n tokenman-runner create secret generic tokenman-runner-ack --from-file=token=<file>`
+   (the file, never a command line), then delete the file.
+5. **Apply** —
+   `DNS=$(kubectl -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}')` (the egress
+   guard's `GUARD_DNS`), then
+   `kubectl kustomize deploy/k8s/overlays/ack-sz-cn/task-runner | sed -e "s#acr.invalid/fleet/task-runner-codex:set-by-person\$#$IMAGE#" -e "s#value: set-by-person\$#value: \"$DNS\"#" > /tmp/tr-ack.yaml`,
+   check no `set-by-person` / `acr.invalid` is left, `kubectl apply --dry-run=server -f /tmp/tr-ack.yaml`, then
+   `kubectl apply -f /tmp/tr-ack.yaml`. Check first that the pool's nodes carry no taint the pod does
+   not tolerate (`kubectl describe node` on the two pool nodes).
+6. **Settings** — `fleet hub set fleet.task_runner.ack_runners svc:tokenman-runner-ack` FIRST,
+   then `fleet hub set fleet.task_runner.sites aws,ack` (optional
+   `fleet.task_runner.cn_wait_seconds`, `fleet.task_runner.ack_live_minutes`).
+7. **Start** — `kubectl -n tokenman-runner scale deploy/tokenman-runner-ack --replicas=1`; the
+   init log says `egress-guard: nft rules in place`, the runner's `(site ack: codex) claiming from …`. Check the wall from the pod:
+   `kubectl -n tokenman-runner exec deploy/tokenman-runner-ack -- curl -sS -m 3 http://100.100.100.200/`
+   must fail, `curl -sS -m 5 https://core.tokenman.io/healthz` must answer.
+8. **First task** — a `session_new` with `agent codex`, `site cn` for an opted-in person: the
+   item says `site: cn`, the audit's `task.runner.claim` names `site ack`, and the credential
+   proxy's log shows the person's principal with `worker_id runner/rt<n>`.
+9. **Back** — `fleet hub set fleet.task_runner.sites aws` (queued cn turns move to aws at once,
+   saying so), then scale to 0.
+
+The aws runner's image needs no rebuild for this: a claim with no `site` is aws (both agents).
+Rebuild it at the next release so its claims say `site aws` too.
+
 ## Not in P1
 
 Moving people off their pods, deleting pods, billing changes.
