@@ -70,6 +70,20 @@ const (
 // to a ready login. A variable so tests can move it.
 var clusterPodJoinWait = 15 * time.Minute
 
+// clusterPodCreateRetry is how long startClusterPod waits before each re-send
+// of a create that failed on the way — the provisioner's rc 1 (an API server
+// answering 503 while k3s restarts) or no answer (the ops link down): the SAME
+// pod, the same join code, a fresh ticket (claude-fleet#5808). Its row stays
+// provisioning meanwhile, so the person's next placement finds it held and
+// starts no second pod — one failed row per attempt used to pile up 10–13 in a
+// minute. A refusal (rc 3) is final at once. A variable so tests can move it.
+var clusterPodCreateRetry = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute}
+
+// clusterPodStuckAfter is how long a person's own pod may stay provisioning
+// before the pass calls its create lost (a hub restarted mid-create): past
+// every retry above and their round trips, so no replica can still be at it.
+var clusterPodStuckAfter = 30 * time.Minute
+
 // clusterOpWait bounds one ticket's round trip through the ops link
 // (the agent's own POST is clusterOpTimeout, 60s).
 var clusterOpWait = 75 * time.Second
@@ -333,12 +347,15 @@ func (s *Server) replenishClusterSpares(now time.Time) bool {
 	}
 	queued := false
 	for _, cluster := range s.clusters() {
-		if !s.opsReachable(cluster) {
-			continue
-		}
 		pic, err := s.clusterPicture(cluster)
 		if err != nil {
 			log.Printf("fleet: spare pods of %s: %v", cluster, err)
+			continue
+		}
+		// A pod waiting for a place keeps its join code (claude-fleet#5808):
+		// it joins the hub itself, ops link or not.
+		s.renewPodJoinCodes(pic, now)
+		if !s.opsReachable(cluster) {
 			continue
 		}
 		// A spare that never got ready, or failed: its pod goes.
@@ -355,6 +372,18 @@ func (s *Server) replenishClusterSpares(now time.Time) bool {
 				s.failSparePod(cluster, p, a, fmt.Sprintf("not ready in %s (its login is %s)", clusterPodJoinWait, a.State), now)
 				pic.failed = true
 				queued = true
+			}
+		}
+		// A person's own pod whose create was lost (claude-fleet#5808): failed,
+		// so their next placement starts one again instead of waiting on it.
+		for _, p := range pic.all {
+			if a := pic.acct[p.Pod]; a != nil && !store.IsSparePrincipal(p.PrincipalID) && p.State == store.PodProvisioning &&
+				now.Sub(p.UpdatedAt) > clusterPodStuckAfter {
+				why := fmt.Sprintf("create: no answer in %s", clusterPodStuckAfter)
+				log.Printf("fleet: spare pods: %s on %s: %s", p.Pod, cluster, why)
+				_ = s.Store.FailClusterPodAccount(p.Pod, why, now)
+				_ = s.Store.SetClusterPodState(p.Pod, store.PodFailed, why, now)
+				s.endPodJoinCodes(p.Pod, now)
 			}
 		}
 		// A person's second pod (claude-fleet#3562): counted as people's
@@ -430,6 +459,7 @@ func (s *Server) failSparePod(cluster string, p store.ClusterPod, a *store.Fleet
 		log.Printf("fleet: spare pods: %s: %v", p.Pod, err)
 		return
 	}
+	s.endPodJoinCodes(p.Pod, now)
 	go func() {
 		res, err := s.clusterOp(context.Background(), cluster, control.ClusterTicket{Op: control.ClusterDestroyUserPod, Pod: p.Pod})
 		state, detail := store.PodGone, why
@@ -442,6 +472,37 @@ func (s *Server) failSparePod(cluster string, p store.ClusterPod, a *store.Fleet
 		_ = s.Store.HubAudit("hub", "spare.destroy", a.Login, map[bool]string{true: "ok", false: "failed"}[state == store.PodGone],
 			fmt.Sprintf("%s on %s (%s): %s", p.Pod, cluster, p.PrincipalID, detail), time.Now())
 	}()
+}
+
+// podJoinLabel is the label a pod's own join code is minted under.
+func podJoinLabel(pod string) string { return "pod-" + pod }
+
+// renewPodJoinCodes keeps the join code of every pod still on its way in
+// redeemable (claude-fleet#5808): a pod that waits Pending for a place longer
+// than ManagedJoinCodeTTL used to start with a dead code and crash-loop on
+// «入口不认这个加入码» forever, holding its slot. A login already active (the
+// pod joined), failed or on its way out is left alone.
+func (s *Server) renewPodJoinCodes(pic *clusterPodPicture, now time.Time) {
+	for _, p := range pic.all {
+		a := pic.acct[p.Pod]
+		if !p.Held() || a == nil || a.State == store.AccountActive || a.State == store.AccountFailed || leaving(a.State) {
+			continue
+		}
+		n, err := s.Store.RenewPodJoinCodes(podJoinLabel(p.Pod), p.Pod, now, ManagedJoinCodeTTL)
+		if err != nil {
+			log.Printf("fleet: spare pods: renew %s's join code: %v", p.Pod, err)
+		} else if n > 0 {
+			log.Printf("fleet: spare pods: %s has not joined yet — its join code renewed for %s", p.Pod, ManagedJoinCodeTTL)
+		}
+	}
+}
+
+// endPodJoinCodes ends pod's unspent join codes: a pod failed or on its way
+// down never joins.
+func (s *Server) endPodJoinCodes(pod string, now time.Time) {
+	if _, err := s.Store.ExpireJoinCodes(podJoinLabel(pod), pod, now); err != nil {
+		log.Printf("fleet: spare pods: end %s's join code: %v", pod, err)
+	}
 }
 
 func clusterOpWhy(res control.ClusterOpResult, err error) string {
@@ -461,15 +522,32 @@ func (s *Server) startClusterPod(cluster string, a store.FleetAccount, limits st
 	now := time.Now()
 	code, err := MintJoinCode()
 	if err == nil {
-		err = s.Store.CreateJoinCodeFor(HashToken(code), "pod-"+a.Hostname, store.NodeKindFixed, TrustTrusted,
+		err = s.Store.CreateJoinCodeFor(HashToken(code), podJoinLabel(a.Hostname), store.NodeKindFixed, TrustTrusted,
 			store.NodeRoleManaged, a.Hostname, now, ManagedJoinCodeTTL)
 	}
 	var res control.ClusterOpResult
 	if err == nil {
 		_ = s.Store.FleetAudit("hub", "node_join_code", "join:pod-"+a.Hostname, "MINTED fixed trusted managed (spare pod)", "", now)
-		res, err = s.clusterOp(context.Background(), cluster, control.ClusterTicket{
-			Op: control.ClusterCreateUserPod, Pod: a.Hostname, Limits: limits, Login: a.Login,
-			UID: control.PodLoginUID, Join: code})
+		for try := 0; ; try++ {
+			res, err = s.clusterOp(context.Background(), cluster, control.ClusterTicket{
+				Op: control.ClusterCreateUserPod, Pod: a.Hostname, Limits: limits, Login: a.Login,
+				UID: control.PodLoginUID, Join: code})
+			if (err == nil && (res.RC == 0 || res.RC == 3)) || try >= len(clusterPodCreateRetry) {
+				break
+			}
+			// On the way, not refused: the same pod again, never a new one
+			// (claude-fleet#5808). The create is idempotent — what an earlier
+			// try made answers «exists».
+			wait := clusterPodCreateRetry[try]
+			why := fmt.Sprintf("create: try %d/%d failed, again in %s: %s", try+1, len(clusterPodCreateRetry)+1, wait, clusterOpWhy(res, err))
+			log.Printf("fleet: spare pods: %s on %s: %s", a.Hostname, cluster, why)
+			_ = s.Store.SetClusterPodState(a.Hostname, store.PodProvisioning, truncate(why, 1000), time.Now())
+			time.Sleep(wait)
+			if p, perr := s.Store.ClusterPodOf(a.Hostname); perr != nil || p.State != store.PodProvisioning {
+				log.Printf("fleet: spare pods: %s on %s: no longer provisioning — its create stops", a.Hostname, cluster)
+				return
+			}
+		}
 	}
 	if err == nil && res.RC == 0 {
 		if err := s.Store.SetClusterPodState(a.Hostname, store.PodLive, truncate(res.Line, 1000), time.Now()); err != nil {
@@ -480,7 +558,6 @@ func (s *Server) startClusterPod(cluster string, a store.FleetAccount, limits st
 	}
 	why := "create: " + clusterOpWhy(res, err)
 	log.Printf("fleet: spare pods: %s on %s: %s", a.Hostname, cluster, why)
-	_, _ = s.Store.ExpireJoinCodes("pod-"+a.Hostname, a.Hostname, time.Now())
 	if err := s.Store.FailClusterPodAccount(a.Hostname, truncate(why, 1000), time.Now()); err != nil {
 		log.Printf("fleet: spare pods: fail %s: %v", a.Hostname, err)
 	}
@@ -495,6 +572,8 @@ func (s *Server) startClusterPod(cluster string, a store.FleetAccount, limits st
 	if err := s.Store.SetClusterPodState(a.Hostname, store.PodFailed, truncate(why, 1000), time.Now()); err != nil {
 		log.Printf("fleet: spare pods: %s: %v", a.Hostname, err)
 	}
+	// after the row says failed: the renewal never revives it
+	s.endPodJoinCodes(a.Hostname, time.Now())
 }
 
 // labelValueRE is a Kubernetes label value.
@@ -700,6 +779,7 @@ func (s *Server) sendClusterDestroy(a store.FleetAccount, p *store.ClusterPod, n
 func (s *Server) destroyClusterPod(a store.FleetAccount, p store.ClusterPod, opID, epID string) {
 	now := time.Now()
 	s.recycleClear(a, now)
+	s.endPodJoinCodes(p.Pod, now)
 	res, err := s.clusterOp(context.Background(), p.Cluster, control.ClusterTicket{Op: control.ClusterDestroyUserPod, Pod: p.Pod})
 	if err != nil || res.RC != 0 {
 		why := "destroy: " + clusterOpWhy(res, err)
