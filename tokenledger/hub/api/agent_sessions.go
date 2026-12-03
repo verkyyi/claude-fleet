@@ -157,6 +157,9 @@ type SessionRow struct {
 	tokens  int64
 	aliases []string
 	runner  int64 // a task-runner conversation's id (task_runner.go), else 0
+	// a task-runner conversation's turn and when its last turn ended (wait)
+	turn      int
+	turnEnded time.Time
 }
 
 // sessionStatus folds the list's tag into four words.
@@ -1250,8 +1253,21 @@ var waitHoldMax = 110 * time.Second
 
 // waitMark is one session's word in a cursor.
 type waitMark struct {
-	S string `json:"s"` // status
-	T string `json:"t"` // tag
+	S string `json:"s"`           // status
+	T string `json:"t"`           // tag
+	N int    `json:"n,omitempty"` // a task-runner conversation's turn (pods: none)
+}
+
+// waitFreshTurn: a cursor-less wait counts a task-runner turn that ended this
+// recently as news. A runner turn can end within seconds of session_new /
+// session_say — before the caller's wait has read anything — and a baseline
+// read after it would hold the ended turn as «nothing new» until the timeout.
+var waitFreshTurn = 2 * time.Minute
+
+// waitMarkOf is a row's word: status, tag and, for a runner turn, its number —
+// so a turn that starts and ends between two reads is still a change.
+func waitMarkOf(row SessionRow) waitMark {
+	return waitMark{S: row.Status, T: row.State, N: row.turn}
 }
 
 func encodeCursor(m map[string]waitMark) string {
@@ -1333,7 +1349,7 @@ func (s *Server) waitTool(r *http.Request, p fleetPrincipal, args map[string]any
 		if len(ids) > 0 {
 			for _, id := range ids {
 				if row, ok := sessionFind(rows, id); ok {
-					marks[row.ID], byID[row.ID] = waitMark{row.Status, row.State}, row
+					marks[row.ID], byID[row.ID] = waitMarkOf(row), row
 				}
 			}
 		} else {
@@ -1341,7 +1357,7 @@ func (s *Server) waitTool(r *http.Request, p fleetPrincipal, args map[string]any
 				if row.Status == "ended" && (prev == nil || prev[row.ID] == (waitMark{})) {
 					continue // a long-ended row is not news
 				}
-				marks[row.ID], byID[row.ID] = waitMark{row.Status, row.State}, row
+				marks[row.ID], byID[row.ID] = waitMarkOf(row), row
 			}
 		}
 		return marks, byID, nil
@@ -1354,7 +1370,8 @@ func (s *Server) waitTool(r *http.Request, p fleetPrincipal, args map[string]any
 		case "needs_you":
 			return to.S == "needs_you" && from.S != "needs_you"
 		case "done":
-			return from.S == "working" && to.S != "working"
+			// a runner turn that ended unseen (another turn than the one held) counts too
+			return to.S != "working" && (from.S == "working" || (to.N > 0 && from.N != to.N))
 		}
 		return true
 	}
@@ -1381,6 +1398,11 @@ func (s *Server) waitTool(r *http.Request, p fleetPrincipal, args map[string]any
 			} else {
 				for id, m := range marks {
 					base[id] = m
+					// a runner turn that just ended: news to a wait that never saw it run
+					if row := byID[id]; m.S != "working" && m.S != "ended" && row.runner != 0 &&
+						!row.turnEnded.IsZero() && time.Since(row.turnEnded) < waitFreshTurn {
+						base[id] = waitMark{S: "working", T: "working", N: m.N}
+					}
 				}
 			}
 		}
