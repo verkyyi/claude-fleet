@@ -180,6 +180,10 @@ func (s *Store) EnsureNodes() error {
 	if err := s.ensureVantage(); err != nil {
 		return err
 	}
+	// Who calls the agent door, by kind of network (admin health).
+	if err := s.ensureCallerNet(); err != nil {
+		return err
+	}
 	if err := s.ensureChatTimings(); err != nil {
 		return err
 	}

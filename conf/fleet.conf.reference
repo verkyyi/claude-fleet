@@ -2832,6 +2832,12 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #                                 requests that carried them from outside the list —
 #                                 to learn the list before enforcing it · 可选
 #                                 (unset = enforce once a list is set)
+#   CCQUOTA_FRONT_DOOR_IPS        a front door's own addresses (CIDRs or addresses): an
+#                                 accelerator that ends TLS and forwards over HTTP appends
+#                                 itself to X-Forwarded-For; such an entry is never taken
+#                                 as the caller when the admin health page classes who
+#                                 calls /mcp and OAuth by network (api/caller_net.go) ·
+#                                 可选 (unset = the right-most public entry)
 #   CCQUOTA_CDN_EDGE_SECRET       the secret a CDN in front adds as X-Tokenman-Edge on
 #                                 every origin request (deploy/aws/cloudfront): such a
 #                                 request is taken from CloudFront-Viewer-Address;

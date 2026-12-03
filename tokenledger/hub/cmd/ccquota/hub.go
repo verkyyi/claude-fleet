@@ -946,6 +946,11 @@ func runHub(args []string) error {
 	if err != nil {
 		return fmt.Errorf("CCQUOTA_TRUSTED_PROXIES_MODE: %w", err)
 	}
+	// A front door's own addresses (caller_net.go): never taken as a caller.
+	frontDoorIPs, err := api.ParseTrustedProxies(os.Getenv("CCQUOTA_FRONT_DOOR_IPS"))
+	if err != nil {
+		return fmt.Errorf("CCQUOTA_FRONT_DOOR_IPS: %w", err)
+	}
 	// The client hosts the OAuth consent knows (oauth.go): unset, the default list.
 	oauthClientHosts, err := api.ParseOAuthClientHosts(os.Getenv("CCQUOTA_OAUTH_CLIENT_HOSTS"))
 	if err != nil {
@@ -993,6 +998,7 @@ func runHub(args []string) error {
 		// The peers whose X-Forwarded-* it reads (task MPCX, api/edge.go).
 		TrustedProxies:        trustedProxies,
 		TrustedProxiesLogOnly: trustedProxiesLogOnly,
+		FrontDoorIPs:          frontDoorIPs,
 		OAuthClientHosts:      oauthClientHosts,
 		SiteFS:                web.Site(),
 		DocsFS:                web.Docs(),

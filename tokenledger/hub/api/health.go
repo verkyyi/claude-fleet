@@ -232,6 +232,7 @@ func (s *Server) probeHealth(ctx context.Context, now time.Time) {
 	}
 	_ = s.Store.PruneHealth(now.Add(-8 * 24 * time.Hour))
 	_ = s.Store.PruneVantage(now.Add(-8 * 24 * time.Hour))
+	_ = s.Store.PruneCallerNet(now.Add(-31 * 24 * time.Hour))
 	// The views' reach rows go 90 days on (task FQAR); nothing else prunes them.
 	_ = s.Store.PruneReachStats(now.Add(-store.ReachKeep))
 }
@@ -346,7 +347,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 			recent = append(recent, map[string]any{"sha": v.SHA, "at": v.PublishedAt.UnixMilli()})
 		}
 		stats := chatTimingStatsOf(7, ts)
-		out["admin"] = map[string]any{"daily": stats.Daily, "agents": stats.Agents, "probes": probes, "requests_1h_replica": total, "errors_1h_replica": errs, "db_open_replica": db.OpenConnections, "db_in_use_replica": db.InUse, "db_wait_count_replica": db.WaitCount, "rds_cpu": nil, "rds_quota": nil, "release": release, "recent_releases": recent}
+		callers, e := s.Store.CallerNetSince(now.Add(-7 * 24 * time.Hour))
+		if e != nil {
+			httpError(w, 503, "Caller data unavailable")
+			return
+		}
+		cday := []store.CallerNetRow{}
+		for _, x := range callers {
+			if x.Hour >= now.Add(-24*time.Hour).Unix()/3600 {
+				cday = append(cday, x)
+			}
+		}
+		out["admin"] = map[string]any{"daily": stats.Daily, "agents": stats.Agents, "probes": probes, "requests_1h_replica": total, "errors_1h_replica": errs, "db_open_replica": db.OpenConnections, "db_in_use_replica": db.InUse, "db_wait_count_replica": db.WaitCount, "rds_cpu": nil, "rds_quota": nil, "release": release, "recent_releases": recent, "callers_24h": callerNetSummary(cday), "callers_7d": callerNetSummary(callers)}
 	}
 	writeJSON(w, 200, out)
 }

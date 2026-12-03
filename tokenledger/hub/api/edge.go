@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"log"
@@ -93,9 +94,12 @@ func (s *Server) forwardedTrust(next http.Handler) http.Handler {
 				}
 			}
 		}
-		s.cdnViewer(r)
+		entry := entryDirect
+		if s.cdnViewer(r) {
+			entry = entryCDN
+		}
 		if len(s.ForwardedHosts) == 0 {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, withEntry(r, entry))
 			return
 		}
 		fh := r.Header.Get("X-Forwarded-Host")
@@ -115,9 +119,33 @@ func (s *Server) forwardedTrust(next http.Handler) http.Handler {
 				r.Header.Set("X-Forwarded-For", a.String())
 				r.RemoteAddr = net.JoinHostPort(a.String(), "0")
 			}
+			entry = entryEdge
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, withEntry(r, entry))
 	})
+}
+
+// The entry a request came through, as forwardedTrust took it: the CDN (its
+// secret), the Shenzhen edge (a forwarded host), else straight to the cluster's
+// front proxy — on tokenman.io in mainland DNS that is the accelerator.
+const (
+	entryDirect = "direct"
+	entryCDN    = "cdn"
+	entryEdge   = "edge"
+)
+
+type entryKey struct{}
+
+func withEntry(r *http.Request, entry string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), entryKey{}, entry))
+}
+
+// entryOf is the entry forwardedTrust named; direct when it is not in the chain.
+func entryOf(r *http.Request) string {
+	if v, ok := r.Context().Value(entryKey{}).(string); ok && v != "" {
+		return v
+	}
+	return entryDirect
 }
 
 // CDNEdgeHeader carries CCQUOTA_CDN_EDGE_SECRET on a request CloudFront
@@ -134,21 +162,22 @@ const cdnViewerHeader = "CloudFront-Viewer-Address"
 // entry report) needs no change. Both headers are removed either way: the
 // secret goes no further than here, and a viewer address without it is a
 // stranger's claim.
-func (s *Server) cdnViewer(r *http.Request) {
+func (s *Server) cdnViewer(r *http.Request) bool {
 	got := r.Header.Get(CDNEdgeHeader)
 	va := r.Header.Get(cdnViewerHeader)
 	r.Header.Del(CDNEdgeHeader)
 	r.Header.Del(cdnViewerHeader)
 	if s.CDNEdgeSecret == "" || got == "" ||
 		subtle.ConstantTimeCompare([]byte(got), []byte(s.CDNEdgeSecret)) != 1 {
-		return
+		return false
 	}
 	a, ok := cdnViewerAddr(va)
 	if !ok {
-		return
+		return true
 	}
 	r.Header.Set("X-Forwarded-For", a.String())
 	r.RemoteAddr = net.JoinHostPort(a.String(), "0")
+	return true
 }
 
 // cdnViewerAddr reads CloudFront-Viewer-Address: the address before the last
