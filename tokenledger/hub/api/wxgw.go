@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -111,7 +112,74 @@ func (g *WxGateway) client() *http.Client {
 	if g.HTTP != nil {
 		return g.HTTP
 	}
-	return &http.Client{Timeout: wxTimeout}
+	return wxHTTP
+}
+
+// wxHTTP is the road to workbench and to WeChat. Its idle connections are
+// let go after wxIdle: api.weixin.qq.com closes a kept connection after about
+// a minute without saying so, and a POST written onto one it has already
+// closed fails at once — Go does not resend a POST by itself. A minute-paced
+// caller (the health probe, a quiet hour's sign-ins) met that about one call
+// in twelve (claude-fleet T: wechat health 8%).
+var wxHTTP = &http.Client{Timeout: wxTimeout, Transport: wxTransport()}
+
+const wxIdle = 20 * time.Second
+
+func wxTransport() http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.IdleConnTimeout = wxIdle
+	return t
+}
+
+// wxDo sends one request, and once more on a new connection when the first
+// never got an answer (a transport error, not a timeout of the caller's
+// context): WeChat's calls here are safe to resend — a QR code drawn twice is
+// two unused tickets, a notice is only sent once WeChat has answered.
+// What failed is logged by its class only — never the URL, which carries the
+// access token.
+func (g *WxGateway) wxDo(ctx context.Context, method, target string, body []byte, isJSON bool, what string) (*http.Response, error) {
+	var last error
+	for try := 0; try < 2; try++ {
+		var rd io.Reader
+		if body != nil {
+			rd = bytes.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, target, rd)
+		if err != nil {
+			return nil, errWxDown
+		}
+		if isJSON {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		if try > 0 {
+			req.Close = true
+		}
+		resp, err := g.client().Do(req)
+		if err == nil {
+			if try > 0 {
+				log.Printf("wechat api %s: answered on a new connection after: %s", what, wxNetWhy(last))
+			}
+			return resp, nil
+		}
+		last = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	log.Printf("wechat api %s: no answer: %s", what, wxNetWhy(last))
+	return nil, errWxDown
+}
+
+// wxNetWhy is a transport error without its URL (the token rides the query).
+func wxNetWhy(err error) string {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	if err == nil {
+		return "unknown"
+	}
+	return err.Error()
 }
 
 func (g *WxGateway) now() time.Time {
@@ -131,12 +199,7 @@ var errWxDown = errors.New("the service account cannot be reached")
 // internal GETs path from workbench's /internal/wx with the gate header.
 // status is the HTTP status; the body is decoded into out on a 200.
 func (g *WxGateway) internal(ctx context.Context, path string, out any) (status int, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(g.URL, "/")+path, nil)
-	if err != nil {
-		return 0, errWxDown
-	}
-	req.Header.Set("x-internal-token", g.Token)
-	resp, err := g.client().Do(req)
+	resp, err := g.wxDoInternal(ctx, strings.TrimRight(g.URL, "/")+path)
 	if err != nil {
 		return 0, errWxDown
 	}
@@ -149,6 +212,31 @@ func (g *WxGateway) internal(ctx context.Context, path string, out any) (status 
 		return resp.StatusCode, errWxDown
 	}
 	return resp.StatusCode, nil
+}
+
+// wxDoInternal is internal's GET through wxDo's one resend, with the gate header.
+func (g *WxGateway) wxDoInternal(ctx context.Context, target string) (*http.Response, error) {
+	var last error
+	for try := 0; try < 2; try++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			return nil, errWxDown
+		}
+		req.Header.Set("x-internal-token", g.Token)
+		if try > 0 {
+			req.Close = true
+		}
+		resp, err := g.client().Do(req)
+		if err == nil {
+			return resp, nil
+		}
+		last = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	log.Printf("wechat gateway: workbench: no answer: %s", wxNetWhy(last))
+	return nil, errWxDown
 }
 
 // accessToken is the service account's current token, from workbench, kept
@@ -197,21 +285,18 @@ func (g *WxGateway) call(ctx context.Context, path string, body any, out interfa
 		if strings.Contains(path, "?") {
 			sep = "&"
 		}
-		method, rd := http.MethodGet, io.Reader(nil)
+		method, b := http.MethodGet, []byte(nil)
 		if body != nil {
-			b, _ := json.Marshal(body)
-			method, rd = http.MethodPost, bytes.NewReader(b)
+			b, _ = json.Marshal(body)
+			method = http.MethodPost
 		}
-		req, err := http.NewRequestWithContext(ctx, method, g.apiBase()+path+sep+"access_token="+url.QueryEscape(tok), rd)
+		what := path
+		if i := strings.IndexByte(what, '?'); i >= 0 {
+			what = what[:i]
+		}
+		resp, err := g.wxDo(ctx, method, g.apiBase()+path+sep+"access_token="+url.QueryEscape(tok), b, body != nil, what)
 		if err != nil {
-			return errWxDown
-		}
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		resp, err := g.client().Do(req)
-		if err != nil {
-			return errWxDown
+			return err
 		}
 		out.reset()
 		err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(out)
@@ -224,6 +309,7 @@ func (g *WxGateway) call(ctx context.Context, path string, body any, out interfa
 		}
 		if c := out.code(); c != 0 {
 			// The code only: WeChat's errmsg can echo the request, token included.
+			log.Printf("wechat api %s: errcode %d", what, c)
 			return &wxCodeError{c}
 		}
 		return nil
