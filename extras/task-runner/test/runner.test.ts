@@ -70,6 +70,25 @@ test("a follow-up resumes from the archive and sees the last turn's files", asyn
   assert.equal(notes.length, 1);
 });
 
+test("files under outputs/ come back whole (binary too), over the limits they are dropped", async () => {
+  const root = mkdtempSync(join(tmpdir(), "tr-"));
+  const seen: AgentRun[] = [];
+  const notes: string[] = [];
+  const agent = fakeAgent(seen, async (r) => {
+    mkdirSync(join(r.work, "outputs", "img"), { recursive: true });
+    writeFileSync(join(r.work, "outputs", "img", "a.png"), Buffer.from([0x89, 0x50, 0x00, 0xff]));
+    writeFileSync(join(r.work, "outputs", "big.bin"), Buffer.alloc(64));
+    writeFileSync(join(r.work, "outputs", ".hidden"), "x");
+    return "done";
+  });
+  const res = await runTurn({ workRoot: root, agents: { claude: agent }, outputs: { maxFiles: 20, maxBytes: 32 } }, task(),
+    (kind, text) => { if (kind === "note") notes.push(text); }, new AbortController().signal);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.outputs, [{ path: "img/a.png", data: Buffer.from([0x89, 0x50, 0x00, 0xff]).toString("base64"), size: 4 }]);
+  assert.ok(notes.some((n) => n.includes("1 file(s) in outputs/")), notes.join("|"));
+  assert.match(seen[0].prompt, /\.\/outputs\//, "the first turn is told where outputs go");
+});
+
 test("an output carrying the pass is dropped", async () => {
   const root = mkdtempSync(join(tmpdir(), "tr-"));
   const b64 = Buffer.from(PASS).toString("base64");

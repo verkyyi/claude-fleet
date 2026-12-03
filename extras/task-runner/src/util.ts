@@ -53,6 +53,37 @@ export const collectDir = (root: string, lim: { maxFiles: number; maxBytes: numb
   return out;
 };
 
+/** A file the task hands back from outputs/: any bytes, base64. */
+export interface TaskOutput { path: string; data: string; size: number }
+
+/** Everything under root (outputs/), binary included, hidden entries skipped; stops at the limits. */
+export const collectOutputs = (root: string, lim: { maxFiles: number; maxBytes: number }): { outputs: TaskOutput[]; dropped: number } => {
+  const outputs: TaskOutput[] = [];
+  let bytes = 0;
+  let dropped = 0;
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir).sort()) {
+      if (name.startsWith(".")) continue;
+      const abs = join(dir, name);
+      const st = statSync(abs);
+      if (st.isDirectory()) {
+        walk(abs);
+        continue;
+      }
+      if (!st.isFile()) continue;
+      const rel = relative(root, abs).split(sep).join("/");
+      if (!safeRelPath(rel) || outputs.length >= lim.maxFiles || bytes + st.size > lim.maxBytes) {
+        dropped++;
+        continue;
+      }
+      bytes += st.size;
+      outputs.push({ path: rel, data: readFileSync(abs).toString("base64"), size: st.size });
+    }
+  };
+  if (existsSync(root)) walk(root);
+  return { outputs, dropped };
+};
+
 /** A directory tree as gzip+base64 of {relative path: base64 content}; "" when empty or over max. */
 export const packDir = (dir: string, max: number): string => {
   if (!existsSync(dir)) return "";

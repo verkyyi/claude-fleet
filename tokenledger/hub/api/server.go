@@ -22,6 +22,7 @@ import (
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/leader"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/objstore"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/reportcache"
@@ -195,7 +196,9 @@ type Server struct {
 	podSleep podSleepBook
 	// runnerScale is the shared task runner's replicas as this replica last
 	// set them (task_runner_scale.go).
-	runnerScale      runnerScaleBook
+	runnerScale runnerScaleBook
+	// RunnerBucket overrides fleet.task_runner.bucket (tests).
+	RunnerBucket     *objstore.Bucket
 	podSleepActivity func(now time.Time) map[string]podActivity
 	podSleepDue      func(now time.Time) map[string]time.Time // nil = the schedules' next runs
 	// podChannelRunning keeps one pod channel pass at a time (fleet_pod_channel.go).

@@ -417,3 +417,33 @@ func TestTaskRunnerWaitSeesATurnThatEndedFirst(t *testing.T) {
 		t.Fatalf("a follow-up turn that ended between reads: %v", m)
 	}
 }
+
+// A Codex task runs the same road: its turn's pass covers codex only.
+func TestTaskRunnerCodexTurn(t *testing.T) {
+	h, tok := runnerRig(t)
+	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on")
+	out, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:start"), "session_new", map[string]any{
+		"idempotency_key": runnerKey("cx1"), "items": []any{map[string]any{"text": "list files", "agent": "codex"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := out.(map[string]any)["sessions"].([]map[string]any)[0]["id"].(string)
+	tasks := runnerClaim(t, h, tok, "r1", 4)
+	if len(tasks) != 1 || tasks[0].(map[string]any)["agent"] != "codex" {
+		t.Fatalf("claimed %v", tasks)
+	}
+	pass := tasks[0].(map[string]any)["pass"].(string)
+	if v, _ := h.srv.verifySessionCred(pass, pAlice, credvault.Codex, true, time.Now()); !v.Valid {
+		t.Fatalf("a codex task's pass does not verify for codex: %+v", v)
+	}
+	if v, _ := h.srv.verifySessionCred(pass, "", credvault.Claude, true, time.Now()); v.Valid {
+		t.Fatal("a codex task's pass covers claude")
+	}
+	if st, res := svcDo(t, h, http.MethodPost, TaskRunnerPath+id+"/result", tok, map[string]any{"runner": "r1", "ok": true,
+		"final": "a.txt b.txt", "thread_id": "codex-thread-1"}); st != http.StatusOK || res["state"] != store.RunnerIdle {
+		t.Fatalf("result: %d %v", st, res)
+	}
+	if row := runnerRowOf(t, h, pAlice, id); row.Agent != "codex" || row.State != "turn_done" {
+		t.Fatalf("codex row %+v", row)
+	}
+}

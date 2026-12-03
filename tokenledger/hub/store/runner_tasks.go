@@ -64,7 +64,19 @@ CREATE TABLE IF NOT EXISTS runner_task_events (
   kind    TEXT NOT NULL,
   text    TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS runner_task_events_task ON runner_task_events(task_id, id);`
+CREATE INDEX IF NOT EXISTS runner_task_events_task ON runner_task_events(task_id, id);
+CREATE TABLE IF NOT EXISTS runner_task_outputs (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id  INTEGER NOT NULL,
+  turn     INTEGER NOT NULL,
+  path     TEXT NOT NULL,
+  size     INTEGER NOT NULL,
+  s3_key   TEXT NOT NULL DEFAULT '',
+  content  TEXT NOT NULL DEFAULT '',
+  created  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS runner_task_outputs_task ON runner_task_outputs(task_id, id);
+CREATE INDEX IF NOT EXISTS runner_task_outputs_created ON runner_task_outputs(created);`
 
 // Runner task states.
 const (

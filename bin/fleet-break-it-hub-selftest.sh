@@ -3194,7 +3194,8 @@ drill_task_runner_crosses_people() {
     || { WHY="the runner's routes are no longer behind tasks:run (task_runner.go)"; return 1; }
   grep -q 'Providers: \[\]string{t.Agent}' "$tl/task_runner.go" \
     || { WHY="a turn's pass no longer covers exactly its own agent (task_runner.go)"; return 1; }
-  c11_go_tests task_runner_test.go TestTaskRunnerOffAddsNothing TestTaskRunnerRoundTrip TestTaskRunnerLimits TestTaskRunnerSweep || return 1
+  c11_go_tests task_runner_test.go TestTaskRunnerOffAddsNothing TestTaskRunnerRoundTrip TestTaskRunnerLimits TestTaskRunnerSweep TestTaskRunnerCodexTurn || return 1
+  c11_go_tests task_runner_outputs_test.go TestTaskRunnerOutputsInPostgres || return 1
   WHAT='执行器的路只认 tasks:run；每一轮的通行证只给任务本人、只含它的 agent、轮结束即吊销；人看不到别人的任务；按人与全局上限领（Go 测试按名核对在，Go 门跑它们）'
   [ "$GO_RAN" = 1 ] && WHAT='关时 503、shadow 不改 MCP、无 tasks:run 403；本人 claude 通行证不含 codex、交结果后失效；bob 列不出读不到 alice 的；另一个 runner 报进度 409；按人 1、全局 2 领；两次失联 failed（go test 四条）'
   SECS=$(since "$t0")

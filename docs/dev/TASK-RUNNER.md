@@ -72,8 +72,16 @@ thread.
 - Queue: one row per conversation (`rt<n>`), one *turn* at a time. States `queued → running →
   idle | failed | cancelled`; a follow-up (`session_say`) re-queues the same row with the next turn,
   resuming the agent's thread from the archive the last turn handed in (gzip, ≤ 8 MB, kept 14 days;
-  past that the follow-up starts a fresh thread). Small text outputs (≤ 20 files, ≤ 512 KB) are kept
-  with the turn in Postgres; S3 with signed links is a follow-up.
+  past that the follow-up starts a fresh thread). Small text files of the work directory (≤ 20 files, ≤ 512 KB) are kept
+  with the turn in Postgres to seed its next turn.
+- Outputs (`task_runner_outputs.go`, `hub/objstore`): what a turn leaves under `outputs/` (the
+  first turn is told so) — any bytes, ≤ 20 files, ≤ 25 MB a turn — comes back with the result.
+  With `fleet.task_runner.bucket` the hub puts each in S3 (`runner/rt<n>/t<turn>/<path>`, its own
+  credentials: the box role through IMDSv2, else `AWS_*`; SigV4 by hand, no SDK) and
+  `session_read`'s `output_files` carry 1-hour signed GET links (read again for fresh ones). No
+  bucket, or S3 refused: Postgres, ≤ 2 MB a turn; the link is `/app/s/rt<n>/o/<id>` (the owner,
+  signed in). Whatever is not kept is said in the conversation. Rows go after 30 days; the bucket's
+  lifecycle rule ends the objects.
 - Claim: oldest first, a person at most their working limit at once (`fleet.working_limit.<pid>`,
   else the class default: trial 2 · paid 4 — read even when `fleet.working_limits` is off), all
   people at most `fleet.task_runner.max`. A claim takes a 90 s lease the runner's heartbeat
@@ -180,7 +188,14 @@ Nothing below is automatic; each step is the operator's.
    `fleet hub set fleet.task_runner.cluster <cluster>`, `fleet hub set fleet.task_runner.autoscale on`
    (optional `fleet.task_runner.idle_minutes`). The hub now owns the replica count; `autoscale off`
    hands it back to the operator as it stands.
-6. **Back** — `fleet hub set fleet.task_runner.<principal> ""` (their pod's road again) or
+6. **Outputs in S3** — a bucket (private, Block Public Access on, SSE-S3), its lifecycle rule
+   `{"Rules":[{"ID":"runner-30d","Status":"Enabled","Filter":{"Prefix":"runner/"},"Expiration":{"Days":30}}]}`
+   (`aws s3api put-bucket-lifecycle-configuration`), and on the box role a policy allowing
+   `s3:PutObject` · `s3:GetObject` · `s3:DeleteObject` on `arn:aws:s3:::<bucket>/runner/*` only.
+   The hub pod must reach IMDSv2 (the instance's `HttpPutResponseHopLimit` 2 for a pod), or carry
+   `AWS_*` in its environment. Then `fleet hub set fleet.task_runner.bucket <bucket>` and
+   `fleet hub set fleet.task_runner.bucket_region <region>`. Unset: outputs stay in Postgres (small).
+7. **Back** — `fleet hub set fleet.task_runner.<principal> ""` (their pod's road again) or
    `fleet hub set fleet.task_runner off` (everyone; the routes answer 503, queued turns wait).
 
 Check the first turn end to end: `sessions_list` shows `rt<n>` working → idle; the hub's audit has
@@ -192,7 +207,7 @@ even while other machines have lists.
 
 ## Not in P1
 
-Moving people off their pods, deleting pods, S3 outputs, billing changes.
+Moving people off their pods, deleting pods, billing changes.
 
 ## Risks
 
