@@ -115,9 +115,17 @@ thread.
 - NetworkPolicy `runner-out`: DNS, `fleet-credproxy:8788`, the hub's pods `:8787`, the internet
   except every private range and `169.254.0.0/16`. Not Postgres/RDS (private range), not the
   metadata address, not another pod. `user-in`-style ingress: none.
-- Scaling: two provisioner ops, `wake-task-runner` / `sleep-task-runner` (no fields but the
-  cluster), scale exactly that Deployment 0 ↔ 1; the admission policy admits that one change to
-  that one object.
+- Scaling («Scale to zero»): two provisioner ops, `wake-task-runner` / `sleep-task-runner` (no
+  fields but the common ones), PATCH exactly that Deployment's **scale subresource** to 1 / 0. The
+  provisioner's Role grants `deployments/scale` get/patch with `resourceNames: [tokenman-runner]`
+  and nothing else of the runner; `deploy/k8s/provisioner/policy-task-runner.yaml` (a policy of
+  its own — `policy.yaml` never sees a subresource) admits only fleet-workers/tokenman-runner at
+  0 or 1. The Deployment itself stays out of the provisioner's reach (`fleet/role: runner`, not
+  `user|job`). The hub (`task_runner_scale.go`, `fleet.task_runner.autoscale=on` +
+  `fleet.task_runner.cluster`): a queued turn sends `wake-task-runner` at once from whichever
+  replica took `session_new` / `session_say`, again every 2 min while turns still wait; the leader
+  sends `sleep-task-runner` after `fleet.task_runner.idle_minutes` (10) with nothing queued or
+  running. Audit `task.runner.scale`. BREAK-IT `task-runner-scale-widens`.
 
 ## PRs
 
@@ -126,7 +134,7 @@ thread.
 | 1 | This note + component row | doc only |
 | 2 | Hub: tables, settings, runner API (`/v1/svc/tasks/*`, scope `tasks:run`), sweep, MCP routing | `fleet.task_runner=off` |
 | 3 | Runner: `extras/task-runner` + Dockerfile + manifests + NetworkPolicy | replicas 0, not in any kustomization the box applies until named |
-| 4 | Scale to zero: provisioner ops + policy + hub scaler | `fleet.task_runner.cluster=""` |
+| 4 | Scale to zero: provisioner ops + policy + hub scaler | `fleet.task_runner.autoscale=off` |
 | 5 (P1b) | Schedules enqueue runner tasks | same switch |
 
 ## Turning it on for one person
@@ -146,7 +154,12 @@ Nothing below is automatic; each step is the operator's.
    deploy/tokenman-runner --replicas=1`; the log says `claiming from …`. Then
    `fleet hub set fleet.task_runner.<principal> on` and `fleet hub set fleet.task_runner on`.
    That person's next `session_new` is a runner task (`rt<n>`).
-5. **Back** — `fleet hub set fleet.task_runner.<principal> ""` (their pod's road again) or
+5. **Scale to zero** (once the provisioner runs a release with the two ops, and its Role and
+   `policy-task-runner.yaml` are applied — `kubectl apply -k deploy/k8s/overlays/aws-k3s/workers`):
+   `fleet hub set fleet.task_runner.cluster <cluster>`, `fleet hub set fleet.task_runner.autoscale on`
+   (optional `fleet.task_runner.idle_minutes`). The hub now owns the replica count; `autoscale off`
+   hands it back to the operator as it stands.
+6. **Back** — `fleet hub set fleet.task_runner.<principal> ""` (their pod's road again) or
    `fleet hub set fleet.task_runner off` (everyone; the routes answer 503, queued turns wait).
 
 Check the first turn end to end: `sessions_list` shows `rt<n>` working → idle; the hub's audit has

@@ -65,6 +65,9 @@ OPS = {
     "roll-user-pod": ("pod",),
     "sleep-user-pod": ("pod",),
     "wake-user-pod": ("pod",),
+    # the shared task runner (docs/dev/TASK-RUNNER.md): the op alone names it
+    "sleep-task-runner": (),
+    "wake-task-runner": (),
     "create-job": ("pod", "repo", "ref", "kind", "cmd"),
     "bind-user-pod": ("pod", "principal"),
     "create-svc-run": ("run", "attempt", "svc", "deadline", "token"),

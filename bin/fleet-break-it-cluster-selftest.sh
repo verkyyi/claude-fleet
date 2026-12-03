@@ -48,6 +48,9 @@
 #   pod-sleep-mistaken       bin/fleet-provisioner.py (sleep-/wake-user-pod) + bin/fleet_cluster_ticket.py +
 #                            deploy/k8s/provisioner/policy.yaml + extras/managed-node/render.py (priority_class) +
 #                            tokenledger/hub/api/fleet_user_pod_sleep.go (issue #5794)
+#   task-runner-scale-widens bin/fleet-provisioner.py (wake-/sleep-task-runner) + bin/fleet_cluster_ticket.py +
+#                            deploy/k8s/provisioner/{provisioner,policy-task-runner}.yaml +
+#                            tokenledger/hub/api/task_runner_scale.go (docs/dev/TASK-RUNNER.md)
 #   pod-roll-before-template bin/fleet-provisioner.py (roll-user-pod) +
 #                            tokenledger/hub/api/fleet_user_pod_roll.go (2026-12-01 audit)
 #   pod-roll-held-by-resumable bin/fleet_hub_common.py (agent_status_cell → agent_exited) +
@@ -2014,6 +2017,85 @@ PY
 ) || { WHY="$out"; return 1; }
   SECS=$(since "$t0")
   WHAT="个人 pod 与门的每个容器都要了临时盘、也封了顶，落盘的 emptyDir 都有 sizeLimit 且在 pod 的顶之内；出口 · 凭据代理 · 三个包缓存也都要了临时盘——节点盘紧时 kubelet 不再先挑它们（${out}）"
+}
+
+# task-runner-scale-widens (docs/dev/TASK-RUNNER.md «Scale to zero»): the hub
+# scales the shared task runner 0 <-> 1 through the provisioner, so the
+# provisioner holds a way to change a Deployment that is not a person's pod.
+# The ways it breaks: the op scales another Deployment, sets more than the
+# replica count or more than 1, or the provisioner's account may do more to the
+# runner than scale it. Here: wake-task-runner sends ONE merge-patch of the
+# runner's scale subresource (replicas 1) and nothing else, again = nothing
+# sent, sleep-task-runner puts 0; a ticket carrying a pod is refused unsent;
+# the Role grants deployments/scale for that one name only, and the scale
+# policy holds it to fleet-workers/tokenman-runner, 0 or 1. The hub half:
+# TestTaskRunnerAutoscale*.
+drill_task_runner_scale_widens() {
+  CAP=60
+  local d="$WORK/rscale" t0 api exp gohalf scale="/apis/apps/v1/namespaces/fleet-workers/deployments/tokenman-runner/scale"
+  mkdir -p "$d/sa"; t0=$(now)
+  api=$(stub_api "$d") || { WHY="no stand-in API"; return 1; }
+  printf 'drill-token\n' > "$d/sa/token"
+  head -c 32 /dev/urandom > "$d/key"
+  python3 "$BIN/fleet_cluster_ticket.py" pub "$d/key" > "$d/account.pub"
+  printf '{"cluster": "drill", "namespace": "fleet-workers", "user_pod": {"image": "x@sha256:%s", "hub": "https://hub.example.com", "storage_class": "csi"}}\n' "$D64" > "$d/template.json"
+  export FLEET_PROVISIONER_CONF="$d/template.json" FLEET_PROVISIONER_PUB="$d/account.pub" \
+    FLEET_PROVISIONER_API="$api" FLEET_PROVISIONER_SA_DIR="$d/sa"
+  exp=$(( $(date +%s) + 300 ))
+  tk() { python3 "$BIN/fleet_cluster_ticket.py" sign "$d/key" "$(python3 -c 'import json,sys; f=json.loads(sys.argv[1]); f.update(exp=int(sys.argv[2])); print(json.dumps(f))' "$1" "$exp")"; }
+  prov() { OUT=$(python3 "$BIN/fleet-provisioner.py" once "$1" 2>&1); RC=$?; }
+  reps() { python3 - "$api" "$scale" <<'PY2'
+import json, sys, urllib.request
+r = urllib.request.Request(sys.argv[1] + sys.argv[2], headers={"Authorization": "Bearer drill-token"})
+print(json.load(urllib.request.urlopen(r))["spec"].get("replicas"))
+PY2
+  }
+  # the runner's scale subresource, at 0 (the stand-in keeps any path)
+  python3 - "$api" <<'PY2' || { WHY="could not seed the runner"; return 1; }
+import json, sys, urllib.request
+b = json.dumps({"kind": "Scale", "metadata": {"name": "scale"}, "spec": {"replicas": 0}}).encode()
+urllib.request.urlopen(urllib.request.Request(sys.argv[1] + "/apis/apps/v1/namespaces/fleet-workers/deployments/tokenman-runner",
+    data=b, method="POST", headers={"Authorization": "Bearer drill-token", "Content-Type": "application/json"}))
+PY2
+  : > "$d/writes"
+  prov "$(tk '{"op":"wake-task-runner","cluster":"drill","nonce":"e0000000000000000000000000000001"}')"
+  [ "$RC" = 0 ] && [ "$(cat "$d/writes")" = "PATCH $scale" ] && [ "$(reps)" = 1 ] \
+    || { WHY="the wake: rc $RC, wrote: $(cat "$d/writes"), replicas $(reps): $OUT"; return 1; }
+  : > "$d/writes"
+  prov "$(tk '{"op":"wake-task-runner","cluster":"drill","nonce":"e0000000000000000000000000000002"}')"
+  [ "$RC" = 0 ] && [ ! -s "$d/writes" ] && printf '%s' "$OUT" | grep -q 'already awake' \
+    || { WHY="a second wake: rc $RC, wrote: $(cat "$d/writes"): $OUT"; return 1; }
+  prov "$(tk '{"op":"sleep-task-runner","cluster":"drill","nonce":"e0000000000000000000000000000003"}')"
+  [ "$RC" = 0 ] && [ "$(reps)" = 0 ] || { WHY="the sleep: rc $RC, replicas $(reps): $OUT"; return 1; }
+  : > "$d/writes"
+  prov "$(tk '{"op":"wake-task-runner","cluster":"drill","pod":"u-door1","nonce":"e0000000000000000000000000000004"}')"
+  [ "$RC" = 3 ] && [ ! -s "$d/writes" ] || { WHY="a runner ticket naming a pod: rc $RC: $OUT"; return 1; }
+  # the account: deployments/scale for tokenman-runner alone; the policy: that name, 0 or 1
+  python3 - "$ROOT/deploy/k8s/provisioner/provisioner.yaml" "$ROOT/deploy/k8s/provisioner/policy-task-runner.yaml" <<'PY2' > "$d/why" || { WHY="$(cat "$d/why")"; return 1; }
+import re, sys
+role = open(sys.argv[1]).read().split("kind: RoleBinding")[0]
+rules = re.findall(r"  - apiGroups: \[([^\]]*)\]\n    resources: \[([^\]]*)\]\n(?:    resourceNames: \[([^\]]*)\]\n)?    verbs: \[([^\]]*)\]", role)
+bad = []
+for groups, res, names, verbs in rules:
+    if "scale" in res:
+        if res.strip() != "deployments/scale" or names.strip() != "tokenman-runner" or set(v.strip() for v in verbs.split(",")) - {"get", "patch"}:
+            bad.append("the Role's scale rule is wider than get/patch of tokenman-runner: %r %r %r" % (res, names, verbs))
+if not any("scale" in r[1] for r in rules):
+    bad.append("the Role has no scale rule for the runner")
+pol = open(sys.argv[2]).read()
+for need in ("request.name == 'tokenman-runner'", "request.namespace == 'fleet-workers'", "object.spec.replicas <= 1",
+             "resources: [\"deployments/scale\"]", "fleet-workers:fleet-provisioner"):
+    if need not in pol:
+        bad.append("policy-task-runner.yaml lacks %s" % need)
+print("; ".join(bad))
+sys.exit(1 if bad else 0)
+PY2
+  grep -q "policy-task-runner.yaml" "$ROOT/deploy/k8s/provisioner/kustomization.yaml" \
+    || { WHY="the scale policy is not applied with the provisioner"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门跑 TestTaskRunnerAutoscale*"
+  go_half '^TestTaskRunnerAutoscale' ./hub/api; case $? in 0) gohalf="入口一半：go test 开关关时一张票都不发；排上队立刻叫醒（不等 leader 的拍子）、跑着从不睡、闲满 idle_minutes 才由 leader 睡一次、非 leader 不睡、下一轮再叫醒；叫醒失败 2 分钟后才重发" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="wake-task-runner 只对 tokenman-runner 的 scale 子资源发一个 merge-patch 把 replicas 改 1，再叫一次什么都不发，sleep-task-runner 改回 0；带 pod 的票拒、一个请求都没发；执行器账号只有 tokenman-runner 的 deployments/scale get/patch，准入策略只认 fleet-workers/tokenman-runner、0 或 1；${gohalf}"
 }
 
 cred_run_drills "$0"

@@ -1,0 +1,39 @@
+# The one thing the provisioner may do to the shared task runner
+# (docs/dev/TASK-RUNNER.md «Scale to zero»): set Deployment tokenman-runner's
+# replica count to 0 or 1 through its scale subresource. policy.yaml never sees
+# a subresource (its rule is resources "*"), so this policy is the scale
+# subresource's own: from the provisioner's account, only that name, only
+# fleet-workers, only 0 or 1. Its Role (provisioner.yaml) grants get/patch on
+# deployments/scale for that one resourceName and nothing more of the runner —
+# the Deployment itself (image, pod template, labels) stays out of its reach,
+# because policy.yaml admits only objects labelled fleet/role user|job and the
+# runner is fleet/role runner. Keep in step with scale_task_runner() in
+# bin/fleet-provisioner.py (BREAK-IT task-runner-scale-widens drills both).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fleet-provisioner-task-runner-scale
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["apps"]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE, CONNECT]
+        resources: ["deployments/scale"]
+  matchConditions:
+    - name: is-the-provisioner
+      expression: "request.userInfo.username == 'system:serviceaccount:fleet-workers:fleet-provisioner'"
+  validations:
+    - expression: "request.namespace == 'fleet-workers' && request.name == 'tokenman-runner'"
+      messageExpression: "'the provisioner scales only fleet-workers/tokenman-runner, not ' + request.namespace + '/' + request.name"
+    - expression: "request.operation == 'UPDATE' && has(object.spec.replicas) && object.spec.replicas >= 0 && object.spec.replicas <= 1"
+      message: "the task runner is scaled to 0 or 1, nothing else"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fleet-provisioner-task-runner-scale
+spec:
+  policyName: fleet-provisioner-task-runner-scale
+  validationActions: [Deny]

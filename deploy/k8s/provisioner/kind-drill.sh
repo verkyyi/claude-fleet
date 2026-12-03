@@ -340,6 +340,29 @@ for verb in "delete deploy/fleet-door" "delete deploy/fleet-provisioner" \
   echo "denied    $verb: $(head -c 120 "$tmp/err" | tr '\n' ' ')"
 done
 
+# task-runner-scale-widens: the runner's scale subresource, that one name, 0 or 1
+python3 - "$tmp/door.json" > "$tmp/runner.json" <<'EOF'
+import json, sys
+o = json.load(open(sys.argv[1]))
+o["metadata"].update(name="tokenman-runner", labels={"fleet/role": "runner", "app": "tokenman-runner"})
+o["spec"]["selector"] = {"matchLabels": {"app": "tokenman-runner"}}
+o["spec"]["template"]["metadata"]["labels"] = {"app": "tokenman-runner", "fleet/role": "runner"}
+o["spec"]["replicas"] = 0
+print(json.dumps(o))
+EOF
+K apply -f "$tmp/runner.json" >/dev/null
+K scale deploy/tokenman-runner --replicas=1 --dry-run=server --as "$PROV" >/dev/null 2>"$tmp/err" \
+  || fail "the provisioner may not scale the task runner to 1: $(cat "$tmp/err")"
+echo "admitted  scale deploy/tokenman-runner 1"
+for verb in "scale deploy/tokenman-runner --replicas=2" "scale deploy/fleet-door --replicas=1" \
+            "scale deploy/fleet-provisioner --replicas=1" \
+            "patch deploy/tokenman-runner --type merge -p {\"spec\":{\"replicas\":1}}" \
+            "delete deploy/tokenman-runner"; do
+  # shellcheck disable=SC2086  # the verb's words
+  if K $verb --dry-run=server --as "$PROV" >/dev/null 2>"$tmp/err"; then fail "$verb was allowed"; fi
+  echo "denied    $verb: $(head -c 120 "$tmp/err" | tr '\n' ' ')"
+done
+
 step "provisioner-off-template: its HTTP door, the hub's tickets"
 K port-forward svc/fleet-provisioner 18790:8790 >/dev/null 2>&1 & pf=$!
 for _ in $(seq 1 50); do curl -fsS -m 2 http://127.0.0.1:18790/healthz >/dev/null 2>&1 && break; sleep 0.2; done

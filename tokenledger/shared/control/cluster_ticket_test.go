@@ -32,6 +32,11 @@ const pyRollTicket = "c1.eyJvcCI6InJvbGwtdXNlci1wb2QiLCJjbHVzdGVyIjoiYWNrLXN6Iiw
 const pySleepTicket = "c1.eyJvcCI6InNsZWVwLXVzZXItcG9kIiwiY2x1c3RlciI6ImFjay1zeiIsInBvZCI6InUtYTFiMmMzIiwibm9uY2UiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImV4cCI6NDEwMjQ0NDgwMH0.o84xr77gjGZycBhnP00wGVEzeKhpIifx29nKF6v-a1N4OLF4yubK4U-L1pFesuGGRg3IH08ZaQxGGrqnXUflDw"
 const pyWakeTicket = "c1.eyJvcCI6Indha2UtdXNlci1wb2QiLCJjbHVzdGVyIjoiYWNrLXN6IiwicG9kIjoidS1hMWIyYzMiLCJub25jZSI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmIiwiZXhwIjo0MTAyNDQ0ODAwfQ.WJfz7hJ1K8wJ79NhuJTgIag3I7zbSNA5GAxNvldRFgj5w4uKARz2zM0a-JRoiRhb0TzB_c1kYxKPp-0fv_5PDw"
 
+// pySleepRunnerTicket / pyWakeRunnerTicket: sleep-task-runner / wake-task-runner
+// (docs/dev/TASK-RUNNER.md), the common fields alone.
+const pySleepRunnerTicket = "c1.eyJvcCI6InNsZWVwLXRhc2stcnVubmVyIiwiY2x1c3RlciI6ImFjay1zeiIsIm5vbmNlIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJleHAiOjQxMDI0NDQ4MDB9.sCAN87aXkJZSXpwpT38a0BgcR-FbN6Ah7sA_jlVn6nuHqnbs8GeacnPzYVDWN4mQmIKCi4J6hBfnM3hxEdjIAw"
+const pyWakeRunnerTicket = "c1.eyJvcCI6Indha2UtdGFzay1ydW5uZXIiLCJjbHVzdGVyIjoiYWNrLXN6Iiwibm9uY2UiOiIwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImV4cCI6NDEwMjQ0NDgwMH0.2k5aBvR7E_kAs7Y4ZYuiHG7eRQpgRRzlCcdH41lZUoj3XqxertMyJfKXTCfDZz--EC0mEWYvNagrTS8qlb_OAQ"
+
 func TestClusterTicketMatchesTheProvisioner(t *testing.T) {
 	key := ticketKey()
 	got, err := SignClusterTicket(key, ClusterTicket{Op: ClusterCreateUserPod, Cluster: "ack-sz", Pod: "u-a1b2c3",
@@ -72,6 +77,13 @@ func TestClusterTicketMatchesTheProvisioner(t *testing.T) {
 	}
 	for op, want := range map[string]string{ClusterSleepUserPod: pySleepTicket, ClusterWakeUserPod: pyWakeTicket} {
 		got, err := SignClusterTicket(key, ClusterTicket{Op: op, Cluster: "ack-sz", Pod: "u-a1b2c3",
+			Nonce: "0123456789abcdef0123456789abcdef", Exp: 4102444800})
+		if err != nil || got != want {
+			t.Fatalf("Go's %s ticket\n%s\nis not the provisioner's\n%s (%v)", op, got, want, err)
+		}
+	}
+	for op, want := range map[string]string{ClusterSleepTaskRunner: pySleepRunnerTicket, ClusterWakeTaskRunner: pyWakeRunnerTicket} {
+		got, err := SignClusterTicket(key, ClusterTicket{Op: op, Cluster: "ack-sz",
 			Nonce: "0123456789abcdef0123456789abcdef", Exp: 4102444800})
 		if err != nil || got != want {
 			t.Fatalf("Go's %s ticket\n%s\nis not the provisioner's\n%s (%v)", op, got, want, err)

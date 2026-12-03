@@ -33,6 +33,13 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create, delete]
+  # the shared task runner's replica count (wake-task-runner / sleep-task-runner,
+  # docs/dev/TASK-RUNNER.md): its scale subresource, that one Deployment by name —
+  # never the Deployment itself. policy-task-runner.yaml holds it to 0 or 1.
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: [tokenman-runner]
+    verbs: [get, patch]
   # the nonce book only: read it, write it (never create one, never another)
   - apiGroups: [""]
     resources: [configmaps]
