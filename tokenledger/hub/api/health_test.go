@@ -159,14 +159,16 @@ func TestHealthTargetsAndEdition(t *testing.T) {
 	}
 	h := newFleetHarness(t)
 	h.srv.SiteHosts = map[string]string{"tokenman.io": SiteEditionSandbox}
-	for _, host := range []string{"tokenman.io", "claudefleet.example.com"} {
-		r := httptest.NewRequest("GET", "https://"+host+HealthPath, nil)
+	// 中文 on both editions unless the page asks for English (2026-12-02:
+	// tokenman.io is Chinese first; the page sends its own ?lang=).
+	for _, tc := range []struct{ host, q, want string }{
+		{"tokenman.io", "", `"language":"zh"`}, {"claudefleet.example.com", "", `"language":"zh"`},
+		{"tokenman.io", "?lang=en", `"language":"en"`}, {"claudefleet.example.com", "?lang=en", `"language":"en"`},
+	} {
+		host, want := tc.host, tc.want
+		r := httptest.NewRequest("GET", "https://"+host+HealthPath+tc.q, nil)
 		w := httptest.NewRecorder()
 		h.srv.handleHealth(w, r)
-		want := `"language":"zh"`
-		if host == "tokenman.io" {
-			want = `"language":"en"`
-		}
 		if !strings.Contains(w.Body.String(), want) {
 			t.Fatal(w.Body.String())
 		}

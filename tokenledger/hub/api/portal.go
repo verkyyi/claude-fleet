@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-
-	"github.com/verkyyi/claude-fleet/tokenledger/shared/i18n"
 )
 
 // ConfigurePortal is opt-in. Origins are separate from the machine address and
@@ -116,7 +114,7 @@ func (s *Server) portal(next http.Handler) http.Handler {
 	})
 }
 
-func localeOfPage(r *http.Request) string {
+func (s *Server) localeOfPage(r *http.Request) string {
 	if loc, ok := r.Context().Value(pageLangKey{}).(string); ok {
 		return loc
 	}
@@ -128,7 +126,7 @@ func localeOfPage(r *http.Request) string {
 			return loc
 		}
 	}
-	return i18n.FromAcceptLanguage(r.Header.Get("Accept-Language"))
+	return s.fallbackLocale(r)
 }
 
 // humanURL is for invitations and outgoing mail, not authentication callbacks.

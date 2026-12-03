@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/i18n"
 )
 
 const PublicHealthPath = "/v1/status"
@@ -65,6 +66,17 @@ func (c *publicHealthCache) allow(now time.Time) bool {
 func (s *Server) publicHealthRoutes(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		if p == "/zh/status" || p == "/en/status" {
+			// the status page in one language, the way /zh/ and /en/ are
+			// the front page's: ?lang= is remembered (pagelang.go)
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				httpError(w, 405, "GET or HEAD only")
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			http.Redirect(w, r, "/status?lang="+p[1:3], http.StatusFound)
+			return
+		}
 		if p != "/status" && p != "/status/" && p != PublicHealthPath {
 			next.ServeHTTP(w, r)
 			return
@@ -99,7 +111,10 @@ func (s *Server) publicHealthRoutes(next http.Handler) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("Cache-Control", "public, max-age=30, s-maxage=30")
+		// The bytes are everyone's, but the language is settled here (and left
+		// in cf_lang for the page's script), so no shared cache keeps it.
+		s.pageLocale(w, r)
+		w.Header().Set("Cache-Control", "private, no-cache")
 		w.Header().Set("Content-Security-Policy", consoleCSP)
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
@@ -262,8 +277,11 @@ func (s *Server) handlePublicHealth(w http.ResponseWriter, r *http.Request) {
 		}
 		c.until = time.Now().Add(publicHealthTTL)
 	}
+	// ?lang= picks the body (the page sends its own language); without one,
+	// 中文 — tokenman.io's and ClaudeFleet's default alike. One URL, one body,
+	// so the public cache stays safe.
 	i := 0
-	if s.siteSandbox(r) {
+	if parseLang(r.URL.Query().Get("lang")) == i18n.EN {
 		i = 1
 	}
 	b, code := c.body[i], c.code

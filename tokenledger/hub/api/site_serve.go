@@ -48,8 +48,10 @@ const (
 
 // The sandbox edition (task PNWW, CCQUOTA_SITE=sandbox): another front page,
 // the Claude Code sandbox runtime — the build's sandbox/index.html (English)
-// at /, sandbox/zh/index.html (中文) at /zh/, and /en/ sent on to /. Every
-// other path of the site is the same as the default edition's.
+// at /, sandbox/zh/index.html (中文) at /zh/, and /en/ sent on to /. On the
+// portal host (tokenman.io) / follows the reader's language, 中文 unless they
+// chose English (fallbackLocale), and /en/ serves English itself. Every other
+// path of the site is the same as the default edition's.
 const (
 	SiteEditionSandbox = "sandbox"
 	siteSandboxDir     = "sandbox/"
@@ -62,7 +64,7 @@ func (s *Server) siteSandbox(r *http.Request) bool { return s.siteEditionFor(r) 
 // siteFront is the build's front page for "/" and its language.
 func (s *Server) siteFront(r *http.Request) (name, lang string) {
 	if s.siteSandbox(r) {
-		if s.portalHost(r) && localeOfPage(r) == "zh-CN" {
+		if s.portalHost(r) && s.localeOfPage(r) == "zh-CN" {
 			return siteSandboxDir + "zh/index.html", "zh-CN"
 		}
 		return siteSandboxDir + "index.html", "en"
@@ -133,6 +135,15 @@ func (s *Server) serveSitePath(w http.ResponseWriter, r *http.Request) bool {
 			return true
 		}
 		if !s.sitePage(w, r, name, lang) {
+			http.NotFound(w, r)
+		}
+	case s.siteSandbox(r) && s.portalHost(r) && p == "/en":
+		http.Redirect(w, r, withQuery("/en/", r), http.StatusMovedPermanently)
+	case s.siteSandbox(r) && s.portalHost(r) && p == "/en/":
+		// tokenman.io: / is 中文 unless the reader chose English; /en/ is
+		// English for good, and remembers the choice like /zh/ does
+		setLangCookie(w, r, "en")
+		if !s.sitePage(w, r, siteSandboxDir+"index.html", "en") {
 			http.NotFound(w, r)
 		}
 	case s.siteSandbox(r) && (p == "/en" || p == "/en/"):

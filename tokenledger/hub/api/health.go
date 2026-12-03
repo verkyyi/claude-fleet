@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/i18n"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/release"
 )
 
@@ -312,8 +313,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		}
 		ls = append(ls, y)
 	}
+	// the page sends its language (?lang=); 中文 otherwise, on every edition
 	language := "zh"
-	if s.siteSandbox(r) {
+	if parseLang(r.URL.Query().Get("lang")) == i18n.EN {
 		language = "en"
 	}
 	out := map[string]any{"language": language, "state": state, "at": now.UnixMilli(), "components": latest, "events": events, "reply_24h": chatSpread(day).Reply, "reply_7d": chatSpread(ts).Reply, "links": ls}

@@ -531,6 +531,16 @@ if os.path.isfile(os.path.join(SB, 'template.html')):
         portal = portal.replace('<svg aria-hidden="true"><use href="#gh"/></svg>' + v['signin'], v['signin'])
         portal = portal.replace('href="' + v['other_path'] + '" hreflang=',
                                 'href="/?lang=' + ('zh-CN' if l == 'en' else 'en') + '" hreflang=')
+        # tokenman.io is 中文 first: / follows the reader (中文 unless they chose
+        # English) and the English page lives at /en/ (site_serve.go), so the
+        # portal's canonical and hreflang name /en/ and /zh/, x-default /.
+        portal = portal.replace('<link rel="alternate" hreflang="en" href="__ORIGIN__/">',
+                                '<link rel="alternate" hreflang="en" href="__ORIGIN__/en/">')
+        if l == 'en':
+            portal = portal.replace('<link rel="canonical" href="__ORIGIN__/">',
+                                    '<link rel="canonical" href="__ORIGIN__/en/">')
+            portal = portal.replace('<meta property="og:url" content="__ORIGIN__/">',
+                                    '<meta property="og:url" content="__ORIGIN__/en/">')
         trial = 'Try it' if l == 'en' else '立即体验'
         portal = portal.replace('<a class="btn" href="/apply">',
                                 '<a class="btn" href="/app/try">' + trial + '</a><a class="btn" href="/apply">')

@@ -18,7 +18,8 @@ import (
 // One rule:
 //
 //	?lang=zh|en in the link  >  the signed-in account's user.<id>.lang
-//	                         >  the cf_lang cookie  >  the browser's language
+//	                         >  the cf_lang cookie  >  fallbackLocale (中文 on
+//	                            tokenman.io, else the browser's language)
 //
 // A link wins so a shared link opens in the language it was sent in. The
 // account wins over the cookie so a choice made on one device follows the
@@ -105,6 +106,27 @@ func (s *Server) pageLocale(w http.ResponseWriter, r *http.Request) string {
 	}
 	if cookie != "" {
 		return cookie
+	}
+	loc := s.fallbackLocale(r)
+	if w != nil && s.zhFirst(r) {
+		// remembered, so the app's script (which reads cf_lang, else the
+		// browser's language) draws the page in the language chosen here
+		setLangCookie(w, r, loc)
+	}
+	return loc
+}
+
+// zhFirst: r is for tokenman.io — the portal, or the sandbox edition it shows.
+func (s *Server) zhFirst(r *http.Request) bool { return s.portalHost(r) || s.siteSandbox(r) }
+
+// fallbackLocale is a page's language when nothing chose one: no ?lang=, no
+// account setting, no cf_lang cookie. tokenman.io (the portal, and the sandbox
+// edition it shows) is Chinese first — English is one click away on every page
+// and at /en/ — whatever the browser says (2026-12-02, the owner). Any other
+// hub keeps the browser's first guess.
+func (s *Server) fallbackLocale(r *http.Request) string {
+	if s.zhFirst(r) {
+		return i18n.ZhCN
 	}
 	return i18n.FromAcceptLanguage(r.Header.Get("Accept-Language"))
 }
