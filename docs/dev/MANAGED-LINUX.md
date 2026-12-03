@@ -738,6 +738,11 @@ login write its own runtime and without root: a THIRD uid owns it.
   `FLEET_POD_UPDATE_FULL_EVERY` (7 days, +0–25% per pod); an unchanged `current`
   is not re-read, so a node's cold boot does not re-hash every pod's runtime at
   once (#5813, BREAK-IT `pod-cold-boot-rehash`).
+  A seed cut short resumes from what it copied, and a fetch's hard-linked
+  artifacts a stamped `current` already holds are not read again (BREAK-IT
+  `pod-update-all-at-once`). The `fleet` container's install waits out a hub
+  that does not answer (`FLEET_NODE_JOIN_WAIT`, 900 s) instead of exiting into a
+  crash loop (BREAK-IT `pod-hub-slow-crashloop`).
 - **The `fleet` container** never seeds (its entrypoint waits for the sidecar's
   `current`, bounded by `FLEET_NODE_SIDECAR_WAIT`). Its daemon restarts when
   `current` no longer names the release it runs — the container, tmux and every

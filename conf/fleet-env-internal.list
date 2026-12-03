@@ -765,6 +765,7 @@ FLEET_NODE_SEAT_CMD                seam: a program run in place of each account-
 FLEET_NODE_SEAT_NAME               seam: the seat account's name (an existing user; default _fleetnode / fleetnode, #3668)
 FLEET_NODE_PASSWD                  test seam: a JSON {login: {uid, gid, home}} read instead of this machine's accounts (fleet-node-supervisor.py seat_ident, fleet-node-install.sh seat_there — #3810)
 FLEET_NODE_CORE_WAIT               pacing: seconds `fleet-node-core.py install` waits for the new core's socket to answer before it puts the old unit back (default 15, #3810)
+FLEET_NODE_JOIN_WAIT               pacing: seconds a container that holds its identity waits out a hub that does not answer /v1/node/self (no answer, 5xx, 429) before its install fails (default 900, #5813)
 FLEET_NODE_SEATED                  seam: (FLEET_NODE_TEST only) this supervisor is the seated daemon (#3668)
 FLEET_NODE_SERVICE                 handoff: installer selects systemd or foreground supervision on Linux (#3022)
 FLEET_NODE_ACCOUNT_OPS             knob: 1 = a Linux managed machine's node program opens / closes its own logins for the hub (CapLoginJoin); machine.env, written by fleet node install on Linux (#3210)

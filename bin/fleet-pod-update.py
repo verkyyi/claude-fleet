@@ -20,7 +20,8 @@ One tick, in order (each a `result` in update.json, one log line):
   resume    switched → verify; switching / rolling-back → finish the rename
   seed      no `current`: the image's seed, verified like any release (never
             trusted because it is local); a seed newer than the disk (its signed
-            seq) is taken too while nothing is under way
+            seq) is taken too while nothing is under way; a seed cut short
+            resumes from what it copied (#5813)
   target    FLEET_POD_UPDATE_TARGET, else the hub's /version?machine=<host> stable
   refused   a release whose signed seq is missing, or below the highest this pod
             ever switched to (`high`): a pod only moves forward. The one way back
@@ -232,6 +233,78 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def copy_file(src, dst):
+    """<src> -> <dst> through <dst>.tmp, flushed to disk before the rename: a
+    container killed half way leaves no torn file under the real name, and the
+    dirty pages one copy holds are written out before the next copy adds more
+    (a 512Mi sidecar copying a 1 GB seed onto a saturated disk was OOM-killed on
+    its page cache, #5813)."""
+    tmp = dst + ".tmp"
+    shutil.copyfile(src, tmp)
+    shutil.copystat(src, tmp)
+    fd = os.open(tmp, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, dst)
+
+
+def mirror(src, dst):
+    """Make <dst> a copy of the tree <src> (links kept as links), keeping what an
+    earlier, cut-short run already copied: a file of the same size and mtime is not
+    copied again; anything <src> lacks is removed. -> bytes copied. The copy is
+    still verified whole afterwards (install), so «same size and mtime» only
+    decides what to skip, never what to trust."""
+    copied = 0
+    want = set()
+    os.makedirs(dst, exist_ok=True)
+    for top, dirs, files in os.walk(src):
+        r = os.path.relpath(top, src)
+        want.add(os.path.normpath(r))
+        for n in dirs + files:
+            s_ = os.path.join(top, n)
+            rel = os.path.normpath(os.path.join(r, n))
+            want.add(rel)
+            d_ = os.path.join(dst, rel)
+            if os.path.islink(s_):
+                t = os.readlink(s_)
+                if os.path.islink(d_) and os.readlink(d_) == t:
+                    continue
+                if os.path.isdir(d_) and not os.path.islink(d_):
+                    shutil.rmtree(d_)
+                elif os.path.lexists(d_):
+                    os.remove(d_)
+                os.symlink(t, d_)
+            elif os.path.isdir(s_):
+                if os.path.lexists(d_) and (os.path.islink(d_) or not os.path.isdir(d_)):
+                    os.remove(d_)
+                os.makedirs(d_, exist_ok=True)
+            else:
+                ss = os.stat(s_)
+                try:
+                    ds = os.lstat(d_)
+                    if stat.S_ISREG(ds.st_mode) and ds.st_size == ss.st_size and ds.st_mtime_ns == ss.st_mtime_ns:
+                        continue
+                    if stat.S_ISDIR(ds.st_mode):
+                        shutil.rmtree(d_)
+                except OSError:
+                    pass
+                copy_file(s_, d_)
+                copied += ss.st_size
+    for top, dirs, files in os.walk(dst, topdown=False):
+        r = os.path.relpath(top, dst)
+        for n in files + dirs:
+            rel = os.path.normpath(os.path.join(r, n))
+            if rel not in want:
+                full = os.path.join(top, n)
+                if os.path.isdir(full) and not os.path.islink(full):
+                    shutil.rmtree(full)
+                else:
+                    os.remove(full)
+    return copied
+
+
 def tree_print(d):
     """A stat-only fingerprint of release dir <d> and of every tool binary its
     tools/bin links name: each entry's (path, mode, size, mtime, ctime, inode, link
@@ -310,12 +383,26 @@ def safe_rel(path):
             and path not in (".", "..") and not path.startswith("../") and "\x00" not in path and "\\" not in path)
 
 
-def verify_dir(p, d, want_sha=None, collect=None):
+def _known(trusted, full, want):
+    """<full> is a hard link of a file whose digest is already known to be <want>
+    (<trusted>: (dev, inode) -> sha256, Updater.trusted_digests)."""
+    if not trusted:
+        return False
+    try:
+        st = os.stat(full)
+    except OSError:
+        return False
+    return trusted.get((st.st_dev, st.st_ino)) == want
+
+
+def verify_dir(p, d, want_sha=None, collect=None, trusted=None):
     """The signed manifest of the release in <d> checked against the IMAGE's
     anchor (+ its chain, minus every revoked id) and every tree file / artifact
     present against it. -> (manifest dict, revoked ids seen) or StageError.
     <collect> (a list): a file or artifact that is not the signed one is appended
-    there instead of raised — the integrity check names every one."""
+    there instead of raised — the integrity check names every one.
+    <trusted> ((dev, inode) -> sha256): an artifact that is a hard link of a file
+    already known to hold that digest is not read again (#5813)."""
     def bad(why):
         if collect is None:
             raise StageError(why)
@@ -361,7 +448,7 @@ def verify_dir(p, d, want_sha=None, collect=None):
         full = os.path.join(d, ".release", "artifacts", a["name"])
         if not os.path.lexists(full):
             continue
-        if os.path.islink(full) or sha256_file(full) != a["sha256"]:
+        if os.path.islink(full) or (not _known(trusted, full, a["sha256"]) and sha256_file(full) != a["sha256"]):
             bad("artifact %s: digest does not match the signed manifest" % a["name"])
     return m, set(t[1])
 
@@ -436,6 +523,45 @@ class Updater(object):
             return None
         return v if v.get("print") and tree_print(self.p.rel(cur)) == v["print"] else None
 
+    def trusted_digests(self):
+        """(dev, inode) -> sha256 of every artifact and tool binary of `current`
+        while its stamp holds (unchanged()), else {}. A fetch hard-links what the
+        pod already holds into the new release (seed_cache, ccquota's cache), so a
+        release that pins the same Claude Code / Codex / tmux is checked without
+        reading them again (#5813: each switch re-read every big binary 2–3 times)."""
+        if not self.unchanged():
+            return {}
+        d = self.p.rel(link_sha(self.p.current))
+        m = read_json(os.path.join(d, ".release", "manifest.json"), {}) or {}
+        arts = {str(a.get("name")): str(a.get("sha256")) for a in m.get("artifacts") or []
+                if isinstance(a, dict) and ART_RE.match(str(a.get("name") or "")) and HEX64.match(str(a.get("sha256") or ""))}
+        paths = [(os.path.join(d, ".release", "artifacts", n), h) for n, h in arts.items()]
+        try:
+            paths += [(os.path.join(d, rel), arts.get(name)) for rel, name, _ in
+                      wanted_bins(check_spec(read_json(os.path.join(d, "release.json"), None)))]
+        except StageError:
+            pass
+        out = {}
+        for full, h in paths:
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            if h and stat.S_ISREG(st.st_mode):
+                out[(st.st_dev, st.st_ino)] = h
+        return out
+
+    def restamp(self):
+        """`current`'s print again, keeping its stamp's full-read date: only for a
+        change this updater just made itself (a hard link of current's artifacts
+        moves their ctime) while the stamp held."""
+        v = read_json(self.p.verified, None)
+        cur = link_sha(self.p.current)
+        fp = tree_print(self.p.rel(cur)) if cur else None
+        if isinstance(v, dict) and v.get("sha") == cur and fp:
+            v["print"] = fp
+            write_json(self.p.verified, v)
+
     def log(self, msg):
         line = "%s %s" % (iso(now()), msg)
         print(line, flush=True)
@@ -502,11 +628,11 @@ class Updater(object):
         return None, "the hub named no stable"
 
     # -- staging: a verified release dir → <root>/<sha>, whole or not at all
-    def install(self, d, sha, forward=True):
+    def install(self, d, sha, forward=True, trusted=None):
         """Verify <d> (a fetched or seeded release) and finish it in place: bin/ccquota
         and every tool linked into the content-addressed cache. -> staged record.
         forward=False only for putting `current` itself back whole (repair)."""
-        m, revoked = verify_dir(self.p, d, sha)
+        m, revoked = verify_dir(self.p, d, sha, trusted=trusted)
         if revoked:
             rv.save_revoked(self.p.revoked, revoked, 0)
         seq = int(m.get("seq") or 0)
@@ -528,10 +654,8 @@ class Updater(object):
             h = a["sha256"]
             dst = os.path.join(d, rel)
             if not tool:
-                tmp = dst + ".tmp"
-                shutil.copyfile(src, tmp)
-                os.chmod(tmp, 0o755)
-                os.replace(tmp, dst)
+                copy_file(src, dst)
+                os.chmod(dst, 0o755)
                 got["ccquota"] = h
                 continue
             if os.path.basename(rel) == tool:
@@ -544,11 +668,10 @@ class Updater(object):
                 # — fleet-node-update.py's install_bin / ensure_helpers rule
                 tdir = tool_dirs[tool]
             tbin = os.path.join(tdir, os.path.basename(rel))
-            if not (os.path.isfile(tbin) and sha256_file(tbin) == h):
+            if not (os.path.isfile(tbin) and (_known(trusted, tbin, h) or sha256_file(tbin) == h)):
                 os.makedirs(tdir, exist_ok=True)
-                shutil.copyfile(src, tbin + ".tmp")
-                os.chmod(tbin + ".tmp", 0o755)
-                os.replace(tbin + ".tmp", tbin)
+                copy_file(src, tbin)
+                os.chmod(tbin, 0o755)
             swap_link(dst, os.path.relpath(tbin, os.path.dirname(dst)))
             if os.path.basename(rel) == tool:
                 got[tool] = comps[tool]["version"]
@@ -608,9 +731,14 @@ class Updater(object):
         part = d + ".partial"
         shutil.rmtree(part, ignore_errors=True)
         shutil.rmtree(d, ignore_errors=True)
-        self.fetch(sha, part)
+        trusted = self.trusted_digests()
         try:
-            got = self.install(part, sha)
+            self.fetch(sha, part)
+        finally:
+            if trusted:
+                self.restamp()      # the fetch's hard links moved current's ctimes, nothing else
+        try:
+            got = self.install(part, sha, trusted=trusted)
         except BaseException:
             shutil.rmtree(part, ignore_errors=True)
             raise
@@ -640,10 +768,14 @@ class Updater(object):
         d = self.p.rel(img)
         if not os.path.exists(os.path.join(d, STAGED)):
             part = d + ".seed-partial"
-            shutil.rmtree(part, ignore_errors=True)
             shutil.rmtree(d, ignore_errors=True)
             os.makedirs(self.p.root, exist_ok=True)
-            shutil.copytree(os.path.join(self.p.seed, img), part, symlinks=True)
+            # a restarted container (OOM, a node's reboot) goes on from what the
+            # last one copied, never from zero (#5813)
+            resumed = os.path.isdir(part)
+            n = mirror(os.path.join(self.p.seed, img), part)
+            if resumed:
+                self.log("seed: %s resumed, %d MB still to copy" % (img[:12], n >> 20))
             try:
                 got = self.install(part, img)
             except (StageError, Refused) as e:

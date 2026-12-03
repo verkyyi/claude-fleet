@@ -378,6 +378,27 @@ run
 check "a hub with one: expected.json carries it, 跳过 中转 (no login yet: each new one gets it)" \
   sh -c "[ $RC = 0 ] && grep -q '\"cred_relay_url\": \"https://relay.example.com\"' '$SB/db/expected.json' && printf '%s' \"\$OUT\" | grep -q '^跳过 中转：入口的中转 https://relay.example.com'"
 
+echo "W  a container holding its identity waits out a hub that does not answer (#5813)"
+sandbox
+run --join "$CODE1"
+check "joined" [ "$RC" = 0 ]
+touch "$HUBD/down"
+( sleep 3; rm -f "$HUBD/down" ) &
+OUT="$(FLEET_NODE_UPDATE_OWNER=sidecar FLEET_NODE_JOIN_WAIT=60 bash "$INST" --hub https://hub.test 2>&1)"; RC=$?
+wait
+check "the hub came back: 跳过 加入, no exit, no re-enrol" \
+  sh -c "printf '%s' \"\$OUT\" | grep -q '^… 加入：入口暂时没有答（000）' && printf '%s' \"\$OUT\" | grep -q '^跳过 加入' && [ \"\$(cat '$HUBD/joins')\" = 1 ]"
+touch "$HUBD/down"
+OUT="$(FLEET_NODE_UPDATE_OWNER=sidecar FLEET_NODE_JOIN_WAIT=1 bash "$INST" --hub https://hub.test 2>&1)"; RC=$?
+rm -f "$HUBD/down"
+check "a hub still silent after FLEET_NODE_JOIN_WAIT: ✗ 加入 as before" \
+  sh -c "[ $RC = 1 ] && printf '%s' \"\$OUT\" | grep -q '^✗ 加入：persisted machine identity'"
+echo "tok-gone" > "$HUBD/token"
+t0=$(date +%s)
+OUT="$(FLEET_NODE_UPDATE_OWNER=sidecar FLEET_NODE_JOIN_WAIT=60 bash "$INST" --hub https://hub.test 2>&1)"; RC=$?
+check "the hub's own 401: ✗ 加入 at once, no wait" \
+  sh -c "[ $RC = 1 ] && [ \$(( \$(date +%s) - $t0 )) -lt 20 ] && ! printf '%s' \"\$OUT\" | grep -q '暂时没有答'"
+
 echo "F  the old roads on a managed machine"
 OUT="$(FLEET_CONF_DIR="$SB/conf" bash "$BIN/fleet-node.sh" join --help 2>&1 >/dev/null)"
 check "fleet node join points at fleet node install" sh -c "printf '%s' \"\$OUT\" | grep -q '托管机器.*sudo fleet node install --join'"
