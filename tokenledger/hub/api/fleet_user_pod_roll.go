@@ -358,6 +358,13 @@ func (s *Server) PodRollTick(now time.Time, force bool) []string {
 		if !s.opsReachable(cluster) {
 			continue
 		}
+		// A full cluster rolls nobody (claude-fleet#5793): a Recreate roll gives
+		// its slot up, and a pod waiting for a place may take it.
+		if s.clusterFull(cluster) {
+			s.podRollHeldFull(cluster)
+			soon(now.Add(time.Minute))
+			continue
+		}
 		pods, err := s.Store.ClusterPods(cluster)
 		if err != nil {
 			log.Printf("fleet: pod roll: %s: %v", cluster, err)

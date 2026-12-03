@@ -2,6 +2,7 @@ package control
 
 import (
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -71,6 +72,44 @@ type ClusterReadings struct {
 	// Listed false: the hub then concludes nothing about a pod's absence.
 	Listed  bool     `json:"listed,omitempty"`
 	Present []string `json:"present,omitempty"`
+	// Unschedulable is every user pod the scheduler could not place
+	// (claude-fleet#5793): phase Pending with PodScheduled False, reason
+	// Unschedulable — the cluster is full. Only with Listed (a whole read);
+	// an older fleet-ops sends none and the hub concludes nothing.
+	Unschedulable []PodQueued `json:"unschedulable,omitempty"`
+}
+
+// PodQueued is one user pod waiting for room in its cluster.
+type PodQueued struct {
+	Pod string `json:"pod"`
+	// Since is when the pod object was made (unix seconds): how long it has
+	// waited for a place.
+	Since int64 `json:"since"`
+	// Why is what ran out, from the scheduler's message: "cpu", "memory",
+	// "cpu,memory", or "other" (a taint, a volume, anything else).
+	Why string `json:"why"`
+}
+
+// podQueuedWhyRE is PodQueued.Why's grammar.
+var podQueuedWhyRE = regexp.MustCompile(`^(cpu|memory|cpu,memory|other)$`)
+
+// Valid says the entry is one the hub may keep: a time and a known word.
+func (q PodQueued) Valid() bool { return q.Since > 0 && podQueuedWhyRE.MatchString(q.Why) }
+
+// PodQueuedWhy is the word for a scheduler message ("0/1 nodes are
+// available: 1 Insufficient cpu, 1 Insufficient memory.").
+func PodQueuedWhy(msg string) string {
+	cpu := strings.Contains(msg, "Insufficient cpu")
+	mem := strings.Contains(msg, "Insufficient memory")
+	switch {
+	case cpu && mem:
+		return "cpu,memory"
+	case cpu:
+		return "cpu"
+	case mem:
+		return "memory"
+	}
+	return "other"
 }
 
 // ClusterReading is TypeClusterReading's payload: the pod's own reading.

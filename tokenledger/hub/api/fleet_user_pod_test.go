@@ -13,18 +13,18 @@ import (
 
 func TestUserPodLimitsParse(t *testing.T) {
 	for in, want := range map[string]string{
-		"":                                "cpu=2,memory=6Gi,disk=50Gi",
-		"memory=8Gi":                      "cpu=2,memory=8Gi,disk=50Gi",
-		" cpu=500m , disk=100Gi ":         "cpu=500m,memory=6Gi,disk=100Gi",
-		"cpu=4,memory=16Gi,disk=1Ti":      "cpu=4,memory=16Gi,disk=1Ti",
-		"cpu=250m,memory=1536Mi,disk=1Gi": "cpu=250m,memory=1536Mi,disk=1Gi",
+		"":                              "cpu=2,memory=6Gi,disk=50Gi",
+		"memory=8Gi":                    "cpu=2,memory=8Gi,disk=50Gi",
+		" cpu=500m , disk=100Gi ":       "cpu=500m,memory=6Gi,disk=100Gi",
+		"cpu=4,memory=16Gi,disk=1Ti":    "cpu=4,memory=16Gi,disk=1Ti",
+		"cpu=50m,memory=512Mi,disk=1Gi": "cpu=50m,memory=512Mi,disk=1Gi",
 	} {
 		l, err := ParseUserPodLimits(in)
 		if err != nil || l.String() != want {
 			t.Errorf("ParseUserPodLimits(%q) = %q, %v; want %q", in, l.String(), err, want)
 		}
 	}
-	for _, bad := range []string{"cpu=0", "cpu=100m", "memory=1Gi", "disk=512Mi", "gpu=1",
+	for _, bad := range []string{"cpu=0", "cpu=20m", "memory=256Mi", "disk=512Mi", "gpu=1",
 		"cpu=2.5", "memory=6GB", "cpu=", "memory=-1Gi"} {
 		if _, err := ParseUserPodLimits(bad); err == nil {
 			t.Errorf("ParseUserPodLimits(%q) accepted", bad)
@@ -35,7 +35,7 @@ func TestUserPodLimitsParse(t *testing.T) {
 func TestUserPodLimitsSetting(t *testing.T) {
 	h := newFleetHarness(t)
 	key := UserPodLimitsPrefix + "gh:1004"
-	putSetting(t, h, key, "cpu=100m", http.StatusBadRequest)
+	putSetting(t, h, key, "cpu=20m", http.StatusBadRequest)
 	putSetting(t, h, key, "memory=8Gi", http.StatusOK)
 	set, _ := h.srv.Store.FleetSettings()
 	if set[key] != "cpu=2,memory=8Gi,disk=50Gi" {

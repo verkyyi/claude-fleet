@@ -383,6 +383,12 @@ func (s *Server) replenishClusterSpares(now time.Time) bool {
 		if pic.failed {
 			continue // the operator looks at why first (fleet hub accounts)
 		}
+		// A full cluster gets no new spare (claude-fleet#5793): it would wait
+		// for a place beside the people's pods, or take one they need.
+		if len(pic.spares) < target && s.clusterFull(cluster) {
+			log.Printf("fleet: spare pods: %s is full (cluster_full open) — no new spare (%d held, %d wanted)", cluster, len(pic.spares), target)
+			continue
+		}
 		for n := len(pic.spares); n < target; n++ {
 			a, err := s.Store.CreateClusterSpare(cluster, control.ValidLogin, now)
 			if err != nil {

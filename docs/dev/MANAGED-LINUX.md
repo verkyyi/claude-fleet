@@ -1065,6 +1065,21 @@ pod the hub never made counts only while one cluster is listing. Hub setting
 `fleet.cluster_pod_retire` (`on`) turns it off (`fleet_cluster_pod_gone.go`);
 an older fleet-ops sends no list and nothing is retired. BREAK-IT `cluster-pod-gone-held`.
 
+Beside that list it names every user pod the scheduler left unplaced
+(`unschedulable`: phase Pending, `PodScheduled` False with reason Unschedulable —
+what ran out, `cpu` / `memory` / `other`, and since when; issue #5793). One
+waiting past 5 minutes raises **`cluster_full`** on that cluster through the
+alerts every admin hears; its detail names the pods and stays current, and it
+clears once nothing has waited that long. While it is open the hub starts no
+new spare pod there and rolls no pod there (a Recreate roll gives its place
+up), and a person whose pod waits is told so instead of 「一两分钟」/「连不上」
+(`fleet_cluster_full.go`). A person's pod asks 50m / 512Mi idle (sshd 10m /
+32Mi — render.py `USER_POD_REQUESTS`, measured on the AWS box); a running pod
+made under an older promise moves at its next `roll-user-pod`, which carries the
+template's requests. Capacity, the rollout order and a second node:
+`deploy/aws/k3s-box/README.md` «A full node» · «A second node». An older
+fleet-ops sends no such list and nothing is raised. BREAK-IT `cluster-full-silent`.
+
 Setting it up (once, after the fleet-workers layer — its account, Role and
 `control-out` rule):
 

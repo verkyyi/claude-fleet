@@ -1433,6 +1433,9 @@ func (s *Server) noHomeWhy(person string) string {
 	for _, a := range accts {
 		switch a.State {
 		case store.AccountPending, store.AccountCreating, store.AccountUnknown:
+			if why := s.podQueuedWhy(a.Hostname, time.Now()); why != "" {
+				return why // its pod waits for a place (claude-fleet#5793)
+			}
 			return "正在为你开家（" + a.Hostname + "），通常一两分钟，稍后刷新"
 		case store.AccountFailed:
 			failed = true

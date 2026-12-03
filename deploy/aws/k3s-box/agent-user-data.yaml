@@ -1,0 +1,28 @@
+#cloud-config
+# EC2 user data for a SECOND k3s node of the hub's core cluster — an agent that
+# runs people's pods (claude-fleet#5793; deploy/aws/k3s-box/README.md «A second
+# node»). Ubuntu 24.04, the SAME architecture, VPC, subnet/AZ and security group
+# as the server box. Fill the three values from `agent-join.sh check` on the
+# server. NO SECRET goes in here: the join token is read from SSM Parameter
+# Store (K3S_TOKEN_SSM_PARAM) with the instance role.
+#
+# Re-running is safe: `sudo /opt/claude-fleet/deploy/aws/k3s-box/agent-join.sh join`.
+package_update: true
+packages: [git, curl, unzip, python3, nftables]
+write_files:
+  - path: /etc/fleet-core/agent.env
+    permissions: "0600"
+    owner: root:root
+    content: |
+      # read by agent-join.sh (every key is described at its top)
+      K3S_URL=https://REPLACE_SERVER_PRIVATE_IP:6443
+      INSTALL_K3S_VERSION=REPLACE_SERVER_VERSION
+      K3S_TOKEN_SSM_PARAM=/fleet-core/k3s-node-token
+      AWS_REGION=us-west-2
+      NODE_LABELS=fleet/pool=user-pods
+      # the repo and ref the node installs from (the server's deployed commit is best)
+      FLEET_REPO_URL=https://github.com/verkyyi/claude-fleet.git
+      FLEET_REPO_REF=master
+runcmd:
+  - [bash, -c, 'set -a; . /etc/fleet-core/agent.env; set +a; if [ -d /opt/claude-fleet/.git ]; then git -C /opt/claude-fleet fetch -q origin "$FLEET_REPO_REF" && git -C /opt/claude-fleet checkout -q FETCH_HEAD; else git clone -q --branch "$FLEET_REPO_REF" "$FLEET_REPO_URL" /opt/claude-fleet; fi']
+  - [bash, -c, 'REPO_DIR=/opt/claude-fleet /opt/claude-fleet/deploy/aws/k3s-box/agent-join.sh join 2>&1 | tee -a /var/log/fleet-agent-join.log']

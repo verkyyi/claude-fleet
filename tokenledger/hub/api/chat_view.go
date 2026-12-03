@@ -172,7 +172,7 @@ func (s *Server) handleChatView(w http.ResponseWriter, r *http.Request) {
 				"这台机器的 fleet 还旧，网页里看不了这个会话的对话；更新后就能看，现在请用终端")
 			return
 		}
-		s.chatRefuse(w, person, chatViewRoute+" "+where, http.StatusServiceUnavailable, "home_down", "这台机器现在连不上")
+		s.chatRefuse(w, person, chatViewRoute+" "+where, http.StatusServiceUnavailable, "home_down", s.homeDownWhy(dest.Machine))
 		return
 	}
 	gateKey := person + "\x00view"

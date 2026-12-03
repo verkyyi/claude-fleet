@@ -168,6 +168,58 @@ func userPodsPresent(raw []byte) ([]string, error) {
 	return out, nil
 }
 
+// userPodsUnschedulable is every user pod the scheduler could not place
+// (claude-fleet#5793): phase Pending, condition PodScheduled False with reason
+// Unschedulable. A pod pulling its image or waiting on its init containers is
+// placed already and is not here. Sorted by pod, each once (its oldest object).
+func userPodsUnschedulable(raw []byte) ([]control.PodQueued, error) {
+	var l struct {
+		Items []struct {
+			Metadata struct {
+				Labels            map[string]string `json:"labels"`
+				CreationTimestamp time.Time         `json:"creationTimestamp"`
+			} `json:"metadata"`
+			Status struct {
+				Phase      string `json:"phase"`
+				Conditions []struct {
+					Type    string `json:"type"`
+					Status  string `json:"status"`
+					Reason  string `json:"reason"`
+					Message string `json:"message"`
+				} `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &l); err != nil {
+		return nil, err
+	}
+	got := map[string]control.PodQueued{}
+	for _, it := range l.Items {
+		pod := it.Metadata.Labels["fleet/pod"]
+		if it.Metadata.Labels["fleet/role"] != "user" || !jobOwnerRE.MatchString(pod) || it.Status.Phase != "Pending" {
+			continue
+		}
+		for _, c := range it.Status.Conditions {
+			if c.Type != "PodScheduled" || c.Status != "False" || c.Reason != "Unschedulable" {
+				continue
+			}
+			q := control.PodQueued{Pod: pod, Since: it.Metadata.CreationTimestamp.Unix(), Why: control.PodQueuedWhy(c.Message)}
+			if q.Since <= 0 {
+				continue
+			}
+			if old, ok := got[pod]; !ok || q.Since < old.Since {
+				got[pod] = q
+			}
+		}
+	}
+	out := make([]control.PodQueued, 0, len(got))
+	for _, q := range got {
+		out = append(out, q)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Pod < out[j].Pod })
+	return out, nil
+}
+
 // podUsage is one pod's fleet container's use, by pod object name.
 type podUsage struct{ cpu, mem float64 }
 
@@ -250,6 +302,10 @@ func (a *Agent) readClusterReadings(ctx context.Context) (control.ClusterReading
 	// cut-off pods as gone.
 	if len(present) <= control.MaxClusterReadings {
 		cr.Listed, cr.Present = true, present
+		// the pods waiting for room (claude-fleet#5793): only beside a whole list
+		if queued, err := userPodsUnschedulable(raw); err == nil && len(queued) > 0 {
+			cr.Unschedulable = queued
+		}
 	}
 	st, raw, err = k.get(ctx, "/apis/metrics.k8s.io/v1beta1/namespaces/"+url.PathEscape(k.ns)+"/pods?labelSelector="+sel, 8<<20)
 	if err != nil {

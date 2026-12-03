@@ -35,7 +35,8 @@ func (s *Server) acceptClusterReadings(ctx context.Context, wire nodeWire, ep st
 		return
 	}
 	var cr control.ClusterReadings
-	if err := json.Unmarshal(m.Payload, &cr); err != nil || len(cr.Pods) > control.MaxClusterReadings {
+	if err := json.Unmarshal(m.Payload, &cr); err != nil || len(cr.Pods) > control.MaxClusterReadings ||
+		len(cr.Unschedulable) > control.MaxClusterReadings {
 		refuse(ctx, wire, m.OpID, control.CodeBadMessage, "malformed cluster_readings")
 		return
 	}
@@ -70,6 +71,8 @@ func (s *Server) acceptClusterReadings(ctx context.Context, wire nodeWire, ep st
 	}
 	if cr.Listed {
 		s.clusterPodsListed(cluster, cr.Present) // claude-fleet#4887
+		// the pods waiting for room (claude-fleet#5793); an older fleet-ops sends none
+		s.clusterPodsQueued(cluster, cr.Unschedulable, now)
 	}
 	if dropped > 0 && nc.readingDropped.Swap(int64(dropped)) != int64(dropped) {
 		log.Printf("node %s (cluster %s): %d pod reading(s) dropped — not a pod this hub made in this cluster, or malformed", ep.ID, cluster, dropped)
