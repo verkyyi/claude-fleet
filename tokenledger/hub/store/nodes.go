@@ -176,6 +176,10 @@ func (s *Store) EnsureNodes() error {
 	if err := s.ensureHealth(); err != nil {
 		return err
 	}
+	// What a person in Shanghai or California sees of the entries (vantage probes).
+	if err := s.ensureVantage(); err != nil {
+		return err
+	}
 	if err := s.ensureChatTimings(); err != nil {
 		return err
 	}

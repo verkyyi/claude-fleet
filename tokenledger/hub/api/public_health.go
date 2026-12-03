@@ -152,6 +152,11 @@ type publicHealthData struct {
 	// up, enter latency and recovery — aggregates only, nil below reachMinN.
 	Reach24 publicReach `json:"reach_24h"`
 	Reach30 publicReach `json:"reach_30d"`
+	// From elsewhere (health_vantage.go): what a probe in Shanghai or
+	// California sees of the entries, and the scheduled-task road.
+	Vantages    []publicVantage  `json:"vantages"`
+	Schedules24 *publicSchedules `json:"schedules_24h"`
+	Schedules7  *publicSchedules `json:"schedules_7d"`
 }
 
 func (s *Server) publicHealthSnapshot(now time.Time) (publicHealthData, error) {
@@ -168,7 +173,7 @@ func (s *Server) publicHealthSnapshot(now time.Time) (publicHealthData, error) {
 	// Reject unknown components and legacy diagnostic notes on the read too.
 	events := []store.HealthEvent{}
 	for _, e := range out.Events {
-		if !healthKnown(e.Component) {
+		if !healthEventKnown(e.Component) {
 			continue
 		}
 		if !healthNotePublic(e.NoteZH) {
@@ -232,6 +237,20 @@ func (s *Server) publicHealthSnapshot(now time.Time) (publicHealthData, error) {
 	}
 	out.Reach24 = publicReachOf(reach, now.Add(-24*time.Hour))
 	out.Reach30 = publicReachOf(reach, now.Add(-30*24*time.Hour))
+	// Optional parts: a hub that cannot read them still answers the rest.
+	if vs, e := s.publicVantages(now); e == nil {
+		out.Vantages = vantageStates(vs, ps, now)
+	}
+	if s.Fleet {
+		if h, e := s.Store.ScheduleRoadHealth(now.Add(-24*time.Hour), now, 15*time.Minute, 3*time.Hour); e == nil {
+			x := scheduleStatOf(h)
+			out.Schedules24 = &x
+		}
+		if h, e := s.Store.ScheduleRoadHealth(now.Add(-7*24*time.Hour), now, 15*time.Minute, 3*time.Hour); e == nil {
+			x := scheduleStatOf(h)
+			out.Schedules7 = &x
+		}
+	}
 	return out, nil
 }
 

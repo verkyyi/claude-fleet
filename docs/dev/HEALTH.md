@@ -81,3 +81,13 @@ Store 测试覆盖秒迁移、重复迁移、混合单位、事务上报去重�
 上线后匿名打开 `/status` / `/v1/status` 确认双语、缓存、无身份字段；登录后读 `/v1/health` 确认所有目标均已配置、每分钟出现新行；签码不暴露二维码。以成员和管理员打开 `/app/health`，390 和 1440 宽检查布局、中英文、样本数与权限。仅显示真实生产读数，不用测试写入污染计时。
 
 公开变更测试覆盖匿名/成员/管理员返回同一公开 DTO、私有扩展认证不变、双语共用快照、并发命中不访问数据库、失败缓存、GET/HEAD/POST、突发与续充限流、公开 HTML 无私有 CSP 地址。
+
+## 从各地访问（vantage）与定时任务送达
+
+`tokenledger/hub/api/health_vantage.go`。服务端探测看不到用户那一侧（国内经阿里云 GA 的路、跨境那一跳、当地 DNS），所以在别处放探测点：`bin/fleet-vantage-probe.py`，每分钟用 curl 测 `site`（`/`）· `ready`（`/readyz`）· `signin`（`/oauth/authorize` 跟到登录页）· `mcp`（`initialize` + `tools/list`，带探测人的只读 agent key）· `claudefleet`（配置了 `CLAUDEFLEET` 时，国内入口的 `/readyz`），记 DNS / 连接 / TLS / 首字节 / 总耗时，`POST /v1/health/vantage` 上报。
+
+- 身份：探测点用一把普通的只读 agent key（`tm_…`，探测专用的人名下），`CCQUOTA_HEALTH_VANTAGES` 把探测点 id 映射到允许它上报的 grant id（只放 id，不放密钥），key 不对 401、替别的探测点报 403。
+- 上报走 `core.tokenman.io`（没有 CN geo 记录，走 CloudFront），被测的是 `tokenman.io`（国内走 GA），两条路互不牵连；报不出去的分钟留在本机队列，补报时带原来的时间（最多 2 小时前），所以「探测点那条路断了」记为失败，而不是空白。
+- 每分钟写 `fleet_health_vantage`（只存目标名、ok、各段耗时）和 `fleet_health_probes` 的 `vantage-<id>` 一行（有一项失败即 failed）：连续三分钟失败开事件、走 `s.notify`，复用同一条规则。超过 5 分钟没有上报 = 「探测点离线」，不开事件、不算故障。公开页只给成功率与 p50 / p95（成功的请求），样本 < 20 显示「—」，7 天聚合缓存 2 分钟。
+- `schedules` 组件：真实定时任务那条路——近 24 小时内运行超过 3 小时还没结束、结束超过 15 分钟结果没交出（`delivery_queued=0`）、`schedule_result` 通知 15 分钟没发出，任一项即 failed。不建探测用的定时任务（那要一台机器和每天的 token）；公开页另给近 24 小时 / 7 天的运行成功率与微信通知送达率。
+- 部署：国内点在上海一台 Mac mini（用户 crontab，每分钟一次，不让机器保持唤醒），美国点是加州一台托管 Mac 上的 fleet service（`--every 60`）。key 放在各自机器的 `~/.config/fleet-vantage/env`（0600）。
