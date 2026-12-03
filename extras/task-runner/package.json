@@ -1,0 +1,16 @@
+{
+  "name": "fleet-task-runner",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The shared task runner: one agent SDK run per task turn, in a throwaway HOME (docs/dev/TASK-RUNNER.md)",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.328",
+    "@openai/codex-sdk": "0.170.0"
+  }
+}

@@ -1,0 +1,68 @@
+# The runner's network (k3s enforces NetworkPolicy): out to DNS, the cluster
+# credential proxy, the hub's pods, and the internet — never a private range
+# (the VPC with its Postgres, the pod and service ranges, another pod) and
+# never the cloud metadata address. In: nothing. The credential proxy takes
+# the runner's requests through its own second rule below (ops-in names only
+# fleet/role user).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: runner-out
+spec:
+  podSelector:
+    matchLabels:
+      fleet/role: runner
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - podSelector:
+            matchLabels:
+              fleet/role: ops
+      ports:
+        - {protocol: TCP, port: 8788}   # fleet-credproxy
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fleet-hub
+          podSelector:
+            matchLabels:
+              app: ccquota-hub
+      ports:
+        - {protocol: TCP, port: 8787}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ops-in-runner
+spec:
+  podSelector:
+    matchLabels:
+      fleet/role: ops
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              fleet/role: runner
+      ports:
+        - {protocol: TCP, port: 8788}

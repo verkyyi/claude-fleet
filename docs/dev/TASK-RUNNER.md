@@ -129,6 +129,30 @@ thread.
 | 4 | Scale to zero: provisioner ops + policy + hub scaler | `fleet.task_runner.cluster=""` |
 | 5 (P1b) | Schedules enqueue runner tasks | same switch |
 
+## Turning it on for one person
+
+Nothing below is automatic; each step is the operator's.
+
+1. **Image** — `docker build -t <registry>/fleet/task-runner:<sha> extras/task-runner` and push it
+   where the box pulls from (the same registry as `managed-node`, Secret `ecr-pull`).
+2. **Identity** — on the hub: `ccquota svc create tokenman-runner --scopes tasks:run`, then
+   `ccquota svc token issue tokenman-runner` (printed once). On the box:
+   `kubectl -n fleet-workers create secret generic tokenman-runner --from-file=token=<file>`
+   (the file, never a command line).
+3. **Manifests** — set the image in `deploy/k8s/overlays/aws-k3s/task-runner/kustomization.yaml`
+   (or `kustomize edit set image`) and `kubectl apply -k deploy/k8s/overlays/aws-k3s/task-runner`:
+   the Deployment (replicas 0), `runner-out` and `ops-in-runner`.
+4. **Switch** — `fleet hub set fleet.task_runner shadow`; `kubectl -n fleet-workers scale
+   deploy/tokenman-runner --replicas=1`; the log says `claiming from …`. Then
+   `fleet hub set fleet.task_runner.<principal> on` and `fleet hub set fleet.task_runner on`.
+   That person's next `session_new` is a runner task (`rt<n>`).
+5. **Back** — `fleet hub set fleet.task_runner.<principal> ""` (their pod's road again) or
+   `fleet hub set fleet.task_runner off` (everyone; the routes answer 503, queued turns wait).
+
+Check the first turn end to end: `sessions_list` shows `rt<n>` working → idle; the hub's audit has
+`task.runner.claim` / `task.runner.end`; the credential proxy's log has the person's principal with
+`worker_id runner/rt<n>`. If the person has a machine allowlist, it must name `task-runner`.
+
 ## Not in P1
 
 Moving people off their pods, deleting pods, S3 outputs, a console page for runner tasks
