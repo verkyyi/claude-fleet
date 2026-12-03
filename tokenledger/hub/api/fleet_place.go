@@ -924,7 +924,8 @@ func placeStatus(err error) int {
 	code := errorObject(err)["code"]
 	if st := map[string]int{"INVALID_ARGUMENT": 400, "NOT_FOUND": 404, "FORBIDDEN": 403, "UNAUTHENTICATED": 401,
 		"UNAVAILABLE": 503, "TIMEOUT": 504, control.CodeProtoMismatch: 409,
-		"IDEMPOTENCY_CONFLICT": 409, "ALL_DECLINED": 409, "AT_CAPACITY": 429, codeQueued: 429, "NO_ELIGIBLE_NODE": 503}[code]; st != 0 {
+		"IDEMPOTENCY_CONFLICT": 409, "ALL_DECLINED": 409, "AT_CAPACITY": 429, codeQueued: 429, "NO_ELIGIBLE_NODE": 503,
+		"WAKING": 503}[code]; st != 0 {
 		return st
 	}
 	if code == "INTERNAL" {

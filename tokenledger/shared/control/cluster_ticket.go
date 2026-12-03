@@ -39,6 +39,12 @@ const (
 	// user_pod.image (claude-fleet#4174): the ticket names only the pod — the
 	// image is the cluster's, never the hub's word.
 	ClusterRollUserPod = "roll-user-pod"
+	// sleep-user-pod / wake-user-pod scale a person's pod's Deployment to 0 /
+	// 1 (claude-fleet#5794): the ticket names only the pod — its disk, Service
+	// and join Secret stay, and a wake is a Recreate whose sessions come back
+	// through restore.
+	ClusterSleepUserPod = "sleep-user-pod"
+	ClusterWakeUserPod  = "wake-user-pod"
 	// A service run's throwaway environment (claude-fleet#4005): create-svc-run
 	// carries the run, its attempt, its principal's name, its deadline and the
 	// Job's one-time key to the hub (written into its Secret); delete-svc-run
@@ -121,7 +127,7 @@ func SignClusterTicket(key ed25519.PrivateKey, t ClusterTicket) (string, error) 
 	}
 	switch t.Op {
 	case ClusterCreateUserPod, ClusterDestroyUserPod, ClusterSetLimits, ClusterCreateJob, ClusterBindUserPod, ClusterRollUserPod,
-		ClusterCreateSvcRun, ClusterDeleteSvcRun:
+		ClusterSleepUserPod, ClusterWakeUserPod, ClusterCreateSvcRun, ClusterDeleteSvcRun:
 	default:
 		return "", errors.New("not a provisioner op: " + t.Op)
 	}

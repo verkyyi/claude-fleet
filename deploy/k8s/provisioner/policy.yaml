@@ -120,6 +120,10 @@ spec:
       message: "a person's pod's runtime is its updater sidecar's alone: every other container mounts it read-only"
     - expression: "!variables.workload || variables.isJob || variables.containers.all(c, c.name != 'pod-update' || (c.securityContext.runAsUser == 497 && has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem && (!has(c.volumeMounts) || c.volumeMounts.all(m, (m.name == 'data' && has(m.subPath) && m.subPath in ['upd-runtime', 'upd-state']) || (m.name == 'pod-report' && has(m.readOnly) && m.readOnly)))))"
       message: "the updater sidecar is uid 497 on a read-only root and mounts only its runtime, its state and the pod's report (read-only)"
+    - expression: "!variables.workload || !has(variables.pod.priorityClassName) || (!variables.isJob && variables.pod.priorityClassName == 'fleet-user-keep')"
+      message: "a person's pod names no PriorityClass but fleet-user-keep (claude-fleet#5794), a Job none"
+    - expression: "!variables.workload || variables.isJob || !has(object.spec.replicas) || object.spec.replicas <= 1"
+      message: "a person's pod is one replica or asleep at 0 (sleep-user-pod / wake-user-pod, claude-fleet#5794)"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
