@@ -189,7 +189,7 @@ func TestUserPodSleepQuietOnlyThenWake(t *testing.T) {
 	// its node heard after the wake: awake, the latency booked
 	cp := sleepOf(t, h, pods[0])
 	up := cp.WakeAt.Add(42 * time.Second)
-	acts[pods[0]] = quietAt(up)
+	set(up) // every node still beating; pods[0] quiet
 	h.srv.PodSleepTick(up)
 	if cp := sleepOf(t, h, pods[0]); cp.Sleep != "" {
 		t.Fatalf("heard after the wake, still %q", cp.Sleep)
@@ -350,5 +350,24 @@ func TestUserPodSleepSilentPodSleeps(t *testing.T) {
 	}
 	if tk := ops.expect(control.ClusterSleepUserPod); tk.Pod != pods[0] {
 		t.Fatalf("sleep ticket for %s", tk.Pod)
+	}
+}
+
+// A hub restart (a release every ~20 minutes, 2026-12-03) forgets the quiet
+// clocks; a silent pod's clock is its last beat, so one pass after a restart
+// still puts a pod silent for 15 minutes to sleep, and says why the rest stay.
+func TestUserPodSleepSilentSurvivesRestart(t *testing.T) {
+	h, ops, pods, acts, _ := sleepRig(t, 2)
+	setHubSetting(t, h.srv, UserPodSleepKey, "on")
+	setHubSetting(t, h.srv, UserPodSleepIdleKey, "1")
+	now := time.Now().Add(time.Hour)
+	acts[pods[0]] = podActivity{Online: false, At: now.Add(-podSilentSleep - time.Minute)}
+	acts[pods[1]] = podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1)} // viewers unknown
+	if got := h.srv.PodSleepTick(now); len(got) != 1 || got[0] != pods[0] {
+		t.Fatalf("first pass after a restart = %v; want [%s]", got, pods[0])
+	}
+	ops.expect(control.ClusterSleepUserPod)
+	if hold := h.srv.podHold(pods[1]); hold != "viewers unknown" {
+		t.Fatalf("hold of a pod with no viewers count = %q", hold)
 	}
 }
