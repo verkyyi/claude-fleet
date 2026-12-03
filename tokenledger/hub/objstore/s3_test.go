@@ -73,7 +73,9 @@ func TestPutAndDelete(t *testing.T) {
 func TestPresignNeverOutlivesTheCredentials(t *testing.T) {
 	now := time.Now()
 	b := &Bucket{Name: "bk", Region: "us-west-2",
-		Creds: func(context.Context) (Creds, error) { return Creds{KeyID: "k", Secret: "s", Expires: now.Add(20 * time.Minute)}, nil }}
+		Creds: func(context.Context) (Creds, error) {
+			return Creds{KeyID: "k", Secret: "s", Expires: now.Add(20 * time.Minute)}, nil
+		}}
 	link, err := b.PresignGet(context.Background(), "x", "", time.Hour, now)
 	if err != nil || !strings.Contains(link, "X-Amz-Expires=1200") || !strings.HasPrefix(link, "https://bk.s3.us-west-2.amazonaws.com/x?") {
 		t.Fatalf("presign %q %v", link, err)
