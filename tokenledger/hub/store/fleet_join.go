@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -78,6 +79,26 @@ func (s *Store) ExpireJoinCodes(label, machine string, now time.Time) (int, erro
 	res, err := s.write.Exec(`UPDATE fleet_join_codes SET expires_at = ?
 		WHERE label = ? AND machine = ? AND used_at IS NULL AND expires_at > ?`,
 		fmtTime(now), label, machine, fmtTime(now))
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
+// RenewPodJoinCodes keeps a cluster pod's own join code redeemable while the
+// pod has not used it (claude-fleet#5808): every unspent code under label for
+// pod whose expiry is less than half of ttl away — an expired one included —
+// gets now+ttl, but only while fleet_cluster_pods says that pod still stands
+// (provisioning or live), checked in the same statement, so a pod failed or on
+// its way down (whose codes ExpireJoinCodes ended) never has one revived. A pod
+// that waited Pending past its code's hour used to crash-loop on «入口不认这个
+// 加入码» forever. It reports how many it renewed.
+func (s *Store) RenewPodJoinCodes(label, pod string, now time.Time, ttl time.Duration) (int, error) {
+	res, err := s.write.Exec(`UPDATE fleet_join_codes SET expires_at = ?
+		WHERE label = ? AND machine = ? AND used_at IS NULL AND expires_at < ?
+		AND EXISTS (SELECT 1 FROM fleet_cluster_pods WHERE pod = ? AND state IN (?, ?))`,
+		fmtTime(now.Add(ttl)), label, pod, fmtTime(now.Add(ttl/2)), strings.ToLower(pod), PodProvisioning, PodLive)
 	if err != nil {
 		return 0, err
 	}
