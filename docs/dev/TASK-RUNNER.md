@@ -294,7 +294,7 @@ SHA=$(git rev-parse --short=12 HEAD)
 
 1. **Image** — `gh workflow run release-images.yml -f what=task-runner-codex -f sha=<40-hex>`
    (fleet-ack's buildkitd, the `node-image` role's ACR login, which may push only
-   `24haowan/fleet-managed-node` and `24haowan/task-runner-codex`; the run's summary prints the
+   the node image's repository and `TASK_RUNNER_CODEX_REPO`; the run's summary prints the
    digest). By hand instead: build `--target codex` and push to the ACR namespace the cluster already pulls
    from (a pushing ACR login: `docker login "${ACR_PUSH%%/*}"`):
    `docker buildx build --platform linux/amd64 --target codex -t "${ACR_PUSH%/*}/task-runner-codex:$SHA" --push extras/task-runner`

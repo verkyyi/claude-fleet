@@ -587,7 +587,7 @@ jobs:
     # The Codex-only task runner for the Shenzhen ACK pool (docs/dev/TASK-RUNNER.md
     # «The ACK runner»): extras/task-runner's `codex` target, built by the cluster's
     # buildkitd (native amd64, base images through its docker.io mirror) and pushed
-    # over ACR's VPC endpoint as <TASK_RUNNER_CODEX_REPO>:<sha7>. The image carries
+    # over ACR's VPC endpoint as <vars.TASK_RUNNER_CODEX_REPO>:<sha7>. The image carries
     # no Anthropic package (the Dockerfile's own check). Nothing deploys it: the
     # operator applies ack-sz-cn/task-runner with the digest this run prints.
     name: task runner · codex · ACR
@@ -600,10 +600,12 @@ jobs:
       id-token: write
     env:
       SHA: ${{ inputs.sha }}
-      REPO: ${{ vars.TASK_RUNNER_CODEX_REPO || 'registry-vpc.cn-shenzhen.aliyuncs.com/24haowan/task-runner-codex' }}
+      REPO: ${{ vars.TASK_RUNNER_CODEX_REPO }}
     steps:
       - name: the inputs
-        run: '[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full commit sha"; exit 1; }'
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full commit sha"; exit 1; }
+          [ -n "$REPO" ] || { echo "::error::repo variable TASK_RUNNER_CODEX_REPO (the ACR VPC repository) is not set"; exit 1; }
       - uses: actions/checkout@v4
         timeout-minutes: 5
         with:
