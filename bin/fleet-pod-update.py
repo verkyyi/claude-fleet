@@ -90,6 +90,7 @@ def _load(name, file):
 rv = _load("fleet_release_verify", "fleet-release-verify.py")
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+PARTIAL_RE = re.compile(r"^[0-9a-f]{40}(\.(seed-)?partial)+$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 ART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 TMPL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+{}-]{0,127}$")   # release.json's artifact templates
@@ -697,7 +698,10 @@ class Updater(object):
         keep = {link_sha(self.p.current), link_sha(self.p.prev)} | use
         if self.st.get("phase") != "idle":
             keep |= {self.st.get("to"), self.st.get("from")}
-        ttl = env_num("FLEET_POD_UPDATE_KEEP_SECS", 3600)
+        # 600 s (was 3600): the in-use report already keeps every release a
+        # process stands on; at a release every ~20 min the hour kept 4–5 copies
+        # of ~840 MB in every pod (AWS k3s disk 70% → 87%, 2026-12-03)
+        ttl = env_num("FLEET_POD_UPDATE_KEEP_SECS", 600)
         gone = []
         for e in sorted(os.listdir(self.p.root)) if os.path.isdir(self.p.root) else []:
             if SHA_RE.match(e) and os.path.isdir(self.p.rel(e)) and not os.path.islink(self.p.rel(e)) and e not in keep:
@@ -714,6 +718,16 @@ class Updater(object):
             del self.st["retired"][sha]
             gone.append(sha)
             self.log("removed retired version %s" % sha[:12])
+        # a half-written stage (<sha>.partial…, <sha>.seed-partial…) left by a
+        # killed install: stage() is synchronous in this one process, so none
+        # is in flight while prune runs; one younger than 10 min is spared anyway
+        for e in sorted(os.listdir(self.p.root)) if os.path.isdir(self.p.root) else []:
+            d = os.path.join(self.p.root, e)
+            if (PARTIAL_RE.match(e) and os.path.isdir(d) and not os.path.islink(d)
+                    and now() - os.lstat(d).st_mtime >= 600):
+                shutil.rmtree(d, ignore_errors=True)
+                gone.append(e)
+                self.log("removed an unfinished stage %s" % e[:40])
         used = set()
         for e in os.listdir(self.p.root) if os.path.isdir(self.p.root) else []:
             bd = os.path.join(self.p.root, e, "tools", "bin")
@@ -746,6 +760,15 @@ class Updater(object):
             return self.end("unknown", src if not target else "%s is not a sha (%s)" % (target, src), current=cur)
         if (self.st.get("target_seen") or {}).get("sha") != target:
             self.st["target_seen"] = {"sha": target, "at": now()}
+        # spread: every pod sees a new stable within a minute and staged it at
+        # once — 36 pods on 4 CPUs went to load 300 (2026-12-03). Each pod
+        # waits its own fixed share of FLEET_POD_UPDATE_SPREAD (default 900 s)
+        # after first seeing the target; a pod with no current never waits.
+        lag = spread_delay(env_num("FLEET_POD_UPDATE_SPREAD", 900))
+        seen_at = float((self.st.get("target_seen") or {}).get("at") or 0)
+        if cur and target != cur and now() - seen_at < lag:
+            return self.end("waiting", "%s seen; this pod's turn at %s" % (target[:12], iso(seen_at + lag)),
+                            current=cur)
         if target == cur:
             self.st["failed"] = {}
             self.prune()
@@ -896,6 +919,15 @@ class Updater(object):
             self.st.pop("tampered", None)
             self.save()
         return ok
+
+
+def spread_delay(spread):
+    """this pod's fixed share of `spread` seconds: from its hostname, so it is
+    the same every tick and different from pod to pod."""
+    if spread <= 0:
+        return 0
+    h = hashlib.sha256(socket.gethostname().encode()).digest()
+    return int.from_bytes(h[:4], "big") % int(spread)
 
 
 # ---------------------------------------------------------------- commands --
