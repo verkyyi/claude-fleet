@@ -319,3 +319,96 @@ func TestAgentTrialSettingCheck(t *testing.T) {
 		t.Fatal("an unknown code was taken")
 	}
 }
+
+// siteCode adds a second code for the site's own sign-ins and names it in
+// fleet.site_trial_code.
+func (h *agentTrialHarness) siteCode(t *testing.T) store.TrialCode {
+	t.Helper()
+	c := store.TrialCode{ID: "tc-site", Scene: wxTrialSceneMin + 1, Channel: "site",
+		Terms: "days=7,tokens=1000000", Cap: 200, CreatedBy: "test", CreatedAt: time.Now()}
+	if err := h.srv.Store.CreateTrialCode(c); err != nil {
+		t.Fatal(err)
+	}
+	setHubSetting(t, h.srv, SiteTrialCodeKey, c.ID)
+	return c
+}
+
+// fleet.site_trial_code on: a WeChat that signs in on the site itself (no
+// agent's consent) is a trial member through the site's code — no /apply
+// request waiting on an admin — and lands in the console.
+func TestSiteTrialWeChatSignIn(t *testing.T) {
+	h := newAgentTrialHarness(t)
+	site := h.siteCode(t)
+	b := newBrowser(t, "")
+	fin, _ := h.wxSignIn(t, b, "open-site", "union-site")
+	if fin.StatusCode != http.StatusFound || fin.Header.Get("Location") != AppPrefix {
+		t.Fatalf("sign-in → %d %q; want the console", fin.StatusCode, fin.Header.Get("Location"))
+	}
+	pid, _ := b.session(h.waysHarness)
+	if role, _ := h.srv.personRole(pid); pid == "" || role != roleUser {
+		t.Fatalf("session %q role %q; want a member", pid, role)
+	}
+	set, _ := h.srv.Store.FleetSettings()
+	if l, ok := memberLimitsOf(set, pid); !ok || l.Tokens != 1_000_000 {
+		t.Fatalf("limits = %+v %v; want the code's", l, ok)
+	}
+	gs, _ := h.srv.Store.TrialGrantsOfCode(site.ID)
+	if len(gs) != 1 || gs[0].Principal != pid || len(h.grants(t)) != 0 {
+		t.Fatalf("site grants %+v, agent grants %d; want one on the site's code only", gs, len(h.grants(t)))
+	}
+	reqs, _ := h.srv.Store.Requests().ByIdentity(store.IdentityWeChat, "union-site")
+	if len(reqs) != 1 || reqs[0].State != store.RequestApproved {
+		t.Fatalf("requests = %+v; want one approved by the code, none pending", reqs)
+	}
+	var n int
+	_ = h.srv.Store.DB().QueryRow(`SELECT COUNT(*) FROM hub_audit WHERE detail LIKE '%网站登录 · 试用码 site%'`).Scan(&n)
+	if n == 0 {
+		t.Fatal("no audit line names 网站登录 · 试用码 site")
+	}
+}
+
+// Both on: toward consent takes the agent's code, the site's stays apart.
+func TestSiteTrialLeavesConsentToAgentCode(t *testing.T) {
+	h := newAgentTrialHarness(t)
+	h.on(t)
+	site := h.siteCode(t)
+	if fin, _ := h.wxSignIn(t, h.toConsent(t), "open-wb2", "union-wb2"); fin.Header.Get("Location") != h.consentURL() {
+		t.Fatalf("→ %q; want the consent page", fin.Header.Get("Location"))
+	}
+	gs, _ := h.srv.Store.TrialGrantsOfCode(site.ID)
+	if len(h.grants(t)) != 1 || len(gs) != 0 {
+		t.Fatalf("agent grants %d, site grants %d; want 1, 0", len(h.grants(t)), len(gs))
+	}
+}
+
+// The site's day spent: told on the site's own words (sign in again), not
+// 「回到刚才的应用」.
+func TestSiteTrialDailyCapWording(t *testing.T) {
+	h := newAgentTrialHarness(t)
+	h.siteCode(t)
+	setHubSetting(t, h.srv, QRDailyKey, "1")
+	zh := func() *browser {
+		b := newBrowser(t, "")
+		b.c.Jar.SetCookies(mustURL(h.http.URL+"/"), []*http.Cookie{{Name: langCookie, Value: "zh-CN", Path: "/"}})
+		return b
+	}
+	if fin, _ := h.wxSignIn(t, zh(), "open-s1", "union-s1"); fin.Header.Get("Location") != AppPrefix {
+		t.Fatalf("first → %q", fin.Header.Get("Location"))
+	}
+	fin, body := h.wxSignIn(t, zh(), "open-s2", "union-s2")
+	if fin.StatusCode != http.StatusOK || !strings.Contains(body, "明天再登录一次") || strings.Contains(body, "回到刚才的应用") {
+		t.Fatalf("second = %d\n%s", fin.StatusCode, body)
+	}
+}
+
+// An address's aliases share one trial: name+tag@ is name@'s mailbox.
+func TestWayTrialSeekerMailboxKey(t *testing.T) {
+	a := wayTrialSeeker(store.IdentityEmail, "Name+one@Example.com")
+	b := wayTrialSeeker(store.IdentityEmail, "name+two@example.com")
+	if a.Who != b.Who || a.Who != "email:name@example.com" {
+		t.Fatalf("keys %q, %q; want one mailbox key", a.Who, b.Who)
+	}
+	if g := wayTrialSeeker(store.IdentityGitHub, "12345"); g.Who != "github:12345" {
+		t.Fatalf("github key %q", g.Who)
+	}
+}

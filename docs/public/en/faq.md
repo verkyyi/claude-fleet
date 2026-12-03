@@ -6,7 +6,7 @@ Questions are written on this page only. The FAQ on the website's front page, th
 
 ### How do I start? Do I need to apply?
 <!-- faq: site -->
-Not from WorkBuddy: add the connector "Tokenman 云端定时任务", sign in by scanning with WeChat and press Allow; the first time opens a 7-day trial (1 million tokens) by itself, and from then on one sentence in WorkBuddy sets up a scheduled task. Hosted teams and self-hosting still go by application or by installing it, see below.
+Not from WorkBuddy: add the connector "Tokenman 云端定时任务", sign in by scanning with WeChat and press Allow; the first time opens a 7-day trial (1 million tokens) by itself, and from then on one sentence in WorkBuddy sets up a scheduled task. Signing in on tokenman.io itself works the same way, with WeChat, email or GitHub: the first sign-in opens the same trial, with no review to wait for (one trial per WeChat, mailbox or GitHub account). Hosted teams and self-hosting still go by application or by installing it, see below.
 
 ### What does Tokenman do now?
 It runs tasks for you in the cloud on a schedule: every day, every week or every hour (at most hourly). Each run opens a fresh Claude or Codex session that follows your instruction (up to an hour per run) and keeps going with your computer off; the result goes to your WeChat by default, and can also be kept as a private LivePage page. From WorkBuddy you can have it list, change, pause, resume or delete tasks, or run one right now.

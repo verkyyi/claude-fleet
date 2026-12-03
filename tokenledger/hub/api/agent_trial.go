@@ -36,6 +36,13 @@ import (
 // AgentTrialCodeKey names the code; "off" (the default) = no such road.
 const AgentTrialCodeKey = "fleet.agent_trial_code"
 
+// SiteTrialCodeKey is the same road for a sign-in on the site itself (not on
+// its way to an agent's consent): someone who signs in at /app with no invite
+// gets their trial through this code instead of an /apply request waiting on
+// an admin. Its own code, so the site's trials count apart from an agent's.
+// The ways are fleet.agent_trial_ways for both roads.
+const SiteTrialCodeKey = "fleet.site_trial_code"
+
 func init() {
 	hubSettings[AgentTrialCodeKey] = hubSetting{def: "off",
 		help: "a 试用二维码's id (tc-…): someone not on the list who signs in on the way to an agent's OAuth consent gets their trial through it, as a scan of it would; off = they are refused as anyone else",
@@ -51,8 +58,22 @@ func init() {
 			}
 			return "", AgentTrialCodeKey + " is a trial code's id (tc-…, from 试用二维码) or off"
 		}}
+	hubSettings[SiteTrialCodeKey] = hubSetting{def: "off",
+		help: "a 试用二维码's id (tc-…): someone not on the list who signs in on the site itself (not toward an agent's consent) gets their trial through it instead of an /apply request; off = they apply as before",
+		check: func(s *Server, v string) (string, string) {
+			v = strings.TrimSpace(v)
+			if strings.EqualFold(v, "off") {
+				return "off", ""
+			}
+			if s.Store != nil {
+				if c, err := s.Store.TrialCode(v); err == nil && c != nil {
+					return c.ID, ""
+				}
+			}
+			return "", SiteTrialCodeKey + " is a trial code's id (tc-…, from 试用二维码) or off"
+		}}
 	hubSettings[AgentTrialWaysKey] = hubSetting{def: "wechat",
-		help: "which sign-in ways take the agent trial (fleet.agent_trial_code): wechat (default), or a comma list of wechat, email, github",
+		help: "which sign-in ways take the agent / site trial (fleet.agent_trial_code, fleet.site_trial_code): wechat (default), or a comma list of wechat, email, github",
 		check: func(_ *Server, v string) (string, string) {
 			out := []string{}
 			for _, w := range strings.Split(strings.ToLower(v), ",") {
@@ -86,6 +107,12 @@ func init() {
 		"at.no.h1":        {i18n.EN: "{brand} cannot start a trial for you right now", i18n.ZhCN: "暂时不能为你开通 {brand} 试用"},
 		"at.no.lead":      {i18n.EN: "No trial is open on this road just now. You can apply to use it — the answer comes to you.", i18n.ZhCN: "这条路的试用名额暂时没有了。可以申请使用，结果会发给你。"},
 		"at.apply":        {i18n.EN: "Apply to use it", i18n.ZhCN: "申请使用"},
+		"st.title":        {i18n.EN: "Your trial · {brand}", i18n.ZhCN: "开通试用 · {brand}"},
+		"st.queued.wx":    {i18n.EN: "The service account messages you when it is your turn; then sign in again.", i18n.ZhCN: "轮到你时服务号会发消息给你，之后再登录一次就好。"},
+		"st.queued.other": {i18n.EN: "Sign in again in a little while.", i18n.ZhCN: "过一会儿再登录一次。"},
+		"st.daily.lead":   {i18n.EN: "Sign in again tomorrow.", i18n.ZhCN: "明天再登录一次就好。"},
+		"st.pending.lead": {i18n.EN: "When it is approved, sign in again.", i18n.ZhCN: "通过后再登录一次。"},
+		"st.halted.lead":  {i18n.EN: "Try signing in again later.", i18n.ZhCN: "稍后再登录一次。"},
 	} {
 		pageText[k] = v
 	}
@@ -144,7 +171,9 @@ func trialWayOf(who string) (kind, subject string) {
 // wayTrialSeeker is a sign-in by (kind, subject) asking a code for a trial.
 func wayTrialSeeker(kind, subject string) trialSeeker {
 	subject = store.NormIdentitySubject(kind, subject)
-	t := trialSeeker{Who: trialWayKey(kind, subject),
+	// one trial per mailbox, not per alias: an address's +tag and a Gmail
+	// address's dots do not buy another (store.TrialQuotaKey)
+	t := trialSeeker{Who: trialWayKey(kind, store.TrialQuotaKey(kind, subject)),
 		Identity: func() (string, string, error) { return kind, subject, nil }}
 	if kind == store.IdentityWeChatMP {
 		t.OpenID = subject
@@ -179,14 +208,39 @@ func (s *Server) agentTrialWanted(r *http.Request) bool {
 	return v != "" && !strings.EqualFold(v, "off")
 }
 
+// trialRoad picks the code a refused sign-in takes its trial through: the
+// agent's on the way to a consent, the site's otherwise. "" = no road.
+func (s *Server) trialRoad(r *http.Request) (codeID string, site bool) {
+	if !s.agentDoorOn() {
+		return "", false
+	}
+	key := AgentTrialCodeKey
+	if site = !toConsent(r); site {
+		key = SiteTrialCodeKey
+	}
+	v := strings.TrimSpace(s.setting(key))
+	if v == "" || strings.EqualFold(v, "off") {
+		return "", site
+	}
+	return v, site
+}
+
 // agentTrialSignIn takes a sign-in the list refused for no invite (kind +
 // subject, t its trial key) when it is on its way to an agent's consent and
 // fleet.agent_trial_code names a code: admitted, the person is signed in and
 // sent on to the consent card; otherwise a page says why. false: not this
 // road — the caller answers the refusal as before.
 func (s *Server) agentTrialSignIn(w http.ResponseWriter, r *http.Request, t trialSeeker, kind, subject, name string, now time.Time) bool {
-	if s.Store == nil || !s.agentTrialWanted(r) || !s.agentTrialWay(kind) {
+	if s.Store == nil || !s.agentTrialWay(kind) {
 		return false
+	}
+	codeID, site := s.trialRoad(r)
+	if codeID == "" {
+		return false
+	}
+	road := "连接 Agent"
+	if site {
+		road = "网站登录"
 	}
 	subject = store.NormIdentitySubject(kind, subject)
 	loc := s.pageLocale(w, r)
@@ -194,7 +248,6 @@ func (s *Server) agentTrialSignIn(w http.ResponseWriter, r *http.Request, t tria
 	if loc == i18n.EN {
 		lang = "en"
 	}
-	codeID := strings.TrimSpace(s.setting(AgentTrialCodeKey))
 	code, err := s.Store.TrialCode(codeID)
 	if err != nil {
 		log.Printf("agent trial: code %s: %v", codeID, err)
@@ -206,19 +259,19 @@ func (s *Server) agentTrialSignIn(w http.ResponseWriter, r *http.Request, t tria
 		d = s.trialDecide(code, t, lang, now)
 		if d.Approval {
 			// The road files no request: a code for it gives trials outright.
-			log.Printf("agent trial: code %s needs approval — %s gives no trial", code.ID, AgentTrialCodeKey)
+			log.Printf("agent trial: code %s needs approval — a trial road gives no trial through it", code.ID)
 			d.Outcome = qrRefused
 		}
 		scanBy := t.OpenID
 		if scanBy == "" {
 			scanBy = t.Who
 		}
-		s.recordScan(code.ID, scanBy, "connect", d.Outcome, now)
+		s.recordScan(code.ID, scanBy, ternary(site, "site", "connect"), d.Outcome, now)
 	}
 	target := orDefault(name, subject) + " (" + kind + ")"
 	if pid := d.Person; pid != "" {
 		if role, err := s.personRole(pid); err == nil && (role == roleUser || role == roleAdmin) {
-			_ = s.Store.HubAudit(pid, "signin", target, "ok", "as "+role+" · 连接 Agent · 试用码 "+channel+" ("+d.Outcome+")", now)
+			_ = s.Store.HubAudit(pid, "signin", target, "ok", "as "+role+" · "+road+" · 试用码 "+channel+" ("+d.Outcome+")", now)
 			if t.OpenID != "" {
 				_ = s.Store.SetHubReach(store.HubReach{Owner: pid, Channel: store.ReachWeChatMP, Addr: t.OpenID,
 					Followed: true, UpdatedAt: now})
@@ -227,24 +280,36 @@ func (s *Server) agentTrialSignIn(w http.ResponseWriter, r *http.Request, t tria
 			return true
 		}
 	}
-	_ = s.Store.HubAudit(kind+":?", "signin", target, "refused", "连接 Agent · 试用码 "+channel+": "+d.Outcome, now)
+	_ = s.Store.HubAudit(kind+":?", "signin", target, "refused", road+" · 试用码 "+channel+": "+d.Outcome, now)
 	_ = entryReturnTo(w, r) // spent: a later sign-in does not come back to this request
 	s.issueApplicant(w, r, kind, subject, orDefault(name, subject))
-	s.agentTrialPage(w, r, loc, d, t.OpenID != "")
+	s.agentTrialPage(w, r, loc, d, t.OpenID != "", site)
 	return true
 }
 
 // agentTrialView is what agentTrialTmpl draws.
 type agentTrialView struct {
 	pageView
-	H1, Lead, Next string
-	Apply          bool
+	H1, Lead, Next, Title string
+	Apply                 bool
 }
 
 // agentTrialPage says why a sign-in toward an agent's consent got no trial
 // now: in line, the day spent, tried, or none to give.
-func (s *Server) agentTrialPage(w http.ResponseWriter, r *http.Request, loc string, d trialDecision, wx bool) {
-	v := agentTrialView{pageView: newPageView(r, loc), Apply: true}
+func (s *Server) agentTrialPage(w http.ResponseWriter, r *http.Request, loc string, d trialDecision, wx, site bool) {
+	v := agentTrialView{pageView: newPageView(r, loc), Apply: true, Title: pageT(loc, "at.title")}
+	// on the site the next step is signing in again, not 「连接」 in an app
+	k := func(key string) string {
+		if site {
+			if _, ok := pageText["st."+strings.TrimPrefix(key, "at.")]; ok {
+				return "st." + strings.TrimPrefix(key, "at.")
+			}
+		}
+		return key
+	}
+	if site {
+		v.Title = pageT(loc, "st.title")
+	}
 	switch d.Outcome {
 	case qrQueued:
 		ahead := 0
@@ -258,16 +323,16 @@ func (s *Server) agentTrialPage(w http.ResponseWriter, r *http.Request, loc stri
 		}
 		v.H1 = pageT(loc, "at.queued.h1")
 		v.Lead = i18n.Interpolate(pageT(loc, "at.queued.lead"), map[string]string{"n": strconv.Itoa(ahead)})
-		v.Next = pageT(loc, ternary(wx, "at.queued.wx", "at.queued.other"))
+		v.Next = pageT(loc, k(ternary(wx, "at.queued.wx", "at.queued.other")))
 		v.Apply = false
 	case qrDaily:
-		v.H1, v.Lead, v.Apply = pageT(loc, "at.daily.h1"), pageT(loc, "at.daily.lead"), false
+		v.H1, v.Lead, v.Apply = pageT(loc, "at.daily.h1"), pageT(loc, k("at.daily.lead")), false
 	case qrTried, qrOn, qrMember:
 		v.H1, v.Lead = pageT(loc, "at.tried.h1"), pageT(loc, "at.tried.lead")
 	case qrPending:
-		v.H1, v.Lead, v.Apply = pageT(loc, "at.pending.h1"), pageT(loc, "at.pending.lead"), false
+		v.H1, v.Lead, v.Apply = pageT(loc, "at.pending.h1"), pageT(loc, k("at.pending.lead")), false
 	case qrHalted:
-		v.H1, v.Lead, v.Apply = pageT(loc, "at.halted.h1"), pageT(loc, "at.halted.lead"), false
+		v.H1, v.Lead, v.Apply = pageT(loc, "at.halted.h1"), pageT(loc, k("at.halted.lead")), false
 	default: // full, stopped, expired, refused
 		v.H1, v.Lead = pageT(loc, "at.no.h1"), pageT(loc, "at.no.lead")
 	}
@@ -287,7 +352,7 @@ func (s *Server) agentTrialPage(w http.ResponseWriter, r *http.Request, loc stri
 }
 
 var agentTrialTmpl = template.Must(template.New("agent-trial").Funcs(pageFuncs(i18n.EN)).Parse(entryHead + `
-<title>{{t "at.title"}}</title></head><body><div class="page">` + entryTop + `
+<title>{{.Title}}</title></head><body><div class="page">` + entryTop + `
 <main class="col"><div class="tile wait">` + clockIcon + `</div><h1>{{.H1}}<span class="dot">.</span></h1>
 <p class="lead" data-at="lead">{{.Lead}}</p>{{if .Next}}<p class="lead">{{.Next}}</p>{{end}}
 {{if .Apply}}<div class="stack"><a class="btn primary" href="/apply?new=1">{{t "at.apply"}}</a></div>{{end}}

@@ -19,7 +19,7 @@
   "lede": "在 WorkBuddy 里连上 {brand}，说一句「每天早上 8 点给我一份 AI 行业简报，发到我微信」。它在你自己的云端机器上以真实的 Claude Code / Codex 会话运行：电脑关机也照跑，单次最长一小时，做完把结果发到你的微信。",
   "cta_connect": "在 WorkBuddy 里连接",
   "cta_github": "用 GitHub 登录",
-  "cta_apply": "申请使用",
+  "cta_apply": "登录免费试用",
   "fine": "新用户免费试用：7 天内 100 万 token，大约够 7 到 10 份每日简报。",
   "c1": "定时任务",
   "c2": "长任务，单次最长 60 分钟",
