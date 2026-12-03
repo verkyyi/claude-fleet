@@ -19,7 +19,7 @@
   "lede": "Connect {brand} in WorkBuddy and say: send me an AI industry brief on WeChat every morning at 8. It runs as a real Claude Code / Codex session on your own cloud machine: it keeps going when your computer is off, runs up to an hour, and sends the result to your WeChat.",
   "cta_connect": "Connect in WorkBuddy",
   "cta_github": "Sign in with GitHub",
-  "cta_apply": "Try free with WeChat",
+  "cta_apply": "Sign in to try free",
   "fine": "Free trial for new users: 1M tokens within 7 days, about 7 to 10 daily briefs.",
   "c1": "Scheduled tasks",
   "c2": "Long tasks, up to 60 min a run",

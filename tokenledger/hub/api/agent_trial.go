@@ -171,7 +171,9 @@ func trialWayOf(who string) (kind, subject string) {
 // wayTrialSeeker is a sign-in by (kind, subject) asking a code for a trial.
 func wayTrialSeeker(kind, subject string) trialSeeker {
 	subject = store.NormIdentitySubject(kind, subject)
-	t := trialSeeker{Who: trialWayKey(kind, subject),
+	// one trial per mailbox, not per alias: an address's +tag and a Gmail
+	// address's dots do not buy another (store.TrialQuotaKey)
+	t := trialSeeker{Who: trialWayKey(kind, store.TrialQuotaKey(kind, subject)),
 		Identity: func() (string, string, error) { return kind, subject, nil }}
 	if kind == store.IdentityWeChatMP {
 		t.OpenID = subject

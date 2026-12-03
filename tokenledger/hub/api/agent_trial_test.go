@@ -400,3 +400,15 @@ func TestSiteTrialDailyCapWording(t *testing.T) {
 		t.Fatalf("second = %d\n%s", fin.StatusCode, body)
 	}
 }
+
+// An address's aliases share one trial: name+tag@ is name@'s mailbox.
+func TestWayTrialSeekerMailboxKey(t *testing.T) {
+	a := wayTrialSeeker(store.IdentityEmail, "Name+one@Example.com")
+	b := wayTrialSeeker(store.IdentityEmail, "name+two@example.com")
+	if a.Who != b.Who || a.Who != "email:name@example.com" {
+		t.Fatalf("keys %q, %q; want one mailbox key", a.Who, b.Who)
+	}
+	if g := wayTrialSeeker(store.IdentityGitHub, "12345"); g.Who != "github:12345" {
+		t.Fatalf("github key %q", g.Who)
+	}
+}
