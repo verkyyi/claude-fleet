@@ -785,6 +785,75 @@ the `upd-runtime` / `upd-state` subPath directories are made setgid for the pod'
 `fsGroup` and the sidecar (uid 497) writes them; the login's `touch` into
 `/var/lib/fleet-runtime/current/bin` and its `ln -sfn` on `current` both get
 «Read-only file system», and `/proc/mounts` lists the runtime `ro`.
+### Asleep when nobody works there
+
+(issue #5794) A person's pod is scaled to 0 when nobody works on it and comes back
+when somebody needs it. The cluster's free room goes to the people who are working.
+It is **off by default**: hub setting `fleet.user_pod_sleep` (`off` / `on`).
+
+**Asleep.** The alerts-leader hub replica (`PodSleepTick`, `fleet_user_pod_sleep.go`)
+puts a claimed `u-<nonce>` pod to sleep only when all of these have held for
+`fleet.user_pod_sleep_idle` minutes (default 30):
+
+- its endpoint is online and heard within 3 minutes;
+- 0 sessions are working (`park_metrics.sessions_working`);
+- 0 people are attached (`park_metrics.viewers`: the people's tmux clients, by
+  `fleet_clients.person_clients`; a pod sends it with `FLEET_USER_POD=1`);
+- no heavy job is running;
+- no schedule homed there runs within 10 minutes;
+- it is not being rolled.
+
+The hub first marks the row `sleep=asleep` in `fleet_cluster_pods`, then sends
+fleet-ops a `sleep-user-pod` ticket. The provisioner sends one merge-patch,
+`spec.replicas: 0`, and nothing else. If the ticket fails, the mark is undone and
+the pod is asked about again an hour later. A spare pod or a pod being rolled
+never sleeps, and neither does a person with `fleet.user_pod_sleep.<principal>=off`.
+
+While a pod sleeps:
+
+- it is neither retired as gone (`cluster-pod-gone-held` above) nor alerted
+  `node_lost`;
+- it is not rolled; once it is awake it is rolled as before;
+- its endpoints, token, home PVC and join Secret all stay. Waking is a Recreate,
+  and its sessions come back through `fleet-restore --auto`, as after a roll.
+
+**Wake.** Each of these sends `wake-user-pod` (`replicas: 1`) and marks the row
+`waking`:
+
+- **The door:** `/v1/fleet/home` answers 503 `{"code":"waking"}`.
+  `bin/fleet-connect.py` says 「正在唤醒你的机器（约 30 秒）」 and asks again every
+  3 s, for up to 180 s (`FLEET_CONNECT_WAKE_SECS`). The door's own jump audit
+  wakes it too.
+- **A dispatch:** `pickNode` answers fault `WAKING` (503) before anything is
+  journalled, so the client's retry is the queue: `fleet-client-place.sh` asks
+  again for up to 180 s (`FLEET_CLIENT_PLACE_WAKE`).
+- **A schedule:** 3 minutes before its next run, and when it is installed with no
+  machine awake.
+- **By hand:** `POST /v1/fleet/user-pods/wake` (a person wakes only their own pods;
+  the operator may add `?principal=`).
+
+The wake ticket is sent again every minute until the pod's beat returns. Past
+`fleet.user_pod_wake_alert` minutes (default 3), the person's answer turns into
+「集群已满，你的机器正在排队启动，已通知管理员」 and the operator is notified once.
+The pod is waiting in Pending; adding room is #5793's.
+
+**Priority.** render.py `--priority-class fleet-user-keep` (template
+`user_pod.priority_class`) gives a person's pod the PriorityClass `fleet-user-keep`
+(1000, `preemptionPolicy: Never`, `deploy/k8s/overlays/aws-k3s/priorityclasses.yaml`):
+
+- a waking pod goes ahead of throwaway Jobs in the queue but evicts nobody;
+- the provisioner and the admission policy refuse any other class on a person's
+  pod, and more than 1 replica;
+- `relayout` keeps the class a pod already has when the template names none.
+
+**What the operator reads.** `GET /v1/fleet/user-pods/sleep` (admin) returns:
+
+- each pod's state;
+- pods awake / total;
+- wake latency p50 / p95 over the last 7 days.
+
+BREAK-IT `pod-sleep-mistaken`.
+
 ### Moving a person onto their own pod
 
 (issue #3554, EPIC #3500 C10) A person who lives on the shared node moves to a pod
@@ -1064,6 +1133,8 @@ Secret. Only pods: a machine not named `u-<nonce>` is never retired here, and a
 pod the hub never made counts only while one cluster is listing. Hub setting
 `fleet.cluster_pod_retire` (`on`) turns it off (`fleet_cluster_pod_gone.go`);
 an older fleet-ops sends no list and nothing is retired. BREAK-IT `cluster-pod-gone-held`.
+A pod the hub put to sleep (`fleet.user_pod_sleep`, «Asleep when nobody works
+there» above) is off the list on purpose and is never counted here.
 
 Beside that list it names every user pod the scheduler left unplaced
 (`unschedulable`: phase Pending, `PodScheduled` False with reason Unschedulable —

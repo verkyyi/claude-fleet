@@ -678,6 +678,29 @@ def fetch_home(hub, token, last, timeout=10):
     return fetch_signed(hub, HOME_PATH, HOME_NAMESPACE, token, "the machine pick", {"last": last or ""}, timeout)
 
 
+def fetch_home_awake(hub, token, last, timeout=10):
+    """fetch_home, waiting while the person's pod wakes (claude-fleet#5794): the
+    hub answers 503 code `waking` with its words (「正在唤醒你的机器（约 30
+    秒）」, or that the cluster is full and the operator told); they are said
+    once each and the pick asked again every FLEET_CONNECT_WAKE_POLL seconds
+    (3), at most FLEET_CONNECT_WAKE_SECS (180) — then the last refusal stands."""
+    end = time.time() + float(os.environ.get("FLEET_CONNECT_WAKE_SECS") or 180)
+    poll = float(os.environ.get("FLEET_CONNECT_WAKE_POLL") or 3)
+    said = set()
+    while True:
+        try:
+            return fetch_home(hub, token, last, timeout)
+        except Refused as e:
+            if e.code != "waking" or time.time() >= end:
+                raise
+            word = e.body.get("error") or "正在唤醒你的机器"
+            if word not in said:
+                said.add(word)
+                clog("home", last or "", "-", "", "waking", word)
+                sys.stderr.write("fleet · %s\n" % word)
+            time.sleep(poll)
+
+
 def ssh_config_snippet_path():
     return os.path.join(os.path.expanduser("~"), ".ssh", "fleet-ssh-config")
 
@@ -1976,7 +1999,7 @@ def enter(want, hub, token, verbose, retest, print_only, ssh_args, ssh_opts=(), 
     cache = load_cache()
     for attempt in (1, 2):
         try:
-            home = fetch_home(hub, token, cache.get("last"))
+            home = fetch_home_awake(hub, token, cache.get("last"))
             break
         except Refused as e:
             clog("home", cache.get("last") or "", "-", "", e.code or ("http %d" % e.status if e.status else "refused"), str(e))
@@ -1992,6 +2015,9 @@ def enter(want, hub, token, verbose, retest, print_only, ssh_args, ssh_opts=(), 
                                                 ensure_ascii=False) + "\n")
                     sys.exit(1)
                 sys.stderr.write("fleet · %s，稍后再运行 fleet\n" % (e.body.get("error") or "正在为你开机器，约 1 分钟"))
+                sys.exit(1)
+            if e.code == "waking":
+                sys.stderr.write("fleet · %s，稍后再运行 fleet\n" % (e.body.get("error") or "你的机器还在唤醒"))
                 sys.exit(1)
             if e.code == "no_machine_online":
                 sys.stderr.write("fleet · %s\n" % (e.body.get("error") or "你的机器都不在线"))

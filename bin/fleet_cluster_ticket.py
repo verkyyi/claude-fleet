@@ -22,6 +22,9 @@ The payload is exactly {op, cluster, nonce, exp} plus the op's own fields:
   roll-user-pod     pod                that pod's Deployment onto the template's
                                        user_pod.image (#4174): the image moves,
                                        nothing else — the ticket names no image
+  sleep-user-pod    pod                that pod's Deployment to 0 replicas (#5794):
+                                       its disk, Service and join Secret stay
+  wake-user-pod     pod                that pod's Deployment back to 1 replica
   create-job        pod, repo, ref,    a throwaway Job for that pod's session:
                     kind, cmd          kind build|test|browser|load|untrusted,
                                        cmd one line run by sh -c (#3552)
@@ -60,6 +63,8 @@ OPS = {
     "destroy-user-pod": ("pod",),
     "set-limits": ("pod", "limits"),
     "roll-user-pod": ("pod",),
+    "sleep-user-pod": ("pod",),
+    "wake-user-pod": ("pod",),
     "create-job": ("pod", "repo", "ref", "kind", "cmd"),
     "bind-user-pod": ("pod", "principal"),
     "create-svc-run": ("run", "attempt", "svc", "deadline", "token"),
