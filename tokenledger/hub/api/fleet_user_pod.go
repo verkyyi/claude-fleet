@@ -38,8 +38,8 @@ var (
 )
 
 const (
-	userPodCPUFloorMilli = 250  // render.py USER_POD_REQUESTS cpu
-	userPodMemFloorMi    = 1536 // …and memory
+	userPodCPUFloorMilli = 50  // render.py USER_POD_REQUESTS cpu (claude-fleet#5793)
+	userPodMemFloorMi    = 512 // …and memory
 	userPodDiskFloorMi   = 1024
 )
 
@@ -89,9 +89,9 @@ func ParseUserPodLimits(text string) (UserPodLimits, error) {
 	}
 	switch {
 	case userPodMilli(l.CPU) < userPodCPUFloorMilli:
-		return l, fmt.Errorf("cpu=%s is under what an idle pod is promised (250m)", l.CPU)
+		return l, fmt.Errorf("cpu=%s is under what an idle pod is promised (50m)", l.CPU)
 	case userPodMebi(l.Memory) < userPodMemFloorMi:
-		return l, fmt.Errorf("memory=%s is under what an idle pod is promised (1536Mi)", l.Memory)
+		return l, fmt.Errorf("memory=%s is under what an idle pod is promised (512Mi)", l.Memory)
 	case userPodMebi(l.Disk) < userPodDiskFloorMi:
 		return l, fmt.Errorf("disk=%s: at least 1Gi", l.Disk)
 	}

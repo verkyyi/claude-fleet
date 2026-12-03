@@ -20,6 +20,11 @@
 #                            tokenledger/agent/node_cluster_reading.go (issue #3734)
 #   cluster-pod-gone-held    tokenledger/hub/api/fleet_cluster_pod_gone.go +
 #                            tokenledger/agent/node_cluster_reading.go (issue #4887)
+#   cluster-full-silent      tokenledger/agent/node_cluster_reading.go (userPodsUnschedulable) +
+#                            tokenledger/hub/api/fleet_cluster_full.go + fleet_spare_pods.go +
+#                            fleet_user_pod_roll.go + bin/fleet-provisioner.py (requests_drift) +
+#                            extras/managed-node/render.py (USER_POD_REQUESTS) +
+#                            deploy/aws/k3s-box/user-pod-requests.sh (issue #5793)
 #   job-sees-keys            extras/managed-node/render.py (job_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet-job-runner.sh + deploy/k8s/fleet-workers/networkpolicy.yaml +
 #                            tokenledger/hub/api/fleet_jobs.go
@@ -885,6 +890,87 @@ drill_cluster_pod_gone_held() {
   go_half '^TestClusterPodGone' ./hub/api; case $? in 0) gohalf="入口一半：go test 缩到 0 过 30 分钟 → 退役（system、通知操作者）；宽限内恢复、别的集群的、还有心跳的、不是 pod 的机器 → 不动" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="fleet-ops 每拍报本集群现存的全部用户 pod（任何阶段），入口按它判 pod 消失；${gohalf}"
+}
+
+# cluster-full-silent (#5793): the AWS box's one node had 96% of its CPU
+# requested at 22% use and 17 people's pods sat Pending for hours — «0/1 nodes
+# are available: 1 Insufficient cpu» — while nobody was told: a pod that never
+# starts never joins, its person read «一两分钟», a Recreate roll could hand its
+# slot to a waiting pod. Now: the idle promise is the measured one (50m / 512Mi,
+# sshd 10m / 32Mi) and roll-user-pod carries it to a pod made under an older one;
+# fleet-ops lists the unschedulable pods; the hub raises cluster_full past 5
+# minutes, holds spares and rolls on that cluster and tells the waiting person;
+# the plan script prints the order that moves every pod without one losing its
+# place. Here: the render, the provisioner's roll against a stand-in, the plan
+# script on a stand-in kubectl, and the Go halves (TestClusterFull*,
+# TestUserPodsUnschedulable) — run with a Go toolchain, else by the Go gate.
+drill_cluster_full_silent() {
+  CAP=120
+  local t0 out gohalf t d="$WORK/cluster-full"
+  mkdir -p "$d/bin"; t0=$(now)
+  out=$(python3 - "$BIN" "$ROOT" <<'PY'
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("p", sys.argv[1] + "/fleet-provisioner.py")
+p = importlib.util.module_from_spec(spec); spec.loader.exec_module(p)
+r = p.render()
+bad = []
+if r.USER_POD_REQUESTS != {"cpu": "50m", "memory": "512Mi"} or r.POD_SSHD_REQUESTS != {"cpu": "10m", "memory": "32Mi"}:
+    bad.append("the idle promise is not the measured 50m/512Mi + sshd 10m/32Mi: %r %r" % (r.USER_POD_REQUESTS, r.POD_SSHD_REQUESTS))
+old = [o for o in r.user_pod_resources("x@sha256:" + "a" * 64, "https://hub.example.com", "csi", "u-full001", login="full", uid=10002,
+       cred_central="http://fleet-credproxy.fleet-workers.svc.cluster.local", requests={"cpu": "250m", "memory": "1Gi"}) if o["kind"] == "Deployment"][0]
+drift = p.requests_drift(old, r, {})
+if set(drift) != {"fleet"} or drift["fleet"] != {"cpu": "50m", "memory": "512Mi"}:
+    bad.append("a pod made at 250m/1Gi does not drift to the template's: %r" % drift)
+if p.requests_drift(old, r, {"requests": {"cpu": "250m", "memory": "1Gi"}}):
+    bad.append("a pod already asking the template's still drifts")
+print("; ".join(bad))
+PY
+) || { WHY="the render / provisioner check crashed: $out"; return 1; }
+  [ -z "$out" ] || { WHY="$out"; return 1; }
+  # the plan script, read-only, on a stand-in kubectl: one node full, pods waiting
+  python3 - "$d" <<'PY'
+import json, sys
+d = sys.argv[1]
+def up(n, ph):
+    p = {"metadata": {"name": n + "-x", "namespace": "fleet-workers", "labels": {"fleet/role": "user", "fleet/pod": n}},
+         "spec": {"containers": [{"name": "fleet", "resources": {"requests": {"cpu": "250m", "memory": "1Gi"}}},
+                                 {"name": "sshd", "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}}}]},
+         "status": {"phase": ph}}
+    if ph == "Running":
+        p["spec"]["nodeName"] = "n1"
+    return p
+items = [up("u-run%03d" % i, "Running") for i in range(10)] + [up("u-wait%02d" % i, "Pending") for i in range(3)]
+json.dump({"items": items}, open(d + "/pods.json", "w"))
+json.dump({"items": [{"metadata": {"name": "n1"}, "spec": {}, "status": {"allocatable": {"cpu": "4", "memory": "16Gi"},
+           "conditions": [{"type": "Ready", "status": "True"}]}}]}, open(d + "/nodes.json", "w"))
+json.dump({"serverVersion": {"major": "1", "minor": "34"}}, open(d + "/version.json", "w"))
+PY
+  cat > "$d/bin/kubectl" <<SH
+#!/bin/sh
+case "\$*" in
+  "version -o json") cat "$d/version.json" ;;
+  "get nodes -o json") cat "$d/nodes.json" ;;
+  "get pods -A -o json") cat "$d/pods.json" ;;
+  top*) : ;;
+  *) echo "WRITE \$*" >> "$d/writes"; exit 1 ;;
+esac
+SH
+  chmod +x "$d/bin/kubectl"
+  out=$(PATH="$d/bin:$PATH" bash "$ROOT/deploy/aws/k3s-box/user-pod-requests.sh" plan 2>&1)     || { WHY="user-pod-requests.sh plan failed: $out"; return 1; }
+  [ ! -s "$d/writes" ] || { WHY="the plan script wrote to the cluster: $(cat "$d/writes")"; return 1; }
+  printf '%s
+' "$out" | awk '/^# 2\./{s=2} /^# 3\./{s=3} s==2&&/patch deploy u-wait/{w++} s==3&&/patch pod u-run.*--subresource resize/{r++} s==2&&/u-run/{bad=1} s==3&&/u-wait/{bad=1} END{exit !(w==3&&r==10&&!bad)}'     || { WHY="the plan's order is not «waiting Deployments, then running pods in place»: $out"; return 1; }
+  grep -q 'cluster_full' "$ROOT/deploy/aws/k3s-box/README.md" && grep -q '## A second node' "$ROOT/deploy/aws/k3s-box/README.md"     || { WHY="deploy/aws/k3s-box/README.md lacks «A full node» / «A second node»"; return 1; }
+  grep -q 'userPodsUnschedulable(raw)' "$ROOT/tokenledger/agent/node_cluster_reading.go"     || { WHY="fleet-ops no longer lists the unschedulable user pods"; return 1; }
+  grep -q 's.clusterPodsQueued(cluster, cr.Unschedulable, now)' "$ROOT/tokenledger/hub/api/fleet_cluster_reading.go"     || { WHY="the hub no longer acts on the unschedulable list"; return 1; }
+  grep -q 's.clusterFull(cluster)' "$ROOT/tokenledger/hub/api/fleet_user_pod_roll.go" && grep -q 's.clusterFull(cluster)' "$ROOT/tokenledger/hub/api/fleet_spare_pods.go"     || { WHY="a full cluster no longer holds rolls and spares"; return 1; }
+  for t in TestClusterFullRaisesAndClears TestClusterFullOffAddsNothing; do
+    grep -q "^func $t(" "$ROOT/tokenledger/hub/api/fleet_cluster_full_test.go" 2>/dev/null       || { WHY="the hub half's test $t is gone"; return 1; }
+  done
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestClusterFull* / TestUserPodsUnschedulable"
+  go_half '^(TestClusterFull|TestUserPodsUnschedulable)' ./hub/api ./agent; case $? in 0) gohalf="入口一半：go test 排不上的 pod 过 5 分钟开 cluster_full（点名 pod、推给管理员）、本人看到排队、清空即关；旧 fleet-ops 什么都不开" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="空闲承诺按实测（50m/512Mi + sshd 10m/32Mi），滚动把旧承诺的 pod 带到模板；计划脚本只读、先排队的 Deployment 再原地缩运行的；${gohalf}"
 }
 
 # mirror-private-unlisted (#4002): an internal repo's in-cluster mirror speaks

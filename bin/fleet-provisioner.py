@@ -25,8 +25,11 @@ done. The ops are typed, never a manifest:
   set-limits       pod limits      that pod's Deployment, nobody else's
   roll-user-pod    pod             that pod's Deployment onto the template's
                                    user_pod.image: its four containers' image,
-                                   by digest, nothing else (#4174) — Recreate;
-                                   already on it = nothing sent. A pod laid out
+                                   by digest (#4174), and the fleet / sshd
+                                   containers' requests onto the template's
+                                   idle promise when they differ (#5793) —
+                                   nothing else; Recreate; already on both =
+                                   nothing sent. A pod laid out
                                    for another runtime owner than the template's
                                    user_pod.runtime_owner (image | sidecar) is
                                    rendered again for its own login, number,
@@ -390,9 +393,31 @@ def relayout(api, ns, pod, dep, up, r):
         pod, 'updater sidecar' if owner == 'sidecar' else 'image', str(up.get('image', '')).rsplit('@', 1)[-1][:19])]
 
 
+def requests_drift(dep, r, up):
+    """{container: requests} a person pod's fleet / sshd containers must move
+    to so they ask what the template promises idle (#5793): user_pod.requests
+    (else render.py's) for fleet, render.py's POD_SSHD_REQUESTS for sshd. A
+    container already asking that is not named; ephemeral-storage and every
+    limit are never touched. A render without POD_SSHD_REQUESTS (an older
+    image's) checks fleet alone."""
+    want = {'fleet': r.user_pod_requests((up or {}).get('requests'))}
+    if hasattr(r, 'POD_SSHD_REQUESTS'):
+        want['sshd'] = dict(r.POD_SSHD_REQUESTS)
+    out = {}
+    for c in ((dep.get('spec') or {}).get('template') or {}).get('spec', {}).get('containers') or []:
+        w = want.get(c.get('name'))
+        if not w:
+            continue
+        have = ((c.get('resources') or {}).get('requests') or {})
+        if any(have.get(k) != v for k, v in w.items()):
+            out[c['name']] = w
+    return out
+
+
 def roll(api, ns, pod, image, r, up=None):
     """roll-user-pod (#4174): the pod's Deployment onto image, its four
-    containers by name and nothing else; one already on it is left alone.
+    containers by name, and its fleet / sshd requests onto the template's
+    (requests_drift, #5793) — nothing else; one already on both is left alone.
     A pod laid out for another runtime owner than the template's
     (user_pod.runtime_owner) is laid out again instead (relayout)."""
     dep = user_pod_of(api, ns, 'Deployment', pod)
@@ -417,12 +442,23 @@ def roll(api, ns, pod, image, r, up=None):
         patch = r.user_pod_image_patch(image, sidecar=True) if sidecar else r.user_pod_image_patch(image)
     except ValueError as e:
         raise Refused('the template\'s user_pod.image: %s' % e)
-    if all(v == image for v in have.values()):
+    try:
+        drift = requests_drift(dep, r, up)
+    except ValueError as e:
+        raise Refused('the template\'s user_pod.requests: %s' % e)
+    same_image = all(v == image for v in have.values())
+    if same_image and not drift:
         return ['Deployment %s already on %s' % (pod, image.rsplit('@', 1)[-1][:19])]
     new = json.loads(json.dumps(dep))
     for k, names in r.USER_POD_IMAGE_CONTAINERS:
         for c in new['spec']['template']['spec'].get(k) or []:
             c['image'] = image
+    for c in patch['spec']['template']['spec']['containers']:
+        if c['name'] in drift:
+            c['resources'] = {'requests': dict(drift[c['name']])}
+    for c in new['spec']['template']['spec'].get('containers') or []:
+        if c.get('name') in drift:
+            c.setdefault('resources', {}).setdefault('requests', {}).update(drift[c['name']])
     why = off_template(new, ns)
     if why:
         raise Refused('off the template: ' + why)
@@ -430,7 +466,10 @@ def roll(api, ns, pod, image, r, up=None):
                        'application/strategic-merge-patch+json')
     _ok(st, out, 'patch Deployment %s' % pod)
     olds = sorted(set(v.rsplit('@', 1)[-1][:19] for v in have.values()))
-    return ['Deployment %s rolled %s -> %s' % (pod, ','.join(olds), image.rsplit('@', 1)[-1][:19])]
+    asks = ''.join(' (%s requests -> cpu %s memory %s)' % (n, w['cpu'], w['memory']) for n, w in sorted(drift.items()))
+    if same_image:
+        return ['Deployment %s requests moved%s' % (pod, asks)]
+    return ['Deployment %s rolled %s -> %s%s' % (pod, ','.join(olds), image.rsplit('@', 1)[-1][:19], asks)]
 
 
 def pod_login_of(dep):

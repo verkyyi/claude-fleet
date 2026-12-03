@@ -8,6 +8,8 @@
 #   bootstrap.sh            everything
 #   bootstrap.sh apply      the overlay + template only (k3s and cert-manager already up)
 #   bootstrap.sh host       the host hardening only (networkd · needrestart — task N9GH)
+#   bootstrap.sh template   the provisioner's template only (USER_POD_REQUESTS … —
+#                           reaches NEW pods; a running one: user-pod-requests.sh)
 #   bootstrap.sh render     print the render it would apply, change nothing
 #
 # Settings come from the environment, else $FLEET_CORE_CONF
@@ -48,7 +50,8 @@
 #   K3S_CHANNEL          stable          INSTALL_K3S_VERSION pins one instead
 #   CERT_MANAGER_VERSION v1.16.3
 #   CLUSTER_NAME         aws-k3s (the name fleet-ops and the hub's fleet.clusters say)
-#   USER_POD_REQUESTS    cpu=500m,memory=3Gi        USER_POD_LIMITS  disk=20Gi
+#   USER_POD_REQUESTS    cpu=50m,memory=512Mi       USER_POD_LIMITS  disk=20Gi
+#                        (measured idle use, claude-fleet#5793 — README «Cost»)
 #   USER_POD_RUNTIME     image (default: a pod's runtime is its image's, moved by a pod
 #                        roll) | sidecar (its updater sidecar moves it in place; the next
 #                        roll-user-pod lays each existing pod out again — MANAGED-LINUX.md
@@ -79,7 +82,7 @@ LETSENCRYPT_SERVER=${LETSENCRYPT_SERVER:-prod}
 K3S_CHANNEL=${K3S_CHANNEL:-stable}
 CERT_MANAGER_VERSION=${CERT_MANAGER_VERSION:-v1.16.3}
 CLUSTER_NAME=${CLUSTER_NAME:-aws-k3s}
-USER_POD_REQUESTS=${USER_POD_REQUESTS:-cpu=500m,memory=3Gi}
+USER_POD_REQUESTS=${USER_POD_REQUESTS:-cpu=50m,memory=512Mi}
 USER_POD_LIMITS=${USER_POD_LIMITS:-disk=20Gi}
 USER_POD_RUNTIME=${USER_POD_RUNTIME:-image}
 SECRETS_DIR=${SECRETS_DIR:-/etc/fleet-core/secrets}
@@ -646,6 +649,7 @@ main() {
     render) need_settings; render ;;
     apply) need_settings; ensure_secrets; apply_overlay; apply_template ;;
     host) harden_host ;;
+    template) need_settings; apply_template ;;
     all)
       need_settings
       harden_host
@@ -658,7 +662,7 @@ main() {
       apply_template
       say "done: https://$HUB_HOST (the certificate may take a minute: k -n fleet-hub get certificate)"
       ;;
-    *) die "usage: bootstrap.sh [all|apply|host|render]" ;;
+    *) die "usage: bootstrap.sh [all|apply|host|template|render]" ;;
   esac
 }
 main "$@"

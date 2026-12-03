@@ -193,6 +193,9 @@ type Server struct {
 	// podGone is when each cluster pod was last seen standing
 	// (fleet_cluster_pod_gone.go, claude-fleet#4887).
 	podGone podGoneBook
+	// clusterQueue is each cluster's last list of pods waiting for room
+	// (fleet_cluster_full.go, claude-fleet#5793).
+	clusterQueue clusterQueueBook
 	// releaseRoster is the roster a train snapshots its machines from; nil =
 	// Nodes (a test's seam).
 	releaseRoster func(now time.Time) (NodesSnapshot, error)

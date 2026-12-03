@@ -206,7 +206,7 @@ func (s *Server) handleChatWorker(w http.ResponseWriter, r *http.Request, name s
 			s.chatRefuse(w, person, name+" "+where, http.StatusServiceUnavailable, "home_reconnecting", "正在重连这台机器，稍候")
 			return
 		}
-		s.chatRefuse(w, person, name+" "+where, http.StatusServiceUnavailable, "home_down", "这台机器现在连不上")
+		s.chatRefuse(w, person, name+" "+where, http.StatusServiceUnavailable, "home_down", s.homeDownWhy(dest.Machine))
 		return
 	}
 	gateKey := person + "\x00worker"

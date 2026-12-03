@@ -65,6 +65,17 @@ people at once:
   (`USER_POD_REQUESTS=cpu=250m,memory=1Gi` fits **8** on the m7g.xlarge — CPU is
   what runs out: 2.66 vCPU left ÷ 300m; memory would hold 12; the ceiling
   stays 2 vCPU / 6 GiB, so idle people cost little and busy ones share).
+- **Measured, and the promise since** (claude-fleet#5793, 2026-12-03 on the
+  m7i.xlarge: 96% of its CPU requested, 22% used, 17 pods Pending for hours).
+  A person's `fleet` container sat at 20–70m and 150–450 MiB, so the default
+  is now `USER_POD_REQUESTS=cpu=50m,memory=512Mi` and the sshd's 10m / 32Mi
+  (render.py): a pod asks 60m / 544Mi. With the core's ~0.9 vCPU / ~1.5 GiB and
+  0.7 vCPU / 1 GiB kept free, **one m7i.xlarge holds ~24 pods** — memory runs
+  out first (CPU would hold ~40); real use at that count is ~2 vCPU and ~8 GiB.
+  Past 24 standing pods (spares count) a second node is needed:
+  [k3s-box/README.md «A second node»](k3s-box/README.md#a-second-node). A pod
+  that cannot be placed raises `cluster_full` (below), never a silent wait.
+  `k3s-box/user-pod-requests.sh fit` prints the fit from the live cluster.
 - **Who goes first.** `overlays/aws-k3s/priorityclasses.yaml`: the hub
   (`fleet-hub`) above the control services (`fleet-control`: the credential
   proxy, the provisioner, fleet-ops, the door) above people's pods (none, 0).

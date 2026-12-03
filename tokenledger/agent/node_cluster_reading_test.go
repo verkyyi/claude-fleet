@@ -178,3 +178,32 @@ func TestClusterReadingWritesTheLoginsFile(t *testing.T) {
 		t.Fatalf("a malformed reading was written: %q", b2)
 	}
 }
+
+// A pod the scheduler cannot place is listed with what ran out
+// (claude-fleet#5793); a pod placed but still starting is not.
+func TestUserPodsUnschedulable(t *testing.T) {
+	raw := []byte(`{"items":[
+	 {"metadata":{"labels":{"fleet/role":"user","fleet/pod":"u-full1"},"creationTimestamp":"2026-12-03T00:37:00Z"},
+	  "status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable",
+	   "message":"0/1 nodes are available: 1 Insufficient cpu. preemption: 0/1 nodes are available"}]}},
+	 {"metadata":{"labels":{"fleet/role":"user","fleet/pod":"u-both1"},"creationTimestamp":"2026-12-03T05:00:00Z"},
+	  "status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable",
+	   "message":"0/1 nodes are available: 1 Insufficient cpu, 1 Insufficient memory."}]}},
+	 {"metadata":{"labels":{"fleet/role":"user","fleet/pod":"u-pull1"},"creationTimestamp":"2026-12-03T05:30:00Z"},
+	  "status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"True"}]}},
+	 {"metadata":{"labels":{"fleet/role":"user","fleet/pod":"u-run01"},"creationTimestamp":"2026-12-03T01:00:00Z"},
+	  "status":{"phase":"Running","conditions":[{"type":"PodScheduled","status":"True"}]}},
+	 {"metadata":{"labels":{"fleet/role":"job","fleet/pod":"u-job01"},"creationTimestamp":"2026-12-03T01:00:00Z"},
+	  "status":{"phase":"Pending","conditions":[{"type":"PodScheduled","status":"False","reason":"Unschedulable","message":"x"}]}}
+	]}`)
+	got, err := userPodsUnschedulable(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].Pod != "u-both1" || got[0].Why != "cpu,memory" || got[1].Pod != "u-full1" || got[1].Why != "cpu" {
+		t.Fatalf("queued = %+v; want u-both1 (cpu,memory) and u-full1 (cpu)", got)
+	}
+	if want := time.Date(2026, 12, 3, 0, 37, 0, 0, time.UTC).Unix(); got[1].Since != want || !got[1].Valid() {
+		t.Fatalf("u-full1 since %d valid %v; want %d", got[1].Since, got[1].Valid(), want)
+	}
+}

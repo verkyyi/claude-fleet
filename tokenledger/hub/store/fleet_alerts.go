@@ -103,6 +103,12 @@ const (
 	// "box"; each cleared once use is 2 points under its line.
 	AlertBoxDiskHigh = "box_disk_high"
 	AlertBoxDiskFull = "box_disk_full"
+	// AlertClusterFull: a cluster's scheduler has left a person's pod
+	// unplaced (Pending, Unschedulable) for longer than the hub's grace
+	// (claude-fleet#5793) — its nodes' requests are full. Subject the
+	// cluster's name; the detail lists the waiting pods and stays current
+	// while open (UpdateFleetAlertDetail); cleared once none waits that long.
+	AlertClusterFull = "cluster_full"
 )
 
 // How a raised row was handed to the hub's notifier (claude-fleet QSSW): ""
@@ -177,6 +183,21 @@ func (s *Store) RaiseFleetAlert(kind, subject, detail string, at time.Time) (rai
 func (s *Store) ClearFleetAlert(kind, subject string, at time.Time) (cleared bool, err error) {
 	res, err := s.write.Exec(`UPDATE fleet_alerts SET cleared_at = ? WHERE kind = ? AND subject = ? AND cleared_at IS NULL`,
 		at.UTC().Format(rfc), kind, subject)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// UpdateFleetAlertDetail rewrites the open (kind, subject) row's detail;
+// updated false when none is open. The row is not raised again (nor pushed).
+func (s *Store) UpdateFleetAlertDetail(kind, subject, detail string) (updated bool, err error) {
+	if detail == "" {
+		detail = "{}"
+	}
+	res, err := s.write.Exec(`UPDATE fleet_alerts SET detail = ? WHERE kind = ? AND subject = ? AND cleared_at IS NULL`,
+		detail, kind, subject)
 	if err != nil {
 		return false, err
 	}

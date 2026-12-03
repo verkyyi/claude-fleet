@@ -90,6 +90,7 @@ var alertWords = map[string]string{
 	store.AlertPoolRelogin:         "订阅需重新登录 / a subscription needs a new login",
 	store.AlertBoxDiskHigh:         "盒子根盘偏满 / box disk filling",
 	store.AlertBoxDiskFull:         "盒子根盘将满、快驱逐 / box disk near eviction",
+	store.AlertClusterFull:         "集群满了，有人的 pod 排不上 / cluster full, pods unschedulable",
 }
 
 // queueLongDetail is queue_long's detail.
@@ -213,6 +214,8 @@ func alertMessage(a store.FleetAlert) string {
 		}
 	case store.AlertBoxDiskHigh, store.AlertBoxDiskFull:
 		line = boxDiskLine(a)
+	case store.AlertClusterFull:
+		line = clusterFullLine(a)
 	case store.AlertFleetUnderived, store.AlertPoolRelogin:
 		line = alertLine(a)
 	case store.AlertNodeLost:

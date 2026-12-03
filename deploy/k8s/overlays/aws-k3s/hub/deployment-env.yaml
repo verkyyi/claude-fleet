@@ -24,8 +24,9 @@ spec:
           # OOM-killed at 1Gi — both at once, the hub 0/2 ready. The box has 16 GB.
           #
           # Requests, not the base's 100m / 848Mi (2026-11-29, measured here):
-          # cpu 300m — what a person's pod requests on this box (250m + its
-          # sshd's 50m), and CPU under contention is shared by request: at 100m
+          # cpu 300m — what a person's pod requested on this box then (250m + its
+          # sshd's 50m; 60m since claude-fleet#5793 — the hub keeps its 300m:
+          # it serves everyone), and CPU under contention is shared by request: at 100m
           # a replica got a third of one pod's share, now the same. Not more: the
           # node is 11% busy, the PriorityClass is what keeps the hub from being
           # evicted, and a larger request only makes a release's surge pod more

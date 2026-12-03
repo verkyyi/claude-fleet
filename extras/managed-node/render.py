@@ -531,8 +531,19 @@ def resources(image, hub, storage_class, namespace='fleet-workers', size='100Gi'
 # hub's machine name for it: u-<nonce> — a generic name, never the person's.
 USER_POD_RE = r'u-[a-z0-9]{4,20}'
 # what an idle pod is promised; the ceiling is the person's (the hub's setting
-# fleet.user_pod_limits.<principal>, the same cpu=…,memory=…,disk=… text)
-USER_POD_REQUESTS = {'cpu': '250m', 'memory': '1536Mi'}
+# fleet.user_pod_limits.<principal>, the same cpu=…,memory=…,disk=… text).
+# Sized from measured use (claude-fleet#5793, the AWS box 2026-12-03): a pod's
+# fleet container sat at 20–70m and 150–450 MiB while 250m / 1 GiB was asked —
+# the node was 96% requested at 22% busy and 17 people's pods could not start.
+# The request is what the scheduler counts, the limit what a busy pod may use:
+# 50m keeps a fair CPU share under contention, 512Mi is above every idle
+# reading (a pod over its request is the kubelet's first pick only under node
+# memory pressure). Changing it reaches a running pod at its next roll
+# (roll-user-pod carries the template's requests) or by an in-place resize
+# (deploy/aws/k3s-box/user-pod-requests.sh).
+USER_POD_REQUESTS = {'cpu': '50m', 'memory': '512Mi'}
+# the sshd container's: one daemon and a child per login step (~5 MiB each)
+POD_SSHD_REQUESTS = {'cpu': '10m', 'memory': '32Mi'}
 USER_POD_LIMITS = {'cpu': '2', 'memory': '6Gi', 'disk': '50Gi'}
 # The node's own disk (claude-fleet#4729). A container that asks for no
 # ephemeral-storage is the kubelet's FIRST pick when the shared node runs short —
@@ -878,7 +889,7 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
     sshd = {
         'name': 'sshd', 'image': image,
         'command': ['/bin/sh', '-ec', POD_SSHD_KEY_SCRIPT + 'exec /usr/sbin/sshd -D -e -f /etc/ssh/sshd_config'],
-        'resources': _ephemeral({'requests': {'cpu': '50m', 'memory': '64Mi'}, 'limits': {'cpu': '1', 'memory': '1Gi'}},
+        'resources': _ephemeral({'requests': dict(POD_SSHD_REQUESTS), 'limits': {'cpu': '1', 'memory': '1Gi'}},
                                 USER_POD_EPHEMERAL['sshd']),
         'securityContext': {'runAsUser': 0, 'allowPrivilegeEscalation': False,
                             'capabilities': {'drop': ['ALL'], 'add': list(POD_SSHD_CAPS)}, 'seccompProfile': rt()},

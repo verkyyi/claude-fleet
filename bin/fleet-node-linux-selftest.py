@@ -711,11 +711,11 @@ class LinuxNode(unittest.TestCase):
         self.assertEqual(env['FLEET_NODE_LOGIN'], 'none')
         self.assertEqual((env['FLEET_POD_LOGIN'], env['FLEET_POD_UID'], env['FLEET_NODE_UPDATE_OWNER']),
                          ('fleetu7', '10002', 'image'))
-        self.assertEqual(c['resources'], {'requests': {'cpu': '250m', 'memory': '1536Mi', 'ephemeral-storage': '1Gi'},
+        self.assertEqual(c['resources'], {'requests': {'cpu': '50m', 'memory': '512Mi', 'ephemeral-storage': '1Gi'},
                                           'limits': {'cpu': '2', 'memory': '6Gi', 'ephemeral-storage': '8Gi'}})
         # #4729: the node's own disk is asked for and capped — a request of 0 is the
         # kubelet's first eviction pick; /tmp is bounded, the pod's sum covers it
-        self.assertEqual(sshd['resources']['requests']['ephemeral-storage'], '64Mi')
+        self.assertEqual(sshd['resources']['requests'], {'cpu': '10m', 'memory': '32Mi', 'ephemeral-storage': '64Mi'})
         vols = {v['name']: v for v in pod['volumes']}
         self.assertEqual(vols['tmp'], {'name': 'tmp', 'emptyDir': {'sizeLimit': '6Gi'}})
         for v in vols.values():
@@ -772,7 +772,7 @@ class LinuxNode(unittest.TestCase):
                                                      '--limits', 'cpu=4,memory=8Gi']))
         self.assertEqual(patch_['spec']['template']['spec']['containers'],
                          [{'name': 'fleet', 'resources': moved[2]['spec']['template']['spec']['containers'][0]['resources']}])
-        for bad in (['--limits', 'memory=1Gi'], ['--limits', 'cpu=100m'], ['--limits', 'gpu=1']):
+        for bad in (['--limits', 'memory=256Mi'], ['--limits', 'cpu=20m'], ['--limits', 'gpu=1']):
             self.assertNotEqual(subprocess.run(base + bad, capture_output=True).returncode, 0, bad)
         bad_name = [x if x != 'u-drill1' else 'alice' for x in base]
         self.assertNotEqual(subprocess.run(bad_name, capture_output=True).returncode, 0)
@@ -812,7 +812,7 @@ class LinuxNode(unittest.TestCase):
 
         res, disk = made(base)
         self.assertEqual((res['requests']['cpu'], res['requests']['memory'], res['limits']['memory'], disk),
-                         ('250m', '1536Mi', '6Gi', '50Gi'))
+                         ('50m', '512Mi', '6Gi', '50Gi'))
         sized = dict(base, requests={'cpu': '500m', 'memory': '3Gi'}, limits='disk=20Gi')
         res, disk = made(sized)
         self.assertEqual((res['requests']['cpu'], res['requests']['memory'], res['limits']['cpu'], disk),
@@ -830,6 +830,51 @@ class LinuxNode(unittest.TestCase):
         patch_ = [b for m, _, b in api.sent if m == 'PATCH'][0]
         res = patch_['spec']['template']['spec']['containers'][0]['resources']
         self.assertEqual((res['requests']['cpu'], res['requests']['memory'], res['limits']['cpu']), ('500m', '3Gi', '3'))
+
+    def test_user_pod_roll_carries_the_template_requests(self):
+        """#5793: a pod made under an older idle promise moves to the template's
+        at its roll — fleet and sshd requests only, its ceiling and disk ask
+        untouched — even with no new image; on both = nothing sent."""
+        prov = module('fleet-provisioner')
+        r = prov.render()
+        old = [o for o in r.user_pod_resources(IMG, 'https://hub.example', 'local-path', 'u-drill1', login='fleetu7',
+                                               uid=10002, cred_central=CENTRAL,
+                                               requests={'cpu': '250m', 'memory': '1Gi'},
+                                               limits=r.user_pod_limits('cpu=4', {'cpu': '250m', 'memory': '1Gi'}))
+               if o['kind'] == 'Deployment'][0]
+        for c in old['spec']['template']['spec']['containers']:
+            if c['name'] == 'sshd':
+                c['resources']['requests'].update(cpu='50m', memory='64Mi')
+
+        class API:
+            def __init__(self, dep):
+                self.dep, self.sent = dep, []
+
+            def call(self, method, path, body=None, ctype=None):
+                self.sent.append((method, path, body))
+                return (200, self.dep) if method == 'GET' else (200, {})
+
+        def roll(dep, up):
+            api = API(dep)
+            out = prov.act({'op': 'roll-user-pod', 'pod': 'u-drill1'}, {'namespace': 'fleet-workers', 'user_pod': up}, api)
+            return out, [b for m, _, b in api.sent if m == 'PATCH']
+
+        up = {'image': IMG, 'hub': 'https://hub.example', 'storage_class': 'local-path', 'cred_central': CENTRAL}
+        out, patches = roll(old, up)
+        self.assertEqual(len(patches), 1, out)
+        cs = {c['name']: c for c in patches[0]['spec']['template']['spec']['containers']}
+        self.assertEqual(cs['fleet']['resources'], {'requests': {'cpu': '50m', 'memory': '512Mi'}})
+        self.assertEqual(cs['sshd']['resources'], {'requests': {'cpu': '10m', 'memory': '32Mi'}})
+        self.assertIn('requests moved', out[0])
+        # a template asking what the pod already asks: nothing sent
+        same = dict(up, requests={'cpu': '250m', 'memory': '1Gi'})
+        cur = json.loads(json.dumps(old))
+        for c in cur['spec']['template']['spec']['containers']:
+            if c['name'] == 'sshd':
+                c['resources']['requests'].update(cpu='10m', memory='32Mi')
+        out, patches = roll(cur, same)
+        self.assertEqual(patches, [], out)
+        self.assertIn('already on', out[0])
 
     def test_user_pod_placed_in_a_region(self):
         """Task J7BN P1: a cluster's mainland pool (ACK Shenzhen: label
