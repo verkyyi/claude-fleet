@@ -18,6 +18,11 @@ type ScheduleLimits struct {
 	DailySlots  int `json:"daily_slots"`
 	DailyStarts int `json:"daily_starts"`
 	Concurrent  int `json:"concurrent"`
+	// RunMinutes is the ceiling one run may reach while it keeps making progress
+	// (issue #5800): past the first hour a run goes on only while its transcript
+	// grew within IdleMinutes, and never past RunMinutes. Zero = the default.
+	RunMinutes  int `json:"run_minutes"`
+	IdleMinutes int `json:"idle_minutes"`
 }
 
 // MaxRunning is the runs the owner may have running at once: Concurrent, and
@@ -27,6 +32,31 @@ func (l ScheduleLimits) MaxRunning() int {
 		return 1
 	}
 	return l.Concurrent
+}
+
+// The run-length defaults (issue #5800): the first hour is every run's, as before;
+// past it a run that is still making progress may go on to four hours, and one
+// whose transcript has not grown for twenty minutes ends.
+const (
+	ScheduleBaseRunMinutes     = 60
+	ScheduleDefaultRunMinutes  = 240
+	ScheduleDefaultIdleMinutes = 20
+)
+
+// RunCeiling is the most minutes one of the owner's runs may take.
+func (l ScheduleLimits) RunCeiling() int {
+	if l.RunMinutes < 1 {
+		return ScheduleDefaultRunMinutes
+	}
+	return l.RunMinutes
+}
+
+// RunIdle is how many minutes without progress end a run past its first hour.
+func (l ScheduleLimits) RunIdle() int {
+	if l.IdleMinutes < 1 {
+		return ScheduleDefaultIdleMinutes
+	}
+	return l.IdleMinutes
 }
 
 // DefaultScheduleLimits is the documented policy every owner gets unless the hub's
@@ -42,6 +72,8 @@ const (
 	ScheduleCapDailySlots  = 480
 	ScheduleCapDailyStarts = 500
 	ScheduleCapConcurrent  = 8
+	ScheduleCapRunMinutes  = 720
+	ScheduleCapIdleMinutes = 120
 )
 
 // ScheduleOverrides maps an owner principal (gh:<id> · p:<uuid>) to its limits.
@@ -55,7 +87,7 @@ func (o ScheduleOverrides) For(owner string) ScheduleLimits {
 	return DefaultScheduleLimits
 }
 
-// ParseScheduleOverrides reads {"<owner>":{"tasks":N,"daily_slots":N,"daily_starts":N,"concurrent":N}}.
+// ParseScheduleOverrides reads {"<owner>":{"tasks":N,"daily_slots":N,"daily_starts":N,"concurrent":N,"run_minutes":N,"idle_minutes":N}}.
 // A field left out keeps its default. Empty input is no overrides. Any bad
 // entry (unknown field, a non-positive or over-cap number, an empty owner)
 // rejects the whole value, so a half-applied config never ships.
@@ -79,6 +111,8 @@ func ParseScheduleOverrides(raw string) (ScheduleOverrides, error) {
 			DailySlots  *int `json:"daily_slots"`
 			DailyStarts *int `json:"daily_starts"`
 			Concurrent  *int `json:"concurrent"`
+			RunMinutes  *int `json:"run_minutes"`
+			IdleMinutes *int `json:"idle_minutes"`
 		}
 		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.DisallowUnknownFields()
@@ -91,7 +125,8 @@ func ParseScheduleOverrides(raw string) (ScheduleOverrides, error) {
 			v    *int
 			cap  int
 			dst  *int
-		}{{"tasks", f.Tasks, ScheduleCapTasks, &l.Tasks}, {"daily_slots", f.DailySlots, ScheduleCapDailySlots, &l.DailySlots}, {"daily_starts", f.DailyStarts, ScheduleCapDailyStarts, &l.DailyStarts}, {"concurrent", f.Concurrent, ScheduleCapConcurrent, &l.Concurrent}} {
+		}{{"tasks", f.Tasks, ScheduleCapTasks, &l.Tasks}, {"daily_slots", f.DailySlots, ScheduleCapDailySlots, &l.DailySlots}, {"daily_starts", f.DailyStarts, ScheduleCapDailyStarts, &l.DailyStarts}, {"concurrent", f.Concurrent, ScheduleCapConcurrent, &l.Concurrent},
+			{"run_minutes", f.RunMinutes, ScheduleCapRunMinutes, &l.RunMinutes}, {"idle_minutes", f.IdleMinutes, ScheduleCapIdleMinutes, &l.IdleMinutes}} {
 			if x.v == nil {
 				continue
 			}
@@ -99,6 +134,9 @@ func ParseScheduleOverrides(raw string) (ScheduleOverrides, error) {
 				return nil, fmt.Errorf("owner %q: %s must be 1..%d, got %d", owner, x.name, x.cap, *x.v)
 			}
 			*x.dst = *x.v
+		}
+		if l.RunMinutes != 0 && l.RunMinutes < ScheduleBaseRunMinutes {
+			return nil, fmt.Errorf("owner %q: run_minutes must be at least %d (every run has its first hour), got %d", owner, ScheduleBaseRunMinutes, l.RunMinutes)
 		}
 		out[owner] = l
 	}

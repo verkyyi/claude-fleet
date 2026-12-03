@@ -2380,6 +2380,11 @@ def task_fill(s, day):
     return (s or "").replace("{date}", day)
 
 
+# The longest a managed schedule's runner may live before the daemon reads it as
+# hung (issue #5800): the hub's highest run ceiling (store.ScheduleCapRunMinutes).
+SCHEDULE_RUN_GUARD = 12 * 3600
+
+
 def task_entry(paths, svc, ident, day, attempt, manual=None, slot_t=None):
     """One attempt of a task as a process of the daemon (service_entry's shape): the
     runner, demoted to the login, its output appended to the task's log. A `run
@@ -3557,7 +3562,12 @@ class Supervisor(object):
             svc = running_svc
         rc = p.poll()
         why = None
-        if rc is None and t - t0 > (svc.get("timeout") or 3600) + 300:
+        limit = svc.get("timeout") or 3600
+        if svc.get("managed_schedule"):
+            # a managed run goes on past its first hour while it makes progress, up to
+            # the owner's ceiling (the hub's cap, 12 h — issue #5800); the runner ends it
+            limit = max(limit, SCHEDULE_RUN_GUARD)
+        if rc is None and t - t0 > limit + 300:
             # the runner keeps its own deadline; this one is for a runner that hangs
             self.kill_agent(p)
             rc, why = p.poll(), "killed after %ds" % int(t - t0)

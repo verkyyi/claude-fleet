@@ -73,7 +73,7 @@ func TestScheduleLimitsOverridePerOwner(t *testing.T) {
 	// login's as a compact read-only row (no prompt).
 	w := node("GET", NodeSchedulesPath, "")
 	b := decode(w)
-	if fmt.Sprint(b.Limits) != fmt.Sprint(map[string]int{"tasks": 12, "daily_slots": 72, "daily_starts": 31, "concurrent": 3}) {
+	if fmt.Sprint(b.Limits) != fmt.Sprint(map[string]int{"tasks": 12, "daily_slots": 72, "daily_starts": 31, "concurrent": 3, "run_minutes": 240, "idle_minutes": 20}) {
 		t.Fatal("limits", b.Limits)
 	}
 	if len(b.Schedules) != 1 || b.Others == nil || len(*b.Others) != 1 {
@@ -98,7 +98,7 @@ func TestScheduleLimitsOverridePerOwner(t *testing.T) {
 	if b := decode(web(pAlice, "GET", "")); len(b.Schedules) != 2 || b.Others != nil || b.Limits["daily_slots"] != 72 {
 		t.Fatalf("web: %+v", b)
 	}
-	if b := decode(web("bob", "GET", "")); fmt.Sprint(b.Limits) != fmt.Sprint(map[string]int{"tasks": 10, "daily_slots": 24, "daily_starts": 30, "concurrent": 1}) {
+	if b := decode(web("bob", "GET", "")); fmt.Sprint(b.Limits) != fmt.Sprint(map[string]int{"tasks": 10, "daily_slots": 24, "daily_starts": 30, "concurrent": 1, "run_minutes": 240, "idle_minutes": 20}) {
 		t.Fatal("default owner", b.Limits)
 	}
 
@@ -131,8 +131,16 @@ func TestScheduleLimitsOverridePerOwner(t *testing.T) {
 		_ = h.srv.Store.ScheduleManual(pAlice, here.Spec.ID, slot, now)
 		return node("POST", NodeSchedulesPath+"/admit", fmt.Sprintf(`{"id":"%s","revision":1,"slot":"%s","attempt":1,"manual":true}`, here.Spec.ID, slot))
 	}
-	if w := admit("manual-31"); w.Code != 200 {
-		t.Fatal("31st start under the override", w.Code, w.Body.String())
+	w31 := admit("manual-31")
+	if w31.Code != 200 {
+		t.Fatal("31st start under the override", w31.Code, w31.Body.String())
+	}
+	// Issue #5800: the admission tells the runner how long the run may go on.
+	var adm struct {
+		RunLimits map[string]int `json:"run_limits"`
+	}
+	if err := json.Unmarshal(w31.Body.Bytes(), &adm); err != nil || fmt.Sprint(adm.RunLimits) != fmt.Sprint(map[string]int{"base_minutes": 60, "run_minutes": 240, "idle_minutes": 20}) {
+		t.Fatal("run limits", w31.Body.String(), err)
 	}
 	run, _ := h.srv.Store.ScheduleRun(pAlice, here.Spec.ID+"-manual-31-1")
 	_, _ = h.srv.Store.FinishSchedule(pAlice, ep.ID, run.ID, "succeeded", "done", "", "fid", now)

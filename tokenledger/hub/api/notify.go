@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -578,7 +579,7 @@ func (s *Server) noticeMsg(n store.Notice) (noticeMsg, bool, error) {
 		}
 		body := row.Spec.Name + " · " + state + "\n" + clipText(run.Summary, 180)
 		if run.Error != "" {
-			body = row.Spec.Name + " · 运行失败\n" + clipText(run.Error, 180)
+			body = row.Spec.Name + " · " + state + "\n" + clipText(scheduleErrorWords(run.Error, en), 180)
 		}
 		sn := &store.ServiceNotice{Body: body, Link: base + "/app/schedules?id=" + row.Spec.ID, CreatedAt: time.Unix(run.Ended, 0)}
 		fields := [][2]string{}
@@ -1011,4 +1012,43 @@ func clipRunes(s string, n int) string {
 	}
 	r := []rune(s)
 	return string(r[:n-1]) + "…"
+}
+
+var scheduleErrMinutes = regexp.MustCompile(`(\d+) min`)
+
+// scheduleErrorWords says, in the notice's language, which limit ended a run
+// (issue #5800). The node's runner (bin/fleet_schedule_run.py) writes the
+// error; an English notice keeps it as written, a Chinese one gets the plain
+// words for each limit, and anything else is shown as it came.
+func scheduleErrorWords(err string, en bool) string {
+	if en {
+		return err
+	}
+	mins := ""
+	if m := scheduleErrMinutes.FindStringSubmatch(err); m != nil {
+		mins = m[1]
+	}
+	rest := func(prefix string) string {
+		if i := strings.Index(err, " — "); i >= 0 && strings.HasPrefix(err, prefix) {
+			return "：" + strings.TrimSpace(err[i+len(" — "):])
+		}
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(err, "run ceiling reached") && mins != "":
+		return "运行到上限 " + mins + " 分钟时仍在工作，已停止（上限由管理员设置）"
+	case strings.HasPrefix(err, "idle limit reached") && mins != "":
+		return "连续 " + mins + " 分钟没有进展，已停止"
+	case strings.HasPrefix(err, "start queue limit reached") && mins != "":
+		return "排队 " + mins + " 分钟仍没有空出会话位置，没能开始" + rest("start queue limit reached")
+	case strings.HasPrefix(err, "session start refused"):
+		return "会话没能开始" + rest("session start refused")
+	case err == "task exceeded its one-hour limit":
+		return "运行超过一小时，已停止"
+	case err == "task needs your input":
+		return "任务停下来等你回答"
+	case err == "no final answer":
+		return "会话结束了，但没有给出结论"
+	}
+	return err
 }
