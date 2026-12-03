@@ -35,7 +35,7 @@ deploy/aws/cloudfront/
 | Road | Name / address | Through CloudFront after the switch? |
 |---|---|---|
 | browsers, MCP clients, fleet nodes, the credential proxy outside the cluster (`/v1/proxy/`) | `tokenman.io`, `www.tokenman.io`, `core.tokenman.io` (Route 53: the default set of the geo records, and `core`'s plain A) | **yes** — these are the bytes |
-| mainland China | `tokenman.io` / `www` geo record **CN** → Aliyun GA (`8.212.8.11`, `8.212.12.97`), TCP + PROXY protocol to the EIP (`PROXY_PROTOCOL_IPS`) | no — GA dials the Elastic IP; it keeps working unchanged |
+| mainland China | `tokenman.io` / `www` geo record **CN** → the L7 Aliyun GA `tokenman-cn-ga-l7` (`8.212.16.83`, `8.212.17.130`), TLS ended in Hong Kong, HTTPS to the EIP («Mainland TLS» below); `core`'s CN record stays on the TCP GA (`8.212.8.11`), TCP + PROXY protocol to the EIP (`PROXY_PROTOCOL_IPS`) | no — both GAs dial the Elastic IP |
 | the Shenzhen ingress (the mainland hub names — `hub.example.com`, `ccquota.example.com`, `*.preview.example.net` in [`api/edge.go`](../../../tokenledger/hub/api/edge.go)) | ACK Ingresses → Service `fleet-core-aws` (ExternalName **`edge-origin.tokenman.io`** = the GA addresses), Host/SNI `core.tokenman.io`; the GA's endpoint groups name the EIP by IP (PROXY protocol on); traefik keeps its `X-Forwarded-Host` because the PROXY header names the ingress' egress (`EDGE_TRUSTED_IPS`) | no — it never resolves `core.tokenman.io`; nothing to change |
 | the ACK clusters' own pods (`ack-sz-cn`: credproxy, the provisioner's template) | `https://core.tokenman.io` — `core` has no CN geo record | **yes** — mainland → CloudFront (no mainland edges; HK and nearby). Soak from there first (below) |
 | `fleet connect` / the door (`fleet-door-aws`, servicelb on 22022) | `CCQUOTA_FLEET_NODE_ROUTES=entry=44.242.37.244:22022` — the IP, not a name | no — the DNS switch does not touch it |
@@ -231,3 +231,41 @@ same name from Shenzhen. So the lock-down needs, first, another road for those:
   follow DNS to CloudFront either way, and the secret header is what keeps a
   forged viewer address out. Lock port 80 only to CloudFront + the GA if
   anything.
+
+## Mainland TLS (2026-12-03)
+
+A mainland viewer used to cross the Pacific for its TLS handshake: the TCP GA
+(`tokenman-cn-ga`) passes bytes through, so every new connection paid the
+handshake to us-west (~0.3–0.7 s from Shanghai). `tokenman.io` and `www` now
+resolve, for CN, to a second accelerator, **`tokenman-cn-ga-l7`**
+(`ga-bp1lk10wjkql1sr9syza2`, acceleration area cn-hongkong — no ICP filing),
+whose HTTPS listener ends TLS in Hong Kong and dials the EIP over HTTPS.
+Measured from Shanghai before the switch (`--resolve`): TLS 0.13 s vs 0.4–0.7 s,
+a WebSocket upgrade 0.5 s vs 1.1–2.1 s, MCP `initialize` 0.64 s vs 2.3 s;
+a warm connection is the same ~0.21 s either way (the Pacific).
+
+- **What stays on the TCP GA:** `core.tokenman.io` (node control links, the ACK
+  pods) and `edge-origin.tokenman.io` (the Shenzhen ingress, PROXY protocol and
+  `X-Forwarded-Host` — an HTTPS listener can send neither).
+- **Listener:** HTTPS 443, HTTP/2 to viewers, HTTP/1.1 to the EIP, idle timeout
+  60 s (GA's maximum — every WebSocket / SSE the hub serves pings at ≤ 20 s),
+  request timeout 180 s (an MCP `wait` holds ≤ 110 s; a 90 s hold was checked).
+  `X-Real-IP`, `GA-ID`, `GA-X-Forward-Proto` on.
+- **The viewer's address:** GA cannot add a secret header here (its forwarding
+  rules answer `SystemBusy` on this instance), but it OVERWRITES `GA-ID` with its
+  own id and `X-Real-IP` with the viewer, and passes a viewer's
+  `X-Forwarded-Host` through (all checked against a header echo). So traefik
+  trusts the L7 GA's egress (its endpoint group's `EndpointGroupIpList`, in
+  `EDGE_TRUSTED_IPS`), and the hub (`CCQUOTA_GA_EDGE_IDS`,
+  [`api/edge.go`](../../../tokenledger/hub/api/edge.go)) takes a request whose
+  `GA-ID` is listed from `X-Real-IP` and drops its `X-Forwarded-Host`.
+- **The certificate:** cert-manager's own `ga-tls` (`GA_CERT_HOSTS`), copied to
+  Alibaba Cloud's certificate service by the CronJob `ga-cert-sync`
+  ([`../ga-cert-sync/ga-cert-sync.py`](../ga-cert-sync/ga-cert-sync.py), every 6 h)
+  and set on `GA_LISTENER_ID` — no certificate is ever placed by hand. Its access
+  key is RAM user `tokenman-ga-certsync` (upload / list / delete certificates,
+  describe / update GA listeners only), kept in SSM `/fleet-core/aliyun-ga-certsync`
+  and the Secret `fleet-hub/aliyun-ga-certsync`. A sync that stops shows as the
+  China vantage's TLS failing on the status page well before the 30-day margin.
+- **Rollback:** point the CN geo records of `tokenman.io` and `www` back at
+  `8.212.8.11` / `8.212.12.97` (TTL 60 s); nothing else depends on the L7 GA.

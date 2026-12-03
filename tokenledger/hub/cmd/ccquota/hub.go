@@ -1007,6 +1007,8 @@ func runHub(args []string) error {
 		FleetAdmins:           splitList(os.Getenv("CCQUOTA_FLEET_ADMIN_USERS")),
 		// The CDN's origin secret (api/edge.go, deploy/aws/cloudfront).
 		CDNEdgeSecret: os.Getenv("CCQUOTA_CDN_EDGE_SECRET"),
+		// The mainland L7 accelerator (api/edge.go, deploy/aws/cloudfront «Mainland TLS»).
+		GAEdgeIDs: splitList(os.Getenv("CCQUOTA_GA_EDGE_IDS")),
 		// A person's grant on their own logins (claude-fleet#1410).
 		FleetPersonScopes:     fleetPersonScopes(),
 		FleetPersonConfigKeys: splitList(os.Getenv("CCQUOTA_FLEET_PERSON_CONFIG_KEYS")),

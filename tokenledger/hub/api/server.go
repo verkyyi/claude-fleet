@@ -138,6 +138,9 @@ type Server struct {
 	// a request whose X-Tokenman-Edge carries it is taken from
 	// CloudFront-Viewer-Address; empty reads neither header.
 	CDNEdgeSecret string
+	// GAEdgeIDs is CCQUOTA_GA_EDGE_IDS (edge.go): the mainland L7 accelerators
+	// whose GA-ID marks a request taken from X-Real-IP; empty reads neither.
+	GAEdgeIDs []string
 	// OAuthClientHosts is CCQUOTA_OAUTH_CLIENT_HOSTS (oauth.go): the hosts
 	// whose client metadata documents the consent page treats as known — the
 	// longer connection and the asked permissions ticked. nil is the default
