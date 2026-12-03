@@ -42,10 +42,10 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: "node = the node image chain of a release that moved stable; hub-acr = the deployed hub image's mainland copy"
+        description: "node = the node image chain of a release that moved stable; hub-acr = the deployed hub image's mainland copy; task-runner-codex = the Codex-only ACK task runner image (docs/dev/TASK-RUNNER.md)"
         required: true
         type: choice
-        options: [node, hub-acr]
+        options: [node, hub-acr, task-runner-codex]
       sha:
         description: the release (TRAIN_SHA, 40 hex)
         required: true
@@ -61,7 +61,7 @@ on:
 # node: ONE lane, latest wins (a newer release cancels an older image build);
 # hub-acr: one run per sha, never cancelled (each copy is its own tag).
 concurrency:
-  group: ${{ inputs.what == 'node' && 'release-images-node' || format('release-images-hub-acr-{0}', inputs.sha) }}
+  group: ${{ inputs.what == 'node' && 'release-images-node' || format('release-images-{0}-{1}', inputs.what, inputs.sha) }}
   cancel-in-progress: ${{ inputs.what == 'node' }}
 
 permissions:
@@ -582,3 +582,55 @@ jobs:
           bash bin/fleet-ci-say.sh --breakage-key hub-acr-copy \
             --title "入口镜像大陆副本没复制成：prod-${TRAIN_SHA:0:7}" \
             --body "ECR → ACR（HUB_MIRROR_ACR）这次失败；入口与 stable 已照常发布，只有大陆执行区的 credproxy 还拉不到这一版。重跑：Actions → release images → Run workflow（what=hub-acr，sha=${TRAIN_SHA}，hub_digest 见本次输入）。"
+
+  task-runner-codex:
+    # The Codex-only task runner for the Shenzhen ACK pool (docs/dev/TASK-RUNNER.md
+    # «The ACK runner»): extras/task-runner's `codex` target, built by the cluster's
+    # buildkitd (native amd64, base images through its docker.io mirror) and pushed
+    # over ACR's VPC endpoint as <vars.TASK_RUNNER_CODEX_REPO>:<sha7>. The image carries
+    # no Anthropic package (the Dockerfile's own check). Nothing deploys it: the
+    # operator applies ack-sz-cn/task-runner with the digest this run prints.
+    name: task runner · codex · ACR
+    if: inputs.what == 'task-runner-codex'
+    runs-on: fleet-ack
+    timeout-minutes: 30
+    environment: node-image
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SHA: ${{ inputs.sha }}
+      REPO: ${{ vars.TASK_RUNNER_CODEX_REPO }}
+    steps:
+      - name: the inputs
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::sha must be a full commit sha"; exit 1; }
+          [ -n "$REPO" ] || { echo "::error::repo variable TASK_RUNNER_CODEX_REPO (the ACR VPC repository) is not set"; exit 1; }
+      - uses: actions/checkout@v4
+        timeout-minutes: 5
+        with:
+          ref: ${{ inputs.sha }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /extras/task-runner/
+            /.github/actions/hub-acr/
+      - uses: ./.github/actions/hub-acr
+        with:
+          role: gha-claudefleet-node-image
+      - name: build and push (the cluster's buildkitd)
+        run: |
+          set -euo pipefail
+          : "${BUILDKIT_HOST:?BUILDKIT_HOST is not set on this runner (the cluster buildkitd)}"
+          tls=(); [ -z "${BUILDKIT_TLSDIR:-}" ] || tls=(--tlsdir "$BUILDKIT_TLSDIR")
+          tag="$REPO:${SHA:0:7}"
+          buildctl --addr "$BUILDKIT_HOST" ${tls[@]+"${tls[@]}"} build \
+            --frontend dockerfile.v0 \
+            --local context=extras/task-runner --local dockerfile=extras/task-runner \
+            --opt target=codex --opt platform=linux/amd64 \
+            --opt label:org.opencontainers.image.revision="$SHA" \
+            --output "type=image,name=$tag,push=true" \
+            --metadata-file "$RUNNER_TEMP/meta.json" --progress plain
+          d=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("containerimage.digest") or "")' "$RUNNER_TEMP/meta.json")
+          [[ "$d" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::pushed, but buildctl named no digest"; exit 1; }
+          { echo "### task runner (codex) \`${SHA:0:7}\`"; echo '```'; echo "$tag"; echo "$REPO@$d"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "image: $REPO@$d"
