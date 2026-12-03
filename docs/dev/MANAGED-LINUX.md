@@ -827,6 +827,16 @@ per release). The sidecar is unchanged; the hub's answer is
   its slot until it reads B, or for 15 minutes (it stays admitted). Idle pods
   before ones with work running, pods on no known node last. A pod asleep or
   waking is answered B at once and takes no slot (it starts anyway).
+- **Never mid-work** (BREAK-IT `pod-switched-mid-task`). A pod whose activity
+  reads working — sessions working, a person attached, the hub's inventory
+  naming live work, or a heard pod that sends no census (unless its inventory
+  holds no agent session at all) — is admitted neither as canary nor in a wave
+  until it reads idle; the view marks it `held: working` with `held_since`.
+  Past `fleet.pod_switch_wait_max` hours (default 6, `0` = no cap) since the
+  channel moved it is admitted anyway, with one log line. An admitted pod that
+  turns busy before it reached B keeps its admission (its sidecar may already
+  be staging) and, while it works, keeps its node's slot past the 15 minutes
+  (at most the cap), so no new pod of that node starts meanwhile.
 - **Never backwards.** A pod already on a later release than the channel (a
   newer image's seed, a pin to an older release) is answered what it runs — the
   sidecar refuses an older release and would fetch it again every minute. A pod
@@ -835,7 +845,7 @@ per release). The sidecar is unchanged; the hub's answer is
   every pod follows stable at once, byte for byte as before.
 - **Looking.** `GET /v1/fleet/pod-channel` (admin): the channel (sha, previous,
   moved_at, next_move_at, mode), the wave (target, canary and its state, slots,
-  admitted / switched / waiting) and each pod (node, the release it runs,
+  admitted / switched / waiting / held) and each pod (node, the release it runs,
   on-target · admitted · waiting · asleep · ahead). The hub log says one line on
   each channel move and each wave step (`fleet: pod channel …`).
 - The sidecar's own spread (`FLEET_POD_UPDATE_SPREAD`, each pod waits its share

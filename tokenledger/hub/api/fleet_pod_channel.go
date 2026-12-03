@@ -51,6 +51,16 @@ import (
 //     podChannelSwitchWait (it stays admitted after). Idle pods before ones
 //     with work running; a pod the hub cannot place on a node last. A pod
 //     ASLEEP or WAKING is answered B at once without a slot (it starts anyway).
+//   - Never mid-work (BREAK-IT pod-switched-mid-task): a pod whose activity
+//     reads working — sessions working, a person attached, the inventory
+//     naming live work (busyPods), or a heard pod with no census unless its
+//     inventory holds no agent session (fillSessionless) — is not admitted,
+//     as canary or in a wave, until it reads idle; it is "held" (held_since in
+//     the view). Past fleet.pod_switch_wait_max hours (default 6, 0 = no cap)
+//     since the channel moved it is admitted anyway, logged once. An admitted
+//     pod that turns busy keeps its admission (the sidecar may be staging) and
+//     keeps its node's slot past podChannelSwitchWait while it works (at most
+//     the cap, counted from its admission).
 //   - Never backwards: a pod already on a later release than the channel (a
 //     newer image's seed, a pin to an older release) is answered what it runs
 //     — the sidecar refuses an older release and would fetch it every minute.
@@ -67,6 +77,9 @@ const (
 	PodChannelEveryKey = "fleet.pod_channel_every"
 	// PodSwitchSlotsKey is how many pods of one cluster node switch at once.
 	PodSwitchSlotsKey = "fleet.pod_switch_slots"
+	// PodSwitchWaitMaxKey is the hours a pod with work running is held back
+	// from a wave, counted from the channel's move (0 = no cap).
+	PodSwitchWaitMaxKey = "fleet.pod_switch_wait_max"
 	// podChannelStateKey is the record (not a setting a person sets).
 	podChannelStateKey = "fleet.pod_channel_state"
 	// PodChannelPath is the operator's view.
@@ -88,6 +101,7 @@ var (
 	podChannelNodeFresh     = 30 * time.Minute // a node reading older than this places nobody
 	podChannelUnknownNode   = "?"
 	podChannelDefaultEveryH = 6
+	podSwitchDefaultWaitH   = 6
 )
 
 // podChannelRec is the record: the channel and the wave onto it.
@@ -106,6 +120,7 @@ type podChannelRec struct {
 	Direct   map[string]bool      `json:"direct,omitempty"`   // admitted asleep / waking: no slot
 	Ahead    map[string]bool      `json:"ahead,omitempty"`    // on a later release than SHA
 	On       map[string]string    `json:"on,omitempty"`       // pod → the runtime it last read
+	Held     map[string]time.Time `json:"held,omitempty"`     // pod → since when held back working
 }
 
 func parsePodChannel(v string) (podChannelRec, bool) {
@@ -141,6 +156,17 @@ func podSwitchSlots(settings map[string]string) int {
 		return n
 	}
 	return 2
+}
+
+// podSwitchWaitMax is fleet.pod_switch_wait_max (0 = no cap).
+func podSwitchWaitMax(settings map[string]string) time.Duration {
+	h := podSwitchDefaultWaitH
+	if v := strings.TrimSpace(settings[PodSwitchWaitMaxKey]); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= 168 {
+			h = n
+		}
+	}
+	return time.Duration(h) * time.Hour
 }
 
 // podChannelOn: a release store, and not the off switch (every 0, auto).
@@ -202,6 +228,20 @@ type podChannelPod struct {
 	asleep bool
 	quiet  bool
 	online bool
+	// working: work runs on it or a person looks at it — sessions working,
+	// viewers, the inventory's live work, or a heard pod with no census
+	// (one whose inventory holds no agent session reads a census of nothing)
+	working bool
+}
+
+// podActWorking reads a heard pod's census as work: sessions working, a
+// person attached, or no census / no viewers count at all (unknown is work).
+// A silent pod is not judged here.
+func podActWorking(a podActivity, now time.Time) bool {
+	if a.silent(now) {
+		return false
+	}
+	return a.Working == nil || a.Idle == nil || *a.Working > 0 || a.Viewers == nil || *a.Viewers > 0
 }
 
 // podSeq is a release's signed seq on this hub (0 = unknown).
@@ -238,6 +278,8 @@ func (s *Server) podChannelPods(now time.Time) ([]podChannelPod, bool) {
 	}
 	rts := s.podRuntimes(now)
 	acts := s.podActivities(now)
+	s.fillSessionless(acts)
+	busy := s.busyPods()
 	nodes, err := s.Store.ClusterPodNodes()
 	if err != nil {
 		log.Printf("fleet: pod channel: nodes: %v", err)
@@ -255,6 +297,7 @@ func (s *Server) podChannelPods(now time.Time) ([]podChannelPod, bool) {
 		}
 		a := acts[k]
 		c.quiet, c.online = a.quiet(now), !a.silent(now)
+		c.working = busy[k] || podActWorking(a, now)
 		c.asleep = p.Sleep == store.PodAsleep || p.Sleep == store.PodWaking
 		out = append(out, c)
 	}
@@ -314,7 +357,7 @@ func (s *Server) PodChannelTick(now time.Time) []string {
 	if !ok {
 		return nil
 	}
-	admitted := s.podWaveStep(&rec, pods, podSwitchSlots(settings), now)
+	admitted := s.podWaveStep(&rec, pods, podSwitchSlots(settings), podSwitchWaitMax(settings), now)
 	if b, err := json.Marshal(rec); err == nil && string(b) != old {
 		s.podChannelWrite(string(b), now)
 	}
@@ -346,7 +389,7 @@ func (s *Server) podChannelWrite(v string, now time.Time) {
 
 // podWaveStep is one pass of the wave: it refreshes what each pod runs and
 // admits the next pods. It returns the pods admitted.
-func (s *Server) podWaveStep(rec *podChannelRec, pods []podChannelPod, slots int, now time.Time) []string {
+func (s *Server) podWaveStep(rec *podChannelRec, pods []podChannelPod, slots int, waitMax time.Duration, now time.Time) []string {
 	target := rec.SHA
 	seqs := map[string]int64{}
 	seq := func(sha string) int64 {
@@ -386,12 +429,24 @@ func (s *Server) podWaveStep(rec *podChannelRec, pods []podChannelPod, slots int
 	if len(rec.Ahead) == 0 {
 		rec.Ahead = nil
 	}
+	// held back while working, until the cap since the channel moved
+	pastCap := waitMax > 0 && now.Sub(rec.MovedAt) >= waitMax
+	held := func(p podChannelPod) bool { return p.working && !pastCap }
 	var admitted []string
 	admit := func(p podChannelPod, direct bool) {
 		rec.Admitted[p.pod] = now.UTC()
 		if direct {
 			rec.Direct[p.pod] = true
 		}
+		if p.working && !direct {
+			since := rec.MovedAt
+			if t, ok := rec.Held[p.pod]; ok {
+				since = t
+			}
+			log.Printf("fleet: pod channel %s: %s admitted though working — held since %s, past %s=%s",
+				short(target), p.pod, since.UTC().Format(time.RFC3339), PodSwitchWaitMaxKey, waitMax)
+		}
+		delete(rec.Held, p.pod)
 		admitted = append(admitted, p.pod)
 	}
 	// asleep or waking: answered the channel at once, no slot
@@ -424,6 +479,31 @@ func (s *Server) podWaveStep(rec *podChannelRec, pods []podChannelPod, slots int
 			return w[i].pod < w[j].pod
 		})
 		return w
+	}
+	// who is held back now, and since when
+	nowHeld := map[string]time.Time{}
+	for _, p := range waiting() {
+		if held(p) {
+			at, ok := rec.Held[p.pod]
+			if !ok {
+				at = now.UTC()
+			}
+			nowHeld[p.pod] = at
+		}
+	}
+	rec.Held = nowHeld
+	if len(rec.Held) == 0 {
+		rec.Held = nil
+	}
+	// admissible: waiting and not held
+	ready := func() []podChannelPod {
+		var r []podChannelPod
+		for _, p := range waiting() {
+			if !held(p) {
+				r = append(r, p)
+			}
+		}
+		return r
 	}
 	switch rec.State {
 	case waveStopped:
@@ -460,7 +540,16 @@ func (s *Server) podWaveStep(rec *podChannelRec, pods []podChannelPod, slots int
 				rec.State, rec.Reason = waveDone, "nobody to switch"
 				return admitted
 			}
-			c, ok := pickCanary(w)
+			c, ok := pickCanary(ready())
+			if !ok && pastCap {
+				// past the cap every pod works: the first heard one goes
+				for _, p := range ready() {
+					if p.online {
+						c, ok = p, true
+						break
+					}
+				}
+			}
 			if !ok {
 				rec.Reason = "no idle pod for the canary yet"
 				return admitted // never a busy pod first
@@ -478,18 +567,29 @@ func (s *Server) podWaveStep(rec *podChannelRec, pods []podChannelPod, slots int
 	busy := map[string]int{}
 	for k, at := range rec.Admitted {
 		p, ok := byPod[k]
-		if !ok || rec.Direct[k] || p.on == target || now.Sub(at) >= podChannelSwitchWait {
+		if !ok || rec.Direct[k] || p.on == target {
 			continue
+		}
+		if now.Sub(at) >= podChannelSwitchWait {
+			// past the wait a pod that turned busy before reaching the target
+			// keeps its slot while it works (its sidecar may be staging; no
+			// new pod piles onto the node), at most the cap since admission
+			if !p.working || (waitMax > 0 && now.Sub(at) >= waitMax) {
+				continue
+			}
 		}
 		busy[p.node]++
 	}
-	w := waiting()
-	if len(w) == 0 {
+	if len(waiting()) == 0 {
 		if rec.State != waveDone {
 			rec.State, rec.Reason = waveDone, ""
 			log.Printf("fleet: pod channel %s: every pod admitted", short(target))
 		}
 		return admitted
+	}
+	w := ready()
+	if len(w) == 0 {
+		return admitted // only held pods wait
 	}
 	placedLeft := false
 	for _, p := range w {
@@ -511,7 +611,7 @@ func (s *Server) podWaveStep(rec *podChannelRec, pods []podChannelPod, slots int
 		step = append(step, p.pod+"@"+p.node)
 	}
 	if len(step) > 0 {
-		log.Printf("fleet: pod channel %s: admitted %s (%d waiting)", short(target), strings.Join(step, " "), len(w)-len(step))
+		log.Printf("fleet: pod channel %s: admitted %s (%d waiting, %d held working)", short(target), strings.Join(step, " "), len(w)-len(step), len(rec.Held))
 	}
 	return admitted
 }
@@ -546,6 +646,7 @@ type PodWaveInfo struct {
 	Admitted    int    `json:"admitted"`
 	Switched    int    `json:"switched"`
 	Waiting     int    `json:"waiting"`
+	Held        int    `json:"held"` // of the waiting, held back while working
 }
 
 type PodChannelLine struct {
@@ -553,6 +654,9 @@ type PodChannelLine struct {
 	Node  string `json:"node"`
 	On    string `json:"on,omitempty"` // sha12
 	State string `json:"state"`        // on-target · admitted · waiting · asleep · ahead
+	// Held is "working" for a waiting pod held back while work runs on it
+	Held      string     `json:"held,omitempty"`
+	HeldSince *time.Time `json:"held_since,omitempty"`
 }
 
 func sha12(s string) string {
@@ -596,6 +700,8 @@ func (s *Server) podChannelView(now time.Time) (PodChannelView, error) {
 			v.Wave.CanaryState = "switching"
 		}
 	}
+	waitMax := podSwitchWaitMax(settings)
+	pastCap := waitMax > 0 && now.Sub(rec.MovedAt) >= waitMax
 	pods, _ := s.podChannelPods(now)
 	for _, p := range pods {
 		l := PodChannelLine{Pod: p.pod, Node: p.node, On: sha12(p.on)}
@@ -613,6 +719,14 @@ func (s *Server) podChannelView(now time.Time) (PodChannelView, error) {
 		default:
 			l.State = "waiting"
 			v.Wave.Waiting++
+			if p.working && !pastCap && p.on != "" {
+				l.Held = "working"
+				if at, ok := rec.Held[p.pod]; ok {
+					since := at
+					l.HeldSince = &since
+				}
+				v.Wave.Held++
+			}
 		}
 		if adm {
 			v.Wave.Admitted++

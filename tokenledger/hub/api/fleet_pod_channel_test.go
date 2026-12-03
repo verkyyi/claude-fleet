@@ -30,6 +30,7 @@ type chanRig struct {
 	mu    sync.Mutex
 	rts   map[string]string
 	nodes map[string]string
+	set   map[string]podActivity // a pod's own reading, over heard's
 }
 
 // putRelease makes sha #seq a release the store has (manifest + signature).
@@ -58,7 +59,7 @@ func newChanRig(t *testing.T, n int) *chanRig {
 	must(t, os.Chtimes(filepath.Join(rs.Dir, releaseStable), old, old))
 	// in the order the waves take equal pods: the sidecar's spread, soonest first
 	sort.SliceStable(pods, func(i, j int) bool { return podSpreadShare(pods[i]) < podSpreadShare(pods[j]) })
-	r := &chanRig{h: h, rs: rs, pods: pods, acts: acts, notes: notes, rts: map[string]string{}, nodes: map[string]string{}}
+	r := &chanRig{h: h, rs: rs, pods: pods, acts: acts, notes: notes, rts: map[string]string{}, nodes: map[string]string{}, set: map[string]podActivity{}}
 	for _, p := range pods {
 		r.rts[p] = shaA
 	}
@@ -89,6 +90,10 @@ func (r *chanRig) heard(now time.Time, working ...string) {
 	}
 	for _, p := range working {
 		r.acts[p] = podActivity{Online: true, At: now, Working: ip(1), Idle: ip(0), Viewers: ip(0)}
+	}
+	for p, a := range r.set {
+		a.At = now
+		r.acts[p] = a
 	}
 }
 
@@ -399,8 +404,11 @@ func TestPodChannelIdleBeforeWorking(t *testing.T) {
 		t.Fatalf("idle before working: admitted %v, want [%s]", got, p[2])
 	}
 	r.on(p[2], shaB)
-	if got := r.tick(now.Add(2*time.Minute), p[0]); len(got) != 1 || got[0] != p[0] {
-		t.Fatalf("the working pod last: admitted %v", got)
+	if got := r.tick(now.Add(2*time.Minute), p[0]); len(got) != 0 {
+		t.Fatalf("a working pod admitted mid-work: %v", got)
+	}
+	if got := r.tick(now.Add(3 * time.Minute)); len(got) != 1 || got[0] != p[0] {
+		t.Fatalf("the working pod once idle: admitted %v", got)
 	}
 
 	// only busy pods: no canary at all
@@ -434,5 +442,151 @@ func TestPodSpreadShareMatchesSidecar(t *testing.T) {
 		if got := podSpreadShare(name); got != want {
 			t.Fatalf("podSpreadShare(%s) = %d, want %d (the sidecar's)", name, got, want)
 		}
+	}
+}
+
+// BREAK-IT pod-switched-mid-task: a pod with work running is held back from
+// the wave until it reads idle; the idle ones go meanwhile.
+func TestPodChannelWorkingHeldUntilIdle(t *testing.T) {
+	r := newChanRig(t, 3)
+	for _, pod := range r.pods {
+		r.node(t, pod, "n1")
+	}
+	p := r.pods
+	now := r.moveToB(t, time.Now(), p[0])
+	if c := r.rec(t).Canary; c != p[1] {
+		t.Fatalf("canary %s, want the idle %s", c, p[1])
+	}
+	r.on(p[1], shaB)
+	if got := r.tick(now.Add(time.Minute), p[0]); strings.Join(got, ",") != p[2] {
+		t.Fatalf("admitted %v, want the idle [%s] alone", got, p[2])
+	}
+	// a person attached is work too
+	r.set[p[0]] = podActivity{Online: true, Working: ip(0), Idle: ip(1), Viewers: ip(1)}
+	if got := r.tick(now.Add(2 * time.Minute)); len(got) != 0 {
+		t.Fatalf("a pod with a person attached admitted: %v", got)
+	}
+	r.handed(t, map[string]string{p[0]: shaA})
+	rec := r.rec(t)
+	if _, ok := rec.Held[p[0]]; !ok {
+		t.Fatalf("not booked held: %+v", rec.Held)
+	}
+	v, err := r.h.srv.podChannelView(now.Add(2 * time.Minute))
+	must(t, err)
+	if v.Wave.Held != 1 || v.Wave.Waiting != 1 {
+		t.Fatalf("wave counts %+v, want 1 waiting, 1 held", v.Wave)
+	}
+	for _, l := range v.Pods {
+		if l.Pod == p[0] && (l.Held != "working" || l.HeldSince == nil || !l.HeldSince.Equal(now.UTC())) {
+			t.Fatalf("held pod's line %+v (held_since want %s, the move)", l, now.UTC())
+		}
+		if l.Pod != p[0] && l.Held != "" {
+			t.Fatalf("an idle pod reads held: %+v", l)
+		}
+	}
+	delete(r.set, p[0])
+	if got := r.tick(now.Add(3 * time.Minute)); strings.Join(got, ",") != p[0] {
+		t.Fatalf("idle again: admitted %v, want [%s]", got, p[0])
+	}
+	if rec := r.rec(t); rec.Held != nil {
+		t.Fatalf("held book not cleared: %+v", rec.Held)
+	}
+	r.handed(t, map[string]string{p[0]: shaB})
+}
+
+// fleet.pod_switch_wait_max: past it (since the channel moved) a working pod
+// is admitted anyway; 0 = held until idle.
+func TestPodChannelWaitMaxAdmitsWorking(t *testing.T) {
+	r := newChanRig(t, 2)
+	setHubSetting(t, r.h.srv, PodSwitchWaitMaxKey, "1")
+	p := r.pods
+	now := r.moveToB(t, time.Now(), p[0])
+	r.on(p[1], shaB)
+	if got := r.tick(now.Add(59*time.Minute), p[0]); len(got) != 0 {
+		t.Fatalf("before the cap: admitted %v", got)
+	}
+	if got := r.tick(now.Add(61*time.Minute), p[0]); strings.Join(got, ",") != p[0] {
+		t.Fatalf("past the cap: admitted %v, want [%s]", got, p[0])
+	}
+	r.handed(t, map[string]string{p[0]: shaB})
+
+	// 0 = no cap
+	r2 := newChanRig(t, 2)
+	setHubSetting(t, r2.h.srv, PodSwitchWaitMaxKey, "0")
+	now = r2.moveToB(t, time.Now(), r2.pods[0])
+	r2.on(r2.pods[1], shaB)
+	if got := r2.tick(now.Add(48*time.Hour), r2.pods[0]); len(got) != 0 {
+		t.Fatalf("no cap: a working pod admitted after 48 h: %v", got)
+	}
+
+	// every pod working: no canary until the cap, then one
+	r3 := newChanRig(t, 2)
+	setHubSetting(t, r3.h.srv, PodSwitchWaitMaxKey, "1")
+	now = r3.moveToB(t, time.Now(), r3.pods...)
+	if c := r3.rec(t).Canary; c != "" {
+		t.Fatalf("a working canary before the cap: %s", c)
+	}
+	if got := r3.tick(now.Add(61*time.Minute), r3.pods...); len(got) != 1 || r3.rec(t).Canary != got[0] {
+		t.Fatalf("past the cap: admitted %v, canary %q", got, r3.rec(t).Canary)
+	}
+}
+
+// A heard pod with no census reads working — unless its inventory holds no
+// agent session at all (fillSessionless): that one may even be the canary.
+func TestPodChannelSessionlessNoCensusAdmitted(t *testing.T) {
+	r := newChanRig(t, 2)
+	p := r.pods
+	workersOn(t, r.h, p[0], `[{"key":null,"state":"unknown"}]`)                                  // home shell only
+	workersOn(t, r.h, p[1], `[{"key":null,"state":"unknown"},{"key":"issue-1","state":"idle"}]`) // a session
+	for _, pod := range p {
+		r.set[pod] = podActivity{Online: true} // no census
+	}
+	now := r.moveToB(t, time.Now())
+	if c := r.rec(t).Canary; c != p[0] {
+		t.Fatalf("canary %q, want the sessionless %s", c, p[0])
+	}
+	r.on(p[0], shaB)
+	if got := r.tick(now.Add(time.Minute)); len(got) != 0 {
+		t.Fatalf("a pod with a session and no census admitted: %v", got)
+	}
+	if _, ok := r.rec(t).Held[p[1]]; !ok {
+		t.Fatal("the no-census pod with a session is not held")
+	}
+	// the inventory's live work holds a pod whose census reads idle
+	r2 := newChanRig(t, 2)
+	workersOn(t, r2.h, r2.pods[0], `[{"key":"issue-1","state":"working"}]`)
+	r2.moveToB(t, time.Now())
+	if c := r2.rec(t).Canary; c != r2.pods[1] {
+		t.Fatalf("canary %q, want %s (the inventory says %s works)", c, r2.pods[1], r2.pods[0])
+	}
+}
+
+// An admitted pod that turns busy before it reached the target keeps its
+// admission, and its slot past the 15-minute wait while it works.
+func TestPodChannelAdmittedTurningBusyKeepsAdmission(t *testing.T) {
+	r := newChanRig(t, 3)
+	setHubSetting(t, r.h.srv, PodSwitchSlotsKey, "1")
+	for _, pod := range r.pods {
+		r.node(t, pod, "n1")
+	}
+	p := r.pods
+	now := r.moveToB(t, time.Now())
+	r.on(p[0], shaB)
+	if got := r.tick(now.Add(time.Minute)); strings.Join(got, ",") != p[1] {
+		t.Fatalf("admitted %v, want [%s]", got, p[1])
+	}
+	if got := r.tick(now.Add(10*time.Minute), p[1]); len(got) != 0 {
+		t.Fatalf("admitted %v while the slot is held", got)
+	}
+	r.handed(t, map[string]string{p[1]: shaB})
+	if _, ok := r.rec(t).Admitted[p[1]]; !ok {
+		t.Fatal("a pod that turned busy lost its admission")
+	}
+	if got := r.tick(now.Add(17*time.Minute), p[1]); len(got) != 0 {
+		t.Fatalf("past 15 min with the admitted pod working: admitted %v", got)
+	}
+	r.handed(t, map[string]string{p[1]: shaB})
+	if got := r.tick(now.Add(18 * time.Minute)); strings.Join(got, ",") != p[2] {
+		t.Fatalf("the admitted pod idle again: admitted %v, want [%s]", got, p[2])
 	}
 }
