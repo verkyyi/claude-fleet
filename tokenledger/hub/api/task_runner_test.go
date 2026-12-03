@@ -284,3 +284,36 @@ func TestTaskRunnerClaimWaits(t *testing.T) {
 		t.Fatal("the held claim never woke")
 	}
 }
+
+// A runner pass has no endpoint. With machine allowlists in force elsewhere
+// its policy is machine task-runner's, not «unknown machine»: with no
+// fleet.cred_allow.node.task-runner only the person's list and pools apply,
+// for Claude and Codex alike; a list of its own narrows it.
+func TestTaskRunnerPassResolvesUnderMachineLists(t *testing.T) {
+	r := newCPRig(t)
+	runnerSet(t, r.h, credNodeKey("mac-c"), `"*"`, credUserKey("gh:1005"), `"*"`)
+	pass := func(id int64, agent string) string {
+		t.Helper()
+		p, _, err := r.h.srv.runnerPass(store.RunnerTask{ID: id, Principal: "gh:1005", Agent: agent}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	if out := cpResolve(t, r, pass(1, credvault.Claude), credvault.Claude); out["valid"] != true || out["owner"] != "gh:1005" {
+		t.Fatalf("claude runner pass: %v", out)
+	}
+	if out := cpResolve(t, r, pass(2, credvault.Codex), credvault.Codex); out["valid"] != true || out["owner"] != store.PoolPrincipal {
+		t.Fatalf("codex runner pass: %v", out)
+	}
+	// its own machine list applies when set
+	runnerSet(t, r.h, credNodeKey(taskRunnerMachine), "[]")
+	if out := cpResolve(t, r, pass(3, credvault.Claude), credvault.Claude); out["valid"] == true {
+		t.Fatalf("a task-runner list of [] still let a claude pass through: %v", out)
+	}
+	// a node pass with no endpoint is still «unknown machine»: only the
+	// runner's own record (machine task-runner, no endpoint) is read this way
+	if got := policyEndpointOf(store.SessionCred{Machine: "mac-c"}); got != "" {
+		t.Fatalf("an endpoint-less node pass reads as %q", got)
+	}
+}

@@ -299,10 +299,22 @@ func (s *Server) credPolicyFor(endpointID, principal string) (credPolicy, error)
 		return credPolicy{}, err
 	}
 	machine := ""
-	if endpointID != "" {
+	if endpointID == taskRunnerEndpoint {
+		// the shared task runner: no enrolled endpoint, a fixed machine name
+		// (fleet.cred_allow.node.task-runner; unset = no machine list)
+		machine = taskRunnerMachine
+	} else if endpointID != "" {
 		machine = s.policyMachine(endpointID)
 	}
 	pol := credPolicyOf(settings, machine, principal)
+	if pol.Machine == taskRunnerMachine {
+		// The runner works for one person per turn, like that person's own
+		// pod: with no machine list of its own, only the person's list and
+		// pools apply (an unset node key is not «none» here).
+		if _, own := settings[credNodeKey(taskRunnerMachine)]; !own {
+			pol.Node = credAllow{}
+		}
+	}
 	if pol.Machine != "" {
 		pol.PodProviders = s.podProvidersFor(settings, pol.Machine) // its cluster's (task J7BN)
 	}

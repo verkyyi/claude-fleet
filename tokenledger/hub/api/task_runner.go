@@ -37,13 +37,16 @@ import (
 // routes the people named fleet.task_runner.<principal> = on). Nothing else
 // changes for anyone not named.
 const (
-	TaskRunnerKey          = "fleet.task_runner"
-	TaskRunnerPrefix       = "fleet.task_runner."
-	TaskRunnerMaxKey       = "fleet.task_runner.max"
-	TaskRunnerTurnMinsKey  = "fleet.task_runner.turn_minutes"
-	TaskRunnerClusterKey   = "fleet.task_runner.cluster"
-	TaskRunnerPath         = "/v1/svc/tasks/"
-	taskRunnerMachine      = "task-runner"
+	TaskRunnerKey         = "fleet.task_runner"
+	TaskRunnerPrefix      = "fleet.task_runner."
+	TaskRunnerMaxKey      = "fleet.task_runner.max"
+	TaskRunnerTurnMinsKey = "fleet.task_runner.turn_minutes"
+	TaskRunnerClusterKey  = "fleet.task_runner.cluster"
+	TaskRunnerPath        = "/v1/svc/tasks/"
+	taskRunnerMachine     = "task-runner"
+	// taskRunnerEndpoint stands for the runner where an endpoint id goes in
+	// the credential proxy's policy reads; no real endpoint id looks like it.
+	taskRunnerEndpoint     = "machine:task-runner"
 	taskRunnerWorkerPrefix = "runner/"
 	taskRunnerLease        = 90 * time.Second
 	taskRunnerPassGrace    = 2 * time.Minute
