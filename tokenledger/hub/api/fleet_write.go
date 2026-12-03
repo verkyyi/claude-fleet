@@ -1356,6 +1356,11 @@ var (
 	minFreeMem      float64 = 2 << 30
 	minFreeMemFrac          = 0.10
 	memPressureWarn         = 2
+
+	// podMinFreeMem is a person's pod's absolute floor (claude-fleet#5789): its
+	// memory is its fleet container's limit, which no OS shares, and a 3 GiB
+	// pod under the machine's 2 GiB floor took one session at most.
+	podMinFreeMem float64 = 512 << 20
 )
 
 // CCQUOTA_FLEET_MAX_LOAD_PER_CORE moves the load ceiling for a whole hub
@@ -1418,6 +1423,56 @@ func loadCeiling(v string, def float64) float64 {
 // new session: max(minFreeMem, minFreeMemFrac × total).
 func memFloor(total uint64) float64 {
 	return math.Max(minFreeMem, minFreeMemFrac*float64(total))
+}
+
+// podMemFloor is memFloor for a person's pod: podMinFreeMem, not minFreeMem.
+func podMemFloor(total uint64) float64 {
+	return math.Max(podMinFreeMem, minFreeMemFrac*float64(total))
+}
+
+// isUserPod says hostname is a person's pod the hub made (u-<nonce>).
+func isUserPod(hostname string) bool {
+	return clusterReadingPodRE.MatchString(strings.ToLower(firstLabel(hostname)))
+}
+
+// podMem is a person's pod's memory against its own container limit
+// (claude-fleet#5789). An agent that reads its cgroup already reports that
+// (total under the node's); an older one reports the k3s node's /proc/meminfo
+// — «11.5/15 GiB free» for a pod limited to 3 GiB — and then the pod's last
+// cluster reading (fleet-ops: the container's limit and its free share) caps
+// it. Not a pod, no reading, or a reading no smaller ⇒ the beat's own figures.
+func (s *Server) podMem(hostname string, total, free uint64) (uint64, uint64) {
+	if !isUserPod(hostname) || s.Store == nil {
+		return total, free
+	}
+	row, err := s.Store.ClusterReadingOf(firstLabel(strings.ToLower(hostname)))
+	if err != nil || row == nil {
+		return total, free
+	}
+	var mr control.MachineReading
+	if json.Unmarshal([]byte(row.Body), &mr) != nil || !mr.Valid() {
+		return total, free
+	}
+	mb, err := strconv.ParseUint(strings.TrimSpace(mr.MemTotalMB), 10, 64)
+	if err != nil || mb == 0 {
+		return total, free
+	}
+	lim := mb << 20
+	if total > 0 && lim >= total {
+		return total, free
+	}
+	f := strings.Fields(mr.MemProbe)
+	pct := uint64(0)
+	if len(f) >= 2 {
+		if p, err := strconv.ParseUint(f[1], 10, 64); err == nil && p <= 100 {
+			pct = p
+		}
+	}
+	pf := lim * pct / 100
+	if free > 0 && free < pf {
+		pf = free
+	}
+	return lim, pf
 }
 
 // NodeCapPrefix names the per-person, per-machine session cap setting.
@@ -1886,8 +1941,13 @@ func updatingPhase(v *control.Versions) string {
 func (s *Server) judge(r store.FleetRow, settings map[string]string, accounts map[string]string, provider string, now time.Time) Candidate {
 	c := Candidate{Machine: r.Hostname, OSUser: r.OSUser, EndpointID: r.EndpointID, FleetID: r.FleetID, FleetName: r.Name}
 	hb, status, _ := s.nodeStatusOf(r.EndpointID, now)
-	c.Sessions, c.MemFreeBytes = hb.SessionsCount(), hb.MemFreeBytes
-	c.MemTotalBytes, c.MemPressure = hb.MemTotalBytes, hb.MemPressure
+	memTotal, memFree := s.podMem(r.Hostname, hb.MemTotalBytes, hb.MemFreeBytes)
+	floor := memFloor
+	if isUserPod(r.Hostname) {
+		floor = podMemFloor
+	}
+	c.Sessions, c.MemFreeBytes = hb.SessionsCount(), memFree
+	c.MemTotalBytes, c.MemPressure = memTotal, hb.MemPressure
 	if c.Sessions == nil {
 		c.SessionsUnknown = strings.Join(hb.UnreadableFleets(), "; ")
 	}
@@ -1950,8 +2010,8 @@ func (s *Server) judge(r store.FleetRow, settings map[string]string, accounts ma
 		c.Excluded = errorObject(connErr)["message"]
 	case cpuOut != "":
 		c.Excluded = cpuOut
-	case hb.MemTotalBytes > 0 && float64(hb.MemFreeBytes) < memFloor(hb.MemTotalBytes):
-		c.Excluded = fmt.Sprintf("free memory %.1f GiB < %.1f GiB", float64(hb.MemFreeBytes)/(1<<30), memFloor(hb.MemTotalBytes)/(1<<30))
+	case memTotal > 0 && float64(memFree) < floor(memTotal):
+		c.Excluded = fmt.Sprintf("free memory %.1f GiB < %.1f GiB", float64(memFree)/(1<<30), floor(memTotal)/(1<<30))
 	case hb.MemPressure >= memPressureWarn:
 		c.Excluded = fmt.Sprintf("memory pressure %s", memPressureName(hb.MemPressure))
 	case c.Cap != nil && c.Sessions == nil:
@@ -1971,7 +2031,7 @@ func (s *Server) judge(r store.FleetRow, settings map[string]string, accounts ma
 	default:
 		c.Eligible = true
 	}
-	score := recentScore(cpuEq, hb.NCPU, hb.MemFreeBytes, hb.MemTotalBytes, c.Recent)
+	score := recentScore(cpuEq, hb.NCPU, memFree, memTotal, c.Recent)
 	if c.Sessions == nil {
 		// A login whose fleet could not be read may run any number of
 		// sessions (claude-fleet#1465): never scored as the idle 0 the

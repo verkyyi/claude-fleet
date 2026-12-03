@@ -5281,6 +5281,41 @@ _fleet_machine_reading_v() {
   _fleet_mr=$v
 }
 
+# _fleet_cgroup_mem_v → _fleet_cgm_probe (a fleet_mem_probe line) + _fleet_cgm_total
+# (MB), rc 0; rc 1 = not a person's pod, or its cgroup has no memory limit. A
+# person's pod (FLEET_USER_POD=1, issue #5789) is held to its fleet container's
+# memory.max, not the node's RAM — /proc/meminfo there is the k3s node's (11.5/15
+# GiB free while the container sat at 2.4/3 GiB), and fleet-ops' reading is
+# metrics-server's working set, which counts active page cache as used. So the
+# pod reads its OWN cgroup v2 files: used = memory.current − (active_file +
+# inactive_file) from memory.stat — page cache the kernel reclaims before it
+# OOM-kills anything, the cgroup's analogue of MemAvailable (a freshly unpacked
+# moved transcript put 2 GiB of cache on a pod whose processes used 373 MB).
+# No process: `read` only. FLEET_MEM_CGROUP_DIR (a seam) names the cgroup dir.
+_fleet_cgroup_mem_v() {
+  _fleet_cgm_probe=''; _fleet_cgm_total=''
+  [ "${FLEET_USER_POD:-}" = 1 ] || return 1
+  local d="${FLEET_MEM_CGROUP_DIR:-/sys/fs/cgroup}" mx='' cur='' k v act=0 inact=0 used avail pct lvl
+  [ -r "$d/memory.max" ] && [ -r "$d/memory.current" ] || return 1
+  read -r mx < "$d/memory.max" 2>/dev/null || :
+  read -r cur < "$d/memory.current" 2>/dev/null || :
+  case "$mx" in ''|*[!0-9]*) return 1 ;; esac
+  case "$cur" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$mx" -gt 0 ] || return 1
+  if [ -r "$d/memory.stat" ]; then
+    while read -r k v; do
+      case "$v" in ''|*[!0-9]*) continue ;; esac
+      case "$k" in active_file) act=$v ;; inactive_file) inact=$v ;; esac
+    done < "$d/memory.stat"
+  fi
+  used=$(( cur - act - inact )); [ "$used" -lt 0 ] && used=0
+  avail=$(( mx - used )); [ "$avail" -lt 0 ] && avail=0
+  pct=$(( avail * 100 / mx ))
+  if [ "$pct" -lt 5 ]; then lvl=4; elif [ "$pct" -lt 15 ]; then lvl=2; else lvl=1; fi
+  _fleet_cgm_probe="$lvl $pct 0 0"
+  _fleet_cgm_total=$(( mx / 1048576 ))
+}
+
 # fleet_mem_probe — the machine's memory pressure, ONE line, space-separated:
 #   <level> <avail_pct> <compressor_pct> <swap_used_mb>
 # level uses the kernel's own numbering (macOS kern.memorystatus_vm_pressure_level):
@@ -5291,6 +5326,7 @@ fleet_mem_probe() {
   if [ -n "${FLEET_MEM_PROBE_CMD:-}" ]; then
     sh -c "$FLEET_MEM_PROBE_CMD" 2>/dev/null | awk 'NF{print; exit}'; return 0
   fi
+  if _fleet_cgroup_mem_v; then printf '%s\n' "$_fleet_cgm_probe"; return 0; fi
   fleet_machine_reading mem_probe && return 0
   if [ -r /proc/meminfo ]; then
     awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2}
@@ -5319,13 +5355,15 @@ fleet_mem_probe() {
 # _fleet_mem_probe_v → _fleet_mp: fleet_mem_probe's line in a variable — no process
 # when the machine's one reading answers, else the function itself, as ever.
 _fleet_mem_probe_v() {
-  if [ -z "${FLEET_MEM_PROBE_CMD:-}" ] && _fleet_machine_reading_v mem_probe; then _fleet_mp=$_fleet_mr
+  if [ -z "${FLEET_MEM_PROBE_CMD:-}" ] && _fleet_cgroup_mem_v; then _fleet_mp=$_fleet_cgm_probe
+  elif [ -z "${FLEET_MEM_PROBE_CMD:-}" ] && _fleet_machine_reading_v mem_probe; then _fleet_mp=$_fleet_mr
   else _fleet_mp=$(fleet_mem_probe 2>/dev/null); fi
 }
 # _fleet_mem_total_mb_v → _fleet_mt: fleet_mem_total_mb's, the same way.
 _fleet_mem_total_mb_v() {
   case "${FLEET_MEM_TOTAL_MB:-}" in ''|*[!0-9]*) : ;; *) _fleet_mt=$FLEET_MEM_TOTAL_MB; return 0 ;; esac
-  if _fleet_machine_reading_v mem_total_mb; then _fleet_mt=$_fleet_mr
+  if _fleet_cgroup_mem_v; then _fleet_mt=$_fleet_cgm_total
+  elif _fleet_machine_reading_v mem_total_mb; then _fleet_mt=$_fleet_mr
   else _fleet_mt=$(fleet_mem_total_mb 2>/dev/null); fi
 }
 
@@ -5333,6 +5371,7 @@ _fleet_mem_total_mb_v() {
 # stub, or a host that wants its percentages taken of a smaller figure).
 fleet_mem_total_mb() {
   case "${FLEET_MEM_TOTAL_MB:-}" in ''|*[!0-9]*) : ;; *) printf '%s\n' "$FLEET_MEM_TOTAL_MB"; return 0 ;; esac
+  if _fleet_cgroup_mem_v; then printf '%s\n' "$_fleet_cgm_total"; return 0; fi
   fleet_machine_reading mem_total_mb && return 0
   if [ -r /proc/meminfo ]; then awk '/^MemTotal:/{printf "%d\n", $2/1024; exit}' /proc/meminfo; return 0; fi
   sysctl -n hw.memsize 2>/dev/null | awk 'NF{printf "%d\n", $1/1048576; exit}'
@@ -9327,7 +9366,10 @@ _fleet_machine_headroom_v() {
   c=${_FLEET_ADMIT_PRE_COST:-$(_fleet_session_cost)}; cost=${c%%$'\t'*}; c=${c#*$'\t'}; med=${c%%$'\t'*}; agents=${c#*$'\t'}
   case "$cost" in ''|*[!0-9]*) cost=512 ;; esac
   pct="${FLEET_ADMIT_MEM_FREE_PCT:-15}"; case "$pct" in ''|*[!0-9]*) pct=15 ;; esac
-  rmb="${FLEET_ADMIT_RESERVE_MB:-2048}"; case "$rmb" in ''|*[!0-9]*) rmb=2048 ;; esac
+  # A person's pod measures its own container (issue #5789): no OS shares that
+  # limit, so the default reserve there is none — the % floor still holds.
+  rmb=2048; [ "${FLEET_USER_POD:-}" = 1 ] && rmb=0
+  rmb="${FLEET_ADMIT_RESERVE_MB:-$rmb}"; case "$rmb" in ''|*[!0-9]*) rmb=2048 ;; esac
   if [ -e "$FLEET_ADMIT_HELD_FILE" ]; then
     hyst="${FLEET_ADMIT_HYST_MB:-1024}"; case "$hyst" in ''|*[!0-9]*) hyst=1024 ;; esac
   fi

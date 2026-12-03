@@ -49,7 +49,23 @@ const (
 	MachineSock = "/var/db/fleet-node/hub.sock"
 
 	maxBody = 1 << 20
+
+	// MoveBundlePath / MoveBundleMax: a moved session's transcript bundle
+	// (claude-fleet#5789) — real sessions are 5–20 MiB, and the 1 MiB every
+	// other call gets cut the upload off mid-body (the cred-proxy saw
+	// BrokenPipeError, the move failed:target). The hub and its ingress take
+	// 64 MiB (deploy/k8s/base/ingress.yaml proxy-body-size), so does this.
+	MoveBundlePath = "/v1/node/move/bundle"
+	MoveBundleMax  = 64 << 20
 )
+
+// bodyMax is the body a forwarded request may carry.
+func bodyMax(r *http.Request) int64 {
+	if r.Method == http.MethodPost && r.URL.Path == MoveBundlePath {
+		return MoveBundleMax
+	}
+	return maxBody
+}
 
 // WarmEvery is how often the forwarder touches the hub so its connection is
 // never idle long enough for a proxy to close it. A variable for tests.
@@ -107,7 +123,13 @@ func (f *Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusForbidden, "not a path it carries")
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, f.base()+r.URL.RequestURI(), http.MaxBytesReader(w, r.Body, maxBody))
+	if lim := bodyMax(r); r.ContentLength > lim {
+		// said before anything is sent — never a cut-off body upstream
+		w.Header().Set(ViaHeader, "too-large")
+		http.Error(w, fmt.Sprintf("hubfwd: a request body is at most %d MiB here", lim>>20), http.StatusRequestEntityTooLarge)
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, f.base()+r.URL.RequestURI(), http.MaxBytesReader(w, r.Body, bodyMax(r)))
 	if err != nil {
 		refuse(w, http.StatusBadRequest, err.Error())
 		return

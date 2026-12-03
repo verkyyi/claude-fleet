@@ -109,6 +109,11 @@
 #                             (never closed on an unverified target)
 #  11   refused:busy          --via hub: the session is mid-turn (@claude_state
 #                             working) — wait until it is idle
+#  12   refused:too-large     --via hub: the transcript bundle is over what the
+#                             hub takes (FLEET_MOVE_BUNDLE_MAX_MB, 64 — the node
+#                             forwarder's, the ingress's and the hub's bound,
+#                             issue #5789); asked BEFORE anything is stopped —
+#                             move it with --to <user>@<host> (ssh) instead
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
@@ -126,6 +131,18 @@ die() { printf 'fleet-move: %s\n' "$*" >&2; exit 2; }
 say() { printf '%s\n' "$*"; }
 
 # --- session id (byte-for-byte the fleet-migrate.sh recipe) --------------------
+# bundle_kb <project dir> <sid> → the transcript bundle's size in KB: the
+# .jsonl and its sidecar dir, as `du -k` counts them (an upper bound on the tar,
+# whose 512-byte headers are noise at this scale). 0 when nothing is there — the
+# tar step then says so.
+bundle_kb() {
+  local kb=0 n
+  for n in "$1/$2.jsonl" "$1/$2"; do
+    [ -e "$n" ] || continue
+    kb=$(( kb + $(du -sk "$n" 2>/dev/null | awk 'NR == 1 { s = $1 + 0 } END { print s + 0 }') ))
+  done
+  printf '%s\n' "$kb"
+}
 project_dir_for() {  # <cwd> → the Claude Code project dir for that cwd
   printf '%s/%s' "${FLEET_CC_PROJECTS_DIR:-$HOME/.claude/projects}" "$(printf '%s' "$1" | tr '/.' '--')"
 }
@@ -391,8 +408,19 @@ move_main() {
       0:LOCAL) say "    ✗ $name already runs on ${head#LOCAL } — failed:target"; return 8 ;;
       *) say "    ✗ hub: ${line:-unreachable} — failed:target"; return 8 ;;
     esac
+    # --- 3a'. will the bundle fit? (issue #5789) — before anything is stopped ---
+    pdir="${FLEET_CC_PROJECTS_DIR:-$HOME/.claude/projects}/$(fleet_mangle_path "$cwd")"
+    [ -f "$pdir/$sid.jsonl" ] || pdir="$(project_dir_for "$cwd")"
+    local bmax bkb
+    bmax="${FLEET_MOVE_BUNDLE_MAX_MB:-64}"; case "$bmax" in ''|*[!0-9]*) bmax=64 ;; esac
+    bkb=$(bundle_kb "$pdir" "$sid")
+    if [ "$bmax" -gt 0 ] && [ "$bkb" -gt $(( bmax * 1024 )) ]; then
+      say "  – $name ($wid): transcript ${sid%%-*}… is $(( (bkb + 1023) / 1024 )) MB, over the ${bmax} MB a move through the hub carries — nothing was stopped; move it over ssh (--to <user>@<host>) — refused:too-large"
+      return 12
+    fi
     if [ "$DRY" = 1 ]; then
       say "    ✓ hub: ${head%% movable*} — $reason"
+      say "    bundle ~$(( (bkb + 1023) / 1024 )) MB (≤ ${bmax} MB)"
       [ "$ahead" -gt 0 ] 2>/dev/null && say "    would push $branch ($ahead commit(s) ahead of $base)"
       say "    would stop pid ${cpid:-<none>}, send session ${sid%%-*}… through the hub, resume on $TO, then close this window"
       return 0
@@ -415,8 +443,6 @@ move_main() {
     fi
 
     # --- 6. bundle the transcript (Claude Code's own project-dir spelling first) --
-    pdir="${FLEET_CC_PROJECTS_DIR:-$HOME/.claude/projects}/$(fleet_mangle_path "$cwd")"
-    [ -f "$pdir/$sid.jsonl" ] || pdir="$(project_dir_for "$cwd")"
     [ -d "$pdir/$sid" ] && sidecar=("$sid")
     tmp=$(mktemp "${TMPDIR:-/tmp}/fleet-move.XXXXXX") || { fleet_rotate_lease_drop "$ldir"; say "  ✗ $name ($wid): no temp file — failed:target"; return 8; }
     fid_bundle "$wid" "$sid"

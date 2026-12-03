@@ -22,6 +22,8 @@
 #   1. off: CCQUOTA_FLEET unset → `--via hub` refuses (usage, exit 2) and the
 #      hub is never asked — a one-machine fleet behaves as it always has.
 #   2. --dry-run: asks the hub's plan, touches nothing on either side.
+#   2b. refused:too-large (#5789) — a transcript over FLEET_MOVE_BUNDLE_MAX_MB is
+#      refused at plan time: nothing stopped, nothing sent, nothing pushed.
 #   3. refused:busy — a `working` session is never moved; nothing is sent.
 #   4. the real move of an idle session: source pushed + stopped + closed; the
 #      target window resumes the SAME session id on the SAME branch (commit
@@ -240,6 +242,26 @@ grep -q '^plan ' "$WORK/hub/calls" || st_fail "dry-run must ask the hub's plan"
 grep -q '^send ' "$WORK/hub/calls" && st_fail "dry-run must never send"
 win_alive TSRC "$w1" || st_fail "dry-run must not touch the source window"
 git -C "$WORK/origin.git" show-ref --verify --quiet refs/heads/issue-42 && st_fail "dry-run must not push"
+st_count
+
+printf '%s\n' "$out" | grep -q 'bundle ~1 MB (≤ 64 MB)' || st_fail "dry-run must say the bundle's size against the bound: $out"
+st_count
+
+# ============================================================ 2b: refused:too-large (#5789)
+# A transcript over what the hub carries is refused at PLAN time — the agent is
+# never stopped, nothing is sent, the window stays. (Real sessions are 5–20 MB;
+# the node forwarder used to cut any body past 1 MiB → cred-proxy BrokenPipe.)
+cp "$PD1/$SID1.jsonl" "$WORK/sid1.keep"
+head -c 1700000 /dev/zero | tr '\0' 'x' >> "$PD1/$SID1.jsonl"
+: > "$WORK/hub/calls"
+out=$(FLEET_MOVE_BUNDLE_MAX_MB=1 move b1 --via hub --to dsthost); rc=$?
+[ "$rc" -eq 12 ] || st_fail "an over-size bundle must refuse with 12, got $rc: $out"
+printf '%s\n' "$out" | grep -q 'refused:too-large' || st_fail "must name refused:too-large: $out"
+printf '%s\n' "$out" | grep -q 'over the 1 MB' || st_fail "must name the bound: $out"
+grep -q '^send ' "$WORK/hub/calls" && st_fail "an over-size bundle must never be sent"
+win_alive TSRC "$w1" || st_fail "an over-size refusal must not touch the source window"
+git -C "$WORK/origin.git" show-ref --verify --quiet refs/heads/issue-42 && st_fail "an over-size refusal must not push"
+cp "$WORK/sid1.keep" "$PD1/$SID1.jsonl"
 st_count
 
 # ============================================================ 3: refused:busy

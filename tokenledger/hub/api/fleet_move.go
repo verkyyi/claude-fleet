@@ -19,6 +19,7 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/fleetid"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/hubfwd"
 )
 
 // Moving a session between machines through the hub (claude-fleet#1426,
@@ -47,8 +48,11 @@ import (
 // only move a worker of a fleet its own heartbeats registered.
 
 // moveBundleMax bounds one uploaded transcript bundle. A long session's
-// transcript is tens of MiB; the variable lets tests shrink it.
-var moveBundleMax int64 = 256 << 20
+// transcript is tens of MiB; the variable lets tests shrink it. It is the
+// node forwarder's and the ingress's 64 MiB (hubfwd.MoveBundleMax,
+// deploy/k8s/base/ingress.yaml): a larger body never reached here anyway, and
+// fleet-move.sh refuses one at plan time (claude-fleet#5789).
+var moveBundleMax int64 = hubfwd.MoveBundleMax
 
 // moveWriteWait is how long the hub waits for the target to take a
 // worker_move_in: its agent downloads the bundle first.

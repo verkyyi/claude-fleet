@@ -509,6 +509,7 @@ FLEET_MEM_KILLED_TTL               knob: how long the dash keeps a window's @mem
 FLEET_MEM_MAX_TICKS                seam: stop the memguard loop after N samples (the selftest drives the ring with it)
 FLEET_MEM_ORPHAN_EVERY             knob: min seconds between memguard orphan sweeps (fleet-memguard.sh, 60)
 FLEET_MEM_PROBE_CMD                seam: a fake memory-pressure reading for fleet_mem_probe ("<level> <avail%> <compressor%> <swapMB>")
+FLEET_MEM_CGROUP_DIR               seam: the cgroup v2 dir a person's pod reads memory.max / memory.current / memory.stat from (_fleet_cgroup_mem_v, #5789; /sys/fs/cgroup)
 FLEET_MEM_PS_CMD                   seam: a fake process table for fleet_proc_mem_rows
 FLEET_MEM_TRIAL_PS_CMD             seam: rule T's `uid pid rssKB comm` process table (fleet-memguard.sh, claude-fleet WACK C4)
 FLEET_TRIAL_DIR                    path: the trial guard's dir (default <FLEET_NODE_STATE>/trial) — fleet-trial-guard.py writes mem.tsv there, fleet-memguard.sh rule T reads it (claude-fleet WACK C4)
@@ -523,6 +524,7 @@ FLEET_MIGRATE_EXIT_WAIT            knob: internal pacing/limit, safe in-code def
 FLEET_MIGRATE_LAUNCH               seam: an injectable command/path for tests (fleet-migrate.sh)
 FLEET_MIGRATE_SELF_IDLE_WAIT       knob: how long a --force-self move waits for the caller's turn to end (fleet-migrate.sh, 1800)
 FLEET_MIGRATE_SOURCE_PY            seam: an injectable command/path for tests (fleet-migrate.sh)
+FLEET_MOVE_BUNDLE_MAX_MB           knob: the largest transcript bundle fleet-move.sh --via hub sends (64 = the node forwarder's, ingress's and hub's bound; 0 = no plan-time check, #5789)
 FLEET_MOVE_CMD                     seam: the fleet-move.sh fleet-evacuate.sh runs per fleet (default this bin's; #1428)
 FLEET_OFFBOARD_ARCHIVE_DIR         path: offboarding home-archive dir override; --archive-dir is the CLI form (fleet-login-remove.sh)
 FLEET_MIGRATION_LOCKED             handoff: a transition lock the caller already holds
