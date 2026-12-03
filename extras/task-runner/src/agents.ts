@@ -1,6 +1,7 @@
 // The two agents, each through its own SDK, both through the cluster
 // credential proxy with the turn's pass as their API key (docs/dev/TASK-RUNNER.md
 // «The model pass»). The SDKs are imported lazily: the tests never load them.
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Agent, AgentRun, AgentOutcome } from "./engine.ts";
 
@@ -99,8 +100,11 @@ export const codexAgent = (c: AgentsConfig, load = () => import("@openai/codex-s
       analytics: { enabled: false },
     };
     if (model) config.model = model;
+    // codex refuses a CODEX_HOME that does not exist (the throwaway home starts empty)
+    const codexHome = join(r.home, ".codex");
+    mkdirSync(codexHome, { recursive: true, mode: 0o700 });
     const codex = new Codex({ ...(c.codexPath ? { codexPathOverride: c.codexPath } : {}), config,
-      env: { ...r.env, CODEX_HOME: join(r.home, ".codex") } });
+      env: { ...r.env, CODEX_HOME: codexHome } });
     const opts = { workingDirectory: r.work, skipGitRepoCheck: true, sandboxMode: "workspace-write", networkAccessEnabled: true,
       webSearchMode: "live", approvalPolicy: "never" };
     const thread = r.resume ? codex.resumeThread(r.resume, opts) : codex.startThread(opts);
