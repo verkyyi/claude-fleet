@@ -195,6 +195,8 @@ type Server struct {
 	podSleep         podSleepBook
 	podSleepActivity func(now time.Time) map[string]podActivity
 	podSleepDue      func(now time.Time) map[string]time.Time // nil = the schedules' next runs
+	// podChannelRunning keeps one pod channel pass at a time (fleet_pod_channel.go).
+	podChannelRunning atomic.Bool
 	// serviceHold is each service_failed subject's failed / well run
 	// (fleet_services.go, task CVC4).
 	serviceHold serviceHoldBook
@@ -956,6 +958,8 @@ func (s *Server) routes() *routeMux {
 		// a person's pod asleep while nobody works there (claude-fleet#5794)
 		mux.Handle(UserPodsWakePath, s.viewerOnly(http.HandlerFunc(s.handleUserPodsWake)))
 		mux.Handle(UserPodsSleepPath, s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleUserPodsSleep))))
+		// people's pods onto a new release in waves (fleet_pod_channel.go)
+		mux.Handle(PodChannelPath, s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handlePodChannel))))
 		mux.Handle("/v1/fleet/cert", s.viewerOnly(http.HandlerFunc(s.handleFleetCert)))
 		mux.HandleFunc("/v1/fleet/ssh-ca.pub", s.handleSSHCAPub)
 		mux.Handle("/v1/fleet/login/start", s.stateRouteFunc(s.handleDeviceStart))

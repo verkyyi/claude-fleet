@@ -58,7 +58,11 @@ func (s *Server) acceptClusterReadings(ctx context.Context, wire nodeWire, ep st
 		if err != nil {
 			continue
 		}
-		if err := s.Store.PutClusterReading(store.ClusterReading{Pod: pod, Cluster: p.Cluster, Body: string(body), TS: pr.Reading.TS}, now); err != nil {
+		node := strings.ToLower(pr.Node)
+		if node != "" && !nodeNameRE.MatchString(node) {
+			node = "" // not a node name: unknown, never stored
+		}
+		if err := s.Store.PutClusterReading(store.ClusterReading{Pod: pod, Cluster: p.Cluster, Body: string(body), TS: pr.Reading.TS, Node: node}, now); err != nil {
 			log.Printf("node %s: keep %s's reading: %v", ep.ID, pod, err)
 			continue
 		}

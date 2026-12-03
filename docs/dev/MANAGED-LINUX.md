@@ -795,6 +795,56 @@ the `upd-runtime` / `upd-state` subPath directories are made setgid for the pod'
 `fsGroup` and the sidecar (uid 497) writes them; the login's `touch` into
 `/var/lib/fleet-runtime/current/bin` and its `ln -sfn` on `current` both get
 «Read-only file system», and `/proc/mounts` lists the runtime `ro`.
+### The pod channel: a new release reaches pods slowly, in waves
+
+The sidecar switches to whatever `/version?machine=<pod>` calls `stable`. When
+the hub handed every pod the global stable, each move switched every pod of a
+node within a minute (2026-12-03: ~40 pods on one 4-vCPU node, load 250–330,
+starved pods missing their 180 s health report and rolling back, ~30 GB of disk
+per release). The sidecar is unchanged; the hub's answer is
+(`tokenledger/hub/api/fleet_pod_channel.go`, BREAK-IT `pod-every-stable-at-once`):
+
+- **Channel.** A requester that is a person's pod (`u-<nonce>`) is answered the
+  pod channel's release; every other machine and client gets the global stable
+  exactly as before. The channel follows the global stable (what followers are
+  handed — a release still with its canary is not) but moves at most every
+  `fleet.pod_channel_every` hours (default 6). `fleet.pod_channel` is `auto`
+  (default), `hold` (stays where it is) or a release's 40-hex sha (pinned there
+  at once — refused unless this hub has published it). The channel's sha, the
+  one before it and when it moved are one record in the settings table
+  (`fleet.pod_channel_state`), so both replicas answer alike; the release store
+  keeps both releases.
+- **Waves.** When the channel moves A → B a pod is answered B only once
+  admitted, else the release it runs (A, or older if it lagged). Admission is
+  computed on the alerts-leader replica's tick (15 s) and written into the
+  record; `/version` only reads it. First ONE canary — an idle pod whose node
+  is heard, never one with sessions working; nobody else until the canary reads
+  B and its node is heard again (or it has read B for 10 minutes). A canary not
+  on B within 15 minutes stops the wave: the operator is told once, everyone
+  else stays where they are until the channel moves again. Then at most
+  `fleet.pod_switch_slots` (default 2) pods per cluster node switching at once
+  — fleet-ops reports each pod's `spec.nodeName` with its reading; a pod holds
+  its slot until it reads B, or for 15 minutes (it stays admitted). Idle pods
+  before ones with work running, pods on no known node last. A pod asleep or
+  waking is answered B at once and takes no slot (it starts anyway).
+- **Never backwards.** A pod already on a later release than the channel (a
+  newer image's seed, a pin to an older release) is answered what it runs — the
+  sidecar refuses an older release and would fetch it again every minute. A pod
+  the hub has no runtime reading of yet is answered the global stable.
+- **Off.** `fleet.pod_channel_every=0` with `fleet.pod_channel=auto`: no record,
+  every pod follows stable at once, byte for byte as before.
+- **Looking.** `GET /v1/fleet/pod-channel` (admin): the channel (sha, previous,
+  moved_at, next_move_at, mode), the wave (target, canary and its state, slots,
+  admitted / switched / waiting) and each pod (node, the release it runs,
+  on-target · admitted · waiting · asleep · ahead). The hub log says one line on
+  each channel move and each wave step (`fleet: pod channel …`).
+- The sidecar's own spread (`FLEET_POD_UPDATE_SPREAD`, each pod waits its share
+  of 900 s after first seeing a new target) still applies after admission. The
+  hub computes the same share (`podSpreadShare`, at the 900 s default) and
+  takes the canary — and, among equal pods, each wave — soonest-starting first,
+  so the canary's 15-minute clock is not eaten by its own wait; a pod whose
+  share runs past its slot's 15 minutes frees the slot and still switches.
+
 ### Asleep when nobody works there
 
 (issue #5794) A person's pod is scaled to 0 when nobody works on it and comes back
