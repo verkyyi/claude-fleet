@@ -1,0 +1,68 @@
+# tokenman-runner: one Deployment runs every opted-in person's task turns, each
+# in a throwaway HOME + work directory under /tmp/tasks (extras/task-runner).
+# replicas 0: the hub scales it with demand (fleet.task_runner.cluster), or the
+# operator does. Non-root, read-only root, no account token, every capability
+# dropped. seccomp Unconfined: the agents' shell sandboxes (bubblewrap) need
+# user namespaces, which RuntimeDefault refuses; TASK_RUNNER_REQUIRE_SANDBOX=1
+# fails a turn rather than run its shell unsandboxed.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tokenman-runner
+  labels: {app: tokenman-runner, fleet/role: runner}
+spec:
+  replicas: 0
+  revisionHistoryLimit: 2
+  # a running turn is handed back to the queue on SIGTERM (the hub re-queues a
+  # lapsed lease); no surge needed
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: tokenman-runner}
+  template:
+    metadata:
+      labels: {app: tokenman-runner, fleet/role: runner}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 90
+      imagePullSecrets:
+        - name: ecr-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: Unconfined}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 8Gi}
+        - name: token
+          secret:
+            secretName: tokenman-runner
+            defaultMode: 0400
+            items: [{key: token, path: token}]
+      containers:
+        - name: runner
+          image: fleet-task-runner-image
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: token, mountPath: /var/run/task-runner, readOnly: true}
+          env:
+            - {name: HOME, value: /tmp/runner-home}
+            - {name: TASK_RUNNER_HUB_URL, value: "http://ccquota-hub.fleet-hub.svc.cluster.local"}
+            - {name: TASK_RUNNER_TOKEN_FILE, value: /var/run/task-runner/token}
+            - {name: TASK_RUNNER_CREDPROXY, value: "http://fleet-credproxy.fleet-workers.svc.cluster.local"}
+            - {name: TASK_RUNNER_CONCURRENCY, value: "3"}
+            - {name: TASK_RUNNER_WORKDIR, value: /tmp/tasks}
+            - {name: TASK_RUNNER_REQUIRE_SANDBOX, value: "1"}
+            - {name: TASK_RUNNER_CODEX_MODEL, value: ""}
+            - name: TASK_RUNNER_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+          resources:
+            requests: {cpu: 250m, memory: 1Gi, ephemeral-storage: 256Mi}
+            limits: {cpu: "4", memory: 6Gi, ephemeral-storage: 8Gi}

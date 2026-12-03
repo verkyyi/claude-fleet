@@ -1,0 +1,19 @@
+# The shared task runner on the k3s box (docs/dev/TASK-RUNNER.md) — applied BY
+# HAND, not by the box's bootstrap (it is in no kustomization the box applies):
+#
+#   kubectl apply -k deploy/k8s/overlays/aws-k3s/task-runner   (after setting the image below)
+#
+# It starts at replicas 0. Nothing it does reaches anyone until the hub's
+# fleet.task_runner is on and a person is named. Secret tokenman-runner (key
+# `token`: the svc:tokenman-runner token with the scope tasks:run) is created on
+# the box, never here: README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fleet-workers
+resources:
+  - deployment.yaml
+  - networkpolicy.yaml
+images:
+  - name: fleet-task-runner-image
+    newName: ecr.invalid/fleet/task-runner
+    newTag: set-by-deploy
