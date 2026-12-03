@@ -355,6 +355,7 @@ func (s *Server) deliverNotice(ctx context.Context, n store.Notice, now time.Tim
 
 	var tried []string
 	down := false // a road that could not be reached: worth another try
+	ctx = withOAScene(ctx, "notice."+n.Kind)
 	if n.Kind == store.NotifyKindReview && n.Prefer != store.NotifyEmail && s.WxGW.ready() && s.WxGW.SubReview != "" && len(n.Refs) == 1 {
 		openid, err := s.Store.ClaimRequestSubscribe(n.Refs[0], s.WxGW.SubReview)
 		if err != nil {

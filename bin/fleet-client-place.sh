@@ -422,6 +422,25 @@ try:
     carried_note = out.get("attach_note") or ""
     while out.get("state") == "pending" and out.get("operation_id") and time.time() < deadline:
         out = ask({"action": "status", "operation_id": out["operation_id"], "wait": rnd()})
+    # Over the person's working limit (claude-fleet#5795): the hub keeps this
+    # start's place in their line while the same key asks again — so it does,
+    # every FLEET_PLACE_QUEUE_POLL seconds, saying 「排队中（第 N 个）」 each time
+    # the place changes, for at most FLEET_PLACE_QUEUE_WAIT (0 = ask once).
+    queue_end = time.time() + float(os.environ.get("FLEET_PLACE_QUEUE_WAIT") or 600)
+    queue_poll = max(1.0, float(os.environ.get("FLEET_PLACE_QUEUE_POLL") or 10))
+    queue_said = ""
+    while out.get("state") == "queued" and time.time() + queue_poll < queue_end:
+        why = (out.get("line") or "").partition("\t")[2].strip()
+        if why and why != queue_said:
+            sys.stderr.write("fleet-client-place: %s\n" % why)
+            sys.stderr.flush()
+            queue_said = why
+        time.sleep(queue_poll)
+        deadline = time.time() + total
+        out = ask(dict(req))   # the same idempotency_key: the same place in line
+        note_tried(out)
+        while out.get("state") == "pending" and out.get("operation_id") and time.time() < deadline:
+            out = ask({"action": "status", "operation_id": out["operation_id"], "wait": rnd()})
 except urllib.error.HTTPError as e:
     why, raw = "", e.read() or b"{}"
     # the certificate's principals are not the login the hub checks (#2457)

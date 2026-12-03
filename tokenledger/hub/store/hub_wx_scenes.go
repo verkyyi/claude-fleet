@@ -168,3 +168,26 @@ func (s *Store) HubReachOf(owner string) ([]HubReach, error) {
 	}
 	return out, rows.Err()
 }
+
+// HubReachOwnersByAddr is everyone channel reaches at addr, the most recently
+// refreshed first (the 企微客服「客户档案」 reads who an openid is).
+func (s *Store) HubReachOwnersByAddr(channel, addr string) ([]HubReach, error) {
+	rows, err := s.read.Query(`SELECT owner, channel, addr, followed, updated_at FROM hub_reach
+		WHERE channel = ? AND addr = ? ORDER BY updated_at DESC, owner`, channel, addr)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []HubReach
+	for rows.Next() {
+		var r HubReach
+		var f int
+		var at int64
+		if err := rows.Scan(&r.Owner, &r.Channel, &r.Addr, &f, &at); err != nil {
+			return nil, err
+		}
+		r.Followed, r.UpdatedAt = f != 0, time.Unix(at, 0)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

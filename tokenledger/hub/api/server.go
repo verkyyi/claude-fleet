@@ -95,6 +95,9 @@ type Server struct {
 	// LivePage is 活页's partner door (task XA4R, CCQUOTA_LIVEPAGE_PARTNER_URL
 	// / _KEY): a trial's account opened, its key taken back. Nil = none.
 	LivePage *LivePagePartner
+	// KfProfileToken (KF_PROFILE_TOKEN) gates the 企微客服 panel's read
+	// GET /internal/kf/profile (kf_profile.go); empty = that route is a 404.
+	KfProfileToken string
 	// SessionSecret (CCQUOTA_SESSION_SECRET) signs the sessions of a hub
 	// with no GitHub sign-in. With GitHub on, its client secret signs them,
 	// as it always has (sessionKey).
@@ -710,6 +713,8 @@ func (s *Server) routes() *routeMux {
 	mux.HandleFunc(wxPollPath, s.handleWxPoll)
 	// A 试用二维码's scan, handed over by workbench (claude-fleet MRGB).
 	mux.HandleFunc(WxTrialScanPath, s.handleWxTrialScan)
+	// The 企微客服 panel's 「客户档案」 read: 404 unless KF_PROFILE_TOKEN is set.
+	mux.HandleFunc(KfProfilePath, s.handleKfProfile)
 	mux.HandleFunc("/auth/email/start", s.handleEmailStart)
 	mux.HandleFunc("/auth/email/link", s.handleEmailLink)
 	mux.HandleFunc("/auth/email/code", s.handleEmailCode)

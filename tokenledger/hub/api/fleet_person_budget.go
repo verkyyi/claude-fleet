@@ -145,6 +145,9 @@ type PersonBudgetState struct {
 	UpgradeAsked    *time.Time `json:"upgrade_asked,omitempty"`
 	// A Tokenman buyer's plan (tm_plan.go): what they may still use.
 	Plan *TmPlanState `json:"plan,omitempty"`
+	// Sessions working at once across their machines, their limit and their
+	// waiters (claude-fleet#5795); absent when the limit is off and none works.
+	Working *WorkingView `json:"working,omitempty"`
 }
 
 func (s *Server) budgetClock() time.Time {
@@ -613,6 +616,16 @@ func (s *Server) handleFleetPersonUsage(w http.ResponseWriter, r *http.Request) 
 	for i := range st {
 		if p, err := s.Store.Principal(st[i].Principal); err == nil {
 			st[i].DisplayName = p.DisplayName
+		}
+	}
+	pids := make([]string, len(st))
+	for i := range st {
+		pids[i] = st[i].Principal
+	}
+	views := s.workingViews(pids, now)
+	for i := range st {
+		if v, ok := views[st[i].Principal]; ok && (v.Limit > 0 || v.Now > 0 || v.Queued > 0) {
+			st[i].Working = &v
 		}
 	}
 	out := map[string]any{"people": st}

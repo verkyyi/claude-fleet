@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -459,6 +460,20 @@ func (s *Server) handleNodePlace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if pl.FleetID == fleetID && (req.Dispatch == nil || req.LocalDispatch) {
+		// Opened here by the asker: the person's working limit holds it as it
+		// holds a start sent elsewhere (that one is held in submitWrite).
+		if here, e := s.Store.Fleet(fleetID); e == nil {
+			ref := req.Idem
+			if ref == "" {
+				ref = workLineRef(fleetID, req.Repo, strconv.Itoa(req.Issue), req.Kind, req.Name)
+			}
+			if e := s.workGateLogin(here.Hostname, here.OSUser, workLineRef("place", p.Actor, ref), "place",
+				strings.TrimSpace(req.Repo+" "+req.Name), now); e != nil {
+				s.placeAudit(p, fleetID, codeQueued, now)
+				writeJSON(w, placeStatus(e), map[string]any{"error": errorObject(e), "placement": pl})
+				return
+			}
+		}
 		if req.ControlVersion == 1 {
 			out, e := s.authorizeLocalTask(r.Context(), p, executionWrite, req.Idem, pl)
 			if e != nil {
@@ -716,7 +731,7 @@ func placeRetryMin(wait time.Duration) time.Duration {
 // request's (no machine would).
 func declinedBySubmit(code string) bool {
 	switch code {
-	case "INVALID_ARGUMENT", "IDEMPOTENCY_CONFLICT", "INTERNAL", "UNAUTHENTICATED", "ALREADY_CLAIMED":
+	case "INVALID_ARGUMENT", "IDEMPOTENCY_CONFLICT", "INTERNAL", "UNAUTHENTICATED", "ALREADY_CLAIMED", codeQueued:
 		return false
 	}
 	return true
@@ -909,7 +924,7 @@ func placeStatus(err error) int {
 	code := errorObject(err)["code"]
 	if st := map[string]int{"INVALID_ARGUMENT": 400, "NOT_FOUND": 404, "FORBIDDEN": 403, "UNAUTHENTICATED": 401,
 		"UNAVAILABLE": 503, "TIMEOUT": 504, control.CodeProtoMismatch: 409,
-		"IDEMPOTENCY_CONFLICT": 409, "ALL_DECLINED": 409, "AT_CAPACITY": 429, "NO_ELIGIBLE_NODE": 503,
+		"IDEMPOTENCY_CONFLICT": 409, "ALL_DECLINED": 409, "AT_CAPACITY": 429, codeQueued: 429, "NO_ELIGIBLE_NODE": 503,
 		"WAKING": 503}[code]; st != 0 {
 		return st
 	}

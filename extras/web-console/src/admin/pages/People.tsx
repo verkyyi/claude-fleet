@@ -139,6 +139,20 @@ function TrialCell({ b }: { b?: PersonBudget }) {
   );
 }
 
+// Sessions working at once across their machines: 2 / 4 · 排队 1
+// (claude-fleet#5795); — when nothing is held and nothing works.
+function WorkingCell({ b }: { b?: PersonBudget }) {
+  const w = b?.working;
+  if (!w) return <span className="text-muted-foreground">—</span>;
+  const full = w.working_limit > 0 && w.working_now >= w.working_limit;
+  return (
+    <span className={cn("font-mono text-xs tabular-nums", full || w.working_queued ? "text-clay" : "text-muted-foreground")}>
+      {w.working_limit > 0 ? `${w.working_now} / ${w.working_limit}` : String(w.working_now)}
+      {w.working_queued > 0 && ` · ${t("working.queued", { n: w.working_queued })}`}
+    </span>
+  );
+}
+
 const viaText = (via: string[]) => (via.length ? via.map((v) => t(`via.${v}` as MsgKey)).join(" · ") : "—");
 
 const columns: ColumnDef<Row, any>[] = [
@@ -184,6 +198,12 @@ const columns: ColumnDef<Row, any>[] = [
     accessorFn: (r) => (onTrial(r.budget) ? Date.parse(r.budget!.trial_until || "") || 1 : 0),
     header: () => t("col.trial"),
     cell: ({ row: { original: r } }) => (r.invite ? <span className="text-muted-foreground">—</span> : <TrialCell b={r.budget} />),
+  },
+  {
+    id: "working",
+    accessorFn: (r) => r.budget?.working?.working_now ?? -1,
+    header: () => t("col.working"),
+    cell: ({ row: { original: r } }) => <WorkingCell b={r.budget} />,
   },
   {
     id: "seen",

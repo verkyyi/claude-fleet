@@ -62,6 +62,7 @@ var routeAccess = map[string]string{
 	wxQRPath: accessPublic, wxPollPath: accessPublic, wxRelayCBPath: accessPublic,
 	// workbench handing over a 试用二维码 scan (MRGB): its own gate, the internal token
 	WxTrialScanPath:     accessPublic,
+	KfProfilePath:       accessSelf, // Bearer KF_PROFILE_TOKEN (kf_profile.go)
 	"/auth/email/start": accessPublic, "/auth/email/link": accessPublic, "/auth/email/code": accessPublic,
 	ReviewLoginPath:   accessPublic,
 	ConsoleTicketPath: accessPublic, ConsoleTicketNodePath: accessSelf,

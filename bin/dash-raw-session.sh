@@ -845,6 +845,11 @@ sys.stdout.write(t)' "$TASK_REF" > "$_body" || exit 1
     _why=${_why%$'\t'after *} ;;
   esac
   case "$place_rc:$_pv" in
+    4:REFUSED\ QUEUED)
+      # Still in the person's line for a working slot (claude-fleet#5795):
+      # never opened here instead — that would walk past the line.
+      refuse "raw: scratch ${_why:-排队中：同时在干活的会话已到上限}"
+      exit 2 ;;
     4:REFUSED\ ALL_DECLINED)
       refuse "raw: scratch 每台机器都拒绝了: ${_why:-no reason given}"
       [ -n "$CAP_HELD" ] && exit 2; exit 1 ;;

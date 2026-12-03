@@ -74,6 +74,6 @@ url = "https://hub.example.com/mcp"
 bearer_token_env_var = "TOKENMAN_TOKEN"
 ```
 
-**What it may do** — you choose per connection: see your sessions and tasks (always), message your sessions, start new sessions, stop and resume them, and answer permission prompts for you (off unless you tick it — an agent that answers prompts approves actions in your name).
+**What it may do** — you choose per connection: see your sessions and tasks (always), message your sessions, start new sessions, stop and resume them, and answer permission prompts for you (an agent that answers prompts approves actions in your name). Every box starts ticked on the authorization page; untick what you do not want to give.
 
 **Cut it off:** **Me → Agents → Revoke**. Its next call is refused. Every connection shows when it was last used.

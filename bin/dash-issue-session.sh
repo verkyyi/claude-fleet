@@ -581,6 +581,12 @@ if [ "$PLACING" = 1 ]; then
         printf 'dash-issue-session: #%s 开在本机 %s — %s\n' "$num" "${_pv#LOCAL }" "$_why" >&2 ;;
       3:*)
         refuse "#$num 已被 ${_pv#HELD } 认领 (${_why}) — not spawning"; exit "$RC_CLAIMED" ;;
+      4:REFUSED\ QUEUED)
+        # Still in the person's line for a working slot after the wait
+        # (claude-fleet#5795, fleet_hub_place asked again meanwhile): never
+        # opened here instead — that would walk past the line.
+        refuse "#$num ${_why:-排队中：同时在干活的会话已到上限}"
+        exit "$RC_CAP" ;;
       4:REFUSED\ ALL_DECLINED)
         # Every machine that could take it said no (issue #1610): the hub gave
         # the lease back — the EXIT trap releases it — so the next send needs no --force.

@@ -25,6 +25,9 @@
 #                            fleet_user_pod_roll.go + bin/fleet-provisioner.py (requests_drift) +
 #                            extras/managed-node/render.py (USER_POD_REQUESTS) +
 #                            deploy/aws/k3s-box/user-pod-requests.sh (issue #5793)
+#   pod-join-code-expired    tokenledger/hub/api/fleet_spare_pods.go (renewPodJoinCodes) +
+#                            tokenledger/hub/store/fleet_join.go (RenewPodJoinCodes) (issue #5808)
+#   pod-create-retry-storm   tokenledger/hub/api/fleet_spare_pods.go (startClusterPod retry) (issue #5808)
 #   job-sees-keys            extras/managed-node/render.py (job_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet-job-runner.sh + deploy/k8s/fleet-workers/networkpolicy.yaml +
 #                            tokenledger/hub/api/fleet_jobs.go
@@ -974,6 +977,49 @@ SH
   go_half '^(TestClusterFull|TestUserPodsUnschedulable)' ./hub/api ./agent; case $? in 0) gohalf="入口一半：go test 排不上的 pod 过 5 分钟开 cluster_full（点名 pod、推给管理员）、本人看到排队、清空即关；旧 fleet-ops 什么都不开" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="空闲承诺按实测（50m/512Mi + sshd 10m/32Mi），滚动把旧承诺的 pod 带到模板；计划脚本只读、先排队的 Deployment 再原地缩运行的；${gohalf}"
+}
+
+# pod-join-code-expired (#5808): a pod that waited Pending past its one-time
+# join code's hour started with a dead code and crash-looped forever on «入口不
+# 认这个加入码», holding its slot (8 people on the AWS box, 2026-12-03). The hub
+# now renews the unspent code of every pod still on its way in on each pass, and
+# never one whose pod row is failed or on its way down. The Go half
+# (TestPodJoinCodeRenewedWhileWaiting) runs with a Go toolchain, else by the Go gate.
+drill_pod_join_code_expired() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  grep -q 's.renewPodJoinCodes(pic, now)' "$ROOT/tokenledger/hub/api/fleet_spare_pods.go" \
+    || { WHY="the cluster pass no longer renews a waiting pod's join code"; return 1; }
+  grep -q 'EXISTS (SELECT 1 FROM fleet_cluster_pods WHERE pod = ? AND state IN' "$ROOT/tokenledger/hub/store/fleet_join.go" \
+    || { WHY="RenewPodJoinCodes no longer holds the renewal to a pod still standing"; return 1; }
+  grep -q '^func TestPodJoinCodeRenewedWhileWaiting(' "$ROOT/tokenledger/hub/api/fleet_pod_join_renew_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestPodJoinCodeRenewedWhileWaiting is gone"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestPodJoinCodeRenewedWhileWaiting"
+  go_half '^TestPodJoinCodeRenewedWhileWaiting$' ./hub/api; case $? in 0) gohalf="入口一半：go test 排了两小时的 pod 照样用原码加入、失败的 pod 的码不被续活 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="还没加入的 pod 的加入码每拍续到一小时（只在 pod 行还站着时），失败 / 拆除先结束码；${gohalf}"
+}
+
+# pod-create-retry-storm (#5808): an API server answering 503 for a minute (or
+# the ops link down) failed each create at once, and the person's next
+# placement opened a new pod — 10–13 failed rows each. The hub now re-sends the
+# same pod's create with a backoff, the row held meanwhile; a refusal is final;
+# a create lost to a hub restart is failed after 30 minutes.
+drill_pod_create_retry_storm() {
+  CAP=120
+  local t0 gohalf t
+  t0=$(now)
+  grep -q 'clusterPodCreateRetry\[try\]' "$ROOT/tokenledger/hub/api/fleet_spare_pods.go" \
+    || { WHY="startClusterPod no longer retries the same pod"; return 1; }
+  for t in TestPodCreateRetriesSamePod TestPodCreateGivesUpAfterRetries TestPodLostCreateIsFailed; do
+    grep -q "^func $t(" "$ROOT/tokenledger/hub/api/fleet_pod_join_renew_test.go" 2>/dev/null \
+      || { WHY="the hub half's test $t is gone"; return 1; }
+  done
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestPodCreate* / TestPodLostCreateIsFailed"
+  go_half '^(TestPodCreate|TestPodLostCreateIsFailed)' ./hub/api; case $? in 0) gohalf="入口一半：go test 503 时重发同一个 pod（同码、新票）、其间不开第二个、全失败才清理、丢了的 create 30 分钟判失败 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="路上的失败退避重发同一个 pod，行保持 provisioning、本人不会多开；${gohalf}"
 }
 
 # mirror-private-unlisted (#4002): an internal repo's in-cluster mirror speaks
