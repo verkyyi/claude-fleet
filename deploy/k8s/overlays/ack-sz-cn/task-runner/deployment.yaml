@@ -48,6 +48,10 @@ spec:
                   - key: alibabacloud.com/nodepool-id
                     operator: In
                     values: [npd2dc6ce9873c4afea0d28d60ca835bd9]
+      # the pool is spot (taint workload_type=spot): a reclaimed node only ends the
+      # running turn, whose lease lapses and the hub moves cn work to aws
+      tolerations:
+        - {key: workload_type, operator: Equal, value: spot, effect: NoSchedule}
       securityContext:
         runAsUser: 10001
         runAsGroup: 10001
