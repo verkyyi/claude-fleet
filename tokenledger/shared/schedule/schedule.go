@@ -19,6 +19,15 @@ const MaxDailyStarts = 30
 const Capability = "schedule_v1"
 const AgentCapability = "schedule_agent_v1"
 
+// ModelCapability: the login's runtime starts each run on the spec's model
+// (Spec.Model). An older one drops the field, so the hub sends a spec with a
+// model only to a link saying this.
+const ModelCapability = "schedule_model_v1"
+
+// Models a schedule's run may start on: Claude Code's own aliases. A DeepSeek
+// profile is never a schedule's (it needs its region's placement).
+var Models = map[string]bool{"opus": true, "sonnet": true, "haiku": true}
+
 type Delivery struct {
 	WeChat   bool `json:"wechat"`
 	LivePage bool `json:"livepage"`
@@ -29,6 +38,7 @@ type Spec struct {
 	Name     string   `json:"name"`
 	Prompt   string   `json:"prompt"`
 	Agent    string   `json:"agent,omitempty"`
+	Model    string   `json:"model,omitempty"`
 	At       string   `json:"at,omitempty"`
 	Cron     string   `json:"cron,omitempty"`
 	Timezone string   `json:"timezone"`
@@ -95,6 +105,9 @@ func field(s string, lo, hi int) ([]int, error) {
 func Validate(s Spec) (int, error) {
 	if s.Agent != "" && s.Agent != "claude" && s.Agent != "codex" {
 		return 0, errors.New("agent must be claude or codex (empty uses fleet default)")
+	}
+	if s.Model != "" && (!Models[s.Model] || s.Agent == "codex") {
+		return 0, errors.New("model must be opus, sonnet or haiku for a claude schedule (empty uses the machine's default)")
 	}
 	if !ID.MatchString(s.ID) || s.Revision < 1 {
 		return 0, errors.New("invalid id or revision")

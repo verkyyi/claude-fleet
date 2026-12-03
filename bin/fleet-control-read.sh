@@ -1013,7 +1013,8 @@ for line in sys.stdin:
     # controller): a DeepSeek profile only — --model to the spawner. Unset ⇒ the
     # argv is exactly what it was.
     modelarg="${FLEET_CONTROL_MODEL:-}"
-    case "$modelarg" in deepseek|deepseek-pro) ;; *) modelarg='' ;; esac
+    # (or a Claude model by name: opus|sonnet|haiku — an MCP worker_start's)
+    case "$modelarg" in deepseek|deepseek-pro|opus|sonnet|haiku) ;; *) modelarg='' ;; esac
     if [ "${3:-}" = scratch ]; then
       # A raw scratch session the hub placed here (issue #1541): no issue, no
       # claim — dash-raw-session.sh in its headless form, with $8 (the name the

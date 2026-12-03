@@ -95,14 +95,16 @@ func sessionToolSpecs() []toolSpec {
 			Description: "在云端新开 Agent 会话跑长任务，电脑关机也照跑（Start cloud agent sessions for long tasks）. " +
 				"Start 1–8 new sessions, each with its first line as its first turn — the console's 新会话 " +
 				"(POST /v1/chat/open): on the caller's home machine, with no repo. A repo or machine given is not " +
-				"used and the item's note says so (worker_start opens an issue in a repo). Returns per item {id, " +
-				"url, state opened | failed, error}; one item failing never fails the others. The same " +
+				"used and the item's note says so (worker_start opens an issue in a repo). An item's model (optional) is the " +
+				"model its Claude session runs; the item echoes it once applied, else its notice says it ran on the " +
+				"machine's default. Returns per item {id, url, state opened | failed, model?, notice?, error}; one item failing never fails the others. The same " +
 				"idempotency_key opens each item at most once. Needs worker:start." + sessionWriteCaveat,
 			InputSchema: obj(map[string]any{
 				"items": map[string]any{"type": "array", "minItems": 1, "maxItems": 8, "items": map[string]any{
 					"type": "object", "required": []string{"text"}, "properties": map[string]any{
 						"text":    map[string]any{"type": "string", "description": "The first line."},
 						"agent":   map[string]any{"type": "string", "enum": []string{"claude", "codex"}, "description": "Default claude."},
+						"model":   modelProp,
 						"repo":    map[string]any{"type": "string", "description": "Not used yet (see above)."},
 						"machine": map[string]any{"type": "string", "description": "auto (default); another is not used yet."},
 					}}},
@@ -142,7 +144,7 @@ func sessionToolSpecs() []toolSpec {
 			Title: "My scheduled tasks",
 			Description: "我的云端定时任务列表与用量（My scheduled tasks and usage）. " +
 				"The caller's scheduled tasks — the console's 定时任务 page: each schedule {spec {id, revision, " +
-				"name, prompt, agent, cron | at, timezone, enabled, delivery {wechat, livepage}}, sync_state, observed (its " +
+				"name, prompt, agent, model, cron | at, timezone, enabled, delivery {wechat, livepage}}, sync_state, observed (its " +
 				"last run as the machine reported it)}, plus used and limits (tasks · daily_slots · daily_starts · " +
 				"concurrent) and unread. A scheduled task runs in the cloud on the person's own Tokenman machine, so " +
 				"it keeps running when their computer is off." + scheduleCaveat,
@@ -170,6 +172,7 @@ func sessionToolSpecs() []toolSpec {
 				"name":            map[string]any{"type": "string", "description": "A short name, 1–120 characters."},
 				"prompt":          map[string]any{"type": "string", "description": "What each run does, as its first turn (1–16000 characters)."},
 				"agent":           map[string]any{"type": "string", "enum": []string{"claude", "codex"}, "description": "Default: the hub's default agent."},
+				"model":           modelProp,
 				"cron":            map[string]any{"type": "string", "description": "e.g. \"0 8 * * *\" (08:00 every day), \"30 9 * * 1\" (Mondays 09:30)."},
 				"at":              map[string]any{"type": "string", "description": "HH:MM, once a day (instead of cron)."},
 				"timezone":        map[string]any{"type": "string", "description": "IANA name, default Asia/Shanghai."},
@@ -189,6 +192,7 @@ func sessionToolSpecs() []toolSpec {
 				"name":            map[string]any{"type": "string"},
 				"prompt":          map[string]any{"type": "string"},
 				"agent":           map[string]any{"type": "string", "enum": []string{"claude", "codex"}},
+				"model":           map[string]any{"type": "string", "description": "As schedule_create's; \"\" goes back to the machine's default."},
 				"cron":            map[string]any{"type": "string"},
 				"at":              map[string]any{"type": "string"},
 				"timezone":        map[string]any{"type": "string"},
@@ -210,6 +214,13 @@ const scheduleCaveat = " Only ever the caller's own schedules, through the conso
 	"checks and install onto their machine."
 
 var scheduleIDProp = map[string]any{"type": "string", "description": "A schedule's id from schedules_list (schedule-…)."}
+
+// modelProp is the optional model a session (or each run of a schedule) runs:
+// the hub's allowlist decides (fleet.mcp_models).
+var modelProp = map[string]any{"type": "string",
+	"description": "Optional model for a Claude session: opus, sonnet or haiku — the allowed values come from the hub's " +
+		"allowlist (a value it does not list is refused, naming the allowed ones). Default: the machine's default model. " +
+		"Not choosable for codex."}
 
 var scheduleDeliveryProp = map[string]any{"type": "object", "description": "Where each run's result goes. Default on create: {wechat: true}.",
 	"properties": map[string]any{"wechat": map[string]any{"type": "boolean"}, "livepage": map[string]any{"type": "boolean"}}}

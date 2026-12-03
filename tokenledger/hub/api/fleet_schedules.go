@@ -29,6 +29,7 @@ type scheduleRequest struct {
 	Name     *string            `json:"name,omitempty"`
 	Prompt   *string            `json:"prompt,omitempty"`
 	Agent    *string            `json:"agent,omitempty"`
+	Model    *string            `json:"model,omitempty"`
 	At       *string            `json:"at,omitempty"`
 	Cron     *string            `json:"cron,omitempty"`
 	Timezone *string            `json:"timezone,omitempty"`
@@ -287,6 +288,22 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 	if in.Agent != nil {
 		row.Spec.Agent = *in.Agent
 	}
+	if in.Model != nil {
+		row.Spec.Model = strings.ToLower(strings.TrimSpace(*in.Model))
+	}
+	// A model each run starts on (opus · sonnet · haiku): the hub's
+	// fleet.mcp_models allowlist, held whenever the model or the agent changes;
+	// none ⇒ the machine's default, byte for byte. A model is a Claude Code
+	// session's: no agent named ⇒ claude, said in the spec.
+	if row.Spec.Model != "" && (in.Model != nil || in.Agent != nil) {
+		if _, f := s.checkMCPModel(row.Spec.Agent, row.Spec.Model); f != nil {
+			httpError(w, 400, f.Message)
+			return
+		}
+		if row.Spec.Agent == "" {
+			row.Spec.Agent = "claude"
+		}
+	}
 	if in.At != nil {
 		row.Spec.At = *in.At
 		row.Spec.Cron = ""
@@ -414,10 +431,13 @@ func (s *Server) scheduleTarget(ctx context.Context, row store.Schedule) (store.
 		return store.FleetRow{}, errors.New("schedule login no longer belongs to you")
 	}
 	if c := s.nodes.get(row.Endpoint); c != nil {
-		if !c.canSchedule || (row.Spec.Agent != "" && !c.canScheduleAgent) {
+		// a model (schedule_model_v1): an older runtime would drop the field
+		// and run the default — never sent there, it waits for the upgrade
+		if !c.canSchedule || (row.Spec.Agent != "" && !c.canScheduleAgent) || (row.Spec.Model != "" && !c.canScheduleModel) {
 			return store.FleetRow{}, errors.New("runtime upgrade pending")
 		}
-	} else if peer, ok := s.peerOf(ctx, row.Endpoint); !ok || !peer.HasCap(schedule.Capability) || (row.Spec.Agent != "" && !peer.HasCap(schedule.AgentCapability)) {
+	} else if peer, ok := s.peerOf(ctx, row.Endpoint); !ok || !peer.HasCap(schedule.Capability) || (row.Spec.Agent != "" && !peer.HasCap(schedule.AgentCapability)) ||
+		(row.Spec.Model != "" && !peer.HasCap(schedule.ModelCapability)) {
 		return store.FleetRow{}, errors.New("runtime offline or upgrade pending")
 	}
 	return store.FleetRow{EndpointID: row.Endpoint, Hostname: row.Hostname, OSUser: row.Login, Present: true}, nil

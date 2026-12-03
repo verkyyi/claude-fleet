@@ -332,8 +332,11 @@ snapshot() {
     # <TAB><deepseek|deepseek-pro>` rows, off @cc_model_fixed 1 + @cc_model. Its
     # resume used to come back on the fleet's default model — a DeepSeek session
     # would return on an Anthropic account. No such window ⇒ no row.
-    tmux -L "$sock" list-windows -t "$sess" -F '#{@fleet_id}|#{@cc_model_fixed}|#{@cc_model}' 2>/dev/null \
-      | awk -F'|' '$1 != "" && $2 == "1" && ($3 == "deepseek" || $3 == "deepseek-pro") { printf "MODEL\t%s\t%s\n", $1, $3 }' >> "$tmp"
+    # A Claude model picked at creation (@cc_model_pick opus|sonnet|haiku, an MCP
+    # session_new's) rides the same row: its resume comes back on it, unfixed.
+    tmux -L "$sock" list-windows -t "$sess" -F '#{@fleet_id}|#{@cc_model_fixed}|#{@cc_model}|#{@cc_model_pick}' 2>/dev/null \
+      | awk -F'|' '$1 != "" && $2 == "1" && ($3 == "deepseek" || $3 == "deepseek-pro") { printf "MODEL\t%s\t%s\n", $1, $3; next }
+                   $1 != "" && $2 != "1" && ($4 == "opus" || $4 == "sonnet" || $4 == "haiku") { printf "MODEL\t%s\t%s\n", $1, $4 }' >> "$tmp"
     # Explicit execution metadata is a restriction, never a new grant. Keep it
     # in its own identity-keyed row so a lost local DB cannot turn a controlled
     # restore into legacy. Base64 keeps even malformed/multiline metadata from
@@ -861,6 +864,13 @@ restore() {
         wasmodel=$(awk -F'\t' -v f="${wtag#WIN:}" '$1 == "MODEL" && $2 == f { print $3; exit }' "$mf" 2>/dev/null)
         case "$wasmodel" in deepseek|deepseek-pro) launch="$launch --model $wasmodel" ;; *) wasmodel='' ;; esac ;;
       esac
+      # A Claude model picked at creation (opus|sonnet|haiku): the resume starts
+      # `--model <m>` too, stamped @cc_model_pick — never fixed. No row ⇒ as before.
+      local waspick=''
+      case "$wtag" in WIN:?*)
+        waspick=$(awk -F'\t' -v f="${wtag#WIN:}" '$1 == "MODEL" && $2 == f { print $3; exit }' "$mf" 2>/dev/null)
+        case "$waspick" in opus|sonnet|haiku) launch="$launch --model $waspick" ;; *) waspick='' ;; esac ;;
+      esac
       # NEVER a silent fresh session (issue #1265). A stale/pruned id used to fall
       # through `|| fleet-claude.sh` to a FRESH claude, and a window with no
       # transcript launched one outright — either way the window looked restored
@@ -897,6 +907,7 @@ restore() {
       # not a binding) may spawn (issue #4334): its @agent_spawn back before its launcher mounts the dispatch group.
       { [ "${wraw:-}" = 1 ] || [ "${wrepo:-}" = - ]; } && stamp="$stamp$(fleet_win_stamp_cmd @agent_spawn 1)"
       [ -n "$wasmodel" ] && stamp="$stamp$(fleet_win_stamp_cmd @cc_model_fixed 1 @cc_model "$wasmodel")"
+      [ -n "$waspick" ] && stamp="$stamp$(fleet_win_stamp_cmd @cc_model_pick "$waspick" @cc_model "$waspick")"
       # The wrapper must see its lifelong identity and explicit restriction
       # before its very first instruction. Parent-side writes after new-window
       # race the launch and can bypass a durable stop as a seemingly old session.

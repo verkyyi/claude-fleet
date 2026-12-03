@@ -18,7 +18,7 @@ import (
 // person's machine are that road's; nothing is re-implemented here.
 
 // scheduleFields are the definition's fields an agent may set.
-var scheduleFields = []string{"name", "prompt", "agent", "cron", "at", "timezone", "delivery"}
+var scheduleFields = []string{"name", "prompt", "agent", "model", "cron", "at", "timezone", "delivery"}
 
 // scheduleCall runs the console's schedule road inside the hub for owner.
 func (s *Server) scheduleCall(r *http.Request, owner, method string, q url.Values, body any) (map[string]any, error) {
@@ -92,6 +92,9 @@ func scheduleBody(args map[string]any, req *scheduleRequest) error {
 	if req.Agent, err = str("agent"); err != nil {
 		return err
 	}
+	if req.Model, err = str("model"); err != nil {
+		return err
+	}
 	if req.Cron, err = str("cron"); err != nil {
 		return err
 	}
@@ -122,6 +125,23 @@ func scheduleBody(args map[string]any, req *scheduleRequest) error {
 			}
 		}
 		req.Delivery = &d
+	}
+	return nil
+}
+
+// scheduleModelArg holds a model the agent gave to the hub's allowlist up
+// front, so the refusal is an INVALID_ARGUMENT naming what is allowed (the
+// schedule road holds it again against the stored agent).
+func (s *Server) scheduleModelArg(req scheduleRequest) error {
+	if req.Model == nil || *req.Model == "" {
+		return nil
+	}
+	agent := ""
+	if req.Agent != nil {
+		agent = *req.Agent
+	}
+	if _, f := s.checkMCPModel(agent, *req.Model); f != nil {
+		return f
 	}
 	return nil
 }
@@ -162,6 +182,9 @@ func (s *Server) callScheduleTool(r *http.Request, p fleetPrincipal, name string
 			// the person hears of each run on WeChat unless the agent says otherwise
 			req.Delivery = &schedule.Delivery{WeChat: true}
 		}
+		if err := s.scheduleModelArg(req); err != nil {
+			return nil, err
+		}
 		return s.scheduleCall(r, owner, http.MethodPost, nil, req)
 	case "schedule_update":
 		if err := checkFields(args, []string{"id", "revision", "action", "idempotency_key"}, scheduleFields...); err != nil {
@@ -184,6 +207,9 @@ func (s *Server) callScheduleTool(r *http.Request, p fleetPrincipal, name string
 		}
 		req := scheduleRequest{Action: action, ID: id, Key: key, Revision: int64(rev)}
 		if err := scheduleBody(args, &req); err != nil {
+			return nil, err
+		}
+		if err := s.scheduleModelArg(req); err != nil {
 			return nil, err
 		}
 		return s.scheduleCall(r, owner, http.MethodPost, nil, req)

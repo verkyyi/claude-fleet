@@ -993,6 +993,36 @@ func (s *Server) sessionStopTool(r *http.Request, args map[string]any) (any, err
 	return a, nil
 }
 
+// sessionOpenBody is what one session_new item asks the home's /api/open:
+// its agent and first line, and its model only when one was chosen (none ⇒
+// byte for byte the open it always sent).
+func sessionOpenBody(agent, text, model string) map[string]any {
+	body := map[string]any{"agent": agent, "text": text}
+	if model != "" {
+		body["model"] = model
+	}
+	return body
+}
+
+// sessionModelResult says on an opened item which model it runs: the home's
+// answer echoes the one it applied. A chat service from before the option
+// ignores the field (a JSON key it does not read) and opens on its default —
+// that is said in the item's notice, never a failed open.
+func sessionModelResult(res, answer map[string]any, model string) {
+	if model == "" {
+		return
+	}
+	if applied, _ := answer["model"].(string); applied == model {
+		res["model"] = applied
+		return
+	}
+	if n, _ := res["notice"].(string); n != "" {
+		res["notice"] = n + "; " + mcpModelNotApplied
+		return
+	}
+	res["notice"] = mcpModelNotApplied
+}
+
 // sessionNewMax is how many sessions one session_new may open.
 const sessionNewMax = 8
 
@@ -1006,10 +1036,10 @@ func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[stri
 	}
 	items, ok := args["items"].([]any)
 	if !ok || len(items) == 0 || len(items) > sessionNewMax {
-		return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items is a list of 1–%d {text, agent, repo?, machine?}", sessionNewMax))
+		return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items is a list of 1–%d {text, agent, model?, repo?, machine?}", sessionNewMax))
 	}
 	type item struct {
-		Text, Agent, Repo, Machine string
+		Text, Agent, Model, Repo, Machine string
 	}
 	parsed := make([]item, len(items))
 	for i, raw := range items {
@@ -1017,8 +1047,8 @@ func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[stri
 		if !ok {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d] is an object", i))
 		}
-		if err := checkFields(m, []string{"text"}, "agent", "repo", "machine"); err != nil {
-			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d]: text is required; agent, repo, machine optional", i))
+		if err := checkFields(m, []string{"text"}, "agent", "model", "repo", "machine"); err != nil {
+			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d]: text is required; agent, model, repo, machine optional", i))
 		}
 		it := item{}
 		it.Text, _ = m["text"].(string)
@@ -1034,6 +1064,17 @@ func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[stri
 		if it.Agent != "claude" && it.Agent != "codex" {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d].agent is claude or codex", i))
 		}
+		if v, ok := m["model"]; ok && v != nil {
+			ms, isStr := v.(string)
+			if !isStr {
+				return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d].model must be a string", i))
+			}
+			mm, f := s.checkMCPModel(it.Agent, ms)
+			if f != nil {
+				return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d].%s", i, f.Message))
+			}
+			it.Model = mm
+		}
 		parsed[i] = it
 	}
 	results := make([]map[string]any, len(parsed))
@@ -1044,7 +1085,7 @@ func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[stri
 			defer wg.Done()
 			ik := key + "#" + strconv.Itoa(i)
 			out, err, replay := sessionIdems.once("new\x00"+p.Actor+"\x00"+ik, argsDigest(it), func() (any, error) {
-				a, err := s.chatCall(r, "open", nil, map[string]any{"agent": it.Agent, "text": it.Text}, 60*time.Second)
+				a, err := s.chatCall(r, "open", nil, sessionOpenBody(it.Agent, it.Text, it.Model), 60*time.Second)
 				if err != nil {
 					return nil, err
 				}
@@ -1087,6 +1128,7 @@ func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[stri
 			if v, ok := a["notice"].(string); ok && v != "" {
 				res["notice"] = v
 			}
+			sessionModelResult(res, a, it.Model)
 			if replay {
 				res["replayed"] = true
 			}

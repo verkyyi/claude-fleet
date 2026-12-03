@@ -240,9 +240,16 @@ has "$argv" "--model fable" || st_fail "the launch must run FLEET_MODEL — no c
 grep -q '@cc_model fable' "$WORK/tmuxlog" 2>/dev/null || st_fail "the pane must be stamped @cc_model fable (tmux: $(cat "$WORK/tmuxlog" 2>/dev/null))"
 [ ! -s "$WORK/account.calls" ] || st_fail "the launcher must ask fleet-account.sh nothing (T550): $(cat "$WORK/account.calls")"
 st_pass "no pick, no cap swap: FLEET_MODEL launches, subagents follow, @cc_model stamped (T550)"
+: > "$WORK/tmuxlog"
 argv="$(run --model haiku)"
 has "$argv" "--model haiku" || st_fail "caller --model was dropped" "$argv"
-st_pass "an explicit caller --model still wins"
+case "$argv" in *"--model fable"*) st_fail "the conf model was added ALONGSIDE the caller's" "$argv" ;; esac
+# a session opened on a chosen model (dash-raw-session --model sonnet|haiku, an
+# MCP session_new): the caller's model is the effective one — stamped, and the
+# subagent tier follows it
+grep -q '@cc_model haiku' "$WORK/tmuxlog" 2>/dev/null || st_fail "a caller --model haiku must stamp @cc_model haiku (tmux: $(cat "$WORK/tmuxlog" 2>/dev/null))"
+[ "$(cat "$WORK/subm")" = haiku ] || st_fail "subagents follow the caller's model (got '$(cat "$WORK/subm")')"
+st_pass "an explicit caller --model still wins, is stamped @cc_model and leads the subagents"
 printf 'FLEET_MODEL="opus"\n' > "$WORK/conf/fleets/f1/conf"
 
 # --- #563: the launcher pre-trusts THIS fleet's checkout before exec ------------

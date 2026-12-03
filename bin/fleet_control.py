@@ -222,12 +222,14 @@ class Control(NativeExitSubmission):
             # The model the asker chose at creation (J7BN P1): only a DeepSeek
             # profile travels — Claude Code on DeepSeek through the proxy, fixed
             # for the session's life. Anything else is said once and dropped.
+            # A Claude model by name (opus · sonnet · haiku — an MCP worker_start's,
+            # held to the hub's fleet.mcp_models) travels too, unfixed.
             m = str(model).strip().lower()
-            if m in ("deepseek", "deepseek-pro"):
+            if m in ("deepseek", "deepseek-pro", "opus", "sonnet", "haiku"):
                 env["FLEET_CONTROL_MODEL"] = m
             else:
-                print("fleet-control: start model %r ignored (only deepseek / deepseek-pro)" % (str(model)[:40],),
-                      file=sys.stderr)
+                print("fleet-control: start model %r ignored (only deepseek / deepseek-pro / opus / sonnet / haiku)"
+                      % (str(model)[:40],), file=sys.stderr)
         if draft:
             env["FLEET_CONTROL_DRAFT"] = "1"
         if dispatch:
