@@ -7449,9 +7449,26 @@ fleet_hub_place() {
   case "$pas" in [A-Za-z0-9]*) case "$pas" in *[!A-Za-z0-9_.:-]*) pas='' ;; esac ;; *) pas='' ;; esac
   [ "$num" = scratch ] && [ -n "$pbody" ] && [ -s "$pbody" ] || pbody=''
   t0=$(fleet_now_ms)
-  out=$(_fleet_hub_env; bash -c "$cmd \"\$@\"" place --node "$node" ${owid:+--origin-wid "$owid"} ${agent:+--agent "$agent"} \
-        ${wait:+--wait "$wait"} ${acct:+--account "$acct"} ${name:+--name "$name"} ${reap:+--reap "$reap"} \
-        ${nh:+--not-here "$nh"} ${pas:+--as "$pas"} ${pbody:+--body-file "$pbody"} ${pmodel:+--model "$pmodel"} "$repo" "$num" "$wid" </dev/null 2>"$ef"); rc=$?
+  # Over the person's working limit (claude-fleet#5795) the hub answers
+  # `REFUSED QUEUED` and keeps this start's place in their line while the SAME
+  # key asks again: one key per placement (a dispatch's own request id when it
+  # carries one), asked every FLEET_PLACE_QUEUE_POLL s for at most
+  # FLEET_PLACE_QUEUE_WAIT s (0 = once), 「排队中（第 N 个）」 on stderr when it moves.
+  local qkey='' qend qpoll qsaid='' qwhy
+  [ -n "${FLEET_DISPATCH:-}" ] || qkey="place-$(date +%s)-$$-${RANDOM:-0}"
+  qpoll=${FLEET_PLACE_QUEUE_POLL:-10}; case "$qpoll" in ''|*[!0-9]*|0) qpoll=10 ;; esac
+  qend=${FLEET_PLACE_QUEUE_WAIT:-600}; case "$qend" in ''|*[!0-9]*) qend=600 ;; esac
+  qend=$(( $(date +%s) + qend ))
+  while :; do
+    out=$(_fleet_hub_env; bash -c "$cmd \"\$@\"" place ${qkey:+--key "$qkey"} --node "$node" ${owid:+--origin-wid "$owid"} ${agent:+--agent "$agent"} \
+          ${wait:+--wait "$wait"} ${acct:+--account "$acct"} ${name:+--name "$name"} ${reap:+--reap "$reap"} \
+          ${nh:+--not-here "$nh"} ${pas:+--as "$pas"} ${pbody:+--body-file "$pbody"} ${pmodel:+--model "$pmodel"} "$repo" "$num" "$wid" </dev/null 2>"$ef"); rc=$?
+    case "$rc:${out%%$'\n'*}" in "4:REFUSED QUEUED"*) ;; *) break ;; esac
+    [ $(( $(date +%s) + qpoll )) -lt "$qend" ] || break
+    qwhy=${out%%$'\n'*}; qwhy=${qwhy#*$'\t'}
+    [ "$qwhy" = "$qsaid" ] || { printf 'fleet: %s\n' "$qwhy" >&2; qsaid=$qwhy; }
+    sleep "$qpoll"
+  done
   pms=$(( $(fleet_now_ms) - t0 ))
   # The hub's time after its decision (a remote start's opening) is not the
   # placement's: place_ms is the wait for the hub's word (T672).

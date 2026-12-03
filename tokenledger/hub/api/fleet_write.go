@@ -1019,6 +1019,12 @@ func (s *Server) submitWrite(ctx context.Context, p fleetPrincipal, tool string,
 		if err := s.checkMemberSessions(target, time.Now()); err != nil {
 			return nil, err
 		}
+		// A person's sessions working at once (claude-fleet#5795): over it the
+		// start waits in their line; the same key asked again keeps its place.
+		if err := s.workGateLogin(target.Hostname, target.OSUser, workLineRef("op", p.Actor, idem), tool,
+			strings.TrimSpace(w.repo+" "+target.Hostname), time.Now()); err != nil {
+			return nil, err
+		}
 	}
 
 	if tool == "worker_start" {
@@ -2291,6 +2297,17 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 				}
 				body.Value = l.String()
 			}
+		case strings.HasPrefix(body.Key, WorkingLimitPrefix) && principalKeyRE.MatchString(body.Key[len(WorkingLimitPrefix):]):
+			// A person's sessions working at once (claude-fleet#5795): <n>,
+			// 0 = no limit; "" removes it (= their class's, fleet.working_limits).
+			if body.Value != "" {
+				n, err := parseWorkingCount(body.Key, body.Value)
+				if err != nil {
+					httpError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				body.Value = strconv.Itoa(n)
+			}
 		case strings.HasPrefix(body.Key, OrgBudgetPrefix) && orgIDRE.MatchString(body.Key[len(OrgBudgetPrefix):]):
 			// An organization's budget (task PNWW): 5h=…,week=…,month=…; "" removes it.
 			if body.Value != "" {
@@ -2447,7 +2464,7 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		default:
-			httpError(w, http.StatusBadRequest, "only fleet.node_cap.<machine>, "+SvcLoginsKey+", "+SvcPerLoginKey+", "+NodeUserCapPrefix+"<machine>, "+SpareMaxPrefix+"<cluster>, "+ClusterRegionPrefix+"<cluster>, "+DoorClusterPrefix+"<door>, "+DoorAddressPrefix+"<door>, "+CredPodProvidersPrefix+"<cluster>, "+NodeLoginPrefix+"<machine>, "+NodeMaintenancePrefix+"<machine>, "+NodeTrustPrefix+"<machine>, "+NodeRelayPrefix+"<machine> (\"\" only), "+ClientDefaultsPrefix+"<KEY>, "+PersonBudgetPrefix+"<principal>, "+OrgBudgetPrefix+"<org>, "+MemberLimitsPrefix+"<principal>, "+SvcBudgetPrefix+"<svc>, "+SvcTenantBudgetPrefix+"<svc>[.<tenant>], fleet.svc.<svc>.tenants, fleet.svc.<svc>.yield_pct, "+ComputeAutoKey+", "+userSettingPrefix+"<id>"+machineLoginSuffix+" and "+strings.Join(hubSettingKeys(), ", ")+" are settable")
+			httpError(w, http.StatusBadRequest, "only fleet.node_cap.<machine>, "+SvcLoginsKey+", "+SvcPerLoginKey+", "+NodeUserCapPrefix+"<machine>, "+SpareMaxPrefix+"<cluster>, "+ClusterRegionPrefix+"<cluster>, "+DoorClusterPrefix+"<door>, "+DoorAddressPrefix+"<door>, "+CredPodProvidersPrefix+"<cluster>, "+NodeLoginPrefix+"<machine>, "+NodeMaintenancePrefix+"<machine>, "+NodeTrustPrefix+"<machine>, "+NodeRelayPrefix+"<machine> (\"\" only), "+ClientDefaultsPrefix+"<KEY>, "+PersonBudgetPrefix+"<principal>, "+OrgBudgetPrefix+"<org>, "+MemberLimitsPrefix+"<principal>, "+WorkingLimitPrefix+"<principal>, "+SvcBudgetPrefix+"<svc>, "+SvcTenantBudgetPrefix+"<svc>[.<tenant>], fleet.svc.<svc>.tenants, fleet.svc.<svc>.yield_pct, "+ComputeAutoKey+", "+userSettingPrefix+"<id>"+machineLoginSuffix+" and "+strings.Join(hubSettingKeys(), ", ")+" are settable")
 			return
 		}
 		now := time.Now()

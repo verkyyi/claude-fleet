@@ -293,8 +293,12 @@ const testIdentityReap = "done:10m"
 // held elsewhere, REFUSED <code> for everything else.
 func refusedAnswer(err error, pl *Placement) ClientPlaceResponse {
 	e := errorObject(err)
+	state := "refused"
+	if e["code"] == codeQueued {
+		state = "queued" // in the person's line (claude-fleet#5795): asked again with the same key, it keeps its place
+	}
 	return ClientPlaceResponse{Line: "REFUSED " + e["code"] + "\t" + oneLine(e["message"]), Exit: 4,
-		State: "refused", Placement: pl}
+		State: state, Placement: pl}
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

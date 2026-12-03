@@ -146,6 +146,10 @@ func (s *Server) continueTask(ctx context.Context, p fleetPrincipal, t store.Fle
 	if err := s.checkContinueTarget(ctx, p, target, agent); err != nil {
 		return nil, err
 	}
+	if err := s.workGateLogin(target.Hostname, target.OSUser, workLineRef("op", p.Actor, key), "task_continue",
+		store.TaskRef(t.ID), time.Now()); err != nil {
+		return nil, err
+	}
 	params, request, err := continuationStart(source, key, agent, intent, target)
 	if err != nil {
 		return nil, err

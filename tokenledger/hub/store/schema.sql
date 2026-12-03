@@ -826,3 +826,12 @@ CREATE TABLE IF NOT EXISTS hub_request_subscribe (
     template_id TEXT NOT NULL,
     consumed INTEGER NOT NULL DEFAULT 0
 );
+-- claude-fleet#5795: a person's line for a working slot (fleet.working_limits).
+-- A ticket per (principal, ref); the caller re-asks with the same ref to keep
+-- its place. fleet_work_line_owners only serializes one person's admissions.
+CREATE TABLE IF NOT EXISTS fleet_work_line_owners (principal TEXT PRIMARY KEY, revision BIGINT NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS fleet_work_line (
+ principal TEXT NOT NULL, ref TEXT NOT NULL, road TEXT NOT NULL DEFAULT '', label TEXT NOT NULL DEFAULT '',
+ enqueued BIGINT NOT NULL, seen BIGINT NOT NULL, admitted BIGINT NOT NULL DEFAULT 0,
+ PRIMARY KEY(principal, ref)
+);

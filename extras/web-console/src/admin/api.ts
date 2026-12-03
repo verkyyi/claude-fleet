@@ -119,6 +119,8 @@ export type PersonBudget = {
   trial_spent_usd?: number;
   trial_sessions?: number;
   upgrade_asked?: string;
+  // sessions working at once across their machines (claude-fleet#5795)
+  working?: { working_now: number; working_limit: number; working_class?: string; working_queued: number };
 };
 
 export type NodeMachine = { hostname?: string; spare?: number; spare_target?: number; logins_used?: number; login_cap?: number };

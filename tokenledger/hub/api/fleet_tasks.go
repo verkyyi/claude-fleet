@@ -80,6 +80,11 @@ func (s *Server) taskAnswered(task *store.FleetTask, out *ClientPlaceResponse) {
 	switch out.State {
 	case "done":
 		u.State = store.TaskOpen
+	case "queued":
+		// Waiting for a working slot (claude-fleet#5795): still on its way.
+		u.State = store.TaskPlacing
+		_, why, _ := strings.Cut(out.Line, "\t")
+		u.Note = oneLine(why)
 	case "refused", "failed", "held":
 		u.State = store.TaskRefused
 		_, why, _ := strings.Cut(out.Line, "\t")

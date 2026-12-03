@@ -541,6 +541,13 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # read); `fleet-doctor`'s `machine` line states the total either way — read a
 # week of peaks there before picking a number. Crash restore, quota migration and
 # handoff re-house running sessions and never pass any cap.
+# Not to be confused with the hub's per-PERSON limit on sessions WORKING at once
+# across all their machines, `fleet.working_limits` / `fleet.working_limit.<pid>`
+# (claude-fleet#5795, tokenledger/README.md): this cap counts a machine's OPEN
+# sessions and protects the machine; `fleet.node_cap.<machine>` counts one login's
+# open sessions there; `fleet.member_limits.<pid>` sessions= a trial / paid person's
+# open sessions on the login a start lands on; schedule `concurrent` (below) a
+# person's scheduled runs at once. Only the working limit queues instead of refusing.
 # @label=Max sessions — all logins @group=caps @tier=internal @scope=global @edit=int @unit=sessions
 #FLEET_MACHINE_MAX_SESSIONS=0
 # @label=Machine session file stale after @group=caps @tier=internal @scope=global @edit=int @unit=s
