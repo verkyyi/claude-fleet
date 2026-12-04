@@ -234,11 +234,11 @@ print(json.dumps(d, separators=(",", ":"), ensure_ascii=False))' "$fp_p" "$fp_m"
     printf 'fleet-open: %s:%s → 本机 :%s（经到 %s 的连接）\n' "$fp_m" "$fp_r" "$fp_p" "$fp_m" >&2
   fi
   # this machine's fleet session, with no pane of ours: the first live one
-  if [ -z "${TMUX:-}" ] && [ -f "$BIN/fleet-client-core.sh" ]; then
-    # shellcheck source=fleet-client-core.sh
-    . "$BIN/fleet-client-core.sh" 2>/dev/null
-    FC_SESS=$(fleet_sockets 2>/dev/null | head -n 1)
-    [ -n "$FC_SESS" ] && FP_SOCK=$(fleet_socket "$FC_SESS") && tmux() { command tmux -L "$FP_SOCK" "$@"; }
+  # (a non-login ssh: PATH and the locale filled first — fc_home_session)
+  if [ -z "${TMUX:-}" ]; then
+    # shellcheck source=fleet-client-lib.sh
+    . "$BIN/fleet-client-lib.sh" 2>/dev/null && fc_home_session "$BIN" \
+      || { FC_SESS=''; printf 'fleet-open: 家这边没找到 fleet（%s）\n' "${FC_WHY:-?}" >&2; }
   fi
 fi
 

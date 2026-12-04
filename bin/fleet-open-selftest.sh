@@ -38,7 +38,9 @@
 #               relayed to that home as `--from-peer <node>:<login> -- <loopback URL>`
 #               and its result is ours; a home that cannot be asked → the old roads
 #   • PEER      `--from-peer`: the home forwards the peer's port (FLEET_OPEN_FWD_CMD)
-#               and its 看台's loop gets the HOME's port, the receipt comes back
+#               and its 看台's loop gets the HOME's port, the receipt comes back;
+#               and under the env `fleet-peerlink.py exec` really gives it (env -i,
+#               PATH=/usr/bin:/bin, no locale — tmux only in FLEET_TOOL_DIRS)
 #   • RECORD    open.last holds the last result + kind, never the URL
 #   • DOCTOR    fleet-doctor's `open` line: no secret → INFO; secret 0600 + last
 #               result → PASS naming it; a loose secret → WARN
@@ -356,6 +358,44 @@ RES=$(FLEET_OPEN_WHERE_CMD="$WORK/bin/where-thin" FLEET_OPEN_FWD_CMD="$WORK/bin/
 [ "$(cat "$STATE/fwd.argv" 2>/dev/null)" = "mac-c carol 8765" ] && st_ok "PEER forwards the peer's port over the link" || st_miss "PEER fwd argv: $(cat "$STATE/fwd.argv" 2>/dev/null)"
 payload 'd["rport"] == 41234 and d["path"] == "/d/a/" and d["node"] == "mac-c"' \
   && st_ok "PEER the loop is handed the HOME's port" || st_miss "PEER payload"
+# The home as `fleet-peerlink.py exec` really runs it (2026-12-04): a NON-LOGIN ssh —
+# PATH=/usr/bin:/bin (no tmux on it), no $TMUX, no locale. Its tmux lives in a
+# FLEET_TOOL_DIRS dir only, and (as a real tmux does) prints a -F TAB as `_` unless
+# the locale is UTF-8. Nothing faked past the tmux: fleet_sockets, fc_clients and
+# thin_open run for real.
+mkdir -p "$WORK/hometools" "$FLEET_CONF_DIR/fleets/fleet-x"
+# a bare non-login PATH (/usr/bin:/bin) — but one with no tmux on it: a runner
+# whose /usr/bin carries a real tmux gets the same dirs as links, tmux left out
+BAREPATH=/usr/bin:/bin
+if [ -x /usr/bin/tmux ] || [ -x /bin/tmux ]; then
+  mkdir -p "$WORK/barebin"
+  for _b in /usr/bin/* /bin/*; do
+    case "${_b##*/}" in tmux) continue ;; esac
+    [ -e "$WORK/barebin/${_b##*/}" ] || ln -s "$_b" "$WORK/barebin/${_b##*/}"
+  done
+  BAREPATH="$WORK/barebin"
+fi
+echo 'FLEET_SESSION=fleet-x' > "$FLEET_CONF_DIR/fleets/fleet-x/conf"
+cat > "$WORK/hometools/tmux" <<HT
+#!/bin/sh
+[ "\$1" = -L ] && { [ "\$2" = fleet-x ] || exit 1; shift 2; }
+case "\$1" in
+  has-session) exit 0 ;;
+  list-clients)
+    case "\${LC_ALL:-\${LC_CTYPE:-\${LANG:-}}}" in *UTF-8*|*utf8*|*UTF8*|*utf-8*) cat "$STATE/clients" ;;
+      *) tr '\t' '_' < "$STATE/clients" ;; esac ;;
+  *) exit 1 ;;
+esac
+HT
+chmod +x "$WORK/hometools/tmux"
+rm -f "$WORK/thin.out"; loop ok
+RES=$(env -i PATH="$BAREPATH" HOME="$HOME" FLEET_CONF_DIR="$FLEET_CONF_DIR" FLEET_TOOL_DIRS="$WORK/hometools" \
+        TMPDIR="$WORK" FLEET_OPEN_WHERE_CMD="$WORK/bin/where-thin" FLEET_THIN_OPEN_OUT="$WORK/thin.out" FLEET_OPEN_ACK_WAIT=3 \
+        bash "$OPEN" --from-peer mac-c:carol -- 'https://github.com/x' 2>"$WORK/err"); RC=$?; wait
+[ "$RC" = 0 ] && [ "$RES" = opened ] && st_ok "PEER under a bare non-login ssh env: tmux found off FLEET_TOOL_DIRS, the UTF-8 rows parse, its 看台 opened it" \
+  || st_miss "PEER bare env ($RC): $RES / $(cat "$WORK/err")"
+payload 'd.get("url") == "https://github.com/x"' && st_ok "PEER bare env: the 7502 reached the home's 看台" || st_miss "PEER bare env payload"
+# (last: the doctor leg below reads this failure as open.last)
 RES=$(FLEET_OPEN_WHERE_CMD="$WORK/bin/where-thin" FLEET_OPEN_FWD_CMD=false "$OPEN" --from-peer mac-c:carol -- ':8765/' 2>/dev/null); RC=$?
 [ "$RC" = 4 ] && case "$RES" in failed:*) true ;; *) false ;; esac && st_ok "PEER no link to the peer → failed" || st_miss "PEER no link ($RC): $RES"
 rm -f "$RV/Mac-1"

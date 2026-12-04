@@ -135,15 +135,17 @@ usage() {
   printf '  --client <tty> send to this tmux client (skips the iTerm2 match)\n'
   printf '  --single       one-shot File= escape (iTerm2 < 3.5)\n'
   printf '  --fetch <id>   (a thin loop) the bytes of the file a show registered under <id>\n'
+  printf '  --from-peer <machine>:<login>   (a home, over the peer link) the file came from <machine>\n'
 }
 
-inline=0; client=""; single=0; files=()
+inline=0; client=""; single=0; files=(); from_peer=
 while [ $# -gt 0 ]; do
   case "$1" in
     --inline) inline=1 ;;
     --client) client="${2:-}"; shift ;;
     --client=*) client="${1#--client=}" ;;
     --single) single=1 ;;
+    --from-peer) from_peer="${2:-}"; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; while [ $# -gt 0 ]; do files+=("$1"); shift; done; break ;;
     -*) printf 'fleet-show: unknown option %s\n' "$1" >&2; usage >&2; exit 1 ;;
@@ -222,6 +224,15 @@ result() {
 
 [ "$SHOW" = 0 ] && degrade 'FLEET_SHOW=0'
 
+# --from-peer <machine>:<login> (a home, asked over <machine>'s peer link — below): the
+# person watches <machine> through OUR 看台; the file was copied here
+# (`fleet-peerlink.py put`) and goes to that 看台's loop. No pane of ours: the home's
+# session (fc_home_session: a non-login ssh's PATH and locale put right).
+if [ -n "$from_peer" ]; then
+  case "$from_peer" in *:*) ;; *) echo 'fleet-show: --from-peer <machine>:<login>' >&2; exit 1 ;; esac
+  case "$from_peer" in *[!A-Za-z0-9._:-]*|:*|*:) echo 'fleet-show: --from-peer <machine>:<login>' >&2; exit 1 ;; esac
+fi
+
 # ---- the person's client first (issue #1717) -----------------------------------------
 # fleet-client-where.sh says where the person is (EPIC #1710 rule 7). Their client
 # holds the hub's lease → each file goes to it as a show_file action: it fetches the
@@ -229,7 +240,7 @@ result() {
 # iTerm2's escape (an iTerm2 at the far end of an ssh — --inline kept), or says
 # 「回到电脑上再看」 (a phone). No hub and the client here is on this computer's own
 # screen → `open` it here. Anything else → the terminal road below, as before.
-if [ "${FLEET_SHOW_CLIENT:-1}" != 0 ] && command -v python3 >/dev/null 2>&1; then
+if [ -z "$from_peer" ] && [ "${FLEET_SHOW_CLIENT:-1}" != 0 ] && command -v python3 >/dev/null 2>&1; then
   if [ -n "${FLEET_OPEN_WHERE_CMD:-}" ]; then cw=$($FLEET_OPEN_WHERE_CMD --json 2>/dev/null) || :
   else cw=$(bash "$BIN/fleet-client-where.sh" --json 2>/dev/null) || :; fi
   cw_src=$(printf '%s' "$cw" | python3 -c 'import json,sys
@@ -287,11 +298,11 @@ fi
 # path. rc 1 = no such 看台: the terminal road below, as before.
 RV_DIR="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/remote-views"
 thin_show() {
-  [ -d "$RV_DIR" ] && [ -n "${TMUX:-}" ] || return 1
+  [ -d "$RV_DIR" ] && { [ -n "${TMUX:-}" ] || [ -n "$from_peer" ]; } || return 1
   command -v python3 >/dev/null 2>&1 || return 1
   # shellcheck source=/dev/null
   . "$BIN/fleet-client-lib.sh" || return 1
-  fc_session || return 1
+  if [ -n "$from_peer" ]; then fc_home_session "$BIN" || return 1; else fc_session || return 1; fi
   local rows ttyp row tok caps dev who f id total=0 size deadline ids=() names=() paths=() left=() i
   rows=$(awk -F '\t' -v s="$FC_SESS" '$2 == s && $3 == "thin" && FILENAME !~ /-via-[^\/]*$/ { print }' "$RV_DIR"/* 2>/dev/null)
   [ -n "$rows" ] || return 1
@@ -307,6 +318,7 @@ thin_show() {
 try: print(json.loads(base64.urlsafe_b64decode(sys.stdin.read().strip().replace("+", "-").replace("/", "_") + "==")).get("device") or "")
 except Exception: print("")' 2>/dev/null)
   who=''; [ -n "${TMUX_PANE:-}" ] && who=$(tmux display-message -p -t "$TMUX_PANE" '#{window_name}' 2>/dev/null)
+  [ -z "$who" ] && [ -n "$from_peer" ] && who="${from_peer%%:*}"
   mkdir -p "$SHOWS" 2>/dev/null && chmod 700 "$SHOWS" 2>/dev/null || return 1
   for f in ${files[@]+"${files[@]}"}; do
     size=$(wc -c < "$f" | tr -d ' ')
@@ -351,9 +363,85 @@ PY2
   return 2
 }
 THIN_LEFT=()
+# The home's side of via_show: its own 看台's loop, or a failure for each file — there
+# is no terminal of ours to fall back on here (the asking machine has its own).
+if [ -n "$from_peer" ]; then
+  thin_show; trc=$?
+  if [ "$trc" = 2 ]; then why='the thin client on the home never came for it'
+  else why="no thin client of the person on the home${FC_WHY:+ ($FC_WHY)}"; fi
+  for f in ${files[@]+"${files[@]}"}; do
+    [ "$trc" = 2 ] && { case " ${THIN_LEFT[*]-} " in *" $f "*) ;; *) continue ;; esac; }
+    result "$(basename "$f")" fail "$why" "家 $(hostname -s)"
+  done
+  exit "$RC"
+fi
+
+# via_show — the person's newest client here is ANOTHER machine's thin 看台
+# (`<id>-via-<home>`, EPIC #2999 C4 — 「经 mac-d」), fleet-open's via_relay for a file:
+# its loop talks to its home only, so each file is copied to the home over our peer
+# link (`fleet-peerlink.py put`, a 0700 directory there) and the home runs
+# `fleet-show.sh --from-peer <me>:<login>` on it — its own thin_show — whose result
+# lines come back here as ours; the copy is removed once the home is done (a loop that
+# fetched it has the bytes; one that never came gets nothing more). rc 1 = no such
+# 看台, or the home could not be asked (no link, an older home without --from-peer):
+# the terminal road below, as before.
+via_show() {
+  [ -d "$RV_DIR" ] && [ -n "${TMUX:-}" ] || return 1
+  command -v python3 >/dev/null 2>&1 || return 1
+  # shellcheck source=/dev/null
+  . "$BIN/fleet-client-lib.sh" || return 1
+  fc_session || return 1
+  local newest vf home node me f rp out res n rbin="${FLEET_REMOTE_BIN:-.claude/fleet/bin}" rpaths=()
+  newest=$(fc_clients '#{client_activity}	#{client_tty}' | sort -t '	' -k1,1nr | head -n 1 | cut -f2)
+  [ -n "$newest" ] || return 1
+  vf=$(awk -F '\t' -v t="$newest" '$1 == t && $3 == "thin" && FILENAME ~ /-via-[^\/]*$/ { print FILENAME; exit }' "$RV_DIR"/* 2>/dev/null)
+  [ -n "$vf" ] || return 1
+  home="${vf##*-via-}"
+  node=$(tr '\t' '\n' < "$vf" | sed -n 's/^node=//p' | head -n 1)
+  [ -n "$node" ] || node=$(hostname -s)
+  me=$(id -un)
+  case "$home:$node:$me" in *[!A-Za-z0-9._:-]*) return 1 ;; esac
+  for f in ${files[@]+"${files[@]}"}; do
+    if [ -n "${FLEET_SHOW_PUT_CMD:-}" ]; then rp=$($FLEET_SHOW_PUT_CMD "$home" "$(abspath "$f")" 2>/dev/null)
+    else rp=$(python3 "$BIN/fleet-peerlink.py" put "$home" "$(abspath "$f")" 2>/dev/null); fi
+    case "$rp" in /*/fleet-peer-put.*/*) rpaths+=("$rp") ;; *)
+      printf 'fleet-show: 没能把 %s 送到家 %s（%s）— 改走老路\n' "$(basename "$f")" "$home" "${rp:-到它的连接不在}" >&2
+      [ "${#rpaths[@]}" -gt 0 ] && via_cleanup "$home" "${rpaths[@]}"  # bash32-ok: guarded non-empty
+      return 1 ;;
+    esac
+  done
+  # one call: the home's fleet-show on every copy, then the copies go — whatever it said
+  local args=(sh -c 'b=$1; fp=$2; shift 2; bash "$b" --from-peer "$fp" "$@"; rc=$?
+for p; do case "$p" in */fleet-peer-put.*/*) rm -rf "${p%/*}" ;; esac; done; exit $rc' _ "$rbin/fleet-show.sh" "$node:$me")
+  [ "$inline" = 1 ] && args+=(--inline)
+  args+=(-- "${rpaths[@]}")  # bash32-ok: one per file
+  if [ -n "${FLEET_OPEN_RELAY_CMD:-}" ]; then out=$($FLEET_OPEN_RELAY_CMD "$home" "${args[@]}")
+  else out=$(python3 "$BIN/fleet-peerlink.py" exec "$home" -- "${args[@]}"); fi
+  res=$(printf '%s\n' "$out" | grep -E '^(saved:|unconfirmed$|failed:)')
+  n=$(printf '%s\n' "$res" | grep -c .)
+  if [ "$n" != "${#files[@]}" ]; then
+    printf 'fleet-show: 经 %s 没送到（%s）— 改走老路\n' "$home" "$(printf '%s\n' "$out" | tail -n 1 | cut -c1-120)" >&2
+    return 1
+  fi
+  printf 'fleet-show: %s 个文件 → 经 %s 的看台\n' "$n" "$home" >&2
+  printf '%s\n' "$res"
+  # a home that could not hand it on: the PATH here, so the agent can say where it is
+  if printf '%s\n' "$res" | grep -q '^failed:'; then
+    for f in ${files[@]+"${files[@]}"}; do printf 'PATH %s\n' "$(abspath "$f")"; done
+    exit 2
+  fi
+  exit 0
+}
+via_cleanup() {  # <home> <remote path>… — the copies a half-done via_show left there
+  local home="$1"; shift
+  if [ -n "${FLEET_OPEN_RELAY_CMD:-}" ]; then $FLEET_OPEN_RELAY_CMD "$home" sh -c 'for p; do rm -rf "${p%/*}"; done' _ "$@" >/dev/null 2>&1
+  else python3 "$BIN/fleet-peerlink.py" exec "$home" -- sh -c 'for p; do rm -rf "${p%/*}"; done' _ "$@" >/dev/null 2>&1; fi
+}
 case "${cw_src:-}" in "hub active thin"|"local active thin")
   # rc 2: the loop never came for these — they alone take the terminal road
-  thin_show; [ "$?" = 2 ] && files=("${THIN_LEFT[@]}") ;;  # bash32-ok: rc 2 ⇒ THIN_LEFT non-empty
+  thin_show; trc=$?
+  if [ "$trc" = 2 ]; then files=("${THIN_LEFT[@]}")  # bash32-ok: rc 2 ⇒ THIN_LEFT non-empty
+  else via_show; fi ;;
 esac
 
 # ---- pick the client (bin/fleet-client-lib.sh — shared with fleet-open) -----------

@@ -650,6 +650,7 @@ FLEET_OPEN_WHERE_CMD               seam: the where read fleet-open.sh / fleet-sh
 FLEET_OPEN_ACK_WAIT                knob: seconds fleet-open.sh waits for the far side's receipt before saying unconfirmed (12, #3538)
 FLEET_OPEN_RELAY_CMD               seam: the peer runner fleet-open.sh hands a home's open to (default fleet-peerlink.py exec, #3538)
 FLEET_OPEN_FWD_CMD                 seam: the forwarder a home's fleet-open.sh --from-peer runs (default fleet-peerlink.py fwd, #3538)
+FLEET_SHOW_PUT_CMD                 seam: the copier fleet-show.sh hands a file to the home with (default fleet-peerlink.py put)
 FLEET_OPEN_PROBE_LOOPBACK          knob: 0 = fleet-open-addr.py never maps this machine's tailnet URL to a port found listening on 127.0.0.1 (1, #3538)
 FLEET_OPEN_PAGE_SECS               knob: seconds a forwarded page stays forwarded — the thin loop's and the home's peer forward (1800, #3236/#3538)
 FLEET_SHOW_ACTIONS_BIN             seam: the client-action sender fleet-show.sh runs (default fleet-client-actions.py, #1717)
