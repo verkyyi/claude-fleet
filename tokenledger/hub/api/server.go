@@ -113,6 +113,10 @@ type Server struct {
 	// read-only (Store.SetReadOnly), which catches the writes no request makes.
 	ReadOnly bool
 
+	// Profile is CCQUOTA_PROFILE (hub_profile.go): "" the full hub, "task" a
+	// task hub only — conversations live on an internal hub.
+	Profile string
+
 	// Site turns the public site on at "/" (CCQUOTA_SITE=on,
 	// claude-fleet#3583): a stranger reads it, someone signed in is sent to
 	// the console at /app. Off — a self-hoster's default — "/" is /app.
@@ -641,7 +645,7 @@ type Server struct {
 
 // Handler builds the router.
 func (s *Server) Handler() http.Handler {
-	return s.forwardedTrust(s.portal(s.logRequests(s.previewHosts(s.cookieWriteGuard(s.publicHealthRoutes(s.viewAsGuard(s.readOnlyGate(s.appMount(s.routes())))))))))
+	return s.forwardedTrust(s.portal(s.logRequests(s.previewHosts(s.cookieWriteGuard(s.publicHealthRoutes(s.viewAsGuard(s.readOnlyGate(s.appMount(s.taskProfileGate(s.routes()))))))))))
 }
 
 // readOnlyRetryAfter is the Retry-After a write gets while the hub is

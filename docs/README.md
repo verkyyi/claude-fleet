@@ -60,6 +60,7 @@
 - [MANAGED-NODE.md](dev/MANAGED-NODE.md) · [MANAGED-LINUX.md](dev/MANAGED-LINUX.md) — 托管机器（macOS / Linux）
 - [DOOR-SIMPLIFY.md](dev/DOOR-SIMPLIFY.md) — 门简化方案（设计，待确认）
 - [TASK-RUNNER.md](dev/TASK-RUNNER.md) — 外部用户的任务交给共享执行器（不叫醒个人 pod）
+- [INTERNAL-HUB-M5.md](dev/INTERNAL-HUB-M5.md) — 云端入口只跑任务（CCQUOTA_PROFILE=task），对话搬回内网第二个入口的步骤
 - [HOST.md](dev/HOST.md) — 只跑会话的 Mac 怎么设
 - [SHARED-MACHINE.md](dev/SHARED-MACHINE.md) — 一台机器一人一个登录
 - [MULTI-MACHINE-OPS.md](dev/MULTI-MACHINE-OPS.md) — 多机运维手册

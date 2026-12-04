@@ -192,6 +192,10 @@ back after the copy and the verify), aligns the id sequences, and with
 answer `503` + `Retry-After`, reads work. The cut-over and the way back are in
 deploy/k8s/RUNBOOK.md.
 
+`CCQUOTA_PROFILE=task` makes a hub a task hub only: no person pods, web chat,
+terminal attach, ssh relay or door; unset is the full hub
+(docs/dev/INTERNAL-HUB-M5.md).
+
 **Two hub replicas — 两份入口** (claude-fleet#2124): with the fleet module on, a
 node's control channel ends in whichever replica the load balancer handed it
 to, and only that process can write down it. Give each replica

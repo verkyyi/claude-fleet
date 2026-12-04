@@ -78,7 +78,7 @@ func NewEntryDNS(p dns.Provider, sub string) *EntryDNS {
 // RunEntryDNS compares every EntryDNSEvery until ctx ends, on the replica
 // that leads "entry-dns". Off: returns at once.
 func (s *Server) RunEntryDNS(ctx context.Context) {
-	if s.EntryDNS == nil {
+	if s.EntryDNS == nil || s.taskProfile() {
 		return
 	}
 	t := time.NewTicker(EntryDNSEvery)

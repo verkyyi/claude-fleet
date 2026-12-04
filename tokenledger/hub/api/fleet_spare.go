@@ -112,8 +112,9 @@ func checkSpareMax(_ *Server, v string) (string, string) {
 	return strconv.Itoa(n), ""
 }
 
-// sparesOn is fleet.spares.
-func (s *Server) sparesOn() bool { return s.settingOn(SparesKey) }
+// sparesOn is fleet.spares; never under the task profile (hub_profile.go),
+// which provisions no person pod.
+func (s *Server) sparesOn() bool { return !s.taskProfile() && s.settingOn(SparesKey) }
 
 // spareMax is fleet.spare_max.
 func (s *Server) spareMax() int {

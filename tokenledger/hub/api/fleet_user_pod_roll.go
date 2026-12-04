@@ -316,7 +316,7 @@ func (b *podRollBook) probeWait(cluster, stable string) (time.Time, bool) {
 // to the concurrency cap, one ticket after another through its cluster's ops
 // link. force skips the quiet wait (tests). It returns the pods it asked.
 func (s *Server) PodRollTick(now time.Time, force bool) []string {
-	if !s.Fleet || s.Store == nil || s.accountKey == nil || s.setting(UserPodRollKey) == "off" {
+	if !s.Fleet || s.Store == nil || s.accountKey == nil || s.taskProfile() || s.setting(UserPodRollKey) == "off" {
 		return nil
 	}
 	if !inRollWindow(s.setting(UserPodRollWindowKey), now) {
