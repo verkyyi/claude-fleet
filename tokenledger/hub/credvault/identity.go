@@ -20,6 +20,9 @@ func credentialID(owner, provider string, s Secret) string {
 	if s.APIKey != "" {
 		token = s.APIKey
 	}
+	if s.Upstream != "" {
+		token = "upstream\x00" + s.Upstream // borrowed: no token of its own (claude-fleet#5846)
+	}
 	if provider == GitHub || token == "" {
 		return ""
 	}

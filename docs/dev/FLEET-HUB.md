@@ -2089,7 +2089,7 @@ and its prefix are stored, as for `ccq_`.
 - **One door.** `/v1/svc/` answers only a live service token (`svcGate`); each
   route names its scope with `svcOnly(scope)` — `runs:write` · `runs:read` ·
   `templates:write` · `pass:issue` (the standing pass, below; granted only by
-  name) — and a token without it is 403. `GET /v1/svc/whoami` needs
+  name) · `creds:lease` (another hub borrows the Codex pool, below; by name) — and a token without it is 403. `GET /v1/svc/whoami` needs
   none. A service token is no viewer token, no person's session and no node
   token, so every other route treats it as no credential (BREAK-IT
   `svc-token-escalate`).
@@ -2575,3 +2575,25 @@ best machine are outside this first version.
 Protocol references: [official Python SDK](https://github.com/modelcontextprotocol/python-sdk),
 [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization),
 [MCP transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
+
+## Borrowing the Codex pool from another hub (claude-fleet#5846)
+
+A Codex refresh token rotates on use, so only ONE hub holds and refreshes it.
+Another hub (the internal hub on the Mac mini) borrows the short-lived access:
+
+- **Lender** (`api/svc_creds.go`): `POST /v1/svc/credentials` behind
+  `creds:lease`, body `{accounts?, upstream_rejected?}`, answered like a node's
+  lease. Only shared-pool Codex rows that the service's allowlist
+  (`fleet.cred_allow.user.svc:<name>`, unset = none) names are lent: access only,
+  `paused` carried, a row the list leaves out comes back in `withdrawn`. A
+  reported refusal drops the cached access, as for a node (#2007). Audit:
+  `pool · lent to svc:<name>`.
+- **Borrower** (`credvault/upstream.go`): `CCQUOTA_FLEET_CRED_UPSTREAM_URL` +
+  `CCQUOTA_FLEET_CRED_UPSTREAM_TOKEN_FILE` (the `fcs_` token, read at every ask).
+  A pool row is stored as `{"secret":{"upstream":"<lender's account>"}}`
+  (`POST /v1/fleet/credentials` put, codex): it holds no token, and its
+  "refresh" asks the lender. It asks again every 15 min (`UpstreamRecheck`), so a
+  pause, a withdrawal (the cached copy is dropped) or a new token follows within
+  that. Its nodes' refusals go up with the next ask. An unreachable lender
+  leaves the cached access in use until it runs out. It never refreshes locally.
+  BREAK-IT `codex-borrow-double-refresh`.

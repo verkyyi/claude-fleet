@@ -78,6 +78,16 @@ func fleetVault(fleetOn bool, st *store.Store) (*credvault.Vault, error) {
 		ClaudeTokenURL: os.Getenv("CCQUOTA_FLEET_CLAUDE_TOKEN_URL"),
 		CodexTokenURL:  os.Getenv("CCQUOTA_FLEET_CODEX_TOKEN_URL"),
 	}}
+	// Borrowed Codex accounts (claude-fleet#5846): this hub leases them from
+	// an upstream hub's /v1/svc/credentials and never refreshes them itself.
+	if u := strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_CRED_UPSTREAM_URL")); u != "" {
+		tf := os.Getenv("CCQUOTA_FLEET_CRED_UPSTREAM_TOKEN_FILE")
+		if tf == "" {
+			return nil, fmt.Errorf("CCQUOTA_FLEET_CRED_UPSTREAM_URL needs CCQUOTA_FLEET_CRED_UPSTREAM_TOKEN_FILE (a service token with creds:lease)")
+		}
+		vault.Upstream = &credvault.Upstream{URL: u, TokenFile: tf}
+		log.Printf("fleet: borrowed Codex accounts lease from upstream %s", u)
+	}
 	if kmsKey == "" {
 		sealer, err := credvault.NewSealer(key)
 		if err != nil {
