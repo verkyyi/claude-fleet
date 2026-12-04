@@ -101,7 +101,7 @@ func TestUpstreamRejectionGoesUp(t *testing.T) {
 	v, f, _ := upstreamVault(t)
 	ctx := context.Background()
 	a, _ := v.Lease(ctx, store.PoolPrincipal, Codex, "JoyGao")
-	dropped, err := v.RejectUpstream(store.PoolPrincipal, Codex, "JoyGao", AccessFingerprint(a.AccessToken), "token_revoked", "verky@mini2")
+	dropped, err := v.RejectUpstream(store.PoolPrincipal, Codex, "JoyGao", AccessFingerprint(a.AccessToken), "token_revoked", "login@box1")
 	if err != nil || !dropped {
 		t.Fatalf("reject = %v, %v", dropped, err)
 	}
