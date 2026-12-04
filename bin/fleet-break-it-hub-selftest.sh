@@ -3202,7 +3202,7 @@ drill_task_runner_claude_in_ack() {
     || { WHY="the store no longer refuses a Claude row on ack (store/runner_sites.go)"; return 1; }
   grep -q 'TaskRunnerAckRunnersKey' "$tl/api/task_runner_sites.go" 2>/dev/null \
     || { WHY="a runner's pool no longer reads fleet.task_runner.ack_runners (task_runner_sites.go)"; return 1; }
-  c11_go_tests task_runner_sites_test.go TestTaskRunnerClaudeNeverReachesACK TestTaskRunnerCNFallsBackToAWS TestTaskRunnerSiteAutoAndValidation || return 1
+  c11_go_tests task_runner_sites_test.go TestTaskRunnerClaudeNeverReachesACK TestTaskRunnerCNFallsBackToAWS TestTaskRunnerSiteAutoAndValidation TestTaskRunnerACKLightOnly || return 1
   WHAT='Claude 只放 aws 池：ack 执行器（自称或名单里）只领 codex，store 与领取的 UPDATE 都拒；cn 无人领 60 秒挪 aws 并写事件（Go 测试按名核对在，Go 门跑它们）'
   [ "$GO_RAN" = 1 ] && WHAT='ack 执行器自称 aws / 自称能跑 claude / 列在 ack_runners 都领不到 Claude；claude+cn 被拒；store 不收 ack 上的 Claude；cn 等 60 秒后挪 aws、事件写明；auto 只在 ack 执行器活着时去 ack（go test 三条）'
   SECS=$(since "$t0")

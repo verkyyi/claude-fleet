@@ -6,8 +6,9 @@
 #
 # replicas 0: the operator scales it (the hub's autoscaler is the AWS cluster's).
 # Same shape as the AWS runner (../../aws-k3s/task-runner): non-root, read-only
-# root, no account token, every capability dropped, seccomp Unconfined for the
-# Codex shell sandbox (bubblewrap), TASK_RUNNER_REQUIRE_SANDBOX=1.
+# root, no account token, every capability dropped. It runs the LIGHT engine
+# only (TASK_RUNNER_ENGINES below): these nodes cannot start the Codex shell
+# sandbox, so no shell ever runs here.
 #
 # The network: ACK's flannel enforces no NetworkPolicy, so the wall is the
 # `egress-guard` init container — it writes the pod's own iptables before the
@@ -135,6 +136,11 @@ spec:
             - {name: HOME, value: /tmp/runner-home}
             - {name: TASK_RUNNER_SITE, value: ack}
             - {name: TASK_RUNNER_AGENTS, value: codex}
+            # light only: the ACK nodes (Alibaba Cloud Linux 3, kernel 5.10) have
+            # user.max_user_namespaces=0 and no pod user namespaces, so no shell
+            # sandbox (bwrap) can start here — the hub runs every full Codex turn
+            # (an escalated light turn too) in aws
+            - {name: TASK_RUNNER_ENGINES, value: light}
             # the hub and the model over the hub's public address: the claim gives
             # each turn the owner's own per-turn pass for /v1/proxy/codex
             - {name: TASK_RUNNER_HUB_URL, value: "https://core.tokenman.io"}

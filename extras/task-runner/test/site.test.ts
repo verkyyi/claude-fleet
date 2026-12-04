@@ -1,7 +1,7 @@
 // Sites (docs/dev/TASK-RUNNER.md «Sites»): an ack runner runs Codex only and says so when it claims.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { siteConfig } from "../src/site.ts";
+import { enginesConfig, siteConfig } from "../src/site.ts";
 import { httpHub } from "../src/hub.ts";
 
 test("site config: aws runs both by default, ack keeps codex alone, nonsense refuses to start", () => {
@@ -11,6 +11,16 @@ test("site config: aws runs both by default, ack keeps codex alone, nonsense ref
   assert.throws(() => siteConfig({ TASK_RUNNER_SITE: "ack", TASK_RUNNER_AGENTS: "claude" }), /run nothing/);
   assert.throws(() => siteConfig({ TASK_RUNNER_SITE: "mars" }), /aws or ack/);
   assert.throws(() => siteConfig({ TASK_RUNNER_AGENTS: "gemini" }), /claude, codex/);
+});
+
+test("engines: full,light by default, light alone for a node with no shell sandbox, nonsense refuses", () => {
+  assert.deepEqual(enginesConfig({}), ["full", "light"]);
+  assert.deepEqual(enginesConfig({ TASK_RUNNER_ENGINES: "full" }), ["full"]);
+  assert.deepEqual(enginesConfig({ TASK_RUNNER_ENGINES: " Light " }), ["light"]);
+  assert.deepEqual(enginesConfig({ TASK_RUNNER_ENGINES: "light,full,light" }), ["light", "full"]);
+  assert.throws(() => enginesConfig({ TASK_RUNNER_ENGINES: "" }), /empty/);
+  assert.throws(() => enginesConfig({ TASK_RUNNER_ENGINES: "," }), /empty/);
+  assert.throws(() => enginesConfig({ TASK_RUNNER_ENGINES: "heavy" }), /full, light/);
 });
 
 test("the claim says the runner's site and agents", async () => {

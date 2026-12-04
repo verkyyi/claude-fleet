@@ -271,3 +271,19 @@ test("the worker: light and full slots apart, the claim says engines and max_ful
   assert.deepEqual([bodies[1].engines, bodies[1].max_full], [["light"], undefined]);
   assert.ok(!("engines" in bodies[2]), "a full-only runner's claim stays as it was");
 });
+
+test("a light-only runner (engines [light], no full slots) claims light only, every time", async () => {
+  const claims: Array<[number, number | undefined]> = [];
+  const hub = {
+    async claim(max: number, maxFull?: number) { claims.push([max, maxFull]); return []; },
+    async events() { return { cancel: false, gone: false }; },
+    async result() {},
+  };
+  const w = createWorker({ hub, engine: { workRoot: "/tmp", agents: {} }, concurrency: 0, light: { agents: {}, concurrency: 4 }, log: () => {} });
+  await w.tick();
+  assert.deepEqual(claims[0], [4, 0]);
+  const bodies: any[] = [];
+  const fake = (async (_u: string, init: { body: string }) => { bodies.push(JSON.parse(init.body)); return new Response(JSON.stringify({ tasks: [] })); }) as unknown as typeof fetch;
+  await httpHub("http://hub", "tok", "r1", fake, { site: "ack", agents: ["codex"], engines: ["light"] }).claim(4, 0);
+  assert.deepEqual([bodies[0].engines, bodies[0].max_full], [["light"], undefined]);
+});

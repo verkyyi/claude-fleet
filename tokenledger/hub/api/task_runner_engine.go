@@ -211,6 +211,10 @@ func (s *Server) runnerEscalate(t store.RunnerTask, owner, reason string, usage 
 	_ = s.Store.AddRunnerEvents(evs, now)
 	s.runnerPassEnd(t.PassID, "escalated", now)
 	_ = s.Store.FleetAudit(owner, "task.runner.escalate", t.Ref(), "full", reason, now)
+	// an ack turn's full run is aws's when the ack runners run light only: at once
+	if t.Pool() == store.RunnerSiteACK && s.runnerACKLightOnly(t.Agent, now) {
+		s.runnerMoveToAWS(t, runnerACKFullNote, now)
+	}
 	s.sessionsChanged.fire()
 	s.taskRunnerNudge()
 	return true

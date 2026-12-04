@@ -831,8 +831,7 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 		if !it.AgentSaid && it.Model == "" && s.runnerEngineFor(p.Person) == store.RunnerEngineLight {
 			agent = "codex" // no agent named, the light engine on: Codex, so it may run in either cluster
 		}
-		placed, siteNote := s.runnerPlace(agent, it.Site, now)
-		engine, engineNote := s.runnerEngine(p.Person, agent, it.Engine, it.Text, placed, now)
+		placed, engine, siteNote, engineNote := s.runnerPlaceTurn(p.Person, agent, it.Site, it.Engine, it.Text, now)
 		t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: p.Person, Agent: agent, Model: it.Model,
 			Title: runnerTitle(it.Text), IdemKey: key + "#" + strconv.Itoa(i), Prompt: it.Text, Site: it.Site, Placed: placed,
 			Engine: engine}, now)
@@ -946,8 +945,7 @@ func (s *Server) runnerSay(r *http.Request, p fleetPrincipal, t store.RunnerTask
 	}
 	out, err, replay := sessionIdems.once("say\x00"+p.Actor+"\x00"+key, argsDigest([]string{t.Ref(), text, asked}), func() (any, error) {
 		now := time.Now()
-		placed, siteNote := s.runnerPlace(t.Agent, t.Site, now)
-		engine, engineNote := s.runnerEngine(p.Person, t.Agent, asked, text, placed, now)
+		placed, engine, siteNote, engineNote := s.runnerPlaceTurn(p.Person, t.Agent, t.Site, asked, text, now)
 		next, err := s.Store.FollowUpRunnerTask(t.ID, p.Person, text, placed, engine, now)
 		for _, n := range []string{siteNote, engineNote} {
 			if err == nil && n != "" {

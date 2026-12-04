@@ -14,8 +14,8 @@
 #
 # Size: the two agent CLIs are most of it (Claude ~373 MB, Codex ~298 MB, both
 # static, already stripped). Kept out: npm's second copy of Claude for musl
-# (npm installs both libcs; this is glibc), Codex's opt-in code-mode host
-# (features.code_mode_host, never set here) and its voice bundle, the Anthropic
+# (npm installs both libcs; this is glibc), Codex's voice bundle (its own bwrap
+# and code-mode host stay: every Codex command runs through them), the Anthropic
 # API SDK (a types-only dependency of the agent SDK: nothing imports it at run
 # time), npm/corepack and the node headers (the runner needs the node binary
 # alone), ripgrep (each CLI carries its own) and Perl (~50 MB, which git
@@ -28,13 +28,14 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund \
  && rm -rf node_modules/@anthropic-ai/claude-agent-sdk-linux-*-musl \
- && rm -rf node_modules/@openai/codex-linux-*/vendor/*/codex-resources \
- && rm -f node_modules/@openai/codex-linux-*/vendor/*/bin/codex-code-mode-host \
+ && rm -rf node_modules/@openai/codex-linux-*/vendor/*/codex-resources/voice \
  && rm -rf node_modules/@anthropic-ai/sdk \
  && find node_modules -type f \( -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o -name '*.map' \) -delete \
  && rm -rf node_modules/openai/src \
  && test -x "$(ls -d node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude)" \
- && test -x "$(ls -d node_modules/@openai/codex-linux-*/vendor/*/bin/codex)"
+ && test -x "$(ls -d node_modules/@openai/codex-linux-*/vendor/*/bin/codex)" \
+ && test -x "$(ls -d node_modules/@openai/codex-linux-*/vendor/*/bin/codex-code-mode-host)" \
+ && test -x "$(ls -d node_modules/@openai/codex-linux-*/vendor/*/codex-resources/bwrap)"
 
 # the Codex-only dependency tree: every @anthropic-ai package out (the agent SDK
 # and its platform CLI), and the build fails if anything Claude is left

@@ -1,0 +1,11 @@
+# tokenman-runner: the task runner pods (fleet-workers) — unconfined like a
+# container without a profile, plus user namespaces, which Ubuntu 24.04
+# (kernel.apparmor_restrict_unprivileged_userns=1) denies unconfined processes;
+# the agents shell sandbox (bubblewrap) needs them. Only pods that name it
+# (appArmorProfile Localhost tokenman-runner) run under it.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile tokenman-runner flags=(unconfined) {
+  userns,
+}

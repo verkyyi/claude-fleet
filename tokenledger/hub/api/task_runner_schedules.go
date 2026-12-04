@@ -192,8 +192,7 @@ func (s *Server) runnerScheduleTask(row store.Schedule, run store.ScheduleRun, n
 	if site == "" || (site == runnerSiteCN && agent != "codex") {
 		site = runnerSiteAuto // (Validate refuses cn for Claude; the rule holds here too)
 	}
-	placed, siteNote := s.runnerPlace(agent, site, now)
-	engine, engineNote := s.runnerEngine(row.Owner, agent, scheduleEngine(row.Spec), prompt, placed, now)
+	placed, engine, siteNote, engineNote := s.runnerPlaceTurn(row.Owner, agent, site, scheduleEngine(row.Spec), prompt, now)
 	t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: row.Owner, Agent: agent, Model: row.Spec.Model,
 		Title: title, IdemKey: taskRunnerScheduleIdem + run.ID, Prompt: prompt, Site: site, Placed: placed, Engine: engine}, now)
 	if err != nil {
