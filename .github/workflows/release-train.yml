@@ -1003,7 +1003,7 @@ jobs:
           # not hold stable back; nor does the ledger (#3870), which waits for this job
           # release-images.yml's jobs (BREAK-IT train-image-holds-lane) run on master's head
           # after an earlier train — the next train's TRAIN_SHA — and never gate a move
-          set -- --ignore-check release --ignore-check 'node dist' --ignore-check 'node tools' --ignore-check 'node image' --ignore-check 'node image · AWS' --ignore-check 'node image · AWS template' --ignore-check 'still the release?' --ignore-check 'hub image · ACR' --ignore-check ledger --ignore-check next
+          set -- --ignore-check release --ignore-check 'node dist' --ignore-check 'node tools' --ignore-check 'node image' --ignore-check 'node image · AWS' --ignore-check 'node image · AWS template' --ignore-check 'still the release?' --ignore-check 'hub image · ACR' --ignore-check 'task runner · codex · ACR' --ignore-check ledger --ignore-check next
           # a Linux shard whose cluster runner went away and that `Linux rescue`
           # reran green (issue #3864): its red job is not this train's verdict
           for k in $(printf '%s' "$LOST" | tr -c '0-9' ' '); do set -- "$@" --ignore-check "Linux / shard $k"; done
