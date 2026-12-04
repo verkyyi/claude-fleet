@@ -131,6 +131,40 @@ func (s *Server) runnerPlace(agent, site string, now time.Time) (string, string)
 	return store.RunnerSiteAWS, ""
 }
 
+// runnerACKLightOnly says whether the ack runners live for agent (claimed
+// within fleet.task_runner.ack_live_minutes) all run light only — they do
+// while their nodes cannot start a shell sandbox (no user namespaces): then a
+// full turn belongs in aws at once. No live ack runner at all is not this
+// (the cn_wait_seconds fallback covers it).
+func (s *Server) runnerACKLightOnly(agent string, now time.Time) bool {
+	since := now.Add(-time.Duration(s.taskRunnerInt(TaskRunnerAckLiveKey, 5)) * time.Minute)
+	if live, err := s.Store.RunnerLive(store.RunnerSiteACK, agent, "", since); err != nil || !live {
+		return false
+	}
+	full, err := s.Store.RunnerLive(store.RunnerSiteACK, agent, store.RunnerEngineFull, since)
+	return err == nil && !full
+}
+
+// runnerACKFullNote is what a full turn that leaves (or never enters) ack says.
+const runnerACKFullNote = "the mainland runners take light (search-and-write) turns only; this turn needs the full engine and runs in the global cluster"
+
+// runnerPlaceTurn places a new turn of pid's agent and picks its engine:
+// runnerPlace, then runnerEngine in that pool — and a full turn goes to aws
+// when the live ack runners run light only (its engine is then picked again
+// for aws).
+func (s *Server) runnerPlaceTurn(pid, agent, site, asked, text string, now time.Time) (placed, engine, siteNote, engineNote string) {
+	placed, siteNote = s.runnerPlace(agent, site, now)
+	engine, engineNote = s.runnerEngine(pid, agent, asked, text, placed, now)
+	if placed == store.RunnerSiteACK && engine == store.RunnerEngineFull && s.runnerACKLightOnly(agent, now) {
+		placed = store.RunnerSiteAWS
+		engine, engineNote = s.runnerEngine(pid, agent, asked, text, placed, now)
+		if engine == store.RunnerEngineFull && site == runnerSiteCN {
+			siteNote = "site cn: " + runnerACKFullNote
+		}
+	}
+	return placed, engine, siteNote, engineNote
+}
+
 // runnerSiteOf is a claiming runner's pool: ack when it says ack or its
 // principal is listed in fleet.task_runner.ack_runners; else aws.
 func (s *Server) runnerSiteOf(principal, said string) string {
@@ -170,8 +204,10 @@ func runnerClaimAgents(site string, said []string) ([]string, error) {
 }
 
 // runnerSitesSweep moves a queued turn out of ack when no ack runner can take
-// it: the pool switched off (at once), or none live for cn_wait_seconds since
-// it was placed there — it runs in aws, and the task's events say so.
+// it: the pool switched off (at once), a full turn while the live ack runners
+// run light only (at once — an escalated light turn too), or none live for the turn's
+// engine for cn_wait_seconds since it was placed — it runs in aws, and the
+// task's events say so.
 func (s *Server) runnerSitesSweep(now time.Time) bool {
 	queued, err := s.Store.RunnerTasksIn(store.RunnerQueued)
 	if err != nil {
@@ -180,35 +216,58 @@ func (s *Server) runnerSitesSweep(now time.Time) bool {
 	}
 	on := s.runnerACKOn()
 	wait := time.Duration(s.taskRunnerInt(TaskRunnerCNWaitKey, 60)) * time.Second
-	live := false
-	if on {
-		live, _ = s.Store.RunnerSiteLive(store.RunnerSiteACK, "codex", now.Add(-wait))
+	liveFor := map[string]bool{}
+	live := func(engine string) bool {
+		if v, ok := liveFor[engine]; ok {
+			return v
+		}
+		v, _ := s.Store.RunnerLive(store.RunnerSiteACK, "codex", engine, now.Add(-wait))
+		liveFor[engine] = v
+		return v
 	}
+	lightOnlyKnown, lightOnly := false, false
 	changed := false
 	for _, t := range queued {
 		if t.Pool() != store.RunnerSiteACK {
 			continue
 		}
+		engine := t.EngineOf()
+		if engine == store.RunnerEngineFull && on && !lightOnlyKnown {
+			lightOnlyKnown, lightOnly = true, s.runnerACKLightOnly("codex", now)
+		}
 		var why string
 		switch {
 		case !on:
 			why = "the mainland runners were switched off"
-		case live:
+		case engine == store.RunnerEngineFull && lightOnly:
+			why = runnerACKFullNote
+		case live(engine):
 			continue
 		case t.PlacedAt != nil && now.Sub(*t.PlacedAt) < wait:
 			continue
 		default:
 			why = fmt.Sprintf("no mainland runner answered within %d s", int(wait.Seconds()))
 		}
-		if ok, err := s.Store.PlaceRunnerTask(t.ID, store.RunnerSiteACK, store.RunnerSiteAWS, now); err != nil || !ok {
+		if !s.runnerMoveToAWS(t, why, now) {
 			continue
 		}
-		_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: t.Turn, Role: "system", Kind: "note",
-			Text: why + "; this turn runs in the global cluster instead"}}, now)
-		_ = s.Store.FleetAudit("hub", "task.runner.site.fallback", t.Ref(), "aws", why, now)
 		changed = true
 	}
 	return changed
+}
+
+// runnerMoveToAWS moves queued ack turn t to aws, saying why in its events.
+func (s *Server) runnerMoveToAWS(t store.RunnerTask, why string, now time.Time) bool {
+	if ok, err := s.Store.PlaceRunnerTask(t.ID, store.RunnerSiteACK, store.RunnerSiteAWS, now); err != nil || !ok {
+		return false
+	}
+	if why != runnerACKFullNote {
+		why += "; this turn runs in the global cluster instead"
+	}
+	_ = s.Store.AddRunnerEvents([]store.RunnerEvent{{TaskID: t.ID, Turn: t.Turn, Role: "system", Kind: "note",
+		Text: why}}, now)
+	_ = s.Store.FleetAudit("hub", "task.runner.site.fallback", t.Ref(), "aws", why, now)
+	return true
 }
 
 // runnerSiteWord is a pool as a person reads it: cn (the mainland runners) or global.

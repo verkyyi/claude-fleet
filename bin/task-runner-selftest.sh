@@ -28,10 +28,27 @@ fi
 cd "$DIR" || exit 1
 node --test test/*.test.ts || { echo "FAIL: task-runner-selftest: node --test"; exit 1; }
 ACK="$BIN/../deploy/k8s/overlays/ack-sz-cn/task-runner"
-python3 - "$DIR/Dockerfile" "$ACK/deployment.yaml" "$ACK/kustomization.yaml" "$ACK/networkpolicy.yaml" <<'PY' || exit 1
+AWS="$BIN/../deploy/k8s/overlays/aws-k3s/task-runner"
+python3 - "$DIR/Dockerfile" "$ACK/deployment.yaml" "$ACK/kustomization.yaml" "$ACK/networkpolicy.yaml" "$AWS/deployment.yaml" "$AWS/apparmor/tokenman-runner" <<'PY' || exit 1
 import re, sys
-df, dep, kus, np = (open(p).read() for p in sys.argv[1:])
+df, dep, kus, np, awsdep, aa = (open(p).read() for p in sys.argv[1:])
 fails = []
+# a full turn's shell: Codex runs every command through its code-mode host and
+# its own bwrap — a slimmer image without them answers without ever running one
+for keep in ('codex-code-mode-host', 'codex-resources/bwrap'):
+    if 'test -x "$(ls -d node_modules/@openai/codex-linux-*/vendor/*/%s' % keep.replace('codex-code-mode-host', 'bin/codex-code-mode-host') not in df:
+        fails.append('Dockerfile: the build must check %s is there' % keep)
+if re.search(r'rm -[rf]+ node_modules/@openai/codex-linux-\*/vendor/\*/(codex-resources|bin/codex-code-mode-host)\s', df):
+    fails.append('Dockerfile: deletes the Codex code-mode host or codex-resources (only codex-resources/voice may go)')
+# the aws runner's sandbox on Ubuntu 24.04 (docs/dev/TASK-RUNNER.md, step 3)
+for want in ('hostUsers: false', 'procMount: Unmasked', 'appArmorProfile: {type: Localhost, localhostProfile: tokenman-runner}'):
+    if want not in awsdep:
+        fails.append('aws deployment.yaml lacks %r (the agents\' bwrap sandbox cannot start without it)' % want)
+if 'profile tokenman-runner flags=(unconfined)' not in aa or 'userns,' not in aa:
+    fails.append('apparmor/tokenman-runner: the profile must be unconfined plus userns')
+# the ack nodes cannot start a shell sandbox: the ack runner runs light only
+if '{name: TASK_RUNNER_ENGINES, value: light}' not in dep:
+    fails.append('ack deployment.yaml: TASK_RUNNER_ENGINES must be light (no shell sandbox on the ack nodes)')
 codex = df.split('AS codex', 1)[1].split('\nFROM ', 1)[0]
 if 'deps-codex' not in codex or "-iname '*anthropic*'" not in codex:
     fails.append('Dockerfile: the codex target must take deps-codex and check for anything anthropic')

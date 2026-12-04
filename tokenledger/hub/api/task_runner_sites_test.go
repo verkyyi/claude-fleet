@@ -200,3 +200,86 @@ func TestTaskRunnerSiteAutoAndValidation(t *testing.T) {
 		t.Fatalf("agents gemini: %d", st)
 	}
 }
+
+// The ack runners run light only (their nodes cannot start a shell sandbox):
+// a full Codex turn goes to aws at once (auto and cn alike, saying so), a light
+// one still goes to ack, and an ack light turn that escalates moves to aws at once.
+func TestTaskRunnerACKLightOnly(t *testing.T) {
+	h, tok := runnerRig(t)
+	ackTok := svcSetup(t, h, "tokenman-runner-ack", "tasks:run")
+	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on", TaskRunnerEngineKey, "light",
+		TaskRunnerSitesKey, "aws,ack", TaskRunnerAckRunnersKey, "svc:tokenman-runner-ack")
+	lightOnly := []string{"light"}
+	_ = runnerEngineClaim(t, h, ackTok, "a1", "ack", []string{"codex"}, lightOnly)
+	_ = runnerEngineClaim(t, h, tok, "w1", "aws", nil, bothEngines)
+
+	// light codex, auto ⇒ ack
+	l := runnerEngineNew(t, h, pAlice, "lo1", "Summarize today's AI news", "codex", "")
+	if l["engine"] != "light" || l["site"] != "cn" {
+		t.Fatalf("light codex auto: %v", l)
+	}
+	// full codex, auto ⇒ aws at once
+	f := runnerEngineNew(t, h, pAlice, "lo2", "write a python script that prints uname", "codex", "")
+	if f["engine"] != "full" || f["site"] != "global" {
+		t.Fatalf("full codex auto with light-only ack: %v", f)
+	}
+	// full codex, cn ⇒ aws, the note says why
+	out, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:start"), "session_new", map[string]any{
+		"idempotency_key": runnerKey("lo3"), "items": []any{map[string]any{"text": "run this shell command", "agent": "codex", "site": "cn", "engine": "full"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := out.(map[string]any)["sessions"].([]map[string]any)[0]
+	if c["site"] != "global" || !strings.Contains(c["note"].(string), "light") {
+		t.Fatalf("full codex cn with light-only ack: %v", c)
+	}
+	// the ack runner takes only the light one
+	got := runnerEngineClaim(t, h, ackTok, "a1", "ack", []string{"codex"}, lightOnly)
+	if len(got) != 1 || got[0]["id"] != l["id"] {
+		t.Fatalf("the light-only ack runner got %v", got)
+	}
+	// it escalates: the full turn moves to aws at once, saying so
+	id := l["id"].(string)
+	if st, res := svcDo(t, h, http.MethodPost, TaskRunnerPath+id+"/result", ackTok, map[string]any{"runner": "a1", "ok": false,
+		"escalate": "needs a shell"}); st != http.StatusOK || res["state"] != store.RunnerQueued {
+		t.Fatalf("escalate: %d %v", st, res)
+	}
+	if p := runnerPoolOf(t, h, id); p != store.RunnerSiteAWS {
+		t.Fatalf("the escalated ack turn stayed in %s", p)
+	}
+	said := false
+	for _, e := range runnerEventsOf(t, h, id) {
+		said = said || (e.Kind == "note" && strings.Contains(e.Text, "global cluster"))
+	}
+	if !said {
+		t.Fatal("the move is not in the task's events")
+	}
+	if got := runnerEngineClaim(t, h, ackTok, "a1", "ack", []string{"codex"}, lightOnly); len(got) != 0 {
+		t.Fatalf("the ack runner got %v", got)
+	}
+	got = runnerEngineClaim(t, h, tok, "w1", "aws", nil, bothEngines)
+	ids := map[any]string{}
+	for _, g := range got {
+		ids[g["id"]] = g["engine"].(string)
+	}
+	if ids[id] != "full" || ids[f["id"]] != "full" || ids[c["id"]] != "full" {
+		t.Fatalf("the aws runner got %v", got)
+	}
+
+	// a full turn already queued in ack (placed before the ack runner went light only) moves at the sweep, at once
+	if err := h.srv.Store.RunnerSeen("svc:tokenman-runner-ack/a1", "ack", []string{"codex"}, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	q := runnerEngineNew(t, h, pAlice, "lo4", "write a python script", "codex", "")
+	if q["site"] != "cn" {
+		t.Fatalf("with a full ack runner live a full turn may go to ack: %v", q)
+	}
+	_ = runnerEngineClaim(t, h, ackTok, "a1", "ack", []string{"codex"}, lightOnly) // a1 says light only now
+	if err := h.srv.Store.RunnerSeen("svc:tokenman-runner-ack/a1", "ack", []string{"codex"}, lightOnly, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.TaskRunnerSweep(time.Now())
+	if p := runnerPoolOf(t, h, q["id"].(string)); p != store.RunnerSiteAWS {
+		t.Fatalf("the sweep left a full turn with light-only ack runners: %s", p)
+	}
+}

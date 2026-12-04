@@ -179,7 +179,19 @@ Nothing below is automatic; each step is the operator's.
    (the file, never a command line).
 3. **Manifests** — set the image in `deploy/k8s/overlays/aws-k3s/task-runner/kustomization.yaml`
    (or `kustomize edit set image`) and `kubectl apply -k deploy/k8s/overlays/aws-k3s/task-runner`:
-   the Deployment (replicas 0), `runner-out` and `ops-in-runner`.
+   the Deployment (replicas 0), `runner-out` and `ops-in-runner`. **Before that, once per node**
+   the runner may land on, install its AppArmor profile — the pod names it and does not start
+   without it:
+   `install -m 0644 deploy/k8s/overlays/aws-k3s/task-runner/apparmor/tokenman-runner /etc/apparmor.d/tokenman-runner && apparmor_parser -r -W /etc/apparmor.d/tokenman-runner`
+   (`grep tokenman-runner /sys/kernel/security/apparmor/profiles` shows it; `/etc/apparmor.d`
+   reloads it at boot). Why: the box is Ubuntu 24.04, `kernel.apparmor_restrict_unprivileged_userns=1`.
+   Under containerd's default profile the agents' bwrap sandbox fails (`Failed to make / slave`),
+   unconfined it cannot write its uid map, and the container's masked `/proc` stops it mounting a
+   fresh one (`Can't mount proc`). The manifest therefore runs the pod with `hostUsers: false`
+   (its own user namespace — uid 10001 is an unprivileged id on the host), `procMount: Unmasked`
+   and this profile (unconfined plus `userns`). Verified in probe pods on the box 2026-12-04;
+   until then every full turn's shell failed and the drills, which asked for arithmetic, passed
+   anyway.
 4. **Switch** — `fleet hub set fleet.task_runner shadow`; `kubectl -n fleet-workers scale
    deploy/tokenman-runner --replicas=1`; the log says `claiming from …`. Then
    `fleet hub set fleet.task_runner.<principal> on` and `fleet hub set fleet.task_runner on`.
@@ -223,6 +235,14 @@ queued turn in one pool, and a runner takes only its own pool's turns. Code:
   runner able to run Codex claimed within `fleet.task_runner.ack_live_minutes` (default 5), else
   aws. With `fleet.task_runner.sites=aws` (the default) everything is aws, and a `cn` task says
   so in its note. `session_new` answers each item's `site` (`cn` / `global`).
+- **Full turns and a light-only ack pool.** The engine is picked in the pool placed; a **full**
+  turn then leaves ack at once when the ack runners live within `ack_live_minutes` all run light
+  only (`TASK_RUNNER_ENGINES=light` — today's ACK nodes cannot start a shell sandbox) — `auto`
+  and `cn` alike, `cn` saying so in its note («the mainland runners take light … turns only»).
+  The sweep does the same for a full turn already queued in ack, and an ack light turn that
+  escalates moves to aws in the same request. With no ack runner live at all the
+  `cn_wait_seconds` fallback below applies unchanged; it counts only ack runners able to run the
+  turn's own engine. Test `TestTaskRunnerACKLightOnly`.
 - **Fallback.** The leader's sweep moves a queued ack turn to aws when no ack runner has claimed
   within `fleet.task_runner.cn_wait_seconds` (default 60) since it was placed — or at once when
   the ack pool is switched off — and adds a `note` event to the task («no mainland runner
@@ -395,7 +415,9 @@ the full slots). Code: hub `tokenledger/hub/api/task_runner_engine.go`, runner
   goes back to full, and after `fleet.task_runner.cn_wait_seconds` with no light runner live
   (`task.runner.engine.fallback`).
 - **The runner's word.** A claim carries `engines` (`TASK_RUNNER_ENGINES`, default `full,light`;
-  none = an older runner: full only) and `max_full` (its free full slots; none free ⇒ it claims
+  `light` alone = a runner whose node has no shell sandbox — it builds no full agent and has no
+  full slots, so every claim says `engines: [light]` (the ACK runner); none = an older runner:
+  full only) and `max_full` (its free full slots; none free ⇒ it claims
   `engines: [light]`). A light-capable claim may take up to 32. `runner_sites.engines` records it.
   The claimed turn carries `engine`, and a light turn after the first carries `history` (the
   conversation's last 8 lines and answers: a light run keeps no thread).
@@ -420,7 +442,12 @@ the full slots). Code: hub `tokenledger/hub/api/task_runner_engine.go`, runner
    Their start line says `engines full,light`.
 2. `fleet hub set fleet.task_runner.engine.<principal> light` for one person first; check a
    search-type task opens with `engine: light`, an `rt<n>` `usage` event says `"engine":"light"`,
-   and a code-type task opens `engine: full`.
+   and a code-type task opens `engine: full`. **A full turn's check must prove a command ran**,
+   never arithmetic a model does in its head: ask for the output of `uname -m` and
+   `cat /proc/sys/kernel/random/boot_id`, and look for its `tool` event (a Claude `Bash …` step)
+   — a turn whose sandbox failed answers anyway, saying so in words. Escalate the same way: a
+   light turn told it must run a shell command hands over (`note` «the light engine handed this
+   turn to the full engine»), and the full turn's answer carries the command's real output.
 3. Backfill: nothing to run by hand — with the switch light for a person, the leader's schedule
    pass gives each of their runner-bound schedules that has no `engine` the rule's answer (spec
    revision unchanged, audit `schedule.runner.engine`). To see it:

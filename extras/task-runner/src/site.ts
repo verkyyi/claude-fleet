@@ -31,3 +31,19 @@ export const siteConfig = (env: Record<string, string | undefined>): SiteConfig 
   if (agents.length === 0) throw new Error(`this runner would run nothing (site ${site}, agents ${asked.join(",") || "none"})`);
   return { site, agents, dropped };
 };
+
+export type EngineName = "full" | "light";
+
+/** TASK_RUNNER_ENGINES: full,light (default) · full · light. light alone is a
+ *  runner whose node cannot start a shell sandbox (the ack nodes: no user
+ *  namespaces) — it never takes a full turn; the hub runs those in aws. */
+export const enginesConfig = (env: Record<string, string | undefined>): EngineName[] => {
+  const asked = (env.TASK_RUNNER_ENGINES ?? "full,light").split(",").map((e) => e.trim().toLowerCase()).filter(Boolean);
+  const out: EngineName[] = [];
+  for (const e of asked) {
+    if (e !== "full" && e !== "light") throw new Error(`TASK_RUNNER_ENGINES is full, light or full,light, not ${JSON.stringify(asked.join(","))}`);
+    if (!out.includes(e)) out.push(e);
+  }
+  if (out.length === 0) throw new Error("TASK_RUNNER_ENGINES is empty: this runner would run nothing");
+  return out;
+};

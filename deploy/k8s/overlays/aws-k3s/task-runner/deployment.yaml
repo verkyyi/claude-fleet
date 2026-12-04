@@ -5,6 +5,15 @@
 # dropped. seccomp Unconfined: the agents' shell sandboxes (bubblewrap) need
 # user namespaces, which RuntimeDefault refuses; TASK_RUNNER_REQUIRE_SANDBOX=1
 # fails a turn rather than run its shell unsandboxed.
+#
+# The box is Ubuntu 24.04 (kernel.apparmor_restrict_unprivileged_userns=1):
+# under containerd's default AppArmor profile bwrap cannot mount in its
+# namespace, unconfined it cannot write a uid map, and the container's masked
+# /proc stops it mounting a fresh one. So: hostUsers false (the pod's own user
+# namespace — uid 10001 is an unprivileged id on the host), procMount Unmasked
+# (allowed only with hostUsers false), and the node's tokenman-runner AppArmor
+# profile (./apparmor/tokenman-runner: unconfined plus userns; installed on the
+# node by hand — docs/dev/TASK-RUNNER.md). Verified in probe pods 2026-12-04.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,6 +31,7 @@ spec:
     metadata:
       labels: {app: tokenman-runner, fleet/role: runner}
     spec:
+      hostUsers: false
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 90
@@ -33,6 +43,7 @@ spec:
         runAsGroup: 10001
         fsGroup: 10001
         seccompProfile: {type: Unconfined}
+        appArmorProfile: {type: Localhost, localhostProfile: tokenman-runner}
       volumes:
         - name: tmp
           emptyDir: {sizeLimit: 8Gi}
@@ -49,6 +60,7 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
+            procMount: Unmasked
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
             - {name: token, mountPath: /var/run/task-runner, readOnly: true}
