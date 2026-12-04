@@ -94,6 +94,11 @@ type Secret struct {
 	AWSRegion          string `json:"aws_region,omitempty"`
 	// APIKey is a DeepSeek API key (task J7BN): provider deepseek only.
 	APIKey string `json:"api_key,omitempty"`
+	// Upstream names the upstream hub's Codex pool account this row borrows
+	// (claude-fleet#5846): the row holds no refresh token, its "refresh"
+	// leases the access from the upstream (Vault.Upstream), and the upstream
+	// stays the only hub that refreshes the account.
+	Upstream string `json:"upstream,omitempty"`
 }
 
 // Kinds — what the long-lived half IS, kept beside the row as metadata (the
@@ -145,6 +150,9 @@ func (s Secret) Validate(provider string) error {
 	if provider != DeepSeek && s.APIKey != "" {
 		return errors.New("api_key is for provider deepseek only")
 	}
+	if provider != Codex && s.Upstream != "" {
+		return errors.New("upstream is for provider codex only")
+	}
 	switch provider {
 	case Claude:
 		bedrock := s.AWSAccessKeyID != "" || s.AWSSecretAccessKey != "" || s.AWSRegion != ""
@@ -165,6 +173,15 @@ func (s Secret) Validate(provider string) error {
 			return errors.New("claude needs refresh_token or setup_token")
 		}
 	case Codex:
+		if s.Upstream != "" {
+			switch {
+			case s.RefreshToken != "" || s.SetupToken != "" || s.APIKey != "" || s.Token != "":
+				return errors.New("an upstream account (upstream) holds no token of its own: the upstream hub refreshes it")
+			case !validUpstreamAccount(s.Upstream):
+				return errors.New("upstream must be the upstream hub's account name: 1-64 of [A-Za-z0-9._-], not starting with '.'")
+			}
+			return nil
+		}
 		if s.RefreshToken == "" || s.AccountID == "" {
 			return errors.New("codex needs refresh_token and account_id")
 		}
@@ -391,6 +408,9 @@ type Vault struct {
 	CrossLock func(ctx context.Context, name string) (unlock func(), err error)
 	// Replica names this hub in the refresh audit when set (claude-fleet#2123).
 	Replica string
+	// Upstream is the hub this one borrows Codex pool accounts from
+	// (claude-fleet#5846); nil — no row may name an upstream account.
+	Upstream *Upstream
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -739,7 +759,8 @@ func (v *Vault) lease(ctx context.Context, principal, provider, account string, 
 		var cached Access
 		haveCached := len(c.AccessSealed) > 0 &&
 			sl.Open(c.AccessSealed, &cached, principal, provider, account, "access") == nil
-		if haveCached && cached.ExpiresAt != nil && cached.ExpiresAt.Sub(v.now()) >= v.minTTL() {
+		if haveCached && cached.ExpiresAt != nil && cached.ExpiresAt.Sub(v.now()) >= v.minTTL() &&
+			!v.upstreamDue(sl, c) {
 			return cached, nil
 		}
 		if c.ReauthRequired && !(probe && probeThrough(c)) {
@@ -786,6 +807,14 @@ func (v *Vault) lease(ctx context.Context, principal, provider, account string, 
 			if reauth {
 				_ = v.Store.AddCredAudit(store.CredAudit{At: at, Action: store.CredReauth, PrincipalID: principal,
 					Provider: provider, Account: account, Detail: "the provider refused the refresh token: " + truncate(rerr.Error(), 300)})
+			}
+			if errors.Is(rerr, ErrUpstreamWithdrawn) {
+				// The upstream no longer lends this account (claude-fleet#5846):
+				// what is cached here stops with it.
+				if haveCached {
+					_ = v.Store.DropAccess(principal, provider, account, c.Version, at)
+				}
+				return Access{}, rerr
 			}
 			// A still-valid cached token beats nothing: the node gets a
 			// shorter lease and asks again sooner.
@@ -895,6 +924,14 @@ func (v *Vault) RejectUpstream(principal, provider, account, fingerprint, code, 
 			Provider: provider, Account: account, Detail: detail + " · " + what + ": reauth_required"})
 		return true, nil
 	}
+	if v.Upstream != nil {
+		// A borrowed account's refusal is the upstream's to act on
+		// (claude-fleet#5846): it goes up with the next upstream lease.
+		var s Secret
+		if sl.Open(c.SecretSealed, &s, principal, provider, account, "secret") == nil && s.Upstream != "" {
+			v.Upstream.Reject(provider, s.Upstream, fingerprint, code)
+		}
+	}
 	var cached Access
 	if len(c.AccessSealed) == 0 || sl.Open(c.AccessSealed, &cached, principal, provider, account, "access") != nil ||
 		AccessFingerprint(cached.AccessToken) != fingerprint {
@@ -929,6 +966,23 @@ func optionalBy(by string) string {
 func (v *Vault) refresh(ctx context.Context, provider string, s Secret) (Access, Secret, string, error) {
 	if provider == DeepSeek || provider == GitHub || s.SetupToken != "" {
 		return Access{}, s, "", fmt.Errorf("%w: a %s credential is never refreshed", ErrRefreshFailed, provider)
+	}
+	if s.Upstream != "" {
+		// Borrowed (claude-fleet#5846): asked of the upstream, never refreshed here.
+		if v.Upstream == nil {
+			return Access{}, s, "", fmt.Errorf("%w: account %s is borrowed from an upstream hub, and none is configured (CCQUOTA_FLEET_CRED_UPSTREAM_URL)", ErrRefreshFailed, s.Upstream)
+		}
+		acc, err := v.Upstream.Lease(ctx, provider, s.Upstream)
+		next := s
+		if err == nil {
+			if acc.IDToken != "" {
+				next.IDToken = acc.IDToken
+			}
+			if acc.AccountID != "" {
+				next.AccountID = acc.AccountID
+			}
+		}
+		return acc, next, "upstream", err
 	}
 	if rv, ok := v.Refresher.(RefresherVia); ok {
 		return rv.RefreshVia(ctx, provider, s)

@@ -396,7 +396,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 	for _, c := range creds {
 		isPool := c.PrincipalID == store.PoolPrincipal
 		nc := NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: isPool,
-			Paused: isPool && paused[c.Account] || ownPaused(settings, c)} // a member's own, paused by them (#4035)
+			Paused: isPool && (paused[c.Account] || s.Vault.UpstreamPaused(c)) || ownPaused(settings, c)} // a member's own, paused by them (#4035); a borrowed one the upstream paused (#5846)
 		// The row is sealed to ITS principal — "pool" for a pool row — while
 		// the audit names the person who leased it.
 		acc, err := s.Vault.Lease(r.Context(), c.PrincipalID, c.Provider, c.Account)

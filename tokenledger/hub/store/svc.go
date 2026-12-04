@@ -58,10 +58,15 @@ const (
 	// claim people's queued turns, report on them, end them. Granted only by
 	// name, to the runner's own principal.
 	SvcTasksRun = "tasks:run"
+	// SvcCredsLease lets another hub borrow the Codex pool accounts this
+	// service's subscription allowlist names (claude-fleet#5846,
+	// api/svc_creds.go): their short-lived access only, never a refresh token.
+	// Granted only by name.
+	SvcCredsLease = "creds:lease"
 )
 
 // SvcScopes is every scope, in the order they print.
-var SvcScopes = []string{SvcRunsWrite, SvcRunsRead, SvcTemplatesWrite, SvcRunsEval, SvcTemplatesQualify, SvcPassIssue, SvcTasksRun}
+var SvcScopes = []string{SvcRunsWrite, SvcRunsRead, SvcTemplatesWrite, SvcRunsEval, SvcTemplatesQualify, SvcPassIssue, SvcTasksRun, SvcCredsLease}
 
 // SvcLiveTokensMax is how many unrevoked, unexpired tokens one principal may
 // hold: the current one and its replacement during a rotation.

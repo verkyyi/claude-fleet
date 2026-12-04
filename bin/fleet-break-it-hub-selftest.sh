@@ -188,6 +188,10 @@
 #                                                   pass:issue, codex only, the minting token on the row and re-read at
 #                                                   verify) + fleet_credproxy.go (sessionBind: a standing pass yields at
 #                                                   every request); go test, when a toolchain is here
+#   codex-borrow-double-refresh                     tokenledger/hub/api svc_creds.go (POST /v1/svc/credentials behind
+#                                                   creds:lease: codex pool rows the service's allowlist names, access
+#                                                   only) + credvault/upstream.go (a borrowed row holds no token, asks
+#                                                   the upstream, never refreshes); go test, when a toolchain is here
 #   task-runner-crosses-people                      tokenledger/hub/api task_runner.go (/v1/svc/tasks/* behind
 #                                                   tasks:run, a pass per turn for the task's own person and agent,
 #                                                   revoked at its end; the off switch) + store/runner_tasks.go
@@ -2568,6 +2572,26 @@ drill_svc_standing_pass_escapes() {
     TestSvcPassTenantRevokedMidLife TestSvcPassTenantUsageAndDistinctBudgets || return 1
   WHAT='常驻服务通行证只认 pass:issue、只给 codex；用量记在服务名下受服务额度与让路约束；令牌吊销 / 主体停用即失效（Go 测试按名核对在，Go 门跑它们）'
   [ "$GO_RAN" = 1 ] && WHAT='没有 pass:issue 403、claude 400、无白名单 403、通行证关 503；经真凭据代理 codex 记到 svc:<名> tenant 空、claude 拒；整体到顶 resolve 403 且不再签（429）、人照常；号过 80% 下一次请求就换、全紧等、人照常；续期同一张、别的服务 404、过期在宽限内可续；吊令牌只停它签的、停用主体全停、再启用恢复（go test 六条）'
+  SECS=$(since "$t0")
+}
+
+# ---- codex-borrow-double-refresh: the internal hub needs the cloud hub's Codex
+# pool accounts (claude-fleet#5846). The break: the same rotating refresh token
+# on two hubs (each refresh logs the other out), or a lending door that hands
+# out a person's own rows, Claude, a refresh token, or keeps lending after the
+# service's allowlist dropped the account.
+drill_codex_borrow_double_refresh() {
+  CAP=120; local t0 tl="$ROOT/tokenledger/hub"; GO_RAN=0
+  t0=$(now)
+  grep -q 's.svcOnly(store.SvcCredsLease' "$tl/api/svc.go" 2>/dev/null \
+    || { WHY="the lending door is no longer behind creds:lease (svc.go)"; return 1; }
+  grep -q 'c.Provider != credvault.Codex' "$tl/api/svc_creds.go" \
+    || { WHY="the lending door no longer lends codex pool rows only (svc_creds.go)"; return 1; }
+  grep -q 'an upstream account (upstream) holds no token of its own' "$tl/credvault/credvault.go" \
+    || { WHY="a borrowed row may carry a refresh token again (credvault.go Validate)"; return 1; }
+  c11_go_tests svc_creds_test.go TestSvcCredentialsLendsCodexPoolOnly || return 1
+  WHAT='借出口只认 creds:lease、只借服务白名单点名的池子 Codex 号的 access；借方身上没有 token、不在本地刷新（Go 测试按名核对在，Go 门跑它们）'
+  [ "$GO_RAN" = 1 ] && WHAT='没有 creds:lease 403；无白名单全部 withdrawn；点名的池子 Codex 号借出 access、不带 refresh token、带暂停；Claude 池子号不借；审计记 svc；借方报的被拒指纹在云端落 upstream_rejected（go test）'
   SECS=$(since "$t0")
 }
 
