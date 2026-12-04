@@ -19,6 +19,13 @@ import (
 // cluster tickets (wake-task-runner / sleep-task-runner): the provisioner
 // scales that one Deployment's scale subresource and nothing else. Off (the
 // default), or no cluster: the operator's replicas, untouched.
+//
+// Only the aws pool sleeps: RunnerDemand counts turns not placed on ack, and
+// the mainland runner (tokenman-runner-ack, its own namespace in the ACK
+// cluster, which the provisioner there may not scale) keeps the operator's
+// replicas — its spot node runs either way. While the aws runner sleeps its
+// light engine still counts (runnerLightLive), so a light turn waits for the
+// wake instead of being moved to full.
 const (
 	TaskRunnerAutoscaleKey = "fleet.task_runner.autoscale"
 	TaskRunnerIdleMinsKey  = "fleet.task_runner.idle_minutes"
@@ -26,6 +33,10 @@ const (
 	// still wait (the runner restarting, an operator's scale), is sent again
 	// after this long — never more often.
 	taskRunnerScaleResend = 2 * time.Minute
+	// runnerScaledLightLookback: how far back a light-capable aws runner
+	// counts while the hub scales it to zero (runnerLightLive) — a runner
+	// asleep for a night is still the one a wake brings back.
+	runnerScaledLightLookback = 7 * 24 * time.Hour
 )
 
 func init() {
