@@ -110,3 +110,33 @@ func TestTaskRunnerAutoscaleResendsAFailedWake(t *testing.T) {
 	}
 	ops.expect(control.ClusterWakeTaskRunner)
 }
+
+// While the hub scales the aws runner to zero, a light-capable runner seen
+// hours ago (asleep now) still counts: a light turn stays light and waits for
+// the wake instead of being run on the full engine. Without autoscale the
+// short live window holds as before; the ack pool never gets the long view.
+func TestTaskRunnerAutoscaleSleepingRunnerKeepsLight(t *testing.T) {
+	h, _, _ := scaleRig(t)
+	now := time.Now()
+	if err := h.srv.Store.RunnerSeen("svc:tokenman-runner/old", "aws", []string{"claude", "codex"},
+		[]string{"full", "light"}, now.Add(-3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.srv.Store.RunnerSeen("svc:tokenman-runner-ack/old", "ack", []string{"codex"},
+		[]string{"light"}, now.Add(-3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if h.srv.runnerLightLive("aws", "codex", now) {
+		t.Fatal("autoscale off: a runner last seen 3 h ago counted as live")
+	}
+	runnerSet(t, h, TaskRunnerAutoscaleKey, "on")
+	if !h.srv.runnerLightLive("aws", "codex", now) {
+		t.Fatal("autoscale on: the sleeping aws runner's light engine did not count")
+	}
+	if h.srv.runnerLightLive("ack", "codex", now) {
+		t.Fatal("autoscale on: the ack pool got the sleeping runner's long view")
+	}
+	if h.srv.runnerLightLive("aws", "codex", now.Add(8*24*time.Hour)) {
+		t.Fatal("a runner last seen 8 days ago still counted")
+	}
+}

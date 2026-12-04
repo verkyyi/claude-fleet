@@ -17,3 +17,10 @@ bin/fleet-pod-update.py
 bin/fleet-release-verify.py
 # the pod-etc init runs the image's seed copy (pod_etc, pod_sshd_text)
 bin/fleet-node-linux.py
+# the provisioner (deploy/k8s/provisioner: image = this node image) runs the
+# image's seed copy of these — its cluster tickets (create/destroy/sleep/wake a
+# person's pod, wake/sleep the task runner) change only with a new image
+bin/fleet-provisioner.py
+bin/fleet_cluster_ticket.py
+bin/fleet_admin_ticket.py
+bin/fleet_ed25519.py

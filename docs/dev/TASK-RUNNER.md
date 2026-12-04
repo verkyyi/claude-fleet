@@ -200,7 +200,7 @@ Nothing below is automatic; each step is the operator's.
    `policy-task-runner.yaml` are applied — `kubectl apply -k deploy/k8s/overlays/aws-k3s/workers`):
    `fleet hub set fleet.task_runner.cluster <cluster>`, `fleet hub set fleet.task_runner.autoscale on`
    (optional `fleet.task_runner.idle_minutes`). The hub now owns the replica count; `autoscale off`
-   hands it back to the operator as it stands.
+   hands it back to the operator as it stands. See «Scale to zero — turning it on» below.
 6. **Outputs in S3** — a bucket (private, Block Public Access on, SSE-S3), its lifecycle rule
    `{"Rules":[{"ID":"runner-30d","Status":"Enabled","Filter":{"Prefix":"runner/"},"Expiration":{"Days":30}}]}`
    (`aws s3api put-bucket-lifecycle-configuration`), and on the box role a policy allowing
@@ -218,6 +218,42 @@ Check the first turn end to end: `sessions_list` shows `rt<n>` working → idle;
 The subscription policy reads the pass as machine `task-runner`: `fleet.cred_allow.node.task-runner`
 narrows it when set; unset, only the person's own list and pools apply (like a person's own pod),
 even while other machines have lists.
+
+## Scale to zero — turning it on
+
+What sleeps: the aws pool's runner only (`fleet-workers/tokenman-runner`, 0 ↔ 1). The hub wakes it
+from `session_new` / `session_say` / a schedule's fire / an escalation (`taskRunnerNudge`, off the
+caller's path — the turn waits queued, nothing fails) and the leader puts it to 0 once nothing in
+the aws pool has been queued or running for `fleet.task_runner.idle_minutes`. While it sleeps its
+light engine still counts (`runnerLightLive` looks back 7 days with autoscale on), so a light turn
+waits for the wake instead of being run on the full engine or moved by the engines sweep.
+
+The mainland runner (`tokenman-runner/tokenman-runner-ack`) is NOT scaled: it lives in its own
+namespace in the ACK cluster, where the provisioner's Role and `policy-task-runner.yaml` allow only
+`fleet-workers/tokenman-runner`, and its spot node runs either way. It keeps the operator's replica
+(1). A Codex turn placed on ack while it is down falls back to aws after `cn_wait_seconds`.
+
+The provisioner runs the node image's seed copy of `bin/fleet-provisioner.py` (and
+`bin/fleet_cluster_ticket.py` · `fleet_admin_ticket.py` · `fleet_ed25519.py`), so these are in
+`conf/pod-image-inputs.list`: a release that changes them builds a node image (and rolls the
+people's pods whose image is behind). Before they were listed a release re-tagged the old image and
+the provisioner never learned `wake-task-runner` / `sleep-task-runner`.
+
+1. A release with the provisioner ops in its node image (`release-images what=node` after the
+   train), and the provisioner rolled onto it; its Role + `policy-task-runner.yaml` applied
+   (`kubectl apply -k deploy/k8s/overlays/aws-k3s/workers` or the provisioner dir). Check:
+   `kubectl -n fleet-workers exec deploy/fleet-provisioner -- grep -c wake-task-runner
+   /opt/claude-fleet/seed/current/bin/fleet-provisioner.py` ≥ 1.
+2. `fleet hub set fleet.task_runner.cluster aws-k3s`, then `fleet hub set fleet.task_runner.autoscale on`
+   (`fleet.task_runner.idle_minutes`, default 10).
+3. Watch: the audit `task.runner.scale` (`ok` · `wake-task-runner` / `sleep-task-runner`); after the
+   idle time `kubectl -n fleet-workers get deploy tokenman-runner` shows 0/0; one `session_new` brings
+   it to 1/1 and the turn answers (first turn after a sleep: the pod's start, ~10–30 s).
+4. A manifest re-apply writes the Deployment's `replicas` back — re-applying while autoscale is on is
+   fine (the next queued turn or the idle sleep corrects it).
+
+Back: `fleet hub set fleet.task_runner.autoscale off` (the replicas stay as they are), then
+`kubectl -n fleet-workers scale deploy/tokenman-runner --replicas=1`.
 
 ## Everyone: `fleet.task_runner=all` (P2)
 

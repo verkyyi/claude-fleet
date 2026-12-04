@@ -146,9 +146,18 @@ func (s *Server) runnerEngine(pid, agent, asked, text, pool string, now time.Tim
 }
 
 // runnerLightLive says whether a runner of pool able to run agent on the light
-// engine claimed within fleet.task_runner.ack_live_minutes.
+// engine claimed within fleet.task_runner.ack_live_minutes — or, for the aws
+// pool while the hub scales it to zero (task_runner_scale.go), within
+// runnerScaledLightLookback: a runner put to sleep claims nothing, yet the
+// wake a queued turn sends brings the same runner back, so its light engine
+// still counts (else every turn of a sleeping runner would be run full).
 func (s *Server) runnerLightLive(pool, agent string, now time.Time) bool {
 	live := time.Duration(s.taskRunnerInt(TaskRunnerAckLiveKey, 5)) * time.Minute
+	if pool != store.RunnerSiteACK {
+		if _, _, scaled := s.taskRunnerAutoscale(); scaled && live < runnerScaledLightLookback {
+			live = runnerScaledLightLookback
+		}
+	}
 	ok, err := s.Store.RunnerLive(pool, agent, store.RunnerEngineLight, now.Add(-live))
 	return err == nil && ok
 }
