@@ -364,6 +364,17 @@ payload 'd["rport"] == 41234 and d["path"] == "/d/a/" and d["node"] == "mac-c"' 
 # the locale is UTF-8. Nothing faked past the tmux: fleet_sockets, fc_clients and
 # thin_open run for real.
 mkdir -p "$WORK/hometools" "$FLEET_CONF_DIR/fleets/fleet-x"
+# a bare non-login PATH (/usr/bin:/bin) — but one with no tmux on it: a runner
+# whose /usr/bin carries a real tmux gets the same dirs as links, tmux left out
+BAREPATH=/usr/bin:/bin
+if [ -x /usr/bin/tmux ] || [ -x /bin/tmux ]; then
+  mkdir -p "$WORK/barebin"
+  for _b in /usr/bin/* /bin/*; do
+    case "${_b##*/}" in tmux) continue ;; esac
+    [ -e "$WORK/barebin/${_b##*/}" ] || ln -s "$_b" "$WORK/barebin/${_b##*/}"
+  done
+  BAREPATH="$WORK/barebin"
+fi
 echo 'FLEET_SESSION=fleet-x' > "$FLEET_CONF_DIR/fleets/fleet-x/conf"
 cat > "$WORK/hometools/tmux" <<HT
 #!/bin/sh
@@ -378,7 +389,7 @@ esac
 HT
 chmod +x "$WORK/hometools/tmux"
 rm -f "$WORK/thin.out"; loop ok
-RES=$(env -i PATH=/usr/bin:/bin HOME="$HOME" FLEET_CONF_DIR="$FLEET_CONF_DIR" FLEET_TOOL_DIRS="$WORK/hometools" \
+RES=$(env -i PATH="$BAREPATH" HOME="$HOME" FLEET_CONF_DIR="$FLEET_CONF_DIR" FLEET_TOOL_DIRS="$WORK/hometools" \
         TMPDIR="$WORK" FLEET_OPEN_WHERE_CMD="$WORK/bin/where-thin" FLEET_THIN_OPEN_OUT="$WORK/thin.out" FLEET_OPEN_ACK_WAIT=3 \
         bash "$OPEN" --from-peer mac-c:carol -- 'https://github.com/x' 2>"$WORK/err"); RC=$?; wait
 [ "$RC" = 0 ] && [ "$RES" = opened ] && st_ok "PEER under a bare non-login ssh env: tmux found off FLEET_TOOL_DIRS, the UTF-8 rows parse, its 看台 opened it" \

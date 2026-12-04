@@ -376,6 +376,17 @@ rm -f "$VIEWS/v1"
 ME=$(id -un)
 HOMED="$WORK/homebox"; HCONF="$HOMED/conf"; mkdir -p "$HOMED/.claude/fleet" "$HCONF/remote-views" "$HCONF/fleets/fleet" "$WORK/hometools" "$HOMED/tmp"
 ln -sfn "$BIN" "$HOMED/.claude/fleet/bin"
+# a bare non-login PATH (/usr/bin:/bin) — but one with no tmux on it: a runner
+# whose /usr/bin carries a real tmux gets the same dirs as links, tmux left out
+BAREPATH=/usr/bin:/bin
+if [ -x /usr/bin/tmux ] || [ -x /bin/tmux ]; then
+  mkdir -p "$WORK/barebin"
+  for _b in /usr/bin/* /bin/*; do
+    case "${_b##*/}" in tmux) continue ;; esac
+    [ -e "$WORK/barebin/${_b##*/}" ] || ln -s "$_b" "$WORK/barebin/${_b##*/}"
+  done
+  BAREPATH="$WORK/barebin"
+fi
 echo 'FLEET_SESSION=fleet' > "$HCONF/fleets/fleet/conf"
 printf '/dev/ttyVIA\tfleet-x\tthin\t1\t1\tcur=x\troute=peer\tdevice=\ttoken=\tfuid=u\tnode=mac-c\tcaps=show\n' > "$VIEWS/Mac-2-via-home2"
 printf '300\t/dev/ttyVIA\ttmux 3.7c\t100,30,0,0\tfleet-x\n' > "$STATE/clients"
@@ -399,7 +410,7 @@ printf '{"links":[{"phase":"up","machine":"home2","login":"%s","sock":"%s","host
 cat > "$WORK/bin/fakessh" <<FS
 #!/bin/sh
 for last; do :; done
-cd "$HOMED" && exec env -i PATH=/usr/bin:/bin HOME="$HOMED" TMPDIR="$HOMED/tmp" sh -c "\$last"
+cd "$HOMED" && exec env -i PATH="$BAREPATH" HOME="$HOMED" TMPDIR="$HOMED/tmp" sh -c "\$last"
 FS
 chmod +x "$WORK/bin/fakessh"
 cat > "$WORK/bin/relay" <<RL
@@ -407,7 +418,7 @@ cat > "$WORK/bin/relay" <<RL
 shift   # the home's name
 # an older home: its fleet-show.sh refuses --from-peer (the wrapper still cleans up)
 if [ -n "\${FAKE_OLD_HOME:-}" ]; then a=\$1 b=\$2 c=\$3 d=\$4; shift 5; set -- "\$a" "\$b" "\$c" "\$d" "$WORK/oldshow.sh" "\$@"; fi
-cd "$HOMED" && exec env -i PATH=/usr/bin:/bin HOME="$HOMED" TMPDIR="$HOMED/tmp" FLEET_CONF_DIR="$HCONF" \
+cd "$HOMED" && exec env -i PATH="$BAREPATH" HOME="$HOMED" TMPDIR="$HOMED/tmp" FLEET_CONF_DIR="$HCONF" \
   FLEET_TOOL_DIRS="$WORK/hometools" FLEET_THIN_SHOW_OUT="$TOUT" FLEET_SHOW_ACK_WAIT=5 "\$@"
 RL
 chmod +x "$WORK/bin/relay"
