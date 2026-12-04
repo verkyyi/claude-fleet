@@ -23,6 +23,9 @@
 #
 # Functions set FC_* globals; a failure sets FC_WHY (operator-facing) and returns 1.
 #   fc_session                 → FC_SESS (this pane's session)
+#   fc_home_session <bin>      → FC_SESS (no pane: a home asked over the peer link —
+#                                `--from-peer`, issue #3538): PATH filled, a UTF-8
+#                                locale, the first live fleet, `tmux` on its socket
 #   fc_pick <client> <re>      → FC_CLIENT FC_TERMTYPE FC_GEOM (cols,rows,cw,ch) FC_CSESS
 #                                (the client's own session: a view session's name for a 看台)
 #   fc_lock                    → FC_LOCKDIR held (needs FC_SESS); fc_unlock frees it
@@ -83,6 +86,27 @@
 fc_session() {
   FC_SESS=$(tmux display-message -p -t "${TMUX_PANE:-}" '#{?#{session_group},#{session_group},#{session_name}}' 2>/dev/null)
   [ -n "$FC_SESS" ] || { FC_WHY='cannot resolve this pane'"'"'s tmux session'; return 1; }
+}
+# fc_home_session <bin dir> — the home's side of `--from-peer` (fleet-open, fleet-show):
+# run by `fleet-peerlink.py exec` — a NON-LOGIN ssh, so PATH is the bare
+# /usr/bin:/bin… (no /opt/homebrew/bin: `tmux` not found, no fleet socket, every open
+# 「no thin client of the person on the home」, 2026-12-04) and no locale (tmux then
+# prints a -F TAB as `_`, and fc_clients' rows parse as nothing). Both put right
+# here; FC_SESS = this login's first live fleet, `tmux` pinned to its socket.
+fc_home_session() {
+  [ -f "$1/fleet-client-core.sh" ] || { FC_WHY='no fleet-client-core.sh'; return 1; }
+  # shellcheck source=fleet-client-core.sh
+  . "$1/fleet-client-core.sh" 2>/dev/null || { FC_WHY='fleet-client-core.sh failed'; return 1; }
+  PATH=$(fleet_path_fill); export PATH
+  case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) ;;
+    *) if [ "$(uname -s)" = Darwin ]; then LC_ALL=en_US.UTF-8; else LC_ALL=C.UTF-8; fi; export LC_ALL ;;
+  esac
+  FC_SESS=$(fleet_sockets 2>/dev/null | head -n 1)
+  [ -n "$FC_SESS" ] || { FC_WHY='no live fleet on the home'; return 1; }
+  FC_HOME_SOCK=$(fleet_socket "$FC_SESS") || { FC_WHY='no socket'; return 1; }
+  # shellcheck disable=SC2329  # called by the sourcing script
+  tmux() { command tmux -L "$FC_HOME_SOCK" "$@"; }
 }
 # fc_clients <fmt> — `list-clients -F <fmt>` for every client of FC_SESS, its view
 # sessions' included (`<fleet>@view-<id>`, issue #1489: a shell or proxy sits on

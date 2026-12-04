@@ -42,6 +42,12 @@ to a standing key; the links already up go on (`peerlink-hub-down`).
                               one command on <machine> over its healthy link (issue #3538:
                               fleet-open hands a page to the thin client's HOME this way);
                               stdout/stderr/rc are the command's; rc 3 = no link up
+    put <machine> [--login <l>] <local file>
+                              copy one file to <machine> over its healthy link (its bytes on
+                              the channel's stdin) into a fresh 0700 directory there and print
+                              the path it landed at (fleet-show hands a file to the thin
+                              client's HOME this way); the caller removes the directory;
+                              rc 3 = no link up
     fwd <machine> <login> <rport> [--secs N]
                               add `-L 127.0.0.1:P:127.0.0.1:<rport>` to that link's master and
                               print P (issue #3538: a page on <machine>'s loopback, reached
@@ -1848,6 +1854,30 @@ def cmd_exec(args):
                            stdin=subprocess.DEVNULL)
 
 
+def cmd_put(args):
+    login = ""
+    if len(args) == 4 and args[1] == "--login":
+        login, args = args[2], [args[0], args[3]]
+    if len(args) != 2 or not safe(args[0]) or (login and not safe(login)) or not os.path.isfile(args[1]):
+        sys.stderr.write("usage: fleet-peerlink.py put <machine> [--login <l>] <local file>\n")
+        return 2
+    wake()
+    hit = link_for(args[0], login)
+    if not hit:
+        sys.stderr.write("fleet-peerlink: no link up to %s\n" % args[0])
+        return 3
+    _, l, sock, host = hit
+    # the name is kept as it is (the person's downloads show it), but never a path
+    name = "".join("_" if c == "/" or ord(c) < 32 or ord(c) == 127 else c for c in os.path.basename(args[1]))
+    name = name.lstrip(".") or "file"
+    remote = ("umask 077; d=$(mktemp -d \"${TMPDIR:-/tmp}/fleet-peer-put.XXXXXX\") || exit 1; "
+              "cat > \"$d\"/%s || { rm -rf \"$d\"; exit 1; }; printf '%%s\\n' \"$d\"/%s"
+              % (shlex.quote(name), shlex.quote(name)))
+    with open(args[1], "rb") as f:
+        return subprocess.call(ssh_cmd() + ["-S", sock, "-o", "ControlMaster=no", "-T", "-l", l, host, remote],
+                               stdin=f)
+
+
 def free_port():
     so = socket.socket()
     try:
@@ -1945,6 +1975,8 @@ def main(argv):
         return cmd_status(args)
     if cmd == "exec":
         return cmd_exec(args)
+    if cmd == "put":
+        return cmd_put(args)
     if cmd == "fwd":
         return cmd_fwd(args)
     if cmd == "unfwd":

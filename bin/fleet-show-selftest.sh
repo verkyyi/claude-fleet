@@ -42,6 +42,12 @@
 #                  refuses every ssh) is not left `unconfirmed`: it takes the
 #                  terminal road, stderr says the client never came for it ·
 #                  fetched but no receipt → unconfirmed, «取走了文件»
+#        VIA       the newest client is another home's 看台 (`-via-<home>`): the
+#                  file goes over the REAL `fleet-peerlink.py put` and the home's
+#                  `--from-peer` runs its own thin road in a bare non-login env
+#                  (env -i, tmux only in FLEET_TOOL_DIRS, no locale): saved:<path>
+#                  and the home's copy removed · no thin client there → failed +
+#                  PATH, exit 2 · an older home → the old road
 #        CONTROL   a control-mode client (tmux-spinner.py) never wins the pick
 #        CLIENT    the lease's result naming a path → saved; the local opener →
 #                  saved:<the file here>
@@ -359,6 +365,78 @@ row ""
 rm -f "$OUT" "$TOUT"; got=$(FLEET_THIN_SHOW_OUT="$TOUT" "$SHOW" "$F" 2>/dev/null)
 [ "$got" = unconfirmed ] && [ ! -s "$TOUT" ] && [ -s "$OUT" ] && st_ok "THIN a row with no caps (older loop) → the terminal road" || st_miss "THIN no caps: $got"
 rm -f "$VIEWS/v1"
+
+# ---- VIA: the person watches us through another machine's 看台 (2026-12-04) ----------
+# This machine is the session's (m5); the person's newest client here is the HOME's ssh
+# pane (`<id>-via-home2`, a tmux, not iTerm2 — the old road degraded on it). Each file
+# goes to the home by the REAL `fleet-peerlink.py put` (its ssh a local shell) and the
+# home's `fleet-show.sh --from-peer` runs as `fleet-peerlink.py exec` gives it — env -i,
+# PATH=/usr/bin:/bin, no locale, tmux only in FLEET_TOOL_DIRS — with its own conf dir,
+# its own thin 看台 and the REAL loop fetching from it.
+ME=$(id -un)
+HOMED="$WORK/homebox"; HCONF="$HOMED/conf"; mkdir -p "$HOMED/.claude/fleet" "$HCONF/remote-views" "$HCONF/fleets/fleet" "$WORK/hometools" "$HOMED/tmp"
+ln -sfn "$BIN" "$HOMED/.claude/fleet/bin"
+echo 'FLEET_SESSION=fleet' > "$HCONF/fleets/fleet/conf"
+printf '/dev/ttyVIA\tfleet-x\tthin\t1\t1\tcur=x\troute=peer\tdevice=\ttoken=\tfuid=u\tnode=m5\tcaps=show\n' > "$VIEWS/M5-via-home2"
+printf '300\t/dev/ttyVIA\ttmux 3.7c\t100,30,0,0\tfleet-x\n' > "$STATE/clients"
+hrow() { printf '/dev/ttyHOME\tfleet\tthin\t1\t1\tcur=x\troute=lan\tdevice=%s\ttoken=tok-1\tfuid=u\tnode=home2\tcaps=show\n' "$DEV" > "$HCONF/remote-views/v1"; }
+printf '%s\t/dev/ttyHOME\n' 500 > "$STATE/hclients"
+cat > "$WORK/hometools/tmux" <<HT
+#!/bin/sh
+[ "\$1" = -L ] && { [ "\$2" = fleet ] || exit 1; shift 2; }
+case "\$1" in
+  has-session) exit 0 ;;
+  list-clients)
+    case "\${LC_ALL:-\${LC_CTYPE:-\${LANG:-}}}" in *UTF-8*|*utf-8*|*UTF8*|*utf8*) cat "$STATE/hclients" ;;
+      *) tr '\t' '_' < "$STATE/hclients" ;; esac ;;
+  *) exit 1 ;;
+esac
+HT
+chmod +x "$WORK/hometools/tmux"
+# the peer link: one UP link to home2 whose ssh runs the remote words here, in the home
+mkdir -p "$FLEET_CONF_DIR/peerlink"; : > "$WORK/home2.sock"
+printf '{"links":[{"phase":"up","machine":"home2","login":"%s","sock":"%s","host":"home2"}]}\n' "$ME" "$WORK/home2.sock" > "$FLEET_CONF_DIR/peerlink/state.json"
+cat > "$WORK/bin/fakessh" <<FS
+#!/bin/sh
+for last; do :; done
+cd "$HOMED" && exec env -i PATH=/usr/bin:/bin HOME="$HOMED" TMPDIR="$HOMED/tmp" sh -c "\$last"
+FS
+chmod +x "$WORK/bin/fakessh"
+cat > "$WORK/bin/relay" <<RL
+#!/bin/sh
+shift   # the home's name
+# an older home: its fleet-show.sh refuses --from-peer (the wrapper still cleans up)
+if [ -n "\${FAKE_OLD_HOME:-}" ]; then a=\$1 b=\$2 c=\$3 d=\$4; shift 5; set -- "\$a" "\$b" "\$c" "\$d" "$WORK/oldshow.sh" "\$@"; fi
+cd "$HOMED" && exec env -i PATH=/usr/bin:/bin HOME="$HOMED" TMPDIR="$HOMED/tmp" FLEET_CONF_DIR="$HCONF" \
+  FLEET_TOOL_DIRS="$WORK/hometools" FLEET_THIN_SHOW_OUT="$TOUT" FLEET_SHOW_ACK_WAIT=5 "\$@"
+RL
+chmod +x "$WORK/bin/relay"
+printf '#!/bin/bash\necho "fleet-show: unknown option --from-peer" >&2; exit 1\n' > "$WORK/oldshow.sh"
+via() {  # <file…> → "rc|stdout"
+  rm -f "$OUT" "$TOUT"
+  ( env FLEET_CONF_DIR="$HCONF" FLEET_THIN_DOWNLOADS="$DL" FLEET_THIN_LOG="$WORK/thin.log" FLEET_THIN_FETCH_CMD="bash $SHOW --fetch" \
+        FLEET_THIN_RENEW_CMD=true FLEET_THIN_ACK_CMD="bash $BIN/fleet-open.sh" \
+        python3 "$WORK/thin_peer.py" "$TOUT" tok-1 "$BIN" > "$WORK/peer" 2>&1 & )
+  local out rc; out=$(env FLEET_PEERLINK_SSH="$WORK/bin/fakessh" FLEET_OPEN_RELAY_CMD="$WORK/bin/relay" "$SHOW" "$@" 2>"$WORK/err"); rc=$?
+  sleep 0.3; printf '%s|%s' "$rc" "$out"
+}
+hrow; rm -f "$DL"/*
+got=$(via "$F")
+[ "$got" = "0|saved:$DL/pic one.png" ] && cmp -s "$DL/pic one.png" "$F" && [ ! -s "$OUT" ] && grep -q '经 home2 的看台' "$WORK/err" \
+  && st_ok "VIA put to the home over the link, its 看台's loop saved it: saved:<path>, bytes identical, no escape here" \
+  || st_miss "VIA saved: $got / $(cat "$WORK/err" "$WORK/peer")"
+[ -z "$(find "$HOMED/tmp" -name 'fleet-peer-put.*' 2>/dev/null)" ] && st_ok "VIA the home's copy is removed once it is done" || st_miss "VIA copy left: $(find "$HOMED/tmp")"
+rm -f "$HCONF/remote-views/v1"
+got=$(via "$F")
+case "$got" in "2|failed:no thin client of the person on the home"*) true ;; *) false ;; esac \
+  && printf '%s' "$got" | grep -q "^PATH $(cd "$WORK" && pwd -P)/pic one.png" \
+  && st_ok "VIA the home has no thin client → failed:<why> + the PATH here, exit 2" || st_miss "VIA no thin: $got / $(cat "$WORK/err")"
+hrow
+got=$(FAKE_OLD_HOME=1 via "$F")
+case "$got" in 2\|*failed:*) true ;; *) false ;; esac && grep -q '改走老路' "$WORK/err" && grep -q '不是 iTerm2' "$WORK/err" \
+  && st_ok "VIA an older home (no --from-peer) → the old road, as before" || st_miss "VIA old home: $got / $(cat "$WORK/err")"
+[ -z "$(find "$HOMED/tmp" -name 'fleet-peer-put.*' 2>/dev/null)" ] || st_miss "VIA old home: copy left"
+rm -f "$VIEWS/M5-via-home2" "$HCONF/remote-views/v1" "$FLEET_CONF_DIR/peerlink/state.json"
 
 # ---- CONTROL: a control-mode client is nobody's screen (2026-11-29) ----
 # tmux-spinner.py's `tmux -C` re-attached and, newest by #{client_activity}, took
