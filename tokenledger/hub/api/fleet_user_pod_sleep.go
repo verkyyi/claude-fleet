@@ -282,7 +282,7 @@ func (s *Server) sleepingPods() map[string]string {
 // false when it is awake. The ticket goes in the background; a ticket that
 // fails is sent again by the sleep pass.
 func (s *Server) wakeUserPod(pod, why string, now time.Time) bool {
-	if s.Store == nil {
+	if s.Store == nil || s.taskProfile() {
 		return false
 	}
 	cp, err := s.Store.ClusterPodOf(pod)
@@ -420,7 +420,7 @@ func (s *Server) dispatchWaking(person string, now time.Time) error {
 // sleeping pods with a schedule due are woken, and — with the switch on —
 // quiet pods go to sleep. It returns the pods it put to sleep.
 func (s *Server) PodSleepTick(now time.Time) []string {
-	if !s.Fleet || s.Store == nil || s.accountKey == nil {
+	if !s.Fleet || s.Store == nil || s.accountKey == nil || s.taskProfile() {
 		return nil
 	}
 	b := &s.podSleep

@@ -1349,6 +1349,9 @@ func (s *Server) nodesWhere(now time.Time, visible func(hostname, osUser string)
 			continue
 		}
 		v := nodeView(n, now)
+		if s.taskProfile() { // no park census under the task profile (hub_profile.go)
+			v.ParkMetrics = nil
+		}
 		et, known := epTrust[n.EndpointID]
 		if !known {
 			et, _ = s.Store.EndpointTrustOf(n.EndpointID)
@@ -1500,7 +1503,7 @@ func (s *Server) nodesWhere(now time.Time, visible func(hostname, osUser string)
 				machines[h].Services, machines[h].ServicesAt = svcs, reg.at
 			}
 		}
-		if machines[h].Online == 0 {
+		if machines[h].Online == 0 || s.taskProfile() {
 			machines[h].ParkMetrics = nil
 		}
 		sort.Strings(machines[h].Repos)

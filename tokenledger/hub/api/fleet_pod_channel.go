@@ -308,7 +308,7 @@ func (s *Server) podChannelPods(now time.Time) ([]podChannelPod, bool) {
 // PodChannelTick moves the channel when it is due and admits the next pods.
 // It returns the pods it admitted this pass.
 func (s *Server) PodChannelTick(now time.Time) []string {
-	if !s.Fleet || s.Store == nil || s.Releases == nil {
+	if !s.Fleet || s.Store == nil || s.Releases == nil || s.taskProfile() {
 		return nil
 	}
 	if !s.podChannelRunning.CompareAndSwap(false, true) {

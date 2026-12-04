@@ -925,6 +925,15 @@ func runHub(args []string) error {
 		}
 		log.Printf("read-only (CCQUOTA_READONLY=1): writes answer 503 + Retry-After, reads as usual")
 	}
+	// CCQUOTA_PROFILE=task (Tokenman P3, api/hub_profile.go): a task hub only —
+	// no person pods, web chat, attach, ssh relay or door. Unset: the full hub.
+	profile, err := api.ProfileFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if profile != "" {
+		log.Printf("profile %s (CCQUOTA_PROFILE): person pods, web chat, attach, ssh relay and door are off here", profile)
+	}
 
 	// A host's own site edition (task PNWW, api/edge.go); any listed host
 	// turns the site on.
@@ -989,6 +998,7 @@ func runHub(args []string) error {
 		LiveStore:           api.NewLive(),
 		Fleet:               fleetOn,
 		ReadOnly:            readOnly,
+		Profile:             profile,
 		// The public site at "/" (claude-fleet#3583): only our own hub turns
 		// it on; a self-hoster's "/" is the console.
 		Site:        siteOn(os.Getenv("CCQUOTA_SITE")) || len(siteHosts) > 0,
