@@ -2355,9 +2355,10 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		case func() bool { _, ok := taskRunnerPersonKey(body.Key); return ok }():
 			// A person the shared task runner holds (docs/dev/TASK-RUNNER.md):
-			// on, or "" to remove them (back to their pod).
-			if v := strings.ToLower(strings.TrimSpace(body.Value)); v != "" && v != "on" {
-				httpError(w, http.StatusBadRequest, TaskRunnerPrefix+"<person> is on, or \"\" to remove it")
+			// on, off (kept off the runner under fleet.task_runner=all), or ""
+			// to remove them (back to their pod; under all: on the runner).
+			if v := strings.ToLower(strings.TrimSpace(body.Value)); v != "" && v != "on" && v != "off" {
+				httpError(w, http.StatusBadRequest, TaskRunnerPrefix+"<person> is on or off, or \"\" to remove it")
 				return
 			} else {
 				body.Value = v

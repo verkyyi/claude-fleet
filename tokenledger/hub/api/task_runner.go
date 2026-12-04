@@ -71,13 +71,13 @@ var runnerIDRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 
 func init() {
 	hubSettings[TaskRunnerKey] = hubSetting{def: "off",
-		help: "the shared task runner (docs/dev/TASK-RUNNER.md): off (default) · shadow (the runner's routes serve, MCP untouched) · on (MCP routes each person named " + TaskRunnerPrefix + "<principal>=on to it)",
+		help: "the shared task runner (docs/dev/TASK-RUNNER.md): off (default) · shadow (the runner's routes serve, MCP untouched) · on (MCP routes each person named " + TaskRunnerPrefix + "<principal>=on to it) · all (every person but those named " + TaskRunnerPrefix + "<principal>=off: no pod is opened, woken or kept for them)",
 		check: func(_ *Server, v string) (string, string) {
 			switch v = strings.ToLower(strings.TrimSpace(v)); v {
-			case "off", "shadow", "on":
+			case "off", "shadow", "on", "all":
 				return v, ""
 			}
-			return "", TaskRunnerKey + " is off, shadow or on"
+			return "", TaskRunnerKey + " is off, shadow, on or all"
 		}}
 	hubSettings[TaskRunnerMaxKey] = hubSetting{def: "6",
 		help:  "turns the shared task runner runs at once, all people together (1–50)",
@@ -115,26 +115,59 @@ func taskRunnerPersonKey(key string) (string, bool) {
 	return rest, true
 }
 
-// taskRunnerMode is off, shadow or on.
+// taskRunnerMode is off, shadow, on or all.
 func (s *Server) taskRunnerMode() string {
 	switch v := strings.ToLower(strings.TrimSpace(s.setting(TaskRunnerKey))); v {
-	case "shadow", "on":
+	case "shadow", "on", "all":
 		return v
 	}
 	return "off"
 }
 
+// taskRunnerRouting says whether MCP routes anyone to the runner (on or all).
+func (s *Server) taskRunnerRouting() bool {
+	m := s.taskRunnerMode()
+	return m == "on" || m == "all"
+}
+
+// taskRunnerRoutedBy is the rule for pid under mode with settings: on — only
+// a person named fleet.task_runner.<pid>=on; all — everyone but a person
+// named fleet.task_runner.<pid>=off (the internal people, P2).
+func taskRunnerRoutedBy(mode, pid string, settings map[string]string) bool {
+	if pid == "" {
+		return false
+	}
+	v := strings.ToLower(strings.TrimSpace(settings[TaskRunnerPrefix+pid]))
+	switch mode {
+	case "on":
+		return v == "on"
+	case "all":
+		return v != "off"
+	}
+	return false
+}
+
 // taskRunnerFor says whether pid's MCP session tools go to the runner.
 func (s *Server) taskRunnerFor(pid string) bool {
-	if pid == "" || s.Store == nil || s.taskRunnerMode() != "on" {
+	if pid == "" || s.Store == nil || !s.taskRunnerRouting() {
 		return false
 	}
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
 		return false
 	}
-	return strings.EqualFold(strings.TrimSpace(settings[TaskRunnerPrefix+pid]), "on")
+	return taskRunnerRoutedBy(s.taskRunnerMode(), pid, settings)
 }
+
+// taskRunnerOnly says whether pid lives on the runner alone: fleet.task_runner
+// is all and pid is routed — no pod is opened, woken or kept for them.
+func (s *Server) taskRunnerOnly(pid string) bool {
+	return pid != "" && s.taskRunnerMode() == "all" && s.taskRunnerFor(pid)
+}
+
+// taskRunnerOnlyWhy is what such a person reads where a machine would open.
+const taskRunnerOnlyWhy = "对话和工作台只对内部成员开放；你的任务通过 MCP 交给 Tokenman 运行（session_new / schedule_create）。" +
+	" Conversations are for internal members only; your tasks run on Tokenman over MCP (session_new / schedule_create)."
 
 func (s *Server) taskRunnerInt(key string, def int) int {
 	n, err := strconv.Atoi(strings.TrimSpace(s.setting(key)))
