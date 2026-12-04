@@ -289,6 +289,11 @@ func (s *Server) wakeUserPod(pod, why string, now time.Time) bool {
 	if err != nil || !cp.Held() {
 		return false
 	}
+	if s.taskRunnerOnly(cp.PrincipalID) {
+		// fleet.task_runner=all (P2): the runner holds this person; their
+		// old pod stays asleep until it is retired
+		return false
+	}
 	switch cp.Sleep {
 	case "":
 		return false

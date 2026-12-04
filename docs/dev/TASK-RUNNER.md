@@ -210,6 +210,7 @@ Nothing below is automatic; each step is the operator's.
    `fleet hub set fleet.task_runner.bucket_region <region>`. Unset: outputs stay in Postgres (small).
 7. **Back** — `fleet hub set fleet.task_runner.<principal> ""` (their pod's road again) or
    `fleet hub set fleet.task_runner off` (everyone; the routes answer 503, queued turns wait).
+   For everyone at once see «Everyone: `fleet.task_runner=all`» below.
 
 Check the first turn end to end: `sessions_list` shows `rt<n>` working → idle; the hub's audit has
 `task.runner.claim` / `task.runner.end`; the credential proxy's log has the person's principal with
@@ -217,6 +218,33 @@ Check the first turn end to end: `sessions_list` shows `rt<n>` working → idle;
 The subscription policy reads the pass as machine `task-runner`: `fleet.cred_allow.node.task-runner`
 narrows it when set; unset, only the person's own list and pools apply (like a person's own pod),
 even while other machines have lists.
+
+## Everyone: `fleet.task_runner=all` (P2)
+
+`on` routes only the people named `fleet.task_runner.<principal>=on`. `all` routes **every** person
+except those named `fleet.task_runner.<principal>=off` — the internal people, whose conversations
+stay on their own machines. For a person `all` routes:
+
+- MCP session tools and schedules go to the runner (their schedules on a pod move to it on the
+  next runner tick, `schedule.runner.bind` in the audit);
+- sign-in / first login / `fleet.auto_assign` open **no** login or pod (`placePrincipalRuntime`);
+  the client's account state is `none` with a bilingual why (conversations are internal-only,
+  tasks run over MCP);
+- a trial claim answers `halted`; no sleeping pod of theirs is woken (`wakeUserPod`) — the old pods
+  stay asleep until they are retired.
+
+Switch-over (P2), in this order — back up `fleet_settings` first:
+
+1. `fleet hub set fleet.task_runner.<principal> off` for every internal person (anyone who keeps
+   their own machine or pod). Check: `SELECT key,value FROM fleet_settings
+   WHERE key LIKE 'fleet.task_runner.%'`.
+2. `fleet hub set fleet.task_runner all`.
+3. Watch: `schedule.runner.bind` audits for every external schedule; `sessions_list` of an external
+   person shows runner rows; new sign-ins record no account.
+4. Then retire their pods (archive homes, delete pods) — nothing wakes them any more.
+
+Back: `fleet hub set fleet.task_runner on` (only `=on` people routed again; everyone else's
+schedules return to their pods on the next tick — only while those pods still exist).
 
 ## Sites — the aws pool and the Codex-only ack pool
 

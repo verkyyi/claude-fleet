@@ -261,6 +261,11 @@ func (s *Server) tryClaimAs(pid, name string, resume bool, now time.Time) (tryAn
 		s.trialQueued(pid, "daily", now)
 		return tryAnswer{State: "day_full"}, nil
 	}
+	if s.taskRunnerOnly(pid) {
+		// fleet.task_runner=all (P2): no seats — the runner holds everyone
+		// outside; the trial page reads as halted
+		return tryAnswer{State: "halted"}, nil
+	}
 	ahead, err := s.Store.TrialsAhead(t, now.Add(-trialFresh))
 	if err != nil {
 		return tryAnswer{}, err

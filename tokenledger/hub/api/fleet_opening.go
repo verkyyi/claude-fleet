@@ -95,6 +95,10 @@ func (s *Server) accountStateOf(pid string, now time.Time) *AccountState {
 		return nil
 	}
 	ask := strings.Join(s.FleetAdmins, ", ")
+	if s.taskRunnerOnly(pid) {
+		// fleet.task_runner=all (P2): nothing opens for them — say why
+		return &AccountState{State: "none", Ask: ask, Why: taskRunnerOnlyWhy}
+	}
 	accts, err := s.Store.FleetAccounts(pid)
 	if err != nil {
 		return nil

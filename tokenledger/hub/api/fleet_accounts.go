@@ -136,6 +136,11 @@ func (s *Server) placePrincipalRuntime(principal, displayName, actor string, sch
 	if !s.Fleet {
 		return nil
 	}
+	if s.taskRunnerOnly(principal) {
+		// fleet.task_runner=all (P2): a person the runner holds gets no
+		// login or pod — their tasks run on the shared runner over MCP.
+		return nil
+	}
 	now := time.Now()
 	if login, ok := s.mappedLoginFor(principal); ok {
 		moved, err := s.takeOverLegacyLogin(principal, login, displayName, actor, now, false)

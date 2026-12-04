@@ -64,26 +64,35 @@ func (s *Server) taskRunnerSchedules(now time.Time) {
 	if s.Store == nil {
 		return
 	}
-	on := s.taskRunnerMode() == "on"
+	on := s.taskRunnerRouting()
 	// a routed person's schedules still on a pod move to the runner
 	if on {
 		if settings, err := s.Store.FleetSettings(); err == nil {
-			for k, v := range settings {
-				pid, ok := taskRunnerPersonKey(k)
-				if !ok || !strings.EqualFold(strings.TrimSpace(v), "on") {
-					continue
-				}
-				rows, err := s.Store.Schedules(pid)
-				if err != nil {
-					continue
-				}
-				for _, row := range rows {
-					if row.Endpoint == taskRunnerEndpoint || row.Endpoint == "" {
-						continue // "" is the install loop's (runnerScheduleInstall)
+			mode := s.taskRunnerMode()
+			var rows []store.Schedule
+			if mode == "all" {
+				// everyone is routed but the people named =off: every
+				// schedule on a person's pod is a candidate
+				rows, _ = s.Store.PodSchedules()
+			} else {
+				for k, v := range settings {
+					pid, ok := taskRunnerPersonKey(k)
+					if !ok || !strings.EqualFold(strings.TrimSpace(v), "on") {
+						continue
 					}
-					if s.Store.MoveSchedule(row, row.Endpoint, taskRunnerEndpoint, taskRunnerMachine, taskRunnerScheduleLogin, "synced") == nil {
-						_ = s.Store.FleetAudit("hub", "schedule.runner.bind", row.Spec.ID, pid, row.Hostname, now)
+					mine, err := s.Store.Schedules(pid)
+					if err != nil {
+						continue
 					}
+					rows = append(rows, mine...)
+				}
+			}
+			for _, row := range rows {
+				if row.Endpoint == taskRunnerEndpoint || row.Endpoint == "" || !taskRunnerRoutedBy(mode, row.Owner, settings) {
+					continue // "" is the install loop's (runnerScheduleInstall)
+				}
+				if s.Store.MoveSchedule(row, row.Endpoint, taskRunnerEndpoint, taskRunnerMachine, taskRunnerScheduleLogin, "synced") == nil {
+					_ = s.Store.FleetAudit("hub", "schedule.runner.bind", row.Spec.ID, row.Owner, row.Hostname, now)
 				}
 			}
 		}
