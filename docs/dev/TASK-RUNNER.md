@@ -223,7 +223,7 @@ even while other machines have lists.
 
 `on` routes only the people named `fleet.task_runner.<principal>=on`. `all` routes **every** person
 except those named `fleet.task_runner.<principal>=off` — the internal people, whose conversations
-stay on their own machines (m5). For a person `all` routes:
+stay on their own machines. For a person `all` routes:
 
 - MCP session tools and schedules go to the runner (their schedules on a pod move to it on the
   next runner tick, `schedule.runner.bind` in the audit);
@@ -235,8 +235,8 @@ stay on their own machines (m5). For a person `all` routes:
 
 Switch-over (P2), in this order — back up `fleet_settings` first:
 
-1. `fleet hub set fleet.task_runner.gh:2718137 off` and `fleet hub set fleet.task_runner.gh:2987262 off`
-   (Verky, Arvin — and anyone else who keeps a pod). Check: `SELECT key,value FROM fleet_settings
+1. `fleet hub set fleet.task_runner.<principal> off` for every internal person (anyone who keeps
+   their own machine or pod). Check: `SELECT key,value FROM fleet_settings
    WHERE key LIKE 'fleet.task_runner.%'`.
 2. `fleet hub set fleet.task_runner all`.
 3. Watch: `schedule.runner.bind` audits for every external schedule; `sessions_list` of an external
