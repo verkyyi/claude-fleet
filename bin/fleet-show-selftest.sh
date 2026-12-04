@@ -367,7 +367,7 @@ rm -f "$OUT" "$TOUT"; got=$(FLEET_THIN_SHOW_OUT="$TOUT" "$SHOW" "$F" 2>/dev/null
 rm -f "$VIEWS/v1"
 
 # ---- VIA: the person watches us through another machine's 看台 (2026-12-04) ----------
-# This machine is the session's (m5); the person's newest client here is the HOME's ssh
+# This machine is the session's (mac-c); the person's newest client here is the HOME's ssh
 # pane (`<id>-via-home2`, a tmux, not iTerm2 — the old road degraded on it). Each file
 # goes to the home by the REAL `fleet-peerlink.py put` (its ssh a local shell) and the
 # home's `fleet-show.sh --from-peer` runs as `fleet-peerlink.py exec` gives it — env -i,
@@ -377,7 +377,7 @@ ME=$(id -un)
 HOMED="$WORK/homebox"; HCONF="$HOMED/conf"; mkdir -p "$HOMED/.claude/fleet" "$HCONF/remote-views" "$HCONF/fleets/fleet" "$WORK/hometools" "$HOMED/tmp"
 ln -sfn "$BIN" "$HOMED/.claude/fleet/bin"
 echo 'FLEET_SESSION=fleet' > "$HCONF/fleets/fleet/conf"
-printf '/dev/ttyVIA\tfleet-x\tthin\t1\t1\tcur=x\troute=peer\tdevice=\ttoken=\tfuid=u\tnode=m5\tcaps=show\n' > "$VIEWS/M5-via-home2"
+printf '/dev/ttyVIA\tfleet-x\tthin\t1\t1\tcur=x\troute=peer\tdevice=\ttoken=\tfuid=u\tnode=mac-c\tcaps=show\n' > "$VIEWS/Mac-2-via-home2"
 printf '300\t/dev/ttyVIA\ttmux 3.7c\t100,30,0,0\tfleet-x\n' > "$STATE/clients"
 hrow() { printf '/dev/ttyHOME\tfleet\tthin\t1\t1\tcur=x\troute=lan\tdevice=%s\ttoken=tok-1\tfuid=u\tnode=home2\tcaps=show\n' "$DEV" > "$HCONF/remote-views/v1"; }
 printf '%s\t/dev/ttyHOME\n' 500 > "$STATE/hclients"
@@ -436,7 +436,7 @@ got=$(FAKE_OLD_HOME=1 via "$F")
 case "$got" in 2\|*failed:*) true ;; *) false ;; esac && grep -q '改走老路' "$WORK/err" && grep -q '不是 iTerm2' "$WORK/err" \
   && st_ok "VIA an older home (no --from-peer) → the old road, as before" || st_miss "VIA old home: $got / $(cat "$WORK/err")"
 [ -z "$(find "$HOMED/tmp" -name 'fleet-peer-put.*' 2>/dev/null)" ] || st_miss "VIA old home: copy left"
-rm -f "$VIEWS/M5-via-home2" "$HCONF/remote-views/v1" "$FLEET_CONF_DIR/peerlink/state.json"
+rm -f "$VIEWS/Mac-2-via-home2" "$HCONF/remote-views/v1" "$FLEET_CONF_DIR/peerlink/state.json"
 
 # ---- CONTROL: a control-mode client is nobody's screen (2026-11-29) ----
 # tmux-spinner.py's `tmux -C` re-attached and, newest by #{client_activity}, took
