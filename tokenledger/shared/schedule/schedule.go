@@ -58,6 +58,22 @@ type Spec struct {
 	EngineSet bool   `json:"engine_set,omitempty"`
 }
 
+// RunnerOnly are the Spec's json fields only the hub's task runner reads (where
+// a run goes, how it runs). A login's runtime (bin/fleet_schedule.py) refuses a
+// spec carrying a field it does not know — the WHOLE schedule — so the hub never
+// sends these to it (ForNode): a field one runtime alone uses must not make the
+// other refuse the task. Every Spec field is either in the node's FIELDS or here
+// (TestSpecFieldsNodeOrRunnerOnly, bin/fleet-schedule-selftest.py).
+var RunnerOnly = []string{"site", "engine", "engine_set"}
+
+// ForNode is the spec as a login's runtime is sent it: the RunnerOnly fields
+// cleared (all omitempty, so absent on the wire). An older runtime needs no
+// upgrade for it; the run-now check compares this same form.
+func ForNode(s Spec) Spec {
+	s.Site, s.Engine, s.EngineSet = "", "", false
+	return s
+}
+
 var ID = regexp.MustCompile(`^schedule-[a-z0-9-]{1,38}$`)
 var Entry = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
 var Repo = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
