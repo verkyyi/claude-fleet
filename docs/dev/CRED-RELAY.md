@@ -88,6 +88,15 @@ prod 入口已开（`deploy/k8s/overlays/prod/deployment-env.yaml`）；回滚�
 - **转发机不用改**：`/anthropic/`、`/chatgpt/` 两条路由和 forward_auth 本来就在，核验在入口。
   运维只需在入口加上面的环境变量并重新部署入口镜像。
 
+**不经中转：`CCQUOTA_FLEET_HUB_QUOTA=direct`。** 入口所在地区能直连订阅商时（三家上游都从入口所在网络直接答话），
+入口直接向 `api.anthropic.com/v1/messages`（同一 token 探测）和 `chatgpt.com/backend-api/wham/usage`
+（保险箱的 access token）读，读数写进同样的表、按同样的身份规则归属，订阅页和集群 Codex 挑号看不出区别。
+不需要 `CCQUOTA_FLEET_CRED_RELAY_URL` 和 `CCQUOTA_FLEET_SESSION_CRED_KEY`，**不签也不认 `frq1.`**（转发核验直接拒）。
+上游以「不服务这个地区」（403 `unsupported_country…`）拒绝时，记成网络的失败而不是登录的失败，不会拉响
+`pool_relogin`。同一个入口通常也设 `CCQUOTA_FLEET_OAUTH_REFRESH_VIA=direct`，续期也不再靠某台机器在线
+（`TestHubQuotaReadsDirect`、`TestHubQuotaDirectSignsAndAcceptsNoPass`、`TestHubQuotaDirectRegionRefusalIsNotALogin`；
+BREAK-IT `hub-quota-direct-unread`）。在订阅商不服务的地区，仍然用 `relay` 或节点。
+
 顺带：Codex「查额度」租约不再续给一直失败的采集端——节点报连续失败 ≥3 次（新 agent 会带
 `failures`），或持有租约 15 分钟（或两个租期，取大）没交回一次完整读数（老 agent 也管用），入口就收回租约、
 让它歇 30 分钟，换另一个在线采集端。
@@ -102,7 +111,7 @@ prod 入口已开（`deploy/k8s/overlays/prod/deployment-env.yaml`）；回滚�
    - `frh1.…`：入口自己的通行证，只给它自己经 `/openai-auth/` 刷新 OpenAI 凭据用（R1），和经
      `/github-oauth/login/oauth/access_token` 换 GitHub 登录令牌用（#3392）——`/github-oauth/` 只认它。
    - `frq1.…`：入口自己读额度的通行证，只开 `/anthropic/v1/messages`、`/chatgpt/wham/usage`，
-     只在 `CCQUOTA_FLEET_HUB_QUOTA=relay` 时认（#2169，见上一节）。
+     只在 `CCQUOTA_FLEET_HUB_QUOTA=relay` 时认（#2169，见上一节；`direct` 不认）。
    - `fcp-h1.…`：入口签给不可信机器会话的通行证（C2）。中心代理（C6）出门时带它。`fcp-h2.…` 是它可本地验签的一版（见下「会话通行证 fcp-h2」）。
      由 C2 的 `verifySessionCred` 核验，并且只放它覆盖的那家：`/anthropic/` 要 claude，
      `/chatgpt/`、`/openai-auth/` 要 codex；经 C2 的路由撤销即刻生效（不走下面的缓存）。

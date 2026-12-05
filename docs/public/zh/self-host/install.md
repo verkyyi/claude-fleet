@@ -92,7 +92,7 @@ docker run --rm --user "$(id -u)" -v "$PWD:/out" --entrypoint ccquota \
 | `CCQUOTA_FLEET_RELEASE_DIR` | `/data/releases` | 升级包放哪；设了签名钥匙就必须设 |
 | `CCQUOTA_FLEET_RELEASE_ARTIFACTS` | `/data/release-artifacts` | 发布包要的程序放在哪个目录；设了签名钥匙就要有，见下面「发布包要的程序」 |
 | `CCQUOTA_FLEET_RELEASE_PLATFORMS` | `darwin-arm64 linux-amd64` | 你的机器是哪几种系统 / 架构，空格分隔；不设只备 `darwin-arm64` |
-| `CCQUOTA_FLEET_OAUTH_REFRESH_VIA` | `node` | 订阅的登录状态由机器去续，入口自己不连订阅商 |
+| `CCQUOTA_FLEET_OAUTH_REFRESH_VIA` | `node` | 订阅的登录状态由机器去续，入口自己不连订阅商。入口所在地区能直连订阅商时填 `direct`：入口自己续，不靠哪台机器在线 |
 
 可选：
 
@@ -102,6 +102,7 @@ docker run --rm --user "$(id -u)" -v "$PWD:/out" --entrypoint ccquota \
 | `CCQUOTA_DB_URL` | 用 Postgres 而不是 SQLite：`postgres://用户:密码@主机:5432/库?sslmode=require` |
 | `CCQUOTA_FLEET_UPSTREAM_HUB` | 跟另一个入口（例如官方入口）发的版本走，不问 GitHub；要和 `CCQUOTA_FLEET_RELEASE_DIR`、`CCQUOTA_FLEET_RELEASE_ROOT` 一起设。见 [§4.3](#43-自己决定跟哪一版) |
 | `CCQUOTA_FLEET_STABLE_REPO` | 去 GitHub 跟哪个仓库的 `stable`；**只有设了才问 GitHub**，不设就不问。见 [§4.3](#43-自己决定跟哪一版) |
+| `CCQUOTA_FLEET_HUB_QUOTA` | 入口自己读每个订阅的额度：`direct` 是入口所在地区能直连订阅商时直接读（不要中转）；`relay` 经中转读（见 [§1.8](#18-国内部署)）；不设就靠机器交上来的读数。间隔是 `CCQUOTA_FLEET_HUB_QUOTA_INTERVAL`（默认 `5m`，至少 `1m`；Claude 每读一次花极少量额度） |
 | `CCQUOTA_FLEET_CRED_RELAY_URL` | 订阅流量经过的中转地址（订阅商不服务你所在地区时才需要，例如在国内）；不设就直连。中转怎么架见 [§1.8](#18-国内部署) |
 | `CCQUOTA_FLEET_PUBLISH_TOKEN` | 允许把 `stable` 推给入口的口令（密钥）。推过一次，入口就不再去 GitHub 问 `stable`；入口在国内时用得上，见 [§4.4](#44-入口问不到-github-时) |
 | `CCQUOTA_METER_ORIGINS` | 允许读用量的网页来源；不设就没有 |

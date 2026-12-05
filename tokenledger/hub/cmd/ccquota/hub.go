@@ -143,7 +143,12 @@ func fleetRefreshVia(srv *api.Server, vault *credvault.Vault) error {
 			"claude": os.Getenv("CCQUOTA_FLEET_CLAUDE_TOKEN_URL"), "codex": os.Getenv("CCQUOTA_FLEET_CODEX_TOKEN_URL")})
 	}
 	switch v := strings.ToLower(strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_OAUTH_REFRESH_VIA"))); v {
-	case "", "direct":
+	case "":
+		return nil
+	case "direct":
+		if vault != nil {
+			log.Printf("fleet: credential refreshes are posted from the hub's own network (CCQUOTA_FLEET_OAUTH_REFRESH_VIA=direct); no node or relay is needed")
+		}
 		return nil
 	case "node", "relay":
 		if vault == nil {
@@ -173,10 +178,14 @@ func fleetRefreshVia(srv *api.Server, vault *credvault.Vault) error {
 }
 
 // fleetHubQuota wires the hub reading every pool subscription's quota itself
-// through the Singapore relay (claude-fleet#2169):
+// through the Singapore relay (claude-fleet#2169), or straight from the
+// upstreams where the hub's own network may reach them:
 //
 //	CCQUOTA_FLEET_HUB_QUOTA=relay           on; needs CCQUOTA_FLEET_CRED_RELAY_URL
 //	                                        and CCQUOTA_FLEET_SESSION_CRED_KEY
+//	CCQUOTA_FLEET_HUB_QUOTA=direct          on, no relay: api.anthropic.com and
+//	                                        chatgpt.com from the hub itself; needs
+//	                                        neither, signs and accepts no pass
 //	CCQUOTA_FLEET_HUB_QUOTA_INTERVAL=5m     between reads (at least 1m)
 //
 // Unset or "off" leaves srv.HubQuota nil: nothing is read, no quota pass is
@@ -186,17 +195,20 @@ func fleetHubQuota(srv *api.Server, vault *credvault.Vault) error {
 	switch v := strings.ToLower(strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_HUB_QUOTA"))); v {
 	case "", "off":
 		return nil
-	case "relay":
+	case "relay", "direct":
 		if vault == nil {
-			log.Printf("fleet: CCQUOTA_FLEET_HUB_QUOTA=relay set, but the credential vault is off — no credential to read")
+			log.Printf("fleet: CCQUOTA_FLEET_HUB_QUOTA=%s set, but the credential vault is off — no credential to read", v)
 			return nil
 		}
-		url := strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_CRED_RELAY_URL"))
-		if url == "" {
-			return errors.New("CCQUOTA_FLEET_HUB_QUOTA=relay needs CCQUOTA_FLEET_CRED_RELAY_URL (the Singapore relay, docs/CRED-RELAY.md)")
-		}
-		if len(srv.SessionCredKey) == 0 {
-			return errors.New("CCQUOTA_FLEET_HUB_QUOTA=relay needs CCQUOTA_FLEET_SESSION_CRED_KEY — the hub signs its quota pass with it")
+		url := ""
+		if v == "relay" {
+			url = strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_CRED_RELAY_URL"))
+			if url == "" {
+				return errors.New("CCQUOTA_FLEET_HUB_QUOTA=relay needs CCQUOTA_FLEET_CRED_RELAY_URL (the Singapore relay, docs/CRED-RELAY.md)")
+			}
+			if len(srv.SessionCredKey) == 0 {
+				return errors.New("CCQUOTA_FLEET_HUB_QUOTA=relay needs CCQUOTA_FLEET_SESSION_CRED_KEY — the hub signs its quota pass with it")
+			}
 		}
 		every := api.DefaultHubQuotaInterval
 		if raw := strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_HUB_QUOTA_INTERVAL")); raw != "" {
@@ -206,11 +218,16 @@ func fleetHubQuota(srv *api.Server, vault *credvault.Vault) error {
 			}
 			every = d
 		}
+		if v == "direct" {
+			srv.HubQuota = &api.HubQuota{Direct: true, Interval: every}
+			log.Printf("fleet: the hub reads every pool subscription's quota itself, straight from the upstreams, every %s (CCQUOTA_FLEET_HUB_QUOTA=direct)", every)
+			return nil
+		}
 		srv.HubQuota = &api.HubQuota{RelayURL: url, Interval: every}
 		log.Printf("fleet: the hub reads every pool subscription's quota itself through the relay %s every %s (CCQUOTA_FLEET_HUB_QUOTA=relay)", url, every)
 		return nil
 	default:
-		return fmt.Errorf("CCQUOTA_FLEET_HUB_QUOTA: %q is not relay or off", v)
+		return fmt.Errorf("CCQUOTA_FLEET_HUB_QUOTA: %q is not relay, direct or off", v)
 	}
 }
 

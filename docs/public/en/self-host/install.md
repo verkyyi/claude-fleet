@@ -92,7 +92,7 @@ The hub reads only environment variables. A minimal working set:
 | `CCQUOTA_FLEET_RELEASE_DIR` | `/data/releases` | Where upgrade packages go; required once the signing key is set |
 | `CCQUOTA_FLEET_RELEASE_ARTIFACTS` | `/data/release-artifacts` | The directory holding the programs a release package needs; required once the signing key is set, see "Programs a release package needs" below |
 | `CCQUOTA_FLEET_RELEASE_PLATFORMS` | `darwin-arm64 linux-amd64` | Which systems / architectures your machines are, space-separated; unset, only `darwin-arm64` is prepared |
-| `CCQUOTA_FLEET_OAUTH_REFRESH_VIA` | `node` | Machines renew the subscriptions' sign-ins; the hub itself never contacts the subscription provider |
+| `CCQUOTA_FLEET_OAUTH_REFRESH_VIA` | `node` | Machines renew the subscriptions' sign-ins; the hub itself never contacts the subscription provider. Where the hub's region reaches the providers, set `direct`: the hub renews them itself, with no machine that has to stay online |
 
 Optional:
 
@@ -102,6 +102,7 @@ Optional:
 | `CCQUOTA_DB_URL` | Postgres instead of SQLite: `postgres://user:password@host:5432/db?sslmode=require` |
 | `CCQUOTA_FLEET_UPSTREAM_HUB` | Follow another hub's releases (the official hub, say) instead of GitHub; set together with `CCQUOTA_FLEET_RELEASE_DIR` and `CCQUOTA_FLEET_RELEASE_ROOT`. See [§4.3](#43-choosing-which-version-to-follow) |
 | `CCQUOTA_FLEET_STABLE_REPO` | Whose `stable` to look up on GitHub; **GitHub is asked only when this is set**. See [§4.3](#43-choosing-which-version-to-follow) |
+| `CCQUOTA_FLEET_HUB_QUOTA` | The hub reads every subscription's quota itself: `direct` straight from the providers where its region reaches them (no relay); `relay` through the relay (see [§1.8](#18-deploying-in-mainland-china)); unset, it relies on the readings machines hand in. The interval is `CCQUOTA_FLEET_HUB_QUOTA_INTERVAL` (default `5m`, at least `1m`; each Claude read spends a sliver of quota) |
 | `CCQUOTA_FLEET_CRED_RELAY_URL` | A relay the subscription traffic goes through (only needed where the subscription provider does not serve your region, for example mainland China); unset, it connects directly. How to set up the relay: [§1.8](#18-deploying-in-mainland-china) |
 | `CCQUOTA_FLEET_PUBLISH_TOKEN` | The password (a secret) that allows pushing `stable` to the hub. Once pushed to, the hub no longer asks GitHub for `stable`; useful for a hub in mainland China, see [§4.4](#44-when-the-hub-cannot-reach-github) |
 | `CCQUOTA_METER_ORIGINS` | Web origins allowed to read usage; unset, none |

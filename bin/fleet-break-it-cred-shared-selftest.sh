@@ -48,6 +48,12 @@
 #                       tokenledger/hub/api fleet_node_pool_quota.go (go test
 #                       TestNodePoolQuotaFromUsageReport, when a toolchain is here): the pool's
 #                       quota readings reach the hub on the usage report, not through a relay
+#   hub-quota-direct-unread  tokenledger/hub/api/fleet_hub_quota.go (Direct · claudeURL /
+#                       codexURL · errUpstreamRegion), tokenledger/hub/cmd/ccquota/hub.go
+#                       fleetHubQuota, deploy/k8s/overlays/aws-k3s/hub/deployment-env.yaml:
+#                       a hub whose region reaches the providers reads the pool's quota and
+#                       renews its credentials itself — no relay, no machine (go test
+#                       TestHubQuotaReadsDirect …, when a toolchain is here)
 #   cred-ctl-burst      bin/fleet_cred_ctl.py connect (T903): a burst of node-token asks past the
 #                       control socket's backlog is retried, not read as «no node token»;
 #                       bin/fleet-cred-proxy.py listens with a backlog of 128 (the agent's half:
@@ -813,6 +819,38 @@ drill_pool_quota_unread() {
   WHAT="代理把池订阅的读数随用量上报交给入口（每个读数一次，central 路由、自己的号、没读过的号不交）；入口的半边由 Go 门跑"
   go_half '^TestNodePoolQuotaFromUsageReport$' ./hub/api; case $? in
     0) WHAT="代理把池订阅的读数随用量上报交给入口；入口只收发给过这台机器的池凭据、比上次新的读数，存进额度表（go test 一条）" ;;
+    1) return 1 ;;
+  esac
+  SECS=$(since "$t0")
+}
+
+# hub-quota-direct-unread: the cloud hub's region reaches the providers, but
+# its only reader was CCQUOTA_FLEET_HUB_QUOTA=relay (no relay there) and the
+# machines that handed readings in (pool-quota-unread) moved to another hub —
+# every pool reading went stale (2026-12-05), and refreshes waited on the one
+# machine still online. CCQUOTA_FLEET_HUB_QUOTA=direct reads the upstreams
+# from the hub itself; the cloud overlay sets it and REFRESH_VIA=direct.
+drill_hub_quota_direct_unread() {
+  CAP=120
+  local t0 ov="$ROOT/deploy/k8s/overlays/aws-k3s/hub/deployment-env.yaml" base="$ROOT/deploy/k8s/base/deployment.yaml"
+  t0=$(now)
+  local ent
+  for ent in CCQUOTA_FLEET_HUB_QUOTA CCQUOTA_FLEET_OAUTH_REFRESH_VIA; do
+    grep -A1 "name: $ent\$" "$ov" 2>/dev/null | grep -q 'value: direct' \
+      || { WHY="the cloud overlay no longer sets $ent=direct: its readings / refreshes wait on a machine again"; return 1; }
+  done
+  grep -A1 'name: CCQUOTA_FLEET_OAUTH_REFRESH_VIA$' "$base" | grep -q 'value: "node"' \
+    || { WHY="the base no longer keeps REFRESH_VIA=node for a hub in a region the providers refuse"; return 1; }
+  grep -q 'case "relay", "direct":' "$ROOT/tokenledger/hub/cmd/ccquota/hub.go" \
+    || { WHY="fleetHubQuota no longer takes direct"; return 1; }
+  local t
+  for t in TestHubQuotaReadsDirect TestHubQuotaDirectSignsAndAcceptsNoPass TestHubQuotaDirectRegionRefusalIsNotALogin TestAdminTokenValidateDirect; do
+    grep -q "^func $t(" "$ROOT/tokenledger/hub/api/fleet_hub_quota_direct_test.go" 2>/dev/null \
+      || { WHY="the hub half's test $t is gone"; return 1; }
+  done
+  WHAT="云上入口：额度直读、续期直连（overlay 两个 direct，base 仍是 node）；入口的半边由 Go 门跑"
+  go_half '^(TestHubQuotaReadsDirect|TestHubQuotaDirectSignsAndAcceptsNoPass|TestHubQuotaDirectRegionRefusalIsNotALogin|TestAdminTokenValidateDirect)$' ./hub/api; case $? in
+    0) WHAT="入口直接向上游读每个池凭据（假上游）：读数照常归档、task profile 下照跑、不签不认 frq1.、地区拒绝不算登录失败；overlay 两个 direct（go test 四条）" ;;
     1) return 1 ;;
   esac
   SECS=$(since "$t0")

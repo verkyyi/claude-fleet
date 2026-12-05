@@ -52,6 +52,14 @@ func TestFleetRefreshViaRelay(t *testing.T) {
 	if err := fleetRefreshVia(srv, v); err != nil || v.Refresher != credvault.Refresher(direct) {
 		t.Fatalf("unset: %#v %v", v.Refresher, err)
 	}
+	// direct (the cloud hub, whose network the providers accept): the
+	// vault's own HTTPRefresher, no node, no relay URL or pass key needed.
+	t.Setenv("CCQUOTA_FLEET_OAUTH_REFRESH_VIA", "direct")
+	t.Setenv("CCQUOTA_FLEET_CRED_RELAY_URL", "")
+	v = vault()
+	if err := fleetRefreshVia(&api.Server{}, v); err != nil || v.Refresher != credvault.Refresher(direct) {
+		t.Fatalf("direct: %#v %v", v.Refresher, err)
+	}
 	t.Setenv("CCQUOTA_FLEET_OAUTH_REFRESH_VIA", "carrier-pigeon")
 	if err := fleetRefreshVia(srv, vault()); err == nil {
 		t.Fatal("an unknown value started")
