@@ -8,6 +8,7 @@ real app, no signal: quit / start are scripts that rewrite the fake ps table.
   B  first run backs up, closes nothing; second run closes only pages that were
      in the last backup; a new page is left; non-page targets are never touched
   C  every page old ⇒ one is kept; backups rotate to keep_backups
+  D2 an unreadable register is said (`busy_tasks unjudged`), never «not running»
   D  busy: a connection on the CDP port · busy_procs · busy_tasks running ·
      avoid_weekdays ⇒ skipped, no close, no backup
   E  safety: wrong profile on the port, port not running, an unlisted CDP port
@@ -202,6 +203,56 @@ class Tidy(unittest.TestCase):
         self.cfg()
         self.run_tool(now="2026-12-06T04:30")
         self.assertEqual(len(self.cdp.closes()), 1)
+
+    # D2
+    def test_unreadable_register_is_said(self):
+        self.cdp.pages("a", "b")
+        b = {"name": "auto-browser", "port": self.cdp.port, "profile": "automation-profile",
+             "busy_tasks": ["auto-browser"]}
+        self.cfg(browsers=[b])
+        self.run_tool(now="2026-11-29T04:30")
+        # the register exists but is a link into a directory this login cannot enter
+        inner = self.d / "node" / "node"
+        inner.mkdir()
+        (inner / "state.json").write_text(json.dumps(
+            {"services": [{"name": "auto-browser", "status": "running"}]}))
+        os.symlink("node/state.json", str(self.d / "node" / "state.json"))
+        os.chmod(str(inner), 0)
+        try:
+            if os.access(str(inner / "state.json"), os.R_OK):
+                self.skipTest("running as root: a 000 directory is still readable")
+            r = self.run_tool("--dry-run", now="2026-12-06T04:30")
+            self.assertIn("busy_tasks unjudged (", r.stdout)
+            self.assertIn("Permission denied", r.stdout)
+            self.assertIn("only busy_procs / port connections / avoid_weekdays checked", r.stdout)
+            last = r.stdout.strip().splitlines()[-1]
+            self.assertIn("[dry-run]", last)
+            self.assertIn("busy_tasks unjudged", last, "the summary line itself must say it")
+            # a real run: the other rules still hold it back (a connection) …
+            self.lsof.write_text("p500\nn127.0.0.1:%d->127.0.0.1:53211\n" % self.cdp.port)
+            r = self.run_tool(now="2026-12-06T04:30")
+            self.assertIn("skipped: connection on port", r.stdout)
+            self.assertEqual(self.cdp.closes(), [])
+            # … and with nothing else busy it proceeds, saying the gap in the log line
+            self.lsof.write_text("")
+            self.run_tool(now="2026-12-06T04:30")
+            self.assertEqual(len(self.cdp.closes()), 1)
+            self.assertIn("busy_tasks unjudged", self.log().splitlines()[-1])
+        finally:
+            os.chmod(str(inner), 0o755)
+        # no register at all (not a managed machine) is said the same way
+        os.unlink(str(self.d / "node" / "state.json"))
+        r = self.run_tool("--dry-run", now="2026-12-06T04:30")
+        self.assertIn("busy_tasks unjudged (", r.stdout)
+        # readable again ⇒ judged, no note
+        (self.d / "node" / "state.json").write_text(json.dumps({"services": []}))
+        r = self.run_tool("--dry-run", now="2026-12-06T04:30")
+        self.assertNotIn("unjudged", r.stdout)
+        # an item without busy_tasks never carries the note
+        self.cfg()
+        os.unlink(str(self.d / "node" / "state.json"))
+        r = self.run_tool("--dry-run", now="2026-12-06T04:30")
+        self.assertNotIn("unjudged", r.stdout)
 
     # E
     def test_safety(self):

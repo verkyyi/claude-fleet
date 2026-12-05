@@ -82,7 +82,13 @@ memguard 只管 fleet 自己的进程（这是它的边界，不改），这些�
 
 - 今天是 `avoid_weekdays` 里的一天（用这个浏览器的定时任务跑的日子）；
 - 有进程的命令行匹配 `busy_procs`（例：跑着的 `fleet-task-run.sh … auto-browser`、IDE 的 `cli`）；
-- 节点守护登记表里 `busy_tasks` 的任务状态是 `running`（读 `/var/db/fleet-node/state.json`，0644）；
+- 节点守护登记表里 `busy_tasks` 的任务状态是 `running`（读 `/var/db/fleet-node/state.json`）。**这张表不一定读得到**：
+  守护以服务账号 `_fleetnode` 跑时（MANAGED-NODE §22），`state.json` 是指向 `node/state.json` 的链接，那个目录
+  0770、属主是服务账号，GUI 登录打开它得到 `Permission denied`。读不到（没有守护、没权限、不是 JSON）时
+  **不当成「没在跑」**：这一项照常按其余三条判断，摘要行（`--dry-run` 也一样）末尾写
+  `busy_tasks unjudged (<路径>: <原因>) — only busy_procs / port connections / avoid_weekdays checked`。
+  所以在这种机器上，「任务正在用浏览器」要靠 `busy_procs`（任务进程的命令行）、CDP 端口上的连接和
+  `avoid_weekdays`（任务跑的日子）来挡，配置时这三条要配全；
 - 工具自己的监听端口上有 **ESTABLISHED** 连接——看的是工具这一侧的套接字（`lsof -a -p <它的进程> -iTCP -sTCP:ESTABLISHED`），
   所以连过来的是别的登录的会话也看得见，不需要 root。浏览器的 CDP 端口自动算在内。
 

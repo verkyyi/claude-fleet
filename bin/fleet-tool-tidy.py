@@ -32,7 +32,10 @@ What one run does, each only when this login's config names it:
 Busy ⇒ skip that item and say so in the log line: a weekday in `avoid_weekdays`,
 a process matching `busy_procs`, a register task in `busy_tasks` whose status is
 running (the node daemon's state.json), or an ESTABLISHED connection on the
-tool's own listening port (`ports`; a browser's CDP port is implied). The app is
+tool's own listening port (`ports`; a browser's CDP port is implied). A register
+this login cannot read (a seated daemon keeps it in its own 0770 directory) is
+never read as «nothing running»: the item's summary says `busy_tasks unjudged`
+and only the other three rules held. The app is
 judged twice, `recheck_secs` apart, and only inside its `window` (HH:MM-HH:MM).
 
 No config file ⇒ prints one line and exits 0, writing nothing, signalling
@@ -191,20 +194,45 @@ def established_ports(pids):
     return ports
 
 
+def node_state_path():
+    return os.path.join(os.environ.get("FLEET_NODE_STATE") or "/var/db/fleet-node", "state.json")
+
+
+def read_node_state():
+    """(state, "") or (None, why it could not be read). On a seated machine
+    state.json is a link into a 0770 directory of the daemon's own account, so a
+    GUI login gets EACCES — busy_tasks then cannot be judged and the run must
+    say so, never read it as «nothing running»."""
+    path = node_state_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f), ""
+    except OSError as e:
+        return None, "%s: %s" % (path, e.strerror or e.__class__.__name__)
+    except ValueError:
+        return None, "%s: not JSON" % path
+
+
 def running_tasks(names):
     if not names:
         return []
-    path = os.path.join(os.environ.get("FLEET_NODE_STATE") or "/var/db/fleet-node", "state.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            st = json.load(f)
-    except (OSError, ValueError):
-        return []
+    st, _ = read_node_state()
     out = []
     for r in (st.get("services") if isinstance(st, dict) else None) or []:
         if isinstance(r, dict) and r.get("name") in names and r.get("status") == "running":
             out.append(str(r.get("name")))
     return out
+
+
+def unjudged_note(item):
+    """One line for the summary when `busy_tasks` is configured but the register
+    cannot be read; "" otherwise."""
+    if not item.get("busy_tasks"):
+        return ""
+    _, why = read_node_state()
+    if not why:
+        return ""
+    return "busy_tasks unjudged (%s) — only busy_procs / port connections / avoid_weekdays checked" % why
 
 
 def gb(mb):
@@ -475,18 +503,19 @@ def run(args):
             return 0
     procs = proc_table()
     parts, rc = [], 0
-    for b in cfg.get("browsers") or []:
+    for item, fn in [(b, lambda b: tidy_browser(b, cfg, procs, now, args.dry_run, print))
+                     for b in cfg.get("browsers") or []] + \
+                    [(a, lambda a: tidy_app(a, procs, now, args.dry_run, print)) for a in cfg.get("apps") or []]:
         try:
-            parts.append(tidy_browser(b, cfg, procs, now, args.dry_run, print))
+            part = fn(item)
         except Exception as e:  # one tool's failure never stops the others
-            parts.append("%s error: %s" % (b.get("name"), e))
+            part = "%s error: %s" % (item.get("name"), e)
             rc = 1
-    for a in cfg.get("apps") or []:
-        try:
-            parts.append(tidy_app(a, procs, now, args.dry_run, print))
-        except Exception as e:
-            parts.append("%s error: %s" % (a.get("name"), e))
-            rc = 1
+        note = unjudged_note(item)
+        if note:
+            print("  " + note)
+            part += " · " + note
+        parts.append(part)
     if cfg.get("report"):
         rows = report(cfg["report"], procs, print)
         parts.append("report: " + ("; ".join(rows) if rows else "none over %s MB" % cfg["report"].get("min_mb", 4096)))
