@@ -35,7 +35,7 @@ spec = importlib.util.spec_from_file_location("cli", os.path.join(BIN, "fleet-se
 cli = importlib.util.module_from_spec(spec); spec.loader.exec_module(cli)
 U, F = "42f8e358-7cc0-5856-a353-8983a4b4c9a1", "174e10b2-2cd6-4d15-b221-9ea211f3eedd"
 open(os.path.join(G, "wid_ids"), "w").write("%s/acme-app:scratch-89\t%s\n" % (U, F))
-rs = [dict(key="wid:%s/acme-app:scratch-89" % U, name="任务：整机归属防线 + …", title="任务：整机归属防线 + …", node="mini2")]
+rs = [dict(key="wid:%s/acme-app:scratch-89" % U, name="任务：整机归属防线 + …", title="任务：整机归属防线 + …", node="mac-b")]
 cli.own_ids(rs)
 e = dict(fid=F, worker_id=U + "/" + F, text="整机归属防线", name="整机归属防线", task="T1666", code="C02T", board=F)
 with patch.object(v, "board_read", return_value={"rows": []}), \
@@ -57,9 +57,9 @@ drill_ls_panel_as_session() {
   mkdir -p "$g" "$FLEET_CONF_DIR/fleets/$s"
   printf 'FLEET_REPO=acme/app\n' > "$FLEET_CONF_DIR/fleets/$s/conf"
   "$tm" -L "$s" -f /dev/null new-session -d -s "$s" -n home 'sleep 60' || { WHY="no isolated tmux server"; return 1; }
-  pw=$("$tm" -L "$s" new-window -d -P -F '#{window_id}' -t "=$s:" -n '@mini2' 'sleep 60')
+  pw=$("$tm" -L "$s" new-window -d -P -F '#{window_id}' -t "=$s:" -n '@mac-b' 'sleep 60')
   "$tm" -L "$s" set-option -w -t "$pw" @fleet_role panel
-  "$tm" -L "$s" set-option -w -t "$pw" @peer mini2@me
+  "$tm" -L "$s" set-option -w -t "$pw" @peer mac-b@me
   "$tm" -L "$s" new-window -d -t "=$s:" -n 'work' 'sleep 60'
   sock=$("$tm" -L "$s" display-message -p '#{socket_path}')
   t0=$(now)

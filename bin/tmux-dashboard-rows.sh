@@ -148,7 +148,7 @@ slurp_v() {
 # A remote row adds a sixth part, `|tokens`, its pool tokens today off the hub
 # cache's field 29 (issue #3377); a window here has none.
 # A window stamped a panel or home by its @fleet_role (issue #1844 — another
-# machine's 看台 window `@mini2`, a home the person renamed) is no session either:
+# machine's 看台 window `@mac-b`, a home the person renamed) is no session either:
 # its name reads empty as well, so no pass lists it (task T1669); an unstamped
 # window still falls back to the name rule (`dash|plan|backlog|home`) below.
 _WTEST='#{?@test_identity,,'; _WTEND='}'

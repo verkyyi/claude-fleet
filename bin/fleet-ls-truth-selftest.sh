@@ -11,7 +11,7 @@
 #      entries over one row, or a row already joined by its ID ⇒ no join.
 #      (bin/fleet-session-cli.py own_ids / pending_rows / alias_match)
 #   B  a window is a session by its @fleet_role, never its name: a panel
-#      (`@mini2`, another machine's 看台 window) and a renamed home are no row of
+#      (`@mac-b`, another machine's 看台 window) and a renamed home are no row of
 #      `tmux-dashboard-rows.sh --rows` nor of `fleet ls`; a stamped worker is, an
 #      unstamped window keeps the name rule. `ls --json`'s `window` is the row's
 #      own window (C6: another machine's, its hub record's). Isolated tmux socket.
@@ -58,7 +58,7 @@ open(os.path.join(G, "wid_ids"), "w").write("%s/acme-app:scratch-89\t%s\n" % (U,
 open(os.environ["FLEET_SESSION_CLI_CACHE"], "w").write("")
 def row(n, title):
     k = "wid:%s/acme-app:scratch-%d" % (U, n)
-    return dict(key=k, name=title, title=title, node="mini2", state="parked")
+    return dict(key=k, name=title, title=title, node="mac-b", state="parked")
 rs = [row(89, "任务：整机归属防线 + 把 hub 迁移…"),   # the cache's title is the task line
       row(55, "修 5788…"), row(56, "修 5788…"),     # two rows, one prefix
       row(70, "部署 A…")]                          # one row, two entries over it
@@ -108,9 +108,9 @@ if [ -n "$REAL_TMUX" ]; then
   T() { "$REAL_TMUX" -L "$S" "$@"; }
   T -f /dev/null new-session -d -s "$S" -n home 'sleep 600' || st_fail "B: could not start the isolated server"
   T set-option -w -t "=$S:home" @fleet_role home
-  PW=$(T new-window -d -P -F '#{window_id}' -t "=$S:" -n '@mini2' 'sleep 600')   # `@mini2` is no target: by id
+  PW=$(T new-window -d -P -F '#{window_id}' -t "=$S:" -n '@mac-b' 'sleep 600')   # `@mac-b` is no target: by id
   T set-option -w -t "$PW" @fleet_role panel
-  T set-option -w -t "$PW" @peer mini2@verky
+  T set-option -w -t "$PW" @peer mac-b@alice
   T new-window -d -t "=$S:" -n 'my-desk' 'sleep 600'        # a home the person renamed
   T set-option -w -t "=$S:my-desk" @fleet_role home
   T new-window -d -t "=$S:" -n 'fix-it' 'sleep 600'
