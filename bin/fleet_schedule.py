@@ -16,8 +16,12 @@ FIELDS = {'id','revision','name','prompt','at','cron','timezone','enabled','dele
 MODELS = ('', 'opus', 'sonnet', 'haiku')
 
 def validate(sup, doc):
-    if not isinstance(doc, dict) or set(doc) - FIELDS:
+    if not isinstance(doc, dict):
         raise ValueError('unsupported schedule fields')
+    if set(doc) - FIELDS:
+        # named, so the hub's sync note says which (a runner-only field is never
+        # sent here: schedule.RunnerOnly / ForNode in tokenledger/shared/schedule)
+        raise ValueError('unsupported schedule fields: ' + ', '.join(sorted(str(k) for k in set(doc) - FIELDS)))
     if not ID.fullmatch(str(doc.get('id', ''))):
         raise ValueError('invalid schedule id')
     if type(doc.get('revision')) is not int or doc['revision'] < 1:

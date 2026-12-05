@@ -6829,6 +6829,24 @@ drill_schedule_seated_slot() {
   SECS=$(since "$t0"); WHAT='the core rebuilds the same slot / run id; exit 74 is a failed run with an alert'
 }
 
+drill_schedule_runner_field() {
+  # a Spec field only the task runner reads (#5836's engine) was sent to a login's
+  # runtime, whose fleet_schedule.validate refuses an unknown key — the whole
+  # schedule pending forever (2026-12-05). The hub sends schedule.ForNode; every
+  # Spec field is the node's or RunnerOnly; a refusal's note says why.
+  CAP=180; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-schedule-selftest.py" ScheduleTests.test_unknown_field_is_named_and_refused \
+        ScheduleTests.test_every_spec_field_is_node_or_runner_only 2>&1) \
+    || { WHY="schedule runner-only field: $out"; return 1; }
+  _drill_go_tests "TestSpecFieldsNodeOrRunnerOnly TestForNodeKeepsTheRest" "$ROOT/tokenledger/shared/schedule/fornode_test.go" \
+    'shared guard green' ./shared/schedule || return 1
+  _drill_go_tests "TestScheduleRunnerOnlyFieldsNeverReachTheNode TestScheduleRefusalNoteSaysWhy" \
+    "$ROOT/tokenledger/hub/api/fleet_schedule_fornode_test.go" \
+    '带 engine / site 的定时任务以节点的形式下发、卡住的那条下一轮就同步；拒绝的说明是节点的原话' || return 1
+  SECS=$(since "$t0")
+}
+
 drill_history_rows_forks() {
   # The 看台's 已收起 reader rebuilds `fleet-history.sh rows` every minute. Per row
   # the old loop forked `date`, fleet_win_name's tr/sed or perl and the clip's perl

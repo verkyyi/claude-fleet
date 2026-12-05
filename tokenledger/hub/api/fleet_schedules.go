@@ -483,7 +483,9 @@ func (s *Server) scheduleSend(ctx context.Context, row store.Schedule, action, r
 	if e != nil {
 		return nil, e
 	}
-	body := map[string]any{"login": row.Login, "action": action, "schedule": row.Spec}
+	// the runtime's form: never a field only the task runner reads (an older
+	// runtime refuses the whole schedule for one it does not know)
+	body := map[string]any{"login": row.Login, "action": action, "schedule": schedule.ForNode(row.Spec)}
 	if run != "" {
 		body["run_id"] = run
 	}
@@ -514,9 +516,33 @@ func (s *Server) scheduleSend(ctx context.Context, row store.Schedule, action, r
 		return nil, e
 	}
 	if status != "succeeded" {
-		return operationView(op), fmt.Errorf("runtime has not confirmed %s: %s", action, redactLogLine(result))
+		return operationView(op), errors.New(scheduleRefusal(action, status, result))
 	}
 	return operationView(op), nil
+}
+
+// scheduleRefusal is the sync note for a send the runtime did not confirm: its
+// own words when it gave some (`runtime refused apply (REFUSED): schedule:
+// unsupported schedule fields: engine`), else the raw result as before.
+func scheduleRefusal(action, status, result string) string {
+	var r struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(result), &r) == nil && strings.TrimSpace(r.Error.Message) != "" {
+		verb := "has not confirmed"
+		if status == "failed" {
+			verb = "refused"
+		}
+		msg := strings.Join(strings.Fields(r.Error.Message), " ")
+		if r.Error.Code != "" {
+			return fmt.Sprintf("runtime %s %s (%s): %s", verb, action, r.Error.Code, redactLogLine(msg))
+		}
+		return fmt.Sprintf("runtime %s %s: %s", verb, action, redactLogLine(msg))
+	}
+	return fmt.Sprintf("runtime has not confirmed %s: %s", action, redactLogLine(result))
 }
 
 // scheduleCapable says whether endpoint's link (here or on a sibling replica)

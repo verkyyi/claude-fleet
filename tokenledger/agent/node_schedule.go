@@ -47,7 +47,8 @@ func (a *Agent) scheduleWrite(ctx context.Context, conn nodeLink, m control.Mess
 		if _, err := schedule.Validate(env.Params.Schedule); err != nil {
 			fail(err)
 		} else {
-			body, _ := json.Marshal(map[string]any{"action": env.Params.Action, "schedule": env.Params.Schedule, "run_id": env.Params.RunID})
+			// a runner-only field never reaches the supervisor, whichever hub sent it
+			body, _ := json.Marshal(map[string]any{"action": env.Params.Action, "schedule": schedule.ForNode(env.Params.Schedule), "run_id": env.Params.RunID})
 			cctx, cancel := context.WithTimeout(a.bgCtx(), 30*time.Second)
 			cmd := exec.CommandContext(cctx, serviceCtlPython, "-I", a.cfg.ServiceCtl, "schedule", "--login", a.cfg.RunAs.Login)
 			cmd.Dir = "/"

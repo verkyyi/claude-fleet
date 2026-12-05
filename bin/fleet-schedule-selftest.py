@@ -53,6 +53,30 @@ class ScheduleTests(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.schedule.validate(self.sup,dict(self.doc,**change))
         self.assertEqual(self.schedule.validate(self.sup,dict(self.doc,at='',cron='0 */2 * * 1-5')),12)
+    def test_unknown_field_is_named_and_refused(self):
+        # strict stays strict: an unknown key refuses the schedule, and says which
+        # (the hub's sync note carries it — 2026-12-05, engine from #5836)
+        with self.assertRaisesRegex(ValueError, r'^unsupported schedule fields: engine, engine_set$'):
+            self.schedule.validate(self.sup, dict(self.doc, engine='full', engine_set=True))
+        with self.assertRaisesRegex(ValueError, r'^unsupported schedule fields$'):
+            self.schedule.validate(self.sup, ['not', 'a', 'dict'])
+    def test_every_spec_field_is_node_or_runner_only(self):
+        # tokenledger/shared/schedule/schedule.go: each Spec json field is one this
+        # runtime accepts (FIELDS) or schedule.RunnerOnly, which the hub never sends
+        # here (ForNode) — a field for the task runner alone must not make a login
+        # refuse the whole schedule. Go's TestSpecFieldsNodeOrRunnerOnly is the twin.
+        import re
+        go = (HERE.parent / 'tokenledger/shared/schedule/schedule.go').read_text()
+        body = re.search(r'type Spec struct \{(.*?)\n\}', go, re.S).group(1)
+        spec = set(re.findall(r'json:"([a-z_]+)[,"]', body))
+        runner = set(re.findall(r'"([a-z_]+)"', re.search(r'var RunnerOnly = \[\]string\{([^}]*)\}', go).group(1)))
+        self.assertTrue(spec and runner)
+        self.assertEqual(runner & self.schedule.FIELDS, set())
+        self.assertEqual(spec - self.schedule.FIELDS - runner, set(),
+                         'a Spec field neither in fleet_schedule.FIELDS nor schedule.RunnerOnly')
+        self.assertEqual(runner - spec, set())
+        forn = re.search(r'func ForNode\(s Spec\) Spec \{(.*?)\n\}', go, re.S).group(1)
+        self.assertIn('s.Engine', forn); self.assertIn('s.EngineSet', forn); self.assertIn('s.Site', forn)
     def test_agent_registry_and_runner_environment(self):
         self.paths.log=self.tmp.name
         for index,agent in enumerate(('claude','codex','')):
