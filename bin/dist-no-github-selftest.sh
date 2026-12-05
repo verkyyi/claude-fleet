@@ -455,7 +455,7 @@ esac
 EOF
   # from stdin, as `curl -fsSL <hub>/install/bin/fleet-node-join.sh | bash -s -- …`
   OUT=$(HOME="$h" FLEET_CONF_DIR="$conf" TMPDIR="$WORK" PATH="$WORK/fakebin-bs:$WORK/fakebin:$PATH" \
-    FLEET_SKIP_GLOBAL_CONF=1 FLEET_NODE_ROOT="$WORK/no-runtime" FLEET_JOIN_SUDO='' FLEET_JOIN_POLL=1 \
+    FLEET_SKIP_GLOBAL_CONF=1 FLEET_NODE_ROOT="$WORK/no-runtime" FLEET_NODE_STATE="$WORK/no-node-state" FLEET_JOIN_SUDO='' FLEET_JOIN_POLL=1 \
     FLEET_BOOTSTRAP_CACHE=off FLEET_CLAUDE_INSTALL_CMD=true FLEET_INSTALL_PLATFORM=none \
     GIT_TERMINAL_PROMPT=0 bash -s -- --hub "$HUB" --token fj_abcdefghijklmnopqrstuvwxyz --no-admin \
       --no-deps --service detached --wait 20 < "$BIN/fleet-node-join.sh" 2>&1 | grep -E '^(agent|fleet|online|done):|FAIL' | tail -8)

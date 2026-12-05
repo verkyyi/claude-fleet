@@ -4021,6 +4021,12 @@ class Supervisor(object):
                 self.tend_agent_tasks()
             except Exception as e:  # one bad entry must never take the daemon down
                 self.log("agent tasks: %s" % e)
+            self.at("hub-url")
+            try:
+                if tend_hub_url(self.p):
+                    self.log("hub-url: %s (machine.env)" % machine_hub_url(self.p))
+            except Exception as e:  # never takes the daemon down
+                self.log("hub-url: not written: %s" % e)
             self.at("core")
             try:
                 self.tend_core()
@@ -5738,6 +5744,12 @@ def account_release(paths, login, force=False):
             back += 1
         write_json(paths.attic_index, index, 0o600)
     print("released %s: %d service(s) put back and loaded" % (login, back))
+    # one machine, one hub (2026-12-04 incident): a released login is still this
+    # machine's — never point it at another hub on its own
+    hub = machine_hub_url(paths)
+    print("%s stays on this machine's hub%s — to change hubs, move the whole machine: "
+          "sudo fleet node install --join <码> --hub <url>, then account adopt %s"
+          % (login, " (%s)" % hub if hub else "", login))
     return 0
 
 
@@ -8364,6 +8376,21 @@ def seat_hub_url(paths):
     with os.fdopen(fd, "w") as f:
         f.write(url + "\n")
     os.rename(tmp, dst)
+
+
+def tend_hub_url(paths):
+    """<state>/hub-url on EVERY managed machine, not only a seated one (one
+    machine, one hub): a login's `fleet node join` (fleet-node-join.sh) reads it
+    to refuse a hub other than the machine's — machine.env is root 0600, the
+    login cannot. Root only (a seated daemon cannot read machine.env; the core
+    keeps its copy), written only when it differs; no address ⇒ nothing."""
+    if os.geteuid() != 0 and env("FLEET_NODE_TEST", "") != "1":
+        return False
+    want = machine_hub_url(paths)
+    if not want or (read_text(os.path.join(paths.state, "hub-url")) or "").strip() == want:
+        return False
+    seat_hub_url(paths)
+    return True
 
 
 def seat_layout(paths, seat):

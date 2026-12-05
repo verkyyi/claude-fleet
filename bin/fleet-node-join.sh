@@ -75,11 +75,16 @@
 #   FLEET_JOIN_OS / FLEET_JOIN_ARCH (override uname) · FLEET_JOIN_POLL (poll
 #   interval, default 3) · FLEET_INSTALL_ROOT (~/.claude/fleet) ·
 #   FLEET_CONF_DIR (~/.config/claude-fleet)
-# Exit: 0 joined and online · 1 a step failed (the line says which) · 2 usage
+#   FLEET_NODE_STATE (/var/db/fleet-node: a managed machine's state, read for
+#   machine_hub_guard) · FLEET_JOIN_OTHER_HUB=1 (a drill past that guard)
+# --machine-check: only the guard below (exit 0 the machine's hub or no managed
+#   machine · 3 another hub) — fleet-node.sh asks it before any scan.
+# Exit: 0 joined and online · 1 a step failed (the line says which) · 2 usage ·
+#   3 refused: a managed machine belongs to another hub (one machine, one hub)
 set -uo pipefail
 
 PROG=fleet-node-join
-HUB="" CODE="" JOINED="" UI=0 ADMIN=1 DEPS=1 FLEET=1 SERVICE=auto WAIT=180 FORCE=0
+HUB="" CODE="" JOINED="" UI=0 MCHECK=0 ADMIN=1 DEPS=1 FLEET=1 SERVICE=auto WAIT=180 FORCE=0
 SRC_REF="" CCQ_SRC=""
 SRC_REPO="https://github.com/verkyyi/claude-fleet.git"  # dist-ok: the developer road only — --fleet-src/--ref, FLEET_DIST_SOURCE=github (issues #2862, #4848)
 SRC_SET=0
@@ -125,6 +130,7 @@ while [ $# -gt 0 ]; do
     --wait) WAIT="${2:-}"; shift ;;
     --force) FORCE=1 ;;
     --compute) COMPUTE="${2:-}"; shift ;;
+    --machine-check) MCHECK=1 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" 2 ;;
   esac
@@ -146,12 +152,54 @@ if [ -n "$CODE" ] && ! printf '%s' "$CODE" | grep -Eq '^fj_[a-z2-7]{26}$'; then
 fi
 command -v curl >/dev/null 2>&1 || die "curl is required"
 
+# machine_hub_guard — one machine belongs to ONE hub, and every login on it
+# follows (the 2026-12-04 incident: two logins released from the machine daemon
+# and joined to another hub lost their schedules, services and entry while the
+# daemon, still on the first hub, kept running their jobs and failing the
+# report). On a MANAGED machine (<state>/machine.env there) a join to a hub other
+# than the machine's is refused, exit 3, with the one road that changes hubs:
+# the whole machine, `sudo fleet node install --join <码> --hub <url>`, then
+# `account adopt` for each login. The machine's hub is <state>/hub-url (0644,
+# the installer's 加入 step and the daemon's tend_hub_url write it), else
+# machine.env when readable (root); neither readable ⇒ one note, not refused
+# (a machine from before hub-url, until its daemon's next pass). Every road
+# runs this: `fleet node join` / `fleet host on` (fleet-node.sh asks first,
+# --machine-check, before any scan), `curl … | bash`, fleet-login-new.sh.
+# FLEET_JOIN_OTHER_HUB=1 lets a drill through (said, never silent).
+# FLEET_NODE_STATE: the sandbox seam (/var/db/fleet-node).
+MSTATE="${FLEET_NODE_STATE:-/var/db/fleet-node}"
+machine_hub() {
+  local u=""
+  [ -r "$MSTATE/hub-url" ] && u=$(head -n 1 "$MSTATE/hub-url" 2>/dev/null | tr -d '[:space:]')
+  if [ -z "$u" ] && [ -r "$MSTATE/machine.env" ]; then
+    u=$(sed -n 's/^CCQUOTA_HUB_URL=//p' "$MSTATE/machine.env" 2>/dev/null | tail -n 1 | tr -d "\"' ")
+  fi
+  printf '%s' "${u%/}"
+}
+machine_hub_guard() {
+  [ -e "$MSTATE/machine.env" ] || return 0
+  local m
+  m=$(machine_hub)
+  if [ -z "$m" ]; then
+    printf '%s: ! 托管机器，但读不到整机的入口地址（%s/hub-url）— 没法核对是不是同一个入口\n' "$PROG" "$MSTATE" >&2
+    return 0
+  fi
+  [ "$m" = "$HUB" ] && return 0
+  if [ "${FLEET_JOIN_OTHER_HUB:-0}" = 1 ]; then
+    printf '%s: ! FLEET_JOIN_OTHER_HUB=1：这台托管机器属于 %s，仍让 %s 单独加入 %s（只用于演练）\n' "$PROG" "$m" "$ME" "$HUB" >&2
+    return 0
+  fi
+  die "这台托管机器属于入口 ${m}，登录不能单独加入 ${HUB}（一台机器只属于一个入口，登录都跟着整机）。要换入口就整机换：sudo fleet node install --join <码> --hub ${HUB}，再 sudo fleet-node-supervisor.py account adopt <登录>" 3
+}
+ME="$(id -un)"
+machine_hub_guard
+[ "$MCHECK" = 1 ] && exit 0
+
 OS="${FLEET_JOIN_OS:-$(uname -s | tr '[:upper:]' '[:lower:]')}"
 case "$OS" in darwin|linux) ;; *) die "unsupported OS: $OS (macOS or Linux)" ;; esac
 ARCH="${FLEET_JOIN_ARCH:-$(uname -m)}"
 case "$ARCH" in x86_64|amd64) ARCH=amd64 ;; arm64|aarch64) ARCH=arm64 ;; *) die "unsupported CPU: $ARCH" ;; esac
 
-ME="$(id -un)"
 UID_N="$(id -u)"
 HOSTN="$(hostname -s 2>/dev/null || hostname)"
 CONF="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"

@@ -168,6 +168,9 @@ cmd_on() {
     fi
     if [ "$restored" = 1 ] || ! is_node || ! runtime; then
       "$here/fleet-node.sh" join; rc=$?
+      # 3 = refused: this managed machine belongs to another hub (one machine,
+      # one hub) — the line above says how to move the machine; no rerun helps
+      [ "$rc" = 3 ] && return 3
       [ "$rc" = 0 ] || { echo "✗ 没连上入口（上面一行说了哪步）— 重跑 fleet host on 即可"; return 1; }
       [ "$was_node" = 1 ] || : > "$JOINED"
     fi

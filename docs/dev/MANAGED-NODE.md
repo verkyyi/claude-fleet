@@ -429,6 +429,16 @@ curl -fsSL <入口>/install/bin/fleet-node-install.sh | sudo bash -s -- --hub <�
 托管机器上 `fleet host on` / `fleet node join` 先提示改用这条命令（一个版本内照旧可用）。
 沙箱自测 `bin/fleet-node-install-selftest.sh`；BREAK-IT `node-install-half`。
 
+**一台机器只属于一个入口，机器上的登录全部跟着走。** 托管机器上，登录自己加入一个和整机**不同**的入口一律拒绝：
+`fleet-node-join.sh` 的 `machine_hub_guard`（`fleet node join`、`fleet host on` 在扫码前先问它，`curl … | bash`、
+开号脚本都过它），退 3、一个请求都不发，指路「整机换：`sudo fleet node install --join <码> --hub <url>`，再
+`account adopt <登录>`」。整机的入口地址读 `<state>/hub-url`（0644，只有地址——`machine.env` 是 root 0600，登录读不了）：
+安装器「加入」一步写它，守护每轮 `tend_hub_url` 让它跟 `machine.env` 一致（坐席的守护读不了 `machine.env`，由核心的
+`hub_url_loop` 保持）；两样都读不到就只提示、不拒。`account release <登录>` 照旧是回退的正路，它的结果行只说「这个登录
+仍属这台的入口，换入口要整机换」。演练开关 `FLEET_JOIN_OTHER_HUB=1`（放行时在 stderr 明说）。
+来由：2026-12-04 内部 hub 迁移，一台 Mac 的两个登录被拆出去单独接到另一个入口，定时任务、常驻服务、外网入口一起坏
+（docs/dev/INTERNAL-HUB-M5.md）。BREAK-IT `login-hub-split`；`fleet-node-selftest.sh` JH。
+
 ## 9. 真机演练（C8，#2336）
 
 整机演练脚本随 #4904 去掉。回退这一步仍可手工演：人把 stable 移到 master 上一个只加

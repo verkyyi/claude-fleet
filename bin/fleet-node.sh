@@ -48,7 +48,10 @@
 #       hub's 托管 code as the machine, then the root runtime, the machine
 #       daemon, the ssh CA — bin/fleet-node-install.sh, one line per step; the
 #       same command again repairs whatever is missing. On a managed machine
-#       `fleet node join` / `fleet host on` point here (and still work).
+#       `fleet node join` / `fleet host on` point here (and still work, toward
+#       the machine's own hub only: one machine belongs to one hub, every login
+#       follows — a join to another hub exits 3 before any scan, saying how to
+#       move the whole machine; fleet-node-join.sh's machine_hub_guard).
 #   fleet node status
 #       Like `fleet login status`: is this login a node, of which hub, and does
 #       the hub see it online. Exit 0 only when it does.
@@ -82,7 +85,8 @@
 # Env: FLEET_CONF_DIR (~/.config/claude-fleet) · FLEET_NODE_JOIN_ARGS (extra
 # fleet-node-join.sh options, the selftest's seam — never needed by a person).
 # Exit: 0 joined / online / compute set · 1 a step failed (rerun the same
-#   command) or `compute on` refused · 2 usage
+#   command) or `compute on` refused · 2 usage · 3 join refused: this managed
+#   machine belongs to another hub (one machine, one hub)
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -151,6 +155,9 @@ cmd_join() {
   served fleet-node-join.sh || return 1
   if [ -n "$hub_arg" ]; then hub=$("$here/fleet-login.py" hub --hub "$hub_arg") || return 2
   else hub=$("$here/fleet-login.py" hub) || return 2; fi
+  # one machine, one hub: on a managed machine a login joins only the machine's
+  # own hub — asked of fleet-node-join.sh's guard (the one rule) before any scan
+  "$here/fleet-node-join.sh" --hub "$hub" --machine-check || return $?
 
   work=$(mktemp -d "${TMPDIR:-/tmp}/fleet-node.XXXXXX") || { echo "fleet node join: no temp dir" >&2; return 1; }
   # the node pass is a credential: it lives in this 0700 dir only until

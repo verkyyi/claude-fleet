@@ -104,7 +104,12 @@
 # off, the rerun with --login <账号> --login-join-file <file> (exit 1).
 #
 # On a managed machine the old roads (`fleet host on`, `fleet node join`) say to
-# use this command instead, and still work for one version.
+# use this command instead, and still work for one version — but only toward the
+# machine's own hub: one machine belongs to one hub and every login on it follows
+# (the 2026-12-04 incident). A login joining a DIFFERENT hub is refused
+# (fleet-node-join.sh's machine_hub_guard, against <state>/hub-url, written by the
+# 加入 step and kept by the daemon); changing hubs is this command with the new
+# hub's code, then `account adopt <login>` for each login.
 #
 # Usage: fleet-node-install.sh [--join <fj_code>] [--hub <url>] [--target <sha>]
 #                              [--release-key <file>] [--join-file <file>]
@@ -337,6 +342,14 @@ else
   rm -f "$WORK/machine.env"
   joined=1
   ok 加入 "${epid:-?} · 可信与角色记在入口发的身份上（令牌在 ${ENVF}，root 600）"
+fi
+# <state>/hub-url — the hub's address alone, 0644 (one machine, one hub): a
+# login's `fleet node join` reads it to refuse another hub (fleet-node-join.sh's
+# machine_hub_guard); the daemon keeps it equal to machine.env (tend_hub_url)
+if [ -n "$HUB" ] && [ "$(cat "$STATE/hub-url" 2>/dev/null)" != "$HUB" ]; then
+  printf '%s\n' "$HUB" > "$WORK/hub-url" && put "$WORK/hub-url" "$STATE/hub-url" 644 \
+    || printf '! 加入：写不了 %s（不挡这一步；守护下一轮补上）\n' "$STATE/hub-url"
+  rm -f "$WORK/hub-url"
 fi
 
 # ---------------------------------------------------------------- 发布公钥 ------
