@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
 )
@@ -106,22 +106,22 @@ func (s *Server) bedrockSpendUSD(now time.Time) (float64, error) {
 }
 
 // bedrockKey is the key a fallback uses: the first Bedrock row by account.
-func (s *Server) bedrockKey() (store.Credential, credvault.BedrockKey, error) {
+func (s *Server) bedrockKey() (store.Credential, credgate.BedrockKey, error) {
 	rows, err := s.Store.BedrockCredentials()
 	if err != nil {
-		return store.Credential{}, credvault.BedrockKey{}, err
+		return store.Credential{}, credgate.BedrockKey{}, err
 	}
 	for _, c := range rows {
 		if c.PrincipalID != store.PoolPrincipal {
 			continue
 		}
-		k, err := s.Vault.BedrockKey(c)
+		k, err := s.cred().BedrockKey(c)
 		if err == nil {
 			return c, k, nil
 		}
 		log.Printf("bedrock fallback: key %s: %v", c.Account, err)
 	}
-	return store.Credential{}, credvault.BedrockKey{}, store.ErrNoCredential
+	return store.Credential{}, credgate.BedrockKey{}, store.ErrNoCredential
 }
 
 // handleCredProxyFallback answers the proxy's one fallback question.
@@ -150,7 +150,7 @@ func (s *Server) handleCredProxyFallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	no := func(reason string) { writeJSON(w, http.StatusOK, credproxy.Fallback{OK: false, Reason: reason}) }
-	if req.Provider != credvault.Claude {
+	if req.Provider != credgate.Claude {
 		no("provider")
 		return
 	}

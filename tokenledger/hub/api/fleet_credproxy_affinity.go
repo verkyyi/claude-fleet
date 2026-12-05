@@ -5,7 +5,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
 )
@@ -19,12 +19,12 @@ import (
 // cached access token behind a failed background refresh served the request
 // and the record was refused (502 affinity_record_unavailable).
 func (s *Server) codexAffinityChoice(principal, endpoint string, affinity store.CodexAffinity, now time.Time, route bool) (store.Credential, error) {
-	choices, err := s.sessionBindChoices(principal, endpoint, credvault.Codex)
+	choices, err := s.sessionBindChoices(principal, endpoint, credgate.Codex)
 	if err != nil {
 		return store.Credential{}, err
 	}
 	for _, ch := range choices {
-		if ch.PrincipalID == affinity.Owner && s.Vault.CredentialID(ch) == affinity.CredentialID {
+		if ch.PrincipalID == affinity.Owner && s.cred().CredentialID(ch) == affinity.CredentialID {
 			if route && (ch.RefreshError != "" || s.credAtLimit(ch, now) != "") {
 				return ch, errors.New("source_account_unavailable")
 			}
@@ -43,7 +43,7 @@ func (s *Server) codexAffinityBind(worker, principal, endpoint string, route cre
 		return fail("unknown_request_shape")
 	}
 	if route.Independent {
-		b, err := s.sessionBind(worker, principal, endpoint, credvault.Codex, now, true)
+		b, err := s.sessionBind(worker, principal, endpoint, credgate.Codex, now, true)
 		return b, store.CodexAffinity{}, err
 	}
 	if !credproxy.ValidCodexReferences(route.References) {
@@ -60,5 +60,5 @@ func (s *Server) codexAffinityBind(worker, principal, endpoint string, route cre
 	log.Printf("credproxy affinity: worker_id=%s reason=source_account references=%d", worker, len(route.References))
 	// This lease does not mutate sticky state, including an operator's newer
 	// binding. An in-flight response's own account remains authoritative.
-	return store.SessionBind{WorkerID: worker, Provider: credvault.Codex, Owner: ch.PrincipalID, Account: ch.Account}, affinity, nil
+	return store.SessionBind{WorkerID: worker, Provider: credgate.Codex, Owner: ch.PrincipalID, Account: ch.Account}, affinity, nil
 }

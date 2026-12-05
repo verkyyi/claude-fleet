@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
@@ -456,18 +456,18 @@ func (s *Server) forwardSend(ctx context.Context, peer store.NodeConn, msg contr
 }
 
 // forwardOAuth is a relayed refresh through a node another replica holds.
-func (s *Server) forwardOAuth(ctx context.Context, peer store.NodeConn, name, provider string, form map[string]string, encoding string) (credvault.ProxyAnswer, error) {
-	ans := credvault.ProxyAnswer{Via: name}
+func (s *Server) forwardOAuth(ctx context.Context, peer store.NodeConn, name, provider string, form map[string]string, encoding string) (credgate.ProxyAnswer, error) {
+	ans := credgate.ProxyAnswer{Via: name}
 	rep, err := s.forward(ctx, peer, nodeForward{Kind: "oauth", Endpoint: peer.EndpointID, Provider: provider, Form: form, Encoding: encoding}, oauthRefreshTimeout)
 	if err != nil {
-		return ans, fmt.Errorf("%w: %s refresh via %s: %v", credvault.ErrRefreshUnavailable, provider, name, err)
+		return ans, fmt.Errorf("%w: %s refresh via %s: %v", credgate.ErrRefreshUnavailable, provider, name, err)
 	}
 	if rep.Via != "" {
 		ans.Via = rep.Via
 	}
 	if rep.Error != nil {
 		// The holder's own words already carry ErrRefreshUnavailable's text.
-		return ans, fmt.Errorf("%w: %s", credvault.ErrRefreshUnavailable, rep.Error.Message)
+		return ans, fmt.Errorf("%w: %s", credgate.ErrRefreshUnavailable, rep.Error.Message)
 	}
 	ans.Status, ans.Body = rep.HTTP, rep.Body
 	return ans, nil

@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/codex"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
@@ -50,7 +50,7 @@ func (s *Server) adminSubRequest(w http.ResponseWriter, r *http.Request, dst any
 }
 
 func validAdminSub(provider, account string) bool {
-	return (provider == credvault.Claude || provider == credvault.Codex) && validAccountLabel(account)
+	return (provider == credgate.Claude || provider == credgate.Codex) && validAccountLabel(account)
 }
 
 func (s *Server) handleAdminSubsLogin(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +66,7 @@ func (s *Server) handleAdminSubsLogin(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, "请选择服务并填写有效名称")
 		return
 	}
-	if req.Provider == credvault.Claude {
+	if req.Provider == credgate.Claude {
 		httpError(w, 400, errAdminClaudeWeb)
 		return
 	}
@@ -88,7 +88,7 @@ func (s *Server) handleAdminSubsLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	note := meSubLogin{Provider: req.Provider, Account: req.Account, Again: req.Again, Verifier: randURL(32), State: randURL(16), Expires: time.Now().Add(meSubLoginTTL).UTC()}
-	blob, err := s.Vault.SealNote(note, actorOf(r), adminSubPurpose)
+	blob, err := s.cred().SealNote(note, actorOf(r), adminSubPurpose)
 	if err != nil {
 		httpError(w, 503, "暂时无法开始授权，请重试")
 		return
@@ -107,11 +107,11 @@ func (s *Server) handleAdminSubsFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	blob, err := base64.RawURLEncoding.DecodeString(req.Flow)
 	var note meSubLogin
-	if err != nil || s.Vault.OpenNote(blob, &note, actorOf(r), adminSubPurpose) != nil || time.Now().After(note.Expires) || !validAdminSub(note.Provider, note.Account) {
+	if err != nil || s.cred().OpenNote(blob, &note, actorOf(r), adminSubPurpose) != nil || time.Now().After(note.Expires) || !validAdminSub(note.Provider, note.Account) {
 		httpError(w, 410, "授权已过期或不属于本次登录，请重新授权")
 		return
 	}
-	if note.Provider == credvault.Claude { // a flow started before Claude's web sign-in was taken out
+	if note.Provider == credgate.Claude { // a flow started before Claude's web sign-in was taken out
 		httpError(w, 410, errAdminClaudeWeb)
 		return
 	}
@@ -136,10 +136,10 @@ func (s *Server) handleAdminSubsFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	form := map[string]string{"grant_type": "authorization_code", "code": code, "code_verifier": note.Verifier}
 	enc := ""
-	if note.Provider == credvault.Claude {
-		form["client_id"], form["redirect_uri"], form["state"] = credvault.ClaudeClientID, claudeCodeRedirect, note.State
+	if note.Provider == credgate.Claude {
+		form["client_id"], form["redirect_uri"], form["state"] = credgate.ClaudeClientID, claudeCodeRedirect, note.State
 	} else {
-		form["client_id"], form["redirect_uri"], enc = credvault.CodexClientID, codexRedirect, control.OAuthEncodingForm
+		form["client_id"], form["redirect_uri"], enc = credgate.CodexClientID, codexRedirect, control.OAuthEncodingForm
 	}
 	status, raw, err := s.OAuthExchange(r.Context(), note.Provider, form, enc)
 	if err != nil || status >= 500 {
@@ -151,23 +151,23 @@ func (s *Server) handleAdminSubsFinish(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 422, "授权码无效或过期，请重新授权")
 		return
 	}
-	sec := credvault.Secret{RefreshToken: ans.RefreshToken, Scopes: strings.Fields(ans.Scope)}
-	acc := credvault.Access{AccessToken: ans.AccessToken, Scopes: sec.Scopes}
+	sec := credgate.Secret{RefreshToken: ans.RefreshToken, Scopes: strings.Fields(ans.Scope)}
+	acc := credgate.Access{AccessToken: ans.AccessToken, Scopes: sec.Scopes}
 	if ans.ExpiresIn > 0 {
 		exp := time.Now().Add(time.Duration(ans.ExpiresIn) * time.Second).UTC()
 		acc.ExpiresAt = &exp
 	}
-	if note.Provider == credvault.Claude {
+	if note.Provider == credgate.Claude {
 		sec.AccountUUID = ans.Account.UUID
 	} else {
 		sec.IDToken, sec.AccountID, sec.SubscriptionType = ans.IDToken, codex.AccountIDFromIDToken(ans.IDToken), codex.PlanFromIDToken(ans.IDToken)
 		acc.IDToken, acc.AccountID, acc.SubscriptionType = sec.IDToken, sec.AccountID, sec.SubscriptionType
 		if acc.ExpiresAt == nil {
-			acc.ExpiresAt = credvault.JWTExpiry(ans.AccessToken)
+			acc.ExpiresAt = credgate.JWTExpiry(ans.AccessToken)
 		}
 	}
-	c, duplicate, err := s.Vault.ImportBrowser(r.Context(), store.PoolPrincipal, note.Provider, note.Account, ans.RefreshToken, note.Again,
-		func() (credvault.Secret, credvault.Access, error) { return sec, acc, sec.Validate(note.Provider) })
+	c, duplicate, err := s.cred().ImportBrowser(r.Context(), store.PoolPrincipal, note.Provider, note.Account, ans.RefreshToken, note.Again,
+		func() (credgate.Secret, credgate.Access, error) { return sec, acc, sec.Validate(note.Provider) })
 	s.adminSubSaved(w, r, c, duplicate, err)
 }
 
@@ -204,14 +204,14 @@ func (t *subStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	return resp, err
 }
 
-func (s *Server) validateAdminToken(ctx context.Context, provider, token string) (credvault.Secret, credvault.Access, error) {
-	if provider == credvault.Codex {
-		if s.Vault.Refresher == nil {
-			return credvault.Secret{}, credvault.Access{}, errAdminTokenNetwork
+func (s *Server) validateAdminToken(ctx context.Context, provider, token string) (credgate.Secret, credgate.Access, error) {
+	if provider == credgate.Codex {
+		if !s.cred().CanRefresh() {
+			return credgate.Secret{}, credgate.Access{}, errAdminTokenNetwork
 		}
-		acc, sec, err := s.Vault.Refresher.Refresh(ctx, provider, credvault.Secret{RefreshToken: token})
+		acc, sec, err := s.cred().Refresh(ctx, provider, credgate.Secret{RefreshToken: token})
 		if err != nil {
-			var refusal *credvault.ProviderRefusal
+			var refusal *credgate.ProviderRefusal
 			if errors.As(err, &refusal) && refusal.Status < 500 {
 				return sec, acc, errAdminTokenInvalid
 			}
@@ -229,12 +229,12 @@ func (s *Server) validateAdminToken(ctx context.Context, provider, token string)
 		}
 		return sec, acc, nil
 	}
-	sec := credvault.Secret{SetupToken: token}
+	sec := credgate.Secret{SetupToken: token}
 	if sec.Validate(provider) != nil {
-		return sec, credvault.Access{}, errAdminTokenInvalid
+		return sec, credgate.Access{}, errAdminTokenInvalid
 	}
 	if s.HubQuota == nil {
-		return sec, credvault.Access{}, errAdminTokenNetwork
+		return sec, credgate.Access{}, errAdminTokenNetwork
 	}
 	client := *s.HubQuota.client()
 	transport := client.Transport
@@ -247,16 +247,16 @@ func (s *Server) validateAdminToken(ctx context.Context, provider, token string)
 	_, _ = probe.FetchViaInference(ctx, token)
 	switch capture.status {
 	case 200, 429:
-		return sec, credvault.Access{}, nil // valid even when quota headers are absent
+		return sec, credgate.Access{}, nil // valid even when quota headers are absent
 	case 403:
 		if (capture.relayRefused && !s.HubQuota.Direct) || capture.regionRefused {
-			return sec, credvault.Access{}, errAdminTokenNetwork
+			return sec, credgate.Access{}, errAdminTokenNetwork
 		}
-		return sec, credvault.Access{}, errAdminTokenInvalid
+		return sec, credgate.Access{}, errAdminTokenInvalid
 	case 401:
-		return sec, credvault.Access{}, errAdminTokenInvalid
+		return sec, credgate.Access{}, errAdminTokenInvalid
 	default:
-		return sec, credvault.Access{}, errAdminTokenNetwork // includes relay refusal; never label it an invalid token
+		return sec, credgate.Access{}, errAdminTokenNetwork // includes relay refusal; never label it an invalid token
 	}
 }
 
@@ -275,8 +275,8 @@ func (s *Server) handleAdminSubsToken(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, "请选择服务、填写名称与 OAuth Token")
 		return
 	}
-	c, duplicate, err := s.Vault.ImportBrowser(r.Context(), store.PoolPrincipal, req.Provider, req.Account, req.Token, req.Again,
-		func() (credvault.Secret, credvault.Access, error) {
+	c, duplicate, err := s.cred().ImportBrowser(r.Context(), store.PoolPrincipal, req.Provider, req.Account, req.Token, req.Again,
+		func() (credgate.Secret, credgate.Access, error) {
 			return s.validateAdminToken(r.Context(), req.Provider, req.Token)
 		})
 	s.adminSubSaved(w, r, c, duplicate, err)
@@ -284,10 +284,10 @@ func (s *Server) handleAdminSubsToken(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) adminSubSaved(w http.ResponseWriter, r *http.Request, c *store.Credential, duplicate bool, err error) {
 	switch {
-	case errors.Is(err, credvault.ErrImportExists):
+	case errors.Is(err, credgate.ErrImportExists):
 		httpError(w, 409, "同名或相同凭据订阅已存在，请从详情选择更新凭据")
 		return
-	case errors.Is(err, credvault.ErrImportMissing):
+	case errors.Is(err, credgate.ErrImportMissing):
 		httpError(w, 404, "待更新订阅不存在")
 		return
 	case errors.Is(err, errAdminTokenInvalid):

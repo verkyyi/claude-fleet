@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -118,11 +118,11 @@ func (s *Server) handleCodexPreview(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !hasString(scope.Providers, credvault.Codex) {
+	if !hasString(scope.Providers, credgate.Codex) {
 		httpError(w, 403, "worker pass does not authorize codex")
 		return
 	}
-	choices, err := s.sessionBindChoices(scope.PrincipalID, scope.EndpointID, credvault.Codex)
+	choices, err := s.sessionBindChoices(scope.PrincipalID, scope.EndpointID, credgate.Codex)
 	if err != nil {
 		httpError(w, 500, "subscription policy read failed")
 		return
@@ -134,13 +134,13 @@ func (s *Server) handleCodexPreview(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 409, "no authorized eligible Codex subscriptions")
 		return
 	}
-	b, err := s.Store.SessionBindFor(req.WorkerID, credvault.Codex)
+	b, err := s.Store.SessionBindFor(req.WorkerID, credgate.Codex)
 	if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
 		httpError(w, 500, "binding read failed")
 		return
 	}
 	if errors.Is(err, store.ErrNoSessionBind) || req.NewSession {
-		b = store.SessionBind{WorkerID: req.WorkerID, Provider: credvault.Codex}
+		b = store.SessionBind{WorkerID: req.WorkerID, Provider: credgate.Codex}
 	}
 	cat, err := s.Store.PlanCapacities()
 	if err != nil {

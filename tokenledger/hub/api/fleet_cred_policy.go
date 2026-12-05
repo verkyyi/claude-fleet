@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -239,7 +239,7 @@ func (p credPolicy) Restricted() bool {
 
 // check is "" when subscription uuid of provider may be used, else why not.
 func (p credPolicy) check(provider, uuid string, aliases ...string) string {
-	if provider == credvault.GitHub || !p.Restricted() {
+	if provider == credgate.GitHub || !p.Restricted() {
 		return ""
 	}
 	if p.NodeUnknown {
@@ -385,24 +385,24 @@ func (s *Server) userPodNodeAllow(settings map[string]string, p *credPolicy) err
 // credVerdict judges one vault row: its subscription ID ("" when unrestricted
 // — no secret is opened then) and why it is denied ("" = allowed).
 func (s *Server) credVerdict(c store.Credential, p credPolicy) (uuid, why string) {
-	if c.Provider == credvault.GitHub || !p.Restricted() {
+	if c.Provider == credgate.GitHub || !p.Restricted() {
 		return "", ""
 	}
 	if why := p.Pools.why(c); why != "" {
-		if s.Vault != nil {
-			uuid = s.Vault.CredentialID(c)
+		if s.cred().On() {
+			uuid = s.cred().CredentialID(c)
 		}
 		return uuid, why
 	}
 	if why := p.sourcesWhy(c); why != "" {
-		if s.Vault != nil {
-			uuid = s.Vault.CredentialID(c)
+		if s.cred().On() {
+			uuid = s.cred().CredentialID(c)
 		}
 		return uuid, why
 	}
-	if s.Vault != nil {
-		uuid = s.Vault.CredentialID(c)
-		return uuid, p.check(c.Provider, uuid, s.Vault.AccountUUID(c))
+	if s.cred().On() {
+		uuid = s.cred().CredentialID(c)
+		return uuid, p.check(c.Provider, uuid, s.cred().AccountUUID(c))
 	}
 	return uuid, p.check(c.Provider, uuid)
 }
@@ -576,12 +576,12 @@ func (s *Server) credPolicyGet(w http.ResponseWriter, r *http.Request) {
 		}
 		eff := []CredPolicyEntry{}
 		for _, c := range rows {
-			if c.Provider == credvault.GitHub {
+			if c.Provider == credgate.GitHub {
 				continue
 			}
 			e := CredPolicyEntry{Provider: c.Provider, Owner: c.PrincipalID, Account: c.Account}
-			if s.Vault != nil {
-				e.AccountUUID = s.Vault.AccountUUID(c)
+			if s.cred().On() {
+				e.AccountUUID = s.cred().AccountUUID(c)
 			}
 			_, e.Reason = s.credVerdict(c, pol)
 			e.Allowed = e.Reason == ""
@@ -776,17 +776,17 @@ func (s *Server) credPolicyEmptied(scope, id string, settings map[string]string,
 	}
 	before, kept := map[string][]string{}, map[string]bool{}
 	for _, c := range rows {
-		if c.Provider == credvault.GitHub {
+		if c.Provider == credgate.GitHub {
 			continue
 		}
 		uuid := ""
-		if s.Vault != nil {
-			uuid = s.Vault.AccountUUID(c)
+		if s.cred().On() {
+			uuid = s.cred().AccountUUID(c)
 		}
-		if oldA.permits(uuid) || (s.Vault != nil && oldA.permits(s.Vault.CredentialID(c))) {
+		if oldA.permits(uuid) || (s.cred().On() && oldA.permits(s.cred().CredentialID(c))) {
 			before[c.Provider] = append(before[c.Provider], c.Account)
 		}
-		if newA.permits(uuid) || (s.Vault != nil && newA.permits(s.Vault.CredentialID(c))) {
+		if newA.permits(uuid) || (s.cred().On() && newA.permits(s.cred().CredentialID(c))) {
 			kept[c.Provider] = true
 		}
 	}

@@ -23,8 +23,8 @@ type codexCapacityInput struct {
 }
 
 func (s *Server) codexCapacityProfile(c store.Credential, q *model.QuotaSnapshot, cat store.PlanCapacityCatalog, now time.Time) (codexCapacityInput, *store.PlanCapacityProfile) {
-	plan, source := s.Vault.PlanMetadata(c)
-	registered, tier := s.Vault.PlanRegistration(c)
+	plan, source := s.cred().PlanMetadata(c)
+	registered, tier := s.cred().PlanRegistration(c)
 	meta := codexCapacityInput{Plan: plan, PlanSource: source, RegisteredPlan: registered, Tier: tier, Status: "baseline_unknown", Calibration: 1, CalibrationStatus: "pending_matched_observations", CalibrationConfidence: "none"}
 	if registered != "" && registered != plan || q != nil && q.Plan != "" && q.Plan != plan {
 		meta.Status = "plan_mismatch"

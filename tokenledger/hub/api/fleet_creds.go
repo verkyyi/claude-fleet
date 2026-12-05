@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
@@ -47,10 +47,10 @@ type NodeCredential struct {
 	// Paused: an admin paused this pool account (pool.paused.<account>,
 	// claude-fleet#1990). It is still leased, so a session already on it
 	// finishes; a node starts no new session on it.
-	Paused    bool              `json:"paused,omitempty"`
-	ExpiresAt *time.Time        `json:"expires_at,omitempty"`
-	Access    *credvault.Access `json:"access,omitempty"`
-	Error     string            `json:"error,omitempty"`
+	Paused    bool             `json:"paused,omitempty"`
+	ExpiresAt *time.Time       `json:"expires_at,omitempty"`
+	Access    *credgate.Access `json:"access,omitempty"`
+	Error     string           `json:"error,omitempty"`
 	// State is CredStateReauth when nothing is leased because the account
 	// needs a new login (claude-fleet#2007); "" otherwise.
 	State string `json:"state,omitempty"`
@@ -66,7 +66,7 @@ type NodeCredentialsRequest struct {
 }
 
 // UpstreamRejected names one refused access token — by its fingerprint
-// (credvault.AccessFingerprint), never the token — for one leased account.
+// (credgate.AccessFingerprint), never the token — for one leased account.
 type UpstreamRejected struct {
 	Provider    string     `json:"provider"`
 	Account     string     `json:"account"`
@@ -168,7 +168,7 @@ func credsepWord(v string) string {
 
 // vaultLocked answers 503 vault_locked when the vault holds no key.
 func (s *Server) vaultLocked(w http.ResponseWriter) bool {
-	if l := s.Vault.Locked(); l != nil {
+	if l := s.cred().Locked(); l != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": LeaseVaultLocked,
 			"message": "the credential vault is locked (KMS): " + l.Reason})
 		return true
@@ -177,7 +177,7 @@ func (s *Server) vaultLocked(w http.ResponseWriter) bool {
 }
 
 func (s *Server) vaultOff(w http.ResponseWriter) bool {
-	if s.Vault == nil {
+	if !s.cred().On() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": LeaseVaultOff,
 			"message": "the credential vault is off on this hub (no CCQUOTA_FLEET_CRED_KMS_KEY_ID or CCQUOTA_FLEET_CRED_KEY / _FILE)"})
 		return true
@@ -230,7 +230,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, code, map[string]string{"error": reason, "message": detail})
 	}
-	if l := s.Vault.Locked(); l != nil {
+	if l := s.cred().Locked(); l != nil {
 		deny(http.StatusServiceUnavailable, LeaseVaultLocked, "", "the credential vault is locked (KMS): "+l.Reason)
 		return
 	}
@@ -343,7 +343,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 	seenIDs := map[string]bool{}
 	unique := make([]store.Credential, 0, len(creds))
 	for _, c := range creds {
-		id := s.Vault.CredentialID(c)
+		id := s.cred().CredentialID(c)
 		if id != "" && seenIDs[id] {
 			withdrawn = append(withdrawn, NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: c.PrincipalID == store.PoolPrincipal, Error: "duplicate credential alias"})
 			continue
@@ -384,7 +384,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 			if c.Provider != rj.Provider || c.Account != rj.Account {
 				continue
 			}
-			if _, err := s.Vault.RejectUpstream(c.PrincipalID, c.Provider, c.Account, rj.Fingerprint, rj.Error, osUser+"@"+host); err != nil {
+			if _, err := s.cred().RejectUpstream(c.PrincipalID, c.Provider, c.Account, rj.Fingerprint, rj.Error, osUser+"@"+host); err != nil {
 				log.Printf("credentials: upstream rejection of %s/%s from %s@%s: %v", c.Provider, c.Account, osUser, host, err)
 			}
 		}
@@ -396,10 +396,10 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 	for _, c := range creds {
 		isPool := c.PrincipalID == store.PoolPrincipal
 		nc := NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: isPool,
-			Paused: isPool && (paused[c.Account] || s.Vault.UpstreamPaused(c)) || ownPaused(settings, c)} // a member's own, paused by them (#4035); a borrowed one the upstream paused (#5846)
+			Paused: isPool && (paused[c.Account] || s.cred().UpstreamPaused(c)) || ownPaused(settings, c)} // a member's own, paused by them (#4035); a borrowed one the upstream paused (#5846)
 		// The row is sealed to ITS principal — "pool" for a pool row — while
 		// the audit names the person who leased it.
-		acc, err := s.Vault.Lease(r.Context(), c.PrincipalID, c.Provider, c.Account)
+		acc, err := s.cred().Lease(r.Context(), c.PrincipalID, c.Provider, c.Account)
 		audit := store.CredAudit{PrincipalID: principal, Provider: c.Provider, Account: c.Account,
 			Hostname: host, OSUser: osUser, EndpointID: ep.ID}
 		if isPool {
@@ -407,7 +407,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			nc.Error = err.Error()
-			if errors.Is(err, credvault.ErrReauthRequired) {
+			if errors.Is(err, credgate.ErrReauthRequired) {
 				nc.State = CredStateReauth
 			}
 			audit.Action, audit.Detail = store.CredDeny, optional("pool · ", isPool)+"lease failed: "+err.Error()
@@ -430,7 +430,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 func centralOnlyOut(creds []store.Credential) []store.Credential {
 	out := creds[:0:0]
 	for _, c := range creds {
-		if c.Provider != credvault.DeepSeek {
+		if c.Provider != credgate.DeepSeek {
 			out = append(out, c)
 		}
 	}
@@ -459,11 +459,11 @@ func optional(s string, ok bool) string {
 // PrincipalID is a person, or store.PoolPrincipal ("pool") for a shared-pool
 // account every active principal may lease.
 type FleetCredentialRequest struct {
-	Action      string           `json:"action"` // put | delete | bind | plan | source
-	PrincipalID string           `json:"principal_id"`
-	Provider    string           `json:"provider"`
-	Account     string           `json:"account"`
-	Secret      credvault.Secret `json:"secret"`
+	Action      string          `json:"action"` // put | delete | bind | plan | source
+	PrincipalID string          `json:"principal_id"`
+	Provider    string          `json:"provider"`
+	Account     string          `json:"account"`
+	Secret      credgate.Secret `json:"secret"`
 	// AccountUUID is bind's one argument (claude-fleet#2169): which usage
 	// account an existing credential belongs to. No secret travels with it.
 	AccountUUID string `json:"account_uuid,omitempty"`
@@ -490,9 +490,9 @@ var (
 // provider's accounts — never a win_ fingerprint or a pool stand-in.
 func validBindUUID(provider, uuid string) bool {
 	switch provider {
-	case credvault.Claude:
+	case credgate.Claude:
 		return claudeAccountUUIDRE.MatchString(uuid)
-	case credvault.Codex:
+	case credgate.Codex:
 		return codexAccountUUIDRE.MatchString(uuid)
 	}
 	return false
@@ -561,7 +561,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 				httpError(w, http.StatusInternalServerError, "quota read failed")
 				return
 			}
-			plan, source := s.Vault.PlanMetadata(c)
+			plan, source := s.cred().PlanMetadata(c)
 			var planAt *time.Time
 			if source == "provider" {
 				planAt = c.RefreshedAt
@@ -569,8 +569,8 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 					planAt = &c.CreatedAt
 				}
 			}
-			row := credRow{Credential: c, AccountUUID: s.Vault.AccountUUID(c), CredentialID: s.Vault.CredentialID(c), Limits: view, Plan: plan, PlanSource: source, PlanAt: planAt, Source: c.Source()}
-			row.PlanTier = s.Vault.PlanTier(c)
+			row := credRow{Credential: c, AccountUUID: s.cred().AccountUUID(c), CredentialID: s.cred().CredentialID(c), Limits: view, Plan: plan, PlanSource: source, PlanAt: planAt, Source: c.Source()}
+			row.PlanTier = s.cred().PlanTier(c)
 			priced := plan
 			if priced == "" {
 				priced = acctPlan[row.AccountUUID]
@@ -605,7 +605,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 			httpError(w, http.StatusBadRequest, "malformed request: "+err.Error())
 			return
 		}
-		if req.PrincipalID == "" || req.Account == "" || !credvault.ValidProvider(req.Provider) {
+		if req.PrincipalID == "" || req.Account == "" || !credgate.ValidProvider(req.Provider) {
 			httpError(w, http.StatusBadRequest, "principal_id (a person, or \"pool\" for a shared-pool account), account and a provider of claude|codex|github|deepseek are required")
 			return
 		}
@@ -628,24 +628,24 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 			// A Bedrock key (task PNWW) is the pool's, Claude's, and never
 			// takes a subscription's place (or a subscription its place).
 			bedrock := req.Secret.AWSAccessKeyID != "" || req.Secret.AWSSecretAccessKey != "" || req.Secret.AWSRegion != ""
-			if bedrock && (req.PrincipalID != store.PoolPrincipal || req.Provider != credvault.Claude) {
+			if bedrock && (req.PrincipalID != store.PoolPrincipal || req.Provider != credgate.Claude) {
 				httpError(w, http.StatusBadRequest, "a Bedrock key (aws_access_key_id) is a pool claude credential: principal_id \"pool\", provider \"claude\"")
 				return
 			}
-			if old, err := s.Store.Credential(req.PrincipalID, req.Provider, req.Account); err == nil && (old.Kind == credvault.KindBedrock) != bedrock {
-				httpError(w, http.StatusConflict, "account "+req.Account+" is already a "+map[bool]string{true: "Bedrock key", false: "subscription"}[old.Kind == credvault.KindBedrock]+"; delete it first or pick another account name")
+			if old, err := s.Store.Credential(req.PrincipalID, req.Provider, req.Account); err == nil && (old.Kind == credgate.KindBedrock) != bedrock {
+				httpError(w, http.StatusConflict, "account "+req.Account+" is already a "+map[bool]string{true: "Bedrock key", false: "subscription"}[old.Kind == credgate.KindBedrock]+"; delete it first or pick another account name")
 				return
 			}
-			if err := s.Vault.Put(req.PrincipalID, req.Provider, req.Account, req.Secret); err != nil {
+			if err := s.cred().Put(req.PrincipalID, req.Provider, req.Account, req.Secret); err != nil {
 				code := http.StatusBadRequest
-				if errors.Is(err, credvault.ErrLocked) {
+				if errors.Is(err, credgate.ErrLocked) {
 					code = http.StatusServiceUnavailable
 				}
 				httpError(w, code, err.Error())
 				return
 			}
 			audit.Action = store.CredPut
-			if req.Provider == credvault.DeepSeek {
+			if req.Provider == credgate.DeepSeek {
 				// a DeepSeek API key (task J7BN): a commercial API key, by
 				// definition, when it is the pool's; a person's own stays byo
 				if req.PrincipalID == store.PoolPrincipal {
@@ -686,12 +686,12 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 			if s.vaultLocked(w) {
 				return
 			}
-			if err := s.Vault.BindAccountUUID(req.PrincipalID, req.Provider, req.Account, uuid); err != nil {
+			if err := s.cred().BindAccountUUID(req.PrincipalID, req.Provider, req.Account, uuid); err != nil {
 				code := http.StatusInternalServerError
 				switch {
 				case errors.Is(err, store.ErrNoCredential):
 					code = http.StatusNotFound
-				case errors.Is(err, credvault.ErrLocked):
+				case errors.Is(err, credgate.ErrLocked):
 					code = http.StatusServiceUnavailable
 				}
 				httpError(w, code, err.Error())
@@ -704,19 +704,19 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 			// (claude-fleet EEJD): a setup token cannot say. No secret
 			// travels, none in the audit.
 			plan, tier := strings.TrimSpace(req.Plan), strings.TrimSpace(req.RateLimitTier)
-			if (plan != "" && !planValueRE.MatchString(plan)) || (tier != "" && !planValueRE.MatchString(tier)) || (plan == "" && tier != "") || req.Provider == credvault.GitHub {
+			if (plan != "" && !planValueRE.MatchString(plan)) || (tier != "" && !planValueRE.MatchString(tier)) || (plan == "" && tier != "") || req.Provider == credgate.GitHub {
 				httpError(w, http.StatusBadRequest, "plan needs a claude or codex credential and the provider's plan value (e.g. max, prolite) and optionally rate_limit_tier (e.g. default_claude_max_20x); an empty plan clears it")
 				return
 			}
 			if s.vaultLocked(w) {
 				return
 			}
-			if err := s.Vault.SetPlan(req.PrincipalID, req.Provider, req.Account, plan, tier); err != nil {
+			if err := s.cred().SetPlan(req.PrincipalID, req.Provider, req.Account, plan, tier); err != nil {
 				code := http.StatusInternalServerError
 				switch {
 				case errors.Is(err, store.ErrNoCredential):
 					code = http.StatusNotFound
-				case errors.Is(err, credvault.ErrLocked):
+				case errors.Is(err, credgate.ErrLocked):
 					code = http.StatusServiceUnavailable
 				}
 				httpError(w, code, err.Error())
@@ -733,7 +733,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 			// subscription or a commercial API key — what fleet.trial.sources
 			// chooses by. "" clears it (read as a subscription).
 			class := strings.TrimSpace(req.SourceClass)
-			if req.PrincipalID != store.PoolPrincipal || req.Provider == credvault.GitHub || (class != "" && !store.ValidPoolSource(class)) {
+			if req.PrincipalID != store.PoolPrincipal || req.Provider == credgate.GitHub || (class != "" && !store.ValidPoolSource(class)) {
 				httpError(w, http.StatusBadRequest, "source needs a pool claude or codex subscription and source_class subscription or api (\"\" clears it); a person's own subscription is always byo")
 				return
 			}

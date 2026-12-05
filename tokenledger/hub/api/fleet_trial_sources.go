@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -123,7 +123,7 @@ func (s *Server) trialSourcesAllow(settings map[string]string, p *credPolicy) {
 // sourcesWhy is "" when c's class is in p's sources, else the readable
 // refusal the lease, the proxy and the policy view carry.
 func (p credPolicy) sourcesWhy(c store.Credential) string {
-	if p.Sources == nil || c.Provider == credvault.GitHub || p.Sources[c.Source()] {
+	if p.Sources == nil || c.Provider == credgate.GitHub || p.Sources[c.Source()] {
 		return ""
 	}
 	if p.Sources[store.SourceBYO] && len(p.Sources) == 1 {
@@ -161,7 +161,7 @@ func (s *Server) trialNeedsOwn(pid string) bool {
 		return false
 	}
 	for _, c := range own {
-		if c.Provider != credvault.GitHub && !c.ReauthRequired && !ownPaused(settings, c) {
+		if c.Provider != credgate.GitHub && !c.ReauthRequired && !ownPaused(settings, c) {
 			return false
 		}
 	}

@@ -8,7 +8,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
@@ -62,7 +62,7 @@ type refreshPick struct {
 func (s *Server) pickOAuthRefreshNode(now time.Time) (refreshPick, error) {
 	rows, err := s.Store.Nodes()
 	if err != nil {
-		return refreshPick{}, fmt.Errorf("%w: read the node roster: %v", credvault.ErrRefreshUnavailable, err)
+		return refreshPick{}, fmt.Errorf("%w: read the node roster: %v", credgate.ErrRefreshUnavailable, err)
 	}
 	byID := make(map[string]store.Node, len(rows))
 	for _, n := range rows {
@@ -111,7 +111,7 @@ func (s *Server) pickOAuthRefreshNode(now time.Time) (refreshPick, error) {
 		cands = append(cands, refreshPick{id: id, name: n.OSUser + "@" + n.Hostname, peer: &pc, load: load})
 	}
 	if len(cands) == 0 {
-		return refreshPick{}, fmt.Errorf("%w: no admin node is online to relay the refresh", credvault.ErrRefreshUnavailable)
+		return refreshPick{}, fmt.Errorf("%w: no admin node is online to relay the refresh", credgate.ErrRefreshUnavailable)
 	}
 	sort.Slice(cands, func(i, j int) bool {
 		if cands[i].load != cands[j].load {
@@ -122,26 +122,26 @@ func (s *Server) pickOAuthRefreshNode(now time.Time) (refreshPick, error) {
 	return cands[0], nil
 }
 
-// NodeOAuthRefresh is credvault.ProxyRefresher.Via: it carries one token
+// NodeOAuthRefresh is credgate.ProxyRefresher.Via: it carries one token
 // request to the chosen admin node and returns the provider's answer. Every
 // failure before an answer is ErrRefreshUnavailable (the leasing node sees
 // that word, not a 403 page); the node's name is set on the answer whenever
 // one was asked, so the audit says which.
-func (s *Server) NodeOAuthRefresh(ctx context.Context, provider string, form map[string]string) (credvault.ProxyAnswer, error) {
+func (s *Server) NodeOAuthRefresh(ctx context.Context, provider string, form map[string]string) (credgate.ProxyAnswer, error) {
 	return s.nodeOAuth(ctx, provider, form, "")
 }
 
 // NodeOAuthExchange carries one sign-in's authorization_code exchange down
 // the same relay (claude-fleet#4035): the same node pick, the same endpoint
 // the node fixes by provider — only the body's encoding is the caller's.
-func (s *Server) NodeOAuthExchange(ctx context.Context, provider string, form map[string]string, encoding string) (credvault.ProxyAnswer, error) {
+func (s *Server) NodeOAuthExchange(ctx context.Context, provider string, form map[string]string, encoding string) (credgate.ProxyAnswer, error) {
 	return s.nodeOAuth(ctx, provider, form, encoding)
 }
 
-func (s *Server) nodeOAuth(ctx context.Context, provider string, form map[string]string, encoding string) (credvault.ProxyAnswer, error) {
+func (s *Server) nodeOAuth(ctx context.Context, provider string, form map[string]string, encoding string) (credgate.ProxyAnswer, error) {
 	p, err := s.pickOAuthRefreshNode(time.Now())
 	if err != nil {
-		return credvault.ProxyAnswer{}, err
+		return credgate.ProxyAnswer{}, err
 	}
 	if p.peer != nil {
 		// Asked once, through the replica that holds it (claude-fleet#2124).
@@ -152,19 +152,19 @@ func (s *Server) nodeOAuth(ctx context.Context, provider string, form map[string
 
 // oauthRefreshOn is a refresh another replica handed over, through the link
 // this one holds to endpointID.
-func (s *Server) oauthRefreshOn(ctx context.Context, endpointID, provider string, form map[string]string, encoding string) (credvault.ProxyAnswer, error) {
+func (s *Server) oauthRefreshOn(ctx context.Context, endpointID, provider string, form map[string]string, encoding string) (credgate.ProxyAnswer, error) {
 	c := s.nodes.get(endpointID)
 	if c == nil || !c.admin || !c.canOAuthRefresh {
-		return credvault.ProxyAnswer{}, fmt.Errorf("%w: %s no longer holds an admin link to %s", credvault.ErrRefreshUnavailable, s.Replica.Name, endpointID)
+		return credgate.ProxyAnswer{}, fmt.Errorf("%w: %s no longer holds an admin link to %s", credgate.ErrRefreshUnavailable, s.Replica.Name, endpointID)
 	}
 	return s.oauthRefreshVia(ctx, c, c.user()+"@"+c.hostname(), provider, form, encoding)
 }
 
 // oauthRefreshVia carries the refresh down c, named name in the audit.
-func (s *Server) oauthRefreshVia(ctx context.Context, c *nodeConn, name, provider string, form map[string]string, encoding string) (credvault.ProxyAnswer, error) {
-	ans := credvault.ProxyAnswer{Via: name}
-	unavailable := func(format string, a ...any) (credvault.ProxyAnswer, error) {
-		return ans, fmt.Errorf("%w: %s", credvault.ErrRefreshUnavailable, fmt.Sprintf(format, a...))
+func (s *Server) oauthRefreshVia(ctx context.Context, c *nodeConn, name, provider string, form map[string]string, encoding string) (credgate.ProxyAnswer, error) {
+	ans := credgate.ProxyAnswer{Via: name}
+	unavailable := func(format string, a ...any) (credgate.ProxyAnswer, error) {
+		return ans, fmt.Errorf("%w: %s", credgate.ErrRefreshUnavailable, fmt.Sprintf(format, a...))
 	}
 	msg, err := control.New(control.TypeOAuthRefresh, control.OAuthRefresh{Provider: provider, Form: form, Encoding: encoding})
 	if err != nil {

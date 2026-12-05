@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
 )
@@ -100,7 +100,7 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 			"body must be {\"cred\": \"fcp-h1.…|fcp-h2.…\", \"provider\": \"claude|codex|deepseek\"}")
 		return
 	}
-	if req.Rejected != nil && (req.Provider != credvault.Codex || !req.Rejected.Valid()) {
+	if req.Rejected != nil && (req.Provider != credgate.Codex || !req.Rejected.Valid()) {
 		sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument", "invalid upstream access rejection")
 		return
 	}
@@ -113,7 +113,7 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 	}
 	now := time.Now()
 	v, c := s.verifySessionCred(req.Cred, "", req.Provider, false, now)
-	out := CredProxyResolve{CodexAffinityV1: req.Provider == credvault.Codex && (req.Codex != nil || req.CodexRecord != nil), Valid: v.Valid, Reason: v.Reason, ID: v.ID, Principal: v.Principal,
+	out := CredProxyResolve{CodexAffinityV1: req.Provider == credgate.Codex && (req.Codex != nil || req.CodexRecord != nil), Valid: v.Valid, Reason: v.Reason, ID: v.ID, Principal: v.Principal,
 		WorkerID: v.WorkerID, Machine: v.Machine, Exp: v.Exp, Provider: req.Provider, SessionPub: s.SessionPub(),
 		SessionPubPrev: s.SessionPubPrev()}
 	if !v.Valid {
@@ -142,7 +142,7 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 	endpoint := s.passEndpoint(c.ID, now)
 	if req.CodexRecord != nil {
 		record := req.CodexRecord
-		if req.Provider != credvault.Codex || req.Codex != nil || req.Rejected != nil ||
+		if req.Provider != credgate.Codex || req.Codex != nil || req.Rejected != nil ||
 			record.CredentialID == "" || record.AccountKey == credproxy.CodexReference("account", "") || !credproxy.ValidCodexReferences([]string{record.AccountKey}) || !credproxy.ValidCodexReferences(record.References) {
 			log.Printf("credproxy affinity: invalid record worker_id=%s owner=%s account=%s credential_id=%t account_key=%t refs=%d",
 				c.WorkerID, record.Owner, record.Account, record.CredentialID != "", record.AccountKey != credproxy.CodexReference("account", ""), len(record.References))
@@ -167,7 +167,7 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 	var expectedSource store.CodexAffinity
 	var err error
 	if req.Codex != nil {
-		if req.Provider != credvault.Codex || req.Rejected != nil {
+		if req.Provider != credgate.Codex || req.Rejected != nil {
 			sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument", "invalid continuation route")
 			return
 		}
@@ -182,7 +182,7 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 		if req.Codex != nil {
 			out.Error = credproxy.CodexContinuationUnavailable
 		}
-		if req.Provider == credvault.Claude && errors.Is(err, errNoProviderAccount) {
+		if req.Provider == credgate.Claude && errors.Is(err, errNoProviderAccount) {
 			out.Error = credproxy.ClaudePoolUnavailable
 		}
 		writeJSON(w, http.StatusOK, out)
@@ -199,7 +199,7 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 		}
 		for _, ch := range choices {
 			if ch.PrincipalID == req.Rejected.Owner && ch.Account == req.Rejected.Account {
-				if _, err := s.Vault.RejectUpstream(ch.PrincipalID, req.Provider, ch.Account, req.Rejected.Fingerprint, req.Rejected.Code, "central-proxy"); err != nil {
+				if _, err := s.cred().RejectUpstream(ch.PrincipalID, req.Provider, ch.Account, req.Rejected.Fingerprint, req.Rejected.Code, "central-proxy"); err != nil {
 					httpError(w, http.StatusInternalServerError, "could not record upstream credential rejection")
 					return
 				}
@@ -210,7 +210,7 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 
 	acc, identity, err := s.leaseIdentified(r.Context(), b.Owner, req.Provider, b.Account)
 	if err != nil {
-		if errors.Is(err, credvault.ErrLocked) {
+		if errors.Is(err, credgate.ErrLocked) {
 			sessionCredRefuse(w, http.StatusServiceUnavailable, LeaseVaultLocked, err.Error())
 			return
 		}
@@ -374,7 +374,7 @@ func (s *Server) sessionBind(workerID, principal, endpointID, provider string, n
 		allowed = func(string, string) bool { return false }
 	}
 	if err == nil && allowed(b.Owner, b.Account) {
-		if provider == credvault.Codex && !isSvcPrincipal(principal) {
+		if provider == credgate.Codex && !isSvcPrincipal(principal) {
 			candidate, _ := s.codexSelect(choices, b, now, len(requestBoundary) > 0 && requestBoundary[0])
 			if candidate.PrincipalID != b.Owner || candidate.Account != b.Account {
 				actual, err := s.Store.CompareSessionBind(store.SessionBind{WorkerID: workerID, Provider: provider, Owner: candidate.PrincipalID, Account: candidate.Account, SetBy: "credproxy:quota"}, b.Rev, now)
@@ -402,7 +402,7 @@ func (s *Server) sessionBind(workerID, principal, endpointID, provider string, n
 			return b, errors.New("the pool is tight: " + principal + " yields every account near its limit to people")
 		}
 	}
-	if provider == credvault.Codex {
+	if provider == credgate.Codex {
 		b.WorkerID = workerID
 		candidate, _ := s.codexSelect(choices, b, now, false)
 		// b may refer to an account removed from the authorized choices.

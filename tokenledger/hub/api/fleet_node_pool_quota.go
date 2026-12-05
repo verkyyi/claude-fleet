@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/model"
 )
@@ -88,12 +88,12 @@ func nodeQuotaMinutes(v string, def int64) int64 {
 // nodePoolQuota files the readings a node's usage report carried; it returns
 // how many it filed. person is the login's principal ("" = none known).
 func (s *Server) nodePoolQuota(ep *store.Endpoint, person string, rs []nodeQuotaReading, now time.Time) int {
-	if s.Vault == nil || len(rs) == 0 || len(rs) > 64 {
+	if !s.cred().On() || len(rs) == 0 || len(rs) > 64 {
 		return 0
 	}
 	filed := 0
 	for _, q := range rs {
-		if q.Provider != credvault.Claude && q.Provider != credvault.Codex {
+		if q.Provider != credgate.Claude && q.Provider != credgate.Codex {
 			continue
 		}
 		if q.Account == "" || len(q.Account) > 128 {
@@ -115,7 +115,7 @@ func (s *Server) nodePoolQuota(ep *store.Endpoint, person string, rs []nodeQuota
 		if ok, err := s.Store.CredIssuedTo(ep.ID, q.Provider, q.Account, now.Add(-nodeQuotaLeaseWindow)); err != nil || !ok {
 			continue
 		}
-		id := s.Vault.CredentialID(*c)
+		id := s.cred().CredentialID(*c)
 		if id == "" {
 			continue
 		}
@@ -140,9 +140,9 @@ func (s *Server) fileNodeQuota(ep *store.Endpoint, c store.Credential, id string
 		return errBadReading
 	}
 	p5, ok5 := nodeQuotaPct(q.RL5h)
-	uuid := s.Vault.AccountUUID(c)
+	uuid := s.cred().AccountUUID(c)
 	switch c.Provider {
-	case credvault.Claude:
+	case credgate.Claude:
 		snap := &model.LimitsSnapshot{AccountUUID: id, EndpointID: ep.ID, ObservedAt: at, CredentialLabel: c.Account,
 			SevenDay: model.Window{Utilization: p7, ResetsAt: nodeQuotaReset(q.Reset7, at)}}
 		if ok5 { // an Ultra account has no 5-hour window: left at zero, as the hub's own reader leaves it
@@ -158,7 +158,7 @@ func (s *Server) fileNodeQuota(ep *store.Endpoint, c store.Credential, id string
 			snap.AccountUUID = uuid
 			return s.Store.InsertLimits(snap)
 		}
-	case credvault.Codex:
+	case credgate.Codex:
 		qs := model.QuotaSnapshot{Source: model.SourceCodex, AccountUUID: id, EndpointID: ep.ID, ProfileID: NodeQuotaProfile,
 			ObservedAt: at, Observation: ObservationProxyHeaders}
 		if ok5 {

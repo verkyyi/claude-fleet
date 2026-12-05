@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/codex"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
@@ -207,14 +207,14 @@ func (s *Server) mySubs(pid string) ([]MySub, error) {
 	}
 	out := []MySub{}
 	for _, c := range creds {
-		if c.PrincipalID != pid || c.Provider == credvault.GitHub {
+		if c.PrincipalID != pid || c.Provider == credgate.GitHub {
 			continue
 		}
 		out = append(out, s.mySub(c, settings))
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Provider != out[j].Provider {
-			return out[i].Provider == credvault.Claude
+			return out[i].Provider == credgate.Claude
 		}
 		return out[i].Account < out[j].Account
 	})
@@ -223,10 +223,10 @@ func (s *Server) mySubs(pid string) ([]MySub, error) {
 
 func (s *Server) mySub(c store.Credential, settings map[string]string) MySub {
 	m := MySub{Provider: c.Provider, Account: c.Account, CreatedAt: c.CreatedAt, State: "unread", Paused: ownPaused(settings, c)}
-	if s.Vault != nil {
-		m.AccountUUID = s.Vault.AccountUUID(c)
+	if s.cred().On() {
+		m.AccountUUID = s.cred().AccountUUID(c)
 	}
-	if s.Vault != nil {
+	if s.cred().On() {
 		if v, err := s.credentialLimits(c); err == nil && v != nil {
 			m.Plan, m.ObservedAt = v.Plan, v.ObservedAt
 			h5, h7 := limitWindows(v)
@@ -294,7 +294,7 @@ func (s *Server) handleMeSubsLogin(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "malformed request: "+err.Error())
 		return
 	}
-	if req.Provider != credvault.Claude && req.Provider != credvault.Codex {
+	if req.Provider != credgate.Claude && req.Provider != credgate.Codex {
 		httpError(w, http.StatusBadRequest, "provider is claude or codex")
 		return
 	}
@@ -320,10 +320,10 @@ func (s *Server) handleMeSubsLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	note := meSubLogin{Provider: req.Provider, Account: req.Account, Verifier: randURL(32), State: randURL(16),
 		Expires: time.Now().Add(meSubLoginTTL).UTC(), Again: req.Again}
-	blob, err := s.Vault.SealNote(note, pid, meSubLoginNote)
+	blob, err := s.cred().SealNote(note, pid, meSubLoginNote)
 	if err != nil {
 		code := http.StatusInternalServerError
-		if errors.Is(err, credvault.ErrLocked) {
+		if errors.Is(err, credgate.ErrLocked) {
 			code = http.StatusServiceUnavailable
 		}
 		httpError(w, code, err.Error())
@@ -393,7 +393,7 @@ func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	var note meSubLogin
 	// sealed to this person: another member's flow does not open, and reads as expired
-	if err := s.Vault.OpenNote(blob, &note, pid, meSubLoginNote); err != nil || time.Now().After(note.Expires) {
+	if err := s.cred().OpenNote(blob, &note, pid, meSubLoginNote); err != nil || time.Now().After(note.Expires) {
 		gone()
 		return
 	}
@@ -407,10 +407,10 @@ func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	form, enc := map[string]string{"grant_type": "authorization_code", "code": code, "code_verifier": note.Verifier}, ""
-	if note.Provider == credvault.Claude {
-		form["client_id"], form["redirect_uri"], form["state"] = credvault.ClaudeClientID, claudeCodeRedirect, note.State
+	if note.Provider == credgate.Claude {
+		form["client_id"], form["redirect_uri"], form["state"] = credgate.ClaudeClientID, claudeCodeRedirect, note.State
 	} else {
-		form["client_id"], form["redirect_uri"], enc = credvault.CodexClientID, codexRedirect, control.OAuthEncodingForm
+		form["client_id"], form["redirect_uri"], enc = credgate.CodexClientID, codexRedirect, control.OAuthEncodingForm
 	}
 	status, raw, err := s.OAuthExchange(r.Context(), note.Provider, form, enc)
 	if err != nil {
@@ -428,16 +428,16 @@ func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusUnprocessableEntity, "没接上：登录服务不认这串（"+why+"）。重新打开登录页再来一次")
 		return
 	}
-	var sec credvault.Secret
-	if note.Provider == credvault.Claude {
-		sec = credvault.Secret{RefreshToken: ans.RefreshToken, AccountUUID: ans.Account.UUID, Scopes: strings.Fields(ans.Scope)}
+	var sec credgate.Secret
+	if note.Provider == credgate.Claude {
+		sec = credgate.Secret{RefreshToken: ans.RefreshToken, AccountUUID: ans.Account.UUID, Scopes: strings.Fields(ans.Scope)}
 	} else {
-		sec = credvault.Secret{RefreshToken: ans.RefreshToken, IDToken: ans.IDToken, AccountID: codex.AccountIDFromIDToken(ans.IDToken),
+		sec = credgate.Secret{RefreshToken: ans.RefreshToken, IDToken: ans.IDToken, AccountID: codex.AccountIDFromIDToken(ans.IDToken),
 			SubscriptionType: codex.PlanFromIDToken(ans.IDToken)}
 	}
-	if err := s.Vault.Put(pid, note.Provider, note.Account, sec); err != nil {
+	if err := s.cred().Put(pid, note.Provider, note.Account, sec); err != nil {
 		code := http.StatusUnprocessableEntity
-		if errors.Is(err, credvault.ErrLocked) {
+		if errors.Is(err, credgate.ErrLocked) {
 			code = http.StatusServiceUnavailable
 		}
 		httpError(w, code, "没接上："+err.Error())
@@ -449,7 +449,7 @@ func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := *cp
-	uuid := s.Vault.AccountUUID(c)
+	uuid := s.cred().AccountUUID(c)
 	allowed := s.ownAllow(pid, uuid, true, actorOf(r))
 	_ = s.Store.AddCredAudit(store.CredAudit{Action: store.CredPut, PrincipalID: pid, Provider: note.Provider, Account: note.Account,
 		Detail: "own · signed in in the browser" + optional(" · again", note.Again) + optional(" · allowlists +"+allowed, allowed != "") + " · by " + actorOf(r)})
@@ -478,7 +478,7 @@ func (s *Server) ownAllow(pid, uuid string, add bool, actor string) string {
 			return ""
 		}
 		for _, c := range all {
-			if c.Provider != credvault.GitHub && normSubID(s.Vault.AccountUUID(c)) == id {
+			if c.Provider != credgate.GitHub && normSubID(s.cred().AccountUUID(c)) == id {
 				return "" // still someone's
 			}
 		}
@@ -554,7 +554,7 @@ func (s *Server) meSubTarget(w http.ResponseWriter, r *http.Request, pid string,
 		_ = json.Unmarshal(body, extra)
 	}
 	c, err := s.Store.Credential(pid, req.Provider, req.Account)
-	if err != nil || c == nil || c.PrincipalID != pid || c.Provider == credvault.GitHub {
+	if err != nil || c == nil || c.PrincipalID != pid || c.Provider == credgate.GitHub {
 		if err != nil && !errors.Is(err, store.ErrNoCredential) {
 			httpError(w, http.StatusInternalServerError, err.Error())
 		} else {
@@ -614,7 +614,7 @@ func (s *Server) handleMeSubsDelete(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	uuid := s.Vault.AccountUUID(c)
+	uuid := s.cred().AccountUUID(c)
 	if err := s.Store.DeleteCredential(pid, c.Provider, c.Account); err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, store.ErrNoCredential) {
@@ -643,14 +643,14 @@ func subAuthorizeURL(note meSubLogin) (string, string) {
 	q := url.Values{"response_type": {"code"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])},
 		"code_challenge_method": {"S256"}, "state": {note.State}}
 	auth, paste := "", "code"
-	if note.Provider == credvault.Claude {
+	if note.Provider == credgate.Claude {
 		q.Set("code", "true")
-		q.Set("client_id", credvault.ClaudeClientID)
+		q.Set("client_id", credgate.ClaudeClientID)
 		q.Set("redirect_uri", claudeCodeRedirect)
 		q.Set("scope", claudeLoginScope)
 		auth = claudeAuthorizeURL + "?" + q.Encode()
 	} else {
-		q.Set("client_id", credvault.CodexClientID)
+		q.Set("client_id", credgate.CodexClientID)
 		q.Set("redirect_uri", codexRedirect)
 		q.Set("scope", codexLoginScope)
 		q.Set("id_token_add_organizations", "true")

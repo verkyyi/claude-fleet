@@ -48,7 +48,7 @@ func (s *Server) handleNodeAgents(w http.ResponseWriter, r *http.Request) {
 	for _, a := range nodeAgentNames {
 		out.Agents = append(out.Agents, NodeAgent{Agent: a})
 	}
-	if s.Vault == nil {
+	if !s.cred().On() {
 		writeJSON(w, http.StatusOK, out)
 		return
 	}

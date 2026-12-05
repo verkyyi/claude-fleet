@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -61,7 +61,7 @@ const (
 )
 
 // svcStandingProviders is what a standing pass may cover: Codex alone.
-var svcStandingProviders = []string{credvault.Codex}
+var svcStandingProviders = []string{credgate.Codex}
 
 var svcTenantRE = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
@@ -143,7 +143,7 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, pr := range req.Providers {
-		if pr != credvault.Codex {
+		if pr != credgate.Codex {
 			svcRunError(w, http.StatusBadRequest, "invalid_argument",
 				"a standing service pass covers codex only (in the cluster the subscriptions serve Codex; Claude stays on the Mac mini)")
 			return
@@ -158,14 +158,14 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	choices, err := s.sessionBindChoices(p.ID, "", credvault.Codex)
+	choices, err := s.sessionBindChoices(p.ID, "", credgate.Codex)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if len(choices) == 0 {
 		refuse(http.StatusForbidden, "no_credential", "no codex subscription that "+p.ID+"'s allowlist permits"+
-			s.noBindWhy(p.ID, "", credvault.Codex))
+			s.noBindWhy(p.ID, "", credgate.Codex))
 		return
 	}
 	if st, over := s.svcBudgetRefusal(p.ID, tenant, s.budgetClock()); over {

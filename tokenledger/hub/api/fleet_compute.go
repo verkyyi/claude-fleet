@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
@@ -131,7 +131,7 @@ func (s *Server) computeFor(endpointID, machine string, hb control.Heartbeat, se
 		why := credPolicy{Machine: machine, PodProviders: pod}.podProviderWhy(provider)
 		return computeVerdict{Off: true, Why: "compute off for " + provider + " (" + why + ")", Probe: v.Probe}
 	}
-	if v.Closed && (provider == credvault.Codex || provider == credvault.DeepSeek && s.regionOf(settings, machine) == regionCN) {
+	if v.Closed && (provider == credgate.Codex || provider == credgate.DeepSeek && s.regionOf(settings, machine) == regionCN) {
 		// Closed: the login asked to run and only its region closed it — a
 		// mainland machine's egress serves DeepSeek (task J7BN).
 		return computeVerdict{Probe: v.Probe}

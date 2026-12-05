@@ -14,7 +14,7 @@ import (
 // #1967 R1).
 //
 // With CCQUOTA_FLEET_OAUTH_REFRESH_VIA=relay the vault posts a Codex refresh
-// to the relay's /openai-auth/ route itself (credvault.RelayRefresher)
+// to the relay's /openai-auth/ route itself (credgate.RelayRefresher)
 // instead of handing it to an admin node. The relay's forward_auth asks this
 // hub, as for every request, whether the request may pass; the hub answers
 // for its own request with a pass only it can sign:
@@ -61,7 +61,7 @@ func hubRelayPassMACWith(key []byte, body string) []byte {
 }
 
 // HubRelayPass mints the hub's pass for one refresh through the relay
-// (credvault.RelayRefresher.Pass).
+// (credgate.RelayRefresher.Pass).
 func (s *Server) HubRelayPass() (string, error) {
 	if len(s.SessionCredKey) == 0 {
 		return "", errHubRelayPassOff

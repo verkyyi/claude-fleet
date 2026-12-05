@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/model"
 )
@@ -15,20 +15,20 @@ import (
 // no account row is invented and the wire's account_uuid stays the real UUID.
 func (s *Server) credentialLimits(c store.Credential) (*LimitsView, error) {
 	v := &LimitsView{Source: c.Provider, Reason: "No quota reading yet", ReadStatus: "unknown"}
-	if s.Vault == nil {
+	if !s.cred().On() {
 		return v, nil
 	}
-	if c.Provider == credvault.DeepSeek {
+	if c.Provider == credgate.DeepSeek {
 		// an API key (task J7BN): no subscription windows to read
 		v.Reason = "An API key has no quota windows"
 		return v, nil
 	}
-	id := s.Vault.CredentialID(c)
+	id := s.cred().CredentialID(c)
 	if id == "" {
 		return v, nil
 	}
 	var err error
-	if c.Provider == credvault.Codex {
+	if c.Provider == credgate.Codex {
 		v, err = s.codexLimitsFor(id)
 	} else {
 		v, err = s.LimitsFor(id)
@@ -36,7 +36,7 @@ func (s *Server) credentialLimits(c store.Credential) (*LimitsView, error) {
 	if err != nil {
 		return nil, err
 	}
-	v.AccountUUID = s.Vault.AccountUUID(c)
+	v.AccountUUID = s.cred().AccountUUID(c)
 	v.Source, v.ReadStatus = c.Provider, "unknown"
 	if v.Available {
 		v.ReadStatus = "ok"
@@ -95,13 +95,13 @@ func (s *Server) credentialSnapshot(c store.Credential) *model.LimitsSnapshot {
 // dedupCredentials runs after authorization/pausing: an allowed alias must not
 // disappear just because another name for the same token was denied.
 func (s *Server) dedupCredentials(rows []store.Credential) []store.Credential {
-	if s.Vault == nil {
+	if !s.cred().On() {
 		return rows
 	}
 	seen := map[string]bool{}
 	out := make([]store.Credential, 0, len(rows))
 	for _, c := range rows {
-		id := s.Vault.CredentialID(c)
+		id := s.cred().CredentialID(c)
 		if id != "" && seen[id] {
 			continue
 		}
@@ -113,25 +113,25 @@ func (s *Server) dedupCredentials(rows []store.Credential) []store.Credential {
 
 // A lease can race an operator replacing a label. Do not attach the new
 // identity to the old token; ask the proxy to resolve again instead.
-func (s *Server) leaseIdentified(ctx context.Context, owner, provider, account string) (credvault.Access, string, error) {
+func (s *Server) leaseIdentified(ctx context.Context, owner, provider, account string) (credgate.Access, string, error) {
 	before, err := s.Store.Credential(owner, provider, account)
 	if err != nil {
-		return credvault.Access{}, "", err
+		return credgate.Access{}, "", err
 	}
 	if before == nil {
-		return credvault.Access{}, "", store.ErrNoCredential
+		return credgate.Access{}, "", store.ErrNoCredential
 	}
-	id := s.Vault.CredentialID(*before)
-	acc, err := s.Vault.Lease(ctx, owner, provider, account)
+	id := s.cred().CredentialID(*before)
+	acc, err := s.cred().Lease(ctx, owner, provider, account)
 	if err != nil {
 		return acc, "", err
 	}
 	after, err := s.Store.Credential(owner, provider, account)
 	if err != nil {
-		return credvault.Access{}, "", err
+		return credgate.Access{}, "", err
 	}
-	if after == nil || id != s.Vault.CredentialID(*after) {
-		return credvault.Access{}, "", errors.New("credential changed while leasing; retry")
+	if after == nil || id != s.cred().CredentialID(*after) {
+		return credgate.Access{}, "", errors.New("credential changed while leasing; retry")
 	}
 	return acc, id, nil
 }
