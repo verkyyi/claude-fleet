@@ -80,6 +80,11 @@ spec:
             # «Box disk», BREAK-IT box-disk-near-eviction
             - name: CCQUOTA_BOX_DISK_PATH
               value: "/releases"
+            # the cloud is the task hub: people's conversations live on the
+            # internal hub (docs/dev/INTERNAL-HUB-M5.md step 9). Undo at once:
+            # kubectl -n fleet-hub set env deploy/ccquota-hub CCQUOTA_PROFILE-
+            - name: CCQUOTA_PROFILE
+              value: task
           volumeMounts:
             - name: account-key
               mountPath: /secrets/account-key
