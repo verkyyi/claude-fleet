@@ -36,6 +36,7 @@ EPIC T497 的 C1（节点账本）、C2（hub 镜像）、C3（⌘P 面板的编
 |---|---|---|
 | `opened` | 两个 spawner（`dash-issue-session.sh` / `dash-raw-session.sh`；raw 创建返回前落账，推送后台）；没有时由钩子补一条 `lazy` | agent（解析后的）· window · repo · title · key · task · short |
 | `named` | 网页 gate、Terminal、Hub 改名和首次输入命名，共用 `fleet_id.name_window` | title（首个非空行，至多 80 字符）· source（manual / auto / recovered） |
+| `window` | 每次 `fleet-id.sh push` 前对照这一拍扫到的窗口，SessionStart 钩子也对一次（`fleet_id.note_window`，task T1669）：会话换了窗口（restore 到新 server、冷停放唤醒、迁移、拆窗格）而账本还是别的号时记一条；hub（capabilities 说 `window`）把记录的 `win` 改成最新的，不动开关状态 | window（最新为准；`opened` 的 window 只是起点） |
 | `native` | SessionStart 钩子 | 新的一段（agent · 原生 id · trigger · seg），或 `compact: true` 给当前段记一次压缩 |
 | `result` | `fleet-id.sh result`（C4 接 report） | state · summary · pr |
 | `progress` | `fleet-id.sh progress`；开关 on 时 `fleet_task_control.py progress`（C12：EPIC 驱动的 tick） | state · summary · event（同一 event 不再写）。只留最新一条，不是结果、不改状态；hub 镜像存在 `fleet_ids.progress*`，`fleet-epic-tick.py status` 的 `last_tick` 读它 |

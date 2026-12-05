@@ -366,6 +366,11 @@ def fold(events):
                 rec["closed"] = {"ts": ev.get("ts"), "reason": ev.get("reason", "")}
             if rec["segments"] and rec["segments"][-1]["end"] is None:
                 rec["segments"][-1]["end"] = ev.get("ts")
+        elif kind == "window":
+            # the session now lives in another window (task T1669, note_window):
+            # the newest wins — `opened`'s window is only where it started
+            if ev.get("window"):
+                rec["opened"]["window"] = ev["window"]
         elif kind == "reopened":
             # 「恢复这个窗口」(EPIC T497 C4): the same ID goes on in a new window
             rec["closed"] = None
@@ -754,6 +759,30 @@ def open_id(fid, fields, extra_known=()):
         # the real naming protocol; never alter opened or overwrite a newer name.
         record_title(fid, explicit_title, "auto", only_default=True)
     return fold(read(fid))["opened"].get("short") or short
+
+
+WINDOW_RE = re.compile(r"@[0-9]{1,9}")
+
+
+def note_window(fid, window, force=False):
+    """The window this ID's session lives in NOW (task T1669). `opened` keeps the
+    first window and only a 「恢复这个窗口」 wrote another, so a restore onto a new
+    tmux server, a cold park woken, a migrate or a carried pane left the record —
+    here and on the hub (fleet_ids.win) — naming a window that is gone or, worse,
+    another session's. One `window` event when the ledger says otherwise (force: a
+    hub that ignored the last one); None when nothing is written — no ledger
+    (a window opened by no road here: the hook's lazy `opened` takes it), not a
+    window id, or already right. No lifecycle: nothing reopens or closes."""
+    if not is_fid(fid) or not WINDOW_RE.fullmatch(window or "") or not os.path.exists(ledger_path(fid)):
+        return None
+
+    def decide(evs):
+        if not evs:
+            return None
+        if not force and fold(evs)["opened"].get("window") == window:
+            return None
+        return {"ev": "window", "window": window}
+    return append(fid, None, decide=decide)
 
 
 def resolve(addr, extra_known=()):
@@ -1651,12 +1680,42 @@ def key_backfill(fid):
     return True
 
 
+def _window_cap(call, memo):
+    """Whether the hub folds a `window` event into its record (its capabilities
+    say `window`) — asked once per push."""
+    if "window" not in memo:
+        code, caps = call("GET", "/v1/node/ids/capabilities", None)
+        memo["window"] = code == 200 and isinstance(caps, dict) and caps.get("window") is True
+    return memo["window"]
+
+
+def push_window(fid, where, call, memo):
+    """Before a push (task T1669): the window this ID's session is in now
+    (FLEET_ID_WINDOWS, the push's own scan) written down when the ledger says
+    another; and once more when the ledger is right but the hub's cached record
+    still names another — a hub that took the last one before it knew the event
+    (only a hub that now says `window`, so an older hub is never re-sent one)."""
+    if not where:
+        return None
+    win = where[1]
+    ev = note_window(fid, win)
+    if ev is not None:
+        return ev
+    hub = cache_raw(fid)
+    hw = hub.get("window") if isinstance(hub, dict) else None
+    if hw and hw != win and WINDOW_RE.fullmatch(win) and _window_cap(call, memo):
+        return note_window(fid, win, force=True)
+    return None
+
+
 def push(ids, call=None):
     call = call or _poster()
     wins = _windows()
     rc = 0
+    memo = {}
     for fid in ids or sorted(ledger_ids()):
         key_backfill(fid)
+        push_window(fid, wins.get(fid), call, memo)
         r = push_one(fid, call, wins.get(fid))
         if r == 76:
             rc = 75  # an older hub holds only this ID, not unrelated lifecycles
@@ -2088,6 +2147,10 @@ def hook(stdin):
                 return
             open_id(fid, {"lazy": True, "agent": agent, "window": tmux(["display-message", "-p", "-t", pane, "#{window_id}"])})
         hook_retry_flush(pane, fid)
+        # an agent starting in a window its ID's record does not name (a restore,
+        # a wake, a migrate — task T1669): the record follows it now, not at the
+        # next push's scan
+        note_window(fid, tmux(["display-message", "-p", "-t", pane, "#{window_id}"]))
         ev = record_native(fid, agent, native, source, hint)
         # the agent is up (T642): a start word the wrapper left is answered
         pg = fold(read(fid))["progress"]

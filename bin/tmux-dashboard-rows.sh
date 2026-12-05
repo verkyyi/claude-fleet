@@ -147,9 +147,13 @@ slurp_v() {
 # empty with no @ctx_pct — the sidebar's field 19, read by the client's top line.
 # A remote row adds a sixth part, `|tokens`, its pool tokens today off the hub
 # cache's field 29 (issue #3377); a window here has none.
+# A window stamped a panel or home by its @fleet_role (issue #1844 — another
+# machine's 看台 window `@mini2`, a home the person renamed) is no session either:
+# its name reads empty as well, so no pass lists it (task T1669); an unstamped
+# window still falls back to the name rule (`dash|plan|backlog|home`) below.
 _WTEST='#{?@test_identity,,'; _WTEND='}'
 [ "${FLEET_ROWS_TEST:-0}" = 1 ] && { _WTEST=''; _WTEND=''; }
-WFMT="#{session_name}${US}#{window_index}${US}#{?@solo_shell,,${_WTEST}#{window_name}${_WTEND}}${US}#{pane_current_path}${US}#{@claude_state}${US}#{@claude_state_ts}${US}#{window_id}${US}#{@issue}${US}#{@origin}${US}#{@worktree}${US}#{?#{==:#{@cc_agent},codex},codex:#{@cc_launcher_pid}_#{@codex_session_id},#{@cc_agent}}${US}#{@wid}${US}#{?#{==:#{@claude_state},looping},#{@claude_wait},#{@claude_needs}}${US}#{@expand}${US}#{@pin}${US}#{?@degenerate_ts,degen=#{@degenerate_ts}:,}#{?@mem_killed,mem:,}#{?@claude_mem_warn,fat=#{@claude_mem_warn}:,}#{?@ctx_warn,ctxw:,}${US}#{@reap_due}${US}#{@reap_seen}${US}#{@reap_state_ts}${US}#{@repo}${US}#{@norepo}${US}${US}#{@repo_fold}${US}#{@loop}${US}#{@title_info}${US}#{?@born,#{@born},#{window_created}}${US}#{@agent_cfg}#{?@agent_ver,/#{@agent_ver},}${US}#{@task_line}${US}#{@reap_policy}${US}#{@epic}${US}#{?#{==:#{@backfill},failed},failed,}${US}${US}#{?#{==:#{@claude_state},needs},#{@claude_needs_detail},}${US}#{?#{||:#{!=:#{@ctx_pct},},#{@ctx_est}},#{?#{!=:#{@ctx_left},},#{@ctx_left},#{?@ctx_pct,#{e|-:100,#{@ctx_pct}},}}|#{?#{&&:#{@ctx_est},#{==:#{@ctx_pct},}},#{?#{!=:#{@ctx_left},},est,reset},#{@ctx_band}}|#{@ctx_ts}|#{?@model,#{@model},#{?#{==:#{@cc_agent},codex},#{@cc_model},}}|#{@effort},}${US}#{?@name_manual,#{?#{==:#{window_name},#{@name_manual}},#{@name_manual},},}${US}#{@fleet_id}${US}#{@task}${US}#{@turn_activity_at}"
+WFMT="#{session_name}${US}#{window_index}${US}#{?@solo_shell,,#{?#{||:#{==:#{@fleet_role},panel},#{==:#{@fleet_role},home}},,${_WTEST}#{window_name}${_WTEND}}}${US}#{pane_current_path}${US}#{@claude_state}${US}#{@claude_state_ts}${US}#{window_id}${US}#{@issue}${US}#{@origin}${US}#{@worktree}${US}#{?#{==:#{@cc_agent},codex},codex:#{@cc_launcher_pid}_#{@codex_session_id},#{@cc_agent}}${US}#{@wid}${US}#{?#{==:#{@claude_state},looping},#{@claude_wait},#{@claude_needs}}${US}#{@expand}${US}#{@pin}${US}#{?@degenerate_ts,degen=#{@degenerate_ts}:,}#{?@mem_killed,mem:,}#{?@claude_mem_warn,fat=#{@claude_mem_warn}:,}#{?@ctx_warn,ctxw:,}${US}#{@reap_due}${US}#{@reap_seen}${US}#{@reap_state_ts}${US}#{@repo}${US}#{@norepo}${US}${US}#{@repo_fold}${US}#{@loop}${US}#{@title_info}${US}#{?@born,#{@born},#{window_created}}${US}#{@agent_cfg}#{?@agent_ver,/#{@agent_ver},}${US}#{@task_line}${US}#{@reap_policy}${US}#{@epic}${US}#{?#{==:#{@backfill},failed},failed,}${US}${US}#{?#{==:#{@claude_state},needs},#{@claude_needs_detail},}${US}#{?#{||:#{!=:#{@ctx_pct},},#{@ctx_est}},#{?#{!=:#{@ctx_left},},#{@ctx_left},#{?@ctx_pct,#{e|-:100,#{@ctx_pct}},}}|#{?#{&&:#{@ctx_est},#{==:#{@ctx_pct},}},#{?#{!=:#{@ctx_left},},est,reset},#{@ctx_band}}|#{@ctx_ts}|#{?@model,#{@model},#{?#{==:#{@cc_agent},codex},#{@cc_model},}}|#{@effort},}${US}#{?@name_manual,#{?#{==:#{window_name},#{@name_manual}},#{@name_manual},},}${US}#{@fleet_id}${US}#{@task}${US}#{@turn_activity_at}"
 
 # pad/truncate a plaintext string to N DISPLAY chars (locale-aware ${#}) → $fld_out
 fld() { local w="$1" s="$2" n=${#2}
@@ -493,7 +497,7 @@ rows_snap_v() {
     @claude_wait @claude_needs @expand @pin @degenerate_ts @mem_killed @claude_mem_warn @ctx_warn @reap_due \
     @reap_seen @reap_state_ts @repo @norepo @repo_fold @loop @title_info @born @agent_cfg @agent_ver @task_line \
     @reap_policy @epic @backfill @claude_needs_detail @ctx_pct @ctx_est @ctx_left @ctx_band @ctx_ts @model \
-    @cc_model @effort @name_manual @fleet_id @task @turn_activity_at @solo_shell @test_identity \
+    @cc_model @effort @name_manual @fleet_id @task @turn_activity_at @solo_shell @test_identity @fleet_role \
     || { ROWS_SNAP_WHY=field; return 1; }
   for _r in ${FLEET_SNAP_ROWS[@]+"${FLEET_SNAP_ROWS[@]}"}; do
     fleet_state_snapshot_row "$_r"
@@ -503,6 +507,7 @@ rows_snap_v() {
     _name=${FLEET_SNAP_ROW[_fsc_window_name]}; _st=${FLEET_SNAP_ROW[_fsc_claude_state]}
     _nm=$_name
     if fleet_state_true "${FLEET_SNAP_ROW[_fsc_solo_shell]}"; then _nm=''
+    elif [ "${FLEET_SNAP_ROW[_fsc_fleet_role]}" = panel ] || [ "${FLEET_SNAP_ROW[_fsc_fleet_role]}" = home ]; then _nm=''
     elif [ "${FLEET_ROWS_TEST:-0}" != 1 ] && fleet_state_true "${FLEET_SNAP_ROW[_fsc_test_identity]}"; then _nm=''; fi
     _ag=${FLEET_SNAP_ROW[_fsc_cc_agent]}
     [ "$_ag" != codex ] || _ag="codex:${FLEET_SNAP_ROW[_fsc_cc_launcher_pid]}_${FLEET_SNAP_ROW[_fsc_codex_session_id]}"
