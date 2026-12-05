@@ -1707,7 +1707,18 @@ names, else nowhere (never a new `win_`). Readings are rows with
 `endpoint_id = hub:quota`; a fresh one (two rounds, ≥10 min) is what
 `/v1/limits` shows, else the newest node reading with `read_via: node` and a
 `read_note` saying why. Its relay pass is `frq1.` — two routes only, accepted
-only while this is on. Unset/`off`: nothing read, nothing signed, no
+only while this is on. `CCQUOTA_FLEET_HUB_QUOTA=direct` is the same reader
+for a hub whose own network the providers accept: the same two reads straight
+to `api.anthropic.com/v1/messages` and `chatgpt.com/backend-api/wham/usage`,
+filed exactly as above (same endpoint, identities and `read_via`), needing
+neither the relay URL nor the pass key — no `frq1.` is minted, and one is
+refused at the relay check. An upstream refusing the hub's network (403
+`unsupported_country…`) fails the read as the network's, never the login's, so
+no `pool_relogin`. Pair it with `CCQUOTA_FLEET_OAUTH_REFRESH_VIA=direct`, so
+neither the readings nor the refreshes wait on a machine being online (the
+cloud overlay `deploy/k8s/overlays/aws-k3s/hub` does; BREAK-IT
+`hub-quota-direct-unread`). The task profile keeps this reader on — that hub
+holds the pool. Unset/`off`: nothing read, nothing signed, no
 `read_via` — byte for byte as before. The Codex quota lease is no longer
 renewed to a collector that reports ≥3 failed reads in a row or delivered no
 complete read for 15 minutes (or two lease terms); it is benched for 30.

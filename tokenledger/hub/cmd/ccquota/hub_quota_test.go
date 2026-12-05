@@ -51,6 +51,21 @@ func TestFleetHubQuota(t *testing.T) {
 			t.Fatalf("interval %q accepted", bad)
 		}
 	}
+	// direct: no relay URL, no pass key — the upstreams from the hub itself.
+	t.Setenv("CCQUOTA_FLEET_HUB_QUOTA", "direct")
+	t.Setenv("CCQUOTA_FLEET_HUB_QUOTA_INTERVAL", "")
+	t.Setenv("CCQUOTA_FLEET_CRED_RELAY_URL", "")
+	d := &api.Server{}
+	if err := fleetHubQuota(d, v); err != nil || d.HubQuota == nil || !d.HubQuota.Direct || d.HubQuota.RelayURL != "" || d.HubQuota.Interval != api.DefaultHubQuotaInterval {
+		t.Fatalf("direct: %v %#v", err, d.HubQuota)
+	}
+	if err := fleetHubQuota(&api.Server{}, nil); err != nil {
+		t.Fatalf("direct, vault off: %v", err)
+	}
+	t.Setenv("CCQUOTA_FLEET_HUB_QUOTA_INTERVAL", "10s")
+	if err := fleetHubQuota(&api.Server{}, v); err == nil {
+		t.Fatal("direct: a short interval was accepted")
+	}
 	t.Setenv("CCQUOTA_FLEET_HUB_QUOTA", "node")
 	if err := fleetHubQuota(srv, v); err == nil {
 		t.Fatal("an unknown mode was accepted")

@@ -179,6 +179,14 @@ type subStatusTransport struct {
 	base         http.RoundTripper
 	status       int
 	relayRefused bool
+	// regionRefused: the upstream refuses this network, not the login.
+	regionRefused bool
+}
+
+// regionRefusal says a 403 body is a provider refusing the caller's country
+// or region (OpenAI's unsupported_country_region_territory).
+func regionRefusal(body []byte) bool {
+	return bytes.Contains(body, []byte("unsupported_country"))
 }
 
 func (t *subStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -190,6 +198,7 @@ func (t *subStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 			resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(body))
 			t.relayRefused = bytes.Contains(body, []byte("relay_refused"))
+			t.regionRefused = regionRefusal(body)
 		}
 	}
 	return resp, err
@@ -234,13 +243,13 @@ func (s *Server) validateAdminToken(ctx context.Context, provider, token string)
 	}
 	capture := &subStatusTransport{base: transport}
 	client.Transport = capture
-	probe := &limits.Client{HTTP: &client, MessagesURL: strings.TrimRight(s.HubQuota.RelayURL, "/") + hubQuotaClaudePath, Decorate: s.hubQuotaDecorate}
+	probe := &limits.Client{HTTP: &client, MessagesURL: s.HubQuota.claudeURL(), Decorate: s.hubQuotaDecorator()}
 	_, _ = probe.FetchViaInference(ctx, token)
 	switch capture.status {
 	case 200, 429:
 		return sec, credvault.Access{}, nil // valid even when quota headers are absent
 	case 403:
-		if capture.relayRefused {
+		if (capture.relayRefused && !s.HubQuota.Direct) || capture.regionRefused {
 			return sec, credvault.Access{}, errAdminTokenNetwork
 		}
 		return sec, credvault.Access{}, errAdminTokenInvalid

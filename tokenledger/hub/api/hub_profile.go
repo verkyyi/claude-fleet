@@ -26,7 +26,9 @@ import (
 //     node views.
 //
 // The ops link to a cluster stays: the task runner scales its own pods
-// through it. Node routes a machine's agent uses for anything else stay too,
+// through it. So does the hub's own reading of the pool's quota
+// (RunHubQuota, CCQUOTA_FLEET_HUB_QUOTA): this hub holds the pool's
+// credentials, and the cluster's Codex pick reads what it files. Node routes a machine's agent uses for anything else stay too,
 // so a machine (a service login, a status probe's schedule) can remain
 // enrolled here while its people's conversations move.
 //

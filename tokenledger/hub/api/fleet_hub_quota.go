@@ -53,6 +53,15 @@ import (
 // pass (frh1.), and opens exactly the two quota routes — nothing else on
 // /anthropic/ or /chatgpt/. It is accepted only while this feature is on.
 // No token is ever logged, audited or answered: errors carry a status code.
+//
+// With CCQUOTA_FLEET_HUB_QUOTA=direct (a hub whose own network the providers
+// accept) the hub makes the same two reads straight to the upstreams —
+// api.anthropic.com/v1/messages and chatgpt.com/backend-api/wham/usage — with
+// no relay and no pass: none is minted, and a frq1. pass is refused at the
+// relay check. What is read is filed exactly as above, so the page and the
+// cluster's Codex pick cannot tell the two modes apart. An upstream that
+// refuses this network (403 unsupported_country…) reads as the network's
+// failure, never as the login's, so it raises no pool_relogin.
 
 const (
 	// HubQuotaEndpoint is the endpoint_id of the hub's own readings.
@@ -64,6 +73,11 @@ const (
 	hubQuotaPassPrefix = "frq1."
 	hubQuotaClaudePath = "/anthropic/v1/messages"
 	hubQuotaCodexPath  = "/chatgpt" + codex.UsagePath
+
+	// DirectClaudeQuotaURL / DirectCodexQuotaURL are the upstreams a direct
+	// hub reads (CCQUOTA_FLEET_HUB_QUOTA=direct).
+	DirectClaudeQuotaURL = "https://api.anthropic.com/v1/messages"
+	DirectCodexQuotaURL  = "https://chatgpt.com/backend-api" + codex.UsagePath
 
 	// DefaultHubQuotaInterval is how often the hub reads each account.
 	DefaultHubQuotaInterval = 5 * time.Minute
@@ -77,10 +91,16 @@ var hubQuotaRoutes = []string{hubQuotaClaudePath, hubQuotaCodexPath}
 
 // HubQuota is the hub's own quota reader.
 type HubQuota struct {
-	RelayURL string        // e.g. https://relay.example.com
-	Interval time.Duration // between reads of one account
-	Client   *http.Client  // nil: 20s timeout
-	Now      func() time.Time
+	RelayURL string // e.g. https://relay.example.com; unused when Direct
+	// Direct reads the upstreams themselves: no relay, no pass
+	// (CCQUOTA_FLEET_HUB_QUOTA=direct). ClaudeURL / CodexURL override the
+	// upstreams (tests); empty = DirectClaudeQuotaURL / DirectCodexQuotaURL.
+	Direct    bool
+	ClaudeURL string
+	CodexURL  string
+	Interval  time.Duration // between reads of one account
+	Client    *http.Client  // nil: 20s timeout
+	Now       func() time.Time
 
 	mu   sync.Mutex
 	last map[string]HubQuotaRead // by provider/label
@@ -115,6 +135,45 @@ func (h *HubQuota) client() *http.Client {
 		return h.Client
 	}
 	return &http.Client{Timeout: 20 * time.Second}
+}
+
+// claudeURL / codexURL are where one read goes: the relay's routes, or the
+// upstreams themselves when Direct.
+func (h *HubQuota) claudeURL() string {
+	if h.Direct {
+		if h.ClaudeURL != "" {
+			return h.ClaudeURL
+		}
+		return DirectClaudeQuotaURL
+	}
+	return strings.TrimRight(h.RelayURL, "/") + hubQuotaClaudePath
+}
+
+func (h *HubQuota) codexURL() string {
+	if h.Direct {
+		if h.CodexURL != "" {
+			return h.CodexURL
+		}
+		return DirectCodexQuotaURL
+	}
+	return strings.TrimRight(h.RelayURL, "/") + hubQuotaCodexPath
+}
+
+// via names the far end of a read in an error: the relay or the upstream.
+func (h *HubQuota) via() string {
+	if h.Direct {
+		return "upstream"
+	}
+	return "relay"
+}
+
+// decorate is the request decorator one read needs: the quota pass through
+// the relay, nothing when Direct.
+func (s *Server) hubQuotaDecorator() func(*http.Request) error {
+	if s.HubQuota != nil && s.HubQuota.Direct {
+		return nil
+	}
+	return s.hubQuotaDecorate
 }
 
 func (h *HubQuota) interval() time.Duration {
@@ -189,9 +248,15 @@ func (s *Server) HubQuotaPass() (string, error) {
 	if len(s.SessionCredKey) == 0 {
 		return "", errHubRelayPassOff
 	}
+	if s.HubQuota != nil && s.HubQuota.Direct {
+		return "", errHubQuotaDirect
+	}
 	body := hubQuotaPassPrefix + strconv.FormatInt(time.Now().Add(hubRelayPassTTL).Unix(), 10)
 	return body + "." + base64.RawURLEncoding.EncodeToString(s.hubQuotaPassMAC(body)), nil
 }
+
+// errHubQuotaDirect: a direct hub reads without a relay, so it mints no pass.
+var errHubQuotaDirect = errors.New("the hub reads quota directly (CCQUOTA_FLEET_HUB_QUOTA=direct); no quota pass")
 
 func hubQuotaRouteOK(uri string) bool {
 	path, _, _ := strings.Cut(uri, "?")
@@ -207,6 +272,9 @@ func hubQuotaRouteOK(uri string) bool {
 func (s *Server) verifyHubQuotaPass(tok, uri string, now time.Time) relayVerdict {
 	if s.HubQuota == nil {
 		return relayVerdict{why: "hub quota pass refused: the hub's own quota reading is off"}
+	}
+	if s.HubQuota.Direct {
+		return relayVerdict{why: "hub quota pass refused: the hub reads quota directly, not through a relay"}
 	}
 	if len(s.SessionCredKey) == 0 {
 		return relayVerdict{why: "hub quota pass refused: " + SessionCredOff}
@@ -329,7 +397,6 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 	if err != nil || current == nil || s.Vault.CredentialID(*current) != uuid {
 		return fail(errors.New("credential changed during read; retry next round"))
 	}
-	base := strings.TrimRight(h.RelayURL, "/")
 	switch c.Provider {
 	case credvault.Claude:
 		// The relay's own refusal is a 403 too: told apart by its body, so
@@ -340,11 +407,14 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 			capture.base = http.DefaultTransport
 		}
 		hc.Transport = capture
-		cl := &limits.Client{HTTP: &hc, MessagesURL: base + hubQuotaClaudePath, Decorate: s.hubQuotaDecorate}
+		cl := &limits.Client{HTTP: &hc, MessagesURL: h.claudeURL(), Decorate: s.hubQuotaDecorator()}
 		snap, err := cl.FetchViaInference(ctx, acc.AccessToken)
 		if err != nil {
-			if capture.relayRefused {
+			if capture.relayRefused && !h.Direct {
 				return fail(errors.New("the relay refused the hub's quota pass"))
+			}
+			if capture.regionRefused {
+				return fail(errUpstreamRegion)
 			}
 			return fail(err)
 		}
@@ -362,7 +432,7 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 			}
 		}
 	case credvault.Codex:
-		q, err := s.hubQuotaCodex(ctx, base, acc)
+		q, err := s.hubQuotaCodex(ctx, acc)
 		if err != nil {
 			return fail(err)
 		}
@@ -413,13 +483,20 @@ func (s *Server) hubQuotaDecorate(req *http.Request) error {
 	return nil
 }
 
-func (s *Server) hubQuotaCodex(ctx context.Context, base string, acc credvault.Access) (*model.QuotaSnapshot, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+hubQuotaCodexPath, nil)
+// errUpstreamRegion: the upstream refuses the hub's network, not the login —
+// worded without "HTTP 403" so authRefused never reads it as a bad login.
+var errUpstreamRegion = errors.New("the upstream refuses this hub's network (unsupported country/region); read it through a relay")
+
+func (s *Server) hubQuotaCodex(ctx context.Context, acc credvault.Access) (*model.QuotaSnapshot, error) {
+	h := s.HubQuota
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.codexURL(), nil)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.hubQuotaDecorate(req); err != nil {
-		return nil, err
+	if dec := s.hubQuotaDecorator(); dec != nil {
+		if err := dec(req); err != nil {
+			return nil, err
+		}
 	}
 	req.Header.Set("Authorization", "Bearer "+acc.AccessToken)
 	if acc.AccountID != "" {
@@ -427,18 +504,21 @@ func (s *Server) hubQuotaCodex(ctx context.Context, base string, acc credvault.A
 	}
 	req.Header.Set("User-Agent", "codex_cli_rs")
 	req.Header.Set("Accept", "application/json")
-	resp, err := s.HubQuota.client().Do(req)
+	resp, err := h.client().Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("relay unreachable: %v", err)
+		return nil, fmt.Errorf("%s unreachable: %v", h.via(), err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		// The status only: an upstream body is not ours to log.
-		if resp.StatusCode == http.StatusForbidden && strings.Contains(string(raw), "relay_refused") {
+		if resp.StatusCode == http.StatusForbidden && !h.Direct && strings.Contains(string(raw), "relay_refused") {
 			return nil, errors.New("the relay refused the hub's quota pass")
+		}
+		if resp.StatusCode == http.StatusForbidden && regionRefusal(raw) {
+			return nil, errUpstreamRegion
 		}
 		return nil, fmt.Errorf("HTTP %d from %s", resp.StatusCode, hubQuotaCodexPath)
 	}
-	return codex.ParseUsage(raw, s.HubQuota.now().UTC())
+	return codex.ParseUsage(raw, h.now().UTC())
 }

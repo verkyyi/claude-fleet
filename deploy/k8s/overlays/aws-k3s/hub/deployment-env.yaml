@@ -85,6 +85,20 @@ spec:
             # kubectl -n fleet-hub set env deploy/ccquota-hub CCQUOTA_PROFILE-
             - name: CCQUOTA_PROFILE
               value: task
+            # This box's region reaches the providers itself (auth.openai.com,
+            # chatgpt.com, api.anthropic.com answer from here; the cluster's
+            # credential proxy is DIRECT already), so the hub refreshes the
+            # pool's credentials and reads their quota from its own network —
+            # never through a machine that has to stay online. The base keeps
+            # REFRESH_VIA=node for a hub in a region the providers refuse; that
+            # hub and every other overlay are unchanged. BREAK-IT
+            # hub-quota-direct-unread, docs/dev/FLEET-HUB.md «The hub reads the
+            # pool's quota itself». Undo at once:
+            # kubectl -n fleet-hub set env deploy/ccquota-hub CCQUOTA_FLEET_HUB_QUOTA- CCQUOTA_FLEET_OAUTH_REFRESH_VIA=node
+            - name: CCQUOTA_FLEET_OAUTH_REFRESH_VIA
+              value: direct
+            - name: CCQUOTA_FLEET_HUB_QUOTA
+              value: direct
           volumeMounts:
             - name: account-key
               mountPath: /secrets/account-key
