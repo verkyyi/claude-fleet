@@ -107,6 +107,10 @@ python3 ~/.claude/fleet/bin/fleet-tool-tidy.py plist > ~/Library/LaunchAgents/lo
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.tool-tidy.plist       # 每周日 04:30
 ```
 
+`plist` 写进启动项的是**调用它时用的路径**，不解析链接：经 `~/.claude/fleet` 或运行时的 `<root>/current`
+调用，启动项就跟着这个链接走，发版后照样找得到脚本；别用带提交号的版本目录（`<root>/<sha>/bin/…`）调用它，
+那个目录发版后会被清掉，启动项就失效了。相对路径按 shell 的 `$PWD`（链接形式）补全；`--config` 同理。
+
 卸：`launchctl bootout gui/$(id -u)/local.tool-tidy`，删 plist 和配置文件。
 
 ## 测

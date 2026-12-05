@@ -17,7 +17,8 @@ real app, no signal: quit / start are scripts that rewrite the fake ps table.
   G  app: under the lines · outside window · cli busy ⇒ left; idle ⇒ quit, start
      with its old argv, verified
   H  report lists a fat playwright-mcp tree (RSS + compressed), signals nothing
-  I  plist prints a valid LaunchAgent
+  I  plist prints a valid LaunchAgent naming the script by the path it was
+     invoked by — through a `current` link, never the versioned dir behind it
 """
 import http.server
 import json
@@ -349,6 +350,33 @@ class Tidy(unittest.TestCase):
         self.assertEqual(p["Label"], "local.tool-tidy")
         self.assertEqual(p["StartCalendarInterval"], {"Weekday": 0, "Hour": 4, "Minute": 30})
         self.assertEqual(p["ProgramArguments"][-3:], ["run", "--config", "/tmp/x.json"])
+
+    # I
+    def test_plist_keeps_the_invoked_path(self):
+        # <root>/<sha>/bin/… with <root>/current → <sha>: a release removes <sha>/
+        root = self.d / "runtime"
+        sha = root / ("0123456789abcdef" * 3)[:40]
+        (sha / "bin").mkdir(parents=True)
+        (sha / "bin" / TOOL.name).write_text(TOOL.read_text())
+        os.symlink(sha.name, str(root / "current"))
+        via = str(root / "current" / "bin" / TOOL.name)
+        env = dict(os.environ, FLEET_CONF_DIR=str(self.conf))
+        r = subprocess.run([sys.executable, via, "plist", "--config", "cfg.json"], env=dict(env, PWD=str(root / "current")),
+                           cwd=str(root / "current"), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        args = plistlib.loads(r.stdout.encode())["ProgramArguments"]
+        self.assertEqual(args[1], via)
+        self.assertNotIn(sha.name, r.stdout, "the plist names the versioned directory")
+        self.assertEqual(args[-1], str(root / "current" / "cfg.json"), "a relative --config keeps $PWD's link")
+        # invoked relatively from inside the link: the same path
+        r = subprocess.run([sys.executable, "bin/" + TOOL.name, "plist"], env=dict(env, PWD=str(root / "current")),
+                           cwd=str(root / "current"), capture_output=True, text=True, timeout=30)
+        self.assertEqual(plistlib.loads(r.stdout.encode())["ProgramArguments"][1], via)
+        self.assertNotIn(sha.name, r.stdout)
+        # a stale $PWD (not this directory) is not trusted
+        r = subprocess.run([sys.executable, "bin/" + TOOL.name, "plist"], env=dict(env, PWD=str(self.d)),
+                           cwd=str(root / "current"), capture_output=True, text=True, timeout=30)
+        self.assertTrue(plistlib.loads(r.stdout.encode())["ProgramArguments"][1].endswith("/bin/" + TOOL.name))
 
 
 if __name__ == "__main__":

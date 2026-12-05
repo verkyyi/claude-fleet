@@ -66,7 +66,43 @@ import time
 import urllib.error
 import urllib.request
 
-ME = os.path.realpath(__file__)
+
+
+def logical_abspath(path):
+    """An absolute path WITHOUT resolving links: the script is installed under
+    <root>/current → <root>/<sha>/, and a release later removes <sha>/, so the
+    LaunchAgent must name the path it was invoked by (through `current`), never
+    the versioned directory realpath() would give. A relative path is joined to
+    $PWD — the shell's logical cwd — when that is the same directory as the
+    physical one; os.getcwd() is already resolved."""
+    path = os.path.expanduser(path)
+    if os.path.isabs(path):
+        return os.path.normpath(path)
+    base = os.getcwd()
+    pwd = os.environ.get("PWD")
+    if pwd and os.path.isabs(pwd):
+        try:
+            if os.path.samefile(pwd, base):
+                base = pwd
+        except OSError:
+            pass
+    return os.path.normpath(os.path.join(base, path))
+
+
+def invoked_path():
+    """This script as it was invoked. Python ≥ 3.9 makes __main__'s __file__
+    absolute from the PHYSICAL cwd, so a relative invocation from inside a
+    `current` link already lost the link there; sys.argv[0] keeps what was typed."""
+    a0 = sys.argv[0] if sys.argv else ""
+    try:
+        if a0 and os.path.samefile(a0, __file__):
+            return logical_abspath(a0)
+    except OSError:
+        pass
+    return logical_abspath(__file__)
+
+
+ME = invoked_path()
 WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 AGENT_RE = re.compile(r"(^|/)(claude|codex)( |$)")
 
@@ -565,11 +601,10 @@ def main(argv):
     ap.add_argument("--now", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.cmd == "plist":
-        script = os.path.expanduser("~/.claude/fleet/bin/fleet-tool-tidy.py")
-        if not os.path.exists(script):
-            script = ME
-        cfg = "\n    <string>--config</string>\n    <string>%s</string>" % os.path.abspath(args.config) if args.config else ""
-        sys.stdout.write(PLIST.format(script=script, cfg=cfg, home=os.path.expanduser("~")))
+        # the path this script was invoked by (e.g. through a `current` link) —
+        # never realpath'd: the versioned directory behind it goes at a release
+        cfg = "\n    <string>--config</string>\n    <string>%s</string>" % logical_abspath(args.config) if args.config else ""
+        sys.stdout.write(PLIST.format(script=ME, cfg=cfg, home=os.path.expanduser("~")))
         return 0
     return run(args)
 
