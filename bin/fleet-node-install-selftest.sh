@@ -200,6 +200,8 @@ check "says it converged" line "已收敛"
 check "machine.env: the hub + the machine's token, root 600" \
   sh -c "grep -qx 'CCQUOTA_TOKEN=tok-1' '$SB/db/machine.env' && grep -qx 'CCQUOTA_HUB_URL=https://hub.test' '$SB/db/machine.env' && [ $(mode "$SB/db/machine.env") = 600 ]"
 check "the token is never printed" sh -c "! printf '%s' \"\$OUT\" | grep -q tok-1"
+check "hub-url: the hub's address alone, 0644 — what a login's join checks (one machine, one hub)" \
+  sh -c "[ \"\$(cat '$SB/db/hub-url')\" = https://hub.test ] && [ $(mode "$SB/db/hub-url") = 644 ]"
 check "release.pub pinned" [ "$(cat "$SB/db/release.pub")" = "$KEY" ]
 check "expected.json: the hub's desired state, an empty accounts left out" \
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(not (d["release"] == sys.argv[2] and d["version"] == 2 and "accounts" not in d))' "$SB/db/expected.json" "$V1"
@@ -235,6 +237,9 @@ redo() { # <what> <step> <rm…>
 (shape: $(shape))"
   check "$what → only $step" sh -c "[ $RC = 0 ] && [ \"$(shape)\" = \"$want\" ]"
 }
+rm -f "$SB/db/hub-url"; run --join "$CODE2"
+check "hub-url gone → written back, no step redone" \
+  sh -c "[ $RC = 0 ] && [ \"$(shape)\" = '+检查 -加入 -发布公钥 -期望状态 -ccquota -运行时 -机器钥匙 -角色用户 -ssh -删号通道 -守护 -入口 ' ] && [ \"\$(cat '$SB/db/hub-url')\" = https://hub.test ]"
 redo "release.pub" 发布公钥 "$SB/db/release.pub"
 redo "expected.json" 期望状态 "$SB/db/expected.json"
 redo "the current link" 运行时 "$SB/root/current"

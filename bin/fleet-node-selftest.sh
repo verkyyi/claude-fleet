@@ -47,6 +47,12 @@
 #                nothing installed
 #   JE. format    a malformed code exits 2 before any request reaches the hub
 #   JF. no-admin  --no-admin writes no CCQUOTA_FLEET_ADMIN line
+#   JH. one hub   a managed machine (<state>/machine.env) whose hub-url names
+#                another hub: the join exits 3 before any request, naming the
+#                whole-machine road; the machine's own hub passes; the drill
+#                hatch FLEET_JOIN_OTHER_HUB=1 says itself; no hub-url → a readable
+#                machine.env decides, an unreadable one is a note; `fleet node
+#                join` refuses before its scan, `fleet host on` passes the 3 on
 #   JG. kind      the SPOT nodes are gone (issue #4797): a join an older hub
 #                answers "kind":"ephemeral" writes no CCQUOTA_FLEET_NODE_KIND,
 #                and a rerun drops the line an older join wrote
@@ -181,7 +187,7 @@ fleet_in() {
   [ -f "$h/.config/claude-fleet/fleet.conf" ] || HOME="$h" FLEET_CONF_DIR="$h/.config/claude-fleet" \
     "$BIN/fleet-conf.sh" set-hub "$HUB" --role client >/dev/null 2>&1
   HOME="$h" FLEET_CONF_DIR="$h/.config/claude-fleet" XDG_CONFIG_HOME="$h/.config" FLEET_HUB_URL="" FLEET_LOGIN_BROWSER=0 \
-    FLEET_NODE_STATE="$SB/not-managed" FLEET_JOIN_POLL=1 FLEET_JOIN_SUDO="" FLEET_NODE_JOIN_ARGS="--no-deps --no-fleet --service detached --wait 15" \
+    FLEET_NODE_STATE="${JSTATE:-$SB/not-managed}" FLEET_JOIN_POLL=1 FLEET_JOIN_SUDO="" FLEET_NODE_JOIN_ARGS="--no-deps --no-fleet --service detached --wait 15" \
     FLEET_PROBE_CURL="$SB/probe-curl" FLEET_PROBE_PMSET=false FLEET_PROBE_OS=Darwin \
     "$BIN/fleet" "$@" >"$SB/out" 2>&1 </dev/null
   rc=$?
@@ -301,7 +307,8 @@ CODE2=fj_zyxwvutsrqponmlkjihgfedcba
 run_join() { # $1 = home dir name, rest = extra args
   local h="$SB/$1"; shift
   mkdir -p "$h"
-  HOME="$h" FLEET_CONF_DIR="$h/.config/claude-fleet" FLEET_JOIN_POLL=1 FLEET_JOIN_SUDO="" "$BIN/fleet-node-join.sh" --hub "$HUB" \
+  HOME="$h" FLEET_CONF_DIR="$h/.config/claude-fleet" FLEET_JOIN_POLL=1 FLEET_JOIN_SUDO="" \
+    FLEET_NODE_STATE="${JSTATE:-$SB/not-managed}" "$BIN/fleet-node-join.sh" --hub "$HUB" \
     --no-deps --no-fleet --service detached --wait 15 "$@" >"$SB/out" 2>&1
   rc=$?
 }
@@ -375,6 +382,56 @@ if [ "$rc" = 0 ] && ! grep -q 'NODE_KIND' "$SB/j6/.config/claude-fleet/node.env"
   st_ok_all "JG a rerun drops an old node kind"
 else bad "JG rerun rc=$rc: $(cat "$SB/j6/.config/claude-fleet/node.env" 2>/dev/null)"; fi
 
+# ── JH. one machine, one hub (the 2026-12-04 incident) ───────────────────
+# A managed machine (<state>/machine.env) whose hub-url names ANOTHER hub: a
+# login's own join is refused (exit 3) with the one road — move the whole
+# machine — before any request; the machine's own hub passes; the drill hatch
+# says itself; an unreadable machine is a note, never a guess.
+MS="$SB/managed"; mkdir -p "$MS"
+printf 'CCQUOTA_HUB_URL=https://other-hub.example\nCCQUOTA_TOKEN=machine-secret\n' > "$MS/machine.env"
+printf 'https://other-hub.example\n' > "$MS/hub-url"
+red0=$(hubstate redeemed)
+JSTATE="$MS" run_join jh --token "$CODE1"
+if [ "$rc" = 3 ] && grep -q '这台托管机器属于入口 https://other-hub.example，登录不能单独加入' "$SB/out" \
+   && grep -qF "sudo fleet node install --join <码> --hub $HUB" "$SB/out" && grep -q 'account adopt <登录>' "$SB/out" \
+   && [ ! -e "$SB/jh/.config/claude-fleet/node.env" ] && [ "$(hubstate redeemed)" = "$red0" ] \
+   && ! grep -q 'machine-secret' "$SB/out"; then
+  st_ok_all "JH a managed machine on another hub: join refused (3), the whole-machine road named, nothing spent"
+else bad "JH other hub rc=$rc redeemed ${red0}→$(hubstate redeemed): $(cat "$SB/out")"; fi
+mcheck() { FLEET_NODE_STATE="$MS" "$BIN/fleet-node-join.sh" --hub "$HUB" --machine-check >"$SB/out" 2>&1; rc=$?; }
+printf '%s/\n' "$HUB" > "$MS/hub-url"
+mcheck
+[ "$rc" = 0 ] && [ ! -s "$SB/out" ] && st_ok_all "JH the machine's own hub passes (a trailing / is the same hub)" \
+  || bad "JH same hub rc=$rc: $(cat "$SB/out")"
+printf 'https://other-hub.example\n' > "$MS/hub-url"
+FLEET_JOIN_OTHER_HUB=1 mcheck
+[ "$rc" = 0 ] && grep -q 'FLEET_JOIN_OTHER_HUB=1：这台托管机器属于 https://other-hub.example' "$SB/out" \
+  && st_ok_all "JH FLEET_JOIN_OTHER_HUB=1 lets a drill through, and says so" || bad "JH hatch rc=$rc: $(cat "$SB/out")"
+FLEET_JOIN_OTHER_HUB=0 mcheck
+[ "$rc" = 3 ] && st_ok_all "JH the hatch is off unless it is 1" || bad "JH hatch=0 rc=$rc"
+rm -f "$MS/hub-url"
+mcheck
+[ "$rc" = 3 ] && st_ok_all "JH no hub-url: a readable machine.env (root) is the machine's hub" || bad "JH machine.env fallback rc=$rc: $(cat "$SB/out")"
+if [ "$(id -u)" != 0 ]; then
+  chmod 000 "$MS/machine.env"
+  mcheck
+  [ "$rc" = 0 ] && grep -q '读不到整机的入口地址' "$SB/out" && st_ok_all "JH unreadable and no hub-url: one note, not refused" \
+    || bad "JH unreadable rc=$rc: $(cat "$SB/out")"
+  chmod 600 "$MS/machine.env"
+fi
+rm -f "$MS/machine.env"
+mcheck
+[ "$rc" = 0 ] && [ ! -s "$SB/out" ] && st_ok_all "JH no machine.env (not managed): the guard says nothing" || bad "JH unmanaged rc=$rc: $(cat "$SB/out")"
+# `fleet node join` asks the guard BEFORE any scan; `fleet host on` passes the 3 on
+printf 'CCQUOTA_HUB_URL=https://other-hub.example\n' > "$MS/machine.env"; printf 'https://other-hub.example\n' > "$MS/hub-url"
+starts=$(hubstate starts)
+JSTATE="$MS" fleet_in h9 node join
+if [ "$rc" = 3 ] && [ "$(hubstate starts)" = "$starts" ] && grep -q '登录不能单独加入' "$SB/out" \
+   && [ ! -e "$SB/h9/.config/claude-fleet/node.env" ]; then
+  st_ok_all "JH fleet node join on a machine of another hub: exit 3, no scan"
+else bad "JH fleet node join rc=$rc starts ${starts}→$(hubstate starts): $(cat "$SB/out")"; fi
+sed -n '/^cmd_on() {/,/^}/p' "$BIN/fleet-host.sh" | grep -q '\[ "\$rc" = 3 \] && return 3' \
+  && st_ok_all "JH fleet host on passes the refusal on (no 「重跑」 line)" || bad "JH fleet host on swallows exit 3"
 
 [ "$fail" = 0 ] && echo "PASS fleet-node-selftest" || echo "FAIL fleet-node-selftest"
 exit "$fail"

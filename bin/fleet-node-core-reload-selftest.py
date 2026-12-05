@@ -4,7 +4,8 @@
 # daemon's reload of a root machine job stops the core's JOB, not only its own
 # stand-in (a shared credential proxy ran a release behind for a day: every
 # start was answered «running»); <state>/hub-url follows machine.env, and the
-# machine doctor says when it does not.
+# machine doctor says when it does not; the unseated root daemon writes it too
+# (tend_hub_url — a login's join checks it: one machine, one hub).
 import importlib.util
 import os
 import tempfile
@@ -86,6 +87,27 @@ class HubURL(unittest.TestCase):
         sup.seat_hub_url(self.paths)                           # a bad address never lands
         with open(os.path.join(self.d, "hub-url")) as f:
             self.assertEqual(f.read(), "https://hub.example.com\n")
+
+    def test_unseated_daemon_writes_hub_url(self):
+        """One machine, one hub (2026-12-04): every managed machine has a hub-url,
+        not only a seated one — a login's join reads it; written only on a change."""
+        self.write("machine.env", "CCQUOTA_HUB_URL=https://hub.example.com\nCCQUOTA_TOKEN=secret\n")
+        with mock.patch.dict(os.environ, {"FLEET_NODE_TEST": "1"}):
+            self.assertTrue(sup.tend_hub_url(self.paths))
+            with open(os.path.join(self.d, "hub-url")) as f:
+                self.assertEqual(f.read(), "https://hub.example.com\n")
+            self.assertEqual(os.stat(os.path.join(self.d, "hub-url")).st_mode & 0o444, 0o444)  # every login reads it
+            self.assertFalse(sup.tend_hub_url(self.paths))          # equal: nothing written
+            self.write("machine.env", "CCQUOTA_HUB_URL=https://hub-new.example.com\n")
+            self.assertTrue(sup.tend_hub_url(self.paths))
+            with open(os.path.join(self.d, "hub-url")) as f:
+                self.assertEqual(f.read(), "https://hub-new.example.com\n")
+            self.write("machine.env", "CCQUOTA_TOKEN=only\n")       # no address: the copy stays
+            self.assertFalse(sup.tend_hub_url(self.paths))
+        if os.geteuid() != 0:
+            with mock.patch.dict(os.environ, {"FLEET_NODE_TEST": ""}):
+                self.write("machine.env", "CCQUOTA_HUB_URL=https://other.example.com\n")
+                self.assertFalse(sup.tend_hub_url(self.paths))      # not root: never written
 
 
 if __name__ == "__main__":

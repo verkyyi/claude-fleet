@@ -1119,7 +1119,13 @@ spot node was reclaimed is rerun on ubuntu-24.04 — BREAK-IT `train-ack-down` /
   runtime is the updater's own tick (C6), the daemon the supervisor's `install`
   (`install --check` = nothing to do), the role account `fleet-credsep.py role` —
   never a second copy of any of them. `docs/dev/MANAGED-NODE.md` §8; BREAK-IT
-  `node-install-half`; `fleet-node-install-selftest.sh`.
+  `node-install-half`; `fleet-node-install-selftest.sh`. **One machine belongs to
+  ONE hub, every login on it follows**: a login joining a hub other than the
+  machine's is refused (exit 3) by ONE guard, `fleet-node-join.sh`'s
+  `machine_hub_guard` (against `<state>/hub-url`, which the installer and the
+  daemon's `tend_hub_url` keep), and changing hubs is this command with the new
+  hub's code + `account adopt` — never a single login moved (BREAK-IT
+  `login-hub-split`).
 - **A machine has three words — online, 维护中, lost — and only the middle one is
   the operator's** (issue #1427). `maintenance` is the fleet setting
   `fleet.node_maintenance.<machine>` on the hub (`bin/fleet-node-maintenance.sh

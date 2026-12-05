@@ -2053,8 +2053,17 @@ class H_Accounts(Sandbox):
         self.assertFalse(os.path.exists(ap))
         self.assertEqual(self.login_env("alice")[0]["CCQUOTA_TOKEN"], "tok-a")
         self.assertEqual(len(json.load(open(os.path.join(self.d, "db", "accounts.json")))["alice"]["attic"]), 2)
-        self.assertEqual(self.run_sup("account", "release", "alice").returncode, 0)
+        with open(os.path.join(self.d, "db", "machine.env"), "w") as f:
+            f.write("CCQUOTA_HUB_URL=https://hub.example.com\nCCQUOTA_TOKEN=machine-secret\n")
+        r = self.run_sup("account", "release", "alice")
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(os.path.exists(ap) and os.path.exists(os.path.join(la, "com.claude-fleet.dispatch.plist")))
+        # one machine, one hub (2026-12-04): the way back never sends the login to
+        # another hub on its own — it names the machine's hub and the whole-machine road
+        self.assertIn("alice stays on this machine's hub (https://hub.example.com)", r.stdout)
+        self.assertIn("sudo fleet node install --join <码> --hub <url>, then account adopt alice", r.stdout)
+        self.assertNotIn("node join", r.stdout + r.stderr)
+        self.assertNotIn("machine-secret", r.stdout + r.stderr)
 
     def test_node_agent_restarts_when_logins_change(self):
         lg = self.logins_dir()

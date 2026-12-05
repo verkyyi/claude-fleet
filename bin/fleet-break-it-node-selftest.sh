@@ -134,6 +134,10 @@
 #                         release back as a «new FAIL» and skipped each sha for good
 #   node-install-half     bin/fleet-node-install.sh (#2330): `fleet node install`
 #                         killed half way through, then a part deleted afterwards
+#   login-hub-split       bin/fleet-node-join.sh machine_hub_guard (+ fleet-node.sh / fleet-host.sh
+#                         asking it) + bin/fleet-node-supervisor.py tend_hub_url + fleet-node-install.sh
+#                         hub-url (2026-12-04): a managed machine's login joined another hub on
+#                         its own — one machine, one hub now; a split is refused
 #   linux-join-no-login   bin/fleet-node-install.sh (the last line) + bin/fleet-node-supervisor.py
 #                         default_table / requirement_met (#4010): a Linux machine joined with
 #                         the one public line said 「已收敛」 while its node program waited for a
@@ -1584,6 +1588,42 @@ drill_node_install_half() {
   )
   { read -r SECS; read -r WHY; } < "$WORK/fni.res"
   WHAT="装到一半（取运行时时）被 kill -9：没有 current、没有半个发布版；同一条命令不带码重跑，从断处做完、不再花加入码；之后删掉守护的服务定义，重跑只补它一件"
+}
+
+# login-hub-split (2026-12-04): a managed machine's login released from the
+# daemon and joined to ANOTHER hub on its own — its schedules never came (the
+# capability is the machine tenant's), its services restarted rc=2, the entry
+# stopped knowing it, while the daemon on the first hub kept running its jobs
+# and failing the report. One machine, one hub: the login's join is refused
+# before any request, naming the whole-machine road; the machine's own hub and
+# the drill hatch pass; the daemon keeps <state>/hub-url (what the join reads).
+drill_login_hub_split() {
+  CAP=10
+  local st="$WORK/lhs" h="$WORK/lhs-home" t0 out rc
+  mkdir -p "$st" "$h"
+  printf 'CCQUOTA_HUB_URL=https://hub-a.test\nCCQUOTA_TOKEN=machine-secret\n' > "$st/machine.env"
+  t0=$(now)
+  # the daemon's pass writes hub-url from machine.env (unseated, as root)
+  FLEET_NODE_TEST=1 python3 -c 'import importlib.util,sys,types
+s=importlib.util.spec_from_file_location("s",sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m)
+m.tend_hub_url(types.SimpleNamespace(state=sys.argv[2]))' "$BIN/fleet-node-supervisor.py" "$st" 2>/dev/null
+  [ "$(cat "$st/hub-url" 2>/dev/null)" = https://hub-a.test ] || { WHY="the daemon wrote no hub-url"; return 1; }
+  # a login joins hub B on its own: refused, nothing asked of any hub
+  out=$(HOME="$h" FLEET_CONF_DIR="$h/conf" FLEET_NODE_STATE="$st" FLEET_JOIN_SUDO='' \
+    bash "$BIN/fleet-node-join.sh" --hub http://127.0.0.1:9 --token fj_abcdefghijklmnopqrstuvwxyz \
+      --no-deps --no-fleet --service none --wait 1 2>&1); rc=$?
+  [ "$rc" = 3 ] || { WHY="a login joined another hub (rc=$rc): $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"; return 1; }
+  printf '%s' "$out" | grep -q 'sudo fleet node install --join <码> --hub http://127.0.0.1:9' \
+    && printf '%s' "$out" | grep -q 'account adopt' || { WHY="the refusal names no whole-machine road: $out"; return 1; }
+  [ ! -e "$h/conf/node.env" ] || { WHY="a refused join wrote node.env"; return 1; }
+  ! printf '%s' "$out" | grep -q machine-secret || { WHY="the machine's token was printed"; return 1; }
+  # the machine's own hub passes; the drill hatch says itself
+  FLEET_NODE_STATE="$st" bash "$BIN/fleet-node-join.sh" --hub https://hub-a.test/ --machine-check >/dev/null 2>&1 \
+    || { WHY="the machine's own hub was refused"; return 1; }
+  out=$(FLEET_NODE_STATE="$st" FLEET_JOIN_OTHER_HUB=1 bash "$BIN/fleet-node-join.sh" --hub http://127.0.0.1:9 --machine-check 2>&1) \
+    && printf '%s' "$out" | grep -q 'FLEET_JOIN_OTHER_HUB=1' || { WHY="the hatch did not pass, or passed silently: $out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="托管机器（整机连 hub A）上一个登录自己 join hub B：退 3、一个请求都没发、node.env 没写，指路「整机换：sudo fleet node install --join <码> --hub B，再 account adopt」；连本机自己的 hub 照过；FLEET_JOIN_OTHER_HUB=1 放演练过并明说；守护每轮把 machine.env 的地址抄进 0644 的 hub-url"
 }
 
 # linux-join-no-login (#4010): the public §2.2 line joins a Linux machine and
