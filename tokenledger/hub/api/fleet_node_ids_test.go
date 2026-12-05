@@ -18,7 +18,7 @@ func TestNodeIDMirrorRoad(t *testing.T) {
 		return map[string]any{"ev": kind, "id": id, "seq": seq, "ts": 1000 + seq, "agent": "claude", "title": "t " + id[:4]}
 	}
 
-	if status, caps := nodeTaskCall(t, h, v5, http.MethodGet, NodeIDsPath+"/capabilities", nil); status != 200 || caps["named"] != true {
+	if status, caps := nodeTaskCall(t, h, v5, http.MethodGet, NodeIDsPath+"/capabilities", nil); status != 200 || caps["named"] != true || caps["window"] != true {
 		t.Fatalf("naming capability: %d %v", status, caps)
 	}
 	st, got := nodeTaskCall(t, h, v5, http.MethodPost, NodeIDsPath, map[string]any{"id": a,

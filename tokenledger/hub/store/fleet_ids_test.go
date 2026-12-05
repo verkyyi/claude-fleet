@@ -250,6 +250,33 @@ func TestFleetIDReopened(t *testing.T) {
 	}
 }
 
+// A session that changed windows (a restore's new server, a cold park woken, a
+// carried pane): the node's `window` event moves the record's window — the
+// newest wins, unlike `opened`'s first value — and it is no lifecycle: a closed
+// record stays closed, nothing reopens.
+func TestFleetIDWindowFollowsTheSession(t *testing.T) {
+	st := storetest.OpenFleet(t)
+	evs := ledger(t,
+		`{"ev":"opened","agent":"claude","window":"@7","title":"moved","id":"`+idA+`","seq":1,"ts":1000}`,
+		`{"ev":"window","window":"@12","id":"`+idA+`","seq":2,"ts":1001}`)
+	if _, err := push(t, st, "e1", idA, evs); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := st.FleetIDOf("operator", idA); err != nil || a.Window != "@12" {
+		t.Fatalf("window = %q %v, want @12", a.Window, err)
+	}
+	if _, err := push(t, st, "e1", idA, ledger(t,
+		`{"ev":"closed","reason":"exited","id":"`+idA+`","seq":3,"ts":1002}`,
+		`{"ev":"window","window":"@30","id":"`+idA+`","seq":4,"ts":1003}`,
+		`{"ev":"window","window":"","id":"`+idA+`","seq":5,"ts":1004}`)); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := st.FleetIDOf("operator", idA)
+	if a.Window != "@30" || a.ClosedAt != 1002 {
+		t.Fatalf("after close = window %q closed %d, want @30 and still closed", a.Window, a.ClosedAt)
+	}
+}
+
 // C12: a `progress` event is the ID's newest progress word — kept on the record,
 // never a result; a resend keeps the newest.
 func TestFleetIDProgress(t *testing.T) {

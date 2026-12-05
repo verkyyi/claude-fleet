@@ -750,6 +750,14 @@ func (s *Store) applyIDEvent(tx *sql.Tx, r *idRow, ev map[string]any, seq int, t
 		}
 	case "moved":
 		r.EndpointID, r.Machine, r.Login = r.pushEP, r.pushMachine, r.pushLogin
+	case "window":
+		// The session now lives in another window (a restore's new server, a cold
+		// park woken, a carried pane): the node's push noticed and says so. The
+		// newest wins — `opened`'s window is only where it started. No lifecycle:
+		// a closed record stays closed (fleet_id.py note_window).
+		if w := evStr(ev, "window", 32); w != "" {
+			r.Window = w
+		}
 	}
 	return nil
 }

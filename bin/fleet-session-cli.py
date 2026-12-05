@@ -166,61 +166,85 @@ def pending_rows(rs, gone_too=False):
         return rs
     groups, gone = fleet_view.board_apply(board, {g: [] for g in fleet_view.GROUPS}, [], [], "", "")
     known = {r.get("fleet_id") for r in rs if r.get("fleet_id")}
-    for group in [*groups.values(), gone]:
-        for r in group:
-            matched = next((x for x in rs if (r.get('fid') and x.get('fleet_id') == r['fid'])
-                           or (r.get('worker_id') and x.get('worker_id') == r['worker_id'])), None)
-            if matched is None:
-                matched = alias_match(rs, r)
-            if matched is not None:
-                if r.get('fid') and not is_fid(matched.get('fleet_id')):
-                    matched['fleet_id'] = r['fid']
-                matched.update(archived=r.get("archived", False), board=r.get("board"), code=r.get("code") or matched.get("code") or "", cancel_request=r.get('cancel_request') or '', generation=r.get('generation'),
-                               task=r.get('task') or matched.get('task') or '',
-                               # the record's conclusion / PR (task T9AQ)
-                               note=r.get('note') or matched.get('note') or '',
-                               pr=matched.get('pr') or r.get('pr') or '',
-                               execution_endpoint=r.get('execution_endpoint') or matched.get('execution_endpoint') or '')
-                continue
-            ended = gone_too and r.get("gone") and not r.get("archived")
-            if not (ended or r.get("archived") or pending_start_task(r) or fleet_view.controlled_stop_task(r)) or r.get("fid") in known:
-                continue
-            rs.append(dict(key="id:" + r["board"], name=r["name"], title=r["text"],
-                           state=r.get("state") or "starting", node=r.get("machine") or "", issue="", pr=r.get("pr") or "", reap="",
-                           note=r.get("note") or "",
-                           group="", repo=r.get("repo") or "", ended="gone" if ended else "", task=r["task"],
-                           archived=r.get("archived", False), board=r.get("board"),
-                           record_only=True, pending_start=r.get('pending_start',False),
-                           pending_start_explicit=r.get('pending_start_explicit',False),
-                           execution_endpoint=r.get('execution_endpoint') or '', lost=r.get('lost',False),
-                           cancel_request=r.get('cancel_request') or '', generation=r.get('generation'),
-                           fleet_id=r.get("fid") or "",
-                           code=r.get("code") or ""))
+    entries = [r for group in [*groups.values(), gone] for r in group]
+    # By key first (task T1669): an entry's ID / worker_id names its row; the title
+    # (alias_match) only for an entry no key joined, and never a row a key took.
+    joined = {}
+    for r in entries:
+        x = next((x for x in rs if (r.get('fid') and x.get('fleet_id') == r['fid'])
+                  or (r.get('worker_id') and x.get('worker_id') == r['worker_id'])), None)
+        if x is not None:
+            joined[id(r)] = x
+    taken = {id(x) for x in joined.values()}
+    for r in entries:
+        if id(r) not in joined:
+            x = alias_match(rs, r, entries, taken)
+            if x is not None:
+                joined[id(r)] = x
+    for r in entries:
+        matched = joined.get(id(r))
+        if matched is not None:
+            if r.get('fid') and not is_fid(matched.get('fleet_id')):
+                matched['fleet_id'] = r['fid']
+            matched.update(archived=r.get("archived", False), board=r.get("board"), code=r.get("code") or matched.get("code") or "", cancel_request=r.get('cancel_request') or '', generation=r.get('generation'),
+                           task=r.get('task') or matched.get('task') or '',
+                           # the record's conclusion / PR (task T9AQ)
+                           note=r.get('note') or matched.get('note') or '',
+                           pr=matched.get('pr') or r.get('pr') or '',
+                           execution_endpoint=r.get('execution_endpoint') or matched.get('execution_endpoint') or '')
+            continue
+        ended = gone_too and r.get("gone") and not r.get("archived")
+        if not (ended or r.get("archived") or pending_start_task(r) or fleet_view.controlled_stop_task(r)) or r.get("fid") in known:
+            continue
+        rs.append(dict(key="id:" + r["board"], name=r["name"], title=r["text"],
+                       state=r.get("state") or "starting", node=r.get("machine") or "", issue="", pr=r.get("pr") or "", reap="",
+                       note=r.get("note") or "",
+                       group="", repo=r.get("repo") or "", ended="gone" if ended else "", task=r["task"],
+                       archived=r.get("archived", False), board=r.get("board"),
+                       record_only=True, pending_start=r.get('pending_start',False),
+                       pending_start_explicit=r.get('pending_start_explicit',False),
+                       execution_endpoint=r.get('execution_endpoint') or '', lost=r.get('lost',False),
+                       cancel_request=r.get('cancel_request') or '', generation=r.get('generation'),
+                       fleet_id=r.get("fid") or "",
+                       code=r.get("code") or ""))
     return rs
 
 
-def alias_match(rs, entry):
-    """Another machine's keyed session (task M6WH): the hub cache names it by its
-    worker_id's key alias (`<fleet UUID>/<slug>:scratch-N`), the hub's list by its
-    identity (`<fleet UUID>/<fid>`), so neither id joins them. The one row of the
-    same fleet whose title the list's title begins with (the cache clips it with
-    «…») is that session; none or several ⇒ None, never a guess."""
+def alias_match(rs, entry, entries=(), taken=()):
+    """Another machine's keyed session whose ID no key joined (task M6WH): the hub
+    cache names it by its worker_id's key alias (`<fleet UUID>/<slug>:scratch-N`),
+    the hub's list by its identity (`<fleet UUID>/<fid>`). own_ids already turned
+    every alias the hub paired (`wid_ids`) into its ID, so this is the LAST resort
+    (task T1669): the one row of the same fleet, not joined yet and carrying no ID
+    of its own, whose title the list's title begins with (the cache clips it with
+    «…») — and only when no other entry of the list could claim that row by the
+    same rule. None, several rows, or several entries ⇒ None, never a guess."""
     wid = str(entry.get("worker_id") or "")
     if "/" not in wid or not entry.get("fid"):
         return None
     fleet = wid.split("/", 1)[0] + "/"
-    full = str(entry.get("text") or entry.get("name") or "").strip()
+
+    def words(e):
+        return str(e.get("text") or e.get("name") or "").strip()
+
+    def fits(x, full):
+        xw = str(x.get("worker_id") or "")
+        if not xw.startswith(fleet) or is_fid(xw[len(fleet):]) or x.get("board") or id(x) in taken:
+            return False
+        if is_fid(x.get("fleet_id")):
+            return False   # a row that knows its ID is joined by it, or by nothing
+        t = str(x.get("title") or x.get("name") or "").strip().rstrip("…").rstrip()
+        return bool(t) and full.startswith(t)
+
+    full = words(entry)
     if not full:
         return None
-    hits = []
-    for x in rs:
-        xw = str(x.get("worker_id") or "")
-        if not xw.startswith(fleet) or is_fid(xw[len(fleet):]) or x.get("board"):
-            continue
-        t = str(x.get("title") or x.get("name") or "").strip().rstrip("…").rstrip()
-        if t and full.startswith(t):
-            hits.append(x)
-    return hits[0] if len(hits) == 1 else None
+    hits = [x for x in rs if fits(x, full)]
+    if len(hits) != 1:
+        return None
+    rivals = [e for e in entries if e is not entry and e.get("fid") and e.get("fid") != entry.get("fid")
+              and str(e.get("worker_id") or "").startswith(fleet) and words(e) and fits(hits[0], words(e))]
+    return None if rivals else hits[0]
 
 
 def hub_ok_age():
@@ -290,6 +314,7 @@ def own_ids(rs):
     @fleet_id. So every road that takes a key from `fleet ls` (locate in the
     drill, rename / reap / answer) reaches the same session by either key."""
     local = {}
+    idents = wid_idents()
     for f in cache_lines():
         f += [""] * (12 - len(f))
         if f[0].startswith("wid:") and f[10] == "1" and f[11].startswith("@"):
@@ -308,6 +333,10 @@ def own_ids(rs):
         if wid:
             r["worker_id"] = wid
             r["fleet_id"] = wid.split("/", 1)[1] if "/" in wid else ""
+            if k.startswith("wid:") and not is_fid(r["fleet_id"]) and is_fid(idents.get(wid)):
+                # another machine's keyed session (task T1669): its worker_id is
+                # the key alias; the hub paired it with its identity (wid_ids)
+                r["fleet_id"] = idents[wid]
             if k.startswith("@") and not is_fid(r["fleet_id"]):
                 # a keyed window's hub row carries its worker_id's key alias
                 # (`<fleet UUID>/<slug>:scratch-N`), not an identity (task M6WH):
@@ -321,6 +350,24 @@ def own_ids(rs):
                 fids = window_fids()
             r["fleet_id"] = fids.get(k, "")
     return rs
+
+
+def wid_idents():
+    """{key-form worker_id: its ID} — the hub's pair (`wid_ids`, written beside the
+    session cache by fleet-hub-sessions.sh; fleet_view.far_fid reads the same file)."""
+    path = cache_path()
+    out = {}
+    if not path:
+        return out
+    try:
+        text = Path(os.path.dirname(path), "wid_ids").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        w, _, fid = line.partition("\t")
+        if w and is_fid(fid.strip()):
+            out[w] = fid.strip().lower()
+    return out
 
 
 FID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -715,7 +762,7 @@ def cmd_ls(args):
     if "--json" in args:
         keep = ("key", "name", "state", "issue", "node", "pr", "reap", "title", "group", "repo", "test",
                 "archived", "worker_id", "fleet_id", "ended", "task", "code", "pending_start", "record_only", "note")
-        derived = (("progress", progress), ("epic_url", epic_link))
+        derived = (("progress", progress), ("epic_url", epic_link), ("window", row_window))
         bus = (("agent", "agent"), ("ctx_left", "left"), ("ctx_band", "band"), ("ctx_ts", "ts"),
                ("model", "model"), ("effort", "effort"), ("ask_kind", "ask_kind"), ("ask", "ask"))
         print(json.dumps([dict({k: r.get(k, False if k == "test" else "") for k in keep if k != "ended"},
@@ -735,6 +782,52 @@ def cmd_ls(args):
         print(("\n" if live else "") + "已结束 · 还开着 %d 个" % len(over))
         table(over)
     return 0
+
+
+_FLEET_ID = []
+_INV_WINS = []
+
+
+def inventory_windows():
+    """{ID: window id} off the hub's last answer beside the cache (hubsess.body,
+    fleet-hub-sessions.sh): each session's window as its machine reported it in
+    its latest inventory — read once per run, {} when there is none."""
+    if not _INV_WINS:
+        out = {}
+        path = cache_path()
+        try:
+            body = json.loads(Path(os.path.dirname(path), "hubsess.body").read_text(encoding="utf-8")) if path else {}
+        except (OSError, ValueError):
+            body = {}
+        for s in (body.get("sessions") if isinstance(body, dict) else None) or []:
+            w = s.get("worker") if isinstance(s, dict) else None
+            if isinstance(w, dict) and is_fid(w.get("identity")) and re.fullmatch(r"@[0-9]{1,9}", str(w.get("window_id") or "")):
+                out[w["identity"].lower()] = w["window_id"]
+        _INV_WINS.append(out)
+    return _INV_WINS[0]
+
+
+def row_window(row):
+    """The window the row's session lives in (task T1669): a row of this machine
+    is its window (`@7`, its key); another machine's, its ID record's window as
+    the hub mirrors it (fleet_id.py note_window keeps it current) — '' unknown."""
+    k = str(row.get("key") or "")
+    if k.startswith("@"):
+        return k
+    fid = str(row.get("fleet_id") or "")
+    if not is_fid(fid):
+        return ""
+    live = inventory_windows().get(fid.lower())
+    if live:
+        return live   # the machine's own word this beat (the inventory's window_id)
+    try:
+        if not _FLEET_ID:
+            _FLEET_ID.append(lib("fleet_id", "fleet_id.py"))
+        rec = _FLEET_ID[0].cache_raw(fid)
+    except Exception:  # noqa: BLE001 — a missing / broken cache never costs the list
+        return ""
+    w = rec.get("window") if isinstance(rec, dict) else ""
+    return w if isinstance(w, str) and re.fullmatch(r"@[0-9]{1,9}", w) else ""
 
 
 def archive_stops(row):
