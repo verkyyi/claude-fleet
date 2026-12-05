@@ -19,13 +19,13 @@ own values are listed in the plan page (Tokenman plan, P3).
 | Placeholder | What it is |
 |---|---|
 | `$CLOUD` | the cloud hub's URL (`https://core.<domain>`) |
-| `$HUB_MAC` | the always-on Mac that hosts the internal hub. It is also the managed machine whose service login serves `svc:*` runs. |
+| `$HUB_MAC` | the always-on Mac that hosts the internal hub. A managed machine: at step 6 the whole machine, every login on it included, joins `$INTERNAL`. |
 | `$TEST_MAC` | the second Mac: managed, with the owner's login, and no service login |
 | `$LAPTOP` | the owner's laptop: a client only |
 | `$INTERNAL` | the internal hub's URL: `https://<HUB_MAC>.<tailnet>.ts.net`, reachable on the tailnet only |
 | `$OWNER` | `gh:2718137` — the owner. Two logins: the Mac login and the laptop login. |
 | `$MEMBER` | `gh:2987262` — the member. One login on `$HUB_MAC`; today their home is cloud pod `u-uhrd2v5y5s` (login `fleetu23`). |
-| `$SVC_LOGIN` | the service login on `$HUB_MAC` (`fleetsvc1`) |
+| `$SVC_LOGIN` | the service login on `$HUB_MAC` (`fleetsvc1`). It served `svc:*` runs for `$CLOUD`; it does not stay there once `$HUB_MAC` moves (step 6). |
 | `$PROBE` | `p:d0ff3f93-6801-43e1-8006-2921f17ada00`, the status page's probe person |
 
 ## End state
@@ -33,31 +33,55 @@ own values are listed in the plan page (Tokenman plan, P3).
 ```
                  cloud hub ($CLOUD, CCQUOTA_PROFILE=task)
    MCP · OAuth · sign-in · pay · task runner · schedules · svc tenants · credproxy
-        │ machine link (unchanged)                   │ ops link (unchanged)
-        ▼                                            ▼
-   $HUB_MAC machine agent ── $SVC_LOGIN          k3s: task runner, fleet-credproxy
-   (+ its shared cred proxy, updater)
+        │ ops link (unchanged)
+        ▼
+   k3s: task runner, fleet-credproxy
+        (+ svc:* runs, if they are wanted back: in the cluster, CCQUOTA_FLEET_SVC_CLUSTER)
 
                  internal hub ($INTERNAL, full profile, tailnet only)
    fleet client · webchat · attach · ssh relay · entry homes · its own pool
-        │ per-login agents                        │ machine link
-        ▼                                         ▼
-   $HUB_MAC: owner login, member login        $TEST_MAC (whole machine)
+        │ machine link                              │ machine link
+        ▼                                           ▼
+   $HUB_MAC (whole machine)                     $TEST_MAC (whole machine)
+     owner login, member login (account adopt)
         ▲
         └── clients: $LAPTOP, the owner's other devices, the member's device
 ```
 
-The rule for each machine and login: **it belongs to the hub its agent links
-to.** A managed Mac has one machine agent, so it has one hub. Moving a login on
-`$HUB_MAC` without moving the machine means taking that login out of the
-machine agent (`account release`) and giving it an agent of its own.
+No Mac stays enrolled in `$CLOUD`.
+
+The rule: **one machine belongs to one hub, and every login on it follows.**
+A managed Mac has one machine agent, so it has one hub. A login is never moved
+on its own. To move a login, move its whole machine
+(`sudo fleet node install --join <code> --hub <url>`), then `account adopt` the
+login. A login's own `fleet node join` to a hub other than its machine's is
+refused (`machine_hub_guard` in `bin/fleet-node-join.sh`, PR #5849, BREAK-IT
+`login-hub-split`).
+
+Why: on 2026-12-04 step 6 released two logins from `$HUB_MAC`'s machine agent
+and joined each one to `$INTERNAL` on its own, while the machine stayed on
+`$CLOUD`. This broke four things:
+
+- **Schedules.** A hub sends schedules only to a link that says `schedule_v1`.
+  Only a tenant of a machine agent says it: `serviceLogCapable()` and a
+  non-empty `ServiceCtl`, which only `node_machine.go` sets. So the two logins
+  sat at `pending · runtime upgrade pending` on `$INTERNAL`. Meanwhile the
+  machine agent, still on `$CLOUD`, kept running their scheduled jobs. Each job
+  did its work, then failed to report: exit 2, and a `service_failed` alert on
+  `$CLOUD`.
+- **Resident services.** Their services kept restarting in the machine agent
+  (rc=2).
+- **The entry port.** The entry port stopped accepting them.
+- **Records and task numbers.** The copied `fleet_ids` named the old endpoint
+  ids, so every update was refused (`refused:DUPLICATE_ID`). Both hubs issued
+  task numbers, and two of them collided.
 
 ## What must stay enrolled in the cloud hub (critical)
 
 | Need | Where it runs | Requirement | How this runbook keeps it |
 |---|---|---|---|
-| `svc:*` runs (Claude for service tenants) | `NodeSvcRunner` on `fleet.svc.logins` = `$HUB_MAC:$SVC_LOGIN` (`svc_runner_node.go`). Service passes are Claude only on a Mac. | `$HUB_MAC`'s **machine agent** and `$SVC_LOGIN` stay linked to `$CLOUD`. | `$HUB_MAC` never re-joins. Only the owner and member logins are released from it (step 6). |
-| Model passes for service runs | the shared cred proxy of `$HUB_MAC`'s machine agent (`fleet-credsep.py`), resolving against `$CLOUD` | the machine agent stays on `$CLOUD` | same as above |
+| `svc:*` runs (Claude for service tenants) | today: `NodeSvcRunner` on `fleet.svc.logins` = `$HUB_MAC:$SVC_LOGIN` (`svc_runner_node.go`) | a runner linked to `$CLOUD` | **Not kept on a Mac.** `$HUB_MAC` moves to `$INTERNAL` as a whole machine (step 6), and `$SVC_LOGIN` goes with it. On `$CLOUD`, `fleet.svc.logins` is cleared and the service login is retired; `fleetsvc1` had run no service task in 40 days. To bring service runs back, run them in the cluster: set `CCQUOTA_FLEET_SVC_CLUSTER=<cluster>` and drop `CCQUOTA_FLEET_SVC_RUNNER=node`, because the hub refuses to start with both (docs/dev/FLEET-HUB.md «A service run's environment»). The cluster's egress must be one Claude allows; that is why the runs went to a Mac in the first place («On the Mac mini's service logins»). **Never split a machine to keep them.** |
+| Model passes for service runs | today: the shared cred proxy of `$HUB_MAC`'s machine agent (`fleet-credsep.py`), resolving against `$CLOUD` | follows the runner | in the cluster, the run's pass goes through the in-cluster credential proxy, the same way as the task runner's. Nothing on-prem. |
 | Model passes for the task runner | the in-cluster `fleet-credproxy`, resolving `/v1/fleet/credproxy/resolve` on `$CLOUD` (docs/dev/TASK-RUNNER.md «The model pass») | nothing on-prem | none needed. The profile leaves the ops link and the task runner untouched. |
 | Status page: vantage probes | `bin/fleet-vantage-probe.py` POSTs `/v1/health/vantage` with an agent key | nothing enrolled | none needed |
 | Status page: `relay` component | `$CLOUD` dials its own `ReachCanaryPath` | that route is served | the profile does **not** close `/v1/node/peer-relay-canary` (`TestTaskProfileGate`) |
@@ -77,8 +101,8 @@ What the cloud hub stops serving once `CCQUOTA_PROFILE=task` is set (step 9):
   - the pods' admin routes: `user-pods/wake|sleep`, `pod-channel`
 - **Other:** the door's DNS records and the park census in the machine views.
 
-Every other `/v1/node/*` route stays, so `$HUB_MAC`'s machine agent and
-`$SVC_LOGIN` work exactly as before.
+Every other `/v1/node/*` route stays. A machine still enrolled in `$CLOUD`
+keeps working exactly as before; after step 6 there is none.
 
 ## The internal hub
 
@@ -104,7 +128,7 @@ Every other `/v1/node/*` route stays, so `$HUB_MAC`'s machine agent and
   (`CCQUOTA_FLEET_SSH_CA_KEY`) and host CA (`CCQUOTA_FLEET_SSH_HOST_CA_KEY`)
   key files, copied out of the `$CLOUD` Secret into a 0600 directory on
   `$HUB_MAC`.
-  - Why: a released login on `$HUB_MAC` keeps the sshd trust its machine agent
+  - Why: `$HUB_MAC` and `$TEST_MAC` keep the sshd trust their machine agents
     wrote from `$CLOUD`. With one CA, certificates from either hub are accepted
     everywhere, `known_hosts` entries stay valid, and moving back needs no key
     change.
@@ -154,6 +178,8 @@ record (`fleet_task_closed`): an unknown `T<n>` must not look closed.
 |---|---|
 | `fleet_tasks` | `owner IN ($OWNER,$MEMBER)` |
 | `fleet_ids` | `owner IN (…)` |
+| `fleet_id_natives`, `fleet_id_results` | `id IN (SELECT id FROM fleet_ids WHERE owner IN (…))` |
+| `fleet_schedules`, `fleet_schedule_runs` | `owner IN (…)` |
 | `fleet_worker_records` | `owner IN (…)` |
 | `fleet_session_archives`, `fleet_history_hides` | `owner IN (…)` |
 | `fleet_home_bases`, `fleet_person_bundles` | `principal IN (…)` |
@@ -163,6 +189,20 @@ record (`fleet_task_closed`): an unknown `T<n>` must not look closed.
 
 Entry homes are **set**, not copied. The machine names change, and each step
 below sets the home it moves to.
+
+**Endpoint ids.** Three copied columns name the endpoint that owns a row:
+`fleet_ids.endpoint_id`, `fleet_tasks.execution_endpoint` and
+`fleet_schedules.endpoint` (and `fleet_schedule_runs.endpoint` for its
+history).
+
+- **Preferred: keep the ids.** A login that `account adopt` takes back keeps
+  its own token, so it keeps its endpoint id, and the copied rows stay valid.
+- **If a node registers with a new endpoint id,** rewrite those columns from
+  the old id to the new one on `$INTERNAL` before the node's first push. If you
+  don't, the hub refuses every update to those records
+  (`store.ApplyFleetIDEvents` → `ErrIDDuplicate`, audited as
+  `refused:DUPLICATE_ID`). The records stop moving, and the reapers read stale
+  state.
 
 How to copy:
 
@@ -177,6 +217,31 @@ How to copy:
    `SELECT setval(pg_get_serial_sequence('<t>','id'), (SELECT max(id) FROM <t>))`
    for each table with an `id` serial (`fleet_tasks` and `fleet_ids` at least).
 5. Check that the row counts match the `SELECT count(*)` of the same filters.
+
+Take the snapshot **after** the switching window has opened (below). A task or
+schedule run created on `$CLOUD` after the snapshot is lost.
+
+## The switching window
+
+The switching window opens before step 2 and lasts until both people's
+clients and nodes are on `$INTERNAL`, which is after steps 5–7.
+
+**During the window, only one hub may issue task numbers for these two
+people.** `T<n>` is each hub's own serial. Two hubs that both take new tasks
+hand out the same numbers to different tasks, and on 2026-12-04 `T1657` and
+`T1658` collided. So:
+
+- **Freeze `$CLOUD` for the two people.** No new tasks for them there: their
+  devices don't dispatch to it, and nobody starts work for them on it. Their
+  schedules on `$CLOUD` are disabled; they run from `$INTERNAL` once copied.
+  The hub has no switch for this, so it is the operator's discipline, and it
+  is why the window should be short.
+- **Leave a gap in the serial.** At copy step 4, set `fleet_tasks`' serial well
+  past `$CLOUD`'s current maximum, for example `max(id) + 1000`. Then a task
+  that slips through on `$CLOUD` still cannot collide.
+- **Close the window** only after every client of both people and every node
+  that runs their sessions links to `$INTERNAL`. Then run «After the switch:
+  checks».
 
 ## The steps
 
@@ -253,26 +318,34 @@ Each step lists how to check it and how to undo it.
   - The owner's sessions on `$HUB_MAC` are still reachable through `$CLOUD` from any device not yet moved.
 - **Undo:** `fleet logout --keep-node && fleet login --hub $CLOUD`. `$TEST_MAC` can go back with step 4's undo.
 
-### 6. `$HUB_MAC`: the owner's and the member's logins move; the machine and `$SVC_LOGIN` stay
+### 6. `$HUB_MAC` joins `$INTERNAL` as a whole machine
 
-For each of the two logins:
+This is the same road as step 4. Its logins come along under the machine
+agent. **Do not release a login and join it on its own.** That road is refused
+now (see «End state»), and it is what broke on 2026-12-04.
 
-1. Run `sudo fleet-node-supervisor.py account release <login>`. The login gets its own LaunchAgents back from the attic and its own copy of the runtime.
-2. As that login, run `fleet node join --hub $INTERNAL` with a plain join code minted on `$INTERNAL`. That gives it a per-login agent and `node.env` linked to `$INTERNAL`, and its own cred proxy fed by `$INTERNAL`'s pool.
-3. On `$CLOUD`, retire that login's endpoint only (`/nodes` → that login → 下线). Do **not** retire the machine.
-
-Then set the owner's entry home back to `$HUB_MAC`/`<owner login>` if they want it there rather than on `$TEST_MAC`.
+1. On `$CLOUD`, mark the machine: `fleet-node-maintenance.sh enter --reason 'moving to internal hub'`.
+2. Stop service runs on `$CLOUD`: clear `fleet.svc.logins`. `$SVC_LOGIN` will not be on `$CLOUD` any more. To get service runs back, run them in the cluster (see «What must stay enrolled»).
+3. Mint a 托管 join code on `$INTERNAL` `/nodes`, then run
+   `sudo FLEET_ADMIN_KEY_REPIN=1 fleet node install --join-file <file with the code> --hub $INTERNAL`
+   (`--join <code>` works too).
+   - Why `FLEET_ADMIN_KEY_REPIN=1`: the 管理员座位 step pins the hub's account key once, and `$INTERNAL` has its own (see «Known traps»).
+   - The install converges in place: a new machine token, the same runtime.
+4. Take the logins back under the machine agent:
+   `sudo <root>/current/bin/fleet-node-supervisor.py account adopt <owner login>`, then the same for `<member login>`.
+   - `account adopt` keeps each login's own token, so it keeps its endpoint id.
+   - A login whose link the hub refuses shows `lane <login> 令牌失效` in the daemon's `status`. Give it a new token with `account adopt <login> --rejoin`. Then its endpoint id is new: rewrite the copied rows («Endpoint ids» above).
+5. Set the owner's entry home to `$HUB_MAC`/`<owner login>` on `$INTERNAL` if they want it there rather than on `$TEST_MAC`.
+6. On `$CLOUD`, retire the old enrollments: the machine, its login endpoints and `$SVC_LOGIN` (`/nodes` → 下线). Then deactivate `$SVC_LOGIN`.
 
 - **Check:**
-  - `$CLOUD` `/nodes` still shows `$HUB_MAC` (machine) and `$SVC_LOGIN` online.
-  - A `svc:*` test run completes. `fleet.svc.logins` is unchanged.
-  - The task runner runs a task.
-  - `$INTERNAL` `/nodes` shows the two logins.
-  - `fleet doctor` as each login is green.
-- **Undo:**
-  1. As the login, run `fleet node leave` (it leaves `$INTERNAL`).
-  2. Run `sudo fleet-node-supervisor.py account adopt <login>`. The login is back under the machine agent, which is still on `$CLOUD`.
-  3. Re-enable it on `$CLOUD` (`/nodes`).
+  - `$INTERNAL` `/nodes` shows `$HUB_MAC` online and managed, with both logins online under it, and the doctor is green.
+  - Their schedules show `synced` on `$INTERNAL`, not `pending · runtime upgrade pending`.
+  - The daemon's `status` has no `lane … 令牌失效` and no account task failing with rc=2.
+  - `$CLOUD` `/nodes` no longer shows `$HUB_MAC`, and no `service_failed` alert arrives there.
+  - The task runner still runs a task on `$CLOUD`.
+  - Then everything in «After the switch: checks».
+- **Undo:** step 4's undo for this machine. Run `sudo FLEET_ADMIN_KEY_REPIN=1 fleet node install --join <code from $CLOUD> --hub $CLOUD`, `account adopt` both logins again, set `fleet.svc.logins` back, then run `fleet-node-maintenance.sh leave` on `$CLOUD`.
 
 ### 7. The member moves off cloud pod `u-uhrd2v5y5s`
 
@@ -307,10 +380,9 @@ at `$CLOUD` any more.
 - **Check:**
   - `$CLOUD/v1/chat/x` answers 404 `task_profile`.
   - MCP `session_new` runs through the task runner.
-  - A `svc:*` run completes.
+  - If service runs were brought back in the cluster, a `svc:*` run completes.
   - `/app/me/plan` loads and a WeChat Pay order can be created (not paid).
   - The status page is all green after 10 minutes.
-  - `/nodes` still shows `$HUB_MAC` + `$SVC_LOGIN`.
 - **Undo:** revert that PR. Or, at once, run `kubectl -n fleet-hub set env deploy/ccquota-hub CCQUOTA_PROFILE-` over SSM. The next train puts the overlay back the way the repo says.
 
 ### 10. Afterwards
@@ -318,13 +390,43 @@ at `$CLOUD` any more.
 - With the cloud on the task profile, the pods from steps 7 and 8 are no longer woken or rolled by anyone. Delete them once open decision 4 says so. Their snapshots stay.
 - `fleet.spares` / `fleet.auto_assign` on `$CLOUD` may be set to `off`. With the profile on, they are already inert.
 
+## After the switch: checks
+
+Run these once both people's clients and nodes are on `$INTERNAL`, and again
+the next day:
+
+- [ ] **No live session closed by mistake.** As each login on each machine,
+  `fleet-id.sh live --dry` reports 0 closes.
+- [ ] **No refused records.** `fleet_audit` on `$INTERNAL` has no new
+  `refused:DUPLICATE_ID` since the switch. One means a node pushed under an
+  endpoint id the copied rows do not name: see «Endpoint ids».
+- [ ] **Schedules synced.** Every `fleet_schedules` row of both people on
+  `$INTERNAL` is `synced`. A `pending` row's node is not a machine agent's
+  tenant.
+- [ ] **Credentials leased.** The node log on each machine has
+  `credentials: leased claude=… codex=…` from `$INTERNAL`.
+- [ ] **The list matches the machines.** Each row in `fleet ls` matches a real
+  tmux window, and each fleet window shows up in `fleet ls`.
+
+## Known traps
+
+- **The 管理员座位 step needs `FLEET_ADMIN_KEY_REPIN=1`.** It pins the hub's
+  account key (`/v1/fleet/account-key`) once. `$INTERNAL` has its own account
+  key, so a machine moving to it refuses that step unless the install runs
+  with `FLEET_ADMIN_KEY_REPIN=1`. Moving back to `$CLOUD` needs the same.
+- **A `PUT` of the desired state is not read until the installer runs again.**
+  `<state>/expected.json` is written by `fleet node install`'s 期望状态 step
+  only. After a `PUT` of a machine's desired state on the hub (accounts,
+  release), run `sudo fleet node install --hub <url>` again. With a token the
+  hub still accepts, no code is needed.
+
 ## Rollback in one table
 
 | From | To get back |
 |---|---|
 | 9 | Drop `CCQUOTA_PROFILE`. The cloud is full again: routes, pods' sleep and wake. |
 | 7 | Wake the pod and set the member's home back. Their client logs in to `$CLOUD`. |
-| 6 | `fleet node leave` + `account adopt` per login, then re-enable on `$CLOUD`. |
+| 6 | Re-join `$HUB_MAC` as a whole machine to `$CLOUD` (`FLEET_ADMIN_KEY_REPIN=1`), `account adopt` both logins, then set `fleet.svc.logins` back. |
 | 5 | `fleet login --hub $CLOUD` on each client. |
 | 4 | Re-join `$TEST_MAC` to `$CLOUD` with a code from there. |
 | 3 | Reconnect the subscriptions on `$CLOUD`. |
