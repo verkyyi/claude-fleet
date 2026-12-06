@@ -115,7 +115,7 @@ drill_selftest_hand_run_live_conf() {
   out=$(env -u FLEET_SELFTEST_RUN -u FLEET_SELFTEST_DIRECT HOME="$d/home" FLEET_CONF_DIR="$d/home/.config/claude-fleet" \
         sh "$d/bin/zz-hand-selftest.sh" 2>&1); rc=$?
   SECS=$(since "$t0")
-  n=$(ls "$d/home/.config/claude-fleet/fleets" | grep -c '^brkhand')
+  n=$(find "$d/home/.config/claude-fleet/fleets" -mindepth 1 -maxdepth 1 -name 'brkhand*' | wc -l | tr -d ' ')
   [ "$rc:$n" = "2:0" ] || { WHY="a test run by hand against the login's live conf dir ran (rc $rc, $n fleet dirs written): [$out]"; return 1; }
   WHAT="不经 run-selftests.sh 手跑的自测，碰上本登录的真实配置目录就拒跑（exit 2），一个目录也不写"
 }

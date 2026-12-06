@@ -341,7 +341,7 @@ c=${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}
 mkdir -p "$c/fleets/leak$$" && echo WROTE
 HAND
 hand() { env -u FLEET_SELFTEST_RUN -u FLEET_SELFTEST_DIRECT -u FLEET_CONF_DIR HOME="$FH/home" "$@" sh "$FH/bin/zz-hand-selftest.sh" 2>&1; }
-leaks() { ls "$FH/home/.config/claude-fleet/fleets" | grep -c '^leak' ; }
+leaks() { find "$FH/home/.config/claude-fleet/fleets" -mindepth 1 -maxdepth 1 -name 'leak*' | wc -l | tr -d ' '; }
 out=$(hand); rc=$?
 eq "F1 a hand run against the login's live conf dir is refused (exit 2)" "2" "$rc"
 eq "F1 …and writes nothing there" "0" "$(leaks)"
