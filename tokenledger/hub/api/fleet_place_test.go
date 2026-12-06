@@ -233,6 +233,37 @@ func TestNodePlaceSkipsRepoNotReadyNodeOnAuto(t *testing.T) {
 	}
 }
 
+// A login with one hosted repo missing its checkout (claude-fleet T1692: a
+// selftest fixture's fleet left in a live conf dir) holds only a start on THAT
+// repo: a start on another repo still goes there on auto.
+func TestNodePlaceMissingCheckoutHoldsOnlyItsRepo(t *testing.T) {
+	h, _, macC, f5, f4 := twoNodes(t)
+	yes := true
+	beat(t, macC.conn, control.Proto, control.Heartbeat{Hostname: "mac-c", OSUser: "frank", MachineID: machineB,
+		Load1: 1, NCPU: 10, MemFreeBytes: 8 << 30, MemTotalBytes: 16 << 30, Sessions: 1,
+		Fleets: []control.Fleet{f4}, Ready: &yes, RepoNotReady: "checkout:brkls99358/acme/app", ObservedAt: time.Now()})
+	waitFor(t, 3*time.Second, "mac-c reported a missing checkout", func() bool {
+		hb, _, _ := h.srv.nodeStatusOf("ep_mac-c", time.Now())
+		return hb.RepoNotReady != ""
+	})
+	wid5 := issueWID(f5.FleetID, 17)
+	if st, out := placeCall(t, h, h.tokens["mac-d"], map[string]any{"repo": writeRepo, "issue": 17, "worker_id": wid5}); st != 200 || out["local"] != false {
+		t.Fatalf("auto start on %s with only acme/app's checkout missing = %d %v; want it sent to mac-c", writeRepo, st, out)
+	}
+	for _, c := range []struct{ why, repo, want string }{
+		{"checkout:f/acme/app", "acme/app", "checkout:f/acme/app"},
+		{"checkout:f/acme/app", "app", "checkout:f/acme/app"},
+		{"checkout:f/acme/app", "o/other", ""},
+		{"gh, checkout:f/acme/app", "o/other", "gh"},
+		{"gh", "o/other", "gh"},
+		{"", "o/other", ""},
+	} {
+		if got := repoNotReadyFor(c.why, c.repo); got != c.want {
+			t.Errorf("repoNotReadyFor(%q, %q) = %q; want %q", c.why, c.repo, got, c.want)
+		}
+	}
+}
+
 // claude-fleet#1586: the asker hears what became of a REMOTE start, not just
 // that it was accepted. A window opened there: done, exit 0, its window id.
 func TestNodePlaceWaitsForTheWindow(t *testing.T) {

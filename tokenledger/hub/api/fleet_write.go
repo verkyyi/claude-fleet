@@ -372,6 +372,29 @@ func repoNamed(repo, want string) bool {
 	return want == repo || want == fleetid.RepoSlug(repo) || want == name
 }
 
+// repoNotReadyFor is what a node's repo_not_ready holds against a start on
+// repo (claude-fleet T1692): a `checkout:<fleet>/<owner/name>` names one repo
+// with no checkout there and holds only a start on that repo; every other
+// reason (gh) holds them all. "" = nothing stands in the way.
+func repoNotReadyFor(why, repo string) string {
+	if why == "" {
+		return ""
+	}
+	var keep []string
+	for _, w := range strings.Split(why, ", ") {
+		if rest, ok := strings.CutPrefix(w, "checkout:"); ok {
+			// <fleet>/<owner>/<name>; a node older than T1692 wrote <fleet>/<name>
+			// and said it in `missing` (not ready at all), so it never reaches here.
+			parts := strings.SplitN(rest, "/", 2)
+			if len(parts) == 2 && !repoNamed(parts[1], repo) && !repoNamed(repo, parts[1]) {
+				continue
+			}
+		}
+		keep = append(keep, w)
+	}
+	return strings.Join(keep, ", ")
+}
+
 // hostsRepo is repoNamed over every repo a fleet hosts (claude-fleet#1512):
 // its own and each repos/ overlay (#788), so a fleet whose first repo is
 // another one is still a candidate for this one's issues.
@@ -1763,11 +1786,12 @@ func (s *Server) pickNodeAfter(p fleetPrincipal, repo, node, provider string, no
 			// sends work there; naming it with --node still does.
 			c.Eligible, c.Excluded = false, "not ready: "+c.NotReady
 		}
-		if node == "auto" && repo != "" && c.Eligible && c.RepoNotReady != "" {
+		if why := repoNotReadyFor(c.RepoNotReady, repo); node == "auto" && repo != "" && c.Eligible && why != "" {
 			// Ready for a home session, not for an issue (claude-fleet#3424:
 			// only the seed repo, no gh — the worker could not read the issue
 			// or open its PR). Same rule: auto passes it over, a name still asks.
-			c.Eligible, c.Excluded = false, "not ready: "+c.RepoNotReady
+			// A missing checkout holds only a start on THAT repo (T1692).
+			c.Eligible, c.Excluded = false, "not ready: "+why
 		}
 		if c.Eligible && c.Personal && !s.isMachine(r.Hostname, from) {
 			// A person's own computer (claude-fleet#1721): only what is
