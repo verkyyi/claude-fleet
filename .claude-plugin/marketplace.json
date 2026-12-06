@@ -14,7 +14,7 @@
     {
       "name": "fleet-epic",
       "source": "./plugins/fleet-epic",
-      "description": "Task design pages (/fleet-task-plan); old EPIC commands explain their retirement. Optional, never installed by migration."
+      "description": "Old EPIC commands explain their retirement; nothing else. Optional, never installed by migration."
     },
     {
       "name": "fleet-browser",

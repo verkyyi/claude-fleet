@@ -590,7 +590,7 @@ of degrading to a pane-content heuristic.
 | knows where the person is from the first turn (device · terminal · what it can do) | ✅ | ✅ | One reader, `bin/fleet-client-where.sh`. Claude Code gets the line from the mod (`where.ts`, every request); Codex gets the same text as SessionStart `additionalContext` from `bin/fleet-where-hook.sh`, in the shared hook table and gated to a Codex pane so Claude never reads it twice (issue #1954). A takeover mid-session reaches Codex through the `where` tool. |
 | native panel prompts (rename · answer · message) | ✅ | ✅ | `bin/fleet_view.py` handles the prompts without changing the agent pane. |
 | questions and permission requests in the panel and notifications | ✅ | ✅ | Claude's AskUserQuestion / permission payload and Codex's app-server requests flow through `bin/fleet_needs_detail.py` into `@claude_needs_detail`. The node inventory and hub preserve the words; the native panel and `bin/fleet_notify.py` show them through the thin client's lease and OSC 9. |
-| native task orchestration | ✅ | ✅ | Each ordinary Task's Agent may use native Subagents or inline execution. Platform orchestrator/EPIC-driver entrypoints are retired; `/fleet-task-plan` retains the shared design page. |
+| native task orchestration | ✅ | ✅ | Each ordinary Task's Agent may use native Subagents or inline execution. Platform orchestrator/EPIC-driver entrypoints are retired. |
 
 That table is the grading itself (it used to sit in `bin/fleet-codex.sh`'s
 header; T620 left that launcher only Codex's own launch steps): a ❌ says which

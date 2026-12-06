@@ -41,7 +41,7 @@ hook is untrusted to Codex until reviewed; the fleet's launcher runs Codex with
   retire [--codex-home D]… [--root R] [--claude C] [--apply]
          only the bridge cleanup, preview unless --apply.
   mention <name> [--codex-home D]
-         the name Codex lists a plugin SKILL under (`fleet-epic:epic-page`). Exit 1 none.
+         the name Codex lists a plugin SKILL under (`<plugin>:<skill>`). Exit 1 none.
   command <name> [--codex-home D]
          the path of a natively installed plugin COMMAND's .md (bin/fleet-codex.sh
          expands a `/name` seed from it). Exit 1 none.

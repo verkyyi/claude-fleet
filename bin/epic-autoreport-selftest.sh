@@ -14,7 +14,7 @@ for name in ('plan', 'run', 'report'):
     for removed in ('mcp__fleet-orch__task', 'fleet-epic-tick.py status', 'fleet_task_control.py progress',
                     'report: pending', 'Run `/fleet-epic-report` right here'):
         assert removed not in text, (name, removed)
-    assert '/fleet-task-plan' in text, name
+    assert '/fleet-task-plan' not in text, name   # the design-page skill is gone (conf/gone.list)
 assert (root / 'bin/fleet-epic-tick.py').is_file(), 'historical reader must remain'
 print('epic-autoreport-selftest OK (retired entrypoints; historical reader retained)')
 PY

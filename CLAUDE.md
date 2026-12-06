@@ -581,7 +581,7 @@ one-off drill / audit records do not go in the repo (issue #3576).
   old platform role names with `ROLE_RETIRED` (exit 3); callers must not fall back
   to a plain session that executes an old driver seed. Old EPIC commands retain
   one-version retirement explanations. Ordinary Task agents use native
-  Subagents or inline work; `/fleet-task-plan` preserves the design page. User
+  Subagents or inline work; there is no design-page command or template. User
   edits to old agent files are retained, and existing session history is not
   removed. Historical addressing remains during D/E migration:
   **The shared parts know no role**: a session with no
