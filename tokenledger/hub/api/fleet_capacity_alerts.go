@@ -12,10 +12,10 @@ import (
 )
 
 // Capacity the operator hears about (claude-fleet T1692). From 2026-12-04 to
-// 12-06 macmini said ready=false (a stray fleet's repo had no checkout), auto
-// placement passed it over every time, everything piled onto mini2, and when
-// mini2 filled up two tasks were refused NO_ELIGIBLE_NODE. Nobody heard any of
-// it until a person asked. Two alerts join the table, both pushed through
+// 12-06 one machine said ready=false (a stray fleet's repo had no checkout),
+// auto placement passed it over every time, everything piled onto the other
+// one, and when that filled up two tasks were refused NO_ELIGIBLE_NODE. Nobody
+// heard any of it until a person asked. Two alerts join the table, both pushed through
 // AlertNotifyTick like the rest:
 //
 //   - node_not_ready: a live login (fresh heartbeat, not in maintenance, not
