@@ -7,7 +7,8 @@
 # checkout never has a conf) and only goes red on an operator's live install, which
 # is the one place nobody re-runs it after a change.
 #
-# Five parts, each a different way the isolation can break:
+# Six parts, each a different way the isolation can break (F: a test run by hand,
+# outside the runner, is refused against the login's live conf dir):
 #
 #   A. MECHANISM — a probe script using the canonical conf-load one-liner sees the
 #      fixture conf when run from the fake install root, and sees NOTHING when run
@@ -322,4 +323,46 @@ case " $knob_line " in
 esac
 ok "FLEET_SELFTEST_* knobs survive the scrub (they steer the runner, they are not fleet config)"
 
-printf '\nselftest-isolation-selftest: %s checks passed (issues #660, #689)\n' "$CHECKS"
+# ============================================================================
+# F. A HAND RUN — A–E hold the runner; a test run by hand bypasses it. 2026-12-04
+#    `bash bin/fleet-break-it-ls-selftest.sh` from a worker pane wrote
+#    fleets/brkls99358 (FLEET_REPO=acme/app, no checkout) into the login's LIVE
+#    conf dir, and the login read not-ready for a day and a half. selftest-lib.sh
+#    refuses a test sourced outside the runner against the login's own conf dir.
+# ============================================================================
+FH=$(mktemp -d "${TMPDIR:-/tmp}/st-iso-hand.XXXXXX"); CLEAN="$CLEAN $FH"
+mkdir -p "$FH/home/.config/claude-fleet/fleets/fleet" "$FH/bin" "$FH/other/fleets"
+cp "$BIN/selftest-lib.sh" "$FH/bin/"
+cat > "$FH/bin/zz-hand-selftest.sh" <<'HAND'
+#!/bin/sh
+BIN="$(cd "$(dirname "$0")" && pwd)"
+. "$BIN/selftest-lib.sh"
+c=${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}
+mkdir -p "$c/fleets/leak$$" && echo WROTE
+HAND
+hand() { env -u FLEET_SELFTEST_RUN -u FLEET_SELFTEST_DIRECT -u FLEET_CONF_DIR HOME="$FH/home" "$@" sh "$FH/bin/zz-hand-selftest.sh" 2>&1; }
+leaks() { ls "$FH/home/.config/claude-fleet/fleets" | grep -c '^leak' ; }
+out=$(hand); rc=$?
+eq "F1 a hand run against the login's live conf dir is refused (exit 2)" "2" "$rc"
+eq "F1 …and writes nothing there" "0" "$(leaks)"
+CHECKS=$((CHECKS + 1)); case "$out" in *run-selftests.sh*) ;; *) st_fail "F1 the refusal names the runner" "$out" ;; esac
+out=$(hand env FLEET_CONF_DIR="$FH/home/.config/claude-fleet"); rc=$?
+eq "F2 the same dir named by FLEET_CONF_DIR (a fleet pane's export) is refused too" "2:0" "$rc:$(leaks)"
+out=$(hand env FLEET_SELFTEST_RUN=1)
+eq "F3 control: under the runner the test runs" "WROTE" "$out"
+out=$(hand env FLEET_CONF_DIR="$FH/other")
+eq "F4 a conf dir that is not the login's own runs" "WROTE" "$out"
+rm -rf "$FH/home/.config/claude-fleet/fleets"; : > "$FH/home/.config/claude-fleet/x"
+out=$(hand)
+eq "F5 a login with no live fleet (a CI runner) runs" "WROTE" "$out"
+
+# F6 THE LEAKER — the drill that left brkls99358 now writes only its own sandbox:
+# run it with FLEET_CONF_DIR on a sentinel, which must stay empty.
+if command -v tmux >/dev/null 2>&1; then
+  mkdir -p "$FH/sentinel"
+  out=$(BREAK_ONLY=ls-panel-as-session FLEET_CONF_DIR="$FH/sentinel" bash "$BIN/fleet-break-it-ls-selftest.sh" 2>&1)
+  CHECKS=$((CHECKS + 1)); case "$out" in *'PASS  ls-panel-as-session'*) ;; *) st_fail "F6 the drill did not pass" "$out" ;; esac
+  eq "F6 fleet-break-it-ls-selftest.sh's ls-panel-as-session writes nothing into the ambient FLEET_CONF_DIR" "" "$(ls -A "$FH/sentinel")"
+fi
+
+printf '\nselftest-isolation-selftest: %s checks passed (issues #660, #689, T1692)\n' "$CHECKS"

@@ -13,6 +13,8 @@
 #   ls-panel-as-session   bin/tmux-dashboard-rows.sh (WFMT's name field · rows_snap_v)
 #   id-window-stale       bin/fleet_id.py (note_window · push_window), the hub's
 #                         `window` event (tokenledger/hub/store/fleet_ids.go)
+#   selftest-hand-run-live-conf  bin/selftest-lib.sh (_st_live_conf) · bin/run-selftests.sh
+#                         (FLEET_SELFTEST_RUN) — task T1692
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -52,10 +54,12 @@ PY
 
 drill_ls_panel_as_session() {
   CAP=15
-  local s="brkls$$" g="$WORK/.claude-dash/global" t0 sock pw names tm
+  local s="brkls$$" g="$WORK/.claude-dash/global" cd="$WORK/lsconf" t0 sock pw names tm
   tm=$(command -v tmux) || { SECS=0; WHAT="没有 tmux：跳过"; return 0; }
-  mkdir -p "$g" "$FLEET_CONF_DIR/fleets/$s"
-  printf 'FLEET_REPO=acme/app\n' > "$FLEET_CONF_DIR/fleets/$s/conf"
+  # the drill's own conf dir — never the ambient one (a hand run once left this
+  # fleet in the login's live ~/.config/claude-fleet and took the machine out)
+  mkdir -p "$g" "$cd/fleets/$s"
+  printf 'FLEET_REPO=acme/app\n' > "$cd/fleets/$s/conf"
   "$tm" -L "$s" -f /dev/null new-session -d -s "$s" -n home 'sleep 60' || { WHY="no isolated tmux server"; return 1; }
   pw=$("$tm" -L "$s" new-window -d -P -F '#{window_id}' -t "=$s:" -n '@mac-b' 'sleep 60')
   "$tm" -L "$s" set-option -w -t "$pw" @fleet_role panel
@@ -63,7 +67,7 @@ drill_ls_panel_as_session() {
   "$tm" -L "$s" new-window -d -t "=$s:" -n 'work' 'sleep 60'
   sock=$("$tm" -L "$s" display-message -p '#{socket_path}')
   t0=$(now)
-  names=$(TMPDIR="$WORK" TMUX="$sock,0,0" FLEET_SESSION=$s bash "$BIN/tmux-dashboard-rows.sh" --rows 2>/dev/null \
+  names=$(TMPDIR="$WORK" TMUX="$sock,0,0" FLEET_CONF_DIR="$cd" FLEET_SESSION=$s bash "$BIN/tmux-dashboard-rows.sh" --rows 2>/dev/null \
           | LC_ALL=C awk -F$'\x1f' 'NF > 4 {print $4}' | sed 's/ *$//' | sort | tr '\n' ' ')
   SECS=$(since "$t0")
   "$tm" -L "$s" kill-server 2>/dev/null
@@ -98,6 +102,22 @@ PY
   SECS=$(since "$t0")
   [ "$got" = "@3 @3" ] || { WHY="the record still names the old window (ledger · sent to the hub): [$got]"; return 1; }
   WHAT="会话换了窗口：下一次 push 记一条 window、发给 hub，记录的窗口跟着会话走"
+}
+
+drill_selftest_hand_run_live_conf() {
+  CAP=5
+  local d="$WORK/handrun" t0 out rc n
+  mkdir -p "$d/home/.config/claude-fleet/fleets/fleet" "$d/bin"
+  cp "$BIN/selftest-lib.sh" "$d/bin/"
+  printf '%s\n' '#!/bin/sh' 'BIN="$(cd "$(dirname "$0")" && pwd)"' '. "$BIN/selftest-lib.sh"' \
+    'mkdir -p "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/fleets/brkhand$$"' > "$d/bin/zz-hand-selftest.sh"
+  t0=$(now)
+  out=$(env -u FLEET_SELFTEST_RUN -u FLEET_SELFTEST_DIRECT HOME="$d/home" FLEET_CONF_DIR="$d/home/.config/claude-fleet" \
+        sh "$d/bin/zz-hand-selftest.sh" 2>&1); rc=$?
+  SECS=$(since "$t0")
+  n=$(ls "$d/home/.config/claude-fleet/fleets" | grep -c '^brkhand')
+  [ "$rc:$n" = "2:0" ] || { WHY="a test run by hand against the login's live conf dir ran (rc $rc, $n fleet dirs written): [$out]"; return 1; }
+  WHAT="不经 run-selftests.sh 手跑的自测，碰上本登录的真实配置目录就拒跑（exit 2），一个目录也不写"
 }
 
 cred_run_drills "$0"
