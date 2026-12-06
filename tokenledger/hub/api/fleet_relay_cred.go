@@ -224,7 +224,7 @@ func (s *Server) handleNodeRelayCredential(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if rev, err := s.Store.RevokedFor(host, principal); err != nil {
+	if rev, err := s.credStore().RevokedFor(host, principal); err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	} else if rev != nil {
@@ -401,7 +401,7 @@ func (s *Server) relayJudge(tok, hash string, now time.Time) relayVerdict {
 		if !s.machineTrusted(machine, settings) {
 			return relayVerdict{why: machine + " is not a trusted machine"}
 		}
-		if rev, err := s.Store.RevokedFor(machine, ""); err != nil {
+		if rev, err := s.credStore().RevokedFor(machine, ""); err != nil {
 			return relayVerdict{why: "the hub could not read its revocations"}
 		} else if rev != nil && rev.Hostname != "" && rev.PrincipalID == "" {
 			return relayVerdict{why: machine + " was revoked"}

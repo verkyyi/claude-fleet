@@ -148,7 +148,7 @@ func (s *Server) leaseServes(n NodeView) bool {
 	if err != nil {
 		return !errors.Is(err, store.ErrNoPrincipal) // a read error still counts the login
 	}
-	rev, err := s.Store.RevokedFor(n.Hostname, principal)
+	rev, err := s.credStore().RevokedFor(n.Hostname, principal)
 	return err != nil || rev == nil
 }
 
@@ -185,25 +185,6 @@ func (s *Server) vaultOff(w http.ResponseWriter) bool {
 	return false
 }
 
-// nodeIdentity is the (machine, login) a node is, as the roster names it —
-// the names C4's accounts are keyed on — from its newest heartbeat, falling
-// back to the enrollment's own for a node that has never sent one; held to
-// the identity it enrolled with (nodeSelf, task MPCX): a report that
-// disagrees with its enrollment moves no lease, pass or ticket.
-func (s *Server) nodeIdentity(ep *store.Endpoint) (hostname, osUser string) {
-	hostname, osUser = ep.Hostname, ep.OSUser
-	if n, err := s.Store.Node(ep.ID); err == nil && n != nil {
-		if n.Hostname != "" {
-			hostname = n.Hostname
-		}
-		if n.OSUser != "" {
-			osUser = n.OSUser
-		}
-	}
-	id := s.nodeSelfFrom(ep, hostname, osUser)
-	return id.Host, id.User
-}
-
 // handleNodeCredentials answers one node's lease.
 func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -224,7 +205,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	host, osUser := s.nodeIdentity(ep)
 	deny := func(code int, reason, principal, detail string) {
-		if err := s.Store.AddCredAudit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal,
+		if err := s.credStore().AddCredAudit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal,
 			Hostname: host, OSUser: osUser, EndpointID: ep.ID, Detail: reason + ": " + detail}); err != nil {
 			log.Printf("credentials: audit deny for %s@%s: %v", osUser, host, err)
 		}
@@ -250,7 +231,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	rev, err := s.Store.RevokedFor(host, principal)
+	rev, err := s.credStore().RevokedFor(host, principal)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -296,12 +277,12 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	creds, err := s.Store.Credentials(principal)
+	creds, err := s.credStore().Credentials(principal)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	pool, err := s.Store.Credentials(store.PoolPrincipal)
+	pool, err := s.credStore().Credentials(store.PoolPrincipal)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -329,7 +310,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 			}
 			isPool := c.PrincipalID == store.PoolPrincipal
 			withdrawn = append(withdrawn, NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: isPool, Error: why})
-			if err := s.Store.AddCredAudit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal, Provider: c.Provider,
+			if err := s.credStore().AddCredAudit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal, Provider: c.Provider,
 				Account: c.Account, Hostname: host, OSUser: osUser, EndpointID: ep.ID,
 				Detail: optional("pool · ", isPool) + "policy: " + why + optional(" (account_uuid="+uuid+")", uuid != "")}); err != nil {
 				log.Printf("credentials: audit policy deny for %s@%s: %v", osUser, host, err)
@@ -366,7 +347,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 			isPool := c.PrincipalID == store.PoolPrincipal
 			withdrawn = append(withdrawn, NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: isPool, Error: MachineDisabledWord + "：" + mwhy})
 		}
-		if err := s.Store.AddCredAudit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal,
+		if err := s.credStore().AddCredAudit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal,
 			Hostname: host, OSUser: osUser, EndpointID: ep.ID, Detail: "machine policy: " + mwhy}); err != nil {
 			log.Printf("credentials: audit machine deny for %s@%s: %v", osUser, host, err)
 		}
@@ -416,7 +397,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 			nc.Access, nc.ExpiresAt = &a, acc.ExpiresAt
 			audit.Action, audit.ExpiresAt = store.CredIssue, acc.ExpiresAt
 		}
-		if err := s.Store.AddCredAudit(audit); err != nil {
+		if err := s.credStore().AddCredAudit(audit); err != nil {
 			log.Printf("credentials: audit %s for %s@%s: %v", audit.Action, osUser, host, err)
 		}
 		resp.Credentials = append(resp.Credentials, nc)
@@ -435,17 +416,6 @@ func centralOnlyOut(creds []store.Credential) []store.Credential {
 		}
 	}
 	return out
-}
-
-// joinDetail is a · b, or whichever is set.
-func joinDetail(a, b string) string {
-	switch {
-	case a == "":
-		return b
-	case b == "":
-		return a
-	}
-	return a + " · " + b
 }
 
 func optional(s string, ok bool) string {
@@ -506,12 +476,12 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 	}
 	switch r.Method {
 	case http.MethodGet:
-		creds, err := s.Store.Credentials(r.URL.Query().Get("principal_id"))
+		creds, err := s.credStore().Credentials(r.URL.Query().Get("principal_id"))
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		revs, err := s.Store.Revocations()
+		revs, err := s.credStore().Revocations()
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -592,7 +562,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 		// never a subscription row, so kept apart from credentials.
 		bedrock := []store.Credential{}
 		if q := r.URL.Query().Get("principal_id"); q == "" || q == store.PoolPrincipal {
-			if bedrock, err = s.Store.BedrockCredentials(); err != nil {
+			if bedrock, err = s.credStore().BedrockCredentials(); err != nil {
 				httpError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
@@ -632,7 +602,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 				httpError(w, http.StatusBadRequest, "a Bedrock key (aws_access_key_id) is a pool claude credential: principal_id \"pool\", provider \"claude\"")
 				return
 			}
-			if old, err := s.Store.Credential(req.PrincipalID, req.Provider, req.Account); err == nil && (old.Kind == credgate.KindBedrock) != bedrock {
+			if old, err := s.credStore().Credential(req.PrincipalID, req.Provider, req.Account); err == nil && (old.Kind == credgate.KindBedrock) != bedrock {
 				httpError(w, http.StatusConflict, "account "+req.Account+" is already a "+map[bool]string{true: "Bedrock key", false: "subscription"}[old.Kind == credgate.KindBedrock]+"; delete it first or pick another account name")
 				return
 			}
@@ -649,7 +619,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 				// a DeepSeek API key (task J7BN): a commercial API key, by
 				// definition, when it is the pool's; a person's own stays byo
 				if req.PrincipalID == store.PoolPrincipal {
-					if err := s.Store.SetCredentialSource(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
+					if err := s.credStore().SetCredentialSource(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
 						httpError(w, http.StatusInternalServerError, err.Error())
 						return
 					}
@@ -658,14 +628,14 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 			}
 			if bedrock {
 				// a commercial API key, by definition (WACK C1's source_class)
-				if err := s.Store.SetCredentialSource(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
+				if err := s.credStore().SetCredentialSource(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
 					httpError(w, http.StatusInternalServerError, err.Error())
 					return
 				}
 				audit.Detail = "kind=bedrock · "
 			}
 		case "delete":
-			if err := s.Store.DeleteCredential(req.PrincipalID, req.Provider, req.Account); err != nil {
+			if err := s.credStore().DeleteCredential(req.PrincipalID, req.Provider, req.Account); err != nil {
 				code := http.StatusInternalServerError
 				if errors.Is(err, store.ErrNoCredential) {
 					code = http.StatusNotFound
@@ -753,7 +723,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 		}
 		// Who did it (claude-fleet#1990): the audit page names the admin.
 		audit.Detail += "by " + actorOf(r)
-		_ = s.Store.AddCredAudit(audit)
+		_ = s.credStore().AddCredAudit(audit)
 		if req.Action != "bind" && req.Action != "plan" && req.Action != "source" {
 			s.BroadcastCreds("credential " + req.Action) // every node leases now (#3744)
 		}
@@ -806,7 +776,7 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	audit := store.CredAudit{PrincipalID: req.PrincipalID, Hostname: req.Hostname, Detail: req.Reason}
 	if req.Lift {
-		ok, err := s.Store.Unrevoke(req.Hostname, req.PrincipalID)
+		ok, err := s.credStore().Unrevoke(req.Hostname, req.PrincipalID)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -819,7 +789,7 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 		s.revLift(revCredSrc(req.Hostname, req.PrincipalID))
 	} else {
 		now := time.Now()
-		if err := s.Store.Revoke(req.Hostname, req.PrincipalID, req.Reason, now); err != nil {
+		if err := s.credStore().Revoke(req.Hostname, req.PrincipalID, req.Reason, now); err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -830,7 +800,7 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	s.relayCacheReset() // a revoked machine's relay pass stops now (#1974)
 	audit.Detail = joinDetail(audit.Detail, "by "+actorOf(r))
-	_ = s.Store.AddCredAudit(audit)
+	_ = s.credStore().AddCredAudit(audit)
 	s.sessCred.drop("") // a session pass of the revoked machine / person stops at once (#1969)
 	// … and every node leases again at once (#3744)
 	s.BroadcastCreds(audit.Action)
@@ -843,7 +813,7 @@ func (s *Server) handleFleetCredAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	rows, err := s.Store.CredAuditLog(r.URL.Query().Get("principal_id"), limit)
+	rows, err := s.credStore().CredAuditLog(r.URL.Query().Get("principal_id"), limit)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return

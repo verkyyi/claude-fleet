@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // Session passes — 会话通行证 (claude-fleet#1969, EPIC #1967 C2).
@@ -37,33 +39,14 @@ CREATE TABLE IF NOT EXISTS fleet_session_creds (
 );
 CREATE INDEX IF NOT EXISTS fleet_session_creds_worker ON fleet_session_creds(worker_id);`
 
-// SessionCred is one pass's row.
-type SessionCred struct {
-	ID          string     `json:"id"`
-	PrincipalID string     `json:"principal_id"`
-	Tenant      string     `json:"tenant,omitempty"`
-	WorkerID    string     `json:"worker_id"`
-	WorkerKey   string     `json:"worker_key,omitempty"`
-	FleetID     string     `json:"fleet_id,omitempty"`
-	Machine     string     `json:"machine"`
-	OSUser      string     `json:"os_user,omitempty"`
-	EndpointID  string     `json:"endpoint_id"`
-	Providers   []string   `json:"providers"`
-	IssuedAt    time.Time  `json:"issued_at"`
-	ExpiresAt   time.Time  `json:"expires_at"`
-	RenewedAt   *time.Time `json:"renewed_at,omitempty"`
-	RevokedAt   *time.Time `json:"revoked_at,omitempty"`
-	RevokedBy   string     `json:"revoked_by,omitempty"`
-	Reason      string     `json:"reason,omitempty"`
-}
+type SessionCred = corestore.SessionCred
 
 // sessRFC is fixed-width in UTC, so the SQL's expires_at > now compares as
 // time does (RFC3339Nano trims trailing zeros and would not). Passes live
 // for hours; a second is precision enough.
 const sessRFC = "2006-01-02T15:04:05Z"
 
-// ErrNoSessionCred is returned for an unknown pass id.
-var ErrNoSessionCred = errors.New("no such session pass")
+var ErrNoSessionCred = corestore.ErrNoSessionCred
 
 func (s *Store) ensureFleetSessionCreds() error {
 	if _, err := s.write.Exec(s.d.ddl(fleetSessionCredsSchema)); err != nil {

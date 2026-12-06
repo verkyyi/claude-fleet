@@ -197,7 +197,7 @@ func (s *Server) handleMeSubs(w http.ResponseWriter, r *http.Request) {
 
 // mySubs is pid's own rows, Claude first, then by name.
 func (s *Server) mySubs(pid string) ([]MySub, error) {
-	creds, err := s.Store.Credentials(pid)
+	creds, err := s.credStore().Credentials(pid)
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +306,7 @@ func (s *Server) handleMeSubsLogin(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusServiceUnavailable, "这个入口还不能在浏览器里接订阅（no token exchange configured on this hub）")
 		return
 	}
-	_, err := s.Store.Credential(pid, req.Provider, req.Account)
+	_, err := s.credStore().Credential(pid, req.Provider, req.Account)
 	switch {
 	case err != nil && !errors.Is(err, store.ErrNoCredential):
 		httpError(w, http.StatusInternalServerError, err.Error())
@@ -443,7 +443,7 @@ func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
 		httpError(w, code, "没接上："+err.Error())
 		return
 	}
-	cp, err := s.Store.Credential(pid, note.Provider, note.Account)
+	cp, err := s.credStore().Credential(pid, note.Provider, note.Account)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -451,7 +451,7 @@ func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
 	c := *cp
 	uuid := s.cred().AccountUUID(c)
 	allowed := s.ownAllow(pid, uuid, true, actorOf(r))
-	_ = s.Store.AddCredAudit(store.CredAudit{Action: store.CredPut, PrincipalID: pid, Provider: note.Provider, Account: note.Account,
+	_ = s.credStore().AddCredAudit(store.CredAudit{Action: store.CredPut, PrincipalID: pid, Provider: note.Provider, Account: note.Account,
 		Detail: "own · signed in in the browser" + optional(" · again", note.Again) + optional(" · allowlists +"+allowed, allowed != "") + " · by " + actorOf(r)})
 	s.BroadcastCreds("own subscription connected")
 	settings, _ := s.Store.FleetSettings()
@@ -473,7 +473,7 @@ func (s *Server) ownAllow(pid, uuid string, add bool, actor string) string {
 		return ""
 	}
 	if !add {
-		all, err := s.Store.Credentials("")
+		all, err := s.credStore().Credentials("")
 		if err != nil {
 			return ""
 		}
@@ -553,7 +553,7 @@ func (s *Server) meSubTarget(w http.ResponseWriter, r *http.Request, pid string,
 	if extra != nil {
 		_ = json.Unmarshal(body, extra)
 	}
-	c, err := s.Store.Credential(pid, req.Provider, req.Account)
+	c, err := s.credStore().Credential(pid, req.Provider, req.Account)
 	if err != nil || c == nil || c.PrincipalID != pid || c.Provider == credgate.GitHub {
 		if err != nil && !errors.Is(err, store.ErrNoCredential) {
 			httpError(w, http.StatusInternalServerError, err.Error())
@@ -615,7 +615,7 @@ func (s *Server) handleMeSubsDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uuid := s.cred().AccountUUID(c)
-	if err := s.Store.DeleteCredential(pid, c.Provider, c.Account); err != nil {
+	if err := s.credStore().DeleteCredential(pid, c.Provider, c.Account); err != nil {
 		code := http.StatusInternalServerError
 		if errors.Is(err, store.ErrNoCredential) {
 			code = http.StatusNotFound
@@ -631,7 +631,7 @@ func (s *Server) handleMeSubsDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	removed := s.ownAllow(pid, uuid, false, actorOf(r))
-	_ = s.Store.AddCredAudit(store.CredAudit{Action: store.CredDelete, PrincipalID: pid, Provider: c.Provider, Account: c.Account,
+	_ = s.credStore().AddCredAudit(store.CredAudit{Action: store.CredDelete, PrincipalID: pid, Provider: c.Provider, Account: c.Account,
 		Detail: "own · disconnected" + optional(" · allowlists −"+removed, removed != "") + " · by " + actorOf(r)})
 	s.BroadcastCreds("own subscription disconnected")
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})

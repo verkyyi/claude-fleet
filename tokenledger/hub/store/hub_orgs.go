@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // Organizations and subscription pools (task PNWW).
@@ -573,11 +575,7 @@ func isMissingSchema(err error) bool {
 		strings.Contains(m, "does not exist")
 }
 
-// OrgUsageRow is one counted row of an organization's pool usage.
-type OrgUsageRow struct {
-	At     time.Time
-	Tokens int64
-}
+type OrgUsageRow = corestore.OrgUsageRow
 
 // OrgUsageSince lists org's rows (input + cache writes + output) at or after
 // since, oldest first — what an organization's budget sums.

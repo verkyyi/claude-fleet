@@ -186,7 +186,7 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 	claims := sessionCredClaims{V: v, ID: "sc_" + hex.EncodeToString(rnd[:]), Principal: p.ID, WorkerID: worker,
 		Machine: svcStandingMachine, Providers: svcStandingProviders, Iat: iat.Unix(), Exp: iat.Add(ttl).Unix(),
 		Svc: p.Name, Tenant: tenant}
-	if err := s.Store.AddSessionCred(store.SessionCred{ID: claims.ID, PrincipalID: p.ID, WorkerID: worker,
+	if err := s.credStore().AddSessionCred(store.SessionCred{ID: claims.ID, PrincipalID: p.ID, WorkerID: worker,
 		Tenant: tenant, WorkerKey: svcStandingTokenWord + prefix, Machine: svcStandingMachine, Providers: claims.Providers,
 		IssuedAt: iat, ExpiresAt: time.Unix(claims.Exp, 0)}); err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
@@ -241,7 +241,7 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusNotFound, "not_found", "no such standing pass for "+p.ID)
 		return
 	}
-	row, err := s.Store.SessionCredByID(c.ID)
+	row, err := s.credStore().SessionCredByID(c.ID)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -258,7 +258,7 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 	iat := now.Truncate(time.Second)
 	nc := *c
 	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
-	ok, err := s.Store.RenewSessionCred(c.ID, time.Unix(nc.Exp, 0), now, now.Add(-SessionCredRenewGrace))
+	ok, err := s.credStore().RenewSessionCred(c.ID, time.Unix(nc.Exp, 0), now, now.Add(-SessionCredRenewGrace))
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return

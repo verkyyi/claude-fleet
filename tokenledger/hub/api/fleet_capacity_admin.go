@@ -33,12 +33,12 @@ func (s *Server) handlePlanCapacities(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet:
-		current, err := s.Store.PlanCapacities()
+		current, err := s.credStore().PlanCapacities()
 		if err != nil {
 			httpError(w, 500, "capacity catalog read failed")
 			return
 		}
-		history, err := s.Store.PlanCapacityHistory()
+		history, err := s.credStore().PlanCapacityHistory()
 		if err != nil {
 			httpError(w, 500, "capacity history read failed")
 			return
@@ -65,7 +65,7 @@ func (s *Server) handlePlanCapacities(w http.ResponseWriter, r *http.Request) {
 		if actor == "" {
 			actor = "operator"
 		}
-		out, err := s.Store.SetPlanCapacities(req.Catalog, req.ExpectedRevision, actor, time.Now())
+		out, err := s.credStore().SetPlanCapacities(req.Catalog, req.ExpectedRevision, actor, time.Now())
 		if errors.Is(err, store.ErrCapacityConflict) {
 			httpError(w, 409, err.Error())
 			return
@@ -101,7 +101,7 @@ func (s *Server) handleCodexPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	live, err := s.Store.SessionCredsForWorker(req.WorkerID, now)
+	live, err := s.credStore().SessionCredsForWorker(req.WorkerID, now)
 	if err != nil {
 		httpError(w, 500, "session scope read failed")
 		return
@@ -134,7 +134,7 @@ func (s *Server) handleCodexPreview(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 409, "no authorized eligible Codex subscriptions")
 		return
 	}
-	b, err := s.Store.SessionBindFor(req.WorkerID, credgate.Codex)
+	b, err := s.credStore().SessionBindFor(req.WorkerID, credgate.Codex)
 	if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
 		httpError(w, 500, "binding read failed")
 		return
@@ -142,7 +142,7 @@ func (s *Server) handleCodexPreview(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, store.ErrNoSessionBind) || req.NewSession {
 		b = store.SessionBind{WorkerID: req.WorkerID, Provider: credgate.Codex}
 	}
-	cat, err := s.Store.PlanCapacities()
+	cat, err := s.credStore().PlanCapacities()
 	if err != nil {
 		httpError(w, 500, "capacity catalog read failed")
 		return

@@ -3,6 +3,8 @@ package store
 import (
 	"fmt"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // Per-person usage — the tokens each person's sessions spent through a
@@ -53,13 +55,7 @@ func (s *Store) AddPersonUsage(principal, provider string, tokens, requests int6
 	return s.AddPoolUsage(PoolUsage{Principal: principal, Provider: provider, In: tokens, Requests: requests, At: at})
 }
 
-// PersonUsageRow is one bucket of one person's usage, every provider summed.
-type PersonUsageRow struct {
-	Principal string
-	Bucket    int64
-	Tokens    int64
-	Requests  int64
-}
+type PersonUsageRow = corestore.PersonUsageRow
 
 // PersonUsageSince lists the buckets at or after since, oldest first — for
 // one person, or everyone when principal is "". It sums pool_usage
@@ -90,11 +86,7 @@ func (s *Store) PersonUsageSince(principal string, since time.Time) ([]PersonUsa
 	return out, rows.Err()
 }
 
-// PersonModelUsage is one person's pool usage for one model, by kind.
-type PersonModelUsage struct {
-	Provider, Model                string
-	In, CacheWrite, CacheRead, Out int64
-}
+type PersonModelUsage = corestore.PersonModelUsage
 
 // PersonModelUsageSince sums principal's pool_usage at or after since, per
 // (provider, model) — what a member's dollar limit prices (claude-fleet T789).

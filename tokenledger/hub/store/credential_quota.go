@@ -4,14 +4,11 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
-// CredentialQuotaRead persists the last attempt separately from successful
-// snapshots, so a restart cannot hide a failed read or erase its last good data.
-type CredentialQuotaRead struct {
-	At    time.Time `json:"at"`
-	Error string    `json:"error,omitempty"`
-}
+type CredentialQuotaRead = corestore.CredentialQuotaRead
 
 func (s *Store) SaveCredentialQuotaRead(id string, at time.Time, note string) error {
 	_, err := s.write.Exec(`INSERT INTO fleet_credential_quota (credential_id, at, error)

@@ -334,7 +334,7 @@ func (s *Server) ReadHubQuota(ctx context.Context) {
 		log.Printf("hub quota: vault locked, nothing read this round")
 		return
 	}
-	creds, err := s.Store.Credentials("")
+	creds, err := s.credStore().Credentials("")
 	if err != nil {
 		log.Printf("hub quota: list pool credentials: %v", err)
 		return
@@ -375,7 +375,7 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 	r = HubQuotaRead{Provider: c.Provider, Owner: c.PrincipalID, Account: c.Account, At: h.now().UTC(), AccountUUID: s.cred().AccountUUID(c), CredentialID: s.cred().CredentialID(c)}
 	defer func() {
 		if r.CredentialID != "" {
-			if err := s.Store.SaveCredentialQuotaRead(r.CredentialID, r.At, r.Error); err != nil {
+			if err := s.credStore().SaveCredentialQuotaRead(r.CredentialID, r.At, r.Error); err != nil {
 				r.OK = false
 				r.Error = "could not persist quota read status"
 			}
@@ -393,7 +393,7 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 	if err != nil {
 		return fail(fmt.Errorf("lease: %w", err))
 	}
-	current, err := s.Store.Credential(c.PrincipalID, c.Provider, c.Account)
+	current, err := s.credStore().Credential(c.PrincipalID, c.Provider, c.Account)
 	if err != nil || current == nil || s.cred().CredentialID(*current) != uuid {
 		return fail(errors.New("credential changed during read; retry next round"))
 	}

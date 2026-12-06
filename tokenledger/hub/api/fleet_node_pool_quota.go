@@ -103,30 +103,30 @@ func (s *Server) nodePoolQuota(ep *store.Endpoint, person string, rs []nodeQuota
 		if q.At <= 0 || at.After(now.Add(time.Minute)) || now.Sub(at) > nodeQuotaLeaseWindow {
 			continue
 		}
-		c, err := s.Store.Credential(store.PoolPrincipal, q.Provider, q.Account)
+		c, err := s.credStore().Credential(store.PoolPrincipal, q.Provider, q.Account)
 		if err != nil || c == nil {
 			continue
 		}
 		if person != "" {
-			if own, err := s.Store.Credential(person, q.Provider, q.Account); own != nil || (err != nil && !errors.Is(err, store.ErrNoCredential)) {
+			if own, err := s.credStore().Credential(person, q.Provider, q.Account); own != nil || (err != nil && !errors.Is(err, store.ErrNoCredential)) {
 				continue
 			}
 		}
-		if ok, err := s.Store.CredIssuedTo(ep.ID, q.Provider, q.Account, now.Add(-nodeQuotaLeaseWindow)); err != nil || !ok {
+		if ok, err := s.credStore().CredIssuedTo(ep.ID, q.Provider, q.Account, now.Add(-nodeQuotaLeaseWindow)); err != nil || !ok {
 			continue
 		}
 		id := s.cred().CredentialID(*c)
 		if id == "" {
 			continue
 		}
-		if prev, err := s.Store.CredentialQuotaRead(id); err != nil || (prev != nil && !at.After(prev.At)) {
+		if prev, err := s.credStore().CredentialQuotaRead(id); err != nil || (prev != nil && !at.After(prev.At)) {
 			continue
 		}
 		if err := s.fileNodeQuota(ep, *c, id, q, at); err != nil {
 			log.Printf("node quota: %s/%s from %s: %v", q.Provider, q.Account, ep.ID, err)
 			continue
 		}
-		if err := s.Store.SaveCredentialQuotaRead(id, at, ""); err != nil {
+		if err := s.credStore().SaveCredentialQuotaRead(id, at, ""); err != nil {
 			log.Printf("node quota: %s/%s: record the read: %v", q.Provider, q.Account, err)
 		}
 		filed++

@@ -52,7 +52,7 @@ func (s *Server) handleNodeCapacity(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 403, "node cannot lease subscriptions")
 		return
 	}
-	revoked, err := s.Store.RevokedFor(host, principal)
+	revoked, err := s.credStore().RevokedFor(host, principal)
 	if err != nil {
 		httpError(w, 500, "revocation read failed")
 		return
@@ -71,7 +71,7 @@ func (s *Server) handleNodeCapacity(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 500, "subscription policy read failed")
 		return
 	}
-	cat, err := s.Store.PlanCapacities()
+	cat, err := s.credStore().PlanCapacities()
 	if err != nil {
 		httpError(w, 500, "capacity catalog read failed")
 		return

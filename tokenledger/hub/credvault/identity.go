@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // credentialID hashes high-entropy OAuth material with a purpose and owner/provider
@@ -32,7 +32,7 @@ func credentialID(owner, provider string, s Secret) string {
 
 // CredentialID is the stable metering subject. Older secrets are derived in
 // place; their first refresh seals this identity before rotating the token.
-func (v *Vault) CredentialID(c store.Credential) string {
+func (v *Vault) CredentialID(c corestore.Credential) string {
 	sl, err := v.sealer()
 	if err != nil {
 		return ""
@@ -49,7 +49,7 @@ func (v *Vault) CredentialID(c store.Credential) string {
 
 // saveAlias preserves optional account metadata while copying only the shared
 // OAuth state. The version guard prevents a concurrent replacement inheriting it.
-func (v *Vault) saveAlias(c store.Credential, next Secret, acc Access, at time.Time) error {
+func (v *Vault) saveAlias(c corestore.Credential, next Secret, acc Access, at time.Time) error {
 	sl, err := v.sealer()
 	if err != nil {
 		return err
@@ -70,7 +70,7 @@ func (v *Vault) saveAlias(c store.Credential, next Secret, acc Access, at time.T
 	return v.Store.SaveRefresh(c.PrincipalID, c.Provider, c.Account, c.Version, secret, access, acc.ExpiresAt, at)
 }
 
-func (v *Vault) shareRefresh(source store.Credential, next Secret, acc Access, at time.Time) error {
+func (v *Vault) shareRefresh(source corestore.Credential, next Secret, acc Access, at time.Time) error {
 	rows, err := v.Store.Credentials(source.PrincipalID)
 	if err != nil {
 		return err
@@ -86,7 +86,7 @@ func (v *Vault) shareRefresh(source store.Credential, next Secret, acc Access, a
 			err = v.saveAlias(*fresh, next, acc, at)
 		}
 		lock.Unlock()
-		if err != nil && !errors.Is(err, store.ErrCredConflict) && !errors.Is(err, store.ErrNoCredential) {
+		if err != nil && !errors.Is(err, corestore.ErrCredConflict) && !errors.Is(err, corestore.ErrNoCredential) {
 			return err
 		}
 	}
@@ -101,7 +101,7 @@ func (v *Vault) syncAlias(owner, provider, account, identity string) error {
 		return err
 	}
 	if v.CredentialID(*current) != identity {
-		return store.ErrCredConflict
+		return corestore.ErrCredConflict
 	}
 	rows, err := v.Store.Credentials(owner)
 	if err != nil {

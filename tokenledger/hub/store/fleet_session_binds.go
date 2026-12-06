@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // Session account bindings — which subscription account a session on an
@@ -30,21 +32,9 @@ CREATE TABLE IF NOT EXISTS fleet_session_binds (
   PRIMARY KEY (worker_id, provider)
 );`
 
-// SessionBind is one session's account for one provider. Owner is the
-// principal the credential row belongs to — the person, or PoolPrincipal for
-// a shared-pool account. Rev counts the binding's changes (1 = first pick).
-type SessionBind struct {
-	WorkerID  string    `json:"worker_id"`
-	Provider  string    `json:"provider"`
-	Owner     string    `json:"owner"`
-	Account   string    `json:"account"`
-	SetBy     string    `json:"set_by,omitempty"`
-	Rev       int64     `json:"rev"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
+type SessionBind = corestore.SessionBind
 
-// ErrNoSessionBind is returned when a session has no binding yet.
-var ErrNoSessionBind = errors.New("no account binding for this session")
+var ErrNoSessionBind = corestore.ErrNoSessionBind
 
 func (s *Store) ensureFleetSessionBinds() error {
 	if _, err := s.write.Exec(s.d.ddl(fleetSessionBindsSchema + fleetCodexAffinitySchema)); err != nil {

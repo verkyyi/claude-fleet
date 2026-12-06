@@ -179,7 +179,7 @@ func (s *Server) personBudgetStates(principal string, now time.Time) ([]PersonBu
 		return nil, err
 	}
 	budgets := personBudgets(settings)
-	rows, err := s.Store.PersonUsageSince(principal, now.Add(-budgetWindowWeek))
+	rows, err := s.credStore().PersonUsageSince(principal, now.Add(-budgetWindowWeek))
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +366,7 @@ func (s *Server) recordUsage(principal string, rep usageReport, now time.Time) e
 			continue
 		}
 		if !e.split() {
-			if err := s.Store.AddPersonUsage(principal, e.Provider, e.Tokens, e.Requests, now); err != nil {
+			if err := s.credStore().AddPersonUsage(principal, e.Provider, e.Tokens, e.Requests, now); err != nil {
 				return err
 			}
 			continue
@@ -376,7 +376,7 @@ func (s *Server) recordUsage(principal string, rep usageReport, now time.Time) e
 		if repo, issue, ok, err := s.Store.LeaseForWorker(e.WorkerID, now); err == nil && ok {
 			u.Repo, u.Issue = repo, issue
 		}
-		if err := s.Store.AddPoolUsage(u); err != nil {
+		if err := s.credStore().AddPoolUsage(u); err != nil {
 			return err
 		}
 		s.trialSpendWrote(principal, now) // 超线提醒 (WACK C6)
@@ -571,7 +571,7 @@ func (s *Server) handleCredProxyUsage(w http.ResponseWriter, r *http.Request) {
 		u.Repo, u.Issue = repo, issue
 	}
 	u.Tenant = s.svcPassTenant(c) // a service run's tenant (claude-fleet#4006)
-	if err := s.Store.AddPoolUsage(u); err != nil {
+	if err := s.credStore().AddPoolUsage(u); err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -651,7 +651,7 @@ type PersonUsageDay struct {
 func (s *Server) personUsageDays(principal string, now time.Time) ([]PersonUsageDay, error) {
 	today := now.UTC().Truncate(24 * time.Hour)
 	first := today.AddDate(0, 0, -6)
-	rows, err := s.Store.PersonUsageSince(principal, first)
+	rows, err := s.credStore().PersonUsageSince(principal, first)
 	if err != nil {
 		return nil, err
 	}

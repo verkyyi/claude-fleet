@@ -98,7 +98,7 @@ func monthStart(now time.Time) time.Time {
 // bedrockSpendUSD is this month's Bedrock spend, priced as a member's dollar
 // limit prices pool usage (priceUsage).
 func (s *Server) bedrockSpendUSD(now time.Time) (float64, error) {
-	rows, err := s.Store.SourceModelUsageSince(store.UsageSourceBedrock, monthStart(now))
+	rows, err := s.credStore().SourceModelUsageSince(store.UsageSourceBedrock, monthStart(now))
 	if err != nil {
 		return 0, err
 	}
@@ -107,7 +107,7 @@ func (s *Server) bedrockSpendUSD(now time.Time) (float64, error) {
 
 // bedrockKey is the key a fallback uses: the first Bedrock row by account.
 func (s *Server) bedrockKey() (store.Credential, credgate.BedrockKey, error) {
-	rows, err := s.Store.BedrockCredentials()
+	rows, err := s.credStore().BedrockCredentials()
 	if err != nil {
 		return store.Credential{}, credgate.BedrockKey{}, err
 	}

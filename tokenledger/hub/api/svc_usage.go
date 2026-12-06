@@ -219,7 +219,7 @@ func svcTenantBudgetKey(key string) bool {
 // svcUsageRows is principal's metered buckets of the last week, every tenant.
 func (s *Server) svcUsageRows(principal string, now time.Time) ([]store.SvcUsageRow, error) {
 	since := store.PersonBucketStart(now.Add(-svcWindowWeek).Unix() / int64(store.PersonUsageBucket/time.Second))
-	return s.Store.SvcUsageSince(principal, "", since, time.Time{})
+	return s.credStore().SvcUsageSince(principal, "", since, time.Time{})
 }
 
 func svcRowsOf(rows []store.SvcUsageRow, tenant string) []store.SvcUsageRow {
@@ -432,7 +432,7 @@ func (s *Server) handleSvcUsage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	metered, err := s.Store.SvcUsageSince(p.ID, tenant, since, until)
+	metered, err := s.credStore().SvcUsageSince(p.ID, tenant, since, until)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return

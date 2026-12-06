@@ -74,7 +74,7 @@ func (s *Server) handleAdminSubsLogin(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 503, "授权服务暂不可用，请稍后重试")
 		return
 	}
-	_, err := s.Store.Credential(store.PoolPrincipal, req.Provider, req.Account)
+	_, err := s.credStore().Credential(store.PoolPrincipal, req.Provider, req.Account)
 	if err != nil && !errors.Is(err, store.ErrNoCredential) {
 		httpError(w, 500, "无法读取订阅")
 		return
@@ -125,7 +125,7 @@ func (s *Server) handleAdminSubsFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Atomic in the shared DB, so a flow cannot be replayed on another replica.
-	used, err := s.Store.SpendPoolLogin(note.State, note.Expires, time.Now())
+	used, err := s.credStore().SpendPoolLogin(note.State, note.Expires, time.Now())
 	if err != nil {
 		httpError(w, 503, "无法校验授权状态，请重试")
 		return
@@ -298,7 +298,7 @@ func (s *Server) adminSubSaved(w http.ResponseWriter, r *http.Request, c *store.
 		return
 	}
 	if !duplicate {
-		_ = s.Store.AddCredAudit(store.CredAudit{Action: store.CredPut, PrincipalID: store.PoolPrincipal, Provider: c.Provider, Account: c.Account, Detail: "admin browser connection · by " + actorOf(r)})
+		_ = s.credStore().AddCredAudit(store.CredAudit{Action: store.CredPut, PrincipalID: store.PoolPrincipal, Provider: c.Provider, Account: c.Account, Detail: "admin browser connection · by " + actorOf(r)})
 		s.BroadcastCreds("pool subscription connected")
 	}
 	s.adminSubAnswer(w, r, *c, duplicate)
@@ -331,7 +331,7 @@ func (s *Server) handleAdminSubsRefresh(w http.ResponseWriter, r *http.Request) 
 		httpError(w, 400, "无效订阅")
 		return
 	}
-	c, err := s.Store.Credential(store.PoolPrincipal, req.Provider, req.Account)
+	c, err := s.credStore().Credential(store.PoolPrincipal, req.Provider, req.Account)
 	if err != nil {
 		httpError(w, 404, "订阅不存在")
 		return

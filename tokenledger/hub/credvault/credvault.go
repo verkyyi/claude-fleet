@@ -31,7 +31,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/codex"
 )
 
@@ -110,8 +110,8 @@ const (
 	KindToken        = "token"         // github phase one: issued as is
 	KindAPIKey       = "api_key"       // deepseek (task J7BN): issued as is, never refreshed
 	// KindBedrock is an AWS key pair for the Bedrock fallback (task PNWW):
-	// store.KindBedrock, kept out of every subscription list.
-	KindBedrock = store.KindBedrock
+	// corestore.KindBedrock, kept out of every subscription list.
+	KindBedrock = corestore.KindBedrock
 )
 
 // DefaultBedrockRegion is a Bedrock key's region when none is given.
@@ -239,7 +239,7 @@ type BedrockKey struct {
 var ErrNotBedrock = errors.New("not a Bedrock key")
 
 // BedrockKey opens a Bedrock row's key pair (task PNWW).
-func (v *Vault) BedrockKey(c store.Credential) (BedrockKey, error) {
+func (v *Vault) BedrockKey(c corestore.Credential) (BedrockKey, error) {
 	if c.Kind != KindBedrock || c.Provider != Claude {
 		return BedrockKey{}, ErrNotBedrock
 	}
@@ -391,7 +391,7 @@ type Refresher interface {
 
 // Vault is the hub's credential store.
 type Vault struct {
-	Store     *store.Store
+	Store     corestore.Store
 	Sealer    *Sealer
 	Refresher Refresher
 	// MinTTL is how long an issued access token must still have to run: a
@@ -569,7 +569,7 @@ func (v *Vault) Put(principal, provider, account string, s Secret) error {
 // account_id and id_token, else the account_uuid recorded at import (a Claude
 // setup token's) — or "" when it cannot say (GitHub, a locked vault, an
 // older import). Nothing secret leaves here.
-func (v *Vault) AccountUUID(c store.Credential) string {
+func (v *Vault) AccountUUID(c corestore.Credential) string {
 	if c.Provider == GitHub || len(c.SecretSealed) == 0 {
 		return ""
 	}
@@ -665,7 +665,7 @@ func (v *Vault) LeaseProbe(ctx context.Context, principal, provider, account str
 }
 
 // probeThrough: a probe may lease past c's reauth mark.
-func probeThrough(c *store.Credential) bool {
+func probeThrough(c *corestore.Credential) bool {
 	return c.Kind == KindSetupToken || c.Kind == KindAPIKey || strings.HasPrefix(c.RefreshError, QuotaReauthPrefix)
 }
 
@@ -754,7 +754,7 @@ func (v *Vault) lease(ctx context.Context, principal, provider, account string, 
 			return Access{}, err
 		}
 		if v.CredentialID(*c) != identity {
-			return Access{}, store.ErrCredConflict
+			return Access{}, corestore.ErrCredConflict
 		}
 		var cached Access
 		haveCached := len(c.AccessSealed) > 0 &&
@@ -802,10 +802,10 @@ func (v *Vault) lease(ctx context.Context, principal, provider, account string, 
 			} else {
 				_ = v.Store.NoteRefreshError(principal, provider, account, truncate(rerr.Error(), 300), at)
 			}
-			_ = v.Store.AddCredAudit(store.CredAudit{At: at, Action: store.CredRefresh, PrincipalID: principal,
+			_ = v.Store.AddCredAudit(corestore.CredAudit{At: at, Action: corestore.CredRefresh, PrincipalID: principal,
 				Provider: provider, Account: account, Detail: "failed: " + truncate(rerr.Error(), 300) + viaNote})
 			if reauth {
-				_ = v.Store.AddCredAudit(store.CredAudit{At: at, Action: store.CredReauth, PrincipalID: principal,
+				_ = v.Store.AddCredAudit(corestore.CredAudit{At: at, Action: corestore.CredReauth, PrincipalID: principal,
 					Provider: provider, Account: account, Detail: "the provider refused the refresh token: " + truncate(rerr.Error(), 300)})
 			}
 			if errors.Is(rerr, ErrUpstreamWithdrawn) {
@@ -835,7 +835,7 @@ func (v *Vault) lease(ctx context.Context, principal, provider, account string, 
 			return Access{}, err
 		}
 		err = v.Store.SaveRefresh(principal, provider, account, c.Version, secretBlob, accessBlob, acc.ExpiresAt, at)
-		if errors.Is(err, store.ErrCredConflict) {
+		if errors.Is(err, corestore.ErrCredConflict) {
 			// The operator replaced the secret mid-refresh. What we just
 			// minted came from the old one; read again and redo it.
 			continue
@@ -848,11 +848,11 @@ func (v *Vault) lease(ctx context.Context, principal, provider, account string, 
 		if err := v.shareRefresh(*c, next, acc, at); err != nil {
 			return Access{}, err
 		}
-		_ = v.Store.AddCredAudit(store.CredAudit{At: at, Action: store.CredRefresh, PrincipalID: principal,
+		_ = v.Store.AddCredAudit(corestore.CredAudit{At: at, Action: corestore.CredRefresh, PrincipalID: principal,
 			Provider: provider, Account: account, ExpiresAt: acc.ExpiresAt, Detail: "ok" + viaNote})
 		return acc, nil
 	}
-	return Access{}, store.ErrCredConflict
+	return Access{}, corestore.ErrCredConflict
 }
 
 // ErrReauthRequired: the provider has refused this account's refresh token
@@ -861,7 +861,7 @@ func (v *Vault) lease(ctx context.Context, principal, provider, account string, 
 // is the status word the node, the pages and the doctor read.
 var ErrReauthRequired = errors.New("reauth_required: the provider refused this account's credential; log in again and store the new one")
 
-func reauthErr(c *store.Credential) error {
+func reauthErr(c *corestore.Credential) error {
 	since := ""
 	if c.ReauthRequiredAt != nil {
 		since = " since " + c.ReauthRequiredAt.UTC().Format(time.RFC3339)
@@ -920,7 +920,7 @@ func (v *Vault) RejectUpstream(principal, provider, account, fingerprint, code, 
 		if err := v.Store.MarkReauthRequired(principal, provider, account, "upstream rejected the "+what+": "+code, false, at); err != nil {
 			return false, err
 		}
-		_ = v.Store.AddCredAudit(store.CredAudit{At: at, Action: store.CredUpstreamRejected, PrincipalID: principal,
+		_ = v.Store.AddCredAudit(corestore.CredAudit{At: at, Action: corestore.CredUpstreamRejected, PrincipalID: principal,
 			Provider: provider, Account: account, Detail: detail + " · " + what + ": reauth_required"})
 		return true, nil
 	}
@@ -938,12 +938,12 @@ func (v *Vault) RejectUpstream(principal, provider, account, fingerprint, code, 
 		return false, nil
 	}
 	if err := v.Store.DropAccess(principal, provider, account, c.Version, at); err != nil {
-		if errors.Is(err, store.ErrCredConflict) {
+		if errors.Is(err, corestore.ErrCredConflict) {
 			return false, nil // refreshed meanwhile: the refused token is already gone
 		}
 		return false, err
 	}
-	_ = v.Store.AddCredAudit(store.CredAudit{At: at, Action: store.CredUpstreamRejected, PrincipalID: principal,
+	_ = v.Store.AddCredAudit(corestore.CredAudit{At: at, Action: corestore.CredUpstreamRejected, PrincipalID: principal,
 		Provider: provider, Account: account, ExpiresAt: cached.ExpiresAt, Detail: detail + " · cached access dropped"})
 	return true, nil
 }

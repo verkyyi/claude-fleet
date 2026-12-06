@@ -8,91 +8,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"regexp"
-	"strings"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
-type PlanCapacityWindow struct {
-	Minutes int64   `json:"minutes"`
-	Units   float64 `json:"units"`
-}
+type (
+	PlanCapacityWindow   = corestore.PlanCapacityWindow
+	PlanCapacityProfile  = corestore.PlanCapacityProfile
+	PlanCapacityCatalog  = corestore.PlanCapacityCatalog
+	PlanCapacityRevision = corestore.PlanCapacityRevision
+)
 
-type PlanCapacityProfile struct {
-	Plan          string               `json:"plan"`
-	Tier          string               `json:"tier"`
-	Pool          string               `json:"pool"`
-	Unit          string               `json:"unit"`
-	Basis         string               `json:"basis"`
-	Source        string               `json:"source"`
-	Version       string               `json:"version"`
-	Confidence    string               `json:"confidence"`
-	EffectiveFrom time.Time            `json:"effective_from"`
-	EffectiveTo   *time.Time           `json:"effective_to,omitempty"`
-	Windows       []PlanCapacityWindow `json:"windows"`
-}
+var ErrCapacityConflict = corestore.ErrCapacityConflict
 
-type PlanCapacityCatalog struct {
-	Mode     string                `json:"mode"` // off, shadow (preview only), active
-	Profiles []PlanCapacityProfile `json:"profiles"`
-}
-
-type PlanCapacityRevision struct {
-	Revision int64               `json:"revision"`
-	Catalog  PlanCapacityCatalog `json:"catalog"`
-	Actor    string              `json:"actor"`
-	At       time.Time           `json:"at"`
-}
-
-var capacityName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$`)
-var ErrCapacityConflict = errors.New("capacity catalog changed; reload before saving")
-
-func (c PlanCapacityCatalog) Validate() error {
-	if c.Mode != "off" && c.Mode != "shadow" && c.Mode != "active" {
-		return errors.New("mode must be off, shadow or active")
-	}
-	if len(c.Profiles) > 100 {
-		return errors.New("at most 100 capacity profiles")
-	}
-	seen := map[string]bool{}
-	for _, p := range c.Profiles {
-		key := p.Plan + "\x00" + p.Tier
-		if !capacityName.MatchString(p.Plan) || (p.Tier != "" && !capacityName.MatchString(p.Tier)) || seen[key] {
-			return errors.New("profiles require unique exact plan/tier names")
-		}
-		seen[key] = true
-		// Only the observed general Codex pool is supported. Adding a model pool
-		// needs a request-to-pool resolver, not an administrator guessing its size.
-		if p.Pool != "codex" || !capacityName.MatchString(p.Unit) || !capacityText(p.Basis, 256) || !capacityText(p.Source, 512) || !capacityName.MatchString(p.Version) {
-			return errors.New("profile needs pool codex, unit, basis, source and version")
-		}
-		if p.Confidence != "verified" && p.Confidence != "provisional" {
-			return errors.New("confidence must be verified or provisional")
-		}
-		if p.EffectiveFrom.IsZero() || (p.EffectiveTo != nil && !p.EffectiveTo.After(p.EffectiveFrom)) {
-			return errors.New("effective_from is required; effective_to must be later")
-		}
-		if len(p.Windows) == 0 || len(p.Windows) > 2 {
-			return errors.New("profile needs its actual expected windows")
-		}
-		windows := map[int64]bool{}
-		for _, w := range p.Windows {
-			if (w.Minutes != 300 && w.Minutes != 10080) || windows[w.Minutes] {
-				return errors.New("expected windows must be unique 300 or 10080 minute windows")
-			}
-			windows[w.Minutes] = true
-			if math.IsNaN(w.Units) || math.IsInf(w.Units, 0) || w.Units < 0.000001 || w.Units > 1e9 {
-				return errors.New("capacity units must be finite and between 0.000001 and 1000000000")
-			}
-		}
-	}
-	return nil
-}
-
-func capacityText(v string, max int) bool {
-	return strings.TrimSpace(v) == v && len(v) > 0 && len(v) <= max && !strings.ContainsAny(v, "\r\n\x00")
-}
+func capacityText(v string, max int) bool { return corestore.CapacityText(v, max) }
 
 // The head is revision-CAS protected. History and actor are written in the same
 // transaction, including clears and rollbacks. Readers use the shared writer DB

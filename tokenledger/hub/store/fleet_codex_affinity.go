@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 const fleetCodexAffinitySchema = `CREATE TABLE IF NOT EXISTS fleet_codex_affinity (
@@ -18,9 +20,7 @@ const fleetCodexAffinitySchema = `CREATE TABLE IF NOT EXISTS fleet_codex_affinit
  PRIMARY KEY (worker_id, reference)
 );`
 
-type CodexAffinity struct {
-	Owner, Account, CredentialID, AccountKey string
-}
+type CodexAffinity = corestore.CodexAffinity
 
 // RecordCodexAffinity never reassigns a reference. A collision across account
 // identities poisons it instead of letting one concurrent response win.
