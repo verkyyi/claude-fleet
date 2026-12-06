@@ -154,7 +154,7 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 			// said out loud: a refused record is a 502 at the client
 			log.Printf("credproxy affinity: record refused worker_id=%s owner=%s account=%s reason=%v", c.WorkerID, record.Owner, record.Account, err)
 			out.Valid, out.Error, out.Reason = false, credproxy.CodexContinuationUnavailable, "source_account_not_authorized: "+err.Error()
-		} else if err := s.Store.RecordCodexAffinity(c.WorkerID, record.References, store.CodexAffinity{
+		} else if err := s.credStore().RecordCodexAffinity(c.WorkerID, record.References, store.CodexAffinity{
 			Owner: ch.PrincipalID, Account: ch.Account, CredentialID: record.CredentialID, AccountKey: record.AccountKey,
 		}, now); err != nil {
 			httpError(w, http.StatusInternalServerError, "could not record continuation source")
@@ -246,7 +246,7 @@ func (s *Server) passEndpoint(id string, now time.Time) string {
 	if e, ok := s.sessCred.get(id, now); ok {
 		return policyEndpointOf(e.row)
 	}
-	row, err := s.Store.SessionCredByID(id)
+	row, err := s.credStore().SessionCredByID(id)
 	if err != nil {
 		return ""
 	}
@@ -281,7 +281,7 @@ func (s *Server) sessionBindChoices(principal, endpointID, provider string) ([]s
 	}
 	var out []store.Credential
 	for _, who := range []string{principal, store.PoolPrincipal} {
-		rows, err := s.Store.Credentials(who)
+		rows, err := s.credStore().Credentials(who)
 		if err != nil {
 			return nil, err
 		}
@@ -317,7 +317,7 @@ func (s *Server) noBindWhy(principal, endpointID, provider string) string {
 	}
 	var why []string
 	for _, who := range []string{principal, store.PoolPrincipal} {
-		rows, err := s.Store.Credentials(who)
+		rows, err := s.credStore().Credentials(who)
 		if err != nil {
 			return ""
 		}
@@ -364,7 +364,7 @@ func (s *Server) sessionBind(workerID, principal, endpointID, provider string, n
 		}
 		return false
 	}
-	b, err := s.Store.SessionBindFor(workerID, provider)
+	b, err := s.credStore().SessionBindFor(workerID, provider)
 	if err == nil && allowed(b.Owner, b.Account) && isSvcPrincipal(principal) && svcStandingWorker(workerID) &&
 		len(requestBoundary) > 0 && requestBoundary[0] && !credIn(s.svcYield(principal, choices, now), b.Owner, b.Account) {
 		// A standing service pass never ends (svc_pass.go): each new request is
@@ -377,7 +377,7 @@ func (s *Server) sessionBind(workerID, principal, endpointID, provider string, n
 		if provider == credgate.Codex && !isSvcPrincipal(principal) {
 			candidate, _ := s.codexSelect(choices, b, now, len(requestBoundary) > 0 && requestBoundary[0])
 			if candidate.PrincipalID != b.Owner || candidate.Account != b.Account {
-				actual, err := s.Store.CompareSessionBind(store.SessionBind{WorkerID: workerID, Provider: provider, Owner: candidate.PrincipalID, Account: candidate.Account, SetBy: "credproxy:quota"}, b.Rev, now)
+				actual, err := s.credStore().CompareSessionBind(store.SessionBind{WorkerID: workerID, Provider: provider, Owner: candidate.PrincipalID, Account: candidate.Account, SetBy: "credproxy:quota"}, b.Rev, now)
 				if err == nil {
 					log.Printf("credproxy selection committed: worker_id=%s expected_rev=%d actual_rev=%d owner=%s account=%s", workerID, b.Rev, actual.Rev, actual.Owner, actual.Account)
 				}
@@ -413,9 +413,9 @@ func (s *Server) sessionBind(workerID, principal, endpointID, provider string, n
 	pick := store.SessionBind{WorkerID: workerID, Provider: provider, Owner: choices[0].PrincipalID,
 		Account: choices[0].Account, SetBy: "auto"}
 	if err == nil { // the bound account went away: re-pick, counted as a rebind
-		return s.Store.SetSessionBind(pick, now)
+		return s.credStore().SetSessionBind(pick, now)
 	}
-	return s.Store.PickSessionBind(pick, now)
+	return s.credStore().PickSessionBind(pick, now)
 }
 
 func credIn(cs []store.Credential, owner, account string) bool {
@@ -447,7 +447,7 @@ func (s *Server) handleSessionBind(w http.ResponseWriter, r *http.Request, ep *s
 		sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument", "worker_id is required")
 		return
 	}
-	live, err := s.Store.SessionCredsForWorker(req.WorkerID, now)
+	live, err := s.credStore().SessionCredsForWorker(req.WorkerID, now)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -469,7 +469,7 @@ func (s *Server) handleSessionBind(w http.ResponseWriter, r *http.Request, ep *s
 		return
 	}
 	if r.Method == http.MethodGet {
-		binds, err := s.Store.SessionBinds(req.WorkerID)
+		binds, err := s.credStore().SessionBinds(req.WorkerID)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -499,7 +499,7 @@ func (s *Server) handleSessionBind(w http.ResponseWriter, r *http.Request, ep *s
 			" that "+principal+" may use on this machine (their own, or the shared pool's, within the subscription allowlists)")
 		return
 	}
-	b, err := s.Store.SetSessionBind(store.SessionBind{WorkerID: req.WorkerID, Provider: req.Provider,
+	b, err := s.credStore().SetSessionBind(store.SessionBind{WorkerID: req.WorkerID, Provider: req.Provider,
 		Owner: pick.PrincipalID, Account: pick.Account, SetBy: actor}, now)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())

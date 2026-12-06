@@ -4,8 +4,8 @@ P1 的设计依据。P1 分四步，每步一个 PR：
 
 | 步 | 内容 | 状态 |
 |---|---|---|
-| ① | 本文 + 不改行为的代码接缝（`hub/credgate`、`Server.cred()`、守卫测试） | 本 PR |
-| ② | 核心自己的存储接口和库表 | 待派 |
+| ① | 本文 + 不改行为的代码接缝（`hub/credgate`、`Server.cred()`、守卫测试） | 已合并（#5858） |
+| ② | 核心自己的存储接口和库表 | 本 PR（§7 ②「做了什么」） |
 | ③ | 远程实现：核心单独起进程，hub 经 HTTP 接它 | 待派 |
 | ④ | 同一套测试对内嵌、远程两种接法都跑 | 待派 |
 
@@ -45,8 +45,9 @@ P2 才真正部署和迁移，不在本文范围内。
 
 | 包 | 归属 | 说明 |
 |---|---|---|
-| `tokenledger/hub/credvault`（credvault.go、refresh.go、upstream.go、kms.go、envelope.go、identity.go、browser_import.go） | 核心 | 保险库、加密、KMS、续期、租约、借用（upstream）。今天 import `hub/store`，② 换成核心自己的存储接口。 |
-| `tokenledger/hub/credgate`（本 PR 新增） | 核心的门 | `Core` 接口、内嵌实现 `Embed`、对外词汇（类型别名、常量、错误）。③ 加 `Remote` 和 HTTP 服务端。 |
+| `tokenledger/hub/credvault`（credvault.go、refresh.go、upstream.go、kms.go、envelope.go、identity.go、browser_import.go） | 核心 | 保险库、加密、KMS、续期、租约、借用（upstream）。② 起 `Vault.Store` / `Envelope.Store` 是核心自己的存储接口，不再 import `hub/store`。 |
+| `tokenledger/hub/credgate`（① 新增） | 核心的门 | `Core` 接口、内嵌实现 `Embed`、对外词汇（类型别名、常量、错误）。② 加 `Store`（别名）、`StoreOf`、`PolicySource` / `BudgetSource`。③ 加 `Remote` 和 HTTP 服务端。 |
+| `tokenledger/hub/credgate/corestore`（② 新增） | 核心的存储契约 | `Store` 接口和它说的行类型（从 `hub/store` 搬来，`hub/store` 里留同名别名）。叶子包，不 import hub 的任何包：保险库要持有它，而 `credgate` 又 import 保险库，接口只能放在这里。 |
 | `tokenledger/shared/credproxy` | 核心的一部分（无状态） | 中心凭据代理。远程接法下直接回调核心，见 §5.4。 |
 | `bin/fleet-cred-proxy.py`（机器本地代理） | 机器侧 | 不搬。它经 hub 拿租约、报用量，见 §5.5。 |
 
@@ -180,12 +181,15 @@ P2 才真正部署和迁移，不在本文范围内。
 | fleet_person_usage | 预算桶 |
 | pool_usage | **用量账本** |
 | subscription_capacity_head、subscription_capacity_revisions | — |
+| credgate_callers、credgate_caller_keys | ② 新增。调用方和它的 key（§5.2）。只有远程核心读；内嵌实例建了留空。 |
+| credgate_policies、credgate_budgets | ② 新增。推送来的来源策略、预算规则（§3.2、§4），按键整份替换，版本只增。只有远程核心读。 |
+| credgate_events | ② 新增。事件出口（§2.11、§5.7）。只有远程核心写。 |
 
-**共用，② 定归属**：
+**共用，归属已定（§8 第 6 条）**：池子账号的读数归核心，collector 采的读数留 hub；区分靠给 `quota_snapshots` / `limit_snapshots` 加 `source` 列。加列要改已有表，② 不做，留到 ③（§7 ②「留到 ③」第 3 条）。
 
 | 表 | 说明 |
 |---|---|
-| quota_snapshots、limit_snapshots、model_claims、accounts | 核心写池子账号的读数；hub 的 collector 和看板也写、也读。建议见 §8。 |
+| quota_snapshots、limit_snapshots、model_claims、accounts | 核心写池子账号的读数；hub 的 collector 和看板也写、也读。见 §8 第 6 条。 |
 | subscription_plans | 价格。核心用它算 Bedrock 花费上限，Review 也用。 |
 | fleet_revocations | 和证书吊销共用，见 §1.3 |
 
@@ -250,7 +254,9 @@ P2 才真正部署和迁移，不在本文范围内。
 - `CCQUOTA_FLEET_UPSTREAM_HUB`：跟随发布版本。
 - `CCQUOTA_FLEET_ACCOUNT_KEY`。
 - `CCQUOTA_FLEET_REVOCATIONS_TOKEN`：跨界，吊销单拆开后两边各一。
-- 预算和策略不是环境变量，而是 `fleet_settings` 的键：`fleet.person_budget.`、`fleet.member_limits.`、`fleet.org_budget.`、`fleet.svc_budget.`、`fleet.svc_tenant_budget.`、`fleet.cred_allow.{node,user}.`、`fleet.cred_policy.mode`、`pool.paused.`、`own.paused.`、`fleet.fallback.bedrock*`、`fleet.svc.<name>.{tenants,yield_pct}`。
+- 预算和策略不是环境变量，而是 `fleet_settings` 的键：
+  - 预算（`credgate.BudgetKeyPrefixes`）：`fleet.person_budget.`、`fleet.member_limits.`、`fleet.org_budget.`、`fleet.svc_budget.`、`fleet.svc_tenant_budget.`。
+  - 来源策略（`credgate.PolicyKeyPrefixes`）：`fleet.cred_allow.{node,user}.`、`fleet.cred_policy.mode`、`fleet.cred_pod_providers[.<cluster>]`、`fleet.trial.cred_allow`、`fleet.trial.sources`、`fleet.spare.cred_allow`、`pool.paused.`、`own.paused.`、`fleet.fallback.bedrock*`、`fleet.svc.<name>.{tenants,yield_pct}`。（① 的清单漏了 pod / 试用 / 备用那四个，② 补上。）
 
 **③ 新增的**（本步不加）：
 
@@ -271,7 +277,7 @@ P2 才真正部署和迁移，不在本文范围内。
 - **核心关闭**（没有钥匙）⇒ 503 `vault_off` / `session_cred_off` / `credproxy_off`，沿用今天各路由的错误码。
 - **KMS 锁住** ⇒ 503 `vault_locked`。
 
-### 已在 Go 接口里的（本 PR，`credgate.Core`，20 条）
+### 已在 Go 接口里的（①，`credgate.Core`，20 条）
 
 内嵌实现每条都原样转给 `credvault.Vault` 的同名方法：
 
@@ -728,19 +734,60 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 
 ### ② 核心自己的存储接口和库表
 
-**改哪些文件**：
+**计划**（原文）：
 
-- 新增 `hub/credgate/store.go`：`type Store interface`，覆盖 §1.4「核心拥有」的表的全部读写。守卫的 `coreStoreFiles` 里列出的方法就是清单，约 70 个。
-- 新增内嵌实现 `credgate.StoreOf(*store.Store)`：原样转发，不搬数据。
-- `credvault.Vault.Store` 的类型从 `*store.Store` 换成这个接口。`*store.Store` 满足它，所以测试里的 `credvault.Vault{Store: st}` 不用改。
-- 新增 `hub/credgate/policy.go` 和 `budget.go`：`PolicySource`、`BudgetSource` 接口。内嵌实现从 `fleet_settings` 读，和今天一样；远程实现读核心自己的表。
-- 核心自己的表（只给远程实例用；内嵌实例建了也不读）：`credgate_callers`、`credgate_caller_keys`、`credgate_policies`、`credgate_budgets`、`credgate_events`。迁移只加表，不改已有表。
+- `hub/credgate/store.go`：`type Store interface`，覆盖 §1.4「核心拥有」的表的全部读写；守卫的 `coreStoreFiles` 是清单。内嵌实现 `credgate.StoreOf(*store.Store)` 原样转发，不搬数据。
+- `credvault.Vault.Store` 换成这个接口，`credvault` 不再 import `hub/store`。
+- `hub/credgate/policy.go`、`budget.go`：`PolicySource`、`BudgetSource`。内嵌实现从 `fleet_settings` 读，远程实现读核心自己的表。
+- 核心自己的表 `credgate_callers`、`credgate_caller_keys`、`credgate_policies`、`credgate_budgets`、`credgate_events`，只加表。
 - 先把 `nodeIdentity`、`joinDetail` 从 fleet_creds.go 挪到 hub 自己的文件。
+
+**做了什么**：
+
+- **接口放在叶子包。** `credgate` import 保险库，保险库又要持有接口，所以接口定义在 `hub/credgate/corestore`（只用标准库），`credgate/store.go` 里 `type Store = corestore.Store` 是别名，同一个接口。
+- **行类型跟着搬。** 接口方法的参数和返回值（`Credential`、`CredAudit`、`SessionCred`、`PoolUsage` 等 16 个类型，连同它们的方法、相关常量和错误值）从 `hub/store` 搬进 `corestore`；`hub/store` 里留同名别名（`type Credential = corestore.Credential`、`const CredIssue = corestore.CredIssue`、`var ErrNoCredential = corestore.ErrNoCredential`），所以 `hub/store` 的所有调用方一行不改，`errors.Is` 和比较结果不变。
+- **`Store` 59 个方法**：守卫清单里的 56 个（原 61 个减去 5 个读 hub 表的，见下「和文档不符」），加上 hub_orgs.go 里纯读写核心表的 3 个（`SetCredentialPool`、`PoolCredentials`、`OrgUsageSince`）；再嵌入 `CallerStore`（核心自己的表，18 个）。签名和 `*store.Store` 逐个一致，`TestCredCoreStoreCovers` 用反射核对。
+- **`StoreOf` 就是 `*store.Store` 本身。** 不包一层：每次调用跑的还是原来那个方法、同一个库；`nil` 照旧是 nil 接收者。
+- **保险库**：`Vault.Store`、`Envelope.Store` 的类型换成 `corestore.Store`；`go list -deps ./credvault` 里不再有 `hub/store`（测试文件仍用 `store.Open` 开库，那是测试依赖）。
+- **hub/api 的 (a) 组**（核心逻辑，③ 整体搬进核心）：111 处 `s.Store.<核心方法>` 改成 `s.credStore().<方法>`（`cred_core.go`，`credgate.StoreOf(s.Store)`）。守卫多了一列 `CStore` 记它，(a) 组的 `Store` 列清零；(b) 组（hub 读核心的表）不许用 `credStore()`，③/④ 要改成 `Core` 调用或声明。
+- **`PolicySource` / `BudgetSource`**：按不透明的键读一份文档（`Policy(key)` / `Policies(prefix)`，预算同形）。
+  - 内嵌：`SettingsPolicies(st)` / `SettingsBudgets(st)` 经 `FleetSettings()`（同一个设置缓存）读，只留 §1.5 列的那些键，键名就是设置键。
+  - 远程：`TablePolicies(st)` / `TableBudgets(st)` 读 `credgate_policies` / `credgate_budgets`，键是 hub 推来的（`p:<pid>`、`m:<machine>`、`org:<id>`…）。
+  - 两种键空间不同，翻译是 hub 推送时做（§3.2、§4）。
+- **新表**：sqlite 和 Postgres 同一份 DDL（`store/credgate_tables.go`，经方言转换），在 `EnsureNodes` 里建。时间列用定宽 UTC，SQL 里比较等于按时间比较。
+  - 推送文档：版本只增；同版本同内容算重试（不报错、不写）；其余旧版本报 `ErrStaleDoc`。
+  - 调用方 key：只存整串 sha256 和前缀；同一调用方最多两把有效 key（`ErrCallerKeyLimit`）。
+  - 事件：自增 id，按 id 拉，按时间清理。
+- **前置小搬家**：`nodeIdentity` → node_identity.go，`joinDetail` → detail.go。
+- **测试**：`store/credgate_store_test.go` 是表驱动的，经 `credgate.StoreOf` 覆盖 `Store` 的每一组方法和三张新表的边界；`TestCredgateSettingsSources` 核对内嵌的策略和预算来源只给自己的键。store 包的测试在 tokenledger-pg 那一路（`CCQUOTA_DB_URL`）也跑，所以 sqlite 和 Postgres 都过。
+
+**和文档不符的地方**（已在本文改正）：
+
+1. `usage_silent.go` 不是核心存储文件：它唯一的方法 `LastUsageAt` 读的是 `usage_hourly`（会话记录账本，§1.4「不是核心」），不是 `pool_usage`。已从 `coreStoreFiles` 删掉，fleet_usage_silent.go 随之离开豁免名单。
+2. 核心存储文件里还有 4 个方法读 hub 的表，列进 `notCoreStoreMethods`，不进 `Store`：`PrincipalForLogin`、`PrincipalForNodeLogin`（`fleet_accounts`，fleet_creds.go），`SvcRunByKey`、`SvcRunsEnded`（`svc_runs`，svc_usage.go）。所以 node_identity.go、fleet_join.go 离开名单，fleet_member_limits.go 3→2，svc_usage.go 4→2。
+3. 核心的表在核心存储文件**之外**也被读写，守卫按文件计，看不到：
+   - hub_orgs.go 的 `SetCredentialPool`、`PoolCredentials`、`OrgUsageSince`（已进 `Store`；hub 侧调用在 admin_orgs.go、fleet_org_budget.go，属 (b) 组，③/④ 改）
+   - 以及下面「留到 ③」第 2 条那些跨边界的事务
+4. §1.5 的策略键漏了 `fleet.cred_pod_providers[.<cluster>]`、`fleet.trial.cred_allow`、`fleet.trial.sources`、`fleet.spare.cred_allow`。
+5. 计划写「约 70 个方法」：表的读写实际 59 个，核心自己的表另 18 个。
+6. 计划把接口写在 `hub/credgate/store.go`：会成环（见上），定义挪到 `corestore`，`credgate.Store` 是它的别名。
+
+**留到 ③ 的**（这一步做不完，原因）：
+
+1. **hub/api 还没改成经 `PolicySource` / `BudgetSource` 读。** 内嵌实现读到的和今天完全一样，但 `credPolicyFor`、`personBudgetStates` 等同时还读别的设置键（试用、pod、组织池子），而远程的键空间要等 hub 的推送翻译（§3.2、§4）才有意义。只换读法不换来源，没有收益，反而多一处可能改变行为的地方。
+2. **跨边界的单个事务**，拆开要先定一致性怎么保，属于 ③ 的拆分：
+   - `ActivateCredPolicy`（fleet_cred_policy.go）：在一个事务里写 `fleet_settings` 和 `fleet_cred_audit`
+   - `RetireEndpointAs`（retire.go）：退役端点时在同一事务里吊销它的通行证（`fleet_session_creds`）
+   - `AddTmGrants` / `TmPendingTokens` / `DrainTmUsage`（tm_pay.go）：套餐表和 `pool_usage` 在一起读写
+   - `AddPoolUsage` 写账本时读 `hub_users` / `hub_orgs`（`stampPoolUsage`）和 `fleet_leases`（`LeaseForWorker`）盖戳——§3.2 用声明里的 `task` 和组织主体替代
+   - fleet_rekey.go：改主体 id 时横跨所有表
+3. **读数表加 `source` 列**（§8 第 6 条已定）：要改已有表，而这一步只加表。③ 核心开始按凭据身份写读数时一起加（默认值 = 今天的行，不动现有行）。
+4. **`credStore()` 读的仍是 hub 自己的库**：(a) 组在 ③ 整体搬进核心，远程时由核心进程用自己的库；在那之前不存在「hub 读核心库」的第二条路。
 
 **验收**：
 
-- 现有 Go 测试全绿。
-- 守卫名单 (a) 组里经保险库路径的计数下降，`credvault` 不再 import `hub/store`。
+- 现有 Go 测试全绿；不加环境变量，不改路由，已有表不动。
+- 守卫名单 (a) 组的 `Store` 列清零（经核心存储接口的改记在 `CStore`），`credvault` 不再 import `hub/store`。
 - 新的存储接口有一份表驱动测试，同时跑在 sqlite 和 Postgres 上。
 
 **回滚**：
@@ -812,9 +859,9 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 
 ---
 
-## 8. 没定的问题（需要发起方拍板）
+## 8. 已定的问题（发起方 2026-12-06 拍板，全部按「建议」定）
 
-| # | 问题 | 建议 |
+| # | 问题 | 已定 |
 |---|---|---|
 | 1 | 正式名字 | 「凭据网关」/ `credgate` / 子命令 `ccquota credgate`。 |
 | 2 | 远程接法下通行证由谁签 | **核心签**，只签 fcp-h2（Ed25519）。fcp-h1（HMAC）只在内嵌时保留，P2 退役。理由：校验方（代理、转发机）只需要核心的公钥，hub 不再握签名钥匙。 |
@@ -831,7 +878,7 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 
 ---
 
-## 9. ① 的接缝（本 PR）
+## 9. ① 的接缝（#5858）
 
 - `hub/credgate/credgate.go`：`Core` 接口（20 个方法）；`Embed(*credvault.Vault)`，每个方法原样转发给同名方法。vault 为 nil 时 `On()` 为 false，其余方法照旧以 nil 接收者调用，所以 nil 时的行为和改之前一模一样。
 - 包里还重新导出了 hub 用到的保险库词汇：10 个类型别名、12 个常量、5 个错误变量、3 个函数。都是别名或同一个值，`errors.Is` / `errors.As` 和比较结果完全不变。
@@ -849,7 +896,8 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
     - 读 `Server.Vault` 字段（cred_core.go 除外）
     - import `hub/credvault`
     - 以 `<x>.Store.<方法>` 的形式调用定义在核心存储文件里的 `*store.Store` 方法
+    - （② 加）调用 `s.credStore()`：核心逻辑经核心自己的存储接口，但人还在 hub/api，③ 搬走
   - 计数必须和豁免名单逐个相等：多了说明有新的绕过，少了要求划掉。名单只减不增。
   - `CRED_CORE_GUARD_PRINT=1 go test ./api -run TestCredCoreSeam` 打印当前计数。
-  - 已知局限：只认语法形式。把 `*store.Store` 放进局部变量再调（`st.X`）看不到；方法归属按「定义在哪个存储文件」算。`pool_usage.go` 里的 `LeaseForWorker` 读的是 hub 的工作租约表，单独排除。
+  - 已知局限：只认语法形式。把 `*store.Store` 放进局部变量再调（`st.X`）看不到；方法归属按「定义在哪个存储文件」算。核心存储文件里读 hub 表的方法单独排除（`notCoreStoreMethods`：① 是 `LeaseForWorker`，② 加了 4 个，见 §7 ②）。
 - 不加环境变量、不加进程、不改路由、不改库表。

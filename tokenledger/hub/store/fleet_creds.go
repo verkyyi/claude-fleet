@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // The hub's credential vault (claude-fleet#1415): every person's long-lived
@@ -64,140 +66,50 @@ CREATE TABLE IF NOT EXISTS fleet_cred_revocations (
   PRIMARY KEY (hostname, principal_id)
 );`
 
+// The core's rows, constants and errors are defined in hub/credgate/corestore
+// (docs/dev/CRED-GATEWAY.md P1 ②) so the vault needs no hub/store import; the
+// names in this package are aliases — the same types, the same values.
+
 // Audit actions.
 const (
-	CredIssue    = "issue"    // a node received a lease
-	CredDeny     = "deny"     // a node asked and was refused
-	CredRefresh  = "refresh"  // the hub refreshed an account (ok or failed: see detail)
-	CredPut      = "put"      // the operator stored or replaced a credential
-	CredDelete   = "delete"   // the operator removed a credential
-	CredRevoke   = "revoke"   // a node / person was revoked
-	CredUnrevoke = "unrevoke" // a revocation was lifted
-	// CredUpstreamRejected: a node reported that the upstream refused the
-	// access token it was leased (claude-fleet#2007); the hub dropped its
-	// cached copy. Detail names the code (token_revoked, …) and who said so.
-	CredUpstreamRejected = "upstream_rejected"
-	// CredReauth: the provider refused the stored refresh token itself
-	// (invalid_grant and kin) — nothing more is leased from this account
-	// until the operator logs in again and stores the new one.
-	CredReauth = "reauth_required"
-	// CredBind: the operator recorded which usage account an existing
-	// credential belongs to (claude-fleet#2169) — no secret changed hands.
-	// Detail names the account_uuid, never anything sealed.
-	CredBind = "bind"
-	// CredPlan: an admin recorded which subscription plan (and tier) an
-	// existing credential is on (claude-fleet EEJD). Detail names the plan.
-	CredPlan = "plan"
-	// CredSource: an admin recorded a pool subscription's source class
-	// (WACK C1). Detail names the class.
-	CredSource = "source"
-	// CredPolicy: an admin set or cleared a subscription allowlist
-	// (claude-fleet#3043) — a machine's or a person's. Detail names the
-	// scope and the subscription IDs, never a secret.
-	CredPolicy = "policy"
-	// CredPool: a subscription moved into another pool (task PNWW). Detail
-	// names the pools, never a secret.
-	CredPool = "pool"
+	CredIssue            = corestore.CredIssue
+	CredDeny             = corestore.CredDeny
+	CredRefresh          = corestore.CredRefresh
+	CredPut              = corestore.CredPut
+	CredDelete           = corestore.CredDelete
+	CredRevoke           = corestore.CredRevoke
+	CredUnrevoke         = corestore.CredUnrevoke
+	CredUpstreamRejected = corestore.CredUpstreamRejected
+	CredReauth           = corestore.CredReauth
+	CredBind             = corestore.CredBind
+	CredPlan             = corestore.CredPlan
+	CredSource           = corestore.CredSource
+	CredPolicy           = corestore.CredPolicy
+	CredPool             = corestore.CredPool
 )
 
-// PoolPrincipal is the principal_id of a SHARED-POOL credential
-// (claude-fleet#1463): an account that belongs to the machine's pool rather
-// than to one person (docs/SHARED-MACHINE.md 2b). A node's lease is answered
-// with its own person's rows AND every pool row — still only for a login that
-// IS some active principal, and still subject to that person's / machine's
-// revocation. It is a sentinel, never a row in fleet_principals
-// (insertPrincipal refuses it).
-const PoolPrincipal = "pool"
+const PoolPrincipal = corestore.PoolPrincipal
 
-// Credential is one stored (principal, provider, account) row. The sealed
-// blobs are opaque here. Kind and SecretExpiresAt are metadata about the
-// long-lived half (credvault.Kind*): "" on a row from before the column means
-// the provider's original kind (refresh_token; token for github).
-type Credential struct {
-	PrincipalID     string     `json:"principal_id"`
-	Provider        string     `json:"provider"`
-	Account         string     `json:"account"`
-	Kind            string     `json:"kind,omitempty"`
-	SecretExpiresAt *time.Time `json:"secret_expires_at,omitempty"`
-	SecretSealed    []byte     `json:"-"`
-	AccessSealed    []byte     `json:"-"`
-	AccessExpiresAt *time.Time `json:"access_expires_at,omitempty"`
-	Version         int64      `json:"version"`
-	RefreshedAt     *time.Time `json:"refreshed_at,omitempty"`
-	RefreshError    string     `json:"refresh_error,omitempty"`
-	// ReauthRequiredAt: since when the provider has refused this account's
-	// refresh token (claude-fleet#2007). Set, nothing is refreshed or
-	// leased from the row until a put replaces the secret; ReauthRequired
-	// is the same fact as the status word the pages and the agent read.
-	ReauthRequiredAt *time.Time `json:"reauth_required_at,omitempty"`
-	ReauthRequired   bool       `json:"reauth_required,omitempty"`
-	// SourceClass is what an admin recorded a POOL row as (WACK C1):
-	// SourceSubscription or SourceAPI; "" = not recorded (read as a
-	// subscription). A person's own row is always SourceBYO — see
-	// Credential.Source.
-	SourceClass string `json:"source_class,omitempty"`
-	// PoolID is the subscription pool the row sits in (task PNWW, hub_pools);
-	// "" = its default: platform-default for a shared row, the owner's
-	// personal pool for a person's own — see EffectivePoolID.
-	PoolID    string    `json:"pool_id,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
+type (
+	Credential     = corestore.Credential
+	CredAudit      = corestore.CredAudit
+	CredRevocation = corestore.CredRevocation
+)
 
-// Source classes (WACK C1): where a subscription's quota comes from — the
-// shared pool's personal subscriptions, the pool's commercial API keys, or a
-// person's own (自带).
+// Source classes (WACK C1).
 const (
-	SourceSubscription = "subscription"
-	SourceAPI          = "api"
-	SourceBYO          = "byo"
+	SourceSubscription = corestore.SourceSubscription
+	SourceAPI          = corestore.SourceAPI
+	SourceBYO          = corestore.SourceBYO
 )
 
 // ValidPoolSource says whether v may be recorded on a pool row.
-func ValidPoolSource(v string) bool { return v == SourceSubscription || v == SourceAPI }
+func ValidPoolSource(v string) bool { return corestore.ValidPoolSource(v) }
 
-// Source is c's class: a person's own row is byo; a pool row is what was
-// recorded, else a subscription.
-func (c Credential) Source() string {
-	if c.PrincipalID != PoolPrincipal {
-		return SourceBYO
-	}
-	if ValidPoolSource(c.SourceClass) {
-		return c.SourceClass
-	}
-	return SourceSubscription
-}
-
-// CredAudit is one audit row.
-type CredAudit struct {
-	ID          int64      `json:"id"`
-	At          time.Time  `json:"at"`
-	Action      string     `json:"action"`
-	PrincipalID string     `json:"principal_id,omitempty"`
-	Provider    string     `json:"provider,omitempty"`
-	Account     string     `json:"account,omitempty"`
-	Hostname    string     `json:"hostname,omitempty"`
-	OSUser      string     `json:"os_user,omitempty"`
-	EndpointID  string     `json:"endpoint_id,omitempty"`
-	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
-	Detail      string     `json:"detail,omitempty"`
-}
-
-// CredRevocation stops leases: a hostname alone revokes the node, a principal
-// alone revokes the person everywhere, both revoke the person on that node.
-type CredRevocation struct {
-	Hostname    string    `json:"hostname,omitempty"`
-	PrincipalID string    `json:"principal_id,omitempty"`
-	RevokedAt   time.Time `json:"revoked_at"`
-	Reason      string    `json:"reason,omitempty"`
-}
-
-// ErrCredConflict is returned when a credential changed under a writer that
-// read an older version.
-var ErrCredConflict = errors.New("credential changed concurrently")
-
-// ErrNoCredential is returned for an unknown (principal, provider, account).
-var ErrNoCredential = errors.New("no such credential")
+var (
+	ErrCredConflict = corestore.ErrCredConflict
+	ErrNoCredential = corestore.ErrNoCredential
+)
 
 func (s *Store) ensureFleetCreds() error {
 	if _, err := s.write.Exec(s.d.ddl(fleetCredsSchema)); err != nil {
@@ -265,10 +177,7 @@ func (s *Store) Credential(principalID, provider, account string) (*Credential, 
 	return &c, nil
 }
 
-// KindBedrock is a Bedrock key pair's kind (task PNWW, credvault.KindBedrock).
-// Such a row is never a subscription: Credentials leaves it out, so no lease,
-// binding, quota read or pool page sees it; BedrockCredentials lists them.
-const KindBedrock = "bedrock"
+const KindBedrock = corestore.KindBedrock
 
 // Credentials lists rows; principalID "" means everyone's. Bedrock keys are
 // not among them (BedrockCredentials).

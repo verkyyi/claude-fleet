@@ -155,7 +155,7 @@ func codexQuota(q *model.QuotaSnapshot, read *store.CredentialQuotaRead, now tim
 }
 
 func (s *Server) codexQuotaFor(c store.Credential, now time.Time) codexQuotaInput {
-	cat, err := s.Store.PlanCapacities()
+	cat, err := s.credStore().PlanCapacities()
 	if err != nil {
 		cat.Catalog.Mode = "off"
 	}
@@ -170,7 +170,7 @@ func (s *Server) codexQuotaForCatalog(c store.Credential, now time.Time, cat sto
 	if s.cred().On() {
 		id := s.cred().CredentialID(c)
 		q, err := s.Store.LatestQuota(id)
-		read, rerr := s.Store.CredentialQuotaRead(id)
+		read, rerr := s.credStore().CredentialQuotaRead(id)
 		meta, profile := s.codexCapacityProfile(c, q, cat, now)
 		if err == nil && rerr == nil {
 			out = codexQuota(q, read, now, profile)
@@ -285,7 +285,7 @@ func codexOrder(choices []store.Credential, inputs []codexQuotaInput) []int {
 
 func (s *Server) codexSelectionInputs(choices []store.Credential, b store.SessionBind, now time.Time, cat store.PlanCapacityCatalog) []codexQuotaInput {
 	inputs := make([]codexQuotaInput, len(choices))
-	loads, loadErr := s.Store.CodexLiveBindLoads(b.WorkerID, now)
+	loads, loadErr := s.credStore().CodexLiveBindLoads(b.WorkerID, now)
 	for i, c := range choices {
 		inputs[i] = s.codexQuotaForCatalog(c, now, cat)
 		if cat.Mode != "off" {
@@ -365,7 +365,7 @@ func codexChoose(choices []store.Credential, inputs []codexQuotaInput, b store.S
 }
 
 func (s *Server) codexSelect(choices []store.Credential, b store.SessionBind, now time.Time, boundary bool) (store.Credential, string) {
-	cat, err := s.Store.PlanCapacities()
+	cat, err := s.credStore().PlanCapacities()
 	catalogStatus := "ok"
 	if err != nil {
 		catalogStatus = "read_error"

@@ -41,7 +41,7 @@ func (s *Server) credentialLimits(c store.Credential) (*LimitsView, error) {
 	if v.Available {
 		v.ReadStatus = "ok"
 	}
-	r, err := s.Store.CredentialQuotaRead(id)
+	r, err := s.credStore().CredentialQuotaRead(id)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +114,7 @@ func (s *Server) dedupCredentials(rows []store.Credential) []store.Credential {
 // A lease can race an operator replacing a label. Do not attach the new
 // identity to the old token; ask the proxy to resolve again instead.
 func (s *Server) leaseIdentified(ctx context.Context, owner, provider, account string) (credgate.Access, string, error) {
-	before, err := s.Store.Credential(owner, provider, account)
+	before, err := s.credStore().Credential(owner, provider, account)
 	if err != nil {
 		return credgate.Access{}, "", err
 	}
@@ -126,7 +126,7 @@ func (s *Server) leaseIdentified(ctx context.Context, owner, provider, account s
 	if err != nil {
 		return acc, "", err
 	}
-	after, err := s.Store.Credential(owner, provider, account)
+	after, err := s.credStore().Credential(owner, provider, account)
 	if err != nil {
 		return credgate.Access{}, "", err
 	}

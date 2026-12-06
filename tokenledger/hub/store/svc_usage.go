@@ -3,6 +3,8 @@ package store
 import (
 	"fmt"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // Service usage by tenant (claude-fleet#4006, the SPACE EPIC C4): a service
@@ -11,19 +13,7 @@ import (
 // (fleet.svc_budget.<name>) is held against all of its rows, a tenant's
 // (fleet.svc_tenant_budget.<name>) against that tenant's alone.
 
-// SvcUsageRow is one ten-minute bucket of one tenant's metered usage.
-type SvcUsageRow struct {
-	Tenant     string
-	Bucket     int64
-	In         int64
-	CacheWrite int64
-	CacheRead  int64
-	Out        int64
-	Requests   int64
-}
-
-// Tokens is what a budget counts: input + cache writes + output.
-func (r SvcUsageRow) Tokens() int64 { return r.In + r.CacheWrite + r.Out }
+type SvcUsageRow = corestore.SvcUsageRow
 
 // SvcUsageSince lists principal's buckets at or after since (and before until,
 // unless zero), by tenant, oldest first; tenant "" is every tenant.

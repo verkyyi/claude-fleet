@@ -168,6 +168,10 @@ func (s *Store) EnsureNodes() error {
 	if err := s.ensureFleetSessionBinds(); err != nil {
 		return err
 	}
+	// The credential gateway core's own tables (CRED-GATEWAY.md P1 ②).
+	if err := s.ensureCredgate(); err != nil {
+		return err
+	}
 	// Each person's current home session (claude-fleet#2564).
 	if err := s.ensureFleetHomeCurrent(); err != nil {
 		return err

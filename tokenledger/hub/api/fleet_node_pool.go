@@ -63,7 +63,7 @@ func (s *Server) handleNodePool(w http.ResponseWriter, r *http.Request) {
 	if s.vaultOff(w) || s.vaultLocked(w) {
 		return
 	}
-	rows, err := s.Store.Credentials(store.PoolPrincipal)
+	rows, err := s.credStore().Credentials(store.PoolPrincipal)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return

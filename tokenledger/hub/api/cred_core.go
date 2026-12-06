@@ -10,3 +10,11 @@ import "github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 // the vault or touches the core's tables directly is the exemption list in
 // cred_core_guard_test.go.
 func (s *Server) cred() credgate.Core { return credgate.Embed(s.Vault) }
+
+// credStore is the core's own storage interface (P1 ②) for the core's logic
+// that still lives in hub/api — the (a) group of the exemption list, which
+// moves into the core in ③. Embedded, it is Server.Store itself
+// (credgate.StoreOf), so every call runs the method it ran before. Only the
+// files in credStoreUsers may call it: hub code that merely READS the core's
+// tables (the (b) group) becomes a Core call in ③, never a store call.
+func (s *Server) credStore() credgate.Store { return credgate.StoreOf(s.Store) }

@@ -48,7 +48,7 @@ func (s *Server) sessionCredTarget(w http.ResponseWriter, r *http.Request, ep *s
 		answer("refuse", "the hub could not read this login's person: "+err.Error(), "", 0)
 		return
 	}
-	if rev, err := s.Store.RevokedFor(host, principal); err != nil {
+	if rev, err := s.credStore().RevokedFor(host, principal); err != nil {
 		answer("refuse", "the hub could not read revocations: "+err.Error(), principal, 0)
 		return
 	} else if rev != nil {

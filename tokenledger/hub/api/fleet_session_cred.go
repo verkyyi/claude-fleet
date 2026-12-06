@@ -384,7 +384,7 @@ func (s *Server) verifySessionCred(tok, wantPrincipal, wantProvider string, fres
 	}
 	e, ok := s.sessCred.get(c.ID, now)
 	if !ok || fresh {
-		row, err := s.Store.SessionCredByID(c.ID)
+		row, err := s.credStore().SessionCredByID(c.ID)
 		if errors.Is(err, store.ErrNoSessionCred) {
 			v.Reason = "unknown pass"
 			return v, c
@@ -394,7 +394,7 @@ func (s *Server) verifySessionCred(tok, wantPrincipal, wantProvider string, fres
 			return v, c
 		}
 		e = sessionCredEntry{row: row, at: now}
-		rev, err := s.Store.RevokedFor(row.Machine, row.PrincipalID)
+		rev, err := s.credStore().RevokedFor(row.Machine, row.PrincipalID)
 		if err != nil {
 			v.Reason = "hub error: " + err.Error()
 			return v, c
@@ -569,7 +569,7 @@ func (s *Server) inspectSessionCred(w http.ResponseWriter, r *http.Request, ep *
 		refuse()
 		return
 	}
-	row, err := s.Store.SessionCredByID(effective.ID)
+	row, err := s.credStore().SessionCredByID(effective.ID)
 	if err != nil || row.EndpointID != ep.ID || row.RevokedAt != nil || !row.ExpiresAt.After(now) ||
 		row.PrincipalID != effective.Principal || row.WorkerID != effective.WorkerID || row.Machine != effective.Machine ||
 		strings.Join(row.Providers, "\x00") != strings.Join(effective.Providers, "\x00") {
@@ -580,7 +580,7 @@ func (s *Server) inspectSessionCred(w http.ResponseWriter, r *http.Request, ep *
 		refuse()
 		return
 	}
-	bind, err := s.Store.SessionBindFor(req.WorkerID, req.Provider)
+	bind, err := s.credStore().SessionBindFor(req.WorkerID, req.Provider)
 	if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
 		refuse()
 		return
@@ -714,7 +714,7 @@ func (s *Server) issueSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if rev, err := s.Store.RevokedFor(host, principal); err != nil {
+	if rev, err := s.credStore().RevokedFor(host, principal); err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	} else if rev != nil {
@@ -745,7 +745,7 @@ func (s *Server) issueSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 	row := store.SessionCred{ID: claims.ID, PrincipalID: principal, WorkerID: c.WorkerID, WorkerKey: c.label(),
 		FleetID: fl.FleetID, Machine: host, OSUser: user, EndpointID: ep.ID, Providers: providers,
 		IssuedAt: iat, ExpiresAt: time.Unix(claims.Exp, 0)}
-	if err := s.Store.AddSessionCred(row); err != nil {
+	if err := s.credStore().AddSessionCred(row); err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -778,7 +778,7 @@ func (s *Server) renewSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 		sessionCredRefuse(w, http.StatusForbidden, "invalid", v.Reason)
 		return
 	}
-	row, err := s.Store.SessionCredByID(c.ID)
+	row, err := s.credStore().SessionCredByID(c.ID)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -807,7 +807,7 @@ func (s *Server) renewSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 	iat := now.Truncate(time.Second)
 	nc := *c
 	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
-	ok, err := s.Store.RenewSessionCred(c.ID, time.Unix(nc.Exp, 0), now, now.Add(-SessionCredRenewGrace))
+	ok, err := s.credStore().RenewSessionCred(c.ID, time.Unix(nc.Exp, 0), now, now.Add(-SessionCredRenewGrace))
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -844,7 +844,7 @@ func (s *Server) handleSessionCredVerify(w http.ResponseWriter, r *http.Request)
 // sessionCredCacheTTL on any other.
 func (s *Server) revokeSessionCred(w http.ResponseWriter, r *http.Request, id string, ep *store.Endpoint) {
 	now := time.Now()
-	row, err := s.Store.SessionCredByID(id)
+	row, err := s.credStore().SessionCredByID(id)
 	if errors.Is(err, store.ErrNoSessionCred) || (err == nil && ep != nil && row.EndpointID != ep.ID) {
 		sessionCredRefuse(w, http.StatusNotFound, "not_found", "no such pass"+optional(" on this node", ep != nil))
 		return
@@ -859,7 +859,7 @@ func (s *Server) revokeSessionCred(w http.ResponseWriter, r *http.Request, id st
 		actor = "node:" + user + "@" + host
 	}
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-	ok, err := s.Store.RevokeSessionCred(id, actor, reason, now)
+	ok, err := s.credStore().RevokeSessionCred(id, actor, reason, now)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -887,7 +887,7 @@ func (s *Server) listSessionCreds(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusBadRequest, "signed_before must be RFC3339")
 			return
 		}
-		n, err := s.Store.SessionCredsSignedBefore(t, time.Now().Add(-SessionCredRenewGrace))
+		n, err := s.credStore().SessionCredsSignedBefore(t, time.Now().Add(-SessionCredRenewGrace))
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -896,7 +896,7 @@ func (s *Server) listSessionCreds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	all := r.URL.Query().Get("all") == "1"
-	rows, err := s.Store.SessionCreds(!all, time.Now(), 500)
+	rows, err := s.credStore().SessionCreds(!all, time.Now(), 500)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return

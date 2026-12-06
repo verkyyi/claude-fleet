@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // A hub that borrows another hub's Codex pool accounts (claude-fleet#5846).
@@ -213,7 +213,7 @@ func (u *Upstream) Lease(ctx context.Context, provider, account string) (Access,
 
 // upstreamDue says whether a borrowed row must ask the upstream again before
 // its cached access is served: past UpstreamRecheck, or a refusal waits.
-func (v *Vault) upstreamDue(sl *Sealer, c *store.Credential) bool {
+func (v *Vault) upstreamDue(sl *Sealer, c *corestore.Credential) bool {
 	if v.Upstream == nil || c.Provider != Codex {
 		return false
 	}
@@ -229,7 +229,7 @@ func (v *Vault) upstreamDue(sl *Sealer, c *store.Credential) bool {
 
 // UpstreamPaused says whether c is a borrowed account the upstream paused —
 // a node starts no new session on it (claude-fleet#1990's rule, upstream's word).
-func (v *Vault) UpstreamPaused(c store.Credential) bool {
+func (v *Vault) UpstreamPaused(c corestore.Credential) bool {
 	if v == nil || v.Upstream == nil || c.Provider != Codex {
 		return false
 	}

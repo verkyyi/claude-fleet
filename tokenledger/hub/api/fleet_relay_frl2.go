@@ -198,7 +198,7 @@ func (s *Server) relayJudge2(tok string, now time.Time) relayVerdict {
 	if !s.machineTrusted(c.Machine, settings) {
 		return relayVerdict{why: c.Machine + " is not a trusted machine"}
 	}
-	if rev, err := s.Store.RevokedFor(c.Machine, c.Principal); err != nil {
+	if rev, err := s.credStore().RevokedFor(c.Machine, c.Principal); err != nil {
 		return relayVerdict{why: "the hub could not read its revocations"}
 	} else if rev != nil {
 		return relayVerdict{why: c.Machine + " was revoked"}

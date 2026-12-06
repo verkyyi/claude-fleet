@@ -13,7 +13,7 @@ var errNoProviderAccount = errors.New("provider has no subscription accounts")
 
 func (s *Server) providerInventoryEmpty(principal, provider string) bool {
 	for _, who := range []string{principal, store.PoolPrincipal} {
-		rows, err := s.Store.Credentials(who)
+		rows, err := s.credStore().Credentials(who)
 		if err != nil {
 			return false
 		}

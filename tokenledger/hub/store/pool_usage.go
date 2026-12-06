@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // Pool usage — every request that rode the subscription pool, one row each,
@@ -46,47 +48,7 @@ CREATE TABLE IF NOT EXISTS pool_usage (
 CREATE INDEX IF NOT EXISTS pool_usage_principal_at ON pool_usage(principal, at_unix);
 CREATE INDEX IF NOT EXISTS pool_usage_at ON pool_usage(at_unix);`
 
-// PoolUsage is one request (or, from a login's local proxy, one report of
-// several — Requests says how many) on the subscription pool.
-type PoolUsage struct {
-	Principal  string    `json:"principal"`
-	WorkerID   string    `json:"worker_id,omitempty"`
-	Account    string    `json:"account,omitempty"`
-	Provider   string    `json:"provider"`
-	Model      string    `json:"model,omitempty"`
-	In         int64     `json:"in"`
-	CacheWrite int64     `json:"cache_write"`
-	CacheRead  int64     `json:"cache_read"`
-	Out        int64     `json:"out"`
-	Requests   int64     `json:"requests"`
-	At         time.Time `json:"at"`
-	Repo       string    `json:"repo,omitempty"`
-	Issue      int       `json:"issue,omitempty"`
-	// Tenant is a service run's tenant (claude-fleet#4006): the
-	// space:ws:<id> its pass was minted for; '' on every person's row.
-	Tenant string `json:"tenant,omitempty"`
-	// OrgID and PoolID are stamped when the row is written (task PNWW): the
-	// person's organization and the pool of the subscription the request
-	// rode, as they were then — a later move never re-files an old row.
-	// '' on every row written before the columns, and on a service run's.
-	OrgID  string `json:"org_id,omitempty"`
-	PoolID string `json:"pool_id,omitempty"`
-	// Source is where the request was served (task PNWW): SourceSubscription
-	// (the pool — every row before the column) or UsageSourceBedrock (the
-	// Bedrock fallback). "" written = subscription.
-	Source string `json:"source,omitempty"`
-
-	// Read off the scan only (EventUsageSince, claude-fleet#3406): the
-	// endpoint and login that reported it, the machine it ran on, and the
-	// fleet key its branch names. Never written to pool_usage.
-	EndpointID string `json:"-"`
-	Login      string `json:"-"`
-	Node       string `json:"-"`
-	Session    string `json:"-"`
-}
-
-// Tokens is what a budget counts: input + cache writes + output.
-func (u PoolUsage) Tokens() int64 { return u.In + u.CacheWrite + u.Out }
+type PoolUsage = corestore.PoolUsage
 
 // ErrPoolUsageNoPrincipal refuses a row with no person: the pool has no
 // ownerless usage, so one is a bug upstream, never a row.
@@ -151,12 +113,7 @@ func (s *Store) SourceModelUsageSince(source string, since time.Time) ([]PersonM
 	return out, rows.Err()
 }
 
-// SourceUsage is one source's share of the rows since some time.
-type SourceUsage struct {
-	Source   string `json:"source"`
-	Tokens   int64  `json:"tokens"`
-	Requests int64  `json:"requests"`
-}
+type SourceUsage = corestore.SourceUsage
 
 // PoolUsageBySource sums every row since since by its source (task PNWW).
 func (s *Store) PoolUsageBySource(since time.Time) ([]SourceUsage, error) {

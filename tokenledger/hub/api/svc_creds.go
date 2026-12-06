@@ -57,7 +57,7 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	pool, err := s.Store.Credentials(store.PoolPrincipal)
+	pool, err := s.credStore().Credentials(store.PoolPrincipal)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -108,7 +108,7 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 			nc.Access, nc.ExpiresAt = &a, acc.ExpiresAt
 			audit.Action, audit.ExpiresAt = store.CredIssue, acc.ExpiresAt
 		}
-		if err := s.Store.AddCredAudit(audit); err != nil {
+		if err := s.credStore().AddCredAudit(audit); err != nil {
 			log.Printf("svc credentials: audit %s for %s: %v", audit.Action, p.ID, err)
 		}
 		resp.Credentials = append(resp.Credentials, nc)

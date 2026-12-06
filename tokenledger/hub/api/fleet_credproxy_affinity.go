@@ -49,7 +49,7 @@ func (s *Server) codexAffinityBind(worker, principal, endpoint string, route cre
 	if !credproxy.ValidCodexReferences(route.References) {
 		return fail("unknown_reference")
 	}
-	affinity, err := s.Store.CodexAffinityFor(worker, route.References, now)
+	affinity, err := s.credStore().CodexAffinityFor(worker, route.References, now)
 	if err != nil {
 		return fail(err.Error())
 	}

@@ -567,3 +567,22 @@ func (s *Server) routeStore(endpointID string, id nodeIdent, gen uint64, host, u
 	e.routed, e.rHost, e.rUser = true, host, user
 	s.cacheStore(&s.identCache, &s.identCount, endpointID, e)
 }
+
+// nodeIdentity is the (machine, login) a node is, as the roster names it —
+// the names C4's accounts are keyed on — from its newest heartbeat, falling
+// back to the enrollment's own for a node that has never sent one; held to
+// the identity it enrolled with (nodeSelf, task MPCX): a report that
+// disagrees with its enrollment moves no lease, pass or ticket.
+func (s *Server) nodeIdentity(ep *store.Endpoint) (hostname, osUser string) {
+	hostname, osUser = ep.Hostname, ep.OSUser
+	if n, err := s.Store.Node(ep.ID); err == nil && n != nil {
+		if n.Hostname != "" {
+			hostname = n.Hostname
+		}
+		if n.OSUser != "" {
+			osUser = n.OSUser
+		}
+	}
+	id := s.nodeSelfFrom(ep, hostname, osUser)
+	return id.Host, id.User
+}

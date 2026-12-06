@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/codex"
 )
 
@@ -19,7 +19,7 @@ var ErrImportMissing = errors.New("subscription to update no longer exists")
 // before a write, and a repeated token returns its existing row, even after its
 // refresh token rotated. The fingerprint is sealed, never a public identifier.
 func (v *Vault) ImportBrowser(ctx context.Context, owner, provider, account, token string, again bool,
-	validate func() (Secret, Access, error)) (*store.Credential, bool, error) {
+	validate func() (Secret, Access, error)) (*corestore.Credential, bool, error) {
 	sl, err := v.sealer()
 	if err != nil {
 		return nil, false, err
@@ -40,7 +40,7 @@ func (v *Vault) ImportBrowser(ctx context.Context, owner, provider, account, tok
 	if err != nil {
 		return nil, false, err
 	}
-	var target *store.Credential
+	var target *corestore.Credential
 	for _, c := range rows {
 		if c.Provider != provider {
 			continue
@@ -83,7 +83,7 @@ func (v *Vault) ImportBrowser(ctx context.Context, owner, provider, account, tok
 
 // cacheBrowserAccess runs after Put, separately from the browser import lock:
 // other credential writers do not take that lock.
-func (v *Vault) cacheBrowserAccess(owner, provider, account string, expected Secret, access Access) (*store.Credential, error) {
+func (v *Vault) cacheBrowserAccess(owner, provider, account string, expected Secret, access Access) (*corestore.Credential, error) {
 	sl, err := v.sealer()
 	if err != nil {
 		return nil, err
@@ -109,7 +109,7 @@ func (v *Vault) cacheBrowserAccess(owner, provider, account string, expected Sec
 		return nil, err
 	}
 	if !bytes.Equal(want, got) {
-		return nil, store.ErrCredConflict
+		return nil, corestore.ErrCredConflict
 	}
 	// Keep the exchanged access token: do not immediately rotate a fresh refresh
 	// token a second time just to perform the first quota read. The CAS below
@@ -128,7 +128,7 @@ func (v *Vault) cacheBrowserAccess(owner, provider, account string, expected Sec
 
 // PlanMetadata exposes only explicitly stored plan information. Legacy manual
 // imports are labelled as such; labels and quota sizes are never plan evidence.
-func (v *Vault) PlanMetadata(c store.Credential) (plan, source string) {
+func (v *Vault) PlanMetadata(c corestore.Credential) (plan, source string) {
 	sl, err := v.sealer()
 	if err != nil {
 		return "", ""
@@ -151,7 +151,7 @@ func (v *Vault) PlanMetadata(c store.Credential) (plan, source string) {
 // PlanTier is the rate-limit tier an admin recorded beside the plan
 // (claude-fleet EEJD: Max 5× or Max 20×), "" when none was. Only meaningful
 // when its separately registered plan still matches the detected provider plan.
-func (v *Vault) PlanTier(c store.Credential) string {
+func (v *Vault) PlanTier(c corestore.Credential) string {
 	registered, tier := v.PlanRegistration(c)
 	plan, _ := v.PlanMetadata(c)
 	if registered != plan {
@@ -162,7 +162,7 @@ func (v *Vault) PlanTier(c store.Credential) string {
 
 // PlanRegistration exposes the explicit administrator registration separately
 // from provider detection, so a mismatch is visible rather than silently used.
-func (v *Vault) PlanRegistration(c store.Credential) (string, string) {
+func (v *Vault) PlanRegistration(c corestore.Credential) (string, string) {
 	sl, err := v.sealer()
 	if err != nil {
 		return "", ""

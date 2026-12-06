@@ -200,7 +200,7 @@ func (s *Server) handleCredProxyRebind(w http.ResponseWriter, r *http.Request) {
 			until = t
 		}
 	}
-	if row, err := s.Store.Credential(owner, req.Provider, req.Account); err == nil && row != nil {
+	if row, err := s.credStore().Credential(owner, req.Provider, req.Account); err == nil && row != nil {
 		id := s.cred().CredentialID(*row)
 		if req.CredentialID != "" && req.CredentialID == id {
 			s.limits.mark(req.Provider, owner, id, until)
@@ -209,13 +209,13 @@ func (s *Server) handleCredProxyRebind(w http.ResponseWriter, r *http.Request) {
 
 	epID := s.passEndpoint(c.ID, now)
 	b, err := s.sessionBind(c.WorkerID, c.Principal, epID, req.Provider, now)
-	current, _ := s.Store.Credential(owner, req.Provider, req.Account)
+	current, _ := s.credStore().Credential(owner, req.Provider, req.Account)
 	same := current != nil && (req.CredentialID == "" || req.CredentialID == s.cred().CredentialID(*current))
 	if err == nil && same && b.Owner == owner && b.Account == req.Account && (req.Provider != credgate.Codex || codexAutoBinding(b)) {
 		var choices []store.Credential
 		if choices, err = s.sessionBindChoices(c.Principal, epID, req.Provider); err == nil {
 			if req.Provider == credgate.Codex {
-				cat, cerr := s.Store.PlanCapacities()
+				cat, cerr := s.credStore().PlanCapacities()
 				if cerr != nil || cat.Catalog.Mode != "active" {
 					cat.Catalog = store.PlanCapacityCatalog{Mode: "off"}
 				}
@@ -230,7 +230,7 @@ func (s *Server) handleCredProxyRebind(w http.ResponseWriter, r *http.Request) {
 				if (ch.PrincipalID == b.Owner && ch.Account == b.Account) || s.credAtLimit(ch, now) != "" {
 					continue
 				}
-				nb, serr := s.Store.CompareSessionBind(store.SessionBind{WorkerID: c.WorkerID, Provider: req.Provider,
+				nb, serr := s.credStore().CompareSessionBind(store.SessionBind{WorkerID: c.WorkerID, Provider: req.Provider,
 					Owner: ch.PrincipalID, Account: ch.Account, SetBy: "credproxy:429"}, b.Rev, now)
 				if serr != nil {
 					err = serr

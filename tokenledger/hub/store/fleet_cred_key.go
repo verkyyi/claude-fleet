@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // The vault's data key, wrapped by KMS (claude-fleet#1417).
@@ -22,21 +24,11 @@ CREATE TABLE IF NOT EXISTS fleet_cred_key (
   rewrapped_at TEXT
 );`
 
-// CredUnlock is the audit action for the vault's key being unwrapped (or
-// failing to be): one row per attempt outcome, carrying the KMS request id.
-const CredUnlock = "unlock"
+const CredUnlock = corestore.CredUnlock
 
-// VaultKey is the wrapped data key. KMSKeyID is the master key it was wrapped
-// under, as the hub was configured to name it (an id or an alias).
-type VaultKey struct {
-	KMSKeyID    string
-	Wrapped     string // KMS CiphertextBlob
-	CreatedAt   time.Time
-	RewrappedAt *time.Time
-}
+type VaultKey = corestore.VaultKey
 
-// ErrNoVaultKey is returned before the first KMS-mode start has wrapped a key.
-var ErrNoVaultKey = errors.New("no wrapped vault key yet")
+var ErrNoVaultKey = corestore.ErrNoVaultKey
 
 func (s *Store) ensureFleetCredKey() error {
 	if _, err := s.write.Exec(s.d.ddl(fleetCredKeySchema)); err != nil {

@@ -28,7 +28,7 @@ import (
 	"log"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
 // envelopeContext is the KMS EncryptionContext every wrap and unwrap carries:
@@ -39,7 +39,7 @@ var envelopeContext = map[string]string{"purpose": "ccquota-fleet-credential-vau
 type Envelope struct {
 	KMS   KMS
 	KeyID string // the master key to wrap under (an id, or alias/<name>)
-	Store *store.Store
+	Store corestore.Store
 	// Legacy is the pre-KMS key (CCQUOTA_FLEET_CRED_KEY), if still set. It
 	// is read only by the first KMS start, to re-seal what it sealed.
 	Legacy []byte
@@ -58,7 +58,7 @@ func (e *Envelope) now() time.Time {
 // happened, with the KMS request id, for the log and the audit.
 func (e *Envelope) Open(ctx context.Context) (*Sealer, string, error) {
 	k, err := e.Store.VaultKey()
-	if errors.Is(err, store.ErrNoVaultKey) {
+	if errors.Is(err, corestore.ErrNoVaultKey) {
 		return e.install(ctx)
 	}
 	if err != nil {
@@ -118,13 +118,13 @@ func (e *Envelope) install(ctx context.Context) (*Sealer, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	var reseal func(store.Credential) ([]byte, []byte, error)
+	var reseal func(corestore.Credential) ([]byte, []byte, error)
 	if legacy != nil {
-		reseal = func(c store.Credential) ([]byte, []byte, error) {
+		reseal = func(c corestore.Credential) ([]byte, []byte, error) {
 			return resealRow(legacy, s, c)
 		}
 	}
-	n, err := e.Store.InstallVaultKey(store.VaultKey{KMSKeyID: e.KeyID, Wrapped: res.CiphertextBlob, CreatedAt: e.now()}, reseal)
+	n, err := e.Store.InstallVaultKey(corestore.VaultKey{KMSKeyID: e.KeyID, Wrapped: res.CiphertextBlob, CreatedAt: e.now()}, reseal)
 	if err != nil {
 		return nil, "", fmt.Errorf("install vault key: %w", err)
 	}
@@ -152,7 +152,7 @@ func (e *Envelope) check(s *Sealer) error {
 	return nil
 }
 
-func resealRow(from, to *Sealer, c store.Credential) (secret, access []byte, err error) {
+func resealRow(from, to *Sealer, c corestore.Credential) (secret, access []byte, err error) {
 	var raw json.RawMessage
 	if err := from.Open(c.SecretSealed, &raw, c.PrincipalID, c.Provider, c.Account, "secret"); err != nil {
 		return nil, nil, err

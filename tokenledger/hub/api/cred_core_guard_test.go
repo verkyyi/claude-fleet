@@ -7,10 +7,14 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
 // TestCredCoreSeam holds the boundary of the credential gateway core
@@ -18,10 +22,13 @@ import (
 // Server.cred() (cred_core.go) and the hub/credgate package. Three ways still
 // go around it, and every place that does is listed below with its count:
 //
-//	vault — reads the Server.Vault field (outside cred_core.go)
-//	imp   — imports hub/credvault itself
-//	store — calls a *store.Store method defined in a core store file
-//	        (coreStoreFiles) as <x>.Store.<Method>
+//	vault  — reads the Server.Vault field (outside cred_core.go)
+//	imp    — imports hub/credvault itself
+//	store  — calls a *store.Store method defined in a core store file
+//	         (coreStoreFiles) as <x>.Store.<Method>
+//	cstore — calls the core's storage interface, s.credStore() (P1 ②): the
+//	         core's own logic, through the core's own store, but still
+//	         living in hub/api — moved into the core in ③
 //
 // A file not on the list, or a count above or below the list's, fails: a new
 // bypass is refused, and a removed one must be struck off so the list only
@@ -65,6 +72,9 @@ func TestCredCoreSeam(t *testing.T) {
 			if inner, ok := sel.X.(*ast.SelectorExpr); ok && inner.Sel.Name == "Store" && core[sel.Sel.Name] {
 				b.Store++
 			}
+			if sel.Sel.Name == "credStore" {
+				b.CStore++
+			}
 			return true
 		})
 		if b != (credBypass{}) {
@@ -80,7 +90,16 @@ func TestCredCoreSeam(t *testing.T) {
 		var sb strings.Builder
 		for _, f := range names {
 			b := got[f]
-			fmt.Fprintf(&sb, "\t%-36s {Vault: %d, Imp: %d, Store: %d},\n", strconv.Quote(f)+":", b.Vault, b.Imp, b.Store)
+			var parts []string
+			for _, c := range []struct {
+				n string
+				v int
+			}{{"Vault", b.Vault}, {"Imp", b.Imp}, {"Store", b.Store}, {"CStore", b.CStore}} {
+				if c.v != 0 {
+					parts = append(parts, fmt.Sprintf("%s: %d", c.n, c.v))
+				}
+			}
+			fmt.Fprintf(&sb, "\t%-36s {%s},\n", strconv.Quote(f)+":", strings.Join(parts, ", "))
 		}
 		t.Logf("current bypasses:\n%s", sb.String())
 	}
@@ -100,7 +119,7 @@ func TestCredCoreSeam(t *testing.T) {
 	}
 }
 
-type credBypass struct{ Vault, Imp, Store int }
+type credBypass struct{ Vault, Imp, Store, CStore int }
 
 // coreStoreFiles are the hub/store files whose tables the credential gateway
 // core owns (docs/dev/CRED-GATEWAY.md «边界·表»). Every exported *Store method
@@ -116,13 +135,55 @@ var coreStoreFiles = []string{
 	"plans_capacity.go",       // subscription_capacity_head · _revisions
 	"pool_usage.go",           // pool_usage
 	"svc_usage.go",            // pool_usage read per service / tenant
-	"usage_silent.go",         // pool_usage read for the silence alert
+	// usage_silent.go left the list in P1 ②: its one method, LastUsageAt,
+	// reads usage_hourly — the hub's session-record ledger, not the core's.
 }
 
-// notCoreStoreMethods live in a core store file but read a hub table: the
-// ledger stamps a work lease's repo/issue (fleet_leases, hub-owned) onto a
-// usage row. CRED-GATEWAY.md «声明» replaces it with the pass's task claim.
-var notCoreStoreMethods = map[string]bool{"LeaseForWorker": true}
+// notCoreStoreMethods live in a core store file but read a hub table, so
+// they are not in the core's Store interface (CRED-GATEWAY.md §7 ②):
+//
+//	LeaseForWorker          fleet_leases — the ledger stamps a work lease's
+//	                        repo/issue; «声明» replaces it with the task claim
+//	PrincipalForLogin,      fleet_accounts — who a node login is; the hub
+//	PrincipalForNodeLogin   answers it and puts it in the claims (sub)
+//	SvcRunByKey,            svc_runs — a service's runs, the hub's runner
+//	SvcRunsEnded
+var notCoreStoreMethods = map[string]bool{
+	"LeaseForWorker":        true,
+	"PrincipalForLogin":     true,
+	"PrincipalForNodeLogin": true,
+	"SvcRunByKey":           true,
+	"SvcRunsEnded":          true,
+}
+
+// TestCredCoreStoreCovers holds the core's Store interface to the list: every
+// core store method the seam counts is a method of credgate.Store, with the
+// same signature as *store.Store's (P1 ②) — so a call moved from s.Store to
+// s.credStore() runs the very same method.
+func TestCredCoreStoreCovers(t *testing.T) {
+	iface := reflect.TypeOf((*credgate.Store)(nil)).Elem()
+	impl := reflect.TypeOf((*store.Store)(nil))
+	for m := range coreStoreMethods(t) {
+		im, ok := iface.MethodByName(m)
+		if !ok {
+			t.Errorf("credgate.Store lacks %s, a method of a core store file: add it (or, if it reads a hub table, list it in notCoreStoreMethods)", m)
+			continue
+		}
+		sm, _ := impl.MethodByName(m)
+		// the struct method's type carries its receiver first
+		in := make([]reflect.Type, 0, sm.Type.NumIn()-1)
+		for i := 1; i < sm.Type.NumIn(); i++ {
+			in = append(in, sm.Type.In(i))
+		}
+		out := make([]reflect.Type, 0, sm.Type.NumOut())
+		for i := 0; i < sm.Type.NumOut(); i++ {
+			out = append(out, sm.Type.Out(i))
+		}
+		if want := reflect.FuncOf(in, out, sm.Type.IsVariadic()); im.Type != want {
+			t.Errorf("credgate.Store.%s is %v, *store.Store's is %v", m, im.Type, want)
+		}
+	}
+}
 
 func coreStoreMethods(t *testing.T) map[string]bool {
 	t.Helper()
@@ -156,70 +217,68 @@ func coreStoreMethods(t *testing.T) map[string]bool {
 // when its count reaches zero.
 var credCoreExempt = map[string]credBypass{
 	// (a) The core's own logic, still living in hub/api: moves behind Core
-	//     (into the core package) in ②/③ — its table reads become the core's
-	//     store interface.
-	"admin_subs.go":                {Vault: 0, Imp: 0, Store: 4},
-	"fleet_bedrock_fallback.go":    {Vault: 0, Imp: 0, Store: 2},
-	"fleet_capacity_admin.go":      {Vault: 0, Imp: 0, Store: 6},
-	"fleet_capacity_node.go":       {Vault: 0, Imp: 0, Store: 2},
-	"fleet_credential_quota.go":    {Vault: 0, Imp: 0, Store: 3},
-	"fleet_credproxy.go":           {Vault: 0, Imp: 0, Store: 11},
-	"fleet_credproxy_affinity.go":  {Vault: 0, Imp: 0, Store: 1},
-	"fleet_credproxy_capacity.go":  {Vault: 0, Imp: 0, Store: 1},
-	"fleet_credproxy_limits.go":    {Vault: 0, Imp: 0, Store: 4},
-	"fleet_credproxy_selection.go": {Vault: 0, Imp: 0, Store: 4},
-	"fleet_creds.go":               {Vault: 0, Imp: 0, Store: 20},
-	"fleet_hub_quota.go":           {Vault: 0, Imp: 0, Store: 3},
-	"fleet_node_pool.go":           {Vault: 0, Imp: 0, Store: 1},
-	"fleet_node_pool_quota.go":     {Vault: 0, Imp: 0, Store: 5},
-	"fleet_person_budget.go":       {Vault: 0, Imp: 0, Store: 5},
-	"fleet_relay_cred.go":          {Vault: 0, Imp: 0, Store: 2},
-	"fleet_relay_frl2.go":          {Vault: 0, Imp: 0, Store: 1},
-	"fleet_session_cred.go":        {Vault: 0, Imp: 0, Store: 12},
-	"fleet_session_cred_target.go": {Vault: 0, Imp: 0, Store: 1},
-	"me_subs.go":                   {Vault: 0, Imp: 0, Store: 8},
-	"pool_reauth.go":               {Vault: 0, Imp: 0, Store: 8},
-	"svc_creds.go":                 {Vault: 0, Imp: 0, Store: 2},
-	"svc_pass.go":                  {Vault: 0, Imp: 0, Store: 3},
-	"svc_usage.go":                 {Vault: 0, Imp: 0, Store: 4},
+	//     (into the core package) in ③. Since ② its table reads go through
+	//     the core's storage interface (CStore, s.credStore()) instead of
+	//     *store.Store (Store); svc_usage.go's other two read svc_runs, a
+	//     hub table (notCoreStoreMethods).
+	"admin_subs.go":                {CStore: 4},
+	"fleet_bedrock_fallback.go":    {CStore: 2},
+	"fleet_capacity_admin.go":      {CStore: 6},
+	"fleet_capacity_node.go":       {CStore: 2},
+	"fleet_credential_quota.go":    {CStore: 3},
+	"fleet_credproxy.go":           {CStore: 11},
+	"fleet_credproxy_affinity.go":  {CStore: 1},
+	"fleet_credproxy_capacity.go":  {CStore: 1},
+	"fleet_credproxy_limits.go":    {CStore: 4},
+	"fleet_credproxy_selection.go": {CStore: 4},
+	"fleet_creds.go":               {CStore: 20},
+	"fleet_hub_quota.go":           {CStore: 3},
+	"fleet_node_pool.go":           {CStore: 1},
+	"fleet_node_pool_quota.go":     {CStore: 5},
+	"fleet_person_budget.go":       {CStore: 5},
+	"fleet_relay_cred.go":          {CStore: 2},
+	"fleet_relay_frl2.go":          {CStore: 1},
+	"fleet_session_cred.go":        {CStore: 12},
+	"fleet_session_cred_target.go": {CStore: 1},
+	"me_subs.go":                   {CStore: 8},
+	"pool_reauth.go":               {CStore: 8},
+	"svc_creds.go":                 {CStore: 2},
+	"svc_pass.go":                  {CStore: 3},
+	"svc_usage.go":                 {CStore: 2},
 
 	// (b) Hub code that reaches into the core's tables: becomes a Core call
-	//     (or a claim the hub sends) in ②/③. server.go's one is the Vault
-	//     field itself, which becomes a Core in ③.
-	"admin_emergency.go":         {Vault: 0, Imp: 0, Store: 2},
-	"admin_orgs.go":              {Vault: 0, Imp: 0, Store: 3},
-	"admin_pages.go":             {Vault: 0, Imp: 0, Store: 1},
-	"admin_people.go":            {Vault: 0, Imp: 0, Store: 2},
-	"admin_usage.go":             {Vault: 0, Imp: 0, Store: 1},
-	"admin_views.go":             {Vault: 0, Imp: 0, Store: 1},
-	"console_ticket.go":          {Vault: 0, Imp: 0, Store: 1},
-	"fleet.go":                   {Vault: 0, Imp: 0, Store: 1},
-	"fleet_cred_policy.go":       {Vault: 0, Imp: 0, Store: 5},
-	"fleet_join.go":              {Vault: 0, Imp: 0, Store: 1},
-	"fleet_member_limits.go":     {Vault: 0, Imp: 0, Store: 3},
-	"fleet_node_agents.go":       {Vault: 0, Imp: 0, Store: 1},
-	"fleet_node_revoke.go":       {Vault: 0, Imp: 0, Store: 1},
-	"fleet_pool_usage_silent.go": {Vault: 0, Imp: 0, Store: 1},
-	"fleet_recycle.go":           {Vault: 0, Imp: 0, Store: 2},
-	"fleet_trial_cred.go":        {Vault: 0, Imp: 0, Store: 1},
-	"fleet_trial_sources.go":     {Vault: 0, Imp: 0, Store: 2},
-	"fleet_trial_spend.go":       {Vault: 0, Imp: 0, Store: 2},
-	"fleet_usage_silent.go":      {Vault: 0, Imp: 0, Store: 1},
-	"fleet_working_limit.go":     {Vault: 0, Imp: 0, Store: 2},
-	"me_quota.go":                {Vault: 0, Imp: 0, Store: 1},
-	"me_usage.go":                {Vault: 0, Imp: 0, Store: 1},
-	"node_identity.go":           {Vault: 0, Imp: 0, Store: 2},
-	"server.go":                  {Vault: 1, Imp: 0, Store: 0},
-	"svc_runner.go":              {Vault: 0, Imp: 0, Store: 3},
-	"task_runner.go":             {Vault: 0, Imp: 0, Store: 3},
+	//     (or a claim the hub sends) in ③/④ — never s.credStore(). server.go's
+	//     one is the Vault field itself, which becomes a Core in ③.
+	"admin_emergency.go":         {Store: 2},
+	"admin_orgs.go":              {Store: 3},
+	"admin_pages.go":             {Store: 1},
+	"admin_people.go":            {Store: 2},
+	"admin_usage.go":             {Store: 1},
+	"admin_views.go":             {Store: 1},
+	"console_ticket.go":          {Store: 1},
+	"fleet.go":                   {Store: 1},
+	"fleet_cred_policy.go":       {Store: 5},
+	"fleet_member_limits.go":     {Store: 2},
+	"fleet_node_agents.go":       {Store: 1},
+	"fleet_node_revoke.go":       {Store: 1},
+	"fleet_pool_usage_silent.go": {Store: 1},
+	"fleet_recycle.go":           {Store: 2},
+	"fleet_trial_cred.go":        {Store: 1},
+	"fleet_trial_sources.go":     {Store: 2},
+	"fleet_trial_spend.go":       {Store: 2},
+	"me_quota.go":                {Store: 1},
+	"me_usage.go":                {Store: 1},
+	"server.go":                  {Vault: 1},
+	"svc_runner.go":              {Store: 3},
+	"task_runner.go":             {Store: 3},
 
 	// (c) Not the core: the hub's own sealing (chat mirror, LivePage key,
 	//     trial conversation) borrowing the vault's key through SealPerson /
 	//     OpenPerson. Before ③ the hub gets a sealing key of its own and these
 	//     stop reading Server.Vault.
-	"chat_mirror.go":             {Vault: 6, Imp: 0, Store: 0},
-	"chat_view.go":               {Vault: 2, Imp: 0, Store: 0},
-	"fleet_schedule_delivery.go": {Vault: 3, Imp: 0, Store: 0},
-	"fleet_trial_livepage.go":    {Vault: 3, Imp: 0, Store: 0},
-	"fleet_try_slot.go":          {Vault: 6, Imp: 0, Store: 0},
+	"chat_mirror.go":             {Vault: 6},
+	"chat_view.go":               {Vault: 2},
+	"fleet_schedule_delivery.go": {Vault: 3},
+	"fleet_trial_livepage.go":    {Vault: 3},
+	"fleet_try_slot.go":          {Vault: 6},
 }
