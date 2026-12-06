@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/model"
 )
@@ -234,7 +234,7 @@ func (p poolCreds) match(a store.Account) string {
 func (s *Server) poolNames() (poolCreds, map[string]bool, error) {
 	p := poolCreds{byUUID: map[string]string{}, byLabel: map[string]string{}}
 	paused := map[string]bool{}
-	if s.Vault == nil {
+	if !s.cred().On() {
 		return p, paused, nil
 	}
 	creds, err := s.Store.Credentials(store.PoolPrincipal)
@@ -242,10 +242,10 @@ func (s *Server) poolNames() (poolCreds, map[string]bool, error) {
 		return p, paused, err
 	}
 	for _, c := range creds {
-		if c.Provider == credvault.GitHub {
+		if c.Provider == credgate.GitHub {
 			continue
 		}
-		if u := s.Vault.AccountUUID(c); u != "" {
+		if u := s.cred().AccountUUID(c); u != "" {
 			p.byUUID[u] = c.Account
 		}
 		p.byLabel[strings.ToLower(c.Account)] = c.Account

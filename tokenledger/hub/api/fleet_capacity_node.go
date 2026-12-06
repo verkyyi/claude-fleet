@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -66,7 +66,7 @@ func (s *Server) handleNodeCapacity(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 403, "node subscription access refused")
 		return
 	}
-	choices, err := s.sessionBindChoices(principal, ep.ID, credvault.Codex)
+	choices, err := s.sessionBindChoices(principal, ep.ID, credgate.Codex)
 	if err != nil {
 		httpError(w, 500, "subscription policy read failed")
 		return
@@ -108,7 +108,7 @@ func (s *Server) handleNodeCapacity(w http.ResponseWriter, r *http.Request) {
 				expires = *input.Capacity.Profile.EffectiveTo
 			}
 		}
-		rows = append(rows, row{codexQuotaInput: input, CredentialID: s.Vault.CredentialID(c), Paused: c.PrincipalID == store.PoolPrincipal && paused[c.Account], Conservative: s.codexQuotaForCatalog(c, now, store.PlanCapacityCatalog{Mode: "off"})})
+		rows = append(rows, row{codexQuotaInput: input, CredentialID: s.cred().CredentialID(c), Paused: c.PrincipalID == store.PoolPrincipal && paused[c.Account], Conservative: s.codexQuotaForCatalog(c, now, store.PlanCapacityCatalog{Mode: "off"})})
 	}
 	writeJSON(w, 200, map[string]any{"policy": "codex-capacity-v2", "catalog_revision": cat.Revision, "mode": cat.Catalog.Mode, "observed_at": now, "expires_at": expires, "accounts": rows, "load_basis": "consumer supplies local session reservations; no global concurrency measurement", "mutates_bindings": false})
 }

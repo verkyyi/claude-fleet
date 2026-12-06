@@ -8,14 +8,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
 // The mainland execution region (task J7BN, P1). A cluster may be marked as
 // running in mainland China — the Shenzhen cluster ack-sz — where neither
 // Claude nor OpenAI serve and the only provider a session there can use is
-// DeepSeek (credvault.DeepSeek, P0). Four rules ride on one setting each:
+// DeepSeek (credgate.DeepSeek, P0). Four rules ride on one setting each:
 //
 //	fleet.cluster_region.<cluster>   cn | global (default global): the region
 //	                                 of every pod of that cluster
@@ -172,7 +172,7 @@ func (s *Server) regionWhy(settings map[string]string, machine, provider string)
 		return ""
 	}
 	if s.regionOf(settings, machine) == regionCN {
-		if provider != credvault.DeepSeek {
+		if provider != credgate.DeepSeek {
 			label := provider
 			if label == "" {
 				label = "the default agent"
@@ -181,7 +181,7 @@ func (s *Server) regionWhy(settings map[string]string, machine, provider string)
 		}
 		return ""
 	}
-	if provider == credvault.DeepSeek {
+	if provider == credgate.DeepSeek {
 		return "deepseek runs in the mainland region only while a cn cluster is listed: machine " + machine + " is global"
 	}
 	return ""
@@ -224,7 +224,7 @@ func checkStartModel(model, agent string) (string, string) {
 	if !startModels[m] {
 		return "", "model must be deepseek or deepseek-pro, or absent for the agent's own"
 	}
-	if agent == credvault.Codex {
+	if agent == credgate.Codex {
 		return "", "model " + m + " is a Claude Code session: start it with agent claude, not codex"
 	}
 	return m, ""
@@ -234,7 +234,7 @@ func checkStartModel(model, agent string) (string, string) {
 // deepseek for a DeepSeek model (a Claude Code session), else the agent.
 func providerFor(agent, model string) string {
 	if startModels[strings.ToLower(strings.TrimSpace(model))] {
-		return credvault.DeepSeek
+		return credgate.DeepSeek
 	}
 	return agent
 }
@@ -250,7 +250,7 @@ func (w writeRequest) provider() string {
 // provider, "" when it may. Only a deepseek start while a cn cluster is
 // listed is gated; the operator's door (principal "") passes.
 func regionStartWhy(settings map[string]string, principal, provider string) string {
-	if provider != credvault.DeepSeek || principal == "" || !cnListed(settings) {
+	if provider != credgate.DeepSeek || principal == "" || !cnListed(settings) {
 		return ""
 	}
 	v := strings.TrimSpace(settings[RegionCNPeopleKey])
@@ -270,7 +270,7 @@ func regionStartWhy(settings map[string]string, principal, provider string) stri
 // listed and the trial gate lets principal through, else none (never nil, so
 // the answer is always a list).
 func regionModels(settings map[string]string, principal string) []string {
-	if !cnListed(settings) || regionStartWhy(settings, principal, credvault.DeepSeek) != "" {
+	if !cnListed(settings) || regionStartWhy(settings, principal, credgate.DeepSeek) != "" {
 		return []string{}
 	}
 	return []string{"deepseek", "deepseek-pro"}
@@ -312,7 +312,7 @@ func (s *Server) handleNodeModels(w http.ResponseWriter, r *http.Request) {
 
 // regionStartGate is regionStartWhy as a fault (403), reading the settings.
 func (s *Server) regionStartGate(principal, provider string) error {
-	if provider != credvault.DeepSeek || s.Store == nil {
+	if provider != credgate.DeepSeek || s.Store == nil {
 		return nil
 	}
 	settings, err := s.Store.FleetSettings()

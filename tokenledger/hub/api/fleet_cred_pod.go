@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 )
 
 // Cluster pods are one provider's (claude-fleet#4601). The operator's rule:
@@ -26,7 +26,7 @@ import (
 const CredPodProvidersKey = "fleet.cred_pod_providers"
 
 // credPodProvidersDef is the setting's default.
-const credPodProvidersDef = credvault.Codex
+const credPodProvidersDef = credgate.Codex
 
 // clusterPodPrefixes are the names a cluster pod joins as besides u-<nonce>:
 // the shared ACK worker's StatefulSet replicas (the hub's SPOT pods,
@@ -57,7 +57,7 @@ func checkCredPodProviders(_ *Server, v string) (string, string) {
 	seen := map[string]bool{}
 	for _, p := range strings.Split(v, ",") {
 		p = strings.TrimSpace(p)
-		if p != credvault.Codex && p != credvault.Claude && p != credvault.DeepSeek {
+		if p != credgate.Codex && p != credgate.Claude && p != credgate.DeepSeek {
 			return "", CredPodProvidersKey + ` is providers comma-separated (codex, claude, deepseek), * for every one, or "" for the default (codex)`
 		}
 		seen[p] = true
@@ -90,7 +90,7 @@ func podProvidersIn(settings map[string]string, machine, cluster string) map[str
 	v := strings.TrimSpace(settings[CredPodProvidersKey])
 	if cluster != "" {
 		if clusterRegion(settings, cluster) == regionCN {
-			def, v = credvault.DeepSeek, ""
+			def, v = credgate.DeepSeek, ""
 		}
 		if own := strings.TrimSpace(settings[CredPodProvidersPrefix+cluster]); own != "" {
 			v = own
@@ -127,9 +127,9 @@ func (p credPolicy) podProviderWhy(provider string) string {
 	only := strings.Join(ps, ",")
 	label := only
 	switch only {
-	case credvault.Codex:
+	case credgate.Codex:
 		label = "Codex"
-	case credvault.Claude:
+	case credgate.Claude:
 		label = "Claude"
 	case "":
 		label = "nothing"

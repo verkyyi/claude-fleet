@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -512,7 +512,7 @@ func (s *Server) handlePoolMove(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if cred.Provider == credvault.GitHub {
+	if cred.Provider == credgate.GitHub {
 		httpError(w, 400, "a GitHub token is not a subscription: it is in no pool")
 		return
 	}

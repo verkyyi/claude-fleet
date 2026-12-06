@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -86,9 +86,9 @@ var relayLoginRE = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 func relayProvider(uri string) string {
 	switch {
 	case strings.HasPrefix(uri, "/anthropic/"):
-		return credvault.Claude
+		return credgate.Claude
 	case strings.HasPrefix(uri, "/chatgpt/"), strings.HasPrefix(uri, "/openai-auth/"):
-		return credvault.Codex
+		return credgate.Codex
 	}
 	return ""
 }

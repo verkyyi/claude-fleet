@@ -167,8 +167,8 @@ func (s *Server) codexQuotaFor(c store.Credential, now time.Time) codexQuotaInpu
 
 func (s *Server) codexQuotaForCatalog(c store.Credential, now time.Time, cat store.PlanCapacityCatalog) codexQuotaInput {
 	out := codexQuota(nil, nil, now)
-	if s.Vault != nil {
-		id := s.Vault.CredentialID(c)
+	if s.cred().On() {
+		id := s.cred().CredentialID(c)
 		q, err := s.Store.LatestQuota(id)
 		read, rerr := s.Store.CredentialQuotaRead(id)
 		meta, profile := s.codexCapacityProfile(c, q, cat, now)
@@ -289,7 +289,7 @@ func (s *Server) codexSelectionInputs(choices []store.Credential, b store.Sessio
 	for i, c := range choices {
 		inputs[i] = s.codexQuotaForCatalog(c, now, cat)
 		if cat.Mode != "off" {
-			h := sha256.Sum256([]byte(b.WorkerID + "\x00" + c.PrincipalID + "\x00" + s.Vault.CredentialID(c)))
+			h := sha256.Sum256([]byte(b.WorkerID + "\x00" + c.PrincipalID + "\x00" + s.cred().CredentialID(c)))
 			inputs[i].Tie = binary.BigEndian.Uint64(h[:8])
 		}
 		if loadErr == nil {

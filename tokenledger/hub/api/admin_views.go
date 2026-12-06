@@ -200,10 +200,10 @@ func (s *Server) adminByPerson(w http.ResponseWriter, r *http.Request, out *Admi
 	out.Pool = adminPool(creds, passes, in.Names, func(c store.Credential) (string, *model.LimitsSnapshot) {
 		return c.Account, s.credentialSnapshot(c)
 	}, func(c store.Credential) string { return s.credAtLimit(c, now) }, func(c store.Credential) string {
-		if s.Vault == nil {
+		if !s.cred().On() {
 			return ""
 		}
-		return s.Vault.CredentialID(c)
+		return s.cred().CredentialID(c)
 	})
 	if err := s.adminOrgFields(out, creds); err != nil {
 		return fail(err)

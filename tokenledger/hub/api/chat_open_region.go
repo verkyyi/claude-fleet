@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/fleetid"
 )
 
@@ -55,7 +55,7 @@ func (s *Server) chatModelsFor(person string) []ChatModel {
 		return nil
 	}
 	settings, err := s.Store.FleetSettings()
-	if err != nil || !cnListed(settings) || regionStartWhy(settings, person, credvault.DeepSeek) != "" {
+	if err != nil || !cnListed(settings) || regionStartWhy(settings, person, credgate.DeepSeek) != "" {
 		return nil
 	}
 	return chatOpenModels
@@ -100,10 +100,10 @@ func (s *Server) chatOpenRegion(w http.ResponseWriter, r *http.Request, person, 
 		_ = json.Unmarshal(v, &agent)
 	}
 	if agent == "" {
-		agent = credvault.Claude // a DeepSeek model is a Claude Code session
+		agent = credgate.Claude // a DeepSeek model is a Claude Code session
 	}
 	m, why := checkStartModel(model, agent)
-	if why != "" || m == "" || (agent != credvault.Claude) {
+	if why != "" || m == "" || (agent != credgate.Claude) {
 		if why == "" {
 			why = "model must be deepseek or deepseek-pro"
 		}
@@ -131,7 +131,7 @@ func (s *Server) chatOpenRegion(w http.ResponseWriter, r *http.Request, person, 
 		s.chatRefuse(w, person, "open "+m, http.StatusServiceUnavailable, "no_region_machine", "DeepSeek 会话只在大陆区开，现在没有大陆区 · DeepSeek runs in the mainland region, and none is listed")
 		return
 	}
-	if why := regionStartWhy(settings, person, credvault.DeepSeek); why != "" {
+	if why := regionStartWhy(settings, person, credgate.DeepSeek); why != "" {
 		s.chatRefuse(w, person, "open "+m, http.StatusForbidden, "region_not_allowed", "DeepSeek 会话还在试用，你不在名单上 · "+why)
 		return
 	}
@@ -168,7 +168,7 @@ func (s *Server) chatOpenRegion(w http.ResponseWriter, r *http.Request, person, 
 	}
 	p := fleetPrincipal{Actor: person, Person: person, scope: scope}
 	idem := "web-open-" + randomTag()
-	req := clientPlaceRequest{Kind: "scratch", NoRepo: true, Agent: credvault.Claude, Model: m, Body: text, Idem: idem, Node: "auto"}
+	req := clientPlaceRequest{Kind: "scratch", NoRepo: true, Agent: credgate.Claude, Model: m, Body: text, Idem: idem, Node: "auto"}
 	rec := httptest.NewRecorder()
 	now := time.Now()
 	s.clientPlace(rec, r, p, "web:"+person, idem, req, chatRegionWait.Get(), now)
@@ -209,7 +209,7 @@ func (s *Server) chatOpenRegion(w http.ResponseWriter, r *http.Request, person, 
 			"code": "open_failed", "error": "没能开一个新会话 · " + line})
 		return
 	}
-	ans := map[string]any{"agent": credvault.Claude, "model": m, "delivery": randomUUIDish(), "state": "sent",
+	ans := map[string]any{"agent": credgate.Claude, "model": m, "delivery": randomUUIDish(), "state": "sent",
 		"machine": out.Machine, "login": out.Login, "operation_id": out.OperationID}
 	if out.State == "done" {
 		if out.WorkerID != "" {

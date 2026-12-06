@@ -67,6 +67,7 @@
 - [TOOL-TIDY.md](dev/TOOL-TIDY.md) — 机器上长期开着的自动化工具（自动化 Chrome、桌面 IDE）每周清理
 - [MULTI-ACCOUNT.md](dev/MULTI-ACCOUNT.md) — 订阅由池子挑（凭据代理）
 - [CRED-SEPARATE.md](dev/CRED-SEPARATE.md) · [CRED-RELAY.md](dev/CRED-RELAY.md) — 凭据隔离、凭据转发
+- [CRED-GATEWAY.md](dev/CRED-GATEWAY.md) — 凭据网关：凭据与记账的边界、接口、声明、分步计划（P1）
 
 **记录与计划**
 

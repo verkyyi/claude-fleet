@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -75,17 +75,17 @@ func (m *limitMemo) limited(provider, owner, account string, now time.Time) bool
 
 // credAtLimit says why one vault account is known to be at its limit, or "".
 func (s *Server) credAtLimit(c store.Credential, now time.Time) string {
-	if s.Vault == nil {
+	if !s.cred().On() {
 		return ""
 	}
-	if c.Provider == credvault.Codex {
+	if c.Provider == credgate.Codex {
 		q := s.codexQuotaFor(c, now)
 		if q.State == "limited" {
 			return q.Reason
 		}
 		return ""
 	}
-	if s.limits.limited(c.Provider, c.PrincipalID, s.Vault.CredentialID(c), now) {
+	if s.limits.limited(c.Provider, c.PrincipalID, s.cred().CredentialID(c), now) {
 		return "429"
 	}
 	snap := s.credentialSnapshot(c)
@@ -201,7 +201,7 @@ func (s *Server) handleCredProxyRebind(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if row, err := s.Store.Credential(owner, req.Provider, req.Account); err == nil && row != nil {
-		id := s.Vault.CredentialID(*row)
+		id := s.cred().CredentialID(*row)
 		if req.CredentialID != "" && req.CredentialID == id {
 			s.limits.mark(req.Provider, owner, id, until)
 		}
@@ -210,11 +210,11 @@ func (s *Server) handleCredProxyRebind(w http.ResponseWriter, r *http.Request) {
 	epID := s.passEndpoint(c.ID, now)
 	b, err := s.sessionBind(c.WorkerID, c.Principal, epID, req.Provider, now)
 	current, _ := s.Store.Credential(owner, req.Provider, req.Account)
-	same := current != nil && (req.CredentialID == "" || req.CredentialID == s.Vault.CredentialID(*current))
-	if err == nil && same && b.Owner == owner && b.Account == req.Account && (req.Provider != credvault.Codex || codexAutoBinding(b)) {
+	same := current != nil && (req.CredentialID == "" || req.CredentialID == s.cred().CredentialID(*current))
+	if err == nil && same && b.Owner == owner && b.Account == req.Account && (req.Provider != credgate.Codex || codexAutoBinding(b)) {
 		var choices []store.Credential
 		if choices, err = s.sessionBindChoices(c.Principal, epID, req.Provider); err == nil {
-			if req.Provider == credvault.Codex {
+			if req.Provider == credgate.Codex {
 				cat, cerr := s.Store.PlanCapacities()
 				if cerr != nil || cat.Catalog.Mode != "active" {
 					cat.Catalog = store.PlanCapacityCatalog{Mode: "off"}
@@ -262,7 +262,7 @@ func (s *Server) handleCredProxyRebind(w http.ResponseWriter, r *http.Request) {
 	out.Owner, out.Account, out.BindRev = b.Owner, b.Account, b.Rev
 	acc, identity, err := s.leaseIdentified(r.Context(), b.Owner, req.Provider, b.Account)
 	if err != nil {
-		if errors.Is(err, credvault.ErrLocked) {
+		if errors.Is(err, credgate.ErrLocked) {
 			sessionCredRefuse(w, http.StatusServiceUnavailable, LeaseVaultLocked, err.Error())
 			return
 		}

@@ -20,7 +20,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/leader"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/objstore"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -366,7 +366,7 @@ type Server struct {
 	// Codex credentials sealed under CCQUOTA_FLEET_CRED_KEY, leased to nodes
 	// as short-lived tokens. nil (no key configured) leaves every credential
 	// route answering 503 and the rest of the fleet module unaffected.
-	Vault *credvault.Vault
+	Vault *credgate.Vault
 	// HubQuota is the hub reading every pool subscription's quota itself
 	// through the Singapore relay (claude-fleet#2169,
 	// CCQUOTA_FLEET_HUB_QUOTA=relay). Nil: the hub reads none, signs no

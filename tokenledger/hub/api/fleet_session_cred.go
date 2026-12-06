@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/fleetid"
 )
@@ -117,11 +117,11 @@ const (
 // DeepSeek API key (task J7BN — Claude Code pointed at DeepSeek's
 // Anthropic-compatible API through the cluster proxy). GitHub stays each
 // person's own login (EPIC #1967 «这批不做»).
-var sessionCredProviders = []string{credvault.Claude, credvault.Codex, credvault.DeepSeek}
+var sessionCredProviders = []string{credgate.Claude, credgate.Codex, credgate.DeepSeek}
 
 // nodeAgentNames are the coding agents a node may start: DeepSeek is not
 // one — its sessions are Claude Code — so the pickers never list it.
-var nodeAgentNames = []string{credvault.Claude, credvault.Codex}
+var nodeAgentNames = []string{credgate.Claude, credgate.Codex}
 
 // sessionCredClaims is a pass's signed content.
 type sessionCredClaims struct {

@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -31,8 +31,8 @@ import (
 // cached access is dropped and the next lease refreshes. Every answer is a
 // credential audit row naming the service.
 
-// SvcCredentialsPath is the route (the borrower's credvault.UpstreamCredentialsPath).
-const SvcCredentialsPath = credvault.UpstreamCredentialsPath
+// SvcCredentialsPath is the route (the borrower's credgate.UpstreamCredentialsPath).
+const SvcCredentialsPath = credgate.UpstreamCredentialsPath
 
 func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -43,7 +43,7 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 	if s.vaultOff(w) || s.vaultLocked(w) {
 		return
 	}
-	var body credvault.UpstreamLeaseRequest
+	var body credgate.UpstreamLeaseRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		httpError(w, http.StatusBadRequest, "malformed request: "+err.Error())
 		return
@@ -74,7 +74,7 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 	resp := NodeCredentialsResponse{PrincipalID: p.ID, IssuedAt: time.Now().UTC(), Credentials: []NodeCredential{}}
 	var lend []store.Credential
 	for _, c := range pool {
-		if c.Provider != credvault.Codex || (len(want) > 0 && !want[c.Account]) {
+		if c.Provider != credgate.Codex || (len(want) > 0 && !want[c.Account]) {
 			continue
 		}
 		if _, why := s.credVerdict(c, pol); why != "" {
@@ -88,7 +88,7 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 			if c.Provider != rj.Provider || c.Account != rj.Account {
 				continue
 			}
-			if _, err := s.Vault.RejectUpstream(c.PrincipalID, c.Provider, c.Account, rj.Fingerprint, rj.Error, p.ID); err != nil {
+			if _, err := s.cred().RejectUpstream(c.PrincipalID, c.Provider, c.Account, rj.Fingerprint, rj.Error, p.ID); err != nil {
 				log.Printf("svc credentials: upstream rejection of %s/%s from %s: %v", c.Provider, c.Account, p.ID, err)
 			}
 		}
@@ -96,10 +96,10 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 	for _, c := range lend {
 		nc := NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: true, Paused: paused[c.Account]}
 		audit := store.CredAudit{PrincipalID: p.ID, Provider: c.Provider, Account: c.Account, Detail: "pool · lent to " + p.ID}
-		acc, err := s.Vault.Lease(r.Context(), c.PrincipalID, c.Provider, c.Account)
+		acc, err := s.cred().Lease(r.Context(), c.PrincipalID, c.Provider, c.Account)
 		if err != nil {
 			nc.Error = err.Error()
-			if errors.Is(err, credvault.ErrReauthRequired) {
+			if errors.Is(err, credgate.ErrReauthRequired) {
 				nc.State = CredStateReauth
 			}
 			audit.Action, audit.Detail = store.CredDeny, "pool · lend to "+p.ID+" failed: "+err.Error()

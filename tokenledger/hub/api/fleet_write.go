@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/fleetid"
@@ -613,7 +613,7 @@ func parseWrite(tool string, args map[string]any) (writeRequest, string, error) 
 				cm := strings.ToLower(strings.TrimSpace(ms))
 				a := agent
 				if a == "" {
-					a = credvault.Claude
+					a = credgate.Claude
 				}
 				if !mcpModelKnown[a][cm] {
 					err = fault("INVALID_ARGUMENT", "model for agent "+a+" is one of "+strings.Join(mcpKnownList(a), ", ")+", deepseek or deepseek-pro, or absent for the machine's default")
@@ -628,7 +628,7 @@ func parseWrite(tool string, args map[string]any) (writeRequest, string, error) 
 			if m != "" {
 				w.params["model"] = m
 				if agent == "" {
-					w.params["agent"] = credvault.Claude // a DeepSeek model is a Claude Code session
+					w.params["agent"] = credgate.Claude // a DeepSeek model is a Claude Code session
 				}
 			}
 		}

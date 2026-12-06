@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 )
 
 // The model an agent connected over MCP may pick for a session it opens
@@ -27,8 +27,8 @@ const mcpModelsDefault = "claude=opus,sonnet,haiku;codex="
 // Claude Code's aliases. The allowlist may narrow this, never widen it — the
 // node's own pattern (server.mjs, dash-raw-session.sh) is the same three.
 var mcpModelKnown = map[string]map[string]bool{
-	credvault.Claude: {"opus": true, "sonnet": true, "haiku": true},
-	credvault.Codex:  {},
+	credgate.Claude: {"opus": true, "sonnet": true, "haiku": true},
+	credgate.Codex:  {},
 }
 
 func init() {
@@ -134,7 +134,7 @@ func (s *Server) checkMCPModel(agent, model string) (string, *FleetFault) {
 		return "", nil
 	}
 	if agent == "" {
-		agent = credvault.Claude
+		agent = credgate.Claude
 	}
 	if startModels[m] {
 		return "", fault("INVALID_ARGUMENT", "model "+m+" cannot be chosen here: a DeepSeek session needs its region's placement")

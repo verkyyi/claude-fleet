@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -86,12 +86,12 @@ func (s *Server) handleNodePool(w http.ResponseWriter, r *http.Request) {
 	}
 	out := NodePoolResponse{At: time.Now().UTC(), Pool: []NodePoolEntry{}}
 	for _, c := range rows {
-		if c.Provider != credvault.Claude || c.Kind != credvault.KindSetupToken {
+		if c.Provider != credgate.Claude || c.Kind != credgate.KindSetupToken {
 			continue
 		}
 		e := NodePoolEntry{Provider: c.Provider, Account: c.Account, ExpiresAt: c.SecretExpiresAt, Paused: paused[c.Account]}
 		// A setup token's lease writes nothing and refreshes nothing.
-		if acc, err := s.Vault.Lease(r.Context(), c.PrincipalID, c.Provider, c.Account); err != nil {
+		if acc, err := s.cred().Lease(r.Context(), c.PrincipalID, c.Provider, c.Account); err != nil {
 			e.Error = err.Error()
 		} else if acc.AccessToken != "" {
 			e.Fingerprint = PoolFingerprint(c.Provider, acc.AccessToken)

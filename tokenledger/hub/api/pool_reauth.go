@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -22,7 +22,7 @@ import (
 // The hub's own quota reader is the witness. poolReloginAfter refused reads
 // in a row (401 / 403 from the upstream — never the relay's own refusal, a
 // 429 or a 5xx) spanning at least poolReloginSpan mark the credential
-// reauth_required (refresh_error = credvault.QuotaReauthPrefix + why), raise
+// reauth_required (refresh_error = credgate.QuotaReauthPrefix + why), raise
 // pool_relogin and tell every admin on WeChat — at most once a credential in
 // poolReauthNoticeEvery. A mark stops the session binder from picking it
 // (sessionBindChoices). The reader keeps probing it (Vault.LeaseProbe): the
@@ -41,20 +41,20 @@ const (
 
 // poolReauthWhy is the mark's refresh_error.
 func poolReauthWhy(r HubQuotaRead, n int, since time.Time) string {
-	return credvault.QuotaReauthPrefix + fmt.Sprintf("%d in a row since %s (%s)", n, since.UTC().Format(time.RFC3339), truncate(r.Error, 160))
+	return credgate.QuotaReauthPrefix + fmt.Sprintf("%d in a row since %s (%s)", n, since.UTC().Format(time.RFC3339), truncate(r.Error, 160))
 }
 
 // poolReauthMark marks r's credential reauth_required unless it is already;
 // true when this call marked it.
 func (s *Server) poolReauthMark(r HubQuotaRead, n int, since, at time.Time) bool {
 	c, err := s.Store.Credential(r.Owner, r.Provider, r.Account)
-	if err != nil || c == nil || c.ReauthRequired || s.Vault == nil || s.Vault.CredentialID(*c) != r.CredentialID {
+	if err != nil || c == nil || c.ReauthRequired || !s.cred().On() || s.cred().CredentialID(*c) != r.CredentialID {
 		return false
 	}
 	why := poolReauthWhy(r, n, since)
 	// An OAuth credential's cached access is what was refused: dropped, so
 	// the next probe refreshes instead of reading with it again.
-	if err := s.Store.MarkReauthRequired(r.Owner, r.Provider, r.Account, why, c.Kind != credvault.KindSetupToken && c.Kind != credvault.KindAPIKey, at); err != nil {
+	if err := s.Store.MarkReauthRequired(r.Owner, r.Provider, r.Account, why, c.Kind != credgate.KindSetupToken && c.Kind != credgate.KindAPIKey, at); err != nil {
 		log.Printf("pool reauth: mark %s: %v", poolReloginSubject(r), err)
 		return false
 	}
@@ -73,7 +73,7 @@ func (s *Server) poolReauthLift(r HubQuotaRead, at time.Time) bool {
 	if err != nil || c == nil || !c.ReauthRequired {
 		return false
 	}
-	if c.Kind != credvault.KindSetupToken && c.Kind != credvault.KindAPIKey && !strings.HasPrefix(c.RefreshError, credvault.QuotaReauthPrefix) {
+	if c.Kind != credgate.KindSetupToken && c.Kind != credgate.KindAPIKey && !strings.HasPrefix(c.RefreshError, credgate.QuotaReauthPrefix) {
 		return false
 	}
 	cleared, err := s.Store.ClearReauthRequired(r.Owner, r.Provider, r.Account, at)
@@ -167,7 +167,7 @@ func (s *Server) poolReauthNoticeMsg(n store.Notice, en bool, base string) (noti
 	if err != nil {
 		return noticeMsg{}, false, nil // deleted since: nothing to fix
 	}
-	if c == nil || (s.Vault != nil && s.Vault.CredentialID(*c) != id && n.Kind == store.NotifyKindPoolReauth) {
+	if c == nil || (s.cred().On() && s.cred().CredentialID(*c) != id && n.Kind == store.NotifyKindPoolReauth) {
 		return noticeMsg{}, false, nil
 	}
 	back := n.Kind == store.NotifyKindPoolBack
@@ -180,8 +180,8 @@ func (s *Server) poolReauthNoticeMsg(n store.Notice, en bool, base string) (noti
 // poolReauthReason is a mark's why in one sentence.
 func poolReauthReason(why string, en bool) string {
 	switch {
-	case strings.HasPrefix(why, credvault.QuotaReauthPrefix):
-		rest := strings.TrimPrefix(why, credvault.QuotaReauthPrefix)
+	case strings.HasPrefix(why, credgate.QuotaReauthPrefix):
+		rest := strings.TrimPrefix(why, credgate.QuotaReauthPrefix)
 		code := "401/403"
 		for _, c := range []string{"401", "403"} {
 			if strings.Contains(rest, "HTTP "+c) {
@@ -207,7 +207,7 @@ func poolReauthMsg(provider, account, reason string, back bool, at time.Time, en
 		m.Link = base + AdminPrefix + "/pool/" + url.PathEscape(id)
 	}
 	name := clipRunes(oneLine(account), 20)
-	svc := ternary(provider == credvault.Codex, "Codex", "Claude")
+	svc := ternary(provider == credgate.Codex, "Codex", "Claude")
 	var head, advice, short string
 	switch {
 	case back && en:
@@ -261,17 +261,17 @@ func (s *Server) handleAdminSubsReauth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := []PoolReauthItem{}
-	if s.Store != nil && s.Vault != nil {
+	if s.Store != nil && s.cred().On() {
 		creds, err := s.Store.Credentials("")
 		if err != nil {
 			httpError(w, 500, "无法读取订阅")
 			return
 		}
 		for _, c := range creds {
-			if c.Provider == credvault.GitHub || !c.ReauthRequired {
+			if c.Provider == credgate.GitHub || !c.ReauthRequired {
 				continue
 			}
-			items = append(items, PoolReauthItem{CredentialID: s.Vault.CredentialID(c), Owner: c.PrincipalID, Provider: c.Provider,
+			items = append(items, PoolReauthItem{CredentialID: s.cred().CredentialID(c), Owner: c.PrincipalID, Provider: c.Provider,
 				Account: c.Account, Since: c.ReauthRequiredAt, Reason: poolReauthReason(c.RefreshError, false), ReasonEN: poolReauthReason(c.RefreshError, true)})
 		}
 	}

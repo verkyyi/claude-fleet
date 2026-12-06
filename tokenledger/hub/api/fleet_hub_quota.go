@@ -15,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/codex"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/limits"
@@ -309,7 +309,7 @@ func (s *Server) verifyHubQuotaPass(tok, uri string, now time.Time) relayVerdict
 // RunHubQuota reads every pool account now and then every interval, until ctx
 // ends. A no-op when the feature is off.
 func (s *Server) RunHubQuota(ctx context.Context) {
-	if s.HubQuota == nil || s.Vault == nil {
+	if s.HubQuota == nil || !s.cred().On() {
 		return
 	}
 	t := time.NewTicker(s.HubQuota.interval())
@@ -327,10 +327,10 @@ func (s *Server) RunHubQuota(ctx context.Context) {
 // ReadHubQuota is one round: every readable pool credential, one at a time.
 func (s *Server) ReadHubQuota(ctx context.Context) {
 	h := s.HubQuota
-	if h == nil || s.Vault == nil {
+	if h == nil || !s.cred().On() {
 		return
 	}
-	if st := s.Vault.Locked(); st != nil {
+	if st := s.cred().Locked(); st != nil {
 		log.Printf("hub quota: vault locked, nothing read this round")
 		return
 	}
@@ -354,10 +354,10 @@ func (s *Server) ReadHubQuota(ctx context.Context) {
 			return
 		}
 		// DeepSeek (task J7BN) is an API key: no subscription windows to read.
-		if c.Provider == credvault.GitHub || c.Provider == credvault.DeepSeek || (c.PrincipalID == store.PoolPrincipal && paused[c.Account]) || ownPaused(settings, c) {
+		if c.Provider == credgate.GitHub || c.Provider == credgate.DeepSeek || (c.PrincipalID == store.PoolPrincipal && paused[c.Account]) || ownPaused(settings, c) {
 			continue
 		}
-		id := s.Vault.CredentialID(c)
+		id := s.cred().CredentialID(c)
 		if id == "" || seen[id] {
 			continue
 		}
@@ -372,7 +372,7 @@ func (s *Server) ReadHubQuota(ctx context.Context) {
 
 func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r HubQuotaRead) {
 	h := s.HubQuota
-	r = HubQuotaRead{Provider: c.Provider, Owner: c.PrincipalID, Account: c.Account, At: h.now().UTC(), AccountUUID: s.Vault.AccountUUID(c), CredentialID: s.Vault.CredentialID(c)}
+	r = HubQuotaRead{Provider: c.Provider, Owner: c.PrincipalID, Account: c.Account, At: h.now().UTC(), AccountUUID: s.cred().AccountUUID(c), CredentialID: s.cred().CredentialID(c)}
 	defer func() {
 		if r.CredentialID != "" {
 			if err := s.Store.SaveCredentialQuotaRead(r.CredentialID, r.At, r.Error); err != nil {
@@ -389,16 +389,16 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 	if err != nil {
 		return fail(err)
 	}
-	acc, err := s.Vault.LeaseProbe(ctx, c.PrincipalID, c.Provider, c.Account)
+	acc, err := s.cred().LeaseProbe(ctx, c.PrincipalID, c.Provider, c.Account)
 	if err != nil {
 		return fail(fmt.Errorf("lease: %w", err))
 	}
 	current, err := s.Store.Credential(c.PrincipalID, c.Provider, c.Account)
-	if err != nil || current == nil || s.Vault.CredentialID(*current) != uuid {
+	if err != nil || current == nil || s.cred().CredentialID(*current) != uuid {
 		return fail(errors.New("credential changed during read; retry next round"))
 	}
 	switch c.Provider {
-	case credvault.Claude:
+	case credgate.Claude:
 		// The relay's own refusal is a 403 too: told apart by its body, so
 		// it never reads as the upstream refusing this login (FKS6).
 		hc := *h.client()
@@ -431,7 +431,7 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 				return fail(err)
 			}
 		}
-	case credvault.Codex:
+	case credgate.Codex:
 		q, err := s.hubQuotaCodex(ctx, acc)
 		if err != nil {
 			return fail(err)
@@ -458,7 +458,7 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 
 // hubQuotaAccount is an internal quota subject, never a guessed account UUID.
 func (s *Server) hubQuotaAccount(c store.Credential) (string, error) {
-	if id := s.Vault.CredentialID(c); id != "" {
+	if id := s.cred().CredentialID(c); id != "" {
 		return id, nil
 	}
 	return "", errors.New("credential identity unavailable")
@@ -479,7 +479,7 @@ func (s *Server) hubQuotaDecorate(req *http.Request) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set(credvault.RelayPassHeader, pass)
+	req.Header.Set(credgate.RelayPassHeader, pass)
 	return nil
 }
 
@@ -487,7 +487,7 @@ func (s *Server) hubQuotaDecorate(req *http.Request) error {
 // worded without "HTTP 403" so authRefused never reads it as a bad login.
 var errUpstreamRegion = errors.New("the upstream refuses this hub's network (unsupported country/region); read it through a relay")
 
-func (s *Server) hubQuotaCodex(ctx context.Context, acc credvault.Access) (*model.QuotaSnapshot, error) {
+func (s *Server) hubQuotaCodex(ctx context.Context, acc credgate.Access) (*model.QuotaSnapshot, error) {
 	h := s.HubQuota
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.codexURL(), nil)
 	if err != nil {

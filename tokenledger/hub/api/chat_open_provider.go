@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 )
 
 const chatCodexFallbackNotice = "这台托管机器只能用 Codex，已用 Codex 打开"
@@ -16,7 +16,7 @@ const chatCodexFallbackNotice = "这台托管机器只能用 Codex，已用 Code
 func (s *Server) chatHomeAgents(settings map[string]string, machine string) []string {
 	pod := s.podProvidersFor(settings, machine)
 	agents := []string{}
-	for _, agent := range []string{credvault.Claude, credvault.Codex} {
+	for _, agent := range []string{credgate.Claude, credgate.Codex} {
 		if pod == nil || pod[agent] {
 			agents = append(agents, agent)
 		}
@@ -37,9 +37,9 @@ func (s *Server) chatOpenProvider(w http.ResponseWriter, r *http.Request, person
 		return "", false
 	}
 	if agent == "" {
-		agent = credvault.Claude
+		agent = credgate.Claude
 	}
-	if agent != credvault.Claude && agent != credvault.Codex {
+	if agent != credgate.Claude && agent != credgate.Codex {
 		s.chatRefuse(w, person, "open", http.StatusBadRequest, "agent", "agent: claude or codex")
 		return "", false
 	}
@@ -52,7 +52,7 @@ func (s *Server) chatOpenProvider(w http.ResponseWriter, r *http.Request, person
 	if pod == nil || pod[agent] {
 		return "", true
 	}
-	if !pod[credvault.Codex] {
+	if !pod[credgate.Codex] {
 		s.chatRefuse(w, person, "open", http.StatusConflict, "home_provider", "这台托管机器不支持所选助手，请选择可用的助手或模型。")
 		return "", false
 	}
@@ -78,7 +78,7 @@ func chatOpenNotice(resp *http.Response, notice string) {
 	resp.Body.Close()
 	var out map[string]any
 	if err == nil && json.Unmarshal(raw, &out) == nil && out != nil && out["state"] != "refused" {
-		out["notice"], out["agent"] = notice, credvault.Codex
+		out["notice"], out["agent"] = notice, credgate.Codex
 		raw, _ = json.Marshal(out)
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
