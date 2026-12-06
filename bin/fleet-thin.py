@@ -1820,7 +1820,10 @@ class Thin:
                             continue
                         data = b""
                     if not data:
-                        # the terminal is gone: as a SIGHUP
+                        # the terminal is gone: as a SIGHUP (said as one, issue #5788)
+                        why = tty_lost(self.tty_base)
+                        if why:
+                            self.orphaned(why)
                         self.hangup(signal.SIGHUP, None)
                     if self.page_on:
                         self.page_key(data)   # the reconnect page's keys (D4NW): never the session's
@@ -2723,7 +2726,15 @@ def main(argv):
         sys.stderr.write("fleet · %s\n" % tr("thin_no_tty"))
         return 2
     sweep_orphans()   # this install's loops whose terminal closed (issue #5788)
-    return Thin(a.session, a.home, a.view, local=a.local).run()
+    thin = Thin(a.session, a.home, a.view, local=a.local)
+    try:
+        return thin.run()
+    finally:
+        # whatever ended the loop (a pick whose child the hangup took, a write
+        # that raised), a loop whose terminal is gone says so and ends as one
+        why = tty_lost(thin.tty_base)
+        if why:
+            thin.orphaned(why)
 
 
 if __name__ == "__main__":
