@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
@@ -379,7 +380,7 @@ func TestCodexProviderPlanRegisteredTier(t *testing.T) {
 			t.Fatal(err)
 		}
 		c, _ := h.srv.Store.Credential("pool", "codex", "provider-plan")
-		meta, _ := h.srv.codexCapacityProfile(*c, nil, cat, now)
+		meta, _ := credgate.CodexCapacityProfile(h.srv.cred(), *c, nil, cat, now)
 		if meta.Plan != "pro" || meta.PlanSource != "provider" || meta.Status != tc.status {
 			t.Fatal(meta)
 		}
@@ -420,7 +421,7 @@ func TestCodexCapacity429KeepsExplicitBinding(t *testing.T) {
 	if err != nil || before != after {
 		t.Fatal("quota report overwrote explicit binding", before, after, err)
 	}
-	if !s.limits.limited("codex", "pool", s.Vault.CredentialID(*c), now) {
+	if !s.limits.Limited("codex", "pool", s.Vault.CredentialID(*c), now) {
 		t.Fatal("quota evidence was lost")
 	}
 }
@@ -445,7 +446,7 @@ func TestCodexCapacityKeepsSourceAffinity(t *testing.T) {
 	if err != nil || actual != bound {
 		t.Fatal("continuation changed sticky", actual, err)
 	}
-	s.limits.mark("codex", "pool", s.Vault.CredentialID(*source), now.Add(time.Hour))
+	s.limits.Mark("codex", "pool", s.Vault.CredentialID(*source), now.Add(time.Hour))
 	if _, _, err := s.codexAffinityBind("capacity-affinity", "gh:1005", "", credproxy.CodexRoute{References: []string{ref}}, now); err == nil {
 		t.Fatal("unavailable source was rerouted")
 	}

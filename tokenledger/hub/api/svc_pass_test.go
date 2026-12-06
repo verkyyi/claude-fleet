@@ -153,7 +153,7 @@ func TestSvcPassRenew(t *testing.T) {
 	if _, err := h.srv.Store.RenewSessionCred(id, time.Now().Add(-time.Hour), time.Now(), time.Now().Add(-48*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	h.srv.sessCred.drop("")
+	h.srv.sessCred.Drop("")
 	if st, o := svcDo(t, h, http.MethodPost, SvcPassRenewPath, tok, map[string]string{"cred": re["cred"].(string)}); st != http.StatusOK {
 		t.Fatalf("a lapsed pass inside the grace: %d %v", st, o)
 	}

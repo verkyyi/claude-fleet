@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -48,28 +49,6 @@ func (s *Server) sessionCredTarget(w http.ResponseWriter, r *http.Request, ep *s
 		answer("refuse", "the hub could not read this login's person: "+err.Error(), "", 0)
 		return
 	}
-	if rev, err := s.credStore().RevokedFor(host, principal); err != nil {
-		answer("refuse", "the hub could not read revocations: "+err.Error(), principal, 0)
-		return
-	} else if rev != nil {
-		answer("refuse", "revoked at "+rev.RevokedAt.Format(time.RFC3339), principal, 0)
-		return
-	}
-	if why, err := s.machineDeniedFor(ep.ID, host, principal); err != nil {
-		answer("refuse", "the hub could not read this machine's switch: "+err.Error(), principal, 0)
-		return
-	} else if why != "" {
-		answer("refuse", MachineDisabledWord+"："+why, principal, 0)
-		return
-	}
-	choices, err := s.sessionBindChoices(principal, ep.ID, provider)
-	if err != nil {
-		answer("refuse", "the hub could not read the subscription policy: "+err.Error(), principal, 0)
-		return
-	}
-	if len(choices) == 0 {
-		answer("refuse", "no "+provider+" subscription this person may use"+s.noBindWhy(principal, ep.ID, provider), principal, 0)
-		return
-	}
-	answer("ok", "", principal, len(choices))
+	verdict, reason, accounts := s.cred().Preflight(credgate.Claims{Sub: principal, Machine: host, Endpoint: ep.ID}, provider)
+	answer(verdict, reason, principal, accounts)
 }

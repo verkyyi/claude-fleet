@@ -191,7 +191,7 @@ func (s *Server) svcEnvEnd(runID int64, attempt int, why string, now time.Time) 
 	if err != nil {
 		log.Printf("svc run %s: revoke pass: %v", store.SvcRunRef(runID), err)
 	}
-	s.sessCred.drop(j.PassID)
+	s.cred().ForgetPass(j.PassID)
 	if row, err := s.Store.SessionCredByID(j.PassID); ok && err == nil {
 		s.revRecord([]store.Revocation{{JTI: "fcp:" + row.ID, Machine: revMachine(row.Machine), Principal: row.PrincipalID,
 			Exp: row.ExpiresAt.Unix(), Src: "session:" + row.ID, Reason: why}}, now)

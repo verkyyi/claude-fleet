@@ -145,6 +145,6 @@ func (s *Server) activateCredPolicy(w http.ResponseWriter, r *http.Request, req 
 		httpError(w, 500, err.Error())
 		return
 	}
-	s.sessCred.drop("")
+	s.cred().ForgetPass("")
 	writeJSON(w, 200, map[string]any{"ok": true, "mode": "strict"})
 }

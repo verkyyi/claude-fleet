@@ -178,7 +178,7 @@ func (s *Server) handleOrgs(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.orgAudit(r, "org_delete", "org:"+req.OrgID, "")
-			s.sessCred.drop("")
+			s.cred().ForgetPass("")
 			writeJSON(w, 200, map[string]any{"ok": true})
 			return
 		}
@@ -219,7 +219,7 @@ func (s *Server) handleOrgs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.orgAudit(r, "org_put", "org:"+o.ID, "kind="+o.Kind+" status="+o.Status+" allow_platform_pool="+strconv.FormatBool(o.AllowPlatformPool))
-		s.sessCred.drop("") // the central proxy's next resolve re-reads its pass
+		s.cred().ForgetPass("") // the central proxy's next resolve re-reads its pass
 		writeJSON(w, 200, map[string]any{"ok": true, "org": o})
 	default:
 		w.Header().Set("Allow", "GET, POST")
@@ -304,7 +304,7 @@ func (s *Server) handleOrgMembers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.orgAudit(r, "org_member", req.Principal, cur+" → "+req.OrgID+" ("+req.Role+")")
-		s.sessCred.drop("")
+		s.cred().ForgetPass("")
 		writeJSON(w, 200, map[string]any{"ok": true, "principal": req.Principal, "org_id": req.OrgID, "org_role": req.Role})
 	default:
 		w.Header().Set("Allow", "GET, POST")
@@ -408,7 +408,7 @@ func (s *Server) handlePools(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.orgAudit(r, "pool_delete", "pool:"+req.PoolID, "")
-			s.sessCred.drop("")
+			s.cred().ForgetPass("")
 			writeJSON(w, 200, map[string]any{"ok": true})
 			return
 		}
@@ -468,7 +468,7 @@ func (s *Server) handlePools(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.orgAudit(r, "pool_put", "pool:"+p.ID, "owner="+p.OwnerKind+":"+p.OwnerID+" priority="+strconv.Itoa(p.Priority)+" enabled="+strconv.FormatBool(p.Enabled))
-		s.sessCred.drop("")
+		s.cred().ForgetPass("")
 		writeJSON(w, 200, map[string]any{"ok": true, "pool": p})
 	default:
 		w.Header().Set("Allow", "GET, POST")
@@ -558,7 +558,7 @@ func (s *Server) handlePoolMove(w http.ResponseWriter, r *http.Request) {
 		Account: req.Account, Detail: fromID + " → " + to.ID + " · by " + actorOf(r)}); err != nil {
 		log.Printf("pools: audit move: %v", err)
 	}
-	s.sessCred.drop("")
+	s.cred().ForgetPass("")
 	writeJSON(w, 200, map[string]any{"ok": true, "from": fromID, "to": to.ID})
 }
 

@@ -406,3 +406,22 @@ type OrgUsageRow struct {
 func CapacityText(v string, max int) bool {
 	return strings.TrimSpace(v) == v && len(v) > 0 && len(v) <= max && !strings.ContainsAny(v, "\r\n\x00")
 }
+
+// The pool a source sits in when its pool_id is empty: the platform's default
+// pool for a shared-pool row, the owner's personal pool for a person's own
+// (task PNWW; hub/store's hub_orgs.go makes those pools).
+const (
+	PoolPlatformDefault = "platform-default"
+	PersonalPoolPrefix  = "personal:"
+)
+
+// EffectivePoolID is the pool c sits in: its pool_id, else its default.
+func EffectivePoolID(c Credential) string {
+	if c.PoolID != "" {
+		return c.PoolID
+	}
+	if c.PrincipalID == PoolPrincipal {
+		return PoolPlatformDefault
+	}
+	return PersonalPoolPrefix + c.PrincipalID
+}

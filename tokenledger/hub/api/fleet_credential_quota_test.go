@@ -138,7 +138,7 @@ func TestCredentialQuotaIsolation(t *testing.T) {
 	if v.FiveHour.Utilization != 8 || v.ReadStatus != "ok" {
 		t.Fatalf("later round did not update: %+v", v)
 	}
-	h.srv.limits.mark(a.Provider, a.PrincipalID, id(a), time.Now().Add(time.Hour))
+	h.srv.limits.Mark(a.Provider, a.PrincipalID, id(a), time.Now().Add(time.Hour))
 	if h.srv.credAtLimit(alias, time.Now()) != "429" {
 		t.Fatal("alias escaped 429")
 	}

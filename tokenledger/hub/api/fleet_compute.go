@@ -128,7 +128,7 @@ func (s *Server) computeFor(endpointID, machine string, hb control.Heartbeat, se
 		return v
 	}
 	if pod := s.podProvidersFor(settings, machine); pod != nil && !pod[provider] {
-		why := credPolicy{Machine: machine, PodProviders: pod}.podProviderWhy(provider)
+		why := credPolicy{Machine: machine, PodProviders: pod}.PodProviderWhy(provider)
 		return computeVerdict{Off: true, Why: "compute off for " + provider + " (" + why + ")", Probe: v.Probe}
 	}
 	if v.Closed && (provider == credgate.Codex || provider == credgate.DeepSeek && s.regionOf(settings, machine) == regionCN) {

@@ -55,9 +55,9 @@ CREATE INDEX IF NOT EXISTS hub_pools_owner ON hub_pools(owner_kind, owner_id);`
 const (
 	OrgPlatform         = "platform"
 	OrgTrial            = "trial"
-	PoolPlatformDefault = "platform-default"
+	PoolPlatformDefault = corestore.PoolPlatformDefault
 	// personalPoolPrefix + principal is a person's personal pool.
-	personalPoolPrefix = "personal:"
+	personalPoolPrefix = corestore.PersonalPoolPrefix
 )
 
 // Organization kinds and statuses, pool owner kinds, org roles.
@@ -125,16 +125,9 @@ func IsPersonalPool(id string) (string, bool) {
 	return strings.CutPrefix(id, personalPoolPrefix)
 }
 
-// EffectivePoolID is the pool c sits in: its pool_id, else its default.
-func EffectivePoolID(c Credential) string {
-	if c.PoolID != "" {
-		return c.PoolID
-	}
-	if c.PrincipalID == PoolPrincipal {
-		return PoolPlatformDefault
-	}
-	return PersonalPoolID(c.PrincipalID)
-}
+// EffectivePoolID is the pool c sits in: its pool_id, else its default
+// (the core's rule, corestore.EffectivePoolID).
+func EffectivePoolID(c Credential) string { return corestore.EffectivePoolID(c) }
 
 func (s *Store) ensureFleetOrgs() error {
 	if _, err := s.write.Exec(s.d.ddl(hubOrgsSchema)); err != nil {

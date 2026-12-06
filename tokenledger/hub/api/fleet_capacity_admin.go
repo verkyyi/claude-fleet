@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -33,14 +32,9 @@ func (s *Server) handlePlanCapacities(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet:
-		current, err := s.credStore().PlanCapacities()
+		current, history, err := s.cred().Capacity()
 		if err != nil {
-			httpError(w, 500, "capacity catalog read failed")
-			return
-		}
-		history, err := s.credStore().PlanCapacityHistory()
-		if err != nil {
-			httpError(w, 500, "capacity history read failed")
+			credRefuse(w, err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"current": current, "history": history})
@@ -65,13 +59,9 @@ func (s *Server) handlePlanCapacities(w http.ResponseWriter, r *http.Request) {
 		if actor == "" {
 			actor = "operator"
 		}
-		out, err := s.credStore().SetPlanCapacities(req.Catalog, req.ExpectedRevision, actor, time.Now())
-		if errors.Is(err, store.ErrCapacityConflict) {
-			httpError(w, 409, err.Error())
-			return
-		}
+		out, err := s.cred().SetCapacity(req.Catalog, req.ExpectedRevision, actor, time.Now())
 		if err != nil {
-			httpError(w, 500, "capacity catalog save failed")
+			credRefuse(w, err)
 			return
 		}
 		writeJSON(w, 200, out)
@@ -100,68 +90,10 @@ func (s *Server) handleCodexPreview(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, "worker_id of a live session is required")
 		return
 	}
-	now := time.Now()
-	live, err := s.credStore().SessionCredsForWorker(req.WorkerID, now)
+	out, err := s.cred().CodexPreview(req.WorkerID, req.NewSession, time.Now())
 	if err != nil {
-		httpError(w, 500, "session scope read failed")
+		credRefuse(w, err)
 		return
 	}
-	if len(live) == 0 {
-		httpError(w, 404, "no live session pass for worker")
-		return
-	}
-	// Fail closed if contradictory live identities exist for one worker.
-	scope := live[0]
-	for _, c := range live {
-		if c.PrincipalID != scope.PrincipalID || c.EndpointID != scope.EndpointID {
-			httpError(w, 409, "ambiguous worker scope")
-			return
-		}
-	}
-	if !hasString(scope.Providers, credgate.Codex) {
-		httpError(w, 403, "worker pass does not authorize codex")
-		return
-	}
-	choices, err := s.sessionBindChoices(scope.PrincipalID, scope.EndpointID, credgate.Codex)
-	if err != nil {
-		httpError(w, 500, "subscription policy read failed")
-		return
-	}
-	if isSvcPrincipal(scope.PrincipalID) {
-		choices = s.svcYield(scope.PrincipalID, choices, now)
-	}
-	if len(choices) == 0 {
-		httpError(w, 409, "no authorized eligible Codex subscriptions")
-		return
-	}
-	b, err := s.credStore().SessionBindFor(req.WorkerID, credgate.Codex)
-	if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
-		httpError(w, 500, "binding read failed")
-		return
-	}
-	if errors.Is(err, store.ErrNoSessionBind) || req.NewSession {
-		b = store.SessionBind{WorkerID: req.WorkerID, Provider: credgate.Codex}
-	}
-	cat, err := s.credStore().PlanCapacities()
-	if err != nil {
-		httpError(w, 500, "capacity catalog read failed")
-		return
-	}
-	proposed := cat.Catalog
-	// Even off mode can inspect registered profiles without activating them.
-	proposed.Mode = "shadow"
-	inputs := s.codexSelectionInputs(choices, b, now, proposed)
-	boundary := !isSvcPrincipal(scope.PrincipalID)
-	pick, reason := codexChoose(choices, inputs, b, now, boundary)
-	actualCat := cat.Catalog
-	if actualCat.Mode != "active" {
-		actualCat = store.PlanCapacityCatalog{Mode: "off"}
-	}
-	actualInputs := s.codexSelectionInputs(choices, b, now, actualCat)
-	actual, actualReason := codexChoose(choices, actualInputs, b, now, boundary)
-	writeJSON(w, 200, map[string]any{"policy": "codex-capacity-v2", "catalog_revision": cat.Revision, "mode": cat.Catalog.Mode,
-		"worker_id": req.WorkerID, "principal_id": scope.PrincipalID, "endpoint_id": scope.EndpointID, "binding": b, "new_session": req.NewSession,
-		"proposed":       map[string]any{"owner": choices[pick].PrincipalID, "account": choices[pick].Account, "reason": reason},
-		"current_policy": map[string]any{"owner": choices[actual].PrincipalID, "account": choices[actual].Account, "reason": actualReason}, "inputs": inputs,
-		"load_basis": "distinct workers with live unrevoked passes and Codex bindings; evaluated worker excluded", "mutates_bindings": false})
+	writeJSON(w, 200, out)
 }

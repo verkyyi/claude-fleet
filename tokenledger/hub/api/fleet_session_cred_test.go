@@ -415,7 +415,7 @@ func TestSessionCredRenewLapsed(t *testing.T) {
 			exp.UTC().Format("2006-01-02T15:04:05Z"), id); err != nil {
 			t.Fatal(err)
 		}
-		h.srv.sessCred.drop(id)
+		h.srv.sessCred.Drop(id)
 		parts := strings.Split(born, ".")
 		raw, _ := base64.RawURLEncoding.DecodeString(parts[1])
 		var c sessionCredClaims

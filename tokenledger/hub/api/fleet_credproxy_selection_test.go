@@ -319,7 +319,7 @@ func TestCodexQuotaAuthorizationAndHealth(t *testing.T) {
 		t.Fatal("all denied was allowed")
 	}
 	// A 429 outranks a fresh positive snapshot and expires only on its own clock.
-	s.limits.mark(first.Provider, first.PrincipalID, s.Vault.CredentialID(*first), now.Add(time.Hour))
+	s.limits.Mark(first.Provider, first.PrincipalID, s.Vault.CredentialID(*first), now.Add(time.Hour))
 	if got := s.codexQuotaFor(*first, now); got.State != "limited" || got.Reason != "429_cooldown" {
 		t.Fatal(got)
 	}
