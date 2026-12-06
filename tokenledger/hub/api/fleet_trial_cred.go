@@ -124,6 +124,6 @@ func (s *Server) memberCredDefault(pid, why, by string, now time.Time) {
 		log.Printf("fleet: trial of %s: convert allowlist audit: %v", pid, err)
 	}
 	s.settingAudit(by, key, "", value, now)
-	s.sessCred.drop("")
+	s.cred().ForgetPass("")
 	s.kickCredsFor(pid, "member allowlist") // their logins lease now, not on the 15-minute recheck
 }

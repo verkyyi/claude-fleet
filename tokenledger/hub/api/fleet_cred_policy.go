@@ -91,38 +91,16 @@ const (
 	credPolicyMax = 256
 )
 
-// credAllow is one scope's allowance.
-type credAllow struct {
-	All  bool            // explicit grant, including future subscriptions
-	Set  bool            // this scope requires an explicit match or all grant
-	None bool            // Set with no key at all: nothing listed yet
-	Bad  string          // the key's value does not parse: deny all
-	IDs  map[string]bool // normalised subscription IDs
-}
-
-// credPolicy is the allowance that applies to one (machine, person).
-type credPolicy struct {
-	Machine   string
-	Principal string
-	Node      credAllow
-	User      credAllow
-	// NodeUnknown: some machine has a policy but this endpoint's machine
-	// cannot be named — denied rather than unrestricted.
-	NodeUnknown bool
-	// PodProviders: the machine is a cluster pod and only these providers may
-	// be used on it (fleet.cred_pod_providers, claude-fleet#4601); nil = no gate.
-	PodProviders map[string]bool
-	// Sources: a trial identity limited by fleet.trial.sources to these
-	// source classes (store.Source*, WACK C1); nil = no gate.
-	Sources map[string]bool
-	// Pools: the subscription pools this person reaches, in their order
-	// (task PNWW, fleet_org_pools.go); nil = no pool gate (a machine's own
-	// scope, a service).
-	Pools *poolAccess
-}
+// credAllow / credPolicy are the core's Allow / SourcePolicy (P1 ③a,
+// hub/credgate/sourcepolicy.go): the hub's rules build them (credPolicyFor),
+// the core judges sources by them.
+type (
+	credAllow  = credgate.Allow
+	credPolicy = credgate.SourcePolicy
+)
 
 // normSubID is a subscription ID as compared: a Claude UUID lowercased.
-func normSubID(id string) string { return strings.ToLower(strings.TrimSpace(id)) }
+func normSubID(id string) string { return credgate.NormSubID(id) }
 
 var credentialIDRE = regexp.MustCompile(`^cred:[0-9a-f]{64}$`)
 
@@ -232,54 +210,6 @@ func credPolicyOf(settings map[string]string, machine, principal string) credPol
 	return p
 }
 
-// Restricted says whether anything narrows this (machine, person).
-func (p credPolicy) Restricted() bool {
-	return p.Node.Set || p.User.Set || p.NodeUnknown || p.PodProviders != nil || p.Sources != nil || p.Pools.gates()
-}
-
-// check is "" when subscription uuid of provider may be used, else why not.
-func (p credPolicy) check(provider, uuid string, aliases ...string) string {
-	if provider == credgate.GitHub || !p.Restricted() {
-		return ""
-	}
-	if p.NodeUnknown {
-		return "this machine's identity is unknown (no enrolled name) and machine allowlists are in force"
-	}
-	if why := p.podProviderWhy(provider); why != "" {
-		return why
-	}
-	u := normSubID(uuid)
-	who := "person " + p.Principal
-	if isSvcPrincipal(p.Principal) {
-		who = "service " + p.Principal
-	}
-	for _, sc := range []struct {
-		what string
-		a    credAllow
-	}{{"machine " + p.Machine, p.Node}, {who, p.User}} {
-		if !sc.a.Set || sc.a.All {
-			continue
-		}
-		allowed := sc.a.IDs[u]
-		for _, alias := range aliases {
-			allowed = allowed || sc.a.IDs[normSubID(alias)]
-		}
-		switch {
-		case sc.a.None:
-			return sc.what + " has no allowlist: every subscription denied until one is set"
-		case sc.a.Bad != "":
-			return sc.what + "'s allowlist is malformed (" + sc.a.Bad + "): denied"
-		case len(sc.a.IDs) == 0:
-			return sc.what + "'s allowlist is empty: every subscription denied"
-		case u == "":
-			return "no account UUID recorded for it — it cannot match " + sc.what + "'s allowlist (record one: credentials action=bind)"
-		case !allowed:
-			return "not in " + sc.what + "'s allowlist"
-		}
-	}
-	return ""
-}
-
 // policyMachine is the machine an endpoint's allowlist is keyed on: the name
 // it joined as, never the hostname it reports now. "" when unknown.
 func (s *Server) policyMachine(endpointID string) string {
@@ -382,43 +312,15 @@ func (s *Server) userPodNodeAllow(settings map[string]string, p *credPolicy) err
 	return nil
 }
 
-// credVerdict judges one vault row: its subscription ID ("" when unrestricted
-// — no secret is opened then) and why it is denied ("" = allowed).
+// credVerdict judges one vault row (the core's Verdict): its subscription ID
+// ("" when unrestricted) and why it is denied ("" = allowed).
 func (s *Server) credVerdict(c store.Credential, p credPolicy) (uuid, why string) {
-	if c.Provider == credgate.GitHub || !p.Restricted() {
-		return "", ""
-	}
-	if why := p.Pools.why(c); why != "" {
-		if s.cred().On() {
-			uuid = s.cred().CredentialID(c)
-		}
-		return uuid, why
-	}
-	if why := p.sourcesWhy(c); why != "" {
-		if s.cred().On() {
-			uuid = s.cred().CredentialID(c)
-		}
-		return uuid, why
-	}
-	if s.cred().On() {
-		uuid = s.cred().CredentialID(c)
-		return uuid, p.check(c.Provider, uuid, s.cred().AccountUUID(c))
-	}
-	return uuid, p.check(c.Provider, uuid)
+	return s.cred().Verdict(c, p)
 }
 
-// credPolicyFilter keeps the rows p allows.
+// credPolicyFilter keeps the rows p allows (the core's FilterByPolicy).
 func (s *Server) credPolicyFilter(rows []store.Credential, p credPolicy) []store.Credential {
-	if !p.Restricted() {
-		return rows
-	}
-	out := rows[:0:0]
-	for _, c := range rows {
-		if _, why := s.credVerdict(c, p); why == "" {
-			out = append(out, c)
-		}
-	}
-	return out
+	return s.cred().FilterByPolicy(rows, p)
 }
 
 // CredPolicyPut is the body of PUT /v1/fleet/cred-policy. Allow nil (JSON
@@ -728,22 +630,13 @@ func (s *Server) credPolicyPut(w http.ResponseWriter, r *http.Request) {
 		log.Printf("cred policy: audit %s: %v", key, err)
 	}
 	s.settingAudit(actorOf(r), key, before, value, now)
-	s.sessCred.drop("") // the central proxy's next resolve re-reads its pass (#1969's cache)
+	s.cred().ForgetPass("") // the central proxy's next resolve re-reads its pass (#1969's cache)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "key": key, "all": req.All, "allow": func() any {
 		if req.All {
 			return nil
 		}
 		return json.RawMessage(orNull(value))
 	}()})
-}
-
-// permits says whether this one scope's allowance lets subscription uuid
-// through (the other scope, revocation and the gates are not its question).
-func (a credAllow) permits(uuid string) bool {
-	if !a.Set || a.All {
-		return true
-	}
-	return a.Bad == "" && uuid != "" && a.IDs[normSubID(uuid)]
 }
 
 // credPolicyEmptied names each provider whose subscriptions this scope lets
@@ -783,10 +676,10 @@ func (s *Server) credPolicyEmptied(scope, id string, settings map[string]string,
 		if s.cred().On() {
 			uuid = s.cred().AccountUUID(c)
 		}
-		if oldA.permits(uuid) || (s.cred().On() && oldA.permits(s.cred().CredentialID(c))) {
+		if oldA.Permits(uuid) || (s.cred().On() && oldA.Permits(s.cred().CredentialID(c))) {
 			before[c.Provider] = append(before[c.Provider], c.Account)
 		}
-		if newA.permits(uuid) || (s.cred().On() && newA.permits(s.cred().CredentialID(c))) {
+		if newA.Permits(uuid) || (s.cred().On() && newA.Permits(s.cred().CredentialID(c))) {
 			kept[c.Provider] = true
 		}
 	}

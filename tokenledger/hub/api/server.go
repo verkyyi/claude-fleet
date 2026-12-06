@@ -401,8 +401,9 @@ type Server struct {
 	// credproxy`, claude-fleet#1973) to POST /v1/fleet/credproxy/resolve
 	// (CCQUOTA_FLEET_CREDPROXY_TOKEN[_FILE]); empty = the route answers 503.
 	CredProxyToken string
-	// sessCred caches verified passes' rows for ≤ 30 s.
-	sessCred sessionCredCache
+	// sessCred is the core's cache of verified passes (≤ 30 s), kept here so
+	// it outlives one s.cred() call.
+	sessCred credgate.PassCache
 	// leaseNow replaces the lease clock in tests (claude-fleet#1422).
 	leaseNow func() time.Time
 	// budgetNow replaces the per-person budget clock in tests (claude-fleet#1977).
@@ -533,7 +534,7 @@ type Server struct {
 	recent recentTable
 	// limits is the accounts the cluster proxy saw a quota 429 on
 	// (claude-fleet#2115); the session pick puts them last.
-	limits limitMemo
+	limits credgate.LimitMemo
 
 	// devices holds `fleet login` device-code logins in progress.
 	devices deviceLogins

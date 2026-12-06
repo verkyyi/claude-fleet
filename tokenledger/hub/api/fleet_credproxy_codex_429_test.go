@@ -111,7 +111,7 @@ func testCodexSelection429Contract(t *testing.T, active bool) {
 			if err != nil || first == nil {
 				t.Fatal("missing credential", err)
 			}
-			limited := s.limits.limited(credvault.Codex, store.PoolPrincipal, s.Vault.CredentialID(*first), now)
+			limited := s.limits.Limited(credvault.Codex, store.PoolPrincipal, s.Vault.CredentialID(*first), now)
 			if limited != quota {
 				t.Fatalf("cooldown=%v quota=%v", limited, quota)
 			}
@@ -127,7 +127,7 @@ func testCodexSelection429Contract(t *testing.T, active bool) {
 			if len(seen) != 2 || seen[0] != `aid-pool {"input":"first"}` || seen[1] != wantID+` {"input":"next independent request"}` {
 				t.Fatalf("replay/wrong next account: %v", seen)
 			}
-			if quota && s.limits.limited(credvault.Codex, store.PoolPrincipal, s.Vault.CredentialID(*first), time.Unix(reset, 0)) {
+			if quota && s.limits.Limited(credvault.Codex, store.PoolPrincipal, s.Vault.CredentialID(*first), time.Unix(reset, 0)) {
 				t.Fatal("cooldown survived reset boundary")
 			}
 		})

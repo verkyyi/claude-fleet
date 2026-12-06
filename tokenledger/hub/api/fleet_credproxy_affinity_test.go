@@ -128,7 +128,7 @@ func TestCodexContinuationAcrossReplicas(t *testing.T) {
 		t.Fatalf("websocket selected/accepted: %d %+v %v", wsResp.StatusCode, afterWS, err)
 	}
 	// A quota cooldown refuses a pinned source; it cannot redirect the continuation.
-	s.limits.mark(credvault.Codex, store.PoolPrincipal, s.Vault.CredentialID(*first), time.Now().Add(time.Hour))
+	s.limits.Mark(credvault.Codex, store.PoolPrincipal, s.Vault.CredentialID(*first), time.Now().Add(time.Hour))
 	call(p2, `{"previous_response_id":"old-ref","input":"continue"}`, 409)
 	// Reauth and allowlist are checked again even with a durable reference.
 	if err := s.Store.MarkReauthRequired(store.PoolPrincipal, credvault.Codex, "poolcx2", "fixture", true, time.Now()); err != nil {
