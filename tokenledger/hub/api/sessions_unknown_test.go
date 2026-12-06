@@ -23,21 +23,41 @@ func unknownFleet(f control.Fleet) control.Fleet {
 
 func sessionsIs(p *int, n int) bool { return p != nil && *p == n }
 
+// waitUnreadable waits until host's unreadable beat has landed in BOTH places
+// it is written, one after the other (nodes.go: NodeHeartbeat, then
+// recordFleets): the roster says the login's count is unknown, and the fleet
+// registry holds the fleet as state "unknown". Waiting on the roster alone
+// left a window in which fleet_sessions — read off the registry — still
+// showed the previous beat; a slow run (Postgres under -race) landed in it.
+func waitUnreadable(t *testing.T, h *harness, host string) {
+	t.Helper()
+	waitFor(t, 3*time.Second, host+"'s unreadable beat", func() bool {
+		rostered := false
+		for _, n := range roster(t, h).Nodes {
+			if n.Hostname == host {
+				rostered = n.Sessions == nil
+			}
+		}
+		if !rostered {
+			return false
+		}
+		for _, x := range getFleet(t, h, "/v1/fleet/fleet_list", 200)["fleets"].([]any) {
+			f := x.(map[string]any)
+			if f["machine_name"] == host && f["state"] == control.FleetStateUnknown {
+				return true
+			}
+		}
+		return false
+	})
+}
+
 func TestUnreadableFleetSessionsAreUnknown(t *testing.T) {
 	h, macD, macC, f5, f4 := twoNodes(t)
 	// Same load on both; mac-d's fleet cannot be read, mac-c runs one session.
 	macD.beatLoad("mac-d", "frank", machineA, 1, 0, unknownFleet(f5))
 	macC.beatLoad("mac-c", "frank", machineB, 1, 1, f4)
-	var snap NodesSnapshot
-	waitFor(t, 3*time.Second, "mac-d's unreadable beat", func() bool {
-		snap = roster(t, h)
-		for _, n := range snap.Nodes {
-			if n.Hostname == "mac-d" {
-				return n.Sessions == nil
-			}
-		}
-		return false
-	})
+	waitUnreadable(t, h, "mac-d")
+	snap := roster(t, h)
 
 	// /v1/nodes: null, with the fleet and the reason.
 	for _, n := range snap.Nodes {
@@ -155,14 +175,7 @@ func TestUnreadableFleetKeepsItsLastRows(t *testing.T) {
 		t.Fatalf("mac-d rows before = %d; want 1", got)
 	}
 	macD.beatLoad("mac-d", "frank", machineA, 1, 0, unknownFleet(f5))
-	waitFor(t, 3*time.Second, "mac-d's unreadable beat", func() bool {
-		for _, n := range roster(t, h).Nodes {
-			if n.Hostname == "mac-d" {
-				return n.Sessions == nil
-			}
-		}
-		return false
-	})
+	waitUnreadable(t, h, "mac-d")
 	if got := m5rows(); got != 1 {
 		t.Fatalf("mac-d rows while unreadable = %d; want the last-read 1, not 0", got)
 	}
