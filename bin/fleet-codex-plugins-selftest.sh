@@ -55,6 +55,11 @@ cp "$HOME_C/config.toml" "$WORK/orig.toml"
 MK="$WORK/market"
 mkdir -p "$MK/.claude-plugin"
 cp -RL "$ROOT/plugins" "$MK/plugins"            # -L: the shadow root links it; never edit the real one
+# fleet-epic ships no skill any more (the design page is gone, conf/gone.list). The legs
+# below still need a plugin SKILL — the old bridge linked one, `mention` names one — so
+# the COPY gets a fixture under the name those old links carry on a real login.
+mkdir -p "$MK/plugins/fleet-epic/skills/epic-page"
+printf -- '---\nname: epic-page\ndescription: selftest fixture\n---\n\nfixture\n' > "$MK/plugins/fleet-epic/skills/epic-page/SKILL.md"
 python3 - "$ROOT/.claude-plugin/marketplace.json" "$MK/.claude-plugin/marketplace.json" <<'P'
 import json, sys
 m = json.load(open(sys.argv[1])); json.dump(m, open(sys.argv[2], "w"))

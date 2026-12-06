@@ -48,7 +48,7 @@
 
 | 组件 | 类别 | 理由 |
 |---|---|---|
-| 任务设计页（历史包名 `fleet-epic`） | 按需 | 保留 `/fleet-task-plan` 与页面模板；旧 EPIC 命令返回退役说明，不创建集合或 driver。旧安装不触发自动重装。 |
+| 退役入口（历史包名 `fleet-epic`） | 按需 | 只剩旧 EPIC 命令与 driver 的退役说明，不创建集合或 driver；不带 skill，也不带页面模板。旧安装不触发自动重装。 |
 | 浏览器（`fleet-browser`） | 按需 | 用户选择浏览器能力后安装，不进入普通默认。 |
 | 基础设施运维（`fleet-infra`） | 按需 | 运维人员主动安装；既有代码明确拒绝把它列为托管默认。 |
 
@@ -161,7 +161,7 @@ Codex 映射和插件管理器的文件依赖，相关改动会进入 PR 的自�
 | 首次使用 | `fleet-onboard* fleet-guide* fleet-doctor-onboard*` | 新人入口与验收 |
 | 内容送达与阅读 | `fleet-open* fleet_open* fleet-show* open-url*` | 打开与文件送达 |
 | 仓库接入与帮助 | `fleet-repo.sh fleet-repo-* fleet_repo_authority* dash-repo-add*` | 仓库注册与选择；显式分阶段选择这个 login 的人的任务权威（#4395、#4901），没有常驻进程 |
-| 任务设计页 | `fleet-epic* epic-page* fleet-role-retirement*` | 设计页、退役入口与历史读取 |
+| 退役入口 | `fleet-epic* fleet-role-retirement*` | 退役入口与历史读取 |
 | 浏览器 | `fleet-browser*` | 浏览器插件 |
 | 操作者终端集成 | `fleet-iterm* fleet-tcc*` | 设备集成 |
 | 凭据代理 | `fleet-cred-proxy* fleet-proxy-quota* fleet_upstream_stats* fleet_cred_ctl*` | 订阅代理 |
