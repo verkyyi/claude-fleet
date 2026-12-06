@@ -108,7 +108,7 @@ fleet hub unset fleet.person_budget.gh:1234567              # 取消上限
 - **全站每天自动开通的上限**：`fleet hub set fleet.qr.daily 100`（默认 100，北京时间按天）；过了回「明天再扫」。
 - **机器或订阅池忙时排队**：扫码的人先收到「排队中 · 前面还有 n 位」，轮到时服务号再推一条「轮到你了」。
 - **刷号告警**：一张码 10 分钟内开通超过 `fleet.qr.burst`（默认 30）人，这张码自动暂停，每位管理员收到一条通知；看过后在运营台恢复或停用。
-- **试用卡住会推给你**：有人排队超过 10 分钟（`queue_long`）、15 分钟内开会话失败 3 次以上（`start_failed`，不分是谁）、机器掉线（`node_lost`）——这些和其他所有 tokenman 告警都推到管理员的微信（hub 的 `FLEET_NOTIFY_KF_*`）；同一类 `fleet.alert.quiet_mins`（默认 30）分钟内只推一次，没推的照样记在 `GET /v1/fleet/fleet_alerts`。
+- **试用卡住会推给你**：有人排队超过 10 分钟（`queue_long`）、15 分钟内开会话失败 3 次以上（`start_failed`，不分是谁）、机器掉线（`node_lost`）、一台在线机器连续 30 分钟不接新会话（`node_not_ready`：缺 gh、缺凭据，或一个仓库的 checkout 都没有）、自动派发找不到任何能放的机器（`no_eligible_node`）——这些和其他所有 tokenman 告警都推到管理员的微信（hub 的 `FLEET_NOTIFY_KF_*`）；同一类 `fleet.alert.quiet_mins`（默认 30）分钟内只推一次，没推的照样记在 `GET /v1/fleet/fleet_alerts`。
 - **需要审批的码**：扫码只在「申请」里留一条待审，批准时用这张码的试用方案。
 
 **连接 Agent 即试用**：没用过的人在外部 Agent（比如 WorkBuddy 的 MCP 连接器）里点「连接」，会先到授权页、再去登录；默认这时他不在名单上，会被引去「申请使用」。建一张渠道名叫 `workbuddy`、不要审批的码，再 `fleet hub set fleet.agent_trial_code <码的 id>`（`tc-…`，运营台码的详情里有；`off` = 关，默认关），这类**正要去授权页**的登录就按这张码开通试用，和扫这张码完全一样：每个微信号（或邮箱、GitHub 账号）一辈子一次、码的上限、`fleet.qr.daily`、机器忙时排队、刷号告警都照旧，开通的人是带这张码试用限额的成员，登录后直接回到授权页。排队、当天名额发完、已经试用过、码停用或发完时，授权路上会显示一页说明，不会反复跳回登录。别的路过来的登录不受影响。默认只有微信登录走这条路（邮箱随手可注册）；要放开用 `fleet hub set fleet.agent_trial_ways "wechat,email,github"`。

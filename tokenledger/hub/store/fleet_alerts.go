@@ -109,6 +109,16 @@ const (
 	// cluster's name; the detail lists the waiting pods and stays current
 	// while open (UpdateFleetAlertDetail); cleared once none waits that long.
 	AlertClusterFull = "cluster_full"
+	// AlertNodeNotReady: a live login has said it cannot take a new session
+	// (its heartbeat's ready=false: no gh, no credential, no checkout at
+	// all) for longer than notReadyAfter (claude-fleet T1692: a machine sat out
+	// of placement for a day and a half and nobody heard). Subject its
+	// endpoint; cleared by the first sweep that finds it ready, gone or lost.
+	AlertNodeNotReady = "node_not_ready"
+	// AlertNoEligibleNode: an auto placement found no machine that could take
+	// the start (NO_ELIGIBLE_NODE, claude-fleet T1692). Subject "hub"; the
+	// detail is the refusal; cleared by the next auto placement that lands.
+	AlertNoEligibleNode = "no_eligible_node"
 )
 
 // How a raised row was handed to the hub's notifier (claude-fleet QSSW): ""
