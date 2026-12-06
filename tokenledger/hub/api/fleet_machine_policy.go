@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -55,7 +56,7 @@ const (
 	machinePolicyMax = 256
 	// MachineDisabledWord is what a person reads on a session on a machine
 	// off their list.
-	MachineDisabledWord = "已停用（管理员限制）"
+	MachineDisabledWord = credgate.MachineDisabledWord
 	// MachineAvailDisabled is a session's / machine's availability in a
 	// person's list while their allowlist leaves the machine out.
 	MachineAvailDisabled = "disabled"
@@ -407,7 +408,7 @@ func (s *Server) machinePolicyPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.settingAudit(actorOf(r), key, settings[key], value, now)
-	s.sessCred.drop("") // every cached pass is judged again on its next verify
+	s.cred().ForgetPass("") // every cached pass is judged again on its next verify
 	s.relayCacheReset()
 	s.BroadcastCreds("machine policy") // every node leases now: the copies leave at once (#3744)
 	if s.entryOn() {

@@ -29,7 +29,7 @@ func TestKeyRotationSessionPassH1(t *testing.T) {
 	}
 	oldKey := h.srv.SessionCredKey
 	h.srv.SessionCredKey = bytes.Repeat([]byte{4}, 32)
-	h.srv.sessCred.drop("")
+	h.srv.sessCred.Drop("")
 
 	// No PREV: the rotation strands it — the break this issue is about.
 	if v := sessVerify(t, h, map[string]any{"cred": cred}); v["valid"] == true {
@@ -77,7 +77,7 @@ func TestKeyRotationSessionPassH1(t *testing.T) {
 	}
 	// PREV dropped: the renewed pass lives on, the old string does not.
 	h.srv.SessionCredKeyPrev = nil
-	h.srv.sessCred.drop("")
+	h.srv.sessCred.Drop("")
 	if v := sessVerify(t, h, map[string]any{"cred": renewed}); v["valid"] != true {
 		t.Fatalf("renewed pass after PREV dropped: %v", v)
 	}
@@ -97,7 +97,7 @@ func TestKeyRotationRelayKey(t *testing.T) {
 
 	h.srv.RelaySignKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, ed25519.SeedSize))
 	newPub := h.srv.RelaySignKey.Public().(ed25519.PublicKey)
-	h.srv.sessCred.drop("")
+	h.srv.sessCred.Drop("")
 	if h.srv.SessionPubPrev() != "" || h.srv.RelayPubPrev() != "" {
 		t.Fatal("no PREV, yet a previous key is named")
 	}
