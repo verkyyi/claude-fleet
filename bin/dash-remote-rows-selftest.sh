@@ -1147,7 +1147,18 @@ st_eq "R: a pool token file counts" "True|True|True|True|" "$(rdy)"
 rm -f "$FLEET_CONF_DIR/accounts/alpha"; mkdir -p "$FLEET_CONF_DIR/accounts/beta.hub"; printf '{}' > "$FLEET_CONF_DIR/accounts/beta.hub/.credentials.json"
 st_eq "R: a pool account's hub credential counts" "True|True|True|True|" "$(rdy)"
 rmdir "$WORK/main"
-st_eq "R: a missing checkout is named" "False|True|True|False|checkout:$S/app" "$(rdy)"
+st_eq "R: no hosted repo has its checkout (the install is not done): not ready, named" "False|True|True|False|checkout:$S/acme/app" "$(rdy)"
+# T1692: ONE repo with no checkout — 2026-12-04 a selftest fixture's fleet
+# (acme/app, no checkout) in a live conf dir took the whole login out of
+# placement. Another fleet's repo is in place: the login is ready, and only a
+# start on acme/app is held (repo_missing names it as checkout:<fleet>/<repo>).
+mkdir -p "$WORK/conf/fleets/ok$$" "$WORK/okmain"; : > "$WORK/conf/fleets/ok$$/conf"
+fx_repo "$WORK/conf" "ok$$" o/good FLEET_MAIN="$WORK/okmain"
+rdyr() { PATH="$SHIMPATH" bash "$CREAD" ready 2>/dev/null | python3 -c 'import json, sys
+d = json.load(sys.stdin); print("%s|%s|%s|%s|%s" % (d["ready"], d["checkouts"], ",".join(d["missing"]), d["repo_ready"], ",".join(d["repo_missing"])))'; }
+st_eq "R: one repo's checkout missing, another's there: ready; only that repo's starts held" \
+  "True|False||False|checkout:$S/acme/app" "$(rdyr)"
+rm -rf "${WORK:?}/conf/fleets/ok$$" "${WORK:?}/okmain"
 mkdir -p "$WORK/main"
 got=$(cd "$BIN" && PATH="$SHIMPATH" python3 -c 'import sys, fleet_control as c
 ctl = c.Control(sys.argv[1])

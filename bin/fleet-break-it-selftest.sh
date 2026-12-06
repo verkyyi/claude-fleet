@@ -4786,6 +4786,31 @@ drill_newcomer_login_no_gh() {
   SECS=$(since "$t0")
 }
 
+# ---- ready-one-repo-no-checkout (T1692): a fleet hosting a repo with no checkout
+# (2026-12-04: a selftest fixture's acme/app left in the live conf dir) read the
+# WHOLE login not ready, and the hub placed nothing there for a day and a half.
+# Now a missing checkout holds only starts on that repo, and the doctor says so.
+drill_ready_one_repo_no_checkout() {
+  CAP=30; local t0 w got
+  t0=$(now)
+  w=$(mktemp -d "${TMPDIR:-/tmp}/brk-noco.XXXXXX")
+  mkdir -p "$w/bin" "$w/home/.claude" "$w/c/fleets/fleet" "$w/c/fleets/brkls1" "$w/main"
+  printf '#!/bin/sh\nexit 0\n' > "$w/bin/gh"; printf '#!/bin/sh\nexit 1\n' > "$w/bin/security"
+  chmod +x "$w/bin/gh" "$w/bin/security"; printf '{}' > "$w/home/.claude/.credentials.json"
+  : > "$w/c/fleets/fleet/conf"; : > "$w/c/fleets/brkls1/conf"
+  fx_repo "$w/c" fleet o/good FLEET_MAIN="$w/main"
+  fx_repo "$w/c" brkls1 acme/app
+  got=$(HOME="$w/home" FLEET_CONF_DIR="$w/c" PATH="$w/bin:$PATH" bash "$ROOT/bin/fleet-control-read.sh" ready 2>/dev/null)
+  rm -rf "$w"
+  case "$got" in *'"ready":true'*'"repo_missing":["checkout:brkls1/acme/app"]'*) ;;
+    *) WHY="one fleet's repo with no checkout took the login out (want ready, only acme/app held): $got"; return 1 ;; esac
+  grep -q 'func repoNotReadyFor' "$ROOT/tokenledger/hub/api/fleet_write.go" \
+    || { WHY="the hub no longer holds a missing checkout to its own repo (repoNotReadyFor)"; return 1; }
+  grep -q 'warn placement' "$ROOT/bin/fleet-doctor.sh" || { WHY="the doctor's placement row is gone"; return 1; }
+  WHAT='一个 fleet 的仓库没有 checkout → 登录仍 ready，只有那个仓库的新会话不放过来（hub repoNotReadyFor），doctor 的 placement 行点名'
+  SECS=$(since "$t0")
+}
+
 # ---- login-remove-no-fda (#2953): the node program has no Full Disk Access, so
 # TCC kept sysadminctl -deleteUser out of the home's ~/Desktop and it failed every
 # hub-sent remove (33 of 33 on mac-d), exit 1 with the record left. Now a failed

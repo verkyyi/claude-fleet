@@ -3514,6 +3514,35 @@ if [ -d "$conf_dir" ]; then
 $(_fleet_confs "$conf_dir")
 EOF
 fi
+# placement (task T1692): what the hub reads off this login when it places a new
+# session — fleet-control-read.sh ready, the node agent's own reader, never a
+# second judgement. A repo with no checkout holds only starts on that repo; the
+# login reads not-ready only when nothing it needs is there. 2026-12-04 a stray
+# fleet's acme/app (no checkout) said «not ready» on the hub's dispatch log for a
+# day and a half and nowhere a person looks — this row is where it shows.
+pl_rd="$(dirname "$0")/fleet-control-read.sh"
+if [ -f "$pl_rd" ] && [ -d "$conf_dir" ] && command -v python3 >/dev/null 2>&1; then
+  pl_out=$(FLEET_CONF_DIR="$conf_dir" bash "$pl_rd" ready 2>/dev/null | python3 -c 'import json, sys
+try: d = json.load(sys.stdin)
+except Exception: sys.exit(0)
+co = [w[len("checkout:"):] for w in d.get("repo_missing") or [] if w.startswith("checkout:")]
+other = [w for w in d.get("missing") or [] if not w.startswith("checkout:")]
+if not d.get("ready"):
+    print("warn\t不放新会话：hub 读这台 not ready（%s）— 自动放置一个也不给这台" % ", ".join(d.get("missing") or ["?"]))
+elif co:
+    print("warn\t%s — 这些仓库的新会话不放到这台（hub：not ready: checkout:…）；别的仓库照常。clone 到 FLEET_MAIN，或用 fleet-repo.sh remove 拿掉它" % " · ".join("fleet %s 的仓库 %s 没有 checkout" % tuple(c.split("/", 1)) for c in co if "/" in c))
+elif d.get("repo_ready") is False:
+    print("warn\t仓库会话不放到这台（%s）；家目录会话照常" % ", ".join(d.get("repo_missing") or ["?"]))
+else:
+    print("pass\thub 可往这台放新会话（ready）")' 2>/dev/null)
+  case "$pl_out" in
+    warn*) warn placement "${pl_out#*	}" ;;
+    pass*) pass placement "${pl_out#*	}" ;;
+  esac
+  unset pl_out
+fi
+unset pl_rd
+
 # 跟仓库 / 分到 (T673): does this machine follow its person's repo set, and where
 # did the hub send sessions in the last 24 hours — fleet-repo-follow.py's record,
 # never a hub call from here. No record ⇒ no rows.

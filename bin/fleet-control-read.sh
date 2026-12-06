@@ -818,10 +818,21 @@ for line in sys.stdin:
       [ -n "$cen" ] && [ "$(_fleet_node_env_val CCQUOTA_FLEET_CREDS 2>/dev/null)" = 0 ] && creds=true
     fi
     [ "$creds" = true ] || missing="$missing creds"
+    # A registered repo with no checkout (issue T1692) is that REPO's problem,
+    # never the login's: 2026-12-04 a selftest fixture left a fleet hosting
+    # acme/app (no checkout) in a live conf dir and the whole login read
+    # not-ready — no session of any repo, nor a home one, was placed here for a
+    # day and a half. So a missing checkout is named in `repo_missing` as
+    # `checkout:<fleet>/<owner/name>` (the hub passes a start over only when it
+    # names THAT repo) and makes `ready` false only when NO hosted repo has one
+    # — a login whose install is not done yet, the first-join case #1475 meant.
+    # `checkouts` still says whether every one is in place.
     checkouts=true
     nrepos=0
     nall=0
     nnone=0
+    nco=0
+    cmissing=''
     while IFS=$'\t' read -r s _c; do
       [ -n "$s" ] || continue
       while IFS= read -r r; do
@@ -833,7 +844,8 @@ for line in sys.stdin:
           fleet_repo_is_seed "$s" "$r" || nrepos=$((nrepos + 1))
         fi
         m=$( fleet_load_conf "$s" >/dev/null 2>&1; fleet_load_repo_conf "$s" "$r" >/dev/null 2>&1; printf '%s' "${FLEET_MAIN:-}" )
-        [ -n "$m" ] && [ -d "$m" ] || { checkouts=false; missing="$missing checkout:$s/${r##*/}"; }
+        if [ -n "$m" ] && [ -d "$m" ]; then nco=$((nco + 1))
+        else checkouts=false; cmissing="$cmissing checkout:$s/$r"; fi
       done < <(fleet_repos "$s" 2>/dev/null)
     done < <(fleet_each_conf)
     if [ "$nall" -gt 0 ] || [ "$nnone" -eq 0 ]; then
@@ -841,9 +853,12 @@ for line in sys.stdin:
     fi
     gh_met=$gh_ok; [ "$gh_ok" = true ] || [ "$nrepos" -gt 0 ] || gh_met=true
     [ "$gh_met" = true ] || missing="gh$missing"
-    ready=false; [ "$gh_met" = true ] && [ "$creds" = true ] && [ "$checkouts" = true ] && ready=true
+    # no hosted repo has its checkout: the install is not done — not ready
+    [ "$checkouts" = true ] || [ "$nco" -gt 0 ] || missing="$missing$cmissing"
+    ready=false; [ "$gh_met" = true ] && [ "$creds" = true ] && { [ "$checkouts" = true ] || [ "$nco" -gt 0 ]; } && ready=true
     rmissing=$missing
     [ "$gh_ok" = true ] || [ "$nall" -eq 0 ] || [ "$gh_met" = false ] || rmissing="gh$missing"
+    [ "$nco" -eq 0 ] || rmissing="$rmissing$cmissing"
     rready=$ready; [ -z "$rmissing" ] || rready=false
     printf '{"ready":%s,"gh":%s,"creds":%s,"checkouts":%s,"missing":[' "$ready" "$gh_ok" "$creds" "$checkouts"
     sep=''; for w in $missing; do printf '%s"%s"' "$sep" "$w"; sep=','; done
