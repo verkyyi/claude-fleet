@@ -4475,8 +4475,8 @@ _drill_go_tests() {  # <tests> <test file> <what> [<package>, default ./hub/api]
   esac
 }
 
-# ---- capacity-silent (T1692): macmini read not ready for a day and a half and
-# mini2 filled until auto placement refused NO_ELIGIBLE_NODE — nobody heard.
+# ---- capacity-silent (T1692): a machine read not ready for a day and a half and
+# the other filled until auto placement refused NO_ELIGIBLE_NODE — nobody heard.
 # Now node_not_ready (30 min) and no_eligible_node are fleet alerts, pushed
 # through AlertNotifyTick like the rest.
 drill_capacity_silent() {

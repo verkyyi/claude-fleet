@@ -111,7 +111,7 @@ const (
 	AlertClusterFull = "cluster_full"
 	// AlertNodeNotReady: a live login has said it cannot take a new session
 	// (its heartbeat's ready=false: no gh, no credential, no checkout at
-	// all) for longer than notReadyAfter (claude-fleet T1692: macmini sat out
+	// all) for longer than notReadyAfter (claude-fleet T1692: a machine sat out
 	// of placement for a day and a half and nobody heard). Subject its
 	// endpoint; cleared by the first sweep that finds it ready, gone or lost.
 	AlertNodeNotReady = "node_not_ready"
