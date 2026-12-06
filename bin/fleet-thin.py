@@ -175,7 +175,9 @@ FLEET_THIN_UPDATE_IDLE (30), FLEET_THIN_UPDATE_HOLD (3600), FLEET_REMOTE_BIN (.c
 FLEET_CLIENT_PASTE=0 (drops and ⌃V byte for byte), FLEET_ITERM_KEYS=0,
 FLEET_THIN_FIRST_RETRY (10), FLEET_HOME_FIRST_OPENING_MAX (2400), FLEET_THIN_FIRST_SETTLE (600),
 FLEET_THIN_FIRST_WAIT (300),
-FLEET_THIN_FIRST_ROUNDS (3), FLEET_THIN_FETCH_SECS (600), FLEET_THIN_LOG. Seams (tests): FLEET_THIN_ARGV_CMD (in place of
+FLEET_THIN_FIRST_ROUNDS (3), FLEET_THIN_FETCH_SECS (600), FLEET_THIN_LOG,
+FLEET_THIN_TTY_SECS (2) · FLEET_THIN_TTY_WATCH=0 · FLEET_THIN_SWEEP=0: the terminal watch and the
+startup sweep of this install's loops left with no terminal (issue #5788). Seams (tests): FLEET_THIN_ARGV_CMD (in place of
 `fleet-connect.py --argv`), FLEET_THIN_UPDATE_CMD (in place of
 `fleet-client-update.sh start`), FLEET_THIN_POLL_CMD (in place of
 `fleet-client-update.sh poll`), FLEET_CLIENT_CLIP_CMD (the clipboard),
@@ -448,6 +450,154 @@ def alive_opts():
 
 def ms(t0, t1=None):
     return "%d" % (((t1 or time.time()) - t0) * 1000)
+
+
+# -- a loop with no terminal left (issue #5788) ------------------------------
+# A closed tab whose SIGHUP never reached the loop (another process group, a
+# blocked mask, an exec'd new version) left it reconnecting forever with no
+# terminal: 43 of them on one Mac, 1–20 days old, each a 看台 on the home.
+# What a lost terminal looks like (macOS and Linux alike, measured): a zero-byte
+# write to it is EIO, tcgetpgrp is ENOTTY once the session lost it, the parent
+# shell is gone (ppid 1) — the same whether or not the loop leads the session.
+def tty_probe():
+    """What the watch can ask: (fd 0 has a controlling terminal, fd 1 is a tty, ppid)."""
+    try:
+        os.tcgetpgrp(0)
+        ctty = True
+    except OSError:
+        ctty = False
+    return ctty, os.isatty(1), os.getppid()
+
+
+def tty_lost(base):
+    """The word for why the terminal `tty_probe()` saw at the start is gone, or ""."""
+    ctty, out_tty, ppid = base
+    if out_tty:
+        try:
+            os.write(1, b"")
+        except BlockingIOError:
+            pass
+        except OSError as e:
+            if e.errno in (errno.EIO, errno.ENXIO, errno.EBADF, errno.ENOTTY):
+                return "tty-write-%s" % errno.errorcode.get(e.errno, e.errno)
+    if ctty:
+        try:
+            os.tcgetpgrp(0)
+        except OSError as e:
+            return "tty-gone-%s" % errno.errorcode.get(e.errno, e.errno)
+    if ppid != 1 and os.getppid() == 1:
+        return "parent-gone"
+    return ""
+
+
+# The startup sweep: loops of the SAME install (so the same login's conf, the
+# same hub) that have no terminal and no parent — never one with a terminal,
+# never another install's, never our own.
+_REAPERS = ("launchd", "systemd", "init", "tini", "dumb-init")
+
+
+def install_family(path):
+    """The install a fleet-thin.py path belongs to: `<root>` for `<root>/bin/…`
+    and for `<root>.versions/<key>/bin/…` (fleet-versions-lib.sh). Both the path
+    as spelled and as resolved, so a link to the version counts."""
+    out = set()
+    for p in (os.path.normpath(path), os.path.realpath(path)):
+        d = os.path.dirname(os.path.dirname(p))
+        par = os.path.dirname(d)
+        out.add(par[:-len(".versions")] if par.endswith(".versions") else d)
+    return out
+
+
+def ps_rows():
+    """[(pid, ppid, tty, argv words)] of this login's processes."""
+    try:
+        txt = subprocess.run(["ps", "-A", "-ww", "-o", "pid=,ppid=,uid=,tty=,command="],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    me, rows = os.getuid(), []
+    for ln in txt.splitlines():
+        f = ln.split(None, 4)
+        if len(f) < 5 or not (f[0].isdigit() and f[1].isdigit() and f[2].isdigit()):
+            continue
+        if int(f[2]) != me:
+            continue
+        rows.append((int(f[0]), int(f[1]), f[3], f[4].split()))
+    return rows
+
+
+def thin_script(words):
+    """The fleet-thin.py path a process runs (its interpreter's first argument), or ""."""
+    for w in words[:3]:
+        if os.path.basename(w) == "fleet-thin.py":
+            return w
+    return ""
+
+
+def orphan_thins(rows=None, family=None, me=None):
+    """The pids of this install's fleet-thin loops that no terminal holds."""
+    rows = ps_rows() if rows is None else rows
+    family = install_family(os.path.join(BIN, "fleet-thin.py")) if family is None else family
+    me = os.getpid() if me is None else me
+    comm = {pid: (words[0] if words else "") for pid, _pp, _t, words in rows}
+    out = []
+    for pid, ppid, tt, words in rows:
+        if pid == me or tt not in ("?", "??", "-", ""):
+            continue
+        script = thin_script(words)
+        if not script or "--run" in words or not (install_family(script) & family):
+            continue
+        if ppid != 1 and os.path.basename(comm.get(ppid, "")) not in _REAPERS:
+            continue
+        out.append(pid)
+    return out
+
+
+def sweep_orphans():
+    """Stop the orphans orphan_thins() names: SIGTERM (their loop takes its ssh
+    with it), SIGKILL to what is left 3 s later. Off with FLEET_THIN_SWEEP=0."""
+    if os.environ.get("FLEET_THIN_SWEEP", "1") == "0":
+        return
+    rows = ps_rows()
+    pids = orphan_thins(rows)
+    if not pids:
+        return
+    kids = {p: [c for c, pp, _t, _w in rows if pp == p] for p in pids}
+    for p in pids:
+        try:
+            os.kill(p, signal.SIGTERM)
+            tlog("sweep", "", "", "", "", "", "", "a loop with no terminal (pid %d): stopped" % p)
+        except OSError:
+            pass
+
+    def finish():
+        time.sleep(3)
+        live = set(orphan_thins())
+        for p in pids:
+            for q in ([p] if p in live else []) + kids[p]:
+                try:
+                    os.kill(q, signal.SIGKILL)
+                except OSError:
+                    pass
+    threading.Thread(target=finish, daemon=True).start()
+
+
+class TtyWatch(threading.Thread):
+    """Every FLEET_THIN_TTY_SECS (2): the terminal still there? Gone ⇒ the
+    loop's hangup — called from here, so a SIGHUP that never comes (or is
+    blocked) does not matter. Off with FLEET_THIN_TTY_WATCH=0."""
+
+    def __init__(self, thin, base):
+        threading.Thread.__init__(self, daemon=True)
+        self.thin, self.base = thin, base
+
+    def run(self):
+        every = max(0.2, env_num("FLEET_THIN_TTY_SECS", 2))
+        while True:
+            time.sleep(every)
+            why = tty_lost(self.base)
+            if why:
+                self.thin.orphaned(why)
 
 
 # ---------------------------------------------------------------------------
@@ -1088,6 +1238,8 @@ class Thin:
         self.nudge = 0          # the view redrawn after the banner: 0 · 1 shrunk · 2 done
         self.progress = ""      # FLEET_CONNECT_PROGRESS: each route's result for the page
         self.broke_note = ""    # 看台连续 N 次没起来: said on the page until the next view
+        self.tty_base = tty_probe()   # the terminal we started on (issue #5788)
+        self.orphan_lock = threading.Lock()
 
     def ev(self, kind, **f):
         """One connection event for the hub — metadata only; never blocks."""
@@ -1679,7 +1831,10 @@ class Thin:
                             continue
                         data = b""
                     if not data:
-                        # the terminal is gone: as a SIGHUP
+                        # the terminal is gone: as a SIGHUP (said as one, issue #5788)
+                        why = tty_lost(self.tty_base)
+                        if why:
+                            self.orphaned(why)
                         self.hangup(signal.SIGHUP, None)
                     if self.page_on:
                         self.page_key(data)   # the reconnect page's keys (D4NW): never the session's
@@ -1790,6 +1945,17 @@ class Thin:
             self.profile(False)
         os._exit(128 + n)
 
+    def orphaned(self, why):
+        """The terminal is gone (issue #5788): end as on SIGHUP — the ssh with
+        us, nothing reconnecting in the background. Safe from any thread."""
+        if not self.orphan_lock.acquire(False):
+            return
+        try:
+            tlog("orphan", self.home or "-", "", "", "", "", "", "the terminal is gone (%s): ending" % why)
+            self.hangup(signal.SIGHUP, None)
+        finally:
+            os._exit(128 + signal.SIGHUP)
+
     def profile(self, on):
         if self.back:
             write_out(b"\x1b]1337;SetProfile=" + (b"fleet" if on else self.back.encode()) + b"\x07")
@@ -1895,8 +2061,17 @@ class Thin:
                 data = os.read(0, 1024)
                 if data:
                     self.page_key(data)
-        except (OSError, ValueError):
-            pass
+                else:
+                    # EOF between two connections: ⌃D in cooked mode, or the
+                    # terminal closed — the probe tells which (issue #5788)
+                    why = tty_lost(self.tty_base)
+                    if why:
+                        self.orphaned(why)
+        except (OSError, ValueError) as e:
+            if isinstance(e, OSError) and e.errno == errno.EIO:
+                why = tty_lost(self.tty_base)
+                if why:
+                    self.orphaned(why)
 
     def page_key(self, data):
         """A key on the reconnect page: ↵ / space / ⌃C retry now, q leaves, s the
@@ -2311,6 +2486,8 @@ class Thin:
         for s in (signal.SIGHUP, signal.SIGTERM):
             signal.signal(s, self.hangup)
         signal.signal(signal.SIGWINCH, self.resize)
+        if os.environ.get("FLEET_THIN_TTY_WATCH", "1") != "0" and (self.tty_base[0] or self.tty_base[1]):
+            TtyWatch(self, self.tty_base).start()
         backoff = [env_num("x", x) for x in
                    (os.environ.get("FLEET_THIN_BACKOFF") or "1,2,4,8,10").split(",") if x.strip()] or [1.0]
         rehome = int(env_num("FLEET_THIN_REHOME_AFTER", 3))
@@ -2562,7 +2739,16 @@ def main(argv):
     if not (os.isatty(0) and os.isatty(1)) and os.environ.get("FLEET_THIN_NO_TTY_OK") != "1":
         sys.stderr.write("fleet · %s\n" % tr("thin_no_tty"))
         return 2
-    return Thin(a.session, a.home, a.view, local=a.local).run()
+    sweep_orphans()   # this install's loops whose terminal closed (issue #5788)
+    thin = Thin(a.session, a.home, a.view, local=a.local)
+    try:
+        return thin.run()
+    finally:
+        # whatever ended the loop (a pick whose child the hangup took, a write
+        # that raised), a loop whose terminal is gone says so and ends as one
+        why = tty_lost(thin.tty_base)
+        if why:
+            thin.orphaned(why)
 
 
 if __name__ == "__main__":
