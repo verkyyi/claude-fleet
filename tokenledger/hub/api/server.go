@@ -575,6 +575,10 @@ type Server struct {
 	// session (claude-fleet T672, fleet_place.go).
 	placeHolds placeHoldBook
 
+	// notReady is when each live login first said ready=false, for
+	// node_not_ready (claude-fleet T1692, fleet_capacity_alerts.go).
+	notReady notReadyBook
+
 	// relayLocks serialises relay dispatch per target endpoint
 	// (claude-fleet#1421), so two heartbeat triggers never push one relay
 	// twice in the same instant.

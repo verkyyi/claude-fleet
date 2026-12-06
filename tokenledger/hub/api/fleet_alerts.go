@@ -181,6 +181,8 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 	s.SvcAlertTick(now)
 	s.QueueLongTick(now)
 	s.StartFailedTick(now)
+	// a live login out of placement too long (T1692)
+	s.NodeNotReadyTick(watched, now)
 	s.BoxDiskTick(now) // the box's disk before the kubelet evicts
 	// an ended trial's sessions, notices and data (claude-fleet WACK C8), hourly — its own goroutine: a stop waits on the node
 	go s.TrialRetentionTick(now)

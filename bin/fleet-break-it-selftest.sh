@@ -4475,6 +4475,24 @@ _drill_go_tests() {  # <tests> <test file> <what> [<package>, default ./hub/api]
   esac
 }
 
+# ---- capacity-silent (T1692): macmini read not ready for a day and a half and
+# mini2 filled until auto placement refused NO_ELIGIBLE_NODE — nobody heard.
+# Now node_not_ready (30 min) and no_eligible_node are fleet alerts, pushed
+# through AlertNotifyTick like the rest.
+drill_capacity_silent() {
+  CAP=120; local t0 f="$ROOT/tokenledger/hub/api/fleet_capacity_alerts.go"
+  t0=$(now)
+  grep -q 's.NodeNotReadyTick(watched, now)' "$ROOT/tokenledger/hub/api/fleet_alerts.go" \
+    || { WHY="the node sweep no longer runs NodeNotReadyTick"; return 1; }
+  grep -q 's.noEligibleAlert(repo, msg, now)' "$ROOT/tokenledger/hub/api/fleet_write.go" \
+    || { WHY="an auto NO_ELIGIBLE_NODE no longer raises no_eligible_node"; return 1; }
+  [ -f "$f" ] || { WHY="fleet_capacity_alerts.go is gone"; return 1; }
+  _drill_go_tests 'TestNodeNotReadyRaisedAfterThirtyMinutesAndCleared TestNoEligibleNodeAlertRaisedAndCleared' \
+    "$ROOT/tokenledger/hub/api/fleet_capacity_alerts_test.go" \
+    '在线机器 30 分钟不接新会话 → node_not_ready；自动派发无处可放 → no_eligible_node；都经告警推送给管理员，恢复即清（go test）' || return 1
+  SECS=$(since "$t0")
+}
+
 # ---- opening-never-ends (#2696): a newcomer's login that cannot be opened
 # read 「about 5s」 forever — a fixed 60 s ETA floored at 5, and no end to
 # pending / creating / unknown. Now: the machine's measured ETA, and failed +
