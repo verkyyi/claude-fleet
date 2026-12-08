@@ -1948,6 +1948,30 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # fleet bytecode — bin/fleet-cache-reclaim.py); log diskguard/cache-reclaim.log (T1253).
 # @label=Reclaim tool caches on low disk @group=disk @tier=advanced @scope=global @edit=bool
 #FLEET_DISK_CACHE_RECLAIM=1   # 0 = never touch the caches
+# Tiers, well before the warn line, sized to the volume (diskguard space_watch, log
+# diskguard/space.log). Under STRIP free: the regenerable build output (node_modules
+# dist build .next .turbo — ignored dirs only, never one another checkout links into)
+# of worktrees with no process inside, not locked and not written for STRIP_IDLE.
+# Under RELEASE free: cold-parked worktrees go oldest first under the cold release's
+# rules (clean, every commit on a remote ref, nothing inside; branch kept, a wake
+# makes it again) — whatever their age. Empty = the larger of 40 GB / 9% and of
+# 25 GB / 5.5% of the volume.
+# @label=Disk tiers on @group=disk @tier=advanced @scope=global @edit=bool
+#FLEET_DISK_TIERS=1           # 0 = neither tier runs (warn/floor stay)
+# @label=Strip build output below free GB @group=disk @tier=advanced @scope=global @edit=int @unit=GB
+#FLEET_DISK_STRIP_GB=
+# @label=Release cold-parked worktrees below free GB @group=disk @tier=advanced @scope=global @edit=int @unit=GB
+#FLEET_DISK_RELEASE_GB=
+# @label=Strip only worktrees idle for @group=disk @tier=advanced @scope=global @edit=int @unit=seconds
+#FLEET_DISK_STRIP_IDLE=21600
+# @label=Strip pass at most every @group=disk @tier=advanced @scope=global @edit=int @unit=seconds
+#FLEET_DISK_STRIP_EVERY=3600
+# @label=Strip pass time budget @group=disk @tier=advanced @scope=global @edit=int @unit=seconds
+#FLEET_DISK_STRIP_BUDGET=600
+# @label=Release pass at most every @group=disk @tier=advanced @scope=global @edit=int @unit=seconds
+#FLEET_DISK_RELEASE_EVERY=1800
+# @label=Cold-park worktrees released per pass @group=disk @tier=advanced @scope=global @edit=int
+#FLEET_DISK_RELEASE_MAX=10
 # (The volume the guard measures and the min seconds between incident captures are
 # fixed internal constants now — the guard measures the $TMPDIR volume the dash
 # cache writes to, else $HOME's (a Linux pod has no TMPDIR and its /tmp is the

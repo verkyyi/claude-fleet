@@ -37,6 +37,8 @@
 #   --orphan-watch    run only the orphaned-runaway check (what --watch also does)
 #   --cache-watch     run only the rebuildable-cache reclaim (what --watch also does;
 #                     under the warn line, every 6 h, detached by fleet-detach.py)
+#   --space-watch     run only the space tiers (what --watch also does): strip build
+#                     output, then release cold-parked worktrees (see space_watch)
 #   --fseventsd       print macOS fseventsd's "<rss-MB>\t<%cpu>\t<etime>" (issue #889);
 #                     empty on Linux / when it is not running. The doctor reads it.
 #   --orphans         print the CURRENT orphan candidates — "pid\t%cpu\tetime\trssMB\targv"
@@ -719,6 +721,79 @@ cache_watch() {
       "$free" "$BIN/fleet-cache-reclaim.py" 198<&- >> "$GDIR/cache-reclaim.log" 2>&1 </dev/null & ) >/dev/null 2>&1
   return 0
 }
+# --- the tiers (space_watch): give space back well before the floor -----------------
+# Relative to the volume, before the warn/floor lines (which stay as they were):
+#   strip   free < FLEET_DISK_STRIP_GB (default the larger of 40 GB and 9% of the
+#           volume): the regenerable build output (node_modules dist build .next
+#           .turbo — ignored dirs only, never one another checkout links into) of
+#           every linked worktree of this login's hosted repos with no process
+#           inside, not locked, no write for FLEET_DISK_STRIP_IDLE (6 h) —
+#           bin/fleet_worktree_space.py strip; at most every FLEET_DISK_STRIP_EVERY
+#           (3600 s), its own budget FLEET_DISK_STRIP_BUDGET (600 s)
+#   release free < FLEET_DISK_RELEASE_GB (the larger of 25 GB and 5.5%): cold-parked
+#           worktrees released oldest first under the cold release's own rules
+#           (clean, build output only, every commit on a remote ref, nothing inside;
+#           branch kept, a wake makes it again) whatever their age —
+#           fleet_park_cold.py release-due --min-age 0, at most
+#           FLEET_DISK_RELEASE_MAX (10) a pass, every FLEET_DISK_RELEASE_EVERY (1800 s)
+# Both detached (fleet-detach.py: no console needed) and logged in
+# diskguard/space.log. FLEET_DISK_TIERS=0 turns both off.
+vol_gb() {
+  df -Pk "$TARGET" 2>/dev/null | awk 'NR==2 { printf "%d", int($2/1048576) }'
+}
+tier_gb() {   # <knob value> <floor GB> <per-mille of the volume> <volume GB>
+  case "$1" in ''|*[!0-9]*) ;; *) printf '%s' "$1"; return 0 ;; esac
+  local v=$(( $4 * $3 / 1000 ))
+  [ "$v" -gt "$2" ] && printf '%s' "$v" || printf '%s' "$2"
+}
+space_mains() {
+  local f
+  for f in "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"/fleets/*/repos/*.conf; do
+    [ -f "$f" ] || continue
+    sed -n 's/^FLEET_MAIN="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$f"
+  done | sort -u
+}
+space_due() {   # <stamp name> <every> → 0 (and stamp) when that long has passed
+  local st="$GDIR/$1" last nowt
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
+  case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  [ $((nowt - last)) -ge "$2" ] 2>/dev/null || return 1
+  printf '%s\n' "$nowt" > "$st" 2>/dev/null
+}
+space_watch() {
+  [ "${FLEET_DISK_TIERS:-1}" = 0 ] && return 0
+  [ -f "$BIN/fleet_worktree_space.py" ] || return 0
+  local free vol strip rel log mains every
+  free=$(free_gb); [ -n "$free" ] || return 0
+  vol=$(vol_gb); case "$vol" in ''|*[!0-9]*) vol=0 ;; esac
+  strip=$(tier_gb "${FLEET_DISK_STRIP_GB:-}" 40 90 "$vol")
+  rel=$(tier_gb "${FLEET_DISK_RELEASE_GB:-}" 25 55 "$vol")
+  [ "$free" -lt "$strip" ] || [ "$free" -lt "$rel" ] || return 0
+  _dg_dir || return 0
+  log="$GDIR/space.log"
+  if [ "$free" -lt "$strip" ]; then
+    every=${FLEET_DISK_STRIP_EVERY:-3600}; case "$every" in ''|*[!0-9]*) every=3600 ;; esac
+    if space_due last-space-strip "$every"; then
+      mains=$(space_mains)
+      if [ -n "$mains" ]; then
+        printf '%s free=%sG < strip %sG (volume %sG): strip pass\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$free" "$strip" "$vol" >> "$log" 2>/dev/null
+        # shellcheck disable=SC2086  # one main checkout a line, none with a space (fleet_worktree_dir)
+        ( cd / && IFS=$'\n' && python3 "$BIN/fleet-detach.py" python3 "$BIN/fleet_worktree_space.py" strip \
+            --idle "${FLEET_DISK_STRIP_IDLE:-21600}" --budget "${FLEET_DISK_STRIP_BUDGET:-600}" --lock "$GDIR/space-strip.lock" \
+            $mains 198<&- >> "$log" 2>&1 </dev/null & ) >/dev/null 2>&1
+      fi
+    fi
+  fi
+  if [ "$free" -lt "$rel" ] && [ -f "$BIN/fleet_park_cold.py" ]; then
+    every=${FLEET_DISK_RELEASE_EVERY:-1800}; case "$every" in ''|*[!0-9]*) every=1800 ;; esac
+    if space_due last-space-release "$every"; then
+      printf '%s free=%sG < release %sG (volume %sG): cold-park release pass\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$free" "$rel" "$vol" >> "$log" 2>/dev/null
+      ( cd / && python3 "$BIN/fleet-detach.py" python3 "$BIN/fleet_park_cold.py" release-due --min-age 0 \
+          --limit "${FLEET_DISK_RELEASE_MAX:-10}" 198<&- >> "$log" 2>&1 </dev/null & ) >/dev/null 2>&1
+    fi
+  fi
+  return 0
+}
 transcript_watch() {
   [ "${FLEET_TRANSCRIPT_ARCHIVE:-1}" = 0 ] && return 0
   [ -x "$BIN/fleet-transcript-archive.sh" ] || return 0
@@ -1077,6 +1152,9 @@ case "${1:-}" in
   --cache-watch)
     cache_watch
     ;;
+  --space-watch)
+    space_watch
+    ;;
   --metrics)
     fleet_metrics_row diskguard
     ;;
@@ -1139,6 +1217,7 @@ EOF2
     ps_table_done
     transcript_watch                              # daily transcript archive (#1299), budgeted
     cache_watch                                   # under the warn line: rebuildable caches (T1253), detached
+    space_watch                                   # the tiers: strip build output < 40G, release cold parks < 25G
     home_watch                                    # a home pane left dead: respawn it (#1801)
     restore_watch                                 # a fleet that went down: pull it back up (#1784)
     resident_watch                                # spinner / webhook booted out: bootstrap it back (#1849)

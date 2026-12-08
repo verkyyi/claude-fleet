@@ -1059,6 +1059,16 @@ drill_detach_no_console() {
   WHAT='nohup 在没有控制台时退出：缓存回收、--now 回收观察照样在自己的会话里起来'
 }
 
+# disk-tiers-too-late: diskguard acted only at warn 15 GB / floor 12 GB (3% of a
+# 460 GB volume) and its reaction freed no worktree — the disk filled six times.
+drill_disk_tiers_too_late() {
+  CAP=60; local t0 out
+  t0=$(now)
+  out=$(bash "$BIN/disk-tiers-selftest.sh" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  SECS=$(since "$t0")
+  WHAT='低于 40G：闲置 worktree 的构建产物清掉（被链接的、有进程的、新写的、加锁的不动）；低于 25G：冷停放 worktree 最老的先交回；限频、有日志'
+}
+
 # agent-file-broken (issue #3122, EPIC #3111 C11): a custom session is a standard
 # agent file (`--as <name>` → `claude --agent <name>`). One written badly (a
 # frontmatter that cannot be read) or not there would open a session that is not
