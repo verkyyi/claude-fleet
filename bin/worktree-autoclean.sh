@@ -539,10 +539,11 @@ clean_fleet() {   # $1=main-checkout  $2=owner/name  $3=base-branch  $4=protecte
   # `added with --lock` idle with nothing inside — is let go, so the rules below
   # decide that worktree like any other. A person's lock is never touched.
   if [ -f "$BIN/fleet_worktree_space.py" ] && [ "${FLEET_WORKTREE_UNLOCK_STALE:-1}" != 0 ]; then
+    local ul_dry=''; [ "$DRY" = 1 ] && ul_dry=--dry-run
     while IFS= read -r ul; do
       case "$ul" in UNLOCK*|would-unlock*) say "$ul" ;; esac
     done <<UL_EOF
-$(python3 "$BIN/fleet_worktree_space.py" unlock-stale $([ "$DRY" = 1 ] && echo --dry-run) "$REPO_ROOT" 2>/dev/null)
+$(python3 "$BIN/fleet_worktree_space.py" unlock-stale ${ul_dry:+"$ul_dry"} "$REPO_ROOT" 2>/dev/null)
 UL_EOF
   fi
   dir=""; head=""; branch=""
