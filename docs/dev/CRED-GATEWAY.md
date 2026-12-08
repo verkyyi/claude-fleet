@@ -662,7 +662,7 @@ hub 自己的对外路由（`/v1/node/credentials`、`/v1/fleet/session-cred` �
 |---|---|---|
 | `resolve` | 通行证、provider | 这张通行证的人、这个会话能用的一份凭据（选号走核心推来的策略和预算，核心的时钟） |
 | `rebind` | 通行证、provider、刚 429 的 owner / account / credential_id | 只挪这个会话的绑定，挪到这个人能用的账号；点名的账号不是这个会话现在绑着的（别人的、自己没绑的、会话还没绑过），409 `rebind_not_bound`，什么都不标、不挪（⑤b，`TestProxyRebindNotBound`） |
-| `fallback` | 通行证、provider、模型 | 这个人的 Bedrock 兜底（开关、上限、profile 从核心存的推送设置读，不用调用方的）——交出去的是池子的 AWS 密钥对，见下面的例外 |
+| `fallback` | 通行证、provider、模型 | 这个人的 Bedrock 兜底（开关、上限、profile 从核心存的推送设置读，不用调用方的）——交出去的是池子的 AWS 密钥对，见下面的例外；核心没有这个人的推送文档时拒绝（⑤b：分不出试用和正式成员） |
 | `usage` | 通行证、provider、owner / account、用量、source | 只记到这张通行证的人和会话；点名别的人或别的会话 403。过期超过 `UsageGrace`（90 分钟）403 `usage_pass_expired`；通行证、人或机器被吊销 403 `usage_pass_revoked`；账号不是会话现在绑的、也不是这张通行证解析 / 换绑时拿到过的 403 `usage_account_not_bound`；`source=bedrock` 而这张通行证没在那个账号上批过兜底 403 `usage_not_fallback`；每个数上限 200 万、每个词 256 字节，超了 400 `usage_out_of_range`（⑤b，`TestUsage*`） |
 | 任何一条 | 无效 / 吊销 / 过期的通行证 | 什么都没有；不记账 |
 
@@ -711,20 +711,22 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 
 ③c 的独立安全审查（只读代码）里，下面这些不在 ③c 的 PR 里做。开关默认关，内嵌接法不受影响；**任何一处生产环境设 `CCQUOTA_FLEET_CREDGATE_URL` 之前，这一节必须清空**。
 
+**⑤b 之后这一节已清空**：每条要么划掉、写明怎么关的和哪条测试管着，要么写明「已定」。第一次在内部环境打开远程接法，照 §7 ⑤b 实现记录末尾的清单做。
+
 - ~~**【阻断】远程接法下 hub 签不出任务执行器和服务运行的通行证**~~ ⑤a 关：远程接法下这两种通行证走核心的 `MintPass`——核心写行（服务运行的行带服务、租户、运行）、用核心的时钟、寿命不超过 `PassTTL`（截止已过的只给 1 秒）；回读和吊销用已有的 `PassEndpoint` / `RevokePass`，没有「登记一行原始通行证」的方法。核心没给出通行证就明说（`ErrRemoteHubPass`），不交空串。内嵌接法原样（§7 ⑤a）。测试：`TestRemoteHubPass`、`TestRemoteHubPassRefused`、coretest 的 `hubpass.*` 两种接法各一遍；BREAK-IT `credgate-remote-hub-pass`。
 - ~~**全范围的 key 什么都能做**~~ ⑤a 定：**D、E、F（`EvalBudgets` 的计量对象、`Bind` / `AffinityBind` 的会话与端点、推送文档的正文）由 hub 说了算，hub 是这些事实的来源**——全范围的调用方就是 hub，核心照它说的记，不再按主体复查。护栏是全范围只该有一个：库里启用的全范围调用方多于一个时 `credgate serve` 启动打 WARNING（`TestCredgateSecondFullRange`）；已有一个时 `caller add --full-range` 别的 id 要加 `--another-full-range`（同一测试）。代理不再要全范围（下一条）。
 - ~~**窄调用方读不了自己的预算**~~ ⑤a 关：`EvalBudgets` 上了短名单（要 `budget:read`），手写的 `ownBudgetDocs` 只放行自己——每份文档的主体是 `svc:<自己>` 或记录上的 `svc:<自己>/<租户>`，每条规则只数自己服务的账（`svc` 账本、`id` 是自己、租户为空或在记录上）；空主体、`c:<自己>`、别人、别人的前缀、`/*`、混着读一律整次 403 `not_own`；时钟用核心的。测试：`TestNarrowEvalBudgets`；BREAK-IT `credgate-narrow-reads-other`。
 - ~~**中心代理的四条回调只验 bearer**~~ ⑤a 关：代理成了窄调用方（`proxy` 范围、没有主体），四条回调过和 `/v1/gw/` 一样的四道关，代理用自己的钥匙签（§5.4）；凭 key 加一张通行证能到的逐条写在 §5.4。测试：`TestProxyCallbackGates`、`TestProxyKeyAndOnePass`、`TestProxySignerInterop`、`TestCoreSignerSigns`；BREAK-IT `credgate-proxy-key-leaked`。
-- **重放缓存只在进程内存**（`credgate/claims.go` 的重放缓存）：核心重启或多副本时，声明在有效期内（约 150 秒）可以重放；100 万条的上限全体共用，一个调用方能把它塞满，让所有人的请求被拒。要落库，并按调用方各设上限。⑤a 之后窄的代理调用方也够得着：代理的签名方（拿到声明钥匙的人）同样能塞满这份共用的缓存。
+- ~~**重放缓存只在进程内存**~~ ⑤b 关：重放缓存落进核心自己的库，新表 `credgate_seen`（`(ns, k)` 主键，`ns = jti:<调用方>`），`(调用方, jti)` 唯一插入；一条声明活多久，行就留多久（`exp + 偏差` 与 `now + 2×MaxClaimsTTL` 取大）。每个调用方各有份额（`--replay-max` / `CCQUOTA_CREDGATE_REPLAY_MAX`，默认 10 万），塞满只拒它自己（429 `claims_replay_full`）；库读不了就拒（503 `replay_unavailable`），不退回内存；过期的行只由 `credgate serve` 每分钟清。迁移只有一句 `CREATE TABLE IF NOT EXISTS`，不碰别的表，可重复跑。测试：`TestReplayAcrossRestart`、`TestReplayAcrossReplicas`、`TestReplayShareFull`、`TestReplayTableDown`、`TestCredgateSeenMigration`（sqlite 和 Postgres 两条腿）、`TestCredgateSeenSpend`；BREAK-IT `credgate-replay-restart`。
 - ~~**`Caller.Budgets` 和 `Caller.Fallback` 没有被读**~~ ⑤a 关：`Caller.Budgets` 是服务自己的上限，和推来的文档同时生效、取更严（`TestCallerOwnCeiling`）；`pass:self` 的调用方没有自有上限、也没写 `--no-budget` 时 `key mint` 拒绝（`TestCredgateKeyNeedsBudget`）。`Caller.Fallback` 删了，`caller add --fallback` 拒绝（库里的列留着、只写空串，不迁移）。
-- **错误原文过线**：`credgate/wire.go` 的 `EncodeError` 一带、`server.go` 的 `coreRefuse` 与 fallback / usage 回调、`pass.go` 校验通行证时的 `hub error: …`，把 `err.Error()` 或上游的响应体交给调用方；`credgate/remote.go` 收到后又写进 hub 的日志。要改成固定文案 + 代码，原文只进核心自己的日志。⑤a 之后窄的代理调用方也够得着：代理的回调把 `err.Error()` 交给代理——`server.go` 的 `coreRefuse`（resolve、rebind 走它）、fallback 的两处出错分支（`fallbackCaller`、`BedrockFallback`）、usage 的两处（`RecordUsage`、`PushedBudget`）。
-- **用量回调收过期、吊销的通行证，数量和账号取自请求体**（`credgate/server/server.go` 的 `proxyUsage`，⑤a 审查）：拿着代理的 key、声明钥匙和任意一张曾经签发过的通行证，一次上报就能打满那个人和他的组织的预算，或用 `source=bedrock` 打满 Bedrock 的月上限（§5.4 例外第三条）。要限制迟到的时长（过期后一个宽限期内才收），并要求 account 在这张通行证的来源之内。
-- **认证之前的开销**：`/v1/gw/` 在验 key 之前读最多 4 MB 请求体；未知 key 每次查一次库（`KeyAuth.Authenticate`），没有限速。要先验 key 再读体，并给未知 key 加限速。
-- **其它**：
-  - `--behind-tls` 只是操作者的一句声明，核心不核实（例如不看 `X-Forwarded-Proto`、不要求只听本机）。
-  - `/version` 不带认证，暴露核心的 audience（id）。
-  - `ccquota credgate caller add` 对已存在的 id 会悄悄重新启用并换公钥，应当拒绝，改用明确的 `caller rotate` / `enable`。
-  - remote 来源的 URL 对持有 `sources:admin` 的调用方是盲 SSRF：URL 规则（`credvault.CoreURLOK`）只管 https 和本机 http，不管目标是不是内网地址。
+- ~~**错误原文过线**~~ ⑤b 关：过线的只有固定的码、固定的文字和一个 ref，原文只进核心自己的日志、在同一个 ref 那一行。核心拿外面文字的三个地方各包一层：存储（`scrubbedStore`，每个方法由测试生成，`scrubstore_gen.go`）、上游的令牌端点（`scrubbedRefresher`：拒绝只留状态码和 code，正文换成 ref）、锁的原因（`lockWord`：对所有调用方都是固定的词 + ref，全范围的 hub 也一样）。所以核心拼出来的回答（包括 `pass.go` 的 `hub error: …`）里只可能有固定的词。`EncodeError`、`coreRefuse`、fallback 和 usage 的出错分支一律 500 `internal` + ref。coretest 比的是调用方读到的词（`PublicWord`），ref 归一。测试：`TestErrorTextStaysOnCore`（存储、上游、KMS 各带记号失败，扫所有回答体、hub 一侧的日志和 hub 读到的错误，都没有记号，核心日志里有）、`TestScrubbedStoreGenerated`、`TestLockedReasonNarrow`；BREAK-IT `credgate-error-text-wire`。
+- ~~**用量回调收过期、吊销的通行证，数量和账号取自请求体**~~ ⑤b 关：过期只在 `UsageGrace`（90 分钟，理由写在 `credgate/server/usage.go`：一次请求最长能跑多久）之内收，超过 403 `usage_pass_expired`；通行证、人或机器被吊销 403 `usage_pass_revoked`（过期的通行证也读吊销）；账号必须是会话现在绑的，或这张通行证解析 / 换绑时拿到过的（记在 `credgate_seen`，`ns = pass:<id>`），否则 403 `usage_account_not_bound`；`source=bedrock` 只收这张通行证批过兜底的那个账号，否则 403 `usage_not_fallback`；每个数 ≤ 200 万、每个词 ≤ 256 字节，否则 400 `usage_out_of_range`。测试：`TestUsageAccountBound`、`TestUsageOldPassFillsBudget`（旧通行证填满那个人的预算）、`TestUsageBedrockWithoutFallback`（用 `source=bedrock` 填满月上限）、`TestUsageFieldCaps`；BREAK-IT `credgate-usage-callback-abuse`。
+- ~~**认证之前的开销**~~ ⑤b 关：`/v1/gw/` 和四条回调的顺序是 key → 读体 → 声明；没 key、坏 key、不认识的 key、吊销的 key、范围不对，一个字节都不读。库里没有的 key 按来源地址限速（令牌桶 20/秒、一次最多 200；超了 429 `key_rate_limited`，不查库）；不认识的 key 记 10 秒（没有任何 key 用这个前缀时记前缀，否则只记摘要，真 key 不受连累）；库里有的 key 不受限（`KeyAuth` 照旧每 `CallerKeyTTL` 读一次它的行）。三张表都有上限、条目会过期。测试：`TestKeyBeforeBody`、`TestUnknownKeyFlood`、`TestKeyLimiterBounded`；BREAK-IT `credgate-unknown-key-flood`。
+- **其它**（⑤b 全关）：
+  - ~~`--behind-tls` 只是操作者的一句声明~~：监听本机地址或 unix socket（新：`--addr unix:/path`）时不用别的；别的地址要么自己做 TLS，要么 `--behind-tls` 加 `--trusted-proxy <CIDR,…>`，每个请求都得来自其中之一、且它的头（`--proxy-header`，默认 `X-Forwarded-Proto`）恰好一个值 `https`，否则 403 `tls_not_forwarded`（`/healthz` 除外）；只说 `--behind-tls` 不给代理，启动拒绝。测试：`TestCredgateListenPlan`、`TestTLSForwarded`。
+  - ~~`/version` 不带认证，暴露核心的 audience~~：只有带着核心认得的 key 的请求才拿到 id，别的只有版本号。测试：`TestVersionNeedsKey`。
+  - ~~`caller add` 对已存在的 id 会悄悄重新启用并换公钥~~：⑤a 起已存在的 id 不加 `--replace` 就拒绝；⑤b 加 `caller rotate ID --public-key`、`caller enable|disable ID`、`caller set ID --<一个字段>`，各只改自己那个字段，打印改前 → 改后。测试：`TestCredgateCallerOneField`、`TestCredgateCallerReAdd`。
+  - ~~remote 来源的 URL 是盲 SSRF~~：核心借来源用的 HTTP 客户端不读环境里的代理，在拨号那一刻（DNS 解析和跳转之后、真正连的地址上）拒绝私网、回环、链路本地（含云的元数据地址）、CGNAT、未指定和组播地址，除非操作者用 `--remote-allow <CIDR,…>` 放行。测试：`TestDialGuard`（包括一个解析到回环的名字）。
 - **预算读失败时 resolve 放行**（`credgate/pushed.go` 的 `BudgetVerdict`）——**已定（⑤b）：保持**。这是今天生产上的行为：内嵌的 `credHub.BudgetVerdict`（`api/cred_core.go`）同样只在读成功且超额时拒绝，读失败放行；远程那边一样，另记一行核心日志。理由：预算账本读不出来是核心库的故障，此时 resolve 拒绝会让所有会话一起停，而超额的代价是一段时间内的多用、事后可见。Bedrock 兜底那条路相反，读失败就拒（`failClosedBudget`，和 hub 原来一样）：那是池子外的真钱。两种接法必须一致：要改成读失败拒绝，内嵌和远程在同一个 PR 里一起改，coretest 两边各跑一遍。测试：`TestBudgetReadFailureAtCallSites`（各个调用点读失败时的行为）、coretest 的 `fail.budget.*`（两种接法的预算判定一致）。
 
 ---
@@ -1247,7 +1249,78 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 写进 §5.8 留给 ⑤b 的：用量回调收过期、吊销的通行证且数量和账号取自请求体（新条目）；`fallback` 交出池子的 AWS 密钥对、`rebind` 先标到限后核对绑定（§5.4 的例外，`resolve.go` 本步不改）；「错误原文过线」和「重放缓存」两条现在也够得着窄的代理调用方。
 
-**留给 ⑤b 的**：§5.8 还剩的几条（用量回调的迟到与来源、重放缓存落库、错误原文过线、认证之前的开销、「其它」四条、预算读失败放行），和 ④ 审查留下的低危项。
+**留给 ⑤b 的**：§5.8 还剩的几条（用量回调的迟到与来源、重放缓存落库、错误原文过线、认证之前的开销、「其它」四条、预算读失败放行），和 ④ 审查留下的低危项——⑤b 做完，见下。
+
+#### ⑤b 实现记录
+
+⑤ 的下半：§5.8 剩下的条目（重放缓存、错误原文、用量回调、换号顺序、认证之前的开销、「其它」四条、预算读失败）和 ④ 审查留下的低危项。一项一个提交。开关仍是 `CCQUOTA_FLEET_CREDGATE_URL`，默认关；远程接法只在测试里接。
+
+**内嵌接法不变**：改动只在核心的服务端（`credgate/server`）、核心的命令行（`cmd/ccquota/credgate.go`）、hub 远程分支里的启动检查（`hubseal`、`cmd/ccquota/hub.go` 只在 `rem != nil` 时走的那几行），和一处内嵌的 `api/svc_pass.go`（见下）。`credgate/resolve.go` 没改；`credgate/wire.go` 的 `EncodeError` 只有远程的服务端用。存储只加了一张新表（`credgate_seen`，`ensureCredgateSeen` 一句 `CREATE TABLE IF NOT EXISTS`）和一个只读方法（`CredgateCallerKeyPrefixKnown`）；内嵌的 hub 不读也不写这张表，合并后自动部署时建出来是空的。
+
+| 项 | 怎么关的 | 测试 | BREAK-IT |
+|---|---|---|---|
+| 1 重放缓存落库 | `credgate_seen`，每个调用方一份份额，库读不了就拒，只由 `serve` 清 | `TestReplay*`、`TestCredgateSeen*` | `credgate-replay-restart` |
+| 2 错误原文不过线 | 存储、令牌端点、锁原因在核心入口各包一层；过线只有码 + 固定文字 + ref | `TestErrorTextStaysOnCore`、`TestScrubbedStoreGenerated`、`TestLockedReasonNarrow` | `credgate-error-text-wire` |
+| 3 用量回调 | 宽限 `UsageGrace`、吊销、账号必须绑过、`bedrock` 必须批过、每字段上限 | `TestUsage*` | `credgate-usage-callback-abuse` |
+| 4 换号顺序 | 核心的 rebind 回调先查绑定，不对 409 `rebind_not_bound`，`resolve.go` 不改 | `TestProxyRebindNotBound`、`TestProxyKeyAndOnePass` | `credgate-proxy-key-leaked`（锚点随之改） |
+| 5 认证之前的开销 | key → 读体 → 声明；不认识的 key 按地址限速、短暂记住 | `TestKeyBeforeBody`、`TestUnknownKeyFlood`、`TestKeyLimiterBounded` | `credgate-unknown-key-flood` |
+| 6 其它四条 | `--trusted-proxy` / `--proxy-header` / unix socket；`/version` 要 key；`caller rotate/enable/disable/set`；拨号时的地址检查 + `--remote-allow` | `TestCredgateListenPlan`、`TestTLSForwarded`、`TestVersionNeedsKey`、`TestCredgateCallerOneField`、`TestDialGuard` | — |
+| 7 预算读失败放行 | 已定：保持，两种接法一致 | `TestBudgetReadFailureAtCallSites`、coretest `fail.budget.*` | — |
+| 8 ④ 的低危项 | 见下 | 见下 | — |
+
+**④ 审查留下的低危项**：
+
+- `call` 的 `recover` 不再把一切 panic 都当「保险箱关着」：读空保险箱的路由在调用之前就答 `vault_off`（`vaultRoutes` 补上 `Peak`、`MintRelayPass2`——把无保险箱核心的每条路由都打一遍找出来的）；别的 panic 带着栈记进日志、答 500 `internal` + ref（代理回调也一样），不断连接。`TestVaultOffAnswered` 现在要求名单完整：无保险箱的核心只有在「同样的参数在有保险箱的核心上也 panic」时才许答 500（目前是 `CodexSelect`、`FileLimits` 拿全零参数时，参数的错，不是保险箱的）；`TestPanicAnswered`。
+- `encodeOut`：只有 `Refresh` 的结果和错误一起过线（`resultsWithErr`），别的方法出错只回错误；`TestResultsBesideErrorOnlyRefresh` 钉住。coretest 两边的结论不变。
+- 兜底：核心没有这个人的推送文档时拒绝（`FallbackNoPerson`；`TestFallbackVerifiesToken`、`TestProxyKeyAndOnePass`）。
+- 路由计数：任何接收者的 `.Handle(` / `.HandleFunc(` 都数，包里恰好一个 `NewServeMux(`（`TestDenyMatrix`）。
+- hubseal（只在远程接法下读）：全零的 key 拒绝；hub 自己也持有保险箱 key 时，两把一样就启动拒绝（用一个探针封了再用保险箱开，不比 key 本身；`TestLoad`、`TestSameAs`）。
+- `api/svc_pass.go` 两处「ok」审计挪到签名之后（见下）。
+- `LiveEndpointPasses`：核心把调用方的截止时间按它的 `now` 和核心时钟的差挪到核心的时钟上；`api/fleet_recycle.go` 和内嵌不变（`TestLiveEndpointPassesCoreClock`）。
+
+**`api/svc_pass.go`（唯一动到的内嵌文件）**：
+
+| 处 | 改前 | 改后 | 为什么等价 |
+|---|---|---|---|
+| `handleSvcPassIssue`（约 195 行）、`handleSvcPassRenew`（约 276 行） | 先 `svcAudit(…, "ok", …, now)`，再 `signSessionPass`，签不出答 500 | 先 `signSessionPass`，签出来再 `svcAudit(…, "ok", …, now)` | 内嵌的 `SignPass` 是纯签名（`credgate/pass.go`：`return e.signPass(c), nil`），不写库、从不出错；审计的时间是显式传进去的 `now`，两步之间没有别的写入。所以成功路径的审计行和回答逐字节一样；只有远程核心拒签时不同——不再留下一条「ok」 |
+
+**coretest 的已知差别**：加一条 `fail.locked.state`（锁原因：内嵌是 KMS 的原话，远程是固定的词 + ref）。错误的比较从原文换成调用方读到的词（`credgate.PublicWord`），ref 归一成 `(ref <ref>)`。
+
+**新变量**（都只在核心的命令行上，登记在 `conf/fleet.conf.reference`）：`CCQUOTA_CREDGATE_REPLAY_MAX`、`CCQUOTA_CREDGATE_TRUSTED_PROXIES`、`CCQUOTA_CREDGATE_PROXY_HEADER`、`CCQUOTA_CREDGATE_REMOTE_ALLOW`；`CCQUOTA_CREDGATE_BEHIND_TLS` 的意思收紧（不在本机时要配 `TRUSTED_PROXIES`）。
+
+**仍然成立、照写的**（不是 §5.8 的条目）：
+
+- `fallback` 交出池子的 AWS 密钥对（§5.4 例外，和经 hub 一样）。
+- 同一会话两个 429 几乎同时到时，第二个 rebind 被拒，那个请求回原来的 429（§5.4）。
+- 不认识的 key 的前缀被记住的 10 秒里，另一个进程刚好用这个前缀铸出的 key 要等这 10 秒（前缀是随机的）。
+- 洪水和一个从没用过的真 key 来自同一个地址时，这个真 key 也被限速，直到它第一次被认出来；在受信代理后面按代理追加的 `X-Forwarded-For` 计地址。
+
+##### 第一次在内部环境打开远程接法
+
+只在一套内部环境里做，按顺序；每一步不对就停在那一步，照最后的「回到内嵌」退回。
+
+1. **核心的机器和库**：一台只有核心跑的机器（或容器），一个新库（`CCQUOTA_CREDGATE_DB` 指向 SQLite 文件，或在核心自己的环境里设 `CCQUOTA_DB_URL` 用 Postgres）。不要和 hub 共用一个库。
+2. **核心的密钥**（读法和 hub 一样，只放在核心的环境里）：保险箱 key（`CCQUOTA_FLEET_CRED_KMS_KEY_ID`，或 `CCQUOTA_FLEET_CRED_KEY[_FILE]`）、通行证 key（`CCQUOTA_FLEET_SESSION_CRED_KEY`，轮换期加 `_PREV`）、转发签名 key（如果用 fcp-h2）。`CCQUOTA_FLEET_OAUTH_REFRESH_VIA` 只能是 `direct` 或不设（§5.6）。
+3. **核心的监听**：`CCQUOTA_CREDGATE_ID=<核心 id>`；`CCQUOTA_CREDGATE_LISTEN` 是本机地址或 `unix:/path`，或者是对外地址加 `--tls-cert/--tls-key`，或者 `CCQUOTA_CREDGATE_BEHIND_TLS=1` + `CCQUOTA_CREDGATE_TRUSTED_PROXIES=<代理的 CIDR>`（代理设的头默认 `X-Forwarded-Proto`）。借别处的来源时，内网的出借方地址要列进 `CCQUOTA_CREDGATE_REMOTE_ALLOW`。
+4. **起核心**：`ccquota credgate serve`。日志里应有 `core <id> listening on …`，没有「多个全范围调用方」的 WARNING。
+5. **调用方**（在核心机器上）：
+   - hub：`ccquota credgate keygen --out <文件>`；`caller add --id hub --full-range --scopes <全部> --public-key <公钥>`；`key mint --caller hub`（只显示一次）。
+   - 代理：同样 `keygen`；`caller add --id credproxy --scopes proxy --public-key <公钥>`；`key mint --caller credproxy`。
+   - `caller list` 核对：全范围只有 hub 一个。
+6. **数据搬进核心**：hub 库里保险箱相关的行搬进核心的库（来源 `fleet_credentials` 及其 key 行 `fleet_cred_key`、通行证 `fleet_session_creds`、绑定 `fleet_session_binds`、吊销 `fleet_cred_revocations`、账本 `pool_usage`、审计 `fleet_cred_audit`、读数 `limit_snapshots` / `quota_snapshots` / `fleet_credential_quota`、`fleet_codex_affinity`、`subscription_capacity_head`）。搬运工具属于 P2；在那之前只用一套新开的内部环境，不搬生产的数据。
+7. **hub**：在 hub 的环境里设 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`（hub 的调用方 key）、`_CALLER=hub`、`_SIGN_KEY`（hub 的声明私钥）、`_ID=<核心 id>`，以及 hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`（新生成的 32 字节，不能是保险箱 key，也不能全零——两种 hub 都会拒绝启动）。**先起核心，再重启 hub**：hub 启动时就会推策略和预算。
+8. **代理**：`CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成代理的 key，`CCQUOTA_CREDPROXY_CLAIMS_KEY`、`_CALLER=credproxy`、`_CORE_ID=<核心 id>`。三个变量都不设就还是指向 hub、只带 bearer（逐字节和今天一样）。
+9. **核对**：
+   - 核心的 `/healthz` 答 200；带 hub 的 key 读 `/version` 有 id，不带没有。
+   - 一个会话从头到尾：签通行证、resolve、换号（429）、兜底（如果开着）、报用量、超预算被拒、吊销后被拒。
+   - 核心日志里每个拒绝一行、带码；hub 和代理的日志里没有核心那边错误的原文，只有 ref。
+   - 用无效 key 连打几百次：先 401 再 429 `key_rate_limited`，hub 的请求不受影响。
+   - 重启核心后，重放一个刚用过的请求：401 `claims_replay`。
+10. **回到内嵌**（任何一步出问题）：
+    - 去掉 hub 的 `CCQUOTA_FLEET_CREDGATE_URL`（连同 `_KEY`、`_CALLER`、`_SIGN_KEY`、`_ID`）、代理的三个签名变量，把代理的 `CCQUOTA_CREDPROXY_HUB_URL` / token 指回 hub；先重启代理再重启 hub 都可以，hub 回到内嵌，读它自己的库。
+    - 远程期间写进核心库、hub 库里没有的数据要导回 hub 的库，按影响排：来源和 key（`fleet_credentials`：远程期间新存或换过 refresh token 的——不导回就是旧 token，续不上）、通行证和吊销（`fleet_session_creds`、`fleet_cred_revocations`：不导回则远程期间签的通行证在内嵌下全是「unknown pass」，远程期间的吊销失效）、账本（`pool_usage`：不导回则预算少算）、绑定（`fleet_session_binds`）、审计和读数（可后补）。导回工具属于 P2；在它之前，内部环境的回退只限于新开的那一套，丢掉它即可。
+    - `credgate_seen` 和 `credgate_*` 调用方表留在核心库里，不导回：内嵌不用它们。
+
 
 ### 最费工的部分和风险
 
