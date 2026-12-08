@@ -1241,16 +1241,22 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 		refuseJSON(w, http.StatusForbidden, "pool_usage_refused", "the report names another session than its pass")
 		return
 	}
-	revoked := v.Revoked
-	if !revoked {
-		var err error
-		if revoked, err = s.passRevoked(c.ID); err != nil {
-			s.internal(w, err)
-			return
-		}
+	// revoked: like an expiry — a request already running when its pass (or
+	// its person / machine) was revoked is still filed within UsageGrace of
+	// the revocation, on the core's clock; the embedded hub files it too
+	// (api/fleet_person_budget.go). What bounds an old pass is the grace, the
+	// account its session was bound or resolved to and each count's cap.
+	revokedAt, revoked, err := s.passRevokedAt(c.ID)
+	if err != nil {
+		s.internal(w, err)
+		return
 	}
-	if revoked {
-		refuseJSON(w, http.StatusForbidden, UsagePassRevoked, "the session pass was revoked")
+	if v.Revoked && !revoked {
+		// revoked where the rows do not say when: as of now
+		revokedAt, revoked = now, true
+	}
+	if revoked && now.After(revokedAt.Add(UsageGrace)) {
+		refuseJSON(w, http.StatusForbidden, UsagePassRevoked, "the session pass was revoked longer ago than a request can run")
 		return
 	}
 	if rep.Source == credgate.UsageSourceBedrock {

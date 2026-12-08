@@ -11,8 +11,8 @@ import (
 
 // The usage callback (CRED-GATEWAY.md §7 ⑤b 第 3 条, BREAK-IT
 // credgate-usage-callback-abuse): the proxy's key and a pass file a report
-// only for a request that pass could have made — the pass live, or expired
-// within UsageGrace, never after its revocation; the account one this pass's
+// only for a request that pass could have made — the pass live, or expired or
+// revoked within UsageGrace (a request still running); the account one this pass's
 // session was bound or resolved to; source=bedrock only after this pass was
 // granted the fallback; every count within UsageFieldMax.
 
@@ -120,9 +120,10 @@ func TestUsageAccountBound(t *testing.T) {
 	}
 }
 
-// TestUsageOldPassFillsBudget (attack 1): a pass long expired, or revoked,
-// used to file usage onto its person's budget — refused, nothing filed; one
-// expired within UsageGrace (a request still running) is filed.
+// TestUsageOldPassFillsBudget (attack 1): a pass long expired, or revoked
+// long ago, used to file usage onto its person's budget — refused, nothing
+// filed; one expired or revoked within UsageGrace (a request still running)
+// is filed.
 func TestUsageOldPassFillsBudget(t *testing.T) {
 	u := newUsageRig(t)
 	_, pass := u.mint(t, "gh:1", "f/a", credgate.PassMinTTL)
@@ -142,30 +143,75 @@ func TestUsageOldPassFillsBudget(t *testing.T) {
 		t.Fatalf("an old pass filed usage: %d rows, then %d", n, got)
 	}
 
-	// revoked: refused at once — live, or expired within the grace
-	pc, live := u.mint(t, "gh:1", "f/b", credgate.PassMinTTL)
+	// revoked: filed within the grace of the revocation, refused after it
+	pc, live := u.mint(t, "gh:1", "f/b", time.Hour)
 	o2, a2 := u.resolve(t, live)
 	if _, _, err := u.rem.RevokePass(pc.ID, "", "operator", "test", u.clk.now()); err != nil {
 		t.Fatal(err)
 	}
-	u.clk.add(time.Second)
+	u.clk.add(UsageGrace - time.Minute)
+	if st, m := u.report(t, map[string]any{"cred": live, "provider": credgate.Codex, "owner": o2, "account": a2, "in": 1}); st != http.StatusOK {
+		t.Fatalf("revoked within the grace: %d %v", st, m)
+	}
+	n = u.rows(t)
+	u.clk.add(2 * time.Minute)
 	st, m := u.report(t, map[string]any{"cred": live, "provider": credgate.Codex, "owner": o2, "account": a2, "in": 1})
-	wantRefused(t, "a revoked pass", st, m, http.StatusForbidden, UsagePassRevoked)
-	u.clk.add(credgate.PassMinTTL)
-	st, m = u.report(t, map[string]any{"cred": live, "provider": credgate.Codex, "owner": o2, "account": a2, "in": 1})
-	wantRefused(t, "a revoked pass, expired within the grace", st, m, http.StatusForbidden, UsagePassRevoked)
+	wantRefused(t, "revoked longer ago than the grace", st, m, http.StatusForbidden, UsagePassRevoked)
 
-	// the person revoked (every pass of theirs on the machine)
-	_, p3 := u.mint(t, "gh:1", "f/c", credgate.PassMinTTL)
+	// the person revoked (every pass of theirs on the machine): filed within
+	// the grace, the pass since expired too; refused once the revocation is
+	// past the grace (the expiry still within its own)
+	_, p3 := u.mint(t, "gh:1", "f/c", time.Hour)
 	o3, a3 := u.resolve(t, p3)
 	if err := u.rem.Revoke("m1", "gh:1", "operator", u.clk.now()); err != nil {
 		t.Fatal(err)
 	}
-	u.clk.add(credgate.PassMinTTL + time.Second)
+	u.clk.add(time.Hour + time.Second)
+	if st, m := u.report(t, map[string]any{"cred": p3, "provider": credgate.Codex, "owner": o3, "account": a3, "in": 1}); st != http.StatusOK {
+		t.Fatalf("a pass of a person revoked within the grace: %d %v", st, m)
+	}
+	n = u.rows(t)
+	u.clk.add(UsageGrace - time.Hour)
 	st, m = u.report(t, map[string]any{"cred": p3, "provider": credgate.Codex, "owner": o3, "account": a3, "in": 1})
-	wantRefused(t, "a pass of a revoked person, expired within the grace", st, m, http.StatusForbidden, UsagePassRevoked)
+	wantRefused(t, "a pass of a person revoked past the grace", st, m, http.StatusForbidden, UsagePassRevoked)
 	if got := u.rows(t); got != n {
-		t.Fatalf("a revoked pass filed usage: %d rows, then %d", n, got)
+		t.Fatalf("a pass revoked long ago filed usage: %d rows, then %d", n, got)
+	}
+}
+
+// TestUsageRevokedMidRequest: a request starts, its pass is revoked (by the
+// machine that issued it, or the session ending) while it runs — the report
+// is filed and counted against the person's budget, the Bedrock one too: a
+// revocation is not a way to ride unmetered.
+func TestUsageRevokedMidRequest(t *testing.T) {
+	u := newUsageRig(t)
+	push(t, u.rem, "p:gh:1", map[string]any{"budgets": []string{"p:gh:1"}}, 2)
+	rule := `{"rules":[{"window":"rolling","name":"5h","span":"5h","limit_tokens":100,"code":"quota_exceeded","meter":{"ledger":"person","id":"gh:1"}}]}`
+	if _, err := u.rem.PushBudget(context.Background(), "p:gh:1", []byte(rule), u.clk.now().UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	pc, pass := u.mint(t, "gh:1", "f/a", time.Hour)
+	owner, acct := u.resolve(t, pass)
+	st, fb := u.proxyPost(t, u.proxy, ProxyFallbackPath, map[string]any{"cred": pass, "provider": credgate.Claude, "model": "claude-opus-5-5"}, true)
+	if st != http.StatusOK || fb["ok"] != true {
+		t.Fatalf("fallback: %d %v", st, fb)
+	}
+	if _, _, err := u.rem.RevokePass(pc.ID, "", "m1", "the session ended", u.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	u.clk.add(30 * time.Minute)
+	n := u.rows(t)
+	st, m := u.report(t, map[string]any{"cred": pass, "provider": credgate.Codex, "owner": owner, "account": acct, "in": 150, "out": 10})
+	if st != http.StatusOK || m["principal"] != "gh:1" || m["over"] != true || m["error"] != "quota_exceeded" {
+		t.Fatalf("a report after a mid-request revocation: %d %v; want 200, gh:1, over quota_exceeded", st, m)
+	}
+	st, m = u.report(t, map[string]any{"cred": pass, "provider": credgate.Claude, "owner": "pool", "account": "bedrock1",
+		"source": credgate.UsageSourceBedrock, "in": 5})
+	if st != http.StatusOK {
+		t.Fatalf("a Bedrock report after a mid-request revocation: %d %v; want 200", st, m)
+	}
+	if got := u.rows(t); got != n+2 {
+		t.Fatalf("%d rows filed, want 2", got-n)
 	}
 }
 

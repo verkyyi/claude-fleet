@@ -33,7 +33,7 @@ const UsageWordMax = 256
 // The usage callback's refusals.
 const (
 	UsagePassExpired     = "usage_pass_expired"      // 403: expired longer ago than UsageGrace
-	UsagePassRevoked     = "usage_pass_revoked"      // 403: the pass, or its person / machine, revoked
+	UsagePassRevoked     = "usage_pass_revoked"      // 403: the pass, or its person / machine, revoked longer ago than UsageGrace
 	UsageAccountNotBound = "usage_account_not_bound" // 403: an account this pass's session never had
 	UsageNotFallback     = "usage_not_fallback"      // 403: source=bedrock, and this pass was never granted the fallback
 	UsageOutOfRange      = "usage_out_of_range"      // 400: a count or a word past its bound
@@ -77,25 +77,32 @@ func (s *Server) markResolved(pass, owner, account string) {
 	s.markPass(c.ID, c.Exp, accountMark(owner, account))
 }
 
-// passRevoked is whether the pass id — or its person or machine — is revoked,
-// read from the core's own rows (an expired pass's VerifyPass stops at its
-// expiry and never reads them).
-func (s *Server) passRevoked(id string) (bool, error) {
+// passRevokedAt is when the pass id — or its person or machine — was revoked
+// (the earliest of them), read from the core's own rows (an expired pass's
+// VerifyPass stops at its expiry and never reads them); revoked false when
+// none of them is. No row for the pass: revoked at the zero time — nothing a
+// report can be filed on.
+func (s *Server) passRevokedAt(id string) (time.Time, bool, error) {
 	row, err := s.deps.SessionCredByID(id)
 	if errors.Is(err, store.ErrNoSessionCred) {
-		return true, nil // no row: nothing a report can be filed on
+		return time.Time{}, true, nil
 	}
 	if err != nil {
-		return false, err
+		return time.Time{}, false, err
 	}
+	var at time.Time
+	revoked := false
 	if row.RevokedAt != nil {
-		return true, nil
+		at, revoked = *row.RevokedAt, true
 	}
 	rev, err := s.deps.RevokedFor(row.Machine, row.PrincipalID)
 	if err != nil {
-		return false, err
+		return time.Time{}, false, err
 	}
-	return rev != nil, nil
+	if rev != nil && (!revoked || rev.RevokedAt.Before(at)) {
+		at, revoked = rev.RevokedAt, true
+	}
+	return at, revoked, nil
 }
 
 // usageBound is whether owner/account is one this pass's session was bound
