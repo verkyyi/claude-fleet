@@ -121,7 +121,7 @@ func (s *Store) PutCredgateCaller(c corestore.Caller, at time.Time) error {
 		budgets = excluded.budgets, tenants = excluded.tenants, fallback = excluded.fallback,
 		enabled = excluded.enabled, updated_at = excluded.updated_at`,
 		c.ID, c.Name, c.PublicKey, jsonList(c.Subjects), jsonList(c.Scopes), jsonList(c.Sources),
-		jsonList(c.Budgets), jsonList(c.Tenants), c.Fallback, enabled, cgTime(at), cgTime(at))
+		jsonList(c.Budgets), jsonList(c.Tenants), "", enabled, cgTime(at), cgTime(at))
 	return err
 }
 
@@ -129,10 +129,12 @@ const credgateCallerCols = `id, name, public_key, subjects, scopes, sources, bud
 
 func scanCredgateCaller(sc interface{ Scan(...any) error }) (corestore.Caller, error) {
 	var c corestore.Caller
-	var subjects, scopes, sources, budgets, tenants, created, updated string
+	// fallback: the column stays (no migration), read by nothing — a
+	// caller's Bedrock fallback was never a route's (CRED-GATEWAY.md §7 ⑤a)
+	var subjects, scopes, sources, budgets, tenants, fallback, created, updated string
 	var enabled int
 	if err := sc.Scan(&c.ID, &c.Name, &c.PublicKey, &subjects, &scopes, &sources, &budgets, &tenants,
-		&c.Fallback, &enabled, &created, &updated); err != nil {
+		&fallback, &enabled, &created, &updated); err != nil {
 		return c, err
 	}
 	c.Enabled = enabled != 0

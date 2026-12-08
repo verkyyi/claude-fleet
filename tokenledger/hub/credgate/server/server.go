@@ -18,6 +18,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -132,7 +133,7 @@ func (s *Server) coreFor(cl *credgate.Claims) (credgate.Core, credgate.Hub) {
 	bud := credgate.TableBudgets(credgate.StoreOf(st))
 	var core credgate.Core
 	hub := credgate.PushedHub(credgate.PushedHubDeps{Store: credgate.StoreOf(st), Policies: pol, Budgets: bud,
-		Limits: st, Claims: cl, Core: func() credgate.Core { return core }, KeyLive: s.keyLive})
+		Limits: st, Claims: cl, Core: func() credgate.Core { return core }, KeyLive: s.keyLive, CallerBudget: s.callerBudget})
 	core = credgate.EmbedWith(credgate.Deps{
 		Vault: s.cfg.Vault, Store: credgate.StoreOf(st), Policies: pol, Budgets: bud, Hub: hub, Readings: st,
 		Limits: &s.limits, Passes: &s.passes,
@@ -174,6 +175,28 @@ func (s *Server) keyLive(principal, prefix string, now time.Time) string {
 		}
 	}
 	return "its service key " + prefix + " is gone"
+}
+
+// callerBudget is a service's own ceiling on its caller record (⑤a): nil
+// when svc:<id> is no caller of this core or its record names none.
+func (s *Server) callerBudget(principal string) (*credgate.BudgetDoc, error) {
+	id, ok := strings.CutPrefix(principal, "svc:")
+	if !ok || id == "" {
+		return nil, nil
+	}
+	c, err := s.cfg.Store.CredgateCaller(id)
+	if errors.Is(err, corestore.ErrNoCaller) {
+		return nil, nil // not a caller of this core: no ceiling of its own
+	}
+	if err != nil {
+		return nil, err
+	}
+	// a record whose id breaks the charset (written before `caller add`
+	// checked it) is refused, never skipped (⑤a review)
+	if err := credgate.ValidCallerID(c.ID); err != nil {
+		return nil, err
+	}
+	return credgate.CallerBudgetDoc(*c)
 }
 
 // callerPolicies answers a service's tenant list from its caller record
@@ -452,6 +475,23 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 	}
 	core, hub := s.coreFor(&cl)
 	switch rt.Name {
+	case "EvalBudgets":
+		if fullRange(caller) {
+			break // the hub: its documents name anyone (decided, §5.8)
+		}
+		// a narrow caller reads its own standing only (⑤a): every document
+		// about svc:<its id> or a tenant on its record, every rule counting
+		// that service's own ledger — on the core's clock
+		var docs []credgate.BudgetDoc
+		var asked time.Time
+		if err := decodeArgs(args, &docs, &asked); err != nil {
+			return nil, err
+		}
+		if why := ownBudgetDocs(caller, docs); why != "" {
+			return nil, &credgate.Refusal{Status: http.StatusForbidden, Code: NotOwn, Message: why}
+		}
+		evs, err := core.EvalBudgets(docs, s.cfg.Now())
+		return encodeOut(err, evs)
 	case "Locked":
 		ls := core.Locked()
 		if ls != nil && narrow {
@@ -697,26 +737,38 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // ---- the central proxy's four routes (paths and answers as the hub's)
 
-// proxy admits the central proxy: a caller key with the proxy scope as its
-// bearer (§5.4: CCQUOTA_FLEET_CREDPROXY_TOKEN becomes this key).
+// ProxyBodyMax bounds a proxy callback's body (the hub's routes read 64 KiB).
+const ProxyBodyMax = 64 << 10
+
+// proxyRoute is a proxy callback as the gate reads it: scope proxy, action
+// proxy, its own path.
+func proxyRoute(path string) credgate.Route {
+	return credgate.Route{Name: "proxy:" + path, Path: path, Scopes: []string{credgate.ScopeProxy}, Act: credgate.ActProxy}
+}
+
+// proxy admits the central proxy (§5.4, ⑤a): a narrow caller — scope proxy,
+// no subjects needed — through the same four gates as every /v1/gw/ route:
+// its key (CCQUOTA_FLEET_CREDPROXY_TOKEN), the scope, claims it signed over
+// this method, path and body (CCQUOTA_CREDPROXY_CLAIMS_KEY), and the replay
+// cache. What it reaches is what the session pass in the body names: the
+// handlers below take the person, the session and the tenant from the
+// verified pass, never from the body (docs/dev/CRED-GATEWAY.md §5.4).
 func (s *Server) proxy(h func(w http.ResponseWriter, r *http.Request, caller *corestore.Caller)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST"})
 			return
 		}
-		caller, _, err := s.auth.Authenticate(bearer(r), s.cfg.Now())
-		// the central proxy answers for everyone: a proxy-scope key of the
-		// full range, like every route not on narrowRoutes (round 2)
-		if err != nil || !credgate.HasScope(caller, credgate.ScopeProxy) || !fullRange(caller) {
-			code := "scope"
-			if err != nil {
-				code = credgate.KeyCode(err)
-			}
-			s.cfg.Logf("credgate: %s %s 401 %s", r.Method, r.URL.Path, code)
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated", "message": "the credential proxy's key is required"})
+		body, err := io.ReadAll(io.LimitReader(r.Body, ProxyBodyMax+1))
+		if err != nil || len(body) > ProxyBodyMax {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "invalid_argument", "code": "body"})
 			return
 		}
+		caller, _, _, ok := s.gate(w, r, proxyRoute(r.URL.Path), body)
+		if !ok {
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		h(w, r, caller)
 	})
 }

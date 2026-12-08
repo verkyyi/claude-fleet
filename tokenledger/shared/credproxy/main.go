@@ -25,6 +25,8 @@ import (
 //	--listen     CCQUOTA_CREDPROXY_LISTEN     default 127.0.0.1:8788
 //	--hub        CCQUOTA_CREDPROXY_HUB_URL    the hub (in the cluster: its Service)
 //	(token)      CCQUOTA_FLEET_CREDPROXY_TOKEN[_FILE] — never a flag (argv is public)
+//	(core)       CCQUOTA_CREDPROXY_CLAIMS_KEY[_FILE] + CCQUOTA_CREDPROXY_CALLER [+ _CORE_ID]:
+//	             only when --hub is the credential gateway core — each callback signed
 //	--relay      CCQUOTA_CREDPROXY_RELAY_URL  the Singapore relay (C7)
 //	--direct     CCQUOTA_CREDPROXY_DIRECT=1   no relay: straight to the providers
 //	--anthropic  CCQUOTA_CREDPROXY_ANTHROPIC_URL (with --direct)
@@ -77,6 +79,10 @@ func Main(version string, args []string) error {
 	if err != nil {
 		return err
 	}
+	signer, err := coreSignerFromEnv(os.Getenv)
+	if err != nil {
+		return err
+	}
 	if *hub == "" || tok == "" {
 		return errors.New("credproxy: needs the hub (--hub / CCQUOTA_CREDPROXY_HUB_URL) and CCQUOTA_FLEET_CREDPROXY_TOKEN[_FILE]")
 	}
@@ -84,7 +90,7 @@ func Main(version string, args []string) error {
 		return fmt.Errorf("credproxy: --cache %s is longer than %s", *cache, MaxCacheTTL)
 	}
 	p, err := New(Config{
-		Resolver:     &HubResolver{URL: *hub, Token: tok},
+		Resolver:     &HubResolver{URL: *hub, Token: tok, Signer: signer},
 		RelayURL:     *relay,
 		Direct:       *direct,
 		AnthropicURL: *anth,
@@ -127,10 +133,42 @@ func Main(version string, args []string) error {
 	return srv.Shutdown(sctx)
 }
 
+// coreSignerFromEnv is the proxy's claims signer when it is pointed at the
+// credential gateway core itself (docs/dev/CRED-GATEWAY.md §5.4, ⑤a):
+// CCQUOTA_CREDPROXY_CLAIMS_KEY[_FILE] (the seed `ccquota credgate keygen`
+// writes), CCQUOTA_CREDPROXY_CALLER (its caller id on the core) and
+// CCQUOTA_CREDPROXY_CORE_ID (the core's id, default "credgate"). None of them
+// set — the hub, every proxy today — nil: nothing is signed. Some but not the
+// key and the caller: refused, never half-signed.
+func coreSignerFromEnv(getenv func(string) string) (*CoreSigner, error) {
+	keyText, err := envOrFileWith(getenv, "CCQUOTA_CREDPROXY_CLAIMS_KEY")
+	if err != nil {
+		return nil, err
+	}
+	caller := strings.TrimSpace(getenv("CCQUOTA_CREDPROXY_CALLER"))
+	aud := strings.TrimSpace(getenv("CCQUOTA_CREDPROXY_CORE_ID"))
+	if keyText == "" && caller == "" && aud == "" {
+		return nil, nil
+	}
+	if keyText == "" || caller == "" {
+		return nil, errors.New("credproxy: pointed at the credential gateway core, the proxy needs both CCQUOTA_CREDPROXY_CLAIMS_KEY[_FILE] and CCQUOTA_CREDPROXY_CALLER")
+	}
+	key, err := ParseCoreClaimsKey(keyText)
+	if err != nil {
+		return nil, fmt.Errorf("credproxy: CCQUOTA_CREDPROXY_CLAIMS_KEY: %w", err)
+	}
+	if aud == "" {
+		aud = "credgate"
+	}
+	return &CoreSigner{Caller: caller, Audience: aud, Key: key}, nil
+}
+
 // envOrFile reads a secret from $name, or the file $name_FILE names (which wins).
-func envOrFile(name string) (string, error) {
-	v := strings.TrimSpace(os.Getenv(name))
-	if path := os.Getenv(name + "_FILE"); path != "" {
+func envOrFile(name string) (string, error) { return envOrFileWith(os.Getenv, name) }
+
+func envOrFileWith(getenv func(string) string, name string) (string, error) {
+	v := strings.TrimSpace(getenv(name))
+	if path := getenv(name + "_FILE"); path != "" {
 		b, err := os.ReadFile(path)
 		if err != nil {
 			return "", fmt.Errorf("%s_FILE: %w", name, err)

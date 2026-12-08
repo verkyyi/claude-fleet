@@ -1970,6 +1970,45 @@ CCQUOTA_FLEET_HUB_SEAL_KEY_FILE=…   # the hub's own sealing key: openssl rand 
   hub's `pool_usage` by id, a retired endpoint's passes revoked on the core
   with a retried sweep (`credgate.retire_after`), a re-key run on the core
   first inside the hub's transaction.
+- **The central proxy is a narrow caller of the core** (CRED-GATEWAY.md §5.4,
+  ⑤a). Pointed at the core instead of the hub, it holds a key whose caller
+  has the `proxy` scope only and no subjects, and it signs each of its four
+  callbacks (`/v1/fleet/credproxy/{resolve,rebind,fallback,usage}`) with a
+  claims key of its own — the same four gates as `/v1/gw/`. That key reaches
+  nothing on `/v1/gw/`; with a session pass it reaches that pass's person and
+  session — with three exceptions, said as they are (CRED-GATEWAY.md §5.4,
+  the third left to ⑤b in §5.8):
+  - with the Bedrock fallback switched on, `fallback` hands the pool's
+    long-lived AWS key pair to any valid, unexpired, non-trial Claude pass
+    under its budget;
+  - `rebind` marks the named account at its limit (until the reset) BEFORE it
+    checks that the session is bound to that account — any account the proxy
+    can name with its credential id, every account its pass can bind at least;
+  - `usage` takes an expired or revoked pass too, and the account, owner,
+    model, source and counts are the request's word — one report can fill
+    that person's and organisation's budgets, or (source bedrock) the Bedrock
+    month's cap.
+
+  ```sh
+  # on the core's host
+  ccquota credgate keygen --out proxy.seed          # prints the public half
+  ccquota credgate caller add --id credproxy --scopes proxy --public-key <public half>
+  ccquota credgate key mint --caller credproxy      # prints fgk_… once
+  # in the proxy's environment
+  CCQUOTA_CREDPROXY_HUB_URL=https://<core>          # the core, not the hub; no path prefix
+  CCQUOTA_FLEET_CREDPROXY_TOKEN_FILE=<the fgk_… key>
+  CCQUOTA_CREDPROXY_CLAIMS_KEY_FILE=proxy.seed
+  CCQUOTA_CREDPROXY_CALLER=credproxy
+  CCQUOTA_CREDPROXY_CORE_ID=<the core's id>         # default credgate
+  ```
+
+  Pointed at the hub, none of the three is set and the proxy sends the bearer
+  alone, byte for byte as before; the key and the caller go together, or the
+  proxy refuses to start.
+- **A second full-range caller is said out loud.** `serve` logs a warning at
+  start when the core's database holds more than one caller of the full range
+  (only the hub should be one), and `caller add --full-range` refuses while one
+  exists unless given `--another-full-range`.
 - **What stays on the hub in this mode**: `/v1/svc/pass`, `/v1/svc/credentials`
   and `CCQUOTA_FLEET_CRED_UPSTREAM_URL` are unchanged and answer 503
   `credgate_remote` while the URL is set — a service asks the core with a

@@ -70,8 +70,9 @@ func (h *HubResolver) Fallback(ctx context.Context, pass, provider, model string
 	if err != nil {
 		return Fallback{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+h.Token)
-	req.Header.Set("Content-Type", "application/json")
+	if err := h.authorize(req, body); err != nil {
+		return Fallback{}, err
+	}
 	res, err := c.Do(req)
 	if err != nil {
 		return Fallback{}, fmt.Errorf("%w: %v", ErrHubUnavailable, err)

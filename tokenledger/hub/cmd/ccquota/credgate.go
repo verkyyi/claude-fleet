@@ -39,9 +39,13 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
 
   serve                          run the core (env: CCQUOTA_CREDGATE_LISTEN, _DB, _ID;
                                  the vault and pass keys as the hub reads them)
-  caller add --id ID --scopes a,b [--subjects p:*,…] [--sources …] [--tenants …] [--public-key B64]
-  caller list | disable ID | enable ID
-  key mint --caller ID [--expires 720h]   print a new key once
+  caller add --id ID --scopes a,b [--subjects p:*,… | --full-range [--another-full-range]]
+             [--sources …] [--tenants …] [--budgets 5h=N,7d=N | --no-budget] [--public-key B64]
+             [--replace]          an existing id: the whole record replaced, changes listed
+                                 (a pass:self caller: --budgets, or --no-budget)
+  caller list | disable ID | enable ID [--another-full-range]
+  key mint --caller ID [--expires 720h] [--no-budget]   print a new key once
+                                 (a pass:self caller: a ceiling on record, or --no-budget)
   key list --caller ID | revoke PREFIX
   keygen [--out FILE]            a claims key: the seed to FILE (0600), the public half printed
 `
@@ -130,6 +134,9 @@ func credgateServe(args []string) error {
 	if err := st.EnsureNodes(); err != nil {
 		return err
 	}
+	if w := credgateFullRangeWarning(st); w != "" {
+		log.Print(w)
+	}
 	vault, err := fleetVault(true, st)
 	if err != nil {
 		return err
@@ -184,6 +191,24 @@ func credgateServe(args []string) error {
 	return err
 }
 
+// credgateFullRangeWarning is the line `serve` says at start when the core's
+// database holds more than one enabled caller of the full range (§5.8, ⑤a:
+// only the hub should be one — what the full range states, the core takes as
+// fact); "" otherwise.
+func credgateFullRangeWarning(st *store.Store) string {
+	cs, err := st.CredgateCallers()
+	if err != nil {
+		return "credgate: WARNING: the callers cannot be read to count the full range: " + err.Error()
+	}
+	ids := server.FullRangeCallers(cs)
+	if len(ids) <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("credgate: WARNING: %d callers of the full range (%s) — only the hub should be one: each may state "+
+		"any person's budget meters, bindings and pushed documents (docs/dev/CRED-GATEWAY.md §5.8); "+
+		"`ccquota credgate caller disable <id>` the ones that are not the hub", len(ids), strings.Join(ids, ", "))
+}
+
 func openCredgateStore(dbPath string) (*store.Store, error) {
 	p := credgateDB(dbPath)
 	if !store.UsesPostgres() {
@@ -207,7 +232,12 @@ func credgateCaller(args []string) error {
 	fullRange := fs.Bool("full-range", false, "it may sign for everyone ("+strings.Join(credgate.FullRangeSubjects, ",")+") — the hub; most routes answer only such a caller")
 	sources := fs.String("sources", "", "its own sources (subscription IDs for a service, owner/provider/account for a borrowing core)")
 	tenants := fs.String("tenants", "", "a service's tenants")
+	budgets := fs.String("budgets", "", "its own ceiling: <span>=<tokens>,… (span 5h|24h|7d|30d) on svc:<id>, held beside a pushed svc:<id> budget — the stricter wins")
+	fallback := fs.String("fallback", "", "refused: a caller has no Bedrock fallback of its own (CRED-GATEWAY.md §7 ⑤a)")
 	pub := fs.String("public-key", "", "its Ed25519 claims key, base64 (ccquota credgate keygen)")
+	another := fs.Bool("another-full-range", false, "with --full-range: add it although another caller of the full range exists (only the hub should be one)")
+	noBudget := fs.Bool("no-budget", false, "a pass:self caller with no ceiling of its own (--budgets): say it, else refused")
+	replace := fs.Bool("replace", false, "the id exists: replace its WHOLE record with this one (every field not given is cleared); the changed fields are listed")
 	sub := args[0]
 	rest := args[1:]
 	if (sub == "disable" || sub == "enable") && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
@@ -224,6 +254,17 @@ func credgateCaller(args []string) error {
 	case "add":
 		if *cid == "" {
 			return errors.New("--id is required")
+		}
+		if err := credgate.ValidCallerID(*cid); err != nil {
+			return fmt.Errorf("--id: %w", err)
+		}
+		if *fallback != "" {
+			return errors.New("--fallback: a caller has no Bedrock fallback of its own — the fallback is the hub's, " +
+				"its switch and cap pushed as settings (docs/dev/CRED-GATEWAY.md §7 ⑤a)")
+		}
+		bud := splitList(*budgets)
+		if _, err := credgate.ParseCallerBudgets(bud, "svc:"+*cid); err != nil {
+			return fmt.Errorf("--budgets: %w", err)
 		}
 		sc := splitList(*scopes)
 		for _, s := range sc {
@@ -243,10 +284,37 @@ func credgateCaller(args []string) error {
 			}
 			subs = append([]string(nil), credgate.FullRangeSubjects...)
 		}
+		// the full range is judged on the subjects written, not the flag:
+		// --subjects 'p:*,svc:*,m:*,org:*' (or more) is the full range too
+		if server.IsFullRange(&corestore.Caller{Subjects: subs}) {
+			if err := credgateOtherFullRange(st, *cid, *another); err != nil {
+				return err
+			}
+		}
 		c := corestore.Caller{ID: *cid, Name: *name, PublicKey: *pub, Scopes: sc, Subjects: subs,
-			Sources: splitList(*sources), Tenants: splitList(*tenants), Enabled: true}
-		if old, err := st.CredgateCaller(*cid); err == nil && old != nil {
+			Sources: splitList(*sources), Tenants: splitList(*tenants), Budgets: bud, Enabled: true}
+		if credgate.HasScope(&c, credgate.ScopePassSelf) && len(bud) == 0 && !*noBudget {
+			// its keys mint passes no ceiling of the core holds: say it (⑤a
+			// review — the key mint's check alone was lost on a re-add)
+			return fmt.Errorf("caller %s mints its own passes (pass:self) and names no ceiling: give it --budgets "+
+				"<span>=<tokens>,…, or say --no-budget", *cid)
+		}
+		old, err := st.CredgateCaller(*cid)
+		switch {
+		case errors.Is(err, corestore.ErrNoCaller):
+		case err != nil:
+			return err
+		case !*replace:
+			// a whole-record write: a re-add that leaves a flag out clears
+			// that field (a pass:self ceiling with it) while the keys live on
+			return fmt.Errorf("caller %s exists: `caller add` writes the whole record, so a field not given would be "+
+				"cleared — give every field and --replace (the changed fields are listed), or use `caller enable` / "+
+				"`caller disable`", *cid)
+		default:
 			c.CreatedAt = old.CreatedAt
+			for _, d := range callerChanges(*old, c) {
+				fmt.Fprintf(os.Stderr, "caller %s: %s\n", *cid, d)
+			}
 		}
 		return st.PutCredgateCaller(c, now)
 	case "list":
@@ -265,10 +333,66 @@ func credgateCaller(args []string) error {
 		if err != nil {
 			return err
 		}
+		if sub == "enable" && !c.Enabled && server.IsFullRange(c) {
+			if err := credgateOtherFullRange(st, c.ID, *another); err != nil {
+				return err
+			}
+		}
 		c.Enabled = sub == "enable"
 		return st.PutCredgateCaller(*c, now)
 	}
 	return fmt.Errorf("credgate caller: unknown %q", sub)
+}
+
+// credgateOtherFullRange refuses a caller of the full range while another
+// enabled one exists, unless --another-full-range was said: only the hub
+// should be one — what it states about any person the core takes as fact.
+func credgateOtherFullRange(st *store.Store, id string, another bool) error {
+	cs, err := st.CredgateCallers()
+	if err != nil {
+		return err
+	}
+	var others []string
+	for _, o := range server.FullRangeCallers(cs) {
+		if o != id {
+			others = append(others, o)
+		}
+	}
+	if len(others) == 0 || another {
+		return nil
+	}
+	return fmt.Errorf("a caller of the full range exists already (%s): only the hub should be one — "+
+		"what it states about any person the core takes as fact (docs/dev/CRED-GATEWAY.md §5.8); "+
+		"say --another-full-range to make %s a second one anyway", strings.Join(others, ", "), id)
+}
+
+// callerChanges lists what a --replace changes, field by field (a public
+// key only as «changed»).
+func callerChanges(old, c corestore.Caller) []string {
+	var out []string
+	list := func(name string, a, b []string) {
+		if strings.Join(a, ",") != strings.Join(b, ",") {
+			out = append(out, fmt.Sprintf("%s: %q → %q", name, strings.Join(a, ","), strings.Join(b, ",")))
+		}
+	}
+	if old.Name != c.Name {
+		out = append(out, fmt.Sprintf("name: %q → %q", old.Name, c.Name))
+	}
+	if old.PublicKey != c.PublicKey {
+		out = append(out, "public key: changed")
+	}
+	list("scopes", old.Scopes, c.Scopes)
+	list("subjects", old.Subjects, c.Subjects)
+	list("sources", old.Sources, c.Sources)
+	list("tenants", old.Tenants, c.Tenants)
+	list("budgets", old.Budgets, c.Budgets)
+	if old.Enabled != c.Enabled {
+		out = append(out, fmt.Sprintf("enabled: %v → %v", old.Enabled, c.Enabled))
+	}
+	if len(out) == 0 {
+		out = append(out, "nothing changed")
+	}
+	return out
 }
 
 func credgateKey(args []string) error {
@@ -279,6 +403,7 @@ func credgateKey(args []string) error {
 	dbPath := fs.String("db", "", "the core's database")
 	cid := fs.String("caller", "", "caller id")
 	expires := fs.Duration("expires", 0, "the key's life (0 = until revoked)")
+	noBudget := fs.Bool("no-budget", false, "mint a pass:self caller's key with no ceiling of its own on record (say it; else refused)")
 	sub := args[0]
 	rest := args[1:]
 	prefix := ""
@@ -296,6 +421,9 @@ func credgateKey(args []string) error {
 	case "mint":
 		if *cid == "" {
 			return errors.New("--caller is required")
+		}
+		if err := credgateKeyBudgetCheck(st, *cid, *noBudget); err != nil {
+			return err
 		}
 		var exp *time.Time
 		if *expires > 0 {
@@ -342,6 +470,21 @@ func credgateKey(args []string) error {
 		return nil
 	}
 	return fmt.Errorf("credgate key: unknown %q", sub)
+}
+
+// credgateKeyBudgetCheck refuses a pass:self caller's key while its record
+// names no ceiling (--budgets) and the minter did not say --no-budget (⑤a):
+// such a service is held only by a budget the hub may or may not push.
+func credgateKeyBudgetCheck(st *store.Store, callerID string, noBudget bool) error {
+	c, err := st.CredgateCaller(callerID)
+	if err != nil {
+		return fmt.Errorf("caller %s: %w", callerID, err)
+	}
+	if !credgate.HasScope(c, credgate.ScopePassSelf) || len(c.Budgets) > 0 || noBudget {
+		return nil
+	}
+	return fmt.Errorf("caller %s mints its own passes (pass:self) and its record names no ceiling: give it one "+
+		"(`ccquota credgate caller add --id %s … --budgets 7d=<tokens>`), or say --no-budget to mint a key with none", callerID, callerID)
 }
 
 func credgateKeygen(args []string) error {

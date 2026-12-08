@@ -58,9 +58,11 @@ const (
 const ActCall = "call"
 
 var (
-	scMint   = []string{ScopePassMint}
-	scPass   = []string{ScopePassMint, ScopePassSelf}
-	scVerify = []string{ScopePassMint, ScopePassSelf, ScopeProxy}
+	scMint = []string{ScopePassMint}
+	scPass = []string{ScopePassMint, ScopePassSelf}
+	// a pass is verified by who signs passes; the central proxy (scope
+	// proxy) reaches its four callbacks and nothing on /v1/gw/ (⑤a)
+	scVerify = []string{ScopePassMint, ScopePassSelf}
 	scLease  = []string{ScopeLease}
 	scUsage  = []string{ScopeUsageWrite}
 	scProxy  = []string{ScopeProxy}

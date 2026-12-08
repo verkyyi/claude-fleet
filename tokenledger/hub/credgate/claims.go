@@ -96,6 +96,9 @@ const (
 	ActRelay  = "relay"
 	ActBind   = "bind"
 	ActRevoke = "revoke"
+	// ActProxy: one of the central proxy's four callbacks to a core (§5.4,
+	// ⑤a; credproxy.CoreActProxy writes the same word).
+	ActProxy = "proxy"
 )
 
 // Trust levels (§3.1 "trust").

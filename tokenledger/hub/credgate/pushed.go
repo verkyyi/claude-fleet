@@ -198,6 +198,7 @@ type pushedHub struct {
 	claims  *Claims
 	core    func() Core
 	keyLive func(principal, prefix string, now time.Time) string
+	ownCap  func(principal string) (*BudgetDoc, error)
 }
 
 // PushedHubDeps is what PushedHub reads.
@@ -214,11 +215,14 @@ type PushedHubDeps struct {
 	// KeyLive is why a service's caller key no longer holds ("" = it does):
 	// a self-minted standing pass lives no longer than its key (§6.2).
 	KeyLive func(principal, prefix string, now time.Time) string
+	// CallerBudget is a service's own ceiling from its caller record (⑤a;
+	// CallerBudgetDoc), held beside the pushed documents; nil = none.
+	CallerBudget func(principal string) (*BudgetDoc, error)
 }
 
 // PushedHub is a remote core's Hub.
 func PushedHub(d PushedHubDeps) Hub {
-	return &pushedHub{st: d.Store, pol: d.Policies, bud: d.Budgets, limits: d.Limits, claims: d.Claims, core: d.Core, keyLive: d.KeyLive}
+	return &pushedHub{st: d.Store, pol: d.Policies, bud: d.Budgets, limits: d.Limits, claims: d.Claims, core: d.Core, keyLive: d.KeyLive, ownCap: d.CallerBudget}
 }
 
 // readDoc reads one pushed policy document into v; false when there is none.
@@ -458,12 +462,30 @@ func (h *pushedHub) budgetVerdict(c *PassClaims, now time.Time) (bool, string, s
 // budgetRaw is the first rule over, with the code its document gave it.
 func (h *pushedHub) budgetRaw(c *PassClaims, now time.Time) (bool, string, string, error) {
 	subs, err := h.budgetSubjects(c)
-	if err != nil || len(subs) == 0 {
+	if err != nil {
 		return false, "", "", err
 	}
 	docs, err := h.budgetDocs(subs)
-	if err != nil || len(docs) == 0 {
+	if err != nil {
 		return false, "", "", err
+	}
+	if h.ownCap != nil && IsSvcPrincipal(c.Principal) {
+		// the service's own ceiling on its caller record, beside what was
+		// pushed: the first over refuses, so the stricter holds (⑤a)
+		own, err := h.ownCap(c.Principal)
+		if err != nil {
+			// a ceiling on record that cannot be read is OVER, on every road
+			// — resolve too (unlike a pushed document's read error, which
+			// resolve lets pass as embedded does): ⑤a review
+			log.Printf("credgate: the own ceiling of %s: %v", c.Principal, err)
+			return true, SvcQuotaExceeded, "this service's own ceiling on this core cannot be read (" + SvcQuotaExceeded + ")", nil
+		}
+		if own != nil {
+			docs = append(docs, *own)
+		}
+	}
+	if len(docs) == 0 {
+		return false, "", "", nil
 	}
 	evs, err := h.core().EvalBudgets(docs, now)
 	if err != nil {

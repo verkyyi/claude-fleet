@@ -255,6 +255,14 @@
 #                                                   remote.go (a refusal is Unavailable); go test
 #   credgate-refresh-via-node-remote                tokenledger/hub/cmd/ccquota credgate.go (credgateRefreshCheck,
 #                                                   in `credgate serve` and the hub's switch); go test
+#   credgate-remote-hub-pass                        tokenledger/hub/api task_runner.go (runnerPassRemote), svc_runner.go,
+#                                                   cred_remote.go (hubPassEndRemote); credgate pass.go (MintPass's
+#                                                   svc / tenant / run); go test
+#   credgate-proxy-key-leaked                       tokenledger/hub/credgate/server server.go (proxy: the four gates),
+#                                                   shared/credproxy coreclaims.go (the proxy's signer); go test
+#   credgate-narrow-reads-other                     tokenledger/hub/credgate/server subjects.go (ownBudgetDocs),
+#                                                   credgate callerbudget.go, cmd/ccquota credgate.go (key mint,
+#                                                   --another-full-range); go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3371,6 +3379,54 @@ drill_credgate_refresh_via_node_remote() {
   credgate_has cmd/ccquota/credgate.go 'credgateRefreshCheck("CCQUOTA_FLEET_CREDGATE_URL")' "the hub's remote switch does not check REFRESH_VIA" && credgate_has cmd/ccquota/hub.go 'credgateRemote()' "the hub does not build its remote core through credgateRemote" || return 1
   credgate_go 'REFRESH_VIA=node/relay + 远程核心：入口与 credgate serve 都拒绝启动并说明；direct / 不设照常（go test）' \
     '^TestCredgateRefreshViaNodeRefused$' ./hub/cmd/ccquota || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-remote-hub-pass: with a remote core, the task runner's turn pass
+# and a service run's pass are minted by the core (its row, its clock, its
+# longest life), revoked through it — never an empty token, never the hub's row.
+drill_credgate_remote_hub_pass() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/task_runner.go 'return s.runnerPassRemote(t, now)' "the runner pass does not go to the remote core" || return 1
+  credgate_has api/svc_runner.go 's.cred().MintPass(credgate.Claims{Sub: run.Principal' "a service run's pass does not go to the remote core" || return 1
+  credgate_has api/cred_remote.go 's.cred().RevokePass(passID, "", actor, why, now)' "a remote hub pass is not revoked through the core" || return 1
+  grep -q '^func TestRemoteHubPass(' "$ROOT/tokenledger/hub/api/cred_remote_hubpass_test.go" 2>/dev/null \
+    || { WHY="no TestRemoteHubPass in the hub's tests"; return 1; }
+  credgate_go '远程核心：执行器轮次与服务运行的通行证由核心签（行在核心库、带租户与运行、寿命有上限、截止已过只给 1 秒），结束经核心吊销；核心拒绝时明说，不交空串（go test）' \
+    '^(TestRemoteHubPass|TestRemoteHubPassRefused|TestCredgateBothWays)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-proxy-key-leaked: the central proxy's key, lifted, opens nothing
+# on /v1/gw/, a callback only with claims its own key signed, and with one
+# session pass only that pass's person and session.
+drill_credgate_proxy_key_leaked() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/server.go 's.gate(w, r, proxyRoute(r.URL.Path), body)' "the proxy's callbacks skip the four gates" || return 1
+  credgate_has credgate/wire.go 'scVerify = []string{ScopePassMint, ScopePassSelf}' "the proxy scope reaches /v1/gw/ routes" || return 1
+  grep -q 'h.Signer.Sign(req.Method, req.URL.Path, body)' "$ROOT/tokenledger/shared/credproxy/coreclaims.go" 2>/dev/null \
+    || { WHY="the proxy does not sign its callbacks to a core"; return 1; }
+  grep -q '^func TestProxyKeyAndOnePass(' "$ROOT/tokenledger/hub/credgate/server/proxy_test.go" 2>/dev/null \
+    || { WHY="no TestProxyKeyAndOnePass in the core's server tests"; return 1; }
+  credgate_go '代理密钥：/v1/gw/ 全 403；回调无声明 / 换回调 / 换体 / 重放都 401；一张通行证答的是那个人那个会话，报别人 403（例外见 CRED-GATEWAY.md §5.4）（go test）' \
+    '^(TestProxyCallbackGates|TestProxyKeyAndOnePass|TestProxySignerInterop|TestNarrowCallerRefused)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-narrow-reads-other: a narrow caller's key reads only its own
+# service's budget standing; a pass:self key needs a ceiling or --no-budget.
+drill_credgate_narrow_reads_other() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/server.go 'if why := ownBudgetDocs(caller, docs); why != ""' "a narrow EvalBudgets is not checked" || return 1
+  credgate_has credgate/pushed.go 'own, err := h.ownCap(c.Principal)' "a caller's own ceiling is not held" || return 1
+  credgate_has cmd/ccquota/credgate.go 'credgateKeyBudgetCheck(st, *cid, *noBudget)' "key mint does not ask a pass:self caller's ceiling" || return 1
+  grep -q '^func TestNarrowEvalBudgets(' "$ROOT/tokenledger/hub/credgate/server/budgetself_test.go" 2>/dev/null \
+    || { WHY="no TestNarrowEvalBudgets in the core's server tests"; return 1; }
+  credgate_go '窄调用方只读自己的预算（别人、空主体、c:自己、混读都 403 not_own，时钟用核心的）；自有上限与推来的取更严；pass:self 没上限不签密钥（go test）' \
+    '^(TestNarrowEvalBudgets|TestCallerOwnCeiling)$' ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
 

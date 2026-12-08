@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"os"
@@ -497,18 +496,11 @@ func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
 	if _, err := rem.PushPolicy(ctx, credgate.PolicyPersonNS+"gh:1", []byte("{"), r.clk.now().UnixMicro()); err != nil {
 		t.Fatal(err)
 	}
-	hr, _ := http.NewRequest(http.MethodPost, r.ts.URL+ProxyUsagePath,
-		strings.NewReader(`{"cred":"`+tok+`","provider":"codex","in":1,"out":1}`))
-	hr.Header.Set("Authorization", "Bearer "+hub.key)
-	resp, err := http.DefaultClient.Do(hr)
-	if err != nil {
-		t.Fatal(err)
+	st, usageAns := r.proxyPost(t, hub, ProxyUsagePath, map[string]any{"cred": tok, "provider": "codex", "in": 1, "out": 1}, true)
+	if st != http.StatusInternalServerError {
+		t.Fatalf("the usage callback: %d %v", st, usageAns)
 	}
-	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("the usage callback: %d %s", resp.StatusCode, body)
-	}
+	body, _ := json.Marshal(usageAns)
 	// the core's own log.Printf failures: a selection that finds no account,
 	// a Bedrock fallback with no key to hand out
 	_, _ = rem.Resolve(ctx, credproxy.ResolveRequest{Cred: tok, Provider: credgate.Codex}, r.clk.now())
