@@ -6479,7 +6479,7 @@ drill_transfer_pooled_codex_looping() {
 }
 
 drill_transfer_proxy_auth() {
-  CAP=10
+  CAP=20   # was 10: the PR gate's runners take 10.3–11.2 s now (two unrelated PRs, 2026-12-08)
   local started; started=$(now)
   python3 "$BIN/fleet-transfer-auth-selftest.py" >"$WORK/transfer-auth.out" 2>&1 \
     || { WHY="$(tail -8 "$WORK/transfer-auth.out" | tr '\n' ' ')"; return 1; }
