@@ -95,3 +95,28 @@ func TestEmbedEvalBudgets(t *testing.T) {
 		t.Fatalf("EvalRolling: %+v", rs)
 	}
 }
+
+// The longest window holds its own edge too: rows from before now − 7d handed
+// to the evaluation (a wider read than the window's) are not counted. Until
+// ③c the 7d rule counted every row it was given; this went red then.
+func TestEvalRollingLongestWindowCutsOldRows(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	m := Meter{Ledger: LedgerPerson, ID: alice}
+	rules := []BudgetRule{
+		{Window: WindowRolling, Name: "5h", Span: "5h", LimitTokens: 1000, Meter: m},
+		{Window: WindowRolling, Name: "week", Span: "7d", LimitTokens: 1000, Meter: m},
+	}
+	rows := []BudgetSample{
+		{At: now.Add(-8 * 24 * time.Hour), Tokens: 900}, // before the week
+		{At: now.Add(-7*24*time.Hour - time.Second), Tokens: 900},
+		{At: now.Add(-7 * 24 * time.Hour), Tokens: 300}, // on the edge: counts
+		{At: now.Add(-time.Hour), Tokens: 200},
+	}
+	got := EvalRolling(rules, rows, now)
+	if got[1].Used != 500 || got[1].Over {
+		t.Fatalf("week = %+v; want 500 used, not over (rows older than 7d left out)", got[1])
+	}
+	if got[0].Used != 200 {
+		t.Fatalf("5h = %+v", got[0])
+	}
+}

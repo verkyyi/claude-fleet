@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
@@ -93,6 +94,55 @@ func TestBudgetTranslationEquivalent(t *testing.T) {
 			t.Fatalf("%s:\n core:  %s (%v)\n today: %s (%v)", what, g, gotErr, w, wantErr)
 		}
 	}
+	seenSite := map[string]bool{}
+	// the call sites (P1 ③b review): resolve's verdict and the Bedrock
+	// fallback's question, each against today's code at that site
+	legacyVerdict := func(p, tenant string, now time.Time) [3]any {
+		if st, err := h.srv.legacyPersonBudgetState(p, now); err == nil && st.Over {
+			code := PersonBudgetExceeded
+			if st.Error == OrgBudgetExceeded {
+				code = OrgBudgetExceeded
+			}
+			return [3]any{true, code, st.Message}
+		}
+		if isSvcPrincipal(p) {
+			if st, err := h.srv.legacySvcBudgetCheck(p, tenant, now); err == nil && st.Over {
+				return [3]any{true, PersonBudgetExceeded, st.Message}
+			}
+		}
+		return [3]any{false, "", ""}
+	}
+	legacyFallback := func(p, tenant string, now time.Time) bool {
+		if st, err := h.srv.legacyPersonBudgetState(p, now); err != nil || st.Over {
+			return true
+		}
+		if !isSvcPrincipal(p) {
+			return false
+		}
+		st, err := h.srv.legacySvcBudgetCheck(p, tenant, now)
+		return err == nil && st.Over
+	}
+	sites := func(what, p, tenant string, now time.Time) {
+		t.Helper()
+		h.srv.budgetNow = func() time.Time { return now }
+		c := &credgate.PassClaims{Principal: p, Tenant: tenant}
+		if isSvcPrincipal(p) {
+			c.Svc = p
+		}
+		over, code, msg := credHub{h.srv}.BudgetVerdict(c)
+		same("resolve "+what, [3]any{over, code, msg}, legacyVerdict(p, tenant, now), nil, nil)
+		fo, _ := h.srv.fallbackBudget(c, now)()
+		same("fallback "+what, fo, legacyFallback(p, tenant, now), nil, nil)
+		if over {
+			seenSite[code] = true
+		}
+		if fo {
+			seenSite["fallback"] = true
+		}
+	}
+	defer func() { h.srv.budgetNow = nil }()
+	// the svc and tenant verdicts the matrix must reach (not only «allowed»)
+	seenSvc := map[string]bool{}
 	n := 0
 	for i := 0; i < len(persons)*len(trials); i++ {
 		pb, tr := persons[i%len(persons)], trials[(i/len(persons))%len(trials)]
@@ -114,6 +164,9 @@ func TestBudgetTranslationEquivalent(t *testing.T) {
 				got, gerr := h.srv.personBudgetState(p, now)
 				want, werr := h.srv.legacyPersonBudgetState(p, now)
 				same(p+" · "+ctx, got, want, gerr, werr)
+				for _, tenant := range []string{"", "t1"} {
+					sites(p+" "+tenant+" · "+ctx, p, tenant, now)
+				}
 				n++
 			}
 			gos, gerr := h.srv.orgBudgetState("acme", now)
@@ -124,6 +177,9 @@ func TestBudgetTranslationEquivalent(t *testing.T) {
 				w, werr := h.srv.legacySvcBudgetCheck(svc, tenant, now)
 				// Message is json:"-": compare it too
 				same("svc "+tenant+" · "+ctx, [2]any{g, g.Message}, [2]any{w, w.Message}, gerr, werr)
+				if g.Over {
+					seenSvc[g.ErrorCode] = true
+				}
 				rows, err := h.srv.Store.SvcUsageSince(svc, "", store.PersonBucketStart(now.Add(-svcWindowWeek).Unix()/int64(store.PersonUsageBucket/time.Second)), time.Time{})
 				if err != nil {
 					t.Fatal(err)
@@ -156,8 +212,76 @@ func TestBudgetTranslationEquivalent(t *testing.T) {
 			t.Errorf("no combination reached window %q", w)
 		}
 	}
+	for _, code := range []string{SvcErrQuotaExceeded, SvcErrTenantLimit} {
+		if !seenSvc[code] {
+			t.Errorf("no combination reached the service verdict %q", code)
+		}
+	}
+	for _, k := range []string{PersonBudgetExceeded, OrgBudgetExceeded, "fallback"} {
+		if !seenSite[k] {
+			t.Errorf("no combination refused at the call sites with %q", k)
+		}
+	}
 	if n == 0 {
 		t.Fatal("nothing compared")
+	}
+}
+
+// TestBudgetReadFailureAtCallSites: a ledger that cannot be read is handled
+// at each call site as it was before the move — resolve lets the request
+// through, the Bedrock fallback refuses, a service's pass check refuses
+// nothing, and the usage answer is an error (500), never a silent «allowed».
+func TestBudgetReadFailureAtCallSites(t *testing.T) {
+	h, _, _ := policyRig(t)
+	const svc = "svc:space"
+	for k, v := range map[string]string{
+		PersonBudgetPrefix + pAlice: "5h=1,week=1",
+		SvcBudgetPrefix + "space":   "day=1",
+		OrgBudgetPrefix + "acme":    "5h=1",
+	} {
+		if err := h.srv.Store.SetFleetSetting(k, v, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.srv.Store.AddPoolUsage(store.PoolUsage{Principal: pAlice, Provider: credvault.Claude, In: 100, Requests: 1, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	// with the ledger readable, alice is over: the sites refuse
+	if over, _, _ := (credHub{h.srv}).BudgetVerdict(&credgate.PassClaims{Principal: pAlice}); !over {
+		t.Fatal("alice should be over with the ledger readable")
+	}
+	if _, err := h.srv.Store.DB().Exec(`ALTER TABLE pool_usage RENAME TO pool_usage_gone`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = h.srv.Store.DB().Exec(`ALTER TABLE pool_usage_gone RENAME TO pool_usage`) })
+	now := time.Now()
+	for _, p := range []string{pAlice, svc} {
+		c := &credgate.PassClaims{Principal: p}
+		// resolve: allowed — today and after the move
+		if over, code, msg := (credHub{h.srv}).BudgetVerdict(c); over {
+			t.Fatalf("resolve %s on a failed read: over %s %q; want let through", p, code, msg)
+		}
+		if lv, lerr := h.srv.legacyPersonBudgetState(p, now); lerr == nil && lv.Over {
+			t.Fatalf("legacy oracle read the broken ledger: %+v", lv)
+		}
+		// the fallback: refused (fails closed), as legacy's err != nil refused
+		fo, ferr := h.srv.fallbackBudget(c, now)()
+		if !fo || ferr == nil {
+			t.Fatalf("fallback %s on a failed read: over=%v err=%v; want refused with the error", p, fo, ferr)
+		}
+		if _, lerr := h.srv.legacyPersonBudgetState(p, now); lerr == nil {
+			t.Fatal("legacy read did not fail either: the rig broke nothing")
+		}
+	}
+	// a service's own check: the failure is an error, its refusal «nothing»
+	if _, err := h.srv.svcBudgetCheck(svc, "", now); err == nil {
+		t.Fatal("svc check on a failed read: no error")
+	}
+	if _, over := h.srv.svcBudgetRefusal(svc, "", now); over {
+		t.Fatal("svc refusal on a failed read: refused; want nothing refused")
+	}
+	if _, err := h.srv.orgBudgetState("acme", now); err == nil {
+		t.Fatal("org state on a failed read: no error")
 	}
 }
 
