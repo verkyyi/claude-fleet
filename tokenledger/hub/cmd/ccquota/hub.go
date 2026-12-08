@@ -23,6 +23,7 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/api"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/dns"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/leader"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/mcp"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -1108,6 +1109,21 @@ func runHub(args []string) error {
 			return err
 		}
 		srv.CredRemote = rem
+		if rem != nil {
+			// The hub's own sealing (CRED-GATEWAY.md §7 ④): with the core on
+			// its own the hub keeps no vault key. Unset — the chat mirror,
+			// LivePage keys and trial conversations are off.
+			hs, ok, err := hubseal.Load(os.Getenv)
+			if err != nil {
+				return err
+			}
+			if ok {
+				srv.HubSeal = hs
+				log.Printf("fleet: the hub seals its own data under %s", hubseal.EnvKey)
+			} else {
+				log.Printf("fleet: %s unset — the chat mirror, LivePage keys and trial conversations are off", hubseal.EnvKey)
+			}
+		}
 		// After the session pass key: the relay path signs its pass with it.
 		if err := fleetRefreshVia(srv, vault); err != nil {
 			return err
