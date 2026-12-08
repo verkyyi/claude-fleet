@@ -103,6 +103,13 @@ func splitKey(key string) (prefix string, ok bool) {
 	return prefix, true
 }
 
+// KeyPrefix is a well-formed caller key's prefix, else "" — splitKey's own
+// rule, for the core's unknown-key limiter.
+func KeyPrefix(key string) string {
+	p, _ := splitKey(key)
+	return p
+}
+
 // MintCallerKey makes a key for callerID and records its digest. The key is
 // returned once and never stored; at most two live keys per caller
 // (corestore.ErrCallerKeyLimit).

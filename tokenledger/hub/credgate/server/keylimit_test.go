@@ -280,3 +280,33 @@ func TestKeyLimiterBounded(t *testing.T) {
 		t.Fatalf("a gone prefix's bucket kept: %v", l.pbuckets)
 	}
 }
+
+// TestMadeUpKeyNotKnown (verification): a key the database has no row for
+// never joins the known set — a malformed one (a short secret on a
+// well-shaped prefix) is no prefix at all, costs no row read and no try; a
+// revoked key, whose row the database has, does join.
+func TestMadeUpKeyNotKnown(t *testing.T) {
+	f := newFloodRig(t, 0)
+	known, prefixes := len(f.srv.keys.known), len(f.srv.keys.prefixes)
+	before := f.reads.Load()
+	for i := 0; i < 50; i++ {
+		short := credgate.CallerKeyWord + fmt.Sprintf("m%07d", i) + "_short"
+		if st, code, _ := serve(f.srv, floodPath, short, "", "198.51.100.8", nil); st != http.StatusUnauthorized || code != credgate.KeyBad {
+			t.Fatalf("a short secret: %d %s; want 401 %s", st, code, credgate.KeyBad)
+		}
+	}
+	if len(f.srv.keys.known) != known || len(f.srv.keys.prefixes) != prefixes || f.reads.Load() != before {
+		t.Fatalf("malformed keys: known %d→%d, prefixes %d→%d, %d rows read", known, len(f.srv.keys.known), prefixes, len(f.srv.keys.prefixes), f.reads.Load()-before)
+	}
+	gone := f.caller(t, "gone", credgate.AllScopes, hubSubjects, nil)
+	if _, err := f.st.RevokeCredgateCallerKey(gone.pfx, f.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	f.clk.add(KeyKnownRefresh)
+	if st, code, _ := serve(f.srv, floodPath, gone.key, "", "198.51.100.8", nil); st != http.StatusUnauthorized || code != credgate.KeyRevoked {
+		t.Fatalf("a revoked key: %d %s; want 401 %s", st, code, credgate.KeyRevoked)
+	}
+	if !f.srv.keys.prefixes[gone.pfx] {
+		t.Fatal("a revoked key's prefix is not in the set")
+	}
+}

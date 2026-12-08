@@ -236,18 +236,9 @@ func (s *Server) keySource(r *http.Request) string {
 	return src
 }
 
-// keyPrefix is a well-formed caller key's prefix, else "".
-func keyPrefix(key string) string {
-	rest, ok := strings.CutPrefix(key, credgate.CallerKeyWord)
-	if !ok {
-		return ""
-	}
-	p, _, ok := strings.Cut(rest, "_")
-	if !ok || len(p) != 8 {
-		return ""
-	}
-	return p
-}
+// keyPrefix is a well-formed caller key's prefix, else "" — the same rule
+// KeyAuth reads a key by (a made-up key of any other shape costs no row read).
+func keyPrefix(key string) string { return credgate.KeyPrefix(key) }
 
 // keyGate is the first gate — the caller's key and its scope for rt —
 // before the body is read (keyCaller), or false, answered.
@@ -305,9 +296,11 @@ func (s *Server) keyCaller(r *http.Request) (*callerKey, int, string) {
 		}
 	}
 	caller, k, err := s.auth.Authenticate(key, now)
-	if err == nil || credgate.KeyCode(err) != credgate.KeyUnknown && credgate.KeyCode(err) != "" {
+	// only a key whose row the database answered (valid, revoked, expired,
+	// its caller disabled) joins the set — never a malformed or unknown one
+	if code := credgate.KeyCode(err); err == nil || code == credgate.KeyRevoked || code == credgate.KeyExpired || code == credgate.KeyDisabled {
 		if pfx := keyPrefix(key); pfx != "" {
-			s.keys.add(credgate.KeySHA(key), pfx) // the database has it
+			s.keys.add(credgate.KeySHA(key), pfx) // the database has its row
 		}
 	}
 	if err != nil {
