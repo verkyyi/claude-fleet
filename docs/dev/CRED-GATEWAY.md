@@ -254,6 +254,7 @@ P2 才真正部署和迁移，不在本文范围内。
 - `_BEDROCK_URL`
 - `_ANTHROPIC_ALLOW`
 - `CCQUOTA_FLEET_CREDPROXY_TOKEN[_FILE]`
+- `_CLAIMS_KEY[_FILE]`、`_CALLER`、`_CORE_ID`（⑤a）：直连核心时签回调声明的钥匙、它在核心上的调用方 id、核心的 id（默认 `credgate`）。三者都不设 = 不签，指向 hub 时就是这样；只设一半拒绝启动。见 §5.4。
 
 **不是核心**：
 
@@ -615,13 +616,13 @@ hub 把这些规则翻译成**与人和钱无关的通用规则**，推给核心
 | `POST /v1/gw/leases` | key + 声明（trusted） | 2.9；借用也走这里，见 §6 |
 | `POST /v1/gw/usage` | key + 声明 | 2.10（机器代理那一半，经 hub 转交） |
 | `POST /v1/gw/relay-passes` | key + 声明（trusted） | 2.17 |
-| `PUT/GET/DELETE /v1/gw/budgets/{subject}` · `POST /v1/gw/budgets/state` | key（`budget:write` / `budget:read`） | 2.12 |
+| `PUT/GET/DELETE /v1/gw/budgets/{subject}` · `POST /v1/gw/budgets/state` | key（`budget:write` / `budget:read`）。`budgets/state` 也给窄调用方，只读它自己（⑤a，§5.2） | 2.12 |
 | `PUT/DELETE /v1/gw/policies/{key}` · `POST /v1/gw/sources/{id}/pause` · `PUT /v1/gw/sources/{id}/pool` | key（`policy:write`） | 2.13 |
 | `GET /v1/gw/ledger?after=` · `POST /v1/gw/usage/since` | key（`ledger:read`） | 2.14 |
 | `GET/POST/DELETE /v1/gw/sources[...]` · `/v1/gw/sources/{id}/quota` · `/v1/gw/capacity` · `/v1/gw/audit` · `/v1/gw/reauth` | key（`sources:admin`） | 2.15 |
 | `POST /v1/gw/logins` · `POST /v1/gw/logins/finish` · `POST /v1/gw/logins/token` | key + 声明（主体） | 2.16 |
 | `GET /v1/gw/events?after=` | key（`events:read`） | 2.11 |
-| `POST /v1/fleet/credproxy/{resolve,rebind,fallback,usage}` | key（`proxy`）。中心代理今天的 bearer 换成一把核心 key。 | 2.3 · 2.7 · 2.8 · 2.10 |
+| `POST /v1/fleet/credproxy/{resolve,rebind,fallback,usage}` | key（`proxy`）+ 声明（代理自己的钥匙签，绑方法、路径、请求体，防重放；⑤a）。中心代理今天的 bearer 换成一把核心 key。 | 2.3 · 2.7 · 2.8 · 2.10 |
 | `GET/HEAD /v1/relay/check` | 转发机 | 2.17 |
 | `GET /healthz` · `GET /version` | 无 | — |
 
@@ -632,13 +633,13 @@ hub 自己的对外路由（`/v1/node/credentials`、`/v1/fleet/session-cred` �
 | 项 | 规定 |
 |---|---|
 | 形态 | `fgk_<8 位前缀>_<随机>`，与服务 token `fcs_` 同一写法。库里只存整串的 sha256 和前缀。 |
-| 记录 | 调用方 = `{id, 名字, 公钥（可选，签声明用）, 可签的主体前缀, scopes, 自有来源 / 池子, 自有预算主体, 回落配置, 租户名单, enabled}` |
-| 签发 | 核心管理员在核心机器上运行 `ccquota credgate caller add` / `key mint`。明文只显示一次。 |
+| 记录 | 调用方 = `{id, 名字, 公钥（可选，签声明用）, 可签的主体前缀, scopes, 自有来源 / 池子, 自有上限, 租户名单, enabled}`。自有上限（`caller add --budgets 5h=…,7d=…`，跨度 5h / 24h / 7d / 30d，各一条）是这个服务自己的滚动上限，和 hub 推来的 `svc:<id>` 文档同时生效、取更严（⑤a）。回落配置删了（⑤a：没有一条窄路由读得到它），`caller add --fallback` 拒绝。 |
+| 签发 | 核心管理员在核心机器上运行 `ccquota credgate caller add` / `key mint`。明文只显示一次。`pass:self` 的调用方记录上没有自有上限时，`key mint` 拒绝，除非写明 `--no-budget`（⑤a）。 |
 | 吊销 | `key revoke` 立即写库。各副本的认证缓存 ≤ 30 秒。 |
 | 有效期 | 默认不过期，可设 `--expires`。每个调用方同时最多两把有效 key，用于轮换。 |
 | scopes | `pass:mint`（代人签）、`pass:self`（只给自己签）、`lease`、`usage:write`、`proxy`、`relay`、`budget:read`、`budget:write`、`policy:write`、`ledger:read`、`sources:admin`、`events:read` |
-| hub 的那把 | 全部 scope。全范围：可签 `p:*` `svc:*` `m:*` `org:*`——`caller add --full-range` 写的正是这四条，少一条就不是全范围。 |
-| 全范围之外 | 远程核心上只能调短名单：`Locked`、`PassOn`、`PassPub`、`PassPubPrev`、`ParsePass`、`VerifyPass`、`MintPass`（只给自己签，要 `pass:self`）、`Lease` / `LeaseProbe` / `LeaseIdentified`（只限记录上出借的账号）。其余路由答 403 `full_range_only`（`credgate/server/subjects.go`）。 |
+| hub 的那把 | 全部 scope。全范围：可签 `p:*` `svc:*` `m:*` `org:*`——`caller add --full-range` 写的正是这四条，少一条就不是全范围。全范围的调用方只该有一个：已有一个时再 `caller add --full-range` 别的 id 要加 `--another-full-range`，库里启用的全范围调用方多于一个时 `credgate serve` 启动就打一行 WARNING 列出它们（⑤a）。 |
+| 全范围之外 | 远程核心上只能调短名单：`Locked`、`PassOn`、`PassPub`、`PassPubPrev`、`ParsePass`、`VerifyPass`、`MintPass`（只给自己签，要 `pass:self`）、`Lease` / `LeaseProbe` / `LeaseIdentified`（只限记录上出借的账号）、`EvalBudgets`（只读自己，要 `budget:read`；⑤a）、中心代理的四条回调（要 `proxy`；⑤a）。其余路由答 403 `full_range_only`（`credgate/server/subjects.go`；名单写死在 `TestNarrowCallerRefused`）。 |
 
 ### 5.3 hub 的 `credgate.Remote`
 
@@ -648,10 +649,27 @@ hub 自己的对外路由（`/v1/node/credentials`、`/v1/fleet/session-cred` �
 
 ### 5.4 中心代理直接回调核心
 
-- `CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成核心的 `proxy` key；这把 key 的调用方要是全范围（`--full-range`），四条回调不给更窄的调用方。
-- 代理代码不改，路径一样。
+- `CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成核心的 `proxy` key。
+- **代理是窄调用方**（⑤a）：`caller add --id credproxy --scopes proxy --public-key <公钥>`，不给主体、不要全范围。这把 key 在 `/v1/gw/` 上一条也调不到（403），只开四条回调。
+- **四条回调和 `/v1/gw/` 过同样的四道关**：key → scope（`proxy`）→ 声明（代理用 `CCQUOTA_CREDPROXY_CLAIMS_KEY` 签，`iss` = 它的调用方 id（`_CALLER`），`aud` = 核心的 id（`_CORE_ID`），`act: proxy`，`bh` 绑方法、路径和请求体，寿命 60 秒）→ 重放。请求体上限 64 KiB（超了 413）。签名的代码在 `shared/credproxy/coreclaims.go`（这个模块引不到 hub 的，几行重写一遍，`TestProxySignerInterop` 让核心用它签的声明去打）。
+- **指向 hub 时什么都不变**：三个变量不设就不签，回调只带 bearer，和今天逐字节一样（`TestCoreSignerOffByDefault`）。
 - 核心不在时，代理照今天的约定用缓存撑过去（`STALE` 15 分钟），撑不过就答 503。
 - `session_pub` 由核心在 resolve 回答里给。
+
+**代理的 key 加一张会话通行证能拿到什么**（`TestProxyKeyAndOnePass`、`TestProxyCallbackGates`）：人和会话只从验过的通行证里来，请求体里别的字段只能在它之内挑。
+
+| 回调 | 请求体里调用方说的 | 到得了的 |
+|---|---|---|
+| `resolve` | 通行证、provider | 这张通行证的人、这个会话能用的一份凭据（选号走核心推来的策略和预算，核心的时钟） |
+| `rebind` | 通行证、provider、刚 429 的 owner / account / credential_id | 只挪这个会话的绑定，挪到这个人能用的账号；点名别人的账号也不会把那个账号交出来 |
+| `fallback` | 通行证、provider、模型 | 这个人的 Bedrock 兜底（开关、上限、profile 从核心存的推送设置读，不用调用方的） |
+| `usage` | 通行证、provider、用量 | 只记到这张通行证的人和会话；点名别的人或别的会话 403 |
+| 任何一条 | 无效 / 吊销 / 过期的通行证 | 什么都没有；不记账 |
+
+剩下的两点（和今天经 hub 的同一路由一样，不读出任何东西）：
+
+- `rebind` 会把请求点名的 (owner, account, credential_id) 记进 429 的记忆（`limitMemo`），直到它复位。拿着一张有效通行证的代理，可以让一个账号在复位前对所有人都被当作「到限了」。
+- 用量行上的账号标签（owner / account）是代理说的；但这一行记到通行证的人和会话名下。
 
 ### 5.5 机器交读数和用量（`POST /v1/node/usage`）：**经 hub 中转**
 
@@ -692,12 +710,12 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 
 ③c 的独立安全审查（只读代码）里，下面这些不在 ③c 的 PR 里做。开关默认关，内嵌接法不受影响；**任何一处生产环境设 `CCQUOTA_FLEET_CREDGATE_URL` 之前，这一节必须清空**。
 
-- **【阻断】远程接法下 hub 签不出任务执行器和服务运行的通行证**（`api/task_runner.go` 的 `runnerPass`、`api/svc_runner.go`）：这两种通行证的行写在 hub 自己的库里，远程核心的 `SignPass` 只签它库里有对应行的声明，所以签不出来。现在不再悄悄返回空串：`runnerPass` 返回 `ErrRemoteHubPass`，服务运行答 503 `credgate_remote`（`TestRemoteHubPassSaid`）。要打开，得让这两种通行证的行由核心写（走 `MintPass`，带租户），或者给 hub 一条在核心上登记行的路。
-- **全范围的 key 什么都能做**：D、E、F（`EvalBudgets` 的计量对象、`Bind` / `AffinityBind` 的会话与端点、推送文档的正文）对窄调用方是靠「只给全范围」从结构上关的，对全范围调用方本身不查。中心代理的 key 也必须是全范围（§5.4），代理一旦泄露就等于 hub 的 key 泄露。要么给代理单独一张路由名单和 scope，要么把这几条的参数按主体查。
-- **窄调用方读不了自己的预算**：`EvalBudgets` 现在只给全范围。服务要读自己的用量合计，得把它加上短名单并手写「只读自己」的检查。
-- **中心代理的四条回调只验 bearer**（`credgate/server/server.go` 的 `proxy`）：没有声明、没有重放保护、不绑请求体。要么给中心代理一把签声明的钥匙、走和 `/v1/gw/` 一样的四道关，要么证明这四条在只凭 key 的前提下拿不到别人的东西。
+- ~~**【阻断】远程接法下 hub 签不出任务执行器和服务运行的通行证**~~ ⑤a 关：远程接法下这两种通行证走核心的 `MintPass`——核心写行（服务运行的行带服务、租户、运行）、用核心的时钟、寿命不超过 `PassTTL`（截止已过的只给 1 秒）；回读和吊销用已有的 `PassEndpoint` / `RevokePass`，没有「登记一行原始通行证」的方法。核心没给出通行证就明说（`ErrRemoteHubPass`），不交空串。内嵌接法原样（§7 ⑤a）。测试：`TestRemoteHubPass`、`TestRemoteHubPassRefused`、coretest 的 `hubpass.*` 两种接法各一遍；BREAK-IT `credgate-remote-hub-pass`。
+- ~~**全范围的 key 什么都能做**~~ ⑤a 定：**D、E、F（`EvalBudgets` 的计量对象、`Bind` / `AffinityBind` 的会话与端点、推送文档的正文）由 hub 说了算，hub 是这些事实的来源**——全范围的调用方就是 hub，核心照它说的记，不再按主体复查。护栏是全范围只该有一个：库里启用的全范围调用方多于一个时 `credgate serve` 启动打 WARNING（`TestCredgateSecondFullRange`）；已有一个时 `caller add --full-range` 别的 id 要加 `--another-full-range`（同一测试）。代理不再要全范围（下一条）。
+- ~~**窄调用方读不了自己的预算**~~ ⑤a 关：`EvalBudgets` 上了短名单（要 `budget:read`），手写的 `ownBudgetDocs` 只放行自己——每份文档的主体是 `svc:<自己>` 或记录上的 `svc:<自己>/<租户>`，每条规则只数自己服务的账（`svc` 账本、`id` 是自己、租户为空或在记录上）；空主体、`c:<自己>`、别人、别人的前缀、`/*`、混着读一律整次 403 `not_own`；时钟用核心的。测试：`TestNarrowEvalBudgets`；BREAK-IT `credgate-narrow-reads-other`。
+- ~~**中心代理的四条回调只验 bearer**~~ ⑤a 关：代理成了窄调用方（`proxy` 范围、没有主体），四条回调过和 `/v1/gw/` 一样的四道关，代理用自己的钥匙签（§5.4）；凭 key 加一张通行证能到的逐条写在 §5.4。测试：`TestProxyCallbackGates`、`TestProxyKeyAndOnePass`、`TestProxySignerInterop`、`TestCoreSignerSigns`；BREAK-IT `credgate-proxy-key-leaked`。
 - **重放缓存只在进程内存**（`credgate/claims.go` 的重放缓存）：核心重启或多副本时，声明在有效期内（约 150 秒）可以重放；100 万条的上限全体共用，一个调用方能把它塞满，让所有人的请求被拒。要落库，并按调用方各设上限。
-- **`Caller.Budgets` 和 `Caller.Fallback` 没有被读**：`pass:self` 的调用方，除非 hub 推了 `svc:<id>` 预算文档，否则没有上限。要么读这两个字段，要么删掉它们并在 `caller add` 上拒绝。
+- ~~**`Caller.Budgets` 和 `Caller.Fallback` 没有被读**~~ ⑤a 关：`Caller.Budgets` 是服务自己的上限，和推来的文档同时生效、取更严（`TestCallerOwnCeiling`）；`pass:self` 的调用方没有自有上限、也没写 `--no-budget` 时 `key mint` 拒绝（`TestCredgateKeyNeedsBudget`）。`Caller.Fallback` 删了，`caller add --fallback` 拒绝（库里的列留着、只写空串，不迁移）。
 - **错误原文过线**：`credgate/wire.go` 的 `EncodeError` 一带、`server.go` 的 `coreRefuse` 与 fallback / usage 回调、`pass.go` 校验通行证时的 `hub error: …`，把 `err.Error()` 或上游的响应体交给调用方；`credgate/remote.go` 收到后又写进 hub 的日志。要改成固定文案 + 代码，原文只进核心自己的日志。
 - **认证之前的开销**：`/v1/gw/` 在验 key 之前读最多 4 MB 请求体；未知 key 每次查一次库（`KeyAuth.Authenticate`），没有限速。要先验 key 再读体，并给未知 key 加限速。
 - **其它**：
@@ -1082,13 +1100,13 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 - 套餐额度（`applyTmPlan`）没有翻译进预算文档。
 - 用量行的 repo / issue 盖戳（声明带 `task`）。
 - 旧（非远程）模式下未知服务主体的预算主体。
-- 守卫 (b) 组剩下的：hub 自己的任务执行器 / 服务运行通行证行（svc_runner.go、task_runner.go，随下面「由核心签发」一起），和 `Server.Vault` 字段本身（④ 实现记录）。
+- 守卫 (b) 组剩下的：hub 自己的任务执行器 / 服务运行通行证行（svc_runner.go、task_runner.go；⑤a 之后只剩内嵌那一条路，见 ⑤a 实现记录），和 `Server.Vault` 字段本身（④ 实现记录）。
 - hub 自己封存的旧密文从保险箱 key 迁到 `CCQUOTA_FLEET_HUB_SEAL_KEY`（④ 只留了接口，§8 第 8 条）。
 - `svc_creds.go`、`svc_pass.go` 的删除（P2，§6）。
 - 远程来源的「暂停」文案。
 - 端点、pod、组织变化的即时推送（现在靠 30 秒对账）。
 - 远程核心库的导回工具（回滚用）。
-- 任务执行器与服务运行的通行证由核心签发（`MintPass` 走核心）；远程接法下现在明确报错（`ErrRemoteHubPass`），是 §5.8 的阻断项。
+- ~~任务执行器与服务运行的通行证由核心签发~~：⑤a 做了（远程接法下走核心的 `MintPass`）。
 - §5.8「打开远程接法之前必须做完」整节。
 
 ### ④ 同一套测试跑两种接法
@@ -1182,6 +1200,43 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 远程接法下 `hubSeal()` 只返回 `Server.HubSeal`，来自新变量 `CCQUOTA_FLEET_HUB_SEAL_KEY[_FILE]`（32 字节 base64，只在设了 `_URL` 时读；不设则这些功能关闭），登记在 `conf/fleet.conf.reference` 和 FLEET-HUB.md。保险箱 key 封的旧密文在 hub 自己的 key 下打不开——从一把迁到另一把是 P2 的事（§8 第 8 条）。
 
 **§5.8**：这一步没有整条关掉的条目。「错误原文过线」里 `Locked` 的锁原因对窄调用方已换成固定的词，其余（`EncodeError`、`coreRefuse`、回调、`hub error: …`）原样留在 §5.8。
+
+#### ⑤a 实现记录
+
+⑤ 的上半：§5.8 里「谁能调什么」的五条（阻断项、全范围、窄调用方读预算、代理回调、`Caller.Budgets` / `Fallback`）。开关仍是 `CCQUOTA_FLEET_CREDGATE_URL`，默认关；远程接法只在测试里接。
+
+**内嵌接法不变**：
+
+- 任务执行器 / 服务运行的通行证：内嵌那条路**没动**。它和 `MintPass` 不逐字节一样——`MintPass` 多查人和机器的吊销、机器名单，服务运行的 spec 在签之前就已花掉，过期时间的截断也不同——所以留着原来的写行 / 回读 / 吊销，svc_runner.go、task_runner.go 留在守卫 (b) 组（各 `Store` 3 处，计数不变），名单旁写了原因。只有设了开关（`s.CredRemote != nil`）才走新的远程分支。
+- `MintPass`（`credgate/pass.go`）新认声明里的 `Svc` / `Tenant` / `Run`，并拒绝它们自相矛盾（`Svc` 不等于 `Sub`，或有租户 / 运行却没有服务，400 `invalid_argument`）。内嵌接法下唯一的调用点（`fleet_session_cred.go`）三者都不设，走的还是原来那几行。
+- 代理的签名、`EvalBudgets` 的窄检查、调用方的自有上限都只在核心服务端（`credgate/server`、`pushedHub`）；内嵌的 hub 用 `credHub`，不经过它们。代理那边不设三个新变量就不签（`TestCoreSignerOffByDefault`）。
+- `credgate serve` 的警告、`caller add` / `key mint` 的新标志只在核心的命令行上。
+- 库表不动、没有迁移：`credgate_callers` 的 fallback 列留着，写空串、读出来丢掉。
+- hub 自己的路由一条没改；`coretest/known.go` 的已知差别不变。
+
+**短名单新加的路由**（`narrowRoutes`；`TestNarrowCallerRefused` 里写死的名单同步加了这五条）：
+
+| 路由 | scope | 参数 | 怎么限在调用方自己 | 时钟、开关 | 返回 |
+|---|---|---|---|---|---|
+| `POST /v1/gw/budgets/state`（`EvalBudgets`） | `budget:read` | `docs`（≤ 64 份、每份 ≤ 16 条规则）、`now` | `ownBudgetDocs`：主体只能是 `svc:<调用方 id>` 或 `svc:<id>/<记录上的租户>`（去空格、不认 `*`）；每条规则 `meter.ledger = svc`、`meter.id = svc:<id>`、`meter.tenant` 为空或在记录上；有一份不合，整次 403 `not_own`，不交部分结果 | `now` 换成核心的时钟；不读调用方给的开关 | `[]BudgetEval`（各规则的用量、上限、是否超、复位时间） |
+| `POST /v1/fleet/credproxy/resolve` | `proxy` | `{cred, provider}` | 人和会话从核心验过的通行证里来（核心的通行证钥匙、核心库里那一行、吊销） | 核心的时钟；策略、预算是核心存的推送文档 | 这个会话的一份凭据，或拒绝 |
+| `POST /v1/fleet/credproxy/rebind` | `proxy` | `{cred, provider, owner, account, credential_id}` | 同上；只挪这张通行证那个会话的绑定，挑的是这个人能用的账号 | 同上 | 新绑的凭据，或拒绝 |
+| `POST /v1/fleet/credproxy/fallback` | `proxy` | `{cred, provider, model}` | 同上 | 核心的时钟；Bedrock 开关、上限、profile 读核心存的推送设置，调用方的不用 | 兜底凭据，或拒绝 |
+| `POST /v1/fleet/credproxy/usage` | `proxy` | `{cred, provider, 用量…}` | 同上；点名别的人或别的会话 403；行记到通行证的人和会话 | 核心的时钟 | 预算状态 |
+
+四条回调原先就在核心上，只开给全范围；⑤a 把它们开给 `proxy` 范围的窄调用方，并加上声明（§5.4）。同时 `proxy` 范围从六条校验路由（`Locked`、`PassOn`、`PassPub`、`PassPubPrev`、`ParsePass`、`VerifyPass`，`scVerify`）上拿掉：代理只需要那四条回调，一把 `proxy` key 在 `/v1/gw/` 上什么都调不到。
+
+**自查**（窄 key 在新路由上能不能碰到别人的凭据、通行证、用量、文档）：
+
+- 空主体：`EvalBudgets` 的空主体 403（`TestNarrowEvalBudgets`「an empty subject」）；回调里没有主体参数，人只从通行证来。
+- `c:<自己>`：`EvalBudgets` 403（「c:<itself>」）。调用方自己的 `c:` 不是预算主体。
+- 倒填的时间：`EvalBudgets` 用核心的时钟——调用方的 `now` 早 10 小时、晚 10 小时，读到的用量都一样（测试里把时钟替换去掉就红）；回调本来就用核心的时钟（③c 审查 C）。
+- 调用方给的开关和上限：`EvalBudgets` 的上限是调用方自己文档里的，只能拿来读自己的用量；规则数和文档数有上限。回调不认调用方的开关。服务的自有上限在调用方记录上，只有核心管理员能写。
+- 按 id 查而不查归属：`EvalBudgets` 不按 id 查；回调只认通行证（签名 + 核心库里那一行）。远程的任务执行器 / 服务运行通行证由 hub（全范围）签，吊销用的 id 是核心刚交回给 hub 的。
+
+**测试**：`TestRemoteHubPass`、`TestRemoteHubPassRefused`、coretest `hubpass.*`（签、验、端点、吊销、两种 svc 的矛盾、过期，两种接法比对）；`TestProxyCallbackGates`、`TestProxyKeyAndOnePass`、`TestProxySignerInterop`、`TestCoreSignerOffByDefault` / `Signs` / `Env`；`TestCredgateSecondFullRange`；`TestNarrowEvalBudgets`；`TestCallerOwnCeiling`、`TestCredgateKeyNeedsBudget`。BREAK-IT：`credgate-remote-hub-pass`、`credgate-proxy-key-leaked`、`credgate-narrow-reads-other`。
+
+**留给 ⑤b 的**：§5.8 还剩的几条（重放缓存落库、错误原文过线、认证之前的开销、「其它」四条、预算读失败放行），和 ④ 审查留下的低危项。
 
 ### 最费工的部分和风险
 
