@@ -181,14 +181,19 @@ func (s *Server) keyLive(principal, prefix string, now time.Time) string {
 // when svc:<id> is no caller of this core or its record names none.
 func (s *Server) callerBudget(principal string) (*credgate.BudgetDoc, error) {
 	id, ok := strings.CutPrefix(principal, "svc:")
-	if !ok || id == "" || strings.Contains(id, "/") {
+	if !ok || id == "" {
 		return nil, nil
 	}
 	c, err := s.cfg.Store.CredgateCaller(id)
 	if errors.Is(err, corestore.ErrNoCaller) {
-		return nil, nil
+		return nil, nil // not a caller of this core: no ceiling of its own
 	}
 	if err != nil {
+		return nil, err
+	}
+	// a record whose id breaks the charset (written before `caller add`
+	// checked it) is refused, never skipped (⑤a review)
+	if err := credgate.ValidCallerID(c.ID); err != nil {
 		return nil, err
 	}
 	return credgate.CallerBudgetDoc(*c)

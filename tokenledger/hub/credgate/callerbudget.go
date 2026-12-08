@@ -1,9 +1,11 @@
 package credgate
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
@@ -66,4 +68,20 @@ func CallerBudgetDoc(c corestore.Caller) (*BudgetDoc, error) {
 		return nil, fmt.Errorf("caller %s: %w", c.ID, err)
 	}
 	return &BudgetDoc{Subject: principal, Rules: rules}, nil
+}
+
+// ValidCallerID is the caller id charset (⑤a review): not empty, and no
+// '/', '*', white space or control character — an id is a subject's tail
+// (svc:<id>, svc:<id>/<tenant>) and a pattern's, so those would be read as
+// another subject or a wildcard.
+func ValidCallerID(id string) error {
+	if id == "" {
+		return errors.New("a caller id is not empty")
+	}
+	for _, r := range id {
+		if r == '/' || r == '*' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("caller id %q: no '/', '*', white space or control characters", id)
+		}
+	}
+	return nil
 }

@@ -347,3 +347,24 @@ func TestCredgateFullRangeBySubjects(t *testing.T) {
 		t.Fatalf("the only full-range caller enabled again: %v", err)
 	}
 }
+
+// TestCredgateCallerIDCharset (⑤a review, item 3): `caller add` refuses an
+// id with '/', '*', white space or a control character.
+func TestCredgateCallerIDCharset(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "core.db")
+	if st, err := store.Open(db); err != nil {
+		t.Fatal(err)
+	} else if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	} else {
+		st.Close()
+	}
+	for _, id := range []string{"a/b", "svc*", "a b", "a\tb", "a\x01b"} {
+		if err := credgateCaller([]string{"add", "--db", db, "--id", id, "--scopes", "lease"}); err == nil || !strings.Contains(err.Error(), "--id") {
+			t.Errorf("caller add --id %q: %v", id, err)
+		}
+	}
+	if err := credgateCaller([]string{"add", "--db", db, "--id", "lend-1.core_a", "--scopes", "lease"}); err != nil {
+		t.Fatalf("an ordinary id: %v", err)
+	}
+}

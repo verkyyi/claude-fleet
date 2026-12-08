@@ -255,6 +255,9 @@ func credgateCaller(args []string) error {
 		if *cid == "" {
 			return errors.New("--id is required")
 		}
+		if err := credgate.ValidCallerID(*cid); err != nil {
+			return fmt.Errorf("--id: %w", err)
+		}
 		if *fallback != "" {
 			return errors.New("--fallback: a caller has no Bedrock fallback of its own — the fallback is the hub's, " +
 				"its switch and cap pushed as settings (docs/dev/CRED-GATEWAY.md §7 ⑤a)")

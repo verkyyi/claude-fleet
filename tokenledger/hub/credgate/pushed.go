@@ -474,7 +474,11 @@ func (h *pushedHub) budgetRaw(c *PassClaims, now time.Time) (bool, string, strin
 		// pushed: the first over refuses, so the stricter holds (⑤a)
 		own, err := h.ownCap(c.Principal)
 		if err != nil {
-			return false, "", "", err
+			// a ceiling on record that cannot be read is OVER, on every road
+			// — resolve too (unlike a pushed document's read error, which
+			// resolve lets pass as embedded does): ⑤a review
+			log.Printf("credgate: the own ceiling of %s: %v", c.Principal, err)
+			return true, SvcQuotaExceeded, "this service's own ceiling on this core cannot be read (" + SvcQuotaExceeded + ")", nil
 		}
 		if own != nil {
 			docs = append(docs, *own)

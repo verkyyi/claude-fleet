@@ -105,58 +105,89 @@ func TestNarrowEvalBudgets(t *testing.T) {
 }
 
 // TestCallerOwnCeiling (⑤a): Caller.Budgets is the service's own ceiling,
-// held beside a pushed svc:<id> document — the stricter of the two refuses a
-// self-minted pass, whichever it is; with neither nothing holds it (the key
-// mint refuses that unless told, TestCredgateKeyNeedsBudget).
+// held beside a pushed svc:<id> document — the stricter of the two refuses,
+// whichever it is, on every road: a self-minted pass, resolve, the Bedrock
+// fallback; with neither nothing holds it (the key mint refuses that unless
+// told, TestCredgateKeyNeedsBudget). A ceiling on record that cannot be read,
+// or a record whose id breaks the charset, is over on all three (⑤a review).
 func TestCallerOwnCeiling(t *testing.T) {
 	for _, c := range []struct {
 		name   string
+		id     string
 		own    []string
 		pushed int64 // 0 = no document
 		over   bool
 	}{
-		{"neither", nil, 0, false},
-		{"its own ceiling, under", []string{"5h=1000"}, 0, false},
-		{"its own ceiling, over", []string{"5h=100"}, 0, true},
-		{"its own over, the pushed one loose", []string{"24h=100"}, 1_000_000, true},
-		{"the pushed one over, its own loose", []string{"7d=1000000"}, 100, true},
-		{"both loose", []string{"7d=1000000"}, 1_000_000, false},
+		{"neither", "search", nil, 0, false},
+		{"its own ceiling, under", "search", []string{"5h=1000"}, 0, false},
+		{"its own ceiling, over", "search", []string{"5h=100"}, 0, true},
+		{"its own over, the pushed one loose", "search", []string{"24h=100"}, 1_000_000, true},
+		{"the pushed one over, its own loose", "search", []string{"7d=1000000"}, 100, true},
+		{"both loose", "search", []string{"7d=1000000"}, 1_000_000, false},
+		{"its own unreadable", "search", []string{"9y=1"}, 0, true},
+		{"its own unreadable, the pushed one loose", "search", []string{"5h=abc"}, 1_000_000, true},
+		{"an id off the charset", "bad*id", nil, 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t)
 			hub := r.caller(t, "hub", credgate.AllScopes, credgate.FullRangeSubjects, nil)
 			hrem := r.remote(t, hub)
 			now := r.clk.now()
+			principal := "svc:" + c.id
 			push(t, hrem, credgate.PolicyModeKey, map[string]bool{"strict": false}, 1)
+			push(t, hrem, "m:m1", credgate.MachinePolicy{Machine: "m1", Endpoints: []string{"ep1"}}, 1)
+			if _, err := hrem.PushPolicy(context.Background(), "fleet.fallback.bedrock", []byte("on"), now.UnixMicro()); err != nil {
+				t.Fatal(err)
+			}
 			if err := hrem.Put("pool", credgate.Codex, "acct1", credgate.Secret{RefreshToken: "rt-1", AccountID: "a1"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := hrem.Put(credgate.PoolPrincipal, credgate.Claude, "bedrock1", credgate.Secret{AWSAccessKeyID: "AKID", AWSSecretAccessKey: "sk"}); err != nil {
 				t.Fatal(err)
 			}
 			if c.pushed > 0 {
 				b := []byte(`{"rules":[{"window":"rolling","name":"day","span":"24h","limit_tokens":` +
-					strconv.FormatInt(c.pushed, 10) + `,"code":"quota_exceeded","meter":{"ledger":"svc","id":"svc:search"}}]}`)
-				if _, err := hrem.PushBudget(context.Background(), "svc:search", b, now.UnixMicro()); err != nil {
+					strconv.FormatInt(c.pushed, 10) + `,"code":"quota_exceeded","meter":{"ledger":"svc","id":"` + principal + `"}}]}`)
+				if _, err := hrem.PushBudget(context.Background(), principal, b, now.UnixMicro()); err != nil {
 					t.Fatal(err)
 				}
 			}
-			svc := r.serviceCaller(t, "search", []string{credgate.ScopePassSelf}, nil, c.own)
-			if err := hrem.RecordUsage(credgate.PoolUsage{Principal: "svc:search", Provider: credgate.Codex, In: 500, Requests: 1, At: now}); err != nil {
+			svc := r.serviceCaller(t, c.id, []string{credgate.ScopePassSelf}, nil, c.own)
+			// the hub's pass for the service (a run's), minted before any use
+			_, hubPass, err := hrem.MintPass(credgate.Claims{Sub: principal, Svc: principal, WorkerID: "svc/w1", Machine: "m1", Endpoint: "ep1"},
+				credgate.MintRequest{Providers: []string{credgate.Codex, credgate.Claude}, TTL: time.Hour}, now)
+			if err != nil || hubPass == "" {
+				t.Fatalf("the hub's pass for %s (no use yet): %v", principal, err)
+			}
+			if err := hrem.RecordUsage(credgate.PoolUsage{Principal: principal, Provider: credgate.Codex, In: 500, Requests: 1, At: now}); err != nil {
 				t.Fatal(err)
 			}
-			_, tok, err := r.remote(t, svc).MintPass(credgate.Claims{Sub: "c:search"}, credgate.MintRequest{Providers: []string{credgate.Codex}}, now)
+			_, tok, err := r.remote(t, svc).MintPass(credgate.Claims{Sub: "c:" + c.id}, credgate.MintRequest{Providers: []string{credgate.Codex}}, now)
 			var rf *credgate.Refusal
-			if c.over {
-				if !errors.As(err, &rf) || rf.Status != http.StatusTooManyRequests || tok != "" {
-					t.Fatalf("over: %q %v", tok, err)
-				}
-				return
+			if c.over != (errors.As(err, &rf) && rf.Status == http.StatusTooManyRequests && tok == "") || (!c.over && (err != nil || tok == "")) {
+				t.Errorf("self mint: %q %v", tok, err)
 			}
-			if err != nil || tok == "" {
-				t.Fatalf("under: %q %v", tok, err)
+			st, res := r.proxyPost(t, hub, ProxyResolvePath, map[string]any{"cred": hubPass, "provider": credgate.Codex}, true)
+			if c.over && (st != 200 || res["valid"] != false || res["error"] != credgate.PersonBudgetExceeded) ||
+				!c.over && (st != 200 || res["valid"] != true) {
+				t.Errorf("resolve: %d %v", st, res)
+			}
+			st, fb := r.proxyPost(t, hub, ProxyFallbackPath, map[string]any{"cred": hubPass, "provider": credgate.Claude, "model": "claude-opus-5-5"}, true)
+			if c.over && (st != 200 || fb["ok"] != false || fb["reason"] != "budget") || !c.over && (st != 200 || fb["ok"] != true) {
+				t.Errorf("fallback: %d %v", st, fb)
 			}
 		})
 	}
 	// a record that does not parse fails closed on the strict mint
 	if _, err := credgate.CallerBudgetDoc(corestore.Caller{ID: "x", Budgets: []string{"9y=1"}}); err == nil {
 		t.Fatal("an unknown span parsed")
+	}
+	for _, bad := range []string{"", "a/b", "a*", "a b", "a\tb", "a\x00"} {
+		if credgate.ValidCallerID(bad) == nil {
+			t.Errorf("caller id %q passed the charset", bad)
+		}
+	}
+	if err := credgate.ValidCallerID("search-1.svc_x"); err != nil {
+		t.Errorf("an ordinary id: %v", err)
 	}
 }
