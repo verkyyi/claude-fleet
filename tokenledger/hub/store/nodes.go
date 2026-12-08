@@ -172,6 +172,11 @@ func (s *Store) EnsureNodes() error {
 	if err := s.ensureCredgate(); err != nil {
 		return err
 	}
+	// What a remote core must remember across a restart and its replicas
+	// (CRED-GATEWAY.md §7 ⑤b): written only by `ccquota credgate serve`.
+	if err := s.ensureCredgateSeen(); err != nil {
+		return err
+	}
 	// Each person's current home session (claude-fleet#2564).
 	if err := s.ensureFleetHomeCurrent(); err != nil {
 		return err

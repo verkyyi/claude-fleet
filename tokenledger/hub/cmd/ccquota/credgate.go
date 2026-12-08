@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -110,6 +111,8 @@ func credgateServe(args []string) error {
 	tlsKey := fs.String("tls-key", envOr("CCQUOTA_CREDGATE_TLS_KEY", ""), "the PEM key file for --tls-cert (a path)")
 	behindTLS := fs.Bool("behind-tls", os.Getenv("CCQUOTA_CREDGATE_BEHIND_TLS") == "1",
 		"acknowledge a non-loopback bind with TLS terminated in front of it")
+	replayMax := fs.Int("replay-max", envInt("CCQUOTA_CREDGATE_REPLAY_MAX", server.DefaultReplayMax),
+		"one caller's share of the replay table (live spent claims); a caller at it is refused alone")
 	_ = fs.Parse(args)
 
 	if err := credgateRefreshCheck("credgate serve"); err != nil {
@@ -144,7 +147,7 @@ func credgateServe(args []string) error {
 	if vault != nil {
 		vault.Remotes = &credgate.RemoteSources{} // §6.1: sources another core lends
 	}
-	cfg := server.Config{ID: *id, Store: st, Vault: vault, Version: Version}
+	cfg := server.Config{ID: *id, Store: st, Vault: vault, Version: Version, ReplayMax: *replayMax}
 	key, ok, err := api.LoadSessionCredKey(os.Getenv)
 	if err != nil {
 		return err
@@ -169,10 +172,14 @@ func credgateServe(args []string) error {
 	} else if ok {
 		cfg.SignPubPrev = rp
 	}
-	srv := &http.Server{Addr: *addr, Handler: server.New(cfg), ReadHeaderTimeout: 10 * time.Second,
+	core := server.New(cfg)
+	srv := &http.Server{Addr: *addr, Handler: core, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// the replay table and a pass's marks (credgate_seen, ⑤b): pruned here
+	// and nowhere else — an embedded hub never reads or writes the table
+	go credgatePruneLoop(ctx, core, time.Minute)
 	go func() {
 		<-ctx.Done()
 		sh, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -189,6 +196,31 @@ func credgateServe(args []string) error {
 		return nil
 	}
 	return err
+}
+
+// envInt is an integer environment variable, def when unset or unreadable.
+func envInt(key string, def int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key))); err == nil {
+		return v
+	}
+	return def
+}
+
+// credgatePruneLoop drops the rows of credgate_seen past their life, every
+// interval, until ctx ends.
+func credgatePruneLoop(ctx context.Context, core *server.Server, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := core.Prune(time.Now()); err != nil {
+				log.Printf("credgate: prune the replay table: %v", err)
+			}
+		}
+	}
 }
 
 // credgateFullRangeWarning is the line `serve` says at start when the core's

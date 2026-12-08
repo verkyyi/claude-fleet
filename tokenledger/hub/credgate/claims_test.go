@@ -87,32 +87,15 @@ func TestClaimsSignVerify(t *testing.T) {
 	}
 }
 
-func TestClaimsReplay(t *testing.T) {
-	var r Replay
+func TestReplayUntil(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	c := Claims{Iss: "hub", JTI: "x", Iat: now.Unix(), Exp: now.Unix() + 120}
-	if !r.Spend(c, now) {
-		t.Fatal("first spend refused")
+	// past exp + skew, and at least 2×TTL
+	if got := ReplayUntil(c, now); !got.Equal(now.Add(2 * MaxClaimsTTL)) {
+		t.Fatalf("until %v", got)
 	}
-	if r.Spend(c, now.Add(time.Second)) {
-		t.Fatal("replay accepted")
-	}
-	// kept for at least 2×TTL: still refused just before
-	if r.Spend(c, now.Add(2*MaxClaimsTTL-time.Second)) {
-		t.Fatal("replay accepted inside 2×TTL")
-	}
-	// another issuer's nonce is its own
-	if !r.Spend(Claims{Iss: "svc", JTI: "x", Iat: c.Iat, Exp: c.Exp}, now) {
-		t.Fatal("another issuer's jti refused")
-	}
-	// a full cache refuses live entries, forgets dead ones
-	small := Replay{Max: 2}
-	small.Spend(Claims{Iss: "a", JTI: "1", Exp: now.Unix() + 10}, now)
-	small.Spend(Claims{Iss: "a", JTI: "2", Exp: now.Unix() + 10}, now)
-	if small.Spend(Claims{Iss: "a", JTI: "3", Exp: now.Unix() + 10}, now) {
-		t.Fatal("full cache accepted")
-	}
-	if !small.Spend(Claims{Iss: "a", JTI: "3", Exp: now.Unix() + 10}, now.Add(time.Hour)) {
-		t.Fatal("expired entries not pruned")
+	c.Exp = now.Unix() + 1000
+	if got := ReplayUntil(c, now); !got.Equal(time.Unix(c.Exp, 0).Add(ClaimsSkew)) {
+		t.Fatalf("a long exp: until %v", got)
 	}
 }

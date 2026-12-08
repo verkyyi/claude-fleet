@@ -2850,6 +2850,9 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #   CCQUOTA_CREDGATE_TLS_CERT     serve HTTPS with this PEM certificate · 可选
 #   CCQUOTA_CREDGATE_TLS_KEY      the PEM key file for _TLS_CERT · 可选
 #   CCQUOTA_CREDGATE_BEHIND_TLS   1 = a non-loopback bind with TLS in front · 可选
+#   CCQUOTA_CREDGATE_REPLAY_MAX   one caller's share of the replay table (live spent
+#                                 claims, credgate_seen) · 可选 (100000); a caller at it
+#                                 is refused alone (429 claims_replay_full)
 # The central proxy pointed at that core instead of the hub (CRED-GATEWAY.md §5.4,
 # ⑤a; unset — the hub — the proxy sends its bearer alone, as before):
 #   CCQUOTA_CREDPROXY_CLAIMS_KEY[_FILE]  the proxy's claims key, an Ed25519 seed

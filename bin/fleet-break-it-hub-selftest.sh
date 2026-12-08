@@ -263,6 +263,8 @@
 #   credgate-narrow-reads-other                     tokenledger/hub/credgate/server subjects.go (ownBudgetDocs),
 #                                                   credgate callerbudget.go, cmd/ccquota credgate.go (key mint,
 #                                                   --another-full-range); go test
+#   credgate-replay-restart                         tokenledger/hub/credgate/server server.go (spend: credgate_seen),
+#                                                   hub/store credgate_seen.go; go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3346,7 +3348,7 @@ drill_credgate_down() {
 drill_credgate_claim_replay() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has credgate/server/server.go 's.replay.Spend(' "the core's gate spends no jti" || return 1
+  credgate_has credgate/server/server.go 's.spend(cl, now)' "the core's gate spends no jti" || return 1
   credgate_has credgate/claims.go 'func RequestHash(' "claims are not bound to the request" || return 1
   grep -q '^func TestClaimReplay(' "$ROOT/tokenledger/hub/credgate/server/server_test.go" 2>/dev/null \
     || { WHY="no TestClaimReplay in the core's server tests"; return 1; }
@@ -3427,6 +3429,24 @@ drill_credgate_narrow_reads_other() {
     || { WHY="no TestNarrowEvalBudgets in the core's server tests"; return 1; }
   credgate_go '窄调用方只读自己的预算（别人、空主体、c:自己、混读都 403 not_own，时钟用核心的）；自有上限与推来的取更严；pass:self 没上限不签密钥（go test）' \
     '^(TestNarrowEvalBudgets|TestCallerOwnCeiling)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-replay-restart: a claim spent on one core process is refused by
+# the next one on the same database and by another replica; one caller filling
+# its share of the replay table is refused alone; a table it cannot read refuses.
+drill_credgate_replay_restart() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/server.go 's.cfg.Store.SpendCredgateSeen(replayNS(cl.Iss), cl.JTI' "the replay cache is not the core's own table" || return 1
+  credgate_has store/credgate_seen.go 'CREATE TABLE IF NOT EXISTS credgate_seen' "no credgate_seen table" || return 1
+  if grep -q 'type Replay struct' "$ROOT/tokenledger/hub/credgate/claims.go" 2>/dev/null; then
+    WHY="an in-memory replay cache is back in credgate/claims.go"; return 1
+  fi
+  grep -q '^func TestReplayAcrossRestart(' "$ROOT/tokenledger/hub/credgate/server/replay_test.go" 2>/dev/null \
+    || { WHY="no TestReplayAcrossRestart in the core's server tests"; return 1; }
+  credgate_go '重启后 / 另一个副本上重放 → 401 claims_replay、不再执行；一个调用方塞满自己的份额 → 429 claims_replay_full、别人照常；库读不了 → 503 replay_unavailable（go test）' \
+    '^(TestReplayAcrossRestart|TestReplayAcrossReplicas|TestReplayShareFull|TestReplayTableDown|TestCredgateSeenMigration|TestCredgateSeenSpend)$' ./hub/credgate/server ./hub/store || return 1
   SECS=$(since "$t0")
 }
 

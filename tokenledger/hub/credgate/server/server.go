@@ -56,6 +56,10 @@ type Config struct {
 	SignPubPrev    ed25519.PublicKey
 
 	Version string
+	// ReplayMax bounds one caller's live spent claims in the replay table
+	// (credgate_seen; 0 = DefaultReplayMax): a caller filling its share is
+	// refused alone, every other caller goes on (⑤b).
+	ReplayMax int
 	// Logf is where the one line per request goes (log.Printf by default).
 	Logf func(format string, args ...any)
 	// Now is the clock (tests).
@@ -66,12 +70,53 @@ type Config struct {
 type Server struct {
 	cfg    Config
 	auth   *credgate.KeyAuth
-	replay credgate.Replay
 	limits credgate.LimitMemo
 	passes credgate.PassCache
 	mux    *http.ServeMux
 	pats   []string
 }
+
+// DefaultReplayMax is one caller's share of the replay table: far above any
+// caller's honest rate (a claim is kept ≤ 2×MaxClaimsTTL, so 100 000 is ~400
+// requests a second, sustained), small enough that a flood stays a table
+// the core prunes in one statement.
+const DefaultReplayMax = 100_000
+
+// Replay refusals beside credgate.ClaimsReplay: the caller's share of the
+// replay table is full (429, that caller only), the table cannot be read
+// (503: refused, never let through on a memory of its own).
+const (
+	ReplayFull        = "claims_replay_full"
+	ReplayUnavailable = "replay_unavailable"
+)
+
+// replayNS is a caller's namespace in credgate_seen.
+func replayNS(caller string) string { return "jti:" + caller }
+
+// spend records cl's nonce in the core's own table (⑤b): 0 when fresh, else
+// the refusal's status and code.
+func (s *Server) spend(cl credgate.Claims, now time.Time) (int, string) {
+	max := s.cfg.ReplayMax
+	if max <= 0 {
+		max = DefaultReplayMax
+	}
+	fresh, err := s.cfg.Store.SpendCredgateSeen(replayNS(cl.Iss), cl.JTI, credgate.ReplayUntil(cl, now), now, max)
+	switch {
+	case errors.Is(err, store.ErrSeenFull):
+		return http.StatusTooManyRequests, ReplayFull
+	case err != nil:
+		s.logRaw("replay table", err)
+		return http.StatusServiceUnavailable, ReplayUnavailable
+	case !fresh:
+		return http.StatusUnauthorized, credgate.ClaimsReplay
+	}
+	return 0, ""
+}
+
+// Prune drops what the core no longer needs to remember (spent claims past
+// their life, a pass's marks past its grace): `credgate serve` runs it once a
+// minute; nothing else does.
+func (s *Server) Prune(now time.Time) (int, error) { return s.cfg.Store.PruneCredgateSeen(now) }
 
 // MaxBody bounds a request body.
 const MaxBody = 4 << 20
@@ -244,11 +289,22 @@ func (p callerPolicies) Policy(key string) (string, bool, error) {
 // refusal is one gate's «no»: status, a code, never the material refused.
 func (s *Server) refusal(w http.ResponseWriter, r *http.Request, caller string, status int, code string) {
 	word := "unauthenticated"
-	if status == http.StatusForbidden {
+	switch status {
+	case http.StatusForbidden:
 		word = "forbidden"
+	case http.StatusTooManyRequests:
+		word = "too_many_requests"
+	case http.StatusServiceUnavailable:
+		word = "unavailable"
 	}
 	s.cfg.Logf("credgate: %s %s %d %s caller=%q", r.Method, r.URL.Path, status, code, caller)
 	writeJSON(w, status, map[string]string{"error": word, "code": code})
+}
+
+// logRaw is an error's own text, in the core's log only (item 2 puts a
+// reference beside it).
+func (s *Server) logRaw(what string, err error) {
+	s.cfg.Logf("credgate: %s: %v", what, err)
 }
 
 func bearer(r *http.Request) string {
@@ -299,8 +355,8 @@ func (s *Server) gate(w http.ResponseWriter, r *http.Request, rt credgate.Route,
 		s.refusal(w, r, caller.ID, http.StatusForbidden, credgate.ClaimsSubject)
 		return nil, nil, credgate.Claims{}, false
 	}
-	if !s.replay.Spend(cl, now) {
-		s.refusal(w, r, caller.ID, http.StatusUnauthorized, credgate.ClaimsReplay)
+	if status, code := s.spend(cl, now); status != 0 {
+		s.refusal(w, r, caller.ID, status, code)
 		return nil, nil, credgate.Claims{}, false
 	}
 	return caller, key, cl, true
