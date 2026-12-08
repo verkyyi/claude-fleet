@@ -126,7 +126,7 @@ func (s *Store) LatestLimitsFrom(account, endpoint string) (*model.LimitsSnapsho
 		SELECT account_uuid, endpoint_id, observed_at,
 		       five_hour_pct, five_hour_resets_at,
 		       seven_day_pct, seven_day_resets_at,
-		       scoped_json, extra_usage_json, spend_json
+		       scoped_json, extra_usage_json, spend_json, source
 		FROM limit_snapshots`
 	var row *sql.Row
 	if endpoint == "" {
@@ -146,7 +146,7 @@ func (s *Store) LatestLimitsFrom(account, endpoint string) (*model.LimitsSnapsho
 	err := row.Scan(&snap.AccountUUID, &snap.EndpointID, &observed,
 		&snap.FiveHour.Utilization, &fiveReset,
 		&snap.SevenDay.Utilization, &sevenReset,
-		&scoped, &snap.ExtraUsageJSON, &snap.SpendJSON)
+		&scoped, &snap.ExtraUsageJSON, &snap.SpendJSON, &snap.Source)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

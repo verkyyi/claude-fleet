@@ -254,7 +254,8 @@ CREATE TABLE IF NOT EXISTS limit_snapshots (
   scoped_json         TEXT NOT NULL DEFAULT '[]',
   extra_usage_json    TEXT NOT NULL DEFAULT '',
   spend_json          TEXT NOT NULL DEFAULT '',
-  raw_json            TEXT NOT NULL DEFAULT ''
+  raw_json            TEXT NOT NULL DEFAULT '',
+  source              TEXT NOT NULL DEFAULT 'hub'
 );
 
 CREATE INDEX IF NOT EXISTS idx_snapshots_account_time
