@@ -723,7 +723,7 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - **其它**：
   - `--behind-tls` 只是操作者的一句声明，核心不核实（例如不看 `X-Forwarded-Proto`、不要求只听本机）。
   - `/version` 不带认证，暴露核心的 audience（id）。
-  - `ccquota credgate caller add` 对已存在的 id 会悄悄重新启用并换公钥，应当拒绝，改用明确的 `caller rotate` / `enable`。
+  - `ccquota credgate caller add` 对已存在的 id：⑤a 审查之后不再悄悄覆盖——不加 `--replace` 就拒绝，加了就逐条列出改动（包括重新启用、换公钥）。还差的是把「换公钥」做成单独的 `caller rotate`，让 `--replace` 不必顺带重新启用。
   - remote 来源的 URL 对持有 `sources:admin` 的调用方是盲 SSRF：URL 规则（`credvault.CoreURLOK`）只管 https 和本机 http，不管目标是不是内网地址。
 - **预算读失败时 resolve 放行**（`credgate/pushed.go` 的 `BudgetVerdict`）：这是有意和内嵌一致的——内嵌的 `credHub.BudgetVerdict` 同样只在读成功且超额时拒绝，读失败放行（远程这边另记一行日志）。Bedrock 兜底那条路相反，读失败就拒（`failClosedBudget`，和 hub 原来一样）。打开前确认这仍是想要的行为；若要改成读失败拒绝，两种接法一起改。
 
