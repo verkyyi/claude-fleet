@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -366,5 +367,123 @@ func TestCredgateCallerIDCharset(t *testing.T) {
 	}
 	if err := credgateCaller([]string{"add", "--db", db, "--id", "lend-1.core_a", "--scopes", "lease"}); err != nil {
 		t.Fatalf("an ordinary id: %v", err)
+	}
+}
+
+// TestCredgateListenPlan (⑤b 第 6 条): loopback or a unix socket needs
+// nothing; another address serves TLS itself, or says --behind-tls AND names
+// the proxies in front, whose header every request must then carry —
+// --behind-tls alone is refused.
+func TestCredgateListenPlan(t *testing.T) {
+	for _, c := range []struct {
+		addr, cert, key string
+		behind          bool
+		trusted         string
+		ok, forwarded   bool
+		network         string
+	}{
+		{"127.0.0.1:8790", "", "", false, "", true, false, "tcp"},
+		{"[::1]:8790", "", "", false, "", true, false, "tcp"},
+		{"unix:/tmp/credgate.sock", "", "", false, "", true, false, "unix"},
+		{"127.0.0.1:8790", "", "", true, "", true, false, "tcp"},
+		{"127.0.0.1:8790", "", "", true, "127.0.0.1/32", true, true, "tcp"},
+		{"0.0.0.0:8790", "", "", false, "", false, false, ""},
+		{"0.0.0.0:8790", "", "", true, "", false, false, ""},
+		{"0.0.0.0:8790", "", "", true, "10.0.0.0/8", true, true, "tcp"},
+		{"0.0.0.0:8790", "c.pem", "k.pem", false, "", true, false, "tcp"},
+		{"0.0.0.0:8790", "c.pem", "", false, "", false, false, ""},
+		{"0.0.0.0:8790", "", "", true, "not-a-cidr", false, false, ""},
+		{"unix:", "", "", false, "", false, false, ""},
+	} {
+		p, err := credgateListenPlan(c.addr, c.cert, c.key, c.behind, c.trusted)
+		if (err == nil) != c.ok || (err == nil && (p.forwarded != c.forwarded || p.network != c.network)) {
+			t.Errorf("%+v: %+v %v", c, p, err)
+		}
+	}
+	t.Setenv("CCQUOTA_FLEET_OAUTH_REFRESH_VIA", "")
+	err := credgateServe([]string{"--addr", "0.0.0.0:0", "--behind-tls", "--db", filepath.Join(t.TempDir(), "core.db")})
+	if err == nil || !strings.Contains(err.Error(), "--trusted-proxy") {
+		t.Fatalf("--behind-tls on a public bind with no proxies named: %v", err)
+	}
+}
+
+// TestCredgateCallerOneField (⑤b 第 6 条): rotate changes the public key,
+// enable / disable the switch, set one named field — each nothing else, and
+// each prints the field before → after.
+func TestCredgateCallerOneField(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "core.db")
+	if st, err := store.Open(db); err != nil {
+		t.Fatal(err)
+	} else if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	} else {
+		st.Close()
+	}
+	read := func() corestore.Caller {
+		st, err := openCredgateStore(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		c, err := st.CredgateCaller("svc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.UpdatedAt = c.CreatedAt
+		return *c
+	}
+	pub1, _, _ := ed25519.GenerateKey(nil)
+	pub2, _, _ := ed25519.GenerateKey(nil)
+	k1, k2 := base64.StdEncoding.EncodeToString(pub1), base64.StdEncoding.EncodeToString(pub2)
+	if err := credgateCaller([]string{"add", "--db", db, "--id", "svc", "--scopes", "pass:self,lease", "--subjects", "svc:svc",
+		"--tenants", "t1", "--budgets", "7d=1000", "--public-key", k1}); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		var err error
+		out := captureStdout(t, func() { err = credgateCaller(append(args[:1:1], append([]string{"svc", "--db", db}, args[1:]...)...)) })
+		return out, err
+	}
+	for _, c := range []struct {
+		args   []string
+		change func(*corestore.Caller)
+		print  string
+	}{
+		{[]string{"rotate", "--public-key", k2}, func(c *corestore.Caller) { c.PublicKey = k2 }, "public key: " + k1[:12] + "… → " + k2[:12] + "…"},
+		{[]string{"disable"}, func(c *corestore.Caller) { c.Enabled = false }, "enabled: true → false"},
+		{[]string{"enable"}, func(c *corestore.Caller) { c.Enabled = true }, "enabled: false → true"},
+		{[]string{"set", "--tenants", "t1,t2"}, func(c *corestore.Caller) { c.Tenants = []string{"t1", "t2"} }, `tenants: "t1" → "t1,t2"`},
+		{[]string{"set", "--budgets", "7d=2000"}, func(c *corestore.Caller) { c.Budgets = []string{"7d=2000"} }, `budgets: "7d=1000" → "7d=2000"`},
+		{[]string{"set", "--name", "search"}, func(c *corestore.Caller) { c.Name = "search" }, `name: "" → "search"`},
+	} {
+		want := read()
+		c.change(&want)
+		out, err := run(c.args...)
+		if err != nil {
+			t.Fatalf("%v: %v", c.args, err)
+		}
+		got := read()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%v changed more than its field:\n  got  %+v\n  want %+v", c.args, got, want)
+		}
+		if !strings.Contains(out, "caller svc: "+c.print) {
+			t.Errorf("%v printed %q; want %q", c.args, out, c.print)
+		}
+	}
+	before := read()
+	for _, bad := range [][]string{
+		{"set", "--tenants", "a", "--sources", "b"}, // two fields
+		{"set"},                     // none
+		{"set", "--public-key", k1}, // the key is rotate's
+		{"set", "--budgets", ""},    // a pass:self caller's ceiling dropped
+		{"set", "--scopes", "nope"},
+		{"rotate", "--public-key", "not-base64"},
+	} {
+		if _, err := run(bad...); err == nil {
+			t.Errorf("%v: accepted", bad)
+		}
+	}
+	if after := read(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("a refused change wrote:\n  before %+v\n  after  %+v", before, after)
 	}
 }

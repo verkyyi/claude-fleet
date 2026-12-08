@@ -496,7 +496,11 @@ func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
 	if _, err := rem.PushPolicy(ctx, credgate.PolicyPersonNS+"gh:1", []byte("{"), r.clk.now().UnixMicro()); err != nil {
 		t.Fatal(err)
 	}
-	st, usageAns := r.proxyPost(t, hub, ProxyUsagePath, map[string]any{"cred": tok, "provider": "codex", "in": 1, "out": 1}, true)
+	// the session bound to an account (⑤b: a report names one)
+	if _, err := r.st.SetSessionBind(credgate.SessionBind{WorkerID: "f/w", Provider: credgate.Codex, Owner: "pool", Account: "acct1", SetBy: "test"}, r.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	st, usageAns := r.proxyPost(t, hub, ProxyUsagePath, map[string]any{"cred": tok, "provider": "codex", "owner": "pool", "account": "acct1", "in": 1, "out": 1}, true)
 	if st != http.StatusInternalServerError {
 		t.Fatalf("the usage callback: %d %v", st, usageAns)
 	}

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -278,47 +277,15 @@ func VerifyClaims(tok string, want ClaimsCheck) (Claims, error) {
 	return c, nil
 }
 
-// Replay is the claims' replay cache (§3.1 step 4): a jti is spent once per
-// issuer; it is kept until its claim could no longer verify (exp + skew), at
-// least twice the longest TTL. In memory: one core process. A full cache
-// refuses rather than forgets.
-type Replay struct {
-	mu   sync.Mutex
-	seen map[string]time.Time
-	// Max bounds the entries (0 = 1<<20).
-	Max int
-}
-
-// Spend records c's jti; false when it was already spent (or the cache is
-// full of live entries).
-func (r *Replay) Spend(c Claims, now time.Time) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.seen == nil {
-		r.seen = map[string]time.Time{}
-	}
-	key := c.Iss + "\x00" + c.JTI
-	if until, ok := r.seen[key]; ok && now.Before(until) {
-		return false
-	}
-	max := r.Max
-	if max <= 0 {
-		max = 1 << 20
-	}
-	if len(r.seen) >= max {
-		for k, until := range r.seen {
-			if !now.Before(until) {
-				delete(r.seen, k)
-			}
-		}
-		if len(r.seen) >= max {
-			return false
-		}
-	}
+// ReplayUntil is how long a spent claim's nonce is kept (§3.1 step 4): until
+// the claim could no longer verify (exp + skew), and at least twice the
+// longest TTL. The cache itself is the core's own table (credgate_seen,
+// CRED-GATEWAY.md §7 ⑤b): one jti per issuer, across a restart and every
+// replica on the same database, each caller bounded on its own.
+func ReplayUntil(c Claims, now time.Time) time.Time {
 	until := time.Unix(c.Exp, 0).Add(ClaimsSkew)
 	if min := now.Add(2 * MaxClaimsTTL); until.Before(min) {
 		until = min
 	}
-	r.seen[key] = until
-	return true
+	return until
 }

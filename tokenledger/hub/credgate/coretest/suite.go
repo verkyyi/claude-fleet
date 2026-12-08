@@ -78,7 +78,9 @@ func errWord(err error) any {
 		}
 	}
 	sort.Strings(is)
-	m := map[string]any{"is": is, "msg": err.Error()}
+	// the word a caller reads (⑤b): an error's own text stays on the core
+	// that raised it — compared by the word both ways answer, never the text
+	m := map[string]any{"is": is, "msg": credgate.PublicWord(err)}
 	var rf *credgate.Refusal
 	if errors.As(err, &rf) {
 		m["refusal"] = fmt.Sprintf("%d %s", rf.Status, rf.Code)
@@ -101,6 +103,9 @@ func (r *run) note(kind, v string) {
 }
 
 var sealedRe = regexp.MustCompile(`"sealed":"[^"]*"`)
+
+// refRe is a reference to a core's log line (⑤b): random, like an id.
+var refRe = regexp.MustCompile(`\(ref [0-9a-f]+\)`)
 
 // rec writes one step: each value as JSON (an error as errWord).
 func (r *run) rec(step string, vals ...any) string {
@@ -130,6 +135,7 @@ func (r *run) rec(step string, vals ...any) string {
 		s = strings.ReplaceAll(s, k, r.vol[k])
 	}
 	s = sealedRe.ReplaceAllString(s, `"sealed":"<sealed>"`)
+	s = refRe.ReplaceAllString(s, "(ref <ref>)")
 	r.lines = append(r.lines, Line{Step: step, Got: s})
 	return s
 }

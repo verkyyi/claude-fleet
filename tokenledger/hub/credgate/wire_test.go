@@ -46,14 +46,14 @@ func TestEveryCoreMethodHasARoute(t *testing.T) {
 // TestWireErrors: a verdict crosses as the same error value.
 func TestWireErrors(t *testing.T) {
 	for _, err := range []error{ErrLocked, ErrNoCredential, ErrReauthRequired, corestore.ErrStaleDoc, ErrNoSessionBind} {
-		got := EncodeError(err).Err()
+		got := EncodeError(err, nil).Err()
 		if !errors.Is(got, err) || got.Error() != err.Error() {
 			t.Fatalf("%v crossed as %v", err, got)
 		}
 	}
 	rf := &Refusal{Status: 429, Code: "quota_exceeded", Message: "over"}
 	var back *Refusal
-	if !errors.As(EncodeError(rf).Err(), &back) || *back != *rf {
+	if !errors.As(EncodeError(rf, nil).Err(), &back) || *back != *rf {
 		t.Fatalf("refusal crossed as %+v", back)
 	}
 	u := &Unavailable{Why: "down"}

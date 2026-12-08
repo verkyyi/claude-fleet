@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -21,6 +22,8 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/server"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -28,7 +31,7 @@ import (
 // (docs/dev/CRED-GATEWAY.md §5, P1 ③c):
 //
 //	ccquota credgate serve                 the core: /v1/gw/… and the proxy's four routes
-//	ccquota credgate caller add|list|disable|enable
+//	ccquota credgate caller add|list|disable|enable|rotate|set
 //	ccquota credgate key mint|list|revoke  a caller's keys (fgk_…, shown once)
 //	ccquota credgate keygen                an Ed25519 claims key (seed + public half)
 //
@@ -44,10 +47,19 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
              [--replace]          an existing id: the whole record replaced, changes listed
                                  (a pass:self caller: --budgets, or --no-budget)
   caller list | disable ID | enable ID [--another-full-range]
+  caller rotate ID --public-key B64   a new claims key, nothing else changed
+  caller set ID --<field> VALUE       one field (--name, --scopes, --subjects|--full-range, --sources,
+                                 --tenants, --budgets), nothing else; each prints before → after
   key mint --caller ID [--expires 720h] [--no-budget]   print a new key once
                                  (a pass:self caller: a ceiling on record, or --no-budget)
   key list --caller ID | revoke PREFIX
   keygen [--out FILE]            a claims key: the seed to FILE (0600), the public half printed
+  seal-probe                     ON THE HUB: a probe sealed with the hub's own key
+                                 (CCQUOTA_FLEET_HUB_SEAL_KEY) — nothing secret, print it
+  seal-check --probe P [--wait D] ON THE CORE: refuses (exit 1) when the vault key — or the
+                                 pre-KMS key still set — opens P: the hub's key is the vault's;
+                                 a vault still locked after D (30s) is exit 1 too, not compared
+                                 (CRED-GATEWAY.md §7 ⑤b checklist)
 `
 
 func runCredgate(args []string) error {
@@ -64,6 +76,10 @@ func runCredgate(args []string) error {
 		return credgateKey(args[1:])
 	case "keygen":
 		return credgateKeygen(args[1:])
+	case "seal-probe":
+		return credgateSealProbe(args[1:], os.Getenv, os.Stdout)
+	case "seal-check":
+		return credgateSealCheck(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stdout, credgateUsage)
 		return nil
@@ -110,21 +126,26 @@ func credgateServe(args []string) error {
 	tlsKey := fs.String("tls-key", envOr("CCQUOTA_CREDGATE_TLS_KEY", ""), "the PEM key file for --tls-cert (a path)")
 	behindTLS := fs.Bool("behind-tls", os.Getenv("CCQUOTA_CREDGATE_BEHIND_TLS") == "1",
 		"acknowledge a non-loopback bind with TLS terminated in front of it")
+	replayMax := fs.Int("replay-max", envInt("CCQUOTA_CREDGATE_REPLAY_MAX", server.DefaultReplayMax),
+		"one caller's share of the replay table (live spent claims); a caller at it is refused alone")
+	trusted := fs.String("trusted-proxy", os.Getenv("CCQUOTA_CREDGATE_TRUSTED_PROXIES"),
+		"with --behind-tls: the CIDRs of the TLS proxies in front (comma list); a request from elsewhere, or whose --proxy-header is not https, is refused")
+	proxyHeader := fs.String("proxy-header", envOr("CCQUOTA_CREDGATE_PROXY_HEADER", "X-Forwarded-Proto"),
+		"the header a trusted proxy sets to the scheme the request reached it on")
+	remoteAllow := fs.String("remote-allow", os.Getenv("CCQUOTA_CREDGATE_REMOTE_ALLOW"),
+		"CIDRs a remote source may be dialled at although private, loopback or link-local (comma list; default none)")
 	_ = fs.Parse(args)
 
 	if err := credgateRefreshCheck("credgate serve"); err != nil {
 		return err
 	}
-	host, _, err := net.SplitHostPort(*addr)
+	plan, err := credgateListenPlan(*addr, *tlsCert, *tlsKey, *behindTLS, *trusted)
 	if err != nil {
-		return fmt.Errorf("--addr %q: %w", *addr, err)
+		return err
 	}
-	if !isLoopback(host) && *tlsCert == "" && !*behindTLS {
-		return fmt.Errorf("--addr %s is not loopback: the caller keys and claims are bearer material — serve with --tls-cert/--tls-key, "+
-			"or put TLS in front and say --behind-tls (CCQUOTA_CREDGATE_BEHIND_TLS=1)", *addr)
-	}
-	if (*tlsCert == "") != (*tlsKey == "") {
-		return errors.New("--tls-cert and --tls-key go together")
+	allow, err := server.ParseCIDRs(*remoteAllow)
+	if err != nil {
+		return fmt.Errorf("--remote-allow: %w", err)
 	}
 	st, err := store.Open(credgateDB(*dbPath))
 	if err != nil {
@@ -142,9 +163,12 @@ func credgateServe(args []string) error {
 		return err
 	}
 	if vault != nil {
-		vault.Remotes = &credgate.RemoteSources{} // §6.1: sources another core lends
+		// §6.1: sources another core lends — dialled only at public
+		// addresses, checked at the dial (⑤b)
+		vault.Remotes = &credgate.RemoteSources{Client: server.GuardedClient(allow)}
 	}
-	cfg := server.Config{ID: *id, Store: st, Vault: vault, Version: Version}
+	cfg := server.Config{ID: *id, Store: st, Vault: vault, Version: Version, ReplayMax: *replayMax,
+		TLSForwarded: plan.forwarded, TrustedProxies: plan.trusted, ProxyHeader: *proxyHeader}
 	key, ok, err := api.LoadSessionCredKey(os.Getenv)
 	if err != nil {
 		return err
@@ -169,26 +193,131 @@ func credgateServe(args []string) error {
 	} else if ok {
 		cfg.SignPubPrev = rp
 	}
-	srv := &http.Server{Addr: *addr, Handler: server.New(cfg), ReadHeaderTimeout: 10 * time.Second,
+	core := server.New(cfg)
+	srv := &http.Server{Addr: *addr, Handler: core, ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// the replay table and a pass's marks (credgate_seen, ⑤b): pruned here
+	// and nowhere else — an embedded hub never reads or writes the table
+	go credgatePruneLoop(ctx, core, time.Minute)
 	go func() {
 		<-ctx.Done()
 		sh, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(sh)
 	}()
-	log.Printf("credgate: core %s listening on %s (vault %v)", *id, *addr, vault != nil)
+	ln, err := plan.listen()
+	if err != nil {
+		return err
+	}
+	log.Printf("credgate: core %s listening on %s (vault %v, tls forwarded %v)", *id, *addr, vault != nil, plan.forwarded)
 	if *tlsCert != "" {
-		err = srv.ListenAndServeTLS(*tlsCert, *tlsKey)
+		err = srv.ServeTLS(ln, *tlsCert, *tlsKey)
 	} else {
-		err = srv.ListenAndServe()
+		err = srv.Serve(ln)
 	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
+}
+
+// listenPlan is where serve listens and what it asks of each request.
+type listenPlan struct {
+	network, address string
+	forwarded        bool
+	trusted          []*net.IPNet
+}
+
+// credgateListenPlan reads --addr and the TLS flags (⑤b 第 6 条): a unix
+// socket (unix:/path) or a loopback address needs nothing more; any other
+// address serves TLS itself (--tls-cert/--tls-key), or says --behind-tls AND
+// names the proxies in front (--trusted-proxy), whose header must then say
+// https on every request — --behind-tls alone is no longer taken on trust.
+func credgateListenPlan(addr, tlsCert, tlsKey string, behindTLS bool, trusted string) (listenPlan, error) {
+	if (tlsCert == "") != (tlsKey == "") {
+		return listenPlan{}, errors.New("--tls-cert and --tls-key go together")
+	}
+	tp, err := server.ParseCIDRs(trusted)
+	if err != nil {
+		return listenPlan{}, fmt.Errorf("--trusted-proxy: %w", err)
+	}
+	p := listenPlan{network: "tcp", address: addr, trusted: tp}
+	local := false
+	if path, ok := strings.CutPrefix(addr, "unix:"); ok {
+		if path == "" {
+			return listenPlan{}, errors.New("--addr unix: needs a socket path")
+		}
+		p.network, p.address, local = "unix", path, true
+	} else {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return listenPlan{}, fmt.Errorf("--addr %q: %w", addr, err)
+		}
+		local = isLoopback(host)
+	}
+	switch {
+	case tlsCert != "":
+	case behindTLS && len(tp) > 0:
+		p.forwarded = true
+	case local:
+		// only this computer reaches it (a TLS proxy here, if any: with no
+		// --trusted-proxy there is no header to check)
+	case behindTLS:
+		return listenPlan{}, fmt.Errorf("--behind-tls on %s, which is not this computer's own: name the TLS proxies in front with "+
+			"--trusted-proxy <CIDR,…> (CCQUOTA_CREDGATE_TRUSTED_PROXIES) — every request must come from one and carry its "+
+			"https header — or listen on loopback / a unix socket", addr)
+	default:
+		return listenPlan{}, fmt.Errorf("--addr %s is not loopback: the caller keys and claims are bearer material — serve with --tls-cert/--tls-key, "+
+			"or put TLS in front and say --behind-tls with --trusted-proxy (CCQUOTA_CREDGATE_BEHIND_TLS=1, _TRUSTED_PROXIES)", addr)
+	}
+	return p, nil
+}
+
+// listen opens the plan's listener (a unix socket: a stale one removed,
+// the new one 0660).
+func (p listenPlan) listen() (net.Listener, error) {
+	if p.network != "unix" {
+		return net.Listen(p.network, p.address)
+	}
+	if fi, err := os.Lstat(p.address); err == nil && fi.Mode()&os.ModeSocket != 0 {
+		_ = os.Remove(p.address)
+	}
+	ln, err := net.Listen("unix", p.address)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(p.address, 0o660); err != nil {
+		ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// envInt is an integer environment variable, def when unset or unreadable.
+func envInt(key string, def int) int {
+	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key))); err == nil {
+		return v
+	}
+	return def
+}
+
+// credgatePruneLoop drops the rows of credgate_seen past their life, every
+// interval, until ctx ends.
+func credgatePruneLoop(ctx context.Context, core *server.Server, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if _, err := core.Prune(time.Now()); err != nil {
+				log.Printf("credgate: prune the replay table: %v", err)
+			}
+		}
+	}
 }
 
 // credgateFullRangeWarning is the line `serve` says at start when the core's
@@ -221,7 +350,7 @@ func openCredgateStore(dbPath string) (*store.Store, error) {
 
 func credgateCaller(args []string) error {
 	if len(args) == 0 {
-		return errors.New("credgate caller add|list|disable|enable")
+		return errors.New("credgate caller add|list|disable|enable|rotate|set")
 	}
 	fs := flag.NewFlagSet("credgate caller", flag.ExitOnError)
 	dbPath := fs.String("db", "", "the core's database")
@@ -240,7 +369,7 @@ func credgateCaller(args []string) error {
 	replace := fs.Bool("replace", false, "the id exists: replace its WHOLE record with this one (every field not given is cleared); the changed fields are listed")
 	sub := args[0]
 	rest := args[1:]
-	if (sub == "disable" || sub == "enable") && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
+	if (sub == "disable" || sub == "enable" || sub == "rotate" || sub == "set") && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
 		*cid, rest = rest[0], rest[1:]
 	}
 	_ = fs.Parse(rest)
@@ -308,7 +437,8 @@ func credgateCaller(args []string) error {
 			// a whole-record write: a re-add that leaves a flag out clears
 			// that field (a pass:self ceiling with it) while the keys live on
 			return fmt.Errorf("caller %s exists: `caller add` writes the whole record, so a field not given would be "+
-				"cleared — give every field and --replace (the changed fields are listed), or use `caller enable` / "+
+				"cleared — give every field and --replace (the changed fields are listed), or change one field with `caller set` / "+
+				"`caller rotate` / `caller enable` / "+
 				"`caller disable`", *cid)
 		default:
 			c.CreatedAt = old.CreatedAt
@@ -338,10 +468,88 @@ func credgateCaller(args []string) error {
 				return err
 			}
 		}
-		c.Enabled = sub == "enable"
-		return st.PutCredgateCaller(*c, now)
+		next := *c
+		next.Enabled = sub == "enable"
+		return credgatePutOne(st, *c, next, now)
+	case "rotate":
+		// a new claims public key, and nothing else (⑤b)
+		c, err := st.CredgateCaller(*cid)
+		if err != nil {
+			return err
+		}
+		if b, err := base64.StdEncoding.DecodeString(*pub); err != nil || len(b) != ed25519.PublicKeySize {
+			return errors.New("--public-key: a base64 Ed25519 public key (ccquota credgate keygen)")
+		}
+		next := *c
+		next.PublicKey = *pub
+		return credgatePutOne(st, *c, next, now)
+	case "set":
+		// one field, and only it (⑤b): what `add --replace` would rewrite whole
+		c, err := st.CredgateCaller(*cid)
+		if err != nil {
+			return err
+		}
+		given := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+		var field []string
+		for _, f := range []string{"name", "scopes", "subjects", "sources", "tenants", "budgets", "full-range"} {
+			if given[f] {
+				field = append(field, f)
+			}
+		}
+		if len(field) != 1 || given["public-key"] || given["fallback"] || given["replace"] {
+			return errors.New("credgate caller set ID: exactly one of --name, --scopes, --subjects (or --full-range), --sources, " +
+				"--tenants, --budgets (the key: `caller rotate`, enabled: `caller enable|disable`)")
+		}
+		next := *c
+		switch field[0] {
+		case "name":
+			next.Name = *name
+		case "scopes":
+			next.Scopes = splitList(*scopes)
+			for _, sc := range next.Scopes {
+				if !credgate.ValidScope(sc) {
+					return fmt.Errorf("scope %q: one of %s", sc, strings.Join(credgate.AllScopes, ", "))
+				}
+			}
+		case "subjects", "full-range":
+			next.Subjects = splitList(*subjects)
+			if *fullRange {
+				next.Subjects = append([]string(nil), credgate.FullRangeSubjects...)
+			}
+			if server.IsFullRange(&next) && !server.IsFullRange(c) {
+				if err := credgateOtherFullRange(st, c.ID, *another); err != nil {
+					return err
+				}
+			}
+		case "sources":
+			next.Sources = splitList(*sources)
+		case "tenants":
+			next.Tenants = splitList(*tenants)
+		case "budgets":
+			next.Budgets = splitList(*budgets)
+			if _, err := credgate.ParseCallerBudgets(next.Budgets, "svc:"+c.ID); err != nil {
+				return fmt.Errorf("--budgets: %w", err)
+			}
+		}
+		if credgate.HasScope(&next, credgate.ScopePassSelf) && len(next.Budgets) == 0 && !*noBudget {
+			return fmt.Errorf("caller %s mints its own passes (pass:self) and would name no ceiling: give it --budgets, or say --no-budget", c.ID)
+		}
+		return credgatePutOne(st, *c, next, now)
 	}
 	return fmt.Errorf("credgate caller: unknown %q", sub)
+}
+
+// credgatePutOne writes a caller changed by one command and prints each
+// changed field before → after (callerChanges).
+func credgatePutOne(st *store.Store, old, next corestore.Caller, now time.Time) error {
+	if err := st.PutCredgateCaller(next, now); err != nil {
+		return err
+	}
+	for _, d := range callerChanges(old, next) {
+		fmt.Fprintf(os.Stdout, "caller %s: %s\n", next.ID, d)
+	}
+	return nil
 }
 
 // credgateOtherFullRange refuses a caller of the full range while another
@@ -379,7 +587,7 @@ func callerChanges(old, c corestore.Caller) []string {
 		out = append(out, fmt.Sprintf("name: %q → %q", old.Name, c.Name))
 	}
 	if old.PublicKey != c.PublicKey {
-		out = append(out, "public key: changed")
+		out = append(out, fmt.Sprintf("public key: %s → %s", keyPrint(old.PublicKey), keyPrint(c.PublicKey)))
 	}
 	list("scopes", old.Scopes, c.Scopes)
 	list("subjects", old.Subjects, c.Subjects)
@@ -393,6 +601,18 @@ func callerChanges(old, c corestore.Caller) []string {
 		out = append(out, "nothing changed")
 	}
 	return out
+}
+
+// keyPrint is a claims public key as a change lists it: its first 12
+// characters (a public key; "-" for none).
+func keyPrint(pub string) string {
+	if pub == "" {
+		return "-"
+	}
+	if len(pub) > 12 {
+		return pub[:12] + "…"
+	}
+	return pub
 }
 
 func credgateKey(args []string) error {
@@ -536,4 +756,103 @@ func credgateRemote() (*credgate.Remote, error) {
 	}
 	log.Printf("fleet: the credential gateway core runs on its own at %s — the hub holds no credential", url)
 	return rem, nil
+}
+
+// The seal probe's words — the same as hubseal.SameAs's, so the two checks
+// are one check, asked from either side.
+const sealProbePrincipal, sealProbePurpose, sealProbeData = "hubseal-probe", "hubseal-same-key", "probe"
+
+// credgateSealProbe prints a probe sealed with the hub's own key (⑤b review):
+// run on the hub, carried to the core by hand, checked there by seal-check.
+// The probe is ciphertext of a fixed word — nothing of the key.
+func credgateSealProbe(args []string, getenv func(string) string, out *os.File) error {
+	fs := flag.NewFlagSet("credgate seal-probe", flag.ExitOnError)
+	_ = fs.Parse(args)
+	hs, ok, err := hubseal.Load(getenv)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("credgate seal-probe: %s is not set here — run it where the hub runs", hubseal.EnvKey)
+	}
+	blob, err := hs.SealPerson(sealProbeData, sealProbePrincipal, sealProbePurpose)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, base64.RawURLEncoding.EncodeToString(blob))
+	return nil
+}
+
+// sealSame is whether the vault v — or the pre-KMS key legacy, when still
+// set — opens the probe: the hub's key is one of them. A vault still locked
+// after wait (KMS unwraps its key in the background) is an error, never
+// "different": nothing was compared.
+func sealSame(v *credvault.Vault, legacy []byte, probe string, wait time.Duration) (bool, error) {
+	blob, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(probe))
+	if err != nil || len(blob) == 0 {
+		return false, errors.New("credgate seal-check: --probe is not a probe seal-probe printed")
+	}
+	for end := time.Now().Add(wait); v.Locked() != nil && time.Now().Before(end); {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if l := v.Locked(); l != nil {
+		return false, fmt.Errorf("credgate seal-check: not compared (没比成) — the vault is still locked after %s: %s", wait, l.Reason)
+	}
+	vaults := []*credvault.Vault{v}
+	if legacy != nil {
+		ls, err := credvault.NewSealer(legacy)
+		if err != nil {
+			return false, err
+		}
+		vaults = append(vaults, &credvault.Vault{Sealer: ls})
+	}
+	for _, x := range vaults {
+		var got string
+		err := x.OpenPerson(blob, &got, sealProbePrincipal, sealProbePurpose)
+		if errors.Is(err, credvault.ErrLocked) {
+			return false, fmt.Errorf("credgate seal-check: not compared (没比成) — %v", err)
+		}
+		if err == nil && got == sealProbeData {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// credgateSealCheck refuses when the core's vault key opens the hub's probe.
+func credgateSealCheck(args []string) error {
+	fs := flag.NewFlagSet("credgate seal-check", flag.ExitOnError)
+	dbPath := fs.String("db", "", "the core's database (the vault key's wrapped copy, with KMS)")
+	probe := fs.String("probe", "", "what `ccquota credgate seal-probe` printed on the hub")
+	wait := fs.Duration("wait", 30*time.Second, "how long to wait for KMS to unlock the vault")
+	_ = fs.Parse(args)
+	if *probe == "" {
+		return errors.New("credgate seal-check: --probe (run `ccquota credgate seal-probe` on the hub)")
+	}
+	st, err := store.Open(credgateDB(*dbPath))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	v, err := fleetVault(true, st)
+	if err != nil {
+		return err
+	}
+	if v == nil {
+		return errors.New("credgate seal-check: no vault key here — run it where the core runs")
+	}
+	// the pre-KMS key, if still set beside KMS: the hub's key may be that one
+	legacy, _, err := credvault.LoadKey(os.Getenv)
+	if err != nil {
+		return err
+	}
+	same, err := sealSame(v, legacy, *probe, *wait)
+	if err != nil {
+		return err
+	}
+	if same {
+		return fmt.Errorf("credgate seal-check: the hub's %s IS the vault's key — give the hub a key of its own (openssl rand -base64 32)", hubseal.EnvKey)
+	}
+	fmt.Println("credgate seal-check: the hub's key is not the vault's")
+	return nil
 }

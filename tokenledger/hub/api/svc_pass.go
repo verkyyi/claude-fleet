@@ -192,13 +192,15 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.svcAudit(p.ID, "svc.pass.issue", p.ID, "ok", "pass "+claims.ID+" (codex) until "+
-		time.Unix(claims.Exp, 0).UTC().Format(time.RFC3339)+" · token "+prefix+fmt.Sprintf(" · tenant=%q", tenant), now)
 	tok, err := s.signSessionPass(claims)
 	if err != nil {
 		credInternal(w, err)
 		return
 	}
+	// «ok» once the pass is signed (⑤b): a remote core that refuses to sign
+	// leaves no «ok» behind
+	s.svcAudit(p.ID, "svc.pass.issue", p.ID, "ok", "pass "+claims.ID+" (codex) until "+
+		time.Unix(claims.Exp, 0).UTC().Format(time.RFC3339)+" · token "+prefix+fmt.Sprintf(" · tenant=%q", tenant), now)
 	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, claims))
 }
 
@@ -273,13 +275,13 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "invalid", "the pass was revoked or ran out")
 		return
 	}
-	s.svcAudit(p.ID, "svc.pass.renew", p.ID, "ok", "pass "+c.ID+optional(" (lapsed)", lapsed)+" until "+
-		time.Unix(nc.Exp, 0).UTC().Format(time.RFC3339)+fmt.Sprintf(" · tenant=%q", c.Tenant), now)
 	tok, err := s.signSessionPass(nc)
 	if err != nil {
 		credInternal(w, err)
 		return
 	}
+	s.svcAudit(p.ID, "svc.pass.renew", p.ID, "ok", "pass "+c.ID+optional(" (lapsed)", lapsed)+" until "+
+		time.Unix(nc.Exp, 0).UTC().Format(time.RFC3339)+fmt.Sprintf(" · tenant=%q", c.Tenant), now)
 	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, nc))
 }
 

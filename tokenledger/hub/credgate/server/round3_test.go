@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -53,6 +54,14 @@ func TestFallbackVerifiesToken(t *testing.T) {
 		return credgateFallback{fb.OK, fb.Reason}
 	}
 	good, goodTok := mint("gh:1", "m1", credgate.Claude)
+	// no pushed document for the person: refused (⑤b) — the core cannot
+	// tell a trial from a member
+	if fb := fallback(good, goodTok); fb.ok || fb.reason != FallbackNoPerson {
+		t.Fatalf("a person with no pushed document: %+v; want refused %q", fb, FallbackNoPerson)
+	}
+	for _, p := range []string{"gh:1", "gh:2", "gh:3", "gh:4", "svc:search"} {
+		push(t, rem, credgate.PolicyPersonNS+p, map[string]any{}, 1)
+	}
 	if fb := fallback(good, goodTok); !fb.ok {
 		t.Fatalf("a good pass: %+v", fb)
 	}
@@ -172,8 +181,11 @@ func TestVaultOffAnswered(t *testing.T) {
 			t.Errorf("%s on a vault-less core: %v", name, err)
 		}
 	}
-	// the backstop: no route of a vault-less core drops the connection —
-	// whatever reaches the nil vault further in is answered vault_off too
+	// vaultRoutes is whole (⑤b): no route of a vault-less core drops the
+	// connection or panics on the nil vault. A route may answer 500 internal
+	// (a panic, logged) only where the same zero arguments panic on a core
+	// WITH a vault too — the arguments' fault, not the vault's
+	withVault := r.remote(t, r.caller(t, "hub2", credgate.AllScopes, hubSubjects, nil))
 	cl := &credgate.Claims{Sub: "gh:1"}
 	for _, rt := range credgate.Routes() {
 		if _, ok := core.MethodByName(rt.Name); !ok {
@@ -183,17 +195,28 @@ func TestVaultOffAnswered(t *testing.T) {
 		if rt.Name == credgate.GWRevokeEndpoint {
 			args = []any{"ep", "by", "why"} // its wire form: an endpoint, no now
 		}
-		if err := rem.Call(ctx, rt.Name, cl, args, outs); errors.Is(err, credgate.ErrUnavailable) {
-			t.Errorf("%s on a vault-less core: %v", rt.Name, err)
+		err := rem.Call(ctx, rt.Name, cl, args, outs)
+		if !errors.Is(err, credgate.ErrUnavailable) {
+			continue
+		}
+		args2, outs2 := zero(rt.Name)
+		if rt.Name == credgate.GWRevokeEndpoint {
+			args2 = []any{"ep", "by", "why"}
+		}
+		err2 := withVault.Call(ctx, rt.Name, cl, args2, outs2)
+		if !strings.Contains(err.Error(), "answered 500") || err2 == nil || err2.Error() != err.Error() {
+			t.Errorf("%s on a vault-less core: %v (with a vault: %v)", rt.Name, err, err2)
 		}
 	}
+
 	if ls := rem.Locked(); ls == nil {
 		t.Error("a vault-less core read as unlocked")
 	}
 }
 
-// TestLockedReasonNarrow: the lock's reason is the KMS's own text — the full
-// range reads it, a narrow caller reads a fixed word.
+// TestLockedReasonNarrow (⑤b: the KMS's words never cross): every caller —
+// the full range and a narrow one alike — reads the fixed word and a
+// reference; the KMS's own text is on the core's log line of that reference.
 func TestLockedReasonNarrow(t *testing.T) {
 	r := newRig(t)
 	full := r.remote(t, r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil))
@@ -211,12 +234,18 @@ func TestLockedReasonNarrow(t *testing.T) {
 	}
 	const kms = "kms: AccessDenied for key arn:example:secret-detail"
 	r.vault.SetLocked(kms, r.clk.now())
-	if ls := full.Locked(); ls == nil || ls.Reason != kms {
-		t.Fatalf("the full range: %+v", ls)
+	refOf := regexp.MustCompile(`^` + regexp.QuoteMeta(LockedWord) + ` \(ref ([0-9a-f]{8})\)$`)
+	fl := full.Locked()
+	if fl == nil || !refOf.MatchString(fl.Reason) {
+		t.Fatalf("the full range: %+v; want %q and a reference", fl, LockedWord)
 	}
-	ls := narrowLocked()
-	if ls == nil || ls.Reason != LockedWord || strings.Contains(ls.Reason, "kms") {
-		t.Fatalf("a narrow caller: %+v", ls)
+	nl := narrowLocked()
+	if nl == nil || nl.Reason != fl.Reason {
+		t.Fatalf("a narrow caller: %+v; want the full range's %q", nl, fl.Reason)
+	}
+	ref := refOf.FindStringSubmatch(fl.Reason)[1]
+	if !strings.Contains(r.log.String(), "credgate: ref="+ref+" the vault is locked: "+kms) {
+		t.Fatalf("the core's log has no line for ref %s with the KMS text:\n%s", ref, r.log.String())
 	}
 }
 

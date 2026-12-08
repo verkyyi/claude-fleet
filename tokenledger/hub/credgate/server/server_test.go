@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -182,6 +183,7 @@ type rig struct {
 	vault *credvault.Vault
 	srv   *Server
 	ts    *httptest.Server
+	path  string // the core's database file (a second replica opens its own)
 	log   *syncBuf
 	clk   *clock
 }
@@ -190,7 +192,8 @@ const coreID = "core-test"
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "core.db"))
+	path := filepath.Join(t.TempDir(), "core.db")
+	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +206,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	_, sign, _ := ed25519.GenerateKey(nil)
-	r := &rig{st: st, log: &syncBuf{}, clk: &clock{t: time.Now().UTC().Truncate(time.Second)}}
+	r := &rig{st: st, path: path, log: &syncBuf{}, clk: &clock{t: time.Now().UTC().Truncate(time.Second)}}
 	r.vault = &credvault.Vault{Store: st, Sealer: sealer, Refresher: fakeRefresher{}, Now: r.clk.now}
 	r.srv = New(Config{ID: coreID, Store: st, Vault: r.vault, SessionKey: make([]byte, 32), SignKey: sign,
 		Logf: r.log.logf, Now: r.clk.now})
@@ -246,6 +249,7 @@ type req struct {
 	noAuth   bool
 	noClaims bool   // no claims header at all
 	aud, iss string // claims signed for another audience / as another issuer
+	jti      string // the claim's nonce as given
 }
 
 func (r *rig) sign(w who, q req) string {
@@ -264,6 +268,9 @@ func (r *rig) sign(w who, q req) string {
 		c.Iat, c.Exp = q.iat, q.exp
 	}
 	c.JTI = fmt.Sprintf("j%d", time.Now().UnixNano())
+	if q.jti != "" {
+		c.JTI = q.jti
+	}
 	if q.body == nil {
 		q.body = []byte(`{"args":[]}`)
 	}
@@ -339,7 +346,10 @@ func TestDenyMatrix(t *testing.T) {
 	if err != nil || len(srcs) == 0 {
 		t.Fatal(srcs, err)
 	}
-	handles := 0
+	// ⑤b: any receiver's .Handle( / .HandleFunc( (a second mux, an alias of
+	// s.mux, the default mux), and exactly one mux in the package
+	handleRe := regexp.MustCompile(`\.Handle(Func)?\(`)
+	handles, muxes := 0, 0
 	for _, f := range srcs {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -348,11 +358,11 @@ func TestDenyMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		handles += strings.Count(string(src), ".mux.Handle(") + strings.Count(string(src), ".mux.HandleFunc(") +
-			strings.Count(string(src), "http.Handle(") + strings.Count(string(src), "http.HandleFunc(")
+		handles += len(handleRe.FindAllIndex(src, -1))
+		muxes += strings.Count(string(src), "NewServeMux(")
 	}
-	if handles != 1 {
-		t.Fatalf("%d registrations; a route is registered past handle (Patterns would not see it)", handles)
+	if handles != 1 || muxes != 1 {
+		t.Fatalf("%d registrations, %d muxes; a route is registered past handle (Patterns would not see it)", handles, muxes)
 	}
 	sort.Strings(served)
 	var listed []string

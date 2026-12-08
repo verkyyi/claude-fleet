@@ -28,10 +28,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"reflect"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -56,6 +59,22 @@ type Config struct {
 	SignPubPrev    ed25519.PublicKey
 
 	Version string
+	// ReplayMax bounds one caller's live spent claims in the replay table
+	// (credgate_seen; 0 = DefaultReplayMax): a caller filling its share is
+	// refused alone, every other caller goes on (⑤b).
+	ReplayMax int
+	// KeyTryRate / KeyTryBurst / KeyTrySources: the unknown-key limiter
+	// (keylimit.go; 0 = its default).
+	KeyTryRate    float64
+	KeyTryBurst   int
+	KeyTrySources int
+	// TLSForwarded: TLS ends in front of this core on another host
+	// (--behind-tls on a listener that is not this computer's own): a
+	// request is answered only when it comes from TrustedProxies and its
+	// ProxyHeader (default X-Forwarded-Proto) says https (⑤b 第 6 条).
+	TLSForwarded   bool
+	TrustedProxies []*net.IPNet
+	ProxyHeader    string
 	// Logf is where the one line per request goes (log.Printf by default).
 	Logf func(format string, args ...any)
 	// Now is the clock (tests).
@@ -64,13 +83,163 @@ type Config struct {
 
 // Server is the core's HTTP face.
 type Server struct {
-	cfg    Config
-	auth   *credgate.KeyAuth
-	replay credgate.Replay
-	limits credgate.LimitMemo
-	passes credgate.PassCache
-	mux    *http.ServeMux
-	pats   []string
+	cfg  Config
+	auth *credgate.KeyAuth
+	keys *keyLimiter
+	// keyDigests reads every key's digest (keylimit.go)
+	keyDigests func() (map[string]string, error)
+	replay     replayShares
+	// seenCounts replaces the replay table's one count at start (tests)
+	seenCounts func(now time.Time) (map[string]int, error)
+	limits     credgate.LimitMemo
+	passes     credgate.PassCache
+	// deps is the storage every route's core reads, its errors' text kept
+	// on the core (⑤b, scrub.go)
+	deps  storeDeps
+	locks lockWords
+	mux   *http.ServeMux
+	pats  []string
+}
+
+// DefaultReplayMax is one caller's share of the replay table: far above any
+// caller's honest rate (a claim is kept ≤ 2×MaxClaimsTTL, so 100 000 is ~400
+// requests a second, sustained), small enough that a flood stays a table
+// the core prunes in one statement.
+const DefaultReplayMax = 100_000
+
+// Replay refusals beside credgate.ClaimsReplay: the caller's share of the
+// replay table is full (429, that caller only), the table cannot be read
+// (503: refused, never let through on a memory of its own).
+const (
+	ReplayFull        = "claims_replay_full"
+	ReplayUnavailable = "replay_unavailable"
+)
+
+// jtiWord is whether a claim's nonce is base64url (hex included): what every
+// signer of ours sends, and nothing a table key cannot hold.
+func jtiWord(j string) bool {
+	for i := 0; i < len(j); i++ {
+		c := j[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return j != ""
+}
+
+// replayNS is a caller's namespace in credgate_seen.
+func replayNS(caller string) string { return "jti:" + caller }
+
+// replayShares counts each caller's live rows in the replay table, in
+// memory (⑤b review): read from the table at the first spend and again after
+// every prune (once a minute — every replica's rows, so the count never
+// drifts from what another replica inserted or pruned); between two reads a
+// spend reserves a row before its insert and gives it back when the insert
+// spends nothing. A request asks the table one key at a time — a caller at
+// its share is refused without a database statement. Between two prunes,
+// several replicas on one database each add only their own inserts: a
+// caller's share holds within the number of replicas × ReplayMax.
+type replayShares struct {
+	mu     sync.Mutex
+	loaded bool
+	n      map[string]int
+}
+
+// replayCounts reads the live rows of every caller's namespace (once).
+func (s *Server) replayCounts(now time.Time) (map[string]int, error) {
+	if s.seenCounts != nil {
+		return s.seenCounts(now)
+	}
+	return s.cfg.Store.CredgateSeenCounts("jti:", now)
+}
+
+// reserve takes one row of ns's share: 0 when taken, else the refusal.
+func (s *Server) reserve(ns string, max int, now time.Time) (int, string) {
+	r := &s.replay
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.loaded {
+		n, err := s.replayCounts(now)
+		if err != nil {
+			s.logRaw("replay table", err)
+			return http.StatusServiceUnavailable, ReplayUnavailable
+		}
+		r.n, r.loaded = n, true
+	}
+	if r.n[ns] >= max {
+		return http.StatusTooManyRequests, ReplayFull
+	}
+	r.n[ns]++
+	return 0, ""
+}
+
+// release gives back a row reserve took and no insert used.
+func (s *Server) release(ns string, n int) {
+	r := &s.replay
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.n[ns] -= n; r.n[ns] <= 0 {
+		delete(r.n, ns)
+	}
+}
+
+// spend records cl's nonce in the core's own table (⑤b): 0 when fresh, else
+// the refusal's status and code.
+func (s *Server) spend(cl credgate.Claims, now time.Time) (int, string) {
+	max := s.cfg.ReplayMax
+	if max <= 0 {
+		max = DefaultReplayMax
+	}
+	ns := replayNS(cl.Iss)
+	if status, code := s.reserve(ns, max, now); status != 0 {
+		return status, code
+	}
+	fresh, err := s.cfg.Store.SpendCredgateSeen(ns, cl.JTI, credgate.ReplayUntil(cl, now), now)
+	if err != nil || !fresh {
+		s.release(ns, 1)
+	}
+	switch {
+	case err != nil:
+		s.logRaw("replay table", err)
+		return http.StatusServiceUnavailable, ReplayUnavailable
+	case !fresh:
+		return http.StatusUnauthorized, credgate.ClaimsReplay
+	}
+	return 0, ""
+}
+
+// Prune drops what the core no longer needs to remember (spent claims past
+// their life, a pass's marks past its grace) and reads the callers' shares
+// again: `credgate serve` runs it once a minute; nothing else does.
+func (s *Server) Prune(now time.Time) (int, error) {
+	gone, err := s.cfg.Store.PruneCredgateSeen(now)
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, n := range gone {
+		total += n
+	}
+	// the shares read again from the table: what every replica inserted and
+	// pruned (a read that fails keeps the count, less what this prune dropped)
+	counts, err := s.replayCounts(now)
+	r := &s.replay
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err == nil {
+		r.n, r.loaded = counts, true
+		return total, nil
+	}
+	s.logRaw("replay table count", err)
+	if !r.loaded {
+		return total, nil // nothing counted yet: the first spend reads the table
+	}
+	for ns, n := range gone {
+		if r.n[ns] -= n; r.n[ns] <= 0 {
+			delete(r.n, ns)
+		}
+	}
+	return total, nil
 }
 
 // MaxBody bounds a request body.
@@ -95,7 +264,25 @@ func New(cfg Config) *Server {
 	if cfg.ID == "" {
 		cfg.ID = "credgate"
 	}
-	s := &Server{cfg: cfg, auth: &credgate.KeyAuth{Store: cfg.Store}, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, auth: &credgate.KeyAuth{Store: cfg.Store}, mux: http.NewServeMux(),
+		keys: newKeyLimiter(cfg.KeyTryRate, cfg.KeyTryBurst, cfg.KeyTrySources)}
+	if cfg.Store != nil {
+		s.keyDigests = cfg.Store.CredgateCallerKeyDigests
+		// the key digests at start: a key the database has opens on its
+		// first request after a restart, whatever floods its address
+		s.keys.refresh(cfg.Now(), false, s.keyDigests, cfg.Logf)
+	}
+	s.deps = &scrubbedStore{in: cfg.Store, s: s}
+	if v := cfg.Vault; v != nil {
+		// the vault reads the same storage and asks the token endpoint:
+		// both answer it with their text kept here (⑤b)
+		v.Store = s.deps
+		if v.Refresher != nil {
+			if _, done := v.Refresher.(scrubbedRefresher); !done {
+				v.Refresher = scrubbedRefresher{in: v.Refresher, s: s}
+			}
+		}
+	}
 	for _, r := range credgate.Routes() {
 		s.handle(r.Path, s.gw(r))
 	}
@@ -106,8 +293,13 @@ func New(cfg Config) *Server {
 	s.handle("/healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
-	s.handle("/version", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"id": s.cfg.ID, "version": s.cfg.Version})
+	s.handle("/version", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// the core's id (every claim's audience) only to a key it knows (⑤b)
+		ans := map[string]any{"version": s.cfg.Version}
+		if ck, _, _ := s.keyCaller(r); ck != nil {
+			ans["id"] = s.cfg.ID
+		}
+		writeJSON(w, http.StatusOK, ans)
 	}))
 	return s
 }
@@ -122,20 +314,47 @@ func (s *Server) Patterns() []string { return append([]string(nil), s.pats...) }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s.cfg.TLSForwarded && r.URL.Path != "/healthz" && !s.tlsForwarded(r) {
+		s.refusal(w, r, "", http.StatusForbidden, TLSNotForwarded)
+		return
+	}
 	s.mux.ServeHTTP(w, r)
+}
+
+// TLSNotForwarded (403): behind TLS on another host, a request that did not
+// come from a trusted proxy saying https.
+const TLSNotForwarded = "tls_not_forwarded"
+
+// tlsForwarded is whether r came from a trusted proxy whose header says the
+// request reached it over https.
+func (s *Server) tlsForwarded(r *http.Request) bool {
+	ip := net.ParseIP(sourceOf(r))
+	if ip == nil {
+		return false
+	}
+	trusted := false
+	for _, n := range s.cfg.TrustedProxies {
+		trusted = trusted || n.Contains(ip)
+	}
+	h := s.cfg.ProxyHeader
+	if h == "" {
+		h = "X-Forwarded-Proto"
+	}
+	vals := r.Header.Values(h)
+	return trusted && len(vals) == 1 && strings.EqualFold(strings.TrimSpace(vals[0]), "https")
 }
 
 // coreFor is the in-process core for one request: the request's claims (nil
 // for the proxy's routes) are what its Hub answers PrincipalForLease from.
 func (s *Server) coreFor(cl *credgate.Claims) (credgate.Core, credgate.Hub) {
-	st := s.cfg.Store
-	pol := callerPolicies{PolicySource: credgate.TablePolicies(credgate.StoreOf(st)), st: st}
-	bud := credgate.TableBudgets(credgate.StoreOf(st))
+	st := s.deps
+	pol := callerPolicies{PolicySource: credgate.TablePolicies(st), st: st}
+	bud := credgate.TableBudgets(st)
 	var core credgate.Core
-	hub := credgate.PushedHub(credgate.PushedHubDeps{Store: credgate.StoreOf(st), Policies: pol, Budgets: bud,
+	hub := credgate.PushedHub(credgate.PushedHubDeps{Store: st, Policies: pol, Budgets: bud,
 		Limits: st, Claims: cl, Core: func() credgate.Core { return core }, KeyLive: s.keyLive, CallerBudget: s.callerBudget})
 	core = credgate.EmbedWith(credgate.Deps{
-		Vault: s.cfg.Vault, Store: credgate.StoreOf(st), Policies: pol, Budgets: bud, Hub: hub, Readings: st,
+		Vault: s.cfg.Vault, Store: st, Policies: pol, Budgets: bud, Hub: hub, Readings: st,
 		Limits: &s.limits, Passes: &s.passes,
 		SessionKey: s.cfg.SessionKey, SessionKeyPrev: s.cfg.SessionKeyPrev,
 		SignKey: s.cfg.SignKey, SignPubPrev: s.cfg.SignPubPrev,
@@ -203,7 +422,7 @@ func (s *Server) callerBudget(principal string) (*credgate.BudgetDoc, error) {
 // (§6.2) when the service is a pass:self caller; everything else is pushed.
 type callerPolicies struct {
 	credgate.PolicySource
-	st *store.Store
+	st credgate.Store
 }
 
 func (p callerPolicies) Policy(key string) (string, bool, error) {
@@ -244,11 +463,30 @@ func (p callerPolicies) Policy(key string) (string, bool, error) {
 // refusal is one gate's «no»: status, a code, never the material refused.
 func (s *Server) refusal(w http.ResponseWriter, r *http.Request, caller string, status int, code string) {
 	word := "unauthenticated"
-	if status == http.StatusForbidden {
+	switch status {
+	case http.StatusForbidden:
 		word = "forbidden"
+	case http.StatusTooManyRequests:
+		word = "too_many_requests"
+	case http.StatusServiceUnavailable:
+		word = "unavailable"
 	}
-	s.cfg.Logf("credgate: %s %s %d %s caller=%q", r.Method, r.URL.Path, status, code, caller)
+	s.cfg.Logf("credgate: %q %q %d %s caller=%q", r.Method, r.URL.Path, status, code, caller)
 	writeJSON(w, status, map[string]string{"error": word, "code": code})
+}
+
+// oneLine is text from outside — a request's words, an error that may quote
+// them — made one log line: control characters (a newline that would forge a
+// line, a ref) escaped, printable text as it is (⑤b review).
+func oneLine(text string) string {
+	q := strconv.QuoteToGraphic(text)
+	return q[1 : len(q)-1]
+}
+
+// logRaw is an error's own text, in the core's log only (item 2 puts a
+// reference beside it).
+func (s *Server) logRaw(what string, err error) {
+	s.cfg.Logf("credgate: %s: %s", what, errLine(err))
 }
 
 func bearer(r *http.Request) string {
@@ -260,50 +498,46 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
-// gate is the four gates of a /v1/gw/ route: the caller, its key's id, the
-// verified claims — or false, answered.
-func (s *Server) gate(w http.ResponseWriter, r *http.Request, rt credgate.Route, body []byte) (*corestore.Caller, *corestore.CallerKey, credgate.Claims, bool) {
+// callerKey is what the key gate let through.
+type callerKey struct {
+	caller *corestore.Caller
+	key    *corestore.CallerKey
+}
+
+// claimsGate is the gates after the key (keyGate, keylimit.go) and the body:
+// the verified claims over this method, path and body, the subjects the
+// caller may sign for, the replay table — or false, answered.
+func (s *Server) claimsGate(w http.ResponseWriter, r *http.Request, rt credgate.Route, ck *callerKey, body []byte) (credgate.Claims, bool) {
 	now := s.cfg.Now()
-	caller, key, err := s.auth.Authenticate(bearer(r), now)
-	if err != nil {
-		code := credgate.KeyCode(err)
-		if code == "" {
-			s.cfg.Logf("credgate: %s %s key check: %v", r.Method, r.URL.Path, err)
-			code = "key_unreadable"
-		}
-		s.refusal(w, r, "", http.StatusUnauthorized, code)
-		return nil, nil, credgate.Claims{}, false
-	}
-	scoped := false
-	for _, sc := range rt.Scopes {
-		scoped = scoped || credgate.HasScope(caller, sc)
-	}
-	if !scoped {
-		s.refusal(w, r, caller.ID, http.StatusForbidden, "scope")
-		return nil, nil, credgate.Claims{}, false
-	}
+	caller := ck.caller
 	cl, err := credgate.VerifyClaims(r.Header.Get(credgate.ClaimsHeader), credgate.ClaimsCheck{
 		Pub: credgate.CallerPub(caller), Iss: caller.ID, Aud: s.cfg.ID, Act: rt.Act,
 		BH: credgate.RequestHash(r.Method, r.URL.Path, body), Now: now})
 	if err != nil {
 		s.refusal(w, r, caller.ID, http.StatusUnauthorized, credgate.ClaimsCode(err))
-		return nil, nil, credgate.Claims{}, false
+		return credgate.Claims{}, false
+	}
+	if !jtiWord(cl.JTI) {
+		// the nonce is a key of the replay table: base64url (or hex) only —
+		// a NUL is a Postgres error on every request (⑤b review)
+		s.refusal(w, r, caller.ID, http.StatusUnauthorized, credgate.ClaimsMalformed)
+		return credgate.Claims{}, false
 	}
 	for _, sub := range credgate.ClaimsSubjects(cl) {
 		if !credgate.MaySign(caller, sub) {
 			s.refusal(w, r, caller.ID, http.StatusForbidden, credgate.ClaimsSubject)
-			return nil, nil, credgate.Claims{}, false
+			return credgate.Claims{}, false
 		}
 	}
 	if !credgate.HasScope(caller, credgate.ScopePassMint) && credgate.HasScope(caller, credgate.ScopePassSelf) && cl.Sub == "" {
 		s.refusal(w, r, caller.ID, http.StatusForbidden, credgate.ClaimsSubject)
-		return nil, nil, credgate.Claims{}, false
+		return credgate.Claims{}, false
 	}
-	if !s.replay.Spend(cl, now) {
-		s.refusal(w, r, caller.ID, http.StatusUnauthorized, credgate.ClaimsReplay)
-		return nil, nil, credgate.Claims{}, false
+	if status, code := s.spend(cl, now); status != 0 {
+		s.refusal(w, r, caller.ID, status, code)
+		return credgate.Claims{}, false
 	}
-	return caller, key, cl, true
+	return cl, true
 }
 
 func readBody(r *http.Request) ([]byte, error) {
@@ -325,15 +559,22 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST {args: [...]}"})
 			return
 		}
+		// key → body → claims (⑤b 第 5 条): no body is read for a request
+		// whose key opens nothing
+		ck, ok := s.keyGate(w, r, rt)
+		if !ok {
+			return
+		}
 		body, err := readBody(r)
 		if err != nil {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "invalid_argument", "code": "body"})
 			return
 		}
-		caller, key, cl, ok := s.gate(w, r, rt, body)
+		cl, ok := s.claimsGate(w, r, rt, ck, body)
 		if !ok {
 			return
 		}
+		caller, key := ck.caller, ck.key
 		var req credgate.WireRequest
 		if len(body) > 0 {
 			if err := json.Unmarshal(body, &req); err != nil {
@@ -346,13 +587,19 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 			return
 		}
 		out, err := s.call(r.Context(), rt, caller, key, cl, req.Args)
+		var pe *panicError
+		if errors.As(err, &pe) {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": Internal, "code": Internal,
+				"message": credgate.InternalWord, "ref": pe.ref})
+			return
+		}
 		var bad *badArgs
 		if errors.As(err, &bad) {
-			s.cfg.Logf("credgate: %s %s 400 caller=%q args: %s", r.Method, r.URL.Path, caller.ID, bad.why)
+			s.cfg.Logf("credgate: %q %q 400 caller=%q args: %s", r.Method, r.URL.Path, caller.ID, oneLine(bad.why))
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_argument", "code": "args"})
 			return
 		}
-		ans := credgate.WireAnswer{Out: out, Error: credgate.EncodeError(err)}
+		ans := credgate.WireAnswer{Out: out, Error: credgate.EncodeError(err, s.keep)}
 		code := ""
 		if ans.Error != nil {
 			code = ans.Error.Kind
@@ -360,7 +607,7 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 				code += ":" + ans.Error.Code
 			}
 		}
-		s.cfg.Logf("credgate: %s %s 200 caller=%q %s", r.Method, r.URL.Path, caller.ID, code)
+		s.cfg.Logf("credgate: %q %q 200 caller=%q %s", r.Method, r.URL.Path, caller.ID, oneLine(code))
 		writeJSON(w, http.StatusOK, ans)
 	})
 }
@@ -373,14 +620,29 @@ func (e *badArgs) Error() string { return "bad arguments: " + e.why }
 // none (no CCQUOTA_FLEET_CRED_KEY): the code a hub route answers then.
 const VaultOff = credgate.VaultOffCode
 
-// vaultRoutes read the vault itself: with none, answered VaultOff. Every
-// Core method the embedded core hands straight to its vault (embed.go) — the
-// hub asks On() before any of them in process; a route that reaches a nil
-// vault further in is answered the same by call's backstop (④).
+// vaultRoutes read the vault: with none, answered VaultOff before the call.
+// Every Core method the embedded core hands straight to its vault (embed.go),
+// and every one that reaches it further in (Peak's identity, MintRelayPass2's
+// key) — the hub asks On() before any of them in process. The list is whole:
+// TestVaultOffAnswered calls every route of a vault-less core and wants no
+// panic (⑤b; ④ caught one with a recover instead).
 var vaultRoutes = map[string]bool{"Locked": true, "Lease": true, "LeaseProbe": true, "LeaseIdentified": true,
 	"CredentialID": true, "AccountUUID": true, "PlanMetadata": true, "PlanTier": true, "PlanRegistration": true,
 	"BedrockKey": true, "UpstreamPaused": true, "Put": true, "BindAccountUUID": true, "SetPlan": true,
-	"RejectUpstream": true, "SealNote": true, "OpenNote": true, "CanRefresh": true, "Refresh": true}
+	"RejectUpstream": true, "SealNote": true, "OpenNote": true, "CanRefresh": true, "Refresh": true,
+	"Peak": true, "MintRelayPass2": true}
+
+// panicError is a route that panicked: answered 500 internal with ref.
+type panicError struct{ ref string }
+
+func (e *panicError) Error() string { return credgate.InternalWord + " (ref " + e.ref + ")" }
+
+// panicked logs a route's panic and its stack under a new reference.
+func (s *Server) panicked(route string, p any) error {
+	ref := newRef()
+	s.cfg.Logf("credgate: ref=%s %s panicked: %s\n%s", ref, route, oneLine(fmt.Sprint(p)), debug.Stack())
+	return &panicError{ref: ref}
+}
 
 // vaultOff is the VaultOff refusal.
 func vaultOff() error {
@@ -435,16 +697,14 @@ var (
 // Claims supplied here (the verified claims ARE that argument), every other
 // argument decoded in order.
 func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.Caller, key *corestore.CallerKey, cl credgate.Claims, args []json.RawMessage) (out []json.RawMessage, err error) {
-	if s.cfg.Vault == nil {
-		// the backstop of vaultRoutes: a method that reaches the nil vault
-		// further in (a lease inside LeaseForMachine, an identity inside a
-		// pick) is the same «off», never a dropped connection (④)
-		defer func() {
-			if p := recover(); p != nil {
-				out, err = nil, vaultOff()
-			}
-		}()
-	}
+	// a panic is a bug: logged with its stack under a reference, answered
+	// 500 internal (gw), never a dropped connection — and never read as
+	// «the vault is off»: vaultRoutes answers that before the call (⑤b)
+	defer func() {
+		if p := recover(); p != nil {
+			out, err = nil, s.panicked(rt.Name, p)
+		}
+	}()
 	if h, ok := s.special(rt.Name); ok {
 		return h(ctx, caller, key, cl, args)
 	}
@@ -493,13 +753,9 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		evs, err := core.EvalBudgets(docs, s.cfg.Now())
 		return encodeOut(err, evs)
 	case "Locked":
-		ls := core.Locked()
-		if ls != nil && narrow {
-			// the lock's reason is the KMS's own text: the hub's to read,
-			// not a narrow caller's (round 3, ④)
-			ls = &credgate.LockState{Reason: LockedWord, Since: ls.Since}
-		}
-		return encodeOut(nil, ls)
+		// the lock's reason is the KMS's own text: a fixed word for every
+		// caller, the hub too (round 3, ④; ⑤b) — the text in the core's log
+		return encodeOut(nil, s.lockWord(core.Locked()))
 	case "MintPass":
 		if narrow {
 			if !credgate.HasScope(caller, credgate.ScopePassSelf) {
@@ -527,6 +783,19 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		}
 		pc, tok, err := core.MintPass(cl, req, s.cfg.Now())
 		return encodeOut(err, pc, tok)
+	case "LiveEndpointPasses":
+		// the cutoff is the caller's «now» too (api/fleet_recycle.go asks
+		// (kept, now, now)): moved onto the core's clock by the same step as
+		// its now, so a pass the core issued since the caller's clock read is
+		// counted (⑤b); embedded is unchanged
+		var ep string
+		var cutoff, asked time.Time
+		if err := decodeArgs(args, &ep, &cutoff, &asked); err != nil {
+			return nil, err
+		}
+		now := s.cfg.Now()
+		n, err := core.LiveEndpointPasses(ep, cutoff.Add(now.Sub(asked)), now)
+		return encodeOut(err, n)
 	case "SignPass":
 		var pc credgate.PassClaims
 		if err := decodeArgs(args, &pc); err != nil {
@@ -659,6 +928,9 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		}
 		vals = append(vals, r.Interface())
 	}
+	if resultsWithErr[rt.Name] {
+		return encodeOutWithErr(err, vals...)
+	}
 	return encodeOut(err, vals...)
 }
 
@@ -710,11 +982,20 @@ func decodeArgs(args []json.RawMessage, vs ...any) error {
 	return nil
 }
 
-// encodeOut is a method's results. With an error the other results travel
-// too, as the in-process method returns them (④: Refresh hands back the
-// secret it was given) — a value that does not encode then is dropped, the
-// error stands.
+// encodeOut is a method's results — none with an error (⑤b): what a caller
+// reads beside a refusal is the refusal. Refresh alone hands its results back
+// with its error (encodeOutWithErr), as the in-process method returns them
+// (④: the secret it was given, which the vault stores again).
 func encodeOut(err error, vals ...any) ([]json.RawMessage, error) {
+	if err != nil {
+		return nil, err
+	}
+	return encodeOutWithErr(nil, vals...)
+}
+
+// encodeOutWithErr is the results with the error too — Refresh's only. A
+// value that does not encode is dropped, the error stands.
+func encodeOutWithErr(err error, vals ...any) ([]json.RawMessage, error) {
 	out := make([]json.RawMessage, 0, len(vals))
 	for _, v := range vals {
 		b, merr := json.Marshal(v)
@@ -728,6 +1009,9 @@ func encodeOut(err error, vals ...any) ([]json.RawMessage, error) {
 	}
 	return out, err
 }
+
+// resultsWithErr are the methods whose results travel beside their error.
+var resultsWithErr = map[string]bool{"Refresh": true}
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -759,17 +1043,28 @@ func (s *Server) proxy(h func(w http.ResponseWriter, r *http.Request, caller *co
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST"})
 			return
 		}
+		rt := proxyRoute(r.URL.Path)
+		ck, ok := s.keyGate(w, r, rt)
+		if !ok {
+			return
+		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, ProxyBodyMax+1))
 		if err != nil || len(body) > ProxyBodyMax {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "invalid_argument", "code": "body"})
 			return
 		}
-		caller, _, _, ok := s.gate(w, r, proxyRoute(r.URL.Path), body)
-		if !ok {
+		if _, ok := s.claimsGate(w, r, rt, ck, body); !ok {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		h(w, r, caller)
+		defer func() {
+			if p := recover(); p != nil {
+				pe := s.panicked(rt.Name, p).(*panicError)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": Internal, "code": Internal,
+					"message": credgate.InternalWord, "ref": pe.ref})
+			}
+		}()
+		h(w, r, ck.caller)
 	})
 }
 
@@ -777,7 +1072,8 @@ func refuseJSON(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]string{"error": code, "message": msg})
 }
 
-// core verdicts as the hub's credRefuse answered them
+// core verdicts as the hub's credRefuse answered them; anything else is
+// Internal — never the error's own text (⑤b)
 func (s *Server) coreRefuse(w http.ResponseWriter, err error) {
 	var rf *credgate.Refusal
 	switch {
@@ -786,8 +1082,18 @@ func (s *Server) coreRefuse(w http.ResponseWriter, err error) {
 	case errors.As(err, &rf):
 		writeJSON(w, rf.Status, map[string]string{"error": rf.Message})
 	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 	}
+}
+
+// Internal is the code of an answer that is no verdict (500).
+const Internal = "internal"
+
+// internal answers 500 Internal with a fixed word and the reference of the
+// core's log line that holds err's own text (⑤b).
+func (s *Server) internal(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": Internal, "code": Internal,
+		"message": credgate.InternalWord, "ref": s.keep(err)})
 }
 
 // ready is the shared preconditions: passes on, the vault on and unlocked.
@@ -847,6 +1153,9 @@ func (s *Server) proxyResolve(w http.ResponseWriter, r *http.Request, _ *coresto
 		s.coreRefuse(w, err)
 		return
 	}
+	if out.Valid {
+		s.markResolved(req.Cred, req.Provider, out.Owner, out.Account)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -861,13 +1170,45 @@ func (s *Server) proxyRebind(w http.ResponseWriter, r *http.Request, _ *corestor
 	if !s.ready(w, core) {
 		return
 	}
+	// ⑤b 第 4 条: the account a 429 is reported on must be the one this
+	// pass's session is bound to now — before the shared Rebind marks it at
+	// its limit (resolve.go marks first; that order is the embedded core's
+	// and stays). A pass that does not verify here is answered here, as
+	// Rebind answers it — never handed on unchecked (⑤b review: a second
+	// verify that passes after a passing error would mark without this check)
+	v, c := core.VerifyPass(req.Cred, "", req.Provider, false, s.cfg.Now())
+	if !v.Valid || c == nil {
+		writeJSON(w, http.StatusOK, credgate.CredProxyRebind{CredProxyResolve: credgate.CredProxyResolve{Valid: false, Reason: v.Reason,
+			ID: v.ID, Principal: v.Principal, WorkerID: v.WorkerID, Machine: v.Machine, Exp: v.Exp, Provider: req.Provider}})
+		return
+	}
+	owner := req.Owner
+	if owner == "" {
+		owner = c.Principal
+	}
+	b, err := s.deps.SessionBindFor(c.WorkerID, req.Provider)
+	if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
+		s.internal(w, err)
+		return
+	}
+	if err != nil || b.Owner != owner || b.Account != req.Account {
+		refuseJSON(w, http.StatusConflict, RebindNotBound, "the session is not bound to the account the 429 is reported on")
+		return
+	}
 	out, err := core.Rebind(r.Context(), req, s.cfg.Now())
 	if err != nil {
 		s.coreRefuse(w, err)
 		return
 	}
+	if out.Valid {
+		s.markResolved(req.Cred, req.Provider, out.Owner, out.Account)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+// RebindNotBound (409) is a rebind naming an account the pass's session is
+// not bound to (⑤b 第 4 条): nothing marked, nothing moved.
+const RebindNotBound = "rebind_not_bound"
 
 // The Bedrock fallback's settings, pushed verbatim (§8 #10).
 const (
@@ -876,6 +1217,10 @@ const (
 	bedrockProfileKey = "fleet.fallback.bedrock.profile"
 	bedrockCapDefault = 200.0
 )
+
+// FallbackNoPerson is the fallback's «no» for a person the hub never pushed
+// a document for (⑤b).
+const FallbackNoPerson = "person: no pushed document for this person"
 
 // fallbackCaller is the Bedrock fallback's terms for pc's person, all from
 // what the core holds: the switch, the cap and the profile pushed verbatim
@@ -899,9 +1244,12 @@ func (s *Server) fallbackCaller(hub credgate.Hub, pc *credgate.PassClaims) (cr c
 	if err != nil {
 		return cr, "", err
 	}
-	if p != nil {
-		cr.Trial = p.Trial
+	if p == nil {
+		// no pushed document: the core cannot tell a trial from a member,
+		// and the fallback is the pool's money — refused (⑤b)
+		return cr, FallbackNoPerson, nil
 	}
+	cr.Trial = p.Trial
 	cr.Budget = s.failClosedBudget(hub, pc)
 	return cr, "", nil
 }
@@ -943,7 +1291,7 @@ func (s *Server) proxyFallback(w http.ResponseWriter, r *http.Request, _ *corest
 	}
 	cr, off, err := s.fallbackCaller(hub, c)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 		return
 	}
 	if off != "" {
@@ -952,8 +1300,11 @@ func (s *Server) proxyFallback(w http.ResponseWriter, r *http.Request, _ *corest
 	}
 	ans, err := core.BedrockFallback(cr, c, req.Model, now)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 		return
+	}
+	if ans.OK {
+		s.markPass(c.ID, c.Exp, bedrockMark(ans.Account))
 	}
 	writeJSON(w, http.StatusOK, ans)
 }
@@ -988,8 +1339,14 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 		return
 	}
 	for _, n := range []int64{rep.In, rep.CacheWrite, rep.CacheRead, rep.Out} {
-		if n < 0 || n > 1e10 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a token count is out of range"})
+		if n < 0 || n > UsageFieldMax {
+			refuseJSON(w, http.StatusBadRequest, UsageOutOfRange, "a token count is out of range")
+			return
+		}
+	}
+	for _, word := range []string{rep.Principal, rep.WorkerID, rep.Owner, rep.Account, rep.Model} {
+		if len(word) > UsageWordMax {
+			refuseJSON(w, http.StatusBadRequest, UsageOutOfRange, "a field of the report is too long")
 			return
 		}
 	}
@@ -1000,9 +1357,13 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 	core, hub := s.coreFor(nil)
 	now := s.cfg.Now()
 	v, c := core.VerifyPass(rep.Cred, "", rep.Provider, false, now)
+	expired := c != nil && v.Reason == "expired"
 	switch {
-	case c == nil || !(v.Valid || v.Revoked || v.Reason == "expired"):
+	case c == nil || !(v.Valid || v.Revoked || expired):
 		refuseJSON(w, http.StatusForbidden, "pool_usage_refused", "session pass refused: "+v.Reason)
+		return
+	case expired && now.After(time.Unix(c.Exp, 0).Add(UsageGrace)):
+		refuseJSON(w, http.StatusForbidden, UsagePassExpired, "the session pass expired longer ago than a request can run")
 		return
 	case rep.Principal != "" && rep.Principal != c.Principal:
 		refuseJSON(w, http.StatusForbidden, "pool_usage_refused", "the report names another principal than its pass")
@@ -1011,6 +1372,56 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 		refuseJSON(w, http.StatusForbidden, "pool_usage_refused", "the report names another session than its pass")
 		return
 	}
+	// revoked: like an expiry — a request already running when its pass (or
+	// its person / machine) was revoked is still filed within UsageGrace of
+	// the revocation, on the core's clock; the embedded hub files it too
+	// (api/fleet_person_budget.go). What bounds an old pass is the grace, the
+	// account its session was bound or resolved to and each count's cap.
+	revokedAt, revoked, err := s.passRevokedAt(c.ID, now)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	past := revoked && now.After(revokedAt.Add(UsageGrace))
+	if v.Revoked && !revoked {
+		// revoked where no row says when: from the first time the core saw it
+		if past, err = s.revokedPastGrace(c, now); err != nil {
+			s.internal(w, err)
+			return
+		}
+	}
+	if past {
+		refuseJSON(w, http.StatusForbidden, UsagePassRevoked, "the session pass was revoked longer ago than a request can run")
+		return
+	}
+	if rep.Source == credgate.UsageSourceBedrock {
+		ok, err := s.cfg.Store.CredgateSeen(passNS(c.ID), bedrockMark(rep.Account), now)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		if !ok || rep.Owner != credgate.PoolPrincipal {
+			refuseJSON(w, http.StatusForbidden, UsageNotFallback, "this session pass was not granted the Bedrock fallback on that account")
+			return
+		}
+	} else {
+		owner := rep.Owner
+		if owner == "" {
+			owner = c.Principal
+		}
+		ok := false
+		if rep.Account != "" {
+			var err error
+			if ok, err = s.usageBound(c, rep.Provider, owner, rep.Account, now); err != nil {
+				s.internal(w, err)
+				return
+			}
+		}
+		if !ok {
+			refuseJSON(w, http.StatusForbidden, UsageAccountNotBound, "the report names an account this session pass was never bound to")
+			return
+		}
+	}
 	u := credgate.PoolUsage{Principal: c.Principal, WorkerID: c.WorkerID, Account: rep.Account, Provider: rep.Provider,
 		Model: rep.Model, In: rep.In, CacheWrite: rep.CacheWrite, CacheRead: rep.CacheRead, Out: rep.Out, Requests: 1, At: now,
 		Source: rep.Source, Tenant: c.Tenant}
@@ -1018,19 +1429,18 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 		u.Account = rep.Owner + "/" + rep.Account
 	}
 	if p, err := credgate.PushedPrincipal(hub, c.Principal); err != nil {
-		s.cfg.Logf("credgate: usage report: the principal's pushed policy: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the principal's policy cannot be read"})
+		s.internal(w, fmt.Errorf("usage report: the principal's pushed policy: %w", err))
 		return
 	} else if p != nil {
 		u.OrgID = p.Org
 	}
 	if err := core.RecordUsage(u); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 		return
 	}
 	over, code, msg, err := credgate.PushedBudget(hub, c, now)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, UsageAnswer{Principal: c.Principal, Over: over, Error: code, Message: msg})
@@ -1154,7 +1564,7 @@ func (s *Server) special(name string) (specialFn, bool) {
 				return nil, err
 			}
 			if _, err := st.PruneCredgateEvents(s.cfg.Now().Add(-EventsMaxAge)); err != nil {
-				s.cfg.Logf("credgate: prune events: %v", err)
+				s.cfg.Logf("credgate: prune events: %s", errLine(err))
 			}
 			if evs == nil {
 				evs = []corestore.Event{}

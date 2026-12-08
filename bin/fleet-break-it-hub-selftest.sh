@@ -263,6 +263,14 @@
 #   credgate-narrow-reads-other                     tokenledger/hub/credgate/server subjects.go (ownBudgetDocs),
 #                                                   credgate callerbudget.go, cmd/ccquota credgate.go (key mint,
 #                                                   --another-full-range); go test
+#   credgate-replay-restart                         tokenledger/hub/credgate/server server.go (spend: credgate_seen),
+#                                                   hub/store credgate_seen.go; go test
+#   credgate-error-text-wire                        tokenledger/hub/credgate wire.go (EncodeError),
+#                                                   credgate/server scrub.go, scrubstore_gen.go; go test
+#   credgate-usage-callback-abuse                   tokenledger/hub/credgate/server usage.go, server.go
+#                                                   (proxyUsage); go test
+#   credgate-unknown-key-flood                      tokenledger/hub/credgate/server keylimit.go, server.go
+#                                                   (key → body → claims); go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3346,7 +3354,7 @@ drill_credgate_down() {
 drill_credgate_claim_replay() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has credgate/server/server.go 's.replay.Spend(' "the core's gate spends no jti" || return 1
+  credgate_has credgate/server/server.go 's.spend(cl, now)' "the core's gate spends no jti" || return 1
   credgate_has credgate/claims.go 'func RequestHash(' "claims are not bound to the request" || return 1
   grep -q '^func TestClaimReplay(' "$ROOT/tokenledger/hub/credgate/server/server_test.go" 2>/dev/null \
     || { WHY="no TestClaimReplay in the core's server tests"; return 1; }
@@ -3404,7 +3412,8 @@ drill_credgate_remote_hub_pass() {
 drill_credgate_proxy_key_leaked() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has credgate/server/server.go 's.gate(w, r, proxyRoute(r.URL.Path), body)' "the proxy's callbacks skip the four gates" || return 1
+  credgate_has credgate/server/server.go 'ck, ok := s.keyGate(w, r, rt)' "the proxy's callbacks skip the key gate" || return 1
+  credgate_has credgate/server/server.go 's.claimsGate(w, r, rt, ck, body)' "the proxy's callbacks skip the claims gates" || return 1
   credgate_has credgate/wire.go 'scVerify = []string{ScopePassMint, ScopePassSelf}' "the proxy scope reaches /v1/gw/ routes" || return 1
   grep -q 'h.Signer.Sign(req.Method, req.URL.Path, body)' "$ROOT/tokenledger/shared/credproxy/coreclaims.go" 2>/dev/null \
     || { WHY="the proxy does not sign its callbacks to a core"; return 1; }
@@ -3427,6 +3436,71 @@ drill_credgate_narrow_reads_other() {
     || { WHY="no TestNarrowEvalBudgets in the core's server tests"; return 1; }
   credgate_go '窄调用方只读自己的预算（别人、空主体、c:自己、混读都 403 not_own，时钟用核心的）；自有上限与推来的取更严；pass:self 没上限不签密钥（go test）' \
     '^(TestNarrowEvalBudgets|TestCallerOwnCeiling)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-replay-restart: a claim spent on one core process is refused by
+# the next one on the same database and by another replica; one caller filling
+# its share of the replay table is refused alone; a table it cannot read refuses.
+drill_credgate_replay_restart() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/server.go 's.cfg.Store.SpendCredgateSeen(ns, cl.JTI' "the replay cache is not the core's own table" || return 1
+  credgate_has credgate/server/server.go 'status, code := s.reserve(ns, max, now)' "a caller's share is counted by the table on every request" || return 1
+  credgate_has store/credgate_seen.go 'CREATE TABLE IF NOT EXISTS credgate_seen' "no credgate_seen table" || return 1
+  if grep -q 'type Replay struct' "$ROOT/tokenledger/hub/credgate/claims.go" 2>/dev/null; then
+    WHY="an in-memory replay cache is back in credgate/claims.go"; return 1
+  fi
+  grep -q '^func TestReplayAcrossRestart(' "$ROOT/tokenledger/hub/credgate/server/replay_test.go" 2>/dev/null \
+    || { WHY="no TestReplayAcrossRestart in the core's server tests"; return 1; }
+  credgate_go '重启后 / 另一个副本上重放 → 401 claims_replay、不再执行；一个调用方塞满自己的份额 → 429 claims_replay_full、别人照常、库只数过一次；同一个 jti 同时花 16 次只成功一次；库读不了 → 503 replay_unavailable（go test）' \
+    '^(TestReplayAcrossRestart|TestReplayAcrossReplicas|TestReplayConcurrent|TestReplayShareFull|TestReplayShareRestart|TestReplayShareReplicaPrune|TestReplayTableDown|TestCredgateSeenMigration|TestCredgateSeenSpend|TestCredgateSeenConcurrentSpend)$' ./hub/credgate/server ./hub/store || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-error-text-wire: the core's storage, a provider's token endpoint
+# and the KMS fail with a marker; no answer, no hub log line and no error the hub
+# reads carries it — only the core's own log, beside the answer's reference.
+drill_credgate_error_text_wire() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/server.go 's.deps = &scrubbedStore{in: cfg.Store, s: s}' "the core's storage is not wrapped" || return 1
+  credgate_has credgate/server/server.go 'credgate.EncodeError(err, s.keep)' "an error crosses without its text kept on the core" || return 1
+  credgate_has credgate/server/server.go 's.lockWord(core.Locked())' "the KMS's words cross as the lock's reason" || return 1
+  if grep -n 'err\.Error()' "$ROOT/tokenledger/hub/credgate/server/server.go" "$ROOT/tokenledger/hub/credgate/server/subjects.go" >/dev/null 2>&1; then
+    WHY="an error's own text is written into an answer in credgate/server"; return 1
+  fi
+  credgate_go '存储、上游令牌端点、KMS 各带记号失败：所有回答、hub 的日志、hub 读到的错误里都没有记号，只在核心自己的日志里、和回答带的 ref 对得上（go test）' \
+    '^(TestErrorTextStaysOnCore|TestScrubbedStoreGenerated|TestLockedReasonNarrow|TestWireErrors)$' ./hub/credgate/server ./hub/credgate || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-usage-callback-abuse: the proxy's key and an old, revoked or
+# unrelated pass file usage onto a person's budget or the Bedrock cap.
+drill_credgate_usage_callback_abuse() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/usage.go 'const UsageGrace = 90 * time.Minute' "no bound on how long an expired pass files usage" || return 1
+  credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsageNotFallback' "source=bedrock is filed without the pass's fallback" || return 1
+  credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsageAccountNotBound' "a report may name any account" || return 1
+  credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsagePassRevoked' "a revoked pass files usage" || return 1
+  credgate_has credgate/server/server.go 'past := revoked && now.After(revokedAt.Add(UsageGrace))' "a pass revoked mid-request has its usage dropped" || return 1
+  credgate_go '过期超过宽限 → 403 usage_pass_expired；撤销超过宽限 → 403 usage_pass_revoked，请求中途撤销的照收、照计预算；不是这张通行证在这个 provider 下绑过的账号 → 403 usage_account_not_bound；没走过回退的 source=bedrock → 403 usage_not_fallback；超上限 → 400 usage_out_of_range；拒的都不入账（go test）' \
+    '^(TestUsageAccountBound|TestUsageOldPassFillsBudget|TestUsageRevokedMidRequest|TestUsageRevokedEarliest|TestUsageRevokedUnstamped|TestUsageBedrockWithoutFallback|TestUsageFieldCaps)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-unknown-key-flood: made-up caller keys sent as fast as one can,
+# each with a large body — no body read before the key, made-up keys limited
+# per address and remembered, a key the core has never shut out.
+drill_credgate_unknown_key_flood() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/keylimit.go 'return nil, http.StatusTooManyRequests, KeyLimited' "made-up keys are not limited per address" || return 1
+  credgate_has credgate/server/keylimit.go 'loaded, known, realPrefix := s.keys.lookup(sha, pfx)' "a real key meets the unknown-key limiter" || return 1
+  credgate_has credgate/server/server.go 'ck, ok := s.keyGate(w, r, rt)' "the body is read before the key on /v1/gw/" || return 1
+  credgate_go '没 key / 坏 key / 不认识的 key / 吊销的 key / 范围不对：一个字节的请求体都不读；同一地址不停换编造的 key → 429 key_rate_limited、不再查库；真前缀配编的密钥不查库、按前缀限；同一来源洪水中重启后的真 key、新签的 key 照过；来源表满了新来源照过（go test）' \
+    '^(TestKeyBeforeBody|TestUnknownKeyFlood|TestRealKeyThroughFlood|TestSourceTableFull|TestKeyLimiterBounded|TestMadeUpKeyNotKnown|TestKeyLimiterIPv6AndGlobal|TestKeyLimitBeforeLoad)$' ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
 

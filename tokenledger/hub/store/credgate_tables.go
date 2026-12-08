@@ -251,6 +251,26 @@ func (s *Store) CredgateCallerKeyBySHA(sha string) (*corestore.CallerKey, error)
 	return &k, nil
 }
 
+// CredgateCallerKeyDigests is every key the core has — live, revoked or run
+// out — as its SHA-256 → its prefix: the server keeps it in memory so a key
+// it has never seen costs no row read (⑤b review).
+func (s *Store) CredgateCallerKeyDigests() (map[string]string, error) {
+	rows, err := s.write.Query(`SELECT key_sha256, prefix FROM credgate_caller_keys`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var sha, pfx string
+		if err := rows.Scan(&sha, &pfx); err != nil {
+			return nil, err
+		}
+		out[sha] = pfx
+	}
+	return out, rows.Err()
+}
+
 // CredgateCallerKeys lists a caller's keys, oldest first.
 func (s *Store) CredgateCallerKeys(callerID string) ([]corestore.CallerKey, error) {
 	rows, err := s.write.Query(`SELECT `+credgateKeyCols+` FROM credgate_caller_keys WHERE caller_id = ?
@@ -450,4 +470,36 @@ func (s *Store) PruneCredgateEvents(before time.Time) (int, error) {
 	}
 	n, err := res.RowsAffected()
 	return int(n), err
+}
+
+// EarliestRevocationFor is the earliest of the revocations that stop
+// principalID on hostname — the machine, the person, the person on that
+// machine — or nil (credgate ⑤b verification: a usage report's grace runs
+// from the first revocation, never a later one). The embedded RevokedFor
+// answers the latest and stays as it is. revoked_at is RFC 3339 text of
+// varying width, so the (at most three) rows are compared as times here,
+// not by a MIN over the text.
+func (s *Store) EarliestRevocationFor(hostname, principalID string) (*time.Time, error) {
+	rows, err := s.write.Query(`SELECT revoked_at FROM fleet_cred_revocations
+		WHERE (hostname = ? AND principal_id = '') OR (hostname = '' AND principal_id = ?)
+		   OR (hostname = ? AND principal_id = ?)`, hostname, principalID, hostname, principalID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var first *time.Time
+	for rows.Next() {
+		var at string
+		if err := rows.Scan(&at); err != nil {
+			return nil, err
+		}
+		t, err := time.Parse(rfc, at)
+		if err != nil {
+			return nil, fmt.Errorf("fleet_cred_revocations: revoked_at %q: %w", at, err)
+		}
+		if first == nil || t.Before(*first) {
+			first = &t
+		}
+	}
+	return first, rows.Err()
 }
