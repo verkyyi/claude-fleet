@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034  # ST_LEG is read by selftest-lib.sh
 # detach-no-console-selftest.sh — the fleet's detached helpers start with NO console.
 #
 # macOS's nohup(1) detaches from the console through launchd and exits when it
@@ -20,7 +21,6 @@
 # The lint half — no `nohup` at a command position in a shipped script — is
 # bin/portability-selftest.sh's `nohup` row.
 set -uo pipefail
-# shellcheck disable=SC2034  # ST_LEG is read by selftest-lib.sh
 BIN=$(cd -- "$(dirname -- "$0")" && pwd)
 . "$BIN/selftest-lib.sh"
 command -v python3 >/dev/null 2>&1 || st_fail "python3 missing"
