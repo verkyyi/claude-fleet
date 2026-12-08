@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
@@ -56,7 +57,13 @@ func TestLoad(t *testing.T) {
 	if _, ok, err := Load(get); !ok || err == nil {
 		t.Fatalf("a bad key: %v %v", ok, err)
 	}
-	k := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	env[EnvKey] = base64.StdEncoding.EncodeToString(make([]byte, 32))
+	if _, ok, err := Load(get); !ok || err == nil || !strings.Contains(err.Error(), "all zero") {
+		t.Fatalf("an all-zero key (⑤b): %v %v", ok, err)
+	}
+	raw := make([]byte, 32)
+	raw[31] = 1
+	k := base64.StdEncoding.EncodeToString(raw)
 	p := filepath.Join(t.TempDir(), "k")
 	if err := os.WriteFile(p, []byte(k+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -64,5 +71,26 @@ func TestLoad(t *testing.T) {
 	env[EnvKey], env[EnvKey+"_FILE"] = "", p
 	if s, ok, err := Load(get); !ok || err != nil || s == nil {
 		t.Fatalf("from a file: %v %v", ok, err)
+	}
+}
+
+// TestSameAs (⑤b): a hub key equal to the vault's is seen; another is not.
+func TestSameAs(t *testing.T) {
+	key := make([]byte, 32)
+	key[0] = 7
+	sl, err := credvault.NewSealer(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault := &credvault.Vault{Sealer: sl}
+	same, _ := New(key)
+	other := make([]byte, 32)
+	other[0] = 8
+	diff, _ := New(other)
+	if !SameAs(same, vault) {
+		t.Fatal("the vault's own key not seen")
+	}
+	if SameAs(diff, vault) || SameAs(same, nil) || SameAs(same, &credvault.Vault{}) {
+		t.Fatal("another key, or no vault key, read as the same")
 	}
 }

@@ -7,8 +7,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
@@ -149,5 +152,85 @@ func TestDialGuard(t *testing.T) {
 	_, _ = (&credgate.RemoteSources{Client: GuardedClient(allow)}).LeaseRemote(context.Background(), credgate.Codex, src)
 	if hits.Load() == 0 {
 		t.Fatal("an allowed lender was never reached")
+	}
+}
+
+// TestPanicAnswered (⑤b 第 8 条): a route that panics — here CodexSelect on
+// arguments it indexes without checking — is answered 500 internal with a
+// reference, the panic and its stack on the core's log under it; never a
+// dropped connection, never «the vault is off».
+func TestPanicAnswered(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
+	rt, _ := credgate.RouteOf("CodexSelect")
+	// its zero arguments, as the hub's client would encode them
+	m, _ := reflect.TypeOf((*credgate.Core)(nil)).Elem().MethodByName("CodexSelect")
+	var args []any
+	for i := 0; i < m.Type.NumIn(); i++ {
+		if pt := m.Type.In(i); pt != reflect.TypeOf((*context.Context)(nil)).Elem() && pt != reflect.TypeOf(credgate.Claims{}) {
+			args = append(args, reflect.Zero(pt).Interface())
+		}
+	}
+	body, _ := json.Marshal(map[string]any{"args": args})
+	st, out := r.do(t, hub, req{path: rt.Path, body: body, cl: credgate.Claims{Sub: "gh:1"}})
+	ref, _ := out["ref"].(string)
+	if st != http.StatusInternalServerError || out["code"] != Internal || out["message"] != credgate.InternalWord || ref == "" {
+		t.Fatalf("a panicking route: %d %v; want 500 %s with a ref", st, out, Internal)
+	}
+	if log := r.log.String(); !strings.Contains(log, "credgate: ref="+ref+" CodexSelect panicked:") || !strings.Contains(log, "goroutine") {
+		t.Fatalf("no log line with the panic and its stack under ref %s:\n%s", ref, log)
+	}
+}
+
+// TestResultsBesideErrorOnlyRefresh (⑤b 第 8 条): a method's results travel
+// beside its error only for Refresh (the secret it was given, which the vault
+// stores again); any other method's refusal carries no results.
+func TestResultsBesideErrorOnlyRefresh(t *testing.T) {
+	if len(resultsWithErr) != 1 || !resultsWithErr["Refresh"] {
+		t.Fatalf("resultsWithErr is %v; only Refresh", resultsWithErr)
+	}
+	if out, err := encodeOut(errors.New("no"), "a row"); out != nil || err == nil {
+		t.Fatalf("encodeOut with an error: %v %v", out, err)
+	}
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
+	// RevokePass on an unknown id: the method returns a row and a refusal —
+	// only the refusal crosses
+	rt, _ := credgate.RouteOf("RevokePass")
+	st, out := r.do(t, hub, req{path: rt.Path, body: []byte(`{"args":["sc_none","","op","test","2026-12-01T00:00:00Z"]}`)})
+	if st != http.StatusOK || out["error"] == nil || out["out"] != nil {
+		t.Fatalf("RevokePass refused: %d %v; want the error and no results", st, out)
+	}
+	// Refresh refused upstream: its results beside the error, as in process
+	r.vault.Refresher = scrubbedRefresher{in: failingRefresher{}, s: r.srv}
+	rt, _ = credgate.RouteOf("Refresh")
+	st, out = r.do(t, hub, req{path: rt.Path, body: []byte(`{"args":["codex",{"refresh_token":"rt-x"}]}`)})
+	if outs, _ := out["out"].([]any); st != http.StatusOK || out["error"] == nil || len(outs) != 2 {
+		t.Fatalf("Refresh refused: %d %v; want the error and both results", st, out)
+	}
+}
+
+// TestLiveEndpointPassesCoreClock (⑤b 第 8 条): the hub asks with its own
+// now as the cutoff; a core whose clock runs ahead counts the pass it issued
+// since the hub's clock read.
+func TestLiveEndpointPassesCoreClock(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
+	core := r.remote(t, hub)
+	push(t, core, credgate.PolicyModeKey, map[string]bool{"strict": false}, 1)
+	push(t, core, "m:m1", credgate.MachinePolicy{Machine: "m1", Endpoints: []string{"ep1"}}, 1)
+	if _, _, err := core.MintPass(credgate.Claims{Sub: "gh:1", WorkerID: "f/a", Machine: "m1", Endpoint: "ep1"},
+		credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, r.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	r.clk.add(time.Second)
+	behind := func() time.Time { return r.clk.now().Add(-20 * time.Second) } // within the claims' skew
+	slow, err := credgate.NewRemote(credgate.RemoteConfig{URL: r.ts.URL, Key: hub.key, CallerID: hub.id, SignKey: hub.priv,
+		Audience: coreID, Now: behind, Logf: r.log.logf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := slow.LiveEndpointPasses("ep1", behind(), behind()); err != nil || n != 1 {
+		t.Fatalf("a hub 20 s behind the core: %d %v; want the pass counted", n, err)
 	}
 }

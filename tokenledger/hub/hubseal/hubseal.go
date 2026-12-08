@@ -55,9 +55,39 @@ func Load(getenv func(string) string) (Sealer, bool, error) {
 	}
 	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
 		if k, err := enc.DecodeString(raw); err == nil && len(k) == 32 {
+			if allZero(k) {
+				// a placeholder, not a key (⑤b): every blob sealed under it
+				// opens for anyone who guesses that
+				return nil, true, errors.New(EnvKey + ": all zero bytes — not a key (openssl rand -base64 32)")
+			}
 			s, err := New(k)
 			return s, true, err
 		}
 	}
 	return nil, true, errors.New(EnvKey + ": must be 32 bytes, base64 encoded (openssl rand -base64 32)")
+}
+
+func allZero(k []byte) bool {
+	for _, b := range k {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// SameAs is whether s seals under the vault v's key (⑤b): a probe sealed by
+// s that v opens. The hub's own key must not be the vault's — the core on
+// its own holds the vault key, the hub must not hold it too.
+func SameAs(s Sealer, v *credvault.Vault) bool {
+	if s == nil || v == nil || v.Sealer == nil {
+		return false
+	}
+	const principal, purpose = "hubseal-probe", "hubseal-same-key"
+	blob, err := s.SealPerson("probe", principal, purpose)
+	if err != nil {
+		return false
+	}
+	var got string
+	return v.OpenPerson(blob, &got, principal, purpose) == nil && got == "probe"
 }

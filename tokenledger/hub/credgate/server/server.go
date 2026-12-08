@@ -31,6 +31,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -461,6 +462,12 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 			return
 		}
 		out, err := s.call(r.Context(), rt, caller, key, cl, req.Args)
+		var pe *panicError
+		if errors.As(err, &pe) {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": Internal, "code": Internal,
+				"message": credgate.InternalWord, "ref": pe.ref})
+			return
+		}
 		var bad *badArgs
 		if errors.As(err, &bad) {
 			s.cfg.Logf("credgate: %s %s 400 caller=%q args: %s", r.Method, r.URL.Path, caller.ID, bad.why)
@@ -488,14 +495,29 @@ func (e *badArgs) Error() string { return "bad arguments: " + e.why }
 // none (no CCQUOTA_FLEET_CRED_KEY): the code a hub route answers then.
 const VaultOff = credgate.VaultOffCode
 
-// vaultRoutes read the vault itself: with none, answered VaultOff. Every
-// Core method the embedded core hands straight to its vault (embed.go) — the
-// hub asks On() before any of them in process; a route that reaches a nil
-// vault further in is answered the same by call's backstop (④).
+// vaultRoutes read the vault: with none, answered VaultOff before the call.
+// Every Core method the embedded core hands straight to its vault (embed.go),
+// and every one that reaches it further in (Peak's identity, MintRelayPass2's
+// key) — the hub asks On() before any of them in process. The list is whole:
+// TestVaultOffAnswered calls every route of a vault-less core and wants no
+// panic (⑤b; ④ caught one with a recover instead).
 var vaultRoutes = map[string]bool{"Locked": true, "Lease": true, "LeaseProbe": true, "LeaseIdentified": true,
 	"CredentialID": true, "AccountUUID": true, "PlanMetadata": true, "PlanTier": true, "PlanRegistration": true,
 	"BedrockKey": true, "UpstreamPaused": true, "Put": true, "BindAccountUUID": true, "SetPlan": true,
-	"RejectUpstream": true, "SealNote": true, "OpenNote": true, "CanRefresh": true, "Refresh": true}
+	"RejectUpstream": true, "SealNote": true, "OpenNote": true, "CanRefresh": true, "Refresh": true,
+	"Peak": true, "MintRelayPass2": true}
+
+// panicError is a route that panicked: answered 500 internal with ref.
+type panicError struct{ ref string }
+
+func (e *panicError) Error() string { return credgate.InternalWord + " (ref " + e.ref + ")" }
+
+// panicked logs a route's panic and its stack under a new reference.
+func (s *Server) panicked(route string, p any) error {
+	ref := newRef()
+	s.cfg.Logf("credgate: ref=%s %s panicked: %v\n%s", ref, route, p, debug.Stack())
+	return &panicError{ref: ref}
+}
 
 // vaultOff is the VaultOff refusal.
 func vaultOff() error {
@@ -550,16 +572,14 @@ var (
 // Claims supplied here (the verified claims ARE that argument), every other
 // argument decoded in order.
 func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.Caller, key *corestore.CallerKey, cl credgate.Claims, args []json.RawMessage) (out []json.RawMessage, err error) {
-	if s.cfg.Vault == nil {
-		// the backstop of vaultRoutes: a method that reaches the nil vault
-		// further in (a lease inside LeaseForMachine, an identity inside a
-		// pick) is the same «off», never a dropped connection (④)
-		defer func() {
-			if p := recover(); p != nil {
-				out, err = nil, vaultOff()
-			}
-		}()
-	}
+	// a panic is a bug: logged with its stack under a reference, answered
+	// 500 internal (gw), never a dropped connection — and never read as
+	// «the vault is off»: vaultRoutes answers that before the call (⑤b)
+	defer func() {
+		if p := recover(); p != nil {
+			out, err = nil, s.panicked(rt.Name, p)
+		}
+	}()
 	if h, ok := s.special(rt.Name); ok {
 		return h(ctx, caller, key, cl, args)
 	}
@@ -638,6 +658,19 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		}
 		pc, tok, err := core.MintPass(cl, req, s.cfg.Now())
 		return encodeOut(err, pc, tok)
+	case "LiveEndpointPasses":
+		// the cutoff is the caller's «now» too (api/fleet_recycle.go asks
+		// (kept, now, now)): moved onto the core's clock by the same step as
+		// its now, so a pass the core issued since the caller's clock read is
+		// counted (⑤b); embedded is unchanged
+		var ep string
+		var cutoff, asked time.Time
+		if err := decodeArgs(args, &ep, &cutoff, &asked); err != nil {
+			return nil, err
+		}
+		now := s.cfg.Now()
+		n, err := core.LiveEndpointPasses(ep, cutoff.Add(now.Sub(asked)), now)
+		return encodeOut(err, n)
 	case "SignPass":
 		var pc credgate.PassClaims
 		if err := decodeArgs(args, &pc); err != nil {
@@ -770,6 +803,9 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		}
 		vals = append(vals, r.Interface())
 	}
+	if resultsWithErr[rt.Name] {
+		return encodeOutWithErr(err, vals...)
+	}
 	return encodeOut(err, vals...)
 }
 
@@ -821,11 +857,20 @@ func decodeArgs(args []json.RawMessage, vs ...any) error {
 	return nil
 }
 
-// encodeOut is a method's results. With an error the other results travel
-// too, as the in-process method returns them (④: Refresh hands back the
-// secret it was given) — a value that does not encode then is dropped, the
-// error stands.
+// encodeOut is a method's results — none with an error (⑤b): what a caller
+// reads beside a refusal is the refusal. Refresh alone hands its results back
+// with its error (encodeOutWithErr), as the in-process method returns them
+// (④: the secret it was given, which the vault stores again).
 func encodeOut(err error, vals ...any) ([]json.RawMessage, error) {
+	if err != nil {
+		return nil, err
+	}
+	return encodeOutWithErr(nil, vals...)
+}
+
+// encodeOutWithErr is the results with the error too — Refresh's only. A
+// value that does not encode is dropped, the error stands.
+func encodeOutWithErr(err error, vals ...any) ([]json.RawMessage, error) {
 	out := make([]json.RawMessage, 0, len(vals))
 	for _, v := range vals {
 		b, merr := json.Marshal(v)
@@ -839,6 +884,9 @@ func encodeOut(err error, vals ...any) ([]json.RawMessage, error) {
 	}
 	return out, err
 }
+
+// resultsWithErr are the methods whose results travel beside their error.
+var resultsWithErr = map[string]bool{"Refresh": true}
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -884,6 +932,13 @@ func (s *Server) proxy(h func(w http.ResponseWriter, r *http.Request, caller *co
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
+		defer func() {
+			if p := recover(); p != nil {
+				pe := s.panicked(rt.Name, p).(*panicError)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": Internal, "code": Internal,
+					"message": credgate.InternalWord, "ref": pe.ref})
+			}
+		}()
 		h(w, r, ck.caller)
 	})
 }
@@ -1032,6 +1087,10 @@ const (
 	bedrockCapDefault = 200.0
 )
 
+// FallbackNoPerson is the fallback's «no» for a person the hub never pushed
+// a document for (⑤b).
+const FallbackNoPerson = "person: no pushed document for this person"
+
 // fallbackCaller is the Bedrock fallback's terms for pc's person, all from
 // what the core holds: the switch, the cap and the profile pushed verbatim
 // (§8 #10), the trial mark from the person's pushed document, the budget the
@@ -1054,9 +1113,12 @@ func (s *Server) fallbackCaller(hub credgate.Hub, pc *credgate.PassClaims) (cr c
 	if err != nil {
 		return cr, "", err
 	}
-	if p != nil {
-		cr.Trial = p.Trial
+	if p == nil {
+		// no pushed document: the core cannot tell a trial from a member,
+		// and the fallback is the pool's money — refused (⑤b)
+		return cr, FallbackNoPerson, nil
 	}
+	cr.Trial = p.Trial
 	cr.Budget = s.failClosedBudget(hub, pc)
 	return cr, "", nil
 }

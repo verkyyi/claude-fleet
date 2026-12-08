@@ -217,7 +217,12 @@ func TestProxyKeyAndOnePass(t *testing.T) {
 	if r.srv.limits.Limited(credgate.Codex, "gh:2", bID.(string), r.clk.now()) {
 		t.Fatal("B's account was marked at its limit by A's pass")
 	}
-	// the Bedrock fallback: granted, and to A's session
+	// the Bedrock fallback: refused while the core has no document for A
+	// (⑤b), then granted, and to A's session
+	if st, fb := r.proxyPost(t, proxy, ProxyFallbackPath, map[string]any{"cred": passA, "provider": credgate.Claude, "model": "claude-opus-5-5"}, true); st != 200 || fb["ok"] != false || fb["reason"] != FallbackNoPerson {
+		t.Fatalf("fallback for a person with no pushed document: %d %v", st, fb)
+	}
+	push(t, rem, credgate.PolicyPersonNS+"gh:1", map[string]any{}, 1)
 	st, fb := r.proxyPost(t, proxy, ProxyFallbackPath, map[string]any{"cred": passA, "provider": credgate.Claude, "model": "claude-opus-5-5"}, true)
 	if st != 200 || fb["ok"] != true || fb["principal"] != "gh:1" || fb["worker_id"] != "f/a" || fb["access_key_id"] != "AKID" {
 		t.Fatalf("fallback with A's pass: %d %v", st, fb)

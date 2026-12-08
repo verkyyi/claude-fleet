@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -339,7 +340,10 @@ func TestDenyMatrix(t *testing.T) {
 	if err != nil || len(srcs) == 0 {
 		t.Fatal(srcs, err)
 	}
-	handles := 0
+	// ⑤b: any receiver's .Handle( / .HandleFunc( (a second mux, an alias of
+	// s.mux, the default mux), and exactly one mux in the package
+	handleRe := regexp.MustCompile(`\.Handle(Func)?\(`)
+	handles, muxes := 0, 0
 	for _, f := range srcs {
 		if strings.HasSuffix(f, "_test.go") {
 			continue
@@ -348,11 +352,11 @@ func TestDenyMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		handles += strings.Count(string(src), ".mux.Handle(") + strings.Count(string(src), ".mux.HandleFunc(") +
-			strings.Count(string(src), "http.Handle(") + strings.Count(string(src), "http.HandleFunc(")
+		handles += len(handleRe.FindAllIndex(src, -1))
+		muxes += strings.Count(string(src), "NewServeMux(")
 	}
-	if handles != 1 {
-		t.Fatalf("%d registrations; a route is registered past handle (Patterns would not see it)", handles)
+	if handles != 1 || muxes != 1 {
+		t.Fatalf("%d registrations, %d muxes; a route is registered past handle (Patterns would not see it)", handles, muxes)
 	}
 	sort.Strings(served)
 	var listed []string

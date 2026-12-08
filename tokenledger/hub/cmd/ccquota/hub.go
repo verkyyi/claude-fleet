@@ -1117,6 +1117,11 @@ func runHub(args []string) error {
 			if err != nil {
 				return err
 			}
+			if ok && hubseal.SameAs(hs, vault) {
+				// ⑤b: the hub's own key is not the vault's (asked only when
+				// this hub holds a vault key at all)
+				return fmt.Errorf("%s is the credential vault's key: give the hub a key of its own (openssl rand -base64 32)", hubseal.EnvKey)
+			}
 			if ok {
 				srv.HubSeal = hs
 				log.Printf("fleet: the hub seals its own data under %s", hubseal.EnvKey)
