@@ -24,6 +24,15 @@ One place for the questions the disk-space rails ask of a worktree:
                            Bounded by a time budget, one pass at a time
                            (a lock), one log line a worktree with what it freed.
 
+  stale_lock(wt, cwds)     a worktree lock whose owner is gone: `claude agent …
+                           (pid N …)` with N dead (or no longer a claude); a
+                           `T<n> …` note whose hub record is closed; git's own
+                           `added with --lock` (no owner named) once nothing runs
+                           inside and nothing was written for LOCK_IDLE. Any other
+                           reason is a person's and is never touched.
+  unlock_stale(mains, …)   `git worktree unlock` every stale lock of those repos
+                           (worktree-autoclean.sh, before its pass decides).
+
 REGEN_DIRS / REGEN_FILES are the regenerable build output: a worktree whose
 ignored files are all of it loses nothing a build or an install cannot make
 again. Anything else ignored — an .env, a session's .claude state, a log a
@@ -297,6 +306,108 @@ def strip(mains, idle=21600, budget=600, dry=False, log=print, now=None):
     return out
 
 
+import re as _re
+AGENT_LOCK = _re.compile(r"^claude agent \S+ \(pid (\d+)")
+TASK_LOCK = _re.compile(r"^(T[1-9][0-9]*)\b")
+
+
+def lock_reason(wt):
+    """The lock's reason text, None when the worktree is not locked."""
+    gd = (git(wt, "rev-parse", "--absolute-git-dir") or "").strip()
+    p = os.path.join(gd, "locked") if gd else ""
+    if not p or not os.path.lexists(p):
+        return None
+    try:
+        with open(p, errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True         # another login's process: alive, and not ours to judge
+    except OSError:
+        return True
+    try:
+        p = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    cmd = p.stdout.strip()
+    return not cmd or "claude" in cmd.lower()    # a recycled pid that is not a claude: the owner is gone
+
+
+def task_closed(task):
+    """0 closed · 1 open · 3 unknown — fleet_task_closed's contract (its seam too)."""
+    lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fleet-lib.sh")
+    try:
+        p = subprocess.run(["bash", "-c", '. "$1" >/dev/null 2>&1 && fleet_task_closed "$2" >/dev/null', "lock", lib, task],
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return 3
+    return p.returncode if p.returncode in (0, 1) else 3
+
+
+def lock_idle():
+    try:
+        return max(3600, int(os.environ.get("FLEET_WORKTREE_LOCK_IDLE", "") or 259200))
+    except ValueError:
+        return 259200
+
+
+def stale_lock(wt, cwds, now=None):
+    """(stale, why) of a locked worktree — see the module doc."""
+    import time
+    why = lock_reason(wt)
+    if why is None:
+        return False, "not-locked"
+    m = AGENT_LOCK.match(why)
+    if m:
+        pid = int(m.group(1))
+        return (False, "agent pid %d alive" % pid) if pid_alive(pid) else (True, "agent pid %d gone" % pid)
+    m = TASK_LOCK.match(why)
+    if m:
+        rc = task_closed(m.group(1))
+        return (True, "task %s closed" % m.group(1)) if rc == 0 else (False, "task %s %s" % (m.group(1), "open" if rc == 1 else "unknown"))
+    if why in ("", "added with --lock"):
+        if holder_inside(wt, cwds):
+            return False, "ownerless, in use"
+        age = (time.time() if now is None else now) - last_write(wt, [])
+        if age < lock_idle():
+            return False, "ownerless, written %dh ago" % (age // 3600)
+        return True, "ownerless, idle %dh, nothing inside" % (age // 3600)
+    return False, "a person's lock"
+
+
+def locked_worktrees(main):
+    out, wt = [], None
+    for line in (git(main, "worktree", "list", "--porcelain") or "").splitlines():
+        if line.startswith("worktree "):
+            wt = line[9:]
+        elif line.startswith("locked") and wt and os.path.isdir(wt):
+            out.append(wt)
+    return out
+
+
+def unlock_stale(mains, dry=False):
+    """[(wt, unlocked, why)] over every locked worktree of mains."""
+    cwds = cwd_scan()
+    out = []
+    for main in mains:
+        for wt in locked_worktrees(main):
+            stale, why = stale_lock(wt, cwds)
+            if stale and not dry:
+                if git(main, "worktree", "unlock", wt) is None:
+                    out.append((wt, False, why + " — unlock failed"))
+                    continue
+            out.append((wt, stale, why))
+    return out
+
+
 def _locked_run(lockpath, fn):
     import fcntl
     try:
@@ -308,6 +419,13 @@ def _locked_run(lockpath, fn):
         return 0
     return fn()
 
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "unlock-stale":
+    # fleet_worktree_space.py unlock-stale [--dry-run] <main>… — one line a locked worktree
+    _dry = "--dry-run" in sys.argv[2:]
+    for _wt, _done, _why in unlock_stale([m for m in sys.argv[2:] if m != "--dry-run" and os.path.isdir(m)], _dry):
+        print("%s %s (%s)" % ("UNLOCK" if _done and not _dry else "would-unlock" if _done else "LOCKED", _wt, _why))
+    sys.exit(0)
 
 if __name__ == "__main__":
     # fleet_worktree_space.py strip [--idle S] [--budget S] [--dry-run] [--lock F] <main>…

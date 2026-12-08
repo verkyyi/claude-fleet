@@ -1069,6 +1069,16 @@ drill_disk_tiers_too_late() {
   WHAT='低于 40G：闲置 worktree 的构建产物清掉（被链接的、有进程的、新写的、加锁的不动）；低于 25G：冷停放 worktree 最老的先交回；限频、有日志'
 }
 
+# worktree-lock-orphaned: 34 worktrees sat KEEP error:locked for good — locks of
+# long-dead agents (pid N), of finished tasks (T970 …), git's ownerless --lock.
+drill_worktree_lock_orphaned() {
+  CAP=30; local t0 out
+  t0=$(now)
+  out=$(bash "$BIN/worktree-stale-lock-selftest.sh" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  SECS=$(since "$t0")
+  WHAT='主人已不在的 worktree 锁（agent 进程死了、任务记录收口、无主且闲置）放开；活的 agent、开着的任务、有人在用的、人的锁不动'
+}
+
 # agent-file-broken (issue #3122, EPIC #3111 C11): a custom session is a standard
 # agent file (`--as <name>` → `claude --agent <name>`). One written badly (a
 # frontmatter that cannot be read) or not there would open a session that is not
