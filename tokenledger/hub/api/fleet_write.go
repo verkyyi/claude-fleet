@@ -1910,11 +1910,17 @@ func (s *Server) pickNodeAfter(p fleetPrincipal, repo, node, provider string, no
 		if full {
 			return pl, fault("AT_CAPACITY", msg)
 		}
+		if node == "auto" {
+			s.noEligibleAlert(repo, msg, now) // the operator hears it (T1692)
+		}
 		return pl, fault("NO_ELIGIBLE_NODE", msg)
 	}
 	c := pl.Candidates[best]
 	pl.Machine, pl.FleetID = c.Machine, c.FleetID
 	pl.Reason = placementReason(c, pl.Candidates)
+	if node == "auto" {
+		s.noEligibleClear(now)
+	}
 	return pl, nil
 }
 
