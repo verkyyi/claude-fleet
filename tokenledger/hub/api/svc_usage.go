@@ -419,22 +419,22 @@ func (s *Server) handleSvcUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	runs, err := s.Store.SvcRunsEnded(p.ID, tenant, since, until)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	metered, err := s.cred().SvcUsage(p.ID, tenant, since, until)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	window, err := s.svcUsageRows(p.ID, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	whole, per := svcBudgets(settings, p.ID)

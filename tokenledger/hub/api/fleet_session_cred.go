@@ -373,7 +373,7 @@ func (s *Server) issueSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 		return
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	// The machine and login are the node's, held to its enrollment
@@ -412,7 +412,7 @@ func (s *Server) issueSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 		return
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	claims, tok, err := s.cred().MintPass(credgate.Claims{Sub: principal, WorkerID: c.WorkerID, WorkerKey: c.label(),
@@ -514,7 +514,7 @@ func (s *Server) listSessionCreds(w http.ResponseWriter, r *http.Request) {
 		}
 		n, err := s.cred().PassesSignedBefore(t, time.Now())
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"signed_before": t.UTC(), "count": n})
@@ -523,7 +523,7 @@ func (s *Server) listSessionCreds(w http.ResponseWriter, r *http.Request) {
 	all := r.URL.Query().Get("all") == "1"
 	rows, err := s.cred().Passes(!all, time.Now(), 500)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"session_creds": rows})

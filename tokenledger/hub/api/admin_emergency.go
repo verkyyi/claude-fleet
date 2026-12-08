@@ -211,7 +211,7 @@ func (s *Server) handleAdminEmergency(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet, http.MethodHead:
 		v, err := s.emergencyState(time.Now())
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, v)
@@ -268,7 +268,7 @@ func (s *Server) adminEmergencyPost(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := s.emergencyState(time.Now())
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	v.Done = &run

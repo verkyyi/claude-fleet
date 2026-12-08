@@ -223,7 +223,7 @@ func (s *Server) handleNodeSvcRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if j.Ended != nil {
@@ -232,7 +232,7 @@ func (s *Server) handleNodeSvcRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.Store.SvcRun(id)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if run.State != store.SvcRunRunning || run.Attempt != j.Attempt {
@@ -269,7 +269,7 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 	}
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	deadline := now.Add(time.Duration(run.DeadlineS) * time.Second)
@@ -304,7 +304,7 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 		Svc: svcName(run.Principal), Tenant: run.Tenant, Run: run.Ref()}
 	ok, err := s.Store.FetchSvcRunJob(run.ID, j.Attempt, claims.ID, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if !ok {
@@ -314,7 +314,7 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 	if err := s.Store.AddSessionCred(store.SessionCred{ID: claims.ID, PrincipalID: run.Principal, WorkerID: worker,
 		WorkerKey: worker, Machine: "svc-run", Providers: claims.Providers, IssuedAt: iat,
 		ExpiresAt: time.Unix(claims.Exp, 0)}); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	inputs := json.RawMessage(run.InputsJSON)
@@ -356,7 +356,7 @@ func (s *Server) svcRunResult(w http.ResponseWriter, r *http.Request, run store.
 	now := time.Now()
 	ok, err := s.Store.EndSvcRunJob(run.ID, j.Attempt, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if !ok {
@@ -385,7 +385,7 @@ func (s *Server) svcRunResult(w http.ResponseWriter, r *http.Request, run store.
 	ended, err := s.SvcRunFinishDetail(run.ID, state, code, in.Detail, res, in.Usage)
 	s.svcEnvEnd(run.ID, j.Attempt, "run ended", now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"run_id": ended.Ref(), "state": ended.State, "error_code": ended.ErrorCode})

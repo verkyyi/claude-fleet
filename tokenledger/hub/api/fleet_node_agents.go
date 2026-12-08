@@ -59,12 +59,12 @@ func (s *Server) handleNodeAgents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	pol, err := s.credPolicyFor(ep.ID, principal)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if !pol.Restricted() {
@@ -76,7 +76,7 @@ func (s *Server) handleNodeAgents(w http.ResponseWriter, r *http.Request) {
 		for _, who := range []string{principal, store.PoolPrincipal} {
 			rows, err := s.Store.Credentials(who)
 			if err != nil {
-				httpError(w, http.StatusInternalServerError, err.Error())
+				credInternal(w, err)
 				return
 			}
 			for _, c := range rows {
@@ -90,7 +90,7 @@ func (s *Server) handleNodeAgents(w http.ResponseWriter, r *http.Request) {
 		}
 		left, err := s.sessionBindChoices(principal, ep.ID, a.Agent)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		if len(left) == 0 {

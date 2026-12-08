@@ -94,13 +94,13 @@ func (s *Server) handleNodeRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	now := time.Now()
 	res, err := s.Store.RetireEndpointAs(ep.ID, "operator", req.Reason, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	out := NodeRevokeResponse{EndpointID: ep.ID, Label: ep.Label, Already: !res.Retired, Passes: res.Passes + s.credRetired(ep.ID, "operator", req.Reason),

@@ -189,7 +189,7 @@ func (s *Server) handleMeSubs(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.mySubs(pid)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
@@ -310,7 +310,7 @@ func (s *Server) handleMeSubsLogin(w http.ResponseWriter, r *http.Request) {
 	_, err := s.cred().Source(pid, req.Provider, req.Account)
 	switch {
 	case err != nil && !errors.Is(err, store.ErrNoCredential):
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	case req.Again && err != nil:
 		httpError(w, http.StatusNotFound, "no such subscription of yours")
@@ -446,7 +446,7 @@ func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	cp, err := s.cred().Source(pid, note.Provider, note.Account)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	c := *cp
@@ -557,7 +557,7 @@ func (s *Server) meSubTarget(w http.ResponseWriter, r *http.Request, pid string,
 	c, err := s.cred().Source(pid, req.Provider, req.Account)
 	if err != nil || c == nil || c.PrincipalID != pid || c.Provider == credgate.GitHub {
 		if err != nil && !errors.Is(err, store.ErrNoCredential) {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 		} else {
 			httpError(w, http.StatusNotFound, "no such subscription of yours")
 		}
@@ -581,7 +581,7 @@ func (s *Server) handleMeSubsPause(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	key, now := ownPausedKey(pid, c.Provider, c.Account), time.Now()
@@ -591,7 +591,7 @@ func (s *Server) handleMeSubsPause(w http.ResponseWriter, r *http.Request) {
 	}
 	if settings[key] != stored {
 		if err := s.Store.SetFleetSetting(key, stored, now); err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		s.settingAudit(actorOf(r), key, settings[key], stored, now)

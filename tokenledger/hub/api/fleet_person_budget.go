@@ -516,7 +516,7 @@ func (s *Server) handleNodeUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		if err := s.recordUsage(principal, rep, now); err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		if _, err := s.Store.ClearFleetAlert(store.AlertPoolUsageUnowned, ep.ID+"/"+user, now); err != nil {
@@ -525,7 +525,7 @@ func (s *Server) handleNodeUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	st, err := s.personBudgetState(principal, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -591,13 +591,13 @@ func (s *Server) handleCredProxyUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	u.Tenant = s.svcPassTenant(c) // a service run's tenant (claude-fleet#4006)
 	if err := s.cred().RecordUsage(u); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	s.trialSpendWrote(c.Principal, now) // 超线提醒 (WACK C6)
 	st, err := s.personBudgetState(c.Principal, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -629,7 +629,7 @@ func (s *Server) handleFleetPersonUsage(w http.ResponseWriter, r *http.Request) 
 	}
 	st, err := s.personBudgetStates(who, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	for i := range st {
@@ -651,7 +651,7 @@ func (s *Server) handleFleetPersonUsage(w http.ResponseWriter, r *http.Request) 
 	if who != "" {
 		days, err := s.personUsageDays(who, now)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		out["days"] = days

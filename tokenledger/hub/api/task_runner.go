@@ -323,7 +323,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	owner := p.ID + "/" + req.Runner
@@ -348,7 +348,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn, Site: site, Agents: agents,
 			Engines: engines, MaxFull: req.MaxFull, PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) }}, now)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		if len(claimed) > 0 || hold == 0 {
@@ -385,7 +385,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		}
 		full, err := s.Store.RunnerTask(t.ID)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		_ = s.Store.FleetAudit(p.ID, "task.runner.claim", t.Ref(), "ok",
@@ -480,7 +480,7 @@ func (s *Server) taskRunnerEvents(w http.ResponseWriter, id int64, body []byte) 
 		evs = append(evs, store.RunnerEvent{TaskID: id, Turn: t.Turn, Role: role, Kind: e.Kind, Text: clipTurn(e.Text, 4000)})
 	}
 	if err := s.Store.AddRunnerEvents(evs, now); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if len(evs) > 0 {
@@ -498,7 +498,7 @@ func (s *Server) runnerOwned(w http.ResponseWriter, id int64, runner string, now
 		return t, false, err
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return t, false, err
 	}
 	owner := ""
@@ -511,7 +511,7 @@ func (s *Server) runnerOwned(w http.ResponseWriter, id int64, runner string, now
 	}
 	t, ok, err := s.Store.HeartbeatRunnerTask(id, t.LeaseOwner, now.Add(taskRunnerLease), now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return t, false, err
 	}
 	if !ok {
@@ -597,7 +597,7 @@ func (s *Server) taskRunnerResult(w http.ResponseWriter, id int64, body []byte) 
 	}
 	ended, changed, err := s.Store.FinishRunnerTurn(id, t.LeaseOwner, end, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if !changed {

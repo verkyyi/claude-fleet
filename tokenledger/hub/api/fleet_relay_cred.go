@@ -221,18 +221,18 @@ func (s *Server) handleNodeRelayCredential(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if rev, err := s.cred().Revoked(host, principal); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	} else if rev != nil {
 		refuse(http.StatusForbidden, LeaseRevoked, "credentials for "+machine+" were revoked at "+rev.RevokedAt.Format(time.RFC3339))
 		return
 	}
 	if why, err := s.machineDeniedFor(ep.ID, host, principal); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	} else if why != "" {
 		refuse(http.StatusForbidden, LeaseMachineOff, MachineDisabledWord+"："+why)
@@ -240,7 +240,7 @@ func (s *Server) handleNodeRelayCredential(w http.ResponseWriter, r *http.Reques
 	}
 	settings, err := s.trustSettings(now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if t, src := s.endpointTrust(ep.ID, host, settings); t != TrustTrusted {
@@ -259,13 +259,13 @@ func (s *Server) handleNodeRelayCredential(w http.ResponseWriter, r *http.Reques
 		// frl2 (claude-fleet#3561): signed, four hours, verified by the relay itself
 		tok, word, exp, err = s.mintRelayPass2(machine, osUser, principal, now)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 	} else {
 		var b [32]byte
 		if _, err := rand.Read(b[:]); err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		tok = relayTokenPrefix + base64.RawURLEncoding.EncodeToString(b[:])
@@ -275,7 +275,7 @@ func (s *Server) handleNodeRelayCredential(w http.ResponseWriter, r *http.Reques
 	entries := relayEntries(settings[key])
 	entries[osUser] = word
 	if err := s.Store.SetFleetSetting(key, relayValue(entries), now); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	s.relayCacheReset()

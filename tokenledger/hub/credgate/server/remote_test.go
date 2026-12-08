@@ -301,3 +301,81 @@ func TestRemoteSource(t *testing.T) {
 		t.Fatal("an embedded vault took a remote source")
 	}
 }
+
+// TestKeyRevoked (BREAK-IT credgate-key-revoked): the hub's caller key
+// revoked, or its caller disabled, while the hub runs: within CallerKeyTTL
+// the core refuses it, and the hub's client reads that as «the core cannot
+// be asked» — never «no credential», never «revoked»; a pass minted before
+// stays good once the hub has a key again; the key never reaches a log.
+func TestKeyRevoked(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
+	rem := r.remote(t, hub)
+	ctx := context.Background()
+	if err := rem.Put("pool", credgate.Codex, "acct1", credgate.Secret{RefreshToken: "rt-one", AccountID: "a1"}); err != nil {
+		t.Fatal(err)
+	}
+	cl := credgate.Claims{Sub: "gh:1", WorkerID: "fleet/w1", Machine: "m1", Endpoint: "ep1"}
+	_, tok, err := rem.MintPass(cl, credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, r.clk.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := rem.Locked()
+
+	refused := func(why string) {
+		t.Helper()
+		_, err := rem.Lease(ctx, "pool", credgate.Codex, "acct1")
+		if !errors.Is(err, credgate.ErrUnavailable) || !errors.Is(err, credgate.ErrRefreshUnavailable) || errors.Is(err, credgate.ErrNoCredential) {
+			t.Fatalf("%s: lease %v; want unavailable", why, err)
+		}
+		if v, _ := rem.VerifyPass(tok, "", credgate.Codex, true, r.clk.now()); v.Valid || v.Revoked || v.Reason != credgate.UnavailableReason {
+			t.Fatalf("%s: verify %+v; want unavailable, not revoked", why, v)
+		}
+		if rem.Locked() != locked {
+			t.Fatalf("%s: Locked changed", why)
+		}
+	}
+
+	// revoked: believed until CallerKeyTTL, refused after
+	if ok, err := r.st.RevokeCredgateCallerKey(hub.pfx, r.clk.now()); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	r.clk.add(credgate.CallerKeyTTL + time.Second)
+	refused("key revoked")
+	if !strings.Contains(r.log.String(), credgate.KeyRevoked) {
+		t.Fatal("the core's log does not say why")
+	}
+
+	// a new key: the same pass is good — nothing was revoked meanwhile
+	key2, _, err := credgate.MintCallerKey(r.st, "hub", nil, r.clk.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub2 := hub
+	hub2.key = key2
+	rem2 := r.remote(t, hub2)
+	if v, _ := rem2.VerifyPass(tok, "", credgate.Codex, true, r.clk.now()); !v.Valid {
+		t.Fatalf("the pass after the key came back: %+v", v)
+	}
+
+	// the caller disabled: the same, for every key it has
+	c, err := r.st.CredgateCaller("hub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Enabled = false
+	if err := r.st.PutCredgateCaller(*c, r.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	r.clk.add(credgate.CallerKeyTTL + time.Second)
+	rem = rem2
+	refused("caller disabled")
+	if !strings.Contains(r.log.String(), credgate.KeyDisabled) {
+		t.Fatal("the core's log does not say the caller is disabled")
+	}
+	for _, k := range []string{hub.key, key2, tok} {
+		if strings.Contains(r.log.String(), k) {
+			t.Fatal("a key or a pass reached the log")
+		}
+	}
+}

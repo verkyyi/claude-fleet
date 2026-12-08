@@ -289,7 +289,7 @@ func (s *Server) handleMachinePolicy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) machinePolicyGet(w http.ResponseWriter, r *http.Request) {
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	type entry struct {
@@ -399,12 +399,12 @@ func (s *Server) machinePolicyPut(w http.ResponseWriter, r *http.Request) {
 	key := machineAllowKey(req.Principal)
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	now := time.Now()
 	if err := s.Store.SetFleetSetting(key, value, now); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	s.settingAudit(actorOf(r), key, settings[key], value, now)

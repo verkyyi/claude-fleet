@@ -408,3 +408,55 @@ func TestDenyMatrix(t *testing.T) {
 		}
 	}
 }
+
+// TestClaimReplay (BREAK-IT credgate-claim-replay): one request lifted off the
+// wire — key, claims and body — and sent again is refused and done once; the
+// same claims on another route or over another body do not verify; no
+// refusal echoes the key or the claims.
+func TestClaimReplay(t *testing.T) {
+	r := newRig(t)
+	w := r.caller(t, "hub", credgate.AllScopes, []string{"*"}, nil)
+	path := "/v1/gw/usage/record"
+	body := []byte(`{"args":[{"principal":"gh:1","provider":"claude","in":10,"out":5,"requests":1,"at":"2026-12-01T00:00:00Z"}]}`)
+	tok := r.sign(w, req{path: path, body: body})
+	rows := func() int {
+		got, err := r.st.PoolUsageAfter(0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(got)
+	}
+	if code, out := r.do(t, w, req{path: path, body: body, token: tok}); code != http.StatusOK || out["error"] != nil {
+		t.Fatalf("first: %d %v", code, out)
+	}
+	if rows() != 1 {
+		t.Fatalf("first: %d rows", rows())
+	}
+	code, out := r.do(t, w, req{path: path, body: body, token: tok})
+	if code != http.StatusUnauthorized || out["code"] != credgate.ClaimsReplay {
+		t.Fatalf("replay: %d %v", code, out)
+	}
+	if rows() != 1 {
+		t.Fatalf("a replay was done: %d rows", rows())
+	}
+	// fresh claims for this body, carried to another route
+	tok2 := r.sign(w, req{path: path, body: body})
+	if code, out := r.do(t, w, req{path: "/v1/gw/ledger", body: body, token: tok2}); code != http.StatusUnauthorized {
+		t.Fatalf("another route: %d %v", code, out)
+	}
+	// fresh claims, another body
+	tok3 := r.sign(w, req{path: path, body: body})
+	other := []byte(`{"args":[{"principal":"gh:1","provider":"claude","in":99999,"out":5,"requests":1,"at":"2026-12-01T00:00:00Z"}]}`)
+	if code, out := r.do(t, w, req{path: path, body: other, token: tok3}); code != http.StatusUnauthorized || out["code"] != credgate.ClaimsBody {
+		t.Fatalf("another body: %d %v", code, out)
+	}
+	if rows() != 1 {
+		t.Fatalf("%d rows; want the one request", rows())
+	}
+	logs := r.log.String()
+	for _, secret := range []string{w.key, tok, tok2, tok3} {
+		if strings.Contains(logs, secret) {
+			t.Fatal("a refusal's log carries the key or the claims")
+		}
+	}
+}

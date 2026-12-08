@@ -150,7 +150,7 @@ func (s *Server) handleCredProxyFallback(w http.ResponseWriter, r *http.Request)
 	}
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	cr := s.bedrockCaller()
@@ -159,7 +159,7 @@ func (s *Server) handleCredProxyFallback(w http.ResponseWriter, r *http.Request)
 	cr.Budget = s.fallbackBudget(c, clock)
 	ans, err := s.cred().BedrockFallback(cr, c, req.Model, clock)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ans)

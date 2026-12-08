@@ -120,7 +120,7 @@ func (s *Server) adminByPerson(w http.ResponseWriter, r *http.Request, out *Admi
 		from = day
 	}
 	fail := func(err error) bool {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return false
 	}
 	usage, err := s.Store.EventUsageSince(nil, from)

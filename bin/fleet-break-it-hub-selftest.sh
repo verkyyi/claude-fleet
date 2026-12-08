@@ -247,6 +247,14 @@
 #                                                   internal token, the fleet-trial range); go test
 #   trial-code-burst                                tokenledger/hub/api wx_trial_scan.go (trialBurstCheck:
 #                                                   fleet.qr.burst pauses the code, trial_code_burst); go test
+#   credgate-down                                   tokenledger/hub/credgate remote.go (Unavailable), the hub's
+#                                                   cred_remote.go; a core process + a hub (api TestCredgateE2E)
+#   credgate-claim-replay                           tokenledger/hub/credgate/server server.go (gate: key → scope →
+#                                                   claims → replay), claims.go (Replay, RequestHash); go test
+#   credgate-key-revoked                            tokenledger/hub/credgate caller.go (KeyAuth, CallerKeyTTL),
+#                                                   remote.go (a refusal is Unavailable); go test
+#   credgate-refresh-via-node-remote                tokenledger/hub/cmd/ccquota credgate.go (credgateRefreshCheck,
+#                                                   in `credgate serve` and the hub's switch); go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3290,6 +3298,79 @@ drill_task_runner_light_escapes() {
   c11_go_tests task_runner_engine_test.go TestTaskRunnerEngineOffAddsNothing TestTaskRunnerEscalate TestTaskRunnerLightClaudeNeverOnACK TestTaskRunnerLightFallsBackToFull || return 1
   WHAT='轻引擎：Claude 只有 WebSearch/WebFetch + 我们的两件工具、Bash 等一律拒；web_fetch 拒内网 / 元数据 / 跳转到内网 / 解析换成内网；轻 Claude 不进 ack；升级一轮一次；开关关时什么都不变；没有轻执行器就跑 full（Go 测试按名核对在，Go 门跑它们）'
   [ "$GO_RAN" = 1 ] && WHAT='关着：未指名 agent 仍是 claude、全走 full；升级一次后再升级 escalate_refused；ack 轻执行器领不到轻 Claude（升级后也留 aws）；开关撤回 / 轻执行器失联 → 排队的轻任务改 full 并写事件；node 测试：私网、跳转、DNS 换绑、提示要 Bash 都拒（go test 四条 + node）'
+  SECS=$(since "$t0")
+}
+
+# ---- the credential gateway core as its own process (③c, docs/dev/CRED-GATEWAY.md).
+# All four are the hub's Go: without go the tests and the code anchors must exist
+# by name, the Go gate (tokenledger.yml) runs them.
+credgate_go() {   # <what with go> <go -run> <pkgs…>
+  local what=$1; shift
+  go_half "$@"; case $? in
+    0) WHAT=$what ;;
+    1) return 1 ;;
+    2) WHAT='Go 测试在这台没有模块缓存 / 工具链——Go 门（tokenledger.yml）跑它们；测试与代码锚点按名核对在' ;;
+    3) WHAT='没有 go：测试与代码锚点按名核对在，Go 门（tokenledger.yml）跑它们' ;;
+  esac
+}
+
+credgate_has() {   # <file under tokenledger/hub> <fixed text> <why>
+  grep -qF -- "$2" "$ROOT/tokenledger/hub/$1" 2>/dev/null || { WHY=$3; return 1; }
+}
+
+# ---- credgate-down: the core process stops. The hub's node lease answers 503
+# and takes nothing back, the central proxy rides on its cache, a pass is never
+# read as revoked, Locked keeps its last word; the core back, the same pass works.
+drill_credgate_down() {
+  CAP=180; local t0
+  t0=$(now)
+  credgate_has credgate/wire.go 'type Unavailable struct' "credgate.Remote has no Unavailable error" || return 1
+  credgate_has credgate/remote.go 'ErrRefreshUnavailable' "an unreachable core is not ErrRefreshUnavailable" || return 1
+  grep -q '^func TestCredgateE2E(' "$ROOT/tokenledger/hub/api/cred_e2e_test.go" 2>/dev/null \
+    || { WHY="no core-process e2e (api TestCredgateE2E)"; return 1; }
+  credgate_go '核心进程被杀：节点租约 503 且不收回、中心代理凭缓存继续、通行证不被当吊销；核心起回来同一张通行证照常（核心进程 + 入口，go test）' \
+    '^TestCredgateE2E$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-claim-replay: one request lifted off the wire and sent again,
+# onto another route, with another body: refused 401 every time, nothing done twice.
+drill_credgate_claim_replay() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/server.go 's.replay.Spend(' "the core's gate spends no jti" || return 1
+  credgate_has credgate/claims.go 'func RequestHash(' "claims are not bound to the request" || return 1
+  grep -q '^func TestClaimReplay(' "$ROOT/tokenledger/hub/credgate/server/server_test.go" 2>/dev/null \
+    || { WHY="no TestClaimReplay in the core's server tests"; return 1; }
+  credgate_go '同一请求原样重放 → 401 claims_replay、只执行一次；挪到别的路由 / 换请求体 → 401；拒绝里不回显密钥与声明（go test）' \
+    '^(TestClaimReplay|TestDenyMatrix)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-key-revoked: the hub's key revoked (or its caller disabled) while
+# the hub runs: the core refuses it within CallerKeyTTL; the hub reads the refusal
+# as «core unavailable» — 503, nothing withdrawn, nothing revoked.
+drill_credgate_key_revoked() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/caller.go 'CallerKeyTTL' "the core believes a key forever" || return 1
+  grep -q '^func TestKeyRevoked(' "$ROOT/tokenledger/hub/credgate/server/remote_test.go" 2>/dev/null \
+    || { WHY="no TestKeyRevoked in the core's remote tests"; return 1; }
+  credgate_go '吊销 / 停用后 ≤ CallerKeyTTL 内 401 key_revoked / caller_disabled；入口读成核心不可用（503、不收回、不吊销），Locked 不变（go test）' \
+    '^TestKeyRevoked$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-refresh-via-node-remote: REFRESH_VIA=node with a remote core —
+# the core has no node link to carry a refresh: both the hub's switch and the
+# core's serve refuse to start, naming why.
+drill_credgate_refresh_via_node_remote() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has cmd/ccquota/credgate.go 'credgateRefreshCheck("credgate serve")' "credgate serve does not check REFRESH_VIA" || return 1
+  credgate_has cmd/ccquota/credgate.go 'credgateRefreshCheck("CCQUOTA_FLEET_CREDGATE_URL")' "the hub's remote switch does not check REFRESH_VIA" && credgate_has cmd/ccquota/hub.go 'credgateRemote()' "the hub does not build its remote core through credgateRemote" || return 1
+  credgate_go 'REFRESH_VIA=node/relay + 远程核心：入口与 credgate serve 都拒绝启动并说明；direct / 不设照常（go test）' \
+    '^TestCredgateRefreshViaNodeRefused$' ./hub/cmd/ccquota || return 1
   SECS=$(since "$t0")
 }
 
