@@ -267,6 +267,8 @@
 #                                                   hub/store credgate_seen.go; go test
 #   credgate-error-text-wire                        tokenledger/hub/credgate wire.go (EncodeError),
 #                                                   credgate/server scrub.go, scrubstore_gen.go; go test
+#   credgate-usage-callback-abuse                   tokenledger/hub/credgate/server usage.go, server.go
+#                                                   (proxyUsage); go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3466,6 +3468,20 @@ drill_credgate_error_text_wire() {
   fi
   credgate_go '存储、上游令牌端点、KMS 各带记号失败：所有回答、hub 的日志、hub 读到的错误里都没有记号，只在核心自己的日志里、和回答带的 ref 对得上（go test）' \
     '^(TestErrorTextStaysOnCore|TestScrubbedStoreGenerated|TestLockedReasonNarrow|TestWireErrors)$' ./hub/credgate/server ./hub/credgate || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-usage-callback-abuse: the proxy's key and an old, revoked or
+# unrelated pass file usage onto a person's budget or the Bedrock cap.
+drill_credgate_usage_callback_abuse() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/usage.go 'const UsageGrace = 90 * time.Minute' "no bound on how long an expired pass files usage" || return 1
+  credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsageNotFallback' "source=bedrock is filed without the pass's fallback" || return 1
+  credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsageAccountNotBound' "a report may name any account" || return 1
+  credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsagePassRevoked' "a revoked pass files usage" || return 1
+  credgate_go '过期超过宽限 → 403 usage_pass_expired；撤销后 → 403 usage_pass_revoked；不是这张通行证绑过的账号 → 403 usage_account_not_bound；没走过回退的 source=bedrock → 403 usage_not_fallback；超上限 → 400 usage_out_of_range；都不入账（go test）' \
+    '^(TestUsageAccountBound|TestUsageOldPassFillsBudget|TestUsageBedrockWithoutFallback|TestUsageFieldCaps)$' ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
 

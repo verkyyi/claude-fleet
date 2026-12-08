@@ -925,6 +925,9 @@ func (s *Server) proxyResolve(w http.ResponseWriter, r *http.Request, _ *coresto
 		s.coreRefuse(w, err)
 		return
 	}
+	if out.Valid {
+		s.markResolved(req.Cred, out.Owner, out.Account)
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
@@ -943,6 +946,9 @@ func (s *Server) proxyRebind(w http.ResponseWriter, r *http.Request, _ *corestor
 	if err != nil {
 		s.coreRefuse(w, err)
 		return
+	}
+	if out.Valid {
+		s.markResolved(req.Cred, out.Owner, out.Account)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -1033,6 +1039,9 @@ func (s *Server) proxyFallback(w http.ResponseWriter, r *http.Request, _ *corest
 		s.internal(w, err)
 		return
 	}
+	if ans.OK {
+		s.markPass(c.ID, c.Exp, bedrockMark(ans.Account))
+	}
 	writeJSON(w, http.StatusOK, ans)
 }
 
@@ -1066,8 +1075,14 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 		return
 	}
 	for _, n := range []int64{rep.In, rep.CacheWrite, rep.CacheRead, rep.Out} {
-		if n < 0 || n > 1e10 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a token count is out of range"})
+		if n < 0 || n > UsageFieldMax {
+			refuseJSON(w, http.StatusBadRequest, UsageOutOfRange, "a token count is out of range")
+			return
+		}
+	}
+	for _, word := range []string{rep.Principal, rep.WorkerID, rep.Owner, rep.Account, rep.Model} {
+		if len(word) > UsageWordMax {
+			refuseJSON(w, http.StatusBadRequest, UsageOutOfRange, "a field of the report is too long")
 			return
 		}
 	}
@@ -1078,9 +1093,13 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 	core, hub := s.coreFor(nil)
 	now := s.cfg.Now()
 	v, c := core.VerifyPass(rep.Cred, "", rep.Provider, false, now)
+	expired := c != nil && v.Reason == "expired"
 	switch {
-	case c == nil || !(v.Valid || v.Revoked || v.Reason == "expired"):
+	case c == nil || !(v.Valid || v.Revoked || expired):
 		refuseJSON(w, http.StatusForbidden, "pool_usage_refused", "session pass refused: "+v.Reason)
+		return
+	case expired && now.After(time.Unix(c.Exp, 0).Add(UsageGrace)):
+		refuseJSON(w, http.StatusForbidden, UsagePassExpired, "the session pass expired longer ago than a request can run")
 		return
 	case rep.Principal != "" && rep.Principal != c.Principal:
 		refuseJSON(w, http.StatusForbidden, "pool_usage_refused", "the report names another principal than its pass")
@@ -1088,6 +1107,46 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 	case rep.WorkerID != "" && rep.WorkerID != c.WorkerID:
 		refuseJSON(w, http.StatusForbidden, "pool_usage_refused", "the report names another session than its pass")
 		return
+	}
+	revoked := v.Revoked
+	if !revoked {
+		var err error
+		if revoked, err = s.passRevoked(c.ID); err != nil {
+			s.internal(w, err)
+			return
+		}
+	}
+	if revoked {
+		refuseJSON(w, http.StatusForbidden, UsagePassRevoked, "the session pass was revoked")
+		return
+	}
+	if rep.Source == credgate.UsageSourceBedrock {
+		ok, err := s.cfg.Store.CredgateSeen(passNS(c.ID), bedrockMark(rep.Account), now)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		if !ok || rep.Owner != credgate.PoolPrincipal {
+			refuseJSON(w, http.StatusForbidden, UsageNotFallback, "this session pass was not granted the Bedrock fallback on that account")
+			return
+		}
+	} else {
+		owner := rep.Owner
+		if owner == "" {
+			owner = c.Principal
+		}
+		ok := false
+		if rep.Account != "" {
+			var err error
+			if ok, err = s.usageBound(c, rep.Provider, owner, rep.Account, now); err != nil {
+				s.internal(w, err)
+				return
+			}
+		}
+		if !ok {
+			refuseJSON(w, http.StatusForbidden, UsageAccountNotBound, "the report names an account this session pass was never bound to")
+			return
+		}
 	}
 	u := credgate.PoolUsage{Principal: c.Principal, WorkerID: c.WorkerID, Account: rep.Account, Provider: rep.Provider,
 		Model: rep.Model, In: rep.In, CacheWrite: rep.CacheWrite, CacheRead: rep.CacheRead, Out: rep.Out, Requests: 1, At: now,

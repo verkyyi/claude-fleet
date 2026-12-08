@@ -1,0 +1,112 @@
+package server
+
+import (
+	"errors"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+)
+
+// The usage callback's limits (CRED-GATEWAY.md §7 ⑤b 第 3 条): the proxy's
+// key and one pass file a report only for a request that pass could have
+// made.
+
+// UsageGrace is how long past its expiry a pass's report is still filed: the
+// longest one request can run before its report is sent. A request is
+// answered within the proxy's response-header wait (10 min); its stream then
+// runs as long as the model writes — 128k output tokens at a slow ~50
+// tokens/s is ~43 min; the proxy may have served it on a resolution kept
+// past its pass by its stale window (15 min); and the report itself has its
+// timeout and retries (a few minutes). 10 + 43 + 15 + ~5 ≈ 73 min, rounded
+// up: 90 minutes. A report after that is not a request still running.
+const UsageGrace = 90 * time.Minute
+
+// UsageFieldMax is the most one count of one report may say: twice the
+// largest context window (1M tokens) — one request cannot read, write or
+// cache more than that.
+const UsageFieldMax = 2_000_000
+
+// UsageWordMax bounds a report's words (owner, account, model, …).
+const UsageWordMax = 256
+
+// The usage callback's refusals.
+const (
+	UsagePassExpired     = "usage_pass_expired"      // 403: expired longer ago than UsageGrace
+	UsagePassRevoked     = "usage_pass_revoked"      // 403: the pass, or its person / machine, revoked
+	UsageAccountNotBound = "usage_account_not_bound" // 403: an account this pass's session never had
+	UsageNotFallback     = "usage_not_fallback"      // 403: source=bedrock, and this pass was never granted the fallback
+	UsageOutOfRange      = "usage_out_of_range"      // 400: a count or a word past its bound
+)
+
+// passNS is the namespace of a pass's marks in the core's credgate_seen
+// table: the accounts it was resolved to, the fallback it was granted.
+func passNS(id string) string { return "pass:" + id }
+
+func accountMark(owner, account string) string { return "acct\x00" + owner + "\x00" + account }
+
+func bedrockMark(account string) string { return "bedrock\x00" + account }
+
+// markPass records that the pass c (exp, unix) was handed key: kept until
+// the pass's report could still arrive. A mark that cannot be written is
+// logged — the answer already given stands; the usage report then needs the
+// session's current binding instead.
+func (s *Server) markPass(id string, exp int64, key string) {
+	if id == "" {
+		return
+	}
+	until := time.Unix(exp, 0).Add(UsageGrace)
+	if now := s.cfg.Now(); until.Before(now.Add(UsageGrace)) {
+		until = now.Add(UsageGrace)
+	}
+	if err := s.cfg.Store.MarkCredgateSeen(passNS(id), key, until); err != nil {
+		s.cfg.Logf("credgate: usage mark for pass %s not written: %v", id, err)
+	}
+}
+
+// markResolved marks the account a resolve / rebind answered for the pass.
+func (s *Server) markResolved(pass, owner, account string) {
+	if account == "" {
+		return
+	}
+	core, _ := s.coreFor(nil)
+	c, _ := core.ParsePass(pass, s.cfg.Now())
+	if c == nil {
+		return
+	}
+	s.markPass(c.ID, c.Exp, accountMark(owner, account))
+}
+
+// passRevoked is whether the pass id — or its person or machine — is revoked,
+// read from the core's own rows (an expired pass's VerifyPass stops at its
+// expiry and never reads them).
+func (s *Server) passRevoked(id string) (bool, error) {
+	row, err := s.deps.SessionCredByID(id)
+	if errors.Is(err, store.ErrNoSessionCred) {
+		return true, nil // no row: nothing a report can be filed on
+	}
+	if err != nil {
+		return false, err
+	}
+	if row.RevokedAt != nil {
+		return true, nil
+	}
+	rev, err := s.deps.RevokedFor(row.Machine, row.PrincipalID)
+	if err != nil {
+		return false, err
+	}
+	return rev != nil, nil
+}
+
+// usageBound is whether owner/account is one this pass's session was bound
+// or resolved to: the session's binding now, else a mark of this pass's.
+func (s *Server) usageBound(c *credgate.PassClaims, provider, owner, account string, now time.Time) (bool, error) {
+	b, err := s.deps.SessionBindFor(c.WorkerID, provider)
+	switch {
+	case err == nil && b.Owner == owner && b.Account == account:
+		return true, nil
+	case err != nil && !errors.Is(err, store.ErrNoSessionBind):
+		return false, err
+	}
+	return s.cfg.Store.CredgateSeen(passNS(c.ID), accountMark(owner, account), now)
+}

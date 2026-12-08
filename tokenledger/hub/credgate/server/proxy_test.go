@@ -150,7 +150,7 @@ func TestProxyCallbackGates(t *testing.T) {
 // is filed to A (naming B or B's session is refused); with no valid pass it
 // reaches nothing at all. The exceptions §5.4 says as they are: the fallback
 // hands out the pool's AWS key pair, rebind marks a named account at its
-// limit before it checks the binding, usage takes an expired pass (⑤b).
+// limit before it checks the binding.
 func TestProxyKeyAndOnePass(t *testing.T) {
 	r := newRig(t)
 	hub := r.caller(t, "hub", credgate.AllScopes, credgate.FullRangeSubjects, nil)
@@ -229,7 +229,7 @@ func TestProxyKeyAndOnePass(t *testing.T) {
 			t.Errorf("usage with A's pass %s: %d %v", name, st, m)
 		}
 	}
-	if st, m := r.proxyPost(t, proxy, ProxyUsagePath, map[string]any{"cred": passA, "provider": credgate.Codex, "in": 7, "out": 3}, true); st != 200 || m["principal"] != "gh:1" {
+	if st, m := r.proxyPost(t, proxy, ProxyUsagePath, map[string]any{"cred": passA, "provider": credgate.Codex, "owner": "gh:1", "account": aAcct, "in": 7, "out": 3}, true); st != 200 || m["principal"] != "gh:1" {
 		t.Fatalf("usage with A's pass: %d %v", st, m)
 	}
 	rows, err := rem.Ledger(ctx, 0, 100)
