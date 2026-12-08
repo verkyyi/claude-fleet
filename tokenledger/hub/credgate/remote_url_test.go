@@ -16,13 +16,13 @@ func TestRemoteURL(t *testing.T) {
 	_, priv, _ := ed25519.GenerateKey(nil)
 	for url, ok := range map[string]bool{
 		"https://core.example":     true,
-		"https://10.0.0.5:8790":    true,
+		"https://192.0.2.5:8790":   true,
 		"http://127.0.0.1:8790":    true,
 		"http://127.9.9.9:1":       true,
 		"http://[::1]:8790":        true,
 		"http://localhost:8790":    true,
 		"http://core.example:8790": false,
-		"http://10.0.0.5:8790":     false,
+		"http://192.0.2.5:8790":    false,
 		"http://0.0.0.0:8790":      false,
 		"http://localhost.evil:80": false,
 		"ftp://127.0.0.1/":         false,
