@@ -3445,15 +3445,16 @@ drill_credgate_narrow_reads_other() {
 drill_credgate_replay_restart() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has credgate/server/server.go 's.cfg.Store.SpendCredgateSeen(replayNS(cl.Iss), cl.JTI' "the replay cache is not the core's own table" || return 1
+  credgate_has credgate/server/server.go 's.cfg.Store.SpendCredgateSeen(ns, cl.JTI' "the replay cache is not the core's own table" || return 1
+  credgate_has credgate/server/server.go 'status, code := s.reserve(ns, max, now)' "a caller's share is counted by the table on every request" || return 1
   credgate_has store/credgate_seen.go 'CREATE TABLE IF NOT EXISTS credgate_seen' "no credgate_seen table" || return 1
   if grep -q 'type Replay struct' "$ROOT/tokenledger/hub/credgate/claims.go" 2>/dev/null; then
     WHY="an in-memory replay cache is back in credgate/claims.go"; return 1
   fi
   grep -q '^func TestReplayAcrossRestart(' "$ROOT/tokenledger/hub/credgate/server/replay_test.go" 2>/dev/null \
     || { WHY="no TestReplayAcrossRestart in the core's server tests"; return 1; }
-  credgate_go '重启后 / 另一个副本上重放 → 401 claims_replay、不再执行；一个调用方塞满自己的份额 → 429 claims_replay_full、别人照常；库读不了 → 503 replay_unavailable（go test）' \
-    '^(TestReplayAcrossRestart|TestReplayAcrossReplicas|TestReplayShareFull|TestReplayTableDown|TestCredgateSeenMigration|TestCredgateSeenSpend)$' ./hub/credgate/server ./hub/store || return 1
+  credgate_go '重启后 / 另一个副本上重放 → 401 claims_replay、不再执行；一个调用方塞满自己的份额 → 429 claims_replay_full、别人照常、库只数过一次；同一个 jti 同时花 16 次只成功一次；库读不了 → 503 replay_unavailable（go test）' \
+    '^(TestReplayAcrossRestart|TestReplayAcrossReplicas|TestReplayConcurrent|TestReplayShareFull|TestReplayShareRestart|TestReplayShareReplicaPrune|TestReplayTableDown|TestCredgateSeenMigration|TestCredgateSeenSpend|TestCredgateSeenConcurrentSpend)$' ./hub/credgate/server ./hub/store || return 1
   SECS=$(since "$t0")
 }
 
@@ -3483,8 +3484,9 @@ drill_credgate_usage_callback_abuse() {
   credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsageNotFallback' "source=bedrock is filed without the pass's fallback" || return 1
   credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsageAccountNotBound' "a report may name any account" || return 1
   credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsagePassRevoked' "a revoked pass files usage" || return 1
-  credgate_go '过期超过宽限 → 403 usage_pass_expired；撤销后 → 403 usage_pass_revoked；不是这张通行证绑过的账号 → 403 usage_account_not_bound；没走过回退的 source=bedrock → 403 usage_not_fallback；超上限 → 400 usage_out_of_range；都不入账（go test）' \
-    '^(TestUsageAccountBound|TestUsageOldPassFillsBudget|TestUsageBedrockWithoutFallback|TestUsageFieldCaps)$' ./hub/credgate/server || return 1
+  credgate_has credgate/server/server.go 'if revoked && now.After(revokedAt.Add(UsageGrace)) {' "a pass revoked mid-request has its usage dropped" || return 1
+  credgate_go '过期超过宽限 → 403 usage_pass_expired；撤销超过宽限 → 403 usage_pass_revoked，请求中途撤销的照收、照计预算；不是这张通行证在这个 provider 下绑过的账号 → 403 usage_account_not_bound；没走过回退的 source=bedrock → 403 usage_not_fallback；超上限 → 400 usage_out_of_range；拒的都不入账（go test）' \
+    '^(TestUsageAccountBound|TestUsageOldPassFillsBudget|TestUsageRevokedMidRequest|TestUsageBedrockWithoutFallback|TestUsageFieldCaps)$' ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
 
@@ -3495,9 +3497,10 @@ drill_credgate_unknown_key_flood() {
   CAP=120; local t0
   t0=$(now)
   credgate_has credgate/server/keylimit.go 'return nil, http.StatusTooManyRequests, KeyLimited' "made-up keys are not limited per address" || return 1
+  credgate_has credgate/server/keylimit.go 'loaded, known, realPrefix := s.keys.lookup(sha, pfx)' "a real key meets the unknown-key limiter" || return 1
   credgate_has credgate/server/server.go 'ck, ok := s.keyGate(w, r, rt)' "the body is read before the key on /v1/gw/" || return 1
-  credgate_go '没 key / 坏 key / 不认识的 key / 吊销的 key / 范围不对：一个字节的请求体都不读；同一地址不停换编造的 key → 429 key_rate_limited、不再查库；同一个编造的 key、同前缀的变体从内存答；别的地址、库里有的 key 照常；表有上限、会过期（go test）' \
-    '^(TestKeyBeforeBody|TestUnknownKeyFlood|TestKeyLimiterBounded)$' ./hub/credgate/server || return 1
+  credgate_go '没 key / 坏 key / 不认识的 key / 吊销的 key / 范围不对：一个字节的请求体都不读；同一地址不停换编造的 key → 429 key_rate_limited、不再查库；真前缀配编的密钥不查库、按前缀限；同一来源洪水中重启后的真 key、新签的 key 照过；来源表满了新来源照过（go test）' \
+    '^(TestKeyBeforeBody|TestUnknownKeyFlood|TestRealKeyThroughFlood|TestSourceTableFull|TestKeyLimiterBounded)$' ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
 
