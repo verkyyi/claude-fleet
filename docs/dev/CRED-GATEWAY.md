@@ -1304,19 +1304,23 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 1. **核心的机器和库**：一台只有核心跑的机器（或容器），一个新库（`CCQUOTA_CREDGATE_DB` 指向 SQLite 文件，或在核心自己的环境里设 `CCQUOTA_DB_URL` 用 Postgres）。不要和 hub 共用一个库。
 2. **核心的密钥**（读法和 hub 一样，只放在核心的环境里）：保险箱 key（`CCQUOTA_FLEET_CRED_KMS_KEY_ID`，或 `CCQUOTA_FLEET_CRED_KEY[_FILE]`）、通行证 key（`CCQUOTA_FLEET_SESSION_CRED_KEY`，轮换期加 `_PREV`）、转发签名 key（如果用 fcp-h2）。`CCQUOTA_FLEET_OAUTH_REFRESH_VIA` 只能是 `direct` 或不设（§5.6）。
 3. **核心的监听**：`CCQUOTA_CREDGATE_ID=<核心 id>`；`CCQUOTA_CREDGATE_LISTEN` 是本机地址或 `unix:/path`，或者是对外地址加 `--tls-cert/--tls-key`，或者 `CCQUOTA_CREDGATE_BEHIND_TLS=1` + `CCQUOTA_CREDGATE_TRUSTED_PROXIES=<代理的 CIDR>`（代理设的头默认 `X-Forwarded-Proto`）。用前置的 TLS 代理时，代理必须**覆盖**（不是透传、不是追加到客户端带来的那份后面）`X-Forwarded-Proto`（或 `CCQUOTA_CREDGATE_PROXY_HEADER` 指的头）和 `X-Forwarded-For`：核心只信它们的最后一跳，客户端自己写的那份会被当成 https / 当成来源地址。借别处的来源时，内网的出借方地址要列进 `CCQUOTA_CREDGATE_REMOTE_ALLOW`。
-4. **起核心**：`ccquota credgate serve`。日志里应有 `core <id> listening on …`，没有「多个全范围调用方」的 WARNING。
+4. **起核心**：`ccquota credgate serve`。日志里应有 `core <id> listening on …`，没有「多个全范围调用方」的 WARNING。库是 `serve` 第一次启动时建的：第 5 步的 `caller` / `key` 命令要在它之后跑（之前跑答「start `ccquota credgate serve` once」）。核心的启动日志里还有一行 hub 的旧话「nodes lease at /v1/node/credentials, audit at /credentials」——核心没有这两条路由，不用管。
 5. **调用方**（在核心机器上）：
-   - hub：`ccquota credgate keygen --out <文件>`；`caller add --id hub --full-range --scopes <全部> --public-key <公钥>`；`key mint --caller hub`（只显示一次）。
+   - hub：`ccquota credgate keygen --out <文件>`（标准输出最后一行是公钥）；`caller add --id hub --full-range --scopes pass:mint,lease,usage:write,proxy,relay,budget:read,budget:write,policy:write,ledger:read,sources:admin,events:read --public-key <公钥>`；`key mint --caller hub`（只显示一次）。`--scopes` 没有 `all` 的写法，要逐个列出。上面是除 `pass:self` 以外的 11 个：hub 用 `pass:mint` 签，用不到 `pass:self`；列了 `pass:self` 的调用方算「自己签自己的服务」，`caller add` 和 `key mint` 都要再加 `--no-budget`（或 `--budgets`），否则拒绝（P1 验收用的是全部 12 个加 `--no-budget`）。
    - 代理：同样 `keygen`；`caller add --id credproxy --scopes proxy --public-key <公钥>`；`key mint --caller credproxy`。
    - `caller list` 核对：全范围只有 hub 一个。
 6. **数据搬进核心**：hub 库里保险箱相关的行搬进核心的库（来源 `fleet_credentials` 及其 key 行 `fleet_cred_key`、通行证 `fleet_session_creds`、绑定 `fleet_session_binds`、吊销 `fleet_cred_revocations`、账本 `pool_usage`、审计 `fleet_cred_audit`、读数 `limit_snapshots` / `quota_snapshots` / `fleet_credential_quota`、`fleet_codex_affinity`、`subscription_capacity_head`）。搬运工具属于 P2；在那之前只用一套新开的内部环境，不搬生产的数据。
 7. **hub**：在 hub 的环境里设 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`（hub 的调用方 key）、`_CALLER=hub`、`_SIGN_KEY`（hub 的声明私钥）、`_ID=<核心 id>`，以及 hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`（新生成的 32 字节，不能是保险箱 key，也不能全零）。全零的 hub 会拒绝启动；和保险箱 key 一样的，只有 hub 自己也拿着保险箱 key 时才比得出来——按第 2 步保险箱 key 只在核心上，hub 比不出。所以起 hub 之前人工核对一次：在 hub 的机器上（hub 的环境）跑 `ccquota credgate seal-probe`，把打出来的一行（用 hub 的 key 封的一个固定的词，不含 key）拿到核心的机器上跑 `ccquota credgate seal-check --probe <那一行>`：答「不是保险箱的 key」（退出码 0）才往下走。退出码 1 有两种：说 hub 的 key 就是保险箱的（或旧 key）——换一把 hub 的 key；说「没比成」——保险箱在 `--wait`（默认 30 秒）内没解封，先查 KMS，再跑一次，不能当通过。**先起核心，再重启 hub**：hub 启动时就会推策略和预算。
 8. **代理**：`CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成代理的 key，`CCQUOTA_CREDPROXY_CLAIMS_KEY`、`_CALLER=credproxy`、`_CORE_ID=<核心 id>`。三个变量都不设就还是指向 hub、只带 bearer（逐字节和今天一样）。
+   - 远程接法下 hub 日志里的「credential vault off」「no CCQUOTA_FLEET_SESSION_CRED_KEY — session passes are off」是说 hub 自己不拿这两把 key，保险箱和通行证在核心上照常；前面那行「the credential gateway core runs on its own at …」才是这时的状态。
+   - 核心看到一台新机器、一条新的机器 / 个人名单，要等 hub 推过去：设置写入时同步推，新加入的机器靠 hub 每 30 秒一次的对账（`CredPushEvery`）。这之间 resolve 答「this machine's identity is unknown」，内嵌接法没有这段等待。
+   - 代理把 hub（核心）的每个回答缓存最多 30 秒（`--cache`），拒绝和「兜底关着」也一样：吊销一张通行证、改好名单、打开兜底，最多 30 秒后才在代理上生效（内嵌接法同一段代码，也一样）。核对时等够 30 秒再看。
 9. **核对**：
    - 核心的 `/healthz` 答 200；带 hub 的 key 读 `/version` 有 id，不带没有。
-   - 核心在前置 TLS 代理后面时：绕过代理直接用明文 HTTP 打核心（任何 `/v1/gw/` 路径）答 403 `tls_not_forwarded`；经代理、自己带一个 `X-Forwarded-Proto: https` 的请求也只看代理写的那一份。
+   - 核心在前置 TLS 代理后面时：绕过代理直接用明文 HTTP 打核心（任何 `/v1/gw/` 路径）答 403 `tls_not_forwarded`；经代理、自己带一个 `X-Forwarded-Proto: https` 的请求也只看代理写的那一份。`CCQUOTA_CREDGATE_TRUSTED_PROXIES` 只能是代理自己的地址：和调用方同一台机器、同一个网段时（比如都是 `127.0.0.1/32`），调用方自己写 `X-Forwarded-Proto: https` 绕过代理照样能进——这一条在一台机器上的验收环境里验不出，要在真的分开部署时再看一次。
    - 一个会话从头到尾：签通行证、resolve、换号（429）、兜底（如果开着）、报用量、超预算被拒、吊销后被拒。
-   - 核心日志里每个拒绝一行、带码；hub 和代理的日志里没有核心那边错误的原文，只有 ref。
+   - 核心日志里每个拒绝一行、带码；hub 和代理的日志里没有核心那边错误的原文，只有 ref。（hub 每 5 秒读一次事件和账本，核心日志里每次两行 200；数拒绝时滤掉 `/v1/gw/events`、`/v1/gw/ledger`。）
+   - 节点续期和核验自己会话的通行证（`/v1/fleet/session-cred/renew`、`/inspect`）答 200（P1 验收发现两条在远程接法下一直 403，BREAK-IT `credgate-remote-renew`）。
    - 用无效 key 连打几百次：先 401 再 429 `key_rate_limited`，hub 的请求不受影响；打的同时重启核心，hub 和代理的第一个请求照样过。
    - 重启核心后，重放一个刚用过的请求：401 `claims_replay`。
    - 一个会话的请求进行中吊销它的通行证：那次的用量照记（`pool_usage` 多一行，预算照计）。
