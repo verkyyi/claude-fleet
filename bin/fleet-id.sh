@@ -250,10 +250,15 @@ fi
 # reason it would refuse on stderr (rc 1) — the panel's 恢复 asks it first. The
 # road includes the spawner's own transcript lookup, under the session's agent
 # (not the fleet's FLEET_AGENT), which --exec then hands it as --agent.
-# --rebuild: a conversation that is whole but whose scratch worktree was reaped is
-# reopened in that worktree made again AT THE SAME PATH (so the agent finds its own
-# transcript), on a `restore-<ID>` branch off its old branch when origin still has
-# it, else off the repo's base — said on stderr; --check answers `ok rebuild <from>`.
+# --rebuild: a conversation that is whole but whose scratch / issue worktree was
+# reaped is reopened in that worktree made again AT THE SAME PATH (so the agent
+# finds its own transcript). On its OWN branch when that branch is still here —
+# the one a cold park's release recorded (fleet_park_cold.py released: branch +
+# head; a branch since deleted is made again at that head), else the one its
+# transcript last ran on — so nothing it committed is lost (a cold park's wake
+# passes --rebuild: the release's way back). Otherwise on a `restore-<ID>` branch
+# off its old branch when origin still has it, else off the repo's base — said on
+# stderr; --check answers `ok rebuild <from>` (`ok rebuild own <branch>`).
 if [ "$cmd" = continue ] || [ "$cmd" = reopen ]; then
   ex=0; rb=0; pargs=()
   for a in "$@"; do
@@ -305,9 +310,13 @@ print("refused\t-\t" + p.get("reason", "Native history is not verified; nothing 
   if [ "$pst" != resumable ]; then
     # --rebuild: the scratch worktree made again where it was (see above)
     o_br=${pst#gone$'\t'}; o_br=${o_br%%$'\t'*}
-    r_slug="scratch-${p_wt##*-scratch-}"
-    case "${r_slug#scratch-}" in ''|*[!0-9]*)
-      printf 'fleet-id: %s was not a scratch worktree — it cannot be made again\n' "$p_wt" >&2; exit 1 ;; esac
+    case "${p_wt##*/}" in
+      *-scratch-[0-9]*) r_slug="scratch-${p_wt##*-scratch-}" ;;
+      *-issue-[0-9]*)   r_slug="issue-${p_wt##*-issue-}" ;;
+      *) r_slug=- ;;
+    esac
+    case "${r_slug#*-}" in ''|*[!0-9]*)
+      printf 'fleet-id: %s was not a scratch or issue worktree — it cannot be made again\n' "$p_wt" >&2; exit 1 ;; esac
     r_sess=${FLEET_SESSION:-$(fleet_current_session 2>/dev/null)}
     r_repo=$(fleet_target_repo "$r_sess" "$p_repo" 2>/dev/null) && fleet_load_repo_conf "$r_sess" "$r_repo" 2>/dev/null \
       && [ -d "${FLEET_MAIN:-}/.git" ] \
@@ -315,15 +324,38 @@ print("refused\t-\t" + p.get("reason", "Native history is not verified; nothing 
     r_main=$FLEET_MAIN; r_from=${FLEET_BASE_BRANCH:-master}
     [ "$(fleet_worktree_dir "$r_main" "$r_slug")" = "$p_wt" ] \
       || { printf 'fleet-id: %s is no longer where %s keeps its worktrees — it cannot be made again\n' "$p_wt" "$p_repo" >&2; exit 1; }
-    if [ -n "$o_br" ] && git -C "$r_main" ls-remote --exit-code --heads origin "$o_br" >/dev/null 2>&1; then r_from=$o_br; fi
-    reopen_transcript_ok
-    [ "$ex" = 2 ] && { printf 'ok rebuild %s\n' "$r_from"; exit 0; }
-    r_br="restore-${p_id%%-*}"
-    FLEET_FETCH_BLOCKING=1 fleet_fetch_bounded "$r_main" "$r_from"   # a rebuild wants the branch as pushed
-    fleet_worktree_create "$r_main" "$r_slug" "$r_from" --branch "$r_br" --reuse \
-      || { printf 'fleet-id: could not make %s again off origin/%s\n' "$p_wt" "$r_from" >&2; exit 1; }
-    printf 'fleet-id: %s made again off origin/%s on branch %s — the conversation is whole; what was not pushed from it before is not\n' \
-      "$p_wt" "$r_from" "$r_br" >&2
+    # its own branch: the release's record first, else the transcript's
+    own_br='' own_head=''
+    rel=$(python3 "$BIN/fleet_park_cold.py" released --fid "$p_id" 2>/dev/null) \
+      && { own_br=${rel%%$'\t'*}; own_head=${rel#*$'\t'}; [ "$own_br" = - ] && own_br=''; }
+    [ -n "$own_br" ] || [ -n "$own_head" ] || { [ -n "$o_br" ] && [ "$o_br" != HEAD ] && own_br=$o_br; }
+    own=''
+    if [ -n "$own_br" ] && git -C "$r_main" show-ref --verify --quiet "refs/heads/$own_br"; then own=branch
+    elif [ -n "$own_head" ] && git -C "$r_main" cat-file -e "$own_head^{commit}" 2>/dev/null; then own=head
+    fi
+    if [ -n "$own" ]; then
+      reopen_transcript_ok
+      [ "$ex" = 2 ] && { printf 'ok rebuild own %s\n' "${own_br:-$own_head}"; exit 0; }
+      git -C "$r_main" worktree prune >/dev/null 2>&1
+      mkdir -p "$(dirname "$p_wt")" 2>/dev/null
+      if [ "$own" = branch ]; then git -C "$r_main" worktree add "$p_wt" "$own_br" >/dev/null 2>&1
+      elif [ -n "$own_br" ]; then git -C "$r_main" worktree add -b "$own_br" "$p_wt" "$own_head" >/dev/null 2>&1
+      else git -C "$r_main" worktree add --detach "$p_wt" "$own_head" >/dev/null 2>&1
+      fi || { printf 'fleet-id: could not make %s again on %s\n' "$p_wt" "${own_br:-$own_head}" >&2; exit 1; }
+      fleet_worktree_setup "$r_main" "$p_wt"
+      printf 'fleet-id: %s made again on its own %s %s\n' "$p_wt" \
+        "$([ -n "$own_br" ] && echo branch || echo commit)" "${own_br:-$own_head}" >&2
+    else
+      if [ -n "$o_br" ] && git -C "$r_main" ls-remote --exit-code --heads origin "$o_br" >/dev/null 2>&1; then r_from=$o_br; fi
+      reopen_transcript_ok
+      [ "$ex" = 2 ] && { printf 'ok rebuild %s\n' "$r_from"; exit 0; }
+      r_br="restore-${p_id%%-*}"
+      FLEET_FETCH_BLOCKING=1 fleet_fetch_bounded "$r_main" "$r_from"   # a rebuild wants the branch as pushed
+      fleet_worktree_create "$r_main" "$r_slug" "$r_from" --branch "$r_br" --reuse \
+        || { printf 'fleet-id: could not make %s again off origin/%s\n' "$p_wt" "$r_from" >&2; exit 1; }
+      printf 'fleet-id: %s made again off origin/%s on branch %s — the conversation is whole; what was not pushed from it before is not\n' \
+        "$p_wt" "$r_from" "$r_br" >&2
+    fi
   fi
   [ "$pst" != resumable ] || reopen_transcript_ok
   rargs=(--resume "$p_native" --strict-resume)

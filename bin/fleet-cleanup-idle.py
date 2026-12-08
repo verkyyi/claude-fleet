@@ -2498,7 +2498,32 @@ class Cleaner:
             self.why_later("full", "-")
         if not self.args.only:
             self.cold_expire()
+            self.cold_release()
         return 0
+
+    def cold_release(self):
+        """A cold park parked past FLEET_PARK_COLD_RELEASE_AFTER (3 days) gives its
+        worktree back when nothing in it can be lost — clean, build output only,
+        every commit on a remote ref, nothing running inside (fleet_park_cold.release);
+        its branch stays and a wake makes the worktree again. At most
+        FLEET_PARK_COLD_RELEASE_MAX (3) a pass, oldest first."""
+        import fleet_park_cold
+        try:
+            limit = max(0, int(os.environ.get("FLEET_PARK_COLD_RELEASE_MAX", "") or 3))
+        except ValueError:
+            limit = 3
+        if not limit:
+            return
+        try:
+            rows = fleet_park_cold.release_due(self.args.session, limit=limit, dry=self.args.dry_run)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print("cold release deferred: %s" % exc, file=__import__("sys").stderr)
+            return
+        for fid, ok, why in rows:
+            if ok:
+                print("released-cold:%s %s" % (fid, why))
+            elif why == "would-release":
+                print("would-release-cold:" + fid)
 
     def cold_expire(self):
         """A cold park past its retention (cold.json's `due`, the warm park's own

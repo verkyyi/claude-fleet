@@ -366,6 +366,15 @@ FLEET_PROTECTED_RE="^(master|main|develop|test)$"
 #FLEET_PARK_COLD_AFTER=1800
 # @label=Newest parked sessions kept warm @group=janitor @tier=advanced @scope=fleet @edit=int
 #FLEET_PARK_WARM=10
+# A cold park parked longer than this gives its worktree back when nothing in it
+# can be lost — clean, ignored files only build output, every commit on a remote
+# ref (merged or pushed), nothing running inside, not locked; its branch stays and
+# a wake makes the worktree again at the same path. 0 = a cold park keeps its
+# worktree for as long as it lasts. Dirty or unpushed work is never released.
+# @label=Release a cold park's worktree after @group=janitor @tier=advanced @scope=fleet @edit=int @unit=seconds
+#FLEET_PARK_COLD_RELEASE_AFTER=259200
+# @label=Cold-park worktrees released per cleanup pass @group=janitor @tier=advanced @scope=fleet @edit=int
+#FLEET_PARK_COLD_RELEASE_MAX=3
 # @label=Park early under memory pressure below @group=janitor @tier=advanced @scope=fleet @edit=int @unit=percent
 #FLEET_PARK_MEM_PCT=15
 # A parked window shows its saved screen as it stood; the 看台's top line says

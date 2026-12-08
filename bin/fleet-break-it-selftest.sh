@@ -8101,6 +8101,17 @@ drill_park_cold_wake() {
   WHAT='冷停放：窗口和进程收掉、ID 不结束；唤醒先重开到存好的屏幕，再接回同一个对话；开关关着什么都不写'
 }
 
+# park-cold-pins-worktree: a cold park never expired and a wake needed its worktree
+# at the recorded path, so 65 cold parks pinned 30.8 GB on one machine (2026-12-07),
+# 53 of them clean with nothing unmerged.
+drill_park_cold_pins_worktree() {
+  CAP=60; local t0 out
+  t0=$(now)
+  out=$(bash "$BIN/park-cold-release-selftest.sh" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  SECS=$(since "$t0")
+  WHAT='冷停放 3 天、干净、提交都在远端：worktree 交回、分支留下；唤醒在原路径按原分支重建；脏的、没推的、有人在里面的不动'
+}
+
 # A cold park forgotten by everything that used to read windows: the hub closed
 # its ID as gone, the history wrote it closed-unlanded, the list dropped its row,
 # and its retention never ran — so it could never wake, or never end.
