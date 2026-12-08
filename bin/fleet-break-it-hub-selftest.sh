@@ -271,6 +271,8 @@
 #                                                   (proxyUsage); go test
 #   credgate-unknown-key-flood                      tokenledger/hub/credgate/server keylimit.go, server.go
 #                                                   (key → body → claims); go test
+#   credgate-remote-renew                           tokenledger/hub/api fleet_session_cred.go (nodePassClaims:
+#                                                   renew / inspect carry Sub); credgate pushed.go; go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3501,6 +3503,20 @@ drill_credgate_unknown_key_flood() {
   credgate_has credgate/server/server.go 'ck, ok := s.keyGate(w, r, rt)' "the body is read before the key on /v1/gw/" || return 1
   credgate_go '没 key / 坏 key / 不认识的 key / 吊销的 key / 范围不对：一个字节的请求体都不读；同一地址不停换编造的 key → 429 key_rate_limited、不再查库；真前缀配编的密钥不查库、按前缀限；同一来源洪水中重启后的真 key、新签的 key 照过；来源表满了新来源照过（go test）' \
     '^(TestKeyBeforeBody|TestUnknownKeyFlood|TestRealKeyThroughFlood|TestSourceTableFull|TestKeyLimiterBounded|TestMadeUpKeyNotKnown|TestKeyLimiterIPv6AndGlobal|TestKeyLimitBeforeLoad)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-remote-renew: with the core on its own, the issuing node renews
+# and inspects its session's pass — the hub names the person it judged the
+# login to be (the claims' Sub); a login that is nobody now, another node: refused.
+drill_credgate_remote_renew() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/fleet_session_cred.go 'rn, err := s.cred().RenewPass(s.nodePassClaims(ep, host, user, now), req.Cred, now)' "renew sends the core no person (Sub)" || return 1
+  credgate_has api/fleet_session_cred.go 's.CredRemote.Call(r.Context(), "InspectPass", &cl,' "inspect sends the core no claims" || return 1
+  credgate_has credgate/pushed.go 'h.claims == nil || h.claims.Sub == "" || h.claims.Endpoint != endpointID' "the core reads the login's person from somewhere other than the claims" || return 1
+  credgate_go '远程接法：签发它的节点续期 200、核验 200（hub 把它判定的这个登录的人放进声明的 Sub）；别的节点、已不是这个人的登录照样拒（go test）' \
+    '^TestRemoteRenewInspect$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
