@@ -22,6 +22,8 @@ var narrowAllowed = []string{
 	"/v1/gw/leases/account", "/v1/gw/leases/identified", "/v1/gw/leases/probe",
 	"/v1/gw/passes", "/v1/gw/passes/on", "/v1/gw/passes/parse", "/v1/gw/passes/pub",
 	"/v1/gw/passes/pub-prev", "/v1/gw/passes/verify", "/v1/gw/state/locked",
+	// ⑤a: a service's own budget standing (ownBudgetDocs — TestNarrowEvalBudgets)
+	"/v1/gw/budgets/state",
 	// ⑤a: the central proxy's four callbacks (scope proxy, signed; what the
 	// pass in the body names — TestProxyKeyAndOnePass)
 	"/v1/fleet/credproxy/fallback", "/v1/fleet/credproxy/rebind",

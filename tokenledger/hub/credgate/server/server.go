@@ -453,6 +453,23 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 	}
 	core, hub := s.coreFor(&cl)
 	switch rt.Name {
+	case "EvalBudgets":
+		if fullRange(caller) {
+			break // the hub: its documents name anyone (decided, §5.8)
+		}
+		// a narrow caller reads its own standing only (⑤a): every document
+		// about svc:<its id> or a tenant on its record, every rule counting
+		// that service's own ledger — on the core's clock
+		var docs []credgate.BudgetDoc
+		var asked time.Time
+		if err := decodeArgs(args, &docs, &asked); err != nil {
+			return nil, err
+		}
+		if why := ownBudgetDocs(caller, docs); why != "" {
+			return nil, &credgate.Refusal{Status: http.StatusForbidden, Code: NotOwn, Message: why}
+		}
+		evs, err := core.EvalBudgets(docs, s.cfg.Now())
+		return encodeOut(err, evs)
 	case "Locked":
 		ls := core.Locked()
 		if ls != nil && narrow {

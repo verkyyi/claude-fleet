@@ -2,6 +2,7 @@ package server
 
 import (
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -59,6 +60,53 @@ var narrowRoutes = map[string]bool{
 	"MintPass": true,
 	// a borrowing core (§6.1): only what its record lends
 	"Lease": true, "LeaseProbe": true, "LeaseIdentified": true,
+	// a service's own budget standing (⑤a): ownBudgetDocs
+	"EvalBudgets": true,
+}
+
+// NotOwn refuses a narrow caller's request about something not its own.
+const NotOwn = "not_own"
+
+// Bounds of a narrow caller's EvalBudgets: documents, rules each.
+const (
+	maxOwnBudgetDocs  = 64
+	maxOwnBudgetRules = 16
+)
+
+// ownBudgetDocs says why docs are not all the narrow caller c's own ("" =
+// they are): each document's subject is svc:<c.ID> or svc:<c.ID>/<tenant>
+// with the tenant on c's record — never empty, never c:<id>, never another
+// service or a person — and each rule counts the service ledger of exactly
+// svc:<c.ID> (a tenant, if named, on c's record). One document that is not
+// its own refuses the whole call: nothing is answered of a mixed read.
+func ownBudgetDocs(c *corestore.Caller, docs []credgate.BudgetDoc) string {
+	self := credgate.SelfPassPrincipal(*c)
+	tenants := map[string]bool{}
+	for _, t := range c.Tenants {
+		if t = strings.TrimSpace(t); t != "" && t != "*" {
+			tenants[t] = true
+		}
+	}
+	if len(docs) > maxOwnBudgetDocs {
+		return "too many documents"
+	}
+	for _, d := range docs {
+		switch {
+		case d.Subject == self:
+		case strings.HasPrefix(d.Subject, self+"/") && tenants[strings.TrimPrefix(d.Subject, self+"/")]:
+		default:
+			return "a document about a subject that is not this caller's own service or one of its tenants"
+		}
+		if len(d.Rules) > maxOwnBudgetRules {
+			return "too many rules in a document"
+		}
+		for _, r := range d.Rules {
+			if r.Meter.Ledger != credgate.LedgerSvc || r.Meter.ID != self || (r.Meter.Tenant != "" && !tenants[r.Meter.Tenant]) {
+				return "a rule that counts a ledger other than this caller's own service's"
+			}
+		}
+	}
+	return ""
 }
 
 // ProxyCallbacks are the central proxy's four callbacks: a narrow caller's
