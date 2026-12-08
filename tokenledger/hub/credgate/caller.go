@@ -128,6 +128,12 @@ func MintCallerKey(st corestore.CallerStore, callerID string, expires *time.Time
 // CallerSelf is the subject every caller may sign for: itself.
 func CallerSelf(id string) string { return "c:" + id }
 
+// FullRangeSubjects is the subject range that covers everyone: a caller
+// holding all four may sign for any person, service, machine and
+// organisation — the hub. A core answers most routes only to such a caller
+// (credgate/server's narrowRoutes is the rest).
+var FullRangeSubjects = []string{"p:*", "svc:*", "m:*", "org:*"}
+
 // SubjectOf is the subject a principal is judged as (§0 «主体»): a service is
 // already svc:<name>; a person is p:<principal>; "" is no subject.
 func SubjectOf(principal string) string {

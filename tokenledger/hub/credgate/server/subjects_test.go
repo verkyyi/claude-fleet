@@ -2,192 +2,177 @@ package server
 
 import (
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"net/http"
 	"reflect"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 )
 
-// TestArgSubjectsCoverRoutes: every route says what its arguments name — a
-// route added to the wire table and not here is refused (args_subject) and
-// reds here first.
-func TestArgSubjectsCoverRoutes(t *testing.T) {
-	names := map[string]bool{}
-	for _, rt := range credgate.Routes() {
-		names[rt.Name] = true
-		if _, ok := routeSubjects[rt.Name]; !ok {
-			t.Errorf("route %s (%s): its arguments are not read for subjects (routeSubjects)", rt.Path, rt.Name)
-		}
-	}
-	for n := range routeSubjects {
-		if !names[n] {
-			t.Errorf("routeSubjects names %s, which no route carries", n)
-		}
-	}
+// narrowAllowed is the routes a caller short of the full range may call,
+// written out HERE and not read from the server: a route added to the
+// server's list without this test changing reds below.
+var narrowAllowed = []string{
+	"/v1/gw/leases/account", "/v1/gw/leases/identified", "/v1/gw/leases/probe",
+	"/v1/gw/passes", "/v1/gw/passes/on", "/v1/gw/passes/parse", "/v1/gw/passes/pub",
+	"/v1/gw/passes/pub-prev", "/v1/gw/passes/verify", "/v1/gw/state/locked",
 }
 
-// fillArg is a value of t whose every string is s: the person, the owner,
-// the machine — whatever the argument names, it names s.
-func fillArg(t reflect.Type, s string, depth int) reflect.Value {
-	v := reflect.New(t).Elem()
-	if depth > 4 {
-		return v
-	}
-	switch t.Kind() {
-	case reflect.String:
-		v.SetString(s)
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		v.SetInt(1)
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		v.SetUint(1)
-	case reflect.Float32, reflect.Float64:
-		v.SetFloat(1)
-	case reflect.Pointer:
-		v.Set(reflect.New(t.Elem()))
-		v.Elem().Set(fillArg(t.Elem(), s, depth+1))
-	case reflect.Slice:
-		if t.Elem().Kind() == reflect.Uint8 {
-			v.SetBytes([]byte(s))
-			break
-		}
-		v.Set(reflect.MakeSlice(t, 1, 1))
-		v.Index(0).Set(fillArg(t.Elem(), s, depth+1))
-	case reflect.Struct:
-		if t == reflect.TypeOf(time.Time{}) {
-			v.Set(reflect.ValueOf(time.Unix(1_800_000_000, 0).UTC()))
-			break
-		}
-		for i := 0; i < t.NumField(); i++ {
-			if f := t.Field(i); f.IsExported() && f.Type.Kind() != reflect.Func && f.Type.Kind() != reflect.Chan {
-				v.Field(i).Set(fillArg(f.Type, s, depth+1))
-			}
-		}
-	}
-	return v
-}
-
-// routeArgsNaming is a route's arguments, each naming s: a Core method's by
-// its signature (the context and the claims are not arguments), a server
-// route's by hand.
-func routeArgsNaming(t *testing.T, rt credgate.Route, s string) []byte {
-	t.Helper()
-	var args []any
-	switch rt.Name {
-	case credgate.GWPutPolicy, credgate.GWPutBudget:
-		args = []any{PushDoc{Key: "p:" + s, Body: "{}", Version: 1}}
-	case credgate.GWDeletePolicy, credgate.GWDeleteBudget:
-		args = []any{"p:" + s, int64(1)}
-	case credgate.GWRekey:
-		args = []any{s, s}
-	case credgate.GWPolicyKeys, credgate.GWBudgetKeys:
-	case credgate.GWEvents, credgate.GWLedger:
-		args = []any{int64(0), 10}
-	case credgate.GWRevokeEndpoint:
-		args = []any{s, "t", "t"}
-	default:
-		m, ok := reflect.TypeOf((*credgate.Core)(nil)).Elem().MethodByName(rt.Name)
-		if !ok {
-			t.Fatalf("route %s: no Core method", rt.Name)
-		}
-		for i := 0; i < m.Type.NumIn(); i++ {
-			pt := m.Type.In(i)
-			if pt == ctxType || pt == claimsType {
-				continue
-			}
-			if m.Type.IsVariadic() && i == m.Type.NumIn()-1 {
-				continue
-			}
-			if pt.Kind() == reflect.Interface || pt.Kind() == reflect.Func {
-				args = append(args, nil)
-				continue
-			}
-			args = append(args, fillArg(pt, s, 0).Interface())
-		}
-	}
-	raw := make([]json.RawMessage, 0, len(args))
-	for _, a := range args {
-		b, err := json.Marshal(a)
-		if err != nil {
-			t.Fatalf("route %s: %v", rt.Name, err)
-		}
-		raw = append(raw, b)
-	}
-	b, _ := json.Marshal(credgate.WireRequest{Args: raw})
-	return b
-}
-
-// TestDenyArgSubject (③c security review, item 1): a caller allowed every
-// scope but only the subject gh:1 sends claims for gh:1 and arguments naming
-// gh:2 — every route that takes a subject in its arguments refuses it
-// (args_subject); a route over everything refuses it whatever it names. The
-// same arguments naming gh:1 pass the subject gate.
-func TestDenyArgSubject(t *testing.T) {
+// TestNarrowCallerRefused (③c security review, round 2): every path the
+// server registers — every /v1/gw/ route and the proxy's callbacks — refuses a
+// key that holds every scope but not the full range, unless the path is on
+// narrowAllowed; the full range passes the same gate.
+func TestNarrowCallerRefused(t *testing.T) {
 	r := newRig(t)
-	narrow := r.caller(t, "narrow", credgate.AllScopes,
-		[]string{"p:gh:1", "p:gh:1/*", "m:gh:1", "org:gh:1", "svc:gh:1"}, nil)
-	full := r.caller(t, "full", credgate.AllScopes, fullRangeSubjects, nil)
-	checked := 0
-	for _, rt := range credgate.Routes() {
-		ra := routeSubjects[rt.Name]
-		probe := &argScope{args: nil}
-		if raw := routeArgsNaming(t, rt, "gh:1"); true {
-			var w credgate.WireRequest
-			_ = json.Unmarshal(raw, &w)
-			probe.args = w.Args
+	narrow := r.caller(t, "narrow", credgate.AllScopes, []string{"p:gh:1", "m:gh:1", "org:gh:1", "svc:narrow"}, nil)
+	full := r.caller(t, "full", credgate.AllScopes, credgate.FullRangeSubjects, nil)
+	allowed := map[string]bool{}
+	for _, p := range narrowAllowed {
+		allowed[p] = true
+	}
+	var listed []string
+	for name := range narrowRoutes {
+		rt, ok := credgate.RouteOf(name)
+		if !ok {
+			t.Fatalf("narrowRoutes names %s, which no route carries", name)
 		}
-		ra.read(probe)
-		if probe.err != nil {
-			t.Fatalf("%s: the filled arguments do not read: %v", rt.Name, probe.err)
-		}
-		if !probe.global && len(probe.subs) == 0 {
-			continue // its arguments name nobody (a token, nothing at all)
-		}
-		checked++
-		cl := credgate.Claims{Sub: "gh:1"}
-		st, m := r.do(t, narrow, req{path: rt.Path, body: routeArgsNaming(t, rt, "gh:2"), cl: cl})
-		if st != 403 || m["code"] != ArgsSubject {
-			t.Errorf("%s: arguments naming gh:2 from a caller for gh:1: %d %v; want 403 %s", rt.Path, st, m, ArgsSubject)
-		}
-		st, m = r.do(t, narrow, req{path: rt.Path, body: routeArgsNaming(t, rt, "gh:1"), cl: cl})
+		listed = append(listed, rt.Path)
+	}
+	sort.Strings(listed)
+	if want := append([]string(nil), narrowAllowed...); strings.Join(listed, " ") != strings.Join(sortStrings(want), " ") {
+		t.Fatalf("the server lets a narrow caller onto %v; this test allows %v", listed, want)
+	}
+	cl := credgate.Claims{Sub: "gh:1"}
+	seen := 0
+	for _, p := range r.srv.Patterns() {
 		switch {
-		case probe.global && (st != 403 || m["code"] != ArgsSubject):
-			t.Errorf("%s: a route over everything from a caller for gh:1: %d %v; want 403 %s", rt.Path, st, m, ArgsSubject)
-		case !probe.global && (st == 401 || st == 403):
-			t.Errorf("%s: arguments naming the caller's own subject were refused: %d %v", rt.Path, st, m)
-		}
-		if st, m := r.do(t, full, req{path: rt.Path, body: routeArgsNaming(t, rt, "gh:2"), cl: cl}); st == 401 || st == 403 {
-			t.Errorf("%s: the full range was refused: %d %v", rt.Path, st, m)
+		case p == "/healthz" || p == "/version":
+			continue
+		case strings.HasPrefix(p, "/v1/gw/"):
+			seen++
+			st, m := r.do(t, narrow, req{path: p, cl: cl})
+			if allowed[p] {
+				if m["code"] == FullRangeOnly {
+					t.Errorf("%s is on the narrow list and was refused as full-range only", p)
+				}
+				continue
+			}
+			if st != http.StatusForbidden || m["code"] != FullRangeOnly {
+				t.Errorf("%s from a narrow key: %d %v; want 403 %s", p, st, m, FullRangeOnly)
+			}
+			if st, m := r.do(t, full, req{path: p, cl: cl}); st == http.StatusForbidden && m["code"] == FullRangeOnly {
+				t.Errorf("%s refused the full range", p)
+			}
+		default:
+			// a proxy callback: the proxy's key of the full range, nothing narrower
+			for name, w := range map[string]who{"narrow": narrow, "full": full} {
+				hr, _ := http.NewRequest(http.MethodPost, r.ts.URL+p, strings.NewReader(`{}`))
+				hr.Header.Set("Authorization", "Bearer "+w.key)
+				resp, err := http.DefaultClient.Do(hr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp.Body.Close()
+				if (resp.StatusCode == http.StatusUnauthorized) != (name == "narrow") {
+					t.Errorf("%s from the %s key: %d", p, name, resp.StatusCode)
+				}
+			}
 		}
 	}
-	if checked < 50 {
-		t.Fatalf("only %d routes take a subject in their arguments; the filler lost some", checked)
-	}
-	// a route whose subject is the claims alone needs claims that name one
-	for _, name := range []string{"MintPass", "Preflight", "LeaseForMachine"} {
-		rt, _ := credgate.RouteOf(name)
-		if st, m := r.do(t, full, req{path: rt.Path, body: routeArgsNaming(t, rt, "gh:1")}); st != 403 || m["code"] != credgate.ClaimsSubject {
-			t.Errorf("%s with empty claims: %d %v; want 403 %s", rt.Path, st, m, credgate.ClaimsSubject)
-		}
-	}
-	// the review's case: pass:mint + lease, subject gh:1, empty claims, gh:2's account
-	rt, _ := credgate.RouteOf("Lease")
-	if st, m := r.do(t, narrow, req{path: rt.Path, body: []byte(`{"args":["gh:2","claude","acct"]}`)}); st != 403 || m["code"] != ArgsSubject {
-		t.Fatalf("gh:2's lease from a caller for gh:1: %d %v", st, m)
+	if seen != len(credgate.Routes()) {
+		t.Fatalf("saw %d gw paths, the wire table has %d", seen, len(credgate.Routes()))
 	}
 }
 
-// TestPushScope (③c security review, item 2): a pushed document is held to its
-// pusher's subjects — a setting, the mode or a template only from the full
-// range, another person's document never, a caller's own allowance or budget
-// never (it would lift its own limits); a version past the core's clock by more
-// than MaxVersionAhead is refused, so no push can lock a key for good.
+func sortStrings(s []string) []string { sort.Strings(s); return s }
+
+// TestEmptySubjectClaims (round 2, item A): claims that name no person — even
+// with policies:["c:<caller>"], which every caller may sign — are refused on
+// the routes whose subject is the claims, by the full range too: an empty Sub
+// on LeaseForMachine read every row.
+func TestEmptySubjectClaims(t *testing.T) {
+	r := newRig(t)
+	full := r.caller(t, "hub", credgate.AllScopes, credgate.FullRangeSubjects, nil)
+	for _, name := range []string{"LeaseForMachine", "MintPass", "Preflight"} {
+		rt, _ := credgate.RouteOf(name)
+		for _, cl := range []credgate.Claims{
+			{},
+			{Policies: []string{credgate.CallerSelf("hub")}, Trust: credgate.Trusted, Separated: true, Machine: "m1"},
+		} {
+			if st, m := r.do(t, full, req{path: rt.Path, cl: cl}); st != http.StatusForbidden || m["code"] != credgate.ClaimsSubject {
+				t.Errorf("%s with claims %+v: %d %v; want 403 %s", name, cl, st, m, credgate.ClaimsSubject)
+			}
+		}
+	}
+}
+
+// TestNowArguments (round 2, item C): the core answers every route on its
+// own clock — the argument it replaces is exactly the parameter credgate.go
+// names "now", on every Core method, and none on a method without one.
+func TestNowArguments(t *testing.T) {
+	f, err := parser.ParseFile(token.NewFileSet(), "../credgate.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := reflect.TypeOf((*credgate.Core)(nil)).Elem()
+	checked := 0
+	ast.Inspect(f, func(n ast.Node) bool {
+		ts, ok := n.(*ast.TypeSpec)
+		if !ok || ts.Name.Name != "Core" {
+			return true
+		}
+		for _, m := range ts.Type.(*ast.InterfaceType).Methods.List {
+			ft, ok := m.Type.(*ast.FuncType)
+			if !ok || len(m.Names) == 0 {
+				continue
+			}
+			name := m.Names[0].Name
+			want, i := -1, 0
+			for _, field := range ft.Params.List {
+				names := field.Names
+				if len(names) == 0 {
+					i++
+					continue
+				}
+				for _, id := range names {
+					if id.Name == "now" {
+						want = i
+					}
+					i++
+				}
+			}
+			mm, ok := core.MethodByName(name)
+			if !ok {
+				t.Fatalf("Core.%s not found", name)
+			}
+			if got := nowIndex(name, mm.Type); got != want {
+				t.Errorf("Core.%s: the core replaces argument %d with its clock; credgate.go's now is %d", name, got, want)
+			}
+			checked++
+		}
+		return false
+	})
+	if checked < 80 {
+		t.Fatalf("only %d Core methods read", checked)
+	}
+}
+
+// TestPushScope (③c security review, item 2, round 2): a pushed document is
+// the full range's — a narrower caller, a service included, is refused before
+// the key is read; a version past the core's clock by more than
+// MaxVersionAhead is refused, so no push can lock a key for good.
 func TestPushScope(t *testing.T) {
 	r := newRig(t)
 	writes := []string{credgate.ScopePolicyWrite, credgate.ScopeBudgetWrite}
 	narrow := r.caller(t, "narrow", writes, []string{"p:gh:1"}, nil)
 	space := r.caller(t, "space", append(writes, credgate.ScopePassSelf), []string{"svc:space", "svc:space/*"}, nil)
-	full := r.caller(t, "full", writes, fullRangeSubjects, nil)
+	full := r.caller(t, "full", writes, credgate.FullRangeSubjects, nil)
 	put := func(w who, path, key string, version int64) (int, map[string]any) {
 		b, _ := json.Marshal(credgate.WireRequest{Args: []json.RawMessage{mustJSON(t, PushDoc{Key: key, Body: "{}", Version: version})}})
 		var cl credgate.Claims
@@ -207,16 +192,11 @@ func TestPushScope(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"the mode from a narrow pusher", narrow, pol.Path, "mode", 403, ArgsSubject},
-		{"a setting from a narrow pusher", narrow, pol.Path, "fleet.fallback.bedrock", 403, ArgsSubject},
-		{"the template from a narrow pusher", narrow, pol.Path, "p:*", 403, ArgsSubject},
-		{"another person's policy", narrow, pol.Path, "p:gh:2", 403, ArgsSubject},
-		{"another machine's policy", narrow, pol.Path, "m:mac-b", 403, ArgsSubject},
-		{"another person's budget", narrow, bud.Path, "p:gh:2", 403, ArgsSubject},
-		{"its own allowance", space, pol.Path, "p:svc:space", 403, SelfDocument},
-		{"its own budget", space, bud.Path, "svc:space", 403, SelfDocument},
-		{"its own tenant's budget", space, bud.Path, "svc:space/t1", 403, SelfDocument},
-		{"its own person's policy", narrow, pol.Path, "p:gh:1", 200, ""},
+		{"its own person's policy from a narrow pusher", narrow, pol.Path, "p:gh:1", 403, FullRangeOnly},
+		{"the mode from a narrow pusher", narrow, pol.Path, "mode", 403, FullRangeOnly},
+		{"another person's budget", narrow, bud.Path, "p:gh:2", 403, FullRangeOnly},
+		{"its own allowance", space, pol.Path, "p:svc:space", 403, FullRangeOnly},
+		{"its own budget", space, bud.Path, "svc:space", 403, FullRangeOnly},
 		{"the mode from the full range", full, pol.Path, "mode", 200, ""},
 		{"a service's allowance from the full range", full, pol.Path, "p:svc:space", 200, ""},
 	} {

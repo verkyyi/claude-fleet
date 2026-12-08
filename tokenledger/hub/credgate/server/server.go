@@ -310,11 +310,7 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 				return
 			}
 		}
-		if code, err := scopeArgs(rt, caller, cl, req.Args); err != nil {
-			s.cfg.Logf("credgate: %s %s 400 caller=%q args: %v", r.Method, r.URL.Path, caller.ID, err)
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_argument", "code": "args"})
-			return
-		} else if code != "" {
+		if code := refusalBefore(rt, caller, cl); code != "" {
 			s.refusal(w, r, caller.ID, http.StatusForbidden, code)
 			return
 		}
@@ -341,14 +337,6 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 type badArgs struct{ why string }
 
 func (e *badArgs) Error() string { return "bad arguments: " + e.why }
-
-// ownClock is the routes whose «now» is the core's own (③c security review,
-// item 3): a pass or a relay pass signed, renewed or judged on the caller's
-// clock would live as long as the caller says.
-var ownClock = map[string]bool{
-	"RenewPass": true, "ParsePass": true, "VerifyPass": true,
-	"MintRelayPass2": true, "VerifyRelayPass2": true,
-}
 
 // PassUnsignable refuses a SignPass whose claims are not the pass on record.
 const PassUnsignable = "pass_unsignable"
@@ -382,7 +370,6 @@ func (s *Server) signable(pc credgate.PassClaims) string {
 }
 
 var (
-	timeType   = reflect.TypeOf(time.Time{})
 	ctxType    = reflect.TypeOf((*context.Context)(nil)).Elem()
 	errType    = reflect.TypeOf((*error)(nil)).Elem()
 	claimsType = reflect.TypeOf(credgate.Claims{})
@@ -397,9 +384,11 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 	if h, ok := s.special(rt.Name); ok {
 		return h(ctx, caller, key, cl, args)
 	}
-	if !credgate.HasScope(caller, credgate.ScopePassMint) {
-		// a caller that does not sign for people (a borrowing core, a
-		// service): only its own sources, never a machine's lease
+	// a caller that does not sign for people — short of the full range, or
+	// without pass:mint (a borrowing core, a service): only its own sources,
+	// its own pass, never a machine's lease
+	narrow := !fullRange(caller) || !credgate.HasScope(caller, credgate.ScopePassMint)
+	if narrow {
 		switch rt.Name {
 		case "Lease", "LeaseProbe", "LeaseIdentified":
 			var owner, provider, account string
@@ -418,7 +407,11 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 	core, hub := s.coreFor(&cl)
 	switch rt.Name {
 	case "MintPass":
-		if !credgate.HasScope(caller, credgate.ScopePassMint) {
+		if narrow {
+			if !credgate.HasScope(caller, credgate.ScopePassSelf) {
+				return nil, &credgate.Refusal{Status: http.StatusForbidden, Code: FullRangeOnly,
+					Message: "only a pass:self caller mints a pass short of the full range: its own"}
+			}
 			var req credgate.MintRequest
 			var asked time.Time // the caller's clock: the core mints on its own
 			if err := decodeArgs(args, &req, &asked); err != nil {
@@ -503,6 +496,7 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		return nil, &badArgs{"no such method"}
 	}
 	mt := m.Type()
+	ni := nowIndex(rt.Name, mt)
 	in := make([]reflect.Value, 0, mt.NumIn())
 	ai := 0
 	for i := 0; i < mt.NumIn(); i++ {
@@ -523,8 +517,8 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 			return nil, &badArgs{fmt.Sprintf("argument %d", ai)}
 		}
 		ai++
-		if pt == timeType && ownClock[rt.Name] {
-			v.Elem().Set(reflect.ValueOf(s.cfg.Now())) // the core's clock, not the caller's
+		if i == ni {
+			v.Elem().Set(reflect.ValueOf(s.cfg.Now())) // the core's clock, never the caller's
 		}
 		s.rehydrate(v.Elem())
 		in = append(in, v.Elem())
@@ -632,7 +626,9 @@ func (s *Server) proxy(h func(w http.ResponseWriter, r *http.Request, caller *co
 			return
 		}
 		caller, _, err := s.auth.Authenticate(bearer(r), s.cfg.Now())
-		if err != nil || !credgate.HasScope(caller, credgate.ScopeProxy) {
+		// the central proxy answers for everyone: a proxy-scope key of the
+		// full range, like every route not on narrowRoutes (round 2)
+		if err != nil || !credgate.HasScope(caller, credgate.ScopeProxy) || !fullRange(caller) {
 			code := "scope"
 			if err != nil {
 				code = credgate.KeyCode(err)
