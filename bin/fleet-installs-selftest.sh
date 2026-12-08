@@ -13,6 +13,8 @@
 #   D. a home nobody here can read is `unreadable`, never "no install";
 #   E. `fleet-doctor.sh --installs` is the same table and exit code;
 #   F. no runtime → "none (not a managed machine)".
+#   O. a hub whose stable_problem says it cannot take the upstream's stable: a WARN
+#      line, the verdict warns, rc 1, the JSON hub row carries it
 #   G. 来源 (issue #2776): the runtime is hub; a versions-link install with no
 #      GitHub remote hub, one whose origin is GitHub github, FLEET_DIST_SOURCE=github
 #      in its fleet.conf github, one whose files link into the runtime runtime, a
@@ -291,6 +293,18 @@ FLEET_INSTALLS_LOGIN=alice FLEET_INSTALLS_SUMMARY_CMD="cat $WORK/summary.json" X
 J=$(printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["hub"], d["machines"])' 2>&1)
 eq "N: one login: no hub row, no machines" "None []" "$J"
 kill "$VPID" 2>/dev/null; wait "$VPID" 2>/dev/null; rm -rf "$H/alice/.config/claude-fleet/remote-views"
+
+# --- O. a hub that cannot take the upstream's stable says so -------------------------
+# (one machine: its hub's disk was full, it kept handing out the old stable, and
+# every row read «= stable» while the release never arrived)
+printf '{"stable":"%s","commit":"3333333","stable_source":"upstream","stable_problem":"cannot take stable from the upstream hub: no space left on device"}' "$S2" > "$WORK/hubd/version"
+FLEET_INSTALLS_STABLE=$S2 FLEET_INSTALLS_NOW=$((T0 + 900)) run
+has "O: the stuck stable is said" "$OUT" "WARN: the hub's stable is stuck — cannot take stable from the upstream hub: no space left on device"
+has "O: the verdict warns" "$OUT" "WARN: the hub cannot take a newer stable"
+[ "$RC" = 1 ] && st_count || bad "O: rc $RC with a stuck hub stable (want 1)"
+FLEET_INSTALLS_STABLE=$S2 FLEET_INSTALLS_NOW=$((T0 + 900)) run --json
+J=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print("no space" in json.load(sys.stdin)["hub"]["problem"])' 2>&1)
+eq "O: json carries it" "True" "$J"
 kill "$HPID" 2>/dev/null; XHUB=''; rm -f "$WORK/root/current"
 
 st_done
