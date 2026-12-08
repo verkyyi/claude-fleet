@@ -408,6 +408,9 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 // runnerPass mints the model pass of one claimed turn: the task's OWN person,
 // exactly its agent, good until its deadline (and a little after).
 func (s *Server) runnerPass(t store.RunnerTask, now time.Time) (string, string, error) {
+	if s.CredRemote != nil {
+		return "", "", ErrRemoteHubPass
+	}
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return "", "", err

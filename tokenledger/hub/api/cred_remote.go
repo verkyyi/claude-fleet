@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -30,6 +31,13 @@ func (s *Server) passesOn() bool {
 
 // CredgateRemoteOff is the refusal of a route a remote core replaces.
 const CredgateRemoteOff = "credgate_remote"
+
+// ErrRemoteHubPass: with a remote core, the hub does not mint a pass whose row
+// it writes in its own database (the task runner's turn pass, a service run's
+// pass) — the core signs only a pass it holds the row of, and an unsigned pass
+// must never go out as an empty token. Moving these mints to the core is on
+// CRED-GATEWAY.md §5.8.
+var ErrRemoteHubPass = errors.New("credgate_remote: with a remote credential gateway core the hub does not sign task-runner or service-run passes yet (CRED-GATEWAY.md §5.8)")
 
 // credRemoteGate answers the service door's standing pass and borrowed
 // leases 503 when the core is remote: those rows live in the core now, and

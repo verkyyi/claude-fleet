@@ -267,6 +267,12 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 		sessionCredRefuse(w, http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
 		return
 	}
+	if s.CredRemote != nil {
+		// a remote core signs only a pass it holds the row of; this one's row
+		// is the hub's — said, before the job is spent (CRED-GATEWAY.md §5.8)
+		sessionCredRefuse(w, http.StatusServiceUnavailable, CredgateRemoteOff, ErrRemoteHubPass.Error())
+		return
+	}
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		credInternal(w, err)
