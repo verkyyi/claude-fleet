@@ -13,6 +13,7 @@ import (
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store/storetest"
 )
 
@@ -306,6 +307,26 @@ func TestCredgateStoreInterface(t *testing.T) {
 			}
 			if all, _ := s.CredgateCallers(); len(all) != 1 {
 				t.Fatalf("callers %v", all)
+			}
+			// the fallback column stays (no migration) and is deliberately
+			// dead (⑤a: Caller.Fallback is gone): a write puts "", an older
+			// row's value is read past and the next write clears it
+			db := s.(*store.Store).DB()
+			var fb string
+			if err := db.QueryRow(`SELECT fallback FROM credgate_callers WHERE id = ?`, "hub").Scan(&fb); err != nil || fb != "" {
+				t.Fatalf("the fallback column after a write: %q %v", fb, err)
+			}
+			if _, err := db.Exec(`UPDATE credgate_callers SET fallback = ? WHERE id = ?`, `{"on":true}`, "hub"); err != nil {
+				t.Fatal(err)
+			}
+			if old, err := s.CredgateCaller("hub"); err != nil || !reflect.DeepEqual(*old, *got) {
+				t.Fatalf("an older row's fallback was read: %+v %v", old, err)
+			}
+			if err := s.PutCredgateCaller(*got, t0.Add(time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow(`SELECT fallback FROM credgate_callers WHERE id = ?`, "hub").Scan(&fb); err != nil || fb != "" {
+				t.Fatalf("the fallback column after a rewrite: %q %v", fb, err)
 			}
 			exp := t0.Add(time.Minute)
 			for i, k := range []corestore.CallerKey{
