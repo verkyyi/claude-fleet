@@ -49,7 +49,7 @@ func (s *Server) keep(err error) string {
 // opaque is err with its own text kept here: a fixed sentinel as it is,
 // anything else a credgate.Opaque under word (errors.Is / As still reach it).
 func (s *Server) opaque(word, what string, err error) error {
-	if err == nil || credgate.IsFixedSentinel(err) || errors.Is(err, store.ErrSeenFull) {
+	if err == nil || credgate.IsFixedSentinel(err) {
 		return err
 	}
 	var o *credgate.Opaque

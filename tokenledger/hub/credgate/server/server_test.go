@@ -183,6 +183,7 @@ type rig struct {
 	vault *credvault.Vault
 	srv   *Server
 	ts    *httptest.Server
+	path  string // the core's database file (a second replica opens its own)
 	log   *syncBuf
 	clk   *clock
 }
@@ -191,7 +192,8 @@ const coreID = "core-test"
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	st, err := store.Open(filepath.Join(t.TempDir(), "core.db"))
+	path := filepath.Join(t.TempDir(), "core.db")
+	st, err := store.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +206,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	_, sign, _ := ed25519.GenerateKey(nil)
-	r := &rig{st: st, log: &syncBuf{}, clk: &clock{t: time.Now().UTC().Truncate(time.Second)}}
+	r := &rig{st: st, path: path, log: &syncBuf{}, clk: &clock{t: time.Now().UTC().Truncate(time.Second)}}
 	r.vault = &credvault.Vault{Store: st, Sealer: sealer, Refresher: fakeRefresher{}, Now: r.clk.now}
 	r.srv = New(Config{ID: coreID, Store: st, Vault: r.vault, SessionKey: make([]byte, 32), SignKey: sign,
 		Logf: r.log.logf, Now: r.clk.now})

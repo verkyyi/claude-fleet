@@ -34,6 +34,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -87,6 +88,9 @@ type Server struct {
 	keys *keyLimiter
 	// keyDigests reads every key's digest (keylimit.go)
 	keyDigests func() (map[string]string, error)
+	replay     replayShares
+	// seenCounts replaces the replay table's one count at start (tests)
+	seenCounts func(now time.Time) (map[string]int, error)
 	limits     credgate.LimitMemo
 	passes     credgate.PassCache
 	// deps is the storage every route's core reads, its errors' text kept
@@ -114,6 +118,59 @@ const (
 // replayNS is a caller's namespace in credgate_seen.
 func replayNS(caller string) string { return "jti:" + caller }
 
+// replayShares counts each caller's live rows in the replay table, in
+// memory (⑤b review): read from the table at the first spend and again after
+// every prune (once a minute — every replica's rows, so the count never
+// drifts from what another replica inserted or pruned); between two reads a
+// spend reserves a row before its insert and gives it back when the insert
+// spends nothing. A request asks the table one key at a time — a caller at
+// its share is refused without a database statement. Between two prunes,
+// several replicas on one database each add only their own inserts: a
+// caller's share holds within the number of replicas × ReplayMax.
+type replayShares struct {
+	mu     sync.Mutex
+	loaded bool
+	n      map[string]int
+}
+
+// replayCounts reads the live rows of every caller's namespace (once).
+func (s *Server) replayCounts(now time.Time) (map[string]int, error) {
+	if s.seenCounts != nil {
+		return s.seenCounts(now)
+	}
+	return s.cfg.Store.CredgateSeenCounts("jti:", now)
+}
+
+// reserve takes one row of ns's share: 0 when taken, else the refusal.
+func (s *Server) reserve(ns string, max int, now time.Time) (int, string) {
+	r := &s.replay
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.loaded {
+		n, err := s.replayCounts(now)
+		if err != nil {
+			s.logRaw("replay table", err)
+			return http.StatusServiceUnavailable, ReplayUnavailable
+		}
+		r.n, r.loaded = n, true
+	}
+	if r.n[ns] >= max {
+		return http.StatusTooManyRequests, ReplayFull
+	}
+	r.n[ns]++
+	return 0, ""
+}
+
+// release gives back a row reserve took and no insert used.
+func (s *Server) release(ns string, n int) {
+	r := &s.replay
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.n[ns] -= n; r.n[ns] <= 0 {
+		delete(r.n, ns)
+	}
+}
+
 // spend records cl's nonce in the core's own table (⑤b): 0 when fresh, else
 // the refusal's status and code.
 func (s *Server) spend(cl credgate.Claims, now time.Time) (int, string) {
@@ -121,10 +178,15 @@ func (s *Server) spend(cl credgate.Claims, now time.Time) (int, string) {
 	if max <= 0 {
 		max = DefaultReplayMax
 	}
-	fresh, err := s.cfg.Store.SpendCredgateSeen(replayNS(cl.Iss), cl.JTI, credgate.ReplayUntil(cl, now), now, max)
+	ns := replayNS(cl.Iss)
+	if status, code := s.reserve(ns, max, now); status != 0 {
+		return status, code
+	}
+	fresh, err := s.cfg.Store.SpendCredgateSeen(ns, cl.JTI, credgate.ReplayUntil(cl, now), now)
+	if err != nil || !fresh {
+		s.release(ns, 1)
+	}
 	switch {
-	case errors.Is(err, store.ErrSeenFull):
-		return http.StatusTooManyRequests, ReplayFull
 	case err != nil:
 		s.logRaw("replay table", err)
 		return http.StatusServiceUnavailable, ReplayUnavailable
@@ -135,9 +197,38 @@ func (s *Server) spend(cl credgate.Claims, now time.Time) (int, string) {
 }
 
 // Prune drops what the core no longer needs to remember (spent claims past
-// their life, a pass's marks past its grace): `credgate serve` runs it once a
-// minute; nothing else does.
-func (s *Server) Prune(now time.Time) (int, error) { return s.cfg.Store.PruneCredgateSeen(now) }
+// their life, a pass's marks past its grace) and reads the callers' shares
+// again: `credgate serve` runs it once a minute; nothing else does.
+func (s *Server) Prune(now time.Time) (int, error) {
+	gone, err := s.cfg.Store.PruneCredgateSeen(now)
+	if err != nil {
+		return 0, err
+	}
+	total := 0
+	for _, n := range gone {
+		total += n
+	}
+	// the shares read again from the table: what every replica inserted and
+	// pruned (a read that fails keeps the count, less what this prune dropped)
+	counts, err := s.replayCounts(now)
+	r := &s.replay
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err == nil {
+		r.n, r.loaded = counts, true
+		return total, nil
+	}
+	s.logRaw("replay table count", err)
+	if !r.loaded {
+		return total, nil // nothing counted yet: the first spend reads the table
+	}
+	for ns, n := range gone {
+		if r.n[ns] -= n; r.n[ns] <= 0 {
+			delete(r.n, ns)
+		}
+	}
+	return total, nil
+}
 
 // MaxBody bounds a request body.
 const MaxBody = 4 << 20
