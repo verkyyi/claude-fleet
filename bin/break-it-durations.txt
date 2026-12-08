@@ -75,6 +75,7 @@
 1.1 c8-old-supervisor-reopen
 0.3 c9-live-unproven
 0.8 cache-pileup
+8.0 disk-tiers-too-late
 6.6 detach-no-console
 0.7 cert-expiry-no-client
 0.1 cfg-prefilter-skips-reopen
