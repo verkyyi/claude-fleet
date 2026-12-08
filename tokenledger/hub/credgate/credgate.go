@@ -162,6 +162,10 @@ type Core interface {
 	LiftReauth(owner, provider, account, endpointID, detail string, at time.Time) bool
 	SpendLoginState(nonce string, expires, now time.Time) (bool, error)
 
+	// The relay pass frl2 (§2.17): minted and verified with the pass key.
+	MintRelayPass2(machine, login, principal string, now time.Time) (tok, word string, exp time.Time, err error)
+	VerifyRelayPass2(tok string, now time.Time) (*RelayPass2Claims, string)
+
 	// The plan capacity catalog and the chooser's preview (§2.15).
 	Capacity() (current PlanCapacityRevision, history []PlanCapacityRevision, err error)
 	SetCapacity(cat PlanCapacityCatalog, expected int64, actor string, now time.Time) (PlanCapacityRevision, error)

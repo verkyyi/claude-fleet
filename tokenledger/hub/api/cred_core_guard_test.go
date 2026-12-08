@@ -225,8 +225,6 @@ var credCoreExempt = map[string]credBypass{
 	//     interface (CStore, s.credStore()); svc_usage.go's other two read
 	//     svc_runs, a hub table (notCoreStoreMethods).
 	"fleet_bedrock_fallback.go": {CStore: 2}, // caller record (§8 #10); its budget fails closed
-	"fleet_relay_cred.go":       {CStore: 2}, // relay pass (§2.17) → ③b
-	"fleet_relay_frl2.go":       {CStore: 1}, // relay pass (§2.17) → ③b
 	"svc_creds.go":              {CStore: 2}, // service passes, replaced (§6)
 	"svc_pass.go":               {CStore: 3}, // service passes, replaced (§6)
 
