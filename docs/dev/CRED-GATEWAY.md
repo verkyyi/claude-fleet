@@ -1,13 +1,14 @@
 # 凭据网关（credgate）— 给「凭据与记账」划边界
 
-P1 的设计依据。P1 分四步，每步一个 PR（③ 拆成 ③a、③b 两个）：
+P1 的设计依据。P1 分四步，每步一个 PR（③ 拆成 ③a、③b、③c 三个）：
 
 | 步 | 内容 | 状态 |
 |---|---|---|
 | ① | 本文 + 不改行为的代码接缝（`hub/credgate`、`Server.cred()`、守卫测试） | 已合并（#5858） |
 | ② | 核心自己的存储接口和库表 | 已合并（#5859） |
-| ③a | 核心的判定逻辑从 hub/api 搬进 `hub/credgate`，仍只有内嵌接法 | 本 PR（§7 ③a「做了什么」） |
-| ③b | 远程实现：核心单独起进程，hub 经 HTTP 接它 | 待派（§7 ③b） |
+| ③a | 核心的判定逻辑从 hub/api 搬进 `hub/credgate`，仍只有内嵌接法 | 已合并（#5865） |
+| ③b | 守卫 (a) 组剩下的核心逻辑搬完，仍只有内嵌接法 | 本 PR（§7 ③b） |
+| ③c | 远程实现：核心单独起进程，hub 经 HTTP 接它 | 待派（§7 ③c） |
 | ④ | 同一套测试对内嵌、远程两种接法都跑 | 待派 |
 
 P2 才真正部署和迁移，不在本文范围内。
@@ -87,6 +88,8 @@ P2 才真正部署和迁移，不在本文范围内。
 | pool_reauth.go | 280 | 「需要重新登录」的判定归核心，通知的投递留 hub |
 
 ③a 之后：fleet_session_cred.go、fleet_session_cred_target.go、fleet_credproxy.go、fleet_credproxy_selection.go、fleet_credproxy_limits.go、fleet_credproxy_affinity.go、fleet_capacity_admin.go 只剩 hub 的认证和转发，判定在 `hub/credgate`；fleet_codex_capacity_policy.go、fleet_credproxy_capacity.go 已删。其余文件为什么还在，见 §7 ③a「留下的」。
+
+③b 之后：上表其余文件的核心判定也搬进了 `hub/credgate`（§7 ③b）；守卫 (a) 组只剩 svc_pass.go、svc_creds.go，它们在 ③c 被 §6 取代后删除。
 
 **hub 的规则，留在 hub，产出声明或推送规则**（豁免名单 (b) 组里的规则文件）：
 
@@ -309,7 +312,7 @@ P2 才真正部署和迁移，不在本文范围内。
 
 ### ②/③ 要加进接口的（今天还是 `hub/api` 里的处理函数）
 
-下面每条的 HTTP 形态都是 ③ 的线上形态，路由见 §5.1。③a 已经把 2.1–2.7 和 2.15 的 `Capacity` 落成 Go 方法，粒度和下文不全一样，以 §7 ③a「Core 的方法」为准；2.8–2.17 的其余各组留给 ③b。
+下面每条的 HTTP 形态都是 ③ 的线上形态，路由见 §5.1。③a 已经把 2.1–2.7 和 2.15 的 `Capacity` 落成 Go 方法，粒度和下文不全一样，以 §7 ③a「Core 的方法」为准；2.8–2.17 的其余各组由 ③b 落成 Go 方法（以 §7 ③b「Core 的方法」为准），线上形态在 ③c。
 
 **2.1 要通行证 `MintPass`**
 
@@ -808,16 +811,16 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
   - `Embed(v)` 照旧可用，等于只给 vault。
   - hub 的 `s.cred()` 每次从 `Server` 字段现组一份；429 记忆和通行证缓存仍是 `Server` 上的进程内存，以指针交给核心，所以多次调用共享同一份，和今天一样。
 - **核心的逻辑文件只依赖核心自己的接口。** `selection.go`、`codex.go`、`affinity.go`、`pass.go`、`resolve.go`、`capacity.go`、`sourcepolicy.go`、`claims.go`、`embed.go` 都不 import `hub/store`，也不 import `hub/api`；只有内嵌适配器 `store.go`、`policy.go` 可以。`TestCoreLogicImportsNoHubStore` 守着这一条。
-- **`Hub` 接口：宿主注入的事实。** 下面这些今天由 hub 自己的表或规则回答；③b 里每一条要么改成声明里的字段，要么改成 hub 推给核心的文档。逐条对应见 `embed.go` 的注释：
+- **`Hub` 接口：宿主注入的事实。** 下面这些今天由 hub 自己的表或规则回答；③c 里每一条要么改成声明里的字段，要么改成 hub 推给核心的文档（③b 之后的表见 §7 ③b）。逐条对应见 `embed.go` 的注释：
 
-  | 方法 | 今天读什么 | ③b 换成 |
+  | 方法 | 今天读什么 | ③c 换成 |
   |---|---|---|
   | `SourcePolicy(endpoint, principal)` | `credPolicyFor`：允许名单设置、端点加入时的机器名、pod 的属主和集群、试用 / 备用、组织池子 | 推送的 `m:<machine>` / `p:<pid>` 文档 + 声明的 `policies` |
   | `MachineDenied(endpoint, machine, principal)` | 机器策略 | `m:<machine>` 文档 |
   | `SvcStandingRevoked(row, now)` | 服务的常驻通行证是否被撤 | 服务通行证被取代后删除（§6.2） |
   | `PrincipalForLease(endpoint, machine, osUser, now)` | `fleet_accounts`：这个登录现在属于谁 | 声明的 `sub` |
   | `BudgetVerdict(pass)` | 个人 / 组织 / 服务的预算状态 | 核心按推送的预算自己判（§4） |
-  | `LimitsSnapshot(c)`、`LatestQuota(id)` | `limit_snapshots` / `quota_snapshots` | 核心自己的读数（读数表加 `source` 列，§8 第 6 条） |
+  | `LimitsSnapshot(c)`、`LatestQuota(id)` | `limit_snapshots` / `quota_snapshots` | 核心自己的读数（读数表加 `source` 列，§8 第 6 条；③b 已加列、已删 `LatestQuota`） |
   | `NotePoolResolve(principal, now)` | 写 hub 的「最近用过池子」 | 事件（§2.11） |
   | `AuditWorker(...)` | 写 `fleet_audit` | 事件（§2.11） |
 
@@ -855,14 +858,14 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 **和上文 §2 不符的地方**（已按实际改正或在此说明）：
 
 1. **方法粒度。** §2 按路由列（2.1–2.17），实际的 Go 方法要细一些：选号拆成 `Sources` + `Bind` + `AtLimit` 等，因为 hub 其他地方（节点租约、生效视图、配额页）也单独调用它们。
-2. **2.1 `MintPass` 的拒绝只有 `revoked` 和 `machine_off`。** `tenant_not_allowed`、服务的 `no_credential` 和服务预算只有服务通行证会用到，它们在 svc_pass.go，按 §6.2 会被取代，没有搬。401 `unauthenticated` 是 ③b 验声明时才有的。
+2. **2.1 `MintPass` 的拒绝只有 `revoked` 和 `machine_off`。** `tenant_not_allowed`、服务的 `no_credential` 和服务预算只有服务通行证会用到，它们在 svc_pass.go，按 §6.2 会被取代，没有搬。401 `unauthenticated` 是 ③c 验声明时才有的。
 3. **2.5 按主体 / 机器吊销**（`fleet_cred_revocations`）在 ③a 里仍由 hub 写；核心只读它（`MintPass` / `Preflight` 判 `revoked`）。按通行证 id 吊销已搬（`RevokePass`）。
 4. **新增两条 §2 没有的**：
    - `Preflight`：会话开之前判一次，签不签得出通行证、有没有可用来源（fleet_session_cred_target.go）。
    - `CodexPreview`：管理页看 Codex 选号会怎么选，不写任何东西。
 5. **`EffectivePoolID`**（来源属于哪个池子）从 `hub/store` 挪进 `corestore`，`hub/store` 留转发。核心按池子排序要用它，又不能 import `hub/store`。
 
-**留下的**（(a) 组名单上剩 16 个文件，`CStore` 共 69 处；每个都是 ③a 的边界之外）：
+**留下的**（(a) 组名单上剩 16 个文件，`CStore` 共 69 处；每个都是 ③a 的边界之外。③b 已逐条处理，结果见 §7 ③b）：
 
 1. **节点租约和清单**（fleet_creds.go，20 处）：
    - 要判受信、算力开关、credsep 隔离，都是 hub 对机器的认证（§2.9）。
@@ -903,7 +906,73 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 **回滚**：revert 这个 PR，没有数据和配置要动。
 
-### ③b 远程实现
+### ③b 剩下的核心逻辑搬完（仍只有内嵌接法）
+
+**范围**：守卫 (a) 组在 ③a 之后剩下的 16 个文件，按 ③a「留下的」七条逐条处理。和 ③a 一样只有内嵌接法：不加环境变量、不加进程、不改任何路由的请求和应答；已有表只加一列（读数表的 `source`）。拿不准会不会改变行为的，不搬，留在名单上并在这里写原因。
+
+**做了什么**（一条一个提交，读数表迁移单独一个）：
+
+1. **机器租约和清单**（fleet_creds.go）：`LeaseForMachine(claims, rejected)` 搬进核心（`sources.go`）。受信、credsep 隔离是 hub 对机器的判断，写进声明（`trust`、新加的 `separated`）；核心见到不受信或没隔离就拒（403，码和今天相同）。hub 照旧先判算力开关、主体、吊销、受信、隔离，顺序不变；核心对吊销再判一次，只为守住声明的约定。同一个文件里的凭据增删改列、审计、吊销改走 custody 方法（`ListSources` / `Source` / `DeleteSource` / `SetSourceClass` / `Revoked` / `Revoke` / `Unrevoke` / `Revocations` / `Audit` / `AuditLog`）。
+2. **预算**（fleet_person_budget.go、svc_usage.go、fleet_member_limits.go、fleet_org_budget.go）：hub 把个人、试用、组织、服务和租户的设置翻译成 §4 的文档（`BudgetDoc` / `BudgetRule` / `Meter`），核心 `EvalBudgets` 在账本上判：滚动窗口 5h / 24h / 7d / 30d、固定窗口（试用的 `until` / 额度 / 美元）、第一条超的为准、读法和今天一样（最长窗口计入读回的每一行；服务从桶起点读；试用读失败记日志、按 0 算）。拒绝的文案、套餐（tm）额度仍由 hub 组装。等价测试 `TestBudgetTranslationEquivalent` 把今天的代码原样留作对照（`budget_legacy_oracle_test.go`），在一组设置矩阵和跨每个窗口边界的时刻上逐字段比：放不放行、哪个窗口、用量、上限、何时恢复、那一句话；并检查矩阵确实走到了每一种窗口。账本的读写（`PersonUsage` / `PricedUsage` / `SvcUsage` / `RecordUsage` / `RecordAggregate`）也走核心。
+3. **读数**（fleet_hub_quota.go、fleet_node_pool.go、fleet_node_pool_quota.go、fleet_capacity_node.go、fleet_credential_quota.go）：
+   - `limit_snapshots` 加 `source` 列：`TEXT NOT NULL DEFAULT 'hub'`。今天的每一行都是 hub 写的（节点交来的或 hub 自己读的），所以默认值就是它们的含义；只加列，可重复执行（`migrate` 的加列表，先查列在不在），不改现有行，不加索引。`TestLimitsSourceColumnUpgrade` 在 sqlite 和 Postgres 两条腿上都跑：没有这一列的表、按旧写法写的一行，迁移两次，老行逐字段和今天一样、`source` 读出来是 `hub`。`quota_snapshots` 没有加列：它的 `source` 列今天是 provider（主键的一部分），谁写的由 `profile_id` 区分（hub 的读数 `hub`、节点交来的 `NodeQuotaProfile`、collector 自己的 profile）。
+   - 核心按凭据身份落读数（`FileLimits` / `FileQuota`）：hub 自己向上游读的记 `credgate`；节点在 `/v1/node/usage` 交来的仍由 hub 注入（§5.5），记 `hub`。同一读数按账户 UUID 再落一行、补账户行，是 hub 的账户视图，照旧由 hub 写。
+   - 读的记账（`QuotaRead` / `NoteQuotaRead`）、节点读数收不收（`AcceptNodeReading`，检查和顺序同今天）、节点容量读的目录（`CapacityCatalog`）进核心。
+   - `Hub.LatestQuota` 删掉：Codex 选号读核心自己的读数（`Deps.Readings`）。
+   - `REFRESH_VIA=node` 仍由 hub 注入（vault 的 `Refresher`），没有动。
+4. **登录流程**（me_subs.go、admin_subs.go、pool_reauth.go，§2.16）：「需要重新登录」的标记和撤销（`MarkReauth` / `LiftReauth`，含丢弃缓存的访问令牌、审计行）、浏览器登录的一次性 state（`SpendLoginState`）进核心。日志、通知、控制台横幅、广播的文案留在 hub。
+5. **转发机通行证**（fleet_relay_cred.go、fleet_relay_frl2.go，§2.17）：frl2 的声明、签名、签发和校验（先现钥、再退役的钥）搬进核心（`MintRelayPass2` / `VerifyRelayPass2`，`relaypass.go`），字节不变。哪一张是这个登录当前的通行证（机器的 `fleet.node_relay.` 设置）、机器受信和策略、frl1、钥匙的加载仍在 hub，检查顺序不变。
+6. **服务通行证**（svc_pass.go 3 处、svc_creds.go 2 处）：**不搬**，留在名单上。§6.2 的调用方 key 取代 `/v1/svc/pass`、§6.1 取代 `/v1/svc/credentials` 时整段删除，删除属于 ③c。
+7. **Bedrock 回落**（fleet_bedrock_fallback.go，§8 第 10 条）：判定搬进核心（`BedrockFallback`，`bedrock.go`），规则顺序同今天：开关 · 试用 · 预算 · 月上限 · 有没有 key，然后放行并带上 key、区域和 profile；上限和放行的日志一起搬。开关、上限、profile 是**调用方记录**（`BedrockCaller`）的字段，由 hub 从 `fleet.fallback.bedrock*` 填；试用身份是 hub 的事实，也放进记录。**预算判定读失败时拒绝**（`budget`），resolve 的 `Hub.BudgetVerdict` 读失败时放行——这个不同保留，两者没有合并；预算只在试用之后才问。hub 仍先答路由自己的拒绝（token、请求形状、provider、读通行证前的开关、通行证、保险库状态）。
+
+另外：
+
+- **陷阱守卫**（`trap_test.go`）：credgate 的每个测试里，核心经一个记录型的 `PolicySource` / `BudgetSource` 读策略和预算；问了不在 `PolicyKeyPrefixes` / `BudgetKeyPrefixes` 上的键（或越出它们的前缀，包括 `""`），测试在收尾时失败。内嵌的来源按这两张表过滤，表外的键今天读不到东西，远程核心收到的推送里也不会有。
+- `TestCredsPushOnDeletePauseRevoke` 偶发失败：`teamNode` 在 hub 把连接登记进去之前就返回了，紧接着的推送没人收到。改成和 #5756 修过的辅助函数一样等 `awaitLinked`，断言没动。
+- BREAK-IT 没有新行；按源码位置核对的演练在 ③a 之后已经指向 `hub/credgate`（#5867），③b 搬走的部分没有被演练按位置引用。
+
+**Core 的方法**：59 → 90（新增 31 个）。
+
+| 组 | 方法 | 原来在 |
+|---|---|---|
+| 保管 | `ListSources`、`Source`、`BedrockSources`、`DeleteSource`、`SetSourceClass`、`Revoked`、`Revocations`、`Revoke`、`Unrevoke`、`Audit`、`AuditLog` | fleet_creds.go、me_subs.go、admin_subs.go、pool_reauth.go 等 |
+| 机器租约 | `LeaseForMachine` | fleet_creds.go |
+| 预算和账本 | `EvalBudgets`、`PersonUsage`、`PricedUsage`、`SvcUsage`、`RecordUsage`、`RecordAggregate` | fleet_person_budget.go、fleet_member_limits.go、fleet_org_budget.go、svc_usage.go |
+| 读数 | `FileLimits`、`FileQuota`、`QuotaRead`、`NoteQuotaRead`、`AcceptNodeReading`、`CapacityCatalog` | fleet_hub_quota.go、fleet_node_pool_quota.go、fleet_credential_quota.go、fleet_capacity_node.go |
+| 登录流程 | `MarkReauth`、`LiftReauth`、`SpendLoginState` | pool_reauth.go、admin_subs.go |
+| 转发机通行证 | `MintRelayPass2`、`VerifyRelayPass2` | fleet_relay_frl2.go |
+| Bedrock 回落 | `BedrockFallback`、`BedrockSpendUSD` | fleet_bedrock_fallback.go |
+
+每个新方法都有直接对 `EmbedWith` 的测试（`sources_test.go`、`budgeteval_test.go`、`readings_test.go`、`reauth_test.go`、`relaypass_test.go`、`bedrock_test.go`）。
+
+**`Hub` 接口**：9 → 8，只剩声明还带不了的东西。每一条在 ③c 换成什么：
+
+| 方法 | ③b 之后读什么 | ③c 换成 |
+|---|---|---|
+| `SourcePolicy(endpoint, principal)` | `credPolicyFor` | 推送的 `m:<machine>` / `p:<pid>` 文档 + 声明的 `policies` |
+| `MachineDenied(endpoint, machine, principal)` | 机器策略 | `m:<machine>` 文档 |
+| `SvcStandingRevoked(row, now)` | 服务的常驻通行证是否被撤 | 服务通行证被取代后删除（§6.2） |
+| `PrincipalForLease(endpoint, machine, osUser, now)` | `fleet_accounts` | 声明的 `sub` |
+| `BudgetVerdict(pass)` | hub 翻译、核心 `EvalBudgets` 判，hub 组文案和套餐额度 | 核心按推送的文档自己判，文案由文档带（§4） |
+| `LimitsSnapshot(c)` | hub 合并自己的读数和各节点交来的读数 | 核心自己的读数（`source = credgate`）+ 推送来的节点读数 |
+| `NotePoolResolve(principal, now)` | 写 hub 的「最近用过池子」 | 事件（§2.11） |
+| `AuditWorker(...)` | 写 `fleet_audit` | 事件（§2.11） |
+
+`LatestQuota` 已删（`Deps.Readings`）。
+
+**守卫名单 (a) 组**：16 个文件、`CStore` 69 处 → 2 个文件、5 处（svc_pass.go 3、svc_creds.go 2，见上第 6 条）。(b) 组少了 fleet_member_limits.go（预算读改走核心）。(c) 组不变。
+
+**留给 ③c 的**：远程实现（下一节）；服务通行证的删除；`Hub` 剩下 8 条的替换；hub 仍在组的预算文案、套餐额度游标（跨边界事务）；节点读数改为推送；转发机通行证的当前 jti 从设置挪到核心自己的表；BREAK-IT 的四行（`credgate-down`、`credgate-claim-replay`、`credgate-key-revoked`、`credgate-refresh-via-node-remote`）。
+
+**验收**：
+
+- 所有 Go 测试在 sqlite 和 Postgres 上都绿；行为逐字节不变（预算有逐字段的等价测试）。
+- 每个新 Core 方法有直接测试；核心逻辑文件不 import `hub/store`。
+- 守卫 (a) 组只剩 svc_pass.go、svc_creds.go。
+
+**回滚**：revert 这个 PR。读数表多出的 `source` 列可以留着：旧代码不读它，新写的行照默认值。
+
+### ③c 远程实现
 
 **范围**：
 
@@ -912,9 +981,8 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 - `hub/credgate/claims.go`：声明的签和验，以及重放缓存（结构体 ③a 已有）。
 - `hub/credgate/caller.go`：调用方 key（表 ② 已有）。
 - `hub/cmd/ccquota`：`ccquota credgate serve`；hub 按 `CCQUOTA_FLEET_CREDGATE_URL` 选 `EmbedWith` 或 `Remote`。
-- 策略和预算的推送：hub 把 `Hub.SourcePolicy` / `MachineDenied` / `BudgetVerdict` 背后的设置翻译成 §3.2、§4 的文档推给核心，`Hub` 接口随之缩小到只剩事件和声明。
-- 读数表加 `source` 列（§8 第 6 条，默认值 = 今天的行）。
-- (a) 组名单上剩下的 16 个文件，按上面「留下的」逐条处理。
+- 策略和预算的推送：hub 把 `Hub.SourcePolicy` / `MachineDenied` / `BudgetVerdict` 背后的设置翻译成 §3.2、§4 的文档推给核心（预算的翻译 ③b 已有），`Hub` 接口随之缩小到只剩事件和声明（每条的替换见上表）。
+- 服务通行证按 §6.1、§6.2 取代并删除 svc_pass.go、svc_creds.go，守卫 (a) 组清空。
 - 上面五个跨边界事务按表里的结论拆。
 - `conf/fleet.conf.reference` 和部署文档登记新变量。
 
@@ -932,7 +1000,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 **回滚**：
 
 - 去掉 `CCQUOTA_FLEET_CREDGATE_URL`，hub 回到内嵌。
-- 远程核心库里新写的数据（远程期间新增的来源、绑定、账本）需要导回。导回工具属于 P2；③b 只在测试环境里接远程。
+- 远程核心库里新写的数据（远程期间新增的来源、绑定、账本）需要导回。导回工具属于 P2；③c 只在测试环境里接远程。
 
 ### ④ 同一套测试跑两种接法
 
@@ -980,11 +1048,11 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 | 3 | Claude 续期离开节点 | 给转发机加 Claude 换令牌路由，远程接法不支持 `node`（§5.6）。 |
 | 4 | 机器的用量和读数直连核心还是经 hub | 经 hub 中转（§5.5）。 |
 | 5 | 429 记忆（`limitMemo`）要不要跨副本 | 远程核心放进库里（带 TTL 的行）；内嵌保持今天的进程内存。 |
-| 6 | `quota_snapshots` / `limit_snapshots` 的归属 | 池子账号的读数归核心（按凭据身份落行）；collector 采到的个人机器读数留 hub；看板读两边。② 把表拆开或者加 `source` 列，二选一，倾向加列（不动现有行）。 |
+| 6 | `quota_snapshots` / `limit_snapshots` 的归属 | 池子账号的读数归核心（按凭据身份落行）；collector 采到的个人机器读数留 hub；看板读两边。② 把表拆开或者加 `source` 列，二选一，倾向加列（不动现有行）。③b 已加列：`limit_snapshots.source`，默认 `hub`（§7 ③b 第 3 条）。 |
 | 7 | 用量记到哪个任务 | 声明带 `task: T<n>`（可选带 `repo`/`issue`），签发时写进通行证行。账本行多一列 `task`，旧的 repo/issue 列保留一个版本。 |
 | 8 | hub 自己的封存（聊天镜像、LivePage key、试用对话）今天借用了保险库钥匙 | hub 另起一把封存钥匙，P2 做一次重新封存。试用对话 24 小时就过期，LivePage key 可以重新签发，只有聊天镜像需要迁移。④ 之前接口上先分开（守卫 (c) 组）。 |
 | 9 | 转发机通行证（frl1/frl2）归核心还是 hub | 归核心：它是「准许出门」的凭证，和上游访问同属一类。 |
-| 10 | Bedrock 回落的开关和上限放在哪 | 调用方记录上。hub 的 `fleet.fallback.bedrock*` 设置变成推送。 |
+| 10 | Bedrock 回落的开关和上限放在哪 | 调用方记录上。hub 的 `fleet.fallback.bedrock*` 设置变成推送。③b 已有记录（`BedrockCaller`），内嵌时由 hub 现填。 |
 | 11 | 签发通行证和机器租约时要不要也判预算（今天不判） | 保持不判。行为不变，预算仍在 resolve 和报用量时判。 |
 | 12 | 事件交付用拉还是推 | 拉（`/v1/gw/events?after=`）。核心不需要知道 hub 的地址，hub 停了也不丢事件。 |
 

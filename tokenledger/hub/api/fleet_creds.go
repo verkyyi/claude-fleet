@@ -36,25 +36,9 @@ import (
 // subscription allowlists' (claude-fleet#3043, fleet_cred_policy.go) — none
 // set, every active principal leases every pool row, as before.
 
-// NodeCredential is one leased credential in a node's answer. Pool marks a
-// shared-pool account (not the person's own); Kind says what was issued —
-// a setup_token is handed down as is and runs out at ExpiresAt for good.
-type NodeCredential struct {
-	Provider string `json:"provider"`
-	Account  string `json:"account"`
-	Kind     string `json:"kind,omitempty"`
-	Pool     bool   `json:"pool,omitempty"`
-	// Paused: an admin paused this pool account (pool.paused.<account>,
-	// claude-fleet#1990). It is still leased, so a session already on it
-	// finishes; a node starts no new session on it.
-	Paused    bool             `json:"paused,omitempty"`
-	ExpiresAt *time.Time       `json:"expires_at,omitempty"`
-	Access    *credgate.Access `json:"access,omitempty"`
-	Error     string           `json:"error,omitempty"`
-	// State is CredStateReauth when nothing is leased because the account
-	// needs a new login (claude-fleet#2007); "" otherwise.
-	State string `json:"state,omitempty"`
-}
+// NodeCredential is one leased credential in a node's answer — the core's
+// type (credgate.NodeCredential, P1 ③b), the same wire.
+type NodeCredential = credgate.NodeCredential
 
 // NodeCredentialsRequest is the (optional) body of POST /v1/node/credentials.
 // An agent that predates it sends none, and is answered exactly as before.
@@ -67,17 +51,11 @@ type NodeCredentialsRequest struct {
 
 // UpstreamRejected names one refused access token — by its fingerprint
 // (credgate.AccessFingerprint), never the token — for one leased account.
-type UpstreamRejected struct {
-	Provider    string     `json:"provider"`
-	Account     string     `json:"account"`
-	Fingerprint string     `json:"fingerprint"`
-	Error       string     `json:"error,omitempty"`
-	At          *time.Time `json:"at,omitempty"`
-}
+type UpstreamRejected = credgate.UpstreamRejected
 
 // CredStateReauth is NodeCredential.State for an account the provider has
 // refused (store.Credential.ReauthRequired): log in again and store it.
-const CredStateReauth = "reauth_required"
+const CredStateReauth = credgate.CredStateReauth
 
 // NodeCredentialsResponse is the answer to POST /v1/node/credentials.
 type NodeCredentialsResponse struct {
@@ -110,7 +88,7 @@ const (
 	// credsep=separated (claude-fleet#2295; every login since #4607). Nothing is issued —
 	// its sessions take the proxy's central route instead (/v1/node/self
 	// says so), so they still work but no token lands in the login's home.
-	LeaseNotSeparated = "not_separated"
+	LeaseNotSeparated = credgate.RefuseNotSeparated
 	// LeaseMachineOff: the person's machine allowlist leaves this machine
 	// out (claude-fleet#3824) — the login stays, nothing is issued to it.
 	LeaseMachineOff = credgate.RefuseMachineOff
@@ -148,7 +126,7 @@ func (s *Server) leaseServes(n NodeView) bool {
 	if err != nil {
 		return !errors.Is(err, store.ErrNoPrincipal) // a read error still counts the login
 	}
-	rev, err := s.credStore().RevokedFor(n.Hostname, principal)
+	rev, err := s.cred().Revoked(n.Hostname, principal)
 	return err != nil || rev == nil
 }
 
@@ -205,7 +183,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	host, osUser := s.nodeIdentity(ep)
 	deny := func(code int, reason, principal, detail string) {
-		if err := s.credStore().AddCredAudit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal,
+		if err := s.cred().Audit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal,
 			Hostname: host, OSUser: osUser, EndpointID: ep.ID, Detail: reason + ": " + detail}); err != nil {
 			log.Printf("credentials: audit deny for %s@%s: %v", osUser, host, err)
 		}
@@ -231,21 +209,13 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	rev, err := s.credStore().RevokedFor(host, principal)
+	rev, err := s.cred().Revoked(host, principal)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if rev != nil {
-		what := "this machine"
-		switch {
-		case rev.Hostname != "" && rev.PrincipalID != "":
-			what = "this person on this machine"
-		case rev.Hostname == "":
-			what = "this person"
-		}
-		deny(http.StatusForbidden, LeaseRevoked, principal, what+" was revoked at "+rev.RevokedAt.Format(time.RFC3339)+
-			optional(" ("+rev.Reason+")", rev.Reason != ""))
+		deny(http.StatusForbidden, LeaseRevoked, principal, credgate.RevokedLine(rev))
 		return
 	}
 	// A drill person (claude-fleet#2010) leases as the newcomer it stands in
@@ -277,145 +247,27 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	creds, err := s.credStore().Credentials(principal)
+	// The lease itself is the core's (P1 ③b, §2.9): the hub has judged who
+	// the login is, its trust, compute and separation, and says so in the
+	// claims.
+	resp := NodeCredentialsResponse{PrincipalID: principal, IssuedAt: time.Now().UTC()}
+	lease, err := s.cred().LeaseForMachine(r.Context(), credgate.Claims{Act: credgate.ActLease, Sub: principal,
+		Machine: host, Endpoint: ep.ID, OSUser: osUser, Trust: credgate.Trusted, Separated: true}, body.UpstreamRejected)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credRefuse(w, err)
 		return
 	}
-	pool, err := s.credStore().Credentials(store.PoolPrincipal)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	creds = append(creds, pool...)
-	// A DeepSeek API key (task J7BN, P0) is central only: the cluster
-	// credential proxy is handed it per request, a machine never holds it.
-	creds = centralOnlyOut(creds)
-	// Subscription allowlists (claude-fleet#3043): this machine's ∩ this
-	// person's, after every gate above. A policy that cannot be read refuses
-	// the lease rather than reading as no restriction.
-	pol, err := s.credPolicyFor(ep.ID, principal)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	var withdrawn []NodeCredential
-	if pol.Restricted() {
-		kept := creds[:0:0]
-		for _, c := range creds {
-			uuid, why := s.credVerdict(c, pol)
-			if why == "" {
-				kept = append(kept, c)
-				continue
-			}
-			isPool := c.PrincipalID == store.PoolPrincipal
-			withdrawn = append(withdrawn, NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: isPool, Error: why})
-			if err := s.credStore().AddCredAudit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal, Provider: c.Provider,
-				Account: c.Account, Hostname: host, OSUser: osUser, EndpointID: ep.ID,
-				Detail: optional("pool · ", isPool) + "policy: " + why + optional(" (account_uuid="+uuid+")", uuid != "")}); err != nil {
-				log.Printf("credentials: audit policy deny for %s@%s: %v", osUser, host, err)
-			}
-		}
-		creds = kept
-	}
-	creds = pol.Pools.Order(creds) // own → organization → platform (task PNWW)
-	// A node's local pool must not count or refresh token aliases twice.
-	// Explicitly withdraw the redundant names so an older local copy is removed.
-	seenIDs := map[string]bool{}
-	unique := make([]store.Credential, 0, len(creds))
-	for _, c := range creds {
-		id := s.cred().CredentialID(c)
-		if id != "" && seenIDs[id] {
-			withdrawn = append(withdrawn, NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: c.PrincipalID == store.PoolPrincipal, Error: "duplicate credential alias"})
-			continue
-		}
-		seenIDs[id] = true
-		unique = append(unique, c)
-	}
-	creds = unique
-	// Machine allowlists (claude-fleet#3824): a person this machine is not
-	// open to leases nothing here, and every copy the node holds is withdrawn
-	// — a 200 that names them, so the node removes them and keeps rechecking;
-	// the login itself stays as it is.
-	mwhy, err := s.machineDeniedFor(ep.ID, host, principal)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if mwhy != "" {
-		for _, c := range creds {
-			isPool := c.PrincipalID == store.PoolPrincipal
-			withdrawn = append(withdrawn, NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: isPool, Error: MachineDisabledWord + "：" + mwhy})
-		}
-		if err := s.credStore().AddCredAudit(store.CredAudit{Action: store.CredDeny, PrincipalID: principal,
-			Hostname: host, OSUser: osUser, EndpointID: ep.ID, Detail: "machine policy: " + mwhy}); err != nil {
-			log.Printf("credentials: audit machine deny for %s@%s: %v", osUser, host, err)
-		}
-		creds = nil
-	}
-	paused := map[string]bool{}
-	settings, _ = s.Store.FleetSettings()
-	for _, a := range pausedAccounts(settings) {
-		paused[a] = true
-	}
-	// Refusals first, so the lease below already answers with what replaced
-	// the refused token. Only a row this login may lease can be named.
-	for _, rj := range body.UpstreamRejected {
-		for _, c := range creds {
-			if c.Provider != rj.Provider || c.Account != rj.Account {
-				continue
-			}
-			if _, err := s.cred().RejectUpstream(c.PrincipalID, c.Provider, c.Account, rj.Fingerprint, rj.Error, osUser+"@"+host); err != nil {
-				log.Printf("credentials: upstream rejection of %s/%s from %s@%s: %v", c.Provider, c.Account, osUser, host, err)
-			}
-		}
-	}
-	resp := NodeCredentialsResponse{PrincipalID: principal, IssuedAt: time.Now().UTC(), Credentials: []NodeCredential{}, Withdrawn: withdrawn}
+	resp.Credentials, resp.Withdrawn = lease.Credentials, lease.Withdrawn
 	if st, err := s.Store.FleetSettings(); err == nil && (anyCredPolicy(st) || anyMachinePolicy(st)) {
 		resp.RecheckSecs = int(credPolicyRecheck / time.Second)
-	}
-	for _, c := range creds {
-		isPool := c.PrincipalID == store.PoolPrincipal
-		nc := NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: isPool,
-			Paused: isPool && (paused[c.Account] || s.cred().UpstreamPaused(c)) || ownPaused(settings, c)} // a member's own, paused by them (#4035); a borrowed one the upstream paused (#5846)
-		// The row is sealed to ITS principal — "pool" for a pool row — while
-		// the audit names the person who leased it.
-		acc, err := s.cred().Lease(r.Context(), c.PrincipalID, c.Provider, c.Account)
-		audit := store.CredAudit{PrincipalID: principal, Provider: c.Provider, Account: c.Account,
-			Hostname: host, OSUser: osUser, EndpointID: ep.ID}
-		if isPool {
-			audit.Detail = "pool"
-		}
-		if err != nil {
-			nc.Error = err.Error()
-			if errors.Is(err, credgate.ErrReauthRequired) {
-				nc.State = CredStateReauth
-			}
-			audit.Action, audit.Detail = store.CredDeny, optional("pool · ", isPool)+"lease failed: "+err.Error()
-		} else {
-			a := acc
-			nc.Access, nc.ExpiresAt = &a, acc.ExpiresAt
-			audit.Action, audit.ExpiresAt = store.CredIssue, acc.ExpiresAt
-		}
-		if err := s.credStore().AddCredAudit(audit); err != nil {
-			log.Printf("credentials: audit %s for %s@%s: %v", audit.Action, osUser, host, err)
-		}
-		resp.Credentials = append(resp.Credentials, nc)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// centralOnlyOut drops the rows no machine may lease: DeepSeek API keys
-// (task J7BN, P0) live only behind the cluster credential proxy.
+// centralOnlyOut drops the rows no machine may lease (the core's rule).
 func centralOnlyOut(creds []store.Credential) []store.Credential {
-	out := creds[:0:0]
-	for _, c := range creds {
-		if c.Provider != credgate.DeepSeek {
-			out = append(out, c)
-		}
-	}
-	return out
+	return credgate.CentralOnlyOut(creds)
 }
 
 func optional(s string, ok bool) string {
@@ -476,12 +328,12 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 	}
 	switch r.Method {
 	case http.MethodGet:
-		creds, err := s.credStore().Credentials(r.URL.Query().Get("principal_id"))
+		creds, err := s.cred().ListSources(r.URL.Query().Get("principal_id"))
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		revs, err := s.credStore().Revocations()
+		revs, err := s.cred().Revocations()
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -562,7 +414,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 		// never a subscription row, so kept apart from credentials.
 		bedrock := []store.Credential{}
 		if q := r.URL.Query().Get("principal_id"); q == "" || q == store.PoolPrincipal {
-			if bedrock, err = s.credStore().BedrockCredentials(); err != nil {
+			if bedrock, err = s.cred().BedrockSources(); err != nil {
 				httpError(w, http.StatusInternalServerError, err.Error())
 				return
 			}
@@ -602,7 +454,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 				httpError(w, http.StatusBadRequest, "a Bedrock key (aws_access_key_id) is a pool claude credential: principal_id \"pool\", provider \"claude\"")
 				return
 			}
-			if old, err := s.credStore().Credential(req.PrincipalID, req.Provider, req.Account); err == nil && (old.Kind == credgate.KindBedrock) != bedrock {
+			if old, err := s.cred().Source(req.PrincipalID, req.Provider, req.Account); err == nil && (old.Kind == credgate.KindBedrock) != bedrock {
 				httpError(w, http.StatusConflict, "account "+req.Account+" is already a "+map[bool]string{true: "Bedrock key", false: "subscription"}[old.Kind == credgate.KindBedrock]+"; delete it first or pick another account name")
 				return
 			}
@@ -619,7 +471,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 				// a DeepSeek API key (task J7BN): a commercial API key, by
 				// definition, when it is the pool's; a person's own stays byo
 				if req.PrincipalID == store.PoolPrincipal {
-					if err := s.credStore().SetCredentialSource(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
+					if err := s.cred().SetSourceClass(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
 						httpError(w, http.StatusInternalServerError, err.Error())
 						return
 					}
@@ -628,14 +480,14 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 			}
 			if bedrock {
 				// a commercial API key, by definition (WACK C1's source_class)
-				if err := s.credStore().SetCredentialSource(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
+				if err := s.cred().SetSourceClass(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
 					httpError(w, http.StatusInternalServerError, err.Error())
 					return
 				}
 				audit.Detail = "kind=bedrock · "
 			}
 		case "delete":
-			if err := s.credStore().DeleteCredential(req.PrincipalID, req.Provider, req.Account); err != nil {
+			if err := s.cred().DeleteSource(req.PrincipalID, req.Provider, req.Account); err != nil {
 				code := http.StatusInternalServerError
 				if errors.Is(err, store.ErrNoCredential) {
 					code = http.StatusNotFound
@@ -723,7 +575,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 		}
 		// Who did it (claude-fleet#1990): the audit page names the admin.
 		audit.Detail += "by " + actorOf(r)
-		_ = s.credStore().AddCredAudit(audit)
+		_ = s.cred().Audit(audit)
 		if req.Action != "bind" && req.Action != "plan" && req.Action != "source" {
 			s.BroadcastCreds("credential " + req.Action) // every node leases now (#3744)
 		}
@@ -735,17 +587,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 
 // validAccountLabel is the shape a node can safely turn into a file name in
 // its accounts directory.
-func validAccountLabel(s string) bool {
-	if s == "" || len(s) > 64 || s[0] == '.' {
-		return false
-	}
-	for _, c := range s {
-		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
+func validAccountLabel(s string) bool { return credgate.ValidAccountLabel(s) }
 
 // FleetRevokeRequest is the body of POST /v1/fleet/credentials/revoke.
 type FleetRevokeRequest struct {
@@ -776,7 +618,7 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	audit := store.CredAudit{PrincipalID: req.PrincipalID, Hostname: req.Hostname, Detail: req.Reason}
 	if req.Lift {
-		ok, err := s.credStore().Unrevoke(req.Hostname, req.PrincipalID)
+		ok, err := s.cred().Unrevoke(req.Hostname, req.PrincipalID)
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -789,7 +631,7 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 		s.revLift(revCredSrc(req.Hostname, req.PrincipalID))
 	} else {
 		now := time.Now()
-		if err := s.credStore().Revoke(req.Hostname, req.PrincipalID, req.Reason, now); err != nil {
+		if err := s.cred().Revoke(req.Hostname, req.PrincipalID, req.Reason, now); err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -800,7 +642,7 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	s.relayCacheReset() // a revoked machine's relay pass stops now (#1974)
 	audit.Detail = joinDetail(audit.Detail, "by "+actorOf(r))
-	_ = s.credStore().AddCredAudit(audit)
+	_ = s.cred().Audit(audit)
 	s.cred().ForgetPass("") // a session pass of the revoked machine / person stops at once (#1969)
 	// … and every node leases again at once (#3744)
 	s.BroadcastCreds(audit.Action)
@@ -813,7 +655,7 @@ func (s *Server) handleFleetCredAudit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	rows, err := s.credStore().CredAuditLog(r.URL.Query().Get("principal_id"), limit)
+	rows, err := s.cred().AuditLog(r.URL.Query().Get("principal_id"), limit)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return

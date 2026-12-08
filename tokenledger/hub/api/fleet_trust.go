@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -41,7 +42,7 @@ const (
 	TrustUntrusted = "untrusted"
 
 	// LeaseUntrusted: the operator has not marked this machine trusted.
-	LeaseUntrusted = "untrusted_node"
+	LeaseUntrusted = credgate.RefuseUntrusted
 )
 
 // trustOf is hostname's trust from the settings: trusted only when a key that

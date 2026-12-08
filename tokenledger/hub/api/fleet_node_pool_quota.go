@@ -1,7 +1,6 @@
 package api
 
 import (
-	"errors"
 	"log"
 	"strconv"
 	"strings"
@@ -103,30 +102,15 @@ func (s *Server) nodePoolQuota(ep *store.Endpoint, person string, rs []nodeQuota
 		if q.At <= 0 || at.After(now.Add(time.Minute)) || now.Sub(at) > nodeQuotaLeaseWindow {
 			continue
 		}
-		c, err := s.credStore().Credential(store.PoolPrincipal, q.Provider, q.Account)
-		if err != nil || c == nil {
+		c, id, ok := s.cred().AcceptNodeReading(ep.ID, person, q.Provider, q.Account, at, now.Add(-nodeQuotaLeaseWindow))
+		if !ok {
 			continue
 		}
-		if person != "" {
-			if own, err := s.credStore().Credential(person, q.Provider, q.Account); own != nil || (err != nil && !errors.Is(err, store.ErrNoCredential)) {
-				continue
-			}
-		}
-		if ok, err := s.credStore().CredIssuedTo(ep.ID, q.Provider, q.Account, now.Add(-nodeQuotaLeaseWindow)); err != nil || !ok {
-			continue
-		}
-		id := s.cred().CredentialID(*c)
-		if id == "" {
-			continue
-		}
-		if prev, err := s.credStore().CredentialQuotaRead(id); err != nil || (prev != nil && !at.After(prev.At)) {
-			continue
-		}
-		if err := s.fileNodeQuota(ep, *c, id, q, at); err != nil {
+		if err := s.fileNodeQuota(ep, c, id, q, at); err != nil {
 			log.Printf("node quota: %s/%s from %s: %v", q.Provider, q.Account, ep.ID, err)
 			continue
 		}
-		if err := s.credStore().SaveCredentialQuotaRead(id, at, ""); err != nil {
+		if err := s.cred().NoteQuotaRead(id, at, ""); err != nil {
 			log.Printf("node quota: %s/%s: record the read: %v", q.Provider, q.Account, err)
 		}
 		filed++
@@ -148,7 +132,9 @@ func (s *Server) fileNodeQuota(ep *store.Endpoint, c store.Credential, id string
 		if ok5 { // an Ultra account has no 5-hour window: left at zero, as the hub's own reader leaves it
 			snap.FiveHour = model.Window{Utilization: p5, ResetsAt: nodeQuotaReset(q.Reset5, at)}
 		}
-		if err := s.Store.InsertLimits(snap); err != nil {
+		// the node's reading is the hub's to inject (§5.5): filed by the
+		// core under the credential identity, saying the hub filed it
+		if err := s.cred().FileLimits(snap, credgate.ReadingByHub); err != nil {
 			return err
 		}
 		if uuid != "" {
@@ -168,7 +154,7 @@ func (s *Server) fileNodeQuota(ep *store.Endpoint, c store.Credential, id string
 		qs.Windows = append(qs.Windows, model.QuotaWindow{ID: "codex:secondary", LimitID: "codex", Label: "codex · secondary",
 			Minutes: nodeQuotaMinutes(q.Win7, 10080), UsedPercent: p7, ResetsAt: nodeQuotaReset(q.Reset7, at)})
 		qs.Blocked = p7 >= 100 || (ok5 && p5 >= 100)
-		if err := s.Store.InsertQuota(qs); err != nil {
+		if err := s.cred().FileQuota(qs); err != nil {
 			return err
 		}
 		if uuid != "" {

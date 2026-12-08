@@ -27,6 +27,7 @@ func (s *Server) cred() credgate.Core {
 		Policies:       credgate.SettingsPolicies(s.Store),
 		Budgets:        credgate.SettingsBudgets(s.Store),
 		Hub:            credHub{s},
+		Readings:       s.Store,
 		Limits:         &s.limits,
 		Passes:         &s.sessCred,
 		SessionKey:     s.SessionCredKey,
@@ -46,7 +47,7 @@ func (s *Server) credStore() credgate.Store { return credgate.StoreOf(s.Store) }
 
 // credHub answers the in-process core's questions (credgate.Hub) with the
 // hub's own rules and tables — each one a claim or a pushed document once the
-// core runs on its own (P1 ③b).
+// core runs on its own (P1 ③c).
 type credHub struct{ s *Server }
 
 func (h credHub) SourcePolicy(endpointID, principal string) (credgate.SourcePolicy, error) {
@@ -84,10 +85,6 @@ func (h credHub) BudgetVerdict(c *credgate.PassClaims) (bool, string, string) {
 
 func (h credHub) LimitsSnapshot(c store.Credential) *model.LimitsSnapshot {
 	return h.s.credentialSnapshot(c)
-}
-
-func (h credHub) LatestQuota(credentialID string) (*model.QuotaSnapshot, error) {
-	return h.s.Store.LatestQuota(credentialID)
 }
 
 func (h credHub) NotePoolResolve(principal string, now time.Time) {

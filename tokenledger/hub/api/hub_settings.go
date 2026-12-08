@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
@@ -297,7 +298,7 @@ func isHubSettingKey(key string) bool {
 // runs. <account> is the credential's account as /v1/fleet/credentials
 // lists it. The hub still leases it, flagged paused, so a session already
 // on it finishes; a node that reads the flag starts no new one there.
-const PoolPausedPrefix = "pool.paused."
+const PoolPausedPrefix = credgate.PoolPausedPrefix
 
 // poolPausedKey parses pool.paused.<account>.
 func poolPausedKey(key string) (string, bool) {
@@ -310,14 +311,7 @@ func poolPausedKey(key string) (string, bool) {
 
 // pausedAccounts is every pool account an admin paused, sorted.
 func pausedAccounts(settings map[string]string) []string {
-	out := []string{}
-	for k, v := range settings {
-		if acct, ok := poolPausedKey(k); ok && strings.EqualFold(v, "on") {
-			out = append(out, acct)
-		}
-	}
-	sort.Strings(out)
-	return out
+	return credgate.PausedPoolAccounts(settings)
 }
 
 // machineLoginKey parses user.<id>.machine_login. <id> is a GitHub ID — bare

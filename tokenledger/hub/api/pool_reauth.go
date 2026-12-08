@@ -47,19 +47,16 @@ func poolReauthWhy(r HubQuotaRead, n int, since time.Time) string {
 // poolReauthMark marks r's credential reauth_required unless it is already;
 // true when this call marked it.
 func (s *Server) poolReauthMark(r HubQuotaRead, n int, since, at time.Time) bool {
-	c, err := s.credStore().Credential(r.Owner, r.Provider, r.Account)
-	if err != nil || c == nil || c.ReauthRequired || !s.cred().On() || s.cred().CredentialID(*c) != r.CredentialID {
-		return false
-	}
-	why := poolReauthWhy(r, n, since)
-	// An OAuth credential's cached access is what was refused: dropped, so
-	// the next probe refreshes instead of reading with it again.
-	if err := s.credStore().MarkReauthRequired(r.Owner, r.Provider, r.Account, why, c.Kind != credgate.KindSetupToken && c.Kind != credgate.KindAPIKey, at); err != nil {
+	// The core marks it (and drops an OAuth source's cached access, so the
+	// next probe refreshes instead of reading with it again).
+	marked, err := s.cred().MarkReauth(r.Owner, r.Provider, r.Account, r.CredentialID, poolReauthWhy(r, n, since), HubQuotaEndpoint, at)
+	if err != nil {
 		log.Printf("pool reauth: mark %s: %v", poolReloginSubject(r), err)
 		return false
 	}
-	_ = s.credStore().AddCredAudit(store.CredAudit{At: at, Action: store.CredReauth, PrincipalID: r.Owner, Provider: r.Provider,
-		Account: r.Account, EndpointID: HubQuotaEndpoint, Detail: why})
+	if !marked {
+		return false
+	}
 	log.Printf("pool reauth: %s marked reauth_required — %d quota reads refused since %s", poolReloginSubject(r), n, since.UTC().Format(time.RFC3339))
 	s.BroadcastCreds("pool credential needs a new login")
 	return true
@@ -69,19 +66,9 @@ func (s *Server) poolReauthMark(r HubQuotaRead, n int, since, at time.Time) bool
 // read used the stored token itself) or one the quota reader set. A refresh
 // token the provider refused stays marked until a new login is stored.
 func (s *Server) poolReauthLift(r HubQuotaRead, at time.Time) bool {
-	c, err := s.credStore().Credential(r.Owner, r.Provider, r.Account)
-	if err != nil || c == nil || !c.ReauthRequired {
+	if !s.cred().LiftReauth(r.Owner, r.Provider, r.Account, HubQuotaEndpoint, "cleared: a quota read succeeded", at) {
 		return false
 	}
-	if c.Kind != credgate.KindSetupToken && c.Kind != credgate.KindAPIKey && !strings.HasPrefix(c.RefreshError, credgate.QuotaReauthPrefix) {
-		return false
-	}
-	cleared, err := s.credStore().ClearReauthRequired(r.Owner, r.Provider, r.Account, at)
-	if err != nil || !cleared {
-		return false
-	}
-	_ = s.credStore().AddCredAudit(store.CredAudit{At: at, Action: store.CredReauth, PrincipalID: r.Owner, Provider: r.Provider,
-		Account: r.Account, EndpointID: HubQuotaEndpoint, Detail: "cleared: a quota read succeeded"})
 	log.Printf("pool reauth: %s works again — mark lifted", poolReloginSubject(r))
 	s.BroadcastCreds("pool credential works again")
 	return true
@@ -163,7 +150,7 @@ func (s *Server) poolReauthNoticeMsg(n store.Notice, en bool, base string) (noti
 		return noticeMsg{}, false, nil
 	}
 	id, owner, provider, account := n.Refs[0], n.Refs[1], n.Refs[2], n.Refs[3]
-	c, err := s.credStore().Credential(owner, provider, account)
+	c, err := s.cred().Source(owner, provider, account)
 	if err != nil {
 		return noticeMsg{}, false, nil // deleted since: nothing to fix
 	}
@@ -262,7 +249,7 @@ func (s *Server) handleAdminSubsReauth(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []PoolReauthItem{}
 	if s.Store != nil && s.cred().On() {
-		creds, err := s.credStore().Credentials("")
+		creds, err := s.cred().ListSources("")
 		if err != nil {
 			httpError(w, 500, "无法读取订阅")
 			return

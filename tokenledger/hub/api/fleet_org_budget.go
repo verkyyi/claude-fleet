@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 )
 
 // An organization's budget (task PNWW): fleet.org_budget.<org_id> =
@@ -98,7 +98,9 @@ type OrgBudgetState struct {
 }
 
 // orgBudgetState is org's standing now; a budget that does not parse is no
-// budget (the settings PUT refuses one).
+// budget (the settings PUT refuses one). The verdict is the core's (P1 ③b):
+// the three windows, translated by orgBudgetDoc, over the rows filed under
+// the organization; the line is the hub's.
 func (s *Server) orgBudgetState(org string, now time.Time) (OrgBudgetState, error) {
 	st := OrgBudgetState{OrgID: org}
 	settings, err := s.Store.FleetSettings()
@@ -107,47 +109,22 @@ func (s *Server) orgBudgetState(org string, now time.Time) (OrgBudgetState, erro
 	}
 	b, _ := parseOrgBudget(settings[OrgBudgetPrefix+org])
 	st.Budget, st.Limit5h, st.LimitWeek, st.LimitMonth = b.String(), b.H5, b.Week, b.Month
-	rows, err := s.Store.OrgUsageSince(org, now.Add(-budgetWindowMonth))
+	evs, err := s.cred().EvalBudgets([]credgate.BudgetDoc{orgBudgetDoc(org, b)}, now)
 	if err != nil {
 		return st, err
 	}
-	in := func(win time.Duration) []store.OrgUsageRow {
-		cut := now.Add(-win)
-		var out []store.OrgUsageRow
-		for _, r := range rows {
-			if !r.At.Before(cut) {
-				out = append(out, r)
-			}
-		}
-		return out
-	}
-	sum := func(rs []store.OrgUsageRow) (n int64) {
-		for _, r := range rs {
-			n += r.Tokens
-		}
-		return n
-	}
-	r5, rw := in(budgetWindow5h), in(budgetWindowWeek)
-	st.Used5h, st.UsedWeek, st.UsedMonth = sum(r5), sum(rw), sum(rows)
-	over := func(window string, used, limit int64, win time.Duration, rs []store.OrgUsageRow) bool {
-		if limit <= 0 || used < limit {
-			return false
-		}
-		left := used
+	ev := evs[0]
+	st.Used5h, st.UsedWeek, st.UsedMonth = ev.Rules[0].Used, ev.Rules[1].Used, ev.Rules[2].Used
+	if ev.Over {
+		r := ev.Rules[ev.Rule]
 		var at time.Time
-		for _, r := range rs {
-			left -= r.Tokens
-			if left < limit {
-				at = r.At.Add(win)
-				break
-			}
-		}
-		st.Over, st.Window, st.Error = true, window, OrgBudgetExceeded
-		if !at.IsZero() {
+		st.Over, st.Window, st.Error = true, r.Name, OrgBudgetExceeded
+		if r.ResetAt != nil {
+			at = *r.ResetAt
 			st.ResetAt = &at
 		}
-		name := map[string]string{"5h": "近 5 小时", "week": "近 7 天", "month": "近 30 天"}[window]
-		st.Message = fmt.Sprintf("已达组织额度（%s）：%s已用 %s / 上限 %s token", org, name, humanTokens(used), humanTokens(limit))
+		name := map[string]string{"5h": "近 5 小时", "week": "近 7 天", "month": "近 30 天"}[r.Name]
+		st.Message = fmt.Sprintf("已达组织额度（%s）：%s已用 %s / 上限 %s token", org, name, humanTokens(r.Used), humanTokens(r.Limit))
 		if !at.IsZero() {
 			d := at.Sub(now).Round(time.Minute)
 			if d < time.Minute {
@@ -156,12 +133,19 @@ func (s *Server) orgBudgetState(org string, now time.Time) (OrgBudgetState, erro
 			st.Message += "，约 " + humanDur(d) + "后恢复"
 		}
 		st.Message += "（" + OrgBudgetExceeded + "；额度由管理员或组织管理员设置）"
-		return true
-	}
-	if !over("5h", st.Used5h, b.H5, budgetWindow5h, r5) && !over("week", st.UsedWeek, b.Week, budgetWindowWeek, rw) {
-		over("month", st.UsedMonth, b.Month, budgetWindowMonth, rows)
 	}
 	return st, nil
+}
+
+// orgBudgetDoc translates an organization's budget into §4's document: three
+// rolling windows over the organization's rows, each summed even unlimited.
+func orgBudgetDoc(org string, b OrgBudget) credgate.BudgetDoc {
+	m := credgate.Meter{Ledger: credgate.LedgerOrg, ID: org}
+	return credgate.BudgetDoc{Subject: "org:" + org, Rules: []credgate.BudgetRule{
+		{Window: credgate.WindowRolling, Name: "5h", Span: "5h", LimitTokens: b.H5, Code: OrgBudgetExceeded, Meter: m},
+		{Window: credgate.WindowRolling, Name: "week", Span: "7d", LimitTokens: b.Week, Code: OrgBudgetExceeded, Meter: m},
+		{Window: credgate.WindowRolling, Name: "month", Span: "30d", LimitTokens: b.Month, Code: OrgBudgetExceeded, Meter: m},
+	}}
 }
 
 // applyOrgBudget holds st (a person not over their own budget) to their

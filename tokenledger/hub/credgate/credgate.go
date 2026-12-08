@@ -22,6 +22,7 @@ import (
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/model"
 )
 
 // Core is everything the hub asks of the credential gateway core in-process.
@@ -71,7 +72,7 @@ type Core interface {
 	// ── P1 ③a: the core's decisions, moved out of hub/api ──────────────────
 	// (docs/dev/CRED-GATEWAY.md §2, §7 ③a). Embedded they read the core's
 	// store, vault, policy source and memory, and ask the host only what
-	// Hub names; a remote core (③b) answers the same calls over HTTP.
+	// Hub names; a remote core (③c) answers the same calls over HTTP.
 
 	// Source policy (§3.2): judge sources against an allowance the host built.
 	Verdict(c Credential, p SourcePolicy) (uuid, why string)
@@ -117,6 +118,57 @@ type Core interface {
 	PassesSignedBefore(t, now time.Time) (int, error)
 	ForgetPass(id string)
 	Preflight(cl Claims, provider string) (verdict, reason string, accounts int)
+
+	// ── P1 ③b: what was left in hub/api, moved behind the same door ────────
+
+	// Custody (§2.15): the sources' rows, revocations, the audit.
+	ListSources(principal string) ([]Credential, error)
+	Source(owner, provider, account string) (*Credential, error)
+	BedrockSources() ([]Credential, error)
+	DeleteSource(owner, provider, account string) error
+	SetSourceClass(owner, provider, account, class string, now time.Time) error
+	Revoked(machine, principal string) (*CredRevocation, error)
+	Revocations() ([]CredRevocation, error)
+	Revoke(machine, principal, reason string, now time.Time) error
+	Unrevoke(machine, principal string) (bool, error)
+	Audit(a CredAudit) error
+	AuditLog(principal string, limit int) ([]CredAudit, error)
+
+	// A trusted, separated machine's lease (§2.9).
+	LeaseForMachine(ctx context.Context, cl Claims, rejected []UpstreamRejected) (MachineLease, error)
+
+	// Budgets (§4) and the ledger (§2.10, §2.14): the hub's rules, translated
+	// into documents, evaluated over the core's ledger; the ledger's writes
+	// and the reads a page shows beside a standing.
+	EvalBudgets(docs []BudgetDoc, now time.Time) ([]BudgetEval, error)
+	PersonUsage(principal string, since time.Time) ([]PersonUsageRow, error)
+	PricedUsage(principal string, since time.Time) ([]PersonModelUsage, error)
+	SvcUsage(principal, tenant string, since, until time.Time) ([]SvcUsageRow, error)
+	RecordUsage(u PoolUsage) error
+	RecordAggregate(principal, provider string, tokens, requests int64, now time.Time) error
+
+	// A source's quota readings (§8 #6): filed under its credential identity,
+	// with who filed them; the read bookkeeping; a node report's admission.
+	FileLimits(snap *model.LimitsSnapshot, by string) error
+	FileQuota(q model.QuotaSnapshot) error
+	QuotaRead(id string) (*CredentialQuotaRead, error)
+	NoteQuotaRead(id string, at time.Time, note string) error
+	AcceptNodeReading(endpointID, person, provider, account string, at, since time.Time) (Credential, string, bool)
+	CapacityCatalog() (PlanCapacityRevision, error)
+
+	// The login flows' core half (§2.16): the «needs a new login» mark and a
+	// browser login's one-time state.
+	MarkReauth(owner, provider, account, credentialID, why, endpointID string, at time.Time) (bool, error)
+	LiftReauth(owner, provider, account, endpointID, detail string, at time.Time) bool
+	SpendLoginState(nonce string, expires, now time.Time) (bool, error)
+
+	// The relay pass frl2 (§2.17): minted and verified with the pass key.
+	MintRelayPass2(machine, login, principal string, now time.Time) (tok, word string, exp time.Time, err error)
+	VerifyRelayPass2(tok string, now time.Time) (*RelayPass2Claims, string)
+
+	// The Bedrock fallback's decision (§8 #10) and its month's spend.
+	BedrockFallback(cr BedrockCaller, c *PassClaims, model string, now time.Time) (credproxy.Fallback, error)
+	BedrockSpendUSD(now time.Time) (float64, error)
 
 	// The plan capacity catalog and the chooser's preview (§2.15).
 	Capacity() (current PlanCapacityRevision, history []PlanCapacityRevision, err error)

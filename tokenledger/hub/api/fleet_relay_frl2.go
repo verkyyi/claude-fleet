@@ -2,16 +2,14 @@ package api
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -36,23 +34,23 @@ import (
 // when it is used, or at 80 % of its life) — never on a timer of its own.
 // No key ⇒ the hub mints frl1 exactly as before (TestRelayFrl2OffAddsNothing).
 
+// The pass itself — claims, signature, mint and verify — is the core's
+// (credgate/relaypass.go, P1 ③b); these names forward to it.
 const (
-	relayPass2Prefix = "frl2."
+	relayPass2Prefix = credgate.RelayPass2Prefix
 	// RelayPassTTL is an frl2 pass's life.
-	RelayPassTTL = 4 * time.Hour
-	// relayPass2Word marks an frl2 jti in the machine's setting
-	// (`<login>:frl2@<jti>`), beside frl1's bare hashes.
-	relayPass2Word = "frl2@"
+	RelayPassTTL   = credgate.RelayPassTTL
+	relayPass2Word = credgate.RelayPass2Word
 )
 
-type relayPass2Claims struct {
-	V         int    `json:"v"`
-	JTI       string `json:"jti"`
-	Machine   string `json:"machine"`
-	Login     string `json:"login"`
-	Principal string `json:"principal"`
-	Iat       int64  `json:"iat"`
-	Exp       int64  `json:"exp"`
+type relayPass2Claims = credgate.RelayPass2Claims
+
+func signRelayPass2(c relayPass2Claims, key ed25519.PrivateKey) string {
+	return credgate.SignRelayPass2(c, key)
+}
+
+func parseRelayPass2(tok string, pub ed25519.PublicKey, now time.Time) (*relayPass2Claims, string) {
+	return credgate.ParseRelayPass2(tok, pub, now)
 }
 
 // LoadRelaySignKey reads the relay pass signing key:
@@ -112,79 +110,15 @@ func (s *Server) RelayPubPrev() string {
 	return base64.StdEncoding.EncodeToString(s.RelaySignPubPrev)
 }
 
-// relayPubs are the keys an frl2 / fcp-h2 verifies under: the current one,
-// then the retiring one.
-func (s *Server) relayPubs() []ed25519.PublicKey {
-	if len(s.RelaySignKey) != ed25519.PrivateKeySize {
-		return nil
-	}
-	out := []ed25519.PublicKey{s.RelaySignKey.Public().(ed25519.PublicKey)}
-	if len(s.RelaySignPubPrev) == ed25519.PublicKeySize {
-		out = append(out, s.RelaySignPubPrev)
-	}
-	return out
-}
-
-func signRelayPass2(c relayPass2Claims, key ed25519.PrivateKey) string {
-	raw, _ := json.Marshal(c)
-	body := relayPass2Prefix + base64.RawURLEncoding.EncodeToString(raw)
-	return body + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(body)))
-}
-
-// parseRelayPass2 checks shape, signature and life; the reason is what a
-// refusal says.
-func parseRelayPass2(tok string, pub ed25519.PublicKey, now time.Time) (*relayPass2Claims, string) {
-	if !strings.HasPrefix(tok, relayPass2Prefix) {
-		return nil, "not a relay pass"
-	}
-	i := strings.LastIndexByte(tok, '.')
-	if i <= len(relayPass2Prefix) {
-		return nil, "malformed relay pass"
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(tok[i+1:])
-	if err != nil || len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, []byte(tok[:i]), sig) {
-		return nil, "bad relay pass signature"
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(tok[len(relayPass2Prefix):i])
-	if err != nil {
-		return nil, "malformed relay pass"
-	}
-	var c relayPass2Claims
-	if json.Unmarshal(raw, &c) != nil || c.V != 2 || c.JTI == "" || c.Machine == "" || c.Login == "" {
-		return nil, "malformed relay pass"
-	}
-	if now.Unix() >= c.Exp {
-		return &c, "relay pass expired"
-	}
-	return &c, ""
-}
-
 // mintRelayPass2 is the frl2 half of handleNodeRelayCredential: the pass, and
-// the setting word that names it as this login's current one.
+// the setting word that names it as this login's current one (the core's).
 func (s *Server) mintRelayPass2(machine, login, principal string, now time.Time) (tok, word string, exp time.Time, err error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", "", time.Time{}, err
-	}
-	jti := hex.EncodeToString(b[:])
-	exp = now.Add(RelayPassTTL)
-	tok = signRelayPass2(relayPass2Claims{V: 2, JTI: jti, Machine: machine, Login: login, Principal: principal,
-		Iat: now.Unix(), Exp: exp.Unix()}, s.RelaySignKey)
-	return tok, relayPass2Word + jti, exp, nil
+	return s.cred().MintRelayPass2(machine, login, principal, now)
 }
 
 // relayJudge2 is the hub's verdict on an frl2 pass.
 func (s *Server) relayJudge2(tok string, now time.Time) relayVerdict {
-	if len(s.RelaySignKey) != ed25519.PrivateKeySize {
-		return relayVerdict{why: "relay passes v2 are off on this hub"}
-	}
-	var c *relayPass2Claims
-	why := "bad relay pass signature"
-	for _, pub := range s.relayPubs() {
-		if c, why = parseRelayPass2(tok, pub, now); why != "bad relay pass signature" {
-			break
-		}
-	}
+	c, why := s.cred().VerifyRelayPass2(tok, now)
 	if why != "" {
 		return relayVerdict{why: why}
 	}
@@ -198,7 +132,7 @@ func (s *Server) relayJudge2(tok string, now time.Time) relayVerdict {
 	if !s.machineTrusted(c.Machine, settings) {
 		return relayVerdict{why: c.Machine + " is not a trusted machine"}
 	}
-	if rev, err := s.credStore().RevokedFor(c.Machine, c.Principal); err != nil {
+	if rev, err := s.cred().Revoked(c.Machine, c.Principal); err != nil {
 		return relayVerdict{why: "the hub could not read its revocations"}
 	} else if rev != nil {
 		return relayVerdict{why: c.Machine + " was revoked"}

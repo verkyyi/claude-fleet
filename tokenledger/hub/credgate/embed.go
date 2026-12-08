@@ -16,7 +16,7 @@ import (
 //
 // The core's logic reads nothing else: not hub/store, not the settings cache
 // beyond Policies, not a node connection. What it asks Hub is exactly what a
-// remote core (③b) is told by a claim or a pushed document instead (each
+// remote core (③c) is told by a claim or a pushed document instead (each
 // method of Hub names its replacement).
 type Deps struct {
 	Vault    *credvault.Vault
@@ -24,6 +24,10 @@ type Deps struct {
 	Policies PolicySource
 	Budgets  BudgetSource
 	Hub      Hub
+	// Readings is the readings tables (§8 #6): the core files and reads a
+	// source's quota readings under its credential identity. Nil = none
+	// filed, none read.
+	Readings Readings
 
 	// Limits is the 429 memory (§8 #5: per process embedded); Passes the
 	// verified passes' cache. Both outlive one call — the host keeps them and
@@ -40,38 +44,44 @@ type Deps struct {
 	SignPubPrev    ed25519.PublicKey
 }
 
-// Hub is what the embedded core still asks its host, in-process. Each answer
-// is a fact the hub owns (docs/dev/CRED-GATEWAY.md §1, §3.2); a remote core
-// (③b) gets it from a claim or a pushed document instead — named on each
-// method. Nothing here hands the core a hub table.
+// Hub is what the embedded core still asks its host, in-process: only what a
+// claim cannot carry yet. Each answer is a fact the hub owns
+// (docs/dev/CRED-GATEWAY.md §1, §3.2); a remote core (③c) gets it from a
+// claim, a pushed document or an event instead — named on each method.
+// Nothing here hands the core a hub table. ③b removed LatestQuota (the core
+// reads its own readings, Deps.Readings).
 type Hub interface {
 	// SourcePolicy is the allowance for a session on endpointID ("" = no
-	// endpoint) for principal. ③b: composed from the pushed "m:<machine>" /
+	// endpoint) for principal. ③c: composed from the pushed "m:<machine>" /
 	// "p:<pid>" / "mode" documents the claims' Policies name.
 	SourcePolicy(endpointID, principal string) (SourcePolicy, error)
 	// MachineDenied is why the machine's policy leaves principal out ("" =
-	// allowed). ③b: part of the pushed "m:<machine>" document.
+	// allowed). ③c: part of the pushed "m:<machine>" document.
 	MachineDenied(endpointID, machine, principal string) (string, error)
 	// SvcStandingRevoked is why a service's standing pass no longer holds
-	// (its token, its service) — "" = it holds. ③b: the service is the
+	// (its token, its service) — "" = it holds. ③c: the service is the
 	// core's own caller, and its key's validity the core's own fact (§6.2).
 	SvcStandingRevoked(row SessionCred, now time.Time) (string, error)
-	// PrincipalForLease is the person a login on endpointID is now. ③b: the
+	// PrincipalForLease is the person a login on endpointID is now. ③c: the
 	// claims' sub.
 	PrincipalForLease(endpointID, machine, osUser string, now time.Time) (string, error)
 	// BudgetVerdict is whether a pass's person / organization / service is
-	// over budget, with its refusal code and line. ③b: the core evaluates
-	// the pushed budget rules the claims' Budgets name (§4).
+	// over budget, with its refusal code and line. ③b moved the evaluation
+	// into the core (EvalBudgets over the hub's translated documents); the
+	// hub still composes the words and the plan allowance. ③c: the core
+	// evaluates the pushed documents the claims' Budgets name, the words
+	// carried by the documents (§4).
 	BudgetVerdict(c *PassClaims) (over bool, code, msg string)
-	// LimitsSnapshot / LatestQuota are a source's latest readings (shared
-	// tables limit_snapshots / quota_snapshots). ③b: the core's own rows,
-	// once the readings table carries its `source` column (§8 #6).
+	// LimitsSnapshot is a Claude source's latest reading as the hub shows it:
+	// the freshest of the hub's own read and every node's report, merged by
+	// the hub's limits view. It stays the hub's while a node's /v1/node/usage
+	// report is hub-injected (§5.5). ③c: the core reads its own rows
+	// (Readings, source 'credgate') and a remote core is pushed the node's.
 	LimitsSnapshot(c Credential) *model.LimitsSnapshot
-	LatestQuota(credentialID string) (*model.QuotaSnapshot, error)
 	// NotePoolResolve: a request is about to go out on the pool for
-	// principal (the silent-ledger watch's half). ③b: an event (§2.11).
+	// principal (the silent-ledger watch's half). ③c: an event (§2.11).
 	NotePoolResolve(principal string, now time.Time)
-	// AuditWorker writes one fleet audit row. ③b: an event (§2.11).
+	// AuditWorker writes one fleet audit row. ③c: an event (§2.11).
 	AuditWorker(actor, workerID, workerKey, action, fleetID, detail string, now time.Time)
 }
 

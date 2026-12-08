@@ -40,7 +40,7 @@ func (s *Server) credentialLimits(c store.Credential) (*LimitsView, error) {
 	if v.Available {
 		v.ReadStatus = "ok"
 	}
-	r, err := s.credStore().CredentialQuotaRead(id)
+	r, err := s.cred().QuotaRead(id)
 	if err != nil {
 		return nil, err
 	}

@@ -199,6 +199,10 @@ type LimitsSnapshot struct {
 	// known account the hub resolves this label instead (claude-fleet#2104).
 	// Empty for every other reading; an older hub ignores it.
 	CredentialLabel string `json:"credential_label,omitempty"`
+
+	// Source is who filed the reading on the hub ("hub" / "credgate"): the
+	// readings table's own column, never on the wire.
+	Source string `json:"-"`
 }
 
 // Attribution reports what the agent refused to attribute, and why.

@@ -4,7 +4,7 @@ package credgate
 // (docs/dev/CRED-GATEWAY.md §3.1): who it is for, on which machine, at which
 // trust, which policies and budgets bind it, and which task it is filed under.
 //
-// The JSON is the wire form step ③b signs (`fga1.<b64url(claims)>.<sig>`):
+// The JSON is the wire form step ③c signs (`fga1.<b64url(claims)>.<sig>`):
 // the field names below are §3.1's, so a remote core reads exactly this
 // struct. Embedded (③a, today) nothing is signed and nothing crosses a
 // network — the hub fills a Claims in its own process and hands it to the
@@ -13,7 +13,7 @@ package credgate
 // Envelope fields (Iss, Aud, Iat, Exp, JTI, Act) are only meaningful once
 // signed; embedded they are left empty and the core does not read them.
 type Claims struct {
-	// Envelope (③b): issuer = the caller's id, audience = this core
+	// Envelope (③c): issuer = the caller's id, audience = this core
 	// instance, issued / expires (≤ 120 s apart), a nonce the replay cache
 	// keys on, and the action the claims were signed for.
 	Iss string `json:"iss,omitempty"`
@@ -26,7 +26,7 @@ type Claims struct {
 	// Sub is the subject the request is for: a person's principal id
 	// ("gh:<id>"), a service ("svc:<name>"), the shared pool's sentinel.
 	// Opaque to the core (§0 «主体»). The hub's p:<pid> prefix is the push's
-	// key space (③b); embedded the bare principal id is used, as today.
+	// key space (③c); embedded the bare principal id is used, as today.
 	Sub string `json:"sub,omitempty"`
 	// WorkerID is the session (<fleet uuid>/<fleet id>).
 	WorkerID string `json:"worker_id,omitempty"`
@@ -42,8 +42,12 @@ type Claims struct {
 	Endpoint string `json:"endpoint,omitempty"`
 	OSUser   string `json:"os_user,omitempty"`
 	// Trust is "trusted" | "untrusted"; required "trusted" only for a lease
-	// and a relay pass (§3.2), neither of which moved in ③a.
+	// and a relay pass (§3.2).
 	Trust string `json:"trust,omitempty"`
+	// Separated: the login's newest heartbeat says its tokens are out of its
+	// sessions' reach (credsep=separated) — required for a lease (§2.9). The
+	// hub judges it (P1 ③b), as it judges Trust.
+	Separated bool `json:"separated,omitempty"`
 
 	// Policies / Budgets are the keys of the pushed source policies and
 	// budget rules that bind this request (§3.2, §4: "p:<pid>",
@@ -67,7 +71,7 @@ type Claims struct {
 	Run    string `json:"run,omitempty"`
 }
 
-// Actions a Claims may be signed for (③b; §3.1 "act").
+// Actions a Claims may be signed for (③c; §3.1 "act").
 const (
 	ActMint   = "mint"
 	ActRenew  = "renew"

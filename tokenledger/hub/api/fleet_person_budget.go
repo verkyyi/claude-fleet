@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -172,31 +173,31 @@ func personBudgets(settings map[string]string) map[string]PersonBudget {
 }
 
 // personBudgetStates answers for one person, or everyone with a budget or
-// any usage this week when principal is "".
+// any usage this week when principal is "". The rules are the hub's — a
+// person's limit, their trial terms (and their plan, applied here) — and the
+// verdict the credential gateway core's: the hub translates each person's
+// rules into §4's documents (personBudgetDoc) and the core sums its ledger
+// against them (Core.EvalBudgets, P1 ③b). The words are the hub's again.
 func (s *Server) personBudgetStates(principal string, now time.Time) ([]PersonBudgetState, error) {
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
 		return nil, err
 	}
 	budgets := personBudgets(settings)
-	rows, err := s.credStore().PersonUsageSince(principal, now.Add(-budgetWindowWeek))
-	if err != nil {
-		return nil, err
-	}
-	by := map[string][]store.PersonUsageRow{}
-	for _, r := range rows {
-		by[r.Principal] = append(by[r.Principal], r)
-	}
 	var ids []string
 	if principal != "" {
 		ids = []string{principal}
 	} else {
+		rows, err := s.cred().PersonUsage("", now.Add(-budgetWindowWeek))
+		if err != nil {
+			return nil, err
+		}
 		seen := map[string]bool{}
 		for id := range budgets {
 			seen[id] = true
 		}
-		for id := range by {
-			seen[id] = true
+		for _, r := range rows {
+			seen[r.Principal] = true
 		}
 		for k := range settings {
 			if strings.HasPrefix(k, MemberLimitsPrefix) {
@@ -208,11 +209,25 @@ func (s *Server) personBudgetStates(principal string, now time.Time) ([]PersonBu
 		}
 		sort.Strings(ids)
 	}
+	type terms struct {
+		l  MemberLimits
+		ok bool
+	}
+	lims := make([]terms, len(ids))
+	docs := make([]credgate.BudgetDoc, len(ids))
+	for i, id := range ids {
+		lims[i].l, lims[i].ok = memberLimitsOf(settings, id)
+		docs[i] = personBudgetDoc(id, budgets[id], lims[i].l, lims[i].ok)
+	}
+	evs, err := s.cred().EvalBudgets(docs, now)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]PersonBudgetState, 0, len(ids))
-	for _, id := range ids {
-		st := budgetState(id, budgets[id], by[id], now)
-		if l, ok := memberLimitsOf(settings, id); ok {
-			s.applyMemberLimits(&st, l, now)
+	for i, id := range ids {
+		st := budgetStateOf(id, budgets[id], evs[i], now)
+		if lims[i].ok {
+			applyMemberLimits(&st, lims[i].l, evs[i].Rules[2], now)
 			st.UpgradeAsked = upgradeAskedOf(settings, id)
 		}
 		s.applyTmPlan(&st, now)
@@ -234,42 +249,46 @@ func (s *Server) personBudgetState(principal string, now time.Time) (PersonBudge
 	return st[0], nil
 }
 
-// budgetState sums one person's buckets (oldest first) into both windows.
-func budgetState(id string, b PersonBudget, rows []store.PersonUsageRow, now time.Time) PersonBudgetState {
-	st := PersonBudgetState{Principal: id, Budget: b.String(), Limit5h: b.H5, LimitWeek: b.Week}
-	cut5h := now.Add(-budgetWindow5h)
-	var in5h []store.PersonUsageRow
-	for _, r := range rows {
-		st.UsedWeek += r.Tokens
-		if !store.PersonBucketStart(r.Bucket).Add(store.PersonUsageBucket).Before(cut5h) {
-			st.Used5h += r.Tokens
-			st.Requests5h += r.Requests
-			in5h = append(in5h, r)
+// personBudgetDoc translates a person's rules into §4's generic document: the
+// two rolling windows of their limit over the per-person ledger (always both,
+// a window with no limit still summed for the page), then — on a trial — one
+// fixed window over their priced pool usage since the trial began.
+func personBudgetDoc(id string, b PersonBudget, l MemberLimits, trial bool) credgate.BudgetDoc {
+	m := credgate.Meter{Ledger: credgate.LedgerPerson, ID: id}
+	d := credgate.BudgetDoc{Subject: "p:" + id, Rules: []credgate.BudgetRule{
+		{Window: credgate.WindowRolling, Name: "5h", Span: "5h", LimitTokens: b.H5, Code: PersonBudgetExceeded, Meter: m},
+		{Window: credgate.WindowRolling, Name: "week", Span: "7d", LimitTokens: b.Week, Code: PersonBudgetExceeded, Meter: m},
+	}}
+	if trial {
+		r := credgate.BudgetRule{Window: credgate.WindowFixed, Name: "trial", LimitTokens: l.Tokens, LimitUSD: l.USD,
+			Code: PersonBudgetExceeded, Meter: credgate.Meter{Ledger: credgate.LedgerPriced, ID: id}}
+		if !l.Since.IsZero() {
+			since := l.Since
+			r.Since = &since
 		}
+		if !l.Until.IsZero() {
+			until := l.Until
+			r.Until = &until
+		}
+		d.Rules = append(d.Rules, r)
 	}
-	over := func(window string, used, limit int64, win time.Duration, rs []store.PersonUsageRow) bool {
-		if limit <= 0 || used < limit {
-			return false
-		}
-		// frees up when enough of the oldest buckets leave the window
-		left := used
+	return d
+}
+
+// budgetStateOf is one person's standing against their limit, from the core's
+// answer: both windows' use, and — over — which, until when and the line.
+func budgetStateOf(id string, b PersonBudget, ev credgate.BudgetEval, now time.Time) PersonBudgetState {
+	st := PersonBudgetState{Principal: id, Budget: b.String(), Limit5h: b.H5, LimitWeek: b.Week}
+	st.Used5h, st.Requests5h, st.UsedWeek = ev.Rules[0].Used, ev.Rules[0].Requests, ev.Rules[1].Used
+	if ev.Over && ev.Rule <= 1 {
+		r := ev.Rules[ev.Rule]
 		var at time.Time
-		for _, r := range rs {
-			left -= r.Tokens
-			if left < limit {
-				at = store.PersonBucketStart(r.Bucket).Add(store.PersonUsageBucket + win)
-				break
-			}
-		}
-		st.Over, st.Window, st.Error = true, window, PersonBudgetExceeded
-		if !at.IsZero() {
+		st.Over, st.Window, st.Error = true, r.Name, PersonBudgetExceeded
+		if r.ResetAt != nil {
+			at = *r.ResetAt
 			st.ResetAt = &at
 		}
-		st.Message = budgetMessage(window, used, limit, at, now)
-		return true
-	}
-	if !over("5h", st.Used5h, b.H5, budgetWindow5h, in5h) {
-		over("week", st.UsedWeek, b.Week, budgetWindowWeek, rows)
+		st.Message = budgetMessage(r.Name, r.Used, r.Limit, at, now)
 	}
 	return st
 }
@@ -366,7 +385,7 @@ func (s *Server) recordUsage(principal string, rep usageReport, now time.Time) e
 			continue
 		}
 		if !e.split() {
-			if err := s.credStore().AddPersonUsage(principal, e.Provider, e.Tokens, e.Requests, now); err != nil {
+			if err := s.cred().RecordAggregate(principal, e.Provider, e.Tokens, e.Requests, now); err != nil {
 				return err
 			}
 			continue
@@ -376,7 +395,7 @@ func (s *Server) recordUsage(principal string, rep usageReport, now time.Time) e
 		if repo, issue, ok, err := s.Store.LeaseForWorker(e.WorkerID, now); err == nil && ok {
 			u.Repo, u.Issue = repo, issue
 		}
-		if err := s.credStore().AddPoolUsage(u); err != nil {
+		if err := s.cred().RecordUsage(u); err != nil {
 			return err
 		}
 		s.trialSpendWrote(principal, now) // 超线提醒 (WACK C6)
@@ -571,7 +590,7 @@ func (s *Server) handleCredProxyUsage(w http.ResponseWriter, r *http.Request) {
 		u.Repo, u.Issue = repo, issue
 	}
 	u.Tenant = s.svcPassTenant(c) // a service run's tenant (claude-fleet#4006)
-	if err := s.credStore().AddPoolUsage(u); err != nil {
+	if err := s.cred().RecordUsage(u); err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -651,7 +670,7 @@ type PersonUsageDay struct {
 func (s *Server) personUsageDays(principal string, now time.Time) ([]PersonUsageDay, error) {
 	today := now.UTC().Truncate(24 * time.Hour)
 	first := today.AddDate(0, 0, -6)
-	rows, err := s.credStore().PersonUsageSince(principal, first)
+	rows, err := s.cred().PersonUsage(principal, first)
 	if err != nil {
 		return nil, err
 	}

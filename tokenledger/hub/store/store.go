@@ -302,6 +302,11 @@ func migrate(db *sql.DB) error {
 		// The language the person asked in (claude-fleet#4053): their result
 		// is told in it. '' on every request made before = the hub's default.
 		{"hub_access_requests", "lang", "TEXT NOT NULL DEFAULT ''"},
+		// Who filed a limits reading (credential gateway §8 #6): every row
+		// written before the column existed was filed by the hub — from a
+		// node's report or its own probe — so the default IS 'hub', and no
+		// row is rewritten. The core's own readings say 'credgate'.
+		{"limit_snapshots", "source", "TEXT NOT NULL DEFAULT 'hub'"},
 	}
 	for _, a := range adds {
 		has, err := hasColumn(db, a.table, a.column)
@@ -1054,6 +1059,21 @@ func (s *Store) InsertEvents(evs []model.UsageEvent) (inserted, deduped int, err
 }
 
 // InsertLimits stores one limits observation.
+// LimitsSourceHub / LimitsSourceCore say who filed a limits reading: the hub
+// (every row before the column, and every reading the hub still files) or the
+// credential gateway's core.
+const (
+	LimitsSourceHub  = "hub"
+	LimitsSourceCore = "credgate"
+)
+
+func limitsSource(s string) string {
+	if s == "" {
+		return LimitsSourceHub
+	}
+	return s
+}
+
 func (s *Store) InsertLimits(snap *model.LimitsSnapshot) error {
 	scoped, err := json.Marshal(snap.Scoped)
 	if err != nil {
@@ -1063,12 +1083,12 @@ func (s *Store) InsertLimits(snap *model.LimitsSnapshot) error {
 		INSERT INTO limit_snapshots (
 		  account_uuid, endpoint_id, observed_at,
 		  five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at,
-		  scoped_json, extra_usage_json, spend_json, raw_json
-		) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		  scoped_json, extra_usage_json, spend_json, raw_json, source
+		) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 		snap.AccountUUID, snap.EndpointID, fmtTime(snap.ObservedAt),
 		snap.FiveHour.Utilization, fmtTimePtr(snap.FiveHour.ResetsAt),
 		snap.SevenDay.Utilization, fmtTimePtr(snap.SevenDay.ResetsAt),
-		string(scoped), snap.ExtraUsageJSON, snap.SpendJSON, snap.RawJSON)
+		string(scoped), snap.ExtraUsageJSON, snap.SpendJSON, snap.RawJSON, limitsSource(snap.Source))
 	if err != nil {
 		return fmt.Errorf("insert limits snapshot: %w", err)
 	}
