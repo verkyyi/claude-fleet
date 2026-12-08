@@ -1924,7 +1924,7 @@ export CCQUOTA_FLEET_CRED_KEY_FILE=… CCQUOTA_FLEET_SESSION_CRED_KEY_FILE=…  
 ccquota credgate keygen --out hub.seed            # prints the public half
 ccquota credgate caller add --id hub \
   --scopes pass:mint,lease,usage:write,proxy,relay,budget:read,budget:write,policy:write,ledger:read,sources:admin,events:read \
-  --subjects 'p:*,svc:*,m:*,org:*' --public-key <public half>
+  --full-range --public-key <public half>   # p:* svc:* m:* org:* — every route needs all four
 ccquota credgate key mint --caller hub            # prints fgk_… once
 ccquota credgate serve                            # 127.0.0.1:8790 by default
 
