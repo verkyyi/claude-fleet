@@ -15,6 +15,7 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
 )
 
 func (r *rig) remote(t *testing.T, w who) *credgate.Remote {
@@ -528,6 +529,50 @@ func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
 		"Bearer": "Bearer ", "pass in a body": `"cred"`} {
 		if strings.Contains(out, s) || strings.Contains(string(body), s) {
 			t.Fatalf("the log or the answer carries the %s:\n%s\n%s", name, out, body)
+		}
+	}
+}
+
+// TestBackdatedNow (round 2, items B and C): a pass past its life on the
+// core's clock does not resolve, rebind or reach the Bedrock fallback with a
+// caller's backdated now; and the fallback's switch, cap and trial mark are
+// the core's pushed settings — a caller's BedrockCaller{On: true} with the
+// setting off is still off.
+func TestBackdatedNow(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
+	rem := r.remote(t, hub)
+	ctx := context.Background()
+	then := r.clk.now()
+	pc, tok, err := rem.MintPass(credgate.Claims{Sub: "gh:1", WorkerID: "f/w", Machine: "m1"},
+		credgate.MintRequest{Providers: []string{credgate.Claude, credgate.Codex}, TTL: time.Hour}, then)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wide := credgate.BedrockCaller{On: true, CapUSD: 1e9, Profile: "global"}
+	// the switch is the core's: off unless pushed on, whatever the caller says
+	if fb, err := rem.BedrockFallback(wide, &pc, "claude-opus-5-5", then); err != nil || fb.OK || fb.Reason != "off" {
+		t.Fatalf("the fallback with the setting off: %+v %v", fb, err)
+	}
+	if _, err := rem.PushPolicy(ctx, "fleet.fallback.bedrock", []byte("on"), then.UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	r.clk.add(credgate.PassTTL + time.Minute) // the pass ran out on the core's clock
+	res, err := rem.Resolve(ctx, credproxy.ResolveRequest{Cred: tok, Provider: credgate.Codex}, then)
+	if err == nil && res.Valid {
+		t.Fatal("an expired pass resolved on a backdated now")
+	}
+	rb, err := rem.Rebind(ctx, credgate.RebindRequest{Cred: tok, Provider: credgate.Codex, Account: "acct1"}, then)
+	if err == nil && rb.Valid {
+		t.Fatal("an expired pass rebound on a backdated now")
+	}
+	fb, err := rem.BedrockFallback(wide, &pc, "claude-opus-5-5", then)
+	if err != nil || fb.OK || !strings.Contains(fb.Reason, "expired") {
+		t.Fatalf("the fallback on a backdated now: %+v %v", fb, err)
+	}
+	for name, why := range map[string]string{"resolve": res.Reason, "rebind": rb.Reason} {
+		if !strings.Contains(why, "expired") {
+			t.Errorf("%s refused for %q, not its expiry", name, why)
 		}
 	}
 }

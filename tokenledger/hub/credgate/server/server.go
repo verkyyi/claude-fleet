@@ -487,7 +487,20 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		if pc == nil {
 			return nil, &badArgs{"no pass claims"}
 		}
-		cr.Budget = s.failClosedBudget(hub, pc)
+		// round 2, item B: the switch, the cap, the profile and the trial
+		// mark are the core's own pushed settings; the pass is the core's
+		// own row on the core's clock — nothing the caller sends decides
+		now = s.cfg.Now()
+		if why := s.passLive(*pc, now); why != "" {
+			return encodeOut(nil, credproxy.Fallback{OK: false, Reason: "pass: " + why})
+		}
+		cr, off, err := s.fallbackCaller(hub, pc)
+		if err != nil {
+			return nil, err
+		}
+		if off != "" {
+			return encodeOut(nil, credproxy.Fallback{OK: false, Reason: off})
+		}
 		ans, err := core.BedrockFallback(cr, pc, model, now)
 		return encodeOut(err, ans)
 	}
@@ -745,6 +758,53 @@ const (
 	bedrockCapDefault = 200.0
 )
 
+// fallbackCaller is the Bedrock fallback's terms for pc's person, all from
+// what the core holds: the switch, the cap and the profile pushed verbatim
+// (§8 #10), the trial mark from the person's pushed document, the budget the
+// pushed documents (read failing → refused). off is why there is none.
+func (s *Server) fallbackCaller(hub credgate.Hub, pc *credgate.PassClaims) (cr credgate.BedrockCaller, off string, err error) {
+	pol := credgate.TablePolicies(credgate.StoreOf(s.cfg.Store))
+	if on, _, _ := pol.Policy(bedrockOnKey); on != "on" {
+		return cr, "off", nil
+	}
+	cr = credgate.BedrockCaller{On: true, CapUSD: bedrockCapDefault, Profile: credproxy.BedrockProfileGlobal}
+	if v, ok, _ := pol.Policy(bedrockCapKey); ok {
+		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f >= 0 {
+			cr.CapUSD = f
+		}
+	}
+	if v, ok, _ := pol.Policy(bedrockProfileKey); ok && (v == credproxy.BedrockProfileGlobal || v == credproxy.BedrockProfileGeo) {
+		cr.Profile = v
+	}
+	p, err := credgate.PushedPrincipal(hub, pc.Principal)
+	if err != nil {
+		return cr, "", err
+	}
+	if p != nil {
+		cr.Trial = p.Trial
+	}
+	cr.Budget = s.failClosedBudget(hub, pc)
+	return cr, "", nil
+}
+
+// passLive says why pc is not a live pass of this core at now ("" = it is):
+// its row here — the same person, session, machine and tenant — not revoked,
+// and neither the row nor the claims past their expiry on the core's clock.
+func (s *Server) passLive(pc credgate.PassClaims, now time.Time) string {
+	row, err := s.cfg.Store.SessionCredByID(pc.ID)
+	switch {
+	case err != nil || row.ID == "":
+		return "no pass on record by that id"
+	case row.PrincipalID != pc.Principal || row.WorkerID != pc.WorkerID || row.Machine != pc.Machine || row.Tenant != pc.Tenant:
+		return "the claims are not the pass on record"
+	case row.RevokedAt != nil:
+		return "revoked"
+	case !now.Before(row.ExpiresAt) || now.Unix() >= pc.Exp:
+		return "expired"
+	}
+	return ""
+}
+
 func (s *Server) proxyFallback(w http.ResponseWriter, r *http.Request, _ *corestore.Caller) {
 	var req struct {
 		Cred     string `json:"cred"`
@@ -780,22 +840,15 @@ func (s *Server) proxyFallback(w http.ResponseWriter, r *http.Request, _ *corest
 		no("pass: " + v.Reason)
 		return
 	}
-	cr := credgate.BedrockCaller{On: true, CapUSD: bedrockCapDefault, Profile: credproxy.BedrockProfileGlobal}
-	if v, ok, _ := pol.Policy(bedrockCapKey); ok {
-		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && f >= 0 {
-			cr.CapUSD = f
-		}
-	}
-	if v, ok, _ := pol.Policy(bedrockProfileKey); ok && (v == credproxy.BedrockProfileGlobal || v == credproxy.BedrockProfileGeo) {
-		cr.Profile = v
-	}
-	if p, err := credgate.PushedPrincipal(hub, c.Principal); err != nil {
+	cr, off, err := s.fallbackCaller(hub, c)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
-	} else if p != nil {
-		cr.Trial = p.Trial
 	}
-	cr.Budget = s.failClosedBudget(hub, c)
+	if off != "" {
+		no(off)
+		return
+	}
 	ans, err := core.BedrockFallback(cr, c, req.Model, now)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
