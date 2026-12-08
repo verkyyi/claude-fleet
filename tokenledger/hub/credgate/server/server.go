@@ -342,7 +342,47 @@ type badArgs struct{ why string }
 
 func (e *badArgs) Error() string { return "bad arguments: " + e.why }
 
+// ownClock is the routes whose «now» is the core's own (③c security review,
+// item 3): a pass or a relay pass signed, renewed or judged on the caller's
+// clock would live as long as the caller says.
+var ownClock = map[string]bool{
+	"RenewPass": true, "ParsePass": true, "VerifyPass": true,
+	"MintRelayPass2": true, "VerifyRelayPass2": true,
+}
+
+// PassUnsignable refuses a SignPass whose claims are not the pass on record.
+const PassUnsignable = "pass_unsignable"
+
+// signable says why the core will not sign pc ("" = it will): a remote core
+// signs only the pass it has a row for — the same person, session, machine and
+// tenant, no provider the row lacks, no later expiry than the row's and none
+// past the core's clock by more than PassTTL.
+func (s *Server) signable(pc credgate.PassClaims) string {
+	row, err := s.cfg.Store.SessionCredByID(pc.ID)
+	if err != nil || row.ID == "" {
+		return "no pass on record by that id"
+	}
+	now := s.cfg.Now()
+	switch {
+	case row.RevokedAt != nil:
+		return "the pass on record is revoked"
+	case row.PrincipalID != pc.Principal || row.WorkerID != pc.WorkerID || row.Machine != pc.Machine || row.Tenant != pc.Tenant:
+		return "the claims are not the pass on record"
+	case pc.Exp > row.ExpiresAt.Unix():
+		return "the claims outlive the pass on record"
+	case pc.Exp > now.Add(credgate.PassTTL).Unix() || pc.Iat > now.Add(time.Minute).Unix():
+		return "the claims run past the core's clock"
+	}
+	for _, p := range pc.Providers {
+		if !hasString(row.Providers, p) {
+			return "the claims cover a provider the pass on record does not"
+		}
+	}
+	return ""
+}
+
 var (
+	timeType   = reflect.TypeOf(time.Time{})
 	ctxType    = reflect.TypeOf((*context.Context)(nil)).Elem()
 	errType    = reflect.TypeOf((*error)(nil)).Elem()
 	claimsType = reflect.TypeOf(credgate.Claims{})
@@ -388,6 +428,27 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 				Tenant: cl.Tenant, MintRequest: req}, s.cfg.Now())
 			return encodeOut(err, pc, tok)
 		}
+		// the core's clock and the core's longest life (③c security review,
+		// item 3): the caller's now and TTL are not trusted
+		var req credgate.MintRequest
+		var asked time.Time
+		if err := decodeArgs(args, &req, &asked); err != nil {
+			return nil, err
+		}
+		if req.TTL <= 0 || req.TTL > credgate.PassTTL {
+			req.TTL = credgate.PassTTL
+		}
+		pc, tok, err := core.MintPass(cl, req, s.cfg.Now())
+		return encodeOut(err, pc, tok)
+	case "SignPass":
+		var pc credgate.PassClaims
+		if err := decodeArgs(args, &pc); err != nil {
+			return nil, err
+		}
+		if why := s.signable(pc); why != "" {
+			return nil, &credgate.Refusal{Status: http.StatusForbidden, Code: PassUnsignable, Message: why}
+		}
+		return encodeOut(nil, core.SignPass(pc))
 	case "RecordUsage":
 		var u credgate.PoolUsage
 		if err := decodeArgs(args, &u); err != nil {
@@ -457,6 +518,9 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 			return nil, &badArgs{fmt.Sprintf("argument %d", ai)}
 		}
 		ai++
+		if pt == timeType && ownClock[rt.Name] {
+			v.Elem().Set(reflect.ValueOf(s.cfg.Now())) // the core's clock, not the caller's
+		}
 		s.rehydrate(v.Elem())
 		in = append(in, v.Elem())
 	}

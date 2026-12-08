@@ -379,3 +379,57 @@ func TestKeyRevoked(t *testing.T) {
 		}
 	}
 }
+
+// TestPassBounds (③c security review, item 3): a remote core holds a pass to
+// its own clock and its own row — a mint asking a year on a clock a year ahead
+// gets PassTTL from now; SignPass signs only the pass on record, never a later
+// expiry or another provider; a pass judged on a caller's clock from before it
+// ran out is still out; a relay pass minted on a clock ahead lives RelayPassTTL
+// from the core's now.
+func TestPassBounds(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
+	rem := r.remote(t, hub)
+	now := r.clk.now()
+	future := now.Add(365 * 24 * time.Hour)
+	cl := credgate.Claims{Sub: "gh:1", WorkerID: "fleet/w1", Machine: "m1", Endpoint: "ep1"}
+	pc, tok, err := rem.MintPass(cl, credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: 365 * 24 * time.Hour}, future)
+	if err != nil || tok == "" {
+		t.Fatal(err)
+	}
+	if pc.Exp > now.Add(credgate.PassTTL).Unix() || pc.Iat > now.Add(time.Minute).Unix() {
+		t.Fatalf("a pass minted on the caller's clock and life: iat %d exp %d, core now %d", pc.Iat, pc.Exp, now.Unix())
+	}
+	if got := rem.SignPass(pc); got == "" {
+		t.Fatal("the pass on record was not signed")
+	}
+	longer := pc
+	longer.Exp += 3600
+	more := pc
+	more.Providers = append([]string{credgate.Claude}, pc.Providers...)
+	other := pc
+	other.Principal = "gh:2"
+	unknown := pc
+	unknown.ID = "sc_nope"
+	for name, c := range map[string]credgate.PassClaims{"a later expiry": longer, "another provider": more,
+		"another person": other, "no row": unknown} {
+		if got := rem.SignPass(c); got != "" {
+			t.Errorf("SignPass signed %s", name)
+		}
+	}
+	// judged on the core's clock: past its life, the caller's old now does not revive it
+	r.clk.add(credgate.PassTTL + time.Minute)
+	if v, _ := rem.VerifyPass(tok, "", credgate.Codex, false, now); v.Valid {
+		t.Fatal("an expired pass verified on the caller's clock")
+	}
+	if !strings.Contains(r.log.String(), PassUnsignable) {
+		t.Fatal("the refusals were not logged by code")
+	}
+	_, _, exp, err := rem.MintRelayPass2("m1", "login", "gh:1", future)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exp.After(r.clk.now().Add(credgate.RelayPassTTL + time.Second)) {
+		t.Fatalf("a relay pass on the caller's clock: exp %v, core now %v", exp, r.clk.now())
+	}
+}
