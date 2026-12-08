@@ -300,7 +300,7 @@ func (s *Server) trialSpend(from, to, now time.Time) (TrialSpend, error) {
 				tokens += u.Tokens()
 			}
 		}
-		pool, err := s.Store.PoolUsageFor(p.ID, from, to)
+		pool, err := s.cred().UsageFor(p.ID, from, to)
 		if err != nil {
 			return out, err
 		}

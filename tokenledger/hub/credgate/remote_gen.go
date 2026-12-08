@@ -517,3 +517,39 @@ func (r *Remote) CodexPreview(a0 string, a1 bool, a2 time.Time) (map[string]any,
 	err := r.call(context.Background(), "CodexPreview", nil, []any{a0, a1, a2}, []any{&o0})
 	return o0, err
 }
+
+func (r *Remote) UsageFor(a0 string, a1 time.Time, a2 time.Time) ([]PoolUsage, error) {
+	var o0 []PoolUsage
+	err := r.call(context.Background(), "UsageFor", nil, []any{a0, a1, a2}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) UsageBySource(a0 time.Time) ([]SourceUsage, error) {
+	var o0 []SourceUsage
+	err := r.call(context.Background(), "UsageBySource", nil, []any{a0}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) UsageByWorker(a0 time.Time) (map[string]int64, error) {
+	var o0 map[string]int64
+	err := r.call(context.Background(), "UsageByWorker", nil, []any{a0}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) UsageLastAt(a0 string, a1 time.Time) (time.Time, error) {
+	var o0 time.Time
+	err := r.call(context.Background(), "UsageLastAt", nil, []any{a0, a1}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) SessionBinds(a0 string) ([]SessionBind, error) {
+	var o0 []SessionBind
+	err := r.call(context.Background(), "SessionBinds", nil, []any{a0}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) LiveEndpointPasses(a0 string, a1 time.Time, a2 time.Time) (int, error) {
+	var o0 int
+	err := r.call(context.Background(), "LiveEndpointPasses", nil, []any{a0, a1, a2}, []any{&o0})
+	return o0, err
+}

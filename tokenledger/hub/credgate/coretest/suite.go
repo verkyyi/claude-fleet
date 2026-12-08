@@ -433,6 +433,9 @@ func (r *run) suite() {
 	r.rec("bind.get", principal, binds, e(err))
 	sb, err := c.SetBind(worker, ep, credgate.Codex, "acct1", pool, "admin", now())
 	r.rec("bind.set", sb, e(err))
+	sbs, err := c.SessionBinds(worker)
+	r.rec("bind.list", sbs, e(err))
+	r.must("bind.list", err == nil && len(sbs) > 0, "%+v %v", sbs, err)
 	// the binding's compare and swap: two 429s on one binding move it once
 	cl2 := credgate.Claims{Sub: person, WorkerID: "fleet/w2", Machine: machine, Endpoint: ep}
 	pc2, tok2, err := c.MintPass(cl2, credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, now())
@@ -463,6 +466,15 @@ func (r *run) suite() {
 	r.rec("usage.priced", pr, e(err))
 	su, err := c.SvcUsage("svc:search", "", now().Add(-time.Hour), now().Add(time.Hour))
 	r.rec("usage.svc", su, e(err))
+	uf, err := c.UsageFor(person, now().Add(-time.Hour), time.Time{})
+	r.rec("usage.for", uf, e(err))
+	r.must("usage.for", err == nil && len(uf) > 0, "%+v %v", uf, err)
+	ubs, err := c.UsageBySource(now().Add(-time.Hour))
+	r.rec("usage.by-source", ubs, e(err))
+	ubw, err := c.UsageByWorker(now().Add(-time.Hour))
+	r.rec("usage.by-worker", ubw, e(err))
+	last, err := c.UsageLastAt(person, now().Add(-time.Hour))
+	r.rec("usage.last-at", last, e(err))
 	since := now().Add(-time.Hour)
 	rule := credgate.BudgetRule{Window: "fixed", Name: "trial", Since: &since, LimitTokens: 100, Code: "over_trial",
 		Meter: credgate.Meter{Ledger: credgate.LedgerPerson, ID: person}, Words: "over"}
@@ -519,12 +531,20 @@ func (r *run) suite() {
 	r.rec("lease.machine", ml, e(err))
 
 	// ---- revoked
+	live, err := c.LiveEndpointPasses(ep, now().Add(time.Second), now())
+	r.rec("fail.revoked.live-before", live, e(err))
+	r.must("fail.revoked.live-before", err == nil && live > 0, "%d %v", live, err)
 	rv, rok, err := c.RevokePass(pc.ID, "", "coretest", "a drill", now())
 	r.rec("fail.revoked.pass", rv, rok, e(err))
 	v, _ = c.VerifyPass(tok, "", credgate.Codex, true, now())
 	r.rec("fail.revoked.verify", v)
 	r.must("fail.revoked.verify", !v.Valid && v.Revoked, "%+v", v)
 	c.ForgetPass(pc.ID)
+	ne, err := c.RevokeEndpointPasses(ep, "coretest", "the endpoint retired", now())
+	r.rec("fail.revoked.endpoint", ne, e(err))
+	live, err = c.LiveEndpointPasses(ep, now().Add(time.Second), now())
+	r.rec("fail.revoked.live-after", live, e(err))
+	r.must("fail.revoked.live-after", err == nil && live == 0 && ne > 0, "revoked %d, %d live after (%v)", ne, live, err)
 	r.rec("fail.revoked.revoke", e(c.Revoke(machine, person, "a drill", now())))
 	rr, err := c.Revoked(machine, person)
 	r.rec("fail.revoked.one", rr, e(err))

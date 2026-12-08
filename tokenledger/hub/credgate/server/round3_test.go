@@ -180,6 +180,9 @@ func TestVaultOffAnswered(t *testing.T) {
 			continue // a route of the remote's own (push, events, ledger)
 		}
 		args, outs := zero(rt.Name)
+		if rt.Name == credgate.GWRevokeEndpoint {
+			args = []any{"ep", "by", "why"} // its wire form: an endpoint, no now
+		}
 		if err := rem.Call(ctx, rt.Name, cl, args, outs); errors.Is(err, credgate.ErrUnavailable) {
 			t.Errorf("%s on a vault-less core: %v", rt.Name, err)
 		}

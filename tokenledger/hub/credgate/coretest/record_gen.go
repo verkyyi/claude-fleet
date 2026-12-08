@@ -209,6 +209,11 @@ func (r *recorder) ListSources(a0 string) ([]corestore.Credential, error) {
 	return r.c.ListSources(a0)
 }
 
+func (r *recorder) LiveEndpointPasses(a0 string, a1 time.Time, a2 time.Time) (int, error) {
+	r.note("LiveEndpointPasses")
+	return r.c.LiveEndpointPasses(a0, a1, a2)
+}
+
 func (r *recorder) Locked() *credvault.LockState {
 	r.note("Locked")
 	return r.c.Locked()
@@ -374,6 +379,11 @@ func (r *recorder) Revoke(a0 string, a1 string, a2 string, a3 time.Time) error {
 	return r.c.Revoke(a0, a1, a2, a3)
 }
 
+func (r *recorder) RevokeEndpointPasses(a0 string, a1 string, a2 string, a3 time.Time) (int, error) {
+	r.note("RevokeEndpointPasses")
+	return r.c.RevokeEndpointPasses(a0, a1, a2, a3)
+}
+
 func (r *recorder) RevokePass(a0 string, a1 string, a2 string, a3 string, a4 time.Time) (corestore.SessionCred, bool, error) {
 	r.note("RevokePass")
 	return r.c.RevokePass(a0, a1, a2, a3, a4)
@@ -387,6 +397,11 @@ func (r *recorder) Revoked(a0 string, a1 string) (*corestore.CredRevocation, err
 func (r *recorder) SealNote(a0 interface{}, a1 string, a2 string) ([]uint8, error) {
 	r.note("SealNote")
 	return r.c.SealNote(a0, a1, a2)
+}
+
+func (r *recorder) SessionBinds(a0 string) ([]corestore.SessionBind, error) {
+	r.note("SessionBinds")
+	return r.c.SessionBinds(a0)
 }
 
 func (r *recorder) SetBind(a0 string, a1 string, a2 string, a3 string, a4 string, a5 string, a6 time.Time) (corestore.SessionBind, error) {
@@ -447,6 +462,26 @@ func (r *recorder) Unrevoke(a0 string, a1 string) (bool, error) {
 func (r *recorder) UpstreamPaused(a0 corestore.Credential) bool {
 	r.note("UpstreamPaused")
 	return r.c.UpstreamPaused(a0)
+}
+
+func (r *recorder) UsageBySource(a0 time.Time) ([]corestore.SourceUsage, error) {
+	r.note("UsageBySource")
+	return r.c.UsageBySource(a0)
+}
+
+func (r *recorder) UsageByWorker(a0 time.Time) (map[string]int64, error) {
+	r.note("UsageByWorker")
+	return r.c.UsageByWorker(a0)
+}
+
+func (r *recorder) UsageFor(a0 string, a1 time.Time, a2 time.Time) ([]corestore.PoolUsage, error) {
+	r.note("UsageFor")
+	return r.c.UsageFor(a0, a1, a2)
+}
+
+func (r *recorder) UsageLastAt(a0 string, a1 time.Time) (time.Time, error) {
+	r.note("UsageLastAt")
+	return r.c.UsageLastAt(a0, a1)
 }
 
 func (r *recorder) Verdict(a0 corestore.Credential, a1 credgate.SourcePolicy) (string, string) {

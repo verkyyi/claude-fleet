@@ -235,18 +235,12 @@ var credCoreExempt = map[string]credBypass{
 	// (b) Hub code that reaches into the core's tables: becomes a Core call
 	//     (or a claim the hub sends) in ③/④ — never s.credStore(). server.go's
 	//     one is the Vault field itself, which becomes a Core in ③.
-	"admin_orgs.go":              {Store: 1},
-	"admin_people.go":            {Store: 2},
-	"admin_usage.go":             {Store: 1},
-	"fleet.go":                   {Store: 1},
-	"fleet_node_revoke.go":       {Store: 1},
-	"fleet_pool_usage_silent.go": {Store: 1},
-	"fleet_recycle.go":           {Store: 2},
-	"fleet_trial_spend.go":       {Store: 1},
-	"me_usage.go":                {Store: 1},
-	"server.go":                  {Vault: 1},
-	"svc_runner.go":              {Store: 3},
-	"task_runner.go":             {Store: 3},
+	"admin_people.go":      {Store: 2},
+	"fleet_node_revoke.go": {Store: 1},
+	"fleet_recycle.go":     {Store: 2},
+	"server.go":            {Vault: 1},
+	"svc_runner.go":        {Store: 3},
+	"task_runner.go":       {Store: 3},
 
 	// (c) Not the core: the hub's own sealing (chat mirror, LivePage key,
 	//     trial conversation) borrowing the vault's key through SealPerson /

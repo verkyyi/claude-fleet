@@ -676,7 +676,7 @@ func (s *Server) handleOrgUsage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rows, err := s.Store.PoolUsageFor(who, out.Since, time.Time{})
+	rows, err := s.cred().UsageFor(who, out.Since, time.Time{})
 	if err != nil {
 		httpError(w, 500, err.Error())
 		return

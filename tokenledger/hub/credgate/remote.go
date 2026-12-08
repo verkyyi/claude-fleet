@@ -471,6 +471,12 @@ func (r *Remote) Events(ctx context.Context, after int64, limit int) ([]RemoteEv
 	return evs, err
 }
 
+// RevokeEndpointPasses is RevokeEndpoint, as the Core method: the core
+// revokes on its own clock (its route's server half), so now stays here.
+func (r *Remote) RevokeEndpointPasses(endpointID, by, reason string, _ time.Time) (int, error) {
+	return r.RevokeEndpoint(context.Background(), endpointID, by, reason)
+}
+
 // RevokeEndpoint revokes every live pass an endpoint holds (idempotent).
 func (r *Remote) RevokeEndpoint(ctx context.Context, endpointID, by, reason string) (int, error) {
 	var n int

@@ -72,6 +72,7 @@ func refusalBefore(rt credgate.Route, caller *corestore.Caller, cl credgate.Clai
 var notNow = map[string]bool{
 	"PersonUsage": true, "PricedUsage": true, "SvcUsage": true, "AcceptNodeReading": true,
 	"NoteQuotaRead": true, "MarkReauth": true, "LiftReauth": true,
+	"UsageFor": true, "UsageBySource": true, "UsageByWorker": true, "UsageLastAt": true,
 }
 
 var timeType = reflect.TypeOf(time.Time{})
