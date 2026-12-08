@@ -144,11 +144,13 @@ func TestProxyCallbackGates(t *testing.T) {
 	}
 }
 
-// TestProxyKeyAndOnePass (§5.4 «代理凭它的 key 加一张会话通行证能拿到什么»):
-// the proxy's key with person A's pass reaches A's session and nothing else —
-// resolve, rebind and fallback answer A's principal and session only, a usage
-// report is filed to A (naming B or B's session is refused); with no valid
-// pass it reaches nothing at all.
+// TestProxyKeyAndOnePass (§5.4 «代理的 key 加一张会话通行证能拿到什么»):
+// the proxy's key with person A's pass answers for A's session — resolve,
+// rebind and fallback answer A's principal and session only, a usage report
+// is filed to A (naming B or B's session is refused); with no valid pass it
+// reaches nothing at all. The exceptions §5.4 says as they are: the fallback
+// hands out the pool's AWS key pair, rebind marks a named account at its
+// limit before it checks the binding, usage takes an expired pass (⑤b).
 func TestProxyKeyAndOnePass(t *testing.T) {
 	r := newRig(t)
 	hub := r.caller(t, "hub", credgate.AllScopes, credgate.FullRangeSubjects, nil)

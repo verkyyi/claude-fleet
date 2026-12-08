@@ -10,7 +10,7 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 )
 
-// A caller's own ceiling (docs/dev/CRED-GATEWAY.md §5.2 «自有预算», ⑤a):
+// A caller's own ceiling (docs/dev/CRED-GATEWAY.md §5.2 «自有上限», ⑤a):
 // Caller.Budgets is a list of "<span>=<tokens>" (span 5h | 24h | 7d | 30d),
 // each a rolling ceiling on the caller's service, svc:<id> — every tenant
 // together — counted on the core's own svc ledger. It holds beside whatever

@@ -1976,7 +1976,18 @@ CCQUOTA_FLEET_HUB_SEAL_KEY_FILE=…   # the hub's own sealing key: openssl rand 
   callbacks (`/v1/fleet/credproxy/{resolve,rebind,fallback,usage}`) with a
   claims key of its own — the same four gates as `/v1/gw/`. That key reaches
   nothing on `/v1/gw/`; with a session pass it reaches that pass's person and
-  session only.
+  session — with three exceptions, said as they are (CRED-GATEWAY.md §5.4,
+  the third left to ⑤b in §5.8):
+  - with the Bedrock fallback switched on, `fallback` hands the pool's
+    long-lived AWS key pair to any valid, unexpired, non-trial Claude pass
+    under its budget;
+  - `rebind` marks the named account at its limit (until the reset) BEFORE it
+    checks that the session is bound to that account — any account the proxy
+    can name with its credential id, every account its pass can bind at least;
+  - `usage` takes an expired or revoked pass too, and the account, owner,
+    model, source and counts are the request's word — one report can fill
+    that person's and organisation's budgets, or (source bedrock) the Bedrock
+    month's cap.
 
   ```sh
   # on the core's host

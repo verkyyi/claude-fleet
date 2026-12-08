@@ -633,12 +633,12 @@ hub 自己的对外路由（`/v1/node/credentials`、`/v1/fleet/session-cred` �
 | 项 | 规定 |
 |---|---|
 | 形态 | `fgk_<8 位前缀>_<随机>`，与服务 token `fcs_` 同一写法。库里只存整串的 sha256 和前缀。 |
-| 记录 | 调用方 = `{id, 名字, 公钥（可选，签声明用）, 可签的主体前缀, scopes, 自有来源 / 池子, 自有上限, 租户名单, enabled}`。自有上限（`caller add --budgets 5h=…,7d=…`，跨度 5h / 24h / 7d / 30d，各一条）是这个服务自己的滚动上限，和 hub 推来的 `svc:<id>` 文档同时生效、取更严（⑤a）。回落配置删了（⑤a：没有一条窄路由读得到它），`caller add --fallback` 拒绝。 |
-| 签发 | 核心管理员在核心机器上运行 `ccquota credgate caller add` / `key mint`。明文只显示一次。`pass:self` 的调用方记录上没有自有上限时，`key mint` 拒绝，除非写明 `--no-budget`（⑤a）。 |
+| 记录 | 调用方 = `{id, 名字, 公钥（可选，签声明用）, 可签的主体前缀, scopes, 自有来源 / 池子, 自有上限, 租户名单, enabled}`。自有上限（`caller add --budgets 5h=…,7d=…`，跨度 5h / 24h / 7d / 30d，各一条）是这个服务自己的滚动上限，和 hub 推来的 `svc:<id>` 文档同时生效、取更严，签发、resolve、Bedrock 兜底三条路都算；记录上的上限读不出或格式坏，一律当超限（⑤a）。回落配置删了（⑤a：没有一条窄路由读得到它），`caller add --fallback` 拒绝。 |
+| 签发 | 核心管理员在核心机器上运行 `ccquota credgate caller add` / `key mint`。明文只显示一次。`pass:self` 的调用方没有自有上限时，`caller add` 和 `key mint` 都拒绝，除非写明 `--no-budget`（⑤a）。`caller add` 写的是整行：对已存在的 id 拒绝，除非加 `--replace`（整行替换，改了哪些字段逐条列在标准错误上）；改启用状态用 `caller enable` / `disable`。id 不许带 `/`、`*`、空白、控制字符（⑤a 审查）。 |
 | 吊销 | `key revoke` 立即写库。各副本的认证缓存 ≤ 30 秒。 |
 | 有效期 | 默认不过期，可设 `--expires`。每个调用方同时最多两把有效 key，用于轮换。 |
 | scopes | `pass:mint`（代人签）、`pass:self`（只给自己签）、`lease`、`usage:write`、`proxy`、`relay`、`budget:read`、`budget:write`、`policy:write`、`ledger:read`、`sources:admin`、`events:read` |
-| hub 的那把 | 全部 scope。全范围：可签 `p:*` `svc:*` `m:*` `org:*`——`caller add --full-range` 写的正是这四条，少一条就不是全范围。全范围的调用方只该有一个：已有一个时再 `caller add --full-range` 别的 id 要加 `--another-full-range`，库里启用的全范围调用方多于一个时 `credgate serve` 启动就打一行 WARNING 列出它们（⑤a）。 |
+| hub 的那把 | 全部 scope。全范围：可签 `p:*` `svc:*` `m:*` `org:*`——`caller add --full-range` 写的正是这四条，少一条就不是全范围。全范围的调用方只该有一个：已有一个启用的时，`caller add` 写出全范围的行（按最终的主体列表判断，`--full-range` 或 `--subjects` 写满四条都算）、`caller enable` 一个停用的全范围调用方，都要加 `--another-full-range`；库里启用的全范围调用方多于一个时 `credgate serve` 启动就打一行 WARNING 列出它们（⑤a）。 |
 | 全范围之外 | 远程核心上只能调短名单：`Locked`、`PassOn`、`PassPub`、`PassPubPrev`、`ParsePass`、`VerifyPass`、`MintPass`（只给自己签，要 `pass:self`）、`Lease` / `LeaseProbe` / `LeaseIdentified`（只限记录上出借的账号）、`EvalBudgets`（只读自己，要 `budget:read`；⑤a）、中心代理的四条回调（要 `proxy`；⑤a）。其余路由答 403 `full_range_only`（`credgate/server/subjects.go`；名单写死在 `TestNarrowCallerRefused`）。 |
 
 ### 5.3 hub 的 `credgate.Remote`
@@ -661,15 +661,16 @@ hub 自己的对外路由（`/v1/node/credentials`、`/v1/fleet/session-cred` �
 | 回调 | 请求体里调用方说的 | 到得了的 |
 |---|---|---|
 | `resolve` | 通行证、provider | 这张通行证的人、这个会话能用的一份凭据（选号走核心推来的策略和预算，核心的时钟） |
-| `rebind` | 通行证、provider、刚 429 的 owner / account / credential_id | 只挪这个会话的绑定，挪到这个人能用的账号；点名别人的账号也不会把那个账号交出来 |
-| `fallback` | 通行证、provider、模型 | 这个人的 Bedrock 兜底（开关、上限、profile 从核心存的推送设置读，不用调用方的） |
-| `usage` | 通行证、provider、用量 | 只记到这张通行证的人和会话；点名别的人或别的会话 403 |
+| `rebind` | 通行证、provider、刚 429 的 owner / account / credential_id | 只挪这个会话的绑定，挪到这个人能用的账号；点名别人的账号也不会把那个账号交出来（但会把它标成到限，见下面的例外） |
+| `fallback` | 通行证、provider、模型 | 这个人的 Bedrock 兜底（开关、上限、profile 从核心存的推送设置读，不用调用方的）——交出去的是池子的 AWS 密钥对，见下面的例外 |
+| `usage` | 通行证、provider、用量 | 只记到这张通行证的人和会话；点名别的人或别的会话 403（但过期、吊销的通行证也收，数量是请求说的，见下面的例外） |
 | 任何一条 | 无效 / 吊销 / 过期的通行证 | 什么都没有；不记账 |
 
-剩下的两点（和今天经 hub 的同一路由一样，不读出任何东西）：
+**例外**（如实写；前两条和今天经 hub 的同一路由一样，第三条留给 ⑤b，§5.8）：
 
-- `rebind` 会把请求点名的 (owner, account, credential_id) 记进 429 的记忆（`limitMemo`），直到它复位。拿着一张有效通行证的代理，可以让一个账号在复位前对所有人都被当作「到限了」。
-- 用量行上的账号标签（owner / account）是代理说的；但这一行记到通行证的人和会话名下。
+- **`fallback` 交出池子长期有效的 AWS 密钥对**：开关开着时，任何有效、未过期、不是试用、没超额的 Claude 通行证都拿得到（`credgate/bedrock.go`）。这是兜底本来的样子——代理要拿这对密钥去调 Bedrock——但它不属于「那个人和那个会话」：拿着代理的 key、声明钥匙和任意一张合格的通行证，就拿到了池子的密钥对。
+- **`rebind` 先标到限、后核对绑定**（`credgate/resolve.go`）：请求点名的 (owner, account) 只要 credential_id 对得上，就先记进 429 的记忆（`limitMemo`，直到复位），然后才看这个会话是不是绑在那个账号上。所以代理能把任何它说得出 credential_id 的账号——至少这张通行证可绑的每个账号——在复位前对所有人都标成「到限」。不读出任何东西；这个顺序和内嵌共用，本步不改 `resolve.go`。
+- **`usage` 收过期、吊销的通行证，数量是请求说的**（`credgate/server/server.go` 的 `proxyUsage`）：只要签名有效（哪怕过期或已吊销），account、owner、model、source 和四个数量（每个上限 1e10）都取自请求体。拿着代理的 key、声明钥匙和任意一张曾经签发过的通行证，一次上报就能打满那个人和他的组织的预算，或用 `source=bedrock` 打满 Bedrock 的月上限。行仍记在通行证的人和会话名下。修法见 §5.8（⑤b）。
 
 ### 5.5 机器交读数和用量（`POST /v1/node/usage`）：**经 hub 中转**
 
@@ -714,9 +715,10 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - ~~**全范围的 key 什么都能做**~~ ⑤a 定：**D、E、F（`EvalBudgets` 的计量对象、`Bind` / `AffinityBind` 的会话与端点、推送文档的正文）由 hub 说了算，hub 是这些事实的来源**——全范围的调用方就是 hub，核心照它说的记，不再按主体复查。护栏是全范围只该有一个：库里启用的全范围调用方多于一个时 `credgate serve` 启动打 WARNING（`TestCredgateSecondFullRange`）；已有一个时 `caller add --full-range` 别的 id 要加 `--another-full-range`（同一测试）。代理不再要全范围（下一条）。
 - ~~**窄调用方读不了自己的预算**~~ ⑤a 关：`EvalBudgets` 上了短名单（要 `budget:read`），手写的 `ownBudgetDocs` 只放行自己——每份文档的主体是 `svc:<自己>` 或记录上的 `svc:<自己>/<租户>`，每条规则只数自己服务的账（`svc` 账本、`id` 是自己、租户为空或在记录上）；空主体、`c:<自己>`、别人、别人的前缀、`/*`、混着读一律整次 403 `not_own`；时钟用核心的。测试：`TestNarrowEvalBudgets`；BREAK-IT `credgate-narrow-reads-other`。
 - ~~**中心代理的四条回调只验 bearer**~~ ⑤a 关：代理成了窄调用方（`proxy` 范围、没有主体），四条回调过和 `/v1/gw/` 一样的四道关，代理用自己的钥匙签（§5.4）；凭 key 加一张通行证能到的逐条写在 §5.4。测试：`TestProxyCallbackGates`、`TestProxyKeyAndOnePass`、`TestProxySignerInterop`、`TestCoreSignerSigns`；BREAK-IT `credgate-proxy-key-leaked`。
-- **重放缓存只在进程内存**（`credgate/claims.go` 的重放缓存）：核心重启或多副本时，声明在有效期内（约 150 秒）可以重放；100 万条的上限全体共用，一个调用方能把它塞满，让所有人的请求被拒。要落库，并按调用方各设上限。
+- **重放缓存只在进程内存**（`credgate/claims.go` 的重放缓存）：核心重启或多副本时，声明在有效期内（约 150 秒）可以重放；100 万条的上限全体共用，一个调用方能把它塞满，让所有人的请求被拒。要落库，并按调用方各设上限。⑤a 之后窄的代理调用方也够得着：代理的签名方（拿到声明钥匙的人）同样能塞满这份共用的缓存。
 - ~~**`Caller.Budgets` 和 `Caller.Fallback` 没有被读**~~ ⑤a 关：`Caller.Budgets` 是服务自己的上限，和推来的文档同时生效、取更严（`TestCallerOwnCeiling`）；`pass:self` 的调用方没有自有上限、也没写 `--no-budget` 时 `key mint` 拒绝（`TestCredgateKeyNeedsBudget`）。`Caller.Fallback` 删了，`caller add --fallback` 拒绝（库里的列留着、只写空串，不迁移）。
-- **错误原文过线**：`credgate/wire.go` 的 `EncodeError` 一带、`server.go` 的 `coreRefuse` 与 fallback / usage 回调、`pass.go` 校验通行证时的 `hub error: …`，把 `err.Error()` 或上游的响应体交给调用方；`credgate/remote.go` 收到后又写进 hub 的日志。要改成固定文案 + 代码，原文只进核心自己的日志。
+- **错误原文过线**：`credgate/wire.go` 的 `EncodeError` 一带、`server.go` 的 `coreRefuse` 与 fallback / usage 回调、`pass.go` 校验通行证时的 `hub error: …`，把 `err.Error()` 或上游的响应体交给调用方；`credgate/remote.go` 收到后又写进 hub 的日志。要改成固定文案 + 代码，原文只进核心自己的日志。⑤a 之后窄的代理调用方也够得着：代理的回调把 `err.Error()` 交给代理——`server.go` 的 `coreRefuse`（resolve、rebind 走它）、fallback 的两处出错分支（`fallbackCaller`、`BedrockFallback`）、usage 的两处（`RecordUsage`、`PushedBudget`）。
+- **用量回调收过期、吊销的通行证，数量和账号取自请求体**（`credgate/server/server.go` 的 `proxyUsage`，⑤a 审查）：拿着代理的 key、声明钥匙和任意一张曾经签发过的通行证，一次上报就能打满那个人和他的组织的预算，或用 `source=bedrock` 打满 Bedrock 的月上限（§5.4 例外第三条）。要限制迟到的时长（过期后一个宽限期内才收），并要求 account 在这张通行证的来源之内。
 - **认证之前的开销**：`/v1/gw/` 在验 key 之前读最多 4 MB 请求体；未知 key 每次查一次库（`KeyAuth.Authenticate`），没有限速。要先验 key 再读体，并给未知 key 加限速。
 - **其它**：
   - `--behind-tls` 只是操作者的一句声明，核心不核实（例如不看 `X-Forwarded-Proto`、不要求只听本机）。
@@ -1236,7 +1238,16 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 **测试**：`TestRemoteHubPass`、`TestRemoteHubPassRefused`、coretest `hubpass.*`（签、验、端点、吊销、两种 svc 的矛盾、过期，两种接法比对）；`TestProxyCallbackGates`、`TestProxyKeyAndOnePass`、`TestProxySignerInterop`、`TestCoreSignerOffByDefault` / `Signs` / `Env`；`TestCredgateSecondFullRange`；`TestNarrowEvalBudgets`；`TestCallerOwnCeiling`、`TestCredgateKeyNeedsBudget`。BREAK-IT：`credgate-remote-hub-pass`、`credgate-proxy-key-leaked`、`credgate-narrow-reads-other`。
 
-**留给 ⑤b 的**：§5.8 还剩的几条（重放缓存落库、错误原文过线、认证之前的开销、「其它」四条、预算读失败放行），和 ④ 审查留下的低危项。
+**独立审查**（两份，只读代码，对着 ⑤a 的代码提交）：开关不设时没有行为变化（hub 和代理都是）；授权模型没有严重和高危。本 PR 里修的（都只在核心的命令行、服务端和测试，内嵌不变）：
+
+1. （中）`pass:self` 的上限只在 `key mint` 时把关，而 `caller add` 整行覆盖：对已有的 `pass:self` 调用方再跑一次不带 `--budgets` 的 `caller add`，上限被抹掉、key 还活着；给已有 key 的调用方加上 `pass:self` 也一样。现在 `caller add` 对 `pass:self` 也要 `--budgets` 或 `--no-budget`；已存在的 id 不加 `--replace` 就拒绝，`--replace` 逐条列出改了的字段（`TestCredgateCallerReAdd`）。
+2. （低）`--subjects 'p:*,svc:*,m:*,org:*'`（或超集）不带 `--full-range` 也能写出全范围的行；`caller enable` 第二个全范围调用方不查。现在两处都按最终的主体列表判断（`server.IsFullRange`，`TestCredgateFullRangeBySubjects`）。
+3. （低）调用方记录上的上限在 resolve 上读不出时放行。现在读不出或格式坏，签发、resolve、兜底一律当超限（hub 推来的文档读失败时 resolve 放行那条不动，和内嵌一致）；`caller add` 限制 id 的字符集，服务端遇到不合规 id 的记录拒绝、不再跳过（`TestCallerOwnCeiling` 每个用例走签发、resolve、兜底三条路，`TestCredgateCallerIDCharset`）。
+4. 测试：`TestDenyMatrix` 和 `TestNarrowCallerRefused` 的回调行逐条写明状态码和 code，不再「401 或 403」；`TestProxyKeyAndOnePass` 的兜底必须真的批下来、rebind 带上 credential_id 跑到标记那一段；store 测试钉住 fallback 列写空串、旧值被忽略。
+
+写进 §5.8 留给 ⑤b 的：用量回调收过期、吊销的通行证且数量和账号取自请求体（新条目）；`fallback` 交出池子的 AWS 密钥对、`rebind` 先标到限后核对绑定（§5.4 的例外，`resolve.go` 本步不改）；「错误原文过线」和「重放缓存」两条现在也够得着窄的代理调用方。
+
+**留给 ⑤b 的**：§5.8 还剩的几条（用量回调的迟到与来源、重放缓存落库、错误原文过线、认证之前的开销、「其它」四条、预算读失败放行），和 ④ 审查留下的低危项。
 
 ### 最费工的部分和风险
 

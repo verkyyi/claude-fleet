@@ -3410,7 +3410,7 @@ drill_credgate_proxy_key_leaked() {
     || { WHY="the proxy does not sign its callbacks to a core"; return 1; }
   grep -q '^func TestProxyKeyAndOnePass(' "$ROOT/tokenledger/hub/credgate/server/proxy_test.go" 2>/dev/null \
     || { WHY="no TestProxyKeyAndOnePass in the core's server tests"; return 1; }
-  credgate_go '代理密钥：/v1/gw/ 全 403；回调无声明 / 换回调 / 换体 / 重放都 401；一张通行证只到那个人那个会话，报别人 403（go test）' \
+  credgate_go '代理密钥：/v1/gw/ 全 403；回调无声明 / 换回调 / 换体 / 重放都 401；一张通行证答的是那个人那个会话，报别人 403（例外见 CRED-GATEWAY.md §5.4）（go test）' \
     '^(TestProxyCallbackGates|TestProxyKeyAndOnePass|TestProxySignerInterop|TestNarrowCallerRefused)$' ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
