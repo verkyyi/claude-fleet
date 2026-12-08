@@ -166,6 +166,10 @@ type Core interface {
 	MintRelayPass2(machine, login, principal string, now time.Time) (tok, word string, exp time.Time, err error)
 	VerifyRelayPass2(tok string, now time.Time) (*RelayPass2Claims, string)
 
+	// The Bedrock fallback's decision (§8 #10) and its month's spend.
+	BedrockFallback(cr BedrockCaller, c *PassClaims, model string, now time.Time) (credproxy.Fallback, error)
+	BedrockSpendUSD(now time.Time) (float64, error)
+
 	// The plan capacity catalog and the chooser's preview (§2.15).
 	Capacity() (current PlanCapacityRevision, history []PlanCapacityRevision, err error)
 	SetCapacity(cat PlanCapacityCatalog, expected int64, actor string, now time.Time) (PlanCapacityRevision, error)

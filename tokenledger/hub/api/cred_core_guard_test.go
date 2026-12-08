@@ -224,9 +224,8 @@ var credCoreExempt = map[string]credBypass{
 	//     ③b, «③a 留下的»). Its table reads go through the core's storage
 	//     interface (CStore, s.credStore()); svc_usage.go's other two read
 	//     svc_runs, a hub table (notCoreStoreMethods).
-	"fleet_bedrock_fallback.go": {CStore: 2}, // caller record (§8 #10); its budget fails closed
-	"svc_creds.go":              {CStore: 2}, // service passes, replaced (§6)
-	"svc_pass.go":               {CStore: 3}, // service passes, replaced (§6)
+	"svc_creds.go": {CStore: 2}, // service passes, replaced (§6)
+	"svc_pass.go":  {CStore: 3}, // service passes, replaced (§6)
 
 	// (b) Hub code that reaches into the core's tables: becomes a Core call
 	//     (or a claim the hub sends) in ③/④ — never s.credStore(). server.go's

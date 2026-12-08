@@ -1,15 +1,12 @@
 package api
 
 import (
-	"fmt"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
 )
 
@@ -90,38 +87,17 @@ func (s *Server) bedrockCapUSD() float64 {
 }
 
 // monthStart is the first instant of now's UTC month.
-func monthStart(now time.Time) time.Time {
-	u := now.UTC()
-	return time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
-}
+func monthStart(now time.Time) time.Time { return credgate.MonthStart(now) }
 
-// bedrockSpendUSD is this month's Bedrock spend, priced as a member's dollar
-// limit prices pool usage (priceUsage).
+// bedrockSpendUSD is this month's Bedrock spend (the core's).
 func (s *Server) bedrockSpendUSD(now time.Time) (float64, error) {
-	rows, err := s.credStore().SourceModelUsageSince(store.UsageSourceBedrock, monthStart(now))
-	if err != nil {
-		return 0, err
-	}
-	return priceUsage(rows), nil
+	return s.cred().BedrockSpendUSD(now)
 }
 
-// bedrockKey is the key a fallback uses: the first Bedrock row by account.
-func (s *Server) bedrockKey() (store.Credential, credgate.BedrockKey, error) {
-	rows, err := s.credStore().BedrockCredentials()
-	if err != nil {
-		return store.Credential{}, credgate.BedrockKey{}, err
-	}
-	for _, c := range rows {
-		if c.PrincipalID != store.PoolPrincipal {
-			continue
-		}
-		k, err := s.cred().BedrockKey(c)
-		if err == nil {
-			return c, k, nil
-		}
-		log.Printf("bedrock fallback: key %s: %v", c.Account, err)
-	}
-	return store.Credential{}, credgate.BedrockKey{}, store.ErrNoCredential
+// bedrockCaller is the fallback's caller record (§8 #10): the switch, cap
+// and profile from fleet.fallback.bedrock*.
+func (s *Server) bedrockCaller() credgate.BedrockCaller {
+	return credgate.BedrockCaller{On: s.setting(BedrockFallbackKey) == "on", CapUSD: s.bedrockCapUSD(), Profile: s.bedrockProfile()}
 }
 
 // handleCredProxyFallback answers the proxy's one fallback question.
@@ -177,37 +153,23 @@ func (s *Server) handleCredProxyFallback(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if s.trialIdentity(settings, c.Principal) {
-		no("trial")
-		return
-	}
+	cr := s.bedrockCaller()
+	cr.Trial = s.trialIdentity(settings, c.Principal)
 	clock := s.budgetClock()
-	if st, err := s.personBudgetState(c.Principal, clock); err != nil || st.Over {
-		no("budget")
-		return
+	// fails closed: a person's budget that cannot be read refuses
+	cr.Budget = func() (bool, error) {
+		if st, err := s.personBudgetState(c.Principal, clock); err != nil || st.Over {
+			return true, err
+		}
+		_, over := s.svcBudgetRefusal(c.Principal, s.svcPassTenant(c), clock)
+		return over, nil
 	}
-	if _, over := s.svcBudgetRefusal(c.Principal, s.svcPassTenant(c), clock); over {
-		no("budget")
-		return
-	}
-	spent, err := s.bedrockSpendUSD(clock)
+	ans, err := s.cred().BedrockFallback(cr, c, req.Model, clock)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if limit := s.bedrockCapUSD(); spent >= limit {
-		log.Printf("bedrock fallback: cap reached ($%.2f of $%.2f this month) principal=%s", spent, limit, c.Principal)
-		no(fmt.Sprintf("cap: $%.2f of $%.2f this month", spent, limit))
-		return
-	}
-	row, key, err := s.bedrockKey()
-	if err != nil {
-		no("no_key")
-		return
-	}
-	log.Printf("bedrock fallback: granted principal=%s worker_id=%s model=%s account=%s", c.Principal, c.WorkerID, req.Model, row.Account)
-	writeJSON(w, http.StatusOK, credproxy.Fallback{OK: true, Principal: c.Principal, WorkerID: c.WorkerID,
-		Account: row.Account, Region: key.Region, Profile: s.bedrockProfile(), AccessKeyID: key.AccessKeyID, SecretAccessKey: key.SecretAccessKey})
+	writeJSON(w, http.StatusOK, ans)
 }
 
 // BedrockSpend is the admin's view of the fallback (task PNWW).
