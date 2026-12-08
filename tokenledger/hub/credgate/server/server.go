@@ -1377,16 +1377,20 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 	// the revocation, on the core's clock; the embedded hub files it too
 	// (api/fleet_person_budget.go). What bounds an old pass is the grace, the
 	// account its session was bound or resolved to and each count's cap.
-	revokedAt, revoked, err := s.passRevokedAt(c.ID)
+	revokedAt, revoked, err := s.passRevokedAt(c.ID, now)
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
+	past := revoked && now.After(revokedAt.Add(UsageGrace))
 	if v.Revoked && !revoked {
-		// revoked where the rows do not say when: as of now
-		revokedAt, revoked = now, true
+		// revoked where no row says when: from the first time the core saw it
+		if past, err = s.revokedPastGrace(c, now); err != nil {
+			s.internal(w, err)
+			return
+		}
 	}
-	if revoked && now.After(revokedAt.Add(UsageGrace)) {
+	if past {
 		refuseJSON(w, http.StatusForbidden, UsagePassRevoked, "the session pass was revoked longer ago than a request can run")
 		return
 	}

@@ -3484,9 +3484,9 @@ drill_credgate_usage_callback_abuse() {
   credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsageNotFallback' "source=bedrock is filed without the pass's fallback" || return 1
   credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsageAccountNotBound' "a report may name any account" || return 1
   credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsagePassRevoked' "a revoked pass files usage" || return 1
-  credgate_has credgate/server/server.go 'if revoked && now.After(revokedAt.Add(UsageGrace)) {' "a pass revoked mid-request has its usage dropped" || return 1
+  credgate_has credgate/server/server.go 'past := revoked && now.After(revokedAt.Add(UsageGrace))' "a pass revoked mid-request has its usage dropped" || return 1
   credgate_go '过期超过宽限 → 403 usage_pass_expired；撤销超过宽限 → 403 usage_pass_revoked，请求中途撤销的照收、照计预算；不是这张通行证在这个 provider 下绑过的账号 → 403 usage_account_not_bound；没走过回退的 source=bedrock → 403 usage_not_fallback；超上限 → 400 usage_out_of_range；拒的都不入账（go test）' \
-    '^(TestUsageAccountBound|TestUsageOldPassFillsBudget|TestUsageRevokedMidRequest|TestUsageBedrockWithoutFallback|TestUsageFieldCaps)$' ./hub/credgate/server || return 1
+    '^(TestUsageAccountBound|TestUsageOldPassFillsBudget|TestUsageRevokedMidRequest|TestUsageRevokedEarliest|TestUsageRevokedUnstamped|TestUsageBedrockWithoutFallback|TestUsageFieldCaps)$' ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
 

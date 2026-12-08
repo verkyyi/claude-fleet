@@ -209,6 +209,67 @@ func TestUsageRevokedEarliest(t *testing.T) {
 	}
 }
 
+// TestUsageRevokedUnstamped (verification): a service's standing pass —
+// its key revoked: the grace runs from the key's revoked_at; its caller
+// disabled (no row says when): from the first time the core saw it, kept
+// across a restart, never reopened.
+func TestUsageRevokedUnstamped(t *testing.T) {
+	u := newUsageRig(t)
+	push(t, u.rem, credgate.PolicyPersonNS+"svc:search", map[string]any{}, 1)
+	if err := u.rem.Put(credgate.PoolPrincipal, credgate.Codex, "acct1", credgate.Secret{RefreshToken: "rt-1", AccountID: "a1"}); err != nil {
+		t.Fatal(err)
+	}
+	selfPass := func(id string) (who, map[string]any) {
+		t.Helper()
+		svc := u.caller(t, id, []string{credgate.ScopePassSelf}, nil, []string{"*"})
+		_, tok, err := u.remote(t, svc).MintPass(credgate.Claims{Sub: "c:" + id}, credgate.MintRequest{Providers: []string{credgate.Codex}}, u.clk.now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner, acct := u.resolve(t, tok)
+		return svc, map[string]any{"cred": tok, "provider": credgate.Codex, "owner": owner, "account": acct, "in": 1}
+	}
+
+	// the key revoked: from its revoked_at, whenever the core first hears
+	svc, rep := selfPass("search")
+	if _, err := u.st.RevokeCredgateCallerKey(svc.pfx, u.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	u.clk.add(UsageGrace + time.Minute)
+	st, m := u.report(t, rep)
+	wantRefused(t, "a service key revoked longer ago than the grace", st, m, http.StatusForbidden, UsagePassRevoked)
+
+	// the caller disabled: no time on record — the first sight starts the grace
+	push(t, u.rem, credgate.PolicyPersonNS+"svc:crawl", map[string]any{}, 1)
+	_, rep = selfPass("crawl")
+	c, err := u.st.CredgateCaller("crawl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Enabled = false
+	if err := u.st.PutCredgateCaller(*c, u.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	u.clk.add(time.Minute)
+	if st, m := u.report(t, rep); st != http.StatusOK {
+		t.Fatalf("first seen disabled: %d %v", st, m)
+	}
+	u.clk.add(UsageGrace - time.Minute)
+	if st, m := u.report(t, rep); st != http.StatusOK {
+		t.Fatalf("within the grace of the first sight: %d %v", st, m)
+	}
+	u.clk.add(2 * time.Minute)
+	u.srv.Prune(u.clk.now()) // the grace row pruned: no second grace
+	n := u.rows(t)
+	for i := 0; i < 3; i++ {
+		st, m = u.report(t, rep)
+		wantRefused(t, "disabled longer ago than the grace", st, m, http.StatusForbidden, UsagePassRevoked)
+	}
+	if got := u.rows(t); got != n {
+		t.Fatalf("a pass disabled long ago filed usage: %d rows, then %d", n, got)
+	}
+}
+
 // TestUsageRevokedMidRequest: a request starts, its pass is revoked (by the
 // machine that issued it, or the session ending) while it runs — the report
 // is filed and counted against the person's budget, the Bedrock one too: a

@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -85,8 +86,9 @@ func (s *Server) markResolved(pass, provider, owner, account string) {
 // (the earliest of them), read from the core's own rows (an expired pass's
 // VerifyPass stops at its expiry and never reads them); revoked false when
 // none of them is. No row for the pass: revoked at the zero time — nothing a
-// report can be filed on.
-func (s *Server) passRevokedAt(id string) (time.Time, bool, error) {
+// report can be filed on. A service's standing pass is revoked, too, when its
+// key was (the key's revoked_at) or ran out (its expires_at).
+func (s *Server) passRevokedAt(id string, now time.Time) (time.Time, bool, error) {
 	row, err := s.deps.SessionCredByID(id)
 	if errors.Is(err, store.ErrNoSessionCred) {
 		return time.Time{}, true, nil
@@ -108,7 +110,55 @@ func (s *Server) passRevokedAt(id string) (time.Time, bool, error) {
 	if first != nil && (!revoked || first.Before(at)) {
 		at, revoked = *first, true
 	}
+	if prefix, ok := strings.CutPrefix(row.WorkerKey, credgate.SelfPassKeyWord); ok && row.Machine == credgate.SvcStandingMachine {
+		keys, err := s.cfg.Store.CredgateCallerKeys(strings.TrimPrefix(row.PrincipalID, "svc:"))
+		if err != nil {
+			return time.Time{}, false, err
+		}
+		for _, k := range keys {
+			if k.Prefix != prefix {
+				continue
+			}
+			for _, t := range []*time.Time{k.RevokedAt, k.ExpiresAt} {
+				if t != nil && !t.After(now) && (!revoked || t.Before(at)) {
+					at, revoked = *t, true
+				}
+			}
+		}
+	}
 	return at, revoked, nil
+}
+
+// The marks of a revocation no row gives a time for (a service's tenant or
+// caller disabled, its key gone): the core keeps the first time it saw it.
+const (
+	revokedSeenMark  = "revoked-seen"  // kept past the pass's own usage window
+	revokedGraceMark = "revoked-grace" // kept UsageGrace from the first sight
+)
+
+// revokedPastGrace is whether a revocation no row gives a time for is older
+// than UsageGrace, counted from the first time this core (any replica, any
+// restart — credgate_seen) saw the pass revoked: the first sight marks both
+// and is within. revoked-seen outlives every report the pass's expiry still
+// lets in, so a pruned grace row never opens a second grace.
+func (s *Server) revokedPastGrace(c *credgate.PassClaims, now time.Time) (bool, error) {
+	ns := passNS(c.ID)
+	seen, err := s.cfg.Store.CredgateSeen(ns, revokedSeenMark, now)
+	if err != nil {
+		return false, err
+	}
+	if seen {
+		in, err := s.cfg.Store.CredgateSeen(ns, revokedGraceMark, now)
+		return !in, err
+	}
+	keep := time.Unix(c.Exp, 0).Add(UsageGrace)
+	if g := now.Add(UsageGrace); keep.Before(g) {
+		keep = g
+	}
+	if err := s.cfg.Store.MarkCredgateSeen(ns, revokedGraceMark, now.Add(UsageGrace)); err != nil {
+		return false, err
+	}
+	return false, s.cfg.Store.MarkCredgateSeen(ns, revokedSeenMark, keep)
 }
 
 // usageBound is whether owner/account is one this pass's session was bound
