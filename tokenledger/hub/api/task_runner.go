@@ -409,7 +409,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 // exactly its agent, good until its deadline (and a little after).
 func (s *Server) runnerPass(t store.RunnerTask, now time.Time) (string, string, error) {
 	if s.CredRemote != nil {
-		return "", "", ErrRemoteHubPass
+		return s.runnerPassRemote(t, now)
 	}
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
@@ -439,9 +439,44 @@ func (s *Server) runnerPass(t store.RunnerTask, now time.Time) (string, string, 
 	return tok, c.ID, nil
 }
 
+// runnerPassRemote is runnerPass with a remote core (CRED-GATEWAY.md §7 ⑤a):
+// the core mints it — writes its row, on its own clock, its life capped by
+// PassTTL — for the same person, session, machine and agent, good until the
+// turn's deadline (and the same grace). Embedded, runnerPass is unchanged.
+func (s *Server) runnerPassRemote(t store.RunnerTask, now time.Time) (string, string, error) {
+	exp := now.Add(SessionCredTTL)
+	if t.DeadlineAt != nil && t.DeadlineAt.Add(taskRunnerPassGrace).Before(exp) {
+		exp = t.DeadlineAt.Add(taskRunnerPassGrace)
+	}
+	worker := taskRunnerWorkerPrefix + t.Ref()
+	pc, tok, err := s.cred().MintPass(credgate.Claims{Sub: t.Principal, WorkerID: worker, WorkerKey: worker, Machine: taskRunnerMachine},
+		credgate.MintRequest{Providers: []string{t.Agent}, TTL: remotePassTTL(exp.Sub(now)), Kind: credgate.PassKindH2}, now)
+	if err != nil {
+		return "", "", err
+	}
+	if tok == "" || pc.ID == "" {
+		return "", "", ErrRemoteHubPass
+	}
+	return tok, pc.ID, nil
+}
+
+// remotePassTTL is a hub pass's life as the remote core is asked for it: a
+// deadline already past is one second, never «the longest» (the core reads a
+// life ≤ 0 as PassTTL).
+func remotePassTTL(d time.Duration) time.Duration {
+	if d < time.Second {
+		return time.Second
+	}
+	return d
+}
+
 // runnerPassEnd revokes a turn's pass.
 func (s *Server) runnerPassEnd(passID, why string, now time.Time) {
 	if passID == "" {
+		return
+	}
+	if s.CredRemote != nil {
+		s.hubPassEndRemote(passID, "task-runner", why, now)
 		return
 	}
 	ok, err := s.Store.RevokeSessionCred(passID, "task-runner", why, now)

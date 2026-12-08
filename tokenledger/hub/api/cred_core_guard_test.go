@@ -239,13 +239,17 @@ var credCoreExempt = map[string]credBypass{
 	//     - server.go: the Server's Vault field itself (its type names
 	//       credgate.Vault) — the embedded core's own vault, handed to
 	//       EmbedWith by cred(); nil in the remote mode.
-	//     - svc_runner.go, task_runner.go: the hub writes, reads back and
-	//       revokes its own pass rows for the task runner and a service run
-	//       (AddSessionCred · SessionCredByID · RevokeSessionCred). A Core
-	//       method that writes a raw pass row would let a caller record any
-	//       pass the core then signs, past MintPass's revocation and machine
-	//       checks — a new hole; the way out is MintPass with a tenant, the
-	//       §5.8 blocker, left to P2.
+	//     - svc_runner.go, task_runner.go: EMBEDDED, the hub writes, reads
+	//       back and revokes its own pass rows for the task runner and a
+	//       service run (AddSessionCred · SessionCredByID · RevokeSessionCred).
+	//       With a remote core (⑤a) both go through Core.MintPass /
+	//       RevokePass instead. The embedded road stays: MintPass also asks
+	//       the person's and the machine's revocation and the machine policy,
+	//       a service run's spec is spent before its pass is minted, and the
+	//       expiry is not truncated the same way — not byte for byte today's
+	//       rows and answers (CRED-GATEWAY.md §7 ⑤a). A Core method that
+	//       writes a raw pass row stays out: a caller could record any pass
+	//       the core then signs.
 	"server.go":      {Vault: 1},
 	"svc_runner.go":  {Store: 3},
 	"task_runner.go": {Store: 3},

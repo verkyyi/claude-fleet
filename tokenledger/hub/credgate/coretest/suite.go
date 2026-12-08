@@ -603,6 +603,47 @@ func (r *run) suite() {
 	r.rec("fail.off.verify", ov)
 	r.must("fail.off.verify", !ov.Valid, "a core with no pass key verified a pass")
 
+	// ---- the hub's own passes (§7 ⑤a): the task runner's turn and a service
+	// run's, minted by the core — issued, verified, revoked, run out
+	rcl := credgate.Claims{Sub: person, WorkerID: "runner/rt9", WorkerKey: "runner/rt9", Machine: credgate.TaskRunnerMachine}
+	rpc, rtok, err := c.MintPass(rcl, credgate.MintRequest{Providers: []string{credgate.Claude}, TTL: 10 * time.Minute, Kind: credgate.PassKindH2}, now())
+	r.note("pass", rpc.ID)
+	r.note("tok", rtok)
+	r.rec("hubpass.runner.mint", rpc, rtok, e(err))
+	r.must("hubpass.runner.mint", err == nil && rtok != "" && rpc.Exp-rpc.Iat == 600, "%+v %v", rpc, err)
+	hrv, _ := c.VerifyPass(rtok, person, credgate.Claude, true, now())
+	r.rec("hubpass.runner.verify", hrv)
+	r.must("hubpass.runner.verify", hrv.Valid, "%+v", hrv)
+	rcv, _ := c.VerifyPass(rtok, "", credgate.Codex, true, now())
+	r.must("hubpass.runner.verify", !rcv.Valid, "a claude turn's pass opens codex")
+	r.rec("hubpass.runner.endpoint", c.PassEndpoint(rpc.ID, now()))
+	rrow, rok, err := c.RevokePass(rpc.ID, "", "task-runner", "turn ended", now())
+	r.rec("hubpass.runner.revoke", rrow, rok, e(err))
+	r.must("hubpass.runner.revoke", err == nil && rok && rrow.Machine == credgate.TaskRunnerMachine, "%+v %v %v", rrow, rok, err)
+	hrv, _ = c.VerifyPass(rtok, "", credgate.Claude, true, now())
+	r.rec("hubpass.runner.revoked", hrv)
+	r.must("hubpass.runner.revoked", !hrv.Valid && hrv.Revoked, "%+v", hrv)
+	scl := credgate.Claims{Sub: "svc:search", WorkerID: "svc/R7/a1", WorkerKey: "svc/R7/a1", Machine: "svc-run",
+		Svc: "svc:search", Tenant: "t1", Run: "R7"}
+	spc, stok2, err := c.MintPass(scl, credgate.MintRequest{Providers: []string{credgate.Claude}, TTL: 10 * time.Minute, Kind: credgate.PassKindH2}, now())
+	r.note("pass", spc.ID)
+	r.note("tok", stok2)
+	r.rec("hubpass.svc.mint", spc, stok2, e(err))
+	r.must("hubpass.svc.mint", err == nil && spc.Svc == "search" && spc.Tenant == "t1" && spc.Run == "R7", "%+v %v", spc, err)
+	sv, svc := c.VerifyPass(stok2, "", credgate.Claude, true, now())
+	r.rec("hubpass.svc.verify", sv, svc)
+	r.must("hubpass.svc.verify", sv.Valid && svc != nil && svc.Tenant == "t1", "%+v", sv)
+	_, _, err = c.MintPass(credgate.Claims{Sub: person, WorkerID: "svc/R8/a1", Machine: "svc-run", Svc: "svc:search", Tenant: "t1"},
+		credgate.MintRequest{Providers: []string{credgate.Claude}, TTL: 10 * time.Minute}, now())
+	_, _, err2 = c.MintPass(credgate.Claims{Sub: person, WorkerID: "svc/R8/a1", Machine: "svc-run", Tenant: "t1"},
+		credgate.MintRequest{Providers: []string{credgate.Claude}, TTL: 10 * time.Minute}, now())
+	r.rec("hubpass.svc.mismatch", e(err), e(err2))
+	r.must("hubpass.svc.mismatch", errors.As(err, &rf) && rf.Status == 400 && errors.As(err2, &rf) && rf.Status == 400, "%v %v", err, err2)
+	f.Advance(11 * time.Minute)
+	sv, _ = c.VerifyPass(stok2, "", credgate.Claude, true, now())
+	r.rec("hubpass.svc.expired", sv)
+	r.must("hubpass.svc.expired", !sv.Valid && sv.Reason == "expired", "%+v", sv)
+
 	// ---- known differences that need a call of their own (known.go)
 	// a caller's now in the future: a remote core reads its own clock
 	fp, fwhy := c.ParsePass(tok, now().Add(48*time.Hour))

@@ -459,8 +459,17 @@ type MintRequest struct {
 // session (WorkerID, WorkerKey, FleetID) on the node (Machine, OSUser,
 // Endpoint) — unless the person or the machine is revoked, or the machine's
 // policy leaves them out. The pass is recorded before it is signed.
-// Refusals: 403 revoked · 403 machine_off. No budget is checked (§8 #11).
+// Refusals: 400 invalid_argument · 403 revoked · 403 machine_off. No budget is
+// checked (§8 #11).
+//
+// A service run's pass (CRED-GATEWAY.md §7 ⑤a) carries its service, tenant
+// and run in the claims (Svc = the service principal, the same as Sub); the
+// pass and its row carry them as svc_runner.go writes them. Nothing the hub
+// mints today sets them (fleet_session_cred.go), so its passes are as before.
 func (e embedded) MintPass(cl Claims, req MintRequest, now time.Time) (PassClaims, string, error) {
+	if (cl.Svc != "" && cl.Svc != cl.Sub) || ((cl.Tenant != "" || cl.Run != "") && cl.Svc == "") {
+		return PassClaims{}, "", refuse(http.StatusBadRequest, "invalid_argument", "a service run's pass names its own service as the subject")
+	}
 	if rev, err := e.d.Store.RevokedFor(cl.Machine, cl.Sub); err != nil {
 		return PassClaims{}, "", err
 	} else if rev != nil {
@@ -481,10 +490,11 @@ func (e embedded) MintPass(cl Claims, req MintRequest, now time.Time) (PassClaim
 		v = 2
 	}
 	claims := PassClaims{V: v, ID: "sc_" + hex.EncodeToString(rnd[:]), Principal: cl.Sub, WorkerID: cl.WorkerID,
-		Machine: cl.Machine, Providers: req.Providers, Iat: iat.Unix(), Exp: iat.Add(req.TTL).Unix()}
+		Machine: cl.Machine, Providers: req.Providers, Iat: iat.Unix(), Exp: iat.Add(req.TTL).Unix(),
+		Svc: strings.TrimPrefix(cl.Svc, "svc:"), Tenant: cl.Tenant, Run: cl.Run}
 	row := SessionCred{ID: claims.ID, PrincipalID: cl.Sub, WorkerID: cl.WorkerID, WorkerKey: cl.WorkerKey,
 		FleetID: cl.FleetID, Machine: cl.Machine, OSUser: cl.OSUser, EndpointID: cl.Endpoint, Providers: req.Providers,
-		IssuedAt: iat, ExpiresAt: time.Unix(claims.Exp, 0)}
+		Tenant: cl.Tenant, IssuedAt: iat, ExpiresAt: time.Unix(claims.Exp, 0)}
 	if err := e.d.Store.AddSessionCred(row); err != nil {
 		return PassClaims{}, "", err
 	}

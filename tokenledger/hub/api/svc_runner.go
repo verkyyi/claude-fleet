@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
@@ -187,6 +188,10 @@ func (s *Server) svcEnvEnd(runID int64, attempt int, why string, now time.Time) 
 	if j.PassID == "" {
 		return
 	}
+	if s.CredRemote != nil {
+		s.hubPassEndRemote(j.PassID, "svc-run", why, now)
+		return
+	}
 	ok, err := s.Store.RevokeSessionCred(j.PassID, "svc-run", why, now)
 	if err != nil {
 		log.Printf("svc run %s: revoke pass: %v", store.SvcRunRef(runID), err)
@@ -267,12 +272,6 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 		sessionCredRefuse(w, http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
 		return
 	}
-	if s.CredRemote != nil {
-		// a remote core signs only a pass it holds the row of; this one's row
-		// is the hub's — said, before the job is spent (CRED-GATEWAY.md §5.8)
-		sessionCredRefuse(w, http.StatusServiceUnavailable, CredgateRemoteOff, ErrRemoteHubPass.Error())
-		return
-	}
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		credInternal(w, err)
@@ -305,28 +304,58 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 		httpError(w, http.StatusConflict, code)
 		return
 	}
-	claims := sessionCredClaims{V: v, ID: "sc_" + hex.EncodeToString(rnd[:]), Principal: run.Principal, WorkerID: worker,
-		Machine: "svc-run", Providers: []string{engine}, Iat: iat.Unix(), Exp: exp.Unix(),
-		Svc: svcName(run.Principal), Tenant: run.Tenant, Run: run.Ref()}
-	ok, err := s.Store.FetchSvcRunJob(run.ID, j.Attempt, claims.ID, now)
-	if err != nil {
-		credInternal(w, err)
-		return
-	}
-	if !ok {
-		httpError(w, http.StatusConflict, "this run's spec was read already")
-		return
-	}
-	if err := s.Store.AddSessionCred(store.SessionCred{ID: claims.ID, PrincipalID: run.Principal, WorkerID: worker,
-		WorkerKey: worker, Machine: "svc-run", Providers: claims.Providers, IssuedAt: iat,
-		ExpiresAt: time.Unix(claims.Exp, 0)}); err != nil {
-		credInternal(w, err)
-		return
-	}
-	pass, err := s.signSessionPass(claims)
-	if err != nil {
-		credInternal(w, err)
-		return
+	var claims sessionCredClaims
+	var pass string
+	if s.CredRemote != nil {
+		// a remote core mints it (CRED-GATEWAY.md §7 ⑤a): its row, its
+		// clock, its longest life; the job is spent on the pass the core
+		// minted, and a pass the job cannot be spent on is revoked again
+		pc, tok, err := s.cred().MintPass(credgate.Claims{Sub: run.Principal, WorkerID: worker, WorkerKey: worker,
+			Machine: "svc-run", Svc: run.Principal, Tenant: run.Tenant, Run: run.Ref()},
+			credgate.MintRequest{Providers: []string{engine}, TTL: remotePassTTL(exp.Sub(now)), Kind: credgate.PassKindH2}, now)
+		if err == nil && (tok == "" || pc.ID == "") {
+			err = ErrRemoteHubPass
+		}
+		if err != nil {
+			credRefuse(w, err)
+			return
+		}
+		ok, err := s.Store.FetchSvcRunJob(run.ID, j.Attempt, pc.ID, now)
+		if err != nil || !ok {
+			s.hubPassEndRemote(pc.ID, "svc-run", "the spec was not handed out", now)
+		}
+		if err != nil {
+			credInternal(w, err)
+			return
+		}
+		if !ok {
+			httpError(w, http.StatusConflict, "this run's spec was read already")
+			return
+		}
+		claims, pass = pc, tok
+	} else {
+		claims = sessionCredClaims{V: v, ID: "sc_" + hex.EncodeToString(rnd[:]), Principal: run.Principal, WorkerID: worker,
+			Machine: "svc-run", Providers: []string{engine}, Iat: iat.Unix(), Exp: exp.Unix(),
+			Svc: svcName(run.Principal), Tenant: run.Tenant, Run: run.Ref()}
+		ok, err := s.Store.FetchSvcRunJob(run.ID, j.Attempt, claims.ID, now)
+		if err != nil {
+			credInternal(w, err)
+			return
+		}
+		if !ok {
+			httpError(w, http.StatusConflict, "this run's spec was read already")
+			return
+		}
+		if err := s.Store.AddSessionCred(store.SessionCred{ID: claims.ID, PrincipalID: run.Principal, WorkerID: worker,
+			WorkerKey: worker, Machine: "svc-run", Providers: claims.Providers, IssuedAt: iat,
+			ExpiresAt: time.Unix(claims.Exp, 0)}); err != nil {
+			credInternal(w, err)
+			return
+		}
+		if pass, err = s.signSessionPass(claims); err != nil {
+			credInternal(w, err)
+			return
+		}
 	}
 	inputs := json.RawMessage(run.InputsJSON)
 	if !json.Valid(inputs) {

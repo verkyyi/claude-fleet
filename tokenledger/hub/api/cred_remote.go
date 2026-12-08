@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
 // The hub with a remote credential gateway core (docs/dev/CRED-GATEWAY.md §5,
@@ -32,12 +33,27 @@ func (s *Server) passesOn() bool {
 // CredgateRemoteOff is the refusal of a route a remote core replaces.
 const CredgateRemoteOff = "credgate_remote"
 
-// ErrRemoteHubPass: with a remote core, the hub does not mint a pass whose row
-// it writes in its own database (the task runner's turn pass, a service run's
-// pass) — the core signs only a pass it holds the row of, and an unsigned pass
-// must never go out as an empty token. Moving these mints to the core is on
-// CRED-GATEWAY.md §5.8.
-var ErrRemoteHubPass = errors.New("credgate_remote: with a remote credential gateway core the hub does not sign task-runner or service-run passes yet (CRED-GATEWAY.md §5.8)")
+// ErrRemoteHubPass: a remote core answered a task-runner or service-run mint
+// with no pass — never handed out as an empty token. With a remote core these
+// passes are the core's (MintPass: its row, its clock, its longest life;
+// CRED-GATEWAY.md §7 ⑤a), revoked and read back through the Core.
+var ErrRemoteHubPass = errors.New("credgate_remote: the remote credential gateway core minted no task-runner or service-run pass")
+
+// hubPassEndRemote revokes a task-runner or service-run pass the remote core
+// minted (RevokePass as the operator: no endpoint) and files the revocation
+// the nodes' proxies read, as the embedded road does with the hub's own row.
+func (s *Server) hubPassEndRemote(passID, actor, why string, now time.Time) {
+	row, ok, err := s.cred().RevokePass(passID, "", actor, why, now)
+	if err != nil {
+		log.Printf("%s: revoke pass %s: %v", actor, passID, err)
+		return
+	}
+	s.cred().ForgetPass(passID)
+	if ok {
+		s.revRecord([]store.Revocation{{JTI: "fcp:" + row.ID, Machine: revMachine(row.Machine), Principal: row.PrincipalID,
+			Exp: row.ExpiresAt.Unix(), Src: "session:" + row.ID, Reason: why}}, now)
+	}
+}
 
 // credRemoteGate answers the service door's standing pass and borrowed
 // leases 503 when the core is remote: those rows live in the core now, and
