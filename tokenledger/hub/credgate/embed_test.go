@@ -101,8 +101,8 @@ func newFixture(t *testing.T) *fixture {
 	f.core = EmbedWith(Deps{
 		Vault:      &credvault.Vault{Store: st, Sealer: sealer, Refresher: fakeRefresher{}},
 		Store:      StoreOf(st),
-		Policies:   SettingsPolicies(st),
-		Budgets:    SettingsBudgets(st),
+		Policies:   trapPolicies(t, SettingsPolicies(st)),
+		Budgets:    trapBudgets(t, SettingsBudgets(st)),
 		Hub:        f.hub,
 		Readings:   st,
 		Limits:     &LimitMemo{},
