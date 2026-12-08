@@ -6,8 +6,8 @@ EPIC #3178): going round the sessions, and what the others are doing, is the
 panel's. (It began as the old client's stage line, issue #1904 — that client and
 its record, switch-bar.json, went with issue #3008.)
 
-    fleet-topbar.py render --node view=<id> s=<fleet> reg=<dir> g=<dir> sock=<socket> cw= w= [pc=] [pd=]
-        the line, as tmux format — see render_node below
+    fleet-topbar.py render --node view=<id> s=<fleet> reg=<dir> g=<dir> sock=<socket> cw= w= [pc=] [pd=] [vt=]
+        the line, as tmux format — see render_node below (vt=: keep_title)
     fleet-topbar.py fit <cols> <record.json> [down=] [rr=] [now=] [ups=1]
         the plain text of layout() for a record (selftest)
     fleet-topbar.py inbox --node cw= [vl=]
@@ -587,10 +587,43 @@ def render_node(kv, cols):
             print(paint(inline_parts(m, n, cols), None))
             return 0
     rec, down, rr, via = node_record(kv)
+    keep_title(kv, rec.get("title") or "")
     parts, bg = layout(rec, cols, down, rr, None, via, upstream=upstream_text() if rec.get("here") else "",
                        launchd=launchd_tag(kv))
     print(own_window(kv.get("w", ""), paint(parts, bg)))
     return 0
+
+
+# --- the terminal's title (task 看台标题) --------------------------------------------
+# A 看台 dressed with `set-titles on` (rv_thin_dress) has tmux write
+# `fleet · #{@view_title}` to its client's terminal — the tab says the session in
+# view. The name is the one this line puts after the brand (layout's title, the
+# same record), kept as a WINDOW option of the window drawn: tmux expands the
+# title in the client's current window, so a switch shows that window's name at
+# once and a late run for a window left behind writes only that window's. The
+# line's format hands the kept value in (`vt=`); written only when it changes. No
+# `vt=` (the title off, an older 看台's format) ⇒ nothing written.
+TITLE_CELLS = 60
+TITLE_DROP = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+
+
+def title_text(name):
+    """`name` safe in a terminal title: no control byte (C0 · DEL · C1), no
+    bidi / zero-width mark, one line, at most TITLE_CELLS cells."""
+    return clip(FV.one_line(TITLE_DROP.sub(" ", name or ""), 400), TITLE_CELLS)
+
+
+def keep_title(kv, name):
+    if "vt" not in kv or not re.fullmatch(r"@[0-9]+", kv.get("w") or "") or not kv.get("sock"):
+        return
+    title = title_text(name)
+    if title == kv["vt"]:
+        return
+    try:
+        subprocess.run(["tmux", "-S", kv["sock"], "set-option", "-wq", "-t", kv["w"], "@view_title", title],
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def inline_parts(m, n, cols, now=None):

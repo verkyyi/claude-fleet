@@ -613,7 +613,24 @@ rv_thin_bar() {
   # folds it after (ib=1 · st=#{status} · vs=#{session_id})
   # (task EQBE: `@view_inbox inline` — the message rides this line, no second row)
   bar="$bar vl=#{q:@view_lang_set}:#{q:@view_lang} ib=#{q:@view_inbox} st=#{status} vs='#{session_id}'"
+  # the terminal's title (task 看台标题): the line keeps the name it draws as the
+  # window's @view_title (fleet-topbar.py keep_title) — off ⇒ no vt=, nothing kept
+  [ "${FLEET_VIEW_TITLE:-1}" = 0 ] || bar="$bar vt=#{q:@view_title}"
   printf '%s' "$bar up=#{q:@view_upload})"
+}
+# rv_thin_title <session id> <view id> — the 看台's own terminal title: `fleet ·
+# <the name its top line shows>` (the window's @view_title, kept by the line; its
+# name until the first run). Session options, so the fleet session and a plain
+# attach keep tmux's default; a far 看台 (`*-via-*`, a pane of its home's 看台)
+# writes none — its home's says it. FLEET_VIEW_TITLE=0 ⇒ none. The thin loop
+# clears the title when it ends (fleet-thin.py clear_title).
+rv_thin_title() {
+  case "$2:${FLEET_VIEW_TITLE:-1}" in *-via-*:*|*:0)
+    T set-option -t "$1" set-titles off 2>/dev/null; return 0 ;;
+  esac
+  T set-option -t "$1" set-titles on \; \
+    set-option -t "$1" set-titles-string 'fleet · #{?@view_title,#{@view_title},#{=/60/…:window_name}}' 2>/dev/null
+  return 0
 }
 # rv_thin_inbox — the 看台's message row (T701), as status-format[1]: drawn only
 # while `status` is 2 (bin/fleet_notice.py's book, every machine's)
@@ -633,6 +650,7 @@ rv_thin_dress() {
   # wanting you reaches them as fleet_notify's OSC 9 (fleet_thin_lease.py notify).
   # A session option: the fleet session and an old client's view keep `any`.
   T set-option -t "$gid" bell-action current 2>/dev/null
+  rv_thin_title "$gid" "$v"
   case "$v" in *-via-*)
     T set-option -t "$gid" status off \; set-option -t "$gid" destroy-unattached off \; \
       set-option -t "$gid" @view_thin "$v" 2>/dev/null

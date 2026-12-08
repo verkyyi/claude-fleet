@@ -22,7 +22,7 @@
 #   F  three failed connections → --avoid <home>: a new home, a fresh view there
 #   G  a new client between connections is exec'd, view kept (--resume)
 #   H  (+ #3155: a `drawn` line the moment the view is up, before `connect`)
-#   H  ⌘Q (quit with our token) → exit 0 and the profile back; SIGHUP → the loop
+#   H  ⌘Q (quit with our token) → exit 0, the terminal's title cleared and the profile back; SIGHUP → the loop
 #      and its ssh gone, nothing left; no terminal → exit 2
 #   I  this machine is home (issue #3006): --argv for this machine + login →
 #      local (FLEET_CONNECT_SELF=ssh keeps the ssh); --local → no hub asked, the
@@ -292,6 +292,7 @@ case $(grep -ao 'GOT\[[^]]*\]' "$T/out.pic") in *"^[[200~$T/home/m1/.cache/claud
   *) st_miss "E: ⌃V picture: $(grep -ao 'GOT\[[^]]*\]' "$T/out.pic")" ;; esac
 case $res in *'RC 0'*) st_ok_all "H: ⌘Q (quit, our token) → exit 0" ;; *) st_miss "H: quit: $res" ;; esac
 case $out in *$'\e]1337;SetProfile=Default\a') st_ok_all "H: the iTerm2 profile back last" ;; *) st_miss "H: profile not restored at the end" ;; esac
+case $out in *$'\e]0;\a\e]1337;SetProfile=Default\a') st_ok_all "H: the terminal's title cleared at the end (the 看台's fleet · <session> never stays on the tab)" ;; *) st_miss "H: title not cleared at the end" ;; esac
 rm -f "$T/clip.on" "$T/echo-input"
 
 # K — the keys (issue #3185, EPIC #3178 C7; T685): each start writes iTerm2's

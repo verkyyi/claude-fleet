@@ -1787,8 +1787,19 @@ class Thin:
         tlog("end", self.home, "", "", "", "", 128 + n, "signal %d" % n)
         self.ev("quit", home=self.home, rc=128 + n, reason="signal")
         if n != signal.SIGHUP:
+            self.clear_title()
             self.profile(False)
         os._exit(128 + n)
+
+    def clear_title(self):
+        """The 看台 titles the terminal `fleet · <session>` (tmux set-titles,
+        rv_thin_title); gone, the tab must not keep a stale name: an empty OSC 0
+        (the sequence tmux used) hands the title back to the terminal's own."""
+        if self.page_tty and os.environ.get("FLEET_VIEW_TITLE", "1") != "0":
+            try:
+                write_out(b"\x1b]0;\x07")
+            except OSError:
+                pass
 
     def profile(self, on):
         if self.back:
@@ -2347,6 +2358,7 @@ class Thin:
             if self.fwd:
                 self.fwd.close_all()
             self.restore_tty()   # echo back, if it ended between two connections (mute)
+            self.clear_title()
             self.profile(False)
             if self.progress:
                 try:

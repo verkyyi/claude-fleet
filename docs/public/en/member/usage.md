@@ -64,6 +64,7 @@ The panel looks roughly like this (sample data). ↑↓ follows the visible orde
 
 - **Open a session on DeepSeek**: when your team has turned DeepSeek on for you, the “New session” box has one more item, “Model ‹Default›”. Pick “DeepSeek” or “DeepSeek Pro” with ←→ and press “Open”: tokenman places the session on a machine that can use DeepSeek (possibly not your usual one) and switches you to it once it is open; it keeps that model for its whole life. Leave it on “Default” and nothing changes. Without DeepSeek turned on, the item is not there.
 - **Switch sessions**: type part of a title or ticket number, select a session with ↑↓, and press Enter.
+- **The name on your terminal tab**: while the view is connected, the terminal's title is `fleet · <session name>` — the name the view's bar shows — and it follows every switch, a session on another machine too; quitting tokenman clears it. `FLEET_VIEW_TITLE=0` in `fleet.conf` turns it off.
 
 The actions page, a question such as a rename, and the new-session box are whole pages: the list area is replaced, the top line names what it is about (the session, or “+ New session”), and below it one item a line — ↑↓ to pick, ↵ to run; there is no floating box. Escape goes back a level (from a rename to the actions page, then to the list), the list keeping its selection; another Escape closes the panel. Click to select a row, double-click to enter a session or open the new-session box; items on a page are clickable (click a repository or agent again for the next one, click “Open” to open).
 

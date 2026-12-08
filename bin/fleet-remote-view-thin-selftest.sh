@@ -63,6 +63,12 @@
 #                   fleet container, issue #5785): the OSC goes through the
 #                   attach's FIFO relay to its own tty, never into the pane; with
 #                   no FIFO the direct write needs the client pid's own tty
+#   T. title      — the 看台 titles its terminal `fleet · <name>` (set-titles on its
+#                   own session, the string reading the window's @view_title the
+#                   top line keeps — the name the line shows): the fleet session
+#                   and a far 看台 none; it follows a switch, a peer window says the
+#                   far session's name; the name sanitized and capped;
+#                   FLEET_VIEW_TITLE=0 ⇒ no title, nothing kept
 #   R. bell       — a 看台 rings only for the window it shows (issue #3090): with the
 #                   node's `bell-action any`, a BEL in another window reaches neither
 #                   a 看台's terminal nor a far 看台's (`<id>-via-<home>`, the client
@@ -528,21 +534,39 @@ for w in bellh bellf bello; do tt kill-window -t "=$TL:$w" 2>/dev/null; done
 #    看台 (`-via-`) says nothing (its home's 看台 does)
 # ============================================================================
 osc() { tr '\033\007' '<>' < "$WORK/osc.$1" 2>/dev/null; }
+# T: the refresh loop's line for the far session the peer window shows (its title, col 17)
+python3 - "$G/remote_$RS" <<'PY'
+import sys
+f = ["wid:FU9/ffar", "far1", "online", "", "acme/app", "idle", "claude", "farwin"] + [""] * 8 + ["远端修复"] + [""] * 8
+open(sys.argv[1], "a").write("\x1f".join(f) + "\n")
+PY
+tt set-option -s 'terminal-features[93]' 'tmux*:title'   # the person's terminal (iTerm2 · Ghostty · Termius: xterm*, title by default)
+title() { osc "$1" | grep -o '<]0;[^>]*>' | tail -n 1; }
 tt new-window -d -t "=$TL:" -n osc1 "sleep 300"
 tt pipe-pane -O -t "=$TL:osc1" "cat >> '$WORK/osc.osc1'"
 tt respawn-pane -k -t "=$TL:osc1" "env -u TMUX FLEET_CONF_DIR='$FLEET_CONF_DIR' TMPDIR='$TMPDIR' bash '$BIN/fleet-remote-view.sh' attach --thin --view devo1 --want $U/fid-7 --device $DEV --route lan --token tko; sleep 300"
 tt pipe-pane -O -t "=$TL:osc1" "cat >> '$WORK/osc.osc1'"
 waitfor 8 sh -c "tr '\033\007' '<>' < '$WORK/osc.osc1' 2>/dev/null | grep -qF '<]7502;cur;token=tko;m=-;l=-;w=$U/fid-7;g='" \
   || st_miss "O: the attach says the session in view" "$(osc osc1 | grep -o '7502;cur[^>]*' | tail -n 3)"
+waitfor 8 sh -c "tr '\033\007' '<>' < '$WORK/osc.osc1' 2>/dev/null | grep -o '<]0;[^>]*>' | tail -n 1 | grep -qxF '<]0;fleet · worker7>'" \
+  || st_miss "T: the terminal's title is fleet · <the window's name>" "$(title osc1)"
+st_eq "T: the 看台 session: set-titles on" "on" "$(tn show-options -qv -t "=$(vs devo1):" set-titles)"
+st_has "T: …its string reads the window's @view_title" "$(tn show-options -qv -t "=$(vs devo1):" set-titles-string)" 'fleet · #{?@view_title,#{@view_title},'
+st_eq "T: the fleet session: no set-titles of its own" "" "$(tn show-options -qv -t "=$RS:" set-titles)$(tn show-options -qv -t "=$RS:" set-titles-string)"
+st_eq "T: the top line kept the name it draws on the window" "worker7" "$(tn show-options -wqv -t "$W7" @view_title)"
 tn new-window -d -t "=$RS:" -n peerx "sleep 300"
 PX=$(tn display-message -p -t "=$RS:peerx" '#{window_id}')
 tn set-option -w -t "$PX" @peer 'far1@bob' \; set-option -w -t "$PX" @peer_cur "wid:FU9/ffar" \; set-option -w -t "$PX" @fleet_role panel
 tn select-window -t "=$(vs devo1):$PX"
 waitfor 5 sh -c "tr '\033\007' '<>' < '$WORK/osc.osc1' 2>/dev/null | grep -qF '<]7502;cur;token=tko;m=far1;l=bob;w=FU9/ffar;g='" \
   || st_miss "O: a peer window says its machine and login" "$(osc osc1 | grep -o '7502;cur[^>]*' | tail -n 3)"
+waitfor 8 sh -c "tr '\033\007' '<>' < '$WORK/osc.osc1' 2>/dev/null | grep -o '<]0;[^>]*>' | tail -n 1 | grep -qxF '<]0;fleet · 远端修复>'" \
+  || st_miss "T: a peer window: the far session's name (the top line's), not the window's" "$(title osc1)"
 tn select-window -t "=$(vs devo1):$W8"
 waitfor 5 sh -c "tr '\033\007' '<>' < '$WORK/osc.osc1' 2>/dev/null | grep -qF '<]7502;cur;token=tko;m=-;l=-;w=$U/fid-8;g='" \
   || st_miss "O: a switch back here says it" "$(osc osc1 | grep -o '7502;cur[^>]*' | tail -n 3)"
+waitfor 8 sh -c "tr '\033\007' '<>' < '$WORK/osc.osc1' 2>/dev/null | grep -o '<]0;[^>]*>' | tail -n 1 | grep -qxF '<]0;fleet · 修缓存>'" \
+  || st_miss "T: a switch: the title follows — the hub's name the top line shows" "$(title osc1)"
 st_hasnt "O: no other token on that tty" "$(osc osc1 | grep -o '7502;[a-z]*;token=[^;>]*' | grep -v 'token=tko')" "token="
 tt new-window -d -t "=$TL:" -n osc2 "sleep 300"
 tt pipe-pane -O -t "=$TL:osc2" "cat >> '$WORK/osc.osc2'"
@@ -551,6 +575,25 @@ tt pipe-pane -O -t "=$TL:osc2" "cat >> '$WORK/osc.osc2'"
 waitfor 5 sh -c "[ -n \"\$('$REAL_TMUX' -L '$RS' list-clients -t '=$(vs devo2-via-home)' 2>/dev/null)\" ]" || st_miss "O: no client on the far 看台"
 tn select-window -t "=$(vs devo2-via-home):$W8"; sleep 2
 st_hasnt "O: a far 看台 says nothing" "$(osc osc2)" "7502;cur"
+st_eq "T: a far 看台: set-titles off (its home's 看台 titles the terminal)" "off" "$(tn show-options -qv -t "=$(vs devo2-via-home):" set-titles)"
+st_hasnt "T: …and writes no title" "$(osc osc2)" "<]0;"
+# the name is safe in a title: no control byte, no bidi mark, one line, capped
+TT=$(python3 - "$BIN/fleet-topbar.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("tb", sys.argv[1]); tb = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tb)
+t = tb.title_text("修" * 80)
+print(repr(tb.title_text("a\x1b]0;evil\x07b\u202ec\nd\x9b")), "capped" if 50 <= tb.cells(t) <= 60 and t.endswith("…") else tb.cells(t))
+PY
+)
+st_eq "T: the name sanitized (no ESC / BEL / C1 / bidi / newline) and capped at 60 cells" "'a ]0;evil b c d' capped" "$TT"
+# FLEET_VIEW_TITLE=0: no title, and the line keeps nothing
+tt new-window -d -t "=$TL:" -n titoff -e FLEET_VIEW_TITLE=0 \
+  "env -u TMUX FLEET_CONF_DIR='$FLEET_CONF_DIR' TMPDIR='$TMPDIR' bash '$BIN/fleet-remote-view.sh' attach --thin --view devt0 --want $U/fid-7 --device $DEV --route lan --token tk0; sleep 300"
+waitfor 5 sh -c "[ -n \"\$('$REAL_TMUX' -L '$RS' list-clients -t '=$(vs devt0)' 2>/dev/null)\" ]" || st_miss "T: no client on the untitled 看台"
+st_eq "T: FLEET_VIEW_TITLE=0 → set-titles off" "off" "$(tn show-options -qv -t "=$(vs devt0):" set-titles)"
+st_hasnt "T: …and its line keeps no title (no vt=)" "$(tn show-options -qv -t "=$(vs devt0):" 'status-format[0]')" "vt="
+tt kill-window -t "=$TL:titoff" 2>/dev/null
 for w in osc1 osc2; do tt kill-window -t "=$TL:$w" 2>/dev/null; done
 tn kill-window -t "$PX" 2>/dev/null
 

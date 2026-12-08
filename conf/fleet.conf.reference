@@ -2592,6 +2592,11 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # under it, which comes and goes (and moves the session area).
 # @label=Message row under the top line @group=spawn @tier=internal @scope=fleet @edit=bool
 #FLEET_VIEW_INBOX_ROW=0
+# The 看台 titles the person's terminal `fleet · <the session in view>` (tmux
+# set-titles on the 看台's own session; the thin client clears it when it ends).
+# 0 = no title, and the client leaves the terminal's title alone.
+# @label=Terminal title names the session @group=spawn @tier=internal @scope=fleet @edit=bool
+#FLEET_VIEW_TITLE=1
 # @label=New session limit (ms) @group=spawn @tier=internal @scope=fleet @edit=int
 #FLEET_TIMING_SESSION_MS=8000
 # ⌘P 「新会话」 ↵ → its window on the screen (T992): the stub's first frame, by
