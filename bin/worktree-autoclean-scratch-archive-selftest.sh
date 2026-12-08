@@ -43,7 +43,7 @@ mkwt() {   # <name> [old] → a dirty scratch with an unpushed commit, an .env a
   echo work > "$w/g"; git -C "$w" add g; git -C "$w" commit -qm "work $1"
   echo changed >> "$w/f"; echo new > "$w/untracked.txt"; echo SECRET=1 > "$w/.env"
   mkdir -p "$w/node_modules/x"; echo y > "$w/node_modules/x/i.js"
-  local d="$PROJ/$(enc "$w")"; mkdir -p "$d"
+  local d; d="$PROJ/$(enc "$w")"; mkdir -p "$d"
   printf '{"type":"user","message":{"content":"real"}}\n' > "$d/s.jsonl"
   if [ "${2:-}" = old ]; then touch -t "$OLD" "$d/s.jsonl" "$w"; fi
   return 0
