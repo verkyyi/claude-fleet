@@ -296,3 +296,54 @@ func captureStderr(t *testing.T, f func()) string {
 	os.Stderr = old
 	return <-done
 }
+
+// TestCredgateFullRangeBySubjects (⑤a review, item 2): the second-full-range
+// check reads the subjects written — --subjects naming the four (or more) is
+// the full range without --full-range — and `caller enable` of a disabled
+// full-range caller asks the same.
+func TestCredgateFullRangeBySubjects(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "core.db")
+	if st, err := store.Open(db); err != nil {
+		t.Fatal(err)
+	} else if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	} else {
+		st.Close()
+	}
+	add := func(args ...string) error {
+		return credgateCaller(append([]string{"add", "--db", db, "--scopes", "pass:mint"}, args...))
+	}
+	if err := add("--id", "hub", "--full-range"); err != nil {
+		t.Fatal(err)
+	}
+	for _, subs := range []string{"p:*,svc:*,m:*,org:*", "org:*,m:*,svc:*,p:*,p:gh:1"} {
+		if err := add("--id", "spelled", "--subjects", subs); err == nil || !strings.Contains(err.Error(), "--another-full-range") {
+			t.Errorf("--subjects %s beside the hub: %v", subs, err)
+		}
+	}
+	if err := add("--id", "three", "--subjects", "p:*,svc:*,m:*"); err != nil {
+		t.Fatalf("three of the four is not the full range: %v", err)
+	}
+	if err := add("--id", "spelled", "--subjects", "p:*,svc:*,m:*,org:*", "--another-full-range"); err != nil {
+		t.Fatal(err)
+	}
+	if err := credgateCaller([]string{"disable", "spelled", "--db", db}); err != nil {
+		t.Fatal(err)
+	}
+	if err := credgateCaller([]string{"enable", "spelled", "--db", db}); err == nil || !strings.Contains(err.Error(), "--another-full-range") {
+		t.Fatalf("enabling a second full-range caller: %v", err)
+	}
+	if err := credgateCaller([]string{"enable", "spelled", "--db", db, "--another-full-range"}); err != nil {
+		t.Fatalf("enabling it, said out loud: %v", err)
+	}
+	// the hub itself, disabled and enabled again, is no second one
+	if err := credgateCaller([]string{"disable", "spelled", "--db", db}); err != nil {
+		t.Fatal(err)
+	}
+	if err := credgateCaller([]string{"disable", "hub", "--db", db}); err != nil {
+		t.Fatal(err)
+	}
+	if err := credgateCaller([]string{"enable", "hub", "--db", db}); err != nil {
+		t.Fatalf("the only full-range caller enabled again: %v", err)
+	}
+}

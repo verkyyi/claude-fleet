@@ -280,20 +280,12 @@ func credgateCaller(args []string) error {
 				return errors.New("--full-range or --subjects, not both")
 			}
 			subs = append([]string(nil), credgate.FullRangeSubjects...)
-			cs, err := st.CredgateCallers()
-			if err != nil {
+		}
+		// the full range is judged on the subjects written, not the flag:
+		// --subjects 'p:*,svc:*,m:*,org:*' (or more) is the full range too
+		if server.IsFullRange(&corestore.Caller{Subjects: subs}) {
+			if err := credgateOtherFullRange(st, *cid, *another); err != nil {
 				return err
-			}
-			var others []string
-			for _, id := range server.FullRangeCallers(cs) {
-				if id != *cid {
-					others = append(others, id)
-				}
-			}
-			if len(others) > 0 && !*another {
-				return fmt.Errorf("a caller of the full range exists already (%s): only the hub should be one — "+
-					"what it states about any person the core takes as fact (docs/dev/CRED-GATEWAY.md §5.8); "+
-					"say --another-full-range to add a second one anyway", strings.Join(others, ", "))
 			}
 		}
 		c := corestore.Caller{ID: *cid, Name: *name, PublicKey: *pub, Scopes: sc, Subjects: subs,
@@ -338,10 +330,37 @@ func credgateCaller(args []string) error {
 		if err != nil {
 			return err
 		}
+		if sub == "enable" && !c.Enabled && server.IsFullRange(c) {
+			if err := credgateOtherFullRange(st, c.ID, *another); err != nil {
+				return err
+			}
+		}
 		c.Enabled = sub == "enable"
 		return st.PutCredgateCaller(*c, now)
 	}
 	return fmt.Errorf("credgate caller: unknown %q", sub)
+}
+
+// credgateOtherFullRange refuses a caller of the full range while another
+// enabled one exists, unless --another-full-range was said: only the hub
+// should be one — what it states about any person the core takes as fact.
+func credgateOtherFullRange(st *store.Store, id string, another bool) error {
+	cs, err := st.CredgateCallers()
+	if err != nil {
+		return err
+	}
+	var others []string
+	for _, o := range server.FullRangeCallers(cs) {
+		if o != id {
+			others = append(others, o)
+		}
+	}
+	if len(others) == 0 || another {
+		return nil
+	}
+	return fmt.Errorf("a caller of the full range exists already (%s): only the hub should be one — "+
+		"what it states about any person the core takes as fact (docs/dev/CRED-GATEWAY.md §5.8); "+
+		"say --another-full-range to make %s a second one anyway", strings.Join(others, ", "), id)
 }
 
 // callerChanges lists what a --replace changes, field by field (a public

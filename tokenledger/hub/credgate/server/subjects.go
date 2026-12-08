@@ -36,6 +36,10 @@ func fullRange(c *corestore.Caller) bool {
 	return true
 }
 
+// IsFullRange says whether c's subjects cover everyone — whatever flag wrote
+// them (`--full-range`, or `--subjects` naming the four or more).
+func IsFullRange(c *corestore.Caller) bool { return fullRange(c) }
+
 // FullRangeCallers is the ids of the enabled callers of the full range among
 // cs. Only the hub should be one (§5.8, ⑤a): the facts the full range states
 // — a budget document's meters, a binding's session and endpoint, a pushed
