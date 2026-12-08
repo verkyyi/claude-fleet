@@ -93,6 +93,11 @@ func (c *e2eCore) start(t *testing.T) {
 			env = append(env, kv)
 		}
 	}
+	// On the Postgres leg the file is a schema of the parent's: the child has
+	// no leg of its own, so it gets the very connection string e2eSetup wrote.
+	if u := store.TestDBURL(c.db); u != "" {
+		env = append(env, "CCQUOTA_DB_URL="+u)
+	}
 	cmd.Env = env
 	cmd.Stderr = os.Stderr
 	out, _ := cmd.StdoutPipe()

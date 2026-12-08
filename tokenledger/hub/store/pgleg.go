@@ -38,6 +38,11 @@ import (
 	"time"
 )
 
+// TestDBURL is the connection string Open uses for the database at path ("" =
+// SQLite) — for a test that hands "the same file" to a process of its own,
+// which has no Postgres leg to map it (the credential gateway's e2e core).
+func TestDBURL(path string) string { return dbURL(path) }
+
 // TestMainPostgres runs m: as it always did with CCQUOTA_DB_URL unset, else
 // on Postgres with each database file its own schema. skip names the tests
 // the Postgres leg does not run, each with its reason; the leg prints the
