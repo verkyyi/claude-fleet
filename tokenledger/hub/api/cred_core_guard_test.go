@@ -228,7 +228,6 @@ var credCoreExempt = map[string]credBypass{
 	"fleet_bedrock_fallback.go": {CStore: 2},  // caller record (§8 #10); its budget fails closed
 	"fleet_capacity_node.go":    {CStore: 2},  // node readings: the readings table's source column → ③b
 	"fleet_credential_quota.go": {CStore: 1},  // the effective quota view joins hub readings
-	"fleet_creds.go":            {CStore: 20}, // node lease / manifest: trust, compute, credsep gates (§2.9) → ③b
 	"fleet_hub_quota.go":        {CStore: 3},  // hub-read upstream quota: readings source → ③b
 	"fleet_node_pool.go":        {CStore: 1},  // node connection
 	"fleet_node_pool_quota.go":  {CStore: 5},  // /v1/node/usage readings (REFRESH_VIA=node) → ③b

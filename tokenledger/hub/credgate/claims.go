@@ -42,8 +42,12 @@ type Claims struct {
 	Endpoint string `json:"endpoint,omitempty"`
 	OSUser   string `json:"os_user,omitempty"`
 	// Trust is "trusted" | "untrusted"; required "trusted" only for a lease
-	// and a relay pass (§3.2), neither of which moved in ③a.
+	// and a relay pass (§3.2).
 	Trust string `json:"trust,omitempty"`
+	// Separated: the login's newest heartbeat says its tokens are out of its
+	// sessions' reach (credsep=separated) — required for a lease (§2.9). The
+	// hub judges it (P1 ③b), as it judges Trust.
+	Separated bool `json:"separated,omitempty"`
 
 	// Policies / Budgets are the keys of the pushed source policies and
 	// budget rules that bind this request (§3.2, §4: "p:<pid>",

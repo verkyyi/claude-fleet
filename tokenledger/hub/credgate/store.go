@@ -42,6 +42,12 @@ type (
 const (
 	PoolPrincipal = corestore.PoolPrincipal
 	SourceBYO     = corestore.SourceBYO
+	SourceAPI     = corestore.SourceAPI
+
+	CredIssue  = corestore.CredIssue
+	CredDeny   = corestore.CredDeny
+	CredPut    = corestore.CredPut
+	CredReauth = corestore.CredReauth
 )
 
 var (

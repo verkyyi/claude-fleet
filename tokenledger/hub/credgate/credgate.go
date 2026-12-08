@@ -118,6 +118,24 @@ type Core interface {
 	ForgetPass(id string)
 	Preflight(cl Claims, provider string) (verdict, reason string, accounts int)
 
+	// ── P1 ③b: what was left in hub/api, moved behind the same door ────────
+
+	// Custody (§2.15): the sources' rows, revocations, the audit.
+	ListSources(principal string) ([]Credential, error)
+	Source(owner, provider, account string) (*Credential, error)
+	BedrockSources() ([]Credential, error)
+	DeleteSource(owner, provider, account string) error
+	SetSourceClass(owner, provider, account, class string, now time.Time) error
+	Revoked(machine, principal string) (*CredRevocation, error)
+	Revocations() ([]CredRevocation, error)
+	Revoke(machine, principal, reason string, now time.Time) error
+	Unrevoke(machine, principal string) (bool, error)
+	Audit(a CredAudit) error
+	AuditLog(principal string, limit int) ([]CredAudit, error)
+
+	// A trusted, separated machine's lease (§2.9).
+	LeaseForMachine(ctx context.Context, cl Claims, rejected []UpstreamRejected) (MachineLease, error)
+
 	// The plan capacity catalog and the chooser's preview (§2.15).
 	Capacity() (current PlanCapacityRevision, history []PlanCapacityRevision, err error)
 	SetCapacity(cat PlanCapacityCatalog, expected int64, actor string, now time.Time) (PlanCapacityRevision, error)
