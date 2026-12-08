@@ -552,8 +552,9 @@ var ErrSetupTokenExpired = errors.New("setup token has expired; run `claude setu
 // token.
 func (v *Vault) Put(principal, provider, account string, s Secret) error {
 	if s.Remote != nil && v.Remotes == nil {
-		// embedded the remote kind does not exist (§6.1: a remote core's)
-		return errors.New("remote sources are a remote credential gateway core's (ccquota credgate serve)")
+		// embedded the remote kind does not exist (§6.1: a remote core's):
+		// the field is ignored, as the unknown field it was before ③c
+		s.Remote = nil
 	}
 	if err := s.Validate(provider); err != nil {
 		return err

@@ -297,10 +297,11 @@ func TestRemoteSource(t *testing.T) {
 	if _, err := brem.Lease(ctx, "pool", credgate.Codex, "lent"); err == nil {
 		t.Fatal("a withdrawn source still leases")
 	}
-	// an embedded vault refuses the kind
+	// an embedded vault has no remote kind: the field is ignored as before
+	// ③c — a secret with nothing else is refused as any empty one is
 	plain := &credvault.Vault{Store: borrower.st, Sealer: borrower.vault.Sealer, Refresher: fakeRefresher{}}
 	if err := plain.Put("pool", credgate.Codex, "x", credvault.Secret{Remote: &src}); err == nil {
-		t.Fatal("an embedded vault took a remote source")
+		t.Fatal("an embedded vault took a remote source as one")
 	}
 }
 
