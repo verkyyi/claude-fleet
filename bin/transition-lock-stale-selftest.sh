@@ -48,7 +48,7 @@ ST_LEG=A
 [ ! -e "$L_DEAD" ] || st_fail A "a dead owner's lock is still there" "$out"
 [ ! -e "$L_NOOWN" ] || st_fail A "an old lock with no owner is still there" "$out"
 st_has A "$out" "FREE ${L_DEAD##*/}"
-ls "$FLEET_CONF_DIR/rotating" | grep -q stale- && st_fail A "a tomb was left behind"
+for _t in "$FLEET_CONF_DIR"/rotating/*stale-*; do [ -e "$_t" ] && st_fail A "a tomb was left behind"; done
 ( . "$BIN/fleet-lib.sh"; fleet_transition_lock_take "$WORK/wt/dead" ) || st_fail A "the freed worktree still cannot be taken"
 st_ok "A dead owner / no owner, old: freed, and the worktree can be taken again"
 
