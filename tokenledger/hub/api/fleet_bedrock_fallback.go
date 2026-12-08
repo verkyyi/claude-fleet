@@ -154,6 +154,7 @@ func (s *Server) handleCredProxyFallback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	cr := s.bedrockCaller()
+	cr.Pass = req.Cred // read only by a remote core (④)
 	cr.Trial = s.trialIdentity(settings, c.Principal)
 	clock := s.budgetClock()
 	cr.Budget = s.fallbackBudget(c, clock)

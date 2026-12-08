@@ -338,6 +338,17 @@ type badArgs struct{ why string }
 
 func (e *badArgs) Error() string { return "bad arguments: " + e.why }
 
+// VaultOff is the refusal of a route that needs the vault on a core that has
+// none (no CCQUOTA_FLEET_CRED_KEY): the code a hub route answers then.
+const VaultOff = "vault_off"
+
+// vaultRoutes read the vault itself: with none, answered VaultOff.
+var vaultRoutes = map[string]bool{"Locked": true, "Lease": true, "LeaseProbe": true, "LeaseIdentified": true}
+
+// LockedWord is the lock's reason as a narrow caller reads it: a fixed word,
+// never the KMS's error text.
+const LockedWord = "the credential vault is locked"
+
 // PassUnsignable refuses a SignPass whose claims are not the pass on record.
 const PassUnsignable = "pass_unsignable"
 
@@ -404,8 +415,22 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 				Message: "a machine's lease is the hub's to ask"}
 		}
 	}
+	if s.cfg.Vault == nil && vaultRoutes[rt.Name] {
+		// no vault on this core: the embedded methods would read a nil
+		// vault (round 3, ④) — answer what a hub route answers then
+		return nil, &credgate.Refusal{Status: http.StatusServiceUnavailable, Code: VaultOff,
+			Message: "the credential vault is off on this core"}
+	}
 	core, hub := s.coreFor(&cl)
 	switch rt.Name {
+	case "Locked":
+		ls := core.Locked()
+		if ls != nil && narrow {
+			// the lock's reason is the KMS's own text: the hub's to read,
+			// not a narrow caller's (round 3, ④)
+			ls = &credgate.LockState{Reason: LockedWord, Since: ls.Since}
+		}
+		return encodeOut(nil, ls)
 	case "MintPass":
 		if narrow {
 			if !credgate.HasScope(caller, credgate.ScopePassSelf) {
@@ -441,7 +466,8 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		if why := s.signable(pc); why != "" {
 			return nil, &credgate.Refusal{Status: http.StatusForbidden, Code: PassUnsignable, Message: why}
 		}
-		return encodeOut(nil, core.SignPass(pc))
+		tok, err := core.SignPass(pc)
+		return encodeOut(err, tok)
 	case "RecordUsage":
 		var u credgate.PoolUsage
 		if err := decodeArgs(args, &u); err != nil {
@@ -484,16 +510,24 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		if err := decodeArgs(args, &cr, &pc, &model, &now); err != nil {
 			return nil, err
 		}
-		if pc == nil {
-			return nil, &badArgs{"no pass claims"}
-		}
 		// round 2, item B: the switch, the cap, the profile and the trial
-		// mark are the core's own pushed settings; the pass is the core's
-		// own row on the core's clock — nothing the caller sends decides
+		// mark are the core's own pushed settings. Round 3 (④): the pass is
+		// the token the proxy sent, verified here as the proxy's own
+		// fallback route verifies it — provider, a revoked person or
+		// machine, a service's key, on the core's clock; the claims the
+		// caller sends are not read
 		now = s.cfg.Now()
-		if why := s.passLive(*pc, now); why != "" {
-			return encodeOut(nil, credproxy.Fallback{OK: false, Reason: "pass: " + why})
+		if cr.Pass == "" {
+			return encodeOut(nil, credproxy.Fallback{OK: false, Reason: "pass: the fallback carries no session pass"})
 		}
+		v, vc := core.VerifyPass(cr.Pass, "", credgate.Claude, false, now)
+		if !v.Valid || vc == nil {
+			return encodeOut(nil, credproxy.Fallback{OK: false, Reason: "pass: " + v.Reason})
+		}
+		if pc != nil && pc.ID != vc.ID {
+			return encodeOut(nil, credproxy.Fallback{OK: false, Reason: "pass: the claims are not the pass"})
+		}
+		pc = vc
 		cr, off, err := s.fallbackCaller(hub, pc)
 		if err != nil {
 			return nil, err
@@ -678,7 +712,7 @@ func (s *Server) ready(w http.ResponseWriter, core credgate.Core) bool {
 		return false
 	}
 	if !core.On() {
-		refuseJSON(w, http.StatusServiceUnavailable, "vault_off", "the credential vault is off on this core")
+		refuseJSON(w, http.StatusServiceUnavailable, VaultOff, "the credential vault is off on this core")
 		return false
 	}
 	if ls := core.Locked(); ls != nil {
@@ -785,24 +819,6 @@ func (s *Server) fallbackCaller(hub credgate.Hub, pc *credgate.PassClaims) (cr c
 	}
 	cr.Budget = s.failClosedBudget(hub, pc)
 	return cr, "", nil
-}
-
-// passLive says why pc is not a live pass of this core at now ("" = it is):
-// its row here — the same person, session, machine and tenant — not revoked,
-// and neither the row nor the claims past their expiry on the core's clock.
-func (s *Server) passLive(pc credgate.PassClaims, now time.Time) string {
-	row, err := s.cfg.Store.SessionCredByID(pc.ID)
-	switch {
-	case err != nil || row.ID == "":
-		return "no pass on record by that id"
-	case row.PrincipalID != pc.Principal || row.WorkerID != pc.WorkerID || row.Machine != pc.Machine || row.Tenant != pc.Tenant:
-		return "the claims are not the pass on record"
-	case row.RevokedAt != nil:
-		return "revoked"
-	case !now.Before(row.ExpiresAt) || now.Unix() >= pc.Exp:
-		return "expired"
-	}
-	return ""
 }
 
 func (s *Server) proxyFallback(w http.ResponseWriter, r *http.Request, _ *corestore.Caller) {

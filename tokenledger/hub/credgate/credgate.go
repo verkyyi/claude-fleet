@@ -106,7 +106,7 @@ type Core interface {
 	PassOn() bool
 	PassPub() string
 	PassPubPrev() string
-	SignPass(c PassClaims) string
+	SignPass(c PassClaims) (string, error)
 	ParsePass(tok string, now time.Time) (*PassClaims, string)
 	VerifyPass(tok, wantPrincipal, wantProvider string, fresh bool, now time.Time) (PassView, *PassClaims)
 	PassEndpoint(id string, now time.Time) string

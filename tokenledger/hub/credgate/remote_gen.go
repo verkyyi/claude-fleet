@@ -255,11 +255,15 @@ func (r *Remote) SetBind(a0 string, a1 string, a2 string, a3 string, a4 string, 
 	return o0, err
 }
 
-func (r *Remote) SignPass(a0 PassClaims) string {
+func (r *Remote) SignPass(a0 PassClaims) (string, error) {
 	var o0 string
 	err := r.call(context.Background(), "SignPass", nil, []any{a0}, []any{&o0})
-	r.lost("SignPass", err)
-	return o0
+	if err == nil && o0 == "" {
+		// never an empty token in place of a pass: a core that answered with
+		// none did not sign it
+		err = &Unavailable{Why: "SignPass: the core answered no token"}
+	}
+	return o0, err
 }
 
 func (r *Remote) PassEndpoint(a0 string, a1 time.Time) string {

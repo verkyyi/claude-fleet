@@ -248,8 +248,11 @@ func (e embedded) PassPubPrev() string {
 }
 
 // SignPass signs c as its kind says: v 2 → fcp-h2 with the sign key, else
-// fcp-h1 with the HMAC key.
-func (e embedded) SignPass(c PassClaims) string {
+// fcp-h1 with the HMAC key. In process it always signs (the error is a remote
+// core's refusal, ④).
+func (e embedded) SignPass(c PassClaims) (string, error) { return e.signPass(c), nil }
+
+func (e embedded) signPass(c PassClaims) string {
 	if c.V == 2 && len(e.d.SignKey) == ed25519.PrivateKeySize {
 		return SignPassH2(c, e.d.SignKey)
 	}
@@ -485,7 +488,7 @@ func (e embedded) MintPass(cl Claims, req MintRequest, now time.Time) (PassClaim
 	if err := e.d.Store.AddSessionCred(row); err != nil {
 		return PassClaims{}, "", err
 	}
-	return claims, e.SignPass(claims), nil
+	return claims, e.signPass(claims), nil
 }
 
 // Renewal is a renewed pass: its new claims and token, its row, and whether
@@ -542,7 +545,7 @@ func (e embedded) RenewPass(cl Claims, tok string, now time.Time) (Renewal, erro
 	if !ok {
 		return Renewal{}, refuse(http.StatusForbidden, "invalid", "the pass was revoked or ran out")
 	}
-	return Renewal{Claims: nc, Token: e.SignPass(nc), Row: row, Lapsed: lapsed}, nil
+	return Renewal{Claims: nc, Token: e.signPass(nc), Row: row, Lapsed: lapsed}, nil
 }
 
 // RevokePass revokes one pass: the issuing node's (endpointID) or the

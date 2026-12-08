@@ -103,5 +103,5 @@ func MintSelfPass(c Core, r SelfPassRequest, now time.Time) (PassClaims, string,
 		IssuedAt: iat, ExpiresAt: time.Unix(claims.Exp, 0)}); err != nil {
 		return PassClaims{}, "", err
 	}
-	return claims, e.SignPass(claims), nil
+	return claims, e.signPass(claims), nil
 }

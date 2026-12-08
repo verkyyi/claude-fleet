@@ -33,6 +33,12 @@ type BedrockCaller struct {
 	Profile string
 	Trial   bool
 	Budget  func() (over bool, err error) `json:"-"` // the caller's own; a remote core asks its pushed budgets
+	// Pass is the session pass the request rides on, as the proxy sent it
+	// (④). The in-process core does not read it — the hub verified the pass
+	// and hands its claims; a remote core verifies it itself (VerifyPass on
+	// its own clock) and judges by what that answers, never by the claims a
+	// caller sends.
+	Pass string `json:",omitempty"`
 }
 
 // BedrockSpendUSD is the month's Bedrock spend (UTC month of now), priced at

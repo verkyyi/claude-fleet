@@ -432,7 +432,11 @@ func (s *Server) runnerPass(t store.RunnerTask, now time.Time) (string, string, 
 		ExpiresAt: time.Unix(c.Exp, 0)}); err != nil {
 		return "", "", err
 	}
-	return s.signSessionPass(c), c.ID, nil
+	tok, err := s.signSessionPass(c)
+	if err != nil {
+		return "", "", err
+	}
+	return tok, c.ID, nil
 }
 
 // runnerPassEnd revokes a turn's pass.

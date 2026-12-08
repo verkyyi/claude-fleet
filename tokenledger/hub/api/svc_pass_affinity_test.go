@@ -143,5 +143,9 @@ func svcCodexRunPass(t *testing.T, h *harness, tenant, run string) string {
 		WorkerKey: worker, Machine: "svc-run", Providers: c.Providers, IssuedAt: now, ExpiresAt: time.Unix(c.Exp, 0)}); err != nil {
 		t.Fatal(err)
 	}
-	return h.srv.signSessionPass(c)
+	tok, err := h.srv.signSessionPass(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
 }

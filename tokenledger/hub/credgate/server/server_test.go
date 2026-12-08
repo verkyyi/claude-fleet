@@ -139,6 +139,13 @@ func (s *syncBuf) logf(format string, args ...any) {
 	fmt.Fprintf(&s.b, format+"\n", args...)
 }
 
+// Write makes it a log.SetOutput target that -race reads safely.
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
 func (s *syncBuf) String() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -320,8 +327,26 @@ func TestDenyMatrix(t *testing.T) {
 			proxied = append(proxied, p)
 		}
 	}
-	if src, err := os.ReadFile("server.go"); err != nil || strings.Count(string(src), "s.mux.Handle(") != 1 {
-		t.Fatalf("a route is registered past handle (Patterns would not see it): %v", err)
+	// every file of the package, not only server.go (round 3, ④): a route
+	// registered past handle anywhere would not be in Patterns
+	srcs, err := filepath.Glob("*.go")
+	if err != nil || len(srcs) == 0 {
+		t.Fatal(srcs, err)
+	}
+	handles := 0
+	for _, f := range srcs {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handles += strings.Count(string(src), ".mux.Handle(") + strings.Count(string(src), ".mux.HandleFunc(") +
+			strings.Count(string(src), "http.Handle(") + strings.Count(string(src), "http.HandleFunc(")
+	}
+	if handles != 1 {
+		t.Fatalf("%d registrations; a route is registered past handle (Patterns would not see it)", handles)
 	}
 	sort.Strings(served)
 	var listed []string

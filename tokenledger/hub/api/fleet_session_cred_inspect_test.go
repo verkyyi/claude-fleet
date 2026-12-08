@@ -100,7 +100,7 @@ func TestSessionCredInspectFreshRowAndSigningKinds(t *testing.T) {
 			case "h2":
 				_, h.srv.RelaySignKey, _ = ed25519.GenerateKey(rand.Reader)
 				claims.V = 2
-				original = h.srv.signSessionPass(*claims)
+				original, _ = h.srv.signSessionPass(*claims)
 				want = 200
 			case "row-expired":
 				_, err := h.srv.Store.DB().Exec(`UPDATE fleet_session_creds SET expires_at = ? WHERE id = ?`, time.Now().Add(-time.Hour).UTC().Format(time.RFC3339), claims.ID)
@@ -123,7 +123,7 @@ func TestSessionCredInspectFreshRowAndSigningKinds(t *testing.T) {
 				case "provider":
 					claims.Providers = []string{"codex"}
 				}
-				original = h.srv.signSessionPass(*claims)
+				original, _ = h.srv.signSessionPass(*claims)
 			}
 			status, out := sessDo(t, h, http.MethodPost, "/v1/fleet/session-cred/inspect", node, "", map[string]any{
 				"original": original, "effective": cred, "worker_id": issued["worker_id"], "provider": "codex"})
