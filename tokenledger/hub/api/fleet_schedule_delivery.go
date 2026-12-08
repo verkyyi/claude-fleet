@@ -39,7 +39,7 @@ func (s *Server) schedulePageKey(ctx context.Context, owner string, consentAt in
 	if !s.scheduleLivePageConsent(owner) {
 		return "", errors.New("live page delivery was disabled")
 	}
-	if !s.LivePage.ready() || s.Vault == nil {
+	if !s.LivePage.ready() || s.hubSeal() == nil {
 		return "", errors.New("live page connection is temporarily unavailable")
 	}
 	now := time.Now()
@@ -63,7 +63,7 @@ func (s *Server) schedulePageKey(ctx context.Context, owner string, consentAt in
 	}
 	if c.Live(now) {
 		var key string
-		if s.Vault.OpenPerson(c.Sealed, &key, owner, livePagePurpose) == nil && key != "" {
+		if s.hubSeal().OpenPerson(c.Sealed, &key, owner, livePagePurpose) == nil && key != "" {
 			return key, nil
 		}
 	}
@@ -72,7 +72,7 @@ func (s *Server) schedulePageKey(ctx context.Context, owner string, consentAt in
 	if e != nil {
 		return "", errors.New("private page account could not be prepared")
 	}
-	sealed, e := s.Vault.SealPerson(token, owner, livePagePurpose)
+	sealed, e := s.hubSeal().SealPerson(token, owner, livePagePurpose)
 	if e != nil {
 		return "", e
 	}
