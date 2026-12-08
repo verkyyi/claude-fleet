@@ -22,6 +22,7 @@ import (
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/model"
 )
 
 // Core is everything the hub asks of the credential gateway core in-process.
@@ -145,6 +146,15 @@ type Core interface {
 	SvcUsage(principal, tenant string, since, until time.Time) ([]SvcUsageRow, error)
 	RecordUsage(u PoolUsage) error
 	RecordAggregate(principal, provider string, tokens, requests int64, now time.Time) error
+
+	// A source's quota readings (§8 #6): filed under its credential identity,
+	// with who filed them; the read bookkeeping; a node report's admission.
+	FileLimits(snap *model.LimitsSnapshot, by string) error
+	FileQuota(q model.QuotaSnapshot) error
+	QuotaRead(id string) (*CredentialQuotaRead, error)
+	NoteQuotaRead(id string, at time.Time, note string) error
+	AcceptNodeReading(endpointID, person, provider, account string, at, since time.Time) (Credential, string, bool)
+	CapacityCatalog() (PlanCapacityRevision, error)
 
 	// The plan capacity catalog and the chooser's preview (§2.15).
 	Capacity() (current PlanCapacityRevision, history []PlanCapacityRevision, err error)

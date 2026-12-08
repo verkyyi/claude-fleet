@@ -51,7 +51,6 @@ func (h *fakeHub) BudgetVerdict(*PassClaims) (bool, string, string) {
 	return h.over, h.overCode, "over budget"
 }
 func (h *fakeHub) LimitsSnapshot(c Credential) *model.LimitsSnapshot { return h.limits[c.Account] }
-func (h *fakeHub) LatestQuota(string) (*model.QuotaSnapshot, error)  { return nil, nil }
 func (h *fakeHub) NotePoolResolve(principal string, _ time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -105,6 +104,7 @@ func newFixture(t *testing.T) *fixture {
 		Policies:   SettingsPolicies(st),
 		Budgets:    SettingsBudgets(st),
 		Hub:        f.hub,
+		Readings:   st,
 		Limits:     &LimitMemo{},
 		Passes:     &PassCache{},
 		SessionKey: make([]byte, 32),

@@ -334,7 +334,7 @@ func (s *Server) ReadHubQuota(ctx context.Context) {
 		log.Printf("hub quota: vault locked, nothing read this round")
 		return
 	}
-	creds, err := s.credStore().Credentials("")
+	creds, err := s.cred().ListSources("")
 	if err != nil {
 		log.Printf("hub quota: list pool credentials: %v", err)
 		return
@@ -375,7 +375,7 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 	r = HubQuotaRead{Provider: c.Provider, Owner: c.PrincipalID, Account: c.Account, At: h.now().UTC(), AccountUUID: s.cred().AccountUUID(c), CredentialID: s.cred().CredentialID(c)}
 	defer func() {
 		if r.CredentialID != "" {
-			if err := s.credStore().SaveCredentialQuotaRead(r.CredentialID, r.At, r.Error); err != nil {
+			if err := s.cred().NoteQuotaRead(r.CredentialID, r.At, r.Error); err != nil {
 				r.OK = false
 				r.Error = "could not persist quota read status"
 			}
@@ -393,7 +393,7 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 	if err != nil {
 		return fail(fmt.Errorf("lease: %w", err))
 	}
-	current, err := s.credStore().Credential(c.PrincipalID, c.Provider, c.Account)
+	current, err := s.cred().Source(c.PrincipalID, c.Provider, c.Account)
 	if err != nil || current == nil || s.cred().CredentialID(*current) != uuid {
 		return fail(errors.New("credential changed during read; retry next round"))
 	}
@@ -419,7 +419,7 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 			return fail(err)
 		}
 		snap.AccountUUID, snap.EndpointID, snap.CredentialLabel = uuid, HubQuotaEndpoint, c.Account
-		if err := s.Store.InsertLimits(snap); err != nil {
+		if err := s.cred().FileLimits(snap, credgate.ReadingByCore); err != nil {
 			return fail(err)
 		}
 		if r.AccountUUID != "" {
@@ -437,7 +437,7 @@ func (s *Server) readHubQuotaOne(ctx context.Context, c store.Credential) (r Hub
 			return fail(err)
 		}
 		q.AccountUUID, q.Source, q.EndpointID, q.ProfileID = uuid, model.SourceCodex, HubQuotaEndpoint, "hub"
-		if err := s.Store.InsertQuota(*q); err != nil {
+		if err := s.cred().FileQuota(*q); err != nil {
 			return fail(err)
 		}
 		if r.AccountUUID != "" {

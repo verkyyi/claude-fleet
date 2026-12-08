@@ -19,8 +19,8 @@ import (
 // What it reads: the core's store (sources, bindings, capacity catalog, live
 // pass loads), the vault (identities, leases), the policy source (own.paused.,
 // a service's yield_pct), the 429 memory, and from the host only the
-// allowance (Hub.SourcePolicy) and the readings (Hub.LimitsSnapshot /
-// LatestQuota).
+// allowance (Hub.SourcePolicy) and the Claude readings' view
+// (Hub.LimitsSnapshot); Codex readings are its own (Readings.LatestQuota).
 
 // OwnPausedPrefix is the policy key family of a member's own subscription
 // they paused — "on", or no key (claude-fleet#4035).

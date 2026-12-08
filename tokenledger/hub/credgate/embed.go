@@ -24,6 +24,10 @@ type Deps struct {
 	Policies PolicySource
 	Budgets  BudgetSource
 	Hub      Hub
+	// Readings is the readings tables (§8 #6): the core files and reads a
+	// source's quota readings under its credential identity. Nil = none
+	// filed, none read.
+	Readings Readings
 
 	// Limits is the 429 memory (§8 #5: per process embedded); Passes the
 	// verified passes' cache. Both outlive one call — the host keeps them and
@@ -63,11 +67,12 @@ type Hub interface {
 	// over budget, with its refusal code and line. ③b: the core evaluates
 	// the pushed budget rules the claims' Budgets name (§4).
 	BudgetVerdict(c *PassClaims) (over bool, code, msg string)
-	// LimitsSnapshot / LatestQuota are a source's latest readings (shared
-	// tables limit_snapshots / quota_snapshots). ③b: the core's own rows,
-	// once the readings table carries its `source` column (§8 #6).
+	// LimitsSnapshot is a Claude source's latest reading as the hub shows it:
+	// the freshest of the hub's own read and every node's report, merged by
+	// the hub's limits view. It stays the hub's while a node's /v1/node/usage
+	// report is hub-injected (§5.5). ③c: the core reads its own rows
+	// (Readings, source 'credgate') and a remote core is pushed the node's.
 	LimitsSnapshot(c Credential) *model.LimitsSnapshot
-	LatestQuota(credentialID string) (*model.QuotaSnapshot, error)
 	// NotePoolResolve: a request is about to go out on the pool for
 	// principal (the silent-ledger watch's half). ③b: an event (§2.11).
 	NotePoolResolve(principal string, now time.Time)

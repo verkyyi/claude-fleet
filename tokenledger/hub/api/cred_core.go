@@ -27,6 +27,7 @@ func (s *Server) cred() credgate.Core {
 		Policies:       credgate.SettingsPolicies(s.Store),
 		Budgets:        credgate.SettingsBudgets(s.Store),
 		Hub:            credHub{s},
+		Readings:       s.Store,
 		Limits:         &s.limits,
 		Passes:         &s.sessCred,
 		SessionKey:     s.SessionCredKey,
@@ -84,10 +85,6 @@ func (h credHub) BudgetVerdict(c *credgate.PassClaims) (bool, string, string) {
 
 func (h credHub) LimitsSnapshot(c store.Credential) *model.LimitsSnapshot {
 	return h.s.credentialSnapshot(c)
-}
-
-func (h credHub) LatestQuota(credentialID string) (*model.QuotaSnapshot, error) {
-	return h.s.Store.LatestQuota(credentialID)
 }
 
 func (h credHub) NotePoolResolve(principal string, now time.Time) {

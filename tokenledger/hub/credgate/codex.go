@@ -4,9 +4,9 @@ package credgate
 // hub/api (fleet_credproxy_selection.go, fleet_codex_capacity_policy.go) in
 // P1 ③a: the dual-window quota judgement, the conservative order, the
 // sticky-binding choice, and the registered plan profiles that make two
-// accounts' capacity comparable. Readings come from the host (Hub.LatestQuota,
-// until the readings table carries its source column — §8 #6); everything
-// else is the core's own store and vault.
+// accounts' capacity comparable. Readings are the core's own readings tables
+// (Readings.LatestQuota — §8 #6, P1 ③b); everything else is the core's own
+// store and vault.
 
 import (
 	"crypto/sha256"
@@ -176,7 +176,7 @@ func (e embedded) CodexQuota(c Credential, now time.Time, cat PlanCapacityCatalo
 	out := CodexQuota(nil, nil, now)
 	if e.On() {
 		id := e.CredentialID(c)
-		q, err := e.d.Hub.LatestQuota(id)
+		q, err := e.latestQuota(id)
 		read, rerr := e.d.Store.CredentialQuotaRead(id)
 		meta, profile := CodexCapacityProfile(e, c, q, cat, now)
 		if err == nil && rerr == nil {
