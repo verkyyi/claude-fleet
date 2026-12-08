@@ -20,6 +20,7 @@ var KnownDifferences = []Known{
 	{"fail.off.locked", "CRED-GATEWAY.md §7 ④「关闭的核心」", "embedded: reads the nil vault; remote: vault_off read as locked, «no key»"},
 	{"fail.off.lease", "CRED-GATEWAY.md §7 ④「关闭的核心」", "embedded: reads the nil vault; remote: 503 vault_off"},
 	{"fail.off.put", "CRED-GATEWAY.md §7 ④「关闭的核心」", "embedded: reads the nil vault; remote: 503 vault_off"},
+	{"fail.locked.state", "CRED-GATEWAY.md §7 ⑤b 第 2 条（错误文字不过线）", "remote: the lock's reason is the fixed word and a reference; the KMS's own words stay in the core's log"},
 	{"now.parse-future", "CRED-GATEWAY.md §7 ③c 第二轮审查 C", "remote: the caller's now is replaced by the core's clock"},
 	{"sign.unrecorded", "CRED-GATEWAY.md §7 ③c 安全审查第 3 条", "remote: SignPass signs only a pass the core has on record (403 pass_unsignable)"},
 }

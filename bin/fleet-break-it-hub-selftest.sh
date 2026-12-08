@@ -265,6 +265,8 @@
 #                                                   --another-full-range); go test
 #   credgate-replay-restart                         tokenledger/hub/credgate/server server.go (spend: credgate_seen),
 #                                                   hub/store credgate_seen.go; go test
+#   credgate-error-text-wire                        tokenledger/hub/credgate wire.go (EncodeError),
+#                                                   credgate/server scrub.go, scrubstore_gen.go; go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3447,6 +3449,23 @@ drill_credgate_replay_restart() {
     || { WHY="no TestReplayAcrossRestart in the core's server tests"; return 1; }
   credgate_go '重启后 / 另一个副本上重放 → 401 claims_replay、不再执行；一个调用方塞满自己的份额 → 429 claims_replay_full、别人照常；库读不了 → 503 replay_unavailable（go test）' \
     '^(TestReplayAcrossRestart|TestReplayAcrossReplicas|TestReplayShareFull|TestReplayTableDown|TestCredgateSeenMigration|TestCredgateSeenSpend)$' ./hub/credgate/server ./hub/store || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-error-text-wire: the core's storage, a provider's token endpoint
+# and the KMS fail with a marker; no answer, no hub log line and no error the hub
+# reads carries it — only the core's own log, beside the answer's reference.
+drill_credgate_error_text_wire() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/server.go 's.deps = &scrubbedStore{in: cfg.Store, s: s}' "the core's storage is not wrapped" || return 1
+  credgate_has credgate/server/server.go 'credgate.EncodeError(err, s.keep)' "an error crosses without its text kept on the core" || return 1
+  credgate_has credgate/server/server.go 's.lockWord(core.Locked())' "the KMS's words cross as the lock's reason" || return 1
+  if grep -n 'err\.Error()' "$ROOT/tokenledger/hub/credgate/server/server.go" "$ROOT/tokenledger/hub/credgate/server/subjects.go" >/dev/null 2>&1; then
+    WHY="an error's own text is written into an answer in credgate/server"; return 1
+  fi
+  credgate_go '存储、上游令牌端点、KMS 各带记号失败：所有回答、hub 的日志、hub 读到的错误里都没有记号，只在核心自己的日志里、和回答带的 ref 对得上（go test）' \
+    '^(TestErrorTextStaysOnCore|TestScrubbedStoreGenerated|TestLockedReasonNarrow|TestWireErrors)$' ./hub/credgate/server ./hub/credgate || return 1
   SECS=$(since "$t0")
 }
 

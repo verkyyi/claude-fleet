@@ -241,14 +241,19 @@ type WireAnswer struct {
 }
 
 // WireError is an error as it crosses: a Refusal (status, code, message), a
-// provider's refusal, one of the core's sentinel errors (by kind), or any
-// other error (its text).
+// provider's refusal (status, code), one of the core's sentinel errors (by
+// kind, its fixed text), or any other error (InternalWord) — never an
+// error's own text (⑤b, EncodeError).
 type WireError struct {
 	Kind    string `json:"kind"`
 	Status  int    `json:"status,omitempty"`
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
-	Body    string `json:"body,omitempty"`
+	// Body: a provider's answer — no longer sent by a core (⑤b), read
+	// from an older one.
+	Body string `json:"body,omitempty"`
+	// Ref names the core's log line holding the error's own text (⑤b).
+	Ref string `json:"ref,omitempty"`
 }
 
 // DocStamp is what a core holds of one pushed document: its version and the
@@ -302,22 +307,58 @@ var ErrRemoteUnsupported = errors.New("not available with a remote credential ga
 // has none (server.VaultOff).
 const VaultOffCode = "vault_off"
 
-// EncodeError is err as it crosses the wire.
-func EncodeError(err error) *WireError {
+// The words a remote core answers with (CRED-GATEWAY.md §7 ⑤b): a caller of
+// the core — the hub, the proxy, a service — reads a code and one of these,
+// never an error's own text or an upstream's answer. The text stays in the
+// core's own log, beside a reference the answer carries too (WireError.Ref).
+const (
+	// InternalWord is an error that is no verdict of the core.
+	InternalWord = "the credential gateway core could not answer"
+	// StorageWord is the core's own database failing.
+	StorageWord = "the credential gateway core's storage failed"
+	// UpstreamWord is a provider's token endpoint (or a lending core) failing.
+	UpstreamWord = "the provider's token endpoint failed"
+)
+
+// Opaque is an error whose own text stays on the core (⑤b): Error is a fixed
+// word and the reference of the log line that holds the text; errors.Is and
+// errors.As still see what it wraps, so a verdict keeps its kind.
+type Opaque struct {
+	Word, Ref string
+	Err       error
+}
+
+func (e *Opaque) Error() string { return e.Word + refSuffix(e.Ref) }
+func (e *Opaque) Unwrap() error { return e.Err }
+
+func refSuffix(ref string) string {
+	if ref == "" {
+		return ""
+	}
+	return " (ref " + ref + ")"
+}
+
+// IsFixedSentinel says whether err is one of the core's sentinel errors as
+// it stands — its own fixed text, nothing added.
+func IsFixedSentinel(err error) bool {
 	if err == nil {
-		return nil
-	}
-	var r *Refusal
-	if errors.As(err, &r) {
-		return &WireError{Kind: "refusal", Status: r.Status, Code: r.Code, Message: r.Message}
-	}
-	var pr *ProviderRefusal
-	if errors.As(err, &pr) {
-		return &WireError{Kind: "provider_refusal", Status: pr.Status, Code: pr.Code, Body: pr.Body}
+		return false
 	}
 	wireMu.RLock()
 	defer wireMu.RUnlock()
-	// the most specific first: sort the kinds for a stable choice
+	for _, s := range wireSentinels {
+		if err == s || (errors.Is(err, s) && err.Error() == s.Error()) {
+			return true
+		}
+	}
+	return false
+}
+
+// sentinelKind is the most specific sentinel kind err Is ("" = none).
+func sentinelKind(err error) (string, error) {
+	wireMu.RLock()
+	defer wireMu.RUnlock()
+	// a stable choice: the kinds sorted
 	kinds := make([]string, 0, len(wireSentinels))
 	for k := range wireSentinels {
 		kinds = append(kinds, k)
@@ -325,13 +366,71 @@ func EncodeError(err error) *WireError {
 	sort.Strings(kinds)
 	for _, k := range kinds {
 		if errors.Is(err, wireSentinels[k]) {
-			return &WireError{Kind: k, Message: err.Error()}
+			return k, wireSentinels[k]
 		}
 	}
-	return &WireError{Kind: "error", Message: err.Error()}
+	return "", nil
 }
 
-// Err is the error w stands for.
+// PublicWord is err as a remote core's caller reads it (⑤b): a Refusal's
+// message (the core's own words), nothing of a provider's refusal but its
+// status and code, a sentinel's own fixed text, else InternalWord. Both ways
+// of running the core answer the same word for the same verdict
+// (credgate/coretest compares them by it).
+func PublicWord(err error) string {
+	if err == nil {
+		return ""
+	}
+	var r *Refusal
+	if errors.As(err, &r) {
+		return r.Message
+	}
+	var pr *ProviderRefusal
+	if errors.As(err, &pr) {
+		return ""
+	}
+	if k, s := sentinelKind(err); k != "" {
+		return s.Error()
+	}
+	return InternalWord
+}
+
+// EncodeError is err as it crosses the wire (⑤b): a Refusal with its status,
+// code and the core's own message; a provider's refusal with its status and
+// code (its body never); a sentinel by kind with its fixed text; anything
+// else as InternalWord. keep, when set, is handed err whenever its own text
+// is not what crosses — it logs the text on the core and answers the
+// reference the WireError carries (nil: no reference, nothing logged).
+func EncodeError(err error, keep func(raw error) (ref string)) *WireError {
+	if err == nil {
+		return nil
+	}
+	ref := func() string {
+		if keep == nil {
+			return ""
+		}
+		return keep(err)
+	}
+	var r *Refusal
+	if errors.As(err, &r) {
+		return &WireError{Kind: "refusal", Status: r.Status, Code: r.Code, Message: r.Message}
+	}
+	var pr *ProviderRefusal
+	if errors.As(err, &pr) {
+		return &WireError{Kind: "provider_refusal", Status: pr.Status, Code: pr.Code, Ref: ref()}
+	}
+	if k, s := sentinelKind(err); k != "" {
+		w := &WireError{Kind: k, Message: s.Error()}
+		if err.Error() != s.Error() {
+			w.Ref = ref()
+		}
+		return w
+	}
+	return &WireError{Kind: "error", Message: InternalWord, Ref: ref()}
+}
+
+// Err is the error w stands for: its reference, when it carries one, at the
+// end of the text (the hub's log line names the core's).
 func (w *WireError) Err() error {
 	if w == nil {
 		return nil
@@ -340,17 +439,21 @@ func (w *WireError) Err() error {
 	case "refusal":
 		return &Refusal{Status: w.Status, Code: w.Code, Message: w.Message}
 	case "provider_refusal":
-		return &ProviderRefusal{Status: w.Status, Code: w.Code, Body: w.Body}
+		body := w.Body
+		if w.Ref != "" {
+			body = "ref " + w.Ref
+		}
+		return &ProviderRefusal{Status: w.Status, Code: w.Code, Body: body}
 	case "error":
-		return errors.New(w.Message)
+		return errors.New(w.Message + refSuffix(w.Ref))
 	}
 	wireMu.RLock()
 	base, ok := wireSentinels[w.Kind]
 	wireMu.RUnlock()
 	if !ok {
-		return errors.New(w.Message)
+		return errors.New(w.Message + refSuffix(w.Ref))
 	}
-	return &wireErr{base: base, msg: w.Message}
+	return &wireErr{base: base, msg: w.Message + refSuffix(w.Ref)}
 }
 
 // wireErr is a sentinel error that crossed: its own text, Is its sentinel.

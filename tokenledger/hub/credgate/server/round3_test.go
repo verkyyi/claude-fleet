@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -192,8 +193,9 @@ func TestVaultOffAnswered(t *testing.T) {
 	}
 }
 
-// TestLockedReasonNarrow: the lock's reason is the KMS's own text — the full
-// range reads it, a narrow caller reads a fixed word.
+// TestLockedReasonNarrow (⑤b: the KMS's words never cross): every caller —
+// the full range and a narrow one alike — reads the fixed word and a
+// reference; the KMS's own text is on the core's log line of that reference.
 func TestLockedReasonNarrow(t *testing.T) {
 	r := newRig(t)
 	full := r.remote(t, r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil))
@@ -211,12 +213,18 @@ func TestLockedReasonNarrow(t *testing.T) {
 	}
 	const kms = "kms: AccessDenied for key arn:example:secret-detail"
 	r.vault.SetLocked(kms, r.clk.now())
-	if ls := full.Locked(); ls == nil || ls.Reason != kms {
-		t.Fatalf("the full range: %+v", ls)
+	refOf := regexp.MustCompile(`^` + regexp.QuoteMeta(LockedWord) + ` \(ref ([0-9a-f]{8})\)$`)
+	fl := full.Locked()
+	if fl == nil || !refOf.MatchString(fl.Reason) {
+		t.Fatalf("the full range: %+v; want %q and a reference", fl, LockedWord)
 	}
-	ls := narrowLocked()
-	if ls == nil || ls.Reason != LockedWord || strings.Contains(ls.Reason, "kms") {
-		t.Fatalf("a narrow caller: %+v", ls)
+	nl := narrowLocked()
+	if nl == nil || nl.Reason != fl.Reason {
+		t.Fatalf("a narrow caller: %+v; want the full range's %q", nl, fl.Reason)
+	}
+	ref := refOf.FindStringSubmatch(fl.Reason)[1]
+	if !strings.Contains(r.log.String(), "credgate: ref="+ref+" the vault is locked: "+kms) {
+		t.Fatalf("the core's log has no line for ref %s with the KMS text:\n%s", ref, r.log.String())
 	}
 }
 

@@ -72,8 +72,12 @@ type Server struct {
 	auth   *credgate.KeyAuth
 	limits credgate.LimitMemo
 	passes credgate.PassCache
-	mux    *http.ServeMux
-	pats   []string
+	// deps is the storage every route's core reads, its errors' text kept
+	// on the core (⑤b, scrub.go)
+	deps  storeDeps
+	locks lockWords
+	mux   *http.ServeMux
+	pats  []string
 }
 
 // DefaultReplayMax is one caller's share of the replay table: far above any
@@ -141,6 +145,17 @@ func New(cfg Config) *Server {
 		cfg.ID = "credgate"
 	}
 	s := &Server{cfg: cfg, auth: &credgate.KeyAuth{Store: cfg.Store}, mux: http.NewServeMux()}
+	s.deps = &scrubbedStore{in: cfg.Store, s: s}
+	if v := cfg.Vault; v != nil {
+		// the vault reads the same storage and asks the token endpoint:
+		// both answer it with their text kept here (⑤b)
+		v.Store = s.deps
+		if v.Refresher != nil {
+			if _, done := v.Refresher.(scrubbedRefresher); !done {
+				v.Refresher = scrubbedRefresher{in: v.Refresher, s: s}
+			}
+		}
+	}
 	for _, r := range credgate.Routes() {
 		s.handle(r.Path, s.gw(r))
 	}
@@ -173,14 +188,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // coreFor is the in-process core for one request: the request's claims (nil
 // for the proxy's routes) are what its Hub answers PrincipalForLease from.
 func (s *Server) coreFor(cl *credgate.Claims) (credgate.Core, credgate.Hub) {
-	st := s.cfg.Store
-	pol := callerPolicies{PolicySource: credgate.TablePolicies(credgate.StoreOf(st)), st: st}
-	bud := credgate.TableBudgets(credgate.StoreOf(st))
+	st := s.deps
+	pol := callerPolicies{PolicySource: credgate.TablePolicies(st), st: st}
+	bud := credgate.TableBudgets(st)
 	var core credgate.Core
-	hub := credgate.PushedHub(credgate.PushedHubDeps{Store: credgate.StoreOf(st), Policies: pol, Budgets: bud,
+	hub := credgate.PushedHub(credgate.PushedHubDeps{Store: st, Policies: pol, Budgets: bud,
 		Limits: st, Claims: cl, Core: func() credgate.Core { return core }, KeyLive: s.keyLive, CallerBudget: s.callerBudget})
 	core = credgate.EmbedWith(credgate.Deps{
-		Vault: s.cfg.Vault, Store: credgate.StoreOf(st), Policies: pol, Budgets: bud, Hub: hub, Readings: st,
+		Vault: s.cfg.Vault, Store: st, Policies: pol, Budgets: bud, Hub: hub, Readings: st,
 		Limits: &s.limits, Passes: &s.passes,
 		SessionKey: s.cfg.SessionKey, SessionKeyPrev: s.cfg.SessionKeyPrev,
 		SignKey: s.cfg.SignKey, SignPubPrev: s.cfg.SignPubPrev,
@@ -248,7 +263,7 @@ func (s *Server) callerBudget(principal string) (*credgate.BudgetDoc, error) {
 // (§6.2) when the service is a pass:self caller; everything else is pushed.
 type callerPolicies struct {
 	credgate.PolicySource
-	st *store.Store
+	st credgate.Store
 }
 
 func (p callerPolicies) Policy(key string) (string, bool, error) {
@@ -408,7 +423,7 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_argument", "code": "args"})
 			return
 		}
-		ans := credgate.WireAnswer{Out: out, Error: credgate.EncodeError(err)}
+		ans := credgate.WireAnswer{Out: out, Error: credgate.EncodeError(err, s.keep)}
 		code := ""
 		if ans.Error != nil {
 			code = ans.Error.Kind
@@ -549,13 +564,9 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		evs, err := core.EvalBudgets(docs, s.cfg.Now())
 		return encodeOut(err, evs)
 	case "Locked":
-		ls := core.Locked()
-		if ls != nil && narrow {
-			// the lock's reason is the KMS's own text: the hub's to read,
-			// not a narrow caller's (round 3, ④)
-			ls = &credgate.LockState{Reason: LockedWord, Since: ls.Since}
-		}
-		return encodeOut(nil, ls)
+		// the lock's reason is the KMS's own text: a fixed word for every
+		// caller, the hub too (round 3, ④; ⑤b) — the text in the core's log
+		return encodeOut(nil, s.lockWord(core.Locked()))
 	case "MintPass":
 		if narrow {
 			if !credgate.HasScope(caller, credgate.ScopePassSelf) {
@@ -833,7 +844,8 @@ func refuseJSON(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]string{"error": code, "message": msg})
 }
 
-// core verdicts as the hub's credRefuse answered them
+// core verdicts as the hub's credRefuse answered them; anything else is
+// Internal — never the error's own text (⑤b)
 func (s *Server) coreRefuse(w http.ResponseWriter, err error) {
 	var rf *credgate.Refusal
 	switch {
@@ -842,8 +854,18 @@ func (s *Server) coreRefuse(w http.ResponseWriter, err error) {
 	case errors.As(err, &rf):
 		writeJSON(w, rf.Status, map[string]string{"error": rf.Message})
 	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 	}
+}
+
+// Internal is the code of an answer that is no verdict (500).
+const Internal = "internal"
+
+// internal answers 500 Internal with a fixed word and the reference of the
+// core's log line that holds err's own text (⑤b).
+func (s *Server) internal(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": Internal, "code": Internal,
+		"message": credgate.InternalWord, "ref": s.keep(err)})
 }
 
 // ready is the shared preconditions: passes on, the vault on and unlocked.
@@ -999,7 +1021,7 @@ func (s *Server) proxyFallback(w http.ResponseWriter, r *http.Request, _ *corest
 	}
 	cr, off, err := s.fallbackCaller(hub, c)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 		return
 	}
 	if off != "" {
@@ -1008,7 +1030,7 @@ func (s *Server) proxyFallback(w http.ResponseWriter, r *http.Request, _ *corest
 	}
 	ans, err := core.BedrockFallback(cr, c, req.Model, now)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ans)
@@ -1074,19 +1096,18 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 		u.Account = rep.Owner + "/" + rep.Account
 	}
 	if p, err := credgate.PushedPrincipal(hub, c.Principal); err != nil {
-		s.cfg.Logf("credgate: usage report: the principal's pushed policy: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the principal's policy cannot be read"})
+		s.internal(w, fmt.Errorf("usage report: the principal's pushed policy: %w", err))
 		return
 	} else if p != nil {
 		u.OrgID = p.Org
 	}
 	if err := core.RecordUsage(u); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 		return
 	}
 	over, code, msg, err := credgate.PushedBudget(hub, c, now)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		s.internal(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, UsageAnswer{Principal: c.Principal, Over: over, Error: code, Message: msg})
