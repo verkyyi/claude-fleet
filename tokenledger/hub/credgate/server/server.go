@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -65,6 +66,13 @@ type Config struct {
 	KeyTryRate    float64
 	KeyTryBurst   int
 	KeyTrySources int
+	// TLSForwarded: TLS ends in front of this core on another host
+	// (--behind-tls on a listener that is not this computer's own): a
+	// request is answered only when it comes from TrustedProxies and its
+	// ProxyHeader (default X-Forwarded-Proto) says https (⑤b 第 6 条).
+	TLSForwarded   bool
+	TrustedProxies []*net.IPNet
+	ProxyHeader    string
 	// Logf is where the one line per request goes (log.Printf by default).
 	Logf func(format string, args ...any)
 	// Now is the clock (tests).
@@ -173,8 +181,13 @@ func New(cfg Config) *Server {
 	s.handle("/healthz", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
-	s.handle("/version", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"id": s.cfg.ID, "version": s.cfg.Version})
+	s.handle("/version", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// the core's id (every claim's audience) only to a key it knows (⑤b)
+		ans := map[string]any{"version": s.cfg.Version}
+		if ck, _, _ := s.keyCaller(r); ck != nil {
+			ans["id"] = s.cfg.ID
+		}
+		writeJSON(w, http.StatusOK, ans)
 	}))
 	return s
 }
@@ -189,7 +202,34 @@ func (s *Server) Patterns() []string { return append([]string(nil), s.pats...) }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	if s.cfg.TLSForwarded && r.URL.Path != "/healthz" && !s.tlsForwarded(r) {
+		s.refusal(w, r, "", http.StatusForbidden, TLSNotForwarded)
+		return
+	}
 	s.mux.ServeHTTP(w, r)
+}
+
+// TLSNotForwarded (403): behind TLS on another host, a request that did not
+// come from a trusted proxy saying https.
+const TLSNotForwarded = "tls_not_forwarded"
+
+// tlsForwarded is whether r came from a trusted proxy whose header says the
+// request reached it over https.
+func (s *Server) tlsForwarded(r *http.Request) bool {
+	ip := net.ParseIP(sourceOf(r))
+	if ip == nil {
+		return false
+	}
+	trusted := false
+	for _, n := range s.cfg.TrustedProxies {
+		trusted = trusted || n.Contains(ip)
+	}
+	h := s.cfg.ProxyHeader
+	if h == "" {
+		h = "X-Forwarded-Proto"
+	}
+	vals := r.Header.Values(h)
+	return trusted && len(vals) == 1 && strings.EqualFold(strings.TrimSpace(vals[0]), "https")
 }
 
 // coreFor is the in-process core for one request: the request's claims (nil

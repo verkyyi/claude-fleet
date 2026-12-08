@@ -3494,7 +3494,7 @@ drill_credgate_usage_callback_abuse() {
 drill_credgate_unknown_key_flood() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has credgate/server/keylimit.go 's.refusal(w, r, "", http.StatusTooManyRequests, KeyLimited)' "made-up keys are not limited per address" || return 1
+  credgate_has credgate/server/keylimit.go 'return nil, http.StatusTooManyRequests, KeyLimited' "made-up keys are not limited per address" || return 1
   credgate_has credgate/server/server.go 'ck, ok := s.keyGate(w, r, rt)' "the body is read before the key on /v1/gw/" || return 1
   credgate_go '没 key / 坏 key / 不认识的 key / 吊销的 key / 范围不对：一个字节的请求体都不读；同一地址不停换编造的 key → 429 key_rate_limited、不再查库；同一个编造的 key、同前缀的变体从内存答；别的地址、库里有的 key 照常；表有上限、会过期（go test）' \
     '^(TestKeyBeforeBody|TestUnknownKeyFlood|TestKeyLimiterBounded)$' ./hub/credgate/server || return 1

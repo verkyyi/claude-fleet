@@ -170,6 +170,30 @@ func sourceOf(r *http.Request) string {
 	return r.RemoteAddr
 }
 
+// keySource is the address a key try is counted against: the request's own,
+// or — from a trusted proxy in front of TLS — the address that proxy appended
+// last to X-Forwarded-For (anything before it the client could have written).
+func (s *Server) keySource(r *http.Request) string {
+	src := sourceOf(r)
+	if !s.cfg.TLSForwarded {
+		return src
+	}
+	ip := net.ParseIP(src)
+	trusted := false
+	for _, n := range s.cfg.TrustedProxies {
+		trusted = trusted || (ip != nil && n.Contains(ip))
+	}
+	vals := r.Header.Values("X-Forwarded-For")
+	if !trusted || len(vals) == 0 {
+		return src
+	}
+	hops := strings.Split(vals[len(vals)-1], ",")
+	if last := net.ParseIP(strings.TrimSpace(hops[len(hops)-1])); last != nil {
+		return last.String()
+	}
+	return src
+}
+
 // keyPrefix is a well-formed caller key's prefix, else "".
 func keyPrefix(key string) string {
 	rest, ok := strings.CutPrefix(key, credgate.CallerKeyWord)
@@ -184,10 +208,29 @@ func keyPrefix(key string) string {
 }
 
 // keyGate is the first gate — the caller's key and its scope for rt —
-// before the body is read. A well-formed key not known good spends one of its
-// source's tries; an unknown one is remembered (by its prefix when no key has
-// it, else by its digest) and answered from memory for KeyUnknownTTL.
+// before the body is read (keyCaller), or false, answered.
 func (s *Server) keyGate(w http.ResponseWriter, r *http.Request, rt credgate.Route) (*callerKey, bool) {
+	ck, status, code := s.keyCaller(r)
+	if ck == nil {
+		s.refusal(w, r, "", status, code)
+		return nil, false
+	}
+	scoped := false
+	for _, sc := range rt.Scopes {
+		scoped = scoped || credgate.HasScope(ck.caller, sc)
+	}
+	if !scoped {
+		s.refusal(w, r, ck.caller.ID, http.StatusForbidden, "scope")
+		return nil, false
+	}
+	return ck, true
+}
+
+// keyCaller is the caller the request's key opens, or the status and code of
+// why not. A well-formed key not known good spends one of its source's
+// tries; an unknown one is remembered (by its prefix when no key has it, else
+// by its digest) and answered from memory for KeyUnknownTTL.
+func (s *Server) keyCaller(r *http.Request) (*callerKey, int, string) {
 	now := s.cfg.Now()
 	key := bearer(r)
 	sha := credgate.KeySHA(key)
@@ -196,12 +239,10 @@ func (s *Server) keyGate(w http.ResponseWriter, r *http.Request, rt credgate.Rou
 	// missing or malformed key is refused below without one)
 	if pfx := keyPrefix(key); pfx != "" && !s.keys.isGood(sha, now) {
 		if s.keys.knownUnknown(sha, pfx, now) {
-			s.refusal(w, r, "", http.StatusUnauthorized, credgate.KeyUnknown)
-			return nil, false
+			return nil, http.StatusUnauthorized, credgate.KeyUnknown
 		}
-		if !s.keys.try(sourceOf(r), now) {
-			s.refusal(w, r, "", http.StatusTooManyRequests, KeyLimited)
-			return nil, false
+		if !s.keys.try(s.keySource(r), now) {
+			return nil, http.StatusTooManyRequests, KeyLimited
 		}
 	}
 	caller, k, err := s.auth.Authenticate(key, now)
@@ -217,19 +258,10 @@ func (s *Server) keyGate(w http.ResponseWriter, r *http.Request, rt credgate.Rou
 			// a key the database has: KeyAuth answers it from its own cache
 			s.keys.markGood(sha, now)
 		}
-		s.refusal(w, r, "", http.StatusUnauthorized, code)
-		return nil, false
+		return nil, http.StatusUnauthorized, code
 	}
 	s.keys.markGood(sha, now)
-	scoped := false
-	for _, sc := range rt.Scopes {
-		scoped = scoped || credgate.HasScope(caller, sc)
-	}
-	if !scoped {
-		s.refusal(w, r, caller.ID, http.StatusForbidden, "scope")
-		return nil, false
-	}
-	return &callerKey{caller: caller, key: k}, true
+	return &callerKey{caller: caller, key: k}, 0, ""
 }
 
 // rememberUnknown keeps an unknown key: its prefix when no key has it (a
