@@ -1074,7 +1074,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 **核心不应答**：传输失败和关口拒绝都是 `*Unavailable`（`Is` `ErrUnavailable` 和 `ErrRefreshUnavailable`，`As` 503 `credgate_unavailable`）；hub 路由的意外错误经 `credInternal` 答 503 而不是 500；`VerifyPass` 答 `credgate_unavailable` 而不是 revoked；`Locked` 断开时保持上次的值；只有幂等路由重试（BREAK-IT `credgate-down`）。日志、错误、事件里不出现 key、token、声明（`TestLogsCarryNoSecrets`）。
 
-**留给 ④ / P2 的**：
+**留给 P2 的**（④ 之后）：
 
 - 浏览器登录导入（`ImportBrowser`）和个人订阅的登录收尾：远程接法下答「不支持」。
 - 转发机的 `/v1/relay/check` 在核心上；`REFRESH_VIA=relay` 在远程核心上（现在拒绝启动）。
@@ -1082,8 +1082,8 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 - 套餐额度（`applyTmPlan`）没有翻译进预算文档。
 - 用量行的 repo / issue 盖戳（声明带 `task`）。
 - 旧（非远程）模式下未知服务主体的预算主体。
-- (b) 组 hub 直接读核心表的地方：远程时只读到 hub 自己那份（账本已复制回来；其余见守卫名单 (b) 组）。
-- 要 hub 自己保险箱 key 的功能（聊天镜像、活页、体验位的个人封存）。
+- 守卫 (b) 组剩下的：hub 自己的任务执行器 / 服务运行通行证行（svc_runner.go、task_runner.go，随下面「由核心签发」一起），和 `Server.Vault` 字段本身（④ 实现记录）。
+- hub 自己封存的旧密文从保险箱 key 迁到 `CCQUOTA_FLEET_HUB_SEAL_KEY`（④ 只留了接口，§8 第 8 条）。
 - `svc_creds.go`、`svc_pass.go` 的删除（P2，§6）。
 - 远程来源的「暂停」文案。
 - 端点、pod、组织变化的即时推送（现在靠 30 秒对账）。
@@ -1108,11 +1108,80 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 **验收**：
 
 - 两份同样的断言全绿，tokenledger CI 默认跑。
-- 守卫名单 (b) 组清空（hub 读核心的数据全改成走接口），(c) 组清空（hub 有了自己的封存钥匙）。
+- 守卫名单 (b) 组清空（hub 读核心的数据全改成走接口），(c) 组清空（hub 有了自己的封存钥匙）。（结果：(b) 留 3 个文件、原因见实现记录；(c) 清空。）
 
 **回滚**：
 
 - 只加测试，不影响运行时。
+
+#### ④ 实现记录
+
+开关仍是 `CCQUOTA_FLEET_CREDGATE_URL`，默认关。内嵌接法下只有守卫 (b)、(c) 两组的改动碰到运行路径，每处都是「换一个门、背后是同一个调用」，见下。
+
+**共用测试**（`hub/credgate/coretest/`）：`Run(t, factory)` 把 `Core` 的 97 个方法全部调一遍（`record_gen.go` 是从接口反射生成的记录器，`TestRecorderGenerated` 守着它和接口一致；跑完有一个方法没被调到就红，`TestGuardSeesUncalled` 证明这条守卫会红），并逐条走每种失败：关闭（没有保险箱、没有通行证钥匙的核心）、锁住、需要重新登录（provider 拒绝续期、读额度时打上的标记）、续期不可用、预算超（`EvalBudgets` 和推送的预算文档下的 `Resolve`）、吊销（通行证、人和机器、按端点）、重放（浏览器登录的一次性 state）、撤回（借来的来源被上游收回）、暂停（自己暂停的订阅退出选号）、会话绑定的比较后交换（两次 429 只挪一次）。
+
+- `coretest.Embedded`：内嵌核心，就是核心服务端每条路由调的那个（`server.(*Server).Core(cl)`），sqlite 存储；带声明的四个方法按调用的声明重建。`coretest.Remote`：同一个服务端挂在 `httptest` 上，`Remote` 以全范围调用方去打。两边共用一个固定的时钟。
+- `api/credgate_coretest_test.go` 把两份各跑一遍再 `Compare`：每一步的答复规范化成 JSON（随机值——通行证 id、token、jti——按出现顺序换成占位），两份逐行相等。放在 `hub/api` 里，所以 tokenledger CI 的 Postgres 一路（`CCQUOTA_DB_URL`）也跑。
+- **已知差别**写死在 `coretest/known.go`，一处一行、带出处；名单上的一步不再有差别、或者没有哪一步走到它，都红：
+
+| 步骤 | 出处 | 差别 |
+|---|---|---|
+| `bedrock.fallback` | §7 ③c 第二轮审查 B；④ 第三轮 | 远程读核心自己的推送设置、验代理送来的通行证；内嵌用调用方的 `BedrockCaller` |
+| `import-browser` | §7 ③c「留给 P2 的」浏览器登录导入 | 远程答 `ErrRemoteUnsupported` |
+| `fail.off.on` | §5.1 第 1 条；本节「关闭的核心」 | 配了核心就是开着的（`Remote.On` 为 true） |
+| `fail.off.can-refresh`、`fail.off.locked`、`fail.off.lease`、`fail.off.put` | 本节「关闭的核心」 | 内嵌读空保险箱（hub 先问 `On()`，从不这样调）；远程答 `vault_off`，`Locked` 读成「锁住 · no key」 |
+| `now.parse-future` | §7 ③c 第二轮审查 C | 远程把调用方的 `now` 换成核心的时钟 |
+| `sign.unrecorded` | §7 ③c 安全审查第 3 条 | 远程只签库里有那一行的通行证（403 `pass_unsignable`） |
+
+**关闭的核心**：内嵌时保险箱为空，`On()` 为 false，hub 在调任何保险箱方法之前都先问它；这些方法本身会读空指针。远程核心没有保险箱时，凡是直接交给保险箱的方法（`vaultRoutes`，19 条）一律答 503 `vault_off`；更深处碰到空保险箱的（例如租约里的一次 lease），只在没有保险箱时由 `call` 里的 recover 兜成同一个 `vault_off`，不再断开连接。`TestVaultOffAnswered` 对每条路由用零值参数打一遍。
+
+**共用测试找到并修掉的（都只在远程这边）**：
+
+1. 没有保险箱的核心，除了 `Locked` 和三条租约，其余直接读保险箱的方法（`CanRefresh`、`Put`、身份、套餐……）都会 panic，hub 看到的是连接断开。改成见上；`Remote.Locked` 把 `vault_off` 读成锁住，而不是「没锁」。
+2. 方法带错误返回时，其余返回值不过线（`Refresh` 失败时交回调用方给的 secret）。现在随错误一起过线，和进程内一致。
+3. 新加的四条账本读（`since`/`until` 是窗口，不是 `now`）曾被服务端按「最后一个时间参数」换成核心时钟——加进 `notNow`。
+
+**第三轮审查留下的几条**（⑤ 的 (4/5) 提交，只在核心服务端 / 远程客户端）：`/v1/gw/select/fallback` 收通行证 token、用核心时钟 `VerifyPass` 验（provider、人和机器的吊销、服务 key 是否还在），不再按行判；核心没有保险箱时答 `vault_off`；`Locked` 对非全范围调用方只给固定的词；补了第四种主体模式的调用方、只有 `pass:mint` 没有 `pass:self` 的窄调用方、全目录的 `Handle` 计数、必跑的 fallback 日志扫描和加锁的日志 buffer；`Core.SignPass` 返回 `(string, error)`，签不出就是错误，调用点各自处理。
+
+**守卫 (b) 组**（hub 直接读写核心的表）：21 个文件 → 3 个（`Store` 35 处 + `Vault` 1 处 → `Store` 6 处 + `Vault` 1 处）。
+
+| 文件 | 改前读什么 | 改后经哪个接口 | 为什么等价 |
+|---|---|---|---|
+| admin_emergency.go | `Store.Revoke`、`Store.AddCredAudit` | `Core.Revoke`、`Core.Audit` | 内嵌的方法体就是这两个 store 调用，同一个 `*store.Store`（`cred()` 交的是 `StoreOf(s.Store)`，建核心不查库） |
+| admin_orgs.go | `Store.Credential`、`Store.AddCredAudit`、`Store.PoolUsageFor` | `Core.Source`、`Core.Audit`、`Core.UsageFor`（新） | 同上；`UsageFor` 的方法体是 `PoolUsageFor` |
+| admin_pages.go | `Store.CredAuditLog` | `Core.AuditLog` | 同上 |
+| admin_people.go | `Store.SessionCreds`、`Store.SessionBinds` | `Core.Passes`、`Core.SessionBinds`（新） | 同上 |
+| admin_usage.go | `Store.PoolUsageBySource` | `Core.UsageBySource`（新） | 同上 |
+| admin_views.go | `Store.Credentials` | `Core.ListSources` | 同上 |
+| console_ticket.go | `Store.RevokedFor` | `Core.Revoked` | 同上 |
+| fleet.go | `Store.PoolUsageByWorker` | `Core.UsageByWorker`（新） | 同上 |
+| fleet_cred_policy.go | `Store.Credentials` ×3、`Store.RevokedFor`、`Store.AddCredAudit` | `Core.ListSources`、`Core.Revoked`、`Core.Audit` | 同上 |
+| fleet_node_agents.go | `Store.Credentials` | `Core.ListSources` | 同上 |
+| fleet_node_revoke.go | `Store.SessionCreds` | `Core.Passes` | 同上 |
+| fleet_pool_usage_silent.go | `Store.PoolUsageLastAt` | `Core.UsageLastAt`（新） | 同上 |
+| fleet_recycle.go | `Store.RevokeEndpointSessionCreds`、`Store.LiveEndpointSessionCreds` | `Core.RevokeEndpointPasses`、`Core.LiveEndpointPasses`（新） | 同上；远程的 `RevokeEndpointPasses` 就是原来的 `passes/revoke-endpoint` 路由 |
+| fleet_trial_cred.go | `Store.AddCredAudit` | `Core.Audit` | 同上 |
+| fleet_trial_sources.go | `Store.Credentials`、`Store.SetCredentialSource` | `Core.ListSources`、`Core.SetSourceClass` | 同上 |
+| fleet_trial_spend.go | `Store.Credentials`、`Store.PoolUsageFor` | `Core.ListSources`、`Core.UsageFor` | 同上 |
+| me_quota.go | `Store.Credentials` | `Core.ListSources` | 同上 |
+| me_usage.go | `Store.PersonUsageSince` | `Core.PersonUsage` | 同上 |
+
+都不在事务里（读写的都是 `s.Store`，不是 `tx`），查询次数和事务边界不变。新加的 7 个 `Core` 方法（`hubreads.go`）在远程是 `ledger/for`、`ledger/by-source`、`ledger/by-worker`、`ledger/last-at`（`ledger:read`）、`binds/list`、`passes/live-endpoint`（`pass:mint`），默认只给全范围、不在窄名单上；拒绝表 `TestDenyMatrix` 写了这几条路径。
+
+**留在 (b) 组的**，原因写在名单旁：
+
+- server.go：`Server.Vault` 字段本身（类型写的是 `credgate.Vault`）——它就是内嵌核心的保险箱，`cred()` 交给 `EmbedWith`；远程时为空。
+- svc_runner.go、task_runner.go（各 3 处）：hub 自己写、回读、吊销任务执行器和服务运行的通行证行（`AddSessionCred`、`SessionCredByID`、`RevokeSessionCred`）。把「写一行原始通行证」做成 `Core` 方法，调用方就能登记任意一行、再让核心签——绕过 `MintPass` 的吊销和机器检查，是新洞。出路是 §5.8 阻断项里的「走 `MintPass`，带租户」，留给 P2。
+
+**守卫 (c) 组**（hub 自己的封存借保险箱的 key）：5 个文件、`Vault` 20 处 → 0。新包 `hub/hubseal`（`Sealer` = `SealPerson` / `OpenPerson`；`New(key)` 就是保险箱的个人封存，同一套派生和格式），hub 只经 `Server.hubSeal()`（cred_core.go）拿：
+
+| 文件 | 改前 | 改后 | 为什么等价 |
+|---|---|---|---|
+| chat_mirror.go、chat_view.go、fleet_schedule_delivery.go、fleet_trial_livepage.go、fleet_try_slot.go | `s.Vault == nil` / `!= nil`、`s.Vault.SealPerson` / `OpenPerson` | `s.hubSeal() == nil` / `!= nil`、`s.hubSeal().…` | 内嵌时 `hubSeal()` 返回的就是 `s.Vault`（为空时返回 nil 接口）：同一个对象、同一把 key、同样的密文，已有密文照常能解，不迁移（`TestHubSealEmbeddedIsTheVault`） |
+
+远程接法下 `hubSeal()` 只返回 `Server.HubSeal`，来自新变量 `CCQUOTA_FLEET_HUB_SEAL_KEY[_FILE]`（32 字节 base64，只在设了 `_URL` 时读；不设则这些功能关闭），登记在 `conf/fleet.conf.reference` 和 FLEET-HUB.md。保险箱 key 封的旧密文在 hub 自己的 key 下打不开——从一把迁到另一把是 P2 的事（§8 第 8 条）。
+
+**§5.8**：这一步没有整条关掉的条目。「错误原文过线」里 `Locked` 的锁原因对窄调用方已换成固定的词，其余（`EncodeError`、`coreRefuse`、回调、`hub error: …`）原样留在 §5.8。
 
 ### 最费工的部分和风险
 
