@@ -39,10 +39,14 @@ func newRef() string {
 	return hex.EncodeToString(b[:])
 }
 
+// errLine is err's own text as one line of the core's log (oneLine) — the
+// one place an error's text is read, and it goes to the log only.
+func errLine(err error) string { return oneLine(err.Error()) }
+
 // keep logs err's own text under a new reference and answers it.
 func (s *Server) keep(err error) string {
 	ref := newRef()
-	s.cfg.Logf("credgate: ref=%s %v", ref, err)
+	s.cfg.Logf("credgate: ref=%s %s", ref, errLine(err))
 	return ref
 }
 
@@ -57,7 +61,7 @@ func (s *Server) opaque(word, what string, err error) error {
 		return err // already kept
 	}
 	ref := newRef()
-	s.cfg.Logf("credgate: ref=%s %s: %v", ref, what, err)
+	s.cfg.Logf("credgate: ref=%s %s: %s", ref, what, errLine(err))
 	return &credgate.Opaque{Word: word, Ref: ref, Err: err}
 }
 
@@ -117,7 +121,7 @@ func (s *Server) lockWord(ls *credgate.LockState) *credgate.LockState {
 	}
 	s.locks.mu.Unlock()
 	if !ok {
-		s.cfg.Logf("credgate: ref=%s the vault is locked: %s", ref, ls.Reason)
+		s.cfg.Logf("credgate: ref=%s the vault is locked: %s", ref, oneLine(ls.Reason))
 	}
 	return &credgate.LockState{Reason: LockedWord + " (ref " + ref + ")", Since: ls.Since}
 }

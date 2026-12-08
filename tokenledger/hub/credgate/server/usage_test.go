@@ -104,6 +104,9 @@ func TestUsageAccountBound(t *testing.T) {
 	wantRefused(t, "no account", st, m, http.StatusForbidden, UsageAccountNotBound)
 	st, m = u.report(t, map[string]any{"cred": pass, "provider": credgate.Codex, "owner": owner, "account": "a-other", "in": 7})
 	wantRefused(t, "an account the session never had", st, m, http.StatusForbidden, UsageAccountNotBound)
+	// the same account under another provider: its mark is the provider's own
+	st, m = u.report(t, map[string]any{"cred": pass, "provider": credgate.Claude, "owner": owner, "account": acct, "in": 7})
+	wantRefused(t, "the resolved account under another provider", st, m, http.StatusForbidden, UsageAccountNotBound)
 	if got := u.rows(t); got != n {
 		t.Fatalf("a refused report was filed: %d rows, then %d", n, got)
 	}

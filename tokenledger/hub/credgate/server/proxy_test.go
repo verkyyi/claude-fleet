@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
 )
 
@@ -327,5 +330,69 @@ func TestProxyRebindNotBound(t *testing.T) {
 	}
 	if !r.srv.limits.Limited(credgate.Codex, "gh:1", idOf(bound), now) {
 		t.Fatal("the bound account was not marked")
+	}
+}
+
+// flakyDeps fails the next n pass-row reads (a transient database error).
+type flakyDeps struct {
+	storeDeps
+	n *atomic.Int32
+}
+
+func (f flakyDeps) SessionCredByID(id string) (corestore.SessionCred, error) {
+	if f.n.Add(-1) >= 0 {
+		return corestore.SessionCred{}, errors.New("db: a transient error")
+	}
+	return f.storeDeps.SessionCredByID(id)
+}
+
+// TestProxyRebindVerifyFirst (⑤b review): a pass the rebind cannot verify
+// is answered there — 200 valid:false with the reason, as Rebind answers it
+// — and never handed on: a transient error on that first read cannot let a
+// second verify mark an account the session is not bound to.
+func TestProxyRebindVerifyFirst(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, credgate.FullRangeSubjects, nil)
+	proxy := r.caller(t, "proxy", []string{credgate.ScopeProxy}, nil, nil)
+	rem := r.remote(t, hub)
+	now := r.clk.now()
+	push(t, rem, credgate.PolicyModeKey, map[string]bool{"strict": false}, 1)
+	push(t, rem, "m:m1", credgate.MachinePolicy{Machine: "m1", Endpoints: []string{"ep1"}}, 1)
+	for _, a := range []string{"a-one", "a-two"} {
+		if err := rem.Put("gh:1", credgate.Codex, a, credgate.Secret{RefreshToken: "rt-" + a, AccountID: "id-" + a}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, pass, err := rem.MintPass(credgate.Claims{Sub: "gh:1", WorkerID: "f/a", Machine: "m1", Endpoint: "ep1"},
+		credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.SetSessionBind(credgate.SessionBind{WorkerID: "f/a", Provider: credgate.Codex, Owner: "gh:1", Account: "a-one", SetBy: "test"}, now); err != nil {
+		t.Fatal(err)
+	}
+	row, err := r.st.Credential("gh:1", credgate.Codex, "a-two")
+	if err != nil || row == nil {
+		t.Fatal(err)
+	}
+	two := r.srv.Core(nil).CredentialID(*row)
+	fails := &atomic.Int32{}
+	fails.Store(1)
+	r.srv.deps = flakyDeps{storeDeps: r.srv.deps, n: fails}
+	st, m := r.proxyPost(t, proxy, ProxyRebindPath, map[string]any{"cred": pass, "provider": credgate.Codex,
+		"owner": "gh:1", "account": "a-two", "credential_id": two}, true)
+	if st != http.StatusOK || m["valid"] != false {
+		t.Fatalf("a pass the first read could not verify: %d %v; want 200 valid:false", st, m)
+	}
+	if r.srv.limits.Limited(credgate.Codex, "gh:1", two, now) {
+		t.Fatal("an account the session is not bound to was marked after a transient error")
+	}
+	// the read works again: the unbound account is refused 409, still unmarked
+	if st, m := r.proxyPost(t, proxy, ProxyRebindPath, map[string]any{"cred": pass, "provider": credgate.Codex,
+		"owner": "gh:1", "account": "a-two", "credential_id": two}, true); st != http.StatusConflict || m["error"] != RebindNotBound {
+		t.Fatalf("the unbound account: %d %v; want 409 %s", st, m, RebindNotBound)
+	}
+	if r.srv.limits.Limited(credgate.Codex, "gh:1", two, now) {
+		t.Fatal("an unbound account was marked")
 	}
 }

@@ -109,7 +109,7 @@ func (l *keyLimiter) refresh(now time.Time, eager bool, read func() (map[string]
 	l.mu.Unlock()
 	known, err := read()
 	if err != nil {
-		logf("credgate: the caller key digests: %q", err.Error())
+		logf("credgate: the caller key digests: %s", errLine(err))
 		return
 	}
 	prefixes := make(map[string]bool, len(known))
@@ -313,7 +313,7 @@ func (s *Server) keyCaller(r *http.Request) (*callerKey, int, string) {
 	if err != nil {
 		code := credgate.KeyCode(err)
 		if code == "" {
-			s.cfg.Logf("credgate: %q %q key check: %q", r.Method, r.URL.Path, err.Error())
+			s.cfg.Logf("credgate: %q %q key check: %s", r.Method, r.URL.Path, errLine(err))
 			code = "key_unreadable"
 		}
 		return nil, http.StatusUnauthorized, code

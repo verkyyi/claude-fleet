@@ -115,6 +115,18 @@ const (
 	ReplayUnavailable = "replay_unavailable"
 )
 
+// jtiWord is whether a claim's nonce is base64url (hex included): what every
+// signer of ours sends, and nothing a table key cannot hold.
+func jtiWord(j string) bool {
+	for i := 0; i < len(j); i++ {
+		c := j[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return j != ""
+}
+
 // replayNS is a caller's namespace in credgate_seen.
 func replayNS(caller string) string { return "jti:" + caller }
 
@@ -459,14 +471,22 @@ func (s *Server) refusal(w http.ResponseWriter, r *http.Request, caller string, 
 	case http.StatusServiceUnavailable:
 		word = "unavailable"
 	}
-	s.cfg.Logf("credgate: %s %s %d %s caller=%q", r.Method, r.URL.Path, status, code, caller)
+	s.cfg.Logf("credgate: %q %q %d %s caller=%q", r.Method, r.URL.Path, status, code, caller)
 	writeJSON(w, status, map[string]string{"error": word, "code": code})
+}
+
+// oneLine is text from outside — a request's words, an error that may quote
+// them — made one log line: control characters (a newline that would forge a
+// line, a ref) escaped, printable text as it is (⑤b review).
+func oneLine(text string) string {
+	q := strconv.QuoteToGraphic(text)
+	return q[1 : len(q)-1]
 }
 
 // logRaw is an error's own text, in the core's log only (item 2 puts a
 // reference beside it).
 func (s *Server) logRaw(what string, err error) {
-	s.cfg.Logf("credgate: %s: %v", what, err)
+	s.cfg.Logf("credgate: %s: %s", what, errLine(err))
 }
 
 func bearer(r *http.Request) string {
@@ -495,6 +515,12 @@ func (s *Server) claimsGate(w http.ResponseWriter, r *http.Request, rt credgate.
 		BH: credgate.RequestHash(r.Method, r.URL.Path, body), Now: now})
 	if err != nil {
 		s.refusal(w, r, caller.ID, http.StatusUnauthorized, credgate.ClaimsCode(err))
+		return credgate.Claims{}, false
+	}
+	if !jtiWord(cl.JTI) {
+		// the nonce is a key of the replay table: base64url (or hex) only —
+		// a NUL is a Postgres error on every request (⑤b review)
+		s.refusal(w, r, caller.ID, http.StatusUnauthorized, credgate.ClaimsMalformed)
 		return credgate.Claims{}, false
 	}
 	for _, sub := range credgate.ClaimsSubjects(cl) {
@@ -569,7 +595,7 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 		}
 		var bad *badArgs
 		if errors.As(err, &bad) {
-			s.cfg.Logf("credgate: %s %s 400 caller=%q args: %s", r.Method, r.URL.Path, caller.ID, bad.why)
+			s.cfg.Logf("credgate: %q %q 400 caller=%q args: %s", r.Method, r.URL.Path, caller.ID, oneLine(bad.why))
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_argument", "code": "args"})
 			return
 		}
@@ -581,7 +607,7 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 				code += ":" + ans.Error.Code
 			}
 		}
-		s.cfg.Logf("credgate: %s %s 200 caller=%q %s", r.Method, r.URL.Path, caller.ID, code)
+		s.cfg.Logf("credgate: %q %q 200 caller=%q %s", r.Method, r.URL.Path, caller.ID, oneLine(code))
 		writeJSON(w, http.StatusOK, ans)
 	})
 }
@@ -614,7 +640,7 @@ func (e *panicError) Error() string { return credgate.InternalWord + " (ref " + 
 // panicked logs a route's panic and its stack under a new reference.
 func (s *Server) panicked(route string, p any) error {
 	ref := newRef()
-	s.cfg.Logf("credgate: ref=%s %s panicked: %v\n%s", ref, route, p, debug.Stack())
+	s.cfg.Logf("credgate: ref=%s %s panicked: %s\n%s", ref, route, oneLine(fmt.Sprint(p)), debug.Stack())
 	return &panicError{ref: ref}
 }
 
@@ -1128,7 +1154,7 @@ func (s *Server) proxyResolve(w http.ResponseWriter, r *http.Request, _ *coresto
 		return
 	}
 	if out.Valid {
-		s.markResolved(req.Cred, out.Owner, out.Account)
+		s.markResolved(req.Cred, req.Provider, out.Owner, out.Account)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -1147,21 +1173,27 @@ func (s *Server) proxyRebind(w http.ResponseWriter, r *http.Request, _ *corestor
 	// ⑤b 第 4 条: the account a 429 is reported on must be the one this
 	// pass's session is bound to now — before the shared Rebind marks it at
 	// its limit (resolve.go marks first; that order is the embedded core's
-	// and stays)
-	if v, c := core.VerifyPass(req.Cred, "", req.Provider, false, s.cfg.Now()); v.Valid && c != nil {
-		owner := req.Owner
-		if owner == "" {
-			owner = c.Principal
-		}
-		b, err := s.deps.SessionBindFor(c.WorkerID, req.Provider)
-		if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
-			s.internal(w, err)
-			return
-		}
-		if err != nil || b.Owner != owner || b.Account != req.Account {
-			refuseJSON(w, http.StatusConflict, RebindNotBound, "the session is not bound to the account the 429 is reported on")
-			return
-		}
+	// and stays). A pass that does not verify here is answered here, as
+	// Rebind answers it — never handed on unchecked (⑤b review: a second
+	// verify that passes after a passing error would mark without this check)
+	v, c := core.VerifyPass(req.Cred, "", req.Provider, false, s.cfg.Now())
+	if !v.Valid || c == nil {
+		writeJSON(w, http.StatusOK, credgate.CredProxyRebind{CredProxyResolve: credgate.CredProxyResolve{Valid: false, Reason: v.Reason,
+			ID: v.ID, Principal: v.Principal, WorkerID: v.WorkerID, Machine: v.Machine, Exp: v.Exp, Provider: req.Provider}})
+		return
+	}
+	owner := req.Owner
+	if owner == "" {
+		owner = c.Principal
+	}
+	b, err := s.deps.SessionBindFor(c.WorkerID, req.Provider)
+	if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
+		s.internal(w, err)
+		return
+	}
+	if err != nil || b.Owner != owner || b.Account != req.Account {
+		refuseJSON(w, http.StatusConflict, RebindNotBound, "the session is not bound to the account the 429 is reported on")
+		return
 	}
 	out, err := core.Rebind(r.Context(), req, s.cfg.Now())
 	if err != nil {
@@ -1169,7 +1201,7 @@ func (s *Server) proxyRebind(w http.ResponseWriter, r *http.Request, _ *corestor
 		return
 	}
 	if out.Valid {
-		s.markResolved(req.Cred, out.Owner, out.Account)
+		s.markResolved(req.Cred, req.Provider, out.Owner, out.Account)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -1528,7 +1560,7 @@ func (s *Server) special(name string) (specialFn, bool) {
 				return nil, err
 			}
 			if _, err := st.PruneCredgateEvents(s.cfg.Now().Add(-EventsMaxAge)); err != nil {
-				s.cfg.Logf("credgate: prune events: %v", err)
+				s.cfg.Logf("credgate: prune events: %s", errLine(err))
 			}
 			if evs == nil {
 				evs = []corestore.Event{}

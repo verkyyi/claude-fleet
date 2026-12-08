@@ -43,7 +43,11 @@ const (
 // table: the accounts it was resolved to, the fallback it was granted.
 func passNS(id string) string { return "pass:" + id }
 
-func accountMark(owner, account string) string { return "acct\x00" + owner + "\x00" + account }
+// accountMark names the provider too: an account resolved for one provider
+// never stands for a report on another (⑤b review).
+func accountMark(provider, owner, account string) string {
+	return "acct\x00" + provider + "\x00" + owner + "\x00" + account
+}
 
 func bedrockMark(account string) string { return "bedrock\x00" + account }
 
@@ -60,12 +64,12 @@ func (s *Server) markPass(id string, exp int64, key string) {
 		until = now.Add(UsageGrace)
 	}
 	if err := s.cfg.Store.MarkCredgateSeen(passNS(id), key, until); err != nil {
-		s.cfg.Logf("credgate: usage mark for pass %s not written: %v", id, err)
+		s.cfg.Logf("credgate: usage mark for pass %q not written: %s", id, errLine(err))
 	}
 }
 
 // markResolved marks the account a resolve / rebind answered for the pass.
-func (s *Server) markResolved(pass, owner, account string) {
+func (s *Server) markResolved(pass, provider, owner, account string) {
 	if account == "" {
 		return
 	}
@@ -74,7 +78,7 @@ func (s *Server) markResolved(pass, owner, account string) {
 	if c == nil {
 		return
 	}
-	s.markPass(c.ID, c.Exp, accountMark(owner, account))
+	s.markPass(c.ID, c.Exp, accountMark(provider, owner, account))
 }
 
 // passRevokedAt is when the pass id — or its person or machine — was revoked
@@ -115,5 +119,5 @@ func (s *Server) usageBound(c *credgate.PassClaims, provider, owner, account str
 	case err != nil && !errors.Is(err, store.ErrNoSessionBind):
 		return false, err
 	}
-	return s.cfg.Store.CredgateSeen(passNS(c.ID), accountMark(owner, account), now)
+	return s.cfg.Store.CredgateSeen(passNS(c.ID), accountMark(provider, owner, account), now)
 }

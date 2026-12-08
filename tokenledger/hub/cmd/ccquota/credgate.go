@@ -22,6 +22,8 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/server"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -52,6 +54,11 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
                                  (a pass:self caller: a ceiling on record, or --no-budget)
   key list --caller ID | revoke PREFIX
   keygen [--out FILE]            a claims key: the seed to FILE (0600), the public half printed
+  seal-probe                     ON THE HUB: a probe sealed with the hub's own key
+                                 (CCQUOTA_FLEET_HUB_SEAL_KEY) — nothing secret, print it
+  seal-check --probe P           ON THE CORE: refuses (exit 1) when the vault key opens P —
+                                 the hub's key is the vault's; a hub without the vault key
+                                 cannot tell this itself (CRED-GATEWAY.md §7 ⑤b checklist)
 `
 
 func runCredgate(args []string) error {
@@ -68,6 +75,10 @@ func runCredgate(args []string) error {
 		return credgateKey(args[1:])
 	case "keygen":
 		return credgateKeygen(args[1:])
+	case "seal-probe":
+		return credgateSealProbe(args[1:], os.Getenv, os.Stdout)
+	case "seal-check":
+		return credgateSealCheck(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stdout, credgateUsage)
 		return nil
@@ -744,4 +755,72 @@ func credgateRemote() (*credgate.Remote, error) {
 	}
 	log.Printf("fleet: the credential gateway core runs on its own at %s — the hub holds no credential", url)
 	return rem, nil
+}
+
+// The seal probe's words — the same as hubseal.SameAs's, so the two checks
+// are one check, asked from either side.
+const sealProbePrincipal, sealProbePurpose, sealProbeData = "hubseal-probe", "hubseal-same-key", "probe"
+
+// credgateSealProbe prints a probe sealed with the hub's own key (⑤b review):
+// run on the hub, carried to the core by hand, checked there by seal-check.
+// The probe is ciphertext of a fixed word — nothing of the key.
+func credgateSealProbe(args []string, getenv func(string) string, out *os.File) error {
+	fs := flag.NewFlagSet("credgate seal-probe", flag.ExitOnError)
+	_ = fs.Parse(args)
+	hs, ok, err := hubseal.Load(getenv)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("credgate seal-probe: %s is not set here — run it where the hub runs", hubseal.EnvKey)
+	}
+	blob, err := hs.SealPerson(sealProbeData, sealProbePrincipal, sealProbePurpose)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, base64.RawURLEncoding.EncodeToString(blob))
+	return nil
+}
+
+// sealSame is whether the vault v opens the probe: the hub's key is the
+// vault's.
+func sealSame(v *credvault.Vault, probe string) (bool, error) {
+	blob, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(probe))
+	if err != nil || len(blob) == 0 {
+		return false, errors.New("credgate seal-check: --probe is not a probe seal-probe printed")
+	}
+	var got string
+	return v.OpenPerson(blob, &got, sealProbePrincipal, sealProbePurpose) == nil && got == sealProbeData, nil
+}
+
+// credgateSealCheck refuses when the core's vault key opens the hub's probe.
+func credgateSealCheck(args []string) error {
+	fs := flag.NewFlagSet("credgate seal-check", flag.ExitOnError)
+	dbPath := fs.String("db", "", "the core's database (the vault key's wrapped copy, with KMS)")
+	probe := fs.String("probe", "", "what `ccquota credgate seal-probe` printed on the hub")
+	_ = fs.Parse(args)
+	if *probe == "" {
+		return errors.New("credgate seal-check: --probe (run `ccquota credgate seal-probe` on the hub)")
+	}
+	st, err := store.Open(credgateDB(*dbPath))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	v, err := fleetVault(true, st)
+	if err != nil {
+		return err
+	}
+	if v == nil {
+		return errors.New("credgate seal-check: no vault key here — run it where the core runs")
+	}
+	same, err := sealSame(v, *probe)
+	if err != nil {
+		return err
+	}
+	if same {
+		return fmt.Errorf("credgate seal-check: the hub's %s IS the vault's key — give the hub a key of its own (openssl rand -base64 32)", hubseal.EnvKey)
+	}
+	fmt.Println("credgate seal-check: the hub's key is not the vault's")
+	return nil
 }

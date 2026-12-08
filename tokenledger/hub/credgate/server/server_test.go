@@ -249,6 +249,7 @@ type req struct {
 	noAuth   bool
 	noClaims bool   // no claims header at all
 	aud, iss string // claims signed for another audience / as another issuer
+	jti      string // the claim's nonce as given
 }
 
 func (r *rig) sign(w who, q req) string {
@@ -267,6 +268,9 @@ func (r *rig) sign(w who, q req) string {
 		c.Iat, c.Exp = q.iat, q.exp
 	}
 	c.JTI = fmt.Sprintf("j%d", time.Now().UnixNano())
+	if q.jti != "" {
+		c.JTI = q.jti
+	}
 	if q.body == nil {
 		q.body = []byte(`{"args":[]}`)
 	}
