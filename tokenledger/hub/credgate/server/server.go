@@ -942,6 +942,25 @@ func (s *Server) proxyRebind(w http.ResponseWriter, r *http.Request, _ *corestor
 	if !s.ready(w, core) {
 		return
 	}
+	// ⑤b 第 4 条: the account a 429 is reported on must be the one this
+	// pass's session is bound to now — before the shared Rebind marks it at
+	// its limit (resolve.go marks first; that order is the embedded core's
+	// and stays)
+	if v, c := core.VerifyPass(req.Cred, "", req.Provider, false, s.cfg.Now()); v.Valid && c != nil {
+		owner := req.Owner
+		if owner == "" {
+			owner = c.Principal
+		}
+		b, err := s.deps.SessionBindFor(c.WorkerID, req.Provider)
+		if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
+			s.internal(w, err)
+			return
+		}
+		if err != nil || b.Owner != owner || b.Account != req.Account {
+			refuseJSON(w, http.StatusConflict, RebindNotBound, "the session is not bound to the account the 429 is reported on")
+			return
+		}
+	}
 	out, err := core.Rebind(r.Context(), req, s.cfg.Now())
 	if err != nil {
 		s.coreRefuse(w, err)
@@ -952,6 +971,10 @@ func (s *Server) proxyRebind(w http.ResponseWriter, r *http.Request, _ *corestor
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+// RebindNotBound (409) is a rebind naming an account the pass's session is
+// not bound to (⑤b 第 4 条): nothing marked, nothing moved.
+const RebindNotBound = "rebind_not_bound"
 
 // The Bedrock fallback's settings, pushed verbatim (§8 #10).
 const (

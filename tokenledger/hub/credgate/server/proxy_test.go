@@ -149,8 +149,8 @@ func TestProxyCallbackGates(t *testing.T) {
 // rebind and fallback answer A's principal and session only, a usage report
 // is filed to A (naming B or B's session is refused); with no valid pass it
 // reaches nothing at all. The exceptions §5.4 says as they are: the fallback
-// hands out the pool's AWS key pair, rebind marks a named account at its
-// limit before it checks the binding.
+// hands out the pool's AWS key pair; a rebind naming an account the session
+// is not bound to is refused before anything is marked (⑤b).
 func TestProxyKeyAndOnePass(t *testing.T) {
 	r := newRig(t)
 	hub := r.caller(t, "hub", credgate.AllScopes, credgate.FullRangeSubjects, nil)
@@ -206,15 +206,16 @@ func TestProxyKeyAndOnePass(t *testing.T) {
 	if st != 200 || rb["valid"] != true || rb["principal"] != "gh:1" || rb["worker_id"] != "f/a" || rb["account"] != other || rb["rebind_from"] != aAcct {
 		t.Fatalf("rebind with A's pass on A's account: %d %v", st, rb)
 	}
-	// a 429 «on B's account», B's credential id given: A's session does not
-	// move and B's account is never handed out. (B's account IS marked at its
-	// limit until the reset — the documented exception, §5.4; resolve.go's
-	// order is shared with the embedded core and not changed here.)
+	// a 429 «on B's account», B's credential id given: refused before
+	// anything is marked (⑤b 第 4 条) — A's session does not move, B's
+	// account is never handed out and never marked at its limit
 	st, rb = r.proxyPost(t, proxy, ProxyRebindPath, map[string]any{"cred": passA, "provider": credgate.Codex,
 		"owner": "gh:2", "account": "b-own", "credential_id": bID}, true)
-	if st != 200 || rb["valid"] != true || rb["principal"] != "gh:1" || rb["worker_id"] != "f/a" || rb["account"] != other ||
-		rb["rebind_from"] != nil || rb["access_token"] == "AT-rt-b-own" {
-		t.Fatalf("rebind with A's pass naming B's account: %d %v", st, rb)
+	if st != http.StatusConflict || rb["error"] != RebindNotBound || rb["access_token"] != nil {
+		t.Fatalf("rebind with A's pass naming B's account: %d %v; want 409 %s", st, rb, RebindNotBound)
+	}
+	if r.srv.limits.Limited(credgate.Codex, "gh:2", bID.(string), r.clk.now()) {
+		t.Fatal("B's account was marked at its limit by A's pass")
 	}
 	// the Bedrock fallback: granted, and to A's session
 	st, fb := r.proxyPost(t, proxy, ProxyFallbackPath, map[string]any{"cred": passA, "provider": credgate.Claude, "model": "claude-opus-5-5"}, true)
@@ -258,5 +259,68 @@ func TestProxyKeyAndOnePass(t *testing.T) {
 	}
 	if rows2, _ := rem.Ledger(ctx, 0, 100); len(rows2) != len(rows) {
 		t.Fatalf("a report with no valid pass was filed: %d rows, then %d", len(rows), len(rows2))
+	}
+}
+
+// TestProxyRebindNotBound (⑤b 第 4 条): the core's rebind callback checks the
+// session's binding before the shared Rebind marks anything — a session
+// bound elsewhere, or not bound at all, is refused 409 rebind_not_bound and
+// no account is marked; the bound account is marked and moved as before.
+func TestProxyRebindNotBound(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, credgate.FullRangeSubjects, nil)
+	proxy := r.caller(t, "proxy", []string{credgate.ScopeProxy}, nil, nil)
+	rem := r.remote(t, hub)
+	now := r.clk.now()
+	push(t, rem, credgate.PolicyModeKey, map[string]bool{"strict": false}, 1)
+	push(t, rem, "m:m1", credgate.MachinePolicy{Machine: "m1", Endpoints: []string{"ep1"}}, 1)
+	for _, a := range []string{"a-one", "a-two"} {
+		if err := rem.Put("gh:1", credgate.Codex, a, credgate.Secret{RefreshToken: "rt-" + a, AccountID: "id-" + a}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, pass, err := rem.MintPass(credgate.Claims{Sub: "gh:1", WorkerID: "f/a", Machine: "m1", Endpoint: "ep1"},
+		credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idOf := func(acct string) string {
+		row, err := r.st.Credential("gh:1", credgate.Codex, acct)
+		if err != nil || row == nil {
+			t.Fatal(acct, err)
+		}
+		return r.srv.Core(nil).CredentialID(*row)
+	}
+	rebind := func(acct string) (int, map[string]any) {
+		return r.proxyPost(t, proxy, ProxyRebindPath, map[string]any{"cred": pass, "provider": credgate.Codex,
+			"owner": "gh:1", "account": acct, "credential_id": idOf(acct)}, true)
+	}
+	// no binding yet: refused, nothing marked
+	if st, m := rebind("a-one"); st != http.StatusConflict || m["error"] != RebindNotBound {
+		t.Fatalf("a session with no binding: %d %v; want 409 %s", st, m, RebindNotBound)
+	}
+	if r.srv.limits.Limited(credgate.Codex, "gh:1", idOf("a-one"), now) {
+		t.Fatal("an unbound account was marked")
+	}
+	_, res := r.proxyPost(t, proxy, ProxyResolvePath, map[string]any{"cred": pass, "provider": credgate.Codex}, true)
+	bound, _ := res["account"].(string)
+	other := "a-two"
+	if bound == "a-two" {
+		other = "a-one"
+	}
+	// the account it is not bound to: refused, nothing marked
+	if st, m := rebind(other); st != http.StatusConflict || m["error"] != RebindNotBound {
+		t.Fatalf("the other account: %d %v; want 409 %s", st, m, RebindNotBound)
+	}
+	if r.srv.limits.Limited(credgate.Codex, "gh:1", idOf(other), now) {
+		t.Fatal("the account the session is not bound to was marked")
+	}
+	// the bound one: marked and moved
+	st, m := rebind(bound)
+	if st != http.StatusOK || m["account"] != other || m["rebind_from"] != bound {
+		t.Fatalf("the bound account: %d %v", st, m)
+	}
+	if !r.srv.limits.Limited(credgate.Codex, "gh:1", idOf(bound), now) {
+		t.Fatal("the bound account was not marked")
 	}
 }

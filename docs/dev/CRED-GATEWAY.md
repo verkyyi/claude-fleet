@@ -661,16 +661,16 @@ hub 自己的对外路由（`/v1/node/credentials`、`/v1/fleet/session-cred` �
 | 回调 | 请求体里调用方说的 | 到得了的 |
 |---|---|---|
 | `resolve` | 通行证、provider | 这张通行证的人、这个会话能用的一份凭据（选号走核心推来的策略和预算，核心的时钟） |
-| `rebind` | 通行证、provider、刚 429 的 owner / account / credential_id | 只挪这个会话的绑定，挪到这个人能用的账号；点名别人的账号也不会把那个账号交出来（但会把它标成到限，见下面的例外） |
+| `rebind` | 通行证、provider、刚 429 的 owner / account / credential_id | 只挪这个会话的绑定，挪到这个人能用的账号；点名的账号不是这个会话现在绑着的（别人的、自己没绑的、会话还没绑过），409 `rebind_not_bound`，什么都不标、不挪（⑤b，`TestProxyRebindNotBound`） |
 | `fallback` | 通行证、provider、模型 | 这个人的 Bedrock 兜底（开关、上限、profile 从核心存的推送设置读，不用调用方的）——交出去的是池子的 AWS 密钥对，见下面的例外 |
-| `usage` | 通行证、provider、用量 | 只记到这张通行证的人和会话；点名别的人或别的会话 403（但过期、吊销的通行证也收，数量是请求说的，见下面的例外） |
+| `usage` | 通行证、provider、owner / account、用量、source | 只记到这张通行证的人和会话；点名别的人或别的会话 403。过期超过 `UsageGrace`（90 分钟）403 `usage_pass_expired`；通行证、人或机器被吊销 403 `usage_pass_revoked`；账号不是会话现在绑的、也不是这张通行证解析 / 换绑时拿到过的 403 `usage_account_not_bound`；`source=bedrock` 而这张通行证没在那个账号上批过兜底 403 `usage_not_fallback`；每个数上限 200 万、每个词 256 字节，超了 400 `usage_out_of_range`（⑤b，`TestUsage*`） |
 | 任何一条 | 无效 / 吊销 / 过期的通行证 | 什么都没有；不记账 |
 
-**例外**（如实写；前两条和今天经 hub 的同一路由一样，第三条留给 ⑤b，§5.8）：
+**例外**（如实写；和今天经 hub 的同一路由一样）：
 
 - **`fallback` 交出池子长期有效的 AWS 密钥对**：开关开着时，任何有效、未过期、不是试用、没超额的 Claude 通行证都拿得到（`credgate/bedrock.go`）。这是兜底本来的样子——代理要拿这对密钥去调 Bedrock——但它不属于「那个人和那个会话」：拿着代理的 key、声明钥匙和任意一张合格的通行证，就拿到了池子的密钥对。
-- **`rebind` 先标到限、后核对绑定**（`credgate/resolve.go`）：请求点名的 (owner, account) 只要 credential_id 对得上，就先记进 429 的记忆（`limitMemo`，直到复位），然后才看这个会话是不是绑在那个账号上。所以代理能把任何它说得出 credential_id 的账号——至少这张通行证可绑的每个账号——在复位前对所有人都标成「到限」。不读出任何东西；这个顺序和内嵌共用，本步不改 `resolve.go`。
-- **`usage` 收过期、吊销的通行证，数量是请求说的**（`credgate/server/server.go` 的 `proxyUsage`）：只要签名有效（哪怕过期或已吊销），account、owner、model、source 和四个数量（每个上限 1e10）都取自请求体。拿着代理的 key、声明钥匙和任意一张曾经签发过的通行证，一次上报就能打满那个人和他的组织的预算，或用 `source=bedrock` 打满 Bedrock 的月上限。行仍记在通行证的人和会话名下。修法见 §5.8（⑤b）。
+- ~~**`rebind` 先标到限、后核对绑定**~~ ⑤b 关（核心那一边）：`credgate/resolve.go` 的顺序是内嵌共用的、不改；核心的 rebind 回调在调它之前先读这个会话现在的绑定（`SessionBindFor`），点名的 (owner, account) 不是它就 409 `rebind_not_bound`，什么都不标。内嵌接法（代理指向 hub）照旧：那条路仍是先标后核，这条例外在那里仍然成立，和今天一样。代价：同一会话两个 429 几乎同时到时，第二个到的时候绑定已经挪走，它被拒，那一个请求把原来的 429 交给客户端（代理拿不到新答复就原样回 429，`credproxy/rebind.go`），下一个请求走新绑定。
+- ~~**`usage` 收过期、吊销的通行证，数量是请求说的**~~ ⑤b 关：见上表 `usage` 一行；宽限 `UsageGrace` 的理由写在 `credgate/server/usage.go`（一次请求最长能跑多久）。仍然成立的：宽限之内、账号对得上、数在上限之内的一次上报，数量是代理说的——代理本来就是量用量的那一方。
 
 ### 5.5 机器交读数和用量（`POST /v1/node/usage`）：**经 hub 中转**
 
