@@ -298,7 +298,7 @@ plain `claude` session, and this pickup arrives as its first user turn.
 No `fleet` tool in this session (`FLEET_MCP=0`, a session older than the tool
 service): docs/dev/FLEET-MCP.md lists the exact script each call above runs, from
 `~/.claude/fleet/bin/` — the arm is
-`nohup ~/.claude/fleet/bin/fleet-handoff-cycle.sh --pane "$TMUX_PANE" --doc "$DOC" >/dev/null 2>&1 &`, detached exactly as the tool does.
+`( python3 ~/.claude/fleet/bin/fleet-detach.py ~/.claude/fleet/bin/fleet-handoff-cycle.sh --pane "$TMUX_PANE" --doc "$DOC" </dev/null >/dev/null 2>&1 & )`, detached exactly as the tool does.
 
 Rails: operate on YOUR fleet's repo only — never another fleet's repo,
 sessions, or ledgers. The base checkout is read-only (hook-enforced): a worker

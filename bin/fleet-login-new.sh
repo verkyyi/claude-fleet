@@ -617,7 +617,7 @@ fleet_up_step() {
     show sudo -u "$LOGIN" -H env FLEET_CONF_DIR="$CD" FLEET_BOOTSTRAP_DOCTOR=0 bash "$ROOT/bin/fleet-login-bootstrap.sh" '>' "$blog"
     [ "$APPLY" = 1 ] || return 0
     # shellcheck disable=SC2016 # expanded by the inner bash, as the login
-    if nohup sudo -u "$LOGIN" -H env FLEET_CONF_DIR="$CD" PATH="$bpath" FLEET_BOOTSTRAP_DOCTOR=0 \
+    if python3 "$BIN/fleet-detach.py" sudo -u "$LOGIN" -H env FLEET_CONF_DIR="$CD" PATH="$bpath" FLEET_BOOTSTRAP_DOCTOR=0 \
         bash -c 'exec bash "$1" > "$2" 2>&1 < /dev/null' _ "$ROOT/bin/fleet-login-bootstrap.sh" "$blog" \
         > /dev/null 2>&1 < /dev/null & then
       disown 2>/dev/null || :

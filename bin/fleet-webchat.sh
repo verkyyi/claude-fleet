@@ -160,7 +160,7 @@ start() {
   [ -n "$name" ] && hosts="$name,$name:$p"
   rm -f "$STATE/port"
   (cd "$STATE" && server_env FLEET_WEBCHAT_LOCAL=1 FLEET_WEBCHAT_PORT="$p" FLEET_WEBCHAT_HOSTS="$hosts" \
-     nohup "$NODE" "$APP/server.mjs" >>"$STATE/server.out" 2>&1 </dev/null &)
+     python3 "$BIN/fleet-detach.py" "$NODE" "$APP/server.mjs" >>"$STATE/server.out" 2>&1 </dev/null &)
   local _
   for _ in $(seq 1 50); do healthy && break; sleep 0.2; done
   healthy || die "the server did not come up (see $STATE/server.out)"

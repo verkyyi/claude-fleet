@@ -369,7 +369,7 @@ fresh_home() {
     printf '%s\n' "$out"
     [ "$rc" = 0 ] && return 0
     if [ "$rc" = 3 ]; then
-      nohup sudo python3 -I "$TPL_PY" build >> "$OPDIR/template.log" 2>&1 < /dev/null &
+      python3 "$BIN/fleet-detach.py" sudo python3 -I "$TPL_PY" build >> "$OPDIR/template.log" 2>&1 < /dev/null &
       disown 2>/dev/null || :
     fi
   fi
@@ -445,7 +445,7 @@ rm -rf "$a" || echo "WARN $a could not be deleted whole (macOS privacy protectio
   if [ "$ASIDE_MODE" = wait ]; then
     "${cmd[@]}" >> "$OPDIR/aside.log" 2>&1
   else
-    nohup "${cmd[@]}" >> "$OPDIR/aside.log" 2>&1 < /dev/null &
+    python3 "$BIN/fleet-detach.py" "${cmd[@]}" >> "$OPDIR/aside.log" 2>&1 < /dev/null &
     disown 2>/dev/null || :
   fi
 }

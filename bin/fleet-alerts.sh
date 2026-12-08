@@ -987,13 +987,13 @@ fleet_alerts_mute() {
 # _fa_detach <cmd> — run <cmd> detached from the popup, so ↵ closes it at once
 # (issue #1242: a kick run inline held a blank popup open for seconds). Inside
 # tmux it is `run-shell -b` (fleet_bg's idiom — the job belongs to the server,
-# not to the popup that is about to die); outside, a nohup'd double fork.
+# not to the popup that is about to die); outside, a detached double fork.
 _fa_detach() {
   if [ -n "${TMUX:-}" ]; then
     tmux run-shell -b "( $1
 ) >/dev/null 2>&1 || :" 2>/dev/null && return 0
   fi
-  ( nohup sh -c "$1" </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1
+  ( python3 "$_FA_BIN/fleet-detach.py" sh -c "$1" </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1
 }
 
 # _fa_kick_units <detail> — the stale units a kick-daemons row names (its detail

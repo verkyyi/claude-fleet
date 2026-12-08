@@ -28,6 +28,7 @@
 #   disk-gate-starves-park                          bin/fleet-cleanup-daemon.sh (FLEET_CLEANUP_NO_PULL), fleet-cleanup.sh
 #   native-worktree-pileup                          bin/worktree-autoclean.sh (native_process), fleet_worktree_drop --native
 #   cache-pileup                                    bin/fleet-cache-reclaim.py, fleet-diskguard.sh (cache_watch)
+#   detach-no-console                               bin/fleet-detach.py (diskguard cache_watch, cleanup-idle --now, …)
 #   wedged-socket                                   fleet_socket_heal (fleet-restore.sh, fleet-up.sh)
 #   no-claude-on-path                               bin/fleet-claude.sh, fleet_find_tool
 #   window-renamed                                  fleet_win_role (fleet-lib.sh), fleet-restore.sh
@@ -1045,6 +1046,17 @@ drill_cache_pileup() {
     || { WHY="the diskguard --watch tick no longer runs cache_watch"; return 1; }
   SECS=$(since "$t0")
   WHAT='低于告警线时清固定清单里的可重建缓存；清单外的、最新版浏览器、在用的不动'
+}
+
+# detach-no-console: macOS's nohup exits with no console — under the node daemon and
+# in every pane of a server it started — so `nohup x &` never ran x: the cache
+# reclaim never ran on a managed machine, the --now reap watcher never watched.
+drill_detach_no_console() {
+  CAP=30; local t0 out
+  t0=$(now)
+  out=$(bash "$BIN/detach-no-console-selftest.sh" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  SECS=$(since "$t0")
+  WHAT='nohup 在没有控制台时退出：缓存回收、--now 回收观察照样在自己的会话里起来'
 }
 
 # agent-file-broken (issue #3122, EPIC #3111 C11): a custom session is a standard

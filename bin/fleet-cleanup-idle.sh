@@ -16,7 +16,8 @@ BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN
 # task route still holds (history first, worktree kept, never while working,
 # looping or holding a job). Ends when the window closes or is gone, or after
 # FLEET_REAP_NOW_MAX s (1200) — the ordinary tick takes over then. One watcher an
-# ID (a pid file under $FLEET_CONF_DIR/reap-now); detached unless --fg, cwd /.
+# ID (a pid file under $FLEET_CONF_DIR/reap-now); detached unless --fg, cwd / —
+# by fleet-detach.py, never nohup (it exits in a pane of a daemon-started server).
 if [ "${1:-}" = --now ]; then
   fid=${2:-}; after=60; fg=0
   if [ "$#" -ge 2 ]; then shift 2; else shift "$#"; fi
@@ -30,7 +31,7 @@ if [ "${1:-}" = --now ]; then
   cdir="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"
   if [ "$fg" != 1 ]; then
     mkdir -p "$cdir/logs" 2>/dev/null
-    ( cd / && nohup bash "$BIN/fleet-cleanup-idle.sh" --now "$fid" --after "$after" --fg \
+    ( cd / && python3 "$BIN/fleet-detach.py" bash "$BIN/fleet-cleanup-idle.sh" --now "$fid" --after "$after" --fg \
         >>"$cdir/logs/reap-now.log" 2>&1 </dev/null & ) >/dev/null 2>&1
     exit 0
   fi
@@ -47,7 +48,7 @@ NOW_EOF
   # Only a task session's close is this watcher's (the task route); anything
   # else — no window here, a keyed issue worker, a no-repo session — is the tick's.
   now_find
-  [ -n "$win" ] || exit 0
+  [ -n "$win" ] || { printf '%s now %s no window here\n' "$(date -u +%FT%TZ)" "$fid"; exit 0; }
   case "$(tmux -L "$(fleet_socket "$sess")" display-message -p -t "$win" '#{@task_flow}|#{@task}' 2>/dev/null)" in
     1\|T[1-9]*) ;; *) exit 0 ;;
   esac

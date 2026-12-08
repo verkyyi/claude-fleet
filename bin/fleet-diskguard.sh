@@ -35,6 +35,8 @@
 #   --cpu-watch       run only the runaway-CPU check (what --watch also does); for
 #                     testing or a standalone timer. No-op unless the CPU knobs are set
 #   --orphan-watch    run only the orphaned-runaway check (what --watch also does)
+#   --cache-watch     run only the rebuildable-cache reclaim (what --watch also does;
+#                     under the warn line, every 6 h, detached by fleet-detach.py)
 #   --fseventsd       print macOS fseventsd's "<rss-MB>\t<%cpu>\t<etime>" (issue #889);
 #                     empty on Linux / when it is not running. The doctor reads it.
 #   --orphans         print the CURRENT orphan candidates — "pid\t%cpu\tetime\trssMB\targv"
@@ -698,7 +700,9 @@ managed_cert_watch() {
 # Under the warn line, at most once every 6 hours, hand back the disk that go-build,
 # old playwright browsers, yarn / npm / uv and the fleet's stale bytecode hold
 # (bin/fleet-cache-reclaim.py holds the list). Detached: emptying an npm cache can
-# take minutes and this tick must not. FLEET_DISK_CACHE_RECLAIM=0 turns it off.
+# take minutes and this tick must not — and never through nohup, which exits under
+# the node daemon (no console) so this never ran on a managed machine: fleet-detach.py.
+# FLEET_DISK_CACHE_RECLAIM=0 turns it off.
 cache_watch() {
   [ "${FLEET_DISK_CACHE_RECLAIM:-1}" = 0 ] && return 0
   [ -f "$BIN/fleet-cache-reclaim.py" ] || return 0
@@ -711,7 +715,7 @@ cache_watch() {
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((nowt - last)) -ge 21600 ] || return 0
   printf '%s\n' "$nowt" > "$st" 2>/dev/null
-  ( cd / && nohup sh -c 'printf "%s free=%sG " "$(date "+%Y-%m-%dT%H:%M:%S")" "$1"; python3 "$2" --run' _ \
+  ( cd / && python3 "$BIN/fleet-detach.py" sh -c 'printf "%s free=%sG " "$(date "+%Y-%m-%dT%H:%M:%S")" "$1"; python3 "$2" --run' _ \
       "$free" "$BIN/fleet-cache-reclaim.py" 198<&- >> "$GDIR/cache-reclaim.log" 2>&1 </dev/null & ) >/dev/null 2>&1
   return 0
 }
@@ -1069,6 +1073,9 @@ case "${1:-}" in
     ;;
   --cpu-watch)
     cpu_watch
+    ;;
+  --cache-watch)
+    cache_watch
     ;;
   --metrics)
     fleet_metrics_row diskguard
