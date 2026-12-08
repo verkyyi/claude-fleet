@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 )
 
 // Remote is the Core over HTTP (docs/dev/CRED-GATEWAY.md §5, P1 ③c): the
@@ -76,6 +78,8 @@ func NewRemote(cfg RemoteConfig) (*Remote, error) {
 	switch {
 	case cfg.URL == "":
 		return nil, errors.New("credgate: remote core needs its URL")
+	case credvault.CoreURLOK(cfg.URL) != nil:
+		return nil, errors.New("credgate: remote core URL: " + credvault.CoreURLOK(cfg.URL).Error())
 	case !strings.HasPrefix(cfg.Key, CallerKeyWord):
 		return nil, errors.New("credgate: remote core needs the hub's caller key (fgk_…)")
 	case cfg.CallerID == "":
@@ -86,9 +90,15 @@ func NewRemote(cfg RemoteConfig) (*Remote, error) {
 	if cfg.Audience == "" {
 		cfg.Audience = "credgate"
 	}
-	if cfg.Client == nil {
-		cfg.Client = &http.Client{}
+	// never follow a redirect: it would carry the key and the claims to
+	// whatever host the answer names
+	client := &http.Client{}
+	if cfg.Client != nil {
+		c := *cfg.Client
+		client = &c
 	}
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	cfg.Client = client
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 10 * time.Second
 	}
