@@ -135,7 +135,7 @@ func (s *Server) handleCredProxyFallback(w http.ResponseWriter, r *http.Request)
 		no("off")
 		return
 	}
-	if len(s.SessionCredKey) == 0 {
+	if !s.passesOn() {
 		no("pass: session passes are off on this hub")
 		return
 	}
@@ -150,26 +150,32 @@ func (s *Server) handleCredProxyFallback(w http.ResponseWriter, r *http.Request)
 	}
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	cr := s.bedrockCaller()
 	cr.Trial = s.trialIdentity(settings, c.Principal)
 	clock := s.budgetClock()
-	// fails closed: a person's budget that cannot be read refuses
-	cr.Budget = func() (bool, error) {
+	cr.Budget = s.fallbackBudget(c, clock)
+	ans, err := s.cred().BedrockFallback(cr, c, req.Model, clock)
+	if err != nil {
+		credInternal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ans)
+}
+
+// fallbackBudget is the fallback's budget question for pass c at clock. It
+// fails closed: a person's budget that cannot be read refuses (resolve's
+// verdict, credHub.BudgetVerdict, lets the request through instead).
+func (s *Server) fallbackBudget(c *sessionCredClaims, clock time.Time) func() (bool, error) {
+	return func() (bool, error) {
 		if st, err := s.personBudgetState(c.Principal, clock); err != nil || st.Over {
 			return true, err
 		}
 		_, over := s.svcBudgetRefusal(c.Principal, s.svcPassTenant(c), clock)
 		return over, nil
 	}
-	ans, err := s.cred().BedrockFallback(cr, c, req.Model, clock)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, ans)
 }
 
 // BedrockSpend is the admin's view of the fallback (task PNWW).

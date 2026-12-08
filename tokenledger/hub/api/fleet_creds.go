@@ -206,12 +206,12 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	rev, err := s.cred().Revoked(host, principal)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	if rev != nil {
@@ -227,7 +227,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 	// session pass instead (C2), never the credential.
 	trustSet, err := s.trustSettings(time.Now())
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	// The endpoint's own trust first, a name only for the endpoint that
@@ -330,17 +330,17 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 	case http.MethodGet:
 		creds, err := s.cred().ListSources(r.URL.Query().Get("principal_id"))
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		revs, err := s.cred().Revocations()
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		settings, err := s.Store.FleetSettings()
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		// account_uuid: the usage account a credential belongs to (a Codex
@@ -369,7 +369,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 		// account's plan — the one the pool page names it by (EEJD).
 		accts, err := s.Store.ListAccounts()
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		acctPlan := make(map[string]string, len(accts))
@@ -415,7 +415,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 		bedrock := []store.Credential{}
 		if q := r.URL.Query().Get("principal_id"); q == "" || q == store.PoolPrincipal {
 			if bedrock, err = s.cred().BedrockSources(); err != nil {
-				httpError(w, http.StatusInternalServerError, err.Error())
+				credInternal(w, err)
 				return
 			}
 		}
@@ -472,7 +472,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 				// definition, when it is the pool's; a person's own stays byo
 				if req.PrincipalID == store.PoolPrincipal {
 					if err := s.cred().SetSourceClass(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
-						httpError(w, http.StatusInternalServerError, err.Error())
+						credInternal(w, err)
 						return
 					}
 				}
@@ -481,7 +481,7 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 			if bedrock {
 				// a commercial API key, by definition (WACK C1's source_class)
 				if err := s.cred().SetSourceClass(req.PrincipalID, req.Provider, req.Account, store.SourceAPI, time.Now()); err != nil {
-					httpError(w, http.StatusInternalServerError, err.Error())
+					credInternal(w, err)
 					return
 				}
 				audit.Detail = "kind=bedrock · "
@@ -620,7 +620,7 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 	if req.Lift {
 		ok, err := s.cred().Unrevoke(req.Hostname, req.PrincipalID)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		if !ok {
@@ -632,7 +632,7 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 	} else {
 		now := time.Now()
 		if err := s.cred().Revoke(req.Hostname, req.PrincipalID, req.Reason, now); err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		audit.Action = store.CredRevoke
@@ -657,7 +657,7 @@ func (s *Server) handleFleetCredAudit(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	rows, err := s.cred().AuditLog(r.URL.Query().Get("principal_id"), limit)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

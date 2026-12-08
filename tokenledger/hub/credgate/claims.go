@@ -1,5 +1,17 @@
 package credgate
 
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+)
+
 // Claims is what a caller states about one request to the core
 // (docs/dev/CRED-GATEWAY.md §3.1): who it is for, on which machine, at which
 // trust, which policies and budgets bind it, and which task it is filed under.
@@ -22,6 +34,10 @@ type Claims struct {
 	Exp int64  `json:"exp,omitempty"`
 	JTI string `json:"jti,omitempty"`
 	Act string `json:"act,omitempty"`
+	// BH binds the claims to one request (③c): the base64url sha256 of the
+	// method, the path and the body (RequestHash). A claim lifted onto another
+	// route or another body does not verify.
+	BH string `json:"bh,omitempty"`
 
 	// Sub is the subject the request is for: a person's principal id
 	// ("gh:<id>"), a service ("svc:<name>"), the shared pool's sentinel.
@@ -87,3 +103,219 @@ const (
 	Trusted   = "trusted"
 	Untrusted = "untrusted"
 )
+
+// Signed claims (docs/dev/CRED-GATEWAY.md §3.1, P1 ③c): a remote core's caller
+// signs every request's Claims with its Ed25519 key; the core verifies them
+// with the public key on the caller's record.
+//
+//	fga1.<b64url(claims JSON)>.<b64url Ed25519 signature over "fga1." + claims>
+//
+// Embedded nothing here runs: the hub hands the Claims struct over in-process.
+
+// ClaimsPrefix is the signed claims' version word.
+const ClaimsPrefix = "fga1."
+
+// ClaimsHeader carries the signed claims on a request to a remote core.
+const ClaimsHeader = "X-Credgate-Claims"
+
+const (
+	// MaxClaimsTTL is the longest a signed claim may live (exp − iat).
+	MaxClaimsTTL = 120 * time.Second
+	// ClaimsSkew is the clock difference tolerated on iat and exp.
+	ClaimsSkew = 30 * time.Second
+	// maxClaimsLen bounds a claims token before anything is decoded.
+	maxClaimsLen = 16 << 10
+	// maxJTILen bounds the nonce kept in the replay cache.
+	maxJTILen = 128
+)
+
+// ClaimsError is a claim that does not verify. Code is the reason a refusal
+// carries (401 unauthenticated, code in the message); the text never quotes
+// the claim.
+type ClaimsError struct{ Code string }
+
+func (e *ClaimsError) Error() string { return "claims refused: " + e.Code }
+
+// Claim refusal codes.
+const (
+	ClaimsMissing   = "claims_missing"
+	ClaimsMalformed = "claims_malformed"
+	ClaimsSignature = "claims_signature"
+	ClaimsExpired   = "claims_expired"
+	ClaimsTooLong   = "claims_ttl"
+	ClaimsAudience  = "claims_audience"
+	ClaimsIssuer    = "claims_issuer"
+	ClaimsAction    = "claims_action"
+	ClaimsBody      = "claims_body"
+	ClaimsReplay    = "claims_replay"
+	ClaimsSubject   = "claims_subject"
+)
+
+func claimsErr(code string) error { return &ClaimsError{Code: code} }
+
+// ClaimsCode is err's claim refusal code, "" when err is no ClaimsError.
+func ClaimsCode(err error) string {
+	var ce *ClaimsError
+	if errors.As(err, &ce) {
+		return ce.Code
+	}
+	return ""
+}
+
+var b64 = base64.RawURLEncoding
+
+// RequestHash is the BH a request's claims carry: method, path and body.
+func RequestHash(method, path string, body []byte) string {
+	h := sha256.New()
+	h.Write([]byte(method))
+	h.Write([]byte{0})
+	h.Write([]byte(path))
+	h.Write([]byte{0})
+	h.Write(body)
+	return b64.EncodeToString(h.Sum(nil))
+}
+
+// SignClaims signs c with key.
+func SignClaims(key ed25519.PrivateKey, c Claims) (string, error) {
+	if len(key) != ed25519.PrivateKeySize {
+		return "", errors.New("credgate: no claims signing key")
+	}
+	body, err := json.Marshal(c)
+	if err != nil {
+		return "", err
+	}
+	msg := ClaimsPrefix + b64.EncodeToString(body)
+	return msg + "." + b64.EncodeToString(ed25519.Sign(key, []byte(msg))), nil
+}
+
+// PeekIssuer is a token's iss, read without verifying anything — only to find
+// which caller's key verifies it. Never trust what it returns.
+func PeekIssuer(tok string) (string, error) {
+	c, _, _, err := splitClaims(tok)
+	if err != nil {
+		return "", err
+	}
+	return c.Iss, nil
+}
+
+func splitClaims(tok string) (Claims, string, []byte, error) {
+	var c Claims
+	if tok == "" {
+		return c, "", nil, claimsErr(ClaimsMissing)
+	}
+	if len(tok) > maxClaimsLen || !strings.HasPrefix(tok, ClaimsPrefix) {
+		return c, "", nil, claimsErr(ClaimsMalformed)
+	}
+	i := strings.LastIndexByte(tok, '.')
+	if i <= len(ClaimsPrefix) {
+		return c, "", nil, claimsErr(ClaimsMalformed)
+	}
+	msg, sigPart := tok[:i], tok[i+1:]
+	body, err := b64.DecodeString(msg[len(ClaimsPrefix):])
+	if err != nil {
+		return c, "", nil, claimsErr(ClaimsMalformed)
+	}
+	sig, err := b64.DecodeString(sigPart)
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return c, "", nil, claimsErr(ClaimsMalformed)
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return c, "", nil, claimsErr(ClaimsMalformed)
+	}
+	return c, msg, sig, nil
+}
+
+// ClaimsCheck is what one request's claims must say.
+type ClaimsCheck struct {
+	// Pub is the caller's public key; Iss its id.
+	Pub ed25519.PublicKey
+	Iss string
+	// Aud is this core instance's id; Act the route's action; BH the
+	// request's hash (RequestHash).
+	Aud, Act, BH string
+	Now          time.Time
+}
+
+// VerifyClaims verifies tok against want (§3.1 steps 1–3, 5 and the request
+// binding): signature, issuer, audience, the time window and its length, the
+// action and the request hash. The replay check (step 4) is the caller's —
+// Replay.Spend — once everything else holds; the subjects (step 6) are judged
+// against the caller's record (Caller.MaySign).
+func VerifyClaims(tok string, want ClaimsCheck) (Claims, error) {
+	c, msg, sig, err := splitClaims(tok)
+	if err != nil {
+		return Claims{}, err
+	}
+	if len(want.Pub) != ed25519.PublicKeySize || !ed25519.Verify(want.Pub, []byte(msg), sig) {
+		return Claims{}, claimsErr(ClaimsSignature)
+	}
+	switch {
+	case want.Iss == "" || c.Iss != want.Iss:
+		return Claims{}, claimsErr(ClaimsIssuer)
+	case want.Aud == "" || c.Aud != want.Aud:
+		return Claims{}, claimsErr(ClaimsAudience)
+	case c.Iat == 0 || c.Exp == 0 || c.Exp < c.Iat || time.Duration(c.Exp-c.Iat)*time.Second > MaxClaimsTTL:
+		return Claims{}, claimsErr(ClaimsTooLong)
+	}
+	now := want.Now.Unix()
+	skew := int64(ClaimsSkew / time.Second)
+	if now+skew < c.Iat || now-skew > c.Exp {
+		return Claims{}, claimsErr(ClaimsExpired)
+	}
+	switch {
+	case want.Act == "" || c.Act != want.Act:
+		return Claims{}, claimsErr(ClaimsAction)
+	case want.BH == "" || c.BH != want.BH:
+		return Claims{}, claimsErr(ClaimsBody)
+	case c.JTI == "" || len(c.JTI) > maxJTILen:
+		return Claims{}, claimsErr(ClaimsMalformed)
+	}
+	return c, nil
+}
+
+// Replay is the claims' replay cache (§3.1 step 4): a jti is spent once per
+// issuer; it is kept until its claim could no longer verify (exp + skew), at
+// least twice the longest TTL. In memory: one core process. A full cache
+// refuses rather than forgets.
+type Replay struct {
+	mu   sync.Mutex
+	seen map[string]time.Time
+	// Max bounds the entries (0 = 1<<20).
+	Max int
+}
+
+// Spend records c's jti; false when it was already spent (or the cache is
+// full of live entries).
+func (r *Replay) Spend(c Claims, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seen == nil {
+		r.seen = map[string]time.Time{}
+	}
+	key := c.Iss + "\x00" + c.JTI
+	if until, ok := r.seen[key]; ok && now.Before(until) {
+		return false
+	}
+	max := r.Max
+	if max <= 0 {
+		max = 1 << 20
+	}
+	if len(r.seen) >= max {
+		for k, until := range r.seen {
+			if !now.Before(until) {
+				delete(r.seen, k)
+			}
+		}
+		if len(r.seen) >= max {
+			return false
+		}
+	}
+	until := time.Unix(c.Exp, 0).Add(ClaimsSkew)
+	if min := now.Add(2 * MaxClaimsTTL); until.Before(min) {
+		until = min
+	}
+	r.seen[key] = until
+	return true
+}

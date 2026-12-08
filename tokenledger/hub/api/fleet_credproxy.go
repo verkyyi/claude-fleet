@@ -77,7 +77,7 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 		sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument", "invalid upstream access rejection")
 		return
 	}
-	if len(s.SessionCredKey) == 0 {
+	if !s.passesOn() {
 		sessionCredRefuse(w, http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
 		return
 	}

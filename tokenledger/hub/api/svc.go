@@ -334,14 +334,14 @@ func (s *Server) handleSvcAdmin(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		ps, err := s.Store.SvcPrincipals()
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		out := []SvcPrincipalView{}
 		for _, p := range ps {
 			toks, err := s.Store.SvcTokens(p.ID)
 			if err != nil {
-				httpError(w, http.StatusInternalServerError, err.Error())
+				credInternal(w, err)
 				return
 			}
 			if toks == nil {

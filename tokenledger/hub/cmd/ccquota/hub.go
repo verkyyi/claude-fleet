@@ -1102,6 +1102,12 @@ func runHub(args []string) error {
 			srv.RelaySignPubPrev = rp
 			log.Printf("fleet: relay sign key rotating — the previous key still verifies")
 		}
+		// The core on its own (P1 ③c): unset — the embedded core, as before.
+		rem, err := credgateRemote()
+		if err != nil {
+			return err
+		}
+		srv.CredRemote = rem
 		// After the session pass key: the relay path signs its pass with it.
 		if err := fleetRefreshVia(srv, vault); err != nil {
 			return err
@@ -1158,6 +1164,10 @@ func runHub(args []string) error {
 	// new requests to the admins — WeChat, else a mail. Every replica runs
 	// it; a notice is claimed with a lease, so it goes out once.
 	go srv.RunNotify(ctx)
+	// A remote credential gateway core's events and pushed settings (P1 ③c);
+	// embedded: both return at once.
+	go srv.RunCredgateEvents(ctx)
+	go srv.RunCredPush(ctx)
 	go srv.RunScheduleInstalls(ctx)
 	go srv.RunTrialQueue(ctx) // 试用二维码 line (claude-fleet MRGB)
 	if srv.Releases != nil {

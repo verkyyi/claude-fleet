@@ -70,6 +70,15 @@ type RekeyResult struct {
 // to must have no principal row of its own (ErrRekeyTarget); from must exist
 // (ErrNoPrincipal). Nothing is sent anywhere.
 func (s *Store) RekeyPrincipal(from, to, displayName, actor string, at time.Time) (*RekeyResult, error) {
+	return s.RekeyPrincipalWith(from, to, displayName, actor, at, nil)
+}
+
+// RekeyPrincipalWith is RekeyPrincipal with first run, when non-nil, inside
+// the transaction once both ids are checked and before anything moves: a
+// remote credential gateway core's own re-key (docs/dev/CRED-GATEWAY.md ③c,
+// «core first, then the hub»). first failing rolls the whole re-key back;
+// first being idempotent, a re-run after a failed commit converges.
+func (s *Store) RekeyPrincipalWith(from, to, displayName, actor string, at time.Time, first func(from, to string) error) (*RekeyResult, error) {
 	defer s.settingsChanged()
 	defer s.identityChanged()
 	from, to = strings.TrimSpace(from), strings.TrimSpace(to)
@@ -107,6 +116,11 @@ func (s *Store) RekeyPrincipal(from, to, displayName, actor string, at time.Time
 		return nil, fmt.Errorf("%w: %s is already recorded with login %s — forget that row first", ErrRekeyTarget, to, held)
 	case !errors.Is(err, sql.ErrNoRows):
 		return nil, err
+	}
+	if first != nil {
+		if err := first(oldID, to); err != nil {
+			return nil, err
+		}
 	}
 	res := &RekeyResult{From: oldID, To: to, Login: login, Hosts: []string{}, Moved: map[string]int64{}}
 	rows, err := tx.Query(`SELECT hostname FROM fleet_accounts WHERE principal_id = ? AND state = ? ORDER BY hostname`,

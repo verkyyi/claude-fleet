@@ -13,4 +13,9 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
-func TestMain(m *testing.M) { os.Exit(store.TestMainPostgres(m, nil)) }
+func TestMain(m *testing.M) {
+	if os.Getenv(e2eCoreEnv) != "" {
+		os.Exit(runE2ECore()) // this binary as a credential gateway core process (cred_e2e_test.go)
+	}
+	os.Exit(store.TestMainPostgres(m, nil))
+}

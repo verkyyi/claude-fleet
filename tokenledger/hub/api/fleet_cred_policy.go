@@ -368,7 +368,7 @@ func (s *Server) handleCredPolicy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) credPolicyGet(w http.ResponseWriter, r *http.Request) {
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	type scope struct {
@@ -412,7 +412,7 @@ func (s *Server) credPolicyGet(w http.ResponseWriter, r *http.Request) {
 	services := []service{}
 	sps, err := s.Store.SvcPrincipals()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	for _, p := range sps {
@@ -461,7 +461,7 @@ func (s *Server) credPolicyGet(w http.ResponseWriter, r *http.Request) {
 			pol.NodeUnknown = false // a person's view alone: the machine is the caller's question, not unknown
 		}
 		if pol.Pools, err = s.poolAccessFor(principal); err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		var rows []store.Credential
@@ -471,7 +471,7 @@ func (s *Server) credPolicyGet(w http.ResponseWriter, r *http.Request) {
 			}
 			rs, err := s.Store.Credentials(who)
 			if err != nil {
-				httpError(w, http.StatusInternalServerError, err.Error())
+				credInternal(w, err)
 				return
 			}
 			rows = append(rows, rs...)
@@ -536,7 +536,7 @@ func (s *Server) credPolicyPut(w http.ResponseWriter, r *http.Request) {
 				if errors.Is(err, store.ErrNoSvcPrincipal) {
 					httpError(w, http.StatusBadRequest, "unknown principal "+req.ID+" (no such service: POST /v1/fleet/svc creates one)")
 				} else {
-					httpError(w, http.StatusInternalServerError, err.Error())
+					credInternal(w, err)
 				}
 				return
 			}
@@ -594,7 +594,7 @@ func (s *Server) credPolicyPut(w http.ResponseWriter, r *http.Request) {
 	}
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	before, had := settings[key]
@@ -606,7 +606,7 @@ func (s *Server) credPolicyPut(w http.ResponseWriter, r *http.Request) {
 	if req.Allow != nil && len(*req.Allow) > 0 && !req.Force {
 		lost, err := s.credPolicyEmptied(req.Scope, req.ID, settings, key, value)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credInternal(w, err)
 			return
 		}
 		if lost != "" {
@@ -616,7 +616,7 @@ func (s *Server) credPolicyPut(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	if err := s.Store.SetFleetSetting(key, value, now); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	show := func(v string, set bool) string {

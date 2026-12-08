@@ -94,16 +94,16 @@ func (s *Server) handleNodeRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	now := time.Now()
 	res, err := s.Store.RetireEndpointAs(ep.ID, "operator", req.Reason, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
-	out := NodeRevokeResponse{EndpointID: ep.ID, Label: ep.Label, Already: !res.Retired, Passes: res.Passes,
+	out := NodeRevokeResponse{EndpointID: ep.ID, Label: ep.Label, Already: !res.Retired, Passes: res.Passes + s.credRetired(ep.ID, "operator", req.Reason),
 		Starts: res.Settled.Starts, Leases: len(res.Settled.Leases)}
 	out.Hostname, out.OSUser = s.nodeIdentity(ep)
 	// Already retired: the token was dead, but a link or a relay entry may

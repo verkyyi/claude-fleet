@@ -75,7 +75,7 @@ func (s *Server) handleCredProxyRebind(w http.ResponseWriter, r *http.Request) {
 			"body must be {\"cred\": \"fcp-h1.…\", \"provider\": \"claude|codex\", \"account\": \"…\"}")
 		return
 	}
-	if len(s.SessionCredKey) == 0 {
+	if !s.passesOn() {
 		sessionCredRefuse(w, http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
 		return
 	}

@@ -1,0 +1,147 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+)
+
+// The hub with a remote credential gateway core (docs/dev/CRED-GATEWAY.md §5,
+// P1 ③c; CCQUOTA_FLEET_CREDGATE_URL). Server.CredRemote set: cred() is the
+// core over HTTP, the settings the core judges by are pushed to it
+// (cred_push.go), its events are pulled into the hub's audit here, and the
+// service door's pass and lease routes answer 503 — a service becomes the
+// core's own caller (§6.2, §6.1). Nil — every hub today — none of this runs:
+// the gate below is not in the chain and cred() is the embedded core.
+
+// passesOn says whether session passes are on: the core's word (embedded,
+// the hub holds the key; remote, the core does).
+func (s *Server) passesOn() bool {
+	if s.CredRemote != nil {
+		return s.CredRemote.PassOn()
+	}
+	return len(s.SessionCredKey) != 0
+}
+
+// CredgateRemoteOff is the refusal of a route a remote core replaces.
+const CredgateRemoteOff = "credgate_remote"
+
+// ErrRemoteHubPass: with a remote core, the hub does not mint a pass whose row
+// it writes in its own database (the task runner's turn pass, a service run's
+// pass) — the core signs only a pass it holds the row of, and an unsigned pass
+// must never go out as an empty token. Moving these mints to the core is on
+// CRED-GATEWAY.md §5.8.
+var ErrRemoteHubPass = errors.New("credgate_remote: with a remote credential gateway core the hub does not sign task-runner or service-run passes yet (CRED-GATEWAY.md §5.8)")
+
+// credRemoteGate answers the service door's standing pass and borrowed
+// leases 503 when the core is remote: those rows live in the core now, and
+// a service asks it with its own caller key (pass:self / lease). Embedded it
+// is not in the chain.
+func (s *Server) credRemoteGate(next http.Handler) http.Handler {
+	if s.CredRemote == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case SvcPassPath, SvcPassRenewPath, SvcCredentialsPath:
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": CredgateRemoteOff,
+				"message": "this hub's credential gateway core runs on its own: ask it with the caller key it gave this service"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// credgateEventsCursor is the last core event the hub filed (a fleet
+// setting, so a restarted hub does not file them twice).
+const credgateEventsCursor = "credgate.events_after"
+
+// CredgateEventsEvery is how often the hub pulls the core's events (§5.7).
+const CredgateEventsEvery = 5 * time.Second
+
+// RunCredgateEvents pulls the remote core's events into the hub: an
+// audit_worker into fleet_audit, a pool_resolve into the silent-usage watch.
+// At least once, deduplicated by id through the stored cursor.
+func (s *Server) RunCredgateEvents(ctx context.Context) {
+	if s.CredRemote == nil {
+		return
+	}
+	t := time.NewTicker(CredgateEventsEvery)
+	defer t.Stop()
+	for {
+		s.CredgateEventsTick(ctx)
+		s.CredgateLedgerTick(ctx)
+		s.CredgateRetireTick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// CredgateEventsTick is one pull: every event after the cursor, filed, the
+// cursor moved past what was filed.
+func (s *Server) CredgateEventsTick(ctx context.Context) {
+	if s.CredRemote == nil {
+		return
+	}
+	settings, err := s.Store.FleetSettings()
+	if err != nil {
+		log.Printf("credgate events: %v", err)
+		return
+	}
+	after, _ := strconv.ParseInt(settings[credgateEventsCursor], 10, 64)
+	for {
+		evs, err := s.CredRemote.Events(ctx, after, 500)
+		if err != nil {
+			log.Printf("credgate events: %v", err)
+			return
+		}
+		if len(evs) == 0 {
+			return
+		}
+		last := after
+		for _, e := range evs {
+			if e.ID <= after {
+				continue
+			}
+			s.fileCredgateEvent(e)
+			last = e.ID
+		}
+		if last == after {
+			return
+		}
+		if err := s.Store.SetFleetSetting(credgateEventsCursor, strconv.FormatInt(last, 10), time.Now()); err != nil {
+			log.Printf("credgate events: cursor: %v", err)
+			return
+		}
+		after = last
+		if len(evs) < 500 {
+			return
+		}
+	}
+}
+
+func (s *Server) fileCredgateEvent(e credgate.RemoteEvent) {
+	switch e.Kind {
+	case credgate.EventAuditWorker:
+		var a credgate.AuditWorkerEvent
+		if json.Unmarshal([]byte(e.Body), &a) == nil {
+			credHub{s}.AuditWorker(a.Actor, a.WorkerID, a.WorkerKey, a.Action, a.FleetID, a.Detail, a.At)
+		}
+	case credgate.EventPoolResolve:
+		var p credgate.PoolResolveEvent
+		if json.Unmarshal([]byte(e.Body), &p) == nil {
+			s.notePoolResolve(p.Principal, p.At)
+		}
+	default:
+		log.Printf("credgate events: %d: kind %q is not one this hub files", e.ID, e.Kind)
+	}
+}

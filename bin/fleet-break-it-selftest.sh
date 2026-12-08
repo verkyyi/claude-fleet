@@ -6134,7 +6134,7 @@ drill_site_console_indexed() {
   t0=$(now)
   grep -q 'X-Robots-Tag", "noindex' "$f" \
     || { WHY="app_mount.go no longer marks the console noindex"; return 1; }
-  grep -qE 's\.appMount\((s\.taskProfileGate\()?s\.routes\(\)' "$ROOT/tokenledger/hub/api/server.go" \
+  grep -qE 's\.appMount\((s\.taskProfileGate\()?(s\.cred(Remote|Push)Gate\()*s\.routes\(\)' "$ROOT/tokenledger/hub/api/server.go" \
     || { WHY="the router is no longer behind appMount: the console is back at the root"; return 1; }
   _drill_go_tests 'TestAppIsNoindex TestAppOldPathsMoveUnderApp TestAppRoot TestClientPathsUnchanged' \
     "$ROOT/tokenledger/hub/api/app_mount_test.go" \

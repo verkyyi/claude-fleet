@@ -55,7 +55,7 @@ func (s *Server) handleMeQuota(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.myQuota(principalOf(r.Context()), time.Now())
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

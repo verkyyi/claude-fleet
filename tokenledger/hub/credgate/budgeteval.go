@@ -74,6 +74,13 @@ type BudgetRule struct {
 	LimitUSD    float64 `json:"limit_usd,omitempty"`
 	Code        string  `json:"code,omitempty"`
 	Meter       Meter   `json:"meter"`
+	// Words is the line a refusal by this rule says, its numbers filled in
+	// by BudgetWords (§4 «文案由文档带», P1 ③c): a remote core has no hub to
+	// write it. Embedded the hub writes the line itself and leaves it empty.
+	Words string `json:"words,omitempty"`
+	// WordsWhy is a fixed rule's line by why it is over (until | tokens |
+	// usd), when they differ; Words otherwise.
+	WordsWhy map[string]string `json:"words_why,omitempty"`
 }
 
 // Meter names the rows a rule counts.
@@ -134,10 +141,17 @@ func EvalRolling(rules []BudgetRule, rows []BudgetSample, now time.Time) []RuleS
 	return out
 }
 
-// evalRolling: the rows inside the rule's span — the longest span counts every
-// row its read returned (the read's own bound), a shorter one keeps the rows
-// whose moment is not before now − span — summed; over at or past the limit,
-// freeing up when enough of the oldest rows leave the window.
+// evalRolling: the rows inside the rule's span, summed; over at or past the
+// limit, freeing up when enough of the oldest rows leave the window. A shorter
+// span keeps the rows whose moment is not before now − span; the longest keeps
+// the rows its ledger read would have returned at now − span: the ledger reads
+// by the whole second (an organization's rows) or by the bucket, whose end is
+// never before the read's start — so the cut there is now − span, truncated
+// to the second.
+//
+// The longest span once counted every row it was handed. That was the same
+// only while every caller handed in rows read at now − that span; rows from a
+// wider read were counted from before the window.
 func evalRolling(r BudgetRule, max time.Duration, rows []BudgetSample, now time.Time) RuleState {
 	st := RuleState{Name: r.Name, Limit: r.LimitTokens, LimitUSD: r.LimitUSD}
 	span := BudgetSpans[r.Span]
@@ -147,7 +161,7 @@ func evalRolling(r BudgetRule, max time.Duration, rows []BudgetSample, now time.
 		if r.Meter.ByTenant && s.Tenant != r.Meter.Tenant {
 			continue
 		}
-		if span != max && s.At.Before(cut) {
+		if span != max && s.At.Before(cut) || span == max && s.At.Before(cut.Truncate(time.Second)) {
 			continue
 		}
 		in = append(in, s)

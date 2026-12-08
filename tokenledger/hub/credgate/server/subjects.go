@@ -1,0 +1,91 @@
+package server
+
+import (
+	"reflect"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
+)
+
+// Who may call what (③c security review, rounds 1 and 2). A route is the full
+// range's — a caller whose subjects cover everyone (p:* svc:* m:* org:*: the
+// hub) — unless it is on narrowRoutes, the short list a narrower caller (a
+// service minting its own pass, a core borrowing a lent account) really
+// needs. Each listed route is checked by hand in call: the caller's record
+// decides, never an argument it sends. Reading every argument of every route
+// for subjects could not be finished; refusing the rest is structural.
+// TestNarrowCallerRefused holds the list (written out in the test) against
+// every route the server registers.
+
+// FullRangeOnly refuses a narrow caller on a route that is not on the list.
+const FullRangeOnly = "full_range_only"
+
+// FullRangeSubjects is the subject range that covers everyone — the hub's
+// (`ccquota credgate caller add --full-range`).
+var FullRangeSubjects = credgate.FullRangeSubjects
+
+// fullRange says whether c may sign for anyone.
+func fullRange(c *corestore.Caller) bool {
+	for _, want := range FullRangeSubjects {
+		if !hasString(c.Subjects, want) {
+			return false
+		}
+	}
+	return true
+}
+
+// narrowRoutes is every route a caller short of the full range may call.
+var narrowRoutes = map[string]bool{
+	// nothing anyone owns: the vault's lock word, the pass keys' state
+	"Locked": true, "PassOn": true, "PassPub": true, "PassPubPrev": true,
+	// a pass token is its own proof, judged on the core's clock
+	"ParsePass": true, "VerifyPass": true,
+	// a service's own standing pass (§6.2): its record's tenants and life
+	"MintPass": true,
+	// a borrowing core (§6.1): only what its record lends
+	"Lease": true, "LeaseProbe": true, "LeaseIdentified": true,
+}
+
+// claimsSubjectRoutes are the routes whose subject is the claims' Sub: an
+// empty one would read as everyone (LeaseForMachine with Sub "" leased every
+// row). RenewPass is not one: its pass token names the person.
+var claimsSubjectRoutes = map[string]bool{"MintPass": true, "Preflight": true, "LeaseForMachine": true}
+
+// refusalBefore is the code a request is refused with before it runs, "" =
+// it may run (call still checks a narrow caller's record on a listed route).
+func refusalBefore(rt credgate.Route, caller *corestore.Caller, cl credgate.Claims) string {
+	if claimsSubjectRoutes[rt.Name] && cl.Sub == "" {
+		return credgate.ClaimsSubject
+	}
+	if !fullRange(caller) && !narrowRoutes[rt.Name] {
+		return FullRangeOnly
+	}
+	return ""
+}
+
+// notNow is the Core methods whose last time argument is not «now» but a
+// moment the caller states (a window's start, a reading's time). Every other
+// method's last time.Time argument is now, and the core answers on its own
+// clock (round 2, item C). TestNowArguments reads credgate.go's parameter
+// names and holds this list to them.
+var notNow = map[string]bool{
+	"PersonUsage": true, "PricedUsage": true, "SvcUsage": true, "AcceptNodeReading": true,
+	"NoteQuotaRead": true, "MarkReauth": true, "LiftReauth": true,
+}
+
+var timeType = reflect.TypeOf(time.Time{})
+
+// nowIndex is which parameter of a Core method is the caller's «now», -1 for
+// none.
+func nowIndex(name string, mt reflect.Type) int {
+	if notNow[name] {
+		return -1
+	}
+	for i := mt.NumIn() - 1; i >= 0; i-- {
+		if mt.In(i) == timeType {
+			return i
+		}
+	}
+	return -1
+}

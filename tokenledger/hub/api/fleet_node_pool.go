@@ -65,7 +65,7 @@ func (s *Server) handleNodePool(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, err := s.cred().ListSources(store.PoolPrincipal)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	// The machine's allowlist (claude-fleet#3043): the manifest is the
@@ -74,7 +74,7 @@ func (s *Server) handleNodePool(w http.ResponseWriter, r *http.Request) {
 	// token left off here is dropped from the machine.
 	pol, err := s.credPolicyFor(ep.ID, "")
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credInternal(w, err)
 		return
 	}
 	rows = s.credPolicyFilter(rows, pol)

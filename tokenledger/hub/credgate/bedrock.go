@@ -32,7 +32,7 @@ type BedrockCaller struct {
 	CapUSD  float64
 	Profile string
 	Trial   bool
-	Budget  func() (over bool, err error)
+	Budget  func() (over bool, err error) `json:"-"` // the caller's own; a remote core asks its pushed budgets
 }
 
 // BedrockSpendUSD is the month's Bedrock spend (UTC month of now), priced at

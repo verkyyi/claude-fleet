@@ -136,6 +136,10 @@ func TestSpareOwnNameAndNoneReady(t *testing.T) {
 	sparesOn(t, h, "1")
 	openSpares(t, nodes["mac-c"], 1, control.CredsepSeparated)
 	openSpares(t, nodes["mac-d"], 1, control.CredsepSeparated)
+	// both machines' spares, as the other tests here wait: the mac-c assign
+	// below takes mac-c's spare, and a heartbeat still on its way left it
+	// «queued» now and then
+	readySpares(t, h, "mac-c", 1)
 	readySpares(t, h, "mac-d", 1)
 	if _, err := h.srv.Store.AdoptPrincipal("gh:6102", "wangwu", "", time.Now()); err != nil {
 		t.Fatal(err)

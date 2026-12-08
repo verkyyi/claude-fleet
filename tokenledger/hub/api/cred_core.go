@@ -21,6 +21,9 @@ import (
 // imports the vault or touches the core's tables directly is the exemption
 // list in cred_core_guard_test.go.
 func (s *Server) cred() credgate.Core {
+	if s.CredRemote != nil {
+		return s.CredRemote // the core on its own (cred_remote.go)
+	}
 	return credgate.EmbedWith(credgate.Deps{
 		Vault:          s.Vault,
 		Store:          s.credStore(),
@@ -110,4 +113,16 @@ func credRefuse(w http.ResponseWriter, err error) {
 	default:
 		httpError(w, http.StatusInternalServerError, err.Error())
 	}
+}
+
+// credInternal answers a route's unexpected error: a remote core that could
+// not be asked (credgate.ErrUnavailable — only ever in the remote mode) as
+// 503 credgate_unavailable, never a 500 a node or a page reads as broken;
+// anything else exactly as before, a 500 with its text.
+func credInternal(w http.ResponseWriter, err error) {
+	if errors.Is(err, credgate.ErrUnavailable) {
+		credRefuse(w, err)
+		return
+	}
+	httpError(w, http.StatusInternalServerError, err.Error())
 }

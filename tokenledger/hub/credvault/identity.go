@@ -23,6 +23,9 @@ func credentialID(owner, provider string, s Secret) string {
 	if s.Upstream != "" {
 		token = "upstream\x00" + s.Upstream // borrowed: no token of its own (claude-fleet#5846)
 	}
+	if s.Remote != nil {
+		token = "remote\x00" + s.Remote.URL + "\x00" + s.Remote.Owner + "\x00" + s.Remote.Account // lent (§6.1)
+	}
 	if provider == GitHub || token == "" {
 		return ""
 	}

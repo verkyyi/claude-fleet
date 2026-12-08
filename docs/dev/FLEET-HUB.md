@@ -1909,6 +1909,65 @@ machine must now stop refreshing the account. Details
 and the environment table: `tokenledger/README.md`, "Credentials live at the
 entrance".
 
+### The credential gateway core on its own process (CRED-GATEWAY.md P1 ③c; off by default)
+
+Unset, the hub runs the credential gateway core inside its own process — the
+vault, the passes, the ledger, every policy read — byte for byte as above. With
+`CCQUOTA_FLEET_CREDGATE_URL` the core runs as `ccquota credgate serve` on a
+database of its own, and the hub holds no credential: every call is one POST
+to a `/v1/gw/<route>` with the hub's caller key and claims signed for that one
+request (CRED-GATEWAY.md §3, §5).
+
+```sh
+# on the core's host — its database takes the vault and session keys the hub had
+export CCQUOTA_FLEET_CRED_KEY_FILE=… CCQUOTA_FLEET_SESSION_CRED_KEY_FILE=…  # or the KMS key id
+ccquota credgate keygen --out hub.seed            # prints the public half
+ccquota credgate caller add --id hub \
+  --scopes pass:mint,lease,usage:write,proxy,relay,budget:read,budget:write,policy:write,ledger:read,sources:admin,events:read \
+  --full-range --public-key <public half>   # p:* svc:* m:* org:* — every route needs all four
+ccquota credgate key mint --caller hub            # prints fgk_… once
+ccquota credgate serve                            # 127.0.0.1:8790 by default
+
+# on the hub
+CCQUOTA_FLEET_CREDGATE_URL=http://127.0.0.1:8790
+CCQUOTA_FLEET_CREDGATE_KEY_FILE=<the fgk_… key>
+CCQUOTA_FLEET_CREDGATE_SIGN_KEY_FILE=hub.seed
+```
+
+- **Listen on loopback.** `serve` refuses a non-loopback `--addr` unless it
+  serves TLS itself (`--tls-cert` / `--tls-key`) or is told TLS terminates in
+  front (`--behind-tls`): the caller key and the claims are bearer material.
+  Exposing the core beyond the box needs TLS; never plain HTTP. The hub's side
+  holds to the same rule: `CCQUOTA_FLEET_CREDGATE_URL` (and a remote source's
+  URL) is `https://…`, or `http://` only to this computer — anything else
+  refuses to start — and a redirect from the core is never followed.
+- **Not for production yet.** CRED-GATEWAY.md §5.8 lists what must be done
+  before any hub turns this on.
+- **Refresh stays direct.** Both `ccquota hub` (with the URL) and `serve`
+  refuse to start with `CCQUOTA_FLEET_OAUTH_REFRESH_VIA=node` or `relay`: the
+  core has no node link, and the relay road is a later step.
+- **The hub pushes what the core judges by.** Every policy and budget document
+  is derived by the hub and pushed (`policies/push`, `budgets/push`): an admin's
+  write to `/v1/fleet/settings`, `cred-policy` or `machine-policy` pushes in the
+  same request and fails 503 `credgate_push_failed` — the write undone — when
+  the core does not take it; a 30-second reconcile carries the rest. Versions
+  only grow; the same version with the same body is a retry.
+- **A core that cannot be asked is never «no credential».** The node lease
+  answers 503 `credgate_unavailable` and takes nothing back; the central proxy
+  rides on its cache; a pass is never read as revoked; `Locked` keeps its last
+  word. Only idempotent routes are retried (BREAK-IT `credgate-down`).
+- **The core's events and ledger come back to the hub**: audit rows and pool
+  resolves every 5 s (`credgate.events_after`), the ledger copied into the
+  hub's `pool_usage` by id, a retired endpoint's passes revoked on the core
+  with a retried sweep (`credgate.retire_after`), a re-key run on the core
+  first inside the hub's transaction.
+- **What stays on the hub in this mode**: `/v1/svc/pass`, `/v1/svc/credentials`
+  and `CCQUOTA_FLEET_CRED_UPSTREAM_URL` are unchanged and answer 503
+  `credgate_remote` while the URL is set — a service asks the core with a
+  `pass:self` key of its own instead (CRED-GATEWAY.md §6.2).
+
+Remove the URL and the hub is back to the embedded core.
+
 ### DeepSeek (task J7BN, P0)
 
 A third provider beside `claude` and `codex`: `deepseek`, an API key for
