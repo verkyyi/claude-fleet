@@ -133,7 +133,7 @@ func (s *Server) coreFor(cl *credgate.Claims) (credgate.Core, credgate.Hub) {
 	bud := credgate.TableBudgets(credgate.StoreOf(st))
 	var core credgate.Core
 	hub := credgate.PushedHub(credgate.PushedHubDeps{Store: credgate.StoreOf(st), Policies: pol, Budgets: bud,
-		Limits: st, Claims: cl, Core: func() credgate.Core { return core }, KeyLive: s.keyLive})
+		Limits: st, Claims: cl, Core: func() credgate.Core { return core }, KeyLive: s.keyLive, CallerBudget: s.callerBudget})
 	core = credgate.EmbedWith(credgate.Deps{
 		Vault: s.cfg.Vault, Store: credgate.StoreOf(st), Policies: pol, Budgets: bud, Hub: hub, Readings: st,
 		Limits: &s.limits, Passes: &s.passes,
@@ -175,6 +175,23 @@ func (s *Server) keyLive(principal, prefix string, now time.Time) string {
 		}
 	}
 	return "its service key " + prefix + " is gone"
+}
+
+// callerBudget is a service's own ceiling on its caller record (⑤a): nil
+// when svc:<id> is no caller of this core or its record names none.
+func (s *Server) callerBudget(principal string) (*credgate.BudgetDoc, error) {
+	id, ok := strings.CutPrefix(principal, "svc:")
+	if !ok || id == "" || strings.Contains(id, "/") {
+		return nil, nil
+	}
+	c, err := s.cfg.Store.CredgateCaller(id)
+	if errors.Is(err, corestore.ErrNoCaller) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return credgate.CallerBudgetDoc(*c)
 }
 
 // callerPolicies answers a service's tenant list from its caller record

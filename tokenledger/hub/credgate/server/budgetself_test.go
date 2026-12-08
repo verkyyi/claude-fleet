@@ -1,10 +1,12 @@
 package server
 
 import (
+	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -99,5 +101,62 @@ func TestNarrowEvalBudgets(t *testing.T) {
 	bare := r.serviceCaller(t, "bare", []string{credgate.ScopePassSelf}, nil, []string{"5h=1"})
 	if _, err := r.remote(t, bare).EvalBudgets([]credgate.BudgetDoc{{Subject: "svc:bare"}}, now); err == nil {
 		t.Fatal("a caller without budget:read read its budget")
+	}
+}
+
+// TestCallerOwnCeiling (⑤a): Caller.Budgets is the service's own ceiling,
+// held beside a pushed svc:<id> document — the stricter of the two refuses a
+// self-minted pass, whichever it is; with neither nothing holds it (the key
+// mint refuses that unless told, TestCredgateKeyNeedsBudget).
+func TestCallerOwnCeiling(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		own    []string
+		pushed int64 // 0 = no document
+		over   bool
+	}{
+		{"neither", nil, 0, false},
+		{"its own ceiling, under", []string{"5h=1000"}, 0, false},
+		{"its own ceiling, over", []string{"5h=100"}, 0, true},
+		{"its own over, the pushed one loose", []string{"24h=100"}, 1_000_000, true},
+		{"the pushed one over, its own loose", []string{"7d=1000000"}, 100, true},
+		{"both loose", []string{"7d=1000000"}, 1_000_000, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t)
+			hub := r.caller(t, "hub", credgate.AllScopes, credgate.FullRangeSubjects, nil)
+			hrem := r.remote(t, hub)
+			now := r.clk.now()
+			push(t, hrem, credgate.PolicyModeKey, map[string]bool{"strict": false}, 1)
+			if err := hrem.Put("pool", credgate.Codex, "acct1", credgate.Secret{RefreshToken: "rt-1", AccountID: "a1"}); err != nil {
+				t.Fatal(err)
+			}
+			if c.pushed > 0 {
+				b := []byte(`{"rules":[{"window":"rolling","name":"day","span":"24h","limit_tokens":` +
+					strconv.FormatInt(c.pushed, 10) + `,"code":"quota_exceeded","meter":{"ledger":"svc","id":"svc:search"}}]}`)
+				if _, err := hrem.PushBudget(context.Background(), "svc:search", b, now.UnixMicro()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			svc := r.serviceCaller(t, "search", []string{credgate.ScopePassSelf}, nil, c.own)
+			if err := hrem.RecordUsage(credgate.PoolUsage{Principal: "svc:search", Provider: credgate.Codex, In: 500, Requests: 1, At: now}); err != nil {
+				t.Fatal(err)
+			}
+			_, tok, err := r.remote(t, svc).MintPass(credgate.Claims{Sub: "c:search"}, credgate.MintRequest{Providers: []string{credgate.Codex}}, now)
+			var rf *credgate.Refusal
+			if c.over {
+				if !errors.As(err, &rf) || rf.Status != http.StatusTooManyRequests || tok != "" {
+					t.Fatalf("over: %q %v", tok, err)
+				}
+				return
+			}
+			if err != nil || tok == "" {
+				t.Fatalf("under: %q %v", tok, err)
+			}
+		})
+	}
+	// a record that does not parse fails closed on the strict mint
+	if _, err := credgate.CallerBudgetDoc(corestore.Caller{ID: "x", Budgets: []string{"9y=1"}}); err == nil {
+		t.Fatal("an unknown span parsed")
 	}
 }

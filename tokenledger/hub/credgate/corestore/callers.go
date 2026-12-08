@@ -23,14 +23,15 @@ type Caller struct {
 	// "svc:<name>").
 	Subjects []string `json:"subjects,omitempty"`
 	Scopes   []string `json:"scopes,omitempty"`
-	// Sources are its own sources / pools; Budgets its own budget subjects;
-	// Tenants a service's tenant list.
-	Sources []string `json:"sources,omitempty"`
-	Budgets []string `json:"budgets,omitempty"`
-	Tenants []string `json:"tenants,omitempty"`
-	// Fallback is the Bedrock fallback configuration as the core's admin set
-	// it (JSON, opaque here); "" = no fallback (decision 10).
-	Fallback  string    `json:"fallback,omitempty"`
+	// Sources are its own sources / pools; Budgets its own ceiling
+	// ("<span>=<tokens>", credgate.CallerBudgetDoc — held beside a pushed
+	// svc:<id> document, the stricter wins); Tenants a service's tenant list.
+	// There is no fallback field (⑤a): the Bedrock fallback is the full
+	// range's, its switch and cap pushed by the hub (decision 10); no route
+	// a narrow caller reaches could read one. The table's column stays unread.
+	Sources   []string  `json:"sources,omitempty"`
+	Budgets   []string  `json:"budgets,omitempty"`
+	Tenants   []string  `json:"tenants,omitempty"`
 	Enabled   bool      `json:"enabled"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`

@@ -142,3 +142,57 @@ func TestCredgateSecondFullRange(t *testing.T) {
 		t.Fatalf("a disabled second one still warns: %s", w)
 	}
 }
+
+// TestCredgateKeyNeedsBudget (⑤a): a pass:self caller's key is minted only
+// with a ceiling on its record or --no-budget; --budgets is checked at
+// `caller add`; --fallback is refused (a caller has no fallback of its own).
+func TestCredgateKeyNeedsBudget(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "core.db")
+	if st, err := store.Open(db); err != nil {
+		t.Fatal(err)
+	} else if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	} else {
+		st.Close()
+	}
+	add := func(args ...string) error { return credgateCaller(append([]string{"add", "--db", db}, args...)) }
+	mint := func(args ...string) error { return credgateKey(append([]string{"mint", "--db", db}, args...)) }
+	if err := add("--id", "svc1", "--scopes", "pass:self"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mint("--caller", "svc1"); err == nil || !strings.Contains(err.Error(), "--no-budget") {
+		t.Fatalf("a pass:self key with no ceiling: %v", err)
+	}
+	if err := mint("--caller", "svc1", "--no-budget"); err != nil {
+		t.Fatalf("said --no-budget: %v", err)
+	}
+	for _, bad := range []string{"9y=1", "5h=0", "5h=-1", "5h", "5h=1,5h=2", "7d=abc"} {
+		if err := add("--id", "svc2", "--scopes", "pass:self", "--budgets", bad); err == nil {
+			t.Errorf("--budgets %s was taken", bad)
+		}
+	}
+	if err := add("--id", "svc2", "--scopes", "pass:self", "--budgets", "5h=1000,7d=20000"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mint("--caller", "svc2"); err != nil {
+		t.Fatalf("a pass:self key with a ceiling: %v", err)
+	}
+	st, err := openCredgateStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := st.CredgateCaller("svc2")
+	st.Close()
+	if err != nil || strings.Join(c.Budgets, ",") != "5h=1000,7d=20000" {
+		t.Fatalf("the record: %+v %v", c, err)
+	}
+	if err := add("--id", "lend", "--scopes", "lease"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mint("--caller", "lend"); err != nil {
+		t.Fatalf("a caller that mints no pass needs no ceiling: %v", err)
+	}
+	if err := add("--id", "svc3", "--scopes", "pass:self", "--fallback", `{"on":true}`); err == nil || !strings.Contains(err.Error(), "fallback") {
+		t.Fatalf("--fallback: %v", err)
+	}
+}

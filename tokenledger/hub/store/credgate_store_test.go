@@ -291,7 +291,7 @@ func TestCredgateStoreInterface(t *testing.T) {
 				t.Fatalf("key for no caller: %v", err)
 			}
 			c := corestore.Caller{ID: "hub", Name: "hub", Subjects: []string{"p:*", "org:*"}, Scopes: []string{"proxy", "lease"},
-				Tenants: []string{"t1"}, Fallback: `{"on":true}`, Enabled: true}
+				Tenants: []string{"t1"}, Budgets: []string{"7d=1000"}, Enabled: true}
 			if err := s.PutCredgateCaller(c, t0); err != nil {
 				t.Fatal(err)
 			}
@@ -301,7 +301,7 @@ func TestCredgateStoreInterface(t *testing.T) {
 			}
 			got, err := s.CredgateCaller("hub")
 			if err != nil || got.Name != "the hub" || !got.CreatedAt.Equal(t0) || !got.UpdatedAt.Equal(t0.Add(time.Hour)) ||
-				!reflect.DeepEqual(got.Subjects, c.Subjects) || got.Sources != nil || got.Fallback != c.Fallback || !got.Enabled {
+				!reflect.DeepEqual(got.Subjects, c.Subjects) || got.Sources != nil || !reflect.DeepEqual(got.Budgets, c.Budgets) || !got.Enabled {
 				t.Fatalf("caller %+v %v", got, err)
 			}
 			if all, _ := s.CredgateCallers(); len(all) != 1 {
