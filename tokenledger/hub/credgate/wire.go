@@ -290,6 +290,10 @@ func wireSentinel(kind string, err error) {
 // ErrRemoteUnsupported: a Core method a remote core does not carry.
 var ErrRemoteUnsupported = errors.New("not available with a remote credential gateway core")
 
+// VaultOffCode is a core's refusal of a route that needs the vault when it
+// has none (server.VaultOff).
+const VaultOffCode = "vault_off"
+
 // EncodeError is err as it crosses the wire.
 func EncodeError(err error) *WireError {
 	if err == nil {

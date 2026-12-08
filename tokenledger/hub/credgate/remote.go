@@ -166,6 +166,13 @@ func (r *Remote) call(ctx context.Context, name string, cl *Claims, args []any, 
 		ans, retry, err := r.once(ctx, rt, cl, body)
 		if err == nil {
 			if ans.Error != nil {
+				// the results that came with the error, as the in-process
+				// method returns them (④); a short or odd set is left zero
+				if len(ans.Out) == len(outs) {
+					for j, o := range outs {
+						_ = json.Unmarshal(ans.Out[j], o)
+					}
+				}
 				return ans.Error.Err()
 			}
 			if len(ans.Out) != len(outs) {
@@ -287,6 +294,12 @@ func (r *Remote) Locked() *LockState {
 	err := r.call(context.Background(), "Locked", nil, nil, []any{&ls})
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var rf *Refusal
+	if errors.As(err, &rf) && rf.Code == VaultOffCode {
+		// a core with no vault holds no key: locked, as a vault with no
+		// sealer reads itself (④) — never «unlocked»
+		ls, err = &LockState{Reason: "no key"}, nil
+	}
 	if err != nil {
 		r.lost("Locked", err)
 		return r.locked

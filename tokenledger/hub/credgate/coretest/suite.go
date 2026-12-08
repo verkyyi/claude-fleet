@@ -1,0 +1,604 @@
+// Package coretest is the core's shared suite (§7 ④): one run of every Core
+// method and every way a call fails — off, locked, a new login needed, refresh
+// unavailable, over budget, revoked, replayed, withdrawn, paused, and the
+// session binding's compare and swap — against whichever core the factory
+// hands it. hub/api runs it twice, the embedded core over SQLite (Postgres on
+// the store's Postgres leg) and the same core reached through Remote, and
+// Compare holds the two transcripts to each other line by line; where they
+// differ by design is the hard-coded list in known.go, one line each.
+package coretest
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/model"
+)
+
+// Line is one step of a run: its name and what the core answered, as JSON
+// with the run's own random values (pass ids, tokens, sealed blobs) replaced
+// by their order of appearance.
+type Line struct {
+	Step string
+	Got  string
+}
+
+// run is one pass of the suite.
+type run struct {
+	t     *testing.T
+	f     Fixture
+	c     credgate.Core // f, through the recorder
+	off   credgate.Core // f.Off(), through the recorder
+	calls *calls
+	lines []Line
+	vol   map[string]string // a run's random value → its placeholder
+	order []string
+}
+
+// sentinels are the error values a caller tests with errors.Is.
+var sentinels = map[string]error{
+	"ErrNoCredential":       credgate.ErrNoCredential,
+	"ErrLocked":             credgate.ErrLocked,
+	"ErrReauthRequired":     credgate.ErrReauthRequired,
+	"ErrRefreshUnavailable": credgate.ErrRefreshUnavailable,
+	"ErrRefreshFailed":      credgate.ErrRefreshFailed,
+	"ErrUpstreamWithdrawn":  credgate.ErrUpstreamWithdrawn,
+	"ErrNotBedrock":         credgate.ErrNotBedrock,
+	"ErrImportExists":       credgate.ErrImportExists,
+	"ErrImportMissing":      credgate.ErrImportMissing,
+	"ErrUnavailable":        credgate.ErrUnavailable,
+	"ErrRemoteUnsupported":  credgate.ErrRemoteUnsupported,
+	"ErrNoProviderAccount":  credgate.ErrNoProviderAccount,
+	"ErrStaleDoc":           corestore.ErrStaleDoc,
+}
+
+// errWord is an error as the transcript holds it: the sentinels it is, the
+// refusal it carries, its words.
+func errWord(err error) any {
+	if err == nil {
+		return nil
+	}
+	var is []string
+	for name, s := range sentinels {
+		if errors.Is(err, s) {
+			is = append(is, name)
+		}
+	}
+	sort.Strings(is)
+	m := map[string]any{"is": is, "msg": err.Error()}
+	var rf *credgate.Refusal
+	if errors.As(err, &rf) {
+		m["refusal"] = fmt.Sprintf("%d %s", rf.Status, rf.Code)
+	}
+	var pr *credgate.ProviderRefusal
+	if errors.As(err, &pr) {
+		m["provider_refusal"] = fmt.Sprintf("%d %s", pr.Status, pr.Code)
+	}
+	return m
+}
+
+// note remembers a random value of this run (a pass id, a token), so the
+// transcript names it by its order and the two legs compare.
+func (r *run) note(kind, v string) {
+	if v == "" || r.vol[v] != "" {
+		return
+	}
+	r.vol[v] = fmt.Sprintf("<%s%d>", kind, len(r.vol)+1)
+	r.order = append(r.order, v)
+}
+
+var sealedRe = regexp.MustCompile(`"sealed":"[^"]*"`)
+
+// rec writes one step: each value as JSON (an error as errWord).
+func (r *run) rec(step string, vals ...any) string {
+	r.t.Helper()
+	out := make([]any, len(vals))
+	for i, v := range vals {
+		if err, ok := v.(error); ok {
+			out[i] = errWord(err)
+			continue
+		}
+		out[i] = v
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		r.t.Fatalf("%s: %v", step, err)
+	}
+	// canonical: maps and structs alike, keys sorted
+	var canon any
+	if err := json.Unmarshal(b, &canon); err == nil {
+		b, _ = json.Marshal(canon)
+	}
+	s := string(b)
+	// longest first: a token holds its pass id
+	keys := append([]string(nil), r.order...)
+	sort.Slice(keys, func(i, j int) bool { return len(keys[i]) > len(keys[j]) })
+	for _, k := range keys {
+		s = strings.ReplaceAll(s, k, r.vol[k])
+	}
+	s = sealedRe.ReplaceAllString(s, `"sealed":"<sealed>"`)
+	r.lines = append(r.lines, Line{Step: step, Got: s})
+	return s
+}
+
+// e is an error for rec: a nil error stays a JSON null.
+func e(err error) any {
+	if err == nil {
+		return nil
+	}
+	return err
+}
+
+func (r *run) must(step string, ok bool, why string, args ...any) {
+	r.t.Helper()
+	if !ok {
+		r.t.Errorf("%s [%s]: "+why, append([]any{step, r.f.Mode()}, args...)...)
+	}
+}
+
+// try records fn's values, or "panic" when it panicked (the embedded core
+// with no vault reads a nil vault — known.go).
+func (r *run) try(step string, fn func() []any) {
+	r.t.Helper()
+	var vals []any
+	p := func() (p bool) {
+		defer func() {
+			if recover() != nil {
+				p = true
+			}
+		}()
+		vals = fn()
+		return false
+	}()
+	if p {
+		r.rec(step, "panic")
+		return
+	}
+	r.rec(step, vals...)
+}
+
+// Run runs the suite against the core newCore returns (it must also be a
+// Fixture) and gives back its transcript.
+func Run(t *testing.T, newCore func(t *testing.T) credgate.Core) []Line {
+	t.Helper()
+	got := newCore(t)
+	f, ok := got.(Fixture)
+	if !ok {
+		t.Fatalf("coretest: %T is not a coretest.Fixture", got)
+	}
+	cs := &calls{}
+	r := &run{t: t, f: f, c: &recorder{c: f, calls: cs}, calls: cs, vol: map[string]string{}}
+	r.off = &recorder{c: f.Off(), calls: cs}
+	r.suite()
+	// the guard: every method of the interface was called
+	for _, n := range uncalled(cs.names()) {
+		t.Errorf("coretest: Core.%s is never called by the shared suite", n)
+	}
+	return r.lines
+}
+
+// uncalled is every Core method not among called.
+func uncalled(called []string) []string {
+	seen := map[string]bool{}
+	for _, n := range called {
+		seen[n] = true
+	}
+	var out []string
+	ct := reflect.TypeOf((*credgate.Core)(nil)).Elem()
+	for i := 0; i < ct.NumMethod(); i++ {
+		if n := ct.Method(i).Name; !seen[n] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Methods is the number of methods on Core (the guard's denominator).
+func Methods() int { return reflect.TypeOf((*credgate.Core)(nil)).Elem().NumMethod() }
+
+const (
+	pool    = credgate.PoolPrincipal
+	person  = "gh:1"
+	machine = "m1"
+	ep      = "ep1"
+	worker  = "fleet/w1"
+)
+
+func (r *run) suite() {
+	c, f := r.c, r.f
+	ctx := context.Background()
+	now := f.Now
+
+	// the hub's documents: legacy mode (every source allowed), the machine,
+	// the person
+	f.Push(credgate.PolicyModeKey, credgate.PolicyMode{})
+	f.Push("m:"+machine, credgate.MachinePolicy{Machine: machine, Endpoints: []string{ep}})
+	f.Push(credgate.PolicyPersonNS+person, credgate.PrincipalPolicy{Principal: person, Budgets: []string{"p:" + person}})
+
+	// ---- state
+	r.rec("state", c.On(), c.Locked(), c.CanRefresh(), c.PassOn())
+	r.note("pub", c.PassPub())
+	r.rec("pub", c.PassPub(), c.PassPubPrev())
+
+	// ---- custody
+	put := func(step, owner, provider, account string, s credgate.Secret) {
+		err := c.Put(owner, provider, account, s)
+		r.rec(step, e(err))
+		r.must(step, err == nil, "put: %v", err)
+	}
+	put("put.pool-codex", pool, credgate.Codex, "acct1", credgate.Secret{RefreshToken: "rt-one", AccountID: "a1"})
+	put("put.pool-codex-2", pool, credgate.Codex, "acct2", credgate.Secret{RefreshToken: "rt-two", AccountID: "a2"})
+	put("put.pool-claude", pool, credgate.Claude, "c1", credgate.Secret{RefreshToken: "rt-c1"})
+	put("put.own", person, credgate.Codex, "own1", credgate.Secret{RefreshToken: "rt-own", AccountID: "a9"})
+	put("put.dead", pool, credgate.Codex, "dead", credgate.Secret{RefreshToken: "rt-dead", AccountID: "a3"})
+	put("put.unavail", pool, credgate.Codex, "unavail", credgate.Secret{RefreshToken: "rt-unavail", AccountID: "a4"})
+	put("put.bedrock", pool, credgate.Claude, "bed", credgate.Secret{AWSAccessKeyID: "AKIDEXAMPLE", AWSSecretAccessKey: "secret", AWSRegion: "us-east-1"})
+	put("put.borrowed", pool, credgate.Codex, "borrowed", credgate.Secret{Remote: &credvault.RemoteSource{
+		URL: "https://lender.invalid/withdrawn", Key: "fgk_x_y", SignKey: base64.StdEncoding.EncodeToString(make([]byte, 32)), CallerID: "borrower", Owner: "o", Account: "y"}})
+
+	rows, err := c.ListSources(pool)
+	r.rec("sources.pool", rows, e(err))
+	own, err := c.ListSources(person)
+	r.rec("sources.person", own, e(err))
+	row, err := c.Source(pool, credgate.Codex, "acct1")
+	r.rec("source.one", row, e(err))
+	if row == nil {
+		r.t.Fatalf("source acct1: %v", err)
+	}
+	_, err = c.Source(pool, credgate.Codex, "nobody")
+	r.rec("source.missing", e(err))
+	r.must("source.missing", errors.Is(err, credgate.ErrNoCredential), "%v", err)
+
+	id := c.CredentialID(*row)
+	r.rec("ids", id, c.AccountUUID(*row))
+	r.must("ids", strings.HasPrefix(id, "cred:"), "credential id %q", id)
+	plan, src := c.PlanMetadata(*row)
+	reg, tier := c.PlanRegistration(*row)
+	r.rec("plan", plan, src, c.PlanTier(*row), reg, tier, c.UpstreamPaused(*row))
+	bk, err := c.BedrockKey(*row)
+	r.rec("bedrock-key.not", bk, e(err))
+	r.must("bedrock-key.not", errors.Is(err, credgate.ErrNotBedrock), "%v", err)
+	if bed, err := c.Source(pool, credgate.Claude, "bed"); err == nil {
+		bk, err := c.BedrockKey(*bed)
+		r.rec("bedrock-key", bk, e(err))
+	}
+	bs, err := c.BedrockSources()
+	r.rec("bedrock-sources", bs, e(err))
+
+	r.rec("bind-uuid", e(c.BindAccountUUID(pool, credgate.Codex, "acct1", "uuid-1")))
+	r.rec("set-plan", e(c.SetPlan(pool, credgate.Codex, "acct1", "pro", "default_codex_pro")))
+	r.rec("set-class", e(c.SetSourceClass(pool, credgate.Codex, "acct1", corestore.SourceSubscription, now())))
+	if row, err = c.Source(pool, credgate.Codex, "acct1"); err == nil {
+		plan, src := c.PlanMetadata(*row)
+		reg, tier := c.PlanRegistration(*row)
+		r.rec("plan.after", c.AccountUUID(*row), plan, src, c.PlanTier(*row), reg, tier)
+	}
+
+	// ---- leases
+	acc, err := c.Lease(ctx, pool, credgate.Codex, "acct1")
+	r.rec("lease", acc, e(err))
+	r.must("lease", err == nil && acc.AccessToken == "AT-rt-one", "%+v %v", acc, err)
+	acc, err = c.LeaseProbe(ctx, pool, credgate.Codex, "acct2")
+	r.rec("lease.probe", acc, e(err))
+	acc, ident, err := c.LeaseIdentified(ctx, pool, credgate.Codex, "acct1")
+	r.rec("lease.identified", acc, ident, e(err))
+	_, err = c.Lease(ctx, pool, credgate.Codex, "nobody")
+	r.rec("lease.missing", e(err))
+	r.must("lease.missing", errors.Is(err, credgate.ErrNoCredential), "%v", err)
+
+	// a new login needed: the provider refuses the refresh token for good
+	_, err = c.Lease(ctx, pool, credgate.Codex, "dead")
+	r.rec("fail.reauth.lease", e(err))
+	r.must("fail.reauth.lease", errors.Is(err, credgate.ErrReauthRequired), "%v", err)
+	dead, err := c.Source(pool, credgate.Codex, "dead")
+	r.must("fail.reauth.row", err == nil && dead.ReauthRequired, "%+v %v", dead, err)
+	_, err = c.Lease(ctx, pool, credgate.Codex, "dead")
+	r.rec("fail.reauth.again", e(err))
+	r.must("fail.reauth.again", errors.Is(err, credgate.ErrReauthRequired), "%v", err)
+	ownRow, _ := c.Source(person, credgate.Codex, "own1")
+	ownID := ""
+	if ownRow != nil {
+		ownID = c.CredentialID(*ownRow)
+	}
+	why := credgate.QuotaReauthPrefix + " refused twice"
+	m1, err := c.MarkReauth(person, credgate.Codex, "own1", ownID, why, ep, now())
+	m2, err2 := c.MarkReauth(person, credgate.Codex, "own1", ownID, why, ep, now())
+	r.rec("fail.reauth.mark", m1, e(err), m2, e(err2))
+	r.must("fail.reauth.mark", m1 && !m2, "marked %v then %v", m1, m2)
+	_, err = c.Lease(ctx, person, credgate.Codex, "own1")
+	r.rec("fail.reauth.marked-lease", e(err))
+	r.must("fail.reauth.marked-lease", errors.Is(err, credgate.ErrReauthRequired), "%v", err)
+	l1 := c.LiftReauth(person, credgate.Codex, "own1", ep, "a good read", now())
+	l2 := c.LiftReauth(person, credgate.Codex, "own1", ep, "a good read", now())
+	r.rec("fail.reauth.lift", l1, l2)
+	r.must("fail.reauth.lift", l1 && !l2, "lifted %v then %v", l1, l2)
+
+	// refresh unavailable: the provider cannot be asked
+	_, err = c.Lease(ctx, pool, credgate.Codex, "unavail")
+	r.rec("fail.refresh-unavailable.lease", e(err))
+	r.must("fail.refresh-unavailable.lease", errors.Is(err, credgate.ErrRefreshUnavailable) || errors.Is(err, credgate.ErrRefreshFailed), "%v", err)
+	a, s, err := c.Refresh(ctx, credgate.Codex, credgate.Secret{RefreshToken: "rt-unavail"})
+	r.rec("fail.refresh-unavailable.refresh", a, s, e(err))
+	r.must("fail.refresh-unavailable.refresh", errors.Is(err, credgate.ErrRefreshUnavailable), "%v", err)
+	a, s, err = c.Refresh(ctx, credgate.Codex, credgate.Secret{RefreshToken: "rt-dead-2"})
+	r.rec("fail.reauth.refresh", a, s, e(err))
+	var prf *credgate.ProviderRefusal
+	r.must("fail.reauth.refresh", errors.As(err, &prf) && prf.Status == 400, "%v", err)
+	a, s, err = c.Refresh(ctx, credgate.Codex, credgate.Secret{RefreshToken: "rt-fresh"})
+	r.rec("refresh", a, s, e(err))
+
+	// withdrawn: the lending core no longer lends the account
+	_, err = c.Lease(ctx, pool, credgate.Codex, "borrowed")
+	r.rec("fail.withdrawn.lease", e(err))
+	r.must("fail.withdrawn.lease", errors.Is(err, credgate.ErrUpstreamWithdrawn), "%v", err)
+
+	dropped, err := c.RejectUpstream(pool, credgate.Codex, "acct2", "fp-none", "401", "proxy")
+	r.rec("reject-upstream", dropped, e(err))
+
+	// ---- notes
+	blob, err := c.SealNote(map[string]any{"a": 1}, person, "coretest")
+	r.rec("note.seal", len(blob) > 0, e(err))
+	var back map[string]any
+	err = c.OpenNote(blob, &back, person, "coretest")
+	r.rec("note.open", back, e(err))
+	r.must("note.open", err == nil && back["a"] == float64(1), "%v %v", back, err)
+	err = c.OpenNote(blob, &back, "gh:2", "coretest")
+	r.rec("note.open-other", err != nil)
+	r.must("note.open-other", err != nil, "another person's note opened")
+
+	// ---- selection
+	rows, _ = c.ListSources(pool)
+	codex := []credgate.Credential{}
+	for _, x := range rows {
+		if x.Provider == credgate.Codex && x.Account != "dead" && x.Account != "unavail" && x.Account != "borrowed" {
+			codex = append(codex, x)
+		}
+	}
+	u, w := c.Verdict(*row, credgate.SourcePolicy{})
+	r.rec("verdict", u, w)
+	r.rec("filter", c.FilterByPolicy(codex, credgate.SourcePolicy{}))
+	r.rec("dedup", c.Dedup(codex))
+	got, err := c.Sources(person, ep, credgate.Codex)
+	r.rec("select.sources", got, e(err))
+	r.rec("select.no-source-why", c.NoSourceWhy(person, ep, credgate.DeepSeek))
+	b, err := c.Bind(worker, person, ep, credgate.Codex, now())
+	r.rec("select.bind", b, e(err))
+	r.rec("select.svc-yield", c.SvcYield("svc:search", codex, now()))
+	r.rec("select.at-limit", c.AtLimit(*row, now()), c.Peak(*row, now()))
+	r.rec("select.by-headroom", c.ByHeadroom(codex, now()))
+	cat, err := c.CapacityCatalog()
+	r.rec("capacity.catalog", cat, e(err))
+	r.rec("select.codex-quota", c.CodexQuotaFor(*row, now()), c.CodexQuota(*row, now(), cat.Catalog))
+	r.rec("select.codex-inputs", c.CodexInputs(codex, b, now(), cat.Catalog))
+	pick, pickWhy := c.CodexSelect(codex, b, now(), false)
+	r.rec("select.codex-select", pick, pickWhy)
+	ab, aff, err := c.AffinityBind(worker, person, ep, credproxy.CodexRoute{Independent: true}, now())
+	r.rec("select.affinity-bind", ab, aff, e(err))
+	ch, err := c.AffinityChoice(person, ep, aff, now(), true)
+	r.rec("select.affinity-choice", ch, e(err))
+
+	// paused: the person paused their own subscription — it leaves the pick
+	before, _ := c.Sources(person, ep, credgate.Codex)
+	f.Push(credgate.OwnPausedKey(person, credgate.Codex, "own1"), "on")
+	after, err := c.Sources(person, ep, credgate.Codex)
+	r.rec("fail.paused.sources", after, e(err))
+	r.must("fail.paused.sources", hasAccount(before, "own1") && !hasAccount(after, "own1"), "own1 before %v, after %v", hasAccount(before, "own1"), hasAccount(after, "own1"))
+
+	// ---- passes
+	cl := credgate.Claims{Sub: person, WorkerID: worker, Machine: machine, Endpoint: ep}
+	pc, tok, err := c.MintPass(cl, credgate.MintRequest{Providers: []string{credgate.Codex, credgate.Claude}, TTL: time.Hour}, now())
+	r.note("pass", pc.ID)
+	r.note("tok", tok)
+	r.rec("pass.mint", pc, tok, e(err))
+	r.must("pass.mint", err == nil && tok != "", "%v", err)
+	pp, pwhy := c.ParsePass(tok, now())
+	r.rec("pass.parse", pp, pwhy)
+	v, vc := c.VerifyPass(tok, "", credgate.Codex, true, now())
+	r.rec("pass.verify", v, vc)
+	r.must("pass.verify", v.Valid, "%+v", v)
+	r.rec("pass.endpoint", c.PassEndpoint(pc.ID, now()))
+	stok, err := c.SignPass(pc)
+	r.rec("pass.sign", stok, e(err))
+	r.must("pass.sign", err == nil && stok == tok, "a signed record is not the pass minted (%v)", err)
+	rn, err := c.RenewPass(cl, tok, now())
+	r.note("renew", rn.Token)
+	r.rec("pass.renew", rn, e(err))
+	ins, insOK := c.InspectPass(credgate.InspectRequest{Original: tok, WorkerID: worker, Provider: credgate.Codex}, ep, now())
+	r.rec("pass.inspect", ins, insOK)
+	ps, err := c.Passes(true, now(), 10)
+	r.rec("pass.list", ps, e(err))
+	n, err := c.PassesSignedBefore(now().Add(time.Second), now())
+	r.rec("pass.signed-before", n, e(err))
+	pv, preason, pn := c.Preflight(cl, credgate.Codex)
+	r.rec("pass.preflight", pv, preason, pn)
+
+	// ---- the proxy's calls
+	res, err := c.Resolve(ctx, credproxy.ResolveRequest{Cred: tok, Provider: credgate.Codex}, now())
+	r.rec("proxy.resolve", res, e(err))
+	r.must("proxy.resolve", err == nil && res.Valid, "%+v %v", res, err)
+	principal, binds, err := c.GetBind(worker, ep, now())
+	r.rec("bind.get", principal, binds, e(err))
+	sb, err := c.SetBind(worker, ep, credgate.Codex, "acct1", pool, "admin", now())
+	r.rec("bind.set", sb, e(err))
+	// the binding's compare and swap: two 429s on one binding move it once
+	cl2 := credgate.Claims{Sub: person, WorkerID: "fleet/w2", Machine: machine, Endpoint: ep}
+	pc2, tok2, err := c.MintPass(cl2, credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, now())
+	r.note("pass", pc2.ID)
+	r.note("tok", tok2)
+	res2, err2 := c.Resolve(ctx, credproxy.ResolveRequest{Cred: tok2, Provider: credgate.Codex}, now())
+	r.rec("fail.cas.resolve", e(err), res2, e(err2))
+	rb := credgate.RebindRequest{Cred: tok2, Provider: credgate.Codex, Account: res2.Account, Owner: res2.Owner, CredentialID: res2.CredentialID}
+	rb1, err1 := c.Rebind(ctx, rb, now())
+	rb2, err2 := c.Rebind(ctx, rb, now())
+	r.rec("fail.cas.rebind", rb1, e(err1), rb2, e(err2))
+	r.must("fail.cas.rebind", err1 == nil && err2 == nil && rb1.Account != "" && rb1.Account != res2.Account && rb2.Account == rb1.Account,
+		"resolved %s; first %s (%v), second %s (%v)", res2.Account, rb1.Account, err1, rb2.Account, err2)
+
+	// replayed: a browser login's one-time state spends once
+	s1, err1 := c.SpendLoginState("nonce-1", now().Add(10*time.Minute), now())
+	s2, err2 := c.SpendLoginState("nonce-1", now().Add(10*time.Minute), now())
+	r.rec("fail.replay.login-state", s1, e(err1), s2, e(err2))
+	r.must("fail.replay.login-state", s1 && !s2 && err1 == nil && err2 == nil, "%v %v %v %v", s1, err1, s2, err2)
+
+	// ---- the ledger, budgets
+	r.rec("usage.record", e(c.RecordUsage(credgate.PoolUsage{Principal: person, Provider: credgate.Codex, Account: "acct1",
+		Model: "gpt-5", In: 600, Out: 600, Requests: 1, At: now()})))
+	r.rec("usage.aggregate", e(c.RecordAggregate(person, credgate.Codex, 10, 1, now())))
+	pu, err := c.PersonUsage(person, now().Add(-time.Hour))
+	r.rec("usage.person", pu, e(err))
+	pr, err := c.PricedUsage(person, now().Add(-time.Hour))
+	r.rec("usage.priced", pr, e(err))
+	su, err := c.SvcUsage("svc:search", "", now().Add(-time.Hour), now().Add(time.Hour))
+	r.rec("usage.svc", su, e(err))
+	since := now().Add(-time.Hour)
+	rule := credgate.BudgetRule{Window: "fixed", Name: "trial", Since: &since, LimitTokens: 100, Code: "over_trial",
+		Meter: credgate.Meter{Ledger: credgate.LedgerPerson, ID: person}, Words: "over"}
+	ev, err := c.EvalBudgets([]credgate.BudgetDoc{{Subject: "p:" + person, Rules: []credgate.BudgetRule{rule}}}, now())
+	r.rec("fail.budget.eval", ev, e(err))
+	r.must("fail.budget.eval", err == nil && len(ev) == 1 && ev[0].Over, "%+v %v", ev, err)
+	// over budget: the pass's resolve is refused by the pushed document
+	f.PushBudget("p:"+person, credgate.BudgetDoc{Rules: []credgate.BudgetRule{rule}})
+	res, err = c.Resolve(ctx, credproxy.ResolveRequest{Cred: tok, Provider: credgate.Codex}, now())
+	r.rec("fail.budget.resolve", res, e(err))
+	r.must("fail.budget.resolve", err == nil && !res.Valid, "an over-budget pass resolved: %+v %v", res, err)
+
+	// ---- readings
+	r.rec("readings.limits", e(c.FileLimits(&model.LimitsSnapshot{AccountUUID: "uuid-c1", EndpointID: ep, ObservedAt: now()}, credgate.ReadingByHub)))
+	r.rec("readings.quota", e(c.FileQuota(model.QuotaSnapshot{Source: "codex", AccountUUID: id, EndpointID: ep, ProfileID: "hub",
+		ObservedAt: now(), Observation: "app_server", Windows: []model.QuotaWindow{}})))
+	qr, err := c.QuotaRead(id)
+	r.rec("readings.read.none", qr, e(err))
+	r.rec("readings.note", e(c.NoteQuotaRead(id, now(), "")))
+	qr, err = c.QuotaRead(id)
+	r.rec("readings.read", qr, e(err))
+	ac, aid, aok := c.AcceptNodeReading(ep, "", credgate.Codex, "acct1", now().Add(time.Minute), now().Add(-time.Hour))
+	r.rec("readings.accept", ac, aid, aok)
+
+	// ---- capacity
+	cur, hist, err := c.Capacity()
+	r.rec("capacity", cur, hist, e(err))
+	rev, err := c.SetCapacity(corestore.PlanCapacityCatalog{Mode: "shadow", Profiles: []corestore.PlanCapacityProfile{}}, cur.Revision, "admin", now())
+	r.rec("capacity.set", rev, e(err))
+	pre, err := c.CodexPreview(worker, false, now())
+	r.rec("capacity.preview", pre, e(err))
+
+	// ---- audit
+	r.rec("audit.write", e(c.Audit(credgate.CredAudit{At: now(), Action: "coretest", PrincipalID: person, Detail: "a line"})))
+	al, err := c.AuditLog(person, 50)
+	r.rec("audit.log", al, e(err))
+
+	// ---- relay passes
+	rtok, word, rexp, err := c.MintRelayPass2(machine, "login1", person, now())
+	r.note("relay", rtok)
+	r.note("jti", strings.TrimPrefix(word, "frl2@"))
+	r.rec("relay.mint", rtok, word, rexp, e(err))
+	rc, rwhy := c.VerifyRelayPass2(rtok, now())
+	r.rec("relay.verify", rc, rwhy)
+
+	// ---- Bedrock
+	spend, err := c.BedrockSpendUSD(now())
+	r.rec("bedrock.spend", spend, e(err))
+	fb, err := c.BedrockFallback(credgate.BedrockCaller{On: true, CapUSD: 5, Pass: tok}, &pc, "claude-opus", now())
+	r.rec("bedrock.fallback", fb, e(err))
+
+	// ---- a machine's lease
+	ml, err := c.LeaseForMachine(ctx, cl, nil)
+	r.rec("lease.machine", ml, e(err))
+
+	// ---- revoked
+	rv, rok, err := c.RevokePass(pc.ID, "", "coretest", "a drill", now())
+	r.rec("fail.revoked.pass", rv, rok, e(err))
+	v, _ = c.VerifyPass(tok, "", credgate.Codex, true, now())
+	r.rec("fail.revoked.verify", v)
+	r.must("fail.revoked.verify", !v.Valid && v.Revoked, "%+v", v)
+	c.ForgetPass(pc.ID)
+	r.rec("fail.revoked.revoke", e(c.Revoke(machine, person, "a drill", now())))
+	rr, err := c.Revoked(machine, person)
+	r.rec("fail.revoked.one", rr, e(err))
+	rl, err := c.Revocations()
+	r.rec("fail.revoked.list", rl, e(err))
+	_, _, err = c.MintPass(cl, credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, now())
+	r.rec("fail.revoked.mint", e(err))
+	var rf *credgate.Refusal
+	r.must("fail.revoked.mint", errors.As(err, &rf) && rf.Status == 403, "%v", err)
+	u1, err1 := c.Unrevoke(machine, person)
+	u2, err2 := c.Unrevoke(machine, person)
+	r.rec("fail.revoked.unrevoke", u1, e(err1), u2, e(err2))
+
+	// ---- a source deleted
+	r.rec("source.delete", e(c.DeleteSource(pool, credgate.Codex, "acct2")))
+	_, err = c.Source(pool, credgate.Codex, "acct2")
+	r.must("source.delete", errors.Is(err, credgate.ErrNoCredential), "%v", err)
+
+	// ---- a browser login's import
+	imp, again, err := c.ImportBrowser(ctx, person, credgate.Claude, "browser1", "token", false, func() (credgate.Secret, credgate.Access, error) {
+		return credgate.Secret{RefreshToken: "rt-browser"}, credgate.Access{AccessToken: "AT-browser"}, nil
+	})
+	r.rec("import-browser", imp, again, e(err))
+
+	// ---- locked
+	f.Lock("kms unreachable")
+	ls := c.Locked()
+	r.rec("fail.locked.state", ls)
+	r.must("fail.locked.state", ls != nil, "a locked vault reads unlocked")
+	_, err = c.Lease(ctx, pool, credgate.Codex, "acct1")
+	r.rec("fail.locked.lease", e(err))
+	r.must("fail.locked.lease", errors.Is(err, credgate.ErrLocked) && !errors.Is(err, credgate.ErrNoCredential), "%v", err)
+	err = c.Put(pool, credgate.Codex, "acct3", credgate.Secret{RefreshToken: "rt-three", AccountID: "a5"})
+	r.rec("fail.locked.put", e(err))
+	r.must("fail.locked.put", errors.Is(err, credgate.ErrLocked), "%v", err)
+	res, err = c.Resolve(ctx, credproxy.ResolveRequest{Cred: rn.Token, Provider: credgate.Codex}, now())
+	r.rec("fail.locked.resolve", res, e(err))
+	f.Unlock()
+	r.rec("fail.locked.unlocked", c.Locked())
+
+	// ---- off: no vault, no pass keys. In process the hub asks On() first
+	// and never calls a vault method of an off core (it would read a nil
+	// vault); over the wire every one is answered vault_off (known.go)
+	o := r.off
+	r.rec("fail.off.on", o.On())
+	r.rec("fail.off.pass", o.PassOn(), o.PassPub())
+	r.try("fail.off.can-refresh", func() []any { return []any{o.CanRefresh()} })
+	r.try("fail.off.locked", func() []any { return []any{o.Locked()} })
+	r.try("fail.off.lease", func() []any { _, err := o.Lease(ctx, pool, credgate.Codex, "acct1"); return []any{e(err)} })
+	r.try("fail.off.put", func() []any {
+		return []any{e(o.Put(pool, credgate.Codex, "acct1", credgate.Secret{RefreshToken: "rt-one", AccountID: "a1"}))}
+	})
+	_, otok, err := o.MintPass(cl, credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, now())
+	r.rec("fail.off.mint", otok != "", e(err))
+	ov, _ := o.VerifyPass(tok, "", credgate.Codex, true, now())
+	r.rec("fail.off.verify", ov)
+	r.must("fail.off.verify", !ov.Valid, "a core with no pass key verified a pass")
+
+	// ---- known differences that need a call of their own (known.go)
+	// a caller's now in the future: a remote core reads its own clock
+	fp, fwhy := c.ParsePass(tok, now().Add(48*time.Hour))
+	r.rec("now.parse-future", fp != nil, fwhy)
+	// a pass claim with no record behind it: a remote core will not sign it
+	forged := pc
+	forged.ID = "no-such-pass"
+	ftok, err := c.SignPass(forged)
+	r.rec("sign.unrecorded", ftok != "", e(err))
+}
+
+func hasAccount(rows []credgate.Credential, account string) bool {
+	for _, x := range rows {
+		if x.Account == account {
+			return true
+		}
+	}
+	return false
+}

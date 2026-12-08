@@ -142,6 +142,14 @@ func (s *Server) coreFor(cl *credgate.Claims) (credgate.Core, credgate.Hub) {
 	return core, hub
 }
 
+// Core is the in-process core one request's route calls, built for the
+// claims cl (nil: the proxy's routes) — the embedded half of the shared suite
+// (credgate/coretest): the same core, called without the wire.
+func (s *Server) Core(cl *credgate.Claims) credgate.Core {
+	core, _ := s.coreFor(cl)
+	return core
+}
+
 // keyLive is why a service's self-minted pass no longer holds: its key is
 // gone, revoked or ran out, or its caller is disabled.
 func (s *Server) keyLive(principal, prefix string, now time.Time) string {
@@ -340,10 +348,22 @@ func (e *badArgs) Error() string { return "bad arguments: " + e.why }
 
 // VaultOff is the refusal of a route that needs the vault on a core that has
 // none (no CCQUOTA_FLEET_CRED_KEY): the code a hub route answers then.
-const VaultOff = "vault_off"
+const VaultOff = credgate.VaultOffCode
 
-// vaultRoutes read the vault itself: with none, answered VaultOff.
-var vaultRoutes = map[string]bool{"Locked": true, "Lease": true, "LeaseProbe": true, "LeaseIdentified": true}
+// vaultRoutes read the vault itself: with none, answered VaultOff. Every
+// Core method the embedded core hands straight to its vault (embed.go) — the
+// hub asks On() before any of them in process; a route that reaches a nil
+// vault further in is answered the same by call's backstop (④).
+var vaultRoutes = map[string]bool{"Locked": true, "Lease": true, "LeaseProbe": true, "LeaseIdentified": true,
+	"CredentialID": true, "AccountUUID": true, "PlanMetadata": true, "PlanTier": true, "PlanRegistration": true,
+	"BedrockKey": true, "UpstreamPaused": true, "Put": true, "BindAccountUUID": true, "SetPlan": true,
+	"RejectUpstream": true, "SealNote": true, "OpenNote": true, "CanRefresh": true, "Refresh": true}
+
+// vaultOff is the VaultOff refusal.
+func vaultOff() error {
+	return &credgate.Refusal{Status: http.StatusServiceUnavailable, Code: VaultOff,
+		Message: "the credential vault is off on this core"}
+}
 
 // LockedWord is the lock's reason as a narrow caller reads it: a fixed word,
 // never the KMS's error text.
@@ -391,7 +411,17 @@ var (
 // pass:self caller, else the Core method by reflection — its context and its
 // Claims supplied here (the verified claims ARE that argument), every other
 // argument decoded in order.
-func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.Caller, key *corestore.CallerKey, cl credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
+func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.Caller, key *corestore.CallerKey, cl credgate.Claims, args []json.RawMessage) (out []json.RawMessage, err error) {
+	if s.cfg.Vault == nil {
+		// the backstop of vaultRoutes: a method that reaches the nil vault
+		// further in (a lease inside LeaseForMachine, an identity inside a
+		// pick) is the same «off», never a dropped connection (④)
+		defer func() {
+			if p := recover(); p != nil {
+				out, err = nil, vaultOff()
+			}
+		}()
+	}
 	if h, ok := s.special(rt.Name); ok {
 		return h(ctx, caller, key, cl, args)
 	}
@@ -418,8 +448,7 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 	if s.cfg.Vault == nil && vaultRoutes[rt.Name] {
 		// no vault on this core: the embedded methods would read a nil
 		// vault (round 3, ④) — answer what a hub route answers then
-		return nil, &credgate.Refusal{Status: http.StatusServiceUnavailable, Code: VaultOff,
-			Message: "the credential vault is off on this core"}
+		return nil, vaultOff()
 	}
 	core, hub := s.coreFor(&cl)
 	switch rt.Name {
@@ -579,7 +608,7 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 	} else {
 		res = m.Call(in)
 	}
-	var err error
+	err = nil
 	vals := make([]any, 0, len(res))
 	for i, r := range res {
 		if i == len(res)-1 && mt.Out(i) == errType {
@@ -641,19 +670,23 @@ func decodeArgs(args []json.RawMessage, vs ...any) error {
 	return nil
 }
 
+// encodeOut is a method's results. With an error the other results travel
+// too, as the in-process method returns them (④: Refresh hands back the
+// secret it was given) — a value that does not encode then is dropped, the
+// error stands.
 func encodeOut(err error, vals ...any) ([]json.RawMessage, error) {
-	if err != nil {
-		return nil, err
-	}
 	out := make([]json.RawMessage, 0, len(vals))
 	for _, v := range vals {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return nil, err
+		b, merr := json.Marshal(v)
+		if merr != nil {
+			if err != nil {
+				return nil, err
+			}
+			return nil, merr
 		}
 		out = append(out, b)
 	}
-	return out, nil
+	return out, err
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

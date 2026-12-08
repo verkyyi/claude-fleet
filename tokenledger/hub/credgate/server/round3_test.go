@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -143,31 +144,48 @@ func TestVaultOffAnswered(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	var ls *credgate.LockState
-	calls := map[string]func() error{
-		"Locked": func() error { return rem.Call(ctx, "Locked", nil, nil, []any{&ls}) },
-		"Lease": func() error {
-			_, err := rem.Lease(ctx, "pool", credgate.Codex, "a")
-			return err
-		},
-		"LeaseProbe": func() error {
-			_, err := rem.LeaseProbe(ctx, "pool", credgate.Codex, "a")
-			return err
-		},
-		"LeaseIdentified": func() error {
-			_, _, err := rem.LeaseIdentified(ctx, "pool", credgate.Codex, "a")
-			return err
-		},
+	core := reflect.TypeOf((*credgate.Core)(nil)).Elem()
+	// zero arguments for a Core method, its results' pointers
+	zero := func(name string) ([]any, []any) {
+		m, _ := core.MethodByName(name)
+		var args, outs []any
+		for i := 0; i < m.Type.NumIn(); i++ {
+			if pt := m.Type.In(i); pt != reflect.TypeOf((*context.Context)(nil)).Elem() && pt != reflect.TypeOf(credgate.Claims{}) {
+				args = append(args, reflect.Zero(pt).Interface())
+			}
+		}
+		for i := 0; i < m.Type.NumOut(); i++ {
+			if ot := m.Type.Out(i); ot != reflect.TypeOf((*error)(nil)).Elem() {
+				outs = append(outs, reflect.New(ot).Interface())
+			}
+		}
+		return args, outs
 	}
-	for name, call := range calls {
+	for name := range vaultRoutes {
+		if _, ok := core.MethodByName(name); !ok {
+			t.Fatalf("vaultRoutes names %s, no Core method", name)
+		}
+		args, outs := zero(name)
 		var rf *credgate.Refusal
-		err := call()
+		err := rem.Call(ctx, name, nil, args, outs)
 		if !errors.As(err, &rf) || rf.Status != http.StatusServiceUnavailable || rf.Code != VaultOff || errors.Is(err, credgate.ErrUnavailable) {
 			t.Errorf("%s on a vault-less core: %v", name, err)
 		}
 	}
-	if len(calls) != len(vaultRoutes) {
-		t.Fatalf("vaultRoutes is %v; this test calls %d", vaultRoutes, len(calls))
+	// the backstop: no route of a vault-less core drops the connection —
+	// whatever reaches the nil vault further in is answered vault_off too
+	cl := &credgate.Claims{Sub: "gh:1"}
+	for _, rt := range credgate.Routes() {
+		if _, ok := core.MethodByName(rt.Name); !ok {
+			continue // a route of the remote's own (push, events, ledger)
+		}
+		args, outs := zero(rt.Name)
+		if err := rem.Call(ctx, rt.Name, cl, args, outs); errors.Is(err, credgate.ErrUnavailable) {
+			t.Errorf("%s on a vault-less core: %v", rt.Name, err)
+		}
+	}
+	if ls := rem.Locked(); ls == nil {
+		t.Error("a vault-less core read as unlocked")
 	}
 }
 
