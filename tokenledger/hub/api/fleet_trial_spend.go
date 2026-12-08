@@ -265,7 +265,7 @@ func (s *Server) trialSpend(from, to, now time.Time) (TrialSpend, error) {
 	if err != nil {
 		return out, err
 	}
-	credRows, err := s.Store.Credentials("")
+	credRows, err := s.cred().ListSources("")
 	if err != nil {
 		return out, err
 	}

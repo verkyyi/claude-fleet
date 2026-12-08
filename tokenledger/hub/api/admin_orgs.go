@@ -503,7 +503,7 @@ func (s *Server) handlePoolMove(w http.ResponseWriter, r *http.Request) {
 	if req.Owner == "" {
 		req.Owner = store.PoolPrincipal
 	}
-	cred, err := s.Store.Credential(req.Owner, req.Provider, req.Account)
+	cred, err := s.cred().Source(req.Owner, req.Provider, req.Account)
 	if err != nil {
 		if errors.Is(err, store.ErrNoCredential) {
 			httpError(w, 404, err.Error())
@@ -554,7 +554,7 @@ func (s *Server) handlePoolMove(w http.ResponseWriter, r *http.Request) {
 	if from != nil {
 		fromID = from.ID
 	}
-	if err := s.Store.AddCredAudit(store.CredAudit{Action: store.CredPool, PrincipalID: req.Owner, Provider: req.Provider,
+	if err := s.cred().Audit(store.CredAudit{Action: store.CredPool, PrincipalID: req.Owner, Provider: req.Provider,
 		Account: req.Account, Detail: fromID + " → " + to.ID + " · by " + actorOf(r)}); err != nil {
 		log.Printf("pools: audit move: %v", err)
 	}

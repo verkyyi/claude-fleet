@@ -260,7 +260,7 @@ func (s *Server) handleNodeConsoleTicket(w http.ResponseWriter, r *http.Request)
 		httpError(w, http.StatusForbidden, principal+" is not a member on this hub's list")
 		return
 	}
-	if rev, err := s.Store.RevokedFor(host, principal); err != nil {
+	if rev, err := s.cred().Revoked(host, principal); err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	} else if rev != nil {

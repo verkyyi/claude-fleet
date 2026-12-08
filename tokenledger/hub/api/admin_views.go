@@ -148,7 +148,7 @@ func (s *Server) adminByPerson(w http.ResponseWriter, r *http.Request, out *Admi
 	for i := range usage {
 		usage[i].Principal = whose[store.EndpointLogin{EndpointID: usage[i].EndpointID, OSUser: usage[i].Login}]
 	}
-	creds, err := s.Store.Credentials("")
+	creds, err := s.cred().ListSources("")
 	if err != nil {
 		return fail(err)
 	}

@@ -74,7 +74,7 @@ func (s *Server) handleNodeAgents(w http.ResponseWriter, r *http.Request) {
 	for i, a := range out.Agents {
 		has := false
 		for _, who := range []string{principal, store.PoolPrincipal} {
-			rows, err := s.Store.Credentials(who)
+			rows, err := s.cred().ListSources(who)
 			if err != nil {
 				credInternal(w, err)
 				return

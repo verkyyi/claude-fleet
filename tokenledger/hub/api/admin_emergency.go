@@ -448,10 +448,10 @@ func (s *Server) emPersonStop(ctx context.Context, actor, target, reason string,
 		if reason != "" {
 			why += " · " + reason
 		}
-		if err := s.Store.Revoke("", pid, why, now); err != nil {
+		if err := s.cred().Revoke("", pid, why, now); err != nil {
 			log.Printf("emergency: revoke %s's subscriptions: %v", pid, err)
 		} else {
-			_ = s.Store.AddCredAudit(store.CredAudit{Action: store.CredRevoke, PrincipalID: pid, Detail: joinDetail(why, "by "+actor)})
+			_ = s.cred().Audit(store.CredAudit{Action: store.CredRevoke, PrincipalID: pid, Detail: joinDetail(why, "by "+actor)})
 			s.relayCacheReset()
 			s.cred().ForgetPass("")
 			s.BroadcastCreds(store.CredRevoke)

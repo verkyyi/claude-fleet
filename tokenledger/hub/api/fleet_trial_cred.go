@@ -119,7 +119,7 @@ func (s *Server) memberCredDefault(pid, why, by string, now time.Time) {
 		log.Printf("fleet: trial of %s: convert allowlist: %v", pid, err)
 		return
 	}
-	if err := s.Store.AddCredAudit(store.CredAudit{Action: store.CredPolicy, PrincipalID: pid,
+	if err := s.cred().Audit(store.CredAudit{Action: store.CredPolicy, PrincipalID: pid,
 		Detail: "user " + pid + ": unconfigured → " + value + " · " + why + " (" + TrialCredAllowKey + ") · by " + by}); err != nil {
 		log.Printf("fleet: trial of %s: convert allowlist audit: %v", pid, err)
 	}
