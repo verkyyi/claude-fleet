@@ -725,7 +725,7 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
   - `/version` 不带认证，暴露核心的 audience（id）。
   - `ccquota credgate caller add` 对已存在的 id 会悄悄重新启用并换公钥，应当拒绝，改用明确的 `caller rotate` / `enable`。
   - remote 来源的 URL 对持有 `sources:admin` 的调用方是盲 SSRF：URL 规则（`credvault.CoreURLOK`）只管 https 和本机 http，不管目标是不是内网地址。
-- **预算读失败时 resolve 放行**（`credgate/pushed.go` 的 `BudgetVerdict`）：这是有意和内嵌一致的——内嵌的 `credHub.BudgetVerdict` 同样只在读成功且超额时拒绝，读失败放行（远程这边另记一行日志）。Bedrock 兜底那条路相反，读失败就拒（`failClosedBudget`，和 hub 原来一样）。打开前确认这仍是想要的行为；若要改成读失败拒绝，两种接法一起改。
+- **预算读失败时 resolve 放行**（`credgate/pushed.go` 的 `BudgetVerdict`）——**已定（⑤b）：保持**。这是今天生产上的行为：内嵌的 `credHub.BudgetVerdict`（`api/cred_core.go`）同样只在读成功且超额时拒绝，读失败放行；远程那边一样，另记一行核心日志。理由：预算账本读不出来是核心库的故障，此时 resolve 拒绝会让所有会话一起停，而超额的代价是一段时间内的多用、事后可见。Bedrock 兜底那条路相反，读失败就拒（`failClosedBudget`，和 hub 原来一样）：那是池子外的真钱。两种接法必须一致：要改成读失败拒绝，内嵌和远程在同一个 PR 里一起改，coretest 两边各跑一遍。测试：`TestBudgetReadFailureAtCallSites`（各个调用点读失败时的行为）、coretest 的 `fail.budget.*`（两种接法的预算判定一致）。
 
 ---
 
