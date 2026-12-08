@@ -1,13 +1,16 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -468,6 +471,11 @@ func (failingRefresher) Refresh(context.Context, string, credvault.Secret) (cred
 // fails, arguments the route cannot read (400), a proxy callback answering
 // 500, a lending core that is gone.
 func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
+	// the core's own log.Printf lines (bedrock, selection, budgets) too, not
+	// only the per-request Logf
+	var std bytes.Buffer
+	log.SetOutput(&std)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	r := newRig(t)
 	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
 	rem := r.remote(t, hub)
@@ -502,6 +510,17 @@ func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("the usage callback: %d %s", resp.StatusCode, body)
 	}
+	// the core's own log.Printf failures: a selection that finds no account,
+	// a Bedrock fallback with no key to hand out
+	_, _ = rem.Resolve(ctx, credproxy.ResolveRequest{Cred: tok, Provider: credgate.Codex}, r.clk.now())
+	if _, err := rem.PushPolicy(ctx, "fleet.fallback.bedrock", []byte("on"), r.clk.now().UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	if pc, why := rem.ParsePass(tok, r.clk.now()); pc != nil && why == "" {
+		if fb, err := rem.BedrockFallback(credgate.BedrockCaller{}, pc, "claude-opus-5-5", r.clk.now()); err == nil && fb.OK {
+			t.Fatal("a fallback with no key granted")
+		}
+	}
 	// a lending core that is gone
 	lender := newRig(t)
 	borrowerKey := lender.caller(t, "borrower", []string{credgate.ScopeLease}, nil, []string{credgate.LentSource("pool", credgate.Codex, "acct9")})
@@ -516,7 +535,7 @@ func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
 		t.Fatal("a gone lender leased")
 	}
 
-	out := r.log.String() + lender.log.String()
+	out := r.log.String() + lender.log.String() + std.String()
 	for _, w := range []who{hub, borrowerKey} {
 		secret := strings.SplitN(strings.TrimPrefix(w.key, credgate.CallerKeyWord), "_", 2)[1]
 		for name, s := range map[string]string{"caller key": w.key, "its secret half": secret} {
