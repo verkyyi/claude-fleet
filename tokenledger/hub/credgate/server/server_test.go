@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -221,21 +222,29 @@ func (r *rig) caller(t *testing.T, id string, scopes, subjects, sources []string
 
 // req is one hand-built request; zero fields are filled the valid way.
 type req struct {
-	path   string
-	key    string
-	priv   ed25519.PrivateKey
-	cl     credgate.Claims
-	iat    int64
-	exp    int64
-	body   []byte
-	token  string // a ready claims token (replay)
-	noAuth bool
+	path     string
+	key      string
+	priv     ed25519.PrivateKey
+	cl       credgate.Claims
+	iat      int64
+	exp      int64
+	body     []byte
+	token    string // a ready claims token (replay)
+	noAuth   bool
+	noClaims bool   // no claims header at all
+	aud, iss string // claims signed for another audience / as another issuer
 }
 
 func (r *rig) sign(w who, q req) string {
 	rt, _ := routeByPath(q.path)
 	c := q.cl
 	c.Iss, c.Aud, c.Act = w.id, coreID, rt.Act
+	if q.aud != "" {
+		c.Aud = q.aud
+	}
+	if q.iss != "" {
+		c.Iss = q.iss
+	}
 	now := r.clk.now()
 	c.Iat, c.Exp = now.Unix(), now.Add(time.Minute).Unix()
 	if q.iat != 0 {
@@ -271,7 +280,9 @@ func (r *rig) do(t *testing.T, w who, q req) (int, map[string]any) {
 		}
 		hr.Header.Set("Authorization", "Bearer "+key)
 	}
-	hr.Header.Set(credgate.ClaimsHeader, tok)
+	if !q.noClaims {
+		hr.Header.Set(credgate.ClaimsHeader, tok)
+	}
 	resp, err := http.DefaultClient.Do(hr)
 	if err != nil {
 		t.Fatal(err)
@@ -295,11 +306,22 @@ func routeByPath(p string) (credgate.Route, bool) {
 // hand-written table above is exactly what the server answers.
 func TestDenyMatrix(t *testing.T) {
 	r := newRig(t)
-	var served []string
+	// every path the server answers: a gw route (the table below), a proxy
+	// callback (held to the proxy's key at the end), or one of the two open
+	// ones — nothing slips past by its prefix
+	open := map[string]bool{"/healthz": true, "/version": true}
+	var served, proxied []string
 	for _, p := range r.srv.Patterns() {
-		if strings.HasPrefix(p, "/v1/gw/") {
+		switch {
+		case open[p]:
+		case strings.HasPrefix(p, "/v1/gw/"):
 			served = append(served, p)
+		default:
+			proxied = append(proxied, p)
 		}
+	}
+	if src, err := os.ReadFile("server.go"); err != nil || strings.Count(string(src), "s.mux.Handle(") != 1 {
+		t.Fatalf("a route is registered past handle (Patterns would not see it): %v", err)
 	}
 	sort.Strings(served)
 	var listed []string
@@ -364,7 +386,10 @@ func TestDenyMatrix(t *testing.T) {
 			{"scope", scoped[notScope], func(p string) req { return req{path: p} }, 403, "scope"},
 			{"bad signature", full, func(p string) req { return req{path: p, priv: otherPriv} }, 401, credgate.ClaimsSignature},
 			{"expired claims", full, func(p string) req { return req{path: p, iat: now - 300, exp: now - 200} }, 401, credgate.ClaimsExpired},
-			{"no claims", full, func(p string) req { return req{path: p, token: "-"} }, 401, credgate.ClaimsMalformed},
+			{"malformed claims", full, func(p string) req { return req{path: p, token: "-"} }, 401, credgate.ClaimsMalformed},
+			{"no claims header", full, func(p string) req { return req{path: p, noClaims: true} }, 401, credgate.ClaimsMissing},
+			{"another audience", full, func(p string) req { return req{path: p, aud: "another-core"} }, 401, credgate.ClaimsAudience},
+			{"another issuer", full, func(p string) req { return req{path: p, iss: "narrow-sub"} }, 401, credgate.ClaimsIssuer},
 			{"subject", narrowSub, func(p string) req { return req{path: p, cl: credgate.Claims{Sub: "gh:2"}} }, 403, credgate.ClaimsSubject},
 		}
 		for _, c := range cases {
@@ -390,8 +415,11 @@ func TestDenyMatrix(t *testing.T) {
 			t.Fatalf("%s · another body: %d %v", path, st, m)
 		}
 	}
-	// the proxy's four routes: a proxy-scope key or nothing
-	for _, p := range []string{ProxyResolvePath, ProxyRebindPath, ProxyFallbackPath, ProxyUsagePath} {
+	// every other route (the proxy's four callbacks): a proxy-scope key or nothing
+	if len(proxied) != 4 {
+		t.Fatalf("the proxy's callbacks are %v; a new one needs its row here", proxied)
+	}
+	for _, p := range proxied {
 		for _, k := range []string{"", revoked.key, scoped[credgate.ScopeLease].key, "fgk_bogus"} {
 			hr, _ := http.NewRequest(http.MethodPost, r.ts.URL+p, strings.NewReader(`{}`))
 			if k != "" {

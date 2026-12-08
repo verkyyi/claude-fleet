@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -450,5 +452,81 @@ func TestUsageOrgUnreadable(t *testing.T) {
 	}
 	if rows, _ := r.st.PoolUsageAfter(0, 0); len(rows) != 0 {
 		t.Fatalf("%d rows written", len(rows))
+	}
+}
+
+type failingRefresher struct{}
+
+func (failingRefresher) Refresh(context.Context, string, credvault.Secret) (credvault.Access, credvault.Secret, error) {
+	return credvault.Access{}, credvault.Secret{}, errors.New("upstream answered 400")
+}
+
+// TestLogsCarryNoSecretsOnFailure (③c security review, item 6): the failure
+// paths log no key, claim, pass or token either — an upstream renewal that
+// fails, arguments the route cannot read (400), a proxy callback answering
+// 500, a lending core that is gone.
+func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
+	rem := r.remote(t, hub)
+	ctx := context.Background()
+	// an upstream renewal that fails
+	r.vault.Refresher = failingRefresher{}
+	_ = rem.Put("pool", credgate.Codex, "acct1", credgate.Secret{RefreshToken: "rt-secret-fail", AccountID: "a1"})
+	if _, err := rem.Lease(ctx, "pool", credgate.Codex, "acct1"); err == nil {
+		t.Fatal("a failing renewal leased")
+	}
+	// arguments the route cannot read
+	if err := rem.Call(ctx, "Lease", nil, []any{1, 2}, []any{new(credgate.Access)}); err == nil {
+		t.Fatal("unreadable arguments answered")
+	}
+	// a proxy callback that answers 500: the person's document unreadable
+	_, tok, err := rem.MintPass(credgate.Claims{Sub: "gh:1", WorkerID: "f/w"}, credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, r.clk.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rem.PushPolicy(ctx, credgate.PolicyPersonNS+"gh:1", []byte("{"), r.clk.now().UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	hr, _ := http.NewRequest(http.MethodPost, r.ts.URL+ProxyUsagePath,
+		strings.NewReader(`{"cred":"`+tok+`","provider":"codex","in":1,"out":1}`))
+	hr.Header.Set("Authorization", "Bearer "+hub.key)
+	resp, err := http.DefaultClient.Do(hr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("the usage callback: %d %s", resp.StatusCode, body)
+	}
+	// a lending core that is gone
+	lender := newRig(t)
+	borrowerKey := lender.caller(t, "borrower", []string{credgate.ScopeLease}, nil, []string{credgate.LentSource("pool", credgate.Codex, "acct9")})
+	r.vault.Remotes = &credgate.RemoteSources{}
+	src := credvault.RemoteSource{URL: lender.ts.URL, Key: borrowerKey.key, SignKey: base64.StdEncoding.EncodeToString(borrowerKey.priv.Seed()),
+		CallerID: "borrower", Audience: coreID, Owner: "pool", Account: "acct9"}
+	if err := rem.Put("pool", credgate.Codex, "lent", credgate.Secret{Remote: &src}); err != nil {
+		t.Fatal(err)
+	}
+	lender.ts.Close()
+	if _, err := rem.Lease(ctx, "pool", credgate.Codex, "lent"); err == nil {
+		t.Fatal("a gone lender leased")
+	}
+
+	out := r.log.String() + lender.log.String()
+	for _, w := range []who{hub, borrowerKey} {
+		secret := strings.SplitN(strings.TrimPrefix(w.key, credgate.CallerKeyWord), "_", 2)[1]
+		for name, s := range map[string]string{"caller key": w.key, "its secret half": secret} {
+			if strings.Contains(out, s) {
+				t.Fatalf("the log carries %s's %s:\n%s", w.id, name, out)
+			}
+		}
+	}
+	for name, s := range map[string]string{"claims": credgate.ClaimsPrefix, "pass": tok, "refresh token": "rt-secret-fail",
+		"Bearer": "Bearer ", "pass in a body": `"cred"`} {
+		if strings.Contains(out, s) || strings.Contains(string(body), s) {
+			t.Fatalf("the log or the answer carries the %s:\n%s\n%s", name, out, body)
+		}
 	}
 }
