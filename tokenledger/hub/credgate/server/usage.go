@@ -99,12 +99,14 @@ func (s *Server) passRevokedAt(id string) (time.Time, bool, error) {
 	if row.RevokedAt != nil {
 		at, revoked = *row.RevokedAt, true
 	}
-	rev, err := s.deps.RevokedFor(row.Machine, row.PrincipalID)
+	// the earliest revocation of the person / machine, never the latest: a
+	// second revocation does not reopen the grace
+	first, err := s.cfg.Store.EarliestRevocationFor(row.Machine, row.PrincipalID)
 	if err != nil {
 		return time.Time{}, false, err
 	}
-	if rev != nil && (!revoked || rev.RevokedAt.Before(at)) {
-		at, revoked = rev.RevokedAt, true
+	if first != nil && (!revoked || first.Before(at)) {
+		at, revoked = *first, true
 	}
 	return at, revoked, nil
 }

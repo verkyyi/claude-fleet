@@ -182,6 +182,33 @@ func TestUsageOldPassFillsBudget(t *testing.T) {
 	}
 }
 
+// TestUsageRevokedEarliest (verification): the grace runs from the
+// earliest revocation — the machine revoked, then later the person: a report
+// past the grace of the first is refused, the second does not reopen it.
+func TestUsageRevokedEarliest(t *testing.T) {
+	u := newUsageRig(t)
+	_, pass := u.mint(t, "gh:1", "f/a", 3*time.Hour)
+	owner, acct := u.resolve(t, pass)
+	rep := map[string]any{"cred": pass, "provider": credgate.Codex, "owner": owner, "account": acct, "in": 1}
+	if err := u.rem.Revoke("m1", "", "operator", u.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	u.clk.add(time.Hour)
+	if err := u.rem.Revoke("", "gh:1", "operator", u.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	if st, m := u.report(t, rep); st != http.StatusOK {
+		t.Fatalf("within the grace of the first revocation: %d %v", st, m)
+	}
+	n := u.rows(t)
+	u.clk.add(UsageGrace - time.Hour + time.Minute) // past the first's grace, within the second's
+	st, m := u.report(t, rep)
+	wantRefused(t, "past the grace of the earliest revocation", st, m, http.StatusForbidden, UsagePassRevoked)
+	if got := u.rows(t); got != n {
+		t.Fatalf("a report past the earliest revocation's grace filed: %d rows, then %d", n, got)
+	}
+}
+
 // TestUsageRevokedMidRequest: a request starts, its pass is revoked (by the
 // machine that issued it, or the session ending) while it runs — the report
 // is filed and counted against the person's budget, the Bedrock one too: a

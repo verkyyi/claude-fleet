@@ -471,3 +471,35 @@ func (s *Store) PruneCredgateEvents(before time.Time) (int, error) {
 	n, err := res.RowsAffected()
 	return int(n), err
 }
+
+// EarliestRevocationFor is the earliest of the revocations that stop
+// principalID on hostname — the machine, the person, the person on that
+// machine — or nil (credgate ⑤b verification: a usage report's grace runs
+// from the first revocation, never a later one). The embedded RevokedFor
+// answers the latest and stays as it is. revoked_at is RFC 3339 text of
+// varying width, so the (at most three) rows are compared as times here,
+// not by a MIN over the text.
+func (s *Store) EarliestRevocationFor(hostname, principalID string) (*time.Time, error) {
+	rows, err := s.write.Query(`SELECT revoked_at FROM fleet_cred_revocations
+		WHERE (hostname = ? AND principal_id = '') OR (hostname = '' AND principal_id = ?)
+		   OR (hostname = ? AND principal_id = ?)`, hostname, principalID, hostname, principalID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var first *time.Time
+	for rows.Next() {
+		var at string
+		if err := rows.Scan(&at); err != nil {
+			return nil, err
+		}
+		t, err := time.Parse(rfc, at)
+		if err != nil {
+			return nil, fmt.Errorf("fleet_cred_revocations: revoked_at %q: %w", at, err)
+		}
+		if first == nil || t.Before(*first) {
+			first = &t
+		}
+	}
+	return first, rows.Err()
+}
