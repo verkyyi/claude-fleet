@@ -82,11 +82,13 @@ type Config struct {
 
 // Server is the core's HTTP face.
 type Server struct {
-	cfg    Config
-	auth   *credgate.KeyAuth
-	keys   *keyLimiter
-	limits credgate.LimitMemo
-	passes credgate.PassCache
+	cfg  Config
+	auth *credgate.KeyAuth
+	keys *keyLimiter
+	// keyDigests reads every key's digest (keylimit.go)
+	keyDigests func() (map[string]string, error)
+	limits     credgate.LimitMemo
+	passes     credgate.PassCache
 	// deps is the storage every route's core reads, its errors' text kept
 	// on the core (⑤b, scrub.go)
 	deps  storeDeps
@@ -161,6 +163,12 @@ func New(cfg Config) *Server {
 	}
 	s := &Server{cfg: cfg, auth: &credgate.KeyAuth{Store: cfg.Store}, mux: http.NewServeMux(),
 		keys: newKeyLimiter(cfg.KeyTryRate, cfg.KeyTryBurst, cfg.KeyTrySources)}
+	if cfg.Store != nil {
+		s.keyDigests = cfg.Store.CredgateCallerKeyDigests
+		// the key digests at start: a key the database has opens on its
+		// first request after a restart, whatever floods its address
+		s.keys.refresh(cfg.Now(), false, s.keyDigests, cfg.Logf)
+	}
 	s.deps = &scrubbedStore{in: cfg.Store, s: s}
 	if v := cfg.Vault; v != nil {
 		// the vault reads the same storage and asks the token endpoint:

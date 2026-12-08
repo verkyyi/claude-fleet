@@ -104,110 +104,179 @@ func TestKeyBeforeBody(t *testing.T) {
 	}
 }
 
-// TestUnknownKeyFlood: made-up keys from one address — each new one a
-// database read until the address's tries are spent, then 429
-// key_rate_limited with no read; the same made-up key, or any key of a
-// prefix no key has, answered from memory; another address, and a key the
-// database has from the flooding address, go on; a real key's prefix with a
-// wrong secret never shuts the real key out.
-func TestUnknownKeyFlood(t *testing.T) {
-	r := newRig(t)
-	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
-	r.srv = New(Config{ID: coreID, Store: r.st, Vault: r.vault, SessionKey: make([]byte, 32), Logf: r.log.logf, Now: r.clk.now,
-		KeyTryRate: 1, KeyTryBurst: 5})
-	reads := &atomic.Int64{}
-	r.srv.auth.Store = countingKeys{CallerStore: r.st, n: reads}
-	path := "/v1/gw/revocations/list"
-	good := func(src string) {
-		t.Helper()
-		tok := r.sign(hub, req{path: path})
-		if st, code, _ := serve(r.srv, path, hub.key, tok, src, []byte(`{"args":[]}`)); st != http.StatusOK {
-			t.Fatalf("the hub's key from %s: %d %s", src, st, code)
-		}
-	}
-	good("192.0.2.50") // the hub's key is known before the flood (elsewhere)
+// floodRig is a core whose unknown-key share is 5 tries a second, its row
+// reads and digest reads counted.
+type floodRig struct {
+	*rig
+	hub     who
+	reads   *atomic.Int64 // key rows read
+	digests *atomic.Int64 // digest sets read
+}
 
-	for i := 0; i < 5; i++ {
-		if st, code, _ := serve(r.srv, path, madeUpKey(fmt.Sprintf("f100d%03d", i)), "", "198.51.100.7", nil); st != 401 || code != credgate.KeyUnknown {
-			t.Fatalf("made-up key %d: %d %s; want 401 %s", i, st, code, credgate.KeyUnknown)
-		}
-	}
-	before := reads.Load()
-	for i := 5; i < 50; i++ {
-		if st, code, _ := serve(r.srv, path, madeUpKey(fmt.Sprintf("f100d%03d", i)), "", "198.51.100.7", nil); st != http.StatusTooManyRequests || code != KeyLimited {
-			t.Fatalf("made-up key %d past the tries: %d %s; want 429 %s", i, st, code, KeyLimited)
-		}
-	}
-	if got := reads.Load(); got != before {
-		t.Fatalf("a refused try read the database: %d reads, then %d", before, got)
-	}
-	// a key the database has, from the flooding address: through
-	good("198.51.100.7")
-	// another address: its own tries
-	if st, code, _ := serve(r.srv, path, madeUpKey("0ther001"), "", "203.0.113.9", nil); st != 401 || code != credgate.KeyUnknown {
-		t.Fatalf("another address: %d %s", st, code)
-	}
-	// the same made-up key, and other keys of its prefix: from memory
-	before = reads.Load()
-	for i := 0; i < 20; i++ {
-		k := madeUpKey("0ther001")
-		if i%2 == 1 {
-			k = credgate.CallerKeyWord + "0ther001_" + strings.Repeat(fmt.Sprint(i%10), 40)
-		}
-		if st, code, _ := serve(r.srv, path, k, "", "203.0.113.9", nil); st != 401 || code != credgate.KeyUnknown {
-			t.Fatalf("a remembered prefix (%d): %d %s", i, st, code)
-		}
-	}
-	if got := reads.Load(); got != before {
-		t.Fatalf("a remembered unknown key read the database: %d reads, then %d", before, got)
-	}
-	// the real key's prefix with a wrong secret: remembered by its digest
-	// only — the real key still opens, at once, from any address
-	wrong := credgate.CallerKeyWord + hub.pfx + "_" + strings.Repeat("z", 40)
-	if st, code, _ := serve(r.srv, path, wrong, "", "203.0.113.10", nil); st != 401 || code != credgate.KeyUnknown {
-		t.Fatalf("a wrong secret on a real prefix: %d %s", st, code)
-	}
-	good("203.0.113.10")
-	// the memory runs out: read again
-	r.clk.add(KeyUnknownTTL + time.Second)
-	before = reads.Load()
-	serve(r.srv, path, madeUpKey("0ther001"), "", "203.0.113.9", nil)
-	if reads.Load() != before+1 {
-		t.Fatalf("a forgotten unknown key was not read again")
+func (f *floodRig) restart(t *testing.T, sources int) {
+	t.Helper()
+	f.digests = &atomic.Int64{}
+	f.srv = New(Config{ID: coreID, Store: f.st, Vault: f.vault, SessionKey: make([]byte, 32), Logf: f.log.logf, Now: f.clk.now,
+		KeyTryRate: 1, KeyTryBurst: 5, KeyTrySources: sources})
+	f.srv.auth.Store = countingKeys{CallerStore: f.st, n: f.reads}
+	read := f.st.CredgateCallerKeyDigests
+	f.srv.keyDigests = func() (map[string]string, error) { f.digests.Add(1); return read() }
+}
+
+func newFloodRig(t *testing.T, sources int) *floodRig {
+	r := newRig(t)
+	f := &floodRig{rig: r, hub: r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil), reads: &atomic.Int64{}}
+	f.restart(t, sources)
+	return f
+}
+
+const floodPath = "/v1/gw/revocations/list"
+
+// good sends one signed call with w's key from src: 200, or the test fails.
+func (f *floodRig) good(t *testing.T, w who, src string) {
+	t.Helper()
+	tok := f.sign(w, req{path: floodPath})
+	if st, code, _ := serve(f.srv, floodPath, w.key, tok, src, []byte(`{"args":[]}`)); st != http.StatusOK {
+		t.Fatalf("%s's key from %s: %d %s; want 200", w.id, src, st, code)
 	}
 }
 
-// TestKeyLimiterBounded: the limiter's tables are bounded and their entries
-// expire — a full source table refuses a new source's tries until an entry
-// has been idle KeyTryIdle; the memories never grow past keyMemoMax.
+// flood sends made-up keys of prefixes no key has from src until the
+// source's share is spent (the next one answered 429 key_rate_limited).
+func (f *floodRig) flood(t *testing.T, src string, tag string) {
+	t.Helper()
+	for i := 0; ; i++ {
+		st, code, _ := serve(f.srv, floodPath, madeUpKey(fmt.Sprintf("%s%03d", tag, i)), "", src, nil)
+		if st == http.StatusTooManyRequests && code == KeyLimited {
+			return
+		}
+		if st != http.StatusUnauthorized || code != credgate.KeyUnknown || i > 50 {
+			t.Fatalf("made-up key %d from %s: %d %s; want 401 %s, then 429 %s", i, src, st, code, credgate.KeyUnknown, KeyLimited)
+		}
+	}
+}
+
+// TestUnknownKeyFlood: made-up keys from one address — each one row read
+// until the address's tries are spent, then 429 key_rate_limited with no
+// read; another address has its own; a made-up secret on a real key's
+// prefix is answered without a row read, limited per prefix; none of it
+// keeps the real key out.
+func TestUnknownKeyFlood(t *testing.T) {
+	f := newFloodRig(t, 0)
+	before := f.reads.Load()
+	f.flood(t, "198.51.100.7", "f100d")
+	if got := f.reads.Load() - before; got != 5 {
+		t.Fatalf("%d key rows read for a share of 5", got)
+	}
+	before = f.reads.Load()
+	for i := 0; i < 40; i++ {
+		if st, code, _ := serve(f.srv, floodPath, madeUpKey(fmt.Sprintf("a%07d", i)), "", "198.51.100.7", nil); st != http.StatusTooManyRequests || code != KeyLimited {
+			t.Fatalf("made-up key past the tries: %d %s; want 429 %s", st, code, KeyLimited)
+		}
+	}
+	if got := f.reads.Load(); got != before {
+		t.Fatalf("a refused try read a key row: %d, then %d", before, got)
+	}
+	// the real key, from the flooding address: through
+	f.good(t, f.hub, "198.51.100.7")
+	// another address: its own tries
+	if st, code, _ := serve(f.srv, floodPath, madeUpKey("0ther001"), "", "203.0.113.9", nil); st != http.StatusUnauthorized || code != credgate.KeyUnknown {
+		t.Fatalf("another address: %d %s; want 401 %s", st, code, credgate.KeyUnknown)
+	}
+	// the real key's prefix with made-up secrets: no row read, 401 then 429
+	// once the prefix's share is spent — from any address; the real key
+	// still opens, at once
+	before = f.reads.Load()
+	for i := 0; i < 8; i++ {
+		wrong := credgate.CallerKeyWord + f.hub.pfx + "_" + strings.Repeat(fmt.Sprint(i), 40)
+		st, code, _ := serve(f.srv, floodPath, wrong, "", fmt.Sprintf("203.0.113.%d", 20+i), nil)
+		want, wcode := http.StatusUnauthorized, credgate.KeyUnknown
+		if i >= 5 {
+			want, wcode = http.StatusTooManyRequests, KeyLimited
+		}
+		if st != want || code != wcode {
+			t.Fatalf("made-up secret %d on the real prefix: %d %s; want %d %s", i, st, code, want, wcode)
+		}
+	}
+	if got := f.reads.Load(); got != before {
+		t.Fatalf("a made-up secret on a real prefix read a key row: %d, then %d", before, got)
+	}
+	f.good(t, f.hub, "203.0.113.20")
+}
+
+// TestRealKeyThroughFlood: a flood of made-up keys from the address every
+// caller shares (the core behind a local TLS proxy) never keeps a real key
+// out — the first request after a restart, and a key minted (in another
+// process) while the flood runs.
+func TestRealKeyThroughFlood(t *testing.T) {
+	f := newFloodRig(t, 0)
+	const shared = "127.0.0.1"
+	f.flood(t, shared, "aaaa0")
+	f.restart(t, 0) // the core restarts: no memory of the hub's key
+	if !f.srv.keys.loaded || len(f.srv.keys.known) == 0 {
+		t.Fatal("the key digests not read at start")
+	}
+	f.flood(t, shared, "bbbb0")
+	f.good(t, f.hub, shared)
+	// a key minted while the flood runs: through within KeyKnownMinGap
+	proxy := f.caller(t, "proxy2", credgate.AllScopes, hubSubjects, nil)
+	f.flood(t, shared, "cccc0")
+	f.clk.add(KeyKnownMinGap)
+	f.good(t, proxy, shared)
+	// the made-up keys keep costing nothing but one digest read a gap
+	n := f.digests.Load()
+	for i := 0; i < 50; i++ {
+		serve(f.srv, floodPath, madeUpKey(fmt.Sprintf("dddd%04d", i)), "", shared, nil)
+	}
+	if got := f.digests.Load() - n; got > 1 {
+		t.Fatalf("%d digest reads within one gap", got)
+	}
+}
+
+// TestSourceTableFull: the source table full of flooding addresses — a new
+// address still gets its tries (the oldest entry is forgotten), and a real
+// key from it opens.
+func TestSourceTableFull(t *testing.T) {
+	f := newFloodRig(t, 3)
+	for i := 0; i < 3; i++ {
+		f.flood(t, fmt.Sprintf("2001:db8::%d", i+1), fmt.Sprintf("e%04d", i)) // oss-ok: a documentation prefix
+	}
+	if st, code, _ := serve(f.srv, floodPath, madeUpKey("new00001"), "", "2001:db8::99", nil); st != http.StatusUnauthorized || code != credgate.KeyUnknown { // oss-ok: a documentation prefix
+		t.Fatalf("a new address with the table full: %d %s; want 401 %s", st, code, credgate.KeyUnknown)
+	}
+	f.good(t, f.hub, "2001:db8::98") // oss-ok: a documentation prefix
+	if n := len(f.srv.keys.buckets); n > 3 {
+		t.Fatalf("%d sources in a table of three", n)
+	}
+}
+
+// TestKeyLimiterBounded: the source table never grows past its size — a
+// full one forgets its idle entries, else its least recently used — and a
+// prefix's bucket goes with the prefix.
 func TestKeyLimiterBounded(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	l := newKeyLimiter(1, 2, 3)
-	for _, src := range []string{"a", "b", "c"} {
-		if !l.try(src, now) {
+	for i, src := range []string{"a", "b", "c"} {
+		if !l.try(src, now.Add(time.Duration(i)*time.Second)) {
 			t.Fatalf("source %s refused with room", src)
 		}
 	}
-	if l.try("d", now) {
-		t.Fatal("a fourth source in a table of three")
+	if !l.try("d", now.Add(5*time.Second)) {
+		t.Fatal("a fourth source refused in a full table")
 	}
-	if !l.try("a", now) {
-		t.Fatal("a known source refused with tries left")
+	if _, kept := l.buckets["a"]; kept || len(l.buckets) != 3 {
+		t.Fatalf("the least recently used source kept: %v", l.buckets)
 	}
-	if l.try("d", now.Add(KeyTryIdle/2)) {
-		t.Fatal("no entry idle yet, still taken")
-	}
-	if !l.try("d", now.Add(KeyTryIdle+time.Second)) {
-		t.Fatal("a new source refused after the others went idle")
+	for i := 0; i < 1000; i++ {
+		l.try(fmt.Sprintf("s%d", i), now.Add(10*time.Second))
 	}
 	if len(l.buckets) > 3 {
 		t.Fatalf("%d buckets in a table of three", len(l.buckets))
 	}
-	for i := 0; i < 3*keyMemoMax; i++ {
-		l.markUnknown(fmt.Sprintf("sha:%d", i), now)
-		l.markGood(fmt.Sprintf("g%d", i), now)
-	}
-	if len(l.unknown) > keyMemoMax || len(l.good) > keyMemoMax {
-		t.Fatalf("memories past their bound: %d unknown, %d good", len(l.unknown), len(l.good))
+	l.refresh(now, false, func() (map[string]string, error) { return map[string]string{"sha1": "p1"}, nil }, t.Logf)
+	l.tryPrefix("p1", now)
+	l.refresh(now.Add(KeyKnownRefresh), false, func() (map[string]string, error) { return map[string]string{}, nil }, t.Logf)
+	if len(l.pbuckets) != 0 {
+		t.Fatalf("a gone prefix's bucket kept: %v", l.pbuckets)
 	}
 }

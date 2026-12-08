@@ -251,12 +251,24 @@ func (s *Store) CredgateCallerKeyBySHA(sha string) (*corestore.CallerKey, error)
 	return &k, nil
 }
 
-// CredgateCallerKeyPrefixKnown is whether any key — live, revoked or run out
-// — has this prefix (the core's negative cache for unknown keys, ⑤b).
-func (s *Store) CredgateCallerKeyPrefixKnown(prefix string) (bool, error) {
-	var n int
-	err := s.write.QueryRow(`SELECT COUNT(*) FROM credgate_caller_keys WHERE prefix = ?`, prefix).Scan(&n)
-	return n > 0, err
+// CredgateCallerKeyDigests is every key the core has — live, revoked or run
+// out — as its SHA-256 → its prefix: the server keeps it in memory so a key
+// it has never seen costs no row read (⑤b review).
+func (s *Store) CredgateCallerKeyDigests() (map[string]string, error) {
+	rows, err := s.write.Query(`SELECT key_sha256, prefix FROM credgate_caller_keys`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var sha, pfx string
+		if err := rows.Scan(&sha, &pfx); err != nil {
+			return nil, err
+		}
+		out[sha] = pfx
+	}
+	return out, rows.Err()
 }
 
 // CredgateCallerKeys lists a caller's keys, oldest first.

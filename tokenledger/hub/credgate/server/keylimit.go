@@ -11,36 +11,46 @@ import (
 )
 
 // What a request costs before its key is known (CRED-GATEWAY.md §7 ⑤b 第 5
-// 条): the key is checked before the body is read, so a request with no key
-// or an unknown one never has its body read; and a key the core has not
-// seen open a door is limited per source address, with a short memory of the
-// unknown ones, so a flood of made-up keys cannot make each request a
-// database read.
+// 条, and the ⑤b review): the key is checked before the body is read, so a
+// request with no key or an unknown one never has its body read; and the core
+// keeps the digests of every key its database has in memory — loaded at
+// start, read again every KeyKnownRefresh, and at most once every
+// KeyKnownMinGap when a digest it does not hold arrives — so:
+//
+//   - a key the database has never meets the limiter: one row read (KeyAuth
+//     keeps it for CallerKeyTTL) and through, the first request after a
+//     restart included, whatever floods its source address;
+//   - a made-up secret on a real key's prefix costs no row read: 401
+//     key_unknown, that prefix limited (429 key_rate_limited past its share);
+//   - a key of a prefix no key has costs one row read, its source address
+//     limited (429 past its share): a key minted since the last read opens,
+//     and is held with the rest.
+//
+// The limiter's tables are bounded; a full source table forgets its oldest
+// entry rather than refusing a new source.
 
-// KeyLimited (429) is a source address past its share of unknown-key tries.
+// KeyLimited (429) is a source address — or a real key's prefix — past its
+// share of unknown-key tries.
 const KeyLimited = "key_rate_limited"
 
-// The defaults of the unknown-key limiter (Config overrides each).
+// The defaults of the unknown-key limiter (Config overrides the first three).
 const (
 	// DefaultKeyTryRate / DefaultKeyTryBurst: tries per second a source
-	// address may make with a key not known good, and how many at once —
-	// far above a caller misconfigured, far below a flood.
+	// address (or a prefix) may make with a key the core does not have, and
+	// how many at once — far above a caller misconfigured, far below a flood.
 	DefaultKeyTryRate  = 20.0
 	DefaultKeyTryBurst = 200
-	// DefaultKeyTrySources bounds the limiter's table; a full table refuses
-	// a new source's unknown-key tries (known-good keys always pass).
+	// DefaultKeyTrySources bounds the limiter's source table; full, it
+	// forgets its least recently used source.
 	DefaultKeyTrySources = 4096
 	// KeyTryIdle is how long a source's entry outlives its last try.
 	KeyTryIdle = 10 * time.Minute
-	// KeyUnknownTTL is how long an unknown key (or a prefix no key has) is
-	// answered key_unknown without a database read: short, so a key minted
-	// in another process opens within it.
-	KeyUnknownTTL = 10 * time.Second
-	// KeyGoodTTL is how long a key the database has (live, revoked, run
-	// out or its caller disabled) passes the limiter: KeyAuth believes its
-	// row for CallerKeyTTL and reads it again after, one read per key.
-	KeyGoodTTL = 24 * time.Hour
-	keyMemoMax = 4096
+	// KeyKnownRefresh is how old the key digests may be before any request
+	// reads them again; KeyKnownMinGap the least time between two reads
+	// asked for by an unknown digest (a key minted by `ccquota credgate key
+	// mint`, another process, opens within it).
+	KeyKnownRefresh = 10 * time.Second
+	KeyKnownMinGap  = time.Second
 )
 
 type keyBucket struct {
@@ -48,18 +58,21 @@ type keyBucket struct {
 	last   time.Time
 }
 
-// keyLimiter is the unknown-key limiter: per-source buckets, the recently
-// unknown keys and prefixes, the keys seen good. Every table is bounded and
-// every entry expires.
+// keyLimiter is the unknown-key limiter: per-source buckets for keys of a
+// prefix no key has, per-prefix buckets for made-up secrets on a real
+// prefix, and the digests of every key the database has.
 type keyLimiter struct {
 	rate    float64
 	burst   float64
 	sources int
 
-	mu      sync.Mutex
-	buckets map[string]*keyBucket
-	unknown map[string]time.Time // "sha:<sha>" / "pfx:<prefix>" → until
-	good    map[string]time.Time // sha → until
+	mu       sync.Mutex
+	buckets  map[string]*keyBucket // source address → bucket
+	pbuckets map[string]*keyBucket // a real prefix → bucket (bounded by the keys there are)
+	known    map[string]string     // key SHA-256 → prefix
+	prefixes map[string]bool
+	loaded   bool
+	loadedAt time.Time // the last read, ok or not
 }
 
 func newKeyLimiter(rate float64, burst, sources int) *keyLimiter {
@@ -73,81 +86,57 @@ func newKeyLimiter(rate float64, burst, sources int) *keyLimiter {
 		sources = DefaultKeyTrySources
 	}
 	return &keyLimiter{rate: rate, burst: float64(burst), sources: sources,
-		buckets: map[string]*keyBucket{}, unknown: map[string]time.Time{}, good: map[string]time.Time{}}
+		buckets: map[string]*keyBucket{}, pbuckets: map[string]*keyBucket{},
+		known: map[string]string{}, prefixes: map[string]bool{}}
 }
 
-// isGood is whether sha is a key the database had within KeyGoodTTL.
-func (l *keyLimiter) isGood(sha string, now time.Time) bool {
+// refresh reads the key digests again when they are older than KeyKnownRefresh
+// — or, with eager (an unknown digest asked), older than KeyKnownMinGap. A
+// read that fails keeps the last set (logf says so); none ever read: loaded
+// stays false and every key goes to the database as before the set.
+func (l *keyLimiter) refresh(now time.Time, eager bool, read func() (map[string]string, error), logf func(string, ...any)) {
+	if read == nil {
+		return
+	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	until, ok := l.good[sha]
-	return ok && now.Before(until)
-}
-
-func (l *keyLimiter) markGood(sha string, now time.Time) {
+	age := now.Sub(l.loadedAt)
+	due := !l.loaded && age >= KeyKnownMinGap || age >= KeyKnownRefresh || eager && age >= KeyKnownMinGap || age < 0
+	if !due {
+		l.mu.Unlock()
+		return
+	}
+	l.loadedAt = now
+	l.mu.Unlock()
+	known, err := read()
+	if err != nil {
+		logf("credgate: the caller key digests: %q", err.Error())
+		return
+	}
+	prefixes := make(map[string]bool, len(known))
+	for _, p := range known {
+		prefixes[p] = true
+	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.good) >= keyMemoMax {
-		sweep(l.good, now)
-		if len(l.good) >= keyMemoMax {
-			l.good = map[string]time.Time{}
+	l.known, l.prefixes, l.loaded = known, prefixes, true
+	for p := range l.pbuckets {
+		if !prefixes[p] {
+			delete(l.pbuckets, p)
 		}
 	}
-	l.good[sha] = now.Add(KeyGoodTTL)
-	delete(l.unknown, "sha:"+sha)
+	l.mu.Unlock()
 }
 
-// knownUnknown is whether sha, or its prefix, was unknown within KeyUnknownTTL.
-func (l *keyLimiter) knownUnknown(sha, prefix string, now time.Time) bool {
+// lookup says whether the set was ever loaded, whether sha is a key the
+// database has, and whether prefix is a real key's.
+func (l *keyLimiter) lookup(sha, prefix string) (loaded, key, realPrefix bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	for _, k := range []string{"sha:" + sha, "pfx:" + prefix} {
-		if until, ok := l.unknown[k]; ok && now.Before(until) {
-			return true
-		}
-	}
-	return false
+	_, key = l.known[sha]
+	return l.loaded, key, l.prefixes[prefix]
 }
 
-func (l *keyLimiter) markUnknown(key string, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if len(l.unknown) >= keyMemoMax {
-		sweep(l.unknown, now)
-		if len(l.unknown) >= keyMemoMax {
-			l.unknown = map[string]time.Time{}
-		}
-	}
-	l.unknown[key] = now.Add(KeyUnknownTTL)
-}
-
-func sweep(m map[string]time.Time, now time.Time) {
-	for k, until := range m {
-		if !now.Before(until) {
-			delete(m, k)
-		}
-	}
-}
-
-// try spends one of src's tries; false = past its share, or the table full.
-func (l *keyLimiter) try(src string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	b, ok := l.buckets[src]
-	if !ok {
-		if len(l.buckets) >= l.sources {
-			for k, e := range l.buckets {
-				if now.Sub(e.last) >= KeyTryIdle {
-					delete(l.buckets, k)
-				}
-			}
-			if len(l.buckets) >= l.sources {
-				return false
-			}
-		}
-		b = &keyBucket{tokens: l.burst, last: now}
-		l.buckets[src] = b
-	}
+// take spends one try of b (refilled at the limiter's rate).
+func (l *keyLimiter) take(b *keyBucket, now time.Time) bool {
 	if d := now.Sub(b.last); d > 0 {
 		b.tokens += d.Seconds() * l.rate
 		if b.tokens > l.burst {
@@ -162,6 +151,58 @@ func (l *keyLimiter) try(src string, now time.Time) bool {
 	return true
 }
 
+// try spends one of src's tries; false = past its share. A full table
+// forgets its idle entries, then its least recently used one: a new source
+// is never refused for want of room.
+func (l *keyLimiter) try(src string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.buckets[src]
+	if !ok {
+		if len(l.buckets) >= l.sources {
+			oldest, at := "", now
+			for k, e := range l.buckets {
+				if now.Sub(e.last) >= KeyTryIdle {
+					delete(l.buckets, k)
+					continue
+				}
+				if oldest == "" || e.last.Before(at) {
+					oldest, at = k, e.last
+				}
+			}
+			if len(l.buckets) >= l.sources {
+				delete(l.buckets, oldest)
+			}
+		}
+		b = &keyBucket{tokens: l.burst, last: now}
+		l.buckets[src] = b
+	}
+	return l.take(b, now)
+}
+
+// add puts a key the database answered for into the set.
+func (l *keyLimiter) add(sha, prefix string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.loaded {
+		return
+	}
+	l.known[sha] = prefix
+	l.prefixes[prefix] = true
+}
+
+// tryPrefix spends one of a real prefix's tries (a made-up secret on it).
+func (l *keyLimiter) tryPrefix(prefix string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b, ok := l.pbuckets[prefix]
+	if !ok {
+		b = &keyBucket{tokens: l.burst, last: now}
+		l.pbuckets[prefix] = b
+	}
+	return l.take(b, now)
+}
+
 // sourceOf is the request's source address (its host, no port).
 func sourceOf(r *http.Request) string {
 	if h, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
@@ -172,7 +213,8 @@ func sourceOf(r *http.Request) string {
 
 // keySource is the address a key try is counted against: the request's own,
 // or — from a trusted proxy in front of TLS — the address that proxy appended
-// last to X-Forwarded-For (anything before it the client could have written).
+// last to X-Forwarded-For (anything before it the client could have written;
+// the proxy must OVERWRITE the header, the checklist in CRED-GATEWAY.md §7).
 func (s *Server) keySource(r *http.Request) string {
 	src := sourceOf(r)
 	if !s.cfg.TLSForwarded {
@@ -227,54 +269,54 @@ func (s *Server) keyGate(w http.ResponseWriter, r *http.Request, rt credgate.Rou
 }
 
 // keyCaller is the caller the request's key opens, or the status and code of
-// why not. A well-formed key not known good spends one of its source's
-// tries; an unknown one is remembered (by its prefix when no key has it, else
-// by its digest) and answered from memory for KeyUnknownTTL.
+// why not. A well-formed key the database has goes straight to KeyAuth; a
+// made-up secret on a real prefix is answered without a row read after a try
+// of that prefix; a key of a prefix no key has spends a try of its source
+// address, then KeyAuth reads it.
 func (s *Server) keyCaller(r *http.Request) (*callerKey, int, string) {
 	now := s.cfg.Now()
 	key := bearer(r)
-	sha := credgate.KeySHA(key)
-	// only a well-formed key not known good can cost a database read: one
-	// remembered unknown is answered from memory, any other spends a try (a
-	// missing or malformed key is refused below without one)
-	if pfx := keyPrefix(key); pfx != "" && !s.keys.isGood(sha, now) {
-		if s.keys.knownUnknown(sha, pfx, now) {
-			return nil, http.StatusUnauthorized, credgate.KeyUnknown
+	if pfx := keyPrefix(key); pfx != "" {
+		sha := credgate.KeySHA(key)
+		s.keys.refresh(now, false, s.keyDigests, s.cfg.Logf)
+		loaded, known, realPrefix := s.keys.lookup(sha, pfx)
+		if loaded && !known {
+			// minted since the last read? read again (at most once a gap)
+			s.keys.refresh(now, true, s.keyDigests, s.cfg.Logf)
+			loaded, known, realPrefix = s.keys.lookup(sha, pfx)
 		}
-		if !s.keys.try(s.keySource(r), now) {
-			return nil, http.StatusTooManyRequests, KeyLimited
+		switch {
+		case !loaded:
+			// the digests were never read (the database is down): KeyAuth
+			// answers, as it would have anyway
+		case known:
+		case realPrefix:
+			if !s.keys.tryPrefix(pfx, now) {
+				return nil, http.StatusTooManyRequests, KeyLimited
+			}
+			return nil, http.StatusUnauthorized, credgate.KeyUnknown
+		default:
+			// a prefix no key has (as of the last read, at most KeyKnownMinGap
+			// ago): one row read, the source's try spent — a key minted
+			// within the gap opens, a flood of made-up ones is held per source
+			if !s.keys.try(s.keySource(r), now) {
+				return nil, http.StatusTooManyRequests, KeyLimited
+			}
 		}
 	}
 	caller, k, err := s.auth.Authenticate(key, now)
+	if err == nil || credgate.KeyCode(err) != credgate.KeyUnknown && credgate.KeyCode(err) != "" {
+		if pfx := keyPrefix(key); pfx != "" {
+			s.keys.add(credgate.KeySHA(key), pfx) // the database has it
+		}
+	}
 	if err != nil {
 		code := credgate.KeyCode(err)
-		switch code {
-		case "":
-			s.cfg.Logf("credgate: %s %s key check: %v", r.Method, r.URL.Path, err)
+		if code == "" {
+			s.cfg.Logf("credgate: %q %q key check: %q", r.Method, r.URL.Path, err.Error())
 			code = "key_unreadable"
-		case credgate.KeyUnknown:
-			s.rememberUnknown(key, sha, now)
-		case credgate.KeyRevoked, credgate.KeyExpired, credgate.KeyDisabled:
-			// a key the database has: KeyAuth answers it from its own cache
-			s.keys.markGood(sha, now)
 		}
 		return nil, http.StatusUnauthorized, code
 	}
-	s.keys.markGood(sha, now)
 	return &callerKey{caller: caller, key: k}, 0, ""
-}
-
-// rememberUnknown keeps an unknown key: its prefix when no key has it (a
-// made-up key's every variant answered at once), else its digest only (a
-// real key's prefix with a wrong secret must not shut the real key out).
-func (s *Server) rememberUnknown(key, sha string, now time.Time) {
-	pfx := keyPrefix(key)
-	if pfx == "" {
-		return
-	}
-	if known, err := s.cfg.Store.CredgateCallerKeyPrefixKnown(pfx); err == nil && !known {
-		s.keys.markUnknown("pfx:"+pfx, now)
-		return
-	}
-	s.keys.markUnknown("sha:"+sha, now)
 }
