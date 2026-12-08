@@ -22,6 +22,10 @@ var narrowAllowed = []string{
 	"/v1/gw/leases/account", "/v1/gw/leases/identified", "/v1/gw/leases/probe",
 	"/v1/gw/passes", "/v1/gw/passes/on", "/v1/gw/passes/parse", "/v1/gw/passes/pub",
 	"/v1/gw/passes/pub-prev", "/v1/gw/passes/verify", "/v1/gw/state/locked",
+	// ⑤a: the central proxy's four callbacks (scope proxy, signed; what the
+	// pass in the body names — TestProxyKeyAndOnePass)
+	"/v1/fleet/credproxy/fallback", "/v1/fleet/credproxy/rebind",
+	"/v1/fleet/credproxy/resolve", "/v1/fleet/credproxy/usage",
 }
 
 // TestNarrowCallerRefused (③c security review, round 2): every path the
@@ -44,6 +48,7 @@ func TestNarrowCallerRefused(t *testing.T) {
 		}
 		listed = append(listed, rt.Path)
 	}
+	listed = append(listed, ProxyCallbacks...)
 	sort.Strings(listed)
 	if want := append([]string(nil), narrowAllowed...); strings.Join(listed, " ") != strings.Join(sortStrings(want), " ") {
 		t.Fatalf("the server lets a narrow caller onto %v; this test allows %v", listed, want)
@@ -70,17 +75,18 @@ func TestNarrowCallerRefused(t *testing.T) {
 				t.Errorf("%s refused the full range", p)
 			}
 		default:
-			// a proxy callback: the proxy's key of the full range, nothing narrower
+			// a proxy callback (⑤a): open to a narrow key holding the proxy
+			// scope, signed — it must be on narrowAllowed — and to the full
+			// range the same way; unsigned, to neither
+			if !allowed[p] {
+				t.Errorf("%s is served and not on narrowAllowed", p)
+			}
 			for name, w := range map[string]who{"narrow": narrow, "full": full} {
-				hr, _ := http.NewRequest(http.MethodPost, r.ts.URL+p, strings.NewReader(`{}`))
-				hr.Header.Set("Authorization", "Bearer "+w.key)
-				resp, err := http.DefaultClient.Do(hr)
-				if err != nil {
-					t.Fatal(err)
+				if st, m := r.proxyPost(t, w, p, map[string]any{}, true); (st == 401 || st == 403) && m["code"] != nil {
+					t.Errorf("%s from the %s key, signed: %d %v", p, name, st, m)
 				}
-				resp.Body.Close()
-				if (resp.StatusCode == http.StatusUnauthorized) != (name == "narrow") {
-					t.Errorf("%s from the %s key: %d", p, name, resp.StatusCode)
+				if st, _ := r.proxyPost(t, w, p, map[string]any{}, false); st != http.StatusUnauthorized {
+					t.Errorf("%s from the %s key, unsigned: %d", p, name, st)
 				}
 			}
 		}

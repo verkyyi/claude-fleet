@@ -1,0 +1,240 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
+)
+
+// The central proxy as a narrow caller of the core (CRED-GATEWAY.md §5.4,
+// ⑤a): scope proxy, no subjects, its four callbacks through the same four
+// gates as /v1/gw/ — signed by the proxy's own signer (shared/credproxy), so
+// the two halves of the format are held to each other here.
+
+// proxyPost posts body to a callback as w, signed by credproxy.CoreSigner
+// (sign false: the bearer alone), and answers the status and the JSON.
+func (r *rig) proxyPost(t *testing.T, w who, path string, body any, sign bool) (int, map[string]any) {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	hr, _ := http.NewRequest(http.MethodPost, r.ts.URL+path, bytes.NewReader(b))
+	hr.Header.Set("Authorization", "Bearer "+w.key)
+	if sign {
+		s := &credproxy.CoreSigner{Caller: w.id, Audience: coreID, Key: w.priv, Now: r.clk.now}
+		tok, err := s.Sign(http.MethodPost, path, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hr.Header.Set(credgate.ClaimsHeader, tok)
+	}
+	resp, err := http.DefaultClient.Do(hr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var m map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&m)
+	return resp.StatusCode, m
+}
+
+var proxyPaths = []string{ProxyResolvePath, ProxyRebindPath, ProxyFallbackPath, ProxyUsagePath}
+
+// TestProxySignerInterop: the proxy's HubResolver, given a CoreSigner, is
+// answered by the core — the shared module's claims verify with the core's
+// VerifyClaims — and the same resolver without one is refused.
+func TestProxySignerInterop(t *testing.T) {
+	r := newRig(t)
+	proxy := r.caller(t, "proxy", []string{credgate.ScopeProxy}, nil, nil)
+	signed := &credproxy.HubResolver{URL: r.ts.URL, Token: proxy.key,
+		Signer: &credproxy.CoreSigner{Caller: proxy.id, Audience: coreID, Key: proxy.priv, Now: r.clk.now}}
+	res, err := signed.Resolve(context.Background(), "fcp-h1.not-a-pass", credgate.Codex)
+	if err != nil || res.Valid {
+		t.Fatalf("a signed resolve: %+v %v", res, err)
+	}
+	bare := &credproxy.HubResolver{URL: r.ts.URL, Token: proxy.key}
+	if _, err := bare.Resolve(context.Background(), "fcp-h1.not-a-pass", credgate.Codex); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("an unsigned resolve to a core: %v", err)
+	}
+}
+
+// TestProxyCallbackGates: each callback refuses a missing key, a key without
+// the proxy scope, no claims, claims replayed, claims of another callback or
+// body, another audience or issuer — and passes a narrow proxy key signed.
+func TestProxyCallbackGates(t *testing.T) {
+	r := newRig(t)
+	proxy := r.caller(t, "proxy", []string{credgate.ScopeProxy}, nil, nil)
+	lease := r.caller(t, "lease-only", []string{credgate.ScopeLease}, credgate.FullRangeSubjects, nil)
+	body := []byte(`{"cred":"fcp-h1.x","provider":"codex"}`)
+	send := func(path, key, tok string, b []byte) (int, string) {
+		hr, _ := http.NewRequest(http.MethodPost, r.ts.URL+path, bytes.NewReader(b))
+		if key != "" {
+			hr.Header.Set("Authorization", "Bearer "+key)
+		}
+		if tok != "" {
+			hr.Header.Set(credgate.ClaimsHeader, tok)
+		}
+		resp, err := http.DefaultClient.Do(hr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		code, _ := m["code"].(string)
+		return resp.StatusCode, code
+	}
+	signer := func(w who, aud string) *credproxy.CoreSigner {
+		return &credproxy.CoreSigner{Caller: w.id, Audience: aud, Key: w.priv, Now: r.clk.now}
+	}
+	for _, p := range proxyPaths {
+		tok, _ := signer(proxy, coreID).Sign(http.MethodPost, p, body)
+		other := ProxyUsagePath
+		if p == ProxyUsagePath {
+			other = ProxyResolvePath
+		}
+		lifted, _ := signer(proxy, coreID).Sign(http.MethodPost, other, body)
+		aud, _ := signer(proxy, "another-core").Sign(http.MethodPost, p, body)
+		ltok, _ := signer(lease, coreID).Sign(http.MethodPost, p, body)
+		forged := proxy
+		forged.id = "lease-only"
+		iss, _ := signer(forged, coreID).Sign(http.MethodPost, p, body)
+		for _, c := range []struct {
+			name   string
+			key    string
+			tok    string
+			body   []byte
+			status int
+			code   string
+		}{
+			{"no key", "", tok, body, 401, credgate.KeyMissing},
+			{"a key without the proxy scope", lease.key, ltok, body, 403, "scope"},
+			{"no claims", proxy.key, "", body, 401, credgate.ClaimsMissing},
+			{"another callback's claims", proxy.key, lifted, body, 401, credgate.ClaimsBody},
+			{"another body", proxy.key, tok, []byte(`{"cred":"fcp-h1.y","provider":"codex"}`), 401, credgate.ClaimsBody},
+			{"another audience", proxy.key, aud, body, 401, credgate.ClaimsAudience},
+			{"another issuer", proxy.key, iss, body, 401, credgate.ClaimsIssuer},
+		} {
+			if st, code := send(p, c.key, c.tok, c.body); st != c.status || code != c.code {
+				t.Errorf("%s · %s: %d %s; want %d %s", p, c.name, st, code, c.status, c.code)
+			}
+		}
+		// past the gates (a gate's refusal carries its code; the handler's
+		// own «no» on this made-up pass does not)
+		if st, code := send(p, proxy.key, tok, body); (st == 401 || st == 403) && code != "" {
+			t.Errorf("%s: a narrow proxy key, signed: %d %s", p, st, code)
+		}
+		if st, code := send(p, proxy.key, tok, body); st != 401 || code != credgate.ClaimsReplay {
+			t.Errorf("%s · replay: %d %s", p, st, code)
+		}
+	}
+	// and nothing on /v1/gw/: the proxy's key reaches no Core method
+	for _, p := range r.srv.Patterns() {
+		if !strings.HasPrefix(p, "/v1/gw/") {
+			continue
+		}
+		if st, m := r.do(t, proxy, req{path: p}); st != http.StatusForbidden || (m["code"] != "scope" && m["code"] != FullRangeOnly) {
+			t.Errorf("%s from the proxy's key: %d %v", p, st, m)
+		}
+	}
+}
+
+// TestProxyKeyAndOnePass (§5.4 «代理凭它的 key 加一张会话通行证能拿到什么»):
+// the proxy's key with person A's pass reaches A's session and nothing else —
+// resolve, rebind and fallback answer A's principal and session only, a usage
+// report is filed to A (naming B or B's session is refused); with no valid
+// pass it reaches nothing at all.
+func TestProxyKeyAndOnePass(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, credgate.FullRangeSubjects, nil)
+	proxy := r.caller(t, "proxy", []string{credgate.ScopeProxy}, nil, nil)
+	rem := r.remote(t, hub)
+	ctx := context.Background()
+	now := r.clk.now()
+	push(t, rem, credgate.PolicyModeKey, map[string]bool{"strict": false}, 1)
+	push(t, rem, "m:m1", credgate.MachinePolicy{Machine: "m1", Endpoints: []string{"ep1"}}, 1)
+	if _, err := rem.PushPolicy(ctx, "fleet.fallback.bedrock", []byte("on"), now.UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []struct{ owner, provider, account string }{
+		{"gh:1", credgate.Codex, "a-own"}, {"gh:2", credgate.Codex, "b-own"},
+	} {
+		if err := rem.Put(p.owner, p.provider, p.account, credgate.Secret{RefreshToken: "rt-" + p.account, AccountID: "id-" + p.account}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rem.Put(credgate.PoolPrincipal, credgate.Claude, "bedrock1", credgate.Secret{AWSAccessKeyID: "AKID", AWSSecretAccessKey: "sk"}); err != nil {
+		t.Fatal(err)
+	}
+	mint := func(sub, worker string) string {
+		_, tok, err := rem.MintPass(credgate.Claims{Sub: sub, WorkerID: worker, Machine: "m1", Endpoint: "ep1"},
+			credgate.MintRequest{Providers: []string{credgate.Codex, credgate.Claude}, TTL: time.Hour}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	passA := mint("gh:1", "f/a")
+	passB := mint("gh:2", "f/b")
+	_ = passB
+
+	st, res := r.proxyPost(t, proxy, ProxyResolvePath, map[string]any{"cred": passA, "provider": credgate.Codex}, true)
+	if st != 200 || res["valid"] != true || res["principal"] != "gh:1" || res["worker_id"] != "f/a" || res["account"] == "b-own" ||
+		res["access_token"] == "AT-rt-b-own" {
+		t.Fatalf("resolve with A's pass: %d %v", st, res)
+	}
+	// a 429 «on B's account» moves only A's session's binding, to an
+	// account A may use — never hands out B's
+	st, rb := r.proxyPost(t, proxy, ProxyRebindPath, map[string]any{"cred": passA, "provider": credgate.Codex,
+		"owner": "gh:2", "account": "b-own"}, true)
+	if st != 200 || rb["principal"] != "gh:1" || rb["worker_id"] != "f/a" || rb["account"] == "b-own" || rb["access_token"] == "AT-rt-b-own" {
+		t.Fatalf("rebind with A's pass naming B's account: %d %v", st, rb)
+	}
+	st, fb := r.proxyPost(t, proxy, ProxyFallbackPath, map[string]any{"cred": passA, "provider": credgate.Claude, "model": "claude-opus-5-5"}, true)
+	if st != 200 || (fb["ok"] == true && (fb["principal"] != "gh:1" || fb["worker_id"] != "f/a")) {
+		t.Fatalf("fallback with A's pass: %d %v", st, fb)
+	}
+	for name, c := range map[string]map[string]any{
+		"naming B":           {"cred": passA, "provider": credgate.Codex, "principal": "gh:2", "in": 1, "out": 1},
+		"naming B's session": {"cred": passA, "provider": credgate.Codex, "worker_id": "f/b", "in": 1, "out": 1},
+	} {
+		if st, m := r.proxyPost(t, proxy, ProxyUsagePath, c, true); st != http.StatusForbidden {
+			t.Errorf("usage with A's pass %s: %d %v", name, st, m)
+		}
+	}
+	if st, m := r.proxyPost(t, proxy, ProxyUsagePath, map[string]any{"cred": passA, "provider": credgate.Codex, "in": 7, "out": 3}, true); st != 200 || m["principal"] != "gh:1" {
+		t.Fatalf("usage with A's pass: %d %v", st, m)
+	}
+	rows, err := rem.Ledger(ctx, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Principal != "gh:1" || row.WorkerID != "f/a" {
+			t.Fatalf("a usage row the proxy filed is not A's session: %+v", row)
+		}
+	}
+	// no valid pass: nothing
+	for _, cred := range []string{"", "fcp-h1.forged", passA + "x"} {
+		if st, m := r.proxyPost(t, proxy, ProxyResolvePath, map[string]any{"cred": cred, "provider": credgate.Codex}, true); m["valid"] == true || m["access_token"] != nil {
+			t.Errorf("resolve with %q: %d %v", cred, st, m)
+		}
+		if st, m := r.proxyPost(t, proxy, ProxyRebindPath, map[string]any{"cred": cred, "provider": credgate.Codex, "owner": "gh:2", "account": "b-own"}, true); m["valid"] == true || m["access_token"] != nil {
+			t.Errorf("rebind with %q: %d %v", cred, st, m)
+		}
+		if st, m := r.proxyPost(t, proxy, ProxyFallbackPath, map[string]any{"cred": cred, "provider": credgate.Claude}, true); m["ok"] == true || m["access_key_id"] != nil {
+			t.Errorf("fallback with %q: %d %v", cred, st, m)
+		}
+		if st, _ := r.proxyPost(t, proxy, ProxyUsagePath, map[string]any{"cred": cred, "provider": credgate.Codex, "in": 1}, true); st == 200 {
+			t.Errorf("usage with %q: %d", cred, st)
+		}
+	}
+	if rows2, _ := rem.Ledger(ctx, 0, 100); len(rows2) != len(rows) {
+		t.Fatalf("a report with no valid pass was filed: %d rows, then %d", len(rows), len(rows2))
+	}
+}

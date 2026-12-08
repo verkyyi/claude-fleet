@@ -47,6 +47,13 @@ var narrowRoutes = map[string]bool{
 	"Lease": true, "LeaseProbe": true, "LeaseIdentified": true,
 }
 
+// ProxyCallbacks are the central proxy's four callbacks: a narrow caller's
+// too (⑤a) — a key holding the proxy scope, its claims signed like every
+// /v1/gw/ route's; each handler takes the person, the session and the tenant
+// from the verified session pass in the body, never from the body's other
+// fields (docs/dev/CRED-GATEWAY.md §5.4).
+var ProxyCallbacks = []string{ProxyFallbackPath, ProxyRebindPath, ProxyResolvePath, ProxyUsagePath}
+
 // claimsSubjectRoutes are the routes whose subject is the claims' Sub: an
 // empty one would read as everyone (LeaseForMachine with Sub "" leased every
 // row). RenewPass is not one: its pass token names the person.

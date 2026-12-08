@@ -143,6 +143,10 @@ type HubResolver struct {
 	URL    string // the hub's base URL (in the cluster: its Service)
 	Token  string // CCQUOTA_FLEET_CREDPROXY_TOKEN
 	Client *http.Client
+	// Signer, set only when URL is the credential gateway core itself
+	// (CCQUOTA_CREDPROXY_CLAIMS_KEY), signs each callback (coreclaims.go);
+	// nil — the hub — the bearer alone, as before.
+	Signer *CoreSigner
 }
 
 // Resolve posts {cred, provider} to the hub. A transport error or a 5xx is
@@ -161,8 +165,9 @@ func (h *HubResolver) resolveRequest(ctx context.Context, request ResolveRequest
 	if err != nil {
 		return Resolution{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+h.Token)
-	req.Header.Set("Content-Type", "application/json")
+	if err := h.authorize(req, body); err != nil {
+		return Resolution{}, err
+	}
 	res, err := c.Do(req)
 	if err != nil {
 		return Resolution{}, fmt.Errorf("%w: %v", ErrHubUnavailable, err)

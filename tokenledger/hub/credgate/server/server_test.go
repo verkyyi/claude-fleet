@@ -68,17 +68,17 @@ var gwRoutes = map[string]string{
 	"/v1/gw/passes/inspect":            "pass:mint",
 	"/v1/gw/passes/list":               "pass:mint",
 	"/v1/gw/passes/live-endpoint":      "pass:mint",
-	"/v1/gw/passes/on":                 "pass:mint pass:self proxy",
-	"/v1/gw/passes/parse":              "pass:mint pass:self proxy",
+	"/v1/gw/passes/on":                 "pass:mint pass:self",
+	"/v1/gw/passes/parse":              "pass:mint pass:self",
 	"/v1/gw/passes/preflight":          "pass:mint",
-	"/v1/gw/passes/pub":                "pass:mint pass:self proxy",
-	"/v1/gw/passes/pub-prev":           "pass:mint pass:self proxy",
+	"/v1/gw/passes/pub":                "pass:mint pass:self",
+	"/v1/gw/passes/pub-prev":           "pass:mint pass:self",
 	"/v1/gw/passes/renew":              "pass:mint",
 	"/v1/gw/passes/revoke":             "pass:mint",
 	"/v1/gw/passes/revoke-endpoint":    "pass:mint",
 	"/v1/gw/passes/sign":               "pass:mint",
 	"/v1/gw/passes/signed-before":      "pass:mint",
-	"/v1/gw/passes/verify":             "pass:mint pass:self proxy",
+	"/v1/gw/passes/verify":             "pass:mint pass:self",
 	"/v1/gw/policies/delete":           "policy:write",
 	"/v1/gw/policies/put":              "policy:write",
 	"/v1/gw/readings/accept":           "usage:write",
@@ -129,7 +129,7 @@ var gwRoutes = map[string]string{
 	"/v1/gw/sources/set-plan":          "sources:admin",
 	"/v1/gw/sources/upstream-paused":   "proxy",
 	"/v1/gw/state/can-refresh":         "sources:admin",
-	"/v1/gw/state/locked":              "pass:mint pass:self proxy",
+	"/v1/gw/state/locked":              "pass:mint pass:self",
 	"/v1/gw/usage":                     "usage:write",
 	"/v1/gw/usage/record":              "usage:write",
 }
@@ -446,24 +446,19 @@ func TestDenyMatrix(t *testing.T) {
 			t.Fatalf("%s · another body: %d %v", path, st, m)
 		}
 	}
-	// every other route (the proxy's four callbacks): a proxy-scope key or nothing
+	// every other route (the proxy's four callbacks): a proxy-scope key with
+	// signed claims or nothing (⑤a; the gates one by one: TestProxyCallbackGates)
 	if len(proxied) != 4 {
 		t.Fatalf("the proxy's callbacks are %v; a new one needs its row here", proxied)
 	}
 	for _, p := range proxied {
-		for _, k := range []string{"", revoked.key, scoped[credgate.ScopeLease].key, "fgk_bogus"} {
-			hr, _ := http.NewRequest(http.MethodPost, r.ts.URL+p, strings.NewReader(`{}`))
-			if k != "" {
-				hr.Header.Set("Authorization", "Bearer "+k)
+		for _, k := range []who{{}, revoked, scoped[credgate.ScopeLease], {key: "fgk_bogus"}, full, scoped[credgate.ScopeProxy]} {
+			if st, _ := r.proxyPost(t, k, p, map[string]any{}, false); st != 401 && st != 403 {
+				t.Fatalf("%s with %q's key and no claims: %d", p, k.id, st)
 			}
-			resp, err := http.DefaultClient.Do(hr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp.Body.Close()
-			if resp.StatusCode != 401 {
-				t.Fatalf("%s with a key that is not the proxy's: %d", p, resp.StatusCode)
-			}
+		}
+		if st, m := r.proxyPost(t, scoped[credgate.ScopeLease], p, map[string]any{}, true); st != 403 || m["code"] != "scope" {
+			t.Fatalf("%s from a lease key, signed: %d %v", p, st, m)
 		}
 	}
 }

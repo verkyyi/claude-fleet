@@ -51,8 +51,9 @@ func (h *HubResolver) Rebind(ctx context.Context, pass, provider, owner, account
 	if err != nil {
 		return Resolution{}, err
 	}
-	req.Header.Set("Authorization", "Bearer "+h.Token)
-	req.Header.Set("Content-Type", "application/json")
+	if err := h.authorize(req, body); err != nil {
+		return Resolution{}, err
+	}
 	res, err := c.Do(req)
 	if err != nil {
 		return Resolution{}, fmt.Errorf("%w: %v", ErrHubUnavailable, err)

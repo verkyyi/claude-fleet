@@ -68,8 +68,9 @@ func (h *HubResolver) ReportUsage(ctx context.Context, u Usage) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	req.Header.Set("Authorization", "Bearer "+h.Token)
-	req.Header.Set("Content-Type", "application/json")
+	if err := h.authorize(req, body); err != nil {
+		return false, err
+	}
 	res, err := c.Do(req)
 	if err != nil {
 		return false, err

@@ -18,6 +18,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -697,26 +698,38 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // ---- the central proxy's four routes (paths and answers as the hub's)
 
-// proxy admits the central proxy: a caller key with the proxy scope as its
-// bearer (§5.4: CCQUOTA_FLEET_CREDPROXY_TOKEN becomes this key).
+// ProxyBodyMax bounds a proxy callback's body (the hub's routes read 64 KiB).
+const ProxyBodyMax = 64 << 10
+
+// proxyRoute is a proxy callback as the gate reads it: scope proxy, action
+// proxy, its own path.
+func proxyRoute(path string) credgate.Route {
+	return credgate.Route{Name: "proxy:" + path, Path: path, Scopes: []string{credgate.ScopeProxy}, Act: credgate.ActProxy}
+}
+
+// proxy admits the central proxy (§5.4, ⑤a): a narrow caller — scope proxy,
+// no subjects needed — through the same four gates as every /v1/gw/ route:
+// its key (CCQUOTA_FLEET_CREDPROXY_TOKEN), the scope, claims it signed over
+// this method, path and body (CCQUOTA_CREDPROXY_CLAIMS_KEY), and the replay
+// cache. What it reaches is what the session pass in the body names: the
+// handlers below take the person, the session and the tenant from the
+// verified pass, never from the body (docs/dev/CRED-GATEWAY.md §5.4).
 func (s *Server) proxy(h func(w http.ResponseWriter, r *http.Request, caller *corestore.Caller)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST"})
 			return
 		}
-		caller, _, err := s.auth.Authenticate(bearer(r), s.cfg.Now())
-		// the central proxy answers for everyone: a proxy-scope key of the
-		// full range, like every route not on narrowRoutes (round 2)
-		if err != nil || !credgate.HasScope(caller, credgate.ScopeProxy) || !fullRange(caller) {
-			code := "scope"
-			if err != nil {
-				code = credgate.KeyCode(err)
-			}
-			s.cfg.Logf("credgate: %s %s 401 %s", r.Method, r.URL.Path, code)
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthenticated", "message": "the credential proxy's key is required"})
+		body, err := io.ReadAll(io.LimitReader(r.Body, ProxyBodyMax+1))
+		if err != nil || len(body) > ProxyBodyMax {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "invalid_argument", "code": "body"})
 			return
 		}
+		caller, _, _, ok := s.gate(w, r, proxyRoute(r.URL.Path), body)
+		if !ok {
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
 		h(w, r, caller)
 	})
 }
