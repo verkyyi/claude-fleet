@@ -1972,6 +1972,14 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #FLEET_DISK_RELEASE_EVERY=1800
 # @label=Cold-park worktrees released per pass @group=disk @tier=advanced @scope=global @edit=int
 #FLEET_DISK_RELEASE_MAX=10
+# A worktree lock whose owner is gone is let go before worktree-autoclean decides:
+# a dead `claude agent … (pid N)`, a closed `T<n>` record, git's ownerless
+# `added with --lock` with nothing inside and no write for LOCK_IDLE. A lock with
+# any other reason is a person's and is never touched.
+# @label=Let go of orphaned worktree locks @group=disk @tier=advanced @scope=global @edit=bool
+#FLEET_WORKTREE_UNLOCK_STALE=1
+# @label=Ownerless worktree lock idle for @group=disk @tier=advanced @scope=global @edit=int @unit=seconds
+#FLEET_WORKTREE_LOCK_IDLE=259200
 # (The volume the guard measures and the min seconds between incident captures are
 # fixed internal constants now — the guard measures the $TMPDIR volume the dash
 # cache writes to, else $HOME's (a Linux pod has no TMPDIR and its /tmp is the
