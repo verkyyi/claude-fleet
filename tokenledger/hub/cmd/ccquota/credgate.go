@@ -56,9 +56,10 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
   keygen [--out FILE]            a claims key: the seed to FILE (0600), the public half printed
   seal-probe                     ON THE HUB: a probe sealed with the hub's own key
                                  (CCQUOTA_FLEET_HUB_SEAL_KEY) — nothing secret, print it
-  seal-check --probe P           ON THE CORE: refuses (exit 1) when the vault key opens P —
-                                 the hub's key is the vault's; a hub without the vault key
-                                 cannot tell this itself (CRED-GATEWAY.md §7 ⑤b checklist)
+  seal-check --probe P [--wait D] ON THE CORE: refuses (exit 1) when the vault key — or the
+                                 pre-KMS key still set — opens P: the hub's key is the vault's;
+                                 a vault still locked after D (30s) is exit 1 too, not compared
+                                 (CRED-GATEWAY.md §7 ⑤b checklist)
 `
 
 func runCredgate(args []string) error {
@@ -782,15 +783,40 @@ func credgateSealProbe(args []string, getenv func(string) string, out *os.File) 
 	return nil
 }
 
-// sealSame is whether the vault v opens the probe: the hub's key is the
-// vault's.
-func sealSame(v *credvault.Vault, probe string) (bool, error) {
+// sealSame is whether the vault v — or the pre-KMS key legacy, when still
+// set — opens the probe: the hub's key is one of them. A vault still locked
+// after wait (KMS unwraps its key in the background) is an error, never
+// "different": nothing was compared.
+func sealSame(v *credvault.Vault, legacy []byte, probe string, wait time.Duration) (bool, error) {
 	blob, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(probe))
 	if err != nil || len(blob) == 0 {
 		return false, errors.New("credgate seal-check: --probe is not a probe seal-probe printed")
 	}
-	var got string
-	return v.OpenPerson(blob, &got, sealProbePrincipal, sealProbePurpose) == nil && got == sealProbeData, nil
+	for end := time.Now().Add(wait); v.Locked() != nil && time.Now().Before(end); {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if l := v.Locked(); l != nil {
+		return false, fmt.Errorf("credgate seal-check: not compared (没比成) — the vault is still locked after %s: %s", wait, l.Reason)
+	}
+	vaults := []*credvault.Vault{v}
+	if legacy != nil {
+		ls, err := credvault.NewSealer(legacy)
+		if err != nil {
+			return false, err
+		}
+		vaults = append(vaults, &credvault.Vault{Sealer: ls})
+	}
+	for _, x := range vaults {
+		var got string
+		err := x.OpenPerson(blob, &got, sealProbePrincipal, sealProbePurpose)
+		if errors.Is(err, credvault.ErrLocked) {
+			return false, fmt.Errorf("credgate seal-check: not compared (没比成) — %v", err)
+		}
+		if err == nil && got == sealProbeData {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // credgateSealCheck refuses when the core's vault key opens the hub's probe.
@@ -798,6 +824,7 @@ func credgateSealCheck(args []string) error {
 	fs := flag.NewFlagSet("credgate seal-check", flag.ExitOnError)
 	dbPath := fs.String("db", "", "the core's database (the vault key's wrapped copy, with KMS)")
 	probe := fs.String("probe", "", "what `ccquota credgate seal-probe` printed on the hub")
+	wait := fs.Duration("wait", 30*time.Second, "how long to wait for KMS to unlock the vault")
 	_ = fs.Parse(args)
 	if *probe == "" {
 		return errors.New("credgate seal-check: --probe (run `ccquota credgate seal-probe` on the hub)")
@@ -814,7 +841,12 @@ func credgateSealCheck(args []string) error {
 	if v == nil {
 		return errors.New("credgate seal-check: no vault key here — run it where the core runs")
 	}
-	same, err := sealSame(v, *probe)
+	// the pre-KMS key, if still set beside KMS: the hub's key may be that one
+	legacy, _, err := credvault.LoadKey(os.Getenv)
+	if err != nil {
+		return err
+	}
+	same, err := sealSame(v, legacy, *probe, *wait)
 	if err != nil {
 		return err
 	}

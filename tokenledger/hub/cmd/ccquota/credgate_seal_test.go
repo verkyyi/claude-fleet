@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
@@ -44,13 +45,30 @@ func TestCredgateSealCheck(t *testing.T) {
 		}
 		return string(b)
 	}
-	if same, err := sealSame(v, probe(vaultKey)); err != nil || !same {
+	if same, err := sealSame(v, nil, probe(vaultKey), 0); err != nil || !same {
 		t.Fatalf("the vault's own key: same=%v %v; want same", same, err)
 	}
-	if same, err := sealSame(v, probe(other)); err != nil || same {
+	if same, err := sealSame(v, nil, probe(other), 0); err != nil || same {
 		t.Fatalf("another key: same=%v %v; want different", same, err)
 	}
-	if _, err := sealSame(v, "not a probe!"); err == nil {
+	// the pre-KMS key still set beside KMS: the hub's key may be that one
+	if same, err := sealSame(v, other, probe(other), 0); err != nil || !same {
+		t.Fatalf("the legacy key: same=%v %v; want same", same, err)
+	}
+	// verification: a KMS vault still locked compares nothing — an error, never "different"
+	locked := &credvault.Vault{}
+	locked.SetLocked("unwrapping the data key from KMS", time.Now())
+	if same, err := sealSame(locked, nil, probe(other), 200*time.Millisecond); err == nil || same || !strings.Contains(err.Error(), "没比成") {
+		t.Fatalf("a locked vault: same=%v %v; want 没比成", same, err)
+	}
+	// unlocked while waiting: compared
+	late := &credvault.Vault{}
+	late.SetLocked("unwrapping the data key from KMS", time.Now())
+	go func() { time.Sleep(150 * time.Millisecond); late.Unlock(sealer) }()
+	if same, err := sealSame(late, nil, probe(vaultKey), 5*time.Second); err != nil || !same {
+		t.Fatalf("unlocked within the wait: same=%v %v; want same", same, err)
+	}
+	if _, err := sealSame(v, nil, "not a probe!", 0); err == nil {
 		t.Fatal("a garbage probe was read")
 	}
 	if err := credgateSealProbe(nil, func(string) string { return "" }, os.Stdout); err == nil {
