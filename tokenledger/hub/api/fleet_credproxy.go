@@ -1,12 +1,7 @@
 package api
 
 import (
-	"errors"
-	"log"
 	"net/http"
-	"sort"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -51,34 +46,12 @@ const CredProxyOff = "credproxy_off"
 // CredProxyResolvePath is the route the proxy asks.
 const CredProxyResolvePath = "/v1/fleet/credproxy/resolve"
 
-// CredProxyResolve is resolve's answer.
-type CredProxyResolve struct {
-	CodexAffinityV1 bool       `json:"codex_affinity_v1,omitempty"`
-	CredentialID    string     `json:"credential_id,omitempty"`
-	Valid           bool       `json:"valid"`
-	Reason          string     `json:"reason,omitempty"`
-	Error           string     `json:"error,omitempty"`
-	ID              string     `json:"id,omitempty"`
-	Principal       string     `json:"principal,omitempty"`
-	WorkerID        string     `json:"worker_id,omitempty"`
-	Machine         string     `json:"machine,omitempty"`
-	Exp             int64      `json:"exp,omitempty"`
-	Provider        string     `json:"provider,omitempty"`
-	Owner           string     `json:"owner,omitempty"`
-	Account         string     `json:"account,omitempty"`
-	BindRev         int64      `json:"bind_rev,omitempty"`
-	AccessToken     string     `json:"access_token,omitempty"`
-	AccountID       string     `json:"account_id,omitempty"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	// SessionPub is the key fcp-h2 passes are signed with (claude-fleet#3698):
-	// with it the proxy refuses a forged or expired pass without asking.
-	// Empty when the hub mints fcp-h1 only.
-	SessionPub string `json:"session_pub,omitempty"`
-	// SessionPubPrev is the key a rotation retires (claude-fleet#4138).
-	SessionPubPrev string `json:"session_pub_prev,omitempty"`
-}
+// CredProxyResolve is resolve's answer (credgate.CredProxyResolve).
+type CredProxyResolve = credgate.CredProxyResolve
 
-// handleCredProxyResolve answers the cluster credential proxy.
+// handleCredProxyResolve answers the cluster credential proxy. The decision
+// is the core's (credgate Resolve, P1 ③a); the hub checks the proxy's
+// bearer, the body, and that passes and the vault are on.
 func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
@@ -111,324 +84,36 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 	if s.vaultOff(w) || s.vaultLocked(w) {
 		return
 	}
-	now := time.Now()
-	v, c := s.verifySessionCred(req.Cred, "", req.Provider, false, now)
-	out := CredProxyResolve{CodexAffinityV1: req.Provider == credgate.Codex && (req.Codex != nil || req.CodexRecord != nil), Valid: v.Valid, Reason: v.Reason, ID: v.ID, Principal: v.Principal,
-		WorkerID: v.WorkerID, Machine: v.Machine, Exp: v.Exp, Provider: req.Provider, SessionPub: s.SessionPub(),
-		SessionPubPrev: s.SessionPubPrev()}
-	if !v.Valid {
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	// Over the person's budget (claude-fleet#1977): refused like a pass,
-	// with its own code — the proxy answers it without retrying.
-	// Over their organization's (task PNWW): org_budget_exceeded.
-	if st, err := s.personBudgetState(c.Principal, s.budgetClock()); err == nil && st.Over {
-		code := PersonBudgetExceeded
-		if st.Error == OrgBudgetExceeded {
-			code = OrgBudgetExceeded
-		}
-		out.Valid, out.Error, out.Reason = false, code, st.Message
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	// A service run over its service's or its tenant's budget
-	// (claude-fleet#4006): refused the same way — people are never held to it.
-	if st, over := s.svcBudgetRefusal(c.Principal, s.svcPassTenant(c), s.budgetClock()); over {
-		out.Valid, out.Error, out.Reason = false, PersonBudgetExceeded, st.Message
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	endpoint := s.passEndpoint(c.ID, now)
-	if req.CodexRecord != nil {
-		record := req.CodexRecord
-		if req.Provider != credgate.Codex || req.Codex != nil || req.Rejected != nil ||
-			record.CredentialID == "" || record.AccountKey == credproxy.CodexReference("account", "") || !credproxy.ValidCodexReferences([]string{record.AccountKey}) || !credproxy.ValidCodexReferences(record.References) {
-			log.Printf("credproxy affinity: invalid record worker_id=%s owner=%s account=%s credential_id=%t account_key=%t refs=%d",
-				c.WorkerID, record.Owner, record.Account, record.CredentialID != "", record.AccountKey != credproxy.CodexReference("account", ""), len(record.References))
-			sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument", "invalid continuation record")
-			return
-		}
-		ch, err := s.codexAffinityChoice(c.Principal, endpoint, store.CodexAffinity{Owner: record.Owner, CredentialID: record.CredentialID}, now, false)
-		if err != nil {
-			// said out loud: a refused record is a 502 at the client
-			log.Printf("credproxy affinity: record refused worker_id=%s owner=%s account=%s reason=%v", c.WorkerID, record.Owner, record.Account, err)
-			out.Valid, out.Error, out.Reason = false, credproxy.CodexContinuationUnavailable, "source_account_not_authorized: "+err.Error()
-		} else if err := s.credStore().RecordCodexAffinity(c.WorkerID, record.References, store.CodexAffinity{
-			Owner: ch.PrincipalID, Account: ch.Account, CredentialID: record.CredentialID, AccountKey: record.AccountKey,
-		}, now); err != nil {
-			httpError(w, http.StatusInternalServerError, "could not record continuation source")
-			return
-		}
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	var b store.SessionBind
-	var expectedSource store.CodexAffinity
-	var err error
-	if req.Codex != nil {
-		if req.Provider != credgate.Codex || req.Rejected != nil {
-			sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument", "invalid continuation route")
-			return
-		}
-		b, expectedSource, err = s.codexAffinityBind(c.WorkerID, c.Principal, endpoint, *req.Codex, now)
-	} else {
-		// The old boolean proves only a new HTTP request, never independence
-		// from account-bound provider state. Older callers retain sticky state.
-		b, err = s.sessionBind(c.WorkerID, c.Principal, endpoint, req.Provider, now)
-	}
+	out, err := s.cred().Resolve(r.Context(), req, time.Now())
 	if err != nil {
-		out.Valid, out.Error, out.Reason = false, "no_credential", err.Error()
-		if req.Codex != nil {
-			out.Error = credproxy.CodexContinuationUnavailable
-		}
-		if req.Provider == credgate.Claude && errors.Is(err, errNoProviderAccount) {
-			out.Error = credproxy.ClaudePoolUnavailable
-		}
-		writeJSON(w, http.StatusOK, out)
+		credRefuse(w, err)
 		return
 	}
-	out.Owner, out.Account, out.BindRev = b.Owner, b.Account, b.Rev
-	if req.Rejected != nil {
-		// The failed request can be a continuation on an older binding. Check
-		// current authorization for its source, not equality with today's sticky.
-		choices, choiceErr := s.sessionBindChoices(c.Principal, endpoint, req.Provider)
-		if choiceErr != nil {
-			httpError(w, http.StatusInternalServerError, "could not check rejection source")
-			return
-		}
-		for _, ch := range choices {
-			if ch.PrincipalID == req.Rejected.Owner && ch.Account == req.Rejected.Account {
-				if _, err := s.cred().RejectUpstream(ch.PrincipalID, req.Provider, ch.Account, req.Rejected.Fingerprint, req.Rejected.Code, "central-proxy"); err != nil {
-					httpError(w, http.StatusInternalServerError, "could not record upstream credential rejection")
-					return
-				}
-				break
-			}
-		}
-	}
-
-	acc, identity, err := s.leaseIdentified(r.Context(), b.Owner, req.Provider, b.Account)
-	if err != nil {
-		if errors.Is(err, credgate.ErrLocked) {
-			sessionCredRefuse(w, http.StatusServiceUnavailable, LeaseVaultLocked, err.Error())
-			return
-		}
-		out.Valid, out.Error, out.Reason = false, "no_credential", "account "+b.Account+": "+err.Error()
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	if req.Codex != nil && acc.AccountID == "" {
-		out.Valid, out.Error, out.Reason = false, credproxy.CodexContinuationUnavailable, "source_account_id_missing"
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	if expectedSource.CredentialID != "" && (expectedSource.CredentialID != identity || expectedSource.AccountKey != credproxy.CodexReference("account", acc.AccountID)) {
-		out.Valid, out.Error, out.Reason = false, credproxy.CodexContinuationUnavailable, "source_credential_replaced"
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	out.AccessToken, out.AccountID, out.ExpiresAt = acc.AccessToken, acc.AccountID, acc.ExpiresAt
-	out.CredentialID = identity
-	// a request is about to go out on the pool: pool_usage_silent's half
-	// (claude-fleet#3233)
-	s.notePoolResolve(c.Principal, now)
 	writeJSON(w, http.StatusOK, out)
 }
 
-// passEndpoint is the endpoint pass id was issued to — the machine whose
-// subscription allowlist binds its session (claude-fleet#3043); "" when its
-// record cannot be read, which machine allowlists then refuse.
-//
-// A task-runner pass (the hub's own, machine task-runner, no endpoint) answers
-// taskRunnerEndpoint, so its policy is machine task-runner's, never «unknown».
-func (s *Server) passEndpoint(id string, now time.Time) string {
-	if e, ok := s.sessCred.get(id, now); ok {
-		return policyEndpointOf(e.row)
-	}
-	row, err := s.credStore().SessionCredByID(id)
-	if err != nil {
-		return ""
-	}
-	return policyEndpointOf(row)
-}
+// passEndpoint is the endpoint pass id was issued to (the core's
+// PassEndpoint).
+func (s *Server) passEndpoint(id string, now time.Time) string { return s.cred().PassEndpoint(id, now) }
 
 // policyEndpointOf is the endpoint a pass's subscription policy is read for.
-func policyEndpointOf(row store.SessionCred) string {
-	if row.EndpointID == "" && row.Machine == taskRunnerMachine {
-		return taskRunnerEndpoint
-	}
-	return row.EndpointID
-}
+func policyEndpointOf(row store.SessionCred) string { return credgate.PolicyEndpointOf(row) }
 
 // sessionBindChoices are the accounts a person's session on endpointID may be
-// bound to for one provider: their own first, then the shared pool's, each by
-// name — only those the machine's and the person's subscription allowlists
-// leave (claude-fleet#3043). Every road to a binding chooses from here:
-// resolve's first pick and its re-check of a retained binding, an explicit
-// bind, the 429 rebind. A policy that cannot be read is an error, never "all".
+// bound to for one provider (the core's Sources): their own first, then their
+// pools', within the machine's and the person's allowance.
 func (s *Server) sessionBindChoices(principal, endpointID, provider string) ([]store.Credential, error) {
-	if principal == "" {
-		return nil, errors.New("session subscription access requires a principal")
-	}
-	pol, err := s.credPolicyFor(endpointID, principal)
-	if err != nil {
-		return nil, err
-	}
-	settings, err := s.Store.FleetSettings()
-	if err != nil {
-		return nil, err
-	}
-	var out []store.Credential
-	for _, who := range []string{principal, store.PoolPrincipal} {
-		rows, err := s.credStore().Credentials(who)
-		if err != nil {
-			return nil, err
-		}
-		var mine []store.Credential
-		for _, c := range rows {
-			// paused by its owner (#4035); one that needs a new login is
-			// never handed to a session (FKS6)
-			if c.Provider == provider && !ownPaused(settings, c) && !c.ReauthRequired {
-				mine = append(mine, c)
-			}
-		}
-		sort.SliceStable(mine, func(i, j int) bool {
-			// one that refreshed cleanly before one that did not
-			if (mine[i].RefreshError == "") != (mine[j].RefreshError == "") {
-				return mine[i].RefreshError == ""
-			}
-			return mine[i].Account < mine[j].Account
-		})
-		out = append(out, mine...)
-	}
-	// the person's pools in order (task PNWW): own → organization → platform
-	return s.dedupCredentials(pol.Pools.order(s.credPolicyFilter(out, pol))), nil
+	return s.cred().Sources(principal, endpointID, provider)
 }
 
-// noBindWhy is what refused each of provider's accounts (claude-fleet#3713):
-// «: pool/icloud — not in machine box7's allowlist; …», or "" when the
-// vault holds none — so the error names the list to fix instead of «the
-// allowlists».
-func (s *Server) noBindWhy(principal, endpointID, provider string) string {
-	pol, err := s.credPolicyFor(endpointID, principal)
-	if err != nil {
-		return ""
-	}
-	var why []string
-	for _, who := range []string{principal, store.PoolPrincipal} {
-		rows, err := s.credStore().Credentials(who)
-		if err != nil {
-			return ""
-		}
-		for _, c := range rows {
-			if c.Provider != provider {
-				continue
-			}
-			r := ""
-			if c.ReauthRequired {
-				r = "needs a new login (update its credential on the pool page)"
-			} else {
-				_, r = s.credVerdict(c, pol)
-			}
-			if r != "" {
-				owner := c.PrincipalID
-				if owner == store.PoolPrincipal {
-					owner = "pool"
-				}
-				why = append(why, owner+"/"+c.Account+" — "+r)
-			}
-		}
-	}
-	if len(why) == 0 {
-		return ""
-	}
-	return ": " + strings.Join(why, "; ")
-}
-
-// sessionBind is the session's binding for provider, picked (and kept) on
-// first use. Codex can be reconsidered before a new request (quota policy,
-// minimum hold, revision CAS); in-flight requests keep their own lease. A
-// binding whose account is no longer the person's to use — the
-// row was deleted, or it is another person's — is picked again.
+// sessionBind is the session's binding for provider (the core's Bind).
 func (s *Server) sessionBind(workerID, principal, endpointID, provider string, now time.Time, requestBoundary ...bool) (store.SessionBind, error) {
-	choices, err := s.sessionBindChoices(principal, endpointID, provider)
-	if err != nil {
-		return store.SessionBind{}, err
-	}
-	allowed := func(owner, account string) bool {
-		for _, c := range choices {
-			if c.PrincipalID == owner && c.Account == account {
-				return true
-			}
-		}
-		return false
-	}
-	b, err := s.credStore().SessionBindFor(workerID, provider)
-	if err == nil && allowed(b.Owner, b.Account) && isSvcPrincipal(principal) && svcStandingWorker(workerID) &&
-		len(requestBoundary) > 0 && requestBoundary[0] && !credIn(s.svcYield(principal, choices, now), b.Owner, b.Account) {
-		// A standing service pass never ends (svc_pass.go): each new request is
-		// its "first bind" for the yield rule, or it would keep for good the
-		// account it was first bound to once that account is tight. Re-picked
-		// below, counted as a rebind; all tight ⇒ it waits.
-		allowed = func(string, string) bool { return false }
-	}
-	if err == nil && allowed(b.Owner, b.Account) {
-		if provider == credgate.Codex && !isSvcPrincipal(principal) {
-			candidate, _ := s.codexSelect(choices, b, now, len(requestBoundary) > 0 && requestBoundary[0])
-			if candidate.PrincipalID != b.Owner || candidate.Account != b.Account {
-				actual, err := s.credStore().CompareSessionBind(store.SessionBind{WorkerID: workerID, Provider: provider, Owner: candidate.PrincipalID, Account: candidate.Account, SetBy: "credproxy:quota"}, b.Rev, now)
-				if err == nil {
-					log.Printf("credproxy selection committed: worker_id=%s expected_rev=%d actual_rev=%d owner=%s account=%s", workerID, b.Rev, actual.Rev, actual.Owner, actual.Account)
-				}
-				return actual, err
-			}
-		}
-		return b, nil
-	}
-	if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
-		return b, err
-	}
-	if len(choices) == 0 {
-		why := errors.New("no " + provider + " account in the vault for " + principal + " (nor a shared-pool one) that this machine's and this person's subscription allowlists permit" + s.noBindWhy(principal, endpointID, provider))
-		if s.providerInventoryEmpty(principal, provider) {
-			return b, errors.Join(errNoProviderAccount, why)
-		}
-		return b, why
-	}
-	if isSvcPrincipal(principal) {
-		// a service yields a tight pool to people (claude-fleet#4006)
-		if choices = s.svcYield(principal, choices, now); len(choices) == 0 {
-			return b, errors.New("the pool is tight: " + principal + " yields every account near its limit to people")
-		}
-	}
-	if provider == credgate.Codex {
-		b.WorkerID = workerID
-		candidate, _ := s.codexSelect(choices, b, now, false)
-		// b may refer to an account removed from the authorized choices.
-		choices = []store.Credential{candidate}
-	} else {
-		choices = s.byHeadroom(choices, now)
-	}
-	pick := store.SessionBind{WorkerID: workerID, Provider: provider, Owner: choices[0].PrincipalID,
-		Account: choices[0].Account, SetBy: "auto"}
-	if err == nil { // the bound account went away: re-pick, counted as a rebind
-		return s.credStore().SetSessionBind(pick, now)
-	}
-	return s.credStore().PickSessionBind(pick, now)
-}
-
-func credIn(cs []store.Credential, owner, account string) bool {
-	for _, c := range cs {
-		if c.PrincipalID == owner && c.Account == account {
-			return true
-		}
-	}
-	return false
+	return s.cred().Bind(workerID, principal, endpointID, provider, now, requestBoundary...)
 }
 
 // handleSessionBind is GET / PUT /v1/fleet/session-cred/bind: the operator,
-// or the node holding a live pass for the session.
+// or the node holding a live pass for the session. The core reads and moves
+// the binding (credgate GetBind / SetBind); the hub names the actor.
 func (s *Server) handleSessionBind(w http.ResponseWriter, r *http.Request, ep *store.Endpoint) {
 	now := time.Now()
 	var req struct {
@@ -447,68 +132,30 @@ func (s *Server) handleSessionBind(w http.ResponseWriter, r *http.Request, ep *s
 		sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument", "worker_id is required")
 		return
 	}
-	live, err := s.credStore().SessionCredsForWorker(req.WorkerID, now)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	actor := "operator"
+	actor, endpointID := "operator", ""
 	if ep != nil {
 		host, user := s.nodeIdentity(ep)
-		actor = "node:" + user + "@" + host
-		var mine []store.SessionCred
-		for _, c := range live {
-			if c.EndpointID == ep.ID {
-				mine = append(mine, c)
-			}
-		}
-		live = mine
-	}
-	if len(live) == 0 {
-		sessionCredRefuse(w, http.StatusNotFound, "not_found", "no live session pass for "+req.WorkerID+optional(" on this node", ep != nil))
-		return
+		actor, endpointID = "node:"+user+"@"+host, ep.ID
 	}
 	if r.Method == http.MethodGet {
-		binds, err := s.credStore().SessionBinds(req.WorkerID)
+		principal, binds, err := s.cred().GetBind(req.WorkerID, endpointID, now)
 		if err != nil {
-			httpError(w, http.StatusInternalServerError, err.Error())
+			credRefuse(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"worker_id": req.WorkerID, "principal_id": live[0].PrincipalID, "binds": binds})
+		writeJSON(w, http.StatusOK, map[string]any{"worker_id": req.WorkerID, "principal_id": principal, "binds": binds})
 		return
 	}
-	if !hasString(sessionCredProviders, req.Provider) || req.Account == "" {
-		sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument", "provider (claude|codex|deepseek) and account are required")
-		return
-	}
-	principal := live[0].PrincipalID
-	choices, err := s.sessionBindChoices(principal, live[0].EndpointID, req.Provider)
+	b, err := s.cred().SetBind(req.WorkerID, endpointID, req.Provider, req.Account, req.Owner, actor, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credRefuse(w, err)
 		return
-	}
-	var pick *store.Credential
-	for i, c := range choices {
-		if c.Account == req.Account && (req.Owner == "" || req.Owner == c.PrincipalID) {
-			pick = &choices[i]
-			break
-		}
-	}
-	if pick == nil {
-		sessionCredRefuse(w, http.StatusNotFound, "not_found", "no "+req.Provider+" account "+req.Account+
-			" that "+principal+" may use on this machine (their own, or the shared pool's, within the subscription allowlists)")
-		return
-	}
-	b, err := s.credStore().SetSessionBind(store.SessionBind{WorkerID: req.WorkerID, Provider: req.Provider,
-		Owner: pick.PrincipalID, Account: pick.Account, SetBy: actor}, now)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.Store.FleetAuditWorker(actor, req.WorkerID, live[0].WorkerKey, "session_bind", live[0].FleetID,
-		"bound "+req.Provider+" to "+optional("pool · ", pick.PrincipalID == store.PoolPrincipal)+pick.Account+
-			" (rev "+strconv.FormatInt(b.Rev, 10)+")", "", now); err != nil {
-		log.Printf("fleet audit: %v", err)
 	}
 	writeJSON(w, http.StatusOK, b)
+}
+
+// noBindWhy is what refused each of provider's accounts (the core's
+// NoSourceWhy), or "".
+func (s *Server) noBindWhy(principal, endpointID, provider string) string {
+	return s.cred().NoSourceWhy(principal, endpointID, provider)
 }

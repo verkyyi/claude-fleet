@@ -118,7 +118,7 @@
 #                                                   poolUsagePass) + hub/store pool_usage.go + shared/credproxy
 #                                                   usage.go (go test, when a toolchain is here)
 #   pool-usage-silent                               tokenledger/hub/api fleet_pool_usage_silent.go (notePoolResolve,
-#                                                   PoolUsageSilentTick) + fleet_credproxy.go (resolve) + hub/store
+#                                                   PoolUsageSilentTick) + hub/credgate resolve.go (resolve) + hub/store
 #                                                   pool_usage.go (PoolUsageLastAt; go test, when a toolchain is here)
 #   pool-usage-node-dropped                         tokenledger/hub/api fleet_person_budget.go (handleNodeUsage,
 #                                                   recordUsage, unownedUsage) + bin/fleet-cred-proxy.py (Budget,
@@ -186,7 +186,7 @@
 #                                                   GET /v1/svc/usage; go test, when a toolchain is here)
 #   svc-standing-pass-escapes                       tokenledger/hub/api svc_pass.go (POST /v1/svc/pass[/renew] behind
 #                                                   pass:issue, codex only, the minting token on the row and re-read at
-#                                                   verify) + fleet_credproxy.go (sessionBind: a standing pass yields at
+#                                                   verify, hub/credgate pass.go) + hub/credgate (sessionBind: a standing pass yields at
 #                                                   every request); go test, when a toolchain is here
 #   codex-borrow-double-refresh                     tokenledger/hub/api svc_creds.go (POST /v1/svc/credentials behind
 #                                                   creds:lease: codex pool rows the service's allowlist names, access
@@ -2178,8 +2178,11 @@ drill_pool_usage_silent() {
   local tests='TestPoolUsageSilentRaisedWhenResolvesGoUnbilled TestPoolUsageSilentQuietWhenBilledOrIdle TestPoolUsageSilentFromResolves TestPoolUsageSilentAfterFromEnv'
   local tl="$ROOT/tokenledger/hub"
   t0=$(now)
-  grep -q 's.notePoolResolve(c.Principal, now)' "$tl/api/fleet_credproxy.go" 2>/dev/null \
-    || { WHY="the hub no longer counts a resolve the credential proxy was answered"; return 1; }
+  # resolve is the credential gateway core's since P1 ③a: it tells the host,
+  # and the host's answer is the hub's notePoolResolve (cred_core.go)
+  grep -q 'e.d.Hub.NotePoolResolve(c.Principal, now)' "$tl/credgate/resolve.go" 2>/dev/null \
+    && grep -q 'h.s.notePoolResolve(principal, now)' "$tl/api/cred_core.go" 2>/dev/null \
+    || { WHY="the hub no longer counts a resolve the credential proxy was answered (credgate/resolve.go → api/cred_core.go)"; return 1; }
   grep -q 's.PoolUsageSilentTick(now, false)' "$tl/api/fleet_alerts.go" \
     || { WHY="the alerts sweep no longer runs the pool_usage_silent check"; return 1; }
   grep -q 'srv.PoolUsageSilentAfter = api.PoolUsageSilentAfterFromEnv()' "$ROOT/tokenledger/hub/cmd/ccquota/hub.go" \
@@ -2469,7 +2472,15 @@ drill_machine_policy_bypass() {
   t0=$(now)
   grep -q '^func machineDenied(' "$tl/fleet_machine_policy.go" 2>/dev/null     || { WHY="the hub has no machine allowlist reader (fleet_machine_policy.go machineDenied)"; return 1; }
   # every door: <file> <how many readers it must call>
-  for f in fleet_certs.go:allow.deny fleet_creds.go:machineDeniedFor fleet_session_cred.go:machineDeniedFor            fleet_relay_cred.go:machineDeniedFor fleet_relay_frl2.go:machineDenied fleet_entry.go:machineDenied            ssh_relay.go:machineDeniedFor fleet_write.go:denyEndpoint fleet_client_place.go:denyEndpoint fleet.go:denyEndpoint            fleet_routes.go:disabledMachinesOf fleet_home.go:disabledMachinesOf; do
+  # the lease and the session pass are the credential gateway core's since
+  # P1 ③a/③b: it asks its host (Hub.MachineDenied), whose answer is this reader
+  grep -q 'return h.s.machineDeniedFor(endpointID, machine, principal)' "$tl/cred_core.go" 2>/dev/null \
+    || { WHY="the core's host no longer answers its machine question with machineDeniedFor (cred_core.go)"; return 1; }
+  [ "$(grep -c 'e.d.Hub.MachineDenied(' "$tl/../credgate/pass.go" 2>/dev/null)" -ge 2 ] \
+    || { WHY="the session pass no longer asks the machine allowlist at mint and at verify (credgate/pass.go)"; return 1; }
+  grep -q 'machineDeniedFor(' "$tl/fleet_creds.go" 2>/dev/null || grep -q 'e.d.Hub.MachineDenied(' "$tl/../credgate/sources.go" 2>/dev/null \
+    || { WHY="the node's lease no longer asks the machine allowlist (fleet_creds.go / credgate/sources.go)"; return 1; }
+  for f in fleet_certs.go:allow.deny fleet_relay_cred.go:machineDeniedFor fleet_relay_frl2.go:machineDenied fleet_entry.go:machineDenied            ssh_relay.go:machineDeniedFor fleet_write.go:denyEndpoint fleet_client_place.go:denyEndpoint fleet.go:denyEndpoint            fleet_routes.go:disabledMachinesOf fleet_home.go:disabledMachinesOf; do
     n=${f#*:}; f=${f%%:*}
     grep -q "$n(" "$tl/$f" 2>/dev/null || { WHY="$f no longer asks the machine allowlist ($n) — a door left open"; return 1; }
   done
@@ -2542,8 +2553,9 @@ drill_svc_usage_crosses_tenant() {
   t0=$(now)
   grep -q 'u.Tenant = s.svcPassTenant(c)' "$tl/fleet_person_budget.go" 2>/dev/null \
     || { WHY="a proxy's usage row is no longer filed under its pass's tenant (fleet_person_budget.go)"; return 1; }
-  grep -q 's.svcBudgetRefusal(c.Principal, s.svcPassTenant(c)' "$tl/fleet_credproxy.go" 2>/dev/null \
-    || { WHY="the proxy's resolve no longer holds a service run to its budget (fleet_credproxy.go)"; return 1; }
+  grep -q 'e.d.Hub.BudgetVerdict(c)' "$tl/../credgate/resolve.go" 2>/dev/null \
+    && grep -q 's.svcBudgetRefusal(c.Principal, s.svcPassTenant(c)' "$tl/cred_core.go" 2>/dev/null \
+    || { WHY="the proxy's resolve no longer holds a service run to its budget (credgate/resolve.go → api/cred_core.go)"; return 1; }
   c11_go_tests svc_usage_test.go TestSvcProxyFilesByTenantAndStops TestSvcTenantLimitStopsOnlyThatTenant \
     TestSvcWholeBudgetStopsServiceNotPeople TestSvcOverBudgetFailureIsNotRetried TestSvcUsageMatchesCallbacks \
     TestSvcYieldsTightPool || return 1
@@ -2564,8 +2576,9 @@ drill_svc_standing_pass_escapes() {
     || { WHY="the standing pass is no longer behind pass:issue (svc_pass.go)"; return 1; }
   grep -qE 'var svcStandingProviders = \[\]string\{cred(vault|gate)\.Codex\}' "$tl/svc_pass.go" \
     || { WHY="a standing pass is no longer codex only (svc_pass.go)"; return 1; }
-  grep -q 's.svcStandingRevoked(row, now)' "$tl/fleet_session_cred.go" \
-    || { WHY="verify no longer re-reads a standing pass's token and principal (fleet_session_cred.go)"; return 1; }
+  grep -q 'e.d.Hub.SvcStandingRevoked(row, now)' "$tl/../credgate/pass.go" 2>/dev/null \
+    && grep -q 'return h.s.svcStandingRevoked(row, now)' "$tl/cred_core.go" 2>/dev/null \
+    || { WHY="verify no longer re-reads a standing pass's token and principal (credgate/pass.go → api/cred_core.go)"; return 1; }
   c11_go_tests svc_pass_test.go TestSvcPassScopeAndShape TestSvcPassNeedsAllowlist TestSvcPassRenew \
     TestSvcPassRevokedWithTokenOrPrincipal TestSvcPassMeteredAndBudgeted TestSvcPassYieldsEveryRequest || return 1
   c11_go_tests svc_pass_tenant_test.go TestSvcPassTenantValidation TestSvcPassTenantSettings \

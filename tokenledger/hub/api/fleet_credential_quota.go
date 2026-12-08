@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -92,46 +91,13 @@ func (s *Server) credentialSnapshot(c store.Credential) *model.LimitsSnapshot {
 	return snap
 }
 
-// dedupCredentials runs after authorization/pausing: an allowed alias must not
-// disappear just because another name for the same token was denied.
+// dedupCredentials runs after authorization/pausing (the core's Dedup).
 func (s *Server) dedupCredentials(rows []store.Credential) []store.Credential {
-	if !s.cred().On() {
-		return rows
-	}
-	seen := map[string]bool{}
-	out := make([]store.Credential, 0, len(rows))
-	for _, c := range rows {
-		id := s.cred().CredentialID(c)
-		if id != "" && seen[id] {
-			continue
-		}
-		seen[id] = true
-		out = append(out, c)
-	}
-	return out
+	return s.cred().Dedup(rows)
 }
 
-// A lease can race an operator replacing a label. Do not attach the new
-// identity to the old token; ask the proxy to resolve again instead.
+// leaseIdentified is a lease and its credential's identity (the core's
+// LeaseIdentified).
 func (s *Server) leaseIdentified(ctx context.Context, owner, provider, account string) (credgate.Access, string, error) {
-	before, err := s.credStore().Credential(owner, provider, account)
-	if err != nil {
-		return credgate.Access{}, "", err
-	}
-	if before == nil {
-		return credgate.Access{}, "", store.ErrNoCredential
-	}
-	id := s.cred().CredentialID(*before)
-	acc, err := s.cred().Lease(ctx, owner, provider, account)
-	if err != nil {
-		return acc, "", err
-	}
-	after, err := s.credStore().Credential(owner, provider, account)
-	if err != nil {
-		return credgate.Access{}, "", err
-	}
-	if after == nil || id != s.cred().CredentialID(*after) {
-		return credgate.Access{}, "", errors.New("credential changed while leasing; retry")
-	}
-	return acc, id, nil
+	return s.cred().LeaseIdentified(ctx, owner, provider, account)
 }

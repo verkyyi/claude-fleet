@@ -127,7 +127,7 @@ func (s *Server) recycleClearAs(a store.FleetAccount, now time.Time, keep string
 				log.Printf("fleet: recycle %s: passes of kept node %s: %v", who, ep.ID, err)
 			}
 			passes += n
-			s.sessCred.drop("")
+			s.cred().ForgetPass("")
 			s.revNodePasses(ep, now)
 			if s.nodes.get(ep.ID) != nil {
 				// it reconnects with the same token once the wash is done

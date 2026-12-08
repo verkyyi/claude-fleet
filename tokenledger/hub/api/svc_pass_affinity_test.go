@@ -108,7 +108,7 @@ func TestSvcPassCodexContinuationRecorded(t *testing.T) {
 	if err := s.Store.NoteRefreshError(b.Owner, credvault.Codex, b.Account, "refresh: HTTP 500 (fixture)", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	s.limits.mark(credvault.Codex, b.Owner, s.Vault.CredentialID(*c), time.Now().Add(time.Hour))
+	s.limits.Mark(credvault.Codex, b.Owner, s.Vault.CredentialID(*c), time.Now().Add(time.Hour))
 	router := &credproxy.HubResolver{URL: r.h.http.URL, Token: cpToken}
 	if err := router.RecordCodexAffinity(t.Context(), standing, credproxy.Resolution{Owner: b.Owner, Account: b.Account, AccountID: sec,
 		CredentialID: s.Vault.CredentialID(*c)}, []string{credproxy.CodexReference("id", "resp_after_refresh_failed")}); err != nil {

@@ -60,15 +60,16 @@ const (
 // member's own subscription they paused — "on", or no row. Leased flagged
 // paused like a paused pool row (a node starts no new session on it) and never
 // chosen by the central proxy.
-const OwnPausedPrefix = "own.paused."
+const OwnPausedPrefix = credgate.OwnPausedPrefix
 
 func ownPausedKey(principal, provider, account string) string {
-	return OwnPausedPrefix + principal + "/" + provider + "/" + account
+	return credgate.OwnPausedKey(principal, provider, account)
 }
 
-// ownPaused says whether c is a member's own row its owner paused.
+// ownPaused says whether c is a member's own row its owner paused (the
+// core's rule, P1 ③a).
 func ownPaused(settings map[string]string, c store.Credential) bool {
-	return c.PrincipalID != store.PoolPrincipal && strings.EqualFold(settings[ownPausedKey(c.PrincipalID, c.Provider, c.Account)], "on")
+	return credgate.OwnPaused(settings, c)
 }
 
 // The providers' own sign-in, as their CLIs run it: Claude Code's
@@ -530,7 +531,7 @@ func (s *Server) ownAllow(pid, uuid string, add bool, actor string) string {
 		changed = append(changed, key)
 	}
 	if len(changed) > 0 {
-		s.sessCred.drop("")
+		s.cred().ForgetPass("")
 	}
 	return strings.Join(changed, ",")
 }

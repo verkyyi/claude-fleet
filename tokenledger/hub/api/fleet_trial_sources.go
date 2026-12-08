@@ -2,7 +2,6 @@ package api
 
 import (
 	"log"
-	"sort"
 	"strings"
 	"time"
 
@@ -29,7 +28,7 @@ import (
 // credVerdict), so the node lease, the pool manifest and the central proxy's
 // choice all honour it. fleet.trial.cred_allow (#4260) still narrows an
 // instant trial's IDs on top. A full member is never touched.
-const TrialSourcesKey = "fleet.trial.sources"
+const TrialSourcesKey = credgate.TrialSourcesKey
 
 const trialSourcesDefault = "pool,byo"
 
@@ -120,26 +119,7 @@ func (s *Server) trialSourcesAllow(settings map[string]string, p *credPolicy) {
 	p.Sources = cls
 }
 
-// sourcesWhy is "" when c's class is in p's sources, else the readable
-// refusal the lease, the proxy and the policy view carry.
-func (p credPolicy) sourcesWhy(c store.Credential) string {
-	if p.Sources == nil || c.Provider == credgate.GitHub || p.Sources[c.Source()] {
-		return ""
-	}
-	if p.Sources[store.SourceBYO] && len(p.Sources) == 1 {
-		return "trials use only their own subscription now (" + TrialSourcesKey + "=byo): connect your own Claude or ChatGPT subscription · 试用现在只用你自己的订阅：请先接上自己的 Claude 或 ChatGPT 订阅"
-	}
-	return "a " + c.Source() + " subscription is not a source trials may use (" + TrialSourcesKey + "=" + sourcesWords(p.Sources) + ") · 试用不能用这类订阅"
-}
-
-func sourcesWords(cls map[string]bool) string {
-	var w []string
-	for c := range cls {
-		w = append(w, c)
-	}
-	sort.Strings(w)
-	return strings.Join(w, ",")
-}
+func sourcesWords(cls map[string]bool) string { return credgate.SourcesWords(cls) }
 
 // trialNeedsOwn says whether pid, a trial identity, is limited to its own
 // subscription by fleet.trial.sources and has none it could use (none
@@ -173,6 +153,6 @@ func (s *Server) setCredentialSource(principal, provider, account, class string,
 	if err := s.Store.SetCredentialSource(principal, provider, account, class, now); err != nil {
 		return err
 	}
-	s.sessCred.drop("")
+	s.cred().ForgetPass("")
 	return nil
 }

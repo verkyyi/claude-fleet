@@ -1,13 +1,8 @@
 package api
 
 import (
-	"crypto/ed25519"
-	"crypto/hmac"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -80,18 +74,18 @@ import (
 // routes answer 503 session_cred_off and nothing else changes.
 
 const (
-	sessionCredPrefix = "fcp-h1"
+	sessionCredPrefix = credgate.PassPrefix
 	// sessionCred2Prefix is the pass a verifier checks itself (#3698).
-	sessionCred2Prefix = "fcp-h2"
+	sessionCred2Prefix = credgate.Pass2Prefix
 	// SessionCredKindH2 is what a node asks for to get one.
-	SessionCredKindH2 = "fcp-h2"
+	SessionCredKindH2 = credgate.PassKindH2
 	// SessionCredTTL is a pass's default (and longest) life: four hours
 	// (claude-fleet#3561, 发起人拍板 20 — a session can read its pass, so a
 	// copy taken out of it is good for hours, not a day). A pass minted
 	// longer before is renewed to this.
-	SessionCredTTL = 4 * time.Hour
+	SessionCredTTL = credgate.PassTTL
 	// sessionCredMinTTL is the shortest life a caller may ask for.
-	sessionCredMinTTL = 5 * time.Minute
+	sessionCredMinTTL = credgate.PassMinTTL
 	// sessionCredRenewLeft is when the machine's proxy renews: once less than
 	// this share of the pass's life is left (the answer's renew_after) —
 	// renewed when it is used, never on a clock of its own.
@@ -103,42 +97,29 @@ const (
 	// is still alive (its wrapper revokes the pass at exit). Verify still
 	// refuses a lapsed pass; only /renew takes it back. Mirrors
 	// HUB_RENEW_GRACE in bin/fleet-cred-proxy.py.
-	SessionCredRenewGrace = 7 * 24 * time.Hour
+	SessionCredRenewGrace = credgate.PassRenewGrace
 	// sessionCredCacheTTL bounds how stale a verify may be: a revocation
 	// made on another replica (or straight in the store) is seen within it.
 	// One made through this hub's own routes is seen at once.
-	sessionCredCacheTTL = 30 * time.Second
+	sessionCredCacheTTL = credgate.PassCacheTTL
 
 	// Refusal reasons (the "error" of a non-200 answer).
-	SessionCredOff = "session_cred_off"
+	SessionCredOff = credgate.PassOff
 )
 
 // sessionCredProviders are what a pass can cover: the subscriptions, and a
 // DeepSeek API key (task J7BN — Claude Code pointed at DeepSeek's
 // Anthropic-compatible API through the cluster proxy). GitHub stays each
 // person's own login (EPIC #1967 «这批不做»).
-var sessionCredProviders = []string{credgate.Claude, credgate.Codex, credgate.DeepSeek}
+var sessionCredProviders = credgate.PassProviders
 
 // nodeAgentNames are the coding agents a node may start: DeepSeek is not
 // one — its sessions are Claude Code — so the pickers never list it.
 var nodeAgentNames = []string{credgate.Claude, credgate.Codex}
 
-// sessionCredClaims is a pass's signed content.
-type sessionCredClaims struct {
-	V         int      `json:"v"`
-	ID        string   `json:"id"`
-	Principal string   `json:"principal"`
-	WorkerID  string   `json:"worker_id"`
-	Machine   string   `json:"machine"`
-	Providers []string `json:"providers"`
-	Iat       int64    `json:"iat"`
-	Exp       int64    `json:"exp"`
-	// A service run's pass (claude-fleet#4006): the service, the tenant and
-	// the run its usage is filed under. Empty on a person's pass.
-	Svc    string `json:"svc,omitempty"`
-	Tenant string `json:"tenant,omitempty"`
-	Run    string `json:"run,omitempty"`
-}
+// sessionCredClaims is a pass's signed content: the core's PassClaims
+// (P1 ③a, hub/credgate/pass.go).
+type sessionCredClaims = credgate.PassClaims
 
 // LoadSessionCredKey reads the pass signing key:
 // CCQUOTA_FLEET_SESSION_CRED_KEY_FILE (a Secret mount) wins over
@@ -176,292 +157,41 @@ func loadSessionCredKey(getenv func(string) string, name string) (key []byte, ok
 	return nil, true, errors.New("session pass key must be 32 bytes, base64 encoded (openssl rand -base64 32)")
 }
 
-// signSessionCred is the hub's signature over a pass's claims.
-func signSessionCred(c sessionCredClaims, key []byte) string {
-	raw, _ := json.Marshal(c)
-	body := sessionCredPrefix + "." + base64.RawURLEncoding.EncodeToString(raw)
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(body))
-	return body + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
+// The pass codec, the verified-pass cache and verification moved into the
+// credential gateway core in P1 ③a (hub/credgate/pass.go); these names keep
+// the hub's callers and tests reading as before.
+var (
+	signSessionCred   = credgate.SignPassH1
+	signSessionCred2  = credgate.SignPassH2
+	parseSessionCred  = credgate.ParsePassH1
+	parseSessionCred2 = credgate.ParsePassH2
+)
 
-// signSessionPass signs c as its kind says: v 2 → fcp-h2 with the relay key,
-// else fcp-h1 with the HMAC key.
-func (s *Server) signSessionPass(c sessionCredClaims) string {
-	if c.V == 2 && len(s.RelaySignKey) == ed25519.PrivateKeySize {
-		return signSessionCred2(c, s.RelaySignKey)
-	}
-	c.V = 1
-	return signSessionCred(c, s.SessionCredKey)
-}
+// sigBadWhy is the refusal a pass signed with another key gets.
+const sigBadWhy = credgate.PassSigBad
 
-// signSessionCred2 is an fcp-h2's Ed25519 signature over its claims.
-func signSessionCred2(c sessionCredClaims, key ed25519.PrivateKey) string {
-	raw, _ := json.Marshal(c)
-	body := sessionCred2Prefix + "." + base64.RawURLEncoding.EncodeToString(raw)
-	return body + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(key, []byte(body)))
-}
+// signSessionPass signs c as its kind says (the core's SignPass).
+func (s *Server) signSessionPass(c sessionCredClaims) string { return s.cred().SignPass(c) }
 
 // SessionPub is the public half a verifier checks fcp-h2 with ("" = none
 // minted here).
-func (s *Server) SessionPub() string {
-	if len(s.SessionCredKey) == 0 {
-		return ""
-	}
-	return s.RelayPub()
-}
+func (s *Server) SessionPub() string { return s.cred().PassPub() }
 
 // SessionPubPrev is the retiring key's public half while a rotation
 // overlaps (claude-fleet#4138; "" = none).
-func (s *Server) SessionPubPrev() string {
-	if len(s.SessionCredKey) == 0 {
-		return ""
-	}
-	return s.RelayPubPrev()
-}
+func (s *Server) SessionPubPrev() string { return s.cred().PassPubPrev() }
 
-// parseSessionPass is parseSessionCred for either kind, under the current
-// key and — while a rotation overlaps (claude-fleet#4138) — the retiring one.
+// parseSessionPass is either kind's codec under the current and retiring keys.
 func (s *Server) parseSessionPass(tok string, now time.Time) (*sessionCredClaims, string) {
-	if strings.HasPrefix(strings.TrimSpace(tok), sessionCred2Prefix+".") {
-		c, why := (*sessionCredClaims)(nil), "signature does not verify (not issued by this hub)"
-		for _, pub := range s.relayPubs() {
-			if c, why = parseSessionCred2(tok, pub, now); c != nil || why != sigBadWhy {
-				break
-			}
-		}
-		return c, why
-	}
-	c, why := parseSessionCred(tok, s.SessionCredKey, now)
-	if c == nil && why == sigBadWhy && len(s.SessionCredKeyPrev) > 0 {
-		return parseSessionCred(tok, s.SessionCredKeyPrev, now)
-	}
-	return c, why
+	return s.cred().ParsePass(tok, now)
 }
 
-// sigBadWhy is the refusal a pass signed with another key gets.
-const sigBadWhy = "signature does not verify (not issued by this hub)"
+// SessionCredView is verify's answer (credgate.PassView).
+type SessionCredView = credgate.PassView
 
-// parseSessionCred2 checks an fcp-h2's shape, signature and life.
-func parseSessionCred2(tok string, pub ed25519.PublicKey, now time.Time) (*sessionCredClaims, string) {
-	parts := strings.Split(strings.TrimSpace(tok), ".")
-	if len(parts) != 3 || parts[0] != sessionCred2Prefix {
-		return nil, "malformed"
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[2], "="))
-	if err != nil {
-		return nil, "malformed"
-	}
-	if len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, []byte(parts[0]+"."+parts[1]), sig) {
-		return nil, sigBadWhy
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
-	if err != nil {
-		return nil, "malformed"
-	}
-	var c sessionCredClaims
-	if err := json.Unmarshal(raw, &c); err != nil || c.V != 2 || c.ID == "" {
-		return nil, "malformed claims"
-	}
-	if !time.Unix(c.Exp, 0).After(now) {
-		return &c, "expired"
-	}
-	return &c, ""
-}
-
-// parseSessionCred checks a pass's shape, signature and life — everything
-// that needs no row. The reason is what verify reports.
-func parseSessionCred(tok string, key []byte, now time.Time) (*sessionCredClaims, string) {
-	parts := strings.Split(strings.TrimSpace(tok), ".")
-	if len(parts) != 3 || parts[0] != sessionCredPrefix {
-		return nil, "malformed"
-	}
-	got, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[2], "="))
-	if err != nil {
-		return nil, "malformed"
-	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(parts[0] + "." + parts[1]))
-	if !hmac.Equal(mac.Sum(nil), got) {
-		return nil, sigBadWhy
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
-	if err != nil {
-		return nil, "malformed"
-	}
-	var c sessionCredClaims
-	if err := json.Unmarshal(raw, &c); err != nil || c.V != 1 || c.ID == "" {
-		return nil, "malformed claims"
-	}
-	if !time.Unix(c.Exp, 0).After(now) {
-		return &c, "expired"
-	}
-	return &c, ""
-}
-
-// sessionCredCache keeps each pass's row (and its machine / person
-// revocation) for at most sessionCredCacheTTL.
-type sessionCredCache struct {
-	mu sync.Mutex
-	m  map[string]sessionCredEntry
-}
-
-type sessionCredEntry struct {
-	row    store.SessionCred
-	revWhy string // a machine / person revocation, "" for none
-	// offWhy: the person's machine allowlist leaves this machine out
-	// (claude-fleet#3824) — not a revocation: the pass works again once the
-	// list lets the machine back.
-	offWhy string
-	at     time.Time
-}
-
-func (c *sessionCredCache) get(id string, now time.Time) (sessionCredEntry, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	e, ok := c.m[id]
-	if !ok || now.Sub(e.at) >= sessionCredCacheTTL || now.Before(e.at) {
-		return e, false
-	}
-	return e, true
-}
-
-func (c *sessionCredCache) put(id string, e sessionCredEntry) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.m == nil {
-		c.m = map[string]sessionCredEntry{}
-	}
-	for k, old := range c.m { // keep it small: drop what has gone stale
-		if e.at.Sub(old.at) >= sessionCredCacheTTL {
-			delete(c.m, k)
-		}
-	}
-	c.m[id] = e
-}
-
-// drop forgets one pass, or every pass for id "".
-func (c *sessionCredCache) drop(id string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if id == "" {
-		c.m = nil
-		return
-	}
-	delete(c.m, id)
-}
-
-// SessionCredView is verify's answer.
-type SessionCredView struct {
-	Valid     bool     `json:"valid"`
-	Reason    string   `json:"reason,omitempty"`
-	ID        string   `json:"id,omitempty"`
-	Principal string   `json:"principal,omitempty"`
-	WorkerID  string   `json:"worker_id,omitempty"`
-	Machine   string   `json:"machine,omitempty"`
-	Providers []string `json:"providers,omitempty"`
-	Exp       int64    `json:"exp,omitempty"`
-	Revoked   bool     `json:"revoked"`
-}
-
-// verifySessionCred is the whole check: signature, life, the row (cached
-// ≤ sessionCredCacheTTL unless fresh), its revocation, and the machine's /
-// person's. wantPrincipal / wantProvider narrow it when the verifier knows
-// whom the request is for, or which provider it is going to.
+// verifySessionCred is the core's whole check of a pass (VerifyPass).
 func (s *Server) verifySessionCred(tok, wantPrincipal, wantProvider string, fresh bool, now time.Time) (SessionCredView, *sessionCredClaims) {
-	if len(s.SessionCredKey) == 0 {
-		return SessionCredView{Reason: SessionCredOff}, nil
-	}
-	c, why := s.parseSessionPass(tok, now)
-	if c == nil {
-		return SessionCredView{Reason: why}, nil
-	}
-	v := SessionCredView{ID: c.ID, Principal: c.Principal, WorkerID: c.WorkerID, Machine: c.Machine,
-		Providers: c.Providers, Exp: c.Exp}
-	if why != "" {
-		v.Reason = why
-		return v, c
-	}
-	e, ok := s.sessCred.get(c.ID, now)
-	if !ok || fresh {
-		row, err := s.credStore().SessionCredByID(c.ID)
-		if errors.Is(err, store.ErrNoSessionCred) {
-			v.Reason = "unknown pass"
-			return v, c
-		}
-		if err != nil {
-			v.Reason = "hub error: " + err.Error()
-			return v, c
-		}
-		e = sessionCredEntry{row: row, at: now}
-		rev, err := s.credStore().RevokedFor(row.Machine, row.PrincipalID)
-		if err != nil {
-			v.Reason = "hub error: " + err.Error()
-			return v, c
-		}
-		if rev != nil {
-			e.revWhy = "this machine"
-			switch {
-			case rev.Hostname != "" && rev.PrincipalID != "":
-				e.revWhy = "this person on this machine"
-			case rev.Hostname == "":
-				e.revWhy = "this person"
-			}
-			e.revWhy += " was revoked at " + rev.RevokedAt.Format(time.RFC3339)
-		}
-		if row.Machine == svcStandingMachine && e.revWhy == "" {
-			// a service's standing pass lives no longer than the token that
-			// minted it and its principal (svc_pass.go)
-			if e.revWhy, err = s.svcStandingRevoked(row, now); err != nil {
-				v.Reason = "hub error: " + err.Error()
-				return v, c
-			}
-		}
-		mwhy, err := s.machineDeniedFor(row.EndpointID, row.Machine, row.PrincipalID)
-		if err != nil {
-			v.Reason = "hub error: " + err.Error()
-			return v, c
-		}
-		if mwhy != "" {
-			e.offWhy = MachineDisabledWord + "：" + mwhy
-		}
-		s.sessCred.put(c.ID, e)
-	}
-	row := e.row
-	// Tenant policy is live even when the session row is cached. Run tenants
-	// retain their existing contract; only standing passes use this allowlist.
-	if row.Machine == svcStandingMachine {
-		if row.Tenant != c.Tenant {
-			v.Reason = "does not match the tenant on record"
-			return v, c
-		}
-		allowed, err := s.svcTenantAllowed(c.Principal, c.Tenant)
-		if err != nil {
-			v.Reason = "hub error: " + err.Error()
-			return v, c
-		}
-		if !allowed {
-			v.Revoked, v.Reason = true, "tenant_not_allowed: the service tenant "+c.Tenant+" is disabled"
-			return v, c
-		}
-	}
-	switch {
-	case row.PrincipalID != c.Principal || row.WorkerID != c.WorkerID || row.Machine != c.Machine:
-		v.Reason = "does not match the pass on record"
-	case row.RevokedAt != nil:
-		v.Revoked, v.Reason = true, "revoked at "+row.RevokedAt.Format(time.RFC3339)+optional(" by "+row.RevokedBy, row.RevokedBy != "")
-	case e.revWhy != "":
-		v.Revoked, v.Reason = true, e.revWhy
-	case e.offWhy != "":
-		v.Reason = e.offWhy
-	case wantPrincipal != "" && wantPrincipal != c.Principal:
-		v.Reason = "issued to another principal"
-	case wantProvider != "" && !hasString(c.Providers, wantProvider):
-		v.Reason = "does not cover " + wantProvider
-	default:
-		v.Valid = true
-	}
-	return v, c
+	return s.cred().VerifyPass(tok, wantPrincipal, wantProvider, fresh, now)
 }
 
 // sessionCredNode is the node a request proves (its signature, else its
@@ -556,42 +286,13 @@ func (s *Server) inspectSessionCred(w http.ResponseWriter, r *http.Request, ep *
 		refuse()
 		return
 	}
-	now := time.Now()
-	original, why := s.parseSessionPass(req.Original, now)
-	if original == nil || (why != "" && why != "expired") {
+	out, ok := s.cred().InspectPass(credgate.InspectRequest{Original: req.Original, Effective: req.Effective,
+		WorkerID: req.WorkerID, Provider: req.Provider}, ep.ID, time.Now())
+	if !ok {
 		refuse()
 		return
 	}
-	v, effective := s.verifySessionCred(req.Effective, original.Principal, req.Provider, true, now)
-	if !v.Valid || effective == nil || original.ID != effective.ID || original.WorkerID != effective.WorkerID ||
-		original.Machine != effective.Machine || original.Principal != effective.Principal ||
-		strings.Join(original.Providers, "\x00") != strings.Join(effective.Providers, "\x00") || effective.WorkerID != req.WorkerID {
-		refuse()
-		return
-	}
-	row, err := s.credStore().SessionCredByID(effective.ID)
-	if err != nil || row.EndpointID != ep.ID || row.RevokedAt != nil || !row.ExpiresAt.After(now) ||
-		row.PrincipalID != effective.Principal || row.WorkerID != effective.WorkerID || row.Machine != effective.Machine ||
-		strings.Join(row.Providers, "\x00") != strings.Join(effective.Providers, "\x00") {
-		refuse()
-		return
-	}
-	if principal, err := s.principalForLease(row.EndpointID, row.Machine, row.OSUser, now); err != nil || principal != row.PrincipalID {
-		refuse()
-		return
-	}
-	bind, err := s.credStore().SessionBindFor(req.WorkerID, req.Provider)
-	if err != nil && !errors.Is(err, store.ErrNoSessionBind) {
-		refuse()
-		return
-	}
-	var binding any
-	if err == nil {
-		binding = bind
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"id": row.ID, "principal": row.PrincipalID,
-		"worker_id": row.WorkerID, "machine": row.Machine, "endpoint_id": row.EndpointID,
-		"provider": req.Provider, "binding": binding})
+	writeJSON(w, http.StatusOK, out)
 }
 
 // sessionCredIssueRequest is the (optional) body of an issue.
@@ -714,45 +415,21 @@ func (s *Server) issueSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if rev, err := s.credStore().RevokedFor(host, principal); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	} else if rev != nil {
-		audit(c, fl.FleetID, "refused:"+LeaseRevoked)
-		sessionCredRefuse(w, http.StatusForbidden, LeaseRevoked, "revoked at "+rev.RevokedAt.Format(time.RFC3339))
-		return
+	claims, tok, err := s.cred().MintPass(credgate.Claims{Sub: principal, WorkerID: c.WorkerID, WorkerKey: c.label(),
+		FleetID: fl.FleetID, Machine: host, OSUser: user, Endpoint: ep.ID},
+		credgate.MintRequest{Providers: providers, TTL: ttl, Kind: req.Kind}, now)
+	var refusal *credgate.Refusal
+	if errors.As(err, &refusal) {
+		audit(c, fl.FleetID, "refused:"+refusal.Code)
 	}
-	if mwhy, err := s.machineDeniedFor(ep.ID, host, principal); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	} else if mwhy != "" {
-		audit(c, fl.FleetID, "refused:"+LeaseMachineOff)
-		sessionCredRefuse(w, http.StatusForbidden, LeaseMachineOff, MachineDisabledWord+"："+mwhy)
-		return
-	}
-	var rnd [16]byte
-	if _, err := rand.Read(rnd[:]); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	iat := now.Truncate(time.Second)
-	v := 1
-	if req.Kind == SessionCredKindH2 && len(s.RelaySignKey) == ed25519.PrivateKeySize {
-		v = 2
-	}
-	claims := sessionCredClaims{V: v, ID: "sc_" + hex.EncodeToString(rnd[:]), Principal: principal, WorkerID: c.WorkerID,
-		Machine: host, Providers: providers, Iat: iat.Unix(), Exp: iat.Add(ttl).Unix()}
-	row := store.SessionCred{ID: claims.ID, PrincipalID: principal, WorkerID: c.WorkerID, WorkerKey: c.label(),
-		FleetID: fl.FleetID, Machine: host, OSUser: user, EndpointID: ep.ID, Providers: providers,
-		IssuedAt: iat, ExpiresAt: time.Unix(claims.Exp, 0)}
-	if err := s.credStore().AddSessionCred(row); err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+	if err != nil {
+		credRefuse(w, err)
 		return
 	}
 	trustSet, _ := s.trustSettings(now)
 	audit(c, fl.FleetID, "issued "+claims.ID+" to "+principal+" ("+strings.Join(providers, ",")+") until "+
 		time.Unix(claims.Exp, 0).UTC().Format(time.RFC3339)+" · "+trustWord(s.endpointTrust(ep.ID, host, trustSet)))
-	writeJSON(w, http.StatusOK, sessionCredAnswer(s.signSessionPass(claims), claims))
+	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, claims))
 }
 
 // renewSessionCred hands the issuing node the same pass with a new expiry —
@@ -767,61 +444,19 @@ func (s *Server) renewSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 		sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument", "body must be {\"cred\": \"fcp-h1.…\" | \"fcp-h2.…\"}")
 		return
 	}
-	// A lapsed pass (#2012) is checked as of its own last second: the row,
-	// its revocation, the machine's and the person's all still apply.
-	at := now
-	if pc, why := s.parseSessionPass(req.Cred, now); why == "expired" && pc != nil {
-		at = time.Unix(pc.Exp-1, 0)
-	}
-	v, c := s.verifySessionCred(req.Cred, "", "", true, at)
-	if !v.Valid {
-		sessionCredRefuse(w, http.StatusForbidden, "invalid", v.Reason)
-		return
-	}
-	row, err := s.credStore().SessionCredByID(c.ID)
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	// The grace runs from the newest expiry on record — the session may
-	// still hold the string it was born with, older than its last renewal.
-	lapsed := !row.ExpiresAt.After(now)
-	if lapsed && !row.ExpiresAt.Add(SessionCredRenewGrace).After(now) {
-		sessionCredRefuse(w, http.StatusForbidden, "invalid", "the pass ran out "+row.ExpiresAt.UTC().Format(time.RFC3339)+", past the renewal grace")
-		return
-	}
 	host, user := s.nodeIdentity(ep)
 	actor := "node:" + user + "@" + host
-	if row.EndpointID != ep.ID {
-		sessionCredRefuse(w, http.StatusNotFound, "not_found", "no such pass on this node")
-		return
-	}
-	if p, err := s.principalForLease(row.EndpointID, row.Machine, row.OSUser, now); err != nil || p != row.PrincipalID {
-		sessionCredRefuse(w, http.StatusForbidden, LeaseNoPrincipal, row.OSUser+" on "+row.Machine+" is no longer "+row.PrincipalID)
-		return
-	}
-	ttl := time.Duration(c.Exp-c.Iat) * time.Second
-	if ttl < sessionCredMinTTL || ttl > SessionCredTTL {
-		ttl = SessionCredTTL
-	}
-	iat := now.Truncate(time.Second)
-	nc := *c
-	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
-	ok, err := s.credStore().RenewSessionCred(c.ID, time.Unix(nc.Exp, 0), now, now.Add(-SessionCredRenewGrace))
+	rn, err := s.cred().RenewPass(credgate.Claims{Endpoint: ep.ID}, req.Cred, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credRefuse(w, err)
 		return
 	}
-	s.sessCred.drop(c.ID)
-	if !ok {
-		sessionCredRefuse(w, http.StatusForbidden, "invalid", "the pass was revoked or ran out")
-		return
-	}
+	row, nc := rn.Row, rn.Claims
 	if err := s.Store.FleetAuditWorker(actor, row.WorkerID, row.WorkerKey, "session_cred", row.FleetID,
-		"renewed "+c.ID+optional(" (lapsed)", lapsed)+" until "+time.Unix(nc.Exp, 0).UTC().Format(time.RFC3339), "", now); err != nil {
+		"renewed "+nc.ID+optional(" (lapsed)", rn.Lapsed)+" until "+time.Unix(nc.Exp, 0).UTC().Format(time.RFC3339), "", now); err != nil {
 		log.Printf("fleet audit: %v", err)
 	}
-	writeJSON(w, http.StatusOK, sessionCredAnswer(s.signSessionPass(nc), nc))
+	writeJSON(w, http.StatusOK, sessionCredAnswer(rn.Token, nc))
 }
 
 // handleSessionCredVerify answers a verifier.
@@ -844,27 +479,17 @@ func (s *Server) handleSessionCredVerify(w http.ResponseWriter, r *http.Request)
 // sessionCredCacheTTL on any other.
 func (s *Server) revokeSessionCred(w http.ResponseWriter, r *http.Request, id string, ep *store.Endpoint) {
 	now := time.Now()
-	row, err := s.credStore().SessionCredByID(id)
-	if errors.Is(err, store.ErrNoSessionCred) || (err == nil && ep != nil && row.EndpointID != ep.ID) {
-		sessionCredRefuse(w, http.StatusNotFound, "not_found", "no such pass"+optional(" on this node", ep != nil))
-		return
-	}
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	actor := "operator"
+	actor, endpointID := "operator", ""
 	if ep != nil {
 		host, user := s.nodeIdentity(ep)
-		actor = "node:" + user + "@" + host
+		actor, endpointID = "node:"+user+"@"+host, ep.ID
 	}
 	reason := strings.TrimSpace(r.URL.Query().Get("reason"))
-	ok, err := s.credStore().RevokeSessionCred(id, actor, reason, now)
+	row, ok, err := s.cred().RevokePass(id, endpointID, actor, reason, now)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		credRefuse(w, err)
 		return
 	}
-	s.sessCred.drop(id)
 	if ok {
 		s.revRecord([]store.Revocation{{JTI: "fcp:" + id, Machine: revMachine(row.Machine), Principal: row.PrincipalID,
 			Exp: row.ExpiresAt.Unix(), Src: "session:" + id, Reason: reason}}, now)
@@ -887,7 +512,7 @@ func (s *Server) listSessionCreds(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusBadRequest, "signed_before must be RFC3339")
 			return
 		}
-		n, err := s.credStore().SessionCredsSignedBefore(t, time.Now().Add(-SessionCredRenewGrace))
+		n, err := s.cred().PassesSignedBefore(t, time.Now())
 		if err != nil {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -896,7 +521,7 @@ func (s *Server) listSessionCreds(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	all := r.URL.Query().Get("all") == "1"
-	rows, err := s.credStore().SessionCreds(!all, time.Now(), 500)
+	rows, err := s.cred().Passes(!all, time.Now(), 500)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return

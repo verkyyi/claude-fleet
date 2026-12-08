@@ -96,8 +96,8 @@ type NodeCredentialsResponse struct {
 // Lease refusal reasons, the "error" of a non-200 answer — the agent branches
 // on them.
 const (
-	LeaseRevoked     = "revoked"
-	LeaseNoPrincipal = "no_principal"
+	LeaseRevoked     = credgate.RefuseRevoked
+	LeaseNoPrincipal = credgate.RefuseNoPrincipal
 	LeaseVaultOff    = "vault_off"
 	// LeaseComputeOff: the login only coordinates (claude-fleet#1719,
 	// CCQUOTA_FLEET_COMPUTE=0) — it borrows no account; it uses its own.
@@ -105,7 +105,7 @@ const (
 	// LeaseVaultLocked: the vault's key lives in KMS and KMS has not
 	// unwrapped it (claude-fleet#1417). Nothing is issued meanwhile — there
 	// is no plain key to fall back to — and the hub raises a critical finding.
-	LeaseVaultLocked = "vault_locked"
+	LeaseVaultLocked = credgate.RefuseVaultLocked
 	// LeaseNotSeparated: a login whose newest heartbeat does not say
 	// credsep=separated (claude-fleet#2295; every login since #4607). Nothing is issued —
 	// its sessions take the proxy's central route instead (/v1/node/self
@@ -113,7 +113,7 @@ const (
 	LeaseNotSeparated = "not_separated"
 	// LeaseMachineOff: the person's machine allowlist leaves this machine
 	// out (claude-fleet#3824) — the login stays, nothing is issued to it.
-	LeaseMachineOff = "machine_off"
+	LeaseMachineOff = credgate.RefuseMachineOff
 )
 
 // credsepGated says whether a login must be refused real tokens
@@ -318,7 +318,7 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 		}
 		creds = kept
 	}
-	creds = pol.Pools.order(creds) // own → organization → platform (task PNWW)
+	creds = pol.Pools.Order(creds) // own → organization → platform (task PNWW)
 	// A node's local pool must not count or refresh token aliases twice.
 	// Explicitly withdraw the redundant names so an older local copy is removed.
 	seenIDs := map[string]bool{}
@@ -801,7 +801,7 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 	s.relayCacheReset() // a revoked machine's relay pass stops now (#1974)
 	audit.Detail = joinDetail(audit.Detail, "by "+actorOf(r))
 	_ = s.credStore().AddCredAudit(audit)
-	s.sessCred.drop("") // a session pass of the revoked machine / person stops at once (#1969)
+	s.cred().ForgetPass("") // a session pass of the revoked machine / person stops at once (#1969)
 	// … and every node leases again at once (#3744)
 	s.BroadcastCreds(audit.Action)
 	writeJSON(w, http.StatusOK, map[string]string{"ok": audit.Action})

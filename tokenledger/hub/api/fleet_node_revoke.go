@@ -118,7 +118,7 @@ func (s *Server) handleNodeRevoke(w http.ResponseWriter, r *http.Request) {
 // on its passes.
 func (s *Server) revokeNodeRest(ep *store.Endpoint, now time.Time, closeLink bool) (relay, linkClosed bool) {
 	s.forgetIdentity(ep.ID)
-	s.sessCred.drop("")
+	s.cred().ForgetPass("")
 	host, osUser := s.nodeIdentity(ep)
 	if host != "" && osUser != "" {
 		if settings, err := s.Store.FleetSettings(); err != nil {

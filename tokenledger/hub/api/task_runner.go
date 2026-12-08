@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -44,10 +45,10 @@ const (
 	TaskRunnerTurnMinsKey = "fleet.task_runner.turn_minutes"
 	TaskRunnerClusterKey  = "fleet.task_runner.cluster"
 	TaskRunnerPath        = "/v1/svc/tasks/"
-	taskRunnerMachine     = "task-runner"
+	taskRunnerMachine     = credgate.TaskRunnerMachine
 	// taskRunnerEndpoint stands for the runner where an endpoint id goes in
 	// the credential proxy's policy reads; no real endpoint id looks like it.
-	taskRunnerEndpoint     = "machine:task-runner"
+	taskRunnerEndpoint     = credgate.TaskRunnerEndpoint
 	taskRunnerWorkerPrefix = "runner/"
 	taskRunnerLease        = 90 * time.Second
 	taskRunnerPassGrace    = 2 * time.Minute
@@ -440,7 +441,7 @@ func (s *Server) runnerPassEnd(passID, why string, now time.Time) {
 	if err != nil {
 		log.Printf("task runner: revoke pass %s: %v", passID, err)
 	}
-	s.sessCred.drop(passID)
+	s.cred().ForgetPass(passID)
 	if row, err := s.Store.SessionCredByID(passID); ok && err == nil {
 		s.revRecord([]store.Revocation{{JTI: "fcp:" + row.ID, Machine: revMachine(row.Machine), Principal: row.PrincipalID,
 			Exp: row.ExpiresAt.Unix(), Src: "session:" + row.ID, Reason: why}}, now)

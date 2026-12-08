@@ -453,7 +453,7 @@ func (s *Server) emPersonStop(ctx context.Context, actor, target, reason string,
 		} else {
 			_ = s.Store.AddCredAudit(store.CredAudit{Action: store.CredRevoke, PrincipalID: pid, Detail: joinDetail(why, "by "+actor)})
 			s.relayCacheReset()
-			s.sessCred.drop("")
+			s.cred().ForgetPass("")
 			s.BroadcastCreds(store.CredRevoke)
 		}
 	}
