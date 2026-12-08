@@ -687,6 +687,22 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - 拉到后写自己的 `fleet_audit` / `fleet_alerts` / 通知，再向节点推「凭据变了」。
 - 核心不依赖 hub 在线：事件留在核心库里，hub 恢复后补拉。保留 7 天。
 
+### 5.8 打开远程接法之前必须做完
+
+③c 的独立安全审查（只读代码）里，下面这些不在 ③c 的 PR 里做。开关默认关，内嵌接法不受影响；**任何一处生产环境设 `CCQUOTA_FLEET_CREDGATE_URL` 之前，这一节必须清空**。
+
+- **中心代理的四条回调只验 bearer**（`credgate/server/server.go` 的 `proxy`）：没有声明、没有重放保护、不绑请求体。要么给中心代理一把签声明的钥匙、走和 `/v1/gw/` 一样的四道关，要么证明这四条在只凭 key 的前提下拿不到别人的东西。
+- **重放缓存只在进程内存**（`credgate/claims.go` 的重放缓存）：核心重启或多副本时，声明在有效期内（约 150 秒）可以重放；100 万条的上限全体共用，一个调用方能把它塞满，让所有人的请求被拒。要落库，并按调用方各设上限。
+- **`Caller.Budgets` 和 `Caller.Fallback` 没有被读**：`pass:self` 的调用方，除非 hub 推了 `svc:<id>` 预算文档，否则没有上限。要么读这两个字段，要么删掉它们并在 `caller add` 上拒绝。
+- **错误原文过线**：`credgate/wire.go` 的 `EncodeError` 一带、`server.go` 的 `coreRefuse` 与 fallback / usage 回调、`pass.go` 校验通行证时的 `hub error: …`，把 `err.Error()` 或上游的响应体交给调用方；`credgate/remote.go` 收到后又写进 hub 的日志。要改成固定文案 + 代码，原文只进核心自己的日志。
+- **认证之前的开销**：`/v1/gw/` 在验 key 之前读最多 4 MB 请求体；未知 key 每次查一次库（`KeyAuth.Authenticate`），没有限速。要先验 key 再读体，并给未知 key 加限速。
+- **其它**：
+  - `--behind-tls` 只是操作者的一句声明，核心不核实（例如不看 `X-Forwarded-Proto`、不要求只听本机）。
+  - `/version` 不带认证，暴露核心的 audience（id）。
+  - `ccquota credgate caller add` 对已存在的 id 会悄悄重新启用并换公钥，应当拒绝，改用明确的 `caller rotate` / `enable`。
+  - remote 来源的 URL 对持有 `sources:admin` 的调用方是盲 SSRF：URL 规则（`credvault.CoreURLOK`）只管 https 和本机 http，不管目标是不是内网地址。
+- **预算读失败时 resolve 放行**（`credgate/pushed.go` 的 `BudgetVerdict`）：这是有意和内嵌一致的——内嵌的 `credHub.BudgetVerdict` 同样只在读成功且超额时拒绝，读失败放行（远程这边另记一行日志）。Bedrock 兜底那条路相反，读失败就拒（`failClosedBudget`，和 hub 原来一样）。打开前确认这仍是想要的行为；若要改成读失败拒绝，两种接法一起改。
+
 ---
 
 ## 6. 会被取代的特殊实现
@@ -1031,6 +1047,17 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 **跨边界事务**（`api/cred_txn.go`）：退役端点后调核心按端点吊销，失败由 `credgate.retire_after` 游标的扫描重试（CLI 退役也扫得到）；账本按 id 复制进 hub 的 `pool_usage`（Postgres 上序列跟着走），`tm_pay.go` 与其它 hub 读者照旧读；改主体时核心先改，在 hub 的事务里、两边 id 都查过之后（`store.RekeyPrincipalWith`），核心不应答则整条回滚。
 
+**安全审查（③c 的 PR 里已修，都只在核心的服务端与远程客户端）**：
+
+1. 路由参数里的主体：每条路由的参数里凡是表示「谁 / 哪台机器 / 归谁」的，都按调用方的主体范围过 `MaySign`（`credgate/server/subjects.go` 的 `routeSubjects`）；作用于全体、或作用于核心无法归属到人的 id（通行证 id、端点、会话）的路由，只给主体范围是全体（`p:* svc:* m:* org:*`，即 hub）的调用方；主体只在声明里的路由（`MintPass`、`Preflight`、`LeaseForMachine`）拒绝空声明；表里没有的路由一律拒绝。
+2. 推送的文档：键就是主体，按推送方的范围限制（选了这个，而不是「只允许一个指定的推送方」：不需要新设置，今天唯一的推送方 hub 本来就是全体范围）；`mode`、设置、模板只给全体范围；调用方不能写关于自己的文档（`self_document`）；版本不超过核心时钟加 1 小时（`MaxVersionAhead`）。
+3. 通行证：`MintPass` 用核心的时钟、寿命不超过 `PassTTL`；`SignPass` 只签核心库里有那一行、且人 / 会话 / 机器 / 租户一致、未吊销、providers 与过期都不超过那一行的声明；校验和续期用核心的时钟。后果：hub 的任务执行器和服务运行（`task_runner.go`、`svc_runner.go`）的通行证行写在 hub 自己的库里，远程核心不替它们签——见下方「留给 ④ / P2」。
+4. 远程客户端只接受 https 或指向本机的 http，否则拒绝启动；不跟随重定向。
+5. 读不出人的文档时记用量报错，不记成「没有组织」。
+6. 拒绝表枚举服务端注册的全部路径（只豁免 `/healthz`、`/version`），补 audience / issuer / 没带声明头；日志扫描补失败路径。
+
+**内嵌时 `remote` 字段**：`/v1/fleet/credentials` 的 `put` 在内嵌接法下照旧忽略 secret 里的 `remote` 对象（③c 之前它是未知字段），凭据照存；远程核心（`credgate serve`，以及经 hub 转过去的 `put`）认这种来源（§6.1），URL 受上面第 4 条约束。
+
 **核心不应答**：传输失败和关口拒绝都是 `*Unavailable`（`Is` `ErrUnavailable` 和 `ErrRefreshUnavailable`，`As` 503 `credgate_unavailable`）；hub 路由的意外错误经 `credInternal` 答 503 而不是 500；`VerifyPass` 答 `credgate_unavailable` 而不是 revoked；`Locked` 断开时保持上次的值；只有幂等路由重试（BREAK-IT `credgate-down`）。日志、错误、事件里不出现 key、token、声明（`TestLogsCarryNoSecrets`）。
 
 **留给 ④ / P2 的**：
@@ -1047,6 +1074,8 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 - 远程来源的「暂停」文案。
 - 端点、pod、组织变化的即时推送（现在靠 30 秒对账）。
 - 远程核心库的导回工具（回滚用）。
+- 任务执行器与服务运行的通行证由核心签发（`MintPass` 走核心），远程接法下它们现在不会被签（安全审查第 3 条）。
+- §5.8「打开远程接法之前必须做完」整节。
 
 ### ④ 同一套测试跑两种接法
 

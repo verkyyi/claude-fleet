@@ -1937,7 +1937,12 @@ CCQUOTA_FLEET_CREDGATE_SIGN_KEY_FILE=hub.seed
 - **Listen on loopback.** `serve` refuses a non-loopback `--addr` unless it
   serves TLS itself (`--tls-cert` / `--tls-key`) or is told TLS terminates in
   front (`--behind-tls`): the caller key and the claims are bearer material.
-  Exposing the core beyond the box needs TLS; never plain HTTP.
+  Exposing the core beyond the box needs TLS; never plain HTTP. The hub's side
+  holds to the same rule: `CCQUOTA_FLEET_CREDGATE_URL` (and a remote source's
+  URL) is `https://…`, or `http://` only to this computer — anything else
+  refuses to start — and a redirect from the core is never followed.
+- **Not for production yet.** CRED-GATEWAY.md §5.8 lists what must be done
+  before any hub turns this on.
 - **Refresh stays direct.** Both `ccquota hub` (with the URL) and `serve`
   refuse to start with `CCQUOTA_FLEET_OAUTH_REFRESH_VIA=node` or `relay`: the
   core has no node link, and the relay road is a later step.

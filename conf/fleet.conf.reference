@@ -2782,8 +2782,10 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # default — unset, the hub runs the core in its own process, byte for byte):
 #   CCQUOTA_FLEET_CREDGATE_URL    the core's base URL (`ccquota credgate serve`); set =
 #                                 the hub holds no credential and asks the core over
-#                                 HTTP · 可选 · refuses to start with
-#                                 CCQUOTA_FLEET_OAUTH_REFRESH_VIA=node or relay
+#                                 HTTP · 可选 · https, or http only to this computer ·
+#                                 refuses to start with
+#                                 CCQUOTA_FLEET_OAUTH_REFRESH_VIA=node or relay ·
+#                                 not for production before CRED-GATEWAY.md §5.8
 #   CCQUOTA_FLEET_CREDGATE_KEY[_FILE]        the hub's caller key (fgk_…, `ccquota
 #                                 credgate key mint`) · required with _URL · 密钥
 #   CCQUOTA_FLEET_CREDGATE_SIGN_KEY[_FILE]   the hub's claims key, an Ed25519 seed
