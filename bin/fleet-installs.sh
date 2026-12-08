@@ -353,6 +353,11 @@ if hubv:
               "source": str(hubv.get("stable_source") or "?")}
     if hubrow["version"] != "-":
         judge(hubrow)
+    # a hub that follows an upstream and cannot take its stable (a full disk, a
+    # failed download) keeps handing out the old one: every row judged against it
+    # reads «= stable» while the release never arrives — said, never hidden
+    if str(hubv.get("stable_problem") or "").strip():
+        hubrow["problem"] = str(hubv["stable_problem"]).strip()[:400]
 
 def summary():
     """The hub's /v1/fleet/summary over this login's node token ({} when none)."""
@@ -418,6 +423,8 @@ else:
     if hubrow:
         print("  hub              %-14s %-8s %s  (image %s)" % (re.sub(r"^https?://", "", hub)[:14], short(hubrow["version"]),
                                                                word(hubrow), short(hubrow["image"])))
+    if hubrow and hubrow.get("problem"):
+        print("  WARN: the hub's stable is stuck — %s" % hubrow["problem"])
     if rt is None:
         print("  machine runtime  none (not a managed machine)")
     else:
@@ -452,7 +459,8 @@ else:
     if unreadable:
         print("  unreadable       %s (no passwordless sudo here — run as an admin login)" % " ".join(unreadable))
     n_ok = sum(1 for a in judged if a)
-    print("verdict: %d of %d install(s) at stable" % (n_ok, len(judged)))
+    print("verdict: %d of %d install(s) at stable%s" % (n_ok, len(judged),
+          " — WARN: the hub cannot take a newer stable (see above)" if hubrow and hubrow.get("problem") else ""))
     if late:
         print("WARN: %d install(s) behind stable for over %dm — stable %s first seen here %s"
               % (len(late), lag_warn // 60, short(stable),
@@ -460,5 +468,5 @@ else:
     srcs = [o.get("source") for o in [rt] + [x for l in logins for x in (l["install"], l["shell"], l["client"])] if o]
     print("来源: %s · github %d" % (" · ".join("%s %d" % (k, srcs.count(k)) for k in ("hub", "runtime", "dev", "?") if srcs.count(k)) or "-",
                                    srcs.count("github")))
-sys.exit(2 if not stable else (0 if all(a for a in judged) else 1))
+sys.exit(2 if not stable else (0 if all(a for a in judged) and not (hubrow and hubrow.get("problem")) else 1))
 PY

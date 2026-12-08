@@ -1079,6 +1079,17 @@ drill_worktree_lock_orphaned() {
   WHAT='主人已不在的 worktree 锁（agent 进程死了、任务记录收口、无主且闲置）放开；活的 agent、开着的任务、有人在用的、人的锁不动'
 }
 
+# hub-stable-stuck-unseen: a hub that follows an upstream could not take the new
+# stable (its disk full) and kept handing out the old one; `fleet doctor
+# --installs` read every install «= stable» and nothing said the release was stuck.
+drill_hub_stable_stuck_unseen() {
+  CAP=60; local t0 out
+  t0=$(now)
+  out=$(bash "$BIN/fleet-installs-selftest.sh" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL\|bad'); return 1; }
+  SECS=$(since "$t0")
+  WHAT='入口跟随上游却拿不到新 stable（stable_problem）：fleet doctor --installs 打一行 WARN、结论带警告、退出码 1，JSON 里也有'
+}
+
 # agent-file-broken (issue #3122, EPIC #3111 C11): a custom session is a standard
 # agent file (`--as <name>` → `claude --agent <name>`). One written badly (a
 # frontmatter that cannot be read) or not there would open a session that is not

@@ -76,6 +76,7 @@
 0.3 c9-live-unproven
 0.8 cache-pileup
 3.0 worktree-lock-orphaned
+18.0 hub-stable-stuck-unseen
 8.0 disk-tiers-too-late
 6.6 detach-no-console
 0.7 cert-expiry-no-client
