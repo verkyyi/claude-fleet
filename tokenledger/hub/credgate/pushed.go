@@ -489,6 +489,16 @@ func PushedBudget(h Hub, c *PassClaims, now time.Time) (over bool, code, msg str
 	return ph.budgetRaw(c, now)
 }
 
+// PushedBudgetVerdict is BudgetVerdict at now (its codes as the resolve
+// answers them): one clock for a caller that compares it with another.
+func PushedBudgetVerdict(h Hub, c *PassClaims, now time.Time) (over bool, code, msg string, err error) {
+	ph, ok := h.(*pushedHub)
+	if !ok {
+		return false, "", "", errors.New("credgate: not a remote core's hub")
+	}
+	return ph.budgetVerdict(c, now)
+}
+
 // PushedPrincipal is the pushed "p:<principal>" document; nil when none.
 func PushedPrincipal(h Hub, principal string) (*PrincipalPolicy, error) {
 	ph, ok := h.(*pushedHub)

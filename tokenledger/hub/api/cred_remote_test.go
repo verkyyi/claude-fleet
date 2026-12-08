@@ -46,8 +46,8 @@ func remoteCore(t *testing.T, h *harness) (*store.Store, *httptest.Server) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.srv.CredRemote = rem
 	h.http.Close()
+	h.srv.CredRemote = rem // with the old server gone: no handler reads it now
 	h.http = httptest.NewServer(h.srv.Handler())
 	return st, core
 }

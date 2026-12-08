@@ -61,7 +61,7 @@ func runE2ECore() int {
 	sealer, _ := credvault.NewSealer(e2eSealKey)
 	vault := &credvault.Vault{Store: st, Sealer: sealer, Refresher: &stubRefresher{}, Remotes: &credgate.RemoteSources{}}
 	sk, _ := hex.DecodeString(os.Getenv(e2eCoreKeyEnv))
-	ln, err := net.Listen("tcp", os.Getenv(e2eCoreAddrEnv))
+	ln, err := listenAgain(os.Getenv(e2eCoreAddrEnv))
 	if err != nil {
 		os.Stderr.WriteString("core: " + err.Error() + "\n")
 		return 2
@@ -189,8 +189,7 @@ func TestCredgateE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.h.srv.CredRemote = rem
-	rehandle(t, r.h)
+	rehandle(t, r.h, func() { r.h.srv.CredRemote = rem })
 	ctx := context.Background()
 	if err := r.h.srv.PushCredDocs(ctx); err != nil {
 		t.Fatal(err)
@@ -340,11 +339,15 @@ func e2eLease(t *testing.T, h *harness, tok string) (int, string) {
 
 // rehandle rebuilds the harness's hub on the same address, so the remote-mode
 // gates (built by Handler) are in its chain and the proxy's resolver URL holds.
-func rehandle(t *testing.T, h *harness) {
+func rehandle(t *testing.T, h *harness, between func()) {
 	t.Helper()
 	addr := h.http.Listener.Addr().String()
 	h.http.Close()
-	ln, err := net.Listen("tcp", addr)
+	// the server is gone: what the handler reads may change without a race
+	if between != nil {
+		between()
+	}
+	ln, err := listenAgain(addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -354,4 +357,18 @@ func rehandle(t *testing.T, h *harness) {
 	s.Start()
 	h.http = s
 	t.Cleanup(s.Close)
+}
+
+// listenAgain listens on addr, asking again for up to 5 s: the address was
+// just let go (a restarted core, a rebuilt hub), and the system may not have
+// released it at the first ask.
+func listenAgain(addr string) (net.Listener, error) {
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil || time.Now().After(deadline) {
+			return ln, err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

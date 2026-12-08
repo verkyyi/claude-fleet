@@ -152,6 +152,9 @@ func TestPushedBudgetEquivalent(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
+	// one now for both verdicts, the rows' own: a row at now−24h must not
+	// cross a 10-minute window boundary between the hub's read and the core's
+	h.srv.budgetNow = func() time.Time { return now }
 	for i := 0; i < 20; i++ {
 		at := now.Add(-time.Duration(i) * 3 * time.Hour)
 		for _, u := range []store.PoolUsage{
@@ -197,7 +200,10 @@ func TestPushedBudgetEquivalent(t *testing.T) {
 			{Principal: pAlice}, {Principal: pBob}, {Principal: svc}, {Principal: svc, Tenant: "t1"}, {Principal: svc, Tenant: "t2"},
 		} {
 			wo, wc, wm := credHub{h.srv}.BudgetVerdict(&c)
-			go_, gc, gm := ph.BudgetVerdict(&c)
+			go_, gc, gm, err := credgate.PushedBudgetVerdict(ph, &c, now)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if wo != go_ || wc != gc || wm != gm {
 				t.Fatalf("scenario %d, %+v:\npushed %v %s %q\nhub    %v %s %q", i, c, go_, gc, gm, wo, wc, wm)
 			}
