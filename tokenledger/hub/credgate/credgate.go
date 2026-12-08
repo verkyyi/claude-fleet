@@ -216,6 +216,10 @@ var (
 	ErrRefreshUnavailable = credvault.ErrRefreshUnavailable
 	ErrImportExists       = credvault.ErrImportExists
 	ErrImportMissing      = credvault.ErrImportMissing
+	ErrNotBedrock         = credvault.ErrNotBedrock
+	ErrUpstreamWithdrawn  = credvault.ErrUpstreamWithdrawn
+	ErrSetupTokenExpired  = credvault.ErrSetupTokenExpired
+	ErrRefreshFailed      = credvault.ErrRefreshFailed
 )
 
 func ValidProvider(p string) bool           { return credvault.ValidProvider(p) }

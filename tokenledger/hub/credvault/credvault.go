@@ -99,6 +99,29 @@ type Secret struct {
 	// leases the access from the upstream (Vault.Upstream), and the upstream
 	// stays the only hub that refreshes the account.
 	Upstream string `json:"upstream,omitempty"`
+	// Remote is a source another credential gateway core lends this one
+	// (docs/dev/CRED-GATEWAY.md §6.1, P1 ③c): the row holds no token of its
+	// own, its "refresh" leases the access from that core (Vault.Remotes).
+	Remote *RemoteSource `json:"remote,omitempty"`
+}
+
+// RemoteSource is where a remote source is leased from: the lending core,
+// the caller key and claims key it gave this one, and its own name of the
+// account. Sealed with the row like every secret.
+type RemoteSource struct {
+	URL      string `json:"url"`
+	Key      string `json:"key"`
+	SignKey  string `json:"sign_key"` // base64 Ed25519 seed
+	CallerID string `json:"caller_id"`
+	Audience string `json:"audience,omitempty"`
+	Owner    string `json:"owner"`
+	Account  string `json:"account"`
+}
+
+// RemoteLeaser leases a remote source's access from its lending core. A
+// lender that no longer lends the account answers ErrUpstreamWithdrawn.
+type RemoteLeaser interface {
+	LeaseRemote(ctx context.Context, provider string, r RemoteSource) (Access, error)
 }
 
 // Kinds — what the long-lived half IS, kept beside the row as metadata (the
@@ -152,6 +175,9 @@ func (s Secret) Validate(provider string) error {
 	}
 	if provider != Codex && s.Upstream != "" {
 		return errors.New("upstream is for provider codex only")
+	}
+	if s.Remote != nil {
+		return s.validateRemote(provider)
 	}
 	switch provider {
 	case Claude:
@@ -411,6 +437,9 @@ type Vault struct {
 	// Upstream is the hub this one borrows Codex pool accounts from
 	// (claude-fleet#5846); nil — no row may name an upstream account.
 	Upstream *Upstream
+	// Remotes leases remote sources (§6.1); nil — no row may be one (every
+	// embedded hub: the kind is a remote core's until P2).
+	Remotes RemoteLeaser
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -522,6 +551,10 @@ var ErrSetupTokenExpired = errors.New("setup token has expired; run `claude setu
 // past its expires_at is refused: storing it could only ever issue a dead
 // token.
 func (v *Vault) Put(principal, provider, account string, s Secret) error {
+	if s.Remote != nil && v.Remotes == nil {
+		// embedded the remote kind does not exist (§6.1: a remote core's)
+		return errors.New("remote sources are a remote credential gateway core's (ccquota credgate serve)")
+	}
 	if err := s.Validate(provider); err != nil {
 		return err
 	}
@@ -966,6 +999,14 @@ func optionalBy(by string) string {
 func (v *Vault) refresh(ctx context.Context, provider string, s Secret) (Access, Secret, string, error) {
 	if provider == DeepSeek || provider == GitHub || s.SetupToken != "" {
 		return Access{}, s, "", fmt.Errorf("%w: a %s credential is never refreshed", ErrRefreshFailed, provider)
+	}
+	if s.Remote != nil {
+		// Lent by another core (§6.1): asked of it, never refreshed here.
+		if v.Remotes == nil {
+			return Access{}, s, "", fmt.Errorf("%w: a remote source needs a core that leases them", ErrRefreshFailed)
+		}
+		acc, err := v.Remotes.LeaseRemote(ctx, provider, *s.Remote)
+		return acc, s, "remote", err
 	}
 	if s.Upstream != "" {
 		// Borrowed (claude-fleet#5846): asked of the upstream, never refreshed here.

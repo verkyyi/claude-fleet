@@ -214,6 +214,9 @@ func (u *Upstream) Lease(ctx context.Context, provider, account string) (Access,
 // upstreamDue says whether a borrowed row must ask the upstream again before
 // its cached access is served: past UpstreamRecheck, or a refusal waits.
 func (v *Vault) upstreamDue(sl *Sealer, c *corestore.Credential) bool {
+	if v.Remotes != nil && v.remoteDue(sl, c) {
+		return true
+	}
 	if v.Upstream == nil || c.Provider != Codex {
 		return false
 	}

@@ -66,3 +66,10 @@ var _ Store = (*store.Store)(nil)
 // database, and a nil store stays a nil-receiver call as it was. No data
 // moves in this step; a remote core (③) opens a store of its own.
 func StoreOf(st *store.Store) Store { return st }
+
+// hub/store's sentinel errors a core method may answer (a lease's owner,
+// through Hub.PrincipalForLease), as they cross the wire to a remote core's
+// caller.
+func init() {
+	wireSentinel("no_principal", store.ErrNoPrincipal)
+}

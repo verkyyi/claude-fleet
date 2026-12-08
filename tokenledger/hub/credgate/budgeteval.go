@@ -74,6 +74,10 @@ type BudgetRule struct {
 	LimitUSD    float64 `json:"limit_usd,omitempty"`
 	Code        string  `json:"code,omitempty"`
 	Meter       Meter   `json:"meter"`
+	// Words is the line a refusal by this rule says, its numbers filled in
+	// by BudgetWords (§4 «文案由文档带», P1 ③c): a remote core has no hub to
+	// write it. Embedded the hub writes the line itself and leaves it empty.
+	Words string `json:"words,omitempty"`
 }
 
 // Meter names the rows a rule counts.
