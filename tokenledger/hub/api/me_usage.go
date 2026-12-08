@@ -366,7 +366,7 @@ func (s *Server) meUsageLimit(principal string, now time.Time) (MeUsageLimit, *M
 	if !l.Set {
 		return l, trial, nil
 	}
-	buckets, err := s.Store.PersonUsageSince(principal, now.Add(-budgetWindowWeek))
+	buckets, err := s.cred().PersonUsage(principal, now.Add(-budgetWindowWeek))
 	if err != nil {
 		return l, trial, err
 	}

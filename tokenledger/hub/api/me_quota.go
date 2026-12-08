@@ -237,7 +237,7 @@ func (s *Server) poolNames() (poolCreds, map[string]bool, error) {
 	if !s.cred().On() {
 		return p, paused, nil
 	}
-	creds, err := s.Store.Credentials(store.PoolPrincipal)
+	creds, err := s.cred().ListSources(store.PoolPrincipal)
 	if err != nil {
 		return p, paused, err
 	}

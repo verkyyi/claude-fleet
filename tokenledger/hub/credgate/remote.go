@@ -166,6 +166,13 @@ func (r *Remote) call(ctx context.Context, name string, cl *Claims, args []any, 
 		ans, retry, err := r.once(ctx, rt, cl, body)
 		if err == nil {
 			if ans.Error != nil {
+				// the results that came with the error, as the in-process
+				// method returns them (④); a short or odd set is left zero
+				if len(ans.Out) == len(outs) {
+					for j, o := range outs {
+						_ = json.Unmarshal(ans.Out[j], o)
+					}
+				}
 				return ans.Error.Err()
 			}
 			if len(ans.Out) != len(outs) {
@@ -287,6 +294,12 @@ func (r *Remote) Locked() *LockState {
 	err := r.call(context.Background(), "Locked", nil, nil, []any{&ls})
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var rf *Refusal
+	if errors.As(err, &rf) && rf.Code == VaultOffCode {
+		// a core with no vault holds no key: locked, as a vault with no
+		// sealer reads itself (④) — never «unlocked»
+		ls, err = &LockState{Reason: "no key"}, nil
+	}
 	if err != nil {
 		r.lost("Locked", err)
 		return r.locked
@@ -456,6 +469,12 @@ func (r *Remote) Events(ctx context.Context, after int64, limit int) ([]RemoteEv
 	var evs []RemoteEvent
 	err := r.call(ctx, GWEvents, nil, []any{after, limit}, []any{&evs})
 	return evs, err
+}
+
+// RevokeEndpointPasses is RevokeEndpoint, as the Core method: the core
+// revokes on its own clock (its route's server half), so now stays here.
+func (r *Remote) RevokeEndpointPasses(endpointID, by, reason string, _ time.Time) (int, error) {
+	return r.RevokeEndpoint(context.Background(), endpointID, by, reason)
 }
 
 // RevokeEndpoint revokes every live pass an endpoint holds (idempotent).

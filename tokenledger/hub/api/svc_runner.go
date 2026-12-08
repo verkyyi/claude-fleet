@@ -323,6 +323,11 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 		credInternal(w, err)
 		return
 	}
+	pass, err := s.signSessionPass(claims)
+	if err != nil {
+		credInternal(w, err)
+		return
+	}
 	inputs := json.RawMessage(run.InputsJSON)
 	if !json.Valid(inputs) {
 		inputs = json.RawMessage("{}")
@@ -337,7 +342,7 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 	writeJSON(w, http.StatusOK, map[string]any{"run_id": run.Ref(), "attempt": j.Attempt, "deadline_s": run.DeadlineS,
 		"attempt_timeout_s": attemptTimeout,
 		"template":          t.Name, "template_digest": t.Digest, "agent_md": t.AgentMD, "inputs": inputs, "engine": engine,
-		"pass": s.signSessionPass(claims)})
+		"pass": pass})
 }
 
 // svcRunResult takes the Job's one result and ends the run with it.

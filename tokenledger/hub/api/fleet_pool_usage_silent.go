@@ -121,7 +121,7 @@ func (s *Server) PoolUsageSilentTick(now time.Time, force bool) {
 		if now.Sub(st.first) < after {
 			continue
 		}
-		last, err := s.Store.PoolUsageLastAt(p, now.Add(-after))
+		last, err := s.cred().UsageLastAt(p, now.Add(-after))
 		if err != nil {
 			log.Printf("pool usage alerts: read usage of %s: %v", p, err)
 			silent[p] = true // unknown: neither raise nor clear

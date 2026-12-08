@@ -336,7 +336,10 @@ func TestEmbedPassCodec(t *testing.T) {
 	}
 	now := time.Now()
 	c := PassClaims{V: 2, ID: "sc_1", Principal: alice, Iat: now.Unix(), Exp: now.Add(time.Hour).Unix()}
-	tok := f.core.SignPass(c)
+	tok, err := f.core.SignPass(c)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.HasPrefix(tok, Pass2Prefix+".") {
 		t.Fatal(tok)
 	}
@@ -344,7 +347,7 @@ func TestEmbedPassCodec(t *testing.T) {
 		t.Fatal(got, why)
 	}
 	c.V = 1
-	h1 := f.core.SignPass(c)
+	h1, _ := f.core.SignPass(c)
 	if _, why := f.core.ParsePass(h1, now.Add(2*time.Hour)); why != "expired" {
 		t.Fatal(why)
 	}

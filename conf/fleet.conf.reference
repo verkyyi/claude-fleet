@@ -2834,6 +2834,10 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #                                 is the caller's --public-key) · required with _URL · 密钥
 #   CCQUOTA_FLEET_CREDGATE_CALLER the hub's caller id on the core · 可选 (hub)
 #   CCQUOTA_FLEET_CREDGATE_ID     the core's id, every claim's audience · 可选 (credgate)
+#   CCQUOTA_FLEET_HUB_SEAL_KEY[_FILE]        the hub's own sealing key with _URL set
+#                                 (the chat mirror, LivePage keys, trial conversations;
+#                                 embedded they use the vault's key) · 32 bytes base64 ·
+#                                 可选 · unset = those features off · read only with _URL · 密钥
 # `ccquota credgate serve` (the core's own process; its database holds the
 # credentials, so it takes the vault and session keys the hub had):
 #   CCQUOTA_CREDGATE_LISTEN       listen address · 可选 (127.0.0.1:8790); anything but

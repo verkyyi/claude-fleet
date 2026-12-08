@@ -255,11 +255,15 @@ func (r *Remote) SetBind(a0 string, a1 string, a2 string, a3 string, a4 string, 
 	return o0, err
 }
 
-func (r *Remote) SignPass(a0 PassClaims) string {
+func (r *Remote) SignPass(a0 PassClaims) (string, error) {
 	var o0 string
 	err := r.call(context.Background(), "SignPass", nil, []any{a0}, []any{&o0})
-	r.lost("SignPass", err)
-	return o0
+	if err == nil && o0 == "" {
+		// never an empty token in place of a pass: a core that answered with
+		// none did not sign it
+		err = &Unavailable{Why: "SignPass: the core answered no token"}
+	}
+	return o0, err
 }
 
 func (r *Remote) PassEndpoint(a0 string, a1 time.Time) string {
@@ -511,5 +515,41 @@ func (r *Remote) SetCapacity(a0 PlanCapacityCatalog, a1 int64, a2 string, a3 tim
 func (r *Remote) CodexPreview(a0 string, a1 bool, a2 time.Time) (map[string]any, error) {
 	var o0 map[string]any
 	err := r.call(context.Background(), "CodexPreview", nil, []any{a0, a1, a2}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) UsageFor(a0 string, a1 time.Time, a2 time.Time) ([]PoolUsage, error) {
+	var o0 []PoolUsage
+	err := r.call(context.Background(), "UsageFor", nil, []any{a0, a1, a2}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) UsageBySource(a0 time.Time) ([]SourceUsage, error) {
+	var o0 []SourceUsage
+	err := r.call(context.Background(), "UsageBySource", nil, []any{a0}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) UsageByWorker(a0 time.Time) (map[string]int64, error) {
+	var o0 map[string]int64
+	err := r.call(context.Background(), "UsageByWorker", nil, []any{a0}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) UsageLastAt(a0 string, a1 time.Time) (time.Time, error) {
+	var o0 time.Time
+	err := r.call(context.Background(), "UsageLastAt", nil, []any{a0, a1}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) SessionBinds(a0 string) ([]SessionBind, error) {
+	var o0 []SessionBind
+	err := r.call(context.Background(), "SessionBinds", nil, []any{a0}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) LiveEndpointPasses(a0 string, a1 time.Time, a2 time.Time) (int, error) {
+	var o0 int
+	err := r.call(context.Background(), "LiveEndpointPasses", nil, []any{a0, a1, a2}, []any{&o0})
 	return o0, err
 }

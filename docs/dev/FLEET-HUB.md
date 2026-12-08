@@ -1932,7 +1932,16 @@ ccquota credgate serve                            # 127.0.0.1:8790 by default
 CCQUOTA_FLEET_CREDGATE_URL=http://127.0.0.1:8790
 CCQUOTA_FLEET_CREDGATE_KEY_FILE=<the fgk_… key>
 CCQUOTA_FLEET_CREDGATE_SIGN_KEY_FILE=hub.seed
+CCQUOTA_FLEET_HUB_SEAL_KEY_FILE=…   # the hub's own sealing key: openssl rand -base64 32
 ```
+
+- **The hub's own sealing has its own key.** What the hub keeps at rest for a
+  person — the chat mirror, a LivePage key, a trial's kept conversation — is
+  sealed by the hub, not the core (CRED-GATEWAY.md §7 ④). Embedded it uses the
+  vault's key as before; with the URL set the hub has no vault key and seals
+  under `CCQUOTA_FLEET_HUB_SEAL_KEY[_FILE]` (32 bytes base64, a Secret of its
+  own, never the vault's). Unset: those features are off. Blobs sealed under
+  the vault's key do not open under it — moving them is a later step (P2).
 
 - **Listen on loopback.** `serve` refuses a non-loopback `--addr` unless it
   serves TLS itself (`--tls-cert` / `--tls-key`) or is told TLS terminates in

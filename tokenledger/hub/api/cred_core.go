@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/model"
 )
@@ -47,6 +48,26 @@ func (s *Server) cred() credgate.Core {
 // code that merely READS the core's tables (the (b) group) becomes a Core call,
 // never a store call.
 func (s *Server) credStore() credgate.Store { return credgate.StoreOf(s.Store) }
+
+// hubSeal is the hub's own sealing (CRED-GATEWAY.md §7 ④, the guard's (c)
+// group): what the hub keeps at rest for a person — the chat mirror, a
+// LivePage key, a trial's conversation. Embedded it IS the vault: the same
+// key, the same ciphertext, every existing blob opens, nothing migrated.
+// With the core on its own the hub holds no vault key: its own, HubSeal
+// (CCQUOTA_FLEET_HUB_SEAL_KEY). nil = no sealing (the features are off,
+// as with no vault before).
+func (s *Server) hubSeal() hubseal.Sealer {
+	if s.CredRemote != nil {
+		if s.HubSeal == nil {
+			return nil
+		}
+		return s.HubSeal
+	}
+	if s.Vault == nil {
+		return nil
+	}
+	return s.Vault
+}
 
 // credHub answers the in-process core's questions (credgate.Hub) with the
 // hub's own rules and tables — each one a claim or a pushed document once the

@@ -106,7 +106,7 @@ type Core interface {
 	PassOn() bool
 	PassPub() string
 	PassPubPrev() string
-	SignPass(c PassClaims) string
+	SignPass(c PassClaims) (string, error)
 	ParsePass(tok string, now time.Time) (*PassClaims, string)
 	VerifyPass(tok, wantPrincipal, wantProvider string, fresh bool, now time.Time) (PassView, *PassClaims)
 	PassEndpoint(id string, now time.Time) string
@@ -174,6 +174,18 @@ type Core interface {
 	Capacity() (current PlanCapacityRevision, history []PlanCapacityRevision, err error)
 	SetCapacity(cat PlanCapacityCatalog, expected int64, actor string, now time.Time) (PlanCapacityRevision, error)
 	CodexPreview(workerID string, newSession bool, now time.Time) (map[string]any, error)
+
+	// The hub's own reads of the core's tables (④, the guard's (b) group):
+	// the ledger by person, source, session and last use; a session's
+	// bindings; an endpoint's passes, counted live or revoked. Embedded each
+	// is the one store method the hub called before.
+	UsageFor(principal string, since, until time.Time) ([]PoolUsage, error)
+	UsageBySource(since time.Time) ([]SourceUsage, error)
+	UsageByWorker(since time.Time) (map[string]int64, error)
+	UsageLastAt(principal string, since time.Time) (time.Time, error)
+	SessionBinds(workerID string) ([]SessionBind, error)
+	LiveEndpointPasses(endpointID string, cutoff, now time.Time) (int, error)
+	RevokeEndpointPasses(endpointID, by, reason string, now time.Time) (int, error)
 }
 
 // The core's vocabulary, re-exported so a hub file names it without importing

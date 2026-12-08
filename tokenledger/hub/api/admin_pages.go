@@ -222,7 +222,7 @@ func (s *Server) auditEvents(since time.Time) ([]AuditEvent, error) {
 			add(AuditEvent{At: f.Created, Kind: fleetAuditKind(f.Action), Source: "fleet", Actor: actor,
 				Action: f.Action, Target: f.FleetID, Outcome: f.Outcome})
 		}
-		ca, err := s.Store.CredAuditLog("", 1000)
+		ca, err := s.cred().AuditLog("", 1000)
 		if err != nil {
 			return nil, err
 		}

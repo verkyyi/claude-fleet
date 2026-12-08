@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -407,8 +406,8 @@ func TestPassBounds(t *testing.T) {
 	if pc.Exp > now.Add(credgate.PassTTL).Unix() || pc.Iat > now.Add(time.Minute).Unix() {
 		t.Fatalf("a pass minted on the caller's clock and life: iat %d exp %d, core now %d", pc.Iat, pc.Exp, now.Unix())
 	}
-	if got := rem.SignPass(pc); got == "" {
-		t.Fatal("the pass on record was not signed")
+	if got, err := rem.SignPass(pc); got == "" || err != nil {
+		t.Fatal("the pass on record was not signed", err)
 	}
 	longer := pc
 	longer.Exp += 3600
@@ -420,8 +419,8 @@ func TestPassBounds(t *testing.T) {
 	unknown.ID = "sc_nope"
 	for name, c := range map[string]credgate.PassClaims{"a later expiry": longer, "another provider": more,
 		"another person": other, "no row": unknown} {
-		if got := rem.SignPass(c); got != "" {
-			t.Errorf("SignPass signed %s", name)
+		if got, err := rem.SignPass(c); got != "" || err == nil {
+			t.Errorf("SignPass signed %s (or said nothing: %v)", name, err)
 		}
 	}
 	// judged on the core's clock: past its life, the caller's old now does not revive it
@@ -473,7 +472,7 @@ func (failingRefresher) Refresh(context.Context, string, credvault.Secret) (cred
 func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
 	// the core's own log.Printf lines (bedrock, selection, budgets) too, not
 	// only the per-request Logf
-	var std bytes.Buffer
+	var std syncBuf
 	log.SetOutput(&std)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	r := newRig(t)
@@ -491,7 +490,7 @@ func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
 		t.Fatal("unreadable arguments answered")
 	}
 	// a proxy callback that answers 500: the person's document unreadable
-	_, tok, err := rem.MintPass(credgate.Claims{Sub: "gh:1", WorkerID: "f/w"}, credgate.MintRequest{Providers: []string{credgate.Codex}, TTL: time.Hour}, r.clk.now())
+	_, tok, err := rem.MintPass(credgate.Claims{Sub: "gh:1", WorkerID: "f/w"}, credgate.MintRequest{Providers: []string{credgate.Codex, credgate.Claude}, TTL: time.Hour}, r.clk.now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,10 +515,22 @@ func TestLogsCarryNoSecretsOnFailure(t *testing.T) {
 	if _, err := rem.PushPolicy(ctx, "fleet.fallback.bedrock", []byte("on"), r.clk.now().UnixMicro()); err != nil {
 		t.Fatal(err)
 	}
-	if pc, why := rem.ParsePass(tok, r.clk.now()); pc != nil && why == "" {
-		if fb, err := rem.BedrockFallback(credgate.BedrockCaller{}, pc, "claude-opus-5-5", r.clk.now()); err == nil && fb.OK {
-			t.Fatal("a fallback with no key granted")
-		}
+	// the person's document readable again, so the fallback reaches its key
+	if _, err := rem.PushPolicy(ctx, credgate.PolicyPersonNS+"gh:1", []byte(`{"principal":"gh:1"}`), r.clk.now().UnixMicro()+1); err != nil {
+		t.Fatal(err)
+	}
+	// always run (round 3, ④): a pass that does not parse is a red test,
+	// never a skipped step
+	pc, why := rem.ParsePass(tok, r.clk.now())
+	if pc == nil || why != "" {
+		t.Fatalf("the pass does not parse: %q", why)
+	}
+	fb, err := rem.BedrockFallback(credgate.BedrockCaller{Pass: tok}, pc, "claude-opus-5-5", r.clk.now())
+	if err != nil {
+		t.Fatalf("the fallback step: %v", err)
+	}
+	if fb.OK || fb.Reason != "no_key" {
+		t.Fatalf("a fallback with no key: %+v", fb)
 	}
 	// a lending core that is gone
 	lender := newRig(t)
@@ -568,7 +579,7 @@ func TestBackdatedNow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wide := credgate.BedrockCaller{On: true, CapUSD: 1e9, Profile: "global"}
+	wide := credgate.BedrockCaller{On: true, CapUSD: 1e9, Profile: "global", Pass: tok}
 	// the switch is the core's: off unless pushed on, whatever the caller says
 	if fb, err := rem.BedrockFallback(wide, &pc, "claude-opus-5-5", then); err != nil || fb.OK || fb.Reason != "off" {
 		t.Fatalf("the fallback with the setting off: %+v %v", fb, err)

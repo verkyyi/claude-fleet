@@ -46,7 +46,7 @@ const (
 	GWPutBudget      = "gw.PutBudget"
 	GWDeleteBudget   = "gw.DeleteBudget"
 	GWEvents         = "gw.Events"
-	GWRevokeEndpoint = "gw.RevokeEndpoint"
+	GWRevokeEndpoint = "RevokeEndpointPasses" // Core.RevokeEndpointPasses (④); the server keeps its own handler
 	GWRekey          = "gw.Rekey"
 	GWLedger         = "gw.Ledger"
 	GWPolicyKeys     = "gw.PolicyKeys"
@@ -143,6 +143,7 @@ var routeTable = []Route{
 	rt("BedrockFallback", "select/fallback", ActCall, true, scProxy),
 	rt("GetBind", "binds/get", ActBind, true, scMint),
 	rt("SetBind", "binds/set", ActBind, false, scMint),
+	rt("SessionBinds", "binds/list", ActBind, true, scMint),
 	// passes (§2.1–2.5)
 	rt("PassOn", "passes/on", ActCall, true, scVerify),
 	rt("PassPub", "passes/pub", ActCall, true, scVerify),
@@ -158,6 +159,7 @@ var routeTable = []Route{
 	rt("Passes", "passes/list", ActCall, true, scMint),
 	rt("PassesSignedBefore", "passes/signed-before", ActCall, true, scMint),
 	rt("ForgetPass", "passes/forget", ActCall, true, scMint),
+	rt("LiveEndpointPasses", "passes/live-endpoint", ActCall, true, scMint),
 	rt("Preflight", "passes/preflight", ActMint, true, scMint),
 	// budgets and the ledger (§2.10, §2.12, §2.14)
 	rt("EvalBudgets", "budgets/state", ActCall, true, scBudR),
@@ -165,6 +167,10 @@ var routeTable = []Route{
 	rt("PricedUsage", "ledger/priced", ActCall, true, scLedger),
 	rt("SvcUsage", "ledger/svc", ActCall, true, scLedger),
 	rt("BedrockSpendUSD", "ledger/bedrock-spend", ActCall, true, scLedger),
+	rt("UsageFor", "ledger/for", ActCall, true, scLedger),
+	rt("UsageBySource", "ledger/by-source", ActCall, true, scLedger),
+	rt("UsageByWorker", "ledger/by-worker", ActCall, true, scLedger),
+	rt("UsageLastAt", "ledger/last-at", ActCall, true, scLedger),
 	rt("RecordUsage", "usage/record", ActUsage, false, scUsage),
 	rt("RecordAggregate", "usage", ActUsage, false, scUsage),
 	// readings (§8 #6)
@@ -289,6 +295,10 @@ func wireSentinel(kind string, err error) {
 
 // ErrRemoteUnsupported: a Core method a remote core does not carry.
 var ErrRemoteUnsupported = errors.New("not available with a remote credential gateway core")
+
+// VaultOffCode is a core's refusal of a route that needs the vault when it
+// has none (server.VaultOff).
+const VaultOffCode = "vault_off"
 
 // EncodeError is err as it crosses the wire.
 func EncodeError(err error) *WireError {

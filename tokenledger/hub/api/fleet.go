@@ -551,7 +551,7 @@ func (s *Server) buildFleetSessions(req *http.Request, p fleetPrincipal) (map[st
 	// held behind a 304.
 	lost := 0
 	var tokens int64
-	used, err := s.Store.PoolUsageByWorker(now.UTC().Truncate(24 * time.Hour))
+	used, err := s.cred().UsageByWorker(now.UTC().Truncate(24 * time.Hour))
 	if err != nil {
 		used = nil // the list stands without its counts
 	}

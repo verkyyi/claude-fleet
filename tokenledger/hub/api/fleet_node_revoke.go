@@ -173,7 +173,7 @@ func (s *Server) revNodePasses(ep *store.Endpoint, now time.Time) {
 	if !s.revOn() {
 		return
 	}
-	creds, err := s.Store.SessionCreds(false, now, 1000)
+	creds, err := s.cred().Passes(false, now, 1000)
 	if err != nil {
 		log.Printf("node %s: revoke: list its passes: %v", ep.ID, err)
 		return

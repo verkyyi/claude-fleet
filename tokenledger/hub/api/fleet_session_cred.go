@@ -171,7 +171,9 @@ var (
 const sigBadWhy = credgate.PassSigBad
 
 // signSessionPass signs c as its kind says (the core's SignPass).
-func (s *Server) signSessionPass(c sessionCredClaims) string { return s.cred().SignPass(c) }
+// A remote core signs only the pass it holds the row of, and says so with an
+// error rather than an empty token (④); in process it never fails.
+func (s *Server) signSessionPass(c sessionCredClaims) (string, error) { return s.cred().SignPass(c) }
 
 // SessionPub is the public half a verifier checks fcp-h2 with ("" = none
 // minted here).

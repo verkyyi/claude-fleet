@@ -346,7 +346,7 @@ func (s *Server) handleNodeLivePageToken(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusOK, livePageAnswer{Eligible: true, Ready: c.Live(now)})
 		return
 	}
-	if s.Vault == nil {
+	if s.hubSeal() == nil {
 		livePageRefuse(w, http.StatusServiceUnavailable, "vault", 0)
 		return
 	}
@@ -359,7 +359,7 @@ func (s *Server) handleNodeLivePageToken(w http.ResponseWriter, r *http.Request)
 	}
 	if c.Live(now) {
 		var tok string
-		if err := s.Vault.OpenPerson(c.Sealed, &tok, pid, livePagePurpose); err == nil && tok != "" {
+		if err := s.hubSeal().OpenPerson(c.Sealed, &tok, pid, livePagePurpose); err == nil && tok != "" {
 			writeJSON(w, http.StatusOK, livePageAnswer{Eligible: true, Ready: true, Token: tok, Until: c.Until.UTC().Format(time.RFC3339)})
 			return
 		}
@@ -405,7 +405,7 @@ func (s *Server) handleNodeLivePageToken(w http.ResponseWriter, r *http.Request)
 		livePageRefuse(w, http.StatusServiceUnavailable, "failed", int(livePageBackoff(fails)/time.Second))
 		return
 	}
-	sealed, err := s.Vault.SealPerson(tok, pid, livePagePurpose)
+	sealed, err := s.hubSeal().SealPerson(tok, pid, livePagePurpose)
 	if err == nil {
 		err = s.Store.PutPartnerCred(pid, store.PartnerLivePage, openid, sealed, until, now)
 	}

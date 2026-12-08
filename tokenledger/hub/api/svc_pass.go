@@ -194,7 +194,12 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	s.svcAudit(p.ID, "svc.pass.issue", p.ID, "ok", "pass "+claims.ID+" (codex) until "+
 		time.Unix(claims.Exp, 0).UTC().Format(time.RFC3339)+" · token "+prefix+fmt.Sprintf(" · tenant=%q", tenant), now)
-	writeJSON(w, http.StatusOK, sessionCredAnswer(s.signSessionPass(claims), claims))
+	tok, err := s.signSessionPass(claims)
+	if err != nil {
+		credInternal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, claims))
 }
 
 // handleSvcPassRenew is renewSessionCred for a standing pass: the caller is
@@ -270,7 +275,12 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 	}
 	s.svcAudit(p.ID, "svc.pass.renew", p.ID, "ok", "pass "+c.ID+optional(" (lapsed)", lapsed)+" until "+
 		time.Unix(nc.Exp, 0).UTC().Format(time.RFC3339)+fmt.Sprintf(" · tenant=%q", c.Tenant), now)
-	writeJSON(w, http.StatusOK, sessionCredAnswer(s.signSessionPass(nc), nc))
+	tok, err := s.signSessionPass(nc)
+	if err != nil {
+		credInternal(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, nc))
 }
 
 // svcStandingRevoked is why a standing pass no longer holds — the token that

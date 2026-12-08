@@ -31,6 +31,7 @@ var gwRoutes = map[string]string{
 	"/v1/gw/audit":                     "sources:admin",
 	"/v1/gw/audit/write":               "sources:admin",
 	"/v1/gw/binds/get":                 "pass:mint",
+	"/v1/gw/binds/list":                "pass:mint",
 	"/v1/gw/binds/set":                 "pass:mint",
 	"/v1/gw/budgets/delete":            "budget:write",
 	"/v1/gw/budgets/put":               "budget:write",
@@ -48,6 +49,10 @@ var gwRoutes = map[string]string{
 	"/v1/gw/leases/probe":              "lease",
 	"/v1/gw/ledger":                    "ledger:read",
 	"/v1/gw/ledger/bedrock-spend":      "ledger:read",
+	"/v1/gw/ledger/by-source":          "ledger:read",
+	"/v1/gw/ledger/by-worker":          "ledger:read",
+	"/v1/gw/ledger/for":                "ledger:read",
+	"/v1/gw/ledger/last-at":            "ledger:read",
 	"/v1/gw/ledger/person":             "ledger:read",
 	"/v1/gw/ledger/priced":             "ledger:read",
 	"/v1/gw/ledger/svc":                "ledger:read",
@@ -62,6 +67,7 @@ var gwRoutes = map[string]string{
 	"/v1/gw/passes/forget":             "pass:mint",
 	"/v1/gw/passes/inspect":            "pass:mint",
 	"/v1/gw/passes/list":               "pass:mint",
+	"/v1/gw/passes/live-endpoint":      "pass:mint",
 	"/v1/gw/passes/on":                 "pass:mint pass:self proxy",
 	"/v1/gw/passes/parse":              "pass:mint pass:self proxy",
 	"/v1/gw/passes/preflight":          "pass:mint",
@@ -137,6 +143,13 @@ func (s *syncBuf) logf(format string, args ...any) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fmt.Fprintf(&s.b, format+"\n", args...)
+}
+
+// Write makes it a log.SetOutput target that -race reads safely.
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
 }
 
 func (s *syncBuf) String() string {
@@ -320,8 +333,26 @@ func TestDenyMatrix(t *testing.T) {
 			proxied = append(proxied, p)
 		}
 	}
-	if src, err := os.ReadFile("server.go"); err != nil || strings.Count(string(src), "s.mux.Handle(") != 1 {
-		t.Fatalf("a route is registered past handle (Patterns would not see it): %v", err)
+	// every file of the package, not only server.go (round 3, ④): a route
+	// registered past handle anywhere would not be in Patterns
+	srcs, err := filepath.Glob("*.go")
+	if err != nil || len(srcs) == 0 {
+		t.Fatal(srcs, err)
+	}
+	handles := 0
+	for _, f := range srcs {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handles += strings.Count(string(src), ".mux.Handle(") + strings.Count(string(src), ".mux.HandleFunc(") +
+			strings.Count(string(src), "http.Handle(") + strings.Count(string(src), "http.HandleFunc(")
+	}
+	if handles != 1 {
+		t.Fatalf("%d registrations; a route is registered past handle (Patterns would not see it)", handles)
 	}
 	sort.Strings(served)
 	var listed []string

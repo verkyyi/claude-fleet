@@ -120,7 +120,7 @@ func chatMirrorItem(raw json.RawMessage, left *int) (json.RawMessage, bool) {
 
 // chatMirrorOn says whether person's conversation is copied.
 func (s *Server) chatMirrorOn(person string) bool {
-	if s.Vault == nil || s.Store == nil || s.trialPerson(person) {
+	if s.hubSeal() == nil || s.Store == nil || s.trialPerson(person) {
 		return false
 	}
 	off, err := s.Store.ChatMirrorOff(person)
@@ -147,7 +147,7 @@ func (s *Server) chatMirrorKeepBody(person, provider string, body []byte, now ti
 		}
 	}
 	slices.Reverse(doc.Items)
-	sealed, err := s.Vault.SealPerson(doc, person, chatMirrorPurpose)
+	sealed, err := s.hubSeal().SealPerson(doc, person, chatMirrorPurpose)
 	if err != nil {
 		log.Printf("fleet: chat copy of %s: seal: %v", person, err)
 		return
@@ -203,7 +203,7 @@ func (s *Server) handleChatCached(w http.ResponseWriter, r *http.Request, person
 		return
 	}
 	var doc chatMirrorDoc
-	if err := s.Vault.OpenPerson(c.Sealed, &doc, person, chatMirrorPurpose); err != nil {
+	if err := s.hubSeal().OpenPerson(c.Sealed, &doc, person, chatMirrorPurpose); err != nil {
 		// a vault key that moved on: the next read from the home writes it again
 		chatNoCopy(w)
 		return
@@ -263,7 +263,7 @@ func (s *Server) handleChatMirror(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusMethodNotAllowed, "GET or PUT")
 		return
 	}
-	out := ChatMirrorState{Available: s.Vault != nil && !s.trialPerson(person)}
+	out := ChatMirrorState{Available: s.hubSeal() != nil && !s.trialPerson(person)}
 	if out.Available {
 		out.On = s.chatMirrorOn(person)
 		if c, err := s.Store.ChatMirror(person, time.Now()); err == nil && c != nil && out.On {
@@ -276,11 +276,11 @@ func (s *Server) handleChatMirror(w http.ResponseWriter, r *http.Request) {
 // historyMirrorSession is used only for owner-scoped cache attribution; it does
 // not expose content to the operator's cleanup endpoint or to a view-as reader.
 func (s *Server) historyMirrorSession(owner string, sealed []byte) (string, error) {
-	if s.Vault == nil {
+	if s.hubSeal() == nil {
 		return "", errors.New("history cache vault unavailable")
 	}
 	var doc chatMirrorDoc
-	if err := s.Vault.OpenPerson(sealed, &doc, owner, chatMirrorPurpose); err != nil {
+	if err := s.hubSeal().OpenPerson(sealed, &doc, owner, chatMirrorPurpose); err != nil {
 		return "", err
 	}
 	if doc.Session == "" || doc.Items == nil {

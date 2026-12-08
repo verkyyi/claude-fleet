@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/leader"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/objstore"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -377,6 +378,12 @@ type Server struct {
 	// (CCQUOTA_FLEET_CREDGATE_URL, CRED-GATEWAY.md §5): cred() is it. Nil:
 	// the embedded core, exactly as before.
 	CredRemote *credgate.Remote
+	// HubSeal is the hub's own sealing key with the core on its own
+	// (CCQUOTA_FLEET_HUB_SEAL_KEY, CRED-GATEWAY.md §7 ④): the chat mirror,
+	// a LivePage key, a trial's conversation. Read only when CredRemote is
+	// set — embedded the hub seals with the vault's key, as before
+	// (hubSeal, cred_core.go). Nil there: those features are off.
+	HubSeal    hubseal.Sealer
 	credPushed credPushState
 	// SessionCredKey signs session passes for untrusted machines
 	// (claude-fleet#1969, CCQUOTA_FLEET_SESSION_CRED_KEY[_FILE]); it never

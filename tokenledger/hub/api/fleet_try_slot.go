@@ -240,7 +240,7 @@ func (r relayConvoIO) Import(ctx context.Context, person, machine, login string,
 // trialKeepConvo takes pid's conversation out of their home login and keeps
 // it sealed to pid for trialConvoKeep: what happened, for the audit.
 func (s *Server) trialKeepConvo(pid string, now time.Time) string {
-	if s.Vault == nil {
+	if s.hubSeal() == nil {
 		return "convo=none(no key)"
 	}
 	home, ok, err := s.Store.EntryHomeOf(pid)
@@ -263,7 +263,7 @@ func (s *Server) trialKeepConvo(pid string, now time.Time) string {
 	if len(probe.Sessions) == 0 {
 		return "convo=none(empty)"
 	}
-	sealed, err := s.Vault.SealPerson(json.RawMessage(bundle), pid, trialConvoPurpose)
+	sealed, err := s.hubSeal().SealPerson(json.RawMessage(bundle), pid, trialConvoPurpose)
 	if err != nil {
 		log.Printf("fleet: trial of %s: conversation seal: %v", pid, err)
 		return "convo=lost(seal failed)"
@@ -481,7 +481,7 @@ func (s *Server) seedKeptConvo(pid string, now time.Time) {
 // put back. resumed: it went in now; an error: try again later (no home yet,
 // the home not answering).
 func (s *Server) seedConvo(pid string, now time.Time) (resumed bool, err error) {
-	if s.Vault == nil || s.Store == nil {
+	if s.hubSeal() == nil || s.Store == nil {
 		return false, nil
 	}
 	c, err := s.Store.TrialConvo(pid, now)
@@ -489,7 +489,7 @@ func (s *Server) seedConvo(pid string, now time.Time) (resumed bool, err error) 
 		return false, err
 	}
 	var bundle json.RawMessage
-	if err := s.Vault.OpenPerson(c.Sealed, &bundle, pid, trialConvoPurpose); err != nil {
+	if err := s.hubSeal().OpenPerson(c.Sealed, &bundle, pid, trialConvoPurpose); err != nil {
 		log.Printf("fleet: %s: kept conversation does not open: %v", pid, err)
 		return false, nil
 	}
@@ -519,8 +519,8 @@ func (s *Server) seedConvo(pid string, now time.Time) (resumed bool, err error) 
 func (s *Server) trialFirstWords(pid string) string {
 	now := time.Now()
 	var bundle json.RawMessage
-	if c, err := s.Store.TrialConvo(pid, now); err == nil && c != nil && s.Vault != nil {
-		if s.Vault.OpenPerson(c.Sealed, &bundle, pid, trialConvoPurpose) != nil {
+	if c, err := s.Store.TrialConvo(pid, now); err == nil && c != nil && s.hubSeal() != nil {
+		if s.hubSeal().OpenPerson(c.Sealed, &bundle, pid, trialConvoPurpose) != nil {
 			bundle = nil
 		}
 	}

@@ -232,38 +232,26 @@ var credCoreExempt = map[string]credBypass{
 	"svc_creds.go": {CStore: 2}, // service passes: kept until P2 (§6.1), never moved
 	"svc_pass.go":  {CStore: 3}, // service passes: kept until P2 (§6.2), never moved
 
-	// (b) Hub code that reaches into the core's tables: becomes a Core call
-	//     (or a claim the hub sends) in ③/④ — never s.credStore(). server.go's
-	//     one is the Vault field itself, which becomes a Core in ③.
-	"admin_emergency.go":         {Store: 2},
-	"admin_orgs.go":              {Store: 3},
-	"admin_pages.go":             {Store: 1},
-	"admin_people.go":            {Store: 2},
-	"admin_usage.go":             {Store: 1},
-	"admin_views.go":             {Store: 1},
-	"console_ticket.go":          {Store: 1},
-	"fleet.go":                   {Store: 1},
-	"fleet_cred_policy.go":       {Store: 5},
-	"fleet_node_agents.go":       {Store: 1},
-	"fleet_node_revoke.go":       {Store: 1},
-	"fleet_pool_usage_silent.go": {Store: 1},
-	"fleet_recycle.go":           {Store: 2},
-	"fleet_trial_cred.go":        {Store: 1},
-	"fleet_trial_sources.go":     {Store: 2},
-	"fleet_trial_spend.go":       {Store: 2},
-	"me_quota.go":                {Store: 1},
-	"me_usage.go":                {Store: 1},
-	"server.go":                  {Vault: 1},
-	"svc_runner.go":              {Store: 3},
-	"task_runner.go":             {Store: 3},
+	// (b) Hub code that reaches into the core's tables. ④ moved every read
+	//     and write that is one store call onto the Core method whose
+	//     embedded body is that call (CRED-GATEWAY.md §7 ④). Left, each for
+	//     its reason:
+	//     - server.go: the Server's Vault field itself (its type names
+	//       credgate.Vault) — the embedded core's own vault, handed to
+	//       EmbedWith by cred(); nil in the remote mode.
+	//     - svc_runner.go, task_runner.go: the hub writes, reads back and
+	//       revokes its own pass rows for the task runner and a service run
+	//       (AddSessionCred · SessionCredByID · RevokeSessionCred). A Core
+	//       method that writes a raw pass row would let a caller record any
+	//       pass the core then signs, past MintPass's revocation and machine
+	//       checks — a new hole; the way out is MintPass with a tenant, the
+	//       §5.8 blocker, left to P2.
+	"server.go":      {Vault: 1},
+	"svc_runner.go":  {Store: 3},
+	"task_runner.go": {Store: 3},
 
 	// (c) Not the core: the hub's own sealing (chat mirror, LivePage key,
-	//     trial conversation) borrowing the vault's key through SealPerson /
-	//     OpenPerson. Before ③ the hub gets a sealing key of its own and these
-	//     stop reading Server.Vault.
-	"chat_mirror.go":             {Vault: 6},
-	"chat_view.go":               {Vault: 2},
-	"fleet_schedule_delivery.go": {Vault: 3},
-	"fleet_trial_livepage.go":    {Vault: 3},
-	"fleet_try_slot.go":          {Vault: 6},
+	//     trial conversation). ④ moved it onto Server.hubSeal() (cred_core.go,
+	//     hub/hubseal): embedded the vault's key as before, remote the hub's
+	//     own CCQUOTA_FLEET_HUB_SEAL_KEY.
 }

@@ -161,7 +161,7 @@ func (s *Server) handleAdminUsage(w http.ResponseWriter, r *http.Request) {
 		return out.People[i].Name < out.People[j].Name
 	})
 	// the split by source (task PNWW): the same week as the people's rows
-	if src, err := s.Store.PoolUsageBySource(newMeUsageCount(now).weekCut); err == nil {
+	if src, err := s.cred().UsageBySource(newMeUsageCount(now).weekCut); err == nil {
 		out.Sources = src
 	}
 	if b, err := s.bedrockSpendView(now); err == nil {

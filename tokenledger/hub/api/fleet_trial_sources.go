@@ -136,7 +136,7 @@ func (s *Server) trialNeedsOwn(pid string) bool {
 	if cls == nil || cls[store.SourceSubscription] || cls[store.SourceAPI] || !s.trialIdentity(settings, pid) {
 		return false
 	}
-	own, err := s.Store.Credentials(pid)
+	own, err := s.cred().ListSources(pid)
 	if err != nil {
 		return false
 	}
@@ -150,7 +150,7 @@ func (s *Server) trialNeedsOwn(pid string) bool {
 
 // setCredentialSource is the credentials route's action=source.
 func (s *Server) setCredentialSource(principal, provider, account, class string, now time.Time) error {
-	if err := s.Store.SetCredentialSource(principal, provider, account, class, now); err != nil {
+	if err := s.cred().SetSourceClass(principal, provider, account, class, now); err != nil {
 		return err
 	}
 	s.cred().ForgetPass("")

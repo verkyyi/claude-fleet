@@ -469,7 +469,7 @@ func (s *Server) credPolicyGet(w http.ResponseWriter, r *http.Request) {
 			if who == "" {
 				continue
 			}
-			rs, err := s.Store.Credentials(who)
+			rs, err := s.cred().ListSources(who)
 			if err != nil {
 				credInternal(w, err)
 				return
@@ -490,7 +490,7 @@ func (s *Server) credPolicyGet(w http.ResponseWriter, r *http.Request) {
 			eff = append(eff, e)
 		}
 		if machine != "" && principal != "" {
-			if rev, err := s.Store.RevokedFor(machine, principal); err == nil && rev != nil {
+			if rev, err := s.cred().Revoked(machine, principal); err == nil && rev != nil {
 				for i := range eff {
 					eff[i].Allowed, eff[i].Reason = false, "revoked at "+rev.RevokedAt.Format(time.RFC3339)
 				}
@@ -626,7 +626,7 @@ func (s *Server) credPolicyPut(w http.ResponseWriter, r *http.Request) {
 		return v
 	}
 	audit.Detail = req.Scope + " " + req.ID + ": " + show(before, had) + " → " + show(value, value != "") + " · by " + actorOf(r)
-	if err := s.Store.AddCredAudit(audit); err != nil {
+	if err := s.cred().Audit(audit); err != nil {
 		log.Printf("cred policy: audit %s: %v", key, err)
 	}
 	s.settingAudit(actorOf(r), key, before, value, now)
@@ -648,14 +648,14 @@ func (s *Server) credPolicyPut(w http.ResponseWriter, r *http.Request) {
 func (s *Server) credPolicyEmptied(scope, id string, settings map[string]string, key, value string) (string, error) {
 	var rows []store.Credential
 	if scope == "node" {
-		all, err := s.Store.Credentials("")
+		all, err := s.cred().ListSources("")
 		if err != nil {
 			return "", err
 		}
 		rows = all
 	} else {
 		for _, who := range []string{id, store.PoolPrincipal} {
-			rs, err := s.Store.Credentials(who)
+			rs, err := s.cred().ListSources(who)
 			if err != nil {
 				return "", err
 			}
