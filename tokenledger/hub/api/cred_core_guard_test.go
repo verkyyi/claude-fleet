@@ -254,5 +254,4 @@ var credCoreExempt = map[string]credBypass{
 	//     trial conversation). ④ moved it onto Server.hubSeal() (cred_core.go,
 	//     hub/hubseal): embedded the vault's key as before, remote the hub's
 	//     own CCQUOTA_FLEET_HUB_SEAL_KEY.
-	"fleet_try_slot.go": {Vault: 6},
 }
