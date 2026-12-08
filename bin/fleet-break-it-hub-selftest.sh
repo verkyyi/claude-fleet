@@ -3500,7 +3500,7 @@ drill_credgate_unknown_key_flood() {
   credgate_has credgate/server/keylimit.go 'loaded, known, realPrefix := s.keys.lookup(sha, pfx)' "a real key meets the unknown-key limiter" || return 1
   credgate_has credgate/server/server.go 'ck, ok := s.keyGate(w, r, rt)' "the body is read before the key on /v1/gw/" || return 1
   credgate_go '没 key / 坏 key / 不认识的 key / 吊销的 key / 范围不对：一个字节的请求体都不读；同一地址不停换编造的 key → 429 key_rate_limited、不再查库；真前缀配编的密钥不查库、按前缀限；同一来源洪水中重启后的真 key、新签的 key 照过；来源表满了新来源照过（go test）' \
-    '^(TestKeyBeforeBody|TestUnknownKeyFlood|TestRealKeyThroughFlood|TestSourceTableFull|TestKeyLimiterBounded|TestMadeUpKeyNotKnown|TestKeyLimiterIPv6AndGlobal)$' ./hub/credgate/server || return 1
+    '^(TestKeyBeforeBody|TestUnknownKeyFlood|TestRealKeyThroughFlood|TestSourceTableFull|TestKeyLimiterBounded|TestMadeUpKeyNotKnown|TestKeyLimiterIPv6AndGlobal|TestKeyLimitBeforeLoad)$' ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
 

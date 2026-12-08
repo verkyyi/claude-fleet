@@ -108,7 +108,8 @@ func newKeyLimiter(rate float64, burst, sources int) *keyLimiter {
 // refresh reads the key digests again when they are older than KeyKnownRefresh
 // — or, with eager (an unknown digest asked), older than KeyKnownMinGap. A
 // read that fails keeps the last set (logf says so); none ever read: loaded
-// stays false and every key goes to the database as before the set.
+// stays false and every well-formed key is charged to its source, as an
+// unknown one is.
 func (l *keyLimiter) refresh(now time.Time, eager bool, read func() (map[string]string, error), logf func(string, ...any)) {
 	if read == nil {
 		return
@@ -304,9 +305,6 @@ func (s *Server) keyCaller(r *http.Request) (*callerKey, int, string) {
 			loaded, known, realPrefix = s.keys.lookup(sha, pfx)
 		}
 		switch {
-		case !loaded:
-			// the digests were never read (the database is down): KeyAuth
-			// answers, as it would have anyway
 		case known:
 		case realPrefix:
 			if !s.keys.tryPrefix(pfx, now) {
@@ -315,8 +313,9 @@ func (s *Server) keyCaller(r *http.Request) (*callerKey, int, string) {
 			return nil, http.StatusUnauthorized, credgate.KeyUnknown
 		default:
 			// a prefix no key has (as of the last read, at most KeyKnownMinGap
-			// ago): one row read, the source's try spent — a key minted
-			// within the gap opens, a flood of made-up ones is held per source
+			// ago) — or no read yet (the digests unreadable since start): one
+			// row read, the source's try spent — a key minted within the gap
+			// opens, a flood of made-up ones is held per source
 			if !s.keys.try(limitSource(s.keySource(r)), now) {
 				return nil, http.StatusTooManyRequests, KeyLimited
 			}

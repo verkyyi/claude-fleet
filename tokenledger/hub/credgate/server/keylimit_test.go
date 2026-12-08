@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -328,7 +329,7 @@ func TestMadeUpKeyNotKnown(t *testing.T) {
 // never meet it.
 func TestKeyLimiterIPv6AndGlobal(t *testing.T) {
 	f := newFloodRig(t, 0)
-	f.flood(t, "2001:db8:5:5::1", "v6a00") // oss-ok: a documentation prefix
+	f.flood(t, "2001:db8:5:5::1", "v6a00")                                                                                                                 // oss-ok: a documentation prefix
 	if st, code, _ := serve(f.srv, floodPath, madeUpKey("v6b00001"), "", "2001:db8:5:5::2", nil); st != http.StatusTooManyRequests || code != KeyLimited { // oss-ok: a documentation prefix
 		t.Fatalf("another address of the same /64: %d %s; want 429 %s", st, code, KeyLimited)
 	}
@@ -361,3 +362,26 @@ func TestKeyLimiterIPv6AndGlobal(t *testing.T) {
 	}
 }
 
+// TestKeyLimitBeforeLoad (verification): while the key digests have never
+// been read (unreadable since start), every well-formed key is charged to its
+// source as an unknown one is — a flood is held, not one row read past the
+// share; a real key from another source opens.
+func TestKeyLimitBeforeLoad(t *testing.T) {
+	f := newFloodRig(t, 0)
+	f.srv.keys = newKeyLimiter(1, 5, 0)
+	f.srv.keyDigests = func() (map[string]string, error) { f.digests.Add(1); return nil, errors.New("down") }
+	before := f.reads.Load()
+	f.flood(t, "198.51.100.9", "pre00")
+	for i := 0; i < 20; i++ {
+		if st, code, _ := serve(f.srv, floodPath, madeUpKey(fmt.Sprintf("pre1%04d", i)), "", "198.51.100.9", nil); st != http.StatusTooManyRequests || code != KeyLimited {
+			t.Fatalf("before the digests load, past the share: %d %s; want 429 %s", st, code, KeyLimited)
+		}
+	}
+	if got := f.reads.Load() - before; got != 5 {
+		t.Fatalf("%d key rows read before the digests load, for a share of 5", got)
+	}
+	if f.srv.keys.loaded {
+		t.Fatal("loaded from a reader that fails")
+	}
+	f.good(t, f.hub, "203.0.113.60")
+}
