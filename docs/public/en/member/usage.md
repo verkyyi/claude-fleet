@@ -153,10 +153,6 @@ Everything you hand over on the + New session line is first written down by toke
 - Tell a colleague "the T42 thing" and they can find it by its code on the Sessions page.
 - A task a session hands out for you runs that session's own agent unless it names one: a Claude session's tasks are Claude's, a Codex session's Codex's. A named agent ("do it with Codex") wins; a start no session asked for (a schedule, the command line, the web) uses the fleet default.
 
-### A design page first, then the task
-
-With the fleet-epic plugin installed, say `/fleet-task-plan <subject>` in a session (for example "batch reports never reach me"). It first writes the matter up as one design page: what happens, why (the evidence folded underneath), goal and scope, the changes, what could go wrong, what you need to decide, and the proof it shipped. The page is private and pushed to your WeChat. Say what to change and it edits the same page; nod and it opens one task from the page, stamps the task's number at the top, and the task's session works from it.
-
 ## Reaping: when a session closes
 
 Parking releases an idle agent process while keeping its window, identity, conversation and worktree. Speaking resumes the same conversation. Reaping closes the window only after recording resumable history; the worktree stays.

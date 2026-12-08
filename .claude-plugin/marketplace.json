@@ -12,11 +12,6 @@
       "description": "The fleet slash commands, base skills, and hooks."
     },
     {
-      "name": "fleet-epic",
-      "source": "./plugins/fleet-epic",
-      "description": "Task design pages (/fleet-task-plan); old EPIC commands explain their retirement. Optional, never installed by migration."
-    },
-    {
       "name": "fleet-browser",
       "source": "./plugins/fleet-browser",
       "description": "Web pages a session opens show on your computer; an OAuth callback to localhost is forwarded back over your ssh (MCP authorization, /login). Off unless installed."

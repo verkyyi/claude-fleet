@@ -8,7 +8,7 @@
 #
 #   A  nothing installed ⇒ sync writes nothing, asks neither claude nor codex
 #   B  the old bridge's products (a fleet-plugin-* link into Claude's cache, a marked
-#      adapter, the config.toml marker block) are retired and fleet-epic is installed
+#      adapter, the config.toml marker block) are retired and a fixture plugin is installed
 #      natively (marketplace add + plugin add); a personal fleet-plugin-* entry and
 #      the login's own config lines stay byte for byte; --dry-run writes nothing; a
 #      second sync calls no `codex plugin add`
@@ -55,14 +55,22 @@ cp "$HOME_C/config.toml" "$WORK/orig.toml"
 MK="$WORK/market"
 mkdir -p "$MK/.claude-plugin"
 cp -RL "$ROOT/plugins" "$MK/plugins"            # -L: the shadow root links it; never edit the real one
+# a fixture plugin with a skill and a command (no real plugin carries a command any
+# more since fleet-epic left, T1689) — the legs below need both
+SP="$MK/plugins/fleet-sample"; mkdir -p "$SP/.claude-plugin" "$SP/skills/sample-skill" "$SP/commands"
+printf '{"name": "fleet-sample", "version": "0.1.0", "description": "selftest fixture"}\n' > "$SP/.claude-plugin/plugin.json"
+printf -- '---\nname: sample-skill\ndescription: selftest fixture\n---\n\nfixture\n' > "$SP/skills/sample-skill/SKILL.md"
+printf -- '---\ndescription: selftest fixture\n---\n\nfixture\n' > "$SP/commands/sample-cmd.md"
 python3 - "$ROOT/.claude-plugin/marketplace.json" "$MK/.claude-plugin/marketplace.json" <<'P'
 import json, sys
-m = json.load(open(sys.argv[1])); json.dump(m, open(sys.argv[2], "w"))
+m = json.load(open(sys.argv[1]))
+m["plugins"].append({"name": "fleet-sample", "source": "./plugins/fleet-sample", "description": "selftest fixture"})
+json.dump(m, open(sys.argv[2], "w"))
 P
-VER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$MK/plugins/fleet-epic/.claude-plugin/plugin.json")
+VER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$MK/plugins/fleet-sample/.claude-plugin/plugin.json")
 # Claude Code's installed copy (its cache shape) and the old bridge's link into it
 CACHE="$CLAUDE_CONFIG_DIR/plugins/cache/claude-fleet"
-mkdir -p "$CACHE/fleet-epic/$VER" && cp -R "$MK/plugins/fleet-epic/." "$CACHE/fleet-epic/$VER/"
+mkdir -p "$CACHE/fleet-sample/$VER" && cp -R "$MK/plugins/fleet-sample/." "$CACHE/fleet-sample/$VER/"
 
 LIST="$WORK/list.json"
 cat > "$WORK/claude-fake" <<SH
@@ -117,7 +125,7 @@ PY
 chmod +x "$WORK/claude-fake" "$WORK/codex-fake"
 export FAKE_CODEX_LOG="$WORK/codex.calls"
 : > "$FAKE_CODEX_LOG"
-mark_installed() { printf '{"version":2,"plugins":{"fleet-epic@claude-fleet":[]}}\n' > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"; }
+mark_installed() { printf '{"version":2,"plugins":{"fleet-sample@claude-fleet":[]}}\n' > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json"; }
 row() { # name enabled
   printf '{"id":"%s@claude-fleet","version":"%s","enabled":%s,"installPath":"%s/%s/%s"}' "$1" "$VER" "$2" "$CACHE" "$1" "$VER"
 }
@@ -134,8 +142,8 @@ has 'unchanged' "$out" "A sync should change nothing"
 cmp -s "$HOME_C/config.toml" "$WORK/orig.toml" || fail "A config.toml changed"; st_count
 [ ! -s "$FAKE_CODEX_LOG" ] && [ ! -f "$WORK/claude.calls" ] || fail "A asked claude or codex"; st_count
 
-# ---- B: the old bridge retired, fleet-epic native --------------------------------
-ln -s "$CACHE/fleet-epic/$VER/skills/epic-page" "$HOME_C/skills/fleet-plugin-epic-page"
+# ---- B: the old bridge retired, fleet-sample native --------------------------------
+ln -s "$CACHE/fleet-sample/$VER/skills/sample-skill" "$HOME_C/skills/fleet-plugin-sample-skill"
 mkdir -p "$HOME_C/skills/fleet-plugin-fleet-epic-run" "$HOME_C/skills/fleet-plugin-mine"
 printf -- '---\nname: fleet-epic-run\n---\n\n<!-- fleet codex plugin skill -->\nbody\n' > "$HOME_C/skills/fleet-plugin-fleet-epic-run/SKILL.md"
 printf -- '---\nname: mine\ndescription: personal\n---\n' > "$HOME_C/skills/fleet-plugin-mine/SKILL.md"
@@ -148,18 +156,18 @@ command = "x"
 # <<< fleet plugins <<<
 T
 cp "$HOME_C/config.toml" "$WORK/bridged.toml"
-printf '[%s]\n' "$(row fleet-epic true)" > "$LIST"; mark_installed
+printf '[%s]\n' "$(row fleet-sample true)" > "$LIST"; mark_installed
 dry=$(cx sync --dry-run)
 has 'retire  link' "$dry" "B dry run should plan the link's retirement"
-has "add     $HOME_C fleet-epic@claude-fleet $VER" "$dry" "B dry run should plan the native add"
-cmp -s "$HOME_C/config.toml" "$WORK/bridged.toml" && [ -L "$HOME_C/skills/fleet-plugin-epic-page" ] \
+has "add     $HOME_C fleet-sample@claude-fleet $VER" "$dry" "B dry run should plan the native add"
+cmp -s "$HOME_C/config.toml" "$WORK/bridged.toml" && [ -L "$HOME_C/skills/fleet-plugin-sample-skill" ] \
   && [ ! -s "$FAKE_CODEX_LOG" ] || fail "B --dry-run changed something"; st_count
 out=$(cx sync); rc=$?
 [ "$rc" = 0 ] || fail "B sync rc $rc" "$out"; st_count
 for w in 'retire  link' 'retire  skill' 'retire  config' "market  $HOME_C claude-fleet → $MK" 'add     '; do
   has "$w" "$out" "B sync should say: $w"
 done
-[ ! -e "$HOME_C/skills/fleet-plugin-epic-page" ] && [ ! -L "$HOME_C/skills/fleet-plugin-epic-page" ] \
+[ ! -e "$HOME_C/skills/fleet-plugin-sample-skill" ] && [ ! -L "$HOME_C/skills/fleet-plugin-sample-skill" ] \
   && [ ! -e "$HOME_C/skills/fleet-plugin-fleet-epic-run" ] || fail "B bridge skills survived" "$(ls -la "$HOME_C/skills")"; st_count
 grep -q 'name: mine' "$HOME_C/skills/fleet-plugin-mine/SKILL.md" && [ -L "$HOME_C/skills/fleet-plugin-mylink" ] \
   || fail "B a personal fleet-plugin-* entry was touched"; st_count
@@ -167,18 +175,18 @@ has 'own     ' "$out" "B the personal entries should be said"
 hasnt '# >>> fleet plugins' "$(cat "$HOME_C/config.toml")" "B the marker block survived"
 head -c "$(wc -c < "$WORK/orig.toml")" "$HOME_C/config.toml" | cmp -s - "$WORK/orig.toml" \
   || fail "B the login's lines are not byte for byte" "$(cat "$HOME_C/config.toml")"; st_count
-has '[plugins."fleet-epic@claude-fleet"]' "$(cat "$HOME_C/config.toml")" "B not installed natively"
-[ -f "$HOME_C/plugins/cache/claude-fleet/fleet-epic/$VER/skills/epic-page/SKILL.md" ] || fail "B no native cache copy"; st_count
+has '[plugins."fleet-sample@claude-fleet"]' "$(cat "$HOME_C/config.toml")" "B not installed natively"
+[ -f "$HOME_C/plugins/cache/claude-fleet/fleet-sample/$VER/skills/sample-skill/SKILL.md" ] || fail "B no native cache copy"; st_count
 : > "$FAKE_CODEX_LOG"
 out=$(cx sync)
 has 'unchanged' "$out" "B a second sync should change nothing"
 [ ! -s "$FAKE_CODEX_LOG" ] || fail "B a second sync ran codex" "$(cat "$FAKE_CODEX_LOG")"; st_count
 
 # ---- C: version bump; marketplace moved ------------------------------------------
-sed -i.bak "s/\"version\": \"$VER\"/\"version\": \"9.9.9\"/" "$MK/plugins/fleet-epic/.claude-plugin/plugin.json"
+sed -i.bak "s/\"version\": \"$VER\"/\"version\": \"9.9.9\"/" "$MK/plugins/fleet-sample/.claude-plugin/plugin.json"
 out=$(cx sync)
-has "add     $HOME_C fleet-epic@claude-fleet 9.9.9" "$out" "C a bump should re-add"
-[ -d "$HOME_C/plugins/cache/claude-fleet/fleet-epic/9.9.9" ] || fail "C the new version is not in the cache"; st_count
+has "add     $HOME_C fleet-sample@claude-fleet 9.9.9" "$out" "C a bump should re-add"
+[ -d "$HOME_C/plugins/cache/claude-fleet/fleet-sample/9.9.9" ] || fail "C the new version is not in the cache"; st_count
 cp -R "$MK" "$WORK/market2"
 : > "$FAKE_CODEX_LOG"
 out=$(python3 "$CP" sync --root "$WORK/market2" --claude "$WORK/claude-fake" --codex "$WORK/codex-fake" --cache '' \
@@ -189,34 +197,34 @@ grep -q '^plugin marketplace remove claude-fleet$' "$FAKE_CODEX_LOG" && grep -q 
 cx sync >/dev/null                                   # back onto $MK
 
 # ---- E: mention / command / doctor -------------------------------------------------
-[ "$(q mention epic-page)" = fleet-epic:epic-page ] || fail "E mention epic-page" "$(q mention epic-page)"; st_count
-[ "$(q command fleet-epic-run)" = "$HOME_C/plugins/cache/claude-fleet/fleet-epic/9.9.9/commands/fleet-epic-run.md" ] \
-  || fail "E command fleet-epic-run" "$(q command fleet-epic-run)"; st_count
+[ "$(q mention sample-skill)" = fleet-sample:sample-skill ] || fail "E mention sample-skill" "$(q mention sample-skill)"; st_count
+[ "$(q command sample-cmd)" = "$HOME_C/plugins/cache/claude-fleet/fleet-sample/9.9.9/commands/sample-cmd.md" ] \
+  || fail "E command sample-cmd" "$(q command sample-cmd)"; st_count
 q mention mine >/dev/null && fail "E a personal entry has no mention"; st_count
 q command nope >/dev/null && fail "E no such command"; st_count
 doc=$(cx doctor); rc=$?
 [ "$rc" = 0 ] || fail "E doctor rc $rc" "$doc"; st_count
-has 'Codex 原生装着 fleet-epic' "$doc" "E doctor should say installed"
+has 'Codex 原生装着 fleet-sample' "$doc" "E doctor should say installed"
 for w in 'mod 界面模块' 'PreCompact' 'tools 限制'; do has "$w" "$doc" "E doctor should name $w"; done
-mv "$MK/plugins/fleet-epic/.claude-plugin/plugin.json.bak" "$MK/plugins/fleet-epic/.claude-plugin/plugin.json"
-has '原生缺 / 落后 fleet-epic' "$(cx doctor)" "E doctor should say behind"
+mv "$MK/plugins/fleet-sample/.claude-plugin/plugin.json.bak" "$MK/plugins/fleet-sample/.claude-plugin/plugin.json"
+has '原生缺 / 落后 fleet-sample' "$(cx doctor)" "E doctor should say behind"
 cx sync >/dev/null
 python3 "$CP" doctor --root "$MK" --claude "$WORK/claude-fake" --cache '' --codex-home "$WORK/none" >/dev/null; rc=$?
 [ "$rc" = 3 ] || fail "E doctor with no Codex home should exit 3 (got $rc)"; st_count
 
 # ---- D: disabled, then uninstalled ⇒ removed; other marketplaces untouched -------------
-printf '[%s]\n' "$(row fleet-epic false)" > "$LIST"
+printf '[%s]\n' "$(row fleet-sample false)" > "$LIST"
 out=$(cx sync)
-has "remove  $HOME_C fleet-epic@claude-fleet" "$out" "D a disabled plugin should be removed"
-hasnt 'fleet-epic@claude-fleet' "$(cat "$HOME_C/config.toml")" "D the plugin's table stayed"
+has "remove  $HOME_C fleet-sample@claude-fleet" "$out" "D a disabled plugin should be removed"
+hasnt 'fleet-sample@claude-fleet' "$(cat "$HOME_C/config.toml")" "D the plugin's table stayed"
 has '[plugins."other@elsewhere"]' "$(cat "$HOME_C/config.toml")" "D another marketplace's plugin was touched"
-printf '[%s]\n' "$(row fleet-epic true)" > "$LIST"; cx sync >/dev/null
+printf '[%s]\n' "$(row fleet-sample true)" > "$LIST"; cx sync >/dev/null
 echo '[]' > "$LIST"
 has 'remove  ' "$(cx sync)" "D an uninstalled plugin should be removed"
-[ ! -d "$HOME_C/plugins/cache/claude-fleet/fleet-epic" ] || fail "D the cache copy stayed"; st_count
+[ ! -d "$HOME_C/plugins/cache/claude-fleet/fleet-sample" ] || fail "D the cache copy stayed"; st_count
 
 # ---- F: override; no codex binary --------------------------------------------------------
-printf '[%s]\n' "$(row fleet-epic true)" > "$LIST"
+printf '[%s]\n' "$(row fleet-sample true)" > "$LIST"
 echo '["codex.plugins"]' > "$WORK/override.json"
 : > "$FAKE_CODEX_LOG"
 out=$(python3 "$CP" sync --root "$MK" --claude "$WORK/claude-fake" --codex "$WORK/codex-fake" --cache '' \
@@ -224,11 +232,11 @@ out=$(python3 "$CP" sync --root "$MK" --claude "$WORK/claude-fake" --codex "$WOR
 has "codex.plugins is this login's own" "$out" "F override should do nothing"
 [ ! -s "$FAKE_CODEX_LOG" ] || fail "F override still ran codex"; st_count
 H2="$WORK/codex-nobin"; mkdir -p "$H2/skills"
-ln -s "$CACHE/fleet-epic/$VER/skills/epic-page" "$H2/skills/fleet-plugin-epic-page"
+ln -s "$CACHE/fleet-sample/$VER/skills/sample-skill" "$H2/skills/fleet-plugin-sample-skill"
 out=$(PATH=/usr/bin:/bin HOME="$WORK/nohome" python3 "$CP" sync --root "$MK" --claude "$WORK/claude-fake" --codex "$WORK/no-such-codex" \
         --cache '' --override "$WORK/no-override.json" --codex-home "$H2")
 has 'no codex binary here' "$out" "F no codex should be said"
-[ ! -L "$H2/skills/fleet-plugin-epic-page" ] || fail "F the home was not retired"; st_count
+[ ! -L "$H2/skills/fleet-plugin-sample-skill" ] || fail "F the home was not retired"; st_count
 
 # ---- G: wiring ------------------------------------------------------------------------------
 hasnt 'fleet-codex-plugins.py" sync' "$(cat "$BIN/fleet-codex.sh")" "G the launcher still syncs plugins"

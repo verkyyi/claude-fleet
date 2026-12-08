@@ -1,12 +1,11 @@
 #!/bin/bash
 # fleet-plugins-selftest.sh — this repo is a plugin marketplace of optional
-# plugins (issue #3112, EPIC #3111 C1): fleet-epic,
-# fleet-browser (issue #3236) and fleet-infra (#3586) under plugins/, beside the core `fleet` plugin (the repo root).
+# plugins (issue #3112, EPIC #3111 C1): fleet-browser (issue #3236) and
+# fleet-infra (#3586) under plugins/, beside the core `fleet` plugin (the repo root).
 #
 #   A  manifests: the marketplace lists exactly the plugins/ dirs, each entry's
-#      source is its dir and its name the dir's plugin.json name; epic
-#      depends on nothing (its driver dispatches with
-#      the core's tools, issue #4334); every plugin pins a version;
+#      source is its dir and its name the dir's plugin.json name; every
+#      plugin pins a version;
 #      `claude plugin validate` passes (when claude is on PATH)
 #   B  paths: every skill has name + description frontmatter, every command /
 #      agent / hooks.json / .mcp.json the plugin carries exists and parses, and
@@ -28,20 +27,13 @@
 #   G  a changed plugin bumps its version (against the merge-base with master,
 #      when git can tell)
 #   H  the real thing (claude on PATH): a sandbox HOME adds the marketplace and
-#      lists none of the three; install fleet-browser lists it; uninstall
-#      lists none again; install fleet-epic carries its three commands, epic-page
-#      and agents/epic-driver.md (and pulls in no other plugin, #4334)
-#   I  the epic plugin (issue #3116, EPIC #3111 C5): fleet-epic carries
-#      /fleet-epic-plan · run · report · /fleet-task-plan (T661), epic-page (its
-#      task-page example among it) and the epic-driver agent file
-#      (`fleet: reap: loop-end`, every tool — spawn among them); the core ships
-#      no epic-driver; installed, `--as epic-driver` (the orchestrator's driver
-#      line) resolves to the plugin's file and the launch says `--agent
-#      epic-driver`; not installed, there is no such agent; a login an older
-#      release shipped epic-driver into gets fleet-epic (carry-over, D); it names
-#      no steward and no /fleet-orchestrate, and the driver mounts fleet-orch itself
-#      (EPIC #4333 C5, issue #4338: a batch runs with only fleet-epic installed)
-#   J  a retired plugin (fleet-feedback, issue #4904): installed here ⇒ ensure
+#      lists none of them; install fleet-browser lists it; uninstall
+#      lists none again
+#   I  fleet-epic is gone (T1689): no plugins/fleet-epic, no marketplace entry;
+#      old --as driver names still refuse with ROLE_RETIRED. conf/gone.list
+#      guards the removed paths.
+#   J  a retired plugin (fleet-feedback, issue #4904; fleet-epic, T1689):
+#      installed here ⇒ ensure
 #      uninstalls it (--dry-run only says so); not installed ⇒ nothing runs;
 #      the marketplace no longer lists it
 #   K  fleet-infra (issues #3586 / #3587, EPIC #3569 C16 / C17): its eleven runbooks each carry
@@ -71,7 +63,7 @@ m = json.load(open(os.path.join(root, ".claude-plugin", "marketplace.json")))
 entries = {p["name"]: p for p in m["plugins"]}
 dirs = sorted(d for d in os.listdir(os.path.join(root, "plugins"))
               if os.path.isdir(os.path.join(root, "plugins", d)))
-want = ["fleet-browser", "fleet-epic", "fleet-infra"]
+want = ["fleet-browser", "fleet-infra"]
 if dirs != want:
     bad.append("A plugins/ holds %s, expected %s" % (dirs, want))
 ours = sorted(n for n, p in entries.items() if str(p.get("source", "")).startswith("./plugins/"))
@@ -94,9 +86,6 @@ for d in dirs:
         bad.append("A %s: plugin.json name %r" % (d, pj.get("name")))
     if not re.match(r"^\d+\.\d+\.\d+$", str(pj.get("version", ""))):
         bad.append("A %s: no semver version — the doctor's 落后 reads version vs folderVersion" % d)
-    deps = pj.get("dependencies") or []
-    if d == "fleet-epic" and deps:
-        bad.append("A fleet-epic depends on nothing (the dispatch tools ship with the core, #4334), has %s" % deps)
     # B: parts
     sk = os.path.join(base, "skills")
     skills_of[d] = sorted(os.listdir(sk)) if os.path.isdir(sk) else []
@@ -170,7 +159,7 @@ missing=$(python3 "$BIN/fleet-agent-defaults.py" check --root "$ROOT" --claude-c
 for s in fleet-orchestrate epic-page; do
   hasnt "skill $s" "$missing" "C fleet-agent-defaults.py still counts $s as a default skill"
 done
-[ "$(python3 "$PL" names --root "$ROOT" | paste -sd, -)" = "fleet-browser,fleet-epic,fleet-infra" ] && st_count \
+[ "$(python3 "$PL" names --root "$ROOT" | paste -sd, -)" = "fleet-browser,fleet-infra" ] && st_count \
   || fail "C names" "$(python3 "$PL" names --root "$ROOT")"
 
 # ---- D: ensure, against a fake claude ----------------------------------------
@@ -259,20 +248,17 @@ has "would install fleet-browser@claude-fleet" "$out" "D dry-run names the carry
 grep -q '^plugin install' "$ST/calls" && fail "D --dry-run installed" "$(cat "$ST/calls")"; st_count
 out=$(ens --gone "$WORK/gone")
 has "installed fleet-browser@claude-fleet" "$out" "D carry-over: a login with the skill installed gets the plugin"
-hasnt "fleet-epic@" "$out" "D carry-over: fleet-epic's command was not installed here — no fleet-epic"
 echo x > "$CD/commands/fleet-epic-run.md"
 out=$(ens --gone "$WORK/gone")
-hasnt "installed fleet-epic@claude-fleet" "$out" "D carry-over: an old epic command cannot reinstall automation"
+hasnt "installed fleet-epic@claude-fleet" "$out" "D carry-over: an old epic command cannot reinstall a retired plugin"
 hasnt "installed fleet-browser" "$out" "D carry-over: an installed plugin is not re-installed"
 
-# carry-over of an agent file the core shipped (issue #3116): epic-driver left
-# conf/agent-defaults/ for plugins/fleet-epic/agents/; a login holding the shipped
-# copy in ~/.claude/agents gets fleet-epic before the agentfiles pass retires it
+# An older core shipped epic-driver into ~/.claude/agents (issue #3116).
+# Its presence must not reinstall a retired plugin; the agentfiles pass
+# retires the untouched copy and preserves a personal edit.
 echo '[{"id":"fleet-browser@claude-fleet","version":"0.1.0","folderVersion":"0.1.0","enabled":true}]' > "$ST/installed.json"
 rm -f "$CD/commands/fleet-epic-run.md"
 printf 'conf/agent-defaults/claude/agents/epic-driver.md\n' > "$WORK/gone"
-out=$(ens --gone "$WORK/gone")
-hasnt "fleet-epic@" "$out" "D carry-over: no shipped epic-driver here — no fleet-epic"
 mkdir -p "$CD/agents"; echo x > "$CD/agents/epic-driver.md"
 out=$(ens --gone "$WORK/gone")
 hasnt "installed fleet-epic@claude-fleet" "$out" "D carry-over: an old driver cannot reinstall automation"
@@ -295,11 +281,11 @@ echo x > "$ST/market"
 out=$(python3 "$PL" doctor --root "$ROOT" --claude "$FK"); rc=$?
 [ "$rc" = 0 ] && st_count || fail "E none installed rc=$rc" "$out"
 has "fleet-browser 未装" "$out" "E none installed → each 未装"
-echo '[{"id":"fleet-browser@claude-fleet","version":"0.1.0","folderVersion":"0.2.0","enabled":true},{"id":"fleet-epic@claude-fleet","version":"0.1.0","folderVersion":"0.1.0","enabled":true}]' > "$ST/installed.json"
+echo '[{"id":"fleet-browser@claude-fleet","version":"0.1.0","folderVersion":"0.2.0","enabled":true},{"id":"fleet-infra@claude-fleet","version":"0.1.0","folderVersion":"0.1.0","enabled":true}]' > "$ST/installed.json"
 out=$(python3 "$PL" doctor --root "$ROOT" --claude "$FK"); rc=$?
 [ "$rc" = 1 ] && st_count || fail "E behind rc=$rc" "$out"
 has "fleet-browser 0.1.0 落后（运行时 0.2.0）" "$out" "E behind → 落后"
-has "fleet-epic 0.1.0" "$out" "E installed → its version"
+has "fleet-infra 0.1.0" "$out" "E installed → its version"
 out=$(python3 "$PL" doctor --root "$ROOT" --claude "$WORK/no-such-claude"); rc=$?
 [ "$rc" = 3 ] && [ -z "$out" ] && st_count || fail "E no claude → no row (rc=$rc)" "$out"
 
@@ -330,22 +316,15 @@ if GR=$(git -C "$ROOT/plugins" rev-parse --show-toplevel 2>/dev/null) && [ -n "$
   done
 fi
 
-# ---- I: the epic plugin (issue #3116) ---------------------------------------------
-EP="$ROOT/plugins/fleet-epic"
-for f in commands/fleet-epic-plan.md commands/fleet-epic-run.md commands/fleet-epic-report.md \
-         commands/fleet-task-plan.md skills/epic-page/task-page.example.json \
-         skills/epic-page/SKILL.md skills/epic-page/template.html agents/epic-driver.md; do
-  [ -f "$EP/$f" ] && st_count || fail "I fleet-epic carries no $f"
-done
-for name in plan run report; do
-  has "EPIC_RETIRED" "$(cat "$EP/commands/fleet-epic-$name.md")" "I $name explicitly retires without dispatch"
-done
-has "ROLE_RETIRED" "$(cat "$EP/agents/epic-driver.md")" "I direct native driver explains retirement"
-has "tools: []" "$(cat "$EP/agents/epic-driver.md")" "I driver grants no dispatch tools"
+# ---- I: fleet-epic is gone (T1689) --------------------------------------------------
+[ ! -e "$ROOT/plugins/fleet-epic" ] && st_count || fail "I plugins/fleet-epic is back"
+hasnt '"fleet-epic"' "$(cat "$ROOT/.claude-plugin/marketplace.json")" "I the marketplace lists fleet-epic again"
 AE=$(mktemp -d "$WORK/ae.XXXXXX")
 adef() { env HOME="$AE" CLAUDE_CONFIG_DIR="$AE/.claude" FLEET_CONF_DIR="$AE/conf" \
            FLEET_AGENT_PLUGINS_CMD="cat '$AE/plugins.json'" python3 "$BIN/fleet-agent-def.py" "$@" 2>&1; }
-printf '[{"id":"fleet-epic@claude-fleet","enabled":true,"installPath":"%s"}]\n' "$EP" > "$AE/plugins.json"
+# an old login still has the plugin installed from an earlier release's cache
+OLD="$WORK/old-epic"; mkdir -p "$OLD/agents"; printf -- '---\nname: epic-driver\ndescription: old\n---\n' > "$OLD/agents/epic-driver.md"
+printf '[{"id":"fleet-epic@claude-fleet","enabled":true,"installPath":"%s"}]\n' "$OLD" > "$AE/plugins.json"
 for role in epic-driver fleet-epic:epic-driver orchestrator; do
   out=$(adef launch "$role" --dir "$AE"); rc=$?
   [ "$rc" = 3 ] && st_count || fail "I retired role must fail distinctly (rc=$rc)" "$out"
@@ -355,8 +334,8 @@ printf '[]\n' > "$AE/plugins.json"; rm -rf "$AE/conf/agents/plugins.json"
 out=$(adef launch epic-driver --dir "$AE"); rc=$?
 [ "$rc" = 3 ] && st_count || fail "I uninstall cannot downgrade retirement to plain-session fallback (rc=$rc)" "$out"
 
-# ---- J: a retired plugin (issue #4904) ---------------------------------------------
-FB=fleet-feedback@claude-fleet
+# ---- J: a retired plugin (issue #4904; fleet-epic T1689) ---------------------------
+for FB in fleet-feedback@claude-fleet fleet-epic@claude-fleet; do
 rm -f "$ST/installed.json"; echo /home/x/.claude/fleet > "$ST/market"; : > "$WORK/gone"
 fbstate() { python3 - "$ST/installed.json" "$FB" <<'PY'
 import json, sys, os
@@ -377,7 +356,8 @@ grep -qE '^plugin uninstall' "$ST/calls" && fail "J --dry-run uninstalled" "$(ca
 has "uninstalled $FB — retired" "$out" "J the retired plugin is uninstalled"
 grep -q "^plugin uninstall $FB" "$ST/calls" && st_count || fail "J no uninstall ran" "$(cat "$ST/calls")"
 [ "$(fbstate)" = absent ] && st_count || fail "J still installed after the apply" "$(fbstate)"
-# (the marketplace lists no fleet-feedback, #4904: conf/gone.list)
+done
+# (the marketplace lists neither, #4904 / T1689: conf/gone.list)
 
 # ---- K: fleet-infra, the admins' runbooks (issue #3586, EPIC #3569 C16) ------------
 FI="$ROOT/plugins/fleet-infra"
@@ -427,7 +407,7 @@ if command -v claude >/dev/null 2>&1 && claude plugin validate --help >/dev/null
   H="$WORK/home"; mkdir -p "$H"
   ln -s "$ROOT" "$WORK/fleet"   # as ~/.claude/fleet: a link to the install
   hc() { env -u CLAUDE_CONFIG_DIR HOME="$H" claude plugin "$@" 2>&1; }
-  ids() { hc list --json | python3 -c 'import json,sys; print(" ".join(sorted(e["id"] for e in json.load(sys.stdin))))'; }
+  ids() { hc list --json | python3 -c 'import json,sys; print(" ".join(sorted(e["id"] for e in json.load(sys.stdin) if e["id"].endswith("@claude-fleet"))))'; }
   out=$(hc marketplace add "$WORK/fleet") || fail "H marketplace add" "$out"
   [ -z "$(ids)" ] && st_count || fail "H a fresh login lists a plugin" "$(ids)"
   out=$(hc install fleet-browser@claude-fleet) || fail "H install fleet-browser" "$out"
@@ -436,18 +416,12 @@ if command -v claude >/dev/null 2>&1 && claude plugin validate --help >/dev/null
     || fail "H the installed copy carries the fleet-browser skill"
   out=$(hc uninstall fleet-browser@claude-fleet) || fail "H uninstall" "$out"
   [ -z "$(ids)" ] && st_count || fail "H uninstall → none" "$(ids)"
-  out=$(hc install fleet-epic@claude-fleet) || fail "H install fleet-epic" "$out"
-  case " $(ids) " in *" fleet-epic@claude-fleet "*) st_count ;; *) fail "H install fleet-epic → listed" "$(ids)" ;; esac
-  for f in agents/epic-driver.md commands/fleet-epic-run.md commands/fleet-task-plan.md skills/epic-page/SKILL.md; do
-    ls "$H"/.claude/plugins/cache/claude-fleet/fleet-epic/*/"$f" >/dev/null 2>&1 && st_count \
-      || fail "H the installed fleet-epic carries $f"
-  done
   out=$(hc install fleet-infra@claude-fleet) || fail "H install fleet-infra" "$out"
   ls "$H"/.claude/plugins/cache/claude-fleet/fleet-infra/*/skills/mac-node-prep/SKILL.md >/dev/null 2>&1 && st_count \
     || fail "H the installed fleet-infra carries mac-node-prep"
   hc uninstall fleet-infra@claude-fleet >/dev/null
-  hc uninstall fleet-epic@claude-fleet >/dev/null
-  case " $(ids) " in *" fleet-epic@"*) fail "H uninstall fleet-epic → still listed" "$(ids)" ;; *) st_count ;; esac
+  [ -z "$(ids)" ] && st_count || fail "H uninstall fleet-infra → none" "$(ids)"
+  out=$(hc install fleet-epic@claude-fleet 2>&1) && fail "H fleet-epic is still installable" "$out"; st_count
 fi
 
 printf 'fleet-plugins-selftest: PASS (%d checks)\n' "$CHECKS"

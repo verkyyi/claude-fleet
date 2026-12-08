@@ -2,8 +2,8 @@
 """fleet-plugins.py — this repo IS a Claude Code plugin marketplace (issue #3112,
 EPIC #3111 C1).
 
-Task design pages and other optional parts are standard plugins under plugins/
-(fleet-epic · fleet-browser · …), listed beside the core
+The optional parts are standard plugins under plugins/
+(fleet-browser · fleet-infra), listed beside the core
 `fleet` plugin in .claude-plugin/marketplace.json. Installing, uninstalling,
 enabling and disabling them is Claude Code's own `/plugin` (or `claude plugin
 install|uninstall|enable|disable`) — the fleet keeps NO record of what is
@@ -177,15 +177,13 @@ def carried(root, plugs, gone, cdir):
             part, sub, have = x, "commands/" + x, os.path.join(cdir, "commands", x)
         elif path.startswith("conf/agent-defaults/claude/agents/") and path.endswith(".md") \
                 and path.count("/") == 4:
-            # an agent file the core shipped into ~/.claude/agents (issue #3116:
-            # epic-driver now rides fleet-epic) — the agentfiles pass retires it
+            # an agent file the core shipped into ~/.claude/agents (issue #3116)
+            # — the agentfiles pass retires it
             x = path.rsplit("/", 1)[1]
             part, sub, have = x, "agents/" + x, os.path.join(cdir, "agents", x)
         if part is None or not os.path.exists(have):
             continue
         for name, d in plugs.items():
-            if name == "fleet-epic":
-                continue  # retired automation must never be resurrected by carry-over
             if os.path.exists(os.path.join(root, d, sub)):
                 want.add(name)
     return sorted(want)
@@ -193,7 +191,8 @@ def carried(root, plugs, gone, cdir):
 
 # Plugins this marketplace once listed and no longer does (issue #4904): an
 # installed one is taken out — its commands name scripts the runtime lost.
-RETIRED = ("fleet-feedback",)
+# fleet-epic (T1689): the task design page and the retired EPIC entrypoints.
+RETIRED = ("fleet-feedback", "fleet-epic")
 
 
 def behind(e):
@@ -254,11 +253,11 @@ def cmd_ensure(a):
             continue
         pid = "%s@%s" % (name, mname)
         if a.dry_run:
-            print("plugins: would uninstall %s — retired (claude-fleet#4904)" % pid)
+            print("plugins: would uninstall %s — retired, no longer in the marketplace" % pid)
             continue
         rc, out, err = run(a.claude, "uninstall", pid)
         if rc == 0:
-            print("plugins: uninstalled %s — retired (claude-fleet#4904)" % pid)
+            print("plugins: uninstalled %s — retired, no longer in the marketplace" % pid)
         else:
             fails += 1
             print("plugins: FAIL uninstall %s: %s" % (pid, (err or out).strip().splitlines()[-1:]))

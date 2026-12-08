@@ -194,7 +194,6 @@ bin/oss-scan.sh --inventory         # 下面这张表
 | `extras/gh-relay/gh-relay.service` | — | — | allow |
 | `extras/managed-node/render.py` | — | — | allow |
 | `plugins/fleet-browser/.claude-plugin/plugin.json` | — | — | allow |
-| `plugins/fleet-epic/.claude-plugin/plugin.json` | — | — | allow |
 | `plugins/fleet-infra/.claude-plugin/plugin.json` | — | — | allow |
 | `tokenledger/README.md` | — | — | allow |
 | `tokenledger/hub/cmd/ccquota/hub_test.go` | — | — | allow |
