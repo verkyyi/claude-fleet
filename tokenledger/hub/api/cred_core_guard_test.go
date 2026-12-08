@@ -231,14 +231,12 @@ var credCoreExempt = map[string]credBypass{
 	"fleet_hub_quota.go":        {CStore: 3},  // hub-read upstream quota: readings source → ③b
 	"fleet_node_pool.go":        {CStore: 1},  // node connection
 	"fleet_node_pool_quota.go":  {CStore: 5},  // /v1/node/usage readings (REFRESH_VIA=node) → ③b
-	"fleet_person_budget.go":    {CStore: 5},  // budget rules: pushed to the core in ③b
 	"fleet_relay_cred.go":       {CStore: 2},  // relay pass (§2.17) → ③b
 	"fleet_relay_frl2.go":       {CStore: 1},  // relay pass (§2.17) → ③b
 	"me_subs.go":                {CStore: 8},  // login flows (§2.16) → ③b
 	"pool_reauth.go":            {CStore: 8},  // login flows (§2.16) → ③b
 	"svc_creds.go":              {CStore: 2},  // service passes, replaced (§6)
 	"svc_pass.go":               {CStore: 3},  // service passes, replaced (§6)
-	"svc_usage.go":              {CStore: 2},  // service usage: budget push → ③b
 
 	// (b) Hub code that reaches into the core's tables: becomes a Core call
 	//     (or a claim the hub sends) in ③/④ — never s.credStore(). server.go's
@@ -252,7 +250,6 @@ var credCoreExempt = map[string]credBypass{
 	"console_ticket.go":          {Store: 1},
 	"fleet.go":                   {Store: 1},
 	"fleet_cred_policy.go":       {Store: 5},
-	"fleet_member_limits.go":     {Store: 2},
 	"fleet_node_agents.go":       {Store: 1},
 	"fleet_node_revoke.go":       {Store: 1},
 	"fleet_pool_usage_silent.go": {Store: 1},

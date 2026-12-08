@@ -136,6 +136,16 @@ type Core interface {
 	// A trusted, separated machine's lease (§2.9).
 	LeaseForMachine(ctx context.Context, cl Claims, rejected []UpstreamRejected) (MachineLease, error)
 
+	// Budgets (§4) and the ledger (§2.10, §2.14): the hub's rules, translated
+	// into documents, evaluated over the core's ledger; the ledger's writes
+	// and the reads a page shows beside a standing.
+	EvalBudgets(docs []BudgetDoc, now time.Time) ([]BudgetEval, error)
+	PersonUsage(principal string, since time.Time) ([]PersonUsageRow, error)
+	PricedUsage(principal string, since time.Time) ([]PersonModelUsage, error)
+	SvcUsage(principal, tenant string, since, until time.Time) ([]SvcUsageRow, error)
+	RecordUsage(u PoolUsage) error
+	RecordAggregate(principal, provider string, tokens, requests int64, now time.Time) error
+
 	// The plan capacity catalog and the chooser's preview (§2.15).
 	Capacity() (current PlanCapacityRevision, history []PlanCapacityRevision, err error)
 	SetCapacity(cat PlanCapacityCatalog, expected int64, actor string, now time.Time) (PlanCapacityRevision, error)

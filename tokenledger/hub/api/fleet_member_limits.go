@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
-	"github.com/verkyyi/claude-fleet/tokenledger/shared/pricing"
 )
 
 // A trial member's limits (claude-fleet T789). A person approved through
@@ -42,9 +42,6 @@ const (
 	applyTrialDefault   = "days=7,tokens=3000000,sessions=1"
 	memberLimitsMaxDays = 365
 )
-
-// unpricedRates is what a model with no rates is priced at: the Opus tier.
-var unpricedRates = pricing.Rates{Input: 5, Output: 25, CacheWrite5m: 6.25, CacheRead: 0.5}
 
 // MemberLimits is one person's; zero values hold nothing.
 type MemberLimits struct {
@@ -296,35 +293,20 @@ func memberLimitsOf(settings map[string]string, pid string) (MemberLimits, bool)
 
 // memberSpendUSD prices pid's pool usage since since at API rates.
 func (s *Server) memberSpendUSD(pid string, since time.Time) (float64, error) {
-	rows, err := s.Store.PersonModelUsageSince(pid, since)
+	rows, err := s.cred().PricedUsage(pid, since)
 	if err != nil {
 		return 0, err
 	}
 	return priceUsage(rows), nil
 }
 
-func priceUsage(rows []store.PersonModelUsage) float64 {
-	const perM = 1_000_000.0
-	var usd float64
-	for _, r := range rows {
-		rt, ok := pricing.RatesFor(r.Model)
-		if !ok {
-			rt = unpricedRates
-		}
-		cw := rt.CacheWrite5m
-		if cw == 0 {
-			cw = rt.Input
-		}
-		usd += float64(r.In)/perM*rt.Input + float64(r.Out)/perM*rt.Output +
-			float64(r.CacheWrite)/perM*cw + float64(r.CacheRead)/perM*rt.CacheRead
-	}
-	return usd
-}
+// priceUsage prices usage at API rates (the core's rule).
+func priceUsage(rows []store.PersonModelUsage) float64 { return credgate.PriceUsage(rows) }
 
 // memberTokens counts pid's pool tokens since since, as every limit counts
 // them (store.PoolUsage.Tokens: a cache read is not counted).
 func (s *Server) memberTokens(pid string, since time.Time) (int64, error) {
-	rows, err := s.Store.PersonModelUsageSince(pid, since)
+	rows, err := s.cred().PricedUsage(pid, since)
 	if err != nil {
 		return 0, err
 	}
@@ -335,9 +317,10 @@ func (s *Server) memberTokens(pid string, since time.Time) (int64, error) {
 	return n, nil
 }
 
-// applyMemberLimits turns st over when pid's trial has ended or its dollars
-// are spent; a budget already over keeps its own message.
-func (s *Server) applyMemberLimits(st *PersonBudgetState, l MemberLimits, now time.Time) {
+// applyMemberLimits shows pid's trial terms and turns st over when the core
+// found the trial ended or its tokens / dollars spent (tr: the trial rule's
+// answer); a budget already over keeps its own message.
+func applyMemberLimits(st *PersonBudgetState, l MemberLimits, tr credgate.RuleState, now time.Time) {
 	st.TrialUntil, st.TrialUSD, st.TrialTokens = nil, 0, 0
 	if !l.Until.IsZero() {
 		u := l.Until
@@ -349,32 +332,24 @@ func (s *Server) applyMemberLimits(st *PersonBudgetState, l MemberLimits, now ti
 		st.TrialSince = &since
 	}
 	if l.Tokens > 0 {
-		used, err := s.memberTokens(st.Principal, l.Since)
-		if err != nil {
-			log.Printf("fleet: member limits of %s: %v", st.Principal, err)
-		}
-		st.TrialUsedTokens = used
+		st.TrialUsedTokens = tr.Used
 	}
 	if l.USD > 0 {
-		spent, err := s.memberSpendUSD(st.Principal, l.Since)
-		if err != nil {
-			log.Printf("fleet: member limits of %s: %v", st.Principal, err)
-		}
-		st.TrialSpentUSD = spent
+		st.TrialSpentUSD = tr.SpentUSD
 	}
 	if st.Over {
 		return
 	}
-	switch {
-	case !l.Until.IsZero() && !now.Before(l.Until):
+	switch tr.Why {
+	case "until":
 		st.Over, st.Window, st.Error = true, "trial", PersonBudgetExceeded
 		st.Message = "试用期已于 " + l.Until.In(chinaTZ).Format("2006-01-02 15:04") +
 			" 结束：请联系管理员转正后继续使用（" + PersonBudgetExceeded + "）"
-	case l.Tokens > 0 && st.TrialUsedTokens >= l.Tokens:
+	case "tokens":
 		st.Over, st.Window, st.Error = true, "trial_tokens", PersonBudgetExceeded
 		st.Message = fmt.Sprintf("试用额度已用完：已用 %s / 上限 %s tokens，请联系管理员转正或加额度（%s）",
 			zhTokens(st.TrialUsedTokens), zhTokens(l.Tokens), PersonBudgetExceeded)
-	case l.USD > 0 && st.TrialSpentUSD >= l.USD:
+	case "usd":
 		st.Over, st.Window, st.Error = true, "trial_usd", PersonBudgetExceeded
 		st.Message = fmt.Sprintf("试用额度已用完：已用约 $%.2f / 上限 $%s，请联系管理员转正或加额度（%s）",
 			st.TrialSpentUSD, strconv.FormatFloat(l.USD, 'f', -1, 64), PersonBudgetExceeded)

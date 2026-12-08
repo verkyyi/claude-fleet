@@ -138,49 +138,42 @@ type SvcBudgetState struct {
 	Message   string     `json:"-"`                    // the hub's own line, never SPACE's
 }
 
-// svcBudgetState sums rows (oldest first; any tenants) into both windows.
+// svcBudgetState holds rows (oldest first; any tenants) to b's two windows —
+// the core's evaluation (credgate.EvalRolling, P1 ③b) of the rules
+// svcBudgetRules translates b into; the line is the hub's.
 func svcBudgetState(who string, b SvcBudget, rows []store.SvcUsageRow, code string, now time.Time) SvcBudgetState {
-	st := SvcBudgetState{Budget: b.String(), LimitDay: b.Day, LimitWeek: b.Week}
-	cutDay, cutWeek := now.Add(-svcWindowDay), now.Add(-svcWindowWeek)
-	var inDay, inWeek []store.SvcUsageRow
-	for _, r := range rows {
-		end := store.PersonBucketStart(r.Bucket).Add(store.PersonUsageBucket)
-		if end.Before(cutWeek) {
+	rs := credgate.EvalRolling(svcBudgetRules(b, code, credgate.Meter{Ledger: credgate.LedgerSvc}), credgate.SvcSamples(rows), now)
+	return svcBudgetStateOf(who, b, rs, code, now)
+}
+
+// svcBudgetRules translates a service's (or a tenant's) budget into §4's
+// rolling windows over meter.
+func svcBudgetRules(b SvcBudget, code string, m credgate.Meter) []credgate.BudgetRule {
+	return []credgate.BudgetRule{
+		{Window: credgate.WindowRolling, Name: "day", Span: "24h", LimitTokens: b.Day, Code: code, Meter: m},
+		{Window: credgate.WindowRolling, Name: "week", Span: "7d", LimitTokens: b.Week, Code: code, Meter: m},
+	}
+}
+
+// svcBudgetStateOf is the standing from the core's answer for the two windows.
+func svcBudgetStateOf(who string, b SvcBudget, rs []credgate.RuleState, code string, now time.Time) SvcBudgetState {
+	st := SvcBudgetState{Budget: b.String(), LimitDay: b.Day, LimitWeek: b.Week, UsedDay: rs[0].Used, UsedWeek: rs[1].Used}
+	for _, r := range rs {
+		if !r.Over {
 			continue
 		}
-		st.UsedWeek += r.Tokens()
-		inWeek = append(inWeek, r)
-		if !end.Before(cutDay) {
-			st.UsedDay += r.Tokens()
-			inDay = append(inDay, r)
-		}
-	}
-	over := func(window string, used, limit int64, win time.Duration, rs []store.SvcUsageRow) bool {
-		if limit <= 0 || used < limit {
-			return false
-		}
-		left := used
 		var at time.Time
-		for _, r := range rs {
-			left -= r.Tokens()
-			if left < limit {
-				at = store.PersonBucketStart(r.Bucket).Add(store.PersonUsageBucket + win)
-				break
-			}
-		}
-		st.Over, st.Window, st.ErrorCode = true, window, code
-		if !at.IsZero() {
+		st.Over, st.Window, st.ErrorCode = true, r.Name, code
+		if r.ResetAt != nil {
+			at = *r.ResetAt
 			st.ResetAt = &at
 		}
 		st.Message = fmt.Sprintf("%s over its %s budget: %s / %s tokens (%s)", who,
-			map[string]string{"day": "24-hour", "week": "7-day"}[window], humanTokens(used), humanTokens(limit), code)
+			map[string]string{"day": "24-hour", "week": "7-day"}[r.Name], humanTokens(r.Used), humanTokens(r.Limit), code)
 		if !at.IsZero() {
 			st.Message += ", frees up at " + at.UTC().Format(time.RFC3339)
 		}
-		return true
-	}
-	if !over("day", st.UsedDay, b.Day, svcWindowDay, inDay) {
-		over("week", st.UsedWeek, b.Week, svcWindowWeek, inWeek)
+		break
 	}
 	return st
 }
@@ -216,7 +209,7 @@ func svcTenantBudgetKey(key string) bool {
 // svcUsageRows is principal's metered buckets of the last week, every tenant.
 func (s *Server) svcUsageRows(principal string, now time.Time) ([]store.SvcUsageRow, error) {
 	since := store.PersonBucketStart(now.Add(-svcWindowWeek).Unix() / int64(store.PersonUsageBucket/time.Second))
-	return s.credStore().SvcUsageSince(principal, "", since, time.Time{})
+	return s.cred().SvcUsage(principal, "", since, time.Time{})
 }
 
 func svcRowsOf(rows []store.SvcUsageRow, tenant string) []store.SvcUsageRow {
@@ -246,15 +239,24 @@ func (s *Server) svcBudgetCheck(principal, tenant string, now time.Time) (SvcBud
 	if !whole.set() && !per.set() {
 		return SvcBudgetState{}, nil
 	}
-	rows, err := s.svcUsageRows(principal, now)
+	// the verdict is the core's (P1 ③b): the whole service's two windows,
+	// then — with a ceiling of its own — the tenant's, over one read
+	m := credgate.Meter{Ledger: credgate.LedgerSvc, ID: principal}
+	docs := []credgate.BudgetDoc{{Subject: principal, Rules: svcBudgetRules(whole, SvcErrQuotaExceeded, m)}}
+	if per.set() {
+		mt := m
+		mt.Tenant, mt.ByTenant = tenant, true
+		docs = append(docs, credgate.BudgetDoc{Subject: principal + "/" + tenant, Rules: svcBudgetRules(per, SvcErrTenantLimit, mt)})
+	}
+	evs, err := s.cred().EvalBudgets(docs, now)
 	if err != nil {
 		return SvcBudgetState{}, err
 	}
-	if st := svcBudgetState(principal, whole, rows, SvcErrQuotaExceeded, now); st.Over {
+	if st := svcBudgetStateOf(principal, whole, evs[0].Rules, SvcErrQuotaExceeded, now); st.Over {
 		return st, nil
 	}
 	if per.set() {
-		if st := svcBudgetState(principal+" tenant "+tenant, per, svcRowsOf(rows, tenant), SvcErrTenantLimit, now); st.Over {
+		if st := svcBudgetStateOf(principal+" tenant "+tenant, per, evs[1].Rules, SvcErrTenantLimit, now); st.Over {
 			return st, nil
 		}
 	}
@@ -420,7 +422,7 @@ func (s *Server) handleSvcUsage(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	metered, err := s.credStore().SvcUsageSince(p.ID, tenant, since, until)
+	metered, err := s.cred().SvcUsage(p.ID, tenant, since, until)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
