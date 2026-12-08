@@ -269,6 +269,8 @@
 #                                                   credgate/server scrub.go, scrubstore_gen.go; go test
 #   credgate-usage-callback-abuse                   tokenledger/hub/credgate/server usage.go, server.go
 #                                                   (proxyUsage); go test
+#   credgate-unknown-key-flood                      tokenledger/hub/credgate/server keylimit.go, server.go
+#                                                   (key → body → claims); go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3410,7 +3412,8 @@ drill_credgate_remote_hub_pass() {
 drill_credgate_proxy_key_leaked() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has credgate/server/server.go 's.gate(w, r, proxyRoute(r.URL.Path), body)' "the proxy's callbacks skip the four gates" || return 1
+  credgate_has credgate/server/server.go 'ck, ok := s.keyGate(w, r, rt)' "the proxy's callbacks skip the key gate" || return 1
+  credgate_has credgate/server/server.go 's.claimsGate(w, r, rt, ck, body)' "the proxy's callbacks skip the claims gates" || return 1
   credgate_has credgate/wire.go 'scVerify = []string{ScopePassMint, ScopePassSelf}' "the proxy scope reaches /v1/gw/ routes" || return 1
   grep -q 'h.Signer.Sign(req.Method, req.URL.Path, body)' "$ROOT/tokenledger/shared/credproxy/coreclaims.go" 2>/dev/null \
     || { WHY="the proxy does not sign its callbacks to a core"; return 1; }
@@ -3482,6 +3485,19 @@ drill_credgate_usage_callback_abuse() {
   credgate_has credgate/server/server.go 'refuseJSON(w, http.StatusForbidden, UsagePassRevoked' "a revoked pass files usage" || return 1
   credgate_go '过期超过宽限 → 403 usage_pass_expired；撤销后 → 403 usage_pass_revoked；不是这张通行证绑过的账号 → 403 usage_account_not_bound；没走过回退的 source=bedrock → 403 usage_not_fallback；超上限 → 400 usage_out_of_range；都不入账（go test）' \
     '^(TestUsageAccountBound|TestUsageOldPassFillsBudget|TestUsageBedrockWithoutFallback|TestUsageFieldCaps)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-unknown-key-flood: made-up caller keys sent as fast as one can,
+# each with a large body — no body read before the key, made-up keys limited
+# per address and remembered, a key the core has never shut out.
+drill_credgate_unknown_key_flood() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/keylimit.go 's.refusal(w, r, "", http.StatusTooManyRequests, KeyLimited)' "made-up keys are not limited per address" || return 1
+  credgate_has credgate/server/server.go 'ck, ok := s.keyGate(w, r, rt)' "the body is read before the key on /v1/gw/" || return 1
+  credgate_go '没 key / 坏 key / 不认识的 key / 吊销的 key / 范围不对：一个字节的请求体都不读；同一地址不停换编造的 key → 429 key_rate_limited、不再查库；同一个编造的 key、同前缀的变体从内存答；别的地址、库里有的 key 照常；表有上限、会过期（go test）' \
+    '^(TestKeyBeforeBody|TestUnknownKeyFlood|TestKeyLimiterBounded)$' ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
 

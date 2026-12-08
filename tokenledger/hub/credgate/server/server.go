@@ -60,6 +60,11 @@ type Config struct {
 	// (credgate_seen; 0 = DefaultReplayMax): a caller filling its share is
 	// refused alone, every other caller goes on (⑤b).
 	ReplayMax int
+	// KeyTryRate / KeyTryBurst / KeyTrySources: the unknown-key limiter
+	// (keylimit.go; 0 = its default).
+	KeyTryRate    float64
+	KeyTryBurst   int
+	KeyTrySources int
 	// Logf is where the one line per request goes (log.Printf by default).
 	Logf func(format string, args ...any)
 	// Now is the clock (tests).
@@ -70,6 +75,7 @@ type Config struct {
 type Server struct {
 	cfg    Config
 	auth   *credgate.KeyAuth
+	keys   *keyLimiter
 	limits credgate.LimitMemo
 	passes credgate.PassCache
 	// deps is the storage every route's core reads, its errors' text kept
@@ -144,7 +150,8 @@ func New(cfg Config) *Server {
 	if cfg.ID == "" {
 		cfg.ID = "credgate"
 	}
-	s := &Server{cfg: cfg, auth: &credgate.KeyAuth{Store: cfg.Store}, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, auth: &credgate.KeyAuth{Store: cfg.Store}, mux: http.NewServeMux(),
+		keys: newKeyLimiter(cfg.KeyTryRate, cfg.KeyTryBurst, cfg.KeyTrySources)}
 	s.deps = &scrubbedStore{in: cfg.Store, s: s}
 	if v := cfg.Vault; v != nil {
 		// the vault reads the same storage and asks the token endpoint:
@@ -331,50 +338,40 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
-// gate is the four gates of a /v1/gw/ route: the caller, its key's id, the
-// verified claims — or false, answered.
-func (s *Server) gate(w http.ResponseWriter, r *http.Request, rt credgate.Route, body []byte) (*corestore.Caller, *corestore.CallerKey, credgate.Claims, bool) {
+// callerKey is what the key gate let through.
+type callerKey struct {
+	caller *corestore.Caller
+	key    *corestore.CallerKey
+}
+
+// claimsGate is the gates after the key (keyGate, keylimit.go) and the body:
+// the verified claims over this method, path and body, the subjects the
+// caller may sign for, the replay table — or false, answered.
+func (s *Server) claimsGate(w http.ResponseWriter, r *http.Request, rt credgate.Route, ck *callerKey, body []byte) (credgate.Claims, bool) {
 	now := s.cfg.Now()
-	caller, key, err := s.auth.Authenticate(bearer(r), now)
-	if err != nil {
-		code := credgate.KeyCode(err)
-		if code == "" {
-			s.cfg.Logf("credgate: %s %s key check: %v", r.Method, r.URL.Path, err)
-			code = "key_unreadable"
-		}
-		s.refusal(w, r, "", http.StatusUnauthorized, code)
-		return nil, nil, credgate.Claims{}, false
-	}
-	scoped := false
-	for _, sc := range rt.Scopes {
-		scoped = scoped || credgate.HasScope(caller, sc)
-	}
-	if !scoped {
-		s.refusal(w, r, caller.ID, http.StatusForbidden, "scope")
-		return nil, nil, credgate.Claims{}, false
-	}
+	caller := ck.caller
 	cl, err := credgate.VerifyClaims(r.Header.Get(credgate.ClaimsHeader), credgate.ClaimsCheck{
 		Pub: credgate.CallerPub(caller), Iss: caller.ID, Aud: s.cfg.ID, Act: rt.Act,
 		BH: credgate.RequestHash(r.Method, r.URL.Path, body), Now: now})
 	if err != nil {
 		s.refusal(w, r, caller.ID, http.StatusUnauthorized, credgate.ClaimsCode(err))
-		return nil, nil, credgate.Claims{}, false
+		return credgate.Claims{}, false
 	}
 	for _, sub := range credgate.ClaimsSubjects(cl) {
 		if !credgate.MaySign(caller, sub) {
 			s.refusal(w, r, caller.ID, http.StatusForbidden, credgate.ClaimsSubject)
-			return nil, nil, credgate.Claims{}, false
+			return credgate.Claims{}, false
 		}
 	}
 	if !credgate.HasScope(caller, credgate.ScopePassMint) && credgate.HasScope(caller, credgate.ScopePassSelf) && cl.Sub == "" {
 		s.refusal(w, r, caller.ID, http.StatusForbidden, credgate.ClaimsSubject)
-		return nil, nil, credgate.Claims{}, false
+		return credgate.Claims{}, false
 	}
 	if status, code := s.spend(cl, now); status != 0 {
 		s.refusal(w, r, caller.ID, status, code)
-		return nil, nil, credgate.Claims{}, false
+		return credgate.Claims{}, false
 	}
-	return caller, key, cl, true
+	return cl, true
 }
 
 func readBody(r *http.Request) ([]byte, error) {
@@ -396,15 +393,22 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST {args: [...]}"})
 			return
 		}
+		// key → body → claims (⑤b 第 5 条): no body is read for a request
+		// whose key opens nothing
+		ck, ok := s.keyGate(w, r, rt)
+		if !ok {
+			return
+		}
 		body, err := readBody(r)
 		if err != nil {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "invalid_argument", "code": "body"})
 			return
 		}
-		caller, key, cl, ok := s.gate(w, r, rt, body)
+		cl, ok := s.claimsGate(w, r, rt, ck, body)
 		if !ok {
 			return
 		}
+		caller, key := ck.caller, ck.key
 		var req credgate.WireRequest
 		if len(body) > 0 {
 			if err := json.Unmarshal(body, &req); err != nil {
@@ -826,17 +830,21 @@ func (s *Server) proxy(h func(w http.ResponseWriter, r *http.Request, caller *co
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST"})
 			return
 		}
+		rt := proxyRoute(r.URL.Path)
+		ck, ok := s.keyGate(w, r, rt)
+		if !ok {
+			return
+		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, ProxyBodyMax+1))
 		if err != nil || len(body) > ProxyBodyMax {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "invalid_argument", "code": "body"})
 			return
 		}
-		caller, _, _, ok := s.gate(w, r, proxyRoute(r.URL.Path), body)
-		if !ok {
+		if _, ok := s.claimsGate(w, r, rt, ck, body); !ok {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		h(w, r, caller)
+		h(w, r, ck.caller)
 	})
 }
 
