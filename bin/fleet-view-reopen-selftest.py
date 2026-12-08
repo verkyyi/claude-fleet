@@ -228,7 +228,20 @@ class RebuildTests(unittest.TestCase):
         self.assertIn('--worktree %s' % self.wt, self.spawned.read_text())
         self.assertIn('--fid %s' % FID, self.spawned.read_text())
 
-    def test_rebuilds_off_its_own_branch_when_origin_has_it(self):
+    def test_rebuilds_on_its_own_branch_when_it_is_still_here(self):
+        # its own branch survived the worktree (a cold park's release, a hand
+        # clear): the worktree comes back ON it, nothing it committed lost
+        self.transcript('feat')
+        p = self.reopen('--check', '--rebuild')
+        self.assertEqual(p.stdout.strip(), 'ok rebuild own feat', p.stderr)
+        p = self.reopen('--exec', '--rebuild')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual((self.wt / 'a').read_text(), 'feat\n')
+        self.assertEqual(subprocess.run(['git', '-C', str(self.wt), 'branch', '--show-current'],
+                                        capture_output=True, text=True).stdout.strip(), 'feat')
+
+    def test_rebuilds_off_its_branch_on_origin_when_not_here(self):
+        self.git('branch', '-q', '-D', 'feat', cwd=self.main)
         self.transcript('feat')
         p = self.reopen('--check', '--rebuild')
         self.assertEqual(p.stdout.strip(), 'ok rebuild feat', p.stderr)
@@ -236,13 +249,13 @@ class RebuildTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertEqual((self.wt / 'a').read_text(), 'feat\n')
 
-    def test_refuses_a_worktree_that_was_not_a_scratch(self):
+    def test_refuses_a_worktree_that_was_not_a_scratch_or_issue(self):
         led = Path(self.env['FLEET_CONF_DIR']) / 'ids' / (FID + '.ndjson')
-        led.write_text(led.read_text().replace('repo-scratch-3', 'repo-issue-9'))
+        led.write_text(led.read_text().replace('repo-scratch-3', 'repo-feature-x'))
         self.transcript('scratch-3')
         p = self.reopen('--check', '--rebuild')
         self.assertEqual(p.returncode, 1)
-        self.assertIn('was not a scratch worktree', p.stderr)
+        self.assertIn('was not a scratch or issue worktree', p.stderr)
 
 
 class PanelTests(unittest.TestCase):

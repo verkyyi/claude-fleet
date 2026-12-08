@@ -330,8 +330,8 @@ print("refused\t-\t" + p.get("reason", "Native history is not verified; nothing 
       && { own_br=${rel%%$'\t'*}; own_head=${rel#*$'\t'}; [ "$own_br" = - ] && own_br=''; }
     [ -n "$own_br" ] || [ -n "$own_head" ] || { [ -n "$o_br" ] && [ "$o_br" != HEAD ] && own_br=$o_br; }
     own=''
-    if [ -n "$own_br" ] && git -C "$r_main" show-ref --verify --quiet "refs/heads/$own_br"; then own=branch
-    elif [ -n "$own_head" ] && git -C "$r_main" cat-file -e "$own_head^{commit}" 2>/dev/null; then own=head
+    if [ -n "$own_br" ] && git -C "$r_main" show-ref --verify --quiet "refs/heads/$own_br"; then own='branch'
+    elif [ -n "$own_head" ] && git -C "$r_main" cat-file -e "$own_head^{commit}" 2>/dev/null; then own='head'
     fi
     if [ -n "$own" ]; then
       reopen_transcript_ok

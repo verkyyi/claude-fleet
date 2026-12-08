@@ -3,7 +3,7 @@
 # park-cold-release-selftest.sh — a cold park stops pinning its worktree forever,
 # and its wake brings the worktree back (BREAK-IT park-cold-pins-worktree).
 #
-# On macmini (2026-12-07) 65 cold-parked sessions held 30.8 GB of worktrees, 53 of
+# On one machine (2026-12-07) 65 cold-parked sessions held 30.8 GB of worktrees, 53 of
 # them clean with nothing unmerged and 44 parked over a week: a cold park never
 # expired, and a wake needed the worktree at its recorded path. Here, in a sandbox
 # (a bare origin, a main checkout, a fleet hosting it, the identity ledger and a
