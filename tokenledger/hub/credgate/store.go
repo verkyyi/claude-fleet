@@ -48,6 +48,7 @@ const (
 	CredDeny   = corestore.CredDeny
 	CredPut    = corestore.CredPut
 	CredReauth = corestore.CredReauth
+	CredDelete = corestore.CredDelete
 )
 
 var (

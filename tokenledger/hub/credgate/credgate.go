@@ -156,6 +156,12 @@ type Core interface {
 	AcceptNodeReading(endpointID, person, provider, account string, at, since time.Time) (Credential, string, bool)
 	CapacityCatalog() (PlanCapacityRevision, error)
 
+	// The login flows' core half (§2.16): the «needs a new login» mark and a
+	// browser login's one-time state.
+	MarkReauth(owner, provider, account, credentialID, why, endpointID string, at time.Time) (bool, error)
+	LiftReauth(owner, provider, account, endpointID, detail string, at time.Time) bool
+	SpendLoginState(nonce string, expires, now time.Time) (bool, error)
+
 	// The plan capacity catalog and the chooser's preview (§2.15).
 	Capacity() (current PlanCapacityRevision, history []PlanCapacityRevision, err error)
 	SetCapacity(cat PlanCapacityCatalog, expected int64, actor string, now time.Time) (PlanCapacityRevision, error)
