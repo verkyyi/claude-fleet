@@ -418,7 +418,7 @@ func (s *Server) chatViewKeep(person, wid string, frame []byte, now time.Time) {
 		}
 	}
 	slices.Reverse(doc.Items)
-	sealed, err := s.Vault.SealPerson(doc, person, chatMirrorPurpose)
+	sealed, err := s.hubSeal().SealPerson(doc, person, chatMirrorPurpose)
 	if err != nil {
 		log.Printf("fleet: chat view copy of %s: seal: %v", person, err)
 		return
@@ -449,7 +449,7 @@ func (s *Server) handleChatViewCached(w http.ResponseWriter, r *http.Request, pe
 		return
 	}
 	var doc chatMirrorDoc
-	if err := s.Vault.OpenPerson(c.Sealed, &doc, person, chatMirrorPurpose); err != nil {
+	if err := s.hubSeal().OpenPerson(c.Sealed, &doc, person, chatMirrorPurpose); err != nil {
 		chatNoCopy(w)
 		return
 	}

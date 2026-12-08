@@ -251,11 +251,9 @@ var credCoreExempt = map[string]credBypass{
 	"task_runner.go": {Store: 3},
 
 	// (c) Not the core: the hub's own sealing (chat mirror, LivePage key,
-	//     trial conversation) borrowing the vault's key through SealPerson /
-	//     OpenPerson. Before ③ the hub gets a sealing key of its own and these
-	//     stop reading Server.Vault.
-	"chat_mirror.go":             {Vault: 6},
-	"chat_view.go":               {Vault: 2},
+	//     trial conversation). ④ moved it onto Server.hubSeal() (cred_core.go,
+	//     hub/hubseal): embedded the vault's key as before, remote the hub's
+	//     own CCQUOTA_FLEET_HUB_SEAL_KEY.
 	"fleet_schedule_delivery.go": {Vault: 3},
 	"fleet_trial_livepage.go":    {Vault: 3},
 	"fleet_try_slot.go":          {Vault: 6},
