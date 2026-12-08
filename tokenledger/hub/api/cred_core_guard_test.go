@@ -232,15 +232,23 @@ var credCoreExempt = map[string]credBypass{
 	"svc_creds.go": {CStore: 2}, // service passes: kept until P2 (§6.1), never moved
 	"svc_pass.go":  {CStore: 3}, // service passes: kept until P2 (§6.2), never moved
 
-	// (b) Hub code that reaches into the core's tables: becomes a Core call
-	//     (or a claim the hub sends) in ③/④ — never s.credStore(). server.go's
-	//     one is the Vault field itself, which becomes a Core in ③.
-	"admin_people.go":      {Store: 2},
-	"fleet_node_revoke.go": {Store: 1},
-	"fleet_recycle.go":     {Store: 2},
-	"server.go":            {Vault: 1},
-	"svc_runner.go":        {Store: 3},
-	"task_runner.go":       {Store: 3},
+	// (b) Hub code that reaches into the core's tables. ④ moved every read
+	//     and write that is one store call onto the Core method whose
+	//     embedded body is that call (CRED-GATEWAY.md §7 ④). Left, each for
+	//     its reason:
+	//     - server.go: the Server's Vault field itself (its type names
+	//       credgate.Vault) — the embedded core's own vault, handed to
+	//       EmbedWith by cred(); nil in the remote mode.
+	//     - svc_runner.go, task_runner.go: the hub writes, reads back and
+	//       revokes its own pass rows for the task runner and a service run
+	//       (AddSessionCred · SessionCredByID · RevokeSessionCred). A Core
+	//       method that writes a raw pass row would let a caller record any
+	//       pass the core then signs, past MintPass's revocation and machine
+	//       checks — a new hole; the way out is MintPass with a tenant, the
+	//       §5.8 blocker, left to P2.
+	"server.go":      {Vault: 1},
+	"svc_runner.go":  {Store: 3},
+	"task_runner.go": {Store: 3},
 
 	// (c) Not the core: the hub's own sealing (chat mirror, LivePage key,
 	//     trial conversation) borrowing the vault's key through SealPerson /

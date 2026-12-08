@@ -122,7 +122,7 @@ func (s *Server) recycleClearAs(a store.FleetAccount, now time.Time, keep string
 			}
 		}
 		if keep == recycleKeepAll || keep == ep.ID {
-			n, err := s.Store.RevokeEndpointSessionCreds(ep.ID, "hub", "login "+a.Login+" recycled: the last person's passes end", now)
+			n, err := s.cred().RevokeEndpointPasses(ep.ID, "hub", "login "+a.Login+" recycled: the last person's passes end", now)
 			if err != nil {
 				log.Printf("fleet: recycle %s: passes of kept node %s: %v", who, ep.ID, err)
 			}
@@ -197,7 +197,7 @@ func (s *Server) recycleLeftoversAs(a store.FleetAccount, now time.Time, kept st
 		dirty = append(dirty, "node-token")
 	}
 	if kept != "" {
-		if n, err := s.Store.LiveEndpointSessionCreds(kept, now, now); err != nil || n > 0 {
+		if n, err := s.cred().LiveEndpointPasses(kept, now, now); err != nil || n > 0 {
 			dirty = append(dirty, "pass")
 		}
 	}

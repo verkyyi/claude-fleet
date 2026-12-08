@@ -218,7 +218,7 @@ func adminPeople(in adminPeopleIn) []AdminPerson {
 // livePasses is every unrevoked, unexpired session pass, one per session,
 // with the accounts that session is bound to.
 func (s *Server) livePasses(now time.Time) ([]adminPass, error) {
-	creds, err := s.Store.SessionCreds(true, now, 1000)
+	creds, err := s.cred().Passes(true, now, 1000)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +229,7 @@ func (s *Server) livePasses(now time.Time) ([]adminPass, error) {
 			continue
 		}
 		seen[c.WorkerID] = true
-		binds, err := s.Store.SessionBinds(c.WorkerID)
+		binds, err := s.cred().SessionBinds(c.WorkerID)
 		if err != nil {
 			return nil, err
 		}
