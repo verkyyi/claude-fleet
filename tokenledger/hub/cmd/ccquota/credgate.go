@@ -103,7 +103,7 @@ func credgateServe(args []string) error {
 	dbPath := fs.String("db", "", "the core's database (default $CCQUOTA_CREDGATE_DB, else ~/.ccquota/credgate.db)")
 	id := fs.String("id", envOr("CCQUOTA_CREDGATE_ID", "credgate"), "this core's id: the audience every claim names")
 	tlsCert := fs.String("tls-cert", os.Getenv("CCQUOTA_CREDGATE_TLS_CERT"), "serve HTTPS with this PEM certificate")
-	tlsKey := fs.String("tls-key", os.Getenv("CCQUOTA_CREDGATE_TLS_KEY"), "the PEM key for --tls-cert")
+	tlsKey := fs.String("tls-key", envOr("CCQUOTA_CREDGATE_TLS_KEY", ""), "the PEM key file for --tls-cert (a path)")
 	behindTLS := fs.Bool("behind-tls", os.Getenv("CCQUOTA_CREDGATE_BEHIND_TLS") == "1",
 		"acknowledge a non-loopback bind with TLS terminated in front of it")
 	_ = fs.Parse(args)

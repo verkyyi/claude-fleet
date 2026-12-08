@@ -1167,6 +1167,7 @@ func runHub(args []string) error {
 	// A remote credential gateway core's events and pushed settings (P1 ③c);
 	// embedded: both return at once.
 	go srv.RunCredgateEvents(ctx)
+	go srv.RunCredPush(ctx)
 	go srv.RunScheduleInstalls(ctx)
 	go srv.RunTrialQueue(ctx) // 试用二维码 line (claude-fleet MRGB)
 	if srv.Releases != nil {

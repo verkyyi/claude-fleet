@@ -398,10 +398,10 @@ func (r *Remote) PushBudget(ctx context.Context, key string, body []byte, versio
 func (r *Remote) push(ctx context.Context, route, key string, body []byte, version int64) (bool, error) {
 	var applied bool
 	doc := struct {
-		Key     string          `json:"key"`
-		Body    json.RawMessage `json:"body"`
-		Version int64           `json:"version"`
-	}{key, body, version}
+		Key     string `json:"key"`
+		Body    string `json:"body"`
+		Version int64  `json:"version"`
+	}{key, string(body), version}
 	err := r.call(ctx, route, nil, []any{doc}, []any{&applied})
 	return applied, err
 }
@@ -419,7 +419,21 @@ func (r *Remote) DropBudget(ctx context.Context, key string, version int64) (boo
 	return gone, err
 }
 
-// Event is one outbox entry the hub pulls.
+// PolicyStamps / BudgetStamps are what the core holds: key → version and
+// the body's sha256.
+func (r *Remote) PolicyStamps(ctx context.Context) (map[string]DocStamp, error) {
+	var out map[string]DocStamp
+	err := r.call(ctx, GWPolicyKeys, nil, nil, []any{&out})
+	return out, err
+}
+
+func (r *Remote) BudgetStamps(ctx context.Context) (map[string]DocStamp, error) {
+	var out map[string]DocStamp
+	err := r.call(ctx, GWBudgetKeys, nil, nil, []any{&out})
+	return out, err
+}
+
+// RemoteEvent is one outbox entry the hub pulls.
 type RemoteEvent struct {
 	ID   int64     `json:"id"`
 	At   time.Time `json:"at"`

@@ -53,6 +53,9 @@ type MachinePolicy struct {
 	// Owners in the hub's order, the asking person first when one of them.
 	OwnerGate bool         `json:"owner_gate,omitempty"`
 	Owners    []OwnerAllow `json:"owners,omitempty"`
+	// ByHost: its endpoints joined as no machine (the shared task runner) —
+	// a machine allowlist judges the name a request reports.
+	ByHost bool `json:"by_host,omitempty"`
 }
 
 // OwnerAllow is one owner of a pod and their person allowance.
@@ -270,11 +273,35 @@ func (h *pushedHub) machineOf(endpointID string) (*MachinePolicy, error) {
 func (h *pushedHub) principalDoc(principal string) (*PrincipalPolicy, error) {
 	var p PrincipalPolicy
 	ok, err := readDoc(h.pol, PolicyPersonNS+principal, &p)
-	if err != nil || !ok {
+	if err != nil {
 		return nil, err
+	}
+	if !ok && principal != "" && !IsSvcPrincipal(principal) {
+		// a person the hub has no document for (yet): the hub's template —
+		// what it would answer for anyone it knows nothing about
+		body, ok, err := h.pol.Policy(PolicyPersonTemplate)
+		if err != nil || !ok {
+			return nil, err
+		}
+		id, _ := json.Marshal(principal)
+		body = strings.ReplaceAll(body, TemplatePrincipal, string(id[1:len(id)-1]))
+		if err := json.Unmarshal([]byte(body), &p); err != nil {
+			return nil, fmt.Errorf("pushed policy %s: %w", PolicyPersonTemplate, err)
+		}
+		return &p, nil
+	}
+	if !ok {
+		return nil, nil
 	}
 	return &p, nil
 }
+
+// PolicyPersonTemplate is the document for a person the hub pushed nothing
+// for, TemplatePrincipal standing for their id.
+const (
+	PolicyPersonTemplate = "p:*"
+	TemplatePrincipal    = "{principal}"
+)
 
 // SourcePolicy: composed from the pushed "mode", "m:<machine>" (by the
 // endpoint) and "p:<principal>" documents (§3.2).
@@ -317,7 +344,7 @@ func (h *pushedHub) MachineDenied(endpointID, machine, principal string) (string
 	name := NormMachine(machine)
 	if m, err := h.machineOf(endpointID); err != nil {
 		return "", err
-	} else if m != nil && m.Machine != "" {
+	} else if m != nil && m.Machine != "" && !m.ByHost {
 		name = m.Machine
 	}
 	return p.Machines.Deny(name), nil
@@ -357,11 +384,9 @@ const (
 // own and its tenant's.
 func (h *pushedHub) budgetSubjects(c *PassClaims) ([]string, error) {
 	if IsSvcPrincipal(c.Principal) {
-		subs := []string{c.Principal}
-		if c.Tenant != "" {
-			subs = append(subs, c.Principal+"/"+c.Tenant)
-		}
-		return subs, nil
+		// the whole service, then its tenant's (a run with no tenant is held
+		// to the uniform tenant ceiling over its tenant-less rows, as the hub)
+		return []string{c.Principal, c.Principal + "/" + c.Tenant}, nil
 	}
 	p, err := h.principalDoc(c.Principal)
 	if err != nil || p == nil {
@@ -546,7 +571,11 @@ const SelfPassKeyWord = "fgk:"
 //	{reset}               "，约 2 小时 5 分钟后恢复" — or nothing
 //	{reset_utc}           ", frees up at <RFC3339>" — or nothing
 //	{until_cst}           the rule's end, China time, to the minute
+//	{tenant}              the tenant a service's rule was read for
 func BudgetWords(r BudgetRule, st RuleState, now time.Time) string {
+	if w, ok := r.WordsWhy[st.Why]; ok {
+		r.Words = w
+	}
 	if r.Words == "" {
 		return fmt.Sprintf("%s over budget (%s)", r.Name, r.Code)
 	}
@@ -567,7 +596,7 @@ func BudgetWords(r BudgetRule, st RuleState, now time.Time) string {
 		"{used}", HumanTokens(st.Used), "{limit}", HumanTokens(st.Limit),
 		"{used_zh}", ZhTokens(st.Used), "{limit_zh}", ZhTokens(r.LimitTokens),
 		"{spent_usd}", fmt.Sprintf("%.2f", st.SpentUSD), "{limit_usd}", strconv.FormatFloat(r.LimitUSD, 'f', -1, 64),
-		"{reset}", reset, "{reset_utc}", resetUTC, "{until_cst}", until,
+		"{reset}", reset, "{reset_utc}", resetUTC, "{until_cst}", until, "{tenant}", r.Meter.Tenant,
 	).Replace(r.Words)
 }
 

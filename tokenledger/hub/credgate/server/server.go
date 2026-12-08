@@ -20,6 +20,8 @@ package server
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -807,11 +809,13 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 
 type specialFn func(ctx context.Context, caller *corestore.Caller, key *corestore.CallerKey, cl credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error)
 
-// PushDoc is a pushed document as policies/put and budgets/put take it.
+// PushDoc is a pushed document as policies/put and budgets/put take it: its
+// body is the text the core reads back (a JSON document, or a setting's raw
+// value pushed verbatim).
 type PushDoc struct {
-	Key     string          `json:"key"`
-	Body    json.RawMessage `json:"body"`
-	Version int64           `json:"version"`
+	Key     string `json:"key"`
+	Body    string `json:"body"`
+	Version int64  `json:"version"`
 }
 
 // EventsMaxAge is how long the outbox keeps an event its caller may not
@@ -827,10 +831,10 @@ func (s *Server) special(name string) (specialFn, bool) {
 			if err := decodeArgs(args, &d); err != nil {
 				return nil, err
 			}
-			if d.Key == "" || d.Version <= 0 || !json.Valid(d.Body) {
-				return nil, &badArgs{"a document is {key, body (JSON), version > 0}"}
+			if d.Key == "" || d.Version <= 0 || len(d.Key) > 512 {
+				return nil, &badArgs{"a document is {key, body, version > 0}"}
 			}
-			applied, err := store(corestore.Doc{Key: d.Key, Body: string(d.Body), Version: d.Version, UpdatedAt: s.cfg.Now()})
+			applied, err := store(corestore.Doc{Key: d.Key, Body: d.Body, Version: d.Version, UpdatedAt: s.cfg.Now()})
 			if err != nil {
 				return nil, err
 			}
@@ -865,7 +869,28 @@ func (s *Server) special(name string) (specialFn, bool) {
 			return encodeOut(nil, gone)
 		}
 	}
+	stamps := func(all func(string) ([]corestore.Doc, error)) specialFn {
+		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
+			if err := decodeArgs(args); err != nil {
+				return nil, err
+			}
+			docs, err := all("")
+			if err != nil {
+				return nil, err
+			}
+			out := make(map[string]credgate.DocStamp, len(docs))
+			for _, d := range docs {
+				sum := sha256.Sum256([]byte(d.Body))
+				out[d.Key] = credgate.DocStamp{Version: d.Version, SHA: hex.EncodeToString(sum[:])}
+			}
+			return encodeOut(nil, out)
+		}
+	}
 	switch name {
+	case credgate.GWPolicyKeys:
+		return stamps(st.CredgatePolicies), true
+	case credgate.GWBudgetKeys:
+		return stamps(st.CredgateBudgets), true
 	case credgate.GWPutPolicy:
 		return put(st.PutCredgatePolicy), true
 	case credgate.GWDeletePolicy:

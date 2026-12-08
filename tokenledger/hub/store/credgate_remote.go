@@ -97,3 +97,37 @@ func (s *Store) CredgateRekey(from, to string) (map[string]int64, error) {
 	}
 	return moved, nil
 }
+
+// CredgatePushPrincipals is every principal a remote core may be asked
+// about: the recorded people and spares, the trials and the services.
+func (s *Store) CredgatePushPrincipals() ([]string, error) {
+	names, err := s.d.tables(s.read)
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	for _, n := range names {
+		have[n] = true
+	}
+	q := `SELECT principal_id FROM fleet_principals`
+	if have["fleet_trials"] {
+		q += ` UNION SELECT principal FROM fleet_trials`
+	}
+	if have["svc_principals"] {
+		q += ` UNION SELECT id FROM svc_principals`
+	}
+	rows, err := s.read.Query(q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

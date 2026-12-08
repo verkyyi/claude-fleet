@@ -377,6 +377,7 @@ type Server struct {
 	// (CCQUOTA_FLEET_CREDGATE_URL, CRED-GATEWAY.md §5): cred() is it. Nil:
 	// the embedded core, exactly as before.
 	CredRemote *credgate.Remote
+	credPushed credPushState
 	// SessionCredKey signs session passes for untrusted machines
 	// (claude-fleet#1969, CCQUOTA_FLEET_SESSION_CRED_KEY[_FILE]); it never
 	// leaves the hub. Nil: /v1/fleet/session-cred answers 503.
@@ -650,7 +651,7 @@ type Server struct {
 
 // Handler builds the router.
 func (s *Server) Handler() http.Handler {
-	return s.forwardedTrust(s.portal(s.logRequests(s.previewHosts(s.cookieWriteGuard(s.publicHealthRoutes(s.viewAsGuard(s.readOnlyGate(s.appMount(s.taskProfileGate(s.credRemoteGate(s.routes())))))))))))
+	return s.forwardedTrust(s.portal(s.logRequests(s.previewHosts(s.cookieWriteGuard(s.publicHealthRoutes(s.viewAsGuard(s.readOnlyGate(s.appMount(s.taskProfileGate(s.credRemoteGate(s.credPushGate(s.routes()))))))))))))
 }
 
 // readOnlyRetryAfter is the Retry-After a write gets while the hub is

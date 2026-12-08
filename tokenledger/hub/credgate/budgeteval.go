@@ -78,6 +78,9 @@ type BudgetRule struct {
 	// by BudgetWords (§4 «文案由文档带», P1 ③c): a remote core has no hub to
 	// write it. Embedded the hub writes the line itself and leaves it empty.
 	Words string `json:"words,omitempty"`
+	// WordsWhy is a fixed rule's line by why it is over (until | tokens |
+	// usd), when they differ; Words otherwise.
+	WordsWhy map[string]string `json:"words_why,omitempty"`
 }
 
 // Meter names the rows a rule counts.

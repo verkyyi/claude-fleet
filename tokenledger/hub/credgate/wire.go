@@ -49,6 +49,8 @@ const (
 	GWRevokeEndpoint = "gw.RevokeEndpoint"
 	GWRekey          = "gw.Rekey"
 	GWLedger         = "gw.Ledger"
+	GWPolicyKeys     = "gw.PolicyKeys"
+	GWBudgetKeys     = "gw.BudgetKeys"
 )
 
 // Actions beyond §3.1's list: every other route is signed for "call" (the
@@ -182,6 +184,8 @@ var routeTable = []Route{
 	rt(GWPutPolicy, "policies/put", ActCall, true, scPolW),
 	rt(GWDeletePolicy, "policies/delete", ActCall, true, scPolW),
 	rt(GWPutBudget, "budgets/put", ActCall, true, scBudW),
+	rt(GWPolicyKeys, "policies/keys", ActCall, true, scPolW),
+	rt(GWBudgetKeys, "budgets/keys", ActCall, true, scBudW),
 	rt(GWDeleteBudget, "budgets/delete", ActCall, true, scBudW),
 	rt(GWEvents, "events", ActCall, true, scEvents),
 	rt(GWRevokeEndpoint, "passes/revoke-endpoint", ActRevoke, true, scMint),
@@ -237,6 +241,14 @@ type WireError struct {
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message,omitempty"`
 	Body    string `json:"body,omitempty"`
+}
+
+// DocStamp is what a core holds of one pushed document: its version and the
+// sha256 of its body (hex) — enough for the hub to push only what changed and
+// drop what it no longer has.
+type DocStamp struct {
+	Version int64  `json:"version"`
+	SHA     string `json:"sha"`
 }
 
 // The sentinel errors a core method may answer, by wire kind. The hub tests

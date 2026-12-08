@@ -33,6 +33,8 @@ var gwRoutes = map[string]string{
 	"/v1/gw/binds/set":                 "pass:mint",
 	"/v1/gw/budgets/delete":            "budget:write",
 	"/v1/gw/budgets/put":               "budget:write",
+	"/v1/gw/budgets/keys":              "budget:write",
+	"/v1/gw/policies/keys":             "policy:write",
 	"/v1/gw/budgets/state":             "budget:read",
 	"/v1/gw/capacity":                  "sources:admin",
 	"/v1/gw/capacity/catalog":          "sources:admin",
