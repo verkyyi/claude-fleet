@@ -223,11 +223,14 @@ var credCoreExempt = map[string]credBypass{
 	//     custody, the budgets (translated by the hub, judged by the core),
 	//     the readings, the login flows' mark and one-time state, the relay
 	//     pass frl2 and the Bedrock fallback (CRED-GATEWAY.md §7 ③b). What is
-	//     left is the service passes: not moved, deleted when §6.2's caller
-	//     keys replace them (③c, CRED-GATEWAY.md §7 ③c). Their table reads go
-	//     through the core's storage interface (CStore, s.credStore()).
-	"svc_creds.go": {CStore: 2}, // service passes: deleted by §6.2 in ③c, never moved
-	"svc_pass.go":  {CStore: 3}, // service passes: deleted by §6.2 in ③c, never moved
+	//     left is the service passes: not moved. ③c gave the core what
+	//     replaces them (§6.1's remote source, §6.2's pass:self keys) but
+	//     kept both files, unchanged, while callers still use them — the
+	//     remote mode answers them 503 credgate_remote; they are deleted in
+	//     P2 once their callers have moved (CRED-GATEWAY.md §6). Their table
+	//     reads go through the core's storage interface (CStore, s.credStore()).
+	"svc_creds.go": {CStore: 2}, // service passes: kept until P2 (§6.1), never moved
+	"svc_pass.go":  {CStore: 3}, // service passes: kept until P2 (§6.2), never moved
 
 	// (b) Hub code that reaches into the core's tables: becomes a Core call
 	//     (or a claim the hub sends) in ③/④ — never s.credStore(). server.go's

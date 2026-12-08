@@ -7,8 +7,8 @@ P1 的设计依据。P1 分四步，每步一个 PR（③ 拆成 ③a、③b、�
 | ① | 本文 + 不改行为的代码接缝（`hub/credgate`、`Server.cred()`、守卫测试） | 已合并（#5858） |
 | ② | 核心自己的存储接口和库表 | 已合并（#5859） |
 | ③a | 核心的判定逻辑从 hub/api 搬进 `hub/credgate`，仍只有内嵌接法 | 已合并（#5865） |
-| ③b | 守卫 (a) 组剩下的核心逻辑搬完，仍只有内嵌接法 | 本 PR（§7 ③b） |
-| ③c | 远程实现：核心单独起进程，hub 经 HTTP 接它 | 待派（§7 ③c） |
+| ③b | 守卫 (a) 组剩下的核心逻辑搬完，仍只有内嵌接法 | 已合并（#5868） |
+| ③c | 远程实现：核心单独起进程，hub 经 HTTP 接它（默认关） | 本 PR（§7 ③c） |
 | ④ | 同一套测试对内嵌、远程两种接法都跑 | 待派 |
 
 P2 才真正部署和迁移，不在本文范围内。
@@ -89,7 +89,7 @@ P2 才真正部署和迁移，不在本文范围内。
 
 ③a 之后：fleet_session_cred.go、fleet_session_cred_target.go、fleet_credproxy.go、fleet_credproxy_selection.go、fleet_credproxy_limits.go、fleet_credproxy_affinity.go、fleet_capacity_admin.go 只剩 hub 的认证和转发，判定在 `hub/credgate`；fleet_codex_capacity_policy.go、fleet_credproxy_capacity.go 已删。其余文件为什么还在，见 §7 ③a「留下的」。
 
-③b 之后：上表其余文件的核心判定也搬进了 `hub/credgate`（§7 ③b）；守卫 (a) 组只剩 svc_pass.go、svc_creds.go，它们在 ③c 被 §6 取代后删除。
+③b 之后：上表其余文件的核心判定也搬进了 `hub/credgate`（§7 ③b）；守卫 (a) 组只剩 svc_pass.go、svc_creds.go。**③c 不删它们**（发起方定）：核心已经有了取代它们的两条路（§6.1 `remote` 来源、§6.2 `pass:self` key，都有测试），但还在用这两个接口的调用方没迁，删了就断。它们留在 (a) 组、行为不变；远程接法下由 `credRemoteGate` 答 503 `credgate_remote`（hub 不再持有凭据，它们没有东西可给）。删除挪到 P2「调用方迁完之后」，顺序见 §6.1、§6.2。
 
 **hub 的规则，留在 hub，产出声明或推送规则**（豁免名单 (b) 组里的规则文件）：
 
@@ -706,11 +706,14 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - 出借方只看这把 key 允许用哪些来源，不知道也不关心对面是 hub 还是别的东西。
 - 复查和撤回语义照旧：`withdrawn` 时丢弃缓存，`paused` 时暂停。
 
-**删除时机**：
+**删除时机**（③c 改：删除挪到 P2，调用方迁完之后）：
 
-- ③ 让出借方核心提供 `/v1/gw/leases`，借方核心认 `remote` 来源。
-- P2 两边都切到远程核心后，把借方那条 `upstream` 行改写成 `remote` 来源。
-- 再过一个版本，删除 `svc_creds.go`、`credvault/upstream.go` 和两个环境变量，同时守卫名单里划掉 `svc_creds.go`。
+- ③c（本步）：出借方核心提供 `/v1/gw/leases`（`lease` scope，只借调用方记录上划给它的来源），借方核心认 `remote` 来源（`credvault.RemoteSource`，`RemoteLeaser` 由 `credgate.RemoteSources` 实现，有测试）。`svc_creds.go`、`credvault/upstream.go`、`CCQUOTA_FLEET_CRED_UPSTREAM_URL` 原样保留、行为不变。
+- P2 迁移顺序：
+  1. 出借方起远程核心，给借方建调用方（`lease` scope，`--sources` 列出借给它的 `owner/provider/account`）并发 key。
+  2. 借方起远程核心，把每条 `{"upstream": …}` 行改写成 `remote` 来源（出借方核心 URL + key + 账号）；改写期间旧行照常可用。
+  3. 确认借方在一个复查周期（15 分钟）里只走 `remote` 来源、`/v1/svc/credentials` 的访问日志归零。
+  4. 再过一个版本，删除 `svc_creds.go`、`credvault/upstream.go` 和两个环境变量，同时守卫名单里划掉 `svc_creds.go`。
 - 内嵌接法的实例仍然可以借：内嵌核心同样认 `remote` 来源，因为发请求的是核心代码，不是 hub。
 
 ### 6.2 `/v1/svc/pass`
@@ -728,11 +731,14 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - 「token 还有效」= 「key 还有效」，是核心自己的事实，不用回头查任何人。
 - 不是 hub 的服务要用订阅，也是这一条路。
 
-**删除时机**：
+**删除时机**（③c 改：删除挪到 P2，调用方迁完之后）：
 
-- ③ 之后，hub 的 `/v1/svc/pass` 改成转发器：认 `fcs_`，换成 hub 的声明（`sub: svc:<name>`），调核心，保留一个版本。
-- P2 让各服务换成核心 key，然后删除 `svc_pass.go` 和 `svcStandingRevoked`。
-- 服务运行（`svc_runner.go`）给每次运行签的通行证，改成 hub 用自己的 `pass:mint` 代签，`sub: svc:<name>`。
+- ③c（本步）：核心支持 `pass:self` key（调用方记录带自有来源 `--sources`、租户 `--tenants`；`MintPass` 对它走 `MintSelfPass`，`sub` 只能是自己或 `<自己>/<租户>`，常驻通行证的撤销看 key 还在不在 —— `SelfPassKeyWord`，有测试）。`svc_pass.go`、`/v1/svc/pass`、`/v1/svc/pass/renew` 原样保留、行为不变；远程接法下答 503 `credgate_remote`。
+- P2 迁移顺序：
+  1. 每个服务在核心上建调用方（`pass:self`，自有来源、租户、预算挂在记录上）并发 key。
+  2. 服务换成用核心 key 调 `POST /v1/gw/passes`；hub 的 `fcs_` token 留着，直到它的访问日志归零。
+  3. 服务运行（`svc_runner.go`）给每次运行签的通行证，改成 hub 用自己的 `pass:mint` 代签，`sub: svc:<name>`。
+  4. 所有服务迁完、`/v1/svc/pass` 一个版本没有访问后，删除 `svc_pass.go` 和 `svcStandingRevoked`，守卫名单里划掉 `svc_pass.go`。
 
 ---
 
@@ -982,8 +988,8 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 - `hub/credgate/caller.go`：调用方 key（表 ② 已有）。
 - `hub/cmd/ccquota`：`ccquota credgate serve`；hub 按 `CCQUOTA_FLEET_CREDGATE_URL` 选 `EmbedWith` 或 `Remote`。
 - 策略和预算的推送：hub 把 `Hub.SourcePolicy` / `MachineDenied` / `BudgetVerdict` 背后的设置翻译成 §3.2、§4 的文档推给核心（预算的翻译 ③b 已有），`Hub` 接口随之缩小到只剩事件和声明（每条的替换见上表）。
-- 服务通行证按 §6.1、§6.2 取代并删除 svc_pass.go、svc_creds.go，守卫 (a) 组清空。
-- 上面五个跨边界事务按表里的结论拆。
+- 服务通行证：核心支持 §6.1 `remote` 来源和 §6.2 `pass:self` key；svc_pass.go、svc_creds.go **不删、不改行为**，删除挪到 P2（发起方定，顺序见 §6）。
+- 上面五个跨边界事务按表里的结论拆，只在远程接法下。
 - `conf/fleet.conf.reference` 和部署文档登记新变量。
 
 **验收**：
@@ -995,12 +1001,52 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
   - `credgate-claim-replay`：重放的声明被拒。
   - `credgate-key-revoked`：吊销后 30 秒内拒绝。
   - `credgate-refresh-via-node-remote`：远程模式配了 `node` 时拒绝启动。
-- 守卫名单 (a) 组清空。
+- 守卫名单 (a) 组保留 svc_pass.go、svc_creds.go（见上，删除在 P2）。
 
 **回滚**：
 
 - 去掉 `CCQUOTA_FLEET_CREDGATE_URL`，hub 回到内嵌。
 - 远程核心库里新写的数据（远程期间新增的来源、绑定、账本）需要导回。导回工具属于 P2；③c 只在测试环境里接远程。
+
+#### ③c 实现记录
+
+**开关**：`CCQUOTA_FLEET_CREDGATE_URL` 不设 = 内嵌，逐字节照旧；设了 = hub 不持有凭据，`Server.cred()` 返回 `credgate.Remote`。核心是 `ccquota credgate serve`（默认 `127.0.0.1:8790`；非回环地址没有 `--tls-cert`/`--tls-key` 或 `--behind-tls` 就拒绝启动——调用方 key 和声明都是持有即可用的凭证，出本机必须 TLS）。`REFRESH_VIA=node`/`relay` 时两边都拒绝启动（BREAK-IT `credgate-refresh-via-node-remote`）。
+
+**路由**：`/v1/gw/<path>`，全部是 POST，表在 `hub/credgate/wire.go`（`routeTable`，每条一个 scope 集合、声明的 `act`、是否幂等）。核心对每条路由按序验：调用方 key（常数时间比较，最多信 `CallerKeyTTL` 30 秒）→ scope → 声明（签名、`iss`/`aud`、≤120 秒、`act`、请求摘要 `bh`）→ 重放缓存。`server_test.go` 的 `TestDenyMatrix` 是手写的路由表，和服务端实际应答逐条对：表里少一条、多一条都红。
+
+**`Hub` 的 8 条在远程接法下**（`credgate.PushedHub`，核心按 hub 推来的文档自己判；内嵌仍是 hub 的实现）：
+
+| 方法 | 远程接法下 |
+|---|---|
+| `SourcePolicy` | 读推来的策略文档：`mode`、`m:<machine>`、`p:<principal>`（没有自己的文档时用模板 `p:*`）、每个策略设置原样一份 |
+| `MachineDenied` | 读 `m:<machine>`（`ByHost` 给任务执行器按主机名找） |
+| `SvcStandingRevoked` | 核心自己的事实：`pass:self` 常驻通行证看签它的 key 还在不在（`fgk:<前缀>`）；hub 发的旧服务通行证在远程接法下不存在（`/v1/svc/pass` 答 503） |
+| `PrincipalForLease` | 声明的 `sub`：hub 认完登录再签声明（§3.2） |
+| `BudgetVerdict` | 推来的预算文档（`p:`、`org:`、`svc:<名>`、`svc:<名>/<租户>`、`svc:<名>/*`）+ 核心自己的账本；拒绝文案用文档里的 `Words` 模板 |
+| `LimitsSnapshot` | 核心自己的读数表 |
+| `NotePoolResolve` | 事件 `pool_resolve`，hub 每 5 秒拉回喂静默用量告警 |
+| `AuditWorker` | 事件 `audit_worker`，hub 拉回写 `fleet_audit` |
+
+**推送**（`api/cred_push.go`）：文档全由 hub 从自己的状态推导；版本只增（`max(UnixMicro, 上次+1)`），同版本同内容算重试；内容摘要没变的不推，hub 没有了的键删掉。与上表「`ActivateCredPolicy`」一行的差别：**先写 hub、再推、推失败撤回**，而不是先推后写——文档是从整份 hub 状态推导的，写之前推不出写之后的文档。`credPushGate` 缓冲管理员对 `/v1/fleet/settings`、`cred-policy`、`machine-policy` 的写，2xx 后推，推失败把设置改回去、答 503 `credgate_push_failed`；激活写下的审计行不撤（审计记的是「试过」）。端点、pod、组织这些不经设置的变化靠 30 秒一次的对账。
+
+**跨边界事务**（`api/cred_txn.go`）：退役端点后调核心按端点吊销，失败由 `credgate.retire_after` 游标的扫描重试（CLI 退役也扫得到）；账本按 id 复制进 hub 的 `pool_usage`（Postgres 上序列跟着走），`tm_pay.go` 与其它 hub 读者照旧读；改主体时核心先改，在 hub 的事务里、两边 id 都查过之后（`store.RekeyPrincipalWith`），核心不应答则整条回滚。
+
+**核心不应答**：传输失败和关口拒绝都是 `*Unavailable`（`Is` `ErrUnavailable` 和 `ErrRefreshUnavailable`，`As` 503 `credgate_unavailable`）；hub 路由的意外错误经 `credInternal` 答 503 而不是 500；`VerifyPass` 答 `credgate_unavailable` 而不是 revoked；`Locked` 断开时保持上次的值；只有幂等路由重试（BREAK-IT `credgate-down`）。日志、错误、事件里不出现 key、token、声明（`TestLogsCarryNoSecrets`）。
+
+**留给 ④ / P2 的**：
+
+- 浏览器登录导入（`ImportBrowser`）和个人订阅的登录收尾：远程接法下答「不支持」。
+- 转发机的 `/v1/relay/check` 在核心上；`REFRESH_VIA=relay` 在远程核心上（现在拒绝启动）。
+- hub 自己读池订阅额度（`CCQUOTA_FLEET_HUB_QUOTA`）在远程接法下。
+- 套餐额度（`applyTmPlan`）没有翻译进预算文档。
+- 用量行的 repo / issue 盖戳（声明带 `task`）。
+- 旧（非远程）模式下未知服务主体的预算主体。
+- (b) 组 hub 直接读核心表的地方：远程时只读到 hub 自己那份（账本已复制回来；其余见守卫名单 (b) 组）。
+- 要 hub 自己保险箱 key 的功能（聊天镜像、活页、体验位的个人封存）。
+- `svc_creds.go`、`svc_pass.go` 的删除（P2，§6）。
+- 远程来源的「暂停」文案。
+- 端点、pod、组织变化的即时推送（现在靠 30 秒对账）。
+- 远程核心库的导回工具（回滚用）。
 
 ### ④ 同一套测试跑两种接法
 
