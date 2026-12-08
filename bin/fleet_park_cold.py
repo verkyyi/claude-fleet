@@ -18,6 +18,22 @@ saved screen, no agent) and then takes the wake as any parked window does.
     fleet_park_cold.py warm --fid F             reopen F's window if it is cold;
                                                 rc 0 once the window holds parked
     fleet_park_cold.py status --fid F           the record, or rc 1
+    fleet_park_cold.py release-due [--session S] [--min-age SECS] [--limit N]
+                                   [--dry-run]  release the worktrees of cold parks
+                                                parked past the age, oldest first
+    fleet_park_cold.py released --fid F         `<branch>\t<head>` of a released
+                                                worktree, or rc 1
+
+A cold park stops pinning its worktree (FLEET_PARK_COLD_RELEASE_AFTER, 3 days;
+0 = never): once it has been parked that long and its worktree is clean, every
+ignored file in it is build output, every commit is on a remote-tracking ref
+(merged, or its branch pushed), nothing runs inside and it is not locked
+(fleet_worktree_space.release_check), the worktree goes (fleet_worktree_drop)
+and its branch stays; cold.json keeps `released` {at, branch, head, main}. A
+wake makes it again at the recorded path on that branch (`fleet-id.sh reopen
+--exec --rebuild`) before the window reopens — and so does a cold park whose
+worktree went some other way while its branch survived. Dirty or unpushed work
+is never released. BREAK-IT `park-cold-pins-worktree`.
 
 FLEET_PARK_COLD gates creation only. Existing cold records remain recoverable
 even after cooling is disabled. BREAK-IT `park-cold-wake`.
@@ -34,6 +50,7 @@ import time
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
 import fleet_session_gate as gate  # noqa: E402
+import fleet_worktree_space as space  # noqa: E402
 
 NAME = "cold.json"
 
@@ -114,6 +131,89 @@ def due(parks, now=None):
     return [fid for fid, since in ranked[warm_keep():] if since and now - since >= after()]
 
 
+def release_after():
+    """Seconds parked before a cold park's worktree may be released (0 = never)."""
+    return env_int("FLEET_PARK_COLD_RELEASE_AFTER", 259200, 0)
+
+
+REBUILDABLE = __import__("re").compile(r"-(scratch|issue)-[0-9]+$")
+
+
+def parked_since(r):
+    s = str(r.get("since") or "")
+    return int(s) if s.isdigit() else int(r.get("at") or 0)
+
+
+def release(fid, cwds, dry=False):
+    """Release one cold park's worktree under the rules above: (done, reason)."""
+    r = read(fid)
+    if not r:
+        return False, "no-record"
+    wt = r.get("worktree") or ""
+    if not wt or r.get("released"):
+        return False, "no-worktree" if not wt else "released"
+    if not REBUILDABLE.search(Path(wt).name):
+        return False, "not-rebuildable"    # a wake can make only a -scratch-N / -issue-N again
+    if not Path(wt).is_dir():
+        return False, "gone"
+    if gate.window(fid) is not None:
+        return False, "warm"
+    with (path(fid).parent / 'warm.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False, "waking"
+        if gate.window(fid) is not None:
+            return False, "warm"
+        ok, why, info = space.release_check(wt, cwds)
+        if not ok:
+            return False, why
+        if dry:
+            return False, "would-release"
+        rec = read(fid) or {}
+        rec["released"] = dict(at=int(time.time()), **info)
+        write(fid, rec)
+        try:
+            p = subprocess.run(["bash", "-c", '. "$1/fleet-lib.sh" >/dev/null 2>&1 && fleet_worktree_drop "$2" "$3"',
+                                "cold-release", str(BIN), info["main"], wt],
+                               capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+            token, rc = p.stdout.strip(), p.returncode
+        except (OSError, subprocess.SubprocessError) as exc:
+            token, rc = "error:%s" % exc, 2
+        if rc != 0 or Path(wt).exists():
+            rec.pop("released", None)
+            write(fid, rec)
+            gate_log(fid, "cold-release-failed", token[-200:])
+            return False, token or "drop-failed"
+        gate_log(fid, "cold-release", "%s %s %s" % (wt, info.get("branch") or info["head"][:12], token[:200]))
+        return True, token
+
+
+def release_due(session=None, min_age=None, limit=None, dry=False):
+    """Release the worktrees of this login's cold parks (one fleet's, when named)
+    parked at least min_age seconds (default release_after(); 0 there = never),
+    oldest first, at most limit of them: [(fid, done, reason)]."""
+    age = release_after() if min_age is None else min_age
+    if min_age is None and age <= 0:
+        return []
+    now = int(time.time())
+    due = sorted((parked_since(r), r["fid"]) for r in records(session)
+                 if r.get("worktree") and not r.get("released") and now - parked_since(r) >= age)
+    out, cwds, done = [], None, 0
+    for _since, fid in due:
+        if limit is not None and done >= limit:
+            break
+        if cwds is None:
+            cwds = space.cwd_scan()
+            if cwds is None:
+                out.append((fid, False, "cwd-scan-unavailable"))
+                break
+        ok, why = release(fid, cwds, dry)
+        done += ok
+        out.append((fid, ok, why))
+    return out
+
+
 def take(fid, sid=""):
     """The wrapper's check (FLEET_PARK_RESTORE_FID): a cold park of this fid —
     and, when both say one, this conversation — waits for its window."""
@@ -178,7 +278,7 @@ def doctor():
         r = read(fid)
         fail = failures.get(fid, {})
         failed = r and bool(fail) and fail.get('event') != 'cold-warm' and fail.get('ts', 0) >= r.get('at', 0)
-        if r and not failed and (not r.get('worktree') or Path(r['worktree']).is_dir()):
+        if r and not failed and (not r.get('worktree') or r.get('released') or Path(r['worktree']).is_dir()):
             continue
         reason = ('cold wake failed: ' + (fail.get('detail') or fail.get('event', 'unknown'))) if failed else (
             'cold worktree missing' if r else 'open ID has no window or cold record')
@@ -222,7 +322,9 @@ def _warm(fid, wait):
     env.pop('TMUX', None)
     env.pop('TMUX_PANE', None)
     seam = os.environ.get("FLEET_PARK_COLD_REOPEN_CMD")
-    argv = seam.split() + [fid] if seam else ["bash", str(BIN / "fleet-id.sh"), "reopen", fid, "--exec"]
+    # --rebuild: a worktree released (or gone) with its branch kept is made again
+    # at its recorded path before the window reopens
+    argv = seam.split() + [fid] if seam else ["bash", str(BIN / "fleet-id.sh"), "reopen", fid, "--exec", "--rebuild"]
     try:
         p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=max(30, wait),
                            stdin=subprocess.DEVNULL)
@@ -255,7 +357,11 @@ def gate_log(fid, event, detail):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    p.add_argument("command", choices=("take", "warm", "status", "titles", "doctor", "protect-worktree"))
+    p.add_argument("command", choices=("take", "warm", "status", "titles", "doctor", "protect-worktree",
+                                       "release-due", "released"))
+    p.add_argument("--min-age", type=int, default=None)
+    p.add_argument("--limit", type=int, default=None)
+    p.add_argument("--dry-run", action="store_true")
     p.add_argument("--fid")
     p.add_argument("--sid", default="")
     p.add_argument("--session", default="")
@@ -266,11 +372,21 @@ def main():
     if a.command == 'doctor':
         doctor()
         return 0
+    if a.command == 'release-due':
+        for fid, ok, why in release_due(a.session or None, a.min_age, a.limit, a.dry_run):
+            print("%s:%s %s" % ("released-cold" if ok else "kept-cold", fid, why))
+        return 0
     if a.command == 'protect-worktree':
         return 0 if a.worktree and any(r.get('worktree') and Path(r['worktree']).resolve() == Path(a.worktree).resolve()
                                       for r in records()) else 1
     if not gate.FID_RE.fullmatch(a.fid or ''):
         return 2
+    if a.command == 'released':
+        rel = (read(a.fid) or {}).get('released') or {}
+        if not rel.get('head'):
+            return 1
+        print("%s\t%s" % (rel.get('branch') or '-', rel['head']))
+        return 0
     if a.command == 'titles':
         restore_titles(a.fid, a.socket, a.window)
         return 0

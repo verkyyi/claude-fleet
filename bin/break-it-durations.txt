@@ -435,6 +435,7 @@
 0.9 park-cold-no-worktree
 0.3 park-cold-reopen-refused
 5.0 park-cold-wake
+6.0 park-cold-pins-worktree
 0.5 park-cold-wake-outside-tmux
 2.8 park-drops-dialog
 48.5 park-export-refusal-owner
