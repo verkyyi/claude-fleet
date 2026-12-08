@@ -162,7 +162,7 @@ func TestProxyKeyAndOnePass(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, p := range []struct{ owner, provider, account string }{
-		{"gh:1", credgate.Codex, "a-own"}, {"gh:2", credgate.Codex, "b-own"},
+		{"gh:1", credgate.Codex, "a-own"}, {"gh:1", credgate.Codex, "a-two"}, {"gh:2", credgate.Codex, "b-own"},
 	} {
 		if err := rem.Put(p.owner, p.provider, p.account, credgate.Secret{RefreshToken: "rt-" + p.account, AccountID: "id-" + p.account}); err != nil {
 			t.Fatal(err)
@@ -181,22 +181,42 @@ func TestProxyKeyAndOnePass(t *testing.T) {
 	}
 	passA := mint("gh:1", "f/a")
 	passB := mint("gh:2", "f/b")
-	_ = passB
 
 	st, res := r.proxyPost(t, proxy, ProxyResolvePath, map[string]any{"cred": passA, "provider": credgate.Codex}, true)
-	if st != 200 || res["valid"] != true || res["principal"] != "gh:1" || res["worker_id"] != "f/a" || res["account"] == "b-own" ||
-		res["access_token"] == "AT-rt-b-own" {
+	aAcct, aID := res["account"], res["credential_id"]
+	if st != 200 || res["valid"] != true || res["principal"] != "gh:1" || res["worker_id"] != "f/a" ||
+		(aAcct != "a-own" && aAcct != "a-two") || aID == nil || aID == "" {
 		t.Fatalf("resolve with A's pass: %d %v", st, res)
 	}
-	// a 429 «on B's account» moves only A's session's binding, to an
-	// account A may use — never hands out B's
+	_, resB := r.proxyPost(t, proxy, ProxyResolvePath, map[string]any{"cred": passB, "provider": credgate.Codex}, true)
+	bID := resB["credential_id"]
+	if resB["account"] != "b-own" || bID == nil || bID == "" {
+		t.Fatalf("resolve with B's pass: %v", resB)
+	}
+	// a 429 on A's own bound account, its credential id given: the limit is
+	// marked and A's session moves to A's other account (the Mark path)
+	other := "a-two"
+	if aAcct == "a-two" {
+		other = "a-own"
+	}
 	st, rb := r.proxyPost(t, proxy, ProxyRebindPath, map[string]any{"cred": passA, "provider": credgate.Codex,
-		"owner": "gh:2", "account": "b-own"}, true)
-	if st != 200 || rb["principal"] != "gh:1" || rb["worker_id"] != "f/a" || rb["account"] == "b-own" || rb["access_token"] == "AT-rt-b-own" {
+		"owner": "gh:1", "account": aAcct, "credential_id": aID}, true)
+	if st != 200 || rb["valid"] != true || rb["principal"] != "gh:1" || rb["worker_id"] != "f/a" || rb["account"] != other || rb["rebind_from"] != aAcct {
+		t.Fatalf("rebind with A's pass on A's account: %d %v", st, rb)
+	}
+	// a 429 «on B's account», B's credential id given: A's session does not
+	// move and B's account is never handed out. (B's account IS marked at its
+	// limit until the reset — the documented exception, §5.4; resolve.go's
+	// order is shared with the embedded core and not changed here.)
+	st, rb = r.proxyPost(t, proxy, ProxyRebindPath, map[string]any{"cred": passA, "provider": credgate.Codex,
+		"owner": "gh:2", "account": "b-own", "credential_id": bID}, true)
+	if st != 200 || rb["valid"] != true || rb["principal"] != "gh:1" || rb["worker_id"] != "f/a" || rb["account"] != other ||
+		rb["rebind_from"] != nil || rb["access_token"] == "AT-rt-b-own" {
 		t.Fatalf("rebind with A's pass naming B's account: %d %v", st, rb)
 	}
+	// the Bedrock fallback: granted, and to A's session
 	st, fb := r.proxyPost(t, proxy, ProxyFallbackPath, map[string]any{"cred": passA, "provider": credgate.Claude, "model": "claude-opus-5-5"}, true)
-	if st != 200 || (fb["ok"] == true && (fb["principal"] != "gh:1" || fb["worker_id"] != "f/a")) {
+	if st != 200 || fb["ok"] != true || fb["principal"] != "gh:1" || fb["worker_id"] != "f/a" || fb["access_key_id"] != "AKID" {
 		t.Fatalf("fallback with A's pass: %d %v", st, fb)
 	}
 	for name, c := range map[string]map[string]any{

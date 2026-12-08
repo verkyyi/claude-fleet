@@ -84,11 +84,13 @@ func TestNarrowCallerRefused(t *testing.T) {
 				t.Errorf("%s is served and not on narrowAllowed", p)
 			}
 			for name, w := range map[string]who{"narrow": narrow, "full": full} {
-				if st, m := r.proxyPost(t, w, p, map[string]any{}, true); (st == 401 || st == 403) && m["code"] != nil {
-					t.Errorf("%s from the %s key, signed: %d %v", p, name, st, m)
+				// signed, through every gate to the handler: an empty body is
+				// its own 400, never a gate's refusal
+				if st, m := r.proxyPost(t, w, p, map[string]any{}, true); st != http.StatusBadRequest || m["code"] != nil {
+					t.Errorf("%s from the %s key, signed: %d %v; want the handler's 400", p, name, st, m)
 				}
-				if st, _ := r.proxyPost(t, w, p, map[string]any{}, false); st != http.StatusUnauthorized {
-					t.Errorf("%s from the %s key, unsigned: %d", p, name, st)
+				if st, m := r.proxyPost(t, w, p, map[string]any{}, false); st != http.StatusUnauthorized || m["code"] != "claims_missing" {
+					t.Errorf("%s from the %s key, unsigned: %d %v; want 401 claims_missing", p, name, st, m)
 				}
 			}
 		}

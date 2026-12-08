@@ -452,9 +452,23 @@ func TestDenyMatrix(t *testing.T) {
 		t.Fatalf("the proxy's callbacks are %v; a new one needs its row here", proxied)
 	}
 	for _, p := range proxied {
-		for _, k := range []who{{}, revoked, scoped[credgate.ScopeLease], {key: "fgk_bogus"}, full, scoped[credgate.ScopeProxy]} {
-			if st, _ := r.proxyPost(t, k, p, map[string]any{}, false); st != 401 && st != 403 {
-				t.Fatalf("%s with %q's key and no claims: %d", p, k.id, st)
+		// each refusal its own status and code, in the gates' order: the key
+		// (401), the scope (403), the claims (401)
+		for _, c := range []struct {
+			name string
+			w    who
+			st   int
+			code string
+		}{
+			{"no key", who{}, 401, "key_missing"},
+			{"a malformed key", who{key: "fgk_bogus"}, 401, "key_malformed"},
+			{"a revoked key", revoked, 401, "key_revoked"},
+			{"a lease key", scoped[credgate.ScopeLease], 403, "scope"},
+			{"the full range, no claims", full, 401, "claims_missing"},
+			{"the proxy scope, no claims", scoped[credgate.ScopeProxy], 401, "claims_missing"},
+		} {
+			if st, m := r.proxyPost(t, c.w, p, map[string]any{}, false); st != c.st || m["code"] != c.code {
+				t.Fatalf("%s · %s: %d %v; want %d %s", p, c.name, st, m, c.st, c.code)
 			}
 		}
 		if st, m := r.proxyPost(t, scoped[credgate.ScopeLease], p, map[string]any{}, true); st != 403 || m["code"] != "scope" {
