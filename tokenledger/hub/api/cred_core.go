@@ -21,6 +21,9 @@ import (
 // imports the vault or touches the core's tables directly is the exemption
 // list in cred_core_guard_test.go.
 func (s *Server) cred() credgate.Core {
+	if s.CredRemote != nil {
+		return s.CredRemote // the core on its own (cred_remote.go)
+	}
 	return credgate.EmbedWith(credgate.Deps{
 		Vault:          s.Vault,
 		Store:          s.credStore(),

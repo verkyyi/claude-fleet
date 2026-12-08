@@ -43,6 +43,8 @@ func main() {
 		err = credproxy.Main(Version, os.Args[2:])
 	case "hub":
 		err = runHub(os.Args[2:])
+	case "credgate":
+		err = runCredgate(os.Args[2:])
 	case "enroll":
 		err = runEnroll(os.Args[2:])
 	case "endpoint":
@@ -105,6 +107,9 @@ Usage:
   ccquota credproxy [flags] The cluster credential proxy: a session pass in, the
                             real credential out, through the relay (its own
                             Deployment beside the hub; deploy/k8s/credproxy)
+  ccquota credgate <cmd>    The credential gateway core as its own process
+                            (serve | caller | key | keygen; off unless the hub
+                            names it in CCQUOTA_FLEET_CREDGATE_URL)
   ccquota db     <cmd>      Move the hub's SQLite database into Postgres, and
                             check the copy (migrate | verify; deploy/k8s/RUNBOOK.md)
   ccquota notify "<msg>"    Send one message where FLEET_NOTIFY_KF_* /

@@ -209,7 +209,7 @@ func sessionCredRefuse(w http.ResponseWriter, code int, reason, msg string) {
 // handleSessionCred routes /v1/fleet/session-cred[/…].
 func (s *Server) handleSessionCred(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if len(s.SessionCredKey) == 0 {
+	if !s.passesOn() {
 		sessionCredRefuse(w, http.StatusServiceUnavailable, SessionCredOff,
 			"session passes are off on this hub (no CCQUOTA_FLEET_SESSION_CRED_KEY)")
 		return

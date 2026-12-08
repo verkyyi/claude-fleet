@@ -135,7 +135,7 @@ func (s *Server) handleCredProxyFallback(w http.ResponseWriter, r *http.Request)
 		no("off")
 		return
 	}
-	if len(s.SessionCredKey) == 0 {
+	if !s.passesOn() {
 		no("pass: session passes are off on this hub")
 		return
 	}

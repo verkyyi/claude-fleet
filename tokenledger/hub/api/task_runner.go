@@ -316,7 +316,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Max = min(req.Max, top)
 	req.MaxFull = min(max(req.MaxFull, 0), 8)
-	if len(s.SessionCredKey) == 0 {
+	if !s.passesOn() {
 		svcRunError(w, http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
 		return
 	}

@@ -263,7 +263,7 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 		httpError(w, http.StatusConflict, "the run's template is not registered")
 		return
 	}
-	if len(s.SessionCredKey) == 0 {
+	if !s.passesOn() {
 		sessionCredRefuse(w, http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
 		return
 	}
