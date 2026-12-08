@@ -24,6 +24,8 @@ type (
 	SessionBind          = corestore.SessionBind
 	PlanCapacityRevision = corestore.PlanCapacityRevision
 	PlanCapacityCatalog  = corestore.PlanCapacityCatalog
+	PlanCapacityProfile  = corestore.PlanCapacityProfile
+	PlanCapacityWindow   = corestore.PlanCapacityWindow
 	PoolUsage            = corestore.PoolUsage
 	SourceUsage          = corestore.SourceUsage
 	PersonUsageRow       = corestore.PersonUsageRow
@@ -34,6 +36,19 @@ type (
 	CallerKey            = corestore.CallerKey
 	Doc                  = corestore.Doc
 	Event                = corestore.Event
+)
+
+// The core's row constants and errors, the same values as hub/store's.
+const (
+	PoolPrincipal = corestore.PoolPrincipal
+	SourceBYO     = corestore.SourceBYO
+)
+
+var (
+	ErrNoCredential     = corestore.ErrNoCredential
+	ErrNoSessionBind    = corestore.ErrNoSessionBind
+	ErrNoSessionCred    = corestore.ErrNoSessionCred
+	ErrCapacityConflict = corestore.ErrCapacityConflict
 )
 
 // *store.Store is the embedded core's store, method for method.

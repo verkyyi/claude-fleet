@@ -53,9 +53,9 @@ const (
 	SvcPassRenewPath = "/v1/svc/pass/renew"
 
 	// svcStandingMachine is a standing pass's machine.
-	svcStandingMachine = "svc-standing"
+	svcStandingMachine = credgate.SvcStandingMachine
 	// svcStandingWorkerPrefix + <name> is its worker id.
-	svcStandingWorkerPrefix = "svc-standing/"
+	svcStandingWorkerPrefix = credgate.SvcStandingWorkerPrefix
 	// svcStandingTokenWord + <prefix> is the minting token on the row.
 	svcStandingTokenWord = "fcs:"
 )
@@ -91,7 +91,7 @@ func svcTenantListed(list, tenant string) bool {
 }
 
 func svcStandingWorker(workerID string) bool {
-	return strings.HasPrefix(workerID, svcStandingWorkerPrefix)
+	return strings.HasPrefix(workerID, credgate.SvcStandingWorkerPrefix)
 }
 
 // svcPassMux mounts the standing pass's two routes.
@@ -263,7 +263,7 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.sessCred.drop(c.ID)
+	s.cred().ForgetPass(c.ID)
 	if !ok {
 		refuse(http.StatusForbidden, "invalid", "the pass was revoked or ran out")
 		return

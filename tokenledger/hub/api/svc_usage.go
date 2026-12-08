@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -64,20 +65,16 @@ const (
 
 	svcWindowDay       = 24 * time.Hour
 	svcWindowWeek      = 7 * 24 * time.Hour
-	svcYieldPctDefault = 80
+	svcYieldPctDefault = credgate.SvcYieldPctDefault
 	svcUsageTZ         = "Asia/Shanghai"
 )
 
 // SvcYieldKey is the fleet setting a service's yield threshold lives in.
-func SvcYieldKey(principal string) string {
-	return "fleet.svc." + strings.TrimPrefix(principal, "svc:") + ".yield_pct"
-}
+func SvcYieldKey(principal string) string { return credgate.SvcYieldKey(principal) }
 
 func svcName(principal string) string { return strings.TrimPrefix(principal, "svc:") }
 
-func isSvcPrincipal(principal string) bool {
-	return strings.HasPrefix(principal, "svc:") && len(principal) > len("svc:")
-}
+func isSvcPrincipal(principal string) bool { return credgate.IsSvcPrincipal(principal) }
 
 // SvcBudget is a ceiling in tokens per window; 0 = none on that window.
 type SvcBudget struct {
@@ -302,19 +299,10 @@ func svcYieldPct(settings map[string]string, principal string) float64 {
 	return svcYieldPctDefault
 }
 
-// svcYield is choices less every account a service should leave to people:
-// at its limit, or with a latest reading at or past the yield threshold.
+// svcYield is choices less every account a service should leave to people
+// (the core's SvcYield).
 func (s *Server) svcYield(principal string, choices []store.Credential, now time.Time) []store.Credential {
-	settings, _ := s.Store.FleetSettings()
-	pct := svcYieldPct(settings, principal)
-	var out []store.Credential
-	for _, c := range choices {
-		if s.credAtLimit(c, now) != "" || s.credPeak(c, now) >= pct {
-			continue
-		}
-		out = append(out, c)
-	}
-	return out
+	return s.cred().SvcYield(principal, choices, now)
 }
 
 // SvcUsageSums is usage as a callback carries it (the runner's own count).

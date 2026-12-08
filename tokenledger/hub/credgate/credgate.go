@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
 )
 
 // Core is everything the hub asks of the credential gateway core in-process.
@@ -66,63 +67,61 @@ type Core interface {
 	// after CanRefresh answered true.
 	CanRefresh() bool
 	Refresh(ctx context.Context, provider string, s Secret) (Access, Secret, error)
-}
 
-// Embed is the in-process core: the vault itself. A nil vault is a core that
-// is off, exactly as a nil Server.Vault was.
-func Embed(v *credvault.Vault) Core { return embedded{v: v} }
+	// ── P1 ③a: the core's decisions, moved out of hub/api ──────────────────
+	// (docs/dev/CRED-GATEWAY.md §2, §7 ③a). Embedded they read the core's
+	// store, vault, policy source and memory, and ask the host only what
+	// Hub names; a remote core (③b) answers the same calls over HTTP.
 
-type embedded struct{ v *credvault.Vault }
+	// Source policy (§3.2): judge sources against an allowance the host built.
+	Verdict(c Credential, p SourcePolicy) (uuid, why string)
+	FilterByPolicy(rows []Credential, p SourcePolicy) []Credential
+	Dedup(rows []Credential) []Credential
 
-func (e embedded) On() bool           { return e.v != nil }
-func (e embedded) Locked() *LockState { return e.v.Locked() }
+	// Selection (§2.3 / §2.6 / §2.7): the accounts a session may use, its
+	// binding, an account's limit state and the Codex capacity order.
+	Sources(principal, endpointID, provider string) ([]Credential, error)
+	NoSourceWhy(principal, endpointID, provider string) string
+	Bind(workerID, principal, endpointID, provider string, now time.Time, requestBoundary ...bool) (SessionBind, error)
+	SvcYield(principal string, choices []Credential, now time.Time) []Credential
+	AtLimit(c Credential, now time.Time) string
+	Peak(c Credential, now time.Time) float64
+	ByHeadroom(choices []Credential, now time.Time) []Credential
+	CodexQuotaFor(c Credential, now time.Time) CodexQuotaInput
+	CodexQuota(c Credential, now time.Time, cat PlanCapacityCatalog) CodexQuotaInput
+	CodexInputs(choices []Credential, b SessionBind, now time.Time, cat PlanCapacityCatalog) []CodexQuotaInput
+	CodexSelect(choices []Credential, b SessionBind, now time.Time, boundary bool) (Credential, string)
+	AffinityChoice(principal, endpoint string, affinity CodexAffinity, now time.Time, route bool) (Credential, error)
+	AffinityBind(worker, principal, endpoint string, route credproxy.CodexRoute, now time.Time) (SessionBind, CodexAffinity, error)
+	LeaseIdentified(ctx context.Context, owner, provider, account string) (Access, string, error)
 
-func (e embedded) CredentialID(c Credential) string { return e.v.CredentialID(c) }
-func (e embedded) AccountUUID(c Credential) string  { return e.v.AccountUUID(c) }
-func (e embedded) PlanMetadata(c Credential) (string, string) {
-	return e.v.PlanMetadata(c)
-}
-func (e embedded) PlanTier(c Credential) string { return e.v.PlanTier(c) }
-func (e embedded) PlanRegistration(c Credential) (string, string) {
-	return e.v.PlanRegistration(c)
-}
-func (e embedded) BedrockKey(c Credential) (BedrockKey, error) { return e.v.BedrockKey(c) }
-func (e embedded) UpstreamPaused(c Credential) bool            { return e.v.UpstreamPaused(c) }
+	// The central proxy (§2.3, §2.7) and a session's binding (§2.6).
+	Resolve(ctx context.Context, req credproxy.ResolveRequest, now time.Time) (CredProxyResolve, error)
+	Rebind(ctx context.Context, req RebindRequest, now time.Time) (CredProxyRebind, error)
+	GetBind(workerID, endpointID string, now time.Time) (principal string, binds []SessionBind, err error)
+	SetBind(workerID, endpointID, provider, account, owner, actor string, now time.Time) (SessionBind, error)
 
-func (e embedded) Lease(ctx context.Context, principal, provider, account string) (Access, error) {
-	return e.v.Lease(ctx, principal, provider, account)
-}
-func (e embedded) LeaseProbe(ctx context.Context, principal, provider, account string) (Access, error) {
-	return e.v.LeaseProbe(ctx, principal, provider, account)
-}
+	// Session passes (§2.1 / §2.2 / §2.4 / §2.5).
+	PassOn() bool
+	PassPub() string
+	PassPubPrev() string
+	SignPass(c PassClaims) string
+	ParsePass(tok string, now time.Time) (*PassClaims, string)
+	VerifyPass(tok, wantPrincipal, wantProvider string, fresh bool, now time.Time) (PassView, *PassClaims)
+	PassEndpoint(id string, now time.Time) string
+	MintPass(cl Claims, req MintRequest, now time.Time) (PassClaims, string, error)
+	RenewPass(cl Claims, tok string, now time.Time) (Renewal, error)
+	RevokePass(id, endpointID, actor, reason string, now time.Time) (SessionCred, bool, error)
+	InspectPass(req InspectRequest, endpointID string, now time.Time) (map[string]any, bool)
+	Passes(liveOnly bool, now time.Time, limit int) ([]SessionCred, error)
+	PassesSignedBefore(t, now time.Time) (int, error)
+	ForgetPass(id string)
+	Preflight(cl Claims, provider string) (verdict, reason string, accounts int)
 
-func (e embedded) Put(principal, provider, account string, s Secret) error {
-	return e.v.Put(principal, provider, account, s)
-}
-func (e embedded) BindAccountUUID(principal, provider, account, uuid string) error {
-	return e.v.BindAccountUUID(principal, provider, account, uuid)
-}
-func (e embedded) SetPlan(principal, provider, account, plan, tier string) error {
-	return e.v.SetPlan(principal, provider, account, plan, tier)
-}
-func (e embedded) ImportBrowser(ctx context.Context, owner, provider, account, token string, again bool,
-	validate func() (Secret, Access, error)) (*Credential, bool, error) {
-	return e.v.ImportBrowser(ctx, owner, provider, account, token, again, validate)
-}
-func (e embedded) RejectUpstream(principal, provider, account, fingerprint, code, by string) (bool, error) {
-	return e.v.RejectUpstream(principal, provider, account, fingerprint, code, by)
-}
-
-func (e embedded) SealNote(note any, principal, kind string) ([]byte, error) {
-	return e.v.SealNote(note, principal, kind)
-}
-func (e embedded) OpenNote(blob []byte, note any, principal, kind string) error {
-	return e.v.OpenNote(blob, note, principal, kind)
-}
-
-func (e embedded) CanRefresh() bool { return e.v.Refresher != nil }
-func (e embedded) Refresh(ctx context.Context, provider string, s Secret) (Access, Secret, error) {
-	return e.v.Refresher.Refresh(ctx, provider, s)
+	// The plan capacity catalog and the chooser's preview (§2.15).
+	Capacity() (current PlanCapacityRevision, history []PlanCapacityRevision, err error)
+	SetCapacity(cat PlanCapacityCatalog, expected int64, actor string, now time.Time) (PlanCapacityRevision, error)
+	CodexPreview(workerID string, newSession bool, now time.Time) (map[string]any, error)
 }
 
 // The core's vocabulary, re-exported so a hub file names it without importing

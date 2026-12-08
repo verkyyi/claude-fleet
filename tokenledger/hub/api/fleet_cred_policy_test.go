@@ -213,10 +213,10 @@ func TestCredPolicyMalformedFailsClosed(t *testing.T) {
 func TestCredPolicyUnknownMachineFailsClosed(t *testing.T) {
 	settings := map[string]string{credNodeKey("m9"): `["` + uuidGmail + `"]`}
 	p := credPolicyOf(settings, "", pAlice)
-	if !p.Restricted() || p.check(credvault.Claude, uuidGmail) == "" {
+	if !p.Restricted() || p.Check(credvault.Claude, uuidGmail) == "" {
 		t.Fatalf("an unnamed machine under machine allowlists: %+v", p)
 	}
-	if p.check(credvault.GitHub, "") != "" {
+	if p.Check(credvault.GitHub, "") != "" {
 		t.Fatal("a GitHub token is not a subscription")
 	}
 	if p := credPolicyOf(map[string]string{CredPolicyModeKey: "legacy"}, "", pAlice); p.Restricted() {
@@ -371,10 +371,10 @@ func TestCredPolicyStrictRequiresBothScopes(t *testing.T) {
 		t.Fatalf("cleared grants must deny: %v", got)
 	}
 	p := credPolicyOf(map[string]string{credNodeKey("mac-c"): `"*"`, credUserKey(pAlice): `"*"`}, "mac-c", pAlice)
-	if p.check(credvault.Claude, uuidOwn) != "" || p.check(credvault.Claude, "") != "" {
+	if p.Check(credvault.Claude, uuidOwn) != "" || p.Check(credvault.Claude, "") != "" {
 		t.Fatal("explicit all must include future and old unidentified subscriptions")
 	}
-	if p := credPolicyOf(map[string]string{credUserKey(pAlice): `"*"`}, "", pAlice); p.check(credvault.Claude, uuidGmail) == "" {
+	if p := credPolicyOf(map[string]string{credUserKey(pAlice): `"*"`}, "", pAlice); p.Check(credvault.Claude, uuidGmail) == "" {
 		t.Fatal("unknown machine escaped strict policy")
 	}
 }
@@ -413,7 +413,7 @@ func TestCredPolicyMigrationReview(t *testing.T) {
 	if settings[CredPolicyModeKey] != "strict" || settings[credNodeKey("mac-c")] != `"*"` {
 		t.Fatalf("settings: %v", settings)
 	}
-	if p := credPolicyOf(settings, "new-machine", "gh:999"); p.check(credvault.Claude, uuidGmail) == "" {
+	if p := credPolicyOf(settings, "new-machine", "gh:999"); p.Check(credvault.Claude, uuidGmail) == "" {
 		t.Fatal("new object got legacy access")
 	}
 	if code, _ := h.post(t, CredPolicyPath, req); code != 409 {

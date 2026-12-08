@@ -30,7 +30,7 @@ func TestTrialCredAllow(t *testing.T) {
 		return pol.User
 	}
 	why := func(a credAllow, uuid string) string {
-		return credPolicy{Principal: pid, User: a}.check(credvault.Claude, uuid)
+		return credPolicy{Principal: pid, User: a}.Check(credvault.Claude, uuid)
 	}
 
 	// Unset: "*" — every subscription the trial is otherwise eligible for.

@@ -216,35 +216,30 @@ func coreStoreMethods(t *testing.T) map[string]bool {
 // groups (CRED-GATEWAY.md «豁免名单»). Steps ②–④ empty it; a file is struck off
 // when its count reaches zero.
 var credCoreExempt = map[string]credBypass{
-	// (a) The core's own logic, still living in hub/api: moves behind Core
-	//     (into the core package) in ③. Since ② its table reads go through
-	//     the core's storage interface (CStore, s.credStore()) instead of
-	//     *store.Store (Store); svc_usage.go's other two read svc_runs, a
-	//     hub table (notCoreStoreMethods).
-	"admin_subs.go":                {CStore: 4},
-	"fleet_bedrock_fallback.go":    {CStore: 2},
-	"fleet_capacity_admin.go":      {CStore: 6},
-	"fleet_capacity_node.go":       {CStore: 2},
-	"fleet_credential_quota.go":    {CStore: 3},
-	"fleet_credproxy.go":           {CStore: 11},
-	"fleet_credproxy_affinity.go":  {CStore: 1},
-	"fleet_credproxy_capacity.go":  {CStore: 1},
-	"fleet_credproxy_limits.go":    {CStore: 4},
-	"fleet_credproxy_selection.go": {CStore: 4},
-	"fleet_creds.go":               {CStore: 20},
-	"fleet_hub_quota.go":           {CStore: 3},
-	"fleet_node_pool.go":           {CStore: 1},
-	"fleet_node_pool_quota.go":     {CStore: 5},
-	"fleet_person_budget.go":       {CStore: 5},
-	"fleet_relay_cred.go":          {CStore: 2},
-	"fleet_relay_frl2.go":          {CStore: 1},
-	"fleet_session_cred.go":        {CStore: 12},
-	"fleet_session_cred_target.go": {CStore: 1},
-	"me_subs.go":                   {CStore: 8},
-	"pool_reauth.go":               {CStore: 8},
-	"svc_creds.go":                 {CStore: 2},
-	"svc_pass.go":                  {CStore: 3},
-	"svc_usage.go":                 {CStore: 2},
+	// (a) The core's own logic, still living in hub/api. ③a moved the
+	//     session pick, the Codex chooser, affinity, resolve / rebind / bind,
+	//     the pass codec and its mint / renew / revoke / list / inspect, the
+	//     capacity catalog and the preflight into hub/credgate (Core); what is
+	//     left each waits on something ③a does not build (CRED-GATEWAY.md §7
+	//     ③b, «③a 留下的»). Its table reads go through the core's storage
+	//     interface (CStore, s.credStore()); svc_usage.go's other two read
+	//     svc_runs, a hub table (notCoreStoreMethods).
+	"admin_subs.go":             {CStore: 4},  // login flows (§2.16) → ③b
+	"fleet_bedrock_fallback.go": {CStore: 2},  // caller record (§8 #10); its budget fails closed
+	"fleet_capacity_node.go":    {CStore: 2},  // node readings: the readings table's source column → ③b
+	"fleet_credential_quota.go": {CStore: 1},  // the effective quota view joins hub readings
+	"fleet_creds.go":            {CStore: 20}, // node lease / manifest: trust, compute, credsep gates (§2.9) → ③b
+	"fleet_hub_quota.go":        {CStore: 3},  // hub-read upstream quota: readings source → ③b
+	"fleet_node_pool.go":        {CStore: 1},  // node connection
+	"fleet_node_pool_quota.go":  {CStore: 5},  // /v1/node/usage readings (REFRESH_VIA=node) → ③b
+	"fleet_person_budget.go":    {CStore: 5},  // budget rules: pushed to the core in ③b
+	"fleet_relay_cred.go":       {CStore: 2},  // relay pass (§2.17) → ③b
+	"fleet_relay_frl2.go":       {CStore: 1},  // relay pass (§2.17) → ③b
+	"me_subs.go":                {CStore: 8},  // login flows (§2.16) → ③b
+	"pool_reauth.go":            {CStore: 8},  // login flows (§2.16) → ③b
+	"svc_creds.go":              {CStore: 2},  // service passes, replaced (§6)
+	"svc_pass.go":               {CStore: 3},  // service passes, replaced (§6)
+	"svc_usage.go":              {CStore: 2},  // service usage: budget push → ③b
 
 	// (b) Hub code that reaches into the core's tables: becomes a Core call
 	//     (or a claim the hub sends) in ③/④ — never s.credStore(). server.go's

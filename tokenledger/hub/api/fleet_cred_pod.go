@@ -23,7 +23,7 @@ import (
 // A list written for the pod itself still applies, under the same gate. Every
 // resolver reads it through credPolicyOf: the lease, the pool manifest, the
 // central proxy and the effective view. GitHub tokens are not subscriptions.
-const CredPodProvidersKey = "fleet.cred_pod_providers"
+const CredPodProvidersKey = credgate.PodProvidersKey
 
 // credPodProvidersDef is the setting's default.
 const credPodProvidersDef = credgate.Codex
@@ -111,30 +111,6 @@ func podProvidersIn(settings map[string]string, machine, cluster string) map[str
 		out[p] = true
 	}
 	return out
-}
-
-// podProviderWhy is why provider is refused on this policy's cluster pod, ""
-// when it may be used there.
-func (p credPolicy) podProviderWhy(provider string) string {
-	if p.PodProviders == nil || p.PodProviders[provider] {
-		return ""
-	}
-	ps := make([]string, 0, len(p.PodProviders))
-	for k := range p.PodProviders {
-		ps = append(ps, k)
-	}
-	sort.Strings(ps)
-	only := strings.Join(ps, ",")
-	label := only
-	switch only {
-	case credgate.Codex:
-		label = "Codex"
-	case credgate.Claude:
-		label = "Claude"
-	case "":
-		label = "nothing"
-	}
-	return "cluster pods are " + label + "-only (" + CredPodProvidersKey + "=" + only + "): machine " + p.Machine + " may not use a " + provider + " subscription"
 }
 
 // podProvidersFor is podProvidersIn for machine's own cluster: the cluster is

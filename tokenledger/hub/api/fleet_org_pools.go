@@ -4,6 +4,7 @@ import (
 	"errors"
 	"sort"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -27,48 +28,9 @@ import (
 // it denies nothing, Restricted() is unchanged and the order is today's — own
 // first, then the shared pool (TestOrgBootstrapKeepsEveryonesAccounts).
 
-// poolAccess is one person's reach.
-type poolAccess struct {
-	principal string
-	org       string
-	rank      map[string]int    // reachable pool → its place in the order
-	unreach   map[string]string // pool out of reach → why
-	gate      bool              // some pool is out of reach
-}
-
-func (a *poolAccess) gates() bool { return a != nil && a.gate }
-
-// why is "" when c's pool is the person's to use, else why not.
-func (a *poolAccess) why(c store.Credential) string {
-	if !a.gates() {
-		return ""
-	}
-	id := store.EffectivePoolID(c)
-	if _, ok := a.rank[id]; ok {
-		return ""
-	}
-	if w := a.unreach[id]; w != "" {
-		return w
-	}
-	return "pool " + id + " is not one of " + a.principal + "'s pools"
-}
-
-// order sorts rows by their pool's place (stable: the caller's order inside
-// one pool is kept); a row of no reachable pool goes last.
-func (a *poolAccess) order(rows []store.Credential) []store.Credential {
-	if a == nil || len(rows) < 2 {
-		return rows
-	}
-	place := func(c store.Credential) int {
-		if r, ok := a.rank[store.EffectivePoolID(c)]; ok {
-			return r
-		}
-		return len(a.rank)
-	}
-	out := append([]store.Credential(nil), rows...)
-	sort.SliceStable(out, func(i, j int) bool { return place(out[i]) < place(out[j]) })
-	return out
-}
+// poolAccess is one person's reach: the core's PoolReach (P1 ③a,
+// hub/credgate/sourcepolicy.go), built here from the hub's organizations.
+type poolAccess = credgate.PoolReach
 
 // Pool levels.
 const (
@@ -112,14 +74,14 @@ func (s *Server) poolAccessFor(principal string) (*poolAccess, error) {
 			pools = append(pools, *p)
 		}
 	}
-	a := &poolAccess{principal: principal, org: orgID, rank: map[string]int{}, unreach: map[string]string{}}
+	a := &poolAccess{Principal: principal, Org: orgID, Rank: map[string]int{}, Unreach: map[string]string{}}
 	orgActive := org.Status != store.OrgDisabled
 	type cand struct {
 		id          string
 		level, prio int
 	}
 	var cs []cand
-	out := func(id, why string) { a.unreach[id], a.gate = why, true }
+	out := func(id, why string) { a.Unreach[id], a.Gate = why, true }
 	for _, p := range pools {
 		level := -1
 		switch p.OwnerKind {
@@ -172,7 +134,7 @@ func (s *Server) poolAccessFor(principal string) (*poolAccess, error) {
 		return cs[i].id < cs[j].id
 	})
 	for i, c := range cs {
-		a.rank[c.id] = i
+		a.Rank[c.id] = i
 	}
 	return a, nil
 }
