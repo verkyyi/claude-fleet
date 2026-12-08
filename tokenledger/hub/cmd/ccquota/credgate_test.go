@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
 // TestCredgateRemoteOffByDefault: no CCQUOTA_FLEET_CREDGATE_URL, no remote
@@ -51,5 +54,37 @@ func TestCredgateServeLoopbackOnly(t *testing.T) {
 	err := credgateServe([]string{"--addr", "0.0.0.0:0", "--db", filepath.Join(t.TempDir(), "core.db")})
 	if err == nil || !strings.Contains(err.Error(), "not loopback") {
 		t.Fatalf("a public bind without TLS: %v", err)
+	}
+}
+
+// TestCredgateCallerFullRange: `caller add --full-range` writes the range
+// every route but the narrow list needs (credgate.FullRangeSubjects), and
+// refuses to be mixed with --subjects.
+func TestCredgateCallerFullRange(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "core.db")
+	if st, err := store.Open(db); err != nil {
+		t.Fatal(err)
+	} else if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	} else {
+		st.Close()
+	}
+	if err := credgateCaller([]string{"add", "--db", db, "--id", "hub", "--full-range", "--scopes", "pass:mint,lease"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := credgateCaller([]string{"add", "--db", db, "--id", "x", "--full-range", "--subjects", "p:*"}); err == nil {
+		t.Fatal("--full-range with --subjects was taken")
+	}
+	st, err := openCredgateStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	c, err := st.CredgateCaller("hub")
+	if err != nil || c == nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.Subjects, ",") != strings.Join(credgate.FullRangeSubjects, ",") {
+		t.Fatalf("subjects %v; want %v", c.Subjects, credgate.FullRangeSubjects)
 	}
 }

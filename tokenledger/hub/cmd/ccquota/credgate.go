@@ -204,6 +204,7 @@ func credgateCaller(args []string) error {
 	name := fs.String("name", "", "a readable name")
 	scopes := fs.String("scopes", "", "comma list: "+strings.Join(credgate.AllScopes, ","))
 	subjects := fs.String("subjects", "", "subject patterns it may sign for (p:*, svc:<name>, …)")
+	fullRange := fs.Bool("full-range", false, "it may sign for everyone ("+strings.Join(credgate.FullRangeSubjects, ",")+") — the hub; most routes answer only such a caller")
 	sources := fs.String("sources", "", "its own sources (subscription IDs for a service, owner/provider/account for a borrowing core)")
 	tenants := fs.String("tenants", "", "a service's tenants")
 	pub := fs.String("public-key", "", "its Ed25519 claims key, base64 (ccquota credgate keygen)")
@@ -235,7 +236,14 @@ func credgateCaller(args []string) error {
 				return errors.New("--public-key: a base64 Ed25519 public key")
 			}
 		}
-		c := corestore.Caller{ID: *cid, Name: *name, PublicKey: *pub, Scopes: sc, Subjects: splitList(*subjects),
+		subs := splitList(*subjects)
+		if *fullRange {
+			if len(subs) > 0 {
+				return errors.New("--full-range or --subjects, not both")
+			}
+			subs = append([]string(nil), credgate.FullRangeSubjects...)
+		}
+		c := corestore.Caller{ID: *cid, Name: *name, PublicKey: *pub, Scopes: sc, Subjects: subs,
 			Sources: splitList(*sources), Tenants: splitList(*tenants), Enabled: true}
 		if old, err := st.CredgateCaller(*cid); err == nil && old != nil {
 			c.CreatedAt = old.CreatedAt
