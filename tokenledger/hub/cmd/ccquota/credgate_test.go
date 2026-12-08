@@ -3,12 +3,14 @@ package main
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -108,7 +110,7 @@ func TestCredgateSecondFullRange(t *testing.T) {
 	if err := add("--id", "hub", "--full-range"); err != nil {
 		t.Fatal(err)
 	}
-	if err := add("--id", "hub", "--full-range"); err != nil {
+	if err := add("--id", "hub", "--full-range", "--replace"); err != nil {
 		t.Fatalf("the same caller again: %v", err)
 	}
 	if err := add("--id", "narrow", "--subjects", "p:gh:1"); err != nil {
@@ -157,7 +159,10 @@ func TestCredgateKeyNeedsBudget(t *testing.T) {
 	}
 	add := func(args ...string) error { return credgateCaller(append([]string{"add", "--db", db}, args...)) }
 	mint := func(args ...string) error { return credgateKey(append([]string{"mint", "--db", db}, args...)) }
-	if err := add("--id", "svc1", "--scopes", "pass:self"); err != nil {
+	if err := add("--id", "svc1", "--scopes", "pass:self"); err == nil || !strings.Contains(err.Error(), "--no-budget") {
+		t.Fatalf("a pass:self caller with no ceiling added: %v", err)
+	}
+	if err := add("--id", "svc1", "--scopes", "pass:self", "--no-budget"); err != nil {
 		t.Fatal(err)
 	}
 	if err := mint("--caller", "svc1"); err == nil || !strings.Contains(err.Error(), "--no-budget") {
@@ -195,4 +200,99 @@ func TestCredgateKeyNeedsBudget(t *testing.T) {
 	if err := add("--id", "svc3", "--scopes", "pass:self", "--fallback", `{"on":true}`); err == nil || !strings.Contains(err.Error(), "fallback") {
 		t.Fatalf("--fallback: %v", err)
 	}
+}
+
+// TestCredgateCallerReAdd (⑤a review, item 1): `caller add` on an existing id
+// refuses unless --replace, and a --replace lists what it changes; a re-add
+// cannot wipe a pass:self ceiling unnoticed — no --budgets is refused unless
+// --no-budget is said, and making a keyed caller pass:self asks the same.
+func TestCredgateCallerReAdd(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "core.db")
+	if st, err := store.Open(db); err != nil {
+		t.Fatal(err)
+	} else if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	} else {
+		st.Close()
+	}
+	add := func(args ...string) error { return credgateCaller(append([]string{"add", "--db", db}, args...)) }
+	read := func(id string) *corestore.Caller {
+		st, err := openCredgateStore(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		c, err := st.CredgateCaller(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if err := add("--id", "svc", "--scopes", "pass:self", "--tenants", "t1", "--budgets", "7d=1000"); err != nil {
+		t.Fatal(err)
+	}
+	// only the tenants meant to change: refused, the ceiling kept
+	err := add("--id", "svc", "--scopes", "pass:self", "--tenants", "t1,t2", "--budgets", "7d=1000")
+	if err == nil || !strings.Contains(err.Error(), "--replace") {
+		t.Fatalf("a re-add without --replace: %v", err)
+	}
+	if err := add("--id", "svc", "--scopes", "pass:self", "--tenants", "t1,t2", "--replace"); err == nil || !strings.Contains(err.Error(), "--no-budget") {
+		t.Fatalf("a --replace dropping the ceiling: %v", err)
+	}
+	if c := read("svc"); strings.Join(c.Budgets, ",") != "7d=1000" || strings.Join(c.Tenants, ",") != "t1" {
+		t.Fatalf("a refused re-add wrote: %+v", c)
+	}
+	// --replace, every field given: written, the changes listed
+	got := captureStderr(t, func() {
+		if err := add("--id", "svc", "--scopes", "pass:self", "--tenants", "t1,t2", "--budgets", "7d=1000", "--replace"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(got, `tenants: "t1" → "t1,t2"`) || strings.Contains(got, "budgets") {
+		t.Fatalf("the changes listed: %q", got)
+	}
+	if c := read("svc"); strings.Join(c.Tenants, ",") != "t1,t2" || strings.Join(c.Budgets, ",") != "7d=1000" {
+		t.Fatalf("the replaced record: %+v", c)
+	}
+	// a disabled caller is not re-enabled by a bare re-add
+	if err := credgateCaller([]string{"disable", "svc", "--db", db}); err != nil {
+		t.Fatal(err)
+	}
+	if err := add("--id", "svc", "--scopes", "pass:self", "--tenants", "t1,t2", "--budgets", "7d=1000"); err == nil {
+		t.Fatal("a re-add re-enabled a disabled caller")
+	}
+	if c := read("svc"); c.Enabled {
+		t.Fatal("the caller came back enabled")
+	}
+	// a keyed lease caller made pass:self: the ceiling is asked
+	if err := add("--id", "lend", "--scopes", "lease"); err != nil {
+		t.Fatal(err)
+	}
+	if err := credgateKey([]string{"mint", "--db", db, "--caller", "lend"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := add("--id", "lend", "--scopes", "lease,pass:self", "--replace"); err == nil || !strings.Contains(err.Error(), "--no-budget") {
+		t.Fatalf("a keyed caller made pass:self with no ceiling: %v", err)
+	}
+	if err := add("--id", "lend", "--scopes", "lease,pass:self", "--replace", "--no-budget"); err != nil {
+		t.Fatalf("said --no-budget: %v", err)
+	}
+}
+
+// captureStderr is what f writes to os.Stderr.
+func captureStderr(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = w
+	done := make(chan string)
+	go func() { b, _ := io.ReadAll(r); done <- string(b) }()
+	defer func() { os.Stderr = old }()
+	f()
+	w.Close()
+	os.Stderr = old
+	return <-done
 }

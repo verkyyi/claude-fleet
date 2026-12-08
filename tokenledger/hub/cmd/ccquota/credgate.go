@@ -40,8 +40,10 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
   serve                          run the core (env: CCQUOTA_CREDGATE_LISTEN, _DB, _ID;
                                  the vault and pass keys as the hub reads them)
   caller add --id ID --scopes a,b [--subjects p:*,… | --full-range [--another-full-range]]
-             [--sources …] [--tenants …] [--budgets 5h=N,7d=N] [--public-key B64]
-  caller list | disable ID | enable ID
+             [--sources …] [--tenants …] [--budgets 5h=N,7d=N | --no-budget] [--public-key B64]
+             [--replace]          an existing id: the whole record replaced, changes listed
+                                 (a pass:self caller: --budgets, or --no-budget)
+  caller list | disable ID | enable ID [--another-full-range]
   key mint --caller ID [--expires 720h] [--no-budget]   print a new key once
                                  (a pass:self caller: a ceiling on record, or --no-budget)
   key list --caller ID | revoke PREFIX
@@ -234,6 +236,8 @@ func credgateCaller(args []string) error {
 	fallback := fs.String("fallback", "", "refused: a caller has no Bedrock fallback of its own (CRED-GATEWAY.md §7 ⑤a)")
 	pub := fs.String("public-key", "", "its Ed25519 claims key, base64 (ccquota credgate keygen)")
 	another := fs.Bool("another-full-range", false, "with --full-range: add it although another caller of the full range exists (only the hub should be one)")
+	noBudget := fs.Bool("no-budget", false, "a pass:self caller with no ceiling of its own (--budgets): say it, else refused")
+	replace := fs.Bool("replace", false, "the id exists: replace its WHOLE record with this one (every field not given is cleared); the changed fields are listed")
 	sub := args[0]
 	rest := args[1:]
 	if (sub == "disable" || sub == "enable") && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
@@ -294,8 +298,28 @@ func credgateCaller(args []string) error {
 		}
 		c := corestore.Caller{ID: *cid, Name: *name, PublicKey: *pub, Scopes: sc, Subjects: subs,
 			Sources: splitList(*sources), Tenants: splitList(*tenants), Budgets: bud, Enabled: true}
-		if old, err := st.CredgateCaller(*cid); err == nil && old != nil {
+		if credgate.HasScope(&c, credgate.ScopePassSelf) && len(bud) == 0 && !*noBudget {
+			// its keys mint passes no ceiling of the core holds: say it (⑤a
+			// review — the key mint's check alone was lost on a re-add)
+			return fmt.Errorf("caller %s mints its own passes (pass:self) and names no ceiling: give it --budgets "+
+				"<span>=<tokens>,…, or say --no-budget", *cid)
+		}
+		old, err := st.CredgateCaller(*cid)
+		switch {
+		case errors.Is(err, corestore.ErrNoCaller):
+		case err != nil:
+			return err
+		case !*replace:
+			// a whole-record write: a re-add that leaves a flag out clears
+			// that field (a pass:self ceiling with it) while the keys live on
+			return fmt.Errorf("caller %s exists: `caller add` writes the whole record, so a field not given would be "+
+				"cleared — give every field and --replace (the changed fields are listed), or use `caller enable` / "+
+				"`caller disable`", *cid)
+		default:
 			c.CreatedAt = old.CreatedAt
+			for _, d := range callerChanges(*old, c) {
+				fmt.Fprintf(os.Stderr, "caller %s: %s\n", *cid, d)
+			}
 		}
 		return st.PutCredgateCaller(c, now)
 	case "list":
@@ -318,6 +342,35 @@ func credgateCaller(args []string) error {
 		return st.PutCredgateCaller(*c, now)
 	}
 	return fmt.Errorf("credgate caller: unknown %q", sub)
+}
+
+// callerChanges lists what a --replace changes, field by field (a public
+// key only as «changed»).
+func callerChanges(old, c corestore.Caller) []string {
+	var out []string
+	list := func(name string, a, b []string) {
+		if strings.Join(a, ",") != strings.Join(b, ",") {
+			out = append(out, fmt.Sprintf("%s: %q → %q", name, strings.Join(a, ","), strings.Join(b, ",")))
+		}
+	}
+	if old.Name != c.Name {
+		out = append(out, fmt.Sprintf("name: %q → %q", old.Name, c.Name))
+	}
+	if old.PublicKey != c.PublicKey {
+		out = append(out, "public key: changed")
+	}
+	list("scopes", old.Scopes, c.Scopes)
+	list("subjects", old.Subjects, c.Subjects)
+	list("sources", old.Sources, c.Sources)
+	list("tenants", old.Tenants, c.Tenants)
+	list("budgets", old.Budgets, c.Budgets)
+	if old.Enabled != c.Enabled {
+		out = append(out, fmt.Sprintf("enabled: %v → %v", old.Enabled, c.Enabled))
+	}
+	if len(out) == 0 {
+		out = append(out, "nothing changed")
+	}
+	return out
 }
 
 func credgateKey(args []string) error {
