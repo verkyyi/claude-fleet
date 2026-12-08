@@ -310,6 +310,14 @@ func (s *Server) gw(rt credgate.Route) http.Handler {
 				return
 			}
 		}
+		if code, err := scopeArgs(rt, caller, cl, req.Args); err != nil {
+			s.cfg.Logf("credgate: %s %s 400 caller=%q args: %v", r.Method, r.URL.Path, caller.ID, err)
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_argument", "code": "args"})
+			return
+		} else if code != "" {
+			s.refusal(w, r, caller.ID, http.StatusForbidden, code)
+			return
+		}
 		out, err := s.call(r.Context(), rt, caller, key, cl, req.Args)
 		var bad *badArgs
 		if errors.As(err, &bad) {

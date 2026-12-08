@@ -374,7 +374,7 @@ func TestDenyMatrix(t *testing.T) {
 			}
 		}
 		// replay: the same token twice — the first passes the gates
-		q := req{path: path, body: []byte(`{"args":[]}`)}
+		q := req{path: path, body: []byte(`{"args":[]}`), cl: credgate.Claims{Sub: "gh:1"}}
 		q.token = r.sign(full, q)
 		if st, m := r.do(t, full, q); st == 401 || st == 403 {
 			t.Fatalf("%s: a valid request was refused: %d %v", path, st, m)
@@ -415,7 +415,7 @@ func TestDenyMatrix(t *testing.T) {
 // refusal echoes the key or the claims.
 func TestClaimReplay(t *testing.T) {
 	r := newRig(t)
-	w := r.caller(t, "hub", credgate.AllScopes, []string{"*"}, nil)
+	w := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
 	path := "/v1/gw/usage/record"
 	body := []byte(`{"args":[{"principal":"gh:1","provider":"claude","in":10,"out":5,"requests":1,"at":"2026-12-01T00:00:00Z"}]}`)
 	tok := r.sign(w, req{path: path, body: body})
