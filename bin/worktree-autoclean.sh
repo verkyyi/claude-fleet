@@ -622,6 +622,20 @@ EOF
   fi
 }
 
+# Transition locks whose owner died (fleet_worktree_space.py transition-stale): a
+# `rotating/<wt>.transfer-lock` holding only a dead pid, older than 10 minutes, is
+# freed — else that worktree reads «transition retained» to this janitor and every
+# reaper and mover for good (one machine: 17 of them, 5.6 GB, owners dead up to 16
+# days). One kept for recovery (a `request` inside) or with a live owner stays.
+if [ -f "$BIN/fleet_worktree_space.py" ] && [ "${FLEET_WORKTREE_UNLOCK_STALE:-1}" != 0 ]; then
+  _tl_dry=''; [ "$DRY" = 1 ] && _tl_dry=--dry-run
+  while IFS= read -r _tl; do
+    case "$_tl" in FREE*|would-free*) say "$_tl" ;; esac
+  done <<TL_EOF
+$(python3 "$BIN/fleet_worktree_space.py" transition-stale ${_tl_dry:+"$_tl_dry"} "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}" 2>/dev/null)
+TL_EOF
+fi
+
 # --- enumerate fleets: the global/default fleet, then each per-fleet conf ---
 DEFAULT_MAIN="${FLEET_MAIN:-}"
 [ -n "$DEFAULT_MAIN" ] && clean_fleet "$DEFAULT_MAIN" "${FLEET_REPO:-}" \
