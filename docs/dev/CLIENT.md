@@ -353,6 +353,13 @@ The home keeps each view's registration under `$FLEET_CONF_DIR/remote-views/`.
 The local client keeps reconnect/version logs and its saved home connection;
 there is no sidebar state, local stage server or warm connection pool.
 
+The terminal's title is the 看台's: its session (never the fleet session) wears
+`set-titles on` with `fleet · #{@view_title}` (`rv_thin_title`), and the top
+line's run keeps the name it draws as that window's `@view_title`
+(`fleet-topbar.py keep_title`, sanitized, ≤60 cells) — so a peer window says the
+far session's name, a far 看台 (`*-via-*`) writes none, and the thin loop clears
+the title (`OSC 0` empty) when it ends. `FLEET_VIEW_TITLE=0` turns both halves off.
+
 ## On a phone — the same road as the Mac (issues #3006, #1904)
 
 A phone or an iPad has no client of its own. You **ssh** into something that has
