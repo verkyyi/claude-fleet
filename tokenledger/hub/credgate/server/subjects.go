@@ -35,6 +35,20 @@ func fullRange(c *corestore.Caller) bool {
 	return true
 }
 
+// FullRangeCallers is the ids of the enabled callers of the full range among
+// cs. Only the hub should be one (§5.8, ⑤a): the facts the full range states
+// — a budget document's meters, a binding's session and endpoint, a pushed
+// document's body — the core cannot check, so a second one is a second hub.
+func FullRangeCallers(cs []corestore.Caller) []string {
+	var out []string
+	for i := range cs {
+		if cs[i].Enabled && fullRange(&cs[i]) {
+			out = append(out, cs[i].ID)
+		}
+	}
+	return out
+}
+
 // narrowRoutes is every route a caller short of the full range may call.
 var narrowRoutes = map[string]bool{
 	// nothing anyone owns: the vault's lock word, the pass keys' state

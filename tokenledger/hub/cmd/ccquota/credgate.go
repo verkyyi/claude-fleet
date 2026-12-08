@@ -39,7 +39,8 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
 
   serve                          run the core (env: CCQUOTA_CREDGATE_LISTEN, _DB, _ID;
                                  the vault and pass keys as the hub reads them)
-  caller add --id ID --scopes a,b [--subjects p:*,…] [--sources …] [--tenants …] [--public-key B64]
+  caller add --id ID --scopes a,b [--subjects p:*,… | --full-range [--another-full-range]]
+             [--sources …] [--tenants …] [--public-key B64]
   caller list | disable ID | enable ID
   key mint --caller ID [--expires 720h]   print a new key once
   key list --caller ID | revoke PREFIX
@@ -130,6 +131,9 @@ func credgateServe(args []string) error {
 	if err := st.EnsureNodes(); err != nil {
 		return err
 	}
+	if w := credgateFullRangeWarning(st); w != "" {
+		log.Print(w)
+	}
 	vault, err := fleetVault(true, st)
 	if err != nil {
 		return err
@@ -184,6 +188,24 @@ func credgateServe(args []string) error {
 	return err
 }
 
+// credgateFullRangeWarning is the line `serve` says at start when the core's
+// database holds more than one enabled caller of the full range (§5.8, ⑤a:
+// only the hub should be one — what the full range states, the core takes as
+// fact); "" otherwise.
+func credgateFullRangeWarning(st *store.Store) string {
+	cs, err := st.CredgateCallers()
+	if err != nil {
+		return "credgate: WARNING: the callers cannot be read to count the full range: " + err.Error()
+	}
+	ids := server.FullRangeCallers(cs)
+	if len(ids) <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("credgate: WARNING: %d callers of the full range (%s) — only the hub should be one: each may state "+
+		"any person's budget meters, bindings and pushed documents (docs/dev/CRED-GATEWAY.md §5.8); "+
+		"`ccquota credgate caller disable <id>` the ones that are not the hub", len(ids), strings.Join(ids, ", "))
+}
+
 func openCredgateStore(dbPath string) (*store.Store, error) {
 	p := credgateDB(dbPath)
 	if !store.UsesPostgres() {
@@ -208,6 +230,7 @@ func credgateCaller(args []string) error {
 	sources := fs.String("sources", "", "its own sources (subscription IDs for a service, owner/provider/account for a borrowing core)")
 	tenants := fs.String("tenants", "", "a service's tenants")
 	pub := fs.String("public-key", "", "its Ed25519 claims key, base64 (ccquota credgate keygen)")
+	another := fs.Bool("another-full-range", false, "with --full-range: add it although another caller of the full range exists (only the hub should be one)")
 	sub := args[0]
 	rest := args[1:]
 	if (sub == "disable" || sub == "enable") && len(rest) > 0 && !strings.HasPrefix(rest[0], "-") {
@@ -242,6 +265,21 @@ func credgateCaller(args []string) error {
 				return errors.New("--full-range or --subjects, not both")
 			}
 			subs = append([]string(nil), credgate.FullRangeSubjects...)
+			cs, err := st.CredgateCallers()
+			if err != nil {
+				return err
+			}
+			var others []string
+			for _, id := range server.FullRangeCallers(cs) {
+				if id != *cid {
+					others = append(others, id)
+				}
+			}
+			if len(others) > 0 && !*another {
+				return fmt.Errorf("a caller of the full range exists already (%s): only the hub should be one — "+
+					"what it states about any person the core takes as fact (docs/dev/CRED-GATEWAY.md §5.8); "+
+					"say --another-full-range to add a second one anyway", strings.Join(others, ", "))
+			}
 		}
 		c := corestore.Caller{ID: *cid, Name: *name, PublicKey: *pub, Scopes: sc, Subjects: subs,
 			Sources: splitList(*sources), Tenants: splitList(*tenants), Enabled: true}

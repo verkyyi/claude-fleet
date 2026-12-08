@@ -1994,6 +1994,10 @@ CCQUOTA_FLEET_HUB_SEAL_KEY_FILE=…   # the hub's own sealing key: openssl rand 
   Pointed at the hub, none of the three is set and the proxy sends the bearer
   alone, byte for byte as before; the key and the caller go together, or the
   proxy refuses to start.
+- **A second full-range caller is said out loud.** `serve` logs a warning at
+  start when the core's database holds more than one caller of the full range
+  (only the hub should be one), and `caller add --full-range` refuses while one
+  exists unless given `--another-full-range`.
 - **What stays on the hub in this mode**: `/v1/svc/pass`, `/v1/svc/credentials`
   and `CCQUOTA_FLEET_CRED_UPSTREAM_URL` are unchanged and answer 503
   `credgate_remote` while the URL is set — a service asks the core with a

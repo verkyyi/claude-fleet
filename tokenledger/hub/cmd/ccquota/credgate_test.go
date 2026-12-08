@@ -88,3 +88,57 @@ func TestCredgateCallerFullRange(t *testing.T) {
 		t.Fatalf("subjects %v; want %v", c.Subjects, credgate.FullRangeSubjects)
 	}
 }
+
+// TestCredgateSecondFullRange (§5.8, ⑤a): only the hub should be of the full
+// range — `caller add --full-range` refuses a second one without
+// --another-full-range (re-adding the same id is not a second), and `serve`'s
+// start line warns while two are enabled; a disabled one does not count.
+func TestCredgateSecondFullRange(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "core.db")
+	if st, err := store.Open(db); err != nil {
+		t.Fatal(err)
+	} else if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	} else {
+		st.Close()
+	}
+	add := func(args ...string) error {
+		return credgateCaller(append([]string{"add", "--db", db, "--scopes", "pass:mint"}, args...))
+	}
+	if err := add("--id", "hub", "--full-range"); err != nil {
+		t.Fatal(err)
+	}
+	if err := add("--id", "hub", "--full-range"); err != nil {
+		t.Fatalf("the same caller again: %v", err)
+	}
+	if err := add("--id", "narrow", "--subjects", "p:gh:1"); err != nil {
+		t.Fatalf("a narrow caller beside the hub: %v", err)
+	}
+	warn := func() string {
+		st, err := openCredgateStore(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		return credgateFullRangeWarning(st)
+	}
+	if w := warn(); w != "" {
+		t.Fatalf("one full-range caller warned: %s", w)
+	}
+	err := add("--id", "hub2", "--full-range")
+	if err == nil || !strings.Contains(err.Error(), "--another-full-range") || !strings.Contains(err.Error(), "hub") {
+		t.Fatalf("a second full-range caller: %v", err)
+	}
+	if err := add("--id", "hub2", "--full-range", "--another-full-range"); err != nil {
+		t.Fatalf("a second one, said out loud: %v", err)
+	}
+	if w := warn(); !strings.Contains(w, "WARNING") || !strings.Contains(w, "hub, hub2") && !strings.Contains(w, "hub2, hub") {
+		t.Fatalf("two full-range callers: %q", w)
+	}
+	if err := credgateCaller([]string{"disable", "hub2", "--db", db}); err != nil {
+		t.Fatal(err)
+	}
+	if w := warn(); w != "" {
+		t.Fatalf("a disabled second one still warns: %s", w)
+	}
+}
