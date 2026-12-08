@@ -455,7 +455,12 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 			return nil, err
 		}
 		if u.OrgID == "" {
-			if p, _ := credgate.PushedPrincipal(hub, u.Principal); p != nil {
+			// a document that cannot be read is an error, never «no organisation»
+			p, err := credgate.PushedPrincipal(hub, u.Principal)
+			if err != nil {
+				return nil, err
+			}
+			if p != nil {
 				u.OrgID = p.Org
 			}
 		}
@@ -862,7 +867,11 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 	if rep.Owner != "" && rep.Owner != c.Principal {
 		u.Account = rep.Owner + "/" + rep.Account
 	}
-	if p, _ := credgate.PushedPrincipal(hub, c.Principal); p != nil {
+	if p, err := credgate.PushedPrincipal(hub, c.Principal); err != nil {
+		s.cfg.Logf("credgate: usage report: the principal's pushed policy: %v", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "the principal's policy cannot be read"})
+		return
+	} else if p != nil {
 		u.OrgID = p.Org
 	}
 	if err := core.RecordUsage(u); err != nil {

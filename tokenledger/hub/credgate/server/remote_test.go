@@ -433,3 +433,22 @@ func TestPassBounds(t *testing.T) {
 		t.Fatalf("a relay pass on the caller's clock: exp %v, core now %v", exp, r.clk.now())
 	}
 }
+
+// TestUsageOrgUnreadable (③c security review, item 5): a person's pushed
+// document that cannot be read fails the usage write — never a row recorded
+// as belonging to no organisation.
+func TestUsageOrgUnreadable(t *testing.T) {
+	r := newRig(t)
+	hub := r.caller(t, "hub", credgate.AllScopes, hubSubjects, nil)
+	rem := r.remote(t, hub)
+	if _, err := rem.PushPolicy(context.Background(), credgate.PolicyPersonNS+"gh:1", []byte("{"), r.clk.now().UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	err := rem.RecordUsage(credgate.PoolUsage{Principal: "gh:1", Provider: credgate.Claude, In: 1, Requests: 1, At: r.clk.now()})
+	if err == nil {
+		t.Fatal("usage was recorded with the person's document unreadable")
+	}
+	if rows, _ := r.st.PoolUsageAfter(0, 0); len(rows) != 0 {
+		t.Fatalf("%d rows written", len(rows))
+	}
+}
