@@ -203,7 +203,7 @@ elif [ -f "$hp_dir/.hub-pool.checked" ]; then
   # only a clean stamp inside the TTL is answered here; anything else is the script's
   case "$hp_at" in ''|*[!0-9]*) ;; *) [ $(( NOW - hp_at )) -lt "$hp_secs" ] && hp_go=0 ;; esac
 fi
-[ "$hp_go" = 1 ] && [ -f "$BIN/fleet-hub-pool.sh" ] && ( nohup bash "$BIN/fleet-hub-pool.sh" fetch </dev/null >/dev/null 2>&1 & )
+[ "$hp_go" = 1 ] && [ -f "$BIN/fleet-hub-pool.sh" ] && ( python3 "$BIN/fleet-detach.py" bash "$BIN/fleet-hub-pool.sh" fetch </dev/null >/dev/null 2>&1 & )
 
 # The phases' seconds go into the state reconcile's own heartbeat (it rewrites
 # the file every tick; an earlier tick's t_ lines are dropped either way).

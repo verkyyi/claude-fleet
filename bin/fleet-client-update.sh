@@ -589,7 +589,7 @@ stage_bg() {
   local k
   k=$(next_key)
   [ -n "$k" ] && [ "$k" = "$(vkey "${HV:-}")" ] && return 0
-  ( nohup bash "$SELF" stage "${HV:-}" </dev/null >"$STATE/stage.log" 2>&1 & )
+  ( nohup bash "$SELF" stage "${HV:-}" </dev/null >"$STATE/stage.log" 2>&1 & )   # nohup-ok: a client computer, run from a person's terminal (a console); fleet-detach.py is not on a client
 }
 
 cmd_start() {

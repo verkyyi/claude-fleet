@@ -304,21 +304,14 @@ migrate_is_self() {   # <wid> <claude-pid> → 0 iff moving <wid> would take THI
   pid_is_ancestor "${2:-}" "$$"
 }
 # migrate_detach_self <log> <arg>… — re-run this script as a process no SessionEnd
-# (nor the caller's own exit) can reach: nohup, a fresh session via setsid (python3
-# — macOS ships no setsid(1)), cwd / so no worktree-anchored reaper (#1298) owns
+# (nor the caller's own exit) can reach: a fresh session via setsid with SIGHUP
+# ignored (fleet-detach.py — macOS ships no setsid(1), and its nohup exits with no
+# console), cwd / so no worktree-anchored reaper (#1298) owns
 # it, stdio on <log>. The argv is the fleet's own `bin/fleet-*.sh`, which every
 # orphan reaper exempts.
 migrate_detach_self() {
   local log="$1"; shift
-  if command -v python3 >/dev/null 2>&1; then
-    ( cd / && FLEET_MIGRATE_DETACHED=1 TMUX_PANE='' nohup python3 -c 'import os, sys
-if os.fork():
-    os._exit(0)
-os.setsid()
-os.execvp(sys.argv[1], sys.argv[1:])' bash "$BIN/fleet-migrate.sh" "$@" </dev/null >>"$log" 2>&1 & )
-  else
-    ( cd / && FLEET_MIGRATE_DETACHED=1 TMUX_PANE='' nohup bash "$BIN/fleet-migrate.sh" "$@" </dev/null >>"$log" 2>&1 & )
-  fi
+  ( cd / && FLEET_MIGRATE_DETACHED=1 TMUX_PANE='' python3 "$BIN/fleet-detach.py" bash "$BIN/fleet-migrate.sh" "$@" </dev/null >>"$log" 2>&1 & )
 }
 
 # --- eligibility (pure; pinned by fleet-migrate-selftest.sh) ---------------------

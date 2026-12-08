@@ -3,8 +3,8 @@
 #
 # Armed as the LAST tool call of a /fleet-handoff (cycle mode) turn:
 #
-#     nohup ~/.claude/fleet/bin/fleet-handoff-cycle.sh --pane "$TMUX_PANE" \
-#           --doc <abs-path> >/dev/null 2>&1 &
+#     ( python3 ~/.claude/fleet/bin/fleet-detach.py ~/.claude/fleet/bin/fleet-handoff-cycle.sh --pane "$TMUX_PANE" \
+#           --doc <abs-path> </dev/null >/dev/null 2>&1 & )
 #
 # It outlives that turn and drives the context-clear + resume the arming session
 # cannot do to itself: WAIT for the arming turn to end (@claude_state leaves
@@ -20,7 +20,7 @@
 #     The gate is "a marked comment is fetchable on issue N"; the injected pickup
 #     is ARGUMENT-FREE (`/fleet-handoff pickup` self-resolves from the pane @issue).
 #
-# It runs OUTSIDE any pane (nohup+disown), but is LAUNCHED from inside one, so it
+# It runs OUTSIDE any pane (detached), but is LAUNCHED from inside one, so it
 # inherits $TMUX and bare `tmux` targets that fleet's own server/socket (issue
 # #159). Pass --socket to override (used by nothing in production; handy for tests).
 #

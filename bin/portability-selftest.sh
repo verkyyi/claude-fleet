@@ -209,6 +209,16 @@ def notice(f, h):
         if not FLAG.search(tail): out.append((n, ''))
     return out
 
+# --- macOS nohup exits with no console (a LaunchDaemon, a server it started) -----
+NOHUP = re.compile(r'(?:^|[\s;&|(`{])nohup\s')
+def nohup(f, h):
+    out = []
+    for n, l in enumerate(f.l, 1):
+        t = l.lstrip()
+        if t.startswith('#') or h in l or '-selftest' in f.path: continue   # a test's fixture is not a ship
+        if NOHUP.search(re.split(r'\s#', l, maxsplit=1)[0]): out.append((n, ''))
+    return out
+
 def proc_subst(f, h):
     return [(n, '') for n, l in enumerate(f.l, 1) if h not in l and re.search(r'done\s*<\s*<\(', l)]
 
@@ -222,6 +232,7 @@ RULES = [  # code, scope, marker that excepts a line, check, why
  ('bare-array',    'bin', 'bash32-ok:',        bare_array,      'a bare ${a[@]} / ${a[*]} of an array the file can leave empty is fatal under bash 3.2 set -u — ${a[@]+"${a[@]}"} or "${a[*]-}" (#703)'),
  ('utf8-name',     'bin', 'bash32-ok:',        utf8_name,       '$name glued to a non-ASCII byte: bash 3.2 + UTF-8 reads it into the name — write ${name} (#2727)'),
  ('zsh-special',   'bin', 'zsh-ok:',           zsh_special,     'a local/typeset/declare names a zsh special parameter (path, argv, status …): zsh runs fleet-lib.sh in the Bash tool — rename it (#1633)'),
+ ('nohup',         'sh',  'nohup-ok:',         nohup,           "nohup: macOS's exits («can't detach from console») under the node daemon and in every pane of a server it started, so x never runs — python3 \"$BIN/fleet-detach.py\" x (setsid + SIGHUP ignored)"),
  ('proc-subst',    'lib', 'portable-ok:',      proc_subst,      'done < <(cmd) is a syntax error under POSIX sh, which sources these libs — a here-doc (#414)'),
  ('install-logs',  'ro',  'install-write-ok:', ro('install-logs'),  "a path into the install's logs/ or epic-pages/ — records are $FLEET_CONF_DIR/logs (#4668)"),
  ('install-write', 'ro',  'install-write-ok:', ro('install-write'), 'a write aimed at $BIN/.. — the install is read-only (#4668)'),
@@ -247,6 +258,7 @@ BAD = {
  'utf8-name': [('#!/bin/bash\n# a comment: $x，\necho "$y，"\necho "\\$z，"\necho "${w}，"\necho "$v，"  # bash32-ok: fixture\necho "$u ，" "$t→"\n', [3, 7])],
  'zsh-special': [('  local o iss owt path k pre\n  local sess="$1" conf repo path="$x"\n  local rule="$1" argv="$7" action="$8"\n'
                   '  local status="$1" limit="$2" waited=0\n  typeset -a path\n  x=1; declare options=()\n  if :; then local aliases=x; fi\n', [1, 2, 3, 4, 5, 6, 7])],
+ 'nohup': [('#!/bin/sh\n( cd / && nohup sh -c "x" </dev/null >>log 2>&1 & )\n# nohup in a comment\nFG=1 nohup "$0" --hook >/dev/null 2>&1 &\nnohup x &  # nohup-ok: fixture\n', [2, 4])],
  'proc-subst': [('f() {\n  while read -r x; do :; done < <(ls)\n}\n', [2])],
  'install-logs': [('#!/bin/sh\nLOG="$BIN/../logs/x.log"\nmkdir -p "$ROOT/logs"\n', [2, 3]),
                   ('LOG = BIN.parent / "logs" / "x.log"\nP = os.path.join(os.path.dirname(__file__), "..", "logs", "y")\n', [1, 2])],
