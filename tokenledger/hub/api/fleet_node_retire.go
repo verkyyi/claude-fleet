@@ -56,7 +56,7 @@ func (s *Server) retireNode(ep *store.Endpoint, actor, reason string, now time.T
 	if err != nil {
 		return out, err
 	}
-	out.Already, out.Passes = !res.Retired, res.Passes
+	out.Already, out.Passes = !res.Retired, res.Passes+s.credRetired(ep.ID, actor, reason)
 	out.Starts, out.Leases = res.Settled.Starts, len(res.Settled.Leases)
 	out.Relay, out.LinkClosed = s.revokeNodeRest(ep, now, true)
 	if hadRow {

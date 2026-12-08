@@ -116,3 +116,96 @@ func TestCredRemoteRoutesOff(t *testing.T) {
 		}
 	}
 }
+
+// TestCredTxnRemote (§7 ③c «跨边界的事务»): the ledger reaches the hub by
+// id, once; a retired endpoint's passes are revoked on the core, retried
+// until the core takes it; a re-key moves the core's rows first and a core
+// that does not answer leaves both sides where they were.
+func TestCredTxnRemote(t *testing.T) {
+	h, _, _ := policyRig(t)
+	core, srv := remoteCore(t, h)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// the ledger
+	for i := 0; i < 3; i++ {
+		if err := core.AddPoolUsage(store.PoolUsage{Principal: pBob, Provider: "claude", In: 10, Out: 5, Requests: 1, At: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.srv.CredgateLedgerTick(ctx)
+	h.srv.CredgateLedgerTick(ctx)
+	want, _ := core.PoolUsageAfter(0, 0)
+	got, err := h.srv.Store.PoolUsageAfter(0, 0)
+	if err != nil || len(got) != len(want) || len(got) != 3 {
+		t.Fatalf("the hub's ledger: %d rows, the core's %d (%v)", len(got), len(want), err)
+	}
+	for i := range got {
+		if got[i].ID != want[i].ID || got[i].Principal != want[i].Principal || got[i].In != want[i].In {
+			t.Fatalf("row %d: %+v ≠ %+v", i, got[i], want[i])
+		}
+	}
+
+	// the retire: a pass of the endpoint on the core
+	ep := enrollAsID(t, h, "carol-mac-d", "mac-d", "carol")
+	pass := store.SessionCred{ID: "sc_retire", PrincipalID: pBob, WorkerID: "w", Machine: "mac-d", EndpointID: ep,
+		Providers: []string{"claude"}, IssuedAt: now, ExpiresAt: now.Add(time.Hour)}
+	if err := core.AddSessionCred(pass); err != nil {
+		t.Fatal(err)
+	}
+	live := func() int {
+		n, err := core.LiveEndpointSessionCreds(ep, now.Add(time.Minute), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if _, err := h.srv.Store.RetireEndpointAs(ep, "operator", "", now); err != nil {
+		t.Fatal(err)
+	}
+	if live() != 1 {
+		t.Fatal("the pass is not live before the sweep")
+	}
+	h.srv.CredgateRetireTick(ctx)
+	if live() != 0 {
+		t.Fatal("the sweep did not revoke the retired endpoint's pass")
+	}
+	cur, _ := h.srv.Store.FleetSettings()
+	if cur[credgateRetireCursor] == "" {
+		t.Fatal("the sweep did not move its cursor")
+	}
+
+	// the re-key
+	to := "p:rekeyed"
+	if _, err := h.srv.rekeyPrincipal(pBob, to, "", "test", now); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := core.PoolUsageAfter(0, 0)
+	for _, r := range rows {
+		if r.Principal != to {
+			t.Fatalf("the core kept a row of the old id: %+v", r)
+		}
+	}
+	// the core goes away: a re-key fails and nothing moves on the hub
+	srv.Close()
+	if _, err := h.srv.rekeyPrincipal(to, "p:again", "", "test", now); err == nil {
+		t.Fatal("a re-key the core did not take went through")
+	}
+	if _, err := h.srv.Store.PrincipalByLogin("bob"); err != nil {
+		t.Fatalf("the hub lost the principal: %v", err)
+	}
+	if p, _ := h.srv.Store.PrincipalByLogin("bob"); p.ID != to {
+		t.Fatalf("the hub moved without the core: %s", p.ID)
+	}
+	// a retire while the core is away is swept later: the cursor stays
+	ep2 := enrollAsID(t, h, "dan-mac-e", "mac-e", "dan")
+	if _, err := h.srv.Store.RetireEndpointAs(ep2, "operator", "", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := h.srv.Store.FleetSettings()
+	h.srv.CredgateRetireTick(ctx)
+	after, _ := h.srv.Store.FleetSettings()
+	if before[credgateRetireCursor] != after[credgateRetireCursor] {
+		t.Fatal("the cursor moved past a revoke the core never took")
+	}
+}

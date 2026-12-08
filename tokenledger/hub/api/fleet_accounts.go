@@ -516,7 +516,7 @@ func (s *Server) takeOverLegacyLogin(principal, login, displayName, actor string
 		return nil, fmt.Errorf("login %s is still mapped to %s (%s) — clear that first",
 			login, owner.ID, machineLoginSettingKey(strings.ToLower(owner.ID)))
 	}
-	res, err := s.Store.RekeyPrincipal(owner.ID, principal, displayName, actor, now)
+	res, err := s.rekeyPrincipal(owner.ID, principal, displayName, actor, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1253,7 +1253,7 @@ func (s *Server) rekeyAccount(w http.ResponseWriter, r *http.Request, req FleetA
 		httpError(w, http.StatusBadRequest, "display_name must be 1-64 printable characters")
 		return
 	}
-	res, err := s.Store.RekeyPrincipal(req.PrincipalID, to, req.DisplayName, actorOf(r), time.Now())
+	res, err := s.rekeyPrincipal(req.PrincipalID, to, req.DisplayName, actorOf(r), time.Now())
 	switch {
 	case errors.Is(err, store.ErrNoPrincipal):
 		httpError(w, http.StatusNotFound, "no such principal: "+req.PrincipalID)

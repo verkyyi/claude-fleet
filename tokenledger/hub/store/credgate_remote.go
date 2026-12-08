@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 )
@@ -130,4 +131,91 @@ func (s *Store) CredgatePushPrincipals() ([]string, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// The hub's half of the remote mode's ledger (§7 ③c, tm_pay.go's row): the
+// core's pool_usage copied into the hub's own by id, so every hub reader of
+// pool_usage (the plan allowance's drain, the usage pages, the silent-usage
+// alert) reads what it read when the core was embedded. Rows keep the core's
+// ids; a row already here is skipped, so a copy is at least once and by id
+// idempotent.
+
+// PoolUsageMaxID is the highest pool_usage id here (0 for none): where the
+// hub's next ledger read starts.
+func (s *Store) PoolUsageMaxID() (int64, error) {
+	var n int64
+	err := s.write.QueryRow(`SELECT COALESCE(MAX(id), 0) FROM pool_usage`).Scan(&n)
+	return n, err
+}
+
+// MirrorPoolUsage writes the core's ledger rows under their own ids, skipping
+// one already here. It returns how many were new.
+func (s *Store) MirrorPoolUsage(rows []LedgerRow) (int, error) {
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	tx, err := s.write.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n := 0
+	for _, u := range rows {
+		res, err := tx.Exec(`INSERT INTO pool_usage (id, principal, worker_id, account, provider, model, tokens_in, cache_write,
+			cache_read, tokens_out, requests, at_unix, repo, issue, tenant, org_id, pool_id, source)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+			u.ID, u.Principal, u.WorkerID, u.Account, u.Provider, u.Model, u.In, u.CacheWrite, u.CacheRead, u.Out,
+			u.Requests, u.At.Unix(), u.Repo, u.Issue, u.Tenant, u.OrgID, u.PoolID, u.Source)
+		if err != nil {
+			return 0, fmt.Errorf("mirror pool usage %d: %w", u.ID, err)
+		}
+		if k, _ := res.RowsAffected(); k > 0 {
+			n++
+		}
+	}
+	if s.d.pg() {
+		// the serial follows the copied ids, so a hub that goes back to
+		// embedded never hands out an id the core already used
+		if _, err := tx.Exec(`SELECT setval(pg_get_serial_sequence('pool_usage', 'id'), (SELECT COALESCE(MAX(id), 1) FROM pool_usage), true)`); err != nil {
+			return 0, fmt.Errorf("mirror pool usage: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// RetiredEndpointsSince is every endpoint retired at or after t, oldest
+// first, with when: the hub's sweep that has a remote core revoke their
+// passes (§7 ③c, RetireEndpointAs's row).
+func (s *Store) RetiredEndpointsSince(t time.Time) ([]RetiredEndpoint, error) {
+	rows, err := s.write.Query(`SELECT endpoint_id, retired_at FROM endpoints WHERE retired_at IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RetiredEndpoint
+	for rows.Next() {
+		var e RetiredEndpoint
+		var at string
+		if err := rows.Scan(&e.ID, &at); err != nil {
+			return nil, err
+		}
+		if e.At, err = time.Parse(rfc, at); err != nil || e.At.Before(t) {
+			continue
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out, nil
+}
+
+// RetiredEndpoint is one retired endpoint and when.
+type RetiredEndpoint struct {
+	ID string
+	At time.Time
 }

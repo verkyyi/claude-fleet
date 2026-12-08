@@ -68,6 +68,8 @@ func (s *Server) RunCredgateEvents(ctx context.Context) {
 	defer t.Stop()
 	for {
 		s.CredgateEventsTick(ctx)
+		s.CredgateLedgerTick(ctx)
+		s.CredgateRetireTick(ctx)
 		select {
 		case <-ctx.Done():
 			return
