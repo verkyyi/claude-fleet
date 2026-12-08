@@ -1090,6 +1090,16 @@ drill_hub_stable_stuck_unseen() {
   WHAT='入口跟随上游却拿不到新 stable（stable_problem）：fleet doctor --installs 打一行 WARN、结论带警告、退出码 1，JSON 里也有'
 }
 
+# scratch-abandoned-pins-disk: 26 scratches whose window was long gone (4.3 GB)
+# sat KEEP «dirty — window gone» for good; #884 drops only a clean one.
+drill_scratch_abandoned_pins_disk() {
+  CAP=60; local t0 out
+  t0=$(now)
+  out=$(bash "$BIN/worktree-autoclean-scratch-archive-selftest.sh" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  SECS=$(since "$t0")
+  WHAT='窗口没了超过 14 天的 scratch：未提交改动、未推送提交、非构建产物的忽略文件先存档（可恢复、已校验），再丢进回收站，分支保留；最近用过的、有窗口的、任务没收口的不动'
+}
+
 # agent-file-broken (issue #3122, EPIC #3111 C11): a custom session is a standard
 # agent file (`--as <name>` → `claude --agent <name>`). One written badly (a
 # frontmatter that cannot be read) or not there would open a session that is not

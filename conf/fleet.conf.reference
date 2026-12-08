@@ -317,6 +317,19 @@ FLEET_PROTECTED_RE="^(master|main|develop|test)$"
 # trash <path>`. Per fleet.
 # @label=Reclaim idle scratch after @group=janitor @tier=advanced @scope=fleet @edit=int @unit=seconds
 #FLEET_SCRATCH_MAX_IDLE=0
+# A scratch whose window is gone and that has seen no session activity for this
+# many seconds (the same clock: newest human transcript, else the directory's own
+# mtime) is ARCHIVED, then dropped — even dirty or holding unpushed commits, which
+# the idle reclaim above only announces. Saved first, every part verified, into
+# $FLEET_CONF_DIR/scratch-archive/<repo>/<key>-<time>/: uncommitted.patch (changes
+# and untracked files, `git apply` on its HEAD), commits.bundle (commits no remote
+# has, `git fetch commits.bundle HEAD:<branch>`), ignored.tar.gz (ignored files that
+# are not build output, up to 256 MB — more keeps the worktree), meta.json. The
+# /fleet-history row is recorded and the branch kept. A scratch bound to an open
+# hub task, a cold-parked one and a live one are never touched. Log line:
+# `ARCHIVED <branch> (…) — <archive dir>`. 0 = off. Per fleet. Default 14 days.
+# @label=Archive and drop an abandoned scratch after @group=janitor @tier=advanced @scope=fleet @edit=int @unit=seconds
+#FLEET_SCRATCH_ARCHIVE_AFTER=1209600
 
 # --- Native worktree reclaim (task T1253) -----------------------------------------
 # A subagent run with worktree isolation leaves `.claude/worktrees/agent-*` behind

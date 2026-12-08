@@ -97,8 +97,10 @@ printf '#!/bin/bash\nexit 0\n' > "$WORK/fakebin/gh"; chmod +x "$WORK/fakebin/gh"
 write_conf() {   # $1 = FLEET_SCRATCH_MAX_IDLE line (empty = key absent)
   rm -rf "$WORK/conf/fleets/sess1/repos"
   fx_repo "$WORK/conf" sess1 fake/repo FLEET_MAIN="$BASE" FLEET_BASE_BRANCH="$BASE_BR"
+  # this test is #884's gate alone: the archive age (its own selftest) stays off
   cat > "$WORK/conf/sess1.conf" <<EOF
 $1
+FLEET_SCRATCH_ARCHIVE_AFTER=0
 EOF
 }
 run_wac() {
