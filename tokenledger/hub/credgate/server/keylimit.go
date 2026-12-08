@@ -1,6 +1,7 @@
 package server
 
 import (
+	"container/list"
 	"net"
 	"net/http"
 	"strings"
@@ -26,8 +27,13 @@ import (
 //     limited (429 past its share): a key minted since the last read opens,
 //     and is held with the rest.
 //
-// The limiter's tables are bounded; a full source table forgets its oldest
-// entry rather than refusing a new source.
+// The limiter's tables are bounded; a full source table forgets its least
+// recently used entry (a list, O(1)) rather than refusing a new source. An
+// IPv6 source is its /64 (one host holds a whole /64). Above every source,
+// one global bucket (KeyTryGlobalFactor × a source's share) bounds the row
+// reads unknown keys cost however many sources send them: past it every
+// key of a prefix no key has is 429 — a key the database has, and a real
+// prefix, never touch it.
 
 // KeyLimited (429) is a source address — or a real key's prefix — past its
 // share of unknown-key tries.
@@ -43,8 +49,9 @@ const (
 	// DefaultKeyTrySources bounds the limiter's source table; full, it
 	// forgets its least recently used source.
 	DefaultKeyTrySources = 4096
-	// KeyTryIdle is how long a source's entry outlives its last try.
-	KeyTryIdle = 10 * time.Minute
+	// KeyTryGlobalFactor: the global bucket's rate and burst, in sources'
+	// shares (20/s and 200 a source by default: 200/s, 2000 at once).
+	KeyTryGlobalFactor = 10
 	// KeyKnownRefresh is how old the key digests may be before any request
 	// reads them again; KeyKnownMinGap the least time between two reads
 	// asked for by an unknown digest (a key minted by `ccquota credgate key
@@ -58,6 +65,11 @@ type keyBucket struct {
 	last   time.Time
 }
 
+type srcBucket struct {
+	src string
+	b   keyBucket
+}
+
 // keyLimiter is the unknown-key limiter: per-source buckets for keys of a
 // prefix no key has, per-prefix buckets for made-up secrets on a real
 // prefix, and the digests of every key the database has.
@@ -67,9 +79,11 @@ type keyLimiter struct {
 	sources int
 
 	mu       sync.Mutex
-	buckets  map[string]*keyBucket // source address → bucket
-	pbuckets map[string]*keyBucket // a real prefix → bucket (bounded by the keys there are)
-	known    map[string]string     // key SHA-256 → prefix
+	buckets  map[string]*list.Element // source (an IPv6 one's /64) → its *srcBucket in lru
+	lru      *list.List               // front = most recently tried
+	global   keyBucket                // every source's unknown keys together
+	pbuckets map[string]*keyBucket    // a real prefix → bucket (bounded by the keys there are)
+	known    map[string]string        // key SHA-256 → prefix
 	prefixes map[string]bool
 	loaded   bool
 	loadedAt time.Time // the last read, ok or not
@@ -86,8 +100,9 @@ func newKeyLimiter(rate float64, burst, sources int) *keyLimiter {
 		sources = DefaultKeyTrySources
 	}
 	return &keyLimiter{rate: rate, burst: float64(burst), sources: sources,
-		buckets: map[string]*keyBucket{}, pbuckets: map[string]*keyBucket{},
-		known: map[string]string{}, prefixes: map[string]bool{}}
+		buckets: map[string]*list.Element{}, lru: list.New(), global: keyBucket{tokens: float64(burst) * KeyTryGlobalFactor},
+		pbuckets: map[string]*keyBucket{},
+		known:    map[string]string{}, prefixes: map[string]bool{}}
 }
 
 // refresh reads the key digests again when they are older than KeyKnownRefresh
@@ -137,10 +152,19 @@ func (l *keyLimiter) lookup(sha, prefix string) (loaded, key, realPrefix bool) {
 
 // take spends one try of b (refilled at the limiter's rate).
 func (l *keyLimiter) take(b *keyBucket, now time.Time) bool {
+	return l.takeScaled(b, now, 1)
+}
+
+// takeScaled spends one try of b, refilled at f × the limiter's rate up to f
+// × its burst.
+func (l *keyLimiter) takeScaled(b *keyBucket, now time.Time, f float64) bool {
+	if b.last.IsZero() {
+		b.last = now
+	}
 	if d := now.Sub(b.last); d > 0 {
-		b.tokens += d.Seconds() * l.rate
-		if b.tokens > l.burst {
-			b.tokens = l.burst
+		b.tokens += d.Seconds() * l.rate * f
+		if b.tokens > l.burst*f {
+			b.tokens = l.burst * f
 		}
 	}
 	b.last = now
@@ -151,33 +175,26 @@ func (l *keyLimiter) take(b *keyBucket, now time.Time) bool {
 	return true
 }
 
-// try spends one of src's tries; false = past its share. A full table
-// forgets its idle entries, then its least recently used one: a new source
-// is never refused for want of room.
+// try spends one of src's tries, then one of the global bucket's; false =
+// past either share. A full table forgets its least recently used source: a
+// new source is never refused for want of room.
 func (l *keyLimiter) try(src string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	b, ok := l.buckets[src]
-	if !ok {
-		if len(l.buckets) >= l.sources {
-			oldest, at := "", now
-			for k, e := range l.buckets {
-				if now.Sub(e.last) >= KeyTryIdle {
-					delete(l.buckets, k)
-					continue
-				}
-				if oldest == "" || e.last.Before(at) {
-					oldest, at = k, e.last
-				}
-			}
-			if len(l.buckets) >= l.sources {
-				delete(l.buckets, oldest)
-			}
+	var sb *srcBucket
+	if e, ok := l.buckets[src]; ok {
+		l.lru.MoveToFront(e)
+		sb = e.Value.(*srcBucket)
+	} else {
+		if l.lru.Len() >= l.sources {
+			old := l.lru.Back()
+			l.lru.Remove(old)
+			delete(l.buckets, old.Value.(*srcBucket).src)
 		}
-		b = &keyBucket{tokens: l.burst, last: now}
-		l.buckets[src] = b
+		sb = &srcBucket{src: src, b: keyBucket{tokens: l.burst, last: now}}
+		l.buckets[src] = l.lru.PushFront(sb)
 	}
-	return l.take(b, now)
+	return l.take(&sb.b, now) && l.takeScaled(&l.global, now, KeyTryGlobalFactor)
 }
 
 // add puts a key the database answered for into the set.
@@ -209,6 +226,16 @@ func sourceOf(r *http.Request) string {
 		return h
 	}
 	return r.RemoteAddr
+}
+
+// limitSource is the source a try is counted against: an IPv4 address, or
+// an IPv6 address's /64; anything else as it is.
+func limitSource(addr string) string {
+	ip := net.ParseIP(addr)
+	if ip == nil || ip.To4() != nil {
+		return addr
+	}
+	return (&net.IPNet{IP: ip.Mask(net.CIDRMask(64, 128)), Mask: net.CIDRMask(64, 128)}).String()
 }
 
 // keySource is the address a key try is counted against: the request's own,
@@ -290,7 +317,7 @@ func (s *Server) keyCaller(r *http.Request) (*callerKey, int, string) {
 			// a prefix no key has (as of the last read, at most KeyKnownMinGap
 			// ago): one row read, the source's try spent — a key minted
 			// within the gap opens, a flood of made-up ones is held per source
-			if !s.keys.try(s.keySource(r), now) {
+			if !s.keys.try(limitSource(s.keySource(r)), now) {
 				return nil, http.StatusTooManyRequests, KeyLimited
 			}
 		}

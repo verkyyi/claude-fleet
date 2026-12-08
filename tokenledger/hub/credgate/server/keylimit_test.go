@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,7 +47,7 @@ func (c countingKeys) CredgateCallerKeyBySHA(sha string) (*corestore.CallerKey, 
 func serve(srv *Server, path, key, claims, src string, body []byte) (int, string, int64) {
 	n := &atomic.Int64{}
 	req := httptest.NewRequest(http.MethodPost, path, readCount{bytes.NewReader(body), n})
-	req.RemoteAddr = src + ":40000"
+	req.RemoteAddr = net.JoinHostPort(src, "40000")
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -239,12 +240,12 @@ func TestRealKeyThroughFlood(t *testing.T) {
 func TestSourceTableFull(t *testing.T) {
 	f := newFloodRig(t, 3)
 	for i := 0; i < 3; i++ {
-		f.flood(t, fmt.Sprintf("2001:db8::%d", i+1), fmt.Sprintf("e%04d", i)) // oss-ok: a documentation prefix
+		f.flood(t, fmt.Sprintf("2001:db8:%d::1", i+1), fmt.Sprintf("e%04d", i)) // oss-ok: a documentation prefix
 	}
-	if st, code, _ := serve(f.srv, floodPath, madeUpKey("new00001"), "", "2001:db8::99", nil); st != http.StatusUnauthorized || code != credgate.KeyUnknown { // oss-ok: a documentation prefix
+	if st, code, _ := serve(f.srv, floodPath, madeUpKey("new00001"), "", "2001:db8:99::1", nil); st != http.StatusUnauthorized || code != credgate.KeyUnknown { // oss-ok: a documentation prefix
 		t.Fatalf("a new address with the table full: %d %s; want 401 %s", st, code, credgate.KeyUnknown)
 	}
-	f.good(t, f.hub, "2001:db8::98") // oss-ok: a documentation prefix
+	f.good(t, f.hub, "2001:db8:98::1") // oss-ok: a documentation prefix
 	if n := len(f.srv.keys.buckets); n > 3 {
 		t.Fatalf("%d sources in a table of three", n)
 	}
@@ -266,6 +267,15 @@ func TestKeyLimiterBounded(t *testing.T) {
 	}
 	if _, kept := l.buckets["a"]; kept || len(l.buckets) != 3 {
 		t.Fatalf("the least recently used source kept: %v", l.buckets)
+	}
+	// a source tried again moves to the front: the next to go is the oldest
+	l.try("b", now.Add(6*time.Second))
+	l.try("e", now.Add(7*time.Second))
+	if _, kept := l.buckets["c"]; kept {
+		t.Fatal("c, the least recently used, kept")
+	}
+	if _, kept := l.buckets["b"]; !kept {
+		t.Fatal("b, tried again, forgotten")
 	}
 	for i := 0; i < 1000; i++ {
 		l.try(fmt.Sprintf("s%d", i), now.Add(10*time.Second))
@@ -310,3 +320,44 @@ func TestMadeUpKeyNotKnown(t *testing.T) {
 		t.Fatal("a revoked key's prefix is not in the set")
 	}
 }
+
+// TestKeyLimiterIPv6AndGlobal (verification): an IPv6 source is its /64 —
+// changing the address inside it buys no new share; and one global bucket
+// bounds unknown keys from every source together: past it a fresh source's
+// unknown key is 429, while a real key and a made-up secret on a real prefix
+// never meet it.
+func TestKeyLimiterIPv6AndGlobal(t *testing.T) {
+	f := newFloodRig(t, 0)
+	f.flood(t, "2001:db8:5:5::1", "v6a00") // oss-ok: a documentation prefix
+	if st, code, _ := serve(f.srv, floodPath, madeUpKey("v6b00001"), "", "2001:db8:5:5::2", nil); st != http.StatusTooManyRequests || code != KeyLimited { // oss-ok: a documentation prefix
+		t.Fatalf("another address of the same /64: %d %s; want 429 %s", st, code, KeyLimited)
+	}
+	if st, code, _ := serve(f.srv, floodPath, madeUpKey("v6c00001"), "", "2001:db8:5:6::1", nil); st != http.StatusUnauthorized || code != credgate.KeyUnknown { // oss-ok: a documentation prefix
+		t.Fatalf("another /64: %d %s; want 401 %s", st, code, credgate.KeyUnknown)
+	}
+	// many sources, each within its own share: the global bucket (10 shares
+	// of 5) runs out
+	g := newFloodRig(t, 0)
+	before := g.reads.Load()
+	limited := 0
+	for i := 0; i < 20; i++ {
+		for j := 0; j < 4; j++ {
+			st, code, _ := serve(g.srv, floodPath, madeUpKey(fmt.Sprintf("g%02d%05d", i, j)), "", fmt.Sprintf("198.51.100.%d", i+1), nil)
+			if st == http.StatusTooManyRequests && code == KeyLimited {
+				limited++
+			}
+		}
+	}
+	if got := g.reads.Load() - before; got > 5*KeyTryGlobalFactor || limited == 0 {
+		t.Fatalf("80 unknown keys from 20 sources: %d rows read, %d limited; want at most %d reads", got, limited, 5*KeyTryGlobalFactor)
+	}
+	if st, code, _ := serve(g.srv, floodPath, madeUpKey("fresh001"), "", "203.0.113.50", nil); st != http.StatusTooManyRequests || code != KeyLimited {
+		t.Fatalf("a fresh source past the global share: %d %s; want 429 %s", st, code, KeyLimited)
+	}
+	g.good(t, g.hub, "203.0.113.50")
+	wrong := credgate.CallerKeyWord + g.hub.pfx + "_" + strings.Repeat("z", 40)
+	if st, code, _ := serve(g.srv, floodPath, wrong, "", "203.0.113.51", nil); st != http.StatusUnauthorized || code != credgate.KeyUnknown {
+		t.Fatalf("a made-up secret on a real prefix past the global share: %d %s; want 401 %s", st, code, credgate.KeyUnknown)
+	}
+}
+
