@@ -150,17 +150,7 @@ re   --role\s+worker                   #3122  bin/dash-issue-session.sh
 re   --role\s+epic-driver              #3116  plugins/
 path conf/agent-defaults/claude/agents/epic-driver.md  #3116
 path agents/epic-driver.md             #3116
-re   steward|管家|fleet-orchestrate     #4338  plugins/fleet-epic/
 word fleet-feedback                    #4904  .claude-plugin/marketplace.json
-# --- EPIC batches: the report is a beat of the run (#852), one repo (#803 → #1942),
-#     hub tasks not GitHub issues (#4957); the report page's tail (#929)
-re   hand\soff\sto\s`/fleet-epic-report  #852   plugins/fleet-epic/commands/fleet-epic-run.md
-re   and\san\sEPIC\slives\sin          #1942  plugins/fleet-epic/commands/
-re   gh\s+(issue|api)                  #4957  plugins/fleet-epic/commands/
-re   sub_issues|fleet-epic-preflight|fleet-epic-backstop|fleet-epic-loopers|epic-member  #4957  plugins/fleet-epic/commands/
-re   <section\sid="(next|obstacles)">  #929   plugins/fleet-epic/skills/epic-page/template.html
-re   不算欠|建议，不是决定               #929   plugins/fleet-epic/skills/epic-page/template.html
-re   <div\sclass="k">(核心层|储备层|新建子单|预检警告)</div>  #929  plugins/fleet-epic/skills/epic-page/template.html
 # --- the release: no hourly cron (#4913); no Mac lane (#4671); no dispatch daemon (#3576)
 re   ^\s\sschedule:                    #4913  .github/workflows/release-train.yml
 re   fleet-installs\.sh"\s+--channel   #4671  bin/fleet-doctor.sh
@@ -328,3 +318,15 @@ func fleet_logins                      #5721  bin/fleet-peerlink.py
 # pod roll paces by a concurrency cap, not a batch clock (#5728)
 func podRollBatch                      #5728  tokenledger/hub/api/
 word podRollEvery                      #5728  tokenledger/
+
+# --- the whole fleet-epic plugin (T1689): the /fleet-task-plan design page, the
+#     epic-page skill and frame, the retired EPIC commands and driver (#5362), and
+#     the page's tools. Published pages (epic-pages/) are a login's data and stay.
+path plugins/fleet-epic                               T1689
+path bin/fleet-task-page.py                           T1689
+path bin/fleet-task-page-selftest.sh                  T1689
+path bin/epic-page-surface.sh                         T1689
+path bin/epic-page-surface-selftest.sh                T1689
+path bin/epic-page-selftest.sh                        T1689
+path bin/epic-autoreport-selftest.sh                  #5362
+word fleet-epic                                       T1689  .claude-plugin/marketplace.json

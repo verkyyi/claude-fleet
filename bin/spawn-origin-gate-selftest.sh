@@ -96,8 +96,8 @@ mkdir -p "$WORK/cc/agents"
 cp "$BIN/../conf/agent-defaults/claude/agents/"*.md "$WORK/cc/agents/"
 printf -- '---\nname: doc-only\ndescription: d\ntools: Read, Edit\n---\n只改文档。\n' > "$WORK/cc/agents/doc-only.md"
 printf -- '---\nname: dispatcher\ndescription: d\ntools:\n  - Read\n  - mcp__fleet-orch__spawn\n---\n' > "$WORK/cc/agents/dispatcher.md"
-# epic-driver rides the fleet-epic plugin (issue #3116): listed as installed here
-printf '[{"id":"fleet-epic@claude-fleet","enabled":true,"installPath":"%s"}]\n' "$BIN/../plugins/fleet-epic" > "$WORK/plugins.json"
+# an old login still lists the removed fleet-epic plugin (T1689; epic-driver rode it, #3116)
+printf '[{"id":"fleet-epic@claude-fleet","enabled":true,"installPath":"%s"}]\n' "$WORK/old-cache/fleet-epic" > "$WORK/plugins.json"
 grant() { CLAUDE_CONFIG_DIR="$WORK/cc" FLEET_AGENT_PLUGINS_CMD="cat '$WORK/plugins.json'" python3 "$BIN/fleet-agent-def.py" spawn-tools "$1" --dir "$WORK"; }
 st_count; grant doc-only && st_miss "F: doc-only must not grant spawn"
 for a in fleet-worker dispatcher; do st_count; grant "$a" || st_miss "F: $a grants spawn"; done

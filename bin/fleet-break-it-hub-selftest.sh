@@ -2562,7 +2562,7 @@ drill_svc_standing_pass_escapes() {
   t0=$(now)
   grep -q 's.svcOnly(store.SvcPassIssue' "$tl/svc_pass.go" 2>/dev/null \
     || { WHY="the standing pass is no longer behind pass:issue (svc_pass.go)"; return 1; }
-  grep -q 'var svcStandingProviders = \[\]string{credvault.Codex}' "$tl/svc_pass.go" \
+  grep -qE 'var svcStandingProviders = \[\]string\{cred(vault|gate)\.Codex\}' "$tl/svc_pass.go" \
     || { WHY="a standing pass is no longer codex only (svc_pass.go)"; return 1; }
   grep -q 's.svcStandingRevoked(row, now)' "$tl/fleet_session_cred.go" \
     || { WHY="verify no longer re-reads a standing pass's token and principal (fleet_session_cred.go)"; return 1; }
@@ -2585,7 +2585,7 @@ drill_codex_borrow_double_refresh() {
   t0=$(now)
   grep -q 's.svcOnly(store.SvcCredsLease' "$tl/api/svc.go" 2>/dev/null \
     || { WHY="the lending door is no longer behind creds:lease (svc.go)"; return 1; }
-  grep -q 'c.Provider != credvault.Codex' "$tl/api/svc_creds.go" \
+  grep -qE 'c\.Provider != cred(vault|gate)\.Codex' "$tl/api/svc_creds.go" \
     || { WHY="the lending door no longer lends codex pool rows only (svc_creds.go)"; return 1; }
   grep -q 'an upstream account (upstream) holds no token of its own' "$tl/credvault/credvault.go" \
     || { WHY="a borrowed row may carry a refresh token again (credvault.go Validate)"; return 1; }

@@ -4,7 +4,7 @@ OWN plugin manager (issue #3123 made the bridge; T589 / EPIC T580 C3 retired it)
 
 Plugins are still installed in one place only: Claude Code's /plugin (CLAUDE.md
 «This repo is a plugin marketplace»). What the Claude side has installed AND
-enabled of this repo's marketplace (fleet-epic · fleet-browser · …) — asked of
+enabled of this repo's marketplace (fleet-browser · fleet-infra) — asked of
 `claude plugin list --json` through fleet-plugins.py, the one reader; nothing is
 recorded a second time — is FOLLOWED in every Codex home by Codex's native
 installer, at install time (fleet-install-apply.sh), never at a session launch:
@@ -41,7 +41,7 @@ hook is untrusted to Codex until reviewed; the fleet's launcher runs Codex with
   retire [--codex-home D]… [--root R] [--claude C] [--apply]
          only the bridge cleanup, preview unless --apply.
   mention <name> [--codex-home D]
-         the name Codex lists a plugin SKILL under (`fleet-epic:epic-page`). Exit 1 none.
+         the name Codex lists a plugin SKILL under (`<plugin>:<skill>`). Exit 1 none.
   command <name> [--codex-home D]
          the path of a natively installed plugin COMMAND's .md (bin/fleet-codex.sh
          expands a `/name` seed from it). Exit 1 none.
