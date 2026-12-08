@@ -47,7 +47,7 @@ func (s *Server) credStore() credgate.Store { return credgate.StoreOf(s.Store) }
 
 // credHub answers the in-process core's questions (credgate.Hub) with the
 // hub's own rules and tables — each one a claim or a pushed document once the
-// core runs on its own (P1 ③b).
+// core runs on its own (P1 ③c).
 type credHub struct{ s *Server }
 
 func (h credHub) SourcePolicy(endpointID, principal string) (credgate.SourcePolicy, error) {

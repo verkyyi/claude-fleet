@@ -16,7 +16,7 @@ import (
 // hub's rules still BUILD it (credPolicyFor: the allowlist settings, the
 // machine an endpoint joined as, a pod's owner and cluster, trial / spare
 // overlays, organization pools), and hand it to the core through
-// Hub.SourcePolicy. In ③b the same struct is what the core composes from the
+// Hub.SourcePolicy. In ③c the same struct is what the core composes from the
 // pushed documents ("m:<machine>" = Node + PodProviders, "p:<pid>" = User +
 // Sources + Pools, "mode"), so every field is plain data with a JSON name.
 type SourcePolicy struct {

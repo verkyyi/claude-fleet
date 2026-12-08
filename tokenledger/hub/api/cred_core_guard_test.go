@@ -219,13 +219,15 @@ var credCoreExempt = map[string]credBypass{
 	// (a) The core's own logic, still living in hub/api. ③a moved the
 	//     session pick, the Codex chooser, affinity, resolve / rebind / bind,
 	//     the pass codec and its mint / renew / revoke / list / inspect, the
-	//     capacity catalog and the preflight into hub/credgate (Core); what is
-	//     left each waits on something ③a does not build (CRED-GATEWAY.md §7
-	//     ③b, «③a 留下的»). Its table reads go through the core's storage
-	//     interface (CStore, s.credStore()); svc_usage.go's other two read
-	//     svc_runs, a hub table (notCoreStoreMethods).
-	"svc_creds.go": {CStore: 2}, // service passes, replaced (§6)
-	"svc_pass.go":  {CStore: 3}, // service passes, replaced (§6)
+	//     capacity catalog and the preflight; ③b the machine lease and
+	//     custody, the budgets (translated by the hub, judged by the core),
+	//     the readings, the login flows' mark and one-time state, the relay
+	//     pass frl2 and the Bedrock fallback (CRED-GATEWAY.md §7 ③b). What is
+	//     left is the service passes: not moved, deleted when §6.2's caller
+	//     keys replace them (③c, CRED-GATEWAY.md §7 ③c). Their table reads go
+	//     through the core's storage interface (CStore, s.credStore()).
+	"svc_creds.go": {CStore: 2}, // service passes: deleted by §6.2 in ③c, never moved
+	"svc_pass.go":  {CStore: 3}, // service passes: deleted by §6.2 in ③c, never moved
 
 	// (b) Hub code that reaches into the core's tables: becomes a Core call
 	//     (or a claim the hub sends) in ③/④ — never s.credStore(). server.go's

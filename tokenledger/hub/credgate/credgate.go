@@ -72,7 +72,7 @@ type Core interface {
 	// ── P1 ③a: the core's decisions, moved out of hub/api ──────────────────
 	// (docs/dev/CRED-GATEWAY.md §2, §7 ③a). Embedded they read the core's
 	// store, vault, policy source and memory, and ask the host only what
-	// Hub names; a remote core (③b) answers the same calls over HTTP.
+	// Hub names; a remote core (③c) answers the same calls over HTTP.
 
 	// Source policy (§3.2): judge sources against an allowance the host built.
 	Verdict(c Credential, p SourcePolicy) (uuid, why string)
