@@ -176,3 +176,69 @@ func TestDenyArgSubject(t *testing.T) {
 		t.Fatalf("gh:2's lease from a caller for gh:1: %d %v", st, m)
 	}
 }
+
+// TestPushScope (③c security review, item 2): a pushed document is held to its
+// pusher's subjects — a setting, the mode or a template only from the full
+// range, another person's document never, a caller's own allowance or budget
+// never (it would lift its own limits); a version past the core's clock by more
+// than MaxVersionAhead is refused, so no push can lock a key for good.
+func TestPushScope(t *testing.T) {
+	r := newRig(t)
+	writes := []string{credgate.ScopePolicyWrite, credgate.ScopeBudgetWrite}
+	narrow := r.caller(t, "narrow", writes, []string{"p:gh:1"}, nil)
+	space := r.caller(t, "space", append(writes, credgate.ScopePassSelf), []string{"svc:space", "svc:space/*"}, nil)
+	full := r.caller(t, "full", writes, fullRangeSubjects, nil)
+	put := func(w who, path, key string, version int64) (int, map[string]any) {
+		b, _ := json.Marshal(credgate.WireRequest{Args: []json.RawMessage{mustJSON(t, PushDoc{Key: key, Body: "{}", Version: version})}})
+		var cl credgate.Claims
+		if w.id == "space" {
+			cl.Sub = "svc:space" // a pass:self caller speaks as itself
+		}
+		return r.do(t, w, req{path: path, body: b, cl: cl})
+	}
+	pol, _ := credgate.RouteOf(credgate.GWPutPolicy)
+	bud, _ := credgate.RouteOf(credgate.GWPutBudget)
+	v := r.clk.now().UnixMicro()
+	for _, c := range []struct {
+		name   string
+		w      who
+		path   string
+		key    string
+		status int
+		code   string
+	}{
+		{"the mode from a narrow pusher", narrow, pol.Path, "mode", 403, ArgsSubject},
+		{"a setting from a narrow pusher", narrow, pol.Path, "fleet.fallback.bedrock", 403, ArgsSubject},
+		{"the template from a narrow pusher", narrow, pol.Path, "p:*", 403, ArgsSubject},
+		{"another person's policy", narrow, pol.Path, "p:gh:2", 403, ArgsSubject},
+		{"another machine's policy", narrow, pol.Path, "m:mac-b", 403, ArgsSubject},
+		{"another person's budget", narrow, bud.Path, "p:gh:2", 403, ArgsSubject},
+		{"its own allowance", space, pol.Path, "p:svc:space", 403, SelfDocument},
+		{"its own budget", space, bud.Path, "svc:space", 403, SelfDocument},
+		{"its own tenant's budget", space, bud.Path, "svc:space/t1", 403, SelfDocument},
+		{"its own person's policy", narrow, pol.Path, "p:gh:1", 200, ""},
+		{"the mode from the full range", full, pol.Path, "mode", 200, ""},
+		{"a service's allowance from the full range", full, pol.Path, "p:svc:space", 200, ""},
+	} {
+		st, m := put(c.w, c.path, c.key, v)
+		if st != c.status || (c.code != "" && m["code"] != c.code) || (c.code == "" && m["error"] != nil) {
+			t.Errorf("%s: %d %v; want %d %s", c.name, st, m, c.status, c.code)
+		}
+	}
+	ahead := r.clk.now().Add(MaxVersionAhead + time.Minute).UnixMicro()
+	if st, m := put(full, pol.Path, "p:gh:3", ahead); st != 400 {
+		t.Fatalf("a version past the core's clock: %d %v", st, m)
+	}
+	if st, m := put(full, pol.Path, "p:gh:3", r.clk.now().UnixMicro()); st != 200 || m["error"] != nil {
+		t.Fatalf("the key is still writable: %d %v", st, m)
+	}
+}
+
+func mustJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}

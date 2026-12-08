@@ -38,6 +38,7 @@ func fullRange(c *corestore.Caller) bool {
 type argScope struct {
 	args   []json.RawMessage
 	subs   []string
+	docs   []string // the subjects of pushed documents (a caller never writes its own)
 	global bool
 	err    error
 }
@@ -122,6 +123,8 @@ func (a *argScope) passClaimsAt(i int) {
 // service's / a machine's policy, a budget subject; global for a setting, the
 // mode, a template ("p:*").
 func (a *argScope) docKey(key string, budget bool) {
+	n := len(a.subs)
+	defer func() { a.docs = append(a.docs, a.subs[n:]...) }()
 	switch {
 	case strings.Contains(key, "*"):
 		a.global = true
@@ -319,5 +322,20 @@ func scopeArgs(rt credgate.Route, caller *corestore.Caller, cl credgate.Claims, 
 			return ArgsSubject, nil
 		}
 	}
+	for _, sub := range a.docs {
+		if ownSubject(caller.ID, sub) {
+			return SelfDocument, nil
+		}
+	}
 	return "", nil
+}
+
+// SelfDocument refuses a caller writing a document about itself: a pushed
+// p:svc:<self> would win over its own caller record (callerPolicies), a
+// svc:<self> budget would lift its own limit.
+const SelfDocument = "self_document"
+
+func ownSubject(id, sub string) bool {
+	self := "svc:" + id
+	return sub == self || strings.HasPrefix(sub, self+"/") || sub == credgate.CallerSelf(id)
 }

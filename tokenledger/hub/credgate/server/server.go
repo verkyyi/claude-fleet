@@ -826,6 +826,10 @@ type PushDoc struct {
 	Version int64  `json:"version"`
 }
 
+// MaxVersionAhead is how far past the core's clock (in UnixMicro, the hub's
+// version unit) a pushed document's version may run.
+const MaxVersionAhead = time.Hour
+
 // EventsMaxAge is how long the outbox keeps an event its caller may not
 // have pulled yet.
 const EventsMaxAge = 7 * 24 * time.Hour
@@ -841,6 +845,11 @@ func (s *Server) special(name string) (specialFn, bool) {
 			}
 			if d.Key == "" || d.Version <= 0 || len(d.Key) > 512 {
 				return nil, &badArgs{"a document is {key, body, version > 0}"}
+			}
+			if d.Version > s.cfg.Now().Add(MaxVersionAhead).UnixMicro() {
+				// a version past the core's clock would lock the key: no later
+				// push could ever be newer (③c security review, item 2)
+				return nil, &badArgs{"a document's version is past the core's clock"}
 			}
 			applied, err := store(corestore.Doc{Key: d.Key, Body: d.Body, Version: d.Version, UpdatedAt: s.cfg.Now()})
 			if err != nil {
