@@ -28,6 +28,9 @@ func teamNode(t *testing.T, h *harness, token string, caps ...string) *websocket
 	if err := wsjson.Read(ctx, c, &reply); err != nil || reply.Type != control.TypeWelcome {
 		t.Fatalf("hello: %v %+v", err, reply)
 	}
+	// the welcome comes before the hub registers the link: a push sent in
+	// between (TestCredsPushOnDeletePauseRevoke's put) reached no one
+	awaitLinked(t, h, token, false)
 	return c
 }
 
