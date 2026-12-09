@@ -111,6 +111,7 @@ type CallerStore interface {
 	CredgateBudget(subject string) (*Doc, error)
 	CredgateBudgets(prefix string) ([]Doc, error)
 	DeleteCredgateBudget(subject string, version int64) (bool, error)
+	PruneCredgateTombstones(before time.Time) (int, error)
 
 	// credgate_events
 	AddCredgateEvent(e Event) (int64, error)

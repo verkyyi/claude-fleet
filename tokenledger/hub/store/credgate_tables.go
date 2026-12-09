@@ -394,7 +394,7 @@ func (s *Store) credgateDocs(table, prefix string) ([]corestore.Doc, error) {
 
 func (s *Store) deleteCredgateDoc(table, key string, version int64) (bool, error) {
 	res, err := s.write.Exec(`UPDATE `+table+` SET body = '', version = ?, updated_at = ?
-		WHERE doc_key = ? AND body <> '' AND version <= ?`, version, cgTime(time.Now()), key, version)
+		WHERE doc_key = ? AND body <> '' AND version < ?`, version, cgTime(time.Now()), key, version)
 	if err != nil {
 		return false, err
 	}
@@ -442,6 +442,25 @@ func (s *Store) CredgateBudgets(prefix string) ([]corestore.Doc, error) {
 // tombstone stays, as DeleteCredgatePolicy); false when there were none.
 func (s *Store) DeleteCredgateBudget(subject string, version int64) (bool, error) {
 	return s.deleteCredgateDoc("credgate_budgets", subject, version)
+}
+
+// PruneCredgateTombstones deletes the tombstones dropped before before, in
+// both document tables (the core's Prune, TombstoneMaxAge), and answers how
+// many.
+func (s *Store) PruneCredgateTombstones(before time.Time) (int, error) {
+	total := 0
+	for _, table := range []string{"credgate_policies", "credgate_budgets"} {
+		res, err := s.write.Exec(`DELETE FROM `+table+` WHERE body = '' AND updated_at < ?`, cgTime(before))
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += int(n)
+	}
+	return total, nil
 }
 
 // ---- credgate_events

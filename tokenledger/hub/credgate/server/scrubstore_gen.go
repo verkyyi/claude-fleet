@@ -255,6 +255,11 @@ func (w *scrubbedStore) PoolUsageLastAt(a0 string, a1 time.Time) (time.Time, err
 	return o0, w.err("PoolUsageLastAt", o1)
 }
 
+func (w *scrubbedStore) PruneCredgateTombstones(a0 time.Time) (int, error) {
+	o0, o1 := w.in.PruneCredgateTombstones(a0)
+	return o0, w.err("PruneCredgateTombstones", o1)
+}
+
 func (w *scrubbedStore) PruneCredgateEvents(a0 time.Time) (int, error) {
 	o0, o1 := w.in.PruneCredgateEvents(a0)
 	return o0, w.err("PruneCredgateEvents", o1)

@@ -246,7 +246,10 @@ func (h *pushedHub) mode() (PolicyMode, error) {
 }
 
 // machineOf is the pushed machine document an endpoint joined as; nil when
-// no document names it.
+// no document names it. Two documents naming it (one the hub has not
+// dropped the endpoint from yet): the one for the machine the request's
+// claims name, else the first by key (#5881 review round 5, BREAK-IT
+// credgate-machine-renamed).
 func (h *pushedHub) machineOf(endpointID string) (*MachinePolicy, error) {
 	if endpointID == "" {
 		return nil, nil
@@ -260,18 +263,33 @@ func (h *pushedHub) machineOf(endpointID string) (*MachinePolicy, error) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	want := ""
+	if h.claims != nil && h.claims.Endpoint == endpointID {
+		want, _, _ = strings.Cut(strings.TrimSpace(h.claims.Machine), ".")
+	}
+	var first *MachinePolicy
 	for _, k := range keys {
 		var m MachinePolicy
 		if err := json.Unmarshal([]byte(docs[k]), &m); err != nil {
 			return nil, fmt.Errorf("pushed policy %s: %w", k, err)
 		}
 		for _, e := range m.Endpoints {
-			if e == endpointID {
+			if e != endpointID {
+				continue
+			}
+			if want == "" {
 				return &m, nil
+			}
+			if strings.EqualFold(m.Machine, want) {
+				return &m, nil
+			}
+			if first == nil {
+				mm := m
+				first = &mm
 			}
 		}
 	}
-	return nil, nil
+	return first, nil
 }
 
 func (h *pushedHub) principalDoc(principal string) (*PrincipalPolicy, error) {
