@@ -736,6 +736,11 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 		if free == 0 {
 			break
 		}
+		// the core refuses this service's own documents: its passes are
+		// refused until they change — start none only to put it back (F2)
+		if s.credRefusedFor(p) {
+			continue
+		}
 		claimed, err := s.Store.ClaimSvcRunsUpTo(p, s.svcMaxRunning(settings, p), free, now)
 		if free > 0 {
 			free -= len(claimed)

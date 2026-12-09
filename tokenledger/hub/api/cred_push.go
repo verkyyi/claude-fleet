@@ -57,7 +57,7 @@ func (s *Server) CredPushDocs(now time.Time) (CredDocs, error) {
 	if err != nil {
 		return CredDocs{}, err
 	}
-	return s.credPushDocsFrom(settings)
+	return s.credPushDocsFrom(context.Background(), settings)
 }
 
 func credModeDoc(settings map[string]string) string {
@@ -71,7 +71,10 @@ func credModeDoc(settings map[string]string) string {
 // credPushDocsFrom is every document, from settings read off the database.
 // credDocsFor is the same for one call's documents: TestCredDocsForIsTheWhole
 // holds the two to the same bodies.
-func (s *Server) credPushDocsFrom(settings map[string]string) (CredDocs, error) {
+//
+// ctx bounds it: it is checked before each machine and each principal (the
+// translation is a few queries per principal; a pass's caller stops it).
+func (s *Server) credPushDocsFrom(ctx context.Context, settings map[string]string) (CredDocs, error) {
 	d := CredDocs{Policies: map[string]string{}, Budgets: map[string]string{}}
 	d.Policies[credgate.PolicyModeKey] = credModeDoc(settings)
 	for k, v := range settings {
@@ -79,7 +82,7 @@ func (s *Server) credPushDocsFrom(settings map[string]string) (CredDocs, error) 
 			d.Policies[k] = v
 		}
 	}
-	machines, err := s.credPushMachines(settings)
+	machines, err := s.credPushMachines(ctx, settings)
 	if err != nil {
 		return CredDocs{}, err
 	}
@@ -92,6 +95,9 @@ func (s *Server) credPushDocsFrom(settings map[string]string) (CredDocs, error) 
 	}
 	budgets := personBudgets(settings)
 	for _, pid := range pids {
+		if err := ctx.Err(); err != nil {
+			return CredDocs{}, err
+		}
 		p, err := s.principalPolicyDoc(settings, pid)
 		if err != nil {
 			return CredDocs{}, err
@@ -159,7 +165,7 @@ func svcBudgetDocs(settings map[string]string, only string, out map[string]strin
 
 // credPushMachines is every machine an endpoint joined as, with its
 // endpoints, and the shared task runner.
-func (s *Server) credPushMachines(settings map[string]string) (map[string]credgate.MachinePolicy, error) {
+func (s *Server) credPushMachines(ctx context.Context, settings map[string]string) (map[string]credgate.MachinePolicy, error) {
 	eps, err := s.Store.ListEndpoints("")
 	if err != nil {
 		return nil, err
@@ -173,6 +179,9 @@ func (s *Server) credPushMachines(settings map[string]string) (map[string]credga
 	byName[taskRunnerMachine] = append(byName[taskRunnerMachine], taskRunnerEndpoint)
 	out := map[string]credgate.MachinePolicy{}
 	for name, ids := range byName {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		m, err := s.machinePolicyDoc(settings, name, ids)
 		if err != nil {
 			return nil, err
@@ -356,7 +365,7 @@ func (s *Server) PushCredDocs(ctx context.Context) error {
 	return err
 }
 
-// credPushTimeout bounds one background pass and one ensure's push;
+// credPushTimeout bounds a pass's calls to the core and one ensure's push;
 // credEnsureTimeout is how long a pass-issuing call waits for its ensure
 // (credDocsEnsure).
 const (
@@ -456,13 +465,19 @@ func (s *Server) pushPass(ctx context.Context) (map[string]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("translate: %w", err)
 		}
-		docs, err := s.credPushDocsFrom(settings)
+		t0 := time.Now()
+		docs, err := s.credPushDocsFrom(ctx, settings)
 		if err != nil {
-			return nil, fmt.Errorf("translate: %w", err)
+			return nil, fmt.Errorf("translate: %w", err) // slow is not the core down
 		}
-		res := s.pushDocsWire(ctx, docs, seq)
+		if took := time.Since(t0); took > credPushTimeout {
+			log.Printf("credgate push: the translation took %s (%d documents)", took.Round(time.Millisecond), len(docs.Policies)+len(docs.Budgets))
+		}
+		wctx, cancel := context.WithTimeout(ctx, credPushTimeout)
+		res := s.pushDocsWire(wctx, docs, seq)
+		cancel()
 		if res.down != nil {
-			return nil, res.down
+			return nil, &credDown{res.down}
 		}
 		refused = res.refused
 		if res.stale == 0 {
@@ -475,6 +490,15 @@ func (s *Server) pushPass(ctx context.Context) (map[string]string, error) {
 	}
 	return refused, errors.New("the core kept holding newer documents than this replica read")
 }
+
+// credDown is a pass that failed because the core did not answer (its
+// stamps, or a call with no answer) — the only failure that says the core is
+// down (credCoreDown). The hub's own read or translation failing or being
+// slow fails that pass, nothing more (#5881 review round 5, F5).
+type credDown struct{ err error }
+
+func (d *credDown) Error() string { return d.err.Error() }
+func (d *credDown) Unwrap() error { return d.err }
 
 // wireResult is one pushDocsWire: stale > 0 is the highest version the core
 // holds above what the pass may write (read again past it); down is why the
@@ -576,17 +600,19 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 
 // credHalf is one of the core's two document tables, as the hub calls it.
 type credHalf struct {
-	name   string
-	want   map[string]string
-	stamps func(context.Context) (map[string]credgate.DocStamp, error)
-	push   func(context.Context, string, []byte, int64) (bool, error)
-	drop   func(context.Context, string, int64) (bool, error)
+	name     string
+	want     map[string]string
+	stamps   func(context.Context) (map[string]credgate.DocStamp, error)
+	stampsOf func(context.Context, []string) (map[string]credgate.DocStamp, error)
+	push     func(context.Context, string, []byte, int64) (bool, error)
+	drop     func(context.Context, string, int64) (bool, error)
 }
 
 func (s *Server) credHalves(docs CredDocs) []credHalf {
+	r := s.CredRemote
 	return []credHalf{
-		{"policy", docs.Policies, s.CredRemote.PolicyStamps, s.CredRemote.PushPolicy, s.CredRemote.DropPolicy},
-		{"budget", docs.Budgets, s.CredRemote.BudgetStamps, s.CredRemote.PushBudget, s.CredRemote.DropBudget},
+		{"policy", docs.Policies, r.PolicyStamps, r.PolicyStampsOf, r.PushPolicy, r.DropPolicy},
+		{"budget", docs.Budgets, r.BudgetStamps, r.BudgetStampsOf, r.PushBudget, r.DropBudget},
 	}
 }
 
@@ -679,7 +705,8 @@ func (p *credPushState) outcome(refused map[string]string, err error, started, n
 	}
 	p.failRun++
 	p.lastError = err.Error()
-	p.down = errors.Is(err, credgate.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded)
+	var cd *credDown
+	p.down = errors.As(err, &cd)
 	if p.pending.IsZero() {
 		p.pending = started
 	}
@@ -706,7 +733,7 @@ func sameKeys(a, b map[string]string) bool {
 // CredPushStatus is what /healthz says of the pusher on a remote hub.
 type CredPushStatus struct {
 	Failures int           // background passes failed in a row (the core unreachable, or the hub's own read)
-	Refused  int           // documents the core refused at the last good pass
+	Refused  int           // documents the core refuses: at the last good pass, or an ensure's within credRefusedTTL
 	Behind   time.Duration // how long the oldest change not yet carried has waited (0: none)
 	LastGood time.Time
 }
@@ -715,11 +742,12 @@ type CredPushStatus struct {
 func (s *Server) CredPushState(now time.Time) CredPushStatus {
 	p := &s.credPushed
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	st := CredPushStatus{Failures: p.failRun, Refused: len(p.refused), LastGood: p.lastGood}
+	st := CredPushStatus{Failures: p.failRun, LastGood: p.lastGood}
 	if !p.pending.IsZero() {
 		st.Behind = now.Sub(p.pending)
 	}
+	p.mu.Unlock()
+	st.Refused = len(s.credRefusedNow(now)) // the pusher's and the ensures'
 	return st
 }
 
@@ -760,8 +788,8 @@ const credPushDebounce = 50 * time.Millisecond
 // RunCredPush is the pusher (remote only): a pass soon after a write on this
 // replica wakes it (store.CredDocsWake — every writer of the documents'
 // tables, TestCredDocsWritesWakeThePusher — gathered for credPushDebounce), a
-// whole reconcile every CredPushEvery. Each pass is bounded by
-// credPushTimeout. Only a pass that failed — the core did not answer, or the
+// whole reconcile every CredPushEvery. A pass's calls to the core are bounded
+// by credPushTimeout, its translation by CredPushEvery (F5). Only a pass that failed — the core did not answer, or the
 // hub could not read its own state — waits before the next: 1 s, doubling to
 // CredPushEvery; a wake meanwhile is kept and carried by the pass that ends
 // the wait (no retry storm against a core that is down). A key the core
@@ -778,7 +806,7 @@ func (s *Server) RunCredPush(ctx context.Context) {
 	for {
 		started := time.Now()
 		genAtStart := s.Store.CredDocsGen()
-		pctx, cancel := context.WithTimeout(ctx, credPushTimeout)
+		pctx, cancel := context.WithTimeout(ctx, CredPushEvery)
 		refused, err := s.pushPass(pctx)
 		cancel()
 		if ctx.Err() != nil {
@@ -871,10 +899,11 @@ func (s *Server) credPushGate(next http.Handler) http.Handler {
 			return
 		}
 		before = cloneSettings(before)
+		beforeDocs, berr := s.credPushDocsFrom(r.Context(), before)
 		bw := &bufferedWriter{h: http.Header{}}
 		next.ServeHTTP(bw, r)
 		if bw.status >= 200 && bw.status < 300 {
-			if err := s.PushCredDocs(r.Context()); err != nil {
+			if err := s.pushForWrite(r.Context(), r.URL.Path, beforeDocs, berr); err != nil {
 				log.Printf("credgate push after %s: %v — undoing the write", r.URL.Path, err)
 				s.undoSettings(before)
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": CredgatePushFailed,
@@ -891,6 +920,49 @@ func (s *Server) credPushGate(next http.Handler) http.Handler {
 		w.WriteHeader(bw.status)
 		_, _ = w.Write(bw.body)
 	})
+}
+
+// pushForWrite is the gate's push: an error when the core could not be
+// reached, or refused a document this write changed (one whose translation
+// differs from before the write; every refused one when the before could not
+// be translated). A refused document the write did not touch is logged and
+// counted, never this write's failure (#5881 review round 5, F3).
+func (s *Server) pushForWrite(ctx context.Context, path string, before CredDocs, berr error) error {
+	refused, err := s.pushPass(ctx)
+	if err != nil || len(refused) == 0 {
+		return err
+	}
+	touched := refused
+	if berr == nil {
+		after, err := s.CredPushDocs(time.Now())
+		if err == nil {
+			touched = credRefusedTouched(refused, before, after)
+		}
+	}
+	if len(touched) > 0 {
+		return fmt.Errorf("the core refused %d document(s) this write changed: %s", len(touched), refusedWords(touched))
+	}
+	log.Printf("credgate push after %s: the core refused %d document(s) this write did not change: %s", path, len(refused), refusedWords(refused))
+	return nil
+}
+
+// credRefusedTouched is the refused documents ("<half> <key>") whose
+// translation differs between before and after.
+func credRefusedTouched(refused map[string]string, before, after CredDocs) map[string]string {
+	out := map[string]string{}
+	for hk, why := range refused {
+		half, k, _ := strings.Cut(hk, " ")
+		b, a := before.Policies, after.Policies
+		if half == "budget" {
+			b, a = before.Budgets, after.Budgets
+		}
+		bv, bok := b[k]
+		av, aok := a[k]
+		if bok != aok || bv != av {
+			out[hk] = why
+		}
+	}
+	return out
 }
 
 func cloneSettings(m map[string]string) map[string]string {
