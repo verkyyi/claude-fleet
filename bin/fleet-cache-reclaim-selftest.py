@@ -9,6 +9,9 @@ fixed list of rebuildable caches, under a sandbox HOME (task T1253):
      kept), yarn emptied (dir kept), npm's _cacache gone, .pyc older than 7 days
      gone and a fresh one kept; a neighbour cache and the newest browsers untouched
   C  a second --run while one holds the lock exits 0 and does nothing
+  D  uv (issue #5883): while a process of this login runs `uv tool uvx` (or out
+     of the cache) the run never calls `uv cache clean` — it says `uv skipped (in
+     use by N)` — and with no such process it cleans and names what it freed
 """
 import fcntl
 import os
@@ -36,8 +39,10 @@ def put(path, data=b"x" * 4096, mtime=None):
         os.utime(path, (mtime, mtime))
 
 
-def run(home, *args):
-    env = {"HOME": home, "PATH": "/usr/bin:/bin", "FLEET_CONF_DIR": os.path.join(home, "conf")}
+def run(home, *args, path="/usr/bin:/bin", ps=None):
+    env = {"HOME": home, "PATH": path, "FLEET_CONF_DIR": os.path.join(home, "conf")}
+    if ps:
+        env["FLEET_CACHE_RECLAIM_PS"] = ps
     return subprocess.run([sys.executable, SRC] + list(args), env=env, capture_output=True, text=True, timeout=120)
 
 
@@ -94,6 +99,31 @@ def main():
               and os.path.exists(os.path.join(cache, "claude-fleet", "pycache", "a", "new.pyc")),
               "B pycache: stale .pyc gone, fresh kept")
         check(os.path.exists(os.path.join(cache, "SomeApp", "keep.db")), "B a cache off the list untouched")
+        # D
+        uvc = os.path.join(home, ".cache", "uv") if sys.platform == "darwin" else os.path.join(cache, "uv")
+        put(os.path.join(uvc, "archive-v0", "pkg"), data=b"x" * (2 << 20))
+        sh = os.path.join(home, "shim")
+        os.makedirs(sh)
+        calls = os.path.join(home, "uv.calls")
+        with open(os.path.join(sh, "uv"), "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> %s\n[ "$1 $2" = "cache clean" ] && rm -rf %s/*\nexit 0\n' % (calls, uvc))
+        os.chmod(os.path.join(sh, "uv"), 0o755)
+        ps = os.path.join(home, "ps.txt")
+        me = os.getuid()
+        with open(ps, "w") as f:
+            f.write("%d /opt/homebrew/bin/uv tool uvx mcp-server-fetch\n%d %s/archive-v0/x/bin/python a\n"
+                    "%d uvx other-login\n%d /bin/zsh\n" % (me, me, uvc, me + 1, me))
+        p = run(home, "--run", path=sh + ":/usr/bin:/bin", ps=ps)
+        check(p.returncode == 0 and "uv skipped (in use by 2)" in p.stdout and not os.path.exists(calls)
+              and os.path.exists(os.path.join(uvc, "archive-v0", "pkg")),
+              "D uv in use: skipped and said, never `uv cache clean`: %r" % p.stdout)
+        with open(ps, "w") as f:
+            f.write("%d /bin/zsh\n%d uvx other-login\n" % (me, me + 1))
+        p = run(home, "--run", path=sh + ":/usr/bin:/bin", ps=ps)
+        with open(calls) if os.path.exists(calls) else open(os.devnull) as f:
+            got = f.read()
+        check(p.returncode == 0 and "cache clean" in got and "uv 2M" in p.stdout and "skipped" not in p.stdout,
+              "D uv not in use: cleaned and named: %r %r" % (p.stdout, got))
     finally:
         holder.kill()
         subprocess.run(["rm", "-rf", home])

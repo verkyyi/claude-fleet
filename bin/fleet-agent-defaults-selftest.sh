@@ -372,9 +372,30 @@ SH2="$WORK/shim2"; mkdir -p "$SH2"
 printf '#!/bin/bash\nprintf "installed %%s\\n" "$*"\n' > "$SH2/mcp-server-fetch"; chmod +x "$SH2/mcp-server-fetch"
 out=$(PATH="$SH2:$SH:/usr/bin:/bin" bash "$BIN/mcp-fetch.sh" --extra 2>&1); rc=$?
 [ "$rc" = 0 ] && [ "$out" = 'installed --extra' ] || st_fail "mcp-fetch.sh should exec an installed mcp-server-fetch before uvx (rc=$rc)" "$out"
+# with uv (issue #5883): install the tool ONCE, run the installed binary from uv's
+# tool bin dir (off PATH), never `uvx` — whose process holds uv's cache lock
+SH3="$WORK/shim3"; TBIN="$WORK/uvtools-bin"; mkdir -p "$SH3" "$TBIN"
+cat > "$SH3/uv" <<EOF
+#!/bin/bash
+case "\$1 \$2" in
+  'tool dir') printf '%s\n' "$TBIN" ;;
+  'tool install') echo "install \$*" >> "$WORK/uv.calls"; [ -n "\${UV_FAIL:-}" ] && exit 2
+    printf '#!/bin/bash\nprintf "tool %%s\\n" "\$*"\n' > "$TBIN/mcp-server-fetch"; chmod +x "$TBIN/mcp-server-fetch" ;;
+  *) exit 9 ;;
+esac
+EOF
+chmod +x "$SH3/uv"
+out=$(UV_FAIL=1 PATH="$SH3:$SH:/usr/bin:/bin" bash "$BIN/mcp-fetch.sh" --extra 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ "$out" = 'uvx mcp-server-fetch --extra' ] || st_fail "mcp-fetch.sh should fall back to uvx when the install fails (rc=$rc)" "$out"
+: > "$WORK/uv.calls"
+out=$(PATH="$SH3:$SH:/usr/bin:/bin" bash "$BIN/mcp-fetch.sh" --extra 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ "$out" = 'tool --extra' ] || st_fail "mcp-fetch.sh with uv should install the tool and exec it, not uvx (rc=$rc)" "$out"
+out=$(PATH="$SH3:$SH:/usr/bin:/bin" bash "$BIN/mcp-fetch.sh" --extra 2>/dev/null); rc=$?
+[ "$rc" = 0 ] && [ "$out" = 'tool --extra' ] && [ "$(grep -c install "$WORK/uv.calls")" = 1 ] \
+  || st_fail "mcp-fetch.sh should find the installed tool in uv's tool bin dir and install only once (rc=$rc)" "$out $(cat "$WORK/uv.calls")"
 out=$(PATH="/usr/bin:/bin" bash "$BIN/mcp-fetch.sh" 2>&1); rc=$?
 [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'brew install uv' || st_fail "mcp-fetch.sh with no runner should exit 1 naming the install (rc=$rc)" "$out"
-st_pass '12 wrappers: github execs the server with stdio + the gh token in env (exit 1 without one); fetch execs an installed mcp-server-fetch, else uvx, names the install when none'
+st_pass '12 wrappers: github execs the server with stdio + the gh token in env (exit 1 without one); fetch execs an installed mcp-server-fetch (PATH or the uv tool bin dir), else installs it once with uv, else uvx, names the install when none'
 
 # --- 13. the no-tomllib path: macOS /usr/bin/python3 (3.9) fills the same files -----------------
 if [ -x /usr/bin/python3 ] && ! /usr/bin/python3 -c 'import tomllib' 2>/dev/null; then

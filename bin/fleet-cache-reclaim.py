@@ -13,7 +13,10 @@ rebuilds on demand (a later build is slower, never broken):
               process names in its argv is kept
   yarn        Yarn's package cache
   npm         npm's content cache (~/.npm/_cacache)
-  uv          uv's cache, through `uv cache clean` only (it holds uv's lock)
+  uv          uv's cache, through `uv cache clean` only (it holds uv's lock) —
+              skipped, and said so, while a process of this login runs out of it
+              (`uvx` / `uv tool uvx` / `uv run`, or anything whose argv names the
+              cache): its lock would make the clean wait forever (issue #5883)
   pycache     the fleet's bytecode prefix: .pyc files untouched for 7 days
 
   fleet-cache-reclaim.py --plan            print `<bytes>\\t<name>\\t<path>` per target
@@ -97,6 +100,31 @@ def playwright_old(root):
     return old
 
 
+UV_RUNNER = re.compile(r"^(\S*/)?(uvx|uv\s+(tool\s+(uvx|run)|run))(\s|$)")
+
+
+def uv_holders(cache):
+    """How many processes of this login use uv's cache; None when ps cannot be read.
+    FLEET_CACHE_RECLAIM_PS names a file of `<uid> <command>` lines (the selftest)."""
+    seam = os.environ.get("FLEET_CACHE_RECLAIM_PS")
+    try:
+        if seam:
+            with open(seam) as f:
+                rows = f.read()
+        else:
+            rows = subprocess.run(["ps", "-A", "-o", "uid=,command="], capture_output=True,
+                                  text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    me, n = str(os.getuid()), 0
+    for line in rows.splitlines():
+        uid, _, cmd = line.strip().partition(" ")
+        cmd = cmd.strip()
+        if uid == me and (UV_RUNNER.match(cmd) or (cache + "/") in cmd):
+            n += 1
+    return n
+
+
 def targets():
     """(name, path, how) for each cache present; how = rm | contents | cmd:<argv> | pyc."""
     out = []
@@ -176,13 +204,19 @@ def main(argv):
         fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return 0
-    got = {}
+    got, notes = {}, []
     for name, path, how in targets():
         before = du(path)
+        if name == "uv":
+            held = uv_holders(path)
+            if held != 0:
+                notes.append("uv skipped (%s)" % ("ps unreadable" if held is None else "in use by %d" % held))
+                continue
         reclaim(name, path, how)
         got[name] = got.get(name, 0) + max(0, before - (du(path) if os.path.exists(path) else 0))
     parts = ["%s %dM" % (n, b >> 20) for n, b in got.items() if b]
-    print("freed %dM%s" % (sum(got.values()) >> 20, (" · " + ", ".join(parts)) if parts else ""))
+    print("freed %dM%s%s" % (sum(got.values()) >> 20, (" · " + ", ".join(parts)) if parts else "",
+                             "".join(" · " + n for n in notes)))
     return 0
 
 
