@@ -1158,6 +1158,7 @@ func (s *Server) routes() *routeMux {
 		if s.ReadOnly {
 			body["mode"] = "read-only"
 		}
+		s.credPushHealth(body, time.Now()) // remote only
 		writeJSON(w, http.StatusOK, body)
 	})
 	// What a rolling release asks (claude-fleet#2125, deploy_probe.go): may

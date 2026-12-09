@@ -10,11 +10,13 @@ import (
 	"log"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -27,40 +29,15 @@ import (
 // composes a SourcePolicy and judges a budget from them alone
 // (credgate.PushedHub). Embedded none of this runs.
 //
-// When: synchronously after an admin's write to the settings, the cred
-// policy or the machine policy (credPushGate — a push that fails undoes the
-// write and fails it), and every CredPushEvery for what changes elsewhere
-// (an endpoint joining, a pod's owner, an organization, a trial).
+// When: the pusher (RunCredPush) pushes as soon as a write on this replica
+// wakes it, and reconciles every CredPushEvery; a call that issues or leases
+// first makes sure the documents it is judged by are there (credDocsEnsure);
+// an admin's write to the settings, the cred policy or the machine policy
+// still waits for the push (credPushGate, as since ③c). No other request
+// waits, is refused or undone because of a push (docs/dev/CRED-GATEWAY.md §5.8).
 
 // CredPushEvery is the reconcile's period.
 const CredPushEvery = 30 * time.Second
-
-// credPushState is what this hub pushed, by key.
-type credPushState struct {
-	mu   sync.Mutex
-	last int64 // the last version handed out
-
-	// sync: one push at a time; what the core was last told, and when
-	sync     sync.Mutex
-	gen      uint64            // the store's CredDocsGen the last good push translated
-	genOK    bool              // gen holds (a push since start went through)
-	sent     map[string]string // half+key → body digest, as the last good push left the core
-	failRun  int               // pushes failed in a row
-	failFrom time.Time         // when that run began
-}
-
-// nextVersion is a version above every one this hub handed out, and above the
-// wall clock's microseconds (a restarted or second hub keeps going up).
-func (p *credPushState) nextVersion(now time.Time) int64 {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	v := now.UnixMicro()
-	if v <= p.last {
-		v = p.last + 1
-	}
-	p.last = v
-	return v
-}
 
 // CredDocs is one translation: policy and budget documents by key, as the
 // text the core reads back.
@@ -327,116 +304,105 @@ func docSHA(body string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// PushCredDocs pushes what changed and drops what the hub no longer has: an
-// error when any document did not reach the core. It always asks the core
-// what it holds (the reconcile: a core that lost documents is told again).
+// PushCredDocs is one whole push (pushPass, every key): what changed is
+// pushed, what the hub no longer has is dropped; an error when any document
+// did not reach the core. The admin writes credPushGate holds and the
+// reconcile use it.
 func (s *Server) PushCredDocs(ctx context.Context) error {
 	if s.CredRemote == nil {
 		return nil
 	}
-	s.credPushed.sync.Lock()
-	defer s.credPushed.sync.Unlock()
-	return s.credPushLocked(ctx, true)
+	return s.pushPass(ctx, nil)
 }
 
-// credDocsSync is the push a write waits for (BREAK-IT credgate-push-lag):
-// nothing when no write moved the store's CredDocsGen since the last good
-// push, nothing on the wire when the translation is what the core was last
-// told, else the same push as the reconcile. Embedded: nothing.
-func (s *Server) credDocsSync(ctx context.Context) error {
-	if s.CredRemote == nil {
-		return nil
-	}
+// credPushTimeout bounds one background pass; credEnsureTimeout the push a
+// pass-issuing call waits for (credDocsEnsure).
+const (
+	credPushTimeout   = 5 * time.Second
+	credEnsureTimeout = 2 * time.Second
+)
+
+// credPushTries is how many times a pass reads again — another replica
+// moved the version under it, or the core holds one as high as its own —
+// before it gives up until its next run.
+const credPushTries = 4
+
+// pushPass translates the hub's state and pushes the documents keep selects
+// (nil: all, and drops), at the database's version (store.CredDocsSeq):
+//
+//   - a write on this replica since its last pass moves the version first
+//     (BumpCredDocsSeq), then the state is read — so a version is never older
+//     than what it was read after;
+//   - the translation reads the database, not this replica's settings cache
+//     (FreshSettings), and is done again when the version moved while it ran;
+//   - a key the core already holds at a version as high as this pass's, with
+//     another body, or a push it refuses as stale (ErrStaleDoc), means the core
+//     was told by a pass that read later: the version is moved past it and the
+//     state read again — never pushed over it;
+//   - one key that fails does not stop the others; a drop names this pass's
+//     version, so a replica that has not seen a new document yet cannot drop it.
+//
+// Two replicas, or a pass and a request's ensure, may run at once: whatever
+// order they land in, the core ends at the newest read. No lock is held across
+// a call to the core.
+func (s *Server) pushPass(ctx context.Context, keep func(half, key string) bool) error {
 	p := &s.credPushed
-	p.sync.Lock()
-	defer p.sync.Unlock()
-	if p.genOK && p.gen == s.Store.CredDocsGen() {
-		return nil
+	if err := p.seqReady(s.Store); err != nil {
+		return fmt.Errorf("version table: %w", err)
 	}
-	return s.credPushLocked(ctx, false)
-}
-
-// credPushLocked is one push (credPushed.sync held): ask = always read the
-// core's stamps, else only when the translation differs from what the last
-// good push left there. Every outcome is counted (credPushOutcome).
-func (s *Server) credPushLocked(ctx context.Context, ask bool) error {
-	p := &s.credPushed
-	gen := s.Store.CredDocsGen() // before the translation: a write meanwhile is pushed next time
-	now := time.Now()
-	docs, err := s.CredPushDocs(now)
-	if err != nil {
-		err = fmt.Errorf("translate: %w", err)
-		s.credPushOutcome(err, now)
-		return err
-	}
-	digest := map[string]string{}
-	for k, v := range docs.Policies {
-		digest["policy "+k] = docSHA(v)
-	}
-	for k, v := range docs.Budgets {
-		digest["budget "+k] = docSHA(v)
-	}
-	if !ask && p.sent != nil && sameDigests(p.sent, digest) {
-		p.gen, p.genOK = gen, true
-		s.credPushOutcome(nil, now)
-		return nil
-	}
-	if err := s.pushDocsWire(ctx, docs, now); err != nil {
-		s.credPushOutcome(err, now)
-		return err
-	}
-	p.gen, p.genOK, p.sent = gen, true, digest
-	s.credPushOutcome(nil, now)
-	return nil
-}
-
-func sameDigests(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if b[k] != v {
-			return false
+	var lastErr error
+	atLeast := int64(0)
+	for try := 0; try < credPushTries; try++ {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-	}
-	return true
-}
-
-// credPushOutcome counts pushes failed in a row: every failure past the
-// first is a WARNING naming the run's length and its start — the core judges
-// by the documents it last took until one goes through — and the first good
-// push after a run says so once.
-func (s *Server) credPushOutcome(err error, now time.Time) {
-	p := &s.credPushed
-	if err == nil {
-		if p.failRun > 0 {
-			log.Printf("credgate push: the core took the documents again after %d failed pushes (since %s)",
-				p.failRun, p.failFrom.UTC().Format(time.RFC3339))
+		gen := s.Store.CredDocsGen()
+		var seq int64
+		var err error
+		if p.bumpNeeded(gen) || atLeast > 0 {
+			seq, err = s.Store.BumpCredDocsSeq(atLeast)
+			if err == nil {
+				p.bumped(gen)
+			}
+		} else {
+			seq, err = s.Store.CredDocsSeq()
 		}
-		p.failRun = 0
-		return
+		if err != nil {
+			return fmt.Errorf("version: %w", err)
+		}
+		s.Store.FreshSettings()
+		docs, err := s.CredPushDocs(time.Now())
+		if err != nil {
+			return fmt.Errorf("translate: %w", err)
+		}
+		if again, err := s.Store.CredDocsSeq(); err != nil {
+			return fmt.Errorf("version: %w", err)
+		} else if again != seq {
+			continue // another replica moved it while this one read: read again
+		}
+		stale, err := s.pushDocsWire(ctx, docs, seq, keep)
+		if stale == 0 {
+			if err == nil && keep == nil {
+				p.carried(gen, seq)
+			}
+			return err
+		}
+		lastErr = err
+		atLeast = stale + 1
 	}
-	if p.failRun == 0 {
-		p.failFrom = now
+	if lastErr == nil {
+		lastErr = errors.New("the core kept holding newer documents than this replica read")
 	}
-	p.failRun++
-	p.sent = nil // what the core holds is unknown now: ask next time
-	if p.failRun > 1 {
-		log.Printf("WARNING credgate push: %d failed in a row since %s — the core judges by the documents it last took: %v",
-			p.failRun, p.failFrom.UTC().Format(time.RFC3339), err)
-	}
+	return lastErr
 }
 
-// CredPushFailRun is how many pushes have failed in a row, and since when.
-func (s *Server) CredPushFailRun() (int, time.Time) {
-	s.credPushed.sync.Lock()
-	defer s.credPushed.sync.Unlock()
-	return s.credPushed.failRun, s.credPushed.failFrom
-}
-
-// pushDocsWire tells the core docs: what differs from its stamps, and drops
-// what the hub no longer has.
-func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, now time.Time) error {
+// pushDocsWire tells the core docs at version v: every key keep selects whose
+// body differs from what the core holds, and (keep nil) drops what the hub no
+// longer has. stale > 0 is the highest version the core holds above what this
+// pass may write — read again past it; err is every other failure, after
+// every key was tried.
+func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64, keep func(half, key string) bool) (stale int64, err error) {
+	var errs []error
 	for _, half := range []struct {
 		name   string
 		want   map[string]string
@@ -449,41 +415,211 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, now time.Time)
 	} {
 		have, err := half.stamps(ctx)
 		if err != nil {
-			return fmt.Errorf("%s stamps: %w", half.name, err)
+			errs = append(errs, fmt.Errorf("%s stamps: %w", half.name, err))
+			continue
+		}
+		staleAt := func(cur int64) {
+			if cur > stale {
+				stale = cur
+			}
 		}
 		keys := make([]string, 0, len(half.want))
 		for k := range half.want {
-			keys = append(keys, k)
+			if keep == nil || keep(half.name, k) {
+				keys = append(keys, k)
+			}
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
 			body := half.want[k]
-			if st, ok := have[k]; ok && st.SHA == docSHA(body) {
+			st, held := have[k]
+			if held && st.SHA == docSHA(body) {
 				continue
 			}
-			v := s.credPushed.nextVersion(now)
-			if st, ok := have[k]; ok && v <= st.Version {
-				v = st.Version + 1
+			if held && st.Version >= v {
+				staleAt(st.Version) // told by a pass that read later
+				continue
 			}
 			if _, err := half.push(ctx, k, []byte(body), v); err != nil {
-				return fmt.Errorf("push %s %s: %w", half.name, k, err)
+				if errors.Is(err, corestore.ErrStaleDoc) {
+					staleAt(v)
+					continue
+				}
+				errs = append(errs, fmt.Errorf("push %s %s: %w", half.name, k, err))
 			}
 		}
 		for k, st := range have {
-			if _, ok := half.want[k]; ok {
+			if _, ok := half.want[k]; ok || (keep != nil && !keep(half.name, k)) {
 				continue
 			}
-			if _, err := half.drop(ctx, k, st.Version); err != nil {
-				return fmt.Errorf("drop %s %s: %w", half.name, k, err)
+			if st.Version > v {
+				staleAt(st.Version) // a document newer than this read: not this pass's to drop
+				continue
+			}
+			if _, err := half.drop(ctx, k, v); err != nil {
+				if errors.Is(err, corestore.ErrStaleDoc) {
+					staleAt(v)
+					continue
+				}
+				errs = append(errs, fmt.Errorf("drop %s %s: %w", half.name, k, err))
 			}
 		}
 	}
+	return stale, errors.Join(errs...)
+}
+
+// credPushState is the pusher's bookkeeping on this replica.
+type credPushState struct {
+	mu        sync.Mutex
+	bumpGen   uint64    // the store's CredDocsGen when this replica last moved the version
+	bumpOK    bool      // bumpGen holds
+	failRun   int       // background passes failed in a row
+	failFrom  time.Time // when that run began
+	pending   time.Time // the oldest change this replica saw that no good pass has carried yet
+	lastGood  time.Time
+	lastError string
+	down      bool   // the last pass failed because the core did not answer
+	seqOK     bool   // credgate_push_seq exists (this process made sure)
+	fullOK    bool   // a whole pass went through: fullGen / fullSeq hold
+	fullGen   uint64 // this replica's CredDocsGen that pass read after
+	fullSeq   int64  // the version it pushed at
+}
+
+// carried records a whole pass that went through.
+func (p *credPushState) carried(gen uint64, seq int64) {
+	p.mu.Lock()
+	p.fullOK, p.fullGen, p.fullSeq = true, gen, seq
+	p.mu.Unlock()
+}
+
+// seqReady makes sure the version table exists, once per process.
+func (p *credPushState) seqReady(st *store.Store) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.seqOK {
+		return nil
+	}
+	if err := st.EnsureCredDocsSeq(time.Now()); err != nil {
+		return err
+	}
+	p.seqOK = true
 	return nil
 }
 
-// RunCredPush reconciles the remote core's documents every CredPushEvery,
-// and pushes at once when a write outside a request moved the store's
-// CredDocsGen (a sweeper, a settle, an identity a report stamped).
+// bumpNeeded: a write on this replica since it last moved the version.
+func (p *credPushState) bumpNeeded(gen uint64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.bumpOK || p.bumpGen != gen
+}
+
+func (p *credPushState) bumped(gen uint64) {
+	p.mu.Lock()
+	p.bumpGen, p.bumpOK = gen, true
+	p.mu.Unlock()
+}
+
+// saw notes a change this replica's pusher has to carry (the oldest stays).
+func (p *credPushState) saw(at time.Time) {
+	p.mu.Lock()
+	if p.pending.IsZero() {
+		p.pending = at
+	}
+	p.mu.Unlock()
+}
+
+// outcome counts background passes: every failure past the first is a
+// WARNING naming the run's length and its start — the core judges by the
+// documents it last took until one goes through — and the first good pass
+// after a run says so once. started: when the pass began; a change seen after
+// it stays pending.
+func (p *credPushState) outcome(err error, started, now time.Time, genAtStart, genNow uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		if p.failRun > 0 {
+			log.Printf("credgate push: the core took the documents again after %d failed pushes (since %s)",
+				p.failRun, p.failFrom.UTC().Format(time.RFC3339))
+		}
+		p.failRun, p.lastGood, p.lastError, p.down = 0, now, "", false
+		if genNow == genAtStart {
+			p.pending = time.Time{}
+		} else {
+			p.pending = started
+		}
+		return
+	}
+	if p.failRun == 0 {
+		p.failFrom = now
+	}
+	p.failRun++
+	p.lastError = err.Error()
+	p.down = errors.Is(err, credgate.ErrUnavailable) || errors.Is(err, context.DeadlineExceeded)
+	if p.pending.IsZero() {
+		p.pending = started
+	}
+	if p.failRun > 1 {
+		log.Printf("WARNING credgate push: %d failed in a row since %s — the core judges by the documents it last took: %v",
+			p.failRun, p.failFrom.UTC().Format(time.RFC3339), err)
+	} else {
+		log.Printf("credgate push: %v", err)
+	}
+}
+
+// CredPushStatus is what /healthz says of the pusher on a remote hub.
+type CredPushStatus struct {
+	Failures int           // background passes failed in a row
+	Behind   time.Duration // how long the oldest change not yet carried has waited (0: none)
+	LastGood time.Time
+}
+
+// CredPushState reads the pusher's bookkeeping.
+func (s *Server) CredPushState(now time.Time) CredPushStatus {
+	p := &s.credPushed
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	st := CredPushStatus{Failures: p.failRun, LastGood: p.lastGood}
+	if !p.pending.IsZero() {
+		st.Behind = now.Sub(p.pending)
+	}
+	return st
+}
+
+// credCoreDown: on a remote hub, the pusher's last background pass could not
+// reach the core (svcDispatch holds new service runs meanwhile).
+func (s *Server) credCoreDown() bool {
+	if s.CredRemote == nil {
+		return false
+	}
+	p := &s.credPushed
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.failRun > 0 && p.down
+}
+
+// credPushHealth adds the pusher's state to /healthz's body (remote only):
+// how many background pushes failed in a row and how long the oldest change
+// not yet on the core has waited — counts, never a document or its key.
+func (s *Server) credPushHealth(body map[string]string, now time.Time) {
+	if s.CredRemote == nil {
+		return
+	}
+	st := s.CredPushState(now)
+	body["credgate_push"] = "ok"
+	if st.Failures > 0 || st.Behind > CredPushEvery {
+		body["credgate_push"] = "behind"
+	}
+	body["credgate_push_failures"] = strconv.Itoa(st.Failures)
+	body["credgate_push_behind_s"] = strconv.Itoa(int(st.Behind / time.Second))
+}
+
+// RunCredPush is the pusher (remote only): a pass at once when a write on
+// this replica wakes it (store.CredDocsWake — every writer of the documents'
+// tables, TestCredDocsWritesWakeThePusher), a whole reconcile every
+// CredPushEvery. Each pass is bounded by credPushTimeout; after a failure it
+// waits 1 s, doubling to CredPushEvery, and a wake meanwhile only waits for
+// that (no retry storm against a core that is down). No request ever waits
+// for it.
 func (s *Server) RunCredPush(ctx context.Context) {
 	if s.CredRemote == nil {
 		return
@@ -491,36 +627,115 @@ func (s *Server) RunCredPush(ctx context.Context) {
 	t := time.NewTicker(CredPushEvery)
 	defer t.Stop()
 	wake := s.Store.CredDocsWake()
-	var retry <-chan time.Time // a write's push that failed: again soon, not in 30 s
 	backoff := time.Second
-	for full := true; ; {
-		var err error
-		if full {
-			err = s.PushCredDocs(ctx)
-		} else {
-			err = s.credDocsSync(ctx)
+	var hold <-chan time.Time // after a failure: no pass before this fires
+	for {
+		started := time.Now()
+		genAtStart := s.Store.CredDocsGen()
+		pctx, cancel := context.WithTimeout(ctx, credPushTimeout)
+		err := s.PushCredDocs(pctx)
+		cancel()
+		if ctx.Err() != nil {
+			return
 		}
-		retry = nil
+		s.credPushed.outcome(err, started, time.Now(), genAtStart, s.Store.CredDocsGen())
+		hold = nil
 		if err != nil {
-			log.Printf("credgate push: %v", err)
-			if !full {
-				retry = time.After(backoff)
-				backoff = min(2*backoff, CredPushEvery)
-			}
+			hold = time.After(backoff)
+			backoff = min(2*backoff, CredPushEvery)
 		} else {
 			backoff = time.Second
+		}
+		if hold != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hold:
+				continue
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			full = true
 		case <-wake:
-			full = false
-		case <-retry:
-			full = false
+			s.credPushed.saw(time.Now())
 		}
 	}
+}
+
+// credDocsEnsure is the push a call that issues or leases waits for (remote
+// only, cred_core.go ensuringCore): the documents this call is judged by —
+// the mode, the machine's m:<name>, the person's p:<id> and the person
+// template, their source-policy keys, their budgets (p:, org:, svc: and a
+// service's tenants) — are pushed now if the core does not hold them as the
+// hub has them, within credEnsureTimeout. Nothing is waited for when no write
+// on this replica is still uncarried and the version did not move since the
+// last good pass. An error means the core could not be told (it answers as
+// unavailable); nothing is undone.
+func (s *Server) credDocsEnsure(ctx context.Context, principal string, machines ...string) error {
+	if s.CredRemote == nil {
+		return nil
+	}
+	if !s.credEnsureNeeded() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, credEnsureTimeout)
+	defer cancel()
+	ms := map[string]bool{}
+	for _, m := range machines {
+		if m != "" {
+			ms[strings.ToLower(m)] = true
+		}
+	}
+	var budgets map[string]bool // read off the person's own document, once
+	keep := func(half, key string) bool {
+		if half == "budget" {
+			return budgets[key] || principal != "" && (key == "p:"+principal || key == principal || strings.HasPrefix(key, principal+"/"))
+		}
+		switch {
+		case key == credgate.PolicyModeKey, key == credgate.PolicyPersonTemplate:
+			return true
+		case strings.HasPrefix(key, credgate.PolicyMachineNS):
+			return ms[strings.ToLower(strings.TrimPrefix(key, credgate.PolicyMachineNS))]
+		case strings.HasPrefix(key, credgate.PolicyPersonNS):
+			return principal != "" && strings.TrimPrefix(key, credgate.PolicyPersonNS) == principal
+		case strings.Contains(key, ".user."): // a source-policy setting about one person
+			return principal != "" && strings.HasSuffix(key, ".user."+principal)
+		case strings.Contains(key, ".node."): // … about one machine
+			i := strings.LastIndex(key, ".node.")
+			return ms[strings.ToLower(key[i+len(".node."):])]
+		}
+		return true // a fleet-wide source-policy setting
+	}
+	// the person's budgets (an organization's among them) come from their document
+	s.Store.FreshSettings()
+	if principal != "" && !isSvcPrincipal(principal) {
+		if settings, err := s.Store.FleetSettings(); err == nil {
+			if doc, err := s.principalPolicyDoc(settings, principal); err == nil {
+				budgets = map[string]bool{}
+				for _, b := range doc.Budgets {
+					budgets[b] = true
+				}
+			}
+		}
+	}
+	return s.pushPass(ctx, keep)
+}
+
+// credEnsureNeeded: no whole pass went through since a write on this
+// replica, or the shared version moved since (another replica's write), or
+// the pusher is failing.
+func (s *Server) credEnsureNeeded() bool {
+	p := &s.credPushed
+	p.mu.Lock()
+	ok, gen, seq, failing := p.fullOK, p.fullGen, p.fullSeq, p.failRun > 0
+	p.mu.Unlock()
+	if !ok || failing || gen != s.Store.CredDocsGen() {
+		return true
+	}
+	now, err := s.Store.CredDocsSeq()
+	return err != nil || now != seq
 }
 
 // credPushPaths are the admin writes a remote core must see before they
@@ -563,12 +778,8 @@ func (s *Server) credPushGate(next http.Handler) http.Handler {
 	}
 	var mu sync.Mutex // one policy write at a time: its undo is its own
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+		if !credPushPaths[r.URL.Path] || r.Method == http.MethodGet || r.Method == http.MethodHead {
 			next.ServeHTTP(w, r)
-			return
-		}
-		if !credPushPaths[r.URL.Path] {
-			s.credPushAnyWrite(w, r, next)
 			return
 		}
 		mu.Lock()
@@ -599,133 +810,6 @@ func (s *Server) credPushGate(next http.Handler) http.Handler {
 		w.WriteHeader(bw.status)
 		_, _ = w.Write(bw.body)
 	})
-}
-
-// credPushAnyWrite is every other write's push (BREAK-IT credgate-push-lag):
-// a request that moved the store's CredDocsGen — a subscription paused, an
-// organization's budget, a trial's limits or its lifting, a machine joining,
-// a new trial identity, whatever the next writer is — is pushed before its
-// answer leaves, so the core judges by it as embedded would at once. A push
-// that fails answers 503 credgate_push_failed: when all the request changed
-// was settings they are put back (not made), else the write stands and the
-// answer says the core does not know it yet (the pusher retries). A node's
-// own protocol (/v1/node/…) keeps its answer — a machine cannot act on the
-// refusal, and a join refused after it landed would spend its code — and is
-// left to the pusher, logged. A write the answer was already on its way for
-// (a stream) is the pusher's too: the store's write woke it.
-func (s *Server) credPushAnyWrite(w http.ResponseWriter, r *http.Request, next http.Handler) {
-	gen0 := s.Store.CredDocsGen()
-	before, err := s.Store.FleetSettings()
-	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	pw := &credPushWriter{ResponseWriter: w, s: s, r: r, gen0: gen0, other0: s.Store.NonSettingsGen(), before: before}
-	next.ServeHTTP(pw, r)
-	if !pw.decided {
-		pw.WriteHeader(http.StatusOK)
-	}
-}
-
-// credPushWriter holds a write's answer at its first byte until the push
-// decides it.
-type credPushWriter struct {
-	http.ResponseWriter
-	s       *Server
-	r       *http.Request
-	gen0    uint64
-	other0  uint64 // NonSettingsGen at the start
-	before  map[string]string
-	decided bool
-	refused bool
-}
-
-func (pw *credPushWriter) WriteHeader(code int) {
-	if pw.refused {
-		return
-	}
-	if !pw.decided {
-		pw.decided = true
-		if code >= 200 && code < 300 && pw.s.Store.CredDocsGen() != pw.gen0 {
-			if err := pw.s.credDocsSync(pw.r.Context()); err != nil && pw.refuse(err) {
-				return
-			}
-		}
-	}
-	pw.ResponseWriter.WriteHeader(code)
-}
-
-func (pw *credPushWriter) Write(b []byte) (int, error) {
-	if !pw.decided {
-		pw.WriteHeader(http.StatusOK)
-	}
-	if pw.refused {
-		return len(b), nil
-	}
-	return pw.ResponseWriter.Write(b)
-}
-
-func (pw *credPushWriter) Flush() {
-	if !pw.decided {
-		pw.WriteHeader(http.StatusOK)
-	}
-	if f, ok := pw.ResponseWriter.(http.Flusher); ok && !pw.refused {
-		f.Flush()
-	}
-}
-
-func (pw *credPushWriter) Unwrap() http.ResponseWriter { return pw.ResponseWriter }
-
-// refuse answers a write whose push failed; false = keep the handler's answer.
-func (pw *credPushWriter) refuse(err error) bool {
-	path := pw.r.URL.Path
-	if strings.HasPrefix(path, "/v1/node/") {
-		log.Printf("WARNING credgate push after %s %s: %v — the write stands, the pusher retries", pw.r.Method, path, err)
-		return false
-	}
-	pw.refused = true
-	msg := "the change was recorded, but the credential gateway core does not know it yet and judges by what it had (the hub retries): " + err.Error()
-	if pw.s.Store.NonSettingsGen() == pw.other0 {
-		// settings were all that moved: put them back — the write is not made
-		if after, err2 := pw.s.Store.FleetSettings(); err2 == nil {
-			pw.s.undoOwnSettings(pw.before, after)
-			msg = "the credential gateway core did not take the change, so it was not made: " + err.Error()
-		}
-	}
-	log.Printf("credgate push after %s %s: %v", pw.r.Method, path, err)
-	pw.ResponseWriter.Header().Set("Content-Type", "application/json")
-	pw.ResponseWriter.Header().Del("Content-Length")
-	pw.ResponseWriter.WriteHeader(http.StatusServiceUnavailable)
-	b, _ := json.Marshal(map[string]string{"error": CredgatePushFailed, "message": msg})
-	_, _ = pw.ResponseWriter.Write(b)
-	return true
-}
-
-// undoOwnSettings puts back the settings this request changed (before →
-// after) — only a key still holding what it wrote, so a concurrent write is
-// never undone.
-func (s *Server) undoOwnSettings(before, after map[string]string) {
-	now, err := s.Store.FleetSettings()
-	if err != nil {
-		log.Printf("credgate push: undo: %v", err)
-		return
-	}
-	at := time.Now()
-	keys := map[string]bool{}
-	for k := range before {
-		keys[k] = true
-	}
-	for k := range after {
-		keys[k] = true
-	}
-	for k := range keys {
-		if before[k] == after[k] || now[k] != after[k] {
-			continue
-		}
-		if err := s.Store.SetFleetSetting(k, before[k], at); err != nil { // "" deletes
-			log.Printf("credgate push: undo %s: %v", k, err)
-		}
-	}
 }
 
 func cloneSettings(m map[string]string) map[string]string {
