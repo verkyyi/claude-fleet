@@ -273,9 +273,13 @@
 #                                                   (key → body → claims); go test
 #   credgate-remote-renew                           tokenledger/hub/api fleet_session_cred.go (nodePassClaims:
 #                                                   renew / inspect carry Sub); credgate pushed.go; go test
-#   credgate-push-lag                               tokenledger/hub/api cred_push.go (credPushAnyWrite, credDocsSync,
-#                                                   RunCredPush's wake); store cred_docs_gen.go; go test
-#   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed); go test
+#   credgate-push-lag                               tokenledger/hub/api cred_push.go (RunCredPush's wake, backoff,
+#                                                   credPushHealth), cred_ensure.go (ensuringCore); store
+#                                                   cred_docs_gen.go; go test
+#   credgate-push-replicas                          tokenledger/hub/api cred_push.go (pushPass: credgate_push_seq,
+#                                                   uncached read, stale ⇒ re-read); store cred_docs_gen.go; go test
+#   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed,
+#                                                   svcCoreUnavailable), store ReturnSvcRun; go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3517,26 +3521,39 @@ drill_credgate_remote_renew() {
   CAP=120; local t0
   t0=$(now)
   credgate_has api/fleet_session_cred.go 'rn, err := s.cred().RenewPass(s.nodePassClaims(ep, host, user, now), req.Cred, now)' "renew sends the core no person (Sub)" || return 1
-  credgate_has api/fleet_session_cred.go 'out, ok := s.cred().InspectPass(s.nodePassClaims(ep, host, user, now), ir, ep.ID, now)' "inspect sends the core no claims" || return 1
+  credgate_has api/fleet_session_cred.go 's.CredRemote.Call(r.Context(), "InspectPass", &cl, []any{ir, ep.ID, now}' "inspect sends the core no claims" || return 1
   credgate_has credgate/remote_gen.go 'err := r.call(context.Background(), "InspectPass", &a0,' "the remote InspectPass sends no claims" || return 1
   credgate_has credgate/pushed.go 'h.claims == nil || h.claims.Sub == "" || h.claims.Endpoint != endpointID' "the core reads the login's person from somewhere other than the claims" || return 1
   credgate_go '远程接法：签发它的节点续期 200、核验 200（hub 把它判定的这个登录的人放进声明的 Sub）；别的节点、已不是这个人的登录照样拒（go test）' \
-    '^TestRemoteRenewInspect$' ./hub/api || return 1
+    '^(TestRemoteRenewInspect|TestRemoteInspectCoreDown)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
-# ---- credgate-push-lag: with the core on its own, every write that changes the
-# pushed documents reaches the core before it is answered (any route), a write
-# outside a request wakes the pusher, failures in a row are WARNINGs.
+# ---- credgate-push-lag: with the core on its own, a write wakes the pusher
+# (no request waits for the core, none is refused or undone for it); the four
+# calls that issue or lease push what they are judged by first and answer 503
+# when they cannot; failures are counted on /healthz and backed off.
 drill_credgate_push_lag() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has api/cred_push.go 's.credPushAnyWrite(w, r, next)' "only the three policy paths push before they answer" || return 1
-  credgate_has api/cred_push.go 'case <-wake:' "a write outside a request waits for the 30 s reconcile" || return 1
-  credgate_has api/cred_push.go 'WARNING credgate push: %d failed in a row' "pushes failing in a row are one quiet log line" || return 1
-  credgate_has store/cred_docs_gen.go 'func (s *Store) CredDocsGen() uint64' "nothing counts the writes the documents are made from" || return 1
-  credgate_go '远程接法：组织预算、机器加入在回答之前到核心，请求以外的写入 3 秒内到；核心停掉时设置写入 503 并放回、机器加入保留回答、连续失败计数；每个写推送表的函数都推动计数，翻译读的表都在清单上（go test）' \
-    '^(TestCredPushLag|TestCredPushEmbeddedNothing|TestCredDocTablesPinned|TestCredDocsWritesMoveTheGen)$' ./hub/api ./hub/store || return 1
+  credgate_has api/cred_push.go 'wake := s.Store.CredDocsWake()' "a write waits for the 30 s reconcile" || return 1
+  credgate_has api/cred_ensure.go 'func (c ensuringCore) MintPass(' "a pass is minted on documents the core may not have yet" || return 1
+  credgate_has api/cred_push.go 'body["credgate_push_failures"]' "pushes failing are only log lines" || return 1
+  credgate_has store/cred_docs_gen.go 'func (s *Store) CredDocsWake() <-chan struct{}' "nothing wakes the pusher on a write" || return 1
+  credgate_go '远程接法：写入唤醒推送、几百毫秒内到核心，回答不等核心；签发前先推它要的文档；核心停掉时写入照样 200 不放回、签发 503、/healthz 计失败和落后秒数、核心回来自己补齐；付款回调核心不在照样 204 解除试用；内嵌什么都不做（go test）' \
+    '^(TestCredPushWakes|TestCredPushCoreDown|TestCredEnsureBeforeUse|TestCredPushPayNotify|TestCredPushEmbeddedNothing|TestCredDocTablesPinned|TestCredDocsWritesWakeThePusher)$' ./hub/api ./hub/store || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-push-replicas: two hub replicas, one core — a replica whose
+# view is older never overwrites or drops what a newer one pushed.
+drill_credgate_push_replicas() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has store/cred_docs_gen.go 'func (s *Store) BumpCredDocsSeq(atLeast int64) (int64, error)' "a document's version is a process's clock" || return 1
+  credgate_has api/cred_push.go 's.Store.FreshSettings()' "the pusher translates a cached read" || return 1
+  credgate_go '远程接法两个副本：A 收紧并推，B 之前读的旧内容晚到被拒、B 随后对账不改、A 新加的键不被删；同库同版本；并发推结束在库的状态（go test）' \
+    '^TestCredPushTwoReplicas$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3547,7 +3564,8 @@ drill_credgate_remote_svc_mint() {
   CAP=120; local t0
   t0=$(now)
   credgate_has api/svc_runner.go 's.svcRemoteMintFailed(run, j.Attempt, err, now)' "a refused remote mint leaves the run running" || return 1
-  credgate_go '远程接法：核心拒签服务运行的通行证（服务被吊销）→ 运行当场结束、不挂到截止；核心不可达 → 选引擎那一步就结束（go test）' \
+  credgate_has api/svc_runner.go 'returned, rerr := s.Store.ReturnSvcRun(run.ID, attempt, run.Engine' "a core that did not answer fails the run" || return 1
+  credgate_go '远程接法：核心拒签（服务被吊销）→ 运行当场以 credential_refused 结束；核心不可达 → 这次尝试不算、放回队列，单引擎也照样再起，推送报核心不在时不再起新的（go test）' \
     '^(TestRemoteSvcPassMintFails|TestRemoteHubPass|TestRemoteHubPassRefused)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
