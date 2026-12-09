@@ -766,7 +766,10 @@ login write its own runtime and without root: a THIRD uid owns it.
   takes from its image — `conf/pod-image-inputs.list` (the recipe, the root keys,
   the updater's own code, the pod-etc init). The beat's `image.behind` says so,
   and the hub's roll (above) then moves just that pod; a lagging runtime is never
-  a reason. With the repo variable `NODE_IMAGE_KEY=pod` the train builds a node
+  a reason. A `-<path> <ERE>` line keys a file without the lines it names:
+  the Dockerfile's default MCP pins (`ARG MCP_NPM` / `MCP_FETCH_VERSION`, bumped
+  weekly by `.github/workflows/mcp-pin.yml`) roll no pod by themselves — they reach
+  pods with the next image a real input change builds (BREAK-IT `pod-mcp-pin-rolls`). With the repo variable `NODE_IMAGE_KEY=pod` the train builds a node
   image only for such a release and re-tags stable's otherwise — set it once
   every pod runs the sidecar (an image-owned pod still needs an image per
   release).

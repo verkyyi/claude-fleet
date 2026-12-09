@@ -1,0 +1,154 @@
+name: mcp pin
+
+# Keep the managed node image's default MCP servers current without a surprise
+# pod roll. The pins stay pins — extras/managed-node/Dockerfile's
+# `ARG MCP_NPM="<pkg>@<ver> …"` (context7 · playwright · github) and
+# `ARG MCP_FETCH_VERSION` (the uv tool mcp-server-fetch) — this only moves them.
+#
+# Once a week — Monday 02:47 UTC = 10:47 Beijing — and on workflow_dispatch:
+#
+#   bin/fleet-mcp-pin-bump.py bump rewrites the two ARG lines on master's head:
+#   each pin to its registry latest (`npm view <pkg> version`, PyPI's JSON for
+#   mcp-server-fetch), never backwards. Nothing moved ⇒ no PR (an open bump PR
+#   master has caught up with is closed). Something moved ⇒ ONE PR from the fixed
+#   branch `chore/mcp-pin-bump` (opened, or rewritten when the target moved; left
+#   alone — no push, no CI restart — when it already carries these pins), titled
+#   with old → new, and GitHub auto-merge (squash) is turned on: it lands when the
+#   ruleset's one required check, `CI 结论`, is green. A red gate leaves it open;
+#   next week's run rebuilds it on master's head.
+#
+# When a bump reaches pods: the two ARG lines are left out of the pod image key
+# (conf/pod-image-inputs.list's `-extras/managed-node/Dockerfile …` line, read by
+# the train's bin/fleet-node-image-key.sh with NODE_IMAGE_KEY=pod and by every
+# pod's beat, fleet-node-update.py pod_image_key). So the release that carries a
+# bump re-tags stable's node image and no pod's image reads behind — no roll. The
+# new pins are built into the next node image a real image input change makes,
+# and reach each pod in that image's roll wave (hub fleet_user_pod_roll.go: idle
+# pods only, fleet.user_pod_roll_concurrency at a time, fleet.user_pod_roll_window).
+# BREAK-IT `pod-mcp-pin-rolls`.
+#
+# The branch is pushed with STABLE_PUSH_TOKEN (environment release-sign, as
+# claude-pin.yml): GitHub starts no workflow for a push or a PR made with
+# GITHUB_TOKEN, so the PR's checks would never run. The PR is opened (and its
+# auto-merge turned on) with it too; if it may not, GITHUB_TOKEN does and one
+# empty commit pushed with the PAT starts the checks.
+run-name: ${{ github.event_name == 'workflow_dispatch' && 'mcp pin (dispatch)' || 'mcp pin' }}
+
+on:
+  schedule:
+    - cron: '47 2 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: mcp-pin
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  PIN_BRANCH: chore/mcp-pin-bump
+  DOCKERFILE: extras/managed-node/Dockerfile
+
+jobs:
+  bump:
+    name: 升 MCP 钉版
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-sign   # STABLE_PUSH_TOKEN: a push / PR GitHub starts checks for
+    permissions:
+      contents: write        # auto-merge (GITHUB_TOKEN fallback)
+      pull-requests: write   # open / edit / close the PR
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: bump the pins; open, update or close the one PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_TOKEN: ${{ secrets.STABLE_PUSH_TOKEN }}
+        run: |
+          set -uo pipefail
+          R=$GITHUB_REPOSITORY
+          RUN_URL="$GITHUB_SERVER_URL/$R/actions/runs/$GITHUB_RUN_ID"
+          MASTER=$(git rev-parse HEAD)
+          say() { echo "$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; }
+          push() {  # force the branch with the PAT (never GITHUB_TOKEN: no checks would run)
+            [ -n "$PUSH_TOKEN" ] || return 1
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)" \
+              push -q --force "https://github.com/$R.git" "HEAD:refs/heads/$PIN_BRANCH"
+          }
+          pr=$(gh pr list --repo "$R" --head "$PIN_BRANCH" --state open --json number --jq '.[0].number // empty') \
+            || { echo "::error::cannot list the open PRs"; exit 1; }
+
+          python3 bin/fleet-mcp-pin-bump.py bump --dockerfile "$DOCKERFILE" | tee plan.txt
+          rc=${PIPESTATUS[0]}; [ "$rc" = 0 ] || { echo "::error::fleet-mcp-pin-bump.py exited $rc"; exit "$rc"; }
+          n=$(sed -n 's/^changed=//p' plan.txt)
+          if [ "$n" = 0 ]; then
+            say "### MCP pins: already current"
+            if [ -n "$pr" ]; then
+              gh pr close "$pr" --repo "$R" --delete-branch \
+                --comment "master already carries these MCP pins (or newer) — closed by mcp-pin.yml ($RUN_URL)." \
+                && say "closed #$pr"
+            fi
+            exit 0
+          fi
+          title=$(sed -n 's/^title=//p' plan.txt)
+          changes=$(sed -n 's/^change=\([^ ]*\) \([^ ]*\) \([^ ]*\)$/- `\1` \2 → **\3**/p' plan.txt)
+          held=$(sed -n 's/^held=\([^ ]*\) \([^ ]*\) \([^ ]*\)$/- `\1` stays \2 (registry latest \3 is older)/p' plan.txt)
+          say "### $title"
+
+          # an open PR that already carries exactly these pins: leave it (no push, no CI restart)
+          if [ -n "$pr" ] && git fetch -q --depth 1 origin "$PIN_BRANCH" 2>/dev/null \
+             && [ "$(git show "FETCH_HEAD:$DOCKERFILE" | grep -E '^ARG MCP_(NPM|FETCH_VERSION)=')" = "$(grep -E '^ARG MCP_(NPM|FETCH_VERSION)=' "$DOCKERFILE")" ] \
+             && [ "$(gh pr view "$pr" --repo "$R" --json mergeable --jq .mergeable 2>/dev/null)" != CONFLICTING ]; then
+            say "#$pr already carries these pins — left as it is"
+          else
+            git config user.name "fleet mcp pin"
+            git config user.email "fleet-mcp-pin@users.noreply.github.com"
+            git checkout -q -B "$PIN_BRANCH" "$MASTER"
+            git commit -q -a -F - <<EOF || exit 1
+          $title
+
+          Weekly bump of the managed node image's default MCP server pins
+          (extras/managed-node/Dockerfile), by mcp-pin.yml ($RUN_URL).
+          The pins are left out of the pod image key: this alone rolls no pod.
+          EOF
+            push || { echo "::error::the branch push failed (STABLE_PUSH_TOKEN missing or refused)"; exit 1; }
+            {
+              echo "Moves the managed node image's default MCP server pins (\`extras/managed-node/Dockerfile\`) to each package's latest release:"
+              echo
+              echo "$changes"
+              [ -z "$held" ] || { echo; echo "$held"; }
+              echo
+              echo "Opened by \`mcp-pin.yml\` ([run]($RUN_URL)), the weekly bump (\`bin/fleet-mcp-pin-bump.py\`); GitHub auto-merge lands it once \`CI 结论\` is green."
+              echo
+              echo "**When it reaches pods:** not by itself. The two \`ARG\` lines are left out of the pod image key (\`conf/pod-image-inputs.list\`), so the release carrying this re-tags stable's node image and rolls no pod. The new pins are built into the next node image a real image input change makes, and reach each pod in that image's roll wave (idle pods, \`fleet.user_pod_roll_concurrency\` at a time, \`fleet.user_pod_roll_window\`)."
+            } > body.md
+            if [ -n "$pr" ]; then
+              gh pr edit "$pr" --repo "$R" --title "$title" --body-file body.md >/dev/null \
+                || echo "::warning::could not edit #$pr's title/body"
+              say "updated #$pr"
+            else
+              url=$(GH_TOKEN=$PUSH_TOKEN gh pr create --repo "$R" --base master --head "$PIN_BRANCH" --title "$title" --body-file body.md 2>pr.err) || {
+                cat pr.err
+                url=$(gh pr create --repo "$R" --base master --head "$PIN_BRANCH" --title "$title" --body-file body.md) \
+                  || { echo "::error::could not open the PR"; exit 1; }
+                # a PR GITHUB_TOKEN opened starts no checks: one PAT push does
+                git commit -q --allow-empty -m "ci: start the checks (the PR was opened with GITHUB_TOKEN)" && push \
+                  || { echo "::error::the PR's checks did not start"; exit 1; }
+              }
+              pr=${url##*/}
+              say "opened #$pr"
+            fi
+          fi
+          GH_TOKEN=$PUSH_TOKEN gh pr merge "$pr" --repo "$R" --auto --squash 2>/dev/null \
+            || gh pr merge "$pr" --repo "$R" --auto --squash \
+            || { echo "::error::could not turn on auto-merge for #$pr"; exit 1; }
+          say "#$pr: auto-merge on — lands when \`CI 结论\` is green"

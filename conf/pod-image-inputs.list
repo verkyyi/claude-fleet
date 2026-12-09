@@ -9,6 +9,9 @@
 # (`versions --json` → the beat's image.behind: the pod's image seed and its
 # runtime disagree on this set ⇒ the hub rolls the pod). `dir/` = every file
 # under it; a path = that file. Selftests are never inputs.
+# `-<path> <ERE>` keys <path> without its lines matching <ERE> (one space
+# between): a value a release may move WITHOUT a pod roll — it reaches pods with
+# the next image built for a real input change, in that image's roll wave.
 extras/managed-node/
 conf/release-keys/
 conf/pod-image-inputs.list
@@ -24,3 +27,6 @@ bin/fleet-provisioner.py
 bin/fleet_cluster_ticket.py
 bin/fleet_admin_ticket.py
 bin/fleet_ed25519.py
+# the default MCP servers' pins (.github/workflows/mcp-pin.yml bumps them weekly):
+# a bump alone builds no image and rolls no pod
+-extras/managed-node/Dockerfile ^ARG MCP_(NPM|FETCH_VERSION)=

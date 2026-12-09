@@ -2445,12 +2445,23 @@ def pod_image_key(tree):
     """sha256 over what a pod whose runtime is its updater sidecar's takes from
     its IMAGE (the files <tree>'s own conf/pod-image-inputs.list names, by path
     and content, selftests left out — the set bin/fleet-node-image-key.sh keys a
-    build on in its pod mode), or None: no list, or unreadable."""
+    build on in its pod mode), or None: no list, or unreadable. A `-<path> <ERE>`
+    line keys <path> without its lines matching <ERE> (the MCP pins: a bump alone
+    rolls no pod)."""
     try:
         with open(os.path.join(tree, POD_IMAGE_LIST)) as f:
-            pats = [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
+            lines = [l.strip() for l in f if l.strip() and not l.lstrip().startswith("#")]
     except OSError:
         return None
+    pats = [l for l in lines if not l.startswith("-")]
+    soft = {}
+    for l in lines:
+        fp, _, rx = l[1:].partition(" ")
+        if l.startswith("-") and fp and rx.strip():
+            try:
+                soft.setdefault(fp, []).append(re.compile(rx.strip()))
+            except re.error:
+                return None
     d = hashlib.sha256()
     try:
         files = []
@@ -2464,7 +2475,11 @@ def pod_image_key(tree):
                 files.append(pat)
         for rel in sorted(set(f for f in files if "selftest" not in f)):
             with open(os.path.join(tree, rel), "rb") as fh:
-                d.update(rel.encode() + b"\0" + hashlib.sha256(fh.read()).digest() + b"\0")
+                data = fh.read()
+            if rel in soft:
+                data = b"".join(ln for ln in data.splitlines(True)
+                                if not any(r.search(ln.decode("utf-8", "replace")) for r in soft[rel]))
+            d.update(rel.encode() + b"\0" + hashlib.sha256(data).digest() + b"\0")
     except OSError:
         return None
     return d.hexdigest()

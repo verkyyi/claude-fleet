@@ -112,7 +112,13 @@ RUN corepack enable --install-directory /usr/local/bin \
 # mcp-server-github's npx road the same way, and mcp-fetch.sh runs the uv tool's
 # mcp-server-fetch. A pin moves by editing these ARGs (uv's is the tools
 # stage's); `@latest` specs still ask the registry — the cluster's fleet-npm
-# (deploy/k8s/caches), never the internet.
+# (deploy/k8s/caches), never the internet. .github/workflows/mcp-pin.yml moves
+# them weekly (bin/fleet-mcp-pin-bump.py: each to its npm / PyPI latest, never
+# backwards; one PR, branch chore/mcp-pin-bump, merged on a green gate). The two
+# ARG lines are left out of the pod image key (conf/pod-image-inputs.list), so a
+# bump alone builds no image and rolls no pod: the new pins reach pods with the
+# next image a real input change builds, in that image's roll wave. Keep each
+# ARG on its one line — the bump script and that key match them by line.
 ARG MCP_NPM="@upstash/context7-mcp@4.3.0 @playwright/mcp@0.0.83 @modelcontextprotocol/server-github@2025.4.8"
 ARG MCP_FETCH_VERSION=2026.10.10
 RUN set -eu; cd /tmp; \

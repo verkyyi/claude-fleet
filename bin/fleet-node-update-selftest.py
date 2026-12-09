@@ -1133,6 +1133,35 @@ class V_PodSidecar(Sandbox):
         # an image-owned pod's beat carries no image reading
         self.assertNotIn("image", json.loads(self.cmd("versions", "--json", FLEET_NODE_UPDATE_OWNER="image").stdout))
 
+    def test_image_soft_pins(self):
+        """A `-<path> <ERE>` line of conf/pod-image-inputs.list: the repo's own
+        list keys the Dockerfile without its MCP pin ARGs, so a pin bump alone
+        leaves the image not behind (no roll) — any other line still is."""
+        seed = os.path.join(self.d, "seed")
+        self.staged(V1)
+        self.staged(V2)
+        df = lambda sha: os.path.join(self.root, sha, "extras", "managed-node", "Dockerfile")  # noqa: E731
+        pins = ('ARG MCP_NPM="@upstash/context7-mcp@4.3.0 @playwright/mcp@0.0.83"\n'
+                "ARG MCP_FETCH_VERSION=2026.10.10\n")
+        for sha in (V1, V2):
+            os.makedirs(os.path.dirname(df(sha)))
+            shutil.copy(os.path.join(REPO, "conf", "pod-image-inputs.list"), os.path.join(self.root, sha, "conf"))
+            with open(df(sha), "w") as f:
+                f.write("FROM base\n" + pins + "RUN npm i -g $MCP_NPM\n")
+        os.makedirs(seed)
+        shutil.copytree(os.path.join(self.root, V1), os.path.join(seed, V1), symlinks=True)
+        os.symlink(V1, os.path.join(seed, "current"))
+        self.move(V2)
+        behind = lambda: json.loads(self.cmd("versions", "--json", FLEET_NODE_SEED=seed).stdout)["image"]["behind"]  # noqa: E731
+        self.assertFalse(behind())
+        with open(df(V2), "w") as f:
+            f.write("FROM base\n" + pins.replace("0.0.83", "0.0.90").replace("2026.10.10", "2027.1.2")
+                    + "RUN npm i -g $MCP_NPM\n")
+        self.assertFalse(behind(), "an MCP pin bump alone must not make the image behind")
+        with open(df(V2), "a") as f:
+            f.write("RUN true\n")
+        self.assertTrue(behind(), "a recipe change beside the pins still rolls")
+
     def test_doctor_reads_the_sidecar(self):
         self.staged(V1)
         self.move(V1)
@@ -2257,6 +2286,7 @@ DRILLS = {
     "--drill-pod-sidecar": ["V_PodSidecar"],
     # pod-image-stale-sidecar: the beat's image reading
     "--drill-pod-image": ["V_PodSidecar.test_image_behind"],
+    "--drill-pod-mcp-pin": ["V_PodSidecar.test_image_soft_pins"],
 }
 
 

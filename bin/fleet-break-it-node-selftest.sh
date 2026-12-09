@@ -125,6 +125,9 @@
 #   pod-image-stale-sidecar  bin/fleet-node-update.py versions (pod_image_reading) +
 #                         bin/fleet-node-image-key.sh (FLEET_NODE_IMAGE_KEY_MODE=pod) +
 #                         tokenledger/hub/api/fleet_user_pod_roll.go (rollWanted)
+#   pod-mcp-pin-rolls     conf/pod-image-inputs.list's `-<path> <ERE>` line, read by
+#                         bin/fleet-node-image-key.sh (pod mode) + fleet-node-update.py
+#                         pod_image_key; bumped by bin/fleet-mcp-pin-bump.py
 #   pod-switch-keeps-sessions · pod-sidecar-no-current  the `fleet` container's half:
 #                         bin/fleet-node-supervisor.py restart_requested / pod_sidecar_tasks,
 #                         bin/fleet-node-update.py pod-report / pod-follow,
@@ -1413,6 +1416,42 @@ drill_pod_image_stale_sidecar() {
   go_half '^TestUserPodRollSidecarOnlyWhenImageBehind$' ./hub/api; case $? in 0) gohalf="入口一半：go test 边车 pod 只在镜像落后时滚、运行时落后不滚、镜像归属的照旧 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="运行时归边车的 pod：心跳的 image.behind 只在镜像种子与运行时对 pod-image-inputs.list 的文件看法不同时为真（测试文件不算，任一边没有清单就不说）；列车的 pod 模式键只为这些文件重建镜像、别的改动只打 tag，默认键照旧每棵树都建；${gohalf}"
+}
+
+# pod-mcp-pin-rolls: the default MCP servers are pinned in the node image's
+# Dockerfile (ARG MCP_NPM / MCP_FETCH_VERSION) and .github/workflows/mcp-pin.yml
+# bumps them weekly — the Dockerfile is a pod image input, so a bump alone built a
+# node image and made every sidecar pod's image.behind true: the hub rolled every
+# person's pod for nothing but newer MCP servers. conf/pod-image-inputs.list's
+# `-<path> <ERE>` line keys the Dockerfile without those ARG lines, in both keys:
+# the train's (fleet-node-image-key.sh, pod mode) and the beat's (pod_image_key).
+drill_pod_mcp_pin_rolls() {
+  CAP=120
+  local t0 out d k1 k2 k3
+  t0=$(now)
+  if ! out=$(python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=180).returncode)' \
+      python3 "$BIN/fleet-node-update-selftest.py" --drill-pod-mcp-pin 2>&1); then
+    WHY="$(printf '%s' "$out" | grep -E 'Error|FAIL|Timeout' | head -3 | tr '\n' ' ')"; return 1
+  fi
+  grep -qE '^-extras/managed-node/Dockerfile \^ARG MCP_' "$ROOT/conf/pod-image-inputs.list" \
+    || { WHY="conf/pod-image-inputs.list no longer leaves the MCP pins out of the key"; return 1; }
+  d="$WORK/podpin"; mkdir -p "$d/r/conf" "$d/r/extras/managed-node"
+  cp "$ROOT/conf/pod-image-inputs.list" "$d/r/conf/"
+  grep -E '^ARG MCP_(NPM|FETCH_VERSION)=' "$ROOT/extras/managed-node/Dockerfile" > "$d/pins" \
+    && [ "$(wc -l < "$d/pins" | tr -d ' ')" = 2 ] || { WHY="the Dockerfile does not carry exactly the two MCP pin ARGs"; return 1; }
+  { echo 'FROM base'; cat "$d/pins"; echo 'RUN true'; } > "$d/r/extras/managed-node/Dockerfile"
+  g() { git -C "$d/r" -c user.name=d -c user.email=d@example.com "$@" >/dev/null 2>&1; }
+  key() { FLEET_NODE_IMAGE_KEY_MODE=pod bash "$BIN/fleet-node-image-key.sh" "$d/r" HEAD; }
+  g init -q && g add -A && g commit -qm one || { WHY="no git fixture"; return 1; }
+  k1=$(key) || { WHY="pod mode gave no key"; return 1; }
+  python3 "$BIN/fleet-mcp-pin-bump.py" rewrite --dockerfile "$d/r/extras/managed-node/Dockerfile" \
+    --set @playwright/mcp=9.9.9 --set mcp-server-fetch=2099.1.1 >/dev/null || { WHY="the bump script could not rewrite the pins"; return 1; }
+  g commit -qam bump; k2=$(key)
+  printf 'RUN echo recipe\n' >> "$d/r/extras/managed-node/Dockerfile"; g commit -qam recipe; k3=$(key)
+  [ "$k1" = "$k2" ] || { WHY="an MCP pin bump alone changes the pod image key (a new image, every pod rolled)"; return 1; }
+  [ "$k2" != "$k3" ] || { WHY="a recipe change beside the pins no longer rebuilds"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="MCP 钉版周升（mcp-pin.yml）只改 Dockerfile 的两行 ARG：列车的 pod 模式键与心跳的 image.behind 都不算这两行（pod-image-inputs.list 的 -<path> <ERE>），只升钉版不建镜像、不滚 pod，等下一个真改了镜像输入的版本随它那一波滚动到 pod；同文件别的行照旧重建"
 }
 
 drill_pod_prune_in_use() {
