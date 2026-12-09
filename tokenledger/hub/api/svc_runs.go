@@ -604,6 +604,10 @@ func (s *Server) SvcRunFinish(id int64, state, code string, res *SvcRunResult, u
 // a bad template, a bad output or a spent quota would fail the same way again.
 func SvcRunRetryable(code string) bool { return code == SvcErrInfra }
 
+// svcLastAttempt is the highest attempt a run's Job can carry (a Job and its
+// key are per attempt, 1-9: ClusterSvcRunner.Start, store.ReturnSvcRun).
+const svcLastAttempt = 9
+
 // svcRetryMinLeft is the least of a run's deadline a retry must still have.
 const svcRetryMinLeft = time.Minute
 
@@ -660,8 +664,13 @@ func (s *Server) SvcRunFinishDetail(id int64, state, code, detail string, res *S
 	if err != nil {
 		return cur, err
 	}
-	if end.State == store.SvcRunFailed && svcFallbackAllowed(cur, end.ErrorCode) {
-		run, requeued, err := s.Store.RequeueSvcRun(id, now, svcRetryMinLeft)
+	if end.State == store.SvcRunFailed && cur.Attempt < svcLastAttempt && svcFallbackAllowed(cur, end.ErrorCode) {
+		// its first spent attempt only: attempt 1, or after the attempts a
+		// remote core returned unspent (svcCoreUnavailable) — never past the
+		// last attempt a Job can carry (a run whose eight returned attempts
+		// left it at 9 ends here, infra_error, instead of starting a 10th the
+		// runner cannot)
+		run, requeued, err := s.Store.RequeueSvcRunAt(id, 1+cur.Attempt-svcSpent(cur), now, svcRetryMinLeft)
 		if err != nil {
 			return run, err
 		}
@@ -711,6 +720,11 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 	if len(principals) == 0 {
 		return
 	}
+	// a remote core the pusher cannot reach mints no pass: start nothing that
+	// would only be put back (svcCoreUnavailable); the runs wait queued
+	if s.credCoreDown() {
+		return
+	}
 	settings, _ := s.Store.FleetSettings()
 	// a runner with a fixed number of slots (claude-fleet#4086): claim no more
 	// than it can start now; the rest wait in the queue, oldest first
@@ -721,6 +735,11 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 	for _, p := range principals {
 		if free == 0 {
 			break
+		}
+		// the core refuses this service's own documents: its passes are
+		// refused until they change — start none only to put it back (F2)
+		if s.credRefusedFor(p) {
+			continue
 		}
 		claimed, err := s.Store.ClaimSvcRunsUpTo(p, s.svcMaxRunning(settings, p), free, now)
 		if free > 0 {

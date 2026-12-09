@@ -214,10 +214,18 @@ func credPolicyOf(settings map[string]string, machine, principal string) credPol
 // it joined as, never the hostname it reports now. "" when unknown.
 func (s *Server) policyMachine(endpointID string) string {
 	et, err := s.Store.EndpointTrustOf(endpointID)
-	if err != nil || et.EnrolledHost == "" || et.EnrolledHost == "?" {
+	if err != nil {
 		return ""
 	}
-	return strings.ToLower(firstLabel(et.EnrolledHost))
+	return policyMachineOf(et.EnrolledHost)
+}
+
+// policyMachineOf is the machine an enrolled name is keyed on ("" for none).
+func policyMachineOf(host string) string {
+	if host == "" || host == "?" {
+		return ""
+	}
+	return strings.ToLower(firstLabel(host))
 }
 
 // credPolicyFor reads the settings and builds the policy for an endpoint

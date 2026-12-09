@@ -311,6 +311,9 @@ func (s *Store) putCredgateDoc(table string, d corestore.Doc) (bool, error) {
 	if d.Key == "" {
 		return false, errors.New("document needs a key")
 	}
+	if d.Body == "" {
+		return false, errors.New("document needs a body") // an empty body is a dropped document's mark
+	}
 	if d.UpdatedAt.IsZero() {
 		d.UpdatedAt = time.Now()
 	}
@@ -323,7 +326,7 @@ func (s *Store) putCredgateDoc(table string, d corestore.Doc) (bool, error) {
 	if n, err := res.RowsAffected(); err != nil || n == 1 {
 		return n == 1, err
 	}
-	cur, err := s.credgateDoc(table, d.Key)
+	cur, err := s.credgateDocRow(table, d.Key)
 	if err != nil {
 		return false, err
 	}
@@ -333,7 +336,21 @@ func (s *Store) putCredgateDoc(table string, d corestore.Doc) (bool, error) {
 	return false, corestore.ErrStaleDoc
 }
 
+// A dropped document stays as its tombstone: an empty body at the version it
+// was dropped at (deleteCredgateDoc), so a push from a pass that read before
+// the drop — a version no higher — is refused as stale instead of bringing it
+// back; a push above it replaces it. Readers never see a tombstone.
+
 func (s *Store) credgateDoc(table, key string) (*corestore.Doc, error) {
+	d, err := s.credgateDocRow(table, key)
+	if d != nil && d.Body == "" {
+		return nil, err
+	}
+	return d, err
+}
+
+// credgateDocRow is the row, a tombstone too.
+func (s *Store) credgateDocRow(table, key string) (*corestore.Doc, error) {
 	var d corestore.Doc
 	var at string
 	err := s.write.QueryRow(`SELECT doc_key, body, version, updated_at FROM `+table+` WHERE doc_key = ?`, key).
@@ -352,8 +369,10 @@ func (s *Store) credgateDocs(table, prefix string) ([]corestore.Doc, error) {
 	q, args := `SELECT doc_key, body, version, updated_at FROM `+table, []any{}
 	if prefix != "" {
 		// substr counts characters on both databases.
-		q += ` WHERE substr(doc_key, 1, ?) = ?`
+		q += ` WHERE substr(doc_key, 1, ?) = ? AND body <> ''`
 		args = append(args, utf8.RuneCountInString(prefix), prefix)
+	} else {
+		q += ` WHERE body <> ''`
 	}
 	rows, err := s.write.Query(q+` ORDER BY doc_key`, args...)
 	if err != nil {
@@ -373,8 +392,9 @@ func (s *Store) credgateDocs(table, prefix string) ([]corestore.Doc, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) deleteCredgateDoc(table, key string) (bool, error) {
-	res, err := s.write.Exec(`DELETE FROM `+table+` WHERE doc_key = ?`, key)
+func (s *Store) deleteCredgateDoc(table, key string, version int64) (bool, error) {
+	res, err := s.write.Exec(`UPDATE `+table+` SET body = '', version = ?, updated_at = ?
+		WHERE doc_key = ? AND body <> '' AND version < ?`, version, cgTime(time.Now()), key, version)
 	if err != nil {
 		return false, err
 	}
@@ -397,9 +417,10 @@ func (s *Store) CredgatePolicies(prefix string) ([]corestore.Doc, error) {
 	return s.credgateDocs("credgate_policies", prefix)
 }
 
-// DeleteCredgatePolicy withdraws a policy; false when there was none.
-func (s *Store) DeleteCredgatePolicy(key string) (bool, error) {
-	return s.deleteCredgateDoc("credgate_policies", key)
+// DeleteCredgatePolicy withdraws a policy no newer than version, leaving
+// its tombstone at version; false when there was none (or a newer one).
+func (s *Store) DeleteCredgatePolicy(key string, version int64) (bool, error) {
+	return s.deleteCredgateDoc("credgate_policies", key, version)
 }
 
 // PutCredgateBudget stores a subject's pushed budget rules (see putCredgateDoc).
@@ -417,9 +438,29 @@ func (s *Store) CredgateBudgets(prefix string) ([]corestore.Doc, error) {
 	return s.credgateDocs("credgate_budgets", prefix)
 }
 
-// DeleteCredgateBudget drops a subject's rules; false when there were none.
-func (s *Store) DeleteCredgateBudget(subject string) (bool, error) {
-	return s.deleteCredgateDoc("credgate_budgets", subject)
+// DeleteCredgateBudget drops a subject's rules no newer than version (a
+// tombstone stays, as DeleteCredgatePolicy); false when there were none.
+func (s *Store) DeleteCredgateBudget(subject string, version int64) (bool, error) {
+	return s.deleteCredgateDoc("credgate_budgets", subject, version)
+}
+
+// PruneCredgateTombstones deletes the tombstones dropped before before, in
+// both document tables (the core's Prune, TombstoneMaxAge), and answers how
+// many.
+func (s *Store) PruneCredgateTombstones(before time.Time) (int, error) {
+	total := 0
+	for _, table := range []string{"credgate_policies", "credgate_budgets"} {
+		res, err := s.write.Exec(`DELETE FROM `+table+` WHERE body = '' AND updated_at < ?`, cgTime(before))
+		if err != nil {
+			return total, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, err
+		}
+		total += int(n)
+	}
+	return total, nil
 }
 
 // ---- credgate_events

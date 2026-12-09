@@ -113,7 +113,10 @@ type Core interface {
 	MintPass(cl Claims, req MintRequest, now time.Time) (PassClaims, string, error)
 	RenewPass(cl Claims, tok string, now time.Time) (Renewal, error)
 	RevokePass(id, endpointID, actor, reason string, now time.Time) (SessionCred, bool, error)
-	InspectPass(req InspectRequest, endpointID string, now time.Time) (map[string]any, bool)
+	// InspectPass: cl carries the endpoint and the person the hub judges the
+	// login to be (Sub) — a remote core answers PrincipalForLease from it;
+	// embedded reads its own Hub and ignores cl.
+	InspectPass(cl Claims, req InspectRequest, endpointID string, now time.Time) (map[string]any, bool)
 	Passes(liveOnly bool, now time.Time, limit int) ([]SessionCred, error)
 	PassesSignedBefore(t, now time.Time) (int, error)
 	ForgetPass(id string)

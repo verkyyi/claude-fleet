@@ -332,7 +332,7 @@ func (s *Store) NodeHeartbeat(endpointID, hostname, osUser, machineID string, pr
 			return fmt.Errorf("stamp enrolled host: %w", err)
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			s.identGen.Add(1)
+			s.identityChanged()
 		}
 	}
 	// Its login likewise (task MPCX): the login its join recorded when there
@@ -349,7 +349,7 @@ func (s *Store) NodeHeartbeat(endpointID, hostname, osUser, machineID string, pr
 			return fmt.Errorf("stamp enrolled user: %w", err)
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			s.identGen.Add(1)
+			s.identityChanged()
 		}
 	}
 	return nil

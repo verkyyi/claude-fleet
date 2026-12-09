@@ -383,14 +383,39 @@ func (s *Store) SvcRunsIn(state string) ([]SvcRun, error) {
 // any of that does not hold — then the caller ends it as it would have.
 // queued_at is kept, so the retry is first in its principal's line.
 func (s *Store) RequeueSvcRun(id int64, now time.Time, minLeft time.Duration) (run SvcRun, requeued bool, err error) {
+	return s.RequeueSvcRunAt(id, 1, now, minLeft)
+}
+
+// RequeueSvcRunAt is RequeueSvcRun for the run's first SPENT attempt, which
+// is attempt 1 unless a remote credential gateway core put earlier attempts
+// back unspent (ReturnSvcRun).
+func (s *Store) RequeueSvcRunAt(id int64, attempt int, now time.Time, minLeft time.Duration) (run SvcRun, requeued bool, err error) {
 	res, err := s.write.Exec(`UPDATE svc_runs SET state = 'queued', started_at = '', error_code = ''
-		WHERE id = ? AND state = 'running' AND attempt = 1 AND deadline_at > ?`, id, svcTime(now.Add(minLeft)))
+		WHERE id = ? AND state = 'running' AND attempt = ? AND deadline_at > ?`, id, attempt, svcTime(now.Add(minLeft)))
 	if err != nil {
 		return SvcRun{}, false, err
 	}
 	n, _ := res.RowsAffected()
 	run, err = s.SvcRun(id)
 	return run, n == 1, err
+}
+
+// ReturnSvcRun puts a running run's attempt back in the queue UNSPENT: the
+// attempt never got its pass because a remote credential gateway core did not
+// answer (api svcCoreUnavailable). engine is what the run's engine was before
+// the attempt chose one, attempts the attempts list with this one marked
+// returned. The attempt number still advances (a Job and its key are per
+// attempt, 1-9), so returned is false at attempt 9 or with less than minLeft
+// of the deadline — then the caller ends the attempt as it would have.
+func (s *Store) ReturnSvcRun(id int64, attempt int, engine, attempts string, now time.Time, minLeft time.Duration) (returned bool, err error) {
+	res, err := s.write.Exec(`UPDATE svc_runs SET state = 'queued', started_at = '', error_code = '', engine = ?, attempts_json = ?
+		WHERE id = ? AND state = 'running' AND attempt = ? AND attempt < 9 AND deadline_at > ?`,
+		engine, attempts, id, attempt, svcTime(now.Add(minLeft)))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
 }
 
 // SvcRunsSince is every run that touched the window from since: still queued,

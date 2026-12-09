@@ -216,6 +216,9 @@ func (s *Server) Prune(now time.Time) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if _, err := s.cfg.Store.PruneCredgateTombstones(now.Add(-TombstoneMaxAge)); err != nil {
+		s.logRaw("tombstones", err)
+	}
 	total := 0
 	for _, n := range gone {
 		total += n
@@ -1467,6 +1470,14 @@ const MaxVersionAhead = time.Hour
 // have pulled yet.
 const EventsMaxAge = 7 * 24 * time.Hour
 
+// TombstoneMaxAge is how long a dropped document's tombstone is kept (Prune).
+// It only has to outlive a push that read before the drop: a pass and an
+// ensure run on 5 s clocks and a hub reads again past a stale answer, so
+// nothing still in the air after a week can be the read the tombstone keeps
+// out. A push older than that — none exists — would bring the document back
+// until the next pass dropped it again.
+const TombstoneMaxAge = 7 * 24 * time.Hour
+
 func (s *Server) special(name string) (specialFn, bool) {
 	st := s.cfg.Store
 	forget := func() { core, _ := s.coreFor(nil); core.ForgetPass("") }
@@ -1494,7 +1505,7 @@ func (s *Server) special(name string) (specialFn, bool) {
 			return encodeOut(nil, applied)
 		}
 	}
-	del := func(get func(string) (*corestore.Doc, error), rm func(string) (bool, error)) specialFn {
+	del := func(get func(string) (*corestore.Doc, error), rm func(string, int64) (bool, error)) specialFn {
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var key string
 			var version int64
@@ -1508,10 +1519,10 @@ func (s *Server) special(name string) (specialFn, bool) {
 			if cur == nil {
 				return encodeOut(nil, false)
 			}
-			if cur.Version > version {
+			if cur.Version >= version { // an equal version is not newer: the pusher skips it too
 				return nil, corestore.ErrStaleDoc
 			}
-			gone, err := rm(key)
+			gone, err := rm(key, version) // its tombstone keeps an older push out
 			if err != nil {
 				return nil, err
 			}
@@ -1519,14 +1530,37 @@ func (s *Server) special(name string) (specialFn, bool) {
 			return encodeOut(nil, gone)
 		}
 	}
-	stamps := func(all func(string) ([]corestore.Doc, error)) specialFn {
+	// stamps: every document's, or — one argument, a list of keys — only those
+	// (a hub's ensure confirming what it is about to rely on); a key the core
+	// does not hold (a tombstone too) is absent from the answer.
+	stamps := func(all func(string) ([]corestore.Doc, error), one func(string) (*corestore.Doc, error)) specialFn {
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
-			if err := decodeArgs(args); err != nil {
-				return nil, err
-			}
-			docs, err := all("")
-			if err != nil {
-				return nil, err
+			var docs []corestore.Doc
+			if len(args) == 1 {
+				var keys []string
+				if err := decodeArgs(args, &keys); err != nil {
+					return nil, err
+				}
+				if len(keys) > credgate.StampsMaxKeys {
+					return nil, &badArgs{fmt.Sprintf("%d keys, at most %d", len(keys), credgate.StampsMaxKeys)}
+				}
+				for _, k := range keys {
+					d, err := one(k)
+					if err != nil {
+						return nil, err
+					}
+					if d != nil {
+						docs = append(docs, *d)
+					}
+				}
+			} else {
+				if err := decodeArgs(args); err != nil {
+					return nil, err
+				}
+				var err error
+				if docs, err = all(""); err != nil {
+					return nil, err
+				}
 			}
 			out := make(map[string]credgate.DocStamp, len(docs))
 			for _, d := range docs {
@@ -1538,9 +1572,9 @@ func (s *Server) special(name string) (specialFn, bool) {
 	}
 	switch name {
 	case credgate.GWPolicyKeys:
-		return stamps(st.CredgatePolicies), true
+		return stamps(st.CredgatePolicies, st.CredgatePolicy), true
 	case credgate.GWBudgetKeys:
-		return stamps(st.CredgateBudgets), true
+		return stamps(st.CredgateBudgets, st.CredgateBudget), true
 	case credgate.GWPutPolicy:
 		return put(st.PutCredgatePolicy), true
 	case credgate.GWDeletePolicy:

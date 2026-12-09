@@ -600,7 +600,7 @@ type InspectRequest struct {
 // choosing an account, or forwarding a provider request. The original pass
 // may have expired, but only a valid held renewal of that SAME scope, held by
 // the issuing node (endpointID), can prove it. ok false = unverified.
-func (e embedded) InspectPass(req InspectRequest, endpointID string, now time.Time) (map[string]any, bool) {
+func (e embedded) InspectPass(_ Claims, req InspectRequest, endpointID string, now time.Time) (map[string]any, bool) {
 	original, why := e.ParsePass(req.Original, now)
 	if original == nil || (why != "" && why != "expired") {
 		return nil, false

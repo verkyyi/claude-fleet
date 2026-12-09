@@ -479,7 +479,13 @@ var ErrUnavailable = errors.New("credgate_unavailable")
 
 // Unavailable is a core that could not be asked; Why is safe to log (never
 // a key, a token or a claim).
-type Unavailable struct{ Why string }
+type Unavailable struct {
+	Why string
+	// Status is the HTTP status the core's address answered with; 0 when
+	// nothing answered (the transport failed or timed out) or the call never
+	// left this process.
+	Status int
+}
 
 func (e *Unavailable) Error() string { return "the credential gateway core did not answer: " + e.Why }
 

@@ -140,13 +140,13 @@ func (w *scrubbedStore) DeleteCredential(a0 string, a1 string, a2 string) error 
 	return w.err("DeleteCredential", o0)
 }
 
-func (w *scrubbedStore) DeleteCredgateBudget(a0 string) (bool, error) {
-	o0, o1 := w.in.DeleteCredgateBudget(a0)
+func (w *scrubbedStore) DeleteCredgateBudget(a0 string, a1 int64) (bool, error) {
+	o0, o1 := w.in.DeleteCredgateBudget(a0, a1)
 	return o0, w.err("DeleteCredgateBudget", o1)
 }
 
-func (w *scrubbedStore) DeleteCredgatePolicy(a0 string) (bool, error) {
-	o0, o1 := w.in.DeleteCredgatePolicy(a0)
+func (w *scrubbedStore) DeleteCredgatePolicy(a0 string, a1 int64) (bool, error) {
+	o0, o1 := w.in.DeleteCredgatePolicy(a0, a1)
 	return o0, w.err("DeleteCredgatePolicy", o1)
 }
 
@@ -258,6 +258,11 @@ func (w *scrubbedStore) PoolUsageLastAt(a0 string, a1 time.Time) (time.Time, err
 func (w *scrubbedStore) PruneCredgateEvents(a0 time.Time) (int, error) {
 	o0, o1 := w.in.PruneCredgateEvents(a0)
 	return o0, w.err("PruneCredgateEvents", o1)
+}
+
+func (w *scrubbedStore) PruneCredgateTombstones(a0 time.Time) (int, error) {
+	o0, o1 := w.in.PruneCredgateTombstones(a0)
+	return o0, w.err("PruneCredgateTombstones", o1)
 }
 
 func (w *scrubbedStore) PutCredential(a0 string, a1 string, a2 string, a3 []uint8, a4 string, a5 *time.Time, a6 time.Time) error {

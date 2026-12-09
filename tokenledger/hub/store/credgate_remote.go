@@ -1,11 +1,13 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // A remote credential gateway core's own reads and writes
@@ -218,4 +220,57 @@ func (s *Store) RetiredEndpointsSince(t time.Time) ([]RetiredEndpoint, error) {
 type RetiredEndpoint struct {
 	ID string
 	At time.Time
+}
+
+// CredgatePushPrincipalHas says whether id is one of CredgatePushPrincipals —
+// the same three tables, asked about one principal (api credDocsFor: a call's
+// own documents, in a number of queries that does not grow with the people).
+func (s *Store) CredgatePushPrincipalHas(id string) (bool, error) {
+	names, err := s.d.tables(s.read)
+	if err != nil {
+		return false, err
+	}
+	have := map[string]bool{}
+	for _, n := range names {
+		have[n] = true
+	}
+	q := `SELECT 1 FROM fleet_principals WHERE principal_id = ?`
+	args := []any{id}
+	if have["fleet_trials"] {
+		q += ` UNION SELECT 1 FROM fleet_trials WHERE principal = ?`
+		args = append(args, id)
+	}
+	if have["svc_principals"] {
+		q += ` UNION SELECT 1 FROM svc_principals WHERE id = ?`
+		args = append(args, id)
+	}
+	var one int
+	err = s.read.QueryRow(q+` LIMIT 1`, args...).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// EndpointEnrolledHosts is every live agent endpoint (ListEndpoints' rows)
+// whose enrolled name starts with prefix, case aside, by id → enrolled_host:
+// api credDocsFor's one read for a machine's endpoints. The caller keeps
+// only those whose name really is the machine's (its first label).
+func (s *Store) EndpointEnrolledHosts(prefix string) (map[string]string, error) {
+	rows, err := s.read.Query(`SELECT endpoint_id, enrolled_host FROM endpoints
+		WHERE kind = 'agent' AND retired_at IS NULL AND substr(lower(enrolled_host), 1, ?) = ?`,
+		utf8.RuneCountInString(prefix), strings.ToLower(prefix))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, host string
+		if err := rows.Scan(&id, &host); err != nil {
+			return nil, err
+		}
+		out[id] = host
+	}
+	return out, rows.Err()
 }

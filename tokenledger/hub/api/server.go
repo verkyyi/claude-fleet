@@ -383,8 +383,9 @@ type Server struct {
 	// a LivePage key, a trial's conversation. Read only when CredRemote is
 	// set — embedded the hub seals with the vault's key, as before
 	// (hubSeal, cred_core.go). Nil there: those features are off.
-	HubSeal    hubseal.Sealer
-	credPushed credPushState
+	HubSeal     hubseal.Sealer
+	credPushed  credPushState
+	credEnsured credEnsureState
 	// SessionCredKey signs session passes for untrusted machines
 	// (claude-fleet#1969, CCQUOTA_FLEET_SESSION_CRED_KEY[_FILE]); it never
 	// leaves the hub. Nil: /v1/fleet/session-cred answers 503.
@@ -1158,6 +1159,7 @@ func (s *Server) routes() *routeMux {
 		if s.ReadOnly {
 			body["mode"] = "read-only"
 		}
+		s.credPushHealth(body, time.Now()) // remote only
 		writeJSON(w, http.StatusOK, body)
 	})
 	// What a rolling release asks (claude-fleet#2125, deploy_probe.go): may

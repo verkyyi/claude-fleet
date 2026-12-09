@@ -22,7 +22,8 @@ import (
 var FleetSettingsTTL = 2 * time.Second
 
 type settingsCache struct {
-	gen atomic.Uint64 // moved by every write (settingsChanged)
+	gen  atomic.Uint64 // moved by every write (settingsChanged)
+	drop atomic.Uint64 // moved by FreshSettings: an answer read before it is not kept
 
 	mu    sync.Mutex
 	m     map[string]string
@@ -36,14 +37,14 @@ func (s *Store) settingsChanged() { s.settings.gen.Add(1) }
 
 // TouchSettings drops the cached settings for a write this package does not
 // see (a test editing rows directly).
-func (s *Store) TouchSettings() { s.settingsChanged() }
+func (s *Store) TouchSettings() { s.settingsChanged(); s.credDocsChanged() }
 
 // FleetSettings returns the hub's fleet settings (claude-fleet#1410), key →
 // value. Only keys someone set are here; defaults live with their readers.
 // The map is the caller's own.
 func (s *Store) FleetSettings() (map[string]string, error) {
 	c := &s.settings
-	gen := c.gen.Load()
+	gen, drop := c.gen.Load(), c.drop.Load()
 	c.mu.Lock()
 	if c.m != nil && c.atGen == gen && time.Since(c.at) < FleetSettingsTTL {
 		out := cloneSettings(c.m)
@@ -58,7 +59,7 @@ func (s *Store) FleetSettings() (map[string]string, error) {
 	c.mu.Lock()
 	// gen was read before the query: a write that landed meanwhile has moved
 	// it, and this answer is never served as the newer one.
-	if gen == c.gen.Load() {
+	if gen == c.gen.Load() && drop == c.drop.Load() {
 		c.m, c.at, c.atGen = m, time.Now(), gen
 	}
 	c.mu.Unlock()

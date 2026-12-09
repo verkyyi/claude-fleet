@@ -238,15 +238,15 @@ func (r *Remote) once(ctx context.Context, rt Route, cl *Claims, body []byte) (*
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(raw, &g)
-		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core refused the hub (%d %s)", rt.Name, resp.StatusCode, safeCode(g.Code))}
+		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core refused the hub (%d %s)", rt.Name, resp.StatusCode, safeCode(g.Code)), Status: resp.StatusCode}
 	case resp.StatusCode >= 500:
-		return nil, true, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode)}
+		return nil, true, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode), Status: resp.StatusCode}
 	default:
-		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode)}
+		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode), Status: resp.StatusCode}
 	}
 	var ans WireAnswer
 	if err := json.Unmarshal(raw, &ans); err != nil {
-		return nil, true, &Unavailable{Why: rt.Name + ": the answer is not the core's"}
+		return nil, true, &Unavailable{Why: rt.Name + ": the answer is not the core's", Status: resp.StatusCode}
 	}
 	return &ans, false, nil
 }
@@ -402,6 +402,12 @@ func (r *Remote) VerifyRelayPass2(tok string, now time.Time) (*RelayPass2Claims,
 	return c, why
 }
 
+// ForgetPass waits for the core's answer — every attempt of the call (10 s,
+// retried twice by default): the writes that call it revoke or narrow what a
+// pass may do, and they return only after the core dropped what it decided
+// from the old state. A hung core costs each such write that long (~30 s), as
+// on master — accepted (#5881 review round 5, F7; round 4 had let it go after
+// 250 ms, BREAK-IT credgate-core-hangs).
 func (r *Remote) ForgetPass(id string) {
 	r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))
 }
@@ -453,6 +459,24 @@ func (r *Remote) PolicyStamps(ctx context.Context) (map[string]DocStamp, error) 
 func (r *Remote) BudgetStamps(ctx context.Context) (map[string]DocStamp, error) {
 	var out map[string]DocStamp
 	err := r.call(ctx, GWBudgetKeys, nil, nil, []any{&out})
+	return out, err
+}
+
+// StampsMaxKeys bounds the keys one PolicyStampsOf / BudgetStampsOf names.
+const StampsMaxKeys = 512
+
+// PolicyStampsOf / BudgetStampsOf are what the core holds of these keys alone
+// (absent: not held). A core older than this answers it as a refusal (one
+// argument too many): the caller reads every stamp instead.
+func (r *Remote) PolicyStampsOf(ctx context.Context, keys []string) (map[string]DocStamp, error) {
+	var out map[string]DocStamp
+	err := r.call(ctx, GWPolicyKeys, nil, []any{keys}, []any{&out})
+	return out, err
+}
+
+func (r *Remote) BudgetStampsOf(ctx context.Context, keys []string) (map[string]DocStamp, error) {
+	var out map[string]DocStamp
+	err := r.call(ctx, GWBudgetKeys, nil, []any{keys}, []any{&out})
 	return out, err
 }
 

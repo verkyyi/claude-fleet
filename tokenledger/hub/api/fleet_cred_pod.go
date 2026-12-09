@@ -117,12 +117,22 @@ func podProvidersIn(settings map[string]string, machine, cluster string) map[str
 // looked up only when a per-cluster key or a cn cluster could change the
 // answer, so with neither it is podProvidersOf exactly.
 func (s *Server) podProvidersFor(settings map[string]string, machine string) map[string]bool {
+	return s.podProvidersVia(settings, machine, s.podCluster)
+}
+
+// podProvidersNow is podProvidersFor with the cluster read from the database
+// (podClusterNow): what a pushed m:<pod> document says.
+func (s *Server) podProvidersNow(settings map[string]string, machine string) map[string]bool {
+	return s.podProvidersVia(settings, machine, s.podClusterNow)
+}
+
+func (s *Server) podProvidersVia(settings map[string]string, machine string, clusterOf func(map[string]string, string) string) map[string]bool {
 	if machine == "" || !isClusterPodMachine(machine) {
 		return nil
 	}
 	cluster := ""
 	if clusterProvidersMatter(settings) {
-		cluster = s.podCluster(settings, machine)
+		cluster = clusterOf(settings, machine)
 	}
 	return podProvidersIn(settings, machine, cluster)
 }

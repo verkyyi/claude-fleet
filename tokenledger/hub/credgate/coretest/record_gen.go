@@ -174,9 +174,9 @@ func (r *recorder) ImportBrowser(a0 context.Context, a1 string, a2 string, a3 st
 	return r.c.ImportBrowser(a0, a1, a2, a3, a4, a5, a6)
 }
 
-func (r *recorder) InspectPass(a0 credgate.InspectRequest, a1 string, a2 time.Time) (map[string]interface{}, bool) {
+func (r *recorder) InspectPass(a0 credgate.Claims, a1 credgate.InspectRequest, a2 string, a3 time.Time) (map[string]interface{}, bool) {
 	r.note("InspectPass")
-	return r.c.InspectPass(a0, a1, a2)
+	return r.c.InspectPass(a0, a1, a2, a3)
 }
 
 func (r *recorder) Lease(a0 context.Context, a1 string, a2 string, a3 string) (credvault.Access, error) {

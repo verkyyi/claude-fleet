@@ -435,11 +435,11 @@ func TestEmbedInspectAndPreflight(t *testing.T) {
 	f := newFixture(t)
 	now := time.Now()
 	_, tok := f.mint(t, "w1", Codex)
-	out, ok := f.core.InspectPass(InspectRequest{Original: tok, Effective: tok, WorkerID: "w1", Provider: Codex}, epA, now)
+	out, ok := f.core.InspectPass(Claims{Endpoint: epA}, InspectRequest{Original: tok, Effective: tok, WorkerID: "w1", Provider: Codex}, epA, now)
 	if !ok || out["principal"] != alice || out["binding"] != nil {
 		t.Fatal(out, ok)
 	}
-	if _, ok := f.core.InspectPass(InspectRequest{Original: tok, Effective: tok, WorkerID: "w1", Provider: Codex}, "ep_other", now); ok {
+	if _, ok := f.core.InspectPass(Claims{Endpoint: epA}, InspectRequest{Original: tok, Effective: tok, WorkerID: "w1", Provider: Codex}, "ep_other", now); ok {
 		t.Fatal("another node attested the pass")
 	}
 	cl := Claims{Sub: alice, Machine: "mac", Endpoint: epA}

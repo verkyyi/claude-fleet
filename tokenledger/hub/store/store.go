@@ -88,6 +88,9 @@ type Store struct {
 
 	// settings caches FleetSettings (fleet_settings_cache.go).
 	settings settingsCache
+
+	// credDocs is CredDocsGen's own part and its wake-up (cred_docs_gen.go).
+	credDocs credDocsState
 }
 
 // Open opens (creating if needed) the database at path and applies the schema.
@@ -197,6 +200,7 @@ func openStoreApplied(d dialect, src, name string, applied bool) (*Store, error)
 	read.SetMaxOpenConns(readPoolFor(d))
 
 	st := &Store{read: read, write: write, d: d, src: src}
+	st.credDocs.wake = make(chan struct{}, 1)
 	if !applied {
 		if st.BackfilledRollup, err = ensureRollup(st); err != nil {
 			st.Close()
@@ -598,6 +602,7 @@ func (s *Store) Enroll(endpointID, label, tokenHash string) error {
 // gate that asks "is this token allowed to read the books?" would have to
 // answer before the token had ever said what it was.
 func (s *Store) EnrollKind(endpointID, label, tokenHash, kind string) error {
+	defer s.credDocsChanged()
 	_, err := s.write.Exec(`
 		INSERT INTO endpoints (endpoint_id, account_uuid, label, token_hash, enrolled_at, kind)
 		VALUES (?, NULL, ?, ?, ?, ?)`,

@@ -237,6 +237,7 @@ func (s *Store) NamePrincipal(id, displayName string) error {
 // colleague onboarded by hand before the hub knew them). It refuses to change
 // the login of a principal that already has one.
 func (s *Store) AdoptPrincipal(id, login, displayName string, at time.Time) (*Principal, error) {
+	defer s.credDocsChanged()
 	p, err := s.Principal(id)
 	switch {
 	case err == nil:

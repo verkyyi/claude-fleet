@@ -51,3 +51,19 @@ func TestRemoteRenewInspect(t *testing.T) {
 		t.Fatal("remote inspect for a login that is nobody now")
 	}
 }
+
+// TestRemoteInspectCoreDown (#5881 review): /inspect with the core gone says
+// so — 503 credgate_unavailable — never 403 «unverified».
+func TestRemoteInspectCoreDown(t *testing.T) {
+	h, node, _, fleet, _ := sessHarness(t)
+	_, srv := remoteCore(t, h)
+	issued := sessIssue(t, h, node, fleet, map[string]any{"providers": []string{"codex"}})
+	cred := issued["cred"].(string)
+	wid := assertClaims(fleet, time.Now()).WorkerID
+	srv.Close()
+	st, out := sessDo(t, h, http.MethodPost, "/v1/fleet/session-cred/inspect", node, "",
+		map[string]any{"original": cred, "effective": cred, "worker_id": wid, "provider": "codex"})
+	if st != http.StatusServiceUnavailable || out["error"] != "credgate_unavailable" {
+		t.Fatalf("remote inspect with the core gone: %d %v", st, out)
+	}
+}

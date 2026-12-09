@@ -293,10 +293,10 @@ func (r *Remote) RevokePass(a0 string, a1 string, a2 string, a3 string, a4 time.
 	return o0, o1, err
 }
 
-func (r *Remote) InspectPass(a0 InspectRequest, a1 string, a2 time.Time) (map[string]any, bool) {
+func (r *Remote) InspectPass(a0 Claims, a1 InspectRequest, a2 string, a3 time.Time) (map[string]any, bool) {
 	var o0 map[string]any
 	var o1 bool
-	err := r.call(context.Background(), "InspectPass", nil, []any{a0, a1, a2}, []any{&o0, &o1})
+	err := r.call(context.Background(), "InspectPass", &a0, []any{a1, a2, a3}, []any{&o0, &o1})
 	r.lost("InspectPass", err)
 	return o0, o1
 }

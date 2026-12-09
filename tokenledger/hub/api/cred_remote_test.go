@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,6 +82,9 @@ func TestCredPushGate(t *testing.T) {
 	code, out := h.post(t, "/v1/fleet/settings", map[string]any{"key": key, "value": `[]`})
 	if code != http.StatusServiceUnavailable || out["error"] != CredgatePushFailed {
 		t.Fatalf("a write the core did not take: %d %v", code, out)
+	}
+	if msg, _ := out["message"].(string); strings.Contains(msg, key) || strings.Contains(msg, "policy") || strings.Contains(msg, "stamps") {
+		t.Fatalf("the caller is told the documents' details: %q", msg) // they go to the hub's log
 	}
 	settings, _ := h.srv.Store.FleetSettings()
 	if settings[key] != `"*"` {

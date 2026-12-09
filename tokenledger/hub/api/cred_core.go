@@ -23,7 +23,7 @@ import (
 // list in cred_core_guard_test.go.
 func (s *Server) cred() credgate.Core {
 	if s.CredRemote != nil {
-		return s.CredRemote // the core on its own (cred_remote.go)
+		return ensuringCore{s.CredRemote, s} // the core on its own (cred_remote.go), documents first (cred_ensure.go)
 	}
 	return credgate.EmbedWith(credgate.Deps{
 		Vault:          s.Vault,
