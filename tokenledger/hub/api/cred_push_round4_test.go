@@ -555,8 +555,14 @@ func TestCredPushKeyRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	coreHas(t, h.srv, core, "pool.paused.acct1", "a write after a refused key")
+	// the core takes it again: nothing wakes the pusher, so the next reconcile
+	// (CredPushEvery) carries it — a refused key is retried there, not per call
 	front.refuse.Store("")
-	coreHas(t, h.srv, core, TrialCredAllowKey, "the key the core takes again")
+	waitFor(t, CredPushEvery+5*time.Second, "the key the core takes again", func() bool {
+		docs, err := h.srv.CredPushDocs(time.Now())
+		d, _ := core.CredgatePolicy(TrialCredAllowKey)
+		return err == nil && d != nil && d.Body == docs.Policies[TrialCredAllowKey]
+	})
 	waitFor(t, CredPushEvery+5*time.Second, "/healthz back to no refused key", func() bool {
 		return healthz(t, h)["credgate_push_refused"] == "0"
 	})
