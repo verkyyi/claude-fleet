@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"log"
 	"sync/atomic"
 	"time"
 )
@@ -11,18 +12,21 @@ import (
 // (api/cred_push.go CredPushDocs: settings, endpoints and their enrolled
 // names, accounts, principals and their identities, organizations and pools,
 // cluster pods, spares, entry homes). Every write that can change those
-// documents wakes the hub's pusher — settingsChanged, identityChanged or
-// credDocsChanged, deferred at the top of the writing function — so a remote
-// core hears of it in milliseconds instead of at the next reconcile
-// (CredDocsWake). The wake is in memory only: no write here touches the
-// database, and embedded nobody listens (docs/dev/CRED-GATEWAY.md §5.8, BREAK-IT
-// credgate-push-lag). TestCredDocsWritesWakeThePusher holds every store function
-// that writes a table CredPushDocs reads to it.
+// documents calls credDocsChanged — directly, through identityChanged, or
+// for one setting through settingWritten, which skips the keys no document
+// reads (SetCredDocsQuiet: an events cursor is not a document) — deferred at
+// the top of the writing function, so it runs right after the write committed.
+// TestCredDocsWritesWakeThePusher holds every store function that writes a
+// table CredPushDocs reads to it.
 //
-// The version a document is pushed at is the database's, not a clock's:
-// credgate_push_seq (CredDocsSeq), a table only a remote hub's pusher creates
-// and moves — so a replica whose view is behind can never push over a newer
-// one (api pushPass).
+// credDocsChanged does two things. In memory it moves CredDocsGen and wakes
+// the hub's pusher (CredDocsWake). On a remote hub only (SetCredDocsRemote) it
+// also moves the documents' version in the database, credgate_push_seq — the
+// same counter on every replica — so a replica whose pusher is stuck, backing
+// off or gone still moves it, and another replica's call that issues or leases
+// sees that its documents may be behind (api credDocsEnsure). Embedded the
+// flag is never set: no table, no database write (docs/dev/CRED-GATEWAY.md
+// §5.8, BREAK-IT credgate-push-lag / credgate-push-replicas).
 
 // CredDocTables are the tables api.CredPushDocs reads: TestCredDocsWritesWakeThePusher
 // holds their writers to the wake, api TestCredDocTablesPinned holds this list
@@ -33,23 +37,46 @@ var CredDocTables = []string{
 }
 
 type credDocsState struct {
-	gen  atomic.Uint64 // credDocsChanged's own part of CredDocsGen
-	wake chan struct{}
+	gen    atomic.Uint64 // CredDocsGen
+	wake   chan struct{}
+	remote atomic.Bool                       // SetCredDocsRemote: writes move credgate_push_seq
+	quiet  atomic.Pointer[func(string) bool] // SetCredDocsQuiet
 }
 
 // CredDocsGen moves with every write on this replica that can change the
 // pushed documents (in memory; another replica's writes move its own).
-func (s *Store) CredDocsGen() uint64 {
-	return s.settings.gen.Load() + s.identGen.Load() + s.credDocs.gen.Load()
-}
+func (s *Store) CredDocsGen() uint64 { return s.credDocs.gen.Load() }
 
 // CredDocsWake is signalled (at most one pending) when CredDocsGen moves.
 func (s *Store) CredDocsWake() <-chan struct{} { return s.credDocs.wake }
 
-// credDocsChanged moves CredDocsGen for a write settings and identity do not
-// cover (organizations, pools, cluster pods, trials, principals, endpoints'
-// enrollment). It never moves IdentityGen.
-func (s *Store) credDocsChanged() { s.credDocs.gen.Add(1); s.credDocsPoke() }
+// SetCredDocsRemote makes every document write move credgate_push_seq right
+// after it commits (a remote hub, once the table exists: EnsureCredDocsSeq).
+func (s *Store) SetCredDocsRemote() { s.credDocs.remote.Store(true) }
+
+// SetCredDocsQuiet names the settings no pushed document reads (the api's
+// cursors and bookkeeping): writing one wakes nobody and moves no version.
+func (s *Store) SetCredDocsQuiet(quiet func(key string) bool) { s.credDocs.quiet.Store(&quiet) }
+
+// credDocsChanged: a write that can change the pushed documents committed.
+// It never moves IdentityGen.
+func (s *Store) credDocsChanged() {
+	s.credDocs.gen.Add(1)
+	if s.credDocs.remote.Load() {
+		if _, err := s.write.Exec(`UPDATE credgate_push_seq SET seq = seq + 1 WHERE id = 1`); err != nil {
+			log.Printf("store: credgate_push_seq: %v", err) // the pusher's next pass still carries the write
+		}
+	}
+	s.credDocsPoke()
+}
+
+// settingWritten is credDocsChanged for one setting, unless no document reads it.
+func (s *Store) settingWritten(key string) {
+	if q := s.credDocs.quiet.Load(); q != nil && (*q)(key) {
+		return
+	}
+	s.credDocsChanged()
+}
 
 // TouchCredDocs moves CredDocsGen for a write this package does not see.
 func (s *Store) TouchCredDocs() { s.credDocsChanged() }
@@ -63,6 +90,11 @@ func (s *Store) credDocsPoke() {
 	default:
 	}
 }
+
+// FleetSettingsNow reads fleet_settings from the database, past this
+// replica's cache and without touching it (a remote hub's translation of the
+// pushed documents: api credDocsFor / pushPass). Embedded nothing calls it.
+func (s *Store) FleetSettingsNow() (map[string]string, error) { return s.readFleetSettings() }
 
 // FreshSettings makes the next FleetSettings on this replica read the table,
 // not the cache (the pusher's translation, api pushPass): nothing older than
@@ -89,7 +121,8 @@ func (s *Store) EnsureCredDocsSeq(now time.Time) error {
 }
 
 // CredDocsSeq is the documents' version now: the same on every replica for
-// the same database, moved only by BumpCredDocsSeq.
+// the same database, moved by every document write on a remote hub
+// (credDocsChanged) and by BumpCredDocsSeq.
 func (s *Store) CredDocsSeq() (int64, error) {
 	var v int64
 	err := s.write.QueryRow(`SELECT seq FROM credgate_push_seq WHERE id = 1`).Scan(&v)
@@ -100,9 +133,8 @@ func (s *Store) CredDocsSeq() (int64, error) {
 }
 
 // BumpCredDocsSeq moves the version past the one it holds and at least to
-// atLeast, and returns it: a pusher calls it after a write on its replica
-// (before it reads what the write changed) and when the core holds a version
-// as high as its own (before it reads again).
+// atLeast, and returns it: a pusher calls it when the core holds a version as
+// high as its own with another body (before it reads again).
 func (s *Store) BumpCredDocsSeq(atLeast int64) (int64, error) {
 	var v int64
 	err := s.write.QueryRow(`UPDATE credgate_push_seq SET seq = CASE WHEN seq + 1 > ? THEN seq + 1 ELSE ? END

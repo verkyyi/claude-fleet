@@ -13,8 +13,11 @@ import (
 	"testing"
 )
 
-// credDocsBumps are the calls that wake the pusher (and move CredDocsGen).
-var credDocsBumps = map[string]bool{"settingsChanged": true, "identityChanged": true,
+// credDocsBumps are the calls that wake the pusher, move CredDocsGen and (a
+// remote hub) the documents' version. settingsChanged is not one: it drops
+// the settings cache only; settingWritten goes by the key (a quiet one moves
+// nothing).
+var credDocsBumps = map[string]bool{"settingWritten": true, "identityChanged": true,
 	"credDocsChanged": true, "TouchCredDocs": true, "TouchIdentity": true, "TouchSettings": true}
 
 // credDocsExempt are writes of those tables that need not wake the pusher,
@@ -23,7 +26,11 @@ var credDocsBumps = map[string]bool{"settingsChanged": true, "identityChanged": 
 // branch does not count — or be reached only from functions that do.
 var credDocsExempt = map[string]string{
 	// at open, before any hub pushes anything
-	"migrate *": "open", "backfillEnrolledUser endpoints": "open", "bootstrapOrgs hub_orgs": "open",
+	"ensureFleetAccounts fleet_accounts": "open (schema and the restart's own clean-up, before any push)",
+	"EnsureNodes fleet_settings":         "open (schema and defaults, before any push)",
+	// the repo owner's task selection (task-authority:owner:*): no pushed document reads it
+	"saveOwnerAuthority fleet_settings": "task-authority:owner:<owner> is read by task placement only, never by CredPushDocs",
+	"migrate *":                         "open", "backfillEnrolledUser endpoints": "open", "bootstrapOrgs hub_orgs": "open",
 	"bootstrapOrgs hub_pools": "open", "memberLimitsTokens fleet_settings": "open (migration)",
 	"removePoolMoveWhenFull fleet_settings": "open (migration)", "removeSpotNodes fleet_settings": "open (migration)",
 	"removeCompanyBusiness fleet_settings": "open (migration)",

@@ -33,11 +33,11 @@ type settingsCache struct {
 
 // settingsChanged drops the cached settings: deferred at the top of every
 // store function that writes fleet_settings.
-func (s *Store) settingsChanged() { s.settings.gen.Add(1); s.credDocsPoke() }
+func (s *Store) settingsChanged() { s.settings.gen.Add(1) }
 
 // TouchSettings drops the cached settings for a write this package does not
 // see (a test editing rows directly).
-func (s *Store) TouchSettings() { s.settingsChanged() }
+func (s *Store) TouchSettings() { s.settingsChanged(); s.credDocsChanged() }
 
 // FleetSettings returns the hub's fleet settings (claude-fleet#1410), key →
 // value. Only keys someone set are here; defaults live with their readers.
