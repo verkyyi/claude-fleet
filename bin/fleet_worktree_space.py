@@ -40,6 +40,14 @@ One place for the questions the disk-space rails ask of a worktree:
                            output as a tar (refused over ARCHIVE_IGNORED_MAX), and
                            meta.json saying how to put it back. Every part is
                            verified before the caller may drop anything.
+  transition_stale(conf)   free a fleet TRANSITION lock (`rotating/<wt>.transfer-lock`,
+                           fleet_transition_lock_take's mkdir) whose owner died:
+                           only the `pid` file inside, that pid gone, the lock
+                           older than TRANSITION_MIN_AGE. One with a `request`
+                           (an unknown completion kept for recovery, #4775) or
+                           anything else inside, or a live (or recycled) pid, is
+                           never touched. A held lock keeps the worktree from every
+                           reaper («transition retained») and every mover.
 
 REGEN_DIRS / REGEN_FILES are the regenerable build output: a worktree whose
 ignored files are all of it loses nothing a build or an install cannot make
@@ -526,6 +534,72 @@ def _archive(wt, dest, now=None):
     return True, "archived", info
 
 
+TRANSITION_MIN_AGE = 600
+
+
+def _pid_gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False        # another login's, or unreadable: alive
+    return False
+
+
+def transition_stale(conf_dir, dry=False, now=None):
+    """[(lock, freed, why)] over $conf_dir/rotating/*.transfer-lock — see the module doc."""
+    import shutil
+    import time
+    now = time.time() if now is None else now
+    d = os.path.join(conf_dir, "rotating")
+    try:
+        names = sorted(os.listdir(d))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        lock = os.path.join(d, n)
+        if not n.endswith(".transfer-lock") or os.path.islink(lock) or not os.path.isdir(lock):
+            continue
+        try:
+            inside = set(os.listdir(lock))
+            age = now - os.lstat(lock).st_mtime
+        except OSError:
+            continue
+        if "request" in inside:
+            out.append((lock, False, "a kept request — recovery's, not ours"))
+            continue
+        if inside - {"pid"}:
+            out.append((lock, False, "holds %s" % ",".join(sorted(inside - {"pid"}))))
+            continue
+        if age < TRANSITION_MIN_AGE:
+            out.append((lock, False, "taken %ds ago" % age))
+            continue
+        try:
+            with open(os.path.join(lock, "pid")) as f:
+                pid = int(f.read().strip() or "0")
+        except (OSError, ValueError):
+            pid = 0
+        if pid > 0 and not _pid_gone(pid):
+            out.append((lock, False, "owner pid %d alive" % pid))
+            continue
+        why = ("owner pid %d gone" % pid if pid > 0 else "no owner recorded") + ", %dh old" % (age // 3600)
+        if dry:
+            out.append((lock, True, why))
+            continue
+        # one rename takes it out of every taker's way; then the dir goes
+        tomb = "%s.stale-%d-%d" % (lock, pid, int(now))
+        try:
+            os.rename(lock, tomb)
+        except OSError as e:
+            out.append((lock, False, why + " — could not free: %s" % e))
+            continue
+        shutil.rmtree(tomb, ignore_errors=True)
+        out.append((lock, True, why))
+    return out
+
+
 def _locked_run(lockpath, fn):
     import fcntl
     try:
@@ -546,6 +620,14 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "archive":
     _ok, _why, _info = archive(sys.argv[2], sys.argv[3])
     print(sys.argv[3] if _ok else _why)
     sys.exit(0 if _ok else 1)
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "transition-stale":
+    # fleet_worktree_space.py transition-stale [--dry-run] <FLEET_CONF_DIR> — one line a lock
+    _dry = "--dry-run" in sys.argv[2:]
+    _cd = [a for a in sys.argv[2:] if a != "--dry-run"]
+    for _l, _done, _why in transition_stale(_cd[0] if _cd else "", _dry):
+        print("%s %s (%s)" % ("FREE" if _done and not _dry else "would-free" if _done else "HELD", os.path.basename(_l), _why))
+    sys.exit(0)
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "unlock-stale":
     # fleet_worktree_space.py unlock-stale [--dry-run] <main>… — one line a locked worktree

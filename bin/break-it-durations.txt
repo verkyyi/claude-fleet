@@ -78,6 +78,7 @@
 3.0 worktree-lock-orphaned
 18.0 hub-stable-stuck-unseen
 16.0 scratch-abandoned-pins-disk
+2.0 transition-lock-orphaned
 8.0 disk-tiers-too-late
 6.6 detach-no-console
 0.7 cert-expiry-no-client

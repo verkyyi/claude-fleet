@@ -1988,7 +1988,10 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # A worktree lock whose owner is gone is let go before worktree-autoclean decides:
 # a dead `claude agent … (pid N)`, a closed `T<n>` record, git's ownerless
 # `added with --lock` with nothing inside and no write for LOCK_IDLE. A lock with
-# any other reason is a person's and is never touched.
+# any other reason is a person's and is never touched. The same switch frees a
+# fleet transition lock (`rotating/<wt>.transfer-lock`) that holds only the pid of
+# a process that died, 10 minutes on — one kept for recovery (a `request` inside)
+# or with a live owner is never touched.
 # @label=Let go of orphaned worktree locks @group=disk @tier=advanced @scope=global @edit=bool
 #FLEET_WORKTREE_UNLOCK_STALE=1
 # @label=Ownerless worktree lock idle for @group=disk @tier=advanced @scope=global @edit=int @unit=seconds

@@ -1100,6 +1100,16 @@ drill_scratch_abandoned_pins_disk() {
   WHAT='窗口没了超过 14 天的 scratch：未提交改动、未推送提交、非构建产物的忽略文件先存档（可恢复、已校验），再丢进回收站，分支保留；最近用过的、有窗口的、任务没收口的不动'
 }
 
+# transition-lock-orphaned: 17 worktrees sat KEEP «transition retained» for good —
+# transfer-locks holding only the pid of a mover / reaper that had died.
+drill_transition_lock_orphaned() {
+  CAP=20; local t0 out
+  t0=$(now)
+  out=$(bash "$BIN/transition-lock-stale-selftest.sh" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  SECS=$(since "$t0")
+  WHAT='主人进程已死的过渡锁（只剩 pid、超过 10 分钟）放开，worktree 回到回收规则；主人活着、刚拿的、留着 request 的、里面有别的东西的不动'
+}
+
 # agent-file-broken (issue #3122, EPIC #3111 C11): a custom session is a standard
 # agent file (`--as <name>` → `claude --agent <name>`). One written badly (a
 # frontmatter that cannot be read) or not there would open a session that is not

@@ -4724,7 +4724,9 @@ fleet_rotate_lease_take() {   # $1=worktree dir  [$2=note]  [$3=ttl seconds]
 }
 
 # Transition exclusion is distinct from the janitor's TTL lease. All movers use
-# transfer's atomic mkdir; a crashed owner is left for inspection, never guessed.
+# transfer's atomic mkdir; a crashed owner's kept request is left for inspection,
+# never guessed — only a lock holding nothing but a dead pid is freed, by
+# worktree-autoclean (fleet_worktree_space.py transition-stale).
 fleet_transition_lock_take() {
   local lock
   lock="$(fleet_rotate_lease_file "$1").transfer-lock" || return 1
