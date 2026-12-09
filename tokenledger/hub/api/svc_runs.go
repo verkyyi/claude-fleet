@@ -604,6 +604,10 @@ func (s *Server) SvcRunFinish(id int64, state, code string, res *SvcRunResult, u
 // a bad template, a bad output or a spent quota would fail the same way again.
 func SvcRunRetryable(code string) bool { return code == SvcErrInfra }
 
+// svcLastAttempt is the highest attempt a run's Job can carry (a Job and its
+// key are per attempt, 1-9: ClusterSvcRunner.Start, store.ReturnSvcRun).
+const svcLastAttempt = 9
+
 // svcRetryMinLeft is the least of a run's deadline a retry must still have.
 const svcRetryMinLeft = time.Minute
 
@@ -660,9 +664,12 @@ func (s *Server) SvcRunFinishDetail(id int64, state, code, detail string, res *S
 	if err != nil {
 		return cur, err
 	}
-	if end.State == store.SvcRunFailed && svcFallbackAllowed(cur, end.ErrorCode) {
+	if end.State == store.SvcRunFailed && cur.Attempt < svcLastAttempt && svcFallbackAllowed(cur, end.ErrorCode) {
 		// its first spent attempt only: attempt 1, or after the attempts a
-		// remote core returned unspent (svcCoreUnavailable)
+		// remote core returned unspent (svcCoreUnavailable) — never past the
+		// last attempt a Job can carry (a run whose eight returned attempts
+		// left it at 9 ends here, infra_error, instead of starting a 10th the
+		// runner cannot)
 		run, requeued, err := s.Store.RequeueSvcRunAt(id, 1+cur.Attempt-svcSpent(cur), now, svcRetryMinLeft)
 		if err != nil {
 			return run, err

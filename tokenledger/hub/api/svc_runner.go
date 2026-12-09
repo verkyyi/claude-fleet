@@ -124,7 +124,7 @@ func (c *ClusterSvcRunner) Start(ctx context.Context, run store.SvcRun) error {
 	if err != nil {
 		return err
 	}
-	if run.Attempt < 1 || run.Attempt > 9 {
+	if run.Attempt < 1 || run.Attempt > svcLastAttempt {
 		return fmt.Errorf("attempt %d is not 1-9", run.Attempt)
 	}
 	key, err := svcMintKey()

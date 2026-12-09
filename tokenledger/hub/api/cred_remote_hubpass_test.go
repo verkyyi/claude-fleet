@@ -293,7 +293,7 @@ func TestRemoteSvcPassMintFails(t *testing.T) {
 				}
 			}
 			// the pusher says the core is down: nothing more is started
-			h.srv.credPushed.outcome(&credgate.Unavailable{Why: "drill"}, time.Now(), time.Now(), 0, 0)
+			h.srv.credPushed.outcome(nil, &credgate.Unavailable{Why: "drill"}, time.Now(), time.Now(), 0, 0)
 			if st, _ := svcDo(t, h, http.MethodGet, NodeSvcRunsPath+"/"+ref+"/spec?attempt=4", tk.Token, nil); st != http.StatusServiceUnavailable {
 				t.Fatalf("attempt 4: %d", st)
 			}
@@ -304,6 +304,37 @@ func TestRemoteSvcPassMintFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRemoteSvcReturnedToTheLast (#5881 review round 4, N6): a run whose
+// every attempt the core left unanswered ends at attempt 9 as infra_error —
+// never requeued for a 10th attempt no Job can carry.
+func TestRemoteSvcReturnedToTheLast(t *testing.T) {
+	h, ops, tok := svcEnvRig(t)
+	ref := svcSubmit(t, h, tok, svcReq("space:ws:1", "e1"))["run_id"].(string)
+	tk := ops.expect(control.ClusterCreateSvcRun)
+	_, srv := remoteCoreVaultSrv(t, h, svcCoreAccount(t))
+	srv.Close()
+	id := store.ParseSvcRunRef(ref)
+	for attempt := 1; attempt <= svcLastAttempt; attempt++ {
+		if tk.Attempt != attempt {
+			t.Fatalf("start: attempt %d; want %d", tk.Attempt, attempt)
+		}
+		if st, out := svcDo(t, h, http.MethodGet, NodeSvcRunsPath+"/"+ref+"/spec?attempt="+strconv.Itoa(attempt), tk.Token, nil); st != http.StatusServiceUnavailable {
+			t.Fatalf("attempt %d spec with the core gone: %d %v", attempt, st, out)
+		}
+		if attempt == svcLastAttempt {
+			break
+		}
+		h.srv.svcDispatch(context.Background(), time.Now())
+		tk = ops.expect(control.ClusterCreateSvcRun)
+	}
+	run, _ := h.srv.Store.SvcRun(id)
+	if run.State != store.SvcRunFailed || run.ErrorCode != SvcErrInfra || run.Attempt != svcLastAttempt {
+		t.Fatalf("after the last attempt: %s %s attempt %d; want failed %s at %d", run.State, run.ErrorCode, run.Attempt, SvcErrInfra, svcLastAttempt)
+	}
+	h.srv.svcDispatch(context.Background(), time.Now())
+	ops.quiet(300 * time.Millisecond)
 }
 
 // svcCoreAccount puts svcEnvRig's service account into the core's vault.
