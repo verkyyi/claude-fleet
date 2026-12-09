@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/server"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
 
 // remoteCoreVault is remoteCore with a vault (a core that holds sources): the
@@ -236,47 +238,81 @@ func TestRemoteHubPassRefused(t *testing.T) {
 	}
 }
 
-// TestRemoteSvcPassMintFails (BREAK-IT credgate-remote-svc-mint): with a remote
-// core, a service run whose pass the core will not mint — it refuses the
-// service, or cannot be reached — is ended there and then (retried once when
-// the reason may pass, as any back-end failure), never left running until its
-// deadline; the runner is told why.
+// TestRemoteSvcPassMintFails (BREAK-IT credgate-remote-svc-mint, #5881
+// review B6): a pass the remote core REFUSES ends the attempt with the
+// refusal's own code (credential_refused, never infra_error, not retried); a
+// core that does not ANSWER is not the run failing — the attempt goes back in
+// the queue unspent, a one-engine run too, attempt after attempt, without
+// spending its retry or its fallback; while the pusher cannot reach the core
+// the dispatcher starts nothing.
 func TestRemoteSvcPassMintFails(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		break_ func(core *store.Store, srv *httptest.Server)
-		want   int
-	}{
-		{"refused", func(core *store.Store, _ *httptest.Server) {
-			if err := core.Revoke("", "svc:livepage", "a drill", time.Now()); err != nil {
-				t.Fatal(err)
-			}
-		}, http.StatusForbidden},
-		// unreachable: the engine pick asks the core first and ends the run (409)
-		{"unreachable", func(_ *store.Store, srv *httptest.Server) { srv.Close() }, http.StatusConflict},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
+		h, ops, tok := svcEnvRig(t)
+		ref, tk := svcStarted(t, h, ops, tok, "space:ws:1", "e1")
+		core, _ := remoteCoreVaultSrv(t, h, svcCoreAccount(t))
+		if err := core.Revoke("", "svc:livepage", "a drill", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		st, out := svcDo(t, h, http.MethodGet, NodeSvcRunsPath+"/"+ref+"/spec?attempt=1", tk.Token, nil)
+		if st != http.StatusForbidden {
+			t.Fatalf("spec: %d %v; want 403", st, out)
+		}
+		run, _ := h.srv.Store.SvcRun(store.ParseSvcRunRef(ref))
+		if run.State != store.SvcRunFailed || run.ErrorCode != svcErrCoreRefused {
+			t.Fatalf("a refused pass: %s %s; want failed %s", run.State, run.ErrorCode, svcErrCoreRefused)
+		}
+	})
+	for _, pref := range []string{"", "claude"} {
+		t.Run("unreachable/engines="+pref, func(t *testing.T) {
 			h, ops, tok := svcEnvRig(t)
-			ref, tk := svcStarted(t, h, ops, tok, "space:ws:1", "e1")
-			core, srv := remoteCoreVaultSrv(t, h, func(v *credvault.Vault) {
-				exp := time.Now().Add(365 * 24 * time.Hour)
-				if err := v.Put("svc:livepage", credvault.Claude, "test-account", credvault.Secret{SetupToken: "sk-ant-oat01-core", ExpiresAt: &exp}); err != nil {
-					t.Fatal(err)
+			req := svcReq("space:ws:1", "e1")
+			if pref != "" {
+				req.EnginePref, req.EngineTemplates = pref, map[string]string{"claude": svcTestDigest}
+			}
+			ref := svcSubmit(t, h, tok, req)["run_id"].(string)
+			tk := ops.expect(control.ClusterCreateSvcRun)
+			_, srv := remoteCoreVaultSrv(t, h, svcCoreAccount(t))
+			srv.Close()
+			id := store.ParseSvcRunRef(ref)
+			for attempt := 1; attempt <= 3; attempt++ {
+				st, out := svcDo(t, h, http.MethodGet, NodeSvcRunsPath+"/"+ref+"/spec?attempt="+strconv.Itoa(attempt), tk.Token, nil)
+				if st != http.StatusServiceUnavailable || out["error"] != credgate.UnavailableReason {
+					t.Fatalf("attempt %d spec with the core gone: %d %v; want 503", attempt, st, out)
 				}
-			})
-			tc.break_(core, srv)
-			st, out := svcDo(t, h, http.MethodGet, NodeSvcRunsPath+"/"+ref+"/spec?attempt=1", tk.Token, nil)
-			if st != tc.want {
-				t.Fatalf("spec: %d %v; want %d", st, out, tc.want)
+				run, _ := h.srv.Store.SvcRun(id)
+				if run.State != store.SvcRunQueued || svcSpent(run) != 0 || run.EnginePref != pref {
+					t.Fatalf("attempt %d: %s, %d spent, engines %q; want queued with nothing spent (one engine)", attempt, run.State, svcSpent(run), run.EnginePref)
+				}
+				if !strings.Contains(run.AttemptsJSON, svcCoreReturned) {
+					t.Fatalf("attempt %d not marked returned: %s", attempt, run.AttemptsJSON)
+				}
+				h.srv.svcDispatch(context.Background(), time.Now())
+				tk = ops.expect(control.ClusterCreateSvcRun)
+				if tk.Attempt != attempt+1 {
+					t.Fatalf("restart: attempt %d; want %d", tk.Attempt, attempt+1)
+				}
 			}
-			run, err := h.srv.Store.SvcRun(store.ParseSvcRunRef(ref))
-			if err != nil {
-				t.Fatal(err)
+			// the pusher says the core is down: nothing more is started
+			h.srv.credPushed.outcome(&credgate.Unavailable{Why: "drill"}, time.Now(), time.Now(), 0, 0)
+			if st, _ := svcDo(t, h, http.MethodGet, NodeSvcRunsPath+"/"+ref+"/spec?attempt=4", tk.Token, nil); st != http.StatusServiceUnavailable {
+				t.Fatalf("attempt 4: %d", st)
 			}
-			if run.State == store.SvcRunRunning {
-				t.Fatalf("the run is still running after its pass was not minted: %+v", run)
+			h.srv.svcDispatch(context.Background(), time.Now())
+			ops.quiet(300 * time.Millisecond)
+			if run, _ := h.srv.Store.SvcRun(id); run.State != store.SvcRunQueued {
+				t.Fatalf("held: %s", run.State)
 			}
 		})
+	}
+}
+
+// svcCoreAccount puts svcEnvRig's service account into the core's vault.
+func svcCoreAccount(t *testing.T) func(v *credvault.Vault) {
+	return func(v *credvault.Vault) {
+		exp := time.Now().Add(365 * 24 * time.Hour)
+		if err := v.Put("svc:livepage", credvault.Claude, "test-account", credvault.Secret{SetupToken: "sk-ant-oat01-core", ExpiresAt: &exp}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

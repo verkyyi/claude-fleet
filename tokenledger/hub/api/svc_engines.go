@@ -2,10 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -19,6 +21,28 @@ type svcAttempt struct {
 	Engine string  `json:"engine"`
 	Code   string  `json:"code"`
 	WallS  float64 `json:"wall_s"`
+}
+
+// svcCoreReturned marks an attempt a remote credential gateway core put back
+// unspent (svcCoreUnavailable): it ran nothing, so it is neither the run's
+// retry nor its fallback.
+const svcCoreReturned = "credgate_unavailable"
+
+// svcSpent is the run's attempt number counting only the attempts that ran:
+// run.Attempt itself unless a remote core returned some (never embedded).
+func svcSpent(run store.SvcRun) int {
+	if !strings.Contains(run.AttemptsJSON, svcCoreReturned) {
+		return run.Attempt
+	}
+	var attempts []svcAttempt
+	_ = json.Unmarshal([]byte(run.AttemptsJSON), &attempts)
+	n := run.Attempt
+	for i, a := range attempts {
+		if i < run.Attempt && a.Code == svcCoreReturned {
+			n--
+		}
+	}
+	return n
 }
 
 func svcAttemptsJSON(r store.SvcRun) json.RawMessage {
@@ -101,7 +125,7 @@ func svcNextEngine(run store.SvcRun) string {
 // policy remains the single owner of account allowlists and service yielding.
 func (s *Server) svcSelectEngine(run store.SvcRun, worker string, now time.Time) (store.SvcTemplate, string, error) {
 	order := svcEngineOrder(run)
-	if run.Attempt > 1 && run.EnginePref != "" {
+	if svcSpent(run) > 1 && run.EnginePref != "" {
 		next := svcNextEngine(run)
 		if next == "" {
 			return store.SvcTemplate{}, "", fmt.Errorf("no fallback engine remains")
@@ -134,6 +158,9 @@ func (s *Server) svcSelectEngine(run store.SvcRun, worker string, now time.Time)
 			return store.SvcTemplate{}, "", err
 		}
 		if _, err := s.sessionBind(worker, run.Principal, "", engine, now); err != nil {
+			if s.CredRemote != nil && errors.Is(err, credgate.ErrUnavailable) {
+				return store.SvcTemplate{}, "", err // svcCoreUnavailable: not this engine's fault
+			}
 			reasons = append(reasons, s.svcPoolDetail(run.Principal, engine, now))
 			continue
 		}
@@ -166,7 +193,7 @@ func svcFallbackAllowed(run store.SvcRun, code string) bool {
 	if run.Engine == "" && code != SvcErrInfra {
 		return false
 	}
-	return run.Attempt == 1 && svcNextEngine(run) != ""
+	return svcSpent(run) == 1 && svcNextEngine(run) != ""
 }
 
 func (s *Server) svcRecordAttempt(run store.SvcRun, code string, usage json.RawMessage) (string, error) {

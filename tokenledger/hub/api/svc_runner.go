@@ -294,6 +294,11 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 	}
 	worker := "svc/" + run.Ref() + "/a" + strconv.Itoa(j.Attempt)
 	t, engine, selectErr := s.svcSelectEngine(run, worker, now)
+	if selectErr != nil && s.CredRemote != nil && errors.Is(selectErr, credgate.ErrUnavailable) {
+		s.svcCoreUnavailable(run, j.Attempt, selectErr, now)
+		credRefuse(w, selectErr)
+		return
+	}
 	if selectErr != nil {
 		code := SvcErrInfra
 		if strings.HasPrefix(selectErr.Error(), "template_invalid:") {
@@ -366,7 +371,7 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 		time.Unix(claims.Exp, 0).UTC().Format(time.RFC3339), now)
 	remaining := int(deadline.Sub(now).Seconds())
 	attemptTimeout := remaining - 30
-	if engine == "codex" && run.Attempt == 1 && run.EnginePref == "codex,claude" {
+	if engine == "codex" && svcSpent(run) == 1 && run.EnginePref == "codex,claude" {
 		attemptTimeout = (remaining - 30) / 2
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"run_id": run.Ref(), "attempt": j.Attempt, "deadline_s": run.DeadlineS,
@@ -432,13 +437,19 @@ func (s *Server) svcRunResult(w http.ResponseWriter, r *http.Request, run store.
 	writeJSON(w, http.StatusOK, map[string]any{"run_id": ended.Ref(), "state": ended.State, "error_code": ended.ErrorCode})
 }
 
-// svcRemoteMintFailed ends a run's attempt whose pass a remote core did not
-// mint (BREAK-IT credgate-remote-svc-mint): the runner reads a refused spec as
-// a run the hub ended, so the hub ends it — a spent service or tenant quota
-// with its own code, anything else infra_error, which SvcRunFinishDetail
-// retries once as any back-end failure. Remote only; embedded mints here.
+// svcRemoteMintFailed ends a run's attempt whose pass a remote core refused
+// (BREAK-IT credgate-remote-svc-mint): the runner reads a refused spec as a
+// run the hub ended, so the hub ends it — a spent service or tenant quota with
+// its own code, any other refusal the core's own refusal code
+// (svcErrCoreRefused), which is not retried: the same documents refuse again.
+// A core that did not answer is not a refusal: svcCoreUnavailable. Remote
+// only; embedded mints here.
 func (s *Server) svcRemoteMintFailed(run store.SvcRun, attempt int, err error, now time.Time) {
-	code := SvcErrInfra
+	if errors.Is(err, credgate.ErrUnavailable) {
+		s.svcCoreUnavailable(run, attempt, err, now)
+		return
+	}
+	code := svcErrCoreRefused
 	var rf *credgate.Refusal
 	if errors.As(err, &rf) && (rf.Code == SvcErrQuotaExceeded || rf.Code == SvcErrTenantLimit) {
 		code = rf.Code
@@ -447,4 +458,39 @@ func (s *Server) svcRemoteMintFailed(run store.SvcRun, attempt int, err error, n
 		log.Printf("svc run %s: end after a refused pass: %v", run.Ref(), ferr)
 	}
 	s.svcEnvEnd(run.ID, attempt, "no pass from the core", now)
+}
+
+// svcErrCoreRefused is a run whose pass the remote core explicitly refused
+// (revoked, no source it may use, a policy that closes it) — a verdict, not
+// the back end failing, so never infra_error and never retried.
+const svcErrCoreRefused = "credential_refused"
+
+// svcCoreUnavailable (#5881 review, B6): the core did not answer while the
+// attempt was choosing its engine or minting its pass. That is not the run
+// failing: the attempt is put back in the queue unspent (store.ReturnSvcRun,
+// marked credgate_unavailable in its attempts) and the dispatcher starts the
+// next one — a run with one engine too, and without spending its one retry or
+// its fallback. Only past attempt 9 or with under a minute of the deadline
+// left does it end, as infra_error under the usual rules. The dispatcher
+// holds new starts while the pusher cannot reach the core (svcDispatch).
+func (s *Server) svcCoreUnavailable(run store.SvcRun, attempt int, err error, now time.Time) {
+	var attempts []svcAttempt
+	_ = json.Unmarshal([]byte(run.AttemptsJSON), &attempts)
+	for len(attempts) < attempt-1 {
+		attempts = append(attempts, svcAttempt{Engine: "", Code: SvcErrInfra})
+	}
+	attempts = append(attempts[:attempt-1], svcAttempt{Engine: "", Code: svcCoreReturned})
+	b, _ := json.Marshal(attempts)
+	returned, rerr := s.Store.ReturnSvcRun(run.ID, attempt, run.Engine, string(b), now, svcRetryMinLeft)
+	s.svcEnvEnd(run.ID, attempt, "the credential gateway core did not answer", now)
+	if rerr == nil && returned {
+		s.svcAudit(run.Principal, "svc.run.retry", run.Ref(), "queued", svcCoreReturned+": "+err.Error(), now)
+		return
+	}
+	if rerr != nil {
+		log.Printf("svc run %s: return the attempt: %v", run.Ref(), rerr)
+	}
+	if _, ferr := s.SvcRunFinishDetail(run.ID, store.SvcRunFailed, SvcErrInfra, svcCoreReturned+": "+err.Error(), nil, nil); ferr != nil {
+		log.Printf("svc run %s: end after the core did not answer: %v", run.Ref(), ferr)
+	}
 }

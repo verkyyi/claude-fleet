@@ -661,7 +661,9 @@ func (s *Server) SvcRunFinishDetail(id int64, state, code, detail string, res *S
 		return cur, err
 	}
 	if end.State == store.SvcRunFailed && svcFallbackAllowed(cur, end.ErrorCode) {
-		run, requeued, err := s.Store.RequeueSvcRun(id, now, svcRetryMinLeft)
+		// its first spent attempt only: attempt 1, or after the attempts a
+		// remote core returned unspent (svcCoreUnavailable)
+		run, requeued, err := s.Store.RequeueSvcRunAt(id, 1+cur.Attempt-svcSpent(cur), now, svcRetryMinLeft)
 		if err != nil {
 			return run, err
 		}
@@ -709,6 +711,11 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 		return
 	}
 	if len(principals) == 0 {
+		return
+	}
+	// a remote core the pusher cannot reach mints no pass: start nothing that
+	// would only be put back (svcCoreUnavailable); the runs wait queued
+	if s.credCoreDown() {
 		return
 	}
 	settings, _ := s.Store.FleetSettings()
