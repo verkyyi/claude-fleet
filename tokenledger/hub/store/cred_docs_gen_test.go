@@ -13,39 +13,64 @@ import (
 	"testing"
 )
 
-// credDocsBumps are the calls that move CredDocsGen.
-var credDocsBumps = map[string]bool{"settingsChanged": true, "identityChanged": true, "settingsIdentityChanged": true,
+// credDocsBumps are the calls that wake the pusher (and move CredDocsGen).
+var credDocsBumps = map[string]bool{"settingsChanged": true, "identityChanged": true,
 	"credDocsChanged": true, "TouchCredDocs": true, "TouchIdentity": true, "TouchSettings": true}
 
-// credDocsExempt are writers of those tables that need not move it, each
-// with why.
+// credDocsExempt are writes of those tables that need not wake the pusher,
+// by "function table" ("function *" for a table named at run time), each with
+// why. A function not listed must wake it at its top level — a bump inside a
+// branch does not count — or be reached only from functions that do.
 var credDocsExempt = map[string]string{
-	// at open, before the hub pushes anything
-	"migrate": "open", "backfillEnrolledUser": "open", "bootstrapOrgs": "open",
-	"memberLimitsTokens": "open (migration)", "removePoolMoveWhenFull": "open (migration)",
-	"removeSpotNodes": "open (migration)", "removeCompanyBusiness": "open (migration)",
+	// at open, before any hub pushes anything
+	"migrate *": "open", "backfillEnrolledUser endpoints": "open", "bootstrapOrgs hub_orgs": "open",
+	"bootstrapOrgs hub_pools": "open", "memberLimitsTokens fleet_settings": "open (migration)",
+	"removePoolMoveWhenFull fleet_settings": "open (migration)", "removeSpotNodes fleet_settings": "open (migration)",
+	"removeCompanyBusiness fleet_settings": "open (migration)",
 	// columns the documents do not read (endpoints: id, trust, enrolled_host/user via EndpointTrustOf)
-	"RotateEndpointToken":     "endpoints.token_hash",
-	"EndReissueGrace":         "endpoints' reissue grace",
-	"RecordAttribution":       "endpoints' attribution",
-	"RecordLimitsUnavailable": "endpoints' limits note",
-	"SetEndpointTeam":         "endpoints.team",
-	"MergeAccount":            "endpoints.account_uuid",
-	"TouchHubUser":            "hub_users.login / last_seen (PersonOrg reads the org)",
-	"TouchHubPrincipal":       "hub_users.login / last_seen (PersonOrg reads the org)",
+	"RotateEndpointToken endpoints":     "endpoints.token_hash",
+	"EndReissueGrace endpoints":         "endpoints' reissue grace",
+	"RecordAttribution endpoints":       "endpoints' attribution",
+	"RecordLimitsUnavailable endpoints": "endpoints' limits note",
+	"SetEndpointTeam endpoints":         "endpoints.team",
+	"MergeAccount endpoints":            "endpoints.account_uuid",
+	"MergeAccount *":                    "account_uuid columns of usage tables (none the documents read)",
+	"TouchHubUser hub_users":            "hub_users.login / last_seen (PersonOrg reads the org)",
+	"TouchHubPrincipal hub_users":       "hub_users.login / last_seen (PersonOrg reads the org)",
+	// the stamp wakes it only when a row changed (identityChanged inside `if n > 0`): a beat that stamps nothing is no change
+	"NodeHeartbeat endpoints": "identityChanged when the enrolled host / login stamp moved a row",
 	// a trial's document reads its existence and whether it converted; these are its queue's bookkeeping
-	"BeatTrial": "trial heartbeat", "TouchTrial": "trial last-seen", "CountTrialMsg": "trial message count",
-	"UncountTrialMsg": "trial message count", "RecordTrialTiming": "trial timings", "SetTrialQueueReason": "trial queue note",
+	"BeatTrial fleet_trials": "trial heartbeat", "TouchTrial fleet_trials": "trial last-seen",
+	"CountTrialMsg fleet_trials": "trial message count", "UncountTrialMsg fleet_trials": "trial message count",
+	"RecordTrialTiming fleet_trials": "trial timings", "SetTrialQueueReason fleet_trials": "trial queue note",
+	// the core's own tables, named by a variable (credgate_policies / credgate_budgets): not the hub's documents
+	"putCredgateDoc *": "the core's pushed-document tables", "deleteCredgateDoc *": "the core's pushed-document tables",
+	"CredgateRekey *": "the core's tables (a rekey on the core)",
+	// helpers whose table is the caller's (and whose callers are held instead)
+	"updateIgnoreAccount *": "builds a statement, writes nothing",
+	"claimWrites *":         "the writer lock: DELETE … WHERE 0 deletes nothing",
+	"MoveDatabase *":        "`ccquota db migrate`: an offline copy into another database, the hub stopped",
+	// open-time migrations
+	"migrate endpoints": "open", "removeCompanyBusiness endpoints": "open (migration)", "bootstrapOrgs hub_users": "open",
+	// conditional, like NodeHeartbeat: stampPlan → identityChanged only when the first report stamps the enrolled host / login
+	"TouchEndpoint endpoints":     "identityChanged (deferred) when stampPlan stamps the enrollment; the rest are columns the documents do not read",
+	"touchFleetVersion endpoints": "endpoints.fleet_* (the login's claude-fleet reading)",
 }
 
 var writeRE = regexp.MustCompile(`(?is)\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+([a-z_][a-z0-9_]*)`)
 
-// TestCredDocsWritesMoveTheGen (BREAK-IT credgate-push-lag): every store
-// function that writes a table the pushed documents are made from moves
-// CredDocsGen — itself, or every function in this package that calls it —
-// so a remote core is told before the write is answered (api credPushAnyWrite)
-// or at once after (RunCredPush). A new writer that forgets is red here.
-func TestCredDocsWritesMoveTheGen(t *testing.T) {
+// dynWriteRE is a write whose table is spliced in: the literal ends right
+// where the table's name would be.
+var dynWriteRE = regexp.MustCompile(`(?is)\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s*$`)
+
+// TestCredDocsWritesWakeThePusher (BREAK-IT credgate-push-lag): every store
+// function that writes a table the pushed documents are made from wakes a
+// remote hub's pusher — at its top level, or every function in this package
+// that calls it does — so a remote core hears of the write in milliseconds,
+// not at the next reconcile (api RunCredPush). A write whose table is named at
+// run time is held the same way ("function *"). A new writer that forgets is
+// red here; an exemption names its function and table and says why.
+func TestCredDocsWritesWakeThePusher(t *testing.T) {
 	tables := map[string]bool{}
 	for _, tb := range CredDocTables {
 		tables[tb] = true
@@ -53,10 +78,23 @@ func TestCredDocsWritesMoveTheGen(t *testing.T) {
 	files, _ := filepath.Glob("*.go")
 	fset := token.NewFileSet()
 	type fn struct {
-		writes []string
-		bumps  bool
+		writes []string // tables, "*" for one named at run time
+		bumps  bool     // a bump among the body's own statements
 		calls  map[string]bool
 		pos    string
+	}
+	isBump := func(e ast.Expr) bool {
+		c, ok := e.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		switch f := c.Fun.(type) {
+		case *ast.Ident:
+			return credDocsBumps[f.Name]
+		case *ast.SelectorExpr:
+			return credDocsBumps[f.Sel.Name]
+		}
+		return false
 	}
 	fns := map[string]*fn{}
 	for _, f := range files {
@@ -77,8 +115,24 @@ func TestCredDocsWritesMoveTheGen(t *testing.T) {
 				continue
 			}
 			x := &fn{calls: map[string]bool{}, pos: fset.Position(fd.Pos()).String()}
+			for _, st := range fd.Body.List { // the top level only
+				switch v := st.(type) {
+				case *ast.DeferStmt:
+					x.bumps = x.bumps || isBump(v.Call)
+				case *ast.ExprStmt:
+					x.bumps = x.bumps || isBump(v.X)
+				}
+			}
 			ast.Inspect(fd.Body, func(n ast.Node) bool {
 				switch v := n.(type) {
+				case *ast.BinaryExpr:
+					if v.Op == token.ADD {
+						if lit, ok := v.X.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+							if s, err := strconv.Unquote(lit.Value); err == nil && dynWriteRE.MatchString(s) {
+								x.writes = append(x.writes, "*")
+							}
+						}
+					}
 				case *ast.BasicLit:
 					if v.Kind == token.STRING {
 						if s, err := strconv.Unquote(v.Value); err == nil {
@@ -96,9 +150,6 @@ func TestCredDocsWritesMoveTheGen(t *testing.T) {
 						name = f.Name
 					case *ast.SelectorExpr:
 						name = f.Sel.Name
-					}
-					if credDocsBumps[name] {
-						x.bumps = true
 					}
 					if name != "" {
 						x.calls[name] = true
@@ -125,13 +176,13 @@ func TestCredDocsWritesMoveTheGen(t *testing.T) {
 			}
 		}
 	}
-	var covered func(name string, seen map[string]bool) bool
-	covered = func(name string, seen map[string]bool) bool {
+	var covered func(name, table string, seen map[string]bool) bool
+	covered = func(name, table string, seen map[string]bool) bool {
 		x := fns[name]
 		if x == nil {
 			return false
 		}
-		if x.bumps || credDocsExempt[name] != "" {
+		if x.bumps || credDocsExempt[name+" "+table] != "" {
 			return true
 		}
 		if seen[name] {
@@ -140,10 +191,10 @@ func TestCredDocsWritesMoveTheGen(t *testing.T) {
 		seen[name] = true
 		cs := callers[name]
 		if len(cs) == 0 || ast.IsExported(name) {
-			return false // reached from outside this package: it must move the gen itself
+			return false // reached from outside this package: it must wake the pusher itself
 		}
 		for _, c := range cs {
-			if !covered(c, seen) {
+			if !covered(c, table, seen) {
 				return false
 			}
 		}
@@ -151,16 +202,25 @@ func TestCredDocsWritesMoveTheGen(t *testing.T) {
 	}
 	var bad []string
 	for name, x := range fns {
-		if len(x.writes) == 0 {
-			continue
-		}
-		if !covered(name, map[string]bool{}) {
-			bad = append(bad, x.pos+" "+name+" writes "+strings.Join(uniq(x.writes), ",")+" without moving CredDocsGen")
+		for _, tb := range uniq(x.writes) {
+			if !covered(name, tb, map[string]bool{}) {
+				what := tb
+				if tb == "*" {
+					what = "a table named at run time"
+				}
+				bad = append(bad, x.pos+" "+name+" writes "+what+" without waking the pusher")
+			}
 		}
 	}
 	sort.Strings(bad)
 	for _, b := range bad {
 		t.Error(b)
+	}
+	for k := range credDocsExempt {
+		name, _, _ := strings.Cut(k, " ")
+		if fns[name] == nil {
+			t.Errorf("credDocsExempt names %q, which is no function here any more", k)
+		}
 	}
 }
 

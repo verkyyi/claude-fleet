@@ -616,7 +616,7 @@ func (s *Store) readFleetSettings() (map[string]string, error) {
 // SetFleetSetting stores one setting; an empty value deletes it, so the
 // default applies again.
 func (s *Store) SetFleetSetting(key, value string, at time.Time) error {
-	defer s.settingsIdentityChanged()
+	defer s.identityChanged()
 	defer s.settingsChanged()
 	if value == "" {
 		_, err := s.write.Exec(`DELETE FROM fleet_settings WHERE key = ?`, key)

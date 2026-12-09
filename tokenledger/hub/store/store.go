@@ -602,7 +602,7 @@ func (s *Store) Enroll(endpointID, label, tokenHash string) error {
 // gate that asks "is this token allowed to read the books?" would have to
 // answer before the token had ever said what it was.
 func (s *Store) EnrollKind(endpointID, label, tokenHash, kind string) error {
-	defer s.identityChanged()
+	defer s.credDocsChanged()
 	_, err := s.write.Exec(`
 		INSERT INTO endpoints (endpoint_id, account_uuid, label, token_hash, enrolled_at, kind)
 		VALUES (?, NULL, ?, ?, ?, ?)`,

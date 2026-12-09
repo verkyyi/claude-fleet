@@ -318,16 +318,12 @@ func (s *Store) IdentityGen() uint64 { return s.identGen.Load() }
 // rows and their state, spares and their hand-offs, a person's identities,
 // role and pins (task MPCX). One replica's cache follows its own writes at
 // once; another replica's within identTTL (api), the multi-replica bound.
-func (s *Store) identityChanged() { s.identGen.Add(1); s.credDocs.other.Add(1); s.credDocsPoke() }
-
-// settingsIdentityChanged is identityChanged for a write of fleet settings
-// alone (SetFleetSetting): the same IdentityGen, but not NonSettingsGen —
-// settingsChanged beside it wakes the pusher.
-func (s *Store) settingsIdentityChanged() { s.identGen.Add(1) }
+// It also wakes a remote hub's pusher (in memory, cred_docs_gen.go).
+func (s *Store) identityChanged() { s.identGen.Add(1); s.credDocsPoke() }
 
 // TouchIdentity bumps IdentityGen (a write this package does not see: a test
 // editing rows directly, another replica's word).
-func (s *Store) TouchIdentity() { s.identGen.Add(1); s.credDocs.other.Add(1); s.credDocsPoke() }
+func (s *Store) TouchIdentity() { s.identGen.Add(1); s.credDocsPoke() }
 
 // deviceHeldLogins are the logins a device road's endpoint never takes as its
 // enrollment from a report (task MPCX): a machine's own program enrolls as
