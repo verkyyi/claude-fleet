@@ -3551,9 +3551,65 @@ drill_credgate_push_replicas() {
   CAP=120; local t0
   t0=$(now)
   credgate_has store/cred_docs_gen.go 'func (s *Store) BumpCredDocsSeq(atLeast int64) (int64, error)' "a document's version is a process's clock" || return 1
-  credgate_has api/cred_push.go 's.Store.FreshSettings()' "the pusher translates a cached read" || return 1
+  credgate_has api/cred_push.go 'settings, err := s.Store.FleetSettingsNow()' "the pusher translates a cached read" || return 1
   credgate_go '远程接法两个副本：A 收紧并推，B 之前读的旧内容晚到被拒、B 随后对账不改、A 新加的键不被删；同库同版本；并发推结束在库的状态（go test）' \
     '^TestCredPushTwoReplicas$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-ensure-load: the ensure before an issue under ordinary load —
+# cursor writes, another person's pause toggles, a second replica, the writer's
+# pusher stuck: every call goes through on its own documents, in a number of
+# queries that does not grow, judged by what the database held when it began.
+drill_credgate_ensure_load() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has store/cred_docs_gen.go 'UPDATE credgate_push_seq SET seq = seq + 1 WHERE id = 1' "a write on a replica whose pusher is stuck does not move the version" || return 1
+  credgate_has api/cred_push.go 'case credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey:' "a cursor write wakes the pusher and moves the version" || return 1
+  credgate_has api/cred_ensure.go 'docs, err := s.credDocsFor(settings, principal, ms)' "an ensure translates every document" || return 1
+  credgate_has api/cred_ensure.go 'go s.ensureFlight(f, id, principal, ms, e.done[id])' "concurrent ensures each translate and push" || return 1
+  credgate_go '远程接法负载下：两个副本、游标不停写、别人反复切换暂停，签发 / 续期全部成功、本人文档不重推、查询数 3 人和 43 人一样；A 推送器不动时 A 的收紧 B 下一次就按它判；游标写入不动版本（go test）' \
+    '^(TestCredEnsureUnderLoad|TestCredEnsureOtherReplicaWrite|TestCredDocsQuietKeys|TestCredDocsForIsTheWhole)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-push-key-refused: the core refuses one document — that key is
+# counted, the others go, nothing backs off, service runs keep starting.
+drill_credgate_push_key_refused() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/wire.go 'Status int' "a core's answer and no answer are one error" || return 1
+  credgate_has api/cred_push.go 'func credCoreUnreachable(err error) bool' "one refused key reads as the core down" || return 1
+  credgate_has api/cred_push.go 'body["credgate_push_refused"]' "a refused key is only a log line" || return 1
+  credgate_go '远程接法：核心拒一个键 → 别的键照推、/healthz 记 refused=1 failures=0、不退避、服务运行不停；放开后补上（go test）' \
+    '^TestCredPushKeyRefused$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-push-tombstone: a dropped document keeps a tombstone; an equal
+# version drops nothing; the translation never reads the pod cache.
+drill_credgate_push_tombstone() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has store/credgate_tables.go "WHERE doc_key = ? AND body <> '' AND version <= ?" "a drop deletes the row: a late push brings it back" || return 1
+  credgate_has api/cred_push.go 'staleAt(st.Version) // a document as new as this read: not this pass' "an equal-version pass drops a just-pushed key" || return 1
+  credgate_has api/fleet_region.go 'func (s *Server) podClusterNow(' "the translation reads a replica's pod cache" || return 1
+  credgate_go '远程接法：同版本不删刚推的键；删后不比墓碑新的推送被拒、不复活，更新的才带回；核心存储层墓碑读不见；pod 簇不走缓存（go test）' \
+    '^(TestCredPushTombstone|TestPodClusterNowUncached|TestCredgateStoreInterface)$' ./hub/api ./hub/store || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-core-hangs: a core that connects and never answers. The pass
+# lets go with one error, the hub's own writes answer at once, an issue says
+# 503 in about 2 s, the core back gets everything.
+drill_credgate_core_hangs() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_ensure.go 'return fmt.Errorf("waiting for the push: %w", ctx.Err())' "an issue waits for a hung core without end" || return 1
+  credgate_has api/cred_push.go 'r.down = fmt.Errorf("%s %s documents: %w", op, half.name, err)' "a timed-out pass lists every key" || return 1
+  credgate_has credgate/remote.go 'case <-time.After(ForgetPassWait):' "a hub write waits for a hung core's ForgetPass" || return 1
+  credgate_go '远程接法核心挂住（连得上不回答）：后台推送超时放手只记一条错、hub 写入和 /healthz 立即回答、签发约 2 秒 503、核心恢复后补齐（go test）' \
+    '^TestCredPushCoreHangs$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3565,8 +3621,9 @@ drill_credgate_remote_svc_mint() {
   t0=$(now)
   credgate_has api/svc_runner.go 's.svcRemoteMintFailed(run, j.Attempt, err, now)' "a refused remote mint leaves the run running" || return 1
   credgate_has api/svc_runner.go 'returned, rerr := s.Store.ReturnSvcRun(run.ID, attempt, run.Engine' "a core that did not answer fails the run" || return 1
+  credgate_has api/svc_runs.go 'cur.Attempt < svcLastAttempt && svcFallbackAllowed(cur, end.ErrorCode)' "a run returned to attempt 9 is requeued for a 10th" || return 1
   credgate_go '远程接法：核心拒签（服务被吊销）→ 运行当场以 credential_refused 结束；核心不可达 → 这次尝试不算、放回队列，单引擎也照样再起，推送报核心不在时不再起新的（go test）' \
-    '^(TestRemoteSvcPassMintFails|TestRemoteHubPass|TestRemoteHubPassRefused)$' ./hub/api || return 1
+    '^(TestRemoteSvcPassMintFails|TestRemoteSvcReturnedToTheLast|TestRemoteHubPass|TestRemoteHubPassRefused)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
