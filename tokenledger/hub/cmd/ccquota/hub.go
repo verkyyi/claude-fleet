@@ -55,6 +55,19 @@ func envOr(key, def string) string {
 // its data key; while KMS is unreachable it stays locked — no lease, no
 // store, a critical finding — and never falls back to a plain key.
 func fleetVault(fleetOn bool, st *store.Store) (*credvault.Vault, error) {
+	return fleetVaultFor(fleetOn, st, false)
+}
+
+// credgateRemoteSet says this hub runs with the core on its own
+// (CCQUOTA_FLEET_CREDGATE_URL, the variable credgateRemote reads) — read
+// before the remote client is built, for the start-up lines only.
+func credgateRemoteSet() bool { return strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_CREDGATE_URL")) != "" }
+
+// fleetVaultFor is fleetVault for the hub (core false: its lines as ever) or
+// for `ccquota credgate serve` (core true: what the core does with it — it
+// has no /v1/node/credentials of its own). A remote hub with no vault key
+// says where the vault is instead of «off» (P1 acceptance).
+func fleetVaultFor(fleetOn bool, st *store.Store, core bool) (*credvault.Vault, error) {
 	if !fleetOn {
 		return nil, nil
 	}
@@ -64,7 +77,14 @@ func fleetVault(fleetOn bool, st *store.Store) (*credvault.Vault, error) {
 	}
 	kmsKey := os.Getenv("CCQUOTA_FLEET_CRED_KMS_KEY_ID")
 	if !ok && kmsKey == "" {
-		log.Printf("fleet: credential vault off (set CCQUOTA_FLEET_CRED_KMS_KEY_ID, or CCQUOTA_FLEET_CRED_KEY_FILE / CCQUOTA_FLEET_CRED_KEY, to turn it on)")
+		switch {
+		case core:
+			log.Printf("credgate: credential vault off (set CCQUOTA_FLEET_CRED_KMS_KEY_ID, or CCQUOTA_FLEET_CRED_KEY_FILE / CCQUOTA_FLEET_CRED_KEY, to turn it on)")
+		case credgateRemoteSet():
+			log.Printf("fleet: the credential vault is the credential gateway core's (CCQUOTA_FLEET_CREDGATE_URL) — this hub holds no vault key")
+		default:
+			log.Printf("fleet: credential vault off (set CCQUOTA_FLEET_CRED_KMS_KEY_ID, or CCQUOTA_FLEET_CRED_KEY_FILE / CCQUOTA_FLEET_CRED_KEY, to turn it on)")
+		}
 		return nil, nil
 	}
 	minTTL := credvault.DefaultMinTTL
@@ -95,7 +115,11 @@ func fleetVault(fleetOn bool, st *store.Store) (*credvault.Vault, error) {
 			return nil, err
 		}
 		vault.Sealer = sealer
-		log.Printf("fleet: credential vault on — nodes lease at /v1/node/credentials, audit at /credentials")
+		if core {
+			log.Printf("credgate: credential vault on — the sources are held and refreshed here; nodes lease them through the hub")
+		} else {
+			log.Printf("fleet: credential vault on — nodes lease at /v1/node/credentials, audit at /credentials")
+		}
 		return vault, nil
 	}
 
@@ -633,7 +657,11 @@ func loadSessionCreds(srv *api.Server) error {
 		return err
 	}
 	if !ok {
-		log.Printf("fleet: no CCQUOTA_FLEET_SESSION_CRED_KEY — session passes are off")
+		if credgateRemoteSet() {
+			log.Printf("fleet: session passes are the credential gateway core's (CCQUOTA_FLEET_CREDGATE_URL) — this hub holds no pass key")
+		} else {
+			log.Printf("fleet: no CCQUOTA_FLEET_SESSION_CRED_KEY — session passes are off")
+		}
 		return nil
 	}
 	srv.SessionCredKey = key

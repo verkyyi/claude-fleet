@@ -158,7 +158,7 @@ func credgateServe(args []string) error {
 	if w := credgateFullRangeWarning(st); w != "" {
 		log.Print(w)
 	}
-	vault, err := fleetVault(true, st)
+	vault, err := fleetVaultFor(true, st, true)
 	if err != nil {
 		return err
 	}
@@ -834,7 +834,7 @@ func credgateSealCheck(args []string) error {
 		return err
 	}
 	defer st.Close()
-	v, err := fleetVault(true, st)
+	v, err := fleetVaultFor(true, st, true)
 	if err != nil {
 		return err
 	}
