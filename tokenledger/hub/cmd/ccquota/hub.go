@@ -61,7 +61,9 @@ func fleetVault(fleetOn bool, st *store.Store) (*credvault.Vault, error) {
 // credgateRemoteSet says this hub runs with the core on its own
 // (CCQUOTA_FLEET_CREDGATE_URL, the variable credgateRemote reads) — read
 // before the remote client is built, for the start-up lines only.
-func credgateRemoteSet() bool { return strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_CREDGATE_URL")) != "" }
+func credgateRemoteSet() bool {
+	return strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_CREDGATE_URL")) != ""
+}
 
 // fleetVaultFor is fleetVault for the hub (core false: its lines as ever) or
 // for `ccquota credgate serve` (core true: what the core does with it — it

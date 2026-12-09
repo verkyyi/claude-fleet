@@ -135,20 +135,24 @@ func TestCredPushEmbeddedNothing(t *testing.T) {
 // past the push.
 func TestCredDocTablesPinned(t *testing.T) {
 	h, cnt := countedHarness(t)
-	if cnt == nil {
-		t.Skip("statements are counted on SQLite only")
-	}
 	enrollAs(t, h, "mac-a-root", "mac-a", "root")
 	if code, out := h.post(t, OrgsPath, map[string]any{"org_id": "acme"}); code != 200 {
 		t.Fatal(code, out)
 	}
 	h.srv.Store.TouchSettings()
 	h.srv.Store.TouchIdentity()
-	q := cnt.measure(func() {
+	push := func() {
 		if _, err := h.srv.CredPushDocs(time.Now()); err != nil {
 			t.Fatal(err)
 		}
-	})
+	}
+	if cnt == nil {
+		// the Postgres leg counts no statements (and skips no test): the
+		// translation runs, the SQLite leg reads what it touched
+		push()
+		return
+	}
+	q := cnt.measure(push)
 	pinned := map[string]bool{"sqlite_master": true}
 	for _, tb := range store.CredDocTables {
 		pinned[tb] = true
