@@ -50,5 +50,11 @@ func (s *Server) sessionCredTarget(w http.ResponseWriter, r *http.Request, ep *s
 		return
 	}
 	verdict, reason, accounts := s.cred().Preflight(credgate.Claims{Sub: principal, Machine: host, Endpoint: ep.ID}, provider)
+	if s.CredRemote != nil && verdict == "" {
+		// a remote core that did not answer (Remote.Preflight logs why): say
+		// so, as issue and renew do — never an empty verdict (BREAK-IT credgate-down)
+		credRefuse(w, &credgate.Unavailable{Why: "Preflight"})
+		return
+	}
 	answer(verdict, reason, principal, accounts)
 }

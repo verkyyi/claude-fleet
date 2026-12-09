@@ -221,6 +221,18 @@ func TestCredgateE2E(t *testing.T) {
 	if got := r.lastAuth(); got != core2 {
 		t.Fatalf("after the rebind the upstream got %q; want acct2", got)
 	}
+	// renew, inspect and preflight: the hub names the login's person to the
+	// core (claims' Sub) — a hub call site that leaves a fact out is red here
+	if st, out := sessDo(t, r.h, http.MethodPost, "/v1/fleet/session-cred/renew", r.tok5, "", map[string]any{"cred": credA}); st != 200 || out["cred"] == nil {
+		t.Fatalf("renew through the core: %d %v", st, out)
+	}
+	if st, out := sessDo(t, r.h, http.MethodPost, "/v1/fleet/session-cred/inspect", r.tok5, "",
+		map[string]any{"original": credA, "effective": credA, "worker_id": widA, "provider": "codex"}); st != 200 || out["worker_id"] != widA {
+		t.Fatalf("inspect through the core: %d %v", st, out)
+	}
+	if st, out := sessDo(t, r.h, http.MethodGet, "/v1/fleet/session-cred/target?provider=claude", r.tok5, "", nil); st != 200 || out["verdict"] != "ok" {
+		t.Fatalf("preflight through the core: %d %v", st, out)
+	}
 	// lease: the node (a separated login) gets the core's accounts
 	e2eSeparated(t, r.h, r.tok5, "mac-d", "frank")
 	st, raw := e2eLease(t, r.h, r.tok5)
@@ -288,6 +300,11 @@ func TestCredgateE2E(t *testing.T) {
 	core.kill()
 	if st, raw := e2eLease(t, r.h, r.tok5); st != http.StatusServiceUnavailable {
 		t.Fatalf("node lease with the core down: %d %s; want 503", st, raw)
+	}
+	// preflight and a credential write say the core is down (503), never an
+	// empty verdict or a bad request
+	if st, out := sessDo(t, r.h, http.MethodGet, "/v1/fleet/session-cred/target?provider=claude", r.tok5, "", nil); st != http.StatusServiceUnavailable || out["error"] != credgate.UnavailableReason {
+		t.Fatalf("preflight with the core down: %d %v; want 503 %s", st, out, credgate.UnavailableReason)
 	}
 	r.pastCache() // past the cache, within StaleFor
 	if st, body := r.call(t, credvault.Claude, credA); st != 200 {

@@ -3349,7 +3349,8 @@ drill_credgate_down() {
   credgate_has credgate/remote.go 'ErrRefreshUnavailable' "an unreachable core is not ErrRefreshUnavailable" || return 1
   grep -q '^func TestCredgateE2E(' "$ROOT/tokenledger/hub/api/cred_e2e_test.go" 2>/dev/null \
     || { WHY="no core-process e2e (api TestCredgateE2E)"; return 1; }
-  credgate_go '核心进程被杀：节点租约 503 且不收回、中心代理凭缓存继续、通行证不被当吊销；核心起回来同一张通行证照常（核心进程 + 入口，go test）' \
+  credgate_has api/fleet_session_cred_target.go 'if s.CredRemote != nil && verdict == ""' "a preflight with the core down answers an empty verdict" || return 1
+  credgate_go '核心进程被杀：节点租约 503 且不收回、中心代理凭缓存继续、通行证不被当吊销、预检和存来源答 503；核心起回来同一张通行证照常（核心进程 + 入口，go test）' \
     '^TestCredgateE2E$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
