@@ -1332,7 +1332,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 7. **hub**：在 hub 的环境里设 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`（hub 的调用方 key）、`_CALLER=hub`、`_SIGN_KEY`（hub 的声明私钥）、`_ID=<核心 id>`，以及 hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`（新生成的 32 字节，不能是保险箱 key，也不能全零）。全零的 hub 会拒绝启动；和保险箱 key 一样的，只有 hub 自己也拿着保险箱 key 时才比得出来——按第 2 步保险箱 key 只在核心上，hub 比不出。所以起 hub 之前人工核对一次：在 hub 的机器上（hub 的环境）跑 `ccquota credgate seal-probe`，把打出来的一行（用 hub 的 key 封的一个固定的词，不含 key）拿到核心的机器上跑 `ccquota credgate seal-check --probe <那一行>`：答「不是保险箱的 key」（退出码 0）才往下走。退出码 1 有两种：说 hub 的 key 就是保险箱的（或旧 key）——换一把 hub 的 key；说「没比成」——保险箱在 `--wait`（默认 30 秒）内没解封，先查 KMS，再跑一次，不能当通过。**先起核心，再重启 hub**：hub 启动时就会推策略和预算。
 8. **代理**：`CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成代理的 key，`CCQUOTA_CREDPROXY_CLAIMS_KEY`、`_CALLER=credproxy`、`_CORE_ID=<核心 id>`。三个变量都不设就还是指向 hub、只带 bearer（逐字节和今天一样）。
    - 远程接法下 hub 的启动日志说「the credential vault is the credential gateway core's … this hub holds no vault key」「session passes are the credential gateway core's … this hub holds no pass key」，和「the credential gateway core runs on its own at …」一起看（第一轮补验前说的是「credential vault off」「session passes are off」）。
-   - 核心看到一台新机器、一条新的机器 / 个人名单，要等 hub 推过去：设置写入时同步推，新加入的机器靠 hub 每 30 秒一次的对账（`CredPushEvery`）。这之间 resolve 答「this machine's identity is unknown」，内嵌接法没有这段等待。
+   - hub 上改变推送文档的写入（设置、名单、新机器加入、组织、成员上限、试用、付费……）在答 2xx 之前已经推到核心；推不过去就答 503 `credgate_push_failed`（只改了设置的那次写入会撤回）。只有经 `/v1/node/*` 进来的事实（例如机器在控制通道上第一次报自己的名字）留给后台推送：库一变就推，失败从 1 秒起翻倍、最多 30 秒重试；连续失败打一行 WARNING 带次数，这之间核心按它最后收下的文档判（第一轮补验前，新机器要等最多 30 秒）。
    - 代理把 hub（核心）的每个回答缓存最多 30 秒（`--cache`），拒绝和「兜底关着」也一样：吊销一张通行证、改好名单、打开兜底，最多 30 秒后才在代理上生效（内嵌接法同一段代码，也一样）。核对时等够 30 秒再看。
 9. **核对**：
    - 核心的 `/healthz` 答 200；带 hub 的 key 读 `/version` 有 id，不带没有。
@@ -1436,7 +1436,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 | 级 | 问题 | 处理 |
 |---|---|---|
 | 高 | 远程接法下 `/v1/fleet/session-cred/renew` 一律 403 `no_principal`，`/inspect` 一律 403 `unverified`。原因：核心判「这个登录现在是不是这个人」只看声明的 `Sub`（`pushedHub.PrincipalForLease`），而 hub 续期时只带了 `Endpoint`，核验时什么声明都没带——生成的 `InspectPass` 没有 Claims 参数。后果是会话的通行证到期就断。两种接法共用的测试套件（coretest）调用时带着 `Sub`，所以没测出来 | 已修：hub 在远程接法下给这两条调用带上自己判定的人（`nodePassClaims`；判不出就不带，核心照内嵌那样拒），核验改走 `Remote.Call`、带上声明。内嵌接法一处没变。BREAK-IT `credgate-remote-renew`，`TestRemoteRenewInspect` 先红后绿。在这套环境里换上修好的 hub 再续期：403 → 200 |
-| 中 | 服务运行的通行证没能在真进程上走通：运行停在 queued，原因没查出来 | 只记录，没有改代码。下一轮先查执行位置为什么没分出来；查清之前，远程接法下服务运行的签发只靠 Go 测试 |
+| 中 | 服务运行的通行证没能在真进程上走通：运行停在 queued，原因没查出来 | 只记录，没有改代码。下一轮先查执行位置为什么没分出来；查清之前，远程接法下服务运行的签发只靠 Go 测试。**第一轮补验查清了：是环境里 `fleet.svc.logins` 写错了，补验时在真进程上走通了（见「第一轮补验」）** |
 | 低 | 核心停掉时，`PUT /v1/fleet/credentials`（存一个来源）答 400，内容是「the credential gateway core did not answer: Put: unreachable」；别的路都答 503 | 只记录。文字是对的，状态码应该是 503；没改，因为这个处理函数内嵌接法也在用 |
 | 低 | 日志的话不对：核心启动时说「nodes lease at /v1/node/credentials」（那是 hub 的路由）；远程 hub 说「credential vault off」「session passes are off」（其实都在核心上，照常可用） | 检查单第 4、8 步写明了；代码没改 |
 | 低 | 前置 TLS 的可信地址如果和调用方是同一个（一台机器上都是 `127.0.0.1/32`），调用方自己写 `X-Forwarded-Proto: https` 就能绕过前置 | 设计上就是这样（只信可信地址写的头）。检查单第 9 步写明：可信 CIDR 只能是代理自己；分开部署时再看一次 |
@@ -1451,7 +1451,23 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 - 第 8 步：远程 hub 的日志；新机器要等 30 秒；代理缓存 30 秒。
 - 第 9 步：可信 CIDR；数拒绝时滤掉事件、账本那两行；加上续期、核验这一项。
 
-第 5 步改成的 11 个 scope（不含 `pass:self`、不加 `--no-budget`）是照代码推出来的，这次验收用的是 12 个加 `--no-budget`，这 11 个没在真进程上跑过。
+第 5 步改成的 11 个 scope（不含 `pass:self`、不加 `--no-budget`）是照代码推出来的，这次验收用的是 12 个加 `--no-budget`，这 11 个没在真进程上跑过（第一轮补验跑过了，见下）。
+
+#### 第一轮补验
+
+2026-12-08，#5880 合并、独立审查之后，在同一套环境（同样只听 `127.0.0.1`、假上游、假订阅）里换上这一轮的分支，补验 §5.8 新加的几条里能在真进程上看的部分。做完进程都停了。
+
+| 项 | 结果 |
+|---|---|
+| A 推送滞后 | 通过。新机器（假的 `accept2`）加入：`/v1/node/join` 答 200 的那一刻，核心库里已经有 `m:accept2`（原来要等最多 30 秒）。人加进组织：答 200 时核心的 `p:<人>` 已经带上组织，`org:<组织>` 预算也已经在；改组织预算 2000 → 3000，答 200 时核心已是 3000。停掉核心：写设置答 503 `credgate_push_failed`，说「没做成」，hub 上的值还是原来的；写组织预算同样 503，值不变。后台推送连续失败后打一行 `WARNING credgate push: 9 failed in a row since … — the core judges by the documents it last took`；核心回来后打一行「the core took the documents again after 9 failed pushes」。把人加进用户名单这一步要问 GitHub，这套环境不连外网，所以是直接写进 hub 库的；后面加组织、改预算都走真路由 |
+| B5 服务运行的通行证 | 通过。第一轮停在 queued 的原因查清了：不是代码问题，是环境配置错了。hub 给执行位置定名用的是「机器上报的名字 + 加入时的登录」，`fleet.svc.logins` 写的两条都对不上，所以一个执行位置都没有（`FreeSlots` = 0）。改对以后立即分出去。接着因为池子里没有 claude 来源、`svc:<名>` 没有名单，选引擎那一步答「0 accounts」，照规矩结束运行（重试一次）。补上一个假的池子来源和名单后：执行脚本读 spec，核心签出通行证（行在核心库里，hub 库里没有）；hub `verify` 答 `svc:<名>`、`svc-run`、`svc/R3/a1`；经代理用一次，200（用量记在核心）；把 `fleet.svc_budget.<名>` 设成低于已用量，过了代理缓存答 403 `person_budget_exceeded`「svc:<名> over its 24-hour budget」；关掉 `svc:<名>` 的名单，答 403「has no allowlist」；再打开，200；运行结束时通行证被吊销，`verify` 答 `revoked … by svc-run`，过了缓存代理答 403 `revoked`。每次判定都要等代理缓存过期（30 秒），和第 8 步说的一致 |
+| B6 签发失败就结束运行 | 由 Go 测试管（`TestRemoteSvcPassMintFails`）：这套环境里做不出「核心只拒签、不影响选引擎」的情形。上面「0 accounts」那次是在选引擎那一步结束的运行（失败，重试一次后 `infra_error`），走的不是这条路 |
+| B7 / B8 / B9 | B7：节点核验自己会话的通行证（`/inspect`，`provider: codex`），经生成的方法答 200。B8 / B9：上一轮核心停掉时已在真进程上看过（当时答空结论和 400）；这一轮由 `TestCredgateE2E` 的核心进程管，两条都先红后绿，环境里没有重做 |
+| B10 启动日志 | 通过。核心：「credgate: credential vault on — the sources are held and refreshed here; nodes lease them through the hub」。远程 hub：「the credential vault is the credential gateway core's … this hub holds no vault key」「session passes are the credential gateway core's … this hub holds no pass key」 |
+| B11 hub 的 11 个 scope | 通过，和检查单第 5 步一致：`caller add --id hub --replace --full-range --scopes <11 个> --public-key …` 不要 `--no-budget`（标准错误列出 scopes 改前 → 改后），`key mint --caller hub` 照常。hub 换上这把 key 重启后：签发、续期、核验、预检、存来源、写设置、凭据列表都 200，经代理 resolve 200。节点租约答 403 `not_separated`，原因是这个假登录没有报隔离状态，和 scope 无关（第一轮也一样）。检查单不用改 |
+| C | Go 测试：`TestCredgateE2E`（核心是单独的进程）走签发、rebind、续期、核验、预检、租约、用量、预算、兜底、吊销、核心停掉再回来；`TestRemoteHubPass` 在真的核心服务上 resolve 任务执行器的通行证和服务运行的通行证，后者按推过去的 `p:svc:<名>` 和 `svc:<名>` 预算判，吊销后拒 |
+
+这一轮没有新发现要修的问题。
 
 ### 最费工的部分和风险
 
