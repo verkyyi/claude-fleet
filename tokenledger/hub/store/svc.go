@@ -173,6 +173,7 @@ func svcTimeStr(t *time.Time) string {
 
 // CreateSvcPrincipal adds svc:<name> holding scopes, enabled.
 func (s *Store) CreateSvcPrincipal(name string, scopes []string, at time.Time) (SvcPrincipal, error) {
+	defer s.credDocsChanged()
 	name = strings.TrimSpace(name)
 	if name == "" || strings.ContainsAny(name, " \t:/") {
 		return SvcPrincipal{}, errors.New("a service name is one word with no ':' or '/'")
@@ -235,6 +236,7 @@ func (s *Store) SvcPrincipals() ([]SvcPrincipal, error) {
 
 // SetSvcPrincipalScopes replaces all scopes; authentication reads them on every call.
 func (s *Store) SetSvcPrincipalScopes(id string, scopes []string) (SvcPrincipal, error) {
+	defer s.credDocsChanged()
 	sc, err := SvcScopesParse(strings.Join(scopes, " "))
 	if err != nil {
 		return SvcPrincipal{}, err
@@ -253,6 +255,7 @@ func (s *Store) SetSvcPrincipalScopes(id string, scopes []string) (SvcPrincipal,
 // SetSvcPrincipalEnabled turns a principal on or off; off refuses every one
 // of its tokens at the next call.
 func (s *Store) SetSvcPrincipalEnabled(id string, on bool) (SvcPrincipal, error) {
+	defer s.credDocsChanged()
 	p, err := s.SvcPrincipal(id)
 	if err != nil {
 		return p, err

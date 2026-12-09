@@ -164,6 +164,7 @@ func scanTrial(row interface{ Scan(...any) error }) (*Trial, error) {
 // StartTrial records pid as a trial person, waiting from now. A person who
 // already has a row keeps it as it is.
 func (s *Store) StartTrial(pid string, now time.Time) error {
+	defer s.credDocsChanged()
 	_, err := s.write.Exec(s.d.insertIgnore(`INSERT OR IGNORE INTO fleet_trials
 		(principal, state, started_at, waiting_since, last_seen) VALUES (?, ?, ?, ?, ?)`),
 		pid, TrialWaiting, now.Unix(), now.Unix(), now.Unix())
@@ -177,6 +178,7 @@ var ErrTrialWayTaken = errors.New("this way of signing in already has a trial")
 // waiting from now. pid's own row, if any, is kept as it is; a way another
 // person's trial holds is ErrTrialWayTaken.
 func (s *Store) StartTrialAs(pid, kind, subject string, now time.Time) error {
+	defer s.credDocsChanged()
 	if t, err := s.TrialByWay(kind, subject); err != nil {
 		return err
 	} else if t != nil && t.Principal != pid {
@@ -311,6 +313,7 @@ func (s *Store) TouchTrial(pid string, now time.Time) error {
 // RejoinTrial puts a reclaimed trial person back at the end of the waitlist,
 // with a whole budget again (fleet.trial.once off).
 func (s *Store) RejoinTrial(pid string, now time.Time) error {
+	defer s.credDocsChanged()
 	_, err := s.write.Exec(`UPDATE fleet_trials SET state = ?, waiting_since = ?, placed_at = 0, host = '',
 		reclaimed_at = 0, last_seen = ?, used_secs = 0, msgs = 0, capped_at = 0, ended_reason = '' WHERE principal = ? AND state = ?`,
 		TrialWaiting, now.Unix(), now.Unix(), pid, TrialReclaimed)
@@ -353,6 +356,7 @@ func (s *Store) OldestTrialWaiting(fresh time.Time) (since time.Time, n int, err
 
 // PlaceTrial records that pid was handed a login on host.
 func (s *Store) PlaceTrial(pid, host string, now time.Time) error {
+	defer s.credDocsChanged()
 	_, err := s.write.Exec(`UPDATE fleet_trials SET state = ?, placed_at = ?, host = ?, last_seen = ?, queue_reason = '',
 		beat_at = ?, input_at = ?, warned_at = 0, ready_at = 0 WHERE principal = ?`, TrialPlaced, now.Unix(), host, now.Unix(), now.Unix(), now.Unix(), pid)
 	return err
@@ -404,6 +408,7 @@ func (s *Store) BeatTrial(pid string, now, input time.Time) (bool, error) {
 // only; the idle lines count from here (claude-fleet#4235). false: pid holds
 // no machine, or it was ready already.
 func (s *Store) ReadyTrial(pid string, now time.Time) (bool, error) {
+	defer s.credDocsChanged()
 	res, err := s.write.Exec(`UPDATE fleet_trials SET ready_at = ?, warned_at = 0
 		WHERE principal = ? AND state = ? AND ready_at = 0`, now.Unix(), pid, TrialPlaced)
 	if err != nil {
@@ -418,6 +423,7 @@ func (s *Store) ReadyTrial(pid string, now time.Time) (bool, error) {
 // not charged, and it is not a start of the day (placed_at cleared) — the
 // trial is not spent by a machine that did not open. false: pid held none.
 func (s *Store) RequeueTrial(pid, reason string, now time.Time) (bool, error) {
+	defer s.credDocsChanged()
 	res, err := s.write.Exec(`UPDATE fleet_trials SET state = ?, placed_at = 0, host = '', reclaimed_at = 0,
 		ended_reason = '', queue_reason = ?, last_seen = ?, beat_at = 0, input_at = 0, warned_at = 0, ready_at = 0
 		WHERE principal = ? AND state = ?`, TrialWaiting, reason, now.Unix(), pid, TrialPlaced)
@@ -430,6 +436,7 @@ func (s *Store) RequeueTrial(pid, reason string, now time.Time) (bool, error) {
 
 // WarnTrial records that pid was told 「1 分钟后暂停」 at now.
 func (s *Store) WarnTrial(pid string, now time.Time) error {
+	defer s.credDocsChanged()
 	_, err := s.write.Exec(`UPDATE fleet_trials SET warned_at = ? WHERE principal = ? AND state = ? AND warned_at = 0`,
 		now.Unix(), pid, TrialPlaced)
 	return err
@@ -439,6 +446,7 @@ func (s *Store) WarnTrial(pid string, now time.Time) error {
 // that says whether it moved (false: pid held no machine; a second release of
 // the same seat records nothing) and clears the seat's heartbeat.
 func (s *Store) ReleaseTrial(pid, reason string, now time.Time) (bool, error) {
+	defer s.credDocsChanged()
 	res, err := s.write.Exec(`UPDATE fleet_trials SET state = ?, reclaimed_at = ?, ended_reason = ?,
 		used_secs = used_secs + CASE WHEN placed_at > 0 AND ? > placed_at THEN ? - placed_at ELSE 0 END,
 		beat_at = 0, input_at = 0, warned_at = 0, ready_at = 0
@@ -455,6 +463,7 @@ func (s *Store) ReleaseTrial(pid, reason string, now time.Time) (bool, error) {
 // what is left of their budget — the same trial (claude-fleet#4060), unlike
 // RejoinTrial's fresh one.
 func (s *Store) ResumeTrial(pid string, now time.Time) error {
+	defer s.credDocsChanged()
 	_, err := s.write.Exec(`UPDATE fleet_trials SET state = ?, waiting_since = ?, placed_at = 0, host = '',
 		reclaimed_at = 0, ended_reason = '', last_seen = ? WHERE principal = ? AND state = ?`,
 		TrialWaiting, now.Unix(), now.Unix(), pid, TrialReclaimed)
@@ -486,6 +495,7 @@ func (s *Store) ReclaimTrial(pid string, now time.Time) error { return s.EndTria
 // EndTrial records that pid's login was given back because of reason: the
 // seat's time is added to used_secs.
 func (s *Store) EndTrial(pid, reason string, now time.Time) error {
+	defer s.credDocsChanged()
 	_, err := s.write.Exec(`UPDATE fleet_trials SET state = ?, reclaimed_at = ?,
 		used_secs = used_secs + CASE WHEN placed_at > 0 AND ? > placed_at THEN ? - placed_at ELSE 0 END,
 		ended_reason = ? WHERE principal = ? AND state = ?`,
@@ -497,6 +507,7 @@ func (s *Store) EndTrial(pid, reason string, now time.Time) error {
 // state it was in (a seat's time is added to used_secs). changed=false when
 // pid has no trial, or it was converted already.
 func (s *Store) ConvertTrial(pid string, now time.Time) (changed bool, err error) {
+	defer s.credDocsChanged()
 	res, err := s.write.Exec(`UPDATE fleet_trials SET state = ?, ended_reason = 'approved',
 		used_secs = used_secs + CASE WHEN state = ? AND placed_at > 0 AND ? > placed_at THEN ? - placed_at ELSE 0 END
 		WHERE principal = ? AND state <> ?`,

@@ -713,7 +713,22 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 
 ③c 的独立安全审查（只读代码）里，下面这些不在 ③c 的 PR 里做。开关默认关，内嵌接法不受影响；**任何一处生产环境设 `CCQUOTA_FLEET_CREDGATE_URL` 之前，这一节必须清空**。
 
-**⑤b 之后这一节已清空**：每条要么划掉、写明怎么关的和哪条测试管着，要么写明「已定」。第一次在内部环境打开远程接法，照 §7 ⑤b 实现记录末尾的清单做。
+**⑤b 之后这一节清空过一次**，P1 验收（§7「P1 验收记录」）和它之后的独立审查又找出下面标「P1 验收」的几条。每条要么划掉、写明怎么关的和哪条测试管着，要么写明「已定」；没有划掉的就是还没做完。第一次在内部环境打开远程接法，照 §7 ⑤b 实现记录末尾的清单做。
+
+- ~~**【P1 验收】推送滞后：核心靠推来的文档判，有些写入只等 30 秒一次的对账**~~ 关。原来只有设置、cred policy、machine policy 三条路径（`credPushPaths`）在写入的同一个请求里同步推；别的写入要等对账（`CredPushEvery`，30 秒），对账失败只记一行日志，滞后可以更久。内嵌接法这些都是立即生效。滞后期间的后果：
+  - 新机器加入后核心里还没有它的 `m:<机器>` 文档，严格策略下一切来源被拒。唤醒不会重新登记：机器用存着的 token 重连，端点 id 不变；端点只在加入 / enroll 时新建，但机器名是第一次上报时才记下的，可能走 GET 的长连接。
+  - 收紧的写入晚生效，这段时间是放行的：自己的订阅暂停（`me_subs.go`）、组织预算（`admin_orgs.go`）、试用上限（`fleet_member_limits.go`）。
+  - 新的试用身份在推到之前走 `p:*` 模板：没有试用标记、没有预算文档。
+  - 放宽的写入晚生效：付款解除试用上限（`tm_plan.go`）之后，付了钱的人还被拒。
+
+  怎么关的（只在远程接法下）：
+  - 库里每一处会改变推送文档的写入都会推动一个计数（`Store.CredDocsGen`：`settingsChanged` / `identityChanged` / `credDocsChanged`）。
+  - hub 的每个写请求（不只是那三条路径）在回答发出之前看这个计数：动过就同步推（`credPushAnyWrite` → `credDocsSync`）；翻译出来和上次推过去的一样时，不发网络请求。
+  - 推失败答 503 `credgate_push_failed`。这个请求改的只有设置时，把它改的那几个键放回去（只放回仍是它写的值的键，不碰并发的写入），写入不算数；还改了别的（机器加入、试用身份）时写入留着，回答说核心还不知道、hub 会重试。机器自己的协议（`/v1/node/…`）保留原来的回答（机器没法处理这个拒绝；加入码已经用掉，拒了就白用了），只记一行 WARNING，交给推送循环。
+  - 请求以外的写入（清扫、结算、上报记下的身份）由库直接唤醒推送循环（`CredDocsWake`），立即推，失败按 1 秒起翻倍、最多 30 秒重试；30 秒的对账照旧，兜住核心那边丢了文档的情况。
+  - 推送连续失败从第二次起每次一行 `WARNING credgate push: N failed in a row since <时间> — the core judges by the documents it last took`；恢复时说一次「after N failed pushes」。**这期间核心按它最后收到的文档判**——收紧的没生效、放宽的也没生效。
+  - 守卫：`TestCredDocsWritesMoveTheGen`（store：凡是写 `store.CredDocTables` 里的表的函数都要推动计数，自己或在本包里调用它的每一个函数；只写文档不读的列的写入逐个列出理由），`TestCredDocTablesPinned`（api：翻译真正读到的表都在那张清单上）。行为：`TestCredPushLag`（组织预算、机器加入、请求以外的写入都在回答之前或 3 秒内到核心；核心停掉时设置写入 503 并放回，机器加入保留回答，连续失败计数）。BREAK-IT `credgate-push-lag`。
+  - 内嵌接法：计数照样动，但没人读；中间件不在链上，推送循环不起。
 
 - ~~**【阻断】远程接法下 hub 签不出任务执行器和服务运行的通行证**~~ ⑤a 关：远程接法下这两种通行证走核心的 `MintPass`——核心写行（服务运行的行带服务、租户、运行）、用核心的时钟、寿命不超过 `PassTTL`（截止已过的只给 1 秒）；回读和吊销用已有的 `PassEndpoint` / `RevokePass`，没有「登记一行原始通行证」的方法。核心没给出通行证就明说（`ErrRemoteHubPass`），不交空串。内嵌接法原样（§7 ⑤a）。测试：`TestRemoteHubPass`、`TestRemoteHubPassRefused`、coretest 的 `hubpass.*` 两种接法各一遍；BREAK-IT `credgate-remote-hub-pass`。
 - ~~**全范围的 key 什么都能做**~~ ⑤a 定：**D、E、F（`EvalBudgets` 的计量对象、`Bind` / `AffinityBind` 的会话与端点、推送文档的正文）由 hub 说了算，hub 是这些事实的来源**——全范围的调用方就是 hub，核心照它说的记，不再按主体复查。护栏是全范围只该有一个：库里启用的全范围调用方多于一个时 `credgate serve` 启动打 WARNING（`TestCredgateSecondFullRange`）；已有一个时 `caller add --full-range` 别的 id 要加 `--another-full-range`（同一测试）。代理不再要全范围（下一条）。

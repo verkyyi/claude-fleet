@@ -32,7 +32,7 @@ type settingsCache struct {
 
 // settingsChanged drops the cached settings: deferred at the top of every
 // store function that writes fleet_settings.
-func (s *Store) settingsChanged() { s.settings.gen.Add(1) }
+func (s *Store) settingsChanged() { s.settings.gen.Add(1); s.credDocsPoke() }
 
 // TouchSettings drops the cached settings for a write this package does not
 // see (a test editing rows directly).

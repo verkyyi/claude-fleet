@@ -243,6 +243,7 @@ func (s *Store) Org(id string) (*Org, error) {
 
 // PutOrg creates or updates one (created_at kept).
 func (s *Store) PutOrg(o Org, at time.Time) error {
+	defer s.credDocsChanged()
 	if o.Status == "" {
 		o.Status = OrgActive
 	}
@@ -260,6 +261,7 @@ func (s *Store) PutOrg(o Org, at time.Time) error {
 // DeleteOrg removes an organization with no member and no pool; the
 // bootstrap's two are never removed.
 func (s *Store) DeleteOrg(id string) error {
+	defer s.credDocsChanged()
 	if id == OrgPlatform || id == OrgTrial {
 		return fmt.Errorf("organization %s is the hub's own and stays (disable it instead)", id)
 	}
@@ -472,6 +474,7 @@ func (s *Store) PoolByID(id string) (*Pool, error) {
 
 // PutPool creates or updates one (created_at kept).
 func (s *Store) PutPool(p Pool, at time.Time) error {
+	defer s.credDocsChanged()
 	en := 0
 	if p.Enabled {
 		en = 1
@@ -498,6 +501,7 @@ func (s *Store) PoolCredentials(id string) (int, error) {
 
 // DeletePool removes an empty pool; platform-default and personal pools stay.
 func (s *Store) DeletePool(id string) error {
+	defer s.credDocsChanged()
 	if _, personal := IsPersonalPool(id); id == PoolPlatformDefault || personal {
 		return fmt.Errorf("pool %s is a default pool and stays (disable it instead)", id)
 	}

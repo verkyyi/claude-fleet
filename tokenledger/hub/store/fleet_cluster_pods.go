@@ -162,6 +162,7 @@ func (s *Store) ClusterPodOf(pod string) (*ClusterPod, error) {
 // SetClusterPodState moves pod to state (with detail). Gone stamps
 // destroyed_at.
 func (s *Store) SetClusterPodState(pod, state, detail string, at time.Time) error {
+	defer s.credDocsChanged()
 	ts := fmtTime(at)
 	q := `UPDATE fleet_cluster_pods SET state = ?, detail = ?, updated_at = ?`
 	args := []any{state, detail, ts}
@@ -181,6 +182,7 @@ func (s *Store) SetClusterPodState(pod, state, detail string, at time.Time) erro
 
 // ClaimClusterPod records pod as principal's from now on.
 func (s *Store) ClaimClusterPod(pod, principal string, at time.Time) error {
+	defer s.credDocsChanged()
 	ts := fmtTime(at)
 	res, err := s.write.Exec(`UPDATE fleet_cluster_pods SET principal_id = ?, claimed_at = ?, updated_at = ? WHERE pod = ?`,
 		principal, ts, ts, strings.ToLower(pod))
@@ -316,6 +318,7 @@ func (s *Store) CreateClusterPodSplit(cluster string, p *Principal, login, split
 
 // SetClusterPodSplit moves a second pod's repo list (claude-fleet#3562).
 func (s *Store) SetClusterPodSplit(pod, split string, at time.Time) error {
+	defer s.credDocsChanged()
 	res, err := s.write.Exec(`UPDATE fleet_cluster_pods SET split = ?, updated_at = ? WHERE pod = ?`,
 		split, fmtTime(at), strings.ToLower(pod))
 	if err != nil {

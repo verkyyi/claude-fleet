@@ -273,6 +273,8 @@
 #                                                   (key → body → claims); go test
 #   credgate-remote-renew                           tokenledger/hub/api fleet_session_cred.go (nodePassClaims:
 #                                                   renew / inspect carry Sub); credgate pushed.go; go test
+#   credgate-push-lag                               tokenledger/hub/api cred_push.go (credPushAnyWrite, credDocsSync,
+#                                                   RunCredPush's wake); store cred_docs_gen.go; go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3517,6 +3519,21 @@ drill_credgate_remote_renew() {
   credgate_has credgate/pushed.go 'h.claims == nil || h.claims.Sub == "" || h.claims.Endpoint != endpointID' "the core reads the login's person from somewhere other than the claims" || return 1
   credgate_go '远程接法：签发它的节点续期 200、核验 200（hub 把它判定的这个登录的人放进声明的 Sub）；别的节点、已不是这个人的登录照样拒（go test）' \
     '^TestRemoteRenewInspect$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-push-lag: with the core on its own, every write that changes the
+# pushed documents reaches the core before it is answered (any route), a write
+# outside a request wakes the pusher, failures in a row are WARNINGs.
+drill_credgate_push_lag() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_push.go 's.credPushAnyWrite(w, r, next)' "only the three policy paths push before they answer" || return 1
+  credgate_has api/cred_push.go 'case <-wake:' "a write outside a request waits for the 30 s reconcile" || return 1
+  credgate_has api/cred_push.go 'WARNING credgate push: %d failed in a row' "pushes failing in a row are one quiet log line" || return 1
+  credgate_has store/cred_docs_gen.go 'func (s *Store) CredDocsGen() uint64' "nothing counts the writes the documents are made from" || return 1
+  credgate_go '远程接法：组织预算、机器加入在回答之前到核心，请求以外的写入 3 秒内到；核心停掉时设置写入 503 并放回、机器加入保留回答、连续失败计数；每个写推送表的函数都推动计数，翻译读的表都在清单上（go test）' \
+    '^(TestCredPushLag|TestCredPushEmbeddedNothing|TestCredDocTablesPinned|TestCredDocsWritesMoveTheGen)$' ./hub/api ./hub/store || return 1
   SECS=$(since "$t0")
 }
 

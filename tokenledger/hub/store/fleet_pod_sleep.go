@@ -63,6 +63,7 @@ func (s *Store) sleepMove(q string, args ...any) (bool, error) {
 // SetPodAsleep marks a live, awake pod asleep (its sleep ticket is about to
 // go): false when it is not live or not awake any more.
 func (s *Store) SetPodAsleep(pod string, at time.Time) (bool, error) {
+	defer s.credDocsChanged()
 	ts := fmtTime(at)
 	return s.sleepMove(`UPDATE fleet_cluster_pods SET sleep = ?, sleep_at = ?, updated_at = ?
 		WHERE pod = ? AND state = ? AND sleep = ''`, PodAsleep, ts, ts, strings.ToLower(pod), PodLive)
@@ -70,6 +71,7 @@ func (s *Store) SetPodAsleep(pod string, at time.Time) (bool, error) {
 
 // UndoPodAsleep puts a pod whose sleep ticket failed back to awake.
 func (s *Store) UndoPodAsleep(pod string, at time.Time) error {
+	defer s.credDocsChanged()
 	_, err := s.write.Exec(`UPDATE fleet_cluster_pods SET sleep = '', updated_at = ? WHERE pod = ? AND sleep = ?`,
 		fmtTime(at), strings.ToLower(pod), PodAsleep)
 	return err
@@ -78,6 +80,7 @@ func (s *Store) UndoPodAsleep(pod string, at time.Time) error {
 // SetPodWaking moves an asleep pod to waking and records the wake: false when
 // it was not asleep (awake already, or another replica woke it first).
 func (s *Store) SetPodWaking(pod, why string, at time.Time) (bool, error) {
+	defer s.credDocsChanged()
 	ts := fmtTime(at)
 	pod = strings.ToLower(pod)
 	tx, err := s.write.Begin()
@@ -102,6 +105,7 @@ func (s *Store) SetPodWaking(pod, why string, at time.Time) (bool, error) {
 // SetPodAwake closes a wake: the pod's node was heard again. It returns the
 // wake it closed (nil when the pod was not waking).
 func (s *Store) SetPodAwake(pod string, at time.Time) (*PodWake, error) {
+	defer s.credDocsChanged()
 	pod = strings.ToLower(pod)
 	cp, err := s.ClusterPodOf(pod)
 	if err != nil || cp.Sleep != PodWaking || cp.WakeAt == nil {
