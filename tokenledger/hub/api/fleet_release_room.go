@@ -1,0 +1,86 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/release"
+)
+
+// Room for a release before it is taken (claude-fleet#5882, BREAK-IT
+// hub-mirror-disk-full-loop).
+//
+// The store prunes old releases only after a new one has landed, so a store
+// that cannot fit one more release can never free space by itself: on
+// 2026-12-08 the home hub's mirror pulled the same ~6 GB from its upstream
+// every ~7 minutes for 21 hours, each attempt dying on ENOSPC — 1.24 TB in a
+// day. So before a mirror downloads anything it asks the filesystem the store
+// is on: a release that does not fit makes room first — the oldest releases
+// prune may remove, Keep or not (never the stable, one being built, one in use,
+// one inside the rollback window) — and when even that is not enough nothing
+// is downloaded and the error says how much is missing.
+
+// releaseRoomSlack is kept free beyond the release itself (the manifest, the
+// signature, the filesystem's own reserve rounding).
+const releaseRoomSlack = 64 << 20
+
+// releaseDiskStat reads the filesystem a path is on; a variable for the tests.
+var releaseDiskStat = statBoxDisk
+
+// errNoRoom: the release does not fit, even after pruning what may go.
+var errNoRoom = errors.New("not enough free space in the release store")
+
+// mirrorNeed is the bytes a mirror of m writes: its tree and every artifact.
+func mirrorNeed(m *release.Manifest) int64 {
+	n := m.Tree.Size
+	for _, a := range m.Artifacts {
+		n += a.Size
+	}
+	return n
+}
+
+// makeRoom frees the store until need bytes (+ releaseRoomSlack) fit, removing
+// the releases prune would remove first, oldest first, but past Keep; target
+// is the release about to be taken (never removed). A store whose filesystem
+// cannot be read is left alone and the mirror goes ahead (as before).
+func (rs *ReleaseStore) makeRoom(need int64, target string) error {
+	want := uint64(need) + releaseRoomSlack
+	u, err := releaseDiskStat(rs.Dir)
+	if err != nil || u.Total == 0 {
+		return nil
+	}
+	if u.Avail >= want {
+		return nil
+	}
+	order, keep := rs.pruneOrder()
+	var freed []string
+	for i := len(order) - 1; i >= 0 && u.Avail < want; i-- {
+		sha := order[i]
+		if keep[sha] || sha == target {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(rs.Dir, sha)); err != nil {
+			log.Printf("fleet: release store: make room: remove %s: %v", short(sha), err)
+			continue
+		}
+		freed = append(freed, short(sha))
+		if u2, err := releaseDiskStat(rs.Dir); err == nil {
+			u = u2
+		}
+	}
+	if len(freed) > 0 {
+		log.Printf("fleet: release store: removed %s to make room for %s (%s needed, %s free now)",
+			strings.Join(freed, " "), short(target), gb(int64(want)), gb(int64(u.Avail)))
+	}
+	if u.Avail < want {
+		return fmt.Errorf("%w: release %s needs %s, %s free on %s after pruning everything that may go — free the disk or raise it",
+			errNoRoom, short(target), gb(int64(want)), gb(int64(u.Avail)), rs.Dir)
+	}
+	return nil
+}
+
+func gb(n int64) string { return fmt.Sprintf("%.1f GB", float64(n)/1e9) }
