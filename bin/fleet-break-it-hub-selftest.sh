@@ -3567,7 +3567,7 @@ drill_credgate_ensure_load() {
   credgate_has store/cred_docs_gen.go 'UPDATE credgate_push_seq SET seq = seq + 1 WHERE id = 1' "a write on a replica whose pusher is stuck does not move the version" || return 1
   credgate_has api/cred_push.go 'case credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey:' "a cursor write wakes the pusher and moves the version" || return 1
   credgate_has api/cred_ensure.go 'docs, err := s.credDocsFor(settings, principal, ms)' "an ensure translates every document" || return 1
-  credgate_has api/cred_ensure.go 'go s.ensureFlight(f, id, principal, ms, e.done[id])' "concurrent ensures each translate and push" || return 1
+  credgate_has api/cred_ensure.go 'go s.ensureFlight(f, id, principal, endpoint, ms, e.done[id])' "concurrent ensures each translate and push" || return 1
   credgate_go '远程接法负载下：两个副本、游标不停写、别人反复切换暂停，签发 / 续期全部成功、本人文档不重推、查询数 3 人和 43 人一样；A 推送器不动时 A 的收紧 B 下一次就按它判；游标写入不动版本（go test）' \
     '^(TestCredEnsureUnderLoad|TestCredEnsureOtherReplicaWrite|TestCredDocsQuietKeys|TestCredDocsForIsTheWhole)$' ./hub/api || return 1
   SECS=$(since "$t0")
@@ -3591,7 +3591,7 @@ drill_credgate_push_key_refused() {
 drill_credgate_push_tombstone() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has store/credgate_tables.go "WHERE doc_key = ? AND body <> '' AND version <= ?" "a drop deletes the row: a late push brings it back" || return 1
+  credgate_has store/credgate_tables.go "WHERE doc_key = ? AND body <> '' AND version < ?" "a drop deletes the row: a late push brings it back" || return 1
   credgate_has api/cred_push.go 'staleAt(st.Version) // a document as new as this read: not this pass' "an equal-version pass drops a just-pushed key" || return 1
   credgate_has api/fleet_region.go 'func (s *Server) podClusterNow(' "the translation reads a replica's pod cache" || return 1
   credgate_has credgate/server/server.go 'if cur.Version >= version { // an equal version is not newer' "the core drops at an equal version" || return 1
@@ -3622,7 +3622,7 @@ drill_credgate_core_hangs() {
 drill_credgate_ensure_shared_key_refused() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has api/cred_ensure.go 'if own(half.name, k) {' "any refused key fails every call" || return 1
+  credgate_has api/cred_ensure.go 'if own(half, k) {' "any refused key fails every call" || return 1
   credgate_has api/cred_ensure.go 'func (s *Server) credRefusedFor(principal string) bool' "a service whose document is refused burns its attempts" || return 1
   credgate_go '远程接法：fleet 级的键被拒期间别人的签发 / 续期照过、/healthz 记 refused、同一份不重推；本人文档被拒才失败；服务运行不空烧（go test）' \
     '^(TestCredEnsureSharedKeyRefused|TestCredEnsureOwnKeyRefused|TestCredPushKeyRefused)$' ./hub/api || return 1
