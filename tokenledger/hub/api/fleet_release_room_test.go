@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/release"
 )
 
@@ -288,5 +290,88 @@ func TestReleasePruneDropsStaleMirrorLeftovers(t *testing.T) {
 		if (err == nil) != want {
 			t.Errorf("%s kept=%v, want %v", n, err == nil, want)
 		}
+	}
+}
+
+// claude-fleet#5882 ⑤: the mirror failing in a row is said where people look —
+// /version's stable_mirror at once, release_mirror_failing (pushed to the
+// admins) from the third failure, its detail current while open — and cleared
+// by the mirror that lands.
+func TestUpstreamMirrorFailingAlert(t *testing.T) {
+	h := newFleetHarness(t)
+	s := h.srv
+	var got notified
+	s.Notify = got.take
+	r := newRoomRig(t, 10*roomUnit)
+	old := r.oldReleases(t, 10)
+	r.down.InUse = func() []string { return old }
+	r.down.Source = nil
+	s.Stable = r.src
+	now := time.Now()
+	open := func() (string, bool) {
+		raw, _, ok, err := s.Store.OpenFleetAlert(store.AlertReleaseMirrorFailing, r.src.Upstream)
+		must(t, err)
+		return raw, ok
+	}
+	fail := func() {
+		if err := r.src.Refresh(context.Background()); err == nil {
+			t.Fatal("a mirror with no room succeeded")
+		}
+		now = now.Add(nodeAlertTick)
+		s.ReleaseMirrorTick(now)
+	}
+	fail()
+	fail()
+	if _, ok := open(); ok {
+		t.Fatal("release_mirror_failing raised after two failures")
+	}
+	var v map[string]any
+	_, body := getBody(t, h.http.URL+"/version")
+	must(t, json.Unmarshal([]byte(body), &v))
+	if m, _ := v["stable_mirror"].(map[string]any); m == nil || m["failures"] != float64(2) ||
+		!strings.Contains(fmt.Sprint(m["reason"]), "not enough free space") {
+		t.Fatalf("/version stable_mirror = %v, want 2 failures and the reason", v["stable_mirror"])
+	}
+	fail()
+	raw, ok := open()
+	if !ok || !strings.Contains(raw, `"failures":3`) || !strings.Contains(raw, "not enough free space") {
+		t.Fatalf("after 3 failures: open %v detail %s", ok, raw)
+	}
+	fail()
+	if raw, _ := open(); !strings.Contains(raw, `"failures":4`) {
+		t.Fatalf("the open row's detail is not current: %s", raw)
+	}
+	s.AlertNotifyTick(now.Add(-time.Hour), now)
+	if got.with(store.AlertReleaseMirrorFailing) != 1 || !strings.Contains(got.msgs[0], "not enough free space") {
+		t.Fatalf("pushed %v; want one release_mirror_failing with the reason", got.msgs)
+	}
+	r.down.InUse = nil
+	must(t, r.src.Refresh(context.Background()))
+	s.ReleaseMirrorTick(now.Add(nodeAlertTick))
+	if _, ok := open(); ok {
+		t.Fatal("release_mirror_failing still open after a mirror landed")
+	}
+	_, body = getBody(t, h.http.URL+"/version")
+	v = nil
+	must(t, json.Unmarshal([]byte(body), &v))
+	if _, ok := v["stable_mirror"]; ok {
+		t.Fatalf("/version still says stable_mirror after a success: %v", v["stable_mirror"])
+	}
+}
+
+// A hub that follows no upstream raises nothing and says no stable_mirror.
+func TestUpstreamMirrorAlertOffAddsNothing(t *testing.T) {
+	h := newFleetHarness(t)
+	h.srv.ReleaseMirrorTick(time.Now())
+	all, err := h.srv.Store.FleetAlerts(100)
+	must(t, err)
+	for _, a := range all {
+		if a.Kind == store.AlertReleaseMirrorFailing {
+			t.Fatal("release_mirror_failing raised with no upstream")
+		}
+	}
+	_, body := getBody(t, h.http.URL+"/version")
+	if strings.Contains(body, "stable_mirror") {
+		t.Fatalf("/version carries stable_mirror with no upstream: %s", body)
 	}
 }

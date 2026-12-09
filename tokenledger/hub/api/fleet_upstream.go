@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/release"
 )
 
@@ -144,6 +146,7 @@ func (s *StableSource) refreshUpstream(ctx context.Context) error {
 		}
 		wait := upstreamBackoff(s.upFails, s.ttl())
 		s.upNext = now.Add(wait)
+		s.upWhy = err.Error()
 		s.problem = fmt.Sprintf("cannot take stable from the upstream hub (%d failed in a row since %s, next try in %s): %s",
 			s.upFails, s.upSince.UTC().Format(time.RFC3339), wait, err.Error())
 		log.Printf("fleet: upstream mirror failed (%d in a row since %s, next try in %s): %v",
@@ -152,13 +155,78 @@ func (s *StableSource) refreshUpstream(ctx context.Context) error {
 		if s.upFails > 0 {
 			log.Printf("fleet: upstream mirror works again after %d failures since %s", s.upFails, s.upSince.UTC().Format(time.RFC3339))
 		}
-		s.upFails, s.upSince, s.upNext = 0, time.Time{}, time.Time{}
+		s.upFails, s.upSince, s.upNext, s.upWhy = 0, time.Time{}, time.Time{}, ""
 	}
 	s.mu.Unlock()
 	if errors.Is(err, errUpstreamBehind) {
 		return nil
 	}
 	return err
+}
+
+// MirrorFailing: the upstream mirror's failures in a row (0 = the last look
+// worked, or none failed yet), since when, when the next look is, and why the
+// last one failed (claude-fleet#5882 ⑤).
+func (s *StableSource) MirrorFailing() (n int, since, next time.Time, why string) {
+	if s == nil || s.Upstream == "" {
+		return 0, time.Time{}, time.Time{}, ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.upFails, s.upSince, s.upNext, s.upWhy
+}
+
+// releaseMirrorAlertAfter: failures in a row before release_mirror_failing is
+// raised — one or two are a hiccup the backoff absorbs; three (~35 minutes in)
+// are a store or a link someone must look at.
+const releaseMirrorAlertAfter = 3
+
+// releaseMirrorDetail is release_mirror_failing's detail.
+type releaseMirrorDetail struct {
+	Upstream string    `json:"upstream"`
+	Failures int       `json:"failures"`
+	Since    time.Time `json:"since"`
+	NextTry  time.Time `json:"next_try"`
+	Reason   string    `json:"reason"`
+}
+
+// ReleaseMirrorTick raises release_mirror_failing once the upstream mirror has
+// failed releaseMirrorAlertAfter times in a row (its detail kept current while
+// open) and clears it once a mirror lands. No upstream ⇒ nothing.
+func (s *Server) ReleaseMirrorTick(now time.Time) {
+	if s.Store == nil || s.Stable == nil || s.Stable.Upstream == "" {
+		return
+	}
+	up := s.Stable.Upstream
+	n, since, next, why := s.Stable.MirrorFailing()
+	if n < releaseMirrorAlertAfter {
+		if n == 0 {
+			if cleared, err := s.Store.ClearFleetAlert(store.AlertReleaseMirrorFailing, up, now); err == nil && cleared {
+				log.Printf("fleet alert cleared: %s — %s", store.AlertReleaseMirrorFailing, up)
+			}
+		}
+		return
+	}
+	b, _ := json.Marshal(releaseMirrorDetail{Upstream: up, Failures: n, Since: since.UTC(), NextTry: next.UTC(), Reason: why})
+	raised, err := s.Store.RaiseFleetAlert(store.AlertReleaseMirrorFailing, up, string(b), now)
+	switch {
+	case err != nil:
+		log.Printf("fleet alerts: raise %s: %v", store.AlertReleaseMirrorFailing, err)
+	case raised:
+		log.Printf("fleet alert: %s — %d in a row since %s: %s", store.AlertReleaseMirrorFailing, n, since.UTC().Format(time.RFC3339), why)
+	default:
+		_, _ = s.Store.UpdateFleetAlertDetail(store.AlertReleaseMirrorFailing, up, string(b))
+	}
+}
+
+// releaseMirrorLine is release_mirror_failing's line in the pushed message.
+func releaseMirrorLine(a store.FleetAlert) string {
+	var d releaseMirrorDetail
+	if json.Unmarshal([]byte(a.Detail), &d) != nil || d.Failures == 0 {
+		return ""
+	}
+	return fmt.Sprintf("从 %s 拿 stable 连续失败 %d 次（自 %s 起）· mirror from %s failed %d in a row since %s: %s",
+		d.Upstream, d.Failures, d.Since.Format(time.RFC3339), d.Upstream, d.Failures, d.Since.Format(time.RFC3339), d.Reason)
 }
 
 // stableMirror is the release store, for a source that follows an upstream.

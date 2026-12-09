@@ -262,6 +262,7 @@ fleet 不算）、调用方自己的角色、各台近 24 小时分到的会话�
 | `node_lost` | 一台机器 **120 秒**没报到（`FLEET_NODE_LOST_ALERT_SECS`；从入口自己启动时起算，入口重启不会把所有机器都记失联；维护中的机器不记）。入口开的集群 pod（`u-<nonce>`）按 pod 判（#5799）：**10 分钟**（`FLEET_POD_LOST_ALERT_SECS`，滚动 / 重建 / 手动删 pod 都在这之内回来）；集群排不上它（`cluster_full` 点了它的名）或入口已把它关掉（gone / destroying / failed）则不记 | 它下一次报到；pod 被 `cluster_full` 接手或已关掉时也消除 | 只记，`raised_at` / `cleared_at` 就是这次断开的起止 |
 | `lease_conflict` | 一台机器**重连后第一拍**带着一个会话，而这张单的认领此刻在别的 worker 手里（它不在时被重开 / 强取了） | 两边重新一致：认领没了、回到它手里，或它不再报这个会话 | 只记两边是谁（`holder` / `reporter`：机器、worker_id、fleet），**谁也不杀、认领不动**——留哪个由你决定（第 3 节第 3 条） |
 | `pool_usage_silent` | 某人的会话通行证在集群凭据代理处连续被解析 **30 分钟**（`FLEET_POOL_USAGE_SILENT_ALERT_SECS`，`0` 关），这段时间里却没有一笔 `pool_usage` 进账——请求在走订阅池，上报断了（#3233） | 一笔用量进账，或代理不再为他解析（停用超 5 分钟） | 只记（主题是那个人），去看代理日志里的 `usage report:` 错误 |
+| `release_mirror_failing` | 跟随上游的入口（`CCQUOTA_FLEET_UPSTREAM_HUB`）从上游拿 stable **连续失败 3 次**（失败后退避 5→10→20 分钟…封顶 2 小时，第 3 次约在 35 分钟时）；`/version` 的 `stable_mirror` 从第 1 次起就带次数、起始时间、下次重试和原因（#5882） | 下一次镜像落地 | 推给管理员；开着时详情跟着更新（次数、原因）。常见原因是发布包仓库的盘满（`not enough free space…`）：腾盘或扩盘，下一次重试自己接上 |
 
 ```sh
 curl -s -H "Authorization: Bearer $TOKEN" "$HUB/v1/fleet/fleet_alerts" | python3 -m json.tool
