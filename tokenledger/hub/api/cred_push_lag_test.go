@@ -297,8 +297,8 @@ func TestCredPushTwoReplicas(t *testing.T) {
 	tight, _ := core.CredgateBudget("p:" + pBob)
 
 	// B's stale read lands late, at the version it read at: refused, nothing changed
-	if stale, err := b.pushDocsWire(ctx, staleDocs, staleSeq, nil); stale == 0 || err != nil {
-		t.Fatalf("a pass that read before the write was not held off: stale %d err %v", stale, err)
+	if r := b.pushDocsWire(ctx, staleDocs, staleSeq); r.stale == 0 || r.down != nil || len(r.refused) > 0 {
+		t.Fatalf("a pass that read before the write was not held off: %+v", r)
 	}
 	if d, _ := core.CredgateBudget("p:" + pBob); d == nil || d.Body != tight.Body {
 		t.Fatal("B's earlier read overwrote A's tightening")

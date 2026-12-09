@@ -1140,6 +1140,11 @@ func runHub(args []string) error {
 		}
 		srv.CredRemote = rem
 		if rem != nil {
+			// the pushed documents' version table, made here at the start
+			// rather than by a first pass two replicas may race to
+			if err := srv.CredRemoteInit(); err != nil {
+				return fmt.Errorf("credgate: the pushed documents' version table: %w", err)
+			}
 			// The hub's own sealing (CRED-GATEWAY.md §7 ④): with the core on
 			// its own the hub keeps no vault key. Unset — the chat mirror,
 			// LivePage keys and trial conversations are off.
