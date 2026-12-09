@@ -35,7 +35,9 @@
 # the key is ONLY what such a pod takes from its image, the files <rev>'s own
 # conf/pod-image-inputs.list names — its runtime moves in place, so a release
 # that changed nothing there re-tags stable's image (seconds) and no pod rolls.
-# sha256 over "<path> <git blob id>\n" of those files, sorted, prefixed "pod".
+# sha256 over "<path> <git blob id>\n" of those files, sorted, prefixed "pod". A
+# `-<path> <ERE>` line keys <path> by the blob id of its text without the lines
+# matching <ERE> (the MCP pins: a bump alone re-tags, rolls no pod).
 set -uo pipefail
 BIN=$(cd "$(dirname "$0")" && pwd)
 [ "$#" = 2 ] || { echo 'usage: fleet-node-image-key.sh <git dir> <rev>' >&2; exit 2; }
@@ -46,16 +48,25 @@ if [ "${FLEET_NODE_IMAGE_KEY_MODE:-}" = pod ]; then
   list=$(git -C "$dir" show "$rev:conf/pod-image-inputs.list" 2>/dev/null) \
     || { echo "fleet-node-image-key: $rev has no conf/pod-image-inputs.list" >&2; exit 2; }
   files=$(git -C "$dir" ls-tree -r --full-tree "$rev" 2>/dev/null) || { echo "fleet-node-image-key: cannot list $rev" >&2; exit 2; }
-  {
-    echo pod
-    printf '%s\n' "$files" | POD_LIST="$list" awk -F'\t' '
+  rows=$(printf '%s\n' "$files" | POD_LIST="$list" awk -F'\t' '
       BEGIN { n = split(ENVIRON["POD_LIST"], L, "\n"); for (i = 1; i <= n; i++) { l = L[i]; gsub(/^[ \t]+|[ \t]+$/, "", l)
-              if (l != "" && l !~ /^#/) P[++np] = l } }
+              if (l != "" && l !~ /^[#-]/) P[++np] = l } }
       { split($1, m, " "); p = $2 }
       m[2] != "blob" || p ~ /selftest/ { next }
       { for (i = 1; i <= np; i++) if ((P[i] ~ /\/$/ && index(p, P[i]) == 1) || p == P[i]) { print p " " m[3]; next } }' \
-      | LC_ALL=C sort
-  } | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | cut -d' ' -f1
+      | LC_ALL=C sort) || { echo "fleet-node-image-key: cannot key $rev" >&2; exit 2; }
+  # a `-<path> <ERE>` line: <path>'s id is that of its text without the lines <ERE> names
+  while IFS= read -r l; do
+    l=${l#-} fp=${l%% *} re=${l#* }
+    [ -n "$fp" ] && [ "$re" != "$l" ] && [ -n "$re" ] || continue
+    case $'\n'"$rows" in (*$'\n'"$fp "*) ;; (*) continue ;; esac
+    txt=$(git -C "$dir" cat-file blob "$rev:$fp") || { echo "fleet-node-image-key: cannot read $fp at $rev" >&2; exit 2; }
+    id=$(printf '%s\n' "$txt" | { grep -Ev -- "$re" || true; } | git -C "$dir" hash-object --stdin) \
+      || { echo "fleet-node-image-key: cannot hash $fp at $rev" >&2; exit 2; }
+    rows=$(printf '%s\n' "$rows" | FP="$fp" ID="$id" awk '$1 == ENVIRON["FP"] { $2 = ENVIRON["ID"] } 1')
+  done < <(printf '%s\n' "$list" | sed -n 's/^[[:space:]]*\(-.*[^[:space:]]\)[[:space:]]*$/\1/p')
+  { echo pod; printf '%s\n' "$rows"; } \
+    | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | cut -d' ' -f1
   exit 0
 fi
 files=$(git -C "$dir" ls-tree -r --full-tree "$rev" -- extras/managed-node conf/release-keys release.json bin 2>/dev/null) \
