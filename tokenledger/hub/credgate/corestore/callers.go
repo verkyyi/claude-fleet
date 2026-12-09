@@ -104,13 +104,13 @@ type CallerStore interface {
 	PutCredgatePolicy(d Doc) (applied bool, err error)
 	CredgatePolicy(key string) (*Doc, error)
 	CredgatePolicies(prefix string) ([]Doc, error)
-	DeleteCredgatePolicy(key string) (bool, error)
+	DeleteCredgatePolicy(key string, version int64) (bool, error)
 
 	// credgate_budgets
 	PutCredgateBudget(d Doc) (applied bool, err error)
 	CredgateBudget(subject string) (*Doc, error)
 	CredgateBudgets(prefix string) ([]Doc, error)
-	DeleteCredgateBudget(subject string) (bool, error)
+	DeleteCredgateBudget(subject string, version int64) (bool, error)
 
 	// credgate_events
 	AddCredgateEvent(e Event) (int64, error)

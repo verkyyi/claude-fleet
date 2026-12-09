@@ -140,13 +140,13 @@ func (w *scrubbedStore) DeleteCredential(a0 string, a1 string, a2 string) error 
 	return w.err("DeleteCredential", o0)
 }
 
-func (w *scrubbedStore) DeleteCredgateBudget(a0 string) (bool, error) {
-	o0, o1 := w.in.DeleteCredgateBudget(a0)
+func (w *scrubbedStore) DeleteCredgateBudget(a0 string, a1 int64) (bool, error) {
+	o0, o1 := w.in.DeleteCredgateBudget(a0, a1)
 	return o0, w.err("DeleteCredgateBudget", o1)
 }
 
-func (w *scrubbedStore) DeleteCredgatePolicy(a0 string) (bool, error) {
-	o0, o1 := w.in.DeleteCredgatePolicy(a0)
+func (w *scrubbedStore) DeleteCredgatePolicy(a0 string, a1 int64) (bool, error) {
+	o0, o1 := w.in.DeleteCredgatePolicy(a0, a1)
 	return o0, w.err("DeleteCredgatePolicy", o1)
 }
 

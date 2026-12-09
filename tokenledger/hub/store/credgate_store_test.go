@@ -369,7 +369,7 @@ func TestCredgateStoreInterface(t *testing.T) {
 				put  func(corestore.Doc) (bool, error)
 				get  func(string) (*corestore.Doc, error)
 				list func(string) ([]corestore.Doc, error)
-				del  func(string) (bool, error)
+				del  func(string, int64) (bool, error)
 			}{
 				{s.PutCredgatePolicy, s.CredgatePolicy, s.CredgatePolicies, s.DeleteCredgatePolicy},
 				{s.PutCredgateBudget, s.CredgateBudget, s.CredgateBudgets, s.DeleteCredgateBudget},
@@ -404,11 +404,31 @@ func TestCredgateStoreInterface(t *testing.T) {
 				if l, _ := kind.list(""); len(l) != 3 {
 					t.Fatalf("whole list %v", l)
 				}
-				if ok, err := kind.del("p:2"); err != nil || !ok {
+				if ok, err := kind.del("p:1", 1); err != nil || ok {
+					t.Fatalf("a drop older than the document deleted it: %v %v", ok, err)
+				}
+				if ok, err := kind.del("p:2", 1); err != nil || !ok {
 					t.Fatalf("delete %v %v", ok, err)
 				}
-				if ok, _ := kind.del("p:2"); ok {
+				if ok, _ := kind.del("p:2", 1); ok {
 					t.Fatal("deleted twice")
+				}
+				// The tombstone: a push no newer than the drop (a pass that read
+				// before it) does not bring the document back; a newer one does.
+				if applied, err := kind.put(corestore.Doc{Key: "p:2", Body: `{}`, Version: 1, UpdatedAt: t0}); applied || !errors.Is(err, corestore.ErrStaleDoc) {
+					t.Fatalf("a late push revived a dropped document: %v %v", applied, err)
+				}
+				if d, err := kind.get("p:2"); err != nil || d != nil {
+					t.Fatalf("a tombstone is read: %+v %v", d, err)
+				}
+				if l, _ := kind.list(""); len(l) != 2 {
+					t.Fatalf("a tombstone is listed: %v", l)
+				}
+				if applied, err := kind.put(corestore.Doc{Key: "p:2", Body: `{}`, Version: 2, UpdatedAt: t0}); !applied || err != nil {
+					t.Fatalf("a newer push after the drop: %v %v", applied, err)
+				}
+				if ok, err := kind.del("p:2", 2); err != nil || !ok {
+					t.Fatalf("delete again %v %v", ok, err)
 				}
 			}
 			pol, err := credgate.TablePolicies(s).Policies("p:")

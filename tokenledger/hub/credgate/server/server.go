@@ -1494,7 +1494,7 @@ func (s *Server) special(name string) (specialFn, bool) {
 			return encodeOut(nil, applied)
 		}
 	}
-	del := func(get func(string) (*corestore.Doc, error), rm func(string) (bool, error)) specialFn {
+	del := func(get func(string) (*corestore.Doc, error), rm func(string, int64) (bool, error)) specialFn {
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var key string
 			var version int64
@@ -1511,7 +1511,7 @@ func (s *Server) special(name string) (specialFn, bool) {
 			if cur.Version > version {
 				return nil, corestore.ErrStaleDoc
 			}
-			gone, err := rm(key)
+			gone, err := rm(key, version) // its tombstone keeps an older push out
 			if err != nil {
 				return nil, err
 			}
