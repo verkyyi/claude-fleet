@@ -105,17 +105,49 @@ func (rs *ReleaseStore) MirrorStable(ctx context.Context, hub string) (string, e
 	return m.SHA, nil
 }
 
-// refreshUpstream is Refresh for a source that follows an upstream hub.
+// upstreamBackoffMax caps the wait between two failed mirrors
+// (claude-fleet#5882): doubling from the TTL — 5, 10, 20, 40, 80 minutes, then
+// every two hours — so a mirror that cannot land costs a few attempts a day, not
+// one every TTL. A success, or a hub restart, starts over.
+const upstreamBackoffMax = 2 * time.Hour
+
+// upstreamBackoff is the wait after the n-th failure in a row (n ≥ 1).
+func upstreamBackoff(n int, base time.Duration) time.Duration {
+	d := base
+	for i := 1; i < n && d < upstreamBackoffMax; i++ {
+		d *= 2
+	}
+	return min(d, upstreamBackoffMax)
+}
+
+// refreshUpstream is Refresh for a source that follows an upstream hub. Every
+// failure is logged with its reason, how many in a row and when the next look
+// is; the next look waits upstreamBackoff (claude-fleet#5882 ②).
 func (s *StableSource) refreshUpstream(ctx context.Context) error {
 	mr, ok := s.Local.(stableMirror)
 	if !ok {
 		return errors.New("CCQUOTA_FLEET_UPSTREAM_HUB needs a release store")
 	}
 	_, err := mr.MirrorStable(ctx, s.Upstream)
+	now := time.Now()
 	s.mu.Lock()
-	s.at, s.problem = time.Now(), ""
+	s.at, s.problem = now, ""
 	if err != nil && !errors.Is(err, errUpstreamBehind) {
-		s.problem = "cannot take stable from the upstream hub: " + err.Error()
+		s.upFails++
+		if s.upFails == 1 {
+			s.upSince = now
+		}
+		wait := upstreamBackoff(s.upFails, s.ttl())
+		s.upNext = now.Add(wait)
+		s.problem = fmt.Sprintf("cannot take stable from the upstream hub (%d failed in a row since %s, next try in %s): %s",
+			s.upFails, s.upSince.UTC().Format(time.RFC3339), wait, err.Error())
+		log.Printf("fleet: upstream mirror failed (%d in a row since %s, next try in %s): %v",
+			s.upFails, s.upSince.UTC().Format(time.RFC3339), wait, err)
+	} else {
+		if s.upFails > 0 {
+			log.Printf("fleet: upstream mirror works again after %d failures since %s", s.upFails, s.upSince.UTC().Format(time.RFC3339))
+		}
+		s.upFails, s.upSince, s.upNext = 0, time.Time{}, time.Time{}
 	}
 	s.mu.Unlock()
 	if errors.Is(err, errUpstreamBehind) {
