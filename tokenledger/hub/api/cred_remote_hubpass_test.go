@@ -24,6 +24,13 @@ import (
 // pushes its documents.
 func remoteCoreVault(t *testing.T, h *harness, seed func(v *credvault.Vault)) *store.Store {
 	t.Helper()
+	st, _ := remoteCoreVaultSrv(t, h, seed)
+	return st
+}
+
+// remoteCoreVaultSrv is remoteCoreVault with the core's server (to stop it).
+func remoteCoreVaultSrv(t *testing.T, h *harness, seed func(v *credvault.Vault)) (*store.Store, *httptest.Server) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "core.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +68,7 @@ func remoteCoreVault(t *testing.T, h *harness, seed func(v *credvault.Vault)) *s
 	if err := h.srv.PushCredDocs(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return st
+	return st, core
 }
 
 // TestRemoteHubPass (CRED-GATEWAY.md §5.8's blocker, closed in ⑤a): with a
@@ -160,5 +167,49 @@ func TestRemoteHubPassRefused(t *testing.T) {
 	var rf *credgate.Refusal
 	if !errors.As(err, &rf) || rf.Code != credgate.RefuseRevoked || pass != "" || id != "" {
 		t.Fatalf("a revoked person's runner pass: %q %q %v", pass, id, err)
+	}
+}
+
+// TestRemoteSvcPassMintFails (BREAK-IT credgate-remote-svc-mint): with a remote
+// core, a service run whose pass the core will not mint — it refuses the
+// service, or cannot be reached — is ended there and then (retried once when
+// the reason may pass, as any back-end failure), never left running until its
+// deadline; the runner is told why.
+func TestRemoteSvcPassMintFails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		break_ func(core *store.Store, srv *httptest.Server)
+		want  int
+	}{
+		{"refused", func(core *store.Store, _ *httptest.Server) {
+			if err := core.Revoke("", "svc:livepage", "a drill", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}, http.StatusForbidden},
+		// unreachable: the engine pick asks the core first and ends the run (409)
+		{"unreachable", func(_ *store.Store, srv *httptest.Server) { srv.Close() }, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, ops, tok := svcEnvRig(t)
+			ref, tk := svcStarted(t, h, ops, tok, "space:ws:1", "e1")
+			core, srv := remoteCoreVaultSrv(t, h, func(v *credvault.Vault) {
+				exp := time.Now().Add(365 * 24 * time.Hour)
+				if err := v.Put("svc:livepage", credvault.Claude, "test-account", credvault.Secret{SetupToken: "sk-ant-oat01-core", ExpiresAt: &exp}); err != nil {
+					t.Fatal(err)
+				}
+			})
+			tc.break_(core, srv)
+			st, out := svcDo(t, h, http.MethodGet, NodeSvcRunsPath+"/"+ref+"/spec?attempt=1", tk.Token, nil)
+			if st != tc.want {
+				t.Fatalf("spec: %d %v; want %d", st, out, tc.want)
+			}
+			run, err := h.srv.Store.SvcRun(store.ParseSvcRunRef(ref))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.State == store.SvcRunRunning {
+				t.Fatalf("the run is still running after its pass was not minted: %+v", run)
+			}
+		})
 	}
 }

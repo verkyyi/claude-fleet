@@ -317,6 +317,7 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 			err = ErrRemoteHubPass
 		}
 		if err != nil {
+			s.svcRemoteMintFailed(run, j.Attempt, err, now)
 			credRefuse(w, err)
 			return
 		}
@@ -429,4 +430,21 @@ func (s *Server) svcRunResult(w http.ResponseWriter, r *http.Request, run store.
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"run_id": ended.Ref(), "state": ended.State, "error_code": ended.ErrorCode})
+}
+
+// svcRemoteMintFailed ends a run's attempt whose pass a remote core did not
+// mint (BREAK-IT credgate-remote-svc-mint): the runner reads a refused spec as
+// a run the hub ended, so the hub ends it — a spent service or tenant quota
+// with its own code, anything else infra_error, which SvcRunFinishDetail
+// retries once as any back-end failure. Remote only; embedded mints here.
+func (s *Server) svcRemoteMintFailed(run store.SvcRun, attempt int, err error, now time.Time) {
+	code := SvcErrInfra
+	var rf *credgate.Refusal
+	if errors.As(err, &rf) && (rf.Code == SvcErrQuotaExceeded || rf.Code == SvcErrTenantLimit) {
+		code = rf.Code
+	}
+	if _, ferr := s.SvcRunFinishDetail(run.ID, store.SvcRunFailed, code, "the credential gateway core minted no pass: "+err.Error(), nil, nil); ferr != nil {
+		log.Printf("svc run %s: end after a refused pass: %v", run.Ref(), ferr)
+	}
+	s.svcEnvEnd(run.ID, attempt, "no pass from the core", now)
 }

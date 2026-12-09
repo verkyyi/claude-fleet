@@ -275,6 +275,7 @@
 #                                                   renew / inspect carry Sub); credgate pushed.go; go test
 #   credgate-push-lag                               tokenledger/hub/api cred_push.go (credPushAnyWrite, credDocsSync,
 #                                                   RunCredPush's wake); store cred_docs_gen.go; go test
+#   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed); go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3535,6 +3536,18 @@ drill_credgate_push_lag() {
   credgate_has store/cred_docs_gen.go 'func (s *Store) CredDocsGen() uint64' "nothing counts the writes the documents are made from" || return 1
   credgate_go '远程接法：组织预算、机器加入在回答之前到核心，请求以外的写入 3 秒内到；核心停掉时设置写入 503 并放回、机器加入保留回答、连续失败计数；每个写推送表的函数都推动计数，翻译读的表都在清单上（go test）' \
     '^(TestCredPushLag|TestCredPushEmbeddedNothing|TestCredDocTablesPinned|TestCredDocsWritesMoveTheGen)$' ./hub/api ./hub/store || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-remote-svc-mint: with the core on its own, a service run whose
+# pass the core will not mint is ended at once (retried when it may pass), never
+# left running until its deadline.
+drill_credgate_remote_svc_mint() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/svc_runner.go 's.svcRemoteMintFailed(run, j.Attempt, err, now)' "a refused remote mint leaves the run running" || return 1
+  credgate_go '远程接法：核心拒签服务运行的通行证（服务被吊销）→ 运行当场结束、不挂到截止；核心不可达 → 选引擎那一步就结束（go test）' \
+    '^(TestRemoteSvcPassMintFails|TestRemoteHubPass|TestRemoteHubPassRefused)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
