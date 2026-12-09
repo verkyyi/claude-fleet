@@ -34,8 +34,9 @@ import (
 // coreFront stands in front of a test core: hang = it takes the connection
 // and never answers; refuse = it answers 400 to a push of that key.
 type coreFront struct {
-	hang   atomic.Bool
-	refuse atomic.Value // string
+	hang     atomic.Bool
+	refuse   atomic.Value // string
+	refusedN atomic.Int64 // pushes refused
 }
 
 func (f *coreFront) wrap(next http.Handler) http.Handler {
@@ -49,6 +50,7 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 			body, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			if bytes.Contains(body, []byte(`"key":"`+k+`"`)) && bytes.Contains(body, []byte(`"body":`)) {
+				f.refusedN.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":"invalid_argument","code":"args"}`))
@@ -216,7 +218,7 @@ func TestCredDocsForIsTheWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	full, err := h.srv.credPushDocsFrom(settings)
+	full, err := h.srv.credPushDocsFrom(context.Background(), settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,11 +289,14 @@ func countedSessHarness(t *testing.T) (*harness, string, string, *countingDriver
 	return h, node, fleet, cnt
 }
 
-// TestCredEnsureUnderLoad (N1 e): two replicas, the events cursor written
-// all the time on both, another person toggling their own pause on the
-// other replica: every issue and renew on this one goes through, the core is
-// told nothing new for this person (the fast path), and an ensure costs the
-// same number of queries with 3 people or 43.
+// TestCredEnsureUnderLoad (N1 e; round 5): two replicas with their pushers
+// running, the events cursor written all the time on both, another person
+// toggling their own pause on the other replica, and the person issuing
+// toggling theirs between calls: every issue and renew goes through, each
+// issue is judged by the person's pause as it was set (A-B-A, F1), the
+// documents that did not change are not pushed again, and an ensure — and
+// a whole issue through its handler — costs the same number of queries with
+// 3 people or 43.
 func TestCredEnsureUnderLoad(t *testing.T) {
 	h, node, fleet, cnt := countedSessHarness(t)
 	core, _ := remoteCore(t, h)
@@ -329,6 +334,10 @@ func TestCredEnsureUnderLoad(t *testing.T) {
 		t.Fatalf("cursor writes moved the version %d → %d", seq0, seq)
 	}
 
+	pctx, stopPushers := context.WithCancel(context.Background())
+	defer stopPushers()
+	go a.RunCredPush(pctx)
+	go b.RunCredPush(pctx)
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -365,11 +374,24 @@ func TestCredEnsureUnderLoad(t *testing.T) {
 		}
 	}()
 	assertion := func() string { return signWorkerAssertion(assertClaims(fleet, time.Now()), HashToken(node)) }
+	mine := credgate.OwnPausedKey("gh:1005", "claude", "mine")
 	for i := 0; i < 25; i++ {
+		on := ""
+		if i%2 == 0 {
+			on = "on"
+		}
+		if err := b.Store.SetFleetSetting(mine, on, time.Now()); err != nil { // on the other replica
+			t.Fatal(err)
+		}
 		if st, out := sessDo(t, h, http.MethodPost, "/v1/fleet/session-cred", node, assertion(), map[string]any{"providers": []string{"claude"}}); st != 200 {
 			close(stop)
 			wg.Wait()
 			t.Fatalf("issue %d under load: %d %v", i, st, out)
+		}
+		if d, _ := core.CredgatePolicy(mine); (d != nil) != (on == "on") {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("issue %d judged without the person's own pause as set (%q): core %+v", i, on, d)
 		}
 		if st, out := sessDo(t, h, http.MethodPost, "/v1/fleet/session-cred/renew", node, "", map[string]any{"cred": cred}); st != 200 {
 			close(stop)
@@ -384,6 +406,7 @@ func TestCredEnsureUnderLoad(t *testing.T) {
 	}
 	close(stop)
 	wg.Wait()
+	stopPushers()
 	if seq, _ := a.Store.CredDocsSeq(); seq == seq0 {
 		t.Fatal("the pause toggles did not move the version: the load did not load")
 	}
@@ -410,11 +433,24 @@ func TestCredEnsureUnderLoad(t *testing.T) {
 		}
 		return n
 	}
+	issue := func() int {
+		var st int
+		var out map[string]any
+		n := len(cnt.measure(func() {
+			st, out = sessDo(t, h, http.MethodPost, "/v1/fleet/session-cred", node, assertion(), map[string]any{"providers": []string{"claude"}})
+		}))
+		if st != 200 {
+			t.Fatalf("issue: %d %v", st, out)
+		}
+		return n
+	}
 	toggle()
 	few := ensure()
 	if same := ensure(); same != 1 {
 		t.Fatalf("nothing moved since: %d queries, want 1 (the version)", same)
 	}
+	toggle()
+	fewIssue := issue()
 	for i := 0; i < 40; i++ {
 		pid := "gh:" + strconv.Itoa(30000+i)
 		if _, err := a.Store.EnsurePrincipal(pid, "load"+strconv.Itoa(i), control.MaxLoginLen, control.ValidLogin, time.Now()); err != nil {
@@ -433,38 +469,56 @@ func TestCredEnsureUnderLoad(t *testing.T) {
 	if few != many || few > 40 {
 		t.Fatalf("an ensure after others' writes: %d queries with 3 people, %d with 43 — want the same, small", few, many)
 	}
-	t.Logf("ensure: %d queries after others' writes, 1 when nothing moved", few)
+	toggle()
+	manyIssue := issue()
+	if fewIssue != manyIssue {
+		t.Fatalf("an issue through its handler after others' writes: %d queries with 3 people, %d with 43 — want the same", fewIssue, manyIssue)
+	}
+	t.Logf("ensure: %d queries after others' writes, 1 when nothing moved; a whole issue: %d", few, fewIssue)
 }
 
-// TestCredEnsureOtherReplicaWrite (N2): A writes a tightening while its
-// pusher is stuck (here: gone); B's very next call is judged by the
+// TestCredEnsureOtherReplicaWrite (N2; round 5): W writes a tightening
+// while its pusher is stuck in the middle of a pass (its core calls hang);
+// the very next issue through the other replica's handler is judged by the
 // tightened document — the write moved the shared version at its commit.
 func TestCredEnsureOtherReplicaWrite(t *testing.T) {
-	h, _, _, _, _ := sessHarness(t)
+	h, node, _, fleet, _ := sessHarness(t)
 	core, _ := remoteCore(t, h)
-	a := h.srv
-	if err := a.CredRemoteInit(); err != nil {
+	if err := h.srv.CredRemoteInit(); err != nil {
 		t.Fatal(err)
 	}
-	b := secondReplica(t, h)
-	ctx := context.Background()
-	if err := b.credDocsEnsure(ctx, "gh:1005", "mac-d"); err != nil {
+	w := secondReplica(t, h)
+	hung := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		<-r.Context().Done() // connected, never answers
+	}))
+	t.Cleanup(hung.Close)
+	_, priv, _ := ed25519.GenerateKey(nil)
+	stuck, err := credgate.NewRemote(credgate.RemoteConfig{URL: hung.URL, Key: "fgk_stuck", CallerID: "hub", SignKey: priv,
+		Audience: "credgate-test", Retries: -1, Timeout: 2 * time.Second, Logf: t.Logf})
+	if err != nil {
 		t.Fatal(err)
 	}
+	w.CredRemote = stuck
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.RunCredPush(ctx)
+	sessIssue(t, h, node, fleet, map[string]any{"providers": []string{"claude"}})
 	loose, _ := core.CredgateBudget("p:gh:1005")
 	if loose == nil {
 		t.Fatal("no budget pushed")
 	}
-	if err := a.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=1k", time.Now()); err != nil {
+	if err := w.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=1k", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := b.credDocsEnsure(ctx, "gh:1005", "mac-d"); err != nil {
-		t.Fatal(err)
-	}
-	docs, _ := b.CredPushDocs(time.Now())
+	sessIssue(t, h, node, fleet, map[string]any{"providers": []string{"claude"}})
+	docs, _ := h.srv.CredPushDocs(time.Now())
 	tight, _ := core.CredgateBudget("p:gh:1005")
 	if tight == nil || tight.Body == loose.Body || tight.Body != docs.Budgets["p:gh:1005"] {
-		t.Fatalf("B's next call is judged by the old budget: core %v, hub %q", tight, docs.Budgets["p:gh:1005"])
+		t.Fatalf("the next issue is judged by the old budget: core %v, hub %q", tight, docs.Budgets["p:gh:1005"])
+	}
+	if st := w.CredPushState(time.Now()); !st.LastGood.IsZero() {
+		t.Fatalf("the writer's pusher got a pass through: %+v", st)
 	}
 }
 
@@ -473,7 +527,7 @@ func TestCredEnsureOtherReplicaWrite(t *testing.T) {
 // the pusher does not back off, and the core is not down (service runs keep
 // starting).
 func TestCredPushKeyRefused(t *testing.T) {
-	h, _, _ := policyRig(t)
+	h, node, _, fleet, _ := sessHarness(t)
 	front := &coreFront{}
 	core := remoteCoreFront(t, h, front)
 	front.refuse.Store(TrialCredAllowKey)
@@ -491,6 +545,8 @@ func TestCredPushKeyRefused(t *testing.T) {
 	if h.srv.credCoreDown() {
 		t.Fatal("one refused key holds the service runs")
 	}
+	// an issue while the key is refused: judged by what the core holds (F2)
+	sessIssue(t, h, node, fleet, map[string]any{"providers": []string{"claude"}})
 	if d, _ := core.CredgatePolicy(TrialCredAllowKey); d != nil {
 		t.Fatal("the refused key is on the core")
 	}
@@ -571,12 +627,23 @@ func TestCredPushCoreHangs(t *testing.T) {
 	if err := h.srv.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=1k", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// an organization write tells the core to forget what it decided
+	// (ForgetPass): it waits for the core's answer, at most one call's 2 s —
+	// a revoking write never returns before the core forgot (round 5, F7)
 	t0 := time.Now()
 	if code, out := h.post(t, OrgsPath, map[string]any{"org_id": "acme"}); code != 200 {
 		t.Fatal(code, out)
 	}
+	if el := time.Since(t0); el > 3*time.Second {
+		t.Fatalf("a write took %v with the core hung; want at most one call's timeout", el)
+	}
+	// a write that tells the core nothing answers at once
+	t0 = time.Now()
+	if err := h.srv.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=2k", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if el := time.Since(t0); el > time.Second {
-		t.Fatalf("a write took %v with the core hung", el)
+		t.Fatalf("a settings write took %v with the core hung", el)
 	}
 	t0 = time.Now()
 	if hz := healthz(t, h); hz == nil {

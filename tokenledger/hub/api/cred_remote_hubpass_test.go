@@ -293,7 +293,7 @@ func TestRemoteSvcPassMintFails(t *testing.T) {
 				}
 			}
 			// the pusher says the core is down: nothing more is started
-			h.srv.credPushed.outcome(nil, &credgate.Unavailable{Why: "drill"}, time.Now(), time.Now(), 0, 0)
+			h.srv.credPushed.outcome(nil, &credDown{&credgate.Unavailable{Why: "drill"}}, time.Now(), time.Now(), 0, 0)
 			if st, _ := svcDo(t, h, http.MethodGet, NodeSvcRunsPath+"/"+ref+"/spec?attempt=4", tk.Token, nil); st != http.StatusServiceUnavailable {
 				t.Fatalf("attempt 4: %d", st)
 			}

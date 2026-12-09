@@ -51,7 +51,7 @@ var credDocsExempt = map[string]string{
 	"CountTrialMsg fleet_trials": "trial message count", "UncountTrialMsg fleet_trials": "trial message count",
 	"RecordTrialTiming fleet_trials": "trial timings", "SetTrialQueueReason fleet_trials": "trial queue note",
 	// the core's own tables, named by a variable (credgate_policies / credgate_budgets): not the hub's documents
-	"putCredgateDoc *": "the core's pushed-document tables", "deleteCredgateDoc *": "the core's pushed-document tables",
+	"putCredgateDoc *": "the core's pushed-document tables", "deleteCredgateDoc *": "the core's pushed-document tables", "PruneCredgateTombstones *": "the core's pushed-document tables",
 	"CredgateRekey *": "the core's tables (a rekey on the core)",
 	// helpers whose table is the caller's (and whose callers are held instead)
 	"updateIgnoreAccount *": "builds a statement, writes nothing",
