@@ -832,7 +832,10 @@ same ~6 GB every ~7 minutes for a day. Before a mirror downloads, `makeRoom`
 first removes the oldest releases prune may remove, past `Keep` (never the
 stable, one in use, being built or inside the rollback window), and when even that
 is not enough it downloads nothing and `stable_problem` says how many GB are
-missing (BREAK-IT `hub-mirror-disk-full-loop`, `TestUpstreamMirror*`).
+missing (BREAK-IT `hub-mirror-disk-full-loop`, `TestUpstreamMirror*`). A failed
+mirror backs off — doubling from the TTL, capped at `upstreamBackoffMax` (2 h),
+reset by a success or a restart — and logs one line per failure (how many in a
+row, since when, the next try, the reason); `stable_problem` carries the same.
 
 **Every release train keeps a ledger** (issue #3140, EPIC #3139 C1). The publish
 may carry one more part, `train` — `{run_id, prev_sha, merges: [{sha, merged_at}],

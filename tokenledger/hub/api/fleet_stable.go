@@ -93,6 +93,9 @@ type StableSource struct {
 	at         time.Time
 	refreshing bool
 	problem    string            // why the last lookup failed, when it is the operator's to fix
+	upFails    int               // upstream mirror failures in a row (claude-fleet#5882)
+	upSince    time.Time         // when the first of them happened
+	upNext     time.Time         // no new upstream look before this (the backoff)
 	seen       []string          // the last few shas stable named (what /install/stable/ serves)
 	files      map[string][]byte // "<sha>/<path>" → bytes
 	size       int
@@ -190,6 +193,9 @@ func (s *StableSource) Commit() string {
 func (s *StableSource) kick() string {
 	s.mu.Lock()
 	sha, stale := s.sha, time.Since(s.at) > s.ttl()
+	if s.Upstream != "" && time.Now().Before(s.upNext) {
+		stale = false // backing off after a failed mirror (claude-fleet#5882)
+	}
 	if stale && !s.refreshing {
 		s.refreshing = true
 		d := stableFetchTime
@@ -199,8 +205,8 @@ func (s *StableSource) kick() string {
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), d)
 			defer cancel()
-			if err := s.Refresh(ctx); err != nil {
-				log.Printf("fleet: stable lookup: %v", err)
+			if err := s.Refresh(ctx); err != nil && s.Upstream == "" {
+				log.Printf("fleet: stable lookup: %v", err) // refreshUpstream logs its own
 			}
 		}()
 	}
