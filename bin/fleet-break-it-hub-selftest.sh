@@ -624,7 +624,7 @@ drill_hub_release_store_fills_disk() {
 drill_hub_mirror_disk_full_loop() {
   CAP=120; local t0 f="$ROOT/tokenledger/hub/api/fleet_upstream.go"
   t0=$(now)
-  grep -q 'rs.makeRoom(mirrorNeed(m), m.SHA)' "$f" \
+  grep -q 'rs.makeRoom(rs.mirrorNeed(m), m.SHA)' "$f" \
     || { WHY="MirrorStable no longer makes room before it downloads: a full store loops again"; return 1; }
   WHAT='跟随上游的入口下载前先腾地方：装不下就删能删的旧包，还不够就不下（Go 门验证）'
   go_half '^(TestUpstreamMirrorMakesRoomFirst|TestUpstreamMirrorNoRoomDownloadsNothing|TestUpstreamMirrorRoomUnreadGoesAhead|TestUpstreamMirrorBacksOff|TestUpstreamMirrorResumesFromCache|TestReleasePruneDropsStaleMirrorLeftovers)$' ./hub/api; case $? in
