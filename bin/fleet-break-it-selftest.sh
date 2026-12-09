@@ -28,6 +28,7 @@
 #   disk-gate-starves-park                          bin/fleet-cleanup-daemon.sh (FLEET_CLEANUP_NO_PULL), fleet-cleanup.sh
 #   native-worktree-pileup                          bin/worktree-autoclean.sh (native_process), fleet_worktree_drop --native
 #   cache-pileup                                    bin/fleet-cache-reclaim.py, fleet-diskguard.sh (cache_watch)
+#   cred-log-unrotated                              bin/fleet-credsep.py (rotate_logs, machine enforce / logrotate)
 #   uv-cache-locked                                 bin/mcp-fetch.sh, fleet-cache-reclaim.py (uv_holders)
 #   user-tmp-pileup                                 bin/fleet-tmp-sweep.py, fleet-diskguard.sh (tmp_watch)
 #   detach-no-console                               bin/fleet-detach.py (diskguard cache_watch, cleanup-idle --now, …)
@@ -1073,6 +1074,16 @@ drill_user_tmp_pileup() {
     || { WHY="the diskguard --watch tick no longer runs tmp_watch"; return 1; }
   SECS=$(since "$t0")
   WHAT='临时目录里 3 天没变的条目每小时清掉；socket、会话目录、系统目录不动'
+}
+
+# cred-log-unrotated (issue #5883): /var/log/fleet-cred/<login>.log grew to 1.77 GB —
+# nothing rotated it, and restarting the shared proxy to do so breaks every login.
+drill_cred_log_unrotated() {
+  CAP=60; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-cred-logrotate-selftest.py" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  SECS=$(since "$t0")
+  WHAT='凭据代理日志过 50M 就改名压缩、留 5 份；代理每行自己新建文件，不重启、不丢行'
 }
 
 # detach-no-console: macOS's nohup exits with no console — under the node daemon and

@@ -1857,10 +1857,118 @@ def sweep_leftovers(login, home):
     return moved, rest
 
 
+
+# ---- log rotation (issue #5883) ----------------------------------------------
+# The shared proxy writes <LOG_BASE>/<login>.log and shared.log, and enforce writes
+# enforce.log, each line by its own open(O_APPEND) — no writer holds the file, so a
+# rename is the whole rotation: the next line creates a fresh file (the writer's
+# owner, 0600), nothing is signalled or restarted. A file past
+# FLEET_CRED_LOG_MAX_MB (50) becomes <name>.1.gz, the older ones shift up, past
+# FLEET_CRED_LOG_KEEP (5) they go. Only these names: a *.launch.log / agent.log is
+# launchd's open stdout (a rename would not stop it growing) and stays as it is.
+def rotatable_logs():
+    try:
+        names = sorted(os.listdir(LOG_BASE))
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if not n.endswith(".log") or n.endswith(".launch.log"):
+            continue
+        stem = n[:-4]
+        if stem in ("shared", "enforce") or re.match(r"^[a-z0-9_][a-z0-9_.-]{0,31}$", stem):
+            out.append(os.path.join(LOG_BASE, n))
+    return out
+
+
+def rotate_log(path, max_bytes, keep):
+    """-> bytes given back (0 when under the line or not a plain file)."""
+    import gzip
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0
+    if not stat.S_ISREG(st.st_mode) or st.st_size < max_bytes:
+        return 0
+    if DRY:
+        say("logrotate: %s — %dM, would rotate" % (path, st.st_size >> 20))
+        return 0
+    for k in range(keep, 0, -1):            # .keep.gz goes, .k.gz → .k+1.gz
+        src = "%s.%d.gz" % (path, k)
+        if not os.path.lexists(src):
+            continue
+        if k >= keep:
+            os.unlink(src)
+        else:
+            os.replace(src, "%s.%d.gz" % (path, k + 1))
+    held = "%s.rotating.%d" % (path, os.getpid())
+    os.replace(path, held)                  # the writer's next line opens a new file
+    time.sleep(0.2)                         # a line mid-write lands in held, not lost
+    gz = "%s.1.gz.tmp" % path
+    fd = os.open(gz, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=6) as z, \
+                open(held, "rb") as f:
+            shutil.copyfileobj(f, z, 1 << 20)
+        try:
+            os.chown(gz, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+        os.chmod(gz, stat.S_IMODE(st.st_mode))
+        os.replace(gz, "%s.1.gz" % path)
+    except OSError:
+        try:
+            os.unlink(gz)
+        except OSError:
+            pass
+        raise
+    os.unlink(held)
+    try:
+        return max(0, st.st_size - os.lstat("%s.1.gz" % path).st_size)
+    except OSError:
+        return 0
+
+
+def rotate_logs():
+    """Every rotatable log under the line; one summary line. Never raises."""
+    try:
+        max_bytes = int(float(E("FLEET_CRED_LOG_MAX_MB", "50")) * (1 << 20))
+        keep = max(1, int(E("FLEET_CRED_LOG_KEEP", "5")))
+    except ValueError:
+        max_bytes, keep = 50 << 20, 5
+    if max_bytes <= 0:
+        return 0
+    n, freed = 0, 0
+    for p in rotatable_logs():
+        try:
+            got = rotate_log(p, max_bytes, keep)
+        except OSError as e:
+            say("logrotate: %s — %s" % (p, e))
+            continue
+        if got:
+            n += 1
+            freed += got
+            say("logrotate: %s → .1.gz (gave back %dM)" % (os.path.basename(p), got >> 20))
+    if n:
+        say("logrotate: %d log(s) rotated, %dM given back" % (n, freed >> 20))
+    return freed
+
+
+def machine_logrotate(a):
+    rotate_logs()
+    return 0
+
+
 def machine_enforce(a):
     """Every human login separated (issue #4607, no exception since #4675). -> 0
     when every one is, 1 when any is not (named on stdout and in the status
     file), 2 when it cannot run."""
+    # the store's logs first, on the same root clock (issue #5883): a rename, no
+    # writer restarted; a failure here never changes enforce's verdict
+    try:
+        rotate_logs()
+    except Exception as e:      # noqa: BLE001 — rotation must not stop enforce
+        say("logrotate: skipped (%s)" % e)
     now_ = int(time.time())
     grace = int(E("FLEET_CREDSEP_ENFORCE_GRACE", "86400"))
     retry = int(E("FLEET_CREDSEP_ENFORCE_RETRY", "3600"))
@@ -3203,7 +3311,7 @@ def main():
     pl = sub.add_parser("plan"); pl.add_argument("--bin", default=HERE)
     mc = sub.add_parser("machine")
     mc.add_argument("verb", choices=("install", "refresh", "reload", "status", "pooldup", "pool-sync",
-                                     "enforce", "enforced",
+                                     "enforce", "enforced", "logrotate",
                                           "managed", "proxies"))
     mc.add_argument("--logins", default="all")
     mc.add_argument("--dry-run", action="store_true")
@@ -3258,7 +3366,8 @@ def main():
             die("machine %s needs root (bin/fleet-credsep.sh machine runs it through sudo)" % a.verb, 2)
         return {"install": machine_install, "refresh": machine_refresh, "reload": machine_reload,
                 "pooldup": machine_pooldup,
-                "pool-sync": machine_pool_sync, "enforce": machine_enforce}[a.verb](a)
+                "pool-sync": machine_pool_sync, "enforce": machine_enforce,
+                "logrotate": machine_logrotate}[a.verb](a)
     if a.cmd == "install":
         DRY = a.dry_run
         if not re.match(r"^[a-z0-9_][a-z0-9_.-]{0,31}$", a.login):
