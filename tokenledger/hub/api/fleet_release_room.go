@@ -76,6 +76,53 @@ func (rs *ReleaseStore) trimMirrorCache(m *release.Manifest) {
 	}
 }
 
+// seedMirrorCache hard-links into the cache every artifact of m that a release
+// already in the store carries (the same sha256, signed in that release's
+// manifest): a release then costs its tree and its NEW artifacts, not every
+// pinned installer again — the same Claude Code build is ~400 MB in each of
+// several releases (claude-fleet#5882 ④). The fetcher still checks each digest
+// before it places the file (a hard link again, so all builds share one
+// inode). A filesystem without hard links (an object store) seeds nothing and
+// the artifact downloads as before.
+func (rs *ReleaseStore) seedMirrorCache(m *release.Manifest) int {
+	cache := filepath.Join(rs.Dir, mirrorCache)
+	want := map[string]release.Blob{}
+	for _, a := range m.Artifacts {
+		if _, err := os.Stat(filepath.Join(cache, a.SHA256)); err != nil {
+			want[a.SHA256] = a
+		}
+	}
+	n := 0
+	for _, sha := range rs.all() {
+		if len(want) == 0 {
+			break
+		}
+		base, have := rs.dir(sha), rs.manifest(sha)
+		if base == "" || have == nil {
+			continue
+		}
+		for _, b := range have.Artifacts {
+			a, ok := want[b.SHA256]
+			if !ok || b.Size != a.Size || !release.ValidArtifact(b.Name) {
+				continue
+			}
+			src := filepath.Join(base, release.ArtifactDir, b.Name)
+			if st, err := os.Stat(src); err != nil || !st.Mode().IsRegular() || st.Size() != a.Size {
+				continue
+			}
+			if err := os.MkdirAll(cache, 0o755); err != nil {
+				return n
+			}
+			_ = os.Remove(filepath.Join(cache, a.SHA256+".part"))
+			if os.Link(src, filepath.Join(cache, a.SHA256)) == nil {
+				delete(want, a.SHA256)
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // makeRoom frees the store until need bytes (+ releaseRoomSlack) fit, removing
 // the releases prune would remove first, oldest first, but past Keep; target
 // is the release about to be taken (never removed). A store whose filesystem

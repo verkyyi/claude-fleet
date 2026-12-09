@@ -375,3 +375,48 @@ func TestUpstreamMirrorAlertOffAddsNothing(t *testing.T) {
 		t.Fatalf("/version carries stable_mirror with no upstream: %s", body)
 	}
 }
+
+// claude-fleet#5882 ④: the next release's artifacts that a release already in
+// the store carries are hard-linked, not downloaded again — two builds, one
+// inode — so a release costs its tree and its new artifacts.
+func TestUpstreamMirrorSharesArtifacts(t *testing.T) {
+	r := newRoomRig(t, 100*roomUnit)
+	r.down.Source = nil
+	must(t, r.src.Refresh(context.Background()))
+	first := r.artifacts.Load()
+	if first == 0 || !r.down.Has(shaA) {
+		t.Fatal("the first mirror took nothing")
+	}
+	r.up.g.mu.Lock()
+	r.up.g.files[shaB+"/tokenledger/hub/go.mod"] = "module x\n"
+	r.up.g.mu.Unlock()
+	must(t, r.up.rs.promote(context.Background(), shaB))
+	must(t, r.src.Refresh(context.Background()))
+	if p := r.down.stable(); p.SHA != shaB {
+		t.Fatalf("the second mirror did not land: %+v", p)
+	}
+	ma, mb := r.down.manifest(shaA), r.down.manifest(shaB)
+	shared := 0
+	for _, b := range mb.Artifacts {
+		for _, a := range ma.Artifacts {
+			if a.SHA256 != b.SHA256 {
+				continue
+			}
+			sa, err1 := os.Stat(filepath.Join(r.down.dir(shaA), release.ArtifactDir, a.Name))
+			sb, err2 := os.Stat(filepath.Join(r.down.dir(shaB), release.ArtifactDir, b.Name))
+			if err1 != nil || err2 != nil || !os.SameFile(sa, sb) {
+				t.Errorf("artifact %s is not one file in both builds (%v %v)", b.Name, err1, err2)
+			}
+			shared++
+		}
+	}
+	if shared == 0 {
+		t.Fatal("the rig's two releases share no artifact: the test proves nothing")
+	}
+	if got := r.artifacts.Load() - first; got != int64(len(mb.Artifacts)-shared) {
+		t.Fatalf("the second mirror downloaded %d artifacts, want only the %d new ones", got, len(mb.Artifacts)-shared)
+	}
+	if _, err := os.Stat(filepath.Join(r.down.Dir, mirrorCache)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the cache stayed after the release was whole")
+	}
+}

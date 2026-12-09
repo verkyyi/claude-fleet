@@ -845,6 +845,10 @@ The failures in a row are said where people look: `/version`'s `stable_mirror`
 (failures · since · next_try · reason) from the first, the fleet alert
 `release_mirror_failing` (pushed to the admins, detail kept current) from the
 third, cleared by the mirror that lands (`ReleaseMirrorTick`).
+An artifact a release already in the store carries (same sha256) is hard-linked
+into the cache before the download (`seedMirrorCache`), so every build shares one
+inode and a release costs its tree and its new artifacts; a filesystem without
+hard links downloads as before.
 
 **Every release train keeps a ledger** (issue #3140, EPIC #3139 C1). The publish
 may carry one more part, `train` — `{run_id, prev_sha, merges: [{sha, merged_at}],

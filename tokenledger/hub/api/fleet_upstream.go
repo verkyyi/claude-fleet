@@ -86,6 +86,9 @@ func (rs *ReleaseStore) MirrorStable(ctx context.Context, hub string) (string, e
 	if have := rs.manifest(m.SHA); !rs.Has(m.SHA) || have == nil || have.Seq != m.Seq {
 		// room first, never a download that cannot land (claude-fleet#5882)
 		rs.trimMirrorCache(m)
+		if n := rs.seedMirrorCache(m); n > 0 {
+			log.Printf("fleet: release %s: %d of %d artifacts shared with releases already here", short(m.SHA), n, len(m.Artifacts))
+		}
 		if err := rs.makeRoom(rs.mirrorNeed(m), m.SHA); err != nil {
 			return cur.SHA, fmt.Errorf("upstream %s: release %s: %w", hub, short(m.SHA), err)
 		}
