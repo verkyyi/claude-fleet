@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -182,5 +183,110 @@ func TestUpstreamMirrorBacksOff(t *testing.T) {
 	r.src.mu.Unlock()
 	if fails != 0 || !next.IsZero() || r.src.Problem() != "" || !strings.Contains(buf.String(), "works again after 3 failures") {
 		t.Fatalf("after a success: %d failures, next %v, problem %q", fails, next, r.src.Problem())
+	}
+}
+
+// claude-fleet#5882 ③: an attempt that dies half way keeps what it downloaded;
+// the next one takes every finished artifact from the cache and resumes a
+// half one with a Range request — and once the release is whole the cache goes.
+func TestUpstreamMirrorResumesFromCache(t *testing.T) {
+	u := newUpstreamRig(t)
+	f := &release.Fetcher{Hub: u.up.hub.URL, Key: u.up.pub}
+	m, _, _, err := f.Manifest(context.Background(), "stable")
+	must(t, err)
+	if len(m.Artifacts) < 2 {
+		t.Fatalf("the rig's release has %d artifacts, want 2+", len(m.Artifacts))
+	}
+	last := m.Artifacts[len(m.Artifacts)-1]
+	_, body := getBody(t, u.up.hub.URL+release.Path+shaA+"/"+release.ArtifactDir+"/"+last.Name)
+	if int64(len(body)) != last.Size || last.Size < 2 {
+		t.Fatalf("artifact %s: %d bytes, manifest says %d", last.Name, len(body), last.Size)
+	}
+	up, _ := url.Parse(u.up.hub.URL)
+	px := httputil.NewSingleHostReverseProxy(up)
+	var mu sync.Mutex
+	fail := true
+	got := map[string]int{}
+	ranges := map[string]string{}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if i := strings.Index(r.URL.Path, "/"+release.ArtifactDir+"/"); i >= 0 {
+			name := r.URL.Path[i+len(release.ArtifactDir)+2:]
+			mu.Lock()
+			got[name]++
+			ranges[name] = r.Header.Get("Range")
+			cut := fail && name == last.Name
+			mu.Unlock()
+			if cut {
+				http.Error(w, "upstream hiccup", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		px.ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	u.src.Upstream = proxy.URL
+	u.down.Source = nil
+	cache := filepath.Join(u.down.Dir, mirrorCache)
+	// what an older release's attempt left in the cache
+	must(t, os.MkdirAll(cache, 0o755))
+	must(t, os.WriteFile(filepath.Join(cache, strings.Repeat("e", 64)+".part"), []byte("stale"), 0o644))
+
+	if err := u.src.Refresh(context.Background()); err == nil {
+		t.Fatal("the first attempt succeeded with the last artifact refused")
+	}
+	if _, err := os.Stat(filepath.Join(cache, strings.Repeat("e", 64)+".part")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("an older release's leftover stayed in the cache")
+	}
+	for _, a := range m.Artifacts[:len(m.Artifacts)-1] {
+		if _, err := os.Stat(filepath.Join(cache, a.SHA256)); err != nil {
+			t.Fatalf("finished artifact %s was not kept for the next attempt: %v", a.Name, err)
+		}
+	}
+	// half of the last one is here (a cut connection)
+	must(t, os.WriteFile(filepath.Join(cache, last.SHA256+".part"), []byte(body[:last.Size/2]), 0o644))
+	mu.Lock()
+	fail = false
+	for k := range got {
+		delete(got, k)
+	}
+	mu.Unlock()
+	if need := u.down.mirrorNeed(m); need != m.Tree.Size+last.Size-last.Size/2 {
+		t.Fatalf("mirrorNeed = %d, want the tree + the half not here (%d)", need, m.Tree.Size+last.Size-last.Size/2)
+	}
+	must(t, u.src.Refresh(context.Background()))
+	if !u.down.Has(shaA) {
+		t.Fatal("the second attempt did not land the release")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, a := range m.Artifacts[:len(m.Artifacts)-1] {
+		if got[a.Name] != 0 {
+			t.Errorf("artifact %s downloaded again (%d) though it was in the cache", a.Name, got[a.Name])
+		}
+	}
+	if want := fmt.Sprintf("bytes=%d-", last.Size/2); got[last.Name] != 1 || ranges[last.Name] != want {
+		t.Errorf("artifact %s: %d requests, Range %q, want 1 resumed at %q", last.Name, got[last.Name], ranges[last.Name], want)
+	}
+	if _, err := os.Stat(cache); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the cache stayed after the release was whole: %v", err)
+	}
+}
+
+// claude-fleet#5882 ③: a mirror build's .partial / .dl that a killed run left
+// ages out with prune like a dead build; a fresh one (a mirror still running) stays.
+func TestReleasePruneDropsStaleMirrorLeftovers(t *testing.T) {
+	rs := &ReleaseStore{Dir: t.TempDir()}
+	sha := fmt.Sprintf("%040x", 0x5882)
+	old := fmt.Sprintf("b%d-%s", time.Now().Add(-time.Hour).Unix(), "0123456789ab")
+	fresh := fmt.Sprintf("b%d-%s", time.Now().Unix(), "ba9876543210")
+	for _, n := range []string{old + ".partial", old + ".dl", fresh + ".partial", fresh + ".dl"} {
+		must(t, os.MkdirAll(filepath.Join(rs.Dir, sha, n, "artifacts"), 0o755))
+	}
+	rs.prune()
+	for n, want := range map[string]bool{old + ".partial": false, old + ".dl": false, fresh + ".partial": true, fresh + ".dl": true} {
+		_, err := os.Stat(filepath.Join(rs.Dir, sha, n))
+		if (err == nil) != want {
+			t.Errorf("%s kept=%v, want %v", n, err == nil, want)
+		}
 	}
 }

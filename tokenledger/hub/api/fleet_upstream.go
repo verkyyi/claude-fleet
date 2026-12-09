@@ -62,7 +62,9 @@ func (rs *ReleaseStore) MirrorStable(ctx context.Context, hub string) (string, e
 	if anchor == nil {
 		return "", errors.New("no CCQUOTA_FLEET_RELEASE_ROOT to check the upstream's releases against")
 	}
-	f := &release.Fetcher{Hub: hub, Key: anchor, Client: rs.Client}
+	// artifacts land in one cache that outlives a failed attempt: the next one
+	// resumes each from where it stopped, never from zero (claude-fleet#5882 ③)
+	f := &release.Fetcher{Hub: hub, Key: anchor, Client: rs.Client, Cache: filepath.Join(rs.Dir, mirrorCache)}
 	m, _, _, err := f.Manifest(ctx, "stable")
 	if err != nil {
 		return rs.stable().SHA, fmt.Errorf("upstream %s: %w", hub, err)
@@ -81,7 +83,8 @@ func (rs *ReleaseStore) MirrorStable(ctx context.Context, hub string) (string, e
 	id := newBuildID(time.Now())
 	if have := rs.manifest(m.SHA); !rs.Has(m.SHA) || have == nil || have.Seq != m.Seq {
 		// room first, never a download that cannot land (claude-fleet#5882)
-		if err := rs.makeRoom(mirrorNeed(m), m.SHA); err != nil {
+		rs.trimMirrorCache(m)
+		if err := rs.makeRoom(rs.mirrorNeed(m), m.SHA); err != nil {
 			return cur.SHA, fmt.Errorf("upstream %s: release %s: %w", hub, short(m.SHA), err)
 		}
 		if err := os.MkdirAll(shaDir, 0o755); err != nil {
@@ -94,6 +97,8 @@ func (rs *ReleaseStore) MirrorStable(ctx context.Context, hub string) (string, e
 		if err := replaceFile(filepath.Join(shaDir, releaseCurrent), ".current-"+id, []byte(id+"\n")); err != nil {
 			return cur.SHA, err
 		}
+		// whole: the build holds every artifact (hard links), the cache is spent
+		_ = os.RemoveAll(filepath.Join(rs.Dir, mirrorCache))
 	}
 	if err := rs.markPublished(m.SHA); err != nil {
 		return cur.SHA, err
