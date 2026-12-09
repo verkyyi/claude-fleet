@@ -288,8 +288,23 @@ func (s *Server) inspectSessionCred(w http.ResponseWriter, r *http.Request, ep *
 		refuse()
 		return
 	}
-	out, ok := s.cred().InspectPass(credgate.InspectRequest{Original: req.Original, Effective: req.Effective,
-		WorkerID: req.WorkerID, Provider: req.Provider}, ep.ID, time.Now())
+	now := time.Now()
+	ir := credgate.InspectRequest{Original: req.Original, Effective: req.Effective, WorkerID: req.WorkerID, Provider: req.Provider}
+	var out map[string]any
+	var ok bool
+	if s.CredRemote != nil {
+		// the core answers «is this login still that person» from the
+		// claims (pushed.go PrincipalForLease): carry them, which the
+		// generated InspectPass (no Claims parameter) cannot
+		host, user := s.nodeIdentity(ep)
+		cl := s.nodePassClaims(ep, host, user, now)
+		if err := s.CredRemote.Call(r.Context(), "InspectPass", &cl, []any{ir, ep.ID, now}, []any{&out, &ok}); err != nil {
+			log.Printf("credgate: InspectPass: %v", err)
+			ok = false
+		}
+	} else {
+		out, ok = s.cred().InspectPass(ir, ep.ID, now)
+	}
 	if !ok {
 		refuse()
 		return
@@ -448,7 +463,7 @@ func (s *Server) renewSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 	}
 	host, user := s.nodeIdentity(ep)
 	actor := "node:" + user + "@" + host
-	rn, err := s.cred().RenewPass(credgate.Claims{Endpoint: ep.ID}, req.Cred, now)
+	rn, err := s.cred().RenewPass(s.nodePassClaims(ep, host, user, now), req.Cred, now)
 	if err != nil {
 		credRefuse(w, err)
 		return
@@ -459,6 +474,23 @@ func (s *Server) renewSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 		log.Printf("fleet audit: %v", err)
 	}
 	writeJSON(w, http.StatusOK, sessionCredAnswer(rn.Token, nc))
+}
+
+// nodePassClaims are the claims a node's call about its own session pass
+// carries: its endpoint, and — with the core on its own — the person the hub
+// judges its login to be now (the core holds the pass's row to that Sub and
+// answers PrincipalForLease from nothing else; BREAK-IT credgate-remote-renew).
+// Not that person any more: no Sub, so the core refuses as embedded does.
+// Embedded: the endpoint alone, exactly as before.
+func (s *Server) nodePassClaims(ep *store.Endpoint, host, user string, now time.Time) credgate.Claims {
+	cl := credgate.Claims{Endpoint: ep.ID}
+	if s.CredRemote == nil {
+		return cl
+	}
+	if p, err := s.principalForLease(ep.ID, host, user, now); err == nil {
+		cl.Sub = p
+	}
+	return cl
 }
 
 // handleSessionCredVerify answers a verifier.

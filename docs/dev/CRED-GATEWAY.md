@@ -1304,19 +1304,23 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 1. **核心的机器和库**：一台只有核心跑的机器（或容器），一个新库（`CCQUOTA_CREDGATE_DB` 指向 SQLite 文件，或在核心自己的环境里设 `CCQUOTA_DB_URL` 用 Postgres）。不要和 hub 共用一个库。
 2. **核心的密钥**（读法和 hub 一样，只放在核心的环境里）：保险箱 key（`CCQUOTA_FLEET_CRED_KMS_KEY_ID`，或 `CCQUOTA_FLEET_CRED_KEY[_FILE]`）、通行证 key（`CCQUOTA_FLEET_SESSION_CRED_KEY`，轮换期加 `_PREV`）、转发签名 key（如果用 fcp-h2）。`CCQUOTA_FLEET_OAUTH_REFRESH_VIA` 只能是 `direct` 或不设（§5.6）。
 3. **核心的监听**：`CCQUOTA_CREDGATE_ID=<核心 id>`；`CCQUOTA_CREDGATE_LISTEN` 是本机地址或 `unix:/path`，或者是对外地址加 `--tls-cert/--tls-key`，或者 `CCQUOTA_CREDGATE_BEHIND_TLS=1` + `CCQUOTA_CREDGATE_TRUSTED_PROXIES=<代理的 CIDR>`（代理设的头默认 `X-Forwarded-Proto`）。用前置的 TLS 代理时，代理必须**覆盖**（不是透传、不是追加到客户端带来的那份后面）`X-Forwarded-Proto`（或 `CCQUOTA_CREDGATE_PROXY_HEADER` 指的头）和 `X-Forwarded-For`：核心只信它们的最后一跳，客户端自己写的那份会被当成 https / 当成来源地址。借别处的来源时，内网的出借方地址要列进 `CCQUOTA_CREDGATE_REMOTE_ALLOW`。
-4. **起核心**：`ccquota credgate serve`。日志里应有 `core <id> listening on …`，没有「多个全范围调用方」的 WARNING。
+4. **起核心**：`ccquota credgate serve`。日志里应有 `core <id> listening on …`，没有「多个全范围调用方」的 WARNING。库是 `serve` 第一次启动时建的：第 5 步的 `caller` / `key` 命令要在它之后跑（之前跑答「start `ccquota credgate serve` once」）。核心的启动日志里还有一行 hub 的旧话「nodes lease at /v1/node/credentials, audit at /credentials」——核心没有这两条路由，不用管。
 5. **调用方**（在核心机器上）：
-   - hub：`ccquota credgate keygen --out <文件>`；`caller add --id hub --full-range --scopes <全部> --public-key <公钥>`；`key mint --caller hub`（只显示一次）。
+   - hub：`ccquota credgate keygen --out <文件>`（标准输出最后一行是公钥）；`caller add --id hub --full-range --scopes pass:mint,lease,usage:write,proxy,relay,budget:read,budget:write,policy:write,ledger:read,sources:admin,events:read --public-key <公钥>`；`key mint --caller hub`（只显示一次）。`--scopes` 没有 `all` 的写法，要逐个列出。上面是除 `pass:self` 以外的 11 个：hub 用 `pass:mint` 签，用不到 `pass:self`；列了 `pass:self` 的调用方算「自己签自己的服务」，`caller add` 和 `key mint` 都要再加 `--no-budget`（或 `--budgets`），否则拒绝（P1 验收用的是全部 12 个加 `--no-budget`）。
    - 代理：同样 `keygen`；`caller add --id credproxy --scopes proxy --public-key <公钥>`；`key mint --caller credproxy`。
    - `caller list` 核对：全范围只有 hub 一个。
 6. **数据搬进核心**：hub 库里保险箱相关的行搬进核心的库（来源 `fleet_credentials` 及其 key 行 `fleet_cred_key`、通行证 `fleet_session_creds`、绑定 `fleet_session_binds`、吊销 `fleet_cred_revocations`、账本 `pool_usage`、审计 `fleet_cred_audit`、读数 `limit_snapshots` / `quota_snapshots` / `fleet_credential_quota`、`fleet_codex_affinity`、`subscription_capacity_head`）。搬运工具属于 P2；在那之前只用一套新开的内部环境，不搬生产的数据。
 7. **hub**：在 hub 的环境里设 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`（hub 的调用方 key）、`_CALLER=hub`、`_SIGN_KEY`（hub 的声明私钥）、`_ID=<核心 id>`，以及 hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`（新生成的 32 字节，不能是保险箱 key，也不能全零）。全零的 hub 会拒绝启动；和保险箱 key 一样的，只有 hub 自己也拿着保险箱 key 时才比得出来——按第 2 步保险箱 key 只在核心上，hub 比不出。所以起 hub 之前人工核对一次：在 hub 的机器上（hub 的环境）跑 `ccquota credgate seal-probe`，把打出来的一行（用 hub 的 key 封的一个固定的词，不含 key）拿到核心的机器上跑 `ccquota credgate seal-check --probe <那一行>`：答「不是保险箱的 key」（退出码 0）才往下走。退出码 1 有两种：说 hub 的 key 就是保险箱的（或旧 key）——换一把 hub 的 key；说「没比成」——保险箱在 `--wait`（默认 30 秒）内没解封，先查 KMS，再跑一次，不能当通过。**先起核心，再重启 hub**：hub 启动时就会推策略和预算。
 8. **代理**：`CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成代理的 key，`CCQUOTA_CREDPROXY_CLAIMS_KEY`、`_CALLER=credproxy`、`_CORE_ID=<核心 id>`。三个变量都不设就还是指向 hub、只带 bearer（逐字节和今天一样）。
+   - 远程接法下 hub 日志里的「credential vault off」「no CCQUOTA_FLEET_SESSION_CRED_KEY — session passes are off」是说 hub 自己不拿这两把 key，保险箱和通行证在核心上照常；前面那行「the credential gateway core runs on its own at …」才是这时的状态。
+   - 核心看到一台新机器、一条新的机器 / 个人名单，要等 hub 推过去：设置写入时同步推，新加入的机器靠 hub 每 30 秒一次的对账（`CredPushEvery`）。这之间 resolve 答「this machine's identity is unknown」，内嵌接法没有这段等待。
+   - 代理把 hub（核心）的每个回答缓存最多 30 秒（`--cache`），拒绝和「兜底关着」也一样：吊销一张通行证、改好名单、打开兜底，最多 30 秒后才在代理上生效（内嵌接法同一段代码，也一样）。核对时等够 30 秒再看。
 9. **核对**：
    - 核心的 `/healthz` 答 200；带 hub 的 key 读 `/version` 有 id，不带没有。
-   - 核心在前置 TLS 代理后面时：绕过代理直接用明文 HTTP 打核心（任何 `/v1/gw/` 路径）答 403 `tls_not_forwarded`；经代理、自己带一个 `X-Forwarded-Proto: https` 的请求也只看代理写的那一份。
+   - 核心在前置 TLS 代理后面时：绕过代理直接用明文 HTTP 打核心（任何 `/v1/gw/` 路径）答 403 `tls_not_forwarded`；经代理、自己带一个 `X-Forwarded-Proto: https` 的请求也只看代理写的那一份。`CCQUOTA_CREDGATE_TRUSTED_PROXIES` 只能是代理自己的地址：和调用方同一台机器、同一个网段时（比如都是 `127.0.0.1/32`），调用方自己写 `X-Forwarded-Proto: https` 绕过代理照样能进——这一条在一台机器上的验收环境里验不出，要在真的分开部署时再看一次。
    - 一个会话从头到尾：签通行证、resolve、换号（429）、兜底（如果开着）、报用量、超预算被拒、吊销后被拒。
-   - 核心日志里每个拒绝一行、带码；hub 和代理的日志里没有核心那边错误的原文，只有 ref。
+   - 核心日志里每个拒绝一行、带码；hub 和代理的日志里没有核心那边错误的原文，只有 ref。（hub 每 5 秒读一次事件和账本，核心日志里每次两行 200；数拒绝时滤掉 `/v1/gw/events`、`/v1/gw/ledger`。）
+   - 节点续期和核验自己会话的通行证（`/v1/fleet/session-cred/renew`、`/inspect`）答 200（P1 验收发现两条在远程接法下一直 403，BREAK-IT `credgate-remote-renew`）。
    - 用无效 key 连打几百次：先 401 再 429 `key_rate_limited`，hub 的请求不受影响；打的同时重启核心，hub 和代理的第一个请求照样过。
    - 重启核心后，重放一个刚用过的请求：401 `claims_replay`。
    - 一个会话的请求进行中吊销它的通行证：那次的用量照记（`pool_usage` 多一行，预算照计）。
@@ -1359,6 +1363,76 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 另加一句文档（§5.4、检查单第 9 步）：代理的用量上报被拒或核心一时不可用（含 5xx、429）都只记一行就丢、不重试，核心短暂不可用时用量少算；内嵌接法是同一段代理代码，也一样。
 
 每条新测试都先对着把修复改回去跑红，再跑绿。
+
+#### P1 验收记录
+
+2026-12-08，照上面「第一次在内部环境打开远程接法」的 10 步，在一套新开的空环境里从头走了一遍。所有订阅都是假的：本机起了一个假上游，代替消息接口和令牌续期，可以按要求答 200 / 429 / 401 / 500。环境留着可以再起，下一轮换真订阅时用。
+
+**环境**
+
+- 一台 macOS 机器上，五个前台进程，都只听 `127.0.0.1`，端口都是空闲的：
+  - 核心：`ccquota credgate serve`，自己的 SQLite 库；
+  - hub：`ccquota hub`，自己的 SQLite 库；
+  - 中心代理：`ccquota credproxy --direct`，上游指向假上游；
+  - 假上游：消息接口、OAuth 令牌端点，Bedrock 的路径也由它答；
+  - 本机 TLS 前置：第 3 步用，自签证书，覆盖 `X-Forwarded-Proto` / `X-Forwarded-For`。
+- `ccquota` 从 master 构建。核心的令牌端点用生产的变量 `CCQUOTA_FLEET_CLAUDE_TOKEN_URL` / `_CODEX_TOKEN_URL` 指向假上游，没有加任何后门。
+- 所有 key 都是新生成的（0600），只放在仓库外这套环境自己的目录里。
+- 核心里放了三个假来源：两个池子的、一个个人自己的。另外有一把池子的 Bedrock key，供兜底用。
+- 一台用加入码加入的假机器，登录名 `<login>`，这个登录被认领成一个人。
+- 机器和人都设了名单 `all`。严格策略下没有名单就一律拒；这一点内嵌接法也一样。
+
+**10 步的结果**
+
+| 步 | 结果 |
+|---|---|
+| 1 核心的库 | 通过：新的 SQLite 库，不和 hub 共用 |
+| 2 核心的密钥 | 通过：保险箱、通行证、转发签名三把 key 用文件给；`REFRESH_VIA=direct` |
+| 3 监听 | 通过。本机地址这条路通。`BEHIND_TLS=1` 加 `TRUSTED_PROXIES=127.0.0.1/32`、前置自签 TLS：明文直连 `/v1/gw/` 答 403 `tls_not_forwarded`，`/healthz` 答 200；经前置、不带 key 答 401 `key_missing`；客户端自己写的 `X-Forwarded-Proto` 被前置覆盖。见下面「低」的第 3 条 |
+| 4 起核心 | 通过：`core <id> listening on …`，没有 WARNING。日志里有一行 hub 的旧话（见「低」） |
+| 5 调用方 | 通过，但和检查单不一样：`--scopes` 没有「全部」的写法；列了 `pass:self` 的调用方要加 `--no-budget`。已改检查单。`caller list` 里全范围的只有 hub |
+| 6 数据搬运 | 跳过：空环境，没有可搬的数据 |
+| 7 hub 和封存 key 核对 | 通过。`seal-probe` → `seal-check` 正常时退出码 0。hub 的封存 key 故意设成保险箱 key 时：`seal-check` 退出码 1；hub 自己也拿着保险箱 key 时拒绝启动；按检查单的布局（hub 不拿保险箱 key）`--check` 比不出、照常通过，所以人工核对这一步是必要的。全零的 key 拒绝启动。先起核心、再起 hub，hub 一启动就推了策略和预算 |
+| 8 代理 | 通过：代理指向核心，带签名的声明；`/version` 带 key 时有 id |
+| 9 核对 | 见下表；有一条「高」，已修 |
+| 10 回到内嵌，再回远程 | 通过。去掉 hub 的远程变量和代理的三个签名变量、把代理指回 hub、重启：hub 读自己的库，签发、核验、凭据列表、凭据写入、设置写入、`/healthz`、节点租约都照常答；核心日志里不再有 hub 的请求。远程期间核心签的通行证在内嵌下答「not issued by this hub」，这是预期的：key 和数据都没导回，导回工具属于 P2。再切回远程一次，原来的通行证照常能用，切换可以重复 |
+
+**第 9 步各项**
+
+| 项 | 结论 |
+|---|---|
+| `/healthz`、`/version` | 通过：`/healthz` 200；`/version` 带 hub 的 key 有 id，不带 key 时没有 id |
+| 一个会话从头到尾，全程经代理 | 通过。签发（hub → 核心 `MintPass`）→ resolve 到第一个池子来源 → 上游 429 → rebind 到第二个，核心日志有 `credproxy rebind` → 两个都 429 时：兜底关着答 429 `bedrock: off`；兜底开着走 Bedrock，答 200，带 `fallback_from` → 用量记进核心的 `pool_usage`，Bedrock 的也算进人的预算 → 超预算 403 `person_budget_exceeded` → 吊销后 30 秒内代理还用缓存放行，过了缓存期 403 `revoked`。缓存期已写进检查单 |
+| 任务执行器的通行证 | 通过：真人登录 → MCP `session_new` → 执行器 claim，通行证由核心签出；列表能读到，`verify` 答 valid；吊销后 `valid:false`、`revoked` |
+| 服务运行的通行证 | **没做成**：运行一直停在 queued，没有分到执行的位置（`CCQUOTA_FLEET_SVC_RUNNER=node`、`fleet.svc.logins`、节点程序带 `CCQUOTA_FLEET_SVC=1` 和一个替身执行脚本），限定时间内没查出原因。签发这一段（远程接法下走核心的 `MintPass`、结束时 `RevokePass`）由 Go 测试管着（BREAK-IT `credgate-remote-hub-pass`），这次没有在真进程上补验 |
+| 拒绝的日志、错误原文 | 通过。上游令牌端点答 500、正文里带一个标记：代理和 hub 的回答、日志里只有 `ref a418e44d`，标记只出现在核心日志同一个 ref 那一行。核心的库被另一个进程独占锁 20 秒：hub 答 503「the core answered 503」，原文「database is locked」只在核心日志里。这次是重放表先插不进，所以走的是 `replay_unavailable`，没走到存储错误的 ref 那条路。核心日志里每个拒绝一行、带码 |
+| 几百个无效 key | 通过：先 401 `key_unknown`，之后 401 和 429 `key_rate_limited` 交替出现，每出一个 401 跟着约 80–100 个 429（一轮 6000 个：265 个 401、5735 个 429）。期间 hub 的调用都是 200。打的同时重启核心：核心回来后 hub 的第一个签发、代理的第一个请求都是 200 |
+| 重启后重放 | 通过：用一个只转发的录制器录下代理刚发的 resolve 和 usage，重启核心后原样重放，都是 401 `claims_replay`，账本没有多出一行 |
+| 请求进行中吊销 | 通过：假上游 8 秒才答，期间吊销那张通行证。请求照样 200 结束，`pool_usage` 多了一行，代理的审计里没有带错误的 `credproxy_usage` 行 |
+| 核心停掉 | 和 BREAK-IT `credgate-down` 一致，回来后自己恢复。代理：缓存过的通行证在「缓存 30 秒 + `STALE`」内照常 200（这次把 `STALE` 设成 90 秒来看，生产默认 15 分钟），之后 503「the hub cannot check this pass right now」；没缓存过的立刻 503。hub：签发、续期、节点租约、凭据列表、设置写入都答 503 `credgate_unavailable`，什么都不收回；`verify` 答 200 `valid:false`，原因是 `credgate_unavailable`，不当成吊销；`/healthz` 照常。只有凭据写入答 400，见「低」。核心重新起来，hub 和代理都不用重启，原来的通行证照常能用 |
+| 续期、核验（检查单原来没有这一项） | **失败，已修**：远程接法下节点续期自己会话的通行证一直答 403 `no_principal`，核验一直 403 `unverified`。见「高」 |
+
+**问题，按级别**
+
+| 级 | 问题 | 处理 |
+|---|---|---|
+| 高 | 远程接法下 `/v1/fleet/session-cred/renew` 一律 403 `no_principal`，`/inspect` 一律 403 `unverified`。原因：核心判「这个登录现在是不是这个人」只看声明的 `Sub`（`pushedHub.PrincipalForLease`），而 hub 续期时只带了 `Endpoint`，核验时什么声明都没带——生成的 `InspectPass` 没有 Claims 参数。后果是会话的通行证到期就断。两种接法共用的测试套件（coretest）调用时带着 `Sub`，所以没测出来 | 已修：hub 在远程接法下给这两条调用带上自己判定的人（`nodePassClaims`；判不出就不带，核心照内嵌那样拒），核验改走 `Remote.Call`、带上声明。内嵌接法一处没变。BREAK-IT `credgate-remote-renew`，`TestRemoteRenewInspect` 先红后绿。在这套环境里换上修好的 hub 再续期：403 → 200 |
+| 中 | 服务运行的通行证没能在真进程上走通：运行停在 queued，原因没查出来 | 只记录，没有改代码。下一轮先查执行位置为什么没分出来；查清之前，远程接法下服务运行的签发只靠 Go 测试 |
+| 低 | 核心停掉时，`PUT /v1/fleet/credentials`（存一个来源）答 400，内容是「the credential gateway core did not answer: Put: unreachable」；别的路都答 503 | 只记录。文字是对的，状态码应该是 503；没改，因为这个处理函数内嵌接法也在用 |
+| 低 | 日志的话不对：核心启动时说「nodes lease at /v1/node/credentials」（那是 hub 的路由）；远程 hub 说「credential vault off」「session passes are off」（其实都在核心上，照常可用） | 检查单第 4、8 步写明了；代码没改 |
+| 低 | 前置 TLS 的可信地址如果和调用方是同一个（一台机器上都是 `127.0.0.1/32`），调用方自己写 `X-Forwarded-Proto: https` 就能绕过前置 | 设计上就是这样（只信可信地址写的头）。检查单第 9 步写明：可信 CIDR 只能是代理自己；分开部署时再看一次 |
+| 低 | 一台新机器加入后最多 30 秒，核心里还没有它的文档，resolve 答「machine identity unknown」；内嵌接法没有这段等待 | 检查单第 8 步写明了；要不要在加入时同步推一次，留着以后定 |
+| 低 | 个人自己的来源续期失败（上游 500）时答 403，不退到池子里的来源 | 只记录。两种接法共用这段代码，不是远程接法特有的问题 |
+| 信息 | 代理把拒绝和「兜底关着」也缓存 30 秒；核心日志每 5 秒有两行事件、账本的 200；`--scopes` 没有 `all`；CLI 要在 `serve` 建库以后才能用 | 都写进了检查单 |
+
+**和检查单不一致的地方**都已经在检查单里改了：
+
+- 第 4 步：建库的先后；核心启动日志里那行旧话。
+- 第 5 步：要逐个列出 scope；`pass:self` 要配 `--no-budget`。
+- 第 8 步：远程 hub 的日志；新机器要等 30 秒；代理缓存 30 秒。
+- 第 9 步：可信 CIDR；数拒绝时滤掉事件、账本那两行；加上续期、核验这一项。
+
+第 5 步改成的 11 个 scope（不含 `pass:self`、不加 `--no-budget`）是照代码推出来的，这次验收用的是 12 个加 `--no-budget`，这 11 个没在真进程上跑过。
 
 ### 最费工的部分和风险
 
