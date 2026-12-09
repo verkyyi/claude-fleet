@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -75,7 +77,11 @@ func remoteCoreVaultSrv(t *testing.T, h *harness, seed func(v *credvault.Vault))
 // remote core the task runner's turn pass and a service run's pass are the
 // core's — minted by MintPass (the row in the core's database, none in the
 // hub's), on the core's clock, verified, read back and revoked through the
-// Core; a service run's pass carries its service, tenant and run.
+// Core; a service run's pass carries its service, tenant and run. Both are
+// used too: the proxy's resolve, asked of the hub, is the core's — the turn on
+// the person's source, the run on the service's, held to p:svc:livepage and
+// svc:livepage's budget as the hub pushed them (a write on the hub reaches the
+// core before its 200), refused once revoked.
 func TestRemoteHubPass(t *testing.T) {
 	h, ops, tok := svcEnvRig(t)
 	ref, tk := svcStarted(t, h, ops, tok, "space:ws:1", "e1")
@@ -84,8 +90,12 @@ func TestRemoteHubPass(t *testing.T) {
 		if err := v.Put("svc:livepage", credvault.Claude, "test-account", credvault.Secret{SetupToken: "sk-ant-oat01-core", ExpiresAt: &exp}); err != nil {
 			t.Fatal(err)
 		}
+		if err := v.Put("gh:1005", credvault.Claude, "own", credvault.Secret{SetupToken: "sk-ant-oat01-core-own", ExpiresAt: &exp}); err != nil {
+			t.Fatal(err)
+		}
 	})
 	now := time.Now()
+	h.srv.CredProxyToken = cpToken
 
 	// the task runner's turn: the core's row, the hub's table untouched
 	deadline := now.Add(10 * time.Minute)
@@ -110,7 +120,17 @@ func TestRemoteHubPass(t *testing.T) {
 	if ep := h.srv.cred().PassEndpoint(id, time.Now()); ep != credgate.TaskRunnerEndpoint {
 		t.Errorf("the runner pass's policy endpoint: %q", ep)
 	}
+	// used: the proxy's resolve of the turn's pass is the core's, on the
+	// person's own source
+	var ro map[string]any
+	if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code != http.StatusOK || ro["valid"] != true ||
+		ro["principal"] != "gh:1005" || ro["access_token"] != "sk-ant-oat01-core-own" {
+		t.Fatalf("resolve of the runner pass through the core: %d %v", code, ro)
+	}
 	h.srv.runnerPassEnd(id, "turn ended", time.Now())
+	if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code != http.StatusOK || ro["valid"] == true {
+		t.Fatalf("resolve of the ended runner pass: %d %v", code, ro)
+	}
 	if v, _ := h.srv.cred().VerifyPass(pass, "", credvault.Claude, true, time.Now()); v.Valid || !v.Revoked {
 		t.Fatalf("the runner pass after its end: %+v", v)
 	}
@@ -148,10 +168,56 @@ func TestRemoteHubPass(t *testing.T) {
 	if st, _ := svcDo(t, h, http.MethodGet, spec, tk.Token, nil); st != http.StatusConflict {
 		t.Errorf("a second spec read: %d", st)
 	}
+	// used: the proxy's resolve of the run's pass, through the hub, is the
+	// core's — the svc source, judged by p:svc:livepage and svc:livepage's
+	// budget as the hub pushed them
+	resolve := func() map[string]any {
+		t.Helper()
+		var out map[string]any
+		if code := cpPost(t, h, map[string]any{"cred": sp, "provider": "claude"}, &out); code != http.StatusOK {
+			t.Fatalf("resolve of the run's pass: %d %v", code, out)
+		}
+		return out
+	}
+	if out := resolve(); out["valid"] != true || out["principal"] != "svc:livepage" || out["account"] != "test-account" ||
+		out["access_token"] != "sk-ant-oat01-core" {
+		t.Fatalf("resolve of the run's pass through the core: %v", out)
+	}
+	if err := core.AddPoolUsage(store.PoolUsage{Principal: "svc:livepage", Provider: "claude", In: 500, Out: 500, Requests: 1,
+		Tenant: "space:ws:1", At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	putSetting(t, h, SvcBudgetPrefix+"livepage", "day=100", http.StatusOK) // pushed before the 200
+	if out := resolve(); out["valid"] == true || out["error"] != PersonBudgetExceeded {
+		t.Fatalf("the service over its budget on the core: %v; want %s", out, PersonBudgetExceeded)
+	}
+	putSetting(t, h, SvcBudgetPrefix+"livepage", "day=1M", http.StatusOK)
+	if out := resolve(); out["valid"] != true {
+		t.Fatalf("the budget lifted, resolve: %v", out)
+	}
+	// the service's subscription policy (p:svc:livepage) closed on the hub:
+	// written, pushed before the 200, refused by the core
+	if st, out := h.post(t, CredPolicyPath, map[string]any{"scope": "user", "id": "svc:livepage", "all": false}); st != http.StatusOK {
+		t.Fatalf("close the service's policy: %d %v", st, out)
+	}
+	if out := resolve(); out["valid"] == true {
+		t.Fatalf("the service's policy closed (p:svc:livepage), resolve still valid: %v", out)
+	} else {
+		t.Logf("policy closed: %v", out["reason"])
+	}
+	if st, out := h.post(t, CredPolicyPath, map[string]any{"scope": "user", "id": "svc:livepage", "all": true}); st != http.StatusOK {
+		t.Fatalf("open the service's policy: %d %v", st, out)
+	}
+	if out := resolve(); out["valid"] != true {
+		t.Fatalf("the policy open again, resolve: %v", out)
+	}
 	run, _ := h.srv.Store.SvcRun(store.ParseSvcRunRef(ref))
 	h.srv.svcEnvEnd(run.ID, 1, "run ended", time.Now())
 	if v, _ := h.srv.cred().VerifyPass(sp, "", credvault.Claude, true, time.Now()); v.Valid || !v.Revoked {
 		t.Fatalf("the run's pass after its end: %+v", v)
+	}
+	if out := resolve(); out["valid"] == true {
+		t.Fatalf("the run's pass revoked, resolve still valid: %v", out)
 	}
 }
 
@@ -177,9 +243,9 @@ func TestRemoteHubPassRefused(t *testing.T) {
 // deadline; the runner is told why.
 func TestRemoteSvcPassMintFails(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
+		name   string
 		break_ func(core *store.Store, srv *httptest.Server)
-		want  int
+		want   int
 	}{
 		{"refused", func(core *store.Store, _ *httptest.Server) {
 			if err := core.Revoke("", "svc:livepage", "a drill", time.Now()); err != nil {
@@ -212,4 +278,21 @@ func TestRemoteSvcPassMintFails(t *testing.T) {
 			}
 		})
 	}
+}
+
+// cpPost is the cluster credential proxy's resolve, asked of the hub with its
+// token.
+func cpPost(t *testing.T, h *harness, body map[string]any, out *map[string]any) int {
+	t.Helper()
+	b, _ := json.Marshal(body)
+	req, _ := http.NewRequest(http.MethodPost, h.http.URL+CredProxyResolvePath, bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+cpToken)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	_ = json.NewDecoder(res.Body).Decode(out)
+	return res.StatusCode
 }
