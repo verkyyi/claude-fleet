@@ -78,12 +78,17 @@ func (rs *ReleaseStore) MirrorStable(ctx context.Context, hub string) (string, e
 			hub, short(m.SHA), m.Seq, short(cur.SHA), cur.Seq, errUpstreamBehind)
 	}
 	shaDir := filepath.Join(rs.Dir, m.SHA)
-	if err := os.MkdirAll(shaDir, 0o755); err != nil {
-		return cur.SHA, err
-	}
 	id := newBuildID(time.Now())
 	if have := rs.manifest(m.SHA); !rs.Has(m.SHA) || have == nil || have.Seq != m.Seq {
+		// room first, never a download that cannot land (claude-fleet#5882)
+		if err := rs.makeRoom(mirrorNeed(m), m.SHA); err != nil {
+			return cur.SHA, fmt.Errorf("upstream %s: release %s: %w", hub, short(m.SHA), err)
+		}
+		if err := os.MkdirAll(shaDir, 0o755); err != nil {
+			return cur.SHA, err
+		}
 		if _, err := f.Mirror(ctx, m.SHA, filepath.Join(shaDir, id)); err != nil {
+			_ = os.Remove(shaDir) // only when empty: no bare <sha>/ per failed attempt
 			return cur.SHA, fmt.Errorf("upstream %s: release %s: %w", hub, short(m.SHA), err)
 		}
 		if err := replaceFile(filepath.Join(shaDir, releaseCurrent), ".current-"+id, []byte(id+"\n")); err != nil {

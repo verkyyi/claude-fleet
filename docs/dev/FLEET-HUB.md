@@ -825,7 +825,14 @@ root through the commit's chain and every revocation, the tree and each artifact
 against the digests it signs, kept as the upstream's own build (its signature,
 never a new one), the pointer moved to the upstream's seq — forward only. A
 refused or unreachable upstream keeps the last stable and says why in
-`stable_problem`. `fleet_upstream.go`, `TestUpstreamHub*`.
+`stable_problem`. `fleet_upstream.go`, `TestUpstreamHub*`. **Room before the download** (issue #5882): the store prunes only after
+a release lands, so a full one could never free itself — the home hub pulled the
+same ~6 GB every ~7 minutes for a day. Before a mirror downloads, `makeRoom`
+(`fleet_release_room.go`) asks the store's filesystem; a release that does not fit
+first removes the oldest releases prune may remove, past `Keep` (never the
+stable, one in use, being built or inside the rollback window), and when even that
+is not enough it downloads nothing and `stable_problem` says how many GB are
+missing (BREAK-IT `hub-mirror-disk-full-loop`, `TestUpstreamMirror*`).
 
 **Every release train keeps a ledger** (issue #3140, EPIC #3139 C1). The publish
 may carry one more part, `train` — `{run_id, prev_sha, merges: [{sha, merged_at}],

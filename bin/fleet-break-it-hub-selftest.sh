@@ -39,6 +39,8 @@
 #   hub-release-store-fills-disk                    tokenledger/hub/api fleet_release.go (prune: Keep, InUse,
 #                                                   ReleaseRollbackWindow) + fleet_release_canary.go (ReleasesInUse),
 #                                                   hub/cmd/ccquota hub.go (CCQUOTA_FLEET_RELEASE_KEEP); go test
+#   hub-mirror-disk-full-loop                       tokenledger/hub/api fleet_release_room.go (makeRoom before
+#                                                   MirrorStable downloads); go test
 #   box-disk-near-eviction                          tokenledger/hub/api box_disk_alerts.go (BoxDiskTick, go test),
 #                                                   deploy/k8s/overlays/aws-k3s/hub/deployment-env.yaml
 #                                                   (CCQUOTA_BOX_DISK_PATH), deploy/aws/README.md («Box disk»)
@@ -606,6 +608,25 @@ drill_hub_release_store_fills_disk() {
   WHAT='发布包仓库默认留 3 个（CCQUOTA_FLEET_RELEASE_KEEP）；stable、在建、金丝雀留住的上一版、在线机器 / pod 在跑的、回退窗口内的永不删（Go 门验证）'
   go_half '^(TestReleaseKeepFromEnv|TestReleasePruneDefaultKeepsThree|TestReleasePruneKeepsInUse|TestReleasePruneKeepsRollbackWindow|TestReleasesInUse)$' ./hub/api ./hub/cmd/ccquota; case $? in
     0) WHAT='go test：默认留 3 个、坏值按 3；stable、金丝雀留住的上一版、在线机器 / pod 在跑的、回退窗口内的都留，窗口外的照删' ;;
+    1) return 1 ;;
+  esac
+  SECS=$(since "$t0")
+}
+
+# ---- hub-mirror-disk-full-loop (2026-12-08, issue #5882): the home hub's
+# release store (it follows core.tokenman.io) had no room for the next ~6 GB
+# release; it prunes only after a release lands, so it downloaded the same
+# bundle every ~7 minutes, died on ENOSPC and started over — 1.24 TB in a day.
+# Before a mirror downloads, the store makes room (the releases prune may
+# remove, oldest first, past Keep) or, when nothing may go, downloads nothing.
+drill_hub_mirror_disk_full_loop() {
+  CAP=120; local t0 f="$ROOT/tokenledger/hub/api/fleet_upstream.go"
+  t0=$(now)
+  grep -q 'rs.makeRoom(mirrorNeed(m), m.SHA)' "$f" \
+    || { WHY="MirrorStable no longer makes room before it downloads: a full store loops again"; return 1; }
+  WHAT='跟随上游的入口下载前先腾地方：装不下就删能删的旧包，还不够就不下（Go 门验证）'
+  go_half '^(TestUpstreamMirrorMakesRoomFirst|TestUpstreamMirrorNoRoomDownloadsNothing|TestUpstreamMirrorRoomUnreadGoesAhead)$' ./hub/api; case $? in
+    0) WHAT='go test：盘满时先删最老的可删旧包（越过 Keep）再下；全在用就一个产物都不下、不留空目录、stable_problem 说差多少 G；读不了盘照旧下' ;;
     1) return 1 ;;
   esac
   SECS=$(since "$t0")

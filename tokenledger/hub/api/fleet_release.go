@@ -705,9 +705,22 @@ func (rs *ReleaseStore) reseal(sha string, seal release.Seal) error {
 // name (a lost race, a build that died) go once they are older than any build
 // still running; so do stray entries from the layout before #2366.
 func (rs *ReleaseStore) prune() {
+	order, keep := rs.pruneOrder()
+	for i, sha := range order {
+		if i >= rs.keep() && !keep[sha] {
+			_ = os.RemoveAll(filepath.Join(rs.Dir, sha))
+		}
+	}
+}
+
+// pruneOrder scans the store — clearing stray builds inside each release on the
+// way — and returns every release on disk in the order prune keeps them (the
+// stable chain from the pointer back, then the rest newest first) and the ones
+// it never removes, whatever Keep says.
+func (rs *ReleaseStore) pruneOrder() ([]string, map[string]bool) {
 	ents, err := os.ReadDir(rs.Dir)
 	if err != nil {
-		return
+		return nil, nil
 	}
 	cur := ""
 	if rs.Source != nil {
@@ -804,11 +817,7 @@ func (rs *ReleaseStore) prune() {
 			order = append(order, r.sha)
 		}
 	}
-	for i, sha := range order {
-		if i >= rs.keep() && !keep[sha] {
-			_ = os.RemoveAll(filepath.Join(rs.Dir, sha))
-		}
-	}
+	return order, keep
 }
 
 // all is every release dir on disk (a ReleasesInUse that cannot read the
