@@ -181,7 +181,8 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 	s.SvcAlertTick(now)
 	s.QueueLongTick(now)
 	s.StartFailedTick(now)
-	s.BoxDiskTick(now) // the box's disk before the kubelet evicts
+	s.BoxDiskTick(now)       // the box's disk before the kubelet evicts
+	s.ReleaseMirrorTick(now) // a follower hub that cannot take its upstream's stable
 	// an ended trial's sessions, notices and data (claude-fleet WACK C8), hourly — its own goroutine: a stop waits on the node
 	go s.TrialRetentionTick(now)
 	// person pods onto the new image (claude-fleet#4174): its own goroutine —

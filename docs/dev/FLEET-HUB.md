@@ -841,6 +841,10 @@ a failed attempt keeps them, the next one reuses every finished artifact and
 resumes a half one by Range, the room check counts only what is still missing,
 and the cache goes once the release is whole (hard-linked into its build). A
 killed run's `<build>.partial` / `.dl` ages out with prune like a dead build.
+The failures in a row are said where people look: `/version`'s `stable_mirror`
+(failures · since · next_try · reason) from the first, the fleet alert
+`release_mirror_failing` (pushed to the admins, detail kept current) from the
+third, cleared by the mirror that lands (`ReleaseMirrorTick`).
 
 **Every release train keeps a ledger** (issue #3140, EPIC #3139 C1). The publish
 may carry one more part, `train` — `{run_id, prev_sha, merges: [{sha, merged_at}],

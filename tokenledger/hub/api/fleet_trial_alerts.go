@@ -71,26 +71,27 @@ var selfNotifiedAlerts = map[string]bool{
 
 // alertWords is each kind in words, zh / en: the pushed message's title.
 var alertWords = map[string]string{
-	store.AlertNodeLost:            "机器掉线 / machine lost",
-	store.AlertLeaseConflict:       "两个会话抢同一单 / two sessions on one issue",
-	store.AlertServiceFailed:       "机器上的服务没在跑 / a machine's service is down",
-	store.AlertSpareEmpty:          "没有就绪备用登录 / no spare ready",
-	store.AlertSpareFailed:         "备用登录做坏了 / a spare went bad",
-	store.AlertTrialOpenSlow:       "试用座位打不开 / a trial seat would not open",
-	store.AlertTrialNoSpare:        "试用在排队，没有备用登录 / trial waits, no spare",
-	store.AlertUsageSilent:         "用量不再上报 / usage went quiet",
-	store.AlertPoolUsageSilent:     "池子用量不再上报 / pool usage went quiet",
-	store.AlertPoolUsageUnowned:    "用量找不到人 / usage with no person",
-	store.AlertQueueLong:           "试用排队超过 10 分钟 / trial line over 10 min",
-	store.AlertStartFailed:         "开会话连续失败 / session starts keep failing",
-	store.AlertSvcDegraded:         "服务运行告警 / service runs degraded",
-	store.AlertTrialCodeBurst:      "试用二维码暂停 / trial code paused",
-	store.AlertEntryHostKeyChanged: "入口主机钥匙换了 / entry host key changed",
-	store.AlertFleetUnderived:      "机器的会话不在 hub 名单里 / a machine's sessions are off the hub's list",
-	store.AlertPoolRelogin:         "订阅需重新登录 / a subscription needs a new login",
-	store.AlertBoxDiskHigh:         "盒子根盘偏满 / box disk filling",
-	store.AlertBoxDiskFull:         "盒子根盘将满、快驱逐 / box disk near eviction",
-	store.AlertClusterFull:         "集群满了，有人的 pod 排不上 / cluster full, pods unschedulable",
+	store.AlertNodeLost:             "机器掉线 / machine lost",
+	store.AlertLeaseConflict:        "两个会话抢同一单 / two sessions on one issue",
+	store.AlertServiceFailed:        "机器上的服务没在跑 / a machine's service is down",
+	store.AlertSpareEmpty:           "没有就绪备用登录 / no spare ready",
+	store.AlertSpareFailed:          "备用登录做坏了 / a spare went bad",
+	store.AlertTrialOpenSlow:        "试用座位打不开 / a trial seat would not open",
+	store.AlertTrialNoSpare:         "试用在排队，没有备用登录 / trial waits, no spare",
+	store.AlertUsageSilent:          "用量不再上报 / usage went quiet",
+	store.AlertPoolUsageSilent:      "池子用量不再上报 / pool usage went quiet",
+	store.AlertPoolUsageUnowned:     "用量找不到人 / usage with no person",
+	store.AlertQueueLong:            "试用排队超过 10 分钟 / trial line over 10 min",
+	store.AlertStartFailed:          "开会话连续失败 / session starts keep failing",
+	store.AlertSvcDegraded:          "服务运行告警 / service runs degraded",
+	store.AlertTrialCodeBurst:       "试用二维码暂停 / trial code paused",
+	store.AlertEntryHostKeyChanged:  "入口主机钥匙换了 / entry host key changed",
+	store.AlertFleetUnderived:       "机器的会话不在 hub 名单里 / a machine's sessions are off the hub's list",
+	store.AlertPoolRelogin:          "订阅需重新登录 / a subscription needs a new login",
+	store.AlertBoxDiskHigh:          "盒子根盘偏满 / box disk filling",
+	store.AlertBoxDiskFull:          "盒子根盘将满、快驱逐 / box disk near eviction",
+	store.AlertClusterFull:          "集群满了，有人的 pod 排不上 / cluster full, pods unschedulable",
+	store.AlertReleaseMirrorFailing: "跟随上游拿不到新版本 / release mirror failing",
 }
 
 // queueLongDetail is queue_long's detail.
@@ -216,6 +217,8 @@ func alertMessage(a store.FleetAlert) string {
 		line = boxDiskLine(a)
 	case store.AlertClusterFull:
 		line = clusterFullLine(a)
+	case store.AlertReleaseMirrorFailing:
+		line = releaseMirrorLine(a)
 	case store.AlertFleetUnderived, store.AlertPoolRelogin:
 		line = alertLine(a)
 	case store.AlertNodeLost:

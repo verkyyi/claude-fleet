@@ -96,6 +96,7 @@ type StableSource struct {
 	upFails    int               // upstream mirror failures in a row (claude-fleet#5882)
 	upSince    time.Time         // when the first of them happened
 	upNext     time.Time         // no new upstream look before this (the backoff)
+	upWhy      string            // the last failure's reason
 	seen       []string          // the last few shas stable named (what /install/stable/ serves)
 	files      map[string][]byte // "<sha>/<path>" → bytes
 	size       int

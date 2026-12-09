@@ -109,6 +109,13 @@ const (
 	// cluster's name; the detail lists the waiting pods and stays current
 	// while open (UpdateFleetAlertDetail); cleared once none waits that long.
 	AlertClusterFull = "cluster_full"
+	// AlertReleaseMirrorFailing: a hub that follows an upstream hub
+	// (CCQUOTA_FLEET_UPSTREAM_HUB) failed to take its stable
+	// releaseMirrorAlertAfter times in a row (claude-fleet#5882) — its machines
+	// stay on the old release. Subject the upstream's URL; the detail (count,
+	// since, next try, reason) stays current while open; cleared by the first
+	// mirror that lands.
+	AlertReleaseMirrorFailing = "release_mirror_failing"
 )
 
 // How a raised row was handed to the hub's notifier (claude-fleet QSSW): ""

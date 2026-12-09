@@ -80,6 +80,10 @@ func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
 	if p := s.Stable.Problem(); p != "" {
 		out["stable_problem"] = p
 	}
+	// a follower hub's mirror failing in a row (claude-fleet#5882 ⑤)
+	if n, since, next, why := s.Stable.MirrorFailing(); n > 0 {
+		out["stable_mirror"] = map[string]any{"failures": n, "since": since.UTC(), "next_try": next.UTC(), "reason": why}
+	}
 	// where stable comes from (claude-fleet#4847): release · upstream · github ·
 	// image — image when nothing is handed out but this build's own client
 	src := s.Stable.Source()

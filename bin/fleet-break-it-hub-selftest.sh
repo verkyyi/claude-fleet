@@ -41,7 +41,8 @@
 #                                                   hub/cmd/ccquota hub.go (CCQUOTA_FLEET_RELEASE_KEEP); go test
 #   hub-mirror-disk-full-loop                       tokenledger/hub/api fleet_release_room.go (makeRoom before
 #                                                   MirrorStable downloads, mirrorCache), fleet_upstream.go
-#                                                   (upstreamBackoff), fleet_release.go (prune: stale .partial/.dl);
+#                                                   (upstreamBackoff, ReleaseMirrorTick), fleet_release.go (prune:
+#                                                   stale .partial/.dl), version.go (stable_mirror);
 #                                                   go test
 #   box-disk-near-eviction                          tokenledger/hub/api box_disk_alerts.go (BoxDiskTick, go test),
 #                                                   deploy/k8s/overlays/aws-k3s/hub/deployment-env.yaml
@@ -627,8 +628,8 @@ drill_hub_mirror_disk_full_loop() {
   grep -q 'rs.makeRoom(rs.mirrorNeed(m), m.SHA)' "$f" \
     || { WHY="MirrorStable no longer makes room before it downloads: a full store loops again"; return 1; }
   WHAT='跟随上游的入口下载前先腾地方：装不下就删能删的旧包，还不够就不下（Go 门验证）'
-  go_half '^(TestUpstreamMirrorMakesRoomFirst|TestUpstreamMirrorNoRoomDownloadsNothing|TestUpstreamMirrorRoomUnreadGoesAhead|TestUpstreamMirrorBacksOff|TestUpstreamMirrorResumesFromCache|TestReleasePruneDropsStaleMirrorLeftovers)$' ./hub/api; case $? in
-    0) WHAT='go test：盘满时先删最老的可删旧包（越过 Keep）再下；全在用就一个产物都不下、不留空目录、stable_problem 说差多少 G；读不了盘照旧下；失败后退避（5 分钟起翻倍、封顶 2 小时），每次失败一行日志带原因；下了一半的从缓存续传（完成的不再下、半个按 Range 接着下），被杀掉留下的 .partial / .dl 过期即删' ;;
+  go_half '^(TestUpstreamMirrorMakesRoomFirst|TestUpstreamMirrorNoRoomDownloadsNothing|TestUpstreamMirrorRoomUnreadGoesAhead|TestUpstreamMirrorBacksOff|TestUpstreamMirrorResumesFromCache|TestReleasePruneDropsStaleMirrorLeftovers|TestUpstreamMirrorFailingAlert|TestUpstreamMirrorAlertOffAddsNothing)$' ./hub/api; case $? in
+    0) WHAT='go test：盘满时先删最老的可删旧包（越过 Keep）再下；全在用就一个产物都不下、不留空目录、stable_problem 说差多少 G；读不了盘照旧下；失败后退避（5 分钟起翻倍、封顶 2 小时），每次失败一行日志带原因；下了一半的从缓存续传（完成的不再下、半个按 Range 接着下），被杀掉留下的 .partial / .dl 过期即删；连续失败 /version 的 stable_mirror 可见、第 3 次起开 release_mirror_failing 推给管理员、落地即关' ;;
     1) return 1 ;;
   esac
   SECS=$(since "$t0")
