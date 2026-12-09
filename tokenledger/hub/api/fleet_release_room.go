@@ -34,13 +34,46 @@ var releaseDiskStat = statBoxDisk
 // errNoRoom: the release does not fit, even after pruning what may go.
 var errNoRoom = errors.New("not enough free space in the release store")
 
-// mirrorNeed is the bytes a mirror of m writes: its tree and every artifact.
-func mirrorNeed(m *release.Manifest) int64 {
+// mirrorCache is where a mirror's artifacts download (release.Fetcher.Cache),
+// inside the store so a finished one is hard-linked into its build; not a sha,
+// so prune and every route pass it by. It holds only what the release being
+// taken needs, and goes once that release is whole (claude-fleet#5882 ③).
+const mirrorCache = ".mirror-cache"
+
+// mirrorNeed is the bytes a mirror of m still writes: its tree and every
+// artifact, less what the cache already holds of them (whole or in part).
+func (rs *ReleaseStore) mirrorNeed(m *release.Manifest) int64 {
+	cache := filepath.Join(rs.Dir, mirrorCache)
 	n := m.Tree.Size
 	for _, a := range m.Artifacts {
-		n += a.Size
+		have := int64(0)
+		if st, err := os.Stat(filepath.Join(cache, a.SHA256)); err == nil && st.Size() == a.Size {
+			have = a.Size
+		} else if st, err := os.Stat(filepath.Join(cache, a.SHA256+".part")); err == nil && st.Size() <= a.Size {
+			have = st.Size()
+		}
+		n += a.Size - have
 	}
 	return n
+}
+
+// trimMirrorCache removes from the cache everything m does not name — what an
+// earlier release's attempt left — so the room it holds is the store's again.
+func (rs *ReleaseStore) trimMirrorCache(m *release.Manifest) {
+	cache := filepath.Join(rs.Dir, mirrorCache)
+	ents, err := os.ReadDir(cache)
+	if err != nil {
+		return
+	}
+	want := map[string]bool{}
+	for _, a := range m.Artifacts {
+		want[a.SHA256], want[a.SHA256+".part"] = true, true
+	}
+	for _, e := range ents {
+		if !want[e.Name()] {
+			_ = os.RemoveAll(filepath.Join(cache, e.Name()))
+		}
+	}
 }
 
 // makeRoom frees the store until need bytes (+ releaseRoomSlack) fit, removing

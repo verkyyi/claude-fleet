@@ -836,6 +836,11 @@ missing (BREAK-IT `hub-mirror-disk-full-loop`, `TestUpstreamMirror*`). A failed
 mirror backs off — doubling from the TTL, capped at `upstreamBackoffMax` (2 h),
 reset by a success or a restart — and logs one line per failure (how many in a
 row, since when, the next try, the reason); `stable_problem` carries the same.
+Artifacts download into the store's `.mirror-cache` (`release.Fetcher.Cache`):
+a failed attempt keeps them, the next one reuses every finished artifact and
+resumes a half one by Range, the room check counts only what is still missing,
+and the cache goes once the release is whole (hard-linked into its build). A
+killed run's `<build>.partial` / `.dl` ages out with prune like a dead build.
 
 **Every release train keeps a ledger** (issue #3140, EPIC #3139 C1). The publish
 may carry one more part, `train` — `{run_id, prev_sha, merges: [{sha, merged_at}],

@@ -751,7 +751,10 @@ func (rs *ReleaseStore) pruneOrder() ([]string, map[string]bool) {
 				if p == served || b.Name() == releaseCurrent || b.Name() == releaseUnsigned || p == rs.staged(n) {
 					continue
 				}
-				if m := buildIDRe.FindStringSubmatch(b.Name()); m != nil {
+				// a mirror's <build>.partial / <build>.dl that a killed run left
+				// (claude-fleet#5882 ③) ages out like the build it was for
+				name := strings.TrimSuffix(strings.TrimSuffix(b.Name(), ".partial"), ".dl")
+				if m := buildIDRe.FindStringSubmatch(name); m != nil {
 					var unix int64
 					_, _ = fmt.Sscan(m[1], &unix)
 					if stale(unix) {
