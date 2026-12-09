@@ -628,8 +628,9 @@ func TestCredPushCoreHangs(t *testing.T) {
 		t.Fatal(err)
 	}
 	// an organization write tells the core to forget what it decided
-	// (ForgetPass): it waits for the core's answer, at most one call's 2 s —
-	// a revoking write never returns before the core forgot (round 5, F7)
+	// (ForgetPass): it waits for the core's answer — this rig's one 2 s
+	// attempt (production: 10 s, retried twice) — a revoking write never
+	// returns before the core forgot (round 5, F7)
 	t0 := time.Now()
 	if code, out := h.post(t, OrgsPath, map[string]any{"org_id": "acme"}); code != 200 {
 		t.Fatal(code, out)

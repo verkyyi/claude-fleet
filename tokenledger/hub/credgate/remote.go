@@ -402,11 +402,12 @@ func (r *Remote) VerifyRelayPass2(tok string, now time.Time) (*RelayPass2Claims,
 	return c, why
 }
 
-// ForgetPass waits for the core's answer (at most one call's timeout): the
-// writes that call it revoke or narrow what a pass may do, and they return
-// only after the core dropped what it decided from the old state. A hung core
-// costs each such write that timeout — accepted (#5881 review round 5, F7;
-// round 4 had let it go after 250 ms, BREAK-IT credgate-core-hangs).
+// ForgetPass waits for the core's answer — every attempt of the call (10 s,
+// retried twice by default): the writes that call it revoke or narrow what a
+// pass may do, and they return only after the core dropped what it decided
+// from the old state. A hung core costs each such write that long (~30 s), as
+// on master — accepted (#5881 review round 5, F7; round 4 had let it go after
+// 250 ms, BREAK-IT credgate-core-hangs).
 func (r *Remote) ForgetPass(id string) {
 	r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))
 }
