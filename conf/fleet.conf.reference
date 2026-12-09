@@ -1961,6 +1961,14 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # fleet bytecode — bin/fleet-cache-reclaim.py); log diskguard/cache-reclaim.log (T1253).
 # @label=Reclaim tool caches on low disk @group=disk @tier=advanced @scope=global @edit=bool
 #FLEET_DISK_CACHE_RECLAIM=1   # 0 = never touch the caches
+# Hourly, the diskguard tick removes the top-level entries of the login's temp dir
+# (macOS: DARWIN_USER_TEMP_DIR, emptied only at boot) in which nothing changed for
+# TMP_SWEEP_DAYS; never a socket, never tmux-* ssh-* claude-* codex-* fleet-*
+# com.apple.* TemporaryItems — bin/fleet-tmp-sweep.py, log diskguard/tmp-sweep.log (#5883).
+# @label=Sweep the user temp dir @group=disk @tier=advanced @scope=global @edit=bool
+#FLEET_TMP_SWEEP=1            # 0 = never touch the temp dir
+# @label=Temp entry idle days @group=disk @tier=advanced @scope=global @edit=int @unit=days
+#FLEET_TMP_SWEEP_DAYS=3       # remove an entry only when nothing in it changed this long (min 1)
 # Tiers, well before the warn line, sized to the volume (diskguard space_watch, log
 # diskguard/space.log). Under STRIP free: the regenerable build output (node_modules
 # dist build .next .turbo — ignored dirs only, never one another checkout links into)

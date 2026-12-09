@@ -29,6 +29,7 @@
 #   native-worktree-pileup                          bin/worktree-autoclean.sh (native_process), fleet_worktree_drop --native
 #   cache-pileup                                    bin/fleet-cache-reclaim.py, fleet-diskguard.sh (cache_watch)
 #   uv-cache-locked                                 bin/mcp-fetch.sh, fleet-cache-reclaim.py (uv_holders)
+#   user-tmp-pileup                                 bin/fleet-tmp-sweep.py, fleet-diskguard.sh (tmp_watch)
 #   detach-no-console                               bin/fleet-detach.py (diskguard cache_watch, cleanup-idle --now, …)
 #   wedged-socket                                   fleet_socket_heal (fleet-restore.sh, fleet-up.sh)
 #   no-claude-on-path                               bin/fleet-claude.sh, fleet_find_tool
@@ -1060,6 +1061,18 @@ drill_uv_cache_locked() {
   out=$(bash "$BIN/fleet-agent-defaults-selftest.sh" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
   SECS=$(since "$t0")
   WHAT='fetch MCP 跑装好的工具、不拿 uv 缓存锁；有进程在用缓存时回收跳过并写明，不再干等'
+}
+
+# user-tmp-pileup (issue #5883): the login's temp dir is emptied only at boot —
+# 110,000 entries, 5.8 GB on a node up 32 days.
+drill_user_tmp_pileup() {
+  CAP=30; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-tmp-sweep-selftest.py" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  sed -n '/^  --watch)/,/;;/p' "$BIN/fleet-diskguard.sh" | grep -q '^    tmp_watch' \
+    || { WHY="the diskguard --watch tick no longer runs tmp_watch"; return 1; }
+  SECS=$(since "$t0")
+  WHAT='临时目录里 3 天没变的条目每小时清掉；socket、会话目录、系统目录不动'
 }
 
 # detach-no-console: macOS's nohup exits with no console — under the node daemon and
