@@ -3594,8 +3594,10 @@ drill_credgate_push_tombstone() {
   credgate_has store/credgate_tables.go "WHERE doc_key = ? AND body <> '' AND version <= ?" "a drop deletes the row: a late push brings it back" || return 1
   credgate_has api/cred_push.go 'staleAt(st.Version) // a document as new as this read: not this pass' "an equal-version pass drops a just-pushed key" || return 1
   credgate_has api/fleet_region.go 'func (s *Server) podClusterNow(' "the translation reads a replica's pod cache" || return 1
-  credgate_go '远程接法：同版本不删刚推的键；删后不比墓碑新的推送被拒、不复活，更新的才带回；核心存储层墓碑读不见；pod 簇不走缓存（go test）' \
-    '^(TestCredPushTombstone|TestPodClusterNowUncached|TestCredgateStoreInterface)$' ./hub/api ./hub/store || return 1
+  credgate_has credgate/server/server.go 'if cur.Version >= version { // an equal version is not newer' "the core drops at an equal version" || return 1
+  credgate_has store/credgate_tables.go 'func (s *Store) PruneCredgateTombstones(' "tombstones are never purged" || return 1
+  credgate_go '远程接法：同版本不删刚推的键（hub 和核心两边）；删后不比墓碑新的推送被拒、不复活，更新的才带回；核心存储层墓碑读不见、7 天后清掉；pod 簇不走缓存（go test）' \
+    '^(TestCredPushTombstone|TestPodClusterNowUncached|TestCredgateStoreInterface|TestCredgateTombstonePrune)$' ./hub/api ./hub/store || return 1
   SECS=$(since "$t0")
 }
 
@@ -3607,9 +3609,70 @@ drill_credgate_core_hangs() {
   t0=$(now)
   credgate_has api/cred_ensure.go 'return fmt.Errorf("waiting for the push: %w", ctx.Err())' "an issue waits for a hung core without end" || return 1
   credgate_has api/cred_push.go 'r.down = fmt.Errorf("%s %s documents: %w", op, half.name, err)' "a timed-out pass lists every key" || return 1
-  credgate_has credgate/remote.go 'case <-time.After(ForgetPassWait):' "a hub write waits for a hung core's ForgetPass" || return 1
+  credgate_has credgate/remote.go 'r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))' "a revoking write returns before the core forgot" || return 1
   credgate_go '远程接法核心挂住（连得上不回答）：后台推送超时放手只记一条错、hub 写入和 /healthz 立即回答、签发约 2 秒 503、核心恢复后补齐（go test）' \
     '^TestCredPushCoreHangs$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-ensure-shared-key-refused: the core refuses a document every
+# call reads (the trial allowlist) — other people's issues still go, the key is
+# counted, the refusal is not re-pushed each call; a service whose own document
+# is refused is not started over and over.
+drill_credgate_ensure_shared_key_refused() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_ensure.go 'if own(half.name, k) {' "any refused key fails every call" || return 1
+  credgate_has api/cred_ensure.go 'func (s *Server) credRefusedFor(principal string) bool' "a service whose document is refused burns its attempts" || return 1
+  credgate_go '远程接法：fleet 级的键被拒期间别人的签发 / 续期照过、/healthz 记 refused、同一份不重推；本人文档被拒才失败；服务运行不空烧（go test）' \
+    '^(TestCredEnsureSharedKeyRefused|TestCredEnsureOwnKeyRefused|TestCredPushKeyRefused)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-ensure-aba: pause, resume (dropped on the core), pause again —
+# the next issue, on another replica or the same one, is judged by the pause.
+drill_credgate_ensure_aba() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_ensure.go 'func (s *Server) ensureStamps(' "an ensure trusts what this replica last pushed" || return 1
+  credgate_has credgate/remote.go 'func (r *Remote) PolicyStampsOf(' "the core cannot say what it holds for a few keys" || return 1
+  credgate_go '远程接法：暂停—取消—再暂停，两副本和单副本上下一次签发都按暂停判；预算收紧—放宽—再收紧同样（go test）' \
+    '^(TestCredEnsureABA|TestCredEnsureABABudget)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-gate-unrelated-refused: an admin's settings write is undone
+# only when the core refuses a document that write changed.
+drill_credgate_gate_unrelated_refused() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_push.go 'func credRefusedTouched(' "an unrelated refused key undoes every admin write" || return 1
+  credgate_go '远程接法：核心拒一份不相干的文档时管理写入照过；拒的是这次写入改动的那份才撤销、答 503（go test）' \
+    '^TestCredPushGateUnrelatedRefused$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-push-translate-slow: a translation slower than a pass's 5 s
+# fails that pass but never says the core is down.
+drill_credgate_push_translate_slow() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_push.go 'type credDown struct' "a slow translation reads as the core down" || return 1
+  credgate_go '远程接法：翻译慢过 5 秒——这一趟失败但核心不算不可达、服务运行照起；对核心的调用另有自己的 5 秒（go test）' \
+    '^TestCredPushSlowTranslation$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-machine-renamed: one endpoint in two m: documents — the core
+# judges by the one naming the call's machine, and the ensure takes the
+# endpoint out of the other.
+drill_credgate_machine_renamed() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/pushed.go 'if strings.EqualFold(m.Machine, want) {' "the core takes the first m: listing the endpoint" || return 1
+  credgate_has api/cred_ensure.go 'func (s *Server) ensureEndpointMoved(' "an ensure leaves the endpoint in the old machine's document" || return 1
+  credgate_go '远程接法：同一个端点在两份 m: 里时核心按这次调用的机器判，ensure 把它从旧文档里去掉（go test）' \
+    '^(TestCredEnsureMachineRenamed|TestPushedMachineOfPrefersClaimed)$' ./hub/api ./hub/credgate || return 1
   SECS=$(since "$t0")
 }
 
