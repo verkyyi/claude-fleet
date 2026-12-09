@@ -721,6 +721,26 @@ cache_watch() {
       "$free" "$BIN/fleet-cache-reclaim.py" 198<&- >> "$GDIR/cache-reclaim.log" 2>&1 </dev/null & ) >/dev/null 2>&1
   return 0
 }
+# --- the login's temp dir (issue #5883) -----------------------------------------
+# macOS empties DARWIN_USER_TEMP_DIR only at boot: a node up 32 days held ~110,000
+# entries, 5.8 GB. Hourly, at any free space, bin/fleet-tmp-sweep.py removes the
+# top-level entries in which nothing changed for FLEET_TMP_SWEEP_DAYS (3), never a
+# socket or one holding one, never tmux-* ssh-* claude-* codex-* fleet-* com.apple.*
+# TemporaryItems. Detached (the first pass over 100,000 entries takes a while), one
+# line a run in diskguard/tmp-sweep.log. FLEET_TMP_SWEEP=0 turns it off.
+tmp_watch() {
+  [ "${FLEET_TMP_SWEEP:-1}" = 0 ] && return 0
+  [ -f "$BIN/fleet-tmp-sweep.py" ] || return 0
+  _dg_dir || return 0
+  local st="$GDIR/last-tmp-sweep" last nowt
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
+  case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  [ $((nowt - last)) -ge 3600 ] 2>/dev/null || return 0
+  printf '%s\n' "$nowt" > "$st" 2>/dev/null
+  ( cd / && python3 "$BIN/fleet-detach.py" sh -c 'printf "%s " "$(date "+%Y-%m-%dT%H:%M:%S")"; python3 "$1" --run' _ \
+      "$BIN/fleet-tmp-sweep.py" 198<&- >> "$GDIR/tmp-sweep.log" 2>&1 </dev/null & ) >/dev/null 2>&1
+  return 0
+}
 # --- the tiers (space_watch): give space back well before the floor -----------------
 # Relative to the volume, before the warn/floor lines (which stay as they were):
 #   strip   free < FLEET_DISK_STRIP_GB (default the larger of 40 GB and 9% of the
@@ -1217,6 +1237,7 @@ EOF2
     ps_table_done
     transcript_watch                              # daily transcript archive (#1299), budgeted
     cache_watch                                   # under the warn line: rebuildable caches (T1253), detached
+    tmp_watch                                     # the login's temp dir: entries unchanged 3 days (#5883), hourly, detached
     space_watch                                   # the tiers: strip build output < 40G, release cold parks < 25G
     home_watch                                    # a home pane left dead: respawn it (#1801)
     restore_watch                                 # a fleet that went down: pull it back up (#1784)
