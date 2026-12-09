@@ -402,24 +402,13 @@ func (r *Remote) VerifyRelayPass2(tok string, now time.Time) (*RelayPass2Claims,
 	return c, why
 }
 
-// ForgetPassWait is how long ForgetPass holds its caller — a hub write that
-// changed what a pass may do — for the core's answer. A core that answers is
-// done well within it, so the write still returns after the core forgot; a
-// core that hangs costs the write this much, not the call's whole timeout:
-// the call goes on in the background and its failure is logged (#5881 review
-// round 4, BREAK-IT credgate-core-hangs).
-var ForgetPassWait = 250 * time.Millisecond
-
+// ForgetPass waits for the core's answer (at most one call's timeout): the
+// writes that call it revoke or narrow what a pass may do, and they return
+// only after the core dropped what it decided from the old state. A hung core
+// costs each such write that timeout — accepted (#5881 review round 5, F7;
+// round 4 had let it go after 250 ms, BREAK-IT credgate-core-hangs).
 func (r *Remote) ForgetPass(id string) {
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))
-	}()
-	select {
-	case <-done:
-	case <-time.After(ForgetPassWait):
-	}
+	r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))
 }
 
 // ---- the routes only a remote core has
@@ -469,6 +458,24 @@ func (r *Remote) PolicyStamps(ctx context.Context) (map[string]DocStamp, error) 
 func (r *Remote) BudgetStamps(ctx context.Context) (map[string]DocStamp, error) {
 	var out map[string]DocStamp
 	err := r.call(ctx, GWBudgetKeys, nil, nil, []any{&out})
+	return out, err
+}
+
+// StampsMaxKeys bounds the keys one PolicyStampsOf / BudgetStampsOf names.
+const StampsMaxKeys = 512
+
+// PolicyStampsOf / BudgetStampsOf are what the core holds of these keys alone
+// (absent: not held). A core older than this answers it as a refusal (one
+// argument too many): the caller reads every stamp instead.
+func (r *Remote) PolicyStampsOf(ctx context.Context, keys []string) (map[string]DocStamp, error) {
+	var out map[string]DocStamp
+	err := r.call(ctx, GWPolicyKeys, nil, []any{keys}, []any{&out})
+	return out, err
+}
+
+func (r *Remote) BudgetStampsOf(ctx context.Context, keys []string) (map[string]DocStamp, error) {
+	var out map[string]DocStamp
+	err := r.call(ctx, GWBudgetKeys, nil, []any{keys}, []any{&out})
 	return out, err
 }
 
