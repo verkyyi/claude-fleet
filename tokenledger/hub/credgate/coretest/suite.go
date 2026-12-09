@@ -422,7 +422,7 @@ func (r *run) suite() {
 	rn, err := c.RenewPass(cl, tok, now())
 	r.note("renew", rn.Token)
 	r.rec("pass.renew", rn, e(err))
-	ins, insOK := c.InspectPass(credgate.InspectRequest{Original: tok, WorkerID: worker, Provider: credgate.Codex}, ep, now())
+	ins, insOK := c.InspectPass(cl, credgate.InspectRequest{Original: tok, WorkerID: worker, Provider: credgate.Codex}, ep, now())
 	r.rec("pass.inspect", ins, insOK)
 	ps, err := c.Passes(true, now(), 10)
 	r.rec("pass.list", ps, e(err))

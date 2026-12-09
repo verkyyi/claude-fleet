@@ -3515,7 +3515,8 @@ drill_credgate_remote_renew() {
   CAP=120; local t0
   t0=$(now)
   credgate_has api/fleet_session_cred.go 'rn, err := s.cred().RenewPass(s.nodePassClaims(ep, host, user, now), req.Cred, now)' "renew sends the core no person (Sub)" || return 1
-  credgate_has api/fleet_session_cred.go 's.CredRemote.Call(r.Context(), "InspectPass", &cl,' "inspect sends the core no claims" || return 1
+  credgate_has api/fleet_session_cred.go 'out, ok := s.cred().InspectPass(s.nodePassClaims(ep, host, user, now), ir, ep.ID, now)' "inspect sends the core no claims" || return 1
+  credgate_has credgate/remote_gen.go 'err := r.call(context.Background(), "InspectPass", &a0,' "the remote InspectPass sends no claims" || return 1
   credgate_has credgate/pushed.go 'h.claims == nil || h.claims.Sub == "" || h.claims.Endpoint != endpointID' "the core reads the login's person from somewhere other than the claims" || return 1
   credgate_go '远程接法：签发它的节点续期 200、核验 200（hub 把它判定的这个登录的人放进声明的 Sub）；别的节点、已不是这个人的登录照样拒（go test）' \
     '^TestRemoteRenewInspect$' ./hub/api || return 1
