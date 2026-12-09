@@ -28,6 +28,7 @@
 #   disk-gate-starves-park                          bin/fleet-cleanup-daemon.sh (FLEET_CLEANUP_NO_PULL), fleet-cleanup.sh
 #   native-worktree-pileup                          bin/worktree-autoclean.sh (native_process), fleet_worktree_drop --native
 #   cache-pileup                                    bin/fleet-cache-reclaim.py, fleet-diskguard.sh (cache_watch)
+#   uv-cache-locked                                 bin/mcp-fetch.sh, fleet-cache-reclaim.py (uv_holders)
 #   detach-no-console                               bin/fleet-detach.py (diskguard cache_watch, cleanup-idle --now, …)
 #   wedged-socket                                   fleet_socket_heal (fleet-restore.sh, fleet-up.sh)
 #   no-claude-on-path                               bin/fleet-claude.sh, fleet_find_tool
@@ -1046,6 +1047,19 @@ drill_cache_pileup() {
     || { WHY="the diskguard --watch tick no longer runs cache_watch"; return 1; }
   SECS=$(since "$t0")
   WHAT='低于告警线时清固定清单里的可重建缓存；清单外的、最新版浏览器、在用的不动'
+}
+
+# uv-cache-locked (issue #5883): every session's fetch MCP ran under `uv tool uvx`,
+# which holds uv's cache lock for the session's life — `uv cache clean` waited
+# forever and the reclaim never gave the uv cache back.
+drill_uv_cache_locked() {
+  CAP=60; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-cache-reclaim-selftest.py" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  printf '%s' "$out" | grep -q '^ok   D uv in use' || { WHY='the reclaim selftest no longer checks the uv holders'; return 1; }
+  out=$(bash "$BIN/fleet-agent-defaults-selftest.sh" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  SECS=$(since "$t0")
+  WHAT='fetch MCP 跑装好的工具、不拿 uv 缓存锁；有进程在用缓存时回收跳过并写明，不再干等'
 }
 
 # detach-no-console: macOS's nohup exits with no console — under the node daemon and
