@@ -290,8 +290,25 @@ func (s *Server) inspectSessionCred(w http.ResponseWriter, r *http.Request, ep *
 	}
 	now := time.Now()
 	ir := credgate.InspectRequest{Original: req.Original, Effective: req.Effective, WorkerID: req.WorkerID, Provider: req.Provider}
-	host, user := s.nodeIdentity(ep)
-	out, ok := s.cred().InspectPass(s.nodePassClaims(ep, host, user, now), ir, ep.ID, now)
+	var out map[string]any
+	var ok bool
+	if s.CredRemote != nil {
+		// the core answers «is this login still that person» from the
+		// claims (pushed.go PrincipalForLease); a core that cannot be asked
+		// is 503 credgate_unavailable, never «unverified» (#5881 review)
+		host, user := s.nodeIdentity(ep)
+		cl := s.nodePassClaims(ep, host, user, now)
+		if err := s.CredRemote.Call(r.Context(), "InspectPass", &cl, []any{ir, ep.ID, now}, []any{&out, &ok}); err != nil {
+			log.Printf("credgate: InspectPass: %v", err)
+			if errors.Is(err, credgate.ErrUnavailable) {
+				sessionCredRefuse(w, http.StatusServiceUnavailable, credgate.UnavailableReason, "the credential gateway core did not answer")
+				return
+			}
+			ok = false
+		}
+	} else {
+		out, ok = s.cred().InspectPass(credgate.Claims{}, ir, ep.ID, now)
+	}
 	if !ok {
 		refuse()
 		return
