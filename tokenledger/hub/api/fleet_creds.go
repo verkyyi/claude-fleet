@@ -459,6 +459,10 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 			if err := s.cred().Put(req.PrincipalID, req.Provider, req.Account, req.Secret); err != nil {
+				if errors.Is(err, credgate.ErrUnavailable) { // a remote core that did not answer: 503, never 400
+					credRefuse(w, err)
+					return
+				}
 				code := http.StatusBadRequest
 				if errors.Is(err, credgate.ErrLocked) {
 					code = http.StatusServiceUnavailable

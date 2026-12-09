@@ -306,6 +306,10 @@ func TestCredgateE2E(t *testing.T) {
 	if st, out := sessDo(t, r.h, http.MethodGet, "/v1/fleet/session-cred/target?provider=claude", r.tok5, "", nil); st != http.StatusServiceUnavailable || out["error"] != credgate.UnavailableReason {
 		t.Fatalf("preflight with the core down: %d %v; want 503 %s", st, out, credgate.UnavailableReason)
 	}
+	if code, out := r.h.post(t, "/v1/fleet/credentials", map[string]any{"action": "put", "principal_id": "pool", "provider": "claude",
+		"account": "down", "secret": map[string]any{"setup_token": "sk-ant-oat01-down"}}); code != http.StatusServiceUnavailable {
+		t.Fatalf("a credential put with the core down: %d %v; want 503", code, out)
+	}
 	r.pastCache() // past the cache, within StaleFor
 	if st, body := r.call(t, credvault.Claude, credA); st != 200 {
 		t.Fatalf("proxy with the core down → %d %s; want its cache", st, body)
