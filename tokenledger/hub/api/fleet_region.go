@@ -123,6 +123,18 @@ const podClusterMiss = 30 * time.Second
 // podCluster is the cluster machine is a pod of ("" = none): its
 // fleet_cluster_pods row, or the cluster's own name. Cached per pod.
 func (s *Server) podCluster(settings map[string]string, machine string) string {
+	return s.podClusterVia(settings, machine, true)
+}
+
+// podClusterNow is podCluster read from the database, never this process's
+// cache: the pushed documents (credPushMachines, credDocsFor) are the same
+// on every replica — a miss one replica still believes for 30 s would make
+// two replicas push two m:<pod> bodies in turn.
+func (s *Server) podClusterNow(settings map[string]string, machine string) string {
+	return s.podClusterVia(settings, machine, false)
+}
+
+func (s *Server) podClusterVia(settings map[string]string, machine string, cached bool) string {
 	m := strings.ToLower(firstLabel(strings.TrimSpace(machine)))
 	if m == "" {
 		return ""
@@ -134,6 +146,16 @@ func (s *Server) podCluster(settings map[string]string, machine string) string {
 	}
 	if !isUserPodName(m) || s.Store == nil {
 		return ""
+	}
+	if !cached {
+		p, err := s.Store.ClusterPodOf(m)
+		if err != nil {
+			if !errors.Is(err, store.ErrNoClusterPod) {
+				log.Printf("fleet: region: pod %s: %v", m, err)
+			}
+			return ""
+		}
+		return strings.ToLower(p.Cluster)
 	}
 	if v, ok := s.podClusters.Load(m); ok {
 		e := v.(podClusterEntry)
