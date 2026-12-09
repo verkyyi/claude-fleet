@@ -138,6 +138,47 @@ scratch_idle_secs() {   # $1=worktree-dir → seconds on stdout; rc 1 = unknown 
   [ "$t" -gt 0 ] || return 1
   printf '%s' $((NOW - t))
 }
+# --- the scratch ARCHIVE age gate --------------------------------------------------
+# #884 drops a CLEAN idle scratch and only re-announces a DIRTY / UNMERGED one, so
+# those stay forever: on one machine 26 abandoned scratches (4.3 GB) sat KEEP
+# «dirty — window gone» hour after hour while the disk filled. Past
+# FLEET_SCRATCH_ARCHIVE_AFTER (seconds since the last session activity, the same
+# clock as #884; per fleet; default 14 days; 0 = off) a scratch whose window is
+# gone has what it holds SAVED, then goes: its uncommitted changes and untracked
+# files as a binary patch, its commits no remote has as a bundle, its ignored
+# non-build files as a tar (fleet_worktree_space.py archive, every part verified),
+# into $FLEET_CONF_DIR/scratch-archive/<repo>/<key>-<time>/, its /fleet-history row
+# recorded, the worktree dropped into the trash and its BRANCH KEPT. An archive
+# that cannot be made (ignored data over the cap, git failing) keeps the worktree.
+# A scratch opened for a hub task record still open (or unknown) is never touched.
+SCRATCH_ARCHIVE_AFTER=1209600
+ARCHIVE_ROOT="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/scratch-archive"
+scratch_archive() {   # $1=worktree-dir $2=branch $3=reason $4=idle → rc 0 = decided here (archived or kept)
+  local t dest out drop rp
+  if t="$(fleet_worktree_task "$1" 2>/dev/null)" && [ -n "$t" ]; then
+    fleet_task_closed "$t" --worktree >/dev/null 2>&1 || return 1
+  fi
+  dest="$ARCHIVE_ROOT/$(fleet_slug "${REPO:-${REPO_ROOT##*/}}")/$(scratch_key "${1##*/}")-$(date +%Y%m%dT%H%M%S)"
+  if [ "$DRY" = 1 ]; then
+    echo "ARCHIVE $2  ($3, idle $4)  -> $dest  [branch kept]"; removed=$((removed+1)); return 0
+  fi
+  if ! out="$(python3 "$BIN/fleet_worktree_space.py" archive "$1" "$dest" 2>&1)"; then
+    reap_detached "$1" "$2"
+    say "KEEP  $2  ($3 — idle $4, not archived: $(printf '%s' "$out" | tail -n 1))"; kept=$((kept+1)); return 0
+  fi
+  fleet_reap_record dirty "$REPO" "$REPO_ROOT" "" "$1" "" "" "" "$2"
+  rp="$(fleet_reap_worktree_procs "$1")"
+  case "$rp" in no\ orphan\ procs) ;; *) log "REAP  $2 — $rp" ;; esac
+  if drop="$(fleet_worktree_drop "$REPO_ROOT" "$1" --force)"; then
+    log "ARCHIVED $2 ($3, idle $4) — $dest · ${1##*/} $drop · branch kept"
+    removed=$((removed+1))
+    rm -f "$SURF_DIR/$(scratch_key "$1")" 2>/dev/null || true
+  else
+    log "FAIL  could not drop archived $1 (branch $2) — $drop · archive $dest"; kept=$((kept+1))
+  fi
+  return 0
+}
+
 scratch_digest_add() {   # $1=branch  $2=reason  $3=idle-days
   say "KEEP  $1  ($2 — scratch idle $3, in the daily digest; ⌃x to dispose)"; kept=$((kept+1))
   DIGEST="$DIGEST $1($2,$3)"; DIGEST_N=$((DIGEST_N+1))
@@ -388,6 +429,11 @@ process_locked() {
      && _age="$(scratch_idle_secs "$dir")" && [ "$_age" -ge "$SCRATCH_MAX_IDLE" ]; then
     idle_d="$((_age / 86400))d"
   fi
+  local arch_d=""
+  if [ "$is_scratch" = 1 ] && [ "$SCRATCH_ARCHIVE_AFTER" -gt 0 ] && [ "$merged" != live ] \
+     && _age="$(scratch_idle_secs "$dir")" && [ "$_age" -ge "$SCRATCH_ARCHIVE_AFTER" ]; then
+    arch_d="$((_age / 86400))d"
+  fi
   case "$merged" in
     live)
       say "KEEP  $branch  (shared reap gate: live or unknown)"; kept=$((kept+1)); return ;;
@@ -396,6 +442,7 @@ process_locked() {
       reap_detached "$dir" "$branch"
       # scratch: never silently delete an experiment — keep + surface once (#290).
       if [ "$is_scratch" = 1 ]; then
+        [ -n "$arch_d" ] && scratch_archive "$dir" "$branch" "dirty" "$arch_d" && return
         [ -n "$idle_d" ] && { scratch_digest_add "$branch" "dirty" "$idle_d"; return; }
         scratch_surface "$dir" "$branch" "dirty"; return
       fi
@@ -406,6 +453,9 @@ process_locked() {
       if [ "$is_scratch" = 1 ] && [ -n "$idle_d" ] && [ -n "$head" ] && [ "$head" = "$MASTER" ]; then
         merged="ancestor-of-$BASE"; idle_prune=1
       else
+        if [ "$is_scratch" = 1 ] && [ -n "$arch_d" ] && scratch_archive "$dir" "$branch" "unmerged work" "$arch_d"; then
+          return
+        fi
         reap_detached "$dir" "$branch"
         if [ "$is_scratch" = 1 ]; then
           [ -n "$idle_d" ] && { scratch_digest_add "$branch" "unmerged work" "$idle_d"; return; }
@@ -426,6 +476,9 @@ process_locked() {
       if [ "$is_scratch" = 1 ] && [ "$tclosed" = 0 ]; then
         local hsid; hsid="$(fleet_newest_human_session "$(fleet_transcript_dir "$dir")")"
         [ -n "$hsid" ] && [ -n "$idle_d" ] && idle_prune=1   # #884: past the age → reap
+        # past the archive age a clean one goes too: nothing in it to save, and
+        # its conversation is in its transcript and the /fleet-history row
+        [ -n "$hsid" ] && [ -z "$idle_d" ] && [ -n "$arch_d" ] && { idle_prune=1; idle_d="$arch_d"; }
         if [ -n "$hsid" ] && [ "$idle_prune" = 0 ]; then
           # Still RECORD the /fleet-history row (#466's safety net — SessionEnd /
           # ledger-watch usually beat us here, but a crashed window may have
@@ -516,7 +569,7 @@ process_locked() {
   fi
 }
 
-clean_fleet() {   # $1=main-checkout  $2=owner/name  $3=base-branch  $4=protected-re  $5=scratch-max-idle  $6=worktree root  $7=forge
+clean_fleet() {   # $1=main-checkout  $2=owner/name  $3=base-branch  $4=protected-re  $5=scratch-max-idle  $6=worktree root  $7=forge  $8=scratch-archive-after
   REPO_ROOT="$1"; REPO="$2"; BASE="${3:-main}"; WT_ROOT="${6:-}"
   case "${7:-}" in none) FORGE=none ;; *) FORGE=github ;; esac
   # The repo's own conf decides too (the refusal the GitHub layer made before #4899):
@@ -525,6 +578,8 @@ clean_fleet() {   # $1=main-checkout  $2=owner/name  $3=base-branch  $4=protecte
   PROTECTED_RE="${4:-^(master|main|develop|test)$}"
   SCRATCH_MAX_IDLE="${5:-0}"
   case "$SCRATCH_MAX_IDLE" in ''|*[!0-9]*) SCRATCH_MAX_IDLE=0 ;; esac
+  SCRATCH_ARCHIVE_AFTER="${8-1209600}"
+  case "$SCRATCH_ARCHIVE_AFTER" in ''|*[!0-9]*) SCRATCH_ARCHIVE_AFTER=1209600 ;; esac
   [ -d "$REPO_ROOT/.git" ] || { say "SKIP  $REPO_ROOT (not a git checkout)"; return; }
   git -C "$REPO_ROOT" fetch -q origin "$BASE" 2>/dev/null
   MASTER="$(git -C "$REPO_ROOT" rev-parse --verify -q "origin/$BASE" 2>/dev/null \
@@ -570,7 +625,8 @@ EOF
 # --- enumerate fleets: the global/default fleet, then each per-fleet conf ---
 DEFAULT_MAIN="${FLEET_MAIN:-}"
 [ -n "$DEFAULT_MAIN" ] && clean_fleet "$DEFAULT_MAIN" "${FLEET_REPO:-}" \
-  "${FLEET_BASE_BRANCH:-main}" "${FLEET_PROTECTED_RE:-}" "${FLEET_SCRATCH_MAX_IDLE:-0}" "${FLEET_WORKTREE_ROOT:-}" "${FLEET_FORGE:-}"
+  "${FLEET_BASE_BRANCH:-main}" "${FLEET_PROTECTED_RE:-}" "${FLEET_SCRATCH_MAX_IDLE:-0}" "${FLEET_WORKTREE_ROOT:-}" "${FLEET_FORGE:-}" \
+  "${FLEET_SCRATCH_ARCHIVE_AFTER:-1209600}"
 # Every repo every fleet hosts (issues #791, #1941), each with its own MAIN/base
 # read through its overlay; a checkout is cleaned once, however many fleets or
 # the global default name it.
@@ -581,14 +637,15 @@ while IFS=$'\t' read -r _s cf; do
     [ -n "$_r" ] || continue
     # 0x1f, not a tab: a tab is IFS WHITESPACE, so an empty field would collapse and
     # slide every later one (the worktree root, usually empty, is last) into its slot.
-    IFS=$'\037' read -r rm rr rb rp rx rw rf < <( fleet_load_repo_conf "$_s" "$_r" >/dev/null 2>&1
-      printf '%s\037%s\037%s\037%s\037%s\037%s\037%s' "${FLEET_MAIN:-}" "${FLEET_REPO:-}" \
+    IFS=$'\037' read -r rm rr rb rp rx rw rf ra < <( fleet_load_repo_conf "$_s" "$_r" >/dev/null 2>&1
+      printf '%s\037%s\037%s\037%s\037%s\037%s\037%s\037%s' "${FLEET_MAIN:-}" "${FLEET_REPO:-}" \
         "${FLEET_BASE_BRANCH:-main}" "${FLEET_PROTECTED_RE:-^(master|main|develop|test)\$}" \
-        "${FLEET_SCRATCH_MAX_IDLE:-0}" "${FLEET_WORKTREE_ROOT:-}" "${FLEET_FORGE:-}" )
+        "${FLEET_SCRATCH_MAX_IDLE:-0}" "${FLEET_WORKTREE_ROOT:-}" "${FLEET_FORGE:-}" \
+        "${FLEET_SCRATCH_ARCHIVE_AFTER:-1209600}" )
     [ -n "$rm" ] || continue
     case "$_seen_mains" in *" $rm "*) continue ;; esac
     _seen_mains="$_seen_mains$rm "
-    clean_fleet "$rm" "$rr" "$rb" "$rp" "$rx" "$rw" "$rf"
+    clean_fleet "$rm" "$rr" "$rb" "$rp" "$rx" "$rw" "$rf" "$ra"
   done <<EOF
 $(fleet_repos "$_s")
 EOF

@@ -32,6 +32,14 @@ One place for the questions the disk-space rails ask of a worktree:
                            reason is a person's and is never touched.
   unlock_stale(mains, …)   `git worktree unlock` every stale lock of those repos
                            (worktree-autoclean.sh, before its pass decides).
+  archive(wt, dest)        save what a long-abandoned scratch holds before it is
+                           dropped (worktree-autoclean.sh, FLEET_SCRATCH_ARCHIVE_AFTER):
+                           its uncommitted changes and untracked files as one
+                           binary patch against HEAD, its commits no remote has as
+                           a git bundle, its ignored files that are not build
+                           output as a tar (refused over ARCHIVE_IGNORED_MAX), and
+                           meta.json saying how to put it back. Every part is
+                           verified before the caller may drop anything.
 
 REGEN_DIRS / REGEN_FILES are the regenerable build output: a worktree whose
 ignored files are all of it loses nothing a build or an install cannot make
@@ -408,6 +416,116 @@ def unlock_stale(mains, dry=False):
     return out
 
 
+# what archive() will tar of a worktree's ignored files that are not build output;
+# more than this and the worktree is kept (a person decides what such data is)
+ARCHIVE_IGNORED_MAX = 256 * 1024 * 1024
+
+
+def _tree_bytes(p):
+    if os.path.islink(p) or not os.path.isdir(p):
+        try:
+            return os.lstat(p).st_size
+        except OSError:
+            return 0
+    n = 0
+    for root, _dirs, files in os.walk(p):
+        for f in files:
+            try:
+                n += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return n
+
+
+def archive(wt, dest, now=None):
+    """(ok, why, info) — save wt's unsaved work into the new directory dest.
+
+    uncommitted.patch  every change against HEAD, untracked files included, as
+                       one `git diff --binary` (through a throwaway index, so the
+                       worktree's own index is not touched): `git apply` puts it
+                       back on HEAD.
+    commits.bundle     HEAD's commits no remote-tracking ref has (`git bundle
+                       verify`ed): `git fetch commits.bundle HEAD:<branch>`.
+    ignored.tar.gz     ignored files that are not REGEN build output (.env, a
+                       local db …), at most ARCHIVE_IGNORED_MAX bytes — more and
+                       nothing is archived (ok False).
+    meta.json          worktree, branch, head, when, and the lines above.
+    Nothing is dropped here; the caller drops only on ok, and a refused or
+    failed archive leaves no directory behind (the next pass tries afresh)."""
+    made = not os.path.exists(dest)
+    r = _archive(wt, dest, now)
+    if not r[0] and made and os.path.isdir(dest):
+        import shutil
+        shutil.rmtree(dest, ignore_errors=True)
+    return r
+
+
+def _archive(wt, dest, now=None):
+    import json
+    import tempfile
+    import time
+    wt = str(wt)
+    st = status(wt)
+    if st is None:
+        return False, "unreadable", {}
+    changes, ignored = st
+    keep = [r for r in ignored if not regenerable(r)]
+    big = sum(_tree_bytes(os.path.join(wt, r.rstrip("/"))) for r in keep)
+    if big > ARCHIVE_IGNORED_MAX:
+        return False, "ignored files %dMB > %dMB" % (big >> 20, ARCHIVE_IGNORED_MAX >> 20), {}
+    head = (git(wt, "rev-parse", "HEAD") or "").strip()
+    if not head:
+        return False, "no HEAD", {}
+    branch = (git(wt, "symbolic-ref", "-q", "--short", "HEAD") or "").strip()
+    try:
+        os.makedirs(dest, mode=0o700)
+    except OSError as e:
+        return False, "cannot make %s: %s" % (dest, e), {}
+    info = {"worktree": wt, "branch": branch, "head": head,
+            "at": int(time.time() if now is None else now), "parts": []}
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+
+    def run(args, **kw):
+        return subprocess.run(["git", "-C", wt] + args, capture_output=True, timeout=600,
+                              stdin=subprocess.DEVNULL, **kw)
+    if changes:
+        fd, idx = tempfile.mkstemp(prefix="fleet-archive-index.")
+        os.close(fd)
+        os.unlink(idx)
+        e2 = dict(env, GIT_INDEX_FILE=idx)
+        try:
+            ok = run(["read-tree", "HEAD"], env=e2).returncode == 0 and run(["add", "-A"], env=e2).returncode == 0
+            d = run(["diff", "--cached", "--binary", "HEAD"], env=e2) if ok else None
+        finally:
+            try:
+                os.unlink(idx)
+            except OSError:
+                pass
+        if d is None or d.returncode != 0 or not d.stdout:
+            return False, "could not write the patch", info
+        with open(os.path.join(dest, "uncommitted.patch"), "wb") as f:
+            f.write(d.stdout)
+        info["parts"].append("uncommitted.patch: git -C <worktree> apply uncommitted.patch (on %s)" % head[:12])
+    ahead = (git(wt, "rev-list", "--count", "HEAD", "--not", "--remotes") or "").strip()
+    if ahead not in ("", "0"):
+        b = os.path.join(dest, "commits.bundle")
+        r = run(["bundle", "create", b, "HEAD", "--not", "--remotes"], env=env)
+        if r.returncode != 0 or run(["bundle", "verify", b], env=env).returncode != 0:
+            return False, "could not write a verified bundle", info
+        info["parts"].append("commits.bundle (%s commit(s)): git fetch commits.bundle HEAD:%s"
+                             % (ahead, branch or "restored"))
+    if keep:
+        t = os.path.join(dest, "ignored.tar.gz")
+        p = subprocess.run(["tar", "-czf", t, "-C", wt, "--"] + [r.rstrip("/") for r in keep],
+                           capture_output=True, timeout=600, stdin=subprocess.DEVNULL)
+        if p.returncode != 0:
+            return False, "could not tar the ignored files", info
+        info["parts"].append("ignored.tar.gz: tar -xzf ignored.tar.gz -C <worktree>")
+    with open(os.path.join(dest, "meta.json"), "w") as f:
+        json.dump(info, f, indent=1)
+    return True, "archived", info
+
+
 def _locked_run(lockpath, fn):
     import fcntl
     try:
@@ -419,6 +537,15 @@ def _locked_run(lockpath, fn):
         return 0
     return fn()
 
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "archive":
+    # fleet_worktree_space.py archive <worktree> <dest dir> — prints the dest on success
+    if len(sys.argv) != 4:
+        sys.stderr.write("usage: fleet_worktree_space.py archive <worktree> <dest>\n")
+        sys.exit(2)
+    _ok, _why, _info = archive(sys.argv[2], sys.argv[3])
+    print(sys.argv[3] if _ok else _why)
+    sys.exit(0 if _ok else 1)
 
 if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "unlock-stale":
     # fleet_worktree_space.py unlock-stale [--dry-run] <main>… — one line a locked worktree
