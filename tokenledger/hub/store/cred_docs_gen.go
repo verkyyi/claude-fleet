@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"log"
@@ -124,8 +125,15 @@ func (s *Store) EnsureCredDocsSeq(now time.Time) error {
 // the same database, moved by every document write on a remote hub
 // (credDocsChanged) and by BumpCredDocsSeq.
 func (s *Store) CredDocsSeq() (int64, error) {
+	return s.CredDocsSeqCtx(context.Background())
+}
+
+// CredDocsSeqCtx is CredDocsSeq bounded by ctx, on the read connections: an
+// issuing call's ensure reads it first and never queues behind this
+// replica's writes (#5881 review round 5, F4). A committed write is seen.
+func (s *Store) CredDocsSeqCtx(ctx context.Context) (int64, error) {
 	var v int64
-	err := s.write.QueryRow(`SELECT seq FROM credgate_push_seq WHERE id = 1`).Scan(&v)
+	err := s.read.QueryRowContext(ctx, `SELECT seq FROM credgate_push_seq WHERE id = 1`).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, errors.New("credgate_push_seq is empty (EnsureCredDocsSeq)")
 	}
