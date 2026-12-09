@@ -238,15 +238,15 @@ func (r *Remote) once(ctx context.Context, rt Route, cl *Claims, body []byte) (*
 			Code string `json:"code"`
 		}
 		_ = json.Unmarshal(raw, &g)
-		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core refused the hub (%d %s)", rt.Name, resp.StatusCode, safeCode(g.Code))}
+		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core refused the hub (%d %s)", rt.Name, resp.StatusCode, safeCode(g.Code)), Status: resp.StatusCode}
 	case resp.StatusCode >= 500:
-		return nil, true, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode)}
+		return nil, true, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode), Status: resp.StatusCode}
 	default:
-		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode)}
+		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode), Status: resp.StatusCode}
 	}
 	var ans WireAnswer
 	if err := json.Unmarshal(raw, &ans); err != nil {
-		return nil, true, &Unavailable{Why: rt.Name + ": the answer is not the core's"}
+		return nil, true, &Unavailable{Why: rt.Name + ": the answer is not the core's", Status: resp.StatusCode}
 	}
 	return &ans, false, nil
 }
@@ -402,8 +402,24 @@ func (r *Remote) VerifyRelayPass2(tok string, now time.Time) (*RelayPass2Claims,
 	return c, why
 }
 
+// ForgetPassWait is how long ForgetPass holds its caller — a hub write that
+// changed what a pass may do — for the core's answer. A core that answers is
+// done well within it, so the write still returns after the core forgot; a
+// core that hangs costs the write this much, not the call's whole timeout:
+// the call goes on in the background and its failure is logged (#5881 review
+// round 4, BREAK-IT credgate-core-hangs).
+var ForgetPassWait = 250 * time.Millisecond
+
 func (r *Remote) ForgetPass(id string) {
-	r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))
+	}()
+	select {
+	case <-done:
+	case <-time.After(ForgetPassWait):
+	}
 }
 
 // ---- the routes only a remote core has
