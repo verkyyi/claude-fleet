@@ -409,7 +409,6 @@ func TestCredPushPayNotify(t *testing.T) {
 	coreHas(t, s, c.st, credgate.PolicyPersonNS+pid, "the core back after the payment")
 }
 
-
 func TestCredDocTablesPinned(t *testing.T) {
 	h, cnt := countedHarness(t)
 	enrollAs(t, h, "mac-a-root", "mac-a", "root")
