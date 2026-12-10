@@ -549,6 +549,11 @@ func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 			refused := make(map[string]string, len(res.refused)+len(res.ingress))
 			for hk, why := range res.refused {
 				refused[hk] = why
+				// the pass fails (credIngress), so the pusher's own record of
+				// what it saw refused (credPushed.refused) is not updated: the
+				// ensures' record carries these meanwhile (credRefusedNow —
+				// the alert and /healthz count them)
+				s.credEnsured.refuse(hk, res.refusedSHA[hk], why, time.Now())
 			}
 			unknown := map[string]bool{}
 			window := s.credRefusedWindow()
