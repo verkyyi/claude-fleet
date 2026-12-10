@@ -20,7 +20,8 @@ member is never slowed, paused or written up. Each pass, per trial login:
   mem     fleet-memguard.sh (every 2 s) stops its largest process once the uid's
           RSS passes mem — this pass hands memguard the line (<dir>/mem.tsv) and
           reports what it stopped (<dir>/mem-events.tsv)     → trial_runaway
-  disk    every FLEET_TRIAL_DISK_EVERY (600 s): `du` of its home over disk
+  disk    every FLEET_TRIAL_DISK_EVERY (600 s): its home's disk use (on macOS each APFS
+          clone counted once — fleet_disk_private.py; else `du`) over disk
           → warn · trial_runaway; over 120 % → pause · trial_runaway
 
 A pause is SIGSTOP to every process of the login (its sessions freeze, nothing
@@ -199,10 +200,23 @@ def run_sh(cmd, timeout):
 
 
 def home_bytes(home):
+    """The home's disk use. On macOS each APFS clone counts once, at its source
+    (bin/fleet_disk_private.py: a linked worktree's files at their private size,
+    everything else as du) — a cloned worktree is not 650 MB of a trial's 20 GB.
+    Elsewhere, or when that walk fails, `du -skx`."""
     cmd = os.environ.get("FLEET_TRIAL_DU_CMD")
+    out = None
     if cmd:
         out = run_sh(cmd.replace("{home}", home), 300)
-    else:
+    elif sys.platform == "darwin" and not os.environ.get("FLEET_DISK_PRIVATE_OFF"):
+        try:
+            import fleet_disk_private
+            r = fleet_disk_private.tree(home, budget=300)
+            if r is not None:
+                return r[1]
+        except Exception:  # noqa: BLE001 — never worse than du
+            pass
+    if not cmd and out is None:
         try:
             out = subprocess.run(["du", "-skx", home], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                  universal_newlines=True, timeout=300).stdout
