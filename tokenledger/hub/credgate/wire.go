@@ -47,7 +47,7 @@ const (
 	GWDeleteBudget   = "gw.DeleteBudget"
 	GWEvents         = "gw.Events"
 	GWRevokeEndpoint = "RevokeEndpointPasses" // Core.RevokeEndpointPasses (④); the server keeps its own handler
-	GWRevokeScope    = "gw.RevokeScope"
+	GWHoldStale      = "gw.HoldStale"
 	GWRekey          = "gw.Rekey"
 	GWLedger         = "gw.Ledger"
 	GWPolicyKeys     = "gw.PolicyKeys"
@@ -198,7 +198,7 @@ var routeTable = []Route{
 	rt(GWDeleteBudget, "budgets/delete", ActCall, true, scBudW),
 	rt(GWEvents, "events", ActCall, true, scEvents),
 	rt(GWRevokeEndpoint, "passes/revoke-endpoint", ActRevoke, true, scMint),
-	rt(GWRevokeScope, "passes/revoke-scope", ActRevoke, true, scMint),
+	rt(GWHoldStale, "passes/hold-stale", ActCall, true, scMint),
 	rt(GWRekey, "rekey", ActCall, true, scAdmin),
 	rt(GWLedger, "ledger", ActCall, true, scLedger),
 }
@@ -487,6 +487,10 @@ type Unavailable struct {
 	// nothing answered (the transport failed or timed out) or the call never
 	// left this process.
 	Status int
+	// Code is the code word of the core's own refusal answer (its JSON
+	// "code", word characters only); "" when the answer carried none — a
+	// proxy's or an ingress's page in front of the core.
+	Code string
 }
 
 func (e *Unavailable) Error() string { return "the credential gateway core did not answer: " + e.Why }

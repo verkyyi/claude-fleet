@@ -240,15 +240,27 @@ func (r *Remote) once(ctx context.Context, rt Route, cl *Claims, body []byte) (*
 		_ = json.Unmarshal(raw, &g)
 		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core refused the hub (%d %s)", rt.Name, resp.StatusCode, safeCode(g.Code)), Status: resp.StatusCode}
 	case resp.StatusCode >= 500:
-		return nil, true, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode), Status: resp.StatusCode}
+		return nil, true, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode), Status: resp.StatusCode, Code: answerCode(raw)}
 	default:
-		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode), Status: resp.StatusCode}
+		return nil, false, &Unavailable{Why: fmt.Sprintf("%s: the core answered %d", rt.Name, resp.StatusCode), Status: resp.StatusCode, Code: answerCode(raw)}
 	}
 	var ans WireAnswer
 	if err := json.Unmarshal(raw, &ans); err != nil {
 		return nil, true, &Unavailable{Why: rt.Name + ": the answer is not the core's", Status: resp.StatusCode}
 	}
 	return &ans, false, nil
+}
+
+// answerCode is the "code" of a core's JSON refusal, word characters only;
+// "" for an answer that is not one (an ingress's page).
+func answerCode(raw []byte) string {
+	var g struct {
+		Code string `json:"code"`
+	}
+	if json.Unmarshal(raw, &g) != nil {
+		return ""
+	}
+	return safeCode(g.Code)
 }
 
 // safeCode keeps only a code's word characters.
@@ -508,14 +520,15 @@ func (r *Remote) RevokeEndpoint(ctx context.Context, endpointID, by, reason stri
 	return n, err
 }
 
-// RevokeScope revokes every live pass scope matches, in one call
-// (idempotent: a pass already revoked counts nothing), and forgets the
-// core's verify cache — the hub's live-pass sweep once a refused document
-// passed its window (CRED-GATEWAY §5.8 M1).
-func (r *Remote) RevokeScope(ctx context.Context, scope PassScope, by, reason string) (int, error) {
-	var n int
-	err := r.call(ctx, GWRevokeScope, nil, []any{scope, by, reason}, []any{&n})
-	return n, err
+// HoldStale tells the core that the document hk ("<half> <key>") has been
+// refused past the hub's window: the passes scope names are held — resolve
+// and renew answer credgate_stale, retryable, nothing revoked — for ttl on
+// the core's clock (at most StaleHoldMax), or until the core takes a push of
+// hk. ttl <= 0 lifts the hold. Idempotent: the hub asserts it again each
+// pass while the refusal lasts (CRED-GATEWAY §5.8 M1).
+func (r *Remote) HoldStale(ctx context.Context, hk string, scope PassScope, ttl time.Duration) error {
+	var held bool
+	return r.call(ctx, GWHoldStale, nil, []any{hk, scope, ttl}, []any{&held})
 }
 
 // Rekey moves the core's rows from one principal to another (idempotent).

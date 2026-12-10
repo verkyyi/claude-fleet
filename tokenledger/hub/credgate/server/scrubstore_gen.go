@@ -185,11 +185,6 @@ func (w *scrubbedStore) LiveEndpointSessionCreds(a0 string, a1 time.Time, a2 tim
 	return o0, w.err("LiveEndpointSessionCreds", o1)
 }
 
-func (w *scrubbedStore) LiveSessionCreds(a0 time.Time) ([]corestore.SessionCred, error) {
-	o0, o1 := w.in.LiveSessionCreds(a0)
-	return o0, w.err("LiveSessionCreds", o1)
-}
-
 func (w *scrubbedStore) MarkReauthRequired(a0 string, a1 string, a2 string, a3 string, a4 bool, a5 time.Time) error {
 	o0 := w.in.MarkReauthRequired(a0, a1, a2, a3, a4, a5)
 	return w.err("MarkReauthRequired", o0)

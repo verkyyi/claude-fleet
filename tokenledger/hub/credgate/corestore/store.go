@@ -66,7 +66,6 @@ type Store interface {
 	AddSessionCred(c SessionCred) error
 	SessionCredByID(id string) (SessionCred, error)
 	SessionCreds(activeOnly bool, now time.Time, limit int) ([]SessionCred, error)
-	LiveSessionCreds(now time.Time) ([]SessionCred, error)
 	RenewSessionCred(id string, exp, at, lapsedSince time.Time) (bool, error)
 	SessionCredsSignedBefore(t, renewableSince time.Time) (int, error)
 	RevokeSessionCred(id, by, reason string, at time.Time) (bool, error)

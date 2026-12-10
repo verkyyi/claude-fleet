@@ -25,6 +25,7 @@ type fakeHub struct {
 	bind  map[string]string // pass → account
 	bad   map[string]string // pass → reason
 	over  map[string]string // pass → over-budget line (claude-fleet#1977)
+	stale map[string]bool   // pass → held by the core (credgate_stale)
 	pub   string            // the session_pub its answers carry (#3698)
 	prev  string            // the session_pub_prev they carry (#4138)
 }
@@ -35,6 +36,9 @@ func (h *fakeHub) Resolve(_ context.Context, pass, provider string) (Resolution,
 	h.calls++
 	if h.down {
 		return Resolution{}, ErrHubUnavailable
+	}
+	if h.stale[pass] {
+		return Resolution{Valid: false, Error: CredgateStale, Reason: "credgate_stale: retry", ID: "sc_held"}, nil
 	}
 	if why, ok := h.over[pass]; ok {
 		return Resolution{Valid: false, Error: PersonBudgetExceeded, Reason: why, ID: "sc_over", Principal: "p-over"}, nil
@@ -406,5 +410,30 @@ func TestAuditCarriesNoSecret(t *testing.T) {
 func TestNeedsRelay(t *testing.T) {
 	if _, err := New(Config{Resolver: &fakeHub{}}); err == nil {
 		t.Fatal("started with no relay")
+	}
+}
+
+// TestCredgateStaleIsRetryable (CRED-GATEWAY §5.8 M1): a pass the core
+// holds is answered 503 with Retry-After — a client retries, the session
+// keeps its pass — and resolves again once the hold is lifted.
+func TestCredgateStaleIsRetryable(t *testing.T) {
+	h := newHarness(t, true, nil)
+	pass := PassPrefix + "held"
+	h.hub.set(func() { h.hub.bind[pass] = "acct"; h.hub.stale = map[string]bool{pass: true} })
+	req, _ := http.NewRequest(http.MethodPost, h.proxy.URL+"/v1/proxy/anthropic/v1/messages", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+pass)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable || res.Header.Get("Retry-After") == "" || !strings.Contains(string(b), CredgateStale) {
+		t.Fatalf("a held pass: %d retry-after=%q %s; want 503 with Retry-After and %s", res.StatusCode, res.Header.Get("Retry-After"), b, CredgateStale)
+	}
+	h.hub.set(func() { h.hub.stale = nil })
+	h.tick(11 * time.Second) // past the cached answer
+	if code, body := h.do(t, "/v1/proxy/anthropic/v1/messages", pass, `{}`, nil); code != http.StatusOK {
+		t.Fatalf("the hold lifted: %d %s", code, body)
 	}
 }
