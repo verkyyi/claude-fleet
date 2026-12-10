@@ -247,7 +247,7 @@ WARNING 里）、`credgate_push_behind_s > 60`，以及
 hub 自己也把推送的问题推进它的告警通道（`GET /v1/fleet/fleet_alerts`，配了通知就推给管理员）：
 `credgate_push_refused`（有文档被拒满 min(60 秒, 窗口 / 2)，一趟好的推送看到核心一份都不拒才撤）和
 `credgate_push_failing`（推送连续失败满 2 分钟、或改动等了 2 分钟没推上去；好的一趟之后撤）、
-`credgate_push_ingress`（核心前面的入口对某些键答 4xx 满 2 分钟，点名这些键；好的一趟、或失败不再只是入口拒键时撤）。
+`credgate_push_ingress`（核心前面的入口对某些键答 4xx 满 2 分钟，点名这些键；好的一趟、或 60 秒没有只因入口失败的一趟时撤；和核心超时交替时两条都开着）。
 阈值和理由见 `docs/dev/CRED-GATEWAY.md` 检查单第 9 步。告警通道要真能送到人（hub 的通知配好、
 有人收）；只有 `/healthz` 被盯、或只有告警通道，都算接好的一半。没接好就不打开。
 

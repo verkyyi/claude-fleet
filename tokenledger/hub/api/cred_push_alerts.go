@@ -35,9 +35,16 @@ import (
 //     WAF: a 4xx with no core code) has answered for some keys for
 //     credPushFailingAfter, so every pass fails though the core is reached
 //     (#5909 review: it used to read as credgate_push_failing's «cannot reach
-//     the core»). Cleared by a good pass, and once the failure is no longer
-//     the ingress's alone (the core gone, the hub's own side): the trouble
-//     then is credgate_push_failing's.
+//     the core»). Cleared by a good pass, and once no pass has failed on the
+//     ingress alone for credPushAlertHold (the core gone, the hub's own
+//     side: the trouble then is credgate_push_failing's).
+//
+// Ingress refusals and core outages may alternate pass after pass (an
+// ingress that times out some calls and refuses others): each alert then
+// stays open across the other's passes — credgate_push_failing is cleared
+// for the ingress only once no other failure came for credPushAlertHold,
+// credgate_push_ingress likewise — so neither opens and closes (and pushes
+// the admins) every 30 s (#5912 review).
 //
 // credgate_push_refused / _failing carry counts and durations only, never a
 // document's key (the keys are in the pusher's WARNING lines); _ingress names
@@ -48,6 +55,11 @@ import (
 // credPushFailingAfter: how long the core may go unreached, or a change
 // uncarried, before credgate_push_failing.
 const credPushFailingAfter = 2 * time.Minute
+
+// credPushAlertHold: how long an alert the other kind of failure would
+// clear is held after its own kind's last failed pass — two background
+// rounds, so alternating failures keep both open instead of flapping.
+const credPushAlertHold = 2 * CredPushEvery
 
 // credPushRefusedAlertMax caps how long a refusal waits before
 // credgate_push_refused.
@@ -121,18 +133,25 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 		// last count and age (#5909 last review, low); nothing is raised
 		b, _ := json.Marshal(credPushRefusedDetail{WindowSecs: int(window / time.Second), Settling: true})
 		_, _ = s.Store.UpdateFleetAlertDetail(store.AlertCredgatePushRefused, credPushAlertSubject, string(b))
-	case st.RefusedOldest >= credPushRefusedAlertAfter(window):
-		s.credPushAlertRaise(store.AlertCredgatePushRefused, credPushRefusedDetail{
-			Documents: st.Refused, OldestSecs: int(st.RefusedOldest / time.Second), WindowSecs: int(window / time.Second),
-		}, now)
+	default:
+		d := credPushRefusedDetail{Documents: st.Refused, OldestSecs: int(st.RefusedOldest / time.Second), WindowSecs: int(window / time.Second)}
+		if st.RefusedOldest >= credPushRefusedAlertAfter(window) {
+			s.credPushAlertRaise(store.AlertCredgatePushRefused, d, now)
+			break
+		}
+		// refused again after settling, not yet past the threshold: an
+		// open row says the real count and age (#5912 review); none raised
+		b, _ := json.Marshal(d)
+		_, _ = s.Store.UpdateFleetAlertDetail(store.AlertCredgatePushRefused, credPushAlertSubject, string(b))
 	}
 
 	ingressOnly := st.Failures > 0 && len(st.Ingress) > 0 && !st.Down
 	switch {
-	case !ingressOnly:
-		// a good pass, or a failure that is not the ingress's alone (the
-		// core gone after the ingress let the keys through, the hub's own
-		// side): credgate_push_failing says that one (#5909 last review)
+	case st.Failures == 0, !ingressOnly && holdOver(st.IngressAt, now):
+		// a good pass, or no pass failed on the ingress alone for
+		// credPushAlertHold (the core gone after the ingress let the keys
+		// through, the hub's own side): credgate_push_failing says that one
+		// (#5909 last review; held across alternating failures, #5912)
 		s.credPushAlertClear(store.AlertCredgatePushIngress, now)
 	case ingressOnly && st.IngressOldest >= credPushFailingAfter:
 		d := credPushIngressDetail{OldestSecs: int(st.IngressOldest / time.Second)}
@@ -158,10 +177,13 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 		down = now.Sub(from)
 	}
 	switch {
-	case st.Failures == 0 && st.Behind < CredPushEvery, ingressOnly:
+	case st.Failures == 0 && st.Behind < CredPushEvery, ingressOnly && holdOver(st.OtherFailAt, now):
 		// the ingress alone: credgate_push_ingress says it, not «the core
-		// cannot be reached»
+		// cannot be reached» — once no other failure came for
+		// credPushAlertHold (alternating, the alert stays open: #5912)
 		s.credPushAlertClear(store.AlertCredgatePushFailing, now)
+	case ingressOnly:
+		// an ingress pass between other failures: neither raise nor clear
 	case down >= credPushFailingAfter || st.Behind >= credPushFailingAfter:
 		cause := "hub"
 		if st.Down {
@@ -173,6 +195,12 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 		}
 		s.credPushAlertRaise(store.AlertCredgatePushFailing, d, now)
 	}
+}
+
+// holdOver: the last failed pass of a kind (at) is credPushAlertHold old or
+// none came since the last good pass — what that kind keeps open may close.
+func holdOver(at, now time.Time) bool {
+	return at.IsZero() || now.Sub(at) >= credPushAlertHold
 }
 
 // credPushAlertRaise raises kind (once) or keeps its open row's detail

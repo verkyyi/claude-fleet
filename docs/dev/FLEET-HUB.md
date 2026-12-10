@@ -856,8 +856,10 @@ waiting past 30 s (its detail's `cause`: `unreachable` or `hub`); and
 `credgate_push_ingress` once what stands in front of the core has answered some
 keys with a 4xx and no core code for 2 minutes — every pass fails though the
 core is reached, so `credgate_push_failing` stays down and this one names the keys;
-cleared by a good pass or once the failure is no longer the ingress's alone
-(the core gone: `credgate_push_failing` then).
+cleared by a good pass or once no pass has failed on the ingress alone for
+60 s (the core gone: `credgate_push_failing` then). When ingress refusals and
+core outages alternate, each of the two stays open across the other's passes
+(60 s hold) instead of opening and closing every 30 s.
 Subject `core`; the first two carry counts and durations, never a key. An
 embedded hub raises none.
 An artifact a release already in the store carries (same sha256) is hard-linked

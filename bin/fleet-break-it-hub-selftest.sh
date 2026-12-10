@@ -3790,7 +3790,7 @@ drill_credgate_push_refused_silent() {
   credgate_has api/cred_push_alerts.go 'min(credPushRefusedAlertMax, window/2)' "the refused alert can come after the window" || return 1
   credgate_has api/cred_push_alerts.go 'store.AlertCredgatePushIngress' "an ingress refusing keys reads as the core unreachable" || return 1
   credgate_go '远程接法：真的核心拒收共用文档满 60 秒起 credgate_push_refused、详情不带键、核心不拒就撤；核心停了满 2 分钟起 credgate_push_failing、好的一趟撤；内嵌什么都不起（go test）' \
-    '^(TestCredPushAlertRefused|TestCredPushAlertFailing|TestCredPushAlertEmbeddedNothing|TestCredPushAlertIngress|TestCredRefusedAlertHoldsAcrossFailedPasses)$' ./hub/api || return 1
+    '^(TestCredPushAlertRefused|TestCredPushAlertFailing|TestCredPushAlertEmbeddedNothing|TestCredPushAlertIngress|TestCredRefusedAlertHoldsAcrossFailedPasses|TestCredPushAlertsAlternatingFailures)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
