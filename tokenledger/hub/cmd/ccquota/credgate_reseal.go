@@ -72,7 +72,7 @@ func credgateResealTo(args []string, out io.Writer) error {
 	dry := fs.Bool("dry-run", false, "open and count, write nothing")
 	stopped := fs.Bool("hub-stopped", false, "every hub replica on the database is stopped")
 	hubURL := fs.String("hub-url", "", "refuse while this hub's /healthz answers 200")
-	unsureOK := fs.Bool("hub-unsure-ok", false, "go on when the /healthz probe gets no answer at all")
+	unsureOK := fs.Bool("hub-unsure-ok", false, "go on when the /healthz probe cannot tell (a 5xx or another status, or no answer)")
 	expectFP := fs.String("expect-target-fp", "", "the target key's fingerprint; refuse on another")
 	fpOnly := fs.Bool("fingerprint", false, "print each key's fingerprint and exit")
 	force := fs.Bool("force", false, "go on when every row of a table opens under neither key")

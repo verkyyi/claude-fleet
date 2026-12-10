@@ -560,12 +560,20 @@ func OpenMoveEnd(src string, role MoveRole) (*Store, error) {
 	return st, nil
 }
 
-type dataKeyRow struct{ kms, created string }
+type dataKeyRow struct{ kms, wrapped, created string }
+
+// same: the one data key — the wrapped bytes as well as the second it was
+// made (two keys made in one second, or a row copied and then rewrapped,
+// are told apart by the ciphertext; a rewrap of the same key reads as
+// another and asks for --replace-core-key, the safe side).
+func (k *dataKeyRow) same(o *dataKeyRow) bool {
+	return k != nil && o != nil && k.created == o.created && k.wrapped == o.wrapped
+}
 
 // moveKeyRow is a database's fleet_cred_key row (nil: none).
 func moveKeyRow(ctx context.Context, st *Store) (*dataKeyRow, error) {
 	var k dataKeyRow
-	err := st.write.QueryRowContext(ctx, `SELECT kms_key_id, created_at FROM fleet_cred_key WHERE id = 1`).Scan(&k.kms, &k.created)
+	err := st.write.QueryRowContext(ctx, `SELECT kms_key_id, wrapped, created_at FROM fleet_cred_key WHERE id = 1`).Scan(&k.kms, &k.wrapped, &k.created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -643,19 +651,23 @@ type MoveSessions struct {
 	// application_name, address, state).
 	Others []string
 	// Hidden: sessions of another role whose details this role cannot read
-	// (neither superuser nor pg_read_all_stats): whether a hub is among them
-	// cannot be told.
-	Hidden int
+	// (neither superuser nor pg_read_all_stats) — whether a hub is among them
+	// cannot be told. One line each: pid, role and application_name, which
+	// Postgres shows every reader; backend_type, state and the rest it hides.
+	Hidden []string
 }
 
 // MoveOtherSessions is who else is connected to this database but a move's
 // own sessions (application_name MoveAppName) — on Postgres, from
 // pg_stat_activity: a hub replica still running, or anything else that may
 // write it. A role that may not read another role's sessions sees their
-// backend_type, application_name and the rest as NULL: such a session is
-// counted, never filtered out (Hidden). SQLite cannot see another process
-// holding the file: nothing (the operator's --hub-stopped and the /healthz
-// probe are all there is).
+// backend_type, state and query hidden (NULL, '<insufficient privilege>');
+// pid, role and application_name stay visible. Such a session is listed in
+// Hidden, never filtered out. A row with no role (usename NULL) is a server
+// process — autovacuum, a background worker, a walsender — never a hub: it
+// is skipped, so a managed Postgres's own workers do not read as unsure.
+// SQLite cannot see another process holding the file: nothing (the
+// operator's --hub-stopped and the /healthz probe are all there is).
 func (s *Store) MoveOtherSessions(ctx context.Context) (MoveSessions, error) {
 	if !s.d.pg() {
 		return MoveSessions{}, nil
@@ -666,10 +678,11 @@ func (s *Store) MoveOtherSessions(ctx context.Context) (MoveSessions, error) {
 // moveOtherSessions runs the query on db as it is (no placeholder: the one
 // value is the constant MoveAppName).
 func moveOtherSessions(ctx context.Context, db *sql.DB) (MoveSessions, error) {
-	rows, err := db.QueryContext(ctx, `SELECT pid, COALESCE(usename::text, ''), COALESCE(application_name, ''),
+	rows, err := db.QueryContext(ctx, `SELECT pid, usename::text, COALESCE(application_name, ''),
 		COALESCE(client_addr::text, 'local'), COALESCE(state, ''), COALESCE(query, '') = '<insufficient privilege>'
 		FROM pg_stat_activity
 		WHERE datname = current_database() AND pid <> pg_backend_pid()
+		AND usename IS NOT NULL
 		AND COALESCE(backend_type, 'client backend') = 'client backend'
 		AND COALESCE(application_name, '') <> '`+MoveAppName+`' ORDER BY pid`)
 	if err != nil {
@@ -684,12 +697,12 @@ func moveOtherSessions(ctx context.Context, db *sql.DB) (MoveSessions, error) {
 		if err := rows.Scan(&pid, &role, &app, &addr, &state, &hidden); err != nil {
 			return MoveSessions{}, err
 		}
-		if hidden {
-			out.Hidden++
-			continue
-		}
 		if app == "" {
 			app = "-"
+		}
+		if hidden {
+			out.Hidden = append(out.Hidden, fmt.Sprintf("pid %d role %s app %s (details hidden from this role)", pid, role, app))
+			continue
 		}
 		out.Others = append(out.Others, fmt.Sprintf("pid %d role %s app %s from %s (%s)", pid, role, app, addr, state))
 	}
@@ -826,7 +839,7 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 		if err != nil {
 			return nil, fmt.Errorf("move: read the target's data key: %w", err)
 		}
-		if dst != nil && (src == nil || src.created != dst.created) {
+		if dst != nil && !src.same(dst) {
 			what := "replaced by the source's (KMS key " + func() string {
 				if src == nil {
 					return ""

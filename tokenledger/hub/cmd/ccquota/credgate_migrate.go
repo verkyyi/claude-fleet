@@ -178,9 +178,10 @@ func credgateMigrateTo(args []string, out io.Writer) error {
 		if len(ses.Others) > 0 {
 			msg = append(msg, fmt.Sprintf("the hub's database has %d other session(s):\n  %s", len(ses.Others), strings.Join(ses.Others, "\n  ")))
 		}
-		if ses.Hidden > 0 {
+		if len(ses.Hidden) > 0 {
 			msg = append(msg, fmt.Sprintf("%d session(s) of another role whose details this role may not read — whether a hub is among them "+
-				"cannot be told (run this as the hub's own database role, or one with pg_read_all_stats)", ses.Hidden))
+				"cannot be told (run this as the hub's own database role, or one with pg_read_all_stats):\n  %s",
+				len(ses.Hidden), strings.Join(ses.Hidden, "\n  ")))
 		}
 		if len(msg) > 0 {
 			if !*sessionsOK {

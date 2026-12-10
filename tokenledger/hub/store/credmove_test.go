@@ -496,6 +496,29 @@ func TestCredMoveKeyConflictWritesNothing(t *testing.T) {
 	}
 }
 
+// TestCredMoveDataKeySameSecond: the target's own key was made in the same
+// second as the source's — another key all the same (its ciphertext
+// differs), so it is refused without --replace-core-key, not taken as the
+// source's.
+func TestCredMoveDataKeySameSecond(t *testing.T) {
+	hubPath, corePath, hub := credMoveRig(t)
+	hk, err := hub.VaultKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := openMoveTarget(t, corePath)
+	if _, err := core.InstallVaultKey(VaultKey{KMSKeyID: hk.KMSKeyID, Wrapped: "core-own", CreatedAt: hk.CreatedAt}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{})
+	if rep.OK() || !rep.KeyReplaceRefused {
+		t.Fatalf("a different key made in the same second taken as the source's: %v\n%s", rep.Failed, out)
+	}
+	if k, _ := core.VaultKey(); k.Wrapped != "core-own" {
+		t.Fatalf("replaced without --replace-core-key: %+v", k)
+	}
+}
+
 // TestCredMoveDataKeyRewrapped: the same data key re-wrapped later (another
 // KMS key) is the newer one, not a conflict.
 func TestCredMoveDataKeyRewrapped(t *testing.T) {
@@ -853,7 +876,7 @@ func TestMoveOtherSessions(t *testing.T) {
 	defer st.Close()
 	ctx := context.Background()
 	if !st.d.pg() {
-		if got, err := st.MoveOtherSessions(ctx); err != nil || got.Others != nil || got.Hidden != 0 {
+		if got, err := st.MoveOtherSessions(ctx); err != nil || got.Others != nil || got.Hidden != nil {
 			t.Fatalf("SQLite: %v %v", got, err)
 		}
 		return
@@ -888,8 +911,9 @@ func TestMoveOtherSessions(t *testing.T) {
 
 // TestMoveOtherSessionsAnotherRole (final review N1): the move runs as a
 // role that may not read another role's sessions — the hub's session shows
-// up with NULL backend_type and application_name, and is counted Hidden, not
-// filtered out; with pg_read_all_stats it is listed by name. SQLite: nothing
+// up with backend_type, state and query hidden (its pid, role and
+// application_name stay visible), and is listed Hidden by its own pid, not
+// filtered out; with pg_read_all_stats it is listed in full. SQLite: nothing
 // to test (no roles).
 func TestMoveOtherSessionsAnotherRole(t *testing.T) {
 	hubPath, _, _ := credMoveRig(t)
@@ -938,13 +962,40 @@ func TestMoveOtherSessionsAnotherRole(t *testing.T) {
 	if _, err := hub.Exec(`SET application_name = 'hub-other-role'`); err != nil {
 		t.Fatal(err)
 	}
+	// The hub's own backend, exactly: the admin connection above is another
+	// role's session too, so «some session hidden» would pass with the hub's
+	// filtered out.
+	var hubPid int64
+	if err := hub.QueryRow(`SELECT pg_backend_pid()`).Scan(&hubPid); err != nil {
+		t.Fatal(err)
+	}
+	hubLine := "pid " + strconv.FormatInt(hubPid, 10) + " "
+	has := func(lines []string) string {
+		for _, l := range lines {
+			if strings.HasPrefix(l, hubLine) {
+				return l
+			}
+		}
+		return ""
+	}
 	mv := as(moveRole)
 	got, err := moveOtherSessions(ctx, mv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Hidden < 1 || strings.Contains(strings.Join(got.Others, "\n"), "hub-other-role") {
-		t.Fatalf("another role's hub: %+v — must be counted hidden, not filtered out", got)
+	l := has(got.Hidden)
+	if l == "" || has(got.Others) != "" {
+		t.Fatalf("another role's hub (pid %d): %+v — must be listed hidden, not filtered out", hubPid, got)
+	}
+	// Postgres shows any reader another role's usename and application_name:
+	// the hidden line names both.
+	if !strings.Contains(l, "role "+hubRole+" ") || !strings.Contains(l, "app hub-other-role ") {
+		t.Fatalf("hidden line %q: role and application_name are visible and must be named", l)
+	}
+	for _, h := range got.Hidden {
+		if strings.Contains(h, "role  ") {
+			t.Fatalf("a server process (no role) counted hidden: %q", h)
+		}
 	}
 	if _, err := admin.Exec(`GRANT pg_read_all_stats TO ` + moveRole); err != nil {
 		t.Fatal(err)
@@ -954,7 +1005,7 @@ func TestMoveOtherSessionsAnotherRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(got.Others, "\n"), "hub-other-role") {
-		t.Fatalf("with pg_read_all_stats the hub is not listed: %+v", got)
+	if l := has(got.Others); l == "" || !strings.Contains(l, "app hub-other-role ") || has(got.Hidden) != "" {
+		t.Fatalf("with pg_read_all_stats the hub (pid %d) is not listed in full: %+v", hubPid, got)
 	}
 }
