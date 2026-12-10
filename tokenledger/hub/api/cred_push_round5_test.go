@@ -132,7 +132,7 @@ func TestCredEnsureOwnKeyRefused(t *testing.T) {
 		if run.State != store.SvcRunQueued || run.Attempt > 0 {
 			t.Fatalf("a service whose own document is refused was started: %s attempt %d", run.State, run.Attempt)
 		}
-		h.srv.credEnsured.took("budget svc:livepage")
+		h.srv.credEnsured.took("budget svc:livepage", time.Now())
 		h.srv.svcDispatch(context.Background(), time.Now())
 		if tk := ops.expect(control.ClusterCreateSvcRun); tk.Attempt != 1 {
 			t.Fatalf("once the core takes it: attempt %d", tk.Attempt)
