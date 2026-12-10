@@ -403,8 +403,15 @@ func (s *Server) CredRemoteInit() error {
 	if err != nil {
 		return err
 	}
-	// the refusals' shared clock (M1): the same table rule as the version's
-	if err := s.Store.EnsureCredRefused(); err != nil {
+	// the refusals' shared clock (M1): the same table rule as the version's,
+	// the same retry (R6)
+	for try := 0; try < 3; try++ {
+		if err = s.Store.EnsureCredRefused(); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
 		return err
 	}
 	if err := s.credEnsured.useDB(s.Store); err != nil {
@@ -991,6 +998,10 @@ func (s *Server) RunCredPush(ctx context.Context) {
 		}
 		s.credPushed.outcome(refused, err, started, time.Now(), genAtStart, s.Store.CredDocsGen())
 		s.credRefusedWarn(time.Now())
+		// the passes judged by a document refused past the window (M1)
+		sctx, scancel := context.WithTimeout(ctx, CredPushEvery)
+		s.credStaleSweep(sctx)
+		scancel()
 		if err != nil {
 			hold := time.After(backoff)
 			backoff = min(2*backoff, CredPushEvery)
@@ -1258,14 +1269,16 @@ const CredgateWarning = "credgate_warning"
 // refused before the write and still refused after, unchanged, is not this
 // write's.
 func (s *Server) credAckWrite(w http.ResponseWriter, r *http.Request, next http.Handler) {
-	t0, gen := time.Now(), s.Store.CredDocsGen()
+	// the refused bodies are read BEFORE the handler (R3): a pass landing
+	// between the write's commit and this read would otherwise count the
+	// write's own refusal as one from before it
+	t0, gen, before := time.Now(), s.Store.CredDocsGen(), s.credRefusedBodies()
 	bw := &bufferedWriter{h: http.Header{}}
 	next.ServeHTTP(bw, r)
 	if bw.status == 0 || bw.status < 200 || bw.status >= 300 || s.Store.CredDocsGen() == gen {
 		bw.flush(w)
 		return
 	}
-	before := s.credRefusedBodies()
 	p := s.credAckPass(time.Now())
 	// the wait is counted from the request's start (a handler that already
 	// waited on the core — ForgetPass — does not wait twice), at least

@@ -42,11 +42,15 @@ type coreFront struct {
 	oldStamps atomic.Bool  // a core older than the keyed stamps read: it refuses one
 	stampsOf  atomic.Int64 // keyed stamps reads seen
 	refuseAll atomic.Bool  // every push of a body refused
+	scopes    atomic.Int64 // revoke-scope calls seen
 }
 
 func (f *coreFront) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/passes/revoke-scope") {
+			f.scopes.Add(1)
+		}
 		if d := time.Duration(f.delay.Load()); d > 0 {
 			time.Sleep(d)
 		}

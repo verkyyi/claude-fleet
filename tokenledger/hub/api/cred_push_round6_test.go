@@ -641,9 +641,19 @@ func TestCredRefusedEmbeddedNothing(t *testing.T) {
 			t.Fatalf("embedded /healthz says %s", k)
 		}
 	}
+	// the live-pass sweep and the dispatcher's timeouts (M1, R5) are remote
+	// only: embedded makes no table, reads no record, starts nothing
+	h.srv.credStaleSweep(context.Background())
+	if _, err := h.srv.Store.CredRefusedAll(); err == nil {
+		t.Fatal("embedded has the refusal tables")
+	}
+	if _, err := h.srv.Store.CredRefusedSweepClaim("policy x", time.Now(), time.Now(), time.Minute); err == nil {
+		t.Fatal("embedded has the sweep table")
+	}
 	h.srv.credEnsured.mu.Lock()
 	defer h.srv.credEnsured.mu.Unlock()
-	if h.srv.credEnsured.since != nil || h.srv.credEnsured.sem != nil {
+	if h.srv.credEnsured.since != nil || h.srv.credEnsured.sem != nil || h.srv.credEnsured.db != nil ||
+		h.srv.credEnsured.passRefused != nil || !h.srv.credEnsured.allAt.IsZero() {
 		t.Fatal("embedded touched the remote bookkeeping")
 	}
 }

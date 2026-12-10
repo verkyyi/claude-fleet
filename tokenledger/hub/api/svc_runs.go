@@ -732,6 +732,7 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 	if sl, ok := s.SvcRunner.(svcSlotted); ok {
 		free = sl.FreeSlots(settings)
 	}
+	timeouts := 0 // ensures that ran out of time this tick (remote only, R5)
 	for _, p := range principals {
 		if free == 0 {
 			break
@@ -754,6 +755,15 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 				var down *credDown
 				if errors.As(err, &down) {
 					return // the core is not answering: nothing else either
+				}
+				// a hung core answers no ensure in time (R5): one timeout
+				// while the pusher's last pass also found the core down, or
+				// a second one in this tick, ends the tick — not every
+				// service waiting its 2 s in turn
+				if errors.Is(err, context.DeadlineExceeded) {
+					if timeouts++; timeouts > 1 || s.credCoreDown() {
+						return
+					}
 				}
 				continue
 			}

@@ -19,8 +19,8 @@ import (
 // is the database's — a restart keeps it, replicas share it; the ack path
 // translates nothing before the handler and runs one pass at a time; a gated
 // write is translated only once past its route's authentication; svcDispatch
-// stops a tick only when the core gives no answer; a live pass is not
-// reached by the fail-closed (the gap §5.8 states).
+// stops a tick only when the core gives no answer; a live pass is revoked
+// once its document has been refused past the window.
 
 // TestCredRefusedClockSurvivesRestart (M-a): a refusal, then a new Server on
 // the same database — the window runs from the first refusal, not from the
@@ -106,11 +106,12 @@ func TestCredRefusedClockSharedByReplicas(t *testing.T) {
 	}
 }
 
-// TestCredLivePassPastWindowGap (M-b, the gap §5.8 states): the fail-closed
-// is the hub's — the passes it would mint or renew. A pass minted before the
-// window ran out keeps resolving at the core after it (until it expires or
-// is revoked); only new mints fail closed.
-func TestCredLivePassPastWindowGap(t *testing.T) {
+// TestCredLivePassRevokedPastWindow (M-b, M1's live passes): a pass minted
+// before the window ran out resolves at the core through the proxy until
+// the window passes; then the pusher's sweep revokes it at the core (one
+// call) and the proxy's resolve says no. Once per refusal: a second pass of
+// the pusher, and the other replica, revoke nothing more.
+func TestCredLivePassRevokedPastWindow(t *testing.T) {
 	h, _, _ := svcEnvRig(t)
 	remoteCoreVault(t, h, func(v *credvault.Vault) {
 		exp := time.Now().Add(365 * 24 * time.Hour)
@@ -120,6 +121,7 @@ func TestCredLivePassPastWindowGap(t *testing.T) {
 	})
 	h.srv.CredProxyToken = cpToken
 	h.srv.CredRefusedWindow = 500 * time.Millisecond
+	logs := captureLogLines(t)
 	if err := h.srv.Store.SetFleetSetting(longPoolPause, "on", time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -128,13 +130,36 @@ func TestCredLivePassPastWindowGap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a mint within the window: %v", err)
 	}
+	var ro map[string]any
+	h.srv.credStaleSweep(context.Background()) // within the window: nothing
+	if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code != http.StatusOK || ro["valid"] != true {
+		t.Fatalf("the live pass within the window: %d %v", code, ro)
+	}
 	time.Sleep(600 * time.Millisecond)
 	if _, _, err := h.srv.runnerPass(store.RunnerTask{ID: 2, Principal: "gh:1005", Agent: "claude", DeadlineAt: &deadline}, time.Now()); !errors.Is(err, credgate.ErrUnavailable) {
 		t.Fatalf("a mint past the window: %v; want fail closed", err)
 	}
-	var ro map[string]any
-	if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code != http.StatusOK || ro["valid"] != true {
-		t.Fatalf("the live pass past the window: %d %v — if this now fails closed, strike the M1 gap in §5.8", code, ro)
+	// the pusher's pass runs the sweep
+	ctx, cancel := context.WithCancel(context.Background())
+	go h.srv.RunCredPush(ctx)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code == http.StatusOK && ro["valid"] != true {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the live pass still resolves past the window: %v", ro)
+		}
+	}
+	cancel()
+	if n := logs.count("credgate sweep: the core has refused policy " + longPoolPause); n != 1 || logs.count("revoked 1 live pass(es)") != 1 {
+		t.Fatalf("%d sweep lines; want one\n%s", n, logs.buf.String())
+	}
+	h.srv.credStaleSweep(context.Background())
+	other := secondReplica(t, h)
+	other.CredRefusedWindow = h.srv.CredRefusedWindow
+	other.credStaleSweep(context.Background())
+	if n := logs.count("live pass(es) judged by it"); n != 1 {
+		t.Fatalf("swept %d times; want once per refusal", n)
 	}
 }
 
