@@ -16,7 +16,7 @@
   - §5.8「#5900 第二轮核对留下的」：**H1**（一个一直被入口 / WAF 拒的键让全队不再加新暂挂，fail open）、**M-A**（暂挂的账只在副本内存里，重启或滚动发布后全部失效）、**M-B**（核心慢时尾部饿死）、L1、L2 和同段的低危；
   - §5.8 第六轮一段里没关的：**L1**（同正文、版本较旧时被信任）、**L4**（部分）、**L10**（机器改名期间的续期）、**L11**（`ForgetPass` 同步等核心）；
   - §5.8 第一条「【P1 验收】推送滞后」本身还没划掉；
-  - §7「留给 P2 的」：**hub 自己读池子额度**（`CCQUOTA_FLEET_HUB_QUOTA`）在远程接法下还没做；**hub 自己的任务执行器 / 服务运行通行证行**（守卫 (b)，svc_runner.go、task_runner.go：⑤a 之后远程走核心的 `MintPass`，内嵌那条路还在 hub）。
+  - §7「留给 P2 的」：**hub 自己的任务执行器 / 服务运行通行证行**（守卫 (b)，svc_runner.go、task_runner.go：⑤a 之后远程走核心的 `MintPass`，内嵌那条路还在 hub）。
 - **告警**：第 9 步要求的已经到位：hub `/healthz` 上的 `credgate_push`、`credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s`、`credgate_push_refused_oldest_s` 已接进监控。
 - **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`（本页用到的 `--source-live`、`--prune`、`--yes`、`--hub-stopped`、`--hub-url` 都要有）。理由（§7 第 9 步）：
   - `migrate` 两端要求同一个 schema，`--back` 打开 hub 的库不跑建表，缺列就拒；
@@ -44,7 +44,7 @@
 
 照 CRED-GATEWAY.md「第一次在内部环境打开远程接法」第 1–5 步：
 
-- 准备核心的机器和一个新库，核心的 key 用上表里 hub 的那几把；
+- 准备核心的机器和一个新库，核心的 key 用上表里 hub 的那几把；核心设 `CCQUOTA_CREDGATE_QUOTA=direct`（池子额度远程时由核心读，CRED-GATEWAY.md §5.6 末尾）；
 - 配好监听，起核心；
 - 加调用方 `hub`、`credproxy`，各发一把 key。
 
@@ -121,7 +121,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
    - 记下一条这一步 moved 了的数据，第 4 步读回用：某个人的聊天副本，或者一段还没过期的试用对话。
 4. **hub 换成远程的环境，然后起 hub**（第 7 步）：
    - 去掉保险箱 key、通行证 key、转发签名 key；
-   - 加上 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`、`_CALLER=hub`、`_SIGN_KEY`、`_ID`，以及 `CCQUOTA_FLEET_HUB_SEAL_KEY`。
+   - 加上 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`、`_CALLER=hub`、`_SIGN_KEY`、`_ID`、`CCQUOTA_FLEET_HUB_QUOTA=core`（原来的 `direct` / `relay` 在远程接法下拒绝启动），以及 `CCQUOTA_FLEET_HUB_SEAL_KEY`。
 
    核对点：
    - 启动日志说「the credential gateway core runs on its own at …」「the credential vault is the credential gateway core's … this hub holds no vault key」「session passes are the credential gateway core's」。
@@ -155,7 +155,8 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
   - `/healthz` 的推送三项；
   - 核心日志里的拒绝码；
   - hub 库的 `pool_usage` 一直在涨（hub 每 5 秒按 id 拷一次核心的账本）；
-  - 预算、组织上限照旧生效。
+  - 预算、组织上限照旧生效；
+  - 额度页的池子读数在更新（核心读、hub 从 `quota_read` 事件归档）。
 
 **回退点 R2**（远程期间的任何时候）——回到内嵌（第 10 步）：
 
@@ -182,7 +183,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
    - 在 hub 的环境里跑 `ccquota credgate reseal-hub --back --dry-run`，再跑 `ccquota credgate reseal-hub --back --hub-stopped --hub-url http://<hub 的集群内地址> --expect-target-fp <保险箱 key 的指纹>`。远程时这个环境只有 hub 自己的 key，保险箱 key 只给这一条命令。用 KMS 时，就在一个有那个 KMS key 解密权限的身份下跑（`_KEY_ID`、`_REGION` / `_ENDPOINT`）。k8s 照 A2 第 3 步用一次性 Job / Pod。
    - 核对点同 A2 第 3 步：退出码 0，`changed meanwhile 0`，`moved` + `already` + `opens under neither` = `rows`，「nothing left to move」。
 5. **hub 换回内嵌的环境，然后起 hub**：
-   - 去掉 `CCQUOTA_FLEET_CREDGATE_*`；
+   - 去掉 `CCQUOTA_FLEET_CREDGATE_*`，`CCQUOTA_FLEET_HUB_QUOTA` 换回内嵌时的值（`core` 在内嵌接法下拒绝启动）；
    - 放回保险箱 key、通行证 key、转发签名 key，都是核心用的那几把，也就是原来 hub 的。
 6. **核对**：
    - 读回一条重封回来的数据（聊天副本或试用对话），同 A2 第 4 步；
