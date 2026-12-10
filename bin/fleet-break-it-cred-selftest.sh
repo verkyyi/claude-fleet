@@ -27,6 +27,8 @@
 #                                                   handoff) — T595
 #   cred-proxy-drain-untracked                      bin/fleet-node-supervisor.py (state.json's "retiring":
 #                                                   book_retiring / adopt_retiring) — T640
+#   cred-proxy-ctl-dead                             bin/fleet-cred-proxy.py (accept_or_wait, ctl_watch,
+#                                                   raise_nofile) — the 2026-12-07 control socket
 #   cred-shared-down                                in bin/fleet-break-it-cred-shared-selftest.sh, which
 #                                                   sources this file's helpers (BREAK_CRED_LIB=1): this
 #                                                   run is at the macOS per-test cap already
@@ -286,6 +288,22 @@ drill_cred_proxy_drain_untracked() {
     || { WHY="the mid-drain restart test is red: $(tail -3 "$WORK/drain.out" | tr '\n' ' ')"; return 1; }
   SECS=$(since "$t0")
   WHAT="交接后守护重启：新守护从 state.json 读回待退出名单，旧代理退出时记 drained and exited、名单清空；接管前已退出的直接记一行删掉"
+}
+
+# The control socket stopped answering while the proxy kept forwarding (2026-12-07,
+# a managed Mac, disk full): one EMFILE ended ctl_serve's accept loop for good,
+# ctl.sock stayed bound, every session start waited on it for an hour. Its
+# recovery is fleet-cred-proxy-ctl-selftest.py's whole run (a real proxy's
+# descriptors exhausted and freed: the same pid answers again; held exhausted with
+# the watch on: it exits 70 for its supervisor): held by name here.
+drill_cred_proxy_ctl_dead() {
+  CAP=60
+  local t0
+  t0=$(now)
+  suite_holds fleet-cred-proxy-ctl-selftest.py 'the SAME proxy answers ctl.sock again' \
+    'crash road' 'serve() raised the soft limit' || return 1
+  SECS=$(since "$t0")
+  WHAT="代理描述符用尽、控制套接字不应答：连接释放后同一进程恢复应答（不重启）；持续用尽时自检连续 3 次未应答、退出 70 由守护按崩溃重启；启动时把 nofile 从 256 抬高（fleet-cred-proxy-ctl-selftest.py 真跑，这里按名守住）"
 }
 
 drill_cred_relay_down() {
