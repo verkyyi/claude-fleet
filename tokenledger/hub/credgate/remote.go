@@ -524,11 +524,15 @@ func (r *Remote) RevokeEndpoint(ctx context.Context, endpointID, by, reason stri
 // refused past the hub's window: the passes scope names are held — resolve
 // and renew answer credgate_stale, retryable, nothing revoked — for ttl on
 // the core's clock (at most StaleHoldMax), or until the core takes a push of
-// hk. ttl <= 0 lifts the hold. Idempotent: the hub asserts it again each
-// pass while the refusal lasts (CRED-GATEWAY §5.8 M1).
-func (r *Remote) HoldStale(ctx context.Context, hk string, scope PassScope, ttl time.Duration) error {
+// hk. ttl 0 lifts the hold; ttl < 0 lifts it unless the hub asserted it
+// within -ttl (the lifter saw the core take hk that long ago — a lift never
+// undoes a newer assertion, L4 of #5896's second review; an older core reads
+// it as 0). Idempotent: the hub asserts it again each pass while the refusal
+// lasts (CRED-GATEWAY §5.8 M1). held: hk is held after the call.
+func (r *Remote) HoldStale(ctx context.Context, hk string, scope PassScope, ttl time.Duration) (bool, error) {
 	var held bool
-	return r.call(ctx, GWHoldStale, nil, []any{hk, scope, ttl}, []any{&held})
+	err := r.call(ctx, GWHoldStale, nil, []any{hk, scope, ttl}, []any{&held})
+	return held, err
 }
 
 // Rekey moves the core's rows from one principal to another (idempotent).
