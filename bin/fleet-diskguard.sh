@@ -39,6 +39,8 @@
 #                     under the warn line, every 6 h, detached by fleet-detach.py)
 #   --space-watch     run only the space tiers (what --watch also does): strip build
 #                     output, then release cold-parked worktrees (see space_watch)
+#   --dedupe-watch    run only the worktree dedupe (what --watch also does): idle
+#                     worktrees' unchanged files become APFS clones (see dedupe_watch)
 #   --fseventsd       print macOS fseventsd's "<rss-MB>\t<%cpu>\t<etime>" (issue #889);
 #                     empty on Linux / when it is not running. The doctor reads it.
 #   --orphans         print the CURRENT orphan candidates — "pid\t%cpu\tetime\trssMB\targv"
@@ -817,6 +819,38 @@ space_watch() {
   fi
   return 0
 }
+# --- worktree dedupe (APFS clones) -------------------------------------------------
+# A worktree made before worktrees were clones (fleet_worktree_populate) holds a
+# full copy of every file. Every FLEET_WORKTREE_DEDUPE_EVERY (3600 s), detached,
+# bin/fleet_worktree_clone.py convert turns each tracked file of every idle linked
+# worktree (no process inside — a pane's shell included —, not locked, nothing
+# written for FLEET_WORKTREE_DEDUPE_IDLE, 3600 s) that is byte-identical to the
+# repo's clone base into a clone of it, in place; a modified, untracked or ignored
+# file is never touched, and a busy worktree waits for a later pass. A main with
+# no base yet gets one first. The very first pass on a login is a dry run (what it
+# would give back), every later one real; FLEET_WORKTREE_DEDUPE_BUDGET (900 s) a
+# pass; one line a worktree in diskguard/worktree-dedupe.log. macOS only;
+# FLEET_WORKTREE_DEDUPE=0 (or FLEET_WORKTREE_CLONE=0) turns it off.
+dedupe_watch() {
+  [ "${FLEET_WORKTREE_CLONE:-1}" = 0 ] && return 0
+  [ "${FLEET_WORKTREE_DEDUPE:-1}" = 0 ] && return 0
+  [ "$(uname -s 2>/dev/null)" = Darwin ] || [ -n "${FLEET_CLONE_FAKE:-}" ] || return 0
+  [ -f "$BIN/fleet_worktree_clone.py" ] || return 0
+  _dg_dir || return 0
+  local every mains dry='' root=''
+  every=${FLEET_WORKTREE_DEDUPE_EVERY:-3600}; case "$every" in ''|*[!0-9]*) every=3600 ;; esac
+  space_due last-worktree-dedupe "$every" || return 0
+  mains=$(space_mains); [ -n "$mains" ] || return 0
+  if [ ! -f "$GDIR/worktree-dedupe.dry-done" ]; then
+    dry=--dry-run; : > "$GDIR/worktree-dedupe.dry-done"
+  fi
+  type fleet_worktree_root >/dev/null 2>&1 && root=$(fleet_worktree_root)
+  # shellcheck disable=SC2086  # one main checkout a line, none with a space (fleet_worktree_dir)
+  ( cd / && IFS=$'\n' && FLEET_WORKTREE_ROOT="$root" python3 "$BIN/fleet-detach.py" python3 "$BIN/fleet_worktree_clone.py" \
+      convert $dry --idle "${FLEET_WORKTREE_DEDUPE_IDLE:-3600}" --budget "${FLEET_WORKTREE_DEDUPE_BUDGET:-900}" \
+      $mains 198<&- >> "$GDIR/worktree-dedupe.log" 2>&1 </dev/null & ) >/dev/null 2>&1
+  return 0
+}
 transcript_watch() {
   [ "${FLEET_TRANSCRIPT_ARCHIVE:-1}" = 0 ] && return 0
   [ -x "$BIN/fleet-transcript-archive.sh" ] || return 0
@@ -1178,6 +1212,9 @@ case "${1:-}" in
   --space-watch)
     space_watch
     ;;
+  --dedupe-watch)
+    dedupe_watch
+    ;;
   --metrics)
     fleet_metrics_row diskguard
     ;;
@@ -1242,6 +1279,7 @@ EOF2
     cache_watch                                   # under the warn line: rebuildable caches (T1253), detached
     tmp_watch                                     # the login's temp dir: entries unchanged 3 days (#5883), hourly, detached
     space_watch                                   # the tiers: strip build output < 40G, release cold parks < 25G
+    dedupe_watch                                  # idle worktrees' unchanged files → APFS clones of the base, hourly, detached
     home_watch                                    # a home pane left dead: respawn it (#1801)
     restore_watch                                 # a fleet that went down: pull it back up (#1784)
     resident_watch                                # spinner / webhook booted out: bootstrap it back (#1849)

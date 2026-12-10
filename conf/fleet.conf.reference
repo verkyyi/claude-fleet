@@ -2568,6 +2568,22 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # @label=Worktrees as APFS clones @group=spawn @tier=advanced @scope=fleet @edit=bool
 #FLEET_WORKTREE_CLONE=1
 
+# Existing worktrees as clones too (bin/fleet-diskguard.sh dedupe_watch, macOS).
+# On (1, the default): every FLEET_WORKTREE_DEDUPE_EVERY seconds the diskguard tick
+# turns each tracked file of every idle worktree (no process inside, not locked,
+# nothing written for FLEET_WORKTREE_DEDUPE_IDLE) that is byte-identical to the
+# clone base into a clone of it, in place — never a modified, untracked or ignored
+# file. A login's first pass is a dry run; diskguard/worktree-dedupe.log says what
+# each pass gave back. 0 = off (FLEET_WORKTREE_CLONE=0 turns it off too).
+# @label=Dedupe existing worktrees @group=spawn @tier=advanced @scope=fleet @edit=bool
+#FLEET_WORKTREE_DEDUPE=1
+# @label=Worktree dedupe every @group=spawn @tier=internal @scope=fleet @edit=int @unit=sec
+#FLEET_WORKTREE_DEDUPE_EVERY=3600
+# @label=Worktree dedupe idle @group=spawn @tier=internal @scope=fleet @edit=int @unit=sec
+#FLEET_WORKTREE_DEDUPE_IDLE=3600
+# @label=Worktree dedupe budget @group=spawn @tier=internal @scope=fleet @edit=int @unit=sec
+#FLEET_WORKTREE_DEDUPE_BUDGET=900
+
 # Wall-clock budget for FLEET_WORKTREE_SETUP (fleet_timebox). The spawn waits this
 # long at most; a hook still running is killed and logged, the spawn continues.
 # @label=Worktree setup timeout @group=spawn @tier=internal @scope=fleet @edit=int @unit=sec
