@@ -38,7 +38,7 @@ mkdir -p a; for i in 1 2 3 4 5; do head -c 20000 /dev/zero | tr '\0' "$i" > "a/f
 printf '#!/bin/sh\n' > run.sh; chmod +x run.sh; printf 'node_modules/\n' > .gitignore
 git add -A; git commit -qm c1; C1=$(git rev-parse HEAD)
 cd "$WORK" || st_fail cd
-python3 "$PY" base-refresh "$MAIN" "$WORK/src" "$C1" >/dev/null || st_fail "base-refresh"
+FLEET_CLONE_FAKE=copy python3 "$PY" base-refresh "$MAIN" "$WORK/src" "$C1" >/dev/null || st_fail "base-refresh"
 
 sig() { python3 - "$1" <<'EOF'
 import os, sys, hashlib
