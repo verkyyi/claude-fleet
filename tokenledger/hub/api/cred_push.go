@@ -545,7 +545,7 @@ func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 			// sees the write, and a tightening it carries must reach the
 			// live passes (the hub cannot tell a tightening from a
 			// loosening by its body — the safer side, held)
-			since := s.credPushed.sawIngress(res.ingress, time.Now(), s.credRefusedWindow())
+			since := s.credPushed.sawIngress(res.ingress, read, time.Now(), s.credRefusedWindow())
 			refused := make(map[string]string, len(res.refused)+len(res.ingress))
 			for hk, why := range res.refused {
 				refused[hk] = why
@@ -566,7 +566,7 @@ func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 			return passOut{res.refused, res.refusedSHA}, &credIngress{res.ingress}
 		}
 		if res.stale == 0 {
-			s.credPushed.sawIngress(nil, time.Now(), s.credRefusedWindow())
+			s.credPushed.sawIngress(nil, read, time.Now(), s.credRefusedWindow())
 		}
 		if res.stale == 0 {
 			s.credPushed.passed(seq)
@@ -864,6 +864,7 @@ type credPushState struct {
 	// with its backoff may take a minute)
 	ingressAt, otherFailAt   time.Time
 	sinceIngress, sinceOther int
+	ingressRead              time.Time // the read of the pass ingressSince is as of: an older one changes nothing
 	// translations counts whole translations (credPushDocsFrom): what a
 	// request refused before its handler must not cost (tests, M-c)
 	translations atomic.Int64
@@ -873,12 +874,31 @@ type credPushState struct {
 // what stands in front of the core: one line each, a WARNING once a key has
 // been so for longer than window (its pass fails each time, so
 // credgate_push_failures counts it and the error names it).
-func (p *credPushState) sawIngress(m map[string]int, now time.Time, window time.Duration) map[string]time.Time {
+//
+// A pass that read before the latest one recorded here changes nothing (as
+// passSaw: a gate's pass and the pusher's may land out of order — a late
+// good one used to clear a clock the ingress still ran): it is answered with
+// the clocks as they stand, and a key with none is as new (now: unknown for
+// the window). The clocks are this replica's memory — a restart starts them
+// again (CRED-GATEWAY.md §5.8).
+func (p *credPushState) sawIngress(m map[string]int, read, now time.Time, window time.Duration) map[string]time.Time {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.ingressSince == nil {
 		p.ingressSince = map[string]time.Time{}
 	}
+	if read.Before(p.ingressRead) {
+		out := make(map[string]time.Time, len(m))
+		for hk := range m {
+			if t, ok := p.ingressSince[hk]; ok {
+				out[hk] = t
+			} else {
+				out[hk] = now
+			}
+		}
+		return out
+	}
+	p.ingressRead = read
 	for hk := range p.ingressSince {
 		if _, still := m[hk]; !still {
 			delete(p.ingressSince, hk)
