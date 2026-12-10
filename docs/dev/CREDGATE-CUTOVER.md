@@ -18,7 +18,7 @@
   - §5.8 第一条「【P1 验收】推送滞后」本身还没划掉；
   - §7「留给 P2 的」：**hub 自己的任务执行器 / 服务运行通行证行**（守卫 (b)，svc_runner.go、task_runner.go：⑤a 之后远程走核心的 `MintPass`，内嵌那条路还在 hub）。
 - **告警**：第 9 步要求的已经到位：hub `/healthz` 上的 `credgate_push`、`credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s`、`credgate_push_refused_oldest_s` 已接进监控。
-- **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`（本页用到的参数都要有：`migrate` 的 `--source-live`、`--prune`、`--yes`、`--hub-stopped`、`--hub-url`、`--hub-unsure-ok`，`reseal-hub` 的 `--hub-stopped`、`--hub-url`、`--hub-unsure-ok`、`--fingerprint`、`--expect-target-fp`；`ccquota credgate migrate -h` / `reseal-hub -h` 看得到就是有）。理由（§7 第 9 步）：
+- **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`（本页用到的参数都要有：`migrate` 的 `--source-live`、`--prune`、`--yes`、`--replace-core-key`、`--hub-stopped`、`--hub-url`、`--hub-probe-unsure-ok`、`--hub-sessions-ok`（#5914），`reseal-hub` 的 `--hub-stopped`、`--hub-url`、`--hub-unsure-ok`、`--fingerprint`、`--expect-target-fp`；`ccquota credgate migrate -h` / `reseal-hub -h` 看得到就是有）。理由（§7 第 9 步）：
   - `migrate` 两端要求同一个 schema，`--back` 打开 hub 的库不跑建表，缺列就拒；
   - 老核心没有暂挂（`gw.HoldStale`），hub 每趟一行 WARNING；
   - 老核心把 hub 解除暂挂时带的**负 ttl**（「多久以前看到收下」）当成普通解除，会撤掉之后另一副本新声明的暂挂；
@@ -63,7 +63,7 @@
 
 ### A1 第一遍搬运（hub 照常服务）
 
-**本页所有 `migrate` 的数据库角色**：PG 上 `HUB_DB` 用 **hub 自己的那个数据库角色**，或者一个带 `pg_read_all_stats` 的角色。`migrate --back` 写 hub 的库之前会查这个库上还有谁连着（`pg_stat_activity`）；换一个既不是超级用户、也没有 `pg_read_all_stats` 的角色，看到的 hub 会话 `backend_type` 是 NULL，现在的检查会把它们滤掉——一个还在跑的 hub 副本看不见，检查照样放行（CRED-GATEWAY.md §5.8「P2a 搬运工具」N1）。
+**本页所有 `migrate` 的数据库角色**：PG 上 `HUB_DB` 用 **hub 自己的那个数据库角色**，或者一个带 `pg_read_all_stats` 的角色。`migrate --back` 写 hub 的库之前会查这个库上还有谁连着（`pg_stat_activity`）；换一个既不是超级用户、也没有 `pg_read_all_stats` 的角色，读不到 hub 那些会话的详情（`backend_type`、`application_name` 都是 NULL），工具只能把它们算成「读不到的会话」、拒绝——hub 在不在里面说不清（CRED-GATEWAY.md §5.8「P2a 搬运工具」N1）。
 
 ```sh
 # 在一台同时连得到两个库的机器上；PG 的地址放进环境变量，不出现在命令行里
@@ -82,14 +82,14 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 - 退出码 0；`conflict` 全是 0；没有 `prune refused`、`changed meanwhile`。
 - 每张表第二行是 `check: … — ok`；`still to move` 大于 0 的只能是带着 `source live` 那一行的表。
 - 记下最后一行的总用时。窗口里那一遍只搬增量，不会超过这个时间；整趟的截止是 `--timeout`（默认 1 小时），中途断了已经提交的是整批，重跑即可。
-- **用 KMS 时**：输出里有「fleet_cred_key: the target's own data key sealed nothing and was replaced by the source's — restart the core」。**马上重启核心**，再看一次 A0 的 KMS 日志（unlocked、没有 LOCKED）。不重启，核心手里还是它自己那把数据钥匙，搬过去的来源它打不开。裸 key 没有这一行，不用重启。
+- **用 KMS 时**：核心在 A0 空库上起过、生成了它自己的数据钥匙，第一次跑会被拒，说核心库里有一把自己的钥匙、要 `--replace-core-key`。先确认核心配的就是 hub 的那个 KMS key、有它的解密权限（A0 的「哪些 key 搬家」），再给两条命令都加上 `--replace-core-key` 重跑。输出里有「fleet_cred_key: the target's own data key sealed nothing and was replaced (--replace-core-key) — restart the core」。**马上重启核心**，再看一次 A0 的 KMS 日志（unlocked、没有 LOCKED）。不重启，核心手里还是它自己那把数据钥匙，搬过去的来源它打不开。裸 key 没有这一行，不用重启。
 - 可选：在 hub 的机器上跑 `ccquota credgate reseal-hub --dry-run`（要两把 key，见 A2 第 3 步）看三张表各有多少行。`opens under neither` 大于 0 的行和 A2 第 3 步一样处理：记下数目，它们会照原来的方式自己恢复。
 
 **回退**：不用退。核心库里的行在切换之前没有任何东西读。A1 可以重跑多少次都行。
 
 ### A2 切换窗口
 
-下面的 `--hub-url` 一律给 hub 的**集群内地址**（k8s 的 Service，或者一个 pod 的地址），不给经入口的公网地址：hub 缩到 0 以后入口还在，答的是它自己的 404 / 503。工具只把 `/healthz` 的 **200** 当「hub 还在服务」，别的回答算没有 hub；根本连不上（DNS、TLS、超时）就拒绝——那说明不了 hub 停没停，先把地址弄对，不要随手加 `--hub-unsure-ok`。
+下面的 `--hub-url` 一律给 hub 的**集群内地址**（k8s 的 Service，或者一个 pod 的地址），不给经入口的公网地址：hub 缩到 0 以后入口还在，答的是它自己的 404 / 503。工具把 `/healthz` 的 **200** 当「hub 还在服务」、只把 **404 / 421** 当没有 hub；5xx（hub 启动中、过载也这么答）、别的回答、根本连不上（DNS、TLS、超时）都算说不清、拒绝。先把地址弄对、确认 hub 一个 pod 都不剩，不要随手加 `--hub-probe-unsure-ok`（`reseal-hub` 上叫 `--hub-unsure-ok`）。
 
 1. **停 hub**（所有副本：k8s 缩到 0，或停掉进程）。**窗口从这里开始。**
    - 窗口里，新签通行证、续期、机器租约都答不了。
@@ -179,7 +179,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
    ```
    - `--back` 不加 `--yes` 只是 dry run，第一条就是看计划。`--yes` 要 `--hub-stopped`；`--hub-url` 再探 `<地址>/healthz`，答 200 就拒绝。
    - `HUB_DB` 的角色必须是 hub 自己的那个，或带 `pg_read_all_stats` 的（见 A1 开头）：否则下一条的会话检查看不见在跑的 hub。
-   - hub 的库在 Postgres 上时，工具还会查这个库上有没有别的会话（`pg_stat_activity`），有就列出来并拒绝。一个个查清：hub 副本、定时任务、管理脚本。只有确认每个都不写，才加 `--hub-unsure-ok`——它现在同时放过 `--hub-url` 探测没答上这一项（CRED-GATEWAY.md §5.8 N3），两项都查清了才加。SQLite 看不到别的进程，只靠 `--hub-stopped` 和探测。
+   - hub 的库在 Postgres 上时，工具还会查这个库上有没有别的会话（`pg_stat_activity`），有就列出来并拒绝。一个个查清：hub 副本、定时任务、管理脚本。只有确认每个都不写，才加 `--hub-sessions-ok`；它只放过这一项，探测那一项另是 `--hub-probe-unsure-ok`。SQLite 看不到别的进程，只靠 `--hub-stopped` 和探测。
    - 两端是同一个库（按库的身份判，不按字符串）时拒绝。
    - `--prune`：远程期间在核心删掉的来源、解除的吊销，hub 那边也删掉。不加，删掉的来源回到 hub 会复活、解除的吊销又生效。
    - 核对点：退出码 0；每张表 `still to move 0`、`conflict 0`、没有 `changed meanwhile`；来源和吊销两张表写的是 `delete N`，N 和 dry run 一样、和远程期间的删除对得上。`prune refused` 的处理同 A2 第 2 步。
