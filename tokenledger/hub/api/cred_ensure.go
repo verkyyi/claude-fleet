@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -171,7 +172,11 @@ func (s *Server) credDocsEnsureAt(ctx context.Context, principal, endpoint strin
 		select {
 		case <-f.done:
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for the push: %w", ctx.Err())
+			err := fmt.Errorf("waiting for the push: %w", ctx.Err())
+			if f.inCore.Load() > 0 {
+				return &credCoreSlow{err}
+			}
+			return err
 		}
 		if f.seq >= s0 {
 			if f.err != nil {
@@ -201,7 +206,63 @@ type credEnsureState struct {
 	passRead time.Time
 	// sem bounds the ensure flights in the air at once (L4)
 	sem chan struct{}
+	// passRefused: what the latest pass applied found refused (passSaw) — a
+	// key this replica still sees refused (R1)
+	passRefused map[string]bool
+	// the shared record as last read (dbAll, R7): for credRefusedCacheTTL,
+	// one read in the air at a time; dropped by this replica's own writes
+	all     map[string]time.Time
+	allAt   time.Time
+	allErr  error
+	allWait chan struct{}
+	// lift lifts a document's hold at the core once this replica sees the
+	// core hold its current body (credHoldLiftLater; nil embedded)
+	lift func(hk string)
 }
+
+// credRefusedCacheTTL is how long one read of the shared record answers
+// every call (R7: during an incident every call is past the window).
+const credRefusedCacheTTL = time.Second
+
+// dbAll is the shared record, read at most once per credRefusedCacheTTL and
+// once at a time (callers in the meantime wait for that read).
+func (e *credEnsureState) dbAll(db credRefusedDB) (map[string]time.Time, error) {
+	e.mu.Lock()
+	for {
+		if !e.allAt.IsZero() && time.Since(e.allAt) < credRefusedCacheTTL {
+			all := e.all
+			e.mu.Unlock()
+			return all, nil
+		}
+		w := e.allWait
+		if w == nil {
+			break
+		}
+		e.mu.Unlock()
+		<-w
+		e.mu.Lock()
+		if e.allErr != nil {
+			err := e.allErr
+			e.mu.Unlock()
+			return nil, err
+		}
+	}
+	w := make(chan struct{})
+	e.allWait = w
+	e.mu.Unlock()
+	all, err := db.CredRefusedAll()
+	e.mu.Lock()
+	e.allWait, e.allErr = nil, err
+	if err == nil {
+		e.all, e.allAt = all, time.Now()
+	}
+	e.mu.Unlock()
+	close(w)
+	return all, err
+}
+
+// dropAllLocked forgets the cached record (this replica just wrote it).
+func (e *credEnsureState) dropAllLocked() { e.allAt = time.Time{} }
 
 // credEnsuredDocs: at version seq the core was seen to hold these keys of
 // one key set ("<half> <key>" → the sha256 of the body it took; "" — it
@@ -218,7 +279,33 @@ type credFlight struct {
 	done chan struct{}
 	err  error
 	deps map[string]bool
+	// inCore counts the flight's calls to the core in the air (L1 of
+	// #5896's review: a caller whose wait ends while one is tells a hung
+	// core from a wait for a place or a translation)
+	inCore atomic.Int32
 }
+
+// credFlightKey carries the flight in its context, for the core calls.
+type credFlightKey struct{}
+
+// credInCore counts one core call of the flight ctx carries; call the
+// returned func when it returns.
+func credInCore(ctx context.Context) func() {
+	f, _ := ctx.Value(credFlightKey{}).(*credFlight)
+	if f == nil {
+		return func() {}
+	}
+	f.inCore.Add(1)
+	return func() { f.inCore.Add(-1) }
+}
+
+// credCoreSlow is an ensure whose caller's wait ran out while the flight
+// was waiting on the core itself — not on a place among the flights, a
+// translation or another flight (svcDispatch counts only these, R5).
+type credCoreSlow struct{ err error }
+
+func (e *credCoreSlow) Error() string { return e.err.Error() }
+func (e *credCoreSlow) Unwrap() error { return e.err }
 
 // credRefusal is one document body the core refused, and when.
 type credRefusal struct {
@@ -282,6 +369,9 @@ func (e *credEnsureState) refuse(hk, sha, why string, now time.Time) {
 // earlier one — another replica's, before a restart — wins).
 func (e *credEnsureState) marked(db credRefusedDB, hk string, now time.Time) {
 	t, err := db.CredRefusedMark(hk, now)
+	e.mu.Lock()
+	e.dropAllLocked()
+	e.mu.Unlock()
 	if err != nil {
 		log.Printf("credgate push: record the refusal of %s: %v", hk, err)
 		return
@@ -308,8 +398,10 @@ func (e *credEnsureState) sinceLocked(hk string, t time.Time) bool {
 	return true
 }
 
-func (e *credEnsureState) took(hk string) {
-	now := time.Now()
+// took: an ensure that read at read saw the core hold hk's current body.
+// The shared record is cleared only of a refusal recorded before read —
+// another replica's later refusal may be of a later body (R2).
+func (e *credEnsureState) took(hk string, read time.Time) {
 	e.mu.Lock()
 	if _, was := e.refused[hk]; was {
 		delete(e.refused, hk)
@@ -320,8 +412,15 @@ func (e *credEnsureState) took(hk string) {
 	db := e.db
 	e.mu.Unlock()
 	if aged && db != nil {
-		if err := db.CredRefusedClear(hk, now); err != nil {
+		if err := db.CredRefusedClear(hk, read); err != nil {
 			log.Printf("credgate push: clear the refusal of %s: %v", hk, err)
+		}
+		e.mu.Lock()
+		e.dropAllLocked()
+		lift := e.lift
+		e.mu.Unlock()
+		if lift != nil {
+			lift(hk)
 		}
 	}
 }
@@ -344,6 +443,10 @@ func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time
 		return
 	}
 	e.passRead = read
+	e.passRefused = map[string]bool{}
+	for hk := range refused {
+		e.passRefused[hk] = true
+	}
 	var mark []string
 	for hk := range refused {
 		if e.sinceLocked(hk, now) {
@@ -368,7 +471,7 @@ func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time
 	for hk := range e.refused {
 		keep[hk] = true
 	}
-	db := e.db
+	db, lift := e.db, e.lift
 	e.mu.Unlock()
 	if db == nil {
 		return
@@ -387,8 +490,15 @@ func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time
 		}
 		if err := db.CredRefusedClear(hk, read); err != nil {
 			log.Printf("credgate push: clear the refusal of %s: %v", hk, err)
+			continue
+		}
+		if lift != nil {
+			lift(hk) // the core takes it: its hold goes
 		}
 	}
+	e.mu.Lock()
+	e.dropAllLocked()
+	e.mu.Unlock()
 }
 
 // refusedAges is how long each document refused now has been refused.
@@ -481,6 +591,7 @@ func (e *credOwnRefused) Error() string {
 func (s *Server) ensureFlight(f *credFlight, id, principal, endpoint string, ms []string, prev *credEnsuredDocs) {
 	ctx, cancel := context.WithTimeout(context.Background(), credPushTimeout)
 	defer cancel()
+	ctx = context.WithValue(ctx, credFlightKey{}, f)
 	e := &s.credEnsured
 	var shas map[string]string
 	var deps map[string]bool
@@ -530,6 +641,7 @@ func (e *credEnsureState) acquire(ctx context.Context) error {
 }
 
 func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint string, ms []string, prev *credEnsuredDocs) (map[string]string, map[string]bool, func(), error) {
+	read := time.Now() // before the translation's read: what took clears up to (R2)
 	settings, err := s.Store.FleetSettingsNow()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("translate: %w", err)
@@ -577,7 +689,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 			hk, sha := half.name+" "+k, docSHA(half.want[k])
 			if st, held := have[k]; held && st.SHA == sha {
 				seen[hk] = sha
-				e.took(hk)
+				e.took(hk, read)
 				continue
 			} else if held && st.Version >= v {
 				seen[hk] = "" // a newer read than ours: not ours to replace
@@ -598,7 +710,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				seen[hk] = "" // the core holds this key (or its tombstone) at v or later
 			case err == nil:
 				seen[hk] = sha
-				e.took(hk)
+				e.took(hk, read)
 				if _, held := have[k]; !held && half.name == "policy" {
 					fresh[k] = true
 				}
@@ -653,6 +765,7 @@ func credNoAnswer(err error) error {
 // when all is set. A core that does not know the keyed read (older than this
 // hub) refuses it: every stamp is read instead.
 func (s *Server) ensureStamps(ctx context.Context, half credHalf, keys []string, all bool) (map[string]credgate.DocStamp, error) {
+	defer credInCore(ctx)()
 	if all {
 		return half.stamps(ctx)
 	}
@@ -780,6 +893,7 @@ func ensureCall(ctx context.Context, do func() error) (stale bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	defer credInCore(ctx)()
 	if err := do(); err != nil {
 		if errors.Is(err, corestore.ErrStaleDoc) {
 			return true, nil
@@ -1058,10 +1172,23 @@ func (s *Server) credStaleFor(deps map[string]bool, window time.Duration) error 
 	// it since); this read happens only past a window, never on a quiet day
 	ages := map[string]time.Duration{}
 	if db := s.credEnsured.dbOf(); db != nil {
-		all, err := db.CredRefusedAll()
+		all, err := s.credEnsured.dbAll(db)
 		if err == nil {
 			for _, hk := range cand {
 				if t, ok := all[hk]; ok {
+					ages[hk] = now.Sub(t)
+				} else if since, still := s.credEnsured.stillRefused(hk); still {
+					// this replica still sees it refused and the record is
+					// missing — its write failed: written again with this
+					// replica's start, never a restarted clock (R1)
+					t, err := db.CredRefusedMark(hk, since)
+					s.credEnsured.mu.Lock()
+					s.credEnsured.dropAllLocked()
+					s.credEnsured.mu.Unlock()
+					if err != nil {
+						log.Printf("credgate push: record the refusal of %s again: %v", hk, err)
+						t = since
+					}
 					ages[hk] = now.Sub(t)
 				} else {
 					s.credEnsured.forgetAge(hk)
@@ -1159,4 +1286,33 @@ func (s *Server) credMoveLater(move func()) {
 		defer func() { <-credMoves }()
 		move()
 	}()
+}
+
+// stillRefusedAll is every document this replica still sees refused, and
+// when it began (credHoldPass writes back the ones the shared record lacks).
+func (e *credEnsureState) stillRefusedAll() map[string]time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := map[string]time.Time{}
+	for hk, since := range e.since {
+		if _, ens := e.refused[hk]; ens || e.passRefused[hk] {
+			out[hk] = since
+		}
+	}
+	return out
+}
+
+// stillRefused: this replica's latest word on hk is a refusal (an ensure's
+// not since taken, or the latest pass's), and when it began.
+func (e *credEnsureState) stillRefused(hk string) (time.Time, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	since, aged := e.since[hk]
+	if !aged {
+		return time.Time{}, false
+	}
+	if _, ens := e.refused[hk]; ens || e.passRefused[hk] {
+		return since, true
+	}
+	return time.Time{}, false
 }

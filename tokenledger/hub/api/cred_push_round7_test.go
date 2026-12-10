@@ -19,8 +19,8 @@ import (
 // is the database's — a restart keeps it, replicas share it; the ack path
 // translates nothing before the handler and runs one pass at a time; a gated
 // write is translated only once past its route's authentication; svcDispatch
-// stops a tick only when the core gives no answer; a live pass is not
-// reached by the fail-closed (the gap §5.8 states).
+// stops a tick only when the core gives no answer; a live pass is held at
+// the core once its document has been refused past the window.
 
 // TestCredRefusedClockSurvivesRestart (M-a): a refusal, then a new Server on
 // the same database — the window runs from the first refusal, not from the
@@ -106,13 +106,15 @@ func TestCredRefusedClockSharedByReplicas(t *testing.T) {
 	}
 }
 
-// TestCredLivePassPastWindowGap (M-b, the gap §5.8 states): the fail-closed
-// is the hub's — the passes it would mint or renew. A pass minted before the
-// window ran out keeps resolving at the core after it (until it expires or
-// is revoked); only new mints fail closed.
-func TestCredLivePassPastWindowGap(t *testing.T) {
+// TestCredLivePassHeldPastWindow (M1's live passes, H1 of #5896's review):
+// a pass minted before the window ran out resolves through the proxy until
+// the window passes; then the pusher holds it at the core — resolve answers
+// credgate_stale, renew a retryable 503, and nothing is revoked. Once the
+// core takes the document the SAME pass resolves again, no new mint. A hold
+// the hub stops asserting expires by itself.
+func TestCredLivePassHeldPastWindow(t *testing.T) {
 	h, _, _ := svcEnvRig(t)
-	remoteCoreVault(t, h, func(v *credvault.Vault) {
+	core := remoteCoreVault(t, h, func(v *credvault.Vault) {
 		exp := time.Now().Add(365 * 24 * time.Hour)
 		if err := v.Put("gh:1005", credvault.Claude, "own", credvault.Secret{SetupToken: "sk-ant-oat01-core-own", ExpiresAt: &exp}); err != nil {
 			t.Fatal(err)
@@ -120,6 +122,7 @@ func TestCredLivePassPastWindowGap(t *testing.T) {
 	})
 	h.srv.CredProxyToken = cpToken
 	h.srv.CredRefusedWindow = 500 * time.Millisecond
+	logs := captureLogLines(t)
 	if err := h.srv.Store.SetFleetSetting(longPoolPause, "on", time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -128,13 +131,83 @@ func TestCredLivePassPastWindowGap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a mint within the window: %v", err)
 	}
-	time.Sleep(600 * time.Millisecond)
-	if _, _, err := h.srv.runnerPass(store.RunnerTask{ID: 2, Principal: "gh:1005", Agent: "claude", DeadlineAt: &deadline}, time.Now()); !errors.Is(err, credgate.ErrUnavailable) {
-		t.Fatalf("a mint past the window: %v; want fail closed", err)
+	resolve := func() map[string]any {
+		t.Helper()
+		var ro map[string]any
+		if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code != http.StatusOK {
+			t.Fatalf("resolve: %d %v", code, ro)
+		}
+		return ro
 	}
-	var ro map[string]any
-	if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code != http.StatusOK || ro["valid"] != true {
-		t.Fatalf("the live pass past the window: %d %v — if this now fails closed, strike the M1 gap in §5.8", code, ro)
+	h.srv.credHoldPass(context.Background(), time.Now()) // within the window: nothing held
+	if ro := resolve(); ro["valid"] != true {
+		t.Fatalf("the live pass within the window: %v", ro)
+	}
+	time.Sleep(600 * time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); h.srv.RunCredPush(ctx) }()
+	stop := func() { cancel(); <-done }
+	defer func() {
+		if ctx.Err() == nil {
+			stop()
+		}
+	}()
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		ro := resolve()
+		if ro["valid"] != true {
+			if ro["error"] != credgate.CredgateStale {
+				t.Fatalf("held pass: %v; want error %s", ro, credgate.CredgateStale)
+			}
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the live pass still resolves past the window: %v", ro)
+		}
+	}
+	var refusal *credgate.Refusal
+	if _, err := h.srv.CredRemote.RenewPass(credgate.Claims{}, pass, time.Now()); !errors.As(err, &refusal) ||
+		refusal.Status != http.StatusServiceUnavailable || refusal.Code != credgate.CredgateStale {
+		t.Fatalf("renew of a held pass: %v; want 503 %s", err, credgate.CredgateStale)
+	}
+	if live, err := core.SessionCreds(true, time.Now(), 10); err != nil || len(live) == 0 {
+		t.Fatalf("held, not revoked: %d live pass(es) at the core, %v", len(live), err)
+	}
+	if n := logs.count("the passes judged by it are held"); n != 1 {
+		t.Fatalf("%d hold lines; want one (asserted again quietly)", n)
+	}
+	// the refused document goes (the pause is lifted): the core holds what
+	// the hub has, the pass resolves again — the same pass
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if ro := resolve(); ro["valid"] == true {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the hold was not lifted once the core takes the documents\n%s", logs.buf.String())
+		}
+	}
+	// a hold the hub stops asserting expires by itself (2 × the window)
+	stop()
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "on", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.srv.pushPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	if _, err := h.srv.pushPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.credHoldPass(context.Background(), time.Now())
+	if ro := resolve(); ro["error"] != credgate.CredgateStale {
+		t.Fatalf("held again: %v", ro)
+	}
+	time.Sleep(h.srv.credHoldTTL() + 200*time.Millisecond)
+	if ro := resolve(); ro["valid"] != true {
+		t.Fatalf("a hold nobody asserted for %s: %v; want it expired", h.srv.credHoldTTL(), ro)
 	}
 }
 

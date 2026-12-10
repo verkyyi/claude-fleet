@@ -403,10 +403,20 @@ func (s *Server) CredRemoteInit() error {
 	if err != nil {
 		return err
 	}
-	// the refusals' shared clock (M1): the same table rule as the version's
-	if err := s.Store.EnsureCredRefused(); err != nil {
+	// the refusals' shared clock (M1): the same table rule as the version's,
+	// the same retry (R6)
+	for try := 0; try < 3; try++ {
+		if err = s.Store.EnsureCredRefused(); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
 		return err
 	}
+	s.credEnsured.mu.Lock()
+	s.credEnsured.lift = s.credHoldLiftLater
+	s.credEnsured.mu.Unlock()
 	if err := s.credEnsured.useDB(s.Store); err != nil {
 		return err
 	}
@@ -591,20 +601,31 @@ type wireResult struct {
 	wrote      int               // pushes and drops the core took
 }
 
-// credCoreUnreachable: err is a call that got no answer from the core — the
-// transport failed, timed out or was cancelled, or what stands in front of
-// the core answered for it (502 · 503 · 504). An answer the core gave (a
-// 4xx, a 500, an error it encoded) is about that call, not the core.
+// credCoreUnreachable: err is a call that got no verdict from the core on
+// that document — the transport failed, timed out or was cancelled; what
+// stands in front of the core answered for it (502 · 503 · 504, an ingress's
+// 413); or the core answered as a core that is not well (401 / 403 — the hub
+// is not let in; 429, its replay table full; a 5xx; an error it encoded that
+// is not a verdict, its storage failing). All of these are the core giving no
+// answer, never a refusal of the key (M2 of #5896's review: they once counted
+// as refusals and fed the M1 clock). Only credKeyRefused is a refusal; a
+// stale document (corestore.ErrStaleDoc) is neither.
 func credCoreUnreachable(err error) bool {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return true
-	}
+	return err != nil && !errors.Is(err, corestore.ErrStaleDoc) && !credKeyRefused(err)
+}
+
+// credKeyRefused: the core refused this one document — its own 400 for
+// arguments it will not take (an empty or too-long key, a version too far
+// past its clock), or its own 413 for a body over its limit (code "body" —
+// an ingress's 413 carries no core code).
+func credKeyRefused(err error) bool {
 	var u *credgate.Unavailable
 	if errors.As(err, &u) {
-		switch u.Status {
-		case 0, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			return true
-		}
+		return u.Status == http.StatusBadRequest || (u.Status == http.StatusRequestEntityTooLarge && u.Code == "body")
+	}
+	var r *credgate.Refusal
+	if errors.As(err, &r) {
+		return r.Status == http.StatusBadRequest
 	}
 	return false
 }
@@ -991,6 +1012,9 @@ func (s *Server) RunCredPush(ctx context.Context) {
 		}
 		s.credPushed.outcome(refused, err, started, time.Now(), genAtStart, s.Store.CredDocsGen())
 		s.credRefusedWarn(time.Now())
+		// the passes judged by a document refused past the window are held
+		// at the core (M1), after a good pass only (M2)
+		s.credHoldAfterPass(ctx, err == nil, started)
 		if err != nil {
 			hold := time.After(backoff)
 			backoff = min(2*backoff, CredPushEvery)
@@ -1258,14 +1282,16 @@ const CredgateWarning = "credgate_warning"
 // refused before the write and still refused after, unchanged, is not this
 // write's.
 func (s *Server) credAckWrite(w http.ResponseWriter, r *http.Request, next http.Handler) {
-	t0, gen := time.Now(), s.Store.CredDocsGen()
+	// the refused bodies are read BEFORE the handler (R3): a pass landing
+	// between the write's commit and this read would otherwise count the
+	// write's own refusal as one from before it
+	t0, gen, before := time.Now(), s.Store.CredDocsGen(), s.credRefusedBodies()
 	bw := &bufferedWriter{h: http.Header{}}
 	next.ServeHTTP(bw, r)
 	if bw.status == 0 || bw.status < 200 || bw.status >= 300 || s.Store.CredDocsGen() == gen {
 		bw.flush(w)
 		return
 	}
-	before := s.credRefusedBodies()
 	p := s.credAckPass(time.Now())
 	// the wait is counted from the request's start (a handler that already
 	// waited on the core — ForgetPass — does not wait twice), at least

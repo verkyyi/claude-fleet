@@ -85,6 +85,13 @@ const ResolvePath = "/v1/fleet/credproxy/resolve"
 // policy checks; it must never be inferred from an authentication failure.
 const ClaudePoolUnavailable = "claude_pool_unavailable"
 
+// CredgateStale is a resolve's code for a pass the credential gateway core
+// holds (credgate.CredgateStale): a document it is judged by has been refused
+// past the hub's window. Not the pass's end — answered 503 with Retry-After,
+// which a client retries; the pass resolves again once the core takes the
+// document (CRED-GATEWAY §5.8 M1).
+const CredgateStale = "credgate_stale"
+
 // MaxCacheTTL bounds CacheTTL: the issue's "≤ 30 s" verify cache.
 const MaxCacheTTL = 30 * time.Second
 
@@ -691,6 +698,13 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, provider string) {
 		// a status no client retries
 		a.status, _ = refuseCode(w, provider, http.StatusForbidden, "permission_error", res.Error, res.Reason)
 		a.why = res.Error
+		return
+	}
+	if !res.Valid && res.Error == CredgateStale {
+		w.Header().Set("Retry-After", "30")
+		a.status, _ = refuseCode(w, provider, http.StatusServiceUnavailable, "api_error", CredgateStale,
+			"the credential gateway is catching up with a policy change; retry")
+		a.why = CredgateStale
 		return
 	}
 	if !res.Valid && res.Error == CodexContinuationUnavailable {

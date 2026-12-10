@@ -42,11 +42,16 @@ type coreFront struct {
 	oldStamps atomic.Bool  // a core older than the keyed stamps read: it refuses one
 	stampsOf  atomic.Int64 // keyed stamps reads seen
 	refuseAll atomic.Bool  // every push of a body refused
+	holds     atomic.Int64 // hold-stale calls seen
+	failPush  atomic.Int64 // each push of a body answered with this status (no core code)
 }
 
 func (f *coreFront) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/passes/hold-stale") {
+			f.holds.Add(1)
+		}
 		if d := time.Duration(f.delay.Load()); d > 0 {
 			time.Sleep(d)
 		}
@@ -67,6 +72,15 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 			_, _ = io.Copy(io.Discard, r.Body) // read, so the server sees the caller give up
 			<-r.Context().Done()               // connected; no answer until the caller gives up
 			return
+		}
+		if st := int(f.failPush.Load()); st != 0 {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte(`"body":`)) {
+				w.WriteHeader(st)
+				_, _ = w.Write([]byte("not the core's answer"))
+				return
+			}
 		}
 		if f.refuseAll.Load() {
 			body, _ := io.ReadAll(r.Body)

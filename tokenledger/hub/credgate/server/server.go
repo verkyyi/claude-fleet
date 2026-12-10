@@ -99,6 +99,10 @@ type Server struct {
 	locks lockWords
 	mux   *http.ServeMux
 	pats  []string
+	// holds: the documents the hub said were refused past its window
+	// (gw.HoldStale, CRED-GATEWAY §5.8 M1) — the passes they judge answer
+	// credgate_stale at resolve and renew, revoked never
+	holds credgate.StaleHolds
 }
 
 // DefaultReplayMax is one caller's share of the replay table: far above any
@@ -737,6 +741,9 @@ func (s *Server) call(ctx context.Context, rt credgate.Route, caller *corestore.
 		return nil, vaultOff()
 	}
 	core, hub := s.coreFor(&cl)
+	if out, held, err := s.heldCall(core, rt.Name, args); held {
+		return out, err
+	}
 	switch rt.Name {
 	case "EvalBudgets":
 		if fullRange(caller) {
@@ -1151,6 +1158,10 @@ func (s *Server) proxyResolve(w http.ResponseWriter, r *http.Request, _ *coresto
 	if !s.ready(w, core) {
 		return
 	}
+	if held, ok := s.heldResolve(core, req, s.cfg.Now()); ok {
+		writeJSON(w, http.StatusOK, held)
+		return
+	}
 	out, err := core.Resolve(r.Context(), req, s.cfg.Now())
 	if err != nil {
 		s.coreRefuse(w, err)
@@ -1481,7 +1492,7 @@ const TombstoneMaxAge = 7 * 24 * time.Hour
 func (s *Server) special(name string) (specialFn, bool) {
 	st := s.cfg.Store
 	forget := func() { core, _ := s.coreFor(nil); core.ForgetPass("") }
-	put := func(store func(corestore.Doc) (bool, error)) specialFn {
+	put := func(half string, store func(corestore.Doc) (bool, error)) specialFn {
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var d PushDoc
 			if err := decodeArgs(args, &d); err != nil {
@@ -1500,12 +1511,13 @@ func (s *Server) special(name string) (specialFn, bool) {
 				return nil, err
 			}
 			if applied {
+				s.holds.Drop(half + " " + d.Key) // the core takes it: the hold on it goes
 				forget()
 			}
 			return encodeOut(nil, applied)
 		}
 	}
-	del := func(get func(string) (*corestore.Doc, error), rm func(string, int64) (bool, error)) specialFn {
+	del := func(half string, get func(string) (*corestore.Doc, error), rm func(string, int64) (bool, error)) specialFn {
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var key string
 			var version int64
@@ -1526,6 +1538,7 @@ func (s *Server) special(name string) (specialFn, bool) {
 			if err != nil {
 				return nil, err
 			}
+			s.holds.Drop(half + " " + key)
 			forget()
 			return encodeOut(nil, gone)
 		}
@@ -1576,13 +1589,13 @@ func (s *Server) special(name string) (specialFn, bool) {
 	case credgate.GWBudgetKeys:
 		return stamps(st.CredgateBudgets, st.CredgateBudget), true
 	case credgate.GWPutPolicy:
-		return put(st.PutCredgatePolicy), true
+		return put("policy", st.PutCredgatePolicy), true
 	case credgate.GWDeletePolicy:
-		return del(st.CredgatePolicy, st.DeleteCredgatePolicy), true
+		return del("policy", st.CredgatePolicy, st.DeleteCredgatePolicy), true
 	case credgate.GWPutBudget:
-		return put(st.PutCredgateBudget), true
+		return put("budget", st.PutCredgateBudget), true
 	case credgate.GWDeleteBudget:
-		return del(st.CredgateBudget, st.DeleteCredgateBudget), true
+		return del("budget", st.CredgateBudget, st.DeleteCredgateBudget), true
 	case credgate.GWEvents:
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var after int64
@@ -1621,6 +1634,27 @@ func (s *Server) special(name string) (specialFn, bool) {
 			forget()
 			return encodeOut(nil, n)
 		}, true
+	case credgate.GWHoldStale:
+		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
+			var hk string
+			var scope credgate.PassScope
+			var ttl time.Duration
+			if err := decodeArgs(args, &hk, &scope, &ttl); err != nil {
+				return nil, err
+			}
+			if hk == "" || len(hk) > 600 || (ttl > 0 && scope.Empty()) {
+				return nil, &badArgs{"a hold is {document, a scope that names someone, ttl}"}
+			}
+			now := s.cfg.Now()
+			var until time.Time
+			if ttl > 0 {
+				until = now.Add(min(ttl, credgate.StaleHoldMax)) // the core's clock, at most StaleHoldMax
+			}
+			if fresh := s.holds.Set(hk, scope, until, now); fresh && ttl > 0 {
+				s.cfg.Logf("credgate: hold %s: the hub says it is refused past its window (until %s)", oneLine(hk), until.UTC().Format(time.RFC3339))
+			}
+			return encodeOut(nil, ttl > 0)
+		}, true
 	case credgate.GWRekey:
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var from, to string
@@ -1652,4 +1686,69 @@ func (s *Server) special(name string) (specialFn, bool) {
 		}, true
 	}
 	return nil, false
+}
+
+// heldResolve is a resolve's answer for a pass a hold covers (gw.HoldStale):
+// not valid, code credgate_stale — the central proxy answers its client 503,
+// retry — and nothing about the pass changes. ok false: no hold covers it
+// (or it does not verify: the resolve answers that as always).
+func (s *Server) heldResolve(core credgate.Core, req credproxy.ResolveRequest, now time.Time) (credgate.CredProxyResolve, bool) {
+	if !s.anyHold(now) {
+		return credgate.CredProxyResolve{}, false
+	}
+	v, _ := core.VerifyPass(req.Cred, "", req.Provider, false, now)
+	if !v.Valid {
+		return credgate.CredProxyResolve{}, false
+	}
+	hk := s.holds.Held(v.Principal, v.Machine, now)
+	if hk == "" {
+		return credgate.CredProxyResolve{}, false
+	}
+	return credgate.CredProxyResolve{Valid: false, Error: credgate.CredgateStale, Reason: credgate.CredgateStale +
+		": a document this pass is judged by is not at the credential gateway core yet; retry",
+		ID: v.ID, Principal: v.Principal, WorkerID: v.WorkerID, Machine: v.Machine, Exp: v.Exp, Provider: req.Provider,
+		SessionPub: core.PassPub(), SessionPubPrev: core.PassPubPrev()}, true
+}
+
+// anyHold: some hold is in force (the resolve path's one read while none).
+func (s *Server) anyHold(now time.Time) bool { return s.holds.Any(now) }
+
+// heldCall answers the hub's Resolve and RenewPass for a held pass: the
+// resolve as heldResolve, the renew a 503 credgate_stale refusal — the
+// node's proxy keeps the pass and retries. held false: run the route.
+func (s *Server) heldCall(core credgate.Core, name string, args []json.RawMessage) ([]json.RawMessage, bool, error) {
+	if name != "Resolve" && name != "RenewPass" {
+		return nil, false, nil
+	}
+	now := s.cfg.Now()
+	if !s.anyHold(now) {
+		return nil, false, nil
+	}
+	if name == "Resolve" {
+		var req credproxy.ResolveRequest
+		var asked time.Time
+		if decodeArgs(args, &req, &asked) != nil {
+			return nil, false, nil
+		}
+		held, ok := s.heldResolve(core, req, now)
+		if !ok {
+			return nil, false, nil
+		}
+		out, err := encodeOut(nil, held)
+		return out, true, err
+	}
+	var tok string
+	var asked time.Time
+	if decodeArgs(args, &tok, &asked) != nil {
+		return nil, false, nil
+	}
+	v, _ := core.VerifyPass(tok, "", "", false, now)
+	if !v.Valid {
+		return nil, false, nil
+	}
+	if s.holds.Held(v.Principal, v.Machine, now) == "" {
+		return nil, false, nil
+	}
+	return nil, true, &credgate.Refusal{Status: http.StatusServiceUnavailable, Code: credgate.CredgateStale,
+		Message: "a document this pass is judged by is not at the credential gateway core yet; retry"}
 }

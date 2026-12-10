@@ -732,6 +732,13 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 	if sl, ok := s.SvcRunner.(svcSlotted); ok {
 		free = sl.FreeSlots(settings)
 	}
+	timeouts := 0 // ensures that ran out of time on the core this tick (remote only, R5)
+	if s.CredRemote != nil && len(principals) > 1 {
+		// remote only: the tick may end early (R5), so it starts one service
+		// further each time; embedded keeps the store's order
+		k := int(s.svcTurn.Add(1) % uint64(len(principals)))
+		principals = append(append([]string(nil), principals[k:]...), principals[:k]...)
+	}
 	for _, p := range principals {
 		if free == 0 {
 			break
@@ -754,6 +761,19 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 				var down *credDown
 				if errors.As(err, &down) {
 					return // the core is not answering: nothing else either
+				}
+				// a hung core answers no ensure in time (R5): one wait that
+				// ran out on the core itself (credCoreSlow — never a wait for
+				// a place or a translation, L-1) while the pusher's last pass
+				// also found the core down, or a second one in this tick,
+				// ends the tick — not every service waiting its 2 s in turn.
+				// The order turns each tick (rotate), so the same services
+				// are not always the ones left for the next
+				var slow *credCoreSlow
+				if errors.As(err, &slow) {
+					if timeouts++; timeouts > 1 || s.credCoreDown() {
+						return
+					}
 				}
 				continue
 			}

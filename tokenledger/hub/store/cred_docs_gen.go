@@ -167,17 +167,20 @@ func (s *Store) AnotherReplica() (*Store, error) {
 // EnsureCredRefused runs in api CredRemoteInit, beside EnsureCredDocsSeq;
 // embedded there is no table and nothing reads or writes it.
 
-// EnsureCredRefused makes the table (remote only).
+// EnsureCredRefused makes the table (remote only): when the core began
+// refusing each document.
 func (s *Store) EnsureCredRefused() error {
 	_, err := s.write.Exec(`CREATE TABLE IF NOT EXISTS credgate_refused (hk TEXT PRIMARY KEY, since BIGINT NOT NULL)`)
 	return err
 }
 
-// CredRefusedMark records that the core refuses hk, first seen at at — an
-// earlier record (this replica's, another's, before a restart) is kept — and
-// returns the record's time.
+// CredRefusedMark records that the core refuses hk, seen at at, keeping the
+// EARLIEST time recorded (this replica's, another's, before a restart — an
+// earlier at lowers it), and returns the record's time.
 func (s *Store) CredRefusedMark(hk string, at time.Time) (time.Time, error) {
-	if _, err := s.write.Exec(s.d.insertIgnore(`INSERT OR IGNORE INTO credgate_refused (hk, since) VALUES (?, ?)`), hk, at.UnixMicro()); err != nil {
+	if _, err := s.write.Exec(`INSERT INTO credgate_refused (hk, since) VALUES (?, ?)
+		ON CONFLICT (hk) DO UPDATE SET since = CASE WHEN excluded.since < credgate_refused.since THEN excluded.since ELSE credgate_refused.since END`,
+		hk, at.UnixMicro()); err != nil {
 		return at, err
 	}
 	var v int64
