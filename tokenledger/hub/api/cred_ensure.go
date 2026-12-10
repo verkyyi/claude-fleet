@@ -532,22 +532,13 @@ func (e *credEnsureState) refusedLately(hk, sha string, now time.Time) bool {
 	return ok && r.sha == sha && now.Sub(r.at) < credRefusedTTL
 }
 
-// credRefusedKeepTTL is how long a refusal counts as current
-// (refusedKeys: /healthz, credgate_push_refused, the service holds) — longer
-// than the pusher's slowest retry (CredPushEvery), so a refusal the passes
-// keep seeing is not dropped and seen again between two of them (a flapping
-// alert, #5909 review). An ensure still pushes a refused body again after
-// credRefusedTTL.
-const credRefusedKeepTTL = 2 * CredPushEvery
-
-// refusedKeys is every key an ensure or a pass saw refused within
-// credRefusedKeepTTL.
+// refusedKeys is every key an ensure saw refused within credRefusedTTL.
 func (e *credEnsureState) refusedKeys(now time.Time) []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	var out []string
 	for hk, r := range e.refused {
-		if now.Sub(r.at) < credRefusedKeepTTL {
+		if now.Sub(r.at) < credRefusedTTL {
 			out = append(out, hk)
 		} else {
 			delete(e.refused, hk)

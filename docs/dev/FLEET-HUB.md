@@ -848,7 +848,7 @@ third, cleared by the mirror that lands (`ReleaseMirrorTick`).
 A hub on the remote credential gateway core says its push's trouble the same
 way (`CredPushAlertTick`, `api/cred_push_alerts.go`, on the alerts leader):
 `credgate_push_refused` once a document the core refuses is min(60 s, window/2)
-old — before the calls judged by it fail closed — cleared once the core refuses
+old — before the calls judged by it fail closed — cleared once a good pass sees the core refuse
 none; `credgate_push_failing` once the push has not reached the core for 2
 minutes (or a change has waited that long), cleared by a good pass with nothing
 waiting past 30 s (its detail's `cause`: `unreachable` or `hub`); and

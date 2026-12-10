@@ -21,7 +21,7 @@ import (
 //     for credPushRefusedAlertAfter(window) — min(60 s, window / 2), so with
 //     the default 5-minute window it rings 4 minutes before the first call
 //     answers 503 refused_stale and the live passes are held. Cleared once
-//     the core refuses none.
+//     a good pass sees the core refuse none.
 //   - credgate_push_failing: the background push has not reached the core
 //     for credPushFailingAfter (2 minutes; the pusher retries from 1 s up to
 //     every 30 s, so a core restart or a deploy stays under it), or the
@@ -101,7 +101,11 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 
 	window := s.credRefusedWindow()
 	switch {
-	case st.Refused == 0:
+	case st.Refused == 0 && st.Failures == 0:
+		// cleared only after a good pass that saw nothing refused: between
+		// two failed passes (an ingress refusing other keys, at the slowest
+		// retry) a refusal can drop out of the count for a moment and come
+		// back (#5909 review) — the alert stays open across that gap
 		s.credPushAlertClear(store.AlertCredgatePushRefused, now)
 	case st.RefusedOldest >= credPushRefusedAlertAfter(window):
 		s.credPushAlertRaise(store.AlertCredgatePushRefused, credPushRefusedDetail{

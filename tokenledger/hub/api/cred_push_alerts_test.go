@@ -258,18 +258,43 @@ func TestCredPushAlertIngress(t *testing.T) {
 	}
 }
 
-// A refusal the passes keep seeing counts as current between two of them at
-// the pusher's slowest retry (CredPushEvery) — the refused alert does not
-// clear and come back (#5909 review, low).
-func TestCredRefusedKeptBetweenRetries(t *testing.T) {
+// A refusal that drops out of the count between two failed passes (an
+// ingress failing every pass, the refusal's memory older than the slowest
+// retry) does not clear the refused alert: only a good pass seeing nothing
+// refused does (#5909 review, low).
+func TestCredRefusedAlertHoldsAcrossFailedPasses(t *testing.T) {
 	h, _, _, _, _ := sessHarness(t)
-	remoteCore(t, h)
-	now := time.Now()
-	h.srv.credEnsured.refuse("policy "+longPoolPause, "sha", "too long", now)
-	if keys := h.srv.credEnsured.refusedKeys(now.Add(CredPushEvery + 5*time.Second)); len(keys) != 1 {
-		t.Fatalf("a refusal seen %s ago dropped: %v", CredPushEvery+5*time.Second, keys)
+	front := &coreFront{}
+	remoteCoreFront(t, h, front)
+	h.srv.CredRefusedWindow = 2 * time.Second // the alert at 1 s
+	start := time.Now()
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "on", start); err != nil {
+		t.Fatal(err)
 	}
-	if keys := h.srv.credEnsured.refusedKeys(now.Add(credRefusedKeepTTL + time.Second)); len(keys) != 0 {
-		t.Fatalf("a refusal not seen for %s still counts: %v", credRefusedKeepTTL, keys)
+	front.ingress.Store(bedrockOnKeyHub)
+	if err := h.srv.Store.SetFleetSetting(bedrockOnKeyHub, "on", start); err != nil {
+		t.Fatal(err)
+	}
+	_ = credPushPassNow(t, h.srv) // fails on the ingress key; the long key refused by the core
+	h.srv.NodeAlertTick(start, time.Now().Add(1500*time.Millisecond))
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); !ok {
+		t.Fatalf("no refused alert: %+v", h.srv.CredPushState(time.Now().Add(1500*time.Millisecond)))
+	}
+	// past the refusal's memory, no pass in between: the count is 0, the
+	// passes still failing — the alert stays
+	h.srv.NodeAlertTick(start, time.Now().Add(credRefusedTTL+time.Second))
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); !ok {
+		t.Fatal("the refused alert cleared between two failed passes")
+	}
+	front.ingress.Store("")
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.NodeAlertTick(start, time.Now())
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); ok {
+		t.Fatal("still open after a good pass with nothing refused")
 	}
 }
