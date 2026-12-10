@@ -1380,6 +1380,12 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 只在一套内部环境里做，按顺序；每一步不对就停在那一步，照最后的「回到内嵌」退回。
 
+**一台在用的 hub 照 [CREDGATE-CUTOVER.md](CREDGATE-CUTOVER.md) 切**（P2a）。它按这里的步号对齐：A0 是第 1–5 步加第 7 步的 seal-probe / seal-check；A1 是第 6 步在 hub 照常服务时先跑的那一遍；A2 是窗口——停 hub，第 6 步再搬一遍增量，重新封存 hub 自己的密文，然后第 7、8 步；A3 是第 9 步加观察期；R1 / R2 是第 10 步。和这 10 步不同的地方有两处：
+
+- 第 8 步要**紧接着**第 7 步全部做完。远程接法下 hub 不替代理转问核心，还指着 hub 的代理答 503（P2a 演练实测）。
+- 第 10 步多出导回和重封回去两件事。
+
+
 核心作为独立服务的 k8s 清单（Deployment / Service / PVC、示例覆盖层）和 hub、中心代理切到远程的配置清单在 [`deploy/k8s/credgate`](../../deploy/k8s/credgate/README.md)。
 
 1. **核心的机器和库**：一台只有核心跑的机器（或容器），一个新库（`CCQUOTA_CREDGATE_DB` 指向 SQLite 文件，或在核心自己的环境里设 `CCQUOTA_DB_URL` 用 Postgres）。不要和 hub 共用一个库。
