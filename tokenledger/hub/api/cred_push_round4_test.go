@@ -45,6 +45,7 @@ type coreFront struct {
 	holds     atomic.Int64 // hold-stale calls seen
 	failPush  atomic.Int64 // each push of a body answered with this status (no core code)
 	ingress   atomic.Value // string: a push of this key's body answered 400 with no core code (an ingress)
+	oldLogins atomic.Bool  // a core older than the §2.16 login routes: they answer 404
 	holdMu    sync.Mutex
 	holdArgs  []string // each hold-stale call's arguments, as sent
 }
@@ -61,6 +62,11 @@ func (f *coreFront) holdCalls() []string {
 func (f *coreFront) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
+		if f.oldLogins.Load() && (strings.HasPrefix(r.URL.Path, "/v1/gw/logins") && !strings.Contains(r.URL.Path, "/logins/") ||
+			strings.HasSuffix(r.URL.Path, "/logins/finish") || strings.HasSuffix(r.URL.Path, "/logins/token") || strings.HasSuffix(r.URL.Path, "/put-checked")) {
+			http.NotFound(w, r)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/passes/hold-stale") {
 			f.holds.Add(1)
 			body, _ := io.ReadAll(r.Body)

@@ -230,6 +230,12 @@ func credgateServe(args []string) error {
 		// §6.1: sources another core lends — dialled only at public
 		// addresses, checked at the dial (⑤b)
 		vault.Remotes = &credgate.RemoteSources{Client: server.GuardedClient(allow)}
+		// §2.16 (P2b): the browser sign-in's code exchange and the pasted
+		// setup-token's probe, from the core's own network — the hub hands
+		// the core the paste and never sees a verifier or a token answer
+		vault.Exchange = credvault.DirectExchange(map[string]string{
+			"claude": os.Getenv("CCQUOTA_FLEET_CLAUDE_TOKEN_URL"), "codex": os.Getenv("CCQUOTA_FLEET_CODEX_TOKEN_URL")})
+		vault.ProbeSetup = credgate.ClaudeSetupProbe(nil, os.Getenv("CCQUOTA_CREDGATE_CLAUDE_PROBE_URL"))
 	}
 	cfg := server.Config{ID: *id, Store: st, Vault: vault, Version: Version, ReplayMax: *replayMax,
 		TLSForwarded: plan.forwarded, TrustedProxies: plan.trusted, ProxyHeader: *proxyHeader}

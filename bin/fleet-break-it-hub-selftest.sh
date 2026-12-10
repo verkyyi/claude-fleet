@@ -3526,6 +3526,20 @@ drill_credgate_usage_callback_abuse() {
   SECS=$(since "$t0")
 }
 
+# ---- credgate-remote-login-retry: with a remote core, the admin's pasted
+# token, the Codex web sign-in and a member's own sign-in all go through the
+# core (§2.16); a bad token is refused on the spot, a checked put too; a core
+# without the routes answers «远程接法不支持», never «稍后重试».
+drill_credgate_remote_login_retry() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_login_remote.go 'errRemoteLoginUnsupported' "no explicit unsupported answer for the remote login roads" || return 1
+  credgate_has credgate/login.go 'func (e embedded) ImportToken(' "the core has no token import" || return 1
+  credgate_go '远程接法：粘贴令牌经核心探测（坏的 422 不保存）、Codex 网页登录与个人订阅由核心交换、put 先问上游（坏的 400）、旧核心答 501「远程接法不支持」（真核心，go test）' \
+    '^TestCredgateRemote(AdminToken|AdminWebLogin|MeLogin|PutChecked|LoginOldCore)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
 # ---- credgate-unknown-key-flood: made-up caller keys sent as fast as one can,
 # each with a large body — no body read before the key, made-up keys limited
 # per address and remembered, a key the core has never shut out.

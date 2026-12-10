@@ -440,6 +440,14 @@ type Vault struct {
 	// Remotes leases remote sources (§6.1); nil — no row may be one (every
 	// embedded hub: the kind is a remote core's until P2).
 	Remotes RemoteLeaser
+	// Exchange and ProbeSetup are a remote core's half of the browser sign-in
+	// and the setup-token import (docs/dev/CRED-GATEWAY.md §2.16, P2b): the
+	// authorization_code exchange posted from the core's own network, and the
+	// probe that tells a good Claude setup-token from a bad one. nil — the
+	// hub does both itself (every embedded hub): the core's LoginFinish /
+	// ImportToken / PutChecked answer «not configured».
+	Exchange   Exchanger
+	ProbeSetup SetupProbe
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
