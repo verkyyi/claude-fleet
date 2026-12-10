@@ -386,6 +386,7 @@ type Server struct {
 	HubSeal     hubseal.Sealer
 	credPushed  credPushState
 	credEnsured credEnsureState
+	credAcks    credAckFlight
 	// CredRefusedWindow is how long a shared document the remote core
 	// refuses may stay refused before the calls judged by it fail closed
 	// (CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW, CRED-GATEWAY.md §5.8 M1); 0 is
@@ -897,7 +898,7 @@ func (s *Server) routes() *routeMux {
 		mux.Handle("/v1/fleet/me", s.viewerOnly(http.HandlerFunc(s.handleFleetMe)))
 		mux.Handle("/v1/fleet/accounts", s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleFleetAccounts))))
 		// Per-person node caps (claude-fleet#1410), the operator's.
-		mux.Handle("/v1/fleet/settings", s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleFleetSettings))))
+		mux.Handle("/v1/fleet/settings", s.viewerOnly(s.adminOnly(s.credGateAuthed(http.HandlerFunc(s.handleFleetSettings)))))
 		// The team configuration layer (claude-fleet#1726): read by every
 		// door — a node's token and a client's certificate included — so it
 		// authenticates itself; a PUT is the operator's alone.
@@ -1094,8 +1095,8 @@ func (s *Server) routes() *routeMux {
 		mux.Handle("/v1/fleet/credentials/audit", s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleFleetCredAudit))))
 		// Subscription allowlists (claude-fleet#3043): a machine's and a
 		// person's; the effective intersection and why one is denied.
-		mux.Handle(CredPolicyPath, s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleCredPolicy))))
-		mux.Handle(MachinePolicyPath, s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleMachinePolicy))))
+		mux.Handle(CredPolicyPath, s.viewerOnly(s.adminOnly(s.credGateAuthed(http.HandlerFunc(s.handleCredPolicy)))))
+		mux.Handle(MachinePolicyPath, s.viewerOnly(s.adminOnly(s.credGateAuthed(http.HandlerFunc(s.handleMachinePolicy)))))
 		// Session passes for untrusted machines (claude-fleet#1969): issue /
 		// renew / revoke by the node's token, verify by the verifiers' token,
 		// the list by the operator — each route checks its own.

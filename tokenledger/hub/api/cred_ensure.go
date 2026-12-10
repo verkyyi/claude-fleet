@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -192,8 +191,14 @@ type credEnsureState struct {
 	refused map[string]credRefusal      // "<half> <key>" → the body the core last refused
 	// since is when the core began refusing a document, continuously — an
 	// ensure's refusal or a pass's, cleared when the core takes or holds it
-	// (M1: the age a shared document's refusal is judged by)
+	// (M1: the age a shared document's refusal is judged by). It caches db,
+	// the table every replica shares and a restart keeps (credgate_refused):
+	// the earliest record wins, and a fail-closed is decided by db.
 	since map[string]time.Time
+	db    credRefusedDB
+	// passRead is the read time of the latest pass applied (passSaw): an
+	// older pass finishing later does not undo a newer one's word (L-4)
+	passRead time.Time
 	// sem bounds the ensure flights in the air at once (L4)
 	sem chan struct{}
 }
@@ -230,6 +235,29 @@ const credRefusedTTL = CredPushEvery
 // push, nothing more.
 const credEnsuredMax = 4096
 
+// credRefusedDB is the shared record of refusals (store.Store, remote only).
+type credRefusedDB interface {
+	CredRefusedMark(hk string, at time.Time) (time.Time, error)
+	CredRefusedClear(hk string, before time.Time) error
+	CredRefusedAll() (map[string]time.Time, error)
+}
+
+// useDB seeds the cache from the shared record and keeps it from now on
+// (CredRemoteInit, remote only): after a restart a refusal keeps its age.
+func (e *credEnsureState) useDB(db credRefusedDB) error {
+	all, err := db.CredRefusedAll()
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.db = db
+	for hk, t := range all {
+		e.sinceLocked(hk, t)
+	}
+	return nil
+}
+
 // refuse records that the core answered no to this body of hk now — only
 // ever for a push the core answered (never for one skipped as refused lately,
 // L3: a skip neither renews the window nor rewrites the reason).
@@ -242,27 +270,60 @@ func (e *credEnsureState) refuse(hk, sha, why string, now time.Time) {
 		log.Printf("WARNING credgate push: the core refused %s (%s); calls are judged by what it holds", hk, why)
 	}
 	e.refused[hk] = credRefusal{sha: sha, why: why, at: now}
-	e.sinceLocked(hk, now)
+	fresh := e.sinceLocked(hk, now)
+	db := e.db
+	e.mu.Unlock()
+	if fresh && db != nil {
+		e.marked(db, hk, now)
+	}
+}
+
+// marked writes a refusal to the shared record and takes its time (an
+// earlier one — another replica's, before a restart — wins).
+func (e *credEnsureState) marked(db credRefusedDB, hk string, now time.Time) {
+	t, err := db.CredRefusedMark(hk, now)
+	if err != nil {
+		log.Printf("credgate push: record the refusal of %s: %v", hk, err)
+		return
+	}
+	e.mu.Lock()
+	if cur, ok := e.since[hk]; ok && t.Before(cur) {
+		e.since[hk] = t
+	}
 	e.mu.Unlock()
 }
 
-func (e *credEnsureState) sinceLocked(hk string, now time.Time) {
+// sinceLocked starts hk's age at t unless it has one; true when it started.
+func (e *credEnsureState) sinceLocked(hk string, t time.Time) bool {
 	if e.since == nil {
 		e.since = map[string]time.Time{}
 	}
-	if _, ok := e.since[hk]; !ok {
-		e.since[hk] = now
+	if cur, ok := e.since[hk]; ok {
+		if t.Before(cur) {
+			e.since[hk] = t
+		}
+		return false
 	}
+	e.since[hk] = t
+	return true
 }
 
 func (e *credEnsureState) took(hk string) {
+	now := time.Now()
 	e.mu.Lock()
 	if _, was := e.refused[hk]; was {
 		delete(e.refused, hk)
 		log.Printf("credgate push: the core takes %s again", hk)
 	}
+	_, aged := e.since[hk]
 	delete(e.since, hk)
+	db := e.db
 	e.mu.Unlock()
+	if aged && db != nil {
+		if err := db.CredRefusedClear(hk, now); err != nil {
+			log.Printf("credgate push: clear the refusal of %s: %v", hk, err)
+		}
+	}
 }
 
 // passSaw is a good pass's word on every document, read at read: refused
@@ -270,11 +331,24 @@ func (e *credEnsureState) took(hk string) {
 // hub had it at read (or gone from both) — its age ends, and so does an
 // ensure's refusal from before read. An ensure's refusal after read may be of
 // a later body: it stays.
+//
+// A pass that read before the latest one applied is ignored (two passes, a
+// gate's and the pusher's, may land out of order — L-4). The shared record
+// follows: refused ones are marked (the earliest time kept), and every
+// record of a key this pass saw taken, from before its read, is cleared —
+// another replica's too.
 func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	if read.Before(e.passRead) {
+		e.mu.Unlock()
+		return
+	}
+	e.passRead = read
+	var mark []string
 	for hk := range refused {
-		e.sinceLocked(hk, now)
+		if e.sinceLocked(hk, now) {
+			mark = append(mark, hk)
+		}
 	}
 	for hk, r := range e.refused {
 		if _, still := refused[hk]; !still && r.at.Before(read) {
@@ -289,6 +363,31 @@ func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time
 			continue
 		}
 		delete(e.since, hk)
+	}
+	keep := map[string]bool{}
+	for hk := range e.refused {
+		keep[hk] = true
+	}
+	db := e.db
+	e.mu.Unlock()
+	if db == nil {
+		return
+	}
+	for _, hk := range mark {
+		e.marked(db, hk, now)
+	}
+	all, err := db.CredRefusedAll()
+	if err != nil {
+		log.Printf("credgate push: read the refusals: %v", err)
+		return
+	}
+	for hk := range all {
+		if _, still := refused[hk]; still || keep[hk] {
+			continue
+		}
+		if err := db.CredRefusedClear(hk, read); err != nil {
+			log.Printf("credgate push: clear the refusal of %s: %v", hk, err)
+		}
 	}
 }
 
@@ -385,10 +484,14 @@ func (s *Server) ensureFlight(f *credFlight, id, principal, endpoint string, ms 
 	e := &s.credEnsured
 	var shas map[string]string
 	var deps map[string]bool
+	var move func()
 	err := e.acquire(ctx)
 	if err == nil {
-		shas, deps, err = s.ensurePush(ctx, f.seq, principal, endpoint, ms, prev)
+		shas, deps, move, err = s.ensurePush(ctx, f.seq, principal, endpoint, ms, prev)
 		<-e.sem
+	}
+	if move != nil {
+		defer s.credMoveLater(move)
 	}
 	e.mu.Lock()
 	if err == nil {
@@ -426,14 +529,14 @@ func (e *credEnsureState) acquire(ctx context.Context) error {
 	}
 }
 
-func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint string, ms []string, prev *credEnsuredDocs) (map[string]string, map[string]bool, error) {
+func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint string, ms []string, prev *credEnsuredDocs) (map[string]string, map[string]bool, func(), error) {
 	settings, err := s.Store.FleetSettingsNow()
 	if err != nil {
-		return nil, nil, fmt.Errorf("translate: %w", err)
+		return nil, nil, nil, fmt.Errorf("translate: %w", err)
 	}
 	docs, err := s.credDocsFor(settings, principal, ms)
 	if err != nil {
-		return nil, nil, fmt.Errorf("translate: %w", err)
+		return nil, nil, nil, fmt.Errorf("translate: %w", err)
 	}
 	own := credEnsureOwn(principal, ms)
 	deps := credStaleScope(principal, ms, docs, own)
@@ -468,7 +571,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		// so a key the hub dropped meanwhile goes too; after that, these keys'
 		have, err := s.ensureStamps(ctx, half, look, prev == nil)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s stamps: %w", half.name, err)
+			return nil, nil, nil, credNoAnswer(fmt.Errorf("%s stamps: %w", half.name, err))
 		}
 		for _, k := range keys {
 			hk, sha := half.name+" "+k, docSHA(half.want[k])
@@ -500,7 +603,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 					fresh[k] = true
 				}
 			case credCoreUnreachable(err):
-				return nil, nil, fmt.Errorf("push %s documents: %w", half.name, err)
+				return nil, nil, nil, credNoAnswer(fmt.Errorf("push %s documents: %w", half.name, err))
 			default:
 				refused(half.name, k, sha, err)
 			}
@@ -515,21 +618,35 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		for _, k := range gone {
 			if _, err := ensureCall(ctx, func() error { _, err := half.drop(ctx, k, v); return err }); err != nil {
 				if credCoreUnreachable(err) {
-					return nil, nil, fmt.Errorf("drop %s documents: %w", half.name, err)
+					return nil, nil, nil, credNoAnswer(fmt.Errorf("drop %s documents: %w", half.name, err))
 				}
 				refused(half.name, k, "", err)
 			}
 		}
 	}
+	// an endpoint that moved machines: the other machines' documents that
+	// still list it are rewritten after the flight has answered (L-3, L6) —
+	// never what the call waits for, and never its failure
+	var move func()
 	if endpoint != "" {
-		if err := s.ensureEndpointMoved(ctx, v, settings, endpoint, docs, fresh); err != nil {
-			return nil, nil, err
-		}
+		move = func() { s.ensureEndpointMoved(v, settings, endpoint, docs, fresh) }
 	}
 	if len(ownRefused) > 0 {
-		return nil, nil, &credOwnRefused{keys: ownRefused}
+		return nil, nil, move, &credOwnRefused{keys: ownRefused}
 	}
-	return seen, deps, nil
+	return seen, deps, move, nil
+}
+
+// credNoAnswer marks an ensure's error as the core giving no answer (a
+// credDown, as a pass's): a caller that skips one call on any error but
+// stops altogether only when the core is not answering tells them apart
+// (svcDispatch, L-1). The ensure's own clock running out while waiting for a
+// place or for the flight is not one.
+func credNoAnswer(err error) error {
+	if credCoreUnreachable(err) {
+		return &credDown{err}
+	}
+	return err
 }
 
 // ensureStamps is what the core holds of keys in one half — all its stamps
@@ -573,7 +690,9 @@ func (s *Server) ensureStamps(ctx context.Context, half credHalf, keys []string,
 // next reconcile's (every m: pushed as the hub has it, CredPushEvery). Neither
 // fails the call: the call itself claims its machine and the core judges it by
 // that machine's document; the log says what was left.
-func (s *Server) ensureEndpointMoved(ctx context.Context, v int64, settings map[string]string, endpoint string, docs CredDocs, fresh map[string]bool) error {
+func (s *Server) ensureEndpointMoved(v int64, settings map[string]string, endpoint string, docs CredDocs, fresh map[string]bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), credMoveTimeout)
+	defer cancel()
 	newDoc := false
 	for k := range fresh {
 		if strings.HasPrefix(k, credgate.PolicyMachineNS) && strings.Contains(docs.Policies[k], `"`+endpoint+`"`) {
@@ -581,14 +700,12 @@ func (s *Server) ensureEndpointMoved(ctx context.Context, v int64, settings map[
 		}
 	}
 	if !newDoc {
-		return nil
+		return
 	}
 	have, err := s.CredRemote.PolicyStamps(ctx)
 	if err != nil {
-		if credCoreUnreachable(err) {
-			return fmt.Errorf("policy stamps: %w", err)
-		}
-		return nil
+		log.Printf("credgate push: endpoint %s: policy stamps: %v — the other machines' documents are left to the next reconcile", endpoint, err)
+		return
 	}
 	var cands []string
 	for k, st := range have {
@@ -613,7 +730,9 @@ func (s *Server) ensureEndpointMoved(ctx context.Context, v int64, settings map[
 		st, name := have[k], strings.TrimPrefix(k, credgate.PolicyMachineNS)
 		hosts, err := s.Store.EndpointEnrolledHosts(name)
 		if err != nil {
-			return fmt.Errorf("translate: %w", err)
+			log.Printf("credgate push: endpoint %s: %s: %v", endpoint, name, err)
+			left += len(cands) - i
+			break
 		}
 		var ids []string
 		for id, host := range hosts {
@@ -633,7 +752,9 @@ func (s *Server) ensureEndpointMoved(ctx context.Context, v int64, settings map[
 		}
 		m, err := s.machinePolicyDoc(settings, name, ids)
 		if err != nil {
-			return fmt.Errorf("translate: %w", err)
+			log.Printf("credgate push: endpoint %s: %s: %v", endpoint, name, err)
+			left += len(cands) - i
+			break
 		}
 		body := jsonText(m)
 		if docSHA(body) == st.SHA {
@@ -647,7 +768,6 @@ func (s *Server) ensureEndpointMoved(ctx context.Context, v int64, settings map[
 	if left > 0 {
 		log.Printf("credgate push: endpoint %s: %d other machine document(s) left to the next reconcile", endpoint, left)
 	}
-	return nil
 }
 
 // credMoveMax bounds the other m: documents one ensure looks at (L6).
@@ -857,9 +977,14 @@ func (s *Server) credDocsFor(settings map[string]string, principal string, ms []
 // tightening that is minutes late is a known lag, one never applied is not.
 const credRefusedWindowDefault = 5 * time.Minute
 
+// CredRefusedWindowMax is the longest window allowed (L-6): a larger one
+// would turn the fail-closed off by configuration; the hub refuses to start
+// with it, and a Server given one uses this.
+const CredRefusedWindowMax = time.Hour
+
 func (s *Server) credRefusedWindow() time.Duration {
 	if s.CredRefusedWindow > 0 {
-		return s.CredRefusedWindow
+		return min(s.CredRefusedWindow, CredRefusedWindowMax)
 	}
 	return credRefusedWindowDefault
 }
@@ -871,9 +996,9 @@ func (s *Server) credRefusedWindow() time.Duration {
 // calls:
 //
 //   - p:* (the person template) only for a principal with no p: of its own;
-//   - fleet.trial.* only for a trial identity (its p: says trial);
-//   - fleet.spare.cred_allow only for a spare;
-//   - fleet.cred_pod_providers only on a cluster pod;
+//   - fleet.trial.*, fleet.spare.cred_allow and fleet.cred_pod_providers
+//     never: the hub folds them into p:<id> / m:<name>, so the core's copy of
+//     the raw key decides nothing (L-6);
 //   - fleet.svc.<n>.tenants / .yield_pct only for svc:<n>;
 //   - org:<org> is translated only for that organization's members already.
 //
@@ -881,17 +1006,7 @@ func (s *Server) credRefusedWindow() time.Duration {
 // any other fleet-wide policy key apply to every call that reads them.
 func credStaleScope(principal string, ms []string, docs CredDocs, own func(half, key string) bool) map[string]bool {
 	out := map[string]bool{}
-	pdoc, hasP := docs.Policies[credgate.PolicyPersonNS+principal]
-	trial := false
-	if hasP {
-		var p credgate.PrincipalPolicy
-		_ = json.Unmarshal([]byte(pdoc), &p)
-		trial = p.Trial
-	}
-	pod := false
-	for _, m := range ms {
-		pod = pod || isClusterPodMachine(m)
-	}
+	_, hasP := docs.Policies[credgate.PolicyPersonNS+principal]
 	for k := range docs.Policies {
 		if own("policy", k) {
 			continue
@@ -900,12 +1015,11 @@ func credStaleScope(principal string, ms []string, docs CredDocs, own func(half,
 		switch {
 		case k == credgate.PolicyPersonTemplate:
 			in = !hasP
-		case strings.HasPrefix(k, "fleet.trial."):
-			in = trial
-		case k == "fleet.spare.cred_allow":
-			in = store.IsSparePrincipal(principal)
-		case k == "fleet.cred_pod_providers":
-			in = pod
+		case strings.HasPrefix(k, "fleet.trial."), k == "fleet.spare.cred_allow", k == "fleet.cred_pod_providers":
+			// folded into p:<id> / m:<name> by the hub (own documents, judged
+			// as such): the core decides nothing by its copy of the raw key,
+			// so its refusal fails nobody closed (L-6)
+			in = false
 		case strings.HasPrefix(k, "fleet.svc."):
 			name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(k, "fleet.svc."), ".tenants"), ".yield_pct")
 			in = principal == "svc:"+name
@@ -930,10 +1044,44 @@ func (s *Server) credStaleFor(deps map[string]bool, window time.Duration) error 
 	if len(deps) == 0 {
 		return nil
 	}
+	now := time.Now()
+	var cand []string
+	for hk, age := range s.credEnsured.refusedAges(now) {
+		if deps[hk] && age > window {
+			cand = append(cand, hk)
+		}
+	}
+	if len(cand) == 0 {
+		return nil
+	}
+	// the shared record decides (another replica may have seen the core take
+	// it since); this read happens only past a window, never on a quiet day
+	ages := map[string]time.Duration{}
+	if db := s.credEnsured.dbOf(); db != nil {
+		all, err := db.CredRefusedAll()
+		if err == nil {
+			for _, hk := range cand {
+				if t, ok := all[hk]; ok {
+					ages[hk] = now.Sub(t)
+				} else {
+					s.credEnsured.forgetAge(hk)
+				}
+			}
+		} else {
+			log.Printf("credgate push: read the refusals: %v (judged by this replica's)", err)
+			for hk, age := range s.credEnsured.refusedAges(now) {
+				ages[hk] = age
+			}
+		}
+	} else {
+		for hk, age := range s.credEnsured.refusedAges(now) {
+			ages[hk] = age
+		}
+	}
 	var keys []string
 	var oldest time.Duration
-	for hk, age := range s.credEnsured.refusedAges(time.Now()) {
-		if deps[hk] && age > window {
+	for _, hk := range cand {
+		if age, ok := ages[hk]; ok && age > window {
 			keys = append(keys, hk)
 			oldest = max(oldest, age)
 		}
@@ -974,4 +1122,41 @@ func (e *credStaleRefused) As(target any) bool {
 		return true
 	}
 	return false
+}
+
+func (e *credEnsureState) dbOf() credRefusedDB {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.db
+}
+
+// forgetAge drops a cached age the shared record no longer holds.
+func (e *credEnsureState) forgetAge(hk string) {
+	e.mu.Lock()
+	delete(e.since, hk)
+	e.mu.Unlock()
+}
+
+// credMoveTimeout bounds one endpoint move's calls (ensureEndpointMoved);
+// credMovesMax is how many run at once on a replica — past it a move is left
+// to the next reconcile, logged.
+const (
+	credMoveTimeout = 30 * time.Second
+	credMovesMax    = 4
+)
+
+var credMoves = make(chan struct{}, credMovesMax)
+
+// credMoveLater runs an endpoint move detached, after its flight answered.
+func (s *Server) credMoveLater(move func()) {
+	select {
+	case credMoves <- struct{}{}:
+	default:
+		log.Printf("credgate push: %d endpoint moves in the air — this one is left to the next reconcile", credMovesMax)
+		return
+	}
+	go func() {
+		defer func() { <-credMoves }()
+		move()
+	}()
 }

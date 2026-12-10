@@ -347,7 +347,8 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		changed := s.sessionsChanged.wait() // subscribe before claiming
 		claimed, err = s.Store.ClaimRunnerTasks(store.RunnerClaim{Owner: owner, Max: req.Max,
 			GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn, Site: site, Agents: agents,
-			Engines: engines, MaxFull: req.MaxFull, PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) }}, now)
+			Engines: engines, MaxFull: req.MaxFull, PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) },
+			Hold: s.runnerHold()}, now)
 		if err != nil {
 			credInternal(w, err)
 			return
@@ -417,16 +418,20 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 // not answer, the documents the turn is judged by could not be pushed, or
 // one it is judged by has been refused past the window (M1) — is put back in
 // the queue unspent (store.ReturnRunnerTask), as a service run's attempt is
-// (svcCoreUnavailable): not ended infra_error on the spot. Bounded: at most
-// runnerReturnsMax times a turn on this replica within runnerReturnsSpan;
-// past either it ends infra_error as before. A refusal the core gave (the
-// person revoked, no source) is not this: it ends as before.
+// (svcCoreUnavailable): not ended infra_error on the spot. Bounded by time,
+// not a count (L-2): returned for runnerReturnsSpan after its first return,
+// each return holding the turn back from this replica's claims for a while
+// longer (runnerReturnHold: 5 s doubling to 2 min), so a runner polling
+// every few seconds does not spend it in seconds; past the span it ends
+// infra_error as before. A refusal the core gave (the person revoked, no
+// source) is not this: it ends as before. The book is the replica's: a
+// runner polling the other replica is not held back by it.
 func (s *Server) runnerPassReturn(t store.RunnerTask, owner string, err error, now time.Time) bool {
 	if s.CredRemote == nil || !errors.Is(err, credgate.ErrUnavailable) {
 		return false
 	}
 	if !s.runnerReturns.take(t.ID, now) {
-		log.Printf("task runner: %s: the core could not be asked %d times in a row — ended", t.Ref(), runnerReturnsMax)
+		log.Printf("task runner: %s: the core could not be asked for %s — ended", t.Ref(), runnerReturnsSpan)
 		return false
 	}
 	ok, rerr := s.Store.ReturnRunnerTask(t.ID, owner, now)
@@ -437,13 +442,24 @@ func (s *Server) runnerPassReturn(t store.RunnerTask, owner string, err error, n
 	return true
 }
 
-// runnerReturnsMax / runnerReturnsSpan bound the unspent returns of one turn.
+// runnerHold is the claim's Hold (remote only; embedded nil — nothing held).
+func (s *Server) runnerHold() func(int64) bool {
+	if s.CredRemote == nil {
+		return nil
+	}
+	return func(id int64) bool { return s.runnerReturns.held(id, time.Now()) }
+}
+
+// runnerReturnsSpan bounds the unspent returns of one turn; runnerReturnHold
+// is the first hold after a return (doubling to runnerReturnHoldMax).
 const (
-	runnerReturnsMax  = 5
-	runnerReturnsSpan = 15 * time.Minute
+	runnerReturnsSpan   = 15 * time.Minute
+	runnerReturnHold    = 5 * time.Second
+	runnerReturnHoldMax = 2 * time.Minute
 )
 
-// runnerReturnBook counts each turn's unspent returns on this replica.
+// runnerReturnBook is each returned turn's first return and hold on this
+// replica.
 type runnerReturnBook struct {
 	mu sync.Mutex
 	m  map[int64]runnerReturned
@@ -452,10 +468,11 @@ type runnerReturnBook struct {
 type runnerReturned struct {
 	n     int
 	first time.Time
+	until time.Time // not claimed here before
 }
 
-// take counts one more return of id; false past runnerReturnsMax or
-// runnerReturnsSpan since its first.
+// take records one more return of id; false past runnerReturnsSpan since
+// its first.
 func (b *runnerReturnBook) take(id int64, now time.Time) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -466,13 +483,23 @@ func (b *runnerReturnBook) take(id int64, now time.Time) bool {
 	if r.n == 0 {
 		r.first = now
 	}
-	if r.n >= runnerReturnsMax || now.Sub(r.first) > runnerReturnsSpan {
+	if now.Sub(r.first) > runnerReturnsSpan {
 		delete(b.m, id)
 		return false
 	}
+	hold := runnerReturnHold << min(r.n, 5)
 	r.n++
+	r.until = now.Add(min(hold, runnerReturnHoldMax))
 	b.m[id] = r
 	return true
+}
+
+// held: id was returned and its hold has not run out.
+func (b *runnerReturnBook) held(id int64, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r, ok := b.m[id]
+	return ok && now.Before(r.until)
 }
 
 func (b *runnerReturnBook) forget(id int64) {

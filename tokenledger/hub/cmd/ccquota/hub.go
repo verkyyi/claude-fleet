@@ -1144,8 +1144,8 @@ func runHub(args []string) error {
 			// before the calls judged by it fail closed (§5.8 M1)
 			if v := strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW")); v != "" {
 				d, err := time.ParseDuration(v)
-				if err != nil || d <= 0 {
-					return fmt.Errorf("CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW: a duration such as 5m, not %q", v)
+				if err != nil || d <= 0 || d > api.CredRefusedWindowMax {
+					return fmt.Errorf("CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW: a duration such as 5m, at most %s, not %q", api.CredRefusedWindowMax, v)
 				}
 				srv.CredRefusedWindow = d
 			}

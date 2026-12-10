@@ -748,7 +748,11 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 		if s.CredRemote != nil {
 			if err := s.credDocsEnsure(ctx, p, svcRunMachine); err != nil {
 				log.Printf("svc runs: %s: not started: %v", p, err)
-				if credCoreUnreachable(err) {
+				// only the core giving no answer stops the tick (L-1): the
+				// ensure's own clock running out, or no place among the
+				// flights, is about this service's call — the others go on
+				var down *credDown
+				if errors.As(err, &down) {
 					return // the core is not answering: nothing else either
 				}
 				continue

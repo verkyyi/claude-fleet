@@ -2861,7 +2861,7 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #   CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW    how long a shared pushed document the core
 #                                 refuses may stay refused before the calls judged by it
 #                                 answer 503 credgate_unavailable (refused_stale) · 可选
-#                                 (5m) · a Go duration · read only with _URL
+#                                 (5m) · a Go duration, at most 1h · read only with _URL
 #   CCQUOTA_FLEET_HUB_SEAL_KEY[_FILE]        the hub's own sealing key with _URL set
 #                                 (the chat mirror, LivePage keys, trial conversations;
 #                                 embedded they use the vault's key) · 32 bytes base64 ·

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -75,6 +76,7 @@ func credModeDoc(settings map[string]string) string {
 // ctx bounds it: it is checked before each machine and each principal (the
 // translation is a few queries per principal; a pass's caller stops it).
 func (s *Server) credPushDocsFrom(ctx context.Context, settings map[string]string) (CredDocs, error) {
+	s.credPushed.translations.Add(1)
 	d := CredDocs{Policies: map[string]string{}, Budgets: map[string]string{}}
 	d.Policies[credgate.PolicyModeKey] = credModeDoc(settings)
 	for k, v := range settings {
@@ -401,6 +403,13 @@ func (s *Server) CredRemoteInit() error {
 	if err != nil {
 		return err
 	}
+	// the refusals' shared clock (M1): the same table rule as the version's
+	if err := s.Store.EnsureCredRefused(); err != nil {
+		return err
+	}
+	if err := s.credEnsured.useDB(s.Store); err != nil {
+		return err
+	}
 	s.Store.SetCredDocsQuiet(credDocsQuiet)
 	s.Store.SetCredDocsRemote()
 	p.seqOK = true
@@ -442,14 +451,33 @@ func credDocsQuiet(key string) bool {
 // order they land in, the core ends at the newest read. No lock is held across
 // a call to the core.
 func (s *Server) pushPass(ctx context.Context) (map[string]string, error) {
+	out, err := s.pushPassOut(ctx)
+	return out.refused, err
+}
+
+// passOut is one pass's word: each key the core refused ("<half> <key>" →
+// why) and the body it refused (its sha; "" for a drop).
+type passOut struct {
+	refused    map[string]string
+	refusedSHA map[string]string
+}
+
+func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 	if err := s.CredRemoteInit(); err != nil {
-		return nil, fmt.Errorf("version table: %w", err)
+		return passOut{}, fmt.Errorf("version table: %w", err)
 	}
+	// the calls to the core run on clocks of their own (credPushTimeout
+	// each), never what the translation left of the pass's (L5): a
+	// translation that used it all is a slow translation, not the core down;
+	// the pass's caller cancelling, or the process stopping, still stops
+	// them, and all of them together get credWireMax (L-5)
+	wctx, release := s.credWireContext(ctx)
+	defer release()
 	atLeast := int64(0)
-	var refused map[string]string
+	var res wireResult
 	for try := 0; try < credPushTries; try++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return passOut{}, err
 		}
 		var seq int64
 		var err error
@@ -460,33 +488,30 @@ func (s *Server) pushPass(ctx context.Context) (map[string]string, error) {
 			seq, err = s.Store.CredDocsSeq()
 		}
 		if err != nil {
-			return nil, fmt.Errorf("version: %w", err)
+			return passOut{}, fmt.Errorf("version: %w", err)
 		}
 		settings, err := s.Store.FleetSettingsNow()
 		if err != nil {
-			return nil, fmt.Errorf("translate: %w", err)
+			return passOut{}, fmt.Errorf("translate: %w", err)
 		}
 		t0 := time.Now()
 		docs, err := s.credPushDocsFrom(ctx, settings)
 		if err != nil {
-			return nil, fmt.Errorf("translate: %w", err) // slow is not the core down
+			return passOut{}, fmt.Errorf("translate: %w", err) // slow is not the core down
 		}
 		if took := time.Since(t0); took > credPushTimeout {
 			log.Printf("credgate push: the translation took %s (%d documents)", took.Round(time.Millisecond), len(docs.Policies)+len(docs.Budgets))
 		}
-		// the calls to the core run on clocks of their own (credPushTimeout
-		// each), never what the translation left of the pass's (L5): a
-		// translation that used it all is a slow translation, not the core
-		// down; the pass's caller cancelling still stops them
-		wctx, release := credWireContext(ctx)
-		res := s.pushDocsWire(wctx, docs, seq)
-		release()
+		// a pass at this version that went through BEFORE this one began
+		// writing: one finishing alongside (a gate's and the pusher's, both
+		// reading seq) is no sign the core lost anything (L-4)
+		earlier := s.credPushed.passedAt(seq)
+		res = s.pushDocsWire(wctx, docs, seq)
 		if res.down != nil {
 			s.credForgetSeen()
-			return nil, &credDown{res.down}
+			return passOut{}, &credDown{res.down}
 		}
-		refused = res.refused
-		if res.wrote > 0 && s.credPushed.passedAt(seq) {
+		if res.wrote > 0 && earlier {
 			// the core did not hold what a pass at this very version left on
 			// it — it came back empty or from an older copy: what this replica
 			// remembers of it (a whole pass, each key set's ensure) is not to
@@ -496,29 +521,35 @@ func (s *Server) pushPass(ctx context.Context) (map[string]string, error) {
 		}
 		if res.stale == 0 {
 			s.credPushed.passed(seq)
-			if len(refused) == 0 {
+			if len(res.refused) == 0 {
 				s.credPushed.carried(seq)
 			}
-			s.credEnsured.passSaw(refused, read, time.Now())
-			return refused, nil
+			s.credPushed.sawRefused(res.refusedSHA, read)
+			s.credEnsured.passSaw(res.refused, read, time.Now())
+			return passOut{res.refused, res.refusedSHA}, nil
 		}
 		atLeast = res.stale + 1
 	}
 	s.credForgetSeen()
-	return refused, errors.New("the core kept holding newer documents than this replica read")
+	return passOut{res.refused, res.refusedSHA}, errors.New("the core kept holding newer documents than this replica read")
 }
 
-// credWireContext is ctx without its deadline — cancelling it still cancels
-// this one — for a pass's calls to the core, each of which takes its own
-// credPushTimeout (pushDocsWire).
-func credWireContext(ctx context.Context) (context.Context, func()) {
-	base, cancel := context.WithCancel(context.WithoutCancel(ctx))
+// credWireMax is all the time a pass's calls to the core get together — the
+// gate holds its lock across them (L-5).
+const credWireMax = 2 * time.Minute
+
+// credWireContext is a pass's calls' context: not ctx's deadline (each call
+// takes its own credPushTimeout, pushDocsWire) but credWireMax in all; ctx
+// being cancelled cancels it, and so does the process stopping
+// (RunCredPush's context) — even after ctx's own deadline went by.
+func (s *Server) credWireContext(ctx context.Context) (context.Context, func()) {
+	wctx, cancel := context.WithTimeout(s.credPushed.baseCtx(), credWireMax)
 	stop := context.AfterFunc(ctx, func() {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			cancel()
 		}
 	})
-	return base, func() { stop(); cancel() }
+	return wctx, func() { stop(); cancel() }
 }
 
 // credForgetSeen drops what this replica remembers the core holding — a
@@ -553,10 +584,11 @@ func (d *credDown) Unwrap() error { return d.err }
 // error, never a list of keys); refused is each key the core answered no to,
 // "<half> <key>" → why.
 type wireResult struct {
-	stale   int64
-	down    error
-	refused map[string]string
-	wrote   int // pushes and drops the core took
+	stale      int64
+	down       error
+	refused    map[string]string
+	refusedSHA map[string]string // the body refused: its sha, "" for a drop
+	wrote      int               // pushes and drops the core took
 }
 
 // credCoreUnreachable: err is a call that got no answer from the core — the
@@ -580,7 +612,7 @@ func credCoreUnreachable(err error) bool {
 // pushDocsWire tells the core docs at version v: every key whose body differs
 // from what the core holds, and drops what the hub no longer has.
 func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireResult {
-	r := wireResult{refused: map[string]string{}}
+	r := wireResult{refused: map[string]string{}, refusedSHA: map[string]string{}}
 	staleAt := func(cur int64) {
 		if cur > r.stale {
 			r.stale = cur
@@ -600,7 +632,7 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 		}
 		sort.Strings(keys)
 		// one call at a time, each its own outcome
-		call := func(op, k string, do func(context.Context) error) bool {
+		call := func(op, k, sha string, do func(context.Context) error) bool {
 			if err := ctx.Err(); err != nil {
 				r.down = fmt.Errorf("%s %s documents: %w", op, half.name, err)
 				return false
@@ -618,6 +650,7 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 				return false
 			default:
 				r.refused[half.name+" "+k] = err.Error()
+				r.refusedSHA[half.name+" "+k] = sha
 			}
 			return true
 		}
@@ -631,7 +664,7 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 				staleAt(st.Version) // told by a pass that read later
 				continue
 			}
-			if !call("push", k, func(c context.Context) error { _, err := half.push(c, k, []byte(body), v); return err }) {
+			if !call("push", k, docSHA(body), func(c context.Context) error { _, err := half.push(c, k, []byte(body), v); return err }) {
 				return r
 			}
 		}
@@ -643,7 +676,7 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 				staleAt(st.Version) // a document as new as this read: not this pass's to drop
 				continue
 			}
-			if !call("drop", k, func(c context.Context) error { _, err := half.drop(c, k, v); return err }) {
+			if !call("drop", k, "", func(c context.Context) error { _, err := half.drop(c, k, v); return err }) {
 				return r
 			}
 		}
@@ -698,6 +731,32 @@ type credPushState struct {
 	fullSeq   int64             // the version it pushed at
 	passOK    bool              // a pass went through (refused keys or not): passSeq holds
 	passSeq   int64             // the highest version one went through at
+	// refusedSHA: what the newest pass applied (by its read, refusedRead)
+	// found the core refusing — each key's body; credAckWrite's before
+	refusedSHA  map[string]string
+	refusedRead time.Time
+	base        context.Context // the process's (RunCredPush): stops a pass's calls
+	// translations counts whole translations (credPushDocsFrom): what a
+	// request refused before its handler must not cost (tests, M-c)
+	translations atomic.Int64
+}
+
+// sawRefused records a pass's refusals unless a newer read did already.
+func (p *credPushState) sawRefused(m map[string]string, read time.Time) {
+	p.mu.Lock()
+	if !read.Before(p.refusedRead) {
+		p.refusedSHA, p.refusedRead = m, read
+	}
+	p.mu.Unlock()
+}
+
+func (p *credPushState) baseCtx() context.Context {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.base == nil {
+		return context.Background()
+	}
+	return p.base
 }
 
 // passed records a pass that went through at seq.
@@ -909,6 +968,14 @@ func (s *Server) RunCredPush(ctx context.Context) {
 	if s.CredRemote == nil {
 		return
 	}
+	s.credPushed.mu.Lock()
+	s.credPushed.base = ctx
+	s.credPushed.mu.Unlock()
+	defer func() { // calls in the air keep the cancel; later ones have their own clock
+		s.credPushed.mu.Lock()
+		s.credPushed.base = nil
+		s.credPushed.mu.Unlock()
+	}()
 	t := time.NewTicker(CredPushEvery)
 	defer t.Stop()
 	wake := s.Store.CredDocsWake()
@@ -1023,30 +1090,39 @@ func (s *Server) credPushGate(next http.Handler) http.Handler {
 		// only before the answer (F7)
 		forgets := &gateForgets{}
 		r = r.WithContext(context.WithValue(r.Context(), gateForgetKey{}, forgets))
+		// the before is read and translated only once the request is past
+		// its route's authentication and authorisation (credGateAuthed, M-c):
+		// a request refused there costs no translation and takes no lock
+		st := &credGateState{mu: &mu}
+		r = r.WithContext(context.WithValue(r.Context(), credGateKey{}, st))
 		bw := &bufferedWriter{h: http.Header{}}
-		var readErr error
 		undone := func() bool {
-			mu.Lock()
-			defer mu.Unlock()
-			// the database itself, not the 2 s settings cache: another
-			// replica's write a moment ago is not this write's (L7)
-			before, err := s.Store.FleetSettingsNow()
-			if err != nil {
-				readErr = err
-				return true
-			}
-			before = cloneSettings(before)
-			beforeDocs, berr := s.credPushDocsFrom(r.Context(), before)
-			next.ServeHTTP(bw, r)
-			if bw.status >= 200 && bw.status < 300 {
-				if err := s.pushForWrite(r.Context(), r.URL.Path, beforeDocs, berr); err != nil {
-					log.Printf("credgate push after %s: %v — undoing the write", r.URL.Path, err)
-					s.undoSettings(before)
-					return true
+			defer func() {
+				if st.locked {
+					mu.Unlock()
 				}
+			}()
+			next.ServeHTTP(bw, r)
+			if bw.status < 200 || bw.status >= 300 || st.readErr != nil {
+				return false
+			}
+			if !st.ran {
+				// a handler on these paths not wrapped in credGateAuthed: its
+				// write is pushed, never undone (there is no before)
+				log.Printf("credgate push: %s is not marked for the gate — pushed without an undo", r.URL.Path)
+				if err := s.pushForWrite(r.Context(), r.URL.Path, CredDocs{}, errors.New("no before")); err != nil {
+					log.Printf("credgate push after %s: %v", r.URL.Path, err)
+				}
+				return false
+			}
+			if err := s.pushForWrite(r.Context(), r.URL.Path, st.beforeDocs, st.berr); err != nil {
+				log.Printf("credgate push after %s: %v — undoing the write", r.URL.Path, err)
+				s.undoSettings(st.before)
+				return true
 			}
 			return false
 		}()
+		readErr := st.readErr
 		forgets.run(s)
 		if readErr != nil {
 			httpError(w, http.StatusInternalServerError, readErr.Error())
@@ -1070,6 +1146,48 @@ func (b *bufferedWriter) flush(w http.ResponseWriter) {
 	}
 	w.WriteHeader(b.status)
 	_, _ = w.Write(b.body)
+}
+
+// credGateState is one gated write's before, filled by credGateAuthed.
+type credGateState struct {
+	mu         *sync.Mutex
+	locked     bool
+	ran        bool
+	readErr    error
+	before     map[string]string
+	beforeDocs CredDocs
+	berr       error
+}
+
+type credGateKey struct{}
+
+// credGateAuthed wraps the handler of a credPushPaths route INSIDE its
+// authentication and authorisation (remote only; embedded it is the handler
+// itself): only a request that reached it takes the gate's lock and has its
+// before read — from the database itself, not the 2 s settings cache:
+// another replica's write a moment ago is not this write's (L7).
+func (s *Server) credGateAuthed(h http.Handler) http.Handler {
+	if s.CredRemote == nil {
+		return h
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st, _ := r.Context().Value(credGateKey{}).(*credGateState)
+		if st == nil || st.locked {
+			h.ServeHTTP(w, r)
+			return
+		}
+		st.mu.Lock()
+		st.locked = true
+		before, err := s.Store.FleetSettingsNow()
+		if err != nil {
+			st.readErr = err
+			return
+		}
+		st.before = cloneSettings(before)
+		st.beforeDocs, st.berr = s.credPushDocsFrom(r.Context(), st.before)
+		st.ran = true
+		h.ServeHTTP(w, r)
+	})
 }
 
 // gateForgets are the ForgetPass calls of a write the gate holds, run once
@@ -1118,45 +1236,47 @@ var credAckPaths = map[string]bool{OrgBudgetPath: true, OrgsPath: true, OrgMembe
 const CredgateWarning = "credgate_warning"
 
 // credAckWrite runs a write of credAckPaths and, when it changed a pushed
-// document, pushes in the same request: the write stays whatever the core
-// says; when the core could not be reached, has not answered within
-// credEnsureTimeout, or refused a document this write changed, a 2xx becomes
-// 202 and the body gains credgate_warning (a JSON object's field; the
-// X-Credgate-Warning header either way). A write that changed no document
-// answers as it did, waiting for nothing. Remote only.
+// document, waits for a pass in the same request: the write stays whatever
+// the core says; when the core could not be reached, has not answered within
+// credEnsureTimeout, or refused a body it was not refusing before the write,
+// a 2xx becomes 202 and the body gains credgate_warning (a JSON object's
+// field; the X-Credgate-Warning header either way). Remote only.
+//
+// Nothing is translated for it (M-c): before the handler it reads two things
+// this replica holds in memory — the documents' write generation
+// (store.CredDocsGen, moved by every write of their tables) and the bodies
+// the newest pass found refused — so a request the handler refuses (no
+// credential, not allowed, bad input) costs nothing more. A write that moved
+// no generation answers as it did, waiting for nothing. One that did joins
+// the replica's one ack pass (credAckPass: at most one in the air, every
+// write since it began carried by the next) — a burst of writes is one or
+// two passes, not one each. The generation is the replica's, so a
+// concurrent write's change can be read as this one's (a 202 it did not
+// cause), and a write that moved it without changing any document (a new
+// organization with no budget) is answered 202 too while the core does not
+// answer — telling which would take the translation this avoids; a body
+// refused before the write and still refused after, unchanged, is not this
+// write's.
 func (s *Server) credAckWrite(w http.ResponseWriter, r *http.Request, next http.Handler) {
-	before, berr := s.Store.FleetSettingsNow()
-	var beforeDocs CredDocs
-	if berr == nil {
-		beforeDocs, berr = s.credPushDocsFrom(r.Context(), before)
-	}
+	t0, gen := time.Now(), s.Store.CredDocsGen()
 	bw := &bufferedWriter{h: http.Header{}}
 	next.ServeHTTP(bw, r)
-	if bw.status == 0 || bw.status < 200 || bw.status >= 300 {
+	if bw.status == 0 || bw.status < 200 || bw.status >= 300 || s.Store.CredDocsGen() == gen {
 		bw.flush(w)
 		return
 	}
-	after, aerr := s.CredPushDocs(time.Now())
-	var changed map[string]bool
-	if berr == nil && aerr == nil {
-		if changed = credDocsChangedBetween(beforeDocs, after); len(changed) == 0 {
-			bw.flush(w)
-			return
-		}
-	}
-	done := make(chan error, 1)
-	go func() {
-		// its own clock: an answer given at credEnsureTimeout leaves it to
-		// finish (or fail) in the background, as the pusher would
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), CredPushEvery)
-		defer cancel()
-		done <- s.credAckPush(ctx, changed)
-	}()
+	before := s.credRefusedBodies()
+	p := s.credAckPass(time.Now())
+	// the wait is counted from the request's start (a handler that already
+	// waited on the core — ForgetPass — does not wait twice), at least
+	// credAckWaitMin for the pass itself
+	wait := max(time.Until(t0.Add(credEnsureTimeout)), credAckWaitMin)
 	var err error
 	select {
-	case err = <-done:
-	case <-time.After(credEnsureTimeout):
-		err = fmt.Errorf("the core has not answered within %s", credEnsureTimeout)
+	case <-p.done:
+		err = p.result(before)
+	case <-time.After(wait):
+		err = fmt.Errorf("the core has not answered within %s", time.Since(t0).Round(time.Millisecond))
 	}
 	if err != nil {
 		log.Printf("WARNING credgate push after %s: %v — the write stands; the core judges by what it holds until it takes it", r.URL.Path, err)
@@ -1173,16 +1293,55 @@ func (s *Server) credAckWrite(w http.ResponseWriter, r *http.Request, next http.
 	bw.flush(w)
 }
 
-// credAckPush is one pass for credAckWrite: an error when the core could not
-// be reached or refused one of changed ("<half> <key>"; nil: any it refused).
-func (s *Server) credAckPush(ctx context.Context, changed map[string]bool) error {
-	refused, err := s.pushPass(ctx)
-	if err != nil {
-		return err
+// credAckWaitMin is the least an ack write waits for its pass.
+const credAckWaitMin = 200 * time.Millisecond
+
+// credRefusedBodies is each key this replica last saw the core refuse and
+// the body it refused: the newest pass's, then the ensures'.
+func (s *Server) credRefusedBodies() map[string]string {
+	out := map[string]string{}
+	s.credPushed.mu.Lock()
+	for hk, sha := range s.credPushed.refusedSHA {
+		out[hk] = sha
+	}
+	s.credPushed.mu.Unlock()
+	e := &s.credEnsured
+	e.mu.Lock()
+	for hk, r := range e.refused {
+		if _, ok := out[hk]; !ok {
+			out[hk] = r.sha
+		}
+	}
+	e.mu.Unlock()
+	return out
+}
+
+// credAckFlight is the replica's ack passes: cur in the air, next waiting
+// for it with every write that came after cur began.
+type credAckFlight struct {
+	mu        sync.Mutex
+	cur, next *ackPass
+	running   atomic.Int64 // passes in the air (≤ 1)
+	most      atomic.Int64 // the most ever at once (tests)
+}
+
+type ackPass struct {
+	start time.Time
+	done  chan struct{}
+	out   passOut
+	err   error
+}
+
+// result is the pass's word for a write: an error when the core could not
+// be reached, or refused a body it was not refusing before (before: key →
+// body sha).
+func (p *ackPass) result(before map[string]string) error {
+	if p.err != nil {
+		return p.err
 	}
 	touched := map[string]string{}
-	for hk, why := range refused {
-		if changed == nil || changed[hk] {
+	for hk, why := range p.out.refused {
+		if sha, was := before[hk]; !was || sha != p.out.refusedSHA[hk] {
 			touched[hk] = why
 		}
 	}
@@ -1192,25 +1351,44 @@ func (s *Server) credAckPush(ctx context.Context, changed map[string]bool) error
 	return nil
 }
 
-// credDocsChangedBetween is every document ("<half> <key>") whose
-// translation differs between before and after, or is in one only.
-func credDocsChangedBetween(before, after CredDocs) map[string]bool {
-	out := map[string]bool{}
-	diff := func(half string, b, a map[string]string) {
-		for k, v := range b {
-			if av, ok := a[k]; !ok || av != v {
-				out[half+" "+k] = true
-			}
-		}
-		for k := range a {
-			if _, ok := b[k]; !ok {
-				out[half+" "+k] = true
-			}
-		}
+// credAckPass is a pass that reads no earlier than after: the one in the air
+// when it began then, else the next (started when the one in the air ends).
+func (s *Server) credAckPass(after time.Time) *ackPass {
+	f := &s.credAcks
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cur != nil && !f.cur.start.Before(after) {
+		return f.cur
 	}
-	diff("policy", before.Policies, after.Policies)
-	diff("budget", before.Budgets, after.Budgets)
-	return out
+	if f.cur == nil {
+		f.cur = &ackPass{start: time.Now(), done: make(chan struct{})}
+		go s.runAckPass(f.cur)
+		return f.cur
+	}
+	if f.next == nil {
+		f.next = &ackPass{done: make(chan struct{})}
+	}
+	return f.next
+}
+
+func (s *Server) runAckPass(p *ackPass) {
+	f := &s.credAcks
+	for n, m := f.running.Add(1), f.most.Load(); n > m && !f.most.CompareAndSwap(m, n); m = f.most.Load() {
+	}
+	// its own clock: an answer given at credEnsureTimeout leaves it to finish
+	// (or fail) in the background, as the pusher would
+	ctx, cancel := context.WithTimeout(context.Background(), CredPushEvery)
+	p.out, p.err = s.pushPassOut(ctx)
+	cancel()
+	f.running.Add(-1)
+	close(p.done)
+	f.mu.Lock()
+	f.cur, f.next = f.next, nil
+	if f.cur != nil {
+		f.cur.start = time.Now()
+		go s.runAckPass(f.cur)
+	}
+	f.mu.Unlock()
 }
 
 // pushForWrite is the gate's push: an error when the core could not be
