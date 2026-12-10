@@ -393,7 +393,8 @@ func TestCredSweepOrgMembers(t *testing.T) {
 		if (c.RevokedAt != nil) != revoked {
 			t.Fatalf("%s: revoked %v; want %v", id, c.RevokedAt != nil, revoked)
 		}
-	} // an empty scope is refused by the core: never "everyone" by omission
+	}
+	// an empty scope is refused by the core: never "everyone" by omission
 	if n, err := h.srv.CredRemote.RevokeScope(ctx, credgate.PassScope{}, "test", "empty"); err == nil {
 		t.Fatalf("an empty scope revoked %d", n)
 	}
