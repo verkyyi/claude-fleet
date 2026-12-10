@@ -1,10 +1,7 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,7 +9,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -72,18 +68,14 @@ func ownPaused(settings map[string]string, c store.Credential) bool {
 	return credgate.OwnPaused(settings, c)
 }
 
-// The providers' own sign-in, as their CLIs run it: Claude Code's
-// claude.ai login (its manual-code redirect), Codex's ChatGPT login.
+// The providers' own sign-in, as their CLIs run it (credgate/login.go holds
+// the one copy: the remote core mints the same flow).
 const (
-	claudeAuthorizeURL = "https://claude.ai/oauth/authorize"
-	claudeCodeRedirect = "https://platform.claude.com/oauth/code/callback"
-	claudeLoginScope   = "user:profile user:inference user:sessions:claude_code"
-	codexAuthorizeURL  = "https://auth.openai.com/oauth/authorize"
-	codexRedirect      = "http://localhost:1455/auth/callback"
-	codexLoginScope    = "openid profile email offline_access"
+	claudeCodeRedirect = credgate.ClaudeCodeRedirect
+	codexRedirect      = credgate.CodexRedirect
 
-	meSubLoginTTL  = 10 * time.Minute
-	meSubLoginNote = "me-sub-login"
+	meSubLoginTTL  = credgate.LoginTTL
+	meSubLoginNote = credgate.OwnLoginPurpose
 	// meSubNear is 「快满」 on the member's card: a window at or past it.
 	meSubNear = 80
 )
@@ -97,40 +89,7 @@ type OAuthExchangeFunc func(ctx context.Context, provider string, form map[strin
 // endpoint (urls overrides one, for a fake provider) — the exchange when
 // refreshes are direct too.
 func DirectOAuthExchange(urls map[string]string) OAuthExchangeFunc {
-	client := &http.Client{Timeout: 20 * time.Second}
-	return func(ctx context.Context, provider string, form map[string]string, encoding string) (int, []byte, error) {
-		endpoint := urls[provider]
-		if endpoint == "" {
-			endpoint = control.OAuthTokenURL(provider)
-		}
-		if endpoint == "" {
-			return 0, nil, fmt.Errorf("no token endpoint for %q", provider)
-		}
-		var body []byte
-		ctype := "application/json"
-		if encoding == control.OAuthEncodingForm {
-			v := url.Values{}
-			for k, x := range form {
-				v.Set(k, x)
-			}
-			body, ctype = []byte(v.Encode()), "application/x-www-form-urlencoded"
-		} else {
-			body, _ = json.Marshal(form)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-		if err != nil {
-			return 0, nil, err
-		}
-		req.Header.Set("Content-Type", ctype)
-		req.Header.Set("Accept", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer resp.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, control.MaxOAuthRefreshBody))
-		return resp.StatusCode, raw, nil
-	}
+	return OAuthExchangeFunc(credgate.DirectExchange(urls))
 }
 
 // NodeOAuthExchangeFunc is the exchange through an admin node's relay.
@@ -193,7 +152,7 @@ func (s *Server) handleMeSubs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"subscriptions": rows, "login": s.OAuthExchange != nil})
+	writeJSON(w, http.StatusOK, map[string]any{"subscriptions": rows, "login": s.OAuthExchange != nil || s.CredRemote != nil})
 }
 
 // mySubs is pid's own rows, Claude first, then by name.
@@ -264,20 +223,9 @@ func (s *Server) mySub(c store.Credential, settings map[string]string) MySub {
 }
 
 // meSubLogin is the sealed half of one sign-in, carried by the browser.
-type meSubLogin struct {
-	Provider string    `json:"p"`
-	Account  string    `json:"a"`
-	Verifier string    `json:"v"`
-	State    string    `json:"s"`
-	Expires  time.Time `json:"e"`
-	Again    bool      `json:"g,omitempty"`
-}
+type meSubLogin = credgate.LoginNote
 
-func randURL(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
+func randURL(n int) string { return credgate.RandURL(n) }
 
 // handleMeSubsLogin starts one sign-in: {provider, account, again} →
 // {flow, authorize_url, paste: code|url, expires_at}.
@@ -303,7 +251,7 @@ func (s *Server) handleMeSubsLogin(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "名字用字母、数字、点、横线（name: 1-64 of [A-Za-z0-9._-])")
 		return
 	}
-	if s.OAuthExchange == nil {
+	if s.OAuthExchange == nil && s.CredRemote == nil {
 		httpError(w, http.StatusServiceUnavailable, "这个入口还不能在浏览器里接订阅（no token exchange configured on this hub）")
 		return
 	}
@@ -317,6 +265,10 @@ func (s *Server) handleMeSubsLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	case !req.Again && err == nil:
 		httpError(w, http.StatusConflict, "你已经有一份叫 "+req.Account+" 的订阅了")
+		return
+	}
+	if s.CredRemote != nil { // the core mints the flow (cred_login_remote.go)
+		s.remoteLoginStart(w, credgate.LoginOwn, pid, req.Provider, req.Account, req.Again, meLoginWords)
 		return
 	}
 	note := meSubLogin{Provider: req.Provider, Account: req.Account, Verifier: randURL(32), State: randURL(16),
@@ -339,38 +291,11 @@ func (s *Server) handleMeSubsLogin(w http.ResponseWriter, r *http.Request) {
 // «code#state», ChatGPT's redirect address (or either bare code) — checked
 // against the sign-in's state when it carries one.
 func pastedCode(provider, paste, state string) (string, error) {
-	paste = strings.TrimSpace(paste)
-	code, got := paste, ""
-	if u, err := url.Parse(paste); err == nil && u.Scheme != "" && u.RawQuery != "" {
-		q := u.Query()
-		if e := q.Get("error"); e != "" {
-			return "", fmt.Errorf("登录页说：%s", e)
-		}
-		code, got = q.Get("code"), q.Get("state")
-	} else if c, st, ok := strings.Cut(paste, "#"); ok {
-		code, got = c, st
-	}
-	if code == "" || strings.ContainsAny(code, " \t\n") || len(code) > 2048 {
-		return "", errors.New("没接上：贴的不像登录页给的代码。重新打开登录页，整串复制过来")
-	}
-	if got != "" && got != state {
-		return "", errors.New("这串来自另一次登录：用这次打开的登录页再来一次")
-	}
-	return code, nil
+	return credgate.PastedCode(provider, paste, state)
 }
 
 // tokenAnswer is the providers' answer to a sign-in's exchange.
-type tokenAnswer struct {
-	AccessToken  string `json:"access_token"`
-	RefreshToken string `json:"refresh_token"`
-	IDToken      string `json:"id_token"`
-	ExpiresIn    int64  `json:"expires_in"`
-	Scope        string `json:"scope"`
-	Account      struct {
-		UUID string `json:"uuid"`
-	} `json:"account"`
-	Error string `json:"error"`
-}
+type tokenAnswer = credgate.TokenAnswer
 
 // handleMeSubsFinish finishes one: {flow, paste} → the stored row.
 func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
@@ -384,6 +309,10 @@ func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		httpError(w, http.StatusBadRequest, "malformed request: "+err.Error())
+		return
+	}
+	if s.CredRemote != nil { // the core finishes it (cred_login_remote.go)
+		s.remoteMeFinish(w, r, pid, req.Flow, req.Paste)
 		return
 	}
 	gone := func() { httpError(w, http.StatusGone, "这次登录过期了，重新打开登录页再来一次") }
@@ -449,14 +378,7 @@ func (s *Server) handleMeSubsFinish(w http.ResponseWriter, r *http.Request) {
 		credInternal(w, err)
 		return
 	}
-	c := *cp
-	uuid := s.cred().AccountUUID(c)
-	allowed := s.ownAllow(pid, uuid, true, actorOf(r))
-	_ = s.cred().Audit(store.CredAudit{Action: store.CredPut, PrincipalID: pid, Provider: note.Provider, Account: note.Account,
-		Detail: "own · signed in in the browser" + optional(" · again", note.Again) + optional(" · allowlists +"+allowed, allowed != "") + " · by " + actorOf(r)})
-	s.BroadcastCreds("own subscription connected")
-	settings, _ := s.Store.FleetSettings()
-	writeJSON(w, http.StatusOK, s.mySub(c, settings))
+	s.meSubConnected(w, r, pid, *cp, note.Again)
 }
 
 // ownAllow keeps a member's own subscription usable by them in strict mode:
@@ -639,24 +561,4 @@ func (s *Server) handleMeSubsDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 // subAuthorizeURL is shared by personal and administrator flows; their sealed purposes stay separate.
-func subAuthorizeURL(note meSubLogin) (string, string) {
-	sum := sha256.Sum256([]byte(note.Verifier))
-	q := url.Values{"response_type": {"code"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])},
-		"code_challenge_method": {"S256"}, "state": {note.State}}
-	auth, paste := "", "code"
-	if note.Provider == credgate.Claude {
-		q.Set("code", "true")
-		q.Set("client_id", credgate.ClaudeClientID)
-		q.Set("redirect_uri", claudeCodeRedirect)
-		q.Set("scope", claudeLoginScope)
-		auth = claudeAuthorizeURL + "?" + q.Encode()
-	} else {
-		q.Set("client_id", credgate.CodexClientID)
-		q.Set("redirect_uri", codexRedirect)
-		q.Set("scope", codexLoginScope)
-		q.Set("id_token_add_organizations", "true")
-		q.Set("codex_cli_simplified_flow", "true")
-		auth, paste = codexAuthorizeURL+"?"+q.Encode(), "url"
-	}
-	return auth, paste
-}
+func subAuthorizeURL(note meSubLogin) (string, string) { return credgate.AuthorizeURL(note) }

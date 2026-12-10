@@ -459,6 +459,7 @@ P2 才真正部署和迁移，不在本文范围内。
   - 上游拒了 → 400
   - 网络错 → 502
 - `LoginStart` 时 hub 提供「主体」（个人或池子），核心不判断这个人能不能导入；能不能导入是 hub 的规则，hub 判过了才调用。
+- 实现（P2b）：Go 接口定为 `LoginStart(kind, principal, provider, account, again)`、`LoginFinish(ctx, kind, principal, flow, paste)`、`ImportToken(ctx, owner, provider, account, token, again)`，另加 `PutChecked(ctx, principal, provider, account, secret)`；路由 `/v1/gw/logins`、`/logins/finish`、`/logins/token`、`/sources/put-checked`（`sources:admin`）。失败码见 §5.8 那一条。
 
 **2.17 转发机通行证 `RelayPass`**（frl1/frl2）
 
@@ -825,6 +826,21 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
   - ~~`/version` 不带认证，暴露核心的 audience~~：只有带着核心认得的 key 的请求才拿到 id，别的只有版本号。测试：`TestVersionNeedsKey`。
   - ~~`caller add` 对已存在的 id 会悄悄重新启用并换公钥~~：⑤a 起已存在的 id 不加 `--replace` 就拒绝；⑤b 加 `caller rotate ID --public-key`、`caller enable|disable ID`、`caller set ID --<一个字段>`，各只改自己那个字段，打印改前 → 改后。测试：`TestCredgateCallerOneField`、`TestCredgateCallerReAdd`。
   - ~~remote 来源的 URL 是盲 SSRF~~：核心借来源用的 HTTP 客户端不读环境里的代理，在拨号那一刻（DNS 解析和跳转之后、真正连的地址上）拒绝私网、回环、链路本地（含云的元数据地址）、CGNAT、未指定和组播地址，除非操作者用 `--remote-allow <CIDR,…>` 放行。测试：`TestDialGuard`（包括一个解析到回环的名字）。
+- ~~**【P1 验收第二轮】远程接法下管理员导入和个人订阅登录不通、`put` 不探测令牌**~~ P2b 关（中危 1）：§2.16 落成核心的四个方法（`credgate/login.go`）。`LoginStart(kind, principal, provider, account, again)` 由核心生成 verifier 和 state 并封存（`own` 封给本人、`pool` 封给管理员，两种用途互相打不开），返回授权页和要贴回的东西。`LoginFinish(kind, principal, flow, paste)` 打开、核对过期和 state、在库里花掉一次性 state、从核心自己的网络换令牌（`CCQUOTA_FLEET_CLAUDE_TOKEN_URL` / `_CODEX_TOKEN_URL`，和 hub 原来一样）、存下（`pool` 走 `ImportBrowser` 的同名 / 同凭据规则，`own` 走 `Put`）。`ImportToken`：粘贴的 setup-token 由核心探测消息端点（`CCQUOTA_CREDGATE_CLAUDE_PROBE_URL`，默认 Anthropic 的），Codex 的 refresh token 由核心刷新一次，坏的当场拒绝、不保存。`PutChecked` 是先问上游的 `Put`（setup-token 探测；refresh token 刷新后存轮换后的那份；Bedrock、GitHub、DeepSeek 没有可探测的，照旧存）。hub 判谁能登录、名字是否已用，管文案、审计、广播；verifier、换来的令牌、粘贴的令牌都不经 hub。过线的只是固定的码：`login_expired` 410、`login_used` 410、`login_paste` 422、`login_refused` 422（只带上游的 OAuth 错误词）、`login_upstream` 502、`token_invalid` 422（`put` 上 400）、`token_unchecked` 502（并说没保存）、`login_unsupported` 501；hub 按码配原来的中文。核心不认这些路线（版本不同，404）或没配交换 / 探测时答 501「远程接法不支持」，不说「稍后重试」。内嵌 hub 不走这些方法：`CredRemote == nil` 时各处理函数照旧，`/v1/fleet/credentials put` 照旧不探测。测试：coretest 两种接法逐行一致（`login.*`、`token.*`、`put-checked.*`、`fail.off.logins`）、`TestCredgateRemoteAdminToken`、`TestCredgateRemoteAdminWebLogin`、`TestCredgateRemoteMeLogin`、`TestCredgateRemotePutChecked`、`TestCredgateRemoteLoginOldCore`；BREAK-IT `credgate-remote-login-retry`。已知差别：远程接法下个人订阅重新登录的审计行不写「again」；换令牌时上游答 5xx 一律 502（内嵌个人那条路答 422）。
+  - **核对第一轮（#5908）**：
+    - `PutChecked` 的续期不再在锁外：refresh token 走 `credvault.PutRefreshed`，和租约的续期拿同一套锁（令牌的身份锁、这一行的锁，多副本时还有 `CrossLock`）。这个主体已经存着的令牌（不论哪个名字下）不再续，照 `Put` 存；一份已存来源当初就是从它开始、之后已经轮换走了的（租约在 put 等锁时刚好续过），算已用掉，不续也不存。续期有自己的钟，不跟 hub 的取消（上游可能已经轮换），轮换后的令牌存失败重试 3 次；仍存不进去答 503 `token_unsaved`「要重新登录」，不说「没查成」。
+    - **Claude 和 Codex 的 refresh token 在远程接法下一存进去就轮换**：本机原来那份当场作废。`fleet-creds-import.sh --codex` 在第一次 put **之前**提醒先停本机的续期（终端上要回 y），put 之后再说一次（原来只在之后说）。
+    - 核心存储失败答 503 `store_failed`（hub 原来按 400 答）；`Put` 会拒的秘密答 400 `secret_bad`，带 `Validate` 自己的固定文案；hub 把核心没回答（`Unavailable`）答成统一的 503 `credgate_unavailable`，不再当成带文案的拒绝。
+    - setup-token 探测只把 401 判成坏令牌；403（地区、组织策略、WAF，分不清是哪种）答「无法验证」502，不说 `token_invalid`。
+    - 超时：hub 对这几条长路由等 30 秒（`credgate.Remote` 的 `LongTimeout`）。核心这边换令牌、探测、续期各 20 秒；put 拿的四把锁（进程内的身份锁和行锁、两把跨副本锁）**一共**只等 3 秒（第二轮起进程内的锁也有上限，原来会无限等租约），存的重试间隔约 0.75 秒，合计不超过 27 秒，核心做完了的事不会被 hub 判成超时。只有网络本身慢过这几秒时，hub 才可能答失败而核心其实存下了：重贴同一个令牌会答已存（duplicate）；网页登录再收尾答 410（state 已用掉），这时重新开始登录就行。
+    - 测试：`TestPutRefreshedStoresRotated`、`TestPutRefreshedStoreFails`（存失败重试成功、一直失败答 `ErrRotatedUnsaved`、hub 中途取消也存下轮换后的令牌）、`TestPutRefreshedBesideLease`（并发续期只续一次，put 不把用过的令牌盖在新令牌上）、`TestPutCheckedStoreAnswers`、`TestClaudeSetupProbeStatuses`、`TestCredgateRemoteLoginCoreDown`。
+  - **核对第二轮（#5908）**：
+    - **打不开的行不再烧掉粘贴的令牌**：`putLocked` 找身份时遇到这个主体下一行打不开（旧钥匙封的）就报错，续期前的预扫描（`holdsRefreshToken`）原来跳过这种行——于是先续期用掉了粘贴的令牌，再存三次都失败，答 `token_unsaved`。现在预扫描和 `putLocked` 同一规则：打不开就在续期**之前**失败，令牌没动过，答 503 `store_failed`。
+    - **已经用过的令牌答 409 `token_spent`**，不再 200 却什么都没存：一行已存来源当初从它开始、之后轮换走了（租约续过，或者之前一次 put 存过它的下一个），这个令牌在上游已经作废，不续也不存，hub 答 409「已被轮换，什么都没存；存当前的令牌或重新登录」。为了认得出「之前一次 put 存过」，put 存下的轮换后令牌沿用粘贴令牌的身份（`MeterID`），和租约续期保留行的身份一样；原来记成轮换后令牌自己的身份，同一个令牌再贴一次会被当成新令牌再续一次。
+    - 续期前的一切失败——四把锁 3 秒内没拿到、读库失败、有打不开的行——都包成 `ErrPutNotStarted`，答 503 `store_failed`「令牌没用过，什么都没变，重试」，不再答 502「无法验证」。
+    - **已知、不改：跨主体复用**。同一个 refresh token 既贴进池子、又贴进某人的个人订阅（两个主体）时，金库认不出来：身份和锁都按主体分，预扫描只看本主体的行。后贴的那次会再续一次，上游把它当成复用，整条令牌链可能被吊销，先存的那行下次续期就失败（起 `pool_relogin` / 个人订阅失效提示）。一个订阅的令牌只该归一个主体；要换归属，先从原主体删掉再贴。内嵌接法今天同样认不出：两行各自的租约第一次续期就会撞上；远程的 checked put 只是把这一撞提前到贴的时候。
+    - **已知、不改：Codex 的 `ImportToken` 在金库锁外续期**。管理员页面导入 Codex refresh token 时，核心在拿锁之前就续了一次来验证（和内嵌接法的 `validateAdminToken` 一样）：这个账号名下已有同一个令牌、且正有租约在续时，可能两次续期撞在一起。导入是给一个新账号用的（已有同名账号且没勾「再导一次」会被拒），真撞上的结果是这一行要重新登录，不会存错令牌。要收紧就让它也走 `PutRefreshed`，留到之后。
+    - 测试：`TestPutRefreshedUnopenableRowSpendsNothing`（旧钥匙封的行在时，粘贴的令牌不被续期）、`TestPutRefreshedLockBudget`、`TestPutRefreshedStoresRotated`（同一个令牌再贴，同名或换名，都答 `ErrTokenSpent`，只续过一次）、`TestPutRefreshedBesideLease`（答 `ErrTokenSpent`）、`TestPutCheckedStoreAnswers`（409 / 503）、coretest `put-checked.spent`（两种接法一样的 409）、`TestCredgateRemotePutChecked`（hub 答 409）。
 - **预算读失败时 resolve 放行**（`credgate/pushed.go` 的 `BudgetVerdict`）——**已定（⑤b）：保持**。这是今天生产上的行为：内嵌的 `credHub.BudgetVerdict`（`api/cred_core.go`）同样只在读成功且超额时拒绝，读失败放行；远程那边一样，另记一行核心日志。理由：预算账本读不出来是核心库的故障，此时 resolve 拒绝会让所有会话一起停，而超额的代价是一段时间内的多用、事后可见。Bedrock 兜底那条路相反，读失败就拒（`failClosedBudget`，和 hub 原来一样）：那是池子外的真钱。两种接法必须一致：要改成读失败拒绝，内嵌和远程在同一个 PR 里一起改，coretest 两边各跑一遍。测试：`TestBudgetReadFailureAtCallSites`（各个调用点读失败时的行为）、coretest 的 `fail.budget.*`（两种接法的预算判定一致）。
 
 ---
@@ -1196,7 +1212,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 **留给 P2 的**（④ 之后）：
 
-- 浏览器登录导入（`ImportBrowser`）和个人订阅的登录收尾：远程接法下答「不支持」。
+- ~~浏览器登录导入（`ImportBrowser`）和个人订阅的登录收尾~~：P2b 做了，§2.16 的 `LoginStart` / `LoginFinish` / `ImportToken`（和 `PutChecked`）由核心做，见 §5.8。`ImportBrowser` 本身仍不过线（它带回调），远程 hub 不再调它。
 - 转发机的 `/v1/relay/check` 在核心上；`REFRESH_VIA=relay` 在远程核心上（现在拒绝启动）。
 - ~~hub 自己读池订阅额度（`CCQUOTA_FLEET_HUB_QUOTA`）在远程接法下~~：P2b 做了，核心读（`CCQUOTA_CREDGATE_QUOTA=direct`），hub 从事件归档（`CCQUOTA_FLEET_HUB_QUOTA=core`），§5.6 末尾。核心上的 `relay` 读法跟 `/v1/relay/check` 一起留着。
 - 套餐额度（`applyTmPlan`）没有翻译进预算文档。
@@ -1588,6 +1604,8 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 |---|---|---|
 | 中 | 远程接法下，管理员页面导入 Claude 池子的那条路（粘贴 `claude setup-token` 的输出，`POST /v1/admin/subscriptions/token`）答 502「暂时无法验证或保存凭据，请稍后重试」，Codex 的网页登录（`/login`）答 503「授权服务暂不可用」。两条路在远程接法下其实是永久不通：前者走 `ImportBrowser`，远程答 `remote_unsupported`；后者是 hub 没有 `OAuthExchange`。「稍后重试」的文案会让管理员一直重试。§7 ③c「留给 P2 的」只写了「浏览器登录导入」，没写粘贴 token 这条也在里面。还能用的 `POST /v1/fleet/credentials` 不探测令牌：存进一个坏令牌也答 200，要到第一次使用才发现 | 只记录。P2 做 `LoginFinish` / `ImportToken` 时一起改；之前文案至少该说「远程接法下不支持」 |
 | 中 | 远程接法下没有谁读池子额度。hub 的 `CCQUOTA_FLEET_HUB_QUOTA` 要 hub 自己有保险箱（没有时只打一行日志、不读），核心又没有读取器。后果：额度页看不到额度；按额度跳过的规则（`pool.skip_pct`）没有读数可依，快到上限的账号照样被选中，只能等上游 429 再换号。「留给 P2 的」列了这一条，但 §5.6 末尾写的是「远程接法下由核心进程读」，和现状不符 | P2b 关：核心带上读取器（`CCQUOTA_CREDGATE_QUOTA=direct`），hub 从 `quota_read` 事件归档读数、照旧起 `pool_relogin`（`CCQUOTA_FLEET_HUB_QUOTA=core`），测试见 §5.6 末尾；BREAK-IT `credgate-remote-quota-unread` |
+| 中 | 远程接法下，管理员页面导入 Claude 池子的那条路（粘贴 `claude setup-token` 的输出，`POST /v1/admin/subscriptions/token`）答 502「暂时无法验证或保存凭据，请稍后重试」，Codex 的网页登录（`/login`）答 503「授权服务暂不可用」。两条路在远程接法下其实是永久不通：前者走 `ImportBrowser`，远程答 `remote_unsupported`；后者是 hub 没有 `OAuthExchange`。「稍后重试」的文案会让管理员一直重试。§7 ③c「留给 P2 的」只写了「浏览器登录导入」，没写粘贴 token 这条也在里面。还能用的 `POST /v1/fleet/credentials` 不探测令牌：存进一个坏令牌也答 200，要到第一次使用才发现 | P2b 关：核心的 `LoginStart` / `LoginFinish` / `ImportToken` / `PutChecked`，hub 转发；坏令牌当场拒绝，走不通的路答 501「远程接法不支持」（§5.8）；BREAK-IT `credgate-remote-login-retry` |
+| 中 | 远程接法下没有谁读池子额度。hub 的 `CCQUOTA_FLEET_HUB_QUOTA` 要 hub 自己有保险箱（没有时只打一行日志、不读），核心又没有读取器。后果：额度页看不到额度；按额度跳过的规则（`pool.skip_pct`）没有读数可依，快到上限的账号照样被选中，只能等上游 429 再换号。「留给 P2 的」列了这一条，但 §5.6 末尾写的是「远程接法下由核心进程读」，和现状不符 | 只记录。打开远程接法之前，要么核心带上读取器，要么在 §5.8 里写明这是已知缺口 |
 | 低 | 用订阅令牌从不是 Claude Code 的客户端（裸的 messages 请求）打上游，上游答 429 `rate_limit_error`「Error」。代理照常把 429 交回，兜底关着；这次池子只有一个来源，没有走到 rebind。池子有多个来源时，这种 429 会不会触发 rebind、把一个好好的来源标成到限，这次没有验 | 只记录，下一轮在多来源时验一次 |
 | 低 | 核心日志里，代理四条回调成功时没有行（resolve、usage 的 200 都不记），只有 hub 调的 `/v1/gw/` 路由有。对一次会话的账，要靠代理日志和账本 | 只记录 |
 | 信息 | 一次真的 Claude Code 首轮就有约 2 万 token（主要是缓存写入），全算进人和组织的预算。第一轮按假用量设的预算，真流量一轮就超 | 设预算时按真量估 |

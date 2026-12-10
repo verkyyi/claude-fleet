@@ -458,7 +458,12 @@ func (s *Server) handleFleetCredentials(w http.ResponseWriter, r *http.Request) 
 				httpError(w, http.StatusConflict, "account "+req.Account+" is already a "+map[bool]string{true: "Bedrock key", false: "subscription"}[old.Kind == credgate.KindBedrock]+"; delete it first or pick another account name")
 				return
 			}
-			if err := s.cred().Put(req.PrincipalID, req.Provider, req.Account, req.Secret); err != nil {
+			if s.CredRemote != nil {
+				// the core asks the provider first (cred_login_remote.go)
+				if s.remotePutChecked(w, r, req) {
+					return
+				}
+			} else if err := s.cred().Put(req.PrincipalID, req.Provider, req.Account, req.Secret); err != nil {
 				if errors.Is(err, credgate.ErrUnavailable) { // a remote core that did not answer: 503, never 400
 					credRefuse(w, err)
 					return

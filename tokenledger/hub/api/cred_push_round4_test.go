@@ -34,19 +34,21 @@ import (
 // coreFront stands in front of a test core: hang = it takes the connection
 // and never answers; refuse = it answers 400 to a push of that key.
 type coreFront struct {
-	hang      atomic.Bool
-	refuse    atomic.Value // string
-	refusedN  atomic.Int64 // pushes refused
-	delay     atomic.Int64 // each answer this late (ns)
-	calls     atomic.Int64 // requests seen
-	oldStamps atomic.Bool  // a core older than the keyed stamps read: it refuses one
-	stampsOf  atomic.Int64 // keyed stamps reads seen
-	refuseAll atomic.Bool  // every push of a body refused
-	holds     atomic.Int64 // hold-stale calls seen
-	failPush  atomic.Int64 // each push of a body answered with this status (no core code)
-	ingress   atomic.Value // string: a push of this key's body answered 400 with no core code (an ingress)
-	holdMu    sync.Mutex
-	holdArgs  []string // each hold-stale call's arguments, as sent
+	hang       atomic.Bool
+	refuse     atomic.Value // string
+	refusedN   atomic.Int64 // pushes refused
+	delay      atomic.Int64 // each answer this late (ns)
+	calls      atomic.Int64 // requests seen
+	oldStamps  atomic.Bool  // a core older than the keyed stamps read: it refuses one
+	stampsOf   atomic.Int64 // keyed stamps reads seen
+	refuseAll  atomic.Bool  // every push of a body refused
+	holds      atomic.Int64 // hold-stale calls seen
+	failPush   atomic.Int64 // each push of a body answered with this status (no core code)
+	ingress    atomic.Value // string: a push of this key's body answered 400 with no core code (an ingress)
+	oldLogins  atomic.Bool  // a core older than the §2.16 login routes: they answer 404
+	downLogins atomic.Bool  // the §2.16 routes answered 503 by what stands in front (no core code)
+	holdMu     sync.Mutex
+	holdArgs   []string // each hold-stale call's arguments, as sent
 }
 
 // holdCalls is each hold-stale call's arguments since the last call.
@@ -61,6 +63,15 @@ func (f *coreFront) holdCalls() []string {
 func (f *coreFront) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
+		if f.oldLogins.Load() && (strings.HasPrefix(r.URL.Path, "/v1/gw/logins") && !strings.Contains(r.URL.Path, "/logins/") ||
+			strings.HasSuffix(r.URL.Path, "/logins/finish") || strings.HasSuffix(r.URL.Path, "/logins/token") || strings.HasSuffix(r.URL.Path, "/put-checked")) {
+			http.NotFound(w, r)
+			return
+		}
+		if f.downLogins.Load() && (strings.Contains(r.URL.Path, "/v1/gw/logins") || strings.HasSuffix(r.URL.Path, "/put-checked")) {
+			http.Error(w, "upstream connect error", http.StatusServiceUnavailable)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/passes/hold-stale") {
 			f.holds.Add(1)
 			body, _ := io.ReadAll(r.Body)
