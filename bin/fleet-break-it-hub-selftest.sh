@@ -3727,6 +3727,19 @@ drill_credgate_shared_refused_unbounded() {
   SECS=$(since "$t0")
 }
 
+# ---- credgate-push-refused-silent: a document the core refuses, or a core
+# the push cannot reach, is said on the hub's alert channel before it blocks
+# anyone — not only on /healthz and in a log line nobody reads.
+drill_credgate_push_refused_silent() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/fleet_alerts.go 's.CredPushAlertTick(since, now)' "the push's trouble never reaches the alert channel" || return 1
+  credgate_has api/cred_push_alerts.go 'min(credPushRefusedAlertMax, window/2)' "the refused alert can come after the window" || return 1
+  credgate_go '远程接法：真的核心拒收共用文档满 60 秒起 credgate_push_refused、详情不带键、核心不拒就撤；核心停了满 2 分钟起 credgate_push_failing、好的一趟撤；内嵌什么都不起（go test）' \
+    '^(TestCredPushAlertRefused|TestCredPushAlertFailing|TestCredPushAlertEmbeddedNothing)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
 # ---- credgate-refusal-window-renews: an ensure skipping a body refused
 # lately renews its own window — it must run from the core's answer.
 drill_credgate_refusal_window_renews() {

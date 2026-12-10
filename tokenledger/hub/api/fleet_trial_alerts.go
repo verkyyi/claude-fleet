@@ -92,6 +92,8 @@ var alertWords = map[string]string{
 	store.AlertBoxDiskFull:          "盒子根盘将满、快驱逐 / box disk near eviction",
 	store.AlertClusterFull:          "集群满了，有人的 pod 排不上 / cluster full, pods unschedulable",
 	store.AlertReleaseMirrorFailing: "跟随上游拿不到新版本 / release mirror failing",
+	store.AlertCredgatePushRefused:  "凭据核心拒收文档 / credential core refuses documents",
+	store.AlertCredgatePushFailing:  "推不到凭据核心 / credential core push failing",
 }
 
 // queueLongDetail is queue_long's detail.
@@ -219,6 +221,8 @@ func alertMessage(a store.FleetAlert) string {
 		line = clusterFullLine(a)
 	case store.AlertReleaseMirrorFailing:
 		line = releaseMirrorLine(a)
+	case store.AlertCredgatePushRefused, store.AlertCredgatePushFailing:
+		line = credPushAlertLine(a)
 	case store.AlertFleetUnderived, store.AlertPoolRelogin:
 		line = alertLine(a)
 	case store.AlertNodeLost:

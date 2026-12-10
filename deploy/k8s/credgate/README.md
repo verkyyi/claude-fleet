@@ -241,8 +241,14 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 `credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s`、
 `credgate_push_refused_oldest_s`。代码只写出来，没有东西替你盯——至少盯：
 `credgate_push_failures > 0`（核心不可达）、`credgate_push_refused > 0`（有文档核心不收，键名在 hub 日志的
-WARNING 里；兄弟 PR 给 hub 加了 `credgate_push_refused` 告警）、`credgate_push_behind_s > 60`，以及
-`credgate_push_refused_oldest_s` 接近 `CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW`。没接好就不打开。
+WARNING 里）、`credgate_push_behind_s > 60`，以及
+`credgate_push_refused_oldest_s` 接近 `CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW`。
+
+hub 自己也把其中两条推进它的告警通道（`GET /v1/fleet/fleet_alerts`，配了通知就推给管理员）：
+`credgate_push_refused`（有文档被拒满 min(60 秒, 窗口 / 2)，核心一份都不拒就撤）和
+`credgate_push_failing`（推送连续失败满 2 分钟、或改动等了 2 分钟没推上去；好的一趟之后撤）。
+阈值和理由见 `docs/dev/CRED-GATEWAY.md` 检查单第 9 步。告警通道要真能送到人（hub 的通知配好、
+有人收）；只有 `/healthz` 被盯、或只有告警通道，都算接好的一半。没接好就不打开。
 
 ## 回到内嵌（清单第 10 步）
 

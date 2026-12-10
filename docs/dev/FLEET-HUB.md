@@ -845,6 +845,14 @@ The failures in a row are said where people look: `/version`'s `stable_mirror`
 (failures · since · next_try · reason) from the first, the fleet alert
 `release_mirror_failing` (pushed to the admins, detail kept current) from the
 third, cleared by the mirror that lands (`ReleaseMirrorTick`).
+A hub on the remote credential gateway core says its push's trouble the same
+way (`CredPushAlertTick`, `api/cred_push_alerts.go`, on the alerts leader):
+`credgate_push_refused` once a document the core refuses is min(60 s, window/2)
+old — before the calls judged by it fail closed — cleared once the core refuses
+none; `credgate_push_failing` once the push has not reached the core for 2
+minutes (or a change has waited that long), cleared by a good pass with nothing
+waiting past 30 s. Subject `core`; the details carry counts and durations, never
+a key. An embedded hub raises neither.
 An artifact a release already in the store carries (same sha256) is hard-linked
 into the cache before the download (`seedMirrorCache`), so every build shares one
 inode and a release costs its tree and its new artifacts; a filesystem without

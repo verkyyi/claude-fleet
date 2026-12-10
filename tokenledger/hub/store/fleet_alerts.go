@@ -116,6 +116,20 @@ const (
 	// since, next try, reason) stays current while open; cleared by the first
 	// mirror that lands.
 	AlertReleaseMirrorFailing = "release_mirror_failing"
+	// AlertCredgatePushRefused: a hub on the remote credential gateway core
+	// (CCQUOTA_FLEET_CREDGATE_URL) has had a document the core refuses for
+	// credPushRefusedAlertAfter (claude-fleet P2b) — past the refused window
+	// the calls judged by a shared one answer 503 refused_stale and the live
+	// passes are held. Subject "core"; the detail (how many, the oldest's
+	// age, the window — counts only, never a key) stays current while open;
+	// cleared once the core refuses none.
+	AlertCredgatePushRefused = "credgate_push_refused"
+	// AlertCredgatePushFailing: the same hub's background push has not
+	// reached the core for credPushFailingAfter, or a change has waited that
+	// long to be carried — the core judges by what it last took, and service
+	// runs are held. Subject "core"; detail current while open; cleared by a
+	// good pass with nothing waiting longer than CredPushEvery.
+	AlertCredgatePushFailing = "credgate_push_failing"
 )
 
 // How a raised row was handed to the hub's notifier (claude-fleet QSSW): ""
