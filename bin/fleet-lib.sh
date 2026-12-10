@@ -5665,18 +5665,77 @@ fleet_worktree_create() {
   [ -n "$br" ] || br="$slug"
   wt="$(fleet_worktree_dir "$main" "$slug")" || return 1
   mkdir -p "$(dirname "$wt")" 2>/dev/null
+  # Always made without files: they come from fleet_worktree_populate (an APFS
+  # clone of the base tree when it can, a plain checkout else).
   if [ -n "$base" ]; then
-    git -C "$main" worktree add ${nco:+"$nco"} -b "$br" "$wt" "origin/$base" >/dev/null 2>&1 \
-      || git -C "$main" worktree add ${nco:+"$nco"} -b "$br" "$wt" "$base" >/dev/null 2>&1 \
-      || { [ "$reuse" = 1 ] && git -C "$main" worktree add ${nco:+"$nco"} "$wt" "$br" >/dev/null 2>&1; } \
+    git -C "$main" worktree add --no-checkout -b "$br" "$wt" "origin/$base" >/dev/null 2>&1 \
+      || git -C "$main" worktree add --no-checkout -b "$br" "$wt" "$base" >/dev/null 2>&1 \
+      || { [ "$reuse" = 1 ] && git -C "$main" worktree add --no-checkout "$wt" "$br" >/dev/null 2>&1; } \
       || return 1
   else
-    git -C "$main" worktree add ${nco:+"$nco"} -b "$br" "$wt" >/dev/null 2>&1 \
-      || { [ "$reuse" = 1 ] && git -C "$main" worktree add ${nco:+"$nco"} "$wt" "$br" >/dev/null 2>&1; } \
+    git -C "$main" worktree add --no-checkout -b "$br" "$wt" >/dev/null 2>&1 \
+      || { [ "$reuse" = 1 ] && git -C "$main" worktree add --no-checkout "$wt" "$br" >/dev/null 2>&1; } \
       || return 1
   fi
-  [ -n "$nco" ] || fleet_worktree_setup "$main" "$wt"
+  if [ -z "$nco" ]; then
+    fleet_worktree_populate "$main" "$wt" --hook || return 1
+    fleet_worktree_setup "$main" "$wt"
+  fi
   printf '%s\n' "$wt"
+}
+
+# fleet_worktree_populate <main> <wt> [--hook] — the files of a worktree made
+# with `git worktree add --no-checkout` (its HEAD already the commit it wants):
+# THE one way a fleet worktree's files arrive (APFS clones). With
+# FLEET_WORKTREE_CLONE on (the default, 1) and a base tree of this checkout on
+# the same APFS volume, bin/fleet_worktree_clone.py clones the base's files in
+# (clonefile: blocks shared until written), hands git the base's index with the
+# clones' stat data, and `git reset --hard` rewrites only what differs from HEAD
+# — 2.5 s and a few MB for a 27k-file monorepo, against 11 s and 690 MB. The
+# result is the checkout a plain `git worktree add` makes (same HEAD, index,
+# files, modes, symlinks; nothing ignored). Anything else — the knob 0, not
+# APFS, no base yet, sparse checkout, any failure — is the plain road
+# (`git reset --hard`). Each run is one line in logs/worktree-clone.log
+# (clone|plain + why + seconds), and a background base-refresh then brings the
+# base to origin/<FLEET_BASE_BRANCH> (only changed files rewritten; the first
+# one writes the whole tree once). --hook: run the post-checkout hook a plain
+# `git worktree add` would have run. Silent; rc 1 only when the plain checkout
+# failed too.
+fleet_worktree_populate() {
+  local main="${1:-}" wt="${2:-}" hook="${3:-}" root bin out rc=3 how t0 log
+  [ -n "$main" ] && [ -d "$wt" ] || return 1
+  t0=$(date +%s)
+  root="$(fleet_worktree_root)"; [ -n "$root" ] || root="$(dirname "$main")"
+  bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)}"
+  if [ "${FLEET_WORKTREE_CLONE:-1}" = 0 ]; then
+    out="plain off (FLEET_WORKTREE_CLONE=0)"
+  elif [ ! -f "$bin/fleet_worktree_clone.py" ]; then
+    out="plain no helper"
+  else
+    out=$(python3 "$bin/fleet_worktree_clone.py" fill "$main" "$root" "$wt" 2>&1 </dev/null); rc=$?
+  fi
+  how=clone
+  if [ "$rc" != 0 ]; then
+    how=plain
+    git -C "$wt" reset -q --hard >/dev/null 2>&1 </dev/null || how=failed
+  fi
+  log="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/logs/worktree-clone.log"
+  mkdir -p "$(dirname "$log")" 2>/dev/null
+  printf '%s %s %s %ss rc=%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$how" "$wt" \
+    "$(( $(date +%s) - t0 ))" "$rc" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-300)" >>"$log" 2>/dev/null
+  [ "$how" = failed ] && return 1
+  if [ "$hook" = --hook ]; then
+    git -C "$wt" hook run --ignore-missing post-checkout -- \
+      0000000000000000000000000000000000000000 "$(git -C "$wt" rev-parse HEAD 2>/dev/null)" 1 \
+      </dev/null >/dev/null 2>&1
+  fi
+  if [ "${FLEET_WORKTREE_CLONE:-1}" != 0 ] && [ "${FLEET_WORKTREE_CLONE_BG:-1}" != 0 ] \
+     && [ -f "$bin/fleet_worktree_clone.py" ]; then
+    ( cd / && python3 "$bin/fleet_worktree_clone.py" base-refresh "$main" "$root" \
+        "origin/${FLEET_BASE_BRANCH:-master},origin/HEAD,HEAD" 2>&1 \
+        | sed "s|^|$(date -u +%Y-%m-%dT%H:%M:%SZ) base $main |" >>"$log" ) </dev/null >/dev/null 2>&1 &
+  fi
+  return 0
 }
 
 # fleet_worktree_boot <wt> — after fleet_worktree_create --no-checkout: check out
@@ -5699,7 +5758,7 @@ fleet_worktree_boot() {
 fleet_worktree_fill() {
   local main="${1:-}" wt="${2:-}"
   [ -d "$wt" ] || return 0
-  git -C "$wt" reset -q --hard >/dev/null 2>&1 || return 1
+  fleet_worktree_populate "$main" "$wt" || return 1
   fleet_worktree_setup "$main" "$wt"
   return 0
 }

@@ -85,6 +85,7 @@ FLEET_C                            path: the dash cache root ($TMPDIR/.claude-da
 FLEET_CC_PROJECTS_DIR              path: state/log location override (fleet-migrate.sh)
 FLEET_CC_SESSIONS_DIR              path: state/log location override (fleet-lib.sh)
 FLEET_CLAUDE_BIN                   path: the claude binary fleet_find_tool tries first (issue #1774)
+FLEET_CLONE_FAKE                   seam: copy = a copy that keeps mtime instead of clonefile, fail = the second clone fails (fleet_worktree_clone.py, worktree-clone-selftest.sh)
 FLEET_CODEX_BIN                    path: the codex binary bin/fleet-webchat.sh hands the web chat's Codex side first (task R9A2)
 FLEET_CLAUDE_COMM                  seam: the process name pane scans treat as Claude
 FLEET_CLAUDE_INSTALL_CMD           seam: the Claude Code installer command (fleet-login-bootstrap.sh) — tests swap in a stub
@@ -421,6 +422,8 @@ FLEET_WEBCHAT_CODEX                knob: 0 stops 在 WebChat 里继续 handing a
 FLEET_WEBCHAT_CODEX_BIN            path: the codex binary bin/fleet-webchat.sh hands extras/web-chat/server.mjs for the Codex side (task R9A2)
 FLEET_HANDOFF_EXIT_WAIT            knob: seconds bin/fleet-webchat-handoff.sh waits for the agent's /exit, 15 (T810)
 FLEET_HANDOFF_CHAT_TIMEOUT         knob: seconds a handoff call to the web chat socket may take, 20 (T810)
+FLEET_WORKTREE_CLONE_BG            seam: 0 = no background base-refresh after a worktree is populated (fleet-lib.sh fleet_worktree_populate, worktree-clone-selftest.sh)
+FLEET_WORKTREE_CLONE_WAIT          knob: seconds a clone waits for a running base-refresh before the plain checkout (fleet_worktree_clone.py, 5)
 FLEET_WRAP_LAUNCH_ID               handoff: one launch of fleet-session-wrap.sh, the session a personal hook's strikes count in (fleet-hook-personal.sh)
 FLEET_SESSION_SHELL_CMD            seam: the login shell ⌃\'s shell-here execs instead of $SHELL (#2744)
 FLEET_SESSION_SHELL_WATCH          knob: seconds between shell-here's checks that its session's window still lives (default 5, #2744)

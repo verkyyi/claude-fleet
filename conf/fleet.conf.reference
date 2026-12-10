@@ -2554,6 +2554,20 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # @label=Worktree setup command @group=spawn @tier=advanced @scope=fleet @edit=path
 #FLEET_WORKTREE_SETUP=""
 
+# A new worktree's files as an APFS clone (bin/fleet_worktree_clone.py, called by
+# fleet_worktree_populate). On (1, the default): every worktree the fleet makes —
+# scratch, issue, a released park made again, a history resume — gets its files
+# cloned (clonefile: blocks shared until a file is written) from a fleet-owned base
+# tree of the same checkout, `<worktree root>/.fleet-clonebase/<repo>-<hash>/`,
+# which follows origin/<FLEET_BASE_BRANCH> in the background; git then rewrites
+# only the files that differ from the worktree's commit. The checkout is the one a
+# plain `git worktree add` makes (same HEAD, index, files, modes, symlinks; nothing
+# ignored carried over). Not APFS, no base yet (the first worktree builds it), a
+# sparse checkout or any failure ⇒ the plain checkout. logs/worktree-clone.log says
+# which road each worktree took. 0 = always the plain checkout, and no base tree.
+# @label=Worktrees as APFS clones @group=spawn @tier=advanced @scope=fleet @edit=bool
+#FLEET_WORKTREE_CLONE=1
+
 # Wall-clock budget for FLEET_WORKTREE_SETUP (fleet_timebox). The spawn waits this
 # long at most; a hook still running is killed and logged, the spawn continues.
 # @label=Worktree setup timeout @group=spawn @tier=internal @scope=fleet @edit=int @unit=sec

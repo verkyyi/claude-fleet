@@ -1462,7 +1462,11 @@ cmd_resume() {
       have_wt=1                                    # reuse-if-present: on disk already, skip the add (#319)
     elif [ -n "$wt" ] && [ "$wt" != "-" ] && [ -n "$main" ] && [ -n "$sha" ] && [ "$sha" != "-" ]; then
       if [ -n "$do_exec" ]; then                   # recreate for real
-        if git -C "$main" worktree add "$wt" "$sha" >/dev/null 2>&1 && [ -d "$wt" ]; then
+        # the files through fleet_worktree_populate (an APFS clone when it can)
+        if { if command -v fleet_worktree_populate >/dev/null 2>&1; then
+               git -C "$main" worktree add --no-checkout "$wt" "$sha" >/dev/null 2>&1 && [ -d "$wt" ] \
+                 && fleet_worktree_populate "$main" "$wt" --hook
+             else git -C "$main" worktree add "$wt" "$sha" >/dev/null 2>&1 && [ -d "$wt" ]; fi; }; then
           have_wt=1
         else
           printf 'REVIEW-ONLY\tworktree add failed (SHA %s gone?) — review transcript %s/%s.jsonl\n' "$sha" "$tdir" "$sid"

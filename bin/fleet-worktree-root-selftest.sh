@@ -139,12 +139,16 @@ st_pass "6 shim: owning fleet's FLEET_WORKTREE_ROOT applies; an unowned checkout
 # live install (#1909) — a version directory, never a session worktree, so it has
 # no fleet_worktree_dir path to take — in fleet-land.sh, whose detached checkout
 # under $TMPDIR lands a branch that has no worktree of its own and is removed when
-# the land ends (#3602) — never a session worktree either — and in selftests.
+# the land ends (#3602) — never a session worktree either — in fleet-id.sh, which
+# makes a released park's worktree again at the path its record kept (a path this
+# exit produced, checked against fleet_worktree_dir first) on its own branch or
+# commit — and in selftests.
 fn="$(awk '/^fleet_worktree_create\(\) \{/{s=NR} s&&/^\}/{print s" "NR; exit}' "$LIB")"
 [ -n "$fn" ] || st_fail "8 cannot find fleet_worktree_create in $LIB"
 hits="$(cd "$BIN/.." && grep -n 'worktree add ' bin/*.sh shell/*.zsh 2>/dev/null \
   | grep -v -- '-selftest\.sh:' | grep -v '^bin/fleet-history\.sh:' \
   | grep -v '^bin/fleet-install-sync\.sh:' | grep -v '^bin/fleet-land\.sh:' \
+  | grep -v '^bin/fleet-id\.sh:' \
   | grep -v '^[^:]*:[0-9]*:[[:space:]]*#' \
   | awk -F: -v r="$fn" 'BEGIN{split(r,b," ")} !($1=="bin/fleet-lib.sh" && $2>b[1] && $2<b[2])')"
 [ -z "$hits" ] || st_fail "8 a worktree is created outside fleet_worktree_create" "$hits"
