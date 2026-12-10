@@ -306,7 +306,8 @@ func (s *Server) adminSubSaved(w http.ResponseWriter, r *http.Request, c *store.
 
 func (s *Server) adminSubAnswer(w http.ResponseWriter, r *http.Request, c store.Credential, duplicate bool) {
 	quota := "pending"
-	if s.HubQuota != nil {
+	// AtCore: the core reads it on its next round; this hub reads nothing
+	if s.HubQuota != nil && !s.HubQuota.AtCore {
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 		read := s.readHubQuotaOne(ctx, c)
 		cancel()

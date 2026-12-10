@@ -194,7 +194,7 @@ token, a header or a body. bin/fleet_upstream_stats.py is the one reader (the
 doctor's 上游 row, `fleet-cred-proxy.sh upstream`, the 看台's top line).
 FLEET_CRED_UPSTREAM_STATS=0 writes nothing. Forwarding itself is untouched.
 """
-import argparse, base64, fcntl, hashlib, hmac, http.client, json, os, re, secrets, zlib
+import argparse, base64, errno, fcntl, hashlib, hmac, http.client, json, os, re, secrets, zlib
 import resource, shutil, signal, socket, ssl, subprocess, sys, threading, time, urllib.error, urllib.request
 from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -221,6 +221,7 @@ PUBLIC = {"/api/hello"}
 DRAIN = {"on": False, "since": 0.0, "conns": 0, "busy": 0}
 DRAIN_LOCK = threading.Lock()
 HANDOFF = {}
+nofile_was = None   # the descriptor limit before serve() raised it (raise_nofile)
 
 
 class Server(ThreadingHTTPServer):
@@ -245,6 +246,19 @@ class Server(ThreadingHTTPServer):
             self.server_name, self.server_port = self.server_address[:2]
             self.socket.listen(self.request_queue_size)
         self.socket.settimeout(1.0)
+
+    def get_request(self):
+        # socketserver drops an accept error and goes round again, at once: out of
+        # descriptors the listener stays readable and that is a spin. Logged once a
+        # minute and backed off like the control loop's (accept_trouble).
+        try:
+            c = self.socket.accept()
+        except OSError as e:
+            if getattr(e, "errno", None) in (errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.ENOMEM):
+                accept_trouble(self.__dict__.setdefault("_accept_err", {}), "tcp", e)
+            raise
+        self.__dict__.get("_accept_err", {})["n"] = 0
+        return c
 
     def server_bind(self):
         import socketserver
@@ -2579,8 +2593,15 @@ def log_line(cfg, kv):
                 fd = os.open(cfg.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
                 with os.fdopen(fd, "a") as f:
                     f.write(line + "\n")
-            except OSError:
-                pass
+            except OSError as e:
+                if e.errno in (errno.EMFILE, errno.ENFILE):
+                    # out of descriptors the log cannot be opened — the line that says
+                    # so (accept_error, ctl_dead) goes to stderr, already open (the
+                    # launch log), or nobody ever learns why
+                    try:
+                        sys.stderr.write(line + "\n"); sys.stderr.flush()
+                    except Exception:
+                        pass
         if getattr(cfg, "verbose", False):
             sys.stderr.write(line + "\n"); sys.stderr.flush()
 
@@ -4258,16 +4279,195 @@ def ctl_handle(req, t):
     return {"ok": False, "err": "unknown op %r" % op}
 
 
+class SocketGone(Exception):
+    """The listening socket itself is closed or no longer a socket: the loop's end."""
+
+
+# errnos that say the listening socket is gone — anything else (EMFILE, ENFILE,
+# ENOBUFS, ENOMEM, ECONNABORTED, EIO on a full disk …) passes, and the loop serves on
+_GONE = {errno.EBADF, errno.EINVAL, errno.ENOTSOCK}
+ACCEPT_LOG_SECS = 60
+
+
+def accept_trouble(err, what, e):
+    """A serving loop's transient error (the 2026-12-07 disk-full: one EMFILE
+    from accept() ended the control loop for good while ctl.sock stayed bound,
+    and every session start waited on a socket nobody accepted): log it at most
+    once a minute (with how many since), back off 50 ms doubling to 1 s, and let
+    the loop go round again."""
+    n = err["n"] = err.get("n", 0) + 1
+    err["quiet"] = err.get("quiet", 0) + 1
+    t = time.time()
+    if t - err.get("logged", 0) >= ACCEPT_LOG_SECS:
+        err["logged"] = t
+        try:
+            Proxy.log_any(ev="accept_error", sock=what, err="%s: %s" % (type(e).__name__, e),
+                          errno=getattr(e, "errno", None), count=err["quiet"])
+        except Exception:
+            pass        # the log needs a descriptor too: never the reason the loop ends
+        err["quiet"] = 0
+    time.sleep(min(1.0, 0.05 * (2 ** min(n - 1, 5))))
+
+
+def accept_or_wait(sock, err, what):
+    """-> one connection, or None (a timeout, or a transient error logged and
+    backed off — call again); raises SocketGone only when the listening socket
+    itself is closed. Never ends a serving loop on EMFILE / ENFILE."""
+    try:
+        c, _ = sock.accept()
+    except socket.timeout:
+        return None
+    except OSError as e:
+        if sock.fileno() < 0 or getattr(e, "errno", None) in _GONE:
+            raise SocketGone(str(e))
+        accept_trouble(err, what, e)
+        return None
+    err["n"] = 0
+    return c
+
+
+CTL = {"thread": None}
+
+
 def ctl_serve(sock, cfg):
     sock.settimeout(1.0)    # shared with a successor for a moment (T595): never block in accept
+    err = {}
     while not DRAIN["on"]:
         try:
-            c, _ = sock.accept()
-        except socket.timeout:
-            continue
-        except OSError:
+            c = accept_or_wait(sock, err, "ctl")
+        except SocketGone:
             return
-        threading.Thread(target=ctl_conn, args=(c, cfg), daemon=True).start()
+        except Exception as e:      # whatever it is, the control socket keeps answering
+            accept_trouble(err, "ctl", e)
+            continue
+        if c is None:
+            continue
+        try:
+            threading.Thread(target=ctl_conn, args=(c, cfg), daemon=True).start()
+        except Exception as e:      # RuntimeError: can't start new thread
+            try:
+                c.close()
+            except OSError:
+                pass
+            accept_trouble(err, "ctl", e)
+
+
+def ctl_start(sock, cfg):
+    th = threading.Thread(target=ctl_serve, args=(sock, cfg), daemon=True, name="ctl")
+    th.start()
+    CTL["thread"] = th
+    return th
+
+
+def ctl_ping(sockp, timeout):
+    """-> None when the control socket at sockp answers a ping, else why not."""
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    except OSError as e:
+        return "socket: %s" % e
+    try:
+        s.settimeout(timeout)
+        s.connect(sockp)
+        s.sendall(b'{"op": "ping"}\n')
+        buf = b""
+        while b"\n" not in buf and len(buf) < 4096:
+            d = s.recv(4096)
+            if not d:
+                break
+            buf += d
+        res = json.loads(buf.split(b"\n", 1)[0] or b"{}")
+        return None if isinstance(res, dict) and res.get("ok") else "answered %r" % buf[:80]
+    except (OSError, ValueError) as e:
+        return "%s: %s" % (type(e).__name__, e)
+    finally:
+        s.close()
+
+
+CTL_DEAD_RC = 70    # EX_SOFTWARE: the supervisor's crash road (never 75, a service's «idle»)
+
+
+def ctl_watch(sockp, cfg, ctl, die):
+    """The control socket's liveness (the 2026-12-07 incident): every
+    FLEET_CRED_CTL_WATCH_SECS (15; 0 = off) ping our own ctl.sock. A control
+    thread that is gone (not drained) is started again at once. After
+    FLEET_CRED_CTL_WATCH_FAILS (4) unanswered pings in a row the proxy logs
+    `ctl_dead` and calls die() — it exits CTL_DEAD_RC and whatever runs it
+    (the node daemon, the core, launchd, the login's launcher) starts it again
+    as after a crash. While it answers, nothing happens. Drained (handed over):
+    the successor watches."""
+    try:
+        every = float(env("FLEET_CRED_CTL_WATCH_SECS", "15") or 15)
+        fails = max(1, int(env("FLEET_CRED_CTL_WATCH_FAILS", "4") or 4))
+    except ValueError:
+        every, fails = 15.0, 4
+    if every <= 0:
+        return
+    n = 0
+    while True:
+        time.sleep(every)
+        if DRAIN["on"]:
+            return
+        th = CTL.get("thread")
+        if th is not None and not th.is_alive() and not DRAIN["on"]:
+            try:
+                Proxy.log_any(ev="ctl_thread_restart")
+            except Exception:
+                pass
+            try:
+                ctl_start(ctl, cfg)
+            except Exception:
+                pass
+        why = ctl_ping(sockp, min(5.0, max(1.0, every)))
+        if DRAIN["on"]:
+            return
+        if why is None:
+            if n:
+                try:
+                    Proxy.log_any(ev="ctl_answers", after=n)
+                except Exception:
+                    pass
+            n = 0
+            continue
+        n += 1
+        try:
+            Proxy.log_any(ev="ctl_unanswered", n=n, of=fails, why=why[:200])
+        except Exception:
+            pass
+        if n >= fails:
+            msg = "fleet-cred-proxy: the control socket %s did not answer %d pings in a row (%s) — exiting %d to be started again\n" % (
+                sockp, n, why[:200], CTL_DEAD_RC)
+            try:
+                Proxy.log_any(ev="ctl_dead", n=n, why=why[:200], rc=CTL_DEAD_RC)
+            except Exception:
+                pass
+            try:
+                sys.stderr.write(msg)
+            except Exception:
+                pass
+            die()
+            return
+
+
+def raise_nofile():
+    """-> (soft before, soft now): the descriptor limit raised at start (every
+    start of the shared proxy logged nofile 256 — a few hundred live streams and
+    accept() ran out). FLEET_CRED_NOFILE (65536) up to the hard limit; macOS
+    refuses a soft above kern.maxfilesperproc, so smaller steps are tried after."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:
+        want = int(env("FLEET_CRED_NOFILE", "65536") or 65536)
+    except ValueError:
+        want = 65536
+    top = want if hard == resource.RLIM_INFINITY else min(want, hard)
+    for n in (top, 61440, 24576, 10240, 4096):   # 61440: macOS's usual maxfilesperproc
+        if n <= soft or n > top:
+            continue
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (n, hard))
+            return soft, n
+        except (ValueError, OSError):
+            continue
+    return soft, resource.getrlimit(resource.RLIMIT_NOFILE)[0]
 
 
 def peer_uid(c):
@@ -4328,6 +4528,9 @@ def ctl_conn(c, cfg):
         except ValueError:
             req = {}
         req.pop("_root", None)          # never the caller's word
+        if req.get("op") == "ping":     # liveness (ctl_watch): says nothing but «here»
+            c.sendall(b'{"ok": true}\n')
+            return
         try:
             u = peer_uid(c)
         except OSError:
@@ -4564,11 +4767,14 @@ def handoff_listen(st, lockf, ctld):
 
 
 def handoff_serve(hs, lockf):
+    err = {}
     while True:
         try:
-            c, _ = hs.accept()
-        except OSError:
+            c = accept_or_wait(hs, err, "handoff")
+        except SocketGone:
             return
+        if c is None:
+            continue
         try:
             c.settimeout(10)
             u = peer_uid(c)
@@ -4765,6 +4971,8 @@ def snapshot_legacy_picks(ctl_dir, shared, state):
 
 
 def serve(a):
+    global nofile_was
+    nofile_was, _ = raise_nofile()     # first: before a socket or a log is opened
     cfg = a
     shared = None
     if a.shared:
@@ -5041,15 +5249,30 @@ def serve(a):
                     except Exception:
                         pass
     threading.Thread(target=tick, daemon=True).start()
-    threading.Thread(target=ctl_serve, args=(ctl, cfg), daemon=True).start()
+    ctl_start(ctl, cfg)
+
+    def ctl_dead():
+        if Proxy.ustats:
+            try:
+                Proxy.ustats.flush(final=True)
+            except Exception:
+                pass
+        if not DRAIN["on"]:
+            for p in (sockp, pidf):
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+        os._exit(CTL_DEAD_RC)
+    threading.Thread(target=ctl_watch, args=(sockp, cfg, ctl, ctl_dead), daemon=True, name="ctl-watch").start()
     nofile = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
     for t in tenants:
         order, why = t.router.candidates("claude", False)
         t.log(ev="start", pid=os.getpid(), port=cfg.bound_port, route=order[0], reason=why, nofile=nofile,
-              handed=handed)
+              nofile_was=nofile_was, handed=handed)
     if shared:
         Proxy.sink.log(ev="start", pid=os.getpid(), port=cfg.bound_port, shared=True, logins=sorted(Proxy.tenants), handed=handed,
-                       version=cfg.version, nofile=nofile)
+                       version=cfg.version, nofile=nofile, nofile_was=nofile_was)
         sys.stderr.write("fleet-cred-proxy: shared 127.0.0.1:%d · %d login(s) · nofile=%d\n"
                          % (cfg.bound_port, len(tenants), nofile))
     else:

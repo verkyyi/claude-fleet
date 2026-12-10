@@ -76,6 +76,7 @@ type StaleHolds struct {
 type staleHold struct {
 	scope PassScope
 	until time.Time
+	at    time.Time // when the hub last asserted it (the core's clock)
 }
 
 // Set holds scope for hk until until; a zero until (or one not after now)
@@ -91,10 +92,26 @@ func (h *StaleHolds) Set(hk string, scope PassScope, until, now time.Time) (fres
 		if h.m == nil {
 			h.m = map[string]staleHold{}
 		}
-		h.m[hk] = staleHold{scope: scope, until: until}
+		h.m[hk] = staleHold{scope: scope, until: until, at: now}
 	}
 	h.n.Store(int64(len(h.m)))
 	return !was
+}
+
+// LiftSeen lifts hk's hold unless the hub asserted it after the lifter saw
+// the core take hk — seenAgo before now, on the core's clock: a lift that
+// crossed a newer assertion in flight, from this replica or another, leaves
+// it (L4 of #5896's second review). held: hk is still held after.
+func (h *StaleHolds) LiftSeen(hk string, seenAgo time.Duration, now time.Time) (held bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	x, ok := h.m[hk]
+	if ok && x.until.After(now) && x.at.After(now.Add(-seenAgo)) {
+		return true
+	}
+	delete(h.m, hk)
+	h.n.Store(int64(len(h.m)))
+	return false
 }
 
 // Drop lifts hk's hold (the core took a push of hk).

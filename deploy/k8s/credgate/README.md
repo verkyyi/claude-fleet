@@ -1,0 +1,256 @@
+# deploy/k8s/credgate — 凭据网关核心（远程接法）
+
+> 本目录只有与环境无关的 `base/` 和一个示例覆盖层 `example/`。部署自己的覆盖层（命名空间、
+> 镜像仓库、核心 id、证书签发者）放在部署自己的仓库里，和 `overlays/prod` 一样
+> （[../README.md](../README.md)「The deployment's own overlays live in a private repo」）。
+> 下文的命名空间一律写 `fleet-hub`，换成你的。
+
+凭据网关核心（credgate core）是把「凭据与记账」从 hub 里划出来的那一块
+（设计：仓库的 `docs/dev/CRED-GATEWAY.md`）。默认它**内嵌**在 hub 进程里；这里的清单把它作为
+**独立服务**跑起来——同一个 `ccquota` 二进制、同一个镜像，子命令 `ccquota credgate serve`
+（§5.1），不加新镜像。打开远程接法以后，保险箱 key、通行证 key 只在核心上，hub 不再持有
+任何凭据；hub 和中心代理带着各自的调用方 key 和声明来调核心。
+
+```
+base/      与环境无关：Deployment（1 副本、Recreate）、Service（只 ClusterIP，443 → 8790）、PVC（SQLite）
+example/   部署覆盖层的样子：命名空间、镜像仓库、核心 id、cert-manager 证书、NetworkPolicy
+```
+
+**应用这里的清单不改变任何正在跑的东西**：hub 一直用内嵌核心，直到它的环境里出现
+`CCQUOTA_FLEET_CREDGATE_URL`；中心代理一直问 hub，直到它的 `CCQUOTA_CREDPROXY_HUB_URL` 改指核心。
+`hub-deploy` 从不应用本目录（它只渲染 `overlays/prod`），这里的清单只由人 apply。
+
+## 它依赖什么
+
+- **自己的库，绝不是 hub 的**（清单第 1 步）。默认 SQLite：`CCQUOTA_CREDGATE_DB=/data/credgate.db`，
+  在 PVC `ccquota-credgate-data` 上（5Gi，单写者，所以 `Recreate`）。
+  - **Postgres**：在核心自己的环境里设 `CCQUOTA_DB_URL`（`postgres://…`，一个**新库**、自己的账号，
+    不和 hub 共用），去掉 PVC 和 `data` 卷。覆盖层里大致是：
+
+    ```yaml
+    patches:
+      - patch: |-
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata: {name: ccquota-credgate}
+          spec:
+            template:
+              spec:
+                containers:
+                  - name: credgate
+                    env:
+                      - name: CCQUOTA_DB_URL
+                        valueFrom: {secretKeyRef: {name: ccquota-credgate-db, key: db-url}}
+                      - {name: CCQUOTA_CREDGATE_DB, $patch: delete}
+                    volumeMounts:
+                      - {name: data, mountPath: /data, $patch: delete}
+                volumes:
+                  - {name: data, $patch: delete}
+      - patch: |-
+          $patch: delete
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata: {name: ccquota-credgate-data}
+    ```
+
+    换了 Postgres 也仍是 **1 副本**（见下「为什么一个副本」）。
+- **密钥**：Secret `ccquota-credgate`（人建，值不进仓库），由 Deployment 按键名 `secretKeyRef` 引用：
+
+  | 键 | 变量 | 必需 |
+  |---|---|---|
+  | `kms-key-id` | `CCQUOTA_FLEET_CRED_KMS_KEY_ID` | 和 `cred-key` 二选一（KMS 还要它自己的身份变量，和 hub 今天一样） |
+  | `cred-key` | `CCQUOTA_FLEET_CRED_KEY` | 和 `kms-key-id` 二选一 |
+  | `session-cred-key` | `CCQUOTA_FLEET_SESSION_CRED_KEY` | 是（缺了 pod 不起） |
+  | `session-cred-key-prev` | `CCQUOTA_FLEET_SESSION_CRED_KEY_PREV` | 轮换期 |
+  | `relay-sign-key` / `relay-sign-key-prev` | `CCQUOTA_FLEET_RELAY_SIGN_KEY[_PREV]` | 用 frl2 / fcp-h2 时 |
+
+  两个保险箱键都没有时核心照样起，日志说 `credential vault off`——那样的核心什么都给不了，
+  第 4 步看日志时要确认。
+- **TLS 证书**：Secret `ccquota-credgate-tls`（`tls.crt` / `tls.key` / `ca.crt`），见下「TLS」。
+- `CCQUOTA_FLEET_OAUTH_REFRESH_VIA` 写死 `direct`：远程核心不支持 `node`（§5.6），配了会拒绝启动。
+- 核心自己读池子额度（兄弟 PR 加的 `CCQUOTA_CREDGATE_QUOTA=direct`、`CCQUOTA_CREDGATE_QUOTA_INTERVAL`）
+  在 `deployment.yaml` 里留了注释掉的两行；镜像带上它之后再打开。`relay` 在核心上被拒。
+
+### TLS：为什么是核心自己起 HTTPS
+
+- `credgate serve` 绑非本机地址而不带 TLS 就**拒绝启动**（`credgateListenPlan`：调用方 key 和声明是
+  bearer 材料）。pod 里只绑 `127.0.0.1` 的话 Service 又连不到它。
+- 支持的两种对外接法：自己起 TLS（`--tls-cert/--tls-key`），或 `CCQUOTA_CREDGATE_BEHIND_TLS=1` +
+  `CCQUOTA_CREDGATE_TRUSTED_PROXIES=<前置 TLS 代理的 CIDR>`。集群内 ClusterIP Service 前面**没有**
+  终结 TLS 的东西（Ingress 只管集群外进来的流量，核心又不该有 Ingress）；硬塞一个 sidecar 代理，
+  `TRUSTED_PROXIES` 就只能写 `127.0.0.1/32`，正是清单第 9 步说的「和调用方同一网段时调用方自己写
+  `X-Forwarded-Proto` 就能绕过」那种情况。而且 hub 本身也拒绝一个不在本机的 `http://` 核心地址
+  （`credvault.CoreURLOK`）。
+- 所以选**核心自己起 HTTPS**：`CCQUOTA_CREDGATE_LISTEN=0.0.0.0:8790`、
+  `CCQUOTA_CREDGATE_TLS_CERT=/secrets/tls/tls.crt`、`_TLS_KEY=/secrets/tls/tls.key`，Service `443 → 8790`。
+  调用方地址是 `https://ccquota-credgate.fleet-hub.svc`。
+- 证书由一个**私有 CA** 签，名字是 Service 的集群内名字（`ccquota-credgate`、
+  `ccquota-credgate.fleet-hub.svc`、`…svc.cluster.local`）。`example/certificate.yaml` 用 cert-manager；
+  没有 cert-manager 时用 openssl 手签（私钥只在本机临时目录，用完删）：
+
+  ```sh
+  d=$(mktemp -d); ns=fleet-hub; cd "$d"
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
+    -subj /CN=credgate-ca -keyout ca.key -out ca.crt
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=ccquota-credgate \
+    -keyout tls.key -out tls.csr
+  printf 'subjectAltName=DNS:ccquota-credgate,DNS:ccquota-credgate.%s.svc,DNS:ccquota-credgate.%s.svc.cluster.local\n' "$ns" "$ns" > ext
+  openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 825 -extfile ext -out tls.crt
+  kubectl -n "$ns" create secret generic ccquota-credgate-tls --from-file=tls.crt --from-file=tls.key --from-file=ca.crt
+  cd - && rm -rf "$d"
+  ```
+
+- **调用方怎么信它**：hub 和中心代理都是 Go，用系统根证书。把 `ca.crt`（只有 CA 的公钥证书，
+  不是秘密）挂进它们的 pod，再设 `SSL_CERT_DIR=/etc/ssl/certs:/etc/credgate-ca`——Go 在 Linux 上读
+  这几个目录里的证书**加上**系统默认的证书文件，所以访问上游（Anthropic、OpenAI……）的信任不变。
+- 核心只在启动时读证书：证书续期后要 `kubectl -n fleet-hub rollout restart deploy/ccquota-credgate`
+  （示例证书一年、提前 30 天续，期间重启一次即可）。kubelet 的 HTTPS 探针不校验证书，`/healthz` 不要 key。
+
+### 为什么一个副本
+
+- SQLite 文件在 RWO 盘上是单写者，两个 pod 同时打开就是坏库——所以 `replicas: 1` + `Recreate`。
+- 换了 Postgres 也一样只跑一个：核心有一部分状态在进程内存里（被拒文档在已签出通行证上的暂挂，
+  `gw.HoldStale`；重放表每个调用方的份额只每分钟按库对齐一次）。多副本以后再说。
+- 没有 PodDisruptionBudget：一个副本时 `minAvailable: 1` 会挡住每一次节点排空。核心重启的那几秒，
+  hub 的调用答 503 后重试，中心代理用缓存撑（`--stale`），和 hub 自己重启时一样。
+
+## 版本：hub、核心、中心代理永远同一个 tag
+
+**三个一起发、同一个镜像 tag（同一个提交），绝不单独滚其中一个**。老核心没有 `gw.HoldStale`，
+暂挂不生效（hub 每趟打一行 WARNING）；老中心代理把可重试的 `credgate_stale` 答成 403
+（`docs/dev/CRED-GATEWAY.md` §5.8 的检查项）。核心就是 hub 的镜像（发布列车里 `hub-deploy` 构建、
+推送的那个 `prod-<sha7>`），所以「同一版本」就是「同一个 tag」。
+
+应用时把占位 tag 钉成 hub 当前的 tag（和中心代理的做法完全一样）：
+
+```sh
+ns=fleet-hub
+tag=$(kubectl -n $ns get deploy ccquota-hub -o jsonpath='{.spec.template.spec.containers[?(@.name=="ccquota")].image}'); tag=${tag##*:}
+kubectl kustomize <你的覆盖层>/credgate | sed "s#:set-by-hub-deploy\$#:$tag#" | kubectl apply -f -
+kubectl -n $ns rollout status deploy/ccquota-credgate
+```
+
+之后每次 hub 发布，核心和中心代理跟着换成同一个镜像
+（`kubectl -n $ns set image deploy/ccquota-credgate credgate=<hub 的新镜像>`，中心代理同理）。
+`hub-deploy` 今天只自动跟中心代理（`../credproxy/README.md`「之后」），**不跟核心**；所以远程接法
+打开期间，每次 hub 发布都要人把核心一起换上——在这条变成自动之前，这是开远程接法的代价之一。
+
+## 首次上线（人做，一次）——对照 §7 ⑤b「第一次在内部环境打开远程接法」的 10 步
+
+只在内部环境做，按顺序；任何一步不对就停，照第 10 步退回。
+
+1. **核心的库**：SQLite 用 base 的 PVC；Postgres 先建一个新库和账号，`db-url` 写进 Secret
+   `ccquota-credgate-db`，覆盖层照上面的补丁改。
+2. **核心的密钥**：建 Secret `ccquota-credgate`。值从本机生成直接进 Secret，不进仓库、不进命令行参数：
+
+   ```sh
+   ns=fleet-hub
+   kubectl -n $ns create secret generic ccquota-credgate \
+     --from-file=cred-key=<(openssl rand -base64 32) \
+     --from-file=session-cred-key=<(openssl rand -base64 32)
+   ```
+
+   打开远程接法用的是**和 hub 今天同一把**保险箱 key 和通行证 key 时（数据要搬过来，第 6 步），
+   从 hub 的 Secret 原样抄过来（参考 `../credproxy/README.md` 的 `get secret … | python3 … | kubectl apply`
+   写法），别重新生成。KMS 时写 `kms-key-id` 并给核心 pod 配 KMS 身份。
+3. **监听和 TLS**：建 `ccquota-credgate-tls`（上面「TLS」），覆盖层里把 `CCQUOTA_CREDGATE_ID` 设成核心 id。
+   监听是 `0.0.0.0:8790` + 自带 TLS，不用前置代理，所以 `CCQUOTA_CREDGATE_TRUSTED_PROXIES` /
+   `_PROXY_HEADER` 不设。借别处来源且出借方在内网时设 `CCQUOTA_CREDGATE_REMOTE_ALLOW`。
+4. **起核心**：照上面「版本」应用。`kubectl -n $ns logs deploy/ccquota-credgate` 应有
+   `core <id> listening on 0.0.0.0:8790` 和 `credential vault on`，没有「多个全范围调用方」的 WARNING。
+5. **调用方**（在核心的 pod 里跑；`CCQUOTA_CREDGATE_DB` / `CCQUOTA_DB_URL` 已在它的环境里）。
+   声明私钥写到 pod 的 `/tmp`，流式取出直接进 Secret，再删掉；调用方 key 只显示一次，同样直接进 Secret：
+
+   ```sh
+   x() { kubectl -n $ns exec deploy/ccquota-credgate -- ccquota credgate "$@"; }
+   # hub：全范围、除 pass:self 外的 11 个 scope（§7 ⑤b 第 5 步）
+   pub=$(x keygen --out /tmp/hub.seed)
+   x caller add --id hub --full-range \
+     --scopes pass:mint,lease,usage:write,proxy,relay,budget:read,budget:write,policy:write,ledger:read,sources:admin,events:read \
+     --public-key "$pub"
+   kubectl -n $ns create secret generic ccquota-credgate-hub \
+     --from-file=sign-key=<(kubectl -n $ns exec deploy/ccquota-credgate -- cat /tmp/hub.seed) \
+     --from-file=core-key=<(x key mint --caller hub) \
+     --from-file=seal-key=<(openssl rand -base64 32)
+   kubectl -n $ns exec deploy/ccquota-credgate -- rm -f /tmp/hub.seed
+   # 中心代理：窄调用方，只有 proxy
+   pub=$(x keygen --out /tmp/proxy.seed)
+   x caller add --id credproxy --scopes proxy --public-key "$pub"
+   kubectl -n $ns create secret generic ccquota-credgate-credproxy \
+     --from-file=claims-key=<(kubectl -n $ns exec deploy/ccquota-credgate -- cat /tmp/proxy.seed) \
+     --from-file=core-key=<(x key mint --caller credproxy)
+   kubectl -n $ns exec deploy/ccquota-credgate -- rm -f /tmp/proxy.seed
+   x caller list   # 全范围的只有 hub 一个
+   ```
+
+   `seal-key` 是 hub 自己的封存 key（第 7 步），新生成、不能是保险箱 key。
+6. **数据搬进核心**：搬运工具属于 P2；在那之前只用一套新开的内部环境，不搬生产数据（§7 ⑤b 第 6 步）。
+7. **hub**：改 hub 的覆盖层（下面「切到远程：hub」），先在 hub 的环境里跑
+   `ccquota credgate seal-probe`，在核心的 pod 里跑 `ccquota credgate seal-check --probe <那一行>`，
+   答「不是保险箱的 key」（退出码 0）才往下。**先起核心，再重启 hub。**
+8. **中心代理**：改它的覆盖层（下面「切到远程：中心代理」），重启。
+9. **核对**：照 §7 ⑤b 第 9 步逐条做。**第一次打开之前必须做完**：告警接好（下面「告警」）、
+   三者同一个版本、§5.8 里没划掉的条目清空。
+10. **回到内嵌**：见下「回到内嵌」。
+
+## 切到远程：配置清单
+
+### hub（`ccquota-hub` 的环境，部署覆盖层里改）
+
+| 变量 | 值 |
+|---|---|
+| `CCQUOTA_FLEET_CREDGATE_URL` | `https://ccquota-credgate.fleet-hub.svc` |
+| `CCQUOTA_FLEET_CREDGATE_KEY`（或 `_KEY_FILE`） | Secret `ccquota-credgate-hub` 的 `core-key`（hub 的调用方 key，`fgk_…`） |
+| `CCQUOTA_FLEET_CREDGATE_SIGN_KEY`（或 `_SIGN_KEY_FILE`） | 同一 Secret 的 `sign-key`（hub 的 Ed25519 声明私钥种子） |
+| `CCQUOTA_FLEET_CREDGATE_CALLER` | `hub`（默认就是） |
+| `CCQUOTA_FLEET_CREDGATE_ID` | 核心的 id（和核心的 `CCQUOTA_CREDGATE_ID` 一样；默认 `credgate`） |
+| `CCQUOTA_FLEET_HUB_SEAL_KEY`（或 `_FILE`） | 同一 Secret 的 `seal-key`（hub 自己的封存 key，32 字节，非全零，不是保险箱 key） |
+| `CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW` | 可选，默认 `5m`：共用文档被核心拒绝多久之后经 hub 的调用 fail closed（§5.8 M1） |
+| `CCQUOTA_FLEET_HUB_QUOTA` | `core`（兄弟 PR：远程 hub 上表示由核心读池子额度；远程 hub 上的 `direct` / `relay` 拒绝启动）。镜像还没有它时不设 |
+| `SSL_CERT_DIR` | `/etc/ssl/certs:/etc/credgate-ca`，并把 `ccquota-credgate-tls` 的 `ca.crt` 只读挂到 `/etc/credgate-ca` |
+| `CCQUOTA_FLEET_OAUTH_REFRESH_VIA` | 必须是 `direct` 或不设——今天 base 里是 `node`，远程 hub 会拒绝启动（§5.6），覆盖层里改掉 |
+
+远程 hub 对核心的超时（租约 30 秒、其余 10 秒）和重试（2 次）写在代码里（`credgate.NewRemote`），
+没有环境变量。
+
+**从 hub 上拿掉**（它们只在核心上，§7 ⑤b 第 2 步）：保险箱 key（`CCQUOTA_FLEET_CRED_KEY_FILE` 及其
+`cred-key` 卷、`CCQUOTA_FLEET_CRED_KEY`、`CCQUOTA_FLEET_CRED_KMS_KEY_ID`）、通行证 key
+（`CCQUOTA_FLEET_SESSION_CRED_KEY[_PREV]`），用 fcp-h2 时的转发签名 key（`CCQUOTA_FLEET_RELAY_SIGN_KEY[_PREV]`）。
+hub 的启动日志应说「the credential vault is the credential gateway core's … this hub holds no vault key」
+「session passes are the credential gateway core's … this hub holds no pass key」和
+「the credential gateway core runs on its own at …」。
+
+### 中心代理（`ccquota-credproxy` 的环境）
+
+| 变量 | 值 |
+|---|---|
+| `CCQUOTA_CREDPROXY_HUB_URL` | `https://ccquota-credgate.fleet-hub.svc`（改指核心） |
+| `CCQUOTA_FLEET_CREDPROXY_TOKEN`（或 `_FILE`） | Secret `ccquota-credgate-credproxy` 的 `core-key`（代理在核心上的 `proxy` key，换掉指向 hub 时的 bearer） |
+| `CCQUOTA_CREDPROXY_CLAIMS_KEY`（或 `_FILE`） | 同一 Secret 的 `claims-key`（代理的声明私钥种子） |
+| `CCQUOTA_CREDPROXY_CALLER` | `credproxy` |
+| `CCQUOTA_CREDPROXY_CORE_ID` | 核心的 id（默认 `credgate`） |
+| `SSL_CERT_DIR` | 同 hub，并挂 `ca.crt` |
+
+三个签名变量都不设时代理还是指向 hub、只带 bearer，和今天逐字节一样（§5.4）。代理对每个回答缓存
+最多 30 秒，核对时等够 30 秒再看。示例 `networkpolicy.yaml` 只放行同一命名空间里 `app: ccquota-hub` /
+`app: ccquota-credproxy` 的 pod；另一个命名空间里的中心代理要指核心，得在那里加一条 `namespaceSelector`。
+
+### 告警（第一次打开之前必须接好）
+
+§5.8 的检查项：hub 的 `/healthz` 在远程接法下多出 `credgate_push`（ok / behind）、
+`credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s`、
+`credgate_push_refused_oldest_s`。代码只写出来，没有东西替你盯——至少盯：
+`credgate_push_failures > 0`（核心不可达）、`credgate_push_refused > 0`（有文档核心不收，键名在 hub 日志的
+WARNING 里；兄弟 PR 给 hub 加了 `credgate_push_refused` 告警）、`credgate_push_behind_s > 60`，以及
+`credgate_push_refused_oldest_s` 接近 `CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW`。没接好就不打开。
+
+## 回到内嵌（清单第 10 步）
+
+- hub：去掉 `CCQUOTA_FLEET_CREDGATE_URL`（连同 `_KEY`、`_CALLER`、`_SIGN_KEY`、`_ID`、`_REFUSED_WINDOW`），
+  把保险箱 key、通行证 key 放回 hub 的环境，`CCQUOTA_FLEET_HUB_QUOTA` 回到原来的值。
+- 中心代理：去掉 `CCQUOTA_CREDPROXY_CLAIMS_KEY`、`_CALLER`、`_CORE_ID`，`CCQUOTA_CREDPROXY_HUB_URL` 指回
+  `http://ccquota-hub`，token 换回 Secret `ccquota` 的 `credproxy-token`。
+- 先重启代理再重启 hub 都可以；hub 回到内嵌，读它自己的库。远程期间只写进核心库的数据要导回
+  （§7 ⑤b 第 10 步列了按影响排的表；导回工具属于 P2，在那之前只在新开的内部环境里来回）。
+- 核心本身可以留着不动（没人调它），或 `kubectl -n fleet-hub delete deploy/ccquota-credgate svc/ccquota-credgate`；
+  PVC 留着，等确认不用再删。

@@ -643,7 +643,7 @@ func TestCredRefusedEmbeddedNothing(t *testing.T) {
 	}
 	// the hold and the dispatcher's timeouts (M1, R5) are remote only:
 	// embedded makes no table, reads no record, starts nothing
-	h.srv.credHoldAfterPass(context.Background(), true, time.Now())
+	h.srv.credHoldAfterPass(context.Background(), true, true, time.Now())
 	if _, err := h.srv.Store.CredRefusedAll(); err == nil {
 		t.Fatal("embedded has the refusal table")
 	}

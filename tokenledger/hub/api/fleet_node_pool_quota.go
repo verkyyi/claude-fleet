@@ -137,6 +137,9 @@ func (s *Server) fileNodeQuota(ep *store.Endpoint, c store.Credential, id string
 		if err := s.cred().FileLimits(snap, credgate.ReadingByHub); err != nil {
 			return err
 		}
+		if err := s.coreReadingCopy(snap, nil); err != nil {
+			return err
+		}
 		if uuid != "" {
 			if err := s.hubQuotaEnsureAccount(uuid, model.SourceClaude, c.Account); err != nil {
 				return err
@@ -155,6 +158,9 @@ func (s *Server) fileNodeQuota(ep *store.Endpoint, c store.Credential, id string
 			Minutes: nodeQuotaMinutes(q.Win7, 10080), UsedPercent: p7, ResetsAt: nodeQuotaReset(q.Reset7, at)})
 		qs.Blocked = p7 >= 100 || (ok5 && p5 >= 100)
 		if err := s.cred().FileQuota(qs); err != nil {
+			return err
+		}
+		if err := s.coreReadingCopy(nil, &qs); err != nil {
 			return err
 		}
 		if uuid != "" {
