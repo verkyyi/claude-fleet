@@ -409,7 +409,7 @@ func TestCredHoldOnlyAfterGoodPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
-	h.srv.credHoldAfterPass(ctx, false, time.Now())
+	h.srv.credHoldAfterPass(ctx, false, false, time.Now())
 	h.srv.credHoldPass(ctx, before) // the pass began before the refusal was recorded
 	if n := front.holds.Load(); n != 0 {
 		t.Fatalf("held after a failed pass or an older one: %d", n)

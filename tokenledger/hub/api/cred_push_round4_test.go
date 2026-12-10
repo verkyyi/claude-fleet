@@ -44,6 +44,7 @@ type coreFront struct {
 	refuseAll atomic.Bool  // every push of a body refused
 	holds     atomic.Int64 // hold-stale calls seen
 	failPush  atomic.Int64 // each push of a body answered with this status (no core code)
+	ingress   atomic.Value // string: a push of this key's body answered 400 with no core code (an ingress)
 	holdMu    sync.Mutex
 	holdArgs  []string // each hold-stale call's arguments, as sent
 }
@@ -106,6 +107,15 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
 				_, _ = w.Write([]byte(`{"error":"invalid_argument","code":"args"}`))
+				return
+			}
+		}
+		if k, _ := f.ingress.Load().(string); k != "" {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte(`"key":"`+k+`"`)) && bytes.Contains(body, []byte(`"body":`)) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte("<html>request blocked</html>"))
 				return
 			}
 		}
