@@ -63,6 +63,12 @@ type CredMoveOptions struct {
 	AuditSince time.Time
 	// Force lets a prune delete more than pruneLimit allows.
 	Force bool
+	// ReplaceKey lets the move replace (or delete) a data key the target
+	// holds while it seals no source yet — a core that started on an empty
+	// database under KMS made one of its own. Off, a different key there is
+	// refused: whether the core can open the source's key after a restart
+	// (the same KMS key, its decrypt permission) the move cannot tell.
+	ReplaceKey bool
 	// SourceLive: the source is still being written (the first pass, the hub
 	// serving). The check after the copy then reports what moved on since the
 	// read instead of failing on it; conflicts and changed rows still fail.
@@ -119,6 +125,9 @@ type CredMoveReport struct {
 	// KeyConflict: the two sides hold different data keys and the target's
 	// seals sources; nothing was written (the sealed rows would not open).
 	KeyConflict bool
+	// KeyReplaceRefused: the target seals nothing yet but holds another
+	// data key, and ReplaceKey was not given; nothing was written.
+	KeyReplaceRefused bool
 }
 
 // OK is a move with no conflict and every check passed.
@@ -551,6 +560,21 @@ func OpenMoveEnd(src string, role MoveRole) (*Store, error) {
 	return st, nil
 }
 
+type dataKeyRow struct{ kms, created string }
+
+// moveKeyRow is a database's fleet_cred_key row (nil: none).
+func moveKeyRow(ctx context.Context, st *Store) (*dataKeyRow, error) {
+	var k dataKeyRow
+	err := st.write.QueryRowContext(ctx, `SELECT kms_key_id, created_at FROM fleet_cred_key WHERE id = 1`).Scan(&k.kms, &k.created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &k, nil
+}
+
 // MoveAppName is the application_name a move's Postgres sessions carry.
 const MoveAppName = "ccquota-credgate-migrate"
 
@@ -613,34 +637,61 @@ func (s *Store) MoveTargetSources(ctx context.Context) (int64, error) {
 	return n, err
 }
 
-// MoveOtherSessions lists the sessions on this database that are not a
-// move's own (application_name MoveAppName), one line each — on Postgres,
-// from pg_stat_activity: a hub replica still running, or anything else that
-// may write it. SQLite cannot see another process holding the file: nil
-// (the operator's --hub-stopped and the /healthz probe are all there is).
-func (s *Store) MoveOtherSessions(ctx context.Context) ([]string, error) {
+// MoveSessions is who else is connected to a move's target database.
+type MoveSessions struct {
+	// Others: sessions this role can read, one line each (pid, role,
+	// application_name, address, state).
+	Others []string
+	// Hidden: sessions of another role whose details this role cannot read
+	// (neither superuser nor pg_read_all_stats): whether a hub is among them
+	// cannot be told.
+	Hidden int
+}
+
+// MoveOtherSessions is who else is connected to this database but a move's
+// own sessions (application_name MoveAppName) — on Postgres, from
+// pg_stat_activity: a hub replica still running, or anything else that may
+// write it. A role that may not read another role's sessions sees their
+// backend_type, application_name and the rest as NULL: such a session is
+// counted, never filtered out (Hidden). SQLite cannot see another process
+// holding the file: nothing (the operator's --hub-stopped and the /healthz
+// probe are all there is).
+func (s *Store) MoveOtherSessions(ctx context.Context) (MoveSessions, error) {
 	if !s.d.pg() {
-		return nil, nil
+		return MoveSessions{}, nil
 	}
-	rows, err := s.write.QueryContext(ctx, `SELECT pid, COALESCE(application_name, ''), COALESCE(client_addr::text, 'local'),
-		COALESCE(state, '') FROM pg_stat_activity
-		WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'
-		AND COALESCE(application_name, '') <> ? ORDER BY pid`, MoveAppName)
+	return moveOtherSessions(ctx, s.write)
+}
+
+// moveOtherSessions runs the query on db as it is (no placeholder: the one
+// value is the constant MoveAppName).
+func moveOtherSessions(ctx context.Context, db *sql.DB) (MoveSessions, error) {
+	rows, err := db.QueryContext(ctx, `SELECT pid, COALESCE(usename::text, ''), COALESCE(application_name, ''),
+		COALESCE(client_addr::text, 'local'), COALESCE(state, ''), COALESCE(query, '') = '<insufficient privilege>'
+		FROM pg_stat_activity
+		WHERE datname = current_database() AND pid <> pg_backend_pid()
+		AND COALESCE(backend_type, 'client backend') = 'client backend'
+		AND COALESCE(application_name, '') <> '`+MoveAppName+`' ORDER BY pid`)
 	if err != nil {
-		return nil, err
+		return MoveSessions{}, err
 	}
 	defer rows.Close()
-	var out []string
+	var out MoveSessions
 	for rows.Next() {
 		var pid int64
-		var app, addr, state string
-		if err := rows.Scan(&pid, &app, &addr, &state); err != nil {
-			return nil, err
+		var role, app, addr, state string
+		var hidden bool
+		if err := rows.Scan(&pid, &role, &app, &addr, &state, &hidden); err != nil {
+			return MoveSessions{}, err
+		}
+		if hidden {
+			out.Hidden++
+			continue
 		}
 		if app == "" {
 			app = "-"
 		}
-		out = append(out, fmt.Sprintf("pid %d app %s from %s (%s)", pid, app, addr, state))
+		out.Others = append(out.Others, fmt.Sprintf("pid %d role %s app %s from %s (%s)", pid, role, app, addr, state))
 	}
 	return out, rows.Err()
 }
@@ -764,9 +815,43 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 			return rep, nil
 		}
 	}
+	// The target seals nothing yet but holds another data key: replacing it
+	// is right only when the core can open the source's after a restart.
+	if targetCreds == 0 {
+		src, err := moveKeyRow(ctx, from)
+		if err != nil {
+			return nil, fmt.Errorf("move: read the source's data key: %w", err)
+		}
+		dst, err := moveKeyRow(ctx, to)
+		if err != nil {
+			return nil, fmt.Errorf("move: read the target's data key: %w", err)
+		}
+		if dst != nil && (src == nil || src.created != dst.created) {
+			what := "replaced by the source's (KMS key " + func() string {
+				if src == nil {
+					return ""
+				}
+				return src.kms
+			}() + ")"
+			if src == nil {
+				what = "deleted (the source has none: its key comes from the environment)"
+			}
+			if !o.ReplaceKey {
+				rep.KeyReplaceRefused = true
+				rep.Failed = append(rep.Failed, "fleet_cred_key")
+				fmt.Fprintf(out, "fleet_cred_key: the target seals no source yet but holds a data key of its own (KMS key %s); it would be %s.\n"+
+					"  After that the core opens the moved sources only if it runs on the SAME vault key as the source — the same KMS key and its\n"+
+					"  decrypt permission, or the same CCQUOTA_FLEET_CRED_KEY. Configure the core so, then add --replace-core-key (and restart the core).\n",
+					dst.kms, what)
+				if !o.DryRun {
+					return rep, nil
+				}
+			}
+		}
+	}
 	for i := range credSpecs {
 		sp := &credSpecs[i]
-		replace := sp.table == "fleet_cred_key" && targetCreds == 0
+		replace := sp.table == "fleet_cred_key" && targetCreds == 0 && (o.ReplaceKey || o.DryRun)
 		t0 := time.Now()
 		pl, err := planMoveTable(ctx, from, to, sp, &o, replace)
 		if err != nil {
@@ -843,7 +928,8 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 		}
 	}
 	if rep.KeyReplaced {
-		fmt.Fprintln(out, "fleet_cred_key: the target's own data key sealed nothing and was replaced by the source's — restart the core so it opens the moved sources")
+		fmt.Fprintln(out, "fleet_cred_key: the target's own data key sealed nothing and was replaced (--replace-core-key) — restart the core; "+
+			"it opens the moved sources only on the source's vault key (the same KMS key and decrypt permission, or the same CCQUOTA_FLEET_CRED_KEY)")
 	}
 	return rep, nil
 }

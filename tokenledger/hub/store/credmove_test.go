@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -311,8 +312,25 @@ func TestCredMoveDataKey(t *testing.T) {
 	if _, err := core.InstallVaultKey(VaultKey{KMSKeyID: "alias/vault", Wrapped: "core-own", CreatedAt: time.Now()}, nil); err != nil {
 		t.Fatal(err)
 	}
+	// a key of its own, sealing nothing: refused unless --replace-core-key
+	// (final review N4) — nothing written, the reason said
 	rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{})
-	if !rep.OK() || !rep.KeyReplaced || !strings.Contains(out, "restart the core") {
+	if rep.OK() || !rep.KeyReplaceRefused || rep.KeyReplaced || !strings.Contains(out, "--replace-core-key") {
+		t.Fatalf("%v %v\n%s", rep.Failed, rep.KeyReplaceRefused, out)
+	}
+	if k, _ := core.VaultKey(); k.Wrapped != "core-own" {
+		t.Fatalf("replaced without --replace-core-key: %+v", k)
+	}
+	if n := countRows(t, core, `SELECT COUNT(*) FROM fleet_session_creds`); n != 0 {
+		t.Fatalf("passes written: %d", n)
+	}
+	// a dry run says so and still reports every table
+	rep, out = credMoveRun(t, hubPath, corePath, CredMoveOptions{DryRun: true})
+	if rep.OK() || !rep.KeyReplaceRefused || len(rep.Tables) != len(CredMoveTables()) {
+		t.Fatalf("dry run: %v %d\n%s", rep.Failed, len(rep.Tables), out)
+	}
+	rep, out = credMoveRun(t, hubPath, corePath, CredMoveOptions{ReplaceKey: true})
+	if !rep.OK() || !rep.KeyReplaced || !strings.Contains(out, "restart the core") || !strings.Contains(out, "same KMS key") {
 		t.Fatalf("%v %v\n%s", rep.Failed, rep.KeyReplaced, out)
 	}
 	if k, _ := core.VaultKey(); k.Wrapped != "wrapped-1" {
@@ -327,7 +345,7 @@ func TestCredMoveDataKey(t *testing.T) {
 	if err := core2.PutCredential(PoolPrincipal, "claude", "z", []byte("x"), "oauth", nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	rep, out = credMoveRun(t, hubPath2, corePath2, CredMoveOptions{})
+	rep, out = credMoveRun(t, hubPath2, corePath2, CredMoveOptions{ReplaceKey: true})
 	if rep.OK() || credMoveTable(t, rep, "fleet_cred_key").Conflicts != 1 || rep.KeyReplaced {
 		t.Fatalf("two data keys: %v\n%s", rep.Failed, out)
 	}
@@ -835,7 +853,7 @@ func TestMoveOtherSessions(t *testing.T) {
 	defer st.Close()
 	ctx := context.Background()
 	if !st.d.pg() {
-		if got, err := st.MoveOtherSessions(ctx); err != nil || got != nil {
+		if got, err := st.MoveOtherSessions(ctx); err != nil || got.Others != nil || got.Hidden != 0 {
 			t.Fatalf("SQLite: %v %v", got, err)
 		}
 		return
@@ -844,7 +862,7 @@ func TestMoveOtherSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, g := range got {
+	for _, g := range got.Others {
 		if strings.Contains(g, MoveAppName) {
 			t.Fatalf("a move's own session listed: %s", g)
 		}
@@ -863,7 +881,80 @@ func TestMoveOtherSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(got, "\n"), "hub-replica-probe") {
+	if !strings.Contains(strings.Join(got.Others, "\n"), "hub-replica-probe") {
 		t.Fatalf("the other session was not listed: %v", got)
+	}
+}
+
+// TestMoveOtherSessionsAnotherRole (final review N1): the move runs as a
+// role that may not read another role's sessions — the hub's session shows
+// up with NULL backend_type and application_name, and is counted Hidden, not
+// filtered out; with pg_read_all_stats it is listed by name. SQLite: nothing
+// to test (no roles).
+func TestMoveOtherSessionsAnotherRole(t *testing.T) {
+	hubPath, _, _ := credMoveRig(t)
+	if pgLegNow == nil {
+		return
+	}
+	ctx := context.Background()
+	base := dbURL(hubPath)
+	admin, err := sql.Open("pgx", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	suffix := strconv.FormatInt(time.Now().UnixNano()%1e9, 10)
+	hubRole, moveRole := "credmove_hub_"+suffix, "credmove_mv_"+suffix
+	for _, r := range []string{hubRole, moveRole} {
+		if _, err := admin.Exec(`CREATE ROLE ` + r + ` LOGIN PASSWORD 'ci-only'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, r := range []string{hubRole, moveRole} {
+			_, _ = admin.Exec(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '` + r + `'`)
+		}
+		time.Sleep(200 * time.Millisecond)
+		for _, r := range []string{hubRole, moveRole} {
+			_, _ = admin.Exec(`DROP ROLE IF EXISTS ` + r)
+		}
+	})
+	as := func(role string) *sql.DB {
+		t.Helper()
+		u, err := url.Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.User = url.UserPassword(role, "ci-only")
+		db, err := sql.Open("pgx", u.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		t.Cleanup(func() { db.Close() })
+		return db
+	}
+	hub := as(hubRole)
+	if _, err := hub.Exec(`SET application_name = 'hub-other-role'`); err != nil {
+		t.Fatal(err)
+	}
+	mv := as(moveRole)
+	got, err := moveOtherSessions(ctx, mv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Hidden < 1 || strings.Contains(strings.Join(got.Others, "\n"), "hub-other-role") {
+		t.Fatalf("another role's hub: %+v — must be counted hidden, not filtered out", got)
+	}
+	if _, err := admin.Exec(`GRANT pg_read_all_stats TO ` + moveRole); err != nil {
+		t.Fatal(err)
+	}
+	mv2 := as(moveRole)
+	got, err = moveOtherSessions(ctx, mv2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(got.Others, "\n"), "hub-other-role") {
+		t.Fatalf("with pg_read_all_stats the hub is not listed: %+v", got)
 	}
 }

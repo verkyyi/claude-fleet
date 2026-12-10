@@ -3913,7 +3913,7 @@ drill_credgate_cutover_unmoved() {
   credgate_has store/credmove.go 'func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMoveReport, error)' "no move of the core's rows between a hub's database and a core's" || return 1
   credgate_has cmd/ccquota/credgate.go 'return credgateMigrate(args[1:])' "the credgate command has no migrate" || return 1
   credgate_go '搬进核心、远程期间核心签发 / 存来源 / 吊销、--back 导回后内嵌照样核验和租出；重跑不重复、核心更新的不覆盖、冲突非零退出（go test）' \
-    '^(TestCredMigrateRoundTrip|TestCredMove.*|TestMoveIdentity|TestMoveOtherSessions|TestCredgateMigrateCLI|TestCredgateMigrateBackGuards)$' ./hub/api ./hub/store ./hub/cmd/ccquota || return 1
+    '^(TestCredMigrateRoundTrip|TestCredMove.*|TestMoveIdentity|TestMoveOtherSessions.*|TestCredgateMigrateCLI|TestCredgateMigrateBackGuards|TestCredgateMigrateReplaceCoreKey)$' ./hub/api ./hub/store ./hub/cmd/ccquota || return 1
   SECS=$(since "$t0")
 }
 
