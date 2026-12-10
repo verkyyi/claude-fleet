@@ -437,7 +437,7 @@ func (s *Server) CredRemoteInit() error {
 // no pusher and moves no version.
 func credDocsQuiet(key string) bool {
 	switch key {
-	case credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey:
+	case credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey, credgateQuotaEveryKey:
 		return true
 	}
 	return false

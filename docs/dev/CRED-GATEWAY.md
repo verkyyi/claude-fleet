@@ -701,7 +701,23 @@ hub 自己的对外路由（`/v1/node/credentials`、`/v1/fleet/session-cred` �
 
 过渡：③ 里核心启动时如果配了 `node` 且是远程模式，就拒绝启动并说明原因，不悄悄降级。
 
-hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下由核心进程读，`direct|relay`。
+hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下由核心进程读（P2b）。现状：
+
+- 核心设 `CCQUOTA_CREDGATE_QUOTA=direct`（`_INTERVAL` 默认 5 分钟、至少 1 分钟）：`credgate.QuotaReader` 每一轮读保险箱里每个来源（GitHub、DeepSeek、暂停的池子账号和本人暂停的订阅照 hub 的规矩跳过，暂停读核心收下的推送文档），读法和 hub 的 `direct` 一样（Claude 一次一 token 的探测、Codex 的 `wham/usage`）。读数进**核心的库**（`FileLimits` / `FileQuota`，端点 `hub:quota`），核心自己的选号（`AtLimit` / `Peak` / Codex 的挑号、`SvcYield`）按它判；读的结果记在核心（`NoteQuotaRead`）。
+- 每次读完一个 `quota_read` 事件（§2.11）交给 hub：结果和读数本身，**不带令牌，错误只是固定的词**（上游的状态码、「upstream unreachable」「reauth_required」这类，不带上游的正文，⑤b「错误原文过线」的同一条规矩）。
+- hub 设 `CCQUOTA_FLEET_HUB_QUOTA=core`（远程接法下只有它和 off；`direct` / `relay` 拒绝启动并说该在核心上设什么；内嵌接法下 `core` 拒绝启动）：拉到事件后把读数照自己读的样子写进**自己的库**（凭据身份一行、已知账号 UUID 一份），额度页、总览、`read_status` / stale、节点的池子视图（`pool.skip_pct` → 节点的 `FLEET_ACCOUNT_CEILING`）都不用改就读得到；连续被拒照旧起 / 撤 `pool_relogin`、经核心标 / 撤重登、通知管理员。hub 自己不读、不签 `frq1.`、转发机核验答拒。没设 `core` 时读数照样归档，但不起告警（日志说一次）。
+- 机器交来的池子读数（`/v1/node/usage`）在远程接法下原来只进了核心的库，现在 hub 的库里也留一份，额度页看得到。
+- `relay` 在核心上不支持、拒绝启动：转发机核 `frq1.` 要问 hub（`/v1/relay/check`），远程 hub 已经签不出它；`/v1/relay/check` 搬到核心之后再开（留给 P2）。
+- 测试：`TestCredgateCoreReadsQuota`（真核心带保险箱：一轮两份来源、核心的库有读数且选号看得到、hub 拉事件后额度页有读数、事件里没有令牌和上游正文；连续三次 401 起 `pool_relogin`、核心上标重登，读好了都撤）、`TestCredgateCoreQuotaHubSide`、`TestCredgateNodeReadingCopied`、`TestFleetHubQuotaRemote`、`TestCredgateQuotaEnv`；BREAK-IT `credgate-remote-quota-unread`。
+- 事件至少投递一次：同一个 Claude 读数重投时 hub 多一行一样的读数（无害），Codex 的按主键忽略。
+- **多副本**（#5903 核对第一轮）：
+  - 核心多副本（同一个 Postgres）：读取器只在一个副本跑（`leader` 选主，任务 `credgate-quota`，领头的副本退出后另一个最多 5 秒接手）；核心的保险箱接上跨副本锁（`CrossLock`，和 hub 多副本时一样），两个副本不会同时续同一个 OAuth 来源。SQLite 只有一个核心，选主恒为自己。接线是一处：`credgate.WireReplicas`（`ccquota credgate serve` 调它；任务名 `credgate.QuotaJob`）。**保险箱锁着的副本不争读取器**（第二轮 L5）：它读不了任何来源，`Leader` 先看 `vault.Locked()`，锁着就放掉这个任务（`leader.Elector.Release`：服务端解锁、`Run` 不再去拿），能读的副本接手；解锁后下一轮再去要。测试 `TestCredgateCoreQuotaOneReader`（Postgres 下用两个真选主器和真任务名，SQLite 下只测钩子）、`TestCredgateCoreQuotaLockedReplica`（锁着的副本一份不读、交出任务，另一个接手；保险箱的 `CrossLock` 是选主器的，单核心不设）、`leader` 的 `TestReleaseHandsOver`。
+  - hub 多副本：拉核心事件只在领 `alerts` 的那个副本做（和告警扫描、静默台账同一个副本），连续失败计数、`pool_relogin`、`HubQuota` 的读记录都在这一个副本的内存里，事件也不会被两个副本各拉一份。领头换人时计数从零开始（和 hub 重启一样）；**一个副本重新拿回 `alerts` 时也清掉它自己内存里的旧计数**（第二轮 L3，`credgateEventsLead`）：那是交出去之前数的，期间另一个副本在数，留着会让交回来后的第一次失败就提早起 `pool_relogin`。测试 `TestCredgateEventsOneHubReplica`（Postgres 下两个副本、跟随者先拉，第 3 次失败照样起告警）、`TestCredgateEventsRetakeResetsStreak`。
+- **新鲜窗口**：hub 判「核心读数比机器读数新鲜」用 hub 间隔和事件里核心间隔两者的较大值（两轮、至少 10 分钟）；两边不一致时日志说一行。**每个 hub 副本一样判**（第二轮 H1）：`Fresh` 在任何副本的请求路径上读（额度页、总览、节点的池子视图），而事件只有领 `alerts` 的副本拉；所以拉事件的副本在核心间隔变了时把它写进库（fleet 设置 `credgate.quota.core_every`，单位秒；和事件游标一样登记在 `credDocsQuiet`，不唤醒推送、不动版本），每个副本每 5 秒的事件循环（领不领头都跑）从库里读回来（`coreQuotaEveryLoad`，直接读库、不走设置缓存）。核心改了间隔后，别的副本最多晚 5 秒跟上。测试 `TestCredgateQuotaFreshFollowsCore`、`TestCredgateQuotaFreshAcrossReplicas`（两个副本一个库：不拉事件的那个经它自己的事件循环按核心间隔判；核心又变快时两边都回到 hub 自己的）。
+- **多副本已知、不改**（第二轮低危，只记）：L1 交接的那一轮里，旧领头已经开始的一轮会读完，新领头同一轮也可能读一次——同一个来源最多多读一次（只读额度，不续期、不轮换；续期由 `CrossLock` 管）。L2 拉事件的副本换人时，旧领头一批写完、游标还没写下，新领头已开始拉，同一批事件会归档两次——事件本来就是「至少一次」，读数多一行一样的、Codex 的按主键忽略；失败计数会多数一次，最多让 `pool_relogin` 早一次读起。L4 换人后，新领头的「核心沉默」检查从它开始领头时起算 3 个间隔，之前的读数它没见过：交接后头 3 个间隔内核心若本来就在沉默，这一行 WARNING 晚到；交接正好碰上核心慢一轮时可能多打一行（只有日志，不起告警）。
+- **半配置的告警**：核心没设 `CCQUOTA_CREDGATE_QUOTA` 时启动打一行 `WARNING`；hub 设了 `core` 但三个间隔内没收到任何 `quota_read` 时打一行 `WARNING`（`TestCredgateQuotaSilentWarning`）；核心在读但 hub 没设 `core` 时，第一次收到读数打一行 `WARNING`。
+- **已知、不改**：429 / 401 不退避，下一轮照读（和原来 hub 的读取器一样）。事件量：每个来源每轮一条，默认 5 分钟一轮，20 个来源一天约 5800 条，核心保留 7 天（约 4 万条）。
+- 加池子订阅后管理员页面答 `quota: pending`：hub 设了 `core` 时不自己读，核心下一轮读到后页面就有。
 
 ### 5.7 事件
 
@@ -792,6 +808,7 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - ~~**【P1 验收】生成的 `Remote.InspectPass` 不带声明**~~ 关。#5880 在 hub 的处理函数里绕开了（手写 `Remote.Call` 带上声明），方法本身还是空声明：以后谁在远程接法下直接调 `s.cred().InspectPass`，又会一律得到 unverified。改成接口本身带声明：`Core.InspectPass(cl Claims, req, endpointID, now)`，生成的 `Remote.InspectPass` 把 `cl` 发给核心，核心服务端照规矩把验过的声明填进这个参数；内嵌不读 `cl`。hub 的 `/inspect` 只在 `s.CredRemote != nil` 的分支里算声明（`nodeIdentity`），用 `Remote.Call` 拿到错误：核心不可达答 503 `credgate_unavailable`，不再是 403 unverified；内嵌分支和 #5880 一样不调 `nodeIdentity`（第一轮把它挪到了两种接法共用的路径上，审查指出后挪回）。测试：`TestRemoteRenewInspect`、`TestRemoteInspectCoreDown`、两种接法共用的套件（`cl` 原样传给两边）；BREAK-IT `credgate-remote-renew` 的演练加了这条锚点。
 - ~~**【P1 验收】远程接法下服务运行的通行证签不出来时，运行挂到截止**~~ 关。`svc_runner.go` 在核心拒签（服务被吊销、没有能用的来源、超了额度）或签出空串时只把拒绝转给执行器就返回；执行器读到 4xx 以为入口已经结束了这次运行（`fleet-svc-runner.py` 的 `fetch`），不再交结果，运行一直是 running，直到截止才超时。现在远程接法下分两种（#5881 审查后改）：**核心明确拒签**就在那里结束这次尝试（`svcRemoteMintFailed` → `SvcRunFinishDetail`）：服务额度、租户上限按原码，别的按自己的码 `credential_refused`（不是 `infra_error`，不重试——同样的文档会再拒一次）；**核心不可达**（选引擎时绑定问不到核心，或签发时不答）不算运行失败：这次尝试原样放回队列（`svcCoreUnavailable` → `store.ReturnSvcRun`，尝试列表里记 `credgate_unavailable`，不算重试也不算换引擎，单引擎的运行也一样），调度器再起下一次；推送循环报核心不在时调度器不起新的，运行留在 queued。尝试号照样前进（Job 和它的钥匙按尝试号，1–9），到第 9 次或离截止不到一分钟时才按 `infra_error` 照原规矩结束。测试：`TestRemoteSvcPassMintFails`（拒签 → `credential_refused`；不可达 → 旧式和单引擎各连续三次放回、不起 fallback，核心不在时不再起）；BREAK-IT `credgate-remote-svc-mint`。内嵌接法不走这条路（`svcSpent` 在没有放回过的运行上就是尝试号本身）。
 - ~~**【P1 验收】核心不可达时预检答空结论、存来源答 400**~~ 关。`/v1/fleet/session-cred/target` 在核心不可达时答 200 加空的 `verdict`（生成的 `Remote.Preflight` 出错时返回零值）；唯一的使用方（`.fleet-account.py`）对不是 ok / refuse 的结论按拒绝处理，所以没有放行，但入口违反了自己「ok 或 refuse」的约定，原因也是空的。现在远程接法下空结论答 503 `credgate_unavailable`，和签发、续期一样。`PUT /v1/fleet/credentials` 在核心不可达时答 400，现在 503（`ErrUnavailable` 只在远程接法下出现，内嵌不变）。测试：`TestCredgateE2E` 核心停掉的那一段（两条都先红后绿）；BREAK-IT `credgate-down` 的行和演练。
+- ~~**【P1 验收第二轮】远程接法下没有谁读池子额度**~~ P2b 关（中危 2）：核心自己读、读数进核心的库，hub 从 `quota_read` 事件归档，额度页、`pool.skip_pct`、`pool_relogin` 照旧，写法和测试见 §5.6 末尾；BREAK-IT `credgate-remote-quota-unread`。第一次打开时核心设 `CCQUOTA_CREDGATE_QUOTA=direct`、hub 设 `CCQUOTA_FLEET_HUB_QUOTA=core`（检查单第 2、7 步）。
 - ~~**【P1 验收】误导的启动日志**~~ 关。核心启动时说的是 hub 的话「nodes lease at /v1/node/credentials」；远程 hub 说「credential vault off」「session passes are off」，其实这两样都在核心上照常工作。现在核心说「the sources are held and refreshed here; nodes lease them through the hub」；设了 `CCQUOTA_FLEET_CREDGATE_URL` 的 hub 说保险箱、通行证是核心的、hub 不拿这两把 key。没设时逐字不变。测试：`TestStartLinesSayTheTruth`。
 
 - ~~**【阻断】远程接法下 hub 签不出任务执行器和服务运行的通行证**~~ ⑤a 关：远程接法下这两种通行证走核心的 `MintPass`——核心写行（服务运行的行带服务、租户、运行）、用核心的时钟、寿命不超过 `PassTTL`（截止已过的只给 1 秒）；回读和吊销用已有的 `PassEndpoint` / `RevokePass`，没有「登记一行原始通行证」的方法。核心没给出通行证就明说（`ErrRemoteHubPass`），不交空串。内嵌接法原样（§7 ⑤a）。测试：`TestRemoteHubPass`、`TestRemoteHubPassRefused`、coretest 的 `hubpass.*` 两种接法各一遍；BREAK-IT `credgate-remote-hub-pass`。
@@ -1181,7 +1198,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 - 浏览器登录导入（`ImportBrowser`）和个人订阅的登录收尾：远程接法下答「不支持」。
 - 转发机的 `/v1/relay/check` 在核心上；`REFRESH_VIA=relay` 在远程核心上（现在拒绝启动）。
-- hub 自己读池订阅额度（`CCQUOTA_FLEET_HUB_QUOTA`）在远程接法下。
+- ~~hub 自己读池订阅额度（`CCQUOTA_FLEET_HUB_QUOTA`）在远程接法下~~：P2b 做了，核心读（`CCQUOTA_CREDGATE_QUOTA=direct`），hub 从事件归档（`CCQUOTA_FLEET_HUB_QUOTA=core`），§5.6 末尾。核心上的 `relay` 读法跟 `/v1/relay/check` 一起留着。
 - 套餐额度（`applyTmPlan`）没有翻译进预算文档。
 - 用量行的 repo / issue 盖戳（声明带 `task`）。
 - 旧（非远程）模式下未知服务主体的预算主体。
@@ -1389,7 +1406,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 核心作为独立服务的 k8s 清单（Deployment / Service / PVC、示例覆盖层）和 hub、中心代理切到远程的配置清单在 [`deploy/k8s/credgate`](../../deploy/k8s/credgate/README.md)。
 
 1. **核心的机器和库**：一台只有核心跑的机器（或容器），一个新库（`CCQUOTA_CREDGATE_DB` 指向 SQLite 文件，或在核心自己的环境里设 `CCQUOTA_DB_URL` 用 Postgres）。不要和 hub 共用一个库。
-2. **核心的密钥**（读法和 hub 一样，只放在核心的环境里）：保险箱 key（`CCQUOTA_FLEET_CRED_KMS_KEY_ID`，或 `CCQUOTA_FLEET_CRED_KEY[_FILE]`）、通行证 key（`CCQUOTA_FLEET_SESSION_CRED_KEY`，轮换期加 `_PREV`）、转发签名 key（如果用 fcp-h2）。`CCQUOTA_FLEET_OAUTH_REFRESH_VIA` 只能是 `direct` 或不设（§5.6）。
+2. **核心的密钥**（读法和 hub 一样，只放在核心的环境里）：保险箱 key（`CCQUOTA_FLEET_CRED_KMS_KEY_ID`，或 `CCQUOTA_FLEET_CRED_KEY[_FILE]`）、通行证 key（`CCQUOTA_FLEET_SESSION_CRED_KEY`，轮换期加 `_PREV`）、转发签名 key（如果用 fcp-h2）。`CCQUOTA_FLEET_OAUTH_REFRESH_VIA` 只能是 `direct` 或不设（§5.6）。池子额度由核心读：`CCQUOTA_CREDGATE_QUOTA=direct`（§5.6 末尾；不设就没有人读，额度页和 `pool.skip_pct` 没有读数）。
 3. **核心的监听**：`CCQUOTA_CREDGATE_ID=<核心 id>`；`CCQUOTA_CREDGATE_LISTEN` 是本机地址或 `unix:/path`，或者是对外地址加 `--tls-cert/--tls-key`，或者 `CCQUOTA_CREDGATE_BEHIND_TLS=1` + `CCQUOTA_CREDGATE_TRUSTED_PROXIES=<代理的 CIDR>`（代理设的头默认 `X-Forwarded-Proto`）。用前置的 TLS 代理时，代理必须**覆盖**（不是透传、不是追加到客户端带来的那份后面）`X-Forwarded-Proto`（或 `CCQUOTA_CREDGATE_PROXY_HEADER` 指的头）和 `X-Forwarded-For`：核心只信它们的最后一跳，客户端自己写的那份会被当成 https / 当成来源地址。借别处的来源时，内网的出借方地址要列进 `CCQUOTA_CREDGATE_REMOTE_ALLOW`。
 4. **起核心**：`ccquota credgate serve`。日志里应有 `core <id> listening on …`，没有「多个全范围调用方」的 WARNING。库是 `serve` 第一次启动时建的：第 5 步的 `caller` / `key` 命令要在它之后跑（之前跑答「start `ccquota credgate serve` once」）。核心的启动日志说「credgate: credential vault on — the sources are held and refreshed here; nodes lease them through the hub」（第一轮补验前是 hub 的旧话「nodes lease at /v1/node/credentials」）。
 5. **调用方**（在核心机器上）：
@@ -1397,7 +1414,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
    - 代理：同样 `keygen`；`caller add --id credproxy --scopes proxy --public-key <公钥>`；`key mint --caller credproxy`。
    - `caller list` 核对：全范围只有 hub 一个。
 6. **数据搬进核心**：hub 库里保险箱相关的行搬进核心的库（来源 `fleet_credentials` 及其 key 行 `fleet_cred_key`、通行证 `fleet_session_creds`、绑定 `fleet_session_binds`、吊销 `fleet_cred_revocations`、账本 `pool_usage`、审计 `fleet_cred_audit`、读数 `limit_snapshots` / `quota_snapshots` / `fleet_credential_quota`、`fleet_codex_affinity`、`subscription_capacity_head`）。搬运工具属于 P2；在那之前只用一套新开的内部环境，不搬生产的数据。
-7. **hub**：在 hub 的环境里设 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`（hub 的调用方 key）、`_CALLER=hub`、`_SIGN_KEY`（hub 的声明私钥）、`_ID=<核心 id>`，以及 hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`（新生成的 32 字节，不能是保险箱 key，也不能全零）。全零的 hub 会拒绝启动；和保险箱 key 一样的，只有 hub 自己也拿着保险箱 key 时才比得出来——按第 2 步保险箱 key 只在核心上，hub 比不出。所以起 hub 之前人工核对一次：在 hub 的机器上（hub 的环境）跑 `ccquota credgate seal-probe`，把打出来的一行（用 hub 的 key 封的一个固定的词，不含 key）拿到核心的机器上跑 `ccquota credgate seal-check --probe <那一行>`：答「不是保险箱的 key」（退出码 0）才往下走。退出码 1 有两种：说 hub 的 key 就是保险箱的（或旧 key）——换一把 hub 的 key；说「没比成」——保险箱在 `--wait`（默认 30 秒）内没解封，先查 KMS，再跑一次，不能当通过。**先起核心，再重启 hub**：hub 启动时就会推策略和预算。
+7. **hub**：在 hub 的环境里设 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`（hub 的调用方 key）、`_CALLER=hub`、`_SIGN_KEY`（hub 的声明私钥）、`_ID=<核心 id>`、`CCQUOTA_FLEET_HUB_QUOTA=core`（原来的 `direct` / `relay` 在远程接法下拒绝启动；`_INTERVAL` 和核心的一样），以及 hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`（新生成的 32 字节，不能是保险箱 key，也不能全零）。全零的 hub 会拒绝启动；和保险箱 key 一样的，只有 hub 自己也拿着保险箱 key 时才比得出来——按第 2 步保险箱 key 只在核心上，hub 比不出。所以起 hub 之前人工核对一次：在 hub 的机器上（hub 的环境）跑 `ccquota credgate seal-probe`，把打出来的一行（用 hub 的 key 封的一个固定的词，不含 key）拿到核心的机器上跑 `ccquota credgate seal-check --probe <那一行>`：答「不是保险箱的 key」（退出码 0）才往下走。退出码 1 有两种：说 hub 的 key 就是保险箱的（或旧 key）——换一把 hub 的 key；说「没比成」——保险箱在 `--wait`（默认 30 秒）内没解封，先查 KMS，再跑一次，不能当通过。**先起核心，再重启 hub**：hub 启动时就会推策略和预算。
 8. **代理**：`CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成代理的 key，`CCQUOTA_CREDPROXY_CLAIMS_KEY`、`_CALLER=credproxy`、`_CORE_ID=<核心 id>`。三个变量都不设就还是指向 hub、只带 bearer（逐字节和今天一样）。
    - 远程接法下 hub 的启动日志说「the credential vault is the credential gateway core's … this hub holds no vault key」「session passes are the credential gateway core's … this hub holds no pass key」，和「the credential gateway core runs on its own at …」一起看（第一轮补验前说的是「credential vault off」「session passes are off」）。
    - hub 上改变推送文档的写入（名单、新机器加入、组织、成员上限、试用、付费……）不等核心：写入唤醒后台推送，通常几百毫秒内到核心；经 hub 的签发、续期、预检、租约之前先把它要判的文档推到当前，推不过去这次调用答 503 `credgate_unavailable`，写入不撤。设置、cred policy、machine policy 三条路径照 #5880：答 2xx 之前推，推不过去答 503 `credgate_push_failed` 并撤回。远程接法下 `/healthz` 多出 `credgate_push`（ok / behind）、`credgate_push_failures`（核心不可达连续几趟）、`credgate_push_refused`（核心拒了几份文档）、`credgate_push_behind_s`；核心不可达时后台推送从 1 秒起翻倍、最多 30 秒重试（退避期间的写入由结束退避的那一趟带上），连续失败打一行 WARNING 带次数，这之间核心按它最后收下的文档判；单个文档被拒不退避，键名进一行 WARNING。中心代理直接问核心，写入到核心收到之前按旧文档判。
@@ -1575,7 +1592,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 | 级 | 问题 | 处理 |
 |---|---|---|
 | 中 | 远程接法下，管理员页面导入 Claude 池子的那条路（粘贴 `claude setup-token` 的输出，`POST /v1/admin/subscriptions/token`）答 502「暂时无法验证或保存凭据，请稍后重试」，Codex 的网页登录（`/login`）答 503「授权服务暂不可用」。两条路在远程接法下其实是永久不通：前者走 `ImportBrowser`，远程答 `remote_unsupported`；后者是 hub 没有 `OAuthExchange`。「稍后重试」的文案会让管理员一直重试。§7 ③c「留给 P2 的」只写了「浏览器登录导入」，没写粘贴 token 这条也在里面。还能用的 `POST /v1/fleet/credentials` 不探测令牌：存进一个坏令牌也答 200，要到第一次使用才发现 | 只记录。P2 做 `LoginFinish` / `ImportToken` 时一起改；之前文案至少该说「远程接法下不支持」 |
-| 中 | 远程接法下没有谁读池子额度。hub 的 `CCQUOTA_FLEET_HUB_QUOTA` 要 hub 自己有保险箱（没有时只打一行日志、不读），核心又没有读取器。后果：额度页看不到额度；按额度跳过的规则（`pool.skip_pct`）没有读数可依，快到上限的账号照样被选中，只能等上游 429 再换号。「留给 P2 的」列了这一条，但 §5.6 末尾写的是「远程接法下由核心进程读」，和现状不符 | 只记录。打开远程接法之前，要么核心带上读取器，要么在 §5.8 里写明这是已知缺口 |
+| 中 | 远程接法下没有谁读池子额度。hub 的 `CCQUOTA_FLEET_HUB_QUOTA` 要 hub 自己有保险箱（没有时只打一行日志、不读），核心又没有读取器。后果：额度页看不到额度；按额度跳过的规则（`pool.skip_pct`）没有读数可依，快到上限的账号照样被选中，只能等上游 429 再换号。「留给 P2 的」列了这一条，但 §5.6 末尾写的是「远程接法下由核心进程读」，和现状不符 | P2b 关：核心带上读取器（`CCQUOTA_CREDGATE_QUOTA=direct`），hub 从 `quota_read` 事件归档读数、照旧起 `pool_relogin`（`CCQUOTA_FLEET_HUB_QUOTA=core`），测试见 §5.6 末尾；BREAK-IT `credgate-remote-quota-unread` |
 | 低 | 用订阅令牌从不是 Claude Code 的客户端（裸的 messages 请求）打上游，上游答 429 `rate_limit_error`「Error」。代理照常把 429 交回，兜底关着；这次池子只有一个来源，没有走到 rebind。池子有多个来源时，这种 429 会不会触发 rebind、把一个好好的来源标成到限，这次没有验 | 只记录，下一轮在多来源时验一次 |
 | 低 | 核心日志里，代理四条回调成功时没有行（resolve、usage 的 200 都不记），只有 hub 调的 `/v1/gw/` 路由有。对一次会话的账，要靠代理日志和账本 | 只记录 |
 | 信息 | 一次真的 Claude Code 首轮就有约 2 万 token（主要是缓存写入），全算进人和组织的预算。第一轮按假用量设的预算，真流量一轮就超 | 设预算时按真量估 |

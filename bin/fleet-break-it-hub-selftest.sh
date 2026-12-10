@@ -285,6 +285,8 @@
 #                                                   uncached read, stale ⇒ re-read); store cred_docs_gen.go; go test
 #   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed,
 #                                                   svcCoreUnavailable), store ReturnSvcRun; go test
+#   credgate-remote-quota-unread                    tokenledger/hub/credgate quotaread.go (QuotaReader); api
+#                                                   cred_quota_remote.go (fileCoreQuotaRead); go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3589,7 +3591,7 @@ drill_credgate_ensure_load() {
   CAP=120; local t0
   t0=$(now)
   credgate_has store/cred_docs_gen.go 'UPDATE credgate_push_seq SET seq = seq + 1 WHERE id = 1' "a write on a replica whose pusher is stuck does not move the version" || return 1
-  credgate_has api/cred_push.go 'case credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey:' "a cursor write wakes the pusher and moves the version" || return 1
+  credgate_has api/cred_push.go 'case credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey, credgateQuotaEveryKey:' "a cursor write wakes the pusher and moves the version" || return 1
   credgate_has api/cred_ensure.go 'docs, err := s.credDocsFor(settings, principal, ms)' "an ensure translates every document" || return 1
   credgate_has api/cred_ensure.go 'go s.ensureFlight(f, id, principal, endpoint, ms, e.done[id])' "concurrent ensures each translate and push" || return 1
   credgate_go '远程接法负载下：两个副本、游标不停写、别人反复切换暂停，签发 / 续期全部成功、本人文档不重推、查询数 3 人和 43 人一样；A 推送器不动时 A 的收紧 B 下一次就按它判；游标写入不动版本（go test）' \
@@ -3711,6 +3713,24 @@ drill_credgate_remote_svc_mint() {
   credgate_has api/svc_runs.go 'cur.Attempt < svcLastAttempt && svcFallbackAllowed(cur, end.ErrorCode)' "a run returned to attempt 9 is requeued for a 10th" || return 1
   credgate_go '远程接法：核心拒签（服务被吊销）→ 运行当场以 credential_refused 结束；核心不可达 → 这次尝试不算、放回队列，单引擎也照样再起，推送报核心不在时不再起新的（go test）' \
     '^(TestRemoteSvcPassMintFails|TestRemoteSvcReturnedToTheLast|TestRemoteHubPass|TestRemoteHubPassRefused)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-remote-quota-unread: with the core on its own nobody read the
+# pool's quota — the page showed none, pool.skip_pct had no reading to judge by,
+# a refused login raised no pool_relogin. The core reads, the hub files it.
+drill_credgate_remote_quota_unread() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/quotaread.go 'func (q *QuotaReader) Round(ctx context.Context) int' "the core has no quota reader" || return 1
+  credgate_has api/cred_remote.go 'case credgate.EventQuotaRead:' "the hub does not file the core's quota readings" || return 1
+  credgate_has cmd/ccquota/credgate.go 'reader := core.QuotaReader(quotaEvery)' "credgate serve does not run the quota reader" || return 1
+  credgate_has cmd/ccquota/credgate.go 'credgate.WireReplicas(elector, vault, reader)' "the core's quota reader is not elected across replicas" || return 1
+  credgate_has cmd/ccquota/credgate.go 'credgate.WireReplicas(elector, vault, nil)' "the core's vault holds no refresh across replicas (CrossLock)" || return 1
+  credgate_has credgate/replicas.go 'vault.CrossLock, vault.Replica = e.Lock, e.Name()' "the core's vault holds no refresh across replicas (CrossLock)" || return 1
+  credgate_has api/cred_remote.go 's.coreQuotaEveryLoad()' "a hub replica that files no events judges freshness by its own interval" || return 1
+  credgate_go '远程接法：核心自己读池子额度、读数进核心的库（选号按它判），hub 从事件归档，额度页有读数；连续被拒起 pool_relogin、核心上标重登，读好了都撤（go test）' \
+    '^(TestCredgateCoreReadsQuota|TestCredgateCoreQuotaHubSide|TestCredgateNodeReadingCopied|TestCredgateCoreQuotaOneReader|TestCredgateEventsOneHubReplica|TestCredgateQuotaFreshFollowsCore|TestCredgateQuotaSilentWarning|TestCredgateCoreQuotaLockedReplica|TestCredgateQuotaFreshAcrossReplicas|TestCredgateEventsRetakeResetsStreak)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 

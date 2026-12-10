@@ -218,10 +218,38 @@ func fleetRefreshVia(srv *api.Server, vault *credvault.Vault) error {
 // Unset or "off" leaves srv.HubQuota nil: nothing is read, no quota pass is
 // signed or accepted, and every reading on the page is a node's — exactly as
 // before. Anything else refuses to start rather than guess.
+//
+// With a remote core (CCQUOTA_FLEET_CREDGATE_URL) only "core" or off: the
+// core reads, the hub files the readings it reports.
 func fleetHubQuota(srv *api.Server, vault *credvault.Vault) error {
-	switch v := strings.ToLower(strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_HUB_QUOTA"))); v {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_HUB_QUOTA")))
+	if srv.CredRemote != nil {
+		// A remote core (CRED-GATEWAY §5.6 末尾): the hub holds no credential
+		// to read with — the core reads (CCQUOTA_CREDGATE_QUOTA=direct on
+		// it) and this hub files each reading from the core's events.
+		switch v {
+		case "", "off":
+			return nil
+		case "core":
+			every, err := hubQuotaInterval()
+			if err != nil {
+				return err
+			}
+			srv.HubQuota = &api.HubQuota{AtCore: true, Interval: every}
+			log.Printf("fleet: the credential gateway core reads every pool subscription's quota (CCQUOTA_FLEET_HUB_QUOTA=core); this hub files its readings every %s round, from the core's events", every)
+			return nil
+		case "relay", "direct":
+			return fmt.Errorf("CCQUOTA_FLEET_HUB_QUOTA=%s: with CCQUOTA_FLEET_CREDGATE_URL this hub holds no credential to read with — "+
+				"set CCQUOTA_CREDGATE_QUOTA=direct on the core and CCQUOTA_FLEET_HUB_QUOTA=core here (docs/dev/CRED-GATEWAY.md §5.6)", v)
+		default:
+			return fmt.Errorf("CCQUOTA_FLEET_HUB_QUOTA: %q is not core or off (a remote credential gateway core)", v)
+		}
+	}
+	switch v {
 	case "", "off":
 		return nil
+	case "core":
+		return errors.New("CCQUOTA_FLEET_HUB_QUOTA=core needs a remote credential gateway core (CCQUOTA_FLEET_CREDGATE_URL); this hub holds the vault — use direct or relay")
 	case "relay", "direct":
 		if vault == nil {
 			log.Printf("fleet: CCQUOTA_FLEET_HUB_QUOTA=%s set, but the credential vault is off — no credential to read", v)
@@ -237,13 +265,9 @@ func fleetHubQuota(srv *api.Server, vault *credvault.Vault) error {
 				return errors.New("CCQUOTA_FLEET_HUB_QUOTA=relay needs CCQUOTA_FLEET_SESSION_CRED_KEY — the hub signs its quota pass with it")
 			}
 		}
-		every := api.DefaultHubQuotaInterval
-		if raw := strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_HUB_QUOTA_INTERVAL")); raw != "" {
-			d, err := time.ParseDuration(raw)
-			if err != nil || d < api.MinHubQuotaInterval {
-				return fmt.Errorf("CCQUOTA_FLEET_HUB_QUOTA_INTERVAL: %q is not a duration of at least %s", raw, api.MinHubQuotaInterval)
-			}
-			every = d
+		every, err := hubQuotaInterval()
+		if err != nil {
+			return err
 		}
 		if v == "direct" {
 			srv.HubQuota = &api.HubQuota{Direct: true, Interval: every}
@@ -256,6 +280,21 @@ func fleetHubQuota(srv *api.Server, vault *credvault.Vault) error {
 	default:
 		return fmt.Errorf("CCQUOTA_FLEET_HUB_QUOTA: %q is not relay, direct or off", v)
 	}
+}
+
+// hubQuotaInterval is CCQUOTA_FLEET_HUB_QUOTA_INTERVAL (default 5m, at least
+// 1m). With the core reading it should be the core's own interval: the pages
+// call a reading older than two rounds stale.
+func hubQuotaInterval() (time.Duration, error) {
+	every := api.DefaultHubQuotaInterval
+	if raw := strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_HUB_QUOTA_INTERVAL")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < api.MinHubQuotaInterval {
+			return 0, fmt.Errorf("CCQUOTA_FLEET_HUB_QUOTA_INTERVAL: %q is not a duration of at least %s", raw, api.MinHubQuotaInterval)
+		}
+		every = d
+	}
+	return every, nil
 }
 
 // kmsEnvelope builds the KMS client from CCQUOTA_FLEET_CRED_KMS_ENDPOINT (or
