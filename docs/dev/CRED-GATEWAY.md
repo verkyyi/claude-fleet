@@ -1522,6 +1522,50 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 这一轮补验本身没有新发现；之后的两次独立审查否掉了 A 的第一版做法，换法见 §5.8，A 按新做法在上表重做过。
 
+#### 第二轮（真订阅）
+
+2026-12-10，同一套环境（五个进程都只听 `127.0.0.1`），把假订阅换成一份真的 Claude 订阅，走了一次真会话。用量很小：两次真会话各一句提示，总共约 4 万 token（大部分是缓存写入和读取）。做完后，核心里的来源删了，进程都停了。
+
+**环境和第一轮的差别**
+
+- `ccquota` 从 master（7de45ba61）重新构建。
+- 核心去掉了 `CCQUOTA_FLEET_CLAUDE_TOKEN_URL` / `_CODEX_TOKEN_URL`，中心代理去掉了 `CCQUOTA_CREDPROXY_ANTHROPIC_URL` / `_CODEX_URL` / `_BEDROCK_URL`，全部用默认的真地址。假上游没有起。
+- 第一轮的假来源（池子三个、个人一个、服务运行一个）和池子的 Bedrock key 都删了，`fleet.fallback.bedrock` 关掉，所以选号只可能落到这份真来源上。hub 库里还留着第一轮第 10 步（内嵌）存的一行假来源，远程接法下不读它。
+- 机器、人、名单、预算沿用第一轮的。
+
+**怎么登录的**
+
+- 远程接法下，管理员导入池子的两条页面路都走不通（见「中」第 1 条）。唯一能把 Claude 来源存进核心的，是 `POST /v1/fleet/credentials`（`action: put`，`principal_id: pool`，`secret.setup_token`），所以这次用的是 `claude setup-token` 的长期令牌。这种令牌没有刷新令牌，不会轮换掉别处的登录。
+- `claude setup-token` 在环境自己的目录里运行，用单独的 `HOME` / `CLAUDE_CONFIG_DIR`，没有碰本机的配置。它要打开浏览器时，被一个替身拦下，替身只把完整的授权地址写进文件。发起人在自己的浏览器里授权，再把跳转地址交回。会话核对 `state` 一致后，把它交给本机在等的回调口，令牌随即生成，只存在环境目录里（0600）。
+- 第一次给出的链接是从终端画面上抠的，被换行和光标控制吃掉了一大半，作废重来。这是环境的问题，不是产品的。
+
+**每步结果**
+
+| 项 | 结果 |
+|---|---|
+| 存来源 | 通过。`put` 答 200，核心日志是 `sources/one`（`no_credential`）→ `sources/put` → `audit/write`。行在核心库里（kind `setup_token`）。hub 库里没有这份来源，两个库里都扫不到令牌的明文 |
+| 额度能读 | **读不到**。来源列表里的额度一直是 `read_status: unknown`（「No endpoint on this subscription has been able to read its account-wide limits」），真流量之后也一样；核心的 `fleet_credential_quota`、`quota_snapshots` 都是 0 行。见「中」第 2 条 |
+| 签发 | 通过。假机器用节点 token 和 worker 断言签发，hub → 核心 `passes` 200 |
+| 一次真会话 | 通过。真的 `claude -p`（haiku，一轮）跑在隔离目录里，`ANTHROPIC_BASE_URL` 指向中心代理，令牌用通行证。回复是真的；代理日志：`account pool/real1`、`route direct`、200，tokens 20200 |
+| resolve | 通过。代理经核心 resolve 到唯一的池子来源 `pool/real1`，绑定在这个会话上 |
+| 用量记账 | 通过。核心的 `pool_usage` 多了一行：人、worker、`pool/real1`、`claude-haiku-5-5`、输入 / 缓存写 / 输出与上游答的一致，组织 `acme`，source `subscription`。hub 拉账本以后，自己的库里也有同样的一行 |
+| 预算 | 通过。组织预算（第一轮设的 5h=4300）被这一轮的 20200 用掉以后，下一个请求代理答 403 `org_budget_exceeded`。调高预算，等过代理缓存（30 秒）后放行 |
+| 续期 | 通过。节点 `POST /v1/fleet/session-cred/renew` 200，id 不变，到期时间延后，令牌串换了新的；hub 对新旧两串 `verify` 都是 valid。拿续期后的通行证再跑一次真 `claude -p`：200，回复是真的，账本又多一行（缓存读 14436），和上游答的一致 |
+| 日志、库里的秘密 | 通过。环境里所有日志、证据文件，和两个库的每个字段都扫过，令牌和两串通行证都没出现 |
+| 核心的令牌端点 | **没测到**：长期令牌不需要续期，所以核心对上游令牌端点的续期没有用真上游走过 |
+
+**问题，按级别**
+
+| 级 | 问题 | 处理 |
+|---|---|---|
+| 中 | 远程接法下，管理员页面导入 Claude 池子的那条路（粘贴 `claude setup-token` 的输出，`POST /v1/admin/subscriptions/token`）答 502「暂时无法验证或保存凭据，请稍后重试」，Codex 的网页登录（`/login`）答 503「授权服务暂不可用」。两条路在远程接法下其实是永久不通：前者走 `ImportBrowser`，远程答 `remote_unsupported`；后者是 hub 没有 `OAuthExchange`。「稍后重试」的文案会让管理员一直重试。§7 ③c「留给 P2 的」只写了「浏览器登录导入」，没写粘贴 token 这条也在里面。还能用的 `POST /v1/fleet/credentials` 不探测令牌：存进一个坏令牌也答 200，要到第一次使用才发现 | 只记录。P2 做 `LoginFinish` / `ImportToken` 时一起改；之前文案至少该说「远程接法下不支持」 |
+| 中 | 远程接法下没有谁读池子额度。hub 的 `CCQUOTA_FLEET_HUB_QUOTA` 要 hub 自己有保险箱（没有时只打一行日志、不读），核心又没有读取器。后果：额度页看不到额度；按额度跳过的规则（`pool.skip_pct`）没有读数可依，快到上限的账号照样被选中，只能等上游 429 再换号。「留给 P2 的」列了这一条，但 §5.6 末尾写的是「远程接法下由核心进程读」，和现状不符 | 只记录。打开远程接法之前，要么核心带上读取器，要么在 §5.8 里写明这是已知缺口 |
+| 低 | 用订阅令牌从不是 Claude Code 的客户端（裸的 messages 请求）打上游，上游答 429 `rate_limit_error`「Error」。代理照常把 429 交回，兜底关着；这次池子只有一个来源，没有走到 rebind。池子有多个来源时，这种 429 会不会触发 rebind、把一个好好的来源标成到限，这次没有验 | 只记录，下一轮在多来源时验一次 |
+| 低 | 核心日志里，代理四条回调成功时没有行（resolve、usage 的 200 都不记），只有 hub 调的 `/v1/gw/` 路由有。对一次会话的账，要靠代理日志和账本 | 只记录 |
+| 信息 | 一次真的 Claude Code 首轮就有约 2 万 token（主要是缓存写入），全算进人和组织的预算。第一轮按假用量设的预算，真流量一轮就超 | 设预算时按真量估 |
+
+**收尾**：PR 开完以后，经 hub 删了核心里的这份来源，删前先吊销了两张通行证；环境里令牌和通行证的文件都删了，进程都停了，目录留着。长期令牌本身在上游一年内有效，账号主人可以在自己的 Claude 账号设置里撤销它。
+
 ### 最费工的部分和风险
 
 1. **最费工：把选号和通行证校验搬出 hub/api。**
