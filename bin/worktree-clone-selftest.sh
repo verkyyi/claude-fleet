@@ -35,6 +35,7 @@ st_need git
 st_need python3
 st_sandbox "${TMPDIR:-/tmp}/fleet-wt-clone.XXXXXX" physical
 trap 'exit 130' INT TERM HUP
+# shellcheck disable=SC2034  # counted by st_pass (selftest-lib.sh)
 pass=0
 
 export HOME="$WORK/home"; mkdir -p "$HOME"
