@@ -638,7 +638,7 @@ func (s *Server) credPolicyPut(w http.ResponseWriter, r *http.Request) {
 		log.Printf("cred policy: audit %s: %v", key, err)
 	}
 	s.settingAudit(actorOf(r), key, before, value, now)
-	s.cred().ForgetPass("") // the central proxy's next resolve re-reads its pass (#1969's cache)
+	s.forgetPass(r, "") // the central proxy's next resolve re-reads its pass (#1969's cache)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "key": key, "all": req.All, "allow": func() any {
 		if req.All {
 			return nil
