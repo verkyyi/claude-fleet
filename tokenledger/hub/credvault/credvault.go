@@ -577,6 +577,11 @@ func (v *Vault) Put(principal, provider, account string, s Secret) error {
 	l := v.lock(principal, provider, account)
 	l.Lock()
 	defer l.Unlock()
+	return v.putLocked(sl, principal, provider, account, s)
+}
+
+// putLocked is Put's store, under the row's lock (Put, PutRefreshed).
+func (v *Vault) putLocked(sl *Sealer, principal, provider, account string, s Secret) error {
 	s.MeterID = credentialID(principal, provider, s)
 	// Re-importing the currently rotated refresh token keeps its original
 	// identity, even under another label. A different token never inherits it.

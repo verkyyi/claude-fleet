@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
@@ -267,5 +268,25 @@ func TestCredgateRemoteLoginOldCore(t *testing.T) {
 	if code, out := h.post(t, "/v1/fleet/credentials", FleetCredentialRequest{Action: "put", PrincipalID: store.PoolPrincipal,
 		Provider: "claude", Account: "y", Secret: credvault.Secret{SetupToken: "sk-ant-oat01-GOOD"}}); code != http.StatusNotImplemented {
 		t.Fatalf("old core, put: %d %v", code, out)
+	}
+}
+
+// The core not answering a sign-in or a checked put (its ingress answers 503,
+// no core code) is the hub's one 503 credgate_unavailable — an Unavailable is
+// never read as a refusal with its own words (P2b review, low).
+func TestCredgateRemoteLoginCoreDown(t *testing.T) {
+	h, _, _ := newVaultHarness(t)
+	front := &coreFront{}
+	remoteCoreVaultFront(t, h, nil, front)
+	h.srv.Vault, h.srv.OAuthExchange = nil, nil
+	front.downLogins.Store(true)
+	code, out := h.post(t, "/v1/fleet/credentials", FleetCredentialRequest{Action: "put", PrincipalID: store.PoolPrincipal,
+		Provider: "claude", Account: "y", Secret: credvault.Secret{SetupToken: "sk-ant-oat01-GOOD"}})
+	if code != http.StatusServiceUnavailable || out["error"] != credgate.UnavailableReason {
+		t.Fatalf("put with the core down: %d %v", code, out)
+	}
+	code, out = adminSubsCall(t, h, "admin", AdminSubsTokenPath, map[string]any{"provider": "claude", "account": "x", "token": "sk-ant-oat01-GOOD"})
+	if code != http.StatusServiceUnavailable || out["error"] != credgate.UnavailableReason {
+		t.Fatalf("admin token with the core down: %d %v", code, out)
 	}
 }

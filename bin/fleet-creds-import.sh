@@ -61,9 +61,11 @@
 # and replaces each pool file with the hub marker (mac-a first; mac-b in its own
 # window, issue #1463 step 5). A Codex home is likewise left alone until the
 # lease rewrites its auth.json with the short-lived half — and because a Codex
-# refresh token is single-use, log THIS machine's Codex out of that account
-# (or let the lease replace the home) once it is in the hub: two holders
-# rotate each other out.
+# refresh token is single-use, THIS machine stops refreshing that account
+# BEFORE the import (log its Codex out, or stop its ccquota agent and let the
+# lease replace the home afterwards): the hub may rotate the token as it
+# stores it — a hub on a remote credential core refreshes it inside the put —
+# and two holders rotate each other out.
 set -uo pipefail
 
 usage() { sed -n '2,57p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
@@ -232,6 +234,26 @@ for r in rows if isinstance(rows, list) else []:
   fi
 }
 
+# A Codex (or Claude) refresh token is single-use, and the hub may rotate it
+# the moment it is stored — a hub on a remote credential gateway core proves
+# a refresh token by refreshing it inside the put (CRED-GATEWAY §5.8, P2b),
+# an embedded hub on its next lease (seconds later, issue #1666). So this
+# machine stops refreshing the account BEFORE the put, never after: a refresh
+# here in between spends the token the hub just stored, or the hub's spends
+# this machine's copy. Said once, right before the first put (a run that puts
+# nothing says nothing); asked on a terminal, a pipe goes on.
+holder_first() {
+  [ "$CODEX" = 1 ] && [ "${FLEET_CREDS_IMPORT_NO_HOLDER:-0}" != 1 ] || return 0
+  printf 'FIRST stop refreshing the account(s) you import on this machine: the hub may rotate a refresh token as it stores it (a remote credential core does, inside the put), and two holders rotate each other out.\n'
+  printf '     Stop this login'"'"'s ccquota agent (or log this machine'"'"'s Codex out of the account) now; afterwards let the lease replace the home — CCQUOTA_FLEET_CREDS=1 in %s/node.env.\n' "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"
+  if [ -t 0 ] && [ -t 1 ]; then
+    printf 'Stopped? import now [y/N] '
+    read -r yn || yn=''
+    case "$yn" in y|Y|yes) ;; *) printf 'nothing imported\n'; exit 1 ;; esac
+  fi
+}
+warned=0
+
 ok=0 failed=0 skipped=0
 for l in ${LABELS[@]+"${LABELS[@]}"}; do
   case "$l" in
@@ -260,6 +282,7 @@ for l in ${LABELS[@]+"${LABELS[@]}"}; do
     printf 'would  %-14s → %s · %s · %s%s%s\n' "$l" "$HUB" "$PRINCIPAL" "$kind" "${exp:+ · expires $exp}" "${EXPIRES:+ (given)}"
     ok=$((ok+1)); continue
   fi
+  [ "$warned" = 1 ] || { holder_first; warned=1; }
   code=$(printf '%s' "$payload" | curl -sS -m 30 -o /dev/null -w '%{http_code}' \
            -H @<(printf 'Authorization: Bearer %s\n' "$VIEWER") -H 'Content-Type: application/json' \
            --data-binary @- "$HUB/v1/fleet/credentials" 2>/dev/null) || code=000
@@ -285,8 +308,8 @@ else
     # imported token 23 s after the import and this machine's own ccquota
     # auto-refresh, 10 h later, was refused with the stale copy — the login
     # read reauth_required until a re-login.
-    printf 'NOW this machine must stop refreshing that account: a Codex refresh token is single-use and the hub rotates it on its next lease.\n'
-    printf '     Either let the lease replace the home — CCQUOTA_FLEET_CREDS=1 in %s/node.env, restart ccquota agent — or log this machine'"'"'s Codex out of it.\n' "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"
+    printf 'This machine'"'"'s copy of the imported refresh token is stale now or within seconds: the hub rotated it as it stored it (a remote credential core), or rotates it on its next lease. Keep this machine from refreshing it.\n'
+    printf '     Let the lease replace the home — CCQUOTA_FLEET_CREDS=1 in %s/node.env, restart ccquota agent — or log this machine'"'"'s Codex out of it.\n' "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"
   fi
 fi
 [ "$failed" -eq 0 ] || exit 1

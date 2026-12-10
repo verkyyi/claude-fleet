@@ -61,6 +61,11 @@ func remoteLoginRefused(w http.ResponseWriter, err error, words loginWords) bool
 		// a core without the route answers 404: another version
 		httpError(w, http.StatusNotImplemented, errRemoteLoginUnsupported)
 		return true
+	case errors.As(err, &un):
+		// the core not answering (a transport failure, its ingress's 5xx):
+		// the hub's one 503 for it, before an Unavailable reads as a Refusal
+		credRefuse(w, err)
+		return true
 	case errors.As(err, &rf):
 		switch {
 		case rf.Code == credgate.CodeLoginUnsupported:
@@ -158,9 +163,14 @@ func (s *Server) remotePutChecked(w http.ResponseWriter, r *http.Request, req Fl
 		httpError(w, http.StatusBadRequest, "the provider refused this token — nothing was stored (log in again and store the new one)")
 	case errors.As(err, &rf) && rf.Code == credgate.CodeTokenUnchecked:
 		httpError(w, http.StatusBadGateway, "the token could not be checked with its provider from the credential gateway core — nothing was stored; try again")
+	case errors.Is(err, credgate.ErrSetupTokenExpired):
+		httpError(w, http.StatusBadRequest, err.Error()) // Put's own refusal, as before
 	case remoteLoginRefused(w, err, nil):
 	default:
-		httpError(w, http.StatusBadRequest, err.Error()) // Put's own refusal, as before
+		// a core error that is no refusal (its store, an internal word): not
+		// the caller's request — the secret's own faults come as secret_bad
+		log.Printf("credgate put: %s/%s: %v", req.Provider, req.Account, err)
+		httpError(w, http.StatusServiceUnavailable, "the credential gateway core could not store the credential — nothing changed; try again")
 	}
 	return true
 }

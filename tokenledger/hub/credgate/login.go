@@ -161,9 +161,9 @@ func ExchangeForm(note LoginNote, code string) (map[string]string, string) {
 
 // ClaudeSetupProbe asks Anthropic's messages endpoint (messagesURL; "" =
 // the API's own) whether a setup-token is good, from this process's own
-// network: 200 or 429 — good (a capped account answers 429); 401, or a 403
-// that is not a refusal of this network's region — the token is refused;
-// anything else could not be asked. Only the status and a 403's body are
+// network: 200 or 429 — good (a capped account answers 429); 401 — the
+// token is refused; anything else, a 403 too (a refused region, an
+// organisation's policy, a WAF: it cannot tell which), could not be checked. Only the status and a 403's body are
 // read; the token is never logged.
 func ClaudeSetupProbe(client *http.Client, messagesURL string) SetupProbe {
 	if client == nil {
@@ -182,8 +182,10 @@ func ClaudeSetupProbe(client *http.Client, messagesURL string) SetupProbe {
 		switch {
 		case capture.status == 200 || capture.status == 429:
 			return nil
-		case capture.status == 401, capture.status == 403 && !capture.region:
+		case capture.status == 401:
 			return ErrTokenInvalid
+		case capture.status == 403 && capture.region:
+			return errors.New("the provider refuses this network's region")
 		case capture.status == 0:
 			return errors.New("the provider could not be reached")
 		}
@@ -240,6 +242,9 @@ const (
 	CodeLoginUnsupported = "login_unsupported" // 501: this core does not exchange or probe (not configured)
 	CodeTokenInvalid     = "token_invalid"     // 422 (400 on put): the provider refused the token
 	CodeTokenUnchecked   = "token_unchecked"   // 502: the token could not be checked; nothing saved
+	CodeTokenUnsaved     = "token_unsaved"     // 503 (put): the token rotated, the new one could not be stored
+	CodeSecretBad        = "secret_bad"        // 400 (put): a secret Put refuses (Validate's own words)
+	CodeStoreFailed      = "store_failed"      // 503 (put): the core's store failed; nothing changed
 )
 
 var oauthErrWord = regexp.MustCompile(`^[a-z_]{1,40}$`)
@@ -451,11 +456,18 @@ func (e embedded) checkToken(ctx context.Context, provider, token string) (Secre
 }
 
 // PutChecked is Put after asking the provider (§5.8, P2b): a Claude
-// setup-token is probed; a Claude or Codex refresh token is refreshed, and
-// the secret the refresh hands back (refresh tokens rotate) is what is kept.
-// A refused token is CodeTokenInvalid (400, nothing kept), one that could not
-// be checked CodeTokenUnchecked (502, nothing kept). A Bedrock key, a GitHub
-// or a DeepSeek one is kept as Put keeps it — nothing to probe here.
+// setup-token is probed; a Claude or Codex refresh token is refreshed through
+// the vault's own locked road (credvault.PutRefreshed — never alongside a
+// lease's refresh of the same token, and a token the principal already
+// stores is not refreshed again), and the secret the refresh hands back
+// (refresh tokens rotate) is what is kept — retried, off the caller's cancel,
+// since the pasted token is spent once the provider answered. A refused token
+// is CodeTokenInvalid (400, nothing kept), one that could not be checked
+// CodeTokenUnchecked (502, nothing kept), a secret Put would refuse
+// CodeSecretBad (400), a store that fails CodeStoreFailed (503) —
+// CodeTokenUnsaved (503) when it fails after the token rotated. A Bedrock
+// key, a GitHub or a DeepSeek one is kept as Put keeps it — nothing to probe
+// here.
 func (e embedded) PutChecked(ctx context.Context, principal, provider, account string, s Secret) error {
 	if e.v == nil {
 		return offVault()
@@ -465,10 +477,19 @@ func (e embedded) PutChecked(ctx context.Context, principal, provider, account s
 		return e.v.Put(principal, provider, account, s)
 	}
 	if err := s.Validate(provider); err != nil {
-		return e.v.Put(principal, provider, account, s) // Put's own refusal, as before
+		return refuse(400, CodeSecretBad, err.Error()) // Validate's words are fixed: no secret in them
+	}
+	if exp := s.SecretExpiry(provider); exp != nil && !exp.After(e.loginNow()) {
+		return e.v.Put(principal, provider, account, s) // ErrSetupTokenExpired, a sentinel that crosses
 	}
 	invalid := refuse(400, CodeTokenInvalid, "the provider refused the token; nothing was saved")
 	unchecked := refuse(502, CodeTokenUnchecked, "the token could not be checked; nothing was saved")
+	stored := func(err error) error {
+		if err == nil || errors.Is(err, ErrSetupTokenExpired) || errors.Is(err, ErrLocked) {
+			return err
+		}
+		return refuse(503, CodeStoreFailed, "the core could not store the credential; nothing changed — try again")
+	}
 	if provider == Claude && s.SetupToken != "" {
 		if e.v.ProbeSetup == nil {
 			return refuse(501, CodeLoginUnsupported, "this core probes no setup-token")
@@ -479,32 +500,36 @@ func (e embedded) PutChecked(ctx context.Context, principal, provider, account s
 		case err != nil:
 			return unchecked
 		}
-		return e.v.Put(principal, provider, account, s)
+		return stored(e.v.Put(principal, provider, account, s))
 	}
 	if s.RefreshToken == "" {
-		return e.v.Put(principal, provider, account, s)
+		return stored(e.v.Put(principal, provider, account, s))
 	}
 	if e.v.Refresher == nil {
 		return refuse(501, CodeLoginUnsupported, "this core refreshes nothing")
 	}
-	_, next, err := e.v.Refresher.Refresh(ctx, provider, s)
-	if err != nil {
-		var pr *ProviderRefusal
-		if errors.As(err, &pr) && pr.Status < 500 {
-			return invalid
+	_, err := e.v.PutRefreshed(ctx, principal, provider, account, s, func(next *Secret) {
+		if provider == Codex {
+			if next.AccountID == "" {
+				next.AccountID = codex.AccountIDFromIDToken(next.IDToken)
+			}
+			if next.SubscriptionType == "" {
+				next.SubscriptionType = codex.PlanFromIDToken(next.IDToken)
+			}
 		}
+	})
+	var pr *ProviderRefusal
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, credvault.ErrRotatedUnsaved):
+		return refuse(503, CodeTokenUnsaved, "the provider rotated the token but the core could not save the new one; sign the account in again")
+	case errors.As(err, &pr) && pr.Status < 500:
+		return invalid
+	case errors.As(err, &pr), errors.Is(err, ErrRefreshFailed), errors.Is(err, context.DeadlineExceeded):
 		return unchecked
+	case errors.Is(err, ErrLocked):
+		return err
 	}
-	if next.RefreshToken == "" {
-		next.RefreshToken = s.RefreshToken
-	}
-	if provider == Codex {
-		if next.AccountID == "" {
-			next.AccountID = codex.AccountIDFromIDToken(next.IDToken)
-		}
-		if next.SubscriptionType == "" {
-			next.SubscriptionType = codex.PlanFromIDToken(next.IDToken)
-		}
-	}
-	return e.v.Put(principal, provider, account, next)
+	return unchecked // a refresh that got no answer: nothing stored
 }

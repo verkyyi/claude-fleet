@@ -29,7 +29,7 @@
 #               `ccquota codex list --json`: a profile living in ~/.codex
 #               imports under the hub label `default` and the mapping is shown;
 #               one at <codex-homes>/<name> keeps its label; a put is followed
-#               by the stop-refreshing reminder; without ccquota (or an
+#               by the stop-refreshing reminder (before the put too); without ccquota (or an
 #               unregistered name) the <codex-homes>/<name> rule is byte for byte
 #
 # Exit 0 = pass. Non-zero = fail (prints which assertion diverged).
@@ -282,7 +282,9 @@ no_codex_token "codex by name" "$out"
 [ "$(field 0 'b["provider"]+" "+b["account"]+" "+b["secret"]["account_id"]')" = "codex default acct-1" ] || st_fail "personal (= ~/.codex) must import under the hub label default" "$(field 0 'b')"
 case "$out" in *"note   personal"*"~/.codex → hub label default"*) ;; *) st_fail "name → label mapping not shown" "$out" ;; esac
 case "$out" in *"put    personal → default"*) ;; *) st_fail "put line does not carry the mapping" "$out" ;; esac
-case "$out" in *"NOW this machine must stop refreshing"*"CCQUOTA_FLEET_CREDS=1"*) ;; *) st_fail "no stop-refreshing reminder after a codex put" "$out" ;; esac
+# the reminder comes BEFORE the put (the hub may rotate the token as it
+# stores it — P2b's checked put on a remote core) and again after it
+case "$out" in *"FIRST stop refreshing"*"put    personal"*"Keep this machine from refreshing"*"CCQUOTA_FLEET_CREDS=1"*) ;; *) st_fail "no stop-refreshing reminder before and after a codex put" "$out" ;; esac
 st_pass "BYNAME --codex personal (registered at ~/.codex) → put pool · codex · default, mapping shown, stop-refreshing reminder"
 
 : > "$LOG"
