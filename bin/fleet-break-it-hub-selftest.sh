@@ -3591,7 +3591,7 @@ drill_credgate_ensure_load() {
   CAP=120; local t0
   t0=$(now)
   credgate_has store/cred_docs_gen.go 'UPDATE credgate_push_seq SET seq = seq + 1 WHERE id = 1' "a write on a replica whose pusher is stuck does not move the version" || return 1
-  credgate_has api/cred_push.go 'case credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey:' "a cursor write wakes the pusher and moves the version" || return 1
+  credgate_has api/cred_push.go 'case credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey, credgateQuotaEveryKey:' "a cursor write wakes the pusher and moves the version" || return 1
   credgate_has api/cred_ensure.go 'docs, err := s.credDocsFor(settings, principal, ms)' "an ensure translates every document" || return 1
   credgate_has api/cred_ensure.go 'go s.ensureFlight(f, id, principal, endpoint, ms, e.done[id])' "concurrent ensures each translate and push" || return 1
   credgate_go '远程接法负载下：两个副本、游标不停写、别人反复切换暂停，签发 / 续期全部成功、本人文档不重推、查询数 3 人和 43 人一样；A 推送器不动时 A 的收紧 B 下一次就按它判；游标写入不动版本（go test）' \
