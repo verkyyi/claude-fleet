@@ -47,6 +47,7 @@ type coreFront struct {
 	ingress    atomic.Value // string: a push of this key's body answered 400 with no core code (an ingress)
 	oldLogins  atomic.Bool  // a core older than the §2.16 login routes: they answer 404
 	downLogins atomic.Bool  // the §2.16 routes answered 503 by what stands in front (no core code)
+	holdHang   atomic.Value // string: a hold call naming it hangs until the caller gives up
 	holdMu     sync.Mutex
 	holdArgs   []string // each hold-stale call's arguments, as sent
 }
@@ -79,6 +80,10 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 			f.holdMu.Lock()
 			f.holdArgs = append(f.holdArgs, string(body))
 			f.holdMu.Unlock()
+			if k, _ := f.holdHang.Load().(string); k != "" && bytes.Contains(body, []byte(k)) {
+				<-r.Context().Done()
+				return
+			}
 		}
 		if d := time.Duration(f.delay.Load()); d > 0 {
 			time.Sleep(d)

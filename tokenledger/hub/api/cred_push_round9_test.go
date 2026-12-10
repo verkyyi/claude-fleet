@@ -104,8 +104,8 @@ func TestCredHoldFleetWideFirst(t *testing.T) {
 	}
 	h.srv.credHoldPass(ctx, time.Now())
 	second := parseHolds(t, front.holdCalls())
-	if second[0].hk != credHoldOverKey || second[1].hk != mode {
-		t.Fatalf("the second pass: %+v", second[:2])
+	if second[0].hk != credHoldOverKey {
+		t.Fatalf("the second pass: %+v; want the fleet-wide hold first", second[:2])
 	}
 	for _, c := range second {
 		covered[c.hk] = true

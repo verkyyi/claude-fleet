@@ -52,12 +52,26 @@ type credHoldState struct {
 	held map[string]bool   // documents this replica holds at the core
 	gen  map[string]uint64 // each assertion's generation: a lift in flight never forgets a newer one (L4)
 	// renewed: when the core last took each hold from this replica — a pass
-	// asserts the oldest first, so the rotation moves by what the core took,
-	// never by what was planned (medium 2 of #5900's review)
+	// asserts the soonest to lapse first, so the rotation moves by what the
+	// core took, never by what was planned (medium 2 of #5900's review)
 	renewed map[string]time.Time
+	// backoff: a hold the core did not take waits before it leads a pass
+	// again (M-B of #5900's second review: six timeouts in a row ate a pass)
+	backoff map[string]credHoldBackoff
 	running bool
 	floor   time.Duration // tests: credHoldTTL's floor (0: 3 × CredPushEvery)
+	call    time.Duration // tests: one call's timeout (0: credHoldCallTimeout)
 }
+
+// credHoldBackoff is one hold's failed calls in a row and until when it waits.
+type credHoldBackoff struct {
+	n     int
+	until time.Time
+}
+
+// credHoldNewDue is how soon a due document no hold covers yet must be held:
+// before a held one with longer left, after one about to lapse.
+const credHoldNewDue = 2 * CredPushEvery
 
 // credHoldTTL is how long a hold lasts at the core without being asserted
 // again: twice the window, and never under three push periods (L6 of #5896's
@@ -117,9 +131,10 @@ func (s *Server) credHoldPass(ctx context.Context, passStarted time.Time) {
 	s.credHoldPassMode(ctx, passStarted, true)
 }
 
-// credHoldPassMode is credHoldPass; fresh false (the pass that ran before
-// was not a good one) renews only the holds this replica already asserts —
-// no write-back, no new hold.
+// credHoldPassMode is credHoldPass; fresh false holds what is due but does
+// not write back. Every document due by the shared record is held — never
+// only the ones this replica remembers holding: a restarted or a new
+// replica renews what another one asserted (M-A of #5900's second review).
 func (s *Server) credHoldPassMode(ctx context.Context, passStarted time.Time, fresh bool) {
 	e := &s.credEnsured
 	db := e.dbOf()
@@ -180,46 +195,52 @@ func (s *Server) credHoldPassMode(ctx context.Context, passStarted time.Time, fr
 			return
 		}
 		h.mu.Lock()
-		renewed := func(hk string) time.Time { return h.renewed[hk] }
-		heldNow := func(hk string) bool { return h.held[hk] }
-		var wide, rest []credHoldItem
+		var items []credHoldItem
+		wide := map[string]bool{}
 		for _, hk := range due {
 			scope, ok := credPassScope(hk, full)
-			switch {
-			case !ok:
-			case scope.All:
-				wide = append(wide, credHoldItem{hk, scope})
-			default:
-				rest = append(rest, credHoldItem{hk, scope})
+			if !ok {
+				continue
 			}
+			items = append(items, credHoldItem{hk, scope})
+			wide[hk] = scope.All
 		}
-		over = len(wide)+len(rest) > credHoldPerPass
-		// the oldest renewal first (never renewed: first of all), name
-		// breaking ties: what the core did not take last pass leads this one
-		oldest := func(l []credHoldItem) {
-			sort.SliceStable(l, func(a, b int) bool {
-				ra, rb := renewed(l[a].hk), renewed(l[b].hk)
-				if !ra.Equal(rb) {
-					return ra.Before(rb)
-				}
-				return l[a].hk < l[b].hk
-			})
+		over = len(items) > credHoldPerPass
+		// the order (M-B of #5900's second review): one waiting out a failed
+		// call last; then by when it lapses — a held one at its last renewal
+		// plus the TTL, one not held yet within credHoldNewDue — so a hold
+		// about to lapse leads a new one, a new one leads a hold with long
+		// left; the fleet-wide first on a tie, then the name
+		ttl := s.credHoldTTL()
+		lapse := func(hk string) time.Time {
+			if r := h.renewed[hk]; !r.IsZero() {
+				return r.Add(ttl)
+			}
+			return now.Add(credHoldNewDue)
 		}
-		oldest(wide)
-		oldest(rest)
+		waiting := func(hk string) bool { return h.backoff[hk].until.After(now) }
+		sort.SliceStable(items, func(a, b int) bool {
+			ka, kb := items[a].hk, items[b].hk
+			if wa, wb := waiting(ka), waiting(kb); wa != wb {
+				return wb
+			}
+			if la, lb := lapse(ka), lapse(kb); !la.Equal(lb) {
+				return la.Before(lb)
+			}
+			if wide[ka] != wide[kb] {
+				return wide[ka]
+			}
+			return ka < kb
+		})
 		var batch []credHoldItem
-		if over && (fresh || heldNow(credHoldOverKey)) {
+		if over {
 			batch = append(batch, credHoldItem{credHoldOverKey, credgate.PassScope{All: true}})
 		}
-		for _, l := range [][]credHoldItem{wide, rest} {
-			for _, it := range l {
-				if len(batch) >= credHoldPerPass {
-					break
-				}
-				if fresh || heldNow(it.hk) {
-					batch = append(batch, it)
-				}
+		for _, it := range items {
+			if len(batch) >= credHoldPerPass {
+				break
 			}
+			batch = append(batch, it)
 		}
 		dueSet := map[string]bool{credHoldOverKey: over}
 		for _, hk := range due {
@@ -230,20 +251,47 @@ func (s *Server) credHoldPassMode(ctx context.Context, passStarted time.Time, fr
 				delete(h.renewed, hk)
 			}
 		}
+		for hk := range h.backoff {
+			if !dueSet[hk] {
+				delete(h.backoff, hk)
+			}
+		}
+		wideN := 0
+		for _, it := range items {
+			if wide[it.hk] {
+				wideN++
+			}
+		}
 		h.mu.Unlock()
-		if over && fresh {
-			log.Printf("WARNING credgate hold: %d documents refused past the window, over the %d a pass holds one by one — every pass is held fleet-wide (%s) until they are under it", len(wide)+len(rest), credHoldPerPass, credHoldOverKey)
+		if over {
+			log.Printf("WARNING credgate hold: %d documents refused past the window (%d of them everyone's), over the %d a pass holds one by one — every pass is held fleet-wide (%s) until they are under it", len(items), wideN, credHoldPerPass, credHoldOverKey)
+		}
+		callTimeout := h.call
+		if callTimeout <= 0 {
+			callTimeout = credHoldCallTimeout
 		}
 		for n, it := range batch {
 			if ctx.Err() != nil {
-				log.Printf("WARNING credgate hold: the pass ran out of time after %d of %d holds — %d left, the oldest first next pass", n, len(batch), len(batch)-n)
+				log.Printf("WARNING credgate hold: the pass ran out of time after %d of %d holds — %d left, the soonest to lapse first next pass", n, len(batch), len(batch)-n)
 				return
 			}
-			cctx, cancel := context.WithTimeout(ctx, credHoldCallTimeout)
-			_, err := s.CredRemote.HoldStale(cctx, it.hk, it.scope, s.credHoldTTL())
+			cctx, cancel := context.WithTimeout(ctx, callTimeout)
+			_, err := s.CredRemote.HoldStale(cctx, it.hk, it.scope, ttl)
 			cancel()
+			if err != nil && ctx.Err() != nil {
+				continue // the pass ran out, not this hold: no backoff (the next check says so)
+			}
 			if err != nil {
-				log.Printf("WARNING credgate hold: the core did not take the hold on %s (an older core without gw.HoldStale? hub and core must run the same version): %v", it.hk, err)
+				h.mu.Lock()
+				if h.backoff == nil {
+					h.backoff = map[string]credHoldBackoff{}
+				}
+				b := h.backoff[it.hk]
+				b.n++
+				b.until = time.Now().Add(min(CredPushEvery<<min(b.n-1, 1), 2*CredPushEvery)) // a pass, then two: tried last meanwhile
+				h.backoff[it.hk] = b
+				h.mu.Unlock()
+				log.Printf("WARNING credgate hold: the core did not take the hold on %s (%d in a row; an older core without gw.HoldStale? hub and core must run the same version): %v", it.hk, b.n, err)
 				continue
 			}
 			h.mu.Lock()
@@ -257,6 +305,7 @@ func (s *Server) credHoldPassMode(ctx context.Context, passStarted time.Time, fr
 			h.held[it.hk] = true
 			h.gen[it.hk]++
 			h.renewed[it.hk] = time.Now()
+			delete(h.backoff, it.hk)
 			h.mu.Unlock()
 			if first && it.hk != credHoldOverKey {
 				log.Printf("WARNING credgate hold: the core has refused %s for over %s — the passes judged by it are held (credgate_stale, retryable) until it takes it", it.hk, window)
@@ -370,6 +419,7 @@ func (s *Server) credHoldLift(ctx context.Context, hk string, seen time.Time) {
 		delete(h.held, hk)
 		delete(h.gen, hk)
 		delete(h.renewed, hk)
+		delete(h.backoff, hk)
 	}
 	h.mu.Unlock()
 	if was {

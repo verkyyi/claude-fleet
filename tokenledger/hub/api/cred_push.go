@@ -535,16 +535,38 @@ func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 			log.Printf("credgate push: the core lost %d document(s) since the last pass at version %d — this replica asks it again", res.wrote, seq)
 			s.credForgetSeen()
 		}
-		if res.stale == 0 {
-			s.credPushed.sawIngress(res.ingress, time.Now(), s.credRefusedWindow())
-		}
 		if res.stale == 0 && len(res.ingress) > 0 {
-			// not a good pass: nothing it did not refuse is read as taken
-			// (no passSaw); its refusals still start their clocks
+			// keys what stands in front of the core answered for (H1 of
+			// #5900's second review): the pass is still a pass for every
+			// other key — its word applied (passSaw), holds added and
+			// written back after it — and fails only to be counted. Such a
+			// key is unknown until it has been so for the window; past it,
+			// it is refused from when the ingress began: the core never
+			// sees the write, and a tightening it carries must reach the
+			// live passes (the hub cannot tell a tightening from a
+			// loosening by its body — the safer side, held)
+			since := s.credPushed.sawIngress(res.ingress, time.Now(), s.credRefusedWindow())
+			refused := make(map[string]string, len(res.refused)+len(res.ingress))
 			for hk, why := range res.refused {
-				s.credEnsured.refuse(hk, res.refusedSHA[hk], why, time.Now())
+				refused[hk] = why
 			}
+			unknown := map[string]bool{}
+			window := s.credRefusedWindow()
+			for hk, st := range res.ingress {
+				if t := since[hk]; time.Since(t) > window {
+					why := fmt.Sprintf("answered %d by what stands in front of the core since %s", st, t.UTC().Format(time.RFC3339))
+					s.credEnsured.refuse(hk, "", why, t)
+					refused[hk] = why
+				} else {
+					unknown[hk] = true
+				}
+			}
+			s.credPushed.sawRefused(res.refusedSHA, read)
+			s.credEnsured.passSaw(refused, read, time.Now(), unknown)
 			return passOut{res.refused, res.refusedSHA}, &credIngress{res.ingress}
+		}
+		if res.stale == 0 {
+			s.credPushed.sawIngress(nil, time.Now(), s.credRefusedWindow())
 		}
 		if res.stale == 0 {
 			s.credPushed.passed(seq)
@@ -552,7 +574,7 @@ func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 				s.credPushed.carried(seq)
 			}
 			s.credPushed.sawRefused(res.refusedSHA, read)
-			s.credEnsured.passSaw(res.refused, read, time.Now())
+			s.credEnsured.passSaw(res.refused, read, time.Now(), nil)
 			return passOut{res.refused, res.refusedSHA}, nil
 		}
 		atLeast = res.stale + 1
@@ -851,7 +873,7 @@ type credPushState struct {
 // what stands in front of the core: one line each, a WARNING once a key has
 // been so for longer than window (its pass fails each time, so
 // credgate_push_failures counts it and the error names it).
-func (p *credPushState) sawIngress(m map[string]int, now time.Time, window time.Duration) {
+func (p *credPushState) sawIngress(m map[string]int, now time.Time, window time.Duration) map[string]time.Time {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.ingressSince == nil {
@@ -879,6 +901,11 @@ func (p *credPushState) sawIngress(m map[string]int, now time.Time, window time.
 			log.Printf("credgate push: %s answered %d by what stands in front of the core (no core code) — skipped this pass", hk, m[hk])
 		}
 	}
+	out := make(map[string]time.Time, len(m))
+	for hk := range m {
+		out[hk] = p.ingressSince[hk]
+	}
+	return out
 }
 
 // sawRefused records a pass's refusals unless a newer read did already.
@@ -1163,7 +1190,9 @@ func (s *Server) RunCredPush(ctx context.Context) {
 		s.credRefusedWarn(time.Now())
 		// the passes judged by a document refused past the window are held
 		// at the core (M1), after a good pass only (M2)
-		s.credHoldAfterPass(ctx, err == nil, credReached(err), started)
+		// a pass with keys an ingress answered for is a pass for every
+		// other key: it adds holds too (H1 of #5900's second review)
+		s.credHoldAfterPass(ctx, credReached(err), credReached(err), started)
 		if err != nil {
 			hold := time.After(backoff)
 			backoff = min(2*backoff, CredPushEvery)
