@@ -512,8 +512,16 @@ func OpenMoveEnd(src string, role MoveRole) (*Store, error) {
 	name := "sqlite " + src
 	if d.pg() {
 		name = "postgres"
+		// our own sessions, told apart from a hub's in pg_stat_activity
+		conn = withMoveAppName(conn)
 	}
 	if role == MoveTarget {
+		// a forward move's target is a core's database: one that holds a
+		// hub's rows is refused before any schema pass touches it (the two
+		// databases swapped on the command line)
+		if err := refuseHubTarget(d, conn, src, name); err != nil {
+			return nil, err
+		}
 		st, err := openStore(d, conn, name)
 		if err != nil {
 			return nil, err
@@ -543,6 +551,100 @@ func OpenMoveEnd(src string, role MoveRole) (*Store, error) {
 	return st, nil
 }
 
+// MoveAppName is the application_name a move's Postgres sessions carry.
+const MoveAppName = "ccquota-credgate-migrate"
+
+func withMoveAppName(conn string) string {
+	if strings.Contains(conn, "application_name") {
+		return conn
+	}
+	if isPostgresURL(conn) {
+		sep := "?"
+		if strings.Contains(conn, "?") {
+			sep = "&"
+		}
+		return conn + sep + "application_name=" + MoveAppName
+	}
+	return conn + " application_name=" + MoveAppName
+}
+
+// ErrMoveTargetIsHub: a forward move's target holds a hub's own rows.
+var ErrMoveTargetIsHub = errors.New("the target holds a hub's rows (machines or people) — it is a hub's database, not a core's; are --hub and --core swapped?")
+
+// refuseHubTarget looks at an existing database with no schema pass: rows in
+// endpoints (the machines) or hub_users (the people) are a hub's — a core
+// never writes either.
+func refuseHubTarget(d dialect, conn, src, name string) error {
+	if !d.pg() {
+		if _, err := os.Stat(src); err != nil {
+			return nil // a new file: a new core database
+		}
+	}
+	st, err := openStoreApplied(d, conn, name, true)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	for _, tb := range []string{"endpoints", "hub_users"} {
+		ok, err := st.d.tableExists(st.write, tb)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		var one int
+		err = st.write.QueryRow(`SELECT 1 FROM ` + tb + ` LIMIT 1`).Scan(&one)
+		if err == nil {
+			return fmt.Errorf("%w (%s has rows)", ErrMoveTargetIsHub, tb)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	return nil
+}
+
+// MoveTargetSources is how many sources the database holds (a forward move
+// into a core that already holds some asks for --yes).
+func (s *Store) MoveTargetSources(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.write.QueryRowContext(ctx, `SELECT COUNT(*) FROM fleet_credentials`).Scan(&n)
+	return n, err
+}
+
+// MoveOtherSessions lists the sessions on this database that are not a
+// move's own (application_name MoveAppName), one line each — on Postgres,
+// from pg_stat_activity: a hub replica still running, or anything else that
+// may write it. SQLite cannot see another process holding the file: nil
+// (the operator's --hub-stopped and the /healthz probe are all there is).
+func (s *Store) MoveOtherSessions(ctx context.Context) ([]string, error) {
+	if !s.d.pg() {
+		return nil, nil
+	}
+	rows, err := s.write.QueryContext(ctx, `SELECT pid, COALESCE(application_name, ''), COALESCE(client_addr::text, 'local'),
+		COALESCE(state, '') FROM pg_stat_activity
+		WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'
+		AND COALESCE(application_name, '') <> ? ORDER BY pid`, MoveAppName)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var pid int64
+		var app, addr, state string
+		if err := rows.Scan(&pid, &app, &addr, &state); err != nil {
+			return nil, err
+		}
+		if app == "" {
+			app = "-"
+		}
+		out = append(out, fmt.Sprintf("pid %d app %s from %s (%s)", pid, app, addr, state))
+	}
+	return out, rows.Err()
+}
+
 // MoveIdentity names the database itself, not the way to it: two spellings
 // of one SQLite file (a symlink, a relative path) or two URLs of one Postgres
 // database answer the same.
@@ -562,19 +664,37 @@ func (s *Store) MoveIdentity(ctx context.Context) (string, error) {
 		return "sqlite:" + abs, nil
 	}
 	var id string
-	err := s.write.QueryRowContext(ctx, `SELECT current_database() || '|' || current_schema() || '|' ||
-		pg_postmaster_start_time()::text || '|' || COALESCE(inet_server_port()::text, '') || '|' ||
+	// the server (its start and port), the database's oid on it and the
+	// sources table's oid in it — no name, which a search_path or an alias
+	// spells differently
+	err := s.write.QueryRowContext(ctx, `SELECT pg_postmaster_start_time()::text || '|' ||
+		COALESCE(inet_server_port()::text, '') || '|' ||
+		(SELECT oid::text FROM pg_database WHERE datname = current_database()) || '|' ||
 		COALESCE(to_regclass('fleet_credentials')::oid::text, '')`).Scan(&id)
 	return "postgres:" + id, err
 }
 
-// pruneLimit is the most a prune deletes from one table without Force: 50
-// rows, or a tenth of a table of 20 rows or more.
+// pruneLimit is the most a prune deletes from one table without Force: a
+// fifth of the target's rows, at least one, at most 50.
 func pruneLimit(target int64) int64 {
-	if target >= 20 && target/10 < 50 {
-		return target / 10
+	return min(50, max(1, target/5))
+}
+
+// pruneRefusal says why a prune of t needs Force ("" = it does not): more
+// deletes than pruneLimit, or any delete while the source holds no source at
+// all (a wrong or new database on the other side would empty the target —
+// a revocations table may well empty itself, the last one lifted, so that
+// alone is not the sign; no source on a side that seals some is).
+func pruneRefusal(t CredMoveTable, noSources bool) string {
+	switch {
+	case t.Delete == 0:
+		return ""
+	case noSources:
+		return fmt.Sprintf("the source holds no source at all and %d of the target's %s would go", t.Delete, t.Table)
+	case t.Delete > pruneLimit(t.Target):
+		return fmt.Sprintf("%d deletes is more than %d (a fifth of %d, at most 50)", t.Delete, pruneLimit(t.Target), t.Target)
 	}
-	return 50
+	return ""
 }
 
 // CredMove moves the core's rows from one database to the other (see the
@@ -612,7 +732,38 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 	if err := to.write.QueryRowContext(ctx, `SELECT COUNT(*) FROM fleet_credentials`).Scan(&targetCreds); err != nil {
 		return nil, fmt.Errorf("move: count the target's sources: %w", err)
 	}
+	var srcCreds int64
+	if err := from.write.QueryRowContext(ctx, `SELECT COUNT(*) FROM fleet_credentials`).Scan(&srcCreds); err != nil {
+		return nil, fmt.Errorf("move: count the source's sources: %w", err)
+	}
 	rep := &CredMoveReport{}
+	// Where each side's data key comes from: a fleet_cred_key row (KMS) or
+	// the environment (CCQUOTA_FLEET_CRED_KEY, no row). While the target
+	// seals sources, the two must agree — a source sealed one way does not
+	// open the other way.
+	if targetCreds > 0 {
+		var srcKey, dstKey int64
+		if err := from.write.QueryRowContext(ctx, `SELECT COUNT(*) FROM fleet_cred_key`).Scan(&srcKey); err != nil {
+			return nil, fmt.Errorf("move: read the source's data key: %w", err)
+		}
+		if err := to.write.QueryRowContext(ctx, `SELECT COUNT(*) FROM fleet_cred_key`).Scan(&dstKey); err != nil {
+			return nil, fmt.Errorf("move: read the target's data key: %w", err)
+		}
+		if (srcKey > 0) != (dstKey > 0) {
+			side := func(n int64) string {
+				if n > 0 {
+					return "a KMS-wrapped data key (fleet_cred_key)"
+				}
+				return "no data key row (a key from the environment)"
+			}
+			rep.KeyConflict = true
+			rep.Failed = append(rep.Failed, "fleet_cred_key")
+			fmt.Fprintf(out, "fleet_cred_key: the source has %s, the target %s and seals %d source(s) — "+
+				"nothing was moved; both ends must run on the same vault key (CRED-GATEWAY.md §7 P2a)\n",
+				side(srcKey), side(dstKey), targetCreds)
+			return rep, nil
+		}
+	}
 	for i := range credSpecs {
 		sp := &credSpecs[i]
 		replace := sp.table == "fleet_cred_key" && targetCreds == 0
@@ -636,9 +787,11 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 			continue
 		}
 		prune := o.Prune && sp.prune
-		if prune && !o.Force && pl.t.Delete > pruneLimit(pl.t.Target) {
-			pl.t.PruneRefused = true
+		why := ""
+		if prune && !o.Force {
+			why = pruneRefusal(pl.t, srcCreds == 0)
 		}
+		pl.t.PruneRefused = why != ""
 		t := pl.t
 		if o.beforeWrite != nil {
 			o.beforeWrite(sp.table)
@@ -682,8 +835,7 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 		rep.Tables = append(rep.Tables, t)
 		printMoveTable(out, t, o.DryRun, prune || replace, time.Since(t0))
 		if t.PruneRefused {
-			fmt.Fprintf(out, "  prune refused: %d deletes is more than %d — nothing of %s written (--force to delete them)\n",
-				t.Delete, pruneLimit(t.Target), t.Table)
+			fmt.Fprintf(out, "  prune refused: %s — nothing of %s written (--force to delete them)\n", why, t.Table)
 		}
 		if o.SourceLive && t.Checked && (t.Residual > 0 || t.SampleBad > 0) {
 			fmt.Fprintf(out, "  (source live: %d row(s) moved on since the read — the pass with the hub stopped checks them)\n",

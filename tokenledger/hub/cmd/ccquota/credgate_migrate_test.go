@@ -130,9 +130,6 @@ func TestCredgateMigrateBackGuards(t *testing.T) {
 		&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "a hub answers") || count() != 0 {
 		t.Fatalf("a live hub: %v", err)
 	}
-	if err := credgateMigrateTo([]string{"--yes", "--hub", hubPath, "--core", corePath}, &bytes.Buffer{}); err == nil {
-		t.Fatal("--yes without --back")
-	}
 	link := filepath.Join(t.TempDir(), "same.db")
 	if err := os.Symlink(hubPath, link); err != nil {
 		t.Fatal(err)
@@ -140,6 +137,45 @@ func TestCredgateMigrateBackGuards(t *testing.T) {
 	if err := credgateMigrateTo([]string{"--hub", hubPath, "--core", link}, &bytes.Buffer{}); err == nil ||
 		!strings.Contains(err.Error(), "same database") {
 		t.Fatalf("one database by two names: %v", err)
+	}
+	if err := credgateMigrateTo([]string{"--hub-stopped", "--hub", hubPath, "--core", corePath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("--hub-stopped without --back")
+	}
+	// hub → core into a core that already holds sources: only with --yes
+	if err := credgateMigrateTo([]string{"--hub", hubPath, "--core", corePath}, &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "already holds 1 source") {
+		t.Fatalf("a core in use written without --yes: %v", err)
+	}
+	if err := credgateMigrateTo([]string{"--hub", hubPath, "--core", corePath, "--dry-run"}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("a dry run needs no --yes: %v", err)
+	}
+	// hub → core with the two swapped: the target holds a hub's rows
+	if err := hub.EnrollKind("ep-1", "m1", "hash-1", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if err := credgateMigrateTo([]string{"--hub", corePath, "--core", hubPath, "--yes"}, &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "hub's database") {
+		t.Fatalf("swapped: %v", err)
+	}
+	if err := credgateMigrateTo([]string{"--back", "--yes", "--hub-stopped", "--source-live", "--hub", hubPath, "--core", corePath},
+		&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--source-live") {
+		t.Fatalf("--source-live with --back --yes: %v", err)
+	}
+	// /healthz: an ingress's 503 is no hub; no answer at all cannot tell
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer front.Close()
+	if err := hubProbe(front.URL, false, &bytes.Buffer{}); err != nil {
+		t.Fatalf("an ingress's 503 refused: %v", err)
+	}
+	gone := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	goneURL := gone.URL
+	gone.Close()
+	if err := credgateMigrateTo([]string{"--back", "--yes", "--hub-stopped", "--hub-url", goneURL, "--hub", hubPath, "--core", corePath},
+		&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "did not answer") || count() != 0 {
+		t.Fatalf("no answer taken as stopped: %v", err)
+	}
+	if err := hubProbe(goneURL, true, &bytes.Buffer{}); err != nil {
+		t.Fatalf("--hub-unsure-ok: %v", err)
 	}
 	out.Reset()
 	if err := credgateMigrateTo([]string{"--back", "--yes", "--hub-stopped", "--hub", hubPath, "--core", corePath}, &out); err != nil || count() != 1 {

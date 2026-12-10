@@ -3,9 +3,10 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -636,38 +637,233 @@ func TestMoveIdentity(t *testing.T) {
 	}
 }
 
-// TestCredMoveTablesClassified: every table of the core's kind (by name) is
-// either moved or named here with why not — a table the core starts writing
-// is not left behind at a switch by omission.
+// TestCredMoveTablesClassified: every table a method of corestore.Store
+// writes (the core's storage contract, read off this package's source by
+// coreWrittenTables) is either moved or named here with why not — a table
+// the core starts writing is not left behind at a switch by omission.
 func TestCredMoveTablesClassified(t *testing.T) {
 	notMoved := map[string]string{
-		"credgate_budgets": "the core's own (pushed documents)", "credgate_policies": "the core's own (pushed documents)",
-		"credgate_callers": "the core's own", "credgate_caller_keys": "the core's own",
-		"credgate_events": "the core's own", "credgate_seen": "the core's own (replay)",
-		"fleet_revocations": "certificate revocations, the hub's", "fleet_revocations_state": "the hub's",
-		"fleet_session_archives": "the hub's session archive", "fleet_sessions_revision": "the hub's change counters",
+		"credgate_callers": "the core's own (its callers, never the hub's)", "credgate_caller_keys": "the core's own",
+		"credgate_events": "the core's own (its event log)",
 	}
 	moved := map[string]bool{}
 	for _, m := range CredMoveTables() {
 		moved[m] = true
 	}
+	written := coreWrittenTables(t)
+	if len(written) < 10 {
+		t.Fatalf("only %d tables found written — is the source walk broken?", len(written))
+	}
+	for tb, by := range written {
+		if moved[tb] == (notMoved[tb] != "") {
+			t.Errorf("%s (written by %s): moved=%v, listed as not moved=%q — classify it once", tb, strings.Join(by, ", "), moved[tb], notMoved[tb])
+		}
+	}
+	for tb := range notMoved {
+		if written[tb] == nil {
+			t.Errorf("%s is listed as not moved but no core method writes it — drop it from the list", tb)
+		}
+	}
+	// every moved table is one a hub database has
 	_, _, hub := credMoveRig(t)
-	tables, err := hub.d.tables(hub.write)
+	for tb := range moved {
+		if ok, err := hub.d.tableExists(hub.write, tb); err != nil || !ok {
+			t.Errorf("%s is moved but a hub database has no such table (%v)", tb, err)
+		}
+	}
+}
+
+// TestCredMoveKeySourceMismatch (second review M1): while the target seals
+// sources, one side with a data key row (KMS) and the other with none (a key
+// from the environment) is a key conflict — both ways — and nothing moves.
+func TestCredMoveKeySourceMismatch(t *testing.T) {
+	t.Run("source has the row", func(t *testing.T) {
+		hubPath, corePath, _ := credMoveRig(t)
+		core := openMoveTarget(t, corePath)
+		if err := core.PutCredential(PoolPrincipal, "claude", "z", []byte("x"), "oauth", nil, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{})
+		if rep.OK() || !rep.KeyConflict || !strings.Contains(out, "nothing was moved") {
+			t.Fatalf("%v\n%s", rep.Failed, out)
+		}
+		if n := countRows(t, core, `SELECT COUNT(*) FROM fleet_credentials`); n != 1 {
+			t.Fatalf("sources written: %d", n)
+		}
+		if n := countRows(t, core, `SELECT COUNT(*) FROM fleet_cred_key`); n != 0 {
+			t.Fatalf("data key written: %d", n)
+		}
+	})
+	t.Run("target has the row", func(t *testing.T) {
+		hubPath, corePath, hub := credMoveRig(t)
+		if _, err := hub.write.Exec(`DELETE FROM fleet_cred_key`); err != nil {
+			t.Fatal(err)
+		}
+		core := openMoveTarget(t, corePath)
+		if _, err := core.InstallVaultKey(VaultKey{KMSKeyID: "alias/core", Wrapped: "core-own", CreatedAt: time.Now()}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := core.PutCredential(PoolPrincipal, "claude", "z", []byte("x"), "oauth", nil, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{})
+		if rep.OK() || !rep.KeyConflict {
+			t.Fatalf("%v\n%s", rep.Failed, out)
+		}
+		if n := countRows(t, core, `SELECT COUNT(*) FROM fleet_session_creds`); n != 0 {
+			t.Fatalf("passes written: %d", n)
+		}
+	})
+	// a target that seals nothing yet takes the source's key as before
+	hubPath, corePath, _ := credMoveRig(t)
+	if rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{}); !rep.OK() || rep.KeyConflict {
+		t.Fatalf("%v\n%s", rep.Failed, out)
+	}
+}
+
+// TestCredMovePruneSmallTable (second review M2): the prune limit holds on a
+// small table, and a source with no source at all prunes nothing.
+func TestCredMovePruneSmallTable(t *testing.T) {
+	hubPath, corePath, hub := credMoveRig(t)
+	now := time.Now()
+	for _, a := range []string{"b1", "b2"} {
+		if err := hub.PutCredential("gh:9", "claude", a, []byte("x"), "oauth", nil, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rep, _ := credMoveRun(t, hubPath, corePath, CredMoveOptions{}); !rep.OK() {
+		t.Fatal(rep.Failed)
+	}
+	if _, err := hub.write.Exec(`DELETE FROM fleet_credentials WHERE principal_id = 'gh:9'`); err != nil {
+		t.Fatal(err)
+	}
+	core := openMoveTarget(t, corePath)
+	rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{Prune: true})
+	if x := credMoveTable(t, rep, "fleet_credentials"); !x.PruneRefused || rep.OK() {
+		t.Fatalf("2 of 4 pruned: %+v\n%s", x, out)
+	}
+	if n := countRows(t, core, `SELECT COUNT(*) FROM fleet_credentials`); n != 4 {
+		t.Fatalf("pruned anyway: %d", n)
+	}
+
+	// back into the hub from an empty core database: nothing pruned (both
+	// ends on a key from the environment, so the data key check passes)
+	if _, err := hub.write.Exec(`DELETE FROM fleet_cred_key`); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(t.TempDir(), "empty.db")
+	openMoveTarget(t, empty).Close()
+	hubDst, err := OpenMoveEnd(hubPath, MoveTargetExisting)
 	if err != nil {
 		t.Fatal(err)
 	}
-	core := regexp.MustCompile(`^(credgate_|fleet_cred|fleet_session|fleet_codex_|fleet_pool_|fleet_person_usage|fleet_revocations|pool_|subscription_capacity|limit_snapshots|quota_snapshots)`)
-	seen := 0
-	for _, tb := range tables {
-		if !core.MatchString(tb) {
-			continue
-		}
-		seen++
-		if moved[tb] == (notMoved[tb] != "") {
-			t.Errorf("%s: moved=%v, listed as not moved=%q — classify it once", tb, moved[tb], notMoved[tb])
+	defer hubDst.Close()
+	src, err := OpenMoveEnd(empty, MoveSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	var buf bytes.Buffer
+	rep, err = CredMove(context.Background(), src, hubDst, CredMoveOptions{Prune: true, Out: &buf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tb := range []string{"fleet_credentials", "fleet_cred_revocations"} {
+		if x := credMoveTable(t, rep, tb); !x.PruneRefused || !strings.Contains(buf.String(), "holds no source at all") {
+			t.Fatalf("%s: %+v\n%s", tb, x, buf.String())
 		}
 	}
-	if seen < len(CredMoveTables()) {
-		t.Fatalf("only %d of the core's tables found", seen)
+	if n := countRows(t, hubDst, `SELECT COUNT(*) FROM fleet_credentials`); n == 0 {
+		t.Fatal("the hub's sources were pruned by an empty core")
+	}
+	if n := countRows(t, hubDst, `SELECT COUNT(*) FROM fleet_cred_revocations`); n == 0 {
+		t.Fatal("the hub's revocations were pruned by an empty core")
+	}
+}
+
+// TestCredMoveRefusesHubTarget (second review M4): a forward move's target
+// that holds a hub's rows is refused before any schema pass; going back
+// opens it as always.
+func TestCredMoveRefusesHubTarget(t *testing.T) {
+	hubPath, _, hub := credMoveRig(t)
+	if err := hub.EnrollKind("ep-1", "m1", "hash-1", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenMoveEnd(hubPath, MoveTarget); !errors.Is(err, ErrMoveTargetIsHub) {
+		t.Fatalf("a hub's database opened as a core's: %v", err)
+	}
+	st, err := OpenMoveEnd(hubPath, MoveTargetExisting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+}
+
+// TestCredMoveTargetLacksColumn: going back, a hub database without a column
+// the core's rows carry is refused — nothing is written.
+func TestCredMoveTargetLacksColumn(t *testing.T) {
+	hubPath, corePath, hub := credMoveRig(t)
+	if rep, _ := credMoveRun(t, hubPath, corePath, CredMoveOptions{}); !rep.OK() {
+		t.Fatal(rep.Failed)
+	}
+	if _, err := hub.write.Exec(`ALTER TABLE fleet_credentials DROP COLUMN pool_id`); err != nil {
+		t.Fatal(err)
+	}
+	src, err := OpenMoveEnd(corePath, MoveSource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := OpenMoveEnd(hubPath, MoveTargetExisting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dst.Close()
+	if _, err := CredMove(context.Background(), src, dst, CredMoveOptions{}); err == nil || !strings.Contains(err.Error(), "lacks column") {
+		t.Fatalf("a missing column went unnoticed: %v", err)
+	}
+}
+
+// TestMoveOtherSessions: on Postgres another session on the database is
+// listed (a hub replica still up); the move's own are not. SQLite sees none.
+func TestMoveOtherSessions(t *testing.T) {
+	hubPath, _, _ := credMoveRig(t)
+	st, err := OpenMoveEnd(hubPath, MoveTargetExisting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	ctx := context.Background()
+	if !st.d.pg() {
+		if got, err := st.MoveOtherSessions(ctx); err != nil || got != nil {
+			t.Fatalf("SQLite: %v %v", got, err)
+		}
+		return
+	}
+	got, err := st.MoveOtherSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range got {
+		if strings.Contains(g, MoveAppName) {
+			t.Fatalf("a move's own session listed: %s", g)
+		}
+	}
+	other, err := sql.Open("pgx", withMoveAppName(dbURL(hubPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	other.SetMaxOpenConns(1)
+	// the same database under another name: a hub replica
+	if _, err := other.Exec(`SET application_name = 'hub-replica-probe'`); err != nil {
+		t.Fatal(err)
+	}
+	got, err = st.MoveOtherSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(got, "\n"), "hub-replica-probe") {
+		t.Fatalf("the other session was not listed: %v", got)
 	}
 }

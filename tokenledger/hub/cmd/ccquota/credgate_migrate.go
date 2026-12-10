@@ -23,8 +23,8 @@ import (
 // Exit 1 = a conflict, or the check after the copy found a difference; the
 // per-table report is on stdout either way.
 
-const credgateMigrateUsage = `ccquota credgate migrate --hub DB --core DB [--dry-run] [--prune [--force]] [--source-live]
-ccquota credgate migrate --back --hub DB --core DB [--yes --hub-stopped [--hub-url URL]] [--prune [--force]]
+const credgateMigrateUsage = `ccquota credgate migrate --hub DB --core DB [--dry-run | --yes] [--prune [--force]] [--source-live]
+ccquota credgate migrate --back --hub DB --core DB [--yes --hub-stopped [--hub-url URL] [--hub-unsure-ok]] [--prune [--force]]
 
   Moves the credential gateway core's rows: hub → core, or with --back core → hub.
   DB is a SQLite path, a postgres:// URL, or env:NAME (the URL read from $NAME, kept
@@ -37,19 +37,30 @@ ccquota credgate migrate --back --hub DB --core DB [--yes --hub-stopped [--hub-u
                      conflicts; write nothing
   --prune            also delete the target's sources and revocations the source no
                      longer has (deleted / lifted since the last run)
-  --force            let a prune delete more than 50 rows (or a tenth) of a table
+  --force            let a prune delete more than a fifth of a table (at least 1, at most
+                     50 rows), or anything while the source holds no source at all
   --source-live      the source is still serving (the first pass): rows it wrote after
                      the read are reported by the check, not failed on
   --sample N         keyed rows per table re-read one by one after the copy (20)
   --audit-since DUR  only fleet_cred_audit rows newer than DUR ago (default: all)
   --timeout DUR      the whole run's deadline (1h); a run cut short has committed
                      whole batches only — run it again
+  --yes              write although the target already holds sources (hub → core: a
+                     second pass into a core in use; --back: always needed to write)
+
+  hub → core refuses a target that holds a hub's own rows (machines, people): --hub and
+  --core swapped. A core that already holds sources is written only with --yes.
 
   --back writes into the hub's database, so it is a dry run unless --yes, and --yes
   needs --hub-stopped (every hub replica on that database is down — nothing else may
-  write it); --hub-url URL also refuses while URL/healthz answers. The hub's database
-  must exist and is opened with no schema pass: a column the core has and it lacks is
-  refused (run the same ccquota version).
+  write it). --hub-url URL probes URL/healthz: a 200 is a hub serving (refused), another
+  answer is not a hub (an ingress with nothing behind it), no answer at all (DNS, TLS,
+  timeout) cannot tell and is refused unless --hub-unsure-ok. On Postgres the hub's
+  database is also asked who else is connected (pg_stat_activity): any session that is
+  not a move's own is refused unless --hub-unsure-ok; SQLite cannot see another process.
+  --source-live does not go with --back --yes. The hub's database must exist and is
+  opened with no schema pass: a column the core has and it lacks is refused (run the
+  same ccquota version).
 `
 
 func credgateMigrate(args []string) error {
@@ -63,9 +74,10 @@ func credgateMigrateTo(args []string, out io.Writer) error {
 	core := fs.String("core", "", "the core's database (path | postgres:// | env:NAME)")
 	back := fs.Bool("back", false, "core → hub (going back to the embedded core)")
 	dry := fs.Bool("dry-run", false, "say what would move; write nothing")
-	yes := fs.Bool("yes", false, "--back: really write the hub's database")
+	yes := fs.Bool("yes", false, "write: the hub's database (--back), or a core that already holds sources")
 	hubStopped := fs.Bool("hub-stopped", false, "--back: every hub replica on that database is stopped")
-	hubURL := fs.String("hub-url", "", "--back: refuse while this hub's /healthz answers")
+	hubURL := fs.String("hub-url", "", "--back: refuse while this hub's /healthz answers 200")
+	unsureOK := fs.Bool("hub-unsure-ok", false, "--back: go on when the hub check cannot tell (probe error, other sessions)")
 	prune := fs.Bool("prune", false, "delete the target's sources and revocations the source no longer has")
 	force := fs.Bool("force", false, "let a prune delete more than its limit")
 	live := fs.Bool("source-live", false, "the source is still serving: report rows written after the read")
@@ -105,14 +117,17 @@ func credgateMigrateTo(args []string, out io.Writer) error {
 			if !*hubStopped {
 				return errors.New("credgate migrate --back --yes: the hub's database must have no writer — stop every hub replica on it, then add --hub-stopped")
 			}
+			if *live {
+				return errors.New("credgate migrate --back --yes: --source-live is for the first pass while the hub serves, not for writing the hub's database")
+			}
 			if *hubURL != "" {
-				if err := hubAnswers(*hubURL); err != nil {
+				if err := hubProbe(*hubURL, *unsureOK, out); err != nil {
 					return err
 				}
 			}
 		}
-	} else if *yes || *hubStopped || *hubURL != "" {
-		return errors.New("credgate migrate: --yes / --hub-stopped / --hub-url are for --back (hub → core writes the core's database)")
+	} else if *hubStopped || *hubURL != "" || *unsureOK {
+		return errors.New("credgate migrate: --hub-stopped / --hub-url / --hub-unsure-ok are for --back (hub → core writes the core's database)")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -139,6 +154,28 @@ func credgateMigrateTo(args []string, out io.Writer) error {
 	if si == di {
 		return errors.New("credgate migrate: --hub and --core are the same database — the core has a database of its own")
 	}
+	if *back && *yes && !*dry {
+		others, err := dst.MoveOtherSessions(ctx)
+		if err != nil {
+			return fmt.Errorf("credgate migrate --back: ask the hub's database who is connected: %w", err)
+		}
+		if len(others) > 0 {
+			msg := fmt.Sprintf("the hub's database has %d other session(s):\n  %s", len(others), strings.Join(others, "\n  "))
+			if !*unsureOK {
+				return fmt.Errorf("credgate migrate --back: %s\nstop them (a hub replica, a job) — or, if each is known not to write, add --hub-unsure-ok", msg)
+			}
+			fmt.Fprintf(out, "credgate migrate --back: %s\n(--hub-unsure-ok: going on)\n", msg)
+		}
+	}
+	if !*back && !*dry && !*yes {
+		n, err := dst.MoveTargetSources(ctx)
+		if err != nil {
+			return fmt.Errorf("credgate migrate: count the core's sources: %w", err)
+		}
+		if n > 0 {
+			return fmt.Errorf("credgate migrate: the core's database already holds %d source(s) — check --hub and --core, look at --dry-run, then add --yes", n)
+		}
+	}
 	o := store.CredMoveOptions{DryRun: *dry, Prune: *prune, Force: *force, SourceLive: *live, Sample: *sample, Out: out}
 	if *auditSince > 0 {
 		o.AuditSince = time.Now().Add(-*auditSince)
@@ -160,16 +197,28 @@ func credgateMigrateTo(args []string, out io.Writer) error {
 	return nil
 }
 
-// hubAnswers refuses while a hub answers at url: the database it would write
-// still has a writer.
-func hubAnswers(url string) error {
+// hubProbe asks url/healthz whether a hub still serves the database the
+// move would write. A 200 is a hub: refused. Another status is something in
+// front of no hub (an ingress after the hub was scaled to 0): stopped. No
+// answer at all (DNS, TLS, timeout, refused) cannot tell: refused unless
+// unsureOK.
+func hubProbe(url string, unsureOK bool, out io.Writer) error {
 	c := &http.Client{Timeout: 3 * time.Second}
 	resp, err := c.Get(strings.TrimRight(url, "/") + "/healthz")
 	if err != nil {
-		return nil // nothing answers: stopped (or not there)
+		if unsureOK {
+			fmt.Fprintf(out, "credgate migrate --back: %s/healthz did not answer (%v) — --hub-unsure-ok: taken as stopped\n", url, err)
+			return nil
+		}
+		return fmt.Errorf("credgate migrate --back: %s/healthz did not answer (%v) — that does not say the hub is stopped; "+
+			"fix the address (an in-cluster one), or add --hub-unsure-ok", url, err)
 	}
 	resp.Body.Close()
-	return fmt.Errorf("credgate migrate --back: a hub answers at %s (%s) — stop it first", url, resp.Status)
+	if resp.StatusCode == http.StatusOK {
+		return fmt.Errorf("credgate migrate --back: a hub answers at %s (%s) — stop it first", url, resp.Status)
+	}
+	fmt.Fprintf(out, "credgate migrate --back: %s/healthz answered %s, not a hub's 200 — taken as stopped\n", url, resp.Status)
+	return nil
 }
 
 // moveEnd is a database the way a move names it: a path, a postgres://
