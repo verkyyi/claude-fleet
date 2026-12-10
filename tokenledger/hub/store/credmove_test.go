@@ -598,10 +598,8 @@ func TestCredMoveSourceLive(t *testing.T) {
 // TestCredMoveTargetExisting: going back, the hub's database must exist and
 // is opened with no schema pass.
 func TestCredMoveTargetExisting(t *testing.T) {
-	if pgLegNow != nil {
-		t.Skip("a path names a schema on the Postgres leg")
-	}
-	if _, err := OpenMoveEnd(filepath.Join(t.TempDir(), "nope.db"), MoveTargetExisting); err == nil {
+	// a path names its own database on the Postgres leg; a missing file is SQLite's
+	if _, err := OpenMoveEnd(filepath.Join(t.TempDir(), "nope.db"), MoveTargetExisting); err == nil && pgLegNow == nil {
 		t.Fatal("a missing hub database was created")
 	}
 	hubPath, _, _ := credMoveRig(t)
@@ -617,14 +615,16 @@ func TestCredMoveTargetExisting(t *testing.T) {
 
 // TestMoveIdentity: two spellings of one database are one; two are two.
 func TestMoveIdentity(t *testing.T) {
-	if pgLegNow != nil {
-		t.Skip("SQLite paths")
-	}
 	hubPath, corePath, _ := credMoveRig(t)
 	core := openMoveTarget(t, corePath)
-	link := filepath.Join(t.TempDir(), "link.db")
-	if err := os.Symlink(hubPath, link); err != nil {
-		t.Fatal(err)
+	// another spelling: a symlink to the file on SQLite; on the Postgres leg a
+	// second connection to the same database
+	link := hubPath
+	if pgLegNow == nil {
+		link = filepath.Join(t.TempDir(), "link.db")
+		if err := os.Symlink(hubPath, link); err != nil {
+			t.Fatal(err)
+		}
 	}
 	a, b := openMoveTarget(t, hubPath), openMoveTarget(t, link)
 	ctx := context.Background()
