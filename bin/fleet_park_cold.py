@@ -19,8 +19,10 @@ saved screen, no agent) and then takes the wake as any parked window does.
                                                 rc 0 once the window holds parked
     fleet_park_cold.py status --fid F           the record, or rc 1
     fleet_park_cold.py release-due [--session S] [--min-age SECS] [--limit N]
-                                   [--dry-run]  release the worktrees of cold parks
+                                   [--dry-run] [--by-size]
+                                                release the worktrees of cold parks
                                                 parked past the age, oldest first
+                                                (--by-size: most own bytes first)
     fleet_park_cold.py released --fid F         `<branch>\t<head>` of a released
                                                 worktree, or rc 1
 
@@ -189,16 +191,40 @@ def release(fid, cwds, dry=False):
         return True, token
 
 
-def release_due(session=None, min_age=None, limit=None, dry=False):
+def release_due(session=None, min_age=None, limit=None, dry=False, by_size=False):
     """Release the worktrees of this login's cold parks (one fleet's, when named)
     parked at least min_age seconds (default release_after(); 0 there = never),
-    oldest first, at most limit of them: [(fid, done, reason)]."""
+    oldest first, at most limit of them: [(fid, done, reason)].
+
+    by_size (diskguard's release tier, when what counts is the space): the ones
+    that give back the most first — each worktree's size with APFS clones counted
+    at their private bytes (fleet_disk_private.py), so a cloned worktree that
+    holds a few MB is not released before one holding a GB of its own. Measured
+    within FLEET_PARK_RELEASE_SIZE_BUDGET seconds (120); the rest follow oldest
+    first. Each released line says what it gave back (≈MB)."""
     age = release_after() if min_age is None else min_age
     if min_age is None and age <= 0:
         return []
     now = int(time.time())
-    due = sorted((parked_since(r), r["fid"]) for r in records(session)
-                 if r.get("worktree") and not r.get("released") and now - parked_since(r) >= age)
+    recs = {r["fid"]: r for r in records(session)
+            if r.get("worktree") and not r.get("released") and now - parked_since(r) >= age}
+    due = sorted((parked_since(r), fid) for fid, r in recs.items())
+    sizes = {}
+    if by_size and due:
+        import fleet_disk_private as dp
+        try:
+            budget = float(os.environ.get("FLEET_PARK_RELEASE_SIZE_BUDGET", "120"))
+        except ValueError:
+            budget = 120.0
+        deadline = time.time() + budget
+        for _since, fid in due:
+            left = deadline - time.time()
+            if left <= 0:
+                break
+            r = dp.tree(recs[fid]["worktree"], budget=left)
+            if r is not None:
+                sizes[fid] = r[1]
+        due.sort(key=lambda x: (x[1] not in sizes, -sizes.get(x[1], 0), x[0]))
     out, cwds, done = [], None, 0
     for _since, fid in due:
         if limit is not None and done >= limit:
@@ -210,6 +236,8 @@ def release_due(session=None, min_age=None, limit=None, dry=False):
                 break
         ok, why = release(fid, cwds, dry)
         done += ok
+        if fid in sizes:
+            why = "%s (≈%dMB of its own)" % (why, sizes[fid] >> 20)
         out.append((fid, ok, why))
     return out
 
@@ -362,6 +390,7 @@ def main():
     p.add_argument("--min-age", type=int, default=None)
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--by-size", action="store_true")
     p.add_argument("--fid")
     p.add_argument("--sid", default="")
     p.add_argument("--session", default="")
@@ -373,7 +402,7 @@ def main():
         doctor()
         return 0
     if a.command == 'release-due':
-        for fid, ok, why in release_due(a.session or None, a.min_age, a.limit, a.dry_run):
+        for fid, ok, why in release_due(a.session or None, a.min_age, a.limit, a.dry_run, a.by_size):
             print("%s:%s %s" % ("released-cold" if ok else "kept-cold", fid, why))
         return 0
     if a.command == 'protect-worktree':

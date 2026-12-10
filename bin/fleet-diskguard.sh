@@ -751,7 +751,10 @@ tmp_watch() {
 #           bin/fleet_worktree_space.py strip; at most every FLEET_DISK_STRIP_EVERY
 #           (3600 s), its own budget FLEET_DISK_STRIP_BUDGET (600 s)
 #   release free < FLEET_DISK_RELEASE_GB (the larger of 25 GB and 5.5%): cold-parked
-#           worktrees released oldest first under the cold release's own rules
+#           worktrees released, the ones holding the most bytes of their own first
+#           (APFS clones counted at their private size — fleet_disk_private.py; a
+#           cloned worktree's du is mostly blocks shared with the base), under
+#           the cold release's own rules
 #           (clean, build output only, every commit on a remote ref, nothing inside;
 #           branch kept, a wake makes it again) whatever their age —
 #           fleet_park_cold.py release-due --min-age 0, at most
@@ -808,7 +811,7 @@ space_watch() {
     every=${FLEET_DISK_RELEASE_EVERY:-1800}; case "$every" in ''|*[!0-9]*) every=1800 ;; esac
     if space_due last-space-release "$every"; then
       printf '%s free=%sG < release %sG (volume %sG): cold-park release pass\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$free" "$rel" "$vol" >> "$log" 2>/dev/null
-      ( cd / && python3 "$BIN/fleet-detach.py" python3 "$BIN/fleet_park_cold.py" release-due --min-age 0 \
+      ( cd / && python3 "$BIN/fleet-detach.py" python3 "$BIN/fleet_park_cold.py" release-due --min-age 0 --by-size \
           --limit "${FLEET_DISK_RELEASE_MAX:-10}" 198<&- >> "$log" 2>&1 </dev/null & ) >/dev/null 2>&1
     fi
   fi
