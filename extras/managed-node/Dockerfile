@@ -119,8 +119,8 @@ RUN corepack enable --install-directory /usr/local/bin \
 # bump alone builds no image and rolls no pod: the new pins reach pods with the
 # next image a real input change builds, in that image's roll wave. Keep each
 # ARG on its one line — the bump script and that key match them by line.
-ARG MCP_NPM="@upstash/context7-mcp@4.3.0 @playwright/mcp@0.0.83 @modelcontextprotocol/server-github@2025.4.8"
-ARG MCP_FETCH_VERSION=2026.10.10
+ARG MCP_NPM="@upstash/context7-mcp@4.9.8 @playwright/mcp@0.0.86 @modelcontextprotocol/server-github@2025.4.8"
+ARG MCP_FETCH_VERSION=2026.12.5
 RUN set -eu; cd /tmp; \
     npm install -g --no-audit --no-fund ${NPM_REGISTRY:+--registry "$NPM_REGISTRY"} $MCP_NPM; \
     export UV_DEFAULT_INDEX="${PIP_INDEX:-https://pypi.org/simple}"; \
