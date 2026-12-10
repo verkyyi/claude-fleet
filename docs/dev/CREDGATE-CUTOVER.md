@@ -63,7 +63,7 @@
 
 ### A1 第一遍搬运（hub 照常服务）
 
-**本页所有 `migrate` 的数据库角色**：PG 上 `HUB_DB` 用 **hub 自己的那个数据库角色**，或者一个带 `pg_read_all_stats` 的角色。`migrate --back` 写 hub 的库之前会查这个库上还有谁连着（`pg_stat_activity`）；换一个既不是超级用户、也没有 `pg_read_all_stats` 的角色，读不到 hub 那些会话的详情（`backend_type`、`application_name` 都是 NULL），工具只能把它们算成「读不到的会话」、拒绝——hub 在不在里面说不清（CRED-GATEWAY.md §5.8「P2a 搬运工具」N1）。
+**本页所有 `migrate` 的数据库角色**：PG 上 `HUB_DB` 用 **hub 自己的那个数据库角色**，或者一个带 `pg_read_all_stats` 的角色。`migrate --back` 写 hub 的库之前会查这个库上还有谁连着（`pg_stat_activity`）；换一个既不是超级用户、也没有 `pg_read_all_stats` 的角色，读不到 hub 那些会话的详情（`backend_type`、状态、语句都读不到；pid、角色名、`application_name` 谁都看得见），工具只能把它们列成「读不到的会话」（带 pid、角色、application_name）、拒绝。没有角色（`usename` 为 NULL）的是 PG 自己的进程（autovacuum 之类），不算——hub 在不在里面说不清（CRED-GATEWAY.md §5.8「P2a 搬运工具」N1）。
 
 ```sh
 # 在一台同时连得到两个库的机器上；PG 的地址放进环境变量，不出现在命令行里
