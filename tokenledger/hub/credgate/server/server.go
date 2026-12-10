@@ -1184,6 +1184,11 @@ func (s *Server) proxyRebind(w http.ResponseWriter, r *http.Request, _ *corestor
 	if !s.ready(w, core) {
 		return
 	}
+	if held, ok := s.heldResolve(core, credproxy.ResolveRequest{Cred: req.Cred, Provider: req.Provider}, s.cfg.Now()); ok {
+		// held (L3 of #5896's second review): nothing marked, nothing moved
+		writeJSON(w, http.StatusOK, credgate.CredProxyRebind{CredProxyResolve: held})
+		return
+	}
 	// ⑤b 第 4 条: the account a 429 is reported on must be the one this
 	// pass's session is bound to now — before the shared Rebind marks it at
 	// its limit (resolve.go marks first; that order is the embedded core's
@@ -1298,6 +1303,10 @@ func (s *Server) proxyFallback(w http.ResponseWriter, r *http.Request, _ *corest
 		return
 	}
 	now := s.cfg.Now()
+	if _, ok := s.heldPass(core, req.Cred, req.Provider, now); ok {
+		writeJSON(w, http.StatusOK, heldFallback()) // L3 of #5896's second review
+		return
+	}
 	v, c := core.VerifyPass(req.Cred, "", req.Provider, false, now)
 	if !v.Valid || c == nil {
 		no("pass: " + v.Reason)
@@ -1498,7 +1507,10 @@ func (s *Server) special(name string) (specialFn, bool) {
 			if err := decodeArgs(args, &d); err != nil {
 				return nil, err
 			}
-			if d.Key == "" || d.Version <= 0 || len(d.Key) > 512 {
+			if d.Key == "" || d.Body == "" || d.Version <= 0 || len(d.Key) > 512 {
+				// an empty body is a dropped document's mark, never a put: a
+				// verdict on the document (400 args), not a core that is not
+				// well (L5 of #5896's second review)
 				return nil, &badArgs{"a document is {key, body, version > 0}"}
 			}
 			if d.Version > s.cfg.Now().Add(MaxVersionAhead).UnixMicro() {
@@ -1646,6 +1658,9 @@ func (s *Server) special(name string) (specialFn, bool) {
 				return nil, &badArgs{"a hold is {document, a scope that names someone, ttl}"}
 			}
 			now := s.cfg.Now()
+			if ttl < 0 {
+				return encodeOut(nil, s.holds.LiftSeen(hk, -ttl, now))
+			}
 			var until time.Time
 			if ttl > 0 {
 				until = now.Add(min(ttl, credgate.StaleHoldMax)) // the core's clock, at most StaleHoldMax
@@ -1688,45 +1703,75 @@ func (s *Server) special(name string) (specialFn, bool) {
 	return nil, false
 }
 
+// heldPass is the view of tok's pass when a hold covers it at now (ok
+// false: no hold does, or it does not verify — the route answers that as
+// always). A pass whose only fault is its expiry within PassRenewGrace is
+// judged as of its last second, as RenewPass judges it: a pass that runs out
+// during a hold is held — credgate_stale, retryable — and renews once the
+// hold goes, never a hard 403 in between (L2 of #5896's second review).
+func (s *Server) heldPass(core credgate.Core, tok, provider string, now time.Time) (credgate.PassView, bool) {
+	if tok == "" || !s.anyHold(now) {
+		return credgate.PassView{}, false
+	}
+	v, _ := core.VerifyPass(tok, "", provider, false, now)
+	if !v.Valid {
+		c, why := core.ParsePass(tok, now)
+		if why != "expired" || c == nil || !time.Unix(c.Exp, 0).Add(credgate.PassRenewGrace).After(now) {
+			return credgate.PassView{}, false
+		}
+		if v, _ = core.VerifyPass(tok, "", provider, false, time.Unix(c.Exp-1, 0)); !v.Valid {
+			return credgate.PassView{}, false
+		}
+	}
+	if s.holds.Held(v.Principal, v.Machine, now) == "" {
+		return credgate.PassView{}, false
+	}
+	return v, true
+}
+
+// heldWord is a held pass's reason.
+const heldWord = credgate.CredgateStale + ": a document this pass is judged by is not at the credential gateway core yet; retry"
+
 // heldResolve is a resolve's answer for a pass a hold covers (gw.HoldStale):
 // not valid, code credgate_stale — the central proxy answers its client 503,
-// retry — and nothing about the pass changes. ok false: no hold covers it
-// (or it does not verify: the resolve answers that as always).
+// retry — and nothing about the pass changes. ok false: no hold covers it.
 func (s *Server) heldResolve(core credgate.Core, req credproxy.ResolveRequest, now time.Time) (credgate.CredProxyResolve, bool) {
-	if !s.anyHold(now) {
+	v, ok := s.heldPass(core, req.Cred, req.Provider, now)
+	if !ok {
 		return credgate.CredProxyResolve{}, false
 	}
-	v, _ := core.VerifyPass(req.Cred, "", req.Provider, false, now)
-	if !v.Valid {
-		return credgate.CredProxyResolve{}, false
-	}
-	hk := s.holds.Held(v.Principal, v.Machine, now)
-	if hk == "" {
-		return credgate.CredProxyResolve{}, false
-	}
-	return credgate.CredProxyResolve{Valid: false, Error: credgate.CredgateStale, Reason: credgate.CredgateStale +
-		": a document this pass is judged by is not at the credential gateway core yet; retry",
+	return credgate.CredProxyResolve{Valid: false, Error: credgate.CredgateStale, Reason: heldWord,
 		ID: v.ID, Principal: v.Principal, WorkerID: v.WorkerID, Machine: v.Machine, Exp: v.Exp, Provider: req.Provider,
 		SessionPub: core.PassPub(), SessionPubPrev: core.PassPubPrev()}, true
 }
 
+// heldFallback is the Bedrock fallback's «no» for a held pass: the pool's
+// money is not spent on terms the core may not hold (L3 of #5896's second
+// review) — the proxy answers its client the first 429.
+func heldFallback() credproxy.Fallback { return credproxy.Fallback{OK: false, Reason: heldWord} }
+
 // anyHold: some hold is in force (the resolve path's one read while none).
 func (s *Server) anyHold(now time.Time) bool { return s.holds.Any(now) }
 
-// heldCall answers the hub's Resolve and RenewPass for a held pass: the
-// resolve as heldResolve, the renew a 503 credgate_stale refusal — the
-// node's proxy keeps the pass and retries. held false: run the route.
+// heldCall answers the hub's Resolve, Rebind, BedrockFallback and RenewPass
+// for a held pass: the resolve and the rebind as heldResolve (a rebind
+// marks nothing, moves nothing — L3 of #5896's second review), the fallback
+// heldFallback, the renew a 503 credgate_stale refusal — the node's proxy
+// keeps the pass and retries. held false: run the route.
 func (s *Server) heldCall(core credgate.Core, name string, args []json.RawMessage) ([]json.RawMessage, bool, error) {
-	if name != "Resolve" && name != "RenewPass" {
+	switch name {
+	case "Resolve", "Rebind", "BedrockFallback", "RenewPass":
+	default:
 		return nil, false, nil
 	}
 	now := s.cfg.Now()
 	if !s.anyHold(now) {
 		return nil, false, nil
 	}
-	if name == "Resolve" {
+	var asked time.Time
+	switch name {
+	case "Resolve":
 		var req credproxy.ResolveRequest
-		var asked time.Time
 		if decodeArgs(args, &req, &asked) != nil {
 			return nil, false, nil
 		}
@@ -1736,17 +1781,35 @@ func (s *Server) heldCall(core credgate.Core, name string, args []json.RawMessag
 		}
 		out, err := encodeOut(nil, held)
 		return out, true, err
+	case "Rebind":
+		var req credgate.RebindRequest
+		if decodeArgs(args, &req, &asked) != nil {
+			return nil, false, nil
+		}
+		held, ok := s.heldResolve(core, credproxy.ResolveRequest{Cred: req.Cred, Provider: req.Provider}, now)
+		if !ok {
+			return nil, false, nil
+		}
+		out, err := encodeOut(nil, credgate.CredProxyRebind{CredProxyResolve: held})
+		return out, true, err
+	case "BedrockFallback":
+		var cr credgate.BedrockCaller
+		var pc *credgate.PassClaims
+		var model string
+		if decodeArgs(args, &cr, &pc, &model, &asked) != nil {
+			return nil, false, nil
+		}
+		if _, ok := s.heldPass(core, cr.Pass, credgate.Claude, now); !ok {
+			return nil, false, nil
+		}
+		out, err := encodeOut(nil, heldFallback())
+		return out, true, err
 	}
 	var tok string
-	var asked time.Time
 	if decodeArgs(args, &tok, &asked) != nil {
 		return nil, false, nil
 	}
-	v, _ := core.VerifyPass(tok, "", "", false, now)
-	if !v.Valid {
-		return nil, false, nil
-	}
-	if s.holds.Held(v.Principal, v.Machine, now) == "" {
+	if _, ok := s.heldPass(core, tok, "", now); !ok {
 		return nil, false, nil
 	}
 	return nil, true, &credgate.Refusal{Status: http.StatusServiceUnavailable, Code: credgate.CredgateStale,

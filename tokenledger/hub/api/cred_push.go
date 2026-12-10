@@ -54,11 +54,17 @@ func jsonText(v any) string {
 
 // CredPushDocs translates the hub's state now, read from the database.
 func (s *Server) CredPushDocs(now time.Time) (CredDocs, error) {
+	return s.credPushDocsCtx(context.Background())
+}
+
+// credPushDocsCtx is CredPushDocs bounded by ctx (the hold pass's, L7 of
+// #5896's second review: a translation that outlives its pass stops).
+func (s *Server) credPushDocsCtx(ctx context.Context) (CredDocs, error) {
 	settings, err := s.Store.FleetSettingsNow()
 	if err != nil {
 		return CredDocs{}, err
 	}
-	return s.credPushDocsFrom(context.Background(), settings)
+	return s.credPushDocsFrom(ctx, settings)
 }
 
 func credModeDoc(settings map[string]string) string {
@@ -530,6 +536,17 @@ func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 			s.credForgetSeen()
 		}
 		if res.stale == 0 {
+			s.credPushed.sawIngress(res.ingress, time.Now(), s.credRefusedWindow())
+		}
+		if res.stale == 0 && len(res.ingress) > 0 {
+			// not a good pass: nothing it did not refuse is read as taken
+			// (no passSaw); its refusals still start their clocks
+			for hk, why := range res.refused {
+				s.credEnsured.refuse(hk, res.refusedSHA[hk], why, time.Now())
+			}
+			return passOut{res.refused, res.refusedSHA}, &credIngress{res.ingress}
+		}
+		if res.stale == 0 {
 			s.credPushed.passed(seq)
 			if len(res.refused) == 0 {
 				s.credPushed.carried(seq)
@@ -599,6 +616,48 @@ type wireResult struct {
 	refused    map[string]string
 	refusedSHA map[string]string // the body refused: its sha, "" for a drop
 	wrote      int               // pushes and drops the core took
+	// ingress: each key what stands in front of the core answered for, with
+	// a 4xx and no core code — skipped, the pass goes on (credIngressRefused)
+	ingress map[string]int
+}
+
+// credIngressRefused: one document answered with a 4xx that carries no core
+// code — an ingress or a WAF in front of the core, not the core (a timeout
+// or a rate limit, 408 / 429, is the core's way being unwell, no answer). It
+// is neither a refusal (no clock, no hold) nor the core down: the pass skips
+// that key and goes on (medium 1 of #5900's review: a WAF rule on one body
+// used to stop every pass at it, and with no good pass no hold was renewed).
+func credIngressRefused(err error) bool {
+	var u *credgate.Unavailable
+	if !errors.As(err, &u) || u.Code != "" {
+		return false
+	}
+	return u.Status >= 400 && u.Status < 500 && u.Status != http.StatusRequestTimeout && u.Status != http.StatusTooManyRequests
+}
+
+// credIngress is a pass that reached the core but had keys answered by what
+// stands in front of it: not a good pass (no passSaw, no new hold), not the
+// core down either (the holds already asserted are renewed).
+type credIngress struct{ keys map[string]int }
+
+func (e *credIngress) Error() string {
+	keys := make([]string, 0, len(e.keys))
+	for k := range e.keys {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s (%d)", k, e.keys[k]))
+	}
+	return fmt.Sprintf("%d document(s) answered by what stands in front of the core, not the core: %s", len(keys), strings.Join(parts, ", "))
+}
+
+// credReached: a pass's error leaves the core reachable (nil, or only keys
+// an ingress answered for).
+func credReached(err error) bool {
+	var ci *credIngress
+	return err == nil || errors.As(err, &ci)
 }
 
 // credCoreUnreachable: err is a call that got no verdict from the core on
@@ -615,13 +674,21 @@ func credCoreUnreachable(err error) bool {
 }
 
 // credKeyRefused: the core refused this one document — its own 400 for
-// arguments it will not take (an empty or too-long key, a version too far
-// past its clock), or its own 413 for a body over its limit (code "body" —
-// an ingress's 413 carries no core code).
+// arguments it will not take (code "args": an empty or too-long key, an
+// empty body, a version too far past its clock; code "body": a request it
+// cannot read), or its own 413 for a body over its limit (code "body"). A
+// 400 or a 413 without the core's code is what stands in front of it — an
+// ingress, a WAF — and is no answer (L1 of #5896's second review).
 func credKeyRefused(err error) bool {
 	var u *credgate.Unavailable
 	if errors.As(err, &u) {
-		return u.Status == http.StatusBadRequest || (u.Status == http.StatusRequestEntityTooLarge && u.Code == "body")
+		switch u.Status {
+		case http.StatusBadRequest:
+			return u.Code == "args" || u.Code == "body"
+		case http.StatusRequestEntityTooLarge:
+			return u.Code == "body"
+		}
+		return false
 	}
 	var r *credgate.Refusal
 	if errors.As(err, &r) {
@@ -633,7 +700,7 @@ func credKeyRefused(err error) bool {
 // pushDocsWire tells the core docs at version v: every key whose body differs
 // from what the core holds, and drops what the hub no longer has.
 func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireResult {
-	r := wireResult{refused: map[string]string{}, refusedSHA: map[string]string{}}
+	r := wireResult{refused: map[string]string{}, refusedSHA: map[string]string{}, ingress: map[string]int{}}
 	staleAt := func(cur int64) {
 		if cur > r.stale {
 			r.stale = cur
@@ -666,6 +733,10 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 				r.wrote++
 			case errors.Is(err, corestore.ErrStaleDoc):
 				staleAt(v)
+			case credIngressRefused(err):
+				var u *credgate.Unavailable
+				errors.As(err, &u)
+				r.ingress[half.name+" "+k] = u.Status
 			case credCoreUnreachable(err):
 				r.down = fmt.Errorf("%s %s documents: %w", op, half.name, err)
 				return false
@@ -757,9 +828,46 @@ type credPushState struct {
 	refusedSHA  map[string]string
 	refusedRead time.Time
 	base        context.Context // the process's (RunCredPush): stops a pass's calls
+	// ingressSince: since when each key has been answered by what stands in
+	// front of the core, pass after pass (sawIngress)
+	ingressSince map[string]time.Time
 	// translations counts whole translations (credPushDocsFrom): what a
 	// request refused before its handler must not cost (tests, M-c)
 	translations atomic.Int64
+}
+
+// sawIngress records which keys a pass that went through had answered by
+// what stands in front of the core: one line each, a WARNING once a key has
+// been so for longer than window (its pass fails each time, so
+// credgate_push_failures counts it and the error names it).
+func (p *credPushState) sawIngress(m map[string]int, now time.Time, window time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ingressSince == nil {
+		p.ingressSince = map[string]time.Time{}
+	}
+	for hk := range p.ingressSince {
+		if _, still := m[hk]; !still {
+			delete(p.ingressSince, hk)
+		}
+	}
+	keys := make([]string, 0, len(m))
+	for hk := range m {
+		keys = append(keys, hk)
+	}
+	sort.Strings(keys)
+	for _, hk := range keys {
+		since, ok := p.ingressSince[hk]
+		if !ok {
+			since = now
+			p.ingressSince[hk] = now
+		}
+		if age := now.Sub(since); age > window {
+			log.Printf("WARNING credgate push: %s answered %d by what stands in front of the core (no core code) for %s — the core never sees it; look at the ingress / WAF", hk, m[hk], age.Round(time.Second))
+		} else {
+			log.Printf("credgate push: %s answered %d by what stands in front of the core (no core code) — skipped this pass", hk, m[hk])
+		}
+	}
 }
 
 // sawRefused records a pass's refusals unless a newer read did already.
@@ -1014,7 +1122,7 @@ func (s *Server) RunCredPush(ctx context.Context) {
 		s.credRefusedWarn(time.Now())
 		// the passes judged by a document refused past the window are held
 		// at the core (M1), after a good pass only (M2)
-		s.credHoldAfterPass(ctx, err == nil, started)
+		s.credHoldAfterPass(ctx, err == nil, credReached(err), started)
 		if err != nil {
 			hold := time.After(backoff)
 			backoff = min(2*backoff, CredPushEvery)
