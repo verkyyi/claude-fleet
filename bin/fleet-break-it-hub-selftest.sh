@@ -3631,7 +3631,7 @@ drill_credgate_push_tombstone() {
 drill_credgate_core_hangs() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has api/cred_ensure.go 'return fmt.Errorf("waiting for the push: %w", ctx.Err())' "an issue waits for a hung core without end" || return 1
+  credgate_has api/cred_ensure.go 'err := fmt.Errorf("waiting for the push: %w", ctx.Err())' "an issue waits for a hung core without end" || return 1
   credgate_has api/cred_push.go 'r.down = fmt.Errorf("%s %s documents: %w", op, half.name, err)' "a timed-out pass lists every key" || return 1
   credgate_has credgate/remote.go 'r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))' "a revoking write returns before the core forgot" || return 1
   credgate_go '远程接法核心挂住（连得上不回答）：后台推送超时放手只记一条错、hub 写入和 /healthz 立即回答、签发约 2 秒 503、核心恢复后补齐（go test）' \
