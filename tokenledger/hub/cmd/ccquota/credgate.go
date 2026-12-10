@@ -36,6 +36,7 @@ import (
 //	ccquota credgate key mint|list|revoke  a caller's keys (fgk_…, shown once)
 //	ccquota credgate keygen                an Ed25519 claims key (seed + public half)
 //	ccquota credgate migrate               the core's rows hub ⇄ core (credgate_migrate.go)
+//	ccquota credgate reseal-hub [--back]   the hub's own blobs: vault key ⇄ its own key
 //
 // Nothing here runs unless someone starts it; the hub keeps its embedded core
 // until CCQUOTA_FLEET_CREDGATE_URL names this one.
@@ -65,6 +66,10 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
   migrate --hub DB --core DB [--back] [--dry-run] [--prune]
                                  the core's rows hub → core (--back: core → hub), idempotent,
                                  checked after the copy (ccquota credgate migrate -h)
+  reseal-hub [--db PATH] [--back] [--dry-run] [--wait D]
+                                 ON THE HUB, in the switch's window: the hub's own blobs (chat
+                                 copies, LivePage keys, trial conversations) vault key →
+                                 CCQUOTA_FLEET_HUB_SEAL_KEY; --back the other way (§8 #8)
 `
 
 func runCredgate(args []string) error {
@@ -87,6 +92,8 @@ func runCredgate(args []string) error {
 		return credgateSealCheck(args[1:])
 	case "migrate":
 		return credgateMigrate(args[1:])
+	case "reseal-hub":
+		return credgateReseal(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stdout, credgateUsage)
 		return nil
@@ -236,6 +243,12 @@ func credgateServe(args []string) error {
 		// §6.1: sources another core lends — dialled only at public
 		// addresses, checked at the dial (⑤b)
 		vault.Remotes = &credgate.RemoteSources{Client: server.GuardedClient(allow)}
+		// §2.16 (P2b): the browser sign-in's code exchange and the pasted
+		// setup-token's probe, from the core's own network — the hub hands
+		// the core the paste and never sees a verifier or a token answer
+		vault.Exchange = credvault.DirectExchange(map[string]string{
+			"claude": os.Getenv("CCQUOTA_FLEET_CLAUDE_TOKEN_URL"), "codex": os.Getenv("CCQUOTA_FLEET_CODEX_TOKEN_URL")})
+		vault.ProbeSetup = credgate.ClaudeSetupProbe(nil, os.Getenv("CCQUOTA_CREDGATE_CLAUDE_PROBE_URL"))
 	}
 	cfg := server.Config{ID: *id, Store: st, Vault: vault, Version: Version, ReplayMax: *replayMax,
 		TLSForwarded: plan.forwarded, TrustedProxies: plan.trusted, ProxyHeader: *proxyHeader}

@@ -76,6 +76,15 @@ func allZero(k []byte) bool {
 	return true
 }
 
+// Fingerprint names s's key without giving it away (credvault's
+// Sealer.Fingerprint); "" for a Sealer that is not a vault.
+func Fingerprint(s Sealer) string {
+	if v, ok := s.(*credvault.Vault); ok {
+		return v.Fingerprint()
+	}
+	return ""
+}
+
 // SameAs is whether s seals under the vault v's key (⑤b): a probe sealed by
 // s that v opens. The hub's own key must not be the vault's — the core on
 // its own holds the vault key, the hub must not hold it too.

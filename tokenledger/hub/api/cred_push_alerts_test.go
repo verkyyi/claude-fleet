@@ -1,0 +1,300 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+)
+
+// credPushPassNow runs one background pass by hand and books it as
+// RunCredPush does.
+func credPushPassNow(t *testing.T, s *Server) error {
+	t.Helper()
+	started, gen := time.Now(), s.Store.CredDocsGen()
+	refused, err := s.pushPass(context.Background())
+	s.credPushed.outcome(refused, err, started, time.Now(), gen, s.Store.CredDocsGen())
+	return err
+}
+
+// openCredPushAlert is kind's open row on subject core, if any.
+func openCredPushAlert(t *testing.T, s *Server, kind string) (string, bool) {
+	t.Helper()
+	detail, _, ok, err := s.Store.OpenFleetAlert(kind, credPushAlertSubject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return detail, ok
+}
+
+// countCredPushAlerts counts kind's rows, open or not.
+func countCredPushAlerts(t *testing.T, s *Server, kind string) int {
+	t.Helper()
+	rows, err := s.Store.FleetAlerts(500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, a := range rows {
+		if a.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// TestCredPushAlertRefused (BREAK-IT credgate-push-refused-silent): a real
+// core refuses a shared document (a pool pause whose key is over 512 bytes);
+// the alerts tick raises credgate_push_refused once the refusal is
+// min(60 s, window/2) old — before the window, when the calls judged by it
+// start to fail closed — keeps one row with its detail current, never puts the
+// key in the detail or the pushed line, and clears it once the core refuses
+// nothing.
+func TestCredPushAlertRefused(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	remoteCore(t, h)
+	h.srv.CredRefusedWindow = 10 * time.Minute // the alert at 60 s, not window/2
+	if got := credPushRefusedAlertAfter(h.srv.credRefusedWindow()); got != time.Minute {
+		t.Fatalf("alert after %s with a 10 min window; want 1m", got)
+	}
+	if got := credPushRefusedAlertAfter(80 * time.Second); got != 40*time.Second {
+		t.Fatalf("alert after %s with an 80 s window; want 40s", got)
+	}
+	start := time.Now()
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "on", start); err != nil {
+		t.Fatal(err)
+	}
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err) // a refused key is not a failed pass
+	}
+	if st := h.srv.CredPushState(time.Now()); st.Refused != 1 {
+		t.Fatalf("the core does not refuse the long key: %+v", st)
+	}
+
+	h.srv.NodeAlertTick(start, time.Now().Add(30*time.Second))
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); ok {
+		t.Fatal("raised 30 s into a refusal; want 60 s")
+	}
+	h.srv.NodeAlertTick(start, time.Now().Add(61*time.Second))
+	detail, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused)
+	if !ok {
+		t.Fatal("no credgate_push_refused 61 s into a refusal")
+	}
+	var d credPushRefusedDetail
+	if err := json.Unmarshal([]byte(detail), &d); err != nil || d.Documents != 1 || d.OldestSecs < 60 || d.WindowSecs != 600 {
+		t.Fatalf("detail %s (%v)", detail, err)
+	}
+	h.srv.NodeAlertTick(start, time.Now().Add(120*time.Second))
+	detail, _ = openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused)
+	if err := json.Unmarshal([]byte(detail), &d); err != nil || d.OldestSecs < 119 {
+		t.Fatalf("detail not kept current: %s", detail)
+	}
+	if n := countCredPushAlerts(t, h.srv, store.AlertCredgatePushRefused); n != 1 {
+		t.Fatalf("%d rows; want one while it lasts", n)
+	}
+	msg := alertMessage(store.FleetAlert{Kind: store.AlertCredgatePushRefused, Subject: credPushAlertSubject, Detail: detail})
+	if strings.Contains(detail, "aaaa") || strings.Contains(msg, "aaaa") || strings.Contains(msg, "pool.paused") {
+		t.Fatalf("a key leaks into the alert: %s / %s", detail, msg)
+	}
+	if !strings.Contains(msg, "refused_stale") || !strings.Contains(msg, "凭据核心拒收 1 份文档") {
+		t.Fatalf("pushed line: %s", msg)
+	}
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushFailing); ok {
+		t.Fatal("a refusal raised credgate_push_failing: the core answered")
+	}
+
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.NodeAlertTick(start, time.Now())
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); ok {
+		t.Fatal("still open once the core refuses nothing")
+	}
+}
+
+// TestCredPushAlertFailing: the real core stops; credgate_push_failing is
+// raised once the push has not reached it for 2 minutes — not on a restart's
+// few failed passes — with the run and the outage in its detail, and cleared
+// by the first good pass once the core is back. A pusher that never had a
+// good pass counts from when the alerts began.
+func TestCredPushAlertFailing(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	c, rem := newRestartableCore(t, nil)
+	rehandle(t, h, func() { h.srv.CredRemote = rem })
+	start := time.Now()
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err)
+	}
+	c.stop()
+	for i := 0; i < 3; i++ {
+		if err := credPushPassNow(t, h.srv); err == nil {
+			t.Fatal("a pass with the core gone went through")
+		}
+	}
+	h.srv.NodeAlertTick(start, time.Now().Add(90*time.Second))
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushFailing); ok {
+		t.Fatal("raised 90 s into an outage; want 2 min")
+	}
+	h.srv.NodeAlertTick(start, time.Now().Add(3*time.Minute))
+	detail, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushFailing)
+	if !ok {
+		t.Fatal("no credgate_push_failing 3 min into an outage")
+	}
+	var d credPushFailingDetail
+	if err := json.Unmarshal([]byte(detail), &d); err != nil || d.Cause != "unreachable" || d.Failures != 3 || d.DownSecs < 179 || d.LastGood.IsZero() {
+		t.Fatalf("detail %s (%v)", detail, err)
+	}
+	if msg := alertMessage(store.FleetAlert{Kind: store.AlertCredgatePushFailing, Subject: credPushAlertSubject, Detail: detail}); !strings.Contains(msg, "推不到凭据核心") || !strings.Contains(msg, "3 passes failed") {
+		t.Fatalf("pushed line: %s", msg)
+	}
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); ok {
+		t.Fatal("an outage raised credgate_push_refused")
+	}
+
+	c.start()
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.NodeAlertTick(start, time.Now())
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushFailing); ok {
+		t.Fatal("still open after a good pass")
+	}
+
+	// never a good pass: counted from the alerts' start, not the zero time
+	h2, _, _, _, _ := sessHarness(t)
+	c2, rem2 := newRestartableCore(t, nil)
+	rehandle(t, h2, func() { h2.srv.CredRemote = rem2 })
+	c2.stop()
+	if err := credPushPassNow(t, h2.srv); err == nil {
+		t.Fatal("a pass with the core gone went through")
+	}
+	since := time.Now()
+	h2.srv.CredPushAlertTick(since, since.Add(time.Minute))
+	if _, ok := openCredPushAlert(t, h2.srv, store.AlertCredgatePushFailing); ok {
+		t.Fatal("raised a minute after the alerts began: the zero time was read as the last good pass")
+	}
+	h2.srv.CredPushAlertTick(since, since.Add(3*time.Minute))
+	if _, ok := openCredPushAlert(t, h2.srv, store.AlertCredgatePushFailing); !ok {
+		t.Fatal("no alert 3 min after the alerts began with no good pass")
+	}
+}
+
+// TestCredPushAlertEmbeddedNothing: an embedded hub reads no push state and
+// raises nothing, whatever the time.
+func TestCredPushAlertEmbeddedNothing(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	now := time.Now()
+	h.srv.CredPushAlertTick(now.Add(-time.Hour), now.Add(time.Hour))
+	h.srv.NodeAlertTick(now.Add(-time.Hour), now.Add(time.Hour))
+	for _, k := range []string{store.AlertCredgatePushRefused, store.AlertCredgatePushFailing} {
+		if n := countCredPushAlerts(t, h.srv, k); n != 0 {
+			t.Fatalf("embedded raised %s", k)
+		}
+	}
+}
+
+// TestCredPushAlertIngress (#5909 review): what stands in front of the core
+// answers one key 400 with no core code — every pass fails, yet the core is
+// reached. After 2 minutes credgate_push_ingress names that key; never
+// credgate_push_failing's «cannot reach the core», nor credgate_push_refused
+// (no core refused anything). A good pass clears it.
+func TestCredPushAlertIngress(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	remoteCoreFront(t, h, front)
+	start := time.Now()
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err)
+	}
+	front.ingress.Store(bedrockOnKeyHub)
+	if err := h.srv.Store.SetFleetSetting(bedrockOnKeyHub, "on", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		var ci *credIngress
+		if err := credPushPassNow(t, h.srv); !errors.As(err, &ci) {
+			t.Fatalf("pass %d: %v; want the ingress's refusal", i, err)
+		}
+	}
+	if st := h.srv.CredPushState(time.Now()); st.Down || len(st.Ingress) != 1 || st.Ingress[0] != "policy "+bedrockOnKeyHub {
+		t.Fatalf("state %+v", st)
+	}
+	h.srv.NodeAlertTick(start, time.Now().Add(90*time.Second))
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); ok {
+		t.Fatal("raised 90 s in; want 2 min")
+	}
+	h.srv.NodeAlertTick(start, time.Now().Add(3*time.Minute))
+	detail, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress)
+	if !ok {
+		t.Fatal("no credgate_push_ingress 3 min into an ingress refusal")
+	}
+	var d credPushIngressDetail
+	if err := json.Unmarshal([]byte(detail), &d); err != nil || len(d.Keys) != 1 || d.Keys[0] != "policy "+bedrockOnKeyHub || d.OldestSecs < 179 {
+		t.Fatalf("detail %s (%v)", detail, err)
+	}
+	msg := alertMessage(store.FleetAlert{Kind: store.AlertCredgatePushIngress, Subject: credPushAlertSubject, Detail: detail})
+	if !strings.Contains(msg, "核心前面的入口") || !strings.Contains(msg, bedrockOnKeyHub) || !strings.Contains(msg, "WARNING credgate push") {
+		t.Fatalf("pushed line: %s", msg)
+	}
+	for _, k := range []string{store.AlertCredgatePushFailing, store.AlertCredgatePushRefused} {
+		if _, ok := openCredPushAlert(t, h.srv, k); ok {
+			t.Fatalf("an ingress refusal raised %s", k)
+		}
+	}
+	front.ingress.Store("")
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.NodeAlertTick(start, time.Now())
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); ok {
+		t.Fatal("still open after a good pass")
+	}
+}
+
+// A refusal that drops out of the count between two failed passes (an
+// ingress failing every pass, the refusal's memory older than the slowest
+// retry) does not clear the refused alert: only a good pass seeing nothing
+// refused does (#5909 review, low).
+func TestCredRefusedAlertHoldsAcrossFailedPasses(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	remoteCoreFront(t, h, front)
+	h.srv.CredRefusedWindow = 2 * time.Second // the alert at 1 s
+	start := time.Now()
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "on", start); err != nil {
+		t.Fatal(err)
+	}
+	front.ingress.Store(bedrockOnKeyHub)
+	if err := h.srv.Store.SetFleetSetting(bedrockOnKeyHub, "on", start); err != nil {
+		t.Fatal(err)
+	}
+	_ = credPushPassNow(t, h.srv) // fails on the ingress key; the long key refused by the core
+	h.srv.NodeAlertTick(start, time.Now().Add(1500*time.Millisecond))
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); !ok {
+		t.Fatalf("no refused alert: %+v", h.srv.CredPushState(time.Now().Add(1500*time.Millisecond)))
+	}
+	// past the refusal's memory, no pass in between: the count is 0, the
+	// passes still failing — the alert stays
+	h.srv.NodeAlertTick(start, time.Now().Add(credRefusedTTL+time.Second))
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); !ok {
+		t.Fatal("the refused alert cleared between two failed passes")
+	}
+	front.ingress.Store("")
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.NodeAlertTick(start, time.Now())
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); ok {
+		t.Fatal("still open after a good pass with nothing refused")
+	}
+}

@@ -343,6 +343,26 @@ func NewSealer(key []byte) (*Sealer, error) {
 	return &Sealer{aead: aead, key: append([]byte(nil), key...)}, nil
 }
 
+// Fingerprint names the key without giving it away: the first 8 bytes of
+// HMAC-SHA256(key, "fleet-key-fingerprint"), hex — two places holding the
+// same key print the same 16 characters, and nothing of the key follows.
+func (s *Sealer) Fingerprint() string {
+	if s == nil {
+		return ""
+	}
+	m := hmac.New(sha256.New, s.key)
+	m.Write([]byte("fleet-key-fingerprint"))
+	return fmt.Sprintf("%x", m.Sum(nil)[:8])
+}
+
+// Fingerprint is the vault key's (Sealer.Fingerprint); "" without one.
+func (v *Vault) Fingerprint() string {
+	if v == nil {
+		return ""
+	}
+	return v.Sealer.Fingerprint()
+}
+
 // forPerson is a Sealer under a key of principal's own, derived from this one
 // (HMAC-SHA256 over the purpose and the principal): what it seals opens only
 // under the same principal and purpose, whatever additional data says.
@@ -440,6 +460,14 @@ type Vault struct {
 	// Remotes leases remote sources (§6.1); nil — no row may be one (every
 	// embedded hub: the kind is a remote core's until P2).
 	Remotes RemoteLeaser
+	// Exchange and ProbeSetup are a remote core's half of the browser sign-in
+	// and the setup-token import (docs/dev/CRED-GATEWAY.md §2.16, P2b): the
+	// authorization_code exchange posted from the core's own network, and the
+	// probe that tells a good Claude setup-token from a bad one. nil — the
+	// hub does both itself (every embedded hub): the core's LoginFinish /
+	// ImportToken / PutChecked answer «not configured».
+	Exchange   Exchanger
+	ProbeSetup SetupProbe
 
 	mu    sync.Mutex
 	locks map[string]*sync.Mutex
@@ -569,10 +597,25 @@ func (v *Vault) Put(principal, provider, account string, s Secret) error {
 	l := v.lock(principal, provider, account)
 	l.Lock()
 	defer l.Unlock()
+	return v.putLocked(sl, principal, provider, account, s)
+}
+
+// putLocked is Put's store, under the row's lock (Put, PutRefreshed).
+func (v *Vault) putLocked(sl *Sealer, principal, provider, account string, s Secret) error {
+	return v.putLockedAs(sl, principal, provider, account, s, "")
+}
+
+// putLockedAs is putLocked; a non-empty lineage is the identity the row
+// keeps — PutRefreshed's, whose rotated token began from the pasted one, as
+// a lease's refresh keeps its row's (never a caller's own MeterID).
+func (v *Vault) putLockedAs(sl *Sealer, principal, provider, account string, s Secret, lineage string) error {
 	s.MeterID = credentialID(principal, provider, s)
+	if lineage != "" {
+		s.MeterID = lineage
+	}
 	// Re-importing the currently rotated refresh token keeps its original
 	// identity, even under another label. A different token never inherits it.
-	if s.SetupToken == "" && s.RefreshToken != "" {
+	if lineage == "" && s.SetupToken == "" && s.RefreshToken != "" {
 		rows, err := v.Store.Credentials(principal)
 		if err != nil {
 			return err

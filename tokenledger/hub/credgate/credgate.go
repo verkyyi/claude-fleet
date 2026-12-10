@@ -69,6 +69,18 @@ type Core interface {
 	CanRefresh() bool
 	Refresh(ctx context.Context, provider string, s Secret) (Access, Secret, error)
 
+	// The sign-in and the token import as one call each (§2.16, P2b): the
+	// core mints the flow, exchanges the code and probes the token from its
+	// own network, so with a remote core no verifier, code answer or token
+	// crosses the hub. Who may sign in is the caller's to have judged.
+	// LoginStart / LoginFinish take kind LoginOwn or LoginPool; ImportToken
+	// is the pasted setup-token / refresh token; PutChecked is Put after the
+	// provider was asked. Refusals carry the Code* words (login.go).
+	LoginStart(kind, principal, provider, account string, again bool) (LoginStarted, error)
+	LoginFinish(ctx context.Context, kind, principal, flow, paste string) (*Credential, bool, error)
+	ImportToken(ctx context.Context, owner, provider, account, token string, again bool) (*Credential, bool, error)
+	PutChecked(ctx context.Context, principal, provider, account string, s Secret) error
+
 	// ── P1 ③a: the core's decisions, moved out of hub/api ──────────────────
 	// (docs/dev/CRED-GATEWAY.md §2, §7 ③a). Embedded they read the core's
 	// store, vault, policy source and memory, and ask the host only what
