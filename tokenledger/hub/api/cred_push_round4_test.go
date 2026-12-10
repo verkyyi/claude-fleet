@@ -37,10 +37,31 @@ type coreFront struct {
 	hang     atomic.Bool
 	refuse   atomic.Value // string
 	refusedN atomic.Int64 // pushes refused
+	delay    atomic.Int64 // each answer this late (ns)
+	calls    atomic.Int64 // requests seen
+	oldStamps atomic.Bool // a core older than the keyed stamps read: it refuses one
+	stampsOf  atomic.Int64 // keyed stamps reads seen
 }
 
 func (f *coreFront) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls.Add(1)
+		if d := time.Duration(f.delay.Load()); d > 0 {
+			time.Sleep(d)
+		}
+		if strings.HasSuffix(r.URL.Path, "/keys") {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte(`"args":[[`)) {
+				f.stampsOf.Add(1)
+				if f.oldStamps.Load() {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":"invalid_argument","code":"args"}`))
+					return
+				}
+			}
+		}
 		if f.hang.Load() {
 			_, _ = io.Copy(io.Discard, r.Body) // read, so the server sees the caller give up
 			<-r.Context().Done()               // connected; no answer until the caller gives up
