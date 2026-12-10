@@ -851,8 +851,12 @@ way (`CredPushAlertTick`, `api/cred_push_alerts.go`, on the alerts leader):
 old — before the calls judged by it fail closed — cleared once the core refuses
 none; `credgate_push_failing` once the push has not reached the core for 2
 minutes (or a change has waited that long), cleared by a good pass with nothing
-waiting past 30 s. Subject `core`; the details carry counts and durations, never
-a key. An embedded hub raises neither.
+waiting past 30 s (its detail's `cause`: `unreachable` or `hub`); and
+`credgate_push_ingress` once what stands in front of the core has answered some
+keys with a 4xx and no core code for 2 minutes — every pass fails though the
+core is reached, so `credgate_push_failing` stays down and this one names the keys.
+Subject `core`; the first two carry counts and durations, never a key. An
+embedded hub raises none.
 An artifact a release already in the store carries (same sha256) is hard-linked
 into the cache before the download (`seedMirrorCache`), so every build shares one
 inode and a release costs its tree and its new artifacts; a filesystem without

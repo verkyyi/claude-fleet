@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -24,12 +25,21 @@ import (
 //   - credgate_push_failing: the background push has not reached the core
 //     for credPushFailingAfter (2 minutes; the pusher retries from 1 s up to
 //     every 30 s, so a core restart or a deploy stays under it), or the
-//     oldest change not yet carried has waited that long. Cleared once a pass
-//     is good and nothing has waited longer than CredPushEvery.
+//     oldest change not yet carried has waited that long — the core not
+//     answering (cause "unreachable") or the hub's own read / translation
+//     failing ("hub"). Cleared once a pass is good and nothing has waited
+//     longer than CredPushEvery, or once the only trouble left is the next.
+//   - credgate_push_ingress: what stands in front of the core (an ingress, a
+//     WAF: a 4xx with no core code) has answered for some keys for
+//     credPushFailingAfter, so every pass fails though the core is reached
+//     (#5909 review: it used to read as credgate_push_failing's «cannot reach
+//     the core»). Cleared by a good pass.
 //
-// The details carry counts and durations only, never a document's key (the
-// keys are in the pusher's WARNING lines). An embedded hub (CredRemote nil)
-// reads nothing and raises nothing.
+// credgate_push_refused / _failing carry counts and durations only, never a
+// document's key (the keys are in the pusher's WARNING lines); _ingress names
+// its keys (at most credPushIngressKeys, each cut to credPushIngressKeyMax) —
+// the person must find the rule that blocks them. An embedded hub
+// (CredRemote nil) reads nothing and raises nothing.
 
 // credPushFailingAfter: how long the core may go unreached, or a change
 // uncarried, before credgate_push_failing.
@@ -58,11 +68,26 @@ type credPushRefusedDetail struct {
 
 // credPushFailingDetail is credgate_push_failing's detail.
 type credPushFailingDetail struct {
+	Cause      string    `json:"cause"` // unreachable | hub
 	Failures   int       `json:"failures"`
 	DownSecs   int       `json:"down_s"`
 	BehindSecs int       `json:"behind_s"`
 	LastGood   time.Time `json:"last_good,omitzero"`
 }
+
+// credPushIngressDetail is credgate_push_ingress's detail.
+type credPushIngressDetail struct {
+	Keys       []string `json:"keys"`
+	More       int      `json:"more,omitempty"`
+	OldestSecs int      `json:"oldest_s"`
+}
+
+// The ingress alert names at most credPushIngressKeys keys, each cut to
+// credPushIngressKeyMax bytes.
+const (
+	credPushIngressKeys   = 8
+	credPushIngressKeyMax = 120
+)
 
 // CredPushAlertTick raises and clears the two push alerts from the pusher's
 // own bookkeeping (CredPushState). since is when this replica began leading
@@ -84,6 +109,25 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 		}, now)
 	}
 
+	ingressOnly := st.Failures > 0 && len(st.Ingress) > 0 && !st.Down
+	switch {
+	case st.Failures == 0:
+		s.credPushAlertClear(store.AlertCredgatePushIngress, now)
+	case ingressOnly && st.IngressOldest >= credPushFailingAfter:
+		d := credPushIngressDetail{OldestSecs: int(st.IngressOldest / time.Second)}
+		for i, k := range st.Ingress {
+			if i == credPushIngressKeys {
+				d.More = len(st.Ingress) - i
+				break
+			}
+			if len(k) > credPushIngressKeyMax {
+				k = k[:credPushIngressKeyMax] + "…"
+			}
+			d.Keys = append(d.Keys, k)
+		}
+		s.credPushAlertRaise(store.AlertCredgatePushIngress, d, now)
+	}
+
 	var down time.Duration
 	if st.Failures > 0 {
 		from := st.LastGood
@@ -93,10 +137,16 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 		down = now.Sub(from)
 	}
 	switch {
-	case st.Failures == 0 && st.Behind < CredPushEvery:
+	case st.Failures == 0 && st.Behind < CredPushEvery, ingressOnly:
+		// the ingress alone: credgate_push_ingress says it, not «the core
+		// cannot be reached»
 		s.credPushAlertClear(store.AlertCredgatePushFailing, now)
 	case down >= credPushFailingAfter || st.Behind >= credPushFailingAfter:
-		d := credPushFailingDetail{Failures: st.Failures, DownSecs: int(down / time.Second), BehindSecs: int(st.Behind / time.Second)}
+		cause := "hub"
+		if st.Down {
+			cause = "unreachable"
+		}
+		d := credPushFailingDetail{Cause: cause, Failures: st.Failures, DownSecs: int(down / time.Second), BehindSecs: int(st.Behind / time.Second)}
 		if !st.LastGood.IsZero() {
 			d.LastGood = st.LastGood.UTC()
 		}
@@ -142,6 +192,11 @@ func credPushAlertLine(a store.FleetAlert) string {
 		if json.Unmarshal([]byte(a.Detail), &d) != nil {
 			return ""
 		}
+		if d.Failures > 0 && d.Cause == "hub" {
+			return fmt.Sprintf("hub 已 %d 秒推不出文档（连续 %d 趟失败，原因在 hub 自己：读库或翻译），核心按最后收下的文档判。查 hub 日志的 credgate push 行。"+
+				" · the hub has not pushed for %ds (%d passes failed in a row, on the hub's side: its database read or translation); the core judges by what it last took. Check the hub's credgate push log lines.",
+				d.DownSecs, d.Failures, d.DownSecs, d.Failures)
+		}
 		if d.Failures > 0 {
 			return fmt.Sprintf("hub 已 %d 秒推不到凭据核心（连续 %d 趟失败）：核心按最后收下的文档判，服务运行停着。查核心的 /healthz 和 hub 日志。"+
 				" · the hub has not reached the credential core for %ds (%d passes failed in a row): the core judges by what it last took and service runs are held. Check the core's /healthz and the hub's log.",
@@ -149,6 +204,18 @@ func credPushAlertLine(a store.FleetAlert) string {
 		}
 		return fmt.Sprintf("有改动等了 %d 秒还没推到凭据核心。查 hub 日志。 · a change has waited %ds to reach the credential core. Check the hub's log.",
 			d.BehindSecs, d.BehindSecs)
+	case store.AlertCredgatePushIngress:
+		var d credPushIngressDetail
+		if json.Unmarshal([]byte(a.Detail), &d) != nil || len(d.Keys) == 0 {
+			return ""
+		}
+		keys := strings.Join(d.Keys, "、")
+		if d.More > 0 {
+			keys += fmt.Sprintf(" 等 %d 个", len(d.Keys)+d.More)
+		}
+		return fmt.Sprintf("核心前面的入口（或 WAF）拒了键 %s 已 %d 秒（不是核心拒的，核心看不到它们），每一趟推送都因此算失败；查入口的规则，详情见 hub 日志的 WARNING credgate push 行。"+
+			" · what stands in front of the credential core (an ingress or a WAF) has refused %s for %ds — not the core, which never sees them; every push fails on them. Check the ingress's rules; the hub's WARNING credgate push lines have the details.",
+			keys, d.OldestSecs, strings.Join(d.Keys, ", "), d.OldestSecs)
 	}
 	return ""
 }

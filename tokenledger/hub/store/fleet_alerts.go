@@ -130,6 +130,12 @@ const (
 	// runs are held. Subject "core"; detail current while open; cleared by a
 	// good pass with nothing waiting longer than CredPushEvery.
 	AlertCredgatePushFailing = "credgate_push_failing"
+	// AlertCredgatePushIngress: what stands in front of the remote core (an
+	// ingress, a WAF) has answered some keys with a 4xx and no core code for
+	// credPushFailingAfter, so every push fails though the core is reached.
+	// Subject "core"; the detail names the keys (a bounded list); cleared by
+	// a good pass.
+	AlertCredgatePushIngress = "credgate_push_ingress"
 )
 
 // How a raised row was handed to the hub's notifier (claude-fleet QSSW): ""

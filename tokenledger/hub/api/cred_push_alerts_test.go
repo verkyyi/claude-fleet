@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -147,7 +148,7 @@ func TestCredPushAlertFailing(t *testing.T) {
 		t.Fatal("no credgate_push_failing 3 min into an outage")
 	}
 	var d credPushFailingDetail
-	if err := json.Unmarshal([]byte(detail), &d); err != nil || d.Failures != 3 || d.DownSecs < 179 || d.LastGood.IsZero() {
+	if err := json.Unmarshal([]byte(detail), &d); err != nil || d.Cause != "unreachable" || d.Failures != 3 || d.DownSecs < 179 || d.LastGood.IsZero() {
 		t.Fatalf("detail %s (%v)", detail, err)
 	}
 	if msg := alertMessage(store.FleetAlert{Kind: store.AlertCredgatePushFailing, Subject: credPushAlertSubject, Detail: detail}); !strings.Contains(msg, "推不到凭据核心") || !strings.Contains(msg, "3 passes failed") {
@@ -196,5 +197,79 @@ func TestCredPushAlertEmbeddedNothing(t *testing.T) {
 		if n := countCredPushAlerts(t, h.srv, k); n != 0 {
 			t.Fatalf("embedded raised %s", k)
 		}
+	}
+}
+
+// TestCredPushAlertIngress (#5909 review): what stands in front of the core
+// answers one key 400 with no core code — every pass fails, yet the core is
+// reached. After 2 minutes credgate_push_ingress names that key; never
+// credgate_push_failing's «cannot reach the core», nor credgate_push_refused
+// (no core refused anything). A good pass clears it.
+func TestCredPushAlertIngress(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	remoteCoreFront(t, h, front)
+	start := time.Now()
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err)
+	}
+	front.ingress.Store(bedrockOnKeyHub)
+	if err := h.srv.Store.SetFleetSetting(bedrockOnKeyHub, "on", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		var ci *credIngress
+		if err := credPushPassNow(t, h.srv); !errors.As(err, &ci) {
+			t.Fatalf("pass %d: %v; want the ingress's refusal", i, err)
+		}
+	}
+	if st := h.srv.CredPushState(time.Now()); st.Down || len(st.Ingress) != 1 || st.Ingress[0] != "policy "+bedrockOnKeyHub {
+		t.Fatalf("state %+v", st)
+	}
+	h.srv.NodeAlertTick(start, time.Now().Add(90*time.Second))
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); ok {
+		t.Fatal("raised 90 s in; want 2 min")
+	}
+	h.srv.NodeAlertTick(start, time.Now().Add(3*time.Minute))
+	detail, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress)
+	if !ok {
+		t.Fatal("no credgate_push_ingress 3 min into an ingress refusal")
+	}
+	var d credPushIngressDetail
+	if err := json.Unmarshal([]byte(detail), &d); err != nil || len(d.Keys) != 1 || d.Keys[0] != "policy "+bedrockOnKeyHub || d.OldestSecs < 179 {
+		t.Fatalf("detail %s (%v)", detail, err)
+	}
+	msg := alertMessage(store.FleetAlert{Kind: store.AlertCredgatePushIngress, Subject: credPushAlertSubject, Detail: detail})
+	if !strings.Contains(msg, "核心前面的入口") || !strings.Contains(msg, bedrockOnKeyHub) || !strings.Contains(msg, "WARNING credgate push") {
+		t.Fatalf("pushed line: %s", msg)
+	}
+	for _, k := range []string{store.AlertCredgatePushFailing, store.AlertCredgatePushRefused} {
+		if _, ok := openCredPushAlert(t, h.srv, k); ok {
+			t.Fatalf("an ingress refusal raised %s", k)
+		}
+	}
+	front.ingress.Store("")
+	if err := credPushPassNow(t, h.srv); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.NodeAlertTick(start, time.Now())
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); ok {
+		t.Fatal("still open after a good pass")
+	}
+}
+
+// A refusal the passes keep seeing counts as current between two of them at
+// the pusher's slowest retry (CredPushEvery) — the refused alert does not
+// clear and come back (#5909 review, low).
+func TestCredRefusedKeptBetweenRetries(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	remoteCore(t, h)
+	now := time.Now()
+	h.srv.credEnsured.refuse("policy "+longPoolPause, "sha", "too long", now)
+	if keys := h.srv.credEnsured.refusedKeys(now.Add(CredPushEvery + 5*time.Second)); len(keys) != 1 {
+		t.Fatalf("a refusal seen %s ago dropped: %v", CredPushEvery+5*time.Second, keys)
+	}
+	if keys := h.srv.credEnsured.refusedKeys(now.Add(credRefusedKeepTTL + time.Second)); len(keys) != 0 {
+		t.Fatalf("a refusal not seen for %s still counts: %v", credRefusedKeepTTL, keys)
 	}
 }
