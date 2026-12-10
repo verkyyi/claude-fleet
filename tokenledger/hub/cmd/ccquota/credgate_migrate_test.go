@@ -161,11 +161,26 @@ func TestCredgateMigrateBackGuards(t *testing.T) {
 		&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--source-live") {
 		t.Fatalf("--source-live with --back --yes: %v", err)
 	}
-	// /healthz: an ingress's 503 is no hub; no answer at all cannot tell
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
-	defer front.Close()
-	if err := hubProbe(front.URL, false, &bytes.Buffer{}); err != nil {
-		t.Fatalf("an ingress's 503 refused: %v", err)
+	// /healthz (final review N2): 404 / 421 is no hub; a 5xx or no answer
+	// cannot tell — refused unless --hub-probe-unsure-ok
+	status := func(code int) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(code) }))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	for _, code := range []int{http.StatusNotFound, http.StatusMisdirectedRequest} {
+		if err := hubProbe(status(code), false, &bytes.Buffer{}); err != nil {
+			t.Fatalf("%d refused: %v", code, err)
+		}
+	}
+	for _, code := range []int{http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusInternalServerError} {
+		u := status(code)
+		if err := hubProbe(u, false, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--hub-probe-unsure-ok") {
+			t.Fatalf("%d taken as stopped: %v", code, err)
+		}
+		if err := hubProbe(u, true, &bytes.Buffer{}); err != nil {
+			t.Fatalf("%d with --hub-probe-unsure-ok: %v", code, err)
+		}
 	}
 	gone := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	goneURL := gone.URL
@@ -174,8 +189,19 @@ func TestCredgateMigrateBackGuards(t *testing.T) {
 		&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "did not answer") || count() != 0 {
 		t.Fatalf("no answer taken as stopped: %v", err)
 	}
+	// the two overrides are two flags (N3): the sessions one does not pass the probe
+	if err := credgateMigrateTo([]string{"--back", "--yes", "--hub-stopped", "--hub-sessions-ok", "--hub-url", goneURL, "--hub", hubPath, "--core", corePath},
+		&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "did not answer") || count() != 0 {
+		t.Fatalf("--hub-sessions-ok passed the probe: %v", err)
+	}
 	if err := hubProbe(goneURL, true, &bytes.Buffer{}); err != nil {
-		t.Fatalf("--hub-unsure-ok: %v", err)
+		t.Fatalf("--hub-probe-unsure-ok: %v", err)
+	}
+	if err := credgateMigrateTo([]string{"--hub-sessions-ok", "--hub", hubPath, "--core", corePath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("--hub-sessions-ok without --back")
+	}
+	if err := credgateMigrateTo([]string{"--back", "--replace-core-key", "--hub", hubPath, "--core", corePath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("--replace-core-key with --back")
 	}
 	out.Reset()
 	if err := credgateMigrateTo([]string{"--back", "--yes", "--hub-stopped", "--hub", hubPath, "--core", corePath}, &out); err != nil || count() != 1 {
@@ -191,5 +217,35 @@ func TestMoveEndName(t *testing.T) {
 		if got := moveEndName(in); got != want {
 			t.Fatalf("%q → %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestCredgateMigrateReplaceCoreKey (final review N4): a core database with a
+// data key of its own and no source is refused unless --replace-core-key.
+func TestCredgateMigrateReplaceCoreKey(t *testing.T) {
+	dir := t.TempDir()
+	hubPath, corePath := filepath.Join(dir, "hub.db"), filepath.Join(dir, "core.db")
+	for path, wrapped := range map[string]string{hubPath: "hub-key", corePath: "core-own"} {
+		st, err := store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.EnsureNodes(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.InstallVaultKey(store.VaultKey{KMSKeyID: "alias/" + wrapped, Wrapped: wrapped, CreatedAt: time.Now()}, nil); err != nil {
+			t.Fatal(err)
+		}
+		st.Close()
+		time.Sleep(1100 * time.Millisecond) // a different created_at (second precision)
+	}
+	var out bytes.Buffer
+	if err := credgateMigrateTo([]string{"--hub", hubPath, "--core", corePath}, &out); err == nil || !strings.Contains(out.String(), "--replace-core-key") {
+		t.Fatalf("a core's own key replaced without asking: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	if err := credgateMigrateTo([]string{"--hub", hubPath, "--core", corePath, "--replace-core-key"}, &out); err != nil ||
+		!strings.Contains(out.String(), "restart the core") {
+		t.Fatalf("--replace-core-key: %v\n%s", err, out.String())
 	}
 }
