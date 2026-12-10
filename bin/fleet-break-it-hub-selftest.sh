@@ -3723,7 +3723,7 @@ drill_credgate_shared_refused_unbounded() {
   credgate_has api/cred_ensure.go 'func (s *Server) credStaleFor(' "a shared document refused for ever is never bounded" || return 1
   credgate_has api/cred_push.go 'func (s *Server) credAckWrite(' "an ungated tightening answers a plain 200 while not at the core" || return 1
   credgate_go '远程接法：共用文档被真的核心拒收，窗口内照过、过了窗口签发 / 续期 / 预检 / 租约 503 refused_stale，每趟一行 WARNING、/healthz 带时长；组织预算只挡成员；闸门外的写入答 202（go test）' \
-    '^(TestCredRefusedSharedFailsClosed|TestCredRefusedScope|TestCredAckWriteRefused|TestCredAckPaths202|TestCredLivePassPastWindowGap|TestCredRefusedEmbeddedNothing)$' ./hub/api || return 1
+    '^(TestCredRefusedSharedFailsClosed|TestCredRefusedScope|TestCredAckWriteRefused|TestCredAckPaths202|TestCredRefusedEmbeddedNothing)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3755,8 +3755,8 @@ drill_credgate_leader_misses_refusal() {
   CAP=120; local t0
   t0=$(now)
   credgate_has api/svc_runs.go 's.credDocsEnsure(ctx, p, svcRunMachine)' "the leader starts runs the core will refuse" || return 1
-  credgate_go '远程接法：服务自己的文档被拒、看到的是另一个副本：领头副本起运行前先问核心，运行留在队列，核心收下后照起（go test）' \
-    '^TestSvcDispatchLearnsOtherReplicaRefusal$' ./hub/api || return 1
+  credgate_go '远程接法：服务自己的文档被拒、看到的是另一个副本：领头副本起运行前先问核心，运行留在队列，核心收下后照起；核心挂住时一轮最多等两次（go test）' \
+    '^(TestSvcDispatchLearnsOtherReplicaRefusal|TestSvcDispatchHungCoreEndsTick)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3789,8 +3789,33 @@ drill_credgate_ack_unauth_translation() {
   t0=$(now)
   credgate_has api/cred_push.go 'func (s *Server) credGateAuthed(' "a gated path translates before its route's authentication" || return 1
   credgate_has api/cred_push.go 'func (s *Server) credAckPass(' "every ack write runs a whole pass of its own" || return 1
-  credgate_go '远程接法：没有凭据的 POST 一次翻译都不做；12 个并发的 ack 写入同时在飞的推送不超过 1 趟（go test）' \
-    '^(TestCredGateUnauthTranslatesNothing|TestCredAckWritesOnePass)$' ./hub/api || return 1
+  credgate_go '远程接法：没有凭据、不是管理员的 POST 一次翻译都不做；12 个并发的 ack 写入同时在飞的推送不超过 1 趟（go test）' \
+    '^(TestCredGateUnauthTranslatesNothing|TestCredGateNonAdminTranslatesNothing|TestCredAckWritesOnePass)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-live-pass-past-window: a pass minted before a shared document
+# was refused past the window keeps resolving at the core — it is revoked
+# there, once per refusal, in the scope a new call fails closed in.
+drill_credgate_live_pass_past_window() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_sweep.go 'func (s *Server) credStaleSweep(' "a live pass resolves against a document refused past the window" || return 1
+  credgate_has store/cred_docs_gen.go 'CREATE TABLE IF NOT EXISTS credgate_refused_swept' "every replica sweeps a refusal on its own" || return 1
+  credgate_go '远程接法：窗口前签的通行证过了窗口在核心被吊销、中心代理解析不到；只扫一次（另一副本也不再扫）；组织预算只吊销成员的（go test）' \
+    '^(TestCredLivePassRevokedPastWindow|TestCredSweepOrgMembers|TestCredPassScopeMatches|TestCredRefusedEmbeddedNothing)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-refused-clock-races: the refusal clock's write fails, another
+# replica records a newer refusal mid-ensure, an ack write races the pusher.
+drill_credgate_refused_clock_races() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_ensure.go 'func (e *credEnsureState) stillRefused(' "a failed clock write restarts the window" || return 1
+  credgate_has api/cred_ensure.go 'func (e *credEnsureState) took(hk string, read time.Time)' "an ensure clears another replica's newer refusal" || return 1
+  credgate_go '远程接法：钟写失败后再写、不重新起钟；库里留最早的；ensure 只清它读库前的；推送器在跑时被拒的 ack 写入都是 202；一秒一读（go test）' \
+    '^(TestCredRefusedClockWriteFailed|TestCredRefusedMarkKeepsEarliest|TestCredTookKeepsNewerRefusal|TestCredAckRacesPusher|TestCredRefusedReadCached|TestCredRemoteInitConcurrent)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
