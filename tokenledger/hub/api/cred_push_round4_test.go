@@ -41,6 +41,7 @@ type coreFront struct {
 	calls     atomic.Int64 // requests seen
 	oldStamps atomic.Bool  // a core older than the keyed stamps read: it refuses one
 	stampsOf  atomic.Int64 // keyed stamps reads seen
+	refuseAll atomic.Bool  // every push of a body refused
 }
 
 func (f *coreFront) wrap(next http.Handler) http.Handler {
@@ -66,6 +67,17 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 			_, _ = io.Copy(io.Discard, r.Body) // read, so the server sees the caller give up
 			<-r.Context().Done()               // connected; no answer until the caller gives up
 			return
+		}
+		if f.refuseAll.Load() {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte(`"body":`)) {
+				f.refusedN.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_argument","code":"refused_by_test"}`))
+				return
+			}
 		}
 		if k, _ := f.refuse.Load().(string); k != "" {
 			body, _ := io.ReadAll(r.Body)
@@ -658,8 +670,10 @@ func TestCredPushCoreHangs(t *testing.T) {
 	// (ForgetPass): it waits for the core's answer — this rig's one 2 s
 	// attempt (production: 10 s, retried twice) — a revoking write never
 	// returns before the core forgot (round 5, F7)
+	// (it moved the documents' write generation, so with the core silent it
+	// may say 202: telling a no-op apart would take a translation, M-c)
 	t0 := time.Now()
-	if code, out := h.post(t, OrgsPath, map[string]any{"org_id": "acme"}); code != 200 {
+	if code, out := h.post(t, OrgsPath, map[string]any{"org_id": "acme"}); code != 200 && code != 202 {
 		t.Fatal(code, out)
 	}
 	if el := time.Since(t0); el > 3*time.Second {

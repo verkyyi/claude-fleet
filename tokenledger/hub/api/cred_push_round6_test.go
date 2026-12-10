@@ -464,33 +464,75 @@ func TestSvcDispatchLearnsOtherReplicaRefusal(t *testing.T) {
 	}
 }
 
-// TestRunnerTurnReturnedWhenCoreRefuses (L9): the task runner's own machine
-// document refused by the core — every hosted turn's pass would be refused —
-// puts a claimed turn back in the queue unspent instead of ending it
-// infra_error, at most runnerReturnsMax times; then it ends as before.
+// TestRunnerTurnReturnedWhenCoreRefuses (L9, L-2): the task runner's own
+// machine document refused by the core — every hosted turn's pass would be
+// refused — puts a claimed turn back in the queue unspent instead of ending
+// it infra_error. Under a runner's real rhythm (a poll every few seconds) a
+// returned turn is held back from the claims for its back-off, so the polls
+// in between neither return nor spend it; it is returned again once the hold
+// runs out, and ends infra_error only runnerReturnsSpan after its first
+// return.
 func TestRunnerTurnReturnedWhenCoreRefuses(t *testing.T) {
 	h, tok := runnerRig(t)
 	runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on")
 	id := runnerNewTask(t, h, pAlice, "k", "hello")
+	tid := store.ParseRunnerTaskRef(id)
 	front := &coreFront{}
 	remoteCoreFront(t, h, front)
 	front.refuse.Store(credgate.PolicyMachineNS + taskRunnerMachine)
-	for i := 0; i < runnerReturnsMax; i++ {
-		if got := runnerClaim(t, h, tok, "r1", 1); len(got) != 0 {
-			t.Fatalf("claim %d handed out a turn with no pass: %v", i, got)
+	queuedOK := func(when string) {
+		t.Helper()
+		if row := runnerRowOf(t, h, pAlice, id); row.State != "queued" {
+			t.Fatalf("%s: %+v", when, row)
 		}
-		row := runnerRowOf(t, h, pAlice, id)
-		if row.State != "queued" {
-			t.Fatalf("after return %d: %+v", i, row)
-		}
-		tt, err := h.srv.Store.RunnerTask(store.ParseRunnerTaskRef(id))
-		if err != nil || tt.Attempt != 0 {
-			t.Fatalf("a returned turn spent an attempt: %d %v", tt.Attempt, err)
+		if tt, err := h.srv.Store.RunnerTask(tid); err != nil || tt.Attempt != 0 {
+			t.Fatalf("%s: a returned turn spent an attempt: %d %v", when, tt.Attempt, err)
 		}
 	}
+	returns := func() int {
+		h.srv.runnerReturns.mu.Lock()
+		defer h.srv.runnerReturns.mu.Unlock()
+		return h.srv.runnerReturns.m[tid].n
+	}
+	// shift moves the book d into the past: d of the runner's time went by
+	shift := func(d time.Duration) {
+		h.srv.runnerReturns.mu.Lock()
+		r := h.srv.runnerReturns.m[tid]
+		r.first, r.until = r.first.Add(-d), r.until.Add(-d)
+		h.srv.runnerReturns.m[tid] = r
+		h.srv.runnerReturns.mu.Unlock()
+	}
+	if got := runnerClaim(t, h, tok, "r1", 1); len(got) != 0 {
+		t.Fatalf("a turn with no pass handed out: %v", got)
+	}
+	queuedOK("the first return")
+	// polls during the hold: nothing claimed, nothing returned
+	for i := 0; i < 10; i++ {
+		if got := runnerClaim(t, h, tok, "r1", 1); len(got) != 0 {
+			t.Fatalf("poll %d during the hold handed out %v", i, got)
+		}
+	}
+	if n := returns(); n != 1 {
+		t.Fatalf("polls during the hold returned it %d times; want 1", n)
+	}
+	queuedOK("polls during the hold")
+	// a poll every 5 s for 14 minutes: returned only as each hold runs out
+	// (5 s doubling to 2 min) — a handful, not one per poll
+	polls := 0
+	for el := 5 * time.Second; el < 14*time.Minute; el += 5 * time.Second {
+		shift(5 * time.Second)
+		runnerClaim(t, h, tok, "r1", 1)
+		polls++
+	}
+	queuedOK("14 minutes of polls")
+	if n := returns(); n < 3 || n > 15 || n >= polls/4 {
+		t.Fatalf("%d polls returned it %d times; want only as each hold ran out", polls, n)
+	}
+	// past the span: it ends as before
+	shift(2 * time.Minute)
 	runnerClaim(t, h, tok, "r1", 1)
 	if row := runnerRowOf(t, h, pAlice, id); row.State != "failed" {
-		t.Fatalf("past %d returns: %+v; want failed (infra_error)", runnerReturnsMax, row)
+		t.Fatalf("past %s: %+v; want failed (infra_error)", runnerReturnsSpan, row)
 	}
 }
 
