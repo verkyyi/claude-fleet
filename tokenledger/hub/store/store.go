@@ -118,6 +118,23 @@ func Open(path string) (*Store, error) {
 	return openStore(sqliteDialect, path, "sqlite "+path)
 }
 
+// OpenExisting opens the database Open would open at path — with no schema
+// pass, no migration and no backfill: a tool that rewrites rows of a hub's
+// database (credgate reseal-hub) and must leave its schema to the hub's own
+// version. A SQLite file that does not exist is an error, never created.
+func OpenExisting(path string) (*Store, error) {
+	if url := dbURL(path); url != "" {
+		if !isPostgresURL(url) {
+			return nil, fmt.Errorf("%s must be a postgres:// connection string", envDBURL)
+		}
+		return openStoreApplied(postgresDialect, url, "postgres", true)
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	return openStoreApplied(sqliteDialect, path, "sqlite "+path, true)
+}
+
 // openPool opens one pool on the database: the writer, or (readOnly) the
 // readers.
 func openPool(d dialect, src string, readOnly bool) (*sql.DB, error) {

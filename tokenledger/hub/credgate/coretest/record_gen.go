@@ -174,6 +174,11 @@ func (r *recorder) ImportBrowser(a0 context.Context, a1 string, a2 string, a3 st
 	return r.c.ImportBrowser(a0, a1, a2, a3, a4, a5, a6)
 }
 
+func (r *recorder) ImportToken(a0 context.Context, a1 string, a2 string, a3 string, a4 string, a5 bool) (*corestore.Credential, bool, error) {
+	r.note("ImportToken")
+	return r.c.ImportToken(a0, a1, a2, a3, a4, a5)
+}
+
 func (r *recorder) InspectPass(a0 credgate.Claims, a1 credgate.InspectRequest, a2 string, a3 time.Time) (map[string]interface{}, bool) {
 	r.note("InspectPass")
 	return r.c.InspectPass(a0, a1, a2, a3)
@@ -217,6 +222,16 @@ func (r *recorder) LiveEndpointPasses(a0 string, a1 time.Time, a2 time.Time) (in
 func (r *recorder) Locked() *credvault.LockState {
 	r.note("Locked")
 	return r.c.Locked()
+}
+
+func (r *recorder) LoginFinish(a0 context.Context, a1 string, a2 string, a3 string, a4 string) (*corestore.Credential, bool, error) {
+	r.note("LoginFinish")
+	return r.c.LoginFinish(a0, a1, a2, a3, a4)
+}
+
+func (r *recorder) LoginStart(a0 string, a1 string, a2 string, a3 string, a4 bool) (credgate.LoginStarted, error) {
+	r.note("LoginStart")
+	return r.c.LoginStart(a0, a1, a2, a3, a4)
 }
 
 func (r *recorder) MarkReauth(a0 string, a1 string, a2 string, a3 string, a4 string, a5 string, a6 time.Time) (bool, error) {
@@ -327,6 +342,11 @@ func (r *recorder) PricedUsage(a0 string, a1 time.Time) ([]corestore.PersonModel
 func (r *recorder) Put(a0 string, a1 string, a2 string, a3 credvault.Secret) error {
 	r.note("Put")
 	return r.c.Put(a0, a1, a2, a3)
+}
+
+func (r *recorder) PutChecked(a0 context.Context, a1 string, a2 string, a3 string, a4 credvault.Secret) error {
+	r.note("PutChecked")
+	return r.c.PutChecked(a0, a1, a2, a3, a4)
 }
 
 func (r *recorder) QuotaRead(a0 string) (*corestore.CredentialQuotaRead, error) {

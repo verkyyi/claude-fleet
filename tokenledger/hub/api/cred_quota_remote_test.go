@@ -53,7 +53,8 @@ func remoteVaultCore(t *testing.T, h *harness, ref credvault.Refresher) (*store.
 	if err != nil {
 		t.Fatal(err)
 	}
-	vault := &credvault.Vault{Store: st, Sealer: sealer, Refresher: ref}
+	// the checked put (#5908) probes a setup token: this core accepts every one
+	vault := &credvault.Vault{Store: st, Sealer: sealer, Refresher: ref, ProbeSetup: func(context.Context, string) error { return nil }}
 	core := server.New(server.Config{ID: "credgate-test", Store: st, Vault: vault, SessionKey: make([]byte, 32), Logf: t.Logf})
 	srv := httptest.NewServer(core)
 	t.Cleanup(srv.Close)

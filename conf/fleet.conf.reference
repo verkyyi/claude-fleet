@@ -2925,6 +2925,12 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #                                 relay is refused at start — CRED-GATEWAY.md §5.6)
 #   CCQUOTA_CREDGATE_QUOTA_INTERVAL  between the core's reads · 可选 (5m, at least 1m;
 #                                 the hub's CCQUOTA_FLEET_HUB_QUOTA_INTERVAL the same)
+#   CCQUOTA_CREDGATE_CLAUDE_PROBE_URL  where the core probes a pasted Claude setup-token
+#                                 (POST /v1/admin/subscriptions/token, a checked put) ·
+#                                 可选 (Anthropic's messages endpoint) · a fake provider's
+#                                 address in a test; the browser sign-in's code goes to
+#                                 CCQUOTA_FLEET_CLAUDE_TOKEN_URL / _CODEX_TOKEN_URL as the
+#                                 hub's did (CRED-GATEWAY.md §2.16)
 # The central proxy pointed at that core instead of the hub (CRED-GATEWAY.md §5.4,
 # ⑤a; unset — the hub — the proxy sends its bearer alone, as before):
 #   CCQUOTA_CREDPROXY_CLAIMS_KEY[_FILE]  the proxy's claims key, an Ed25519 seed

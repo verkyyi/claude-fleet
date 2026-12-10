@@ -63,7 +63,8 @@ func (c *clock) add(d time.Duration) {
 
 // refresher is the provider, scripted by the refresh token: "rt-dead…" is
 // refused for good (a new login is needed), "rt-unavail…" cannot be asked,
-// anything else answers "AT-" + the token, valid for an hour on the core's
+// "rt-rotate…" rotates (the answer carries the token + "-next"), anything
+// else answers "AT-" + the token, valid for an hour on the core's
 // clock.
 type refresher struct{ clk *clock }
 
@@ -75,7 +76,41 @@ func (f refresher) Refresh(_ context.Context, provider string, s credvault.Secre
 		return credvault.Access{}, s, credvault.ErrRefreshUnavailable
 	}
 	exp := f.clk.now().Add(time.Hour)
-	return credvault.Access{AccessToken: "AT-" + s.RefreshToken, AccountID: s.AccountID, ExpiresAt: &exp}, s, nil
+	next := s
+	if strings.HasPrefix(s.RefreshToken, "rt-rotate") {
+		next.RefreshToken = s.RefreshToken + "-next"
+	}
+	return credvault.Access{AccessToken: "AT-" + s.RefreshToken, AccountID: s.AccountID, ExpiresAt: &exp}, next, nil
+}
+
+// exchange is the provider's token endpoint, scripted by the code:
+// "code-bad" is refused (invalid_grant), "code-down" cannot be asked, any
+// other answers a whole grant.
+func exchange(_ context.Context, provider string, form map[string]string, _ string) (int, []byte, error) {
+	switch form["code"] {
+	case "code-bad":
+		return 400, []byte(`{"error":"invalid_grant","error_description":"words the provider chose"}`), nil
+	case "code-down":
+		return 503, []byte(`upstream page`), nil
+	}
+	return 200, []byte(`{"access_token":"AT-login","refresh_token":"rt-login-` + provider + `","expires_in":3600,"scope":"user:inference","id_token":"` + loginIDToken + `"}`), nil
+}
+
+// loginIDToken is a ChatGPT id_token naming an account and a plan (the
+// signature is not read).
+var loginIDToken = "e30." + base64.RawURLEncoding.EncodeToString([]byte(
+	`{"https://api.openai.com/auth":{"chatgpt_account_id":"acct-login","chatgpt_plan_type":"plus"}}`)) + ".sig"
+
+// probe is the messages endpoint, scripted by the setup-token: "…bad…" is
+// refused, "…down…" cannot be asked, any other is good.
+func probe(_ context.Context, token string) error {
+	switch {
+	case strings.Contains(token, "bad"):
+		return credvault.ErrTokenInvalid
+	case strings.Contains(token, "down"):
+		return errors.New("unreachable")
+	}
+	return nil
 }
 
 // lender is the lending core of a remote source: a URL naming "withdrawn"
@@ -125,7 +160,8 @@ func newCore(t *testing.T, name string, clk *clock, on bool) *core {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c.vault = &credvault.Vault{Store: st, Sealer: sealer, Refresher: refresher{clk}, Remotes: lender{clk}, Now: clk.now}
+		c.vault = &credvault.Vault{Store: st, Sealer: sealer, Refresher: refresher{clk}, Remotes: lender{clk}, Now: clk.now,
+			Exchange: exchange, ProbeSetup: probe}
 		cfg.Vault = c.vault
 		cfg.SessionKey = seed(3)
 		cfg.SignKey = ed25519.NewKeyFromSeed(seed(5))
@@ -275,5 +311,3 @@ func dial(t *testing.T, c *core) *credgate.Remote {
 	}
 	return rem
 }
-
-var _ = errors.Is

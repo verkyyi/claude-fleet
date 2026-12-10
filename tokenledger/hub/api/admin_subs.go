@@ -23,7 +23,7 @@ const (
 	AdminSubsFinishPath  = "/v1/admin/subscriptions/login/finish"
 	AdminSubsTokenPath   = "/v1/admin/subscriptions/token"
 	AdminSubsRefreshPath = "/v1/admin/subscriptions/refresh"
-	adminSubPurpose      = "admin-pool-login"
+	adminSubPurpose      = credgate.PoolLoginPurpose
 )
 
 // A Claude pool subscription comes in one way only: the long-lived token
@@ -70,7 +70,7 @@ func (s *Server) handleAdminSubsLogin(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 400, errAdminClaudeWeb)
 		return
 	}
-	if s.OAuthExchange == nil {
+	if s.OAuthExchange == nil && s.CredRemote == nil {
 		httpError(w, 503, "授权服务暂不可用，请稍后重试")
 		return
 	}
@@ -85,6 +85,10 @@ func (s *Server) handleAdminSubsLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil && req.Again {
 		httpError(w, 404, "待更新订阅不存在")
+		return
+	}
+	if s.CredRemote != nil { // the core mints the flow (cred_login_remote.go)
+		s.remoteLoginStart(w, credgate.LoginPool, actorOf(r), req.Provider, req.Account, req.Again, adminLoginWords)
 		return
 	}
 	note := meSubLogin{Provider: req.Provider, Account: req.Account, Again: req.Again, Verifier: randURL(32), State: randURL(16), Expires: time.Now().Add(meSubLoginTTL).UTC()}
@@ -103,6 +107,10 @@ func (s *Server) handleAdminSubsFinish(w http.ResponseWriter, r *http.Request) {
 		Paste string `json:"paste"`
 	}
 	if !s.adminSubRequest(w, r, &req) {
+		return
+	}
+	if s.CredRemote != nil { // the core finishes it (cred_login_remote.go)
+		s.remoteAdminFinish(w, r, req.Flow, req.Paste)
 		return
 	}
 	blob, err := base64.RawURLEncoding.DecodeString(req.Flow)
@@ -273,6 +281,10 @@ func (s *Server) handleAdminSubsToken(w http.ResponseWriter, r *http.Request) {
 	req.Token = strings.TrimSpace(req.Token)
 	if !validAdminSub(req.Provider, req.Account) || req.Token == "" {
 		httpError(w, 400, "请选择服务、填写名称与 OAuth Token")
+		return
+	}
+	if s.CredRemote != nil { // probed and kept by the core (cred_login_remote.go)
+		s.remoteAdminToken(w, r, req.Provider, req.Account, req.Token, req.Again)
 		return
 	}
 	c, duplicate, err := s.cred().ImportBrowser(r.Context(), store.PoolPrincipal, req.Provider, req.Account, req.Token, req.Again,

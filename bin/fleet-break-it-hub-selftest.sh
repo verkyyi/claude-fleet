@@ -281,6 +281,8 @@
 #   credgate-push-lag                               tokenledger/hub/api cred_push.go (RunCredPush's wake, backoff,
 #                                                   credPushHealth), cred_ensure.go (ensuringCore); store
 #                                                   cred_docs_gen.go; go test
+#   credgate-cutover-hub-sealed                     tokenledger/hub api hub_reseal.go (ResealHub), store
+#                                                   hub_sealed.go, cmd/ccquota credgate_reseal.go; go test
 #   credgate-push-replicas                          tokenledger/hub/api cred_push.go (pushPass: credgate_push_seq,
 #                                                   uncached read, stale ⇒ re-read); store cred_docs_gen.go; go test
 #   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed,
@@ -3385,6 +3387,20 @@ drill_credgate_down() {
   SECS=$(since "$t0")
 }
 
+# ---- credgate-cutover-hub-sealed: a hub switched to a remote core (or back)
+# with its own blobs — chat copies, LivePage keys, trial conversations — still
+# under the other key. `ccquota credgate reseal-hub` moves them, either way.
+drill_credgate_cutover_hub_sealed() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/hub_reseal.go 'func ResealHub(st *store.Store, from, to hubseal.Sealer, dry bool) ([]HubResealTable, error)' "no re-seal of the hub's own blobs" || return 1
+  credgate_has store/hub_sealed.go 'AND sealed = ?' "the swap overwrites a blob written since the read" || return 1
+  credgate_has cmd/ccquota/credgate.go 'return credgateReseal(args[1:])' "the credgate command has no reseal-hub" || return 1
+  credgate_go '保险箱 key 封的聊天副本 / 活页 key / 试用对话：重封到 hub 自己的 key 后远程接法下打得开、--back 重封回来内嵌打得开；重跑不再写、两把都打不开的留着计数、读之后又写过的不覆盖、两把 key 一样拒绝（go test）' \
+    '^(TestResealHub.*|TestHubSealed.*|TestHubReseal.*|TestOpenExisting|TestCredgateReseal.*)$' ./hub/api ./hub/store ./hub/cmd/ccquota || return 1
+  SECS=$(since "$t0")
+}
+
 # ---- credgate-claim-replay: one request lifted off the wire and sent again,
 # onto another route, with another body: refused 401 every time, nothing done twice.
 drill_credgate_claim_replay() {
@@ -3523,6 +3539,23 @@ drill_credgate_usage_callback_abuse() {
   credgate_has credgate/server/server.go 'past := revoked && now.After(revokedAt.Add(UsageGrace))' "a pass revoked mid-request has its usage dropped" || return 1
   credgate_go '过期超过宽限 → 403 usage_pass_expired；撤销超过宽限 → 403 usage_pass_revoked，请求中途撤销的照收、照计预算；不是这张通行证在这个 provider 下绑过的账号 → 403 usage_account_not_bound；没走过回退的 source=bedrock → 403 usage_not_fallback；超上限 → 400 usage_out_of_range；拒的都不入账（go test）' \
     '^(TestUsageAccountBound|TestUsageOldPassFillsBudget|TestUsageRevokedMidRequest|TestUsageRevokedEarliest|TestUsageRevokedUnstamped|TestUsageBedrockWithoutFallback|TestUsageFieldCaps)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-remote-login-retry: with a remote core, the admin's pasted
+# token, the Codex web sign-in and a member's own sign-in all go through the
+# core (§2.16); a bad token is refused on the spot, a checked put too; a core
+# without the routes answers «远程接法不支持», never «稍后重试».
+drill_credgate_remote_login_retry() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_login_remote.go 'errRemoteLoginUnsupported' "no explicit unsupported answer for the remote login roads" || return 1
+  credgate_has credgate/login.go 'func (e embedded) ImportToken(' "the core has no token import" || return 1
+  credgate_go '远程接法：粘贴令牌经核心探测（坏的 422 不保存）、Codex 网页登录与个人订阅由核心交换、put 先问上游（坏的 400）、旧核心答 501「远程接法不支持」（真核心，go test）' \
+    '^TestCredgateRemote(AdminToken|AdminWebLogin|MeLogin|PutChecked|LoginOldCore|LoginCoreDown)$' ./hub/api || return 1
+  credgate_has credvault/putrefreshed.go 'func (v *Vault) PutRefreshed(' "a checked put refreshes outside the vault's lock" || return 1
+  credgate_go '核心：put 的续期走保险箱带锁的路，已存的令牌不再续、已轮换的令牌答 token_spent、打不开的行在续期前就失败、锁有上限、存失败重试不丢轮换后的令牌；存储失败答 503；探测的 403 判「无法验证」（go test）' \
+    '^(TestPutRefreshed(StoresRotated|StoreFails|BesideLease|UnopenableRowSpendsNothing|LockBudget)|TestPutCheckedStoreAnswers|TestClaudeSetupProbeStatuses)$' ./hub/credvault ./hub/credgate || return 1
   SECS=$(since "$t0")
 }
 
@@ -3744,6 +3777,20 @@ drill_credgate_shared_refused_unbounded() {
   credgate_has api/cred_push.go 'func (s *Server) credAckWrite(' "an ungated tightening answers a plain 200 while not at the core" || return 1
   credgate_go '远程接法：共用文档被真的核心拒收，窗口内照过、过了窗口签发 / 续期 / 预检 / 租约 503 refused_stale，每趟一行 WARNING、/healthz 带时长；组织预算只挡成员；闸门外的写入答 202（go test）' \
     '^(TestCredRefusedSharedFailsClosed|TestCredRefusedScope|TestCredAckWriteRefused|TestCredAckPaths202|TestCredRefusedEmbeddedNothing)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-push-refused-silent: a document the core refuses, or a core
+# the push cannot reach, is said on the hub's alert channel before it blocks
+# anyone — not only on /healthz and in a log line nobody reads.
+drill_credgate_push_refused_silent() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/fleet_alerts.go 's.CredPushAlertTick(since, now)' "the push's trouble never reaches the alert channel" || return 1
+  credgate_has api/cred_push_alerts.go 'min(credPushRefusedAlertMax, window/2)' "the refused alert can come after the window" || return 1
+  credgate_has api/cred_push_alerts.go 'store.AlertCredgatePushIngress' "an ingress refusing keys reads as the core unreachable" || return 1
+  credgate_go '远程接法：真的核心拒收共用文档满 60 秒起 credgate_push_refused、详情不带键、核心不拒就撤；核心停了满 2 分钟起 credgate_push_failing、好的一趟撤；内嵌什么都不起（go test）' \
+    '^(TestCredPushAlertRefused|TestCredPushAlertFailing|TestCredPushAlertEmbeddedNothing|TestCredPushAlertIngress|TestCredRefusedAlertHoldsAcrossFailedPasses)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 

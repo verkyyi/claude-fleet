@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
@@ -650,6 +651,9 @@ func (r *run) suite() {
 	r.rec("hubpass.svc.expired", sv)
 	r.must("hubpass.svc.expired", !sv.Valid && sv.Reason == "expired", "%+v", sv)
 
+	// ---- the sign-in and the token import (§2.16, P2b): both ways alike
+	r.logins(ctx)
+
 	// ---- known differences that need a call of their own (known.go)
 	// a caller's now in the future: a remote core reads its own clock
 	fp, fwhy := c.ParsePass(tok, now().Add(48*time.Hour))
@@ -659,6 +663,124 @@ func (r *run) suite() {
 	forged.ID = "no-such-pass"
 	ftok, err := c.SignPass(forged)
 	r.rec("sign.unrecorded", ftok != "", e(err))
+}
+
+// logins runs the sign-in, the token import and the checked put against the
+// fixtures' fake provider (fixtures.go: exchange, probe).
+func (r *run) logins(ctx context.Context) {
+	c := r.c
+	var rf *credgate.Refusal
+	refusal := func(err error, status int, code string) bool {
+		return errors.As(err, &rf) && rf.Status == status && rf.Code == code
+	}
+	start := func(step, kind, principal, provider, account string) (credgate.LoginStarted, string) {
+		ls, err := c.LoginStart(kind, principal, provider, account, false)
+		r.note("flow", ls.Flow)
+		u, _ := url.Parse(ls.AuthorizeURL)
+		q := u.Query()
+		state := q.Get("state")
+		// the run's random state and challenge out of the page's address
+		shown := ls
+		q.Del("state")
+		q.Del("code_challenge")
+		u.RawQuery = q.Encode()
+		shown.AuthorizeURL = u.String()
+		r.rec(step, shown, e(err))
+		r.must(step, err == nil && ls.Flow != "" && state != "", "%+v %v", ls, err)
+		return ls, state
+	}
+	ls, state := start("login.start", credgate.LoginOwn, person, credgate.Claude, "own-web")
+	r.must("login.start", ls.Paste == "code", "paste %q", ls.Paste)
+	_, err := c.LoginStart(credgate.LoginPool, "admin", credgate.Claude, "web", false)
+	r.rec("login.start-pool-claude", e(err))
+	r.must("login.start-pool-claude", refusal(err, 400, credgate.CodeLoginClaudeWeb), "%v", err)
+
+	got, dup, err := c.LoginFinish(ctx, credgate.LoginOwn, "gh:2", ls.Flow, "code-good#"+state)
+	r.rec("login.finish-other", got, dup, e(err))
+	r.must("login.finish-other", refusal(err, 410, credgate.CodeLoginExpired), "%v", err)
+	got, dup, err = c.LoginFinish(ctx, credgate.LoginPool, person, ls.Flow, "code-good#"+state)
+	r.rec("login.finish-kind", got, dup, e(err))
+	r.must("login.finish-kind", refusal(err, 410, credgate.CodeLoginExpired), "%v", err)
+	got, dup, err = c.LoginFinish(ctx, credgate.LoginOwn, person, ls.Flow, "code-good#another-state")
+	r.rec("login.finish-paste", got, dup, e(err))
+	r.must("login.finish-paste", refusal(err, 422, credgate.CodeLoginPaste), "%v", err)
+	got, dup, err = c.LoginFinish(ctx, credgate.LoginOwn, person, ls.Flow, "code-good#"+state)
+	r.rec("login.finish", got, dup, e(err))
+	r.must("login.finish", err == nil && got != nil && got.Account == "own-web" && got.PrincipalID == person, "%+v %v", got, err)
+	got, dup, err = c.LoginFinish(ctx, credgate.LoginOwn, person, ls.Flow, "code-good#"+state)
+	r.rec("login.finish-again", got, dup, e(err))
+	r.must("login.finish-again", refusal(err, 410, credgate.CodeLoginUsed), "%v", err)
+	ls, state = start("login.start-refused", credgate.LoginOwn, person, credgate.Codex, "own-refused")
+	got, dup, err = c.LoginFinish(ctx, credgate.LoginOwn, person, ls.Flow, "http://localhost:1455/auth/callback?code=code-bad&state="+state)
+	r.rec("login.finish-refused", got, dup, e(err))
+	r.must("login.finish-refused", refusal(err, 422, credgate.CodeLoginRefused) && rf.Message == "invalid_grant", "%v", err)
+	ls, state = start("login.start-down", credgate.LoginOwn, person, credgate.Codex, "own-down")
+	got, dup, err = c.LoginFinish(ctx, credgate.LoginOwn, person, ls.Flow, "code-down#"+state)
+	r.rec("login.finish-down", got, dup, e(err))
+	r.must("login.finish-down", refusal(err, 502, credgate.CodeLoginUpstream), "%v", err)
+	ls, state = start("login.start-pool", credgate.LoginPool, "admin", credgate.Codex, "pool-web")
+	got, dup, err = c.LoginFinish(ctx, credgate.LoginPool, "admin", ls.Flow, "code-good#"+state)
+	r.rec("login.finish-pool", got, dup, e(err))
+	r.must("login.finish-pool", err == nil && got != nil && got.PrincipalID == pool && got.Account == "pool-web", "%+v %v", got, err)
+
+	got, dup, err = c.ImportToken(ctx, pool, credgate.Claude, "st1", "sk-ant-oat01-good", false)
+	r.rec("token.import", got, dup, e(err))
+	r.must("token.import", err == nil && got != nil && !dup, "%+v %v", got, err)
+	got, dup, err = c.ImportToken(ctx, pool, credgate.Claude, "st1", "sk-ant-oat01-good", false)
+	r.rec("token.import-same", got, dup, e(err))
+	r.must("token.import-same", err == nil && dup, "%+v %v %v", got, dup, err)
+	_, _, err = c.ImportToken(ctx, pool, credgate.Claude, "st1", "sk-ant-oat01-good-2", false)
+	r.rec("token.import-exists", e(err))
+	r.must("token.import-exists", errors.Is(err, credgate.ErrImportExists), "%v", err)
+	_, _, err = c.ImportToken(ctx, pool, credgate.Claude, "st2", "sk-ant-oat01-bad", false)
+	r.rec("token.import-bad", e(err))
+	r.must("token.import-bad", refusal(err, 422, credgate.CodeTokenInvalid), "%v", err)
+	_, _, err = c.ImportToken(ctx, pool, credgate.Claude, "st3", "sk-ant-oat01-down", false)
+	r.rec("token.import-down", e(err))
+	r.must("token.import-down", refusal(err, 502, credgate.CodeTokenUnchecked), "%v", err)
+	_, _, err = c.ImportToken(ctx, pool, credgate.Codex, "st4", "rt-dead-import", false)
+	r.rec("token.import-codex-bad", e(err))
+	r.must("token.import-codex-bad", refusal(err, 422, credgate.CodeTokenInvalid), "%v", err)
+	_, err = c.Source(pool, credgate.Claude, "st2")
+	r.rec("token.import-bad-kept", e(err))
+	r.must("token.import-bad-kept", errors.Is(err, credgate.ErrNoCredential), "a refused token was kept: %v", err)
+
+	err = c.PutChecked(ctx, pool, credgate.Claude, "pc1", credgate.Secret{SetupToken: "sk-ant-oat01-bad"})
+	r.rec("put-checked.bad", e(err))
+	r.must("put-checked.bad", refusal(err, 400, credgate.CodeTokenInvalid), "%v", err)
+	err = c.PutChecked(ctx, pool, credgate.Codex, "pc2", credgate.Secret{RefreshToken: "rt-dead-put", AccountID: "a5"})
+	r.rec("put-checked.dead", e(err))
+	r.must("put-checked.dead", refusal(err, 400, credgate.CodeTokenInvalid), "%v", err)
+	err = c.PutChecked(ctx, pool, credgate.Codex, "pc3", credgate.Secret{RefreshToken: "rt-unavail-put", AccountID: "a6"})
+	r.rec("put-checked.unavail", e(err))
+	r.must("put-checked.unavail", refusal(err, 502, credgate.CodeTokenUnchecked), "%v", err)
+	err = c.PutChecked(ctx, pool, credgate.Claude, "pc4", credgate.Secret{SetupToken: "sk-ant-oat01-good-put"})
+	r.rec("put-checked.good", e(err))
+	r.must("put-checked.good", err == nil, "%v", err)
+	err = c.PutChecked(ctx, pool, credgate.Codex, "pc5", credgate.Secret{RefreshToken: "rt-good-put", AccountID: "a7"})
+	r.rec("put-checked.refresh", e(err))
+	r.must("put-checked.refresh", err == nil, "%v", err)
+	err = c.PutChecked(ctx, pool, credgate.Codex, "pc7", credgate.Secret{RefreshToken: "rt-rotate-put", AccountID: "a8"})
+	r.must("put-checked.rotate", err == nil, "%v", err)
+	err = c.PutChecked(ctx, pool, credgate.Codex, "pc7", credgate.Secret{RefreshToken: "rt-rotate-put", AccountID: "a8"})
+	r.rec("put-checked.spent", e(err))
+	r.must("put-checked.spent", refusal(err, 409, credgate.CodeTokenSpent), "a rotated token pasted again: %v", err)
+	err = c.PutChecked(ctx, pool, credgate.Claude, "pc6", credgate.Secret{SetupToken: "not-a-setup-token"})
+	r.rec("put-checked.malformed", err != nil)
+	r.must("put-checked.malformed", err != nil, "a malformed secret was kept")
+	rows, err := c.ListSources(pool)
+	r.rec("put-checked.kept", hasAccount(rows, "pc1"), hasAccount(rows, "pc2"), hasAccount(rows, "pc3"), hasAccount(rows, "pc4"), hasAccount(rows, "pc5"), e(err))
+	r.must("put-checked.kept", !hasAccount(rows, "pc1") && !hasAccount(rows, "pc2") && !hasAccount(rows, "pc3") && hasAccount(rows, "pc4") && hasAccount(rows, "pc5"), "%v", err)
+
+	// a core with no vault refuses each the same way
+	_, err = r.off.LoginStart(credgate.LoginOwn, person, credgate.Claude, "x", false)
+	_, _, err2 := r.off.LoginFinish(ctx, credgate.LoginOwn, person, "x", "y")
+	_, _, err3 := r.off.ImportToken(ctx, pool, credgate.Claude, "x", "sk-ant-oat01-good", false)
+	err4 := r.off.PutChecked(ctx, pool, credgate.Claude, "x", credgate.Secret{SetupToken: "sk-ant-oat01-good"})
+	r.rec("fail.off.logins", e(err), e(err2), e(err3), e(err4))
+	for _, x := range []error{err, err2, err3, err4} {
+		r.must("fail.off.logins", refusal(x, 503, credgate.VaultOffCode), "%v", x)
+	}
 }
 
 func hasAccount(rows []credgate.Credential, account string) bool {

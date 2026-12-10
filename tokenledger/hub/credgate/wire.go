@@ -124,6 +124,10 @@ var routeTable = []Route{
 	rt("MarkReauth", "logins/mark-reauth", ActCall, true, scAdmin),
 	rt("LiftReauth", "logins/lift-reauth", ActCall, true, scAdmin),
 	rt("SpendLoginState", "logins/spend-state", ActCall, false, scAdmin),
+	rt("LoginStart", "logins", ActCall, false, scAdmin),
+	long(rt("LoginFinish", "logins/finish", ActCall, false, scAdmin)),
+	long(rt("ImportToken", "logins/token", ActCall, false, scAdmin)),
+	long(rt("PutChecked", "sources/put-checked", ActCall, false, scAdmin)),
 	// selection (the hub's views beside the proxy's own routes)
 	rt("Verdict", "select/verdict", ActCall, true, scProxy),
 	rt("FilterByPolicy", "select/filter", ActCall, true, scProxy),

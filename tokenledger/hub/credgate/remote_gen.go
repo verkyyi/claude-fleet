@@ -112,6 +112,31 @@ func (r *Remote) Refresh(a0 context.Context, a1 string, a2 Secret) (Access, Secr
 	return o0, o1, err
 }
 
+func (r *Remote) LoginStart(a0 string, a1 string, a2 string, a3 string, a4 bool) (LoginStarted, error) {
+	var o0 LoginStarted
+	err := r.call(context.Background(), "LoginStart", nil, []any{a0, a1, a2, a3, a4}, []any{&o0})
+	return o0, err
+}
+
+func (r *Remote) LoginFinish(a0 context.Context, a1 string, a2 string, a3 string, a4 string) (*Credential, bool, error) {
+	var o0 *Credential
+	var o1 bool
+	err := r.call(a0, "LoginFinish", nil, []any{a1, a2, a3, a4}, []any{&o0, &o1})
+	return o0, o1, err
+}
+
+func (r *Remote) ImportToken(a0 context.Context, a1 string, a2 string, a3 string, a4 string, a5 bool) (*Credential, bool, error) {
+	var o0 *Credential
+	var o1 bool
+	err := r.call(a0, "ImportToken", nil, []any{a1, a2, a3, a4, a5}, []any{&o0, &o1})
+	return o0, o1, err
+}
+
+func (r *Remote) PutChecked(a0 context.Context, a1 string, a2 string, a3 string, a4 Secret) error {
+	err := r.call(a0, "PutChecked", nil, []any{a1, a2, a3, a4}, []any{})
+	return err
+}
+
 func (r *Remote) Verdict(a0 Credential, a1 SourcePolicy) (string, string) {
 	var o0 string
 	var o1 string
