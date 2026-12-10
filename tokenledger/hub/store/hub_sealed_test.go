@@ -30,9 +30,19 @@ func TestHubSealedRowsAndSwap(t *testing.T) {
 	if err := s.PutTrialConvo("p3", []byte("t3"), exp, t0); err != nil {
 		t.Fatal(err)
 	}
+	// expired / revoked: never read again, so never moved
+	if err := s.PutTrialConvo("p5", []byte("old"), t0.Add(-time.Hour), t0.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutPartnerCred("p6", PartnerLivePage, "sub", []byte("k6"), exp, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RevokePartnerCred("p6", PartnerLivePage, "converted", t0); err != nil {
+		t.Fatal(err)
+	}
 	got := map[string][]HubSealed{}
 	for _, tb := range HubSealedTables {
-		rows, err := s.HubSealedRows(tb)
+		rows, err := s.HubSealedPage(tb, "", 100, t0)
 		if err != nil {
 			t.Fatal(tb, err)
 		}
@@ -48,7 +58,14 @@ func TestHubSealedRowsAndSwap(t *testing.T) {
 	if tc := got["hub_trial_convos"]; len(tc) != 1 || tc[0].Principal != "p3" {
 		t.Fatalf("trial conversations: %+v", tc)
 	}
-	if _, err := s.HubSealedRows("fleet_credentials"); err == nil {
+	// paged by key
+	if p, _ := s.HubSealedPage("hub_chat_mirrors", "", 1, t0); len(p) != 1 || p[0].Key != "p1" {
+		t.Fatalf("page 1: %+v", p)
+	}
+	if p, _ := s.HubSealedPage("hub_chat_mirrors", "p1", 1, t0); len(p) != 1 || p[0].Key != "p1#codex" {
+		t.Fatalf("page 2: %+v", p)
+	}
+	if _, err := s.HubSealedPage("fleet_credentials", "", 10, t0); err == nil {
 		t.Fatal("a table that is not the hub's own sealing was read")
 	}
 
@@ -88,6 +105,23 @@ func TestHubSealedTablesNoDocs(t *testing.T) {
 			if tb == d {
 				t.Fatalf("%s is a pushed document's table", tb)
 			}
+		}
+	}
+}
+
+// A database that never made the tables (a hub that never served a trial)
+// has nothing to move — no table is created to say so.
+func TestHubSealedPageNoTable(t *testing.T) {
+	s := newStore(t)
+	for _, tb := range HubSealedTables {
+		if ok, _ := s.d.tableExists(s.write, tb); ok {
+			t.Skipf("%s exists in a plain store", tb)
+		}
+		if rows, err := s.HubSealedPage(tb, "", 10, time.Now()); err != nil || len(rows) != 0 {
+			t.Fatalf("%s: %v %v", tb, rows, err)
+		}
+		if ok, _ := s.d.tableExists(s.write, tb); ok {
+			t.Fatalf("%s was created", tb)
 		}
 	}
 }

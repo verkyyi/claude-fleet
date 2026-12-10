@@ -5,6 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,16 +83,65 @@ func TestCredgateResealCLI(t *testing.T) {
 	if err != nil || !strings.Contains(out, "hub_trial_convos   rows 1 · moved 1") || !opensUnder(vault) {
 		t.Fatalf("dry run: %v\n%s", err, out)
 	}
-	if out, err = run(); err != nil || !opensUnder(own) || opensUnder(vault) {
+	if _, err = run(); err == nil || !strings.Contains(err.Error(), "--hub-stopped") || !opensUnder(vault) {
+		t.Fatalf("wrote without --hub-stopped: %v", err)
+	}
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer live.Close()
+	if _, err = run("--hub-stopped", "--hub-url", live.URL); err == nil || !strings.Contains(err.Error(), "a hub answers") {
+		t.Fatalf("a live hub: %v", err)
+	}
+	if out, err = run("--hub-stopped"); err != nil || !opensUnder(own) || opensUnder(vault) || !strings.Contains(out, "nothing left to move") {
 		t.Fatalf("move: %v\n%s", err, out)
 	}
-	if out, err = run(); err != nil || !strings.Contains(out, "moved 0 · already 1") {
+	if out, err = run("--hub-stopped"); err != nil || !strings.Contains(out, "moved 0 · already 1") {
 		t.Fatalf("again: %v\n%s", err, out)
 	}
-	if out, err = run("--back"); err != nil || !opensUnder(vault) || !strings.Contains(out, "→ vault key") {
+	// keys that open nothing: a wrong key is an error, not a quiet 0
+	other := make([]byte, 32)
+	_, _ = rand.Read(other)
+	t.Setenv(hubseal.EnvKey, b64(other))
+	if _, err = run("--dry-run"); err == nil || !strings.Contains(err.Error(), "opens under either key") {
+		t.Fatalf("a wrong key passed: %v", err)
+	}
+	if _, err = run("--dry-run", "--force"); err != nil {
+		t.Fatalf("--force: %v", err)
+	}
+	t.Setenv(hubseal.EnvKey, b64(hk))
+	if out, err = run("--back", "--hub-stopped"); err != nil || !opensUnder(vault) || !strings.Contains(out, "→ vault key") {
 		t.Fatalf("back: %v\n%s", err, out)
 	}
 	if strings.Contains(out, b64(vk)) || strings.Contains(out, b64(hk)) {
 		t.Fatal("a key in the output")
+	}
+}
+
+// TestCredgateResealKMSNoKey: with KMS the vault's data key must already be in
+// the database — the command never makes one (nor calls KMS for it).
+func TestCredgateResealKMSNoKey(t *testing.T) {
+	t.Setenv("CCQUOTA_DB_URL", "")
+	t.Setenv("CCQUOTA_FLEET_CRED_KEY", "")
+	t.Setenv("CCQUOTA_FLEET_CRED_KMS_KEY_ID", "alias/vault")
+	t.Setenv("CCQUOTA_FLEET_CRED_KMS_ENDPOINT", "http://127.0.0.1:1")
+	hk := make([]byte, 32)
+	_, _ = rand.Read(hk)
+	t.Setenv(hubseal.EnvKey, base64.StdEncoding.EncodeToString(hk))
+	db := filepath.Join(t.TempDir(), "hub.db")
+	st, err := store.Open(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	err = credgateResealTo([]string{"--db", db, "--dry-run"}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "holds no wrapped data key") {
+		t.Fatalf("%v", err)
+	}
+	st, _ = store.Open(db)
+	defer st.Close()
+	if _, err := st.VaultKey(); !errors.Is(err, store.ErrNoVaultKey) {
+		t.Fatalf("a data key was installed: %v", err)
 	}
 }

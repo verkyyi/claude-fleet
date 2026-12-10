@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // The hub's own sealed blobs (CRED-GATEWAY.md §8 #8, P2a): what the hub keeps
@@ -23,28 +24,37 @@ type HubSealed struct {
 	Sealed    []byte
 }
 
-// HubSealedTables are the tables HubSealedRows reads, in its order.
+// HubSealedTables are the tables HubSealedPage reads, in their order.
 var HubSealedTables = []string{"hub_chat_mirrors", "hub_partner_creds", "hub_trial_convos"}
 
+// hubSealedPage is one page of a table's live blobs after a key, and the
+// compare-and-swap that replaces one.
 func hubSealedQuery(table string) (sel, swap string, err error) {
 	switch table {
 	case "hub_chat_mirrors", "hub_trial_convos":
-		return `SELECT principal, sealed FROM ` + table + ` ORDER BY principal`,
+		return `SELECT principal, sealed FROM ` + table + ` WHERE principal > ? AND expires_at > ? ORDER BY principal LIMIT ?`,
 			`UPDATE ` + table + ` SET sealed = ? WHERE principal = ? AND sealed = ?`, nil
 	case "hub_partner_creds":
-		return `SELECT principal, enc_token FROM hub_partner_creds WHERE kind = '` + PartnerLivePage + `' AND enc_token IS NOT NULL ORDER BY principal`,
+		return `SELECT principal, enc_token FROM hub_partner_creds WHERE principal > ? AND kind = '` + PartnerLivePage +
+				`' AND enc_token IS NOT NULL AND revoked_at = 0 AND (until = 0 OR until > ?) ORDER BY principal LIMIT ?`,
 			`UPDATE hub_partner_creds SET enc_token = ? WHERE principal = ? AND kind = '` + PartnerLivePage + `' AND enc_token = ?`, nil
 	}
 	return "", "", fmt.Errorf("not a table of the hub's sealed blobs: %s", table)
 }
 
-// HubSealedRows is every non-empty blob in table.
-func (s *Store) HubSealedRows(table string) ([]HubSealed, error) {
+// HubSealedPage is up to limit non-empty, unexpired blobs of table after the
+// key after (in key order); none and no error for a table this database does
+// not have. An expired blob is never read again (its row goes with the next
+// purge), so it is not moved either.
+func (s *Store) HubSealedPage(table, after string, limit int, now time.Time) ([]HubSealed, error) {
 	sel, _, err := hubSealedQuery(table)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.write.Query(sel)
+	if ok, err := s.d.tableExists(s.write, table); err != nil || !ok {
+		return nil, err
+	}
+	rows, err := s.write.Query(sel, after, now.Unix(), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -55,12 +65,13 @@ func (s *Store) HubSealedRows(table string) ([]HubSealed, error) {
 		if err := rows.Scan(&r.Key, &r.Sealed); err != nil {
 			return nil, err
 		}
-		if len(r.Sealed) == 0 {
-			continue
-		}
 		r.Table = table
 		r.Principal, _, _ = strings.Cut(r.Key, "#")
-		out = append(out, r)
+		if len(r.Sealed) > 0 {
+			out = append(out, r)
+		} else {
+			out = append(out, HubSealed{Table: table, Key: r.Key}) // keeps the page's place
+		}
 	}
 	return out, rows.Err()
 }

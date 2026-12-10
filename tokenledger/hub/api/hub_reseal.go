@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -42,50 +43,72 @@ type HubResealTable struct {
 	Unopened int
 }
 
-// ResealHub moves every blob of the hub's own sealing that opens under from
-// to to. Idempotent: a blob that already opens under to is left. dry reads
-// and opens, writes nothing.
+// resealPage is how many rows ResealHub reads at a time.
+const resealPage = 500
+
+// ResealHub moves every unexpired blob of the hub's own sealing that opens
+// under from to to. Idempotent: a blob that already opens under to is left.
+// dry reads and opens, writes nothing. On an error the tables done so far —
+// and the one it stopped in, with its counts up to there — come back with it.
 func ResealHub(st *store.Store, from, to hubseal.Sealer, dry bool) ([]HubResealTable, error) {
 	if from == nil || to == nil {
 		return nil, fmt.Errorf("reseal: two keys")
 	}
+	now := time.Now()
 	var out []HubResealTable
 	for _, table := range store.HubSealedTables {
 		purpose := hubSealedPurpose[table]
-		rows, err := st.HubSealedRows(table)
-		if err != nil {
-			return out, fmt.Errorf("reseal %s: %w", table, err)
+		t := HubResealTable{Table: table}
+		fail := func(key string, err error) ([]HubResealTable, error) {
+			return append(out, t), fmt.Errorf("reseal %s %s (after %d rows): %w", table, key, t.Rows, err)
 		}
-		t := HubResealTable{Table: table, Rows: len(rows)}
-		for _, r := range rows {
-			var raw json.RawMessage
-			if to.OpenPerson(r.Sealed, &raw, r.Principal, purpose) == nil {
-				t.Already++
-				continue
-			}
-			if from.OpenPerson(r.Sealed, &raw, r.Principal, purpose) != nil {
-				t.Unopened++
-				continue
-			}
-			sealed, err := to.SealPerson(raw, r.Principal, purpose)
+		for after := ""; ; {
+			page, err := st.HubSealedPage(table, after, resealPage, now)
 			if err != nil {
-				return out, fmt.Errorf("reseal %s %s: %w", table, r.Key, err)
+				return fail(after, err)
 			}
-			if dry {
-				t.Moved++
-				continue
+			for _, r := range page {
+				after = r.Key
+				if len(r.Sealed) == 0 {
+					continue
+				}
+				t.Rows++
+				var raw json.RawMessage
+				if to.OpenPerson(r.Sealed, &raw, r.Principal, purpose) == nil {
+					t.Already++
+					continue
+				}
+				if from.OpenPerson(r.Sealed, &raw, r.Principal, purpose) != nil {
+					t.Unopened++
+					continue
+				}
+				sealed, err := to.SealPerson(raw, r.Principal, purpose)
+				if err != nil {
+					return fail(r.Key, err)
+				}
+				if dry {
+					t.Moved++
+					continue
+				}
+				ok, err := st.SwapHubSealed(r, sealed)
+				if err != nil {
+					return fail(r.Key, err)
+				}
+				if ok {
+					t.Moved++
+				} else {
+					t.Changed++
+				}
 			}
-			ok, err := st.SwapHubSealed(r, sealed)
-			if err != nil {
-				return out, fmt.Errorf("reseal %s %s: %w", table, r.Key, err)
-			}
-			if ok {
-				t.Moved++
-			} else {
-				t.Changed++
+			if len(page) < resealPage {
+				break
 			}
 		}
 		out = append(out, t)
 	}
 	return out, nil
 }
+
+// WrongKey is a table whose every row opens under neither key: the key
+// given is most likely not the one that sealed them.
+func (t HubResealTable) WrongKey() bool { return t.Rows > 0 && t.Unopened == t.Rows }

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -124,5 +125,48 @@ func TestResealHubRoundTrip(t *testing.T) {
 	}
 	if _, err := ResealHub(st, nil, own, true); err == nil {
 		t.Fatal("one key")
+	}
+}
+
+// TestResealHubPages: more rows than one page all move, an expired one is
+// skipped, and keys that open none of a table's rows say so (WrongKey).
+func TestResealHubPages(t *testing.T) {
+	h := newFleetHarness(t)
+	st := h.srv.Store
+	if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := hubseal.New(bytes.Repeat([]byte{1}, 32))
+	b, _ := hubseal.New(bytes.Repeat([]byte{2}, 32))
+	c, _ := hubseal.New(bytes.Repeat([]byte{3}, 32))
+	now := time.Now()
+	n := resealPage*2 + 3
+	for i := 0; i < n; i++ {
+		pid := fmt.Sprintf("gh:%05d", i)
+		blob, err := a.SealPerson(json.RawMessage(`{}`), pid, trialConvoPurpose)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.PutTrialConvo(pid, blob, now.Add(time.Hour), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, _ := a.SealPerson(json.RawMessage(`{}`), "gh:old", trialConvoPurpose)
+	if err := st.PutTrialConvo("gh:old", old, now.Add(-time.Minute), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := ResealHub(st, a, b, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := rep[2]
+	if tc.Table != "hub_trial_convos" || tc.Rows != n || tc.Moved != n || tc.WrongKey() {
+		t.Fatalf("%+v", tc)
+	}
+	if rep, _ = ResealHub(st, a, b, true); rep[2].Already != n || rep[2].Moved != 0 {
+		t.Fatalf("again: %+v", rep[2])
+	}
+	if rep, _ = ResealHub(st, a, c, true); !rep[2].WrongKey() || rep[0].WrongKey() {
+		t.Fatalf("wrong keys not told: %+v", rep)
 	}
 }
