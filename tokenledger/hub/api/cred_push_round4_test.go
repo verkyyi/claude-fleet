@@ -34,12 +34,12 @@ import (
 // coreFront stands in front of a test core: hang = it takes the connection
 // and never answers; refuse = it answers 400 to a push of that key.
 type coreFront struct {
-	hang     atomic.Bool
-	refuse   atomic.Value // string
-	refusedN atomic.Int64 // pushes refused
-	delay    atomic.Int64 // each answer this late (ns)
-	calls    atomic.Int64 // requests seen
-	oldStamps atomic.Bool // a core older than the keyed stamps read: it refuses one
+	hang      atomic.Bool
+	refuse    atomic.Value // string
+	refusedN  atomic.Int64 // pushes refused
+	delay     atomic.Int64 // each answer this late (ns)
+	calls     atomic.Int64 // requests seen
+	oldStamps atomic.Bool  // a core older than the keyed stamps read: it refuses one
 	stampsOf  atomic.Int64 // keyed stamps reads seen
 }
 
