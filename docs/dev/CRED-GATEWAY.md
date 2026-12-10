@@ -1568,14 +1568,14 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 #### P2a 数据搬运和导回
 
-`ccquota credgate migrate --hub <库> --core <库>`：把核心的行从 hub 的库搬进核心的库；加 `--back` 反过来，核心 → hub（切回内嵌之前）。两端各是一个 SQLite 路径、一个 `postgres://` 地址，或 `env:<变量名>`（地址从环境变量读，不出现在命令行和 `ps` 里）。**不读 `CCQUOTA_DB_URL`**：那个变量一个进程只能指一个库，搬运有两个。源库只读打开、不跑建表和迁移；目标库不存在就建（和 `serve` / `hub` 启动时建的一样），所以核心第一次启动之前就能搬。两端要是同一个 `ccquota` 版本：源有、目标缺的列直接拒绝。
+`ccquota credgate migrate --hub <库> --core <库>`：把核心的行从 hub 的库搬进核心的库；加 `--back` 反过来，核心 → hub（切回内嵌之前）。两端各是一个 SQLite 路径、一个 `postgres://` 地址，或 `env:<变量名>`（地址从环境变量读，不出现在命令行和 `ps` 里）。**不读 `CCQUOTA_DB_URL`**：那个变量一个进程只能指一个库，搬运有两个。源库只读打开、不跑建表和迁移。往核心搬时，目标库不存在就建（和 `serve` / `hub` 启动时建的一样），所以核心第一次启动之前就能搬；`--back` 时目标是 hub 的库，必须已经存在，打开时不跑建表、迁移和回填。两端要是同一个 `ccquota` 版本：源有、目标缺的列直接拒绝。两端是不是同一个库按库本身判（SQLite 看文件的设备号和 inode，符号链接、相对路径都认得出；Postgres 看库名、schema、服务器启动时间、端口和表的 oid），不按写法判。
 
 **搬哪些表**（`store.CredMoveTables`，顺序就是「不导回的影响」的顺序）：
 
 | 表 | 两边都有的行怎么判 | 备注 |
 |---|---|---|
-| `fleet_cred_key` | 一样就跳过；不一样是冲突 | 目标库还没有任何来源时（核心先启动过、用 KMS 自己生成了一把数据 key），用源的替换它、或在源没有时删掉它，报告最后一行要求重启核心 |
-| `fleet_credentials` | `version` 大的新，同 version 看 `updated_at` | `--prune` 删目标里源已经没有的（删了的来源）。`pool_id` 为空和它的默认池算同一个值（`hub_orgs.go`：空就是默认池，启动时会补写） |
+| `fleet_cred_key` | 一样就跳过；同一把数据 key（`created_at` 相同）后来重新包过的（`rewrapped_at` 晚，可能换了 KMS key）算新；别的不一样是冲突，**冲突时整趟一行都不写**（`KeyConflict`：密文换一把数据 key 就打不开） | 目标库还没有任何来源时（核心先启动过、用 KMS 自己生成了一把数据 key），用源的替换它、或在源没有时删掉它，报告最后一行要求重启核心 |
+| `fleet_credentials` | 先看 `created_at`（晚的新：删掉又重存的来源从 version 1 重来，它仍是新的那份），再看 `version`，再看 `updated_at` | `--prune` 删目标里源已经没有的（删了的来源）。`pool_id` 为空和它的默认池算同一个值（`hub_orgs.go`：空就是默认池，启动时会补写） |
 | `fleet_session_creds` | 合并：签发的内容必须一样（否则冲突）；到期、续期取晚的，吊销哪边有就留哪边的 | 所以远程期间的续期和吊销、内嵌期间的吊销都不丢 |
 | `fleet_cred_revocations` | `revoked_at` 晚的新 | `--prune` 删源里已经撤销了的吊销 |
 | `pool_usage` | **按 id**：同 id 同内容跳过，同 id 不同内容是冲突 | hub 在远程期间按 id 把核心的账本拷进自己的库（`CredgateLedgerTick`），两边必须是同一个 id 空间；Postgres 上插完把序列推到最大 id |
@@ -1590,9 +1590,9 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 **不搬的**：`credgate_*`（调用方、key、推送的文档、事件、重放表）是核心自己的，hub 不用；`fleet_revocations`（和证书吊销共用的那张单）核心不读；`fleet_settings` 等 hub 的表由推送交给核心（§5.8 已定 2–4），不搬。`model_claims`、`accounts` 是 hub 的账号视图，不搬。
 
-**一次搬运**：每张表读两边、按上表判，插入 / 更新（`--prune` 时还有删除）在目标库的一个事务里写完；同龄不同内容的行不写、记冲突、最后非零退出，最多列 10 个键。写完马上**逐表重读一遍**：再搬一次还要写的行数必须是 0；再从源里随机挑 `--sample`（默认 20）个有键的行，两边各按键单独读一次，目标里的要么一样、要么更新。哪一张不对就在那一行写 `DIFFER`，退出码 1。每张表打印 `source N · target N · insert · update · only-target（或 delete）· kept-newer · conflict` 和用时；`--dry-run` 只读两边、打印同样的数，什么都不写。
+**一次搬运**：每张表读两边、按上表判，插入 / 更新（`--prune` 时还有删除）写进目标库，每 1000 个写入一个事务。**每个写入都和读到的比**：更新和删除只在目标那一行还是读到的值时生效（`WHERE` 带上判新旧的那几列，通行证是到期、续期、吊销三列），插入只在键还空着时生效（`ON CONFLICT DO NOTHING`）；读之后目标自己写过的行（续了 refresh token、续了通行证）不覆盖，计 `changed meanwhile`，退出码 1，再跑一次就按新的判。同龄不同内容的行不写、记冲突、最后非零退出，最多列 10 个键。写完马上**逐表重读一遍**：再搬一次还要写的行数必须是 0；再从源里随机挑 `--sample`（默认 20）个有键的行，两边各按键单独读一次，目标里的要么一样、要么更新。哪一张不对就在那一行写 `DIFFER`，退出码 1。每张表打印 `source N · target N · insert · update · only-target（或 delete）· kept-newer · conflict` 和用时；`--dry-run` 只读两边、打印同样的数，什么都不写。
 
-**幂等**：第二次跑只写源里新出现的、比目标新的行。所以**hub 正在服务时就能先搬一遍**（读的是那一刻的快照，各表之间不是同一个时刻，没关系）；切换窗口里 hub 停写之后**再跑一遍**，只搬这期间的增量，窗口的长短看这一遍——第一遍的每表用时就是上限。
+**幂等**：第二次跑只写源里新出现的、比目标新的行。所以**hub 正在服务时就能先搬一遍**（读的是那一刻的快照，各表之间不是同一个时刻，没关系；加 `--source-live`：写完之后的核对把源这期间新写的行报成「moved on since the read」，不算失败，冲突和 changed meanwhile 照样失败）；切换窗口里 hub 停写之后**再跑一遍**，只搬这期间的增量，窗口的长短看这一遍——第一遍的每表用时就是上限。
 
 **密文：原样搬，核心用同一把保险箱 key**（§8 第 8 条把 hub 自己的封存挪到 `CCQUOTA_FLEET_HUB_SEAL_KEY`，保险箱 key 整个交给核心）。来源的封存用 (主体, provider, 账号, 哪一半) 做附加数据，不带任何库的标识，所以同一把 key 在核心库里照样解得开；KMS 包着的数据 key（`fleet_cred_key`）一起搬，核心要有同一个 KMS key 的解密权限（或同一把 `CCQUOTA_FLEET_CRED_KEY`）。用 KMS 时核心启动就打开一行来源核对（`Envelope.check`），key 对不上就锁住、大声说；用 `CCQUOTA_FLEET_CRED_KEY` 时没有这一步，key 不对要到第一次租出才失败，所以搬完要租一次核对。没有选「搬的时候重新封」：那要搬运工具同时拿着新旧两把 key，多一个持有明文 key 的进程，换来的东西 §8 没要。
 
@@ -1600,13 +1600,16 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 **没做的、要知道的**：
 
-- 删除只在 `--prune` 时、只对来源和吊销传过去；别的表没有删除这回事（绑定、亲和、读数只会变或过期）。`--prune` 只在目标不是正在写的那一边时用：切换窗口里（hub 停写、核心还没接流量）、导回时（核心已经不接流量）。
-- 远程期间 hub 自己也写了的账本 id（不该有：远程接法下 hub 的账本只来自核心）会在导回时报冲突，要人看。
+- 删除只在 `--prune` 时、只对来源和吊销传过去；别的表没有删除这回事（绑定、亲和、读数只会变或过期）。`--prune` 只在目标不是正在写的那一边时用：切换窗口里（hub 停写、核心还没接流量）、导回时（核心已经不接流量）。一张表要删的超过 50 行、或者超过它的十分之一（20 行以上的表），这张表一行都不写、退出码 1（`prune refused`），确认无误再加 `--force`——指错库时的 `--prune` 是这里最大的破坏。
+- **导回的护栏**：`--back` 写的是 hub 的库，不加 `--yes` 就只是 dry-run；`--yes` 还要 `--hub-stopped`（人确认这个库上所有 hub 副本都停了——工具读不到一个单副本 hub 停没停），给了 `--hub-url` 时那个地址的 `/healthz` 还答就拒绝。往核心搬不要这些：核心库在切换之前没人读。
+- **中途断了**：`--timeout`（默认 1 小时）到了、进程被杀、库断开——已经提交的批留着，没提交的不在；再跑一次，比较式写入保证只补没写完的，不重复。
+- **内存**：每张表一趟读进内存（目标的键或每行的摘要，加上要写的源行）。账本和审计大的库，`--audit-since` 先把审计限在窗口需要的那段；账本按 id 每行几十字节的摘要。
+- **账本 id 冲突**（`pool_usage` 的 `conflict <id>`）：远程期间 hub 自己也写了账本（不该有：远程接法下 hub 的账本只来自核心），或核心被别的 hub 写过。工具不替你改号，按这几步处理：① 在报告列出的 id 上两边各读一行比一比，确认是两条不同的用量（同一条用量只是列不同，就是版本不一致，先查版本）；② 在**写错的那一边**把它自己的那几行挪到两边都没用过的 id 上：`UPDATE pool_usage SET id = id + <两边最大 id 之和> WHERE id IN (…)`，Postgres 上再 `SELECT setval(pg_get_serial_sequence('pool_usage','id'), (SELECT MAX(id) FROM pool_usage))`；③ 再跑一次 `migrate`，那几行按新 id 补到对面，`conflict 0`。hub 在远程期间按 id 镜像核心的账本，所以挪的永远是不来自核心的那几行。
 - 读数只按 `fleet_credential_quota` 认身份：从没读过额度的来源的读数不搬——远程接法下本来就没人读池子额度（P1 第二轮「中」第 2 条），读数切过去以后重新读。
 
 **内嵌和中心代理为什么不变**：这是一个只有人手动跑才运行的子命令，不改任何路由、处理函数、启动路径和库表；hub、核心、中心代理的代码一处没改。store 加了 `OpenMoveEnd`（只给搬运用，两端各开各的）和 `CredMove`，写的都是核心自己的表（`TestCredMoveTablesNoDocs`：没有一张是推送文档读的表，所以不用唤醒推送）。
 
-测试：`TestCredMoveDryRunThenMove`（dry-run 不写；搬完逐表核对；第二次一行不写）、`TestCredMoveKeepsNewerTarget`（核心里换过的来源不被覆盖；两边各改一次同一个来源是冲突、不覆盖、非零；核心的续期和 hub 的吊销合并）、`TestCredMovePrune`、`TestCredMoveLedgerIDs`（同 id 不同行是冲突；hub 按 id 镜像之后再搬只补新的；目标下一行不撞已用的 id）、`TestCredMoveDataKey`、`TestCredMoveContentAndReadings`、`TestCredMoveSourceUntouched`、`TestCredMoveTablesNoDocs`（store，SQLite 和 Postgres 两条腿）；`TestCredMigrateRoundTrip`（api，真核心：内嵌带一个来源和一张通行证 → 搬进核心 → 核心解得开来源、远程接法下那张通行证核验通过 → 远程期间核心签新通行证、存新来源、吊销旧通行证 → 不导回就切回内嵌：新通行证是 unknown pass → `--back` 导回：新通行证有效、吊销还在、新来源租得出 → 再搬回核心：两张都有效）；`TestCredgateMigrateCLI`。BREAK-IT `credgate-cutover-unmoved`。
+测试：`TestCredMoveDryRunThenMove`（dry-run 不写；搬完逐表核对；第二次一行不写）、`TestCredMoveKeepsNewerTarget`（核心里换过的来源不被覆盖；两边各改一次同一个来源是冲突、不覆盖、非零；核心的续期和 hub 的吊销合并）、`TestCredMovePrune`、`TestCredMoveLedgerIDs`（同 id 不同行是冲突；hub 按 id 镜像之后再搬只补新的；目标下一行不撞已用的 id）、`TestCredMoveDataKey`、`TestCredMoveContentAndReadings`、`TestCredMoveSourceUntouched`、`TestCredMoveTablesNoDocs`、`TestCredMoveRestoredSource`（删了重存的来源两个方向都赢旧的高 version）、`TestCredMoveKeyConflictWritesNothing`、`TestCredMoveDataKeyRewrapped`、`TestCredMoveComparesWhatItRead`（读之后目标续的来源、占的键不被覆盖，计 changed）、`TestCredMovePruneLimit`、`TestCredMoveSourceLive`、`TestCredMoveTargetExisting`、`TestMoveIdentity`、`TestCredMoveTablesClassified`（核心那一类表名的每张表要么搬、要么写明为什么不搬）（store，SQLite 和 Postgres 两条腿）；`TestCredMigrateRoundTrip`（api，真核心：内嵌带一个来源和一张通行证 → 搬进核心 → 核心解得开来源、远程接法下那张通行证核验通过 → 远程期间核心签新通行证、存新来源、吊销旧通行证 → 不导回就切回内嵌：新通行证是 unknown pass → `--back` 导回：新通行证有效、吊销还在、新来源租得出 → 再搬回核心：两张都有效）；`TestCredgateMigrateCLI`、`TestCredgateMigrateBackGuards`（`--back` 不加 `--yes` 不写、`--yes` 没有 `--hub-stopped` 拒绝、hub 还答拒绝、符号链接指到同一个库拒绝）。BREAK-IT `credgate-cutover-unmoved`。
 
 ### 最费工的部分和风险
 

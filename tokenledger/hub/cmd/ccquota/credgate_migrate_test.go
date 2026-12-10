@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,6 +80,70 @@ func TestCredgateMigrateCLI(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "core → hub") || !strings.Contains(out.String(), "conflict pool/claude/a1") {
 		t.Fatalf("conflict report:\n%s", out.String())
+	}
+}
+
+// TestCredgateMigrateBackGuards (review H3): --back writes a hub's database
+// only with --yes and --hub-stopped, refuses while the hub answers, and two
+// spellings of one database are refused as one.
+func TestCredgateMigrateBackGuards(t *testing.T) {
+	dir := t.TempDir()
+	hubPath, corePath := filepath.Join(dir, "hub.db"), filepath.Join(dir, "core.db")
+	hub, err := store.Open(hubPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	if err := hub.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	}
+	if err := credgateMigrateTo([]string{"--hub", hubPath, "--core", corePath}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	core, err := store.Open(corePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer core.Close()
+	if err := core.PutCredential(store.PoolPrincipal, "claude", "remote", []byte("x"), "oauth", nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		cs, err := hub.Credentials(store.PoolPrincipal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(cs)
+	}
+	var out bytes.Buffer
+	if err := credgateMigrateTo([]string{"--back", "--hub", hubPath, "--core", corePath}, &out); err != nil || count() != 0 ||
+		!strings.Contains(out.String(), "a dry run — add --yes --hub-stopped") {
+		t.Fatalf("--back without --yes wrote (or failed): %v %d\n%s", err, count(), out.String())
+	}
+	if err := credgateMigrateTo([]string{"--back", "--yes", "--hub", hubPath, "--core", corePath}, &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "--hub-stopped") {
+		t.Fatalf("--yes without --hub-stopped: %v", err)
+	}
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"status":"ok"}`)) }))
+	defer live.Close()
+	if err := credgateMigrateTo([]string{"--back", "--yes", "--hub-stopped", "--hub-url", live.URL, "--hub", hubPath, "--core", corePath},
+		&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "a hub answers") || count() != 0 {
+		t.Fatalf("a live hub: %v", err)
+	}
+	if err := credgateMigrateTo([]string{"--yes", "--hub", hubPath, "--core", corePath}, &bytes.Buffer{}); err == nil {
+		t.Fatal("--yes without --back")
+	}
+	link := filepath.Join(t.TempDir(), "same.db")
+	if err := os.Symlink(hubPath, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := credgateMigrateTo([]string{"--hub", hubPath, "--core", link}, &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "same database") {
+		t.Fatalf("one database by two names: %v", err)
+	}
+	out.Reset()
+	if err := credgateMigrateTo([]string{"--back", "--yes", "--hub-stopped", "--hub", hubPath, "--core", corePath}, &out); err != nil || count() != 1 {
+		t.Fatalf("--back --yes --hub-stopped: %v %d\n%s", err, count(), out.String())
 	}
 }
 

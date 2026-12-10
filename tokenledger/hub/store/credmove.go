@@ -10,6 +10,7 @@ import (
 	"math"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -60,8 +61,20 @@ type CredMoveOptions struct {
 	Sample int
 	// AuditSince limits fleet_cred_audit to rows at or after it (zero = all).
 	AuditSince time.Time
+	// Force lets a prune delete more than pruneLimit allows.
+	Force bool
+	// SourceLive: the source is still being written (the first pass, the hub
+	// serving). The check after the copy then reports what moved on since the
+	// read instead of failing on it; conflicts and changed rows still fail.
+	SourceLive bool
+	// Batch is how many writes go in one target transaction (0 = 1000). A
+	// move cut short has committed whole batches only; run it again.
+	Batch int
 	// Out gets the report (nil = discarded).
 	Out io.Writer
+
+	// test seams: run before a table's writes / before its check
+	beforeWrite, beforeCheck func(table string)
 }
 
 // CredMoveTable is one table's part of the report.
@@ -80,6 +93,12 @@ type CredMoveTable struct {
 	// OnlyTarget: rows of a keyed table the source does not have.
 	OnlyTarget int64
 	Note       string
+	// Changed: rows the target wrote between the read and the write — left
+	// as the target has them (every write compares what it read).
+	Changed int64
+	// PruneRefused: the prune would delete more than pruneLimit allows;
+	// nothing of the table was written (Force overrides).
+	PruneRefused bool
 
 	// The check after a move that wrote (not on a dry run).
 	After     int64 // the target's rows after it
@@ -97,6 +116,9 @@ type CredMoveReport struct {
 	// KeyReplaced: the target held a data key (fleet_cred_key) that sealed
 	// nothing and the source's replaced it — a running core must restart.
 	KeyReplaced bool
+	// KeyConflict: the two sides hold different data keys and the target's
+	// seals sources; nothing was written (the sealed rows would not open).
+	KeyConflict bool
 }
 
 // OK is a move with no conflict and every check passed.
@@ -121,6 +143,9 @@ type credSpec struct {
 	// merge, instead of newer: the row both sides should hold; ok false is a
 	// conflict.
 	merge func(c *credCols, s, d []any) ([]any, bool)
+	// cas are the columns an update or delete compares with the target's row
+	// as read (nil = newer, else every column but the key).
+	cas   []string
 	prune bool
 	// where narrows the rows considered on BOTH sides, its arguments read
 	// from the source.
@@ -143,10 +168,13 @@ func CredMoveTables() []string {
 }
 
 var credSpecs = []credSpec{
-	{table: "fleet_cred_key", kind: moveByKey, key: []string{"id"}},
+	{table: "fleet_cred_key", kind: moveByKey, key: []string{"id"}, merge: mergeDataKey},
+	// created_at first: a source deleted and stored again starts over at
+	// version 1, and is still the newer one
 	{table: "fleet_credentials", kind: moveByKey, key: []string{"principal_id", "provider", "account"},
-		newer: []string{"version", "updated_at"}, prune: true, canon: canonPool},
-	{table: "fleet_session_creds", kind: moveByKey, key: []string{"id"}, merge: mergePass},
+		newer: []string{"created_at", "version", "updated_at"}, prune: true, canon: canonPool},
+	{table: "fleet_session_creds", kind: moveByKey, key: []string{"id"}, merge: mergePass,
+		cas: []string{"expires_at", "renewed_at", "revoked_at"}},
 	{table: "fleet_cred_revocations", kind: moveByKey, key: []string{"hostname", "principal_id"},
 		newer: []string{"revoked_at"}, prune: true},
 	{table: "pool_usage", kind: moveByID, key: []string{"id"}},
@@ -224,6 +252,26 @@ func canonPool(c *credCols, row []any) {
 		return
 	}
 	row[i] = personalPoolPrefix + strings.TrimPrefix(moveNorm(row[c.idx["principal_id"]]), "s")
+}
+
+// mergeDataKey is the data key both sides hold: one key (made at the same
+// time) re-wrapped later — perhaps under another KMS key, RewrapVaultKey — is
+// the newer one; anything else is two keys — a conflict.
+func mergeDataKey(c *credCols, s, d []any) ([]any, bool) {
+	if i, ok := c.idx["created_at"]; !ok || moveNorm(s[i]) != moveNorm(d[i]) {
+		return nil, false
+	}
+	i, ok := c.idx["rewrapped_at"]
+	if !ok {
+		return nil, false
+	}
+	switch moveCmp(s[i], d[i]) {
+	case 1:
+		return s, true
+	case -1:
+		return d, true
+	}
+	return nil, false
 }
 
 // mergePass is a pass row both sides hold: what was issued is the same; the
@@ -432,11 +480,25 @@ func (sp *credSpec) decide(c *credCols, s, d []any, replace bool) ([]any, moveAc
 	return d, actConflict
 }
 
+// MoveRole is how OpenMoveEnd opens one end of a move.
+type MoveRole int
+
+const (
+	// MoveSource: read-only, no schema pass; it must exist.
+	MoveSource MoveRole = iota
+	// MoveTarget: created and migrated if new, as `ccquota credgate serve`
+	// makes it (the core's database, which may not exist yet).
+	MoveTarget
+	// MoveTargetExisting: must exist and is opened with no schema pass, no
+	// DDL and no backfill (a hub's database going back: the hub's own
+	// version made it; a column the source has and it lacks is refused).
+	MoveTargetExisting
+)
+
 // OpenMoveEnd opens one end of a move: a postgres:// URL is that database, a
 // path is a SQLite file — never CCQUOTA_DB_URL, which names one database per
-// process and a move has two. The source is opened read-only and with no
-// schema pass (it must exist); the target is created and migrated if new.
-func OpenMoveEnd(src string, source bool) (*Store, error) {
+// process and a move has two.
+func OpenMoveEnd(src string, role MoveRole) (*Store, error) {
 	d, conn := sqliteDialect, src
 	switch {
 	case isPostgresURL(src):
@@ -451,7 +513,7 @@ func OpenMoveEnd(src string, source bool) (*Store, error) {
 	if d.pg() {
 		name = "postgres"
 	}
-	if !source {
+	if role == MoveTarget {
 		st, err := openStore(d, conn, name)
 		if err != nil {
 			return nil, err
@@ -465,25 +527,66 @@ func OpenMoveEnd(src string, source bool) (*Store, error) {
 	}
 	if !d.pg() {
 		if _, err := os.Stat(src); err != nil {
-			return nil, fmt.Errorf("source %s: %w", src, err)
+			return nil, fmt.Errorf("%s: %w", src, err)
 		}
 	}
 	st, err := openStoreApplied(d, conn, name, true)
 	if err != nil {
 		return nil, err
 	}
-	if err := st.SetReadOnly(); err != nil {
-		st.Close()
-		return nil, err
+	if role == MoveSource {
+		if err := st.SetReadOnly(); err != nil {
+			st.Close()
+			return nil, err
+		}
 	}
 	return st, nil
+}
+
+// MoveIdentity names the database itself, not the way to it: two spellings
+// of one SQLite file (a symlink, a relative path) or two URLs of one Postgres
+// database answer the same.
+func (s *Store) MoveIdentity(ctx context.Context) (string, error) {
+	if !s.d.pg() {
+		fi, err := os.Stat(s.src)
+		if err != nil {
+			return "", err
+		}
+		if id := fileIdentity(fi); id != "" {
+			return "sqlite:" + id, nil
+		}
+		abs, err := filepath.EvalSymlinks(s.src)
+		if err != nil {
+			return "", err
+		}
+		return "sqlite:" + abs, nil
+	}
+	var id string
+	err := s.write.QueryRowContext(ctx, `SELECT current_database() || '|' || current_schema() || '|' ||
+		pg_postmaster_start_time()::text || '|' || COALESCE(inet_server_port()::text, '') || '|' ||
+		COALESCE(to_regclass('fleet_credentials')::oid::text, '')`).Scan(&id)
+	return "postgres:" + id, err
+}
+
+// pruneLimit is the most a prune deletes from one table without Force: 50
+// rows, or a tenth of a table of 20 rows or more.
+func pruneLimit(target int64) int64 {
+	if target >= 20 && target/10 < 50 {
+		return target / 10
+	}
+	return 50
 }
 
 // CredMove moves the core's rows from one database to the other (see the
 // top of this file). A dry run writes nothing. A move that wrote checks
 // itself: each table re-read in full must need nothing more, and Sample
 // keyed rows re-read one by one must match. The report's OK is false on a
-// conflict or a failed check.
+// conflict, a row changed under the move, a refused prune or a failed check.
+//
+// Every write compares what the plan read: an update or delete only lands
+// while the target's row still holds the values read (cas), an insert only
+// while the key is still free — a row the target wrote meanwhile is left
+// and counted (Changed), never overwritten.
 func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMoveReport, error) {
 	if from == nil || to == nil {
 		return nil, errors.New("move: two databases")
@@ -495,6 +598,9 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 	}
 	if o.Sample == 0 {
 		o.Sample = 20
+	}
+	if o.Batch <= 0 {
+		o.Batch = 1000
 	}
 	out := o.Out
 	if out == nil {
@@ -515,16 +621,42 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 		if err != nil {
 			return rep, fmt.Errorf("move %s: %w", sp.table, err)
 		}
-		if !o.DryRun && pl.writes() > 0 {
-			if err := pl.applyCredMove(ctx, to, o.Prune || replace); err != nil {
+		if sp.table == "fleet_cred_key" && pl.t.Conflicts > 0 {
+			// two data keys: a source copied under the other one would not
+			// open — nothing sealed is written at all
+			rep.KeyConflict = true
+			rep.Failed = append(rep.Failed, sp.table)
+			rep.Tables = append(rep.Tables, pl.t)
+			printMoveTable(out, pl.t, true, replace, time.Since(t0))
+			fmt.Fprintln(out, "fleet_cred_key: the two databases hold different data keys and the target's seals sources — "+
+				"nothing was moved; the core must run on the hub's vault key (CRED-GATEWAY.md §7 P2a)")
+			if !o.DryRun {
+				return rep, nil
+			}
+			continue
+		}
+		prune := o.Prune && sp.prune
+		if prune && !o.Force && pl.t.Delete > pruneLimit(pl.t.Target) {
+			pl.t.PruneRefused = true
+		}
+		t := pl.t
+		if o.beforeWrite != nil {
+			o.beforeWrite(sp.table)
+		}
+		if !o.DryRun && !t.PruneRefused && pl.writes() > 0 {
+			changed, err := pl.applyCredMove(ctx, to, prune || replace, o.Batch)
+			if err != nil {
 				return rep, fmt.Errorf("move %s: %w", sp.table, err)
 			}
-			if replace && sp.table == "fleet_cred_key" && (pl.t.Update > 0 || pl.t.Delete > 0) {
+			t.Changed = changed
+			if replace && sp.table == "fleet_cred_key" && (t.Update > 0 || t.Delete > 0) {
 				rep.KeyReplaced = true
 			}
 		}
-		t := pl.t
-		if !o.DryRun {
+		if o.beforeCheck != nil {
+			o.beforeCheck(sp.table)
+		}
+		if !o.DryRun && !t.PruneRefused {
 			chk, err := planMoveTable(ctx, from, to, sp, &o, replace)
 			if err != nil {
 				return rep, fmt.Errorf("check %s: %w", sp.table, err)
@@ -532,7 +664,7 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 			t.Checked = true
 			t.After = chk.t.Target
 			t.Residual = chk.t.Insert + chk.t.Update
-			if o.Prune || replace {
+			if prune || replace {
 				t.Residual += chk.t.Delete
 			}
 			t.Sampled, t.SampleBad, err = sampleMoveTable(ctx, from, to, sp, chk, o.Sample, replace)
@@ -540,11 +672,23 @@ func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMov
 				return rep, fmt.Errorf("check %s: %w", sp.table, err)
 			}
 		}
-		if t.Conflicts > 0 || t.Residual > 0 || t.SampleBad > 0 {
+		bad := t.Conflicts > 0 || t.Changed > 0 || t.PruneRefused
+		if !o.SourceLive {
+			bad = bad || t.Residual > 0 || t.SampleBad > 0
+		}
+		if bad {
 			rep.Failed = append(rep.Failed, sp.table)
 		}
 		rep.Tables = append(rep.Tables, t)
-		printMoveTable(out, t, o.DryRun, o.Prune || replace, time.Since(t0))
+		printMoveTable(out, t, o.DryRun, prune || replace, time.Since(t0))
+		if t.PruneRefused {
+			fmt.Fprintf(out, "  prune refused: %d deletes is more than %d — nothing of %s written (--force to delete them)\n",
+				t.Delete, pruneLimit(t.Target), t.Table)
+		}
+		if o.SourceLive && t.Checked && (t.Residual > 0 || t.SampleBad > 0) {
+			fmt.Fprintf(out, "  (source live: %d row(s) moved on since the read — the pass with the hub stopped checks them)\n",
+				max(t.Residual, int64(t.SampleBad)))
+		}
 	}
 	if rep.KeyReplaced {
 		fmt.Fprintln(out, "fleet_cred_key: the target's own data key sealed nothing and was replaced by the source's — restart the core so it opens the moved sources")
@@ -563,13 +707,16 @@ func printMoveTable(w io.Writer, t CredMoveTable, dry, prune bool, took time.Dur
 	}
 	fmt.Fprintf(w, "%-32s source %d · target %d · insert %d · update %d · %s %d · kept-newer %d · conflict %d (%s)\n",
 		t.Table, t.Source, t.Target, t.Insert, t.Update, del, n, t.KeptNewer, t.Conflicts, took.Round(time.Millisecond))
+	if t.Changed > 0 {
+		fmt.Fprintf(w, "  changed meanwhile %d — written by the target since the read, left as it is (run again)\n", t.Changed)
+	}
 	for _, k := range t.ConflictKeys {
 		fmt.Fprintf(w, "  conflict %s\n", k)
 	}
 	if t.Note != "" {
 		fmt.Fprintf(w, "  (%s)\n", t.Note)
 	}
-	if dry {
+	if dry || !t.Checked {
 		return
 	}
 	verdict := "ok"
@@ -588,7 +735,8 @@ type credPlan struct {
 	args    []any
 	inserts [][]any
 	updates [][]any // the whole row; the key is in it
-	deletes [][]any // key values
+	olds    [][]any // updates[i]'s row on the target as read (the compare)
+	deletes [][]any // the target's rows as read
 	idCol   int     // moveByContent: the id column dropped on insert (-1 = none)
 	srcKeys [][]any // keyed tables: a reservoir of source rows, for the sample
 	t       CredMoveTable
@@ -727,6 +875,7 @@ func planMoveTable(ctx context.Context, from, to *Store, sp *credSpec, o *CredMo
 			switch act {
 			case actUpdate:
 				p.updates = append(p.updates, row)
+				p.olds = append(p.olds, d)
 				p.t.Update++
 			case actKeptNewer:
 				p.t.KeptNewer++
@@ -747,11 +896,7 @@ func planMoveTable(ctx context.Context, from, to *Store, sp *credSpec, o *CredMo
 		for _, k := range keys {
 			p.t.OnlyTarget++
 			if sp.prune || replace {
-				kv := make([]any, len(sp.key))
-				for i, c := range sp.key {
-					kv[i] = dst[k][cols.idx[c]]
-				}
-				p.deletes = append(p.deletes, kv)
+				p.deletes = append(p.deletes, dst[k])
 				p.t.Delete++
 			}
 		}
@@ -812,89 +957,155 @@ func planMoveTable(ctx context.Context, from, to *Store, sp *credSpec, o *CredMo
 	return p, nil
 }
 
-// apply writes the plan in one transaction of the target.
-func (p *credPlan) applyCredMove(ctx context.Context, to *Store, prune bool) error {
-	tx, err := to.write.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+// casCols are the columns an update or delete of sp compares.
+func (sp *credSpec) casCols(c *credCols) []string {
+	switch {
+	case sp.cas != nil:
+		return sp.cas
+	case sp.newer != nil:
+		return sp.newer
 	}
-	defer tx.Rollback()
+	isKey := map[string]bool{}
+	for _, k := range sp.key {
+		isKey[k] = true
+	}
+	var out []string
+	for _, n := range c.names {
+		if !isKey[n] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// casWhere is "key = ? AND … AND <col> = ? | <col> IS NULL …" for row old,
+// with its arguments: the row as the plan read it.
+func (p *credPlan) casWhere(old []any) (string, []any) {
+	var where []string
+	var args []any
+	for _, k := range p.sp.key {
+		where = append(where, quoteIdent(k)+" = ?")
+		args = append(args, old[p.cols.idx[k]])
+	}
+	for _, n := range p.sp.casCols(p.cols) {
+		i, ok := p.cols.idx[n]
+		if !ok {
+			continue
+		}
+		if old[i] == nil {
+			where = append(where, quoteIdent(n)+" IS NULL")
+			continue
+		}
+		where = append(where, quoteIdent(n)+" = ?")
+		args = append(args, old[i])
+	}
+	return strings.Join(where, " AND "), args
+}
+
+type credOp struct {
+	kind     byte // 'i' insert, 'u' update, 'd' delete
+	row, old []any
+}
+
+// applyCredMove writes the plan, batch writes to a target transaction. Each
+// write compares what was read; one that finds the target changed is not
+// made and is counted (changed). A move cut short has committed whole
+// batches, which the next run does not repeat.
+func (p *credPlan) applyCredMove(ctx context.Context, to *Store, prune bool, batch int) (changed int64, err error) {
+	var ops []credOp
+	for _, r := range p.inserts {
+		ops = append(ops, credOp{kind: 'i', row: r})
+	}
+	for i, r := range p.updates {
+		ops = append(ops, credOp{kind: 'u', row: r, old: p.olds[i]})
+	}
+	if prune {
+		for _, r := range p.deletes {
+			ops = append(ops, credOp{kind: 'd', old: r})
+		}
+	}
 	names := p.cols.names
 	if p.idCol >= 0 {
 		names = append(append([]string(nil), names[:p.idCol]...), names[p.idCol+1:]...)
 	}
-	if len(p.inserts) > 0 {
-		ins, err := tx.PrepareContext(ctx, "INSERT INTO "+quoteIdent(p.sp.table)+" ("+strings.Join(quoteAll(names), ", ")+
-			") VALUES ("+strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ")+")")
-		if err != nil {
-			return err
-		}
-		defer ins.Close()
-		for _, r := range p.inserts {
-			vals := r
-			if p.idCol >= 0 {
-				vals = append(append([]any(nil), r[:p.idCol]...), r[p.idCol+1:]...)
-			}
-			if _, err := ins.ExecContext(ctx, vals...); err != nil {
-				return fmt.Errorf("insert %s: %w", moveKeyText(p.cols, p.sp.key, r), err)
-			}
-		}
+	insert := "INSERT INTO " + quoteIdent(p.sp.table) + " (" + strings.Join(quoteAll(names), ", ") +
+		") VALUES (" + strings.TrimSuffix(strings.Repeat("?, ", len(names)), ", ") + ")"
+	if p.sp.kind != moveByContent {
+		insert += " ON CONFLICT DO NOTHING"
 	}
 	isKey := map[string]bool{}
-	where := make([]string, len(p.sp.key))
-	for i, k := range p.sp.key {
+	for _, k := range p.sp.key {
 		isKey[k] = true
-		where[i] = quoteIdent(k) + " = ?"
 	}
-	if len(p.updates) > 0 {
-		var set []string
-		var setIdx []int
-		for i, n := range p.cols.names {
-			if !isKey[n] {
-				set = append(set, quoteIdent(n)+" = ?")
-				setIdx = append(setIdx, i)
-			}
+	var set []string
+	var setIdx []int
+	for i, n := range p.cols.names {
+		if !isKey[n] {
+			set = append(set, quoteIdent(n)+" = ?")
+			setIdx = append(setIdx, i)
 		}
-		upd, err := tx.PrepareContext(ctx, "UPDATE "+quoteIdent(p.sp.table)+" SET "+strings.Join(set, ", ")+
-			" WHERE "+strings.Join(where, " AND "))
+	}
+	for start := 0; start < len(ops); start += batch {
+		end := min(start+batch, len(ops))
+		n, err := p.applyBatch(ctx, to, ops[start:end], insert, set, setIdx)
 		if err != nil {
-			return err
+			return changed, err
 		}
-		defer upd.Close()
-		for _, r := range p.updates {
-			args := make([]any, 0, len(r))
+		changed += n
+	}
+	return changed, nil
+}
+
+func (p *credPlan) applyBatch(ctx context.Context, to *Store, ops []credOp, insert string, set []string, setIdx []int) (int64, error) {
+	tx, err := to.write.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var changed int64
+	inserted := false
+	for _, op := range ops {
+		var q string
+		var args []any
+		switch op.kind {
+		case 'i':
+			q, args = insert, op.row
+			if p.idCol >= 0 {
+				args = append(append([]any(nil), op.row[:p.idCol]...), op.row[p.idCol+1:]...)
+			}
+			inserted = true
+		case 'u':
+			where, wargs := p.casWhere(op.old)
+			q = "UPDATE " + quoteIdent(p.sp.table) + " SET " + strings.Join(set, ", ") + " WHERE " + where
 			for _, i := range setIdx {
-				args = append(args, r[i])
+				args = append(args, op.row[i])
 			}
-			for _, k := range p.sp.key {
-				args = append(args, r[p.cols.idx[k]])
-			}
-			if _, err := upd.ExecContext(ctx, args...); err != nil {
-				return fmt.Errorf("update %s: %w", moveKeyText(p.cols, p.sp.key, r), err)
-			}
+			args = append(args, wargs...)
+		case 'd':
+			where, wargs := p.casWhere(op.old)
+			q, args = "DELETE FROM "+quoteIdent(p.sp.table)+" WHERE "+where, wargs
 		}
-	}
-	if prune && len(p.deletes) > 0 {
-		del, err := tx.PrepareContext(ctx, "DELETE FROM "+quoteIdent(p.sp.table)+" WHERE "+strings.Join(where, " AND "))
+		res, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {
-			return err
-		}
-		defer del.Close()
-		for _, kv := range p.deletes {
-			if _, err := del.ExecContext(ctx, kv...); err != nil {
-				return err
+			r := op.row
+			if r == nil {
+				r = op.old
 			}
+			return 0, fmt.Errorf("%c %s: %w", op.kind, moveKeyText(p.cols, p.sp.key, r), err)
+		}
+		if n, err := res.RowsAffected(); err == nil && n == 0 {
+			changed++
 		}
 	}
-	if p.sp.kind == moveByID && len(p.inserts) > 0 && to.d.pg() {
+	if p.sp.kind == moveByID && inserted && to.d.pg() {
 		// the identity follows the copied ids, so the next row the target
 		// writes never takes one the other side already used
 		if _, err := tx.ExecContext(ctx, `SELECT setval(pg_get_serial_sequence(?, 'id'), (SELECT COALESCE(MAX(id), 1) FROM `+
 			quoteIdent(p.sp.table)+`), true)`, p.sp.table); err != nil {
-			return err
+			return 0, err
 		}
 	}
-	return tx.Commit()
+	return changed, tx.Commit()
 }
 
 // sampleMoveTable re-reads up to n of the source's keyed rows one by one on

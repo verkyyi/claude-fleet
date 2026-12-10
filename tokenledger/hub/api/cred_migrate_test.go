@@ -61,7 +61,7 @@ func TestCredMigrateRoundTrip(t *testing.T) {
 	p0 := sessIssue(t, h, node, fleet, map[string]any{"providers": []string{"claude"}})["cred"].(string)
 
 	// --- the core: its own database, the hub's rows moved in
-	core, err := store.OpenMoveEnd(filepath.Join(t.TempDir(), "core.db"), false)
+	core, err := store.OpenMoveEnd(filepath.Join(t.TempDir(), "core.db"), store.MoveTarget)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,7 +3,10 @@ package store
 import (
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -58,12 +61,12 @@ func credMoveRig(t *testing.T) (hubPath, corePath string, hub *Store) {
 
 func credMoveRun(t *testing.T, from, to string, o CredMoveOptions) (*CredMoveReport, string) {
 	t.Helper()
-	src, err := OpenMoveEnd(from, true)
+	src, err := OpenMoveEnd(from, MoveSource)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer src.Close()
-	dst, err := OpenMoveEnd(to, false)
+	dst, err := OpenMoveEnd(to, MoveTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +115,7 @@ func TestCredMoveDryRunThenMove(t *testing.T) {
 	if x := credMoveTable(t, rep, "pool_usage"); x.Insert != 3 {
 		t.Fatalf("dry run pool_usage: %+v", x)
 	}
-	core, err := OpenMoveEnd(corePath, false)
+	core, err := OpenMoveEnd(corePath, MoveTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +139,7 @@ func TestCredMoveDryRunThenMove(t *testing.T) {
 	if !strings.Contains(out, "check: target rows 2") {
 		t.Fatalf("no check line:\n%s", out)
 	}
-	core, err = OpenMoveEnd(corePath, false)
+	core, err = OpenMoveEnd(corePath, MoveTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +370,7 @@ func TestCredMoveSourceUntouched(t *testing.T) {
 	if rep, _ := credMoveRun(t, hubPath, corePath, CredMoveOptions{}); !rep.OK() {
 		t.Fatal(rep.Failed)
 	}
-	src, err := OpenMoveEnd(hubPath, true)
+	src, err := OpenMoveEnd(hubPath, MoveSource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,14 +381,14 @@ func TestCredMoveSourceUntouched(t *testing.T) {
 	if n := countRows(t, hub, `SELECT COUNT(*) FROM fleet_credentials`); n != before {
 		t.Fatal("the source changed")
 	}
-	if _, err := OpenMoveEnd(filepath.Join(t.TempDir(), "nope.db"), true); err == nil && pgLegNow == nil {
+	if _, err := OpenMoveEnd(filepath.Join(t.TempDir(), "nope.db"), MoveSource); err == nil && pgLegNow == nil {
 		t.Fatal("a missing source was opened")
 	}
 }
 
 func openMoveTarget(t *testing.T, path string) *Store {
 	t.Helper()
-	st, err := OpenMoveEnd(path, false)
+	st, err := OpenMoveEnd(path, MoveTarget)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,5 +408,266 @@ func TestCredMoveTablesNoDocs(t *testing.T) {
 		if docs[m] {
 			t.Fatalf("%s is moved and read by the pushed documents", m)
 		}
+	}
+}
+
+// TestCredMoveRestoredSource (review H1): a source deleted and stored again
+// starts over at version 1 — it is still the newer one, whichever side did
+// it, and the old row's higher version does not win.
+func TestCredMoveRestoredSource(t *testing.T) {
+	for _, back := range []bool{false, true} {
+		hubPath, corePath, hub := credMoveRig(t)
+		t0 := time.Now().UTC().Truncate(time.Second)
+		for i := 0; i < 6; i++ { // the hub's copy goes to version 7
+			if err := hub.PutCredential("gh:7", "codex", "own", []byte("old"), "oauth", nil, t0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{}); !rep.OK() {
+			t.Fatalf("%v\n%s", rep.Failed, out)
+		}
+		core := openMoveTarget(t, corePath)
+		// one side deletes the source and stores a new token for it
+		redo, other := core, hub
+		from, to := corePath, hubPath
+		if !back {
+			redo, other, from, to = hub, core, hubPath, corePath
+		}
+		if err := redo.DeleteCredential("gh:7", "codex", "own"); err != nil {
+			t.Fatal(err)
+		}
+		if err := redo.PutCredential("gh:7", "codex", "own", []byte("new"), "oauth", nil, t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		rep, out := credMoveRun(t, from, to, CredMoveOptions{})
+		if x := credMoveTable(t, rep, "fleet_credentials"); x.Update != 1 || x.KeptNewer != 0 || !rep.OK() {
+			t.Fatalf("back=%v: %+v %v\n%s", back, x, rep.Failed, out)
+		}
+		if c, err := other.Credential("gh:7", "codex", "own"); err != nil || string(c.SecretSealed) != "new" || c.Version != 1 {
+			t.Fatalf("back=%v: the old token won: %+v %v", back, c, err)
+		}
+	}
+}
+
+// TestCredMoveKeyConflictWritesNothing (review H2): two data keys, the
+// target's sealing sources — no sealed row (nor anything else) is written.
+func TestCredMoveKeyConflictWritesNothing(t *testing.T) {
+	hubPath, corePath, _ := credMoveRig(t)
+	core := openMoveTarget(t, corePath)
+	if _, err := core.InstallVaultKey(VaultKey{KMSKeyID: "alias/other", Wrapped: "core-own", CreatedAt: time.Now()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.PutCredential(PoolPrincipal, "claude", "z", []byte("x"), "oauth", nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{})
+	if rep.OK() || !rep.KeyConflict || len(rep.Tables) != 1 || !strings.Contains(out, "nothing was moved") {
+		t.Fatalf("%v %v\n%s", rep.Failed, rep.KeyConflict, out)
+	}
+	if n := countRows(t, core, `SELECT COUNT(*) FROM fleet_credentials`); n != 1 {
+		t.Fatalf("sources written under another data key: %d", n)
+	}
+	if n := countRows(t, core, `SELECT COUNT(*) FROM fleet_session_creds`); n != 0 {
+		t.Fatalf("passes written: %d", n)
+	}
+	// a dry run reports every table and still fails
+	rep, _ = credMoveRun(t, hubPath, corePath, CredMoveOptions{DryRun: true})
+	if rep.OK() || len(rep.Tables) != len(CredMoveTables()) {
+		t.Fatalf("dry run: %v %d", rep.Failed, len(rep.Tables))
+	}
+}
+
+// TestCredMoveDataKeyRewrapped: the same data key re-wrapped later (another
+// KMS key) is the newer one, not a conflict.
+func TestCredMoveDataKeyRewrapped(t *testing.T) {
+	hubPath, corePath, hub := credMoveRig(t)
+	if rep, _ := credMoveRun(t, hubPath, corePath, CredMoveOptions{}); !rep.OK() {
+		t.Fatal(rep.Failed)
+	}
+	if err := hub.RewrapVaultKey("alias/rotated", "wrapped-2", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{})
+	if x := credMoveTable(t, rep, "fleet_cred_key"); x.Update != 1 || !rep.OK() {
+		t.Fatalf("%+v\n%s", x, out)
+	}
+	if k, _ := openMoveTarget(t, corePath).VaultKey(); k.Wrapped != "wrapped-2" || k.KMSKeyID != "alias/rotated" {
+		t.Fatalf("%+v", k)
+	}
+}
+
+// TestCredMoveComparesWhatItRead (review H3): a row the target writes between
+// the read and the write — a refresh of a source, a renewal of a pass — is
+// left as the target has it, counted, and the run fails; nothing older
+// overwrites it. A key taken meanwhile is not inserted over.
+func TestCredMoveComparesWhatItRead(t *testing.T) {
+	hubPath, corePath, hub := credMoveRig(t)
+	if rep, _ := credMoveRun(t, hubPath, corePath, CredMoveOptions{}); !rep.OK() {
+		t.Fatal(rep.Failed)
+	}
+	core := openMoveTarget(t, corePath)
+	later := time.Now().Add(time.Minute)
+	// the source moves on: a new version to copy
+	if err := hub.PutCredential(PoolPrincipal, "claude", "a1", []byte("hub-v2"), "oauth", nil, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.PutCredential("gh:8", "claude", "fresh", []byte("hub"), "oauth", nil, later); err != nil {
+		t.Fatal(err)
+	}
+	o := CredMoveOptions{beforeWrite: func(table string) {
+		if table != "fleet_credentials" {
+			return
+		}
+		// … and the target refreshes a1 (version 2 too) and takes "fresh"
+		// between the plan and the write
+		if err := core.RewriteSecret(PoolPrincipal, "claude", "a1", 1, []byte("core-refreshed"), later.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := core.PutCredential("gh:8", "claude", "fresh", []byte("core"), "oauth", nil, later); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	rep, out := credMoveRun(t, hubPath, corePath, o)
+	x := credMoveTable(t, rep, "fleet_credentials")
+	if x.Changed != 2 || rep.OK() || !strings.Contains(out, "changed meanwhile 2") {
+		t.Fatalf("%+v %v\n%s", x, rep.Failed, out)
+	}
+	if c, _ := core.Credential(PoolPrincipal, "claude", "a1"); string(c.SecretSealed) != "core-refreshed" {
+		t.Fatalf("the target's refresh was overwritten: %q", c.SecretSealed)
+	}
+	if c, _ := core.Credential("gh:8", "claude", "fresh"); string(c.SecretSealed) != "core" {
+		t.Fatalf("a row inserted over: %q", c.SecretSealed)
+	}
+}
+
+// TestCredMovePruneLimit: a prune deleting more than the limit writes
+// nothing of that table unless forced.
+func TestCredMovePruneLimit(t *testing.T) {
+	hubPath, corePath, hub := credMoveRig(t)
+	now := time.Now()
+	for i := 0; i < 55; i++ {
+		if err := hub.PutCredential("gh:9", "claude", "acct"+strconv.Itoa(i), []byte("x"), "oauth", nil, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rep, _ := credMoveRun(t, hubPath, corePath, CredMoveOptions{}); !rep.OK() {
+		t.Fatal(rep.Failed)
+	}
+	if _, err := hub.write.Exec(`DELETE FROM fleet_credentials WHERE principal_id = 'gh:9'`); err != nil {
+		t.Fatal(err)
+	}
+	core := openMoveTarget(t, corePath)
+	rep, out := credMoveRun(t, hubPath, corePath, CredMoveOptions{Prune: true})
+	if x := credMoveTable(t, rep, "fleet_credentials"); !x.PruneRefused || rep.OK() || !strings.Contains(out, "prune refused: 55") {
+		t.Fatalf("%+v\n%s", x, out)
+	}
+	if n := countRows(t, core, `SELECT COUNT(*) FROM fleet_credentials`); n != 57 {
+		t.Fatalf("pruned anyway: %d", n)
+	}
+	rep, out = credMoveRun(t, hubPath, corePath, CredMoveOptions{Prune: true, Force: true})
+	if !rep.OK() {
+		t.Fatalf("%v\n%s", rep.Failed, out)
+	}
+	if n := countRows(t, core, `SELECT COUNT(*) FROM fleet_credentials`); n != 2 {
+		t.Fatalf("forced prune left %d", n)
+	}
+}
+
+// TestCredMoveSourceLive: the first pass runs while the hub serves; rows it
+// writes after the read are reported by the check, not failed on.
+func TestCredMoveSourceLive(t *testing.T) {
+	for _, live := range []bool{false, true} {
+		hubPath, corePath, hub := credMoveRig(t)
+		n := 0
+		o := CredMoveOptions{SourceLive: live, beforeCheck: func(table string) {
+			if table != "pool_usage" {
+				return
+			}
+			n++
+			if err := hub.AddPoolUsage(PoolUsage{Principal: "gh:7", Provider: "claude", Requests: 1, In: int64(n), At: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		rep, out := credMoveRun(t, hubPath, corePath, o)
+		if rep.OK() != live || (live && !strings.Contains(out, "source live: 1 row(s) moved on")) {
+			t.Fatalf("live=%v: %v\n%s", live, rep.Failed, out)
+		}
+	}
+}
+
+// TestCredMoveTargetExisting: going back, the hub's database must exist and
+// is opened with no schema pass.
+func TestCredMoveTargetExisting(t *testing.T) {
+	if pgLegNow != nil {
+		t.Skip("a path names a schema on the Postgres leg")
+	}
+	if _, err := OpenMoveEnd(filepath.Join(t.TempDir(), "nope.db"), MoveTargetExisting); err == nil {
+		t.Fatal("a missing hub database was created")
+	}
+	hubPath, _, _ := credMoveRig(t)
+	st, err := OpenMoveEnd(hubPath, MoveTargetExisting)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.write.Exec(`UPDATE fleet_cred_revocations SET reason = reason`); err != nil {
+		t.Fatalf("not writable: %v", err)
+	}
+}
+
+// TestMoveIdentity: two spellings of one database are one; two are two.
+func TestMoveIdentity(t *testing.T) {
+	if pgLegNow != nil {
+		t.Skip("SQLite paths")
+	}
+	hubPath, corePath, _ := credMoveRig(t)
+	core := openMoveTarget(t, corePath)
+	link := filepath.Join(t.TempDir(), "link.db")
+	if err := os.Symlink(hubPath, link); err != nil {
+		t.Fatal(err)
+	}
+	a, b := openMoveTarget(t, hubPath), openMoveTarget(t, link)
+	ctx := context.Background()
+	ia, _ := a.MoveIdentity(ctx)
+	ib, _ := b.MoveIdentity(ctx)
+	ic, _ := core.MoveIdentity(ctx)
+	if ia == "" || ia != ib || ia == ic {
+		t.Fatalf("identities: %q %q %q", ia, ib, ic)
+	}
+}
+
+// TestCredMoveTablesClassified: every table of the core's kind (by name) is
+// either moved or named here with why not — a table the core starts writing
+// is not left behind at a switch by omission.
+func TestCredMoveTablesClassified(t *testing.T) {
+	notMoved := map[string]string{
+		"credgate_budgets": "the core's own (pushed documents)", "credgate_policies": "the core's own (pushed documents)",
+		"credgate_callers": "the core's own", "credgate_caller_keys": "the core's own",
+		"credgate_events": "the core's own", "credgate_seen": "the core's own (replay)",
+		"fleet_revocations": "certificate revocations, the hub's", "fleet_revocations_state": "the hub's",
+		"fleet_session_archives": "the hub's session archive", "fleet_sessions_revision": "the hub's change counters",
+	}
+	moved := map[string]bool{}
+	for _, m := range CredMoveTables() {
+		moved[m] = true
+	}
+	_, _, hub := credMoveRig(t)
+	tables, err := hub.d.tables(hub.write)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := regexp.MustCompile(`^(credgate_|fleet_cred|fleet_session|fleet_codex_|fleet_pool_|fleet_person_usage|fleet_revocations|pool_|subscription_capacity|limit_snapshots|quota_snapshots)`)
+	seen := 0
+	for _, tb := range tables {
+		if !core.MatchString(tb) {
+			continue
+		}
+		seen++
+		if moved[tb] == (notMoved[tb] != "") {
+			t.Errorf("%s: moved=%v, listed as not moved=%q — classify it once", tb, moved[tb], notMoved[tb])
+		}
+	}
+	if seen < len(CredMoveTables()) {
+		t.Fatalf("only %d of the core's tables found", seen)
 	}
 }
