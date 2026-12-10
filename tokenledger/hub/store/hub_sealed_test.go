@@ -114,8 +114,10 @@ func TestHubSealedTablesNoDocs(t *testing.T) {
 func TestHubSealedPageNoTable(t *testing.T) {
 	s := newStore(t)
 	for _, tb := range HubSealedTables {
-		if ok, _ := s.d.tableExists(s.write, tb); ok {
-			t.Skipf("%s exists in a plain store", tb)
+		// a store that made it anyway (a template schema on the Postgres leg)
+		// loses it first: the case is a database that never had it
+		if _, err := s.write.Exec(`DROP TABLE IF EXISTS ` + tb); err != nil {
+			t.Fatal(err)
 		}
 		if rows, err := s.HubSealedPage(tb, "", 10, time.Now()); err != nil || len(rows) != 0 {
 			t.Fatalf("%s: %v %v", tb, rows, err)
