@@ -1,0 +1,28 @@
+# Only the hub and the central proxy (same namespace) may reach the core's
+# port. The kubelet's probes come from the node and are not pod traffic. A
+# second central proxy in another namespace needs a namespaceSelector rule of
+# its own here. A cluster whose CNI does not enforce NetworkPolicy ignores
+# this — the caller keys and claims are still the gate.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: ccquota-credgate
+  labels:
+    app: ccquota-credgate
+spec:
+  podSelector:
+    matchLabels:
+      app: ccquota-credgate
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: ccquota-hub
+        - podSelector:
+            matchLabels:
+              app: ccquota-credproxy
+      ports:
+        - protocol: TCP
+          port: 8790

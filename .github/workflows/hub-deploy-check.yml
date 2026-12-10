@@ -45,8 +45,22 @@ jobs:
           # the shape a deployment's own overlay takes (claude-fleet#3577)
           kubectl kustomize deploy/k8s/overlays/example > "$RUNNER_TEMP/example.yaml"
           bin/oss-scan.sh -- deploy/k8s/overlays/example
+      - name: The credential gateway core renders and names nothing of ours
+        run: |
+          set -euo pipefail
+          # deploy/k8s/credgate (CRED-GATEWAY.md §5): applied by a person, never by
+          # the deploy job — but its base and example must render, the image keep
+          # the hub's one placeholder tag, and the core stay off any Ingress
+          kubectl kustomize deploy/k8s/credgate/base > /dev/null
+          kubectl kustomize deploy/k8s/credgate/example > "$RUNNER_TEMP/credgate.yaml"
+          n=$(grep -c ':set-by-hub-deploy$' "$RUNNER_TEMP/credgate.yaml" || true)
+          [ "$n" = 1 ] || { echo "::error::credgate: expected one image tagged :set-by-hub-deploy, found $n"; exit 1; }
+          if grep -q '^kind: Ingress$' "$RUNNER_TEMP/credgate.yaml"; then
+            echo "::error::credgate: the core is in-cluster only — no Ingress"; exit 1
+          fi
+          bin/oss-scan.sh -- deploy/k8s/credgate
       - name: The base names no environment
         run: |
-          if grep -rn '24haowan' deploy/k8s/base deploy/k8s/credproxy/base deploy/k8s/updating/base; then  # oss-ok: the check that keeps the name out of the bases (moved from hub-deploy.yml)
+          if grep -rn '24haowan' deploy/k8s/base deploy/k8s/credproxy/base deploy/k8s/credgate/base deploy/k8s/updating/base; then  # oss-ok: the check that keeps the name out of the bases (moved from hub-deploy.yml)
             echo "::error::a base must stay environment-free — move it to an overlay"; exit 1
           fi

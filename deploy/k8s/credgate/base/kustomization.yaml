@@ -1,0 +1,14 @@
+# The credential gateway core — 凭据网关核心 (docs/dev/CRED-GATEWAY.md §5, P2b):
+# `ccquota credgate serve`, the hub's own image as its own Deployment.
+# Environment-free like ../../base; ../example is the shape a deployment's
+# overlay takes (namespace, registry, the core's id, its TLS certificate).
+#
+# NOT part of any hub overlay, so hub-deploy never applies it: nothing here runs
+# until a person applies it, and the hub keeps its embedded core until
+# CCQUOTA_FLEET_CREDGATE_URL names this one (../README.md).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - deployment.yaml
+  - service.yaml
+  - pvc.yaml
