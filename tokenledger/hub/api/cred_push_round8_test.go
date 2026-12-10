@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -243,11 +245,29 @@ func TestSvcDispatchHungCoreEndsTick(t *testing.T) {
 	}
 	moveVersion(t, h.srv.Store, 1)
 	front.hang.Store(true)
+	logs := captureLogLines(t)
+	first := func() string { // the service the tick asked first
+		t.Helper()
+		out := logs.buf.String()
+		i := strings.LastIndex(out, "\n--tick--\n")
+		if i < 0 {
+			t.Fatal("no tick mark")
+		}
+		rest := out[i:]
+		j := strings.Index(rest, "svc runs: ")
+		if j < 0 {
+			t.Fatalf("no service asked:\n%s", rest)
+		}
+		w, _, _ := strings.Cut(rest[j+len("svc runs: "):], ": not started")
+		return w
+	}
+	log.Print("\n--tick--")
 	t0 := time.Now()
 	h.srv.svcDispatch(context.Background(), time.Now())
 	if d := time.Since(t0); d > 5*time.Second || d < 3*time.Second {
 		t.Fatalf("a tick against a hung core took %s for three services; want two waits", d)
 	}
+	firstA := first()
 	// the pusher finds the core down while the tick waits on its first
 	// service: that one timeout ends the tick
 	moveVersion(t, h.srv.Store, 2)
@@ -257,10 +277,14 @@ func TestSvcDispatchHungCoreEndsTick(t *testing.T) {
 		h.srv.credPushed.failRun, h.srv.credPushed.down = 1, true
 		h.srv.credPushed.mu.Unlock()
 	}()
+	log.Print("\n--tick--")
 	t0 = time.Now()
 	h.srv.svcDispatch(context.Background(), time.Now())
 	if d := time.Since(t0); d > 3500*time.Millisecond {
 		t.Fatalf("a tick with the pusher finding the core down took %s; want one wait", d)
+	}
+	if firstB := first(); firstA == firstB {
+		t.Fatalf("both ticks began with %s: the order does not turn (later services starve)", firstA)
 	}
 }
 
@@ -299,9 +323,6 @@ func TestCredRemoteInitConcurrent(t *testing.T) {
 	all, err := srvs[n-1].Store.CredRefusedAll()
 	if err != nil || !all["policy "+credgate.PolicyModeKey].Equal(at) {
 		t.Fatalf("the last replica reads %v %v", all, err)
-	}
-	if ok, err := srvs[1].Store.CredRefusedSweepClaim("policy "+credgate.PolicyModeKey, at, time.Now(), time.Minute); err != nil || !ok {
-		t.Fatalf("the sweep table: %v %v", ok, err)
 	}
 }
 
@@ -348,55 +369,93 @@ func TestCredRefusedReadCached(t *testing.T) {
 	}
 }
 
-// TestCredSweepOrgMembers (M1): an organization's budget refused past the
-// window revokes its members' live passes at the core, and only theirs.
-func TestCredSweepOrgMembers(t *testing.T) {
+// TestCredHoldOnlyAfterGoodPass (M2 of #5896's review): a core answering
+// 429 or 500 (an ingress page, no core code) to a push gives no answer — the
+// pass fails, nothing is counted refused, no clock starts, no hold is
+// asserted; a refusal past the window is held only after a good pass that
+// began after it was recorded.
+func TestCredHoldOnlyAfterGoodPass(t *testing.T) {
 	h, _, _, _, _ := sessHarness(t)
 	front := &coreFront{}
-	core := remoteCoreFront(t, h, front)
+	remoteCoreFront(t, h, front)
 	h.srv.CredRefusedWindow = 200 * time.Millisecond
-	onList(t, h, "gh:1005", "frank")
-	if code, out := h.post(t, OrgsPath, map[string]any{"org_id": "acme"}); code != 200 {
-		t.Fatal(code, out)
-	}
-	if code, out := h.post(t, OrgMembersPath, map[string]any{"principal": "gh:1005", "org_id": "acme"}); code != 200 {
-		t.Fatal(code, out)
-	}
-	now := time.Now()
-	for _, c := range []store.SessionCred{
-		{ID: "member", PrincipalID: "gh:1005", Machine: "mac-d"},
-		{ID: "outsider", PrincipalID: "gh:2000", Machine: "mac-e"},
-	} {
-		c.IssuedAt, c.ExpiresAt = now, now.Add(time.Hour)
-		if err := core.AddSessionCred(c); err != nil {
-			t.Fatal(err)
-		}
-	}
-	front.refuse.Store("org:acme")
-	if err := h.srv.Store.SetFleetSetting(OrgBudgetPrefix+"acme", "5h=1k", now); err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
 	if _, err := h.srv.pushPass(ctx); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
-	h.srv.credStaleSweep(ctx)
-	if n := front.scopes.Load(); n != 1 {
-		t.Fatalf("%d revoke-scope calls; want one", n)
-	}
-	for id, revoked := range map[string]bool{"member": true, "outsider": false} {
-		c, err := core.SessionCredByID(id)
-		if err != nil {
+	for _, st := range []int{http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusRequestEntityTooLarge} {
+		front.failPush.Store(int64(st))
+		moveVersion(t, h.srv.Store, st)
+		if err := h.srv.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", fmt.Sprintf("5h=%dk", st), time.Now()); err != nil {
 			t.Fatal(err)
 		}
-		if (c.RevokedAt != nil) != revoked {
-			t.Fatalf("%s: revoked %v; want %v", id, c.RevokedAt != nil, revoked)
+		if _, err := h.srv.pushPass(ctx); err == nil {
+			t.Fatalf("a pass the core answered %d: no error; want the core giving no answer", st)
+		}
+		if all, _ := h.srv.Store.CredRefusedAll(); len(all) != 0 {
+			t.Fatalf("a %d counted as a refusal: %v", st, all)
+		}
+		var down *credDown
+		if err := h.srv.credDocsEnsure(ctx, "gh:1005", "mac-d"); err == nil || !errors.As(err, &down) {
+			t.Fatalf("an ensure the core answered %d: %v; want credDown", st, err)
 		}
 	}
-	// an empty scope is refused by the core: never "everyone" by omission
-	if n, err := h.srv.CredRemote.RevokeScope(ctx, credgate.PassScope{}, "test", "empty"); err == nil {
-		t.Fatalf("an empty scope revoked %d", n)
+	front.failPush.Store(0)
+	// a real refusal (the core's own 400) past the window: held only after a
+	// good pass that began after it was recorded
+	front.refuse.Store("p:gh:1005")
+	before := time.Now()
+	if _, err := h.srv.pushPass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	h.srv.credHoldAfterPass(ctx, false, time.Now())
+	h.srv.credHoldPass(ctx, before) // the pass began before the refusal was recorded
+	if n := front.holds.Load(); n != 0 {
+		t.Fatalf("held after a failed pass or an older one: %d", n)
+	}
+	h.srv.credHoldPass(ctx, time.Now())
+	if n := front.holds.Load(); n != 1 {
+		t.Fatalf("%d holds after a good pass past the window; want one", n)
+	}
+}
+
+// TestCredHoldMarkRecovered (M1 of #5896's review): an own document's
+// refusal whose clock write failed on every replica is written back by the
+// next hold pass with this replica's start — own keys never reach
+// credStaleFor's rewrite.
+func TestCredHoldMarkRecovered(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	remoteCoreFront(t, h, front)
+	db := &failMarkDB{credRefusedDB: h.srv.Store}
+	db.fails.Store(100) // every write in the incident
+	h.srv.credEnsured.mu.Lock()
+	h.srv.credEnsured.db = db
+	h.srv.credEnsured.mu.Unlock()
+	const own = "p:gh:1005"
+	front.refuse.Store(own)
+	t0 := time.Now()
+	if err := h.srv.credDocsEnsure(context.Background(), "gh:1005", "mac-d"); err == nil {
+		t.Fatal("an own document refused: the call went through")
+	}
+	if all, _ := h.srv.Store.CredRefusedAll(); len(all) != 0 {
+		t.Fatalf("the failed writes recorded %v", all)
+	}
+	db.fails.Store(0) // the database is back
+	h.srv.credHoldPass(context.Background(), time.Now())
+	all, _ := h.srv.Store.CredRefusedAll()
+	var found bool
+	for hk, since := range all {
+		if strings.HasSuffix(hk, " "+own) {
+			found = true
+			if since.After(t0.Add(100*time.Millisecond)) || since.Before(t0.Add(-time.Second)) {
+				t.Fatalf("%s written back at %v; want this replica's start, about %v", hk, since, t0)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("an own refusal whose write failed is never recorded: %v", all)
 	}
 }
 

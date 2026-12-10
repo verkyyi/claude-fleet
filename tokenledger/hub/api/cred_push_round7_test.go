@@ -19,8 +19,8 @@ import (
 // is the database's — a restart keeps it, replicas share it; the ack path
 // translates nothing before the handler and runs one pass at a time; a gated
 // write is translated only once past its route's authentication; svcDispatch
-// stops a tick only when the core gives no answer; a live pass is revoked
-// once its document has been refused past the window.
+// stops a tick only when the core gives no answer; a live pass is held at
+// the core once its document has been refused past the window.
 
 // TestCredRefusedClockSurvivesRestart (M-a): a refusal, then a new Server on
 // the same database — the window runs from the first refusal, not from the
@@ -106,14 +106,15 @@ func TestCredRefusedClockSharedByReplicas(t *testing.T) {
 	}
 }
 
-// TestCredLivePassRevokedPastWindow (M-b, M1's live passes): a pass minted
-// before the window ran out resolves at the core through the proxy until
-// the window passes; then the pusher's sweep revokes it at the core (one
-// call) and the proxy's resolve says no. Once per refusal: a second pass of
-// the pusher, and the other replica, revoke nothing more.
-func TestCredLivePassRevokedPastWindow(t *testing.T) {
+// TestCredLivePassHeldPastWindow (M1's live passes, H1 of #5896's review):
+// a pass minted before the window ran out resolves through the proxy until
+// the window passes; then the pusher holds it at the core — resolve answers
+// credgate_stale, renew a retryable 503, and nothing is revoked. Once the
+// core takes the document the SAME pass resolves again, no new mint. A hold
+// the hub stops asserting expires by itself.
+func TestCredLivePassHeldPastWindow(t *testing.T) {
 	h, _, _ := svcEnvRig(t)
-	remoteCoreVault(t, h, func(v *credvault.Vault) {
+	core := remoteCoreVault(t, h, func(v *credvault.Vault) {
 		exp := time.Now().Add(365 * 24 * time.Hour)
 		if err := v.Put("gh:1005", credvault.Claude, "own", credvault.Secret{SetupToken: "sk-ant-oat01-core-own", ExpiresAt: &exp}); err != nil {
 			t.Fatal(err)
@@ -130,36 +131,83 @@ func TestCredLivePassRevokedPastWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a mint within the window: %v", err)
 	}
-	var ro map[string]any
-	h.srv.credStaleSweep(context.Background()) // within the window: nothing
-	if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code != http.StatusOK || ro["valid"] != true {
-		t.Fatalf("the live pass within the window: %d %v", code, ro)
+	resolve := func() map[string]any {
+		t.Helper()
+		var ro map[string]any
+		if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code != http.StatusOK {
+			t.Fatalf("resolve: %d %v", code, ro)
+		}
+		return ro
+	}
+	h.srv.credHoldPass(context.Background(), time.Now()) // within the window: nothing held
+	if ro := resolve(); ro["valid"] != true {
+		t.Fatalf("the live pass within the window: %v", ro)
 	}
 	time.Sleep(600 * time.Millisecond)
-	if _, _, err := h.srv.runnerPass(store.RunnerTask{ID: 2, Principal: "gh:1005", Agent: "claude", DeadlineAt: &deadline}, time.Now()); !errors.Is(err, credgate.ErrUnavailable) {
-		t.Fatalf("a mint past the window: %v; want fail closed", err)
-	}
-	// the pusher's pass runs the sweep
 	ctx, cancel := context.WithCancel(context.Background())
-	go h.srv.RunCredPush(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); h.srv.RunCredPush(ctx) }()
+	stop := func() { cancel(); <-done }
+	defer func() {
+		if ctx.Err() == nil {
+			stop()
+		}
+	}()
 	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if code := cpPost(t, h, map[string]any{"cred": pass, "provider": "claude"}, &ro); code == http.StatusOK && ro["valid"] != true {
+		ro := resolve()
+		if ro["valid"] != true {
+			if ro["error"] != credgate.CredgateStale {
+				t.Fatalf("held pass: %v; want error %s", ro, credgate.CredgateStale)
+			}
 			break
 		}
 		if time.Now().After(end) {
 			t.Fatalf("the live pass still resolves past the window: %v", ro)
 		}
 	}
-	cancel()
-	if n := logs.count("credgate sweep: the core has refused policy " + longPoolPause); n != 1 || logs.count("revoked 1 live pass(es)") != 1 {
-		t.Fatalf("%d sweep lines; want one\n%s", n, logs.buf.String())
+	var refusal *credgate.Refusal
+	if _, err := h.srv.CredRemote.RenewPass(credgate.Claims{}, pass, time.Now()); !errors.As(err, &refusal) ||
+		refusal.Status != http.StatusServiceUnavailable || refusal.Code != credgate.CredgateStale {
+		t.Fatalf("renew of a held pass: %v; want 503 %s", err, credgate.CredgateStale)
 	}
-	h.srv.credStaleSweep(context.Background())
-	other := secondReplica(t, h)
-	other.CredRefusedWindow = h.srv.CredRefusedWindow
-	other.credStaleSweep(context.Background())
-	if n := logs.count("live pass(es) judged by it"); n != 1 {
-		t.Fatalf("swept %d times; want once per refusal", n)
+	if live, err := core.SessionCreds(true, time.Now(), 10); err != nil || len(live) == 0 {
+		t.Fatalf("held, not revoked: %d live pass(es) at the core, %v", len(live), err)
+	}
+	if n := logs.count("the passes judged by it are held"); n != 1 {
+		t.Fatalf("%d hold lines; want one (asserted again quietly)", n)
+	}
+	// the refused document goes (the pause is lifted): the core holds what
+	// the hub has, the pass resolves again — the same pass
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if ro := resolve(); ro["valid"] == true {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the hold was not lifted once the core takes the documents\n%s", logs.buf.String())
+		}
+	}
+	// a hold the hub stops asserting expires by itself (2 × the window)
+	stop()
+	if err := h.srv.Store.SetFleetSetting(longPoolPause, "on", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.srv.pushPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	if _, err := h.srv.pushPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.credHoldPass(context.Background(), time.Now())
+	if ro := resolve(); ro["error"] != credgate.CredgateStale {
+		t.Fatalf("held again: %v", ro)
+	}
+	time.Sleep(h.srv.credHoldTTL() + 200*time.Millisecond)
+	if ro := resolve(); ro["valid"] != true {
+		t.Fatalf("a hold nobody asserted for %s: %v; want it expired", h.srv.credHoldTTL(), ro)
 	}
 }
 

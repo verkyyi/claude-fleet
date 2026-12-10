@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -171,7 +172,11 @@ func (s *Server) credDocsEnsureAt(ctx context.Context, principal, endpoint strin
 		select {
 		case <-f.done:
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for the push: %w", ctx.Err())
+			err := fmt.Errorf("waiting for the push: %w", ctx.Err())
+			if f.inCore.Load() > 0 {
+				return &credCoreSlow{err}
+			}
+			return err
 		}
 		if f.seq >= s0 {
 			if f.err != nil {
@@ -210,6 +215,9 @@ type credEnsureState struct {
 	allAt   time.Time
 	allErr  error
 	allWait chan struct{}
+	// lift lifts a document's hold at the core once this replica sees the
+	// core hold its current body (credHoldLiftLater; nil embedded)
+	lift func(hk string)
 }
 
 // credRefusedCacheTTL is how long one read of the shared record answers
@@ -271,7 +279,33 @@ type credFlight struct {
 	done chan struct{}
 	err  error
 	deps map[string]bool
+	// inCore counts the flight's calls to the core in the air (L1 of
+	// #5896's review: a caller whose wait ends while one is tells a hung
+	// core from a wait for a place or a translation)
+	inCore atomic.Int32
 }
+
+// credFlightKey carries the flight in its context, for the core calls.
+type credFlightKey struct{}
+
+// credInCore counts one core call of the flight ctx carries; call the
+// returned func when it returns.
+func credInCore(ctx context.Context) func() {
+	f, _ := ctx.Value(credFlightKey{}).(*credFlight)
+	if f == nil {
+		return func() {}
+	}
+	f.inCore.Add(1)
+	return func() { f.inCore.Add(-1) }
+}
+
+// credCoreSlow is an ensure whose caller's wait ran out while the flight
+// was waiting on the core itself — not on a place among the flights, a
+// translation or another flight (svcDispatch counts only these, R5).
+type credCoreSlow struct{ err error }
+
+func (e *credCoreSlow) Error() string { return e.err.Error() }
+func (e *credCoreSlow) Unwrap() error { return e.err }
 
 // credRefusal is one document body the core refused, and when.
 type credRefusal struct {
@@ -383,7 +417,11 @@ func (e *credEnsureState) took(hk string, read time.Time) {
 		}
 		e.mu.Lock()
 		e.dropAllLocked()
+		lift := e.lift
 		e.mu.Unlock()
+		if lift != nil {
+			lift(hk)
+		}
 	}
 }
 
@@ -433,7 +471,7 @@ func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time
 	for hk := range e.refused {
 		keep[hk] = true
 	}
-	db := e.db
+	db, lift := e.db, e.lift
 	e.mu.Unlock()
 	if db == nil {
 		return
@@ -452,6 +490,10 @@ func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time
 		}
 		if err := db.CredRefusedClear(hk, read); err != nil {
 			log.Printf("credgate push: clear the refusal of %s: %v", hk, err)
+			continue
+		}
+		if lift != nil {
+			lift(hk) // the core takes it: its hold goes
 		}
 	}
 	e.mu.Lock()
@@ -549,6 +591,7 @@ func (e *credOwnRefused) Error() string {
 func (s *Server) ensureFlight(f *credFlight, id, principal, endpoint string, ms []string, prev *credEnsuredDocs) {
 	ctx, cancel := context.WithTimeout(context.Background(), credPushTimeout)
 	defer cancel()
+	ctx = context.WithValue(ctx, credFlightKey{}, f)
 	e := &s.credEnsured
 	var shas map[string]string
 	var deps map[string]bool
@@ -722,6 +765,7 @@ func credNoAnswer(err error) error {
 // when all is set. A core that does not know the keyed read (older than this
 // hub) refuses it: every stamp is read instead.
 func (s *Server) ensureStamps(ctx context.Context, half credHalf, keys []string, all bool) (map[string]credgate.DocStamp, error) {
+	defer credInCore(ctx)()
 	if all {
 		return half.stamps(ctx)
 	}
@@ -849,6 +893,7 @@ func ensureCall(ctx context.Context, do func() error) (stale bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
+	defer credInCore(ctx)()
 	if err := do(); err != nil {
 		if errors.Is(err, corestore.ErrStaleDoc) {
 			return true, nil
@@ -1241,6 +1286,20 @@ func (s *Server) credMoveLater(move func()) {
 		defer func() { <-credMoves }()
 		move()
 	}()
+}
+
+// stillRefusedAll is every document this replica still sees refused, and
+// when it began (credHoldPass writes back the ones the shared record lacks).
+func (e *credEnsureState) stillRefusedAll() map[string]time.Time {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := map[string]time.Time{}
+	for hk, since := range e.since {
+		if _, ens := e.refused[hk]; ens || e.passRefused[hk] {
+			out[hk] = since
+		}
+	}
+	return out
 }
 
 // stillRefused: this replica's latest word on hk is a refusal (an ensure's
