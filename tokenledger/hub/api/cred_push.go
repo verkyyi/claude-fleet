@@ -831,6 +831,9 @@ type credPushState struct {
 	// ingressSince: since when each key has been answered by what stands in
 	// front of the core, pass after pass (sawIngress)
 	ingressSince map[string]time.Time
+	// ingressLast: the last pass failed only because of keys an ingress
+	// answered (credIngress) — the core was reached (CredPushStatus.Ingress)
+	ingressLast bool
 	// translations counts whole translations (credPushDocsFrom): what a
 	// request refused before its handler must not cost (tests, M-c)
 	translations atomic.Int64
@@ -951,7 +954,7 @@ func (p *credPushState) outcome(refused map[string]string, err error, started, n
 				log.Printf("credgate push: the core takes every document again")
 			}
 		}
-		p.failRun, p.lastGood, p.lastError, p.down, p.refused = 0, now, "", false, refused
+		p.failRun, p.lastGood, p.lastError, p.down, p.refused, p.ingressLast = 0, now, "", false, refused, false
 		if genNow == genAtStart {
 			p.pending = time.Time{}
 		} else {
@@ -966,6 +969,8 @@ func (p *credPushState) outcome(refused map[string]string, err error, started, n
 	p.lastError = err.Error()
 	var cd *credDown
 	p.down = errors.As(err, &cd)
+	var ci *credIngress
+	p.ingressLast = errors.As(err, &ci)
 	if p.pending.IsZero() {
 		p.pending = started
 	}
@@ -1029,13 +1034,27 @@ type CredPushStatus struct {
 	LastGood time.Time
 	// RefusedOldest is how long the longest-refused of those has been (M1)
 	RefusedOldest time.Duration
+	// Down: the last pass failed because the core did not answer.
+	Down bool
+	// Ingress: the keys what stands in front of the core answered for, when
+	// that alone failed the last pass (the core was reached); IngressOldest
+	// how long the longest of them has been so (P2b, credgate_push_ingress).
+	Ingress       []string
+	IngressOldest time.Duration
 }
 
 // CredPushState reads the pusher's bookkeeping.
 func (s *Server) CredPushState(now time.Time) CredPushStatus {
 	p := &s.credPushed
 	p.mu.Lock()
-	st := CredPushStatus{Failures: p.failRun, LastGood: p.lastGood}
+	st := CredPushStatus{Failures: p.failRun, LastGood: p.lastGood, Down: p.down}
+	if p.failRun > 0 && p.ingressLast {
+		for hk, since := range p.ingressSince {
+			st.Ingress = append(st.Ingress, hk)
+			st.IngressOldest = max(st.IngressOldest, now.Sub(since))
+		}
+		sort.Strings(st.Ingress)
+	}
 	if !p.pending.IsZero() {
 		st.Behind = now.Sub(p.pending)
 	}
