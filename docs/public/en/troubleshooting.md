@@ -956,6 +956,13 @@ From `fleet doctor`.
 - **What it is**: whether the repository's main checkout is there, is a git repository, and has the right remote.
 - **On WARN / FAIL**: fix it as the explanation says; the simplest is to remove the repository and add it once more with **Add a repo…**.
 
+#### `placement`
+
+From `fleet doctor`.
+
+- **What it is**: how the hub sees this machine when it places a new session — it can take one, it takes none at all (not ready), or new sessions of one repository are not sent here (that repository has no checkout).
+- **On WARN / FAIL**: add what it names; when a repository has no checkout, clone it to the directory its settings name, or remove the repository (**Remove repo**, or `fleet-repo.sh remove`). The other repositories are placed as usual.
+
 #### `base`
 
 From `fleet doctor`.

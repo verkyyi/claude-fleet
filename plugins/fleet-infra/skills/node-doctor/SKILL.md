@@ -136,6 +136,7 @@ fleet doctor | grep -E '^ *(WARN|FAIL) '        # 只看要动的
 | `login-tree` | machine | [login-lifecycle] [release-rules] | 登录的 ~/.claude/fleet 指向已不在的版本：更新器下一轮重建链接树 |
 | `machine` | node | [mac-node-prep] | 负载过高 / 有失控孤儿进程：`fleet-diskguard.sh --orphans` 点名 |
 | `main` | node | [node-doctor] | 仓库配置：`FLEET_MAIN` 不在 / 不是 git / origin 不对 |
+| `placement` | node | [node-doctor] | hub 放置时读到的就绪：整台 not ready（缺 gh / 凭据 / 所有 checkout），或某个仓库没有 checkout（只那个仓库的新会话不放过来，T1692） |
 | `mcp` | node | [node-doctor] | 没有 MCP 白名单：给这个 fleet 写一份 |
 | `memory` | node | [mac-node-prep] | 内存吃紧：`fleet-memguard.sh --once --dry-run` 看会停谁 |
 | `metrics` | node | [node-doctor] | 5 分钟没有机器指标：diskguard 守护在不在跑 |

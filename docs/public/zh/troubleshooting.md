@@ -956,6 +956,13 @@ fleet doctor --json
 - **是什么**：仓库的主目录在不在、是不是 git 仓库、远端对不对。
 - **WARN / FAIL 怎么办**：照说明修；最省事是删掉这个仓库，再用 **添加仓库…** 加一次。
 
+#### `placement`
+
+来自 `fleet doctor`。
+
+- **是什么**：hub 派新会话时怎么看这台机器——能放、整台不放（not ready），还是某个仓库的新会话不放过来（那个仓库没有 checkout）。
+- **WARN / FAIL 怎么办**：照说明补上缺的东西；说某个仓库没有 checkout，就把它 clone 到配置写的目录，或者删掉这个仓库（**删除仓库**，或 `fleet-repo.sh remove`）。别的仓库照常能放。
+
 #### `base`
 
 来自 `fleet doctor`。
