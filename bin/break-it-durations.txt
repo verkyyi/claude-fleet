@@ -176,6 +176,7 @@
 1.0 cred-pool-dup
 0.9 cred-pool-follows-hub
 0.3 cred-probe-wrong
+0.6 cred-proxy-ctl-dead
 1.2 cred-proxy-drain-untracked
 0.2 cred-proxy-restart-gap
 0.4 cred-relay-down

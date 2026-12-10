@@ -84,14 +84,26 @@ const CredgateEventsEvery = 5 * time.Second
 // RunCredgateEvents pulls the remote core's events into the hub: an
 // audit_worker into fleet_audit, a pool_resolve into the silent-usage watch.
 // At least once, deduplicated by id through the stored cursor.
+// credgateEventsJob is the event pull's job: the alerts sweep's, so the
+// two run on one replica.
+const credgateEventsJob = "alerts"
+
 func (s *Server) RunCredgateEvents(ctx context.Context) {
 	if s.CredRemote == nil {
 		return
 	}
 	t := time.NewTicker(CredgateEventsEvery)
 	defer t.Stop()
+	start := time.Now()
+	led := true // a first lead starts with nothing counted anyway
 	for {
+		s.coreQuotaEveryLoad() // every replica: Fresh follows the core's interval (H1)
+		lead := s.credgateEventsLead(ctx, led)
+		led = lead
 		s.CredgateEventsTick(ctx)
+		if lead {
+			s.CoreQuotaSilentCheck(start, time.Now())
+		}
 		s.CredgateLedgerTick(ctx)
 		s.CredgateRetireTick(ctx)
 		select {
@@ -102,10 +114,29 @@ func (s *Server) RunCredgateEvents(ctx context.Context) {
 	}
 }
 
+// credgateEventsLead says whether this replica files the core's events now;
+// led is whether it did at the last tick. Taking them (back) over forgets the
+// refused-read streaks this replica counted before (#5903 review 2, L3): they
+// are stale, and another replica counted meanwhile.
+func (s *Server) credgateEventsLead(ctx context.Context, led bool) bool {
+	lead := s.Elector.Leader(ctx, credgateEventsJob)
+	if lead && !led && s.HubQuota != nil {
+		s.HubQuota.resetStreaks()
+	}
+	return lead
+}
+
 // CredgateEventsTick is one pull: every event after the cursor, filed, the
 // cursor moved past what was filed.
 func (s *Server) CredgateEventsTick(ctx context.Context) {
 	if s.CredRemote == nil {
+		return
+	}
+	// One replica files the core's events (#5903 review): the replica that
+	// sweeps the alerts — so a quota_read's failure streak, pool_relogin and
+	// the silent-ledger watch all live in one replica's memory, and no event
+	// is filed twice by two replicas reading one cursor. A single hub leads.
+	if !s.Elector.Leader(ctx, credgateEventsJob) {
 		return
 	}
 	settings, err := s.Store.FleetSettings()
@@ -156,6 +187,11 @@ func (s *Server) fileCredgateEvent(e credgate.RemoteEvent) {
 		var p credgate.PoolResolveEvent
 		if json.Unmarshal([]byte(e.Body), &p) == nil {
 			s.notePoolResolve(p.Principal, p.At)
+		}
+	case credgate.EventQuotaRead:
+		var q credgate.QuotaReadEvent
+		if json.Unmarshal([]byte(e.Body), &q) == nil {
+			s.fileCoreQuotaRead(q)
 		}
 	default:
 		log.Printf("credgate events: %d: kind %q is not one this hub files", e.ID, e.Kind)

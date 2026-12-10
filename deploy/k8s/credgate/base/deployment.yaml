@@ -1,0 +1,183 @@
+# The credential gateway core on its own (docs/dev/CRED-GATEWAY.md §5.1): the
+# SAME `ccquota` binary as the hub, subcommand `credgate serve` — no image of its
+# own. It holds the credential vault, the session-pass key and the relay signing
+# key; the hub, once switched to remote, holds none of them (../README.md).
+#
+# ONE replica, Recreate:
+#   - the SQLite file on a ReadWriteOnce disk is single-writer — two pods on it
+#     is a corrupt database, not a brief double write;
+#   - the core keeps some state in process memory (the stale holds a refused
+#     pushed document puts on passes already out, gw.HoldStale; the replay
+#     table's per-caller share is re-aligned from the database only once a
+#     minute). One replica today, on Postgres too. No PodDisruptionBudget: with
+#     one replica a minAvailable 1 would hold every node drain; a drain is a
+#     few seconds of 503 the hub and the proxy already ride out (retries, the
+#     proxy's --stale cache).
+#
+# TLS: a non-loopback bind without TLS refuses to start (credgateListenPlan),
+# and the hub refuses a plain-http core URL that is not this computer
+# (credvault.CoreURLOK). Nothing in the cluster terminates TLS in front of a
+# ClusterIP Service, so the core serves HTTPS itself from the Secret
+# `ccquota-credgate-tls` (tls.crt / tls.key; ca.crt is what the callers trust —
+# ../README.md «TLS»). The certificate is read at start: a renewed one needs a
+# restart (`kubectl rollout restart deploy/ccquota-credgate`).
+#
+# Same placeholder image as the hub (`ccquota:set-by-hub-deploy`); whoever
+# applies it pins the hub's live tag — hub, core and central proxy run the same
+# commit, always (../README.md «版本»).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ccquota-credgate
+  labels:
+    app: ccquota-credgate
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: ccquota-credgate
+  template:
+    metadata:
+      labels:
+        app: ccquota-credgate
+    spec:
+      # serve finishes in-flight requests for up to 10 s after SIGTERM
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        # the data disk and the 0440 Secret volume belong to this group
+        fsGroup: 10001
+      containers:
+        - name: credgate
+          image: ccquota:set-by-hub-deploy
+          imagePullPolicy: IfNotPresent
+          # The image's ENTRYPOINT is `ccquota hub …`: replace it whole.
+          command: ["ccquota", "credgate", "serve"]
+          ports:
+            - name: https
+              containerPort: 8790
+          env:
+            # Every pod address, so the Service reaches it — legal only with TLS
+            # (the two files below).
+            - name: CCQUOTA_CREDGATE_LISTEN
+              value: "0.0.0.0:8790"
+            - name: CCQUOTA_CREDGATE_TLS_CERT
+              value: "/secrets/tls/tls.crt"
+            - name: CCQUOTA_CREDGATE_TLS_KEY
+              value: "/secrets/tls/tls.key"
+            # This core's id: the audience every claim names. The overlay sets
+            # it; the hub's CCQUOTA_FLEET_CREDGATE_ID and the proxy's
+            # CCQUOTA_CREDPROXY_CORE_ID must say the same.
+            - name: CCQUOTA_CREDGATE_ID
+              value: "credgate"
+            - name: CCQUOTA_CREDGATE_DB
+              value: "/data/credgate.db"
+            # A remote core refreshes directly or not at all (§5.6): `node`
+            # refuses to start, so say it.
+            - name: CCQUOTA_FLEET_OAUTH_REFRESH_VIA
+              value: "direct"
+            # ── the keys: only here, never on a remote hub (§7 ⑤b step 2) ──
+            # Secret `ccquota-credgate`, made by a person (../README.md); never
+            # in this repo. The vault: a KMS key id, or a plain key — one of
+            # the two (neither ⇒ the core starts with the vault off and says
+            # so in its log; that core serves nothing useful).
+            - name: CCQUOTA_FLEET_CRED_KMS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: ccquota-credgate
+                  key: kms-key-id
+                  optional: true
+            - name: CCQUOTA_FLEET_CRED_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ccquota-credgate
+                  key: cred-key
+                  optional: true
+            # The session-pass key — not optional: without it passes are off.
+            - name: CCQUOTA_FLEET_SESSION_CRED_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ccquota-credgate
+                  key: session-cred-key
+            # the key a rotation retires (claude-fleet#4138)
+            - name: CCQUOTA_FLEET_SESSION_CRED_KEY_PREV
+              valueFrom:
+                secretKeyRef:
+                  name: ccquota-credgate
+                  key: session-cred-key-prev
+                  optional: true
+            # the relay signing key (frl2 / fcp-h2), if the deployment uses it
+            - name: CCQUOTA_FLEET_RELAY_SIGN_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ccquota-credgate
+                  key: relay-sign-key
+                  optional: true
+            - name: CCQUOTA_FLEET_RELAY_SIGN_KEY_PREV
+              valueFrom:
+                secretKeyRef:
+                  name: ccquota-credgate
+                  key: relay-sign-key-prev
+                  optional: true
+            # The core's own pool-quota reader (on a remote hub,
+            # CCQUOTA_FLEET_HUB_QUOTA=core hands the job here; `relay` is
+            # refused on the core). Turn on once the image carries it:
+            # - name: CCQUOTA_CREDGATE_QUOTA
+            #   value: "direct"
+            # - name: CCQUOTA_CREDGATE_QUOTA_INTERVAL
+            #   value: "5m"
+          # /healthz answers without a key; the kubelet does not verify the
+          # certificate of an HTTPS probe.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8790
+              scheme: HTTPS
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8790
+              scheme: HTTPS
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+              # #4729: a request of 0 is the kubelet's first pick when the node's disk runs short
+              ephemeral-storage: 64Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+              ephemeral-storage: 256Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tls
+              mountPath: /secrets/tls
+              readOnly: true
+            # SQLite's temp files, and `keygen --out` during the first steps
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ccquota-credgate-data
+        - name: tls
+          secret:
+            secretName: ccquota-credgate-tls
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

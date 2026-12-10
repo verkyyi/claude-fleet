@@ -196,6 +196,33 @@ func TestCloseHandsOver(t *testing.T) {
 	}
 }
 
+// Release hands a job over at once and Run does not take it back; a later
+// Leader asks for it again. A single hub's Release is a no-op.
+func TestReleaseHandsOver(t *testing.T) {
+	(*Elector)(nil).Release("alerts")
+	elector(t, "", "solo").Release("alerts")
+	url := pgURL(t)
+	a, b := elector(t, url, "hub-a"), elector(t, url, "hub-b")
+	ctx := context.Background()
+	if !a.Leader(ctx, "quota") || b.Leader(ctx, "quota") {
+		t.Fatal("want hub-a leading quota, hub-b not")
+	}
+	a.Release("quota")
+	if !b.Leader(ctx, "quota") {
+		t.Fatal("hub-b did not take quota after hub-a released it")
+	}
+	a.mu.Lock()
+	_, asked := a.jobs["quota"]
+	a.mu.Unlock()
+	if asked {
+		t.Fatal("hub-a still asks for the job it released: Run would contend for it")
+	}
+	b.Release("quota")
+	if !a.Leader(ctx, "quota") {
+		t.Fatal("hub-a could not ask for the job again")
+	}
+}
+
 // Lock serialises a critical section across replicas: two replicas × 8
 // goroutines never overlap.
 func TestLockAcrossReplicas(t *testing.T) {

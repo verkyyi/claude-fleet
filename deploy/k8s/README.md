@@ -24,10 +24,15 @@ overlays/ack-sz-cn/ the mainland region's WORKER side for that hub (task J7BN P1
 egress/ us-egress/ fleet-workers' way out and its US parent (#3547, #4313), with
 credproxy/ caches/ the cluster credential proxy and the package caches — fleet-workers/
                    applies all but us-egress, which goes on its own (a person, never hub-deploy)
+credgate/          the credential gateway core as its own service (`ccquota credgate serve`,
+                   docs/dev/CRED-GATEWAY.md §5) — applied by a person, never by hub-deploy
 runners/           fleet-ack, this repo's Actions runner scale set in the cluster (#3855)
 updating/          the 「正在更新」 page the Ingress falls back to during a release (installed by a person)
 RUNBOOK.md         when the pod will not come up, the data disk, the two secrets
 ```
+
+The credential gateway core's manifests, and the settings that switch the hub
+and the central proxy to it: [credgate/README.md](credgate/README.md).
 
 ## The deployment's own overlays live in a private repo
 

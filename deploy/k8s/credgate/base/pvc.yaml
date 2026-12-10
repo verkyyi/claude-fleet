@@ -1,0 +1,17 @@
+# The core's own database: one SQLite file, /data/credgate.db. Never the hub's
+# disk or the hub's database (CRED-GATEWAY.md §7 ⑤b checklist step 1). On
+# Postgres instead (its own database, ../README.md «Postgres») an overlay
+# deletes this object and the volume.
+# No storageClassName: the cluster's default. Online expansion only, never shrink.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ccquota-credgate-data
+  labels:
+    app: ccquota-credgate
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
