@@ -531,6 +531,21 @@ func (s *Store) RequeueRunnerTask(id int64, now time.Time) (bool, error) {
 	return n == 1, nil
 }
 
+// ReturnRunnerTask puts owner's running turn whose pass could not be minted
+// back in the queue unspent (the remote core did not answer): its attempt
+// goes back to what it was before the claim, so it is not one of the turn's
+// tries. ok is false when it is no longer running under owner.
+func (s *Store) ReturnRunnerTask(id int64, owner string, now time.Time) (bool, error) {
+	res, err := s.write.Exec(`UPDATE runner_tasks SET state = 'queued', attempt = CASE WHEN attempt > 0 THEN attempt - 1 ELSE 0 END,
+		lease_owner = '', lease_until = '', pass_id = '', deadline_at = '', started = '', updated = ?
+		WHERE id = ? AND state = 'running' AND lease_owner = ?`, svcTime(now), id, owner)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
 // RunnerEscalateMax is how many times one turn may be handed from the light
 // engine to the full one.
 const RunnerEscalateMax = 1
