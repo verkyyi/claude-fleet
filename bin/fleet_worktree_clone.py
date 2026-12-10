@@ -444,6 +444,211 @@ def undo(made):
             pass
 
 
+# ---- dedupe: an existing worktree's unchanged files become clones ----------
+def _entries_by_path(data, hlen):
+    _v, entries, _e = parse_index(data, hlen)
+    return {path: (off, f, data[off + 40:off + 40 + hlen]) for off, f, path, _fl in entries}
+
+
+def dedupe(main, root, wt, dry=False, idle=3600, now=None, log=None):
+    """Replace each tracked file of wt that is byte-identical to the base tree's
+    with a clone of it, in place. A file is touched only when: wt's index and the
+    base's index name the same blob and mode for it; the wt file is what its index
+    entry says (git's own stat check) and was not changed for idle seconds; the
+    base file is what the base index says; it is not already shared (private size
+    0) nor hard-linked; and the two files compare equal byte for byte. Never a
+    modified, untracked or ignored file. The swap is a clone under a temporary
+    name renamed over the file (mtime kept), then the entry's stat data in wt's
+    index is brought to the new inode, so git sees a clean, unchanged tree.
+    Returns (files, bytes) replaced (would be, with dry)."""
+    import filecmp
+    import fleet_disk_private as dp
+    now = time.time() if now is None else now
+    log = log or (lambda *_: None)
+    bd = base_dir(main, root)
+    tree, bindex = os.path.join(bd, "tree"), os.path.join(bd, "index")
+    if not (os.path.isdir(tree) and os.path.isfile(bindex)):
+        return None
+    if os.stat(tree).st_dev != os.stat(wt).st_dev:
+        return None
+    idx = git(wt, "rev-parse", "--path-format=absolute", "--git-path", "index").stdout.decode().strip()
+    if os.path.exists(idx + ".lock") or not os.path.isfile(idx):
+        return None
+    hlen = _hash_len(main)
+    lk = _lock(os.path.join(bd, "lock"), fcntl.LOCK_SH, 30)
+    if lk is None:
+        return None
+    done = []  # (path, old stat, new stat)
+    nbytes = 0
+    try:
+        try:
+            wdata = open(idx, "rb").read()
+            went = _entries_by_path(wdata, hlen)
+            bent = _entries_by_path(open(bindex, "rb").read(), hlen)
+        except (OSError, ValueError):
+            return None
+        for path, (_off, f, oid) in went.items():
+            if f[6] not in (0o100644, 0o100755):
+                continue
+            b = bent.get(path)
+            if not b or b[2] != oid or b[1][6] != f[6]:
+                continue
+            rel = os.fsdecode(path)
+            wp, bp = os.path.join(wt, rel), os.path.join(tree, rel)
+            try:
+                wst, bst = os.lstat(wp), os.lstat(bp)
+            except OSError:
+                continue
+            if not (stat.S_ISREG(wst.st_mode) and wst.st_nlink == 1 and matches(f, wst)
+                    and matches(b[1], bst) and wst.st_mode == bst.st_mode
+                    and wst.st_size == bst.st_size and wst.st_size > 0
+                    and now - wst.st_mtime >= idle and now - wst.st_ctime >= idle):
+                continue
+            own = dp.private_bytes(wp, wst)
+            if own == 0:
+                continue  # already a clone
+            if not filecmp.cmp(wp, bp, shallow=False):
+                continue
+            if dry:
+                done.append((path, wst, None))
+                nbytes += own
+                continue
+            tmp = os.path.join(os.path.dirname(wp), ".%s.fleet-dedupe.%d" % (os.path.basename(wp), os.getpid()))
+            try:
+                clone(bp, tmp)
+                os.utime(tmp, ns=(wst.st_atime_ns, wst.st_mtime_ns))
+                os.chmod(tmp, stat.S_IMODE(wst.st_mode))
+                again = os.lstat(wp)
+                if (again.st_ino, again.st_mtime_ns, again.st_ctime_ns, again.st_size) != \
+                        (wst.st_ino, wst.st_mtime_ns, wst.st_ctime_ns, wst.st_size):
+                    os.unlink(tmp)
+                    continue
+                os.rename(tmp, wp)
+            except OSError as e:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+                log("dedupe %s: %s: %s" % (wt, rel, e))
+                continue
+            done.append((path, wst, os.lstat(wp)))
+            nbytes += own
+    finally:
+        os.close(lk)
+    if dry or not done:
+        return len(done), nbytes
+    # the index: each swapped entry's stat data to its new inode — only where the
+    # entry is still the one we compared (git may have run since: then leave it,
+    # git re-hashes that one file and finds it unchanged)
+    try:
+        fd = os.open(idx + ".lock", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    except OSError:
+        return len(done), nbytes
+    try:
+        data = open(idx, "rb").read()
+        _v, entries, _e = parse_index(data, hlen)
+        pos = {path: (off, f) for off, f, path, _fl in entries}
+        buf = bytearray(data)
+        for path, old, new in done:
+            hit = pos.get(path)
+            if not hit or not matches(hit[1], old):
+                continue
+            ct_s, ct_n, mt_s, mt_n, dev, ino = _stat_words(new)
+            struct.pack_into(">6I", buf, hit[0], ct_s, ct_n, mt_s, mt_n, dev, ino)
+        body = bytes(buf[:-hlen])
+        trailer = data[-hlen:] if data[-hlen:] == b"\0" * hlen else \
+            (hashlib.sha1 if hlen == 20 else hashlib.sha256)(body).digest()
+        with os.fdopen(fd, "wb") as fh:
+            fd = None
+            fh.write(body + trailer)
+        os.rename(idx + ".lock", idx)
+    except (OSError, ValueError) as e:
+        if fd is not None:
+            os.close(fd)
+        try:
+            os.unlink(idx + ".lock")
+        except OSError:
+            pass
+        log("dedupe %s: index not updated (%s) — git re-hashes the swapped files once" % (wt, e))
+    return len(done), nbytes
+
+
+def _root_for(main):
+    r = os.environ.get("FLEET_WORKTREE_ROOT", "")
+    if r == "~" or r.startswith("~/"):
+        r = os.path.expanduser(r)
+    r = r.rstrip("/") if len(r) > 1 else r
+    return r or os.path.dirname(os.path.realpath(main).rstrip("/"))
+
+
+def convert(mains, dry=False, idle=3600, budget=900, log=print):
+    """dedupe over every linked worktree of mains that nothing works in: no
+    process (a pane's shell included) has its cwd inside, not locked, git's index
+    / HEAD log and the root not written for idle seconds. A main whose base tree
+    is missing gets one first (base-refresh). Logs one line a worktree and a
+    total; returns (worktrees, files, bytes)."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import fleet_worktree_space as space
+    if not _can_clone():
+        log("convert: no clonefile here — nothing to do")
+        return 0, 0, 0
+    end = time.monotonic() + budget
+    cwds = space.cwd_scan()
+    if cwds is None:
+        log("convert: process table unavailable — nothing converted")
+        return 0, 0, 0
+    now = time.time()
+    tot_w = tot_f = tot_b = 0
+    for main in mains:
+        root = _root_for(main)
+        if not os.path.isdir(os.path.join(base_dir(main, root), "tree")):
+            if dry:
+                log("convert %s: no base tree yet — a real pass builds it first" % main)
+                continue
+            out = io_capture(lambda: base_refresh(main, root, "origin/HEAD,origin/master,origin/main,HEAD"))
+            log("convert %s: base %s" % (main, out.strip()))
+        for wt in space.linked_worktrees(main):
+            if time.monotonic() >= end:
+                log("convert: budget %ss spent — the rest waits for the next pass" % budget)
+                return tot_w, tot_f, tot_b
+            if space.holder_inside(wt, cwds) or space.locked(wt):
+                continue
+            if now - space.last_write(wt, []) < idle:
+                continue
+            free0 = _free(wt)
+            r = dedupe(main, root, wt, dry=dry, idle=idle, now=now, log=log)
+            if not r or not r[0]:
+                continue
+            tot_w += 1
+            tot_f += r[0]
+            tot_b += r[1]
+            if dry:
+                log("would dedupe %s: %d files, ≈%dMB" % (wt, r[0], r[1] >> 20))
+            else:
+                log("deduped %s: %d files, ≈%dMB of its own now shared (free +%dMB)"
+                    % (wt, r[0], r[1] >> 20, max(0, _free(wt) - free0) >> 20))
+    log("convert%s: %d worktree(s), %d files, ≈%dMB" % (" (dry run)" if dry else "", tot_w, tot_f, tot_b >> 20))
+    return tot_w, tot_f, tot_b
+
+
+def _free(p):
+    try:
+        v = os.statvfs(p)
+        return v.f_bavail * v.f_frsize
+    except OSError:
+        return 0
+
+
+def io_capture(fn):
+    import io
+    old, sys.stdout = sys.stdout, io.StringIO()
+    try:
+        fn()
+        return sys.stdout.getvalue()
+    finally:
+        sys.stdout = old
+
+
 def main(argv):
     if len(argv) < 2 or argv[1] in ("-h", "--help"):
         sys.stdout.write(__doc__)
@@ -453,11 +658,26 @@ def main(argv):
         return fill(*a)
     if cmd == "base-refresh" and len(a) == 3:
         return base_refresh(*a)
+    if cmd == "convert":
+        dry = "--dry-run" in a
+        idle, budget, mains = 3600, 900, []
+        it = iter(a)
+        for x in it:
+            if x == "--idle":
+                idle = int(next(it))
+            elif x == "--budget":
+                budget = int(next(it))
+            elif x != "--dry-run":
+                mains.append(x)
+        stamp = lambda m: _out(time.strftime("%Y-%m-%dT%H:%M:%S"), m)  # noqa: E731
+        convert(mains, dry=dry, idle=idle, budget=budget, log=stamp)
+        return 0
     if cmd == "base-path" and len(a) == 2:
         _out(base_dir(*a))
         return 0
     sys.stderr.write("usage: fleet_worktree_clone.py fill <main> <root> <wt> | "
-                     "base-refresh <main> <root> <ref[,ref…]> | base-path <main> <root>\n")
+                     "base-refresh <main> <root> <ref[,ref…]> | base-path <main> <root> | "
+                     "convert [--dry-run] [--idle S] [--budget S] <main>…\n")
     return 2
 
 
