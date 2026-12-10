@@ -710,6 +710,13 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - `relay` 在核心上不支持、拒绝启动：转发机核 `frq1.` 要问 hub（`/v1/relay/check`），远程 hub 已经签不出它；`/v1/relay/check` 搬到核心之后再开（留给 P2）。
 - 测试：`TestCredgateCoreReadsQuota`（真核心带保险箱：一轮两份来源、核心的库有读数且选号看得到、hub 拉事件后额度页有读数、事件里没有令牌和上游正文；连续三次 401 起 `pool_relogin`、核心上标重登，读好了都撤）、`TestCredgateCoreQuotaHubSide`、`TestCredgateNodeReadingCopied`、`TestFleetHubQuotaRemote`、`TestCredgateQuotaEnv`；BREAK-IT `credgate-remote-quota-unread`。
 - 事件至少投递一次：同一个 Claude 读数重投时 hub 多一行一样的读数（无害），Codex 的按主键忽略。
+- **多副本**（#5903 核对第一轮）：
+  - 核心多副本（同一个 Postgres）：读取器只在一个副本跑（`leader` 选主，任务 `credgate-quota`，领头的副本退出后另一个最多 5 秒接手）；核心的保险箱接上跨副本锁（`CrossLock`，和 hub 多副本时一样），两个副本不会同时续同一个 OAuth 来源。SQLite 只有一个核心，选主恒为自己。测试 `TestCredgateCoreQuotaOneReader`（Postgres 下用两个真选主器，SQLite 下只测钩子）。
+  - hub 多副本：拉核心事件只在领 `alerts` 的那个副本做（和告警扫描、静默台账同一个副本），连续失败计数、`pool_relogin`、`HubQuota` 的读记录都在这一个副本的内存里，事件也不会被两个副本各拉一份。领头换人时计数从零开始（和 hub 重启一样）。测试 `TestCredgateEventsOneHubReplica`（Postgres 下两个副本、跟随者先拉，第 3 次失败照样起告警）。
+- **新鲜窗口**：hub 判「核心读数比机器读数新鲜」用 hub 间隔和事件里核心间隔两者的较大值（两轮、至少 10 分钟）；两边不一致时日志说一行。测试 `TestCredgateQuotaFreshFollowsCore`。
+- **半配置的告警**：核心没设 `CCQUOTA_CREDGATE_QUOTA` 时启动打一行 `WARNING`；hub 设了 `core` 但三个间隔内没收到任何 `quota_read` 时打一行 `WARNING`（`TestCredgateQuotaSilentWarning`）；核心在读但 hub 没设 `core` 时，第一次收到读数打一行 `WARNING`。
+- **已知、不改**：429 / 401 不退避，下一轮照读（和原来 hub 的读取器一样）。事件量：每个来源每轮一条，默认 5 分钟一轮，20 个来源一天约 5800 条，核心保留 7 天（约 4 万条）。
+- 加池子订阅后管理员页面答 `quota: pending`：hub 设了 `core` 时不自己读，核心下一轮读到后页面就有。
 
 ### 5.7 事件
 

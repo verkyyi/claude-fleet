@@ -112,6 +112,12 @@ type HubQuota struct {
 	fails map[string]int
 	// failSince is when each credential's run of refused reads began (FKS6).
 	failSince map[string]time.Time
+	// coreEvery is the remote core's own interval, as its last quota_read
+	// event said (AtCore only; 0 = none heard): a reading stays fresh for the
+	// longer of the two (cred_quota_remote.go).
+	coreEvery time.Duration
+	// coreHeard is when the last quota_read event was filed (AtCore only).
+	coreHeard time.Time
 }
 
 // HubQuotaRead is the outcome of the last read of one credential — what
@@ -190,7 +196,13 @@ func (h *HubQuota) interval() time.Duration {
 // Fresh is how long a hub reading outranks a node's: two rounds, never less
 // than ten minutes.
 func (h *HubQuota) Fresh() time.Duration {
-	return max(2*h.interval(), 10*time.Minute)
+	every := h.interval()
+	h.mu.Lock()
+	if h.coreEvery > every { // a remote core that reads less often (AtCore)
+		every = h.coreEvery
+	}
+	h.mu.Unlock()
+	return max(2*every, 10*time.Minute)
 }
 
 func (h *HubQuota) record(r HubQuotaRead) {

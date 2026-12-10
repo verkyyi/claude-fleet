@@ -84,14 +84,22 @@ const CredgateEventsEvery = 5 * time.Second
 // RunCredgateEvents pulls the remote core's events into the hub: an
 // audit_worker into fleet_audit, a pool_resolve into the silent-usage watch.
 // At least once, deduplicated by id through the stored cursor.
+// credgateEventsJob is the event pull's job: the alerts sweep's, so the
+// two run on one replica.
+const credgateEventsJob = "alerts"
+
 func (s *Server) RunCredgateEvents(ctx context.Context) {
 	if s.CredRemote == nil {
 		return
 	}
 	t := time.NewTicker(CredgateEventsEvery)
 	defer t.Stop()
+	start := time.Now()
 	for {
 		s.CredgateEventsTick(ctx)
+		if s.Elector.Leader(ctx, credgateEventsJob) {
+			s.CoreQuotaSilentCheck(start, time.Now())
+		}
 		s.CredgateLedgerTick(ctx)
 		s.CredgateRetireTick(ctx)
 		select {
@@ -106,6 +114,13 @@ func (s *Server) RunCredgateEvents(ctx context.Context) {
 // cursor moved past what was filed.
 func (s *Server) CredgateEventsTick(ctx context.Context) {
 	if s.CredRemote == nil {
+		return
+	}
+	// One replica files the core's events (#5903 review): the replica that
+	// sweeps the alerts — so a quota_read's failure streak, pool_relogin and
+	// the silent-ledger watch all live in one replica's memory, and no event
+	// is filed twice by two replicas reading one cursor. A single hub leads.
+	if !s.Elector.Leader(ctx, credgateEventsJob) {
 		return
 	}
 	settings, err := s.Store.FleetSettings()

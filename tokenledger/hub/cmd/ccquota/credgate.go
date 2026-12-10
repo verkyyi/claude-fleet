@@ -24,6 +24,7 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/server"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/leader"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -149,6 +150,26 @@ func credgateQuota(getenv func(string) string) (bool, time.Duration, error) {
 	return true, every, nil
 }
 
+// credgateQuotaJob is the quota reader's job among the core's replicas.
+const credgateQuotaJob = "credgate-quota"
+
+// credgateElector is the core's replica elector: through its Postgres
+// database, else (SQLite) a single core that leads everything.
+func credgateElector() (*leader.Elector, error) {
+	url := ""
+	if store.UsesPostgres() {
+		url = os.Getenv("CCQUOTA_DB_URL")
+	}
+	e, err := leader.New(url, "")
+	if err != nil {
+		return nil, err
+	}
+	if e.Elected() {
+		log.Printf("credgate: core replica %s: a source's refresh is held across replicas; one replica reads the quota", e.Name())
+	}
+	return e, nil
+}
+
 func credgateServe(args []string) error {
 	fs := flag.NewFlagSet("credgate serve", flag.ExitOnError)
 	addr := fs.String("addr", envOr("CCQUOTA_CREDGATE_LISTEN", "127.0.0.1:8790"), "listen address (loopback by default)")
@@ -198,6 +219,18 @@ func credgateServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Several core replicas on one Postgres (§5.6 末尾, #5903 review): a
+	// source's refresh is held across them (CrossLock, as the hub's replicas
+	// hold it) and one replica reads the quota. SQLite is one core: the
+	// elector leads everything and its lock is a no-op.
+	elector, err := credgateElector()
+	if err != nil {
+		return err
+	}
+	defer elector.Close()
+	if vault != nil && elector.Elected() {
+		vault.CrossLock, vault.Replica = elector.Lock, elector.Name()
+	}
 	if vault != nil {
 		// §6.1: sources another core lends — dialled only at public
 		// addresses, checked at the dial (⑤b)
@@ -242,9 +275,14 @@ func credgateServe(args []string) error {
 			log.Printf("credgate: CCQUOTA_CREDGATE_QUOTA=direct set, but the credential vault is off — no source to read")
 		} else {
 			log.Printf("credgate: this core reads every source's quota itself, straight from the upstreams, every %s (CCQUOTA_CREDGATE_QUOTA=direct); the hub files each reading from the core's events", quotaEvery)
-			go core.QuotaReader(quotaEvery).Run(ctx)
+			reader := core.QuotaReader(quotaEvery)
+			reader.Leader = func(ctx context.Context) bool { return elector.Leader(ctx, credgateQuotaJob) }
+			go reader.Run(ctx)
 		}
+	} else if vault != nil {
+		log.Printf("credgate: WARNING: this core reads no pool quota (CCQUOTA_CREDGATE_QUOTA unset) — with the remote wiring nobody reads it: set CCQUOTA_CREDGATE_QUOTA=direct here and CCQUOTA_FLEET_HUB_QUOTA=core on the hub (CRED-GATEWAY.md §5.6)")
 	}
+	go elector.Run(ctx)
 	go func() {
 		<-ctx.Done()
 		sh, cancel := context.WithTimeout(context.Background(), 10*time.Second)

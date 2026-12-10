@@ -107,6 +107,11 @@ type QuotaReader struct {
 	Now       func() time.Time
 	// Logf: one line per credential when its error changes (never a token).
 	Logf func(format string, args ...any)
+	// Leader says whether this core replica reads now (several replicas on
+	// one Postgres: one reads, the rest wait — two refreshing one OAuth
+	// source at once spend a rotated refresh token and the provider revokes
+	// the login). nil = a single core, always.
+	Leader func(ctx context.Context) bool
 
 	mu   sync.Mutex
 	last map[string]string // credential id → last error word ("" = ok)
@@ -157,6 +162,9 @@ func (q *QuotaReader) Run(ctx context.Context) {
 // (no windows), a paused pool account and an owner-paused own row are
 // skipped, as the hub's reader skips them; a credential read once a round.
 func (q *QuotaReader) Round(ctx context.Context) int {
+	if q.Leader != nil && !q.Leader(ctx) {
+		return 0
+	}
 	core := q.Core()
 	if !core.On() {
 		return 0

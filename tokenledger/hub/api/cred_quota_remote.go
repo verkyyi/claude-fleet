@@ -2,6 +2,7 @@ package api
 
 import (
 	"log"
+	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/model"
@@ -39,10 +40,11 @@ func (s *Server) fileCoreQuotaRead(q credgate.QuotaReadEvent) {
 	h := s.HubQuota
 	if h == nil || !h.AtCore {
 		if ok, _ := s.logQuiet.allow("credgate/quota-off", q.At); ok {
-			log.Printf("credgate quota: the core reports quota readings but CCQUOTA_FLEET_HUB_QUOTA is not core here — readings filed, no pool_relogin raised")
+			log.Printf("credgate quota: WARNING: the core reports quota readings but CCQUOTA_FLEET_HUB_QUOTA is not core here — readings filed, no pool_relogin raised; set CCQUOTA_FLEET_HUB_QUOTA=core")
 		}
 		return
 	}
+	h.heardCore(q, s)
 	r := HubQuotaRead{Provider: q.Provider, Account: q.Account, AccountUUID: q.AccountUUID, CredentialID: q.CredentialID,
 		Owner: q.Owner, At: q.At, OK: q.OK, Error: q.Error}
 	h.record(r)
@@ -106,4 +108,42 @@ func (s *Server) coreReadingCopy(snap *model.LimitsSnapshot, q *model.QuotaSnaps
 		return s.Store.InsertQuota(*q)
 	}
 	return nil
+}
+
+// heardCore notes one quota_read event: when, and the core's interval — a
+// reading stays fresh for the longer of the hub's and the core's (Fresh),
+// with one line when the two differ.
+func (h *HubQuota) heardCore(q credgate.QuotaReadEvent, s *Server) {
+	h.mu.Lock()
+	h.coreHeard = q.At
+	changed := q.Interval > 0 && q.Interval != h.coreEvery
+	if q.Interval > 0 {
+		h.coreEvery = q.Interval
+	}
+	h.mu.Unlock()
+	if changed && q.Interval != h.interval() {
+		log.Printf("credgate quota: the core reads every %s, this hub's CCQUOTA_FLEET_HUB_QUOTA_INTERVAL is %s — a reading stays fresh for %s (the longer of the two, twice over)",
+			q.Interval, h.interval(), h.Fresh())
+	}
+}
+
+// CoreQuotaSilentCheck warns once when CCQUOTA_FLEET_HUB_QUOTA=core but no
+// quota_read event has come for three of this hub's intervals since since —
+// the core is not reading (CCQUOTA_CREDGATE_QUOTA unset there), and nothing
+// would raise pool_relogin. Called off the event pull, leader only.
+func (s *Server) CoreQuotaSilentCheck(since, now time.Time) {
+	h := s.HubQuota
+	if s.CredRemote == nil || h == nil || !h.AtCore {
+		return
+	}
+	h.mu.Lock()
+	heard := h.coreHeard
+	h.mu.Unlock()
+	quiet := 3 * h.interval()
+	if now.Sub(since) < quiet || (!heard.IsZero() && now.Sub(heard) < quiet) {
+		return
+	}
+	if ok, _ := s.logQuiet.allow("credgate/quota-silent", now); ok {
+		log.Printf("credgate quota: WARNING: CCQUOTA_FLEET_HUB_QUOTA=core, but no quota reading has come from the core for %s — is CCQUOTA_CREDGATE_QUOTA=direct set on the core? Until it reads, the pool's quota goes stale and no pool_relogin is raised", quiet)
+	}
 }
