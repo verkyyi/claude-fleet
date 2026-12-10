@@ -333,6 +333,10 @@ type RunnerClaim struct {
 	// engines); MaxFull caps the full turns of this claim (0 = Max alone).
 	Engines []string
 	MaxFull int
+	// Hold says a queued turn is not to be claimed yet (nil: none held) —
+	// a turn put back because the credential core could not be asked waits
+	// out its back-off (api runnerReturnBook).
+	Hold func(id int64) bool
 }
 
 // runs says whether c runs engine.
@@ -426,6 +430,9 @@ func (s *Store) ClaimRunnerTasks(c RunnerClaim, now time.Time) ([]RunnerTask, er
 			break
 		}
 		if t.State != RunnerQueued || t.Cancel || !c.takes(t) {
+			continue
+		}
+		if c.Hold != nil && c.Hold(t.ID) {
 			continue
 		}
 		if lim := limits[t.Principal]; lim > 0 && per[t.Principal] >= lim {
