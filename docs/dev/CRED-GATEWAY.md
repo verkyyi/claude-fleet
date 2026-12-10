@@ -825,6 +825,12 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
   - ~~`/version` 不带认证，暴露核心的 audience~~：只有带着核心认得的 key 的请求才拿到 id，别的只有版本号。测试：`TestVersionNeedsKey`。
   - ~~`caller add` 对已存在的 id 会悄悄重新启用并换公钥~~：⑤a 起已存在的 id 不加 `--replace` 就拒绝；⑤b 加 `caller rotate ID --public-key`、`caller enable|disable ID`、`caller set ID --<一个字段>`，各只改自己那个字段，打印改前 → 改后。测试：`TestCredgateCallerOneField`、`TestCredgateCallerReAdd`。
   - ~~remote 来源的 URL 是盲 SSRF~~：核心借来源用的 HTTP 客户端不读环境里的代理，在拨号那一刻（DNS 解析和跳转之后、真正连的地址上）拒绝私网、回环、链路本地（含云的元数据地址）、CGNAT、未指定和组播地址，除非操作者用 `--remote-allow <CIDR,…>` 放行。测试：`TestDialGuard`（包括一个解析到回环的名字）。
+- **【P2a 搬运工具】第三次独立核对留下的**（#5904 head ec06a7da5；线上不变；#5904 只改了文档，修在后面的 PR）。打开之前要么修掉，要么按下面的「现在怎么用」守住：
+  - **N1（中危）：Postgres 上的会话检查看不见另一个角色的 hub。** `MoveOtherSessions` 用 `backend_type = 'client backend'` 过滤；跑搬运的角色不是超级用户、没有 `pg_read_all_stats`、又和 hub 的角色不同时，`pg_stat_activity` 里 hub 那些会话的 `backend_type`（和 `application_name`、`client_addr`、`state`）都是 NULL，被这一条滤掉——一个还在跑的 hub 副本看不见，检查照样放行。**现在怎么用**：`migrate --back` 用 hub 自己的那个数据库角色跑，或者用带 `pg_read_all_stats` 的角色。要改：NULL 的 `backend_type` 当 client backend 算，读不到别人会话的信息（权限不足）算「不确定」。
+  - **N2（低—中）：入口的 5xx 当成了「已停」。** `--hub-url` 的探测把 200 以外的回答都算没有 hub；hub 缩到 0 后入口答 503 是对的，但 hub 在跑、只是这一刻 `/healthz` 答 5xx（启动中、过载）也会被当成停了。**现在怎么用**：`--hub-url` 给集群内地址（Service / pod），不给入口；k8s 先确认 hub 的 pod 一个都没有了。要改：只有 404 / 421 算没有 hub，5xx 算「不确定」。
+  - **N3（低）：`--hub-unsure-ok` 同时放过两项检查。** 探测没答上和 Postgres 上还有别的会话，用的是同一个参数，为放过一个加上它就把另一个也放了。**现在怎么用**：只在两项都查清了的时候加。要改：拆成两个参数。
+  - **N4（低）：目标还没有来源时，它的数据钥匙行被无条件替换。** 核心先启动过、用 KMS 生成了自己的数据钥匙，第一遍搬运用 hub 的替换它（或源没有这一行时删掉它），然后提示「restart the core so it opens the moved sources」。核心要是拿不到 hub 那把 KMS key 的解密权限、或者源用的是环境变量里的 key 而核心配的是 KMS，重启之后照样打不开，这句提示是误导。**现在怎么用**：A0 就给核心配 hub 同一把保险箱 key（同一个 KMS key 和解密权限，或同一把 `CCQUOTA_FLEET_CRED_KEY`），A1 之后重启核心并核对日志里 vault unlocked、没有 LOCKED。要改：钥匙不同时提示并拒绝，除非 `--force`。
+  - **N8（文档）：** 「再切一次、核心在用」的写法和「搬的时候核心不能在跑」矛盾，已改成「核心库里已经有来源」（这一节和 P2a 一节）；`--yes` 的用法说明（`a core in use`）随后面的 PR 一起改。
 - **预算读失败时 resolve 放行**（`credgate/pushed.go` 的 `BudgetVerdict`）——**已定（⑤b）：保持**。这是今天生产上的行为：内嵌的 `credHub.BudgetVerdict`（`api/cred_core.go`）同样只在读成功且超额时拒绝，读失败放行；远程那边一样，另记一行核心日志。理由：预算账本读不出来是核心库的故障，此时 resolve 拒绝会让所有会话一起停，而超额的代价是一段时间内的多用、事后可见。Bedrock 兜底那条路相反，读失败就拒（`failClosedBudget`，和 hub 原来一样）：那是池子外的真钱。两种接法必须一致：要改成读失败拒绝，内嵌和远程在同一个 PR 里一起改，coretest 两边各跑一遍。测试：`TestBudgetReadFailureAtCallSites`（各个调用点读失败时的行为）、coretest 的 `fail.budget.*`（两种接法的预算判定一致）。
 
 ---
@@ -1595,13 +1601,13 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 #### P2a 数据搬运和导回
 
-`ccquota credgate migrate --hub <库> --core <库>`：把核心的行从 hub 的库搬进核心的库；加 `--back` 反过来，核心 → hub（切回内嵌之前）。两端各是一个 SQLite 路径、一个 `postgres://` 地址，或 `env:<变量名>`（地址从环境变量读，不出现在命令行和 `ps` 里）。**不读 `CCQUOTA_DB_URL`**：那个变量一个进程只能指一个库，搬运有两个。源库只读打开、不跑建表和迁移。往核心搬时，目标库不存在就建（和 `serve` / `hub` 启动时建的一样），所以核心第一次启动之前就能搬；`--back` 时目标是 hub 的库，必须已经存在，打开时不跑建表、迁移和回填。两端要是同一个 `ccquota` 版本：源有、目标缺的列直接拒绝。两端是不是同一个库按库本身判（SQLite 看文件的设备号和 inode，符号链接、相对路径都认得出；Postgres 看服务器（启动时间、端口）、库的 oid 和来源表的 oid，不看任何名字），不按写法判。**往核心搬时目标看起来是 hub 的库就拒绝**（`ErrMoveTargetIsHub`：`endpoints` 或 `hub_users` 有行——核心从不写这两张），在任何建表、迁移之前判，防的是 `--hub` 和 `--core` 填反；**目标已经有来源时（再切一次、核心在用），往核心搬也要 `--yes`**。
+`ccquota credgate migrate --hub <库> --core <库>`：把核心的行从 hub 的库搬进核心的库；加 `--back` 反过来，核心 → hub（切回内嵌之前）。两端各是一个 SQLite 路径、一个 `postgres://` 地址，或 `env:<变量名>`（地址从环境变量读，不出现在命令行和 `ps` 里）。**不读 `CCQUOTA_DB_URL`**：那个变量一个进程只能指一个库，搬运有两个。源库只读打开、不跑建表和迁移。往核心搬时，目标库不存在就建（和 `serve` / `hub` 启动时建的一样），所以核心第一次启动之前就能搬；`--back` 时目标是 hub 的库，必须已经存在，打开时不跑建表、迁移和回填。两端要是同一个 `ccquota` 版本：源有、目标缺的列直接拒绝。两端是不是同一个库按库本身判（SQLite 看文件的设备号和 inode，符号链接、相对路径都认得出；Postgres 看服务器（启动时间、端口）、库的 oid 和来源表的 oid，不看任何名字），不按写法判。**往核心搬时目标看起来是 hub 的库就拒绝**（`ErrMoveTargetIsHub`：`endpoints` 或 `hub_users` 有行——核心从不写这两张），在任何建表、迁移之前判，防的是 `--hub` 和 `--core` 填反；**目标已经有来源时（再切一次：核心库里已经有来源），往核心搬也要 `--yes`**。
 
 **搬哪些表**（`store.CredMoveTables`，顺序就是「不导回的影响」的顺序）：
 
 | 表 | 两边都有的行怎么判 | 备注 |
 |---|---|---|
-| `fleet_cred_key` | 一样就跳过；同一把数据 key（`created_at` 相同）后来重新包过的（`rewrapped_at` 晚，可能换了 KMS key）算新；别的不一样是冲突，**冲突时整趟一行都不写**（`KeyConflict`：密文换一把数据 key 就打不开）。目标已经有来源时，**一边有这一行（KMS）、另一边没有（环境变量里的 key）也是钥匙冲突**，同样一行都不写——两种封法的密文互相打不开 | 目标库还没有任何来源时（核心先启动过、用 KMS 自己生成了一把数据 key），用源的替换它、或在源没有时删掉它，报告最后一行要求重启核心 |
+| `fleet_cred_key` | 一样就跳过；同一把数据 key（`created_at` 相同）后来重新包过的（`rewrapped_at` 晚，可能换了 KMS key）算新；别的不一样是冲突，**冲突时整趟一行都不写**（`KeyConflict`：密文换一把数据 key 就打不开）。目标已经有来源时，**一边有这一行（KMS）、另一边没有（环境变量里的 key）也是钥匙冲突**，同样一行都不写——两种封法的密文互相打不开 | 目标库还没有任何来源时（核心先启动过、用 KMS 自己生成了一把数据 key），用源的替换它、或在源没有时删掉它，报告最后一行要求重启核心——这是无条件的：核心拿不到 hub 那把 KMS key、或两边一边 KMS 一边环境变量的 key 时，重启之后照样打不开（§5.8 N4）；所以 A0 就给核心配 hub 同一把保险箱 key |
 | `fleet_credentials` | 先看 `created_at`（晚的新：删掉又重存的来源从 version 1 重来，它仍是新的那份），再看 `version`，再看 `updated_at` | `--prune` 删目标里源已经没有的（删了的来源）。`pool_id` 为空和它的默认池算同一个值（`hub_orgs.go`：空就是默认池，启动时会补写） |
 | `fleet_session_creds` | 合并：签发的内容必须一样（否则冲突）；到期、续期取晚的，吊销哪边有就留哪边的 | 所以远程期间的续期和吊销、内嵌期间的吊销都不丢 |
 | `fleet_cred_revocations` | `revoked_at` 晚的新 | `--prune` 删源里已经撤销了的吊销 |
@@ -1629,8 +1635,8 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 - 删除只在 `--prune` 时、只对来源和吊销传过去；别的表没有删除这回事（绑定、亲和、读数只会变或过期）。`--prune` 只在目标不是正在写的那一边时用：切换窗口里（hub 停写、核心还没接流量）、导回时（核心已经不接流量）。一张表要删的超过目标那张表的五分之一（至少允许 1 行、最多 50 行），或者**源里一个来源都没有**（指到空的、新的或错的库）而这张表要删任何一行，这张表一行都不写、退出码 1（`prune refused`），确认无误再加 `--force`——指错库时的 `--prune` 是这里最大的破坏。小表删两三行也会被拦（4 行删 2 行），那是故意的：看一眼 dry run 列的键再 `--force`。
 - **导回的护栏**：`--back` 写的是 hub 的库，不加 `--yes` 就只是 dry-run；`--yes` 还要 `--hub-stopped`（人确认这个库上所有 hub 副本都停了），`--source-live` 不能同时给。工具自己再查两样：
-  - `--hub-url`：那个地址的 `/healthz` 答 **200** 就是 hub 还在服务，拒绝；答别的（入口在 hub 缩到 0 后答的 404 / 503）算没有 hub；**根本没答上**（DNS、TLS、超时、连不上）说明不了 hub 停没停，拒绝，除非 `--hub-unsure-ok`。所以给集群内的服务或 pod 地址，不给入口。
-  - **Postgres 上问库**：`pg_stat_activity` 里这个库上除了搬运自己（`application_name` 是 `ccquota-credgate-migrate`）以外还有会话，就拒绝并列出来（pid、application_name、来源地址、状态）——一个忘了停的 hub 副本、一个定时任务都在里面；确认每个都不写才加 `--hub-unsure-ok`。**SQLite 看不到别的进程开着这个文件**，只有 `--hub-stopped` 这句话和 `--hub-url` 的探测。
+  - `--hub-url`：那个地址的 `/healthz` 答 **200** 就是 hub 还在服务，拒绝；答别的（入口在 hub 缩到 0 后答的 404 / 503）算没有 hub——hub 在跑、只是这一刻答 5xx 也会被当成停了（§5.8 N2），所以先确认 hub 一个副本都没有了；**根本没答上**（DNS、TLS、超时、连不上）说明不了 hub 停没停，拒绝，除非 `--hub-unsure-ok`。所以给集群内的服务或 pod 地址，不给入口。
+  - **Postgres 上问库**：`pg_stat_activity` 里这个库上除了搬运自己（`application_name` 是 `ccquota-credgate-migrate`）以外还有会话，就拒绝并列出来（pid、application_name、来源地址、状态）——一个忘了停的 hub 副本、一个定时任务都在里面；确认每个都不写才加 `--hub-unsure-ok`。**跑搬运要用 hub 自己的数据库角色，或带 `pg_read_all_stats` 的角色**：别的角色看别人的会话，`backend_type` 是 NULL，现在的检查会把它们滤掉、看不见在跑的 hub（§5.8「P2a 搬运工具」N1）。`--hub-unsure-ok` 现在同时放过探测和这一项（N3）。**SQLite 看不到别的进程开着这个文件**，只有 `--hub-stopped` 这句话和 `--hub-url` 的探测。
   往核心搬不要这些（核心库在切换之前没人读），但核心已经有来源时要 `--yes`。
 - **搬的时候核心不能在跑**（往核心搬时、导回时都一样）：比较式写入看的是判新旧的那几列，有的写入不动它们——把来源挪到别的池（`SetCredentialPool`）不改 `version` / `updated_at`，读之后核心挪的池子会被源那份盖掉而不计 `changed meanwhile`（第二次核对 L1）。第一遍（hub 在服务、核心还没接流量）没有这个问题；窗口里和导回时核心都已经不接流量（导回前先停用调用方，见切换手册）。
 - **中途断了**：`--timeout`（默认 1 小时）到了、进程被杀、库断开——已经提交的批留着，没提交的不在；再跑一次，比较式写入保证只补没写完的，不重复。
