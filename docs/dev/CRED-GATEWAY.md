@@ -1203,7 +1203,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 - 用量行的 repo / issue 盖戳（声明带 `task`）。
 - 旧（非远程）模式下未知服务主体的预算主体。
 - 守卫 (b) 组剩下的：hub 自己的任务执行器 / 服务运行通行证行（svc_runner.go、task_runner.go；⑤a 之后只剩内嵌那一条路，见 ⑤a 实现记录），和 `Server.Vault` 字段本身（④ 实现记录）。
-- hub 自己封存的旧密文从保险箱 key 迁到 `CCQUOTA_FLEET_HUB_SEAL_KEY`（④ 只留了接口，§8 第 8 条）。
+- ~~hub 自己封存的旧密文从保险箱 key 迁到 `CCQUOTA_FLEET_HUB_SEAL_KEY`（④ 只留了接口，§8 第 8 条）~~：P2a 做了（`ccquota credgate reseal-hub`，§7「P2a 重新封存 hub 自己的密文」）。
 - `svc_creds.go`、`svc_pass.go` 的删除（P2，§6）。
 - 远程来源的「暂停」文案。
 - 端点、pod、组织变化的即时推送（现在靠 30 秒对账）。
@@ -1299,7 +1299,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 |---|---|---|---|
 | chat_mirror.go、chat_view.go、fleet_schedule_delivery.go、fleet_trial_livepage.go、fleet_try_slot.go | `s.Vault == nil` / `!= nil`、`s.Vault.SealPerson` / `OpenPerson` | `s.hubSeal() == nil` / `!= nil`、`s.hubSeal().…` | 内嵌时 `hubSeal()` 返回的就是 `s.Vault`（为空时返回 nil 接口）：同一个对象、同一把 key、同样的密文，已有密文照常能解，不迁移（`TestHubSealEmbeddedIsTheVault`） |
 
-远程接法下 `hubSeal()` 只返回 `Server.HubSeal`，来自新变量 `CCQUOTA_FLEET_HUB_SEAL_KEY[_FILE]`（32 字节 base64，只在设了 `_URL` 时读；不设则这些功能关闭），登记在 `conf/fleet.conf.reference` 和 FLEET-HUB.md。保险箱 key 封的旧密文在 hub 自己的 key 下打不开——从一把迁到另一把是 P2 的事（§8 第 8 条）。
+远程接法下 `hubSeal()` 只返回 `Server.HubSeal`，来自新变量 `CCQUOTA_FLEET_HUB_SEAL_KEY[_FILE]`（32 字节 base64，只在设了 `_URL` 时读；不设则这些功能关闭），登记在 `conf/fleet.conf.reference` 和 FLEET-HUB.md。保险箱 key 封的旧密文在 hub 自己的 key 下打不开——从一把迁到另一把是 P2 的事（§8 第 8 条）；P2a 的 `ccquota credgate reseal-hub` 做这一步（§7「P2a 重新封存 hub 自己的密文」）。
 
 **§5.8**：这一步没有整条关掉的条目。「错误原文过线」里 `Locked` 的锁原因对窄调用方已换成固定的词，其余（`EncodeError`、`coreRefuse`、回调、`hub error: …`）原样留在 §5.8。
 
@@ -1408,7 +1408,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
    - 代理：同样 `keygen`；`caller add --id credproxy --scopes proxy --public-key <公钥>`；`key mint --caller credproxy`。
    - `caller list` 核对：全范围只有 hub 一个。
 6. **数据搬进核心**：hub 库里保险箱相关的行搬进核心的库（来源 `fleet_credentials` 及其 key 行 `fleet_cred_key`、通行证 `fleet_session_creds`、绑定 `fleet_session_binds`、吊销 `fleet_cred_revocations`、账本 `pool_usage`、审计 `fleet_cred_audit`、读数 `limit_snapshots` / `quota_snapshots` / `fleet_credential_quota`、`fleet_codex_affinity`、`subscription_capacity_head`）。搬运工具属于 P2；在那之前只用一套新开的内部环境，不搬生产的数据。
-7. **hub**：在 hub 的环境里设 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`（hub 的调用方 key）、`_CALLER=hub`、`_SIGN_KEY`（hub 的声明私钥）、`_ID=<核心 id>`、`CCQUOTA_FLEET_HUB_QUOTA=core`（原来的 `direct` / `relay` 在远程接法下拒绝启动；`_INTERVAL` 和核心的一样），以及 hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`（新生成的 32 字节，不能是保险箱 key，也不能全零）。全零的 hub 会拒绝启动；和保险箱 key 一样的，只有 hub 自己也拿着保险箱 key 时才比得出来——按第 2 步保险箱 key 只在核心上，hub 比不出。所以起 hub 之前人工核对一次：在 hub 的机器上（hub 的环境）跑 `ccquota credgate seal-probe`，把打出来的一行（用 hub 的 key 封的一个固定的词，不含 key）拿到核心的机器上跑 `ccquota credgate seal-check --probe <那一行>`：答「不是保险箱的 key」（退出码 0）才往下走。退出码 1 有两种：说 hub 的 key 就是保险箱的（或旧 key）——换一把 hub 的 key；说「没比成」——保险箱在 `--wait`（默认 30 秒）内没解封，先查 KMS，再跑一次，不能当通过。**先起核心，再重启 hub**：hub 启动时就会推策略和预算。
+7. **hub**：在 hub 的环境里设 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`（hub 的调用方 key）、`_CALLER=hub`、`_SIGN_KEY`（hub 的声明私钥）、`_ID=<核心 id>`、`CCQUOTA_FLEET_HUB_QUOTA=core`（原来的 `direct` / `relay` 在远程接法下拒绝启动；`_INTERVAL` 和核心的一样），以及 hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`（新生成的 32 字节，不能是保险箱 key，也不能全零）。全零的 hub 会拒绝启动；和保险箱 key 一样的，只有 hub 自己也拿着保险箱 key 时才比得出来——按第 2 步保险箱 key 只在核心上，hub 比不出。所以起 hub 之前人工核对一次：在 hub 的机器上（hub 的环境）跑 `ccquota credgate seal-probe`，把打出来的一行（用 hub 的 key 封的一个固定的词，不含 key）拿到核心的机器上跑 `ccquota credgate seal-check --probe <那一行>`：答「不是保险箱的 key」（退出码 0）才往下走。退出码 1 有两种：说 hub 的 key 就是保险箱的（或旧 key）——换一把 hub 的 key；说「没比成」——保险箱在 `--wait`（默认 30 秒）内没解封，先查 KMS，再跑一次，不能当通过。**先起核心，再重启 hub**：hub 启动时就会推策略和预算。一台**在用的** hub（库里已经有聊天副本、活页 key、试用对话）在重启成远程之前，停着的时候在它原来的环境里（还拿着保险箱 key）加上新的 `CCQUOTA_FLEET_HUB_SEAL_KEY` 跑一次 `ccquota credgate reseal-hub`（先 `--dry-run`），否则这些在远程下全打不开（§7「P2a 重新封存 hub 自己的密文」）。
 8. **代理**：`CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成代理的 key，`CCQUOTA_CREDPROXY_CLAIMS_KEY`、`_CALLER=credproxy`、`_CORE_ID=<核心 id>`。三个变量都不设就还是指向 hub、只带 bearer（逐字节和今天一样）。
    - 远程接法下 hub 的启动日志说「the credential vault is the credential gateway core's … this hub holds no vault key」「session passes are the credential gateway core's … this hub holds no pass key」，和「the credential gateway core runs on its own at …」一起看（第一轮补验前说的是「credential vault off」「session passes are off」）。
    - hub 上改变推送文档的写入（名单、新机器加入、组织、成员上限、试用、付费……）不等核心：写入唤醒后台推送，通常几百毫秒内到核心；经 hub 的签发、续期、预检、租约之前先把它要判的文档推到当前，推不过去这次调用答 503 `credgate_unavailable`，写入不撤。设置、cred policy、machine policy 三条路径照 #5880：答 2xx 之前推，推不过去答 503 `credgate_push_failed` 并撤回。远程接法下 `/healthz` 多出 `credgate_push`（ok / behind）、`credgate_push_failures`（核心不可达连续几趟）、`credgate_push_refused`（核心拒了几份文档）、`credgate_push_behind_s`；核心不可达时后台推送从 1 秒起翻倍、最多 30 秒重试（退避期间的写入由结束退避的那一趟带上），连续失败打一行 WARNING 带次数，这之间核心按它最后收下的文档判；单个文档被拒不退避，键名进一行 WARNING。中心代理直接问核心，写入到核心收到之前按旧文档判。
@@ -1428,6 +1428,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
     - 去掉 hub 的 `CCQUOTA_FLEET_CREDGATE_URL`（连同 `_KEY`、`_CALLER`、`_SIGN_KEY`、`_ID`）、代理的三个签名变量，把代理的 `CCQUOTA_CREDPROXY_HUB_URL` / token 指回 hub；先重启代理再重启 hub 都可以，hub 回到内嵌，读它自己的库。
     - 远程期间写进核心库、hub 库里没有的数据要导回 hub 的库，按影响排：来源和 key（`fleet_credentials`：远程期间新存或换过 refresh token 的——不导回就是旧 token，续不上）、通行证和吊销（`fleet_session_creds`、`fleet_cred_revocations`：不导回则远程期间签的通行证在内嵌下全是「unknown pass」，远程期间的吊销失效）、账本（`pool_usage`：不导回则预算少算）、绑定（`fleet_session_binds`）、审计和读数（可后补）。导回工具属于 P2；在它之前，内部环境的回退只限于新开的那一套，丢掉它即可。
     - `credgate_seen` 和 `credgate_*` 调用方表留在核心库里，不导回：内嵌不用它们。
+    - hub 自己的封存在重启成内嵌之前 `ccquota credgate reseal-hub --back --hub-stopped` 重封回保险箱 key：远程期间 hub 用自己的 key 封的聊天副本、活页 key、试用对话，内嵌下只用保险箱 key 开。这条命令要临时同时拿着两把 key（hub 的环境里有自己的；保险箱 key 照第 2 步只在核心上，只给这一条命令）。
 
 
 ##### ⑤b 独立审查
@@ -1593,6 +1594,28 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 **收尾**：PR 开完以后，先吊销了那张通行证（续期前后是同一个 id，吊销后 `verify` 答 `revoked`），再经 hub 删了核心里的这份来源（核心库 0 行、来源列表为空）；环境里令牌和通行证的文件都删了，进程都停了，目录留着。长期令牌本身在上游一年内有效，账号主人可以在自己的 Claude 账号设置里撤销它。
 
+#### P2a 重新封存 hub 自己的密文
+
+§8 第 8 条：内嵌时 hub 自己的封存（`hubSeal()`）就是保险箱，聊天副本（`hub_chat_mirrors.sealed`，一个人的 Codex 那份键是 `<主体>#codex`、封给同一个主体）、活页 key（`hub_partner_creds.enc_token`，`kind='livepage'`）、试用对话（`hub_trial_convos.sealed`）都封在保险箱 key 下；远程时 `hubSeal()` 只是 `CCQUOTA_FLEET_HUB_SEAL_KEY`。所以切换时这三张表的密文要从一把搬到另一把，切回内嵌时搬回来。
+
+`ccquota credgate reseal-hub [--db] [--back] [--dry-run | --hub-stopped [--hub-url URL] [--hub-unsure-ok]] [--expect-target-fp FP] [--force] [--wait 30s]`，在 hub 的机器上、对 hub 的库跑（`--db` / `CCQUOTA_DB` / `CCQUOTA_DB_URL` 和 hub 读法一样；打开时不跑建表、迁移和回填，`store.OpenExisting`，SQLite 文件不存在就报错、不新建），**两把 key 都要在这条命令的环境里**：保险箱 key 照 hub 的读法，hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`。保险箱 key **只读地打开**：KMS 时库里必须已经有包好的数据 key（`fleet_cred_key`），没有就拒绝，不生成、不重新包、不写审计行；`--wait` 内 KMS 没解开就退出 1、什么都没读。两把一样就拒绝（远程下 hub 的 key 不能是保险箱的，⑤b）。不带 `--back`：保险箱 key → hub 的 key（切到远程）；带：反过来（切回内嵌）。
+
+每一行：目标 key 打得开就跳过（`already`：搬过了，或者之后用目标 key 写的）；源 key 打得开就解开、用目标 key 封（同一个主体、同一个用途）、写回——**只在这一行还是读到的那份密文时写**（`UPDATE … WHERE sealed = <读到的>`），之后又写过的不覆盖，计 `changed meanwhile`，退出 1，要再跑一次；两把都打不开的留着不动，计 `opens under neither`（不算失败）。每张表打印 `rows · moved · already · changed meanwhile · opens under neither`；`--dry-run` 只读、只解开，什么都不写。所以**可以重跑**，第二遍 `moved 0`。已经过期的（对话、副本过了 `expires_at`，活页 key 吊销了或过了 `until`）不读也不搬：hub 不会再打开它们。每次读 500 行；中途出错时，报告里到出错那一行为止的数都已经写好，再跑一次接着做。
+
+**几道护栏**：
+- 真写要 `--hub-stopped`（人确认这个库上所有 hub 副本都停了：内嵌的 hub 用保险箱 key 开、远程的用自己的 key 开，换到一半的它都当坏的）。给了 `--hub-url` 时探 `/healthz`：答 **200** 是 hub 还在服务，拒绝；答别的（hub 缩到 0 以后入口答的 404 / 503）算没有 hub；**根本没答上**（DNS、TLS、超时）说明不了什么，拒绝，除非 `--hub-unsure-ok`。所以给集群内的服务或 pod 地址。
+- **钥匙指纹**：每次运行都打印两把 key 的指纹（`keys — vault key fp … · CCQUOTA_FLEET_HUB_SEAL_KEY fp …`：key 的 HMAC-SHA256 前 8 字节，十六进制，一点 key 都不带）。`--fingerprint` 只打印这里有的 key 的指纹就退出（KMS 时数据 key 从 `--db` 的 `fleet_cred_key` 解开），在 hub **之后要跑的环境**里跑它，把目标那把的指纹交给 `--expect-target-fp`：对不上就退出 1、什么都不写。防的是这条命令手里的 `CCQUOTA_FLEET_HUB_SEAL_KEY` 和之后部署给 hub 的不是同一把（打错、Secret 重建）——那样全部「moved」、退出 0，远程 hub 却一样都打不开；`--back` 时目标是保险箱 key，同理比对核心环境里的。
+- **没有一行搬得动、剩下的全打不开**（`moved 0`，`opens under neither` 等于 `rows` 减 `already`——第一次跑是整张表，部分跑过之后是剩下的那些）时退出 1——多半是源 key 给错了、或者指错了库。剩下的确实是早就打不开的那几行（重跑时会这样）才加 `--force`。
+- 写完以后**自动再读一遍**，还有要搬的就退出 1（这期间有人写过，hub 没真停）。
+
+**为什么三样都重封，不只聊天副本**（§8 原话是「只有聊天镜像需要迁移」）：三张表同一种封法、同一段代码，多两张表不多一行逻辑；而不重封的代价都落在人身上——活页 key 打不开时 hub 会重新开通一次（`fleet_schedule_delivery.go`：一次外部调用，可能失败，失败就这次推送发不出去），试用对话打不开就是那个人回来时对话没了（最长 24 小时）。重封之后都不用发生。两把都打不开的行仍照原来的路子自己恢复：聊天副本下一次读到家机就替换，活页 key 重新开通，试用对话 24 小时内过期。
+
+**什么时候跑**：在切换窗口里，**hub 停着的时候**（和 `credgate migrate` 的第二遍同一个窗口）。内嵌的 hub 还在服务时跑会把它自己还在用的密文换成它打不开的；远程的 hub 已经起来时跑，没换过来的那一刻它会把活页 key 当成打不开、重新开通（写回会被 `changed meanwhile` 挡住，不覆盖它新的，但白开通了一次）。切到远程：停 hub → `migrate` 第二遍 → `reseal-hub` → 带远程变量起 hub。切回：停 hub → `migrate --back` → `reseal-hub --back` → 去掉远程变量起 hub。切回时保险箱 key 照第 2 步只在核心上，要临时给这一条命令（KMS 时是 hub 机器上能解那个 KMS key 的身份；之后内嵌的 hub 本来就要拿回它）。
+
+**内嵌和中心代理为什么不变**：只有人手动跑才运行的一个子命令；hub、核心、中心代理的路由、处理函数、启动路径和库表一处没改，`hubSeal()` 不变。store 加了 `HubSealedPage` / `SwapHubSealed`（只读写这三张表的那一列；`TestHubSealedTablesNoDocs`：没有一张是推送文档读的表，不唤醒推送）和 `OpenExisting`（只被这个子命令调用），api 加了 `ResealHub`（同上），credvault / hubseal 加了只读的 `Fingerprint`（没有别的调用方）。
+
+测试：`TestHubSealedRowsAndSwap`（分页、过期 / 吊销的不读）、`TestHubSealedTablesNoDocs`、`TestHubSealedPageNoTable`（没有这几张表的库什么都不建）、`TestOpenExisting`（不存在的文件不建；已有的库照读）（store，SQLite 和 Postgres 两条腿）；`TestResealHubRoundTrip`（api：内嵌下三张表各有保险箱 key 封的行、另有一行两把都打不开 → dry-run 不写 → 重封后远程接法的 `hubSeal()` 打得开、第二遍 `moved 0` → 远程期间用 hub 的 key 写一行 → `--back` 后内嵌打得开五行，打不开的那行始终计数、不动）；`TestResealHubPages`（超过一页的行全搬、过期的跳过、一行都打不开的表说出来）；`TestCredgateResealCLI`（没有 hub 的 key、没有保险箱 key、两把一样都拒绝；不加 `--hub-stopped` 不写、hub 答 200 拒绝、入口的 503 算停了、没答上拒绝（`--hub-unsure-ok` 放行）；`--fingerprint` 打印指纹、不带 key，`--expect-target-fp` 对不上不写、对上了照搬；dry-run、搬、自动再读、重跑、`--back`；key 给错时非零、`--force` 才过；输出里没有 key）、`TestHubResealWrongKeyPartial`（部分跑过之后剩下的全打不开也算 key 错）、`TestCredgateResealKMSNoKey`（KMS 下库里没有数据 key 就拒绝，什么都不装）。BREAK-IT `credgate-cutover-hub-sealed`。
+
 ### 最费工的部分和风险
 
 1. **最费工：把选号和通行证校验搬出 hub/api。**
@@ -1618,7 +1641,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 | 5 | 429 记忆（`limitMemo`）要不要跨副本 | 远程核心放进库里（带 TTL 的行）；内嵌保持今天的进程内存。 |
 | 6 | `quota_snapshots` / `limit_snapshots` 的归属 | 池子账号的读数归核心（按凭据身份落行）；collector 采到的个人机器读数留 hub；看板读两边。② 把表拆开或者加 `source` 列，二选一，倾向加列（不动现有行）。③b 已加列：`limit_snapshots.source`，默认 `hub`（§7 ③b 第 3 条）。 |
 | 7 | 用量记到哪个任务 | 声明带 `task: T<n>`（可选带 `repo`/`issue`），签发时写进通行证行。账本行多一列 `task`，旧的 repo/issue 列保留一个版本。 |
-| 8 | hub 自己的封存（聊天镜像、LivePage key、试用对话）今天借用了保险库钥匙 | hub 另起一把封存钥匙，P2 做一次重新封存。试用对话 24 小时就过期，LivePage key 可以重新签发，只有聊天镜像需要迁移。④ 之前接口上先分开（守卫 (c) 组）。 |
+| 8 | hub 自己的封存（聊天镜像、LivePage key、试用对话）今天借用了保险库钥匙 | hub 另起一把封存钥匙，P2 做一次重新封存。试用对话 24 小时就过期，LivePage key 可以重新签发，只有聊天镜像需要迁移。④ 之前接口上先分开（守卫 (c) 组）。P2a：三样一起重封，不只聊天镜像（§7「P2a 重新封存 hub 自己的密文」）。 |
 | 9 | 转发机通行证（frl1/frl2）归核心还是 hub | 归核心：它是「准许出门」的凭证，和上游访问同属一类。 |
 | 10 | Bedrock 回落的开关和上限放在哪 | 调用方记录上。hub 的 `fleet.fallback.bedrock*` 设置变成推送。③b 已有记录（`BedrockCaller`），内嵌时由 hub 现填。 |
 | 11 | 签发通行证和机器租约时要不要也判预算（今天不判） | 保持不判。行为不变，预算仍在 resolve 和报用量时判。 |

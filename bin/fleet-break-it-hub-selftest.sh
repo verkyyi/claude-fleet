@@ -281,6 +281,8 @@
 #   credgate-push-lag                               tokenledger/hub/api cred_push.go (RunCredPush's wake, backoff,
 #                                                   credPushHealth), cred_ensure.go (ensuringCore); store
 #                                                   cred_docs_gen.go; go test
+#   credgate-cutover-hub-sealed                     tokenledger/hub api hub_reseal.go (ResealHub), store
+#                                                   hub_sealed.go, cmd/ccquota credgate_reseal.go; go test
 #   credgate-push-replicas                          tokenledger/hub/api cred_push.go (pushPass: credgate_push_seq,
 #                                                   uncached read, stale ⇒ re-read); store cred_docs_gen.go; go test
 #   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed,
@@ -3382,6 +3384,20 @@ drill_credgate_down() {
   credgate_has api/fleet_session_cred_target.go 'if s.CredRemote != nil && verdict == ""' "a preflight with the core down answers an empty verdict" || return 1
   credgate_go '核心进程被杀：节点租约 503 且不收回、中心代理凭缓存继续、通行证不被当吊销、预检和存来源答 503；核心起回来同一张通行证照常（核心进程 + 入口，go test）' \
     '^TestCredgateE2E$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-cutover-hub-sealed: a hub switched to a remote core (or back)
+# with its own blobs — chat copies, LivePage keys, trial conversations — still
+# under the other key. `ccquota credgate reseal-hub` moves them, either way.
+drill_credgate_cutover_hub_sealed() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/hub_reseal.go 'func ResealHub(st *store.Store, from, to hubseal.Sealer, dry bool) ([]HubResealTable, error)' "no re-seal of the hub's own blobs" || return 1
+  credgate_has store/hub_sealed.go 'AND sealed = ?' "the swap overwrites a blob written since the read" || return 1
+  credgate_has cmd/ccquota/credgate.go 'return credgateReseal(args[1:])' "the credgate command has no reseal-hub" || return 1
+  credgate_go '保险箱 key 封的聊天副本 / 活页 key / 试用对话：重封到 hub 自己的 key 后远程接法下打得开、--back 重封回来内嵌打得开；重跑不再写、两把都打不开的留着计数、读之后又写过的不覆盖、两把 key 一样拒绝（go test）' \
+    '^(TestResealHub.*|TestHubSealed.*|TestHubReseal.*|TestOpenExisting|TestCredgateReseal.*)$' ./hub/api ./hub/store ./hub/cmd/ccquota || return 1
   SECS=$(since "$t0")
 }
 

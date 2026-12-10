@@ -35,6 +35,7 @@ import (
 //	ccquota credgate caller add|list|disable|enable|rotate|set
 //	ccquota credgate key mint|list|revoke  a caller's keys (fgk_…, shown once)
 //	ccquota credgate keygen                an Ed25519 claims key (seed + public half)
+//	ccquota credgate reseal-hub [--back]   the hub's own blobs: vault key ⇄ its own key
 //
 // Nothing here runs unless someone starts it; the hub keeps its embedded core
 // until CCQUOTA_FLEET_CREDGATE_URL names this one.
@@ -61,6 +62,10 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
                                  pre-KMS key still set — opens P: the hub's key is the vault's;
                                  a vault still locked after D (30s) is exit 1 too, not compared
                                  (CRED-GATEWAY.md §7 ⑤b checklist)
+  reseal-hub [--db PATH] [--back] [--dry-run] [--wait D]
+                                 ON THE HUB, in the switch's window: the hub's own blobs (chat
+                                 copies, LivePage keys, trial conversations) vault key →
+                                 CCQUOTA_FLEET_HUB_SEAL_KEY; --back the other way (§8 #8)
 `
 
 func runCredgate(args []string) error {
@@ -81,6 +86,8 @@ func runCredgate(args []string) error {
 		return credgateSealProbe(args[1:], os.Getenv, os.Stdout)
 	case "seal-check":
 		return credgateSealCheck(args[1:])
+	case "reseal-hub":
+		return credgateReseal(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stdout, credgateUsage)
 		return nil
