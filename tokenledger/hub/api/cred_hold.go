@@ -28,7 +28,7 @@ import (
 // Only after a good pass that began after the refusal was recorded (M2: a
 // core that gives no answer is never read as refusing), at most
 // credHoldPerPass documents a pass, one call each, off the pusher's own
-// goroutine and one at a time.
+// goroutine, credHoldParallel calls at once, one pass at a time.
 
 // credHoldPerPass bounds the hold assertions of one pass (lifts and the
 // write-back's stamps reads are apart: a lift per document this replica
@@ -61,9 +61,20 @@ type credHoldState struct {
 	running bool
 	floor   time.Duration // tests: credHoldTTL's floor (0: 3 × CredPushEvery)
 	call    time.Duration // tests: one call's timeout (0: credHoldCallTimeout)
+	wait    time.Duration // tests: the backoff's step (0: CredPushEvery)
+	par     int           // tests: calls at once (0: credHoldParallel)
 }
 
-// credHoldBackoff is one hold's failed calls in a row and until when it waits.
+// credHoldParallel is how many hold calls a pass has in flight at once: a
+// core that hangs on a few documents costs those calls, and the other holds
+// are asserted beside them (M-B of #5910's review: twelve hung holds at the
+// head of the queue used to eat every pass one by one).
+const credHoldParallel = 8
+
+// credHoldBackoff is one hold's failed calls in a row and until when it
+// waits: a hold waiting is not asserted at all that pass (M-B of #5910's
+// review: only ordering it last still let it lead once the healthy ones were
+// renewed and hold the pass).
 type credHoldBackoff struct {
 	n     int
 	until time.Time
@@ -206,8 +217,7 @@ func (s *Server) credHoldPassMode(ctx context.Context, passStarted time.Time, fr
 			wide[hk] = scope.All
 		}
 		over = len(items) > credHoldPerPass
-		// the order (M-B of #5900's second review): one waiting out a failed
-		// call last; then by when it lapses — a held one at its last renewal
+		// the order (M-B of #5900's second review): by when it lapses — a held one at its last renewal
 		// plus the TTL, one not held yet within credHoldNewDue — so a hold
 		// about to lapse leads a new one, a new one leads a hold with long
 		// left; the fleet-wide first on a tie, then the name
@@ -221,9 +231,6 @@ func (s *Server) credHoldPassMode(ctx context.Context, passStarted time.Time, fr
 		waiting := func(hk string) bool { return h.backoff[hk].until.After(now) }
 		sort.SliceStable(items, func(a, b int) bool {
 			ka, kb := items[a].hk, items[b].hk
-			if wa, wb := waiting(ka), waiting(kb); wa != wb {
-				return wb
-			}
 			if la, lb := lapse(ka), lapse(kb); !la.Equal(lb) {
 				return la.Before(lb)
 			}
@@ -236,7 +243,12 @@ func (s *Server) credHoldPassMode(ctx context.Context, passStarted time.Time, fr
 		if over {
 			batch = append(batch, credHoldItem{credHoldOverKey, credgate.PassScope{All: true}})
 		}
+		waitN := 0
 		for _, it := range items {
+			if waiting(it.hk) {
+				waitN++ // waits out a failed call: not this pass (M-B of #5910's review)
+				continue
+			}
 			if len(batch) >= credHoldPerPass {
 				break
 			}
@@ -263,54 +275,13 @@ func (s *Server) credHoldPassMode(ctx context.Context, passStarted time.Time, fr
 			}
 		}
 		h.mu.Unlock()
+		if waitN > 0 {
+			log.Printf("WARNING credgate hold: %d document(s) wait out a call the core did not take — not asserted this pass", waitN)
+		}
 		if over {
 			log.Printf("WARNING credgate hold: %d documents refused past the window (%d of them everyone's), over the %d a pass holds one by one — every pass is held fleet-wide (%s) until they are under it", len(items), wideN, credHoldPerPass, credHoldOverKey)
 		}
-		callTimeout := h.call
-		if callTimeout <= 0 {
-			callTimeout = credHoldCallTimeout
-		}
-		for n, it := range batch {
-			if ctx.Err() != nil {
-				log.Printf("WARNING credgate hold: the pass ran out of time after %d of %d holds — %d left, the soonest to lapse first next pass", n, len(batch), len(batch)-n)
-				return
-			}
-			cctx, cancel := context.WithTimeout(ctx, callTimeout)
-			_, err := s.CredRemote.HoldStale(cctx, it.hk, it.scope, ttl)
-			cancel()
-			if err != nil && ctx.Err() != nil {
-				continue // the pass ran out, not this hold: no backoff (the next check says so)
-			}
-			if err != nil {
-				h.mu.Lock()
-				if h.backoff == nil {
-					h.backoff = map[string]credHoldBackoff{}
-				}
-				b := h.backoff[it.hk]
-				b.n++
-				b.until = time.Now().Add(min(CredPushEvery<<min(b.n-1, 1), 2*CredPushEvery)) // a pass, then two: tried last meanwhile
-				h.backoff[it.hk] = b
-				h.mu.Unlock()
-				log.Printf("WARNING credgate hold: the core did not take the hold on %s (%d in a row; an older core without gw.HoldStale? hub and core must run the same version): %v", it.hk, b.n, err)
-				continue
-			}
-			h.mu.Lock()
-			first := !h.held[it.hk]
-			if h.held == nil {
-				h.held, h.gen = map[string]bool{}, map[string]uint64{}
-			}
-			if h.renewed == nil {
-				h.renewed = map[string]time.Time{}
-			}
-			h.held[it.hk] = true
-			h.gen[it.hk]++
-			h.renewed[it.hk] = time.Now()
-			delete(h.backoff, it.hk)
-			h.mu.Unlock()
-			if first && it.hk != credHoldOverKey {
-				log.Printf("WARNING credgate hold: the core has refused %s for over %s — the passes judged by it are held (credgate_stale, retryable) until it takes it", it.hk, window)
-			}
-		}
+		s.credHoldAssert(ctx, batch, ttl, window)
 	}
 	h.mu.Lock()
 	var lift []string
@@ -332,6 +303,88 @@ func (s *Server) credHoldPassMode(ctx context.Context, passStarted time.Time, fr
 			at = time.Now() // this pass's own word, not a look at the core: only one in flight stands
 		}
 		s.credHoldLift(ctx, hk, at)
+	}
+}
+
+// credHoldAssert asserts batch's holds, credHoldParallel at a time in
+// batch's order, each call bounded by credHoldCallTimeout. A call the core
+// did not take — refused, timed out, or cut short by the pass's own end —
+// backs its hold off (a pass, then two) and the pass goes on.
+func (s *Server) credHoldAssert(ctx context.Context, batch []credHoldItem, ttl, window time.Duration) {
+	h := &s.credHolds
+	callTimeout, step, par := h.call, h.wait, h.par
+	if callTimeout <= 0 {
+		callTimeout = credHoldCallTimeout
+	}
+	if step <= 0 {
+		step = CredPushEvery
+	}
+	if par <= 0 {
+		par = credHoldParallel
+	}
+	next := make(chan credHoldItem)
+	var wg sync.WaitGroup
+	for range min(par, len(batch)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for it := range next {
+				s.credHoldOne(ctx, it, ttl, window, callTimeout, step)
+			}
+		}()
+	}
+	sent := 0
+	for _, it := range batch {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case next <- it:
+			sent++
+		case <-ctx.Done():
+		}
+	}
+	close(next)
+	wg.Wait()
+	if sent < len(batch) {
+		log.Printf("WARNING credgate hold: the pass ran out of time after %d of %d holds — %d left, the soonest to lapse first next pass", sent, len(batch), len(batch)-sent)
+	}
+}
+
+// credHoldOne asserts one hold and books what the core did.
+func (s *Server) credHoldOne(ctx context.Context, it credHoldItem, ttl, window, callTimeout, step time.Duration) {
+	h := &s.credHolds
+	cctx, cancel := context.WithTimeout(ctx, callTimeout)
+	_, err := s.CredRemote.HoldStale(cctx, it.hk, it.scope, ttl)
+	cancel()
+	if err != nil {
+		h.mu.Lock()
+		if h.backoff == nil {
+			h.backoff = map[string]credHoldBackoff{}
+		}
+		b := h.backoff[it.hk]
+		b.n++
+		b.until = time.Now().Add(step << min(b.n-1, 1)) // a pass, then two: not asserted meanwhile
+		h.backoff[it.hk] = b
+		h.mu.Unlock()
+		log.Printf("WARNING credgate hold: the core did not take the hold on %s (%d in a row; an older core without gw.HoldStale? hub and core must run the same version): %v", it.hk, b.n, err)
+		return
+	}
+	h.mu.Lock()
+	first := !h.held[it.hk]
+	if h.held == nil {
+		h.held, h.gen = map[string]bool{}, map[string]uint64{}
+	}
+	if h.renewed == nil {
+		h.renewed = map[string]time.Time{}
+	}
+	h.held[it.hk] = true
+	h.gen[it.hk]++
+	h.renewed[it.hk] = time.Now()
+	delete(h.backoff, it.hk)
+	h.mu.Unlock()
+	if first && it.hk != credHoldOverKey {
+		log.Printf("WARNING credgate hold: the core has refused %s for over %s — the passes judged by it are held (credgate_stale, retryable) until it takes it", it.hk, window)
 	}
 }
 

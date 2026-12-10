@@ -82,6 +82,7 @@ func TestCredHoldFleetWideFirst(t *testing.T) {
 	front := &coreFront{}
 	remoteCoreFront(t, h, front)
 	h.srv.CredRefusedWindow = 100 * time.Millisecond
+	h.srv.credHolds.par = 1 // the calls arrive in the order the pass puts them
 	ctx := context.Background()
 	var budgets []string
 	for i := 0; i < 70; i++ {

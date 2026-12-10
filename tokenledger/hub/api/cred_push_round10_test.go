@@ -28,6 +28,8 @@ func TestCredHoldSlowCoreRotates(t *testing.T) {
 	front := &coreFront{}
 	remoteCoreFront(t, h, front)
 	h.srv.CredRefusedWindow = 100 * time.Millisecond
+	h.srv.credHolds.par = 1                      // one call at a time: the rotation alone
+	h.srv.credHolds.wait = 50 * time.Millisecond // a call the pass cut short waits this long
 	var due []string
 	for i := 0; i < 10; i++ {
 		due = append(due, fmt.Sprintf("budget p:gh:%03d", i))
