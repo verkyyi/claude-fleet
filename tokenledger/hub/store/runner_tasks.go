@@ -333,6 +333,10 @@ type RunnerClaim struct {
 	// engines); MaxFull caps the full turns of this claim (0 = Max alone).
 	Engines []string
 	MaxFull int
+	// Hold says a queued turn is not to be claimed yet (nil: none held) —
+	// a turn put back because the credential core could not be asked waits
+	// out its back-off (api runnerReturnBook).
+	Hold func(id int64) bool
 }
 
 // runs says whether c runs engine.
@@ -426,6 +430,9 @@ func (s *Store) ClaimRunnerTasks(c RunnerClaim, now time.Time) ([]RunnerTask, er
 			break
 		}
 		if t.State != RunnerQueued || t.Cancel || !c.takes(t) {
+			continue
+		}
+		if c.Hold != nil && c.Hold(t.ID) {
 			continue
 		}
 		if lim := limits[t.Principal]; lim > 0 && per[t.Principal] >= lim {
@@ -524,6 +531,21 @@ func (s *Store) FinishRunnerTurn(id int64, owner string, e RunnerTurnEnd, now ti
 func (s *Store) RequeueRunnerTask(id int64, now time.Time) (bool, error) {
 	res, err := s.write.Exec(`UPDATE runner_tasks SET state = 'queued', lease_owner = '', lease_until = '', pass_id = '',
 		deadline_at = '', updated = ? WHERE id = ? AND state = 'running'`, svcTime(now), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// ReturnRunnerTask puts owner's running turn whose pass could not be minted
+// back in the queue unspent (the remote core did not answer): its attempt
+// goes back to what it was before the claim, so it is not one of the turn's
+// tries. ok is false when it is no longer running under owner.
+func (s *Store) ReturnRunnerTask(id int64, owner string, now time.Time) (bool, error) {
+	res, err := s.write.Exec(`UPDATE runner_tasks SET state = 'queued', attempt = CASE WHEN attempt > 0 THEN attempt - 1 ELSE 0 END,
+		lease_owner = '', lease_until = '', pass_id = '', deadline_at = '', started = '', updated = ?
+		WHERE id = ? AND state = 'running' AND lease_owner = ?`, svcTime(now), id, owner)
 	if err != nil {
 		return false, err
 	}

@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -346,7 +347,8 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		changed := s.sessionsChanged.wait() // subscribe before claiming
 		claimed, err = s.Store.ClaimRunnerTasks(store.RunnerClaim{Owner: owner, Max: req.Max,
 			GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn, Site: site, Agents: agents,
-			Engines: engines, MaxFull: req.MaxFull, PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) }}, now)
+			Engines: engines, MaxFull: req.MaxFull, PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) },
+			Hold: s.runnerHold()}, now)
 		if err != nil {
 			credInternal(w, err)
 			return
@@ -376,9 +378,15 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		pass, passID, err := s.runnerPass(t, now)
 		if err != nil {
 			log.Printf("task runner: %s: pass: %v", t.Ref(), err)
+			if s.runnerPassReturn(t, owner, err, now) {
+				continue
+			}
 			_, _, _ = s.Store.FinishRunnerTurn(t.ID, owner, store.RunnerTurnEnd{State: store.RunnerFailed,
 				ErrorCode: "infra_error", Error: "no model pass: " + err.Error()}, now)
 			continue
+		}
+		if s.CredRemote != nil {
+			s.runnerReturns.forget(t.ID) // remote only: embedded keeps no such book
 		}
 		if err := s.Store.SetRunnerPass(t.ID, owner, passID); err != nil {
 			log.Printf("task runner: %s: record pass: %v", t.Ref(), err)
@@ -403,6 +411,103 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			LeaseS: int(taskRunnerLease.Seconds()), Pass: pass})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"tasks": out, "site": site})
+}
+
+// runnerPassReturn (remote only, CRED-GATEWAY.md §5.8 L9): a turn whose
+// pass the remote core did not mint because it could not be asked — it did
+// not answer, the documents the turn is judged by could not be pushed, or
+// one it is judged by has been refused past the window (M1) — is put back in
+// the queue unspent (store.ReturnRunnerTask), as a service run's attempt is
+// (svcCoreUnavailable): not ended infra_error on the spot. Bounded by time,
+// not a count (L-2): returned for runnerReturnsSpan after its first return,
+// each return holding the turn back from this replica's claims for a while
+// longer (runnerReturnHold: 5 s doubling to 2 min), so a runner polling
+// every few seconds does not spend it in seconds; past the span it ends
+// infra_error as before. A refusal the core gave (the person revoked, no
+// source) is not this: it ends as before. The book is the replica's: a
+// runner polling the other replica is not held back by it.
+func (s *Server) runnerPassReturn(t store.RunnerTask, owner string, err error, now time.Time) bool {
+	if s.CredRemote == nil || !errors.Is(err, credgate.ErrUnavailable) {
+		return false
+	}
+	if !s.runnerReturns.take(t.ID, now) {
+		log.Printf("task runner: %s: the core could not be asked for %s — ended", t.Ref(), runnerReturnsSpan)
+		return false
+	}
+	ok, rerr := s.Store.ReturnRunnerTask(t.ID, owner, now)
+	if rerr != nil || !ok {
+		return false
+	}
+	_ = s.Store.FleetAudit(owner, "task.runner.claim", t.Ref(), "queued", "credgate_unavailable: "+err.Error(), now)
+	return true
+}
+
+// runnerHold is the claim's Hold (remote only; embedded nil — nothing held).
+func (s *Server) runnerHold() func(int64) bool {
+	if s.CredRemote == nil {
+		return nil
+	}
+	return func(id int64) bool { return s.runnerReturns.held(id, time.Now()) }
+}
+
+// runnerReturnsSpan bounds the unspent returns of one turn; runnerReturnHold
+// is the first hold after a return (doubling to runnerReturnHoldMax).
+const (
+	runnerReturnsSpan   = 15 * time.Minute
+	runnerReturnHold    = 5 * time.Second
+	runnerReturnHoldMax = 2 * time.Minute
+)
+
+// runnerReturnBook is each returned turn's first return and hold on this
+// replica.
+type runnerReturnBook struct {
+	mu sync.Mutex
+	m  map[int64]runnerReturned
+}
+
+type runnerReturned struct {
+	n     int
+	first time.Time
+	until time.Time // not claimed here before
+}
+
+// take records one more return of id; false past runnerReturnsSpan since
+// its first.
+func (b *runnerReturnBook) take(id int64, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.m == nil || len(b.m) > 4096 {
+		b.m = map[int64]runnerReturned{}
+	}
+	r := b.m[id]
+	if r.n == 0 {
+		r.first = now
+	}
+	if now.Sub(r.first) > runnerReturnsSpan {
+		delete(b.m, id)
+		return false
+	}
+	hold := runnerReturnHold << min(r.n, 5)
+	r.n++
+	r.until = now.Add(min(hold, runnerReturnHoldMax))
+	b.m[id] = r
+	return true
+}
+
+// held: id was returned and its hold has not run out.
+func (b *runnerReturnBook) held(id int64, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r, ok := b.m[id]
+	return ok && now.Before(r.until)
+}
+
+func (b *runnerReturnBook) forget(id int64) {
+	b.mu.Lock()
+	if b.m != nil {
+		delete(b.m, id)
+	}
+	b.mu.Unlock()
 }
 
 // runnerPass mints the model pass of one claimed turn: the task's OWN person,

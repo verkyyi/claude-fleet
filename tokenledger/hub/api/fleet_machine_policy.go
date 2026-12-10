@@ -408,7 +408,7 @@ func (s *Server) machinePolicyPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.settingAudit(actorOf(r), key, settings[key], value, now)
-	s.cred().ForgetPass("") // every cached pass is judged again on its next verify
+	s.forgetPass(r, "") // every cached pass is judged again on its next verify
 	s.relayCacheReset()
 	s.BroadcastCreds("machine policy") // every node leases now: the copies leave at once (#3744)
 	if s.entryOn() {

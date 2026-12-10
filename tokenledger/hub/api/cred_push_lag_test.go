@@ -111,8 +111,9 @@ func newRestartableCore(t *testing.T, sessKey []byte) (*restartableCore, *credga
 // within a moment — an organization's budget, a member's limits written
 // outside any request, a machine joining — and the write is answered as it
 // would be embedded: no request waits for the core, none is refused or undone
-// for it. With the core gone the writes still answer 200 and stand, /healthz
-// says how far behind the pusher is, and the core back gets them all.
+// for it. With the core gone the writes still stand — one outside the gate
+// that changed a document answers 202 with credgate_warning (§5.8 M1) —
+// /healthz says how far behind the pusher is, and the core back gets them all.
 func TestCredPushWakes(t *testing.T) {
 	h, _, _ := policyRig(t)
 	onList(t, h, pBob, "bob")
@@ -148,8 +149,12 @@ func TestCredPushWakes(t *testing.T) {
 // from the pusher, nothing done by hand.
 func TestCredPushCoreDown(t *testing.T) {
 	h, _, _ := policyRig(t)
+	onList(t, h, pBob, "bob")
 	if code, out := h.post(t, OrgsPath, map[string]any{"org_id": "acme"}); code != 200 {
 		t.Fatal(code, out)
+	}
+	if code, out := h.post(t, OrgMembersPath, map[string]any{"principal": pBob, "org_id": "acme"}); code != 200 {
+		t.Fatal(code, out) // a member: the organization's budget is a document someone is judged by
 	}
 	c, rem := newRestartableCore(t, nil)
 	rehandle(t, h, func() { h.srv.CredRemote = rem })
@@ -159,8 +164,10 @@ func TestCredPushCoreDown(t *testing.T) {
 	coreHas(t, h.srv, c.st, credgate.PolicyModeKey, "start")
 
 	c.stop()
-	if code, out := h.post(t, OrgBudgetPath, map[string]any{"org_id": "acme", "budget": "5h=2k"}); code != 200 {
-		t.Fatalf("org budget with the core gone: %d %v; want 200 (nothing waits for the core)", code, out)
+	// the write stands, and says the core does not have it yet (§5.8 M1: a
+	// tightening outside the gate is never a plain 200 while not at the core)
+	if code, out := h.post(t, OrgBudgetPath, map[string]any{"org_id": "acme", "budget": "5h=2k"}); code != http.StatusAccepted || out[CredgateWarning] == nil {
+		t.Fatalf("org budget with the core gone: %d %v; want 202 with %s", code, out, CredgateWarning)
 	}
 	if settings, _ := h.srv.Store.FleetSettings(); settings[OrgBudgetPrefix+"acme"] != "5h=2000" {
 		t.Fatalf("the write did not stand: %q", settings[OrgBudgetPrefix+"acme"])

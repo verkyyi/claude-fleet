@@ -330,8 +330,15 @@ func TestCredEnsureMachineRenamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	sessIssue(t, h, node, fleet, map[string]any{"providers": []string{"claude"}})
-	if d, _ := core.CredgatePolicy(credgate.PolicyMachineNS + "mac-old"); d != nil {
-		t.Fatalf("the old machine's document still lists the endpoint: %s", d.Body)
+	// the move runs after the call's flight answered, detached (L-3)
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		d, _ := core.CredgatePolicy(credgate.PolicyMachineNS + "mac-old")
+		if d == nil {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the old machine's document still lists the endpoint: %s", d.Body)
+		}
 	}
 	if d, _ := core.CredgatePolicy(credgate.PolicyMachineNS + "mac-d"); d == nil {
 		t.Fatal("this machine's document is not on the core")

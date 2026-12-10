@@ -159,3 +159,56 @@ func (s *Store) BumpCredDocsSeq(atLeast int64) (int64, error) {
 func (s *Store) AnotherReplica() (*Store, error) {
 	return openStoreApplied(s.d, s.src, s.d.String(), true)
 }
+
+// The remote core's refusals, by document (api M1, docs/dev/CRED-GATEWAY.md
+// §5.8): when the core began refusing each one, continuously — shared by
+// every replica and kept across a restart, so a redeploy does not restart the
+// window a refused shared document fails closed after. A remote hub only:
+// EnsureCredRefused runs in api CredRemoteInit, beside EnsureCredDocsSeq;
+// embedded there is no table and nothing reads or writes it.
+
+// EnsureCredRefused makes the table (remote only).
+func (s *Store) EnsureCredRefused() error {
+	_, err := s.write.Exec(`CREATE TABLE IF NOT EXISTS credgate_refused (hk TEXT PRIMARY KEY, since BIGINT NOT NULL)`)
+	return err
+}
+
+// CredRefusedMark records that the core refuses hk, first seen at at — an
+// earlier record (this replica's, another's, before a restart) is kept — and
+// returns the record's time.
+func (s *Store) CredRefusedMark(hk string, at time.Time) (time.Time, error) {
+	if _, err := s.write.Exec(s.d.insertIgnore(`INSERT OR IGNORE INTO credgate_refused (hk, since) VALUES (?, ?)`), hk, at.UnixMicro()); err != nil {
+		return at, err
+	}
+	var v int64
+	if err := s.write.QueryRow(`SELECT since FROM credgate_refused WHERE hk = ?`, hk).Scan(&v); err != nil {
+		return at, err
+	}
+	return time.UnixMicro(v), nil
+}
+
+// CredRefusedClear forgets hk's refusal when it began before before (a
+// refusal recorded later may be of a later body: it stays).
+func (s *Store) CredRefusedClear(hk string, before time.Time) error {
+	_, err := s.write.Exec(`DELETE FROM credgate_refused WHERE hk = ? AND since < ?`, hk, before.UnixMicro())
+	return err
+}
+
+// CredRefusedAll is every refusal recorded: hk → since.
+func (s *Store) CredRefusedAll() (map[string]time.Time, error) {
+	rows, err := s.read.Query(`SELECT hk, since FROM credgate_refused`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var hk string
+		var v int64
+		if err := rows.Scan(&hk, &v); err != nil {
+			return nil, err
+		}
+		out[hk] = time.UnixMicro(v)
+	}
+	return out, rows.Err()
+}
