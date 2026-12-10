@@ -94,10 +94,11 @@ def tree(root, xdev=True, budget=None):
     import time
     deadline = time.time() + budget if budget else None
     try:
-        dev = os.lstat(root).st_dev
+        rst = os.lstat(root)
     except OSError:
         return 0, 0
-    du = counted = 0
+    dev = rst.st_dev
+    du = counted = alloc_bytes(rst)  # du counts the directory itself too
     seen = set()  # hard links count once, as du does
     stack = [(root, _is_linked_worktree(root))]
     while stack:
