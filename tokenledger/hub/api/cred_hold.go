@@ -367,6 +367,11 @@ func (s *Server) credHoldOne(ctx context.Context, it credHoldItem, ttl, window, 
 		b.until = time.Now().Add(step << min(b.n-1, 1)) // a pass, then two: not asserted meanwhile
 		h.backoff[it.hk] = b
 		h.mu.Unlock()
+		if ctx.Err() != nil {
+			// the pass's own deadline cut it short: nothing said about the core's version
+			log.Printf("WARNING credgate hold: the pass ran out during the hold on %s (%d in a row) — it waits, then is asserted again", it.hk, b.n)
+			return
+		}
 		log.Printf("WARNING credgate hold: the core did not take the hold on %s (%d in a row; an older core without gw.HoldStale? hub and core must run the same version): %v", it.hk, b.n, err)
 		return
 	}
