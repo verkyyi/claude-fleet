@@ -101,6 +101,26 @@ func (s *Store) SessionCredByID(id string) (SessionCred, error) {
 	return c, err
 }
 
+// LiveSessionCreds is every pass neither revoked nor expired at now, with no
+// limit (a remote core's scope revoke, credgate.PassScope).
+func (s *Store) LiveSessionCreds(now time.Time) ([]SessionCred, error) {
+	rows, err := s.write.Query(`SELECT `+sessionCredCols+` FROM fleet_session_creds WHERE revoked_at IS NULL AND expires_at > ? ORDER BY id`,
+		now.UTC().Format(sessRFC))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionCred
+	for rows.Next() {
+		c, err := scanSessionCred(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // SessionCreds lists the newest passes first; activeOnly leaves out revoked
 // and expired ones (as of now).
 func (s *Store) SessionCreds(activeOnly bool, now time.Time, limit int) ([]SessionCred, error) {

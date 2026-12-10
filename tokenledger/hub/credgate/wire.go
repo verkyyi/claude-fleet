@@ -47,6 +47,7 @@ const (
 	GWDeleteBudget   = "gw.DeleteBudget"
 	GWEvents         = "gw.Events"
 	GWRevokeEndpoint = "RevokeEndpointPasses" // Core.RevokeEndpointPasses (④); the server keeps its own handler
+	GWRevokeScope    = "gw.RevokeScope"
 	GWRekey          = "gw.Rekey"
 	GWLedger         = "gw.Ledger"
 	GWPolicyKeys     = "gw.PolicyKeys"
@@ -197,6 +198,7 @@ var routeTable = []Route{
 	rt(GWDeleteBudget, "budgets/delete", ActCall, true, scBudW),
 	rt(GWEvents, "events", ActCall, true, scEvents),
 	rt(GWRevokeEndpoint, "passes/revoke-endpoint", ActRevoke, true, scMint),
+	rt(GWRevokeScope, "passes/revoke-scope", ActRevoke, true, scMint),
 	rt(GWRekey, "rekey", ActCall, true, scAdmin),
 	rt(GWLedger, "ledger", ActCall, true, scLedger),
 }

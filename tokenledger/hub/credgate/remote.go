@@ -508,6 +508,16 @@ func (r *Remote) RevokeEndpoint(ctx context.Context, endpointID, by, reason stri
 	return n, err
 }
 
+// RevokeScope revokes every live pass scope matches, in one call
+// (idempotent: a pass already revoked counts nothing), and forgets the
+// core's verify cache — the hub's live-pass sweep once a refused document
+// passed its window (CRED-GATEWAY §5.8 M1).
+func (r *Remote) RevokeScope(ctx context.Context, scope PassScope, by, reason string) (int, error) {
+	var n int
+	err := r.call(ctx, GWRevokeScope, nil, []any{scope, by, reason}, []any{&n})
+	return n, err
+}
+
 // Rekey moves the core's rows from one principal to another (idempotent).
 func (r *Remote) Rekey(ctx context.Context, from, to string) (map[string]int64, error) {
 	var moved map[string]int64

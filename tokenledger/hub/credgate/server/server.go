@@ -1621,6 +1621,39 @@ func (s *Server) special(name string) (specialFn, bool) {
 			forget()
 			return encodeOut(nil, n)
 		}, true
+	case credgate.GWRevokeScope:
+		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
+			var scope credgate.PassScope
+			var by, reason string
+			if err := decodeArgs(args, &scope, &by, &reason); err != nil {
+				return nil, err
+			}
+			if scope.Empty() {
+				return nil, &badArgs{"an empty scope"}
+			}
+			now := s.cfg.Now()
+			live, err := st.LiveSessionCreds(now)
+			if err != nil {
+				return nil, err
+			}
+			n := 0
+			for _, c := range live {
+				if !scope.Matches(c.PrincipalID, c.Machine) {
+					continue
+				}
+				ok, err := st.RevokeSessionCred(c.ID, by, reason, now)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					n++
+				}
+			}
+			if n > 0 {
+				forget()
+			}
+			return encodeOut(nil, n)
+		}, true
 	case credgate.GWRekey:
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var from, to string

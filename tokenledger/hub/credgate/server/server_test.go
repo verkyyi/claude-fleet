@@ -77,6 +77,7 @@ var gwRoutes = map[string]string{
 	"/v1/gw/passes/renew":              "pass:mint",
 	"/v1/gw/passes/revoke":             "pass:mint",
 	"/v1/gw/passes/revoke-endpoint":    "pass:mint",
+	"/v1/gw/passes/revoke-scope":       "pass:mint",
 	"/v1/gw/passes/sign":               "pass:mint",
 	"/v1/gw/passes/signed-before":      "pass:mint",
 	"/v1/gw/passes/verify":             "pass:mint pass:self",
