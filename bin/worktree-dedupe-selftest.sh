@@ -11,6 +11,7 @@
 #              data follows the swap (`git diff-files` lists only the modified file).
 #   RECENT     a file changed within --idle is left alone.
 #   LIVE       a worktree a process works in is skipped.
+#   NO-WORK    a main with no idle linked worktree gets no base tree built.
 #   WATCH      diskguard's first pass is a dry run, the next a real one, each logged.
 #
 # Real clonefile on macOS (and the FLEET_CLONE_FAKE=copy seam); the seam only
@@ -106,6 +107,12 @@ out=$(python3 "$PY" convert --idle 0 "$MAIN")
 kill "$sp" 2>/dev/null; wait "$sp" 2>/dev/null
 [ "$(ino "$w3/a/f1")" = "$k1" ] || st_fail "LIVE: a worktree with a process inside was touched" "$out"
 st_pass "LIVE a worktree a process works in is skipped"
+
+# ---- NO-WORK: a main with no idle worktree gets no base ----------------------
+EMPTY="$WORK/src/empty"; git init -q -b master "$EMPTY"; echo x > "$EMPTY/x"; git -C "$EMPTY" add x; git -C "$EMPTY" commit -qm x
+python3 "$PY" convert --idle 0 "$EMPTY" >/dev/null
+[ ! -e "$(python3 "$PY" base-path "$EMPTY" "$WORK/src")" ] || st_fail "NO-WORK: a base was built for a repo with no worktree"
+st_pass "NO-WORK a main with no idle worktree gets no base tree"
 
 # ---- WATCH: diskguard's first pass dry, then real ------------------------------
 mkdir -p "$FLEET_CONF_DIR/fleets/f/repos"; printf 'FLEET_MAIN="%s"\n' "$MAIN" > "$FLEET_CONF_DIR/fleets/f/repos/r.conf"

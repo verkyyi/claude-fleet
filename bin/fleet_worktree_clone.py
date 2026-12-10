@@ -601,20 +601,22 @@ def convert(mains, dry=False, idle=3600, budget=900, log=print):
     tot_w = tot_f = tot_b = 0
     for main in mains:
         root = _root_for(main)
+        idle_wts = [wt for wt in space.linked_worktrees(main)
+                    if not space.holder_inside(wt, cwds) and not space.locked(wt)
+                    and now - space.last_write(wt, []) >= idle]
+        if not idle_wts:
+            continue  # nothing to convert: no base is built for it
         if not os.path.isdir(os.path.join(base_dir(main, root), "tree")):
             if dry:
-                log("convert %s: no base tree yet — a real pass builds it first" % main)
+                log("convert %s: no base tree yet — a real pass builds it first (%d idle worktree(s))"
+                    % (main, len(idle_wts)))
                 continue
             out = io_capture(lambda: base_refresh(main, root, "origin/HEAD,origin/master,origin/main,HEAD"))
             log("convert %s: base %s" % (main, out.strip()))
-        for wt in space.linked_worktrees(main):
+        for wt in idle_wts:
             if time.monotonic() >= end:
                 log("convert: budget %ss spent — the rest waits for the next pass" % budget)
                 return tot_w, tot_f, tot_b
-            if space.holder_inside(wt, cwds) or space.locked(wt):
-                continue
-            if now - space.last_write(wt, []) < idle:
-                continue
             free0 = _free(wt)
             r = dedupe(main, root, wt, dry=dry, idle=idle, now=now, log=log)
             if not r or not r[0]:
