@@ -3683,7 +3683,7 @@ drill_credgate_push_translate_slow() {
   t0=$(now)
   credgate_has api/cred_push.go 'type credDown struct' "a slow translation reads as the core down" || return 1
   credgate_go '远程接法：翻译慢过 5 秒——这一趟失败但核心不算不可达、服务运行照起；对核心的调用另有自己的 5 秒（go test）' \
-    '^(TestCredPushSlowTranslation|TestCredPushWireOwnClock)$' ./hub/api || return 1
+    '^(TestCredPushSlowTranslation|TestCredPushWireOwnClock|TestCredEnsureSlowIsNotDown)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3723,7 +3723,7 @@ drill_credgate_shared_refused_unbounded() {
   credgate_has api/cred_ensure.go 'func (s *Server) credStaleFor(' "a shared document refused for ever is never bounded" || return 1
   credgate_has api/cred_push.go 'func (s *Server) credAckWrite(' "an ungated tightening answers a plain 200 while not at the core" || return 1
   credgate_go '远程接法：共用文档被真的核心拒收，窗口内照过、过了窗口签发 / 续期 / 预检 / 租约 503 refused_stale，每趟一行 WARNING、/healthz 带时长；组织预算只挡成员；闸门外的写入答 202（go test）' \
-    '^(TestCredRefusedSharedFailsClosed|TestCredRefusedScope|TestCredAckWriteRefused|TestCredRefusedEmbeddedNothing)$' ./hub/api || return 1
+    '^(TestCredRefusedSharedFailsClosed|TestCredRefusedScope|TestCredAckWriteRefused|TestCredAckPaths202|TestCredLivePassPastWindowGap|TestCredRefusedEmbeddedNothing)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3766,8 +3766,31 @@ drill_credgate_runner_turn_unavailable() {
   CAP=120; local t0
   t0=$(now)
   credgate_has api/task_runner.go 'func (s *Server) runnerPassReturn(' "a hosted turn ends infra_error when the core cannot be asked" || return 1
-  credgate_go '远程接法：任务执行机的 m: 被拒时这一轮放回队列、不算尝试，最多 5 次后照旧 infra_error（go test）' \
+  credgate_go '远程接法：任务执行机的 m: 被拒时这一轮放回队列、不算尝试，放回后先等一阵（轮询不把它用完），15 分钟后照旧 infra_error（go test）' \
     '^TestRunnerTurnReturnedWhenCoreRefuses$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-refused-clock-restart: a hub restart (or another replica)
+# while a shared document is refused — the window keeps its first start.
+drill_credgate_refused_clock_restart() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has store/cred_docs_gen.go 'CREATE TABLE IF NOT EXISTS credgate_refused' "the refusal clock is process memory: a restart resets it" || return 1
+  credgate_go '远程接法：被拒的起点在库里：同一个库上新起的 Server 在原来的截止时刻 fail closed；两个副本取最早的、一个看到核心收下另一个也不挡（go test）' \
+    '^(TestCredRefusedClockSurvivesRestart|TestCredRefusedClockSharedByReplicas)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-ack-unauth-translation: a request with no credential to an
+# ack or gated path costs no translation; a burst of ack writes one pass.
+drill_credgate_ack_unauth_translation() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_push.go 'func (s *Server) credGateAuthed(' "a gated path translates before its route's authentication" || return 1
+  credgate_has api/cred_push.go 'func (s *Server) credAckPass(' "every ack write runs a whole pass of its own" || return 1
+  credgate_go '远程接法：没有凭据的 POST 一次翻译都不做；12 个并发的 ack 写入同时在飞的推送不超过 1 趟（go test）' \
+    '^(TestCredGateUnauthTranslatesNothing|TestCredAckWritesOnePass)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
