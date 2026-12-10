@@ -167,17 +167,27 @@ func (s *Store) AnotherReplica() (*Store, error) {
 // EnsureCredRefused runs in api CredRemoteInit, beside EnsureCredDocsSeq;
 // embedded there is no table and nothing reads or writes it.
 
-// EnsureCredRefused makes the table (remote only).
+// EnsureCredRefused makes the refusals' tables (a remote hub only, made by
+// CredRemoteInit like credgate_push_seq): credgate_refused is when the core
+// began refusing each document; credgate_refused_swept is, per document and
+// refusal, the live-pass sweep that ran (or is running) once it passed the
+// window (M1).
 func (s *Store) EnsureCredRefused() error {
-	_, err := s.write.Exec(`CREATE TABLE IF NOT EXISTS credgate_refused (hk TEXT PRIMARY KEY, since BIGINT NOT NULL)`)
+	if _, err := s.write.Exec(`CREATE TABLE IF NOT EXISTS credgate_refused (hk TEXT PRIMARY KEY, since BIGINT NOT NULL)`); err != nil {
+		return err
+	}
+	_, err := s.write.Exec(`CREATE TABLE IF NOT EXISTS credgate_refused_swept (hk TEXT PRIMARY KEY, since BIGINT NOT NULL,
+		claimed BIGINT NOT NULL, done INTEGER NOT NULL DEFAULT 0)`)
 	return err
 }
 
-// CredRefusedMark records that the core refuses hk, first seen at at — an
-// earlier record (this replica's, another's, before a restart) is kept — and
-// returns the record's time.
+// CredRefusedMark records that the core refuses hk, seen at at, keeping the
+// EARLIEST time recorded (this replica's, another's, before a restart — an
+// earlier at lowers it), and returns the record's time.
 func (s *Store) CredRefusedMark(hk string, at time.Time) (time.Time, error) {
-	if _, err := s.write.Exec(s.d.insertIgnore(`INSERT OR IGNORE INTO credgate_refused (hk, since) VALUES (?, ?)`), hk, at.UnixMicro()); err != nil {
+	if _, err := s.write.Exec(`INSERT INTO credgate_refused (hk, since) VALUES (?, ?)
+		ON CONFLICT (hk) DO UPDATE SET since = CASE WHEN excluded.since < credgate_refused.since THEN excluded.since ELSE credgate_refused.since END`,
+		hk, at.UnixMicro()); err != nil {
 		return at, err
 	}
 	var v int64
@@ -188,9 +198,41 @@ func (s *Store) CredRefusedMark(hk string, at time.Time) (time.Time, error) {
 }
 
 // CredRefusedClear forgets hk's refusal when it began before before (a
-// refusal recorded later may be of a later body: it stays).
+// refusal recorded later may be of a later body: it stays), and its sweep.
 func (s *Store) CredRefusedClear(hk string, before time.Time) error {
-	_, err := s.write.Exec(`DELETE FROM credgate_refused WHERE hk = ? AND since < ?`, hk, before.UnixMicro())
+	if _, err := s.write.Exec(`DELETE FROM credgate_refused WHERE hk = ? AND since < ?`, hk, before.UnixMicro()); err != nil {
+		return err
+	}
+	_, err := s.write.Exec(`DELETE FROM credgate_refused_swept WHERE hk = ? AND since < ?`, hk, before.UnixMicro())
+	return err
+}
+
+// CredRefusedSweepClaim claims the live-pass sweep of hk's refusal that
+// began at since: true for exactly one caller across replicas — the first,
+// or one after a claim that was not finished within stale (its holder died).
+// A sweep marked done is never claimed again for the same since.
+func (s *Store) CredRefusedSweepClaim(hk string, since, now time.Time, stale time.Duration) (bool, error) {
+	res, err := s.write.Exec(s.d.insertIgnore(`INSERT OR IGNORE INTO credgate_refused_swept (hk, since, claimed, done) VALUES (?, ?, ?, 0)`),
+		hk, since.UnixMicro(), now.UnixMicro())
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return true, nil
+	}
+	res, err = s.write.Exec(`UPDATE credgate_refused_swept SET since = ?, claimed = ?, done = 0
+		WHERE hk = ? AND (since <> ? OR (done = 0 AND claimed < ?))`,
+		since.UnixMicro(), now.UnixMicro(), hk, since.UnixMicro(), now.Add(-stale).UnixMicro())
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// CredRefusedSweepDone marks hk's sweep for since finished.
+func (s *Store) CredRefusedSweepDone(hk string, since time.Time) error {
+	_, err := s.write.Exec(`UPDATE credgate_refused_swept SET done = 1 WHERE hk = ? AND since = ?`, hk, since.UnixMicro())
 	return err
 }
 
