@@ -386,6 +386,12 @@ type Server struct {
 	HubSeal     hubseal.Sealer
 	credPushed  credPushState
 	credEnsured credEnsureState
+	// CredRefusedWindow is how long a shared document the remote core
+	// refuses may stay refused before the calls judged by it fail closed
+	// (CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW, CRED-GATEWAY.md §5.8 M1); 0 is
+	// credRefusedWindowDefault. Read only with CredRemote set.
+	CredRefusedWindow time.Duration
+	runnerReturns     runnerReturnBook
 	// SessionCredKey signs session passes for untrusted machines
 	// (claude-fleet#1969, CCQUOTA_FLEET_SESSION_CRED_KEY[_FILE]); it never
 	// leaves the hub. Nil: /v1/fleet/session-cred answers 503.

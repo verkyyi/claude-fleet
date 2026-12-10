@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"sort"
 	"strings"
 	"sync"
@@ -47,6 +49,10 @@ func (c ensuringCore) ensure(ctx context.Context, cl credgate.Claims, why string
 	}
 	if err := c.s.credDocsEnsureAt(ctx, cl.Sub, cl.Endpoint, machines...); err != nil {
 		log.Printf("credgate push before %s: %v", why, err)
+		var stale *credStaleRefused
+		if errors.As(err, &stale) {
+			return stale // its own reason (M1): a shared document refused past the window
+		}
 		return &credgate.Unavailable{Why: why + ": the documents it is judged by could not be pushed"}
 	}
 	return nil
@@ -137,18 +143,24 @@ func (s *Server) credDocsEnsureAt(ctx context.Context, principal, endpoint strin
 	if err != nil {
 		return fmt.Errorf("version: %w", err)
 	}
-	if s.credPushed.fullAt(s0) {
+	e := &s.credEnsured
+	window := s.credRefusedWindow()
+	// M1: a shared document refused past the window fails the calls judged
+	// by it; with nothing refused that long (always, but for an incident)
+	// this is one map read and the fast paths are as before
+	anyStale := e.anyStale(time.Now(), window)
+	if !anyStale && s.credPushed.fullAt(s0) {
 		return nil
 	}
-	e := &s.credEnsured
 	for {
 		e.mu.Lock()
 		if e.done == nil {
 			e.done, e.flights = map[string]*credEnsuredDocs{}, map[string]*credFlight{}
 		}
 		if d := e.done[id]; d != nil && d.seq >= s0 {
+			deps := d.deps
 			e.mu.Unlock()
-			return nil
+			return s.credStaleFor(deps, window)
 		}
 		f := e.flights[id]
 		if f == nil {
@@ -163,7 +175,10 @@ func (s *Server) credDocsEnsureAt(ctx context.Context, principal, endpoint strin
 			return fmt.Errorf("waiting for the push: %w", ctx.Err())
 		}
 		if f.seq >= s0 {
-			return f.err
+			if f.err != nil {
+				return f.err
+			}
+			return s.credStaleFor(f.deps, window)
 		}
 		// a flight for an older version landed: fly (or join) one for ours
 	}
@@ -175,6 +190,12 @@ type credEnsureState struct {
 	done    map[string]*credEnsuredDocs // key set → what the core was last seen to hold
 	flights map[string]*credFlight      // key set → the ensure in the air
 	refused map[string]credRefusal      // "<half> <key>" → the body the core last refused
+	// since is when the core began refusing a document, continuously — an
+	// ensure's refusal or a pass's, cleared when the core takes or holds it
+	// (M1: the age a shared document's refusal is judged by)
+	since map[string]time.Time
+	// sem bounds the ensure flights in the air at once (L4)
+	sem chan struct{}
 }
 
 // credEnsuredDocs: at version seq the core was seen to hold these keys of
@@ -184,12 +205,14 @@ type credEnsureState struct {
 type credEnsuredDocs struct {
 	seq  int64
 	shas map[string]string
+	deps map[string]bool // the shared documents a call of this set is judged by (credStaleScope)
 }
 
 type credFlight struct {
 	seq  int64
 	done chan struct{}
 	err  error
+	deps map[string]bool
 }
 
 // credRefusal is one document body the core refused, and when.
@@ -207,6 +230,9 @@ const credRefusedTTL = CredPushEvery
 // push, nothing more.
 const credEnsuredMax = 4096
 
+// refuse records that the core answered no to this body of hk now — only
+// ever for a push the core answered (never for one skipped as refused lately,
+// L3: a skip neither renews the window nor rewrites the reason).
 func (e *credEnsureState) refuse(hk, sha, why string, now time.Time) {
 	e.mu.Lock()
 	if e.refused == nil {
@@ -216,7 +242,17 @@ func (e *credEnsureState) refuse(hk, sha, why string, now time.Time) {
 		log.Printf("WARNING credgate push: the core refused %s (%s); calls are judged by what it holds", hk, why)
 	}
 	e.refused[hk] = credRefusal{sha: sha, why: why, at: now}
+	e.sinceLocked(hk, now)
 	e.mu.Unlock()
+}
+
+func (e *credEnsureState) sinceLocked(hk string, now time.Time) {
+	if e.since == nil {
+		e.since = map[string]time.Time{}
+	}
+	if _, ok := e.since[hk]; !ok {
+		e.since[hk] = now
+	}
 }
 
 func (e *credEnsureState) took(hk string) {
@@ -225,7 +261,58 @@ func (e *credEnsureState) took(hk string) {
 		delete(e.refused, hk)
 		log.Printf("credgate push: the core takes %s again", hk)
 	}
+	delete(e.since, hk)
 	e.mu.Unlock()
+}
+
+// passSaw is a good pass's word on every document, read at read: refused
+// ones keep (or start) their age; one it did not refuse is on the core as the
+// hub had it at read (or gone from both) — its age ends, and so does an
+// ensure's refusal from before read. An ensure's refusal after read may be of
+// a later body: it stays.
+func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for hk := range refused {
+		e.sinceLocked(hk, now)
+	}
+	for hk, r := range e.refused {
+		if _, still := refused[hk]; !still && r.at.Before(read) {
+			delete(e.refused, hk)
+		}
+	}
+	for hk := range e.since {
+		if _, still := refused[hk]; still {
+			continue
+		}
+		if _, ens := e.refused[hk]; ens {
+			continue
+		}
+		delete(e.since, hk)
+	}
+}
+
+// refusedAges is how long each document refused now has been refused.
+func (e *credEnsureState) refusedAges(now time.Time) map[string]time.Duration {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string]time.Duration, len(e.since))
+	for hk, t := range e.since {
+		out[hk] = now.Sub(t)
+	}
+	return out
+}
+
+// anyStale: some document has been refused for longer than window.
+func (e *credEnsureState) anyStale(now time.Time, window time.Duration) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, t := range e.since {
+		if now.Sub(t) > window {
+			return true
+		}
+	}
+	return false
 }
 
 // refusedLately: the core refused this very body within credRefusedTTL.
@@ -295,33 +382,61 @@ func (e *credOwnRefused) Error() string {
 func (s *Server) ensureFlight(f *credFlight, id, principal, endpoint string, ms []string, prev *credEnsuredDocs) {
 	ctx, cancel := context.WithTimeout(context.Background(), credPushTimeout)
 	defer cancel()
-	shas, err := s.ensurePush(ctx, f.seq, principal, endpoint, ms, prev)
 	e := &s.credEnsured
+	var shas map[string]string
+	var deps map[string]bool
+	err := e.acquire(ctx)
+	if err == nil {
+		shas, deps, err = s.ensurePush(ctx, f.seq, principal, endpoint, ms, prev)
+		<-e.sem
+	}
 	e.mu.Lock()
 	if err == nil {
 		if len(e.done) >= credEnsuredMax {
 			e.done = map[string]*credEnsuredDocs{}
 		}
 		if d := e.done[id]; d == nil || d.seq < f.seq {
-			e.done[id] = &credEnsuredDocs{seq: f.seq, shas: shas}
+			e.done[id] = &credEnsuredDocs{seq: f.seq, shas: shas, deps: deps}
 		}
 	}
 	delete(e.flights, id)
-	f.err = err
+	f.err, f.deps = err, deps
 	e.mu.Unlock()
 	close(f.done)
 }
 
-func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint string, ms []string, prev *credEnsuredDocs) (map[string]string, error) {
+// credEnsureFlightsMax bounds the ensure flights in the air at once on one
+// replica (L4): past it a flight waits for a place within its own clock —
+// a burst of first calls for many key sets is not a burst of translations
+// and core calls all at once.
+const credEnsureFlightsMax = 32
+
+func (e *credEnsureState) acquire(ctx context.Context) error {
+	e.mu.Lock()
+	if e.sem == nil {
+		e.sem = make(chan struct{}, credEnsureFlightsMax)
+	}
+	sem := e.sem
+	e.mu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for a place among %d ensures in the air: %w", credEnsureFlightsMax, ctx.Err())
+	}
+}
+
+func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint string, ms []string, prev *credEnsuredDocs) (map[string]string, map[string]bool, error) {
 	settings, err := s.Store.FleetSettingsNow()
 	if err != nil {
-		return nil, fmt.Errorf("translate: %w", err)
+		return nil, nil, fmt.Errorf("translate: %w", err)
 	}
 	docs, err := s.credDocsFor(settings, principal, ms)
 	if err != nil {
-		return nil, fmt.Errorf("translate: %w", err)
+		return nil, nil, fmt.Errorf("translate: %w", err)
 	}
 	own := credEnsureOwn(principal, ms)
+	deps := credStaleScope(principal, ms, docs, own)
 	mine := credEnsureDroppable(principal, ms)
 	e := &s.credEnsured
 	seen := map[string]string{}
@@ -353,7 +468,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		// so a key the hub dropped meanwhile goes too; after that, these keys'
 		have, err := s.ensureStamps(ctx, half, look, prev == nil)
 		if err != nil {
-			return nil, fmt.Errorf("%s stamps: %w", half.name, err)
+			return nil, nil, fmt.Errorf("%s stamps: %w", half.name, err)
 		}
 		for _, k := range keys {
 			hk, sha := half.name+" "+k, docSHA(half.want[k])
@@ -366,7 +481,12 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				continue
 			}
 			if e.refusedLately(hk, sha, time.Now()) {
-				refused(half.name, k, sha, errors.New("refused lately"))
+				// not pushed again, and not refused again either: the window
+				// runs from the core's own answer, so an ensure after it tries
+				// once more (L3)
+				if own(half.name, k) {
+					ownRefused = append(ownRefused, hk)
+				}
 				continue
 			}
 			stale, err := ensureCall(ctx, func() error { _, err := half.push(ctx, k, []byte(half.want[k]), v); return err })
@@ -380,7 +500,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 					fresh[k] = true
 				}
 			case credCoreUnreachable(err):
-				return nil, fmt.Errorf("push %s documents: %w", half.name, err)
+				return nil, nil, fmt.Errorf("push %s documents: %w", half.name, err)
 			default:
 				refused(half.name, k, sha, err)
 			}
@@ -395,7 +515,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		for _, k := range gone {
 			if _, err := ensureCall(ctx, func() error { _, err := half.drop(ctx, k, v); return err }); err != nil {
 				if credCoreUnreachable(err) {
-					return nil, fmt.Errorf("drop %s documents: %w", half.name, err)
+					return nil, nil, fmt.Errorf("drop %s documents: %w", half.name, err)
 				}
 				refused(half.name, k, "", err)
 			}
@@ -403,13 +523,13 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 	}
 	if endpoint != "" {
 		if err := s.ensureEndpointMoved(ctx, v, settings, endpoint, docs, fresh); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if len(ownRefused) > 0 {
-		return nil, &credOwnRefused{keys: ownRefused}
+		return nil, nil, &credOwnRefused{keys: ownRefused}
 	}
-	return seen, nil
+	return seen, deps, nil
 }
 
 // ensureStamps is what the core holds of keys in one half — all its stamps
@@ -444,6 +564,15 @@ func (s *Server) ensureStamps(ctx context.Context, half credHalf, keys []string,
 // was not listed under — and reads each other m: document's body from the
 // hub's own translation: a machine whose endpoints no longer include it is
 // pushed as the hub has it, one with none left is dropped.
+//
+// It is not redundant with the core preferring the claimed machine
+// (machineOf): a renew claims no machine (L10), and the core then takes the
+// first m: listing the endpoint by key — this is what keeps that the right
+// one. It is bounded (L6): it looks at no more than credMoveMax other
+// documents and stops when its context ends; what it leaves is the pusher's
+// next reconcile's (every m: pushed as the hub has it, CredPushEvery). Neither
+// fails the call: the call itself claims its machine and the core judges it by
+// that machine's document; the log says what was left.
 func (s *Server) ensureEndpointMoved(ctx context.Context, v int64, settings map[string]string, endpoint string, docs CredDocs, fresh map[string]bool) error {
 	newDoc := false
 	for k := range fresh {
@@ -461,14 +590,27 @@ func (s *Server) ensureEndpointMoved(ctx context.Context, v int64, settings map[
 		}
 		return nil
 	}
+	var cands []string
 	for k, st := range have {
-		name, ok := strings.CutPrefix(k, credgate.PolicyMachineNS)
-		if !ok || st.Version >= v {
+		if _, ok := strings.CutPrefix(k, credgate.PolicyMachineNS); !ok || st.Version >= v {
 			continue
 		}
 		if _, ours := docs.Policies[k]; ours {
 			continue
 		}
+		cands = append(cands, k)
+	}
+	sort.Strings(cands)
+	left := 0
+	if len(cands) > credMoveMax {
+		left, cands = len(cands)-credMoveMax, cands[:credMoveMax]
+	}
+	for i, k := range cands {
+		if ctx.Err() != nil {
+			left += len(cands) - i
+			break
+		}
+		st, name := have[k], strings.TrimPrefix(k, credgate.PolicyMachineNS)
 		hosts, err := s.Store.EndpointEnrolledHosts(name)
 		if err != nil {
 			return fmt.Errorf("translate: %w", err)
@@ -484,7 +626,8 @@ func (s *Server) ensureEndpointMoved(ctx context.Context, v int64, settings map[
 		}
 		if len(ids) == 0 {
 			if _, err := ensureCall(ctx, func() error { _, err := s.CredRemote.DropPolicy(ctx, k, v); return err }); err != nil && credCoreUnreachable(err) {
-				return fmt.Errorf("drop policy documents: %w", err)
+				left += len(cands) - i
+				break
 			}
 			continue
 		}
@@ -497,11 +640,18 @@ func (s *Server) ensureEndpointMoved(ctx context.Context, v int64, settings map[
 			continue
 		}
 		if _, err := ensureCall(ctx, func() error { _, err := s.CredRemote.PushPolicy(ctx, k, []byte(body), v); return err }); err != nil && credCoreUnreachable(err) {
-			return fmt.Errorf("push policy documents: %w", err)
+			left += len(cands) - i
+			break
 		}
+	}
+	if left > 0 {
+		log.Printf("credgate push: endpoint %s: %d other machine document(s) left to the next reconcile", endpoint, left)
 	}
 	return nil
 }
+
+// credMoveMax bounds the other m: documents one ensure looks at (L6).
+const credMoveMax = 64
 
 // ensureCall is one push or drop of an ensure. stale: the core holds the key
 // (or its tombstone) at the version or later — as good as taking this one,
@@ -698,4 +848,130 @@ func (s *Server) credDocsFor(settings map[string]string, principal string, ms []
 		svcBudgetDocs(settings, principal, d.Budgets)
 	}
 	return d, nil
+}
+
+// credRefusedWindowDefault is how long a shared document the core refuses
+// may stay refused before the calls judged by it fail closed (M1;
+// CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW). In embedded mode the central proxy
+// already lets a revoked session through for up to its 30 s cache: a
+// tightening that is minutes late is a known lag, one never applied is not.
+const credRefusedWindowDefault = 5 * time.Minute
+
+func (s *Server) credRefusedWindow() time.Duration {
+	if s.CredRefusedWindow > 0 {
+		return s.CredRefusedWindow
+	}
+	return credRefusedWindowDefault
+}
+
+// credStaleScope is the shared documents (never the call's own — those fail
+// it at once) a call by principal on machines ms is judged by, among those
+// credDocsFor translated for it; each is a document whose refusal can leave a
+// tightening unapplied. Narrowed where the document only ever applies to some
+// calls:
+//
+//   - p:* (the person template) only for a principal with no p: of its own;
+//   - fleet.trial.* only for a trial identity (its p: says trial);
+//   - fleet.spare.cred_allow only for a spare;
+//   - fleet.cred_pod_providers only on a cluster pod;
+//   - fleet.svc.<n>.tenants / .yield_pct only for svc:<n>;
+//   - org:<org> is translated only for that organization's members already.
+//
+// The mode, the pool's and a pool account's pauses, the Bedrock fallback and
+// any other fleet-wide policy key apply to every call that reads them.
+func credStaleScope(principal string, ms []string, docs CredDocs, own func(half, key string) bool) map[string]bool {
+	out := map[string]bool{}
+	pdoc, hasP := docs.Policies[credgate.PolicyPersonNS+principal]
+	trial := false
+	if hasP {
+		var p credgate.PrincipalPolicy
+		_ = json.Unmarshal([]byte(pdoc), &p)
+		trial = p.Trial
+	}
+	pod := false
+	for _, m := range ms {
+		pod = pod || isClusterPodMachine(m)
+	}
+	for k := range docs.Policies {
+		if own("policy", k) {
+			continue
+		}
+		in := true
+		switch {
+		case k == credgate.PolicyPersonTemplate:
+			in = !hasP
+		case strings.HasPrefix(k, "fleet.trial."):
+			in = trial
+		case k == "fleet.spare.cred_allow":
+			in = store.IsSparePrincipal(principal)
+		case k == "fleet.cred_pod_providers":
+			in = pod
+		case strings.HasPrefix(k, "fleet.svc."):
+			name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(k, "fleet.svc."), ".tenants"), ".yield_pct")
+			in = principal == "svc:"+name
+		case strings.HasPrefix(k, credgate.PolicyMachineNS), strings.HasPrefix(k, credgate.PolicyPersonNS):
+			in = false // another machine's or person's — never translated for this call
+		}
+		if in {
+			out["policy "+k] = true
+		}
+	}
+	for k := range docs.Budgets {
+		if !own("budget", k) {
+			out["budget "+k] = true
+		}
+	}
+	return out
+}
+
+// credStaleFor: one of deps has been refused by the core for longer than
+// window — the call fails closed (credStaleRefused), else nil.
+func (s *Server) credStaleFor(deps map[string]bool, window time.Duration) error {
+	if len(deps) == 0 {
+		return nil
+	}
+	var keys []string
+	var oldest time.Duration
+	for hk, age := range s.credEnsured.refusedAges(time.Now()) {
+		if deps[hk] && age > window {
+			keys = append(keys, hk)
+			oldest = max(oldest, age)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	sort.Strings(keys)
+	return &credStaleRefused{keys: keys, age: oldest, window: window}
+}
+
+// credStaleRefused is a call failed closed (M1): a shared document it is
+// judged by has been refused by the core for longer than the window, so a
+// tightening in it may not be applied. It answers 503 credgate_unavailable
+// with its own words (refused_stale) and is the core unavailable to every
+// caller that treats one (a service run, a hosted turn: put back unspent).
+// The keys go to the hub's log only.
+type credStaleRefused struct {
+	keys        []string
+	age, window time.Duration
+}
+
+// CredRefusedStale is the reason word of a call failed closed (M1).
+const CredRefusedStale = "refused_stale"
+
+func (e *credStaleRefused) Error() string {
+	return fmt.Sprintf("%s: the core has refused %s for %s (over %s)", CredRefusedStale, strings.Join(e.keys, ", "),
+		e.age.Round(time.Second), e.window)
+}
+
+func (e *credStaleRefused) Is(target error) bool { return target == credgate.ErrUnavailable }
+
+func (e *credStaleRefused) As(target any) bool {
+	if r, ok := target.(**credgate.Refusal); ok {
+		*r = &credgate.Refusal{Status: http.StatusServiceUnavailable, Code: credgate.UnavailableReason,
+			Message: "the credential gateway core has refused a shared document this call is judged by for over " +
+				e.window.String() + " (" + CredRefusedStale + "): the call is refused until it takes it (the hub's log names it)"}
+		return true
+	}
+	return false
 }

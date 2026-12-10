@@ -1140,6 +1140,15 @@ func runHub(args []string) error {
 		}
 		srv.CredRemote = rem
 		if rem != nil {
+			// how long a shared document the core refuses may stay refused
+			// before the calls judged by it fail closed (§5.8 M1)
+			if v := strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW")); v != "" {
+				d, err := time.ParseDuration(v)
+				if err != nil || d <= 0 {
+					return fmt.Errorf("CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW: a duration such as 5m, not %q", v)
+				}
+				srv.CredRefusedWindow = d
+			}
 			// the pushed documents' version table, made here at the start
 			// rather than by a first pass two replicas may race to
 			if err := srv.CredRemoteInit(); err != nil {
