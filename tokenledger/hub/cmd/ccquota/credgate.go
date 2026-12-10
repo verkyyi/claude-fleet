@@ -34,6 +34,7 @@ import (
 //	ccquota credgate caller add|list|disable|enable|rotate|set
 //	ccquota credgate key mint|list|revoke  a caller's keys (fgk_…, shown once)
 //	ccquota credgate keygen                an Ed25519 claims key (seed + public half)
+//	ccquota credgate migrate               the core's rows hub ⇄ core (credgate_migrate.go)
 //
 // Nothing here runs unless someone starts it; the hub keeps its embedded core
 // until CCQUOTA_FLEET_CREDGATE_URL names this one.
@@ -60,6 +61,9 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
                                  pre-KMS key still set — opens P: the hub's key is the vault's;
                                  a vault still locked after D (30s) is exit 1 too, not compared
                                  (CRED-GATEWAY.md §7 ⑤b checklist)
+  migrate --hub DB --core DB [--back] [--dry-run] [--prune]
+                                 the core's rows hub → core (--back: core → hub), idempotent,
+                                 checked after the copy (ccquota credgate migrate -h)
 `
 
 func runCredgate(args []string) error {
@@ -80,6 +84,8 @@ func runCredgate(args []string) error {
 		return credgateSealProbe(args[1:], os.Getenv, os.Stdout)
 	case "seal-check":
 		return credgateSealCheck(args[1:])
+	case "migrate":
+		return credgateMigrate(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stdout, credgateUsage)
 		return nil

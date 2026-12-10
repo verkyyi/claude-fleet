@@ -285,6 +285,8 @@
 #                                                   uncached read, stale ⇒ re-read); store cred_docs_gen.go; go test
 #   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed,
 #                                                   svcCoreUnavailable), store ReturnSvcRun; go test
+#   credgate-cutover-unmoved                        tokenledger/hub store credmove.go (CredMove), cmd/ccquota
+#                                                   credgate_migrate.go; go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3829,6 +3831,19 @@ drill_credgate_core_noanswer_as_refusal() {
   credgate_has api/cred_push.go 'func credKeyRefused(err error) bool' "a core that does not answer is read as refusing a document" || return 1
   credgate_go '远程接法：核心答 429 / 500 / 入口 413 时推送失败、不记拒收、ensure 是 credDown；失败的一趟之后不挂（go test）' \
     '^TestCredHoldOnlyAfterGoodPass$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-cutover-unmoved: a hub switched to a remote core (or back)
+# with its rows left behind. `ccquota credgate migrate` moves them either
+# way, idempotent, the target's newer rows kept, checked after the copy.
+drill_credgate_cutover_unmoved() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has store/credmove.go 'func CredMove(ctx context.Context, from, to *Store, o CredMoveOptions) (*CredMoveReport, error)' "no move of the core's rows between a hub's database and a core's" || return 1
+  credgate_has cmd/ccquota/credgate.go 'return credgateMigrate(args[1:])' "ccquota credgate has no migrate" || return 1
+  credgate_go '搬进核心、远程期间核心签发 / 存来源 / 吊销、--back 导回后内嵌照样核验和租出；重跑不重复、核心更新的不覆盖、冲突非零退出（go test）' \
+    '^(TestCredMigrateRoundTrip|TestCredMove.*|TestCredgateMigrateCLI)$' ./hub/api ./hub/store ./hub/cmd/ccquota || return 1
   SECS=$(since "$t0")
 }
 
