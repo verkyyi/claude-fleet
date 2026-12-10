@@ -69,6 +69,26 @@ func TestPutCheckedStoreAnswers(t *testing.T) {
 	if err := core.PutChecked(ctx, "pool", Codex, "rt2", Secret{RefreshToken: "rt-2", AccountID: "a"}); err != nil {
 		t.Fatal(err)
 	}
+	// the same token again: rotated already, so refused — never a 200 that kept nothing
+	refusal(t, core.PutChecked(ctx, "pool", Codex, "rt2", Secret{RefreshToken: "rt-2", AccountID: "a"}), 409, CodeTokenSpent)
+	// a row the core's key cannot open: store_failed before the refresh, the token unused
+	other, err := credvault.NewSealer(append(make([]byte, 31), 9))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := other.Seal(Secret{RefreshToken: "rt-x", AccountID: "a"}, "pool", Codex, "sealed-elsewhere", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutCredential("pool", Codex, "sealed-elsewhere", blob, "oauth", nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r := v.Refresher.(*rotating)
+	before := r.n.Load()
+	refusal(t, core.PutChecked(ctx, "pool", Codex, "rt3", Secret{RefreshToken: "rt-3", AccountID: "a"}), 503, CodeStoreFailed)
+	if r.n.Load() != before {
+		t.Fatal("the pasted token was refreshed on a put that could not store")
+	}
 }
 
 // The setup-token probe: 401 is a refused token; a 403 — a region, an

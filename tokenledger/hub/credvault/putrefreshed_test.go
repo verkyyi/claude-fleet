@@ -49,6 +49,12 @@ func TestPutRefreshedStoresRotated(t *testing.T) {
 	if got := storedRefresh(t, v, "pool", Claude, "main"); got != "RT-1" {
 		t.Fatalf("stored %q, want the rotated RT-1", got)
 	}
+	// pasted again (here or under another label): spent, not refreshed twice
+	for _, acct := range []string{"main", "again"} {
+		if _, err := v.PutRefreshed(context.Background(), "pool", Claude, acct, Secret{RefreshToken: "RT-pasted"}, nil); !errors.Is(err, ErrTokenSpent) || r.n.Load() != 1 {
+			t.Fatalf("the pasted token again as %s: err=%v refreshes=%d; want ErrTokenSpent after one", acct, err, r.n.Load())
+		}
+	}
 	r.fail.Store(true)
 	if _, err := v.PutRefreshed(context.Background(), "pool", Claude, "other", Secret{RefreshToken: "RT-bad"}, nil); err == nil {
 		t.Fatal("a refused refresh token was stored")
@@ -97,8 +103,9 @@ func TestPutRefreshedStoreFails(t *testing.T) {
 }
 
 // A token the vault already stores is never refreshed by a put alongside a
-// lease of it (two refreshes of one refresh token read as reuse): the put
-// stores it as Put does and the lease's refresh is the only one.
+// lease of it (two refreshes of one refresh token read as reuse): the lease's
+// refresh is the only one, and the put of the token it rotated meanwhile is
+// refused as spent (ErrTokenSpent) — never answered as stored.
 func TestPutRefreshedBesideLease(t *testing.T) {
 	r := &countingRefresher{ttl: time.Hour, delay: 50 * time.Millisecond}
 	v := newVault(t, r)
@@ -121,8 +128,8 @@ func TestPutRefreshedBesideLease(t *testing.T) {
 	if r.n.Load() != 1 {
 		t.Fatalf("%d refreshes of one token; want the lease's alone", r.n.Load())
 	}
-	if putErr != nil {
-		t.Fatalf("the put of the token the lease rotated meanwhile: %v", putErr)
+	if !errors.Is(putErr, ErrTokenSpent) {
+		t.Fatalf("the put of the token the lease rotated meanwhile: %v; want ErrTokenSpent", putErr)
 	}
 	if got := storedRefresh(t, v, "pool", Claude, "main"); got != "RT-1" {
 		t.Fatalf("the put stored the spent token over its successor: %q", got)
@@ -130,5 +137,59 @@ func TestPutRefreshedBesideLease(t *testing.T) {
 	r.n.Store(0)
 	if rotated, err := v.PutRefreshed(context.Background(), "pool", Claude, "alias", Secret{RefreshToken: storedRefresh(t, v, "pool", Claude, "main")}, nil); err != nil || rotated || r.n.Load() != 0 {
 		t.Fatalf("a token already stored under another label: rotated=%v err=%v refreshes=%d", rotated, err, r.n.Load())
+	}
+}
+
+// A stored row this key cannot open (sealed under an older key): putLocked
+// would refuse to store beside it, so the put fails BEFORE the refresh —
+// the pasted token is not used (ErrPutNotStarted), nothing is stored.
+func TestPutRefreshedUnopenableRowSpendsNothing(t *testing.T) {
+	r := &countingRefresher{ttl: time.Hour}
+	v := newVault(t, r)
+	oldKey := make([]byte, 32)
+	for i := range oldKey {
+		oldKey[i] = byte(200 - i)
+	}
+	old, err := NewSealer(oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob, err := old.Seal(Secret{RefreshToken: "RT-elsewhere"}, "pool", Claude, "stale", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Store.PutCredential("pool", Claude, "stale", blob, "oauth", nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = v.PutRefreshed(context.Background(), "pool", Claude, "main", Secret{RefreshToken: "RT-pasted"}, nil)
+	if !errors.Is(err, ErrPutNotStarted) {
+		t.Fatalf("beside a row the key cannot open: %v; want ErrPutNotStarted", err)
+	}
+	if r.n.Load() != 0 {
+		t.Fatalf("the pasted token was refreshed %d time(s) on a put that cannot store", r.n.Load())
+	}
+	if got := storedRefresh(t, v, "pool", Claude, "main"); got != "" {
+		t.Fatalf("a row was stored: %q", got)
+	}
+}
+
+// The in-process locks are waited for within putLockWait, never without end:
+// a lease holding the row past the budget makes the put ErrPutNotStarted,
+// the token unused.
+func TestPutRefreshedLockBudget(t *testing.T) {
+	r := &countingRefresher{ttl: time.Hour}
+	v := newVault(t, r)
+	putLockWait = 50 * time.Millisecond
+	t.Cleanup(func() { putLockWait = 3 * time.Second })
+	m := v.lock("pool", Claude, "main")
+	m.Lock()
+	start := time.Now()
+	_, err := v.PutRefreshed(context.Background(), "pool", Claude, "main", Secret{RefreshToken: "RT-pasted"}, nil)
+	m.Unlock()
+	if !errors.Is(err, ErrPutNotStarted) || r.n.Load() != 0 {
+		t.Fatalf("a held row lock: err=%v refreshes=%d; want ErrPutNotStarted, none", err, r.n.Load())
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("waited %v for a lock budgeted at %v", d, putLockWait)
 	}
 }

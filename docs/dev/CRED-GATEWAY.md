@@ -832,8 +832,15 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
     - **Claude 和 Codex 的 refresh token 在远程接法下一存进去就轮换**：本机原来那份当场作废。`fleet-creds-import.sh --codex` 在第一次 put **之前**提醒先停本机的续期（终端上要回 y），put 之后再说一次（原来只在之后说）。
     - 核心存储失败答 503 `store_failed`（hub 原来按 400 答）；`Put` 会拒的秘密答 400 `secret_bad`，带 `Validate` 自己的固定文案；hub 把核心没回答（`Unavailable`）答成统一的 503 `credgate_unavailable`，不再当成带文案的拒绝。
     - setup-token 探测只把 401 判成坏令牌；403（地区、组织策略、WAF，分不清是哪种）答「无法验证」502，不说 `token_invalid`。
-    - 超时：hub 对这几条长路由等 30 秒（`credgate.Remote` 的 `LongTimeout`）。核心这边换令牌、探测、续期各 20 秒，put 的两次跨副本锁各等 3 秒、存的重试约 0.75 秒，合计不超过 27 秒，核心做完了的事不会被 hub 判成超时。只有网络本身慢过这几秒时，hub 才可能答失败而核心其实存下了：重贴同一个令牌会答已存（duplicate）；网页登录再收尾答 410（state 已用掉），这时重新开始登录就行。
+    - 超时：hub 对这几条长路由等 30 秒（`credgate.Remote` 的 `LongTimeout`）。核心这边换令牌、探测、续期各 20 秒；put 拿的四把锁（进程内的身份锁和行锁、两把跨副本锁）**一共**只等 3 秒（第二轮起进程内的锁也有上限，原来会无限等租约），存的重试间隔约 0.75 秒，合计不超过 27 秒，核心做完了的事不会被 hub 判成超时。只有网络本身慢过这几秒时，hub 才可能答失败而核心其实存下了：重贴同一个令牌会答已存（duplicate）；网页登录再收尾答 410（state 已用掉），这时重新开始登录就行。
     - 测试：`TestPutRefreshedStoresRotated`、`TestPutRefreshedStoreFails`（存失败重试成功、一直失败答 `ErrRotatedUnsaved`、hub 中途取消也存下轮换后的令牌）、`TestPutRefreshedBesideLease`（并发续期只续一次，put 不把用过的令牌盖在新令牌上）、`TestPutCheckedStoreAnswers`、`TestClaudeSetupProbeStatuses`、`TestCredgateRemoteLoginCoreDown`。
+  - **核对第二轮（#5908）**：
+    - **打不开的行不再烧掉粘贴的令牌**：`putLocked` 找身份时遇到这个主体下一行打不开（旧钥匙封的）就报错，续期前的预扫描（`holdsRefreshToken`）原来跳过这种行——于是先续期用掉了粘贴的令牌，再存三次都失败，答 `token_unsaved`。现在预扫描和 `putLocked` 同一规则：打不开就在续期**之前**失败，令牌没动过，答 503 `store_failed`。
+    - **已经用过的令牌答 409 `token_spent`**，不再 200 却什么都没存：一行已存来源当初从它开始、之后轮换走了（租约续过，或者之前一次 put 存过它的下一个），这个令牌在上游已经作废，不续也不存，hub 答 409「已被轮换，什么都没存；存当前的令牌或重新登录」。为了认得出「之前一次 put 存过」，put 存下的轮换后令牌沿用粘贴令牌的身份（`MeterID`），和租约续期保留行的身份一样；原来记成轮换后令牌自己的身份，同一个令牌再贴一次会被当成新令牌再续一次。
+    - 续期前的一切失败——四把锁 3 秒内没拿到、读库失败、有打不开的行——都包成 `ErrPutNotStarted`，答 503 `store_failed`「令牌没用过，什么都没变，重试」，不再答 502「无法验证」。
+    - **已知、不改：跨主体复用**。同一个 refresh token 既贴进池子、又贴进某人的个人订阅（两个主体）时，金库认不出来：身份和锁都按主体分，预扫描只看本主体的行。后贴的那次会再续一次，上游把它当成复用，整条令牌链可能被吊销，先存的那行下次续期就失败（起 `pool_relogin` / 个人订阅失效提示）。一个订阅的令牌只该归一个主体；要换归属，先从原主体删掉再贴。内嵌接法今天同样认不出：两行各自的租约第一次续期就会撞上；远程的 checked put 只是把这一撞提前到贴的时候。
+    - **已知、不改：Codex 的 `ImportToken` 在金库锁外续期**。管理员页面导入 Codex refresh token 时，核心在拿锁之前就续了一次来验证（和内嵌接法的 `validateAdminToken` 一样）：这个账号名下已有同一个令牌、且正有租约在续时，可能两次续期撞在一起。导入是给一个新账号用的（已有同名账号且没勾「再导一次」会被拒），真撞上的结果是这一行要重新登录，不会存错令牌。要收紧就让它也走 `PutRefreshed`，留到之后。
+    - 测试：`TestPutRefreshedUnopenableRowSpendsNothing`（旧钥匙封的行在时，粘贴的令牌不被续期）、`TestPutRefreshedLockBudget`、`TestPutRefreshedStoresRotated`（同一个令牌再贴，同名或换名，都答 `ErrTokenSpent`，只续过一次）、`TestPutRefreshedBesideLease`（答 `ErrTokenSpent`）、`TestPutCheckedStoreAnswers`（409 / 503）、coretest `put-checked.spent`（两种接法一样的 409）、`TestCredgateRemotePutChecked`（hub 答 409）。
 - **预算读失败时 resolve 放行**（`credgate/pushed.go` 的 `BudgetVerdict`）——**已定（⑤b）：保持**。这是今天生产上的行为：内嵌的 `credHub.BudgetVerdict`（`api/cred_core.go`）同样只在读成功且超额时拒绝，读失败放行；远程那边一样，另记一行核心日志。理由：预算账本读不出来是核心库的故障，此时 resolve 拒绝会让所有会话一起停，而超额的代价是一段时间内的多用、事后可见。Bedrock 兜底那条路相反，读失败就拒（`failClosedBudget`，和 hub 原来一样）：那是池子外的真钱。两种接法必须一致：要改成读失败拒绝，内嵌和远程在同一个 PR 里一起改，coretest 两边各跑一遍。测试：`TestBudgetReadFailureAtCallSites`（各个调用点读失败时的行为）、coretest 的 `fail.budget.*`（两种接法的预算判定一致）。
 
 ---

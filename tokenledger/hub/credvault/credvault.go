@@ -582,10 +582,20 @@ func (v *Vault) Put(principal, provider, account string, s Secret) error {
 
 // putLocked is Put's store, under the row's lock (Put, PutRefreshed).
 func (v *Vault) putLocked(sl *Sealer, principal, provider, account string, s Secret) error {
+	return v.putLockedAs(sl, principal, provider, account, s, "")
+}
+
+// putLockedAs is putLocked; a non-empty lineage is the identity the row
+// keeps — PutRefreshed's, whose rotated token began from the pasted one, as
+// a lease's refresh keeps its row's (never a caller's own MeterID).
+func (v *Vault) putLockedAs(sl *Sealer, principal, provider, account string, s Secret, lineage string) error {
 	s.MeterID = credentialID(principal, provider, s)
+	if lineage != "" {
+		s.MeterID = lineage
+	}
 	// Re-importing the currently rotated refresh token keeps its original
 	// identity, even under another label. A different token never inherits it.
-	if s.SetupToken == "" && s.RefreshToken != "" {
+	if lineage == "" && s.SetupToken == "" && s.RefreshToken != "" {
 		rows, err := v.Store.Credentials(principal)
 		if err != nil {
 			return err

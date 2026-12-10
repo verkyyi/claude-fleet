@@ -241,6 +241,12 @@ func TestCredgateRemotePutChecked(t *testing.T) {
 	if code, out := put("codex", "fresh", credvault.Secret{RefreshToken: "rt-good-2", AccountID: "a3"}); code != 200 {
 		t.Fatalf("good refresh token: %d %v", code, out)
 	}
+	// the same token again: the core already rotated it — 409, never a 200
+	// that kept nothing (#5908 second review)
+	if code, out := put("codex", "fresh", credvault.Secret{RefreshToken: "rt-good-2", AccountID: "a3"}); code != http.StatusConflict ||
+		!strings.Contains(fmt.Sprint(out["error"]), "nothing was stored") {
+		t.Fatalf("a rotated token pasted again: %d %v", code, out)
+	}
 	if code, out := put("github", "gh", credvault.Secret{Token: "ghp_example"}); code != 200 {
 		t.Fatalf("github token: %d %v", code, out)
 	}

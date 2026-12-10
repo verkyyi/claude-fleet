@@ -3538,8 +3538,8 @@ drill_credgate_remote_login_retry() {
   credgate_go '远程接法：粘贴令牌经核心探测（坏的 422 不保存）、Codex 网页登录与个人订阅由核心交换、put 先问上游（坏的 400）、旧核心答 501「远程接法不支持」（真核心，go test）' \
     '^TestCredgateRemote(AdminToken|AdminWebLogin|MeLogin|PutChecked|LoginOldCore|LoginCoreDown)$' ./hub/api || return 1
   credgate_has credvault/putrefreshed.go 'func (v *Vault) PutRefreshed(' "a checked put refreshes outside the vault's lock" || return 1
-  credgate_go '核心：put 的续期走保险箱带锁的路，已存的令牌不再续、存失败重试不丢轮换后的令牌；存储失败答 503；探测的 403 判「无法验证」（go test）' \
-    '^(TestPutRefreshed(StoresRotated|StoreFails|BesideLease)|TestPutCheckedStoreAnswers|TestClaudeSetupProbeStatuses)$' ./hub/credvault ./hub/credgate || return 1
+  credgate_go '核心：put 的续期走保险箱带锁的路，已存的令牌不再续、已轮换的令牌答 token_spent、打不开的行在续期前就失败、锁有上限、存失败重试不丢轮换后的令牌；存储失败答 503；探测的 403 判「无法验证」（go test）' \
+    '^(TestPutRefreshed(StoresRotated|StoreFails|BesideLease|UnopenableRowSpendsNothing|LockBudget)|TestPutCheckedStoreAnswers|TestClaudeSetupProbeStatuses)$' ./hub/credvault ./hub/credgate || return 1
   SECS=$(since "$t0")
 }
 

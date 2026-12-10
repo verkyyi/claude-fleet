@@ -63,7 +63,8 @@ func (c *clock) add(d time.Duration) {
 
 // refresher is the provider, scripted by the refresh token: "rt-dead…" is
 // refused for good (a new login is needed), "rt-unavail…" cannot be asked,
-// anything else answers "AT-" + the token, valid for an hour on the core's
+// "rt-rotate…" rotates (the answer carries the token + "-next"), anything
+// else answers "AT-" + the token, valid for an hour on the core's
 // clock.
 type refresher struct{ clk *clock }
 
@@ -75,7 +76,11 @@ func (f refresher) Refresh(_ context.Context, provider string, s credvault.Secre
 		return credvault.Access{}, s, credvault.ErrRefreshUnavailable
 	}
 	exp := f.clk.now().Add(time.Hour)
-	return credvault.Access{AccessToken: "AT-" + s.RefreshToken, AccountID: s.AccountID, ExpiresAt: &exp}, s, nil
+	next := s
+	if strings.HasPrefix(s.RefreshToken, "rt-rotate") {
+		next.RefreshToken = s.RefreshToken + "-next"
+	}
+	return credvault.Access{AccessToken: "AT-" + s.RefreshToken, AccountID: s.AccountID, ExpiresAt: &exp}, next, nil
 }
 
 // exchange is the provider's token endpoint, scripted by the code:

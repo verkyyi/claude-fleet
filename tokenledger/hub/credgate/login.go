@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -245,6 +246,7 @@ const (
 	CodeTokenUnsaved     = "token_unsaved"     // 503 (put): the token rotated, the new one could not be stored
 	CodeSecretBad        = "secret_bad"        // 400 (put): a secret Put refuses (Validate's own words)
 	CodeStoreFailed      = "store_failed"      // 503 (put): the core's store failed; nothing changed
+	CodeTokenSpent       = "token_spent"       // 409 (put): a stored credential already rotated this refresh token
 )
 
 var oauthErrWord = regexp.MustCompile(`^[a-z_]{1,40}$`)
@@ -465,7 +467,11 @@ func (e embedded) checkToken(ctx context.Context, provider, token string) (Secre
 // is CodeTokenInvalid (400, nothing kept), one that could not be checked
 // CodeTokenUnchecked (502, nothing kept), a secret Put would refuse
 // CodeSecretBad (400), a store that fails CodeStoreFailed (503) —
-// CodeTokenUnsaved (503) when it fails after the token rotated. A Bedrock
+// CodeTokenUnsaved (503) when it fails after the token rotated, and a refresh
+// token a stored credential already rotated CodeTokenSpent (409, nothing
+// kept, nothing refreshed). Anything that fails before the refresh — a lock,
+// the store, a stored row the core cannot open — is CodeStoreFailed: the
+// token was not used. A Bedrock
 // key, a GitHub or a DeepSeek one is kept as Put keeps it — nothing to probe
 // here.
 func (e embedded) PutChecked(ctx context.Context, principal, provider, account string, s Secret) error {
@@ -522,6 +528,11 @@ func (e embedded) PutChecked(ctx context.Context, principal, provider, account s
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, credvault.ErrTokenSpent):
+		return refuse(409, CodeTokenSpent, "a stored credential already rotated this refresh token, so it is dead; nothing was saved — store the current one or sign in again")
+	case errors.Is(err, credvault.ErrPutNotStarted):
+		log.Printf("credgate put-checked: %s/%s: %v", provider, account, err)
+		return refuse(503, CodeStoreFailed, "the core could not store the credential; the token was not used and nothing changed — try again")
 	case errors.Is(err, credvault.ErrRotatedUnsaved):
 		return refuse(503, CodeTokenUnsaved, "the provider rotated the token but the core could not save the new one; sign the account in again")
 	case errors.As(err, &pr) && pr.Status < 500:

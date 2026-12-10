@@ -163,6 +163,8 @@ func (s *Server) remotePutChecked(w http.ResponseWriter, r *http.Request, req Fl
 		httpError(w, http.StatusBadRequest, "the provider refused this token — nothing was stored (log in again and store the new one)")
 	case errors.As(err, &rf) && rf.Code == credgate.CodeTokenUnchecked:
 		httpError(w, http.StatusBadGateway, "the token could not be checked with its provider from the credential gateway core — nothing was stored; try again")
+	case errors.As(err, &rf) && rf.Code == credgate.CodeTokenSpent:
+		httpError(w, http.StatusConflict, "a stored credential already rotated this refresh token, so it no longer works — nothing was stored; store the current one or log in again")
 	case errors.Is(err, credgate.ErrSetupTokenExpired):
 		httpError(w, http.StatusBadRequest, err.Error()) // Put's own refusal, as before
 	case remoteLoginRefused(w, err, nil):
