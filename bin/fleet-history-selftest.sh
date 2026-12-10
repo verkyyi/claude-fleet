@@ -285,7 +285,8 @@ cat > "$WORK/gitbin/git" <<'GITSHIM'
 printf '%s\n' "$*" >> "$GIT_LOG"
 [ "${1:-}" = "-C" ] && shift 2          # drop a leading `-C <dir>`
 if [ "${1:-}" = "worktree" ] && [ "${2:-}" = "add" ]; then
-  mkdir -p "$3" 2>/dev/null             # fake the checkout so [ -d "$wt" ] passes downstream
+  shift 2; while [ "${1#-}" != "$1" ]; do shift; done   # --no-checkout and friends
+  mkdir -p "$1" 2>/dev/null             # fake the checkout so [ -d "$wt" ] passes downstream
 fi
 exit 0
 GITSHIM
@@ -316,7 +317,7 @@ CHECKS=$((CHECKS + 1))
 vA=$(PATH="$WORK/gitbin:$PATH" GIT_LOG="$GIT_LOG" run resume --exec --main "$FAKEMAIN" 901)
 contains "resume: absent worktree → still RESUME (reconstructed)" "$vA" "RESUME"
 contains "resume(#319): absent worktree reconstructs via git worktree add" \
-  "$(cat "$GIT_LOG")" "worktree add $WTA SHAA"
+  "$(cat "$GIT_LOG")" "worktree add --no-checkout $WTA SHAA"
 
 # ============================================================================
 # D. rows — dash landed view

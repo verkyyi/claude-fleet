@@ -338,10 +338,12 @@ print("refused\t-\t" + p.get("reason", "Native history is not verified; nothing 
       [ "$ex" = 2 ] && { printf 'ok rebuild own %s\n' "${own_br:-$own_head}"; exit 0; }
       git -C "$r_main" worktree prune >/dev/null 2>&1
       mkdir -p "$(dirname "$p_wt")" 2>/dev/null
-      if [ "$own" = branch ]; then git -C "$r_main" worktree add "$p_wt" "$own_br" >/dev/null 2>&1
-      elif [ -n "$own_br" ]; then git -C "$r_main" worktree add -b "$own_br" "$p_wt" "$own_head" >/dev/null 2>&1
-      else git -C "$r_main" worktree add --detach "$p_wt" "$own_head" >/dev/null 2>&1
-      fi || { printf 'fleet-id: could not make %s again on %s\n' "$p_wt" "${own_br:-$own_head}" >&2; exit 1; }
+      # --no-checkout + fleet_worktree_populate: the files as an APFS clone when it can
+      { if [ "$own" = branch ]; then git -C "$r_main" worktree add --no-checkout "$p_wt" "$own_br" >/dev/null 2>&1
+        elif [ -n "$own_br" ]; then git -C "$r_main" worktree add --no-checkout -b "$own_br" "$p_wt" "$own_head" >/dev/null 2>&1
+        else git -C "$r_main" worktree add --no-checkout --detach "$p_wt" "$own_head" >/dev/null 2>&1
+        fi && fleet_worktree_populate "$r_main" "$p_wt" --hook; } \
+        || { printf 'fleet-id: could not make %s again on %s\n' "$p_wt" "${own_br:-$own_head}" >&2; exit 1; }
       fleet_worktree_setup "$r_main" "$p_wt"
       printf 'fleet-id: %s made again on its own %s %s\n' "$p_wt" \
         "$([ -n "$own_br" ] && echo branch || echo commit)" "${own_br:-$own_head}" >&2
