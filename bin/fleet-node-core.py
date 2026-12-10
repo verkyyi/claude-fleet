@@ -1564,6 +1564,9 @@ class Core(object):
             try:
                 conn, _ = s.accept()
             except OSError:
+                # out of descriptors the listener stays readable: never a spin,
+                # never the loop's end (the cred proxy's 2026-12-07 control socket)
+                time.sleep(0.2)
                 continue
             threading.Thread(target=self.handle, args=(conn,), daemon=True).start()
         return 0
