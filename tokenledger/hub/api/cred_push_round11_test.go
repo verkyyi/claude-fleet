@@ -155,57 +155,142 @@ func TestCredHoldRestartDuringIngress(t *testing.T) {
 	}
 }
 
-// TestCredHoldTimeoutsBackOff (M-B): six holds whose calls the core never
-// answers (each runs into its own timeout) and ten that work. The six back
-// off and go last; every one of the ten is renewed within its TTL on every
-// pass, for three TTLs.
+// TestCredHoldTimeoutsBackOff (M-B of #5900's second review and of #5910's):
+// N holds that were asserted before and whose calls the core now never
+// answers (each runs into its own timeout), ten that work. (b) Every one of
+// the ten is renewed within its TTL on every pass, for three TTLs — with six
+// hung and with sixteen (more than a pass has calls at once). The hung ones
+// wait out their backoff, not asserted meanwhile. (a) Once the core answers
+// them again, each is renewed within its TTL of that.
 func TestCredHoldTimeoutsBackOff(t *testing.T) {
+	for _, n := range []int{6, 16} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) { holdTimeoutsBackOff(t, n) })
+	}
+}
+
+func holdTimeoutsBackOff(t *testing.T, n int) {
 	h, _, _, _, _ := sessHarness(t)
 	front := &coreFront{}
 	remoteCoreFront(t, h, front)
 	h.srv.CredRefusedWindow = 100 * time.Millisecond
 	h.srv.credHolds.floor = 1500 * time.Millisecond
 	h.srv.credHolds.call = 100 * time.Millisecond
+	h.srv.credHolds.wait = 300 * time.Millisecond // the backoff's step, scaled as the TTL is
 	ttl := h.srv.credHoldTTL()
 	var hang, work []string
-	for i := 0; i < 6; i++ {
-		hang = append(hang, fmt.Sprintf("budget p:gh:a%d", i)) // sort first by name
+	for i := 0; i < n; i++ {
+		hang = append(hang, fmt.Sprintf("budget p:gh:a%02d", i))
 	}
 	for i := 0; i < 10; i++ {
 		work = append(work, fmt.Sprintf("budget p:gh:n%02d", i))
 	}
 	markDue(t, h, append(append([]string{}, hang...), work...)...)
-	front.holdHang.Store(`"budget p:gh:a`)
-	logs := captureLogLines(t)
-	end := time.Now().Add(3 * ttl)
-	for pass := 0; time.Now().Before(end); pass++ {
+	pass := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 450*time.Millisecond)
 		h.srv.credHoldPass(ctx, time.Now())
 		cancel()
-		now := time.Now()
+	}
+	renewed := func(hk string) time.Time {
 		h.srv.credHolds.mu.Lock()
+		defer h.srv.credHolds.mu.Unlock()
+		return h.srv.credHolds.renewed[hk]
+	}
+	pass() // all held: the hung ones lapse first from here on, they lead
+	for _, hk := range append(append([]string{}, hang...), work...) {
+		if renewed(hk).IsZero() {
+			t.Fatalf("%s not held by the first pass", hk)
+		}
+	}
+	front.holdHang.Store(`"budget p:gh:a`)
+	logs := captureLogLines(t)
+	end := time.Now().Add(3 * ttl)
+	for time.Now().Before(end) {
+		pass()
+		now := time.Now()
 		for _, hk := range work {
-			r := h.srv.credHolds.renewed[hk]
-			if pass >= 1 && (r.IsZero() || now.Sub(r) > ttl) {
-				h.srv.credHolds.mu.Unlock()
-				t.Fatalf("pass %d: %s last renewed %v ago, past its TTL %s", pass, hk, now.Sub(r), ttl)
+			if r := renewed(hk); now.Sub(r) > ttl {
+				t.Fatalf("%d hung: %s last renewed %v ago, past its TTL %s", n, hk, now.Sub(r), ttl)
 			}
 		}
-		h.srv.credHolds.mu.Unlock()
 		time.Sleep(150 * time.Millisecond)
 	}
 	if logs.count("did not take the hold on budget p:gh:a") == 0 || logs.count("gw.HoldStale: timed out") == 0 {
 		t.Fatalf("no call ran into its own timeout:\n%s", logs.buf.String())
 	}
-	h.srv.credHolds.mu.Lock()
-	defer h.srv.credHolds.mu.Unlock()
-	waiting := 0
+	if logs.count("wait out a call the core did not take — not asserted this pass") == 0 {
+		t.Fatalf("no pass left a hold waiting out its backoff:\n%s", logs.buf.String())
+	}
+	// (a) the core answers them again
+	front.holdHang.Store("")
+	back := time.Now()
+	for time.Since(back) < ttl {
+		pass()
+		time.Sleep(150 * time.Millisecond)
+	}
 	for _, hk := range hang {
-		if h.srv.credHolds.backoff[hk].until.After(time.Now()) {
-			waiting++
+		if r := renewed(hk); r.Before(back) {
+			t.Fatalf("%s: the core answers again since %v ago and it was not renewed within its TTL %s (last %v)", hk, time.Since(back), ttl, r)
 		}
 	}
-	if waiting == 0 {
-		t.Fatal("no hold that kept timing out is backing off")
+}
+
+// TestCredIngressClockReadOrder: a pass that read before the latest one an
+// ingress clock was recorded by changes nothing — a late good pass does not
+// clear a clock the ingress still runs, and a late ingress pass does not
+// start one; the newer pass's word stands.
+func TestCredIngressClockReadOrder(t *testing.T) {
+	var p credPushState
+	t0 := time.Now()
+	const hk = "policy x"
+	got := p.sawIngress(map[string]int{hk: 400}, t0, t0, time.Minute)
+	if !got[hk].Equal(t0) {
+		t.Fatalf("the first ingress pass: %v", got)
+	}
+	p.sawIngress(nil, t0.Add(-time.Second), t0.Add(time.Second), time.Minute) // read before: late
+	got = p.sawIngress(map[string]int{hk: 400}, t0.Add(2*time.Second), t0.Add(2*time.Second), time.Minute)
+	if !got[hk].Equal(t0) {
+		t.Fatalf("a late good pass reset the ingress clock: %v; want %v", got[hk], t0)
+	}
+	p.sawIngress(nil, t0.Add(3*time.Second), t0.Add(3*time.Second), time.Minute) // newer: the ingress went
+	got = p.sawIngress(map[string]int{hk: 400}, t0.Add(time.Second), t0.Add(4*time.Second), time.Minute)
+	p.mu.Lock()
+	_, kept := p.ingressSince[hk]
+	p.mu.Unlock()
+	if kept || !got[hk].Equal(t0.Add(4*time.Second)) {
+		t.Fatalf("a late ingress pass started a clock (%v) or answered an old one (%v)", kept, got[hk])
+	}
+}
+
+// TestCredIngressPassWritesBack (H1): the write-back runs after a pass with
+// a key the ingress answers — a refusal this replica sees and the shared
+// record lost is written back, as after a good pass.
+func TestCredIngressPassWritesBack(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	remoteCoreFront(t, h, front)
+	h.srv.CredRefusedWindow = time.Hour
+	if _, err := h.srv.pushPass(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	const real = "budget p:gh:1005"
+	front.refuse.Store("p:gh:1005")
+	front.ingress.Store(bedrockOnKeyHub)
+	moveVersion(t, h.srv.Store, 1)
+	for k, v := range map[string]string{PersonBudgetPrefix + "gh:1005": "5h=1k", bedrockOnKeyHub: "on"} {
+		if err := h.srv.Store.SetFleetSetting(k, v, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ingressPass(t, h, front)
+	if all, _ := h.srv.Store.CredRefusedAll(); func() bool { _, ok := all[real]; return !ok }() {
+		t.Fatalf("the refusal was never recorded: %v", all)
+	}
+	if err := h.srv.Store.CredRefusedClear(real, time.Now().Add(time.Second)); err != nil { // the record lost
+		t.Fatal(err)
+	}
+	forgetRead(h)
+	ingressPass(t, h, front)
+	if all, _ := h.srv.Store.CredRefusedAll(); func() bool { _, ok := all[real]; return !ok }() {
+		t.Fatalf("an ingress pass did not write the refusal back: %v", all)
 	}
 }

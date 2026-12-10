@@ -3900,7 +3900,7 @@ drill_credgate_core_noanswer_as_refusal() {
   credgate_has api/cred_push.go 'func credKeyRefused(err error) bool' "a core that does not answer is read as refusing a document" || return 1
   credgate_has api/cred_push.go 'func credIngressRefused(err error) bool' "an ingress's 400 on one key stops every pass and every renewal" || return 1
   credgate_go '远程接法：核心答 429 / 500 / 入口 413 / 入口 400（没有核心的码）时推送失败、不记拒收、ensure 是 credDown；失败的一趟之后不挂；空正文是核心的 400 args；入口答的单个键跳过、别的照推、照样加新暂挂和续、过了窗口按被拒挂上；重启后从库里续（go test）' \
-    '^(TestCredHoldOnlyAfterGoodPass|TestCredKeyRefusedCoreCodesOnly|TestPutEmptyBodyIsArgs|TestCredIngressKeepsAddingHolds|TestCredHoldRestartDuringIngress)$' ./hub/api ./hub/credgate/server || return 1
+    '^(TestCredHoldOnlyAfterGoodPass|TestCredKeyRefusedCoreCodesOnly|TestPutEmptyBodyIsArgs|TestCredIngressKeepsAddingHolds|TestCredHoldRestartDuringIngress|TestCredIngressClockReadOrder|TestCredIngressPassWritesBack)$' ./hub/api ./hub/credgate/server || return 1
   SECS=$(since "$t0")
 }
 
