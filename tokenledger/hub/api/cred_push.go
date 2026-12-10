@@ -834,6 +834,14 @@ type credPushState struct {
 	// ingressLast: the last pass failed only because of keys an ingress
 	// answered (credIngress) — the core was reached (CredPushStatus.Ingress)
 	ingressLast bool
+	// ingressAt / otherFailAt: when a pass last failed on the ingress alone,
+	// and when one last failed otherwise (the core not answering, the hub's
+	// own side) — the alerts' hysteresis when the two alternate (#5912
+	// review): zero after a good pass. sinceIngress / sinceOther count the
+	// failed passes since each (the hold is by passes AND by time: a pass
+	// with its backoff may take a minute)
+	ingressAt, otherFailAt   time.Time
+	sinceIngress, sinceOther int
 	// translations counts whole translations (credPushDocsFrom): what a
 	// request refused before its handler must not cost (tests, M-c)
 	translations atomic.Int64
@@ -955,6 +963,7 @@ func (p *credPushState) outcome(refused map[string]string, err error, started, n
 			}
 		}
 		p.failRun, p.lastGood, p.lastError, p.down, p.refused, p.ingressLast = 0, now, "", false, refused, false
+		p.ingressAt, p.otherFailAt, p.sinceIngress, p.sinceOther = time.Time{}, time.Time{}, 0, 0
 		if genNow == genAtStart {
 			p.pending = time.Time{}
 		} else {
@@ -971,6 +980,13 @@ func (p *credPushState) outcome(refused map[string]string, err error, started, n
 	p.down = errors.As(err, &cd)
 	var ci *credIngress
 	p.ingressLast = errors.As(err, &ci)
+	if p.ingressLast {
+		p.ingressAt, p.sinceIngress = now, 0
+		p.sinceOther++
+	} else {
+		p.otherFailAt, p.sinceOther = now, 0
+		p.sinceIngress++
+	}
 	if p.pending.IsZero() {
 		p.pending = started
 	}
@@ -1041,13 +1057,19 @@ type CredPushStatus struct {
 	// how long the longest of them has been so (P2b, credgate_push_ingress).
 	Ingress       []string
 	IngressOldest time.Duration
+	// IngressAt / OtherFailAt: when a pass last failed on the ingress alone,
+	// and when one last failed otherwise; zero since the last good pass.
+	// SinceIngress / SinceOther: failed passes since each.
+	IngressAt, OtherFailAt   time.Time
+	SinceIngress, SinceOther int
 }
 
 // CredPushState reads the pusher's bookkeeping.
 func (s *Server) CredPushState(now time.Time) CredPushStatus {
 	p := &s.credPushed
 	p.mu.Lock()
-	st := CredPushStatus{Failures: p.failRun, LastGood: p.lastGood, Down: p.down}
+	st := CredPushStatus{Failures: p.failRun, LastGood: p.lastGood, Down: p.down, IngressAt: p.ingressAt, OtherFailAt: p.otherFailAt,
+		SinceIngress: p.sinceIngress, SinceOther: p.sinceOther}
 	if p.failRun > 0 && p.ingressLast {
 		for hk, since := range p.ingressSince {
 			st.Ingress = append(st.Ingress, hk)
