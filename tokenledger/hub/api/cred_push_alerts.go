@@ -21,7 +21,9 @@ import (
 //     for credPushRefusedAlertAfter(window) — min(60 s, window / 2), so with
 //     the default 5-minute window it rings 4 minutes before the first call
 //     answers 503 refused_stale and the live passes are held. Cleared once
-//     a good pass sees the core refuse none.
+//     a good pass sees the core refuse none; while the passes still fail and
+//     no refusal is counted, its detail says so (settling) instead of
+//     keeping the last count and age.
 //   - credgate_push_failing: the background push has not reached the core
 //     for credPushFailingAfter (2 minutes; the pusher retries from 1 s up to
 //     every 30 s, so a core restart or a deploy stays under it), or the
@@ -33,7 +35,9 @@ import (
 //     WAF: a 4xx with no core code) has answered for some keys for
 //     credPushFailingAfter, so every pass fails though the core is reached
 //     (#5909 review: it used to read as credgate_push_failing's «cannot reach
-//     the core»). Cleared by a good pass.
+//     the core»). Cleared by a good pass, and once the failure is no longer
+//     the ingress's alone (the core gone, the hub's own side): the trouble
+//     then is credgate_push_failing's.
 //
 // credgate_push_refused / _failing carry counts and durations only, never a
 // document's key (the keys are in the pusher's WARNING lines); _ingress names
@@ -64,6 +68,11 @@ type credPushRefusedDetail struct {
 	Documents  int `json:"documents"`
 	OldestSecs int `json:"oldest_s"`
 	WindowSecs int `json:"window_s"`
+	// Settling: no refusal is counted now, but the passes still fail, so
+	// none has confirmed the core refuses nothing — the alert stays open
+	// (a refusal can drop out of the count between two failed passes)
+	// without the last count and age.
+	Settling bool `json:"settling,omitempty"`
 }
 
 // credPushFailingDetail is credgate_push_failing's detail.
@@ -107,6 +116,11 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 		// retry) a refusal can drop out of the count for a moment and come
 		// back (#5909 review) — the alert stays open across that gap
 		s.credPushAlertClear(store.AlertCredgatePushRefused, now)
+	case st.Refused == 0:
+		// passes failing, none refused now: an open row stops saying the
+		// last count and age (#5909 last review, low); nothing is raised
+		b, _ := json.Marshal(credPushRefusedDetail{WindowSecs: int(window / time.Second), Settling: true})
+		_, _ = s.Store.UpdateFleetAlertDetail(store.AlertCredgatePushRefused, credPushAlertSubject, string(b))
 	case st.RefusedOldest >= credPushRefusedAlertAfter(window):
 		s.credPushAlertRaise(store.AlertCredgatePushRefused, credPushRefusedDetail{
 			Documents: st.Refused, OldestSecs: int(st.RefusedOldest / time.Second), WindowSecs: int(window / time.Second),
@@ -115,7 +129,10 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 
 	ingressOnly := st.Failures > 0 && len(st.Ingress) > 0 && !st.Down
 	switch {
-	case st.Failures == 0:
+	case !ingressOnly:
+		// a good pass, or a failure that is not the ingress's alone (the
+		// core gone after the ingress let the keys through, the hub's own
+		// side): credgate_push_failing says that one (#5909 last review)
 		s.credPushAlertClear(store.AlertCredgatePushIngress, now)
 	case ingressOnly && st.IngressOldest >= credPushFailingAfter:
 		d := credPushIngressDetail{OldestSecs: int(st.IngressOldest / time.Second)}
@@ -184,7 +201,14 @@ func credPushAlertLine(a store.FleetAlert) string {
 	switch a.Kind {
 	case store.AlertCredgatePushRefused:
 		var d credPushRefusedDetail
-		if json.Unmarshal([]byte(a.Detail), &d) != nil || d.Documents == 0 {
+		if json.Unmarshal([]byte(a.Detail), &d) != nil {
+			return ""
+		}
+		if d.Settling {
+			return "凭据核心眼下没拒收文档，但推送还在失败（见 credgate_push_ingress / credgate_push_failing），等一趟成功的推送确认后这条才关。" +
+				" · the credential core refuses no document now, but the pushes still fail (see credgate_push_ingress / credgate_push_failing); this clears once a good pass confirms it."
+		}
+		if d.Documents == 0 {
 			return ""
 		}
 		left := max(d.WindowSecs-d.OldestSecs, 0)

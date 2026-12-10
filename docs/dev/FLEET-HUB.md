@@ -849,12 +849,15 @@ A hub on the remote credential gateway core says its push's trouble the same
 way (`CredPushAlertTick`, `api/cred_push_alerts.go`, on the alerts leader):
 `credgate_push_refused` once a document the core refuses is min(60 s, window/2)
 old — before the calls judged by it fail closed — cleared once a good pass sees the core refuse
-none; `credgate_push_failing` once the push has not reached the core for 2
+none (while the passes still fail with none refused, its detail says it is
+settling instead of the last count); `credgate_push_failing` once the push has not reached the core for 2
 minutes (or a change has waited that long), cleared by a good pass with nothing
 waiting past 30 s (its detail's `cause`: `unreachable` or `hub`); and
 `credgate_push_ingress` once what stands in front of the core has answered some
 keys with a 4xx and no core code for 2 minutes — every pass fails though the
-core is reached, so `credgate_push_failing` stays down and this one names the keys.
+core is reached, so `credgate_push_failing` stays down and this one names the keys;
+cleared by a good pass or once the failure is no longer the ingress's alone
+(the core gone: `credgate_push_failing` then).
 Subject `core`; the first two carry counts and durations, never a key. An
 embedded hub raises none.
 An artifact a release already in the store carries (same sha256) is hard-linked

@@ -193,7 +193,7 @@ func TestCredPushAlertEmbeddedNothing(t *testing.T) {
 	now := time.Now()
 	h.srv.CredPushAlertTick(now.Add(-time.Hour), now.Add(time.Hour))
 	h.srv.NodeAlertTick(now.Add(-time.Hour), now.Add(time.Hour))
-	for _, k := range []string{store.AlertCredgatePushRefused, store.AlertCredgatePushFailing} {
+	for _, k := range []string{store.AlertCredgatePushRefused, store.AlertCredgatePushFailing, store.AlertCredgatePushIngress} {
 		if n := countCredPushAlerts(t, h.srv, k); n != 0 {
 			t.Fatalf("embedded raised %s", k)
 		}
@@ -248,6 +248,19 @@ func TestCredPushAlertIngress(t *testing.T) {
 			t.Fatalf("an ingress refusal raised %s", k)
 		}
 	}
+	// the ingress lets the keys through, then the core goes: the trouble is
+	// credgate_push_failing's now — the ingress alert does not hang on
+	// (#5909 last review)
+	gen := h.srv.Store.CredDocsGen()
+	h.srv.credPushed.outcome(nil, &credDown{errors.New("core gone")}, time.Now(), time.Now(), gen, gen)
+	h.srv.NodeAlertTick(start, time.Now().Add(4*time.Minute))
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); ok {
+		t.Fatal("the ingress alert still open with the core gone")
+	}
+	if detail, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushFailing); !ok || !strings.Contains(detail, `"unreachable"`) {
+		t.Fatalf("no unreachable alert with the core gone: %s %v", detail, ok)
+	}
+
 	front.ingress.Store("")
 	if err := credPushPassNow(t, h.srv); err != nil {
 		t.Fatal(err)
@@ -283,8 +296,17 @@ func TestCredRefusedAlertHoldsAcrossFailedPasses(t *testing.T) {
 	// past the refusal's memory, no pass in between: the count is 0, the
 	// passes still failing — the alert stays
 	h.srv.NodeAlertTick(start, time.Now().Add(credRefusedTTL+time.Second))
-	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused); !ok {
+	detail, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushRefused)
+	if !ok {
 		t.Fatal("the refused alert cleared between two failed passes")
+	}
+	// …but it no longer says the last count and age (#5909 last review)
+	var d credPushRefusedDetail
+	if err := json.Unmarshal([]byte(detail), &d); err != nil || !d.Settling || d.Documents != 0 || d.OldestSecs != 0 {
+		t.Fatalf("detail with nothing refused now: %s (%v)", detail, err)
+	}
+	if msg := alertMessage(store.FleetAlert{Kind: store.AlertCredgatePushRefused, Subject: credPushAlertSubject, Detail: detail}); !strings.Contains(msg, "眼下没拒收") {
+		t.Fatalf("pushed line while settling: %s", msg)
 	}
 	front.ingress.Store("")
 	if err := h.srv.Store.SetFleetSetting(longPoolPause, "", time.Now()); err != nil {
