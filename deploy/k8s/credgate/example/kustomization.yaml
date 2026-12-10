@@ -1,0 +1,38 @@
+# The shape a deployment's own overlay for the core takes: copy this directory
+# into YOUR deployment's repository (never this one), replace every example
+# value, render it with `kubectl kustomize`. Every value here is a placeholder
+# (fleet-hub, registry.example.com, the issuer name). hub-deploy-check renders
+# it on every PR that touches deploy/k8s, so it stays in step with ../base.
+#
+# The image tag stays the placeholder `set-by-hub-deploy`: the person applying
+# it pins the hub's live tag at apply time (../README.md «版本») — never write a
+# tag here.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fleet-hub
+resources:
+  - ../base
+  # the core's certificate, issued by cert-manager (optional — ../README.md «TLS»
+  # also shows the openssl way; delete this line then)
+  - certificate.yaml
+  # only the hub and the central proxy may open a connection to the core
+  - networkpolicy.yaml
+images:
+  - name: ccquota
+    newName: registry.example.com/fleet/ccquota
+patches:
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: ccquota-credgate
+      spec:
+        template:
+          spec:
+            containers:
+              - name: credgate
+                env:
+                  # the core's id — the hub's CCQUOTA_FLEET_CREDGATE_ID and the
+                  # proxy's CCQUOTA_CREDPROXY_CORE_ID say the same
+                  - name: CCQUOTA_CREDGATE_ID
+                    value: "credgate-example"

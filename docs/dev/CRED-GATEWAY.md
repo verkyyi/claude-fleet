@@ -1372,6 +1372,8 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 只在一套内部环境里做，按顺序；每一步不对就停在那一步，照最后的「回到内嵌」退回。
 
+核心作为独立服务的 k8s 清单（Deployment / Service / PVC、示例覆盖层）和 hub、中心代理切到远程的配置清单在 [`deploy/k8s/credgate`](../../deploy/k8s/credgate/README.md)。
+
 1. **核心的机器和库**：一台只有核心跑的机器（或容器），一个新库（`CCQUOTA_CREDGATE_DB` 指向 SQLite 文件，或在核心自己的环境里设 `CCQUOTA_DB_URL` 用 Postgres）。不要和 hub 共用一个库。
 2. **核心的密钥**（读法和 hub 一样，只放在核心的环境里）：保险箱 key（`CCQUOTA_FLEET_CRED_KMS_KEY_ID`，或 `CCQUOTA_FLEET_CRED_KEY[_FILE]`）、通行证 key（`CCQUOTA_FLEET_SESSION_CRED_KEY`，轮换期加 `_PREV`）、转发签名 key（如果用 fcp-h2）。`CCQUOTA_FLEET_OAUTH_REFRESH_VIA` 只能是 `direct` 或不设（§5.6）。
 3. **核心的监听**：`CCQUOTA_CREDGATE_ID=<核心 id>`；`CCQUOTA_CREDGATE_LISTEN` 是本机地址或 `unix:/path`，或者是对外地址加 `--tls-cert/--tls-key`，或者 `CCQUOTA_CREDGATE_BEHIND_TLS=1` + `CCQUOTA_CREDGATE_TRUSTED_PROXIES=<代理的 CIDR>`（代理设的头默认 `X-Forwarded-Proto`）。用前置的 TLS 代理时，代理必须**覆盖**（不是透传、不是追加到客户端带来的那份后面）`X-Forwarded-Proto`（或 `CCQUOTA_CREDGATE_PROXY_HEADER` 指的头）和 `X-Forwarded-For`：核心只信它们的最后一跳，客户端自己写的那份会被当成 https / 当成来源地址。借别处的来源时，内网的出借方地址要列进 `CCQUOTA_CREDGATE_REMOTE_ALLOW`。

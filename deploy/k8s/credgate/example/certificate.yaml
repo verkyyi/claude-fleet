@@ -1,0 +1,27 @@
+# The core's TLS certificate (cert-manager). Its names are the Service's
+# in-cluster names, the ones the hub and the proxy dial; the issuer is a
+# private CA of your own — its ca.crt lands in the Secret beside the pair, and
+# the callers trust exactly that (../README.md «TLS»).
+# cert-manager renews it before it expires; the core reads it at start only, so
+# restart the core after a renewal (or issue for longer than you restart).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: ccquota-credgate-tls
+  labels:
+    app: ccquota-credgate
+spec:
+  secretName: ccquota-credgate-tls
+  duration: 8760h
+  renewBefore: 720h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  dnsNames:
+    - ccquota-credgate
+    - ccquota-credgate.fleet-hub.svc
+    - ccquota-credgate.fleet-hub.svc.cluster.local
+  issuerRef:
+    kind: ClusterIssuer
+    name: example-internal-ca

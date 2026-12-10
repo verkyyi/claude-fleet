@@ -1,0 +1,20 @@
+# In-cluster only: no Ingress, no NodePort, no LoadBalancer. The hub and the
+# central proxy reach the core here — https://ccquota-credgate.<namespace>.svc —
+# and nothing outside the cluster ever does (machines only know the hub,
+# CRED-GATEWAY.md §5.5). Port 443 so the URL needs no port; the core itself
+# serves TLS on 8790 (deployment.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: ccquota-credgate
+  labels:
+    app: ccquota-credgate
+spec:
+  type: ClusterIP
+  selector:
+    app: ccquota-credgate
+  ports:
+    - name: https
+      port: 443
+      targetPort: 8790
+      protocol: TCP
