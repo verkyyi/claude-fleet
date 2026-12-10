@@ -44,6 +44,17 @@ type coreFront struct {
 	refuseAll atomic.Bool  // every push of a body refused
 	holds     atomic.Int64 // hold-stale calls seen
 	failPush  atomic.Int64 // each push of a body answered with this status (no core code)
+	holdMu    sync.Mutex
+	holdArgs  []string // each hold-stale call's arguments, as sent
+}
+
+// holdCalls is each hold-stale call's arguments since the last call.
+func (f *coreFront) holdCalls() []string {
+	f.holdMu.Lock()
+	defer f.holdMu.Unlock()
+	out := f.holdArgs
+	f.holdArgs = nil
+	return out
 }
 
 func (f *coreFront) wrap(next http.Handler) http.Handler {
@@ -51,6 +62,11 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 		f.calls.Add(1)
 		if strings.HasSuffix(r.URL.Path, "/passes/hold-stale") {
 			f.holds.Add(1)
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			f.holdMu.Lock()
+			f.holdArgs = append(f.holdArgs, string(body))
+			f.holdMu.Unlock()
 		}
 		if d := time.Duration(f.delay.Load()); d > 0 {
 			time.Sleep(d)
@@ -89,7 +105,7 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 				f.refusedN.Add(1)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
-				_, _ = w.Write([]byte(`{"error":"invalid_argument","code":"refused_by_test"}`))
+				_, _ = w.Write([]byte(`{"error":"invalid_argument","code":"args"}`))
 				return
 			}
 		}

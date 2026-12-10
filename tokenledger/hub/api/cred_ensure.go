@@ -216,8 +216,8 @@ type credEnsureState struct {
 	allErr  error
 	allWait chan struct{}
 	// lift lifts a document's hold at the core once this replica sees the
-	// core hold its current body (credHoldLiftLater; nil embedded)
-	lift func(hk string)
+	// core hold its current body, as of seen (credHoldLiftLater; nil embedded)
+	lift func(hk string, seen time.Time)
 }
 
 // credRefusedCacheTTL is how long one read of the shared record answers
@@ -420,7 +420,7 @@ func (e *credEnsureState) took(hk string, read time.Time) {
 		lift := e.lift
 		e.mu.Unlock()
 		if lift != nil {
-			lift(hk)
+			lift(hk, read)
 		}
 	}
 }
@@ -493,7 +493,7 @@ func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time
 			continue
 		}
 		if lift != nil {
-			lift(hk) // the core takes it: its hold goes
+			lift(hk, read) // the core takes it: its hold goes
 		}
 	}
 	e.mu.Lock()

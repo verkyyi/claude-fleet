@@ -54,11 +54,17 @@ func jsonText(v any) string {
 
 // CredPushDocs translates the hub's state now, read from the database.
 func (s *Server) CredPushDocs(now time.Time) (CredDocs, error) {
+	return s.credPushDocsCtx(context.Background())
+}
+
+// credPushDocsCtx is CredPushDocs bounded by ctx (the hold pass's, L7 of
+// #5896's second review: a translation that outlives its pass stops).
+func (s *Server) credPushDocsCtx(ctx context.Context) (CredDocs, error) {
 	settings, err := s.Store.FleetSettingsNow()
 	if err != nil {
 		return CredDocs{}, err
 	}
-	return s.credPushDocsFrom(context.Background(), settings)
+	return s.credPushDocsFrom(ctx, settings)
 }
 
 func credModeDoc(settings map[string]string) string {
@@ -615,13 +621,21 @@ func credCoreUnreachable(err error) bool {
 }
 
 // credKeyRefused: the core refused this one document — its own 400 for
-// arguments it will not take (an empty or too-long key, a version too far
-// past its clock), or its own 413 for a body over its limit (code "body" —
-// an ingress's 413 carries no core code).
+// arguments it will not take (code "args": an empty or too-long key, an
+// empty body, a version too far past its clock; code "body": a request it
+// cannot read), or its own 413 for a body over its limit (code "body"). A
+// 400 or a 413 without the core's code is what stands in front of it — an
+// ingress, a WAF — and is no answer (L1 of #5896's second review).
 func credKeyRefused(err error) bool {
 	var u *credgate.Unavailable
 	if errors.As(err, &u) {
-		return u.Status == http.StatusBadRequest || (u.Status == http.StatusRequestEntityTooLarge && u.Code == "body")
+		switch u.Status {
+		case http.StatusBadRequest:
+			return u.Code == "args" || u.Code == "body"
+		case http.StatusRequestEntityTooLarge:
+			return u.Code == "body"
+		}
+		return false
 	}
 	var r *credgate.Refusal
 	if errors.As(err, &r) {

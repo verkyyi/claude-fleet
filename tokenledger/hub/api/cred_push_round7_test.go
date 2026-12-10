@@ -122,6 +122,7 @@ func TestCredLivePassHeldPastWindow(t *testing.T) {
 	})
 	h.srv.CredProxyToken = cpToken
 	h.srv.CredRefusedWindow = 500 * time.Millisecond
+	h.srv.credHolds.floor = time.Millisecond // the hold's TTL: 2 × the window
 	logs := captureLogLines(t)
 	if err := h.srv.Store.SetFleetSetting(longPoolPause, "on", time.Now()); err != nil {
 		t.Fatal(err)
