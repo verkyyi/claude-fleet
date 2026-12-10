@@ -117,6 +117,38 @@ func credgateRefreshCheck(where string) error {
 	}
 }
 
+// credgateQuota reads the core's own quota reader (CRED-GATEWAY §5.6 末尾):
+//
+//	CCQUOTA_CREDGATE_QUOTA=direct           read every source straight from
+//	                                        the upstreams (api.anthropic.com,
+//	                                        chatgpt.com)
+//	CCQUOTA_CREDGATE_QUOTA_INTERVAL=5m      between rounds (at least 1m)
+//
+// Unset or off reads nothing. relay is refused: a relay checks the quota pass
+// with the hub, which a remote hub can no longer sign (P2 moves the relay's
+// check onto the core) — refused at start rather than reading nothing.
+func credgateQuota(getenv func(string) string) (bool, time.Duration, error) {
+	switch v := strings.ToLower(strings.TrimSpace(getenv("CCQUOTA_CREDGATE_QUOTA"))); v {
+	case "", "off":
+		return false, 0, nil
+	case "direct":
+	case "relay":
+		return false, 0, errors.New("CCQUOTA_CREDGATE_QUOTA=relay is not carried by a remote credential gateway core yet: " +
+			"the relay checks a quota pass with the hub, which no longer signs one (docs/dev/CRED-GATEWAY.md §5.6) — use direct")
+	default:
+		return false, 0, fmt.Errorf("CCQUOTA_CREDGATE_QUOTA: %q is not direct or off", v)
+	}
+	every := credgate.QuotaReadEvery
+	if raw := strings.TrimSpace(getenv("CCQUOTA_CREDGATE_QUOTA_INTERVAL")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil || d < credgate.QuotaReadMin {
+			return false, 0, fmt.Errorf("CCQUOTA_CREDGATE_QUOTA_INTERVAL: %q is not a duration of at least %s", raw, credgate.QuotaReadMin)
+		}
+		every = d
+	}
+	return true, every, nil
+}
+
 func credgateServe(args []string) error {
 	fs := flag.NewFlagSet("credgate serve", flag.ExitOnError)
 	addr := fs.String("addr", envOr("CCQUOTA_CREDGATE_LISTEN", "127.0.0.1:8790"), "listen address (loopback by default)")
@@ -137,6 +169,10 @@ func credgateServe(args []string) error {
 	_ = fs.Parse(args)
 
 	if err := credgateRefreshCheck("credgate serve"); err != nil {
+		return err
+	}
+	quotaOn, quotaEvery, err := credgateQuota(os.Getenv)
+	if err != nil {
 		return err
 	}
 	plan, err := credgateListenPlan(*addr, *tlsCert, *tlsKey, *behindTLS, *trusted)
@@ -201,6 +237,14 @@ func credgateServe(args []string) error {
 	// the replay table and a pass's marks (credgate_seen, ⑤b): pruned here
 	// and nowhere else — an embedded hub never reads or writes the table
 	go credgatePruneLoop(ctx, core, time.Minute)
+	if quotaOn {
+		if vault == nil {
+			log.Printf("credgate: CCQUOTA_CREDGATE_QUOTA=direct set, but the credential vault is off — no source to read")
+		} else {
+			log.Printf("credgate: this core reads every source's quota itself, straight from the upstreams, every %s (CCQUOTA_CREDGATE_QUOTA=direct); the hub files each reading from the core's events", quotaEvery)
+			go core.QuotaReader(quotaEvery).Run(ctx)
+		}
+	}
 	go func() {
 		<-ctx.Done()
 		sh, cancel := context.WithTimeout(context.Background(), 10*time.Second)

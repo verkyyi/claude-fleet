@@ -157,6 +157,11 @@ func (s *Server) fileCredgateEvent(e credgate.RemoteEvent) {
 		if json.Unmarshal([]byte(e.Body), &p) == nil {
 			s.notePoolResolve(p.Principal, p.At)
 		}
+	case credgate.EventQuotaRead:
+		var q credgate.QuotaReadEvent
+		if json.Unmarshal([]byte(e.Body), &q) == nil {
+			s.fileCoreQuotaRead(q)
+		}
 	default:
 		log.Printf("credgate events: %d: kind %q is not one this hub files", e.ID, e.Kind)
 	}

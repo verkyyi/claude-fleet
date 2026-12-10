@@ -285,6 +285,8 @@
 #                                                   uncached read, stale ⇒ re-read); store cred_docs_gen.go; go test
 #   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed,
 #                                                   svcCoreUnavailable), store ReturnSvcRun; go test
+#   credgate-remote-quota-unread                    tokenledger/hub/credgate quotaread.go (QuotaReader); api
+#                                                   cred_quota_remote.go (fileCoreQuotaRead); go test
 #
 # Each prints `PASS <id> <secs>s ≤<cap>s <what came back>` like its parent.
 # BREAK_KEEP=1 keeps the work dir; BREAK_ONLY narrows to those ids.
@@ -3711,6 +3713,20 @@ drill_credgate_remote_svc_mint() {
   credgate_has api/svc_runs.go 'cur.Attempt < svcLastAttempt && svcFallbackAllowed(cur, end.ErrorCode)' "a run returned to attempt 9 is requeued for a 10th" || return 1
   credgate_go '远程接法：核心拒签（服务被吊销）→ 运行当场以 credential_refused 结束；核心不可达 → 这次尝试不算、放回队列，单引擎也照样再起，推送报核心不在时不再起新的（go test）' \
     '^(TestRemoteSvcPassMintFails|TestRemoteSvcReturnedToTheLast|TestRemoteHubPass|TestRemoteHubPassRefused)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-remote-quota-unread: with the core on its own nobody read the
+# pool's quota — the page showed none, pool.skip_pct had no reading to judge by,
+# a refused login raised no pool_relogin. The core reads, the hub files it.
+drill_credgate_remote_quota_unread() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/quotaread.go 'func (q *QuotaReader) Round(ctx context.Context) int' "the core has no quota reader" || return 1
+  credgate_has api/cred_remote.go 'case credgate.EventQuotaRead:' "the hub does not file the core's quota readings" || return 1
+  credgate_has cmd/ccquota/credgate.go 'go core.QuotaReader(quotaEvery).Run(ctx)' "credgate serve does not run the quota reader" || return 1
+  credgate_go '远程接法：核心自己读池子额度、读数进核心的库（选号按它判），hub 从事件归档，额度页有读数；连续被拒起 pool_relogin、核心上标重登，读好了都撤（go test）' \
+    '^(TestCredgateCoreReadsQuota|TestCredgateCoreQuotaHubSide|TestCredgateNodeReadingCopied)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 

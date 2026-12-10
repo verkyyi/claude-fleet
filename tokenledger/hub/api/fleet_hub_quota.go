@@ -95,7 +95,11 @@ type HubQuota struct {
 	// Direct reads the upstreams themselves: no relay, no pass
 	// (CCQUOTA_FLEET_HUB_QUOTA=direct). ClaudeURL / CodexURL override the
 	// upstreams (tests); empty = DirectClaudeQuotaURL / DirectCodexQuotaURL.
-	Direct    bool
+	Direct bool
+	// AtCore: a remote credential gateway core reads (CCQUOTA_FLEET_HUB_QUOTA=core,
+	// CRED-GATEWAY §5.6 末尾) — this hub reads nothing and signs no pass; it
+	// files the core's quota_read events (cred_quota_remote.go) as its own.
+	AtCore    bool
 	ClaudeURL string
 	CodexURL  string
 	Interval  time.Duration // between reads of one account
@@ -170,7 +174,7 @@ func (h *HubQuota) via() string {
 // decorate is the request decorator one read needs: the quota pass through
 // the relay, nothing when Direct.
 func (s *Server) hubQuotaDecorator() func(*http.Request) error {
-	if s.HubQuota != nil && s.HubQuota.Direct {
+	if s.HubQuota != nil && (s.HubQuota.Direct || s.HubQuota.AtCore) {
 		return nil
 	}
 	return s.hubQuotaDecorate
@@ -251,9 +255,15 @@ func (s *Server) HubQuotaPass() (string, error) {
 	if s.HubQuota != nil && s.HubQuota.Direct {
 		return "", errHubQuotaDirect
 	}
+	if s.HubQuota != nil && s.HubQuota.AtCore {
+		return "", errHubQuotaAtCore
+	}
 	body := hubQuotaPassPrefix + strconv.FormatInt(time.Now().Add(hubRelayPassTTL).Unix(), 10)
 	return body + "." + base64.RawURLEncoding.EncodeToString(s.hubQuotaPassMAC(body)), nil
 }
+
+// errHubQuotaAtCore: the core reads; this hub mints no pass.
+var errHubQuotaAtCore = errors.New("the credential gateway core reads quota (CCQUOTA_FLEET_HUB_QUOTA=core); no quota pass")
 
 // errHubQuotaDirect: a direct hub reads without a relay, so it mints no pass.
 var errHubQuotaDirect = errors.New("the hub reads quota directly (CCQUOTA_FLEET_HUB_QUOTA=direct); no quota pass")
@@ -275,6 +285,9 @@ func (s *Server) verifyHubQuotaPass(tok, uri string, now time.Time) relayVerdict
 	}
 	if s.HubQuota.Direct {
 		return relayVerdict{why: "hub quota pass refused: the hub reads quota directly, not through a relay"}
+	}
+	if s.HubQuota.AtCore {
+		return relayVerdict{why: "hub quota pass refused: the credential gateway core reads quota, not this hub"}
 	}
 	if len(s.SessionCredKey) == 0 {
 		return relayVerdict{why: "hub quota pass refused: " + SessionCredOff}
@@ -309,7 +322,7 @@ func (s *Server) verifyHubQuotaPass(tok, uri string, now time.Time) relayVerdict
 // RunHubQuota reads every pool account now and then every interval, until ctx
 // ends. A no-op when the feature is off.
 func (s *Server) RunHubQuota(ctx context.Context) {
-	if s.HubQuota == nil || !s.cred().On() {
+	if s.HubQuota == nil || s.HubQuota.AtCore || !s.cred().On() {
 		return
 	}
 	t := time.NewTicker(s.HubQuota.interval())
@@ -327,7 +340,7 @@ func (s *Server) RunHubQuota(ctx context.Context) {
 // ReadHubQuota is one round: every readable pool credential, one at a time.
 func (s *Server) ReadHubQuota(ctx context.Context) {
 	h := s.HubQuota
-	if h == nil || !s.cred().On() {
+	if h == nil || h.AtCore || !s.cred().On() {
 		return
 	}
 	if st := s.cred().Locked(); st != nil {
