@@ -3724,9 +3724,13 @@ drill_credgate_remote_quota_unread() {
   t0=$(now)
   credgate_has credgate/quotaread.go 'func (q *QuotaReader) Round(ctx context.Context) int' "the core has no quota reader" || return 1
   credgate_has api/cred_remote.go 'case credgate.EventQuotaRead:' "the hub does not file the core's quota readings" || return 1
-  credgate_has cmd/ccquota/credgate.go 'reader := core.QuotaReader(quotaEvery)' "credgate serve does not run the quota reader" && credgate_has cmd/ccquota/credgate.go 'elector.Leader(ctx, credgateQuotaJob)' "the core's quota reader is not elected across replicas" || return 1
+  credgate_has cmd/ccquota/credgate.go 'reader := core.QuotaReader(quotaEvery)' "credgate serve does not run the quota reader" || return 1
+  credgate_has cmd/ccquota/credgate.go 'credgate.WireReplicas(elector, vault, reader)' "the core's quota reader is not elected across replicas" || return 1
+  credgate_has cmd/ccquota/credgate.go 'credgate.WireReplicas(elector, vault, nil)' "the core's vault holds no refresh across replicas (CrossLock)" || return 1
+  credgate_has credgate/replicas.go 'vault.CrossLock, vault.Replica = e.Lock, e.Name()' "the core's vault holds no refresh across replicas (CrossLock)" || return 1
+  credgate_has api/cred_remote.go 's.coreQuotaEveryLoad()' "a hub replica that files no events judges freshness by its own interval" || return 1
   credgate_go '远程接法：核心自己读池子额度、读数进核心的库（选号按它判），hub 从事件归档，额度页有读数；连续被拒起 pool_relogin、核心上标重登，读好了都撤（go test）' \
-    '^(TestCredgateCoreReadsQuota|TestCredgateCoreQuotaHubSide|TestCredgateNodeReadingCopied|TestCredgateCoreQuotaOneReader|TestCredgateEventsOneHubReplica|TestCredgateQuotaFreshFollowsCore)$' ./hub/api || return 1
+    '^(TestCredgateCoreReadsQuota|TestCredgateCoreQuotaHubSide|TestCredgateNodeReadingCopied|TestCredgateCoreQuotaOneReader|TestCredgateEventsOneHubReplica|TestCredgateQuotaFreshFollowsCore|TestCredgateQuotaSilentWarning|TestCredgateCoreQuotaLockedReplica|TestCredgateQuotaFreshAcrossReplicas|TestCredgateEventsRetakeResetsStreak)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 

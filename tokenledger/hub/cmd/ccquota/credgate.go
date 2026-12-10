@@ -150,9 +150,6 @@ func credgateQuota(getenv func(string) string) (bool, time.Duration, error) {
 	return true, every, nil
 }
 
-// credgateQuotaJob is the quota reader's job among the core's replicas.
-const credgateQuotaJob = "credgate-quota"
-
 // credgateElector is the core's replica elector: through its Postgres
 // database, else (SQLite) a single core that leads everything.
 func credgateElector() (*leader.Elector, error) {
@@ -228,9 +225,7 @@ func credgateServe(args []string) error {
 		return err
 	}
 	defer elector.Close()
-	if vault != nil && elector.Elected() {
-		vault.CrossLock, vault.Replica = elector.Lock, elector.Name()
-	}
+	credgate.WireReplicas(elector, vault, nil) // the vault's CrossLock; the reader below
 	if vault != nil {
 		// §6.1: sources another core lends — dialled only at public
 		// addresses, checked at the dial (⑤b)
@@ -276,7 +271,7 @@ func credgateServe(args []string) error {
 		} else {
 			log.Printf("credgate: this core reads every source's quota itself, straight from the upstreams, every %s (CCQUOTA_CREDGATE_QUOTA=direct); the hub files each reading from the core's events", quotaEvery)
 			reader := core.QuotaReader(quotaEvery)
-			reader.Leader = func(ctx context.Context) bool { return elector.Leader(ctx, credgateQuotaJob) }
+			credgate.WireReplicas(elector, vault, reader) // one replica reads, never one whose vault is locked
 			go reader.Run(ctx)
 		}
 	} else if vault != nil {

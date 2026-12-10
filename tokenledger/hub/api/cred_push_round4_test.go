@@ -216,7 +216,7 @@ func TestCredDocsQuietKeys(t *testing.T) {
 	case <-st.CredDocsWake():
 	default:
 	}
-	for i, k := range []string{credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey} {
+	for i, k := range []string{credgateEventsCursor, credgateRetireCursor, podChannelStateKey, releaseHoldKey, credgateQuotaEveryKey} {
 		if !credDocsQuiet(k) || credgate.IsPolicyKey(k) {
 			t.Fatalf("%s: quiet %v, policy %v", k, credDocsQuiet(k), credgate.IsPolicyKey(k))
 		}

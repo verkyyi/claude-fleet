@@ -317,8 +317,11 @@ func TestCredgateCoreQuotaOneReader(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { ea.Close(); eb.Close() })
-		leadA = func(ctx context.Context) bool { return ea.Leader(ctx, "credgate-quota-test") }
-		leadB = func(ctx context.Context) bool { return eb.Leader(ctx, "credgate-quota-test") }
+		// as ccquota credgate serve wires them: the real job, the vaults open
+		ra, rb := &credgate.QuotaReader{}, &credgate.QuotaReader{}
+		credgate.WireReplicas(ea, nil, ra)
+		credgate.WireReplicas(eb, nil, rb)
+		leadA, leadB = ra.Leader, rb.Leader
 	} else {
 		var mu sync.Mutex
 		holder := ""
@@ -458,5 +461,186 @@ func TestCredgateQuotaSilentWarning(t *testing.T) {
 	h.srv.CoreQuotaSilentCheck(start, start.Add(31*time.Minute))
 	if strings.Contains(buf.String(), "WARNING") {
 		t.Fatalf("warned although the core reads: %q", buf.String())
+	}
+}
+
+// fakeElector is a ReplicaElector for the SQLite leg: who holds QuotaJob,
+// and every Release.
+type fakeElector struct {
+	mu       sync.Mutex
+	elected  bool
+	name     string
+	holder   *string
+	released int
+}
+
+func (f *fakeElector) Elected() bool { return f.elected }
+func (f *fakeElector) Name() string  { return f.name }
+func (f *fakeElector) Leader(_ context.Context, job string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if job != credgate.QuotaJob {
+		panic("job " + job)
+	}
+	if *f.holder == "" {
+		*f.holder = f.name
+	}
+	return *f.holder == f.name
+}
+func (f *fakeElector) Release(job string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.released++
+	if *f.holder == f.name {
+		*f.holder = ""
+	}
+}
+func (f *fakeElector) Lock(context.Context, string) (func(), error) { return func() {}, nil }
+
+// A core replica whose vault is locked neither reads nor holds the reader's
+// job (#5903 review 2, L5): it gives the job up and the replica that can read
+// takes it; the vault's CrossLock is the elector's (several replicas) and
+// left alone on a single core. Real electors on Postgres, a fake one on
+// SQLite.
+func TestCredgateCoreQuotaLockedReplica(t *testing.T) {
+	h := newFleetHarness(t)
+	_, core, _ := remoteVaultCore(t, h, &stubRefresher{})
+	up := newQuotaUpstreams(t)
+	exp := time.Now().Add(300 * 24 * time.Hour)
+	putPool(t, h, credvault.Claude, "real1", credvault.Secret{SetupToken: "sk-ant-oat01-REAL1SECRET", ExpiresAt: &exp, AccountUUID: icloudUUID})
+	ctx := context.Background()
+	sealer, err := credvault.NewSealer(bytes.Repeat([]byte{8}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// each replica's own vault: only its lock is read here
+	va, vb := &credvault.Vault{Sealer: sealer}, &credvault.Vault{Sealer: sealer}
+	va.SetLocked("kms unreachable", time.Now())
+	var ea, eb credgate.ReplicaElector
+	if u := os.Getenv("CCQUOTA_DB_URL"); u != "" && store.UsesPostgres() {
+		la, err := leader.New(u, "core-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lb, err := leader.New(u, "core-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { la.Close(); lb.Close() })
+		if !la.Leader(ctx, credgate.QuotaJob) {
+			t.Skip("another process holds the quota job on this database")
+		}
+		ea, eb = la, lb // a holds the job before its vault's lock is seen
+	} else {
+		holder := "a"
+		ea, eb = &fakeElector{elected: true, name: "a", holder: &holder}, &fakeElector{elected: true, name: "b", holder: &holder}
+	}
+	reader := func(e credgate.ReplicaElector, v *credvault.Vault) *credgate.QuotaReader {
+		rd := core.QuotaReader(0)
+		rd.ClaudeURL = up.srv.URL + "/v1/messages"
+		credgate.WireReplicas(e, v, rd)
+		return rd
+	}
+	a, b := reader(ea, va), reader(eb, vb)
+	if va.CrossLock == nil || va.Replica != "core-a" && va.Replica != "a" {
+		t.Fatalf("the vault's CrossLock is not the elector's: %v %q", va.CrossLock != nil, va.Replica)
+	}
+	if n := a.Round(ctx); n != 0 {
+		t.Fatalf("the locked replica read %d sources", n)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for b.Round(ctx) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the replica that can read never took the job from the locked one")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if f, ok := ea.(*fakeElector); ok && f.released == 0 {
+		t.Fatal("the locked replica never gave the job up")
+	}
+	// a single core: no CrossLock, and still no read while locked
+	single := &credvault.Vault{Sealer: sealer}
+	holder := ""
+	one := &fakeElector{name: "one", holder: &holder}
+	rd := core.QuotaReader(0)
+	rd.ClaudeURL = up.srv.URL + "/v1/messages"
+	credgate.WireReplicas(one, single, rd)
+	if single.CrossLock != nil {
+		t.Fatal("a single core's vault got a CrossLock")
+	}
+	single.SetLocked("kms unreachable", time.Now())
+	if n := rd.Round(ctx); n != 0 {
+		t.Fatalf("a single locked core read %d", n)
+	}
+}
+
+// Every hub replica judges a reading's freshness by the core's interval
+// (#5903 review 2, H1): the replica filing the events keeps it in the
+// database, a replica that files nothing loads it on its events tick.
+func TestCredgateQuotaFreshAcrossReplicas(t *testing.T) {
+	h := newFleetHarness(t)
+	remoteVaultCore(t, h, &stubRefresher{})
+	h.srv.HubQuota = &HubQuota{AtCore: true, Interval: 5 * time.Minute}
+	b := secondReplica(t, h)
+	b.HubQuota = &HubQuota{AtCore: true, Interval: 5 * time.Minute}
+	h.srv.fileCoreQuotaRead(credgate.QuotaReadEvent{Provider: "claude", Account: "a", CredentialID: "cid", At: time.Now(), OK: false,
+		Error: "HTTP 500", Interval: 30 * time.Minute})
+	if got := h.srv.HubQuota.Fresh(); got != time.Hour {
+		t.Fatalf("the filing replica: %s, want 1h", got)
+	}
+	if got := b.HubQuota.Fresh(); got != 10*time.Minute {
+		t.Fatalf("the other replica before its tick: %s", got)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go b.RunCredgateEvents(ctx) // its loop loads the interval, leading or not
+	waitFor(t, 5*time.Second, "the other replica to follow the core's interval", func() bool {
+		return b.HubQuota.Fresh() == time.Hour
+	})
+	cancel()
+	// the core reads faster again: both back to the hub's own
+	h.srv.fileCoreQuotaRead(credgate.QuotaReadEvent{Provider: "claude", Account: "a", CredentialID: "cid", At: time.Now(), OK: false,
+		Error: "HTTP 500", Interval: 2 * time.Minute})
+	b.coreQuotaEveryLoad()
+	if got := b.HubQuota.Fresh(); got != 10*time.Minute {
+		t.Fatalf("the other replica after the core sped up: %s", got)
+	}
+}
+
+// A replica that takes the events back over starts the refused-read streaks
+// afresh (#5903 review 2, L3): what it counted before is stale.
+func TestCredgateEventsRetakeResetsStreak(t *testing.T) {
+	h := newFleetHarness(t)
+	remoteVaultCore(t, h, &stubRefresher{})
+	hq := &HubQuota{AtCore: true}
+	h.srv.HubQuota = hq
+	clock := time.Now()
+	refused := func() { // a streak must span poolReloginSpan
+		clock = clock.Add(poolReloginSpan / time.Duration(poolReloginAfter-1))
+		h.srv.fileCoreQuotaRead(credgate.QuotaReadEvent{Provider: "claude", Account: "real1", CredentialID: "cid1", At: clock,
+			Error: "HTTP 401"})
+	}
+	for i := 1; i < poolReloginAfter; i++ {
+		refused()
+	}
+	ctx := context.Background()
+	if !h.srv.credgateEventsLead(ctx, true) {
+		t.Skip("another process leads the alerts on this database")
+	}
+	refused() // still leading: the streak goes on and raises
+	if _, _, open, _ := h.srv.Store.OpenFleetAlert(store.AlertPoolRelogin, "claude/real1"); !open {
+		t.Fatal("a streak kept while leading did not raise pool_relogin")
+	}
+	if _, err := h.srv.Store.ClearFleetAlert(store.AlertPoolRelogin, "claude/real1", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	hq.resetStreaks()
+	for i := 1; i < poolReloginAfter; i++ {
+		refused()
+	}
+	h.srv.credgateEventsLead(ctx, false) // lost, now taken back
+	refused()
+	if _, _, open, _ := h.srv.Store.OpenFleetAlert(store.AlertPoolRelogin, "claude/real1"); open {
+		t.Fatal("the stale streak from before the handover raised pool_relogin on the first read after it")
 	}
 }

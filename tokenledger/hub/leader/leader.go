@@ -216,6 +216,34 @@ func (e *Elector) Lock(ctx context.Context, name string) (func(), error) {
 	}, nil
 }
 
+// Release gives job up: its lock is released on the server and the job is
+// forgotten, so Run does not take it back — until Leader asks for it again.
+// A no-op on a single hub, or for a job this replica does not hold.
+func (e *Elector) Release(job string) {
+	if !e.Elected() {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c, seen := e.jobs[job]
+	if !seen {
+		return
+	}
+	delete(e.jobs, job)
+	if c == nil {
+		return
+	}
+	uctx, cancel := context.WithTimeout(context.Background(), pingTimeout)
+	defer cancel()
+	var ok bool
+	if err := c.QueryRowContext(uctx, `SELECT pg_advisory_unlock($1)`, key(job)).Scan(&ok); err != nil || !ok {
+		discard(c) // unsure: end the session, which certainly ends it
+	} else {
+		c.Close()
+	}
+	e.logf("leader: replica=%s gave up %s", e.replica, job)
+}
+
 // Close releases every lock this replica holds (its connections end). Each
 // lock is released on the server first: ending a session only drops the
 // client's socket, and Postgres frees the lock once its backend notices — a

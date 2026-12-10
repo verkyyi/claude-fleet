@@ -95,9 +95,13 @@ func (s *Server) RunCredgateEvents(ctx context.Context) {
 	t := time.NewTicker(CredgateEventsEvery)
 	defer t.Stop()
 	start := time.Now()
+	led := true // a first lead starts with nothing counted anyway
 	for {
+		s.coreQuotaEveryLoad() // every replica: Fresh follows the core's interval (H1)
+		lead := s.credgateEventsLead(ctx, led)
+		led = lead
 		s.CredgateEventsTick(ctx)
-		if s.Elector.Leader(ctx, credgateEventsJob) {
+		if lead {
 			s.CoreQuotaSilentCheck(start, time.Now())
 		}
 		s.CredgateLedgerTick(ctx)
@@ -108,6 +112,18 @@ func (s *Server) RunCredgateEvents(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+// credgateEventsLead says whether this replica files the core's events now;
+// led is whether it did at the last tick. Taking them (back) over forgets the
+// refused-read streaks this replica counted before (#5903 review 2, L3): they
+// are stale, and another replica counted meanwhile.
+func (s *Server) credgateEventsLead(ctx context.Context, led bool) bool {
+	lead := s.Elector.Leader(ctx, credgateEventsJob)
+	if lead && !led && s.HubQuota != nil {
+		s.HubQuota.resetStreaks()
+	}
+	return lead
 }
 
 // CredgateEventsTick is one pull: every event after the cursor, filed, the

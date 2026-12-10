@@ -2,6 +2,7 @@ package api
 
 import (
 	"log"
+	"strconv"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -113,6 +114,10 @@ func (s *Server) coreReadingCopy(snap *model.LimitsSnapshot, q *model.QuotaSnaps
 // heardCore notes one quota_read event: when, and the core's interval — a
 // reading stays fresh for the longer of the hub's and the core's (Fresh),
 // with one line when the two differ.
+// The interval is kept in the database too (credgateQuotaEveryKey, written
+// on a change): Fresh is read on every replica's request path, and only the
+// replica leading the alerts files events (#5903 review 2, H1) — the others
+// load it (coreQuotaEveryLoad, every events tick).
 func (h *HubQuota) heardCore(q credgate.QuotaReadEvent, s *Server) {
 	h.mu.Lock()
 	h.coreHeard = q.At
@@ -121,6 +126,11 @@ func (h *HubQuota) heardCore(q credgate.QuotaReadEvent, s *Server) {
 		h.coreEvery = q.Interval
 	}
 	h.mu.Unlock()
+	if changed && s.Store != nil {
+		if err := s.Store.SetFleetSetting(credgateQuotaEveryKey, strconv.FormatInt(int64(q.Interval/time.Second), 10), time.Now()); err != nil {
+			log.Printf("credgate quota: keep the core's interval: %v", err)
+		}
+	}
 	if changed && q.Interval != h.interval() {
 		log.Printf("credgate quota: the core reads every %s, this hub's CCQUOTA_FLEET_HUB_QUOTA_INTERVAL is %s — a reading stays fresh for %s (the longer of the two, twice over)",
 			q.Interval, h.interval(), h.Fresh())
@@ -146,4 +156,41 @@ func (s *Server) CoreQuotaSilentCheck(since, now time.Time) {
 	if ok, _ := s.logQuiet.allow("credgate/quota-silent", now); ok {
 		log.Printf("credgate quota: WARNING: CCQUOTA_FLEET_HUB_QUOTA=core, but no quota reading has come from the core for %s — is CCQUOTA_CREDGATE_QUOTA=direct set on the core? Until it reads, the pool's quota goes stale and no pool_relogin is raised", quiet)
 	}
+}
+
+// credgateQuotaEveryKey is the remote core's quota interval in seconds, as
+// its last quota_read said — every hub replica's Fresh reads it (a quiet
+// key: it wakes no pusher, credDocsQuiet).
+const credgateQuotaEveryKey = "credgate.quota.core_every"
+
+// coreQuotaEveryLoad takes the core's interval from the database into this
+// replica's HubQuota (AtCore only): a replica that files no events judges a
+// reading's freshness as the one that does. Called every events tick, on
+// every replica.
+func (s *Server) coreQuotaEveryLoad() {
+	h := s.HubQuota
+	if s.CredRemote == nil || h == nil || !h.AtCore || s.Store == nil {
+		return
+	}
+	settings, err := s.Store.FleetSettingsNow() // not the cache: another replica wrote it
+	if err != nil {
+		return
+	}
+	secs, _ := strconv.ParseInt(settings[credgateQuotaEveryKey], 10, 64)
+	if secs <= 0 {
+		return
+	}
+	h.mu.Lock()
+	h.coreEvery = time.Duration(secs) * time.Second
+	h.mu.Unlock()
+}
+
+// resetStreaks forgets every credential's refused-read streak: a replica
+// that takes the events over again starts counting afresh — what it counted
+// before it lost them is stale, and would raise pool_relogin early (#5903
+// review 2, L3).
+func (h *HubQuota) resetStreaks() {
+	h.mu.Lock()
+	h.fails, h.failSince = nil, nil
+	h.mu.Unlock()
 }
