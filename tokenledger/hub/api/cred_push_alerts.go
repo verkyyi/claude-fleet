@@ -56,10 +56,17 @@ import (
 // uncarried, before credgate_push_failing.
 const credPushFailingAfter = 2 * time.Minute
 
-// credPushAlertHold: how long an alert the other kind of failure would
-// clear is held after its own kind's last failed pass — two background
-// rounds, so alternating failures keep both open instead of flapping.
-const credPushAlertHold = 2 * CredPushEvery
+// An alert the other kind of failure would clear is held until its own kind
+// has not failed for credPushAlertHoldPasses failed passes AND
+// credPushAlertHold. By time alone it would not hold: after a failure the
+// pusher backs off up to CredPushEvery and a pass takes up to its calls'
+// timeouts, so strictly alternating passes of one kind come 65–70 s apart
+// (#5912 second review); by passes alone, fast retries would close it in
+// seconds. Strict alternation never reaches the pass count.
+const (
+	credPushAlertHoldPasses = 3
+	credPushAlertHold       = 3*CredPushEvery + credPushTimeout
+)
 
 // credPushRefusedAlertMax caps how long a refusal waits before
 // credgate_push_refused.
@@ -147,7 +154,7 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 
 	ingressOnly := st.Failures > 0 && len(st.Ingress) > 0 && !st.Down
 	switch {
-	case st.Failures == 0, !ingressOnly && holdOver(st.IngressAt, now):
+	case st.Failures == 0, !ingressOnly && holdOver(st.IngressAt, st.SinceIngress, now):
 		// a good pass, or no pass failed on the ingress alone for
 		// credPushAlertHold (the core gone after the ingress let the keys
 		// through, the hub's own side): credgate_push_failing says that one
@@ -177,7 +184,7 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 		down = now.Sub(from)
 	}
 	switch {
-	case st.Failures == 0 && st.Behind < CredPushEvery, ingressOnly && holdOver(st.OtherFailAt, now):
+	case st.Failures == 0 && st.Behind < CredPushEvery, ingressOnly && holdOver(st.OtherFailAt, st.SinceOther, now):
 		// the ingress alone: credgate_push_ingress says it, not «the core
 		// cannot be reached» — once no other failure came for
 		// credPushAlertHold (alternating, the alert stays open: #5912)
@@ -197,10 +204,11 @@ func (s *Server) CredPushAlertTick(since, now time.Time) {
 	}
 }
 
-// holdOver: the last failed pass of a kind (at) is credPushAlertHold old or
-// none came since the last good pass — what that kind keeps open may close.
-func holdOver(at, now time.Time) bool {
-	return at.IsZero() || now.Sub(at) >= credPushAlertHold
+// holdOver: no failed pass of a kind came since the last good pass, or its
+// last (at) is credPushAlertHold old with n failed passes of the other kind
+// since — what that kind keeps open may close.
+func holdOver(at time.Time, n int, now time.Time) bool {
+	return at.IsZero() || n >= credPushAlertHoldPasses && now.Sub(at) >= credPushAlertHold
 }
 
 // credPushAlertRaise raises kind (once) or keeps its open row's detail

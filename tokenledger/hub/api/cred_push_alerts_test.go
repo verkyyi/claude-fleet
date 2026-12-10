@@ -253,7 +253,9 @@ func TestCredPushAlertIngress(t *testing.T) {
 	// credgate_push_failing's now — the ingress alert does not hang on
 	// (#5909 last review)
 	gen := h.srv.Store.CredDocsGen()
-	h.srv.credPushed.outcome(nil, &credDown{errors.New("core gone")}, time.Now(), time.Now(), gen, gen)
+	for i := 0; i < credPushAlertHoldPasses; i++ {
+		h.srv.credPushed.outcome(nil, &credDown{errors.New("core gone")}, time.Now(), time.Now(), gen, gen)
+	}
 	h.srv.NodeAlertTick(start, time.Now().Add(4*time.Minute))
 	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); ok {
 		t.Fatal("the ingress alert still open with the core gone")
@@ -335,9 +337,89 @@ func TestCredRefusedAlertHoldsAcrossFailedPasses(t *testing.T) {
 // An ingress refusing some keys and the core timing out other calls, pass
 // after pass (#5912 review): credgate_push_ingress and credgate_push_failing
 // each stay open across the other's passes — one row each, not one per
-// 30 s, so the admins are pushed once — and each closes credPushAlertHold
-// after its own kind of failure stops.
+// round, so the admins are pushed once — and each closes only once its own
+// kind of failure has stopped for credPushAlertHoldPasses passes and
+// credPushAlertHold. The passes come as production spaces them (#5912
+// second review): a backoff up to CredPushEvery plus the pass's own time —
+// from one call's timeout up to a whole pass of them (30 s) — so one kind
+// recurs every 70–120 s, past a hold by time alone.
 func TestCredPushAlertsAlternatingFailures(t *testing.T) {
+	for _, step := range []time.Duration{CredPushEvery + credPushTimeout, 2 * CredPushEvery} {
+		t.Run(step.String(), func(t *testing.T) {
+			h, _, _, _, _ := sessHarness(t)
+			front := &coreFront{}
+			remoteCoreFront(t, h, front)
+			p := &h.srv.credPushed
+			gen := h.srv.Store.CredDocsGen()
+			t0 := time.Now()
+			p.outcome(nil, nil, t0, t0, gen, gen)
+			keys := map[string]int{"policy " + bedrockOnKeyHub: 400}
+			p.sawIngress(keys, t0, time.Hour)
+			pass := func(at time.Time, ingress bool) {
+				var err error = &credDown{errors.New("core timed out")}
+				if ingress {
+					err = &credIngress{keys: keys}
+				}
+				p.outcome(nil, err, at, at, gen, gen)
+				h.srv.CredPushAlertTick(t0, at)
+			}
+			at := t0.Add(3 * time.Minute)
+			for i := 0; i < 20; i++ {
+				pass(at, i%2 == 0)
+				at = at.Add(step)
+			}
+			for _, k := range []string{store.AlertCredgatePushIngress, store.AlertCredgatePushFailing} {
+				if n := countCredPushAlerts(t, h.srv, k); n != 1 {
+					t.Fatalf("%s: %d rows over 20 alternating passes %v apart; want one held open", k, n, step)
+				}
+				if _, ok := openCredPushAlert(t, h.srv, k); !ok {
+					t.Fatalf("%s closed while its failures still come", k)
+				}
+			}
+			// two ingress passes in a row between outages: still held
+			pass(at, true)
+			at = at.Add(step)
+			pass(at, true)
+			at = at.Add(step)
+			pass(at, false)
+			at = at.Add(step)
+			if n := countCredPushAlerts(t, h.srv, store.AlertCredgatePushFailing); n != 1 {
+				t.Fatalf("credgate_push_failing: %d rows after two ingress passes in a row", n)
+			}
+			// the core answers again, the ingress still refuses: failing closes
+			// after the hold (passes and time), ingress stays
+			closed := 0
+			for i := 1; i <= credPushAlertHoldPasses+3; i++ {
+				pass(at, true)
+				at = at.Add(step)
+				if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushFailing); !ok && closed == 0 {
+					closed = i
+				}
+			}
+			if closed < credPushAlertHoldPasses {
+				t.Fatalf("credgate_push_failing closed after %d ingress pass(es); want at least %d", closed, credPushAlertHoldPasses)
+			}
+			if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); !ok {
+				t.Fatal("credgate_push_ingress closed while the ingress still refuses")
+			}
+			// the ingress lets them through, the core goes: ingress closes after the hold
+			for i := 0; i < credPushAlertHoldPasses+3; i++ {
+				pass(at, false)
+				at = at.Add(step)
+			}
+			if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); ok {
+				t.Fatal("credgate_push_ingress still open past the hold with only the core failing")
+			}
+			if n := countCredPushAlerts(t, h.srv, store.AlertCredgatePushFailing); n != 2 {
+				t.Fatalf("credgate_push_failing: %d rows; want the first and one for the new outage", n)
+			}
+		})
+	}
+}
+
+// Fast retries (passes seconds apart) do not close a held alert either: the
+// hold is by time too.
+func TestCredPushAlertHoldByTime(t *testing.T) {
 	h, _, _, _, _ := sessHarness(t)
 	front := &coreFront{}
 	remoteCoreFront(t, h, front)
@@ -345,48 +427,26 @@ func TestCredPushAlertsAlternatingFailures(t *testing.T) {
 	gen := h.srv.Store.CredDocsGen()
 	t0 := time.Now()
 	p.outcome(nil, nil, t0, t0, gen, gen)
+	at := t0.Add(3 * time.Minute)
+	p.outcome(nil, &credDown{errors.New("core timed out")}, at, at, gen, gen)
+	h.srv.CredPushAlertTick(t0, at)
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushFailing); !ok {
+		t.Fatal("no credgate_push_failing three minutes into the outage")
+	}
 	keys := map[string]int{"policy " + bedrockOnKeyHub: 400}
-	p.sawIngress(keys, t0, time.Hour)
-	pass := func(at time.Time, ingress bool) {
-		var err error = &credDown{errors.New("core timed out")}
-		if ingress {
-			err = &credIngress{keys: keys}
-		}
-		p.outcome(nil, err, at, at, gen, gen)
+	p.sawIngress(keys, at, time.Hour)
+	for i := 0; i < 2*credPushAlertHoldPasses; i++ {
+		at = at.Add(time.Second)
+		p.outcome(nil, &credIngress{keys: keys}, at, at, gen, gen)
 		h.srv.CredPushAlertTick(t0, at)
 	}
-	at := t0.Add(3 * time.Minute)
-	for i := 0; i < 20; i++ {
-		pass(at, i%2 == 0)
-		at = at.Add(CredPushEvery)
+	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushFailing); !ok {
+		t.Fatal("credgate_push_failing closed by passes seconds apart")
 	}
-	for _, k := range []string{store.AlertCredgatePushIngress, store.AlertCredgatePushFailing} {
-		if n := countCredPushAlerts(t, h.srv, k); n != 1 {
-			t.Fatalf("%s: %d rows over 20 alternating passes; want one held open", k, n)
-		}
-		if _, ok := openCredPushAlert(t, h.srv, k); !ok {
-			t.Fatalf("%s closed while its failures still come", k)
-		}
-	}
-	// the core answers again, the ingress still refuses: failing closes once
-	// no other failure came for credPushAlertHold, ingress stays
-	for end := at.Add(credPushAlertHold + CredPushEvery); at.Before(end); at = at.Add(CredPushEvery) {
-		pass(at, true)
-	}
+	at = at.Add(credPushAlertHold)
+	p.outcome(nil, &credIngress{keys: keys}, at, at, gen, gen)
+	h.srv.CredPushAlertTick(t0, at)
 	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushFailing); ok {
-		t.Fatal("credgate_push_failing still open with only the ingress failing past the hold")
-	}
-	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); !ok {
-		t.Fatal("credgate_push_ingress closed while the ingress still refuses")
-	}
-	// the ingress lets them through, the core goes: ingress closes after the hold
-	for end := at.Add(credPushAlertHold + CredPushEvery); at.Before(end); at = at.Add(CredPushEvery) {
-		pass(at, false)
-	}
-	if _, ok := openCredPushAlert(t, h.srv, store.AlertCredgatePushIngress); ok {
-		t.Fatal("credgate_push_ingress still open past the hold with only the core failing")
-	}
-	if n := countCredPushAlerts(t, h.srv, store.AlertCredgatePushFailing); n != 2 {
-		t.Fatalf("credgate_push_failing: %d rows; want the first and one for the new outage", n)
+		t.Fatal("credgate_push_failing still open past the hold with only the ingress failing")
 	}
 }
