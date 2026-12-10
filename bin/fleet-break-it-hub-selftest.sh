@@ -3661,7 +3661,7 @@ drill_credgate_ensure_aba() {
   credgate_has api/cred_ensure.go 'func (s *Server) ensureStamps(' "an ensure trusts what this replica last pushed" || return 1
   credgate_has credgate/remote.go 'func (r *Remote) PolicyStampsOf(' "the core cannot say what it holds for a few keys" || return 1
   credgate_go '远程接法：暂停—取消—再暂停，两副本和单副本上下一次签发都按暂停判；预算收紧—放宽—再收紧同样（go test）' \
-    '^(TestCredEnsureABA|TestCredEnsureABABudget)$' ./hub/api || return 1
+    '^(TestCredEnsureABA|TestCredEnsureABABudget|TestCredEnsureABAPushersRunning|TestCredEnsureStampsOldCoreAndMany)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3672,7 +3672,7 @@ drill_credgate_gate_unrelated_refused() {
   t0=$(now)
   credgate_has api/cred_push.go 'func credRefusedTouched(' "an unrelated refused key undoes every admin write" || return 1
   credgate_go '远程接法：核心拒一份不相干的文档时管理写入照过；拒的是这次写入改动的那份才撤销、答 503（go test）' \
-    '^TestCredPushGateUnrelatedRefused$' ./hub/api || return 1
+    '^(TestCredPushGateUnrelatedRefused|TestCredGateBeforeFromDB)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3683,7 +3683,7 @@ drill_credgate_push_translate_slow() {
   t0=$(now)
   credgate_has api/cred_push.go 'type credDown struct' "a slow translation reads as the core down" || return 1
   credgate_go '远程接法：翻译慢过 5 秒——这一趟失败但核心不算不可达、服务运行照起；对核心的调用另有自己的 5 秒（go test）' \
-    '^TestCredPushSlowTranslation$' ./hub/api || return 1
+    '^(TestCredPushSlowTranslation|TestCredPushWireOwnClock)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3711,6 +3711,63 @@ drill_credgate_remote_svc_mint() {
   credgate_has api/svc_runs.go 'cur.Attempt < svcLastAttempt && svcFallbackAllowed(cur, end.ErrorCode)' "a run returned to attempt 9 is requeued for a 10th" || return 1
   credgate_go '远程接法：核心拒签（服务被吊销）→ 运行当场以 credential_refused 结束；核心不可达 → 这次尝试不算、放回队列，单引擎也照样再起，推送报核心不在时不再起新的（go test）' \
     '^(TestRemoteSvcPassMintFails|TestRemoteSvcReturnedToTheLast|TestRemoteHubPass|TestRemoteHubPassRefused)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-shared-refused-unbounded: a shared document the core refuses
+# leaves a tightening unapplied — bounded by a window, then the calls judged by
+# it fail closed (refused_stale), loudly; a writer outside the gate is told.
+drill_credgate_shared_refused_unbounded() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_ensure.go 'func (s *Server) credStaleFor(' "a shared document refused for ever is never bounded" || return 1
+  credgate_has api/cred_push.go 'func (s *Server) credAckWrite(' "an ungated tightening answers a plain 200 while not at the core" || return 1
+  credgate_go '远程接法：共用文档被真的核心拒收，窗口内照过、过了窗口签发 / 续期 / 预检 / 租约 503 refused_stale，每趟一行 WARNING、/healthz 带时长；组织预算只挡成员；闸门外的写入答 202（go test）' \
+    '^(TestCredRefusedSharedFailsClosed|TestCredRefusedScope|TestCredAckWriteRefused|TestCredRefusedEmbeddedNothing)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-refusal-window-renews: an ensure skipping a body refused
+# lately renews its own window — it must run from the core's answer.
+drill_credgate_refusal_window_renews() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_ensure.go 'not pushed again, and not refused again either' "a skip renews the refusal window" || return 1
+  credgate_go '远程接法：跳过刚被拒的正文不续窗口、不改原因；窗口过了 ensure 再推一次（go test）' \
+    '^TestCredRefusalWindowExpires$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-core-restarts-empty: the core comes back empty at the same
+# version — what this replica remembers of it is dropped.
+drill_credgate_core_restarts_empty() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_push.go 'func (s *Server) credForgetSeen()' "a replica trusts its memory of a core that lost its documents" || return 1
+  credgate_go '远程接法：核心空着回来（版本没动）或一趟推送失败，本副本丢掉整趟和每个键集的记忆（go test）' \
+    '^TestCredPushCoreLost$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-leader-misses-refusal: a service's own document refused, seen
+# by the replica that does not dispatch — the leader asks the core first.
+drill_credgate_leader_misses_refusal() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/svc_runs.go 's.credDocsEnsure(ctx, p, svcRunMachine)' "the leader starts runs the core will refuse" || return 1
+  credgate_go '远程接法：服务自己的文档被拒、看到的是另一个副本：领头副本起运行前先问核心，运行留在队列，核心收下后照起（go test）' \
+    '^TestSvcDispatchLearnsOtherReplicaRefusal$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-runner-turn-unavailable: a hosted turn whose pass the core
+# could not be asked for is put back unspent, a bounded number of times.
+drill_credgate_runner_turn_unavailable() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/task_runner.go 'func (s *Server) runnerPassReturn(' "a hosted turn ends infra_error when the core cannot be asked" || return 1
+  credgate_go '远程接法：任务执行机的 m: 被拒时这一轮放回队列、不算尝试，最多 5 次后照旧 infra_error（go test）' \
+    '^TestRunnerTurnReturnedWhenCoreRefuses$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
