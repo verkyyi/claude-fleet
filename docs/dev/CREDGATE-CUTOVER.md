@@ -12,14 +12,24 @@
 
 ## 前提
 
-- **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`。`migrate` 两端要求同一个 schema；老核心没有暂挂（§7 第 9 步）。
-- **§5.8 处理完**：§5.8 里没划掉的条目都已处理。第 9 步要求的告警已经到位：hub `/healthz` 上的 `credgate_push`、`credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s` 已接进监控。
+- **闸门：§5.8 清空之前，任何在用环境——内部 hub 也算——都不设 `CCQUOTA_FLEET_CREDGATE_URL`。** 本页不是打开的许可，只写打开那天怎么做。写本页时 §5.8 和 §7「留给 P2 的」里还挡着的（以 CRED-GATEWAY.md 当时的文字为准，每条划掉才算）：
+  - §5.8「#5900 第二轮核对留下的」：**H1**（一个一直被入口 / WAF 拒的键让全队不再加新暂挂，fail open）、**M-A**（暂挂的账只在副本内存里，重启或滚动发布后全部失效）、**M-B**（核心慢时尾部饿死）、L1、L2 和同段的低危；
+  - §5.8 第六轮一段里没关的：**L1**（同正文、版本较旧时被信任）、**L4**（部分）、**L10**（机器改名期间的续期）、**L11**（`ForgetPass` 同步等核心）；
+  - §5.8 第一条「【P1 验收】推送滞后」本身还没划掉；
+  - §7「留给 P2 的」：**hub 自己读池子额度**（`CCQUOTA_FLEET_HUB_QUOTA`）在远程接法下还没做；**hub 自己的任务执行器 / 服务运行通行证行**（守卫 (b)，svc_runner.go、task_runner.go：⑤a 之后远程走核心的 `MintPass`，内嵌那条路还在 hub）。
+- **告警**：第 9 步要求的已经到位：hub `/healthz` 上的 `credgate_push`、`credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s`、`credgate_push_refused_oldest_s` 已接进监控。
+- **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`（本页用到的 `--source-live`、`--prune`、`--yes`、`--hub-stopped`、`--hub-url` 都要有）。理由（§7 第 9 步）：
+  - `migrate` 两端要求同一个 schema，`--back` 打开 hub 的库不跑建表，缺列就拒；
+  - 老核心没有暂挂（`gw.HoldStale`），hub 每趟一行 WARNING；
+  - 老核心把 hub 解除暂挂时带的**负 ttl**（「多久以前看到收下」）当成普通解除，会撤掉之后另一副本新声明的暂挂；
+  - 老核心对空正文不答 400 `args`；
+  - 老中心代理把 `credgate_stale` 答成 **403**（应该是可重试的 503），暂挂期间在跑的会话会被当成被拒。
 - **hub 库有快照**：窗口开始前做一份。PG 用云快照或 `pg_dump`，SQLite 用 `sqlite3 <库> ".backup <文件>"`。`migrate --back` 本身不需要它，它是最后的退路。
 - **哪些 key 搬家**：
 
 | key | 内嵌时在 | 远程时在 | 说明 |
 |---|---|---|---|
-| 保险箱 key：`CCQUOTA_FLEET_CRED_KMS_KEY_ID`（加 KMS 身份），或 `CCQUOTA_FLEET_CRED_KEY[_FILE]` | hub | **核心**（同一把） | 来源的密文原样搬过去，所以必须是同一把 key（P2a）。用 KMS 时，核心要有同一个 KMS key 的解密权限。`reseal-hub` 两个方向都要临时拿到它 |
+| 保险箱 key：`CCQUOTA_FLEET_CRED_KMS_KEY_ID` 加 `CCQUOTA_FLEET_CRED_KMS_REGION`（或 `_ENDPOINT`）和 KMS 身份，或 `CCQUOTA_FLEET_CRED_KEY[_FILE]` | hub | **核心**（同一把） | 来源的密文原样搬过去，所以必须是同一把 key（P2a）。用 KMS 时，核心要有同一个 KMS key 的解密权限。`reseal-hub` 两个方向都要临时拿到它 |
 | 通行证 key：`CCQUOTA_FLEET_SESSION_CRED_KEY`（轮换期还有 `_PREV`） | hub | **核心**（同一个值） | 换成别的值，在用的通行证全部「signature does not verify」 |
 | 转发签名 key：`CCQUOTA_FLEET_RELAY_SIGN_KEY`（fcp-h2） | hub | **核心**（同一个值） | 同上 |
 | `CCQUOTA_FLEET_HUB_SEAL_KEY` | —— | hub（新生成） | hub 自己的封存。不能是保险箱 key（第 7 步的 seal-probe / seal-check） |
@@ -45,7 +55,9 @@
 - 核心 `/healthz` 答 200。
 - `ccquota credgate caller list` 里，全范围的调用方只有 hub 一个。
 - `seal-check` 答「不是保险箱的 key」，退出码 0。
-- 核心的启动日志说「credential vault on — the sources are held and refreshed here」，没有「locked」。
+- 核心的启动日志，按保险箱 key 的两种模式分别看：
+  - **裸 key**（`CCQUOTA_FLEET_CRED_KEY[_FILE]`）：「credgate: credential vault on — the sources are held and refreshed here」。
+  - **KMS**（`CCQUOTA_FLEET_CRED_KMS_KEY_ID` 加 `_REGION` / `_ENDPOINT`）：先「credential vault on, key in KMS … — locked until KMS unwraps it」，几秒内跟一行「credvault: vault unlocked — …」，之后没有「ALERT vault LOCKED」。空库上它这时生成的是**核心自己的**数据钥匙，A1 搬过去 hub 的以后要重启（见 A1）。
 
 **回退**：hub 一点没动，停掉核心即可。
 
@@ -54,15 +66,18 @@
 ```sh
 # 在一台同时连得到两个库的机器上；PG 的地址放进环境变量，不出现在命令行里
 export HUB_DB='postgres://…hub…'  CORE_DB='postgres://…core…'   # SQLite 就直接写路径
-ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --dry-run
-ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB
+ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --dry-run
+ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live
 ```
+
+`--source-live`：hub 还在服务，读完之后它写的行由核对报出来（`(source live: N row(s) moved on since the read …)`），不算失败；窗口里那一遍再核。
 
 **核对点**
 
-- 退出码 0。
-- 每张表第二行都是 `check: … still to move 0 · sample a/a — ok`，没有 `DIFFER`，`conflict` 全是 0。
-- 记下最后一行的总用时。窗口里那一遍只搬增量，不会超过这个时间。
+- 退出码 0；`conflict` 全是 0；没有 `prune refused`、`changed meanwhile`。
+- 每张表第二行是 `check: … — ok`；`still to move` 大于 0 的只能是带着 `source live` 那一行的表。
+- 记下最后一行的总用时。窗口里那一遍只搬增量，不会超过这个时间；整趟的截止是 `--timeout`（默认 1 小时），中途断了已经提交的是整批，重跑即可。
+- **用 KMS 时**：输出里有「fleet_cred_key: the target's own data key sealed nothing and was replaced by the source's — restart the core」。**马上重启核心**，再看一次 A0 的 KMS 日志（unlocked、没有 LOCKED）。不重启，核心手里还是它自己那把数据钥匙，搬过去的来源它打不开。裸 key 没有这一行，不用重启。
 - 可选：在 hub 的机器上跑 `ccquota credgate reseal-hub --dry-run`（要两把 key，见 A2 第 3 步）看三张表各有多少行。`opens under neither` 应该是 0。
 
 **回退**：不用退。核心库里的行在切换之前没有任何东西读。A1 可以重跑多少次都行。
@@ -73,15 +88,26 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB
    - 窗口里，新签通行证、续期、机器租约都答不了。
    - 在跑的会话靠中心代理的缓存继续：每个回答缓存 30 秒，核心或 hub 答不了时，按旧回答最多再撑 15 分钟（`STALE`）。
    - 窗口应该比这短得多。
-2. **增量搬运**：命令和 A1 第二条一样。
-   - 核对点：退出码 0，`still to move 0`，`conflict 0`。
-   - 有冲突就停下，进 R1：它说明两边对同一行各写过一次，要人看。
+2. **增量搬运**：先确认 hub 的库**没有别的写入者**——每个副本都停了（k8s 看 `kubectl get pods` 里没有 hub 的 pod，包括 Terminating 的），没有别的进程、cron、管理脚本连着它写。然后：
+   ```sh
+   ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --prune --dry-run
+   ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --prune
+   ```
+   - 不加 `--source-live`：hub 停了，读完之后再有行变就是有东西还在写，要失败。
+   - `--prune`：A1 之后在 hub 上删掉的来源、解除的吊销，核心那边也删掉。不加，删掉的来源会在核心复活、解除的吊销还在。
+   - 核对点：退出码 0；每张表 `still to move 0`、`conflict 0`、`changed meanwhile` 没有；来源和吊销两张表那一行写的是 `delete N`（不是 `only-target N`），N 和 dry run 说的一样，也和 A1 之后你知道的删除对得上。
+   - `prune refused`：要删的超过 50 行（或那张表的十分之一）。先看 dry run 列的是不是真的该删——多半是 `--core` 指错了库。确认了才加 `--force`。
+   - 有冲突就停下，进 R1：它说明两边对同一行各写过一次，要人看。账本（`pool_usage`）的 id 冲突见 CRED-GATEWAY.md「P2a 数据搬运和导回」里的处理步骤。
 3. **重新封存 hub 自己的密文**（§8 第 8 条）：在 hub 停下前的那个环境里跑（那个环境还拿着保险箱 key），加上新的 `CCQUOTA_FLEET_HUB_SEAL_KEY`：
    ```sh
    ccquota credgate reseal-hub --dry-run
-   ccquota credgate reseal-hub
+   ccquota credgate reseal-hub --hub-stopped --hub-url https://<hub 的地址>
    ```
-   - 核对点：退出码 0；`changed meanwhile 0`；三张表的 `moved` 加 `already` 等于 `rows`。`opens under neither` 大于 0 的行会照原来的方式自己恢复（CRED-GATEWAY.md「P2a 重新封存」），记下来就行。
+   - `--hub-stopped` 是你声明每个 hub 副本都停了，不给就不写；`--hub-url` 再探一次 `<地址>/healthz`，还有回答就拒绝。
+   - 用 KMS 时这个身份要有那个 KMS key 的解密权限，环境里有 `CCQUOTA_FLEET_CRED_KMS_KEY_ID` 和 `_REGION` / `_ENDPOINT`；库里必须已经有包好的数据钥匙，工具不新建、不写审计。
+   - **k8s**：hub 缩到 0 以后，这条命令用一个一次性的 Job / Pod 跑：hub 的镜像、hub 的环境（保险箱 key、库地址），再加上新的 `CCQUOTA_FLEET_HUB_SEAL_KEY`；跑完删掉。不要在一个 hub 的 pod 里 `exec`——那等于 hub 没停。
+   - 核对点：退出码 0；`changed meanwhile 0`；每张表 `moved` + `already` + `opens under neither` = `rows`（过期的行不在 `rows` 里）；最后一行「read again — nothing left to move」。`opens under neither` 大于 0 的行会照原来的方式自己恢复（CRED-GATEWAY.md「P2a 重新封存」），记下来就行。
+   - 一张有行的表**全是** `opens under neither` 时工具非零退出：多半是 key 给错了。查 key，不要加 `--force` 硬过。
 4. **hub 换成远程的环境，然后起 hub**（第 7 步）：
    - 去掉保险箱 key、通行证 key、转发签名 key；
    - 加上 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`、`_CALLER=hub`、`_SIGN_KEY`、`_ID`，以及 `CCQUOTA_FLEET_HUB_SEAL_KEY`。
@@ -101,7 +127,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB
 
 **回退点 R1**（第 4 步的 hub 还没开始服务之前，任何一步出问题）：
 
-- 第 3 步已经跑过：先在同一个环境里跑 `ccquota credgate reseal-hub --back`。
+- 第 3 步已经跑过：先在同一个环境里跑 `ccquota credgate reseal-hub --back --hub-stopped --hub-url https://<hub 的地址>`（核对点同第 3 步，方向相反）。
 - 然后用原来内嵌的环境起 hub。
 
 核心这段时间没有接过一个请求，所以不用导回；核心库留着，下次切换直接接着用。
@@ -121,27 +147,36 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB
 **回退点 R2**（远程期间的任何时候）——回到内嵌（第 10 步）：
 
 1. **停 hub**，同时把每份中心代理指回 hub（换回内嵌时的环境，然后重启）。
-   - 从这时起，没有任何东西再往核心写：hub 停了，代理也不再找核心。
    - 核心可以留着不停，它的库是下次切换的起点。
-2. **导回**：
+2. **让核心静下来**，再导回：
+   - 停用两个调用方：`ccquota credgate caller disable hub`、`ccquota credgate caller disable credproxy`（或者直接停核心）。停用之后带这两把 key 的请求都被拒（码 `caller_disabled`），没有东西再能往核心写。
+   - 看核心日志：最后一段时间没有新的 `credgate: "…" "/v1/gw/…"` 行（每个请求一行）。还有，说明还有 hub 副本或代理没停 / 没换，先找到它。
+   - 确认 hub 的库没有别的写入者（同 A2 第 2 步）。
+3. **导回**：
    ```sh
-   ccquota credgate migrate --back --hub env:HUB_DB --core env:CORE_DB --dry-run
-   ccquota credgate migrate --back --hub env:HUB_DB --core env:CORE_DB
+   ccquota credgate migrate --back --hub env:HUB_DB --core env:CORE_DB --prune
+   ccquota credgate migrate --back --hub env:HUB_DB --core env:CORE_DB --prune \
+       --yes --hub-stopped --hub-url https://<hub 的地址>
    ```
-   核对点：退出码 0，`still to move 0`，`conflict 0`。
-3. **重封回保险箱 key**：
-   - 在 hub 的环境里跑 `ccquota credgate reseal-hub --back`。远程时这个环境只有 hub 自己的 key，保险箱 key 只给这一条命令。用 KMS 时，就在一个有那个 KMS key 解密权限的身份下跑。
-   - 核对点：退出码 0，`changed meanwhile 0`。
-4. **hub 换回内嵌的环境，然后起 hub**：
+   - `--back` 不加 `--yes` 只是 dry run，第一条就是看计划。`--yes` 要 `--hub-stopped`；`--hub-url` 再探 `<地址>/healthz`，有回答就拒绝。
+   - 两端是同一个库（按库的身份判，不按字符串）时拒绝。
+   - `--prune`：远程期间在核心删掉的来源、解除的吊销，hub 那边也删掉。不加，删掉的来源回到 hub 会复活、解除的吊销又生效。
+   - 核对点：退出码 0；每张表 `still to move 0`、`conflict 0`、没有 `changed meanwhile`；来源和吊销两张表写的是 `delete N`，N 和 dry run 一样、和远程期间的删除对得上。`prune refused` 的处理同 A2 第 2 步。
+4. **重封回保险箱 key**：
+   - 在 hub 的环境里跑 `ccquota credgate reseal-hub --back --dry-run`，再跑 `ccquota credgate reseal-hub --back --hub-stopped --hub-url https://<hub 的地址>`。远程时这个环境只有 hub 自己的 key，保险箱 key 只给这一条命令。用 KMS 时，就在一个有那个 KMS key 解密权限的身份下跑（`_KEY_ID`、`_REGION` / `_ENDPOINT`）。k8s 照 A2 第 3 步用一次性 Job / Pod。
+   - 核对点同 A2 第 3 步：退出码 0，`changed meanwhile 0`，`moved` + `already` + `opens under neither` = `rows`，「nothing left to move」。
+5. **hub 换回内嵌的环境，然后起 hub**：
    - 去掉 `CCQUOTA_FLEET_CREDGATE_*`；
    - 放回保险箱 key、通行证 key、转发签名 key，都是核心用的那几把，也就是原来 hub 的。
-5. **核对**：
+6. **核对**：
    - 远程期间签的一张通行证在 hub 上核验通过（`/v1/fleet/session-cred/verify`）；
    - 远程期间吊销的那张仍然是 revoked；
    - 远程期间存的来源在 `/v1/fleet/credentials` 里；
+   - 远程期间删掉的来源不在了，解除的吊销不在了；
    - 用远程期间的通行证经中心代理发一个请求，答 200。
+7. **核心的调用方**：下次再切过去之前 `caller enable hub`、`caller enable credproxy`（两个都要）。
 
-**再切过去**（从 R2 回来以后）：重新走 A1–A2，核心库还是原来那个。`migrate` 只搬回退以后新写的行；`reseal-hub` 和第一次一样跑。
+**再切过去**（从 R2 回来以后）：先 `caller enable hub` / `credproxy`，再重新走 A1–A2，核心库还是原来那个。A1 和 A2 第 2 步的 `migrate` 都要 **`--prune`**：回到内嵌以后在 hub 上删掉的来源、解除的吊销，核心那份还留着，不 prune 就会在核心复活。`migrate` 只搬回退以后新写的行；`reseal-hub` 和第一次一样跑。用 KMS 时 A1 不会再提示重启（核心库里已经是 hub 的数据钥匙）。
 
 ## B. 云上 hub
 
@@ -165,7 +200,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB
 - **起点**：hub 库就是 P1 验收那套内嵌环境留下的库（带数据：两个来源、几张通行证、20 多行账本、绑定和审计）。另外按内嵌的封法种了 hub 自己的三样密文：两份聊天副本（一份是 `#codex`）、一个活页 key、一段试用对话。
 - **核心库**：从 P1 的核心库复制，调用方保留，搬运涉及的表全部清空，等于做完了 A0。
 - **key**：核心用 hub 的保险箱 key、通行证 key、转发签名 key。
-- **用的二进制**：#5904（搬运）和 #5906（重新封存）合在一起编的 `ccquota`。
+- **用的二进制**：#5904（搬运）和 #5906（重新封存）第一版合在一起编的 `ccquota`。那一版还没有 `--yes`、`--hub-stopped`、`--prune` 的上限这些护栏，所以下表的命令比上面的步骤少这些参数；演练里没有删来源、解除吊销，`--prune` 的效果没在这里验，由两个 PR 的测试覆盖。
 
 | 段 | 做了什么 | 结果 |
 |---|---|---|
