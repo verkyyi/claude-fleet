@@ -58,6 +58,7 @@ var credDocsExempt = map[string]string{
 	"hubSealedQuery *":      "builds a statement for the hub's own sealed blobs (store.HubSealedTables: chat copies, LivePage keys, trial conversations), none a document the core reads",
 	"claimWrites *":         "the writer lock: DELETE … WHERE 0 deletes nothing",
 	"MoveDatabase *":        "`ccquota db migrate`: an offline copy into another database, the hub stopped",
+	"applyCredMove *":       "`ccquota credgate migrate`: the core's own tables only (store.CredMoveTables), none the documents read",
 	// open-time migrations
 	"migrate endpoints": "open", "removeCompanyBusiness endpoints": "open (migration)", "bootstrapOrgs hub_users": "open",
 	// conditional, like NodeHeartbeat: stampPlan → identityChanged only when the first report stamps the enrolled host / login

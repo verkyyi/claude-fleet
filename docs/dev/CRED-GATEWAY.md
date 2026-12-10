@@ -826,6 +826,12 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
   - ~~`/version` 不带认证，暴露核心的 audience~~：只有带着核心认得的 key 的请求才拿到 id，别的只有版本号。测试：`TestVersionNeedsKey`。
   - ~~`caller add` 对已存在的 id 会悄悄重新启用并换公钥~~：⑤a 起已存在的 id 不加 `--replace` 就拒绝；⑤b 加 `caller rotate ID --public-key`、`caller enable|disable ID`、`caller set ID --<一个字段>`，各只改自己那个字段，打印改前 → 改后。测试：`TestCredgateCallerOneField`、`TestCredgateCallerReAdd`。
   - ~~remote 来源的 URL 是盲 SSRF~~：核心借来源用的 HTTP 客户端不读环境里的代理，在拨号那一刻（DNS 解析和跳转之后、真正连的地址上）拒绝私网、回环、链路本地（含云的元数据地址）、CGNAT、未指定和组播地址，除非操作者用 `--remote-allow <CIDR,…>` 放行。测试：`TestDialGuard`（包括一个解析到回环的名字）。
+- **【P2a 搬运工具】第三次独立核对留下的**（#5904 head ec06a7da5；线上不变；#5904 只改了文档，修在后面的 PR）。打开之前要么修掉，要么按下面的「现在怎么用」守住：
+  - **N1（中危）：Postgres 上的会话检查看不见另一个角色的 hub。** `MoveOtherSessions` 用 `backend_type = 'client backend'` 过滤；跑搬运的角色不是超级用户、没有 `pg_read_all_stats`、又和 hub 的角色不同时，`pg_stat_activity` 里 hub 那些会话的 `backend_type`（和 `application_name`、`client_addr`、`state`）都是 NULL，被这一条滤掉——一个还在跑的 hub 副本看不见，检查照样放行。**现在怎么用**：`migrate --back` 用 hub 自己的那个数据库角色跑，或者用带 `pg_read_all_stats` 的角色。要改：NULL 的 `backend_type` 当 client backend 算，读不到别人会话的信息（权限不足）算「不确定」。
+  - **N2（低—中）：入口的 5xx 当成了「已停」。** `--hub-url` 的探测把 200 以外的回答都算没有 hub；hub 缩到 0 后入口答 503 是对的，但 hub 在跑、只是这一刻 `/healthz` 答 5xx（启动中、过载）也会被当成停了。**现在怎么用**：`--hub-url` 给集群内地址（Service / pod），不给入口；k8s 先确认 hub 的 pod 一个都没有了。要改：只有 404 / 421 算没有 hub，5xx 算「不确定」。
+  - **N3（低）：`--hub-unsure-ok` 同时放过两项检查。** 探测没答上和 Postgres 上还有别的会话，用的是同一个参数，为放过一个加上它就把另一个也放了。**现在怎么用**：只在两项都查清了的时候加。要改：拆成两个参数。
+  - **N4（低）：目标还没有来源时，它的数据钥匙行被无条件替换。** 核心先启动过、用 KMS 生成了自己的数据钥匙，第一遍搬运用 hub 的替换它（或源没有这一行时删掉它），然后提示「restart the core so it opens the moved sources」。核心要是拿不到 hub 那把 KMS key 的解密权限、或者源用的是环境变量里的 key 而核心配的是 KMS，重启之后照样打不开，这句提示是误导。**现在怎么用**：A0 就给核心配 hub 同一把保险箱 key（同一个 KMS key 和解密权限，或同一把 `CCQUOTA_FLEET_CRED_KEY`），A1 之后重启核心并核对日志里 vault unlocked、没有 LOCKED。要改：钥匙不同时提示并拒绝，除非 `--force`。
+  - **N8（文档）：** 「再切一次、核心在用」的写法和「搬的时候核心不能在跑」矛盾，已改成「核心库里已经有来源」（这一节和 P2a 一节）；`--yes` 的用法说明（`a core in use`）随后面的 PR 一起改。
 - ~~**【P1 验收第二轮】远程接法下管理员导入和个人订阅登录不通、`put` 不探测令牌**~~ P2b 关（中危 1）：§2.16 落成核心的四个方法（`credgate/login.go`）。`LoginStart(kind, principal, provider, account, again)` 由核心生成 verifier 和 state 并封存（`own` 封给本人、`pool` 封给管理员，两种用途互相打不开），返回授权页和要贴回的东西。`LoginFinish(kind, principal, flow, paste)` 打开、核对过期和 state、在库里花掉一次性 state、从核心自己的网络换令牌（`CCQUOTA_FLEET_CLAUDE_TOKEN_URL` / `_CODEX_TOKEN_URL`，和 hub 原来一样）、存下（`pool` 走 `ImportBrowser` 的同名 / 同凭据规则，`own` 走 `Put`）。`ImportToken`：粘贴的 setup-token 由核心探测消息端点（`CCQUOTA_CREDGATE_CLAUDE_PROBE_URL`，默认 Anthropic 的），Codex 的 refresh token 由核心刷新一次，坏的当场拒绝、不保存。`PutChecked` 是先问上游的 `Put`（setup-token 探测；refresh token 刷新后存轮换后的那份；Bedrock、GitHub、DeepSeek 没有可探测的，照旧存）。hub 判谁能登录、名字是否已用，管文案、审计、广播；verifier、换来的令牌、粘贴的令牌都不经 hub。过线的只是固定的码：`login_expired` 410、`login_used` 410、`login_paste` 422、`login_refused` 422（只带上游的 OAuth 错误词）、`login_upstream` 502、`token_invalid` 422（`put` 上 400）、`token_unchecked` 502（并说没保存）、`login_unsupported` 501；hub 按码配原来的中文。核心不认这些路线（版本不同，404）或没配交换 / 探测时答 501「远程接法不支持」，不说「稍后重试」。内嵌 hub 不走这些方法：`CredRemote == nil` 时各处理函数照旧，`/v1/fleet/credentials put` 照旧不探测。测试：coretest 两种接法逐行一致（`login.*`、`token.*`、`put-checked.*`、`fail.off.logins`）、`TestCredgateRemoteAdminToken`、`TestCredgateRemoteAdminWebLogin`、`TestCredgateRemoteMeLogin`、`TestCredgateRemotePutChecked`、`TestCredgateRemoteLoginOldCore`；BREAK-IT `credgate-remote-login-retry`。已知差别：远程接法下个人订阅重新登录的审计行不写「again」；换令牌时上游答 5xx 一律 502（内嵌个人那条路答 422）。
   - **核对第一轮（#5908）**：
     - `PutChecked` 的续期不再在锁外：refresh token 走 `credvault.PutRefreshed`，和租约的续期拿同一套锁（令牌的身份锁、这一行的锁，多副本时还有 `CrossLock`）。这个主体已经存着的令牌（不论哪个名字下）不再续，照 `Put` 存；一份已存来源当初就是从它开始、之后已经轮换走了的（租约在 put 等锁时刚好续过），算已用掉，不续也不存。续期有自己的钟，不跟 hub 的取消（上游可能已经轮换），轮换后的令牌存失败重试 3 次；仍存不进去答 503 `token_unsaved`「要重新登录」，不说「没查成」。
@@ -1224,7 +1230,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 - `svc_creds.go`、`svc_pass.go` 的删除（P2，§6）。
 - 远程来源的「暂停」文案。
 - 端点、pod、组织变化的即时推送（现在靠 30 秒对账）。
-- 远程核心库的导回工具（回滚用）。
+- ~~远程核心库的导回工具（回滚用）~~：P2a 做了（`ccquota credgate migrate --back`，§7「P2a 数据搬运和导回」）。
 - ~~任务执行器与服务运行的通行证由核心签发~~：⑤a 做了（远程接法下走核心的 `MintPass`）。
 - §5.8「打开远程接法之前必须做完」整节。
 
@@ -1424,7 +1430,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
    - hub：`ccquota credgate keygen --out <文件>`（标准输出最后一行是公钥）；`caller add --id hub --full-range --scopes pass:mint,lease,usage:write,proxy,relay,budget:read,budget:write,policy:write,ledger:read,sources:admin,events:read --public-key <公钥>`；`key mint --caller hub`（只显示一次）。`--scopes` 没有 `all` 的写法，要逐个列出。上面是除 `pass:self` 以外的 11 个：hub 用 `pass:mint` 签，用不到 `pass:self`；列了 `pass:self` 的调用方算「自己签自己的服务」，`caller add` 和 `key mint` 都要再加 `--no-budget`（或 `--budgets`），否则拒绝（P1 验收用的是全部 12 个加 `--no-budget`）。
    - 代理：同样 `keygen`；`caller add --id credproxy --scopes proxy --public-key <公钥>`；`key mint --caller credproxy`。
    - `caller list` 核对：全范围只有 hub 一个。
-6. **数据搬进核心**：hub 库里保险箱相关的行搬进核心的库（来源 `fleet_credentials` 及其 key 行 `fleet_cred_key`、通行证 `fleet_session_creds`、绑定 `fleet_session_binds`、吊销 `fleet_cred_revocations`、账本 `pool_usage`、审计 `fleet_cred_audit`、读数 `limit_snapshots` / `quota_snapshots` / `fleet_credential_quota`、`fleet_codex_affinity`、`subscription_capacity_head`）。搬运工具属于 P2；在那之前只用一套新开的内部环境，不搬生产的数据。
+6. **数据搬进核心**：hub 库里保险箱相关的行搬进核心的库（来源 `fleet_credentials` 及其 key 行 `fleet_cred_key`、通行证 `fleet_session_creds`、绑定 `fleet_session_binds`、吊销 `fleet_cred_revocations`、账本 `pool_usage`、审计 `fleet_cred_audit`、读数 `limit_snapshots` / `quota_snapshots` / `fleet_credential_quota`、`fleet_codex_affinity`、`subscription_capacity_head`）。工具是 `ccquota credgate migrate --hub <hub 的库> --core <核心的库>`（先 `--dry-run`；规则、表和核对见 §7「P2a 数据搬运和导回」）。核心第一次启动之前就可以跑：目标库不存在时它建库，和 `serve` 第一次启动建的一样。
 7. **hub**：在 hub 的环境里设 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`（hub 的调用方 key）、`_CALLER=hub`、`_SIGN_KEY`（hub 的声明私钥）、`_ID=<核心 id>`、`CCQUOTA_FLEET_HUB_QUOTA=core`（原来的 `direct` / `relay` 在远程接法下拒绝启动；`_INTERVAL` 和核心的一样），以及 hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`（新生成的 32 字节，不能是保险箱 key，也不能全零）。全零的 hub 会拒绝启动；和保险箱 key 一样的，只有 hub 自己也拿着保险箱 key 时才比得出来——按第 2 步保险箱 key 只在核心上，hub 比不出。所以起 hub 之前人工核对一次：在 hub 的机器上（hub 的环境）跑 `ccquota credgate seal-probe`，把打出来的一行（用 hub 的 key 封的一个固定的词，不含 key）拿到核心的机器上跑 `ccquota credgate seal-check --probe <那一行>`：答「不是保险箱的 key」（退出码 0）才往下走。退出码 1 有两种：说 hub 的 key 就是保险箱的（或旧 key）——换一把 hub 的 key；说「没比成」——保险箱在 `--wait`（默认 30 秒）内没解封，先查 KMS，再跑一次，不能当通过。**先起核心，再重启 hub**：hub 启动时就会推策略和预算。一台**在用的** hub（库里已经有聊天副本、活页 key、试用对话）在重启成远程之前，停着的时候在它原来的环境里（还拿着保险箱 key）加上新的 `CCQUOTA_FLEET_HUB_SEAL_KEY` 跑一次 `ccquota credgate reseal-hub`（先 `--dry-run`），否则这些在远程下全打不开（§7「P2a 重新封存 hub 自己的密文」）。
 8. **代理**：`CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成代理的 key，`CCQUOTA_CREDPROXY_CLAIMS_KEY`、`_CALLER=credproxy`、`_CORE_ID=<核心 id>`。三个变量都不设就还是指向 hub、只带 bearer（逐字节和今天一样）。
    - 远程接法下 hub 的启动日志说「the credential vault is the credential gateway core's … this hub holds no vault key」「session passes are the credential gateway core's … this hub holds no pass key」，和「the credential gateway core runs on its own at …」一起看（第一轮补验前说的是「credential vault off」「session passes are off」）。
@@ -1452,7 +1458,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
    - 代理的审计里没有带错误的 `credproxy_usage` 行：上报不重试，有这样一行就是那次请求的用量没进账（核心那时拒了或答不了；内嵌也是这样）。
 10. **回到内嵌**（任何一步出问题）：
     - 去掉 hub 的 `CCQUOTA_FLEET_CREDGATE_URL`（连同 `_KEY`、`_CALLER`、`_SIGN_KEY`、`_ID`）、代理的三个签名变量，把代理的 `CCQUOTA_CREDPROXY_HUB_URL` / token 指回 hub；先重启代理再重启 hub 都可以，hub 回到内嵌，读它自己的库。
-    - 远程期间写进核心库、hub 库里没有的数据要导回 hub 的库，按影响排：来源和 key（`fleet_credentials`：远程期间新存或换过 refresh token 的——不导回就是旧 token，续不上）、通行证和吊销（`fleet_session_creds`、`fleet_cred_revocations`：不导回则远程期间签的通行证在内嵌下全是「unknown pass」，远程期间的吊销失效）、账本（`pool_usage`：不导回则预算少算）、绑定（`fleet_session_binds`）、审计和读数（可后补）。导回工具属于 P2；在它之前，内部环境的回退只限于新开的那一套，丢掉它即可。
+    - 远程期间写进核心库、hub 库里没有的数据要导回 hub 的库，按影响排：来源和 key（`fleet_credentials`：远程期间新存或换过 refresh token 的——不导回就是旧 token，续不上）、通行证和吊销（`fleet_session_creds`、`fleet_cred_revocations`：不导回则远程期间签的通行证在内嵌下全是「unknown pass」，远程期间的吊销失效）、账本（`pool_usage`：不导回则预算少算）、绑定（`fleet_session_binds`）、审计和读数（可后补）。工具是 `ccquota credgate migrate --back --hub <hub 的库> --core <核心的库>`；导回之后 hub 要拿回核心的两把通行证 key（`CCQUOTA_FLEET_SESSION_CRED_KEY`、`CCQUOTA_FLEET_RELAY_SIGN_KEY`，原来就是 hub 的）和保险箱 key，远程期间签的通行证才在内嵌下核验得过（§7「P2a 数据搬运和导回」）。
     - `credgate_seen` 和 `credgate_*` 调用方表留在核心库里，不导回：内嵌不用它们。
     - hub 自己的封存在重启成内嵌之前 `ccquota credgate reseal-hub --back --hub-stopped` 重封回保险箱 key：远程期间 hub 用自己的 key 封的聊天副本、活页 key、试用对话，内嵌下只用保险箱 key 开。这条命令要临时同时拿着两把 key（hub 的环境里有自己的；保险箱 key 照第 2 步只在核心上，只给这一条命令）。
 
@@ -1621,6 +1627,55 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 | 信息 | 一次真的 Claude Code 首轮就有约 2 万 token（主要是缓存写入），全算进人和组织的预算。第一轮按假用量设的预算，真流量一轮就超 | 设预算时按真量估 |
 
 **收尾**：PR 开完以后，先吊销了那张通行证（续期前后是同一个 id，吊销后 `verify` 答 `revoked`），再经 hub 删了核心里的这份来源（核心库 0 行、来源列表为空）；环境里令牌和通行证的文件都删了，进程都停了，目录留着。长期令牌本身在上游一年内有效，账号主人可以在自己的 Claude 账号设置里撤销它。
+
+#### P2a 数据搬运和导回
+
+`ccquota credgate migrate --hub <库> --core <库>`：把核心的行从 hub 的库搬进核心的库；加 `--back` 反过来，核心 → hub（切回内嵌之前）。两端各是一个 SQLite 路径、一个 `postgres://` 地址，或 `env:<变量名>`（地址从环境变量读，不出现在命令行和 `ps` 里）。**不读 `CCQUOTA_DB_URL`**：那个变量一个进程只能指一个库，搬运有两个。源库只读打开、不跑建表和迁移。往核心搬时，目标库不存在就建（和 `serve` / `hub` 启动时建的一样），所以核心第一次启动之前就能搬；`--back` 时目标是 hub 的库，必须已经存在，打开时不跑建表、迁移和回填。两端要是同一个 `ccquota` 版本：源有、目标缺的列直接拒绝。两端是不是同一个库按库本身判（SQLite 看文件的设备号和 inode，符号链接、相对路径都认得出；Postgres 看服务器（启动时间、端口）、库的 oid 和来源表的 oid，不看任何名字），不按写法判。**往核心搬时目标看起来是 hub 的库就拒绝**（`ErrMoveTargetIsHub`：`endpoints` 或 `hub_users` 有行——核心从不写这两张），在任何建表、迁移之前判，防的是 `--hub` 和 `--core` 填反；**目标已经有来源时（再切一次：核心库里已经有来源），往核心搬也要 `--yes`**。
+
+**搬哪些表**（`store.CredMoveTables`，顺序就是「不导回的影响」的顺序）：
+
+| 表 | 两边都有的行怎么判 | 备注 |
+|---|---|---|
+| `fleet_cred_key` | 一样就跳过；同一把数据 key（`created_at` 相同）后来重新包过的（`rewrapped_at` 晚，可能换了 KMS key）算新；别的不一样是冲突，**冲突时整趟一行都不写**（`KeyConflict`：密文换一把数据 key 就打不开）。目标已经有来源时，**一边有这一行（KMS）、另一边没有（环境变量里的 key）也是钥匙冲突**，同样一行都不写——两种封法的密文互相打不开 | 目标库还没有任何来源时（核心先启动过、用 KMS 自己生成了一把数据 key），用源的替换它、或在源没有时删掉它，报告最后一行要求重启核心——这是无条件的：核心拿不到 hub 那把 KMS key、或两边一边 KMS 一边环境变量的 key 时，重启之后照样打不开（§5.8 N4）；所以 A0 就给核心配 hub 同一把保险箱 key |
+| `fleet_credentials` | 先看 `created_at`（晚的新：删掉又重存的来源从 version 1 重来，它仍是新的那份），再看 `version`，再看 `updated_at` | `--prune` 删目标里源已经没有的（删了的来源）。`pool_id` 为空和它的默认池算同一个值（`hub_orgs.go`：空就是默认池，启动时会补写） |
+| `fleet_session_creds` | 合并：签发的内容必须一样（否则冲突）；到期、续期取晚的，吊销哪边有就留哪边的 | 所以远程期间的续期和吊销、内嵌期间的吊销都不丢 |
+| `fleet_cred_revocations` | `revoked_at` 晚的新 | `--prune` 删源里已经撤销了的吊销 |
+| `pool_usage` | **按 id**：同 id 同内容跳过，同 id 不同内容是冲突 | hub 在远程期间按 id 把核心的账本拷进自己的库（`CredgateLedgerTick`），两边必须是同一个 id 空间；Postgres 上插完把序列推到最大 id |
+| `fleet_person_usage` | `tokens`、`requests` 大的新 | 已不再写入，留着历史 |
+| `fleet_session_binds` | `rev` 大的新，同 rev 看 `updated_at` | |
+| `fleet_codex_affinity` | `expires_at` 晚的新 | |
+| `fleet_pool_login_used` | `expires_at` 晚的新 | 防重放的一次性登录 |
+| `subscription_capacity_revisions` / `_head` | 修订按号，内容不变；head 取大的修订号 | |
+| `fleet_credential_quota` | `at` 晚的新 | |
+| `fleet_cred_audit` | **按内容**（除 id 以外的每一列）：目标里同样内容的行有几行，就少搬几行 | `--audit-since 48h` 只看近 48 小时（切换窗口里用；核心判读数合格只看 1 小时内的租约审计） |
+| `limit_snapshots` / `quota_snapshots` | 前者按内容，后者按主键 | 只搬记在某个来源身份下的读数：身份要解开密文才算得出，这里取 `fleet_credential_quota` 里出现过的身份（读过额度的来源） |
+
+**不搬的**：`credgate_*`（调用方、key、推送的文档、事件、重放表）是核心自己的，hub 不用；`fleet_revocations`（和证书吊销共用的那张单）核心不读；`fleet_settings` 等 hub 的表由推送交给核心（§5.8 已定 2–4），不搬。`model_claims`、`accounts` 是 hub 的账号视图，不搬。
+
+**一次搬运**：每张表读两边、按上表判，插入 / 更新（`--prune` 时还有删除）写进目标库，每 1000 个写入一个事务。**每个写入都和读到的比**：更新和删除只在目标那一行还是读到的值时生效（`WHERE` 带上判新旧的那几列，通行证是到期、续期、吊销三列），插入只在键还空着时生效（`ON CONFLICT DO NOTHING`）；读之后目标自己写过的行（续了 refresh token、续了通行证）不覆盖，计 `changed meanwhile`，退出码 1，再跑一次就按新的判。同龄不同内容的行不写、记冲突、最后非零退出，最多列 10 个键。写完马上**逐表重读一遍**：再搬一次还要写的行数必须是 0；再从源里随机挑 `--sample`（默认 20）个有键的行，两边各按键单独读一次，目标里的要么一样、要么更新。哪一张不对就在那一行写 `DIFFER`，退出码 1。每张表打印 `source N · target N · insert · update · only-target（或 delete）· kept-newer · conflict` 和用时；`--dry-run` 只读两边、打印同样的数，什么都不写。
+
+**幂等**：第二次跑只写源里新出现的、比目标新的行。所以**hub 正在服务时就能先搬一遍**（读的是那一刻的快照，各表之间不是同一个时刻，没关系；加 `--source-live`：写完之后的核对把源这期间新写的行报成「moved on since the read」，不算失败，冲突和 changed meanwhile 照样失败）；切换窗口里 hub 停写之后**再跑一遍**，只搬这期间的增量，窗口的长短看这一遍——第一遍的每表用时就是上限。
+
+**密文：原样搬，核心用同一把保险箱 key**（§8 第 8 条把 hub 自己的封存挪到 `CCQUOTA_FLEET_HUB_SEAL_KEY`，保险箱 key 整个交给核心）。来源的封存用 (主体, provider, 账号, 哪一半) 做附加数据，不带任何库的标识，所以同一把 key 在核心库里照样解得开；KMS 包着的数据 key（`fleet_cred_key`）一起搬，核心要有同一个 KMS key 的解密权限（或同一把 `CCQUOTA_FLEET_CRED_KEY`）。用 KMS 时核心启动就打开一行来源核对（`Envelope.check`），key 对不上就锁住、大声说；用 `CCQUOTA_FLEET_CRED_KEY` 时没有这一步，key 不对要到第一次租出才失败，所以搬完要租一次核对。没有选「搬的时候重新封」：那要搬运工具同时拿着新旧两把 key，多一个持有明文 key 的进程，换来的东西 §8 没要。
+
+**导回之后，远程期间签的通行证在内嵌下照样核验**：通行证的核验是「签名 + 库里那一行 + 吊销」（`credgate/pass.go` 的 `VerifyPass`）。导回把行和吊销带回来；签名要 hub 拿着核心签它用的 key——`CCQUOTA_FLEET_SESSION_CRED_KEY`（fcp-h1）和 `CCQUOTA_FLEET_RELAY_SIGN_KEY`（fcp-h2）。这两把本来就是 hub 的（第 2 步把它们挪到核心），回退时放回 hub 的环境。没导回时是「unknown pass」，key 不对时是「signature does not verify (not issued by this hub)」（P1 验收第 10 步看到的就是这一条）。中心代理按 resolve 交来的 `session_pub` 核 fcp-h2，同一把 key，不受影响。
+
+**没做的、要知道的**：
+
+- 删除只在 `--prune` 时、只对来源和吊销传过去；别的表没有删除这回事（绑定、亲和、读数只会变或过期）。`--prune` 只在目标不是正在写的那一边时用：切换窗口里（hub 停写、核心还没接流量）、导回时（核心已经不接流量）。一张表要删的超过目标那张表的五分之一（至少允许 1 行、最多 50 行），或者**源里一个来源都没有**（指到空的、新的或错的库）而这张表要删任何一行，这张表一行都不写、退出码 1（`prune refused`），确认无误再加 `--force`——指错库时的 `--prune` 是这里最大的破坏。小表删两三行也会被拦（4 行删 2 行），那是故意的：看一眼 dry run 列的键再 `--force`。
+- **导回的护栏**：`--back` 写的是 hub 的库，不加 `--yes` 就只是 dry-run；`--yes` 还要 `--hub-stopped`（人确认这个库上所有 hub 副本都停了），`--source-live` 不能同时给。工具自己再查两样：
+  - `--hub-url`：那个地址的 `/healthz` 答 **200** 就是 hub 还在服务，拒绝；答别的（入口在 hub 缩到 0 后答的 404 / 503）算没有 hub——hub 在跑、只是这一刻答 5xx 也会被当成停了（§5.8 N2），所以先确认 hub 一个副本都没有了；**根本没答上**（DNS、TLS、超时、连不上）说明不了 hub 停没停，拒绝，除非 `--hub-unsure-ok`。所以给集群内的服务或 pod 地址，不给入口。
+  - **Postgres 上问库**：`pg_stat_activity` 里这个库上除了搬运自己（`application_name` 是 `ccquota-credgate-migrate`）以外还有会话，就拒绝并列出来（pid、application_name、来源地址、状态）——一个忘了停的 hub 副本、一个定时任务都在里面；确认每个都不写才加 `--hub-unsure-ok`。**跑搬运要用 hub 自己的数据库角色，或带 `pg_read_all_stats` 的角色**：别的角色看别人的会话，`backend_type` 是 NULL，现在的检查会把它们滤掉、看不见在跑的 hub（§5.8「P2a 搬运工具」N1）。`--hub-unsure-ok` 现在同时放过探测和这一项（N3）。**SQLite 看不到别的进程开着这个文件**，只有 `--hub-stopped` 这句话和 `--hub-url` 的探测。
+  往核心搬不要这些（核心库在切换之前没人读），但核心已经有来源时要 `--yes`。
+- **搬的时候核心不能在跑**（往核心搬时、导回时都一样）：比较式写入看的是判新旧的那几列，有的写入不动它们——把来源挪到别的池（`SetCredentialPool`）不改 `version` / `updated_at`，读之后核心挪的池子会被源那份盖掉而不计 `changed meanwhile`（第二次核对 L1）。第一遍（hub 在服务、核心还没接流量）没有这个问题；窗口里和导回时核心都已经不接流量（导回前先停用调用方，见切换手册）。
+- **中途断了**：`--timeout`（默认 1 小时）到了、进程被杀、库断开——已经提交的批留着，没提交的不在；再跑一次，比较式写入保证只补没写完的，不重复。
+- **内存**：每张表一趟读进内存（目标的键或每行的摘要，加上要写的源行）。账本和审计大的库，`--audit-since` 先把审计限在窗口需要的那段；账本按 id 每行几十字节的摘要。
+- **账本 id 冲突**（`pool_usage` 的 `conflict <id>`）：远程期间 hub 自己也写了账本（不该有：远程接法下 hub 的账本只来自核心），或核心被别的 hub 写过。工具不替你改号，按这几步处理：① 在报告列出的 id 上两边各读一行比一比，确认是两条不同的用量（同一条用量只是列不同，就是版本不一致，先查版本）；② 在**写错的那一边**把它自己的那几行挪到两边都没用过的 id 上：`UPDATE pool_usage SET id = id + <两边最大 id 之和> WHERE id IN (…)`，Postgres 上再 `SELECT setval(pg_get_serial_sequence('pool_usage','id'), (SELECT MAX(id) FROM pool_usage))`；③ 再跑一次 `migrate`，那几行按新 id 补到对面，`conflict 0`。hub 在远程期间按 id 镜像核心的账本，所以挪的永远是不来自核心的那几行。
+- 读数只按 `fleet_credential_quota` 认身份：从没读过额度的来源的读数不搬——远程接法下本来就没人读池子额度（P1 第二轮「中」第 2 条），读数切过去以后重新读。
+
+**内嵌和中心代理为什么不变**：这是一个只有人手动跑才运行的子命令，不改任何路由、处理函数、启动路径和库表；hub、核心、中心代理的代码一处没改。store 加了 `OpenMoveEnd`（只给搬运用，两端各开各的）和 `CredMove`，写的都是核心自己的表（`TestCredMoveTablesNoDocs`：没有一张是推送文档读的表，所以不用唤醒推送）。
+
+测试：`TestCredMoveDryRunThenMove`（dry-run 不写；搬完逐表核对；第二次一行不写）、`TestCredMoveKeepsNewerTarget`（核心里换过的来源不被覆盖；两边各改一次同一个来源是冲突、不覆盖、非零；核心的续期和 hub 的吊销合并）、`TestCredMovePrune`、`TestCredMoveLedgerIDs`（同 id 不同行是冲突；hub 按 id 镜像之后再搬只补新的；目标下一行不撞已用的 id）、`TestCredMoveDataKey`、`TestCredMoveContentAndReadings`、`TestCredMoveSourceUntouched`、`TestCredMoveTablesNoDocs`、`TestCredMoveRestoredSource`（删了重存的来源两个方向都赢旧的高 version）、`TestCredMoveKeyConflictWritesNothing`、`TestCredMoveDataKeyRewrapped`、`TestCredMoveComparesWhatItRead`（读之后目标续的来源、占的键不被覆盖，计 changed）、`TestCredMovePruneLimit`、`TestCredMoveSourceLive`、`TestCredMoveTargetExisting`、`TestMoveIdentity`、`TestCredMoveTablesClassified`（`corestore.Store` 每个方法实际写的表——从 store 的源码读出它和它调用的函数里的 `INSERT INTO` / `UPDATE` / `DELETE FROM`——要么搬、要么写明为什么不搬）、`TestCredMoveKeySourceMismatch`（一边有数据 key 行、一边没有，两个方向都不写）、`TestCredMovePruneSmallTable`（4 行删 2 行被拦；从空的核心库导回，来源和吊销一行不删）、`TestCredMoveRefusesHubTarget`、`TestCredMoveTargetLacksColumn`、`TestMoveOtherSessions`（Postgres 上别的会话被列出、搬运自己的不列）（store，SQLite 和 Postgres 两条腿）；`TestCredMigrateRoundTrip`（api，真核心：内嵌带一个来源和一张通行证 → 搬进核心 → 核心解得开来源、远程接法下那张通行证核验通过 → 远程期间核心签新通行证、存新来源、吊销旧通行证 → 不导回就切回内嵌：新通行证是 unknown pass → `--back` 导回：新通行证有效、吊销还在、新来源租得出 → 再搬回核心：两张都有效）；`TestCredgateMigrateCLI`、`TestCredgateMigrateBackGuards`（`--back` 不加 `--yes` 不写、`--yes` 没有 `--hub-stopped` 拒绝、hub 答 200 拒绝、入口的 503 算停了、没答上拒绝（`--hub-unsure-ok` 放行）、`--source-live` 和 `--back --yes` 一起拒绝、符号链接指到同一个库拒绝、核心已有来源时没有 `--yes` 拒绝、两个库填反拒绝）。BREAK-IT `credgate-cutover-unmoved`。
 
 #### P2a 重新封存 hub 自己的密文
 
