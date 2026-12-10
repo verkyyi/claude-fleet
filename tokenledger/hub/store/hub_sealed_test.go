@@ -1,6 +1,7 @@
 package store
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -125,5 +126,37 @@ func TestHubSealedPageNoTable(t *testing.T) {
 		if ok, _ := s.d.tableExists(s.write, tb); ok {
 			t.Fatalf("%s was created", tb)
 		}
+	}
+}
+
+// TestOpenExisting: reseal-hub's open — an existing hub database opens and
+// reads as Open's would, with no schema pass; a missing SQLite file is an
+// error, never created.
+func TestOpenExisting(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "none.db")
+	if st, err := OpenExisting(missing); err == nil && pgLegNow == nil {
+		st.Close()
+		t.Fatal("a missing database was created")
+	}
+	path := filepath.Join(t.TempDir(), "hub.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if err := s.PutTrialConvo("gh:3", []byte("sealed"), now.Add(time.Hour), now); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	st, err := OpenExisting(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if c, err := st.TrialConvo("gh:3", now); err != nil || c == nil {
+		t.Fatalf("%v %v", c, err)
 	}
 }

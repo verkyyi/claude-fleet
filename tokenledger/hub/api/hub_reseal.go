@@ -109,6 +109,10 @@ func ResealHub(st *store.Store, from, to hubseal.Sealer, dry bool) ([]HubResealT
 	return out, nil
 }
 
-// WrongKey is a table whose every row opens under neither key: the key
-// given is most likely not the one that sealed them.
-func (t HubResealTable) WrongKey() bool { return t.Rows > 0 && t.Unopened == t.Rows }
+// WrongKey is a table where nothing moved and every row not already under
+// the target key opens under neither: the source key given is most likely
+// not the one that sealed them — on a first run (every row) and on a re-run
+// after a partial one (the rows left) alike.
+func (t HubResealTable) WrongKey() bool {
+	return t.Moved == 0 && t.Unopened > 0 && t.Unopened == t.Rows-t.Already
+}

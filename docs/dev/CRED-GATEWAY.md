@@ -1571,19 +1571,23 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 
 §8 第 8 条：内嵌时 hub 自己的封存（`hubSeal()`）就是保险箱，聊天副本（`hub_chat_mirrors.sealed`，一个人的 Codex 那份键是 `<主体>#codex`、封给同一个主体）、活页 key（`hub_partner_creds.enc_token`，`kind='livepage'`）、试用对话（`hub_trial_convos.sealed`）都封在保险箱 key 下；远程时 `hubSeal()` 只是 `CCQUOTA_FLEET_HUB_SEAL_KEY`。所以切换时这三张表的密文要从一把搬到另一把，切回内嵌时搬回来。
 
-`ccquota credgate reseal-hub [--db] [--back] [--dry-run | --hub-stopped [--hub-url URL]] [--force] [--wait 30s]`，在 hub 的机器上、对 hub 的库跑（`--db` / `CCQUOTA_DB` / `CCQUOTA_DB_URL` 和 hub 读法一样），**两把 key 都要在这条命令的环境里**：保险箱 key 照 hub 的读法，hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`。保险箱 key **只读地打开**：KMS 时库里必须已经有包好的数据 key（`fleet_cred_key`），没有就拒绝，不生成、不重新包、不写审计行；`--wait` 内 KMS 没解开就退出 1、什么都没读。两把一样就拒绝（远程下 hub 的 key 不能是保险箱的，⑤b）。不带 `--back`：保险箱 key → hub 的 key（切到远程）；带：反过来（切回内嵌）。
+`ccquota credgate reseal-hub [--db] [--back] [--dry-run | --hub-stopped [--hub-url URL] [--hub-unsure-ok]] [--expect-target-fp FP] [--force] [--wait 30s]`，在 hub 的机器上、对 hub 的库跑（`--db` / `CCQUOTA_DB` / `CCQUOTA_DB_URL` 和 hub 读法一样；打开时不跑建表、迁移和回填，`store.OpenExisting`，SQLite 文件不存在就报错、不新建），**两把 key 都要在这条命令的环境里**：保险箱 key 照 hub 的读法，hub 自己的 `CCQUOTA_FLEET_HUB_SEAL_KEY`。保险箱 key **只读地打开**：KMS 时库里必须已经有包好的数据 key（`fleet_cred_key`），没有就拒绝，不生成、不重新包、不写审计行；`--wait` 内 KMS 没解开就退出 1、什么都没读。两把一样就拒绝（远程下 hub 的 key 不能是保险箱的，⑤b）。不带 `--back`：保险箱 key → hub 的 key（切到远程）；带：反过来（切回内嵌）。
 
 每一行：目标 key 打得开就跳过（`already`：搬过了，或者之后用目标 key 写的）；源 key 打得开就解开、用目标 key 封（同一个主体、同一个用途）、写回——**只在这一行还是读到的那份密文时写**（`UPDATE … WHERE sealed = <读到的>`），之后又写过的不覆盖，计 `changed meanwhile`，退出 1，要再跑一次；两把都打不开的留着不动，计 `opens under neither`（不算失败）。每张表打印 `rows · moved · already · changed meanwhile · opens under neither`；`--dry-run` 只读、只解开，什么都不写。所以**可以重跑**，第二遍 `moved 0`。已经过期的（对话、副本过了 `expires_at`，活页 key 吊销了或过了 `until`）不读也不搬：hub 不会再打开它们。每次读 500 行；中途出错时，报告里到出错那一行为止的数都已经写好，再跑一次接着做。
 
-**几道护栏**：真写要 `--hub-stopped`（人确认这个库上所有 hub 副本都停了：内嵌的 hub 用保险箱 key 开、远程的用自己的 key 开，换到一半的它都当坏的），给了 `--hub-url` 时那个地址的 `/healthz` 还答就拒绝。**一张有行的表一行都打不开**（`opens under neither` 等于 `rows`）时退出 1——多半是 key 给错了、或者指错了库，确认是预期的才加 `--force`。写完以后**自动再读一遍**，还有要搬的就退出 1（这期间有人写过，hub 没真停）。
+**几道护栏**：
+- 真写要 `--hub-stopped`（人确认这个库上所有 hub 副本都停了：内嵌的 hub 用保险箱 key 开、远程的用自己的 key 开，换到一半的它都当坏的）。给了 `--hub-url` 时探 `/healthz`：答 **200** 是 hub 还在服务，拒绝；答别的（hub 缩到 0 以后入口答的 404 / 503）算没有 hub；**根本没答上**（DNS、TLS、超时）说明不了什么，拒绝，除非 `--hub-unsure-ok`。所以给集群内的服务或 pod 地址。
+- **钥匙指纹**：每次运行都打印两把 key 的指纹（`keys — vault key fp … · CCQUOTA_FLEET_HUB_SEAL_KEY fp …`：key 的 HMAC-SHA256 前 8 字节，十六进制，一点 key 都不带）。`--fingerprint` 只打印这里有的 key 的指纹就退出（KMS 时数据 key 从 `--db` 的 `fleet_cred_key` 解开），在 hub **之后要跑的环境**里跑它，把目标那把的指纹交给 `--expect-target-fp`：对不上就退出 1、什么都不写。防的是这条命令手里的 `CCQUOTA_FLEET_HUB_SEAL_KEY` 和之后部署给 hub 的不是同一把（打错、Secret 重建）——那样全部「moved」、退出 0，远程 hub 却一样都打不开；`--back` 时目标是保险箱 key，同理比对核心环境里的。
+- **没有一行搬得动、剩下的全打不开**（`moved 0`，`opens under neither` 等于 `rows` 减 `already`——第一次跑是整张表，部分跑过之后是剩下的那些）时退出 1——多半是源 key 给错了、或者指错了库。剩下的确实是早就打不开的那几行（重跑时会这样）才加 `--force`。
+- 写完以后**自动再读一遍**，还有要搬的就退出 1（这期间有人写过，hub 没真停）。
 
 **为什么三样都重封，不只聊天副本**（§8 原话是「只有聊天镜像需要迁移」）：三张表同一种封法、同一段代码，多两张表不多一行逻辑；而不重封的代价都落在人身上——活页 key 打不开时 hub 会重新开通一次（`fleet_schedule_delivery.go`：一次外部调用，可能失败，失败就这次推送发不出去），试用对话打不开就是那个人回来时对话没了（最长 24 小时）。重封之后都不用发生。两把都打不开的行仍照原来的路子自己恢复：聊天副本下一次读到家机就替换，活页 key 重新开通，试用对话 24 小时内过期。
 
 **什么时候跑**：在切换窗口里，**hub 停着的时候**（和 `credgate migrate` 的第二遍同一个窗口）。内嵌的 hub 还在服务时跑会把它自己还在用的密文换成它打不开的；远程的 hub 已经起来时跑，没换过来的那一刻它会把活页 key 当成打不开、重新开通（写回会被 `changed meanwhile` 挡住，不覆盖它新的，但白开通了一次）。切到远程：停 hub → `migrate` 第二遍 → `reseal-hub` → 带远程变量起 hub。切回：停 hub → `migrate --back` → `reseal-hub --back` → 去掉远程变量起 hub。切回时保险箱 key 照第 2 步只在核心上，要临时给这一条命令（KMS 时是 hub 机器上能解那个 KMS key 的身份；之后内嵌的 hub 本来就要拿回它）。
 
-**内嵌和中心代理为什么不变**：只有人手动跑才运行的一个子命令；hub、核心、中心代理的路由、处理函数、启动路径和库表一处没改，`hubSeal()` 不变。store 加了 `HubSealedPage` / `SwapHubSealed`（只读写这三张表的那一列；`TestHubSealedTablesNoDocs`：没有一张是推送文档读的表，不唤醒推送），api 加了 `ResealHub`（只被这个子命令调用）。
+**内嵌和中心代理为什么不变**：只有人手动跑才运行的一个子命令；hub、核心、中心代理的路由、处理函数、启动路径和库表一处没改，`hubSeal()` 不变。store 加了 `HubSealedPage` / `SwapHubSealed`（只读写这三张表的那一列；`TestHubSealedTablesNoDocs`：没有一张是推送文档读的表，不唤醒推送）和 `OpenExisting`（只被这个子命令调用），api 加了 `ResealHub`（同上），credvault / hubseal 加了只读的 `Fingerprint`（没有别的调用方）。
 
-测试：`TestHubSealedRowsAndSwap`（分页、过期 / 吊销的不读）、`TestHubSealedTablesNoDocs`、`TestHubSealedPageNoTable`（没有这几张表的库什么都不建）（store，SQLite 和 Postgres 两条腿）；`TestResealHubRoundTrip`（api：内嵌下三张表各有保险箱 key 封的行、另有一行两把都打不开 → dry-run 不写 → 重封后远程接法的 `hubSeal()` 打得开、第二遍 `moved 0` → 远程期间用 hub 的 key 写一行 → `--back` 后内嵌打得开五行，打不开的那行始终计数、不动）；`TestResealHubPages`（超过一页的行全搬、过期的跳过、一行都打不开的表说出来）；`TestCredgateResealCLI`（没有 hub 的 key、没有保险箱 key、两把一样都拒绝；不加 `--hub-stopped` 不写、hub 还答拒绝；dry-run、搬、自动再读、重跑、`--back`；key 给错时非零、`--force` 才过；输出里没有 key）、`TestCredgateResealKMSNoKey`（KMS 下库里没有数据 key 就拒绝，什么都不装）。BREAK-IT `credgate-cutover-hub-sealed`。
+测试：`TestHubSealedRowsAndSwap`（分页、过期 / 吊销的不读）、`TestHubSealedTablesNoDocs`、`TestHubSealedPageNoTable`（没有这几张表的库什么都不建）、`TestOpenExisting`（不存在的文件不建；已有的库照读）（store，SQLite 和 Postgres 两条腿）；`TestResealHubRoundTrip`（api：内嵌下三张表各有保险箱 key 封的行、另有一行两把都打不开 → dry-run 不写 → 重封后远程接法的 `hubSeal()` 打得开、第二遍 `moved 0` → 远程期间用 hub 的 key 写一行 → `--back` 后内嵌打得开五行，打不开的那行始终计数、不动）；`TestResealHubPages`（超过一页的行全搬、过期的跳过、一行都打不开的表说出来）；`TestCredgateResealCLI`（没有 hub 的 key、没有保险箱 key、两把一样都拒绝；不加 `--hub-stopped` 不写、hub 答 200 拒绝、入口的 503 算停了、没答上拒绝（`--hub-unsure-ok` 放行）；`--fingerprint` 打印指纹、不带 key，`--expect-target-fp` 对不上不写、对上了照搬；dry-run、搬、自动再读、重跑、`--back`；key 给错时非零、`--force` 才过；输出里没有 key）、`TestHubResealWrongKeyPartial`（部分跑过之后剩下的全打不开也算 key 错）、`TestCredgateResealKMSNoKey`（KMS 下库里没有数据 key 就拒绝，什么都不装）。BREAK-IT `credgate-cutover-hub-sealed`。
 
 ### 最费工的部分和风险
 

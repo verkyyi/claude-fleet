@@ -343,6 +343,26 @@ func NewSealer(key []byte) (*Sealer, error) {
 	return &Sealer{aead: aead, key: append([]byte(nil), key...)}, nil
 }
 
+// Fingerprint names the key without giving it away: the first 8 bytes of
+// HMAC-SHA256(key, "fleet-key-fingerprint"), hex — two places holding the
+// same key print the same 16 characters, and nothing of the key follows.
+func (s *Sealer) Fingerprint() string {
+	if s == nil {
+		return ""
+	}
+	m := hmac.New(sha256.New, s.key)
+	m.Write([]byte("fleet-key-fingerprint"))
+	return fmt.Sprintf("%x", m.Sum(nil)[:8])
+}
+
+// Fingerprint is the vault key's (Sealer.Fingerprint); "" without one.
+func (v *Vault) Fingerprint() string {
+	if v == nil {
+		return ""
+	}
+	return v.Sealer.Fingerprint()
+}
+
 // forPerson is a Sealer under a key of principal's own, derived from this one
 // (HMAC-SHA256 over the purpose and the principal): what it seals opens only
 // under the same principal and purpose, whatever additional data says.

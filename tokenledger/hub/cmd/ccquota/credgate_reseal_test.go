@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/api"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -91,7 +92,34 @@ func TestCredgateResealCLI(t *testing.T) {
 	if _, err = run("--hub-stopped", "--hub-url", live.URL); err == nil || !strings.Contains(err.Error(), "a hub answers") {
 		t.Fatalf("a live hub: %v", err)
 	}
-	if out, err = run("--hub-stopped"); err != nil || !opensUnder(own) || opensUnder(vault) || !strings.Contains(out, "nothing left to move") {
+	// /healthz: an ingress's 503 is no hub; no answer at all cannot tell
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer front.Close()
+	if err := resealHubProbe(front.URL, false, &bytes.Buffer{}); err != nil {
+		t.Fatalf("an ingress's 503 refused: %v", err)
+	}
+	gone := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	goneURL := gone.URL
+	gone.Close()
+	if _, err = run("--hub-stopped", "--hub-url", goneURL); err == nil || !strings.Contains(err.Error(), "did not answer") || !opensUnder(vault) {
+		t.Fatalf("no answer taken as stopped: %v", err)
+	}
+	if err := resealHubProbe(goneURL, true, &bytes.Buffer{}); err != nil {
+		t.Fatalf("--hub-unsure-ok: %v", err)
+	}
+	// the target key's fingerprint: --fingerprint prints it, a wrong one refuses
+	fpOut, err := run("--fingerprint")
+	if err != nil || !strings.Contains(fpOut, hubseal.EnvKey+" fp ") || !strings.Contains(fpOut, "vault key fp ") {
+		t.Fatalf("--fingerprint: %v\n%s", err, fpOut)
+	}
+	hfp := hubseal.Fingerprint(own)
+	if len(hfp) != 16 || !strings.Contains(fpOut, hfp) || strings.Contains(fpOut, b64(hk)) {
+		t.Fatalf("fingerprint %q\n%s", hfp, fpOut)
+	}
+	if _, err = run("--hub-stopped", "--expect-target-fp", "0123456789abcdef"); err == nil || !strings.Contains(err.Error(), "nothing written") || !opensUnder(vault) {
+		t.Fatalf("a wrong target fingerprint: %v", err)
+	}
+	if out, err = run("--hub-stopped", "--expect-target-fp", hfp); err != nil || !opensUnder(own) || opensUnder(vault) || !strings.Contains(out, "nothing left to move") {
 		t.Fatalf("move: %v\n%s", err, out)
 	}
 	if out, err = run("--hub-stopped"); err != nil || !strings.Contains(out, "moved 0 · already 1") {
@@ -101,7 +129,7 @@ func TestCredgateResealCLI(t *testing.T) {
 	other := make([]byte, 32)
 	_, _ = rand.Read(other)
 	t.Setenv(hubseal.EnvKey, b64(other))
-	if _, err = run("--dry-run"); err == nil || !strings.Contains(err.Error(), "opens under either key") {
+	if _, err = run("--dry-run"); err == nil || !strings.Contains(err.Error(), "opens under neither key") {
 		t.Fatalf("a wrong key passed: %v", err)
 	}
 	if _, err = run("--dry-run", "--force"); err != nil {
@@ -143,5 +171,24 @@ func TestCredgateResealKMSNoKey(t *testing.T) {
 	defer st.Close()
 	if _, err := st.VaultKey(); !errors.Is(err, store.ErrNoVaultKey) {
 		t.Fatalf("a data key was installed: %v", err)
+	}
+}
+
+// TestHubResealWrongKeyPartial: after a partial run the rows left all opening
+// under neither key is still a wrong key; a run that moved some is not.
+func TestHubResealWrongKeyPartial(t *testing.T) {
+	for _, c := range []struct {
+		t    api.HubResealTable
+		want bool
+	}{
+		{api.HubResealTable{Rows: 3, Unopened: 3}, true},
+		{api.HubResealTable{Rows: 3, Already: 2, Unopened: 1}, true},
+		{api.HubResealTable{Rows: 3, Already: 1, Moved: 1, Unopened: 1}, false},
+		{api.HubResealTable{Rows: 3, Already: 3}, false},
+		{api.HubResealTable{}, false},
+	} {
+		if got := c.t.WrongKey(); got != c.want {
+			t.Fatalf("%+v: %v", c.t, got)
+		}
 	}
 }

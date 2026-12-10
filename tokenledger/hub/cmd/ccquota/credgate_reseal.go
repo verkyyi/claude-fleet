@@ -26,7 +26,9 @@ import (
 // reads it (CCQUOTA_FLEET_CRED_KMS_KEY_ID + the KMS identity, or
 // CCQUOTA_FLEET_CRED_KEY[_FILE]) and the hub's own.
 
-const credgateResealUsage = `ccquota credgate reseal-hub [--db PATH] [--back] [--dry-run | --hub-stopped [--hub-url URL]] [--force] [--wait 30s]
+const credgateResealUsage = `ccquota credgate reseal-hub [--db PATH] [--back] [--dry-run | --hub-stopped [--hub-url URL] [--hub-unsure-ok]]
+                          [--expect-target-fp FP] [--force] [--wait 30s]
+ccquota credgate reseal-hub --fingerprint [--db PATH]
 
   The hub's own sealed blobs (chat mirror, LivePage keys, trial conversations):
   vault key → CCQUOTA_FLEET_HUB_SEAL_KEY (at the switch to a remote core), or with
@@ -40,9 +42,20 @@ const credgateResealUsage = `ccquota credgate reseal-hub [--db PATH] [--back] [-
   --hub-stopped  required to write: every hub replica on that database is stopped (a
                  running embedded hub opens these blobs with the vault key, a running
                  remote one with its own — either reads the ones half-moved as broken)
-  --hub-url URL  also refuse while URL/healthz answers
-  --force        go on when a table's every row opens under neither key (a wrong key?)
+  --hub-url URL  also refuse while URL/healthz answers 200 (another status is not a hub —
+                 an ingress with nothing behind it; no answer at all cannot tell and is
+                 refused unless --hub-unsure-ok); give an in-cluster address
+  --expect-target-fp FP
+                 refuse (exit 1, nothing written) unless the key the blobs move TO has
+                 this fingerprint — the one --fingerprint prints where the hub will run
+  --fingerprint  print the fingerprint of each key here (CCQUOTA_FLEET_HUB_SEAL_KEY, the
+                 vault key — with KMS read off --db's wrapped data key) and exit; nothing
+                 of a key is in it
+  --force        go on when nothing moved and every row left opens under neither key
+                 (a wrong key?)
   --wait D       how long to wait for KMS to unwrap the vault's data key (30s)
+
+  Each run prints both keys' fingerprints. The database is opened with no schema pass.
 
   The vault key is read as the hub reads it, but nothing is installed or written: with
   KMS the database must already hold the wrapped data key, and no audit row is added.
@@ -58,7 +71,10 @@ func credgateResealTo(args []string, out io.Writer) error {
 	back := fs.Bool("back", false, "hub's own key → vault key (going back to embedded)")
 	dry := fs.Bool("dry-run", false, "open and count, write nothing")
 	stopped := fs.Bool("hub-stopped", false, "every hub replica on the database is stopped")
-	hubURL := fs.String("hub-url", "", "refuse while this hub's /healthz answers")
+	hubURL := fs.String("hub-url", "", "refuse while this hub's /healthz answers 200")
+	unsureOK := fs.Bool("hub-unsure-ok", false, "go on when the /healthz probe gets no answer at all")
+	expectFP := fs.String("expect-target-fp", "", "the target key's fingerprint; refuse on another")
+	fpOnly := fs.Bool("fingerprint", false, "print each key's fingerprint and exit")
 	force := fs.Bool("force", false, "go on when every row of a table opens under neither key")
 	wait := fs.Duration("wait", 30*time.Second, "how long to wait for KMS")
 	if err := fs.Parse(args); err != nil {
@@ -68,6 +84,9 @@ func credgateResealTo(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if *fpOnly {
+		return resealFingerprints(out, hs, ok, *dbFlag, *wait)
+	}
 	if !ok {
 		return fmt.Errorf("credgate reseal-hub: %s is not set — the hub's own key is one end of the move", hubseal.EnvKey)
 	}
@@ -75,7 +94,7 @@ func credgateResealTo(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(path)
+	st, err := store.OpenExisting(path)
 	if err != nil {
 		return err
 	}
@@ -92,15 +111,22 @@ func credgateResealTo(args []string, out io.Writer) error {
 			return errors.New("credgate reseal-hub: stop every hub replica on this database first, then add --hub-stopped (or --dry-run)")
 		}
 		if *hubURL != "" {
-			if err := resealHubAnswers(*hubURL); err != nil {
+			if err := resealHubProbe(*hubURL, *unsureOK, out); err != nil {
 				return err
 			}
 		}
 	}
 	var from, to hubseal.Sealer = vault, hs
 	way := "vault key → " + hubseal.EnvKey
+	targetFP := hubseal.Fingerprint(hs)
 	if *back {
 		from, to, way = hs, vault, hubseal.EnvKey+" → vault key"
+		targetFP = vault.Fingerprint()
+	}
+	fmt.Fprintf(out, "credgate reseal-hub: keys — vault key fp %s · %s fp %s\n", vault.Fingerprint(), hubseal.EnvKey, hubseal.Fingerprint(hs))
+	if *expectFP != "" && !strings.EqualFold(strings.TrimSpace(*expectFP), targetFP) {
+		return fmt.Errorf("credgate reseal-hub: the target key's fingerprint is %s, not %s — the blobs would move to a key the hub will not have; nothing written",
+			targetFP, strings.TrimSpace(*expectFP))
 	}
 	mode := "move"
 	if *dry {
@@ -119,8 +145,8 @@ func credgateResealTo(args []string, out io.Writer) error {
 		}
 	}
 	if len(wrong) > 0 && !*force {
-		return fmt.Errorf("credgate reseal-hub: no row of %s opens under either key — is this the hub's database, and are these its keys? (--force to go on)",
-			strings.Join(wrong, ", "))
+		return fmt.Errorf("credgate reseal-hub: in %s nothing moved and every row left opens under neither key — is this the hub's database, and are these its keys? "+
+			"(--force to go on, if those rows are known to open under neither)", strings.Join(wrong, ", "))
 	}
 	for _, t := range rep {
 		if t.Changed > 0 {
@@ -192,13 +218,65 @@ func resealVault(st *store.Store, wait time.Duration) (*credvault.Vault, error) 
 		"or CCQUOTA_FLEET_CRED_KEY[_FILE]) — the vault key is the other end of the move; give it to this one command")
 }
 
-// resealHubAnswers refuses while a hub answers at url.
-func resealHubAnswers(url string) error {
+// resealHubProbe asks url/healthz whether a hub still serves: a 200 is a
+// hub (refused); another status is something in front of no hub (an ingress
+// after the hub was scaled to 0); no answer at all cannot tell — refused
+// unless unsureOK.
+func resealHubProbe(url string, unsureOK bool, out io.Writer) error {
 	c := &http.Client{Timeout: 3 * time.Second}
 	resp, err := c.Get(strings.TrimRight(url, "/") + "/healthz")
 	if err != nil {
-		return nil
+		if unsureOK {
+			fmt.Fprintf(out, "credgate reseal-hub: %s/healthz did not answer (%v) — --hub-unsure-ok: taken as stopped\n", url, err)
+			return nil
+		}
+		return fmt.Errorf("credgate reseal-hub: %s/healthz did not answer (%v) — that does not say the hub is stopped; "+
+			"fix the address (an in-cluster one), or add --hub-unsure-ok", url, err)
 	}
 	resp.Body.Close()
-	return fmt.Errorf("credgate reseal-hub: a hub answers at %s (%s) — stop it first", url, resp.Status)
+	if resp.StatusCode == http.StatusOK {
+		return fmt.Errorf("credgate reseal-hub: a hub answers at %s (%s) — stop it first", url, resp.Status)
+	}
+	fmt.Fprintf(out, "credgate reseal-hub: %s/healthz answered %s, not a hub's 200 — taken as stopped\n", url, resp.Status)
+	return nil
+}
+
+// resealFingerprints prints each key's fingerprint found here — to compare
+// the place reseal-hub runs with the place the hub will run.
+func resealFingerprints(out io.Writer, hs hubseal.Sealer, hsOK bool, dbFlag string, wait time.Duration) error {
+	n := 0
+	if hsOK {
+		fmt.Fprintf(out, "%s fp %s\n", hubseal.EnvKey, hubseal.Fingerprint(hs))
+		n++
+	}
+	if os.Getenv("CCQUOTA_FLEET_CRED_KMS_KEY_ID") != "" {
+		path, err := resolveExistingDB(dbFlag)
+		if err != nil {
+			return err
+		}
+		st, err := store.OpenExisting(path)
+		if err != nil {
+			return err
+		}
+		defer st.Close()
+		v, err := resealVault(st, wait)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "vault key (KMS data key) fp %s\n", v.Fingerprint())
+		n++
+	} else if key, ok, err := credvault.LoadKey(os.Getenv); err != nil {
+		return err
+	} else if ok {
+		sl, err := credvault.NewSealer(key)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "vault key fp %s\n", sl.Fingerprint())
+		n++
+	}
+	if n == 0 {
+		return fmt.Errorf("credgate reseal-hub --fingerprint: no key here (%s, CCQUOTA_FLEET_CRED_KMS_KEY_ID or CCQUOTA_FLEET_CRED_KEY[_FILE])", hubseal.EnvKey)
+	}
+	return nil
 }
