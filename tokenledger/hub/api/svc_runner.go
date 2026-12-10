@@ -316,7 +316,7 @@ func (s *Server) svcRunSpec(w http.ResponseWriter, r *http.Request, run store.Sv
 		// clock, its longest life; the job is spent on the pass the core
 		// minted, and a pass the job cannot be spent on is revoked again
 		pc, tok, err := s.cred().MintPass(credgate.Claims{Sub: run.Principal, WorkerID: worker, WorkerKey: worker,
-			Machine: "svc-run", Svc: run.Principal, Tenant: run.Tenant, Run: run.Ref()},
+			Machine: svcRunMachine, Svc: run.Principal, Tenant: run.Tenant, Run: run.Ref()},
 			credgate.MintRequest{Providers: []string{engine}, TTL: remotePassTTL(exp.Sub(now)), Kind: credgate.PassKindH2}, now)
 		if err == nil && (tok == "" || pc.ID == "") {
 			err = ErrRemoteHubPass
@@ -459,6 +459,10 @@ func (s *Server) svcRemoteMintFailed(run store.SvcRun, attempt int, err error, n
 	}
 	s.svcEnvEnd(run.ID, attempt, "no pass from the core", now)
 }
+
+// svcRunMachine is the machine a service run's pass claims (svcDispatch
+// makes its documents current with the same key set as this mint).
+const svcRunMachine = "svc-run"
 
 // svcErrCoreRefused is a run whose pass the remote core explicitly refused
 // (revoked, no source it may use, a policy that closes it) — a verdict, not

@@ -741,6 +741,19 @@ func (s *Server) svcDispatch(ctx context.Context, now time.Time) {
 		if s.credRefusedFor(p) {
 			continue
 		}
+		// and ask the core, as the pass's own mint will (remote only, L8): a
+		// refusal another replica's mint met is met here too, before a run
+		// is started — the leader learns it now, not at its next pass. The
+		// same key set as svcRunner's mint, so one query while nothing moved
+		if s.CredRemote != nil {
+			if err := s.credDocsEnsure(ctx, p, svcRunMachine); err != nil {
+				log.Printf("svc runs: %s: not started: %v", p, err)
+				if credCoreUnreachable(err) {
+					return // the core is not answering: nothing else either
+				}
+				continue
+			}
+		}
 		claimed, err := s.Store.ClaimSvcRunsUpTo(p, s.svcMaxRunning(settings, p), free, now)
 		if free > 0 {
 			free -= len(claimed)
