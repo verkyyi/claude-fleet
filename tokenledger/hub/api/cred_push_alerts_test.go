@@ -354,7 +354,7 @@ func TestCredPushAlertsAlternatingFailures(t *testing.T) {
 			t0 := time.Now()
 			p.outcome(nil, nil, t0, t0, gen, gen)
 			keys := map[string]int{"policy " + bedrockOnKeyHub: 400}
-			p.sawIngress(keys, t0, time.Hour)
+			p.sawIngress(keys, t0, t0, time.Hour)
 			pass := func(at time.Time, ingress bool) {
 				var err error = &credDown{errors.New("core timed out")}
 				if ingress {
@@ -434,7 +434,7 @@ func TestCredPushAlertHoldByTime(t *testing.T) {
 		t.Fatal("no credgate_push_failing three minutes into the outage")
 	}
 	keys := map[string]int{"policy " + bedrockOnKeyHub: 400}
-	p.sawIngress(keys, at, time.Hour)
+	p.sawIngress(keys, at, at, time.Hour)
 	for i := 0; i < 2*credPushAlertHoldPasses; i++ {
 		at = at.Add(time.Second)
 		p.outcome(nil, &credIngress{keys: keys}, at, at, gen, gen)

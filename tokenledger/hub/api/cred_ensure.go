@@ -436,16 +436,27 @@ func (e *credEnsureState) took(hk string, read time.Time) {
 // follows: refused ones are marked (the earliest time kept), and every
 // record of a key this pass saw taken, from before its read, is cleared —
 // another replica's too.
-func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time) {
+//
+// unknown are keys the pass has no word on — what stands in front of the
+// core answered for them (credIngressRefused): neither taken nor refused,
+// whatever this replica and the record held of them stays (L1 of #5900's
+// second review: the pass with one such key used to skip passSaw whole).
+func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time, unknown map[string]bool) {
 	e.mu.Lock()
 	if read.Before(e.passRead) {
 		e.mu.Unlock()
 		return
 	}
 	e.passRead = read
+	prev := e.passRefused
 	e.passRefused = map[string]bool{}
 	for hk := range refused {
 		e.passRefused[hk] = true
+	}
+	for hk := range unknown {
+		if prev[hk] {
+			e.passRefused[hk] = true
+		}
 	}
 	var mark []string
 	for hk := range refused {
@@ -454,12 +465,12 @@ func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time
 		}
 	}
 	for hk, r := range e.refused {
-		if _, still := refused[hk]; !still && r.at.Before(read) {
+		if _, still := refused[hk]; !still && r.at.Before(read) && !unknown[hk] {
 			delete(e.refused, hk)
 		}
 	}
 	for hk := range e.since {
-		if _, still := refused[hk]; still {
+		if _, still := refused[hk]; still || unknown[hk] {
 			continue
 		}
 		if _, ens := e.refused[hk]; ens {
@@ -485,7 +496,7 @@ func (e *credEnsureState) passSaw(refused map[string]string, read, now time.Time
 		return
 	}
 	for hk := range all {
-		if _, still := refused[hk]; still || keep[hk] {
+		if _, still := refused[hk]; still || keep[hk] || unknown[hk] {
 			continue
 		}
 		if err := db.CredRefusedClear(hk, read); err != nil {
