@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"reflect"
@@ -1556,7 +1557,11 @@ func (s *Server) special(name string) (specialFn, bool) {
 			if err != nil {
 				return nil, err
 			}
-			if lim := top + credgate.FloorAhead; version > lim {
+			lim := top + credgate.FloorAhead
+			if top > math.MaxInt64-credgate.FloorAhead {
+				lim = math.MaxInt64 // never wraps negative (#5918 review 3)
+			}
+			if version > lim {
 				version = lim
 			}
 			now, err := st.SetCredgateDocFloor(table, version)
@@ -1572,6 +1577,12 @@ func (s *Server) special(name string) (specialFn, bool) {
 			var version int64
 			if err := decodeArgs(args, &key, &version); err != nil {
 				return nil, err
+			}
+			if version > s.cfg.Now().Add(MaxVersionAhead).UnixMicro() {
+				// as a push: a tombstone past the clock would lock the key,
+				// and lift the table's highest version a floor is held near
+				// (#5918 review 3)
+				return nil, &badArgs{"a document's version is past the core's clock"}
 			}
 			cur, err := get(key)
 			if err != nil {
