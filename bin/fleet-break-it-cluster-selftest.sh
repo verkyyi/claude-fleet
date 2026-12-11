@@ -1119,11 +1119,11 @@ drill_credgate_remote_train_reverts() {
   : > "$d/ov/kustomization.yaml"
   { sed -n -e '/^CREDGATE_CORE_KEYS=/p' -e '/^CREDGATE_SVC=/p' -e '/^CREDGATE_ID=/p' -e '/^CREDGATE_HARD=/p' -e '/^CREDGATE_SWITCHED=/p' "$f"
     sed -n '/^frozen() {/p' "$f"
-    for fn in need_settings gen from_ssm ensure_secrets render_overlay credgate_hold credgate_check credgate_core_image credgate_entry_prune apply_overlay credgate_switched; do
+    for fn in need_settings gen from_ssm ensure_secrets render_overlay credgate_hold credgate_check credgate_core_image credgate_entry_prune apply_overlay credgate_switched credgate_svc_ok; do
       sed -n "/^$fn() {/,/^}\$/p" "$f"
     done
   } > "$d/fn.sh"
-  for fn in need_settings ensure_secrets render_overlay credgate_hold credgate_check credgate_core_image credgate_push_ok credgate_entry credgate_entry_prune apply_overlay frozen; do
+  for fn in need_settings ensure_secrets render_overlay credgate_hold credgate_check credgate_core_image credgate_push_ok credgate_svc_ok credgate_entry credgate_entry_prune apply_overlay frozen; do
     grep -q "^$fn() {" "$f" || { WHY="bootstrap.sh has no $fn"; return 1; }
   done
   # every check and the core's move come BEFORE ensure_secrets, in both roads
@@ -1157,6 +1157,7 @@ drill_credgate_remote_train_reverts() {
         *"create secret generic "*)
           for a in "$@"; do case $a in --from-env-file=*) cp "${a#--from-env-file=}" "env.$MODE.$6";; esac; done ;;
         *"rollout status deploy/ccquota-credgate"*) [ ! -f fail.core-rollout ] ;;
+        *" exec deploy/ccquota-hub -c ccquota -- ccquota credgate svc-check"*) cat val.svc 2>/dev/null; [ ! -f fail.svc-check ] ;;
         *" exec "*) cat val.exec 2>/dev/null ;;
         *"CCQUOTA_FLEET_CREDGATE_URL"*) cat val.hubenv 2>/dev/null ;;
         *" get pods "*) cat val.pods 2>/dev/null ;;
@@ -1246,20 +1247,36 @@ drill_credgate_remote_train_reverts() {
       || { echo "core not moved onto HUB_IMAGE: $(cat calls)"; exit 1; }
     touch fail.core-rollout; (CREDGATE_REMOTE=1 credgate_core_image) && { echo "a core that did not come back passed"; exit 1; }
     rm -f fail.core-rollout
-    # — the hub first, the proxy only after its push reads ok
+    # — the service check (the cloud switch fell back on it): svc-check in a hub pod, its exit the verdict
+    printf "ok   svc:a standing pass: minted\nFAIL svc:b standing pass 1: gone\n" > val.svc
+    : > calls; CREDGATE_REMOTE=1 credgate_svc_ok || { echo "a passing svc-check failed the gate"; exit 1; }
+    grep -q "exec deploy/ccquota-hub -c ccquota -- ccquota credgate svc-check" calls || { echo "the service check did not run svc-check in a hub pod: $(cat calls)"; exit 1; }
+    touch fail.svc-check; (CREDGATE_REMOTE=1 credgate_svc_ok) && { echo "a failed svc-check passed the gate"; exit 1; }
+    rm -f fail.svc-check
+    # — the hub first, the proxy only after its push reads ok and every service in use is answered
     render() { echo "kind: Deployment"; }
     credgate_push_ok() { echo "push_ok" >> calls; [ ! -f fail.push ]; }
+    credgate_svc_ok() { echo "svc_ok" >> calls; [ ! -f fail.svc ]; }
     : > calls; CREDGATE_REMOTE=0 WORKERS=1 apply_overlay
     [ "$(grep -c "^k apply" calls)" = 1 ] && grep -q "^k apply -f [^ ]*$" calls || { echo "CREDGATE_REMOTE=0 apply changed: $(grep "^k apply" calls)"; exit 1; }
     : > calls; CREDGATE_REMOTE=1 WORKERS=1 apply_overlay
-    seq=$(grep -oE "^k apply .*-l .*|^k -n fleet-hub rollout status deploy/ccquota-hub|^push_ok" calls | sed -E "s/^k apply -f [^ ]+ /apply /" | tr "\n" "|")
-    [ "$seq" = "apply -l app!=ccquota-credproxy|k -n fleet-hub rollout status deploy/ccquota-hub|push_ok|apply -l app=ccquota-credproxy|" ] \
+    seq=$(grep -oE "^k apply .*-l .*|^k -n fleet-hub rollout status deploy/ccquota-hub|^push_ok|^svc_ok" calls | sed -E "s/^k apply -f [^ ]+ /apply /" | tr "\n" "|")
+    [ "$seq" = "apply -l app!=ccquota-credproxy|k -n fleet-hub rollout status deploy/ccquota-hub|push_ok|svc_ok|apply -l app=ccquota-credproxy|" ] \
       || { echo "remote apply order: $seq"; exit 1; }
     grep -q "create configmap ccquota-credgate-switched" calls || { echo "a complete hard pass wrote no switched marker"; exit 1; }
     : > calls; CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_PROXY_HOLD=1 apply_overlay
     grep -q "app=ccquota-credproxy" calls && { echo "CREDGATE_PROXY_HOLD=1 moved the proxy"; exit 1; }
     grep -q "ccquota-credgate-switched" calls && { echo "CREDGATE_PROXY_HOLD=1 marked the switch done"; exit 1; }
     grep -q "^push_ok" calls || { echo "CREDGATE_PROXY_HOLD=1 skipped the push check"; exit 1; }
+    grep -q "^svc_ok" calls || { echo "CREDGATE_PROXY_HOLD=1 skipped the service check"; exit 1; }
+    # a service the core does not answer stops the switch before the proxy, as a bad push does
+    touch fail.svc; : > calls; (CREDGATE_REMOTE=1 WORKERS=1 apply_overlay) && { echo "the proxy moved with a service unanswered"; exit 1; }
+    grep -q "die: the hub is on the core but a service in use is not answered" calls || { echo "a failed service check: not stopped at the gate: $(grep die: calls)"; exit 1; }
+    grep -q "app=ccquota-credproxy" calls && { echo "the proxy was applied with a service unanswered"; exit 1; }
+    grep -q "create configmap ccquota-credgate-switched" calls && { echo "a failed service check marked the switch done"; exit 1; }
+    : > calls; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_HARD=0 apply_overlay) || { echo "soft: a failed service check held an ordinary release"; exit 1; }
+    grep -q "app=ccquota-credproxy" calls || { echo "soft: a failed service check kept the proxy"; exit 1; }
+    rm -f fail.svc
     touch fail.push; : > calls; (CREDGATE_REMOTE=1 WORKERS=1 apply_overlay) && { echo "the proxy moved with the push not ok"; exit 1; }
     grep -q "app=ccquota-credproxy" calls && { echo "the proxy was applied with the push not ok"; exit 1; }
     grep -q "create configmap ccquota-credgate-switched" calls && { echo "a failed push marked the switch done"; exit 1; }
