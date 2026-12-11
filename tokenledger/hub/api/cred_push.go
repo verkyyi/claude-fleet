@@ -516,6 +516,13 @@ func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 		if err != nil {
 			return passOut{}, fmt.Errorf("version: %w", err)
 		}
+		if s.credPushed.wentBack(seq) {
+			// the version counter is below a pass this replica carried: the
+			// database went back under it (a restore; #5916 review M-F1) —
+			// nothing it remembers of the core holds any more
+			log.Printf("WARNING credgate push: the version counter went back to %d, below a pass this replica carried — what it remembered of the core is dropped", seq)
+			s.credForgetSeen()
+		}
 		settings, err := s.Store.FleetSettingsNow()
 		if err != nil {
 			return passOut{}, fmt.Errorf("translate: %w", err)
@@ -754,6 +761,29 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
+		// floorAt: a push or a drop the stamps did not explain was refused
+		// as stale — the table's floor is above v when the hub's counter
+		// went back (a database restored from a backup) or a caller set it
+		// ahead (#5916 review M-F1). Asked once a half; the pass then reads
+		// again past it instead of one version higher a try.
+		floorAsked, floorSeen := false, v
+		floorAt := func() int64 {
+			if floorAsked || s.credPushed.bumpOff(time.Now()) {
+				return floorSeen
+			}
+			floorAsked = true
+			fctx, cancel := context.WithTimeout(ctx, credPushTimeout)
+			f, err := half.floor(fctx, v)
+			cancel()
+			switch {
+			case err == nil && f > v:
+				log.Printf("WARNING credgate push: the core's %s floor is %d, above this hub's version %d (a restored database, or a floor set ahead) — the version jumps past it", half.name, f, v)
+				floorSeen = f
+			case credBumpUnsupported(err):
+				s.credPushed.bumpUnsupported(time.Now())
+			}
+			return floorSeen
+		}
 		// one call at a time, each its own outcome
 		call := func(op, k, sha string, do func(context.Context) error) bool {
 			if err := ctx.Err(); err != nil {
@@ -767,7 +797,7 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 			case err == nil:
 				r.wrote++
 			case errors.Is(err, corestore.ErrStaleDoc):
-				staleAt(v)
+				staleAt(floorAt())
 			case credIngressRefused(err):
 				var u *credgate.Unavailable
 				errors.As(err, &u)
@@ -836,9 +866,14 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 		// on any trouble the pass is what it was before L1 (trusted as the
 		// core holds it) and the floor is set again next pass
 		fctx, cancel := context.WithTimeout(ctx, credPushTimeout)
-		_, err = half.floor(fctx, v)
+		f, err := half.floor(fctx, v)
 		cancel()
 		switch {
+		case err == nil && f > v:
+			// the core's floor is above this read (M-F1): read again past it
+			log.Printf("WARNING credgate push: the core's %s floor is %d, above this hub's version %d (a restored database, or a floor set ahead) — the version jumps past it", half.name, f, v)
+			staleAt(f)
+			continue
 		case err == nil:
 		case credBumpUnsupported(err):
 			s.credPushed.bumpUnsupported(time.Now())
@@ -877,7 +912,9 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 				return r
 			}
 		}
-		if r.stale == 0 {
+		if r.stale == 0 && f >= v {
+			// a floor set below v (more than credgate.FloorAhead above what
+			// the table holds: a table with no document lately) is asked again
 			s.credPushed.floorSet(half.name, v)
 		}
 	}
@@ -1193,6 +1230,14 @@ func (p *credPushState) carried(seq int64, refused map[string]string) {
 // as the caller's own (credEnsureOwn) — the keys its core refused are
 // others' (a shared one is judged by what the core holds, as on the slow
 // path: anyStale covers one refused past the window). own nil: every key.
+// wentBack: seq is below the version of a whole pass this replica carried —
+// the counter only moves up, so the database went back (a restore).
+func (p *credPushState) wentBack(seq int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.fullOK && seq < p.fullSeq
+}
+
 func (p *credPushState) fullAt(v int64, own func(half, key string) bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
