@@ -102,6 +102,26 @@ def parse_ref(ref, want):
     return m.group(1), m.group(2), m.group(3)
 
 
+def read_or_stall(stream, n, side, what):
+    """stream.read(n), any transport failure a Stall of that side."""
+    try:
+        return stream.read(n) if n is not None else stream.read()
+    except (socket.timeout, TimeoutError, OSError, http.client.HTTPException, ValueError) as e:
+        raise Stall(side, f"{what}: {type(e).__name__}: {e}")
+
+
+def with_retries(fn, what, deadline_at, tries=4, backoff=2.0):
+    """fn() again after a Stall (no answer, reset, 5xx), up to `tries` times."""
+    for attempt in range(1, tries + 1):
+        try:
+            return fn()
+        except Stall as e:
+            if attempt == tries or time.time() > deadline_at:
+                raise
+            say(f"  ! {what}: {e} (try {attempt} of {tries})")
+            time.sleep(backoff * attempt)
+
+
 # ---------------------------------------------------------------- credentials
 
 def docker_creds(host, auth_file):
@@ -240,7 +260,8 @@ class Registry:
             r, stream = self.raw(method, url, h, body, read_body)
             if r.status == 401 and attempt == 1:
                 if stream is not None:
-                    stream.read()
+                    read_or_stall(stream, None, "destination" if self.push else "source", f"{method} 401 body")
+                    stream.close()
                 with self.auth_lock:
                     self._authorize(r.header("www-authenticate"))
                 continue
@@ -250,12 +271,16 @@ class Registry:
     # API --------------------------------------------------------------------
     def manifest(self, ref):
         r, _ = self.request("GET", f"/v2/{self.name}/manifests/{ref}", {"Accept": MANIFEST_TYPES})
+        if r.status >= 500 or r.status == 429:
+            raise Stall("destination" if self.push else "source", f"manifest {ref}: HTTP {r.status}")
         if r.status != 200:
             raise CopyError(f"{self.host}/{self.name}: manifest {ref}: HTTP {r.status} {r.body[:200]!r}")
         return r.body, (r.header("content-type") or "").split(";")[0].strip()
 
     def manifest_digest(self, ref):
         r, _ = self.request("HEAD", f"/v2/{self.name}/manifests/{ref}", {"Accept": MANIFEST_TYPES}, read_body=True)
+        if r.status >= 500 or r.status == 429:
+            raise Stall("destination" if self.push else "source", f"HEAD manifest {ref}: HTTP {r.status}")
         return r.header("docker-content-digest") if r.status == 200 else None
 
     def has_blob(self, digest):
@@ -271,20 +296,21 @@ class Registry:
         r, stream = self.request("GET", f"/v2/{self.name}/blobs/{digest}", h, read_body=False)
         hops = 0
         while r.status in (301, 302, 303, 307, 308):
-            stream.read()
+            read_or_stall(stream, None, "source", f"GET blob {short(digest)}: redirect body")
+            stream.close()
             loc = urllib.parse.urljoin(f"{self.scheme}://{self.host}/", r.header("location") or "")
             hops += 1
             if hops > 5:
                 raise CopyError(f"blob {short(digest)}: too many redirects")
             r, stream = self.raw("GET", loc, h, read_body=False)
         if r.status not in (200, 206):
-            body = stream.read(300) if stream else b""
+            body = read_or_stall(stream, 300, "source", f"GET blob {short(digest)}: error body") if stream else b""
             raise Stall("source", f"GET blob {short(digest)} from {offset}: HTTP {r.status} {body[:200]!r}")
         if offset and r.status == 200:
             # the source ignored the Range: skip what the destination already has
             left = offset
             while left:
-                got = stream.read(min(left, MIB))
+                got = read_or_stall(stream, min(left, MIB), "source", f"blob {short(digest)}: skipping to {offset}")
                 if not got:
                     raise Stall("source", f"blob {short(digest)}: ended while skipping to {offset}")
                 left -= len(got)
@@ -293,13 +319,36 @@ class Registry:
 
 # ---------------------------------------------------------------- blob copy
 
+class Realign(Exception):
+    """The destination's 416 said where the upload really stands."""
+
+    def __init__(self, nxt, detail):
+        super().__init__(detail)
+        self.nxt = nxt
+
+
+def parse_range(rng):
+    """The next offset a `Range: 0-<n>` names, or None. `0-0` is AMBIGUOUS — the
+    reference registry (distribution) answers it for an EMPTY session as well as
+    for one byte received — so it is read as 0: a PATCH from 0 to a session that
+    really holds a byte is answered 416 with the true Range (Realign)."""
+    m = re.fullmatch(r"(?:bytes=)?0-(\d+)", (rng or "").strip())
+    if not m:
+        return None
+    n = int(m.group(1))
+    return 0 if n == 0 else n + 1
+
+
 class BlobCopy:
+    BACKOFF = 2.0     # seconds × the stalls in a row (tests shorten it)
+
     def __init__(self, src, dst, digest, size, chunk, deadline_at, max_restarts=8):
         self.src, self.dst, self.digest, self.size = src, dst, digest, size
         self.chunk, self.deadline_at, self.max_restarts = chunk, deadline_at, max_restarts
         self.done = 0
         self.resumes = 0
         self.last_stall = None
+        self.mono = False         # the destination takes no chunk: one PUT per try
 
     def _check_deadline(self):
         if time.time() > self.deadline_at:
@@ -325,35 +374,36 @@ class BlobCopy:
             return None
         if r.status not in (204, 202, 200):
             raise Stall("destination", f"upload status of {short(self.digest)}: HTTP {r.status}")
-        rng = r.header("range")
-        nxt = 0
-        if rng:
-            m = re.fullmatch(r"(?:bytes=)?0-(\d+)", rng.strip())
-            if m:
-                nxt = int(m.group(1)) + 1
+        nxt = parse_range(r.header("range")) or 0
         return (self._location(r) if r.header("location") else loc), nxt
 
     def _monolithic(self, loc, head, stream, t0):
-        say(f"  ! {short(self.digest)}: the destination refused a chunked PATCH — one PUT (no resume)")
+        if not self.mono:
+            say(f"  ! {short(self.digest)}: the destination refused a chunked PATCH — one PUT (no resume)")
+            self.mono = True
         buf = bytearray(head)
         while len(buf) < self.size:
-            got = stream.read(min(self.size - len(buf), MIB))
+            got = read_or_stall(stream, min(self.size - len(buf), MIB), "source",
+                                f"read at {mib(len(buf))} MiB")
             if not got:
-                raise CopyError(f"blob {short(self.digest)}: source ended at {mib(len(buf))} of {mib(self.size)} MiB")
+                raise Stall("source", f"stream ended at {mib(len(buf))} of {mib(self.size)} MiB")
             buf += got
         stream.close()
         sep = "&" if "?" in loc else "?"
         r, _ = self.dst.request("PUT", f"{loc}{sep}digest={urllib.parse.quote(self.digest)}", {
             "Content-Type": "application/octet-stream", "Content-Length": str(len(buf))}, bytes(buf))
         if r.status not in (201, 204):
-            raise CopyError(f"blob {short(self.digest)}: monolithic PUT answered HTTP {r.status} {r.body[:200]!r}")
+            if r.status == 400 and b"DIGEST_INVALID" in r.body:
+                raise CopyError(f"blob {short(self.digest)}: the destination computed another digest — refused")
+            raise Stall("destination", f"monolithic PUT of {short(self.digest)}: HTTP {r.status} {r.body[:200]!r}")
         self.done = self.size
         return time.time() - t0
 
     def run(self):
         t0 = time.time()
         last_progress = t0
-        restarts = 0
+        restarts = 0              # stalls in a row with no byte gained (a resume that moved resets it)
+        mark = -1                 # self.done at the last stall
         loc = None
         stream = None
         while True:
@@ -364,6 +414,8 @@ class BlobCopy:
                     self.done = 0
                 if stream is None and self.done < self.size:
                     stream = self.src.open_blob(self.digest, self.done)
+                if self.mono:
+                    return self._monolithic(loc, b"", stream, t0)
                 while self.done < self.size:
                     self._check_deadline()
                     want = min(self.chunk, self.size - self.done)
@@ -385,6 +437,10 @@ class BlobCopy:
                     if r.status in (400, 411, 415, 416) and self.done == 0 and not self.resumes:
                         # a registry that takes no chunk: the whole blob in one PUT
                         return self._monolithic(loc, buf, stream, t0)
+                    if r.status == 416:
+                        nxt = parse_range(r.header("range"))
+                        raise Realign(nxt, f"PATCH {self.done}-{end}: HTTP 416, the session says "
+                                           f"{r.header('range') or 'nothing'}")
                     if r.status != 202:
                         raise Stall("destination", f"PATCH {self.done}-{end}: HTTP {r.status} {r.body[:200]!r}")
                     loc = self._location(r)
@@ -404,6 +460,24 @@ class BlobCopy:
                 if stream is not None:
                     stream.close()
                 return time.time() - t0
+            except Realign as e:
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+                    stream = None
+                restarts += 1
+                if e.nxt is None or e.nxt == self.done or restarts > self.max_restarts:
+                    say(f"  ! {short(self.digest)}: {e} — cannot realign, starting this blob over")
+                    loc = None
+                    self.done = 0
+                else:
+                    say(f"  ! {short(self.digest)}: {e} — realigning at {mib(e.nxt)} MiB")
+                    self.done = e.nxt
+                if restarts > 2 * self.max_restarts:
+                    raise CopyError(f"blob {short(self.digest)}: the destination's Range never agreed with ours ({e})")
+                continue
             except Stall as e:
                 self.last_stall = str(e)
                 if stream is not None:
@@ -412,7 +486,11 @@ class BlobCopy:
                     except Exception:
                         pass
                     stream = None
-                restarts += 1
+                if self.done > mark:
+                    mark = self.done      # a stall after progress: a fresh count
+                    restarts = 1
+                else:
+                    restarts += 1
                 if restarts > self.max_restarts:
                     raise CopyError(f"blob {short(self.digest)} ({mib(self.size)} MiB): gave up at {mib(self.done)} MiB "
                                     f"after {self.resumes} resumes — the {e.side} side stalled last: {e}")
@@ -422,7 +500,11 @@ class BlobCopy:
                         st = self._status(loc)
                     except Stall:
                         st = None
-                if st is None:
+                if self.mono:
+                    say(f"  ! {short(self.digest)}: {e} — one PUT again, from 0 (no resume without chunks)")
+                    loc = None
+                    self.done = 0
+                elif st is None:
                     say(f"  ! {short(self.digest)}: {e} — the upload session is gone, starting this blob over")
                     loc = None
                     self.done = 0
@@ -431,15 +513,15 @@ class BlobCopy:
                     say(f"  ! {short(self.digest)}: {e} — resuming at {mib(nxt)} MiB (had {mib(self.done)})")
                     self.done = nxt
                     self.resumes += 1
-                time.sleep(min(2 * restarts, 10))
+                time.sleep(min(self.BACKOFF * restarts, 10))
 
 
 # ---------------------------------------------------------------- the image
 
-def collect(src, digest):
+def collect(src, digest, deadline_at=float("inf")):
     """[(digest, bytes, media type)] of every manifest (children first, the top
     last) and {blob digest: size}; each manifest checked against its digest."""
-    body, mtype = src.manifest(digest)
+    body, mtype = with_retries(lambda: src.manifest(digest), f"manifest {short(digest)}", deadline_at)
     if "sha256:" + hashlib.sha256(body).hexdigest() != digest:
         raise CopyError(f"source manifest {short(digest)} does not hash to its digest")
     manifests, blobs = [], {}
@@ -447,7 +529,7 @@ def collect(src, digest):
     mtype = mtype or m.get("mediaType", "")
     if mtype in INDEX_TYPES or "manifests" in m:
         for child in m.get("manifests", []):
-            cbody, ctype = src.manifest(child["digest"])
+            cbody, ctype = with_retries(lambda: src.manifest(child["digest"]), f"manifest {short(child['digest'])}", deadline_at)
             if "sha256:" + hashlib.sha256(cbody).hexdigest() != child["digest"]:
                 raise CopyError(f"source manifest {short(child['digest'])} does not hash to its digest")
             cm = json.loads(cbody)
@@ -487,13 +569,13 @@ def main(argv=None):
     dst = Registry(dh, dn, True, a.auth_file, plain, a.stall)
     chunk = max(int(a.chunk_mib * MIB), 64 * 1024)
     try:
-        manifests, blobs = collect(src, sdigest)
+        manifests, blobs = collect(src, sdigest, deadline_at)
         total = sum(blobs.values())
         say(f"copy {short(sdigest)}: {len(manifests)} manifest(s), {len(blobs)} blob(s), {mib(total)} MiB "
             f"→ {dh}/{dn}:{dtag}")
         todo = []
         for d, size in sorted(blobs.items(), key=lambda kv: -kv[1]):
-            if dst.has_blob(d):
+            if with_retries(lambda: dst.has_blob(d), f"HEAD blob {short(d)}", deadline_at):
                 say(f"blob {short(d)} {size_str(size)}  skipped (already there)")
             else:
                 todo.append((d, size))
@@ -518,6 +600,9 @@ def main(argv=None):
                 except CopyError as e:
                     with lock:
                         errors.append(e)
+                except Exception as e:   # anything else stops the copy too — never a silent dead thread
+                    with lock:
+                        errors.append(CopyError(f"blob {short(d)} ({mib(size)} MiB): {type(e).__name__}: {e}"))
 
         threads = [threading.Thread(target=worker, daemon=True) for _ in range(max(1, min(a.jobs, len(todo) or 1)))]
         for t in threads:
@@ -546,7 +631,7 @@ def main(argv=None):
             else:
                 raise CopyError(f"PUT manifest {ref}: no success in 5 tries")
 
-        got = dst.manifest_digest(dtag)
+        got = with_retries(lambda: dst.manifest_digest(dtag), f"HEAD manifest {dtag}", deadline_at)
         if got != sdigest:
             raise CopyError(f"{dh}/{dn}:{dtag} answers {got or 'nothing'}, not {sdigest}")
         secs = time.time() - start
@@ -557,6 +642,9 @@ def main(argv=None):
         return 3
     except (CopyError, Stall) as e:
         print(f"fleet-registry-copy: {e}", file=sys.stderr)
+        return 1
+    except Exception as e:   # a bad answer (JSON, a header) — red and said, never a traceback alone
+        print(f"fleet-registry-copy: {type(e).__name__}: {e}", file=sys.stderr)
         return 1
 
 

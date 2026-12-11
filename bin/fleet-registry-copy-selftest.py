@@ -19,6 +19,12 @@ C  a source too slow for --deadline ⇒ exit 3, the message names the blob and
 D  a source blob that does not hash to its digest ⇒ refused by the
    destination, exit 1.
 E  no login for a registry that asks for one ⇒ exit 1, said; a bad ref ⇒ 2.
+G  a stall before the first chunk: the empty session's `0-0` (distribution's
+   answer) resumes at 0, never at byte 1; a `0-0` over real bytes is realigned
+   by the 416's Range.
+H  an exception in a worker that is not a Stall stops the copy, no manifest.
+I  resumes that each moved bytes do not count against the restart cap.
+J  a HEAD answered 5xx is retried.
 F  release-images.yml's hub-acr job copies with this script, not imagetools.
 """
 import base64
@@ -138,9 +144,10 @@ def make_handler(store, kind, port_box):
                     store.uploads.pop(u, None)
                     return self.send(404, b'{"errors":[{"code":"BLOB_UPLOAD_UNKNOWN"}]}')
                 n = len(store.uploads[u])
+                if store.fault("status-lie-0"):
+                    n = 0
+                # distribution's own answer: an EMPTY session says `0-0` too
                 h = {"Location": f"/v2/d/img/blobs/uploads/{u}", "Range": f"0-{n - 1}" if n else "0-0"}
-                if n == 0:
-                    h.pop("Range")
                 return self.send(204, b"", h)
             self.send(404)
 
@@ -167,7 +174,12 @@ def make_handler(store, kind, port_box):
             self.send_response(206 if rng else 200)
             self.send_header("Content-Length", str(len(part)))
             self.end_headers()
-            stall_at = len(part) // 2 if (start == 0 and len(part) > 1024 * 1024 and store.fault("src-stall")) else -1
+            stall_at = -1
+            if start == 0 and len(part) > 1024 * 1024:
+                if store.fault("src-stall-first"):
+                    stall_at = 0           # before the first byte: no chunk has reached the destination
+                elif store.fault("src-stall"):
+                    stall_at = len(part) // 2
             off = 0
             try:
                 while off < len(part):
@@ -257,6 +269,8 @@ def make_handler(store, kind, port_box):
         m = re.match(r"/v2/(.+)/blobs/(sha256:[0-9a-f]+)$", p)
         if m:
             d = m.group(2)
+            if store.fault("head-5xx"):
+                return self.send(503)
             return self.send(200 if d in store.blobs else 404)
         m = re.match(r"/v2/(.+)/manifests/(.+)$", p)
         if m:
@@ -385,6 +399,70 @@ with tempfile.TemporaryDirectory() as tmp:
                         "--plain-http", f"{sh},{dh}", "--chunk-mib", "1", "--stall", "5"])
     check(rc == 0 and d.tags.get("t") == digest and "one PUT" in out,
           "B2: a registry that refuses chunks gets each blob in one PUT, copy green")
+
+    # G (review #5926-1): an empty session's `0-0` is read as 0, never «byte 1 next»
+    s, d, sh, dh, digest, base, big, srvs = fresh()
+    s.faults["src-stall-first"] = 1
+    af = auth_file(tmp, sh, dh)
+    rc, out, err = run([f"{sh}/s/img@{digest}", f"{dh}/d/img:t", "--auth-file", af,
+                        "--plain-http", f"{sh},{dh}", "--chunk-mib", "1", "--stall", "1", "--jobs", "1"])
+    check(rc == 0 and d.tags.get("t") == digest, f"G: a stall before the first chunk (session `0-0`) resumes at 0, copy green ({err.strip()[-160:]})")
+    check("resuming at 0.0 MiB" in out and not any(m == "PATCH" and cr and cr.startswith("1-") for m, _, cr in d.log),
+          "G: no PATCH ever starts at byte 1")
+    # a session that holds bytes but says `0-0`: the PATCH from 0 gets 416 + the true Range ⇒ realigned
+    s, d, sh, dh, digest, base, big, srvs = fresh()
+    d.faults["dst-drop"] = 1
+    d.faults["status-lie-0"] = 1
+    af = auth_file(tmp, sh, dh)
+    rc, out, err = run([f"{sh}/s/img@{digest}", f"{dh}/d/img:t", "--auth-file", af,
+                        "--plain-http", f"{sh},{dh}", "--chunk-mib", "1", "--stall", "1", "--jobs", "1"])
+    check(rc == 0 and d.tags.get("t") == digest and "realigning at" in out,
+          f"G: an ambiguous `0-0` over real bytes realigns on the 416's Range, copy green ({err.strip()[-160:]})")
+
+    # H (review #5926-1): a worker's unexpected exception stops the copy — no manifest, no tag
+    s, d, sh, dh, digest, base, big, srvs = fresh()
+    af = auth_file(tmp, sh, dh)
+    real_run = frc.BlobCopy.run
+
+    def boom(self):
+        if self.digest == big:
+            raise OSError("synthetic socket failure outside a Stall")
+        return real_run(self)
+    frc.BlobCopy.run = boom
+    try:
+        rc, out, err = run([f"{sh}/s/img@{digest}", f"{dh}/d/img:t", "--auth-file", af,
+                            "--plain-http", f"{sh},{dh}", "--chunk-mib", "1", "--stall", "5"])
+    finally:
+        frc.BlobCopy.run = real_run
+    check(rc == 1 and "OSError" in err and frc.short(big) in err, f"H: a worker's OSError is red, naming the blob ({err.strip()})")
+    check("t" not in d.tags and not any(m == "PUT" and "/manifests/" in p for m, p, _ in d.log),
+          "H: no manifest written after a dead worker")
+
+    # I (review #5926-1): resumes that MOVE are not counted against the restart cap
+    s, d, sh, dh, digest, base, big, srvs = fresh()
+    d.faults["dst-drop"] = 12        # > max_restarts (8), each after progress
+    frc.BlobCopy.BACKOFF = 0.05
+    af = auth_file(tmp, sh, dh)
+    try:
+        rc, out, err = run([f"{sh}/s/img@{digest}", f"{dh}/d/img:t", "--auth-file", af,
+                            "--plain-http", f"{sh},{dh}", "--chunk-mib", "0.25", "--stall", "1", "--jobs", "1"])
+    finally:
+        frc.BlobCopy.BACKOFF = 2.0
+    check(rc == 0 and d.tags.get("t") == digest and re.search(r"resumed 1[2-9]×", out) is not None,
+          f"I: 12 resumes that each moved still end green ({err.strip()[-160:]})")
+
+    # J (review #5926-1): a HEAD answered 5xx at the start is asked again
+    s, d, sh, dh, digest, base, big, srvs = fresh()
+    d.faults["head-5xx"] = 2
+    af = auth_file(tmp, sh, dh)
+    frc_with_retries_backoff = frc.with_retries.__defaults__
+    frc.with_retries.__defaults__ = (4, 0.05)
+    try:
+        rc, out, err = run([f"{sh}/s/img@{digest}", f"{dh}/d/img:t", "--auth-file", af,
+                            "--plain-http", f"{sh},{dh}", "--chunk-mib", "1", "--stall", "5"])
+    finally:
+        frc.with_retries.__defaults__ = frc_with_retries_backoff
+    check(rc == 0 and d.tags.get("t") == digest and "(try 1 of 4)" in out, f"J: a 503 on HEAD blob is retried, copy green ({err.strip()[-160:]})")
 
     # E
     s, d, sh, dh, digest, base, big, srvs = fresh()
