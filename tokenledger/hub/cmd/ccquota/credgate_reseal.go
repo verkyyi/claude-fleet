@@ -42,9 +42,9 @@ ccquota credgate reseal-hub --fingerprint [--db PATH]
   --hub-stopped  required to write: every hub replica on that database is stopped (a
                  running embedded hub opens these blobs with the vault key, a running
                  remote one with its own — either reads the ones half-moved as broken)
-  --hub-url URL  also refuse while URL/healthz answers 200 (another status is not a hub —
-                 an ingress with nothing behind it; no answer at all cannot tell and is
-                 refused unless --hub-unsure-ok); give an in-cluster address
+  --hub-url URL  also refuse while URL/healthz answers 200 (a 404 / 421 is not a hub — an
+                 ingress with nothing behind it; a 5xx or no answer at all cannot tell and
+                 is refused unless --hub-unsure-ok); give an in-cluster address
   --expect-target-fp FP
                  refuse (exit 1, nothing written) unless the key the blobs move TO has
                  this fingerprint — the one --fingerprint prints where the hub will run
@@ -72,7 +72,7 @@ func credgateResealTo(args []string, out io.Writer) error {
 	dry := fs.Bool("dry-run", false, "open and count, write nothing")
 	stopped := fs.Bool("hub-stopped", false, "every hub replica on the database is stopped")
 	hubURL := fs.String("hub-url", "", "refuse while this hub's /healthz answers 200")
-	unsureOK := fs.Bool("hub-unsure-ok", false, "go on when the /healthz probe gets no answer at all")
+	unsureOK := fs.Bool("hub-unsure-ok", false, "go on when the /healthz probe cannot tell (a 5xx or another status, or no answer)")
 	expectFP := fs.String("expect-target-fp", "", "the target key's fingerprint; refuse on another")
 	fpOnly := fs.Bool("fingerprint", false, "print each key's fingerprint and exit")
 	force := fs.Bool("force", false, "go on when every row of a table opens under neither key")
@@ -219,26 +219,33 @@ func resealVault(st *store.Store, wait time.Duration) (*credvault.Vault, error) 
 }
 
 // resealHubProbe asks url/healthz whether a hub still serves: a 200 is a
-// hub (refused); another status is something in front of no hub (an ingress
-// after the hub was scaled to 0); no answer at all cannot tell — refused
+// hub (refused); a 404 or 421 is something in front of no hub (an ingress
+// after the hub was scaled to 0); anything else — a 5xx (a hub starting or
+// overloaded answers that too), no answer at all — cannot tell: refused
 // unless unsureOK.
 func resealHubProbe(url string, unsureOK bool, out io.Writer) error {
 	c := &http.Client{Timeout: 3 * time.Second}
 	resp, err := c.Get(strings.TrimRight(url, "/") + "/healthz")
+	what := ""
 	if err != nil {
-		if unsureOK {
-			fmt.Fprintf(out, "credgate reseal-hub: %s/healthz did not answer (%v) — --hub-unsure-ok: taken as stopped\n", url, err)
+		what = fmt.Sprintf("did not answer (%v)", err)
+	} else {
+		resp.Body.Close()
+		switch resp.StatusCode {
+		case http.StatusOK:
+			return fmt.Errorf("credgate reseal-hub: a hub answers at %s (%s) — stop it first", url, resp.Status)
+		case http.StatusNotFound, http.StatusMisdirectedRequest:
+			fmt.Fprintf(out, "credgate reseal-hub: %s/healthz answered %s — no hub behind it, taken as stopped\n", url, resp.Status)
 			return nil
 		}
-		return fmt.Errorf("credgate reseal-hub: %s/healthz did not answer (%v) — that does not say the hub is stopped; "+
-			"fix the address (an in-cluster one), or add --hub-unsure-ok", url, err)
+		what = "answered " + resp.Status
 	}
-	resp.Body.Close()
-	if resp.StatusCode == http.StatusOK {
-		return fmt.Errorf("credgate reseal-hub: a hub answers at %s (%s) — stop it first", url, resp.Status)
+	if unsureOK {
+		fmt.Fprintf(out, "credgate reseal-hub: %s/healthz %s — --hub-unsure-ok: taken as stopped\n", url, what)
+		return nil
 	}
-	fmt.Fprintf(out, "credgate reseal-hub: %s/healthz answered %s, not a hub's 200 — taken as stopped\n", url, resp.Status)
-	return nil
+	return fmt.Errorf("credgate reseal-hub: %s/healthz %s — that does not say the hub is stopped (a hub starting or overloaded answers a 5xx too); "+
+		"use an in-cluster address and check no hub pod is left, or add --hub-unsure-ok", url, what)
 }
 
 // resealFingerprints prints each key's fingerprint found here — to compare
