@@ -57,7 +57,11 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	pool, err := s.credStore().Credentials(store.PoolPrincipal)
+	// the pool's rows, the lease and the audit are the core's (Core): embedded
+	// the very store calls this file made before; with the core on its own the
+	// core lends from its vault and refreshes there — the hub only judged the
+	// service and its allowlist (svc:<name>'s cred_allow, the pauses)
+	pool, err := s.cred().ListSources(store.PoolPrincipal)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -108,7 +112,7 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 			nc.Access, nc.ExpiresAt = &a, acc.ExpiresAt
 			audit.Action, audit.ExpiresAt = store.CredIssue, acc.ExpiresAt
 		}
-		if err := s.credStore().AddCredAudit(audit); err != nil {
+		if err := s.cred().Audit(audit); err != nil {
 			log.Printf("svc credentials: audit %s for %s: %v", audit.Action, p.ID, err)
 		}
 		resp.Credentials = append(resp.Credentials, nc)

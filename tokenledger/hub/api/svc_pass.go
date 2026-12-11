@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -57,7 +59,7 @@ const (
 	// svcStandingWorkerPrefix + <name> is its worker id.
 	svcStandingWorkerPrefix = credgate.SvcStandingWorkerPrefix
 	// svcStandingTokenWord + <prefix> is the minting token on the row.
-	svcStandingTokenWord = "fcs:"
+	svcStandingTokenWord = credgate.SvcTokenWord
 )
 
 // svcStandingProviders is what a standing pass may cover: Codex alone.
@@ -114,7 +116,7 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 		s.svcAudit(p.ID, "svc.pass.issue", p.ID, "REFUSED", fmt.Sprintf("tenant=%q · %s: %s", tenant, code, msg), now)
 		svcRunError(w, status, code, msg)
 	}
-	if len(s.SessionCredKey) == 0 {
+	if !s.passesOn() {
 		refuse(http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
 		return
 	}
@@ -158,6 +160,17 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if s.CredRemote != nil {
+		// the allowance and the budget below are the core's answers: the
+		// service's documents on it first, as MintPass's own ensure does
+		ctx, cancel := context.WithTimeout(r.Context(), credEnsureTimeout)
+		err := s.credDocsEnsure(ctx, p.ID, svcStandingMachine)
+		cancel()
+		if err != nil {
+			refuse(http.StatusServiceUnavailable, "credgate_unavailable", "the credential gateway core could not be told this service's documents")
+			return
+		}
+	}
 	choices, err := s.sessionBindChoices(p.ID, "", credgate.Codex)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
@@ -170,6 +183,10 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	if st, over := s.svcBudgetRefusal(p.ID, tenant, s.budgetClock()); over {
 		refuse(http.StatusTooManyRequests, st.ErrorCode, "this service is over its budget")
+		return
+	}
+	if s.CredRemote != nil {
+		s.svcPassIssueRemote(w, p, prefix, tenant, req.Kind, ttl, now)
 		return
 	}
 	var rnd [16]byte
@@ -215,7 +232,7 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	p, _, _ := SvcCallerOf(r.Context())
-	if len(s.SessionCredKey) == 0 {
+	if !s.passesOn() {
 		svcRunError(w, http.StatusServiceUnavailable, SessionCredOff, "session passes are off on this hub")
 		return
 	}
@@ -246,6 +263,10 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 	}
 	if c.Principal != p.ID || c.Machine != svcStandingMachine {
 		refuse(http.StatusNotFound, "not_found", "no such standing pass for "+p.ID)
+		return
+	}
+	if s.CredRemote != nil {
+		s.svcPassRenewRemote(w, p, req.Cred, refuse, now)
 		return
 	}
 	row, err := s.credStore().SessionCredByID(c.ID)
@@ -283,6 +304,83 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 	s.svcAudit(p.ID, "svc.pass.renew", p.ID, "ok", "pass "+c.ID+optional(" (lapsed)", lapsed)+" until "+
 		time.Unix(nc.Exp, 0).UTC().Format(time.RFC3339)+fmt.Sprintf(" · tenant=%q", c.Tenant), now)
 	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, nc))
+}
+
+// svcPassIssueRemote mints a standing pass on a core that runs on its own
+// (CRED-GATEWAY.md §6.2): the hub judged the service (its token's scope), its
+// tenant, its Codex allowance and its budget; the core writes the row beside
+// the people's passes, on its clock, and holds it to the token that minted
+// it — the service's tokens reach the core in its pushed document
+// (svcStandingDoc), so a revoked token or a disabled service ends its passes
+// there as here. Embedded never runs this.
+func (s *Server) svcPassIssueRemote(w http.ResponseWriter, p store.SvcPrincipal, prefix, tenant, kind string, ttl time.Duration, now time.Time) {
+	if kind == "" {
+		kind = SessionCredKindH2 // as embedded: an h2 pass unless h1 is asked
+	}
+	worker := svcStandingWorkerPrefix + p.Name
+	pc, tok, err := s.cred().MintPass(credgate.Claims{Sub: p.ID, WorkerID: worker, WorkerKey: svcStandingTokenWord + prefix,
+		Machine: svcStandingMachine, Svc: p.ID, Tenant: tenant},
+		credgate.MintRequest{Providers: svcStandingProviders, TTL: ttl, Kind: kind}, now)
+	if err == nil && (tok == "" || pc.ID == "") {
+		err = ErrRemoteHubPass
+	}
+	if err != nil {
+		st, code, msg := svcCoreRefusal(err)
+		s.svcAudit(p.ID, "svc.pass.issue", p.ID, "REFUSED", fmt.Sprintf("tenant=%q · %s: %s", tenant, code, msg), now)
+		svcRunError(w, st, code, msg)
+		return
+	}
+	s.svcAudit(p.ID, "svc.pass.issue", p.ID, "ok", "pass "+pc.ID+" (codex) until "+
+		time.Unix(pc.Exp, 0).UTC().Format(time.RFC3339)+" · token "+prefix+fmt.Sprintf(" · tenant=%q", tenant), now)
+	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, pc))
+}
+
+// svcPassRenewRemote renews a standing pass on a core that runs on its own:
+// the hub checked the pass is this service's standing pass; the core checks
+// it still holds (fresh, its token too), the grace of a lapsed one, and
+// renews its row. The pass has no endpoint: the claims name none, and the
+// service as the subject.
+func (s *Server) svcPassRenewRemote(w http.ResponseWriter, p store.SvcPrincipal, cred string,
+	refuse func(status int, code, msg string), now time.Time) {
+	rn, err := s.cred().RenewPass(credgate.Claims{Sub: p.ID, Machine: svcStandingMachine}, cred, now)
+	if err == nil && (rn.Token == "" || rn.Claims.ID == "") {
+		err = ErrRemoteHubPass
+	}
+	if err != nil {
+		st, code, msg := svcCoreRefusal(err)
+		refuse(st, code, msg)
+		return
+	}
+	nc := rn.Claims
+	s.svcAudit(p.ID, "svc.pass.renew", p.ID, "ok", "pass "+nc.ID+optional(" (lapsed)", rn.Lapsed)+" until "+
+		time.Unix(nc.Exp, 0).UTC().Format(time.RFC3339)+fmt.Sprintf(" · tenant=%q", nc.Tenant), now)
+	writeJSON(w, http.StatusOK, sessionCredAnswer(rn.Token, nc))
+}
+
+// svcDocsNow, with the core on its own, puts the service's document (its
+// tokens, enabled or not) on the core before the caller drops the core's
+// verify cache: dropped first, the core could re-read the pass against the
+// old document and keep it for another PassCacheTTL. A push that fails is
+// logged; the pusher's next pass carries the write. Embedded: nothing.
+func (s *Server) svcDocsNow(principal string) {
+	if s.CredRemote == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), credEnsureTimeout)
+	defer cancel()
+	if err := s.credDocsEnsure(ctx, principal); err != nil {
+		log.Printf("svc %s: its document could not be pushed now (the pusher carries it): %v", principal, err)
+	}
+}
+
+// svcCoreRefusal is a core's refusal in the service door's words: its
+// status and code, a core that did not answer 503 credgate_unavailable.
+func svcCoreRefusal(err error) (status int, code, msg string) {
+	var r *credgate.Refusal
+	if errors.As(err, &r) {
+		return r.Status, r.Code, r.Message
+	}
+	return http.StatusInternalServerError, "", err.Error()
 }
 
 // svcStandingRevoked is why a standing pass no longer holds — the token that

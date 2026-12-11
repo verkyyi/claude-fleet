@@ -402,6 +402,7 @@ func (s *Server) handleSvcAdmin(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.revRecord([]store.Revocation{e}, now)
+			s.svcDocsNow(t.Principal)
 			s.cred().ForgetPass("") // its standing passes end at their next verify (svc_pass.go)
 			writeJSON(w, http.StatusOK, t)
 		case "disable", "enable":
@@ -415,6 +416,7 @@ func (s *Server) handleSvcAdmin(w http.ResponseWriter, r *http.Request) {
 			} else {
 				s.revRecord([]store.Revocation{e}, now)
 			}
+			s.svcDocsNow(p.ID)
 			s.cred().ForgetPass("") // its standing passes follow at their next verify (svc_pass.go)
 			writeJSON(w, http.StatusOK, p)
 		case "eval-policy":
