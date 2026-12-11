@@ -751,10 +751,11 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				return nil, nil, nil, pushErr
 			}
 		}
-		words, err := s.credBumpDocs(ctx, half, bumps)
-		if err != nil {
-			return nil, nil, nil, credNoAnswer(err)
+		ask := bumps
+		if !s.credPushed.needsFloor(half.name, v) {
+			ask = nil // this replica's floor already covers this read: nothing older can land
 		}
+		words := s.credBumpDocs(ctx, half, ask)
 		for _, b := range bumps {
 			hk := half.name + " " + b.Key
 			w, ok := words[b.Key]
