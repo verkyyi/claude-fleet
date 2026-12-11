@@ -557,14 +557,27 @@ func TestCredgateTombstonePrune(t *testing.T) {
 }
 
 // TestCredgateDocTopIndexed (#5918 second review G-a): the highest version
-// of a document table — read on every floor raise — is answered from an
-// index, not a scan of the table.
+// of a document table — read on every floor raise — has an index to come
+// from, on both databases; on SQLite the plan is checked to use it.
 func TestCredgateDocTopIndexed(t *testing.T) {
-	if os.Getenv("CCQUOTA_DB_URL") != "" {
-		t.Skip("the plan is SQLite's; Postgres has the same index")
-	}
 	st := storetest.OpenFleet(t)
+	pg := os.Getenv("CCQUOTA_DB_URL") != ""
 	for _, table := range []string{"credgate_policies", "credgate_budgets"} {
+		idx := table + "_version"
+		var n int
+		q := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '` + idx + `'`
+		if pg {
+			q = `SELECT COUNT(*) FROM pg_indexes WHERE tablename = '` + table + `' AND indexname = '` + idx + `'`
+		}
+		if err := st.DB().QueryRow(q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("%s: no index %s", table, idx)
+		}
+		if pg {
+			continue
+		}
 		rows, err := st.DB().Query(`EXPLAIN QUERY PLAN SELECT MAX(version) FROM ` + table)
 		if err != nil {
 			t.Fatal(err)
@@ -579,7 +592,7 @@ func TestCredgateDocTopIndexed(t *testing.T) {
 			plan = append(plan, detail)
 		}
 		rows.Close()
-		if p := strings.Join(plan, "; "); !strings.Contains(p, table+"_version") {
+		if p := strings.Join(plan, "; "); !strings.Contains(p, idx) {
 			t.Fatalf("%s: MAX(version) plan %q uses no version index", table, p)
 		}
 	}
@@ -589,10 +602,7 @@ func TestCredgateDocTopIndexed(t *testing.T) {
 // hub's hot path — never queues behind the writer: with the write
 // connection held, it still answers.
 func TestCredgateDocFloorOffTheWriter(t *testing.T) {
-	if os.Getenv("CCQUOTA_DB_URL") != "" {
-		t.Skip("one writer connection is SQLite's")
-	}
-	st := storetest.OpenFleet(t)
+	st := storetest.OpenFleet(t) // one writer connection on both databases
 	if _, err := st.SetCredgateDocFloor("credgate_budgets", 7); err != nil {
 		t.Fatal(err)
 	}
