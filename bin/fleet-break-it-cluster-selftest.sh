@@ -1196,10 +1196,10 @@ drill_credgate_remote_train_reverts() {
     grep -q "die: .*fleet-hub/secret/ccquota-credgate-hub" calls || { echo "the refusal does not name the missing Secret: $(grep die: calls)"; exit 1; }
     touch has.-n_fleet-hub_get_secret_ccquota-credgate-hub
     : > calls; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) && { echo "passed with the core not Ready"; exit 1; }
-    echo 1 > val.-n_fleet-hub_get_deploy_ccquota-credgate; echo 10.0.0.9 > val.-n_fleet-hub_get_svc_ccquota-credgate
+    echo 1 > val.-n_fleet-hub_get_deploy_ccquota-credgate; echo 192.0.2.9 > val.-n_fleet-hub_get_svc_ccquota-credgate
     echo '"'"'{"version":"v","id":"credgate-example"}'"'"' > val.version; echo '"'"'{"ok":true}'"'"' > val.exec
     : > calls; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) && { echo "passed with a core id the claims do not name"; exit 1; }
-    grep -q "curl .*--cacert .*--resolve ccquota-credgate.fleet-hub.svc:443:10.0.0.9" calls || { echo "the core'"'"'s certificate was not verified against its CA: $(grep curl calls | head -1)"; exit 1; }
+    grep -q "curl .*--cacert .*--resolve ccquota-credgate.fleet-hub.svc:443:192.0.2.9" calls || { echo "the core'"'"'s certificate was not verified against its CA: $(grep curl calls | head -1)"; exit 1; }
     grep -q "curl .* -H @" calls && ! grep -qE "curl .*(Bearer|v-)" calls || { echo "the caller key went on curl'"'"'s argv"; exit 1; }
     echo '"'"'{"version":"v","id":"credgate"}'"'"' > val.version
     : > val.exec; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) && { echo "passed with the proxy namespace unable to reach the core"; exit 1; }
