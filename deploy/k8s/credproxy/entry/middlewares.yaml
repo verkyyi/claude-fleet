@@ -1,20 +1,17 @@
-# Two token buckets, applied in this order by the Ingress annotation:
+# One token bucket per source ADDRESS: a floor against one address flooding the
+# road (or making up passes, each of which the proxy must resolve). No
+# sourceCriterion = traefik's default, the request's remote address — the TCP
+# peer. Not an ipStrategy: traefik deletes the X-Forwarded-For of a peer outside
+# forwardedHeaders.trustedIPs before any middleware runs, and CloudFront is not
+# in that list (EDGE_TRUSTED_IPS is the Shenzhen ingress' egress only), so an
+# X-Forwarded-For depth reads an empty address and every request would share ONE
+# bucket. So through CloudFront this is the edge's address (every client of one
+# edge shares it) and directly the client's own — hence the wide numbers.
 #
-#   fleet-credproxy-entry-addr  per source address, a floor against a flood of
-#                               made-up passes. The address is the TCP peer
-#                               (ipStrategy depth 1 = the right-most
-#                               X-Forwarded-For entry, the one traefik appends
-#                               itself): CloudFront is NOT in the box's
-#                               forwardedHeaders.trustedIPs (EDGE_TRUSTED_IPS is
-#                               the Shenzhen ingress' egress only), so through
-#                               CloudFront this is the edge's address — every
-#                               client of one edge shares it — and a direct
-#                               client's own. Hence the wide numbers.
-#   fleet-credproxy-entry-pass  per session pass (the Authorization header — the
-#                               node's proxy, Codex and the OpenAI SDK all send
-#                               the pass as Bearer). A request with no
-#                               Authorization (x-api-key only) falls in one
-#                               shared bucket.
+# The per-PASS limit is not here: traefik can key on one header only, and a pass
+# arrives as Authorization: Bearer or as X-Api-Key (the Anthropic SDK). The proxy
+# limits each pass itself after resolving it (CCQUOTA_CREDPROXY_PASS_RATE /
+# _PASS_BURST, overlays/aws-k3s/workers/credproxy).
 #
 # Model requests are few and long: a session's parallel sub-agents burst to a
 # few dozen, then wait on streams. Start wide, narrow once the 429s are read.
@@ -27,18 +24,3 @@ spec:
     average: 50
     period: 1s
     burst: 200
-    sourceCriterion:
-      ipStrategy:
-        depth: 1
----
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: fleet-credproxy-entry-pass
-spec:
-  rateLimit:
-    average: 10
-    period: 1s
-    burst: 40
-    sourceCriterion:
-      requestHeaderName: Authorization

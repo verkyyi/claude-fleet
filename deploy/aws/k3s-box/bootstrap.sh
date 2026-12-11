@@ -771,15 +771,15 @@ edge_trust() {
 # The cluster credential proxy on every name the hub answers — its three
 # provider roads only (/v1/proxy/{anthropic,codex,deepseek}/; the hub's own
 # Ingress sends the rest of the path to the hub, the proxy's /healthz stays
-# in-cluster), behind deploy/k8s/credproxy/entry's two limits: per source
-# address, then per session pass (that file says why the address is the TCP
-# peer). Every request still needs a pass the proxy resolves.
+# in-cluster), behind deploy/k8s/credproxy/entry's limit per source address
+# (the TCP peer — that file says why); each session pass is limited by the
+# proxy itself. Every request still needs a pass the proxy resolves.
 credproxy_ingress() {
   local h p mw=fleet-hub-redirect-https@kubernetescrd
   [ "$WORKERS" = 0 ] && return 0
   printf -- '---\n'
   k kustomize "$REPO_DIR/deploy/k8s/credproxy/entry"
-  mw="$mw,fleet-workers-fleet-credproxy-entry-addr@kubernetescrd,fleet-workers-fleet-credproxy-entry-pass@kubernetescrd"
+  mw="$mw,fleet-workers-fleet-credproxy-entry-addr@kubernetescrd"
   printf -- '---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n'
   printf '  name: fleet-credproxy\n  namespace: fleet-workers\n  annotations:\n'
   printf '    traefik.ingress.kubernetes.io/router.middlewares: %s\n' "$mw"

@@ -112,20 +112,23 @@ event-stream 译回 Anthropic SSE。没准、模型没映射、Bedrock 拒了：
 盒子上的 `fleet-credproxy` 在 hub 的每个公网名上对外（`deploy/aws/k3s-box/bootstrap.sh` 的
 `credproxy_ingress`，`WORKERS=0` 时没有）：集群外的服务、不受信机器的本机代理都走这条。
 
-- **只放三条路**：`/v1/proxy/anthropic/`、`/v1/proxy/codex/`、`/v1/proxy/deepseek/`。代理的 `/healthz`
-  和其它路径只在集群里。
-- **两层限速**（`entry/middlewares.yaml`，traefik `rateLimit`，按这个顺序）：
-  - 先按来源地址：50/s、突发 200，作为兜底。
-  - 再按通行证（`Authorization` 头）：10/s、突发 40。
-  - 超了 traefik 答 429，别的通行证不受影响。
-  - 只带 `x-api-key`、不带 `Authorization` 的请求共用一个通行证桶。本机代理、Codex、OpenAI SDK 都用 `Bearer`。
-- **来源地址是 TCP 对端**（`ipStrategy.depth: 1` = traefik 自己追加在 `X-Forwarded-For` 最右边的那一个）。
-  盒子的 `forwardedHeaders.trustedIPs`（`EDGE_TRUSTED_IPS`）只有深圳入口的出口，**不含 CloudFront**。
-  所以经 CloudFront 来的请求按边缘节点的地址算（同一边缘的客户端共用一个桶），直连的按客户端自己的地址算。
-  这就是数值放宽的原因。以后把 CloudFront 的 origin-facing 网段加进 `trustedIPs`，`X-Forwarded-For` 会多出一段，
-  要同时改 depth（而且直连客户端那时只剩一段），所以两件事要一起改。
+- **只放三条路**：`/v1/proxy/anthropic/`、`/v1/proxy/codex/`、`/v1/proxy/deepseek/`。`/v1/proxy/` 下的其它路径不再对外
+  （代理的 `/healthz` 本来就不在这条路上，只在集群里）。
+- **两层限速**，各在一处：
+  - traefik 按来源地址（`entry/middlewares.yaml`，`rateLimit` 50/s、突发 200）：兜底，挡一个地址刷请求或编通行证。
+  - 中心代理自己按通行证（`CCQUOTA_CREDPROXY_PASS_RATE=10` / `_PASS_BURST=40`，在 `overlays/aws-k3s/workers/credproxy`）：
+    验过通行证以后按 resolve 出的通行证 id 记，`Authorization: Bearer` 和 `X-Api-Key` 一样算（Anthropic SDK 和服务只发后者）；
+    编造的通行证不建桶。超了答 429 `pass_rate_limited` + `Retry-After`，别的通行证不受影响。
+    桶在内存里、每个副本一份：N 个副本时一张通行证最多 N 倍。不设（0）= 不限，深圳和节点上的代理照旧。
+  - 为什么不在 traefik 按通行证：它只能按一个头分桶，只带 `X-Api-Key` 的请求会全落进一个桶，互相拖累。
+- **来源地址是 TCP 对端**：中间件不设 `sourceCriterion`（traefik 的默认 = 请求的对端地址）。
+  不能用 `ipStrategy`：对不在 `forwardedHeaders.trustedIPs` 里的对端，traefik 在中间件之前就删掉 `X-Forwarded-For`，
+  `ipStrategy` 读到空地址，所有请求落进同一个 `""` 桶，一个地址就能让全部外部调用方 429。
+  盒子的 `trustedIPs`（`EDGE_TRUSTED_IPS`）只有深圳入口的出口，**不含 CloudFront**，所以经 CloudFront 来的请求按边缘节点的地址算
+  （同一边缘的客户端共用一个桶），直连的按客户端自己的地址算。这就是数值放宽的原因。
+  以后把 CloudFront 的 origin-facing 网段加进 `trustedIPs`，再考虑按 `X-Forwarded-For` 取真实地址（要一起改、一起验）。
 - **鉴权不变**：中心代理只认会话通行证，并逐张 resolve。
-- **数值**：先放宽，读过 traefik 的 429 再收紧。两层的值由 `.github/workflows/hub-deploy-check.yml` 钉住，改值要过评审。
+- **数值**：先放宽，读过 traefik 和代理的 429 再收紧。两层的值由 `.github/workflows/hub-deploy-check.yml` 钉住，改值要过评审。
 
 ## fleet-workers — 用户 pod 旁边再一份（#3547，EPIC #3500 C2）
 

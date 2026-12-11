@@ -156,22 +156,26 @@ jobs:
       - name: The central proxy's public road keeps its limits
         run: |
           set -euo pipefail
-          # deploy/k8s/credproxy/entry: the two traefik buckets bootstrap.sh's
-          # credproxy_ingress attaches to /v1/proxy/{anthropic,codex,deepseek}/ —
-          # values and all, so a loosened (or dropped) limit is a reviewed change
+          # deploy/k8s/credproxy/entry: the traefik bucket per source address that
+          # bootstrap.sh's credproxy_ingress attaches to /v1/proxy/{anthropic,codex,deepseek}/
+          # (no sourceCriterion: the TCP peer — an ipStrategy reads the X-Forwarded-For
+          # traefik strips from an untrusted peer, one bucket for everyone), and the
+          # proxy's own per-pass limit on the box — values and all, so a loosened (or
+          # dropped) limit is a reviewed change
           kubectl kustomize deploy/k8s/credproxy/entry > "$RUNNER_TEMP/credproxy-entry.yaml"
+          kubectl kustomize deploy/k8s/overlays/aws-k3s/workers/credproxy > "$RUNNER_TEMP/credproxy-box.yaml"
           bin/oss-scan.sh -- deploy/k8s/credproxy/entry
-          python3 - "$RUNNER_TEMP/credproxy-entry.yaml" <<'PY'
+          python3 - "$RUNNER_TEMP/credproxy-entry.yaml" "$RUNNER_TEMP/credproxy-box.yaml" <<'PY'
           import sys, yaml
-          WANT = {
-              "fleet-credproxy-entry-addr": {"rateLimit": {"average": 50, "period": "1s", "burst": 200,
-                                                           "sourceCriterion": {"ipStrategy": {"depth": 1}}}},
-              "fleet-credproxy-entry-pass": {"rateLimit": {"average": 10, "period": "1s", "burst": 40,
-                                                           "sourceCriterion": {"requestHeaderName": "Authorization"}}},
-          }
+          WANT = {"fleet-credproxy-entry-addr": {"rateLimit": {"average": 50, "period": "1s", "burst": 200}}}
+          WANT_ENV = {"CCQUOTA_CREDPROXY_PASS_RATE": "10", "CCQUOTA_CREDPROXY_PASS_BURST": "40"}
           got = {o["metadata"]["name"]: o.get("spec") for o in yaml.safe_load_all(open(sys.argv[1])) if o}
           bad = ["%s is %s, want %s" % (n, got.get(n), w) for n, w in WANT.items() if got.get(n) != w]
           if set(got) != set(WANT): bad.append("objects %s, want %s" % (sorted(got), sorted(WANT)))
+          dep = [o for o in yaml.safe_load_all(open(sys.argv[2])) if o and o.get("kind") == "Deployment" and o["metadata"]["name"] == "fleet-credproxy"]
+          env = {e["name"]: e.get("value") for d in dep for e in d["spec"]["template"]["spec"]["containers"][0].get("env", [])}
+          for k, v in WANT_ENV.items():
+              if env.get(k) != v: bad.append("fleet-credproxy %s is %r, want %r" % (k, env.get(k), v))
           for b in bad: print("::error::credproxy entry: " + b)
           sys.exit(1 if bad else 0)
           PY
