@@ -106,6 +106,7 @@ type HubMoveRenumber struct {
 	Machine    string
 	Login      string
 	ForeignNum bool // the source holds this number for a person not moved
+	SameRecord bool // the same record (token) under the source's number: it takes that number
 }
 
 // HubMoveReport is the whole move.
@@ -682,8 +683,93 @@ func planTasks(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *Sto
 	// that shares a number with a target record is listed, never moved)
 	next := max(srcTop, dstTop, o.TaskFloor)
 	top := next
+	// pass 1: which target records leave their number. A target record whose
+	// token the source holds under another number is that record: it takes the
+	// source's number (the machines ran against the source, so its numbering
+	// is what their sessions carry). A target record under a number the source
+	// gives to another of these people's records moves above both hubs'.
+	srcByTok := map[string]int64{}
+	for _, r := range s.rows {
+		srcByTok[s.str(r, "token")] = s.num(r, "id")
+	}
+	type hmMove struct {
+		from, to int64
+		tok      string
+		owner    string
+	}
+	var moves []hmMove
+	moving := map[int64]bool{}
+	skip := map[string]bool{} // source rows left as they are
+	for _, r := range s.rows {
+		other, ok := byTok.by[moveKey(cols, []string{"token"}, r)]
+		if !ok || s.str(other, "id") == s.str(r, "id") || moving[s.num(other, "id")] {
+			continue
+		}
+		if s.str(other, "owner") != s.str(r, "owner") {
+			t.Conflicts++
+			p.rep.Conflicts = append(p.rep.Conflicts, fmt.Sprintf("fleet_tasks T%s: its record (token) is T%s on the target under another owner — left", s.str(r, "id"), s.str(other, "id")))
+			skip[s.k(r)] = true
+			continue
+		}
+		n, to := s.num(other, "id"), s.num(r, "id")
+		moving[n] = true
+		moves = append(moves, hmMove{from: n, to: to, tok: s.str(other, "token"), owner: s.str(other, "owner")})
+		p.rep.Renumbered = append(p.rep.Renumbered, HubMoveRenumber{Owner: s.str(other, "owner"), From: n, To: to,
+			State: s.str(other, "state"), Outcome: s.str(other, "outcome"), Title: hmClip(s.str(other, "title"), 40),
+			Machine: s.str(other, "machine"), Login: s.str(other, "login"), SameRecord: true})
+		t.Renumbered++
+	}
+	for _, r := range s.rows {
+		cur, ok := d.by[s.k(r)]
+		if !ok || s.str(cur, "token") == s.str(r, "token") || skip[s.k(r)] {
+			continue
+		}
+		n := s.num(cur, "id")
+		if _, same := srcByTok[s.str(cur, "token")]; same && moving[n] {
+			continue // the same record as a source one: pass 1 gave it that number
+		}
+		// the same number, another record: the target's moves up
+		open := s.num(cur, "authority_version") != 0 && !taskTerminal(s.str(cur, "outcome"))
+		rec := HubMoveRenumber{Owner: s.str(cur, "owner"), From: n, Open: open, State: s.str(cur, "state"),
+			Outcome: s.str(cur, "outcome"), Title: hmClip(s.str(cur, "title"), 40), Machine: s.str(cur, "machine"), Login: s.str(cur, "login")}
+		if open && !o.RenumberOpen {
+			p.rep.refuse("T%d on the target is another record, still open (%s on %s/%s): close it there first, or --renumber-open", n, rec.Owner, rec.Machine, rec.Login)
+			skip[s.k(r)] = true
+			continue
+		}
+		top++
+		rec.To = top
+		moving[n] = true
+		moves = append(moves, hmMove{from: n, to: top, tok: s.str(cur, "token"), owner: s.str(cur, "owner")})
+		p.rep.Renumbered = append(p.rep.Renumbered, rec)
+		t.Renumbered++
+	}
+	// the moves, through numbers no record has (minus the old one), so a swap
+	// or a chain never meets a taken number; references follow the same way
+	for _, m := range moves {
+		p.exec(`UPDATE fleet_tasks SET id = ? WHERE id = ? AND token = ?`, -m.from, m.from, m.tok)
+	}
+	for _, m := range moves {
+		p.exec(`UPDATE fleet_tasks SET id = ? WHERE id = ? AND token = ?`, m.to, -m.from, m.tok)
+	}
+	for _, phase := range []int{0, 1} {
+		for _, m := range moves {
+			oldRef, newRef := TaskRef(m.from), "T~"+strconv.FormatInt(m.to, 10)
+			if phase == 1 {
+				oldRef, newRef = newRef, TaskRef(m.to)
+			}
+			p.exec(`UPDATE fleet_tasks SET parent_task = ? WHERE owner = ? AND parent_task = ?`, newRef, m.owner, oldRef)
+			p.exec(`UPDATE fleet_ids SET task = ? WHERE owner = ? AND task = ?`, newRef, m.owner, oldRef)
+			p.exec(`UPDATE fleet_ids SET aliases = REPLACE(aliases, ?, ?) WHERE owner = ? AND aliases LIKE ?`,
+				`"`+oldRef+`"`, `"`+newRef+`"`, m.owner, `%"`+oldRef+`"%`)
+		}
+	}
+	// pass 2: the source's records, over whatever now holds their number
 	for _, r := range s.rows {
 		r = append([]any(nil), r...)
+		if skip[s.k(r)] {
+			continue
+		}
 		if ep := s.str(r, "execution_endpoint"); ep != "" {
 			to, ok := eps.mapEP(ep, s.str(r, "machine"), s.str(r, "login"), false, "task T"+s.str(r, "id"))
 			if !ok {
@@ -691,47 +777,26 @@ func planTasks(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *Sto
 			}
 			s.set(r, "execution_endpoint", to)
 		}
-		k := s.k(r)
-		if other, ok := byTok.by[moveKey(cols, []string{"token"}, r)]; ok && s.str(other, "id") != s.str(r, "id") {
-			t.Conflicts++
-			p.rep.Conflicts = append(p.rep.Conflicts, fmt.Sprintf("fleet_tasks T%s: its record (token) is T%s on the target — left", s.str(r, "id"), s.str(other, "id")))
-			continue
+		cur, ok := d.by[s.k(r)]
+		if ok && s.str(cur, "token") != s.str(r, "token") {
+			ok = false // its holder moved in pass 1
 		}
-		cur, ok := d.by[k]
+		if !ok {
+			if other, has := byTok.by[moveKey(cols, []string{"token"}, r)]; has && moving[s.num(other, "id")] {
+				cur, ok = other, true // the same record, moved here in pass 1
+				cur = append([]any(nil), cur...)
+				s.set(cur, "id", s.get(r, "id"))
+			}
+		}
 		switch {
 		case !ok:
 			t.Insert++
 			p.insert("fleet_tasks", cols, r)
-		case s.str(cur, "token") == s.str(r, "token"):
-			if rowsSame(cur, r) {
-				t.Same++
-				continue
-			}
+		case rowsSame(cur, r):
+			t.Same++
+		default:
 			t.Update++
 			p.update("fleet_tasks", cols, key, r)
-		default:
-			// the same number, another record: the target's moves up
-			n := s.num(cur, "id")
-			open := s.num(cur, "authority_version") != 0 && !taskTerminal(s.str(cur, "outcome"))
-			rec := HubMoveRenumber{Owner: s.str(cur, "owner"), From: n, Open: open, State: s.str(cur, "state"),
-				Outcome: s.str(cur, "outcome"), Title: hmClip(s.str(cur, "title"), 40), Machine: s.str(cur, "machine"), Login: s.str(cur, "login")}
-			if open && !o.RenumberOpen {
-				p.rep.refuse("T%d on the target is another record, still open (%s on %s/%s): close it there first, or --renumber-open", n, rec.Owner, rec.Machine, rec.Login)
-				continue
-			}
-			top++
-			rec.To = top
-			p.rep.Renumbered = append(p.rep.Renumbered, rec)
-			t.Renumbered++
-			p.exec(`UPDATE fleet_tasks SET id = ? WHERE id = ? AND token = ?`, top, n, s.str(cur, "token"))
-			oldRef, newRef := TaskRef(n), TaskRef(top)
-			owner := s.str(cur, "owner")
-			p.exec(`UPDATE fleet_tasks SET parent_task = ? WHERE owner = ? AND parent_task = ? AND token <> ?`, newRef, owner, oldRef, s.str(r, "token"))
-			p.exec(`UPDATE fleet_ids SET task = ? WHERE owner = ? AND task = ?`, newRef, owner, oldRef)
-			p.exec(`UPDATE fleet_ids SET aliases = REPLACE(aliases, ?, ?) WHERE owner = ? AND aliases LIKE ?`,
-				`"`+oldRef+`"`, `"`+newRef+`"`, owner, `%"`+oldRef+`"%`)
-			t.Insert++
-			p.insert("fleet_tasks", cols, r)
 		}
 	}
 	// a target record sharing a number with a source record of someone not
@@ -1436,9 +1501,12 @@ func hmSettings(ctx context.Context, q hmq) (map[string]string, error) {
 	return out, rows.Err()
 }
 
+// hmSecretish names a setting whose value the listing never prints: anything
+// that may hold a credential, a signing input or a code that lets someone in
+// (an invite / trial code) — only its length is shown.
 func hmSecretish(k string) bool {
 	k = strings.ToLower(k)
-	for _, w := range []string{"token", "secret", "password", "passwd", "seal", "private", "apikey", "api_key"} {
+	for _, w := range []string{"token", "secret", "pass", "seal", "private", "key", "code", "auth", "cookie", "webhook", "dsn", "cert", "sign"} {
 		if strings.Contains(k, w) {
 			return true
 		}
@@ -1572,6 +1640,9 @@ func printHubMove(w io.Writer, r *HubMoveReport, dry bool) {
 				state += "/" + x.Outcome
 			}
 			switch {
+			case x.SameRecord:
+				fmt.Fprintf(w, "  T%d → T%d (%s, %s, %s/%s %q): the same record — it takes the source's number\n",
+					x.From, x.To, x.Owner, state, x.Machine, x.Login, x.Title)
 			case x.ForeignNum:
 				fmt.Fprintf(w, "  T%d (%s, %s, %s/%s %q): the source's T%d is a person's not moved — left as it is\n",
 					x.From, x.Owner, state, x.Machine, x.Login, x.Title, x.From)

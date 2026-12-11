@@ -156,8 +156,8 @@ func newHubMoveRig(t *testing.T) *hubMoveRig {
 	hmExec(t, d, `INSERT INTO usage_events (source, account_uuid, endpoint_id, session_id, message_uuid, ts, input_tokens)
 		VALUES ('claude', 'acct-1', 'ep_new_a', 'sess', 'm-3', ?, 12)`, h2.Add(time.Minute).Format(rfc)) // the scan re-sent
 	hmExec(t, d, `INSERT INTO accounts (account_uuid, first_seen, last_seen) VALUES ('acct-1', ?, ?)`, split.Format(rfc), r.now.Format(rfc))
-	hmExec(t, d, `INSERT INTO fleet_settings (key, value, updated) VALUES ('fleet.node_maintenance.mac-a', 'moving', ?), ('fleet.spares', 'on', ?)`,
-		r.now.Format(rfc), r.now.Format(rfc))
+	hmExec(t, d, `INSERT INTO fleet_settings (key, value, updated) VALUES ('fleet.node_maintenance.mac-a', 'moving', ?), ('fleet.spares', 'on', ?), ('fleet.site_trial_code', 'tc-not-for-the-log', ?)`,
+		r.now.Format(rfc), r.now.Format(rfc), r.now.Format(rfc))
 	return r
 }
 
@@ -308,6 +308,10 @@ func TestHubMove(t *testing.T) {
 	if !strings.Contains(out, `fleet.spares: source "off" · target "on"`) {
 		t.Fatalf("the difference is not listed:\n%s", out)
 	}
+	// a code that lets someone in is listed by its length only
+	if strings.Contains(out, "tc-not-for-the-log") || !strings.Contains(out, "fleet.site_trial_code: only the target <18 bytes>") {
+		t.Fatalf("a trial code's value is printed, or the setting is not listed:\n%s", out)
+	}
 
 	// again: nothing to do, nothing renumbered twice
 	rep, out = r.move(t, HubMoveOptions{})
@@ -412,4 +416,58 @@ func hubMoveSnap(t *testing.T, st *Store) string {
 	}
 	b.WriteString(" top=" + strings.TrimSpace(hmStr(t, st, `SELECT CAST(? AS TEXT)`, top)))
 	return b.String()
+}
+
+// TestHubMoveSameRecordTwoNumbers: a record opened on the target just before
+// the split reached the source later under a new number (same token). On the
+// target it holds a number the source gave another, still open record of the
+// same person. It is the same record, so it takes the source's number — no
+// renumber above the top, no refusal for "another open record" — and what
+// points at its old number follows. Two records whose numbers the hubs
+// swapped trade places through numbers nobody holds.
+func TestHubMoveSameRecordTwoNumbers(t *testing.T) {
+	r := newHubMoveRig(t)
+	at := r.now.Add(-time.Hour)
+	hmTask(t, r.src, 5, "tokA", hmAlice, "", 1, at)          // the source's new record, open
+	hmTask(t, r.src, 6, "tokX", hmAlice, "cancelled", 1, at) // the record both have
+	hmTask(t, r.dst, 5, "tokX", hmAlice, "", 1, at)          // ... under the target's number, open there
+	hmTask(t, r.dst, 9, "tokC", hmAlice, "", 1, at)          // the target's own, a child of its T5
+	hmExec(t, r.dst, `UPDATE fleet_tasks SET parent_task = 'T5' WHERE id = 9`)
+	hmTask(t, r.src, 11, "tokP", hmBob, "", 1, at) // swapped
+	hmTask(t, r.src, 12, "tokQ", hmBob, "", 1, at)
+	hmTask(t, r.dst, 11, "tokQ", hmBob, "", 1, at)
+	hmTask(t, r.dst, 12, "tokP", hmBob, "", 1, at)
+
+	rep, out := r.move(t, HubMoveOptions{})
+	if !rep.OK() || !rep.Checked || rep.Residual != 0 {
+		t.Fatalf("move:\n%s", out)
+	}
+	for id, tok := range map[int64]string{5: "tokA", 6: "tokX", 11: "tokP", 12: "tokQ", 9: "tokC"} {
+		if got := hmStr(t, r.dst, `SELECT token FROM fleet_tasks WHERE id = ?`, id); got != tok {
+			t.Fatalf("T%d on the target is %s; want %s\n%s", id, got, tok, out)
+		}
+	}
+	if hmStr(t, r.dst, `SELECT outcome FROM fleet_tasks WHERE id = 6`) != "cancelled" {
+		t.Fatalf("the same record did not take the source's state:\n%s", out)
+	}
+	if got := hmStr(t, r.dst, `SELECT parent_task FROM fleet_tasks WHERE id = 9`); got != "T6" {
+		t.Fatalf("the child points at %s; want T6 (its parent's new number)\n%s", got, out)
+	}
+	if !strings.Contains(out, "T5 → T6") || !strings.Contains(out, "the same record") || strings.Contains(out, "REFUSED") {
+		t.Fatalf("the listing:\n%s", out)
+	}
+	if n := hmCount(t, r.dst, `SELECT COUNT(*) FROM fleet_tasks WHERE id < 0`); n != 0 {
+		t.Fatalf("%d record(s) left on a temporary number", n)
+	}
+	if rep, out := r.move(t, HubMoveOptions{}); !rep.OK() || hmWrites(rep) != 0 {
+		t.Fatalf("again:\n%s", out)
+	}
+}
+
+func hmWrites(rep *HubMoveReport) int64 {
+	var n int64
+	for _, t := range rep.Tables {
+		n += t.Insert + t.Update + t.Delete + t.Renumbered
+	}
+	return n
 }
