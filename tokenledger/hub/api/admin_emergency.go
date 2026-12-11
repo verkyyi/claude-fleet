@@ -447,18 +447,13 @@ func (s *Server) emPersonStop(ctx context.Context, actor, target, reason string,
 	if err := s.Store.CutSessions(pid, actor, now); err != nil {
 		log.Printf("emergency: cut %s's sessions: %v", pid, err)
 	}
-	// the core's ForgetPass runs beside the local stop, never before it
-	// (#5916 review L-B): the stop setting and the sessions' stops are this
-	// hub's own and go at once; the answer waits for both
+	// remote: the core's ForgetPass runs beside the local stop, never before
+	// it (#5916 review L-B); the answer waits for both (forgot)
 	var forgot chan bool
 	defer func() {
-		if forgot == nil {
-			return
-		}
-		if !<-forgot {
+		if forgot != nil && !<-forgot {
 			run.CoreForget = "unconfirmed"
 		}
-		s.BroadcastCreds(store.CredRevoke)
 	}()
 	if s.Fleet {
 		why := "紧急开关 · emergency"
@@ -470,13 +465,24 @@ func (s *Server) emPersonStop(ctx context.Context, actor, target, reason string,
 		} else {
 			_ = s.cred().Audit(store.CredAudit{Action: store.CredRevoke, PrincipalID: pid, Detail: joinDetail(why, "by "+actor)})
 			s.relayCacheReset()
-			// the stop waits for the core to forget (bounded; remote:
-			// credForgetSure) — unlike the other revoking writes, which wait
-			// at most a second (cred_forget.go, §5.8 L11) — while the local
-			// stop below goes on; nodes lease again once it is done (the
-			// deferred BroadcastCreds)
-			forgot = make(chan bool, 1)
-			go func() { forgot <- s.credForgetSure("") }()
+			if s.CredRemote == nil {
+				// embedded: as it always was — forgotten and every node
+				// told before anything else
+				s.cred().ForgetPass("")
+				s.BroadcastCreds(store.CredRevoke)
+			} else {
+				// remote: the stop waits for the core to forget (bounded,
+				// credForgetSure) — unlike the other revoking writes, which
+				// wait at most a second (cred_forget.go, §5.8 L11) — while
+				// the local stop below goes on; nodes lease again as soon as
+				// the core has answered (or the call gave up)
+				forgot = make(chan bool, 1)
+				go func() {
+					ok := s.credForgetSure("")
+					s.BroadcastCreds(store.CredRevoke)
+					forgot <- ok
+				}()
+			}
 		}
 	}
 	b, _ := json.Marshal(emRecord{By: actor, Name: name, At: now.UTC(), Reason: reason})
