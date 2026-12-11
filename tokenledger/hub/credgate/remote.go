@@ -415,11 +415,9 @@ func (r *Remote) VerifyRelayPass2(tok string, now time.Time) (*RelayPass2Claims,
 }
 
 // ForgetPass waits for the core's answer — every attempt of the call (10 s,
-// retried twice by default): the writes that call it revoke or narrow what a
-// pass may do, and they return only after the core dropped what it decided
-// from the old state. A hung core costs each such write that long (~30 s), as
-// on master — accepted (#5881 review round 5, F7; round 4 had let it go after
-// 250 ms, BREAK-IT credgate-core-hangs).
+// retried twice by default). The hub does not call it: its writes go through
+// api credForget, which waits at most a second and asks again what the core
+// missed (L11 of #5896's second review, BREAK-IT credgate-core-hangs).
 func (r *Remote) ForgetPass(id string) {
 	r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))
 }

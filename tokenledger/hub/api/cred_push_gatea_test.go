@@ -265,3 +265,87 @@ func TestCredRenewDuringRename(t *testing.T) {
 		t.Fatalf("embedded claims: %+v, want the endpoint alone", cl)
 	}
 }
+
+// TestCredForgetHungCore (L11): the core hangs on ForgetPass. A write that
+// revokes or narrows — here the machine policy through the gate, and a
+// ForgetPass of its own — answers within about credForgetWait, not after
+// every attempt of the call (~30 s before). The call the core missed is
+// recorded in the shared table and asked again until the core takes it;
+// another replica's record (or one from before a restart) is asked by this
+// replica's retry too, and one older than the core's verify cache is
+// dropped unasked.
+func TestCredForgetHungCore(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	remoteCoreFront(t, h, front)
+	s := h.srv
+	if err := s.CredRemoteInit(); err != nil {
+		t.Fatal(err)
+	}
+	prevCall, prevEvery := credForgetCallTimeout, credForgetRetryEvery
+	credForgetCallTimeout, credForgetRetryEvery = 400*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { credForgetCallTimeout, credForgetRetryEvery = prevCall, prevEvery })
+	logs := captureLogLines(t)
+	due := func() map[string]time.Time {
+		t.Helper()
+		m, err := s.Store.CredForgetDue(time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	front.forgetHang.Store(true)
+	t0 := time.Now()
+	s.cred().ForgetPass("")
+	if d := time.Since(t0); d > credForgetWait+300*time.Millisecond {
+		t.Fatalf("ForgetPass against a hung core held its caller %s", d)
+	}
+	t0 = time.Now()
+	if code, out := h.post(t, MachinePolicyPath, map[string]any{"principal": "gh:1005", "allow": []string{"mac-d"}}); code != http.StatusOK {
+		t.Fatalf("machine policy: %d %v", code, out)
+	}
+	if d := time.Since(t0); d > 2*credForgetWait+time.Second {
+		t.Fatalf("a revoking write against a hung core's ForgetPass took %s", d)
+	}
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, ok := due()[""]; ok {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatal("the ForgetPass the core missed was not recorded")
+		}
+	}
+	if logs.count("did not take the ForgetPass of every pass") == 0 {
+		t.Fatal("no WARNING for the missed ForgetPass")
+	}
+	front.forgetHang.Store(false)
+	for end := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if len(due()) == 0 && front.forgets.Load() > 0 {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the missed ForgetPass was not asked again once the core answered: record %v, %d taken", due(), front.forgets.Load())
+		}
+	}
+	if logs.count("took the ForgetPass of every pass it had missed") == 0 {
+		t.Fatal("no line for the ForgetPass taken late")
+	}
+
+	// another replica's record, and one past the core's verify cache
+	if err := s.Store.CredForgetMark("fcp_other", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.CredForgetMark("fcp_old", time.Now().Add(-2*credForgetKeep)); err != nil {
+		t.Fatal(err)
+	}
+	n := front.forgets.Load()
+	if more := s.credForgetRetry(); more {
+		t.Fatal("still pending after the core took it")
+	}
+	if got := front.forgets.Load() - n; got != 1 {
+		t.Fatalf("%d ForgetPass calls for another replica's record and an old one, want 1", got)
+	}
+	if m := due(); len(m) != 0 {
+		t.Fatalf("records left: %v", m)
+	}
+}

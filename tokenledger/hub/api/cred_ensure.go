@@ -42,6 +42,10 @@ type ensuringCore struct {
 	s *Server
 }
 
+// ForgetPass does not hold its caller past credForgetWait: what the core
+// does not take is retried (credForget, L11).
+func (c ensuringCore) ForgetPass(id string) { c.s.credForget(id) }
+
 func (c ensuringCore) ensure(ctx context.Context, cl credgate.Claims, why string) error {
 	machines := []string{cl.Machine}
 	if cl.Endpoint != "" {

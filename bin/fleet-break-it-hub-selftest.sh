@@ -3613,8 +3613,8 @@ drill_credgate_push_replicas() {
   t0=$(now)
   credgate_has store/cred_docs_gen.go 'func (s *Store) BumpCredDocsSeq(atLeast int64) (int64, error)' "a document's version is a process's clock" || return 1
   credgate_has api/cred_push.go 'settings, err := s.Store.FleetSettingsNow()' "the pusher translates a cached read" || return 1
-  credgate_go '远程接法两个副本：A 收紧并推，B 之前读的旧内容晚到被拒、B 随后对账不改、A 新加的键不被删；同库同版本；并发推结束在库的状态（go test）' \
-    '^TestCredPushTwoReplicas$' ./hub/api || return 1
+  credgate_go '远程接法两个副本：A 收紧并推，B 之前读的旧内容晚到被拒、B 随后对账不改、A 新加的键不被删；同库同版本；并发推结束在库的状态；核心同正文的旧版本抬到新读的版本，另一副本更早读的推送 / 删除晚到被拒、旧核心照旧（go test）' \
+    '^(TestCredPushTwoReplicas|TestCredBumpLatePushLoses|TestCredBumpLateDropLoses|TestCredBumpOldCore)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3670,9 +3670,10 @@ drill_credgate_core_hangs() {
   t0=$(now)
   credgate_has api/cred_ensure.go 'err := fmt.Errorf("waiting for the push: %w", ctx.Err())' "an issue waits for a hung core without end" || return 1
   credgate_has api/cred_push.go 'r.down = fmt.Errorf("%s %s documents: %w", op, half.name, err)' "a timed-out pass lists every key" || return 1
-  credgate_has credgate/remote.go 'r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))' "a revoking write returns before the core forgot" || return 1
-  credgate_go '远程接法核心挂住（连得上不回答）：后台推送超时放手只记一条错、hub 写入和 /healthz 立即回答、签发约 2 秒 503、核心恢复后补齐（go test）' \
-    '^TestCredPushCoreHangs$' ./hub/api || return 1
+  credgate_has api/cred_ensure.go 'func (c ensuringCore) ForgetPass(id string) { c.s.credForget(id) }' "a revoking write waits out every attempt of a hung core's ForgetPass" || return 1
+  credgate_has api/cred_forget.go 'if err := s.Store.CredForgetMark(id, at); err != nil {' "a ForgetPass the core missed is never asked again" || return 1
+  credgate_go '远程接法核心挂住（连得上不回答）：后台推送超时放手只记一条错、hub 写入和 /healthz 立即回答、签发约 2 秒 503、ForgetPass 最多等 1 秒、没收下的落库补做、核心恢复后补齐（go test）' \
+    '^(TestCredPushCoreHangs|TestCredForgetHungCore)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3685,8 +3686,8 @@ drill_credgate_ensure_shared_key_refused() {
   t0=$(now)
   credgate_has api/cred_ensure.go 'if own(half, k) {' "any refused key fails every call" || return 1
   credgate_has api/cred_ensure.go 'func (s *Server) credRefusedFor(principal string) bool' "a service whose document is refused burns its attempts" || return 1
-  credgate_go '远程接法：fleet 级的键被拒期间别人的签发 / 续期照过、/healthz 记 refused、同一份不重推；本人文档被拒才失败；服务运行不空烧（go test）' \
-    '^(TestCredEnsureSharedKeyRefused|TestCredEnsureOwnKeyRefused|TestCredPushKeyRefused)$' ./hub/api || return 1
+  credgate_go '远程接法：fleet 级的键被拒期间别人的签发 / 续期照过、/healthz 记 refused、同一份不重推；本人文档被拒才失败、别人的 ensure 照走快路径；服务运行不空烧（go test）' \
+    '^(TestCredEnsureSharedKeyRefused|TestCredEnsureOwnKeyRefused|TestCredPushKeyRefused|TestCredFastPathOthersRefused)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3744,8 +3745,8 @@ drill_credgate_machine_renamed() {
   t0=$(now)
   credgate_has credgate/pushed.go 'if strings.EqualFold(m.Machine, want) {' "the core takes the first m: listing the endpoint" || return 1
   credgate_has api/cred_ensure.go 'func (s *Server) ensureEndpointMoved(' "an ensure leaves the endpoint in the old machine's document" || return 1
-  credgate_go '远程接法：同一个端点在两份 m: 里时核心按这次调用的机器判，ensure 把它从旧文档里去掉（go test）' \
-    '^(TestCredEnsureMachineRenamed|TestPushedMachineOfPrefersClaimed)$' ./hub/api ./hub/credgate || return 1
+  credgate_go '远程接法：同一个端点在两份 m: 里时核心按这次调用的机器判，ensure 把它从旧文档里去掉；续期 / 核验的声明也带机器（go test）' \
+    '^(TestCredEnsureMachineRenamed|TestPushedMachineOfPrefersClaimed|TestCredRenewDuringRename)$' ./hub/api ./hub/credgate || return 1
   SECS=$(since "$t0")
 }
 

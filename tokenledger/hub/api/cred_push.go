@@ -420,6 +420,16 @@ func (s *Server) CredRemoteInit() error {
 	if err != nil {
 		return err
 	}
+	// the ForgetPass calls the core missed (L11): the same rule, the same retry
+	for try := 0; try < 3; try++ {
+		if err = s.Store.EnsureCredForget(); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		return err
+	}
 	s.credEnsured.mu.Lock()
 	s.credEnsured.lift = s.credHoldLiftLater
 	s.credEnsured.mu.Unlock()
@@ -1350,6 +1360,9 @@ func (s *Server) RunCredPush(ctx context.Context) {
 			continue
 		}
 		backoff = time.Second
+		// the ForgetPass calls the core missed — this replica's, another's,
+		// one from before a restart (L11): off the pusher's goroutine
+		go s.credForgetRetry()
 		select {
 		case <-ctx.Done():
 			return

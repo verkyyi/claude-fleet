@@ -215,3 +215,62 @@ func (s *Store) CredRefusedAll() (map[string]time.Time, error) {
 	}
 	return out, rows.Err()
 }
+
+// The ForgetPass calls a remote core did not take (api credForget, L11 of
+// #5896's second review): each pass id ("" = every pass) and when the write
+// that asked for it ran — shared by every replica and kept across a restart,
+// so whichever replica runs next asks the core again while its verify cache
+// may still hold a verdict from before. A remote hub only: EnsureCredForget
+// runs in api CredRemoteInit; embedded there is no table.
+
+// EnsureCredForget makes the table (remote only).
+func (s *Store) EnsureCredForget() error {
+	_, err := s.write.Exec(`CREATE TABLE IF NOT EXISTS credgate_forget (pass_id TEXT PRIMARY KEY, at BIGINT NOT NULL)`)
+	return err
+}
+
+// CredForgetMark records a ForgetPass the core did not take, asked at at
+// (the latest ask is kept).
+func (s *Store) CredForgetMark(id string, at time.Time) error {
+	_, err := s.write.Exec(`INSERT INTO credgate_forget (pass_id, at) VALUES (?, ?)
+		ON CONFLICT (pass_id) DO UPDATE SET at = CASE WHEN excluded.at > credgate_forget.at THEN excluded.at ELSE credgate_forget.at END`,
+		id, at.UnixMicro())
+	return err
+}
+
+// CredForgetDue is every ForgetPass recorded at since or later: id → at.
+func (s *Store) CredForgetDue(since time.Time) (map[string]time.Time, error) {
+	rows, err := s.read.Query(`SELECT pass_id, at FROM credgate_forget WHERE at >= ?`, since.UnixMicro())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var id string
+		var v int64
+		if err := rows.Scan(&id, &v); err != nil {
+			return nil, err
+		}
+		out[id] = time.UnixMicro(v)
+	}
+	return out, rows.Err()
+}
+
+// CredForgetClear drops id's record when it was asked at upTo or before (a
+// later ask stays); id "" — every pass forgotten — drops every record that old.
+func (s *Store) CredForgetClear(id string, upTo time.Time) error {
+	if id == "" {
+		_, err := s.write.Exec(`DELETE FROM credgate_forget WHERE at <= ?`, upTo.UnixMicro())
+		return err
+	}
+	_, err := s.write.Exec(`DELETE FROM credgate_forget WHERE pass_id = ? AND at <= ?`, id, upTo.UnixMicro())
+	return err
+}
+
+// CredForgetPrune drops the records asked before before (past the core's
+// verify cache's life: nothing left to forget).
+func (s *Store) CredForgetPrune(before time.Time) error {
+	_, err := s.write.Exec(`DELETE FROM credgate_forget WHERE at < ?`, before.UnixMicro())
+	return err
+}

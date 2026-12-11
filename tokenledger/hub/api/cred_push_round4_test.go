@@ -49,6 +49,8 @@ type coreFront struct {
 	downLogins atomic.Bool  // the §2.16 routes answered 503 by what stands in front (no core code)
 	holdHang   atomic.Value // string: a hold call naming it hangs until the caller gives up
 	oldBump    atomic.Bool  // a core older than the bump routes: they answer 404
+	forgetHang atomic.Bool  // a ForgetPass call hangs until the caller gives up
+	forgets    atomic.Int64 // ForgetPass calls answered (not hung)
 	bumps      atomic.Int64 // bump calls seen
 	holdMu     sync.Mutex
 	holdArgs   []string // each hold-stale call's arguments, as sent
@@ -74,6 +76,14 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 		if f.downLogins.Load() && (strings.Contains(r.URL.Path, "/v1/gw/logins") || strings.HasSuffix(r.URL.Path, "/put-checked")) {
 			http.Error(w, "upstream connect error", http.StatusServiceUnavailable)
 			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/passes/forget") {
+			if f.forgetHang.Load() {
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+				return
+			}
+			f.forgets.Add(1)
 		}
 		if strings.HasSuffix(r.URL.Path, "/bump") {
 			f.bumps.Add(1)
