@@ -166,3 +166,51 @@ func seqNow(t *testing.T, st *store.Store) int64 {
 	}
 	return v
 }
+
+// TestCredFastPathOthersRefused (L4): a whole pass whose core refused one
+// person's own document still carried everyone else's. Before, any refusal
+// kept every ensure off the fast path — each key set's first call after
+// every version move translated and asked the core. Now an ensure none of
+// whose own documents was refused answers from the pass (no call to the
+// core); the person whose document was refused takes the slow path and is
+// answered as before (credOwnRefused).
+func TestCredFastPathOthersRefused(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	remoteCoreFront(t, h, front)
+	s := h.srv
+	ctx := context.Background()
+	theirs := credgate.OwnPausedKey("gh:2000", "claude", "theirs")
+	if err := s.Store.SetFleetSetting(theirs, "on", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	front.refuse.Store(theirs)
+	refused, err := s.pushPass(ctx)
+	if err != nil || len(refused) != 1 || refused["policy "+theirs] == "" {
+		t.Fatalf("the pass: %v %v, want %s refused", refused, err, theirs)
+	}
+	seq := seqNow(t, s.Store)
+	if s.credPushed.fullAt(seq, nil) {
+		t.Fatal("a pass with a refusal counted as carrying every key")
+	}
+	calls := front.calls.Load()
+	if err := s.credDocsEnsure(ctx, "gh:1005", "mac-d"); err != nil {
+		t.Fatalf("an ensure none of whose documents was refused: %v", err)
+	}
+	if n := front.calls.Load() - calls; n != 0 {
+		t.Fatalf("an ensure none of whose documents was refused called the core %d times: the fast path missed", n)
+	}
+	err = s.credDocsEnsure(ctx, "gh:2000")
+	var own *credOwnRefused
+	if !errors.As(err, &own) {
+		t.Fatalf("the ensure of the person whose document was refused: %v, want credOwnRefused", err)
+	}
+	// the document goes: the next pass carries everything again
+	front.refuse.Store("")
+	if refused, err := s.pushPass(ctx); err != nil || len(refused) != 0 {
+		t.Fatalf("the pass after: %v %v", refused, err)
+	}
+	if !s.credPushed.fullAt(seqNow(t, s.Store), nil) {
+		t.Fatal("a pass with nothing refused did not carry every key")
+	}
+}

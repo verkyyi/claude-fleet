@@ -575,9 +575,7 @@ func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 		}
 		if res.stale == 0 {
 			s.credPushed.passed(seq)
-			if len(res.refused) == 0 {
-				s.credPushed.carried(seq)
-			}
+			s.credPushed.carried(seq, res.refused)
 			s.credPushed.sawRefused(res.refusedSHA, read)
 			s.credEnsured.passSaw(res.refused, read, time.Now(), nil)
 			return passOut{res.refused, res.refusedSHA}, nil
@@ -613,7 +611,7 @@ func (s *Server) credWireContext(ctx context.Context) (context.Context, func()) 
 func (s *Server) credForgetSeen() {
 	p := &s.credPushed
 	p.mu.Lock()
-	p.fullOK = false
+	p.fullOK, p.fullRefused = false, nil
 	p.mu.Unlock()
 	e := &s.credEnsured
 	e.mu.Lock()
@@ -931,10 +929,15 @@ type credPushState struct {
 	down      bool              // the last pass failed because the core did not answer
 	refused   map[string]string // the keys the last good pass's core refused
 	seqOK     bool              // CredRemoteInit ran
-	fullOK    bool              // a whole pass went through with nothing refused: fullSeq holds
+	fullOK    bool              // a whole pass went through: fullSeq holds
 	fullSeq   int64             // the version it pushed at
-	passOK    bool              // a pass went through (refused keys or not): passSeq holds
-	passSeq   int64             // the highest version one went through at
+	// fullRefused: the keys that pass's core refused ("<half> <key>") — what
+	// it did not carry. An ensure none of whose own documents is among them
+	// takes the fast path all the same (L4); one with an own key refused
+	// takes the slow path and answers it (credOwnRefused)
+	fullRefused map[string]bool
+	passOK      bool  // a pass went through (refused keys or not): passSeq holds
+	passSeq     int64 // the highest version one went through at
 	// refusedSHA: what the newest pass applied (by its read, refusedRead)
 	// found the core refusing — each key's body; credAckWrite's before
 	refusedSHA  map[string]string
@@ -1060,20 +1063,40 @@ func (p *credPushState) passedAt(seq int64) bool {
 	return p.passOK && p.passSeq >= seq
 }
 
-// carried records a whole pass that went through.
-func (p *credPushState) carried(seq int64) {
+// carried records a whole pass that went through at seq, and the keys its
+// core refused.
+func (p *credPushState) carried(seq int64, refused map[string]string) {
 	p.mu.Lock()
 	if !p.fullOK || seq > p.fullSeq {
 		p.fullOK, p.fullSeq = true, seq
+		p.fullRefused = nil
+		for hk := range refused {
+			if p.fullRefused == nil {
+				p.fullRefused = make(map[string]bool, len(refused))
+			}
+			p.fullRefused[hk] = true
+		}
 	}
 	p.mu.Unlock()
 }
 
-// fullAt: a whole pass carried every document at seq ≥ v.
-func (p *credPushState) fullAt(v int64) bool {
+// fullAt: a whole pass carried every document at seq ≥ v that own counts
+// as the caller's own (credEnsureOwn) — the keys its core refused are
+// others' (a shared one is judged by what the core holds, as on the slow
+// path: anyStale covers one refused past the window). own nil: every key.
+func (p *credPushState) fullAt(v int64, own func(half, key string) bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.fullOK && p.fullSeq >= v
+	if !p.fullOK || p.fullSeq < v {
+		return false
+	}
+	for hk := range p.fullRefused {
+		half, k, _ := strings.Cut(hk, " ")
+		if own == nil || own(half, k) {
+			return false
+		}
+	}
+	return true
 }
 
 // saw notes a change this replica's pusher has to carry (the oldest stays).

@@ -149,7 +149,7 @@ func (s *Server) credDocsEnsureAt(ctx context.Context, principal, endpoint strin
 	// by it; with nothing refused that long (always, but for an incident)
 	// this is one map read and the fast paths are as before
 	anyStale := e.anyStale(time.Now(), window)
-	if !anyStale && s.credPushed.fullAt(s0) {
+	if !anyStale && s.credPushed.fullAt(s0, credEnsureOwn(principal, ms)) {
 		return nil
 	}
 	for {
