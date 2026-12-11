@@ -199,6 +199,10 @@ type emergencyRun struct {
 	Sessions int `json:"sessions,omitempty"`
 	Stopped  int `json:"stopped,omitempty"`
 	Devices  int `json:"devices,omitempty"`
+	// CoreForget is "unconfirmed" when a remote core did not confirm
+	// forgetting the person's passes before the answer (it is asked again
+	// until it does, at most its cache's 30 s; #5916 review L-B)
+	CoreForget string `json:"core_forget,omitempty"`
 }
 
 func (s *Server) handleAdminEmergency(w http.ResponseWriter, r *http.Request) {
@@ -443,6 +447,19 @@ func (s *Server) emPersonStop(ctx context.Context, actor, target, reason string,
 	if err := s.Store.CutSessions(pid, actor, now); err != nil {
 		log.Printf("emergency: cut %s's sessions: %v", pid, err)
 	}
+	// the core's ForgetPass runs beside the local stop, never before it
+	// (#5916 review L-B): the stop setting and the sessions' stops are this
+	// hub's own and go at once; the answer waits for both
+	var forgot chan bool
+	defer func() {
+		if forgot == nil {
+			return
+		}
+		if !<-forgot {
+			run.CoreForget = "unconfirmed"
+		}
+		s.BroadcastCreds(store.CredRevoke)
+	}()
 	if s.Fleet {
 		why := "紧急开关 · emergency"
 		if reason != "" {
@@ -455,9 +472,11 @@ func (s *Server) emPersonStop(ctx context.Context, actor, target, reason string,
 			s.relayCacheReset()
 			// the stop waits for the core to forget (bounded; remote:
 			// credForgetSure) — unlike the other revoking writes, which wait
-			// at most a second (cred_forget.go, §5.8 L11)
-			s.credForgetSure("")
-			s.BroadcastCreds(store.CredRevoke)
+			// at most a second (cred_forget.go, §5.8 L11) — while the local
+			// stop below goes on; nodes lease again once it is done (the
+			// deferred BroadcastCreds)
+			forgot = make(chan bool, 1)
+			go func() { forgot <- s.credForgetSure("") }()
 		}
 	}
 	b, _ := json.Marshal(emRecord{By: actor, Name: name, At: now.UTC(), Reason: reason})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -68,27 +69,30 @@ func (s *Server) credForget(id string) { s.credForgetWithin(id, credForgetWait) 
 // core's answer, all of the call (credForgetCallTimeout) — the stop says it
 // stopped only once the core forgot, when the core answers at all. Embedded
 // it is the core's own ForgetPass, as before.
-func (s *Server) credForgetSure(id string) {
+// It answers whether the core confirmed (embedded: always).
+func (s *Server) credForgetSure(id string) bool {
 	if s.CredRemote == nil {
 		s.cred().ForgetPass(id)
-		return
+		return true
 	}
-	s.credForgetWithin(id, credForgetCallTimeout+time.Second)
+	return s.credForgetWithin(id, credForgetCallTimeout+time.Second)
 }
 
 // credForgetWithin records the ForgetPass, calls the core on the call's own
 // clock, and waits for it at most wait; the record is cleared once the core
-// took it.
-func (s *Server) credForgetWithin(id string, wait time.Duration) {
+// took it. It answers whether the core took it within wait.
+func (s *Server) credForgetWithin(id string, wait time.Duration) bool {
 	at := time.Now()
 	recorded := s.credForgetRecord(id, at)
 	done := make(chan struct{})
+	var took atomic.Bool
 	go func() {
 		defer close(done)
 		if err := s.credForgetCall(id); err != nil {
 			s.credForgetFailed(id, at, err)
 			return
 		}
+		took.Store(true)
 		if recorded {
 			if err := s.Store.CredForgetClear(id, at); err != nil {
 				log.Printf("credgate: clear the ForgetPass of %s: %v", forgetWord(id), err)
@@ -101,6 +105,7 @@ func (s *Server) credForgetWithin(id string, wait time.Duration) {
 	case <-done:
 	case <-t.C:
 	}
+	return took.Load()
 }
 
 // credForgetRecord writes the ForgetPass down before it is sent (false: it
@@ -206,10 +211,16 @@ func (s *Server) credForgetRetry() bool {
 		log.Printf("credgate: read the missed ForgetPass calls: %v", err)
 		rows = nil
 	}
+	// past credForgetKeep a record is not sent again; it is deleted only
+	// past twice that, by this host's clock against the time another host
+	// wrote — a clock up to credForgetKeep fast never deletes another
+	// replica's record while that replica would still send it (#5916 review
+	// L-1)
+	gone := now.Add(-2 * credForgetKeep)
 	old := false
 	for id, at := range rows {
 		if at.Before(cut) {
-			old = true
+			old = old || at.Before(gone)
 			continue
 		}
 		if at.After(due[id]) {
@@ -217,7 +228,7 @@ func (s *Server) credForgetRetry() bool {
 		}
 	}
 	if old {
-		if err := s.Store.CredForgetPrune(cut); err != nil {
+		if err := s.Store.CredForgetPrune(gone); err != nil {
 			log.Printf("credgate: prune the missed ForgetPass calls: %v", err)
 		}
 	}
