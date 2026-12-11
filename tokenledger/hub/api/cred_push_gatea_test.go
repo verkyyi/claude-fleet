@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -212,5 +213,55 @@ func TestCredFastPathOthersRefused(t *testing.T) {
 	}
 	if !s.credPushed.fullAt(seqNow(t, s.Store), nil) {
 		t.Fatal("a pass with nothing refused did not carry every key")
+	}
+}
+
+// TestCredRenewDuringRename (L10): while a machine is renamed its endpoint
+// is in two m: documents — the old name's, first by key, not yet rewritten
+// (here: one at a version no pass may replace yet). A person whose machine
+// allowlist names only the new name renews: the renewal's claims name the
+// machine the node is now, as an issue's do, so the core judges by the new
+// document. Before, they named none and the core took the old name's —
+// «this machine is off» — until a pass rewrote it. Embedded claims are as
+// before (no machine).
+func TestCredRenewDuringRename(t *testing.T) {
+	h, node, _, fleet, _ := sessHarness(t)
+	remoteCore(t, h)
+	ctx := context.Background()
+	if err := h.srv.Store.SetFleetSetting(machineAllowKey("gh:1005"), `["mac-d"]`, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	issued := sessIssue(t, h, node, fleet, map[string]any{"providers": []string{"claude"}})
+	cred, _ := issued["cred"].(string)
+	if cred == "" {
+		t.Fatalf("issue: %v", issued)
+	}
+	eps, err := h.srv.Store.ListEndpoints("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ep *store.Endpoint
+	for i := range eps {
+		if h.srv.policyMachine(eps[i].ID) == "mac-d" {
+			ep = &eps[i]
+		}
+	}
+	if ep == nil {
+		t.Fatal("no endpoint joined as mac-d")
+	}
+	host, user := h.srv.nodeIdentity(ep)
+	if cl := h.srv.nodePassClaims(ep, host, user, time.Now()); cl.Machine != "mac-d" || cl.Endpoint != ep.ID {
+		t.Fatalf("a renewal's claims: %+v, want the machine mac-d", cl)
+	}
+	old := credgate.MachinePolicy{Machine: "mac-a-old", Endpoints: []string{ep.ID}}
+	if _, err := h.srv.CredRemote.PushPolicy(ctx, credgate.PolicyMachineNS+"mac-a-old", []byte(jsonText(old)), time.Now().Add(30*time.Minute).UnixMicro()); err != nil {
+		t.Fatal(err)
+	}
+	if st, out := sessDo(t, h, http.MethodPost, "/v1/fleet/session-cred/renew", node, "", map[string]any{"cred": cred}); st != 200 {
+		t.Fatalf("a renewal while the old name's document still lists the endpoint: %d %v", st, out)
+	}
+	h.srv.CredRemote = nil
+	if cl := h.srv.nodePassClaims(ep, host, user, time.Now()); cl.Machine != "" || cl.Sub != "" || cl.Endpoint != ep.ID {
+		t.Fatalf("embedded claims: %+v, want the endpoint alone", cl)
 	}
 }
