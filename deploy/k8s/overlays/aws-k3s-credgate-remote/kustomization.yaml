@@ -1,0 +1,11 @@
+# overlays/aws-k3s with the credential gateway core's remote wiring on top
+# (../../components/credgate-remote). bootstrap.sh renders this one instead of
+# ../aws-k3s when the box's deploy.env says CREDGATE_REMOTE=1, so every train
+# keeps the switch — and turning it back to 0 is the way back to the embedded
+# core (CREDGATE-CUTOVER.md R2 step 5). Never applied by hand.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../aws-k3s
+components:
+  - ../../components/credgate-remote

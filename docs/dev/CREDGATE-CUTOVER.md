@@ -348,6 +348,48 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 - 调用方和 key 都是新发的；
 - 它的每一份中心代理部署按 A2 第 5 步，紧接着 hub 全部切完。
 
+**AWS k3s 盒子**（hub 由 `deploy/aws/k3s-box/bootstrap.sh` 每趟列车重新渲染）：A2 第 4、5 步不是手改 Deployment，
+而是盒子 `deploy.env` 里的一个开关 `CREDGATE_REMOTE`；只用 `kubectl set env` 改，下一次合并就退回内嵌
+（[deploy/k8s/credgate/README.md](../../deploy/k8s/credgate/README.md)「AWS k3s 盒子：一个开关」，BREAK-IT `credgate-remote-train-reverts`）。
+
+- **开关只在 A2 第 4 步写、只由 R2 第 5 步撤**，别处谁也不碰。发布回滚（`fleet-hub-aws-deploy.sh` 放回上一份
+  `deploy.env`）保留它当时的值，不会把 hub 在核心和内嵌之间翻过去。
+- **窗口之前**（开关还是 0，hub 照常服务）：
+  - 对外入口（README「对外入口」）：`CREDGATE_ENTRY_HOST` 写进 `deploy.env`、DNS 指过来、跑一次 apply、证书 Ready；
+    核心上建 `credproxy-sz` 调用方，深圳集群里建它的 Secret。没有集群外代理的部署写 `CREDGATE_ENTRY_HOST=none`。
+  - `bash bootstrap.sh credgate-check`：按开关为 1 的标准把核心查一遍（README 那一节的第 1 步），只读，
+    窗口之前就得过。
+- **冻结**（窗口开始之前，到窗口结束、核对过为止）：
+  1. 列车：`gh variable set HUB_DEPLOY_PAUSED --body 1`——只挡**之后**排队的列车；已经在排队的要一张带
+     `hub-deploy-paused` 标签的单（`bin/fleet-hub-pause.sh on`，人做）。然后
+     `gh run list --workflow release-train.yml --status in_progress` 和 `--workflow release-images.yml` 都为空才往下。
+     **`release-images.yml` 的换模板镜像那一步不看这个开关**，也跑 `bootstrap.sh apply`——所以还要第 2、3 条。
+  2. 盒子：`touch /etc/fleet-core/credgate-window`。它在时 `bootstrap.sh` 的**任何** apply 都拒绝
+     （列车的部署、换模板镜像、发布回滚、人手跑的）；hub 副本数为 0 时也拒（开关是 0 也拒）。
+  3. 盒子：窗口期间一直拿着 `/etc/fleet-core/deploy.env.lock`（`flock`）——列车改盒子的两条路都先等这把锁，
+     等 1500 秒拿不到就什么都不改、退出。
+  4. 窗口自己的 apply（第 4、5 步，R1 / R2）带 `CREDGATE_WINDOW_APPLY=1`。
+  - **恢复**：核对过以后删掉 `/etc/fleet-core/credgate-window`、放掉锁，`gh variable delete HUB_DEPLOY_PAUSED`
+    （开过单就 `bin/fleet-hub-pause.sh off`）。下一趟列车照常发，开关是 1 就照远程的接法发。
+- **第 1 步**：hub 缩到 0（`kubectl -n fleet-hub scale deploy/ccquota-hub --replicas=0`），确认一个 pod 都没有。
+- **第 4 步**：`deploy.env` 写 `CREDGATE_REMOTE=1`，然后
+  `CREDGATE_WINDOW_APPLY=1 CREDGATE_PROXY_HOLD=1 bash bootstrap.sh apply`。它先查（不过就拒、什么都没写）；
+  核心不在 `HUB_IMAGE` 上才换；写 `ccquota-site-env-remote`；apply hub（按渲染里的副本数起来）、等它滚完、
+  等每个副本的推送 `ok`；`CREDGATE_PROXY_HOLD=1` 让它**停在这里，代理不动**。这时做第 4 步的核对
+  （指纹、读回、签一张通行证）——R1 的决定在代理切走之前。
+- **第 5 步**：去掉 `CREDGATE_PROXY_HOLD` 再跑一次 `CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`：hub 没变
+  （不重启），推送再查一遍，集群内的代理换到核心。**紧接着**深圳的代理：在深圳集群 apply
+  `overlays/ack-sz-cn-credgate-remote`（[`overlays/ack-sz-cn/README.md`](../../deploy/k8s/overlays/ack-sz-cn/README.md)
+  「切到核心」，镜像用核心的那个 tag）。两份代理都切完，窗口结束。
+- **R1**（第 5 步之前）：hub 缩到 0、照 A2 的 R1 `reseal-hub --back`，`deploy.env` 写回 `CREDGATE_REMOTE=0`，
+  `CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`。内嵌模板读的 `ccquota-site-env` 和 `ccquota-fleet-cred-key`
+  开关为 1 时从没改写过，不用先补 key。
+- **R2**：第 1 步缩 hub，第 5 步 `deploy.env` 写回 `CREDGATE_REMOTE=0`、`CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`
+  （hub 和集群内代理一起回内嵌），深圳那份 apply 原来的 `overlays/ack-sz-cn`。
+- **核心的镜像**：开关为 1 以后，每次换 hub 镜像的 apply 都先把核心换上同一个镜像（三者同版本，README「版本」）。
+  核心是 1 副本、`Recreate`，每换一次有几秒没有核心：hub 的调用 503 后重试，代理靠缓存撑，新会话第一次签发可能慢几秒。
+  镜像没变的 apply 不动核心。
+
 **机器这一边不用改**：
 
 - 机器的租约（`/v1/node/credentials`）、用量和读数（`/v1/node/usage`）、转发机通行证，都是「机器 → hub → 核心」（§5.5）；

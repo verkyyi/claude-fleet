@@ -1,0 +1,11 @@
+# traefik → the core: the core serves its own HTTPS (README «TLS») with a
+# certificate from a private CA for its in-cluster names; traefik verifies it
+# against that CA (public — a ConfigMap) under the Service's name.
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: ccquota-credgate-entry
+spec:
+  serverName: ccquota-credgate.fleet-hub.svc
+  rootCAs:
+    - configMap: ccquota-credgate-ca

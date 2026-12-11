@@ -1,0 +1,107 @@
+# The remote wiring of the credential gateway core, as a kustomize Component
+# (deploy/k8s/credgate/README.md «切到远程：配置清单»): the hub calls the core
+# with its own caller key and claims instead of holding the keys, and the
+# central proxy asks the core instead of the hub. Environment-free: it names
+# only Secrets / ConfigMaps a person makes once (the core's own overlay and its
+# first-run steps, deploy/k8s/credgate/README.md) — never a value.
+#
+# Applied on top of a whole rendered overlay (overlays/aws-k3s-credgate-remote),
+# never inside the hub's own kustomization: a parent's patches run after its
+# components, and the hub overlay's own `CCQUOTA_FLEET_HUB_QUOTA=direct` would
+# win (a remote hub refuses to start on it).
+#
+# What it reads, all made before the switch (CREDGATE-CUTOVER.md A0):
+#   fleet-hub/ccquota-site-env-remote     the hub's env with no vault / pass / relay-signing
+#                                         key (bootstrap.sh writes it; ccquota-site-env stays
+#                                         the embedded template's, untouched, for R1 / R2)
+#   fleet-hub/ccquota-credgate-hub        sign-key · core-key · seal-key
+#   fleet-hub/ccquota-credgate-ca         ConfigMap, ca.crt (the core's CA, public)
+#   fleet-workers/ccquota-credgate-credproxy  claims-key · core-key
+#   fleet-workers/ccquota-credgate-ca     ConfigMap, ca.crt
+# The core is https://ccquota-credgate.fleet-hub.svc with its default id
+# `credgate` (the core's overlay leaves CCQUOTA_CREDGATE_ID alone).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  # ── the hub reads its own env Secret (the test op refuses a hub whose second
+  #    envFrom is anything else — an index patch must never move another one) ──
+  - target: {kind: Deployment, name: ccquota-hub}
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/envFrom/1/secretRef/name
+        value: ccquota-site-env
+      - op: replace
+        path: /spec/template/spec/containers/0/envFrom/1/secretRef/name
+        value: ccquota-site-env-remote
+  # ── the hub: no vault key, no pass key; its caller key, claims key, own seal key ──
+  - target: {kind: Deployment, name: ccquota-hub}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: ccquota-hub
+      spec:
+        template:
+          spec:
+            containers:
+              - name: ccquota
+                env:
+                  # the vault key lives on the core only (§7 ⑤b step 2)
+                  - {name: CCQUOTA_FLEET_CRED_KEY_FILE, $patch: delete}
+                  # a remote hub refuses direct / relay: the core reads the pool quota
+                  - name: CCQUOTA_FLEET_HUB_QUOTA
+                    value: core
+                  - name: CCQUOTA_FLEET_CREDGATE_URL
+                    value: "https://ccquota-credgate.fleet-hub.svc"
+                  - name: CCQUOTA_FLEET_CREDGATE_CALLER
+                    value: hub
+                  - name: CCQUOTA_FLEET_CREDGATE_KEY
+                    valueFrom: {secretKeyRef: {name: ccquota-credgate-hub, key: core-key}}
+                  - name: CCQUOTA_FLEET_CREDGATE_SIGN_KEY
+                    valueFrom: {secretKeyRef: {name: ccquota-credgate-hub, key: sign-key}}
+                  - name: CCQUOTA_FLEET_HUB_SEAL_KEY
+                    valueFrom: {secretKeyRef: {name: ccquota-credgate-hub, key: seal-key}}
+                  # the system roots PLUS the core's CA (Go reads every file in these dirs)
+                  - name: SSL_CERT_DIR
+                    value: "/etc/ssl/certs:/etc/credgate-ca"
+                volumeMounts:
+                  - {name: cred-key, mountPath: /secrets/cred-key, $patch: delete}
+                  - name: credgate-ca
+                    mountPath: /etc/credgate-ca
+                    readOnly: true
+            volumes:
+              - {name: cred-key, $patch: delete}
+              - name: credgate-ca
+                configMap:
+                  name: ccquota-credgate-ca
+  # ── the central proxy: asks the core, with its own key and claims ──
+  - target: {kind: Deployment, name: fleet-credproxy}
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: fleet-credproxy
+      spec:
+        template:
+          spec:
+            containers:
+              - name: credproxy
+                env:
+                  - name: CCQUOTA_CREDPROXY_HUB_URL
+                    value: "https://ccquota-credgate.fleet-hub.svc"
+                  - name: CCQUOTA_FLEET_CREDPROXY_TOKEN
+                    valueFrom: {secretKeyRef: {name: ccquota-credgate-credproxy, key: core-key}}
+                  - name: CCQUOTA_CREDPROXY_CLAIMS_KEY
+                    valueFrom: {secretKeyRef: {name: ccquota-credgate-credproxy, key: claims-key}}
+                  - name: CCQUOTA_CREDPROXY_CALLER
+                    value: credproxy
+                  - name: SSL_CERT_DIR
+                    value: "/etc/ssl/certs:/etc/credgate-ca"
+                volumeMounts:
+                  - name: credgate-ca
+                    mountPath: /etc/credgate-ca
+                    readOnly: true
+            volumes:
+              - name: credgate-ca
+                configMap:
+                  name: ccquota-credgate-ca

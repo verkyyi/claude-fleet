@@ -112,9 +112,19 @@ set_image() {   # HUB_IMAGE=<image> in $conf, every other line byte for byte
   awk -v img="$1" 'BEGIN{d=0} /^HUB_IMAGE=/{print "HUB_IMAGE=" img; d=1; next} {print} END{if(!d) print "HUB_IMAGE=" img}' "$conf" > "$tmp" \
     && chmod 0600 "$tmp" && mv -f "$tmp" "$conf"
 }
+# restore <saved>: the saved deploy.env back over $conf — but CREDGATE_REMOTE as it
+# is NOW: the switch is the cutover window's (docs/dev/CREDGATE-CUTOVER.md B), and a
+# release rollback must never flip the hub between the core and its embedded vault
+restore() {
+  local live tmp
+  live=$(grep '^CREDGATE_REMOTE=' "$conf" | tail -1)
+  tmp=$(mktemp "$conf.XXXXXX")
+  { grep -v '^CREDGATE_REMOTE=' "$1"; [ -z "$live" ] || printf '%s\n' "$live"; } > "$tmp" \
+    && chmod 0600 "$tmp" && mv -f "$tmp" "$conf"
+}
 put_back() {   # the deploy.env + checkout the last deploy replaced, applied
   [ -f "$conf.prev" ] && [ -s "$conf.prev-ref" ] || { say "no previous release recorded — nothing to roll back to"; return 1; }
-  cp -p "$conf.prev" "$conf"
+  restore "$conf.prev"
   g -c advice.detachedHead=false checkout -q --detach "$(cat "$conf.prev-ref")" || { say "could not check out $(cat "$conf.prev-ref")"; return 1; }
   say "rolling back to $(sed -n 's/^HUB_IMAGE=//p' "$conf") at $(cat "$conf.prev-ref")"
   boot
@@ -130,7 +140,7 @@ if [ "$mode" = node-image ]; then
   say "template: ${was:-none} → $image"
   if ! boot; then
     say "bootstrap.sh apply failed — putting the previous template image back"
-    cp -p "$conf.node-prev" "$conf" && boot || say "ROLLBACK FAILED — the box needs a person (deploy/aws/README.md «Roll back»)"
+    restore "$conf.node-prev" && boot || say "ROLLBACK FAILED — the box needs a person (deploy/aws/README.md «Roll back»)"
     exit 1
   fi
   say "template on $image"
