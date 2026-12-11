@@ -20,7 +20,7 @@
 - **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`（本页用到的参数都要有：`migrate` 的 `--source-live`、`--prune`、`--yes`、`--replace-core-key`、`--hub-stopped`、`--hub-url`、`--hub-probe-unsure-ok`、`--hub-sessions-ok`（#5914 的修法，要包含本页这次改动的 PR），`reseal-hub` 的 `--hub-stopped`、`--hub-url`、`--hub-unsure-ok`、`--fingerprint`、`--expect-target-fp`；`ccquota credgate migrate -h` / `reseal-hub -h` 看得到就是有）。理由（§7 第 9 步）：
   - `migrate` 两端要求同一个 schema，`--back` 打开 hub 的库不跑建表，缺列就拒；
   - 老核心没有暂挂（`gw.HoldStale`），hub 每趟一行 WARNING；
-  - 老核心没有同正文抬版本（`gw.BumpPolicy` / `gw.BumpBudget`，#5916），hub 记一行 WARNING、照旧信任旧版本（§5.8 L1 对它不关）；
+  - 老核心没有下限和同正文抬版本（`gw.FloorPolicy` / `gw.FloorBudget`、`gw.BumpPolicy` / `gw.BumpBudget`，#5916），hub 记一行 WARNING（10 分钟问一次）、照旧信任旧版本（§5.8 L1 对它不关）；
   - 老核心把 hub 解除暂挂时带的**负 ttl**（「多久以前看到收下」）当成普通解除，会撤掉之后另一副本新声明的暂挂；
   - 老核心对空正文不答 400 `args`；
   - 老中心代理把 `credgate_stale` 答成 **403**（应该是可重试的 503），暂挂期间在跑的会话会被当成被拒。
