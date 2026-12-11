@@ -7,7 +7,9 @@ package store_test
 
 import (
 	"errors"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -551,5 +553,75 @@ func TestCredgateTombstonePrune(t *testing.T) {
 		if d, _ := s.CredgateBudget("p:live"); d == nil {
 			t.Fatal("a live budget was pruned")
 		}
+	}
+}
+
+// TestCredgateDocTopIndexed (#5918 second review G-a): the highest version
+// of a document table — read on every floor raise — has an index to come
+// from, on both databases; on SQLite the plan is checked to use it.
+func TestCredgateDocTopIndexed(t *testing.T) {
+	st := storetest.OpenFleet(t)
+	pg := os.Getenv("CCQUOTA_DB_URL") != ""
+	for _, table := range []string{"credgate_policies", "credgate_budgets"} {
+		idx := table + "_version"
+		var n int
+		q := `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = '` + idx + `'`
+		if pg {
+			q = `SELECT COUNT(*) FROM pg_indexes WHERE tablename = '` + table + `' AND indexname = '` + idx + `'`
+		}
+		if err := st.DB().QueryRow(q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 1 {
+			t.Fatalf("%s: no index %s", table, idx)
+		}
+		if pg {
+			continue
+		}
+		rows, err := st.DB().Query(`EXPLAIN QUERY PLAN SELECT MAX(version) FROM ` + table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		if p := strings.Join(plan, "; "); !strings.Contains(p, idx) {
+			t.Fatalf("%s: MAX(version) plan %q uses no version index", table, p)
+		}
+	}
+}
+
+// TestCredgateDocFloorOffTheWriter (#5919 review): the floor read — on the
+// hub's hot path — never queues behind the writer: with the write
+// connection held, it still answers.
+func TestCredgateDocFloorOffTheWriter(t *testing.T) {
+	st := storetest.OpenFleet(t) // one writer connection on both databases
+	if _, err := st.SetCredgateDocFloor("credgate_budgets", 7); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.DB().Begin() // the writer, held
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	got := make(chan int64, 1)
+	go func() {
+		f, _ := st.CredgateDocFloor("credgate_budgets")
+		got <- f
+	}()
+	select {
+	case f := <-got:
+		if f != 7 {
+			t.Fatalf("floor %d, want 7", f)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the floor read queued behind the writer")
 	}
 }

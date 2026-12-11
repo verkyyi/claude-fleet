@@ -512,7 +512,8 @@ func (r *Remote) BudgetBump(ctx context.Context, docs []DocBump) (map[string]int
 // below it as stale (ErrStaleDoc). A hub sets it after a pass at version
 // carried every document of that table, then looks once more (§5.8 L1). A
 // version more than FloorAhead above the highest the table holds is set to
-// that much (#5916 review M-F1: a floor is the hub's read, never a clock), so
+// that much (#5916 review M-F1: a floor is the hub's read, never a clock); 0
+// only reads it (nothing written); so
 // the answer may be below version — or above it, when the core's floor is
 // already higher (the hub's counter went back: it jumps past it). A core
 // older than this answers 404.

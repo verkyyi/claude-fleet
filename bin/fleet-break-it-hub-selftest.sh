@@ -288,6 +288,8 @@
 #   credgate-counter-back                           tokenledger/hub/api cred_push.go (floorAt, wentBack),
 #                                                   cred_ensure.go (credSeqBehind); credgate/server server.go
 #                                                   (floor near the table: FloorAhead); go test
+#   credgate-floor-slow-core                        tokenledger/hub/api cred_ensure.go (floorAt: the caller's
+#                                                   wait, credFloorReadMin; the bump's estimate); go test
 #   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed,
 #                                                   svcCoreUnavailable), store ReturnSvcRun; go test
 #   credgate-cutover-unmoved                        tokenledger/hub store credmove.go (CredMove), cmd/ccquota
@@ -3669,7 +3671,8 @@ drill_credgate_push_tombstone() {
 # database restored from a backup) or a caller sets the core's floor / a
 # document ahead of it. A tightening still reaches the core in one pass or
 # one ensure: the hub learns the floor / the version and jumps past it; an
-# ensure never lets a call through on a document a floor kept.
+# ensure never lets a call through on a document a floor kept; a floor read
+# writes nothing.
 drill_credgate_counter_back() {
   CAP=120; local t0
   t0=$(now)
@@ -3677,7 +3680,25 @@ drill_credgate_counter_back() {
   credgate_has api/cred_ensure.go 'type credSeqBehind struct{ at int64 }' "an ensure reads a floor ahead of the hub as a newer read and lets the call through" || return 1
   credgate_has credgate/server/server.go 'lim := top + credgate.FloorAhead' "a floor is set at any time up to the core's clock" || return 1
   credgate_go '远程接法：hub 的计数器回退（从备份恢复）、或调用方把核心的下限 / 一份文档立到 hub 前面：暂停和收紧的预算一趟之内照样落到核心，计数器跳过核心见过的版本，ensure 不按下限留下的旧文档放行；ensure 只读下限、读不到就不放行；不跟核心走到 hub 的钟加 2 小时以外；下限路由不超过表里最高的版本加 2^30、不溢出（go test）' \
-    '^(TestCredCounterBackTighteningLands|TestCredgateFloorNearTheTable|TestCredEnsureFloorReadOnly|TestCredEnsureFloorFailsClosed|TestCredCoreVersionPastClock|TestCredgateFloorNoOverflow)$' ./hub/api || return 1
+    '^(TestCredCounterBackTighteningLands|TestCredgateFloorNearTheTable|TestCredEnsureFloorReadOnly|TestCredEnsureFloorFailsClosed|TestCredCoreVersionPastClock|TestCredgateFloorNoOverflow|TestCredFloorReadWritesNothing|TestCredPushFloorOtherReplicaQuiet|TestCredFloorCappedNotSet|TestCredCounterBackAfterFailedPass)$' ./hub/api || return 1
+  credgate_go '核心立下限时表里的最高版本走索引、读下限不排在写后面（go test）' '^(TestCredgateDocTopIndexed|TestCredgateDocFloorOffTheWriter)$' ./hub/store || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-floor-slow-core: a healthy core at a few hundred ms a call,
+# and another replica's push at the same version first. The ensure reads the
+# floor with what is left of the caller's wait — not at all when too little
+# is left (stale trusted, as before M-F1) — and a floor read that hangs with
+# time to spare is still the core not answering.
+drill_credgate_floor_slow_core() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_ensure.go 'if left < max(2*lat, credFloorReadMin) {' "an ensure reads the floor with a fixed 500 ms and a slow core is 503" || return 1
+  credgate_has api/cred_ensure.go 'if s.credPushed.floorKnown(half.name) && !s.credPushed.wentBack(v) {' "no time to read the floor lets a restored database through" || return 1
+  credgate_has api/cred_push.go 'func (s *Server) credFloorRead(ctx context.Context, half credHalf) (int64, error) {' "a core before the read-only floor fails every ensure that reads it" || return 1
+  credgate_has api/cred_ensure.go 'after := time.Duration(len(gone)+2*(len(halves)-1-hi)) * lat' "the bump's estimate leaves out the floor reads after it" || return 1
+  credgate_go '远程接法：核心每次调用 600 毫秒、同版本的推送先到，签发不 503（时间不够就不读下限：见过核心立这张表的下限才信核心，重启后没见过就只让这一次失败、不算核心不答）；老核心拒按 0 读就按 1 读；读下限慢但有时间就读到；读下限挂住仍 503；抬版本的估算算上之后的读下限（go test）' \
+    '^(TestCredEnsureFloorSlowCore|TestCredEnsureFloorHangsSlowCore|TestCredEnsureFloorFailsClosed|TestCredEnsureBumpCountsFloorReads|TestCredEnsureBumpSlowCoreUniform|TestCredEnsureNoTimeRestoredFailsClosed|TestCredFloorReadOldCore|TestCredEnsureFloorReadKeepsPushes)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 

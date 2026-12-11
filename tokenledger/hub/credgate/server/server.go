@@ -1544,8 +1544,17 @@ func (s *Server) special(name string) (specialFn, bool) {
 			if err := decodeArgs(args, &version); err != nil {
 				return nil, err
 			}
-			if version <= 0 {
-				return nil, &badArgs{"a floor is a version > 0"}
+			if version < 0 {
+				return nil, &badArgs{"a floor is a version > 0, or 0 to read it"}
+			}
+			if version == 0 {
+				// a read: the floor as it is, nothing written (#5918 second
+				// review G-a)
+				f, err := st.CredgateDocFloor(table)
+				if err != nil {
+					return nil, err
+				}
+				return encodeOut(nil, f)
 			}
 			if version > s.cfg.Now().Add(MaxVersionAhead).UnixMicro() {
 				return nil, &badArgs{"a floor past the core's clock"} // it would lock the table

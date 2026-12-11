@@ -56,6 +56,7 @@ type coreFront struct {
 	putWatch   atomic.Value // []string: puts naming one of these keys are counted in watchedPuts
 	before     atomic.Value // func(path string): run before a request is answered (once set, every request)
 	bumpHang   atomic.Bool  // a bump or floor call hangs until the caller gives up
+	floorZero0 atomic.Bool  // a core before #5919: a floor read at 0 is refused (400 args)
 	watched    atomic.Int64
 	holdMu     sync.Mutex
 	holdArgs   []string // each hold-stale call's arguments, as sent
@@ -104,6 +105,17 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 		}
 		if strings.HasSuffix(r.URL.Path, "/floor") {
 			f.floors.Add(1) // a hung one too (#5916 review L-D)
+		}
+		if f.floorZero0.Load() && strings.HasSuffix(r.URL.Path, "/floor") {
+			// the old core's answer to 0: «a floor is a version > 0»
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if bytes.Contains(body, []byte("[0]")) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"code":"args","error":"a floor is a version > 0"}`)
+				return
+			}
 		}
 		if strings.HasSuffix(r.URL.Path, "/bump") {
 			f.bumps.Add(1)

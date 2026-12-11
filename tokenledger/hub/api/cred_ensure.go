@@ -153,8 +153,8 @@ func (s *Server) credDocsEnsureAt(ctx context.Context, principal, endpoint strin
 	// by it; with nothing refused that long (always, but for an incident)
 	// this is one map read and the fast paths are as before
 	anyStale := e.anyStale(time.Now(), window)
-	s.credCounterBack(ctx, s0)
-	if !anyStale && s.credPushed.fullAt(s0, credEnsureOwn(principal, ms)) {
+	memOK := s.credCounterBack(ctx, s0)
+	if !anyStale && memOK && s.credPushed.fullAt(s0, credEnsureOwn(principal, ms)) {
 		return nil
 	}
 	for {
@@ -162,7 +162,7 @@ func (s *Server) credDocsEnsureAt(ctx context.Context, principal, endpoint strin
 		if e.done == nil {
 			e.done, e.flights = map[string]*credEnsuredDocs{}, map[string]*credFlight{}
 		}
-		if d := e.done[id]; d != nil && d.seq >= s0 {
+		if d := e.done[id]; memOK && d != nil && d.seq >= s0 {
 			deps := d.deps
 			e.mu.Unlock()
 			return s.credStaleFor(deps, window)
@@ -612,8 +612,16 @@ func (e *credSeqBehind) Error() string {
 }
 
 // credBumpMargin is what an ensure keeps of the caller's wait beyond its
-// estimate of the calls left before it bumps (M-F2).
+// estimate of the calls left before it bumps (M-F2), and before it reads a
+// floor (G1).
 const credBumpMargin = 150 * time.Millisecond
+
+// credFloorReadMin is the least of the caller's wait an ensure asks the
+// floor with (and never less than twice the slowest call seen): less, and a
+// stale push is as before M-F1 (#5918 second review G1) — so a floor read
+// that ran out of time had at least this much, and a hang through it is the
+// core not answering.
+const credFloorReadMin = 200 * time.Millisecond
 
 // credOwnRefused is an ensure whose own documents the core refused.
 type credOwnRefused struct{ keys []string }
@@ -665,6 +673,9 @@ func (s *Server) ensureFlight(f *credFlight, id, principal, endpoint string, ms 
 	}
 	delete(e.flights, id)
 	f.err, f.deps = err, deps
+	if err == nil {
+		s.credPushed.noteSeq(f.seq)
+	}
 	e.mu.Unlock()
 	close(f.done)
 }
@@ -784,38 +795,85 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				return nil, nil, nil, err
 			}
 		}
+		// gone: the keys this half drops after its pushes; toPush: the
+		// pushes still to go (floorAt keeps time for both)
+		gone := make([]string, 0, len(have))
+		for k, st := range have {
+			if _, still := half.want[k]; !still && st.Version < v && mine(half.name, k) {
+				gone = append(gone, k)
+			}
+		}
+		sort.Strings(gone)
+		toPush := 0
+		for _, k := range keys {
+			if st, held := have[k]; !held || st.SHA != docSHA(half.want[k]) && st.Version < v {
+				toPush++
+			}
+		}
 		// floorAt: the table's floor, asked once a half (it raises it to v at
 		// most: v is a read of this database) — when a push was refused as
 		// stale with no newer document to say why
-		// A READ: asked at 1, which a floor never goes down to — only a
-		// pass that carried every document at its version raises it (#5918
-		// review 2). Failing (an error, a timeout) is the core not
+		// A READ (0: nothing written) — only a pass that carried every
+		// document at its version raises the floor (#5918 review 2, second
+		// review G-a). It gets what is left of the caller's wait, not a
+		// fixed bound (second review G1: a healthy core at 600 ms a call
+		// timed out of 500 ms and the call was 503): with too little left
+		// to ask, the stale push is as it was before M-F1 — the core holds
+		// a newer read; only a floor that answered «above the database's
+		// counter» is credSeqBehind. A read that fails with time to spare
+		// (an error, or a hang through all of it) is the core not
 		// answering: the call is not let through on a document it cannot
-		// say why it kept (#5918 review). A core without the route (404:
-		// hub and core must run the same version) is as before M-F1.
+		// say why it kept (#5918 review — M-F1's fail-open stays closed).
+		// A core without the route (404: hub and core must run the same
+		// version) is as before M-F1.
+		//
+		// Too little left is trusted only on evidence the floor is this
+		// database's: this replica saw the core set it since its memory of
+		// the core began (floorKnown — a restart or a counter gone back
+		// drops that). Without it the call fails — this one call, not the
+		// core down (no credDown: svcDispatch goes on) — and the pass, which
+		// reads the floor with its own time, jumps the counter (#5919 review
+		// 1: a restored database and a restarted replica were let through on
+		// what the core kept).
 		floorAsked, floorSeen := false, int64(0)
 		var floorErr error
 		floorAt := func() (int64, error) {
-			if !floorAsked && !s.credPushed.bumpOff(time.Now()) {
-				floorAsked = true
-				t0 := time.Now()
-				fctx, cancel := context.WithTimeout(ctx, credBumpTimeout)
-				f, err := half.floor(fctx, 1)
-				cancel()
-				timed(t0)
-				switch {
-				case err == nil:
-					floorSeen = f
-				case credBumpUnsupported(err):
-					s.credPushed.bumpUnsupported(time.Now())
-				default:
-					floorErr = credNoAnswer(fmt.Errorf("%s floor: %w", half.name, err))
+			if floorAsked || s.credPushed.bumpOff(time.Now()) {
+				return floorSeen, floorErr
+			}
+			floorAsked = true
+			// what is left once the calls after it are kept for — this
+			// half's pushes still to go and its drops, the other half's
+			// stamps — each at the slowest call seen; the read is asked only
+			// with twice that call (and credFloorReadMin) to spare, so
+			// running out of it is a hang, not a slow core
+			rest := time.Duration(toPush+len(gone)+len(halves)-1-hi) * lat
+			left := time.Until(deadline) - credBumpMargin - rest
+			if left < max(2*lat, credFloorReadMin) {
+				if s.credPushed.floorKnown(half.name) && !s.credPushed.wentBack(v) {
+					return 0, nil // no time to ask, and the floor is ours: stale as before M-F1
 				}
+				floorErr = fmt.Errorf("%s floor: no time left to read it, and no floor this replica saw set: not let through on what the core kept", half.name)
+				return 0, floorErr
+			}
+			t0 := time.Now()
+			fctx, cancel := context.WithTimeout(ctx, left)
+			f, err := s.credFloorRead(fctx, half)
+			cancel()
+			timed(t0)
+			switch {
+			case err == nil:
+				floorSeen = f
+			case credBumpUnsupported(err):
+				s.credPushed.bumpUnsupported(time.Now())
+			default:
+				floorErr = credNoAnswer(fmt.Errorf("%s floor: %w", half.name, err))
 			}
 			return floorSeen, floorErr
 		}
 		// pushOne pushes key k as translated (false: the core did not answer)
 		pushOne := func(k string) bool {
+			toPush--
 			hk, sha := half.name+" "+k, docSHA(half.want[k])
 			if e.refusedLately(hk, sha, time.Now()) {
 				// not pushed again, and not refused again either: the window
@@ -884,13 +942,6 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				return nil, nil, nil, pushErr
 			}
 		}
-		gone := make([]string, 0, len(have))
-		for k, st := range have {
-			if _, still := half.want[k]; !still && st.Version < v && mine(half.name, k) {
-				gone = append(gone, k)
-			}
-		}
-		sort.Strings(gone)
 		ask := bumps
 		if !s.credPushed.needsFloor(half.name, v) {
 			ask = nil // this replica's floor already covers this read: nothing older can land
@@ -902,7 +953,9 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 			// spent before the flight counts), the bump is skipped and the
 			// documents trusted as before; L1's guard is then the pass's
 			// floor (a pass after every version change)
-			after := time.Duration(len(gone)+len(halves)-1-hi) * lat
+			// each half after this one: its stamps, and a floor read if its
+			// push is refused as stale (#5918 second review G-e)
+			after := time.Duration(len(gone)+2*(len(halves)-1-hi)) * lat
 			if min(lat, credBumpTimeout)+after+credBumpMargin > time.Until(deadline) {
 				ask = nil
 			}
