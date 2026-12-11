@@ -3713,6 +3713,18 @@ drill_credgate_gate_unrelated_refused() {
   SECS=$(since "$t0")
 }
 
+# ---- credgate-gate-unrelated-ingress: an admin's settings write is undone
+# because an ingress in front of the core answers for an unrelated key; each
+# pass logs every such key
+drill_credgate_gate_unrelated_ingress() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_push_ingresslog.go 'func credWithIngress(' "an unrelated key an ingress answers for undoes every admin write" || return 1
+  credgate_go '远程接法：入口对一份不相干的文档答 4xx 时管理写入照过；挡的是这次写入改动的那份才撤销、答 503；入口键的日志按键限流（go test）' \
+    '^(TestCredPushGateUnrelatedIngress|TestCredIngressLogPerKey|TestCredIngressLogDue)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
 # ---- credgate-push-translate-slow: a translation slower than a pass's 5 s
 # fails that pass but never says the core is down.
 drill_credgate_push_translate_slow() {
