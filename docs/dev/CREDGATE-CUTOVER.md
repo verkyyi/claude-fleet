@@ -269,6 +269,8 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
    - `/healthz` 答 200，`credgate_push: ok`。
    - 用一个机器的 token 签一张通行证，答 200。签出来的是一张真通行证，会留在核心；事先定好用哪台机器、哪个人的登录。hub 库里本来一张通行证都没有时（内部 hub 的真实库就是这样），这一项和 R2 第 6 步「远程期间签的通行证」用的是同一张。
    - **hub 拿到的封存 key 就是第 3 步搬去的那把**：在新起的 hub 的环境里（k8s：一个 hub pod 里 `exec`，这时 hub 已经在跑，可以）跑 `ccquota credgate reseal-hub --fingerprint`，`CCQUOTA_FLEET_HUB_SEAL_KEY fp` 和第 3 步打印的一样。
+   - **服务账号（`svc:*`）由核心答**：在一个 hub 副本里（k8s：`exec` 进 hub pod）跑 `ccquota credgate svc-check`，每一行 `ok`、退出码 0。它问的是每个在用的服务（启用、token 有效、30 天内用过）：有 `pass:issue` 的，核心签一张检查通行证、核心的 resolve（中心代理问的就是这个）答出 Codex、再吊销；有 `creds:lease` 的，核心列得出池子的 Codex 行；核心上每张还有效的常驻通行证（切换前 hub 签、搬过来的）照样核验通过。不用任何服务的 token 和通行证，不打印 access token。一行 `FAIL` 就是切过去以后那个服务会断：回到 R1。
+     这一项是云端第一次切换补上的：人的会话全过，服务账号三条路（`/v1/svc/pass`、`/v1/svc/credentials`、切换前的常驻通行证经代理用 Codex）全不通，70 分钟后按 R2 回退（CRED-GATEWAY.md §5.8）。**内部环境的演练也要带一个在用的服务账号**——那次在内部演练没暴露，就是因为那边没有服务流量。
    - **读回一条重封过的数据**：第 3 步记下的那个人的聊天页，在家机答之前就能看到历史（聊天副本打开了）；或者那段试用对话还在。打不开说明 hub 拿的不是那把 key：回到 R1（hub 停、`reseal-hub --back`），查清 Secret 再来。
 
 5. **中心代理，紧接着第 4 步全部切完**（第 8 步）。
@@ -292,6 +294,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 - **当场核对**：照第 9 步的清单。
   - 一个会话从头到尾走一遍：签发、resolve、429 换号、兜底、报用量、超预算被拒、吊销后被拒。
   - 节点续期和 inspect 答 200。
+  - 服务账号：`ccquota credgate svc-check` 再跑一遍；每个服务真实的流量——`/v1/svc/pass`、`/renew` 和借 Codex 的 `/v1/svc/credentials` 在 hub 日志里是 200，常驻会话经中心代理用 Codex 不被拒。
   - 核心日志里每个拒绝一行，带码。
 - **观察期**：多长由发起人定，至少一天，跨过一次 4 小时的通行证寿命和一次正常的日间高峰（A0「第一次切内部 hub 时核心放哪」最后一段）。要盯的：
   - `/healthz` 的推送三项；
@@ -380,10 +383,11 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 - **第 4 步**：`deploy.env` 写 `CREDGATE_REMOTE=1`，然后
   `CREDGATE_WINDOW_APPLY=1 CREDGATE_PROXY_HOLD=1 bash bootstrap.sh apply`。它先查（不过就拒、什么都没写）；
   核心不在 `HUB_IMAGE` 上才换；写 `ccquota-site-env-remote`；apply hub（按渲染里的副本数起来）、等它滚完、
-  等每个副本的推送 `ok`；`CREDGATE_PROXY_HOLD=1` 让它**停在这里，代理不动**。这时做第 4 步的核对
+  等每个副本的推送 `ok`，再在一个 hub 副本里跑 `ccquota credgate svc-check`（服务账号由核心答，A2 第 4 步；
+  不过就停、代理不动，窗口里和切换那一下是硬的；单独跑是 `bash bootstrap.sh credgate-svc-check`）；`CREDGATE_PROXY_HOLD=1` 让它**停在这里，代理不动**。这时做第 4 步的核对
   （指纹、读回、签一张通行证）——R1 的决定在代理切走之前。
 - **第 5 步**：去掉 `CREDGATE_PROXY_HOLD` 再跑一次 `CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`：hub 没变
-  （不重启），推送再查一遍，集群内的代理换到核心。**紧接着**深圳的代理：在深圳集群 apply
+  （不重启），推送和服务账号再查一遍，集群内的代理换到核心。**紧接着**深圳的代理：在深圳集群 apply
   `overlays/ack-sz-cn-credgate-remote`（[`overlays/ack-sz-cn/README.md`](../../deploy/k8s/overlays/ack-sz-cn/README.md)
   「切到核心」，镜像用核心的那个 tag）。两份代理都切完，窗口结束。深圳那份滚完后核对它的镜像就是这个 tag
   （够下限，README「版本」）：`kubectl -n <ns> get deploy fleet-credproxy -o jsonpath='{..image}'`。

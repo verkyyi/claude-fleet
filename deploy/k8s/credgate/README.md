@@ -291,11 +291,11 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
    一次被拒或做了一半的 apply 之后还是内嵌模板的 pod 照样拿得到它的 key，R1 / R2 退回时不用先补。切换观察期过了、
    确定不退了，人再把这两份里的 key 删掉（`SECRETS_DIR` 里的文件 R2 要用，一直留着）。
 4. **先 hub、后代理**：除代理以外的全部先 apply，等 hub 滚完、每个副本的 `/healthz` 都是 `credgate_push=ok`、
-   `failures=0`、`refused=0`（最多 3 分钟），**才** apply 代理。推送不正常就停，代理留在原处——那就是 R1 的决定点。
+   `failures=0`、`refused=0`（最多 3 分钟），再在一个 hub 副本里跑 `ccquota credgate svc-check`（每个在用的服务账号由核心答：签得出、resolve 得出 Codex、借得到，CREDGATE-CUTOVER.md A2 第 4 步；单独跑是 `bootstrap.sh credgate-svc-check`），**才** apply 代理。推送不正常或服务账号不通就停，代理留在原处——那就是 R1 的决定点。
 
 **硬挡只在切换那一下**：上面第 1 步和第 4 步的「拒绝 / 停」只在**切换还没做完**或**窗口自己的 apply**
 （`CREDGATE_WINDOW_APPLY=1`）时生效。「做完」只认一个标记：ConfigMap `fleet-hub/ccquota-credgate-switched`，只有一次**完整的**
-硬切换（推送 `ok`、代理也换到核心）才写它；`CREDGATE_PROXY_HOLD=1` 停在 hub 之后、推送失败都不写；开关回 `0` 的 apply
+硬切换（推送 `ok`、服务账号通、代理也换到核心）才写它；`CREDGATE_PROXY_HOLD=1` 停在 hub 之后、推送失败都不写；开关回 `0` 的 apply
 删掉它。**不**看跑着的 hub 带没带 `CCQUOTA_FLEET_CREDGATE_URL`：失败的切换已经把带 URL 的 hub 滚出去了、`put_back`
 又保留开关，重跑若按 URL 判断就会变软、把代理挪到推送没到的核心上，绕过 R1 的停点。切换做完以后的
 普通发版，检查不过、推送不正常都**只打 WARN、照发**（代理也照滚）：否则核心一直拒某份文档、或核心挂了的时候，
