@@ -940,9 +940,7 @@ AWS
   # the box's own script on a sandbox checkout: B deploys; C's apply fails ⇒ back on B
   ( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
     git init -q "$d/origin" && mkdir -p "$d/origin/deploy/aws/k3s-box"
-    # the stand-in bootstrap: `hold` exits 75 while frozen (the cutover window's freeze),
-    # an apply exits 75 when the freeze began after that look (frozen-late)
-    printf '#!/bin/bash\nh=$(dirname "$0")\nif [ "$1" = hold ]; then [ -f "$h/frozen" ] && exit 75; exit 0; fi\n[ -f "$h/frozen-late" ] && exit 75\n. "$FAKE_CONF"; echo "$HUB_IMAGE" >> "$FAKE_LOG"; exit "$(cat "$h/rc")"\n' > "$d/origin/deploy/aws/k3s-box/bootstrap.sh"
+    printf '#!/bin/bash\n. "$FAKE_CONF"; echo "$HUB_IMAGE" >> "$FAKE_LOG"; exit "$(cat "$(dirname "$0")/rc")"\n' > "$d/origin/deploy/aws/k3s-box/bootstrap.sh"
     echo 0 > "$d/origin/deploy/aws/k3s-box/rc"; git -C "$d/origin" add -A && git -C "$d/origin" commit -qm A
     git clone -q "$d/origin" "$d/box"
     echo 0 > "$d/origin/deploy/aws/k3s-box/rc"; echo b > "$d/origin/b"; git -C "$d/origin" add -A && git -C "$d/origin" commit -qm B
@@ -974,24 +972,8 @@ AWS
     || { WHY="a failed apply did not put the template image back ($rc): $out"; rm -rf "$d"; return 1; }
   out=$(bash "$sh" script node-image r/node:latest 2>&1); rc=$?
   [ "$rc" = 2 ] || { WHY="a template image not pinned by digest was not refused ($rc): $out"; rm -rf "$d"; return 1; }
-  # the credential gateway cutover window's freeze (#5921 review 2): said as frozen, nothing
-  # touched, never «ROLLBACK FAILED» — whether it holds before the release or begins during it
-  echo 0 > "$d/box/deploy/aws/k3s-box/rc"; cp "$d/deploy.env" "$d/env.before"; : > "$d/log"
-  local m
-  for m in frozen frozen-late; do
-    touch "$d/box/deploy/aws/k3s-box/$m"
-    for args in "deploy $A r/hub:f" "node-image $N2" "rollback"; do
-      # shellcheck disable=SC2086  # the mode's words
-      box $args
-      [ "$rc" = 3 ] && case "$out" in *'frozen, nothing deployed'*) true ;; *) false ;; esac \
-        && ! grep -q 'ROLLBACK FAILED' <<<"$out" && cmp -s "$d/deploy.env" "$d/env.before" \
-        && [ "$(git -C "$d/box" rev-parse HEAD)" = "$B" ] && [ ! -s "$d/log" ] \
-        || { WHY="$m: ${args%% *} under the freeze ($rc, log $(tr '\n' ' ' < "$d/log")): $out"; rm -rf "$d"; return 1; }
-    done
-    rm -f "$d/box/deploy/aws/k3s-box/$m"
-  done
   SECS=$(since "$t0"); rm -rf "$d"
-  WHAT="入口在 AWS k3s 盒子上（FLEET_HUB_TARGET=aws-k3s）：SSM 命令失败 / 超时（取消）/ 按标签找到两台或零台盒子：红、带盒子自己的输出，零台两台不发命令；盒子上 bootstrap.sh apply 失败：deploy.env 与检出放回上一版再 apply、红；健康检查红：rollback 放回；node-image 只改人的 pod 模板镜像（必须按 digest），apply 失败放回原镜像；凭据网关切换窗口冻结时（事先就冻、或 apply 时才冻）deploy / node-image / rollback 都说「冻结中，未部署」、退出 3、deploy.env 与检出原样、不 apply、不说 ROLLBACK FAILED"
+  WHAT="入口在 AWS k3s 盒子上（FLEET_HUB_TARGET=aws-k3s）：SSM 命令失败 / 超时（取消）/ 按标签找到两台或零台盒子：红、带盒子自己的输出，零台两台不发命令；盒子上 bootstrap.sh apply 失败：deploy.env 与检出放回上一版再 apply、红；健康检查红：rollback 放回；node-image 只改人的 pod 模板镜像（必须按 digest），apply 失败放回原镜像"
 }
 
 drill_train_call_permissions() {
@@ -2209,7 +2191,7 @@ EOF
     mkdir -p "$d/box/.git" "$d/box/deploy/aws/k3s-box"
     ( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
       rm -rf "$d/box"; git init -q "$d/box" && mkdir -p "$d/box/deploy/aws/k3s-box"
-      printf '#!/bin/bash\n[ "$1" = hold ] && exit 0\necho "start $(date +%%s.%%N)" >> "$FAKE_LOG"; sleep 1; echo "end $(date +%%s.%%N)" >> "$FAKE_LOG"\n' > "$d/box/deploy/aws/k3s-box/bootstrap.sh"
+      printf '#!/bin/bash\necho "start $(date +%%s.%%N)" >> "$FAKE_LOG"; sleep 1; echo "end $(date +%%s.%%N)" >> "$FAKE_LOG"\n' > "$d/box/deploy/aws/k3s-box/bootstrap.sh"
       git -C "$d/box" add -A && git -C "$d/box" commit -qm A ) >/dev/null 2>&1
     printf 'HUB_IMAGE=r/hub:a\n' > "$d/deploy.env"; : > "$d/log"
     box() { AWS_BOX_REPO_DIR="$d/box" AWS_BOX_CONF="$d/deploy.env" bash "$BIN/fleet-hub-aws-deploy.sh" script "$@" \

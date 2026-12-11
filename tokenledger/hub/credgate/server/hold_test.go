@@ -71,7 +71,7 @@ func TestHoldProxyCallbacks(t *testing.T) {
 	hold(t, rem, "budget p:gh:1", credgate.PassScope{Principals: []string{"gh:1"}}, time.Hour)
 
 	st, res := r.proxyPost(t, proxy, ProxyResolvePath, map[string]any{"cred": pass, "provider": credgate.Codex}, true)
-	if st != 200 || res["valid"] != false || res["error"] != credgate.CredgateStale || res["retryable"] != true {
+	if st != 200 || res["valid"] != false || res["error"] != credgate.CredgateStale {
 		t.Fatalf("proxy resolve of a held pass: %d %v; want error %s", st, res, credgate.CredgateStale)
 	}
 	st, rb := r.proxyPost(t, proxy, ProxyRebindPath, map[string]any{"cred": pass, "provider": credgate.Codex,

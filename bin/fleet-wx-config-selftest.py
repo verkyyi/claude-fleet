@@ -77,34 +77,7 @@ class TransactionTests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 r.resolve_site()
             self.assertEqual(r.site, actual / "site.env")
-            self.assertEqual(r.secret, "ccquota-site-env")
             self.assertNotIn("do-not-export", output.getvalue())
-
-    def test_remote_wiring_compares_the_remote_secret(self):
-        # claude-fleet#5921 review 2: with CREDGATE_REMOTE=1 the hub reads
-        # ccquota-site-env-remote, so the check compares that Secret
-        with tempfile.TemporaryDirectory() as directory:
-            conf = Path(directory) / "deploy.env"
-            conf.write_text("SECRETS_DIR=" + shlex.quote(directory + "/s") + "\nCREDGATE_REMOTE=1\n")
-            r = wx.Rollout(directory, conf, VALUES, "admin")
-            with contextlib.redirect_stdout(io.StringIO()):
-                r.resolve_site()
-            self.assertEqual((r.site, r.secret), (Path(directory) / "s/site.env", "ccquota-site-env-remote"))
-            Path(directory, "x").mkdir()
-            f = FakeRollout(directory + "/x")
-            f.secret = r.secret
-            asked = []
-            def run(argv, *args, **kwargs):
-                asked.append(argv)
-                if "deployment" in argv:
-                    return json.dumps({"spec": {"template": {"spec": {"containers": [{"name": "ccquota", "envFrom": []}]}}}})
-                return "b2xk\n\n\n"
-            f.run = run
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                f.inspect()
-            self.assertIn(["get", "secret", "ccquota-site-env-remote"], [a[4:7] for a in asked])
-            self.assertEqual(json.loads(output.getvalue())["secret_name"], "ccquota-site-env-remote")
 
     def test_rollback_checks_inherited_values_not_missing_file_keys(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -15,7 +15,6 @@ spec:
         (Path(`/v1/fleet/credproxy/resolve`) || Path(`/v1/fleet/credproxy/rebind`) ||
         Path(`/v1/fleet/credproxy/fallback`) || Path(`/v1/fleet/credproxy/usage`))
       middlewares:
-        - name: ccquota-credgate-entry-addr
         - name: ccquota-credgate-entry-limit
         - name: ccquota-credgate-entry-body
       services:
