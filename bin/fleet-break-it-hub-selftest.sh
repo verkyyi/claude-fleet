@@ -292,6 +292,9 @@
 #                                                   wait, credFloorReadMin; the bump's estimate); go test
 #   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed,
 #                                                   svcCoreUnavailable), store ReturnSvcRun; go test
+#   credgate-remote-svc-door                        tokenledger/hub/api svc_pass.go, svc_creds.go, svc_check.go,
+#                                                   cred_push.go (svcStandingDoc); credgate pushed.go
+#                                                   (svcTokenRevoked); store svc.go; go test
 #   credgate-cutover-unmoved                        tokenledger/hub store credmove.go (CredMove), cmd/ccquota
 #                                                   credgate_migrate.go; go test
 #   credgate-remote-quota-unread                    tokenledger/hub/credgate quotaread.go (QuotaReader); api
@@ -3954,6 +3957,28 @@ drill_credgate_core_noanswer_as_refusal() {
   credgate_has api/cred_push.go 'func credIngressRefused(err error) bool' "an ingress's 400 on one key stops every pass and every renewal" || return 1
   credgate_go '远程接法：核心答 429 / 500 / 入口 413 / 入口 400（没有核心的码）时推送失败、不记拒收、ensure 是 credDown；失败的一趟之后不挂；空正文是核心的 400 args；入口答的单个键跳过、别的照推、照样加新暂挂和续、过了窗口按被拒挂上；重启后从库里续（go test）' \
     '^(TestCredHoldOnlyAfterGoodPass|TestCredKeyRefusedCoreCodesOnly|TestPutEmptyBodyIsArgs|TestCredIngressKeepsAddingHolds|TestCredHoldRestartDuringIngress|TestCredIngressClockReadOrder|TestCredIngressPassWritesBack)$' ./hub/api ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-remote-svc-door: with the core on its own, the service door
+# (/v1/svc/pass, /renew, /v1/svc/credentials) and a standing pass the hub
+# minted with a service token before the switch. The hub judges the service
+# and asks the core; the service's tokens reach the core in its pushed
+# document; svc-check asks every service in use before the proxy moves.
+drill_credgate_remote_svc_door() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/svc_pass.go 's.svcPassIssueRemote(w, p, prefix, tenant, req.Kind, ttl, now)' "a remote hub signs a service's standing pass itself (503)" || return 1
+  credgate_has api/svc_creds.go 'pool, err := s.cred().ListSources(store.PoolPrincipal)' "a remote hub lends Codex from its own (empty) rows" || return 1
+  credgate_has credgate/pushed.go 'return h.svcTokenRevoked(row.PrincipalID, prefix, now)' "the core knows no service token: every fcs: standing pass is «not on record»" || return 1
+  credgate_has store/svc.go 'defer s.credDocsChanged() // a service' "a token issued just now is missing from the core's document" || return 1
+  credgate_has api/svc_check.go 'func (s *Server) CredgateSvcCheck(ctx context.Context, now time.Time, opt SvcCheckOptions) ([]SvcCheckLine, error) {' "no check asks the services before the proxy moves" || return 1
+  credgate_has api/svc_check.go 'if err == nil && asked == 0 && !opt.AllowNone {' "a check that asked no service passes the switch unasked" || return 1
+  credgate_has api/svc.go 'svcNotTold(w, "the revoke of "+t.Prefix, t.Principal, err)' "a revoke the core never heard of answers 200" || return 1
+  credgate_go '服务门两种接法同一套断言：常驻通行证签发 / 续期 / 经代理用 Codex / 记账 / 超预算拒 / 随 token 和服务停用失效，切换前签的常驻通行证照样用、随 token 吊销失效，借 Codex 只借池子的、带暂停、不给 refresh token、记审计；svc-check 签检查通行证、resolve、吊销，查出没有允许清单的服务和 token 没了的常驻通行证（go test）' \
+    '^(TestSvcStandingPassBothWirings|TestSvcStandingPassFromBefore|TestSvcCredentialsBothWirings|TestSvcDoorCoreDown|TestSvcStandingDocPrunes|TestCredgateSvcCheck|TestCredgateSvcCheckAsksSomeone|TestCredRemoteRoutesOn)$' ./hub/api || return 1
+  credgate_go '命令行（svc 子命令）的吊销 / 停用也告诉核心，告诉不了就报错、说怎么重试（go test）' '^(TestSvcTellCore)$' ./hub/cmd/ccquota || return 1
+  credgate_go 'token 的签发 / 吊销叫醒推送、挪动文档版本（go test）' '^(TestCredDocsWritesWakeThePusher)$' ./hub/store || return 1
   SECS=$(since "$t0")
 }
 

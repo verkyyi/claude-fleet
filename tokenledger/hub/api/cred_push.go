@@ -297,6 +297,11 @@ func (s *Server) principalPolicyDoc(settings map[string]string, pid string) (cre
 	ma := machineAllowOf(settings, pid)
 	doc.Machines = credgate.MachineAllow{Set: ma.Set, All: ma.All, Bad: ma.Bad, Names: ma.Names}
 	if isSvcPrincipal(pid) {
+		svc, err := s.svcStandingDoc(pid)
+		if err != nil {
+			return credgate.PrincipalPolicy{}, err
+		}
+		doc.Service = svc
 		return doc, nil
 	}
 	doc.Trial = s.trialIdentity(settings, pid)
@@ -310,6 +315,74 @@ func (s *Server) principalPolicyDoc(settings map[string]string, pid string) (cre
 		doc.Budgets = append(doc.Budgets, "org:"+org)
 	}
 	return doc, nil
+}
+
+// svcStandingDoc is a service's standing as its pushed document carries it
+// (credgate.ServiceStanding): enabled, and its tokens' prefixes with their
+// ends — what a remote core holds a standing pass the hub minted to, as
+// svcStandingRevoked does here. nil: no such service (the core then holds
+// none of its passes). Only the prefix, never the token or its hash.
+func (s *Server) svcStandingDoc(pid string) (*credgate.ServiceStanding, error) {
+	p, err := s.Store.SvcPrincipal(pid)
+	if errors.Is(err, store.ErrNoSvcPrincipal) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	toks, err := s.Store.SvcTokens(pid)
+	if err != nil {
+		return nil, err
+	}
+	out := &credgate.ServiceStanding{Enabled: p.Enabled}
+	// A token that ended (revoked, or expired) longer than a pass lives
+	// before the service's latest token event is left out: every pass it
+	// minted has ended too, and a prefix the document lacks is refused
+	// («gone») as an ended one is — so the document does not grow with every
+	// token a service ever had (#5924 review). The cut is the database's own
+	// times, never the clock: the same rows give the same document.
+	var latest time.Time
+	for _, t := range toks {
+		if t.Created.After(latest) {
+			latest = t.Created
+		}
+		if t.RevokedAt != nil && t.RevokedAt.After(latest) {
+			latest = *t.RevokedAt
+		}
+	}
+	cut := latest.Add(-SessionCredTTL)
+	for _, t := range toks {
+		if t.Principal != p.ID {
+			continue
+		}
+		if end := svcTokenEnd(t); end != nil && end.Before(cut) {
+			continue
+		}
+		if out.Tokens == nil {
+			out.Tokens = map[string]credgate.ServiceToken{}
+		}
+		out.Tokens[t.Prefix] = credgate.ServiceToken{Expires: utcTime(t.Expires), Revoked: utcTime(t.RevokedAt)}
+	}
+	return out, nil
+}
+
+// svcTokenEnd is when t stopped opening the door (its revocation, else its
+// expiry), nil while it may still.
+func svcTokenEnd(t store.SvcToken) *time.Time {
+	if t.RevokedAt != nil {
+		return t.RevokedAt
+	}
+	return t.Expires
+}
+
+// utcTime is t in UTC to the second (nil stays nil): a document's text must
+// not change with the database's time zone or its sub-second digits.
+func utcTime(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC().Truncate(time.Second)
+	return &u
 }
 
 // The lines a refusal says, as the hub's own budget code writes them

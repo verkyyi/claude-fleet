@@ -34,7 +34,7 @@ import (
 // to what the translation really reads.
 var CredDocTables = []string{
 	"endpoints", "fleet_accounts", "fleet_cluster_pods", "fleet_principals",
-	"fleet_settings", "fleet_trials", "hub_orgs", "hub_pools", "hub_users", "svc_principals",
+	"fleet_settings", "fleet_trials", "hub_orgs", "hub_pools", "hub_users", "svc_principals", "svc_tokens",
 }
 
 type credDocsState struct {

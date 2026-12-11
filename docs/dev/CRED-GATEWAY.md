@@ -81,7 +81,7 @@ P2 才真正部署和迁移，不在本文范围内。
 | fleet_relay_refresh.go | 101 | hub 自己的转发通行证 frh1（续期走转发机） |
 | fleet_oauth_refresh.go | 205 | `REFRESH_VIA=node`（远程接法下的去向见 §5.6） |
 | svc_pass.go | 307 | `/v1/svc/pass`（会被取代，§6） |
-| svc_creds.go | 118 | `/v1/svc/credentials`，借给别的 hub（会被取代，§6） |
+| svc_creds.go | 118 | `/v1/svc/credentials`，借给别的 hub（会被取代，§6；远程接法下转给核心借） |
 | svc_usage.go | 538 | 服务预算 + `/v1/svc/usage`（账本读数归核心，运行统计留 hub） |
 | admin_subs.go | 340 | 管理员往池子里导订阅 |
 | me_subs.go | 661 | 个人自带订阅的登录、暂停、删除 |
@@ -89,7 +89,7 @@ P2 才真正部署和迁移，不在本文范围内。
 
 ③a 之后：fleet_session_cred.go、fleet_session_cred_target.go、fleet_credproxy.go、fleet_credproxy_selection.go、fleet_credproxy_limits.go、fleet_credproxy_affinity.go、fleet_capacity_admin.go 只剩 hub 的认证和转发，判定在 `hub/credgate`；fleet_codex_capacity_policy.go、fleet_credproxy_capacity.go 已删。其余文件为什么还在，见 §7 ③a「留下的」。
 
-③b 之后：上表其余文件的核心判定也搬进了 `hub/credgate`（§7 ③b）；守卫 (a) 组只剩 svc_pass.go、svc_creds.go。**③c 不删它们**（发起方定）：核心已经有了取代它们的两条路（§6.1 `remote` 来源、§6.2 `pass:self` key，都有测试），但还在用这两个接口的调用方没迁，删了就断。它们留在 (a) 组、行为不变；远程接法下由 `credRemoteGate` 答 503 `credgate_remote`（hub 不再持有凭据，它们没有东西可给）。删除挪到 P2「调用方迁完之后」，顺序见 §6.1、§6.2。
+③b 之后：上表其余文件的核心判定也搬进了 `hub/credgate`（§7 ③b）；守卫 (a) 组只剩 svc_pass.go、svc_creds.go。**③c 不删它们**（发起方定）：核心已经有了取代它们的两条路（§6.1 `remote` 来源、§6.2 `pass:self` key，都有测试），但还在用这两个接口的调用方没迁，删了就断。它们留着、调用方不用改；远程接法下这两个接口由 hub 认证、判定，再转给核心答（服务门，§6.1、§6.2「远程接法下」）——原来由 `credRemoteGate` 答 503 `credgate_remote`，云端第一次切换因此回退（§5.8）。svc_creds.go 只经 `s.cred()` 读写，已出守卫 (a) 组；svc_pass.go 内嵌那一支仍直接写库，留在 (a) 组。删除挪到 P2「调用方迁完之后」，顺序见 §6.1、§6.2。
 
 **hub 的规则，留在 hub，产出声明或推送规则**（豁免名单 (b) 组里的规则文件）：
 
@@ -150,8 +150,8 @@ P2 才真正部署和迁移，不在本文范围内。
 | GET | `/v1/admin/subscriptions/reauth` | handleAdminSubsReauth |
 | GET | `/v1/me/subscriptions` | handleMeSubs |
 | POST | `/v1/me/subscriptions/login`、`/login/finish`、`/pause`、`/delete` | me_subs.go |
-| POST | `/v1/svc/pass`、`/v1/svc/pass/renew` | svc_pass.go（会被取代） |
-| POST | `/v1/svc/credentials` | svc_creds.go（会被取代） |
+| POST | `/v1/svc/pass`、`/v1/svc/pass/renew` | svc_pass.go（会被取代；远程接法下 hub 判服务、核心签 / 续） |
+| POST | `/v1/svc/credentials` | svc_creds.go（会被取代；远程接法下 hub 判服务、核心借） |
 | GET | `/v1/svc/usage` | svc_usage.go |
 
 **跨界路由**。hub 继续提供，但数据来自核心：
@@ -732,6 +732,14 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 
 **⑤b 之后这一节清空过一次**，P1 验收（§7「P1 验收记录」）和它之后的独立审查又找出下面标「P1 验收」的几条。每条要么划掉、写明怎么关的和哪条测试管着，要么写明「已定」；没有划掉的就是还没做完。第一次在内部环境打开远程接法，照 §7 ⑤b 实现记录末尾的清单做。
 
+- ~~**【云端切换】服务门在远程接法下不通**~~ 关（本 PR）：第一次在云端切到远程核心约 70 分钟后按 R2 回退。人的会话正常，服务账号（`svc:*`）三处不通——`POST /v1/svc/credentials`（借 Codex 给另一个 hub）503；`/v1/svc/pass` 和 `/renew` 503；切换前签的常驻通行证经中心代理用 Codex 被核心拒 403「its service key is not on record」（核心不知道服务 token，迁移过去的 `fcs:` 行判不了）。内部演练没暴露，因为那边没有服务流量；切换核对也只问人的会话。怎么关的见 §6.1、§6.2「远程接法下」；切换核对加了 `ccquota credgate svc-check`（`bootstrap.sh` 在代理挪走之前跑，不过就停，CREDGATE-CUTOVER.md）。测试：两种接法同一套断言 `TestSvcStandingPassBothWirings`、`TestSvcStandingPassFromBefore`、`TestSvcCredentialsBothWirings`，核对 `TestCredgateSvcCheck`；BREAK-IT `credgate-remote-svc-door`，集群那一半在 `credgate-remote-train-reverts`。
+  - **#5924 第二轮核对留下的（已知、不改代码；切换手册里有对应的人工核对）**：
+    - svc-check 的「借 Codex」一行是 `skip`（池子的 Codex 行全被 hub 自己的策略扣下）时也算「问过」：只有这种服务时打印 `0 ok, 1 skipped`、退出 0。手册：每个在用的服务都要有一行 `ok`，`skip` 当失败看、查清再往下（CREDGATE-CUTOVER.md A2 第 4 步）。
+    - svc-check 撤销核对通行证用的是 `defer` 改返回值的副本：撤销失败不会显示在那一行里。手册：核对后在核心上确认没有留下还有效的核对通行证（吊销人 `svc-check`）。
+    - svc-check 借 Codex 是真借：临近到期的来源会在核心续期、轮换核心那份的 refresh token。之后若 R1 / R2 回内嵌，必须 `migrate --back --prune` 把核心的来源带回，否则 hub 那份是已经用过的 refresh token（下次续期失败、要重新登录）。手册：R1 也照 R2 导回，核对来源的 version。
+    - 运维 shell 里没有 `CCQUOTA_FLEET_CREDGATE_URL` 时，`ccquota svc token revoke` / `disable` / `enable` 不告诉核心、照样退出 0（它按内嵌接法处理）；核心要等 hub 推送器的下一轮才知道。手册：远程接法下在带这组变量的地方跑（hub 的 pod 里），或之后 `ccquota svc push <名>` / 管理路由 `{"op":"push"}`。
+    - 低危：`svcCoreError` 遇到 `credStaleRefused`（共用文档被拒过久）时，把那份文档的键写进了给调用方的错误里；借号循环里核心中途断开时，已经借出的行在核心记了审计，调用方却只收到 503；svc-check 忽略 `VerifyPass` 的错误，核心答不了时可能把一张 hub 也不认的通行证报成「ended on both」；`ccquota svc` 先打印成功、再告诉核心（告诉不了时退出非 0，但成功那行已经打出来了）；`svcCheckStanding` 一次最多读 10000 张通行证，超出部分静默不查。
+
 - ~~**【P1 验收】推送滞后：核心靠推来的文档判，有些写入只等 30 秒一次的对账**~~ 关（#5916 关掉最后四条）：第五轮独立核对找出 F2（一个被拒的共用文档让所有人的签发 503）、F1（ensure 相信本副本记得的「推过什么」，A→B→A 会漏）、F3（管理写入被不相干的被拒文档挡住），第五轮修了（下面「已定」1、4、5 和第五轮一段），第六轮独立核对确认 F1–F3 已关。仍不划掉：第六轮找出一条中危 M1（共用文档被拒时收紧不生效、没有时限）和若干低危，写在第五轮一段之后；#5894 关了 L2、L3、L5–L9 和 M1 经 hub 的那一半，#5896 关了 M1 剩下的一半（已经签出的通行证：在核心暂挂，不吊销）和 #5894 合并后核对出的 R1–R7；#5900 关了 #5896 第二轮核对的 M1、L1–L7；#5916 关了最后开着的 L1、L4（剩下的部分）、L10、L11，这一条划掉。原来只有设置、cred policy、machine policy 三条路径（`credPushPaths`）在写入的同一个请求里同步推；别的写入要等对账（`CredPushEvery`，30 秒），对账失败只记一行日志，滞后可以更久。内嵌接法这些都是立即生效。滞后期间的后果：
   - 新机器加入后核心里还没有它的 `m:<机器>` 文档，严格策略下一切来源被拒。唤醒不会重新登记：机器用存着的 token 重连，端点 id 不变；端点只在加入 / enroll 时新建，但机器名是第一次上报时才记下的，可能走 GET 的长连接。
   - 收紧的写入晚生效，这段时间是放行的：自己的订阅暂停（`me_subs.go`）、组织预算（`admin_orgs.go`）、试用上限（`fleet_member_limits.go`）。
@@ -908,6 +916,8 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - 出借方只看这把 key 允许用哪些来源，不知道也不关心对面是 hub 还是别的东西。
 - 复查和撤回语义照旧：`withdrawn` 时丢弃缓存，`paused` 时暂停。
 
+**远程接法下（P2 迁移之前，调用方不改）**：`/v1/svc/credentials` 照旧由出借方 hub 认 `fcs_` token、判 `creds:lease` 和服务启用，借出交给核心——列池子的行（`ListSources`）、借（`Lease`）、记审计（`Audit`）都是 `s.cred()` 的调用，内嵌就是原来那几个库调用，逐字节不变。hub 手里没有保险箱也照样能借。
+
 **删除时机**（③c 改：删除挪到 P2，调用方迁完之后）：
 
 - ③c（本步）：出借方核心提供 `/v1/gw/leases`（`lease` scope，只借调用方记录上划给它的来源），借方核心认 `remote` 来源（`credvault.RemoteSource`，`RemoteLeaser` 由 `credgate.RemoteSources` 实现，有测试）。`svc_creds.go`、`credvault/upstream.go`、`CCQUOTA_FLEET_CRED_UPSTREAM_URL` 原样保留、行为不变。
@@ -933,9 +943,19 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - 「token 还有效」= 「key 还有效」，是核心自己的事实，不用回头查任何人。
 - 不是 hub 的服务要用订阅，也是这一条路。
 
+**远程接法下（P2 迁移之前，调用方不改）**：hub 照旧认 `fcs_` token，判服务启用、`pass:issue`、租户、Codex 允许清单和预算；签发和续期交给核心（`MintPass` / `RenewPass`，行在核心、用核心的时钟，claims 带 `WorkerKey: fcs:<token 前缀>`）。核心判这种常驻通行证还算不算数（`svcStandingRevoked` → `credgate` 的 `svcTokenRevoked`），靠推来的 `p:svc:<名>` 文档：`Service` 一段写服务启用没有、每把 token 的前缀和到期 / 吊销时间——**不带 token、不带哈希**。token 签发 / 吊销挪动文档版本（`svc_tokens` 在 `CredDocTables` 里）；管理员吊销 / 停用 / 启用（管理路由和 `ccquota svc` 命令行同一条路，`SvcTellCore`）先同步推文档、再清核心的核验缓存，**推到了才答 200**：核心每次核验都按文档判，所以答了 200 就是核心那边已经生效，中心代理自己的回答缓存最多再撑 30 秒（两种接法一样）。推不到（核心不在、拒了文档）时，写入在 hub 上已经做了，管理路由答 503 `credgate_not_told`、命令行退出非 0，都写明核心还按旧文档判、怎么重试（`{"op":"push"}` / `ccquota svc push <名>`）；hub 的推送器之后推得到也会带上。签发前也先 ensure 一次，新 token 签的通行证不会因为文档没到被判「gone」。切换前 hub 签的常驻通行证随 migrate 过去（它们是 `fleet_session_creds` 的行，`--back` 也带回来），核心用同一份文档判，切过去照样能用。文档只带还可能有效的 token：结束（吊销或到期）早于这个服务最近一次 token 事件减去通行证最长寿命的不带——它签过的通行证都已失效，缺前缀本来就按「gone」拒；截断按库里的时间算、不看时钟，同样的行出同样的文档。核心不在时这三条路由答 503 `credgate_unavailable`（不是 500、不是「invalid」）。
+
+**新 hub + 老核心**：老核心不认文档里的 `Service` 一段，切换前签的 `fcs:` 常驻通行证会一律被拒成「not on record」。所以核心要先升到 hub 的版本——盒子上 `bootstrap.sh` 的 apply 本来就先把核心换到 `HUB_IMAGE` 再 apply hub；`svc-check` 碰到这种拒绝会在那一行提示「先升级核心」。
+
+为什么是推，不是把服务 token 迁进核心、也不是核心回头问 hub：
+- hub 仍是服务主体和 `fcs_` token 的唯一写者——它们还管着 `/v1/svc/runs`、任务、用量这些 hub 自己的路由。迁一份 token 表进核心就有两个写者，第一次在 hub 上吊销就和核心那份对不上，迁移还得正反两向都带。
+- 推是 policies / budgets 已经在走的路，新鲜度和它们一样（写入同步推 + 30 秒对账 + ensure），失败已有告警和 `credgate_push` 健康项；核心不需要一条运行时回头问 hub 的路（核心不知道 hub 在哪，hub 不在时核心也照样判）。
+- 推过去的只是「哪些前缀还活着」，核心拿不到任何能当服务用的东西。
+- P2 的新形态（服务自己成为核心的 `pass:self` 调用方）不受影响：那时服务换用核心 key，这一段随 `svc_pass.go` 一起删。
+
 **删除时机**（③c 改：删除挪到 P2，调用方迁完之后）：
 
-- ③c（本步）：核心支持 `pass:self` key（调用方记录带自有来源 `--sources`、租户 `--tenants`；`MintPass` 对它走 `MintSelfPass`，`sub` 只能是自己或 `<自己>/<租户>`，常驻通行证的撤销看 key 还在不在 —— `SelfPassKeyWord`，有测试）。`svc_pass.go`、`/v1/svc/pass`、`/v1/svc/pass/renew` 原样保留、行为不变；远程接法下答 503 `credgate_remote`。
+- ③c（本步）：核心支持 `pass:self` key（调用方记录带自有来源 `--sources`、租户 `--tenants`；`MintPass` 对它走 `MintSelfPass`，`sub` 只能是自己或 `<自己>/<租户>`，常驻通行证的撤销看 key 还在不在 —— `SelfPassKeyWord`，有测试）。`svc_pass.go`、`/v1/svc/pass`、`/v1/svc/pass/renew` 原样保留、内嵌行为不变；远程接法下 hub 判、核心签（上面「远程接法下」）。
 - P2 迁移顺序：
   1. 每个服务在核心上建调用方（`pass:self`，自有来源、租户、预算挂在记录上）并发 key。
   2. 服务换成用核心 key 调 `POST /v1/gw/passes`；hub 的 `fcs_` token 留着，直到它的访问日志归零。

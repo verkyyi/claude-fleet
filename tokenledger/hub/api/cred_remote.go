@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"net/http"
 	"strconv"
 	"time"
 
@@ -16,10 +15,12 @@ import (
 // The hub with a remote credential gateway core (docs/dev/CRED-GATEWAY.md §5,
 // P1 ③c; CCQUOTA_FLEET_CREDGATE_URL). Server.CredRemote set: cred() is the
 // core over HTTP, the settings the core judges by are pushed to it
-// (cred_push.go), its events are pulled into the hub's audit here, and the
-// service door's pass and lease routes answer 503 — a service becomes the
-// core's own caller (§6.2, §6.1). Nil — every hub today — none of this runs:
-// the gate below is not in the chain and cred() is the embedded core.
+// (cred_push.go), and its events are pulled into the hub's audit here. The
+// service door's standing pass and the Codex it lends another hub are the
+// core's too: the hub authenticates the service's token and asks the core
+// (svc_pass.go, svc_creds.go; the service's tokens reach the core in its
+// pushed document). Nil — every hub today — none of this runs: cred() is the
+// embedded core.
 
 // passesOn says whether session passes are on: the core's word (embedded,
 // the hub holds the key; remote, the core does).
@@ -29,9 +30,6 @@ func (s *Server) passesOn() bool {
 	}
 	return len(s.SessionCredKey) != 0
 }
-
-// CredgateRemoteOff is the refusal of a route a remote core replaces.
-const CredgateRemoteOff = "credgate_remote"
 
 // ErrRemoteHubPass: a remote core answered a task-runner or service-run mint
 // with no pass — never handed out as an empty token. With a remote core these
@@ -53,25 +51,6 @@ func (s *Server) hubPassEndRemote(passID, actor, why string, now time.Time) {
 		s.revRecord([]store.Revocation{{JTI: "fcp:" + row.ID, Machine: revMachine(row.Machine), Principal: row.PrincipalID,
 			Exp: row.ExpiresAt.Unix(), Src: "session:" + row.ID, Reason: why}}, now)
 	}
-}
-
-// credRemoteGate answers the service door's standing pass and borrowed
-// leases 503 when the core is remote: those rows live in the core now, and
-// a service asks it with its own caller key (pass:self / lease). Embedded it
-// is not in the chain.
-func (s *Server) credRemoteGate(next http.Handler) http.Handler {
-	if s.CredRemote == nil {
-		return next
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case SvcPassPath, SvcPassRenewPath, SvcCredentialsPath:
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": CredgateRemoteOff,
-				"message": "this hub's credential gateway core runs on its own: ask it with the caller key it gave this service"})
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 // credgateEventsCursor is the last core event the hub filed (a fleet

@@ -2051,10 +2051,18 @@ CCQUOTA_FLEET_HUB_SEAL_KEY_FILE=…   # the hub's own sealing key: openssl rand 
   start when the core's database holds more than one caller of the full range
   (only the hub should be one), and `caller add --full-range` refuses while one
   exists unless given `--another-full-range`.
-- **What stays on the hub in this mode**: `/v1/svc/pass`, `/v1/svc/credentials`
-  and `CCQUOTA_FLEET_CRED_UPSTREAM_URL` are unchanged and answer 503
-  `credgate_remote` while the URL is set — a service asks the core with a
-  `pass:self` key of its own instead (CRED-GATEWAY.md §6.2).
+- **The service door in this mode**: `/v1/svc/pass`, `/renew` and
+  `/v1/svc/credentials` keep their callers and their checks on the hub (the
+  `fcs_` token, scopes, tenant, allowlist, budget); the core signs, renews and
+  lends. A service's liveness (enabled, each token's prefix and expiry /
+  revocation — never a token or a hash) reaches the core in its pushed
+  `p:svc:<name>` document, which is how the core judges a standing pass minted
+  with a service token, before or after the switch. They answered 503
+  `credgate_remote` until the first cloud switch fell back on it;
+  `ccquota credgate svc-check` now asks every service in use of the core,
+  through the hub's own routes, before the proxies move (none asked fails
+  unless `--allow-none`); a revoke / disable answers only once the core
+  has the document (else 503 `credgate_not_told`, `op: push` retries) (CRED-GATEWAY.md §6.1, §6.2, CREDGATE-CUTOVER.md).
 
 Remove the URL and the hub is back to the embedded core.
 
