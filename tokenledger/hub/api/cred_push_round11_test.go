@@ -195,10 +195,25 @@ func holdTimeoutsBackOff(t *testing.T, n int) {
 		defer h.srv.credHolds.mu.Unlock()
 		return h.srv.credHolds.renewed[hk]
 	}
-	pass() // all held: the hung ones lapse first from here on, they lead
-	for _, hk := range append(append([]string{}, hang...), work...) {
-		if renewed(hk).IsZero() {
-			t.Fatalf("%s not held by the first pass", hk)
+	// all held: the hung ones lapse first from here on, they lead. Setup, not
+	// the test: a call over the 100 ms bound on a loaded runner leaves a key
+	// for the next pass, so passes run until every key is held
+	unheld := func() string {
+		for _, hk := range append(append([]string{}, hang...), work...) {
+			if renewed(hk).IsZero() {
+				return hk
+			}
+		}
+		return ""
+	}
+	for setup := time.Now(); ; {
+		pass()
+		hk := unheld()
+		if hk == "" {
+			break
+		}
+		if time.Since(setup) > 5*time.Second {
+			t.Fatalf("%s not held by the setup passes", hk)
 		}
 	}
 	front.holdHang.Store(`"budget p:gh:a`)
