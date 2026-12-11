@@ -3697,7 +3697,7 @@ drill_credgate_floor_slow_core() {
   credgate_has api/cred_ensure.go 'if s.credPushed.floorKnown(half.name) && !s.credPushed.wentBack(v) {' "no time to read the floor lets a restored database through" || return 1
   credgate_has api/cred_push.go 'func (s *Server) credFloorRead(ctx context.Context, half credHalf) (int64, error) {' "a core before the read-only floor fails every ensure that reads it" || return 1
   credgate_has api/cred_ensure.go 'after := time.Duration(len(gone)+2*(len(halves)-1-hi)) * lat' "the bump's estimate leaves out the floor reads after it" || return 1
-  credgate_go '远程接法：核心每次调用 600 毫秒、同版本的推送先到，签发不 503（时间不够就不读下限、信核心）；读下限慢但有时间就读到；读下限挂住仍 503；抬版本的估算算上之后的读下限（go test）' \
+  credgate_go '远程接法：核心每次调用 600 毫秒、同版本的推送先到，签发不 503（时间不够就不读下限：见过核心立这张表的下限才信核心，重启后没见过就只让这一次失败、不算核心不答）；老核心拒按 0 读就按 1 读；读下限慢但有时间就读到；读下限挂住仍 503；抬版本的估算算上之后的读下限（go test）' \
     '^(TestCredEnsureFloorSlowCore|TestCredEnsureFloorHangsSlowCore|TestCredEnsureFloorFailsClosed|TestCredEnsureBumpCountsFloorReads|TestCredEnsureBumpSlowCoreUniform|TestCredEnsureNoTimeRestoredFailsClosed|TestCredFloorReadOldCore|TestCredEnsureFloorReadKeepsPushes)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
