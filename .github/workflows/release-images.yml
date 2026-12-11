@@ -514,9 +514,10 @@ jobs:
     # The hub image the train deployed, copied into the mainland registry (task
     # J7BN; it was a step of hub-deploy.yml's build job until BREAK-IT
     # train-image-holds-lane): the mainland execution region's credproxy pulls
-    # prod-<sha7> from ACR. Registry to registry, by digest, each try 240 s,
-    # 3 tries (BREAK-IT train-registry-unreachable); the copy is held to ECR's
-    # platform images. Red ⇒ said here; the train and the hub never wait for it.
+    # prod-<sha7> from ACR. Registry to registry, by digest, layer by layer and
+    # resumable (bin/fleet-registry-copy.py), 22 minutes in all (BREAK-IT
+    # train-registry-unreachable); ACR's tag is held to ECR's digest. Red ⇒ said
+    # here; the train and the hub never wait for it.
     name: hub image · ACR
     if: >-
       inputs.what == 'hub-acr' && inputs.hub_digest != '' &&
@@ -541,6 +542,7 @@ jobs:
           sparse-checkout: |
             .github/actions
             bin/fleet-ci-say.sh
+            bin/fleet-registry-copy.py
           sparse-checkout-cone-mode: false
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -557,25 +559,27 @@ jobs:
           set -euo pipefail
           [ -n "$ACR_REPO" ] || { echo "::error::HUB_MIRROR_ACR=1 but repo variable HUB_PUSH_REPO (the ACR public endpoint …/ccquota) is not set"; exit 1; }
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::HUB_MIRROR_ACR: no digest for $PUSH_REPO:$TAG to copy"; exit 1; }
-          ok=
-          for try in 1 2 3; do
-            rc=0; timeout -k 10 240 docker buildx imagetools create --tag "$ACR_REPO:$TAG" "$PUSH_REPO@$DIGEST" || rc=$?
-            if [ "$rc" -eq 0 ]; then ok=1; break; fi
-            [ "$try" -lt 3 ] || break
-            echo "::warning::HUB_MIRROR_ACR: copy to $ACR_REPO:$TAG failed (try $try of 3, exit $rc; 124 = no end in 240s) — retrying in $((try * 20))s"
-            sleep $((try * 20))
-          done
-          [ -n "$ok" ] || { echo "::error::HUB_MIRROR_ACR: could not copy $PUSH_REPO@$DIGEST to $ACR_REPO:$TAG in 3 tries (the last: exit $rc; 124 = no end in 240s — the mainland region's credproxy would stay on an old image)"; exit 1; }
-          # imagetools create writes a NEW index (its own digest), so the copy is
-          # held to the same platform images: the image manifests it lists, by digest
-          plats() { timeout -k 5 120 docker buildx imagetools inspect --raw "$1" | python3 -c 'import json,sys
-          m=json.load(sys.stdin); ms=m.get("manifests")
-          print(" ".join(sorted(x["digest"] for x in ms if (x.get("platform") or {}).get("os") not in (None, "unknown"))) if ms else "")'; }
-          want=$(plats "$PUSH_REPO@$DIGEST"); got=$(plats "$ACR_REPO:$TAG")
-          [ -n "$want" ] || want=$DIGEST   # a single-platform image: its own manifest
-          [ -n "$got" ] || got=$(timeout -k 5 120 docker buildx imagetools inspect "$ACR_REPO:$TAG" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("digest") or "")')
-          [ "$got" = "$want" ] || { echo "::error::HUB_MIRROR_ACR: $ACR_REPO:$TAG holds '$got', not ECR's images $want"; exit 1; }
-          echo "### ACR 镜像副本 \`$ACR_REPO:$TAG\` · 平台镜像与 ECR 一致（\`$got\`）" >> "$GITHUB_STEP_SUMMARY"
+          # Layer by layer, chunked, resumable (bin/fleet-registry-copy.py): a
+          # stalled or reset transfer goes on from the upload session's Range
+          # instead of a whole new try from byte 0 — imagetools create under
+          # `timeout 240` restarted the big layer on every try and never got it
+          # across on a slow day (prod-9d6c909: 3 × exit 124). Each blob prints
+          # its size · seconds · MiB/s; a failure names the blob, how far it got
+          # and which side (ECR read / ACR write) stalled.
+          # The copy keeps ECR's index byte for byte, so ACR's tag has $DIGEST.
+          rc=0
+          timeout -k 15 1380 python3 bin/fleet-registry-copy.py "$PUSH_REPO@$DIGEST" "$ACR_REPO:$TAG" \
+            --deadline 1320 --stall 60 --chunk-mib 8 --jobs 3 2>&1 | tee "$RUNNER_TEMP/acr-copy.log" || rc=${PIPESTATUS[0]}
+          case "$rc" in
+            0) ;;
+            3|124) echo "::error::HUB_MIRROR_ACR: $PUSH_REPO@$DIGEST → $ACR_REPO:$TAG did not finish in 22 min (exit $rc) — the per-blob lines above give each layer's MiB/s; the mainland region's credproxy stays on an old image"; exit 1 ;;
+            *) echo "::error::HUB_MIRROR_ACR: copy $PUSH_REPO@$DIGEST → $ACR_REPO:$TAG failed (exit $rc): $(tail -n 1 "$RUNNER_TEMP/acr-copy.log")"; exit 1 ;;
+          esac
+          # an independent read of what ACR now answers for the tag
+          got=$(timeout -k 5 120 docker buildx imagetools inspect "$ACR_REPO:$TAG" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("digest") or "")') || got=
+          [ "$got" = "$DIGEST" ] || { echo "::error::HUB_MIRROR_ACR: $ACR_REPO:$TAG answers '$got', not ECR's $DIGEST"; exit 1; }
+          done_line=$(grep '^done: ' "$RUNNER_TEMP/acr-copy.log" | tail -n 1 | sed 's/^done: .* · //')
+          echo "### ACR 镜像副本 \`$ACR_REPO:$TAG\` · 与 ECR 同一摘要（\`$got\`）· $done_line" >> "$GITHUB_STEP_SUMMARY"
       - name: say the red
         if: failure()
         run: |

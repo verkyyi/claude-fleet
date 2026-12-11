@@ -1405,9 +1405,22 @@ PYEOF
     || { WHY="could not cut the two steps out of the workflows"; rm -rf "$d"; return 1; }
   grep -q 'timeout -k 5 60 docker buildx imagetools inspect "\$REPO:\$tag" 2>&1 >/dev/null' "$d/tools.sh" \
     && grep -q 'timeout -k 10 360 docker buildx build ' "$d/tools.sh" \
-    && grep -q 'timeout -k 10 240 docker buildx imagetools create ' "$d/mirror.sh" \
+    && grep -q 'timeout -k 15 1380 python3 bin/fleet-registry-copy.py ' "$d/mirror.sh" \
+    && grep -q -- '--deadline 1320 ' "$d/mirror.sh" \
     || { WHY="a registry call of the train has no timeout of its own: a hang holds the job to its 30 minutes"; rm -rf "$d"; return 1; }
-  sed -i.bak 's/timeout -k 10 240 /timeout -k 1 2 /' "$d/mirror.sh"   # the drill's hang: 2 s, not 240
+  # the copy itself (layer by layer, resumable) is bin/fleet-registry-copy-selftest.py's;
+  # here the step around it: its exits read right, its result held to ECR's digest
+  sed -i.bak -e 's/timeout -k 15 1380 /timeout -k 1 2 /' -e 's#python3 bin/fleet-registry-copy.py#"$FAKE/bin/copy"#' "$d/mirror.sh"
+  cat > "$d/bin/copy" <<'SH'
+#!/bin/bash
+echo "copy $*" >> "$FAKE/calls"
+case "$(cat "$FAKE/push")" in
+  hang) exec /bin/sleep 30 ;;
+  deadline) echo "fleet-registry-copy: blob aaaaaaaaaaaa (120.0 MiB): the deadline passed at 40.0 MiB" >&2; exit 3 ;;
+  fail) echo "fleet-registry-copy: blob aaaaaaaaaaaa (120.0 MiB): gave up at 40.0 MiB after 8 resumes — the destination side stalled last" >&2; exit 1 ;;
+esac
+echo "done: registry.invalid/ns/img:prod-abc1234 = sha256:x · 120.0 MiB moved of 130.0 in 42.0s"
+SH
   cat > "$d/bin/docker" <<'SH'
 #!/bin/bash
 echo "$*" >> "$FAKE/calls"
@@ -1433,7 +1446,8 @@ esac
 SH
   printf '#!/bin/bash\nexit 0\n' > "$d/bin/sleep"
   # macOS has no coreutils `timeout` (the steps run on ubuntu-24.04 only): the drill's own
-  command -v timeout >/dev/null 2>&1 || printf '%s\n' '#!/bin/bash' '[ "$1" != -k ] || shift 2' 'exec perl -e '"'"'alarm shift; exec @ARGV or exit 127'"'"' "$@"' > "$d/bin/timeout"
+  # (coreutils' own exit on a cut: 124)
+  command -v timeout >/dev/null 2>&1 || printf '%s\n' '#!/bin/bash' '[ "$1" != -k ] || shift 2' 'exec perl -e '"'"'$t=shift; $p=fork; if(!$p){exec @ARGV or exit 127} $SIG{ALRM}=sub{kill "TERM",$p; waitpid $p,0; exit 124}; alarm $t; waitpid $p,0; exit($?>>8)'"'"' "$@"' > "$d/bin/timeout"
   chmod +x "$d/bin/"*
   tag=$(bash "$root/extras/managed-node/tools-tag.sh") || { WHY="tools-tag.sh named no tag"; rm -rf "$d"; return 1; }
   tools() {   # <look> [push] — the tools step; sets rc
@@ -1458,23 +1472,29 @@ SH
   tools absent fail
   [ "$rc" -ne 0 ] && [ "$(n 'buildx build')" = 3 ] && [ ! -s "$d/out" ] \
     || { WHY="a push that never lands: exit $rc after $(n 'buildx build') tries (want red after 3, no digest out)"; rm -rf "$d"; return 1; }
-  mirror() {   # <copy: ok|hang|fail> — the mirror step; sets rc
+  mirror() {   # <copy: ok|hang|deadline|fail> — the mirror step; sets rc
     echo "$1" > "$d/push"; : > "$d/calls"
-    (FAKE="$d" FAKE_DIGEST="${2:-sha256:$A64}" PATH="$d/bin:$PATH" GITHUB_STEP_SUMMARY="$d/sum" ACR_REPO=registry.invalid/ns/img \
+    (FAKE="$d" FAKE_DIGEST="${2:-sha256:$A64}" PATH="$d/bin:$PATH" GITHUB_STEP_SUMMARY="$d/sum" RUNNER_TEMP="$d" ACR_REPO=registry.invalid/ns/img \
       PUSH_REPO=ecr.invalid/img TAG=prod-abc1234 DIGEST="sha256:$A64" bash -e "$d/mirror.sh" > "$d/log" 2>&1); rc=$?
   }
   local A64=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   mirror hang
-  [ "$rc" = 0 ] && [ "$(n 'imagetools create')" = 2 ] && grep -q 'try 1 of 3' "$d/log" \
-    || { WHY="a copy that hangs was not cut and tried again: exit $rc, $(n 'imagetools create') tries: $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
+  [ "$rc" -ne 0 ] && [ "$(n 'copy ')" = 1 ] && grep -q '::error::HUB_MIRROR_ACR: .* did not finish in 22 min (exit 124)' "$d/log" \
+    || { WHY="a copy that hangs was not cut and said: exit $rc, $(n 'copy ') runs: $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
+  mirror deadline
+  [ "$rc" -ne 0 ] && grep -q '::error::HUB_MIRROR_ACR: .* did not finish in 22 min (exit 3)' "$d/log" \
+    || { WHY="a copy past its deadline is not red as such: exit $rc"; rm -rf "$d"; return 1; }
   mirror fail
-  [ "$rc" -ne 0 ] && [ "$(n 'imagetools create')" = 3 ] && grep -q '::error::HUB_MIRROR_ACR: could not copy' "$d/log" \
-    || { WHY="a copy that never arrives is not red after 3 tries: exit $rc, $(n 'imagetools create') tries"; rm -rf "$d"; return 1; }
+  [ "$rc" -ne 0 ] && grep -q '::error::HUB_MIRROR_ACR: copy .* failed (exit 1): .*destination side stalled' "$d/log" \
+    || { WHY="a copy that never arrives is not red with the copier's reason: exit $rc: $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
   mirror ok "sha256:${A64//a/b}"
-  [ "$rc" -ne 0 ] && grep -q "::error::HUB_MIRROR_ACR: .* holds " "$d/log" \
+  [ "$rc" -ne 0 ] && grep -q "::error::HUB_MIRROR_ACR: .* answers 'sha256:b" "$d/log" \
     || { WHY="a copy holding another digest passed (exit $rc)"; rm -rf "$d"; return 1; }
+  mirror ok
+  [ "$rc" = 0 ] && grep -q '120.0 MiB moved of 130.0 in 42.0s' "$d/sum" \
+    || { WHY="a good copy is not green with its time on the summary: exit $rc: $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
-  WHAT="仓库不应答：查询没得到回答（超时 / 拒绝 / 别的 ref 的 not found）不当成「tag 是新的」，不构建不推送、报红说仓库够不着；只有仓库自己的 not found 才构建；推送 3 次不成报红；复制卡住按超时切断重试，3 次不到报红；digest 不一致照旧红"
+  WHAT="仓库不应答：查询没得到回答（超时 / 拒绝 / 别的 ref 的 not found）不当成「tag 是新的」，不构建不推送、报红说仓库够不着；只有仓库自己的 not found 才构建；推送 3 次不成报红；复制按层续传（bin/fleet-registry-copy.py），卡住 / 过 22 分钟 / 放弃都报红并说哪一层、哪一侧；digest 不一致照旧红"
 }
 
 # The node image is reused when its key is stable's (#4818): a key that misses
