@@ -12,6 +12,8 @@
 #   bootstrap.sh template   the provisioner's template only (USER_POD_REQUESTS … —
 #                           reaches NEW pods; a running one: user-pod-requests.sh)
 #   bootstrap.sh render     print the render it would apply, change nothing
+#   bootstrap.sh credgate-check  the checks a CREDGATE_REMOTE=1 apply runs first (the core,
+#                           its Secrets / CA / id, the proxy's namespace, the entry), read-only
 #
 # Settings come from the environment, else $FLEET_CORE_CONF
 # (/etc/fleet-core/deploy.env, written by user-data.yaml):
@@ -56,10 +58,27 @@
 #   CREDGATE_REMOTE      0 (default): the hub keeps its embedded credential gateway core,
 #                        byte for byte as before. 1: overlays/aws-k3s-credgate-remote — the
 #                        hub and fleet-credproxy call the core (deploy/k8s/credgate, applied
-#                        by a person beforehand), the hub's env loses the vault / pass /
-#                        relay-signing keys, and every apply first moves the core onto
-#                        HUB_IMAGE (one tag for all three). Back to 0 = back to embedded
-#                        (docs/dev/CREDGATE-CUTOVER.md B · R2)
+#                        by a person beforehand). Written ONLY by the cutover window's step 4
+#                        and taken back only by R2 step 5 (docs/dev/CREDGATE-CUTOVER.md B).
+#                        With it on, an apply: checks the core, its Secrets / CA, its id and
+#                        that the proxy's namespace reaches it — BEFORE any Secret is written;
+#                        moves the core onto HUB_IMAGE when it is on another one; writes the
+#                        hub's env as Secret ccquota-site-env-remote (no vault / pass /
+#                        relay-signing key — ccquota-site-env and ccquota-fleet-cred-key are
+#                        left as they are, for R2); applies the hub first and the proxy only
+#                        once the hub's push to the core reads ok. Back to 0 = back to embedded
+#   CREDGATE_ENTRY_HOST  the core's own public name for a credential proxy outside this
+#                        cluster (the mainland one, overlays/ack-sz-cn): deploy/k8s/credgate/entry
+#                        — its certificate, the four proxy routes (POST only), a rate limit and
+#                        a body cap in traefik, TLS on to the core. Unset = nothing rendered,
+#                        byte for byte; `none` = no outside proxy. CREDGATE_REMOTE=1 needs it
+#                        set (a host or none), and with a host its certificate Ready
+#   CREDGATE_PROXY_HOLD  1: a remote apply stops after the hub (its push ok) and leaves the proxy
+#                        where it is — the window's step 4, checked before step 5 moves the proxy
+#   CREDGATE_WINDOW      /etc/fleet-core/credgate-window: while this file exists every apply
+#                        refuses (the cutover window's freeze — a train's deploy, a template
+#                        move, a rollback); so does an apply that finds the hub scaled to 0.
+#                        The window's own applies say CREDGATE_WINDOW_APPLY=1
 #   USER_POD_REQUESTS    cpu=50m,memory=512Mi       USER_POD_LIMITS  disk=20Gi
 #                        (measured idle use, claude-fleet#5793 — README «Cost»)
 #   USER_POD_RUNTIME     image (default: a pod's runtime is its image's, moved by a pod
@@ -99,8 +118,14 @@ SECRETS_DIR=${SECRETS_DIR:-/etc/fleet-core/secrets}
 MANAGED_NODE_IMAGE=${MANAGED_NODE_IMAGE:-}
 WORKERS=${WORKERS:-$([ -n "$MANAGED_NODE_IMAGE" ] && echo 1 || echo 0)}
 CREDGATE_REMOTE=${CREDGATE_REMOTE:-0}
-# the keys a remote hub must not hold (deploy/k8s/credgate/README.md «从 hub 上拿掉»)
-CREDGATE_CORE_KEYS='CCQUOTA_FLEET_(CRED_KEY|CRED_KEY_FILE|CRED_KMS_KEY_ID|SESSION_CRED_KEY|SESSION_CRED_KEY_PREV|RELAY_SIGN_KEY|RELAY_SIGN_KEY_PREV)'
+CREDGATE_ENTRY_HOST=${CREDGATE_ENTRY_HOST:-}
+CREDGATE_WINDOW=${CREDGATE_WINDOW:-/etc/fleet-core/credgate-window}
+# the keys a remote hub must not hold, each also as its _FILE twin
+# (deploy/k8s/credgate/README.md «从 hub 上拿掉»)
+CREDGATE_CORE_KEYS='CCQUOTA_FLEET_(CRED_KEY|CRED_KMS_KEY_ID|SESSION_CRED_KEY|SESSION_CRED_KEY_PREV|RELAY_SIGN_KEY|RELAY_SIGN_KEY_PREV)(_FILE)?'
+# the core as the hub and the proxy reach it, and the id their claims name
+CREDGATE_SVC=ccquota-credgate.fleet-hub.svc
+CREDGATE_ID=credgate
 
 say() { printf '[fleet-core] %s\n' "$*" >&2; }
 die() { say "ERROR: $*"; exit 1; }
@@ -115,6 +140,10 @@ need_settings() {
   case $USER_POD_RUNTIME in image|sidecar) ;; *) die "USER_POD_RUNTIME is image or sidecar, not '$USER_POD_RUNTIME'" ;; esac
   case $STORAGE_CLASS in local-path|gp3) ;; *) die "STORAGE_CLASS is local-path or gp3, not $STORAGE_CLASS" ;; esac
   case $CREDGATE_REMOTE in 0|1) ;; *) die "CREDGATE_REMOTE is 0 or 1, not '$CREDGATE_REMOTE'" ;; esac
+  case $CREDGATE_ENTRY_HOST in *[!A-Za-z0-9.-]*) die "CREDGATE_ENTRY_HOST is a host name or none, not '$CREDGATE_ENTRY_HOST'" ;; esac
+  if [ "$CREDGATE_REMOTE" = 1 ] && [ -z "$CREDGATE_ENTRY_HOST" ]; then
+    die "CREDGATE_REMOTE=1 needs CREDGATE_ENTRY_HOST: the core's public name for a credential proxy outside this cluster, or none (deploy/k8s/credgate/README.md «对外入口»)"
+  fi
   [ -f "$OVERLAY/kustomization.yaml" ] || die "no overlay at $OVERLAY (REPO_DIR=$REPO_DIR)"
 }
 
@@ -426,23 +455,31 @@ ensure_secrets() {
   sec fleet-hub ccquota-db --from-file=db-url="$S/db-url" --from-file=replica-token="$S/replica-token"
   sec fleet-hub ccquota-ssh-ca --from-file=ca="$S/ssh-ca"
   sec fleet-hub ccquota-ssh-host-ca --from-file=ca="$S/ssh-host-ca"
-  sec fleet-hub ccquota-fleet-cred-key --from-file=key="$S/cred-key"
+  # remote (CREDGATE_REMOTE=1): the vault key is the core's — not written again;
+  # the copy the cluster has stays for R2 (a person deletes it after the cutover)
+  [ "$CREDGATE_REMOTE" = 1 ] || sec fleet-hub ccquota-fleet-cred-key --from-file=key="$S/cred-key"
   sec fleet-hub ccquota-account-key --from-file=key="$S/account-key"
   # every other CCQUOTA_* the hub reads: site.env (KEY=VALUE lines, yours) plus
   # the two the box generated
   local env=$S/.site-env.rendered
-  ( umask 077
-    # CREDGATE_REMOTE=1: the vault, pass and relay-signing keys live on the core
-    # only — never in the hub's environment (they stay in SECRETS_DIR for R2)
-    if [ "$CREDGATE_REMOTE" = 1 ]; then
+  if [ "$CREDGATE_REMOTE" = 1 ]; then
+    # the remote hub reads ITS OWN Secret (components/credgate-remote): the vault,
+    # pass and relay-signing keys live on the core only. ccquota-site-env — the
+    # embedded template's — is never rewritten here, so an embedded pod (a refused
+    # or half apply, R1 / R2) still finds every key it had.
+    ( umask 077
       [ -f "$S/site.env" ] && grep -E '^[A-Z][A-Z0-9_]*=' "$S/site.env" | grep -vE "^$CREDGATE_CORE_KEYS=" || true
-    else
+      printf 'CCQUOTA_FLEET_CREDPROXY_TOKEN=%s\n' "$(cat "$S/credproxy-token")"
+    ) > "$env"
+    sec fleet-hub ccquota-site-env-remote --from-env-file="$env"
+  else
+    ( umask 077
       [ -f "$S/site.env" ] && grep -E '^[A-Z][A-Z0-9_]*=' "$S/site.env"
-    fi
-    printf 'CCQUOTA_FLEET_CREDPROXY_TOKEN=%s\n' "$(cat "$S/credproxy-token")"
-    [ "$CREDGATE_REMOTE" = 1 ] || printf 'CCQUOTA_FLEET_SESSION_CRED_KEY=%s\n' "$(cat "$S/session-cred-key")"
-  ) > "$env"
-  sec fleet-hub ccquota-site-env --from-env-file="$env"
+      printf 'CCQUOTA_FLEET_CREDPROXY_TOKEN=%s\n' "$(cat "$S/credproxy-token")"
+      printf 'CCQUOTA_FLEET_SESSION_CRED_KEY=%s\n' "$(cat "$S/session-cred-key")"
+    ) > "$env"
+    sec fleet-hub ccquota-site-env --from-env-file="$env"
+  fi
   rm -f "$env"
   [ -f "$S/site.conf" ] && k -n fleet-hub create configmap ccquota-site --from-env-file="$S/site.conf" \
     --dry-run=client -o yaml | k apply -f - >/dev/null
@@ -479,6 +516,7 @@ render() {
           -e "s#https://core\.tokenman\.io#${PUBLIC_ORIGIN:-https://$HUB_HOST}#g" \
           -e "s#core\.tokenman\.io#$HUB_HOST#g" \
     | edge_trust
+  credgate_entry "$tree"
   rm -rf "$tree"
   extra_ingress
   origin_ingress
@@ -495,25 +533,131 @@ render_overlay() {
   esac
 }
 
-# credgate_follow (CREDGATE_REMOTE=1): the core a person applied
-# (deploy/k8s/credgate) must be there with every Secret the remote wiring names,
-# and moves onto HUB_IMAGE BEFORE the hub — hub, core and proxy run one tag
-# (deploy/k8s/credgate/README.md «版本»). Anything missing refuses the apply:
-# a hub rolled onto the remote wiring with no core to call serves nothing.
-credgate_follow() {
-  [ "$CREDGATE_REMOTE" = 1 ] || return 0
-  local miss=""
-  k -n fleet-hub get deploy ccquota-credgate >/dev/null 2>&1 || miss="$miss fleet-hub/deploy/ccquota-credgate"
-  k -n fleet-hub get secret ccquota-credgate-hub >/dev/null 2>&1 || miss="$miss fleet-hub/secret/ccquota-credgate-hub"
-  k -n fleet-hub get configmap ccquota-credgate-ca >/dev/null 2>&1 || miss="$miss fleet-hub/configmap/ccquota-credgate-ca"
-  if [ "$WORKERS" = 1 ]; then
-    k -n fleet-workers get secret ccquota-credgate-credproxy >/dev/null 2>&1 || miss="$miss fleet-workers/secret/ccquota-credgate-credproxy"
-    k -n fleet-workers get configmap ccquota-credgate-ca >/dev/null 2>&1 || miss="$miss fleet-workers/configmap/ccquota-credgate-ca"
+# credgate_entry <tree>: the core's public entry (deploy/k8s/credgate/entry) when
+# CREDGATE_ENTRY_HOST names a host — rendered whatever CREDGATE_REMOTE says, so
+# its certificate is issued before the switch needs it. Unset or none: nothing.
+credgate_entry() {
+  case $CREDGATE_ENTRY_HOST in ''|none) return 0 ;; esac
+  printf -- '---\n'
+  k kustomize "$1/k8s/credgate/entry" | sed -e "s#credgate\.example\.invalid#$CREDGATE_ENTRY_HOST#g"
+}
+
+# credgate_hold: the cutover window's freeze (docs/dev/CREDGATE-CUTOVER.md B).
+# While $CREDGATE_WINDOW exists, or the hub is scaled to 0 (the window's steps
+# 1-4: its database is being rewritten), an apply would bring the hub back up
+# mid-window on whatever env the render says — so it refuses, whatever
+# CREDGATE_REMOTE is, before a Secret or an object is written. The window's own
+# applies (and R1 / R2) say CREDGATE_WINDOW_APPLY=1.
+credgate_hold() {
+  [ "${CREDGATE_WINDOW_APPLY:-0}" = 1 ] && return 0
+  if [ -e "$CREDGATE_WINDOW" ]; then
+    die "a credential gateway cutover window is open ($CREDGATE_WINDOW) — nothing applied (docs/dev/CREDGATE-CUTOVER.md B «冻结»)"
   fi
-  [ -z "$miss" ] || die "CREDGATE_REMOTE=1 but missing:$miss (deploy/k8s/credgate/README.md)"
-  say "credgate: the core → $HUB_IMAGE"
+  local r
+  r=$(k -n fleet-hub get deploy ccquota-hub -o jsonpath='{.spec.replicas}' 2>/dev/null) || r=""
+  if [ "$r" = 0 ]; then
+    die "the hub is scaled to 0 (a cutover window, or a person's stop) — an apply would start it again; nothing applied (CREDGATE_WINDOW_APPLY=1 is the window's own)"
+  fi
+  return 0
+}
+
+# credgate_check (CREDGATE_REMOTE=1), BEFORE ensure_secrets writes anything: the
+# core a person applied (deploy/k8s/credgate) is Ready with every Secret and CA
+# the remote wiring names; its certificate verifies against the CA the hub and
+# the proxy will mount; it answers the hub's and the proxy's keys with the id
+# their claims name (credgate); the proxy's namespace reaches it (its
+# NetworkPolicy); and the public entry's certificate is Ready. Anything off
+# refuses the apply naming it, with nothing changed.
+credgate_check() {
+  [ "$CREDGATE_REMOTE" = 1 ] || return 0
+  local miss="" o
+  for o in deploy/ccquota-credgate svc/ccquota-credgate secret/ccquota-credgate-hub configmap/ccquota-credgate-ca; do
+    k -n fleet-hub get "$o" >/dev/null 2>&1 || miss="$miss fleet-hub/$o"
+  done
+  if [ "$WORKERS" = 1 ]; then
+    for o in secret/ccquota-credgate-credproxy configmap/ccquota-credgate-ca; do
+      k -n fleet-workers get "$o" >/dev/null 2>&1 || miss="$miss fleet-workers/$o"
+    done
+  fi
+  [ -z "$miss" ] || die "CREDGATE_REMOTE=1 but missing:$miss — nothing changed (deploy/k8s/credgate/README.md)"
+  [ "$(k -n fleet-hub get deploy ccquota-credgate -o jsonpath='{.status.readyReplicas}')" = 1 ] \
+    || die "CREDGATE_REMOTE=1 but the core is not Ready — nothing changed"
+  local d ip ns id rc=0
+  d=$(mktemp -d); chmod 700 "$d"
+  ip=$(k -n fleet-hub get svc ccquota-credgate -o jsonpath='{.spec.clusterIP}')
+  for ns in fleet-hub $([ "$WORKERS" = 1 ] && echo fleet-workers); do
+    k -n "$ns" get configmap ccquota-credgate-ca -o jsonpath='{.data.ca\.crt}' > "$d/ca-$ns.crt"
+    curl -fsS -o /dev/null --max-time 10 --cacert "$d/ca-$ns.crt" --resolve "$CREDGATE_SVC:443:$ip" "https://$CREDGATE_SVC/healthz" \
+      || { say "credgate: the core's certificate does not verify against $ns/ccquota-credgate-ca"; rc=1; }
+  done
+  # the id: /version names it only to a key the core knows (the key goes in a
+  # 0600 header file, never an argument)
+  credgate_id() { # credgate_id <ns> <secret>
+    ( umask 077; printf 'Authorization: Bearer %s\n' "$(k -n "$1" get secret "$2" -o jsonpath='{.data.core-key}' | base64 -d)" > "$d/h" )
+    curl -fsS --max-time 10 --cacert "$d/ca-fleet-hub.crt" --resolve "$CREDGATE_SVC:443:$ip" -H @"$d/h" "https://$CREDGATE_SVC/version" \
+      | sed -n 's/.*"id":"\([^"]*\)".*/\1/p'
+    rm -f "$d/h"
+  }
+  id=$(credgate_id fleet-hub ccquota-credgate-hub) || id=""
+  [ "$id" = "$CREDGATE_ID" ] || { say "credgate: the hub's key reads core id '${id:-none}', its claims name '$CREDGATE_ID' (the core's CCQUOTA_CREDGATE_ID)"; rc=1; }
+  if [ "$WORKERS" = 1 ]; then
+    id=$(credgate_id fleet-workers ccquota-credgate-credproxy) || id=""
+    [ "$id" = "$CREDGATE_ID" ] || { say "credgate: the proxy's key reads core id '${id:-none}', its claims name '$CREDGATE_ID'"; rc=1; }
+    # the proxy's namespace reaches the core (its NetworkPolicy); the certificate
+    # is the host's check above — the running proxy does not mount the CA yet
+    k -n fleet-workers exec deploy/fleet-credproxy -c credproxy -- \
+      wget -q -T 5 --no-check-certificate -O - "https://$CREDGATE_SVC/healthz" 2>/dev/null | grep -q '"ok":true' \
+      || { say "credgate: fleet-workers/fleet-credproxy cannot reach https://$CREDGATE_SVC (the core's NetworkPolicy?)"; rc=1; }
+  fi
+  rm -rf "$d"
+  case $CREDGATE_ENTRY_HOST in
+    none) ;;
+    *) [ "$(k -n fleet-hub get certificate ccquota-credgate-entry -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ] \
+         || { say "credgate: the public entry's certificate (fleet-hub/ccquota-credgate-entry, $CREDGATE_ENTRY_HOST) is not Ready — apply with CREDGATE_ENTRY_HOST set and CREDGATE_REMOTE=0 first"; rc=1; } ;;
+  esac
+  [ "$rc" = 0 ] || die "CREDGATE_REMOTE=1 but the core is not ready to be called — nothing changed"
+  say "credgate: the core answers ($CREDGATE_ID), its CA verifies, the proxy's namespace reaches it"
+}
+
+# credgate_core_image (CREDGATE_REMOTE=1): the core on HUB_IMAGE before the hub
+# (deploy/k8s/credgate/README.md «版本»: an older core than the hub has no stale
+# hold, an older proxy answers credgate_stale with 403). Only when it is on
+# another image: the core is one Recreate replica, so a move is a few seconds
+# with no core — the hub answers 503 and retries, the proxy rides its cache
+# (--stale). An unchanged HUB_IMAGE (a template move, a re-apply) moves nothing.
+# Before ensure_secrets: a core that does not come back refuses the apply with
+# no Secret rewritten.
+credgate_core_image() {
+  [ "$CREDGATE_REMOTE" = 1 ] || return 0
+  local cur
+  cur=$(k -n fleet-hub get deploy ccquota-credgate -o jsonpath='{.spec.template.spec.containers[?(@.name=="credgate")].image}')
+  [ "$cur" = "$HUB_IMAGE" ] && { say "credgate: the core is on $HUB_IMAGE"; return 0; }
+  say "credgate: the core $cur → $HUB_IMAGE"
   k -n fleet-hub set image deploy/ccquota-credgate credgate="$HUB_IMAGE" >/dev/null
-  k -n fleet-hub rollout status deploy/ccquota-credgate --timeout=5m
+  k -n fleet-hub rollout status deploy/ccquota-credgate --timeout=5m \
+    || die "credgate: the core did not come up on $HUB_IMAGE — nothing else changed (kubectl -n fleet-hub rollout undo deploy/ccquota-credgate)"
+}
+
+# credgate_push_ok: every ready hub replica's /healthz says its push to the core
+# is ok with no failure and no refusal (CREDGATE-CUTOVER.md A2 step 4's check) —
+# waited for up to 3 minutes.
+credgate_push_ok() {
+  local i ips ip h bad
+  for i in $(seq 1 36); do
+    bad=""
+    ips=$(k -n fleet-hub get pods -l app=ccquota-hub -o jsonpath='{range .items[?(@.status.containerStatuses[0].ready==true)]}{.status.podIP}{" "}{end}')
+    [ -n "$ips" ] || bad="no ready hub replica"
+    for ip in $ips; do
+      h=$(curl -fsS --max-time 5 -H "Host: $HUB_HOST" "http://$ip:8787/healthz" 2>/dev/null | tr -d ' \n') || h=""
+      case $h in *'"credgate_push":"ok"'*) ;; *) bad="$bad $ip(push)" ;; esac
+      case $h in *'"credgate_push_failures":"0"'*) ;; *) bad="$bad $ip(failures)" ;; esac
+      case $h in *'"credgate_push_refused":"0"'*) ;; *) bad="$bad $ip(refused)" ;; esac
+    done
+    [ -z "$bad" ] && { say "credgate: every hub replica's push to the core is ok"; return 0; }
+    sleep 5
+  done
+  say "credgate: the hub's push to the core is not ok:$bad"
+  return 1
 }
 
 # EDGE_TRUSTED_IPS: traefik keeps those sources' X-Forwarded-* (the line is
@@ -650,8 +794,23 @@ apply_overlay() {
   if grep -q 'ecr.invalid' "$out"; then die "a placeholder image is left in the render"; fi
   # the pull secret before the pods that need it
   /usr/local/sbin/fleet-ecr-pull.sh || say "WARN: the ECR pull secret could not be refreshed (instance role?)"
-  credgate_follow
   say "apply: deploy/k8s/overlays/$(render_overlay) → $HUB_IMAGE"
+  if [ "$CREDGATE_REMOTE" = 1 ]; then
+    # the hub first, the proxy only once the hub's push to the core reads ok:
+    # a proxy on the core before the hub has pushed would answer with nothing
+    # to resolve against (CREDGATE-CUTOVER.md A2 step 4 → 5)
+    k apply -f "$out" -l 'app!=ccquota-credproxy'
+    k -n fleet-hub rollout status deploy/ccquota-hub --timeout=10m
+    credgate_push_ok || { rm -f "$out"; die "the hub is on the core but its push is not ok — the proxy was NOT moved (CREDGATE-CUTOVER.md R1)"; }
+    if [ "${CREDGATE_PROXY_HOLD:-0}" = 1 ]; then
+      # the window's step 4: its checks (fingerprint, read back) before the proxy moves
+      rm -f "$out"; say "credgate: CREDGATE_PROXY_HOLD=1 — the proxy was not applied"; return 0
+    fi
+    k apply -f "$out" -l app=ccquota-credproxy
+    rm -f "$out"
+    [ "$WORKERS" = 1 ] && k -n fleet-workers rollout status deploy/fleet-credproxy --timeout=5m
+    return 0
+  fi
   k apply -f "$out"
   rm -f "$out"
   k -n fleet-hub rollout status deploy/ccquota-hub --timeout=10m
@@ -727,7 +886,8 @@ apply_ops() {
 main() {
   case ${1:-all} in
     render) need_settings; render ;;
-    apply) need_settings; ensure_secrets; apply_overlay; apply_template; apply_ops ;;
+    credgate-check) CREDGATE_REMOTE=1; need_settings; credgate_check ;;
+    apply) need_settings; credgate_hold; credgate_check; credgate_core_image; ensure_secrets; apply_overlay; apply_template; apply_ops ;;
     host) harden_host ;;
     template) need_settings; apply_template ;;
     all)
@@ -737,13 +897,16 @@ main() {
       install_awscli
       install_ecr_refresh
       install_charts
+      credgate_hold
+      credgate_check
+      credgate_core_image
       ensure_secrets
       apply_overlay
       apply_template
       apply_ops
       say "done: https://$HUB_HOST (the certificate may take a minute: k -n fleet-hub get certificate)"
       ;;
-    *) die "usage: bootstrap.sh [all|apply|host|template|render]" ;;
+    *) die "usage: bootstrap.sh [all|apply|host|template|render|credgate-check]" ;;
   esac
 }
 main "$@"

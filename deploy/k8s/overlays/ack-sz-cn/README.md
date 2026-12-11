@@ -17,7 +17,7 @@ DeepSeek profile and its `fleet-codex.sh` refuses to start.
 |---|---|
 | `kustomization.yaml` | `serviceaccounts.yaml` + [`../../provisioner`](../../provisioner) + `credproxy/`; the provisioner on the mainland pool, pulling from ACR |
 | `serviceaccounts.yaml` | `fleet-user` · `fleet-job` · `fleet-credproxy` (no token) · `fleet-ops` + its read-only Role (the same specs fleet-workers already holds) |
-| `credproxy/` | `fleet-credproxy` (Service `:80` → `:8788`): `ccquota credproxy --direct`, one replica, no PDB, the hub at `https://core.tokenman.io`, its token from Secret `fleet-credproxy` |
+| `credproxy/` | `fleet-credproxy` (Service `:80` → `:8788`): `ccquota credproxy --direct`, one replica, no PDB, the hub at `https://core.tokenman.io`, its token from Secret `fleet-credproxy`. [`../ack-sz-cn-credgate-remote`](../ack-sz-cn-credgate-remote/kustomization.yaml) is the same layer asking the credential gateway core instead («切到核心») |
 | `template.json.tmpl` | the provisioner's template for `ack-sz`. It is not a kustomize resource: step 4 fills it and makes ConfigMap `fleet-provisioner` from it |
 
 What the template asks for: the managed-node image by digest, the hub, the
@@ -201,6 +201,44 @@ kubectl -n $NS get deploy,pod,pvc -l fleet/role=user -o wide     # on the fleet/
 - The person opens a DeepSeek session there (`--model deepseek`): it answers. A
   Claude / Codex start there is refused with one line (`fleet_launch_refused region`).
 - `fleet hub get fleet.clusters` lists `ack-sz`, and the hub's `/nodes` page shows `ack-sz`'s ops link up.
+
+## 切到核心 (when the AWS hub moves to the credential gateway core)
+
+Once the AWS hub runs on the remote credential gateway core
+([`docs/dev/CREDGATE-CUTOVER.md`](../../../../docs/dev/CREDGATE-CUTOVER.md) B), it answers
+this proxy's resolve with 503 and new mainland sessions fail. So this proxy moves
+in the same window, right after the box's in-cluster proxy (step 5), and moves
+back with R2. It asks the core over the core's one public entry
+(`deploy/k8s/credgate/entry`, the box's `CREDGATE_ENTRY_HOST`, a Let's Encrypt
+certificate) as a caller of its own, `credproxy-sz`.
+
+**Before the window**: the caller and its Secret
+([`deploy/k8s/credgate/README.md`](../../credgate/README.md) «对外入口»). The Secret
+`fleet-workers/ccquota-credgate-credproxy` (`claims-key` · `core-key`) lives in
+THIS cluster. Check the entry from here before the window. With no key it must
+answer 401 (the core's), not 404 (no route) or a TLS error:
+
+```sh
+CG=<CREDGATE_ENTRY_HOST>
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://$CG/v1/fleet/credproxy/resolve   # 401
+```
+
+**Step 5** (the window). Use the core's image tag (`TAG` = the AWS hub's
+`/version`). A proxy older than the core reads its `credgate_stale` as 403:
+
+```sh
+kubectl kustomize deploy/k8s/overlays/ack-sz-cn-credgate-remote \
+  | sed -e "s#acr.invalid/fleet/fleet-managed-node:set-by-person\$#$NODE_IMAGE#" \
+        -e "s#acr.invalid/fleet/ccquota:set-by-person\$#$CCQUOTA_VPC:$TAG#" \
+        -e "s#credgate\.example\.invalid#$CG#g" > /tmp/ack-sz-cn.yaml
+grep -n 'set-by-person\|acr.invalid\|example.invalid' /tmp/ack-sz-cn.yaml && echo 'a placeholder is left' >&2
+kubectl apply -f /tmp/ack-sz-cn.yaml
+kubectl -n $NS rollout status deploy/fleet-credproxy
+kubectl -n $NS logs deploy/fleet-credproxy | tail   # resolves 200 once a session runs
+```
+
+**R2**: apply step 3's plain `overlays/ack-sz-cn` again. Its token is still in
+Secret `fleet-credproxy`.
 
 ## Rollback
 

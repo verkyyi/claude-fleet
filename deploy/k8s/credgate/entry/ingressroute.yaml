@@ -1,0 +1,26 @@
+# The four routes of the central proxy (tokenledger/hub/credgate/server: Proxy*Path),
+# POST only, exact paths — /healthz, /version and every /v1/gw/ route are not
+# reachable from outside.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: ccquota-credgate-entry
+spec:
+  entryPoints:
+    - websecure
+  routes:
+    - kind: Rule
+      match: >-
+        Host(`credgate.example.invalid`) && Method(`POST`) &&
+        (Path(`/v1/fleet/credproxy/resolve`) || Path(`/v1/fleet/credproxy/rebind`) ||
+        Path(`/v1/fleet/credproxy/fallback`) || Path(`/v1/fleet/credproxy/usage`))
+      middlewares:
+        - name: ccquota-credgate-entry-limit
+        - name: ccquota-credgate-entry-body
+      services:
+        - name: ccquota-credgate
+          port: 443
+          scheme: https
+          serversTransport: ccquota-credgate-entry
+  tls:
+    secretName: ccquota-credgate-entry-tls

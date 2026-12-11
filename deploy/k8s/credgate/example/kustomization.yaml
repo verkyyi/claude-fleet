@@ -33,6 +33,9 @@ patches:
               - name: credgate
                 env:
                   # the core's id — the hub's CCQUOTA_FLEET_CREDGATE_ID and the
-                  # proxy's CCQUOTA_CREDPROXY_CORE_ID say the same
+                  # proxy's CCQUOTA_CREDPROXY_CORE_ID say the same. The AWS box's
+                  # remote wiring (components/credgate-remote) sets neither: it
+                  # claims the default `credgate`, and bootstrap.sh refuses a core
+                  # whose /version says otherwise — leave this out there
                   - name: CCQUOTA_CREDGATE_ID
                     value: "credgate-example"

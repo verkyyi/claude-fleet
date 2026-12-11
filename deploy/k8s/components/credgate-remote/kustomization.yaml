@@ -11,6 +11,9 @@
 # win (a remote hub refuses to start on it).
 #
 # What it reads, all made before the switch (CREDGATE-CUTOVER.md A0):
+#   fleet-hub/ccquota-site-env-remote     the hub's env with no vault / pass / relay-signing
+#                                         key (bootstrap.sh writes it; ccquota-site-env stays
+#                                         the embedded template's, untouched, for R1 / R2)
 #   fleet-hub/ccquota-credgate-hub        sign-key · core-key · seal-key
 #   fleet-hub/ccquota-credgate-ca         ConfigMap, ca.crt (the core's CA, public)
 #   fleet-workers/ccquota-credgate-credproxy  claims-key · core-key
@@ -20,6 +23,16 @@
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 patches:
+  # ── the hub reads its own env Secret (the test op refuses a hub whose second
+  #    envFrom is anything else — an index patch must never move another one) ──
+  - target: {kind: Deployment, name: ccquota-hub}
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/envFrom/1/secretRef/name
+        value: ccquota-site-env
+      - op: replace
+        path: /spec/template/spec/containers/0/envFrom/1/secretRef/name
+        value: ccquota-site-env-remote
   # ── the hub: no vault key, no pass key; its caller key, claims key, own seal key ──
   - target: {kind: Deployment, name: ccquota-hub}
     patch: |-

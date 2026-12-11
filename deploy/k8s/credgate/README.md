@@ -134,6 +134,10 @@ kubectl -n $ns rollout status deploy/ccquota-credgate
 （`kubectl -n $ns set image deploy/ccquota-credgate credgate=<hub 的新镜像>`，中心代理同理）。
 `hub-deploy` 今天只自动跟中心代理（`../credproxy/README.md`「之后」），**不跟核心**；所以远程接法
 打开期间，每次 hub 发布都要人把核心一起换上——在这条变成自动之前，这是开远程接法的代价之一。
+AWS k3s 盒子上这一条是自动的（下面「AWS k3s 盒子」）：`bootstrap.sh` 在 hub 的镜像变了时先把核心换上去。
+核心是 1 副本、`Recreate`，**每换一次镜像就有几秒没有核心**：hub 的调用答 503 后重试（推送下一趟补上），
+中心代理靠缓存撑过去（`--stale`），已签出的通行证照用——和 hub 自己滚动时一样；新会话第一次签发通行证
+可能慢几秒。镜像没变的 apply（换模板镜像、重跑）不动核心。
 
 ## 首次上线（人做，一次）——对照 §7 ⑤b「第一次在内部环境打开远程接法」的 10 步
 
@@ -176,11 +180,21 @@ kubectl -n $ns rollout status deploy/ccquota-credgate
    # 中心代理：窄调用方，只有 proxy
    pub=$(x keygen --out /tmp/proxy.seed)
    x caller add --id credproxy --scopes proxy --public-key "$pub"
-   kubectl -n $ns create secret generic ccquota-credgate-credproxy \
+   # 中心代理在它自己的命名空间（AWS k3s 盒子是 fleet-workers）——Secret 放那里，组件从那里读
+   pns=fleet-workers
+   kubectl -n $pns create secret generic ccquota-credgate-credproxy \
      --from-file=claims-key=<(kubectl -n $ns exec deploy/ccquota-credgate -- cat /tmp/proxy.seed) \
      --from-file=core-key=<(x key mint --caller credproxy)
    kubectl -n $ns exec deploy/ccquota-credgate -- rm -f /tmp/proxy.seed
    x caller list   # 全范围的只有 hub 一个
+   # 核心的 CA（公钥证书，不是秘密）给 hub 和代理挂：两个命名空间各一份 ConfigMap，键 ca.crt。
+   # 只取 ca.crt —— cert-manager 的 CA Secret 里还有 CA 的私钥，绝不复制它
+   kubectl -n $ns get secret ccquota-credgate-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > /tmp/credgate-ca.crt
+   for n in $ns $pns; do
+     kubectl -n $n create configmap ccquota-credgate-ca --from-file=ca.crt=/tmp/credgate-ca.crt \
+       --dry-run=client -o yaml | kubectl apply -f -
+   done
+   rm -f /tmp/credgate-ca.crt
    ```
 
    `seal-key` 是 hub 自己的封存 key（第 7 步），新生成、不能是保险箱 key。
@@ -207,7 +221,7 @@ kubectl -n $ns rollout status deploy/ccquota-credgate
 | `CCQUOTA_FLEET_HUB_SEAL_KEY`（或 `_FILE`） | 同一 Secret 的 `seal-key`（hub 自己的封存 key，32 字节，非全零，不是保险箱 key） |
 | `CCQUOTA_FLEET_CREDGATE_REFUSED_WINDOW` | 可选，默认 `5m`：共用文档被核心拒绝多久之后经 hub 的调用 fail closed（§5.8 M1） |
 | `CCQUOTA_FLEET_HUB_QUOTA` | `core`（兄弟 PR：远程 hub 上表示由核心读池子额度；远程 hub 上的 `direct` / `relay` 拒绝启动）。镜像还没有它时不设 |
-| `SSL_CERT_DIR` | `/etc/ssl/certs:/etc/credgate-ca`，并把 `ccquota-credgate-tls` 的 `ca.crt` 只读挂到 `/etc/credgate-ca` |
+| `SSL_CERT_DIR` | `/etc/ssl/certs:/etc/credgate-ca`，并把 ConfigMap `ccquota-credgate-ca`（键 `ca.crt`，第 5 步）只读挂到 `/etc/credgate-ca` |
 | `CCQUOTA_FLEET_OAUTH_REFRESH_VIA` | 必须是 `direct` 或不设——今天 base 里是 `node`，远程 hub 会拒绝启动（§5.6），覆盖层里改掉 |
 
 远程 hub 对核心的超时（租约 30 秒、其余 10 秒）和重试（2 次）写在代码里（`credgate.NewRemote`），
@@ -229,11 +243,12 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 | `CCQUOTA_CREDPROXY_CLAIMS_KEY`（或 `_FILE`） | 同一 Secret 的 `claims-key`（代理的声明私钥种子） |
 | `CCQUOTA_CREDPROXY_CALLER` | `credproxy` |
 | `CCQUOTA_CREDPROXY_CORE_ID` | 核心的 id（默认 `credgate`） |
-| `SSL_CERT_DIR` | 同 hub，并挂 `ca.crt` |
+| `SSL_CERT_DIR` | 同 hub，挂代理自己命名空间里的 ConfigMap `ccquota-credgate-ca` |
 
 三个签名变量都不设时代理还是指向 hub、只带 bearer，和今天逐字节一样（§5.4）。代理对每个回答缓存
-最多 30 秒，核对时等够 30 秒再看。示例 `networkpolicy.yaml` 只放行同一命名空间里 `app: ccquota-hub` /
-`app: ccquota-credproxy` 的 pod；另一个命名空间里的中心代理要指核心，得在那里加一条 `namespaceSelector`。
+最多 30 秒，核对时等够 30 秒再看。示例 `networkpolicy.yaml` 放行同一命名空间里 `app: ccquota-hub` 的 pod 和
+`fleet-workers` 里 `app: ccquota-credproxy` 的 pod（只写 `podSelector` 指的是策略自己的命名空间，代理在别处就被挡）；
+集群外的中心代理走下面的「对外入口」。
 
 ### AWS k3s 盒子：一个开关，`CREDGATE_REMOTE`
 
@@ -246,14 +261,70 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 即上面两张表，key 都从下面这几个对象来，组件里没有一个值）：
 
 - `fleet-hub/ccquota-credgate-hub`（`sign-key` · `core-key` · `seal-key`）、`fleet-workers/ccquota-credgate-credproxy`
-  （`claims-key` · `core-key`）——首次上线第 5 步，中心代理那份放在它自己的命名空间；
-- `ConfigMap/ccquota-credgate-ca`（`ca.crt`），`fleet-hub` 和 `fleet-workers` 各一份；
-- 核心用默认 id `credgate`（核心的覆盖层不设 `CCQUOTA_CREDGATE_ID`），地址 `https://ccquota-credgate.fleet-hub.svc`。
+  （`claims-key` · `core-key`）——首次上线第 5 步，中心代理那份在它自己的命名空间；
+- `ConfigMap/ccquota-credgate-ca`（`ca.crt`），`fleet-hub` 和 `fleet-workers` 各一份（第 5 步末尾）；
+- `fleet-hub/ccquota-site-env-remote`：远程 hub 自己的环境，`bootstrap.sh` 写；
+- 核心用默认 id `credgate`（核心的覆盖层**不设** `CCQUOTA_CREDGATE_ID`；示例里的 `credgate-example` 在这里不能照抄），
+  地址 `https://ccquota-credgate.fleet-hub.svc`。
 
-开关打开时 `bootstrap.sh` 还：不把保险箱 / 通行证 / 转发签名 key 放进 `ccquota-site-env`（`SECRETS_DIR` 里的文件
-留着，回内嵌要用）；核心或上面任一对象缺了就拒绝 apply、点名缺的；齐了**先**把核心换到 `HUB_IMAGE`、等它滚完，
-再 apply hub——三者同一个 tag 从此是自动的。开关回 `0` 就是回内嵌（[CREDGATE-CUTOVER.md](../../../docs/dev/CREDGATE-CUTOVER.md)
-R2 第 5 步），`0` 时渲染和环境逐字节照旧。BREAK-IT `credgate-remote-train-reverts`。
+开关**只在切换窗口第 4 步写、只由 R2 第 5 步撤**（[CREDGATE-CUTOVER.md](../../../docs/dev/CREDGATE-CUTOVER.md) B），
+平时谁也不碰它；发布回滚（`fleet-hub-aws-deploy.sh` 把上一份 `deploy.env` 放回去）保留它当时的值。
+开关开着时，一次 apply 按这个顺序：
+
+1. **先查、什么都不写**（`credgate_check`）：核心 Ready；上面的 Secret / ConfigMap 都在；核心的证书按两个命名空间的
+   CA 都能校验；hub 和代理的调用方 key 问 `/version` 读到的 id 都是 `credgate`；代理的 pod 从 `fleet-workers`
+   连得上核心（`NetworkPolicy`）；`CREDGATE_ENTRY_HOST` 是个主机名时它的证书 Ready。任何一条不过就拒绝、点名，
+   Secret 一个都没写。
+2. **核心的镜像**（`credgate_core_image`）：不是 `HUB_IMAGE` 才换，等它滚完；起不来就拒绝，同样什么都没写。
+3. **环境**：远程 hub 读它自己的 Secret `ccquota-site-env-remote`（`site.env` 去掉保险箱 / 通行证 / 转发签名 key，
+   连同各自的 `_FILE`）。内嵌模板读的 `ccquota-site-env`、保险箱 key 的 `ccquota-fleet-cred-key` 都**不再改写、也不删**：
+   一次被拒或做了一半的 apply 之后还是内嵌模板的 pod 照样拿得到它的 key，R1 / R2 退回时不用先补。切换观察期过了、
+   确定不退了，人再把这两份里的 key 删掉（`SECRETS_DIR` 里的文件 R2 要用，一直留着）。
+4. **先 hub、后代理**：除代理以外的全部先 apply，等 hub 滚完、每个副本的 `/healthz` 都是 `credgate_push=ok`、
+   `failures=0`、`refused=0`（最多 3 分钟），**才** apply 代理。推送不正常就停，代理留在原处——那就是 R1 的决定点。
+
+开关回 `0` 就是回内嵌（R2 第 5 步），`0` 时渲染、环境和一次 apply 逐字节照旧。BREAK-IT `credgate-remote-train-reverts`。
+
+**冻结**：切换窗口期间（hub 缩到 0 到它用新环境起来）不许有任何 apply 把 hub 拉回来。`bootstrap.sh` 自己守着：
+`/etc/fleet-core/credgate-window`（`CREDGATE_WINDOW`）存在、或 hub 的副本数是 0 时，**任何** apply 都拒绝
+（开关是 0 也拒——窗口头几步开关还没写）；窗口自己的 apply 和 R1 / R2 带 `CREDGATE_WINDOW_APPLY=1`。
+列车那边怎么冻、怎么恢复见 CREDGATE-CUTOVER.md B「冻结」。
+
+### 对外入口：集群外的中心代理（`CREDGATE_ENTRY_HOST`）
+
+远程接法下 hub 对代理的 resolve 答 503，所以**集群外**的中心代理（深圳那份，
+[`overlays/ack-sz-cn`](../overlays/ack-sz-cn/README.md)）也要改问核心。核心不开放给集群外的任何别的调用方，
+只有一个入口 [`entry/`](entry/kustomization.yaml)：
+
+- 独立的主机名（`CREDGATE_ENTRY_HOST`，盒子的 `deploy.env`），Let's Encrypt 证书；
+- traefik 的 `IngressRoute` 只认 `POST` + 代理的四条精确路径（`/v1/fleet/credproxy/{resolve,rebind,fallback,usage}`），
+  别的路径、`/healthz`、`/version`、每条 `/v1/gw/` 都没有路由（404）；每个来源地址限流（100/s，突发 200），
+  请求体 64 KiB 封顶（和核心自己的一样）；
+- traefik 到核心再走一次 TLS，按核心的私有 CA、以集群内名字校验（`ServersTransport`）；
+- 一条 `NetworkPolicy` 放 traefik 进核心的 8790，核心自己的策略不动；
+- 后面还是核心自己的四道门：调用方 key、对方法 · 路径 · 请求体签名的声明、重放表、key 限流。
+  集群外的代理是**单独的调用方** `credproxy-sz`（只有 `proxy`），自己的 key 和声明私钥，从不和集群内的代理共用。
+
+`hub-deploy-check.yml` 守着：这是唯一一条进核心的路由，而且只有这四条路径。
+
+**做法**（切换之前，开关还是 0）：
+
+```sh
+# 1. DNS：CREDGATE_ENTRY_HOST 解析到盒子的 traefik（证书走 HTTP-01，外面要能到它的 80 端口）
+# 2. 盒子的 deploy.env 写 CREDGATE_ENTRY_HOST=<主机名>，跑一次 bootstrap.sh apply（只多出入口的几个对象），
+#    等证书 Ready：
+kubectl -n fleet-hub get certificate ccquota-credgate-entry
+# 3. 核心上建深圳代理这个调用方（在核心的 pod 里，同第 5 步的写法）；Secret 建在深圳集群的 fleet-workers 里
+pub=$(x keygen --out /tmp/proxy-sz.seed)
+x caller add --id credproxy-sz --scopes proxy --public-key "$pub"
+#    claims-key = /tmp/proxy-sz.seed 的内容、core-key = `x key mint --caller credproxy-sz` 的输出，
+#    各自经标准输入直接进深圳集群的 Secret fleet-workers/ccquota-credgate-credproxy，不落盘、不进命令行参数；
+#    然后删掉核心 pod 里的 /tmp/proxy-sz.seed
+```
+
+不需要集群外代理的部署写 `CREDGATE_ENTRY_HOST=none`；开关为 1 时这一项必须写（主机名或 `none`），免得忘了它。
+切换当天深圳那份代理怎么跟着换、怎么退回：CREDGATE-CUTOVER.md B 第 5 步、R2；深圳那边的命令在
+[`overlays/ack-sz-cn/README.md`](../overlays/ack-sz-cn/README.md)「切到核心」。
 
 ### 告警（第一次打开之前必须接好）
 

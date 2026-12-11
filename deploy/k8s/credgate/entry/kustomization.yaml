@@ -1,0 +1,31 @@
+# The core's ONE public entry (deploy/k8s/credgate/README.md «对外入口»): for a
+# central credential proxy OUTSIDE the core's cluster (the mainland one,
+# overlays/ack-sz-cn) — every other caller stays on the in-cluster Service. It
+# answers only the proxy's four routes, POST only, on a host of its own:
+#
+#   certificate.yaml       Let's Encrypt for that host (the cluster's ClusterIssuer
+#                          `letsencrypt`, HTTP-01 through traefik)
+#   ingressroute.yaml      traefik: Host + POST + the four exact paths → the core's
+#                          Service over TLS; any other path or host has no route (404)
+#   middlewares.yaml       a rate limit per source address and the core's 64 KiB body cap
+#   serverstransport.yaml  TLS on to the core, verified against its private CA
+#                          (ConfigMap ccquota-credgate-ca) under its in-cluster name
+#   networkpolicy.yaml     traefik → the core's 8790, beside the core's own policy
+#
+# Behind it the core's own gates are unchanged: the caller's key, its signed
+# claims over method · path · body, the replay cache, the key limiter. The
+# outside proxy is a caller of its own (scope proxy, its own key and claims key).
+# Host placeholder `credgate.example.invalid`: bootstrap.sh replaces it with
+# CREDGATE_ENTRY_HOST; nothing here names an address. hub-deploy-check.yml holds
+# the shape: this is the only route into the core, and it routes only these paths.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fleet-hub
+labels:
+  - pairs: {app.kubernetes.io/part-of: ccquota-credgate-entry}
+resources:
+  - certificate.yaml
+  - serverstransport.yaml
+  - middlewares.yaml
+  - ingressroute.yaml
+  - networkpolicy.yaml

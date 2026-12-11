@@ -1,8 +1,9 @@
-# Only the hub and the central proxy (same namespace) may reach the core's
-# port. The kubelet's probes come from the node and are not pod traffic. A
-# second central proxy in another namespace needs a namespaceSelector rule of
-# its own here. A cluster whose CNI does not enforce NetworkPolicy ignores
-# this — the caller keys and claims are still the gate.
+# Only the hub and the central proxy may reach the core's port: the hub in the
+# core's namespace, the proxy in its own (fleet-workers — a podSelector alone
+# means the policy's namespace, and would shut it out). The kubelet's probes come
+# from the node and are not pod traffic. The public entry (../entry) brings its
+# own policy for traefik. A cluster whose CNI does not enforce NetworkPolicy
+# ignores this — the caller keys and claims are still the gate.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -20,7 +21,10 @@ spec:
         - podSelector:
             matchLabels:
               app: ccquota-hub
-        - podSelector:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fleet-workers
+          podSelector:
             matchLabels:
               app: ccquota-credproxy
       ports:
