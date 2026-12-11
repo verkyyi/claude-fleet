@@ -295,7 +295,8 @@
 #   credgate-cutover-unmoved                        tokenledger/hub store credmove.go (CredMove), cmd/ccquota
 #                                                   credgate_migrate.go; go test
 #   hub-move-task-number-collision                  tokenledger/hub store hubmove.go (HubMove: renumber, counter,
-#                                                   endpoint mapping), cmd/ccquota db_move_principals.go,
+#                                                   endpoint mapping, short bounded lock, newer wins),
+#                                                   cmd/ccquota db_move_principals.go,
 #                                                   api fleet_accounts.go (fleet.auto_assign.<principal>); go test
 #   credgate-remote-quota-unread                    tokenledger/hub/credgate quotaread.go (QuotaReader); api
 #                                                   cred_quota_remote.go (fileCoreQuotaRead); go test
@@ -3982,12 +3983,15 @@ drill_credgate_cutover_unmoved() {
 drill_hub_move_task_number_collision() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has store/hubmove.go 'p.exec(`UPDATE fleet_tasks SET id = ? WHERE id = ? AND token = ?`, top, n, s.str(cur, "token"))' "the target's other record under a moved number is overwritten, not renumbered" || return 1
+  credgate_has store/hubmove.go 'p.exec1(`UPDATE fleet_tasks SET id = ? WHERE id = ? AND token = ?`, m.to, -m.from, m.tok)' "the target's other record under a moved number is overwritten, not renumbered" || return 1
+  credgate_has store/hubmove.go 'p.exec(`UPDATE fleet_operations SET task_ref = ? WHERE task_ref = ?`, newRef, oldRef)' "a renumbered record leaves its execution records under the number the moved record takes" || return 1
+  credgate_has store/hubmove.go 'SET LOCAL lock_timeout' "the move waits on the live hub's table locks without a bound" || return 1
+  credgate_has store/hubmove.go 'return fmt.Errorf("%w (%s)", errHubMoveStale, c.what)' "a plan made before the target changed is written anyway" || return 1
   credgate_has store/hubmove.go 'if open && !o.RenumberOpen {' "an open target record is renumbered under its live session" || return 1
   credgate_has store/hubmove.go 'func raiseTaskCounter(' "the target's counter is left below the source's highest number" || return 1
   credgate_has cmd/ccquota/dbmove.go 'return dbMovePrincipals(ctx, args[1:], out)' "the db command has no move-principals" || return 1
   credgate_has api/fleet_accounts.go 'if s.autoAssignOffFor(principal) {' "fleet.auto_assign.<principal>=off is not read" || return 1
-  credgate_go '两个 hub 从同一个库分出来后各自发号，人和机器从一边搬到另一边：搬来的会话读到的是自己的 T<n>（目标上同号的别的记录改号、列出；还开着的拒绝，除非 --renumber-open），目标的计数器抬过源的最大号，挂在已退役 endpoint 上的定时任务和 ID 改到重新加入的那台，映射不上 / 不在线 / 两个 / 限额超了一行不写，用量不重复算，重跑什么都不写；按人的 fleet.auto_assign 关掉（go test）' \
+  credgate_go '两个 hub 从同一个库分出来后各自发号，人和机器从一边搬到另一边：搬来的会话读到的是自己的 T<n>（目标上同号的别的记录改号、列出；还开着的拒绝，除非 --renumber-open），目标的计数器抬过源的最大号，挂在已退役 endpoint 上的定时任务和 ID 改到重新加入的那台，映射不上 / 不在线 / 两个 / 限额超了一行不写，用量不重复算，重跑什么都不写也不让目标倒退；执行记录跟着号走；锁有上限、计划过期就不写；只动列出的人和机器；按人的 fleet.auto_assign 关掉（go test）' \
     '^(TestHubMove.*|TestDBMovePrincipalsCLI|TestAutoAssignPerson.*)$' ./hub/store ./hub/cmd/ccquota ./hub/api || return 1
   SECS=$(since "$t0")
 }

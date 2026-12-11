@@ -20,14 +20,17 @@ import (
 // finds something to do.
 
 const dbMovePrincipalsUsage = `ccquota db move-principals --from DB --to DB --principal P [--principal P …]
+                           --machines M[,M…] [--allow-partial-machine]
                            [--usage-since TIME] [--online-within DUR] [--map-endpoint SRC=DST …]
-                           [--schedule-limits JSON|env:NAME] [--task-floor N] [--renumber-open] [--yes]
+                           [--schedule-limits JSON|env:NAME] [--task-floor N] [--renumber-open]
+                           [--lock-timeout DUR] [--yes]
 
   Brings what the source hub holds for the named people — task records, IDs, schedules
   (with their runs and manual starts), usage from --usage-since on — into the target hub,
   sets fleet.auto_assign.<person>=off there, removes the target's
-  fleet.node_maintenance.<machine> for their machines, and lists every other setting that
-  differs. Credentials are not moved (both hubs read one core; credgate migrate's rows).
+  fleet.node_maintenance.<machine> for the machines named, and lists every other setting
+  that differs. A row both hubs hold is the one changed last: a run again never takes the
+  target back (what the target keeps is listed). Credentials are not moved (both hubs read one core; credgate migrate's rows).
 
   DB is a SQLite path, a postgres:// URL, or env:NAME (the URL read from $NAME). The source
   is opened read-only. Run it AFTER the machines joined the target: every live binding is
@@ -35,11 +38,21 @@ const dbMovePrincipalsUsage = `ccquota db move-principals --from DB --to DB --pr
   that cannot be is a refusal, nothing written.
 
   A target task record that holds a number the source gave one of these people's records is
-  another record: it is renumbered above both hubs' highest and listed; one still open
-  (version 1, no outcome) is refused unless --renumber-open. The task counter is raised past
-  the source's highest (and --task-floor).
+  another record: it is renumbered above both hubs' highest and listed (its execution
+  records and previews follow); one still open (no outcome, not finished) is refused
+  unless --renumber-open. The task counter is raised past the source's highest (and
+  --task-floor).
 
-  --principal P        an owner moved: gh:<id>, p:<uuid>, or "operator" (repeat, or a,b)
+  The plan is made with nothing held; then the target's tables are locked (waiting at most
+  --lock-timeout), what the plan read is read again — changed: nothing written, run again —
+  and the writes go in one transaction, held for seconds (the output says how long).
+
+  --principal P        a person moved: a hub user on the source (repeat, or a,b); a shared
+                       owner ("operator") is refused
+  --machines M         the machines that move with them (repeat, or a,b): only their
+                       maintenance flags are cleared, only their endpoints mapped, and every
+                       person with a login on them must be named
+  --allow-partial-machine  move a machine that also carries a person not named
   --usage-since TIME   move usage_events / usage_hourly from this hour on
                        (2006-01-02 or RFC 3339; none = no usage)
   --online-within DUR  a target endpoint counts as online when it reported this recently
@@ -49,6 +62,7 @@ const dbMovePrincipalsUsage = `ccquota db move-principals --from DB --to DB --pr
                        none = the defaults. Over a limit is a refusal.
   --task-floor N       raise the target's task counter to at least N
   --renumber-open      renumber an open target record too (see above)
+  --lock-timeout DUR   the longest wait for the target's table locks (5s)
   --yes                write (one transaction); without it, a dry run
   --timeout DUR        the whole run's deadline (30m)
 `
@@ -58,8 +72,11 @@ func dbMovePrincipals(ctx context.Context, args []string, out io.Writer) error {
 	fs.Usage = func() { fmt.Fprint(fs.Output(), dbMovePrincipalsUsage) }
 	from := fs.String("from", "", "the source hub's database")
 	to := fs.String("to", "", "the target hub's database")
-	var principals, maps multiFlag
-	fs.Var(&principals, "principal", "an owner moved (repeat)")
+	var principals, maps, machines multiFlag
+	fs.Var(&principals, "principal", "a person moved (repeat)")
+	fs.Var(&machines, "machines", "the machines moved (repeat, or a,b)")
+	partial := fs.Bool("allow-partial-machine", false, "move a machine that carries a person not named")
+	lockTimeout := fs.Duration("lock-timeout", 5*time.Second, "the longest wait for the target's table locks")
 	fs.Var(&maps, "map-endpoint", "SRC=DST (repeat)")
 	since := fs.String("usage-since", "", "move usage from this hour on")
 	online := fs.Duration("online-within", 15*time.Minute, "a target endpoint is online when it reported this recently")
@@ -83,7 +100,17 @@ func dbMovePrincipals(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	o := store.HubMoveOptions{OnlineWithin: *online, TaskFloor: *floor, RenumberOpen: *renumberOpen, DryRun: !*yes, Out: out,
-		EndpointMap: map[string]string{}}
+		EndpointMap: map[string]string{}, AllowPartialMachine: *partial, LockTimeout: *lockTimeout}
+	for _, m := range machines {
+		for _, x := range strings.Split(m, ",") {
+			if x = strings.TrimSpace(x); x != "" {
+				o.Machines = append(o.Machines, x)
+			}
+		}
+	}
+	if len(o.Machines) == 0 {
+		return errors.New("db move-principals: --machines is required (the machines that move with these people)")
+	}
 	seen := map[string]bool{}
 	for _, p := range principals {
 		for _, x := range strings.Split(p, ",") {
@@ -94,7 +121,7 @@ func dbMovePrincipals(ctx context.Context, args []string, out io.Writer) error {
 		}
 	}
 	if len(o.Principals) == 0 {
-		return errors.New("db move-principals: --principal is required (gh:<id>, p:<uuid> or operator)")
+		return errors.New("db move-principals: --principal is required (a person: a hub user on the source)")
 	}
 	for _, m := range maps {
 		s, d, ok := strings.Cut(m, "=")

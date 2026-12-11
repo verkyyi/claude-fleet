@@ -112,6 +112,8 @@ func newHubMoveRig(t *testing.T) *hubMoveRig {
 	hmEP(t, s, "ep_src_b", "mac-b", "bob", r.now, false)
 	hmExec(t, s, `INSERT INTO fleet_accounts (principal_id, hostname, login, state, requested_at, updated_at) VALUES (?, 'mac-a', 'alice', 'active', ?, ?), (?, 'mac-b', 'bob', 'active', ?, ?)`,
 		hmAlice, r.now.Format(rfc), r.now.Format(rfc), hmBob, r.now.Format(rfc), r.now.Format(rfc))
+	hmExec(t, s, `INSERT INTO hub_users (principal_id, login, role, added_at) VALUES (?, 'alice', 'user', ?), (?, 'bob', 'user', ?), (?, 'carol', 'user', ?)`,
+		hmAlice, split.Format(rfc), hmBob, split.Format(rfc), hmCarol, split.Format(rfc))
 	hmExec(t, s, `UPDATE fleet_tasks SET outcome = 'cancelled', state = 'cancelled', updated_at = ? WHERE id = 1`, r.now.Format(rfc))
 	hmTask(t, s, 2, "tok2s", hmAlice, "", 1, r.now) // open: a session on mac-a carries T2
 	hmTask(t, s, 3, "tok3s", hmBob, "", 1, r.now)
@@ -177,6 +179,9 @@ func (r *hubMoveRig) move(t *testing.T, o HubMoveOptions) (*HubMoveReport, strin
 	var out bytes.Buffer
 	if o.Principals == nil {
 		o.Principals = []string{hmAlice, hmBob}
+	}
+	if o.Machines == nil {
+		o.Machines = []string{"mac-a", "mac-b"}
 	}
 	if o.UsageSince.IsZero() {
 		o.UsageSince = r.now.Add(-7 * 24 * time.Hour)
@@ -296,7 +301,7 @@ func TestHubMove(t *testing.T) {
 	if n := hmCount(t, r.dst, `SELECT COUNT(*) FROM usage_hourly WHERE endpoint_id = 'ep_src_a'`); n != 1 {
 		t.Fatalf("hourly rows copied = %d; want 1\n%s", n, out)
 	}
-	if hmStr(t, r.dst, `SELECT token_hash FROM endpoints WHERE endpoint_id = 'ep_src_a'`) != "moved:no-token" ||
+	if hmStr(t, r.dst, `SELECT token_hash FROM endpoints WHERE endpoint_id = 'ep_src_a'`) != "moved:no-token:ep_src_a" ||
 		hmStr(t, r.dst, `SELECT COALESCE(retired_at, '') FROM endpoints WHERE endpoint_id = 'ep_src_a'`) == "" {
 		t.Fatal("the source's endpoint is not a retired row on the target")
 	}
@@ -307,6 +312,12 @@ func TestHubMove(t *testing.T) {
 	}
 	if !strings.Contains(out, `fleet.spares: source "off" · target "on"`) {
 		t.Fatalf("the difference is not listed:\n%s", out)
+	}
+	if !strings.Contains(out, "after the lock, usage_events: 2 added, 0 there already") || !strings.Contains(out, "the target's tables were held") {
+		t.Fatalf("the usage history is not added after the lock:\n%s", out)
+	}
+	if !strings.Contains(out, `fleet.auto_assign.gh:1 = off (was "")`) {
+		t.Fatalf("the switch written is not shown as it is:\n%s", out)
 	}
 	// a code that lets someone in is listed by its length only
 	if strings.Contains(out, "tc-not-for-the-log") || !strings.Contains(out, "fleet.site_trial_code: only the target <18 bytes>") {

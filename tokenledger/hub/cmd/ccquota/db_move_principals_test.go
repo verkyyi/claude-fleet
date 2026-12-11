@@ -27,6 +27,9 @@ func TestDBMovePrincipalsCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 		if p == srcPath {
+			if err := st.UpsertHubUser(store.HubUser{PrincipalID: "gh:1", Login: "alice", Role: "user"}); err != nil {
+				t.Fatal(err)
+			}
 			for _, tok := range []string{"x1", "x2"} {
 				if _, err := st.CreateFleetTask(store.FleetTask{Owner: "gh:1", Title: "t " + tok}, tok, now); err != nil {
 					t.Fatal(err)
@@ -38,12 +41,14 @@ func TestDBMovePrincipalsCLI(t *testing.T) {
 	ctx := context.Background()
 	for _, bad := range [][]string{
 		{"--from", srcPath, "--to", dstPath},
+		{"--from", srcPath, "--to", dstPath, "--principal", "gh:1"},                                     // no --machines
+		{"--from", srcPath, "--to", dstPath, "--principal", "operator", "--machines", "mac-a", "--yes"}, // not a person
 		{"--from", srcPath, "--to", srcPath, "--principal", "gh:1"},
 		{"--from", srcPath, "--principal", "gh:1"},
-		{"--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--usage-since", "yesterday"},
-		{"--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--map-endpoint", "a"},
-		{"--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--schedule-limits", `{"gh:1":{"tasks":0}}`},
-		{"--from", srcPath, "--to", dstPath, "--principal", "gh:1", "extra"},
+		{"--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--machines", "mac-a", "--usage-since", "yesterday"},
+		{"--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--machines", "mac-a", "--map-endpoint", "a"},
+		{"--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--machines", "mac-a", "--schedule-limits", `{"gh:1":{"tasks":0}}`},
+		{"--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--machines", "mac-a", "extra"},
 	} {
 		if err := dbMovePrincipals(ctx, bad, &bytes.Buffer{}); err == nil {
 			t.Fatalf("accepted %q", bad)
@@ -62,14 +67,14 @@ func TestDBMovePrincipalsCLI(t *testing.T) {
 		return len(ts)
 	}
 	var out bytes.Buffer
-	if err := dbMovePrincipals(ctx, []string{"--from", srcPath, "--to", dstPath, "--principal", "gh:1,operator"}, &out); err != nil {
+	if err := dbMovePrincipals(ctx, []string{"--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--machines", "mac-a"}, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	if !strings.Contains(out.String(), "dry run — add --yes") || count() != 0 {
 		t.Fatalf("a run without --yes wrote:\n%s", out.String())
 	}
 	out.Reset()
-	if err := runDBTo([]string{"move-principals", "--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--yes"}, &out); err != nil {
+	if err := runDBTo([]string{"move-principals", "--from", srcPath, "--to", dstPath, "--principal", "gh:1", "--machines", "mac-a", "--yes"}, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	if count() != 2 || !strings.Contains(out.String(), "check: a second plan finds 0 write(s) — ok") {
