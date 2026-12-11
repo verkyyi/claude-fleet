@@ -33,10 +33,16 @@ import (
 
 // The hub settings' keys.
 const (
-	PoolSkipPctKey  = "pool.skip_pct"
-	AutoAssignKey   = "fleet.auto_assign"
-	RoutesExtraKey  = "fleet.routes_extra"
-	MachineNamesKey = "fleet.machine_names"
+	PoolSkipPctKey = "pool.skip_pct"
+	AutoAssignKey  = "fleet.auto_assign"
+	// AutoAssignPersonPrefix + <principal> = off: nothing automatic opens a
+	// login or pod for that person (sign-in, an invite, a saved schedule, a
+	// spare), whatever fleet.auto_assign says; their mapped login is still
+	// recorded. "" removes it. Written by `ccquota db move-principals` for the
+	// people it moves (store.HubMoveAutoAssignPrefix).
+	AutoAssignPersonPrefix = store.HubMoveAutoAssignPrefix
+	RoutesExtraKey         = "fleet.routes_extra"
+	MachineNamesKey        = "fleet.machine_names"
 	// SparesKey / SpareMaxKey are fleet_spare.go's (claude-fleet#2263).
 
 	// userSettingPrefix / machineLoginSuffix make user.<id>.machine_login:
@@ -416,6 +422,11 @@ func (s *Server) autoAssign() []string {
 		}
 	}
 	return hosts
+}
+
+// autoAssignOffFor: the person's own fleet.auto_assign.<principal> is off.
+func (s *Server) autoAssignOffFor(principal string) bool {
+	return principal != "" && strings.EqualFold(strings.TrimSpace(s.setting(AutoAssignPersonPrefix+principal)), "off")
 }
 
 // autoAssignOn says fleet.auto_assign would open a login for a new person at

@@ -19,6 +19,7 @@ import (
 //
 //	ccquota db migrate [--from F] [--to URL] [--dry-run] [--verify] [--overwrite]
 //	ccquota db verify  [--from F] [--to URL]
+//	ccquota db move-principals --from DB --to DB --principal P … (db_move_principals.go)
 //
 // Exit 1 = it did not happen or the two sides differ; the per-table report is
 // on stdout either way.
@@ -28,7 +29,7 @@ func runDB(args []string) error {
 
 func runDBTo(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("db: migrate | verify (ccquota db <cmd> -h)")
+		return errors.New("db: migrate | verify | move-principals (ccquota db <cmd> -h)")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -56,6 +57,8 @@ func runDBTo(args []string, out io.Writer) error {
 			return fmt.Errorf("verify: %d table(s) differ", len(rep.Differ))
 		}
 		return nil
+	case "move-principals":
+		return dbMovePrincipals(ctx, args[1:], out)
 	case "verify":
 		fs := flag.NewFlagSet("db verify", flag.ContinueOnError)
 		from, to := dbMoveFlags(fs)
@@ -75,7 +78,7 @@ func runDBTo(args []string, out io.Writer) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("db: unknown command %q (migrate | verify)", args[0])
+	return fmt.Errorf("db: unknown command %q (migrate | verify | move-principals)", args[0])
 }
 
 func dbMoveFlags(fs *flag.FlagSet) (from, to *string) {

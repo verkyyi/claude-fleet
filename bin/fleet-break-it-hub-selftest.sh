@@ -294,6 +294,9 @@
 #                                                   svcCoreUnavailable), store ReturnSvcRun; go test
 #   credgate-cutover-unmoved                        tokenledger/hub store credmove.go (CredMove), cmd/ccquota
 #                                                   credgate_migrate.go; go test
+#   hub-move-task-number-collision                  tokenledger/hub store hubmove.go (HubMove: renumber, counter,
+#                                                   endpoint mapping), cmd/ccquota db_move_principals.go,
+#                                                   api fleet_accounts.go (fleet.auto_assign.<principal>); go test
 #   credgate-remote-quota-unread                    tokenledger/hub/credgate quotaread.go (QuotaReader); api
 #                                                   cred_quota_remote.go (fileCoreQuotaRead); go test
 #
@@ -3967,6 +3970,25 @@ drill_credgate_cutover_unmoved() {
   credgate_has cmd/ccquota/credgate.go 'return credgateMigrate(args[1:])' "the credgate command has no migrate" || return 1
   credgate_go '搬进核心、远程期间核心签发 / 存来源 / 吊销、--back 导回后内嵌照样核验和租出；重跑不重复、核心更新的不覆盖、冲突非零退出（go test）' \
     '^(TestCredMigrateRoundTrip|TestCredMove.*|TestMoveIdentity|TestMoveOtherSessions.*|TestCredgateMigrateCLI|TestCredgateMigrateBackGuards|TestCredgateMigrateReplaceCoreKey)$' ./hub/api ./hub/store ./hub/cmd/ccquota || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- hub-move-task-number-collision: two hubs split from one database both
+# numbered tasks after the split; people (and their Macs) move from one to the
+# other. A moved session's T<n> must read its own record — never the target's
+# other record under that number (a reaper reading its "closed" stops a live
+# session) — the target's next record never takes a number the source gave, and
+# nothing is bound to the target's retired endpoints. `ccquota db move-principals`.
+drill_hub_move_task_number_collision() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has store/hubmove.go 'p.exec(`UPDATE fleet_tasks SET id = ? WHERE id = ? AND token = ?`, top, n, s.str(cur, "token"))' "the target's other record under a moved number is overwritten, not renumbered" || return 1
+  credgate_has store/hubmove.go 'if open && !o.RenumberOpen {' "an open target record is renumbered under its live session" || return 1
+  credgate_has store/hubmove.go 'func raiseTaskCounter(' "the target's counter is left below the source's highest number" || return 1
+  credgate_has cmd/ccquota/dbmove.go 'return dbMovePrincipals(ctx, args[1:], out)' "ccquota db has no move-principals" || return 1
+  credgate_has api/fleet_accounts.go 'if s.autoAssignOffFor(principal) {' "fleet.auto_assign.<principal>=off is not read" || return 1
+  credgate_go '两个 hub 从同一个库分出来后各自发号，人和机器从一边搬到另一边：搬来的会话读到的是自己的 T<n>（目标上同号的别的记录改号、列出；还开着的拒绝，除非 --renumber-open），目标的计数器抬过源的最大号，挂在已退役 endpoint 上的定时任务和 ID 改到重新加入的那台，映射不上 / 不在线 / 两个 / 限额超了一行不写，用量不重复算，重跑什么都不写；按人的 fleet.auto_assign 关掉（go test）' \
+    '^(TestHubMove.*|TestDBMovePrincipalsCLI|TestAutoAssignPerson.*)$' ./hub/store ./hub/cmd/ccquota ./hub/api || return 1
   SECS=$(since "$t0")
 }
 

@@ -410,6 +410,72 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 
 所以切换不动机器的配置。核对点：切换后找一台托管机，租约答 200，它的用量到得了 hub 的 `pool_usage`。回退和 A 一样：R1、R2 只动 hub 和中心代理。
 
+## C. 把机器从一个 hub 搬到另一个 hub
+
+两个 hub 本来是一个库（复制出一份，各自服务），后来要把一批人和他们的机器从一个（源）搬回另一个（目标），比如退役一个内部 hub。凭据不用搬：两边读的是同一个核心（或同一份来源，先核对 `created_at` / `updated_at` 一样）。要搬的是 hub 自己的行，用 `ccquota db move-principals`（BREAK-IT `hub-move-task-number-collision`）。
+
+**为什么不能直接拷**：分开以后两边都在发 T<n>。同一个号在两边是两件事，搬过去的会话（窗口上记着 `@task T<n>`）在目标上会读到同号的另一条记录；回收器（`fleet_task_control.py closed`）读到记录就照它的结果办，读到别人的「已关闭」就把活着的会话停掉。目标再发号也会从源用过的号起。另外，机器重新加入目标后是新的 endpoint，目标上的旧副本（定时任务、ID）还挂在退役的 endpoint 上。
+
+**一台机器只属于一个 hub**（`machine_hub_guard`）：一次搬一整台机器，它上面的每个登录都跟着走。
+
+### 顺序
+
+1. **冻结源**：源 hub 停止写入（`docker stop` 源 hub，或缩到 0 副本）。不要先在源上把定时任务改成停用：工具按源的 spec 照搬，停用的搬过去还是停用。源停了以后，机器上已装好的定时任务到点向 hub 申请运行会被拒（源停了，目标还没有这条），所以这段时间是「漏跑」而不是「两边各跑一次」；动手的时间避开整点任务。
+2. **两边各备份一份**：源 `pg_dump -Fc`（或 SQLite `.backup`），目标做快照或 `pg_dump -Fc`。这两份是回退的依据。
+3. **机器改指目标并重新加入**：每台机器 `sudo fleet node install --join <目标的托管加入码> --hub <目标地址>`，然后对它上面每个托管登录 `account adopt <login>`。核对目标的 `/v1/nodes` 里每台机器、每个登录都在线（新 endpoint）。**工具必须在这一步之后跑**：活的绑定要映射到目标上当时在线的 endpoint，机器没加入就映射不上，工具拒绝、一行不写。
+4. **跑工具**（下面「命令」）：先不加 `--yes` 看计划，再加 `--yes` 写。
+5. **核对**（下面「核对项」）。
+6. **源停用**：观察一段时间（建议一周）没问题再删源的容器和卷；之前源的数据一直在，回退靠它。
+
+### 命令
+
+```bash
+# DB：SQLite 路径、postgres:// 地址，或 env:NAME（从环境变量读，地址不上命令行）
+ccquota db move-principals --from env:SRC_DB --to env:DST_DB \
+  --principal gh:<id> --principal gh:<id> [--principal operator] \
+  --usage-since <分开那天，2006-01-02> \
+  --schedule-limits env:CCQUOTA_FLEET_SCHEDULE_LIMITS \
+  [--task-floor <N>]                 # 想让目标从一个整数起编号时
+# 看完计划再加 --yes
+```
+
+- `--principal`：要搬的 owner。管理员的机器以前用 `operator` 记过任务的，把 `operator` 也写上（dry-run 的 `fleet_tasks read` 一行看得出每个 owner 有多少）。
+- `--online-within`（默认 15 分钟）：目标上的 endpoint 最近多久报到过才算在线；`0` 是只要没退役就算。
+- `--map-endpoint SRC=DST`：某个源 endpoint 要绑到哪个目标 endpoint，手工指定（映射不上、或一台机器一个登录有两个在线 endpoint 时用）。
+- `--schedule-limits`：目标 hub 的 `CCQUOTA_FLEET_SCHEDULE_LIMITS`（JSON，或 `env:NAME`）。不给就按默认限额判；搬完后某人的定时任务条数或每日时段超了限额就拒绝。
+- `--renumber-open`：见下面「任务编号」。
+- 源只读打开；目标的写入在**一个事务**里，Postgres 上先锁住要写的几张表（目标 hub 的写入在这几秒里等着，读不受影响）。拒绝时一行不写；写完再算一遍计划，必须是 0（`check: a second plan finds 0 write(s) — ok`），否则退出 1。重跑结果不变。
+
+### 每张表怎么判
+
+| 表 | 怎么判 |
+|---|---|
+| `fleet_tasks` | 这些人的记录按号：同号同一条（token 一样）→ 源的覆盖目标的旧副本；同号另一条 → 目标那条改号（见下）；目标没有 → 插入。源里这个号是**没搬的人**的、目标同号是搬的人的另一条 → 只列出、不动（搬过来的机器上没有会话记着它）。最后把计数器抬过两边最大号（和 `--task-floor`） |
+| `fleet_ids`、`fleet_id_natives`、`fleet_id_results`、`fleet_session_archives`、`fleet_history_hides` | 按 ID：事件多（`seq` 大）的赢，一样多源赢；开着的 ID 的 endpoint 映射到目标上在线的那台；短码被这个人在目标上另一个 ID 占了 → 加长一位，列出 |
+| `fleet_schedules` + `_runs`、`_manual`、`_pages` | 以源的 spec（含 revision）为准，endpoint 映射到目标上在线的那台，状态改 `pending` 让目标重新下发；目标上这些人挂在退役（或目标不认识的）endpoint 上、源里没有的副本 → 标删除；目标 revision 比源高的照样写源的，列出；运行记录和手动触发按 id 补 |
+| `usage_events`、`usage_hourly`（`--usage-since`） | 这些人的登录（源的 `fleet_accounts`）在源上的 endpoint，从那一小时起：事件按去重键、小时行按主键，只补目标没有的；目标已经从别的 endpoint 收到的事件（节点把扫描重发了）不补，那一小时的小时行也不补，不会算两次。行里的 endpoint 原样保留，这些 endpoint 作为**已退役**的行补进目标（token 换成谁也对不上的值），缺的订阅（`accounts`）也补上 |
+| `fleet_settings` | 这些人 `fleet.auto_assign.<principal>=off`（这个人不会被自动开登录或 pod，`fleet.auto_assign` 全局不动）；这些机器的 `fleet.node_maintenance.<机器>` 删掉；其余两边不一样的只列出（名字里带 token / secret / password 的只列长度） |
+
+**任务编号**：目标上被占了号的那条记录改到两边最大号之上，token、ID 和短码不变（按短码查还是它），引用它的 `parent_task` 和 ID 的 `task` / 别名跟着改。它要是**还开着**（version 1、没有结果），工具拒绝：目标上那个会话窗口里记的还是旧号，改号以后它会读到搬过来的那条——先在目标上把那条收掉（或确认没有会话）再跑，或者明知道这样加 `--renumber-open`。version 0 的老记录回收器一律读成 UNKNOWN（不当权威），改号不影响谁。
+
+**回收器读到这些记录时**：搬过来的会话读到的是自己的记录（源的那条，结果照旧：开着的读 WAITING，不会停）；目标上改了号的记录，原来窗口里记旧号的会话如果是同一个人的，会读到搬来的那条——所以开着的要先处理（上一段）；读不到（别人的记录、404）一律 UNKNOWN、保留，不停会话。
+
+### 核对项
+
+- 工具输出里 `REFUSED` 没有、`check … ok`；改号清单逐条看过；设置差异清单看过、需要的手工改。
+- 目标上抽查：搬来的会话所在机器上跑 `fleet_task_control.py closed T<n>`（挑一个开着的、一个关了的），结果和源上一样；`/v1/node/tasks/T<n>` 读到的标题是自己的。
+- 新建一条任务，号大于源的最大号。
+- 定时任务：目标的定时任务页里这些人的每一条都在、`synced`（重新下发完），到点有运行记录；旧副本标了删除。
+- 机器的 ID 推送不再报重复（hub 日志 `/v1/node/ids` 没有 409/500）。
+- 用量页里这些人分开以后的用量在。
+- `fleet.node_maintenance.<机器>` 没了，这两台机器能被放任务。
+
+### 回退
+
+- **工具写错了、机器还没在目标上干活**：目标从第 2 步的快照 / dump 恢复（恢复时目标 hub 的副本全停，见本页开头「顺序」第 4 条），机器照第 3 步改指回源、重新加入，源 `docker start`。
+- **已经在目标上跑了一阵**：机器改指回源（`fleet node install --join <源的码> --hub <源地址>` + `account adopt`），源 `docker start`；目标上搬来的行留着无害（目标上这些人的设置 `fleet.auto_assign.<principal>` 想恢复就设回 `""`）。两边这段时间各自新发的号又会分叉，下次搬时工具照同样的规则处理。
+- 源在第 6 步之前一直保留，回退不需要恢复源。
+
 ## 演练记录（2026-12-10）
 
 演练环境：本机回环、假上游、假订阅，没有用任何真订阅。

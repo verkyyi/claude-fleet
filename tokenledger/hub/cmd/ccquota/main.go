@@ -111,7 +111,8 @@ Usage:
                             (serve | caller | key | keygen; off unless the hub
                             names it in CCQUOTA_FLEET_CREDGATE_URL)
   ccquota db     <cmd>      Move the hub's SQLite database into Postgres, and
-                            check the copy (migrate | verify; deploy/k8s/RUNBOOK.md)
+                            check the copy (migrate | verify; deploy/k8s/RUNBOOK.md);
+                            move named people between two hubs (move-principals)
   ccquota notify "<msg>"    Send one message where FLEET_NOTIFY_KF_* /
                             FLEET_NOTIFY_WEBHOOK say (the hub's FLEET_NOTIFY_CMD)
   ccquota version           Print the version
