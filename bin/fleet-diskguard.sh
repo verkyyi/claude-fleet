@@ -37,6 +37,7 @@
 #   --orphan-watch    run only the orphaned-runaway check (what --watch also does)
 #   --cache-watch     run only the rebuildable-cache reclaim (what --watch also does;
 #                     under the warn line, every 6 h, detached by fleet-detach.py)
+#   --gocache-watch   run only the hourly Go build cache cap (what --watch also does)
 #   --space-watch     run only the space tiers (what --watch also does): strip build
 #                     output, then release cold-parked worktrees (see space_watch)
 #   --dedupe-watch    run only the worktree dedupe (what --watch also does): idle
@@ -723,6 +724,26 @@ cache_watch() {
       "$free" "$BIN/fleet-cache-reclaim.py" 198<&- >> "$GDIR/cache-reclaim.log" 2>&1 </dev/null & ) >/dev/null 2>&1
   return 0
 }
+# --- the Go build cache, continuously ---------------------------------------------
+# Sessions' Go builds wrote 23.5 GB into one login's go-build in a day (mini2,
+# 2026-12-10); Go trims only after 5 days and cache_watch empties it only under the
+# warn line. Hourly, at any free space, bin/fleet-gocache-cap.py removes entries
+# unused for FLEET_GOCACHE_MAX_AGE_HOURS (24), then oldest first down to
+# FLEET_GOCACHE_MAX_GB (8) — entry files only, never one under 2 hours old, never
+# `go clean`. Detached, logged in diskguard/gocache-cap.log. FLEET_GOCACHE_CAP=0 off.
+gocache_watch() {
+  [ "${FLEET_GOCACHE_CAP:-1}" = 0 ] && return 0
+  [ -f "$BIN/fleet-gocache-cap.py" ] || return 0
+  _dg_dir || return 0
+  local st="$GDIR/last-gocache-cap" last nowt
+  _dg_now; nowt=$_dg_t; _dg_read "$st" 0; last=$_dg_v
+  case "$last" in ''|*[!0-9]*) last=0 ;; esac
+  [ $((nowt - last)) -ge 3600 ] 2>/dev/null || return 0
+  printf '%s\n' "$nowt" > "$st" 2>/dev/null
+  ( cd / && python3 "$BIN/fleet-detach.py" python3 "$BIN/fleet-gocache-cap.py" --run --log "$GDIR/gocache-cap.log" \
+      198<&- >> "$GDIR/gocache-cap.log" 2>&1 </dev/null & ) >/dev/null 2>&1
+  return 0
+}
 # --- the login's temp dir (issue #5883) -----------------------------------------
 # macOS empties DARWIN_USER_TEMP_DIR only at boot: a node up 32 days held ~110,000
 # entries, 5.8 GB. Hourly, at any free space, bin/fleet-tmp-sweep.py removes the
@@ -1209,6 +1230,9 @@ case "${1:-}" in
   --cache-watch)
     cache_watch
     ;;
+  --gocache-watch)
+    gocache_watch
+    ;;
   --space-watch)
     space_watch
     ;;
@@ -1277,6 +1301,7 @@ EOF2
     ps_table_done
     transcript_watch                              # daily transcript archive (#1299), budgeted
     cache_watch                                   # under the warn line: rebuildable caches (T1253), detached
+    gocache_watch                                 # the Go build cache: unused 24 h, then down to 8 GB, hourly, detached
     tmp_watch                                     # the login's temp dir: entries unchanged 3 days (#5883), hourly, detached
     space_watch                                   # the tiers: strip build output < 40G, release cold parks < 25G
     dedupe_watch                                  # idle worktrees' unchanged files → APFS clones of the base, hourly, detached
