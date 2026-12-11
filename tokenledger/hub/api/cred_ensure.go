@@ -595,6 +595,20 @@ func (s *Server) credRefusedFor(principal string) bool {
 	return false
 }
 
+// credSeqBehind: the core holds a version (a document's, or its floor) above
+// every version this hub's database has had — its counter went back (a
+// restore) or a caller wrote ahead. The flight moves the counter past at
+// and reads again (ensureFlight; #5916 review M-F1).
+type credSeqBehind struct{ at int64 }
+
+func (e *credSeqBehind) Error() string {
+	return fmt.Sprintf("the core holds version %d, past this hub's version counter", e.at)
+}
+
+// credBumpMargin is what an ensure keeps of the caller's wait beyond its
+// estimate of the calls left before it bumps (M-F2).
+const credBumpMargin = 150 * time.Millisecond
+
 // credOwnRefused is an ensure whose own documents the core refused.
 type credOwnRefused struct{ keys []string }
 
@@ -614,6 +628,21 @@ func (s *Server) ensureFlight(f *credFlight, id, principal, endpoint string, ms 
 	err := e.acquire(ctx)
 	if err == nil {
 		shas, deps, move, err = s.ensurePush(ctx, f.seq, principal, endpoint, ms, prev)
+		var behind *credSeqBehind
+		if errors.As(err, &behind) {
+			// the counter went back (M-F1): past what the core holds, then
+			// once more at that version — every document is then newer
+			// than anything the core has, and pushed
+			log.Printf("WARNING credgate ensure: %v — the version jumps past it", err)
+			if seq, berr := s.Store.BumpCredDocsSeq(behind.at + 1); berr != nil {
+				err = fmt.Errorf("version: %w", berr)
+			} else {
+				e.mu.Lock()
+				f.seq = seq
+				e.mu.Unlock()
+				shas, deps, move, err = s.ensurePush(ctx, seq, principal, endpoint, ms, prev)
+			}
+		}
 		<-e.sem
 	}
 	if move != nil {
@@ -679,7 +708,33 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 			ownRefused = append(ownRefused, half+" "+k)
 		}
 	}
-	for _, half := range s.credHalves(docs) {
+	// start / lat: how long this flight has taken and the slowest call to
+	// the core so far — a bump is skipped when what is left of the caller's
+	// credEnsureTimeout would not cover it and the calls after it (#5916
+	// review M-F2: a uniformly slow core must not turn a bump into a 503)
+	start, lat := time.Now(), time.Duration(0)
+	timed := func(t0 time.Time) {
+		if d := time.Since(t0); d > lat {
+			lat = d
+		}
+	}
+	// behind: a version the core holds above every version this hub's
+	// database ever had — its counter went back (restored from a backup) or
+	// a caller wrote ahead (#5916 review M-F1). Not «the core holds a newer
+	// read»: the flight jumps the counter past it and reads again
+	// (ensureFlight, credSeqBehind).
+	behind := func(at int64) error {
+		cur, err := s.Store.CredDocsSeqCtx(ctx)
+		if err != nil {
+			return fmt.Errorf("version: %w", err)
+		}
+		if at > cur {
+			return &credSeqBehind{at: at}
+		}
+		return nil
+	}
+	halves := s.credHalves(docs)
+	for hi, half := range halves {
 		keys := make([]string, 0, len(half.want))
 		for k := range half.want {
 			keys = append(keys, k)
@@ -697,9 +752,41 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		}
 		// the first time this replica looks at these documents: every stamp,
 		// so a key the hub dropped meanwhile goes too; after that, these keys'
+		t0 := time.Now()
 		have, err := s.ensureStamps(ctx, half, look, prev == nil)
+		timed(t0)
 		if err != nil {
 			return nil, nil, nil, credNoAnswer(fmt.Errorf("%s stamps: %w", half.name, err))
+		}
+		var top int64
+		for _, st := range have {
+			if st.Version > top {
+				top = st.Version
+			}
+		}
+		if top > v {
+			if err := behind(top); err != nil {
+				return nil, nil, nil, err
+			}
+		}
+		// floorAt: the table's floor, asked once a half (it raises it to v at
+		// most: v is a read of this database) — when a push was refused as
+		// stale with no newer document to say why
+		floorAsked, floorSeen := false, int64(0)
+		floorAt := func() int64 {
+			if !floorAsked && !s.credPushed.bumpOff(time.Now()) {
+				floorAsked = true
+				fctx, cancel := context.WithTimeout(ctx, credBumpTimeout)
+				f, err := half.floor(fctx, v)
+				cancel()
+				switch {
+				case err == nil:
+					floorSeen = f
+				case credBumpUnsupported(err):
+					s.credPushed.bumpUnsupported(time.Now())
+				}
+			}
+			return floorSeen
 		}
 		// pushOne pushes key k as translated (false: the core did not answer)
 		pushOne := func(k string) bool {
@@ -713,10 +800,22 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				}
 				return true
 			}
+			t0 := time.Now()
 			stale, err := ensureCall(ctx, func() error { _, err := half.push(ctx, k, []byte(half.want[k]), v); return err })
+			timed(t0)
 			switch {
 			case err == nil && stale:
-				seen[hk] = "" // the core holds this key (or its tombstone) at v or later
+				// the core holds this key (or its tombstone) at v or later —
+				// or its floor is above v: a floor this database never had
+				// is not a newer read, and the call is not let through on
+				// the document the core kept (M-F1)
+				if f := floorAt(); f > v {
+					if err := behind(f); err != nil {
+						pushErr = err
+						return false
+					}
+				}
+				seen[hk] = ""
 			case err == nil:
 				seen[hk] = sha
 				e.took(hk, read)
@@ -736,9 +835,15 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 			hk, sha := half.name+" "+k, docSHA(half.want[k])
 			if st, held := have[k]; held && st.SHA == sha {
 				seen[hk] = sha
-				if st.Version < v {
-					// the same text at an older read: raised to s0 first (L1)
-					bumps = append(bumps, credgate.DocBump{Key: k, SHA: sha, Version: v})
+				if st.Version < v-1 {
+					// the same text at an older read: raised first (L1) — to
+					// v-1, never v: two replicas can read the same v around
+					// one write (its commit and the counter's +1 are two
+					// statements), and the one that read after the commit
+					// pushes its text at v; a bump to v would refuse it as
+					// stale (#5916 review M-F3). At v-1 a push or drop read
+					// at v-1 or before still loses, and one read at v wins.
+					bumps = append(bumps, credgate.DocBump{Key: k, SHA: sha, Version: v - 1})
 					continue
 				}
 				e.took(hk, read)
@@ -751,9 +856,25 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				return nil, nil, nil, pushErr
 			}
 		}
+		gone := make([]string, 0, len(have))
+		for k, st := range have {
+			if _, still := half.want[k]; !still && st.Version < v && mine(half.name, k) {
+				gone = append(gone, k)
+			}
+		}
+		sort.Strings(gone)
 		ask := bumps
 		if !s.credPushed.needsFloor(half.name, v) {
 			ask = nil // this replica's floor already covers this read: nothing older can land
+		}
+		if len(ask) > 0 {
+			// M-F2: the bump, the drops after it and the other half's
+			// stamps, each at the slowest call seen — over what is left of
+			// the caller's wait, the bump is skipped (trusted as before)
+			after := time.Duration(len(gone)+len(halves)-1-hi) * lat
+			if time.Since(start)+min(lat, credBumpTimeout)+after+credBumpMargin > credEnsureTimeout {
+				ask = nil
+			}
 		}
 		words := s.credBumpDocs(ctx, half, ask)
 		for _, b := range bumps {
@@ -772,13 +893,6 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				}
 			}
 		}
-		gone := make([]string, 0, len(have))
-		for k, st := range have {
-			if _, still := half.want[k]; !still && st.Version < v && mine(half.name, k) {
-				gone = append(gone, k)
-			}
-		}
-		sort.Strings(gone)
 		for _, k := range gone {
 			if _, err := ensureCall(ctx, func() error { _, err := half.drop(ctx, k, v); return err }); err != nil {
 				if credCoreUnreachable(err) {
@@ -848,9 +962,10 @@ func (s *Server) ensureStamps(ctx context.Context, half credHalf, keys []string,
 // pushed as the hub has it, one with none left is dropped.
 //
 // It is not redundant with the core preferring the claimed machine
-// (machineOf): a renew claims no machine (L10), and the core then takes the
-// first m: listing the endpoint by key — this is what keeps that the right
-// one. It is bounded (L6): it looks at no more than credMoveMax other
+// (machineOf): since L10 a node's renew and inspect claim their machine too,
+// but a call that claims none — the central proxy's resolve / rebind /
+// fallback (§5.8 L-f) — still gets the first m: listing the endpoint by key,
+// and this is what keeps that the right one. It is bounded (L6): it looks at no more than credMoveMax other
 // documents and stops when its context ends; what it leaves is the pusher's
 // next reconcile's (every m: pushed as the hub has it, CredPushEvery). Neither
 // fails the call: the call itself claims its machine and the core judges it by
