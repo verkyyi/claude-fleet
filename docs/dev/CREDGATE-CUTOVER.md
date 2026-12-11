@@ -12,13 +12,15 @@
 
 ## 前提
 
-- **闸门：§5.8 清空之前，任何在用环境——内部 hub 也算——都不设 `CCQUOTA_FLEET_CREDGATE_URL`。** 本页不是打开的许可，只写打开那天怎么做。写本页时 §5.8 和 §7「留给 P2 的」里还挡着的（以 CRED-GATEWAY.md 当时的文字为准，每条划掉才算）：
-  - §5.8「#5900 第二轮核对留下的」：**H1**（一个一直被入口 / WAF 拒的键让全队不再加新暂挂，fail open）、**M-A**（暂挂的账只在副本内存里，重启或滚动发布后全部失效）、**M-B**（核心慢时尾部饿死）、L1、L2 和同段的低危；
-  - §5.8 第六轮一段里没关的：**L1**（同正文、版本较旧时被信任）、**L4**（部分）、**L10**（机器改名期间的续期）、**L11**（`ForgetPass` 同步等核心）；
-  - §5.8 第一条「【P1 验收】推送滞后」本身还没划掉；
-  - §7「留给 P2 的」：**hub 自己的任务执行器 / 服务运行通行证行**（守卫 (b)，svc_runner.go、task_runner.go：⑤a 之后远程走核心的 `MintPass`，内嵌那条路还在 hub）。
-- **告警**：第 9 步要求的已经到位：hub `/healthz` 上的 `credgate_push`、`credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s`、`credgate_push_refused_oldest_s` 已接进监控。
-- **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`（本页用到的参数都要有：`migrate` 的 `--source-live`、`--prune`、`--yes`、`--replace-core-key`、`--hub-stopped`、`--hub-url`、`--hub-probe-unsure-ok`、`--hub-sessions-ok`（#5914），`reseal-hub` 的 `--hub-stopped`、`--hub-url`、`--hub-unsure-ok`、`--fingerprint`、`--expect-target-fp`；`ccquota credgate migrate -h` / `reseal-hub -h` 看得到就是有）。理由（§7 第 9 步）：
+- **闸门：§5.8 清空之前，任何在用环境——内部 hub 也算——都不设 `CCQUOTA_FLEET_CREDGATE_URL`。** 本页不是打开的许可，只写打开那天怎么做。以 CRED-GATEWAY.md 的文字为准，每条划掉才算。下面是按 master（2026-12-10，`0ff2ee410` 之后）核对的状态：
+  - **还挡着的**：
+    - §5.8 第一条「【P1 验收】推送滞后」没划掉，挡它的是第六轮一段里没关的四条：**L1**（同正文、版本较旧时被信任）、**L4**（部分：并发 ensure 有了上限，别的还没收完）、**L10**（机器改名期间的续期）、**L11**（`ForgetPass` 同步等核心）。**进行中**：另一个会话在做；合进来、四条划掉、第一条的标题划掉才算。
+    - §5.8「#5900 第二轮核对留下的」里还开着的一条低危（「低（仍开着，照记）」）：闸门开着时，一个被入口拒的、不相干的键让管理写入（`credPushPaths` 同步推的那一趟）报错；每趟每个入口键一行日志。要么修，要么在那一条写明「已定、不改」。
+    - §7「留给 P2 的」：**hub 自己的任务执行器 / 服务运行通行证行**（守卫 (b)，svc_runner.go、task_runner.go：⑤a 之后远程走核心的 `MintPass`，只剩内嵌那一条路还在 hub）。要么做掉，要么在那一条写明它不挡打开。
+  - **已关，不再挡**（除了推送告警，都在 §5.8 里划掉了，测试写在各条里）：#5894 / #5896 的 M1、M-b、R1–R7；#5900 关掉的 #5896 第二轮 M1、L1–L7；#5910 关掉的 #5900 第二轮 **H1**、**M-A**、**M-B**（第二版）、L1、L2 和「#5910 核对留下的」几条；推送告警（`credgate_push_refused` / `_failing` / `_ingress`：不是 §5.8 的条目，写在 CRED-GATEWAY.md §7「第一次在内部环境打开远程接法」第 9 步的「hub 的告警通道（P2b）」里，含 #5909 核对第一轮的两条和最后核对的低危、入口与核心超时交替时的迟滞，测试 `TestCredPushAlertIngress`、`TestCredRefusedAlertHoldsAcrossFailedPasses`）；P2b 的管理员导入、个人订阅登录、`put` 探测（#5908）和核心读池子额度（#5903）；P2a 搬运工具的 N1–N4、N8（#5914 的修法随本页这次改动的 PR 落到 master：#5914 合进的是 `credgate-migrate` 分支，那时 #5904 已经把那个分支合进 master，修法没到 master）。
+  - 写着「已定」「取舍，不改行为」「已知、不改」的不挡，但要知道它们。最要紧的一条：入口键过了窗口一律挂上，WAF 误伤一份全队文档的放宽时，默认 5 分钟后全队 503——靠下面的 `credgate_push_ingress` 告警发现。
+- **告警**：第 9 步要求的已经到位：hub `/healthz` 上的 `credgate_push`、`credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s`、`credgate_push_refused_oldest_s` 已接进监控；hub 自己的告警通道（P2b，`api/cred_push_alerts.go`）起的 `credgate_push_refused`、`credgate_push_failing`、`credgate_push_ingress`（主题 `core`）配了通知、推得到管理员。代码只把它们写出来、起告警，没人看就等于没有。
+- **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`（本页用到的参数都要有：`migrate` 的 `--source-live`、`--prune`、`--yes`、`--replace-core-key`、`--hub-stopped`、`--hub-url`、`--hub-probe-unsure-ok`、`--hub-sessions-ok`（#5914 的修法，要包含本页这次改动的 PR），`reseal-hub` 的 `--hub-stopped`、`--hub-url`、`--hub-unsure-ok`、`--fingerprint`、`--expect-target-fp`；`ccquota credgate migrate -h` / `reseal-hub -h` 看得到就是有）。理由（§7 第 9 步）：
   - `migrate` 两端要求同一个 schema，`--back` 打开 hub 的库不跑建表，缺列就拒；
   - 老核心没有暂挂（`gw.HoldStale`），hub 每趟一行 WARNING；
   - 老核心把 hub 解除暂挂时带的**负 ttl**（「多久以前看到收下」）当成普通解除，会撤掉之后另一副本新声明的暂挂；
@@ -44,7 +46,7 @@
 
 照 CRED-GATEWAY.md「第一次在内部环境打开远程接法」第 1–5 步：
 
-- 准备核心的机器和一个新库，核心的 key 用上表里 hub 的那几把；核心设 `CCQUOTA_CREDGATE_QUOTA=direct`（池子额度远程时由核心读，CRED-GATEWAY.md §5.6 末尾）；
+- 准备核心的机器和一个新库，核心的 key 用上表里 hub 的那几把（内部 hub 第一次切换时放哪、怎么起，见下面「第一次切内部 hub 时核心放哪」）；核心设 `CCQUOTA_CREDGATE_QUOTA=direct`（池子额度远程时由核心读，CRED-GATEWAY.md §5.6 末尾）；
 - 配好监听，起核心；
 - 加调用方 `hub`、`credproxy`，各发一把 key。
 
@@ -60,6 +62,124 @@
   - **KMS**（`CCQUOTA_FLEET_CRED_KMS_KEY_ID` 加 `_REGION` / `_ENDPOINT`）：先「credential vault on, key in KMS … — locked until KMS unwraps it」，几秒内跟一行「credvault: vault unlocked — …」，之后没有「ALERT vault LOCKED」。空库上它这时生成的是**核心自己的**数据钥匙，A1 搬过去 hub 的以后要重启（见 A1）。
 
 **回退**：hub 一点没动，停掉核心即可。
+
+#### 第一次切内部 hub 时核心放哪
+
+**这一节只影响内部 hub。** 云上 hub 的环境、库、中心代理和所有机器的配置都不动；内部 hub 的核心是它自己的核心、自己的库、自己的调用方，云上 hub 不连它。
+
+**放法**：核心和内部 hub **放在同一台主机上**，是两个进程。
+
+- **独立的库**：核心用自己的库，不和 hub 共用库文件，也不共用数据库。SQLite 就是一个新文件（`CCQUOTA_CREDGATE_DB`），不在 hub 的数据目录里；Postgres 就是一个新库加它自己的账号（核心环境里的 `CCQUOTA_DB_URL`），hub 的账号连不上它。`migrate` 也按库的身份拒绝两端是同一个库。
+- **只听本机回环或私网地址**：hub 在同一台上，所以默认的 `127.0.0.1:8790` 就够，hub 的 `CCQUOTA_FLEET_CREDGATE_URL=http://127.0.0.1:8790`。中心代理也在这台上，同样走回环；代理在别的机器上时，核心改听私网地址，而且必须自己起 TLS（`--tls-cert` / `--tls-key`）——`credgate serve` 绑非回环地址又没有 TLS 就拒绝启动。不听 `0.0.0.0`、不听公网地址，也不经入口暴露。
+- **单独的系统用户**（能做到就做）：核心用一个只给它的用户跑，数据目录和 key 文件只有这个用户读得到。同一台主机上隔离靠的是用户、目录权限和库，不是机器；这是第一次切内部 hub 时的取舍，云上的正式核心是单独部署的（下面最后一段）。
+- **密钥从文件读**：保险箱 key、通行证 key、转发签名 key 都有 `_FILE` 的读法（`CCQUOTA_FLEET_CRED_KEY_FILE`、`CCQUOTA_FLEET_SESSION_CRED_KEY_FILE`、`CCQUOTA_FLEET_RELAY_SIGN_KEY_FILE`），值不进服务定义、不进命令行。key 文件的目录 0700、文件 0600，属主是核心的用户。值就是 hub 今天用的那几把（上面「哪些 key 搬家」），文件里只有值，末尾换行无所谓。用 KMS 时保险箱那一项是 `CCQUOTA_FLEET_CRED_KMS_KEY_ID` + `_REGION` / `_ENDPOINT` 加 KMS 身份，不是文件。
+
+下面的目录和名字是示例，换成你的。数据目录里放库，`keys/` 里放 key 文件：
+
+```
+<数据目录>/                 0700  核心的用户
+<数据目录>/credgate.db      核心第一次启动时建（SQLite 还有 -wal / -shm）
+<数据目录>/keys/            0700
+<数据目录>/keys/cred.key    0600  保险箱 key（裸 key 时）
+<数据目录>/keys/session.key 0600  通行证 key
+<数据目录>/keys/relay.key   0600  转发签名 key（用 fcp-h2 时）
+```
+
+**macOS（launchd）**：一个 LaunchDaemon，`/Library/LaunchDaemons/<标签>.plist`，属主 root、0644：
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string><标签></string>
+  <key>UserName</key><string><核心的用户></string>
+  <key>ProgramArguments</key><array>
+    <string><ccquota 的路径></string><string>credgate</string><string>serve</string>
+  </array>
+  <key>EnvironmentVariables</key><dict>
+    <key>CCQUOTA_CREDGATE_LISTEN</key><string>127.0.0.1:8790</string>
+    <key>CCQUOTA_CREDGATE_ID</key><string><核心 id></string>
+    <key>CCQUOTA_CREDGATE_DB</key><string><数据目录>/credgate.db</string>
+    <key>CCQUOTA_CREDGATE_QUOTA</key><string>direct</string>
+    <key>CCQUOTA_FLEET_CRED_KEY_FILE</key><string><数据目录>/keys/cred.key</string>
+    <key>CCQUOTA_FLEET_SESSION_CRED_KEY_FILE</key><string><数据目录>/keys/session.key</string>
+    <key>CCQUOTA_FLEET_RELAY_SIGN_KEY_FILE</key><string><数据目录>/keys/relay.key</string>
+  </dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string><日志目录>/credgate.log</string>
+  <key>StandardErrorPath</key><string><日志目录>/credgate.log</string>
+</dict></plist>
+```
+
+起：`sudo launchctl bootstrap system /Library/LaunchDaemons/<标签>.plist`；看：`sudo launchctl print system/<标签>`；重启（A1 用 KMS 时要的那次）：`sudo launchctl kickstart -k system/<标签>`。
+
+**Linux（systemd）**：`/etc/systemd/system/credgate.service`：
+
+```ini
+[Unit]
+Description=credgate core (internal hub)
+After=network-online.target
+
+[Service]
+User=<核心的用户>
+ExecStart=<ccquota 的路径> credgate serve
+Environment=CCQUOTA_CREDGATE_LISTEN=127.0.0.1:8790
+Environment=CCQUOTA_CREDGATE_ID=<核心 id>
+Environment=CCQUOTA_CREDGATE_DB=<数据目录>/credgate.db
+Environment=CCQUOTA_CREDGATE_QUOTA=direct
+Environment=CCQUOTA_FLEET_CRED_KEY_FILE=<数据目录>/keys/cred.key
+Environment=CCQUOTA_FLEET_SESSION_CRED_KEY_FILE=<数据目录>/keys/session.key
+Environment=CCQUOTA_FLEET_RELAY_SIGN_KEY_FILE=<数据目录>/keys/relay.key
+Restart=always
+RestartSec=2
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+起：`sudo systemctl daemon-reload && sudo systemctl enable --now credgate`；看：`systemctl status credgate`；重启：`sudo systemctl restart credgate`。日志进 journal：`journalctl -u credgate`。
+
+**容器**（hub 的镜像就有 `ccquota`，但它的 ENTRYPOINT 固定是 `ccquota hub --addr 0.0.0.0:8787 --db /data/ccquota.db`（`tokenledger/Dockerfile`）：不换入口，`docker run … <镜像> credgate serve` 起来的是一个 hub，不是核心，加上 `--network host` 就在所有网卡的 8787 上开了一个空库的 hub。所以一定要 `--entrypoint ccquota`，后面跟 `credgate serve`，和 `deploy/k8s/credgate/base/deployment.yaml` 的 `command: ["ccquota", "credgate", "serve"]` 一样）：用主机网络，核心在容器里也只听 `127.0.0.1`——不用 `-p` 发布端口：容器里听 `0.0.0.0` 是非回环地址，没有 TLS 会拒绝启动。
+
+```sh
+docker run -d --name credgate --restart unless-stopped --network host \
+  --entrypoint ccquota \
+  --user <核心的 uid>:<gid> --read-only --tmpfs /tmp \
+  -v <数据目录>:/data -v <数据目录>/keys:/keys:ro \
+  -e CCQUOTA_CREDGATE_LISTEN=127.0.0.1:8790 -e CCQUOTA_CREDGATE_ID=<核心 id> \
+  -e CCQUOTA_CREDGATE_DB=/data/credgate.db -e CCQUOTA_CREDGATE_QUOTA=direct \
+  -e CCQUOTA_FLEET_CRED_KEY_FILE=/keys/cred.key \
+  -e CCQUOTA_FLEET_SESSION_CRED_KEY_FILE=/keys/session.key \
+  -e CCQUOTA_FLEET_RELAY_SIGN_KEY_FILE=/keys/relay.key \
+  <hub 的镜像> credgate serve
+```
+
+起来以后核对：日志里是 `core <核心 id> listening on 127.0.0.1:8790`，主机上 8787 没有新的监听（有就是起成了 hub，马上 `docker rm -f credgate`）。日志：`docker logs credgate`。`--network host` 只在 Linux 上是主机的回环；macOS 上用 launchd 那份，不用容器。
+
+三份都一样的：不用 fcp-h2 就去掉 `CCQUOTA_FLEET_RELAY_SIGN_KEY_FILE` 那一项（指着一个不存在的文件会读失败）。库在核心第一次启动时建，之后才跑 A0 的 `caller` / `key` 命令（命令在同一台主机上、用核心的用户、加 `--db <数据目录>/credgate.db`）。用 KMS 时去掉 `CCQUOTA_FLEET_CRED_KEY_FILE`，加 KMS 那几项。
+
+**日志**：核心只写标准错误；launchd 那份写进 `<日志目录>/credgate.log`（目录 0700，用 newsyslog 之类轮转），systemd 进 journal，容器进 `docker logs`。日志里没有 key 和令牌：拒绝只有码和 ref（§5.8「错误原文过线」）。
+
+**备份**：
+- SQLite：核心在跑也可以，`sqlite3 <数据目录>/credgate.db ".backup '<备份目录>/credgate-<日期>.db'"`；Postgres：`pg_dump` 核心自己那个库。A1 之后做一份，A2 之后再做一份，观察期每天一份。
+- 备份里有封存好的来源和通行证行：备份目录 0700、文件 0600，和 key 文件分开放——拿到备份没有 key 打不开，两样放一起就等于什么都没封。
+- key 不用另备：就是 hub 今天那几把，它们原来在哪就在哪备。
+
+**停掉**：
+- A0 / A1 期间（hub 还是内嵌）：随时停，什么都不影响。
+- A2 之后（hub 是远程）：**不能直接停**。核心停了，内部 hub 签不出通行证、续不了期，中心代理靠缓存最多撑 15 分钟。先走 R2 切回内嵌，再停。
+- 停的命令：`sudo launchctl bootout system/<标签>`；`sudo systemctl disable --now credgate`；`docker stop credgate`。
+
+**删除**（只在切回内嵌、R2 第 6 步核对过、也不打算再切过去之后）：
+1. 照上面停掉，再删服务定义（plist、unit 文件、容器）。
+2. 删 `<数据目录>`（库、key 文件的副本）和备份。key 的原件在 hub 那边，删的只是核心这份副本。
+3. hub 的环境里去掉 `CCQUOTA_FLEET_CREDGATE_*`（R2 第 5 步已经做了）、调用方 key 和声明私钥的文件。
+4. 还要再切的话不删：核心库是下次切换的起点（「再切过去」）。
+
+**观察一天之后**：内部 hub 远程跑满至少一天（跨过一次 4 小时的通行证寿命和一次日间高峰，A3 的那些项都没问题），再切云上 hub。云上 hub 的正式核心用 [`deploy/k8s/credgate/`](../../deploy/k8s/credgate/README.md) 那套部署——它自己的 Deployment、PVC 或 Postgres 库、Secret、TLS 证书，不复用内部 hub 的核心和库——然后照 B 走。内部 hub 的核心留在它那台主机上，不搬到云上。
 
 ### A1 第一遍搬运（hub 照常服务）
 
@@ -155,7 +275,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
   - 一个会话从头到尾走一遍：签发、resolve、429 换号、兜底、报用量、超预算被拒、吊销后被拒。
   - 节点续期和 inspect 答 200。
   - 核心日志里每个拒绝一行，带码。
-- **观察期**：多长由发起人定，建议至少跨过一次 4 小时的通行证寿命，再加一次正常的日间高峰。要盯的：
+- **观察期**：多长由发起人定，至少一天，跨过一次 4 小时的通行证寿命和一次正常的日间高峰（A0「第一次切内部 hub 时核心放哪」最后一段）。要盯的：
   - `/healthz` 的推送三项；
   - 核心日志里的拒绝码；
   - hub 库的 `pool_usage` 一直在涨（hub 每 5 秒按 id 拷一次核心的账本）；

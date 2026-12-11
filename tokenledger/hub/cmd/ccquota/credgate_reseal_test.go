@@ -92,11 +92,16 @@ func TestCredgateResealCLI(t *testing.T) {
 	if _, err = run("--hub-stopped", "--hub-url", live.URL); err == nil || !strings.Contains(err.Error(), "a hub answers") {
 		t.Fatalf("a live hub: %v", err)
 	}
-	// /healthz: an ingress's 503 is no hub; no answer at all cannot tell
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	// /healthz: an ingress's 404 is no hub; a 503 or no answer at all cannot tell
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) }))
 	defer front.Close()
 	if err := resealHubProbe(front.URL, false, &bytes.Buffer{}); err != nil {
-		t.Fatalf("an ingress's 503 refused: %v", err)
+		t.Fatalf("an ingress's 404 refused: %v", err)
+	}
+	busy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))
+	defer busy.Close()
+	if err := resealHubProbe(busy.URL, false, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--hub-unsure-ok") {
+		t.Fatalf("a 503 taken as stopped: %v", err)
 	}
 	gone := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	goneURL := gone.URL
