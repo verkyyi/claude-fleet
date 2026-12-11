@@ -485,12 +485,18 @@ func (s *Server) renewSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 // judges its login to be now (the core holds the pass's row to that Sub and
 // answers PrincipalForLease from nothing else; BREAK-IT credgate-remote-renew).
 // Not that person any more: no Sub, so the core refuses as embedded does.
-// Embedded: the endpoint alone, exactly as before.
+// It names the machine the node is now, as an issue's claims do: while a
+// machine is being renamed one endpoint is in two m: documents until the old
+// one is rewritten, and the core judges by the one naming the claims'
+// machine (pushed.go machineOf) — without it, the first by key, the old name
+// (L10 of #5896's second review). Embedded: the endpoint alone, exactly as
+// before.
 func (s *Server) nodePassClaims(ep *store.Endpoint, host, user string, now time.Time) credgate.Claims {
 	cl := credgate.Claims{Endpoint: ep.ID}
 	if s.CredRemote == nil {
 		return cl
 	}
+	cl.Machine = host
 	if p, err := s.principalForLease(ep.ID, host, user, now); err == nil {
 		cl.Sub = p
 	}

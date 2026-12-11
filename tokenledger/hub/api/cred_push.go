@@ -420,6 +420,16 @@ func (s *Server) CredRemoteInit() error {
 	if err != nil {
 		return err
 	}
+	// the ForgetPass calls the core missed (L11): the same rule, the same retry
+	for try := 0; try < 3; try++ {
+		if err = s.Store.EnsureCredForget(); err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		return err
+	}
 	s.credEnsured.mu.Lock()
 	s.credEnsured.lift = s.credHoldLiftLater
 	s.credEnsured.mu.Unlock()
@@ -575,9 +585,7 @@ func (s *Server) pushPassOut(ctx context.Context) (passOut, error) {
 		}
 		if res.stale == 0 {
 			s.credPushed.passed(seq)
-			if len(res.refused) == 0 {
-				s.credPushed.carried(seq)
-			}
+			s.credPushed.carried(seq, res.refused)
 			s.credPushed.sawRefused(res.refusedSHA, read)
 			s.credEnsured.passSaw(res.refused, read, time.Now(), nil)
 			return passOut{res.refused, res.refusedSHA}, nil
@@ -613,7 +621,7 @@ func (s *Server) credWireContext(ctx context.Context) (context.Context, func()) 
 func (s *Server) credForgetSeen() {
 	p := &s.credPushed
 	p.mu.Lock()
-	p.fullOK = false
+	p.fullOK, p.fullRefused, p.floors = false, nil, nil
 	p.mu.Unlock()
 	e := &s.credEnsured
 	e.mu.Lock()
@@ -773,17 +781,28 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 			}
 			return true
 		}
+		push := func(k string) bool {
+			body := half.want[k]
+			return call("push", k, docSHA(body), func(c context.Context) error { _, err := half.push(c, k, []byte(body), v); return err })
+		}
+		drop := func(k string) bool {
+			return call("drop", k, "", func(c context.Context) error { _, err := half.drop(c, k, v); return err })
+		}
+		// trusted: the keys this pass left as the core holds them — the same
+		// text (at any version), or a read as new as this one
+		trusted := map[string]bool{}
 		for _, k := range keys {
 			body := half.want[k]
 			st, held := have[k]
 			if held && st.SHA == docSHA(body) {
+				trusted[k] = true
 				continue
 			}
 			if held && st.Version >= v {
 				staleAt(st.Version) // told by a pass that read later
 				continue
 			}
-			if !call("push", k, docSHA(body), func(c context.Context) error { _, err := half.push(c, k, []byte(body), v); return err }) {
+			if !push(k) {
 				return r
 			}
 		}
@@ -793,11 +812,73 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 			}
 			if st.Version >= v {
 				staleAt(st.Version) // a document as new as this read: not this pass's to drop
+				trusted[k] = true
 				continue
 			}
-			if !call("drop", k, "", func(c context.Context) error { _, err := half.drop(c, k, v); return err }) {
+			if !drop(k) {
 				return r
 			}
+		}
+		if r.stale > 0 {
+			continue // read again at a newer version: that pass sets the floor
+		}
+		// L1: what this pass trusted may have been replaced meanwhile by a
+		// push or a drop another replica read earlier, still in the air. The
+		// table's floor goes to v — from now on the core refuses any write
+		// read before it — and what the core holds is read once more: a key
+		// that no longer holds this read's text below v is pushed (or
+		// dropped) again. After the floor nothing older can land, so this
+		// look is the last one needed. Once per version per table.
+		if !s.credPushed.needsFloor(half.name, v) || s.credPushed.bumpOff(time.Now()) {
+			continue
+		}
+		// neither the floor nor the look after it is ever the pass failing:
+		// on any trouble the pass is what it was before L1 (trusted as the
+		// core holds it) and the floor is set again next pass
+		fctx, cancel := context.WithTimeout(ctx, credPushTimeout)
+		_, err = half.floor(fctx, v)
+		cancel()
+		switch {
+		case err == nil:
+		case credBumpUnsupported(err):
+			s.credPushed.bumpUnsupported(time.Now())
+			continue
+		default:
+			log.Printf("credgate push: %s floor at %d: %v — trusted as before, set again next pass", half.name, v, err)
+			continue
+		}
+		sctx, cancel = context.WithTimeout(ctx, credPushTimeout)
+		again, err := half.stamps(sctx)
+		cancel()
+		if err != nil {
+			log.Printf("credgate push: %s stamps after the floor: %v — looked at again next pass", half.name, err)
+			continue
+		}
+		for _, k := range keys {
+			if !trusted[k] {
+				continue
+			}
+			st, held := again[k]
+			if held && (st.SHA == docSHA(half.want[k]) || st.Version >= v) {
+				continue
+			}
+			if !push(k) {
+				return r
+			}
+		}
+		for k, st := range again {
+			if _, ok := half.want[k]; ok || st.Version >= v {
+				continue
+			}
+			if _, was := have[k]; was && !trusted[k] {
+				continue // this pass dropped it already
+			}
+			if !drop(k) {
+				return r
+			}
+		}
+		if r.stale == 0 {
+			s.credPushed.floorSet(half.name, v)
 		}
 	}
 	return r
@@ -811,13 +892,100 @@ type credHalf struct {
 	stampsOf func(context.Context, []string) (map[string]credgate.DocStamp, error)
 	push     func(context.Context, string, []byte, int64) (bool, error)
 	drop     func(context.Context, string, int64) (bool, error)
+	bump     func(context.Context, []credgate.DocBump) (map[string]int, error)
+	floor    func(context.Context, int64) (int64, error)
+}
+
+// credBumpDocs raises the documents of one ensure's key set that the core
+// holds with the text the hub translated, at an older version, to this read's
+// (credgate.DocBump: L1 of #5896's second review). The pass covers every key
+// with one floor per table (pushDocsWire); an ensure runs between passes and
+// raises only its own few, and only when this replica's floor for that table
+// is below its read (needsFloor) — otherwise nothing read before it can land
+// any more. One call per StampsMaxKeys keys, each on credBumpTimeout. It
+// answers each key's word (credgate.BumpOther: the core does not hold that
+// text — the caller pushes it; BumpNewer: it holds a read as new;
+// BumpRaised). A key with no word is trusted as before — a bump is never a
+// refusal and never the core not answering: a timeout, an error, a core
+// older than the route (404: remembered for credBumpOldFor, logged once) are
+// a log line, and the call goes on as it did before L1.
+func (s *Server) credBumpDocs(ctx context.Context, half credHalf, bumps []credgate.DocBump) map[string]int {
+	words := make(map[string]int, len(bumps))
+	if len(bumps) == 0 || s.credPushed.bumpOff(time.Now()) {
+		return words
+	}
+	for len(bumps) > 0 {
+		chunk := bumps
+		if len(chunk) > credgate.StampsMaxKeys {
+			chunk = chunk[:credgate.StampsMaxKeys]
+		}
+		bumps = bumps[len(chunk):]
+		if ctx.Err() != nil {
+			return words
+		}
+		cctx, cancel := context.WithTimeout(ctx, credBumpTimeout)
+		got, err := half.bump(cctx, chunk)
+		cancel()
+		switch {
+		case err == nil:
+			for _, b := range chunk {
+				if w, ok := got[b.Key]; ok {
+					words[b.Key] = w
+				} else {
+					words[b.Key] = credgate.BumpOther
+				}
+			}
+		case credBumpUnsupported(err):
+			s.credPushed.bumpUnsupported(time.Now())
+			return words
+		default:
+			log.Printf("credgate push: bump %s documents: %v — trusted as before this time", half.name, err)
+			return words
+		}
+	}
+	return words
+}
+
+// credBumpTimeout bounds one bump call of an ensure: well inside the
+// caller's credEnsureTimeout, so a slow core costs the bump, never the call.
+const credBumpTimeout = 500 * time.Millisecond
+
+// credBumpOldFor is how long a core that answered a floor or a bump 404 is
+// not asked again (an older core: one 404 per pass and per slow ensure
+// otherwise).
+const credBumpOldFor = 10 * time.Minute
+
+// bumpOff: a core without the floor / bump routes was seen lately.
+func (p *credPushState) bumpOff(now time.Time) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return now.Before(p.noBumpUntil)
+}
+
+// bumpUnsupported remembers a 404 for credBumpOldFor; the WARNING is said
+// once per such stretch.
+func (p *credPushState) bumpUnsupported(now time.Time) {
+	p.mu.Lock()
+	say := !now.Before(p.noBumpUntil)
+	p.noBumpUntil = now.Add(credBumpOldFor)
+	p.mu.Unlock()
+	if say {
+		log.Printf("WARNING credgate push: the core has no floor / bump route (an older core: hub and core must run the same version) — a document it holds with the same text at an older version is trusted as before; asked again in %s", credBumpOldFor)
+	}
+}
+
+// credBumpUnsupported: the core does not know the bump route (404 — an older
+// core, or what stands in front of it).
+func credBumpUnsupported(err error) bool {
+	var u *credgate.Unavailable
+	return errors.Is(err, credgate.ErrRemoteUnsupported) || errors.As(err, &u) && u.Status == http.StatusNotFound
 }
 
 func (s *Server) credHalves(docs CredDocs) []credHalf {
 	r := s.CredRemote
 	return []credHalf{
-		{"policy", docs.Policies, r.PolicyStamps, r.PolicyStampsOf, r.PushPolicy, r.DropPolicy},
-		{"budget", docs.Budgets, r.BudgetStamps, r.BudgetStampsOf, r.PushBudget, r.DropBudget},
+		{"policy", docs.Policies, r.PolicyStamps, r.PolicyStampsOf, r.PushPolicy, r.DropPolicy, r.PolicyBump, r.PolicyFloor},
+		{"budget", docs.Budgets, r.BudgetStamps, r.BudgetStampsOf, r.PushBudget, r.DropBudget, r.BudgetBump, r.BudgetFloor},
 	}
 }
 
@@ -837,7 +1005,12 @@ func refusedWords(refused map[string]string) string {
 
 // credPushState is the pusher's bookkeeping on this replica.
 type credPushState struct {
-	mu        sync.Mutex
+	mu          sync.Mutex
+	noBumpUntil time.Time // a core without the floor / bump routes: not asked until then (bumpUnsupported)
+	// floors: the version each document table's floor was last set to by
+	// this replica (needsFloor / floorSet); dropped with the rest of its
+	// memory of the core (credForgetSeen)
+	floors    map[string]int64
 	failRun   int       // background passes failed in a row
 	failFrom  time.Time // when that run began
 	pending   time.Time // the oldest change this replica saw that no good pass has carried yet
@@ -846,10 +1019,15 @@ type credPushState struct {
 	down      bool              // the last pass failed because the core did not answer
 	refused   map[string]string // the keys the last good pass's core refused
 	seqOK     bool              // CredRemoteInit ran
-	fullOK    bool              // a whole pass went through with nothing refused: fullSeq holds
+	fullOK    bool              // a whole pass went through: fullSeq holds
 	fullSeq   int64             // the version it pushed at
-	passOK    bool              // a pass went through (refused keys or not): passSeq holds
-	passSeq   int64             // the highest version one went through at
+	// fullRefused: the keys that pass's core refused ("<half> <key>") — what
+	// it did not carry. An ensure none of whose own documents is among them
+	// takes the fast path all the same (L4); one with an own key refused
+	// takes the slow path and answers it (credOwnRefused)
+	fullRefused map[string]bool
+	passOK      bool  // a pass went through (refused keys or not): passSeq holds
+	passSeq     int64 // the highest version one went through at
 	// refusedSHA: what the newest pass applied (by its read, refusedRead)
 	// found the core refusing — each key's body; credAckWrite's before
 	refusedSHA  map[string]string
@@ -975,20 +1153,59 @@ func (p *credPushState) passedAt(seq int64) bool {
 	return p.passOK && p.passSeq >= seq
 }
 
-// carried records a whole pass that went through.
-func (p *credPushState) carried(seq int64) {
+// needsFloor: this replica has not yet set half's floor to v or later.
+func (p *credPushState) needsFloor(half string, v int64) bool {
 	p.mu.Lock()
-	if !p.fullOK || seq > p.fullSeq {
+	defer p.mu.Unlock()
+	return p.floors[half] < v
+}
+
+// floorSet records half's floor set to v, and its look afterwards done.
+func (p *credPushState) floorSet(half string, v int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.floors == nil {
+		p.floors = map[string]int64{}
+	}
+	if v > p.floors[half] {
+		p.floors[half] = v
+	}
+}
+
+// carried records a whole pass that went through at seq, and the keys its
+// core refused.
+func (p *credPushState) carried(seq int64, refused map[string]string) {
+	p.mu.Lock()
+	if !p.fullOK || seq >= p.fullSeq { // a later pass at the same version knows more (it may have carried a key refused before)
 		p.fullOK, p.fullSeq = true, seq
+		p.fullRefused = nil
+		for hk := range refused {
+			if p.fullRefused == nil {
+				p.fullRefused = make(map[string]bool, len(refused))
+			}
+			p.fullRefused[hk] = true
+		}
 	}
 	p.mu.Unlock()
 }
 
-// fullAt: a whole pass carried every document at seq ≥ v.
-func (p *credPushState) fullAt(v int64) bool {
+// fullAt: a whole pass carried every document at seq ≥ v that own counts
+// as the caller's own (credEnsureOwn) — the keys its core refused are
+// others' (a shared one is judged by what the core holds, as on the slow
+// path: anyStale covers one refused past the window). own nil: every key.
+func (p *credPushState) fullAt(v int64, own func(half, key string) bool) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.fullOK && p.fullSeq >= v
+	if !p.fullOK || p.fullSeq < v {
+		return false
+	}
+	for hk := range p.fullRefused {
+		half, k, _ := strings.Cut(hk, " ")
+		if own == nil || own(half, k) {
+			return false
+		}
+	}
+	return true
 }
 
 // saw notes a change this replica's pusher has to carry (the oldest stays).
@@ -1226,6 +1443,12 @@ func (s *Server) RunCredPush(ctx context.Context) {
 		// a pass with keys an ingress answered for is a pass for every
 		// other key: it adds holds too (H1 of #5900's second review)
 		s.credHoldAfterPass(ctx, credReached(err), credReached(err), started)
+		if credReached(err) {
+			// the ForgetPass calls the core missed — this replica's,
+			// another's, one from before a restart (L11): after a pass that
+			// reached the core, an ingress' too; off the pusher's goroutine
+			go s.credForgetRetry()
+		}
 		if err != nil {
 			hold := time.After(backoff)
 			backoff = min(2*backoff, CredPushEvery)

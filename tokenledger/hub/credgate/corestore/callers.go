@@ -112,6 +112,10 @@ type CallerStore interface {
 	CredgateBudgets(prefix string) ([]Doc, error)
 	DeleteCredgateBudget(subject string, version int64) (bool, error)
 	PruneCredgateTombstones(before time.Time) (int, error)
+	// the tables' floors: a push or drop below one is stale (§5.8 L1)
+	SetCredgateDocFloor(table string, version int64) (int64, error)
+	BumpCredgateDoc(table, key, body string, from, to int64) (bool, error)
+	CredgateDocFloor(table string) (int64, error)
 
 	// credgate_events
 	AddCredgateEvent(e Event) (int64, error)

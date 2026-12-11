@@ -453,7 +453,10 @@ func (s *Server) emPersonStop(ctx context.Context, actor, target, reason string,
 		} else {
 			_ = s.cred().Audit(store.CredAudit{Action: store.CredRevoke, PrincipalID: pid, Detail: joinDetail(why, "by "+actor)})
 			s.relayCacheReset()
-			s.cred().ForgetPass("")
+			// the stop waits for the core to forget (bounded; remote:
+			// credForgetSure) — unlike the other revoking writes, which wait
+			// at most a second (cred_forget.go, §5.8 L11)
+			s.credForgetSure("")
 			s.BroadcastCreds(store.CredRevoke)
 		}
 	}

@@ -415,11 +415,9 @@ func (r *Remote) VerifyRelayPass2(tok string, now time.Time) (*RelayPass2Claims,
 }
 
 // ForgetPass waits for the core's answer — every attempt of the call (10 s,
-// retried twice by default): the writes that call it revoke or narrow what a
-// pass may do, and they return only after the core dropped what it decided
-// from the old state. A hung core costs each such write that long (~30 s), as
-// on master — accepted (#5881 review round 5, F7; round 4 had let it go after
-// 250 ms, BREAK-IT credgate-core-hangs).
+// retried twice by default). The hub does not call it: its writes go through
+// api credForget, which waits at most a second and asks again what the core
+// missed (L11 of #5896's second review, BREAK-IT credgate-core-hangs).
 func (r *Remote) ForgetPass(id string) {
 	r.lost("ForgetPass", r.call(context.Background(), "ForgetPass", nil, []any{id}, nil))
 }
@@ -489,6 +487,40 @@ func (r *Remote) PolicyStampsOf(ctx context.Context, keys []string) (map[string]
 func (r *Remote) BudgetStampsOf(ctx context.Context, keys []string) (map[string]DocStamp, error) {
 	var out map[string]DocStamp
 	err := r.call(ctx, GWBudgetKeys, nil, []any{keys}, []any{&out})
+	return out, err
+}
+
+// PolicyBump / BudgetBump raise the version of documents the core holds
+// with the same text (DocBump; at most StampsMaxKeys a call): key → BumpOther,
+// BumpRaised or BumpNewer. Nothing else moves — no hold is dropped, no cached
+// verdict forgotten: the text is the same. A core older than this answers 404
+// (the caller keeps trusting the older version, as before).
+func (r *Remote) PolicyBump(ctx context.Context, docs []DocBump) (map[string]int, error) {
+	var out map[string]int
+	err := r.call(ctx, GWBumpPolicy, nil, []any{docs}, []any{&out})
+	return out, err
+}
+
+func (r *Remote) BudgetBump(ctx context.Context, docs []DocBump) (map[string]int, error) {
+	var out map[string]int
+	err := r.call(ctx, GWBumpBudget, nil, []any{docs}, []any{&out})
+	return out, err
+}
+
+// PolicyFloor / BudgetFloor raise a document table's floor to version (never
+// lower it) and answer it: from then on the core refuses a push or a drop
+// below it as stale (ErrStaleDoc). A hub sets it after a pass at version
+// carried every document of that table, then looks once more (§5.8 L1). A
+// core older than this answers 404.
+func (r *Remote) PolicyFloor(ctx context.Context, version int64) (int64, error) {
+	var out int64
+	err := r.call(ctx, GWFloorPolicy, nil, []any{version}, []any{&out})
+	return out, err
+}
+
+func (r *Remote) BudgetFloor(ctx context.Context, version int64) (int64, error) {
+	var out int64
+	err := r.call(ctx, GWFloorBudget, nil, []any{version}, []any{&out})
 	return out, err
 }
 

@@ -1529,7 +1529,28 @@ func (s *Server) special(name string) (specialFn, bool) {
 			return encodeOut(nil, applied)
 		}
 	}
-	del := func(half string, get func(string) (*corestore.Doc, error), rm func(string, int64) (bool, error)) specialFn {
+	// floor: a document table's floor (SetCredgateDocFloor) — a push or a
+	// drop below it is stale from then on
+	floor := func(table string) specialFn {
+		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
+			var version int64
+			if err := decodeArgs(args, &version); err != nil {
+				return nil, err
+			}
+			if version <= 0 {
+				return nil, &badArgs{"a floor is a version > 0"}
+			}
+			if version > s.cfg.Now().Add(MaxVersionAhead).UnixMicro() {
+				return nil, &badArgs{"a floor past the core's clock"} // it would lock the table
+			}
+			now, err := st.SetCredgateDocFloor(table, version)
+			if err != nil {
+				return nil, err
+			}
+			return encodeOut(nil, now)
+		}
+	}
+	del := func(half, table string, get func(string) (*corestore.Doc, error), rm func(string, int64) (bool, error)) specialFn {
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var key string
 			var version int64
@@ -1550,9 +1571,85 @@ func (s *Server) special(name string) (specialFn, bool) {
 			if err != nil {
 				return nil, err
 			}
+			if !gone {
+				if f, err := st.CredgateDocFloor(table); err == nil && version < f {
+					return nil, corestore.ErrStaleDoc // read before the table's floor
+				}
+			}
 			s.holds.Drop(half + " " + key)
 			forget()
 			return encodeOut(nil, gone)
+		}
+	}
+	// bump: the same text at a newer version (credgate.DocBump), as a
+	// compare-and-set on the text and version read (BumpCredgateDoc): a push
+	// that landed in between is never overwritten — the answer is then
+	// BumpNewer or BumpOther, as for one that landed before. No hold dropped,
+	// nothing forgotten: the text it moves is the text it read. The request's
+	// context is looked at before each document.
+	bump := func(table string, get func(string) (*corestore.Doc, error)) specialFn {
+		return func(ctx context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
+			var docs []credgate.DocBump
+			if err := decodeArgs(args, &docs); err != nil {
+				return nil, err
+			}
+			if len(docs) > credgate.StampsMaxKeys {
+				return nil, &badArgs{fmt.Sprintf("%d documents, at most %d", len(docs), credgate.StampsMaxKeys)}
+			}
+			limit := s.cfg.Now().Add(MaxVersionAhead).UnixMicro()
+			for _, d := range docs {
+				if d.Key == "" || len(d.Key) > 512 || d.SHA == "" || d.Version <= 0 {
+					return nil, &badArgs{"a bump is {key, sha, version > 0}"}
+				}
+				if d.Version > limit {
+					return nil, &badArgs{"a document's version is past the core's clock"}
+				}
+			}
+			word := func(key string, v int64) (int, error) {
+				cur, err := get(key)
+				if err != nil {
+					return 0, err
+				}
+				if cur != nil && cur.Version >= v {
+					return credgate.BumpNewer, nil
+				}
+				return credgate.BumpOther, nil
+			}
+			out := make(map[string]int, len(docs))
+			for _, d := range docs {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				cur, err := get(d.Key)
+				if err != nil {
+					return nil, err
+				}
+				switch {
+				case cur != nil && cur.Version >= d.Version:
+					out[d.Key] = credgate.BumpNewer
+					continue
+				case cur == nil:
+					out[d.Key] = credgate.BumpOther // none, or its tombstone: the hub pushes
+					continue
+				}
+				sum := sha256.Sum256([]byte(cur.Body))
+				if hex.EncodeToString(sum[:]) != d.SHA {
+					out[d.Key] = credgate.BumpOther
+					continue
+				}
+				ok, err := st.BumpCredgateDoc(table, d.Key, cur.Body, cur.Version, d.Version)
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					out[d.Key] = credgate.BumpRaised
+					continue
+				}
+				if out[d.Key], err = word(d.Key, d.Version); err != nil { // something landed in between
+					return nil, err
+				}
+			}
+			return encodeOut(nil, out)
 		}
 	}
 	// stamps: every document's, or — one argument, a list of keys — only those
@@ -1603,11 +1700,19 @@ func (s *Server) special(name string) (specialFn, bool) {
 	case credgate.GWPutPolicy:
 		return put("policy", st.PutCredgatePolicy), true
 	case credgate.GWDeletePolicy:
-		return del("policy", st.CredgatePolicy, st.DeleteCredgatePolicy), true
+		return del("policy", "credgate_policies", st.CredgatePolicy, st.DeleteCredgatePolicy), true
 	case credgate.GWPutBudget:
 		return put("budget", st.PutCredgateBudget), true
 	case credgate.GWDeleteBudget:
-		return del("budget", st.CredgateBudget, st.DeleteCredgateBudget), true
+		return del("budget", "credgate_budgets", st.CredgateBudget, st.DeleteCredgateBudget), true
+	case credgate.GWFloorPolicy:
+		return floor("credgate_policies"), true
+	case credgate.GWFloorBudget:
+		return floor("credgate_budgets"), true
+	case credgate.GWBumpPolicy:
+		return bump("credgate_policies", st.CredgatePolicy), true
+	case credgate.GWBumpBudget:
+		return bump("credgate_budgets", st.CredgateBudget), true
 	case credgate.GWEvents:
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var after int64

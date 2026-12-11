@@ -48,6 +48,15 @@ type coreFront struct {
 	oldLogins  atomic.Bool  // a core older than the §2.16 login routes: they answer 404
 	downLogins atomic.Bool  // the §2.16 routes answered 503 by what stands in front (no core code)
 	holdHang   atomic.Value // string: a hold call naming it hangs until the caller gives up
+	oldBump    atomic.Bool  // a core older than the bump routes: they answer 404
+	forgetHang atomic.Bool  // a ForgetPass call hangs until the caller gives up
+	forgets    atomic.Int64 // ForgetPass calls answered (not hung)
+	bumps      atomic.Int64 // bump calls seen
+	floors     atomic.Int64 // floor calls seen
+	putWatch   atomic.Value // []string: puts naming one of these keys are counted in watchedPuts
+	before     atomic.Value // func(path string): run before a request is answered (once set, every request)
+	bumpHang   atomic.Bool  // a bump or floor call hangs until the caller gives up
+	watched    atomic.Int64
 	holdMu     sync.Mutex
 	holdArgs   []string // each hold-stale call's arguments, as sent
 }
@@ -72,6 +81,45 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 		if f.downLogins.Load() && (strings.Contains(r.URL.Path, "/v1/gw/logins") || strings.HasSuffix(r.URL.Path, "/put-checked")) {
 			http.Error(w, "upstream connect error", http.StatusServiceUnavailable)
 			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/passes/forget") {
+			if f.forgetHang.Load() {
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+				return
+			}
+			f.forgets.Add(1)
+		}
+		if fn, _ := f.before.Load().(func(string)); fn != nil {
+			fn(r.URL.Path)
+		}
+		if keys, _ := f.putWatch.Load().([]string); len(keys) > 0 && strings.HasSuffix(r.URL.Path, "/put") {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			for _, k := range keys {
+				if bytes.Contains(body, []byte(`"key":"`+k+`"`)) {
+					f.watched.Add(1)
+				}
+			}
+		}
+		if f.bumpHang.Load() && (strings.HasSuffix(r.URL.Path, "/floor") || strings.HasSuffix(r.URL.Path, "/bump")) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/floor") {
+			f.floors.Add(1)
+			if f.oldBump.Load() {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		if strings.HasSuffix(r.URL.Path, "/bump") {
+			f.bumps.Add(1)
+			if f.oldBump.Load() {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		if strings.HasSuffix(r.URL.Path, "/passes/hold-stale") {
 			f.holds.Add(1)
@@ -388,7 +436,8 @@ func countedSessHarness(t *testing.T) (*harness, string, string, *countingDriver
 // 3 people or 43.
 func TestCredEnsureUnderLoad(t *testing.T) {
 	h, node, fleet, cnt := countedSessHarness(t)
-	core, _ := remoteCore(t, h)
+	front := &coreFront{}
+	core := remoteCoreFront(t, h, front)
 	a := h.srv
 	b := secondReplica(t, h)
 	issued := sessIssue(t, h, node, fleet, map[string]any{"providers": []string{"claude"}})
@@ -396,22 +445,26 @@ func TestCredEnsureUnderLoad(t *testing.T) {
 	if cred == "" {
 		t.Fatalf("issue: %v", issued)
 	}
-	versions := func() string {
+	// what the core holds of this person's documents: the bodies, and the
+	// versions, which only a bump moves (L1: the same text raised to a newer
+	// read); the fast path is told by no put of them at all (front.watched)
+	held := func() (bodies string, vers []int64) {
 		var out []string
 		for _, k := range []string{credgate.PolicyPersonNS + "gh:1005", credgate.PolicyMachineNS + "mac-d"} {
 			d, _ := core.CredgatePolicy(k)
 			if d == nil {
 				t.Fatalf("the core has no %s", k)
 			}
-			out = append(out, k+"@"+strconv.FormatInt(d.Version, 10))
+			out, vers = append(out, k+"="+docSHA(d.Body)), append(vers, d.Version)
 		}
 		d, _ := core.CredgateBudget("p:gh:1005")
 		if d == nil {
 			t.Fatal("the core has no budget p:gh:1005")
 		}
-		return strings.Join(append(out, strconv.FormatInt(d.Version, 10)), " ")
+		return strings.Join(append(out, "b="+docSHA(d.Body)), " "), append(vers, d.Version)
 	}
-	v0 := versions()
+	v0, vers0 := held()
+	front.putWatch.Store([]string{credgate.PolicyPersonNS + "gh:1005", credgate.PolicyMachineNS + "mac-d", "p:gh:1005"})
 	seq0, _ := a.Store.CredDocsSeq()
 
 	// cursor writes alone move nothing
@@ -499,8 +552,17 @@ func TestCredEnsureUnderLoad(t *testing.T) {
 	if seq, _ := a.Store.CredDocsSeq(); seq == seq0 {
 		t.Fatal("the pause toggles did not move the version: the load did not load")
 	}
-	if v := versions(); v != v0 {
-		t.Fatalf("this person's documents were pushed again under load (%s → %s): the fast path missed", v0, v)
+	if n := front.watched.Load(); n != 0 {
+		t.Fatalf("this person's documents were put again %d times under load: the fast path missed", n)
+	}
+	if v, vers := held(); v != v0 {
+		t.Fatalf("this person's documents changed under load (%s → %s)", v0, v)
+	} else {
+		for i := range vers {
+			if vers[i] < vers0[i] {
+				t.Fatalf("a version went back under load: %v → %v", vers0, vers)
+			}
+		}
 	}
 
 	if cnt == nil {

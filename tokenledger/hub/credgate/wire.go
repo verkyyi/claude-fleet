@@ -52,6 +52,10 @@ const (
 	GWLedger         = "gw.Ledger"
 	GWPolicyKeys     = "gw.PolicyKeys"
 	GWBudgetKeys     = "gw.BudgetKeys"
+	GWBumpPolicy     = "gw.BumpPolicy"
+	GWBumpBudget     = "gw.BumpBudget"
+	GWFloorPolicy    = "gw.FloorPolicy"
+	GWFloorBudget    = "gw.FloorBudget"
 )
 
 // Actions beyond §3.1's list: every other route is signed for "call" (the
@@ -200,6 +204,10 @@ var routeTable = []Route{
 	rt(GWPolicyKeys, "policies/keys", ActCall, true, scPolW),
 	rt(GWBudgetKeys, "budgets/keys", ActCall, true, scBudW),
 	rt(GWDeleteBudget, "budgets/delete", ActCall, true, scBudW),
+	rt(GWBumpPolicy, "policies/bump", ActCall, true, scPolW),
+	rt(GWBumpBudget, "budgets/bump", ActCall, true, scBudW),
+	rt(GWFloorPolicy, "policies/floor", ActCall, true, scPolW),
+	rt(GWFloorBudget, "budgets/floor", ActCall, true, scBudW),
 	rt(GWEvents, "events", ActCall, true, scEvents),
 	rt(GWRevokeEndpoint, "passes/revoke-endpoint", ActRevoke, true, scMint),
 	rt(GWHoldStale, "passes/hold-stale", ActCall, true, scMint),
@@ -269,6 +277,30 @@ type DocStamp struct {
 	Version int64  `json:"version"`
 	SHA     string `json:"sha"`
 }
+
+// DocBump asks the core to hold the body it already holds under Key — the
+// one whose sha256 is SHA — at Version: the same text, only a newer read
+// (gw.BumpPolicy / gw.BumpBudget). A hub whose translation at Version matches
+// what the core holds at an older one raises it, so a push or a drop another
+// replica read before Version and that lands later is refused as stale
+// (L1 of #5896's second review, docs/dev/CRED-GATEWAY.md §5.8).
+type DocBump struct {
+	Key     string `json:"key"`
+	SHA     string `json:"sha"`
+	Version int64  `json:"version"`
+}
+
+// The answers to one DocBump.
+const (
+	// BumpOther: the core does not hold that body under the key (none, a
+	// tombstone, another body at an older version) — the hub pushes it.
+	BumpOther = 0
+	// BumpRaised: the core holds that body at Version now.
+	BumpRaised = 1
+	// BumpNewer: the core holds the key at Version or later (any body, a
+	// tombstone too) — a read at least as new; nothing changed.
+	BumpNewer = 2
+)
 
 // The sentinel errors a core method may answer, by wire kind. The hub tests
 // them with errors.Is; the client hands back an error that Is the same value

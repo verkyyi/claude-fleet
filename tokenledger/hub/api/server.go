@@ -386,8 +386,9 @@ type Server struct {
 	HubSeal     hubseal.Sealer
 	credPushed  credPushState
 	credEnsured credEnsureState
-	credHolds   credHoldState // the holds this replica asserted at a remote core (M1)
-	svcTurn     atomic.Uint64 // where svcDispatch starts (remote only, R5)
+	credForgets credForgetState // ForgetPass calls the remote core missed (cred_forget.go)
+	credHolds   credHoldState   // the holds this replica asserted at a remote core (M1)
+	svcTurn     atomic.Uint64   // where svcDispatch starts (remote only, R5)
 	credAcks    credAckFlight
 	// CredRefusedWindow is how long a shared document the remote core
 	// refuses may stay refused before the calls judged by it fail closed

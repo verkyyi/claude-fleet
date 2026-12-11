@@ -652,7 +652,11 @@ func (s *Server) handleFleetRevoke(w http.ResponseWriter, r *http.Request) {
 	s.relayCacheReset() // a revoked machine's relay pass stops now (#1974)
 	audit.Detail = joinDetail(audit.Detail, "by "+actorOf(r))
 	_ = s.cred().Audit(audit)
-	s.cred().ForgetPass("") // a session pass of the revoked machine / person stops at once (#1969)
+	// a session pass of the revoked machine / person stops at once (#1969) —
+	// embedded, and remote when the core answers within a second; a slower
+	// core forgets when the call lands (retried), at most its cache's 30 s
+	// later (cred_forget.go, §5.8 L11)
+	s.cred().ForgetPass("")
 	// … and every node leases again at once (#3744)
 	s.BroadcastCreds(audit.Action)
 	writeJSON(w, http.StatusOK, map[string]string{"ok": audit.Action})

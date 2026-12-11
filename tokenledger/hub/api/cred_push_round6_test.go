@@ -284,7 +284,7 @@ func TestCredPushCoreLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	seq, _ := h.srv.Store.CredDocsSeq()
-	if !h.srv.credPushed.fullAt(seq) {
+	if !h.srv.credPushed.fullAt(seq, nil) {
 		t.Fatal("no whole pass recorded")
 	}
 	// the core restarts empty, at the same address
@@ -312,7 +312,7 @@ func TestCredPushCoreLost(t *testing.T) {
 	h.srv.credEnsured.mu.Lock()
 	kept = len(h.srv.credEnsured.done)
 	h.srv.credEnsured.mu.Unlock()
-	if kept != 0 || h.srv.credPushed.fullAt(seq) {
+	if kept != 0 || h.srv.credPushed.fullAt(seq, nil) {
 		t.Fatal("a failed pass kept the memory")
 	}
 }
