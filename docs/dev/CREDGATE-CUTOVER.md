@@ -276,6 +276,11 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
      - 没有自己允许清单的服务、借号时被 hub 自己的策略全部扣下的，是 `skip`：内嵌接法同样被拒，与切换无关，不挡。
      - **一个服务都没问到就失败**（全停用、没有有效 token、30 天没用——正是会让切换「零项通过」的情况）；这个 hub 确实没有服务流量时，加 `--allow-none`（盒子上是 `deploy.env` 的 `CREDGATE_SVC_ALLOW_NONE=1`）。
      - 不打印、不留存任何 access token 或通行证。留下的：每张检查通行证作为**已吊销**的行留在核心（吊销人 `svc-check`，原因写明是切换核对），`migrate --back` 会把它当已吊销的行带回 hub；路由自己的审计行（`svc.call`、`svc.pass.issue` / `renew`、借号的凭据审计）。
+     - **人工核对（工具不替你做）**：
+       - 每个在用的服务都要有一行 `ok`；**`skip` 当失败看**——只有被策略全部扣下的借号服务时，工具会说 `0 ok, 1 skipped`、退出 0，要查清（那个服务切换前是不是也借不到）再往下。
+       - 核对后在核心上确认没有留下还有效的核对通行证：`svc-check` 每行写出了它签的通行证 id（`sc_…`），在核心库里 `SELECT id, revoked_at, revoked_by FROM fleet_session_creds WHERE id IN (…)`，每一行都要有 `revoked_at`、`revoked_by = 'svc-check'`。没有的（撤销失败不会显示在那一行里）：它是按最短寿命签的，到期自己失效；在那之前它和那个服务自己的常驻通行证一样能用，记下 id，过期前不要把它当作已清理。
+       - 它借 Codex 是真借：临近到期的来源会在核心续期、轮换 refresh token。从这一刻起核心的来源比 hub 新——**之后走 R1 也必须 `migrate --back --prune`**（见下面 R1）。
+       - 远程接法下吊销 / 停用服务，在 hub 的 pod 里跑 `ccquota svc …`（那里有 `CCQUOTA_FLEET_CREDGATE_URL`）；在没有这组变量的 shell 里跑，它不告诉核心、照样退出 0，要再 `ccquota svc push <名>`。
      - 一行 `FAIL` 就是切过去以后那个服务会断：回到 R1。一行说 `is not on record`（并提示升级核心）：核心比 hub 旧，读不懂推过去的服务文档——核心要先换到 hub 的镜像（盒子上 `bootstrap.sh` 本来就先换核心）。
      这一项是云端第一次切换补上的：人的会话全过，服务账号三条路（`/v1/svc/pass`、`/v1/svc/credentials`、切换前的常驻通行证经代理用 Codex）全不通，70 分钟后按 R2 回退（CRED-GATEWAY.md §5.8）。**内部环境的演练也要带一个在用的服务账号**——那次在内部演练没暴露，就是因为那边没有服务流量。
    - **读回一条重封过的数据**：第 3 步记下的那个人的聊天页，在家机答之前就能看到历史（聊天副本打开了）；或者那段试用对话还在。打不开说明 hub 拿的不是那把 key：回到 R1（hub 停、`reseal-hub --back`），查清 Secret 再来。
@@ -294,7 +299,8 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 - 第 3 步已经跑过：先在同一个环境里跑 `ccquota credgate reseal-hub --back --hub-stopped --hub-url http://<hub 的直连地址> --hub-unsure-ok`（核对点同第 3 步，方向相反；旗子的前提同 A2 开头）。
 - 然后用原来内嵌的环境起 hub。
 
-核心这段时间没有接过一个请求，所以不用导回；核心库留着，下次切换直接接着用。
+第 4 步的 hub 还没起来就退：核心这段时间没有接过一个请求，不用导回；核心库留着，下次切换直接接着用。
+**第 4 步的 hub 起来过**（签过通行证、跑过 `svc-check`）再退：核心已经写过——通行证、审计，`svc-check` 借 Codex 时还可能续期、轮换了来源的 refresh token。这时 R1 也要照 R2 第 2、3 步让核心静下来、`migrate --back --prune` 导回（不导回，hub 那份是已经用过的 refresh token，下次续期失败、要重新登录），导回后核对来源的 version 和核心一致，再 `reseal-hub --back`、起内嵌 hub。
 
 ### A3 核对，然后观察
 
@@ -398,7 +404,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
   `overlays/ack-sz-cn-credgate-remote`（[`overlays/ack-sz-cn/README.md`](../../deploy/k8s/overlays/ack-sz-cn/README.md)
   「切到核心」，镜像用核心的那个 tag）。两份代理都切完，窗口结束。深圳那份滚完后核对它的镜像就是这个 tag
   （够下限，README「版本」）：`kubectl -n <ns> get deploy fleet-credproxy -o jsonpath='{..image}'`。
-- **R1**（第 5 步之前）：hub 缩到 0、照 A2 的 R1 `reseal-hub --back`，`deploy.env` **必须**写回 `CREDGATE_REMOTE=0`，
+- **R1**（第 5 步之前）：hub 缩到 0、照 A2 的 R1（hub 起来过、跑过 `svc-check` 就先导回：`migrate --back --prune`）`reseal-hub --back`，`deploy.env` **必须**写回 `CREDGATE_REMOTE=0`，
   `CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`。放弃的窗口不能留着开关 1：切换没做完（没有
   `ccquota-credgate-switched`），下一趟普通列车照样是硬的、推送不正常就被拒，但开着的开关会让每趟列车都去试切换。
   解冻之前核对：`deploy.env` 是 `CREDGATE_REMOTE=0`，或者切换做完了（`kubectl -n fleet-hub get configmap ccquota-credgate-switched` 在）。内嵌模板读的 `ccquota-site-env` 和 `ccquota-fleet-cred-key`

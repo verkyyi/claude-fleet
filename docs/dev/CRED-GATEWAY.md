@@ -733,6 +733,12 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 **⑤b 之后这一节清空过一次**，P1 验收（§7「P1 验收记录」）和它之后的独立审查又找出下面标「P1 验收」的几条。每条要么划掉、写明怎么关的和哪条测试管着，要么写明「已定」；没有划掉的就是还没做完。第一次在内部环境打开远程接法，照 §7 ⑤b 实现记录末尾的清单做。
 
 - ~~**【云端切换】服务门在远程接法下不通**~~ 关（本 PR）：第一次在云端切到远程核心约 70 分钟后按 R2 回退。人的会话正常，服务账号（`svc:*`）三处不通——`POST /v1/svc/credentials`（借 Codex 给另一个 hub）503；`/v1/svc/pass` 和 `/renew` 503；切换前签的常驻通行证经中心代理用 Codex 被核心拒 403「its service key is not on record」（核心不知道服务 token，迁移过去的 `fcs:` 行判不了）。内部演练没暴露，因为那边没有服务流量；切换核对也只问人的会话。怎么关的见 §6.1、§6.2「远程接法下」；切换核对加了 `ccquota credgate svc-check`（`bootstrap.sh` 在代理挪走之前跑，不过就停，CREDGATE-CUTOVER.md）。测试：两种接法同一套断言 `TestSvcStandingPassBothWirings`、`TestSvcStandingPassFromBefore`、`TestSvcCredentialsBothWirings`，核对 `TestCredgateSvcCheck`；BREAK-IT `credgate-remote-svc-door`，集群那一半在 `credgate-remote-train-reverts`。
+  - **#5924 第二轮核对留下的（已知、不改代码；切换手册里有对应的人工核对）**：
+    - svc-check 的「借 Codex」一行是 `skip`（池子的 Codex 行全被 hub 自己的策略扣下）时也算「问过」：只有这种服务时打印 `0 ok, 1 skipped`、退出 0。手册：每个在用的服务都要有一行 `ok`，`skip` 当失败看、查清再往下（CREDGATE-CUTOVER.md A2 第 4 步）。
+    - svc-check 撤销核对通行证用的是 `defer` 改返回值的副本：撤销失败不会显示在那一行里。手册：核对后在核心上确认没有留下还有效的核对通行证（吊销人 `svc-check`）。
+    - svc-check 借 Codex 是真借：临近到期的来源会在核心续期、轮换核心那份的 refresh token。之后若 R1 / R2 回内嵌，必须 `migrate --back --prune` 把核心的来源带回，否则 hub 那份是已经用过的 refresh token（下次续期失败、要重新登录）。手册：R1 也照 R2 导回，核对来源的 version。
+    - 运维 shell 里没有 `CCQUOTA_FLEET_CREDGATE_URL` 时，`ccquota svc token revoke` / `disable` / `enable` 不告诉核心、照样退出 0（它按内嵌接法处理）；核心要等 hub 推送器的下一轮才知道。手册：远程接法下在带这组变量的地方跑（hub 的 pod 里），或之后 `ccquota svc push <名>` / 管理路由 `{"op":"push"}`。
+    - 低危：`svcCoreError` 遇到 `credStaleRefused`（共用文档被拒过久）时，把那份文档的键写进了给调用方的错误里；借号循环里核心中途断开时，已经借出的行在核心记了审计，调用方却只收到 503；svc-check 忽略 `VerifyPass` 的错误，核心答不了时可能把一张 hub 也不认的通行证报成「ended on both」；`ccquota svc` 先打印成功、再告诉核心（告诉不了时退出非 0，但成功那行已经打出来了）；`svcCheckStanding` 一次最多读 10000 张通行证，超出部分静默不查。
 
 - ~~**【P1 验收】推送滞后：核心靠推来的文档判，有些写入只等 30 秒一次的对账**~~ 关（#5916 关掉最后四条）：第五轮独立核对找出 F2（一个被拒的共用文档让所有人的签发 503）、F1（ensure 相信本副本记得的「推过什么」，A→B→A 会漏）、F3（管理写入被不相干的被拒文档挡住），第五轮修了（下面「已定」1、4、5 和第五轮一段），第六轮独立核对确认 F1–F3 已关。仍不划掉：第六轮找出一条中危 M1（共用文档被拒时收紧不生效、没有时限）和若干低危，写在第五轮一段之后；#5894 关了 L2、L3、L5–L9 和 M1 经 hub 的那一半，#5896 关了 M1 剩下的一半（已经签出的通行证：在核心暂挂，不吊销）和 #5894 合并后核对出的 R1–R7；#5900 关了 #5896 第二轮核对的 M1、L1–L7；#5916 关了最后开着的 L1、L4（剩下的部分）、L10、L11，这一条划掉。原来只有设置、cred policy、machine policy 三条路径（`credPushPaths`）在写入的同一个请求里同步推；别的写入要等对账（`CredPushEvery`，30 秒），对账失败只记一行日志，滞后可以更久。内嵌接法这些都是立即生效。滞后期间的后果：
   - 新机器加入后核心里还没有它的 `m:<机器>` 文档，严格策略下一切来源被拒。唤醒不会重新登记：机器用存着的 token 重连，端点 id 不变；端点只在加入 / enroll 时新建，但机器名是第一次上报时才记下的，可能走 GET 的长连接。
