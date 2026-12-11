@@ -626,7 +626,7 @@ func (s *Server) credWireContext(ctx context.Context) (context.Context, func()) 
 func (s *Server) credForgetSeen() {
 	p := &s.credPushed
 	p.mu.Lock()
-	p.fullOK, p.fullRefused, p.floors, p.maxSeq = false, nil, nil, 0
+	p.fullOK, p.fullRefused, p.floors, p.floorAsk, p.maxSeq = false, nil, nil, nil, 0
 	p.mu.Unlock()
 	e := &s.credEnsured
 	e.mu.Lock()
@@ -782,7 +782,7 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 			// document at v yet, and only that raises the floor (#5918
 			// review 2, second review G-a)
 			fctx, cancel := context.WithTimeout(ctx, credPushTimeout)
-			f, err := half.floor(fctx, 0)
+			f, err := s.credFloorRead(fctx, half)
 			cancel()
 			switch {
 			case err == nil && f > v:
@@ -868,7 +868,7 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 		// that no longer holds this read's text below v is pushed (or
 		// dropped) again. After the floor nothing older can land, so this
 		// look is the last one needed. Once per version per table.
-		if !s.credPushed.needsFloor(half.name, v) || s.credPushed.bumpOff(time.Now()) {
+		if !s.credPushed.floorAskDue(half.name, v) || s.credPushed.bumpOff(time.Now()) {
 			continue
 		}
 		// neither the floor nor the look after it is ever the pass failing:
@@ -922,11 +922,12 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 			}
 		}
 		if r.stale == 0 {
-			// what the core set: a floor capped below v (more than
-			// credgate.FloorAhead above what the table holds) is not v —
-			// the ensure keeps bumping that table and the next pass asks
-			// again (#5918 second review G-c)
-			s.credPushed.floorSet(half.name, min(f, v))
+			// what the core set, and v asked: a floor capped below v (more
+			// than credgate.FloorAhead above what the table holds) is not v
+			// — the ensure keeps bumping that table (#5918 second review
+			// G-c) — but this pass's ask at v is done: asked again when the
+			// version moves, not every pass (#5919 review)
+			s.credPushed.floorSet(half.name, f, v)
 		}
 	}
 	return r
@@ -1068,6 +1069,11 @@ type credPushState struct {
 	// this replica (needsFloor / floorSet); dropped with the rest of its
 	// memory of the core (credForgetSeen)
 	floors map[string]int64
+	// floorAsk: the version each table's floor was last asked at by this
+	// replica's pass (floorAskDue)
+	floorAsk map[string]int64
+	// floorReadAt1: the core refused a floor read at 0 (credFloorRead)
+	floorReadAt1 atomic.Bool
 	// maxSeq is the highest version this replica read (noteSeq): a read
 	// below it is the database gone back (credCounterBack)
 	maxSeq    int64
@@ -1213,23 +1219,64 @@ func (p *credPushState) passedAt(seq int64) bool {
 	return p.passOK && p.passSeq >= seq
 }
 
-// needsFloor: this replica has not yet set half's floor to v or later.
+// needsFloor: the floor this replica saw the core set for half is below v
+// — what the ensure's bump asks (a floor capped below v covers nothing up
+// to v; #5918 second review G-c).
 func (p *credPushState) needsFloor(half string, v int64) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.floors[half] < v
 }
 
-// floorSet records half's floor set to v, and its look afterwards done.
-func (p *credPushState) floorSet(half string, v int64) {
+// floorAskDue: this replica's pass has not yet asked half's floor at v or
+// later — what the pass's floor step asks: a table the core capped is asked
+// again when the version moves, not on every pass at the same v (#5919
+// review).
+func (p *credPushState) floorAskDue(half string, v int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.floorAsk[half] < v
+}
+
+// floorKnown: this replica saw the core set half's floor since its memory
+// of the core began (credForgetSeen drops it) — evidence that the floor is
+// one of this database's versions, not one ahead of it (#5919 review 1).
+func (p *credPushState) floorKnown(half string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.floors[half] > 0
+}
+
+// floorSet records half's floor as the core set it (f) when asked at v, and
+// its look afterwards done.
+func (p *credPushState) floorSet(half string, f, v int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.floors == nil {
-		p.floors = map[string]int64{}
+		p.floors, p.floorAsk = map[string]int64{}, map[string]int64{}
 	}
-	if v > p.floors[half] {
-		p.floors[half] = v
+	if f > p.floors[half] {
+		p.floors[half] = f
 	}
+	if v > p.floorAsk[half] {
+		p.floorAsk[half] = v
+	}
+}
+
+// credFloorRead reads half's floor, writing nothing (0). A core before
+// #5919 refuses 0 (400 args: «a floor is a version > 0») — it is read at 1
+// there, which a floor never goes down to (that core's upsert writes the
+// row); remembered, so an old core costs one refused call (#5919 review 2).
+func (s *Server) credFloorRead(ctx context.Context, half credHalf) (int64, error) {
+	if !s.credPushed.floorReadAt1.Load() {
+		f, err := half.floor(ctx, 0)
+		if err == nil || !credKeyRefused(err) {
+			return f, err
+		}
+		log.Printf("credgate: the core refuses a floor read at 0 (older than the hub) — read at 1 from now on")
+		s.credPushed.floorReadAt1.Store(true)
+	}
+	return half.floor(ctx, 1)
 }
 
 // carried records a whole pass that went through at seq, and the keys its

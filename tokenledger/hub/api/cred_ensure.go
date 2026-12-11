@@ -795,6 +795,21 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				return nil, nil, nil, err
 			}
 		}
+		// gone: the keys this half drops after its pushes; toPush: the
+		// pushes still to go (floorAt keeps time for both)
+		gone := make([]string, 0, len(have))
+		for k, st := range have {
+			if _, still := half.want[k]; !still && st.Version < v && mine(half.name, k) {
+				gone = append(gone, k)
+			}
+		}
+		sort.Strings(gone)
+		toPush := 0
+		for _, k := range keys {
+			if st, held := have[k]; !held || st.SHA != docSHA(half.want[k]) && st.Version < v {
+				toPush++
+			}
+		}
 		// floorAt: the table's floor, asked once a half (it raises it to v at
 		// most: v is a read of this database) — when a push was refused as
 		// stale with no newer document to say why
@@ -811,6 +826,15 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		// say why it kept (#5918 review — M-F1's fail-open stays closed).
 		// A core without the route (404: hub and core must run the same
 		// version) is as before M-F1.
+		//
+		// Too little left is trusted only on evidence the floor is this
+		// database's: this replica saw the core set it since its memory of
+		// the core began (floorKnown — a restart or a counter gone back
+		// drops that). Without it the call fails — this one call, not the
+		// core down (no credDown: svcDispatch goes on) — and the pass, which
+		// reads the floor with its own time, jumps the counter (#5919 review
+		// 1: a restored database and a restarted replica were let through on
+		// what the core kept).
 		floorAsked, floorSeen := false, int64(0)
 		var floorErr error
 		floorAt := func() (int64, error) {
@@ -818,17 +842,23 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				return floorSeen, floorErr
 			}
 			floorAsked = true
-			// what is left once the calls after it (the other half's stamps)
-			// are kept for, each at the slowest call seen; the read is asked
-			// only with twice that call (and credFloorReadMin) to spare, so
+			// what is left once the calls after it are kept for — this
+			// half's pushes still to go and its drops, the other half's
+			// stamps — each at the slowest call seen; the read is asked only
+			// with twice that call (and credFloorReadMin) to spare, so
 			// running out of it is a hang, not a slow core
-			left := time.Until(deadline) - credBumpMargin - time.Duration(len(halves)-1-hi)*lat
+			rest := time.Duration(toPush+len(gone)+len(halves)-1-hi) * lat
+			left := time.Until(deadline) - credBumpMargin - rest
 			if left < max(2*lat, credFloorReadMin) {
-				return 0, nil // no time to ask: stale as before M-F1
+				if s.credPushed.floorKnown(half.name) && !s.credPushed.wentBack(v) {
+					return 0, nil // no time to ask, and the floor is ours: stale as before M-F1
+				}
+				floorErr = fmt.Errorf("%s floor: no time left to read it, and no floor this replica saw set: not let through on what the core kept", half.name)
+				return 0, floorErr
 			}
 			t0 := time.Now()
 			fctx, cancel := context.WithTimeout(ctx, left)
-			f, err := half.floor(fctx, 0)
+			f, err := s.credFloorRead(fctx, half)
 			cancel()
 			timed(t0)
 			switch {
@@ -843,6 +873,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		}
 		// pushOne pushes key k as translated (false: the core did not answer)
 		pushOne := func(k string) bool {
+			toPush--
 			hk, sha := half.name+" "+k, docSHA(half.want[k])
 			if e.refusedLately(hk, sha, time.Now()) {
 				// not pushed again, and not refused again either: the window
@@ -911,13 +942,6 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				return nil, nil, nil, pushErr
 			}
 		}
-		gone := make([]string, 0, len(have))
-		for k, st := range have {
-			if _, still := half.want[k]; !still && st.Version < v && mine(half.name, k) {
-				gone = append(gone, k)
-			}
-		}
-		sort.Strings(gone)
 		ask := bumps
 		if !s.credPushed.needsFloor(half.name, v) {
 			ask = nil // this replica's floor already covers this read: nothing older can land
