@@ -1117,6 +1117,10 @@ type NodeView struct {
 	// machine this endpoint enrolled as — claude-fleet#3300) · name_borrowed
 	// (a trusted name this node did not join as, #2214).
 	TrustSource string `json:"trust_source,omitempty"`
+	// CredRoute is "central" when the operator put this machine's sessions on
+	// the central proxy (fleet.cred_route.<machine>, fleet_cred_route.go):
+	// the node's proxy reads it off /v1/node/self; absent otherwise.
+	CredRoute string `json:"cred_route,omitempty"`
 	// Role is managed for a 托管 machine (EPIC #2329).
 	Role string `json:"role,omitempty"`
 	// Desired pairs the hub's desired-state version with the one the node
@@ -1357,6 +1361,7 @@ func (s *Server) nodesWhere(now time.Time, visible func(hostname, osUser string)
 			et, _ = s.Store.EndpointTrustOf(n.EndpointID)
 		}
 		v.Trust, v.TrustSource = s.deviceTrust(n.EndpointID, n.Hostname, et, settings)
+		v.CredRoute = nodeCredRoute(n.Hostname, et, settings)
 		if m, ok := s.machineHeld.Load(n.EndpointID); ok {
 			v.MachineIDHeld = m.(string)
 		}

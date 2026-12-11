@@ -479,6 +479,9 @@ func (s *Server) handleNodeSelf(w http.ResponseWriter, r *http.Request) {
 	if src != "" {
 		out["trust_source"] = src
 	}
+	if route := s.endpointCredRoute(ep.ID, ep.Hostname, settings); route != "" {
+		out["cred_route"] = route // fleet_cred_route.go
+	}
 	if role := s.endpointRole(ep.ID); role != "" {
 		out["role"] = role // client or managed (claude-fleet#4886)
 	}

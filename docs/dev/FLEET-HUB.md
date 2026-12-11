@@ -1789,6 +1789,23 @@ principal and revocation checks, an untrusted machine's lease is
 `GET /v1/node/self` carry `trust`. The doctor's `可信` row shows it for this
 machine (`fleet-node-trust.sh self`).
 
+**A trusted machine can be put on the central route without losing its trust.**
+The operator's fleet setting `fleet.cred_route.<machine>` = `central` (or `""`,
+the road its trust gives; any other value is refused): the machine's lease
+carries the person's own GitHub row only — the hub's claims to the core say
+`lease_providers: ["github"]`, so no Claude / Codex subscription is leased,
+refreshed or audited as issued for it, and the hub narrows the answer again
+itself — and the copies the node still holds drop out of the answer, so its
+agent prunes them on the next lease. The roster and `GET /v1/node/self` carry
+`cred_route: central` for the node's proxy to read. It matches like trust (the
+whole name or its first label) on the name the endpoint enrolled as or the one
+it reports — either is enough, central being the narrower road. Such a login no
+longer counts as one the lease would serve (the gate's cred-ttl item). Setting
+it needs a core that knows `lease_providers` (the box moves the core before the
+hub): an older core refuses claims with an unknown field. No key: the lease,
+the roster and `/v1/node/self` byte for byte as before
+(`TestCredRouteOffAddsNothing`).
+
 **Trust rides the endpoint, not the name (claude-fleet#2214, EPIC #2329 C2).**
 The machine name is the agent's own report, so a name-keyed trust let any
 endpoint that reported a trusted machine's hostname inherit its trust. Now an

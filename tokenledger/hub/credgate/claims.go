@@ -63,6 +63,14 @@ type Claims struct {
 	// sessions' reach (credsep=separated) — required for a lease (§2.9). The
 	// hub judges it (P1 ③b), as it judges Trust.
 	Separated bool `json:"separated,omitempty"`
+	// LeaseProviders narrows a lease to these providers (empty = every
+	// provider, as before): a machine the operator put on the central route
+	// (the hub's fleet.cred_route.<machine>) is leased only its person's
+	// GitHub row. Set only then, so every other lease's claims are byte for
+	// byte what they were — a core older than this field refuses claims that
+	// carry it (unknown fields are malformed), so the route is set only once
+	// the core runs this version (the box moves the core first).
+	LeaseProviders []string `json:"lease_providers,omitempty"`
 
 	// Policies / Budgets are the keys of the pushed source policies and
 	// budget rules that bind this request (§3.2, §4: "p:<pid>",

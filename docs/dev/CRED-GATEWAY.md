@@ -496,6 +496,7 @@ P2 才真正部署和迁移，不在本文范围内。
   "sub": "p:<pid>",
   "worker_id": "<fleet uuid>/<fleet id>",
   "machine": "<machine>", "endpoint": "<endpoint id>", "trust": "trusted|untrusted",
+  "lease_providers": ["github"],
   "policies": ["p:<pid>", "m:<machine>"],
   "budgets": ["p:<pid>", "org:<id>"],
   "task": "T<n>", "repo": "<owner/repo>", "issue": 0,
@@ -510,6 +511,7 @@ P2 才真正部署和迁移，不在本文范围内。
 |---|---|---|---|
 | `fleet_principals`、`fleet_accounts`：principal 是谁、启用没有 | 声明 `sub`。停用一个人 = hub 调 `Revoke(subject)`，立即生效。 | hub 签 | 一次请求 |
 | `endpoints` + 信任级别（`fleet_trust.go`） | 声明 `machine`、`endpoint`、`trust`。核心只在**租约**和**转发机通行证**时要求 `trusted`（今天也只在这两处要求，签发通行证不要求）。 | hub 签 | 一次请求；租约本身最长 `MinTTL` |
+| `fleet_settings` 的 `fleet.cred_route.<machine>`（`fleet_cred_route.go`，机器走中心路） | 声明 `lease_providers`：只在设了 `central` 的机器的租约里出现（`["github"]`），核心只租这些来源；不设就不带这个字段，声明逐字节照旧。老核心拒认不认识的字段，所以先升核心再设。 | hub 签 | 一次请求 |
 | `fleet_settings` 的 `fleet.cred_allow.{node,user}.*`、`fleet.cred_policy.mode`、pod providers、试用 / 备用叠加、组织池子可达性 | **推送的来源策略** + 声明里的引用 `policies`。见下文。 | hub 推送，核心存 | 推送到撤回为止 |
 | `pool.paused.<acct>`、`own.paused.<owner>.<acct>` | 核心状态：`PausePool` / `PauseOwn` | hub 调用 | 持久 |
 | `hub_orgs`、`hub_pools`：池子成员、组织 | 池子成员改成核心状态（`SetSourcePool`）；组织到预算的映射由声明 `budgets` 带 | hub 调用 / 签 | 持久 / 一次请求 |

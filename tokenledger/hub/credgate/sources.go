@@ -211,6 +211,9 @@ func (e embedded) LeaseForMachine(ctx context.Context, cl Claims, rejected []Ups
 	// A DeepSeek API key (task J7BN, P0) is central only: the cluster
 	// credential proxy is handed it per request, a machine never holds it.
 	creds = CentralOnlyOut(creds)
+	// A central-route machine (Claims.LeaseProviders) is leased only those
+	// providers: nothing else is leased, refreshed or audited as issued.
+	creds = LeaseProvidersOnly(creds, cl.LeaseProviders)
 	// Subscription allowlists (claude-fleet#3043): this machine's ∩ this
 	// person's. A policy that cannot be read refuses the lease rather than
 	// reading as no restriction.
@@ -337,6 +340,24 @@ func CentralOnlyOut(creds []Credential) []Credential {
 	for _, c := range creds {
 		if c.Provider != DeepSeek {
 			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// LeaseProvidersOnly keeps the rows of the named providers; none named keeps
+// every row (the lease as before).
+func LeaseProvidersOnly(creds []Credential, providers []string) []Credential {
+	if len(providers) == 0 {
+		return creds
+	}
+	out := creds[:0:0]
+	for _, c := range creds {
+		for _, p := range providers {
+			if c.Provider == p {
+				out = append(out, c)
+				break
+			}
 		}
 	}
 	return out
