@@ -1251,6 +1251,9 @@ drill_credgate_remote_train_reverts() {
     printf "ok   svc:a standing pass: minted\nFAIL svc:b standing pass 1: gone\n" > val.svc
     : > calls; CREDGATE_REMOTE=1 credgate_svc_ok || { echo "a passing svc-check failed the gate"; exit 1; }
     grep -q "exec deploy/ccquota-hub -c ccquota -- ccquota credgate svc-check" calls || { echo "the service check did not run svc-check in a hub pod: $(cat calls)"; exit 1; }
+    grep -q -- "--allow-none" calls && { echo "svc-check was told --allow-none unasked: $(cat calls)"; exit 1; }
+    : > calls; CREDGATE_REMOTE=1 CREDGATE_SVC_ALLOW_NONE=1 credgate_svc_ok || { echo "a passing svc-check failed the gate"; exit 1; }
+    grep -q "ccquota credgate svc-check --allow-none" calls || { echo "CREDGATE_SVC_ALLOW_NONE=1 did not reach svc-check: $(cat calls)"; exit 1; }
     touch fail.svc-check; (CREDGATE_REMOTE=1 credgate_svc_ok) && { echo "a failed svc-check passed the gate"; exit 1; }
     rm -f fail.svc-check
     # — the hub first, the proxy only after its push reads ok and every service in use is answered

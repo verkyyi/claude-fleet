@@ -67,10 +67,13 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
   migrate --hub DB --core DB [--back] [--dry-run] [--prune]
                                  the core's rows hub → core (--back: core → hub), idempotent,
                                  checked after the copy (ccquota credgate migrate -h)
-  svc-check [--db PATH]          ON A HUB ON THE CORE: every service in use asked of the core
-                                 as after the switch — a check standing pass minted, resolved
-                                 and revoked; every live standing pass still held; the pool's
-                                 Codex rows to lend. Exit 1 on any FAIL (CREDGATE-CUTOVER.md)
+  svc-check [--db PATH] [--allow-none]
+                                 ON A HUB ON THE CORE: every service in use asked through the
+                                 hub's own routes — a standing pass issued, renewed, resolved
+                                 by the core and revoked; the pool's Codex really lent; every
+                                 standing pass on the core judged as the hub judges it. Exit 1
+                                 on any FAIL, and when no service was asked unless --allow-none
+                                 (CREDGATE-CUTOVER.md)
   reseal-hub [--db PATH] [--back] [--dry-run] [--wait D]
                                  ON THE HUB, in the switch's window: the hub's own blobs (chat
                                  copies, LivePage keys, trial conversations) vault key →
@@ -966,6 +969,7 @@ func credgateSealCheck(args []string) error {
 func credgateSvcCheck(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("credgate svc-check", flag.ExitOnError)
 	dbPath := fs.String("db", "", "the hub's database (default: $CCQUOTA_DB, else ~/.ccquota/ccquota.db; CCQUOTA_DB_URL: Postgres)")
+	allowNone := fs.Bool("allow-none", false, "pass when no service is in use (a hub with no service traffic); without it, asking none FAILs")
 	_ = fs.Parse(args)
 	rem, err := credgateRemote()
 	if err != nil {
@@ -988,12 +992,22 @@ func credgateSvcCheck(args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	lines, err := (&api.Server{Store: st, CredRemote: rem}).CredgateSvcCheck(ctx, time.Now())
-	failed := 0
+	// a replica of the hub on the core: its writes (the routes' audit, a
+	// check pass's documents) move the pushed version as the hub's do
+	st.SetCredDocsRemote()
+	srv := &api.Server{Store: st, CredRemote: rem}
+	if err := srv.CredRemoteInit(); err != nil {
+		return fmt.Errorf("svc-check: %w", err)
+	}
+	lines, err := srv.CredgateSvcCheck(ctx, time.Now(), api.SvcCheckOptions{AllowNone: *allowNone})
+	failed, skipped := 0, 0
 	for _, l := range lines {
 		fmt.Fprintln(out, l.String())
-		if !l.OK {
+		if l.Failed() {
 			failed++
+		}
+		if l.Skip {
+			skipped++
 		}
 	}
 	if err != nil {
@@ -1002,6 +1016,6 @@ func credgateSvcCheck(args []string, out io.Writer) error {
 	if failed > 0 {
 		return fmt.Errorf("svc-check: %d of %d failed", failed, len(lines))
 	}
-	fmt.Fprintf(out, "svc-check: %d ok\n", len(lines))
+	fmt.Fprintf(out, "svc-check: %d ok, %d skipped\n", len(lines)-skipped, skipped)
 	return nil
 }

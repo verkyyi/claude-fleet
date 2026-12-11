@@ -82,6 +82,9 @@
 #                        byte for byte; `none` = no outside proxy. CREDGATE_REMOTE=1 needs it
 #                        set (a host or none), and with a host its certificate Ready. Unset or
 #                        none again: the next apply deletes the entry's objects
+#   CREDGATE_SVC_ALLOW_NONE  1: this hub has no service traffic — the service check (svc-check)
+#                        passes when it asks no service (--allow-none); unset, a check that
+#                        asked nobody fails (it would let a switch through unasked)
 #   CREDGATE_PROXY_HOLD  1: a remote apply stops after the hub (its push ok) and leaves the proxy
 #                        where it is — the window's step 4, checked before step 5 moves the proxy
 #   CREDGATE_WINDOW      /etc/fleet-core/credgate-window: while this file exists every apply
@@ -737,8 +740,11 @@ credgate_push_ok() {
 # verifies every live standing pass on the core; lists the pool's Codex for a
 # lender. Nothing secret is printed.
 credgate_svc_ok() {
-  local out rc=0
-  out=$(k -n fleet-hub exec deploy/ccquota-hub -c ccquota -- ccquota credgate svc-check 2>&1) || rc=$?
+  local out rc=0 none=''
+  # a hub with no service traffic says so in deploy.env; otherwise a check
+  # that asked no service FAILs (it would pass the switch unasked)
+  [ "${CREDGATE_SVC_ALLOW_NONE:-0}" = 1 ] && none=--allow-none
+  out=$(k -n fleet-hub exec deploy/ccquota-hub -c ccquota -- ccquota credgate svc-check $none 2>&1) || rc=$?
   printf '%s\n' "$out" | while IFS= read -r l; do say "  $l"; done
   [ "$rc" = 0 ] && { say "credgate: every service in use is answered by the core"; return 0; }
   say "credgate: a service in use is not answered by the core (svc-check, above)"
