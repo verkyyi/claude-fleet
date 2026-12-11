@@ -492,6 +492,23 @@ func (r *Remote) BudgetStampsOf(ctx context.Context, keys []string) (map[string]
 	return out, err
 }
 
+// PolicyBump / BudgetBump raise the version of documents the core holds
+// with the same text (DocBump; at most StampsMaxKeys a call): key → BumpOther,
+// BumpRaised or BumpNewer. Nothing else moves — no hold is dropped, no cached
+// verdict forgotten: the text is the same. A core older than this answers 404
+// (the caller keeps trusting the older version, as before).
+func (r *Remote) PolicyBump(ctx context.Context, docs []DocBump) (map[string]int, error) {
+	var out map[string]int
+	err := r.call(ctx, GWBumpPolicy, nil, []any{docs}, []any{&out})
+	return out, err
+}
+
+func (r *Remote) BudgetBump(ctx context.Context, docs []DocBump) (map[string]int, error) {
+	var out map[string]int
+	err := r.call(ctx, GWBumpBudget, nil, []any{docs}, []any{&out})
+	return out, err
+}
+
 // RemoteEvent is one outbox entry the hub pulls.
 type RemoteEvent struct {
 	ID   int64     `json:"id"`

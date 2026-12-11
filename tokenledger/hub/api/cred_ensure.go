@@ -668,6 +668,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 	seen := map[string]string{}
 	fresh := map[string]bool{} // m: documents this call put on the core where it held none
 	var ownRefused []string
+	var pushErr error
 	refused := func(half, k, sha string, err error) {
 		e.refuse(half+" "+k, sha, err.Error(), time.Now())
 		if own(half, k) {
@@ -696,16 +697,9 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		if err != nil {
 			return nil, nil, nil, credNoAnswer(fmt.Errorf("%s stamps: %w", half.name, err))
 		}
-		for _, k := range keys {
+		// pushOne pushes key k as translated (false: the core did not answer)
+		pushOne := func(k string) bool {
 			hk, sha := half.name+" "+k, docSHA(half.want[k])
-			if st, held := have[k]; held && st.SHA == sha {
-				seen[hk] = sha
-				e.took(hk, read)
-				continue
-			} else if held && st.Version >= v {
-				seen[hk] = "" // a newer read than ours: not ours to replace
-				continue
-			}
 			if e.refusedLately(hk, sha, time.Now()) {
 				// not pushed again, and not refused again either: the window
 				// runs from the core's own answer, so an ensure after it tries
@@ -713,7 +707,7 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				if own(half.name, k) {
 					ownRefused = append(ownRefused, hk)
 				}
-				continue
+				return true
 			}
 			stale, err := ensureCall(ctx, func() error { _, err := half.push(ctx, k, []byte(half.want[k]), v); return err })
 			switch {
@@ -726,9 +720,51 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 					fresh[k] = true
 				}
 			case credCoreUnreachable(err):
-				return nil, nil, nil, credNoAnswer(fmt.Errorf("push %s documents: %w", half.name, err))
+				pushErr = credNoAnswer(fmt.Errorf("push %s documents: %w", half.name, err))
+				return false
 			default:
 				refused(half.name, k, sha, err)
+			}
+			return true
+		}
+		var bumps []credgate.DocBump
+		for _, k := range keys {
+			hk, sha := half.name+" "+k, docSHA(half.want[k])
+			if st, held := have[k]; held && st.SHA == sha {
+				seen[hk] = sha
+				if st.Version < v {
+					// the same text at an older read: raised to s0 first (L1)
+					bumps = append(bumps, credgate.DocBump{Key: k, SHA: sha, Version: v})
+					continue
+				}
+				e.took(hk, read)
+				continue
+			} else if held && st.Version >= v {
+				seen[hk] = "" // a newer read than ours: not ours to replace
+				continue
+			}
+			if !pushOne(k) {
+				return nil, nil, nil, pushErr
+			}
+		}
+		words, err := s.credBumpDocs(ctx, half, bumps)
+		if err != nil {
+			return nil, nil, nil, credNoAnswer(err)
+		}
+		for _, b := range bumps {
+			hk := half.name + " " + b.Key
+			w, ok := words[b.Key]
+			switch {
+			case !ok || w == credgate.BumpRaised:
+				// raised to s0, or a core without the route (trusted as before)
+				e.took(hk, read)
+			case w == credgate.BumpNewer:
+				seen[hk] = "" // a newer read than ours landed: not ours to replace
+			default:
+				delete(seen, hk)
+				if !pushOne(b.Key) {
+					return nil, nil, nil, pushErr
+				}
 			}
 		}
 		gone := make([]string, 0, len(have))

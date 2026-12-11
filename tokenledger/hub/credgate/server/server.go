@@ -1555,6 +1555,61 @@ func (s *Server) special(name string) (specialFn, bool) {
 			return encodeOut(nil, gone)
 		}
 	}
+	// bump: the same text at a newer version (credgate.DocBump). It is the
+	// document's own put — the body the core holds, re-read here — so the
+	// store's rule holds as for any push: a version no higher than what it
+	// holds is refused (BumpNewer). A push another replica read earlier that
+	// lands between the read and the put is replaced by the text the hub read
+	// later; one read later still stays. No hold dropped, nothing forgotten.
+	bump := func(get func(string) (*corestore.Doc, error), store func(corestore.Doc) (bool, error)) specialFn {
+		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
+			var docs []credgate.DocBump
+			if err := decodeArgs(args, &docs); err != nil {
+				return nil, err
+			}
+			if len(docs) > credgate.StampsMaxKeys {
+				return nil, &badArgs{fmt.Sprintf("%d documents, at most %d", len(docs), credgate.StampsMaxKeys)}
+			}
+			limit := s.cfg.Now().Add(MaxVersionAhead).UnixMicro()
+			for _, d := range docs {
+				if d.Key == "" || len(d.Key) > 512 || d.SHA == "" || d.Version <= 0 {
+					return nil, &badArgs{"a bump is {key, sha, version > 0}"}
+				}
+				if d.Version > limit {
+					return nil, &badArgs{"a document's version is past the core's clock"}
+				}
+			}
+			out := make(map[string]int, len(docs))
+			for _, d := range docs {
+				cur, err := get(d.Key)
+				if err != nil {
+					return nil, err
+				}
+				switch {
+				case cur != nil && cur.Version >= d.Version:
+					out[d.Key] = credgate.BumpNewer
+					continue
+				case cur == nil:
+					out[d.Key] = credgate.BumpOther // none, or its tombstone: the hub pushes
+					continue
+				}
+				sum := sha256.Sum256([]byte(cur.Body))
+				if hex.EncodeToString(sum[:]) != d.SHA {
+					out[d.Key] = credgate.BumpOther
+					continue
+				}
+				if _, err := store(corestore.Doc{Key: d.Key, Body: cur.Body, Version: d.Version, UpdatedAt: s.cfg.Now()}); err != nil {
+					if errors.Is(err, corestore.ErrStaleDoc) {
+						out[d.Key] = credgate.BumpNewer // a newer read landed meanwhile (or its tombstone)
+						continue
+					}
+					return nil, err
+				}
+				out[d.Key] = credgate.BumpRaised
+			}
+			return encodeOut(nil, out)
+		}
+	}
 	// stamps: every document's, or — one argument, a list of keys — only those
 	// (a hub's ensure confirming what it is about to rely on); a key the core
 	// does not hold (a tombstone too) is absent from the answer.
@@ -1608,6 +1663,10 @@ func (s *Server) special(name string) (specialFn, bool) {
 		return put("budget", st.PutCredgateBudget), true
 	case credgate.GWDeleteBudget:
 		return del("budget", st.CredgateBudget, st.DeleteCredgateBudget), true
+	case credgate.GWBumpPolicy:
+		return bump(st.CredgatePolicy, st.PutCredgatePolicy), true
+	case credgate.GWBumpBudget:
+		return bump(st.CredgateBudget, st.PutCredgateBudget), true
 	case credgate.GWEvents:
 		return func(_ context.Context, _ *corestore.Caller, _ *corestore.CallerKey, _ credgate.Claims, args []json.RawMessage) ([]json.RawMessage, error) {
 			var after int64

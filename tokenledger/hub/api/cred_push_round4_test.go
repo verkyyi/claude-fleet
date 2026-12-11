@@ -48,6 +48,8 @@ type coreFront struct {
 	oldLogins  atomic.Bool  // a core older than the §2.16 login routes: they answer 404
 	downLogins atomic.Bool  // the §2.16 routes answered 503 by what stands in front (no core code)
 	holdHang   atomic.Value // string: a hold call naming it hangs until the caller gives up
+	oldBump    atomic.Bool  // a core older than the bump routes: they answer 404
+	bumps      atomic.Int64 // bump calls seen
 	holdMu     sync.Mutex
 	holdArgs   []string // each hold-stale call's arguments, as sent
 }
@@ -72,6 +74,13 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 		if f.downLogins.Load() && (strings.Contains(r.URL.Path, "/v1/gw/logins") || strings.HasSuffix(r.URL.Path, "/put-checked")) {
 			http.Error(w, "upstream connect error", http.StatusServiceUnavailable)
 			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/bump") {
+			f.bumps.Add(1)
+			if f.oldBump.Load() {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		if strings.HasSuffix(r.URL.Path, "/passes/hold-stale") {
 			f.holds.Add(1)
@@ -396,22 +405,26 @@ func TestCredEnsureUnderLoad(t *testing.T) {
 	if cred == "" {
 		t.Fatalf("issue: %v", issued)
 	}
-	versions := func() string {
+	// what the core holds of this person's documents: the bodies (a push
+	// again would be the same body — the fast path is told by no push at
+	// all, below) and the versions, which only a bump moves (L1: the same
+	// text raised to a newer read)
+	held := func() (bodies string, vers []int64) {
 		var out []string
 		for _, k := range []string{credgate.PolicyPersonNS + "gh:1005", credgate.PolicyMachineNS + "mac-d"} {
 			d, _ := core.CredgatePolicy(k)
 			if d == nil {
 				t.Fatalf("the core has no %s", k)
 			}
-			out = append(out, k+"@"+strconv.FormatInt(d.Version, 10))
+			out, vers = append(out, k+"="+docSHA(d.Body)), append(vers, d.Version)
 		}
 		d, _ := core.CredgateBudget("p:gh:1005")
 		if d == nil {
 			t.Fatal("the core has no budget p:gh:1005")
 		}
-		return strings.Join(append(out, strconv.FormatInt(d.Version, 10)), " ")
+		return strings.Join(append(out, "b="+docSHA(d.Body)), " "), append(vers, d.Version)
 	}
-	v0 := versions()
+	v0, vers0 := held()
 	seq0, _ := a.Store.CredDocsSeq()
 
 	// cursor writes alone move nothing
@@ -499,8 +512,14 @@ func TestCredEnsureUnderLoad(t *testing.T) {
 	if seq, _ := a.Store.CredDocsSeq(); seq == seq0 {
 		t.Fatal("the pause toggles did not move the version: the load did not load")
 	}
-	if v := versions(); v != v0 {
-		t.Fatalf("this person's documents were pushed again under load (%s → %s): the fast path missed", v0, v)
+	if v, vers := held(); v != v0 {
+		t.Fatalf("this person's documents changed under load (%s → %s)", v0, v)
+	} else {
+		for i := range vers {
+			if vers[i] < vers0[i] {
+				t.Fatalf("a version went back under load: %v → %v", vers0, vers)
+			}
+		}
 	}
 
 	if cnt == nil {

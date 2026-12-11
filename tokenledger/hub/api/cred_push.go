@@ -643,6 +643,7 @@ type wireResult struct {
 	refused    map[string]string
 	refusedSHA map[string]string // the body refused: its sha, "" for a drop
 	wrote      int               // pushes and drops the core took
+	bumped     int               // documents the core held with this text, raised to this version (credBumpDocs)
 	// ingress: each key what stands in front of the core answered for, with
 	// a 4xx and no core code — skipped, the pass goes on (credIngressRefused)
 	ingress map[string]int
@@ -773,16 +774,40 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 			}
 			return true
 		}
+		var bumps []credgate.DocBump
 		for _, k := range keys {
 			body := half.want[k]
 			st, held := have[k]
 			if held && st.SHA == docSHA(body) {
+				if st.Version < v {
+					bumps = append(bumps, credgate.DocBump{Key: k, SHA: st.SHA, Version: v})
+				}
 				continue
 			}
 			if held && st.Version >= v {
 				staleAt(st.Version) // told by a pass that read later
 				continue
 			}
+			if !call("push", k, docSHA(body), func(c context.Context) error { _, err := half.push(c, k, []byte(body), v); return err }) {
+				return r
+			}
+		}
+		// the same text at an older version: raised to this read's, so a push
+		// or a drop another replica read earlier is stale when it lands (L1)
+		words, err := s.credBumpDocs(ctx, half, bumps)
+		if err != nil {
+			r.down = err
+			return r
+		}
+		for _, b := range bumps {
+			w, ok := words[b.Key]
+			if w == credgate.BumpRaised {
+				r.bumped++
+			}
+			if !ok || w != credgate.BumpOther {
+				continue
+			}
+			k, body := b.Key, half.want[b.Key]
 			if !call("push", k, docSHA(body), func(c context.Context) error { _, err := half.push(c, k, []byte(body), v); return err }) {
 				return r
 			}
@@ -811,13 +836,72 @@ type credHalf struct {
 	stampsOf func(context.Context, []string) (map[string]credgate.DocStamp, error)
 	push     func(context.Context, string, []byte, int64) (bool, error)
 	drop     func(context.Context, string, int64) (bool, error)
+	bump     func(context.Context, []credgate.DocBump) (map[string]int, error)
+}
+
+// credBumpDocs raises the documents the core holds with the text the hub
+// translated, at an older version, to this read's (credgate.DocBump: L1 of
+// #5896's second review). Without it the core kept the older version, and a
+// push or a drop another replica read before this one — still in the air —
+// could land after it and win: the core judged by it until the next pass.
+// The bumps go StampsMaxKeys a call, each on credPushTimeout. It answers each
+// key's word (credgate.BumpOther: the core does not hold that text — the
+// caller pushes it; BumpNewer: it holds a read as new; BumpRaised) and an
+// error only for the core not answering (credCoreUnreachable). A key with no
+// word is trusted as before: a core older than the route (404, logged once),
+// or an answer that is not one (logged) — a bump never refuses a document.
+func (s *Server) credBumpDocs(ctx context.Context, half credHalf, bumps []credgate.DocBump) (map[string]int, error) {
+	words := make(map[string]int, len(bumps))
+	for len(bumps) > 0 {
+		chunk := bumps
+		if len(chunk) > credgate.StampsMaxKeys {
+			chunk = chunk[:credgate.StampsMaxKeys]
+		}
+		bumps = bumps[len(chunk):]
+		if err := ctx.Err(); err != nil {
+			return words, fmt.Errorf("bump %s documents: %w", half.name, err)
+		}
+		cctx, cancel := context.WithTimeout(ctx, credPushTimeout)
+		release := credInCore(ctx)
+		got, err := half.bump(cctx, chunk)
+		release()
+		cancel()
+		switch {
+		case err == nil:
+			for _, b := range chunk {
+				if w, ok := got[b.Key]; ok {
+					words[b.Key] = w
+				} else {
+					words[b.Key] = credgate.BumpOther
+				}
+			}
+		case credBumpUnsupported(err):
+			if s.credPushed.bumpOld.CompareAndSwap(false, true) {
+				log.Printf("WARNING credgate push: the core has no bump route (an older core: hub and core must run the same version) — a document it holds with the same text at an older version is trusted as before")
+			}
+			return words, nil
+		case credCoreUnreachable(err) && !credIngressRefused(err):
+			return words, fmt.Errorf("bump %s documents: %w", half.name, err)
+		default:
+			log.Printf("credgate push: bump %s documents: %v — trusted as before this time", half.name, err)
+			return words, nil
+		}
+	}
+	return words, nil
+}
+
+// credBumpUnsupported: the core does not know the bump route (404 — an older
+// core, or what stands in front of it).
+func credBumpUnsupported(err error) bool {
+	var u *credgate.Unavailable
+	return errors.Is(err, credgate.ErrRemoteUnsupported) || errors.As(err, &u) && u.Status == http.StatusNotFound
 }
 
 func (s *Server) credHalves(docs CredDocs) []credHalf {
 	r := s.CredRemote
 	return []credHalf{
-		{"policy", docs.Policies, r.PolicyStamps, r.PolicyStampsOf, r.PushPolicy, r.DropPolicy},
-		{"budget", docs.Budgets, r.BudgetStamps, r.BudgetStampsOf, r.PushBudget, r.DropBudget},
+		{"policy", docs.Policies, r.PolicyStamps, r.PolicyStampsOf, r.PushPolicy, r.DropPolicy, r.PolicyBump},
+		{"budget", docs.Budgets, r.BudgetStamps, r.BudgetStampsOf, r.PushBudget, r.DropBudget, r.BudgetBump},
 	}
 }
 
@@ -838,9 +922,10 @@ func refusedWords(refused map[string]string) string {
 // credPushState is the pusher's bookkeeping on this replica.
 type credPushState struct {
 	mu        sync.Mutex
-	failRun   int       // background passes failed in a row
-	failFrom  time.Time // when that run began
-	pending   time.Time // the oldest change this replica saw that no good pass has carried yet
+	bumpOld   atomic.Bool // the core answered a bump 404, logged once (credBumpDocs)
+	failRun   int         // background passes failed in a row
+	failFrom  time.Time   // when that run began
+	pending   time.Time   // the oldest change this replica saw that no good pass has carried yet
 	lastGood  time.Time
 	lastError string
 	down      bool              // the last pass failed because the core did not answer
