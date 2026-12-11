@@ -17,7 +17,7 @@
     - §5.8 第一条「【P1 验收】推送滞后」没划掉，挡它的是第六轮一段里没关的四条：**L1**（同正文、版本较旧时被信任）、**L4**（部分：并发 ensure 有了上限，别的还没收完）、**L10**（机器改名期间的续期）、**L11**（`ForgetPass` 同步等核心）。**进行中**：另一个会话在做；合进来、四条划掉、第一条的标题划掉才算。
     - §5.8「#5900 第二轮核对留下的」里还开着的一条低危（「低（仍开着，照记）」）：闸门开着时，一个被入口拒的、不相干的键让管理写入（`credPushPaths` 同步推的那一趟）报错；每趟每个入口键一行日志。要么修，要么在那一条写明「已定、不改」。
     - §7「留给 P2 的」：**hub 自己的任务执行器 / 服务运行通行证行**（守卫 (b)，svc_runner.go、task_runner.go：⑤a 之后远程走核心的 `MintPass`，只剩内嵌那一条路还在 hub）。要么做掉，要么在那一条写明它不挡打开。
-  - **已关，不再挡**（在 §5.8 里划掉了，测试写在各条里）：#5894 / #5896 的 M1、M-b、R1–R7；#5900 关掉的 #5896 第二轮 M1、L1–L7；#5910 关掉的 #5900 第二轮 **H1**、**M-A**、**M-B**（第二版）、L1、L2 和「#5910 核对留下的」几条；#5909 / #5912 的推送告警（`credgate_push_refused` / `_failing` / `_ingress`，含 #5912 的迟滞）；P2b 的管理员导入、个人订阅登录、`put` 探测（#5908）和核心读池子额度（#5903）；P2a 搬运工具的 N1–N4、N8（#5914 的修法随本页这次改动的 PR 落到 master：#5914 合进的是 `credgate-migrate` 分支，那时 #5904 已经把那个分支合进 master，修法没到 master）。
+  - **已关，不再挡**（除了推送告警，都在 §5.8 里划掉了，测试写在各条里）：#5894 / #5896 的 M1、M-b、R1–R7；#5900 关掉的 #5896 第二轮 M1、L1–L7；#5910 关掉的 #5900 第二轮 **H1**、**M-A**、**M-B**（第二版）、L1、L2 和「#5910 核对留下的」几条；推送告警（`credgate_push_refused` / `_failing` / `_ingress`：不是 §5.8 的条目，写在 CRED-GATEWAY.md §7「第一次在内部环境打开远程接法」第 9 步的「hub 的告警通道（P2b）」里，含 #5909 核对第一轮的两条和最后核对的低危、入口与核心超时交替时的迟滞，测试 `TestCredPushAlertIngress`、`TestCredRefusedAlertHoldsAcrossFailedPasses`）；P2b 的管理员导入、个人订阅登录、`put` 探测（#5908）和核心读池子额度（#5903）；P2a 搬运工具的 N1–N4、N8（#5914 的修法随本页这次改动的 PR 落到 master：#5914 合进的是 `credgate-migrate` 分支，那时 #5904 已经把那个分支合进 master，修法没到 master）。
   - 写着「已定」「取舍，不改行为」「已知、不改」的不挡，但要知道它们。最要紧的一条：入口键过了窗口一律挂上，WAF 误伤一份全队文档的放宽时，默认 5 分钟后全队 503——靠下面的 `credgate_push_ingress` 告警发现。
 - **告警**：第 9 步要求的已经到位：hub `/healthz` 上的 `credgate_push`、`credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s`、`credgate_push_refused_oldest_s` 已接进监控；hub 自己的告警通道（P2b，`api/cred_push_alerts.go`）起的 `credgate_push_refused`、`credgate_push_failing`、`credgate_push_ingress`（主题 `core`）配了通知、推得到管理员。代码只把它们写出来、起告警，没人看就等于没有。
 - **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`（本页用到的参数都要有：`migrate` 的 `--source-live`、`--prune`、`--yes`、`--replace-core-key`、`--hub-stopped`、`--hub-url`、`--hub-probe-unsure-ok`、`--hub-sessions-ok`（#5914 的修法，要包含本页这次改动的 PR），`reseal-hub` 的 `--hub-stopped`、`--hub-url`、`--hub-unsure-ok`、`--fingerprint`、`--expect-target-fp`；`ccquota credgate migrate -h` / `reseal-hub -h` 看得到就是有）。理由（§7 第 9 步）：
@@ -142,10 +142,11 @@ WantedBy=multi-user.target
 
 起：`sudo systemctl daemon-reload && sudo systemctl enable --now credgate`；看：`systemctl status credgate`；重启：`sudo systemctl restart credgate`。日志进 journal：`journalctl -u credgate`。
 
-**容器**（hub 的镜像就有 `ccquota`）：用主机网络，核心在容器里也只听 `127.0.0.1`——不用 `-p` 发布端口：容器里听 `0.0.0.0` 是非回环地址，没有 TLS 会拒绝启动。
+**容器**（hub 的镜像就有 `ccquota`，但它的 ENTRYPOINT 固定是 `ccquota hub --addr 0.0.0.0:8787 --db /data/ccquota.db`（`tokenledger/Dockerfile`）：不换入口，`docker run … <镜像> credgate serve` 起来的是一个 hub，不是核心，加上 `--network host` 就在所有网卡的 8787 上开了一个空库的 hub。所以一定要 `--entrypoint ccquota`，后面跟 `credgate serve`，和 `deploy/k8s/credgate/base/deployment.yaml` 的 `command: ["ccquota", "credgate", "serve"]` 一样）：用主机网络，核心在容器里也只听 `127.0.0.1`——不用 `-p` 发布端口：容器里听 `0.0.0.0` 是非回环地址，没有 TLS 会拒绝启动。
 
 ```sh
 docker run -d --name credgate --restart unless-stopped --network host \
+  --entrypoint ccquota \
   --user <核心的 uid>:<gid> --read-only --tmpfs /tmp \
   -v <数据目录>:/data -v <数据目录>/keys:/keys:ro \
   -e CCQUOTA_CREDGATE_LISTEN=127.0.0.1:8790 -e CCQUOTA_CREDGATE_ID=<核心 id> \
@@ -156,7 +157,7 @@ docker run -d --name credgate --restart unless-stopped --network host \
   <hub 的镜像> credgate serve
 ```
 
-日志：`docker logs credgate`。`--network host` 只在 Linux 上是主机的回环；macOS 上用 launchd 那份，不用容器。
+起来以后核对：日志里是 `core <核心 id> listening on 127.0.0.1:8790`，主机上 8787 没有新的监听（有就是起成了 hub，马上 `docker rm -f credgate`）。日志：`docker logs credgate`。`--network host` 只在 Linux 上是主机的回环；macOS 上用 launchd 那份，不用容器。
 
 三份都一样的：不用 fcp-h2 就去掉 `CCQUOTA_FLEET_RELAY_SIGN_KEY_FILE` 那一项（指着一个不存在的文件会读失败）。库在核心第一次启动时建，之后才跑 A0 的 `caller` / `key` 命令（命令在同一台主机上、用核心的用户、加 `--db <数据目录>/credgate.db`）。用 KMS 时去掉 `CCQUOTA_FLEET_CRED_KEY_FILE`，加 KMS 那几项。
 
