@@ -685,7 +685,8 @@ func TestMoveIdentity(t *testing.T) {
 func TestCredMoveTablesClassified(t *testing.T) {
 	notMoved := map[string]string{
 		"credgate_callers": "the core's own (its callers, never the hub's)", "credgate_caller_keys": "the core's own",
-		"credgate_events": "the core's own (its event log)",
+		"credgate_events":    "the core's own (its event log)",
+		"credgate_doc_floor": "the core's own (a hub sets it again on its next pass)",
 	}
 	moved := map[string]bool{}
 	for _, m := range CredMoveTables() {

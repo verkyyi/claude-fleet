@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS credgate_budgets (
   version    INTEGER NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS credgate_doc_floor (
+  half    TEXT PRIMARY KEY,
+  version INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS credgate_events (
   id   INTEGER PRIMARY KEY AUTOINCREMENT,
   at   TEXT NOT NULL,
@@ -317,9 +321,13 @@ func (s *Store) putCredgateDoc(table string, d corestore.Doc) (bool, error) {
 	if d.UpdatedAt.IsZero() {
 		d.UpdatedAt = time.Now()
 	}
-	res, err := s.write.Exec(`INSERT INTO `+table+` (doc_key, body, version, updated_at) VALUES (?, ?, ?, ?)
+	// a version below the table's floor is a read older than a whole pass
+	// the core already took (SetCredgateDocFloor): stale, in the same
+	// statement as the write
+	res, err := s.write.Exec(`INSERT INTO `+table+` (doc_key, body, version, updated_at) SELECT ?, ?, ?, ?
+		WHERE ? >= COALESCE((SELECT version FROM credgate_doc_floor WHERE half = ?), 0)
 		ON CONFLICT(doc_key) DO UPDATE SET body = excluded.body, version = excluded.version, updated_at = excluded.updated_at
-		WHERE `+table+`.version < excluded.version`, d.Key, d.Body, d.Version, cgTime(d.UpdatedAt))
+		WHERE `+table+`.version < excluded.version`, d.Key, d.Body, d.Version, cgTime(d.UpdatedAt), d.Version, table)
 	if err != nil {
 		return false, err
 	}
@@ -394,7 +402,8 @@ func (s *Store) credgateDocs(table, prefix string) ([]corestore.Doc, error) {
 
 func (s *Store) deleteCredgateDoc(table, key string, version int64) (bool, error) {
 	res, err := s.write.Exec(`UPDATE `+table+` SET body = '', version = ?, updated_at = ?
-		WHERE doc_key = ? AND body <> '' AND version < ?`, version, cgTime(time.Now()), key, version)
+		WHERE doc_key = ? AND body <> '' AND version < ?
+		AND ? >= COALESCE((SELECT version FROM credgate_doc_floor WHERE half = ?), 0)`, version, cgTime(time.Now()), key, version, version, table)
 	if err != nil {
 		return false, err
 	}
@@ -442,6 +451,52 @@ func (s *Store) CredgateBudgets(prefix string) ([]corestore.Doc, error) {
 // tombstone stays, as DeleteCredgatePolicy); false when there were none.
 func (s *Store) DeleteCredgateBudget(subject string, version int64) (bool, error) {
 	return s.deleteCredgateDoc("credgate_budgets", subject, version)
+}
+
+// BumpCredgateDoc moves a document from version from to version to, only
+// while it still holds exactly body at from (a compare-and-set: a push that
+// landed in between is never overwritten); table is a document table.
+// false: it no longer does.
+func (s *Store) BumpCredgateDoc(table, key, body string, from, to int64) (bool, error) {
+	if table != "credgate_policies" && table != "credgate_budgets" {
+		return false, fmt.Errorf("no document table %q", table)
+	}
+	res, err := s.write.Exec(`UPDATE `+table+` SET version = ?, updated_at = ?
+		WHERE doc_key = ? AND version = ? AND body = ? AND body <> '' AND version < ?`,
+		to, cgTime(time.Now()), key, from, body, to)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// SetCredgateDocFloor raises a document table's floor to version (never
+// lowers it) and answers the floor now. table is "credgate_policies" or
+// "credgate_budgets". A push or a drop below the floor is refused as stale
+// (putCredgateDoc, deleteCredgateDoc): a hub sets it after a whole pass at
+// version carried every document of that table — any write read before it
+// is older than what the core holds (docs/dev/CRED-GATEWAY.md §5.8 L1).
+func (s *Store) SetCredgateDocFloor(table string, version int64) (int64, error) {
+	if table != "credgate_policies" && table != "credgate_budgets" {
+		return 0, fmt.Errorf("no document table %q", table)
+	}
+	if _, err := s.write.Exec(`INSERT INTO credgate_doc_floor (half, version) VALUES (?, ?)
+		ON CONFLICT (half) DO UPDATE SET version = CASE WHEN excluded.version > credgate_doc_floor.version THEN excluded.version ELSE credgate_doc_floor.version END`,
+		table, version); err != nil {
+		return 0, err
+	}
+	return s.CredgateDocFloor(table)
+}
+
+// CredgateDocFloor is a document table's floor (0: none).
+func (s *Store) CredgateDocFloor(table string) (int64, error) {
+	var v int64
+	err := s.write.QueryRow(`SELECT version FROM credgate_doc_floor WHERE half = ?`, table).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return v, err
 }
 
 // PruneCredgateTombstones deletes the tombstones dropped before before, in

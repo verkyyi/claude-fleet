@@ -54,6 +54,8 @@ const (
 	GWBudgetKeys     = "gw.BudgetKeys"
 	GWBumpPolicy     = "gw.BumpPolicy"
 	GWBumpBudget     = "gw.BumpBudget"
+	GWFloorPolicy    = "gw.FloorPolicy"
+	GWFloorBudget    = "gw.FloorBudget"
 )
 
 // Actions beyond §3.1's list: every other route is signed for "call" (the
@@ -204,6 +206,8 @@ var routeTable = []Route{
 	rt(GWDeleteBudget, "budgets/delete", ActCall, true, scBudW),
 	rt(GWBumpPolicy, "policies/bump", ActCall, true, scPolW),
 	rt(GWBumpBudget, "budgets/bump", ActCall, true, scBudW),
+	rt(GWFloorPolicy, "policies/floor", ActCall, true, scPolW),
+	rt(GWFloorBudget, "budgets/floor", ActCall, true, scBudW),
 	rt(GWEvents, "events", ActCall, true, scEvents),
 	rt(GWRevokeEndpoint, "passes/revoke-endpoint", ActRevoke, true, scMint),
 	rt(GWHoldStale, "passes/hold-stale", ActCall, true, scMint),

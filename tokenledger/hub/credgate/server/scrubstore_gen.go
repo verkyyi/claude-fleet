@@ -45,6 +45,11 @@ func (w *scrubbedStore) BedrockCredentials() ([]corestore.Credential, error) {
 	return o0, w.err("BedrockCredentials", o1)
 }
 
+func (w *scrubbedStore) BumpCredgateDoc(a0 string, a1 string, a2 string, a3 int64, a4 int64) (bool, error) {
+	o0, o1 := w.in.BumpCredgateDoc(a0, a1, a2, a3, a4)
+	return o0, w.err("BumpCredgateDoc", o1)
+}
+
 func (w *scrubbedStore) ClearReauthRequired(a0 string, a1 string, a2 string, a3 time.Time) (bool, error) {
 	o0, o1 := w.in.ClearReauthRequired(a0, a1, a2, a3)
 	return o0, w.err("ClearReauthRequired", o1)
@@ -118,6 +123,11 @@ func (w *scrubbedStore) CredgateCallerKeys(a0 string) ([]corestore.CallerKey, er
 func (w *scrubbedStore) CredgateCallers() ([]corestore.Caller, error) {
 	o0, o1 := w.in.CredgateCallers()
 	return o0, w.err("CredgateCallers", o1)
+}
+
+func (w *scrubbedStore) CredgateDocFloor(a0 string) (int64, error) {
+	o0, o1 := w.in.CredgateDocFloor(a0)
+	return o0, w.err("CredgateDocFloor", o1)
 }
 
 func (w *scrubbedStore) CredgateEventsAfter(a0 int64, a1 int) ([]corestore.Event, error) {
@@ -383,6 +393,11 @@ func (w *scrubbedStore) SetCredentialPool(a0 string, a1 string, a2 string, a3 st
 func (w *scrubbedStore) SetCredentialSource(a0 string, a1 string, a2 string, a3 string, a4 time.Time) error {
 	o0 := w.in.SetCredentialSource(a0, a1, a2, a3, a4)
 	return w.err("SetCredentialSource", o0)
+}
+
+func (w *scrubbedStore) SetCredgateDocFloor(a0 string, a1 int64) (int64, error) {
+	o0, o1 := w.in.SetCredgateDocFloor(a0, a1)
+	return o0, w.err("SetCredgateDocFloor", o1)
 }
 
 func (w *scrubbedStore) SetPlanCapacities(a0 corestore.PlanCapacityCatalog, a1 int64, a2 string, a3 time.Time) (corestore.PlanCapacityRevision, error) {

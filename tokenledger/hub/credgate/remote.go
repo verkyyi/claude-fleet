@@ -507,6 +507,23 @@ func (r *Remote) BudgetBump(ctx context.Context, docs []DocBump) (map[string]int
 	return out, err
 }
 
+// PolicyFloor / BudgetFloor raise a document table's floor to version (never
+// lower it) and answer it: from then on the core refuses a push or a drop
+// below it as stale (ErrStaleDoc). A hub sets it after a pass at version
+// carried every document of that table, then looks once more (§5.8 L1). A
+// core older than this answers 404.
+func (r *Remote) PolicyFloor(ctx context.Context, version int64) (int64, error) {
+	var out int64
+	err := r.call(ctx, GWFloorPolicy, nil, []any{version}, []any{&out})
+	return out, err
+}
+
+func (r *Remote) BudgetFloor(ctx context.Context, version int64) (int64, error) {
+	var out int64
+	err := r.call(ctx, GWFloorBudget, nil, []any{version}, []any{&out})
+	return out, err
+}
+
 // RemoteEvent is one outbox entry the hub pulls.
 type RemoteEvent struct {
 	ID   int64     `json:"id"`
