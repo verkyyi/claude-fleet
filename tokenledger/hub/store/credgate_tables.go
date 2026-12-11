@@ -491,10 +491,11 @@ func (s *Store) SetCredgateDocFloor(table string, version int64) (int64, error) 
 	return s.CredgateDocFloor(table)
 }
 
-// CredgateDocFloor is a document table's floor (0: none).
+// CredgateDocFloor is a document table's floor (0: none) — off the read
+// connections: a hot-path read never queues behind the writer (#5919 review).
 func (s *Store) CredgateDocFloor(table string) (int64, error) {
 	var v int64
-	err := s.write.QueryRow(`SELECT version FROM credgate_doc_floor WHERE half = ?`, table).Scan(&v)
+	err := s.read.QueryRow(`SELECT version FROM credgate_doc_floor WHERE half = ?`, table).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
