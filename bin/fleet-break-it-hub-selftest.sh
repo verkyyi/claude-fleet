@@ -3985,7 +3985,7 @@ drill_hub_move_task_number_collision() {
   credgate_has store/hubmove.go 'p.exec(`UPDATE fleet_tasks SET id = ? WHERE id = ? AND token = ?`, top, n, s.str(cur, "token"))' "the target's other record under a moved number is overwritten, not renumbered" || return 1
   credgate_has store/hubmove.go 'if open && !o.RenumberOpen {' "an open target record is renumbered under its live session" || return 1
   credgate_has store/hubmove.go 'func raiseTaskCounter(' "the target's counter is left below the source's highest number" || return 1
-  credgate_has cmd/ccquota/dbmove.go 'return dbMovePrincipals(ctx, args[1:], out)' "ccquota db has no move-principals" || return 1
+  credgate_has cmd/ccquota/dbmove.go 'return dbMovePrincipals(ctx, args[1:], out)' "the db command has no move-principals" || return 1
   credgate_has api/fleet_accounts.go 'if s.autoAssignOffFor(principal) {' "fleet.auto_assign.<principal>=off is not read" || return 1
   credgate_go '两个 hub 从同一个库分出来后各自发号，人和机器从一边搬到另一边：搬来的会话读到的是自己的 T<n>（目标上同号的别的记录改号、列出；还开着的拒绝，除非 --renumber-open），目标的计数器抬过源的最大号，挂在已退役 endpoint 上的定时任务和 ID 改到重新加入的那台，映射不上 / 不在线 / 两个 / 限额超了一行不写，用量不重复算，重跑什么都不写；按人的 fleet.auto_assign 关掉（go test）' \
     '^(TestHubMove.*|TestDBMovePrincipalsCLI|TestAutoAssignPerson.*)$' ./hub/store ./hub/cmd/ccquota ./hub/api || return 1
