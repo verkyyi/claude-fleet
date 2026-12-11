@@ -44,6 +44,7 @@ var credDocsExempt = map[string]string{
 	"MergeAccount *":                    "account_uuid columns of usage tables (none the documents read)",
 	"TouchHubUser hub_users":            "hub_users.login / last_seen (PersonOrg reads the org)",
 	"TouchHubPrincipal hub_users":       "hub_users.login / last_seen (PersonOrg reads the org)",
+	"TouchSvcToken svc_tokens":          "svc_tokens.last_used (a service's document reads the prefix, expiry and revocation)",
 	// the stamp wakes it only when a row changed (identityChanged inside `if n > 0`): a beat that stamps nothing is no change
 	"NodeHeartbeat endpoints": "identityChanged when the enrolled host / login stamp moved a row",
 	// a trial's document reads its existence and whether it converted; these are its queue's bookkeeping
