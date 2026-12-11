@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS credgate_budgets (
   version    INTEGER NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS credgate_policies_version ON credgate_policies(version);
+CREATE INDEX IF NOT EXISTS credgate_budgets_version ON credgate_budgets(version);
 CREATE TABLE IF NOT EXISTS credgate_doc_floor (
   half    TEXT PRIMARY KEY,
   version INTEGER NOT NULL
