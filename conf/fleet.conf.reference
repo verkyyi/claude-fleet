@@ -1969,6 +1969,16 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 #FLEET_TMP_SWEEP=1            # 0 = never touch the temp dir
 # @label=Temp entry idle days @group=disk @tier=advanced @scope=global @edit=int @unit=days
 #FLEET_TMP_SWEEP_DAYS=3       # remove an entry only when nothing in it changed this long (min 1)
+# Hourly, at any free space, the diskguard tick caps the login's Go build cache: entries
+# unused for GOCACHE_MAX_AGE_HOURS go, then oldest first down to GOCACHE_MAX_GB (never one
+# under 2 hours old, entry files only, never `go clean`) — bin/fleet-gocache-cap.py, log
+# diskguard/gocache-cap.log.
+# @label=Cap the Go build cache @group=disk @tier=advanced @scope=global @edit=bool
+#FLEET_GOCACHE_CAP=1          # 0 = never touch the Go build cache between low-disk reclaims
+# @label=Go cache entry idle hours @group=disk @tier=advanced @scope=global @edit=int @unit=hours
+#FLEET_GOCACHE_MAX_AGE_HOURS=24  # remove an entry Go has not used this long (min 2)
+# @label=Go cache size GB @group=disk @tier=advanced @scope=global @edit=int @unit=GB
+#FLEET_GOCACHE_MAX_GB=8       # then oldest first down to this size; 0 = no size cap
 # Tiers, well before the warn line, sized to the volume (diskguard space_watch, log
 # diskguard/space.log). Under STRIP free: the regenerable build output (node_modules
 # dist build .next .turbo — ignored dirs only, never one another checkout links into)

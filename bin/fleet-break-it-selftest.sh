@@ -31,6 +31,7 @@
 #   cred-log-unrotated                              bin/fleet-credsep.py (rotate_logs, machine enforce / logrotate)
 #   uv-cache-locked                                 bin/mcp-fetch.sh, fleet-cache-reclaim.py (uv_holders)
 #   user-tmp-pileup                                 bin/fleet-tmp-sweep.py, fleet-diskguard.sh (tmp_watch)
+#   gocache-pileup                                  bin/fleet-gocache-cap.py, fleet-diskguard.sh (gocache_watch)
 #   detach-no-console                               bin/fleet-detach.py (diskguard cache_watch, cleanup-idle --now, …)
 #   wedged-socket                                   fleet_socket_heal (fleet-restore.sh, fleet-up.sh)
 #   no-claude-on-path                               bin/fleet-claude.sh, fleet_find_tool
@@ -1074,6 +1075,18 @@ drill_user_tmp_pileup() {
     || { WHY="the diskguard --watch tick no longer runs tmp_watch"; return 1; }
   SECS=$(since "$t0")
   WHAT='临时目录里 3 天没变的条目每小时清掉；socket、会话目录、系统目录不动'
+}
+
+# gocache-pileup: sessions' Go builds wrote 23.5 GB into one login's go-build in a day
+# (a managed Mac, 2026-12-10); Go trims after 5 days and the reclaim runs only under the warn line.
+drill_gocache_pileup() {
+  CAP=120; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-gocache-cap-selftest.py" 2>&1) || { WHY=$(printf '%s' "$out" | grep -m1 'FAIL'); return 1; }
+  sed -n '/^  --watch)/,/;;/p' "$BIN/fleet-diskguard.sh" | grep -q '^    gocache_watch' \
+    || { WHY="the diskguard --watch tick no longer runs gocache_watch"; return 1; }
+  SECS=$(since "$t0")
+  WHAT='Go 构建缓存每小时：24 小时没用的条目删掉，再从最旧的删到 8 GB 以下；2 小时内的不动，不跑 go clean'
 }
 
 # cred-log-unrotated (issue #5883): /var/log/fleet-cred/<login>.log grew to 1.77 GB —
