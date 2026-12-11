@@ -263,6 +263,16 @@ func TestCredFloorCappedNotSet(t *testing.T) {
 		if !s.credPushed.needsFloor(tc.half, v) {
 			t.Fatalf("%s: a floor capped at %d recorded as set at %d", tc.half, f, v)
 		}
+		// asked at v: the next pass at the same v does not ask again (#5919
+		// review — an empty or capped table cost a floor call and a stamps
+		// read every pass)
+		n0 := front.floors.Load()
+		if _, err := s.pushPass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if n := front.floors.Load() - n0; n != 0 {
+			t.Fatalf("%s: a pass at the same version asked the capped floor again (%d calls)", tc.half, n)
+		}
 		return
 	}
 	t.Fatal("no table was empty enough to cap its floor")
@@ -354,5 +364,137 @@ func TestCredEnsureBumpCountsFloorReads(t *testing.T) {
 	}
 	if front.bumps.Load() != bumps0 {
 		t.Fatal("the ensure bumped with no time left for the half after it")
+	}
+}
+
+// #5919's first review.
+
+// TestCredEnsureNoTimeRestoredFailsClosed (#5919 review 1): the core's
+// floors are ahead of the hub's counter — a restored database, here a floor
+// set 1000 ahead so that no document the core holds says it — and the
+// replica restarted: nothing of the core remembered. The core is slow (600
+// ms a call). A new pause is refused by the floor. With no time left to read the floor and no floor this replica
+// saw set, the call is not let through on what the core kept: this call
+// fails, and it is not the core down (svcDispatch goes on). Before, too
+// little time was «stale: trust the core».
+func TestCredEnsureNoTimeRestoredFailsClosed(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	core := remoteCoreFront(t, h, front)
+	s := h.srv
+	paused := credgate.OwnPausedKey("gh:1005", "claude", "mine")
+	if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=2k", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	bumpRoads["pass"](t, s)
+	bumpRoads["pass"](t, s) // the floors are set at this version
+	ahead := seqNow(t, s.Store) + 1000
+	if _, err := s.CredRemote.PolicyFloor(context.Background(), ahead); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CredRemote.BudgetFloor(context.Background(), ahead); err != nil {
+		t.Fatal(err)
+	}
+	s.credForgetSeen() // the replica restarted
+	if err := s.Store.SetFleetSetting(paused, "on", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	front.delay.Store(int64(600 * time.Millisecond))
+	err := s.credDocsEnsure(context.Background(), "gh:1005")
+	if err == nil {
+		t.Fatal("a floor ahead of the counter on a restarted replica, no time to read it: let through on what the core kept")
+	}
+	var down *credDown
+	if errors.As(err, &down) {
+		t.Fatalf("no time to read the floor counted as the core down: %v", err)
+	}
+	if d, _ := core.CredgatePolicy(paused); d != nil {
+		t.Fatal("the pause landed below the floor")
+	}
+	// the pass, with its own time, jumps the counter and lands it
+	front.delay.Store(0)
+	bumpRoads["pass"](t, s)
+	if d, _ := core.CredgatePolicy(paused); d == nil {
+		t.Fatal("the pass did not land the pause past the floor")
+	}
+}
+
+// TestCredFloorReadOldCore (#5919 review 2): a core before #5919 refuses a
+// floor read at 0 (400 args). The hub reads it at 1 there (once refused,
+// from then on), so the ensure still reads the floor and the call goes on;
+// the pass too. Before, the ensure failed on the refusal.
+func TestCredFloorReadOldCore(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	core := remoteCoreFront(t, h, front)
+	s := h.srv
+	logs := captureLogLines(t)
+	front.floorZero0.Store(true)
+	if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=2k", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	bumpRoads["pass"](t, s)
+	bumpRoads["pass"](t, s)
+	if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=500", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	floors0 := front.floors.Load()
+	sameVersionPush(t, front, core, "p:gh:1005", seqNow(t, s.Store), nil)
+	if err := s.credDocsEnsure(context.Background(), "gh:1005"); err != nil {
+		t.Fatalf("an ensure against a core that refuses a floor read at 0: %v", err)
+	}
+	if front.floors.Load() == floors0 {
+		t.Fatal("the ensure never read the floor")
+	}
+	if n := logs.count("refuses a floor read at 0"); n != 1 {
+		t.Fatalf("the old core noted %d times, want once", n)
+	}
+}
+
+// TestCredEnsureFloorReadKeepsPushes (#5919 review, low): the floor read's
+// time leaves room for this half's pushes still to go. A core at 250 ms a
+// call, a floor read at 750 ms, four new pauses on the first half (the first
+// beaten at the same version): with the three pushes after it kept for, too
+// little is left to read the floor — trusted, this replica set it — and the
+// ensure answers. Before, it read the floor and the pushes ran past 2 s.
+func TestCredEnsureFloorReadKeepsPushes(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	core := remoteCoreFront(t, h, front)
+	s := h.srv
+	if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=2k", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	bumpRoads["pass"](t, s)
+	bumpRoads["pass"](t, s)
+	var first string
+	for _, a := range []string{"a", "b", "c", "d"} {
+		k := credgate.OwnPausedKey("gh:1005", "claude", a)
+		if first == "" {
+			first = k
+		}
+		if err := s.Store.SetFleetSetting(k, "on", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := seqNow(t, s.Store)
+	var landed atomic.Bool
+	front.before.Store(func(path string) {
+		if strings.HasSuffix(path, "/floor") {
+			time.Sleep(500 * time.Millisecond)
+		}
+		if strings.Contains(path, "polic") && strings.HasSuffix(path, "/put") && landed.CompareAndSwap(false, true) {
+			if _, err := core.PutCredgatePolicy(corestore.Doc{Key: first, Body: `{"other":1}`, Version: v, UpdatedAt: time.Now()}); err != nil {
+				t.Errorf("the other push: %v", err)
+			}
+		}
+	})
+	front.delay.Store(int64(250 * time.Millisecond))
+	t0 := time.Now()
+	if err := s.credDocsEnsure(context.Background(), "gh:1005"); err != nil {
+		t.Fatalf("an ensure with three pushes after a stale one: %v (after %s)", err, time.Since(t0).Round(time.Millisecond))
+	}
+	if !landed.Load() {
+		t.Fatal("the ensure never pushed a pause")
 	}
 }

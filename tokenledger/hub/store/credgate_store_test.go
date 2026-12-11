@@ -584,3 +584,34 @@ func TestCredgateDocTopIndexed(t *testing.T) {
 		}
 	}
 }
+
+// TestCredgateDocFloorOffTheWriter (#5919 review): the floor read — on the
+// hub's hot path — never queues behind the writer: with the write
+// connection held, it still answers.
+func TestCredgateDocFloorOffTheWriter(t *testing.T) {
+	if os.Getenv("CCQUOTA_DB_URL") != "" {
+		t.Skip("one writer connection is SQLite's")
+	}
+	st := storetest.OpenFleet(t)
+	if _, err := st.SetCredgateDocFloor("credgate_budgets", 7); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := st.DB().Begin() // the writer, held
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	got := make(chan int64, 1)
+	go func() {
+		f, _ := st.CredgateDocFloor("credgate_budgets")
+		got <- f
+	}()
+	select {
+	case f := <-got:
+		if f != 7 {
+			t.Fatalf("floor %d, want 7", f)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the floor read queued behind the writer")
+	}
+}
