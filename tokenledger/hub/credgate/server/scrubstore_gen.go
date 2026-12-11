@@ -130,6 +130,11 @@ func (w *scrubbedStore) CredgateDocFloor(a0 string) (int64, error) {
 	return o0, w.err("CredgateDocFloor", o1)
 }
 
+func (w *scrubbedStore) CredgateDocTop(a0 string) (int64, error) {
+	o0, o1 := w.in.CredgateDocTop(a0)
+	return o0, w.err("CredgateDocTop", o1)
+}
+
 func (w *scrubbedStore) CredgateEventsAfter(a0 int64, a1 int) ([]corestore.Event, error) {
 	o0, o1 := w.in.CredgateEventsAfter(a0, a1)
 	return o0, w.err("CredgateEventsAfter", o1)

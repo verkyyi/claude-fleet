@@ -511,7 +511,11 @@ func (r *Remote) BudgetBump(ctx context.Context, docs []DocBump) (map[string]int
 // lower it) and answer it: from then on the core refuses a push or a drop
 // below it as stale (ErrStaleDoc). A hub sets it after a pass at version
 // carried every document of that table, then looks once more (§5.8 L1). A
-// core older than this answers 404.
+// version more than FloorAhead above the highest the table holds is set to
+// that much (#5916 review M-F1: a floor is the hub's read, never a clock), so
+// the answer may be below version — or above it, when the core's floor is
+// already higher (the hub's counter went back: it jumps past it). A core
+// older than this answers 404.
 func (r *Remote) PolicyFloor(ctx context.Context, version int64) (int64, error) {
 	var out int64
 	err := r.call(ctx, GWFloorPolicy, nil, []any{version}, []any{&out})

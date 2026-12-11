@@ -116,6 +116,7 @@ type CallerStore interface {
 	SetCredgateDocFloor(table string, version int64) (int64, error)
 	BumpCredgateDoc(table, key, body string, from, to int64) (bool, error)
 	CredgateDocFloor(table string) (int64, error)
+	CredgateDocTop(table string) (int64, error)
 
 	// credgate_events
 	AddCredgateEvent(e Event) (int64, error)

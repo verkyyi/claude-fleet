@@ -1482,6 +1482,12 @@ type PushDoc struct {
 	Version int64  `json:"version"`
 }
 
+// bodySHA is a document body's sha256, hex (credgate.DocBump.SHA).
+func bodySHA(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:])
+}
+
 // MaxVersionAhead is how far past the core's clock (in UnixMicro, the hub's
 // version unit) a pushed document's version may run.
 const MaxVersionAhead = time.Hour
@@ -1543,6 +1549,16 @@ func (s *Server) special(name string) (specialFn, bool) {
 			if version > s.cfg.Now().Add(MaxVersionAhead).UnixMicro() {
 				return nil, &badArgs{"a floor past the core's clock"} // it would lock the table
 			}
+			// never far above what the table holds (M-F1): the hub's version
+			// is a counter, not a clock — a floor at «now» would keep every
+			// push out until the hub's counter got there
+			top, err := st.CredgateDocTop(table)
+			if err != nil {
+				return nil, err
+			}
+			if lim := top + credgate.FloorAhead; version > lim {
+				version = lim
+			}
 			now, err := st.SetCredgateDocFloor(table, version)
 			if err != nil {
 				return nil, err
@@ -1572,7 +1588,11 @@ func (s *Server) special(name string) (specialFn, bool) {
 				return nil, err
 			}
 			if !gone {
-				if f, err := st.CredgateDocFloor(table); err == nil && version < f {
+				f, err := st.CredgateDocFloor(table)
+				if err != nil {
+					return nil, err // never «dropped» on a floor it could not read (#5916 review L-4)
+				}
+				if version < f {
 					return nil, corestore.ErrStaleDoc // read before the table's floor
 				}
 			}
@@ -1605,15 +1625,24 @@ func (s *Server) special(name string) (specialFn, bool) {
 					return nil, &badArgs{"a document's version is past the core's clock"}
 				}
 			}
-			word := func(key string, v int64) (int, error) {
-				cur, err := get(key)
-				if err != nil {
-					return 0, err
+			// word: what the core holds under a key, against a bump to v of
+			// the text sha. The same text at v or later is as raised; another
+			// text is newer only ABOVE v — at v itself it may be a push read
+			// at the same version after a write's commit (#5916 review
+			// M-F3: the hub bumps to the version before its read, and a
+			// late write at that version is not newer than the hub's read)
+			word := func(cur *corestore.Doc, sha string, v int64) int {
+				if cur == nil {
+					return credgate.BumpOther // none, or its tombstone: the hub pushes
 				}
-				if cur != nil && cur.Version >= v {
-					return credgate.BumpNewer, nil
+				same := bodySHA(cur.Body) == sha
+				switch {
+				case same && cur.Version >= v:
+					return credgate.BumpRaised
+				case !same && cur.Version > v:
+					return credgate.BumpNewer
 				}
-				return credgate.BumpOther, nil
+				return credgate.BumpOther
 			}
 			out := make(map[string]int, len(docs))
 			for _, d := range docs {
@@ -1624,17 +1653,8 @@ func (s *Server) special(name string) (specialFn, bool) {
 				if err != nil {
 					return nil, err
 				}
-				switch {
-				case cur != nil && cur.Version >= d.Version:
-					out[d.Key] = credgate.BumpNewer
-					continue
-				case cur == nil:
-					out[d.Key] = credgate.BumpOther // none, or its tombstone: the hub pushes
-					continue
-				}
-				sum := sha256.Sum256([]byte(cur.Body))
-				if hex.EncodeToString(sum[:]) != d.SHA {
-					out[d.Key] = credgate.BumpOther
+				if cur == nil || cur.Version >= d.Version || bodySHA(cur.Body) != d.SHA {
+					out[d.Key] = word(cur, d.SHA, d.Version)
 					continue
 				}
 				ok, err := st.BumpCredgateDoc(table, d.Key, cur.Body, cur.Version, d.Version)
@@ -1645,9 +1665,11 @@ func (s *Server) special(name string) (specialFn, bool) {
 					out[d.Key] = credgate.BumpRaised
 					continue
 				}
-				if out[d.Key], err = word(d.Key, d.Version); err != nil { // something landed in between
+				// something landed in between
+				if cur, err = get(d.Key); err != nil {
 					return nil, err
 				}
+				out[d.Key] = word(cur, d.SHA, d.Version)
 			}
 			return encodeOut(nil, out)
 		}
