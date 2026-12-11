@@ -335,8 +335,27 @@ func (s *Server) svcStandingDoc(pid string) (*credgate.ServiceStanding, error) {
 		return nil, err
 	}
 	out := &credgate.ServiceStanding{Enabled: p.Enabled}
+	// A token that ended (revoked, or expired) longer than a pass lives
+	// before the service's latest token event is left out: every pass it
+	// minted has ended too, and a prefix the document lacks is refused
+	// («gone») as an ended one is — so the document does not grow with every
+	// token a service ever had (#5924 review). The cut is the database's own
+	// times, never the clock: the same rows give the same document.
+	var latest time.Time
+	for _, t := range toks {
+		if t.Created.After(latest) {
+			latest = t.Created
+		}
+		if t.RevokedAt != nil && t.RevokedAt.After(latest) {
+			latest = *t.RevokedAt
+		}
+	}
+	cut := latest.Add(-SessionCredTTL)
 	for _, t := range toks {
 		if t.Principal != p.ID {
+			continue
+		}
+		if end := svcTokenEnd(t); end != nil && end.Before(cut) {
 			continue
 		}
 		if out.Tokens == nil {
@@ -345,6 +364,15 @@ func (s *Server) svcStandingDoc(pid string) (*credgate.ServiceStanding, error) {
 		out.Tokens[t.Prefix] = credgate.ServiceToken{Expires: utcTime(t.Expires), Revoked: utcTime(t.RevokedAt)}
 	}
 	return out, nil
+}
+
+// svcTokenEnd is when t stopped opening the door (its revocation, else its
+// expiry), nil while it may still.
+func svcTokenEnd(t store.SvcToken) *time.Time {
+	if t.RevokedAt != nil {
+		return t.RevokedAt
+	}
+	return t.Expires
 }
 
 // utcTime is t in UTC to the second (nil stays nil): a document's text must
