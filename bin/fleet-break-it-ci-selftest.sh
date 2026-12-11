@@ -1405,7 +1405,8 @@ PYEOF
     || { WHY="could not cut the two steps out of the workflows"; rm -rf "$d"; return 1; }
   grep -q 'timeout -k 5 60 docker buildx imagetools inspect "\$REPO:\$tag" 2>&1 >/dev/null' "$d/tools.sh" \
     && grep -q 'timeout -k 10 360 docker buildx build ' "$d/tools.sh" \
-    && grep -q 'timeout -k 15 1380 python3 bin/fleet-registry-copy.py .*--deadline 1320' "$d/mirror.sh" \
+    && grep -q 'timeout -k 15 1380 python3 bin/fleet-registry-copy.py ' "$d/mirror.sh" \
+    && grep -q -- '--deadline 1320 ' "$d/mirror.sh" \
     || { WHY="a registry call of the train has no timeout of its own: a hang holds the job to its 30 minutes"; rm -rf "$d"; return 1; }
   # the copy itself (layer by layer, resumable) is bin/fleet-registry-copy-selftest.py's;
   # here the step around it: its exits read right, its result held to ECR's digest
@@ -1445,7 +1446,8 @@ esac
 SH
   printf '#!/bin/bash\nexit 0\n' > "$d/bin/sleep"
   # macOS has no coreutils `timeout` (the steps run on ubuntu-24.04 only): the drill's own
-  command -v timeout >/dev/null 2>&1 || printf '%s\n' '#!/bin/bash' '[ "$1" != -k ] || shift 2' 'exec perl -e '"'"'alarm shift; exec @ARGV or exit 127'"'"' "$@"' > "$d/bin/timeout"
+  # (coreutils' own exit on a cut: 124)
+  command -v timeout >/dev/null 2>&1 || printf '%s\n' '#!/bin/bash' '[ "$1" != -k ] || shift 2' 'exec perl -e '"'"'$t=shift; $p=fork; if(!$p){exec @ARGV or exit 127} $SIG{ALRM}=sub{kill "TERM",$p; waitpid $p,0; exit 124}; alarm $t; waitpid $p,0; exit($?>>8)'"'"' "$@"' > "$d/bin/timeout"
   chmod +x "$d/bin/"*
   tag=$(bash "$root/extras/managed-node/tools-tag.sh") || { WHY="tools-tag.sh named no tag"; rm -rf "$d"; return 1; }
   tools() {   # <look> [push] — the tools step; sets rc
