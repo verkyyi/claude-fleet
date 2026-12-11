@@ -109,7 +109,7 @@ func TestCredIngressLogDue(t *testing.T) {
 		{2 * time.Second, true, true}, // passed the window
 		{3 * time.Second, true, false},
 		{credIngressLogEvery + time.Second, true, false},
-		{credIngressLogEvery + 3 * time.Second, true, true},
+		{credIngressLogEvery + 3*time.Second, true, true},
 	}
 	for i, s := range steps {
 		if got := p.credIngressLogDue("policy k", s.warn, t0.Add(s.after)); got != s.due {

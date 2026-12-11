@@ -800,7 +800,7 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
   - ~~**M-B（中危）：核心慢时尾部仍会饿死。**~~ #5910 第一版只关了一部分（按到期先后排、失败的退避排到最后、全队的只在同一时刻时优先），第二版关了（见下「#5910 核对留下的」M-B（续））。
   - ~~L1（低）：入口那趟跳过 `passSaw`。~~ #5910 关：照跑，入口键当未知（`TestCredIngressKeepsAddingHolds` 最后一段）。
   - ~~L2（低）：没有核心码的 401 / 403 / 413 算入口答，和旧句矛盾。~~ #5900 改了句子；#5910 定下来这样留着，理由见上「核心不答不算拒收」。
-  - 低（仍开着，照记）：闸门开着时，一个入口拒的、不相干的键让管理写入（`credPushPaths` 同步推的那一趟）报错；每一趟每个入口键一行日志，键多时日志多。
+  - ~~低：闸门开着时，一个入口拒的、不相干的键让管理写入（`credPushPaths` 同步推的那一趟）报错；每一趟每个入口键一行日志，键多时日志多。~~ #5917 关：同步推那一趟以 `credIngress` 结束时，入口答的键和核心拒的键一样过 `credRefusedTouched`（`pushForWrite` → `credWithIngress`，`api/cred_push_ingresslog.go`）——只有这次写入改动了的那份（写入前后翻译出来的正文不同）才撤销、答 503，不相干的只记一行；入口键的日志按键限流（`credIngressLogDue`）：出现时一行、过窗口时一行 WARNING，之后同一个键最多 `credIngressLogEvery`（10 分钟）一行，不再每趟每键一行；键不再被入口挡、又回来，立刻再说一次。告警、`/healthz`、暂挂的钟照旧（只动日志）。闸门外的 ack 写入（`credAckPaths`）这时仍答 202 加 `credgate_warning`——它不撤销，说的是「还没到核心」，没改。测试：`TestCredPushGateUnrelatedIngress`（不相干的写入 200 且留着；写的正是入口挡的那份时 503、撤销）、`TestCredIngressLogPerKey`（窗口内 5 趟 1 行、过窗口 5 趟 1 行 WARNING、键走了又回来再 1 行）、`TestCredIngressLogDue`；BREAK-IT `credgate-gate-unrelated-ingress`。
   **#5910 核对留下的**（线上不变；H1、M-A、L1、L2 确认关了）：
   - ~~**M-B（中危，续）：退避的键没拿出队列。**~~ #5910 第二版关：退避中的键这一趟不声明；被整趟截止时间截断的调用也算一次失败、进退避；声明并发、最多 8 个在飞（见上「在用通行证」；`TestCredHoldTimeoutsBackOff` 的两个子测试：6 个、16 个挂住的键，正常的每趟都在 TTL 内续上，恢复后挂住的在自己的 TTL 内续上）。原来退避只把失败的键排到后面，12–18 个之前挂过、一直挂住的键能占满每趟的头部，后面正常的暂挂过了 TTL 失效（fail open）；被截断的调用不退避。
   - ~~入口的钟没有读序保护。~~ #5910 第二版关：`sawIngress` 带这一趟的读时间，比已记的早就什么都不改（`TestCredIngressClockReadOrder`）；重启从头数，写在上面。
@@ -1230,7 +1230,7 @@ hub/api 里原来的函数名多数留作一行的转发（`sessionBindChoices`�
 - 套餐额度（`applyTmPlan`）没有翻译进预算文档。
 - 用量行的 repo / issue 盖戳（声明带 `task`）。
 - 旧（非远程）模式下未知服务主体的预算主体。
-- 守卫 (b) 组剩下的：hub 自己的任务执行器 / 服务运行通行证行（svc_runner.go、task_runner.go；⑤a 之后只剩内嵌那一条路，见 ⑤a 实现记录），和 `Server.Vault` 字段本身（④ 实现记录）。
+- 守卫 (b) 组剩下的：hub 自己的任务执行器 / 服务运行通行证行（svc_runner.go、task_runner.go；⑤a 之后只剩内嵌那一条路，见 ⑤a 实现记录），和 `Server.Vault` 字段本身（④ 实现记录）。**不挡打开远程**（#5917 核过代码）：远程接法下两种通行证都由核心签、行在核心的库里，结束时由核心吊销，hub 不写、不读、不签——服务运行在 `api/svc_runner.go` 的 `s.CredRemote != nil` 分支走 `s.cred().MintPass`，结束走 `hubPassEndRemote`（`api/cred_remote.go`：核心的 `RevokePass` + `ForgetPass`）；任务执行器 `runnerPass` 在远程时直接转 `runnerPassRemote`（`MintPass`），`runnerPassEnd` 转 `hubPassEndRemote`。两个文件里各 3 处 hub 的 `Store` 调用（`AddSessionCred`、`RevokeSessionCred`、`SessionCredByID`）都在这些分支返回之后、或 `else` 里，只有内嵌走得到；内嵌本来就由 hub 管这些行，留着是因为它和 `MintPass` 不逐字节一样（⑤a 实现记录）。测试：`TestRemoteHubPass`（远程下任务执行器和服务运行的通行证行在核心的库、hub 的表里没有，结束后在核心是 revoked）、`TestRemoteSvcPassMintFails`；守卫的计数在 `api/cred_core_guard_test.go`（两个文件各 `Store: 3`，旁边写着「EMBEDDED」）。剩下的这一项是内嵌那条路的清理，不是远程的缺口。
 - ~~hub 自己封存的旧密文从保险箱 key 迁到 `CCQUOTA_FLEET_HUB_SEAL_KEY`（④ 只留了接口，§8 第 8 条）~~：P2a 做了（`ccquota credgate reseal-hub`，§7「P2a 重新封存 hub 自己的密文」）。
 - `svc_creds.go`、`svc_pass.go` 的删除（P2，§6）。
 - 远程来源的「暂停」文案。
