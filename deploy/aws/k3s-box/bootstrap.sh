@@ -53,6 +53,13 @@
 #   CLUSTER_NAME         aws-k3s (the name fleet-ops and the hub's fleet.clusters say)
 #   OPS_FOLLOW           1 (default): every apply re-renders fleet-ops on MANAGED_NODE_IMAGE
 #                        (claude-fleet#5810); 0 leaves it on the image it has
+#   CREDGATE_REMOTE      0 (default): the hub keeps its embedded credential gateway core,
+#                        byte for byte as before. 1: overlays/aws-k3s-credgate-remote — the
+#                        hub and fleet-credproxy call the core (deploy/k8s/credgate, applied
+#                        by a person beforehand), the hub's env loses the vault / pass /
+#                        relay-signing keys, and every apply first moves the core onto
+#                        HUB_IMAGE (one tag for all three). Back to 0 = back to embedded
+#                        (docs/dev/CREDGATE-CUTOVER.md B · R2)
 #   USER_POD_REQUESTS    cpu=50m,memory=512Mi       USER_POD_LIMITS  disk=20Gi
 #                        (measured idle use, claude-fleet#5793 — README «Cost»)
 #   USER_POD_RUNTIME     image (default: a pod's runtime is its image's, moved by a pod
@@ -91,6 +98,9 @@ USER_POD_RUNTIME=${USER_POD_RUNTIME:-image}
 SECRETS_DIR=${SECRETS_DIR:-/etc/fleet-core/secrets}
 MANAGED_NODE_IMAGE=${MANAGED_NODE_IMAGE:-}
 WORKERS=${WORKERS:-$([ -n "$MANAGED_NODE_IMAGE" ] && echo 1 || echo 0)}
+CREDGATE_REMOTE=${CREDGATE_REMOTE:-0}
+# the keys a remote hub must not hold (deploy/k8s/credgate/README.md «从 hub 上拿掉»)
+CREDGATE_CORE_KEYS='CCQUOTA_FLEET_(CRED_KEY|CRED_KEY_FILE|CRED_KMS_KEY_ID|SESSION_CRED_KEY|SESSION_CRED_KEY_PREV|RELAY_SIGN_KEY|RELAY_SIGN_KEY_PREV)'
 
 say() { printf '[fleet-core] %s\n' "$*" >&2; }
 die() { say "ERROR: $*"; exit 1; }
@@ -104,6 +114,7 @@ need_settings() {
   case $MANAGED_NODE_IMAGE in ''|*@sha256:*) ;; *) die "MANAGED_NODE_IMAGE must be pinned by digest (…@sha256:…)" ;; esac
   case $USER_POD_RUNTIME in image|sidecar) ;; *) die "USER_POD_RUNTIME is image or sidecar, not '$USER_POD_RUNTIME'" ;; esac
   case $STORAGE_CLASS in local-path|gp3) ;; *) die "STORAGE_CLASS is local-path or gp3, not $STORAGE_CLASS" ;; esac
+  case $CREDGATE_REMOTE in 0|1) ;; *) die "CREDGATE_REMOTE is 0 or 1, not '$CREDGATE_REMOTE'" ;; esac
   [ -f "$OVERLAY/kustomization.yaml" ] || die "no overlay at $OVERLAY (REPO_DIR=$REPO_DIR)"
 }
 
@@ -421,9 +432,15 @@ ensure_secrets() {
   # the two the box generated
   local env=$S/.site-env.rendered
   ( umask 077
-    [ -f "$S/site.env" ] && grep -E '^[A-Z][A-Z0-9_]*=' "$S/site.env"
+    # CREDGATE_REMOTE=1: the vault, pass and relay-signing keys live on the core
+    # only — never in the hub's environment (they stay in SECRETS_DIR for R2)
+    if [ "$CREDGATE_REMOTE" = 1 ]; then
+      [ -f "$S/site.env" ] && grep -E '^[A-Z][A-Z0-9_]*=' "$S/site.env" | grep -vE "^$CREDGATE_CORE_KEYS=" || true
+    else
+      [ -f "$S/site.env" ] && grep -E '^[A-Z][A-Z0-9_]*=' "$S/site.env"
+    fi
     printf 'CCQUOTA_FLEET_CREDPROXY_TOKEN=%s\n' "$(cat "$S/credproxy-token")"
-    printf 'CCQUOTA_FLEET_SESSION_CRED_KEY=%s\n' "$(cat "$S/session-cred-key")"
+    [ "$CREDGATE_REMOTE" = 1 ] || printf 'CCQUOTA_FLEET_SESSION_CRED_KEY=%s\n' "$(cat "$S/session-cred-key")"
   ) > "$env"
   sec fleet-hub ccquota-site-env --from-env-file="$env"
   rm -f "$env"
@@ -454,7 +471,7 @@ render() {
   if [ "$WORKERS" = 0 ]; then
     sed -i.bak '/^  - workers$/d' "$tree/k8s/overlays/aws-k3s/kustomization.yaml"
   fi
-  k kustomize "$tree/k8s/overlays/aws-k3s" \
+  k kustomize "$tree/k8s/overlays/$(render_overlay)" \
     | sed -e "s#ecr.invalid/fleet/ccquota:set-by-deploy#$HUB_IMAGE#g" \
           -e "s#ecr.invalid/fleet/managed-node:set-by-deploy#${MANAGED_NODE_IMAGE:-ecr.invalid/fleet/managed-node:set-by-deploy}#g" \
           -e "s#acme@example.invalid#$ACME_EMAIL#g" \
@@ -467,6 +484,36 @@ render() {
   origin_ingress
   credproxy_ingress
   ga_cert_sync
+}
+
+# render_overlay: the overlay directory bootstrap renders (CREDGATE_REMOTE)
+render_overlay() {
+  case $CREDGATE_REMOTE in
+    0) echo aws-k3s ;;
+    1) echo aws-k3s-credgate-remote ;;
+    *) die "CREDGATE_REMOTE is 0 or 1, not $CREDGATE_REMOTE" ;;
+  esac
+}
+
+# credgate_follow (CREDGATE_REMOTE=1): the core a person applied
+# (deploy/k8s/credgate) must be there with every Secret the remote wiring names,
+# and moves onto HUB_IMAGE BEFORE the hub — hub, core and proxy run one tag
+# (deploy/k8s/credgate/README.md «版本»). Anything missing refuses the apply:
+# a hub rolled onto the remote wiring with no core to call serves nothing.
+credgate_follow() {
+  [ "$CREDGATE_REMOTE" = 1 ] || return 0
+  local miss=""
+  k -n fleet-hub get deploy ccquota-credgate >/dev/null 2>&1 || miss="$miss fleet-hub/deploy/ccquota-credgate"
+  k -n fleet-hub get secret ccquota-credgate-hub >/dev/null 2>&1 || miss="$miss fleet-hub/secret/ccquota-credgate-hub"
+  k -n fleet-hub get configmap ccquota-credgate-ca >/dev/null 2>&1 || miss="$miss fleet-hub/configmap/ccquota-credgate-ca"
+  if [ "$WORKERS" = 1 ]; then
+    k -n fleet-workers get secret ccquota-credgate-credproxy >/dev/null 2>&1 || miss="$miss fleet-workers/secret/ccquota-credgate-credproxy"
+    k -n fleet-workers get configmap ccquota-credgate-ca >/dev/null 2>&1 || miss="$miss fleet-workers/configmap/ccquota-credgate-ca"
+  fi
+  [ -z "$miss" ] || die "CREDGATE_REMOTE=1 but missing:$miss (deploy/k8s/credgate/README.md)"
+  say "credgate: the core → $HUB_IMAGE"
+  k -n fleet-hub set image deploy/ccquota-credgate credgate="$HUB_IMAGE" >/dev/null
+  k -n fleet-hub rollout status deploy/ccquota-credgate --timeout=5m
 }
 
 # EDGE_TRUSTED_IPS: traefik keeps those sources' X-Forwarded-* (the line is
@@ -603,7 +650,8 @@ apply_overlay() {
   if grep -q 'ecr.invalid' "$out"; then die "a placeholder image is left in the render"; fi
   # the pull secret before the pods that need it
   /usr/local/sbin/fleet-ecr-pull.sh || say "WARN: the ECR pull secret could not be refreshed (instance role?)"
-  say "apply: deploy/k8s/overlays/aws-k3s → $HUB_IMAGE"
+  credgate_follow
+  say "apply: deploy/k8s/overlays/$(render_overlay) → $HUB_IMAGE"
   k apply -f "$out"
   rm -f "$out"
   k -n fleet-hub rollout status deploy/ccquota-hub --timeout=10m

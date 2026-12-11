@@ -235,6 +235,26 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 最多 30 秒，核对时等够 30 秒再看。示例 `networkpolicy.yaml` 只放行同一命名空间里 `app: ccquota-hub` /
 `app: ccquota-credproxy` 的 pod；另一个命名空间里的中心代理要指核心，得在那里加一条 `namespaceSelector`。
 
+### AWS k3s 盒子：一个开关，`CREDGATE_REMOTE`
+
+盒子每趟列车都由 `deploy/aws/k3s-box/bootstrap.sh apply` 重新渲染公开的 `overlays/aws-k3s`，
+还会把通行证 key 写进 `ccquota-site-env`——所以上面两张表**不能**只用 `kubectl set env` 改，
+下一次合并就会退回内嵌（远程 hub 拒绝 `CCQUOTA_FLEET_HUB_QUOTA=direct`，起不来；代理指回 hub）。
+盒子的 `deploy.env` 写 `CREDGATE_REMOTE=1`，`bootstrap.sh` 就改渲染
+[`overlays/aws-k3s-credgate-remote`](../overlays/aws-k3s-credgate-remote/kustomization.yaml)
+（`aws-k3s` 加上 [`components/credgate-remote`](../components/credgate-remote/kustomization.yaml)，
+即上面两张表，key 都从下面这几个对象来，组件里没有一个值）：
+
+- `fleet-hub/ccquota-credgate-hub`（`sign-key` · `core-key` · `seal-key`）、`fleet-workers/ccquota-credgate-credproxy`
+  （`claims-key` · `core-key`）——首次上线第 5 步，中心代理那份放在它自己的命名空间；
+- `ConfigMap/ccquota-credgate-ca`（`ca.crt`），`fleet-hub` 和 `fleet-workers` 各一份；
+- 核心用默认 id `credgate`（核心的覆盖层不设 `CCQUOTA_CREDGATE_ID`），地址 `https://ccquota-credgate.fleet-hub.svc`。
+
+开关打开时 `bootstrap.sh` 还：不把保险箱 / 通行证 / 转发签名 key 放进 `ccquota-site-env`（`SECRETS_DIR` 里的文件
+留着，回内嵌要用）；核心或上面任一对象缺了就拒绝 apply、点名缺的；齐了**先**把核心换到 `HUB_IMAGE`、等它滚完，
+再 apply hub——三者同一个 tag 从此是自动的。开关回 `0` 就是回内嵌（[CREDGATE-CUTOVER.md](../../../docs/dev/CREDGATE-CUTOVER.md)
+R2 第 5 步），`0` 时渲染和环境逐字节照旧。BREAK-IT `credgate-remote-train-reverts`。
+
 ### 告警（第一次打开之前必须接好）
 
 §5.8 的检查项：hub 的 `/healthz` 在远程接法下多出 `credgate_push`（ok / behind）、

@@ -31,6 +31,9 @@
 #   cluster-ops-image-stale  deploy/aws/k3s-box/bootstrap.sh (apply_ops) + bin/fleet-hub-aws-deploy.sh (node-image) +
 #                            extras/managed-node/render.py (ops_resources) (issue #5810)
 #   node-lost-stale          tokenledger/hub/api/fleet_alerts.go (clearUnwatchedNodeLost) (issue #5810)
+#   credgate-remote-train-reverts deploy/aws/k3s-box/bootstrap.sh (CREDGATE_REMOTE: render_overlay,
+#                            credgate_follow, ensure_secrets) + deploy/k8s/overlays/aws-k3s-credgate-remote +
+#                            deploy/k8s/components/credgate-remote (2026-12-11)
 #   pod-every-stable-at-once tokenledger/hub/api/fleet_pod_channel.go + fleet_release_canary.go (followerStable) +
 #                            tokenledger/agent/node_cluster_reading.go (nodeName) (2026-12-03)
 #   pod-switched-mid-task    tokenledger/hub/api/fleet_pod_channel.go (podWaveStep held) +
@@ -1087,6 +1090,111 @@ PY
   ' 2>&1) || { WHY="apply_ops: $out"; return 1; }
   SECS=$(since "$t0")
   WHAT="盒子每次 apply（列车换模板镜像那一步也是）把 fleet-ops 重新渲染到 MANAGED_NODE_IMAGE：主机名 aws-k3s、ecr-pull、fleet-control、等它滚完；没 Secret 不动（${out}）"
+}
+
+# credgate-remote-train-reverts (2026-12-11): the box renders the PUBLIC
+# overlays/aws-k3s on every train, and bootstrap.sh writes the pass key into the
+# hub's environment each time — a hub switched to the remote credential gateway
+# core by hand (kubectl set env) went back to its embedded wiring, or would not
+# start at all (a remote hub refuses CCQUOTA_FLEET_HUB_QUOTA=direct), on the next
+# merge; the proxy went back to asking a hub that no longer answers it. Now one
+# deploy.env switch, CREDGATE_REMOTE=1: bootstrap renders
+# overlays/aws-k3s-credgate-remote, keeps the core's keys out of the hub's
+# environment, refuses with no core / Secret, and moves the core onto HUB_IMAGE
+# before the hub. Driven with a stand-in kubectl; the render half with kubectl
+# kustomize when it is here.
+drill_credgate_remote_train_reverts() {
+  CAP=60
+  local t0 f d out rendered=""
+  t0=$(now)
+  f="$ROOT/deploy/aws/k3s-box/bootstrap.sh"
+  d="$WORK/credgate-remote"; mkdir -p "$d/secrets"
+  { sed -n '/^CREDGATE_CORE_KEYS=/p' "$f"
+    for fn in gen from_ssm ensure_secrets render_overlay credgate_follow; do sed -n "/^$fn() {/,/^}\$/p" "$f"; done
+  } > "$d/fn.sh"
+  for fn in ensure_secrets render_overlay credgate_follow; do
+    grep -q "^$fn() {" "$d/fn.sh" || { WHY="bootstrap.sh has no $fn"; return 1; }
+  done
+  awk '/^apply_overlay\(\) \{$/,/^\}$/' "$f" | grep -nE 'credgate_follow$|k apply -f "\$out"' | cut -d: -f2- | tr -d ' ' | tr '\n' ' ' \
+    | grep -q '^credgate_follow kapply' || { WHY="apply_overlay does not move the core before it applies the hub"; return 1; }
+  for s in viewer-token replica-token credproxy-token session-cred-key cred-key db-url account-key ssh-ca ssh-host-ca; do
+    printf 'v-%s' "$s" > "$d/secrets/$s"
+  done
+  printf 'CCQUOTA_SITE=1\nCCQUOTA_FLEET_SESSION_CRED_KEY=s\nCCQUOTA_FLEET_RELAY_SIGN_KEY=r\nCCQUOTA_FLEET_CRED_KEY=c\nCCQUOTA_FLEET_SESSION_CRED_KEY_PREV=p\n' > "$d/secrets/site.env"
+  out=$(cd "$d" && SECRETS_DIR="$d/secrets" OVERLAY="$d" HUB_IMAGE="x.example/ccquota@sha256:$D64" bash -c '
+    set -euo pipefail
+    say() { :; }; die() { echo "die: $*" >> calls; exit 3; }
+    k() {
+      echo "k $*" >> calls
+      case "$*" in
+        *"create secret generic ccquota-site-env"*) for a in "$@"; do case $a in --from-env-file=*) cp "${a#--from-env-file=}" "site-env.$MODE";; esac; done ;;
+        "-n "*" get "*) n=$(echo "$*" | tr " /" "__"); [ -f "has.$n" ] ;;
+        *) : ;;
+      esac
+    }
+    . ./fn.sh
+    for MODE in 0 1; do export MODE; CREDGATE_REMOTE=$MODE WORKERS=1 ensure_secrets; done
+    for k in CCQUOTA_FLEET_SESSION_CRED_KEY CCQUOTA_FLEET_RELAY_SIGN_KEY; do
+      grep -q "^$k=" site-env.0 || { echo "CREDGATE_REMOTE=0 lost $k from the hub env"; exit 1; }
+    done
+    grep -qE "^CCQUOTA_FLEET_(CRED_KEY|SESSION_CRED_KEY|SESSION_CRED_KEY_PREV|RELAY_SIGN_KEY)=" site-env.1 && { echo "CREDGATE_REMOTE=1 left a core key in the hub env: $(cut -d= -f1 site-env.1 | tr "\n" " ")"; exit 1; }
+    grep -q "^CCQUOTA_SITE=1$" site-env.1 && grep -q "^CCQUOTA_FLEET_CREDPROXY_TOKEN=" site-env.1 || { echo "CREDGATE_REMOTE=1 dropped the rest of site.env"; exit 1; }
+    [ "$(CREDGATE_REMOTE=0 render_overlay)" = aws-k3s ] && [ "$(CREDGATE_REMOTE=1 render_overlay)" = aws-k3s-credgate-remote ] || { echo "render_overlay"; exit 1; }
+    : > calls; CREDGATE_REMOTE=0 WORKERS=1 credgate_follow; [ ! -s calls ] || { echo "CREDGATE_REMOTE=0 touched the core: $(cat calls)"; exit 1; }
+    touch has.-n_fleet-hub_get_deploy_ccquota-credgate has.-n_fleet-hub_get_configmap_ccquota-credgate-ca \
+          has.-n_fleet-workers_get_secret_ccquota-credgate-credproxy has.-n_fleet-workers_get_configmap_ccquota-credgate-ca
+    : > calls; (CREDGATE_REMOTE=1 WORKERS=1 credgate_follow) && { echo "applied with no ccquota-credgate-hub"; exit 1; }
+    grep -q "die: .*fleet-hub/secret/ccquota-credgate-hub" calls || { echo "the refusal does not name the missing Secret: $(cat calls)"; exit 1; }
+    grep -q "set image" calls && { echo "moved the core before refusing"; exit 1; }
+    touch has.-n_fleet-hub_get_secret_ccquota-credgate-hub
+    : > calls; CREDGATE_REMOTE=1 WORKERS=1 credgate_follow
+    grep -q "^k -n fleet-hub set image deploy/ccquota-credgate credgate=$HUB_IMAGE\$" calls || { echo "core not moved onto HUB_IMAGE: $(cat calls)"; exit 1; }
+    grep -q "rollout status deploy/ccquota-credgate" calls || { echo "did not wait for the core"; exit 1; }
+    echo ok
+  ' 2>&1) || { WHY="bootstrap: $out"; return 1; }
+  if command -v kubectl >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
+    for o in aws-k3s aws-k3s-credgate-remote; do
+      kubectl kustomize "$ROOT/deploy/k8s/overlays/$o" \
+        | python3 -c 'import json,sys,yaml; print(json.dumps([o for o in yaml.safe_load_all(sys.stdin) if o]))' > "$d/$o.json" \
+        || { WHY="kubectl kustomize overlays/$o"; return 1; }
+    done
+    out=$(python3 - "$d/aws-k3s.json" "$d/aws-k3s-credgate-remote.json" <<'PY'
+import json, sys
+def dep(items, name):
+    return [i for i in items if i["kind"] == "Deployment" and i["metadata"]["name"] == name][0]["spec"]["template"]["spec"]
+def env(spec, c):
+    return {e["name"]: e for e in [x for x in spec["containers"] if x["name"] == c][0].get("env", [])}
+def ref(e):
+    s = e.get("valueFrom", {}).get("secretKeyRef")
+    return s and "%s/%s" % (s["name"], s["key"])
+off, on = (json.load(open(p)) for p in sys.argv[1:3])
+bad = []
+h0, h1 = env(dep(off, "ccquota-hub"), "ccquota"), env(dep(on, "ccquota-hub"), "ccquota")
+if h0.get("CCQUOTA_FLEET_HUB_QUOTA", {}).get("value") != "direct" or "CCQUOTA_FLEET_CRED_KEY_FILE" not in h0:
+    bad.append("the embedded render changed")
+if "CCQUOTA_FLEET_CRED_KEY_FILE" in h1: bad.append("remote hub still has CCQUOTA_FLEET_CRED_KEY_FILE")
+if any(v.get("name") == "cred-key" for v in dep(on, "ccquota-hub").get("volumes", [])): bad.append("remote hub still mounts cred-key")
+if h1.get("CCQUOTA_FLEET_HUB_QUOTA", {}).get("value") != "core": bad.append("remote hub quota %s" % h1.get("CCQUOTA_FLEET_HUB_QUOTA"))
+if h1.get("CCQUOTA_FLEET_CREDGATE_URL", {}).get("value", "").split("://")[0] != "https": bad.append("remote hub core url not https")
+for k, want in [("CCQUOTA_FLEET_CREDGATE_KEY", "ccquota-credgate-hub/core-key"), ("CCQUOTA_FLEET_CREDGATE_SIGN_KEY", "ccquota-credgate-hub/sign-key"),
+                ("CCQUOTA_FLEET_HUB_SEAL_KEY", "ccquota-credgate-hub/seal-key")]:
+    if ref(h1.get(k, {})) != want: bad.append("remote hub %s from %s" % (k, ref(h1.get(k, {}))))
+p1 = env(dep(on, "fleet-credproxy"), "credproxy")
+if not p1.get("CCQUOTA_CREDPROXY_HUB_URL", {}).get("value", "").startswith("https://ccquota-credgate."): bad.append("proxy still asks %s" % p1.get("CCQUOTA_CREDPROXY_HUB_URL"))
+for k, want in [("CCQUOTA_FLEET_CREDPROXY_TOKEN", "ccquota-credgate-credproxy/core-key"), ("CCQUOTA_CREDPROXY_CLAIMS_KEY", "ccquota-credgate-credproxy/claims-key")]:
+    if ref(p1.get(k, {})) != want: bad.append("proxy %s from %s" % (k, ref(p1.get(k, {}))))
+for name, c, e in [("ccquota-hub", "ccquota", h1), ("fleet-credproxy", "credproxy", p1)]:
+    if "/etc/credgate-ca" not in e.get("SSL_CERT_DIR", {}).get("value", ""): bad.append("%s does not trust the core's CA" % name)
+print("; ".join(bad) or "ok")
+sys.exit(1 if bad else 0)
+PY
+) || { WHY="render: $out"; return 1; }
+    rendered="；渲染一半：overlays/aws-k3s 原样（内嵌），aws-k3s-credgate-remote 的 hub 没有保险箱 key、HUB_QUOTA=core、调用方 key / 声明 / 封存 key 来自 ccquota-credgate-hub、信核心的 CA，代理指核心、key 来自 ccquota-credgate-credproxy"
+  else
+    rendered="；渲染一半：此处没有 kubectl / PyYAML，未跑"
+  fi
+  SECS=$(since "$t0")
+  WHAT="CREDGATE_REMOTE=0 时 hub 的环境照旧带通行证 / 转发签名 key、不碰核心；=1 时这几把 key 一把都不进 hub 的环境、其余 site.env 照旧，缺核心或缺 Secret 就拒（点名、不动核心），齐了先把核心换到 HUB_IMAGE、等它滚完再 apply hub${rendered}"
 }
 
 # node-lost-stale (#5810): only a heartbeat cleared node_lost, and an endpoint

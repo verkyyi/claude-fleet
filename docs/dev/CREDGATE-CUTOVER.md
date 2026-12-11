@@ -348,6 +348,12 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 - 调用方和 key 都是新发的；
 - 它的每一份中心代理部署按 A2 第 5 步，紧接着 hub 全部切完。
 
+**AWS k3s 盒子**（hub 由 `deploy/aws/k3s-box/bootstrap.sh` 每趟列车重新渲染）：A2 第 4、5 步不是手改 Deployment，而是
+在盒子的 `deploy.env` 写 `CREDGATE_REMOTE=1`、跑 `bootstrap.sh apply`（hub 和中心代理一起换成远程的环境，核心先换到同一个镜像）；
+R2 第 1、5 步同样是改回 `CREDGATE_REMOTE=0` 再 apply。只用 `kubectl set env` 改，下一次合并就退回内嵌
+（[deploy/k8s/credgate/README.md](../../deploy/k8s/credgate/README.md)「AWS k3s 盒子：一个开关」，BREAK-IT `credgate-remote-train-reverts`）。
+窗口里 hub 先缩到 0：`bootstrap.sh apply` 按渲染里的副本数把它起回来。
+
 **机器这一边不用改**：
 
 - 机器的租约（`/v1/node/credentials`）、用量和读数（`/v1/node/usage`）、转发机通行证，都是「机器 → hub → 核心」（§5.5）；

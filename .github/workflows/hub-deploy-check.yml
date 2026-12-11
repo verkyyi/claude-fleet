@@ -59,6 +59,10 @@ jobs:
             echo "::error::credgate: the core is in-cluster only — no Ingress"; exit 1
           fi
           bin/oss-scan.sh -- deploy/k8s/credgate
+          # the box's remote wiring (bootstrap.sh CREDGATE_REMOTE=1): the overlay
+          # renders, and the component names only Secrets / ConfigMaps — no value
+          kubectl kustomize deploy/k8s/overlays/aws-k3s-credgate-remote > /dev/null
+          bin/oss-scan.sh -- deploy/k8s/components/credgate-remote deploy/k8s/overlays/aws-k3s-credgate-remote
       - name: The base names no environment
         run: |
           if grep -rn '24haowan' deploy/k8s/base deploy/k8s/credproxy/base deploy/k8s/credgate/base deploy/k8s/updating/base; then  # oss-ok: the check that keeps the name out of the bases (moved from hub-deploy.yml)
