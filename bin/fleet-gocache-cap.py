@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """fleet-gocache-cap.py — keep this login's Go build cache bounded, every hour.
 
-mini2, 2026-12-10: free space fell 48 → 21 GB in ~19 h while ~/Library/Caches/go-build
+A managed Mac, 2026-12-10: free space fell 48 → 21 GB in ~19 h while ~/Library/Caches/go-build
 reached 30 GB, 23.5 GB of it written in the last 24 h (sessions' Go builds and tests).
 Go itself trims only entries unused for 5 days, and bin/fleet-cache-reclaim.py empties
 the cache only under the diskguard warn line, so between those the cache grows

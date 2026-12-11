@@ -1078,7 +1078,7 @@ drill_user_tmp_pileup() {
 }
 
 # gocache-pileup: sessions' Go builds wrote 23.5 GB into one login's go-build in a day
-# (mini2, 2026-12-10); Go trims after 5 days and the reclaim runs only under the warn line.
+# (a managed Mac, 2026-12-10); Go trims after 5 days and the reclaim runs only under the warn line.
 drill_gocache_pileup() {
   CAP=120; local t0 out
   t0=$(now)
