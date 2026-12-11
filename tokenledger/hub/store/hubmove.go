@@ -77,7 +77,7 @@ import (
 // is refused (unless AllowPartialMachine).
 //
 // The plan is made with nothing held. Then one transaction on the target: its
-// tables locked (a bounded wait, LockTimeout; Postgres), every target read the
+// tables locked one by one in a fixed order under one bounded wait (LockTimeout, all tables together; Postgres), every target read the
 // plan rests on read again — only the columns its decisions use (hmCheckCols);
 // anything changed is a refusal, run again — the writes, each update guarded by
 // its row's version (hmGuard) and each touching exactly the rows it must, the counter raised, the
@@ -107,8 +107,9 @@ type HubMoveOptions struct {
 	// every person with a login on them must be named (or AllowPartialMachine).
 	Machines            []string
 	AllowPartialMachine bool
-	// LockTimeout bounds the wait for the target's table locks (default 5s):
-	// not had in time ⇒ nothing written, run again.
+	// LockTimeout bounds the wait for ALL the target's table locks together
+	// (default 10s; taken one by one in hubMoveLocked's order, each waiting
+	// only what is left): not had in time ⇒ nothing written, run again later.
 	LockTimeout time.Duration
 	// StatementTimeout bounds each statement under the lock (default 60s).
 	StatementTimeout time.Duration
@@ -164,6 +165,9 @@ type HubMoveReport struct {
 	Kept []string
 	// Left: endpoints of machines not moved that live bindings stay on.
 	Left []string
+	// OthersLive: live records of people NOT named bound to the machines
+	// moved (an open task, an open ID, a schedule) — a refusal, listed.
+	OthersLive []string
 	// Bulk: the history rows added after the lock, per table.
 	Bulk []string
 	// LockOps / LockChecks: the writes and the target reads checked again
@@ -316,7 +320,9 @@ var hmGuard = map[string]string{"fleet_tasks": "updated_at", "fleet_ids": "seq",
 // moving (seq, last_seen, observed, updated…): a row the plan writes is held
 // by its own guard (hmGuard), a row it leaves may move on.
 var hmCheckCols = map[string][]string{
-	"fleet_tasks":         {"id", "token", "owner", "outcome"},
+	// state: "still open" is outcome AND state (taskFinished) — a record the
+	// target reopens between the plan and the lock is not renumbered as closed
+	"fleet_tasks":         {"id", "token", "owner", "outcome", "state"},
 	"fleet_ids":           {"id", "owner", "short"},
 	"fleet_schedules":     {"id", "owner", "revision", "deleted", "slots", "endpoint"},
 	"fleet_schedule_runs": {"id", "schedule_id", "slot", "attempt"},
@@ -798,7 +804,7 @@ func HubMove(ctx context.Context, src, dst *Store, o HubMoveOptions) (*HubMoveRe
 		return nil, err
 	}
 	if o.LockTimeout <= 0 {
-		o.LockTimeout = 5 * time.Second
+		o.LockTimeout = 10 * time.Second
 	}
 	if o.StatementTimeout <= 0 {
 		o.StatementTimeout = 60 * time.Second
@@ -852,16 +858,36 @@ func HubMove(ctx context.Context, src, dst *Store, o HubMoveOptions) (*HubMoveRe
 
 var (
 	errHubMoveStale = errors.New("the target changed since the plan was made — nothing written; run it again")
-	errHubMoveLock  = errors.New("the target's tables were not had in time (its writers busy) — nothing written; run it again")
+	errHubMoveLock  = errors.New("the target hub is busy: its tables were not all had within the lock budget (--lock-timeout, all tables together) — nothing written, every lock let go; run it again later")
 )
 
-// hubMoveLocked are the target's tables a move writes, held for the few
+// hubMoveLocked are the target's tables a move writes, locked in THIS order
+// (a fixed order: two moves never wait on each other crosswise), held for the few
 // seconds it checks and writes: the live hub's writers to them wait (its reads
 // do not), so nothing it does lands between the check and the write.
 var hubMoveLocked = []string{"fleet_tasks", "fleet_ids", "fleet_id_natives", "fleet_id_results", "fleet_session_archives",
 	"fleet_history_hides", "fleet_schedules", "fleet_schedule_runs", "fleet_schedule_pages", "fleet_schedule_manual",
 	"fleet_schedule_owners", "fleet_operations", "fleet_previews", "usage_events", "usage_hourly", "accounts", "endpoints",
 	"fleet_settings", "credgate_push_seq"}
+
+// hmLockInOrder takes the tables one by one, in the order given, under one
+// budget: each lock waits only what is left of it; the budget spent before a
+// table is had ⇒ errHubMoveLock (the caller rolls back, letting go of every
+// lock it had). lock(name, wait) waits at most wait and answers
+// errHubMoveLock when the lock was not had in it.
+func hmLockInOrder(names []string, budget time.Duration, now func() time.Time, lock func(name string, wait time.Duration) error) error {
+	deadline := now().Add(budget)
+	for _, n := range names {
+		left := deadline.Sub(now())
+		if left <= 0 {
+			return errHubMoveLock
+		}
+		if err := lock(n, left); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // hubMoveApply writes plan p in one transaction: lock (bounded wait), read
 // again what the plan rests on (any change ⇒ errHubMoveStale), write, each
@@ -891,15 +917,25 @@ func hubMoveApply(ctx context.Context, dst *Store, p *hubMovePlan, o *HubMoveOpt
 		}
 	}()
 	if dst.d.pg() {
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = '%dms'`, o.LockTimeout.Milliseconds())); err != nil {
-			return err
-		}
 		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = '%dms'`, o.StatementTimeout.Milliseconds())); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `LOCK TABLE `+strings.Join(names, ", ")+` IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-			if strings.Contains(err.Error(), "lock timeout") || strings.Contains(err.Error(), "55P03") {
+		// one table at a time, in hubMoveLocked's order, each wait only what
+		// is left of ONE budget (LockTimeout): the locks already had stop the
+		// hub's writers for at most that long in all, never 19 waits
+		err := hmLockInOrder(names, o.LockTimeout, time.Now, func(name string, wait time.Duration) error {
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = '%dms'`, max(1, wait.Milliseconds()))); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `LOCK TABLE `+name+` IN SHARE ROW EXCLUSIVE MODE`)
+			if err != nil && (strings.Contains(err.Error(), "lock timeout") || strings.Contains(err.Error(), "55P03")) {
 				return errHubMoveLock
+			}
+			return err
+		})
+		if err != nil {
+			if errors.Is(err, errHubMoveLock) {
+				return err // the transaction goes back: every lock had is let go
 			}
 			return fmt.Errorf("lock the target's tables: %w", err)
 		}
@@ -1009,6 +1045,68 @@ func hmGate(ctx context.Context, p *hubMovePlan, sq, dq hmq, o *HubMoveOptions) 
 	return nil
 }
 
+// hmOthersLive refuses a move that would strand live records of people not
+// named: on the source, an open task record, an open ID or an undeleted
+// schedule whose owner is not moved but which is bound to an endpoint of a
+// machine that is. The machine leaves the source with the move; nothing there
+// would run them any more, and the move does not take them along. Listed one
+// per line (OthersLive).
+func hmOthersLive(ctx context.Context, p *hubMovePlan, sq hmq, o *HubMoveOptions, eps *hmEndpoints) error {
+	var epIDs []string
+	for id, e := range eps.src {
+		if eps.machine(e.machine) {
+			epIDs = append(epIDs, id)
+		}
+	}
+	if len(epIDs) == 0 {
+		return nil
+	}
+	sort.Strings(epIDs)
+	notNamed := "owner NOT IN (" + hmIn(len(o.Principals)) + ")"
+	type src struct{ table, sel, epCol, live, what string }
+	for _, q := range []src{
+		{"fleet_tasks", "'T' || CAST(id AS TEXT), owner, execution_endpoint, state, outcome", "execution_endpoint", "", "task"},
+		{"fleet_ids", "short, owner, endpoint_id, '', ''", "endpoint_id", "closed_at = 0", "ID"},
+		{"fleet_schedules", "id, owner, endpoint, '', ''", "endpoint", "deleted = 0", "schedule"},
+	} {
+		if _, ok, err := p.colsOf(q.table); err != nil {
+			return err
+		} else if !ok {
+			continue
+		}
+		where := notNamed + " AND " + quoteIdent(q.epCol) + " IN (" + hmIn(len(epIDs)) + ")"
+		if q.live != "" {
+			where += " AND " + q.live
+		}
+		rows, err := sq.QueryContext(ctx, "SELECT "+q.sel+" FROM "+quoteIdent(q.table)+" WHERE "+where+" ORDER BY 1",
+			append(hmAnys(o.Principals), hmAnys(epIDs)...)...)
+		if err != nil {
+			return fmt.Errorf("%s: %w", q.table, err)
+		}
+		for rows.Next() {
+			var name, owner, ep, state, outcome string
+			if err := rows.Scan(&name, &owner, &ep, &state, &outcome); err != nil {
+				rows.Close()
+				return err
+			}
+			if q.table == "fleet_tasks" && (outcome != "" || taskFinished(state)) {
+				continue // ended: nothing runs it
+			}
+			e := eps.src[ep]
+			p.rep.OthersLive = append(p.rep.OthersLive, fmt.Sprintf("%s %s (%s) on %s (%s/%s)", q.what, name, owner, ep, e.machine, e.login))
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+	}
+	if n := len(p.rep.OthersLive); n > 0 {
+		p.rep.refuse("%d live record(s) of people not named are bound to the machines moved (listed above): the machines leave this hub, so nothing would run them, and the move does not take them — close or unbind them on the source first, or name their people too (--principal)", n)
+	}
+	return nil
+}
+
 // taskCounter is the highest number the target has handed out (or will next
 // hand out less one).
 func taskCounter(ctx context.Context, st *Store, q hmq) (int64, error) {
@@ -1074,6 +1172,9 @@ func planHubMove(ctx context.Context, src *Store, sq hmq, dst *Store, dq hmq, o 
 	}
 	eps := &hmEndpoints{src: se, dst: de, o: o, rep: p.rep, used: map[string]string{}, hosts: map[string]bool{}}
 	if err := hmGate(ctx, p, sq, dq, o); err != nil {
+		return nil, err
+	}
+	if err := hmOthersLive(ctx, p, sq, o, eps); err != nil {
 		return nil, err
 	}
 	owners := o.Principals
@@ -2492,6 +2593,12 @@ func printHubMove(w io.Writer, r *HubMoveReport, dry bool) {
 			fmt.Fprintf(w, "  %s\n", c)
 		}
 	}
+	if len(r.OthersLive) > 0 {
+		fmt.Fprintf(w, "live records of people not named, bound to the machines moved (%d):\n", len(r.OthersLive))
+		for _, c := range r.OthersLive {
+			fmt.Fprintf(w, "  %s\n", c)
+		}
+	}
 	if r.LockOps > 0 || r.LockChecks > 0 {
 		fmt.Fprintf(w, "under the lock: %d write(s), %d check(s) of the target\n", r.LockOps, r.LockChecks)
 	}
@@ -2511,7 +2618,7 @@ func printHubMove(w io.Writer, r *HubMoveReport, dry bool) {
 	if r.Checked {
 		verdict := "ok"
 		if r.Residual > 0 {
-			verdict = "DIFFER"
+			verdict = "DIFFER — the move above IS COMMITTED; read what still differs"
 		}
 		fmt.Fprintf(w, "check: a second plan finds %d write(s) — %s\n", r.Residual, verdict)
 		for _, q := range r.ResidualOps {

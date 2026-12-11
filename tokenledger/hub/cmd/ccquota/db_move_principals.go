@@ -43,8 +43,11 @@ const dbMovePrincipalsUsage = `ccquota db move-principals --from DB --to DB --pr
   unless --renumber-open. The task counter is raised past the source's highest (and
   --task-floor).
 
-  The plan is made with nothing held; then the target's tables are locked (waiting at most
-  --lock-timeout), what the plan read is read again — changed: nothing written, run again —
+  Live records (open task, open ID, schedule) of a person NOT named that are bound to a
+  machine moved are listed and refused: name their people, or settle them on the source.
+
+  The plan is made with nothing held; then the target's tables are locked one by one in a
+  fixed order (waiting at most --lock-timeout for all of them together), what the plan read is read again — changed: nothing written, run again —
   and the writes go in one transaction, held for seconds (the output says how long).
 
   --principal P        a person moved: a hub user on the source (repeat, or a,b); a shared
@@ -62,7 +65,8 @@ const dbMovePrincipalsUsage = `ccquota db move-principals --from DB --to DB --pr
                        none = the defaults. Over a limit is a refusal.
   --task-floor N       raise the target's task counter to at least N
   --renumber-open      renumber an open target record too (see above)
-  --lock-timeout DUR   the longest wait for the target's table locks (5s)
+  --lock-timeout DUR   the longest wait for ALL the target's table locks together (10s):
+                       not had in time = the hub is busy, nothing written, run again later
   --yes                write (one transaction); without it, a dry run
   --timeout DUR        the whole run's deadline (30m)
 `
@@ -76,7 +80,7 @@ func dbMovePrincipals(ctx context.Context, args []string, out io.Writer) error {
 	fs.Var(&principals, "principal", "a person moved (repeat)")
 	fs.Var(&machines, "machines", "the machines moved (repeat, or a,b)")
 	partial := fs.Bool("allow-partial-machine", false, "move a machine that carries a person not named")
-	lockTimeout := fs.Duration("lock-timeout", 5*time.Second, "the longest wait for the target's table locks")
+	lockTimeout := fs.Duration("lock-timeout", 10*time.Second, "the longest wait for all the target's table locks together")
 	fs.Var(&maps, "map-endpoint", "SRC=DST (repeat)")
 	since := fs.String("usage-since", "", "move usage from this hour on")
 	online := fs.Duration("online-within", 15*time.Minute, "a target endpoint is online when it reported this recently")
@@ -192,7 +196,7 @@ func dbMovePrincipals(ctx context.Context, args []string, out io.Writer) error {
 		return fmt.Errorf("db move-principals: refused (%d) — nothing written", len(rep.Refusals))
 	}
 	if rep.Checked && rep.Residual > 0 {
-		return fmt.Errorf("db move-principals: the check after the move still finds %d write(s)", rep.Residual)
+		return fmt.Errorf("db move-principals: the move IS COMMITTED (the data is written), but the check after it still finds %d write(s) — do not run it backwards; read the \"still:\" lines and the dry run again", rep.Residual)
 	}
 	return nil
 }

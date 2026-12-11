@@ -442,13 +442,14 @@ ccquota db move-principals --from env:SRC_DB --to env:DST_DB \
 
 - `--principal`：要搬的**人**（源上的 hub 用户）。共享的 owner（`operator` 之类）一律拒绝：它在目标上也装着管理员别的记录。**工具不建人**：目标上还没有这个 hub 用户就拒绝并列出——先让这个人在目标上登录一次（目标的 hub 用户就有了），再跑。
 - `--machines`：跟着搬的机器（主机名第一段）。只撤这些机器的 `fleet.node_maintenance.<机器>`，只把活的绑定映射到这些机器上；源上这些机器还有没列出的人（`fleet_accounts`）就拒绝，明知要拆开搬加 `--allow-partial-machine`。
+- **没点名的人在这些机器上的活记录**：源上绑在被搬机器 endpoint 上、owner 不在 `--principal` 里的活记录——没结束的任务记录（`execution_endpoint`）、开着的 ID、没删除的定时任务——单独列在 `live records of people not named, bound to the machines moved` 里，**拒绝**（dry-run 也是，退出码非 0）：机器搬走以后源上没人跑它们，工具也不带走它们。怎么办：在源上把它们收掉 / 解绑，或者把这些人也点名（`--principal`）。`--allow-partial-machine` 不放过这一条。
 - `--online-within`（默认 15 分钟）：目标上的 endpoint 最近多久报到过才算在线；`0` 是只要没退役就算。活的绑定（开着的 ID、没结束的定时任务和运行、开着的任务记录、没过期的预览）只绑到在线的 endpoint：两边都有的同一个 endpoint（分开前的）只有在目标上还在线时才原样留，不在线（分开复制出来、目标上已经没机器用）就映射到机器重新加入的那个；映射不上、或一台机器一个登录有两个在线的，拒绝并列出。每一条映射（含「原样留」）都打在 `endpoints mapped` 里。
 - `--map-endpoint SRC=DST`：某个源 endpoint 要绑到哪个目标 endpoint，手工指定（映射不上、或一台机器一个登录有两个在线 endpoint 时用）。
 - `--schedule-limits`：目标 hub 的 `CCQUOTA_FLEET_SCHEDULE_LIMITS`（JSON，或 `env:NAME`）。不给就按默认限额判；搬完后某人的定时任务条数或每日时段超了限额就拒绝。
 - `--renumber-open`：见下面「任务编号」。
-- `--lock-timeout`（默认 5 秒）：等目标表锁的上限。
-- **锁很短**：源只读打开；计划在**不加锁**的时候算好（读源可能跨网络）。然后在目标上开一个事务：锁住要写的所有表（`fleet_tasks`、`fleet_ids` 一族、`fleet_session_archives`、`fleet_history_hides`、定时任务一族、`fleet_operations`、`fleet_previews`、`usage_*`、`endpoints`、`accounts`、`fleet_settings`、`credgate_push_seq`；Postgres，`SHARE ROW EXCLUSIVE`：目标 hub 的写入等着，读不受影响），最多等 `--lock-timeout`，拿不到就退出、什么都不写；`statement_timeout` 60 秒。锁内把计划依据的目标读数再读一遍，**只比计划依据的列**（每张表的键和决定去留的列：任务的 token / owner / 结果，ID 的 owner / 短码，定时任务的 revision / 删除 / 时段 / endpoint，运行的 (schedule_id, slot, attempt)，执行记录的 (actor, idem)；任务计数器、要绑的 endpoint、要写的设置、改号会留下的执行记录），活 hub 一直在变的列（ID 的 `seq`、endpoint 的 `last_seen`、定时任务的 `observed` / 同步状态）不比——有一处变了就拒绝、什么都不写，重跑即可。要改的每一行另带一个版本条件（任务 `updated_at`、ID / natives / hides `seq`、结果 `at`、归档 `archived_at`、定时任务 `revision`、执行记录 `updated`）：目标在算计划之后改过这一行，这条写入动到 0 行，整体回滚；插入撞上目标这段时间新加的行也一样。每条写入必须动到预期的行数（改号、删除、更新、插入各 1 行）。dry-run 和 `--yes` 都打印 `under the lock: N write(s), M check(s) of the target`。写完推进 `credgate_push_seq`（远程核心的推送下一轮就带上新设置和 endpoint）。输出里有 `the target's tables were held …`（锁了多久）。**用量历史不在锁里**：`usage_events` / `usage_hourly` 往往有几万行，核心行提交以后再补，每 500 行一批、各自一个短事务、`ON CONFLICT DO NOTHING`（这段时间目标自己收到的同一条就跳过），输出 `after the lock, usage_events: N added, M there already`；中途失败，已补的留着，重跑接着补。
-- 拒绝时一行不写；写完再算一遍计划，必须是 0（`check: a second plan finds 0 write(s) — ok`），否则退出 1。重跑结果不变，**也不会让目标倒退**（下面）。
+- `--lock-timeout`（默认 10 秒）：等目标表锁的**总**上限——所有表加起来，不是每张表各自一份。
+- **锁很短**：源只读打开；计划在**不加锁**的时候算好（读源可能跨网络）。然后在目标上开一个事务：按**固定顺序**一张一张锁住要写的表——`fleet_tasks`、`fleet_ids`、`fleet_id_natives`、`fleet_id_results`、`fleet_session_archives`、`fleet_history_hides`、`fleet_schedules`、`fleet_schedule_runs`、`fleet_schedule_pages`、`fleet_schedule_manual`、`fleet_schedule_owners`、`fleet_operations`、`fleet_previews`、`usage_events`、`usage_hourly`、`accounts`、`endpoints`、`fleet_settings`、`credgate_push_seq`（代码里的 `hubMoveLocked`；Postgres，`SHARE ROW EXCLUSIVE`：目标 hub 的写入等着，读不受影响）。等待共用**一份**预算 `--lock-timeout`：每张表的 `lock_timeout` 取预算剩下的部分，已拿到的锁挡着 hub 写入的时间加起来也不超过它；预算用完还有表没拿到，整个事务回滚（已拿到的锁全放掉）、什么都不写，输出 `the target hub is busy … run it again later`——hub 正忙，稍后再跑；`statement_timeout` 60 秒。锁内把计划依据的目标读数再读一遍，**只比计划依据的列**（每张表的键和决定去留的列：任务的 token / owner / 结果 / 状态（「还开着」看结果也看状态），ID 的 owner / 短码，定时任务的 revision / 删除 / 时段 / endpoint，运行的 (schedule_id, slot, attempt)，执行记录的 (actor, idem)；任务计数器、要绑的 endpoint、要写的设置、改号会留下的执行记录），活 hub 一直在变的列（ID 的 `seq`、endpoint 的 `last_seen`、定时任务的 `observed` / 同步状态）不比——有一处变了就拒绝、什么都不写，重跑即可。要改的每一行另带一个版本条件（任务 `updated_at`、ID / natives / hides `seq`、结果 `at`、归档 `archived_at`、定时任务 `revision`、执行记录 `updated`）：目标在算计划之后改过这一行，这条写入动到 0 行，整体回滚；插入撞上目标这段时间新加的行也一样。每条写入必须动到预期的行数（改号、删除、更新、插入各 1 行）。dry-run 和 `--yes` 都打印 `under the lock: N write(s), M check(s) of the target`。写完推进 `credgate_push_seq`（远程核心的推送下一轮就带上新设置和 endpoint）。输出里有 `the target's tables were held …`（锁了多久）。**用量历史不在锁里**：`usage_events` / `usage_hourly` 往往有几万行，核心行提交以后再补，每 500 行一批、各自一个短事务、`ON CONFLICT DO NOTHING`（这段时间目标自己收到的同一条就跳过），输出 `after the lock, usage_events: N added, M there already`；中途失败，已补的留着，重跑接着补。
+- 拒绝时一行不写；写完再算一遍计划，必须是 0（`check: a second plan finds 0 write(s) — ok`），否则退出 1——**这时数据已经提交**（错误信息本身写着 `the move IS COMMITTED`）：不要当成「没写」重来或手工倒回，看 `still:` 几行和再跑一遍 dry-run 的结果。重跑结果不变，**也不会让目标倒退**（下面）。
 - `--yes` 用的是那一刻重新算的计划，可能和之前看的 dry-run 不完全一样（中间目标又有写入）；以 `--yes` 的输出为准，逐条看。
 
 ### 每张表怎么判
@@ -471,7 +472,11 @@ ccquota db move-principals --from env:SRC_DB --to env:DST_DB \
 
 ### 已知限制
 
-- 锁是逐表拿的：每张表各自最多等 `--lock-timeout`，几张都要等时总等待可以超过 5 秒（锁到手以后才计「锁了多久」）。
+- 「锁了多久」从最后一张表到手算起，不含等锁的时间（等锁最多 `--lock-timeout`）。
+- 小时用量（`usage_hourly`）在算计划和写入之间，机器向目标重报同一小时（重发扫描）时可能重复计：计划时目标还没有这一小时的行、写入时目标已从新 endpoint 收到，两行 endpoint 不同、主键不撞。窗口很窄（计划到提交之间），不防。
+- 不搬：`fleet_home_bases`、`fleet_person_bundles`、`fleet_operation_sessions`、`fleet_work_line`、`fleet_fleets`——要的话在目标上重建 / 让机器重新报上来。
+- `--online-within 0`（没退役就算在线）时，分开前两边都有的旧 endpoint 在目标上没退役就算「在线」，活的绑定走「同一个 endpoint 原样留」那条路，不会映射到机器重新加入的新 endpoint；要映射就别用 0（或 `--map-endpoint`）。
+- `--yes` 之后复查不一致（`check … DIFFER`，退出 1）时数据**已提交**；错误信息里写着。
 - 同一个 revision、spec 不同的定时任务按源的写（两边同号改过的情况没有更好的依据）。
 - 分开那一小时的用量可能少算（上面 `usage_*` 一行）。
 - `fleet_schedule_changes`（定时任务的修改历史）不搬。
