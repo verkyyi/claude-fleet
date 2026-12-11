@@ -725,7 +725,7 @@ cache_watch() {
   return 0
 }
 # --- the Go build cache, continuously ---------------------------------------------
-# Sessions' Go builds wrote 23.5 GB into one login's go-build in a day (mini2,
+# Sessions' Go builds wrote 23.5 GB into one login's go-build in a day (a managed Mac,
 # 2026-12-10); Go trims only after 5 days and cache_watch empties it only under the
 # warn line. Hourly, at any free space, bin/fleet-gocache-cap.py removes entries
 # unused for FLEET_GOCACHE_MAX_AGE_HOURS (24), then oldest first down to
