@@ -38,7 +38,8 @@ var bumpRoads = map[string]func(t *testing.T, s *Server){
 // TestCredBumpLatePushLoses (L1): the hub's documents go A → B → A. The core
 // holds A at an old version; another replica read B and its push is still in
 // the air. The hub reads A again: the core holding the same text is no longer
-// enough — its version is raised to this read's (gw.BumpBudget), so B's push,
+// enough — the pass sets the table's floor to its read, the ensure raises
+// the version to the one before its read (gw.BumpBudget), so B's push,
 // landing late, is refused as stale and the core keeps A. Before, the core
 // kept A at the old version and the late B won until the next pass.
 func TestCredBumpLatePushLoses(t *testing.T) {
@@ -178,8 +179,10 @@ func raisedOrFloored(t *testing.T, road string, core *store.Store, table, key st
 	} else {
 		d, _ = core.CredgatePolicy(key)
 	}
-	if d == nil || d.Version <= lateV {
-		t.Fatalf("the ensure left %s at %+v, want it raised above %d", key, d, lateV)
+	// raised to the version before the ensure's read (M-F3): the late
+	// write, read there, is no newer than what the core holds
+	if d == nil || d.Version < lateV {
+		t.Fatalf("the ensure left %s at %+v, want it raised to %d or later", key, d, lateV)
 	}
 }
 
@@ -375,6 +378,20 @@ func TestCredForgetHungCore(t *testing.T) {
 	if m := due(); len(m) != 0 {
 		t.Fatalf("records left: %v", m)
 	}
+	// a record past credForgetKeep by this host's clock but not past twice
+	// that (another host's clock behind this one's): not sent, not deleted
+	// (L-1)
+	if err := s.Store.CredForgetMark("fcp_skew", time.Now().Add(-3*credForgetKeep/2)); err != nil {
+		t.Fatal(err)
+	}
+	n = front.forgets.Load()
+	s.credForgetRetry()
+	if got := front.forgets.Load() - n; got != 0 {
+		t.Fatalf("%d ForgetPass calls for a record past the keep", got)
+	}
+	if m := due(); len(m) != 1 {
+		t.Fatalf("records: %v, want the one inside twice the keep left", m)
+	}
 }
 
 // TestCredBumpLateInsideTheRoad (L1): the late write lands while the hub is
@@ -428,9 +445,10 @@ func TestCredBumpLateInsideTheRoad(t *testing.T) {
 }
 
 // TestCredgateBumpFloorRoutes (L1): the core's two new kinds of route, as
-// the hub calls them. A bump answers BumpRaised (same text, older version:
-// raised, the text kept), BumpNewer (a version as new or newer), BumpOther
-// (another text, none, a tombstone); more than 512 or a version past the
+// the hub calls them. A bump answers BumpRaised (the same text: raised, or
+// already at the version or above), BumpNewer (another text above the
+// version), BumpOther (another text at the version or below, none, a
+// tombstone); more than 512 or a version past the
 // core's clock is the core's 400 args. A floor never goes down, refuses
 // pushes and drops below it (stale) and takes them at it or above; a floor
 // past the clock is refused.
@@ -448,6 +466,8 @@ func TestCredgateBumpFloorRoutes(t *testing.T) {
 	}
 	put("b-old", `{"a":1}`, base)
 	put("b-new", `{"a":1}`, base+10)
+	put("b-newer", `{"a":2}`, base+10)
+	put("b-at", `{"a":2}`, base+5)
 	put("b-other", `{"a":2}`, base)
 	put("b-gone", `{"a":1}`, base)
 	if _, err := r.DropBudget(ctx, "b-gone", base+1); err != nil {
@@ -457,6 +477,8 @@ func TestCredgateBumpFloorRoutes(t *testing.T) {
 	got, err := r.BudgetBump(ctx, []credgate.DocBump{
 		{Key: "b-old", SHA: sha, Version: base + 5},
 		{Key: "b-new", SHA: sha, Version: base + 5},
+		{Key: "b-newer", SHA: sha, Version: base + 5},
+		{Key: "b-at", SHA: sha, Version: base + 5},
 		{Key: "b-other", SHA: sha, Version: base + 5},
 		{Key: "b-gone", SHA: sha, Version: base + 5},
 		{Key: "b-none", SHA: sha, Version: base + 5},
@@ -464,7 +486,10 @@ func TestCredgateBumpFloorRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"b-old": credgate.BumpRaised, "b-new": credgate.BumpNewer, "b-other": credgate.BumpOther, "b-gone": credgate.BumpOther, "b-none": credgate.BumpOther}
+	// the same text at or above the version is as raised; another text is
+	// newer only above it — at it, it is a write no newer than the hub's
+	// read (M-F3), and the hub pushes
+	want := map[string]int{"b-old": credgate.BumpRaised, "b-new": credgate.BumpRaised, "b-newer": credgate.BumpNewer, "b-at": credgate.BumpOther, "b-other": credgate.BumpOther, "b-gone": credgate.BumpOther, "b-none": credgate.BumpOther}
 	for k, w := range want {
 		if got[k] != w {
 			t.Errorf("bump %s: %d, want %d", k, got[k], w)
@@ -538,11 +563,18 @@ func TestCredBumpSlowCoreNotDown(t *testing.T) {
 	}
 	move() // every document now holds the same text at an older version
 	t0 := time.Now()
+	floors0 := front.floors.Load()
 	if refused, err := s.pushPass(context.Background()); err != nil || len(refused) > 0 {
 		t.Fatalf("a pass against a core hung on the floor: %v %v, want it through", refused, err)
 	}
-	t.Logf("the pass: %s", time.Since(t0).Round(time.Millisecond))
-	if front.floors.Load() != 0 && !s.credPushed.needsFloor("policy", seqNow(t, s.Store)) {
+	// each half's floor waits out its own call, nothing more (L-D)
+	if d := time.Since(t0); d > 2*credPushTimeout+3*time.Second {
+		t.Fatalf("the pass took %s against a core hung on the floor", d.Round(time.Millisecond))
+	}
+	if front.floors.Load() == floors0 {
+		t.Fatal("the pass never asked for the floor — the check below would say nothing")
+	}
+	if !s.credPushed.needsFloor("policy", seqNow(t, s.Store)) {
 		t.Fatal("a floor that hung counted as set")
 	}
 	move()

@@ -499,6 +499,17 @@ func (s *Store) CredgateDocFloor(table string) (int64, error) {
 	return v, err
 }
 
+// CredgateDocTop is the highest version a document table holds, a tombstone
+// too (0: none) — what the core holds a floor near (credgate.FloorAhead).
+func (s *Store) CredgateDocTop(table string) (int64, error) {
+	if table != "credgate_policies" && table != "credgate_budgets" {
+		return 0, fmt.Errorf("no document table %q", table)
+	}
+	var v sql.NullInt64
+	err := s.write.QueryRow(`SELECT MAX(version) FROM ` + table).Scan(&v)
+	return v.Int64, err
+}
+
 // PruneCredgateTombstones deletes the tombstones dropped before before, in
 // both document tables (the core's Prune, TombstoneMaxAge), and answers how
 // many.

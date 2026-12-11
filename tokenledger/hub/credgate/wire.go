@@ -58,6 +58,12 @@ const (
 	GWFloorBudget    = "gw.FloorBudget"
 )
 
+// FloorAhead is how far above the highest version a document table holds
+// (a tombstone too) the core sets a floor: the hub's version is a counter
+// moved by one a write, so a real floor is within it of the table's last
+// change; a floor asked above it is set to it (#5916 review M-F1).
+const FloorAhead int64 = 1 << 30
+
 // Actions beyond §3.1's list: every other route is signed for "call" (the
 // request hash already names the route).
 const ActCall = "call"
@@ -293,12 +299,14 @@ type DocBump struct {
 // The answers to one DocBump.
 const (
 	// BumpOther: the core does not hold that body under the key (none, a
-	// tombstone, another body at an older version) — the hub pushes it.
+	// tombstone, another body at Version or older) — the hub pushes it.
 	BumpOther = 0
-	// BumpRaised: the core holds that body at Version now.
+	// BumpRaised: the core holds that body at Version or later now.
 	BumpRaised = 1
-	// BumpNewer: the core holds the key at Version or later (any body, a
-	// tombstone too) — a read at least as new; nothing changed.
+	// BumpNewer: the core holds another body above Version — a newer read;
+	// nothing changed. (A hub bumps to the version before its read, so
+	// another body at Version itself is not newer than its read: #5916
+	// review M-F3.)
 	BumpNewer = 2
 )
 

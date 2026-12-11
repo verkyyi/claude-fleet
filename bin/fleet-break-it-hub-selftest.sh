@@ -285,6 +285,9 @@
 #                                                   hub_sealed.go, cmd/ccquota credgate_reseal.go; go test
 #   credgate-push-replicas                          tokenledger/hub/api cred_push.go (pushPass: credgate_push_seq,
 #                                                   uncached read, stale ⇒ re-read); store cred_docs_gen.go; go test
+#   credgate-counter-back                           tokenledger/hub/api cred_push.go (floorAt, wentBack),
+#                                                   cred_ensure.go (credSeqBehind); credgate/server server.go
+#                                                   (floor near the table: FloorAhead); go test
 #   credgate-remote-svc-mint                        tokenledger/hub/api svc_runner.go (svcRemoteMintFailed,
 #                                                   svcCoreUnavailable), store ReturnSvcRun; go test
 #   credgate-cutover-unmoved                        tokenledger/hub store credmove.go (CredMove), cmd/ccquota
@@ -3613,8 +3616,8 @@ drill_credgate_push_replicas() {
   t0=$(now)
   credgate_has store/cred_docs_gen.go 'func (s *Store) BumpCredDocsSeq(atLeast int64) (int64, error)' "a document's version is a process's clock" || return 1
   credgate_has api/cred_push.go 'settings, err := s.Store.FleetSettingsNow()' "the pusher translates a cached read" || return 1
-  credgate_go '远程接法两个副本：A 收紧并推，B 之前读的旧内容晚到被拒、B 随后对账不改、A 新加的键不被删；同库同版本；并发推结束在库的状态；核心按读到的版本立下限、同正文的旧版本按正文+版本抬上去，另一副本更早读的推送 / 删除晚到（路上落地的也算）被拒、两边都没有的键不被带回、旧核心照旧且只问一次、慢核心不算核心不答不 503（go test）' \
-    '^(TestCredPushTwoReplicas|TestCredBumpLatePushLoses|TestCredBumpLateDropLoses|TestCredBumpOldCore|TestCredBumpLateInsideTheRoad|TestCredgateBumpFloorRoutes|TestCredBumpSlowCoreNotDown)$' ./hub/api || return 1
+  credgate_go '远程接法两个副本：A 收紧并推，B 之前读的旧内容晚到被拒、B 随后对账不改、A 新加的键不被删；同库同版本；并发推结束在库的状态；核心按读到的版本立下限、同正文的旧版本按正文+版本抬到读的前一个版本（同版本的推送照样收下），另一副本更早读的推送 / 删除晚到（路上落地的也算）被拒、两边都没有的键不被带回、旧核心照旧且只问一次、慢核心不算核心不答不 503、处处慢的核心上剩下的时间不够就不抬（go test）' \
+    '^(TestCredPushTwoReplicas|TestCredBumpLatePushLoses|TestCredBumpLateDropLoses|TestCredBumpOldCore|TestCredBumpLateInsideTheRoad|TestCredgateBumpFloorRoutes|TestCredBumpSlowCoreNotDown|TestCredBumpSameVersionPushWins|TestCredEnsureBumpSlowCoreUniform|TestCredEnsureBumpCallerDeadline)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 
@@ -3662,6 +3665,22 @@ drill_credgate_push_tombstone() {
   SECS=$(since "$t0")
 }
 
+# ---- credgate-counter-back: the hub's version counter goes back (its
+# database restored from a backup) or a caller sets the core's floor / a
+# document ahead of it. A tightening still reaches the core in one pass or
+# one ensure: the hub learns the floor / the version and jumps past it; an
+# ensure never lets a call through on a document a floor kept.
+drill_credgate_counter_back() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has api/cred_push.go 'staleAt(floorAt())' "a pass refused by a floor moves one version a try and gives up" || return 1
+  credgate_has api/cred_ensure.go 'type credSeqBehind struct{ at int64 }' "an ensure reads a floor ahead of the hub as a newer read and lets the call through" || return 1
+  credgate_has credgate/server/server.go 'lim := top + credgate.FloorAhead' "a floor is set at any time up to the core's clock" || return 1
+  credgate_go '远程接法：hub 的计数器回退（从备份恢复）、或调用方把核心的下限 / 一份文档立到 hub 前面：暂停和收紧的预算一趟之内照样落到核心，计数器跳过核心见过的版本，ensure 不按下限留下的旧文档放行；ensure 只读下限、读不到就不放行；不跟核心走到 hub 的钟加 2 小时以外；下限路由不超过表里最高的版本加 2^30、不溢出（go test）' \
+    '^(TestCredCounterBackTighteningLands|TestCredgateFloorNearTheTable|TestCredEnsureFloorReadOnly|TestCredEnsureFloorFailsClosed|TestCredCoreVersionPastClock|TestCredgateFloorNoOverflow)$' ./hub/api || return 1
+  SECS=$(since "$t0")
+}
+
 # ---- credgate-core-hangs: a core that connects and never answers. The pass
 # lets go with one error, the hub's own writes answer at once, an issue says
 # 503 in about 2 s, the core back gets everything.
@@ -3672,8 +3691,8 @@ drill_credgate_core_hangs() {
   credgate_has api/cred_push.go 'r.down = fmt.Errorf("%s %s documents: %w", op, half.name, err)' "a timed-out pass lists every key" || return 1
   credgate_has api/cred_ensure.go 'func (c ensuringCore) ForgetPass(id string) { c.s.credForget(id) }' "a revoking write waits out every attempt of a hung core's ForgetPass" || return 1
   credgate_has api/cred_forget.go 'if err := s.Store.CredForgetMark(id, at); err != nil {' "a ForgetPass the core missed is never asked again" || return 1
-  credgate_go '远程接法核心挂住（连得上不回答）：后台推送超时放手只记一条错、hub 写入和 /healthz 立即回答、签发约 2 秒 503、ForgetPass 先落库再发、最多等 1 秒（紧急停用等到核心确认，有上限）、没收下的补做、核心恢复后补齐（go test）' \
-    '^(TestCredPushCoreHangs|TestCredForgetHungCore|TestCredForgetEmergencyWaits)$' ./hub/api || return 1
+  credgate_go '远程接法核心挂住（连得上不回答）：后台推送超时放手只记一条错、hub 写入和 /healthz 立即回答、签发约 2 秒 503、ForgetPass 先落库再发、最多等 1 秒（紧急停用先本地停、再等到核心确认，有上限，没确认就说 unconfirmed）、没收下的补做、核心恢复后补齐（go test）' \
+    '^(TestCredPushCoreHangs|TestCredForgetHungCore|TestCredForgetEmergencyWaits|TestCredEmergencyStopLocalFirst|TestEmergencyStopEmbeddedOrder)$' ./hub/api || return 1
   SECS=$(since "$t0")
 }
 

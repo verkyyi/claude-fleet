@@ -102,20 +102,24 @@ func (f *coreFront) wrap(next http.Handler) http.Handler {
 				}
 			}
 		}
+		if strings.HasSuffix(r.URL.Path, "/floor") {
+			f.floors.Add(1) // a hung one too (#5916 review L-D)
+		}
+		if strings.HasSuffix(r.URL.Path, "/bump") {
+			f.bumps.Add(1)
+		}
 		if f.bumpHang.Load() && (strings.HasSuffix(r.URL.Path, "/floor") || strings.HasSuffix(r.URL.Path, "/bump")) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			<-r.Context().Done()
 			return
 		}
 		if strings.HasSuffix(r.URL.Path, "/floor") {
-			f.floors.Add(1)
 			if f.oldBump.Load() {
 				http.NotFound(w, r)
 				return
 			}
 		}
 		if strings.HasSuffix(r.URL.Path, "/bump") {
-			f.bumps.Add(1)
 			if f.oldBump.Load() {
 				http.NotFound(w, r)
 				return
