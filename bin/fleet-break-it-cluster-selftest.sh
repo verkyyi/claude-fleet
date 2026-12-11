@@ -36,6 +36,8 @@
 #                            ensure_secrets, apply_overlay) + bin/fleet-hub-aws-deploy.sh (restore) +
 #                            deploy/k8s/overlays/aws-k3s-credgate-remote + deploy/k8s/components/credgate-remote +
 #                            deploy/k8s/credgate/entry + deploy/k8s/overlays/ack-sz-cn-credgate-remote (2026-12-11)
+#   credproxy-entry-flood    deploy/aws/k3s-box/bootstrap.sh (credproxy_ingress) + deploy/k8s/credproxy/entry +
+#                            .github/workflows/hub-deploy-check.yml (2026-12-11)
 #   pod-every-stable-at-once tokenledger/hub/api/fleet_pod_channel.go + fleet_release_canary.go (followerStable) +
 #                            tokenledger/agent/node_cluster_reading.go (nodeName) (2026-12-03)
 #   pod-switched-mid-task    tokenledger/hub/api/fleet_pod_channel.go (podWaveStep held) +
@@ -2441,6 +2443,70 @@ PY2
   go_half '^TestTaskRunnerAutoscale' ./hub/api; case $? in 0) gohalf="入口一半：go test 开关关时一张票都不发；排上队立刻叫醒（不等 leader 的拍子）、跑着从不睡、闲满 idle_minutes 才由 leader 睡一次、非 leader 不睡、下一轮再叫醒；叫醒失败 2 分钟后才重发" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="wake-task-runner 只对 tokenman-runner 的 scale 子资源发一个 merge-patch 把 replicas 改 1，再叫一次什么都不发，sleep-task-runner 改回 0；带 pod 的票拒、一个请求都没发；执行器账号只有 tokenman-runner 的 deployments/scale get/patch，准入策略只认 fleet-workers/tokenman-runner、0 或 1；${gohalf}"
+}
+
+# credproxy-entry-flood (2026-12-11): the central proxy's public road
+# (/v1/proxy/ on every hub name, through CloudFront) had no limit at all — one
+# pass, or one address making up passes, could ask as fast as it liked, and the
+# proxy's /healthz and any /v1/proxy/<anything> were routed too. bootstrap.sh's
+# credproxy_ingress now routes the three provider roads only and attaches
+# deploy/k8s/credproxy/entry's two buckets, per address and then per pass;
+# hub-deploy-check.yml pins their values. Driven here: the function extracted,
+# its kubectl a stand-in that renders the entry dir (kubectl kustomize when
+# there is one, else the file as is).
+drill_credproxy_entry_flood() {
+  CAP=30
+  local t0 f d out
+  t0=$(now)
+  f="$ROOT/deploy/aws/k3s-box/bootstrap.sh"
+  d="$WORK/credproxy-entry"; mkdir -p "$d"
+  sed -n '/^credproxy_ingress() {$/,/^}$/p' "$f" > "$d/fn.sh"
+  [ -s "$d/fn.sh" ] || { WHY="bootstrap.sh has no credproxy_ingress"; return 1; }
+  sed -n '/^render() {$/,/^}$/p' "$f" | grep -q '^  credproxy_ingress$' \
+    || { WHY="render() no longer emits credproxy_ingress"; return 1; }
+  out=$(cd "$d" && REPO_DIR="$ROOT" HUB_HOST=hub.example.com EXTRA_HOSTS=other.example.com bash -c '
+    set -euo pipefail
+    k() {
+      [ "$1" = kustomize ] || { echo "unexpected kubectl: $*"; exit 1; }
+      if command -v kubectl >/dev/null 2>&1; then kubectl kustomize "$2"; else cat "$2/middlewares.yaml"; fi
+    }
+    . ./fn.sh
+    WORKERS=0 credproxy_ingress > none.yaml
+    WORKERS=1 credproxy_ingress > on.yaml
+  ' 2>&1) || { WHY="credproxy_ingress: $out"; return 1; }
+  [ ! -s "$d/none.yaml" ] || { WHY="WORKERS=0 still rendered the proxy road"; return 1; }
+  python3 - "$d/on.yaml" <<'PY2' > "$d/why" || { WHY="$(cat "$d/why")"; return 1; }
+import re, sys
+docs = [x for x in re.split(r"(?m)^---\s*$", open(sys.argv[1]).read()) if x.strip()]
+bad = []
+def name(doc):
+    m = re.search(r"(?m)^  name: (\S+)", doc); return m.group(1) if m else ""
+mws = {name(x): x for x in docs if re.search(r"(?m)^kind: Middleware$", x)}
+ing = [x for x in docs if re.search(r"(?m)^kind: Ingress$", x)]
+want = {"fleet-credproxy-entry-addr": [r"average: 50\b", r"burst: 200\b", r"period: 1s", r"ipStrategy:\s+depth: 1\b"],
+        "fleet-credproxy-entry-pass": [r"average: 10\b", r"burst: 40\b", r"period: 1s", r"requestHeaderName: Authorization\b"]}
+if set(mws) != set(want): bad.append("middlewares %s, want %s" % (sorted(mws), sorted(want)))
+for n, pats in want.items():
+    for p in pats:
+        if n in mws and not re.search(p, mws[n]): bad.append("%s lacks %s" % (n, p))
+if len(ing) != 1: bad.append("%d Ingress, want 1" % len(ing))
+else:
+    i = ing[0]
+    m = re.search(r"router\.middlewares: (\S+)", i)
+    got = m.group(1).split(",") if m else []
+    if got != ["fleet-hub-redirect-https@kubernetescrd", "fleet-workers-fleet-credproxy-entry-addr@kubernetescrd",
+               "fleet-workers-fleet-credproxy-entry-pass@kubernetescrd"]:
+        bad.append("Ingress middlewares %s" % got)
+    paths = re.findall(r"- path: (\S+)", i)
+    if paths != ["/v1/proxy/anthropic/", "/v1/proxy/codex/", "/v1/proxy/deepseek/"] * 2:
+        bad.append("Ingress paths %s, want the three provider roads on each host" % paths)
+    if re.findall(r"(?m)^    - host: (\S+)", i) != ["hub.example.com", "other.example.com"]:
+        bad.append("Ingress hosts %s" % re.findall(r"(?m)^    - host: (\S+)", i))
+print("; ".join(bad))
+sys.exit(1 if bad else 0)
+PY2
+  SECS=$(since "$t0")
+  WHAT="中心代理的对外路只放 /v1/proxy/{anthropic,codex,deepseek}/ 三条（每个 hub 名字各一份，/healthz 与别的路径不再对外），先按来源地址（TCP 对端，ipStrategy depth 1）50/s·突发 200、再按通行证（Authorization）10/s·突发 40 两层令牌桶；WORKERS=0 什么都不渲染；值由 hub-deploy-check 钉住"
 }
 
 cred_run_drills "$0"

@@ -768,20 +768,30 @@ edge_trust() {
   $e | $p
 }
 
-# The cluster credential proxy at /v1/proxy/ on every name the hub answers
-# (the hub's own Ingress sends the rest of the path to the hub).
+# The cluster credential proxy on every name the hub answers — its three
+# provider roads only (/v1/proxy/{anthropic,codex,deepseek}/; the hub's own
+# Ingress sends the rest of the path to the hub, the proxy's /healthz stays
+# in-cluster), behind deploy/k8s/credproxy/entry's two limits: per source
+# address, then per session pass (that file says why the address is the TCP
+# peer). Every request still needs a pass the proxy resolves.
 credproxy_ingress() {
-  local h
+  local h p mw=fleet-hub-redirect-https@kubernetescrd
   [ "$WORKERS" = 0 ] && return 0
+  printf -- '---\n'
+  k kustomize "$REPO_DIR/deploy/k8s/credproxy/entry"
+  mw="$mw,fleet-workers-fleet-credproxy-entry-addr@kubernetescrd,fleet-workers-fleet-credproxy-entry-pass@kubernetescrd"
   printf -- '---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n'
   printf '  name: fleet-credproxy\n  namespace: fleet-workers\n  annotations:\n'
-  printf '    traefik.ingress.kubernetes.io/router.middlewares: fleet-hub-redirect-https@kubernetescrd\n'
+  printf '    traefik.ingress.kubernetes.io/router.middlewares: %s\n' "$mw"
   printf 'spec:\n  ingressClassName: traefik\n  tls:\n    - hosts:\n'
   for h in $HUB_HOST $EXTRA_HOSTS; do printf '        - %s\n' "$h"; done
   printf '  rules:\n'
   for h in $HUB_HOST $EXTRA_HOSTS; do
-    printf '    - host: %s\n      http:\n        paths:\n          - path: /v1/proxy/\n            pathType: Prefix\n' "$h"
-    printf '            backend:\n              service:\n                name: fleet-credproxy\n                port:\n                  number: 80\n'
+    printf '    - host: %s\n      http:\n        paths:\n' "$h"
+    for p in anthropic codex deepseek; do
+      printf '          - path: /v1/proxy/%s/\n            pathType: Prefix\n' "$p"
+      printf '            backend:\n              service:\n                name: fleet-credproxy\n                port:\n                  number: 80\n'
+    done
   done
 }
 

@@ -1,0 +1,13 @@
+# The central proxy's public road: the limits traefik puts in front of it on the
+# AWS k3s box (deploy/aws/k3s-box/bootstrap.sh credproxy_ingress attaches them to
+# Ingress fleet-workers/fleet-credproxy, the three provider paths only). The
+# proxy itself still refuses anything but a session pass (fcp1. / fcp-h2.) and
+# resolves every one; these only bound how fast one pass, or one address, can ask.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fleet-workers
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: fleet-credproxy-entry
+resources:
+  - middlewares.yaml

@@ -107,6 +107,26 @@ event-stream 译回 Anthropic SSE。没准、模型没映射、Bedrock 拒了：
   `--bedrock` / `CCQUOTA_CREDPROXY_BEDROCK_URL` 可换一个端点。只有中心代理有兜底，
   本机代理（`bin/fleet-cred-proxy.py`）没有。
 
+## AWS k3s 盒子上的对外路（`entry/`，2026-12-11）
+
+盒子上的 `fleet-credproxy` 在 hub 的每个公网名上对外（`deploy/aws/k3s-box/bootstrap.sh` 的
+`credproxy_ingress`，`WORKERS=0` 时没有）：集群外的服务、不受信机器的本机代理都走这条。
+
+- **只放三条路**：`/v1/proxy/anthropic/`、`/v1/proxy/codex/`、`/v1/proxy/deepseek/`。代理的 `/healthz`
+  和其它路径只在集群里。
+- **两层限速**（`entry/middlewares.yaml`，traefik `rateLimit`，按这个顺序）：
+  - 先按来源地址：50/s、突发 200，作为兜底。
+  - 再按通行证（`Authorization` 头）：10/s、突发 40。
+  - 超了 traefik 答 429，别的通行证不受影响。
+  - 只带 `x-api-key`、不带 `Authorization` 的请求共用一个通行证桶。本机代理、Codex、OpenAI SDK 都用 `Bearer`。
+- **来源地址是 TCP 对端**（`ipStrategy.depth: 1` = traefik 自己追加在 `X-Forwarded-For` 最右边的那一个）。
+  盒子的 `forwardedHeaders.trustedIPs`（`EDGE_TRUSTED_IPS`）只有深圳入口的出口，**不含 CloudFront**。
+  所以经 CloudFront 来的请求按边缘节点的地址算（同一边缘的客户端共用一个桶），直连的按客户端自己的地址算。
+  这就是数值放宽的原因。以后把 CloudFront 的 origin-facing 网段加进 `trustedIPs`，`X-Forwarded-For` 会多出一段，
+  要同时改 depth（而且直连客户端那时只剩一段），所以两件事要一起改。
+- **鉴权不变**：中心代理只认会话通行证，并逐张 resolve。
+- **数值**：先放宽，读过 traefik 的 429 再收紧。两层的值由 `.github/workflows/hub-deploy-check.yml` 钉住，改值要过评审。
+
 ## fleet-workers — 用户 pod 旁边再一份（#3547，EPIC #3500 C2）
 
 `fleet-workers/` 把同一个中心代理在 `fleet-workers` 命名空间里再起一份，名字按批次约定改成
