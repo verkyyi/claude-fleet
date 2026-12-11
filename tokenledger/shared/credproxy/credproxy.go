@@ -162,8 +162,10 @@ type HubResolver struct {
 	Signer *CoreSigner
 }
 
-// Resolve posts {cred, provider} to the hub. A transport error or a 5xx is
-// ErrHubUnavailable; any other non-200 is a configuration error.
+// Resolve posts {cred, provider} to the hub. A transport error, a 5xx or a 429
+// is ErrHubUnavailable; any other non-200 is a configuration error. A 429 is the
+// core's public entry limiting (claude-fleet#5923 review 1): a wait, ridden on the
+// stale cache like a hub that is down — never a refusal (502).
 func (h *HubResolver) Resolve(ctx context.Context, pass, provider string) (Resolution, error) {
 	return h.resolveRequest(ctx, ResolveRequest{Cred: pass, Provider: provider})
 }
@@ -187,7 +189,7 @@ func (h *HubResolver) resolveRequest(ctx context.Context, request ResolveRequest
 	}
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if res.StatusCode >= 500 {
+	if res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests {
 		return Resolution{}, fmt.Errorf("%w: %d %s", ErrHubUnavailable, res.StatusCode, firstLine(raw))
 	}
 	if res.StatusCode != http.StatusOK {

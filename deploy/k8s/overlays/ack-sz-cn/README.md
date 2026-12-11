@@ -228,7 +228,10 @@ curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://$CG/v1/fleet/credproxy
 that is fine: a proxy at or above the floor (the release whose credproxy reads
 the core's `retryable`, `credproxy.Resolution.Retryable`) answers every answer
 the core marks retryable (`credgate_stale` today) with 503 + `Retry-After`; only
-a proxy below the floor reads it as 403. Follow a newer tag whenever convenient
+a proxy below the floor reads it as 403. The floor, concretely: the image's
+commit (`prod-<sha7>`) contains claude-fleet#5923's merge commit
+(`git merge-base --is-ancestor <that merge> <sha7>`). The window's `TAG` always
+does (the last command below checks the running image is `…:$TAG`). Follow a newer tag whenever convenient
 with the same commands (a person does it; on a failed rollout,
 `kubectl -n $NS rollout undo deploy/fleet-credproxy` puts the old one back):
 
@@ -241,6 +244,7 @@ grep -n 'set-by-person\|acr.invalid\|example.invalid' /tmp/ack-sz-cn.yaml && ech
 kubectl apply -f /tmp/ack-sz-cn.yaml
 kubectl -n $NS rollout status deploy/fleet-credproxy
 kubectl -n $NS logs deploy/fleet-credproxy | tail   # resolves 200 once a session runs
+kubectl -n $NS get deploy fleet-credproxy -o jsonpath='{..image}{"\n"}'   # …:$TAG — at or above the floor
 ```
 
 **R2**: apply step 3's plain `overlays/ack-sz-cn` again. Its token is still in

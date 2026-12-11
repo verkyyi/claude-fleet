@@ -123,7 +123,10 @@ example/   部署覆盖层的样子：命名空间、镜像仓库、核心 id、
 **中心代理只要不低于下限**，不必和核心同一个 tag：下限是认 `retryable` 的版本（`credproxy.Resolution.Retryable`，
 claude-fleet#5921 第二轮核对之后的修法）。核心对「现在答不了、等一下」的回答（今天是暂挂 `credgate_stale`）
 都带 `retryable: true`，够下限的代理不管认不认得那个错误码，一律答 503 + `Retry-After` 让调用方重试；
-只有没有这个功能的老代理（下限之前）才会把它答成 403。所以集群外的代理（深圳那份）在切换时换到
+只有没有这个功能的老代理（下限之前）才会把它答成 403。
+下限的判据：代理的镜像 `prod-<sha7>` 的提交**包含 claude-fleet#5923 的合并提交**
+（`git merge-base --is-ancestor <#5923 的合并提交> <sha7>` 为真；这也是 credproxy 有 `Resolution.Retryable` 的那一版）。
+切换用的 tag 一定满足：窗口脚本先查盒子的检出含这个 PR 才开始，核心的 tag 就是那趟列车的。所以集群外的代理（深圳那份）在切换时换到
 不低于下限的 tag 以后，之后列车再升 hub 和核心，它落后几个版本也不会把等一下答成拒绝；人方便时用同一条命令
 跟上即可（[`overlays/ack-sz-cn/README.md`](../overlays/ack-sz-cn/README.md)「切到核心」）。集群内的代理照旧由列车
 自动跟 hub。
@@ -290,8 +293,11 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 4. **先 hub、后代理**：除代理以外的全部先 apply，等 hub 滚完、每个副本的 `/healthz` 都是 `credgate_push=ok`、
    `failures=0`、`refused=0`（最多 3 分钟），**才** apply 代理。推送不正常就停，代理留在原处——那就是 R1 的决定点。
 
-**硬挡只在切换那一下**：上面第 1 步和第 4 步的「拒绝 / 停」只在**这次 apply 就是切换**（现在跑着的 hub 还没有
-`CCQUOTA_FLEET_CREDGATE_URL`）或**窗口自己的 apply**（`CREDGATE_WINDOW_APPLY=1`）时生效。hub 已经在核心上以后的
+**硬挡只在切换那一下**：上面第 1 步和第 4 步的「拒绝 / 停」只在**切换还没做完**或**窗口自己的 apply**
+（`CREDGATE_WINDOW_APPLY=1`）时生效。「做完」只认一个标记：ConfigMap `fleet-hub/ccquota-credgate-switched`，只有一次**完整的**
+硬切换（推送 `ok`、代理也换到核心）才写它；`CREDGATE_PROXY_HOLD=1` 停在 hub 之后、推送失败都不写；开关回 `0` 的 apply
+删掉它。**不**看跑着的 hub 带没带 `CCQUOTA_FLEET_CREDGATE_URL`：失败的切换已经把带 URL 的 hub 滚出去了、`put_back`
+又保留开关，重跑若按 URL 判断就会变软、把代理挪到推送没到的核心上，绕过 R1 的停点。切换做完以后的
 普通发版，检查不过、推送不正常都**只打 WARN、照发**（代理也照滚）：否则核心一直拒某份文档、或核心挂了的时候，
 修这个问题的 hub 版本会被 `put_back` 回滚、永远发不出去，每趟还把核心重启两次。那时靠的是 hub 自己的告警
 （`credgate_push_failing` / `_refused`，上面「告警」）。缺对象（Secret / ConfigMap / 核心的 Deployment）任何时候都拒。
@@ -314,7 +320,7 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 
 - 独立的主机名（`CREDGATE_ENTRY_HOST`，盒子的 `deploy.env`），Let's Encrypt 证书；
 - traefik 的 `IngressRoute` 只认 `POST` + 代理的四条精确路径（`/v1/fleet/credproxy/{resolve,rebind,fallback,usage}`），
-  别的路径、`/healthz`、`/version`、每条 `/v1/gw/` 都没有路由（404）；限流按**调用方**分桶（`Authorization` 头，每个调用方自己的 key：500/s，突发 1000——深圳整个集群从一个出口地址出来，按地址分桶会在高峰 429 真实流量），另有一道宽的按地址兜底（2000/s，突发 4000，挡换着假 key 刷新桶的），
+  别的路径、`/healthz`、`/version`、每条 `/v1/gw/` 都没有路由（404）；限流按**调用方**分桶（`Authorization` 头；不带这个头的请求 traefik 自己答 500，到不了核心；每个调用方自己的 key：500/s，突发 1000——深圳整个集群从一个出口地址出来，按地址分桶会在高峰 429 真实流量），另有一道宽的按地址兜底（2000/s，突发 4000，挡换着假 key 刷新桶的），
   请求体 64 KiB 封顶（和核心自己的一样）；
 - traefik 到核心再走一次 TLS，按核心的私有 CA、以集群内名字校验（`ServersTransport`）；
 - 一条 `NetworkPolicy` 放 traefik 进核心的 8790，核心自己的策略不动；

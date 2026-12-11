@@ -89,23 +89,49 @@ jobs:
           PATHS = " || ".join("Path(%s/v1/fleet/credproxy/%s%s)" % (B, p, B) for p in ("resolve", "rebind", "fallback", "usage"))
           WANT = "Host(%scredgate.example.invalid%s) && Method(%sPOST%s) && (%s)" % (B, B, B, B, PATHS)
           WANT_MW = ["ccquota-credgate-entry-addr", "ccquota-credgate-entry-limit", "ccquota-credgate-entry-body"]
+          # the entry's middlewares, values and all (#5923 review 1)
+          WANT_MW_SPEC = {
+              "ccquota-credgate-entry-addr": {"rateLimit": {"average": 2000, "period": "1s", "burst": 4000}},
+              "ccquota-credgate-entry-limit": {"rateLimit": {"average": 500, "period": "1s", "burst": 1000,
+                                                             "sourceCriterion": {"requestHeaderName": "Authorization"}}},
+              "ccquota-credgate-entry-body": {"buffering": {"maxRequestBodyBytes": 65536}},
+          }
+          WORKLOADS = {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob", "Pod"}
           flat = lambda s: " ".join(s.split())
-          src, bad, entry = "?", [], 0
+          def podspec(o):
+              s = o.get("spec") or {}
+              if o["kind"] == "Pod": return o.get("metadata", {}).get("labels") or {}, s
+              if o["kind"] == "CronJob": s = s.get("jobTemplate", {}).get("spec", {})
+              t = s.get("template", {})
+              return t.get("metadata", {}).get("labels") or {}, t.get("spec", {})
+          docs, src = [], "?"
           for doc in re.split(r"(?m)^---", open(sys.argv[1]).read()):
               m = re.match(r" # (\S+)", doc)
               if m: src = m.group(1)
               o = yaml.safe_load(doc)
-              if not o: continue
+              if o: docs.append((src, o))
+          # the core's pods are known by their labels, not a name: every selector that
+          # matches them counts, whatever the Service or workload is called
+          core_labels = [podspec(o)[0] for s, o in docs if o.get("kind") == "Deployment" and o["metadata"]["name"] == "ccquota-credgate"]
+          if not core_labels: print("::error::credgate: no ccquota-credgate Deployment in any render"); sys.exit(1)
+          picks_core = lambda sel: bool(sel) and any(all(l.get(k) == v for k, v in sel.items()) for l in core_labels)
+          is_core_pod = lambda labels: any(labels and all(labels.get(k) == v for k, v in l.items()) for l in core_labels)
+          bad, entry = [], 0
+          for src, o in docs:
               kind, name, spec = o.get("kind"), o.get("metadata", {}).get("name", "?"), o.get("spec") or {}
               core = "ccquota-credgate" in json.dumps(spec)
-              if kind == "Service" and "ccquota-credgate" in json.dumps(spec.get("selector") or {}):
-                  if spec.get("type") in ("LoadBalancer", "NodePort") or spec.get("externalIPs"):
-                      bad.append("%s: Service %s exposes the core (%s)" % (src, name, spec.get("type") or "externalIPs"))
+              if kind == "Service":
+                  if picks_core(spec.get("selector") or {}) and (spec.get("type") in ("LoadBalancer", "NodePort") or spec.get("externalIPs")):
+                      bad.append("%s: Service %s exposes the core's pods (%s)" % (src, name, spec.get("type") or "externalIPs"))
                   continue
-              if kind == "Deployment" and name == "ccquota-credgate":
-                  pod = spec.get("template", {}).get("spec", {})
-                  if pod.get("hostNetwork") or "hostPort" in json.dumps(pod.get("containers", [])):
-                      bad.append("%s: the core's pods use hostNetwork / hostPort" % src)
+              if kind in WORKLOADS:
+                  labels, pod = podspec(o)
+                  if is_core_pod(labels) and (pod.get("hostNetwork") or "hostPort" in json.dumps(pod.get("containers", []) + pod.get("initContainers", []))):
+                      bad.append("%s: %s %s runs the core's pods with hostNetwork / hostPort" % (src, kind, name))
+                  continue
+              if kind == "Middleware" and src == "credgate/entry":
+                  if WANT_MW_SPEC.get(name) != spec:
+                      bad.append("credgate/entry Middleware %s is %s, want %s" % (name, spec, WANT_MW_SPEC.get(name)))
                   continue
               if kind not in ROUTES or not core: continue
               if src != "credgate/entry" or kind != "IngressRoute" or name != "ccquota-credgate-entry":
@@ -122,6 +148,8 @@ jobs:
               if sv != [("ccquota-credgate", 443, "https")]:
                   bad.append("credgate/entry services %s" % sv)
           if entry != 1: bad.append("expected one entry IngressRoute, found %d" % entry)
+          mws = {o["metadata"]["name"] for s, o in docs if s == "credgate/entry" and o.get("kind") == "Middleware"}
+          if mws != set(WANT_MW_SPEC): bad.append("credgate/entry Middlewares %s, want %s" % (sorted(mws), sorted(WANT_MW_SPEC)))
           for b in bad: print("::error::credgate: " + b)
           sys.exit(1 if bad else 0)
           PY

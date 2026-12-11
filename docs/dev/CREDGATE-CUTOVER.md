@@ -385,16 +385,19 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 - **第 5 步**：去掉 `CREDGATE_PROXY_HOLD` 再跑一次 `CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`：hub 没变
   （不重启），推送再查一遍，集群内的代理换到核心。**紧接着**深圳的代理：在深圳集群 apply
   `overlays/ack-sz-cn-credgate-remote`（[`overlays/ack-sz-cn/README.md`](../../deploy/k8s/overlays/ack-sz-cn/README.md)
-  「切到核心」，镜像用核心的那个 tag）。两份代理都切完，窗口结束。
-- **R1**（第 5 步之前）：hub 缩到 0、照 A2 的 R1 `reseal-hub --back`，`deploy.env` 写回 `CREDGATE_REMOTE=0`，
-  `CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`。内嵌模板读的 `ccquota-site-env` 和 `ccquota-fleet-cred-key`
+  「切到核心」，镜像用核心的那个 tag）。两份代理都切完，窗口结束。深圳那份滚完后核对它的镜像就是这个 tag
+  （够下限，README「版本」）：`kubectl -n <ns> get deploy fleet-credproxy -o jsonpath='{..image}'`。
+- **R1**（第 5 步之前）：hub 缩到 0、照 A2 的 R1 `reseal-hub --back`，`deploy.env` **必须**写回 `CREDGATE_REMOTE=0`，
+  `CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`。放弃的窗口不能留着开关 1：切换没做完（没有
+  `ccquota-credgate-switched`），下一趟普通列车照样是硬的、推送不正常就被拒，但开着的开关会让每趟列车都去试切换。
+  解冻之前核对：`deploy.env` 是 `CREDGATE_REMOTE=0`，或者切换做完了（`kubectl -n fleet-hub get configmap ccquota-credgate-switched` 在）。内嵌模板读的 `ccquota-site-env` 和 `ccquota-fleet-cred-key`
   开关为 1 时从没改写过，不用先补 key。
 - **R2**：第 1 步缩 hub，第 5 步 `deploy.env` 写回 `CREDGATE_REMOTE=0`、`CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`
   （hub 和集群内代理一起回内嵌），深圳那份 apply 原来的 `overlays/ack-sz-cn`。
 - **窗口之后的列车**：推送闸门（hub 滚完、推送 `ok` 才滚代理）和 `credgate_check` 只在窗口里（`CREDGATE_WINDOW_APPLY=1`）
   和切换那一下硬挡；hub 已经在核心上以后，普通发版检查不过或推送不正常**只告警、照发**，不 `put_back`——
   修核心拒文档 / 核心挂了的那个 hub 版本才发得出去。盯 hub 的 `credgate_push_*` 告警（上面「告警」）。
-- **深圳那份代理以后怎么跟**：不跟列车。它只需要不低于下限（README「版本」）；人方便时用第 5 步同一条命令换到
+- **深圳那份代理以后怎么跟**：不跟列车。它只需要不低于下限（README「版本」：镜像的提交包含 #5923 的合并提交）；人方便时用第 5 步同一条命令换到
   新的 tag，失败就 `kubectl -n <ns> rollout undo deploy/fleet-credproxy`（旧的那份照样能用）。
 - **核心的镜像**：开关为 1 以后，每次换 hub 镜像的 apply 都先把核心换上同一个镜像（hub 和核心同版本，README「版本」）。
   核心是 1 副本、`Recreate`，每换一次有几秒没有核心：hub 的调用 503 后重试，代理靠缓存撑，新会话第一次签发可能慢几秒。

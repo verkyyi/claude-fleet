@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -470,6 +471,25 @@ func TestRetryableUnknownCodeIsRetry(t *testing.T) {
 		res.Body.Close()
 		if res.StatusCode != c.code || (res.Header.Get("Retry-After") != "") != c.retry {
 			t.Fatalf("%s: %d retry-after=%q %s; want %d, retry %v", c.pass, res.StatusCode, res.Header.Get("Retry-After"), b, c.code, c.retry)
+		}
+	}
+}
+
+// TestResolveLimitedIsUnavailable (claude-fleet#5923 review 1): the core's public
+// entry answering 429 is a wait — ErrHubUnavailable, so the proxy rides its stale
+// cache — not "the hub refused the proxy"; a 403 stays a refusal.
+func TestResolveLimitedIsUnavailable(t *testing.T) {
+	for _, c := range []struct {
+		code  int
+		avail bool
+	}{{http.StatusTooManyRequests, true}, {http.StatusForbidden, false}, {http.StatusBadGateway, true}} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "limited", c.code)
+		}))
+		_, err := (&HubResolver{URL: srv.URL, Token: "t"}).Resolve(context.Background(), PassPrefix+"x", Claude)
+		srv.Close()
+		if err == nil || errors.Is(err, ErrHubUnavailable) != c.avail {
+			t.Fatalf("%d: %v; want unavailable %v", c.code, err, c.avail)
 		}
 	}
 }

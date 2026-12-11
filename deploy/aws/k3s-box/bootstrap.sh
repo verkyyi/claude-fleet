@@ -139,10 +139,13 @@ CREDGATE_CORE_KEYS='CCQUOTA_FLEET_(CRED_KEY|CRED_KMS_KEY_ID|SESSION_CRED_KEY|SES
 # the core as the hub and the proxy reach it, and the id their claims name
 CREDGATE_SVC=ccquota-credgate.fleet-hub.svc
 CREDGATE_ID=credgate
-# 1 = this apply is the switch (or the window): every check refuses; 0 = the hub
-# is already on the core and this is an ordinary release — a check only warns, so
-# a release that fixes the core or the hub's push still goes out (credgate_check)
+# 1 = this apply is the switch (or the window): every check refuses; 0 = the switch
+# is done (CREDGATE_SWITCHED is there) and this is an ordinary release — a check only
+# warns, so a release that fixes the core or the hub's push still goes out (credgate_check)
 CREDGATE_HARD=1
+# written by the first apply that got the hub's push ok AND the proxy onto the core;
+# removed by an apply with the switch at 0 (R1 / R2) — the one word for «switched»
+CREDGATE_SWITCHED=ccquota-credgate-switched
 
 say() { printf '[fleet-core] %s\n' "$*" >&2; }
 die() { say "ERROR: $*"; exit 1; }
@@ -568,9 +571,18 @@ credgate_entry() {
 # that never set it): one read, nothing else.
 credgate_entry_prune() {
   case $CREDGATE_ENTRY_HOST in ''|none) ;; *) return 0 ;; esac
-  local objs
-  objs=$(k -n fleet-hub get ingressroutes.traefik.io,middlewares.traefik.io,serverstransports.traefik.io,certificates.cert-manager.io,networkpolicies \
-    -l app.kubernetes.io/part-of=ccquota-credgate-entry -o name 2>/dev/null) || return 0
+  local objs="" kind got
+  # one kind at a time: a kind this cluster lacks (a CRD not installed) is that
+  # kind only — never a silent «nothing to prune» for the rest (#5923 review 1)
+  for kind in ingressroutes.traefik.io middlewares.traefik.io serverstransports.traefik.io certificates.cert-manager.io networkpolicies; do
+    if got=$(k -n fleet-hub get "$kind" -l app.kubernetes.io/part-of=ccquota-credgate-entry -o name 2>/dev/null); then
+      objs="$objs${got:+ $got}"
+    else
+      say "WARN: credgate: could not list $kind to prune the public entry (no such kind here?)"
+    fi
+  done
+  # shellcheck disable=SC2086  # word-split on purpose: one line, single spaces
+  objs=$(echo $objs)
   [ -n "$objs" ] || return 0
   say "credgate: CREDGATE_ENTRY_HOST is ${CREDGATE_ENTRY_HOST:-unset} — removing the core's public entry:" $objs
   # shellcheck disable=SC2086  # resource/name words
@@ -616,10 +628,11 @@ credgate_check() {
     done
   fi
   [ -z "$miss" ] || die "CREDGATE_REMOTE=1 but missing:$miss — nothing changed (deploy/k8s/credgate/README.md)"
-  # the switch itself (the live hub not on the core yet) or the window: hard
+  # hard unless the switch is DONE: the marker only a complete hard pass writes
+  # (credgate_switched) — never the live hub's own env, which a failed switch has
+  # already rolled out and put_back keeps (#5923 review 1); the window: always hard
   CREDGATE_HARD=1
-  if [ "${CREDGATE_WINDOW_APPLY:-0}" != 1 ] && k -n fleet-hub get deploy ccquota-hub \
-       -o jsonpath='{.spec.template.spec.containers[?(@.name=="ccquota")].env[?(@.name=="CCQUOTA_FLEET_CREDGATE_URL")].value}' 2>/dev/null | grep -q .; then
+  if [ "${CREDGATE_WINDOW_APPLY:-0}" != 1 ] && k -n fleet-hub get configmap "$CREDGATE_SWITCHED" >/dev/null 2>&1; then
     CREDGATE_HARD=0
   fi
   local d ip ns id pod rc=0
@@ -869,11 +882,28 @@ apply_overlay() {
     k apply -f "$out" -l app=ccquota-credproxy
     rm -f "$out"
     [ "$WORKERS" = 1 ] && k -n fleet-workers rollout status deploy/fleet-credproxy --timeout=5m
+    credgate_switched mark
     return 0
   fi
   k apply -f "$out"
   rm -f "$out"
   k -n fleet-hub rollout status deploy/ccquota-hub --timeout=10m
+  credgate_switched clear
+}
+# credgate_switched mark|clear: the marker that makes later releases soft. mark only
+# after a hard pass completed (push ok, proxy on the core); a soft pass leaves it.
+credgate_switched() {
+  case $1 in
+    mark)
+      [ "${CREDGATE_HARD:-1}" = 1 ] || return 0
+      k -n fleet-hub create configmap "$CREDGATE_SWITCHED" --from-literal=image="$HUB_IMAGE" \
+        --from-literal=at="$(date -u +%FT%TZ)" --dry-run=client -o yaml | k apply -f - >/dev/null
+      say "credgate: the switch is done — later releases warn instead of refusing ($CREDGATE_SWITCHED)" ;;
+    clear)
+      k -n fleet-hub get configmap "$CREDGATE_SWITCHED" >/dev/null 2>&1 || return 0
+      k -n fleet-hub delete configmap "$CREDGATE_SWITCHED" --ignore-not-found >/dev/null
+      say "credgate: CREDGATE_REMOTE=0 — $CREDGATE_SWITCHED removed (the next switch is hard again)" ;;
+  esac
 }
 
 # ── 6. the provisioner's template (README «User pods») ─────────────────────
