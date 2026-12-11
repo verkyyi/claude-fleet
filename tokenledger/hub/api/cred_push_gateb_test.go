@@ -2,6 +2,9 @@ package api
 
 import (
 	"context"
+	"errors"
+	"math"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -9,6 +12,8 @@ import (
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate/corestore"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
 
 // #5916's second review: M-F1, M-F2, M-F3 and the lows with them.
@@ -65,9 +70,8 @@ func TestCredCounterBackTighteningLands(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if road == "ensure" {
-				s.credForgetSeen() // a restored hub starts again: it remembers nothing
-			}
+			// no restart here: the ensure finds the counter below the pass it
+			// remembers by itself (credCounterBack; #5918 review)
 			if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=500", time.Now()); err != nil {
 				t.Fatal(err)
 			}
@@ -278,5 +282,220 @@ func TestCredEmergencyStopLocalFirst(t *testing.T) {
 	}
 	if m, _ := s.Store.FleetSettingsNow(); m[PersonStopPrefix+other] == "" {
 		t.Fatal("the stop setting was not written")
+	}
+}
+
+// TestEmergencyStopEmbeddedOrder (#5918 review 1): embedded, person_stop
+// forgets and tells every node (TypeCreds) right after the revoke, before
+// the stop setting and the sessions' worker_stop — as it always did. Only
+// a remote hub runs the core's ForgetPass beside the local stop.
+func TestEmergencyStopEmbeddedOrder(t *testing.T) {
+	h := newEmHarness(t)
+	if h.srv.CredRemote != nil {
+		t.Fatal("the harness is remote")
+	}
+	hh := &harness{srv: h.srv, http: h.http, tokens: map[string]string{}}
+	n := connectWriteNodeCaps(t, hh, hh.enroll(t, "mac-e"), control.CapRead, control.CapWrite, control.CapCreds)
+	f := fakeFleet(t, machineA, "fleet-mac-e", writeRepo, "/u/alice/claude-fleet", 7, 8)
+	n.beatLoad("mac-e", aliceLogin, machineA, 1, 2, f)
+	waitFor(t, 3*time.Second, "mac-e registered", func() bool {
+		r, err := h.srv.Store.Fleet(f.FleetID)
+		return err == nil && r.Present
+	})
+	alice := githubPrincipal(ghAlice.ID)
+	if _, err := h.srv.Store.SetEntryHome(store.EntryHome{Person: alice, Machine: "mac-e", Login: aliceLogin,
+		SetBy: "test", SetAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	var stops, credsFirst atomic.Int64
+	n.setAnswer(func(env map[string]any) (any, *control.Error) {
+		if env["action"] == "worker_stop" {
+			stops.Add(1)
+			n.mu.Lock()
+			for _, m := range n.pushed {
+				if m.Type == control.TypeCreds {
+					credsFirst.Add(1)
+					break
+				}
+			}
+			n.mu.Unlock()
+		}
+		return accepted(env)
+	})
+	h.press(t, h.admin, map[string]any{"action": "person_stop", "target": "alice"}, http.StatusOK)
+	if stops.Load() == 0 {
+		t.Fatal("no worker_stop sent")
+	}
+	if credsFirst.Load() != stops.Load() {
+		t.Fatalf("%d of %d worker_stop came before the node heard TypeCreds — embedded tells the nodes first", stops.Load()-credsFirst.Load(), stops.Load())
+	}
+}
+
+// TestCredEnsureFloorReadOnly (#5918 review 2): an ensure whose push was
+// refused as stale reads the table's floor — it never raises it. Only a
+// pass that carried every document at its version does; an ensure raising
+// it to its own read would turn another, older read's tightening of a
+// different key into «the core holds a newer read».
+func TestCredEnsureFloorReadOnly(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	core := remoteCoreFront(t, h, front)
+	s := h.srv
+	const key = "p:gh:1005"
+	set := func(v string) {
+		t.Helper()
+		if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", v, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("5h=2k")
+	bumpRoads["pass"](t, s)
+	bumpRoads["pass"](t, s)
+	f0, _ := core.CredgateDocFloor("credgate_budgets")
+	set("5h=500")
+	v := seqNow(t, s.Store)
+	var landed atomic.Bool
+	front.before.Store(func(path string) {
+		if strings.HasSuffix(path, "/budgets/put") && landed.CompareAndSwap(false, true) {
+			// another replica's push at the same version lands first
+			if _, err := core.PutCredgateBudget(corestore.Doc{Key: key, Body: `{"other":1}`, Version: v, UpdatedAt: time.Now()}); err != nil {
+				t.Errorf("the other push: %v", err)
+			}
+		}
+	})
+	if err := s.credDocsEnsure(context.Background(), "gh:1005"); err != nil {
+		t.Fatal(err)
+	}
+	if !landed.Load() {
+		t.Fatal("the ensure never pushed")
+	}
+	if f, _ := core.CredgateDocFloor("credgate_budgets"); f != f0 {
+		t.Fatalf("the ensure moved the floor %d → %d", f0, f)
+	}
+}
+
+// TestCredEnsureFloorFailsClosed (#5918 review): the ensure's push is
+// refused as stale and the floor read that should say why times out: the
+// call is not let through on what the core kept — it is the core not
+// answering (503), not «the core holds a newer read».
+func TestCredEnsureFloorFailsClosed(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	core := remoteCoreFront(t, h, front)
+	s := h.srv
+	const key = "p:gh:1005"
+	if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=2k", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	bumpRoads["pass"](t, s)
+	if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=500", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	v := seqNow(t, s.Store)
+	var landed atomic.Bool
+	front.before.Store(func(path string) {
+		if strings.HasSuffix(path, "/budgets/put") && landed.CompareAndSwap(false, true) {
+			if _, err := core.PutCredgateBudget(corestore.Doc{Key: key, Body: `{"other":1}`, Version: v, UpdatedAt: time.Now()}); err != nil {
+				t.Errorf("the other push: %v", err)
+			}
+			front.bumpHang.Store(true) // the floor read hangs
+		}
+	})
+	err := s.credDocsEnsure(context.Background(), "gh:1005")
+	var down *credDown
+	if !errors.As(err, &down) {
+		t.Fatalf("an ensure whose floor read hung: %v, want the core not answering", err)
+	}
+}
+
+// TestCredCoreVersionPastClock (#5918 review): a core answering a floor or
+// a document version past the hub's clock (broken, or not the core) is never
+// followed: the counter does not jump there, and an ensure fails closed.
+func TestCredCoreVersionPastClock(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	core := remoteCoreFront(t, h, front)
+	s := h.srv
+	if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=2k", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	bumpRoads["pass"](t, s)
+	huge := int64(math.MaxInt64 - 10)
+	if _, err := core.SetCredgateDocFloor("credgate_budgets", huge); err != nil { // straight into its store
+		t.Fatal(err)
+	}
+	if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=500", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.pushPass(context.Background())
+	if v := seqNow(t, s.Store); v > credVersionCeil() {
+		t.Fatalf("the pass followed the core to %d", v)
+	}
+	s.credForgetSeen()
+	if err := s.credDocsEnsure(context.Background(), "gh:1005"); err == nil {
+		t.Fatal("an ensure against a core whose floor is past the clock went through")
+	}
+	if v := seqNow(t, s.Store); v > credVersionCeil() {
+		t.Fatalf("the ensure followed the core to %d", v)
+	}
+}
+
+// TestCredgateFloorNoOverflow (#5918 review 3): a table whose highest
+// version is near MaxInt64 (a document put straight into the core's store)
+// never wraps the floor's cap negative — a floor still moves; and a drop past
+// the core's clock is refused as a push is.
+func TestCredgateFloorNoOverflow(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	core, _ := remoteCore(t, h)
+	r := h.srv.CredRemote
+	ctx := context.Background()
+	if _, err := core.PutCredgatePolicy(corestore.Doc{Key: "pol-top", Body: `{"a":1}`, Version: math.MaxInt64 - 5, UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMicro()
+	if f, err := r.PolicyFloor(ctx, now); err != nil || f != now {
+		t.Fatalf("a floor over a table near MaxInt64: %d %v, want %d", f, err, now)
+	}
+	if _, err := r.PushPolicy(ctx, "pol-b", []byte(`{"b":1}`), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.DropPolicy(ctx, "pol-b", math.MaxInt64-1); !credKeyRefused(err) {
+		t.Fatalf("a drop past the clock: %v, want the core's 400 args", err)
+	}
+	if d, _ := core.CredgatePolicy("pol-b"); d == nil {
+		t.Fatal("the drop past the clock took the document")
+	}
+}
+
+// TestCredEnsureBumpCallerDeadline (#5918 review): the bump is weighed
+// against the caller's own deadline — time it spent before the flight
+// counts. A caller with 1.6 s left and a core at 400 ms a call: the stamps,
+// the push and the other half's stamps leave too little for a bump, which is
+// skipped; the ensure answers in time.
+func TestCredEnsureBumpCallerDeadline(t *testing.T) {
+	h, _, _, _, _ := sessHarness(t)
+	front := &coreFront{}
+	remoteCoreFront(t, h, front)
+	s := h.srv
+	if err := s.Store.SetFleetSetting(PersonBudgetPrefix+"gh:1005", "5h=2k", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	bumpRoads["pass"](t, s)
+	bumpRoads["pass"](t, s)
+	if err := s.Store.SetFleetSetting(credgate.OwnPausedKey("gh:1005", "claude", "mine"), "on", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.SetFleetSetting(credgate.OwnPausedKey("gh:9002", "claude", "x"), "on", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	front.delay.Store(int64(400 * time.Millisecond))
+	bumps0 := front.bumps.Load()
+	ctx, cancel := context.WithTimeout(context.Background(), 1600*time.Millisecond) // what the caller has left
+	defer cancel()
+	if err := s.credDocsEnsure(ctx, "gh:1005"); err != nil {
+		t.Fatalf("an ensure with 1.6 s left against a 400 ms core: %v", err)
+	}
+	if front.bumps.Load() != bumps0 {
+		t.Fatal("the ensure bumped past the caller's deadline")
 	}
 }
