@@ -1117,21 +1117,25 @@ drill_credgate_remote_train_reverts() {
   f="$ROOT/deploy/aws/k3s-box/bootstrap.sh"
   d="$WORK/credgate-remote"; mkdir -p "$d/secrets" "$d/ov"
   : > "$d/ov/kustomization.yaml"
-  { sed -n -e '/^CREDGATE_CORE_KEYS=/p' -e '/^CREDGATE_SVC=/p' -e '/^CREDGATE_ID=/p' "$f"
-    for fn in need_settings gen from_ssm ensure_secrets render_overlay credgate_hold credgate_check credgate_core_image apply_overlay; do
+  { sed -n -e '/^CREDGATE_CORE_KEYS=/p' -e '/^CREDGATE_SVC=/p' -e '/^CREDGATE_ID=/p' -e '/^CREDGATE_HARD=/p' "$f"
+    sed -n '/^frozen() {/p' "$f"
+    for fn in need_settings gen from_ssm ensure_secrets render_overlay credgate_hold credgate_check credgate_core_image credgate_entry_prune apply_overlay; do
       sed -n "/^$fn() {/,/^}\$/p" "$f"
     done
   } > "$d/fn.sh"
-  for fn in need_settings ensure_secrets render_overlay credgate_hold credgate_check credgate_core_image credgate_push_ok credgate_entry apply_overlay; do
+  for fn in need_settings ensure_secrets render_overlay credgate_hold credgate_check credgate_core_image credgate_push_ok credgate_entry credgate_entry_prune apply_overlay frozen; do
     grep -q "^$fn() {" "$f" || { WHY="bootstrap.sh has no $fn"; return 1; }
   done
   # every check and the core's move come BEFORE ensure_secrets, in both roads
   sed -n '/^main() {/,/^}$/p' "$f" | tr -s ' \n;' ' ' \
-    | grep -q 'apply) need_settings credgate_hold credgate_check credgate_core_image ensure_secrets apply_overlay' \
+    | grep -q 'apply) need_settings credgate_hold credgate_check credgate_core_image ensure_secrets apply_overlay credgate_entry_prune ' \
     || { WHY="apply: the checks are not all before ensure_secrets"; return 1; }
   sed -n '/^main() {/,/^}$/p' "$f" | tr -s ' \n;' ' ' \
-    | grep -q 'install_charts credgate_hold credgate_check credgate_core_image ensure_secrets apply_overlay' \
+    | grep -q 'install_charts credgate_hold credgate_check credgate_core_image ensure_secrets apply_overlay credgate_entry_prune ' \
     || { WHY="all: the checks are not all before ensure_secrets"; return 1; }
+  # the template alone holds to the freeze too (#5921 review 2)
+  sed -n '/^main() {/,/^}$/p' "$f" | tr -s ' \n;' ' ' | grep -q 'template) need_settings credgate_hold apply_template' \
+    || { WHY="template: does not go through credgate_hold"; return 1; }
   for s in viewer-token replica-token credproxy-token session-cred-key cred-key db-url account-key ssh-ca ssh-host-ca; do
     printf 'v-%s' "$s" > "$d/secrets/$s"
   done
@@ -1154,6 +1158,9 @@ drill_credgate_remote_train_reverts() {
           for a in "$@"; do case $a in --from-env-file=*) cp "${a#--from-env-file=}" "env.$MODE.$6";; esac; done ;;
         *"rollout status deploy/ccquota-credgate"*) [ ! -f fail.core-rollout ] ;;
         *" exec "*) cat val.exec 2>/dev/null ;;
+        *"CCQUOTA_FLEET_CREDGATE_URL"*) cat val.hubenv 2>/dev/null ;;
+        *" get pods "*) cat val.pods 2>/dev/null ;;
+        *" get "*" -l app.kubernetes.io/part-of=ccquota-credgate-entry "*) cat val.entry 2>/dev/null ;;
         *" get "*" -o jsonpath="*) if [ -f "val.$n" ]; then cat "val.$n"; fi ;;
         *" get "*) [ -f "has.$n" ] ;;
         *) : ;;
@@ -1182,10 +1189,12 @@ drill_credgate_remote_train_reverts() {
     [ "$(CREDGATE_REMOTE=0 render_overlay)" = aws-k3s ] && [ "$(CREDGATE_REMOTE=1 render_overlay)" = aws-k3s-credgate-remote ] || { echo "render_overlay"; exit 1; }
     # — the freeze: a window marker or a hub at 0 refuses, whatever the switch
     for MODE in 0 1; do
-      touch window; (CREDGATE_REMOTE=$MODE credgate_hold) && { echo "applied through the window marker ($MODE)"; exit 1; }
+      touch window; rc=0; (CREDGATE_REMOTE=$MODE credgate_hold) || rc=$?
+      [ "$rc" = 75 ] || { echo "the window marker did not freeze with 75 ($MODE: $rc)"; exit 1; }
       (CREDGATE_REMOTE=$MODE CREDGATE_WINDOW_APPLY=1 credgate_hold) || { echo "the window'"'"'s own apply was refused"; exit 1; }
       rm -f window; echo 0 > val.-n_fleet-hub_get_deploy_ccquota-hub
-      (CREDGATE_REMOTE=$MODE credgate_hold) && { echo "applied onto a hub scaled to 0 ($MODE)"; exit 1; }
+      rc=0; (CREDGATE_REMOTE=$MODE credgate_hold) || rc=$?
+      [ "$rc" = 75 ] || { echo "a hub scaled to 0 did not freeze with 75 ($MODE: $rc)"; exit 1; }
       echo 2 > val.-n_fleet-hub_get_deploy_ccquota-hub; CREDGATE_REMOTE=$MODE credgate_hold
     done
     # — the checks: 0 touches nothing; 1 refuses, naming what is missing, writing nothing
@@ -1198,18 +1207,31 @@ drill_credgate_remote_train_reverts() {
     : > calls; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) && { echo "passed with the core not Ready"; exit 1; }
     echo 1 > val.-n_fleet-hub_get_deploy_ccquota-credgate; echo 192.0.2.9 > val.-n_fleet-hub_get_svc_ccquota-credgate
     echo '"'"'{"version":"v","id":"credgate-example"}'"'"' > val.version; echo '"'"'{"ok":true}'"'"' > val.exec
+    printf "proxy-ready-1\n" > val.pods
     : > calls; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) && { echo "passed with a core id the claims do not name"; exit 1; }
     grep -q "curl .*--cacert .*--resolve ccquota-credgate.fleet-hub.svc:443:192.0.2.9" calls || { echo "the core'"'"'s certificate was not verified against its CA: $(grep curl calls | head -1)"; exit 1; }
     grep -q "curl .* -H @" calls && ! grep -qE "curl .*(Bearer|v-)" calls || { echo "the caller key went on curl'"'"'s argv"; exit 1; }
     echo '"'"'{"version":"v","id":"credgate"}'"'"' > val.version
     : > val.exec; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) && { echo "passed with the proxy namespace unable to reach the core"; exit 1; }
     echo '"'"'{"ok":true}'"'"' > val.exec
+    # — the probe goes into a READY proxy pod; none ready = a failed check
+    : > val.pods; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) && { echo "passed with no ready proxy pod"; exit 1; }
+    printf "proxy-ready-1\n" > val.pods
     touch fail.curl; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) && { echo "passed with a certificate the CA does not verify"; exit 1; }
     rm -f fail.curl
     (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=cg.example.invalid credgate_check) && { echo "passed with the entry certificate not Ready"; exit 1; }
     echo True > val.-n_fleet-hub_get_certificate_ccquota-credgate-entry
     : > calls; CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=cg.example.invalid credgate_check
     grep -qE "set image|create secret" calls && { echo "a check changed something"; exit 1; }
+    grep -q "exec proxy-ready-1 -c credproxy" calls || { echo "the probe did not go into the ready pod: $(grep exec calls)"; exit 1; }
+    # — hard / soft (#5921 review 2): the live hub already on the core and not the window
+    #   ⇒ a failed check only warns; missing objects and the window still refuse
+    echo https://ccquota-credgate.fleet-hub.svc > val.hubenv
+    : > val.exec; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) || { echo "a hub already on the core: a failed check held the release"; exit 1; }
+    (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none CREDGATE_WINDOW_APPLY=1 credgate_check) && { echo "the window'"'"'s apply passed a failed check"; exit 1; }
+    mv has.-n_fleet-hub_get_secret_ccquota-credgate-hub keep.h
+    (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_ENTRY_HOST=none credgate_check) && { echo "soft passed a missing Secret"; exit 1; }
+    mv keep.h has.-n_fleet-hub_get_secret_ccquota-credgate-hub; echo '"'"'{"ok":true}'"'"' > val.exec; rm -f val.hubenv
     # — the core moves only onto another image, and a failed move refuses
     echo "$HUB_IMAGE" > val.-n_fleet-hub_get_deploy_ccquota-credgate
     : > calls; CREDGATE_REMOTE=1 credgate_core_image; grep -q "set image" calls && { echo "moved a core already on HUB_IMAGE"; exit 1; }
@@ -1233,8 +1255,34 @@ drill_credgate_remote_train_reverts() {
     grep -q "^push_ok" calls || { echo "CREDGATE_PROXY_HOLD=1 skipped the push check"; exit 1; }
     touch fail.push; : > calls; (CREDGATE_REMOTE=1 WORKERS=1 apply_overlay) && { echo "the proxy moved with the push not ok"; exit 1; }
     grep -q "app=ccquota-credproxy" calls && { echo "the proxy was applied with the push not ok"; exit 1; }
+    # an ordinary release (soft): a bad push warns, the release still goes out — no put_back loop
+    : > calls; (CREDGATE_REMOTE=1 WORKERS=1 CREDGATE_HARD=0 apply_overlay) || { echo "soft: a bad push held an ordinary release"; exit 1; }
+    grep -q "app=ccquota-credproxy" calls || { echo "soft: the proxy was not applied"; exit 1; }
+    rm -f fail.push
+    # — the entry: gone from deploy.env ⇒ its objects are deleted; set ⇒ untouched
+    printf "ingressroute.traefik.io/ccquota-credgate-entry\nmiddleware.traefik.io/ccquota-credgate-entry-limit\n" > val.entry
+    : > calls; CREDGATE_ENTRY_HOST=cg.example.invalid credgate_entry_prune; grep -q " delete " calls && { echo "pruned a configured entry"; exit 1; }
+    for h in "" none; do
+      : > calls; CREDGATE_ENTRY_HOST=$h credgate_entry_prune
+      grep -q "^k -n fleet-hub delete ingressroute.traefik.io/ccquota-credgate-entry middleware.traefik.io/ccquota-credgate-entry-limit$" calls \
+        && grep -q "delete secret ccquota-credgate-entry-tls" calls || { echo "entry host '"'"'$h'"'"': not pruned: $(cat calls)"; exit 1; }
+    done
+    : > val.entry; : > calls; CREDGATE_ENTRY_HOST=none credgate_entry_prune; grep -q " delete " calls && { echo "pruned with nothing there"; exit 1; }
     echo ok
   ' 2>&1) || { WHY="bootstrap: $out"; return 1; }
+  # — CREDGATE_WINDOW_APPLY comes from the environment only: a line left in deploy.env
+  #   never turns the freeze off; `template` holds to it too (#5921 review 2)
+  mkdir -p "$d/stub"; printf '#!/bin/sh\necho 2\n' > "$d/stub/kubectl"; chmod +x "$d/stub/kubectl"
+  printf 'CREDGATE_WINDOW=%s\nCREDGATE_WINDOW_APPLY=1\nCREDGATE_PROXY_HOLD=1\nHUB_IMAGE=x.example/h:1\nACME_EMAIL=a@example.invalid\n' "$d/window" > "$d/denv"
+  touch "$d/window"
+  local sub rc
+  for sub in hold template; do
+    rc=0; PATH="$d/stub:$PATH" FLEET_CORE_CONF="$d/denv" bash "$f" "$sub" >/dev/null 2>&1 || rc=$?
+    [ "$rc" = 75 ] || { WHY="$sub: CREDGATE_WINDOW_APPLY=1 in deploy.env opened the freeze ($rc)"; return 1; }
+  done
+  rc=0; PATH="$d/stub:$PATH" FLEET_CORE_CONF="$d/denv" CREDGATE_WINDOW_APPLY=1 bash "$f" hold >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { WHY="the window's own CREDGATE_WINDOW_APPLY=1 (environment) was refused ($rc)"; return 1; }
+  rm -f "$d/window"
   # — a release rollback (fleet-hub-aws-deploy.sh) keeps the switch as it is live
   bash "$ROOT/bin/fleet-hub-aws-deploy.sh" script rollback | sed -n '/^restore() {/,/^}$/p' > "$d/restore.sh"
   grep -q '^restore() {' "$d/restore.sh" || { WHY="fleet-hub-aws-deploy.sh's box script has no restore"; return 1; }
@@ -1333,7 +1381,7 @@ PY
     rendered="；渲染一半 SKIP：此处没有 kubectl / PyYAML（CI 上缺了是红）"
   fi
   SECS=$(since "$t0")
-  WHAT="开关=1 要先定 CREDGATE_ENTRY_HOST；检查（核心 Ready、Secret / CA 齐、证书按 CA 校验、两把调用方 key 读到的 id = credgate、代理命名空间连得上、入口证书 Ready）全在写 Secret 之前，缺一样就拒、点名、什么都不写；hub 的环境写进 ccquota-site-env-remote（13 种核心 key 一把不剩，其余照旧），ccquota-site-env / ccquota-fleet-cred-key 不动；核心只在镜像不同时才换、换不起来就拒；先 apply hub、等 push 正常再 apply 代理，push 不正常代理不动、CREDGATE_PROXY_HOLD=1 停在 hub 之后；窗口标记或 hub 为 0 时任何 apply 都拒（开关 0 也拒），窗口自己的 apply 放行；发布回滚保留现在的开关；开关=0 时 hub 环境 / 一次 apply 照旧${rendered}"
+  WHAT="开关=1 要先定 CREDGATE_ENTRY_HOST；检查（核心 Ready、Secret / CA 齐、证书按 CA 校验、两把调用方 key 读到的 id = credgate、代理命名空间连得上、入口证书 Ready）全在写 Secret 之前，缺一样就拒、点名、什么都不写；hub 的环境写进 ccquota-site-env-remote（13 种核心 key 一把不剩，其余照旧），ccquota-site-env / ccquota-fleet-cred-key 不动；核心只在镜像不同时才换、换不起来就拒；先 apply hub、等 push 正常再 apply 代理，push 不正常代理不动、CREDGATE_PROXY_HOLD=1 停在 hub 之后；窗口标记或 hub 为 0 时任何 apply 都拒、退出 75（开关 0 也拒，template 也拒），窗口自己的 apply 放行，CREDGATE_WINDOW_APPLY 只认环境、deploy.env 里留着也不开冻结；hub 已在核心上的普通发版检查失败 / push 不正常只告警照发（缺对象、窗口里仍拒）；探测进一个就绪的代理 pod；CREDGATE_ENTRY_HOST 去掉后入口对象被删；发布回滚保留现在的开关；开关=0 时 hub 环境 / 一次 apply 照旧${rendered}"
 }
 
 # node-lost-stale (#5810): only a heartbeat cleared node_lost, and an endpoint

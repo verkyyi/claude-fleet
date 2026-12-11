@@ -129,6 +129,17 @@ put_back() {   # the deploy.env + checkout the last deploy replaced, applied
   say "rolling back to $(sed -n 's/^HUB_IMAGE=//p' "$conf") at $(cat "$conf.prev-ref")"
   boot
 }
+# the credential gateway cutover window's freeze (bootstrap.sh credgate_hold, exit 75):
+# said as what it is, before anything is touched — never «ROLLBACK FAILED»
+FROZEN="the credential gateway cutover window's freeze holds (/etc/fleet-core/credgate-window, or the hub scaled to 0) — frozen, nothing deployed, nothing changed"
+bash "$repo/deploy/aws/k3s-box/bootstrap.sh" hold >/dev/null 2>&1
+[ "$?" = 75 ] && { say "$FROZEN"; exit 3; }
+# a freeze that began after that look: the apply refuses with 75 — put the files back, apply nothing
+unfreeze() {   # unfreeze <saved deploy.env> [<ref>]
+  restore "$1"
+  [ -z "${2:-}" ] || g -c advice.detachedHead=false checkout -q --detach "$2"
+  say "$FROZEN"; exit 3
+}
 
 if [ "$mode" = node-image ]; then
   was=$(sed -n 's/^MANAGED_NODE_IMAGE=//p' "$conf" | tail -1)
@@ -138,7 +149,9 @@ if [ "$mode" = node-image ]; then
   awk -v img="$image" 'BEGIN{d=0} /^MANAGED_NODE_IMAGE=/{print "MANAGED_NODE_IMAGE=" img; d=1; next} {print} END{if(!d) print "MANAGED_NODE_IMAGE=" img}' "$conf" > "$tmp" \
     && chmod 0600 "$tmp" && mv -f "$tmp" "$conf" || { say "could not write MANAGED_NODE_IMAGE into $conf"; exit 3; }
   say "template: ${was:-none} → $image"
-  if ! boot; then
+  boot; rc=$?
+  [ "$rc" = 75 ] && unfreeze "$conf.node-prev"
+  if [ "$rc" != 0 ]; then
     say "bootstrap.sh apply failed — putting the previous template image back"
     restore "$conf.node-prev" && boot || say "ROLLBACK FAILED — the box needs a person (deploy/aws/README.md «Roll back»)"
     exit 1
@@ -148,7 +161,9 @@ if [ "$mode" = node-image ]; then
 fi
 
 if [ "$mode" = rollback ]; then
-  put_back || exit 1
+  put_back; rc=$?
+  [ "$rc" = 75 ] && { say "$FROZEN (the rollback's apply)"; exit 3; }
+  [ "$rc" = 0 ] || exit 1
   say "rolled back"
   exit 0
 fi
@@ -162,7 +177,9 @@ cp -p "$conf" "$conf.prev" && g rev-parse HEAD > "$conf.prev-ref" || { say "coul
 g -c advice.detachedHead=false checkout -q --detach "$sha" || { say "could not check out $sha — nothing changed"; exit 3; }
 set_image "$image" || { say "could not write HUB_IMAGE into $conf"; put_back; exit 1; }
 say "apply: $image at $sha"
-if ! boot; then
+boot; rc=$?
+[ "$rc" = 75 ] && unfreeze "$conf.prev" "$(cat "$conf.prev-ref")"
+if [ "$rc" != 0 ]; then
   say "bootstrap.sh apply failed — putting the previous release back"
   put_back || say "ROLLBACK FAILED — the box needs a person (deploy/aws/README.md «Roll back»)"
   exit 1

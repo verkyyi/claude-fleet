@@ -71,33 +71,56 @@ jobs:
           set -euo pipefail
           # deploy/k8s/credgate/entry (claude-fleet#5921): an outside credential proxy
           # reaches the core through one IngressRoute — POST, the four exact
-          # /v1/fleet/credproxy/ paths, TLS on to the core. No other Ingress or
-          # IngressRoute in any render here may route to the core's Service.
+          # /v1/fleet/credproxy/ paths, TLS on to the core. Nothing else in any render
+          # here may expose it (#5921 review 2): no other Ingress / IngressRoute /
+          # IngressRouteTCP|UDP / Gateway API route naming it, no LoadBalancer or
+          # NodePort Service (or externalIPs) selecting its pods, no hostNetwork /
+          # hostPort on it — and the entry's match is EXACTLY the expected string
+          # (whitespace aside), so a `|| PathRegexp(...)` tacked on is red.
           for o in credgate/base credgate/example credgate/entry overlays/aws-k3s overlays/aws-k3s-credgate-remote \
                    overlays/ack-sz-cn overlays/ack-sz-cn-credgate-remote overlays/example; do
             printf -- '--- # %s\n' "$o"; kubectl kustomize "deploy/k8s/$o"; printf '\n'
           done > "$RUNNER_TEMP/routes.yaml"
           python3 - "$RUNNER_TEMP/routes.yaml" <<'PY'
           import json, re, sys, yaml
+          B = chr(96)
+          ROUTES = {"Ingress", "IngressRoute", "IngressRouteTCP", "IngressRouteUDP",
+                    "HTTPRoute", "GRPCRoute", "TLSRoute", "TCPRoute", "UDPRoute"}
+          PATHS = " || ".join("Path(%s/v1/fleet/credproxy/%s%s)" % (B, p, B) for p in ("resolve", "rebind", "fallback", "usage"))
+          WANT = "Host(%scredgate.example.invalid%s) && Method(%sPOST%s) && (%s)" % (B, B, B, B, PATHS)
+          WANT_MW = ["ccquota-credgate-entry-addr", "ccquota-credgate-entry-limit", "ccquota-credgate-entry-body"]
+          flat = lambda s: " ".join(s.split())
           src, bad, entry = "?", [], 0
-          text = open(sys.argv[1]).read()
-          for doc in re.split(r"(?m)^---", text):
+          for doc in re.split(r"(?m)^---", open(sys.argv[1]).read()):
               m = re.match(r" # (\S+)", doc)
               if m: src = m.group(1)
               o = yaml.safe_load(doc)
-              if not o or o.get("kind") not in ("Ingress", "IngressRoute"): continue
-              if "ccquota-credgate" not in json.dumps(o.get("spec", {})): continue
-              name = o["metadata"]["name"]
-              if src != "credgate/entry" or o["kind"] != "IngressRoute" or name != "ccquota-credgate-entry":
-                  bad.append("%s: %s %s routes to the core" % (src, o["kind"], name)); continue
+              if not o: continue
+              kind, name, spec = o.get("kind"), o.get("metadata", {}).get("name", "?"), o.get("spec") or {}
+              core = "ccquota-credgate" in json.dumps(spec)
+              if kind == "Service" and "ccquota-credgate" in json.dumps(spec.get("selector") or {}):
+                  if spec.get("type") in ("LoadBalancer", "NodePort") or spec.get("externalIPs"):
+                      bad.append("%s: Service %s exposes the core (%s)" % (src, name, spec.get("type") or "externalIPs"))
+                  continue
+              if kind == "Deployment" and name == "ccquota-credgate":
+                  pod = spec.get("template", {}).get("spec", {})
+                  if pod.get("hostNetwork") or "hostPort" in json.dumps(pod.get("containers", [])):
+                      bad.append("%s: the core's pods use hostNetwork / hostPort" % src)
+                  continue
+              if kind not in ROUTES or not core: continue
+              if src != "credgate/entry" or kind != "IngressRoute" or name != "ccquota-credgate-entry":
+                  bad.append("%s: %s %s routes to the core" % (src, kind, name)); continue
               entry += 1
-              B = chr(96)
-              for r in o["spec"]["routes"]:
-                  mt = r["match"].replace(B, "|")
-                  paths = set(re.findall(r"Path\(\|([^|]*)\|\)", mt))
-                  want = {"/v1/fleet/credproxy/" + p for p in ("resolve", "rebind", "fallback", "usage")}
-                  if "PathPrefix" in mt or "Method(|POST|)" not in mt or not paths or not paths <= want:
-                      bad.append("credgate/entry routes %s" % r["match"])
+              rs = spec.get("routes", [])
+              if len(rs) != 1: bad.append("credgate/entry: %d routes, want 1" % len(rs)); continue
+              r = rs[0]
+              if flat(r.get("match", "")) != WANT:
+                  bad.append("credgate/entry routes %r, want exactly %r" % (flat(r.get("match", "")), WANT))
+              if [x.get("name") for x in r.get("middlewares", [])] != WANT_MW:
+                  bad.append("credgate/entry middlewares %s, want %s" % ([x.get("name") for x in r.get("middlewares", [])], WANT_MW))
+              sv = [(x.get("name"), x.get("port"), x.get("scheme")) for x in r.get("services", [])]
+              if sv != [("ccquota-credgate", 443, "https")]:
+                  bad.append("credgate/entry services %s" % sv)
           if entry != 1: bad.append("expected one entry IngressRoute, found %d" % entry)
           for b in bad: print("::error::credgate: " + b)
           sys.exit(1 if bad else 0)

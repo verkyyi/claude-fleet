@@ -42,6 +42,12 @@ type CredProxyResolve struct {
 	SessionPub string `json:"session_pub,omitempty"`
 	// SessionPubPrev is the key a rotation retires (claude-fleet#4138).
 	SessionPubPrev string `json:"session_pub_prev,omitempty"`
+	// Retryable says a not-valid answer is a wait, not a no: the proxy
+	// answers its client 503 with Retry-After whatever Error says. A newer
+	// core's retryable verdict (credgate_stale today) so reaches an older
+	// proxy as a retry, never as the 403 an unknown code gets — the proxy
+	// need not run the core's own tag (claude-fleet#5921 review 2).
+	Retryable bool `json:"retryable,omitempty"`
 }
 
 // CredProxyRebind is rebind's answer: the session's resolve after the move

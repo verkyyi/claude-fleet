@@ -224,7 +224,13 @@ curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://$CG/v1/fleet/credproxy
 ```
 
 **Step 5** (the window). Use the core's image tag (`TAG` = the AWS hub's
-`/version`). A proxy older than the core reads its `credgate_stale` as 403:
+`/version`). Later trains move the AWS hub and the core but not this proxy, and
+that is fine: a proxy at or above the floor (the release whose credproxy reads
+the core's `retryable`, `credproxy.Resolution.Retryable`) answers every answer
+the core marks retryable (`credgate_stale` today) with 503 + `Retry-After`; only
+a proxy below the floor reads it as 403. Follow a newer tag whenever convenient
+with the same commands (a person does it; on a failed rollout,
+`kubectl -n $NS rollout undo deploy/fleet-credproxy` puts the old one back):
 
 ```sh
 kubectl kustomize deploy/k8s/overlays/ack-sz-cn-credgate-remote \

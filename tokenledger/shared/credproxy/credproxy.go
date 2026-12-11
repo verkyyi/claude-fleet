@@ -134,6 +134,12 @@ type Resolution struct {
 	SessionPub string `json:"session_pub,omitempty"`
 	// SessionPubPrev is the key a rotation retires (claude-fleet#4138).
 	SessionPubPrev string `json:"session_pub_prev,omitempty"`
+	// Retryable says a not-valid answer is a wait, not a no: the proxy
+	// answers its client 503 with Retry-After whatever Error says. A newer
+	// core's retryable verdict (credgate_stale today) so reaches an older
+	// proxy as a retry, never as the 403 an unknown code gets — the proxy
+	// need not run the core's own tag (claude-fleet#5921 review 2).
+	Retryable bool `json:"retryable,omitempty"`
 }
 
 // ErrHubUnavailable is a resolve the hub could not answer — the proxy rides
@@ -705,6 +711,18 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, provider string) {
 		a.status, _ = refuseCode(w, provider, http.StatusServiceUnavailable, "api_error", CredgateStale,
 			"the credential gateway is catching up with a policy change; retry")
 		a.why = CredgateStale
+		return
+	}
+	if !res.Valid && res.Retryable {
+		// a wait under a code this proxy does not know (a newer core's)
+		w.Header().Set("Retry-After", "30")
+		code := res.Error
+		if code == "" {
+			code = "retry"
+		}
+		a.status, _ = refuseCode(w, provider, http.StatusServiceUnavailable, "api_error", code,
+			"the credential gateway cannot answer for this pass right now; retry")
+		a.why = code
 		return
 	}
 	if !res.Valid && res.Error == CodexContinuationUnavailable {

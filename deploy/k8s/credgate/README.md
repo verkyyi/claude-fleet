@@ -114,12 +114,19 @@ example/   部署覆盖层的样子：命名空间、镜像仓库、核心 id、
 - 没有 PodDisruptionBudget：一个副本时 `minAvailable: 1` 会挡住每一次节点排空。核心重启的那几秒，
   hub 的调用答 503 后重试，中心代理用缓存撑（`--stale`），和 hub 自己重启时一样。
 
-## 版本：hub、核心、中心代理永远同一个 tag
+## 版本：hub 和核心同一个 tag；中心代理不低于下限
 
-**三个一起发、同一个镜像 tag（同一个提交），绝不单独滚其中一个**。老核心没有 `gw.HoldStale`，
-暂挂不生效（hub 每趟打一行 WARNING）；老中心代理把可重试的 `credgate_stale` 答成 403
-（`docs/dev/CRED-GATEWAY.md` §5.8 的检查项）。核心就是 hub 的镜像（发布列车里 `hub-deploy` 构建、
+**hub 和核心一起发、同一个镜像 tag（同一个提交），绝不单独滚其中一个**。老核心没有 `gw.HoldStale`，
+暂挂不生效（hub 每趟打一行 WARNING）。核心就是 hub 的镜像（发布列车里 `hub-deploy` 构建、
 推送的那个 `prod-<sha7>`），所以「同一版本」就是「同一个 tag」。
+
+**中心代理只要不低于下限**，不必和核心同一个 tag：下限是认 `retryable` 的版本（`credproxy.Resolution.Retryable`，
+claude-fleet#5921 第二轮核对之后的修法）。核心对「现在答不了、等一下」的回答（今天是暂挂 `credgate_stale`）
+都带 `retryable: true`，够下限的代理不管认不认得那个错误码，一律答 503 + `Retry-After` 让调用方重试；
+只有没有这个功能的老代理（下限之前）才会把它答成 403。所以集群外的代理（深圳那份）在切换时换到
+不低于下限的 tag 以后，之后列车再升 hub 和核心，它落后几个版本也不会把等一下答成拒绝；人方便时用同一条命令
+跟上即可（[`overlays/ack-sz-cn/README.md`](../overlays/ack-sz-cn/README.md)「切到核心」）。集群内的代理照旧由列车
+自动跟 hub。
 
 应用时把占位 tag 钉成 hub 当前的 tag（和中心代理的做法完全一样）：
 
@@ -283,11 +290,20 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 4. **先 hub、后代理**：除代理以外的全部先 apply，等 hub 滚完、每个副本的 `/healthz` 都是 `credgate_push=ok`、
    `failures=0`、`refused=0`（最多 3 分钟），**才** apply 代理。推送不正常就停，代理留在原处——那就是 R1 的决定点。
 
+**硬挡只在切换那一下**：上面第 1 步和第 4 步的「拒绝 / 停」只在**这次 apply 就是切换**（现在跑着的 hub 还没有
+`CCQUOTA_FLEET_CREDGATE_URL`）或**窗口自己的 apply**（`CREDGATE_WINDOW_APPLY=1`）时生效。hub 已经在核心上以后的
+普通发版，检查不过、推送不正常都**只打 WARN、照发**（代理也照滚）：否则核心一直拒某份文档、或核心挂了的时候，
+修这个问题的 hub 版本会被 `put_back` 回滚、永远发不出去，每趟还把核心重启两次。那时靠的是 hub 自己的告警
+（`credgate_push_failing` / `_refused`，上面「告警」）。缺对象（Secret / ConfigMap / 核心的 Deployment）任何时候都拒。
+
 开关回 `0` 就是回内嵌（R2 第 5 步），`0` 时渲染、环境和一次 apply 逐字节照旧。BREAK-IT `credgate-remote-train-reverts`。
 
 **冻结**：切换窗口期间（hub 缩到 0 到它用新环境起来）不许有任何 apply 把 hub 拉回来。`bootstrap.sh` 自己守着：
 `/etc/fleet-core/credgate-window`（`CREDGATE_WINDOW`）存在、或 hub 的副本数是 0 时，**任何** apply 都拒绝
-（开关是 0 也拒——窗口头几步开关还没写）；窗口自己的 apply 和 R1 / R2 带 `CREDGATE_WINDOW_APPLY=1`。
+（开关是 0 也拒——窗口头几步开关还没写；`template` 子命令也拒），退出码 75；窗口自己的 apply 和 R1 / R2 带
+`CREDGATE_WINDOW_APPLY=1`。这个变量（和 `CREDGATE_PROXY_HOLD`）**只认调用者的环境**，`deploy.env` 里写了也不算——
+留在那里的一行不会把冻结永久关掉。列车撞上冻结时 `fleet-hub-aws-deploy.sh` 说「frozen, nothing deployed」、退出 3、
+`deploy.env` 和检出原样放着，不回滚、不说 ROLLBACK FAILED。
 列车那边怎么冻、怎么恢复见 CREDGATE-CUTOVER.md B「冻结」。
 
 ### 对外入口：集群外的中心代理（`CREDGATE_ENTRY_HOST`）
@@ -298,7 +314,7 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 
 - 独立的主机名（`CREDGATE_ENTRY_HOST`，盒子的 `deploy.env`），Let's Encrypt 证书；
 - traefik 的 `IngressRoute` 只认 `POST` + 代理的四条精确路径（`/v1/fleet/credproxy/{resolve,rebind,fallback,usage}`），
-  别的路径、`/healthz`、`/version`、每条 `/v1/gw/` 都没有路由（404）；每个来源地址限流（100/s，突发 200），
+  别的路径、`/healthz`、`/version`、每条 `/v1/gw/` 都没有路由（404）；限流按**调用方**分桶（`Authorization` 头，每个调用方自己的 key：500/s，突发 1000——深圳整个集群从一个出口地址出来，按地址分桶会在高峰 429 真实流量），另有一道宽的按地址兜底（2000/s，突发 4000，挡换着假 key 刷新桶的），
   请求体 64 KiB 封顶（和核心自己的一样）；
 - traefik 到核心再走一次 TLS，按核心的私有 CA、以集群内名字校验（`ServersTransport`）；
 - 一条 `NetworkPolicy` 放 traefik 进核心的 8790，核心自己的策略不动；
@@ -323,6 +339,9 @@ x caller add --id credproxy-sz --scopes proxy --public-key "$pub"
 ```
 
 不需要集群外代理的部署写 `CREDGATE_ENTRY_HOST=none`；开关为 1 时这一项必须写（主机名或 `none`），免得忘了它。
+从主机名改回 `none`（或删掉这一行）后，下一次 `bootstrap.sh apply` 会**删掉**入口的对象（标签
+`app.kubernetes.io/part-of=ccquota-credgate-entry` 的 IngressRoute · Middleware · ServersTransport · Certificate ·
+NetworkPolicy，和证书 Secret `ccquota-credgate-entry-tls`），不会留一条没人管的路由。
 切换当天深圳那份代理怎么跟着换、怎么退回：CREDGATE-CUTOVER.md B 第 5 步、R2；深圳那边的命令在
 [`overlays/ack-sz-cn/README.md`](../overlays/ack-sz-cn/README.md)「切到核心」。
 

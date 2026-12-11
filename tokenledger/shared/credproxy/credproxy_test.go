@@ -26,6 +26,8 @@ type fakeHub struct {
 	bad   map[string]string // pass → reason
 	over  map[string]string // pass → over-budget line (claude-fleet#1977)
 	stale map[string]bool   // pass → held by the core (credgate_stale)
+	codes map[string]string // pass → a not-valid code this proxy does not know
+	waits map[string]bool   // pass → that code marked retryable
 	pub   string            // the session_pub its answers carry (#3698)
 	prev  string            // the session_pub_prev they carry (#4138)
 }
@@ -39,6 +41,9 @@ func (h *fakeHub) Resolve(_ context.Context, pass, provider string) (Resolution,
 	}
 	if h.stale[pass] {
 		return Resolution{Valid: false, Error: CredgateStale, Reason: "credgate_stale: retry", ID: "sc_held"}, nil
+	}
+	if code, ok := h.codes[pass]; ok {
+		return Resolution{Valid: false, Error: code, Retryable: h.waits[pass], Reason: code + ": a newer core's word", ID: "sc_new"}, nil
 	}
 	if why, ok := h.over[pass]; ok {
 		return Resolution{Valid: false, Error: PersonBudgetExceeded, Reason: why, ID: "sc_over", Principal: "p-over"}, nil
@@ -435,5 +440,36 @@ func TestCredgateStaleIsRetryable(t *testing.T) {
 	h.tick(11 * time.Second) // past the cached answer
 	if code, body := h.do(t, "/v1/proxy/anthropic/v1/messages", pass, `{}`, nil); code != http.StatusOK {
 		t.Fatalf("the hold lifted: %d %s", code, body)
+	}
+}
+
+// TestRetryableUnknownCodeIsRetry (claude-fleet#5921 review 2): a proxy
+// older than the core it asks meets a not-valid code it does not know. When
+// the core marks it retryable the proxy answers 503 with Retry-After — a wait,
+// as for credgate_stale — so the mainland proxy need not run the core's own
+// tag; unmarked, it stays the 403 any refused pass gets.
+func TestRetryableUnknownCodeIsRetry(t *testing.T) {
+	h := newHarness(t, true, nil)
+	wait, no := PassPrefix+"wait", PassPrefix+"no"
+	h.hub.set(func() {
+		h.hub.codes = map[string]string{wait: "credgate_future_hold", no: "credgate_future_no"}
+		h.hub.waits = map[string]bool{wait: true}
+	})
+	for _, c := range []struct {
+		pass  string
+		code  int
+		retry bool
+	}{{wait, http.StatusServiceUnavailable, true}, {no, http.StatusForbidden, false}} {
+		req, _ := http.NewRequest(http.MethodPost, h.proxy.URL+"/v1/proxy/anthropic/v1/messages", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+c.pass)
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != c.code || (res.Header.Get("Retry-After") != "") != c.retry {
+			t.Fatalf("%s: %d retry-after=%q %s; want %d, retry %v", c.pass, res.StatusCode, res.Header.Get("Retry-After"), b, c.code, c.retry)
+		}
 	}
 }
