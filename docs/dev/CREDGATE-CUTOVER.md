@@ -33,6 +33,7 @@
 | 保险箱 key：`CCQUOTA_FLEET_CRED_KMS_KEY_ID` 加 `CCQUOTA_FLEET_CRED_KMS_REGION`（或 `_ENDPOINT`）和 KMS 身份，或 `CCQUOTA_FLEET_CRED_KEY[_FILE]` | hub | **核心**（同一把） | 来源的密文原样搬过去，所以必须是同一把 key（P2a）。用 KMS 时，核心要有同一个 KMS key 的解密权限。`reseal-hub` 两个方向都要临时拿到它 |
 | 通行证 key：`CCQUOTA_FLEET_SESSION_CRED_KEY`（轮换期还有 `_PREV`） | hub | **核心**（同一个值） | 换成别的值，在用的通行证全部「signature does not verify」 |
 | 转发签名 key：`CCQUOTA_FLEET_RELAY_SIGN_KEY`（fcp-h2） | hub | **核心**（同一个值） | 同上 |
+| 借用别的 hub 的来源：`CCQUOTA_FLEET_CRED_UPSTREAM_URL` 加 `_TOKEN_FILE`（设了才有） | hub | **核心**（同一个地址、同一个 token） | 远程接法下由核心借、核心续（启动日志「borrowed Codex accounts lease from upstream …」在核心上，hub 上不再出现）。核心没有它，借来的来源过了 access 的有效期就续不上。`CCQUOTA_FLEET_CLAUDE_TOKEN_URL` / `_CODEX_TOKEN_URL` / `CCQUOTA_FLEET_CRED_MIN_TTL` 设过的也一样跟着搬（CRED-GATEWAY.md §1.5） |
 | `CCQUOTA_FLEET_HUB_SEAL_KEY` | —— | hub（新生成） | hub 自己的封存。不能是保险箱 key（第 7 步的 seal-probe / seal-check） |
 | hub 的调用方 key 和声明私钥 | —— | hub（新的） | 第 5 步 |
 | 代理的 key 和声明私钥 | —— | 每份中心代理（新的） | 第 5、8 步 |
@@ -40,6 +41,14 @@
 回退到内嵌时，前三把 key 放回 hub 的环境：远程期间核心签出的通行证要靠它们在内嵌下核验。
 
 ## A. 内部 hub
+
+### A-1 hub 先升到同一个版本（仍是内嵌，照常服务）
+
+上面「同一个版本」的那个版本，hub 先升上去，接法不变（还是内嵌、环境不改）。理由：`migrate` 和 `reseal-hub` 在 hub 的老版本里没有；升级时 hub 会跑一次 schema，`migrate --back` 要求两端同一个 schema。真实库副本演练时，内部 hub 比要用的版本旧，正好是这种情况。
+
+**核对点**：`ccquota version` 和核心的一样；`ccquota credgate migrate -h`、`reseal-hub -h` 里有本页用到的参数；hub `/healthz` 200。
+
+**回退**：换回原来的版本之前，先看两个版本之间的 store 迁移有没有删表、删列；有的话，从前提里那份 hub 库快照恢复。
 
 ### A0 准备（hub 照常服务）
 
@@ -208,7 +217,14 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 
 ### A2 切换窗口
 
-下面的 `--hub-url` 一律给 hub 的**集群内地址**（k8s 的 Service，或者一个 pod 的地址），不给经入口的公网地址：hub 缩到 0 以后入口还在，答的是它自己的 404 / 503。工具把 `/healthz` 的 **200** 当「hub 还在服务」、只把 **404 / 421** 当没有 hub；5xx（hub 启动中、过载也这么答）、别的回答、根本连不上（DNS、TLS、超时）都算说不清、拒绝。先把地址弄对、确认 hub 一个 pod 都不剩，不要随手加 `--hub-probe-unsure-ok`（`reseal-hub` 上叫 `--hub-unsure-ok`）。
+下面的 `--hub-url` 一律给 hub 的**直连地址**（k8s 的 Service 或一个 pod 的地址；容器或进程就是它监听的本机地址），不给经入口的公网地址：hub 缩到 0 以后入口还在，答的是它自己的 404 / 503。工具把 `/healthz` 的 **200** 当「hub 还在服务」、只把 **404 / 421** 当没有 hub；5xx（hub 启动中、过载也这么答）、别的回答、根本连不上（连接被拒、DNS、TLS、超时）都算说不清、拒绝。
+
+**hub 真停了以后，直连地址答的就是「连接被拒」**（真实库副本演练实测：停掉的进程、停掉的容器都是这样；k8s 上没有 pod 的 Service 也一样，入口才会答 404）。所以探测这一项，正确的做法是：
+
+1. 按部署方式确认一个副本都不剩：k8s `kubectl get pods` 里没有 hub 的 pod（包括 Terminating 的）；容器 `docker ps` 里没有 hub 的容器；进程看那个端口没有监听（`lsof -iTCP:<端口> -sTCP:LISTEN`）。
+2. 再跑命令，加上 `--hub-probe-unsure-ok`（`reseal-hub` 上叫 `--hub-unsure-ok`）。输出里那一行是「did not answer (… connection refused) — … taken as stopped」。
+
+探测答 200（hub 还在）照样拒绝，这个旗子不放过它。**没有先做第 1 步就不要加这个旗子**；命令退出非 0 就停在这里，不要往下起 hub（照 R1 退）。
 
 1. **停 hub**（所有副本：k8s 缩到 0，或停掉进程）。**窗口从这里开始。**
    - 窗口里，新签通行证、续期、机器租约都答不了。
@@ -232,16 +248,16 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
    ccquota credgate reseal-hub --fingerprint          # → CCQUOTA_FLEET_HUB_SEAL_KEY fp <16 位>
    # 再在这一步的环境里
    ccquota credgate reseal-hub --dry-run
-   ccquota credgate reseal-hub --hub-stopped --hub-url http://<hub 的集群内地址> --expect-target-fp <上面的 16 位>
+   ccquota credgate reseal-hub --hub-stopped --hub-url http://<hub 的直连地址> --hub-unsure-ok --expect-target-fp <上面的 16 位>
    ```
    - **`--fingerprint` 在哪跑**：k8s 上用一个一次性 Pod，挂第 4 步要给 hub 的那份**新的** Secret（`CCQUOTA_FLEET_HUB_SEAL_KEY`），hub 的镜像，命令就是上面那一行；它只读这一把 key，不连库、不需要保险箱 key，跑完删掉。不是 k8s 的，就在第 4 步起 hub 用的那份环境文件下跑。不要在这一步自己的环境里取——那比的是它自己，什么都没核。
    - `--expect-target-fp`：要搬去的那把 key（这里是 `CCQUOTA_FLEET_HUB_SEAL_KEY`）的指纹不是这个就退出 1、一行不写。防的是这条命令手里的 key 和第 4 步部署的不是同一把（打错、Secret 重建过）——那样会全部「moved」、退出 0，远程 hub 起来却一样都打不开。每次运行也都会打印两把 key 的指纹（`keys — vault key fp … · CCQUOTA_FLEET_HUB_SEAL_KEY fp …`），记下来。指纹不带 key 的任何内容。
-   - `--hub-stopped` 是你声明每个 hub 副本都停了，不给就不写；`--hub-url` 再探一次 `<地址>/healthz`，答 200 就拒绝。
+   - `--hub-stopped` 是你声明每个 hub 副本都停了，不给就不写；`--hub-url` 再探一次 `<地址>/healthz`，答 200 就拒绝；连接被拒要先按上面确认没有副本，再给 `--hub-unsure-ok`。
    - 用 KMS 时这个身份要有那个 KMS key 的解密权限，环境里有 `CCQUOTA_FLEET_CRED_KMS_KEY_ID` 和 `_REGION` / `_ENDPOINT`；库里必须已经有包好的数据钥匙，工具不新建、不写审计。
    - **k8s**：hub 缩到 0 以后，这条命令用一个一次性的 Job / Pod 跑：hub 的镜像、hub 的环境（保险箱 key、库地址），再加上新的 `CCQUOTA_FLEET_HUB_SEAL_KEY`；跑完删掉。不要在一个 hub 的 pod 里 `exec`——那等于 hub 没停。
    - 核对点：退出码 0；`changed meanwhile 0`；每张表 `moved` + `already` + `opens under neither` = `rows`（过期的行不在 `rows` 里）；最后一行「read again — nothing left to move」。`opens under neither` 大于 0 的行会照原来的方式自己恢复（CRED-GATEWAY.md「P2a 重新封存」），记下来就行。
    - 一行都没搬动、剩下的**全是** `opens under neither` 时工具非零退出（第一次跑是整张表，部分跑过之后是剩下的行）：多半是 key 给错了。查 key，不要加 `--force` 硬过；只有确认剩下的就是早就打不开的那几行（重跑时）才加。
-   - 记下一条这一步 moved 了的数据，第 4 步读回用：某个人的聊天副本，或者一段还没过期的试用对话。
+   - 记下一条这一步 moved 了的数据，第 4 步读回用：某个人的聊天副本，或者一段还没过期的试用对话。dry run 里三张表都是 `rows 0`（这个 hub 没有聊天副本、活页 key、试用对话——内部 hub 的真实库就是这样）时没有可读回的，第 4 步只核对指纹。
 4. **hub 换成远程的环境，然后起 hub**（第 7 步）：
    - 去掉保险箱 key、通行证 key、转发签名 key；
    - 加上 `CCQUOTA_FLEET_CREDGATE_URL`、`_KEY`、`_CALLER=hub`、`_SIGN_KEY`、`_ID`、`CCQUOTA_FLEET_HUB_QUOTA=core`（原来的 `direct` / `relay` 在远程接法下拒绝启动），以及 `CCQUOTA_FLEET_HUB_SEAL_KEY`。
@@ -249,7 +265,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
    核对点：
    - 启动日志说「the credential gateway core runs on its own at …」「the credential vault is the credential gateway core's … this hub holds no vault key」「session passes are the credential gateway core's」。
    - `/healthz` 答 200，`credgate_push: ok`。
-   - 用一个机器的 token 签一张通行证，答 200。
+   - 用一个机器的 token 签一张通行证，答 200。签出来的是一张真通行证，会留在核心；事先定好用哪台机器、哪个人的登录。hub 库里本来一张通行证都没有时（内部 hub 的真实库就是这样），这一项和 R2 第 6 步「远程期间签的通行证」用的是同一张。
    - **hub 拿到的封存 key 就是第 3 步搬去的那把**：在新起的 hub 的环境里（k8s：一个 hub pod 里 `exec`，这时 hub 已经在跑，可以）跑 `ccquota credgate reseal-hub --fingerprint`，`CCQUOTA_FLEET_HUB_SEAL_KEY fp` 和第 3 步打印的一样。
    - **读回一条重封过的数据**：第 3 步记下的那个人的聊天页，在家机答之前就能看到历史（聊天副本打开了）；或者那段试用对话还在。打不开说明 hub 拿的不是那把 key：回到 R1（hub 停、`reseal-hub --back`），查清 Secret 再来。
 
@@ -263,7 +279,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 
 **回退点 R1**（第 4 步的 hub 还没开始服务之前，任何一步出问题）：
 
-- 第 3 步已经跑过：先在同一个环境里跑 `ccquota credgate reseal-hub --back --hub-stopped --hub-url http://<hub 的集群内地址>`（核对点同第 3 步，方向相反）。
+- 第 3 步已经跑过：先在同一个环境里跑 `ccquota credgate reseal-hub --back --hub-stopped --hub-url http://<hub 的直连地址> --hub-unsure-ok`（核对点同第 3 步，方向相反；旗子的前提同 A2 开头）。
 - 然后用原来内嵌的环境起 hub。
 
 核心这段时间没有接过一个请求，所以不用导回；核心库留着，下次切换直接接着用。
@@ -285,7 +301,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 
 1. **停 hub**，同时把每份中心代理指回 hub（换回内嵌时的环境，然后重启）。**窗口从这里开始**：代理指着的 hub 这时是停着的，新会话的第一个请求失败，在跑的会话靠代理的缓存撑（最多 15 分钟），直到第 5 步 hub 起来。
    - 核心可以留着不停，它的库是下次切换的起点。
-2. **让核心静下来**，再导回：
+2. **让核心静下来**，再导回（这一步至少等 30 秒，所以 R2 的窗口比 A2 长：演练实测 39 秒，其中 31 秒是等待）：
    - 停用两个调用方：在核心的机器上、对**核心的库**跑（和 `credgate serve` 同一个库：`--db`，或 `CCQUOTA_CREDGATE_DB` / `CCQUOTA_DB_URL`）`ccquota credgate caller disable hub`、`ccquota credgate caller disable credproxy`（或者直接停核心）。停用之后带这两把 key 的请求都被拒（码 `caller_disabled`），没有东西再能往核心写。
    - 等 **30 秒以上**再看：核心认过的 key 要过 `CallerKeyTTL`（30 秒）才重新查库，停用之前已经认过的那把在这 30 秒里还能用。
    - 然后看核心日志：没有新的 `credgate: "…" "/v1/gw/…"` 行（每个请求一行）。还有，说明还有 hub 副本或代理没停 / 没换，先找到它。
@@ -294,7 +310,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
    ```sh
    ccquota credgate migrate --back --hub env:HUB_DB --core env:CORE_DB --prune
    ccquota credgate migrate --back --hub env:HUB_DB --core env:CORE_DB --prune \
-       --yes --hub-stopped --hub-url http://<hub 的集群内地址>
+       --yes --hub-stopped --hub-url http://<hub 的直连地址> --hub-probe-unsure-ok   # 先照 A2 开头确认没有副本
    ```
    - `--back` 不加 `--yes` 只是 dry run，第一条就是看计划。`--yes` 要 `--hub-stopped`；`--hub-url` 再探 `<地址>/healthz`，答 200 就拒绝。
    - `HUB_DB` 的角色必须是 hub 自己的那个，或带 `pg_read_all_stats` 的（见 A1 开头）：否则下一条的会话检查看不见在跑的 hub。
@@ -302,9 +318,10 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
    - 两端是同一个库（按库的身份判，不按字符串）时拒绝。
    - `--prune`：远程期间在核心删掉的来源、解除的吊销，hub 那边也删掉。不加，删掉的来源回到 hub 会复活、解除的吊销又生效。
    - 核对点：退出码 0；每张表 `still to move 0`、`conflict 0`、没有 `changed meanwhile`；来源和吊销两张表写的是 `delete N`，N 和 dry run 一样、和远程期间的删除对得上。`prune refused` 的处理同 A2 第 2 步。
+   - 读数三张表（`fleet_credential_quota`、`limit_snapshots`、`quota_snapshots`）有 insert / update 是正常的：远程期间是核心在读额度、写读数（演练里 `fleet_credential_quota` 是 `update 5`，5 个来源每个一行）。`fleet_session_creds` 的 update 是远程期间的吊销、续期。
 4. **重封回保险箱 key**：
    - 先在第 5 步要给 hub 的内嵌环境里取保险箱 key 的指纹：`ccquota credgate reseal-hub --fingerprint --db <hub 的库>`（KMS 时数据 key 从库里的 `fleet_cred_key` 解开，所以要第 3 步导回之后再取）。
-   - 在 hub 的环境里跑 `ccquota credgate reseal-hub --back --dry-run`，再跑 `ccquota credgate reseal-hub --back --hub-stopped --hub-url http://<hub 的集群内地址> --expect-target-fp <保险箱 key 的指纹>`。远程时这个环境只有 hub 自己的 key，保险箱 key 只给这一条命令。用 KMS 时，就在一个有那个 KMS key 解密权限的身份下跑（`_KEY_ID`、`_REGION` / `_ENDPOINT`）。k8s 照 A2 第 3 步用一次性 Job / Pod。
+   - 在 hub 的环境里跑 `ccquota credgate reseal-hub --back --dry-run`，再跑 `ccquota credgate reseal-hub --back --hub-stopped --hub-url http://<hub 的直连地址> --hub-unsure-ok --expect-target-fp <保险箱 key 的指纹>`。远程时这个环境只有 hub 自己的 key，保险箱 key 只给这一条命令。用 KMS 时，就在一个有那个 KMS key 解密权限的身份下跑（`_KEY_ID`、`_REGION` / `_ENDPOINT`）。k8s 照 A2 第 3 步用一次性 Job / Pod。
    - 核对点同 A2 第 3 步：退出码 0，`changed meanwhile 0`，`moved` + `already` + `opens under neither` = `rows`，「nothing left to move」。
 5. **hub 换回内嵌的环境，然后起 hub**：
    - 去掉 `CCQUOTA_FLEET_CREDGATE_*`，`CCQUOTA_FLEET_HUB_QUOTA` 换回内嵌时的值（`core` 在内嵌接法下拒绝启动）；
@@ -360,3 +377,29 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 - **回环环境的远程代理配置原来没有指假上游的变量**（内嵌那份有）。演练的第一次试跑里，远程期间的 6 个请求带着假令牌发到了真的上游，全部答 401。补上这几个变量以后重跑，上表是重跑的结果。这是环境本身的问题，不是产品的问题。以后在回环环境里验远程接法，代理的环境里要有 `CCQUOTA_CREDPROXY_ANTHROPIC_URL` / `_CODEX_URL` / `_BEDROCK_URL`。
 - **远程 hub 不回答代理的老路径**：段 5 之后另做了一次，hub 照远程起、环境里留着代理的 token，代理指回 hub，两张有效的通行证经代理都答 503「the hub cannot check this pass right now」。A2 第 5 步因此改成「紧接着第 4 步全部切完」。
 - 通行证吊销记在 `fleet_session_creds` 那一行上，不是 `fleet_cred_revocations`（那张表记的是机器和人的吊销）。所以导回时 A 的吊销算作 `fleet_session_creds` 的一次 update。
+
+## 用真实库副本演练（2026-12-10）
+
+切换之前，可以拿在用 hub 库的一份副本，在一台机器的回环上把 A 从头到尾走一遍。副本里是**真凭据**：续一次期，在用的那份 refresh token 就被顶掉；读一次额度，就是一次真的推理调用。所以副本上起的每个进程都不能出网。
+
+**怎么做**
+
+- **拷库**：只用在线一致性备份（PG `pg_dump -Fc`，SQLite `.backup`），在用的 hub 不停、不改。还原到演练机上的新库：PG 只开一个 0700 目录里的 unix socket、不开 TCP，hub 一个角色、核心一个角色。
+- **key**：保险箱 key、通行证 key、转发签名 key 从 hub 原来放的地方只读拷一份，0600，值不上终端、不进日志。调用方 key、声明私钥、hub 的封存 key 在演练里新生成。演练完全部删掉（`rm -P` / `shred`），连同副本库和核心库。
+- **出网封死**：核心直读额度（`CCQUOTA_CREDGATE_QUOTA=direct`）**没有**改上游地址的变量（只有测试能改），所以光靠指假上游拦不住，要在操作系统一层封。macOS 上每个 `ccquota` 都用 `sandbox-exec -f <配置>` 起，配置是 `(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))(allow network-outbound (remote unix-socket))`；Linux 上用不带外网的网络命名空间。此外这几个变量指向回环上的假上游（只答 503，不记头和正文）：`CCQUOTA_FLEET_CLAUDE_TOKEN_URL`、`CCQUOTA_FLEET_CODEX_TOKEN_URL`、`CCQUOTA_CREDGATE_CLAUDE_PROBE_URL`，设了借用的再加 `CCQUOTA_FLEET_CRED_UPSTREAM_URL`（token 文件用一个假的）。hub 环境里对外的那些（GitHub 登录、SSH CA、发布根、上游 hub）去掉。
+- **核对来源打不打得开**：不去续期、不发请求，用保险箱 key 逐行打开核心库（导回后是 hub 库）的 `fleet_credentials`，只数打得开几行，不打印内容。
+- **通行证**：副本里可能一张都没有。用 join code 加一台测试机器，给它的 login 一行 `fleet_accounts`，用它签。
+
+**验不了的**：额度读数会不会更新（核心那一轮会被封住，日志 `upstream unreachable`，读数表里写的是失败）；经中心代理的请求和上游的回答；借用来源续期的那一下。
+
+**一次的结果**（内部 hub 的库：5 个池子来源——3 个 setup token、2 个借来的 Codex，`pool_usage` 20354 行、`fleet_cred_audit` 10972 行、`limit_snapshots` 14919 行、`quota_snapshots` 2340 行；通行证、吊销、hub 自己的三张封存表都是 0 行；裸 key）：
+
+| 段 | 结果 |
+|---|---|
+| A1（hub 照常服务） | 15 张表全部 `ok`，冲突 0，**13.3 秒**（pool_usage 6.9 秒、limit_snapshots 3.7 秒、审计 2.1 秒） |
+| A2 窗口 | 增量 2.2 秒（只补 2 张测试通行证）；`reseal-hub` 三张表 0 行；停 hub 到远程 hub 答 200 **1.5 秒**。第一次照原来的写法 `reseal-hub --hub-url` 退出 1（连接被拒，见 A2 开头，本页已改） |
+| 远程下抽查 | 5/5 来源在核心打得开；内嵌签的通行证 verify 通过、内嵌吊销的仍是 revoked、核心签的 200；续期 200；预算读数（`/v1/fleet/person-usage`、`/v1/usage`、`/v1/account-usage`、`/v1/limits`）和内嵌时逐字节一样；`/healthz` 推送三项都是 0；核心直读额度被封住 |
+| R2 导回 | `migrate --back` 2.4 秒（远程签的 1 张、它的吊销 1 次、读数 5 行）；`reseal-hub --back` 0 行；内嵌下来源、通行证、吊销、读数都对；窗口 39 秒（31 秒是等待） |
+| 再切远程 | 增量 0 行；窗口 **3.6 秒**；通行证和读数同上 |
+
+本页因此改了这几处：A2 开头和每一条带 `--hub-url` 的命令（连接被拒怎么处理）；「哪些 key 搬家」加了借用那一行；加了 A-1（先升版本）；A2 第 3、4 步写明三张表 0 行、库里没有通行证时怎么核对；R2 第 3 步写明读数表有 update 是正常的；R2 的窗口比 A2 长。
