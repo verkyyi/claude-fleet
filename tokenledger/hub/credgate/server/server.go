@@ -1887,7 +1887,7 @@ func (s *Server) heldResolve(core credgate.Core, req credproxy.ResolveRequest, n
 	if !ok {
 		return credgate.CredProxyResolve{}, false
 	}
-	return credgate.CredProxyResolve{Valid: false, Error: credgate.CredgateStale, Reason: heldWord,
+	return credgate.CredProxyResolve{Valid: false, Error: credgate.CredgateStale, Retryable: true, Reason: heldWord,
 		ID: v.ID, Principal: v.Principal, WorkerID: v.WorkerID, Machine: v.Machine, Exp: v.Exp, Provider: req.Provider,
 		SessionPub: core.PassPub(), SessionPubPrev: core.PassPubPrev()}, true
 }

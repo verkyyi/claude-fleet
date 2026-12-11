@@ -134,6 +134,12 @@ type Resolution struct {
 	SessionPub string `json:"session_pub,omitempty"`
 	// SessionPubPrev is the key a rotation retires (claude-fleet#4138).
 	SessionPubPrev string `json:"session_pub_prev,omitempty"`
+	// Retryable says a not-valid answer is a wait, not a no: the proxy
+	// answers its client 503 with Retry-After whatever Error says. A newer
+	// core's retryable verdict (credgate_stale today) so reaches an older
+	// proxy as a retry, never as the 403 an unknown code gets — the proxy
+	// need not run the core's own tag (claude-fleet#5921 review 2).
+	Retryable bool `json:"retryable,omitempty"`
 }
 
 // ErrHubUnavailable is a resolve the hub could not answer — the proxy rides
@@ -156,8 +162,10 @@ type HubResolver struct {
 	Signer *CoreSigner
 }
 
-// Resolve posts {cred, provider} to the hub. A transport error or a 5xx is
-// ErrHubUnavailable; any other non-200 is a configuration error.
+// Resolve posts {cred, provider} to the hub. A transport error, a 5xx or a 429
+// is ErrHubUnavailable; any other non-200 is a configuration error. A 429 is the
+// core's public entry limiting (claude-fleet#5923 review 1): a wait, ridden on the
+// stale cache like a hub that is down — never a refusal (502).
 func (h *HubResolver) Resolve(ctx context.Context, pass, provider string) (Resolution, error) {
 	return h.resolveRequest(ctx, ResolveRequest{Cred: pass, Provider: provider})
 }
@@ -181,7 +189,7 @@ func (h *HubResolver) resolveRequest(ctx context.Context, request ResolveRequest
 	}
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if res.StatusCode >= 500 {
+	if res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests {
 		return Resolution{}, fmt.Errorf("%w: %d %s", ErrHubUnavailable, res.StatusCode, firstLine(raw))
 	}
 	if res.StatusCode != http.StatusOK {
@@ -705,6 +713,18 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, provider string) {
 		a.status, _ = refuseCode(w, provider, http.StatusServiceUnavailable, "api_error", CredgateStale,
 			"the credential gateway is catching up with a policy change; retry")
 		a.why = CredgateStale
+		return
+	}
+	if !res.Valid && res.Retryable {
+		// a wait under a code this proxy does not know (a newer core's)
+		w.Header().Set("Retry-After", "30")
+		code := res.Error
+		if code == "" {
+			code = "retry"
+		}
+		a.status, _ = refuseCode(w, provider, http.StatusServiceUnavailable, "api_error", code,
+			"the credential gateway cannot answer for this pass right now; retry")
+		a.why = code
 		return
 	}
 	if !res.Valid && res.Error == CodexContinuationUnavailable {

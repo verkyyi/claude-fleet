@@ -77,18 +77,24 @@ class Rollout:
         self.site = self.conf.parent / "secrets/site.env"
         self.values, self.admin = values, admin
         self.k = ["k3s", "kubectl", "-n", "fleet-hub"]
+        # the hub's env Secret: with the credential gateway's remote wiring on
+        # (CREDGATE_REMOTE=1 in deploy.env, claude-fleet#5921) bootstrap writes the
+        # hub's env as ccquota-site-env-remote and the hub reads that one
+        self.secret = "ccquota-site-env"
 
     def resolve_site(self):
         # bootstrap sources this root-owned file and allows SECRETS_DIR to
         # differ from its default. Read the same setting, never assume the
         # deploy.env parent is the directory whose secrets bootstrap applies.
-        script = 'set -e; . "$1"; printf "%s\\n" "${SECRETS_DIR:-/etc/fleet-core/secrets}"'
+        script = ('set -e; . "$1"; printf "%s\\n" "${SECRETS_DIR:-/etc/fleet-core/secrets}"; '
+                  'case ${CREDGATE_REMOTE:-0} in 1) echo remote ;; *) echo embedded ;; esac')
         raw = self.run(["bash", "-c", script, "wx-config", str(self.conf)],
                        "resolve bootstrap secrets directory", timeout=30)
-        directory = raw.removesuffix("\n")
-        if "\n" in directory or "\r" in directory or not Path(directory).is_absolute():
+        directory, _, wiring = raw.removesuffix("\n").rpartition("\n")
+        if wiring not in ("remote", "embedded") or "\n" in directory or "\r" in directory or not Path(directory).is_absolute():
             raise RuntimeError("bootstrap secrets directory is not one absolute path")
         self.site = Path(directory) / "site.env"
+        self.secret = "ccquota-site-env-remote" if wiring == "remote" else "ccquota-site-env"
 
     def run(self, argv, stage, timeout=900, env=None):
         print("wx-notify: " + stage, flush=True)
@@ -189,7 +195,7 @@ class Rollout:
         container = next(c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "ccquota")
         explicit = {e["name"]: e for e in container.get("env", []) if e["name"] in KEYS}
         path = "".join('{.data.' + key + '}{"\\n"}' for key in KEYS)
-        encoded = self.run(self.k + ["get", "secret", "ccquota-site-env", "-o", "jsonpath=" + path], "compare three Secret keys").splitlines()
+        encoded = self.run(self.k + ["get", "secret", self.secret, "-o", "jsonpath=" + path], "compare three Secret keys").splitlines()
         secret_values = [base64.b64decode(value, validate=True).decode() for value in encoded]
         def matches(values):
             return {key: {"present": i < len(values) and bool(values[i]),
@@ -197,7 +203,7 @@ class Rollout:
                           "matches_requested": i < len(values) and values[i] == self.values[i],
                           "matches_latest_backup": prior is not None and i < len(values) and values[i] == prior[i]}
                     for i, key in enumerate(KEYS)}
-        print(json.dumps({"inspection": True, "site_env_path": str(self.site), "backup_count": len(backups),
+        print(json.dumps({"inspection": True, "site_env_path": str(self.site), "secret_name": self.secret, "backup_count": len(backups),
             "site_matches_requested": current == list(self.values),
             "site_matches_latest_backup": current == prior,
             "site_keys": matches(current),
