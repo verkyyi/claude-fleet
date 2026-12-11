@@ -2059,8 +2059,10 @@ CCQUOTA_FLEET_HUB_SEAL_KEY_FILE=…   # the hub's own sealing key: openssl rand 
   `p:svc:<name>` document, which is how the core judges a standing pass minted
   with a service token, before or after the switch. They answered 503
   `credgate_remote` until the first cloud switch fell back on it;
-  `ccquota credgate svc-check` now asks every service in use of the core
-  before the proxies move (CRED-GATEWAY.md §6.1, §6.2, CREDGATE-CUTOVER.md).
+  `ccquota credgate svc-check` now asks every service in use of the core,
+  through the hub's own routes, before the proxies move (none asked fails
+  unless `--allow-none`); a revoke / disable answers only once the core
+  has the document (else 503 `credgate_not_told`, `op: push` retries) (CRED-GATEWAY.md §6.1, §6.2, CREDGATE-CUTOVER.md).
 
 Remove the URL and the hub is back to the embedded core.
 

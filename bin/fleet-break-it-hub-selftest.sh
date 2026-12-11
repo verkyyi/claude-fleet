@@ -3972,9 +3972,12 @@ drill_credgate_remote_svc_door() {
   credgate_has api/svc_creds.go 'pool, err := s.cred().ListSources(store.PoolPrincipal)' "a remote hub lends Codex from its own (empty) rows" || return 1
   credgate_has credgate/pushed.go 'return h.svcTokenRevoked(row.PrincipalID, prefix, now)' "the core knows no service token: every fcs: standing pass is «not on record»" || return 1
   credgate_has store/svc.go 'defer s.credDocsChanged() // a service' "a token issued just now is missing from the core's document" || return 1
-  credgate_has api/svc_check.go 'func (s *Server) CredgateSvcCheck(ctx context.Context, now time.Time) ([]SvcCheckLine, error) {' "no check asks the services before the proxy moves" || return 1
+  credgate_has api/svc_check.go 'func (s *Server) CredgateSvcCheck(ctx context.Context, now time.Time, opt SvcCheckOptions) ([]SvcCheckLine, error) {' "no check asks the services before the proxy moves" || return 1
+  credgate_has api/svc_check.go 'if err == nil && asked == 0 && !opt.AllowNone {' "a check that asked no service passes the switch unasked" || return 1
+  credgate_has api/svc.go 'svcNotTold(w, "the revoke of "+t.Prefix, t.Principal, err)' "a revoke the core never heard of answers 200" || return 1
   credgate_go '服务门两种接法同一套断言：常驻通行证签发 / 续期 / 经代理用 Codex / 记账 / 超预算拒 / 随 token 和服务停用失效，切换前签的常驻通行证照样用、随 token 吊销失效，借 Codex 只借池子的、带暂停、不给 refresh token、记审计；svc-check 签检查通行证、resolve、吊销，查出没有允许清单的服务和 token 没了的常驻通行证（go test）' \
-    '^(TestSvcStandingPassBothWirings|TestSvcStandingPassFromBefore|TestSvcCredentialsBothWirings|TestCredgateSvcCheck)$' ./hub/api || return 1
+    '^(TestSvcStandingPassBothWirings|TestSvcStandingPassFromBefore|TestSvcCredentialsBothWirings|TestSvcDoorCoreDown|TestSvcStandingDocPrunes|TestCredgateSvcCheck|TestCredgateSvcCheckAsksSomeone|TestCredRemoteRoutesOn)$' ./hub/api || return 1
+  credgate_go 'ccquota svc 的吊销 / 停用也告诉核心，告诉不了就报错、说怎么重试（go test）' '^(TestSvcTellCore)$' ./hub/cmd/ccquota || return 1
   credgate_go 'token 的签发 / 吊销叫醒推送、挪动文档版本（go test）' '^(TestCredDocsWritesWakeThePusher)$' ./hub/store || return 1
   SECS=$(since "$t0")
 }

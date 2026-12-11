@@ -269,7 +269,14 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
    - `/healthz` 答 200，`credgate_push: ok`。
    - 用一个机器的 token 签一张通行证，答 200。签出来的是一张真通行证，会留在核心；事先定好用哪台机器、哪个人的登录。hub 库里本来一张通行证都没有时（内部 hub 的真实库就是这样），这一项和 R2 第 6 步「远程期间签的通行证」用的是同一张。
    - **hub 拿到的封存 key 就是第 3 步搬去的那把**：在新起的 hub 的环境里（k8s：一个 hub pod 里 `exec`，这时 hub 已经在跑，可以）跑 `ccquota credgate reseal-hub --fingerprint`，`CCQUOTA_FLEET_HUB_SEAL_KEY fp` 和第 3 步打印的一样。
-   - **服务账号（`svc:*`）由核心答**：在一个 hub 副本里（k8s：`exec` 进 hub pod）跑 `ccquota credgate svc-check`，每一行 `ok`、退出码 0。它问的是每个在用的服务（启用、token 有效、30 天内用过）：有 `pass:issue` 的，核心签一张检查通行证、核心的 resolve（中心代理问的就是这个）答出 Codex、再吊销；有 `creds:lease` 的，核心列得出池子的 Codex 行；核心上每张还有效的常驻通行证（切换前 hub 签、搬过来的）照样核验通过。不用任何服务的 token 和通行证，不打印 access token。一行 `FAIL` 就是切过去以后那个服务会断：回到 R1。
+   - **服务账号（`svc:*`）由核心答**：在一个 hub 副本里（k8s：`exec` 进 hub pod）跑 `ccquota credgate svc-check`，每一行 `ok` 或 `skip`、退出码 0。它问的是每个在用的服务（启用、token 有效、30 天内用过），**走 hub 自己的路由代码**（服务调用时跑的那几个处理函数，含 scope 检查；只省掉 token 的查表——它不持有任何服务的 token，用的是那个服务最新一把有效 token 的前缀）：
+     - 有 `pass:issue` 的：`/v1/svc/pass` 签一张（先推文档、核心签）→ `/v1/svc/pass/renew` 续期（核心续）→ 续出来的那张由核心 resolve（中心代理问的就是这个）答出 Codex → 在核心吊销；
+     - 有 `creds:lease` 的：`/v1/svc/credentials`，核心对池子每一行 Codex 真的借一次，至少借出一行；
+     - 核心上每张还有效的常驻通行证（切换前 hub 签、搬过来的），核心的判断要和 hub 一致：hub 认的核心也认，hub 不认的（token 吊销 / 到期、服务停用）核心也不认。
+     - 没有自己允许清单的服务、借号时被 hub 自己的策略全部扣下的，是 `skip`：内嵌接法同样被拒，与切换无关，不挡。
+     - **一个服务都没问到就失败**（全停用、没有有效 token、30 天没用——正是会让切换「零项通过」的情况）；这个 hub 确实没有服务流量时，加 `--allow-none`（盒子上是 `deploy.env` 的 `CREDGATE_SVC_ALLOW_NONE=1`）。
+     - 不打印、不留存任何 access token 或通行证。留下的：每张检查通行证作为**已吊销**的行留在核心（吊销人 `svc-check`，原因写明是切换核对），`migrate --back` 会把它当已吊销的行带回 hub；路由自己的审计行（`svc.call`、`svc.pass.issue` / `renew`、借号的凭据审计）。
+     - 一行 `FAIL` 就是切过去以后那个服务会断：回到 R1。一行说 `is not on record`（并提示升级核心）：核心比 hub 旧，读不懂推过去的服务文档——核心要先换到 hub 的镜像（盒子上 `bootstrap.sh` 本来就先换核心）。
      这一项是云端第一次切换补上的：人的会话全过，服务账号三条路（`/v1/svc/pass`、`/v1/svc/credentials`、切换前的常驻通行证经代理用 Codex）全不通，70 分钟后按 R2 回退（CRED-GATEWAY.md §5.8）。**内部环境的演练也要带一个在用的服务账号**——那次在内部演练没暴露，就是因为那边没有服务流量。
    - **读回一条重封过的数据**：第 3 步记下的那个人的聊天页，在家机答之前就能看到历史（聊天副本打开了）；或者那段试用对话还在。打不开说明 hub 拿的不是那把 key：回到 R1（hub 停、`reseal-hub --back`），查清 Secret 再来。
 

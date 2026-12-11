@@ -937,7 +937,9 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 - 「token 还有效」= 「key 还有效」，是核心自己的事实，不用回头查任何人。
 - 不是 hub 的服务要用订阅，也是这一条路。
 
-**远程接法下（P2 迁移之前，调用方不改）**：hub 照旧认 `fcs_` token，判服务启用、`pass:issue`、租户、Codex 允许清单和预算；签发和续期交给核心（`MintPass` / `RenewPass`，行在核心、用核心的时钟，claims 带 `WorkerKey: fcs:<token 前缀>`）。核心判这种常驻通行证还算不算数（`svcStandingRevoked` → `credgate` 的 `svcTokenRevoked`），靠推来的 `p:svc:<名>` 文档：`Service` 一段写服务启用没有、每把 token 的前缀和到期 / 吊销时间——**不带 token、不带哈希**。token 签发 / 吊销挪动文档版本（`svc_tokens` 在 `CredDocTables` 里）；管理员吊销 / 停用 / 启用先同步推文档、再清核心的核验缓存，所以吊销立刻生效；签发前也先 ensure 一次，新 token 签的通行证不会因为文档没到被判「gone」。切换前 hub 签的常驻通行证随 migrate 过去（它们是 `fleet_session_creds` 的行，`--back` 也带回来），核心用同一份文档判，切过去照样能用。
+**远程接法下（P2 迁移之前，调用方不改）**：hub 照旧认 `fcs_` token，判服务启用、`pass:issue`、租户、Codex 允许清单和预算；签发和续期交给核心（`MintPass` / `RenewPass`，行在核心、用核心的时钟，claims 带 `WorkerKey: fcs:<token 前缀>`）。核心判这种常驻通行证还算不算数（`svcStandingRevoked` → `credgate` 的 `svcTokenRevoked`），靠推来的 `p:svc:<名>` 文档：`Service` 一段写服务启用没有、每把 token 的前缀和到期 / 吊销时间——**不带 token、不带哈希**。token 签发 / 吊销挪动文档版本（`svc_tokens` 在 `CredDocTables` 里）；管理员吊销 / 停用 / 启用（管理路由和 `ccquota svc` 命令行同一条路，`SvcTellCore`）先同步推文档、再清核心的核验缓存，**推到了才答 200**：核心每次核验都按文档判，所以答了 200 就是核心那边已经生效，中心代理自己的回答缓存最多再撑 30 秒（两种接法一样）。推不到（核心不在、拒了文档）时，写入在 hub 上已经做了，管理路由答 503 `credgate_not_told`、命令行退出非 0，都写明核心还按旧文档判、怎么重试（`{"op":"push"}` / `ccquota svc push <名>`）；hub 的推送器之后推得到也会带上。签发前也先 ensure 一次，新 token 签的通行证不会因为文档没到被判「gone」。切换前 hub 签的常驻通行证随 migrate 过去（它们是 `fleet_session_creds` 的行，`--back` 也带回来），核心用同一份文档判，切过去照样能用。文档只带还可能有效的 token：结束（吊销或到期）早于这个服务最近一次 token 事件减去通行证最长寿命的不带——它签过的通行证都已失效，缺前缀本来就按「gone」拒；截断按库里的时间算、不看时钟，同样的行出同样的文档。核心不在时这三条路由答 503 `credgate_unavailable`（不是 500、不是「invalid」）。
+
+**新 hub + 老核心**：老核心不认文档里的 `Service` 一段，切换前签的 `fcs:` 常驻通行证会一律被拒成「not on record」。所以核心要先升到 hub 的版本——盒子上 `bootstrap.sh` 的 apply 本来就先把核心换到 `HUB_IMAGE` 再 apply hub；`svc-check` 碰到这种拒绝会在那一行提示「先升级核心」。
 
 为什么是推，不是把服务 token 迁进核心、也不是核心回头问 hub：
 - hub 仍是服务主体和 `fcs_` token 的唯一写者——它们还管着 `/v1/svc/runs`、任务、用量这些 hub 自己的路由。迁一份 token 表进核心就有两个写者，第一次在 hub 上吊销就和核心那份对不上，迁移还得正反两向都带。

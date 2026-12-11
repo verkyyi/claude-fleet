@@ -33,6 +33,7 @@ type svcWire struct {
 	h    *harness
 	rows *store.Store // where the passes, the ledger and the credential audit live
 	call func(t *testing.T, provider, cred string) (int, string)
+	core *httptest.Server // remote only: the core's address
 }
 
 // svcBothWirings runs body once embedded and once with the core on its own.
@@ -108,7 +109,7 @@ func svcRemoteWire(t *testing.T) *svcWire {
 		b, _ := io.ReadAll(res.Body)
 		return res.StatusCode, string(b)
 	}
-	return &svcWire{h: h, rows: core, call: call}
+	return &svcWire{h: h, rows: core, call: call, core: coreSrv}
 }
 
 // TestSvcStandingPassBothWirings: /v1/svc/pass and /renew, and the pass in
@@ -226,6 +227,11 @@ func TestSvcStandingPassBothWirings(t *testing.T) {
 		if st, o := svcAdmin(t, h, SvcAdminRequest{Op: "revoke", Prefix: prefix, Reason: "rotated"}); st != http.StatusOK {
 			t.Fatalf("revoke: %d %v", st, o)
 		}
+		// the central proxy says no once its own answer cache is out
+		// (cpCacheTTL here; 30 s in the cluster, the same in both wirings) —
+		// asked first, before anything on the hub could tell the core: the
+		// revoke itself told it (and dropped its verify cache)
+		svcProxyRefuses(t, w, pa, "the revoked token's pass")
 		if valid(pa) {
 			t.Fatal("the revoked token's pass still verifies")
 		}
@@ -238,6 +244,7 @@ func TestSvcStandingPassBothWirings(t *testing.T) {
 		if st, o := svcAdmin(t, h, SvcAdminRequest{Op: "disable", Principal: "svc:xiaoerge"}); st != http.StatusOK {
 			t.Fatalf("disable: %d %v", st, o)
 		}
+		svcProxyRefuses(t, w, pb, "a disabled service's pass")
 		if valid(pb) {
 			t.Fatal("a disabled service's pass still verifies")
 		}
@@ -361,17 +368,18 @@ func TestSvcCredentialsBothWirings(t *testing.T) {
 }
 
 // TestCredgateSvcCheck: the cutover's service check (ccquota credgate
-// svc-check) on a hub on the core — a service in use that mints standing
-// passes gets a check pass minted, resolved to a Codex access and revoked; a
-// standing pass already on the core is verified as held; a lender sees the
-// pool's Codex rows; a standing pass the hub holds no more (its token gone)
-// and the core refuses too is ok; a service with no allowance, and a standing
-// pass the core holds while the hub does not (a revoke the core never heard
-// of), are FAIL lines; a service nobody used is not asked. Embedded it
-// refuses: nothing to check.
+// svc-check), run as the CLI runs it — a bare Server on the hub's database
+// and the core — through the hub's own routes: a service in use that mints
+// standing passes is issued one, has it renewed, resolved by the core to a
+// Codex access, and revoked; a lender is really lent the pool's Codex; a
+// standing pass the hub holds no more (its token gone) and the core refuses
+// too is ok; a service with no allowlist of its own is a skip (the hub
+// refuses it in either wiring); a standing pass the core holds while the hub
+// does not (a revoke the core never heard of) is a FAIL; a service nobody
+// used is not asked. Embedded it refuses: nothing to check.
 func TestCredgateSvcCheck(t *testing.T) {
 	r := newCPRig(t)
-	if _, err := r.h.srv.CredgateSvcCheck(t.Context(), time.Now()); err == nil {
+	if _, err := r.h.srv.CredgateSvcCheck(t.Context(), time.Now(), SvcCheckOptions{}); err == nil {
 		t.Fatal("an embedded hub ran the check")
 	}
 	w := svcRemoteWire(t)
@@ -384,20 +392,24 @@ func TestCredgateSvcCheck(t *testing.T) {
 		}
 	}
 	used(svcStandingSetup(t, h, "xiaoerge", "pass:issue"))
-	used(svcSetup(t, h, "bare", "pass:issue")) // no allowlist
-	used(svcSetup(t, h, "internal-hub", "creds:lease"))
-	svcStandingSetup(t, h, "idle", "pass:issue") // never used: not asked
+	used(svcSetup(t, h, "bare", "pass:issue")) // no allowlist of its own
+	used(svcStandingSetup(t, h, "internal-hub", "creds:lease"))
+	used(svcSetup(t, h, "bare-lender", "creds:lease")) // no allowlist: every row withheld
+	svcStandingSetup(t, h, "idle", "pass:issue")       // never used: not asked
 	ack := svcStandingSetup(t, h, "ack", "pass:issue")
 	used(ack)
 	ackPrefix, _ := svcTokenPrefix(ack)
-	_, split, err := SvcIssue(h.srv.Store, "svc:ack", 30, "test", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for id, key := range map[string]string{"sc_before_held": "fcs:" + ackPrefix, "sc_before_gone": "fcs:fcsgone0",
-		"sc_split": "fcs:" + split.Prefix} {
-		if err := w.rows.AddSessionCred(store.SessionCred{ID: id, PrincipalID: "svc:ack", WorkerID: "svc-standing/ack",
-			WorkerKey: key, Machine: "svc-standing", Providers: []string{credvault.Codex},
+	// a quiet service (not in use, so no route of the check pushes its
+	// document) whose token the hub alone will have revoked
+	quiet := svcStandingSetup(t, h, "quiet", "pass:issue")
+	quietPrefix, _ := svcTokenPrefix(quiet)
+	for _, row := range []struct{ id, principal, key string }{
+		{"sc_before_held", "svc:ack", "fcs:" + ackPrefix},
+		{"sc_before_gone", "svc:ack", "fcs:fcsgone0"},
+		{"sc_split", "svc:quiet", "fcs:" + quietPrefix},
+	} {
+		if err := w.rows.AddSessionCred(store.SessionCred{ID: row.id, PrincipalID: row.principal, WorkerID: "svc-standing/" + strings.TrimPrefix(row.principal, "svc:"),
+			WorkerKey: row.key, Machine: "svc-standing", Providers: []string{credvault.Codex},
 			IssuedAt: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
@@ -406,10 +418,16 @@ func TestCredgateSvcCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	// revoked on the hub's database alone: the core's document still has it live
-	if _, err := h.srv.Store.RevokeSvcToken(split.Prefix, now); err != nil {
+	if _, err := h.srv.Store.RevokeSvcToken(quietPrefix, now); err != nil {
 		t.Fatal(err)
 	}
-	lines, err := h.srv.CredgateSvcCheck(t.Context(), time.Now())
+	// as the CLI builds it: the database and the core, nothing else
+	cli := &Server{Store: h.srv.Store, CredRemote: h.srv.CredRemote}
+	if err := cli.CredRemoteInit(); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := w.rows.SessionCreds(false, time.Now(), 1000)
+	lines, err := cli.CredgateSvcCheck(t.Context(), time.Now(), SvcCheckOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,41 +436,184 @@ func TestCredgateSvcCheck(t *testing.T) {
 		t.Log(l.String())
 		got[l.Principal+" "+l.What] = l
 	}
-	want := map[string]bool{
-		"svc:xiaoerge standing pass":           true,
-		"svc:ack standing pass":                true,
-		"svc:ack standing pass sc_before_held": true,
-		"svc:ack standing pass sc_before_gone": true,
-		"svc:ack standing pass sc_split":       false,
-		"svc:bare standing pass":               false,
-		"svc:internal-hub lend codex":          true,
+	type want struct{ ok, skip bool }
+	wants := map[string]want{
+		"svc:xiaoerge standing pass":           {ok: true},
+		"svc:ack standing pass":                {ok: true},
+		"svc:ack standing pass sc_before_held": {ok: true},
+		"svc:ack standing pass sc_before_gone": {ok: true},
+		"svc:quiet standing pass sc_split":     {},
+		"svc:bare-lender lend codex":           {skip: true},
+		"svc:bare standing pass":               {skip: true},
+		"svc:internal-hub lend codex":          {ok: true},
 	}
-	for k, ok := range want {
-		if l, seen := got[k]; !seen || l.OK != ok {
-			t.Errorf("%s: %+v (seen %v), want ok=%v", k, l, seen, ok)
+	for k, wt := range wants {
+		if l, seen := got[k]; !seen || l.OK != wt.ok || l.Skip != wt.skip {
+			t.Errorf("%s: %+v (seen %v), want ok=%v skip=%v", k, l, seen, wt.ok, wt.skip)
 		}
 	}
-	if len(got) != len(want) {
-		t.Errorf("%d lines, want %d", len(got), len(want))
+	if len(got) != len(wants) {
+		t.Errorf("%d lines, want %d", len(got), len(wants))
 	}
-	// the check passes are revoked, and are no line of a later run
-	rows, err := w.rows.SessionCreds(false, time.Now(), 100)
+	// through the routes: the issue and the renew are the service's audit
+	// lines, the lend a credential audit row on the core
+	for _, a := range []string{"svc.pass.issue", "svc.pass.renew"} {
+		if !svcAudited(t, h, a, "ok") {
+			t.Errorf("no %s audit: the check did not go through the route", a)
+		}
+	}
+	// the check's passes: revoked on the core by svc-check, no line of a later run
+	after, _ := w.rows.SessionCreds(false, time.Now(), 1000)
+	had := map[string]bool{}
+	for _, row := range before {
+		had[row.ID] = true
+	}
+	checks := 0
+	for _, row := range after {
+		if had[row.ID] {
+			continue
+		}
+		checks++
+		if row.RevokedAt == nil {
+			t.Errorf("check pass %s left live", row.ID)
+		}
+	}
+	if checks != 2 {
+		t.Errorf("%d check passes, want 2 (xiaoerge, ack)", checks)
+	}
+	if lines2, _ := cli.CredgateSvcCheck(t.Context(), time.Now(), SvcCheckOptions{}); len(lines2) != len(lines) {
+		t.Errorf("a second run: %d lines, want %d", len(lines2), len(lines))
+	}
+}
+
+// TestCredgateSvcCheckAsksSomeone: a check that asked no service FAILs —
+// every service idle, disabled or without a live token is exactly the case
+// where the switch would have gone through unasked — unless AllowNone says a
+// hub with no service traffic is expected.
+func TestCredgateSvcCheckAsksSomeone(t *testing.T) {
+	w := svcRemoteWire(t)
+	h := w.h
+	svcStandingSetup(t, h, "idle", "pass:issue") // never used
+	lines, err := h.srv.CredgateSvcCheck(t.Context(), time.Now(), SvcCheckOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := 0
-	for _, row := range rows {
-		if strings.HasSuffix(row.WorkerID, SvcCheckWorkerSuffix) {
-			checks++
-			if row.RevokedAt == nil {
-				t.Errorf("check pass %s left live", row.ID)
-			}
+	failed := 0
+	for _, l := range lines {
+		t.Log(l.String())
+		if l.Failed() {
+			failed++
 		}
 	}
-	if checks != 3 {
-		t.Errorf("%d check passes, want 3 (xiaoerge, ack, bare)", checks)
+	if failed != 1 {
+		t.Fatalf("nobody asked: %d failed lines, want 1", failed)
 	}
-	if lines2, _ := h.srv.CredgateSvcCheck(t.Context(), time.Now()); len(lines2) != len(lines) {
-		t.Errorf("a second run: %d lines, want %d", len(lines2), len(lines))
+	lines, err = h.srv.CredgateSvcCheck(t.Context(), time.Now(), SvcCheckOptions{AllowNone: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range lines {
+		if l.Failed() {
+			t.Fatalf("--allow-none: %s", l)
+		}
+	}
+}
+
+// svcProxyRefuses waits out the proxy's answer cache, then expects a 403 for
+// cred's Codex call.
+func svcProxyRefuses(t *testing.T, w *svcWire, cred, what string) {
+	t.Helper()
+	deadline := time.Now().Add(cpCacheTTL + 5*time.Second)
+	for {
+		st, body := w.call(t, credvault.Codex, cred)
+		if st == http.StatusForbidden {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s through the proxy → %d %s after its cache", what, st, body)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// TestSvcDoorCoreDown: with the core on its own and not answering, the
+// service door's three routes say 503 credgate_unavailable — never a 500
+// with a bare error — and an admin revoke says the core was not told
+// (credgate_not_told) instead of 200; "push" retries it once the core is
+// back, and the revoked token's pass then ends there.
+func TestSvcDoorCoreDown(t *testing.T) {
+	w := svcRemoteWire(t)
+	h := w.h
+	a := svcStandingSetup(t, h, "downsvc", "pass:issue creds:lease")
+	out := svcPassMint(t, h, a, nil)
+	pa := out["cred"].(string)
+	prefix, _ := svcTokenPrefix(a)
+
+	coreDown(t, w.core.URL, true)
+	for _, c := range []struct {
+		path string
+		body any
+	}{{SvcPassPath, nil}, {SvcPassRenewPath, map[string]string{"cred": pa}}, {SvcCredentialsPath, nil}} {
+		st, o := svcDo(t, h, http.MethodPost, c.path, a, c.body)
+		if st != http.StatusServiceUnavailable || o["error_code"] != "credgate_unavailable" {
+			t.Errorf("%s with the core down → %d %v; want 503 credgate_unavailable", c.path, st, o)
+		}
+	}
+	if st, o := svcAdmin(t, h, SvcAdminRequest{Op: "revoke", Prefix: prefix, Reason: "core down"}); st != http.StatusServiceUnavailable || o["error_code"] != "credgate_not_told" {
+		t.Fatalf("revoke with the core down → %d %v; want 503 credgate_not_told", st, o)
+	}
+	coreDown(t, w.core.URL, false)
+	if st, o := svcAdmin(t, h, SvcAdminRequest{Op: "push", Principal: "downsvc"}); st != http.StatusOK {
+		t.Fatalf("push with the core back → %d %v", st, o)
+	}
+	if v, _ := h.srv.verifySessionCred(pa, "", credvault.Codex, false, time.Now()); v.Valid {
+		t.Fatal("pushed, the revoked token's pass still verifies on the core")
+	}
+}
+
+// TestSvcStandingDocPrunes: the pushed document leaves out a token that ended
+// longer than a pass lives before the service's latest token event — its
+// passes are over, and a missing prefix is refused as an ended one is — and
+// keeps a live one and one that ended lately (#5924 review).
+func TestSvcStandingDocPrunes(t *testing.T) {
+	h := newCPRig(t).h
+	st := h.srv.Store
+	if _, err := SvcCreate(st, "rotates", "pass:issue", "test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	long := time.Now().Add(-3 * SessionCredTTL)
+	_, old, err := SvcIssue(st, "svc:rotates", 30, "test", long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RevokeSvcToken(old.Prefix, long.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	_, lately, err := SvcIssue(st, "svc:rotates", 30, "test", time.Now().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RevokeSvcToken(lately.Prefix, time.Now().Add(-30*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	_, live, err := SvcIssue(st, "svc:rotates", 30, "test", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := h.srv.svcStandingDoc("svc:rotates")
+	if err != nil || doc == nil {
+		t.Fatal(doc, err)
+	}
+	if _, ok := doc.Tokens[old.Prefix]; ok {
+		t.Error("a token that ended long ago is still in the document")
+	}
+	for _, p := range []string{lately.Prefix, live.Prefix} {
+		if _, ok := doc.Tokens[p]; !ok {
+			t.Errorf("token %s is missing", p)
+		}
+	}
+	again, _ := h.srv.svcStandingDoc("svc:rotates")
+	if jsonText(again) != jsonText(doc) {
+		t.Error("the same rows gave another document")
 	}
 }
