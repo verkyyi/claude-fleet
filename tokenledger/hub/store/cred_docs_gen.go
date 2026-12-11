@@ -257,14 +257,10 @@ func (s *Store) CredForgetDue(since time.Time) (map[string]time.Time, error) {
 	return out, rows.Err()
 }
 
-// CredForgetClear drops id's record when it was asked at upTo or before (a
-// later ask stays); id "" — every pass forgotten — drops every record that old.
-func (s *Store) CredForgetClear(id string, upTo time.Time) error {
-	if id == "" {
-		_, err := s.write.Exec(`DELETE FROM credgate_forget WHERE at <= ?`, upTo.UnixMicro())
-		return err
-	}
-	_, err := s.write.Exec(`DELETE FROM credgate_forget WHERE pass_id = ? AND at <= ?`, id, upTo.UnixMicro())
+// CredForgetClear drops id's record as it was read: asked at exactly at (a
+// later ask stays; no host's clock is held against another's).
+func (s *Store) CredForgetClear(id string, at time.Time) error {
+	_, err := s.write.Exec(`DELETE FROM credgate_forget WHERE pass_id = ? AND at = ?`, id, at.UnixMicro())
 	return err
 }
 

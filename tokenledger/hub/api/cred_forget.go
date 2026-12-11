@@ -20,13 +20,23 @@ import (
 // Now the call runs on its own clock (credForgetCallTimeout; the process
 // stopping cancels it) and the write waits for it at most credForgetWait —
 // a core that answers is done within it, as before; one that does not costs
-// the write that and no more. A call the core did not take is recorded —
-// this replica's memory and the shared table every replica reads
-// (credgate_forget), as a refusal's clock is — and asked again: every
-// credForgetRetryEvery on this replica, and on each replica's pass (another
-// replica's, or one from before a restart). A forget of every pass covers
-// the single ones asked before it. Past credForgetKeep after the write the
-// record goes: the core's cache holds nothing older than that.
+// the write that and no more. That changes round 5's F7 promise («a revoking
+// write answers once the core forgot»): on a core slower than credForgetWait
+// a revoked pass may still be used until the ForgetPass lands — at most the
+// core's cache's life (credgate.PassCacheTTL, 30 s), which is also master's
+// worst case. The emergency stop alone still waits for the core
+// (credForgetSure, bounded by credForgetCallTimeout).
+//
+// Before the call it is recorded — this replica's memory and the shared
+// table (credgate_forget) — and the record cleared once the core took it, so
+// a process killed in between leaves it behind for the next one. A record
+// is asked again every credForgetRetryEvery on the replica that made it,
+// and after each pass that reached the core on any replica (a good one or
+// one with keys an ingress answered). This is best effort beyond the replica
+// that made it: another replica's pass comes every CredPushEvery (30 s),
+// about the record's whole life. A forget of every pass covers the single
+// ones asked before it. Past credForgetKeep after the write the record
+// goes: the core's cache holds nothing older than that.
 
 // credForgetWait is how long a write waits for the core's ForgetPass.
 const credForgetWait = time.Second
@@ -52,21 +62,59 @@ type credForgetState struct {
 }
 
 // credForget is ForgetPass on a remote hub: waits at most credForgetWait.
-func (s *Server) credForget(id string) {
+func (s *Server) credForget(id string) { s.credForgetWithin(id, credForgetWait) }
+
+// credForgetSure is credForget for the emergency stop: it waits for the
+// core's answer, all of the call (credForgetCallTimeout) — the stop says it
+// stopped only once the core forgot, when the core answers at all. Embedded
+// it is the core's own ForgetPass, as before.
+func (s *Server) credForgetSure(id string) {
+	if s.CredRemote == nil {
+		s.cred().ForgetPass(id)
+		return
+	}
+	s.credForgetWithin(id, credForgetCallTimeout+time.Second)
+}
+
+// credForgetWithin records the ForgetPass, calls the core on the call's own
+// clock, and waits for it at most wait; the record is cleared once the core
+// took it.
+func (s *Server) credForgetWithin(id string, wait time.Duration) {
 	at := time.Now()
+	recorded := s.credForgetRecord(id, at)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		if err := s.credForgetCall(id); err != nil {
 			s.credForgetFailed(id, at, err)
+			return
+		}
+		if recorded {
+			if err := s.Store.CredForgetClear(id, at); err != nil {
+				log.Printf("credgate: clear the ForgetPass of %s: %v", forgetWord(id), err)
+			}
 		}
 	}()
-	t := time.NewTimer(credForgetWait)
+	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case <-done:
 	case <-t.C:
 	}
+}
+
+// credForgetRecord writes the ForgetPass down before it is sent (false: it
+// could not be — this replica's memory still asks again on a failure).
+func (s *Server) credForgetRecord(id string, at time.Time) bool {
+	if err := s.CredRemoteInit(); err != nil {
+		log.Printf("credgate: record the ForgetPass of %s: %v", forgetWord(id), err)
+		return false
+	}
+	if err := s.Store.CredForgetMark(id, at); err != nil {
+		log.Printf("credgate: record the ForgetPass of %s: %v", forgetWord(id), err)
+		return false
+	}
+	return true
 }
 
 // credForgetCall is one ForgetPass call on its own clock.
@@ -98,9 +146,6 @@ func (s *Server) credForgetFailed(id string, at time.Time, err error) {
 	start := !f.looping
 	f.looping = true
 	f.mu.Unlock()
-	if err := s.Store.CredForgetMark(id, at); err != nil {
-		log.Printf("credgate: record the missed ForgetPass of %s: %v (this replica still asks again)", forgetWord(id), err)
-	}
 	if start {
 		go s.credForgetLoop()
 	}
@@ -110,7 +155,14 @@ func (s *Server) credForgetFailed(id string, at time.Time, err error) {
 // pending on this replica.
 func (s *Server) credForgetLoop() {
 	for {
-		time.Sleep(credForgetRetryEvery)
+		select {
+		case <-time.After(credForgetRetryEvery):
+		case <-s.credPushed.baseCtx().Done(): // the process stopping
+			s.credForgets.mu.Lock()
+			s.credForgets.looping = false
+			s.credForgets.mu.Unlock()
+			return
+		}
 		if s.credForgetRetry() {
 			continue
 		}
@@ -146,24 +198,27 @@ func (s *Server) credForgetRetry() bool {
 		due[id] = at
 	}
 	f.mu.Unlock()
-	// one read on every pass; a write only when there is something to drop
-	if rows, err := s.Store.CredForgetDue(time.Time{}); err != nil {
+	// one read on every pass; a write only when there is something to drop.
+	// rows: the records as they are in the table — cleared by their own
+	// (id, at), never by this host's clock against another's
+	rows, err := s.Store.CredForgetDue(time.Time{})
+	if err != nil {
 		log.Printf("credgate: read the missed ForgetPass calls: %v", err)
-	} else {
-		old := false
-		for id, at := range rows {
-			if at.Before(cut) {
-				old = true
-				continue
-			}
-			if at.After(due[id]) {
-				due[id] = at
-			}
+		rows = nil
+	}
+	old := false
+	for id, at := range rows {
+		if at.Before(cut) {
+			old = true
+			continue
 		}
-		if old {
-			if err := s.Store.CredForgetPrune(cut); err != nil {
-				log.Printf("credgate: prune the missed ForgetPass calls: %v", err)
-			}
+		if at.After(due[id]) {
+			due[id] = at
+		}
+	}
+	if old {
+		if err := s.Store.CredForgetPrune(cut); err != nil {
+			log.Printf("credgate: prune the missed ForgetPass calls: %v", err)
 		}
 	}
 	if len(due) == 0 {
@@ -190,8 +245,12 @@ func (s *Server) credForgetRetry() bool {
 			}
 		}
 		f.mu.Unlock()
-		if err := s.Store.CredForgetClear(id, sent); err != nil {
-			log.Printf("credgate: clear the missed ForgetPass of %s: %v", forgetWord(id), err)
+		for pid, at := range rows {
+			if id == "" || pid == id {
+				if err := s.Store.CredForgetClear(pid, at); err != nil {
+					log.Printf("credgate: clear the missed ForgetPass of %s: %v", forgetWord(pid), err)
+				}
+			}
 		}
 		log.Printf("credgate: the core took the ForgetPass of %s it had missed", forgetWord(id))
 	}
