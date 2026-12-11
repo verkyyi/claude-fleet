@@ -36,15 +36,18 @@ import (
 //     later): it takes the source's number. The same number holding ANOTHER
 //     record on the target: the target's is renumbered above both hubs' highest
 //     (its token, ID and code stay; parent_task, the IDs' task and aliases,
-//     fleet_operations.task_ref and fleet_previews.task_id follow), the source's
-//     takes the number. A target record still open (no outcome, not finished —
+//     fleet_operations.task_ref / dependency_task and fleet_previews.task_id
+//     follow), the source's takes the number. A renumber refused: the target holds
+//     an expired operation naming the number (its guard trigger keeps it) or an
+//     old-style worker start naming it only in its request. A target record still open (no outcome, not finished —
 //     any version) is not renumbered unless asked (RenumberOpen). Then the task
 //     counter is raised past the source's highest.
-//   - fleet_operations (task_owner ∈ the people): by id, the later updated.
+//   - fleet_operations (task_owner ∈ the people): by id, the later updated; one
+//     expired on the target stands.
 //     fleet_previews (owner ∈ the people, not expired): by id.
 //   - fleet_ids, fleet_id_natives, fleet_history_hides: the more events (seq);
 //     fleet_session_archives: the later archived_at; fleet_id_results by (id,
-//     seq), as written. A short code another of the owner's IDs holds on the
+//     seq), the later at. A short code another of the owner's IDs holds on the
 //     target is lengthened and listed.
 //   - fleet_schedules (+ runs, manual starts, pages): the higher revision — the
 //     source's spec on a tie or above, sent to the machine again (pending). A
@@ -52,6 +55,9 @@ import (
 //     retired (or the target does not know) and that the source does not have is
 //     deleted (marked deleted); one bound to no machine endpoint ("" or the task
 //     runner's machine:task-runner) is not. The owners' limits are checked first.
+//     A schedule the target keeps brings nothing of the source's; runs and pages
+//     are added by id, the target's standing where both hold one; an attempt the
+//     target ran under another run id is a conflict.
 //   - usage (UsageSince): usage_events and usage_hourly of the people's endpoints
 //     from that hour on, with the endpoints (retired) and accounts they name.
 //     Events by their dedup key; hourly rows by their key, inserted only where the
@@ -62,14 +68,19 @@ import (
 //     fleet.node_maintenance.<machine> removed for each machine named
 //     (Machines); every other difference listed, never changed.
 //
-// Only people (a hub user) move — never a shared owner such as "operator" — and
+// A live binding (an open ID or record, a schedule, a running run, a live
+// preview) goes to the machine's endpoint online on the target; the same
+// endpoint both hold only while it is online there. Every mapping is listed.
+//
+// Only people (a hub user on both hubs: the move creates none) move — never a shared owner such as "operator" — and
 // only the machines named; a machine named with a person on it who is not named
 // is refused (unless AllowPartialMachine).
 //
 // The plan is made with nothing held. Then one transaction on the target: its
 // tables locked (a bounded wait, LockTimeout; Postgres), every target read the
-// plan rests on read again — anything changed is a refusal, run again — the
-// writes, each touching exactly the rows it must, the counter raised, the
+// plan rests on read again — only the columns its decisions use (hmCheckCols);
+// anything changed is a refusal, run again — the writes, each update guarded by
+// its row's version (hmGuard) and each touching exactly the rows it must, the counter raised, the
 // pusher's sequence moved, commit. Held for seconds, reported. A refusal writes
 // nothing. A second run plans nothing.
 
@@ -155,6 +166,9 @@ type HubMoveReport struct {
 	Left []string
 	// Bulk: the history rows added after the lock, per table.
 	Bulk []string
+	// LockOps / LockChecks: the writes and the target reads checked again
+	// under the lock (a dry run shows them too)
+	LockOps, LockChecks int
 }
 
 // OK is a move with no refusal.
@@ -260,7 +274,10 @@ func (p *hubMovePlan) insert(table string, cols *credCols, row []any) {
 		append([]any(nil), row...), 1})
 }
 
-func (p *hubMovePlan) update(table string, cols *credCols, key []string, row []any) {
+// update writes row over the target's cur: guarded by the table's version
+// column (hmGuard) as the plan read it, so a row the live hub wrote meanwhile
+// touches nothing and the whole move goes back (errHubMoveStale).
+func (p *hubMovePlan) update(table string, cols *credCols, key []string, row, cur []any) {
 	isKey := map[string]bool{}
 	for _, k := range key {
 		isKey[k] = true
@@ -278,8 +295,64 @@ func (p *hubMovePlan) update(table string, cols *credCols, key []string, row []a
 		where = append(where, quoteIdent(k)+" = ?")
 		wargs = append(wargs, row[cols.idx[k]])
 	}
+	if g, ok := hmGuard[table]; ok && cur != nil {
+		if i, has := cols.idx[g]; has {
+			where = append(where, quoteIdent(g)+" = ?")
+			wargs = append(wargs, cur[i])
+		}
+	}
 	p.ops = append(p.ops, hmOp{`UPDATE ` + quoteIdent(table) + ` SET ` + strings.Join(set, ", ") + ` WHERE ` + strings.Join(where, " AND "),
 		append(args, wargs...), 1})
+}
+
+// hmGuard is each table's version column: an update of a target row holds
+// it to the value the plan read.
+var hmGuard = map[string]string{"fleet_tasks": "updated_at", "fleet_ids": "seq", "fleet_id_natives": "seq",
+	"fleet_id_results": "at", "fleet_session_archives": "archived_at", "fleet_history_hides": "seq",
+	"fleet_schedules": "revision", "fleet_operations": "updated"}
+
+// hmCheckCols: the columns of a target read the lock's check compares — the
+// key and what the plan's decisions rest on, never what the live hub keeps
+// moving (seq, last_seen, observed, updated…): a row the plan writes is held
+// by its own guard (hmGuard), a row it leaves may move on.
+var hmCheckCols = map[string][]string{
+	"fleet_tasks":         {"id", "token", "owner", "outcome"},
+	"fleet_ids":           {"id", "owner", "short"},
+	"fleet_schedules":     {"id", "owner", "revision", "deleted", "slots", "endpoint"},
+	"fleet_schedule_runs": {"id", "schedule_id", "slot", "attempt"},
+	"fleet_operations":    {"id", "actor", "idem"},
+}
+
+// hmCheckHash hashes the columns of rows a check compares, in a fixed order.
+func hmCheckHash(table string, cols *credCols, key []string, rows [][]any) string {
+	var idx []int
+	seen := map[int]bool{}
+	for _, c := range append(append([]string(nil), key...), hmCheckCols[table]...) {
+		if i, ok := cols.idx[c]; ok && !seen[i] {
+			idx, seen[i] = append(idx, i), true
+		}
+	}
+	if len(idx) == 0 {
+		for i := range cols.names {
+			idx = append(idx, i)
+		}
+	}
+	lines := make([]string, len(rows))
+	for j, r := range rows {
+		var b strings.Builder
+		for _, i := range idx {
+			b.WriteString(moveNorm(r[i]))
+			b.WriteByte(0)
+		}
+		lines[j] = b.String()
+	}
+	sort.Strings(lines)
+	h := sha256.New()
+	for _, l := range lines {
+		io.WriteString(h, l)
+		h.Write([]byte{1})
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // hmBulk is one table's history rows to add.
@@ -393,13 +466,13 @@ func hmRead(ctx context.Context, q hmq, table string, cols *credCols, key []stri
 		return nil, err
 	}
 	if rec, ok := q.(*hmRec); ok && !hmVolatile[table] {
-		*rec.checks = append(*rec.checks, hmCheck{what: table, want: hmHash(out.rows),
+		*rec.checks = append(*rec.checks, hmCheck{what: table, want: hmCheckHash(table, cols, key, out.rows),
 			redo: func(ctx context.Context, q hmq) (string, error) {
 				again, err := hmRead(ctx, q, table, cols, key, where, args...)
 				if err != nil {
 					return "", err
 				}
-				return hmHash(again.rows), nil
+				return hmCheckHash(table, cols, key, again.rows), nil
 			}})
 	}
 	return out, nil
@@ -581,8 +654,16 @@ func (m *hmEndpoints) mapEP(id, machine, login string, live bool, what string) (
 		m.note(id, to, machine)
 		return to, true
 	}
-	if d, ok := m.dst[id]; ok && !d.moved && (!live || !d.retired) {
-		return id, true // the same endpoint on both (from before the split)
+	if d, ok := m.dst[id]; ok && !d.moved {
+		if !live {
+			return id, true // history: the same endpoint on both (from before the split)
+		}
+		// a live binding stays on the same endpoint only while a machine
+		// still answers there: the copy the split left behind has none
+		if !d.retired && m.online(d) {
+			m.note(id, id, machine)
+			return id, true
+		}
 	}
 	if s, ok := m.src[id]; ok {
 		machine, login = s.machine, s.login
@@ -608,7 +689,7 @@ func (m *hmEndpoints) mapEP(id, machine, login string, live bool, what string) (
 		if d.retired || d.machine != machine || d.login != login || machine == "" {
 			continue
 		}
-		if m.o.OnlineWithin > 0 && (d.seen.IsZero() || m.o.Now.Sub(d.seen) > m.o.OnlineWithin) {
+		if !m.online(d) {
 			continue
 		}
 		hits = append(hits, d)
@@ -642,7 +723,15 @@ func (m *hmEndpoints) stale(id string) bool {
 		return false
 	}
 	d, ok := m.dst[id]
-	return !ok || d.retired || d.moved
+	return !ok || d.retired || d.moved || !m.online(d)
+}
+
+// online: the target endpoint reported within --online-within (0 = any not retired).
+func (m *hmEndpoints) online(d hmEndpoint) bool {
+	if m.o.OnlineWithin <= 0 {
+		return true
+	}
+	return !d.seen.IsZero() && m.o.Now.Sub(d.seen) <= m.o.OnlineWithin
 }
 
 // left notes a live binding left on a machine not moved.
@@ -679,9 +768,6 @@ func hmPseudoEP(id string) bool {
 }
 
 func (m *hmEndpoints) note(from, to, machine string) {
-	if from == to {
-		return
-	}
 	if _, ok := m.used[from]; !ok {
 		m.used[from] = to
 	}
@@ -726,6 +812,7 @@ func HubMove(ctx context.Context, src, dst *Store, o HubMoveOptions) (*HubMoveRe
 		return nil, err
 	}
 	p.checks = append(checks, p.checks...)
+	p.rep.LockOps, p.rep.LockChecks = len(p.ops), len(p.checks)
 	if o.DryRun || !p.rep.OK() {
 		printHubMove(o.Out, p.rep, o.DryRun)
 		return p.rep, nil
@@ -838,6 +925,10 @@ func hubMoveApply(ctx context.Context, dst *Store, p *hubMovePlan, o *HubMoveOpt
 	for _, op := range p.ops {
 		res, err := tx.ExecContext(ctx, op.q, op.args...)
 		if err != nil {
+			if e := strings.ToLower(err.Error()); strings.Contains(e, "unique") || strings.Contains(e, "duplicate key") || strings.Contains(e, "23505") {
+				// a row the live hub added meanwhile, where the plan inserts
+				return fmt.Errorf("%w (%s: %v)", errHubMoveStale, hmClip(op.q, 80), err)
+			}
 			return fmt.Errorf("%s: %w", hmClip(op.q, 80), err)
 		}
 		if op.want >= 0 {
@@ -865,7 +956,7 @@ func hubMoveApply(ctx context.Context, dst *Store, p *hubMovePlan, o *HubMoveOpt
 // an owner that is no person (a shared bucket such as "operator" holds an
 // admin's other records too), no machine named, or a machine moved with a
 // person on it who is not.
-func hmGate(ctx context.Context, p *hubMovePlan, sq hmq, o *HubMoveOptions) error {
+func hmGate(ctx context.Context, p *hubMovePlan, sq, dq hmq, o *HubMoveOptions) error {
 	named := map[string]bool{}
 	for _, pr := range o.Principals {
 		named[pr] = true
@@ -875,6 +966,14 @@ func hmGate(ctx context.Context, p *hubMovePlan, sq hmq, o *HubMoveOptions) erro
 		}
 		if n == 0 {
 			p.rep.refuse("%s is not a person on the source (no hub user): a shared owner is never moved — name people only", pr)
+			continue
+		}
+		// the move makes no people: the person signs in to the target first
+		if err := dq.QueryRowContext(ctx, `SELECT COUNT(*) FROM hub_users WHERE principal_id = ?`, pr).Scan(&n); err != nil {
+			return fmt.Errorf("the target's hub_users: %w", err)
+		}
+		if n == 0 {
+			p.rep.refuse("%s has no hub user on the target: have them sign in there first (the move creates no people)", pr)
 		}
 	}
 	if len(o.Machines) == 0 {
@@ -974,7 +1073,7 @@ func planHubMove(ctx context.Context, src *Store, sq hmq, dst *Store, dq hmq, o 
 		return nil, fmt.Errorf("the target's endpoints: %w", err)
 	}
 	eps := &hmEndpoints{src: se, dst: de, o: o, rep: p.rep, used: map[string]string{}, hosts: map[string]bool{}}
-	if err := hmGate(ctx, p, sq, o); err != nil {
+	if err := hmGate(ctx, p, sq, dq, o); err != nil {
 		return nil, err
 	}
 	owners := o.Principals
@@ -1028,8 +1127,15 @@ func planHubMove(ctx context.Context, src *Store, sq hmq, dst *Store, dq hmq, o 
 	}
 	sort.Strings(froms)
 	for _, f := range froms {
-		s := se[f]
-		p.rep.Endpoints = append(p.rep.Endpoints, fmt.Sprintf("%s (%s/%s) → %s", f, s.machine, s.login, eps.used[f]))
+		s, ok := se[f]
+		if !ok {
+			s = de[f]
+		}
+		to := eps.used[f]
+		if to == f {
+			to += " (the same endpoint, online on the target)"
+		}
+		p.rep.Endpoints = append(p.rep.Endpoints, fmt.Sprintf("%s (%s/%s) → %s", f, s.machine, s.login, to))
 	}
 	return p, nil
 }
@@ -1149,6 +1255,29 @@ func planTasks(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *Sto
 		p.rep.Renumbered = append(p.rep.Renumbered, rec)
 		t.Renumbered++
 	}
+	// execution records a renumber cannot carry: refused, listed
+	if len(moves) > 0 {
+		if oc, ok, _ := p.colsOf("fleet_operations"); ok {
+			from := map[string]int64{}
+			for _, m := range moves {
+				from[TaskRef(m.from)] = m.from
+			}
+			_, dep := oc.idx["dependency_task"]
+			blocked := func(ctx context.Context, q hmq) (string, error) {
+				return hmRenumberBlocked(ctx, q, from, dep)
+			}
+			b, err := blocked(ctx, dq)
+			if err != nil {
+				return nil, err
+			}
+			if b != "" {
+				p.rep.refuse("renumbering would leave the target's execution records on the old number: %s — settle them on the target first", b)
+			}
+			if err := p.check(ctx, dq, "the execution records a renumber leaves", blocked); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// the moves, through numbers no record has (minus the old one), so a swap
 	// or a chain never meets a taken number; references follow the same way
 	for _, m := range moves {
@@ -1171,6 +1300,11 @@ func planTasks(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *Sto
 			// filed under it (worker start, session exit, blocker) is that record's
 			if _, ok, _ := p.colsOf("fleet_operations"); ok {
 				p.exec(`UPDATE fleet_operations SET task_ref = ? WHERE task_ref = ?`, newRef, oldRef)
+				if oc, ok, _ := p.colsOf("fleet_operations"); ok {
+					if _, dep := oc.idx["dependency_task"]; dep {
+						p.exec(`UPDATE fleet_operations SET dependency_task = ? WHERE dependency_task = ?`, newRef, oldRef)
+					}
+				}
 			}
 			if _, ok, _ := p.colsOf("fleet_previews"); ok {
 				from, to := m.from, -m.to
@@ -1188,7 +1322,8 @@ func planTasks(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *Sto
 			continue
 		}
 		if ep := s.str(r, "execution_endpoint"); ep != "" {
-			to, ok := eps.mapEP(ep, s.str(r, "machine"), s.str(r, "login"), false, "task T"+s.str(r, "id"))
+			open := s.str(r, "outcome") == "" && !taskFinished(s.str(r, "state"))
+			to, ok := eps.mapEP(ep, s.str(r, "machine"), s.str(r, "login"), open, "task T"+s.str(r, "id"))
 			if !ok {
 				continue
 			}
@@ -1217,7 +1352,7 @@ func planTasks(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *Sto
 				s.str(r, "id"), s.str(cur, "updated_at"), s.str(r, "updated_at")))
 		default:
 			t.Update++
-			p.update("fleet_tasks", cols, key, r)
+			p.update("fleet_tasks", cols, key, r, cur)
 		}
 	}
 	// a target record sharing a number with a source record of someone not
@@ -1240,6 +1375,77 @@ func planTasks(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *Sto
 		}
 	}
 	return ids2, nil
+}
+
+// hmRenumberBlocked lists the target's execution records a renumber of the
+// numbers in from cannot carry: an expired one naming the number (the expired
+// guard trigger leaves it as it is — an UPDATE that "touches" it changes
+// nothing), and an old-style worker start (task_ref empty) that names the
+// record only inside its request (params.task / params.dispatch.task). "" =
+// none.
+func hmRenumberBlocked(ctx context.Context, q hmq, from map[string]int64, dep bool) (string, error) {
+	refs := make([]string, 0, len(from))
+	for r := range from {
+		refs = append(refs, r)
+	}
+	sort.Strings(refs)
+	depCol := "''"
+	if dep {
+		depCol = "COALESCE(dependency_task, '')"
+	}
+	in := hmIn(len(refs))
+	args := append(hmAnys(refs), hmAnys(refs)...)
+	rows, err := q.QueryContext(ctx, `SELECT id, task_ref, `+depCol+`, status, action, request FROM fleet_operations
+		WHERE task_ref IN (`+in+`) OR `+depCol+` IN (`+in+`) OR (action = 'worker_start' AND task_ref = '')`, args...)
+	if err != nil {
+		return "", fmt.Errorf("fleet_operations: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id, ref, dref, status, action, request string
+		if err := rows.Scan(&id, &ref, &dref, &status, &action, &request); err != nil {
+			return "", err
+		}
+		_, byRef := from[ref]
+		_, byDep := from[dref]
+		switch {
+		case status == "expired" && (byRef || byDep):
+			n := ref
+			if !byRef {
+				n = dref
+			}
+			out = append(out, fmt.Sprintf("%s (expired, %s)", id, n))
+		case action == "worker_start" && ref == "":
+			var r struct {
+				Params struct {
+					Task     string `json:"task"`
+					Dispatch *struct {
+						Task string `json:"task"`
+					} `json:"dispatch"`
+				} `json:"params"`
+			}
+			if json.Unmarshal([]byte(request), &r) != nil {
+				continue
+			}
+			for _, t := range []string{r.Params.Task, func() string {
+				if r.Params.Dispatch != nil {
+					return r.Params.Dispatch.Task
+				}
+				return ""
+			}()} {
+				if _, hit := from[t]; hit && t != "" {
+					out = append(out, fmt.Sprintf("%s (an old-style worker start naming %s in its request)", id, t))
+					break
+				}
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	sort.Strings(out)
+	return strings.Join(out, ", "), nil
 }
 
 // hmTaskNumbersOfOthers: target records of the people whose number the source
@@ -1327,12 +1533,16 @@ func planOperations(ctx context.Context, p *hubMovePlan, sq, dq hmq, o *HubMoveO
 				p.insert("fleet_operations", cols, r)
 			case rowsSame(cur, r):
 				t.Same++
+			case s.str(cur, "status") == "expired":
+				// the expired guard keeps it as it is: no write would change it
+				t.Kept++
+				p.rep.Kept = append(p.rep.Kept, "fleet_operations "+s.str(r, "id")+": expired on the target — kept")
 			case hmLater(s.str(cur, "updated"), s.str(r, "updated")):
 				t.Kept++
 				p.rep.Kept = append(p.rep.Kept, "fleet_operations "+s.str(r, "id")+": the target's is newer — kept")
 			default:
 				t.Update++
-				p.update("fleet_operations", cols, key, r)
+				p.update("fleet_operations", cols, key, r, cur)
 			}
 		}
 	}
@@ -1361,7 +1571,7 @@ func planOperations(ctx context.Context, p *hubMovePlan, sq, dq hmq, o *HubMoveO
 			t.Same++ // the target's own (a preview is written once)
 			continue
 		}
-		to, ok := eps.mapEP(s.str(r, "endpoint"), s.str(r, "machine"), s.str(r, "login"), false, "preview "+s.str(r, "id"))
+		to, ok := eps.mapEP(s.str(r, "endpoint"), s.str(r, "machine"), s.str(r, "login"), true, "preview "+s.str(r, "id"))
 		if !ok {
 			continue
 		}
@@ -1472,7 +1682,7 @@ func planIDs(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *Store
 			t.Same++
 		default:
 			t.Update++
-			p.update("fleet_ids", cols, key, r)
+			p.update("fleet_ids", cols, key, r, cur)
 		}
 	}
 	wonIDs := make([]string, 0, len(won))
@@ -1484,9 +1694,9 @@ func planIDs(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *Store
 		table string
 		key   []string
 	}{{"fleet_id_natives", []string{"id", "n"}}, {"fleet_id_results", []string{"id", "seq"}}} {
-		var newer func(h *hmRows, s, d []any) bool
-		if sub.table == "fleet_id_natives" {
-			newer = func(h *hmRows, s, d []any) bool { return h.num(d, "seq") > h.num(s, "seq") }
+		newer := func(h *hmRows, s, d []any) bool { return h.num(d, "seq") > h.num(s, "seq") }
+		if sub.table == "fleet_id_results" {
+			newer = func(h *hmRows, s, d []any) bool { return h.num(d, "at") > h.num(s, "at") }
 		}
 		if err := planChildren(ctx, p, src, sq, dst, dq, sub.table, sub.key, "id", wonIDs, newer); err != nil {
 			return err
@@ -1545,7 +1755,7 @@ func planChildren(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst *
 			p.rep.Kept = append(p.rep.Kept, table+" "+strings.ReplaceAll(s.k(r), "\x1f", "/")+": the target's is newer — kept")
 		default:
 			t.Update++
-			p.update(table, cols, key, r)
+			p.update(table, cols, key, r, cur)
 		}
 	}
 	return nil
@@ -1620,7 +1830,6 @@ func planSchedules(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst 
 			}
 			s.set(r, "endpoint", to)
 		}
-		moved = append(moved, id)
 		cur, have := d.by[s.k(r)]
 		if have && d.num(cur, "revision") > s.num(r, "revision") {
 			// edited on the target after the source's last edit (the machine
@@ -1639,6 +1848,8 @@ func planSchedules(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst 
 			}
 			continue
 		}
+		// the source's stands: its runs, page and manual starts come with it
+		moved = append(moved, id)
 		hold(s.str(r, "owner"), id, !deleted, s.num(r, "slots"))
 		if have && same(cur, r) {
 			t.Same++
@@ -1653,7 +1864,7 @@ func planSchedules(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst 
 		}
 		if have {
 			t.Update++
-			p.update("fleet_schedules", cols, key, r)
+			p.update("fleet_schedules", cols, key, r, cur)
 		} else {
 			t.Insert++
 			p.insert("fleet_schedules", cols, r)
@@ -1716,7 +1927,9 @@ func planSchedules(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, dst 
 	if err := planScheduleRuns(ctx, p, src, sq, dst, dq, moved, eps); err != nil {
 		return err
 	}
-	if err := planChildren(ctx, p, src, sq, dst, dq, "fleet_schedule_pages", []string{"schedule_id"}, "schedule_id", moved, nil); err != nil {
+	// a page the target holds is its own (the target's flow wrote it): it stands
+	if err := planChildren(ctx, p, src, sq, dst, dq, "fleet_schedule_pages", []string{"schedule_id"}, "schedule_id", moved,
+		func(*hmRows, []any, []any) bool { return true }); err != nil {
 		return err
 	}
 	// manual starts: inserted when absent; one the target holds for another
@@ -1771,8 +1984,37 @@ func planScheduleRuns(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, d
 		return err
 	}
 	t.Read, t.Target = int64(len(s.rows)), int64(len(d.rows))
+	// a run is a slot's attempt: UNIQUE(schedule_id, slot, attempt)
+	slot := func(h *hmRows, r []any) string {
+		return h.str(r, "schedule_id") + "\x1f" + h.str(r, "slot") + "\x1f" + h.str(r, "attempt")
+	}
+	slots := map[string]string{}
+	for _, r := range d.rows {
+		slots[slot(d, r)] = d.str(r, "id")
+	}
+	var kept int64
 	for _, r := range s.rows {
 		r = append([]any(nil), r...)
+		cur, have := d.by[s.k(r)]
+		if have {
+			// both hubs hold it: the target's stands, whatever the source says
+			// (a run the target finished and delivered is never put back to
+			// running, nor its delivery undone)
+			s.set(r, "endpoint", s.get(cur, "endpoint")) // the binding is the target's either way
+			if rowsSame(cur, r) {
+				t.Same++
+			} else {
+				t.Kept++
+				kept++
+			}
+			continue
+		}
+		if other, taken := slots[slot(s, r)]; taken {
+			t.Conflicts++
+			p.rep.Conflicts = append(p.rep.Conflicts, fmt.Sprintf("fleet_schedule_runs %s: the target ran that slot's attempt as %s — left",
+				s.str(r, "id"), other))
+			continue
+		}
 		if ep := s.str(r, "endpoint"); ep != "" {
 			to, ok := eps.mapEP(ep, "", "", s.str(r, "state") == "running", "run "+s.str(r, "id"))
 			if !ok {
@@ -1780,17 +2022,12 @@ func planScheduleRuns(ctx context.Context, p *hubMovePlan, src *Store, sq hmq, d
 			}
 			s.set(r, "endpoint", to)
 		}
-		cur, have := d.by[s.k(r)]
-		switch {
-		case !have:
-			t.Insert++
-			p.insert("fleet_schedule_runs", cols, r)
-		case rowsSame(cur, r):
-			t.Same++
-		default:
-			t.Update++
-			p.update("fleet_schedule_runs", cols, key, r)
-		}
+		t.Insert++
+		slots[slot(s, r)] = s.str(r, "id")
+		p.insert("fleet_schedule_runs", cols, r)
+	}
+	if kept > 0 {
+		t.Notes = append(t.Notes, fmt.Sprintf("%d run(s) both hubs hold and tell apart: the target's stand", kept))
 	}
 	return nil
 }
@@ -2254,6 +2491,9 @@ func printHubMove(w io.Writer, r *HubMoveReport, dry bool) {
 		for _, c := range r.Kept {
 			fmt.Fprintf(w, "  %s\n", c)
 		}
+	}
+	if r.LockOps > 0 || r.LockChecks > 0 {
+		fmt.Fprintf(w, "under the lock: %d write(s), %d check(s) of the target\n", r.LockOps, r.LockChecks)
 	}
 	if len(r.Refusals) > 0 {
 		fmt.Fprintf(w, "REFUSED — nothing written (%d):\n", len(r.Refusals))

@@ -26,10 +26,11 @@ func TestDBMovePrincipalsCLI(t *testing.T) {
 		if err := st.EnsureNodes(); err != nil {
 			t.Fatal(err)
 		}
+		// the tool creates no people: the person is a hub user on both hubs
+		if err := st.UpsertHubUser(store.HubUser{PrincipalID: "gh:1", Login: "alice", Role: "user"}); err != nil {
+			t.Fatal(err)
+		}
 		if p == srcPath {
-			if err := st.UpsertHubUser(store.HubUser{PrincipalID: "gh:1", Login: "alice", Role: "user"}); err != nil {
-				t.Fatal(err)
-			}
 			for _, tok := range []string{"x1", "x2"} {
 				if _, err := st.CreateFleetTask(store.FleetTask{Owner: "gh:1", Title: "t " + tok}, tok, now); err != nil {
 					t.Fatal(err)

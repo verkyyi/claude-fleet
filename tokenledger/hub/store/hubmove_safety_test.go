@@ -191,6 +191,19 @@ func TestHubMoveOnlyNamed(t *testing.T) {
 		{"open-v0", func(r *hubMoveRig) {
 			hmExec(t, r.dst, `UPDATE fleet_tasks SET outcome = '', authority_version = 0 WHERE id = 2`)
 		}, HubMoveOptions{}, "still open"},
+		{"not-on-target", func(r *hubMoveRig) {
+			hmExec(t, r.dst, `DELETE FROM hub_users WHERE principal_id = ?`, hmBob)
+		}, HubMoveOptions{}, hmBob + " has no hub user on the target"},
+		// the target's T2 gives up its number; what names it there and cannot
+		// follow it is refused, listed
+		{"old-style-start", func(r *hubMoveRig) {
+			hmExec(t, r.dst, `INSERT INTO fleet_operations (id, fleet_id, action, request, actor, idem, status, created, updated, task_owner, task_ref)
+				VALUES ('op-old', '', 'worker_start', '{"params":{"dispatch":{"task":"T2"}}}', 'alice', 'i-old', 'succeeded', '', '', '', '')`)
+		}, HubMoveOptions{}, "op-old (an old-style worker start naming T2"},
+		{"expired-operation", func(r *hubMoveRig) {
+			hmExec(t, r.dst, `INSERT INTO fleet_operations (id, fleet_id, action, request, actor, idem, status, created, updated, task_owner, task_ref)
+				VALUES ('op-exp', '', 'worker_start', '{}', 'alice', 'i-exp', 'expired', '', '', ?, 'T2')`, hmAlice)
+		}, HubMoveOptions{}, "op-exp (expired, T2)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newHubMoveRig(t)
@@ -230,6 +243,27 @@ func TestHubMoveOnlyNamed(t *testing.T) {
 	})
 }
 
+// TestHubMoveLiveHubMovesOn: a live target keeps writing what the plan does
+// not rest on — an ID's events (seq), an endpoint's last_seen, a schedule's
+// sync columns, a record the plan only renumbers (its title) — and the move
+// still commits.
+func TestHubMoveLiveHubMovesOn(t *testing.T) {
+	r := newHubMoveRig(t)
+	rep, out := r.move(t, HubMoveOptions{afterPlan: func() {
+		hmExec(t, r.dst, `UPDATE fleet_ids SET seq = seq + 1 WHERE id = 'id-3'`)
+		hmExec(t, r.dst, `UPDATE fleet_ids SET seq = seq + 1 WHERE id = 'id-9'`)
+		hmExec(t, r.dst, `UPDATE endpoints SET last_seen = ? WHERE endpoint_id = 'ep_new_a'`, r.now.Add(time.Second).Format(rfc))
+		hmExec(t, r.dst, `UPDATE fleet_schedules SET observed = '{"x":1}', sync_state = 'synced' WHERE id = 's2'`)
+		hmExec(t, r.dst, `UPDATE fleet_tasks SET title = 'renamed' WHERE id = 2`)
+	}})
+	if !rep.OK() || rep.Residual != 0 {
+		t.Fatalf("a live hub's own writes held the move back:\n%s", out)
+	}
+	if !strings.Contains(out, "under the lock: ") {
+		t.Fatalf("no count of the writes under the lock:\n%s", out)
+	}
+}
+
 // TestHubMoveTargetMovedOn: the target changes between the plan and the lock
 // (a record numbered, a setting written) — nothing written, run again; the
 // run again goes through.
@@ -239,7 +273,7 @@ func TestHubMoveTargetMovedOn(t *testing.T) {
 		change string
 	}{
 		{"a record numbered", `INSERT INTO fleet_tasks (id, token, owner, title, state, outcome, authority_version, created_at, updated_at) VALUES (40, 'tok40', 'gh:9', 't', 'accepted', '', 1, '', '')`},
-		{"a record changed", `UPDATE fleet_tasks SET title = 'changed' WHERE id = 2`},
+		{"a record the plan updates changed", `UPDATE fleet_tasks SET title = 'changed', updated_at = '2000-01-01T00:00:00Z' WHERE id = 1`},
 		{"a setting written", `INSERT INTO fleet_settings (key, value, updated) VALUES ('fleet.auto_assign.gh:1', 'on', '')`},
 		{"an endpoint retired", `UPDATE endpoints SET retired_at = '2030-01-01T00:00:00Z' WHERE endpoint_id = 'ep_new_a'`},
 	} {

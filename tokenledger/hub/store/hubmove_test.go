@@ -99,6 +99,9 @@ func newHubMoveRig(t *testing.T) *hubMoveRig {
 		for _, p := range [][2]string{{hmAlice, "alice"}, {hmBob, "bob"}, {hmCarol, "carol"}} {
 			hmExec(t, st, `INSERT INTO fleet_principals (principal_id, login, created_at) VALUES (?, ?, ?)`, p[0], p[1], split.Format(rfc))
 		}
+		// the people are on both hubs (they signed in to the target before the move)
+		hmExec(t, st, `INSERT INTO hub_users (principal_id, login, role, added_at) VALUES (?, 'alice', 'user', ?), (?, 'bob', 'user', ?), (?, 'carol', 'user', ?)`,
+			hmAlice, split.Format(rfc), hmBob, split.Format(rfc), hmCarol, split.Format(rfc))
 		hmTask(t, st, 1, "tok1", hmAlice, "", 1, split)
 		hmID(t, st, "id-1", hmAlice, "AAAA", "ep_old_a", 3, split)
 		hmID(t, st, "id-3", hmAlice, "CCCC", "ep_old_a", 3, split)
@@ -112,8 +115,6 @@ func newHubMoveRig(t *testing.T) *hubMoveRig {
 	hmEP(t, s, "ep_src_b", "mac-b", "bob", r.now, false)
 	hmExec(t, s, `INSERT INTO fleet_accounts (principal_id, hostname, login, state, requested_at, updated_at) VALUES (?, 'mac-a', 'alice', 'active', ?, ?), (?, 'mac-b', 'bob', 'active', ?, ?)`,
 		hmAlice, r.now.Format(rfc), r.now.Format(rfc), hmBob, r.now.Format(rfc), r.now.Format(rfc))
-	hmExec(t, s, `INSERT INTO hub_users (principal_id, login, role, added_at) VALUES (?, 'alice', 'user', ?), (?, 'bob', 'user', ?), (?, 'carol', 'user', ?)`,
-		hmAlice, split.Format(rfc), hmBob, split.Format(rfc), hmCarol, split.Format(rfc))
 	hmExec(t, s, `UPDATE fleet_tasks SET outcome = 'cancelled', state = 'cancelled', updated_at = ? WHERE id = 1`, r.now.Format(rfc))
 	hmTask(t, s, 2, "tok2s", hmAlice, "", 1, r.now) // open: a session on mac-a carries T2
 	hmTask(t, s, 3, "tok3s", hmBob, "", 1, r.now)

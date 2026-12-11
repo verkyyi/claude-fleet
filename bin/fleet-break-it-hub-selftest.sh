@@ -3988,10 +3988,14 @@ drill_hub_move_task_number_collision() {
   credgate_has store/hubmove.go 'SET LOCAL lock_timeout' "the move waits on the live hub's table locks without a bound" || return 1
   credgate_has store/hubmove.go 'return fmt.Errorf("%w (%s)", errHubMoveStale, c.what)' "a plan made before the target changed is written anyway" || return 1
   credgate_has store/hubmove.go 'if open && !o.RenumberOpen {' "an open target record is renumbered under its live session" || return 1
+  credgate_has store/hubmove.go 'want: hmCheckHash(table, cols, key, out.rows)' "the lock's check compares whole rows a live hub keeps changing: the move never commits" || return 1
+  credgate_has store/hubmove.go 'if g, ok := hmGuard[table]; ok && cur != nil {' "an update overwrites a row the live hub changed after the plan" || return 1
+  credgate_has store/hubmove.go 'if !d.retired && m.online(d) {' "a live binding stays on the split's old endpoint no machine answers" || return 1
+  credgate_has store/hubmove.go '// both hubs hold it: the target'"'"'s stands, whatever the source says' "a delivered run on the target is put back to running from the source" || return 1
   credgate_has store/hubmove.go 'func raiseTaskCounter(' "the target's counter is left below the source's highest number" || return 1
   credgate_has cmd/ccquota/dbmove.go 'return dbMovePrincipals(ctx, args[1:], out)' "the db command has no move-principals" || return 1
   credgate_has api/fleet_accounts.go 'if s.autoAssignOffFor(principal) {' "fleet.auto_assign.<principal>=off is not read" || return 1
-  credgate_go '两个 hub 从同一个库分出来后各自发号，人和机器从一边搬到另一边：搬来的会话读到的是自己的 T<n>（目标上同号的别的记录改号、列出；还开着的拒绝，除非 --renumber-open），目标的计数器抬过源的最大号，挂在已退役 endpoint 上的定时任务和 ID 改到重新加入的那台，映射不上 / 不在线 / 两个 / 限额超了一行不写，用量不重复算，重跑什么都不写也不让目标倒退；执行记录跟着号走；锁有上限、计划过期就不写；只动列出的人和机器；按人的 fleet.auto_assign 关掉（go test）' \
+  credgate_go '两个 hub 从同一个库分出来后各自发号，人和机器从一边搬到另一边：搬来的会话读到的是自己的 T<n>（目标上同号的别的记录改号、列出；还开着的拒绝，除非 --renumber-open），目标的计数器抬过源的最大号，挂在已退役 endpoint 上的定时任务和 ID 改到重新加入的那台，映射不上 / 不在线 / 两个 / 限额超了一行不写，用量不重复算，重跑什么都不写也不让目标倒退；执行记录跟着号走（带不走的拒绝）；两边都有的运行记录留目标的；活的绑定不留在没机器的旧 endpoint；锁有上限、锁内只比计划依据的列、计划过期就不写；只动列出的、两边都在的人和列出的机器；按人的 fleet.auto_assign 关掉（go test）' \
     '^(TestHubMove.*|TestDBMovePrincipalsCLI|TestAutoAssignPerson.*)$' ./hub/store ./hub/cmd/ccquota ./hub/api || return 1
   SECS=$(since "$t0")
 }
