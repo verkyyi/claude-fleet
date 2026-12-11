@@ -12,16 +12,15 @@
 
 ## 前提
 
-- **闸门：§5.8 清空之前，任何在用环境——内部 hub 也算——都不设 `CCQUOTA_FLEET_CREDGATE_URL`。** 本页不是打开的许可，只写打开那天怎么做。以 CRED-GATEWAY.md 的文字为准，每条划掉才算。下面是按 master（2026-12-10，#5917 和 #5916 合进之后）核对的状态：
-  - **还挡着的**：
-    - #5916 第二轮核对留下的中危（M-F1/M-F2/M-F3），在后续 PR 里修（CRED-GATEWAY.md §5.8「#5916 第二轮核对」）。所以闸门这时还不算清空；「【P1 验收】推送滞后」本身已由 #5916 划掉，另外两条由 #5917 关掉（见下）。
-  - **已关，不再挡**（除了推送告警，都在 §5.8 里划掉了，测试写在各条里）：#5916 关掉的「【P1 验收】推送滞后」（L1 下限 + 按正文和版本抬、L4、L10、L11，含 #5916 第一轮核对的 M1、M2、L-a–L-e、L-g；L-f 写在 §5.8，不挡）；#5894 / #5896 的 M1、M-b、R1–R7；#5900 关掉的 #5896 第二轮 M1、L1–L7；#5910 关掉的 #5900 第二轮 **H1**、**M-A**、**M-B**（第二版）、L1、L2 和「#5910 核对留下的」几条；推送告警（`credgate_push_refused` / `_failing` / `_ingress`：不是 §5.8 的条目，写在 CRED-GATEWAY.md §7「第一次在内部环境打开远程接法」第 9 步的「hub 的告警通道（P2b）」里，含 #5909 核对第一轮的两条和最后核对的低危、入口与核心超时交替时的迟滞，测试 `TestCredPushAlertIngress`、`TestCredRefusedAlertHoldsAcrossFailedPasses`）；P2b 的管理员导入、个人订阅登录、`put` 探测（#5908）和核心读池子额度（#5903）；P2a 搬运工具的 N1–N4、N8（#5914 的修法由 #5915 落到 master：#5914 合进的是 `credgate-migrate` 分支，那时 #5904 已经把那个分支合进 master，修法没到 master）；#5917 关掉的两条：「#5900 第二轮核对留下的」低危（不相干的入口键不再让闸门里的管理写入撤销、答 503，入口键的日志按键 10 分钟一行；`TestCredPushGateUnrelatedIngress`、`TestCredIngressLogPerKey`），§7「留给 P2 的」守卫 (b)（核过代码：远程下任务执行器和服务运行的通行证由核心的 `MintPass` 签、由核心吊销，hub 不写行；剩下的只是内嵌那条路，不挡打开远程；`TestRemoteHubPass`）。
+- **闸门：§5.8 清空之前，任何在用环境——内部 hub 也算——都不设 `CCQUOTA_FLEET_CREDGATE_URL`。** 本页不是打开的许可，只写打开那天怎么做。以 CRED-GATEWAY.md 的文字为准，每条划掉才算。下面是按 master（2026-12-10，#5917、#5916 和 #PRNUM 合进之后）核对的状态：
+  - **还挡着的**：没有了——§5.8 清空。最后一条「【P1 验收】推送滞后」由 #5916 划掉，它第二轮核对留下的中危（M-F1/M-F2/M-F3）和低危由 #PRNUM 关掉，另外两条由 #5917 关掉（见下）。
+  - **已关，不再挡**（除了推送告警，都在 §5.8 里划掉了，测试写在各条里）：#5916 关掉的「【P1 验收】推送滞后」（L1 下限 + 按正文和版本抬、L4、L10、L11，含 #5916 第一轮核对的 M1、M2、L-a–L-e、L-g；L-f 写在 §5.8，不挡）；#PRNUM 关掉的 #5916 第二轮核对的 M-F1（下限高过 hub 的计数器）、M-F2（抬版本占签发预算）、M-F3（抬版本和同版本推送争）和低危 L-1、L-B、L-4、L-6、L-D；#5894 / #5896 的 M1、M-b、R1–R7；#5900 关掉的 #5896 第二轮 M1、L1–L7；#5910 关掉的 #5900 第二轮 **H1**、**M-A**、**M-B**（第二版）、L1、L2 和「#5910 核对留下的」几条；推送告警（`credgate_push_refused` / `_failing` / `_ingress`：不是 §5.8 的条目，写在 CRED-GATEWAY.md §7「第一次在内部环境打开远程接法」第 9 步的「hub 的告警通道（P2b）」里，含 #5909 核对第一轮的两条和最后核对的低危、入口与核心超时交替时的迟滞，测试 `TestCredPushAlertIngress`、`TestCredRefusedAlertHoldsAcrossFailedPasses`）；P2b 的管理员导入、个人订阅登录、`put` 探测（#5908）和核心读池子额度（#5903）；P2a 搬运工具的 N1–N4、N8（#5914 的修法由 #5915 落到 master：#5914 合进的是 `credgate-migrate` 分支，那时 #5904 已经把那个分支合进 master，修法没到 master）；#5917 关掉的两条：「#5900 第二轮核对留下的」低危（不相干的入口键不再让闸门里的管理写入撤销、答 503，入口键的日志按键 10 分钟一行；`TestCredPushGateUnrelatedIngress`、`TestCredIngressLogPerKey`），§7「留给 P2 的」守卫 (b)（核过代码：远程下任务执行器和服务运行的通行证由核心的 `MintPass` 签、由核心吊销，hub 不写行；剩下的只是内嵌那条路，不挡打开远程；`TestRemoteHubPass`）。
   - 写着「已定」「取舍，不改行为」「已知、不改」的不挡，但要知道它们。最要紧的一条：入口键过了窗口一律挂上，WAF 误伤一份全队文档的放宽时，默认 5 分钟后全队 503——靠下面的 `credgate_push_ingress` 告警发现。
 - **告警**：第 9 步要求的已经到位：hub `/healthz` 上的 `credgate_push`、`credgate_push_failures`、`credgate_push_refused`、`credgate_push_behind_s`、`credgate_push_refused_oldest_s` 已接进监控；hub 自己的告警通道（P2b，`api/cred_push_alerts.go`）起的 `credgate_push_refused`、`credgate_push_failing`、`credgate_push_ingress`（主题 `core`）配了通知、推得到管理员。代码只把它们写出来、起告警，没人看就等于没有。
 - **同一个版本**：hub、核心、每一份中心代理都是同一个 `ccquota` 版本，而且包含 `ccquota credgate migrate` 和 `ccquota credgate reseal-hub`（本页用到的参数都要有：`migrate` 的 `--source-live`、`--prune`、`--yes`、`--replace-core-key`、`--hub-stopped`、`--hub-url`、`--hub-probe-unsure-ok`、`--hub-sessions-ok`（#5914 的修法，要包含本页这次改动的 PR），`reseal-hub` 的 `--hub-stopped`、`--hub-url`、`--hub-unsure-ok`、`--fingerprint`、`--expect-target-fp`；`ccquota credgate migrate -h` / `reseal-hub -h` 看得到就是有）。理由（§7 第 9 步）：
   - `migrate` 两端要求同一个 schema，`--back` 打开 hub 的库不跑建表，缺列就拒；
   - 老核心没有暂挂（`gw.HoldStale`），hub 每趟一行 WARNING；
-  - 老核心没有下限和同正文抬版本（`gw.FloorPolicy` / `gw.FloorBudget`、`gw.BumpPolicy` / `gw.BumpBudget`，#5916），hub 记一行 WARNING（10 分钟问一次）、照旧信任旧版本（§5.8 L1 对它不关）；
+  - 老核心没有下限和同正文抬版本（`gw.FloorPolicy` / `gw.FloorBudget`、`gw.BumpPolicy` / `gw.BumpBudget`，#5916），hub 记一行 WARNING（10 分钟问一次）、照旧信任旧版本（§5.8 L1 对它不关）；hub 的计数器回退（从备份恢复）时老核心也答不出下限，推送那一趟只能靠核心持有的文档版本跳过去（§5.8 M-F1）；
   - 老核心把 hub 解除暂挂时带的**负 ttl**（「多久以前看到收下」）当成普通解除，会撤掉之后另一副本新声明的暂挂；
   - 老核心对空正文不答 400 `args`；
   - 老中心代理把 `credgate_stale` 答成 **403**（应该是可重试的 503），暂挂期间在跑的会话会被当成被拒。
