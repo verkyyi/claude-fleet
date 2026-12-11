@@ -173,7 +173,7 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	choices, err := s.sessionBindChoices(p.ID, "", credgate.Codex)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		svcCoreError(w, err)
 		return
 	}
 	if len(choices) == 0 {
@@ -257,6 +257,11 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 		at = time.Unix(pc.Exp-1, 0) // a lapsed pass is judged as of its last second (#2012)
 	}
 	v, c := s.verifySessionCred(req.Cred, "", "", true, at)
+	if !v.Valid && v.Reason == credgate.UnavailableReason {
+		// remote only: the core could not be asked — «try again», never «invalid»
+		refuse(http.StatusServiceUnavailable, credgate.UnavailableReason, "the credential gateway core did not answer")
+		return
+	}
 	if !v.Valid {
 		refuse(http.StatusForbidden, "invalid", v.Reason)
 		return
@@ -357,20 +362,48 @@ func (s *Server) svcPassRenewRemote(w http.ResponseWriter, p store.SvcPrincipal,
 	writeJSON(w, http.StatusOK, sessionCredAnswer(rn.Token, nc))
 }
 
-// svcDocsNow, with the core on its own, puts the service's document (its
-// tokens, enabled or not) on the core before the caller drops the core's
-// verify cache: dropped first, the core could re-read the pass against the
-// old document and keep it for another PassCacheTTL. A push that fails is
-// logged; the pusher's next pass carries the write. Embedded: nothing.
-func (s *Server) svcDocsNow(principal string) {
+// SvcTellCore, with the core on its own, puts the service's document (its
+// tokens, enabled or not) on the core — the core judges a standing pass
+// against it on every verify — and then drops the core's verify cache as the
+// embedded route drops its own (a cached row is read again). Every road that revokes
+// a service token or disables / enables a service calls it (the admin route,
+// ccquota svc); an error means the core was NOT told, and the caller says so
+// — the core keeps judging by the old document until the pusher's next pass
+// gets through. Embedded: nothing (nil).
+func (s *Server) SvcTellCore(ctx context.Context, principal string) error {
 	if s.CredRemote == nil {
-		return
+		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), credEnsureTimeout)
+	ctx, cancel := context.WithTimeout(ctx, credEnsureTimeout)
 	defer cancel()
 	if err := s.credDocsEnsure(ctx, principal); err != nil {
-		log.Printf("svc %s: its document could not be pushed now (the pusher carries it): %v", principal, err)
+		log.Printf("svc %s: its document could not be pushed now: %v", principal, err)
+		return err
 	}
+	s.cred().ForgetPass("")
+	return nil
+}
+
+// svcNotTold answers an admin write the hub made but the core was not told
+// of (remote only): 503 credgate_not_told — the write stands on the hub, the
+// core's verdict on the service's passes does not move until a push gets
+// through; the op "push" retries it.
+func svcNotTold(w http.ResponseWriter, what, principal string, err error) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error_code": "credgate_not_told",
+		"error": what + " is done on the hub, but the credential gateway core was not told (" + err.Error() +
+			"): its passes keep verifying there until it is — POST {\"op\":\"push\",\"principal\":\"" + principal + "\"} to retry"})
+}
+
+// svcCoreError answers a route's unexpected error in the service door's
+// words: a remote core that did not answer is 503 credgate_unavailable
+// ({error_code, error}, as the door's other refusals); anything else — and
+// everything embedded — the 500 with its text it always was.
+func svcCoreError(w http.ResponseWriter, err error) {
+	if errors.Is(err, credgate.ErrUnavailable) {
+		svcRunError(w, http.StatusServiceUnavailable, "credgate_unavailable", err.Error())
+		return
+	}
+	httpError(w, http.StatusInternalServerError, err.Error())
 }
 
 // svcCoreRefusal is a core's refusal in the service door's words: its
@@ -379,6 +412,9 @@ func svcCoreRefusal(err error) (status int, code, msg string) {
 	var r *credgate.Refusal
 	if errors.As(err, &r) {
 		return r.Status, r.Code, r.Message
+	}
+	if errors.Is(err, credgate.ErrUnavailable) {
+		return http.StatusServiceUnavailable, "credgate_unavailable", err.Error()
 	}
 	return http.StatusInternalServerError, "", err.Error()
 }

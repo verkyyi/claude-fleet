@@ -63,7 +63,7 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 	// service and its allowlist (svc:<name>'s cred_allow, the pauses)
 	pool, err := s.cred().ListSources(store.PoolPrincipal)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		svcCoreError(w, err) // a core that did not answer: 503, else 500 as before
 		return
 	}
 	settings, err := s.Store.FleetSettings()
@@ -101,6 +101,12 @@ func (s *Server) handleSvcCredentials(w http.ResponseWriter, r *http.Request) {
 		nc := NodeCredential{Provider: c.Provider, Account: c.Account, Kind: c.Kind, Pool: true, Paused: paused[c.Account]}
 		audit := store.CredAudit{PrincipalID: p.ID, Provider: c.Provider, Account: c.Account, Detail: "pool · lent to " + p.ID}
 		acc, err := s.cred().Lease(r.Context(), c.PrincipalID, c.Provider, c.Account)
+		if s.CredRemote != nil && errors.Is(err, credgate.ErrUnavailable) {
+			// the core stopped answering mid-way: the whole answer is «try
+			// again» (503), not a row that failed (embedded never says this)
+			svcCoreError(w, err)
+			return
+		}
 		if err != nil {
 			nc.Error = err.Error()
 			if errors.Is(err, credgate.ErrReauthRequired) {

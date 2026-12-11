@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,9 +60,11 @@ func remoteCoreVaultSrv(t *testing.T, h *harness, seed func(v *credvault.Vault))
 	if seed != nil {
 		seed(vault)
 	}
-	core := httptest.NewServer(server.New(server.Config{ID: "credgate-test", Store: st, Vault: vault,
-		SessionKey: h.srv.SessionCredKey, Logf: t.Logf}))
-	t.Cleanup(core.Close)
+	gate := &coreGate{next: server.New(server.Config{ID: "credgate-test", Store: st, Vault: vault,
+		SessionKey: h.srv.SessionCredKey, Logf: t.Logf})}
+	core := httptest.NewServer(gate)
+	coreGates.Store(core.URL, gate)
+	t.Cleanup(func() { coreGates.Delete(core.URL); core.Close() })
 	rem, err := credgate.NewRemote(credgate.RemoteConfig{URL: core.URL, Key: key, CallerID: "hub", SignKey: priv, Audience: "credgate-test",
 		Retries: -1, Timeout: 2 * time.Second, Logf: t.Logf})
 	if err != nil {
@@ -362,4 +366,36 @@ func cpPost(t *testing.T, h *harness, body map[string]any, out *map[string]any) 
 	defer res.Body.Close()
 	_ = json.NewDecoder(res.Body).Decode(out)
 	return res.StatusCode
+}
+
+// coreGate is a test core's front: down, every request's connection is
+// dropped unanswered — a core nothing reaches (coreDown).
+type coreGate struct {
+	next http.Handler
+	down atomic.Bool
+}
+
+func (g *coreGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if g.down.Load() {
+		if hj, ok := w.(http.Hijacker); ok {
+			if c, _, err := hj.Hijack(); err == nil {
+				c.Close()
+				return
+			}
+		}
+		panic(http.ErrAbortHandler)
+	}
+	g.next.ServeHTTP(w, r)
+}
+
+var coreGates sync.Map // core URL → *coreGate
+
+// coreDown takes the test core at url down (true) or back up (false).
+func coreDown(t *testing.T, url string, down bool) {
+	t.Helper()
+	g, ok := coreGates.Load(url)
+	if !ok {
+		t.Fatalf("no test core at %s", url)
+	}
+	g.(*coreGate).down.Store(down)
 }
