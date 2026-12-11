@@ -743,7 +743,15 @@ func credKeyRefused(err error) bool {
 // from what the core holds, and drops what the hub no longer has.
 func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireResult {
 	r := wireResult{refused: map[string]string{}, refusedSHA: map[string]string{}, ingress: map[string]int{}}
+	ceil := credVersionCeil()
 	staleAt := func(cur int64) {
+		if cur > ceil {
+			// a version no hub counter can have reached: a core answering
+			// nonsense is never followed there (#5918 review) — one version
+			// on, as before M-F1
+			log.Printf("WARNING credgate push: the core answered version %d, past this hub's clock — not followed", cur)
+			cur = v
+		}
 		if cur > r.stale {
 			r.stale = cur
 		}
@@ -772,8 +780,11 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 				return floorSeen
 			}
 			floorAsked = true
+			// a READ: asked at 1, which a floor never goes down to — this
+			// pass has not carried every document at v yet, and only that
+			// raises the floor (#5918 review 2)
 			fctx, cancel := context.WithTimeout(ctx, credPushTimeout)
-			f, err := half.floor(fctx, v)
+			f, err := half.floor(fctx, 1)
 			cancel()
 			switch {
 			case err == nil && f > v:
@@ -912,9 +923,11 @@ func (s *Server) pushDocsWire(ctx context.Context, docs CredDocs, v int64) wireR
 				return r
 			}
 		}
-		if r.stale == 0 && f >= v {
+		if r.stale == 0 {
 			// a floor set below v (more than credgate.FloorAhead above what
-			// the table holds: a table with no document lately) is asked again
+			// the table holds: a table with no document for that long) is
+			// as set too — nothing it holds is near v, and asking every pass
+			// would not change it (#5918 review)
 			s.credPushed.floorSet(half.name, v)
 		}
 	}
@@ -982,6 +995,15 @@ func (s *Server) credBumpDocs(ctx context.Context, half credHalf, bumps []credga
 	}
 	return words
 }
+
+// credVersionAhead is how far past the hub's clock (UnixMicro) a version the
+// core answers — a document's, a floor — may run before the hub refuses to
+// follow it: the core itself holds every version to its clock + an hour
+// (server.MaxVersionAhead), and the hub's counter starts at the clock and
+// moves by one a write. A core answering more is broken or not the core.
+const credVersionAhead = 2 * time.Hour
+
+func credVersionCeil() int64 { return time.Now().Add(credVersionAhead).UnixMicro() }
 
 // credBumpTimeout bounds one bump call of an ensure: well inside the
 // caller's credEnsureTimeout, so a slow core costs the bump, never the call.
@@ -1230,6 +1252,24 @@ func (p *credPushState) carried(seq int64, refused map[string]string) {
 // as the caller's own (credEnsureOwn) — the keys its core refused are
 // others' (a shared one is judged by what the core holds, as on the slow
 // path: anyStale covers one refused past the window). own nil: every key.
+// credCounterBack: an ensure's version s0 is below a whole pass this replica
+// carried. A pass that read later can finish first, so the counter is read
+// once more: still below it, the database went back under this replica (a
+// restore in place) and what it remembers of the core goes — the ensure's
+// fast path and its flights' memory with it (#5918 review). Nothing read
+// when s0 is not below it: the fast path costs nothing more.
+func (s *Server) credCounterBack(ctx context.Context, s0 int64) {
+	if !s.credPushed.wentBack(s0) {
+		return
+	}
+	cur, err := s.Store.CredDocsSeqCtx(ctx)
+	if err != nil || !s.credPushed.wentBack(cur) {
+		return
+	}
+	log.Printf("WARNING credgate ensure: the version counter went back to %d, below a pass this replica carried — what it remembered of the core is dropped", cur)
+	s.credForgetSeen()
+}
+
 // wentBack: seq is below the version of a whole pass this replica carried —
 // the counter only moves up, so the database went back (a restore).
 func (p *credPushState) wentBack(seq int64) bool {

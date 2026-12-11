@@ -153,6 +153,7 @@ func (s *Server) credDocsEnsureAt(ctx context.Context, principal, endpoint strin
 	// by it; with nothing refused that long (always, but for an incident)
 	// this is one map read and the fast paths are as before
 	anyStale := e.anyStale(time.Now(), window)
+	s.credCounterBack(ctx, s0)
 	if !anyStale && s.credPushed.fullAt(s0, credEnsureOwn(principal, ms)) {
 		return nil
 	}
@@ -169,6 +170,7 @@ func (s *Server) credDocsEnsureAt(ctx context.Context, principal, endpoint strin
 		f := e.flights[id]
 		if f == nil {
 			f = &credFlight{seq: s0, done: make(chan struct{})}
+			f.deadline, _ = ctx.Deadline()
 			e.flights[id] = f
 			go s.ensureFlight(f, id, principal, endpoint, ms, e.done[id])
 		}
@@ -281,8 +283,12 @@ type credEnsuredDocs struct {
 type credFlight struct {
 	seq  int64
 	done chan struct{}
-	err  error
-	deps map[string]bool
+	// deadline is when the caller that started the flight stops waiting —
+	// its own credEnsureTimeout, after what it already spent (the version
+	// read, a flight it waited out): what a bump is weighed against (M-F2)
+	deadline time.Time
+	err      error
+	deps     map[string]bool
 	// inCore counts the flight's calls to the core in the air (L1 of
 	// #5896's review: a caller whose wait ends while one is tells a hung
 	// core from a wait for a place or a translation)
@@ -713,6 +719,10 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 	// credEnsureTimeout would not cover it and the calls after it (#5916
 	// review M-F2: a uniformly slow core must not turn a bump into a 503)
 	start, lat := time.Now(), time.Duration(0)
+	deadline := start.Add(credEnsureTimeout)
+	if f, _ := ctx.Value(credFlightKey{}).(*credFlight); f != nil && !f.deadline.IsZero() {
+		deadline = f.deadline
+	}
 	timed := func(t0 time.Time) {
 		if d := time.Since(t0); d > lat {
 			lat = d
@@ -724,6 +734,11 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 	// read»: the flight jumps the counter past it and reads again
 	// (ensureFlight, credSeqBehind).
 	behind := func(at int64) error {
+		if at > credVersionCeil() {
+			// past the hub's clock: no hub counter got there — never
+			// followed, and never a call let through on it (#5918 review)
+			return credNoAnswer(fmt.Errorf("the core answered version %d, past this hub's clock", at))
+		}
 		cur, err := s.Store.CredDocsSeqCtx(ctx)
 		if err != nil {
 			return fmt.Errorf("version: %w", err)
@@ -772,21 +787,32 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		// floorAt: the table's floor, asked once a half (it raises it to v at
 		// most: v is a read of this database) — when a push was refused as
 		// stale with no newer document to say why
+		// A READ: asked at 1, which a floor never goes down to — only a
+		// pass that carried every document at its version raises it (#5918
+		// review 2). Failing (an error, a timeout) is the core not
+		// answering: the call is not let through on a document it cannot
+		// say why it kept (#5918 review). A core without the route (404:
+		// hub and core must run the same version) is as before M-F1.
 		floorAsked, floorSeen := false, int64(0)
-		floorAt := func() int64 {
+		var floorErr error
+		floorAt := func() (int64, error) {
 			if !floorAsked && !s.credPushed.bumpOff(time.Now()) {
 				floorAsked = true
+				t0 := time.Now()
 				fctx, cancel := context.WithTimeout(ctx, credBumpTimeout)
-				f, err := half.floor(fctx, v)
+				f, err := half.floor(fctx, 1)
 				cancel()
+				timed(t0)
 				switch {
 				case err == nil:
 					floorSeen = f
 				case credBumpUnsupported(err):
 					s.credPushed.bumpUnsupported(time.Now())
+				default:
+					floorErr = credNoAnswer(fmt.Errorf("%s floor: %w", half.name, err))
 				}
 			}
-			return floorSeen
+			return floorSeen, floorErr
 		}
 		// pushOne pushes key k as translated (false: the core did not answer)
 		pushOne := func(k string) bool {
@@ -809,11 +835,13 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 				// or its floor is above v: a floor this database never had
 				// is not a newer read, and the call is not let through on
 				// the document the core kept (M-F1)
-				if f := floorAt(); f > v {
-					if err := behind(f); err != nil {
-						pushErr = err
-						return false
-					}
+				f, err := floorAt()
+				if err == nil && f > v {
+					err = behind(f)
+				}
+				if err != nil {
+					pushErr = err
+					return false
 				}
 				seen[hk] = ""
 			case err == nil:
@@ -869,10 +897,13 @@ func (s *Server) ensurePush(ctx context.Context, v int64, principal, endpoint st
 		}
 		if len(ask) > 0 {
 			// M-F2: the bump, the drops after it and the other half's
-			// stamps, each at the slowest call seen — over what is left of
-			// the caller's wait, the bump is skipped (trusted as before)
+			// stamps, each at the slowest call seen (a floor read too) —
+			// over what is left of the caller's wait (its deadline: what it
+			// spent before the flight counts), the bump is skipped and the
+			// documents trusted as before; L1's guard is then the pass's
+			// floor (a pass after every version change)
 			after := time.Duration(len(gone)+len(halves)-1-hi) * lat
-			if time.Since(start)+min(lat, credBumpTimeout)+after+credBumpMargin > credEnsureTimeout {
+			if min(lat, credBumpTimeout)+after+credBumpMargin > time.Until(deadline) {
 				ask = nil
 			}
 		}
