@@ -7,7 +7,9 @@ package store_test
 
 import (
 	"errors"
+	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -550,6 +552,35 @@ func TestCredgateTombstonePrune(t *testing.T) {
 		}
 		if d, _ := s.CredgateBudget("p:live"); d == nil {
 			t.Fatal("a live budget was pruned")
+		}
+	}
+}
+
+// TestCredgateDocTopIndexed (#5918 second review G-a): the highest version
+// of a document table — read on every floor raise — is answered from an
+// index, not a scan of the table.
+func TestCredgateDocTopIndexed(t *testing.T) {
+	if os.Getenv("CCQUOTA_DB_URL") != "" {
+		t.Skip("the plan is SQLite's; Postgres has the same index")
+	}
+	st := storetest.OpenFleet(t)
+	for _, table := range []string{"credgate_policies", "credgate_budgets"} {
+		rows, err := st.DB().Query(`EXPLAIN QUERY PLAN SELECT MAX(version) FROM ` + table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		if p := strings.Join(plan, "; "); !strings.Contains(p, table+"_version") {
+			t.Fatalf("%s: MAX(version) plan %q uses no version index", table, p)
 		}
 	}
 }
