@@ -870,6 +870,9 @@ type credPushState struct {
 	ingressAt, otherFailAt   time.Time
 	sinceIngress, sinceOther int
 	ingressRead              time.Time // the read of the pass ingressSince is as of: an older one changes nothing
+	// ingressLogged: when each ingress key was last logged, and whether as
+	// the WARNING (credIngressLogDue: one line a key per credIngressLogEvery)
+	ingressLogged map[string]ingressLogged
 	// translations counts whole translations (credPushDocsFrom): what a
 	// request refused before its handler must not cost (tests, M-c)
 	translations atomic.Int64
@@ -907,6 +910,7 @@ func (p *credPushState) sawIngress(m map[string]int, read, now time.Time, window
 	for hk := range p.ingressSince {
 		if _, still := m[hk]; !still {
 			delete(p.ingressSince, hk)
+			delete(p.ingressLogged, hk)
 		}
 	}
 	keys := make([]string, 0, len(m))
@@ -920,7 +924,11 @@ func (p *credPushState) sawIngress(m map[string]int, read, now time.Time, window
 			since = now
 			p.ingressSince[hk] = now
 		}
-		if age := now.Sub(since); age > window {
+		age := now.Sub(since)
+		if !p.credIngressLogDue(hk, age > window, now) {
+			continue
+		}
+		if age > window {
 			log.Printf("WARNING credgate push: %s answered %d by what stands in front of the core (no core code) for %s — the core never sees it; look at the ingress / WAF", hk, m[hk], age.Round(time.Second))
 		} else {
 			log.Printf("credgate push: %s answered %d by what stands in front of the core (no core code) — skipped this pass", hk, m[hk])
@@ -1627,6 +1635,13 @@ func (s *Server) runAckPass(p *ackPass) {
 // counted, never this write's failure (#5881 review round 5, F3).
 func (s *Server) pushForWrite(ctx context.Context, path string, before CredDocs, berr error) error {
 	refused, err := s.pushPass(ctx)
+	if ci := (*credIngress)(nil); errors.As(err, &ci) {
+		// keys an ingress answered for (no core code) fail this write only
+		// when it changed them, as a key the core refused (#5900's second
+		// review, the open low): an unrelated one the WAF keeps answering
+		// no longer turns every gated admin write into a 503 and an undo
+		refused, err = credWithIngress(refused, ci.keys), nil
+	}
 	if err != nil || len(refused) == 0 {
 		return err
 	}
