@@ -2,10 +2,12 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -331,4 +333,71 @@ func TestCredRouteRemoteCoreCaps(t *testing.T) {
 			t.Fatalf("the narrowed lease through the core: %d %s", code, body)
 		}
 	})
+}
+
+// #5928 review: the core is asked at every central lease, not only at the
+// setting's write. A core moved back to a version older than lease_providers
+// (or a hub switched to an older remote core) while a machine is central:
+// the claims go without the field — which that core would refuse, failing
+// the whole lease — and the hub narrows the answer itself, so the machine
+// still gets its GitHub row and nothing else. A current core is sent the
+// field.
+func TestCredRouteCoreMovedBackStillLeasesGitHub(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		older bool
+	}{{"older core", true}, {"current core", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, tok, ref := newVaultHarness(t)
+			var sawField, refused int
+			var mu sync.Mutex
+			remoteVaultCoreVia(t, h, ref, func(core http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if c := r.Header.Get(credgate.ClaimsHeader); strings.HasPrefix(c, credgate.ClaimsPrefix) {
+						if i := strings.LastIndexByte(c, '.'); i > len(credgate.ClaimsPrefix) {
+							raw, _ := base64.RawURLEncoding.DecodeString(c[len(credgate.ClaimsPrefix):i])
+							if bytes.Contains(raw, []byte(`"lease_providers"`)) {
+								mu.Lock()
+								sawField++
+								mu.Unlock()
+								if tc.older { // what an older core's strict decoder does
+									mu.Lock()
+									refused++
+									mu.Unlock()
+									w.Header().Set("Content-Type", "application/json")
+									w.WriteHeader(http.StatusUnauthorized)
+									_, _ = io.WriteString(w, `{"code":"claims_malformed"}`)
+									return
+								}
+							}
+						}
+					}
+					if tc.older && r.URL.Path == "/version" {
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"version":"old","id":"credgate-test"}`)
+						return
+					}
+					core.ServeHTTP(w, r)
+				})
+			})
+			putCred(t, h, credvault.Claude, "main", credvault.Secret{RefreshToken: "rt"})
+			putCred(t, h, credvault.GitHub, "alice", credvault.Secret{Token: "ghp_x", User: "alice"})
+			// set as if the core had read it at the write and moved back since
+			if err := h.srv.Store.SetFleetSetting(CredRoutePrefix+"mac-c", CredRouteCentral, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			code, got, refusal := lease(t, h, tok)
+			if code != http.StatusOK || len(got.Credentials) != 1 || got.Credentials[0].Provider != credvault.GitHub {
+				t.Fatalf("central lease: %d %+v %v", code, got.Credentials, refusal)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if tc.older && (sawField != 0 || refused != 0) {
+				t.Fatalf("an older core was sent lease_providers %d time(s)", sawField)
+			}
+			if !tc.older && sawField == 0 {
+				t.Fatal("a current core was not sent lease_providers")
+			}
+		})
+	}
 }

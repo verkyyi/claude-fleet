@@ -315,6 +315,9 @@ def road(name, r):
         return "%s 问不出路" % name
     return "%s 走 %s（%s）" % (name, NAME.get(r.get("route"), r.get("route")), r.get("reason", ""))
 parts = ["%s（%s）" % (TRUST.get(trust, trust), st.get("trust_why", "")), road("Claude", rc)]
+if st.get("cred_route") == "central":
+    # the operator's fleet.cred_route.<machine> (M2 of #5928): the whole machine
+    parts.insert(1, "路由：中心（hub 设置 fleet.cred_route，整台机器）")
 if rx and rx.get("route") != rc.get("route"):
     parts.append(road("Codex", rx))
 elif rx:

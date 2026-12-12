@@ -2,8 +2,11 @@ package api
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -27,11 +30,12 @@ import (
 // reporting that name) switches together; other machines and their logins
 // are untouched.
 //
-// The node's own proxy does not read cred_route yet (M2 of the simpler-target
-// plan): until it does, a central machine would lose its subscription copies
-// while its proxy still sends sessions direct — every session fails. So the
-// hub refuses to set central until credRouteNodeReads (M2 turns it on); ""
-// is always accepted. It also refuses while the remote core does not name
+// The node's proxy reads cred_route since M2 of the simpler-target plan
+// (bin/fleet-cred-proxy.py Router), but a machine still on an older release
+// ignores it: it would lose its subscription copies while its proxy still
+// sends sessions direct — every session fails. So the hub refuses to set
+// central until credRouteNodeReads, turned on by a one-line change of its own
+// once every machine runs a release with M2; "" is always accepted. It also refuses while the remote core does not name
 // credgate.CapLeaseProviders: an older core refuses claims carrying
 // lease_providers, which would fail the whole lease, the GitHub row too.
 //
@@ -47,12 +51,13 @@ const (
 	CredRouteCentral = "central"
 )
 
-// credRouteNodeReads is whether nodes act on cred_route=central (M2). Until
-// then the hub refuses to set it (the refusal says why); a test turns it on.
+// credRouteNodeReads is whether every machine acts on cred_route=central
+// (runs a release with M2). Until then the hub refuses to set it (the refusal
+// says why); a test turns it on.
 var credRouteNodeReads = false
 
 // credRouteNotYet is the refusal while credRouteNodeReads is off.
-const credRouteNotYet = "fleet.cred_route.<machine>=central is not settable yet: the node's proxy does not read it (M2) — the machine would lose its subscription copies while its sessions still go direct. \"\" is accepted"
+const credRouteNotYet = "fleet.cred_route.<machine>=central is not settable yet: not every machine runs a release whose proxy reads it (M2) — such a machine would lose its subscription copies while its sessions still go direct. \"\" is accepted"
 
 // credRouteCoreReady says whether the core understands a lease narrowed by
 // provider: the embedded core always does; a remote one must name
@@ -70,6 +75,57 @@ func (s *Server) credRouteCoreReady(ctx context.Context) (status int, why string
 		return http.StatusConflict, "the credential gateway core is older than lease_providers: it would refuse this machine's whole lease, the GitHub row too — move the core to this hub's version first"
 	}
 	return 0, ""
+}
+
+// credRouteCapsTTL is how long a remote core's answer on lease_providers is
+// believed by the lease path.
+const credRouteCapsTTL = time.Minute
+
+// credRouteCaps caches, per remote core, whether it reads lease_providers.
+var credRouteCaps = struct {
+	sync.Mutex
+	m map[*credgate.Remote]credRouteCapsSeen
+}{m: map[*credgate.Remote]credRouteCapsSeen{}}
+
+type credRouteCapsSeen struct {
+	ok bool
+	at time.Time
+}
+
+// credRouteCoreNarrows is whether a lease's claims may carry LeaseProviders
+// right now — asked at every central lease, not only at the setting's write
+// (#5928 review): a core moved back to an older version, or a hub switched
+// to an older remote core, would refuse those claims and fail the machine's
+// whole lease, the GitHub row too. Not known to read it (an older core, one
+// that cannot be asked) ⇒ the claims go without the field and the hub
+// narrows the answer itself (credRouteKeep): the machine still gets its
+// GitHub row and nothing else, though the core then leases (and audits)
+// every row as before. The embedded core always reads it.
+func (s *Server) credRouteCoreNarrows(ctx context.Context) bool {
+	r := s.CredRemote
+	if r == nil {
+		return true
+	}
+	now := time.Now()
+	credRouteCaps.Lock()
+	seen, ok := credRouteCaps.m[r]
+	credRouteCaps.Unlock()
+	if ok && now.Sub(seen.at) < credRouteCapsTTL {
+		return seen.ok
+	}
+	caps, err := r.Caps(ctx)
+	narrows := err == nil && credgate.HasCap(caps, credgate.CapLeaseProviders)
+	if !narrows && (!ok || seen.ok) {
+		why := "it does not name lease_providers (an older core)"
+		if err != nil {
+			why = "it cannot be asked (" + err.Error() + ")"
+		}
+		log.Printf("cred route: the core is not known to read lease_providers — %s; central machines' leases go without it, narrowed by the hub", why)
+	}
+	credRouteCaps.Lock()
+	credRouteCaps.m[r] = credRouteCapsSeen{ok: narrows, at: now}
+	credRouteCaps.Unlock()
+	return narrows
 }
 
 // credRouteLeaseProviders is what a central-route machine still leases: the

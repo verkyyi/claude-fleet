@@ -56,6 +56,10 @@
 #      (its whole lease) takes an account the lease no longer lists out of that
 #      login at once, its sessions move, another login keeps it; a paused one
 #      takes no new session
+#   W  the hub's cred_route=central (M2 of #5928) on a machine of two logins:
+#      `route --refresh` from ONE login reads it for every login the shared proxy
+#      serves; the agent's lease hand-off (`prune`) reads it for its own login
+#      before any copy goes; " Central " (spaces, capitals) is central
 #   N  a login just opened (install --fresh, fleet-login-new.sh 7b) on a machine running
 #      the shared proxy joins it as a tenant; with none it gets its own, as before (#3155)
 #   I  machine install whose agent bootstrap fails AND whose way back fails too:
@@ -297,7 +301,7 @@ st=$(bash "$BIN/fleet-credsep.sh" machine status 2>&1)
 [ "$rc" = 3 ] && [ ! -e "$SB/db/.pool-sync.json" ] && case "$st" in *pool*) false ;; *) true ;; esac \
   && pass "S no hub: pool-sync asks nothing, writes nothing, status unchanged" || fail "S no hub rc=$rc: $out / $st"
 cat > "$SB/hub.py" <<'PY'
-import hashlib, json, sys
+import hashlib, json, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 st = sys.argv[2]
 class H(BaseHTTPRequestHandler):
@@ -313,6 +317,12 @@ class H(BaseHTTPRequestHandler):
         tok = self.headers.get("authorization", "")[7:]
         if tok not in ("mtok", "atok", "btok"):
             return self.ans(401, {"error": "unrecognised"})
+        if self.path == "/v1/node/self" and os.path.exists(st + ".self"):
+            # leg W: the hub's word on each login (trust + cred_route, M2 of #5928)
+            ans = {"endpoint_id": tok, "trust": open(st + ".self").read().strip()}
+            if os.path.exists(st + ".route"):
+                ans["cred_route"] = open(st + ".route").read()
+            return self.ans(200, ans)
         if self.path == "/v1/node/pool":
             return self.ans(200, {"at": "now", "pool": [{"provider": "claude", "account": a, "expires_at": e,
                 "fingerprint": hashlib.sha256(("claude\0" + t).encode()).hexdigest()[:32]} for a, t, e in pool]})
@@ -451,6 +461,49 @@ ctl_prune "$MYUID" '{"claude":["main","pool1"],"codex":["default"]}' >/dev/null
 for s in v1 v2 v3; do FLEET_CONF_DIR="$CA" bash "$BIN/fleet-session-cred.sh" revoke --sid "$s" >/dev/null 2>&1; done
 [ "$(pool_n claude)" = "$P0" ] && ! grep -q 'sk-ant-' "$SB/log/alpha.log" "$SB/log/shared.log" 2>/dev/null \
   && pass "V restored for the legs after, no token in a log" || fail "V restore: $(pool_n claude)"
+
+# ── W: cred_route=central reaches every login of the machine (M2 of #5928) ─────
+route_of() { # <login conf> <peer uid|-> [--refresh] → the route word
+  if [ "$2" = - ]; then FLEET_CONF_DIR="$1" bash "$BIN/fleet-cred-proxy.sh" route --json ${3:+"$3"} 2>/dev/null
+  else FLEET_CRED_TEST_PEER_UID=$2 FLEET_CONF_DIR="$1" bash "$BIN/fleet-cred-proxy.sh" route --json ${3:+"$3"} 2>/dev/null; fi \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin).get("route",""))' 2>/dev/null
+}
+prune_as() { # <peer uid> — the agent's lease hand-off, keeping what is there
+  python3 - "$SB/run/.shared/ctl.sock" "$1" <<'PY'
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
+req = {"op": "prune", "keep": {"claude": ["main", "pool1", "solo"], "codex": ["default"]}, "paused": {}, "peer_uid": int(sys.argv[2])}
+s.sendall((json.dumps(req) + "\n").encode()); print(s.makefile().readline().strip())
+PY
+}
+rm -f "$SB/hub.port"; python3 "$SB/hub.py" "$SB/hub.port" "$SB/hub.state" & echo $! > "$SB/hub.pid"   # leg S stopped it
+for _ in $(seq 1 300); do [ -s "$SB/hub.port" ] && break; sleep 0.1; done
+# each tenant's own node.env in its store (what the agent leases with); none before
+for l in alpha:atok beta:btok; do
+  [ -e "$SB/db/${l%%:*}/node.env" ] && { fail "W the rig: ${l%%:*} already has a node.env"; }
+  (umask 077; printf 'CCQUOTA_HUB_URL=http://127.0.0.1:%s\nCCQUOTA_TOKEN=%s\n' "$(cat "$SB/hub.port")" "${l#*:}" > "$SB/db/${l%%:*}/node.env")
+done
+echo trusted > "$SB/hub.state.self"
+route_of "$CA" - --refresh >/dev/null; route_of "$CB" "$BUID" --refresh >/dev/null
+wa0=$(route_of "$CA" -); wb0=$(route_of "$CB" "$BUID")
+printf ' Central \n' > "$SB/hub.state.route"
+wa=$(route_of "$CA" - --refresh); wb=$(route_of "$CB" "$BUID")
+[ "$wa0" != central ] && [ "$wb0" != central ] && [ "$wa" = central ] && [ "$wb" = central ] \
+  && pass "W route --refresh from alpha read cred_route=central for beta too ($wa0/$wb0 → $wa/$wb)" \
+  || fail "W refresh all: before $wa0/$wb0, after $wa/$wb"
+rm -f "$SB/hub.state.route"
+route_of "$CA" - --refresh >/dev/null
+wa=$(route_of "$CA" -); wb=$(route_of "$CB" "$BUID")
+[ "$wa" != central ] && [ "$wb" != central ] && pass "W the key gone: both logins off central again" \
+  || fail "W key gone: $wa/$wb"
+printf 'central' > "$SB/hub.state.route"
+res=$(prune_as "$BUID"); wb=$(route_of "$CB" "$BUID"); wa=$(route_of "$CA" -)
+[ "$wb" = central ] && [ "$wa" != central ] \
+  && pass "W beta's lease hand-off (prune) read the route for beta before any copy went ($res)" \
+  || fail "W prune refresh: beta $wb alpha $wa ($res)"
+rm -f "$SB/hub.state.route"; echo untrusted > "$SB/hub.state.self"   # the legs after route as before: central
+route_of "$CA" - --refresh >/dev/null; rm -f "$SB/hub.state.self" "$SB/db/alpha/node.env" "$SB/db/beta/node.env"
+kill "$(cat "$SB/hub.pid")" 2>/dev/null
 
 # ── D: no login reaches another's ────────────────────────────────────────────────
 out=$(FLEET_CRED_AS=beta FLEET_CONF_DIR="$CA" bash "$BIN/fleet-cred-proxy.sh" mint --account main --sid x 2>&1); rc=$?
