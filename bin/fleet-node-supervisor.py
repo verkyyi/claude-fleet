@@ -203,13 +203,23 @@ Usage:
                                                its tasks stop, its entry and logins/<login>.env go,
                                                its attic copies are never loaded back; release of a
                                                login no longer on the machine does only this
-  fleet-node-supervisor.py account adopt <login> --rejoin
-                                               a new node token for <login> (issue #2501): its
-                                               device key asks the hub (`fleet-login.py
-                                               node-pass`, run as <login>), the pass goes into
-                                               the credential store + logins/<login>.env — the
-                                               way back when the hub refuses its lane; no admin
-                                               browser session
+  fleet-node-supervisor.py account adopt <login> --rejoin [--hub <url>]
+                                               a new node token for <login> on the machine's hub
+                                               (machine.env; --hub names another): the machine
+                                               vouches for its own login (POST /v1/node/login-token,
+                                               a trusted machine only), else its device key asks
+                                               (`fleet-login.py node-pass`, run as <login>, issue
+                                               #2501); token + hub go into the credential store +
+                                               logins/<login>.env, the login's fleet.conf hub lines
+                                               follow — the way back when the hub refuses its lane
+                                               and after a hub switch; no browser
+  fleet-node-supervisor.py account follow-hub [--hub <url>] [--dry-run]
+                                               every login whose node token (logins/<login>.env or
+                                               its credential store) names a hub other than
+                                               machine.env's is rejoined there (as --rejoin); one
+                                               `follow-hub: <login> ok|failed` line each. `fleet
+                                               node install` runs it every time, so a hub switch
+                                               that stopped half way is finished by the next run
 
 Seams (sandbox tests, docs/dev/BREAK-IT.md `node-supervisor-dead`):
   FLEET_NODE_STATE      /var/db/fleet-node          FLEET_NODE_LOG   /var/log/fleet-node
@@ -5245,11 +5255,136 @@ def _login_py(paths):
     return env("FLEET_NODE_LOGIN_PY", os.path.join(paths.runtime, "bin", "fleet-login.py"))
 
 
-def account_rejoin(paths, login, ident, dry=False):
-    """A fresh node token for login, asked by its own device key (issue #2501):
-    `fleet-login.py node-pass` demoted to the login, the pass's token written into
-    the credential store (a separated login) and logins/<login>.env (a managed one).
-    The token travels by file and stdin only, never argv. → 0 · 1."""
+LOGIN_TOKEN_PATH = "/v1/node/login-token"
+
+
+def machine_login_token(paths, hub, login):
+    """The machine vouches for one of its own logins (the hub's LoginTokenNodePath,
+    a hub switch): POST {login} with the MACHINE's credential — its signature
+    when machine.key is the one this hub took (<key>.ok), else machine.env's
+    token. → (token, "") · (None, why) · ("", why) when the hub has no such door
+    (404/405: an older hub — the login's own road is the way)."""
+    me = _env_file(os.path.join(paths.state, "machine.env"), 0) or {}
+    mhub, mtok = (me.get("CCQUOTA_HUB_URL") or "").rstrip("/"), me.get("CCQUOTA_TOKEN") or ""
+    hub = (hub or "").rstrip("/")
+    if mhub != hub:
+        return None, "the machine is joined to %s, not %s — `fleet node install` with %s's code first" % (
+            mhub or "no hub", hub, hub)
+    url = hub + LOGIN_TOKEN_PATH
+    auth = None
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import fleet_node_sig  # the runtime's own signer (claude-fleet#3699)
+        auth = fleet_node_sig.confirmed_auth(os.path.join(paths.state, "machine.key"), "POST", url)
+    except Exception:  # an older runtime without it: the token it is
+        auth = None
+    if not auth:
+        if not mtok:
+            return None, "machine.env holds no token and machine.key is not this hub's"
+        auth = "Bearer " + mtok
+    from urllib.request import Request, urlopen
+    try:
+        req = Request(url, data=json.dumps({"login": login}).encode(), method="POST",
+                      headers={"Authorization": auth, "Content-Type": "application/json", "Accept": "application/json"})
+        with urlopen(req, timeout=env_num("FLEET_NODE_REJOIN_SECS", 30)) as r:
+            res = json.loads(r.read().decode("utf-8"))
+    except Exception as e:  # urllib raises many kinds; the reason is all we keep
+        code = getattr(e, "code", None)
+        body = ""
+        try:
+            body = e.read().decode("utf-8", "replace").strip()[:200]
+        except Exception:
+            pass
+        if code in (404, 405):
+            return "", "the hub has no %s (older than this runtime)" % LOGIN_TOKEN_PATH
+        return None, "the hub answered %s%s" % (code or getattr(e, "reason", None) or e, (": " + body) if body else "")
+    tok = res.get("token") if isinstance(res, dict) else None
+    if not tok or not re.match(r"^[A-Za-z0-9._~+/=-]+$", tok):
+        return None, "the hub's answer carried no usable token"
+    return tok, ""
+
+
+# The edit itself, run AS THE LOGIN (login_conf_follow_hub): its own file in its
+# own home, so a link it planted reaches nothing it could not already write.
+# Still one fd per file — O_NOFOLLOW, fstat'd: a regular file of its own, never a
+# link — the .bak by O_EXCL|O_NOFOLLOW beside it. argv: path hub uid. Prints the
+# path when it changed a line.
+_CONF_FOLLOW = r"""
+import os, re, stat, sys, time
+path, hub, uid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+try:
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+except OSError:
+    sys.exit(0)
+with os.fdopen(fd, "r+") as f:
+    st = os.fstat(f.fileno())
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != uid or st.st_nlink != 1:
+        sys.exit(0)
+    old = f.read()
+    rx = re.compile(r'^((?:export )?(?:FLEET_HUB_URL|CCQUOTA_HUB_URL)=)(["\']?)([^"\'\n]*)\2[ \t]*$', re.M)
+    new = rx.sub(lambda m: m.group(1) + m.group(2) + hub + m.group(2), old)
+    if new == old:
+        sys.exit(0)
+    bfd = os.open("%s.bak-rejoin-%d" % (path, int(time.time())),
+                  os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(bfd, "w") as b:
+        b.write(old)
+    f.seek(0)
+    f.write(new)
+    f.truncate()
+# the newest 2 .bak-rejoin-<unix> kept (each holds the old hub's lines)
+d, base = os.path.split(path)
+baks = []
+for n in os.listdir(d or "."):
+    t = n[len(base) + len(".bak-rejoin-"):]
+    if n.startswith(base + ".bak-rejoin-") and t.isdigit():
+        baks.append((int(t), n))
+for _, n in sorted(baks)[:-2]:
+    try:
+        os.unlink(os.path.join(d, n))
+    except OSError:
+        pass
+print(path)
+"""
+
+
+def login_conf_follow_hub(login, uid, gid, home, conf_dir, hub):
+    """The login's own fleet.conf names the hub its client roads ask
+    (FLEET_HUB_URL / CCQUOTA_HUB_URL): after a rejoin to another hub those lines
+    follow — only those lines, in place (owner, mode and inode kept), the old
+    file kept beside it as fleet.conf.bak-rejoin-<unix> (0600; the newest 2). The edit runs
+    demoted to the login (BREAK-IT hub-switch-logins-stranded): root never opens
+    a path in a login's home, so a symlink there (to machine.env, another
+    login's logins/*.env, /etc/sudoers) reaches only what the login could
+    already write; the child also refuses a link, another owner's file or a
+    hard link. → the path changed, or "" (no file, no such line, already this
+    hub, or refused). Raises OSError when the child cannot run."""
+    path = os.path.join(conf_dir or os.path.join(home, ".config", "claude-fleet"), "fleet.conf")
+    r = subprocess.run([sys.executable, "-I", "-c", _CONF_FOLLOW, path, hub, str(uid)],
+                       env={"PATH": "/usr/bin:/bin", "HOME": home or "/"}, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+                       **demote_kw(login, uid, gid, home))
+    if r.returncode != 0:
+        tail = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        raise OSError(tail[-1] if tail else "exit %d" % r.returncode)
+    return (r.stdout or b"").decode("utf-8", "replace").strip()
+
+
+def account_rejoin(paths, login, ident, dry=False, hub=None):
+    """A fresh node token for login on the MACHINE's hub (one machine, one hub —
+    every login follows; `--hub` names another). Two roads, in order:
+      1. the machine vouches (machine_login_token, the hub's LoginTokenNodePath):
+         only a machine the hub trusts, only for its own logins — the road after
+         a hub switch, where the new hub knows neither the login's device key
+         nor an endpoint bound to it;
+      2. the login's own device key (issue #2501): `fleet-login.py node-pass`
+         demoted to the login — an older hub, or a machine the hub does not trust.
+    The token and the hub go together into the credential store (a separated
+    login) and logins/<login>.env (a managed one); the login's own fleet.conf
+    hub lines follow (login_conf_follow_hub). The token travels by file and
+    stdin only, never argv. → 0 · 1."""
     uid, gid, home = ident
     say = lambda m: print("fleet-node-supervisor: rejoin %s: %s" % (login, m), file=sys.stderr)  # noqa: E731
     lenv = _env_file(login_env_path(paths, login), 0) or {}
@@ -5257,10 +5392,10 @@ def account_rejoin(paths, login, ident, dry=False):
     meta = read_json(os.path.join(cbase, login, "meta.json"), None)
     separated = isinstance(meta, dict) and meta.get("login") == login
     store_env = _env_file(os.path.join(cbase, login, "node.env"), 0, _role_uids()) if separated else None
-    hub = (lenv.get("CCQUOTA_HUB_URL") or (store_env or {}).get("CCQUOTA_HUB_URL")
-           or (_env_file(os.path.join(paths.state, "machine.env"), 0) or {}).get("CCQUOTA_HUB_URL") or "").rstrip("/")
+    hub = (hub or (_env_file(os.path.join(paths.state, "machine.env"), 0) or {}).get("CCQUOTA_HUB_URL")
+           or lenv.get("CCQUOTA_HUB_URL") or (store_env or {}).get("CCQUOTA_HUB_URL") or "").rstrip("/")
     if not hub:
-        say("no hub URL (logins/%s.env, the credential store and machine.env name none)" % login)
+        say("no hub URL (machine.env, logins/%s.env and the credential store name none)" % login)
         return 1
     if not lenv and not separated:
         say("%s is neither managed (no logins/%s.env) nor separated — its token is its own file: "
@@ -5271,10 +5406,14 @@ def account_rejoin(paths, login, ident, dry=False):
         say("%s is not here" % lpy)
         return 1
     if dry:
-        print("would ask %s for a new node token for %s (its device key, as %s) and write it to %s"
+        print("would ask %s for a new node token for %s (the machine vouching, else its device key, as %s) and write it to %s"
               % (hub, login, login, " + ".join(([os.path.join(cbase, login, "node.env")] if separated else [])
                                                + ([login_env_path(paths, login)] if lenv else []))))
         return 0
+    tok, mwhy = machine_login_token(paths, hub, login)
+    if tok:
+        return _rejoin_write(paths, login, ident, hub, tok, lenv, separated, cbase, lpy, say, "the machine vouched")
+    say("the machine's road: %s — trying %s's own device key" % (mwhy, login))
     work = tempfile.mkdtemp(prefix="fleet-rejoin-")
     try:
         os.chmod(work, 0o700)
@@ -5304,12 +5443,22 @@ def account_rejoin(paths, login, ident, dry=False):
             return 1
     finally:
         shutil.rmtree(work, ignore_errors=True)
+    return _rejoin_write(paths, login, ident, hub, tok, lenv, separated, cbase, lpy, say, "its device key")
+
+
+def _rejoin_write(paths, login, ident, hub, tok, lenv, separated, cbase, lpy, say, how):
+    """account_rejoin's second half: the token and its hub written where the
+    login's node program reads them, then the login's fleet.conf hub lines."""
+    uid, gid, home = ident
     wrote = []
     if separated:
         cpy = os.path.join(os.path.dirname(lpy), "fleet-credsep.py")
         conf = lenv.get("FLEET_CONF_DIR") or os.path.join(home, ".config", "claude-fleet")
-        r = subprocess.run([sys.executable, "-I", cpy, "setenv", "--login", login, "--conf-dir", conf],
-                           input=("CCQUOTA_TOKEN=%s\n" % tok).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # --hub-switch: the store's node.env may name another hub now — root's,
+        # with this login's token for that hub in the same write
+        r = subprocess.run([sys.executable, "-I", cpy, "setenv", "--login", login, "--conf-dir", conf, "--hub-switch"],
+                           input=("CCQUOTA_TOKEN=%s\nCCQUOTA_HUB_URL=%s\n" % (tok, hub)).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if r.returncode != 0:
             tail = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
             say("the new token is not in the credential store (credsep setenv exit %d: %s) — "
@@ -5317,16 +5466,83 @@ def account_rejoin(paths, login, ident, dry=False):
             return 1
         wrote.append(os.path.join(cbase, login, "node.env"))
     if lenv:
-        kv = dict(lenv, CCQUOTA_TOKEN=tok)
+        kv = dict(lenv, CCQUOTA_TOKEN=tok, CCQUOTA_HUB_URL=hub)
         try:
             write_login_env(paths, login, kv)
         except OSError as ex:
             say("cannot write %s (%s)" % (login_env_path(paths, login), ex.strerror or ex))
             return 1
         wrote.append(login_env_path(paths, login))
-    print("rejoined %s with %s: a new node token in %s; the node program reloads logins/ and says %s's hello with it"
-          % (login, hub, " + ".join(wrote), login))
+    try:
+        conf = login_conf_follow_hub(login, uid, gid, home, lenv.get("FLEET_CONF_DIR"), hub)
+    except OSError as ex:
+        conf = ""
+        say("its fleet.conf still names the old hub (%s) — set FLEET_HUB_URL / CCQUOTA_HUB_URL to %s by hand"
+            % (ex.strerror or ex, hub))
+    if conf:
+        wrote.append(conf + " (hub lines)")
+    print("rejoined %s with %s (%s): a new node token in %s; the node program reloads logins/ and says %s's hello with it"
+          % (login, hub, how, " + ".join(wrote), login))
     return 0
+
+
+def _hub_opt(rest):
+    """--hub <url> or --hub=<url> in an argv tail; None when absent."""
+    for i, w in enumerate(rest):
+        if w == "--hub":
+            return rest[i + 1] if i + 1 < len(rest) else None
+        if w.startswith("--hub="):
+            return w[len("--hub="):]
+    return None
+
+
+def account_follow_hub(paths, dry=False, hub=None):
+    """Every login this machine keeps a node token for follows the MACHINE's hub
+    (one machine, one hub — BREAK-IT hub-switch-logins-stranded): a managed
+    login (logins/<login>.env) or a separated one (its credential store's
+    node.env) whose hub is not machine.env's is rejoined there (account_rejoin:
+    the machine vouches, else its device key). Asked of every run of `fleet node
+    install` — so a run that stopped half way (a hub that did not answer, one
+    login refused) is finished by the next, with no marker to lose. A login
+    already on the machine's hub is not touched. One line per login on stdout:
+    `follow-hub: <login> ok|failed|would`. → 0 · 1 (some login still behind)."""
+    me = _env_file(os.path.join(paths.state, "machine.env"), 0) or {}
+    mhub = (hub or me.get("CCQUOTA_HUB_URL") or "").rstrip("/")
+    if not mhub:
+        print("fleet-node-supervisor: follow-hub: machine.env names no hub", file=sys.stderr)
+        return 1
+    cbase = env("FLEET_CREDSEP_ROOT_BASE", "/var/db/fleet-cred")
+    names = set()
+    try:
+        names.update(n[:-4] for n in os.listdir(paths.logins) if n.endswith(".env") and not n.startswith("."))
+    except OSError:
+        pass
+    try:
+        for n in os.listdir(cbase):
+            meta = None if n.startswith(".") else read_json(os.path.join(cbase, n, "meta.json"), None)
+            if isinstance(meta, dict) and meta.get("login") == n:
+                names.add(n)
+    except OSError:
+        pass
+    failed = 0
+    for login in sorted(names):
+        if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$", login):
+            continue
+        lenv = _env_file(login_env_path(paths, login), 0) or {}
+        senv = _env_file(os.path.join(cbase, login, "node.env"), 0, _role_uids()) or {}
+        hubs = {h.rstrip("/") for h in (lenv.get("CCQUOTA_HUB_URL"), senv.get("CCQUOTA_HUB_URL")) if h}
+        if not hubs or hubs == {mhub}:
+            continue
+        ident = account_ident(login)
+        if ident is None:
+            print("fleet-node-supervisor: follow-hub: %s is not a login here — skipped" % login, file=sys.stderr)
+            print("follow-hub: %s failed" % login)
+            failed += 1
+            continue
+        rc = account_rejoin(paths, login, ident, dry=dry, hub=mhub)
+        print("follow-hub: %s %s" % (login, "would" if dry and rc == 0 else ("ok" if rc == 0 else "failed")))
+        failed += rc != 0
+    return 1 if failed else 0
 
 
 def login_env_path(paths, login):
@@ -5425,7 +5641,7 @@ def _put_back(paths, e):
         launchctl_bootstrap(e["domain"], e["src"])
 
 
-def account_adopt(paths, login, dry=False, rejoin=False):
+def account_adopt(paths, login, dry=False, rejoin=False, hub=None):
     ident = account_ident(login)
     if ident is None:
         print("fleet-node-supervisor: %s is not a login this daemon may run as" % login, file=sys.stderr)
@@ -5446,7 +5662,7 @@ def account_adopt(paths, login, dry=False, rejoin=False):
     if rejoin:
         # a new token first (issue #2501): a managed login is done with it, an
         # unmanaged separated one is then adopted reading the store it renewed
-        rc = account_rejoin(paths, login, ident, dry=dry)
+        rc = account_rejoin(paths, login, ident, dry=dry, hub=hub)
         if rc or was is not None:
             return rc
     agent = account_agent(paths, login, uid, home)
@@ -9557,9 +9773,12 @@ def main(argv):
             return 0 if (accounts_read(paths).get(rest[1]) or {}).get("managed") else 1
         rc = None
         if sub == "adopt" and len(rest) > 1:
-            rc = account_adopt(paths, rest[1], dry="--dry-run" in rest, rejoin="--rejoin" in rest)
+            rc = account_adopt(paths, rest[1], dry="--dry-run" in rest, rejoin="--rejoin" in rest,
+                               hub=_hub_opt(rest))
             if rc == 0 and "--dry-run" not in rest:
                 adopt_credsep(paths, rest[1])
+        elif sub == "follow-hub":
+            rc = account_follow_hub(paths, dry="--dry-run" in rest, hub=_hub_opt(rest))
         elif sub == "release" and len(rest) > 1:
             rc = account_release(paths, rest[1], force="--force" in rest)
         elif sub == "dev" and len(rest) > 1:

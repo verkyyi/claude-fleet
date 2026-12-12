@@ -17,6 +17,15 @@
 #                             rollback, bin/fleet-node-core.py place_admin_gate)
 #   fleetadmin-token-misissued bin/fleet_admin_seat.py agent + the hub's
 #                             /v1/node/admin-token (Go TestNodeAdminToken)
+#   machine-login-token-misissued the hub's /v1/node/login-token (Go
+#                             TestNodeLoginToken): a login's token, an untrusted
+#                             machine, root / the seat's name refused; the
+#                             body's machine never read; another machine's ask
+#                             gets its OWN endpoint
+#   hub-switch-logins-stranded bin/fleet-node-supervisor.py account adopt --rejoin
+#                             (machine_login_token, login_conf_follow_hub) against
+#                             a 127.0.0.1 hub; the two-hub run is
+#                             bin/hub-switch-rejoin-e2e-selftest.sh (CI client-e2e)
 #   admin-handover-cut-op     bin/fleet-node-supervisor.py admin-handover (the
 #                             sweep's) + bin/fleet_admin_seat.py seat_connected —
 #                             the cases of bin/fleet-admin-handover-selftest.py
@@ -247,6 +256,117 @@ drill_fleetadmin_token_misissued() {
   go_half '^TestNodeAdminToken$' ./hub/api; case $? in 0) gohalf="入口一半：go test 登录的令牌 · 个人登录名 · 没认作管理员的名字都拒、请求体里的机器名不认、一次一行审计" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="座位的令牌落成 root:角色组 0640、单元里只有文件路径；改成人人可读、换成链接都报 DRIFT 且不再被用；${gohalf}"
+}
+
+# machine-login-token-misissued (a hub switch): the machine vouches for ITS OWN
+# login only. The hub half is Go TestNodeLoginToken: a login's token, an
+# untrusted machine, root, the admin seat's name, a name that is no login are
+# refused before anything is minted; the body's machine is never read; another
+# trusted machine asking for the same name gets an endpoint on ITSELF; trust
+# taken back closes the door.
+drill_machine_login_token_misissued() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  grep -q '^func TestNodeLoginToken(' "$ROOT/tokenledger/hub/api/fleet_login_token_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestNodeLoginToken is gone"; return 1; }
+  grep -q 'machineTrusted(host' "$ROOT/tokenledger/hub/api/fleet_login_token.go" \
+    || { WHY="the door no longer asks whether the machine is trusted"; return 1; }
+  grep -q 's.machineVouch(r, ep, host, true)' "$ROOT/tokenledger/hub/api/fleet_login_token.go" \
+    && grep -q 's.machineVouch(r, ep, host, false)' "$ROOT/tokenledger/hub/api/fleet_admin_token.go" \
+    || { WHY="a vouching door no longer asks machineVouch (own trust · its key · no twin)"; return 1; }
+  gohalf="此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestNodeLoginToken"
+  go_half '^(TestNodeLoginToken|TestNodeAdminTokenVouch)$' ./hub/api; case $? in 0) gohalf="go test：登录的令牌 · 没签名的机器令牌 · 别的钥匙 · 不可信的机器 · 同名下不可信码 / 普通码 / 第二个 root · root · 座位名 · 不是登录名都拒、请求体里的机器名不认、别的机器要同名只拿到它自己的、人用设备登记的端点不轮换、超速 429 超数 409、收回可信就关门；座位门同样拒不可信码、同名双 root、有钥匙却不签" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="机器只替自己机器上的登录要令牌：${gohalf}"
+}
+
+# hub-switch-logins-stranded (a hub switch): the machine joined the new hub, its
+# logins still hold the old hub's tokens and addresses. `account follow-hub`
+# (every `fleet node install`; `account adopt <login> --rejoin` per login) must
+# take each login over without a browser — on a rerun too, a linked fleet.conf
+# never followed: the MACHINE's hub (not
+# the login's stale one), the machine vouching (POST /v1/node/login-token), the
+# token AND the hub written together, the login's fleet.conf hub lines following
+# (only those lines, the old file beside it). A hub that refuses the machine
+# leaves every file as it was.
+drill_hub_switch_logins_stranded() {
+  CAP=60
+  local sb st h t0 out rc hub pid n
+  sb="$WORK/hubswitch"; st="$sb/state"; h="$sb/home"
+  mkdir -p "$st/logins" "$h/.config/claude-fleet"
+  t0=$(now)
+  python3 - "$sb/port" <<'PY' >/dev/null 2>&1 &
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        if self.path != "/v1/node/login-token" or self.headers.get("Authorization") != "Bearer mtok-new":
+            self.send_response(403); self.end_headers(); self.wfile.write(b"not a trusted machine"); return
+        out = json.dumps({"endpoint_id": "ep_l", "login": body.get("login"), "token": "ltok-new", "outcome": "issued"}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+s = HTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1] + ".t", "w").write(str(s.server_address[1])); os.replace(sys.argv[1] + ".t", sys.argv[1])
+s.serve_forever()
+PY
+  pid=$!
+  n=50; while [ ! -s "$sb/port" ] && [ "$n" -gt 0 ]; do sleep 0.1; n=$((n - 1)); done
+  hub="http://127.0.0.1:$(cat "$sb/port" 2>/dev/null)"
+  printf 'CCQUOTA_HUB_URL=%s\nCCQUOTA_TOKEN=mtok-new\n' "$hub" > "$st/machine.env"
+  printf 'CCQUOTA_HUB_URL=https://old.invalid\nCCQUOTA_TOKEN=ltok-old\n' > "$st/logins/tenant.env"
+  printf 'export FLEET_HUB_URL="https://old.invalid"\nexport FLEET_SHELL=1\n' > "$h/.config/claude-fleet/fleet.conf"
+  python3 -c 'import json,os,sys; json.dump({"tenant": {"uid": os.getuid(), "gid": os.getgid(), "home": sys.argv[2]}}, open(sys.argv[1], "w"))' "$sb/passwd.json" "$h"
+  python3 -c 'import json,sys,time; json.dump({"tenant": {"managed": True, "since": time.time()}}, open(sys.argv[1], "w"))' "$st/accounts.json"
+  printf '#!/bin/sh\nexit 3\n' > "$sb/login.py"
+  # three .bak-rejoin from earlier switches: after this one only the newest 2 stay
+  for n in 1000000001 1000000002 1000000003; do echo old > "$h/.config/claude-fleet/fleet.conf.bak-rejoin-$n"; done
+  rejoin() {
+    FLEET_NODE_TEST=1 FLEET_NODE_STATE="$st" FLEET_NODE_PASSWD="$sb/passwd.json" FLEET_NODE_LOGIN_PY="$sb/login.py" \
+      FLEET_CREDSEP_ROOT_BASE="$sb/cred" FLEET_NODE_LOG="$sb/log" \
+      python3 -I "$BIN/fleet-node-supervisor.py" account follow-hub 2>&1
+  }
+  out=$(rejoin); rc=$?
+  if [ "$rc" != 0 ] || ! grep -qx CCQUOTA_TOKEN=ltok-new "$st/logins/tenant.env" || ! grep -qx "CCQUOTA_HUB_URL=$hub" "$st/logins/tenant.env"; then
+    kill "$pid" 2>/dev/null; WHY="the rejoin (rc $rc) left logins/tenant.env on the old hub: $out"; return 1
+  fi
+  grep -qx "export FLEET_HUB_URL=\"$hub\"" "$h/.config/claude-fleet/fleet.conf" && grep -qx 'export FLEET_SHELL=1' "$h/.config/claude-fleet/fleet.conf" \
+    && ls "$h/.config/claude-fleet/fleet.conf.bak-rejoin-"* >/dev/null 2>&1 \
+    || { kill "$pid" 2>/dev/null; WHY="the login's fleet.conf did not follow: $(cat "$h/.config/claude-fleet/fleet.conf")"; return 1; }
+  ! printf '%s' "$out" | grep -q 'ltok-new' || { kill "$pid" 2>/dev/null; WHY="the rejoin printed the token"; return 1; }
+  n=0; for b in "$h/.config/claude-fleet/fleet.conf.bak-rejoin-"*; do [ -e "$b" ] && n=$((n + 1)); done
+  [ "$n" = 2 ] && [ -e "$h/.config/claude-fleet/fleet.conf.bak-rejoin-1000000003" ] \
+    || { kill "$pid" 2>/dev/null; WHY="the .bak-rejoin files were not cut to the newest 2: $(ls "$h/.config/claude-fleet")"; return 1; }
+  # a login's fleet.conf that is a LINK (to a file holding a token): never
+  # followed, never copied into a .bak, never rewritten — the edit runs as the
+  # login, O_NOFOLLOW
+  printf 'CCQUOTA_HUB_URL=https://old.invalid\nCCQUOTA_TOKEN=ltok-old\n' > "$st/logins/tenant.env"
+  printf 'CCQUOTA_HUB_URL=https://old.invalid\nCCQUOTA_TOKEN=victim-secret\n' > "$sb/victim"
+  rm -f "$h/.config/claude-fleet/fleet.conf" "$h/.config/claude-fleet/fleet.conf.bak-rejoin-"*
+  ln -s "$sb/victim" "$h/.config/claude-fleet/fleet.conf"
+  cp "$sb/victim" "$sb/victim.before"
+  out=$(rejoin); rc=$?
+  { [ "$rc" = 0 ] && cmp -s "$sb/victim" "$sb/victim.before" && ! ls "$h/.config/claude-fleet/fleet.conf.bak-rejoin-"* >/dev/null 2>&1 \
+      && grep -qx CCQUOTA_TOKEN=ltok-new "$st/logins/tenant.env"; } \
+    || { kill "$pid" 2>/dev/null; WHY="a linked fleet.conf (rc $rc) was followed: $(cat "$sb/victim"; ls "$h/.config/claude-fleet")"; return 1; }
+  # the machine moved on: the login whose hub is not machine.env's follows on
+  # the NEXT run too (compared, not remembered) — and one already there is left
+  printf 'CCQUOTA_HUB_URL=https://old.invalid\nCCQUOTA_TOKEN=ltok-old\n' > "$st/logins/tenant.env"
+  out=$(rejoin); rc=$?
+  { [ "$rc" = 0 ] && printf '%s' "$out" | grep -qx 'follow-hub: tenant ok'; } || { kill "$pid" 2>/dev/null; WHY="a rerun did not follow (rc $rc): $out"; return 1; }
+  out=$(rejoin); rc=$?
+  { [ "$rc" = 0 ] && ! printf '%s' "$out" | grep -q '^follow-hub:'; } || { kill "$pid" 2>/dev/null; WHY="a login already on the hub was asked again: $out"; return 1; }
+  # the hub refuses the machine: nothing written
+  printf 'CCQUOTA_HUB_URL=%s\nCCQUOTA_TOKEN=mtok-other\n' "$hub" > "$st/machine.env"
+  printf 'CCQUOTA_HUB_URL=https://old.invalid\nCCQUOTA_TOKEN=ltok-old\n' > "$st/logins/tenant.env"
+  cp "$st/logins/tenant.env" "$sb/before"
+  out=$(rejoin); rc=$?
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  [ "$rc" = 1 ] && cmp -s "$sb/before" "$st/logins/tenant.env" \
+    || { WHY="a refused machine (rc $rc) changed logins/tenant.env: $out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="机器换了入口、登录还拿着旧入口的令牌：follow-hub（每次 install 都跑）把入口和 machine.env 不同的登录拉到机器的入口，机器担保拿新令牌，令牌和入口地址一起写进 logins/<登录>.env，登录自己的 fleet.conf 两行入口跟着换、旧文件留在旁边（只留最新 2 份）；fleet.conf 是链接时不跟、不抄、不改；重跑照样补上，已在新入口的不再问；入口不认这台机器时一个字不写（两台真入口的整条路，含凭据库登录：bin/hub-switch-rejoin-e2e-selftest.sh，CI client-e2e）"
 }
 
 # admin-handover-cut-op (#3725): hand the admin login's old agent over at the wrong

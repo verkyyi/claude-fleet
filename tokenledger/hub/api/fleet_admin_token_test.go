@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
@@ -118,5 +119,53 @@ func TestNodeAdminToken(t *testing.T) {
 	}
 	if n := adminTokenAudits(t, h); n != 2 {
 		t.Fatalf("reissue: %d audit lines; want 2", n)
+	}
+}
+
+// The admin seat's door takes a machine's word the way the login-token door
+// does, minus the strict own-trust rule (a machine that joined before trusted
+// codes keeps its seat): an endpoint an untrusted code enrolled under the
+// machine's name is refused; two root programs under one name are refused;
+// once the machine has a key, its bare token is refused (BREAK-IT
+// machine-login-token-misissued).
+func TestNodeAdminTokenVouch(t *testing.T) {
+	h := newFleetHarness(t)
+	h.srv.FleetAdmins = []string{"_fleetadmin"}
+	seat := map[string]string{"login": "_fleetadmin"}
+	mach := enrollAs(t, h, "mac-a-root", "mac-a", "root")
+	if st, _, body := adminTokenCall(t, h, mach, http.MethodPost, seat); st != http.StatusOK {
+		t.Fatalf("a plain machine with no key = %d %s", st, body)
+	}
+
+	dup := enrollAs(t, h, "mac-a-dup", "mac-a", "root")
+	if err := h.srv.Store.SetEndpointTrust("ep_mac-a-dup", TrustUntrusted, "join_code"); err != nil {
+		t.Fatal(err)
+	}
+	if st, _, body := adminTokenCall(t, h, dup, http.MethodPost, seat); st != http.StatusForbidden {
+		t.Fatalf("an untrusted code under mac-a's name = %d %s; want 403", st, body)
+	}
+	if st, _, body := adminTokenCall(t, h, mach, http.MethodPost, seat); st != http.StatusConflict {
+		t.Fatalf("mac-a beside a second root program = %d %s; want 409", st, body)
+	}
+	if _, err := h.srv.Store.RetireEndpoint("ep_mac-a-dup"); err != nil {
+		t.Fatal(err)
+	}
+
+	n := newSigNode(t)
+	if st, got := sigCall(t, h, "Bearer "+mach, http.MethodPost, NodeKeyPath, map[string]any{"public_key": n.pub, "proof": n.proof()}); st != 200 {
+		t.Fatalf("register = %d %v", st, got)
+	}
+	if st, _, body := adminTokenCall(t, h, mach, http.MethodPost, seat); st != http.StatusUnauthorized {
+		t.Fatalf("a keyed machine's bare token = %d %s; want 401", st, body)
+	}
+	req, _ := http.NewRequest(http.MethodPost, h.http.URL+AdminTokenNodePath, bytes.NewReader([]byte(`{"login":"_fleetadmin"}`)))
+	req.Header.Set("Authorization", n.header(http.MethodPost, AdminTokenNodePath, "nonce-adminseat-0001", time.Now()))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("signed = %d", resp.StatusCode)
 	}
 }

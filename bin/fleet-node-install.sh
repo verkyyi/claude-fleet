@@ -319,6 +319,51 @@ else
     if [ -n "$TOKEN" ]; then fail 加入 "入口不再认 $ENVF 里的令牌 — 在入口「机器」页点「添加机器」拿一个新码，加 --join <码> 重跑"
     else fail 加入 "要一个加入码：在入口「机器」页点「添加机器」，加 --join <码> 重跑"; fi
   fi
+  # The whole state directory first (a hub switch): the join replaces
+  # machine.env, hub-url, expected.json and the seat's token with the new
+  # hub's — no other copy of the old ones exists, and going back to the old
+  # hub then needs a new code there. The tar HOLDS SECRETS (machine.key, every
+  # login's token in logins/*.env): root 0600 in a 0700 directory beside the
+  # state, never anywhere else, the newest FLEET_NODE_BACKUP_KEEP (2) kept. A
+  # tar that fails leaves no .tmp behind; a full disk says so.
+  if [ -d "$STATE" ] && [ -n "$(ls -A "$STATE" 2>/dev/null)" ]; then
+    BK="${FLEET_NODE_BACKUP_DIR:-$(dirname "$STATE")/fleet-node-backups}"
+    bk=$("$PY" -I - "$STATE" "$BK" "${FLEET_NODE_BACKUP_KEEP:-2}" 2>"$WORK/bk.err" <<'PYBK'
+import errno, os, sys, tarfile, time
+src, dst, keep = sys.argv[1], sys.argv[2], max(1, int(sys.argv[3]))
+os.makedirs(dst, mode=0o700, exist_ok=True)
+os.chmod(dst, 0o700)
+out = os.path.join(dst, "fleet-node-%s.tar.gz" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+tmp = out + ".tmp"
+def keep_it(ti):  # files, directories and links only — no socket, no fifo
+    return ti if (ti.isfile() or ti.isdir() or ti.issym() or ti.islnk()) else None
+try:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as f, tarfile.open(fileobj=f, mode="w:gz") as tf:
+        tf.add(src, arcname=os.path.basename(src.rstrip("/")) or "state", filter=keep_it)
+        tf.close()
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, out)
+except Exception as e:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    full = isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT)
+    sys.stderr.write(("磁盘满了（%s 所在的盘）——腾出空间再重跑" % dst) if full else ("%s" % e))
+    sys.exit(1)
+old = sorted(n for n in os.listdir(dst) if n.startswith("fleet-node-") and n.endswith(".tar.gz"))
+for n in old[:-keep]:
+    os.unlink(os.path.join(dst, n))
+for n in os.listdir(dst):  # a .tmp an earlier run was killed in
+    if n.startswith("fleet-node-") and n.endswith(".tar.gz.tmp") and os.path.join(dst, n) != tmp:
+        os.unlink(os.path.join(dst, n))
+print(out)
+PYBK
+) || fail 加入 "备份不了 ${STATE}：$(tail -n 1 "$WORK/bk.err" 2>/dev/null)（还没加入任何东西）"
+    ok 备份 "$STATE → ${bk}（含机器钥匙和各登录令牌，root 600；换回原来的入口时从这里还原 machine.env / hub-url / expected.json）"
+  fi
   host="$(scutil --get LocalHostName 2>/dev/null || hostname -s 2>/dev/null || hostname)"
   "$PY" -c 'import json,sys; json.dump({"code": sys.argv[1], "hostname": sys.argv[2], "os_user": "root"}, open(sys.argv[3], "w"))' \
     "$CODE" "$host" "$WORK/join.req" || fail 加入 "写不了请求"
@@ -512,6 +557,48 @@ else
         "$PY" -I "$SIG" register-body "$MKEY" >"$WORK/key.req" 2>"$WORK/sig.err" || fail 机器钥匙 "$(tail -n 1 "$WORK/sig.err")"
         code=$(req POST /v1/node/key "$WORK/key.reg" "$WORK/key.req" "$TOKEN")
         rm -f "$WORK/key.req"
+        # The hub holds this key for ANOTHER endpoint — this machine's own
+        # from an earlier join (a key id is unique across the hub): a 409 whose
+        # code is key_taken (an older hub: no code, its words). Only then the
+        # node program's road (nodesig.Ensure): the old key set aside as
+        # machine.key.old-<unix>, a new one made and registered, once — and if
+        # that is refused too, the old key goes back where it was. Any other
+        # refusal keeps the key and fails the step.
+        if [ "$code" = 409 ] && { grep -q '"code" *: *"key_taken"' "$WORK/key.reg" 2>/dev/null \
+             || { ! grep -q '"code"' "$WORK/key.reg" 2>/dev/null && grep -q 'registered to another endpoint' "$WORK/key.reg" 2>/dev/null; }; }; then
+          oldkey="$MKEY.old-$(date +%s)"
+          mv "$MKEY" "$oldkey" || fail 机器钥匙 "挪不开 ${MKEY}"
+          { [ ! -e "$MKEY.ok" ] || mv "$MKEY.ok" "$oldkey.ok"; } \
+            || { mv "$oldkey" "$MKEY" 2>/dev/null; fail 机器钥匙 "挪不开 ${MKEY}.ok（钥匙已放回 ${MKEY}）"; }
+          # put back: the old key AND its .ok (the hub it was confirmed with)
+          putback() {
+            rm -f "$MKEY" "$MKEY.ok"; mv "$oldkey" "$MKEY" 2>/dev/null
+            [ ! -e "$oldkey.ok" ] || mv "$oldkey.ok" "$MKEY.ok" 2>/dev/null
+          }
+          "$PY" -I "$SIG" keygen "$MKEY" >/dev/null 2>"$WORK/sig.err" || { putback; fail 机器钥匙 "生成不了 ${MKEY}：$(tail -n 1 "$WORK/sig.err")（旧钥匙已放回）"; }
+          chmod 600 "$MKEY" 2>/dev/null
+          [ -f "$STATE/seat-agent" ] && [ ! -L "$STATE/seat-agent" ] && seat_there && chown "$SEAT" "$MKEY" 2>/dev/null
+          kid="$("$PY" -I "$SIG" keyid "$MKEY" 2>"$WORK/sig.err")" || { putback; fail 机器钥匙 "读不了 ${MKEY}：$(tail -n 1 "$WORK/sig.err")（旧钥匙已放回）"; }
+          "$PY" -I "$SIG" register-body "$MKEY" >"$WORK/key.req" 2>"$WORK/sig.err" || { putback; fail 机器钥匙 "$(tail -n 1 "$WORK/sig.err")（旧钥匙已放回）"; }
+          code=$(req POST /v1/node/key "$WORK/key.reg" "$WORK/key.req" "$TOKEN")
+          rm -f "$WORK/key.req"
+          if [ "$code" != 200 ]; then
+            putback
+            fail 机器钥匙 "换了新钥匙入口仍答 HTTP ${code}：$(head -c 200 "$WORK/key.reg" 2>/dev/null)（旧钥匙已放回 ${MKEY}）"
+          fi
+          rm -f "$oldkey.ok"   # the old key's word was for its own hub; this hub took the new one
+          # a set-aside key is a private key: the newest 2 kept, older ones gone
+          # (the glob is in name order — old-<unix> — so oldest first)
+          n=0
+          for k in "$MKEY".old-*; do case "$k" in *.ok) ;; *) [ -e "$k" ] && n=$((n + 1)) ;; esac; done
+          for k in "$MKEY".old-*; do
+            [ "$n" -gt 2 ] || break
+            case "$k" in *.ok) continue ;; esac
+            [ -e "$k" ] || continue
+            rm -f "$k" "$k.ok"; n=$((n - 1))
+          done
+          printf '  机器钥匙：入口把旧钥匙记在本机以前的身份上（409 key_taken），旧的挪到 %s，换一把新的\n' "$oldkey"
+        fi
         [ "$code" = 200 ] || fail 机器钥匙 "入口答 HTTP ${code}：$(head -c 200 "$WORK/key.reg" 2>/dev/null)"
         mark_ok
         ok 机器钥匙 "$kid 登记到入口（私钥 ${MKEY}，不离开这台）"
@@ -859,8 +946,52 @@ if [ "$OS" = linux ] && [ -z "$POD" ] && [ "${FLEET_NODE_SERVICE:-systemd}" != f
   fail 账号 "这台还没有账号，而且不自己开号（FLEET_NODE_ACCOUNT_OPS=0）：在入口再拿一张加入码存进一个文件，带 --login 重跑"
 fi
 
+# ---------------------------------------------------------------- 登录跟着换 ----
+# One machine, one hub: every login the machine keeps a node token for — a
+# managed one (logins/<login>.env) or a separated one (its credential store's
+# node.env) — names machine.env's hub. One whose hub is another (a hub switch:
+# this run's join, or an earlier run that stopped half way) is rejoined on the
+# machine's hub by `account follow-hub` (the machine vouches for its own login,
+# LoginTokenNodePath; else its device key), which also moves the hub address in
+# logins/<login>.env, the store's node.env and the login's fleet.conf. No
+# browser. Asked on EVERY run — compared, not remembered — so a rerun finishes
+# what a failed one left; a login already on the hub prints nothing.
+if [ -z "$POD" ] && [ -f "$CUR/bin/fleet-node-supervisor.py" ] \
+   && grep -q 'def account_follow_hub' "$CUR/bin/fleet-node-supervisor.py" 2>/dev/null; then
+  "$PY" -I "$CUR/bin/fleet-node-supervisor.py" account follow-hub >"$WORK/follow" 2>"$WORK/follow.err"
+  frc=$?
+  failed=""
+  while read -r tag l st; do
+    [ "$tag" = "follow-hub:" ] || continue
+    if [ "$st" = ok ]; then
+      ok 登录 "$l 跟到 ${HUB}"
+    else
+      failed="$failed $l"
+      why="$(grep -F "rejoin $l:" "$WORK/follow.err" 2>/dev/null | tail -n 1 | cut -c1-200)"
+      printf '✗ 登录 %s：%s\n' "$l" "${why:-$(tail -n 1 "$WORK/follow.err" 2>/dev/null | cut -c1-200)}"
+    fi
+  done < "$WORK/follow"
+  rm -f "$WORK/follow" "$WORK/follow.err"
+  if [ -n "$failed" ] || [ "$frc" != 0 ]; then
+    RERUN="sudo fleet node install --hub ${HUB}（或逐个：sudo $CUR/bin/fleet-node-supervisor.py account adopt <登录> --rejoin）"
+    # Only the run that JOINED fails here (the person at the terminal switched
+    # hubs and must see it). Any other run — a container's start (--service
+    # foreground runs this on every boot, check=True), a rerun, the daemon's
+    # repair — says it and goes on: the logins start with the tokens they hold
+    # and the next run tries again; failing would leave a container restarting
+    # with no login running.
+    if [ -n "$joined" ] && [ "${FLEET_NODE_SERVICE:-}" != foreground ]; then
+      fail 登录 "机器已在 ${HUB}，这些登录的令牌还是别的入口的：${failed:- ?}"
+    fi
+    printf '注意 登录：机器在 %s，这些登录的令牌还是别的入口的：%s — 下次运行再试（%s）\n' "$HUB" "${failed:- ?}" "$RERUN"
+    behind="${failed:- ?}"
+  fi
+fi
+
 if [ -n "$joined" ]; then
   echo "已收敛：这台是托管机器。账号由守护接管：sudo $CUR/bin/fleet-node-supervisor.py account adopt <账号>"
+elif [ -n "${behind:-}" ]; then
+  echo "已收敛（登录还没跟上入口：${behind}，下次运行再试）"
 else
   echo "已收敛"
 fi

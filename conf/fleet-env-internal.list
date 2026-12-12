@@ -726,6 +726,8 @@ FLEET_JOIN_CREDSEP                 seam: the fleet-credsep.sh fleet-node-join.sh
 FLEET_JOIN_OTHER_HUB               hatch: 1 lets fleet-node-join.sh join a hub other than the managed machine's (a drill only; said on stderr) — default refused, one machine one hub (BREAK-IT login-hub-split)
 FLEET_NODE_STATE                   path: com.claude-fleet.node's state dir (default /var/db/fleet-node) — fleet_node_manages reads its accounts.json (#2332); fleet-login-remove.sh reads logins/<login>/services (#2528)
 FLEET_NODE_JOIN_ARGS               seam: extra fleet-node-join.sh options `fleet node join` passes through (fleet-node-selftest: --no-deps --service detached …) (#1627)
+FLEET_NODE_BACKUP_DIR              path: where fleet-node-install.sh puts the state tar before a join (default <state>/../fleet-node-backups, 0700; the tar holds machine.key and every login's token) — the selftest's sandbox points it inside its own dir (#5932)
+FLEET_NODE_BACKUP_KEEP             knob: how many of those state tars fleet-node-install.sh keeps (default 2, floor 1 — each holds keys; never a setting to widen) (#5932)
 FLEET_NODE_ROOT                    path: the managed machine's root runtime dir (default /Library/Application Support/claude-fleet) — fleet-node-install.sh / fleet-node-update.py (#2330, #2334)
 FLEET_NODE_CORE                    switch: the root core (#3555) — 1 on `fleet node install` installs com.claude-fleet.node-core, 0 removes it; 0 in the environment = every caller takes the old road (fleet_node_core.available)
 FLEET_NODE_TEST                    seam: 1 = the machine daemon's tools run without root in a sandbox (fleet-node-install.sh, fleet-node-supervisor.py, #2330)

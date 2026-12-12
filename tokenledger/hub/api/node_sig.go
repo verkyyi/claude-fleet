@@ -243,6 +243,10 @@ func (s *Server) nodeEndpointOr(w http.ResponseWriter, r *http.Request, missing,
 	return ep, h, true
 }
 
+// NodeKeyTakenCode is the code of a 409 on POST NodeKeyPath: the key id is
+// already registered to another endpoint (or revoked).
+const NodeKeyTakenCode = "key_taken"
+
 // handleNodeKey serves /v1/node/key: GET says the endpoint's key; POST
 // registers {public_key, proof, bearer_off} — proof is the key's signature
 // over "fleet-node-key-v1\n<public_key>", so nobody registers a key they do
@@ -289,7 +293,14 @@ func (s *Server) handleNodeKey(w http.ResponseWriter, r *http.Request) {
 		}
 		k := store.NodeKey{KeyID: NodeKeyID(pub), EndpointID: ep.ID, PublicKey: req.PublicKey, BearerOff: req.BearerOff}
 		if err := s.Store.RegisterNodeKey(k, time.Now()); err != nil {
-			httpError(w, http.StatusConflict, err.Error())
+			// Only «this key id is taken» is a 409 (code key_taken): the one
+			// answer a node meets by minting a new key. Anything else is the
+			// hub's own trouble — never a reason to throw a key away.
+			if errors.Is(err, store.ErrNodeKeyTaken) {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": NodeKeyTakenCode})
+				return
+			}
+			httpError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
 		got, err := s.Store.NodeKeyOf(ep.ID)

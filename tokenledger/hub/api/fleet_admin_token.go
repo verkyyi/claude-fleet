@@ -77,6 +77,14 @@ func (s *Server) handleNodeAdminToken(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, "this machine has not said its name yet — wait for its first heartbeat")
 		return
 	}
+	// A reported name is anybody's: the endpoint itself must not be an
+	// untrusted code's, must sign once it has a key, and must be the only
+	// program enrolled under that name (machineVouch, not strict — a machine
+	// that joined before trusted codes keeps its seat).
+	if code, why := s.machineVouch(r, ep, host, false); code != 0 {
+		httpError(w, code, why)
+		return
+	}
 	var req struct {
 		Login string `json:"login"`
 	}
