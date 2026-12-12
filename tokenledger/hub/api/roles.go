@@ -112,6 +112,7 @@ var routeAccess = map[string]string{
 	NodeKeyPath:            accessSelf, // a node's signing key (claude-fleet#3699)
 	AdminTokenNodePath:     accessSelf, // the admin role account's token (claude-fleet#3724)
 	LoginTokenNodePath:     accessSelf, // a trusted machine's own login's token (a hub switch)
+	RetirePreviousNodePath: accessSelf, // a machine retires its own earlier root endpoint (a hub switch back)
 	// The direct door (claude-fleet#3068): a machine's own list and record.
 	control.EntryKeysNodePath: accessSelf, control.EntryAuditNodePath: accessSelf,
 	control.TrialEgressNodePath: accessSelf,

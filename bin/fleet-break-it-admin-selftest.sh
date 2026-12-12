@@ -26,6 +26,10 @@
 #                             (machine_login_token, login_conf_follow_hub) against
 #                             a 127.0.0.1 hub; the two-hub run is
 #                             bin/hub-switch-rejoin-e2e-selftest.sh (CI client-e2e)
+#   hub-return-own-twin       the hub's /v1/node/retire-previous (Go
+#                             TestNodeRetirePrevious) + bin/fleet-node-supervisor.py
+#                             retire_previous / bin/fleet_node_sig.py retire_proof;
+#                             the two-hub run is bin/hub-switch-rejoin-e2e-selftest.sh H
 #   admin-handover-cut-op     bin/fleet-node-supervisor.py admin-handover (the
 #                             sweep's) + bin/fleet_admin_seat.py seat_connected —
 #                             the cases of bin/fleet-admin-handover-selftest.py
@@ -367,6 +371,38 @@ PY
     || { WHY="a refused machine (rc $rc) changed logins/tenant.env: $out"; return 1; }
   SECS=$(since "$t0")
   WHAT="机器换了入口、登录还拿着旧入口的令牌：follow-hub（每次 install 都跑）把入口和 machine.env 不同的登录拉到机器的入口，机器担保拿新令牌，令牌和入口地址一起写进 logins/<登录>.env，登录自己的 fleet.conf 两行入口跟着换、旧文件留在旁边（只留最新 2 份）；fleet.conf 是链接时不跟、不抄、不改；重跑照样补上，已在新入口的不再问；入口不认这台机器时一个字不写（两台真入口的整条路，含凭据库登录：bin/hub-switch-rejoin-e2e-selftest.sh，CI client-e2e）"
+}
+
+# hub-return-own-twin (REPORT-3 F1): a machine comes back to a hub it was on
+# before; its earlier root endpoint is still live there, so every vouching door
+# answers 409 root_twin. The machine retires ITS OWN earlier endpoint with the key
+# it set aside (machine.key.old-<unix>), the proof bound to the new endpoint, a
+# time and a nonce — and a stolen old key must not retire the real machine:
+# untrusted asker, a proof for another endpoint, a replay, a connected or
+# recently heard endpoint, a later one, another machine's key are all refused.
+drill_hub_return_own_twin() {
+  CAP=120
+  local t0 gohalf f
+  t0=$(now)
+  f="$ROOT/tokenledger/hub/api/fleet_retire_previous.go"
+  grep -q '^func TestNodeRetirePrevious(' "$ROOT/tokenledger/hub/api/fleet_retire_previous_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestNodeRetirePrevious is gone"; return 1; }
+  grep -q 'RetirePreviousMessage(ep.ID, p.KeyID' "$f" \
+    || { WHY="a proof is no longer bound to the asking endpoint"; return 1; }
+  grep -q 'SpendSigNonce(p.KeyID, p.Nonce' "$f" \
+    || { WHY="a proof's nonce is no longer spent (a replay would retire again)"; return 1; }
+  grep -q 's.nodes.get(old.ID)' "$f" && grep -q 'RetirePreviousQuiet' "$f" \
+    || { WHY="a connected / recently heard endpoint is no longer spared"; return 1; }
+  grep -q 's.machineTrusted(host' "$f" && grep -q 'TrustSourceJoinCode' "$f" \
+    || { WHY="the asker is no longer held to a trusted machine and a trusted code"; return 1; }
+  grep -q 'retire_previous(paths' "$BIN/fleet-node-supervisor.py" && grep -q 'def retire_proof' "$BIN/fleet_node_sig.py" \
+    || { WHY="the machine no longer asks the door with its set-aside key"; return 1; }
+  grep -q '"fleet-retire-previous-v1"' "$f" && grep -q 'RETIRE_LINE = "fleet-retire-previous-v1"' "$BIN/fleet_node_sig.py" \
+    || { WHY="the hub and the machine sign different proof lines"; return 1; }
+  gohalf="此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestNodeRetirePrevious"
+  go_half '^(TestNodeRetirePrevious|TestNodeLoginTokenRole)$' ./hub/api; case $? in 0) gohalf="go test：双 root 时担保门答 409 root_twin；没签名 · 别的端点号 · 过期 · 为别的端点签的证明 · 别台机器的钥匙 · 自己的钥匙 · 刚有心跳 · 连着 · 不可信 · 普通码 · 晚入册的都拒（验过签的拒也记审计）；成功撤一个、记一行审计、重放拒、之后担保门放行；托管机器上新登录的 role 为 managed" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="回到旧入口时，机器用换下的旧钥匙证明是同一台，撤掉自己以前的 root endpoint、登录跟过去；偷来的旧钥匙撤不掉在用的真机器：${gohalf}（两台真入口：bin/hub-switch-rejoin-e2e-selftest.sh H）"
 }
 
 # admin-handover-cut-op (#3725): hand the admin login's old agent over at the wrong

@@ -962,15 +962,23 @@ if [ -z "$POD" ] && [ -f "$CUR/bin/fleet-node-supervisor.py" ] \
   frc=$?
   failed=""
   while read -r tag l st; do
+    if [ "$tag" = "retired-previous:" ]; then
+      # REPORT-3 F1: this machine back on a hub it was on before — its own
+      # earlier root endpoint there, proved by the key it set aside, retired
+      ok 旧身份 "入口撤掉了本机以前的 root endpoint ${l}（本机换下的旧钥匙证明是同一台）"
+      continue
+    fi
     [ "$tag" = "follow-hub:" ] || continue
     if [ "$st" = ok ]; then
       ok 登录 "$l 跟到 ${HUB}"
     else
       failed="$failed $l"
-      why="$(grep -F "rejoin $l:" "$WORK/follow.err" 2>/dev/null | tail -n 1 | cut -c1-200)"
-      printf '✗ 登录 %s：%s\n' "$l" "${why:-$(tail -n 1 "$WORK/follow.err" 2>/dev/null | cut -c1-200)}"
+      why="$(grep -F "rejoin $l:" "$WORK/follow.err" 2>/dev/null | tail -n 1 | cut -c1-400)"
+      printf '✗ 登录 %s：%s\n' "$l" "${why:-$(tail -n 1 "$WORK/follow.err" 2>/dev/null | cut -c1-400)}"
     fi
   done < "$WORK/follow"
+  prev="$(grep -F "earlier endpoint was not retired:" "$WORK/follow.err" 2>/dev/null | tail -n 1 | sed 's/.*not retired: //' | cut -c1-400)"
+  [ -z "$prev" ] || printf '注意 旧身份：入口上同名另有活的 root endpoint，本机没能证明它是自己以前的（%s）— 在入口 /nodes 撤掉不是这台的那个，再重跑\n' "$prev"
   rm -f "$WORK/follow" "$WORK/follow.err"
   if [ -n "$failed" ] || [ "$frc" != 0 ]; then
     RERUN="sudo fleet node install --hub ${HUB}（或逐个：sudo $CUR/bin/fleet-node-supervisor.py account adopt <登录> --rejoin）"

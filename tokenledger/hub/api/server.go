@@ -860,6 +860,7 @@ func (s *Server) routes() *routeMux {
 		// A trusted machine's own login's token (a hub switch): the login's
 		// device road cannot serve a hub that never saw it.
 		mux.HandleFunc(LoginTokenNodePath, s.handleNodeLoginToken)
+		mux.HandleFunc(RetirePreviousNodePath, s.handleNodeRetirePrevious)
 		// A node's own signing key (claude-fleet#3699): registered once, then
 		// its requests are signed instead of showing its token.
 		mux.HandleFunc(NodeKeyPath, s.handleNodeKey)

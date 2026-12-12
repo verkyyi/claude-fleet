@@ -20,8 +20,9 @@
 #      the login's fleet.conf hub lines follow (only those lines, a .bak beside).
 #   C. a second rejoin reissues the SAME endpoint (no second node per switch).
 #   D. a machine the new hub does NOT trust: the machine's road is refused (403),
-#      the login's own device road is tried and refused — rc 1, both named,
-#      nothing written.
+#      the login's own device road is tried and refused — rc 1, both named in
+#      the LAST line (what `fleet node install` shows, REPORT-3 F2), nothing
+#      written.
 #   E. another trusted machine cannot speak for the first one's login: its ask
 #      for the same login name gets an endpoint on ITSELF.
 #   F. the name is anybody's to report: an endpoint enrolled as the SAME
@@ -31,6 +32,15 @@
 #      logins/<login>.env): `account follow-hub` — what every `fleet node
 #      install` runs — moves the store's node.env to the new hub with the new
 #      token (credsep setenv --hub-switch); a second run has nothing to follow.
+#   H. back to the OLD hub (a hub switch rolled back, REPORT-3 F1): the
+#      machine's earlier root endpoint there is still live, so its key is taken
+#      (409 key_taken — set aside, a new one registered) and the vouch door is
+#      409 root_twin. A thief holding the set-aside key with an untrusted code of
+#      its own, or replaying the machine's captured proof, is refused (403); a
+#      proof made for another endpoint does not verify. `account follow-hub`
+#      proves the earlier endpoint is the machine's own (the set-aside key signs,
+#      bound to the new endpoint): the hub retires it (its token 401), the logins
+#      follow back; a login the managed machine vouched for is a managed node (F8).
 #
 # The selftest gate has no hub binary: without one this SKIPs (exit 0); CI's
 # client-e2e job builds it and runs this (docs/dev/CREDGATE-CUTOVER.md «换 hub»
@@ -39,8 +49,9 @@
 # Drives: bin/fleet-node-supervisor.py (account_rejoin, machine_login_token,
 # login_conf_follow_hub, account_follow_hub), bin/fleet-credsep.py (setenv
 # --hub-switch), bin/fleet_node_sig.py, bin/fleet-login.py (node-pass), the hub's
-# /v1/fleet/join-codes, /v1/node/join, /v1/node/key, /v1/node/login-token,
-# /v1/node/self.
+# /v1/fleet/join-codes, /v1/fleet/nodes/join-codes, /v1/node/join, /v1/node/key,
+# /v1/node/login-token, /v1/node/retire-previous, /v1/node/self;
+# retire_previous, fleet_node_sig.retire_proof.
 set -uo pipefail
 
 BIN="$(cd "$(dirname "$0")" && pwd -P)"
@@ -48,7 +59,7 @@ CCQ="${HUB_SWITCH_E2E_CCQUOTA:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --ccquota) CCQ="${2:-}"; shift ;;
-    -h|--help) sed -n '2,44p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,56p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'hub-switch-e2e: unknown argument %s\n' "$1" >&2; exit 2 ;;
   esac
   shift
@@ -240,6 +251,109 @@ else
   red "G the second follow-hub (rc=$rc)" "$out"
 fi
 
+# ---- H. back to the old hub: the machine's own earlier endpoint ---------------
+# mach-a was on the OLD hub before with the key it holds now (K1): that root
+# endpoint is still live there. Going back is a new join; K1 is taken by the
+# earlier endpoint (409 key_taken), so the machine sets K1 aside and registers
+# K2 — and the vouch door answers 409 root_twin until the earlier endpoint goes.
+# follow-hub proves it is its own (K1 signs, bound to the new endpoint) and the
+# hub retires it; the logins follow. (REPORT-3 F1)
+mjoin() {  # <hub> <hostname> → a managed, trusted machine's join JSON (the 托管 route)
+  local jc
+  jc=$(api -X POST -H 'Content-Type: application/json' -d '{"kind":"fixed"}' "$1/v1/fleet/nodes/join-codes" | jget code) || return 1
+  curl -fsS -m 10 -H 'Content-Type: application/json' -X POST \
+    -d "{\"code\":\"$jc\",\"hostname\":\"$2\",\"os_user\":\"root\"}" "$1/v1/node/join"
+}
+EJ=$(mjoin "$OLD" mach-a) || die 'the old hub would not enroll mach-a the first time'
+ET=$(printf '%s' "$EJ" | jget token); EEP=$(printf '%s' "$EJ" | jget endpoint_id)
+python3 -I "$SIG" register-body "$S/machine.key" > "$WORK/k1.req"
+printf 'Authorization: Bearer %s\n' "$ET" | curl -fsS -m 10 -o /dev/null -H @- -H 'Content-Type: application/json' -X POST \
+  --data-binary @"$WORK/k1.req" "$OLD/v1/node/key" || die 'the old hub would not take K1 for the earlier endpoint'
+RJ=$(mjoin "$OLD" mach-a) || die 'the old hub would not enroll mach-a again'
+RT=$(printf '%s' "$RJ" | jget token); REP=$(printf '%s' "$RJ" | jget endpoint_id)
+taken=$(printf 'Authorization: Bearer %s\n' "$RT" | curl -sS -m 10 -o "$WORK/k1.out" -w '%{http_code}' -H @- \
+          -H 'Content-Type: application/json' -X POST --data-binary @"$WORK/k1.req" "$OLD/v1/node/key")
+if [ "$taken" = 409 ] && grep -q '"key_taken"' "$WORK/k1.out"; then
+  pass "H back on the old hub: K1 is the earlier endpoint's (409 key_taken)"
+else
+  red "H registering K1 for the return = $taken (want 409 key_taken)" "$(cat "$WORK/k1.out")"
+fi
+# what install / the node program does on key_taken: K1 aside, K2 made and registered
+k1="$S/machine.key.old-$(date +%s)"
+mv "$S/machine.key" "$k1"; rm -f "$S/machine.key.ok"
+cp "$k1" "$WORK/stolen-k1.key"   # a copy someone else got hold of (a backup tar)
+printf 'CCQUOTA_HUB_URL=%s\nCCQUOTA_TOKEN=%s\n' "$OLD" "$RT" > "$S/machine.env"
+printf '%s\n' "$OLD" > "$S/hub-url"
+mkey "$S/machine.key" "$OLD" "$RT" || die 'the old hub would not take K2'
+# the wall the rehearsal hit: the vouch door is 409 root_twin while the earlier one is live
+code=$(printf 'Authorization: %s\n' "$(signed "$S/machine.key" "$OLD/v1/node/login-token")" | curl -sS -m 10 -o "$WORK/twin409.out" -w '%{http_code}' \
+         -H @- -H 'Content-Type: application/json' -X POST -d "{\"login\":\"$L\"}" "$OLD/v1/node/login-token")
+if [ "$code" = 409 ] && grep -q '"root_twin"' "$WORK/twin409.out"; then
+  pass "H the vouch door beside the earlier endpoint: 409 root_twin"
+else
+  red "H the vouch door = $code (want 409 root_twin)" "$(cat "$WORK/twin409.out")"
+fi
+
+# a thief with the stolen K1 and a code of their own (untrusted): refused before any proof is read
+XJ=$(join "$OLD" mach-a root false) || die 'the old hub would not enroll the thief'
+XT=$(printf '%s' "$XJ" | jget token); XEP=$(printf '%s' "$XJ" | jget endpoint_id)
+mkey "$WORK/thief.key" "$OLD" "$XT" || die 'the old hub would not take the thief'"'"'s key'
+rp_body() {  # <set-aside key> <asker endpoint id> → the request body
+  python3 -I -c 'import json,sys; sys.path.insert(0, sys.argv[1]); import fleet_node_sig as s
+print(json.dumps({"endpoint_id": sys.argv[3], "proofs": [s.retire_proof(sys.argv[2], sys.argv[3])]}))' "$BIN" "$1" "$2"
+}
+rp_post() {  # <signing key> <body file> → the HTTP status; the answer in $WORK/rp.out
+  printf 'Authorization: %s\n' "$(signed "$1" "$OLD/v1/node/retire-previous")" | curl -sS -m 10 -o "$WORK/rp.out" -w '%{http_code}' \
+    -H @- -H 'Content-Type: application/json' -X POST --data-binary @"$2" "$OLD/v1/node/retire-previous"
+}
+rp_body "$WORK/stolen-k1.key" "$XEP" > "$WORK/rp-thief.json"
+t1=$(rp_post "$WORK/thief.key" "$WORK/rp-thief.json")
+# the machine's own proof, captured on the wire, replayed by the thief for itself
+rp_body "$k1" "$REP" > "$WORK/rp-captured.json"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["endpoint_id"]=sys.argv[2]; json.dump(d, open(sys.argv[1], "w"))' \
+  "$WORK/rp-captured.json" "$XEP"
+t2=$(rp_post "$WORK/thief.key" "$WORK/rp-captured.json")
+alive=$(printf 'Authorization: Bearer %s\n' "$ET" | curl -sS -m 10 -o /dev/null -w '%{http_code}' -H @- "$OLD/v1/node/self")
+if [ "$t1" = 403 ] && [ "$t2" = 403 ] && [ "$alive" = 200 ]; then
+  pass "H a thief with the stolen K1 (an untrusted code of its own): 403, and with the machine's captured proof: 403 — the earlier endpoint still live"
+else
+  red "H the thief: own proof $t1, captured proof $t2 (want 403, 403); earlier endpoint /v1/node/self $alive (want 200)" "$(cat "$WORK/rp.out")"
+fi
+printf 'Authorization: Bearer %s\n' "$XT" | curl -fsS -m 10 -o /dev/null -H @- -X POST "$OLD/v1/node/leave" 2>/dev/null
+# a proof bound to another endpoint, sent by the machine: the signature does not hold
+rp_body "$k1" "$XEP" > "$WORK/rp-other.json"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["endpoint_id"]=sys.argv[2]; json.dump(d, open(sys.argv[1], "w"))' \
+  "$WORK/rp-other.json" "$REP"
+t3=$(rp_post "$S/machine.key" "$WORK/rp-other.json")
+if [ "$t3" = 409 ] && grep -q 'bad signature' "$WORK/rp.out"; then
+  pass "H a proof made for another endpoint, sent by the machine: refused (bad signature)"
+else
+  red "H a proof for another endpoint = $t3 (want 409 bad signature)" "$(cat "$WORK/rp.out")"
+fi
+
+# the machine's own road: follow-hub retires the earlier endpoint and the logins follow
+out=$(FLEET_CREDSEP_TEST=1 FLEET_CREDSEP_RUN_BASE="$WORK/run" FLEET_CREDSEP_LOG_BASE="$WORK/clog" sup account follow-hub 2>&1); rc=$?
+gone=$(printf 'Authorization: Bearer %s\n' "$ET" | curl -sS -m 10 -o /dev/null -w '%{http_code}' -H @- "$OLD/v1/node/self")
+T1=$(envval "$S/logins/$L.env" CCQUOTA_TOKEN)
+selfrole() { printf 'Authorization: Bearer %s\n' "$1" | curl -fsS -m 10 -H @- "$OLD/v1/node/self" 2>/dev/null \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin).get("role") or "-")' 2>/dev/null; }
+role="$L=$(selfrole "$T1"),$L2=$(selfrole "$(envval "$R2/node.env" CCQUOTA_TOKEN)")"
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -qx "retired-previous: $EEP" && printf '%s' "$out" | grep -qx "follow-hub: $L ok" \
+   && printf '%s' "$out" | grep -qx "follow-hub: $L2 ok" && [ "$gone" = 401 ] \
+   && [ "$(envval "$S/logins/$L.env" CCQUOTA_HUB_URL)" = "$OLD" ] && [ "$(envval "$R2/node.env" CCQUOTA_HUB_URL)" = "$OLD" ] \
+   && grep -qx "export FLEET_HUB_URL=\"$OLD\"" "$conf"; then
+  pass "H follow-hub: the earlier endpoint $EEP retired by K1's proof (its token 401 now), $L and $L2 followed back to the old hub"
+else
+  red "H follow-hub back to the old hub (rc=$rc, earlier endpoint /v1/node/self $gone)" "$(printf '%s' "$out" | sed 's/ccq_[A-Za-z0-9_-]*/<redacted>/g')"
+fi
+if [ "$role" = "tenant1=managed,tenant2=managed" ]; then
+  pass "H the logins the managed machine vouched for are managed nodes on the hub ($role) — REPORT-3 F8"
+else
+  red "H the vouched logins' role: $role (want tenant1=managed,tenant2=managed)"
+fi
+printf 'Authorization: Bearer %s\n' "$T1" | curl -fsS -m 10 -o /dev/null -H @- "$OLD/v1/node/self" \
+  || red "H $L's new token does not answer on the old hub"
+
 # ---- D. a machine the new hub does not trust ---------------------------------
 UJ=$(join "$NEW" mach-u root false) || die 'the new hub would not enroll the untrusted machine'
 UT=$(printf '%s' "$UJ" | jget token)
@@ -248,9 +362,11 @@ mv "$S/machine.key" "$WORK/mach-a.key"; mv "$S/machine.key.ok" "$WORK/mach-a.key
 mkey "$S/machine.key" "$NEW" "$UT" || die 'the new hub would not take mach-u'"'"'s key'
 before=$(cat "$S/logins/$L.env")
 out=$(sup account adopt "$L" --rejoin 2>&1); rc=$?
+last=$(printf '%s\n' "$out" | grep -F "rejoin $L:" | tail -n 1)
 if [ "$rc" = 1 ] && printf '%s' "$out" | grep -q 'answered 403' && printf '%s' "$out" | grep -q 'device key' \
+   && printf '%s' "$last" | grep -q "no token — the machine's road: the hub answered 403: .*trusted.*own road: its device key" \
    && [ "$(cat "$S/logins/$L.env")" = "$before" ]; then
-  pass "D an untrusted machine (signing with its own key): the machine's road refused (403), the device road refused, nothing written"
+  pass "D an untrusted machine (signing with its own key): the machine's road refused (403), the device road refused, nothing written; the last line (what install shows) names the machine's road"
 else
   red "D the untrusted machine (rc=$rc)" "$out"
 fi

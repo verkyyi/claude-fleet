@@ -109,6 +109,22 @@ def register_body(seed, bearer_off=False):
     return {"public_key": pub, "proof": proof, "bearer_off": bool(bearer_off)}
 
 
+RETIRE_LINE = "fleet-retire-previous-v1"
+
+
+def retire_proof(path, asker_id, now=None, nonce=None):
+    """One proof for the hub's /v1/node/retire-previous: the set-aside key at
+    path signs that the endpoint asker_id may retire the endpoint this key is
+    registered to (its own earlier one) — bound to asker_id, a time and a
+    nonce (the hub's api.RetirePreviousMessage)."""
+    seed = _read_seed(path)
+    kid = key_id(_public(seed))
+    ts = str(int(now if now is not None else time.time()))
+    nonce = nonce or secrets.token_urlsafe(18)
+    msg = "\n".join([RETIRE_LINE, asker_id, kid, ts, nonce]).encode()
+    return {"key_id": kid, "ts": ts, "nonce": nonce, "sig": b64url(_sign(seed, msg))}
+
+
 def confirmed_auth(path, method, url):
     """The FleetSig value for url when path is the key the hub at url's hub took
     (<path>.ok); None otherwise — tokenledger/shared/nodesig's Confirmed."""

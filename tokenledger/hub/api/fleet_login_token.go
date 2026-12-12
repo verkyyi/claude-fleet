@@ -80,9 +80,23 @@ func (s *Server) machineVouch(r *http.Request, ep *store.Endpoint, host string, 
 		return http.StatusInternalServerError, err.Error()
 	}
 	if dup {
-		return http.StatusConflict, "another live root endpoint is enrolled as " + firstLabel(host) + " — the operator retires the stale one (/nodes) before this machine vouches for anything"
+		return http.StatusConflict, "another live root endpoint is enrolled as " + firstLabel(host) + " — the operator retires the stale one (/nodes), or this machine proves it is its own earlier one (" + RetirePreviousNodePath + "), before it vouches for anything"
 	}
 	return 0, ""
+}
+
+// RootTwinCode is the code of machineVouch's 409: another live root endpoint
+// under the same machine name. The machine's answer is RetirePreviousNodePath
+// (its own earlier endpoint, proved by the key it set aside), else the operator.
+const RootTwinCode = "root_twin"
+
+// vouchRefuse writes machineVouch's refusal; its 409 carries RootTwinCode.
+func vouchRefuse(w http.ResponseWriter, code int, why string) {
+	if code == http.StatusConflict {
+		writeJSON(w, code, map[string]string{"error": why, "code": RootTwinCode})
+		return
+	}
+	httpError(w, code, why)
 }
 
 // handleNodeLoginToken serves LoginTokenNodePath. The machine vouches for its
@@ -139,7 +153,7 @@ func (s *Server) handleNodeLoginToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if code, why := s.machineVouch(r, ep, host, true); code != 0 {
-		httpError(w, code, why)
+		vouchRefuse(w, code, why)
 		return
 	}
 	now := s.joinNow()
@@ -198,7 +212,13 @@ func (s *Server) handleNodeLoginToken(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "login token audit: "+err.Error())
 		return
 	}
-	out, err := s.issueAdminToken(r, host, login, seat, now)
+	// A login of a managed machine is a managed node, as the hub's own account
+	// road types it (fleet_accounts.go) — never left untyped (REPORT-3 F8).
+	role := ""
+	if et, err := s.Store.EndpointTrustOf(ep.ID); err == nil && et.Role == store.NodeRoleManaged {
+		role = store.NodeRoleManaged
+	}
+	out, err := s.issueSeatToken(r, host, login, seat, role, now)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
