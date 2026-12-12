@@ -324,8 +324,8 @@ func TestHubMoveLockBounded(t *testing.T) {
 	}
 	t0 := time.Now()
 	rep, out := r.move(t, HubMoveOptions{LockTimeout: 300 * time.Millisecond})
-	if rep.OK() || !strings.Contains(out, "not had in time") {
-		t.Fatalf("want: not had in time\n%s", out)
+	if rep.OK() || !strings.Contains(out, "the target hub is busy") {
+		t.Fatalf("want: the target hub is busy\n%s", out)
 	}
 	if time.Since(t0) > 30*time.Second {
 		t.Fatalf("waited %s", time.Since(t0))
