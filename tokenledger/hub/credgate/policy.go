@@ -50,10 +50,11 @@ var PolicyKeyPrefixes = []string{
 	"fleet.fallback.bedrock",
 }
 
-// policySvcKey says whether k is a service's tenants or share
-// (fleet.svc.<name>.tenants · .yield_pct).
+// policySvcKey says whether k is a service's tenants, share or standing-pass
+// providers (fleet.svc.<name>.tenants · .yield_pct · .providers).
 func policySvcKey(k string) bool {
-	return strings.HasPrefix(k, "fleet.svc.") && (strings.HasSuffix(k, ".tenants") || strings.HasSuffix(k, ".yield_pct"))
+	_, ok := SvcPolicyName(k)
+	return ok
 }
 
 // IsPolicyKey says whether a fleet_settings key is source policy.

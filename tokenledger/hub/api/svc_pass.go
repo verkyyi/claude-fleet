@@ -28,23 +28,28 @@ import (
 // SessionCredTTL, a fleet_session_creds row), with
 //
 //	principal svc:<name> · worker_id svc-standing/<name> · machine svc-standing
-//	providers ["codex"] · svc <name> · optional tenant, no run
+//	providers ["codex"] by default · svc <name> · optional tenant, no run
 //
-// Codex ONLY, by the owner's rule: inside the cluster the fleet's subscriptions
-// serve Codex; Claude keeps going through the Mac mini, never the cluster.
-// `providers` may be left out or be exactly ["codex"]; anything else is 400.
+// Codex by default, the owner's original rule: the cluster's subscriptions
+// serve Codex. fleet.svc.<name>.providers opens ONE service's standing pass to
+// Claude too ("codex,claude") or to Claude alone ("claude") — the service's
+// call, per service (credgate/svcproviders.go). `providers` left out is Codex
+// when it is open (else what is open); a provider the service is not opened
+// to is 400. Each provider asked needs a subscription the service's
+// allowlist permits.
 //
 // Its usage is metered under svc:<name> and the signed tenant (empty for
 // legacy callers). The whole service and effective tenant ceiling hold at
 // mint and every resolve. Named tenants must remain on the service allowlist.
 // The yield rule (fleet.svc.<name>.yield_pct) is applied at EVERY new Codex
-// request of a standing pass, not only its first: a service that never ends
-// would otherwise keep, forever, the account it was first bound to
-// (sessionBind, svcStandingWorker).
+// request of a standing pass, and at every Claude resolve (the proxy's cache
+// life, ≤ 30 s), not only its first: a service that never ends would
+// otherwise keep, forever, the account it was first bound to (sessionBind,
+// credgate.StandingSvcPass).
 //
 // Refused: session passes off (503 session_cred_off), no pass:issue scope
-// (403, svcOnly), no Codex subscription the service's allowlist permits (403
-// no_credential), over the service's budget (429 quota_exceeded). The token
+// (403, svcOnly), no subscription of an asked provider the service's
+// allowlist permits (403 no_credential), over the service's budget (429 quota_exceeded). The token
 // that minted it is written on the row (worker_key fcs:<prefix>); every verify
 // re-reads that token and the principal (cached ≤ sessionCredCacheTTL), so a
 // revoked / expired token or a disabled principal ends its passes — new mints
@@ -62,8 +67,29 @@ const (
 	svcStandingTokenWord = credgate.SvcTokenWord
 )
 
-// svcStandingProviders is what a standing pass may cover: Codex alone.
+// svcStandingProviders is what a standing pass covers when its service is
+// not opened to more: Codex alone (fleet.svc.<name>.providers opens it).
 var svcStandingProviders = []string{credgate.Codex}
+
+// svcStandingOpen is what principal's standing pass may cover now.
+func (s *Server) svcStandingOpen(principal string) ([]string, error) {
+	settings, err := s.Store.FleetSettings()
+	if err != nil {
+		return nil, err
+	}
+	return credgate.SvcStandingProviders(settings[credgate.SvcProvidersKey(principal)]), nil
+}
+
+// svcPassProviders is what a mint asking for asked gets for principal, or the
+// refusal's words (a 400).
+func (s *Server) svcPassProviders(principal string, asked []string) ([]string, string, error) {
+	open, err := s.svcStandingOpen(principal)
+	if err != nil {
+		return nil, "", err
+	}
+	ps, why := credgate.SvcStandingAsk(asked, open)
+	return ps, why, nil
+}
 
 var svcTenantRE = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
@@ -144,10 +170,24 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 		refuse(http.StatusForbidden, "tenant_not_allowed", "tenant is not allowed for this service")
 		return
 	}
-	for _, pr := range req.Providers {
-		if pr != credgate.Codex {
-			svcRunError(w, http.StatusBadRequest, "invalid_argument",
-				"a standing service pass covers codex only (in the cluster the subscriptions serve Codex; Claude stays on the Mac mini)")
+	providers, why, err := s.svcPassProviders(p.ID, req.Providers)
+	if err != nil {
+		svcCoreError(w, err)
+		return
+	}
+	if why != "" {
+		svcRunError(w, http.StatusBadRequest, "invalid_argument", why)
+		return
+	}
+	if hasString(providers, credgate.Claude) {
+		// "*" covers Codex only for a standing pass (svcproviders.go)
+		pol, err := s.credPolicyFor("", p.ID)
+		if err != nil {
+			svcCoreError(w, err)
+			return
+		}
+		if why := credgate.SvcStandingClaudeWhy(pol, p.ID); why != "" {
+			refuse(http.StatusForbidden, "no_credential", why)
 			return
 		}
 	}
@@ -171,22 +211,24 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	choices, err := s.sessionBindChoices(p.ID, "", credgate.Codex)
-	if err != nil {
-		svcCoreError(w, err)
-		return
-	}
-	if len(choices) == 0 {
-		refuse(http.StatusForbidden, "no_credential", "no codex subscription that "+p.ID+"'s allowlist permits"+
-			s.noBindWhy(p.ID, "", credgate.Codex))
-		return
+	for _, pr := range providers {
+		choices, err := s.sessionBindChoices(p.ID, "", pr)
+		if err != nil {
+			svcCoreError(w, err)
+			return
+		}
+		if len(choices) == 0 {
+			refuse(http.StatusForbidden, "no_credential", "no "+pr+" subscription that "+p.ID+"'s allowlist permits"+
+				s.noBindWhy(p.ID, "", pr))
+			return
+		}
 	}
 	if st, over := s.svcBudgetRefusal(p.ID, tenant, s.budgetClock()); over {
 		refuse(http.StatusTooManyRequests, st.ErrorCode, "this service is over its budget")
 		return
 	}
 	if s.CredRemote != nil {
-		s.svcPassIssueRemote(w, p, prefix, tenant, req.Kind, ttl, now)
+		s.svcPassIssueRemote(w, p, prefix, tenant, req.Kind, providers, ttl, now)
 		return
 	}
 	var rnd [16]byte
@@ -201,7 +243,7 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	worker := svcStandingWorkerPrefix + p.Name
 	claims := sessionCredClaims{V: v, ID: "sc_" + hex.EncodeToString(rnd[:]), Principal: p.ID, WorkerID: worker,
-		Machine: svcStandingMachine, Providers: svcStandingProviders, Iat: iat.Unix(), Exp: iat.Add(ttl).Unix(),
+		Machine: svcStandingMachine, Providers: providers, Iat: iat.Unix(), Exp: iat.Add(ttl).Unix(),
 		Svc: p.Name, Tenant: tenant}
 	if err := s.credStore().AddSessionCred(store.SessionCred{ID: claims.ID, PrincipalID: p.ID, WorkerID: worker,
 		Tenant: tenant, WorkerKey: svcStandingTokenWord + prefix, Machine: svcStandingMachine, Providers: claims.Providers,
@@ -216,7 +258,7 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	// «ok» once the pass is signed (⑤b): a remote core that refuses to sign
 	// leaves no «ok» behind
-	s.svcAudit(p.ID, "svc.pass.issue", p.ID, "ok", "pass "+claims.ID+" (codex) until "+
+	s.svcAudit(p.ID, "svc.pass.issue", p.ID, "ok", "pass "+claims.ID+" ("+strings.Join(providers, ",")+") until "+
 		time.Unix(claims.Exp, 0).UTC().Format(time.RFC3339)+" · token "+prefix+fmt.Sprintf(" · tenant=%q", tenant), now)
 	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, claims))
 }
@@ -291,6 +333,16 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 	iat := now.Truncate(time.Second)
 	nc := *c
 	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
+	// a renewal keeps only what the service is still opened to
+	open, err := s.svcStandingOpen(p.ID)
+	if err != nil {
+		svcCoreError(w, err)
+		return
+	}
+	if nc.Providers = credgate.SvcStandingNarrow(c.Providers, open); len(nc.Providers) == 0 {
+		refuse(http.StatusForbidden, "invalid", "the service is opened to none of this pass's providers any more")
+		return
+	}
 	ok, err := s.credStore().RenewSessionCred(c.ID, time.Unix(nc.Exp, 0), now, now.Add(-SessionCredRenewGrace))
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
@@ -313,19 +365,19 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 
 // svcPassIssueRemote mints a standing pass on a core that runs on its own
 // (CRED-GATEWAY.md §6.2): the hub judged the service (its token's scope), its
-// tenant, its Codex allowance and its budget; the core writes the row beside
+// tenant, its providers and their allowance, and its budget; the core writes the row beside
 // the people's passes, on its clock, and holds it to the token that minted
 // it — the service's tokens reach the core in its pushed document
 // (svcStandingDoc), so a revoked token or a disabled service ends its passes
 // there as here. Embedded never runs this.
-func (s *Server) svcPassIssueRemote(w http.ResponseWriter, p store.SvcPrincipal, prefix, tenant, kind string, ttl time.Duration, now time.Time) {
+func (s *Server) svcPassIssueRemote(w http.ResponseWriter, p store.SvcPrincipal, prefix, tenant, kind string, providers []string, ttl time.Duration, now time.Time) {
 	if kind == "" {
 		kind = SessionCredKindH2 // as embedded: an h2 pass unless h1 is asked
 	}
 	worker := svcStandingWorkerPrefix + p.Name
 	pc, tok, err := s.cred().MintPass(credgate.Claims{Sub: p.ID, WorkerID: worker, WorkerKey: svcStandingTokenWord + prefix,
 		Machine: svcStandingMachine, Svc: p.ID, Tenant: tenant},
-		credgate.MintRequest{Providers: svcStandingProviders, TTL: ttl, Kind: kind}, now)
+		credgate.MintRequest{Providers: providers, TTL: ttl, Kind: kind}, now)
 	if err == nil && (tok == "" || pc.ID == "") {
 		err = ErrRemoteHubPass
 	}
@@ -335,7 +387,7 @@ func (s *Server) svcPassIssueRemote(w http.ResponseWriter, p store.SvcPrincipal,
 		svcRunError(w, st, code, msg)
 		return
 	}
-	s.svcAudit(p.ID, "svc.pass.issue", p.ID, "ok", "pass "+pc.ID+" (codex) until "+
+	s.svcAudit(p.ID, "svc.pass.issue", p.ID, "ok", "pass "+pc.ID+" ("+strings.Join(providers, ",")+") until "+
 		time.Unix(pc.Exp, 0).UTC().Format(time.RFC3339)+" · token "+prefix+fmt.Sprintf(" · tenant=%q", tenant), now)
 	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, pc))
 }

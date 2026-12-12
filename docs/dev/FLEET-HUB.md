@@ -2548,17 +2548,34 @@ person's session.
   `svc.run.end` (with the state and code) · `svc.run.callback` (ok · retry ·
   failed) · `svc.callback`.
 
-## A service's standing pass: Codex for a service that never ends
+## A service's standing pass: a service that never ends (Codex; Claude when opened)
 
 A long-running in-cluster service — first `svc:xiaoerge`, the WeCom agent in
 kf-bot (namespace `wecom`) — calls Codex through the cluster credential proxy
 with a pass bound to its OWN service principal, instead of a svc-run Job per
 request (`hub/api/svc_pass.go`).
 
-- **Codex only.** Inside the cluster the fleet's subscriptions serve Codex;
-  Claude keeps going through the Mac mini, never the cluster (the owner's rule).
-  The pass's providers are fixed to `["codex"]`; a request naming claude is
-  400, and the proxy refuses the pass on `/v1/proxy/anthropic/` (403).
+- **Codex by default; Claude per service.** The pass covers `["codex"]`
+  unless the operator opens ONE service to more with
+  `fleet.svc.<name>.providers` — `""` (the default) Codex alone,
+  `codex,claude`, or `claude` (a comma list of codex / claude, anything else
+  400 on the settings write; `credgate/svcproviders.go`). It is a policy key,
+  pushed to a core on its own, so the hub's `/v1/svc/pass` and the core's own
+  `pass:self` mint read the same word. A mint with no `providers` still gets
+  Codex alone (a service opened to Claude alone gets Claude); naming a provider
+  the service is not opened to is 400 (opened to `claude` alone, an explicit
+  `["codex"]` is 400 and nothing asked is Claude); every provider named needs a
+  subscription on the service's allowlist (403 `no_credential`). **For a
+  standing pass `"*"` covers Codex only**: Claude needs the allowlist
+  (`fleet.cred_allow.user.svc:<name>`, or a pass:self caller's sources) to name
+  Claude accounts — else opening the setting is 400, the mint 403 and the
+  resolve refused (`credgate.SvcStandingClaudeWhy`; service runs keep `"*"` as
+  they were). A Codex-only pass is refused on `/v1/proxy/anthropic/` (403).
+  Like the tenant list, the setting and the allowlist are re-read at every
+  verify: closing Claude stops a live pass reaching it within the proxy's cache
+  (≤ 30 s), and every renewal (hub, core, remote) keeps only the providers still
+  open — none left ⇒ 403.
+  BREAK-IT `svc-standing-claude-unasked`.
 - **Mint.** `POST /v1/svc/pass` (scope `pass:issue`) `{ttl_seconds?, kind?,
   providers?, tenant?}` → `{cred, id, principal_id, worker_id, machine, providers,
   issued_at, expires_at, renew_after}`. The pass is an ordinary session pass
@@ -2566,8 +2583,8 @@ request (`hub/api/svc_pass.go`).
   "fcp-h1"` forces h1), life ≤ `SessionCredTTL` (4 h; `ttl_seconds` 300…14400),
   claims `principal svc:<name>` · `worker_id svc-standing/<name>` · `machine
   svc-standing` · `svc <name>`, optional `tenant`, no run. Refused: passes off (503
-  `session_cred_off`), no `pass:issue` (403), no Codex subscription on the
-  service's allowlist `fleet.cred_allow.user.svc:<name>` (403 `no_credential`),
+  `session_cred_off`), no `pass:issue` (403), a provider the service is not
+  opened to (400), no subscription of a named provider on the service's allowlist `fleet.cred_allow.user.svc:<name>` (403 `no_credential`),
   the service over `fleet.svc_budget.<name>` (429 `quota_exceeded`).
 - **One service identity, separate apps.** Reuse one service token across apps;
   each app mints its own pass with `{"tenant":"app-a"}`. The optional tenant
@@ -2609,7 +2626,9 @@ request (`hub/api/svc_pass.go`).
   (`person_budget_exceeded`, not retried). Settings writes validate tenant
   names, allowlists and budget values.
   The yield rule (`fleet.svc.<name>.yield_pct`, default 80) applies at EVERY
-  new Codex request of a standing pass, not only its first bind — a run ends,
+  new Codex request of a standing pass, and at every Claude resolve (the
+  proxy's cache life, ≤ 30 s; BREAK-IT `svc-standing-claude-sticks`), not only
+  its first bind — a run ends,
   a standing service does not, so it would otherwise keep a tight account for
   good (`sessionBind`, `svcStandingWorker`). All tight ⇒ the call is refused
   (403 `no_credential`, the pool is tight), people keep the headroom.

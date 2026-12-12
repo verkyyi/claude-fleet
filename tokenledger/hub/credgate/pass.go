@@ -397,6 +397,32 @@ func (e embedded) VerifyPass(tok, wantPrincipal, wantProvider string, fresh bool
 			v.Revoked, v.Reason = true, "tenant_not_allowed: the service tenant "+c.Tenant+" is disabled"
 			return v, c
 		}
+		// What the service is opened to is live too (fleet.svc.<n>.providers,
+		// within the policy cache): a provider closed since the mint — or a
+		// renewal — no longer verifies, and Claude needs the allowlist to
+		// name its accounts (SvcStandingClaudeWhy).
+		if wantProvider != "" && hasString(c.Providers, wantProvider) {
+			open, err := e.svcStandingOpen(c.Principal)
+			if err != nil {
+				v.Reason = "hub error: " + err.Error()
+				return v, c
+			}
+			if !svcHas(open, wantProvider) {
+				v.Reason = "provider_not_open: the service is no longer opened to " + wantProvider
+				return v, c
+			}
+			if wantProvider == Claude {
+				pol, err := e.d.Hub.SourcePolicy("", c.Principal)
+				if err != nil {
+					v.Reason = "hub error: " + err.Error()
+					return v, c
+				}
+				if why := SvcStandingClaudeWhy(pol, c.Principal); why != "" {
+					v.Reason = why
+					return v, c
+				}
+			}
+		}
 	}
 	switch {
 	case row.PrincipalID != c.Principal || row.WorkerID != c.WorkerID || row.Machine != c.Machine:
@@ -547,6 +573,16 @@ func (e embedded) RenewPass(cl Claims, tok string, now time.Time) (Renewal, erro
 	iat := now.Truncate(time.Second)
 	nc := *c
 	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
+	if row.Machine == SvcStandingMachine {
+		// a standing pass keeps only what its service is still opened to
+		open, err := e.svcStandingOpen(c.Principal)
+		if err != nil {
+			return Renewal{}, err
+		}
+		if nc.Providers = SvcStandingNarrow(c.Providers, open); len(nc.Providers) == 0 {
+			return Renewal{}, refuse(http.StatusForbidden, "invalid", "the service is opened to none of this pass's providers any more")
+		}
+	}
 	ok, err := e.d.Store.RenewSessionCred(c.ID, time.Unix(nc.Exp, 0), now, now.Add(-PassRenewGrace))
 	if err != nil {
 		return Renewal{}, err
