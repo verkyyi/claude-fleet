@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -41,6 +42,10 @@ import (
 //	             fleet.fallback.bedrock, off by default — task PNWW)
 //	--anthropic-allow CCQUOTA_CREDPROXY_ANTHROPIC_ALLOW enforce: refuse a request off
 //	             AnthropicAllowSpec; anything else (default): let it through, logged
+//	--pass-rate  CCQUOTA_CREDPROXY_PASS_RATE  requests a second per session pass, per replica,
+//	             counted by the resolved pass id (Bearer and X-Api-Key alike); over it ⇒ 429
+//	             pass_rate_limited + Retry-After. 0 (default) = no limit (claude-fleet#5927)
+//	--pass-burst CCQUOTA_CREDPROXY_PASS_BURST that bucket's size (default: the rate)
 func Main(version string, args []string) error {
 	fs := flag.NewFlagSet("credproxy", flag.ExitOnError)
 	env := func(k, d string) string {
@@ -69,7 +74,12 @@ func Main(version string, args []string) error {
 	spub := fs.String("session-pub", env("CCQUOTA_CREDPROXY_SESSION_PUB", ""), "the key fcp-h2 passes are verified with (base64; default: learned from the hub)")
 	bedrock := fs.String("bedrock", env("CCQUOTA_CREDPROXY_BEDROCK_URL", ""), "the Bedrock fallback's endpoint (default: by the key's region)")
 	anthAllow := fs.String("anthropic-allow", env("CCQUOTA_CREDPROXY_ANTHROPIC_ALLOW", ""), "enforce: refuse Anthropic requests off the allow-list (default: log only)")
+	passRate := fs.Float64("pass-rate", envFloat("CCQUOTA_CREDPROXY_PASS_RATE"), "requests a second per session pass, per replica (0 = no limit)")
+	passBurst := fs.Int("pass-burst", int(envFloat("CCQUOTA_CREDPROXY_PASS_BURST")), "the per-pass bucket's size (default: the rate)")
 	_ = fs.Parse(args)
+	if *passRate < 0 || *passBurst < 0 {
+		return errors.New("credproxy: --pass-rate / --pass-burst cannot be negative")
+	}
 	pub, err := ParseSessionPub(*spub)
 	if err != nil {
 		return fmt.Errorf("credproxy: --session-pub: %w", err)
@@ -103,6 +113,8 @@ func Main(version string, args []string) error {
 		BedrockURL:   *bedrock,
 		// log only unless enforce: a request off the list is marked would_refuse
 		AnthropicAllow: *anthAllow,
+		PassRate:       *passRate,
+		PassBurst:      *passBurst,
 	})
 	if err != nil {
 		return err
@@ -120,7 +132,11 @@ func Main(version string, args []string) error {
 	defer stop()
 	errc := make(chan error, 1)
 	go func() { errc <- srv.ListenAndServe() }()
-	log.Printf("credproxy %s: serving %s · hub %s · %s · cache %s · stale %s", version, *listen, *hub, road, *cache, *stale)
+	limit := "no per-pass limit"
+	if *passRate > 0 {
+		limit = fmt.Sprintf("per pass %g/s burst %d", *passRate, *passBurst)
+	}
+	log.Printf("credproxy %s: serving %s · hub %s · %s · cache %s · stale %s · %s", version, *listen, *hub, road, *cache, *stale, limit)
 	select {
 	case err := <-errc:
 		return err
@@ -164,6 +180,15 @@ func coreSignerFromEnv(getenv func(string) string) (*CoreSigner, error) {
 }
 
 // envOrFile reads a secret from $name, or the file $name_FILE names (which wins).
+// envFloat reads a number from the environment (unset or not a number ⇒ 0).
+func envFloat(k string) float64 {
+	x, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv(k)), 64)
+	if err != nil {
+		return 0
+	}
+	return x
+}
+
 func envOrFile(name string) (string, error) { return envOrFileWith(os.Getenv, name) }
 
 func envOrFileWith(getenv func(string) string, name string) (string, error) {

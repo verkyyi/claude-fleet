@@ -249,6 +249,11 @@ type Config struct {
 	// meets (CCQUOTA_CREDPROXY_ANTHROPIC_ALLOW): AnthropicAllowEnforce refuses it
 	// (403); anything else lets it through with would_refuse on its audit line.
 	AnthropicAllow string
+	// PassRate / PassBurst limit each session pass (claude-fleet#5927):
+	// requests a second and the bucket's size, per replica, counted by the
+	// resolved pass id — Bearer and X-Api-Key alike. 0 ⇒ no limit.
+	PassRate  float64
+	PassBurst int
 }
 
 // AnthropicAllowEnforce is the AnthropicAllow that refuses (default: log only).
@@ -276,6 +281,8 @@ type Proxy struct {
 	// fbOffAt is when the hub last said the Bedrock fallback is off; it is
 	// not asked again for one CacheTTL (task PNWW). Under mu.
 	fbOffAt time.Time
+	// limit is the per-pass limiter (nil ⇒ none).
+	limit *passLimiter
 }
 
 // keyRecheck bounds how often a pass under an unknown key goes to the hub.
@@ -335,7 +342,8 @@ func New(cfg Config) (*Proxy, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Proxy{cfg: cfg, cache: map[string]*entry{}, pub: cfg.SessionPub}, nil
+	return &Proxy{cfg: cfg, cache: map[string]*entry{}, pub: cfg.SessionPub,
+		limit: newPassLimiter(cfg.PassRate, cfg.PassBurst)}, nil
 }
 
 // ParseSessionPub reads a base64 Ed25519 public key ("" = none).
@@ -687,6 +695,17 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, provider string) {
 		return
 	}
 	a.principal, a.worker, a.pass = res.Principal, res.WorkerID, res.ID
+	if p.limit != nil {
+		if k := passKey(res, pass); k != "" {
+			if ok, wait := p.limit.take(k, t0); !ok {
+				w.Header().Set("Retry-After", retryAfter(wait))
+				a.status, _ = refuseCode(w, provider, http.StatusTooManyRequests, "rate_limit_error", PassRateLimited,
+					"this session pass is over the proxy's per-pass limit; retry")
+				a.why = PassRateLimited
+				return
+			}
+		}
+	}
 	if !res.Valid && provider == Claude && res.Error == ClaudePoolUnavailable {
 		// no subscription can take it: Bedrock may, when the hub allows (PNWW)
 		if !readBody() {
