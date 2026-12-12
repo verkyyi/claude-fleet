@@ -15,22 +15,23 @@ DeepSeek profile and its `fleet-codex.sh` refuses to start.
 
 | Piece | What |
 |---|---|
-| `kustomization.yaml` | `serviceaccounts.yaml` + [`../../provisioner`](../../provisioner) + `credproxy/`; the provisioner on the mainland pool, pulling from ACR |
-| `serviceaccounts.yaml` | `fleet-user` · `fleet-job` · `fleet-credproxy` (no token) · `fleet-ops` + its read-only Role (the same specs fleet-workers already holds) |
-| `credproxy/` | `fleet-credproxy` (Service `:80` → `:8788`): `ccquota credproxy --direct`, one replica, no PDB, the hub at `https://core.tokenman.io`, its token from Secret `fleet-credproxy`. [`../ack-sz-cn-credgate-remote`](../ack-sz-cn-credgate-remote/kustomization.yaml) is the same layer asking the credential gateway core instead («切到核心») |
-| `template.json.tmpl` | the provisioner's template for `ack-sz`. It is not a kustomize resource: step 4 fills it and makes ConfigMap `fleet-provisioner` from it |
+| `kustomization.yaml` | `serviceaccounts.yaml` + [`../../provisioner`](../../provisioner); the provisioner on the mainland pool, pulling from ACR |
+| `serviceaccounts.yaml` | `fleet-user` · `fleet-job` (no token) · `fleet-ops` + its read-only Role (the same specs fleet-workers already holds) |
+| `template.json.tmpl` | the provisioner's template for `ack-sz`. It is not a kustomize resource: step 3 fills it and makes ConfigMap `fleet-provisioner` from it |
 
 What the template asks for: the managed-node image by digest, the hub, the
 StorageClass `fleet-workers-essd-retain` (encrypted ESSD PL1, `WaitForFirstConsumer`
-so the disk lands in the pool node's zone, `Retain`), the central credential
-proxy, and the CN package mirrors (`cn_mirrors`: npmmirror · node dist ·
+so the disk lands in the pool node's zone, `Retain`), the central route (the
+hub's central credential proxy, «The central route» below), and the CN package mirrors (`cn_mirrors`: npmmirror · node dist ·
 goproxy.cn · the tuna PyPI). There is no GitHub relay, because GitHub answers
 directly from this cluster. Pulls use the ACR plugin's Secret. Each pod requests
 0.5 vCPU / 3 GiB and is capped by default at `cpu=4,memory=8Gi,disk=30Gi`. It
 carries `node_selector {fleet/region: cn}` and a toleration for
 `fleet/region=cn:NoSchedule`, plus `exec_region: cn`. These three keys are new
 in `extras/managed-node/render.py` (`pod_placement`). When the template leaves
-them out, the pod renders byte for byte as before.
+them out, the pod renders byte for byte as before. `runtime_owner: sidecar`
+lets a pod follow stable in place (docs/dev/MANAGED-LINUX.md «The runtime moved
+in place»).
 
 **Not here**, on purpose:
 - No hub, Ingress or certificate.
@@ -38,8 +39,11 @@ them out, the pod renders byte for byte as before.
   their own egress guard.
 - No NetworkPolicy, because ACK's flannel enforces none. The wall is each pod's
   egress guard: render.py's `EGRESS` defaults are this cluster's DNS, pod and
-  Service ranges plus Alibaba's metadata address, and one allow line opens the
-  credential proxy's ClusterIP:80.
+  Service ranges plus Alibaba's metadata address. No allow line: nothing the pod
+  needs lives in the cluster (the central route is a public https address, which
+  the guard leaves open).
+- No credential proxy. The cluster's own `fleet-credproxy` was retired
+  («Retired: the cluster credential proxy» below).
 - No throwaway Jobs or service runs: the template has no `job` or `svc` section.
 - No door (see «Open» below).
 
@@ -53,13 +57,13 @@ The namespace is shared with the old ACK hub's layer:
 | StatefulSet `fleet-linux` (0/0) | the retired shared node | not touched |
 | ConfigMaps `fleet-private-mirrors`, `fleet-us-egress` + Secret `fleet-us-egress` | leftovers | not touched |
 | ServiceAccounts `fleet-door` · `fleet-linux` · `fleet-egress` · `fleet-npm` · `fleet-pypi` · `fleet-goproxy` | leftovers | not touched |
-| ServiceAccounts `fleet-user` · `fleet-job` · `fleet-credproxy` · `fleet-ops`, Role/RoleBinding `fleet-ops` | same spec as here | `unchanged` (server dry-run confirmed) |
+| ServiceAccounts `fleet-user` · `fleet-job` · `fleet-ops`, Role/RoleBinding `fleet-ops` | same spec as here | `unchanged` (server dry-run confirmed) |
+| ServiceAccount `fleet-credproxy` | left by the retired credential proxy | not touched (no apply uses `--prune`) |
 | `acr-credential-<md5 of the ACR host>` ×5 | the ACR password-free plugin's Secrets, refreshed by it | the VPC endpoint's is used, by name |
 
 New objects: the provisioner (SA, Role, Binding, nonce book, Service,
 Deployment, PDB), the cluster-wide `ValidatingAdmissionPolicy`
-`fleet-provisioner-template` and its binding, and `fleet-credproxy`
-(Deployment + Service). No other ValidatingAdmissionPolicy in the cluster has
+`fleet-provisioner-template` and its binding. No other ValidatingAdmissionPolicy in the cluster has
 that name. No apply ever uses `--prune`.
 
 ## Apply (a person, once)
@@ -75,9 +79,6 @@ NS=fleet-workers
 HUB=https://core.tokenman.io
 gh() { command gh "$@" -R verkyyi/claude-fleet; }
 NODE_REPO=$(gh variable get NODE_IMAGE_BUILD_REPO)   # ACR's VPC endpoint, …/fleet-managed-node
-ACR_PUSH=$(gh variable get HUB_PUSH_REPO)            # ACR's public endpoint, …/ccquota
-ECR=$(gh variable get HUB_PUSH_REPO_AWS)             # the AWS hub's image repository
-CCQUOTA_VPC=${NODE_REPO%/*}/ccquota                  # the same ACR namespace, VPC endpoint
 PULL=acr-credential-$(python3 -c 'import hashlib,sys; print(hashlib.md5(sys.argv[1].encode()).hexdigest())' "${NODE_REPO%%/*}")
 kubectl -n $NS get secret "$PULL" -o name    # must exist; it is what the overlay names
 ```
@@ -91,54 +92,23 @@ NODE_IMAGE=$NODE_REPO@$(docker buildx imagetools inspect "$NODE_REPO:$STABLE" --
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')
 ```
 
-With `FLEET_HUB_TARGET=aws-k3s`, the ccquota image goes to ECR. Set the repo
-variable `HUB_MIRROR_ACR=1` (`gh variable set HUB_MIRROR_ACR --body 1`): the
-train's `hub build` then copies each tag it pushes into ACR (`HUB_PUSH_REPO`),
-registry to registry, and goes red unless the digest matches ECR's
-([`deploy/aws/README.md`](../../../aws/README.md) «Repo variables»).
-
-Fallback, for a tag built before the variable was set or a red copy: copy the
-AWS hub's live tag into ACR by hand, with no local pull:
-
-```sh
-TAG=$(curl -fsS $HUB/version | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')   # prod-<sha7>
-aws ecr get-login-password --region us-west-2 | docker login --username AWS --password-stdin "${ECR%%/*}"
-docker login "${ACR_PUSH%%/*}"        # an ACR account that may push to the namespace
-docker buildx imagetools create --tag "$ACR_PUSH:$TAG" "$ECR:$TAG"
-docker buildx imagetools inspect "$ACR_PUSH:$TAG"   # same digest as the ECR tag
-```
-
-**2. The credential proxy's token.** The hub accepts ONE credproxy token. Copy
-the AWS hub's `CCQUOTA_FLEET_CREDPROXY_TOKEN` (Secret `ccquota-site-env` in
-fleet-hub on the box; deploy/aws/README.md «Secrets»). Keep it off argv and out of
-the repo: on the box, `kubectl -n fleet-hub get secret ccquota-site-env -o
-jsonpath='{.data.CCQUOTA_FLEET_CREDPROXY_TOKEN}'`. Here, paste that base64 value
-on stdin:
-
-```sh
-python3 -c 'import json,sys; print(json.dumps({"apiVersion":"v1","kind":"Secret","metadata":{"name":"fleet-credproxy","namespace":"fleet-workers"},"type":"Opaque","data":{"credproxy-token":sys.stdin.readline().strip()}}))' \
-  | kubectl apply -f -
-```
-
-**3. The layer**, with the two placeholders filled:
+**2. The layer**, with the image placeholder filled:
 
 ```sh
 kubectl kustomize deploy/k8s/overlays/ack-sz-cn \
-  | sed -e "s#acr.invalid/fleet/fleet-managed-node:set-by-person\$#$NODE_IMAGE#" \
-        -e "s#acr.invalid/fleet/ccquota:set-by-person\$#$CCQUOTA_VPC:$TAG#" > /tmp/ack-sz-cn.yaml
+  | sed -e "s#acr.invalid/fleet/fleet-managed-node:set-by-person\$#$NODE_IMAGE#" > /tmp/ack-sz-cn.yaml
 grep -n 'set-by-person\|acr.invalid' /tmp/ack-sz-cn.yaml && echo 'a placeholder is left' >&2
 kubectl apply --dry-run=server -f /tmp/ack-sz-cn.yaml
 kubectl apply -f /tmp/ack-sz-cn.yaml
-kubectl -n $NS rollout status deploy/fleet-credproxy
 ```
 
-The provisioner stays `ContainerCreating` until step 4 makes its ConfigMap.
+The provisioner stays `ContainerCreating` until step 3 makes its ConfigMap.
 
-**4. The provisioner's template** (+ the hub's account key) and its restart:
+**3. The provisioner's template** (+ the hub's account key) and its restart:
 
 ```sh
-CP_IP=$(kubectl -n $NS get svc fleet-credproxy -o jsonpath='{.spec.clusterIP}')
-sed -e "s#@MANAGED_NODE_IMAGE@#$NODE_IMAGE#" -e "s#@CREDPROXY_IP@#$CP_IP#" \
+CENTRAL=<the central route's host>   # «The central route» below
+sed -e "s#@MANAGED_NODE_IMAGE@#$NODE_IMAGE#" -e "s#@CRED_CENTRAL_HOST@#$CENTRAL#" \
   deploy/k8s/overlays/ack-sz-cn/template.json.tmpl > /tmp/template.json
 python3 -m json.tool /tmp/template.json >/dev/null
 curl -fsS $HUB/v1/fleet/account-key > /tmp/account.pub
@@ -148,7 +118,7 @@ kubectl -n $NS rollout restart deploy/fleet-provisioner
 kubectl -n $NS rollout status deploy/fleet-provisioner
 ```
 
-**5. fleet-ops, the cluster's link to the hub** (docs/dev/MANAGED-LINUX.md
+**4. fleet-ops, the cluster's link to the hub** (docs/dev/MANAGED-LINUX.md
 «fleet-ops»). Take a join code from the hub's admin page, then redeem it with the
 cluster's name as the hostname. The hub finds this link by `opsFor`, which is the
 pod's hostname (`ack-sz`):
@@ -166,7 +136,7 @@ kubectl -n $NS patch deploy fleet-ops --type merge -p \
 kubectl -n $NS logs deploy/fleet-ops | tail     # the agent's hello to the hub
 ```
 
-**6. The hub's settings**, on the operator's seat (`fleet hub set`, audited).
+**5. The hub's settings**, on the operator's seat (`fleet hub set`, audited).
 Turn the region on before you list the cluster. Listing a `cn` cluster is the
 switch that makes every global machine refuse DeepSeek, so do it last:
 
@@ -179,7 +149,7 @@ fleet hub set fleet.region_cn.people <principal>     # comma-separated, or *
 fleet hub set fleet.clusters aws-k3s,ack-sz          # the old list + ack-sz
 ```
 
-**7. A person's pod.** No automatic road places anyone on a `cn` cluster. The
+**6. A person's pod.** No automatic road places anyone on a `cn` cluster. The
 operator's assign names it, and with no spare ready that starts a pod of the
 person's own (`placeOnCluster`):
 
@@ -190,65 +160,53 @@ kubectl -n $NS get deploy,pod,pvc -l fleet/role=user -o wide     # on the fleet/
 
 ## Verify
 
-- `kubectl -n $NS get pods -o wide`: `fleet-credproxy`, `fleet-provisioner` ×2,
+- `kubectl -n $NS get pods -o wide`: `fleet-provisioner` ×2,
   `fleet-ops` and each `u-<nonce>` are on the `fleet/region=cn` node; the PVC is `Bound`.
-- `kubectl -n $NS logs deploy/fleet-credproxy`: no `resolve` errors. One line per
-  request (`principal`, `worker_id`, `account`, `status`) once a session runs.
 - In a pod: `kubectl -n $NS exec deploy/u-<nonce> -c fleet -- sh -c 'echo $FLEET_EXEC_REGION; grep -E "EXEC_REGION|GOPROXY|PIP_INDEX" /etc/fleet-devnet.env'`
   prints `cn`, then the region and mirror lines.
-- `kubectl -n $NS exec deploy/u-<nonce> -c fleet -- curl -sS -m 5 -o /dev/null -w '%{http_code}\n' http://fleet-credproxy.fleet-workers.svc.cluster.local/healthz` prints `200`.
-  The same against another Service's ClusterIP is refused (`Connection refused`, the guard's REJECT).
+- `kubectl -n $NS exec deploy/u-<nonce> -c fleet -- sh -c 'curl -sS -m 10 -o /dev/null -w "%{http_code}\n" -X POST $FLEET_CRED_CENTRAL_URL/v1/proxy/deepseek/v1/messages'`
+  prints `403` (the central proxy's «takes a hub session pass only») — not a connection or TLS error. A request
+  to any Service's ClusterIP is refused (`Connection refused`, the guard's REJECT).
 - The person opens a DeepSeek session there (`--model deepseek`): it answers. A
   Claude / Codex start there is refused with one line (`fleet_launch_refused region`).
 - `fleet hub get fleet.clusters` lists `ack-sz`, and the hub's `/nodes` page shows `ack-sz`'s ops link up.
 
-## 切到核心 (when the AWS hub moves to the credential gateway core)
+## The central route
 
-Once the AWS hub runs on the remote credential gateway core
-([`docs/dev/CREDGATE-CUTOVER.md`](../../../../docs/dev/CREDGATE-CUTOVER.md) B), it answers
-this proxy's resolve with 503 and new mainland sessions fail. So this proxy moves
-in the same window, right after the box's in-cluster proxy (step 5), and moves
-back with R2. It asks the core over the core's one public entry
-(`deploy/k8s/credgate/entry`, the box's `CREDGATE_ENTRY_HOST`, a Let's Encrypt
-certificate) as a caller of its own, `credproxy-sz`.
+A pod's local credential proxy sends DeepSeek to `<cred_central>/v1/proxy/deepseek`
+with the session's hub pass. `cred_central` is the hub's central credential proxy
+over a public https address: the mainland edge entry (an Ingress in this same
+cluster that forwards the whole hub site, path unchanged, to the hub and verifies
+its certificate), or the hub's own public name when the edge is not wanted — both
+route `/v1/proxy/` to the central proxy. It resolves to a public address, which the
+egress guard leaves open, so the template carries no allow line. **Inside the pod the
+name must resolve to a public IP** — not an internal SLB / VPC address, and no
+in-cluster DNS rewrite onto a ClusterIP: the guard rejects every private and
+in-cluster range, so such an answer refuses every request (a connection error, not
+the 403 the Verify step expects). The address is a
+placeholder (`@CRED_CENTRAL_HOST@`), filled at step 3; nothing is committed.
+`fleet.cred_pod_providers.ack-sz=deepseek` stays: the central proxy answers DeepSeek.
 
-**Before the window**: the caller and its Secret
-([`deploy/k8s/credgate/README.md`](../../credgate/README.md) «对外入口»). The Secret
-`fleet-workers/ccquota-credgate-credproxy` (`claims-key` · `core-key`) lives in
-THIS cluster. Check the entry from here before the window. With no key it must
-answer 401 (the core's), not 404 (no route) or a TLS error:
+## Retired: the cluster credential proxy
 
-```sh
-CG=<CREDGATE_ENTRY_HOST>
-curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://$CG/v1/fleet/credproxy/resolve   # 401
-```
+This cluster used to run its own `fleet-credproxy` (`ccquota credproxy --direct`,
+asking the hub, later the credential gateway core over the core's public entry
+as caller `credproxy-sz`). It served only the people's pods here, and none were
+running when it was retired. Taking it down, by hand (the overlay no longer renders
+it, and no apply uses `--prune`): disable the core caller `credproxy-sz` and watch
+the core's log for a day; apply the new ConfigMap (step 3) and restart the
+provisioner; delete `deploy/fleet-credproxy svc/fleet-credproxy`; a week later
+delete the Secrets `ccquota-credgate-credproxy` and `fleet-credproxy`, revoke the
+caller's keys on the core, and rotate the hub's credential-proxy token
+(`CCQUOTA_FLEET_CREDPROXY_TOKEN`): `fleet-credproxy` held a copy of it. Until the
+Secrets go, the way back is the previous commit's render of this overlay plus the
+old ConfigMap.
 
-**Step 5** (the window). Use the core's image tag (`TAG` = the AWS hub's
-`/version`). Later trains move the AWS hub and the core but not this proxy, and
-that is fine: a proxy at or above the floor (the release whose credproxy reads
-the core's `retryable`, `credproxy.Resolution.Retryable`) answers every answer
-the core marks retryable (`credgate_stale` today) with 503 + `Retry-After`; only
-a proxy below the floor reads it as 403. The floor, concretely: the image's
-commit (`prod-<sha7>`) contains claude-fleet#5923's merge commit
-(`git merge-base --is-ancestor <that merge> <sha7>`). The window's `TAG` always
-does (the last command below checks the running image is `…:$TAG`). Follow a newer tag whenever convenient
-with the same commands (a person does it; on a failed rollout,
-`kubectl -n $NS rollout undo deploy/fleet-credproxy` puts the old one back):
-
-```sh
-kubectl kustomize deploy/k8s/overlays/ack-sz-cn-credgate-remote \
-  | sed -e "s#acr.invalid/fleet/fleet-managed-node:set-by-person\$#$NODE_IMAGE#" \
-        -e "s#acr.invalid/fleet/ccquota:set-by-person\$#$CCQUOTA_VPC:$TAG#" \
-        -e "s#credgate\.example\.invalid#$CG#g" > /tmp/ack-sz-cn.yaml
-grep -n 'set-by-person\|acr.invalid\|example.invalid' /tmp/ack-sz-cn.yaml && echo 'a placeholder is left' >&2
-kubectl apply -f /tmp/ack-sz-cn.yaml
-kubectl -n $NS rollout status deploy/fleet-credproxy
-kubectl -n $NS logs deploy/fleet-credproxy | tail   # resolves 200 once a session runs
-kubectl -n $NS get deploy fleet-credproxy -o jsonpath='{..image}{"\n"}'   # …:$TAG — at or above the floor
-```
-
-**R2**: apply step 3's plain `overlays/ack-sz-cn` again. Its token is still in
-Secret `fleet-credproxy`.
+**Until the live ConfigMap is swapped** (`cred_central` still the in-cluster
+`fleet-credproxy`), this cluster's pods still depend on that proxy — and through
+it on the core's public entry: any switch window of the hub or the core in that
+time fails the first DeepSeek request of a pod started here. Swap the ConfigMap
+before such a window, or start no pod here during it.
 
 ## Rollback
 
@@ -261,13 +219,13 @@ fleet hub unset fleet.cluster_region.ack-sz; fleet hub unset fleet.cred_pod_prov
 fleet hub unset fleet.spare_max.ack-sz; fleet hub unset fleet.region_cn.people
 kubectl -n $NS delete deploy fleet-ops secret fleet-ops
 kubectl delete -f /tmp/ack-sz-cn.yaml --ignore-not-found   # also deletes the shared SAs/Role: see below
-kubectl -n $NS delete configmap fleet-provisioner secret fleet-credproxy
+kubectl -n $NS delete configmap fleet-provisioner
 ```
 
-`kubectl delete -f` also deletes `fleet-user`, `fleet-job`, `fleet-credproxy`,
+`kubectl delete -f` also deletes `fleet-user`, `fleet-job`,
 `fleet-ops` and the `fleet-ops` Role, which predate this overlay. To keep them,
-delete only the new objects: `deploy/fleet-provisioner deploy/fleet-credproxy
-svc/fleet-provisioner svc/fleet-credproxy sa/fleet-provisioner role/fleet-provisioner
+delete only the new objects: `deploy/fleet-provisioner
+svc/fleet-provisioner sa/fleet-provisioner role/fleet-provisioner
 rolebinding/fleet-provisioner cm/fleet-provisioner-nonces pdb/fleet-provisioner` and
 `validatingadmissionpolicy,validatingadmissionpolicybinding fleet-provisioner-template`.
 The StorageClass keeps (`Retain`) every home disk a destroyed pod leaves behind:
@@ -280,4 +238,4 @@ The StorageClass keeps (`Retain`) every home disk a destroyed pod leaves behind:
   would be `render.py --door --hub $HUB …` and a new LoadBalancer. The old
   `fleet-door` still points at the old hub name and is left as it is.
 - **Pool size.** One 4c16g node. Each pod requests 0.5 vCPU / 3 GiB, so after
-  the credential proxy, the provisioner and fleet-ops, about three to four pods fit.
+  the provisioner and fleet-ops, about three to four pods fit.

@@ -63,9 +63,7 @@ jobs:
           # the box's remote wiring (bootstrap.sh CREDGATE_REMOTE=1): the overlay
           # renders, and the component names only Secrets / ConfigMaps — no value
           kubectl kustomize deploy/k8s/overlays/aws-k3s-credgate-remote > /dev/null
-          kubectl kustomize deploy/k8s/overlays/ack-sz-cn-credgate-remote > /dev/null
-          bin/oss-scan.sh -- deploy/k8s/components/credgate-remote deploy/k8s/overlays/aws-k3s-credgate-remote \
-            deploy/k8s/overlays/ack-sz-cn-credgate-remote
+          bin/oss-scan.sh -- deploy/k8s/components/credgate-remote deploy/k8s/overlays/aws-k3s-credgate-remote
       - name: The core has ONE public route, and it is the proxy's four
         run: |
           set -euo pipefail
@@ -78,7 +76,7 @@ jobs:
           # hostPort on it — and the entry's match is EXACTLY the expected string
           # (whitespace aside), so a `|| PathRegexp(...)` tacked on is red.
           for o in credgate/base credgate/example credgate/entry overlays/aws-k3s overlays/aws-k3s-credgate-remote \
-                   overlays/ack-sz-cn overlays/ack-sz-cn-credgate-remote overlays/example; do
+                   overlays/ack-sz-cn overlays/example; do
             printf -- '--- # %s\n' "$o"; kubectl kustomize "deploy/k8s/$o"; printf '\n'
           done > "$RUNNER_TEMP/routes.yaml"
           python3 - "$RUNNER_TEMP/routes.yaml" <<'PY'
