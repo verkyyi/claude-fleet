@@ -1790,10 +1790,30 @@ principal and revocation checks, an untrusted machine's lease is
 machine (`fleet-node-trust.sh self`).
 
 **A trusted machine can be put on the central route without losing its trust.**
-⚠️ **Do not set it before M2** (the node's proxy reading `cred_route`): until
-then the machine would lose its subscription copies while its proxy still sends
-sessions direct, so every session would fail — the hub refuses `central` (409,
-the refusal says so) and accepts only `""`. M2 turns the write on.
+⚠️ **Not settable yet.** The node's proxy reads `cred_route` since M2
+(`Router.refresh` → `trust.json`; `candidates` sends a trusted machine on the
+central route central only), but a machine still on an older install would
+ignore it: it would lose its subscription copies while its proxy still sends
+sessions direct, and every session would fail. So the hub keeps refusing
+`central` (409, the refusal says so; `""` is always accepted) until a separate
+one-line change turns `credRouteNodeReads` on — made only once every machine
+runs a release with M2 (`fleet doctor --installs`).
+
+**Switching a machine (by a person, at a time nobody is using it):**
+
+1. `fleet doctor --installs`: the machine runs a release with M2.
+2. `fleet hub set fleet.cred_route.<machine> central`. Every node leases at
+   once (`TypeCreds`): the machine's subscription copies leave; its proxy
+   reads the route on its next refresh (≤ 300 s; `fleet-cred-proxy.sh route
+   --refresh` reads it now). The doctor's `cred` row says 路由：中心（hub 设置…）.
+3. Reopen every session on the machine. A session opened before the switch
+   holds a local credential the central proxy cannot check: its next request
+   is a 403 「…reopen the session」, never retried. A new session mints a hub
+   pass (`fleet-session-cred.sh mint` reads the same route).
+4. Roll back: `fleet hub set fleet.cred_route.<machine> ""` — the next lease
+   brings the subscriptions back, the proxy goes back to direct / relay;
+   reopen the sessions again.
+
 The operator's fleet setting `fleet.cred_route.<machine>` = `central` (or `""`,
 the road its trust gives; any other value is refused): the machine's lease
 carries the person's own GitHub row only — the hub's claims to the core say
@@ -1804,15 +1824,18 @@ agent prunes them on that lease. The write wakes every node to lease at once
 (`TypeCreds`, as a machine policy does), so the copies leave now, not at the
 next lease up to six hours later. It is the **whole machine**: every login on
 it switches together; other machines and their logins are untouched. The roster
-and `GET /v1/node/self` carry `cred_route: central`, which the node's proxy will
-read from M2 on. It matches like trust's names (the first label, either side:
+and `GET /v1/node/self` carry `cred_route: central`, which the node's proxy
+reads (M2; BREAK-IT `mac-central-leaks-direct`). It matches like trust's names (the first label, either side:
 a key written with the full host name matches the short one) on the name the
 endpoint enrolled as or the one it reports — either is enough, central being
 the narrower road. Such a login no longer counts as one the lease would serve
 (the gate's cred-ttl item). With the core on its own, `central` is accepted
 only when the core's `/version` names `lease_providers` in its `caps` — an
 older core refuses claims with an unknown field, which would fail the whole
-lease, the GitHub row too (409; a core that cannot be asked is a 503). No key:
+lease, the GitHub row too (409; a core that cannot be asked is a 503). The lease asks
+again (cached a minute): a core moved back since gets claims without the
+field and the hub narrows the answer itself, so the machine keeps its GitHub
+row. No key:
 the lease, the roster and `/v1/node/self` byte for byte as before
 (`TestCredRouteOffAddsNothing`).
 

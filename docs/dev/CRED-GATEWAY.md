@@ -511,7 +511,7 @@ P2 才真正部署和迁移，不在本文范围内。
 |---|---|---|---|
 | `fleet_principals`、`fleet_accounts`：principal 是谁、启用没有 | 声明 `sub`。停用一个人 = hub 调 `Revoke(subject)`，立即生效。 | hub 签 | 一次请求 |
 | `endpoints` + 信任级别（`fleet_trust.go`） | 声明 `machine`、`endpoint`、`trust`。核心只在**租约**和**转发机通行证**时要求 `trusted`（今天也只在这两处要求，签发通行证不要求）。 | hub 签 | 一次请求；租约本身最长 `MinTTL` |
-| `fleet_settings` 的 `fleet.cred_route.<machine>`（`fleet_cred_route.go`，机器走中心路） | 声明 `lease_providers`：只在设了 `central` 的机器的租约里出现（`["github"]`），核心只租这些来源；不设就不带这个字段，声明逐字节照旧。老核心拒认不认识的字段（整个租约失败，GitHub 行也没了），所以 hub 写 `central` 前先问核心 `/version` 的 `caps` 有没有 `lease_providers`，没有就拒写（409）、问不到就 503。整台机器的所有登录一起切。本机代理在 M2 之前不读它，所以 M2 上线前 hub 拒绝设 `central`。 | hub 签 | 一次请求 |
+| `fleet_settings` 的 `fleet.cred_route.<machine>`（`fleet_cred_route.go`，机器走中心路） | 声明 `lease_providers`：只在设了 `central` 的机器的租约里出现（`["github"]`），核心只租这些来源；不设就不带这个字段，声明逐字节照旧。老核心拒认不认识的字段（整个租约失败，GitHub 行也没了），所以 hub 写 `central` 前先问核心 `/version` 的 `caps` 有没有 `lease_providers`，没有就拒写（409）、问不到就 503。整台机器的所有登录一起切。本机代理从 M2 起读它；在每台机器都跑上带 M2 的版本之前 hub 仍拒绝设 `central`（`credRouteNodeReads`，单独一行改动打开）。租约每次都再问核心（缓存一分钟）：核心退回老版本时声明不带这个字段、由 hub 自己只留 GitHub 行。 | hub 签 | 一次请求 |
 | `fleet_settings` 的 `fleet.cred_allow.{node,user}.*`、`fleet.cred_policy.mode`、pod providers、试用 / 备用叠加、组织池子可达性 | **推送的来源策略** + 声明里的引用 `policies`。见下文。 | hub 推送，核心存 | 推送到撤回为止 |
 | `pool.paused.<acct>`、`own.paused.<owner>.<acct>` | 核心状态：`PausePool` / `PauseOwn` | hub 调用 | 持久 |
 | `hub_orgs`、`hub_pools`：池子成员、组织 | 池子成员改成核心状态（`SetSourcePool`）；组织到预算的映射由声明 `budgets` 带 | hub 调用 / 签 | 持久 / 一次请求 |

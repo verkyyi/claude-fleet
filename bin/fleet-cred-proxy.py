@@ -1683,6 +1683,10 @@ class Router:
         self.cache = os.path.join(cfg.state, "trust.json")
         c = read_json(self.cache, {})
         self.trust, self.trust_why, self.trust_ts = c.get("trust", ""), c.get("why", ""), c.get("ts", 0)
+        # the hub's fleet.cred_route.<machine> (claude-fleet M2 of #5928):
+        # "central" = this trusted machine's sessions take the central proxy;
+        # cached beside the trust, kept while the hub cannot answer
+        self.route = c.get("route", "") if c.get("route") == "central" else ""
 
     # trust ------------------------------------------------------------------
     def refresh(self, log=None):
@@ -1693,6 +1697,7 @@ class Router:
         ne = node_env(getattr(self.cfg, "node_env", None))
         hub = (ne.get("CCQUOTA_HUB_URL") or env("FLEET_HUB_URL")).rstrip("/")
         tok = ne.get("CCQUOTA_TOKEN", "")
+        route = ""
         if not hub:
             t, why = "trusted", "no hub: a standalone login"
         elif not loopback_ok(hub):
@@ -1712,6 +1717,10 @@ class Router:
                 else:
                     t = "trusted" if str(raw).lower() in ("trusted", "true", "1") else "untrusted"
                     why = "hub: %s" % raw
+                if str(body.get("cred_route") or "").lower() == "central":
+                    # the operator put this machine on the central route: no
+                    # subscription is leased to it, every session goes central
+                    route = "central"
                 if body.get("credsep_gate"):
                     # the hub leases this login no token until it is separated
                     # (issue #2295): every session goes central, as untrusted
@@ -1724,10 +1733,16 @@ class Router:
                     return self.trust
         with self.lock:
             changed = t != self.trust
-            self.trust, self.trust_why, self.trust_ts = t, why, int(time.time())
-        write_json(self.cache, {"trust": t, "why": why, "ts": self.trust_ts})
+            rchanged = route != self.route
+            self.trust, self.trust_why, self.trust_ts, self.route = t, why, int(time.time()), route
+        rec = {"trust": t, "why": why, "ts": self.trust_ts}
+        if route:
+            rec["route"] = route    # no route: the record byte for byte as before
+        write_json(self.cache, rec)
         if changed and log:
             log(ev="trust", trust=t, why=why)
+        if rchanged and log:
+            log(ev="cred_route", route=route or "-")
         return t
 
     # probe ------------------------------------------------------------------
@@ -1760,7 +1775,10 @@ class Router:
     def candidates(self, provider, has_hub_cred):
         """-> ([route, …] best first, reason)."""
         with self.lock:
-            trust, twhy = self.trust or "unknown", self.trust_why
+            trust, twhy, route = self.trust or "unknown", self.trust_why, self.route
+        if trust == "trusted" and route == "central":
+            return ["central"], "trusted + hub cred_route=central (fleet.cred_route.<machine>) → central, " \
+                "no credential file is read"
         relay = bool(self.cfg.relay_url and relay_pass(self.cfg))
         if trust != "trusted":
             return ["central"], "%s (%s) → central, no credential file is read" % (trust, twhy)
@@ -3136,6 +3154,12 @@ class Proxy(BaseHTTPRequestHandler):
             # name the router's word and its reason (issue #4623: a separated
             # login the hub gated as not_separated read only «no usable route»)
             trust, twhy = self.router.trust or "unknown", self.router.trust_why or "-"
+            if trust == "trusted" and self.router.route == "central":
+                # a session started before the machine went central holds a
+                # local credential the central proxy cannot check (M2): reopen it
+                self.log(ev="deny", sid=sid, path=path.split("?")[0], why="no usable route — cred_route central, no hub pass")
+                return self.fail(403, "this machine was put on the central route (the hub's fleet.cred_route) after this "
+                                 "session started: it has no hub session credential — reopen the session", "permission_error")
             self.log(ev="deny", sid=sid, path=path.split("?")[0], why="no usable route — trust %s (%s)" % (trust, twhy))
             return self.fail(403, "this machine routes central (untrusted) and this session has no "
                              "hub session credential (or no central proxy is configured) — trust %s: %s"
@@ -4272,6 +4296,8 @@ def ctl_handle(req, t):
                "central": cfg.central_url or "", "budget": t.budget.view(),
                "renew": dict(t.passes.stats), "hub_passes": len(t.passes.held),
                "local_creds": live_report(cfg.state, getattr(cfg, "ttl", None))}
+        if t.router.route:
+            out["cred_route"] = t.router.route   # the hub's fleet.cred_route (M2 of #5928)
         if Proxy.tenants:
             out.update(shared=True, login=t.name, logins=sorted(Proxy.tenants), user=cfg.run_user,
                        version=cfg.version)

@@ -39,6 +39,9 @@
 #   cred-central-trusted-pod   bin/fleet-cred-proxy.py (Router.leases_nothing: a pod with
 #                              nothing leased in routes central even when the hub says
 #                              trusted) — fleet-cred-proxy-selftest.sh leg D2 (#4290)
+#   mac-central-leaks-direct   bin/fleet-cred-proxy.py (Router: the hub's cred_route=central
+#                              sends a trusted machine's every session central, never
+#                              direct / relay) — fleet-cred-proxy-selftest.sh leg D3 (M2 of #5928)
 #   cred-new-login-unseparated  bin/fleet-login-new.sh (--no-credsep gone, #4675), bin/fleet-credsep.py
 #                              install (conf_ensure: no ~/.config) — issue #4607
 #   cred-existing-unseparated  bin/fleet-credsep.py machine enforce / enforced (human_logins,
@@ -832,6 +835,22 @@ drill_cred_central_trusted_pod() {
   suite_holds fleet-cred-proxy-selftest.sh 'pass "D2 trusted pod with nothing leased in' || return 1
   SECS=$(since "$t0")
   WHAT="个人 pod（不租凭据、指名中心代理）被入口判可信：代理仍走 central、不读凭据文件；租凭据的登录照旧不走 central（fleet-cred-proxy-selftest.sh 的 D2 真跑，这里按名守住）"
+}
+
+# ---- mac-central-leaks-direct (M2 of #5928): the operator put a trusted Mac on
+# the central route (the hub's fleet.cred_route.<machine>=central, which leases it
+# its GitHub row only). If its proxy still went direct or by the relay — from the
+# trust alone, a reachable probe, an old session's local credential — a session
+# would either use a subscription copy the lease is about to prune, or fail on a
+# missing file. Leg D3 drives the real proxy with the hub saying trusted +
+# cred_route=central: central only, no credential file read, a pre-switch session
+# a 403 that says reopen; the key gone → direct again.
+drill_mac_central_leaks_direct() {
+  CAP=180; local t0
+  t0=$(now)
+  suite_holds fleet-cred-proxy-selftest.sh 'pass "D3 trusted + cred_route=central' 'pass "D3 a session from before the switch' || return 1
+  SECS=$(since "$t0")
+  WHAT="可信机器被入口设 cred_route=central：代理只走 central，不走 direct / relay、不读凭据文件；切换前的会话（没有 hub 通行证）403、说要重开；去掉设置回到 direct（fleet-cred-proxy-selftest.sh 的 D3 真跑，这里按名守住）"
 }
 
 # ---- credsep-warn-cuts-creds (#4623): 2026-10-17, a separated login on one Mac WAS

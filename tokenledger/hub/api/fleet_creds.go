@@ -255,9 +255,11 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 	cl := credgate.Claims{Act: credgate.ActLease, Sub: principal,
 		Machine: host, Endpoint: ep.ID, OSUser: osUser, Trust: credgate.Trusted, Separated: true}
 	// A central-route machine (fleet.cred_route.<machine>, fleet_cred_route.go)
-	// is leased its GitHub row only; no key ⇒ the claims as before.
+	// is leased its GitHub row only; no key ⇒ the claims as before. The
+	// claims name the providers only while the core is known to read them
+	// (credRouteCoreNarrows); either way the hub narrows the answer below.
 	central := s.endpointCredRoute(ep.ID, host, trustSet) == CredRouteCentral
-	if central {
+	if central && s.credRouteCoreNarrows(r.Context()) {
 		cl.LeaseProviders = credRouteLeaseProviders
 	}
 	lease, err := s.cred().LeaseForMachine(r.Context(), cl, body.UpstreamRejected)
