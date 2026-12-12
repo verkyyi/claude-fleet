@@ -306,6 +306,9 @@ func New(cfg Config) *Server {
 		ans := map[string]any{"version": s.cfg.Version}
 		if ck, _, _ := s.keyCaller(r); ck != nil {
 			ans["id"] = s.cfg.ID
+			// what this core understands beyond the base wire (credgate.CoreCaps):
+			// the hub asks before it sends claims an older core would refuse
+			ans["caps"] = credgate.CoreCaps
 		}
 		writeJSON(w, http.StatusOK, ans)
 	}))

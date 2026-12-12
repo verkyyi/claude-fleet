@@ -1119,7 +1119,7 @@ type NodeView struct {
 	TrustSource string `json:"trust_source,omitempty"`
 	// CredRoute is "central" when the operator put this machine's sessions on
 	// the central proxy (fleet.cred_route.<machine>, fleet_cred_route.go):
-	// the node's proxy reads it off /v1/node/self; absent otherwise.
+	// the node's proxy will read it off /v1/node/self (M2); absent otherwise.
 	CredRoute string `json:"cred_route,omitempty"`
 	// Role is managed for a 托管 machine (EPIC #2329).
 	Role string `json:"role,omitempty"`

@@ -68,8 +68,8 @@ type Claims struct {
 	// (the hub's fleet.cred_route.<machine>) is leased only its person's
 	// GitHub row. Set only then, so every other lease's claims are byte for
 	// byte what they were — a core older than this field refuses claims that
-	// carry it (unknown fields are malformed), so the route is set only once
-	// the core runs this version (the box moves the core first).
+	// carry it (unknown fields are malformed), so the hub sets the route only
+	// when the core's /version names CapLeaseProviders (caps.go).
 	LeaseProviders []string `json:"lease_providers,omitempty"`
 
 	// Policies / Budgets are the keys of the pushed source policies and

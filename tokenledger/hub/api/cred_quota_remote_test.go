@@ -31,6 +31,13 @@ import (
 // handler is rebuilt so the remote-mode gates are in its chain.
 func remoteVaultCore(t *testing.T, h *harness, ref credvault.Refresher) (*store.Store, *server.Server, *httptest.Server) {
 	t.Helper()
+	return remoteVaultCoreVia(t, h, ref, nil)
+}
+
+// remoteVaultCoreVia is remoteVaultCore with the core's handler wrapped (nil:
+// as is) — an older core, a core that answers oddly.
+func remoteVaultCoreVia(t *testing.T, h *harness, ref credvault.Refresher, wrap func(http.Handler) http.Handler) (*store.Store, *server.Server, *httptest.Server) {
+	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "core.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +63,11 @@ func remoteVaultCore(t *testing.T, h *harness, ref credvault.Refresher) (*store.
 	// the checked put (#5908) probes a setup token: this core accepts every one
 	vault := &credvault.Vault{Store: st, Sealer: sealer, Refresher: ref, ProbeSetup: func(context.Context, string) error { return nil }}
 	core := server.New(server.Config{ID: "credgate-test", Store: st, Vault: vault, SessionKey: make([]byte, 32), Logf: t.Logf})
-	srv := httptest.NewServer(core)
+	var hd http.Handler = core
+	if wrap != nil {
+		hd = wrap(core)
+	}
+	srv := httptest.NewServer(hd)
 	t.Cleanup(srv.Close)
 	rem, err := credgate.NewRemote(credgate.RemoteConfig{URL: srv.URL, Key: key, CallerID: "hub", SignKey: priv, Audience: "credgate-test",
 		Retries: -1, Timeout: 5 * time.Second, Logf: t.Logf})

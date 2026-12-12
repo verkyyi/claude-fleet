@@ -1790,20 +1790,30 @@ principal and revocation checks, an untrusted machine's lease is
 machine (`fleet-node-trust.sh self`).
 
 **A trusted machine can be put on the central route without losing its trust.**
+⚠️ **Do not set it before M2** (the node's proxy reading `cred_route`): until
+then the machine would lose its subscription copies while its proxy still sends
+sessions direct, so every session would fail — the hub refuses `central` (409,
+the refusal says so) and accepts only `""`. M2 turns the write on.
 The operator's fleet setting `fleet.cred_route.<machine>` = `central` (or `""`,
 the road its trust gives; any other value is refused): the machine's lease
 carries the person's own GitHub row only — the hub's claims to the core say
 `lease_providers: ["github"]`, so no Claude / Codex subscription is leased,
 refreshed or audited as issued for it, and the hub narrows the answer again
 itself — and the copies the node still holds drop out of the answer, so its
-agent prunes them on the next lease. The roster and `GET /v1/node/self` carry
-`cred_route: central` for the node's proxy to read. It matches like trust (the
-whole name or its first label) on the name the endpoint enrolled as or the one
-it reports — either is enough, central being the narrower road. Such a login no
-longer counts as one the lease would serve (the gate's cred-ttl item). Setting
-it needs a core that knows `lease_providers` (the box moves the core before the
-hub): an older core refuses claims with an unknown field. No key: the lease,
-the roster and `/v1/node/self` byte for byte as before
+agent prunes them on that lease. The write wakes every node to lease at once
+(`TypeCreds`, as a machine policy does), so the copies leave now, not at the
+next lease up to six hours later. It is the **whole machine**: every login on
+it switches together; other machines and their logins are untouched. The roster
+and `GET /v1/node/self` carry `cred_route: central`, which the node's proxy will
+read from M2 on. It matches like trust's names (the first label, either side:
+a key written with the full host name matches the short one) on the name the
+endpoint enrolled as or the one it reports — either is enough, central being
+the narrower road. Such a login no longer counts as one the lease would serve
+(the gate's cred-ttl item). With the core on its own, `central` is accepted
+only when the core's `/version` names `lease_providers` in its `caps` — an
+older core refuses claims with an unknown field, which would fail the whole
+lease, the GitHub row too (409; a core that cannot be asked is a 503). No key:
+the lease, the roster and `/v1/node/self` byte for byte as before
 (`TestCredRouteOffAddsNothing`).
 
 **Trust rides the endpoint, not the name (claude-fleet#2214, EPIC #2329 C2).**
