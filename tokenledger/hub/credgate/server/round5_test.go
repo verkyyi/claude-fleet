@@ -92,12 +92,14 @@ func TestVersionNeedsKey(t *testing.T) {
 		return m
 	}
 	for name, key := range map[string]string{"no key": "", "a made-up key": madeUpKey("5eed0001"), "malformed": "fgk_x"} {
-		if m := get(key); m["id"] != nil {
-			t.Errorf("%s: %v carries the id", name, m)
+		if m := get(key); m["id"] != nil || m["caps"] != nil {
+			t.Errorf("%s: %v carries the id or the caps", name, m)
 		}
 	}
 	if m := get(hub.key); m["id"] != coreID {
 		t.Errorf("a known key: %v", m)
+	} else if caps, _ := m["caps"].([]any); len(caps) != len(credgate.CoreCaps) || caps[0] != credgate.CapLeaseProviders {
+		t.Errorf("a known key: caps %v, want %v", m["caps"], credgate.CoreCaps)
 	}
 }
 

@@ -99,3 +99,38 @@ func TestReplayUntil(t *testing.T) {
 		t.Fatalf("a long exp: until %v", got)
 	}
 }
+
+// A lease narrowed to some providers (the hub's fleet.cred_route.<machine>)
+// carries lease_providers through the signature; every other lease's claims
+// do not name the field at all — so a core older than it, which refuses an
+// unknown field, still verifies them.
+func TestClaimsLeaseProviders(t *testing.T) {
+	pub, priv := testSigner(t)
+	now := time.Unix(1_800_000_000, 0)
+	bh := RequestHash("POST", "/v1/gw/leases", nil)
+	c := Claims{Iss: "hub", Aud: "core-1", Iat: now.Unix(), Exp: now.Unix() + 60, JTI: "n1", Act: ActLease, BH: bh, Sub: "gh:1"}
+	want := ClaimsCheck{Pub: pub, Iss: "hub", Aud: "core-1", Act: ActLease, BH: bh, Now: now}
+	plain, err := SignClaims(priv, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _, _, err := splitClaims(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body.LeaseProviders != nil {
+		t.Fatalf("unnarrowed claims carry lease_providers: %+v", body)
+	}
+	if raw, _ := b64.DecodeString(strings.SplitN(strings.TrimPrefix(plain, ClaimsPrefix), ".", 2)[0]); strings.Contains(string(raw), "lease_providers") {
+		t.Fatalf("unnarrowed claims name the field: %s", raw)
+	}
+	c.LeaseProviders = []string{"github"}
+	tok, err := SignClaims(priv, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := VerifyClaims(tok, want)
+	if err != nil || len(got.LeaseProviders) != 1 || got.LeaseProviders[0] != "github" {
+		t.Fatal(got, err)
+	}
+}
