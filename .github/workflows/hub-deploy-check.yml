@@ -50,8 +50,8 @@ jobs:
           set -euo pipefail
           # deploy/k8s/credgate (CRED-GATEWAY.md §5): applied by a person, never by
           # the deploy job — but its base and example must render, the image keep
-          # the hub's one placeholder tag, and the core stay off any Ingress but its
-          # one public entry (credgate/entry, the next step's rule)
+          # the hub's one placeholder tag, and the core stay off any Ingress (the
+          # next step's rule)
           kubectl kustomize deploy/k8s/credgate/base > /dev/null
           kubectl kustomize deploy/k8s/credgate/example > "$RUNNER_TEMP/credgate.yaml"
           n=$(grep -c ':set-by-hub-deploy$' "$RUNNER_TEMP/credgate.yaml" || true)
@@ -63,41 +63,27 @@ jobs:
           # the box's remote wiring (bootstrap.sh CREDGATE_REMOTE=1): the overlay
           # renders, and the component names only Secrets / ConfigMaps — no value
           kubectl kustomize deploy/k8s/overlays/aws-k3s-credgate-remote > /dev/null
-          kubectl kustomize deploy/k8s/overlays/ack-sz-cn-credgate-remote > /dev/null
-          bin/oss-scan.sh -- deploy/k8s/components/credgate-remote deploy/k8s/overlays/aws-k3s-credgate-remote \
-            deploy/k8s/overlays/ack-sz-cn-credgate-remote
-      - name: The core has ONE public route, and it is the proxy's four
+          bin/oss-scan.sh -- deploy/k8s/components/credgate-remote deploy/k8s/overlays/aws-k3s-credgate-remote
+      - name: The core has NO public route
         run: |
           set -euo pipefail
-          # deploy/k8s/credgate/entry (claude-fleet#5921): an outside credential proxy
-          # reaches the core through one IngressRoute — POST, the four exact
-          # /v1/fleet/credproxy/ paths, TLS on to the core. Nothing else in any render
-          # here may expose it (#5921 review 2): no other Ingress / IngressRoute /
-          # IngressRouteTCP|UDP / Gateway API route naming it, no LoadBalancer or
-          # NodePort Service (or externalIPs) selecting its pods, no hostNetwork /
-          # hostPort on it — and the entry's match is EXACTLY the expected string
-          # (whitespace aside), so a `|| PathRegexp(...)` tacked on is red.
-          for o in credgate/base credgate/example credgate/entry overlays/aws-k3s overlays/aws-k3s-credgate-remote \
-                   overlays/ack-sz-cn overlays/ack-sz-cn-credgate-remote overlays/example; do
+          # the core is in-cluster only: its one public entry (deploy/k8s/credgate/entry,
+          # claude-fleet#5921) was retired with its one outside caller, the mainland
+          # cluster's credential proxy. Nothing in any render here may expose it
+          # (#5921 review 2): no Ingress / IngressRoute / IngressRouteTCP|UDP / Gateway
+          # API route naming it, no LoadBalancer or NodePort Service (or externalIPs)
+          # selecting its pods, no hostNetwork / hostPort on it — and the entry's
+          # directory stays gone.
+          [ ! -e deploy/k8s/credgate/entry ] || { echo "::error::credgate: deploy/k8s/credgate/entry is back — the core has no public entry"; exit 1; }
+          for o in credgate/base credgate/example overlays/aws-k3s overlays/aws-k3s-credgate-remote \
+                   overlays/ack-sz-cn overlays/example; do
             printf -- '--- # %s\n' "$o"; kubectl kustomize "deploy/k8s/$o"; printf '\n'
           done > "$RUNNER_TEMP/routes.yaml"
           python3 - "$RUNNER_TEMP/routes.yaml" <<'PY'
           import json, re, sys, yaml
-          B = chr(96)
           ROUTES = {"Ingress", "IngressRoute", "IngressRouteTCP", "IngressRouteUDP",
                     "HTTPRoute", "GRPCRoute", "TLSRoute", "TCPRoute", "UDPRoute"}
-          PATHS = " || ".join("Path(%s/v1/fleet/credproxy/%s%s)" % (B, p, B) for p in ("resolve", "rebind", "fallback", "usage"))
-          WANT = "Host(%scredgate.example.invalid%s) && Method(%sPOST%s) && (%s)" % (B, B, B, B, PATHS)
-          WANT_MW = ["ccquota-credgate-entry-addr", "ccquota-credgate-entry-limit", "ccquota-credgate-entry-body"]
-          # the entry's middlewares, values and all (#5923 review 1)
-          WANT_MW_SPEC = {
-              "ccquota-credgate-entry-addr": {"rateLimit": {"average": 2000, "period": "1s", "burst": 4000}},
-              "ccquota-credgate-entry-limit": {"rateLimit": {"average": 500, "period": "1s", "burst": 1000,
-                                                             "sourceCriterion": {"requestHeaderName": "Authorization"}}},
-              "ccquota-credgate-entry-body": {"buffering": {"maxRequestBodyBytes": 65536}},
-          }
           WORKLOADS = {"Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob", "Pod"}
-          flat = lambda s: " ".join(s.split())
           def podspec(o):
               s = o.get("spec") or {}
               if o["kind"] == "Pod": return o.get("metadata", {}).get("labels") or {}, s
@@ -116,10 +102,9 @@ jobs:
           if not core_labels: print("::error::credgate: no ccquota-credgate Deployment in any render"); sys.exit(1)
           picks_core = lambda sel: bool(sel) and any(all(l.get(k) == v for k, v in sel.items()) for l in core_labels)
           is_core_pod = lambda labels: any(labels and all(labels.get(k) == v for k, v in l.items()) for l in core_labels)
-          bad, entry = [], 0
+          bad = []
           for src, o in docs:
               kind, name, spec = o.get("kind"), o.get("metadata", {}).get("name", "?"), o.get("spec") or {}
-              core = "ccquota-credgate" in json.dumps(spec)
               if kind == "Service":
                   if picks_core(spec.get("selector") or {}) and (spec.get("type") in ("LoadBalancer", "NodePort") or spec.get("externalIPs")):
                       bad.append("%s: Service %s exposes the core's pods (%s)" % (src, name, spec.get("type") or "externalIPs"))
@@ -129,27 +114,8 @@ jobs:
                   if is_core_pod(labels) and (pod.get("hostNetwork") or "hostPort" in json.dumps(pod.get("containers", []) + pod.get("initContainers", []))):
                       bad.append("%s: %s %s runs the core's pods with hostNetwork / hostPort" % (src, kind, name))
                   continue
-              if kind == "Middleware" and src == "credgate/entry":
-                  if WANT_MW_SPEC.get(name) != spec:
-                      bad.append("credgate/entry Middleware %s is %s, want %s" % (name, spec, WANT_MW_SPEC.get(name)))
-                  continue
-              if kind not in ROUTES or not core: continue
-              if src != "credgate/entry" or kind != "IngressRoute" or name != "ccquota-credgate-entry":
-                  bad.append("%s: %s %s routes to the core" % (src, kind, name)); continue
-              entry += 1
-              rs = spec.get("routes", [])
-              if len(rs) != 1: bad.append("credgate/entry: %d routes, want 1" % len(rs)); continue
-              r = rs[0]
-              if flat(r.get("match", "")) != WANT:
-                  bad.append("credgate/entry routes %r, want exactly %r" % (flat(r.get("match", "")), WANT))
-              if [x.get("name") for x in r.get("middlewares", [])] != WANT_MW:
-                  bad.append("credgate/entry middlewares %s, want %s" % ([x.get("name") for x in r.get("middlewares", [])], WANT_MW))
-              sv = [(x.get("name"), x.get("port"), x.get("scheme")) for x in r.get("services", [])]
-              if sv != [("ccquota-credgate", 443, "https")]:
-                  bad.append("credgate/entry services %s" % sv)
-          if entry != 1: bad.append("expected one entry IngressRoute, found %d" % entry)
-          mws = {o["metadata"]["name"] for s, o in docs if s == "credgate/entry" and o.get("kind") == "Middleware"}
-          if mws != set(WANT_MW_SPEC): bad.append("credgate/entry Middlewares %s, want %s" % (sorted(mws), sorted(WANT_MW_SPEC)))
+              if kind in ROUTES and "ccquota-credgate" in json.dumps(spec):
+                  bad.append("%s: %s %s routes to the core" % (src, kind, name))
           for b in bad: print("::error::credgate: " + b)
           sys.exit(1 if bad else 0)
           PY
