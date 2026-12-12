@@ -17,12 +17,26 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
 
-// credRouteOn lets central be set for one test, as M2 will for good.
-func credRouteOn(t *testing.T) {
+// credRouteOn / credRouteOff set the hub's switch for one test.
+func credRouteOn(t *testing.T) { credRouteSet(t, true) }
+
+func credRouteOff(t *testing.T) { credRouteSet(t, false) }
+
+func credRouteSet(t *testing.T, on bool) {
 	t.Helper()
 	was := credRouteNodeReads
-	credRouteNodeReads = true
+	credRouteNodeReads = on
 	t.Cleanup(func() { credRouteNodeReads = was })
+}
+
+// Every machine runs a release whose proxy reads cred_route (M2): central is
+// settable out of the box.
+func TestCredRouteSettableByDefault(t *testing.T) {
+	if !credRouteNodeReads {
+		t.Fatal("credRouteNodeReads is off: fleet.cred_route.<machine>=central is refused")
+	}
+	h, _, _ := newVaultHarness(t)
+	putSetting(t, h, CredRoutePrefix+"mac-c", CredRouteCentral, http.StatusOK)
 }
 
 // nodeSelfRaw is /v1/node/self's body for tok's node.
@@ -162,10 +176,11 @@ func TestCredRouteOf(t *testing.T) {
 	}
 }
 
-// Until the node's proxy reads cred_route (M2), central is refused — the
-// machine would lose its subscription copies while its sessions still go
-// direct — and nothing is stored; "" is always accepted.
+// With the switch off (a release without M2 brought back), central is refused
+// — the machine would lose its subscription copies while its sessions still
+// go direct — and nothing is stored; "" is always accepted.
 func TestCredRouteRefusedUntilNodesRead(t *testing.T) {
+	credRouteOff(t)
 	h, tok, _ := newVaultHarness(t)
 	out := putSetting(t, h, CredRoutePrefix+"mac-c", CredRouteCentral, http.StatusConflict)
 	if !strings.Contains(strings.ToLower(routeJSON(out)), "m2") {

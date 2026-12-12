@@ -31,11 +31,12 @@ import (
 // are untouched.
 //
 // The node's proxy reads cred_route since M2 of the simpler-target plan
-// (bin/fleet-cred-proxy.py Router), but a machine still on an older release
-// ignores it: it would lose its subscription copies while its proxy still
-// sends sessions direct — every session fails. So the hub refuses to set
-// central until credRouteNodeReads, turned on by a one-line change of its own
-// once every machine runs a release with M2; "" is always accepted. It also refuses while the remote core does not name
+// (bin/fleet-cred-proxy.py Router); a machine still on an older release would
+// ignore it (lose its subscription copies while its proxy still sends
+// sessions direct), so the switching steps (docs/dev/FLEET-HUB.md) check the
+// machine's release first. credRouteNodeReads is the hub's switch: on since
+// every machine runs a release with M2; "" is always accepted. The hub also
+// refuses while the remote core does not name
 // credgate.CapLeaseProviders: an older core refuses claims carrying
 // lease_providers, which would fail the whole lease, the GitHub row too.
 //
@@ -52,9 +53,9 @@ const (
 )
 
 // credRouteNodeReads is whether every machine acts on cred_route=central
-// (runs a release with M2). Until then the hub refuses to set it (the refusal
-// says why); a test turns it on.
-var credRouteNodeReads = false
+// (runs a release with M2). Off, the hub refuses to set it (the refusal says
+// why) — the way back if a release without M2 ever has to return.
+var credRouteNodeReads = true
 
 // credRouteNotYet is the refusal while credRouteNodeReads is off.
 const credRouteNotYet = "fleet.cred_route.<machine>=central is not settable yet: not every machine runs a release whose proxy reads it (M2) — such a machine would lose its subscription copies while its sessions still go direct. \"\" is accepted"

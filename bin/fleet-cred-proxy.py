@@ -1410,7 +1410,7 @@ class RelayKeep:
         if not path:
             return False
         try:
-            tmp = "%s.%d.tmp" % (path, os.getpid())
+            tmp = uniq_tmp(path)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
             with os.fdopen(fd, "w") as f:
                 f.write("%s %d %s\n" % (reason, int(time.time()), jti or "-"))
@@ -1496,12 +1496,27 @@ def read_lines(p):
         return set()
 
 
+def uniq_tmp(p):
+    """A temp name beside p no other writer shares: the pid alone is not one —
+    this proxy's threads (route --refresh for every login, the 300 s tick, the
+    ctl ops) write the same file at once, and one's rename took the other's
+    half-written temp (or failed on a gone one)."""
+    return "%s.%d.%d.%s.tmp" % (p, os.getpid(), threading.get_ident(), secrets.token_hex(4))
+
+
 def write_json(p, d):
-    tmp = "%s.%d.tmp" % (p, os.getpid())
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(d, f)
-    os.replace(tmp, p)
+    tmp = uniq_tmp(p)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(d, f)
+        os.replace(tmp, p)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def read_json(p, dflt):
@@ -1684,6 +1699,7 @@ class Router:
     def __init__(self, cfg):
         self.cfg = cfg
         self.lock = threading.Lock()
+        self.wlock = threading.Lock()    # trust.json's one writer (refresh)
         self.cache = os.path.join(cfg.state, "trust.json")
         c = read_json(self.cache, {})
         self.trust, self.trust_why, self.trust_ts = c.get("trust", ""), c.get("why", ""), c.get("ts", 0)
@@ -1735,14 +1751,18 @@ class Router:
                         return self.trust
                     self.trust, self.trust_why = "unknown", "hub unreachable, nothing cached (%s)" % type(e).__name__
                     return self.trust
-        with self.lock:
-            changed = t != self.trust
-            rchanged = route != self.route
-            self.trust, self.trust_why, self.trust_ts, self.route = t, why, int(time.time()), route
-        rec = {"trust": t, "why": why, "ts": self.trust_ts}
-        if route:
-            rec["route"] = route    # no route: the record byte for byte as before
-        write_json(self.cache, rec)
+        with self.wlock:
+            # one writer of trust.json at a time, the word in memory and on
+            # disk set together: two refreshes at once (route --refresh, the
+            # tick, a prune) never leave disk saying what the proxy does not
+            with self.lock:
+                changed = t != self.trust
+                rchanged = route != self.route
+                self.trust, self.trust_why, self.trust_ts, self.route = t, why, int(time.time()), route
+                rec = {"trust": t, "why": why, "ts": self.trust_ts}
+                if route:
+                    rec["route"] = route    # no route: the record byte for byte as before
+            write_json(self.cache, rec)
         if changed and log:
             log(ev="trust", trust=t, why=why)
         if rchanged and log:
@@ -2147,7 +2167,7 @@ class Tenant:
             # one that does not is folded in by our next sync instead
             fcntl.flock(lk, fcntl.LOCK_EX)
             self.codex_sync()
-            tmp = "%s.%d.tmp" % (p, os.getpid())
+            tmp = uniq_tmp(p)
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as f:
                 json.dump(self.codex_state, f)
@@ -2702,7 +2722,7 @@ class UpstreamStats:
     def _write(self, name, text, append=False):
         p = os.path.join(self.d, name)
         flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if append else os.O_TRUNC)
-        tmp = p if append else "%s.%d.tmp" % (p, os.getpid())
+        tmp = p if append else uniq_tmp(p)
         fd = os.open(tmp, flags, 0o644)
         try:
             os.fchmod(fd, 0o644)    # every login reads it (the proxy's umask is 077)
@@ -4136,32 +4156,41 @@ def ctl_handle(req, t):
         tenant_unstore(t, kind, label)
         return {"ok": True}
     if op == "prune":
-        # a lease is what follows a cred_route write (the hub pushes TypeCreds):
-        # read the route now, BEFORE any copy goes, so a machine switched to
-        # central routes central the moment its subscriptions leave — never a
-        # window in which a session goes direct onto a missing file (M2 of #5928)
-        try:
-            t.router.refresh(t.log)
-        except Exception as e:  # the cached word holds; the prune goes on
-            t.log(ev="route_refresh_err", err=type(e).__name__)
         # the node agent's whole lease (issue #3744): every account this tenant
         # holds that the hub's latest answer no longer lists — deleted, paused
         # out of the pool, the person's row gone — goes as an `unstore` would.
         # The hub's word is the lease, and a lease never lists an account the
         # hub dropped: without this, its copy stayed and a session bound to it
         # got the upstream's 401 («OAuth token revoked · Please run /login»).
-        if not cfg.store:
-            return {"ok": False, "err": "prune: not separated (FLEET_CRED_STORE unset)"}
         keep = req.get("keep")
         if not isinstance(keep, dict) or any(not isinstance(keep.get(k, []), list) for k in POOL_FILE):
+            if not cfg.store:
+                return {"ok": False, "err": "prune: not separated (FLEET_CRED_STORE unset)"}
             return {"ok": False, "err": "prune: keep {claude: [labels], codex: [labels]}"}
+        drop = []
+        if cfg.store:
+            for kind in POOL_FILE:
+                want = {x for x in keep.get(kind) or [] if isinstance(x, str)}
+                drop += [(kind, label) for label in tenant_labels(cfg, kind) if label not in want]
+        # a cred_route write is followed by a lease (the hub pushes TypeCreds):
+        # read the route BEFORE any copy goes, so a machine switched to central
+        # routes central the moment its subscriptions leave — never a window in
+        # which a session goes direct onto a missing file (M2 of #5928). Only
+        # when the lease can be such a switch: it takes a subscription away, it
+        # leases none at all (a central machine's GitHub row only), or the
+        # machine is central now (the way back). Any other lease — one broadcast
+        # is a lease on every node — asks the hub nothing more.
+        if drop or not any(keep.get(k) for k in POOL_FILE) or t.router.central_route():
+            try:
+                t.router.refresh(t.log)
+            except Exception as e:  # the cached word holds; the prune goes on
+                t.log(ev="route_refresh_err", err=type(e).__name__)
+        if not cfg.store:
+            return {"ok": False, "err": "prune: not separated (FLEET_CRED_STORE unset)"}
         gone = []
-        for kind in POOL_FILE:
-            want = {x for x in keep.get(kind) or [] if isinstance(x, str)}
-            for label in tenant_labels(cfg, kind):
-                if label not in want:
-                    tenant_unstore(t, kind, label)
-                    gone.append("%s:%s" % (kind, label))
+        for kind, label in drop:
+            tenant_unstore(t, kind, label)
+            gone.append("%s:%s" % (kind, label))
         # a paused pool account (claude-fleet#1990) is still leased so a session
         # on it finishes; the pick starts no NEW session there
         pz = req.get("paused") if isinstance(req.get("paused"), dict) else {}

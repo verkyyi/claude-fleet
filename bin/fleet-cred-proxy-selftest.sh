@@ -374,12 +374,20 @@ nleak() { grep '"ev": "fwd"' "$SB/proxy.log" 2>/dev/null | grep -c -E '"route": 
 # the switch reaches the proxy through the lease that follows the write (the
 # hub pushes TypeCreds → the agent's `prune`), never only on the 300 s refresh:
 # central BEFORE the copies go, so no window in which a session goes direct
-python3 -I - "$FLEET_CONF_DIR/cred-proxy/ctl.sock" <<'PY' >/dev/null
+d3_prune() { # <keep json> — the agent's lease hand-off
+  python3 -I - "$FLEET_CONF_DIR/cred-proxy/ctl.sock" "$1" <<'PY' >/dev/null
 import json, socket, sys
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(30)
-s.sendall((json.dumps({"op": "prune", "keep": {"claude": ["a1", "a2", "a3"], "codex": ["a1", "a2", "a3"]}, "paused": {}}) + "\n").encode())
+s.sendall((json.dumps({"op": "prune", "keep": json.loads(sys.argv[2]), "paused": {}}) + "\n").encode())
 s.makefile().readline()
 PY
+}
+# an ordinary lease (every subscription kept) reads no route: one broadcast is
+# a lease on every node, never N reads of the roster
+d3_prune '{"claude": ["a1", "a2", "a3"], "codex": ["a1", "a2", "a3"]}'
+r=$(CP route --provider claude); case "$r" in direct*) pass "D3 a lease that changes nothing asks the hub nothing (still $r)" ;; *) fail "D3 an ordinary lease read the route: $r" ;; esac
+# the central lease: the GitHub row only, no subscription
+d3_prune '{"claude": [], "codex": []}'
 r=$(CP route --provider claude); case "$r" in central*) pass "D3 the lease hand-off (prune) read the route: central with no --refresh" ;; *) fail "D3 route claude after the lease: $r" ;; esac
 r=$(CP route --provider codex); case "$r" in central*) ;; *) fail "D3 route codex: $r" ;; esac
 CP status --json | grep -q '"trust": "trusted"' || fail "D3 the trust moved: $(CP status --json)"
@@ -415,6 +423,27 @@ rm -f "$SB/cred_route"
 r=$(CP route --refresh --provider claude); case "$r" in direct*) pass "D3 the key gone → direct again" ;; *) fail "D3 after the key went: $r" ;; esac
 grep -q '"route"' "$FLEET_CONF_DIR/cred-proxy/trust.json" 2>/dev/null && fail "D3 no route, yet the cache names one"
 CP status --json | grep -q '"cred_route"' && fail "D3 no route, yet status names one"
+# trust.json (and every write_json file) has many writers in one process —
+# route --refresh for every login, the 300 s tick, a prune: a temp name of the
+# pid alone let one thread's rename take another's half-written file
+wj=$(python3 -I - "$BIN/fleet-cred-proxy.py" "$SB/wj" <<'PY' 2>&1
+import importlib.util, json, os, sys, threading
+spec = importlib.util.spec_from_file_location("fcp", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+os.makedirs(sys.argv[2], exist_ok=True); p = os.path.join(sys.argv[2], "trust.json"); errs = []
+def w(i):
+    for k in range(200):
+        try:
+            m.write_json(p, {"trust": "trusted", "why": "x" * (i * 50), "ts": k})
+        except Exception as e:
+            errs.append(repr(e))
+ths = [threading.Thread(target=w, args=(i,)) for i in range(8)]
+[t.start() for t in ths]; [t.join() for t in ths]
+json.load(open(p)); left = [f for f in os.listdir(sys.argv[2]) if f.endswith(".tmp")]
+print("errs=%d left=%d %s" % (len(errs), len(left), (errs or [""])[0]))
+PY
+)
+[ "$wj" = "errs=0 left=0 " ] && pass "D3 trust.json: 8 threads × 200 writes, no collision, no temp left" \
+  || fail "D3 concurrent write_json: $wj"
 
 # ── DS: DeepSeek is central only (task J7BN, P0) ──────────────────────────────
 # a TRUSTED machine (its Claude goes direct): /deepseek/ still goes to the cluster's

@@ -59,7 +59,8 @@
 #   W  the hub's cred_route=central (M2 of #5928) on a machine of two logins:
 #      `route --refresh` from ONE login reads it for every login the shared proxy
 #      serves; the agent's lease hand-off (`prune`) reads it for its own login
-#      before any copy goes; " Central " (spaces, capitals) is central
+#      before any copy goes — only a lease that takes a subscription away
+#      (or leases none, or a central machine's) asks; " Central " (spaces, capitals) is central
 #   N  a login just opened (install --fresh, fleet-login-new.sh 7b) on a machine running
 #      the shared proxy joins it as a tenant; with none it gets its own, as before (#3155)
 #   I  machine install whose agent bootstrap fails AND whose way back fails too:
@@ -497,10 +498,18 @@ wa=$(route_of "$CA" -); wb=$(route_of "$CB" "$BUID")
 [ "$wa" != central ] && [ "$wb" != central ] && pass "W the key gone: both logins off central again" \
   || fail "W key gone: $wa/$wb"
 printf 'central' > "$SB/hub.state.route"
+# a lease that takes nothing away is no switch: it asks the hub nothing (one
+# broadcast is a lease on every node — never N reads of the roster for it)
+res=$(prune_as "$BUID"); wb=$(route_of "$CB" "$BUID")
+[ "$wb" != central ] && pass "W a lease that drops no subscription reads no route ($res)" \
+  || fail "W a keep-everything prune asked the hub: beta $wb ($res)"
+# one that takes a subscription away may be the switch: the route first
+mkdir -p "$SB/db/beta/codex/wgone"; printf '{}' > "$SB/db/beta/codex/wgone/auth.json"
 res=$(prune_as "$BUID"); wb=$(route_of "$CB" "$BUID"); wa=$(route_of "$CA" -)
-[ "$wb" = central ] && [ "$wa" != central ] \
+[ "$wb" = central ] && [ "$wa" != central ] && [ ! -e "$SB/db/beta/codex/wgone/auth.json" ] \
   && pass "W beta's lease hand-off (prune) read the route for beta before any copy went ($res)" \
   || fail "W prune refresh: beta $wb alpha $wa ($res)"
+rm -rf "$SB/db/beta/codex/wgone"
 rm -f "$SB/hub.state.route"; echo untrusted > "$SB/hub.state.self"   # the legs after route as before: central
 route_of "$CA" - --refresh >/dev/null; rm -f "$SB/hub.state.self" "$SB/db/alpha/node.env" "$SB/db/beta/node.env"
 kill "$(cat "$SB/hub.pid")" 2>/dev/null
