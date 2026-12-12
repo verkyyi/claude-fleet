@@ -126,10 +126,9 @@ claude-fleet#5921 第二轮核对之后的修法）。核心对「现在答不�
 只有没有这个功能的老代理（下限之前）才会把它答成 403。
 下限的判据：代理的镜像 `prod-<sha7>` 的提交**包含 claude-fleet#5923 的合并提交**
 （`git merge-base --is-ancestor <#5923 的合并提交> <sha7>` 为真；这也是 credproxy 有 `Resolution.Retryable` 的那一版）。
-切换用的 tag 一定满足：窗口脚本先查盒子的检出含这个 PR 才开始，核心的 tag 就是那趟列车的。所以集群外的代理（深圳那份）在切换时换到
-不低于下限的 tag 以后，之后列车再升 hub 和核心，它落后几个版本也不会把等一下答成拒绝；人方便时用同一条命令
-跟上即可（[`overlays/ack-sz-cn/README.md`](../overlays/ack-sz-cn/README.md)「切到核心」）。集群内的代理照旧由列车
-自动跟 hub。
+切换用的 tag 一定满足：窗口脚本先查盒子的检出含这个 PR 才开始，核心的 tag 就是那趟列车的。集群内的代理由列车
+自动跟 hub。（曾经集群外还有一份代理——深圳那份，要人手跟 tag；它已下线，深圳的 pod 走中心代理，
+[`overlays/ack-sz-cn/README.md`](../overlays/ack-sz-cn/README.md)「The central route」。）
 
 应用时把占位 tag 钉成 hub 当前的 tag（和中心代理的做法完全一样）：
 

@@ -35,7 +35,7 @@
 #                            credgate_hold, credgate_check, credgate_core_image, credgate_push_ok, credgate_entry,
 #                            ensure_secrets, apply_overlay) + bin/fleet-hub-aws-deploy.sh (restore) +
 #                            deploy/k8s/overlays/aws-k3s-credgate-remote + deploy/k8s/components/credgate-remote +
-#                            deploy/k8s/credgate/entry + deploy/k8s/overlays/ack-sz-cn-credgate-remote (2026-12-11)
+#                            deploy/k8s/credgate/entry + deploy/k8s/overlays/ack-sz-cn (2026-12-11)
 #   credproxy-entry-flood    deploy/aws/k3s-box/bootstrap.sh (credproxy_ingress) + deploy/k8s/credproxy/entry +
 #                            tokenledger/shared/credproxy/passrate.go + deploy/k8s/overlays/aws-k3s/workers/credproxy +
 #                            .github/workflows/hub-deploy-check.yml (2026-12-11)
@@ -1349,7 +1349,7 @@ drill_credgate_remote_train_reverts() {
   grep -q 'restore "$conf.prev"' "$ROOT/bin/fleet-hub-aws-deploy.sh" && grep -q 'restore "$conf.node-prev"' "$ROOT/bin/fleet-hub-aws-deploy.sh" \
     || { WHY="a rollback road copies deploy.env back without restore"; return 1; }
   if command -v kubectl >/dev/null 2>&1 && python3 -c 'import yaml' 2>/dev/null; then
-    for o in overlays/aws-k3s overlays/aws-k3s-credgate-remote overlays/ack-sz-cn overlays/ack-sz-cn-credgate-remote credgate/entry; do
+    for o in overlays/aws-k3s overlays/aws-k3s-credgate-remote overlays/ack-sz-cn credgate/entry; do
       kubectl kustomize "$ROOT/deploy/k8s/$o" \
         | python3 -c 'import json,sys,yaml; print(json.dumps([o for o in yaml.safe_load_all(sys.stdin) if o]))' > "$d/$(echo "$o" | tr / _).json" \
         || { WHY="kubectl kustomize $o"; return 1; }
@@ -1397,13 +1397,10 @@ for name, e in [("ccquota-hub", h1), ("fleet-credproxy", p1)]:
     if "/etc/credgate-ca" not in e.get("SSL_CERT_DIR", {}).get("value", ""): bad.append("%s does not trust the core's CA" % name)
 if any(i["kind"] in ("Ingress", "IngressRoute") and "credgate" in json.dumps(i.get("spec", {})) for i in on):
     bad.append("the remote overlay routes into the core (the entry is deploy/k8s/credgate/entry)")
-# the mainland proxy: as before, or the core as a caller of its own
-s0, s1 = env(dep(load("overlays/ack-sz-cn"), "fleet-credproxy"), "credproxy"), env(dep(load("overlays/ack-sz-cn-credgate-remote"), "fleet-credproxy"), "credproxy")
-if s0.get("CCQUOTA_CREDPROXY_HUB_URL", {}).get("value") != "https://core.tokenman.io" or "CCQUOTA_CREDPROXY_CALLER" in s0: bad.append("the mainland proxy's plain render changed")
-if s1.get("CCQUOTA_CREDPROXY_HUB_URL", {}).get("value") != "https://credgate.example.invalid": bad.append("mainland proxy asks %s" % s1.get("CCQUOTA_CREDPROXY_HUB_URL"))
-if s1.get("CCQUOTA_CREDPROXY_CALLER", {}).get("value") != "credproxy-sz": bad.append("mainland proxy caller %s" % s1.get("CCQUOTA_CREDPROXY_CALLER"))
-for k, want in [("CCQUOTA_FLEET_CREDPROXY_TOKEN", "ccquota-credgate-credproxy/core-key"), ("CCQUOTA_CREDPROXY_CLAIMS_KEY", "ccquota-credgate-credproxy/claims-key")]:
-    if ref(s1.get(k, {})) != want: bad.append("mainland proxy %s from %s" % (k, ref(s1.get(k, {}))))
+# the mainland cluster runs no credential proxy of its own any more (its pods use the
+# hub's central proxy over a public address): a render that brings one back is red
+if any(i["kind"] in ("Deployment", "Service") and i["metadata"]["name"] == "fleet-credproxy" for i in load("overlays/ack-sz-cn")):
+    bad.append("overlays/ack-sz-cn renders a credential proxy again")
 # the entry: one IngressRoute, POST, the four exact proxy paths, TLS on to the core under its CA
 en = load("credgate/entry")
 routes = [i for i in en if i["kind"] == "IngressRoute"]
@@ -1426,7 +1423,7 @@ print("; ".join(bad) or "ok")
 sys.exit(1 if bad else 0)
 PY
 ) || { WHY="render: $out"; return 1; }
-    rendered="；渲染一半：overlays/aws-k3s 原样（内嵌、envFrom ccquota-site-env）；aws-k3s-credgate-remote 的 hub 读 ccquota-site-env-remote、env / secretKeyRef / 卷里没有一把保险箱 / 通行证 / 转发签名 key、HUB_QUOTA=core、调用方 key / 声明 / 封存 key 来自 ccquota-credgate-hub、信核心的 CA，代理指核心；ack-sz-cn 原样，-credgate-remote 的代理是 credproxy-sz、指对外入口；入口只有一个 IngressRoute、POST、四条代理路径、按 CA 校验核心"
+    rendered="；渲染一半：overlays/aws-k3s 原样（内嵌、envFrom ccquota-site-env）；aws-k3s-credgate-remote 的 hub 读 ccquota-site-env-remote、env / secretKeyRef / 卷里没有一把保险箱 / 通行证 / 转发签名 key、HUB_QUOTA=core、调用方 key / 声明 / 封存 key 来自 ccquota-credgate-hub、信核心的 CA，代理指核心；ack-sz-cn 不再渲染深圳代理；入口只有一个 IngressRoute、POST、四条代理路径、按 CA 校验核心"
   elif [ "${GITHUB_ACTIONS:-}" = true ]; then
     WHY="render half: no kubectl / PyYAML on a CI runner — it must run here"; return 1
   else
