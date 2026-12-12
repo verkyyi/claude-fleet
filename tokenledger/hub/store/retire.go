@@ -203,6 +203,44 @@ type RetireResult struct {
 // alone happens, exactly as before. A re-run against a retired endpoint only
 // settles what is still open, and changes and records nothing when nothing is.
 func (s *Store) RetireEndpointAs(endpointID, actor, reason string, at time.Time) (RetireResult, error) {
+	return s.retireEndpointAs(endpointID, actor, reason, at, nil)
+}
+
+// NotQuietError: RetireEndpointIfQuiet found the endpoint heard from at or
+// after the cutoff — nothing was retired.
+type NotQuietError struct{ LastHeartbeat time.Time }
+
+func (e *NotQuietError) Error() string {
+	return "the endpoint was heard from at " + e.LastHeartbeat.UTC().Format(time.RFC3339)
+}
+
+// RetireEndpointIfQuiet is RetireEndpointAs only when the endpoint's roster row
+// says nothing was heard from it since quietSince — judged in the SAME
+// transaction as the retire, holding the row (SQLite: the writer lock first;
+// Postgres: FOR UPDATE), so a heartbeat or a hello landing between a caller's
+// own look and the retire cannot be retired over (claude-fleet
+// hub-return-own-twin). No roster row = never heard = quiet.
+func (s *Store) RetireEndpointIfQuiet(endpointID, actor, reason string, at, quietSince time.Time) (RetireResult, error) {
+	return s.retireEndpointAs(endpointID, actor, reason, at, func(tx *sql.Tx) error {
+		if err := s.d.claimWrites(tx, "nodes"); err != nil {
+			return fmt.Errorf("retire endpoint: %w", err)
+		}
+		var last sql.NullString
+		err := tx.QueryRow(`SELECT last_heartbeat FROM nodes WHERE endpoint_id = ?`+s.d.forUpdate(), endpointID).Scan(&last)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("retire endpoint: %w", err)
+		}
+		if t := parseNullTime(last); t != nil && !t.Before(quietSince) {
+			return &NotQuietError{LastHeartbeat: *t}
+		}
+		return nil
+	})
+}
+
+func (s *Store) retireEndpointAs(endpointID, actor, reason string, at time.Time, pre func(*sql.Tx) error) (RetireResult, error) {
 	defer s.identityChanged()
 	var out RetireResult
 	tx, err := s.write.Begin()
@@ -210,6 +248,11 @@ func (s *Store) RetireEndpointAs(endpointID, actor, reason string, at time.Time)
 		return out, fmt.Errorf("retire endpoint: %w", err)
 	}
 	defer tx.Rollback()
+	if pre != nil {
+		if err := pre(tx); err != nil {
+			return out, err
+		}
+	}
 	res, err := tx.Exec(`UPDATE endpoints SET retired_at = ?
 		WHERE endpoint_id = ? AND retired_at IS NULL`,
 		fmtTime(at.UTC()), endpointID)

@@ -389,13 +389,35 @@ class H(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization") or ""
         # the machine's token, or its signature by the key this hub took (as the fake curl)
         signed = bool(kid) and auth.startswith("FleetSig keyid=" + kid + ",")
+        twin = os.path.join(hubd, "twin")
+        if self.path == "/v1/node/retire-previous" and signed and body.get("endpoint_id") == "ep_new" and body.get("proofs"):
+            # the twin is this machine's earlier one: retired (what the real hub checks is the Go test's)
+            open(os.path.join(hubd, "retire.calls"), "a").write("%d\n" % len(body["proofs"]))
+            os.path.exists(twin) and os.remove(twin)
+            return self.answer(200, {"machine": "mac-a", "hub": "x-hub", "twins": 0, "results": [{
+                "key_id": body["proofs"][0].get("key_id"), "endpoint_id": "ep_prev", "retired": True,
+                "enrolled_at": "2026-01-01T00:00:00Z", "last_heartbeat": "2026-01-02T00:00:00Z"}]})
         if self.path != "/v1/node/login-token" or not (auth == "Bearer " + tok or signed):
             self.send_response(401); self.end_headers(); return
+        if os.path.exists(twin):  # another live root endpoint under this name (409 root_twin)
+            return self.answer(409, {"error": "another live root endpoint is enrolled as mac-a", "code": "root_twin",
+                                     "hub": "x-hub", "twins": [{"endpoint_id": "ep_prev", "enrolled_at": "2026-01-01T00:00:00Z",
+                                                                "last_heartbeat": "2026-01-02T00:00:00Z", "connected": False}]})
         open(os.path.join(hubd, "login-token.calls"), "a").write(body.get("login", "") + "\n")
         open(os.path.join(hubd, "login-token.auth"), "a").write(auth.split(" ", 1)[0] + "\n")
         out = json.dumps({"endpoint_id": "ep_l", "login": body.get("login"), "machine": "mac-a", "token": "ltok-new",
                           "hub": "x", "outcome": "issued"}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+    def do_GET(self):
+        kid = open(os.path.join(hubd, "nodekey")).read().strip()
+        auth = self.headers.get("Authorization") or ""
+        if self.path == "/v1/node/self" and kid and auth.startswith("FleetSig keyid=" + kid + ","):
+            return self.answer(200, {"endpoint_id": "ep_new", "status": "online"})
+        self.send_response(401); self.end_headers()
+    def answer(self, code, obj):
+        out = json.dumps(obj).encode()
+        self.send_response(code); self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
 s = HTTPServer(("127.0.0.1", 0), H)
 open(port_file + ".tmp", "w").write(str(s.server_address[1])); os.replace(port_file + ".tmp", port_file)
@@ -450,6 +472,23 @@ check "  … no token printed" sh -c "! printf '%s' \"\$OUT\" | grep -q 'ltok-ne
 OUT="$(${FNI_BASH:-bash} "$INST" --hub "$HUB2" 2>&1)"; RC=$?
 check "  … and again: nothing to follow, no 登录 line, the door not asked again" \
   sh -c "[ $RC = 0 ] && ! printf '%s' \"\$OUT\" | grep -q 登录 && [ \"\$(wc -l < '$HUBD/login-token.calls' | tr -d ' ')\" = 1 ]"
+# back on a hub that still holds another live root endpoint under this name
+# (409 root_twin, REPORT-3 F1): named, never retired without the operator's
+# --retire-previous (a clone holds the same name and key — #5937 review M1)
+printf 'CCQUOTA_HUB_URL=https://hub.test\nCCQUOTA_TOKEN=ltok-old\nCCQUOTA_FLEET=1\n' > "$SB/db/logins/tenant.env"
+: > "$HUBD/twin"
+OUT="$(${FNI_BASH:-bash} "$INST" --hub "$HUB2" 2>&1)"; RC=$?
+check "a 409 root_twin with no --retire-previous: 注意 旧身份 names the twin (id · enrolled · last heard · not connected) and the flag; nothing retired" \
+  sh -c "[ $RC = 0 ] && printf '%s' \"\$OUT\" | grep -q '^注意 旧身份.*409 root_twin' \
+         && printf '%s' \"\$OUT\" | grep -qF 'ep_prev：入册 2026-01-01T00:00:00Z · 最后心跳 2026-01-02T00:00:00Z · 没连着' \
+         && printf '%s' \"\$OUT\" | grep -q '加 --retire-previous 重跑' && [ -e '$HUBD/twin' ] && [ ! -e '$HUBD/retire.calls' ] \
+         && printf '%s' \"\$OUT\" | grep -q '^注意 登录.*tenant'"
+OUT="$(${FNI_BASH:-bash} "$INST" --hub "$HUB2" --retire-previous 2>&1)"; RC=$?
+check "  … with --retire-previous: ✓ 旧身份 names what was retired (enrolled · last heard), the login follows" \
+  sh -c "[ $RC = 0 ] && printf '%s' \"\$OUT\" | grep -qF '✓ 旧身份' \
+         && printf '%s' \"\$OUT\" | grep -qF 'ep_prev（入册 2026-01-01T00:00:00Z，最后心跳 2026-01-02T00:00:00Z' \
+         && [ ! -e '$HUBD/twin' ] && [ \"\$(cat '$HUBD/retire.calls')\" = 1 ] && printf '%s' \"\$OUT\" | grep -q '^✓ 登录 tenant' \
+         && grep -qx CCQUOTA_TOKEN=ltok-new '$SB/db/logins/tenant.env'"
 kill "$H2PID" 2>/dev/null; wait "$H2PID" 2>/dev/null
 # a login that cannot follow (the door is gone): a run that did not join — a
 # container's every start, a rerun — says so and goes on (exit 0, the logins
