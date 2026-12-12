@@ -1790,14 +1790,14 @@ principal and revocation checks, an untrusted machine's lease is
 machine (`fleet-node-trust.sh self`).
 
 **A trusted machine can be put on the central route without losing its trust.**
-⚠️ **Not settable yet.** The node's proxy reads `cred_route` since M2
-(`Router.refresh` → `trust.json`; `candidates` sends a trusted machine on the
-central route central only), but a machine still on an older install would
-ignore it: it would lose its subscription copies while its proxy still sends
-sessions direct, and every session would fail. So the hub keeps refusing
-`central` (409, the refusal says so; `""` is always accepted) until a separate
-one-line change turns `credRouteNodeReads` on — made only once every machine
-runs a release with M2 (`fleet doctor --installs`).
+The node's proxy reads `cred_route` since M2 (`Router.refresh` →
+`trust.json`; `candidates` sends a trusted machine on the central route central
+only). A machine still on an older install would ignore it: it would lose its
+subscription copies while its proxy still sends sessions direct, and every
+session would fail — so step 1 below checks the machine's release first. The
+hub's switch `credRouteNodeReads` is on; off, the hub refuses `central` (409,
+the refusal says so; `""` is always accepted) — the way back should a release
+without M2 ever have to return to every machine.
 
 **Switching a machine (by a person, at a time nobody is using it):**
 
