@@ -21,14 +21,14 @@ import (
 // — never one in use, never with a proof made for another endpoint, never
 // twice with one proof, never by an asker the hub would not let vouch.
 
-func rpProof(t *testing.T, k sigNode, askerID string, at time.Time) RetirePreviousProof {
+func rpProof(t *testing.T, k sigNode, hub, askerID string, at time.Time) RetirePreviousProof {
 	t.Helper()
 	b := make([]byte, 12)
 	if _, err := rand.Read(b); err != nil {
 		t.Fatal(err)
 	}
 	ts, nonce := strconv.FormatInt(at.Unix(), 10), "rp-"+hex.EncodeToString(b)
-	sig := ed25519.Sign(k.key, RetirePreviousMessage(askerID, k.id, ts, nonce))
+	sig := ed25519.Sign(k.key, RetirePreviousMessage(hub, askerID, k.id, ts, nonce))
 	return RetirePreviousProof{KeyID: k.id, TS: ts, Nonce: nonce, Sig: base64.RawURLEncoding.EncodeToString(sig)}
 }
 
@@ -73,7 +73,8 @@ func rpAudits(t *testing.T, h *harness, prefix string) int {
 
 func TestNodeRetirePrevious(t *testing.T) {
 	h := newFleetHarness(t)
-	defer func(q time.Duration) { RetirePreviousQuiet = q }(RetirePreviousQuiet)
+	defer func(q time.Duration, n int) { RetirePreviousQuiet, RetirePreviousRate = q, n }(RetirePreviousQuiet, RetirePreviousRate)
+	RetirePreviousRate = 1000
 	setHubSetting(t, h.srv, trustKey("mac-a"), TrustTrusted)
 	setHubSetting(t, h.srv, trustKey("mac-b"), TrustTrusted)
 	// mac-a was on this hub before (kOld), went elsewhere, and joins again
@@ -86,6 +87,17 @@ func TestNodeRetirePrevious(t *testing.T) {
 	if st != http.StatusConflict || !strings.Contains(body, `"code":"`+RootTwinCode+`"`) {
 		t.Fatalf("vouch beside the old endpoint = %d %s; want 409 %s", st, body, RootTwinCode)
 	}
+	// the 409 names the twin (id · enrolled · last heard) and the hub a proof
+	// must name — what the operator decides on before --retire-previous
+	var twin struct {
+		Hub   string     `json:"hub"`
+		Twins []RootTwin `json:"twins"`
+	}
+	if err := json.Unmarshal([]byte(body), &twin); err != nil || twin.Hub == "" || len(twin.Twins) != 1 ||
+		twin.Twins[0].EndpointID != "ep_mac-a-before" || twin.Twins[0].EnrolledAt.IsZero() || twin.Twins[0].LastHeartbeat == nil {
+		t.Fatalf("the 409's twins = %s", body)
+	}
+	hub := twin.Hub
 	asker := "ep_mac-a-again"
 	ok := func(p RetirePreviousProof) map[string]any {
 		return map[string]any{"endpoint_id": asker, "proofs": []RetirePreviousProof{p}}
@@ -98,10 +110,10 @@ func TestNodeRetirePrevious(t *testing.T) {
 		body       any
 		want       int
 	}{
-		{"no credential", "", ok(rpProof(t, kOld, asker, time.Now())), http.StatusUnauthorized},
-		{"the asker's bare token", "Bearer " + newTok, ok(rpProof(t, kOld, asker, time.Now())), http.StatusUnauthorized},
+		{"no credential", "", ok(rpProof(t, kOld, hub, asker, time.Now())), http.StatusUnauthorized},
+		{"the asker's bare token", "Bearer " + newTok, ok(rpProof(t, kOld, hub, asker, time.Now())), http.StatusUnauthorized},
 		{"endpoint_id not the asker's", rpSigned(t, kNew), map[string]any{"endpoint_id": "ep_mac-a-before",
-			"proofs": []RetirePreviousProof{rpProof(t, kOld, "ep_mac-a-before", time.Now())}}, http.StatusBadRequest},
+			"proofs": []RetirePreviousProof{rpProof(t, kOld, hub, "ep_mac-a-before", time.Now())}}, http.StatusBadRequest},
 		{"no proof", rpSigned(t, kNew), map[string]any{"endpoint_id": asker}, http.StatusBadRequest},
 	} {
 		if st, _, body := rpCall(t, h, c.auth, c.body); st != c.want {
@@ -110,10 +122,11 @@ func TestNodeRetirePrevious(t *testing.T) {
 	}
 
 	// proofs that are refused, each leaving the old endpoint live
-	stale := rpProof(t, kOld, asker, time.Now().Add(-5*time.Minute))
-	forOther := rpProof(t, kOld, "ep_mac-b-root", time.Now()) // made for another asker
-	notTwin := rpProof(t, kB, asker, time.Now())              // mac-b's key: no endpoint of mac-a
-	own := rpProof(t, kNew, asker, time.Now())
+	stale := rpProof(t, kOld, hub, asker, time.Now().Add(-5*time.Minute))
+	forOther := rpProof(t, kOld, hub, "ep_mac-b-root", time.Now()) // made for another asker
+	notTwin := rpProof(t, kB, hub, asker, time.Now())              // mac-b's key: no endpoint of mac-a
+	own := rpProof(t, kNew, hub, asker, time.Now())
+	otherHub := rpProof(t, kOld, "https://another-hub.invalid", asker, time.Now()) // made for another hub
 	for _, c := range []struct {
 		name string
 		p    RetirePreviousProof
@@ -121,6 +134,7 @@ func TestNodeRetirePrevious(t *testing.T) {
 	}{
 		{"a stale proof", stale, "outside"},
 		{"a proof made for another endpoint", forOther, "bad signature"},
+		{"a proof made for another hub", otherHub, "bad signature"},
 		{"another machine's key", notTwin, "no live root endpoint"},
 		{"the asker's own key", own, "asker's own"},
 	} {
@@ -132,7 +146,7 @@ func TestNodeRetirePrevious(t *testing.T) {
 
 	// the old endpoint was heard from a moment ago (enrollAs beats): a key
 	// retires nothing that may be in use
-	fresh := rpProof(t, kOld, asker, time.Now())
+	fresh := rpProof(t, kOld, hub, asker, time.Now())
 	if st, out, body := rpCall(t, h, rpSigned(t, kNew), ok(fresh)); st != http.StatusConflict || !strings.Contains(out.Results[0].Why, "heard from") {
 		t.Fatalf("a recently heard endpoint = %d %s", st, body)
 	}
@@ -140,7 +154,7 @@ func TestNodeRetirePrevious(t *testing.T) {
 	RetirePreviousQuiet = 0
 	fake := &nodeConn{}
 	h.srv.nodes.put("ep_mac-a-before", fake)
-	if st, out, body := rpCall(t, h, rpSigned(t, kNew), ok(rpProof(t, kOld, asker, time.Now()))); st != http.StatusConflict ||
+	if st, out, body := rpCall(t, h, rpSigned(t, kNew), ok(rpProof(t, kOld, hub, asker, time.Now()))); st != http.StatusConflict ||
 		!strings.Contains(out.Results[0].Why, "connected") {
 		t.Fatalf("a connected endpoint = %d %s", st, body)
 	}
@@ -161,7 +175,7 @@ func TestNodeRetirePrevious(t *testing.T) {
 		if err := h.srv.Store.SetEndpointTrust("ep_"+c.label, c.trust, src); err != nil {
 			t.Fatal(err)
 		}
-		p := rpProof(t, kOld, "ep_"+c.label, time.Now())
+		p := rpProof(t, kOld, hub, "ep_"+c.label, time.Now())
 		if st, _, body := rpCall(t, h, rpSigned(t, kT), map[string]any{"endpoint_id": "ep_" + c.label, "proofs": []RetirePreviousProof{p}}); st != http.StatusForbidden {
 			t.Fatalf("%s = %d %s; want 403", c.label, st, body)
 		}
@@ -171,7 +185,7 @@ func TestNodeRetirePrevious(t *testing.T) {
 	}
 	// a later endpoint is never "previous": the old one cannot retire the new
 	if st, out, body := rpCall(t, h, rpSigned(t, kOld), map[string]any{"endpoint_id": "ep_mac-a-before",
-		"proofs": []RetirePreviousProof{rpProof(t, kNew, "ep_mac-a-before", time.Now())}}); st != http.StatusConflict ||
+		"proofs": []RetirePreviousProof{rpProof(t, kNew, hub, "ep_mac-a-before", time.Now())}}); st != http.StatusConflict ||
 		!strings.Contains(out.Results[0].Why, "enrolled after") {
 		t.Fatalf("retiring a later endpoint = %d %s", st, body)
 	}
@@ -182,11 +196,15 @@ func TestNodeRetirePrevious(t *testing.T) {
 	if refused == 0 {
 		t.Fatal("a verified, refused proof left no audit line")
 	}
+	if rpAudits(t, h, "REJECTED") < 3 { // stale · another endpoint · another hub
+		t.Fatal("a proof rejected before its signature was checked left no audit line")
+	}
 
 	// the machine's own proof: retired, the vouch door answers again
-	good := rpProof(t, kOld, asker, time.Now())
+	good := rpProof(t, kOld, hub, asker, time.Now())
 	st, out, body := rpCall(t, h, rpSigned(t, kNew), ok(good))
-	if st != http.StatusOK || len(out.Results) != 1 || !out.Results[0].Retired || out.Results[0].EndpointID != "ep_mac-a-before" || out.Twins != 0 {
+	if st != http.StatusOK || len(out.Results) != 1 || !out.Results[0].Retired || out.Results[0].EndpointID != "ep_mac-a-before" || out.Twins != 0 ||
+		out.Results[0].LastHeartbeat == nil || out.Results[0].EnrolledAt == nil {
 		t.Fatalf("own earlier endpoint = %d %s", st, body)
 	}
 	if _, err := h.srv.Store.LiveEndpoint("ep_mac-a-before"); err == nil {
@@ -202,6 +220,11 @@ func TestNodeRetirePrevious(t *testing.T) {
 	st, lt, body := loginTokenCall(t, h, signedAsk(t, kNew), http.MethodPost, gina)
 	if st != http.StatusOK || lt.Machine != "mac-a" {
 		t.Fatalf("vouch after the retire = %d %s", st, body)
+	}
+	// the rate: an asker past it is refused before any proof is read
+	RetirePreviousRate = 1
+	if st, _, body := rpCall(t, h, rpSigned(t, kNew), ok(rpProof(t, kOld, hub, asker, time.Now()))); st != http.StatusTooManyRequests {
+		t.Fatalf("past the rate = %d %s; want 429", st, body)
 	}
 }
 

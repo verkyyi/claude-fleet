@@ -82,7 +82,7 @@ func (s *Server) handleNodeAdminToken(w http.ResponseWriter, r *http.Request) {
 	// program enrolled under that name (machineVouch, not strict — a machine
 	// that joined before trusted codes keeps its seat).
 	if code, why := s.machineVouch(r, ep, host, false); code != 0 {
-		vouchRefuse(w, code, why)
+		s.vouchRefuse(w, r, ep, host, code, why)
 		return
 	}
 	var req struct {

@@ -375,11 +375,14 @@ PY
 
 # hub-return-own-twin (REPORT-3 F1): a machine comes back to a hub it was on
 # before; its earlier root endpoint is still live there, so every vouching door
-# answers 409 root_twin. The machine retires ITS OWN earlier endpoint with the key
-# it set aside (machine.key.old-<unix>), the proof bound to the new endpoint, a
+# answers 409 root_twin (naming the twin). Only with the operator's
+# --retire-previous (a clone holds the same name and key — #5937 review M1) does
+# the machine retire ITS OWN earlier endpoint with the key it set aside
+# (machine.key.old-<unix>), the proof bound to this hub, the new endpoint, a
 # time and a nonce — and a stolen old key must not retire the real machine:
-# untrusted asker, a proof for another endpoint, a replay, a connected or
-# recently heard endpoint, a later one, another machine's key are all refused.
+# untrusted asker, a proof for another endpoint or hub, a replay, a connected or
+# recently heard endpoint (judged in the retire's own transaction), a later one,
+# another machine's key are all refused.
 drill_hub_return_own_twin() {
   CAP=120
   local t0 gohalf f
@@ -387,11 +390,15 @@ drill_hub_return_own_twin() {
   f="$ROOT/tokenledger/hub/api/fleet_retire_previous.go"
   grep -q '^func TestNodeRetirePrevious(' "$ROOT/tokenledger/hub/api/fleet_retire_previous_test.go" 2>/dev/null \
     || { WHY="the hub half's test TestNodeRetirePrevious is gone"; return 1; }
-  grep -q 'RetirePreviousMessage(ep.ID, p.KeyID' "$f" \
-    || { WHY="a proof is no longer bound to the asking endpoint"; return 1; }
+  grep -q 'RetirePreviousMessage(hub, ep.ID, p.KeyID' "$f" \
+    || { WHY="a proof is no longer bound to this hub and the asking endpoint"; return 1; }
+  grep -q 'RetireEndpointIfQuiet(old.ID' "$f" \
+    || { WHY="the quiet check no longer rides the retire's own transaction"; return 1; }
+  grep -q 'retire="--retire-previous" in rest' "$BIN/fleet-node-supervisor.py" && grep -q 'if not retire:' "$BIN/fleet-node-supervisor.py" \
+    || { WHY="follow-hub retires a twin without the operator's --retire-previous"; return 1; }
   grep -q 'SpendSigNonce(p.KeyID, p.Nonce' "$f" \
     || { WHY="a proof's nonce is no longer spent (a replay would retire again)"; return 1; }
-  grep -q 's.nodes.get(old.ID)' "$f" && grep -q 'RetirePreviousQuiet' "$f" \
+  grep -q 's.nodes.get(old.ID)' "$f" && grep -q 'RetirePreviousQuiet' "$f" && grep -q 'retirePreviousAllow(ep.ID' "$f" \
     || { WHY="a connected / recently heard endpoint is no longer spared"; return 1; }
   grep -q 's.machineTrusted(host' "$f" && grep -q 'TrustSourceJoinCode' "$f" \
     || { WHY="the asker is no longer held to a trusted machine and a trusted code"; return 1; }
@@ -400,9 +407,9 @@ drill_hub_return_own_twin() {
   grep -q '"fleet-retire-previous-v1"' "$f" && grep -q 'RETIRE_LINE = "fleet-retire-previous-v1"' "$BIN/fleet_node_sig.py" \
     || { WHY="the hub and the machine sign different proof lines"; return 1; }
   gohalf="此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestNodeRetirePrevious"
-  go_half '^(TestNodeRetirePrevious|TestNodeLoginTokenRole)$' ./hub/api; case $? in 0) gohalf="go test：双 root 时担保门答 409 root_twin；没签名 · 别的端点号 · 过期 · 为别的端点签的证明 · 别台机器的钥匙 · 自己的钥匙 · 刚有心跳 · 连着 · 不可信 · 普通码 · 晚入册的都拒（验过签的拒也记审计）；成功撤一个、记一行审计、重放拒、之后担保门放行；托管机器上新登录的 role 为 managed" ;; 1) return 1 ;; esac
+  go_half '^(TestNodeRetirePrevious|TestNodeLoginTokenRole)$' ./hub/api; case $? in 0) gohalf="go test：双 root 时担保门答 409 root_twin（列出那个端点的入册时间、最后心跳）；没签名 · 别的端点号 · 过期 · 为别的端点 / 别的入口签的证明 · 别台机器的钥匙 · 自己的钥匙 · 刚有心跳 · 连着 · 不可信 · 普通码 · 晚入册的都拒（验签前后的拒都记审计）；成功撤一个、记一行审计、重放拒、超速 429、之后担保门放行；托管机器上新登录的 role 为 managed" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
-  WHAT="回到旧入口时，机器用换下的旧钥匙证明是同一台，撤掉自己以前的 root endpoint、登录跟过去；偷来的旧钥匙撤不掉在用的真机器：${gohalf}（两台真入口：bin/hub-switch-rejoin-e2e-selftest.sh H）"
+  WHAT="回到旧入口时，操作员加 --retire-previous 才让机器用换下的旧钥匙证明是同一台、撤掉自己以前的 root endpoint、登录跟过去（不加只列出那个端点）；偷来的旧钥匙撤不掉在用的真机器：${gohalf}（两台真入口：bin/hub-switch-rejoin-e2e-selftest.sh H）"
 }
 
 # admin-handover-cut-op (#3725): hand the admin login's old agent over at the wrong

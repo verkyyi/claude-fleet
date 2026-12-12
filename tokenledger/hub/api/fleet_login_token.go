@@ -80,7 +80,7 @@ func (s *Server) machineVouch(r *http.Request, ep *store.Endpoint, host string, 
 		return http.StatusInternalServerError, err.Error()
 	}
 	if dup {
-		return http.StatusConflict, "another live root endpoint is enrolled as " + firstLabel(host) + " — the operator retires the stale one (/nodes), or this machine proves it is its own earlier one (" + RetirePreviousNodePath + "), before it vouches for anything"
+		return http.StatusConflict, "another live root endpoint is enrolled as " + firstLabel(host) + " — the operator retires the stale one (/nodes), or, when its operator says it is this machine's own earlier one, the machine proves it (install --retire-previous, " + RetirePreviousNodePath + ") — before it vouches for anything"
 	}
 	return 0, ""
 }
@@ -90,10 +90,45 @@ func (s *Server) machineVouch(r *http.Request, ep *store.Endpoint, host string, 
 // (its own earlier endpoint, proved by the key it set aside), else the operator.
 const RootTwinCode = "root_twin"
 
-// vouchRefuse writes machineVouch's refusal; its 409 carries RootTwinCode.
-func vouchRefuse(w http.ResponseWriter, code int, why string) {
+// RootTwin is one live root endpoint under the asker's machine name, as the
+// 409 root_twin names it: enough for an operator (or the machine's install) to
+// decide whether it is this machine's own earlier one before retiring it.
+type RootTwin struct {
+	EndpointID    string     `json:"endpoint_id"`
+	EnrolledAt    time.Time  `json:"enrolled_at"`
+	LastHeartbeat *time.Time `json:"last_heartbeat,omitempty"`
+	Connected     bool       `json:"connected"`
+}
+
+// rootTwins lists the live root endpoints enrolled as host besides ep.
+func (s *Server) rootTwins(ep *store.Endpoint, host string) []RootTwin {
+	ids, err := s.Store.MachineProgramsEnrolledAs(ep.ID, host)
+	if err != nil {
+		return nil
+	}
+	out := make([]RootTwin, 0, len(ids))
+	for _, id := range ids {
+		t := RootTwin{EndpointID: id, Connected: s.nodes.get(id) != nil}
+		if e, err := s.Store.LiveEndpoint(id); err == nil {
+			t.EnrolledAt = e.EnrolledAt.UTC()
+		}
+		if n := s.nodeRow(id); n != nil && n.LastHeartbeat != nil {
+			hb := n.LastHeartbeat.UTC()
+			t.LastHeartbeat = &hb
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// vouchRefuse writes machineVouch's refusal. Its 409 carries RootTwinCode, the
+// twins (id · enrolled · last heard · connected) and the hub's own address as
+// a retire proof must name it (RetirePreviousMessage) — the machine retires
+// one only when its operator said so (install --retire-previous).
+func (s *Server) vouchRefuse(w http.ResponseWriter, r *http.Request, ep *store.Endpoint, host string, code int, why string) {
 	if code == http.StatusConflict {
-		writeJSON(w, code, map[string]string{"error": why, "code": RootTwinCode})
+		writeJSON(w, code, map[string]any{"error": why, "code": RootTwinCode,
+			"twins": s.rootTwins(ep, host), "hub": s.nodeHubURL(r)})
 		return
 	}
 	httpError(w, code, why)
@@ -153,7 +188,7 @@ func (s *Server) handleNodeLoginToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if code, why := s.machineVouch(r, ep, host, true); code != 0 {
-		vouchRefuse(w, code, why)
+		s.vouchRefuse(w, r, ep, host, code, why)
 		return
 	}
 	now := s.joinNow()
