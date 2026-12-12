@@ -335,7 +335,8 @@ PY
     && ls "$h/.config/claude-fleet/fleet.conf.bak-rejoin-"* >/dev/null 2>&1 \
     || { kill "$pid" 2>/dev/null; WHY="the login's fleet.conf did not follow: $(cat "$h/.config/claude-fleet/fleet.conf")"; return 1; }
   ! printf '%s' "$out" | grep -q 'ltok-new' || { kill "$pid" 2>/dev/null; WHY="the rejoin printed the token"; return 1; }
-  [ "$(ls "$h/.config/claude-fleet/" | grep -c '^fleet.conf.bak-rejoin-')" = 2 ] && [ -e "$h/.config/claude-fleet/fleet.conf.bak-rejoin-1000000003" ] \
+  n=0; for b in "$h/.config/claude-fleet/fleet.conf.bak-rejoin-"*; do [ -e "$b" ] && n=$((n + 1)); done
+  [ "$n" = 2 ] && [ -e "$h/.config/claude-fleet/fleet.conf.bak-rejoin-1000000003" ] \
     || { kill "$pid" 2>/dev/null; WHY="the .bak-rejoin files were not cut to the newest 2: $(ls "$h/.config/claude-fleet")"; return 1; }
   # a login's fleet.conf that is a LINK (to a file holding a token): never
   # followed, never copied into a .bak, never rewritten — the edit runs as the

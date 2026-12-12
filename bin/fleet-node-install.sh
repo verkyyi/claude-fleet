@@ -568,7 +568,8 @@ else
              || { ! grep -q '"code"' "$WORK/key.reg" 2>/dev/null && grep -q 'registered to another endpoint' "$WORK/key.reg" 2>/dev/null; }; }; then
           oldkey="$MKEY.old-$(date +%s)"
           mv "$MKEY" "$oldkey" || fail 机器钥匙 "挪不开 ${MKEY}"
-          { [ ! -e "$MKEY.ok" ] || mv "$MKEY.ok" "$oldkey.ok"; } || fail 机器钥匙 "挪不开 ${MKEY}.ok"
+          { [ ! -e "$MKEY.ok" ] || mv "$MKEY.ok" "$oldkey.ok"; } \
+            || { mv "$oldkey" "$MKEY" 2>/dev/null; fail 机器钥匙 "挪不开 ${MKEY}.ok（钥匙已放回 ${MKEY}）"; }
           # put back: the old key AND its .ok (the hub it was confirmed with)
           putback() {
             rm -f "$MKEY" "$MKEY.ok"; mv "$oldkey" "$MKEY" 2>/dev/null
@@ -587,7 +588,15 @@ else
           fi
           rm -f "$oldkey.ok"   # the old key's word was for its own hub; this hub took the new one
           # a set-aside key is a private key: the newest 2 kept, older ones gone
-          for k in $(ls "$MKEY".old-* 2>/dev/null | grep -v '[.]ok$' | sort -r | tail -n +3); do rm -f "$k" "$k.ok"; done
+          # (the glob is in name order — old-<unix> — so oldest first)
+          n=0
+          for k in "$MKEY".old-*; do case "$k" in *.ok) ;; *) [ -e "$k" ] && n=$((n + 1)) ;; esac; done
+          for k in "$MKEY".old-*; do
+            [ "$n" -gt 2 ] || break
+            case "$k" in *.ok) continue ;; esac
+            [ -e "$k" ] || continue
+            rm -f "$k" "$k.ok"; n=$((n - 1))
+          done
           printf '  机器钥匙：入口把旧钥匙记在本机以前的身份上（409 key_taken），旧的挪到 %s，换一把新的\n' "$oldkey"
         fi
         [ "$code" = 200 ] || fail 机器钥匙 "入口答 HTTP ${code}：$(head -c 200 "$WORK/key.reg" 2>/dev/null)"

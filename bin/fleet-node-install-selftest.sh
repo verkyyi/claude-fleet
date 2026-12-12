@@ -433,7 +433,8 @@ printf '%s\n' "$(python3 -I "$BIN/fleet_node_sig.py" keyid "$SB/db/machine.key")
 # two keys set aside by earlier switches: with this one, only the newest 2 stay
 for t in 1000000001 1000000002; do echo "seed-$t" > "$SB/db/machine.key.old-$t"; echo "x $t" > "$SB/db/machine.key.old-$t.ok"; done
 OUT="$(${FNI_BASH:-bash} "$INST" --hub "$HUB2" 2>&1)"; RC=$?
-newest="$(ls "$SB"/db/machine.key.old-* 2>/dev/null | grep -v '[.]ok$' | sort | tail -n 1)"
+newest=""
+for k in "$SB"/db/machine.key.old-*; do case "$k" in *.ok) ;; *) [ -e "$k" ] && newest="$k" ;; esac; done
 check "✓ 机器钥匙 after the 409 key_taken: the old key set aside as machine.key.old-*, a new one registered" \
   sh -c "[ $RC = 0 ] && printf '%s' \"\$OUT\" | grep -q 'key_taken' && [ -n '$newest' ] \
          && [ \"\$(cat '$newest')\" = '$oldkey' ] && [ \"\$(cat '$SB/db/machine.key')\" != '$oldkey' ] \
