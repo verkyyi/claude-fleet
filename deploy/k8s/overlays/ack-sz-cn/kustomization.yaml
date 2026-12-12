@@ -4,12 +4,10 @@
 # no hub here (the hub is ../aws-k3s/hub on the EC2 box). Applied by a person
 # (README.md), never by hub-deploy or the release train.
 #
-#   serviceaccounts.yaml  the accounts render.py's pods and the credential proxy
-#                         run as, and fleet-ops' read-only Role
+#   serviceaccounts.yaml  the accounts render.py's pods run as, and fleet-ops'
+#                         read-only Role
 #   ../../provisioner     fleet-provisioner, its Role, nonce book and the
 #                         cluster-wide admission policy (render.py's template)
-#   credproxy/            the cluster credential proxy (fleet-credproxy:80),
-#                         --direct, asking the AWS hub over its public address
 #   template.json.tmpl    the provisioner's template (NOT a resource: the README
 #                         fills it and makes ConfigMap fleet-provisioner from it)
 #
@@ -18,12 +16,13 @@
 # provisioner template (node_selector / tolerations), the rest by the patches
 # below. No NetworkPolicy: ACK's flannel enforces none, so a person's pod is
 # walled by its own egress guard (render.py EGRESS — whose defaults ARE this
-# cluster's ranges) plus one allow line, the credential proxy's ClusterIP.
+# cluster's ranges). No credential proxy runs here any more: a pod's central
+# route is the hub's central proxy, reached over a public address (README.md
+# «The central route»), which the guard leaves open — so no allow line.
 #
 # Placeholders the README's apply replaces in the render (no registry, address
 # or secret is committed):
 #   acr.invalid/fleet/fleet-managed-node:set-by-person  the managed-node image, by digest
-#   acr.invalid/fleet/ccquota:set-by-person             the ccquota image, the AWS hub's tag
 #
 # Image pulls: the ACR password-free plugin's own Secret for the VPC endpoint,
 # acr-credential-<md5 of the registry VPC endpoint host> — kept fresh
@@ -33,7 +32,6 @@ kind: Kustomization
 resources:
   - serviceaccounts.yaml
   - ../../provisioner
-  - credproxy
 images:
   - name: fleet-provisioner-image
     newName: acr.invalid/fleet/fleet-managed-node

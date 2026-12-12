@@ -925,7 +925,7 @@ class LinuxNode(unittest.TestCase):
         # the Shenzhen overlay's own template (deploy/k8s/overlays/ack-sz-cn/template.json.tmpl)
         # makes such a pod through the provisioner, on the mainland pool, sized as it says
         text = (BIN.parent / 'deploy/k8s/overlays/ack-sz-cn/template.json.tmpl').read_text()
-        conf = json.loads(text.replace('@MANAGED_NODE_IMAGE@', IMG).replace('@CREDPROXY_IP@', '192.0.2.10'))
+        conf = json.loads(text.replace('@MANAGED_NODE_IMAGE@', IMG).replace('@CRED_CENTRAL_HOST@', 'edge.example.invalid'))
         self.assertEqual((conf['cluster'], conf['user_pod']['exec_region']), ('ack-sz', 'cn'))
 
         class API:
@@ -944,7 +944,10 @@ class LinuxNode(unittest.TestCase):
         self.assertIn({'name': 'FLEET_EXEC_REGION', 'value': 'cn'}, ps['containers'][0]['env'])
         self.assertIn({'name': 'FLEET_CN_MIRRORS', 'value': '1'}, ps['containers'][0]['env'])
         self.assertEqual(ps['containers'][0]['resources']['limits']['memory'], '8Gi')
-        self.assertIn('-A OUTPUT -d 192.0.2.10/32 -p tcp -m tcp --dport 80 -j ACCEPT', ps['initContainers'][0]['command'][-1])
+        # no credential proxy in the cluster any more: the central route is a public
+        # https address, which the guard leaves open — so it lets nothing extra through
+        self.assertIn({'name': 'FLEET_CRED_CENTRAL_URL', 'value': 'https://edge.example.invalid'}, ps['containers'][0]['env'])
+        self.assertNotIn('--dport 80 -j ACCEPT', ps['initContainers'][0]['command'][-1])
         n = module('fleet-node-linux')
         _, shell = n.devnet_settings({'FLEET_EXEC_REGION': 'cn', 'FLEET_CN_MIRRORS': '1'})
         self.assertIn('FLEET_EXEC_REGION=cn\n', shell)

@@ -345,9 +345,9 @@ queued turn in one pool, and a runner takes only its own pool's turns. Code:
   and the same metering as on the aws runner; only the proxy's address differs.
 - **Why not the other roads.** The 活页 codex-lane / report-worker reach Codex through the hub's
   `svc` pass (`/v1/svc/pass`, `codexTarget`) — a **service** principal's pass, metered to the
-  service, not to a person: wrong for a person's task. The ACK cluster's own `fleet-credproxy`
-  (`ack-sz-cn/credproxy/`) serves the mainland people's pods and their DeepSeek route; it is not
-  needed here and the runner stays out of `fleet-workers` (its own namespace, no Service to reach).
+  service, not to a person: wrong for a person's task. The ACK cluster has no credential proxy of
+  its own any more (the mainland people's pods use the hub's central proxy too,
+  `ack-sz-cn/README.md` «The central route»); the runner stays out of `fleet-workers`.
   If the public path from Shenzhen to the AWS hub proves slow or blocked, the mainland entry the
   活页 workers use is the alternative for both URLs (same routes, same passes) — one env change.
 
