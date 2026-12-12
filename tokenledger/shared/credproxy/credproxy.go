@@ -140,6 +140,12 @@ type Resolution struct {
 	// proxy as a retry, never as the 403 an unknown code gets — the proxy
 	// need not run the core's own tag (claude-fleet#5921 review 2).
 	Retryable bool `json:"retryable,omitempty"`
+	// PassRate / PassBurst are this pass's own limit (requests a second, the
+	// bucket's size), per replica: a service's standing pass carries its
+	// service's (fleet.svc.<name>.pass_rate, default 30/s burst 120). 0 ⇒ the
+	// proxy's own (Config.PassRate), as before.
+	PassRate  float64 `json:"pass_rate,omitempty"`
+	PassBurst int     `json:"pass_burst,omitempty"`
 }
 
 // ErrHubUnavailable is a resolve the hub could not answer — the proxy rides
@@ -283,6 +289,8 @@ type Proxy struct {
 	fbOffAt time.Time
 	// limit is the per-pass limiter (nil ⇒ none).
 	limit *passLimiter
+	// answered holds the buckets of passes whose answer carries its own limit.
+	answered *passLimiter
 }
 
 // keyRecheck bounds how often a pass under an unknown key goes to the hub.
@@ -343,7 +351,7 @@ func New(cfg Config) (*Proxy, error) {
 		cfg.Now = time.Now
 	}
 	return &Proxy{cfg: cfg, cache: map[string]*entry{}, pub: cfg.SessionPub,
-		limit: newPassLimiter(cfg.PassRate, cfg.PassBurst)}, nil
+		limit: newPassLimiter(cfg.PassRate, cfg.PassBurst), answered: &passLimiter{b: map[string]*bucket{}}}, nil
 }
 
 // ParseSessionPub reads a base64 Ed25519 public key ("" = none).
@@ -695,9 +703,16 @@ func (p *Proxy) serve(w http.ResponseWriter, r *http.Request, provider string) {
 		return
 	}
 	a.principal, a.worker, a.pass = res.Principal, res.WorkerID, res.ID
-	if p.limit != nil {
+	if rate, burst := answerLimit(res); rate > 0 || p.limit != nil {
 		if k := passKey(res, pass); k != "" {
-			if ok, wait := p.limit.take(k, t0); !ok {
+			var ok bool
+			var wait time.Duration
+			if rate > 0 { // the answer's own limit (a service's standing pass)
+				ok, wait = p.answered.takeAt(k, t0, rate, burst)
+			} else {
+				ok, wait = p.limit.take(k, t0)
+			}
+			if !ok {
 				w.Header().Set("Retry-After", retryAfter(wait))
 				a.status, _ = refuseCode(w, provider, http.StatusTooManyRequests, "rate_limit_error", PassRateLimited,
 					"this session pass is over the proxy's per-pass limit; retry")

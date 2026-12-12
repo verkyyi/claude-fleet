@@ -81,3 +81,59 @@ func TestPassLimiterRetryAfterAndSweep(t *testing.T) {
 		t.Fatal("an idle full bucket survived the sweep")
 	}
 }
+
+// A resolve answer may carry the pass's own limit (a service's standing pass,
+// fleet.svc.<name>.pass_rate): that pass runs at it even on a proxy with no
+// limit of its own, while a pass whose answer carries none stays unlimited.
+func TestPassRateFromAnswer(t *testing.T) {
+	h := newHarness(t, false, nil)
+	if h.p.limit != nil {
+		t.Fatal("the harness proxy has a replica-wide limit")
+	}
+	svc, person := PassPrefix+"svc", PassPrefix+"person"
+	h.hub.set(func() {
+		h.hub.bind[svc], h.hub.bind[person] = "acct-s", "acct-p"
+		h.hub.rates = map[string][2]float64{svc: {1, 2}}
+	})
+	path := "/v1/proxy/anthropic/v1/messages"
+	for i := 0; i < 2; i++ {
+		if st, body := h.do(t, path, svc, `{}`, nil); st != http.StatusOK {
+			t.Fatalf("request %d within the answer's burst → %d %s", i, st, body)
+		}
+	}
+	if st, body := h.do(t, path, svc, `{}`, nil); st != http.StatusTooManyRequests || !strings.Contains(body, PassRateLimited) {
+		t.Fatalf("3rd request over the answer's 1/2 → %d %s; want 429", st, body)
+	}
+	for i := 0; i < 10; i++ {
+		if st, body := h.do(t, path, person, `{}`, nil); st != http.StatusOK {
+			t.Fatalf("a pass with no limit of its own, request %d → %d %s", i, st, body)
+		}
+	}
+	h.tick(1100 * time.Millisecond)
+	if st, body := h.do(t, path, svc, `{}`, nil); st != http.StatusOK {
+		t.Fatalf("after a second → %d %s; want 200 (refilled at the answer's rate)", st, body)
+	}
+}
+
+func TestAnswerLimitBurstDefault(t *testing.T) {
+	if r, b := answerLimit(Resolution{PassRate: 2.5}); r != 2.5 || b != 3 {
+		t.Fatalf("no burst: %v/%v; want 2.5/3", r, b)
+	}
+	if r, b := answerLimit(Resolution{}); r != 0 || b != 0 {
+		t.Fatalf("no rate: %v/%v", r, b)
+	}
+	l := &passLimiter{b: map[string]*bucket{}}
+	t0 := time.Unix(1000, 0)
+	for i := 0; i < 4; i++ {
+		l.takeAt("k", t0, 1, 4)
+	}
+	if ok, _ := l.takeAt("k", t0, 1, 4); ok {
+		t.Fatal("5th take within a 4 burst went through")
+	}
+	// a smaller burst than the bucket holds applies at once
+	l.takeAt("j", t0, 1, 10)
+	l.takeAt("j", t0, 1, 1) // 9 left, capped to 1, spent
+	if ok, _ := l.takeAt("j", t0, 1, 1); ok {
+		t.Fatal("a lowered burst did not cap the bucket")
+	}
+}
