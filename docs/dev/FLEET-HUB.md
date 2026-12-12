@@ -2576,6 +2576,18 @@ request (`hub/api/svc_pass.go`).
   (≤ 30 s), and every renewal (hub, core, remote) keeps only the providers still
   open — none left ⇒ 403.
   BREAK-IT `svc-standing-claude-unasked`.
+- **Its own rate at the central proxy.** One pass carries all of a service's
+  traffic, so it does not share the proxy's replica-wide per-pass limit
+  (`CCQUOTA_CREDPROXY_PASS_RATE` / `_BURST`, sized for one person's session):
+  its resolve answer carries the service's own, `fleet.svc.<name>.pass_rate` —
+  `<rate>/<burst>` (requests a second per proxy replica, at least 0.01; the bucket's size),
+  `<rate>` (burst = rate), `off` (no limit of its own: the replica's), or `""`
+  for the default **30/s, burst 120** (`credgate.SvcPassRate`, a policy key; the
+  settings write normalises it and refuses anything else, 400). Over it: 429
+  `pass_rate_limited` with `Retry-After`. A change reaches the proxy within its
+  cache life (≤ 30 s). A person's pass and a service's run pass carry none — the
+  proxy's own, as before; an older proxy ignores the two fields.
+  BREAK-IT `svc-standing-pass-rate`.
 - **Mint.** `POST /v1/svc/pass` (scope `pass:issue`) `{ttl_seconds?, kind?,
   providers?, tenant?}` → `{cred, id, principal_id, worker_id, machine, providers,
   issued_at, expires_at, renew_after}`. The pass is an ordinary session pass

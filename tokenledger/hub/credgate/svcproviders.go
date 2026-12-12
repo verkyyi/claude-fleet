@@ -1,6 +1,10 @@
 package credgate
 
-import "strings"
+import (
+	"math"
+	"strconv"
+	"strings"
+)
 
 // What a service's standing pass may cover (docs/dev/CRED-GATEWAY.md §6.2,
 // docs/dev/FLEET-HUB.md «A service's standing pass»). Codex by default — the
@@ -19,10 +23,10 @@ func SvcProvidersKey(principal string) string {
 }
 
 // svcPolicySuffixes are the per-service policy keys (fleet.svc.<name><suffix>).
-var svcPolicySuffixes = []string{".tenants", ".yield_pct", ".providers"}
+var svcPolicySuffixes = []string{".tenants", ".yield_pct", ".providers", ".pass_rate"}
 
 // SvcPolicyName is the service a per-service policy key is about
-// (fleet.svc.<name>.tenants · .yield_pct · .providers), ok false for any
+// (fleet.svc.<name>.tenants · .yield_pct · .providers · .pass_rate), ok false for any
 // other key.
 func SvcPolicyName(k string) (string, bool) {
 	rest, ok := strings.CutPrefix(k, "fleet.svc.")
@@ -132,4 +136,69 @@ func SvcStandingClaudeWhy(pol SourcePolicy, principal string) string {
 	name := strings.TrimPrefix(principal, "svc:")
 	return "service " + principal + "'s allowlist (fleet.cred_allow.user." + principal + ") names no Claude subscription: " +
 		"for a standing pass \"*\" covers Codex only — list the Claude accounts " + name + " may use"
+}
+
+// A service's standing pass at the central proxy: its own per-pass limit,
+// fleet.svc.<name>.pass_rate — "<rate>/<burst>" (requests a second per proxy
+// replica, at least 0.01; the bucket's size), "<rate>" (burst = rate), or "off" (none of its
+// own: the proxy's replica-wide limit, as for every other pass). No setting is
+// the default, 30/s with a burst of 120: one pass carries all of a service's
+// traffic, and a loop in it must not run the pool dry. A person's pass and a
+// service's run pass carry no limit of their own (as before).
+const (
+	SvcPassRateDefault  = 30
+	SvcPassBurstDefault = 120
+	SvcPassRateMin      = 0.01
+)
+
+// SvcPassRateKey is the policy key a service's standing-pass limit lives in.
+func SvcPassRateKey(principal string) string {
+	return "fleet.svc." + strings.TrimPrefix(principal, "svc:") + ".pass_rate"
+}
+
+// SvcPassRate reads a pass_rate body: rate, burst, ok. "" ⇒ the default;
+// "off" ⇒ 0, 0; anything unreadable ⇒ ok false.
+func SvcPassRate(body string) (float64, int, bool) {
+	body = strings.ToLower(strings.TrimSpace(body))
+	switch body {
+	case "":
+		return SvcPassRateDefault, SvcPassBurstDefault, true
+	case "off":
+		return 0, 0, true
+	}
+	r, b, slash := strings.Cut(body, "/")
+	rate, err := strconv.ParseFloat(strings.TrimSpace(r), 64)
+	// at least 0.01/s: the proxy's wait is (1-tokens)/rate as a Duration,
+	// which a smaller rate overflows
+	if err != nil || math.IsNaN(rate) || rate < SvcPassRateMin || rate > 100000 {
+		return 0, 0, false
+	}
+	burst := int(math.Ceil(rate))
+	if slash {
+		n, err := strconv.Atoi(strings.TrimSpace(b))
+		if err != nil || n < 1 || n > 1000000 {
+			return 0, 0, false
+		}
+		burst = n
+	}
+	return rate, burst, true
+}
+
+// svcPassLimit is the limit a resolve answer carries for this pass: a
+// service's standing pass gets its service's (read live — a change reaches
+// the proxy within its cache life), every other pass 0, 0. A setting that
+// cannot be read (or a word written past the hub's check) is the default.
+func (e embedded) svcPassLimit(principal, workerID string) (float64, int) {
+	if !StandingSvcPass(principal, workerID) {
+		return 0, 0
+	}
+	body, _, err := e.d.Policies.Policy(SvcPassRateKey(principal))
+	if err != nil {
+		return SvcPassRateDefault, SvcPassBurstDefault
+	}
+	rate, burst, ok := SvcPassRate(body)
+	if !ok {
+		return SvcPassRateDefault, SvcPassBurstDefault
+	}
+	return rate, burst
 }

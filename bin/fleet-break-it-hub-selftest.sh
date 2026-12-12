@@ -198,6 +198,9 @@
 #                                                   + credgate selfpass.go; go test, when a toolchain is here
 #   svc-standing-claude-sticks                      tokenledger/hub/credgate resolve.go (a standing pass's claude
 #                                                   resolve is a request boundary: yield re-judged); go test
+#   svc-standing-pass-rate                          tokenledger/hub/credgate svcproviders.go svcPassLimit (a standing
+#                                                   pass's resolve carries fleet.svc.<n>.pass_rate, default 30/120)
+#                                                   + shared/credproxy passrate.go takeAt; go test
 #   codex-borrow-double-refresh                     tokenledger/hub/api svc_creds.go (POST /v1/svc/credentials behind
 #                                                   creds:lease: codex pool rows the service's allowlist names, access
 #                                                   only) + credvault/upstream.go (a borrowed row holds no token, asks
@@ -2701,6 +2704,27 @@ drill_svc_standing_claude_sticks() {
   c11_go_tests svc_pass_claude_test.go TestSvcPassClaudeYieldsEveryResolve || return 1
   WHAT='常驻通行证的 Claude 每次 resolve 都按 yield 重判（Go 测试按名核对在，Go 门跑它们）'
   [ "$GO_RAN" = 1 ] && WHAT='经真凭据代理：Claude 号过 80% 下一次 resolve 就换号、全紧就等、人照常（go test 一条）'
+  SECS=$(since "$t0")
+}
+
+# ---- svc-standing-pass-rate: a service's standing pass carries all of the
+# service's traffic on one pass; the central proxy's per-pass limit is sized
+# for one person's session. The break: the service shares that limit (429s at
+# its ordinary peak), or with the replica limit off has none at all. The fix:
+# the resolve answer carries the service's own limit (fleet.svc.<n>.pass_rate,
+# default 30/s burst 120); a person's pass carries none (the replica's).
+drill_svc_standing_pass_rate() {
+  CAP=120; local t0 tl="$ROOT/tokenledger"; GO_RAN=0
+  t0=$(now)
+  grep -q 'out.PassRate, out.PassBurst = e.svcPassLimit(c.Principal, c.WorkerID)' "$tl/hub/credgate/resolve.go" 2>/dev/null \
+    || { WHY="a standing pass's resolve no longer carries its service's limit (credgate/resolve.go)"; return 1; }
+  grep -q 'if !StandingSvcPass(principal, workerID) {' "$tl/hub/credgate/svcproviders.go" 2>/dev/null \
+    || { WHY="svcPassLimit no longer limits itself to a service's standing pass (svcproviders.go)"; return 1; }
+  grep -q 'ok, wait = p.answered.takeAt(k, t0, rate, burst)' "$tl/shared/credproxy/credproxy.go" 2>/dev/null \
+    || { WHY="the central proxy no longer runs a pass at its answer's own limit (credproxy.go)"; return 1; }
+  c11_go_tests svc_pass_rate_test.go TestSvcPassRateBothWirings TestSvcPassRateAnswer || return 1
+  WHAT='常驻服务通行证带自己的限速（默认 30/s、突发 120，按服务可调），人的通行证不带（Go 测试按名核对在，Go 门跑它们）'
+  [ "$GO_RAN" = 1 ] && WHAT='两种接线：服务设 0.01/2 第 3 次 429、默认放行；答复默认 30/120、设值、off、人的通行证不带（go test 两条）'
   SECS=$(since "$t0")
 }
 

@@ -48,6 +48,12 @@ type CredProxyResolve struct {
 	// proxy as a retry, never as the 403 an unknown code gets — the proxy
 	// need not run the core's own tag (claude-fleet#5921 review 2).
 	Retryable bool `json:"retryable,omitempty"`
+	// PassRate / PassBurst: this pass's own limit at the central proxy
+	// (requests a second per replica, the bucket's size) — a service's
+	// standing pass only (fleet.svc.<name>.pass_rate, svcproviders.go);
+	// 0 for every other pass, which keeps the proxy's own.
+	PassRate  float64 `json:"pass_rate,omitempty"`
+	PassBurst int     `json:"pass_burst,omitempty"`
 }
 
 // CredProxyRebind is rebind's answer: the session's resolve after the move
@@ -71,6 +77,7 @@ func (e embedded) Resolve(ctx context.Context, req credproxy.ResolveRequest, now
 	if !v.Valid {
 		return out, nil
 	}
+	out.PassRate, out.PassBurst = e.svcPassLimit(c.Principal, c.WorkerID)
 	// Over the person's / organization's / service's budget
 	// (claude-fleet#1977, task PNWW, claude-fleet#4006): refused like a
 	// pass, with its own code — the proxy answers it without retrying.
@@ -192,6 +199,7 @@ func (e embedded) Rebind(ctx context.Context, req RebindRequest, now time.Time) 
 	if !v.Valid {
 		return out, nil
 	}
+	out.PassRate, out.PassBurst = e.svcPassLimit(c.Principal, c.WorkerID)
 	owner := req.Owner
 	if owner == "" {
 		owner = c.Principal

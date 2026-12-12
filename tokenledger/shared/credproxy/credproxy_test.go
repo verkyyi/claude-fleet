@@ -23,14 +23,15 @@ type fakeHub struct {
 	mu    sync.Mutex
 	down  bool
 	calls int
-	bind  map[string]string // pass → account
-	bad   map[string]string // pass → reason
-	over  map[string]string // pass → over-budget line (claude-fleet#1977)
-	stale map[string]bool   // pass → held by the core (credgate_stale)
-	codes map[string]string // pass → a not-valid code this proxy does not know
-	waits map[string]bool   // pass → that code marked retryable
-	pub   string            // the session_pub its answers carry (#3698)
-	prev  string            // the session_pub_prev they carry (#4138)
+	bind  map[string]string     // pass → account
+	bad   map[string]string     // pass → reason
+	over  map[string]string     // pass → over-budget line (claude-fleet#1977)
+	stale map[string]bool       // pass → held by the core (credgate_stale)
+	codes map[string]string     // pass → a not-valid code this proxy does not know
+	waits map[string]bool       // pass → that code marked retryable
+	pub   string                // the session_pub its answers carry (#3698)
+	prev  string                // the session_pub_prev they carry (#4138)
+	rates map[string][2]float64 // pass → the limit its answer carries (rate, burst)
 }
 
 func (h *fakeHub) Resolve(_ context.Context, pass, provider string) (Resolution, error) {
@@ -60,7 +61,8 @@ func (h *fakeHub) Resolve(_ context.Context, pass, provider string) (Resolution,
 	who := strings.TrimPrefix(pass, PassPrefix)
 	return Resolution{Valid: true, ID: "sc_" + who, Principal: "p-" + who, WorkerID: "fleet/" + who,
 		Provider: provider, Owner: "p-" + who, Account: acct, BindRev: 1,
-		AccessToken: "tok-" + acct, AccountID: "aid-" + acct, ExpiresAt: &exp, Exp: exp.Unix(), SessionPub: h.pub, SessionPubPrev: h.prev}, nil
+		AccessToken: "tok-" + acct, AccountID: "aid-" + acct, ExpiresAt: &exp, Exp: exp.Unix(), SessionPub: h.pub, SessionPubPrev: h.prev,
+		PassRate: h.rates[pass][0], PassBurst: int(h.rates[pass][1])}, nil
 }
 
 func (h *fakeHub) set(f func()) { h.mu.Lock(); f(); h.mu.Unlock() }
