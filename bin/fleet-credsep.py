@@ -2883,9 +2883,19 @@ def setenv(a):
         ["# claude-fleet node-join (issue #1418) — this login's ccquota agent; in the credsep store (issue #2316)"]
     cur = env_file(ne_store)
     old_hub = cur.get("CCQUOTA_HUB_URL", "")
+    switch = getattr(a, "hub_switch", False)
+    if switch and os.geteuid() != 0 and not TEST:
+        die("setenv --hub-switch is root's (the machine's hub switch, fleet-node-supervisor.py account adopt --rejoin)")
     for k, v in want:
-        if k == "CCQUOTA_HUB_URL" and old_hub and v != old_hub:
-            die("setenv: this node belongs to %s — another hub is a new node (fleet node leave first)" % old_hub)
+        if k == "CCQUOTA_HUB_URL" and old_hub and v.rstrip("/") != old_hub.rstrip("/"):
+            # A whole machine moved hubs (fleet node install --join <the new
+            # hub's code>): root writes the new hub WITH the new hub's token for
+            # this login, one write — never the hub alone, which would leave the
+            # old hub's token pointed at a hub that does not know it.
+            if not switch:
+                die("setenv: this node belongs to %s — another hub is a new node (fleet node leave first)" % old_hub)
+            if not dict(want).get("CCQUOTA_TOKEN"):
+                die("setenv --hub-switch: the new hub's CCQUOTA_TOKEN comes in the same write")
     changed = []
     for k, v in want:
         if cur.get(k, "") == v and (v or k not in cur):
@@ -3298,6 +3308,8 @@ def main():
     se.add_argument("--login", required=True)
     se.add_argument("--conf-dir", required=True)
     se.add_argument("--install-dir", default="")
+    # root only, the machine's hub switch: CCQUOTA_HUB_URL may change, with its token
+    se.add_argument("--hub-switch", action="store_true")
     rc_ = sub.add_parser("reconcile")   # a plain node.env back in a separated home (issue #2649)
     rc_.add_argument("--login", required=True)
     rc_.add_argument("--conf-dir", required=True)
