@@ -113,8 +113,11 @@ set_image() {   # HUB_IMAGE=<image> in $conf, every other line byte for byte
     && chmod 0600 "$tmp" && mv -f "$tmp" "$conf"
 }
 # restore <saved>: the saved deploy.env back over $conf — but CREDGATE_REMOTE and
-# CREDGATE_ENTRY_HOST as they are NOW (an entry host missing from the saved copy
-# would make bootstrap prune the core's public entry, #5923); CREDGATE_REMOTE as it
+# CREDGATE_ENTRY_HOST as they are NOW. The core's public entry is retired, but a
+# rollback runs the OLDER bootstrap, which still reads CREDGATE_ENTRY_HOST: a saved
+# copy naming a host would open the entry again, one without the line would be
+# refused under CREDGATE_REMOTE=1 (# compat-1v: 下一批删 — then CREDGATE_REMOTE only).
+# CREDGATE_REMOTE as it
 # is NOW: the switch is the cutover window's (docs/dev/CREDGATE-CUTOVER.md B), and a
 # release rollback must never flip the hub between the core and its embedded vault
 restore() {
