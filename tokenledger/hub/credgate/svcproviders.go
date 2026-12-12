@@ -140,7 +140,7 @@ func SvcStandingClaudeWhy(pol SourcePolicy, principal string) string {
 
 // A service's standing pass at the central proxy: its own per-pass limit,
 // fleet.svc.<name>.pass_rate — "<rate>/<burst>" (requests a second per proxy
-// replica, the bucket's size), "<rate>" (burst = rate), or "off" (none of its
+// replica, at least 0.01; the bucket's size), "<rate>" (burst = rate), or "off" (none of its
 // own: the proxy's replica-wide limit, as for every other pass). No setting is
 // the default, 30/s with a burst of 120: one pass carries all of a service's
 // traffic, and a loop in it must not run the pool dry. A person's pass and a
@@ -148,6 +148,7 @@ func SvcStandingClaudeWhy(pol SourcePolicy, principal string) string {
 const (
 	SvcPassRateDefault  = 30
 	SvcPassBurstDefault = 120
+	SvcPassRateMin      = 0.01
 )
 
 // SvcPassRateKey is the policy key a service's standing-pass limit lives in.
@@ -167,7 +168,9 @@ func SvcPassRate(body string) (float64, int, bool) {
 	}
 	r, b, slash := strings.Cut(body, "/")
 	rate, err := strconv.ParseFloat(strings.TrimSpace(r), 64)
-	if err != nil || math.IsNaN(rate) || rate <= 0 || rate > 100000 {
+	// at least 0.01/s: the proxy's wait is (1-tokens)/rate as a Duration,
+	// which a smaller rate overflows
+	if err != nil || math.IsNaN(rate) || rate < SvcPassRateMin || rate > 100000 {
 		return 0, 0, false
 	}
 	burst := int(math.Ceil(rate))

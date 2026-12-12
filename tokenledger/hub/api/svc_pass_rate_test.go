@@ -20,7 +20,7 @@ func TestSvcPassRateBothWirings(t *testing.T) {
 		h := w.h
 		// a tight limit, set before the pass is first used (the proxy caches answers)
 		a := svcStandingSetup(t, h, "tight", "pass:issue")
-		putSetting(t, h, credgate.SvcPassRateKey("svc:tight"), "0.001/2", http.StatusOK)
+		putSetting(t, h, credgate.SvcPassRateKey("svc:tight"), "0.01/2", http.StatusOK)
 		pa := svcPassMint(t, h, a, nil)["cred"].(string)
 		for i := 0; i < 2; i++ {
 			if st, body := w.call(t, credvault.Codex, pa); st != http.StatusOK {
@@ -29,7 +29,7 @@ func TestSvcPassRateBothWirings(t *testing.T) {
 		}
 		st, body := w.call(t, credvault.Codex, pa)
 		if st != http.StatusTooManyRequests || !strings.Contains(body, credproxy.PassRateLimited) {
-			t.Fatalf("3rd request over fleet.svc.tight.pass_rate=0.001/2 → %d %s; want 429 %s", st, body, credproxy.PassRateLimited)
+			t.Fatalf("3rd request over fleet.svc.tight.pass_rate=0.01/2 → %d %s; want 429 %s", st, body, credproxy.PassRateLimited)
 		}
 		// the default (30/120) lets an ordinary run of requests through
 		b := svcStandingSetup(t, h, "roomy", "pass:issue")
@@ -73,7 +73,7 @@ func TestSvcPassRateAnswer(t *testing.T) {
 	if out := ask(pa); out.PassRate != 0 || out.PassBurst != 0 {
 		t.Fatalf("off: %v/%d; want none of its own", out.PassRate, out.PassBurst)
 	}
-	for _, bad := range []string{"fast", "0", "-1/2", "3/0", "3/x"} {
+	for _, bad := range []string{"fast", "0", "-1/2", "3/0", "3/x", "0.001/2", "1e-9"} {
 		putSetting(t, h, key, bad, http.StatusBadRequest)
 	}
 	// a person's pass carries nothing of its own

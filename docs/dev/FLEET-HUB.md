@@ -2580,7 +2580,7 @@ request (`hub/api/svc_pass.go`).
   traffic, so it does not share the proxy's replica-wide per-pass limit
   (`CCQUOTA_CREDPROXY_PASS_RATE` / `_BURST`, sized for one person's session):
   its resolve answer carries the service's own, `fleet.svc.<name>.pass_rate` —
-  `<rate>/<burst>` (requests a second per proxy replica, the bucket's size),
+  `<rate>/<burst>` (requests a second per proxy replica, at least 0.01; the bucket's size),
   `<rate>` (burst = rate), `off` (no limit of its own: the replica's), or `""`
   for the default **30/s, burst 120** (`credgate.SvcPassRate`, a policy key; the
   settings write normalises it and refuses anything else, 400). Over it: 429

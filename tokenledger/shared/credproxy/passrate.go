@@ -86,10 +86,17 @@ func (l *passLimiter) takeAt(key string, now time.Time, rate, burst float64) (bo
 	return false, time.Duration((1 - b.tokens) / rate * float64(time.Second))
 }
 
+// minAnswerRate is the slowest an answer's limit runs (the hub refuses less).
+const minAnswerRate = 0.01
+
 // answerLimit is the rate and bucket size an answer asks for (0 ⇒ none).
 func answerLimit(res Resolution) (float64, float64) {
 	if res.PassRate <= 0 {
 		return 0, 0
+	}
+	if res.PassRate < minAnswerRate {
+		// the wait (1-tokens)/rate is a Duration: a tinier rate overflows it
+		res.PassRate = minAnswerRate
 	}
 	burst := float64(res.PassBurst)
 	if burst < 1 {

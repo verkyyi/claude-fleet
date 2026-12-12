@@ -2724,7 +2724,7 @@ drill_svc_standing_pass_rate() {
     || { WHY="the central proxy no longer runs a pass at its answer's own limit (credproxy.go)"; return 1; }
   c11_go_tests svc_pass_rate_test.go TestSvcPassRateBothWirings TestSvcPassRateAnswer || return 1
   WHAT='常驻服务通行证带自己的限速（默认 30/s、突发 120，按服务可调），人的通行证不带（Go 测试按名核对在，Go 门跑它们）'
-  [ "$GO_RAN" = 1 ] && WHAT='两种接线：服务设 0.001/2 第 3 次 429、默认放行；答复默认 30/120、设值、off、人的通行证不带（go test 两条）'
+  [ "$GO_RAN" = 1 ] && WHAT='两种接线：服务设 0.01/2 第 3 次 429、默认放行；答复默认 30/120、设值、off、人的通行证不带（go test 两条）'
   SECS=$(since "$t0")
 }
 

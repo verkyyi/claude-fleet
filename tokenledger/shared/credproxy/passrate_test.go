@@ -119,6 +119,9 @@ func TestAnswerLimitBurstDefault(t *testing.T) {
 	if r, b := answerLimit(Resolution{PassRate: 2.5}); r != 2.5 || b != 3 {
 		t.Fatalf("no burst: %v/%v; want 2.5/3", r, b)
 	}
+	if r, _ := answerLimit(Resolution{PassRate: 1e-12, PassBurst: 1}); r != minAnswerRate {
+		t.Fatalf("a tiny answer rate ran at %v; want the floor %v (a Duration overflows below it)", r, minAnswerRate)
+	}
 	if r, b := answerLimit(Resolution{}); r != 0 || b != 0 {
 		t.Fatalf("no rate: %v/%v", r, b)
 	}

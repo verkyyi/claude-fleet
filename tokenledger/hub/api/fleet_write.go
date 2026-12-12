@@ -2460,7 +2460,7 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 			if body.Value != "" {
 				rate, burst, ok := credgate.SvcPassRate(body.Value)
 				if !ok {
-					httpError(w, http.StatusBadRequest, "a service's standing-pass limit is <rate>/<burst> (requests a second per proxy replica, the bucket's size), <rate>, \"off\", or \"\" for the default (30/120)")
+					httpError(w, http.StatusBadRequest, "a service's standing-pass limit is <rate>/<burst> (requests a second per proxy replica, at least 0.01; the bucket's size), <rate>, \"off\", or \"\" for the default (30/120)")
 					return
 				}
 				if rate == 0 {
