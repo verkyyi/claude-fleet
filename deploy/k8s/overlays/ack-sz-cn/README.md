@@ -165,7 +165,7 @@ kubectl -n $NS get deploy,pod,pvc -l fleet/role=user -o wide     # on the fleet/
 - In a pod: `kubectl -n $NS exec deploy/u-<nonce> -c fleet -- sh -c 'echo $FLEET_EXEC_REGION; grep -E "EXEC_REGION|GOPROXY|PIP_INDEX" /etc/fleet-devnet.env'`
   prints `cn`, then the region and mirror lines.
 - `kubectl -n $NS exec deploy/u-<nonce> -c fleet -- sh -c 'curl -sS -m 10 -o /dev/null -w "%{http_code}\n" -X POST $FLEET_CRED_CENTRAL_URL/v1/proxy/deepseek/v1/messages'`
-  prints `401` (the central proxy, no pass) — not a connection or TLS error. A request
+  prints `403` (the central proxy's «takes a hub session pass only») — not a connection or TLS error. A request
   to any Service's ClusterIP is refused (`Connection refused`, the guard's REJECT).
 - The person opens a DeepSeek session there (`--model deepseek`): it answers. A
   Claude / Codex start there is refused with one line (`fleet_launch_refused region`).
