@@ -190,6 +190,36 @@ func (s *Store) MachineProgramEnrolledAs(endpointID, machine string) (bool, erro
 	return n > 0, err
 }
 
+// MachineProgramsEnrolledAs lists what MachineProgramEnrolledAs counts: the
+// live root endpoints other than endpointID enrolled under machine (first
+// label, any case) by any road but a device's.
+func (s *Store) MachineProgramsEnrolledAs(endpointID, machine string) ([]string, error) {
+	machine = lowerFirstLabel(machine)
+	if machine == "" {
+		return nil, nil
+	}
+	rows, err := s.read.Query(`SELECT e.endpoint_id FROM endpoints e
+		WHERE e.retired_at IS NULL AND e.endpoint_id <> ? AND e.enrolled_user = 'root'
+		  AND (LOWER(e.enrolled_host) = ? OR LOWER(e.enrolled_host) LIKE ? ESCAPE '\')
+		  AND NOT EXISTS (SELECT 1 FROM fleet_join_codes c WHERE c.endpoint_id = e.endpoint_id
+		      AND c.device_fp <> '' AND c.used_at IS NOT NULL)
+		ORDER BY e.endpoint_id`,
+		endpointID, machine, likeDotted(machine))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // LoginEnrolledOn: a live endpoint enrolled as login on machine (first label,
 // any case) by any road but a device's — a login the hub or an operator
 // opened there (task MPCX).

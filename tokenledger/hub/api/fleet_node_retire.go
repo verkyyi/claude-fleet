@@ -48,11 +48,20 @@ type NodeRetireResponse struct {
 // retireNode is the one retire both roads run: the token, its passes, its
 // open link and relay credential (the revoke's), then the roster row.
 func (s *Server) retireNode(ep *store.Endpoint, actor, reason string, now time.Time) (NodeRetireResponse, error) {
+	return s.retireNodeWith(ep, actor, reason, now, func() (store.RetireResult, error) {
+		return s.Store.RetireEndpointAs(ep.ID, actor, reason, now)
+	})
+}
+
+// retireNodeWith is retireNode with the store's retire handed in — the
+// conditional one (RetireEndpointIfQuiet) refuses inside its transaction, and
+// then nothing else here runs.
+func (s *Server) retireNodeWith(ep *store.Endpoint, actor, reason string, now time.Time, retire func() (store.RetireResult, error)) (NodeRetireResponse, error) {
 	out := NodeRetireResponse{NodeRevokeResponse: NodeRevokeResponse{EndpointID: ep.ID, Label: ep.Label}}
 	// Identity first: the roster row it reads from is about to go.
 	out.Hostname, out.OSUser = s.nodeIdentity(ep)
 	hadRow := s.nodeRow(ep.ID) != nil
-	res, err := s.Store.RetireEndpointAs(ep.ID, actor, reason, now)
+	res, err := retire()
 	if err != nil {
 		return out, err
 	}

@@ -82,7 +82,7 @@ func (s *Server) handleNodeAdminToken(w http.ResponseWriter, r *http.Request) {
 	// program enrolled under that name (machineVouch, not strict — a machine
 	// that joined before trusted codes keeps its seat).
 	if code, why := s.machineVouch(r, ep, host, false); code != 0 {
-		httpError(w, code, why)
+		s.vouchRefuse(w, r, ep, host, code, why)
 		return
 	}
 	var req struct {
@@ -118,6 +118,16 @@ func (s *Server) handleNodeAdminToken(w http.ResponseWriter, r *http.Request) {
 // gets a new one, else a fixed-kind endpoint is enrolled pinned to host
 // (a code the hub mints for that machine and spends at once).
 func (s *Server) issueAdminToken(r *http.Request, host, login, seat string, now time.Time) (*AdminTokenResponse, error) {
+	return s.issueSeatToken(r, host, login, seat, "", now)
+}
+
+// issueSeatToken is issueAdminToken with the role a NEW endpoint is typed
+// with (store.NodeRoleManaged for a login of a managed machine — what the
+// hub's own account road types it, fleet_accounts.go; "" untyped, the admin
+// seat's). A reissued seat keeps its role, unless it was never typed and a
+// role is given: then it takes that one (a login an older hub's vouch door
+// enrolled untyped).
+func (s *Server) issueSeatToken(r *http.Request, host, login, seat, role string, now time.Time) (*AdminTokenResponse, error) {
 	tok, err := MintToken()
 	if err != nil {
 		return nil, err
@@ -128,6 +138,13 @@ func (s *Server) issueAdminToken(r *http.Request, host, login, seat string, now 
 			return nil, err
 		}
 		out.EndpointID, out.Outcome = seat, "reissued"
+		if role != "" {
+			if et, err := s.Store.EndpointTrustOf(seat); err == nil && et.Role == "" {
+				if err := s.Store.SetEndpointRole(seat, role); err != nil {
+					log.Printf("seat %s: type it %s: %v", seat, role, err)
+				}
+			}
+		}
 		return out, nil
 	}
 	// No seat on this enrolled machine (seatOf): a new one, pinned to it —
@@ -136,7 +153,7 @@ func (s *Server) issueAdminToken(r *http.Request, host, login, seat string, now 
 	if err != nil {
 		return nil, err
 	}
-	if err := s.Store.CreateJoinCodeFor(HashToken(code), "", store.NodeKindFixed, "", "", host, now, time.Minute); err != nil {
+	if err := s.Store.CreateJoinCodeFor(HashToken(code), "", store.NodeKindFixed, "", role, host, now, time.Minute); err != nil {
 		return nil, err
 	}
 	id := fmt.Sprintf("ep_%d", now.UnixNano())

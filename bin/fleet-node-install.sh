@@ -114,7 +114,17 @@
 # Usage: fleet-node-install.sh [--join <fj_code>] [--hub <url>] [--target <sha>]
 #                              [--release-key <file>] [--join-file <file>]
 #                              [--login <login> --login-join-file <file>]
-#                              [--service systemd|foreground]
+#                              [--service systemd|foreground] [--retire-previous=<endpoint id>]…
+#
+# --retire-previous=<endpoint id> (repeatable): the operator's word that THAT
+# live root endpoint the hub holds under this machine's name (its 409
+# root_twin — e.g. back on a hub it was on before) is this machine's own
+# earlier one. Run once without it: the twins are named (id · enrolled · last
+# heard · connected) and left alone. Then name the one that is this machine's
+# past: the machine proves it with the key it set aside (machine.key.old-<unix>)
+# and the hub retires only the named ones (POST /v1/node/retire-previous: not
+# connected, 2 min silent, that key's). A clone or a moved copy holds the same
+# name and key, so the key alone never decides (BREAK-IT hub-return-own-twin).
 # Env (sandbox seams, docs/dev/BREAK-IT.md `node-install-half`): FLEET_NODE_STATE
 #   (/var/db/fleet-node) · FLEET_NODE_ROOT (/Library/Application Support/claude-fleet) ·
 #   FLEET_NODE_LOG · FLEET_NODE_DAEMON_DIR · FLEET_NODE_LAUNCHCTL · FLEET_NODE_TEST=1
@@ -131,7 +141,15 @@ set -uo pipefail
 umask 022
 
 PROG=fleet-node-install
-CODE="" HUB="" TARGET="" RKEY="" CODE_FILE="" LOGIN="" LOGIN_CODE_FILE="" SERVICE=""
+CODE="" HUB="" TARGET="" RKEY="" CODE_FILE="" LOGIN="" LOGIN_CODE_FILE="" SERVICE="" RETIRE_PREV=""
+retire_id() {  # <id> → appended to RETIRE_PREV; usage error on nothing or a flag
+  case "$1" in
+    ''|-*) echo "$PROG: --retire-previous names an endpoint: --retire-previous=<endpoint id> (the ids 注意 旧身份 lists)" >&2; exit 2 ;;
+  esac
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9_.:-]{1,80}$' \
+    || { echo "$PROG: --retire-previous: not an endpoint id" >&2; exit 2; }
+  RETIRE_PREV="${RETIRE_PREV:+$RETIRE_PREV }$1"
+}
 usage() {
   if [ -f "$0" ]; then sed -n '2,/^set -uo pipefail/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'
   else echo "usage: fleet-node-install.sh --join <fj_code> --hub <url> [--target <sha>] [--release-key <file>]"; fi
@@ -148,6 +166,8 @@ while [ $# -gt 0 ]; do
     --hub=*) HUB="${1#--hub=}" ;;
     --target) TARGET="${2:-}"; shift ;;
     --release-key) RKEY="${2:-}"; shift ;;
+    --retire-previous) retire_id "${2:-}"; shift ;;
+    --retire-previous=*) retire_id "${1#--retire-previous=}" ;;
     -h|--help) usage; exit 0 ;;
     *) echo "$PROG: unknown argument $1 (see --help)" >&2; exit 2 ;;
   esac
@@ -958,19 +978,43 @@ fi
 # what a failed one left; a login already on the hub prints nothing.
 if [ -z "$POD" ] && [ -f "$CUR/bin/fleet-node-supervisor.py" ] \
    && grep -q 'def account_follow_hub' "$CUR/bin/fleet-node-supervisor.py" 2>/dev/null; then
-  "$PY" -I "$CUR/bin/fleet-node-supervisor.py" account follow-hub >"$WORK/follow" 2>"$WORK/follow.err"
+  fargs=""
+  for rid in $RETIRE_PREV; do fargs="${fargs:+$fargs }--retire-previous=$rid"; done
+  # shellcheck disable=SC2086  # fargs: checked ids, one word each
+  "$PY" -I "$CUR/bin/fleet-node-supervisor.py" account follow-hub $fargs >"$WORK/follow" 2>"$WORK/follow.err"
   frc=$?
-  failed=""
+  failed="" twins=""
   while read -r tag l st; do
+    if [ "$tag" = "retired-previous:" ]; then
+      # REPORT-3 F1, the operator's --retire-previous: this machine's own
+      # earlier root endpoint on this hub, proved by the key it set aside
+      # shellcheck disable=SC2086  # st = <enrolled> <last heard>
+      set -- $st
+      ok 旧身份 "入口撤掉了本机以前的 root endpoint ${l}（入册 ${1:-?}，最后心跳 ${2:-从未}；本机换下的旧钥匙证明是同一台）"
+      continue
+    fi
+    if [ "$tag" = "root-twin:" ]; then
+      # shellcheck disable=SC2086  # st = <enrolled> <last heard> <connected>
+      set -- $st
+      twins="${twins}  ${l}：入册 ${1:-?} · 最后心跳 ${2:-从未} · $([ "${3:-}" = yes ] && echo 此刻连着 || echo 没连着)
+"
+      continue
+    fi
     [ "$tag" = "follow-hub:" ] || continue
     if [ "$st" = ok ]; then
       ok 登录 "$l 跟到 ${HUB}"
     else
       failed="$failed $l"
-      why="$(grep -F "rejoin $l:" "$WORK/follow.err" 2>/dev/null | tail -n 1 | cut -c1-200)"
-      printf '✗ 登录 %s：%s\n' "$l" "${why:-$(tail -n 1 "$WORK/follow.err" 2>/dev/null | cut -c1-200)}"
+      why="$(grep -F "rejoin $l:" "$WORK/follow.err" 2>/dev/null | tail -n 1 | cut -c1-400)"
+      printf '✗ 登录 %s：%s\n' "$l" "${why:-$(tail -n 1 "$WORK/follow.err" 2>/dev/null | cut -c1-400)}"
     fi
   done < "$WORK/follow"
+  prev="$(grep -F "earlier endpoint was not retired:" "$WORK/follow.err" 2>/dev/null | tail -n 1 | sed 's/.*not retired: //' | cut -c1-400)"
+  if [ -n "$prev" ]; then
+    printf '注意 旧身份：入口上同名另有活的 root endpoint，没有撤掉（%s）— 在入口 /nodes 撤掉不是这台的那个，再重跑\n' "$prev"
+  elif [ -n "$twins" ] && [ -n "$failed" ]; then
+    printf '注意 旧身份：入口上同名还有别的活的 root endpoint，担保门因此拒绝（409 root_twin）：\n%s  确认哪一个是本机以前的身份（比如换回以前的入口：入册是本机当年加入的时候、心跳停在本机离开的时候），就点名它重跑：加 --retire-previous=<它的 id>；不是本机的（克隆、别的机器用了这个名字）在入口 /nodes 撤掉\n' "$twins"
+  fi
   rm -f "$WORK/follow" "$WORK/follow.err"
   if [ -n "$failed" ] || [ "$frc" != 0 ]; then
     RERUN="sudo fleet node install --hub ${HUB}（或逐个：sudo $CUR/bin/fleet-node-supervisor.py account adopt <登录> --rejoin）"

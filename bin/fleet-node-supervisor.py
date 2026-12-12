@@ -213,13 +213,20 @@ Usage:
                                                logins/<login>.env, the login's fleet.conf hub lines
                                                follow — the way back when the hub refuses its lane
                                                and after a hub switch; no browser
-  fleet-node-supervisor.py account follow-hub [--hub <url>] [--dry-run]
+  fleet-node-supervisor.py account follow-hub [--hub <url>] [--dry-run] [--retire-previous=<endpoint id>]…
                                                every login whose node token (logins/<login>.env or
                                                its credential store) names a hub other than
                                                machine.env's is rejoined there (as --rejoin); one
                                                `follow-hub: <login> ok|failed` line each. `fleet
                                                node install` runs it every time, so a hub switch
-                                               that stopped half way is finished by the next run
+                                               that stopped half way is finished by the next run.
+                                               A 409 root_twin (another live root endpoint under
+                                               this machine's name) prints `root-twin: <id>
+                                               <enrolled> <last heard> <connected>`; only the
+                                               ids named by --retire-previous=<id> (the operator's
+                                               word that THAT one is this machine's own earlier
+                                               one) are proved with the set-aside key and retired
+                                               by the hub (`retired-previous: …`) — never on its own
 
 Seams (sandbox tests, docs/dev/BREAK-IT.md `node-supervisor-dead`):
   FLEET_NODE_STATE      /var/db/fleet-node          FLEET_NODE_LOG   /var/log/fleet-node
@@ -5258,6 +5265,121 @@ def _login_py(paths):
 LOGIN_TOKEN_PATH = "/v1/node/login-token"
 
 
+# hubs whose vouch door answered 409 root_twin in this process → that answer
+# (its twins: id · enrolled · last heard · connected, and the hub's own address
+# a proof names). account_follow_hub names the twins, and retires this machine's
+# own earlier one only when its operator said so (--retire-previous): a clone or
+# a moved copy holds the same name AND key, so the key alone cannot tell.
+_TWIN_SEEN = {}
+RETIRE_PREVIOUS_PATH = "/v1/node/retire-previous"
+TWIN_BODY_MAX = 8 << 10
+
+
+def _twin_answer(body):
+    """A 409 root_twin's body as {twins, hubs}, or {"unreadable": why} — a
+    twin list that cannot be read is never retired from (#5937 review M2)."""
+    if len(body.encode("utf-8")) > TWIN_BODY_MAX:
+        return {"unreadable": "the hub's answer is over %d bytes" % TWIN_BODY_MAX}
+    try:
+        d = json.loads(body)
+    except ValueError as e:
+        return {"unreadable": "the hub's answer is not JSON (%s)" % e}
+    twins = d.get("twins") if isinstance(d, dict) else None
+    if not isinstance(twins, list) or not twins or not all(isinstance(t, dict) and t.get("endpoint_id") for t in twins):
+        return {"unreadable": "the hub's answer lists no twins"}
+    hubs = d.get("hubs")
+    return {"twins": twins, "hubs": [h.rstrip("/") for h in hubs if isinstance(h, str)] if isinstance(hubs, list) else []}
+
+
+def _machine_key_aside(paths):
+    """The machine keys set aside on a key_taken (machine.key.old-<unix>, by
+    install or the node program's nodesig.Ensure), newest first."""
+    keys = []
+    for p in glob.glob(os.path.join(paths.state, "machine.key.old-*")):
+        tail = p.rsplit(".old-", 1)[-1]
+        if tail.isdigit() and os.path.isfile(p) and not os.path.islink(p):
+            keys.append((int(tail), p))
+    return [p for _, p in sorted(keys, reverse=True)]
+
+
+def retire_previous(paths, hub, ids):
+    """This machine's own earlier root endpoint on hub, retired by the hub when
+    a key this machine set aside is the one that endpoint registered (the
+    hub's RetirePreviousNodePath, REPORT-3 F1): a machine back on a hub it was
+    on before is no longer its own twin there. The request is signed with the
+    machine's CURRENT key (the one this hub took, <key>.ok); each proof is a
+    set-aside key's signature bound to this endpoint, a time and a nonce. The
+    hub retires nothing in use (connected, or heard from lately) and nothing
+    another key proves — the operator's /nodes stays the road for those.
+    Each proof names hub — machine.env's, the one this machine knows, never an
+    address the hub's answer offered. ids are the endpoints the operator named
+    (--retire-previous=<id>): the hub retires no other.
+    → ([retired results: endpoint_id · enrolled_at · last_heartbeat], why) —
+    why is "" when something was retired."""
+    me = _env_file(os.path.join(paths.state, "machine.env"), 0) or {}
+    hub = (hub or "").rstrip("/")
+    if (me.get("CCQUOTA_HUB_URL") or "").rstrip("/") != hub:
+        return [], "the machine is not joined to %s" % hub
+    olds = _machine_key_aside(paths)[:4]
+    if not olds:
+        return [], "no set-aside machine key here (machine.key.old-*) to prove an earlier endpoint is this machine's"
+    try:
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import fleet_node_sig
+    except Exception as e:  # noqa: BLE001 — an older runtime
+        return [], "no signer (%s)" % e
+    mkey = os.path.join(paths.state, "machine.key")
+    from urllib.request import Request, urlopen
+
+    def call(method, path, body=None):
+        url = hub + path
+        auth = fleet_node_sig.confirmed_auth(mkey, method, url)
+        if not auth:
+            raise ValueError("machine.key is not the key %s took (<key>.ok) — run `fleet node install` first" % hub)
+        data = json.dumps(body).encode() if body is not None else None
+        req = Request(url, data=data, method=method, headers={"Authorization": auth, "Content-Type": "application/json",
+                                                              "Accept": "application/json"})
+        try:
+            with urlopen(req, timeout=env_num("FLEET_NODE_REJOIN_SECS", 30)) as r:
+                return r.status, json.loads(r.read().decode("utf-8"))
+        except Exception as e:  # urllib raises many kinds
+            code = getattr(e, "code", None)
+            if code is None:
+                raise
+            try:
+                return code, json.loads(e.read().decode("utf-8", "replace"))
+            except Exception:  # noqa: BLE001
+                return code, {}
+    try:
+        st, me_ = call("GET", "/v1/node/self")
+        asker = me_.get("endpoint_id") if st == 200 and isinstance(me_, dict) else None
+        if not asker:
+            return [], "the hub did not say this endpoint's id (GET /v1/node/self: %s)" % st
+        proofs = []
+        for p in olds:
+            try:
+                proofs.append(fleet_node_sig.retire_proof(p, hub, asker))
+            except (OSError, ValueError):
+                continue
+        if not proofs:
+            return [], "no readable set-aside machine key"
+        st, res = call("POST", RETIRE_PREVIOUS_PATH, {"endpoint_id": asker, "retire": list(ids), "proofs": proofs})
+    except Exception as e:  # noqa: BLE001 — the reason is all we keep
+        return [], "%s: %s" % (RETIRE_PREVIOUS_PATH, getattr(e, "reason", None) or e)
+    if st in (404, 405):
+        return [], "the hub has no %s (older than this runtime) — the operator retires the stale endpoint (/nodes)" % RETIRE_PREVIOUS_PATH
+    if not isinstance(res, dict):
+        res = {}
+    done = [r for r in res.get("results") or [] if isinstance(r, dict) and r.get("retired") and r.get("endpoint_id")]
+    if done:
+        return done, ""
+    whys = ["%s: %s" % (r.get("key_id"), r.get("why")) for r in res.get("results") or [] if isinstance(r, dict) and r.get("why")]
+    return [], "the hub retired nothing (HTTP %s%s)" % (st, ": " + "; ".join(whys) if whys else (": " + str(res.get("error"))
+                                                                                               if res.get("error") else ""))
+
+
 def machine_login_token(paths, hub, login):
     """The machine vouches for one of its own logins (the hub's LoginTokenNodePath,
     a hub switch): POST {login} with the MACHINE's credential — its signature
@@ -5294,12 +5416,16 @@ def machine_login_token(paths, hub, login):
         code = getattr(e, "code", None)
         body = ""
         try:
-            body = e.read().decode("utf-8", "replace").strip()[:200]
+            # the whole answer (a 409 root_twin lists every twin), bounded;
+            # cut only where it is shown
+            body = e.read(TWIN_BODY_MAX + 1).decode("utf-8", "replace").strip()
         except Exception:
             pass
         if code in (404, 405):
             return "", "the hub has no %s (older than this runtime)" % LOGIN_TOKEN_PATH
-        return None, "the hub answered %s%s" % (code or getattr(e, "reason", None) or e, (": " + body) if body else "")
+        if code == 409 and '"root_twin"' in body:
+            _TWIN_SEEN[hub] = _twin_answer(body)
+        return None, "the hub answered %s%s" % (code or getattr(e, "reason", None) or e, (": " + body[:600]) if body else "")
     tok = res.get("token") if isinstance(res, dict) else None
     if not tok or not re.match(r"^[A-Za-z0-9._~+/=-]+$", tok):
         return None, "the hub's answer carried no usable token"
@@ -5429,12 +5555,17 @@ def account_rejoin(paths, login, ident, dry=False, hub=None):
                                timeout=120, **demote_kw(login, uid, gid, home))
         except (OSError, subprocess.SubprocessError) as e:
             say("node-pass did not run: %s" % e)
+            say("no token — the machine's road: %s; %s's own road: node-pass did not run" % (_short(mwhy), login))
             return 1
         if r.returncode != 0:
             tail = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
             say("the hub gave no node pass (exit %d): %s" % (r.returncode, tail[-1] if tail else "-"))
-            if r.returncode == 3:
-                say("its device key is not registered — as %s run `fleet login` once, then rejoin again" % login)
+            own = ("its device key is not registered (as %s, `fleet login` once)" % login if r.returncode == 3
+                   else "no node pass (exit %d)" % r.returncode)
+            # the LAST line is what `fleet node install` shows: the machine's
+            # road first — on a hub switch it is the one that should have
+            # answered (REPORT-3 F2)
+            say("no token — the machine's road: %s; %s's own road: %s" % (_short(mwhy), login, own))
             return 1
         res = read_json(out, None)
         tok = res.get("token") if isinstance(res, dict) else None
@@ -5444,6 +5575,20 @@ def account_rejoin(paths, login, ident, dry=False, hub=None):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     return _rejoin_write(paths, login, ident, hub, tok, lenv, separated, cbase, lpy, say, "its device key")
+
+
+def _short(why):
+    """A hub's answer as one readable phrase: its JSON error text, else the
+    words as they came."""
+    m = re.search(r'"error"\s*:\s*"((?:[^"\\]|\\.)*)"', why or "")
+    if m:
+        head = why.split(":", 1)[0] if why.startswith("the hub answered") else ""
+        try:
+            text = json.loads('"%s"' % m.group(1))
+        except ValueError:
+            text = m.group(1)
+        return ("%s: %s" % (head, text)) if head else text
+    return why or "-"
 
 
 def _rejoin_write(paths, login, ident, hub, tok, lenv, separated, cbase, lpy, say, how):
@@ -5486,6 +5631,25 @@ def _rejoin_write(paths, login, ident, hub, tok, lenv, separated, cbase, lpy, sa
     return 0
 
 
+def _retire_opt(rest):
+    """--retire-previous=<id> / --retire-previous <id>, repeatable → the ids
+    (in order, once each); None when one names nothing (a blanket yes is not
+    an answer)."""
+    ids = []
+    for i, w in enumerate(rest):
+        if w == "--retire-previous":
+            v = rest[i + 1] if i + 1 < len(rest) else ""
+        elif w.startswith("--retire-previous="):
+            v = w[len("--retire-previous="):]
+        else:
+            continue
+        if not re.match(r"^[A-Za-z0-9_.:-]{1,80}$", v or "") or v.startswith("-"):
+            return None
+        if v not in ids:
+            ids.append(v)
+    return ids
+
+
 def _hub_opt(rest):
     """--hub <url> or --hub=<url> in an argv tail; None when absent."""
     for i, w in enumerate(rest):
@@ -5496,7 +5660,12 @@ def _hub_opt(rest):
     return None
 
 
-def account_follow_hub(paths, dry=False, hub=None):
+def _twin_line(t):
+    """One twin (or one retired result) as `<id> <enrolled> <last heard|never>`."""
+    return "%s %s %s" % (t.get("endpoint_id") or "?", t.get("enrolled_at") or "?", t.get("last_heartbeat") or "never")
+
+
+def account_follow_hub(paths, dry=False, hub=None, retire=()):
     """Every login this machine keeps a node token for follows the MACHINE's hub
     (one machine, one hub — BREAK-IT hub-switch-logins-stranded): a managed
     login (logins/<login>.env) or a separated one (its credential store's
@@ -5505,7 +5674,17 @@ def account_follow_hub(paths, dry=False, hub=None):
     install` — so a run that stopped half way (a hub that did not answer, one
     login refused) is finished by the next, with no marker to lose. A login
     already on the machine's hub is not touched. One line per login on stdout:
-    `follow-hub: <login> ok|failed|would`. → 0 · 1 (some login still behind)."""
+    `follow-hub: <login> ok|failed|would`. → 0 · 1 (some login still behind).
+
+    A vouch door that answers 409 root_twin (another live root endpoint under
+    this machine's name — e.g. back on a hub it was on before) is named, one
+    `root-twin: <id> <enrolled> <last heard> <connected yes|no>` line each, and
+    left as it is. Only the twins named in retire (the operator's
+    --retire-previous=<id>: "THAT one is this machine's past") are proved with
+    the key it set aside and retired by the hub (`retired-previous: <id>
+    <enrolled> <last heard>`), then the logins follow. The proof names
+    machine.env's hub, and only when the hub's 409 says it is one of its own
+    addresses; an answer whose twins cannot be read retires nothing."""
     me = _env_file(os.path.join(paths.state, "machine.env"), 0) or {}
     mhub = (hub or me.get("CCQUOTA_HUB_URL") or "").rstrip("/")
     if not mhub:
@@ -5525,6 +5704,7 @@ def account_follow_hub(paths, dry=False, hub=None):
     except OSError:
         pass
     failed = 0
+    tried_previous = False
     for login in sorted(names):
         if not re.match(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$", login):
             continue
@@ -5540,6 +5720,41 @@ def account_follow_hub(paths, dry=False, hub=None):
             failed += 1
             continue
         rc = account_rejoin(paths, login, ident, dry=dry, hub=mhub)
+        if rc != 0 and not dry and mhub in _TWIN_SEEN and not tried_previous:
+            # another live root endpoint under this name (REPORT-3 F1)
+            tried_previous = True
+            twin = _TWIN_SEEN.get(mhub) or {}
+            listed = [t.get("endpoint_id") for t in twin.get("twins") or []]
+            for t in twin.get("twins") or []:
+                print("root-twin: %s %s" % (_twin_line(t), "yes" if t.get("connected") else "no"))
+            unnamed = [i for i in retire if i not in listed]
+            why = ""
+            if not retire:
+                print("fleet-node-supervisor: follow-hub: another live root endpoint is enrolled under this machine's "
+                      "name — if it is this machine's own earlier one, rerun with --retire-previous=<its endpoint id>; "
+                      "if not, the operator retires it (/nodes)", file=sys.stderr)
+            elif twin.get("unreadable"):
+                why = "the hub's twin list could not be read (%s) — nothing retired" % twin["unreadable"]
+            elif mhub not in twin.get("hubs", []):
+                why = ("the hub does not name %s among its own addresses (%s) — a proof is bound to the hub this "
+                       "machine knows, so nothing is signed" % (mhub, ", ".join(twin.get("hubs") or []) or "none: "
+                                                                "CCQUOTA_FLEET_PUBLIC_URL unset"))
+            elif unnamed:
+                why = "%s: not among the twins the hub listed (%s) — nothing retired" % (
+                    ", ".join(unnamed), ", ".join(listed))
+            if why:
+                print("fleet-node-supervisor: follow-hub: this machine's earlier endpoint was not retired: %s"
+                      % why, file=sys.stderr)
+            elif retire:
+                gone, why = retire_previous(paths, mhub, retire)
+                for r in gone:
+                    print("retired-previous: %s" % _twin_line(r))
+                if gone:
+                    _TWIN_SEEN.pop(mhub, None)
+                    rc = account_rejoin(paths, login, ident, dry=dry, hub=mhub)
+                else:
+                    print("fleet-node-supervisor: follow-hub: this machine's earlier endpoint was not retired: %s"
+                          % why, file=sys.stderr)
         print("follow-hub: %s %s" % (login, "would" if dry and rc == 0 else ("ok" if rc == 0 else "failed")))
         failed += rc != 0
     return 1 if failed else 0
@@ -9778,7 +9993,12 @@ def main(argv):
             if rc == 0 and "--dry-run" not in rest:
                 adopt_credsep(paths, rest[1])
         elif sub == "follow-hub":
-            rc = account_follow_hub(paths, dry="--dry-run" in rest, hub=_hub_opt(rest))
+            ids = _retire_opt(rest)
+            if ids is None:
+                print("fleet-node-supervisor: --retire-previous names an endpoint: --retire-previous=<endpoint id> "
+                      "(repeatable; the ids `root-twin:` lists)", file=sys.stderr)
+                return 2
+            rc = account_follow_hub(paths, dry="--dry-run" in rest, hub=_hub_opt(rest), retire=ids)
         elif sub == "release" and len(rest) > 1:
             rc = account_release(paths, rest[1], force="--force" in rest)
         elif sub == "dev" and len(rest) > 1:
