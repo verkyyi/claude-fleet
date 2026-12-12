@@ -439,7 +439,12 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 
 1. **冻结源**：源 hub 停止写入（`docker stop` 源 hub，或缩到 0 副本）。不要先在源上把定时任务改成停用：工具按源的 spec 照搬，停用的搬过去还是停用。源停了以后，机器上已装好的定时任务到点向 hub 申请运行会被拒（源停了，目标还没有这条），所以这段时间是「漏跑」而不是「两边各跑一次」；动手的时间避开整点任务。
 2. **两边各备份一份**：源 `pg_dump -Fc`（或 SQLite `.backup`），目标做快照或 `pg_dump -Fc`。这两份是回退的依据。
-3. **机器改指目标并重新加入**：每台机器 `sudo fleet node install --join <目标的托管加入码> --hub <目标地址>`，然后对它上面每个托管登录 `account adopt <login>`。核对目标的 `/v1/nodes` 里每台机器、每个登录都在线（新 endpoint）。**工具必须在这一步之后跑**：活的绑定要映射到目标上当时在线的 endpoint，机器没加入就映射不上，工具拒绝、一行不写。
+3. **机器改指目标并重新加入**（换 hub）：每台机器 `sudo fleet node install --join <目标的托管加入码> --hub <目标地址>`，一条命令做完：
+   - 加入前把整个 `/var/db/fleet-node` 打成 `fleet-node-backups/fleet-node-<时间>.tar.gz`（root 600，目录 700，留最新 5 份）。`machine.env` / `hub-url` / `expected.json` / 座位的令牌会被目标的覆盖，回退时从这里还原，不用再向源要码。
+   - 机器钥匙在目标上记在本机以前的 endpoint 上（钥匙号全 hub 唯一，409）时，旧钥匙挪成 `machine.key.old-<秒>`，换一把新的再登记。
+   - 换了 hub，就对每个托管登录跑 `account adopt <login> --rejoin --hub <目标地址>`。机器替**自己**的登录担保（`POST /v1/node/login-token`，只给目标信得过的机器，码要是托管 / 可信的），令牌和目标地址一起写进凭据库和 `logins/<login>.env`，登录自己 `fleet.conf` 里的 `FLEET_HUB_URL` / `CCQUOTA_HUB_URL` 跟着换。不用浏览器。某个登录失败，命令停在「登录」这一步并列出它们，照提示单独重跑 `--rejoin --hub`。
+
+   核对目标的 `/v1/nodes` 里每台机器、每个登录都在线（新 endpoint），源的日志里不再有这些登录。**工具必须在这一步之后跑**：活的绑定要映射到目标上当时在线的 endpoint，机器没加入就映射不上，工具拒绝、一行不写。
 4. **跑工具**（下面「命令」）：先不加 `--yes` 看计划，再加 `--yes` 写。机器在第 3 步之后已经在目标上干活，所以工具不会把目标上后改的行改回去（「谁后改谁赢」）；拿不到锁或目标在算计划后变了，它什么都不写、退出，重跑。
 5. **核对**（下面「核对项」）。
 6. **源停用**：观察一段时间（建议一周）没问题再删源的容器和卷；之前源的数据一直在，回退靠它。
@@ -514,8 +519,28 @@ ccquota db move-principals --from env:SRC_DB --to env:DST_DB \
 ### 回退
 
 - **工具写错了、机器还没在目标上干活**：目标从第 2 步的快照 / dump 恢复（恢复时目标 hub 的副本全停，见本页开头「顺序」第 4 条），机器照第 3 步改指回源、重新加入，源 `docker start`。
-- **已经在目标上跑了一阵**：机器改指回源（`fleet node install --join <源的码> --hub <源地址>` + `account adopt`），源 `docker start`；目标上搬来的行留着无害（目标上这些人的设置 `fleet.auto_assign.<principal>` 想恢复就设回 `""`）。两边这段时间各自新发的号又会分叉，下次搬时工具照同样的规则处理。
+- **已经在目标上跑了一阵**：机器改指回源（`fleet node install --join <源的码> --hub <源地址>`，它会照第 3 步让每个登录跟回源；源上这些登录原来的 endpoint 还在，令牌被换掉的就由机器担保轮换同一个 endpoint），源 `docker start`；目标上搬来的行留着无害（目标上这些人的设置 `fleet.auto_assign.<principal>` 想恢复就设回 `""`）。两边这段时间各自新发的号又会分叉，下次搬时工具照同样的规则处理。
 - 源在第 6 步之前一直保留，回退不需要恢复源。
+
+### 演练「换 hub」那一步
+
+第 3 步不能用模拟加入来演练：加入、机器钥匙、登录要通行证，每一下都得是**真 hub** 答的。上一次演练模拟了加入，正式搬的时候才撞上三件事：登录自己的设备钥匙在目标上没登记（404 `unknown_device`），或者有设备钥匙、但要新登记时撞上可信机器的名字（409 `trusted_name`）；`--rejoin` 按登录自己文件里的**源**地址去问；机器钥匙 409。
+
+- **两台真 hub，在回环上（每个 PR 的 CI client-e2e 都跑）**：`bin/hub-switch-rejoin-e2e-selftest.sh --ccquota <从 tokenledger/hub 编的 ccquota>`。起两个 SQLite hub，机器带可信码加入新的那个，然后：
+  1. 登录自己的 `fleet-login.py node-pass` 在新 hub 上真的被拒（exit 3）；
+  2. `account adopt <login> --rejoin` 由机器担保拿到新 hub 的令牌，`/v1/node/self` 认它；
+  3. 再跑一次轮换同一个 endpoint；
+  4. 不可信的机器两条路都拒、一个字不写；
+  5. 另一台可信机器要同名登录，拿到的是它自己的 endpoint。
+
+  本地也一样跑，几秒钟。
+- **整条安装路，假 hub**：`bin/fleet-node-install-selftest.sh` H 段：加入前打包、机器钥匙 409 换新、每个托管登录跟到新 hub。
+- **真机器演练**（正式搬之前，在一台测试机器或一个测试登录上）：
+  1. 目标 hub 发一张**托管、可信**的码，在测试机器上跑第 3 步那一条命令。
+  2. 看输出里 `✓ 备份`、`✓ 机器钥匙`、每个登录一行 `✓ 登录 <login> 跟到 …（the machine vouched）`。
+  3. 目标 `/v1/nodes` 里这台机器和它的登录都在线，目标日志里没有这些登录的 `unrecognised enrollment token`。
+  4. tmux 服务器 pid 和窗口数前后一样。
+  5. 演练完照「回退」把这台改指回去，确认 `fleet-node-backups/` 里的那份能还原 `machine.env`。
 
 ## 演练记录（2026-12-10）
 

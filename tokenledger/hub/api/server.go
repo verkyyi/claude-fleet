@@ -857,6 +857,9 @@ func (s *Server) routes() *routeMux {
 		// The admin role account's own token (claude-fleet#3724): the
 		// machine asks for _fleetadmin on itself, once per install.
 		mux.HandleFunc(AdminTokenNodePath, s.handleNodeAdminToken)
+		// A trusted machine's own login's token (a hub switch): the login's
+		// device road cannot serve a hub that never saw it.
+		mux.HandleFunc(LoginTokenNodePath, s.handleNodeLoginToken)
 		// A node's own signing key (claude-fleet#3699): registered once, then
 		// its requests are signed instead of showing its token.
 		mux.HandleFunc(NodeKeyPath, s.handleNodeKey)

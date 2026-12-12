@@ -282,7 +282,7 @@ ok 检查 "$([ -n "$POD" ] && echo "${FLEET_POD_LOGIN}（一个人的 pod，不�
 
 # ---------------------------------------------------------------- 加入 ----------
 TOKEN="$(envval CCQUOTA_TOKEN)"
-joined=""
+joined="" OLD_HUB=""
 in_container() {
   [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = image ] || [ "${FLEET_NODE_UPDATE_OWNER:-hub}" = sidecar ] \
     || [ "${FLEET_NODE_SERVICE:-}" = foreground ]
@@ -319,6 +319,34 @@ else
     if [ -n "$TOKEN" ]; then fail 加入 "入口不再认 $ENVF 里的令牌 — 在入口「机器」页点「添加机器」拿一个新码，加 --join <码> 重跑"
     else fail 加入 "要一个加入码：在入口「机器」页点「添加机器」，加 --join <码> 重跑"; fi
   fi
+  # The whole state directory first (a hub switch): the join replaces
+  # machine.env, hub-url, expected.json and the seat's token with the new
+  # hub's — no other copy of the old ones exists, and going back to the old
+  # hub then needs a new code there. One tar per join, root 0600 in a 0700
+  # directory beside the state, the newest FLEET_NODE_BACKUP_KEEP (5) kept.
+  if [ -d "$STATE" ] && [ -n "$(ls -A "$STATE" 2>/dev/null)" ]; then
+    BK="${FLEET_NODE_BACKUP_DIR:-$(dirname "$STATE")/fleet-node-backups}"
+    bk=$("$PY" -I - "$STATE" "$BK" "${FLEET_NODE_BACKUP_KEEP:-5}" <<'PYBK'
+import os, stat, sys, tarfile, time
+src, dst, keep = sys.argv[1], sys.argv[2], int(sys.argv[3])
+os.makedirs(dst, exist_ok=True)
+os.chmod(dst, 0o700)
+out = os.path.join(dst, "fleet-node-%s.tar.gz" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))
+def keep_it(ti):  # files, directories and links only — no socket, no fifo
+    return ti if (ti.isfile() or ti.isdir() or ti.issym() or ti.islnk()) else None
+fd = os.open(out + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "wb") as f, tarfile.open(fileobj=f, mode="w:gz") as tf:
+    tf.add(src, arcname=os.path.basename(src.rstrip("/")) or "state", filter=keep_it)
+os.replace(out + ".tmp", out)
+old = sorted(n for n in os.listdir(dst) if n.startswith("fleet-node-") and n.endswith(".tar.gz"))
+for n in old[:-keep] if keep > 0 else []:
+    os.unlink(os.path.join(dst, n))
+print(out)
+PYBK
+) || fail 加入 "备份不了 ${STATE}（还没加入任何东西）"
+    ok 备份 "$STATE → ${bk}（root 600；换回原来的入口时从这里还原 machine.env / hub-url / expected.json）"
+  fi
+  OLD_HUB="$(cat "$STATE/hub-url" 2>/dev/null || true)"
   host="$(scutil --get LocalHostName 2>/dev/null || hostname -s 2>/dev/null || hostname)"
   "$PY" -c 'import json,sys; json.dump({"code": sys.argv[1], "hostname": sys.argv[2], "os_user": "root"}, open(sys.argv[3], "w"))' \
     "$CODE" "$host" "$WORK/join.req" || fail 加入 "写不了请求"
@@ -512,6 +540,22 @@ else
         "$PY" -I "$SIG" register-body "$MKEY" >"$WORK/key.req" 2>"$WORK/sig.err" || fail 机器钥匙 "$(tail -n 1 "$WORK/sig.err")"
         code=$(req POST /v1/node/key "$WORK/key.reg" "$WORK/key.req" "$TOKEN")
         rm -f "$WORK/key.req"
+        if [ "$code" = 409 ]; then
+          # The hub holds this key for ANOTHER endpoint — this machine's own
+          # from an earlier join (a key id is unique across the hub). The
+          # node program's road (nodesig.Ensure): the old key set aside as
+          # machine.key.old-<unix>, a new one made and registered, once.
+          oldkey="$MKEY.old-$(date +%s)"
+          mv "$MKEY" "$oldkey" && rm -f "$MKEY.ok" || fail 机器钥匙 "挪不开 ${MKEY}"
+          "$PY" -I "$SIG" keygen "$MKEY" >/dev/null 2>"$WORK/sig.err" || fail 机器钥匙 "生成不了 ${MKEY}：$(tail -n 1 "$WORK/sig.err")"
+          chmod 600 "$MKEY" 2>/dev/null
+          [ -f "$STATE/seat-agent" ] && [ ! -L "$STATE/seat-agent" ] && seat_there && chown "$SEAT" "$MKEY" 2>/dev/null
+          kid="$("$PY" -I "$SIG" keyid "$MKEY" 2>"$WORK/sig.err")" || fail 机器钥匙 "读不了 ${MKEY}：$(tail -n 1 "$WORK/sig.err")"
+          "$PY" -I "$SIG" register-body "$MKEY" >"$WORK/key.req" 2>"$WORK/sig.err" || fail 机器钥匙 "$(tail -n 1 "$WORK/sig.err")"
+          code=$(req POST /v1/node/key "$WORK/key.reg" "$WORK/key.req" "$TOKEN")
+          rm -f "$WORK/key.req"
+          printf '  机器钥匙：入口把旧钥匙记在本机以前的身份上（409），旧的挪到 %s，换一把新的\n' "$oldkey"
+        fi
         [ "$code" = 200 ] || fail 机器钥匙 "入口答 HTTP ${code}：$(head -c 200 "$WORK/key.reg" 2>/dev/null)"
         mark_ok
         ok 机器钥匙 "$kid 登记到入口（私钥 ${MKEY}，不离开这台）"
@@ -857,6 +901,32 @@ if [ "$OS" = linux ] && [ -z "$POD" ] && [ "${FLEET_NODE_SERVICE:-systemd}" != f
   fi
   RERUN="sudo fleet node install --hub $HUB --login <账号> --login-join-file <第二张加入码的文件>"
   fail 账号 "这台还没有账号，而且不自己开号（FLEET_NODE_ACCOUNT_OPS=0）：在入口再拿一张加入码存进一个文件，带 --login 重跑"
+fi
+
+# ---------------------------------------------------------------- 登录跟着换 ----
+# A machine that just switched hubs (joined, and <state>/hub-url named another):
+# every login the daemon runs follows it — one machine, one hub. Each gets its
+# node token from the NEW hub by `account adopt <login> --rejoin --hub <new>`
+# (the machine vouches for its own login, LoginTokenNodePath; else its device
+# key), which also moves the hub address in logins/<login>.env, the credential
+# store's node.env and the login's fleet.conf. No browser.
+if [ -n "$joined" ] && [ -n "$OLD_HUB" ] && [ "$OLD_HUB" != "$HUB" ] && [ -z "$POD" ]; then
+  failed=""
+  for f in "$STATE"/logins/*.env; do
+    [ -f "$f" ] || continue
+    l="$(basename "$f" .env)"
+    if "$PY" -I "$CUR/bin/fleet-node-supervisor.py" account adopt "$l" --rejoin --hub "$HUB" >"$WORK/rejoin" 2>&1; then
+      ok 登录 "$l 跟到 ${HUB}：$(tail -n 1 "$WORK/rejoin" | cut -c1-160)"
+    else
+      failed="$failed $l"
+      printf '✗ 登录 %s：%s\n' "$l" "$(tail -n 1 "$WORK/rejoin" | cut -c1-200)"
+    fi
+  done
+  rm -f "$WORK/rejoin"
+  if [ -n "$failed" ]; then
+    RERUN="sudo $CUR/bin/fleet-node-supervisor.py account adopt <登录> --rejoin --hub ${HUB}（每个：${failed}）"
+    fail 登录 "机器已在 ${HUB}，这些登录还拿着 ${OLD_HUB} 的令牌：${failed}"
+  fi
 fi
 
 if [ -n "$joined" ]; then
