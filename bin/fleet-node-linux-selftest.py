@@ -947,7 +947,10 @@ class LinuxNode(unittest.TestCase):
         # no credential proxy in the cluster any more: the central route is a public
         # https address, which the guard leaves open — so it lets nothing extra through
         self.assertIn({'name': 'FLEET_CRED_CENTRAL_URL', 'value': 'https://edge.example.invalid'}, ps['containers'][0]['env'])
-        self.assertNotIn('--dport 80 -j ACCEPT', ps['initContainers'][0]['command'][-1])
+        # every ACCEPT the guard writes is loopback, replies or kube-dns: no allow line to any other destination
+        extra = [ln for ln in ps['initContainers'][0]['command'][-1].splitlines()
+                 if '-j ACCEPT' in ln and '-o lo ' not in ln and '--ctstate' not in ln and '--dport 53 ' not in ln]
+        self.assertEqual(extra, [])
         n = module('fleet-node-linux')
         _, shell = n.devnet_settings({'FLEET_EXEC_REGION': 'cn', 'FLEET_CN_MIRRORS': '1'})
         self.assertIn('FLEET_EXEC_REGION=cn\n', shell)

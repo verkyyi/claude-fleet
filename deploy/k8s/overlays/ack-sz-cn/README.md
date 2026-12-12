@@ -179,7 +179,11 @@ over a public https address: the mainland edge entry (an Ingress in this same
 cluster that forwards the whole hub site, path unchanged, to the hub and verifies
 its certificate), or the hub's own public name when the edge is not wanted — both
 route `/v1/proxy/` to the central proxy. It resolves to a public address, which the
-egress guard leaves open, so the template carries no allow line. The address is a
+egress guard leaves open, so the template carries no allow line. **Inside the pod the
+name must resolve to a public IP** — not an internal SLB / VPC address, and no
+in-cluster DNS rewrite onto a ClusterIP: the guard rejects every private and
+in-cluster range, so such an answer refuses every request (a connection error, not
+the 403 the Verify step expects). The address is a
 placeholder (`@CRED_CENTRAL_HOST@`), filled at step 3; nothing is committed.
 `fleet.cred_pod_providers.ack-sz=deepseek` stays: the central proxy answers DeepSeek.
 
@@ -192,9 +196,17 @@ running when it was retired. Taking it down, by hand (the overlay no longer rend
 it, and no apply uses `--prune`): disable the core caller `credproxy-sz` and watch
 the core's log for a day; apply the new ConfigMap (step 3) and restart the
 provisioner; delete `deploy/fleet-credproxy svc/fleet-credproxy`; a week later
-delete the Secrets `ccquota-credgate-credproxy` and `fleet-credproxy` and remove
-the caller from the core. Until the Secrets go, the way back is the previous
-commit's render of this overlay plus the old ConfigMap.
+delete the Secrets `ccquota-credgate-credproxy` and `fleet-credproxy`, revoke the
+caller's keys on the core, and rotate the hub's credential-proxy token
+(`CCQUOTA_FLEET_CREDPROXY_TOKEN`): `fleet-credproxy` held a copy of it. Until the
+Secrets go, the way back is the previous commit's render of this overlay plus the
+old ConfigMap.
+
+**Until the live ConfigMap is swapped** (`cred_central` still the in-cluster
+`fleet-credproxy`), this cluster's pods still depend on that proxy — and through
+it on the core's public entry: any switch window of the hub or the core in that
+time fails the first DeepSeek request of a pod started here. Swap the ConfigMap
+before such a window, or start no pod here during it.
 
 ## Rollback
 
