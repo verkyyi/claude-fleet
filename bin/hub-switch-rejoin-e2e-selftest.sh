@@ -39,13 +39,16 @@
 #      A thief holding the set-aside key with an untrusted code of its own, or
 #      replaying the machine's captured proof, is refused (403); a proof made
 #      for another endpoint or another hub does not verify; an earlier endpoint
-#      heard from a moment ago (a real hello on /v1/node/connect) is refused.
-#      `account follow-hub` alone names the twin and retires nothing (a clone
-#      holds the same name and key); with --retire-previous (the operator's
-#      word) it proves the earlier endpoint is the machine's own (the set-aside
-#      key signs, bound to this hub and the new endpoint): the hub retires it
-#      (its token 401), the logins follow back; a login the managed machine
-#      vouched for is a managed node (F8).
+#      heard from a moment ago (a real hello on /v1/node/connect) is refused; a
+#      hub up less than 2 min answers 503 (it has heard nobody yet). `account
+#      follow-hub` alone names the twins and retires nothing (a clone holds the
+#      same name and key); naming the wrong twin retires nothing; with
+#      --retire-previous=<the earlier endpoint's id> (the operator's word) it
+#      proves that one is the machine's own (the set-aside key signs, bound to
+#      machine.env's hub and the new endpoint): the hub retires it alone (its
+#      token 401) and the other twin stays; once that one is gone too the
+#      logins follow back; a login the managed machine vouched for is a managed
+#      node (F8). The leg waits out the hub's first 2 minutes.
 #
 # The selftest gate has no hub binary: without one this SKIPs (exit 0); CI's
 # client-e2e job builds it and runs this (docs/dev/CREDGATE-CUTOVER.md «换 hub»
@@ -64,7 +67,7 @@ CCQ="${HUB_SWITCH_E2E_CCQUOTA:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --ccquota) CCQ="${2:-}"; shift ;;
-    -h|--help) sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) printf 'hub-switch-e2e: unknown argument %s\n' "$1" >&2; exit 2 ;;
   esac
   shift
@@ -131,6 +134,7 @@ mkey() {
 signed() { python3 -I "$SIG" auth "$1" POST "$2"; }
 
 OLD=$(hub_start old) || die 'the old hub never answered /healthz' "$(tail -n 5 "$WORK/old.log")"
+OLD_T0=$(date +%s)   # leg H: the retire door opens only once the hub has been up RetirePreviousQuiet (2 min)
 NEW=$(hub_start new) || die 'the new hub never answered /healthz' "$(tail -n 5 "$WORK/new.log")"
 
 # ---- the machine before the switch: root and one login, both on the old hub --
@@ -323,24 +327,25 @@ mkey "$S/machine.key" "$OLD" "$RT" || die 'the old hub would not take K2'
 # the wall the rehearsal hit: the vouch door is 409 root_twin while the earlier one is live
 code=$(printf 'Authorization: %s\n' "$(signed "$S/machine.key" "$OLD/v1/node/login-token")" | curl -sS -m 10 -o "$WORK/twin409.out" -w '%{http_code}' \
          -H @- -H 'Content-Type: application/json' -X POST -d "{\"login\":\"$L\"}" "$OLD/v1/node/login-token")
-HUBID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("hub") or "")' "$WORK/twin409.out" 2>/dev/null)
+hubs=$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("hubs") or []))' "$WORK/twin409.out" 2>/dev/null)
 named=$(python3 -c 'import json,sys; print(",".join(sorted(t["endpoint_id"] for t in json.load(open(sys.argv[1]))["twins"] if t.get("enrolled_at"))))' \
           "$WORK/twin409.out" 2>/dev/null)
 want=$(printf '%s\n%s\n' "$EEP" "$HEP" | sort | paste -sd, -)
-if [ "$code" = 409 ] && grep -q '"root_twin"' "$WORK/twin409.out" && [ "$named" = "$want" ] && [ -n "$HUBID" ]; then
-  pass "H the vouch door beside the earlier endpoints: 409 root_twin, naming both twins (id · enrolled) and the hub"
+if [ "$code" = 409 ] && grep -q '"root_twin"' "$WORK/twin409.out" && [ "$named" = "$want" ] && [ "$hubs" = "$OLD" ]; then
+  pass "H the vouch door beside the earlier endpoints: 409 root_twin, naming both twins (id · enrolled) and the hub's own address"
 else
-  red "H the vouch door = $code, twins [$named] (want 409 root_twin naming $want, and the hub)" "$(cat "$WORK/twin409.out")"
+  red "H the vouch door = $code, twins [$named], hubs [$hubs] (want 409 root_twin naming $want, hubs $OLD)" "$(cat "$WORK/twin409.out")"
 fi
 
 # a thief with the stolen K1 and a code of their own (untrusted): refused before any proof is read
 XJ=$(join "$OLD" mach-a root false) || die 'the old hub would not enroll the thief'
 XT=$(printf '%s' "$XJ" | jget token); XEP=$(printf '%s' "$XJ" | jget endpoint_id)
 mkey "$WORK/thief.key" "$OLD" "$XT" || die 'the old hub would not take the thief'"'"'s key'
-rp_body() {  # <set-aside key> <asker endpoint id> [<hub>] → the request body
+rp_body() {  # <set-aside key>[,<key>…] <asker endpoint id> [<hub>] [<named id>] → the request body
   python3 -I -c 'import json,sys; sys.path.insert(0, sys.argv[1]); import fleet_node_sig as s
-print(json.dumps({"endpoint_id": sys.argv[3], "proofs": [s.retire_proof(sys.argv[2], sys.argv[4], sys.argv[3])]}))' \
-    "$BIN" "$1" "$2" "${3:-$HUBID}"
+print(json.dumps({"endpoint_id": sys.argv[3], "retire": [sys.argv[5]],
+                  "proofs": [s.retire_proof(k, sys.argv[4], sys.argv[3]) for k in sys.argv[2].split(",")]}))' \
+    "$BIN" "$1" "$2" "${3:-$OLD}" "${4:-$EEP}"
 }
 rp_post() {  # <signing key> <body file> → the HTTP status; the answer in $WORK/rp.out
   printf 'Authorization: %s\n' "$(signed "$1" "$OLD/v1/node/retire-previous")" | curl -sS -m 10 -o "$WORK/rp.out" -w '%{http_code}' \
@@ -360,23 +365,39 @@ else
   red "H the thief: own proof $t1, captured proof $t2 (want 403, 403); earlier endpoint /v1/node/self $alive (want 200)" "$(cat "$WORK/rp.out")"
 fi
 printf 'Authorization: Bearer %s\n' "$XT" | curl -fsS -m 10 -o /dev/null -H @- -X POST "$OLD/v1/node/leave" 2>/dev/null
-# a proof bound to another endpoint, sent by the machine: the signature does not hold
-rp_body "$k1" "$XEP" > "$WORK/rp-other.json"
-python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["endpoint_id"]=sys.argv[2]; json.dump(d, open(sys.argv[1], "w"))' \
-  "$WORK/rp-other.json" "$REP"
-t3=$(rp_post "$S/machine.key" "$WORK/rp-other.json")
-rp_body "$k1" "$REP" "https://another-hub.invalid" > "$WORK/rp-otherhub.json"
-t4=$(rp_post "$S/machine.key" "$WORK/rp-otherhub.json"); o4=$(cat "$WORK/rp.out")
-if [ "$t3" = 409 ] && grep -q 'bad signature' "$WORK/rp.out" && [ "$t4" = 409 ] && printf '%s' "$o4" | grep -q 'bad signature'; then
-  pass "H a proof made for another endpoint, or for another hub, sent by the machine: refused (bad signature)"
+
+# a hub that started a moment ago has heard nobody yet: the door says so (503)
+rp_body "$k1" "$REP" > "$WORK/rp-early.json"
+t0=$(rp_post "$S/machine.key" "$WORK/rp-early.json")
+if [ "$t0" = 503 ] && grep -q 'restarted' "$WORK/rp.out" && [ "$(printf 'Authorization: Bearer %s\n' "$ET" | curl -sS -m 10 -o /dev/null -w '%{http_code}' -H @- "$OLD/v1/node/self")" = 200 ]; then
+  pass "H the old hub up $(( $(date +%s) - OLD_T0 ))s: 503 (it cannot tell anyone's silence yet), nothing retired"
 else
-  red "H a proof for another endpoint = $t3, for another hub = $t4 (want 409 bad signature, both)" "$(cat "$WORK/rp.out") $o4"
+  red "H a hub just started = $t0 (want 503 restarted)" "$(cat "$WORK/rp.out")"
+fi
+left=$(( OLD_T0 + 125 - $(date +%s) ))
+if [ "$left" -gt 0 ]; then
+  echo "… H waits ${left}s: the old hub's first 2 minutes"
+  sleep "$left"
+fi
+
+# proofs bound to another endpoint, or to another hub, sent by the machine: the signature does not hold
+rp_body "$k1" "$XEP" > "$WORK/rp-other.json"
+rp_body "$k1" "$REP" "https://another-hub.invalid" > "$WORK/rp-otherhub.json"
+python3 -c 'import json,sys
+a, b = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+a["endpoint_id"] = sys.argv[3]; a["proofs"] += b["proofs"]; json.dump(a, open(sys.argv[1], "w"))' \
+  "$WORK/rp-other.json" "$WORK/rp-otherhub.json" "$REP"
+t3=$(rp_post "$S/machine.key" "$WORK/rp-other.json")
+if [ "$t3" = 409 ] && [ "$(grep -o 'bad signature' "$WORK/rp.out" | wc -l | tr -d ' ')" = 2 ]; then
+  pass "H a proof made for another endpoint, and one for another hub, sent by the machine: both refused (bad signature)"
+else
+  red "H proofs for another endpoint / another hub = $t3 (want 409, bad signature twice)" "$(cat "$WORK/rp.out")"
 fi
 # the earlier endpoint that is still talking: its hello lands, its link closes,
-# and a proof with its own key is refused — heard from too lately (or still
-# connected, while the hub closes the link)
+# and a proof with its own key (named) is refused — heard from too lately (or
+# still connected, while the hub closes the link)
 printf '%s\n' "$HT" | hello "$OLD" || die 'the talking twin could not say hello'
-rp_body "$WORK/k0.key" "$REP" > "$WORK/rp-heard.json"
+rp_body "$WORK/k0.key" "$REP" "$OLD" "$HEP" > "$WORK/rp-heard.json"
 t5=$(rp_post "$S/machine.key" "$WORK/rp-heard.json")
 heard=$(printf 'Authorization: Bearer %s\n' "$HT" | curl -sS -m 10 -o /dev/null -w '%{http_code}' -H @- "$OLD/v1/node/self")
 if [ "$t5" = 409 ] && grep -Eq 'heard from .* ago|connected to this hub now' "$WORK/rp.out" && [ "$heard" = 200 ]; then
@@ -384,34 +405,51 @@ if [ "$t5" = 409 ] && grep -Eq 'heard from .* ago|connected to this hub now' "$W
 else
   red "H a talking twin's proof = $t5 (want 409 heard from / connected), its /v1/node/self $heard (want 200)" "$(cat "$WORK/rp.out")"
 fi
-# that one is not this machine's past: the operator retires it (its own door here)
+
+fh() { FLEET_CREDSEP_TEST=1 FLEET_CREDSEP_RUN_BASE="$WORK/run" FLEET_CREDSEP_LOG_BASE="$WORK/clog" sup account follow-hub "$@" 2>&1; }
+alive_ep() { printf 'Authorization: Bearer %s\n' "$1" | curl -sS -m 10 -o /dev/null -w '%{http_code}' -H @- "$OLD/v1/node/self"; }
+# without the operator's word follow-hub names the twins and retires nothing
+out=$(fh); rc=$?
+if [ "$rc" = 1 ] && printf '%s' "$out" | grep -Eq "^root-twin: $EEP [^ ]+ [^ ]+ no$" && printf '%s' "$out" | grep -Eq "^root-twin: $HEP " \
+   && ! printf '%s' "$out" | grep -q '^retired-previous:' && printf '%s' "$out" | grep -q 'rerun with --retire-previous=' \
+   && [ "$(alive_ep "$ET")" = 200 ] && [ "$(alive_ep "$HT")" = 200 ]; then
+  pass "H follow-hub with no --retire-previous: names both twins ($EEP · enrolled · last heard · not connected; $HEP), retires nothing, the logins stay behind"
+else
+  red "H follow-hub without --retire-previous (rc=$rc)" "$(printf '%s' "$out" | sed 's/ccq_[A-Za-z0-9_-]*/<redacted>/g')"
+fi
+# naming the twin that is NOT this machine's past: the only key it holds is the
+# earlier endpoint's, which was not named — nothing retired
+out=$(fh --retire-previous="$HEP"); rc=$?
+if [ "$rc" = 1 ] && ! printf '%s' "$out" | grep -q '^retired-previous:' && printf '%s' "$out" | grep -q 'not one the operator named' \
+   && [ "$(alive_ep "$ET")" = 200 ] && [ "$(alive_ep "$HT")" = 200 ]; then
+  pass "H follow-hub --retire-previous=<the other twin>: the earlier endpoint's proof refused (not named), nothing retired"
+else
+  red "H follow-hub naming the other twin (rc=$rc)" "$(printf '%s' "$out" | sed 's/ccq_[A-Za-z0-9_-]*/<redacted>/g')"
+fi
+# two twins, one named: the operator's word retires that one alone; the other
+# keeps the vouch door shut, so the logins are still behind
+out=$(fh --retire-previous="$EEP"); rc=$?
+if [ "$rc" = 1 ] && printf '%s' "$out" | grep -Eq "^retired-previous: $EEP [^ ]+ [^ ]+$" && [ "$(alive_ep "$ET")" = 401 ] \
+   && [ "$(alive_ep "$HT")" = 200 ] && printf '%s' "$out" | grep -qx "follow-hub: $L failed"; then
+  pass "H two twins, --retire-previous=$EEP: that one retired ($(printf '%s' "$out" | grep '^retired-previous:' | cut -d' ' -f3-) — enrolled, last heard; its token 401), $HEP still live, the logins still behind"
+else
+  red "H two twins, one named (rc=$rc, $EEP /v1/node/self $(alive_ep "$ET"), $HEP $(alive_ep "$HT"))" "$(printf '%s' "$out" | sed 's/ccq_[A-Za-z0-9_-]*/<redacted>/g')"
+fi
+# the other twin is not this machine's: the operator retires it (its own door
+# here), and the next run takes the logins over
 printf 'Authorization: Bearer %s\n' "$HT" | curl -fsS -m 10 -o /dev/null -H @- -X POST "$OLD/v1/node/leave" 2>/dev/null \
   || die 'the talking twin would not leave'
-
-# without the operator's word follow-hub names the twin and retires nothing
-out=$(FLEET_CREDSEP_TEST=1 FLEET_CREDSEP_RUN_BASE="$WORK/run" FLEET_CREDSEP_LOG_BASE="$WORK/clog" sup account follow-hub 2>&1); rc=$?
-still=$(printf 'Authorization: Bearer %s\n' "$ET" | curl -sS -m 10 -o /dev/null -w '%{http_code}' -H @- "$OLD/v1/node/self")
-if [ "$rc" = 1 ] && printf '%s' "$out" | grep -Eq "^root-twin: $EEP [^ ]+ [^ ]+ no$" && ! printf '%s' "$out" | grep -q '^retired-previous:' \
-   && printf '%s' "$out" | grep -q 'rerun with --retire-previous' && [ "$still" = 200 ]; then
-  pass "H follow-hub with no --retire-previous: names the twin ($EEP · enrolled · last heard · not connected), retires nothing, the logins stay behind"
-else
-  red "H follow-hub without --retire-previous (rc=$rc, earlier endpoint /v1/node/self $still)" "$(printf '%s' "$out" | sed 's/ccq_[A-Za-z0-9_-]*/<redacted>/g')"
-fi
-
-# the operator's word: follow-hub --retire-previous retires the earlier endpoint and the logins follow
-out=$(FLEET_CREDSEP_TEST=1 FLEET_CREDSEP_RUN_BASE="$WORK/run" FLEET_CREDSEP_LOG_BASE="$WORK/clog" sup account follow-hub --retire-previous 2>&1); rc=$?
-gone=$(printf 'Authorization: Bearer %s\n' "$ET" | curl -sS -m 10 -o /dev/null -w '%{http_code}' -H @- "$OLD/v1/node/self")
+out=$(fh); rc=$?
 T1=$(envval "$S/logins/$L.env" CCQUOTA_TOKEN)
 selfrole() { printf 'Authorization: Bearer %s\n' "$1" | curl -fsS -m 10 -H @- "$OLD/v1/node/self" 2>/dev/null \
   | python3 -c 'import json,sys; print(json.load(sys.stdin).get("role") or "-")' 2>/dev/null; }
 role="$L=$(selfrole "$T1"),$L2=$(selfrole "$(envval "$R2/node.env" CCQUOTA_TOKEN)")"
-if [ "$rc" = 0 ] && printf '%s' "$out" | grep -Eq "^retired-previous: $EEP [^ ]+ [^ ]+$" && printf '%s' "$out" | grep -qx "follow-hub: $L ok" \
-   && printf '%s' "$out" | grep -qx "follow-hub: $L2 ok" && [ "$gone" = 401 ] \
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -qx "follow-hub: $L ok" && printf '%s' "$out" | grep -qx "follow-hub: $L2 ok" \
    && [ "$(envval "$S/logins/$L.env" CCQUOTA_HUB_URL)" = "$OLD" ] && [ "$(envval "$R2/node.env" CCQUOTA_HUB_URL)" = "$OLD" ] \
    && grep -qx "export FLEET_HUB_URL=\"$OLD\"" "$conf"; then
-  pass "H follow-hub --retire-previous: the earlier endpoint $EEP retired by K1's proof ($(printf '%s' "$out" | grep '^retired-previous:' | cut -d' ' -f3-) — enrolled, last heard), its token 401 now; $L and $L2 followed back to the old hub"
+  pass "H the other twin retired by the operator: the next follow-hub takes $L and $L2 back to the old hub"
 else
-  red "H follow-hub back to the old hub (rc=$rc, earlier endpoint /v1/node/self $gone)" "$(printf '%s' "$out" | sed 's/ccq_[A-Za-z0-9_-]*/<redacted>/g')"
+  red "H follow-hub back to the old hub (rc=$rc)" "$(printf '%s' "$out" | sed 's/ccq_[A-Za-z0-9_-]*/<redacted>/g')"
 fi
 if [ "$role" = "tenant1=managed,tenant2=managed" ]; then
   pass "H the logins the managed machine vouched for are managed nodes on the hub ($role) — REPORT-3 F8"

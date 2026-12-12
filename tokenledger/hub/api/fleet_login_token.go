@@ -122,13 +122,15 @@ func (s *Server) rootTwins(ep *store.Endpoint, host string) []RootTwin {
 }
 
 // vouchRefuse writes machineVouch's refusal. Its 409 carries RootTwinCode, the
-// twins (id · enrolled · last heard · connected) and the hub's own address as
-// a retire proof must name it (RetirePreviousMessage) — the machine retires
-// one only when its operator said so (install --retire-previous).
+// twins (id · enrolled · last heard · connected) and the addresses this hub is
+// configured under (hubs: what a retire proof may name — the machine signs
+// only its own machine.env's hub, and only when it is one of them). The
+// machine retires a twin only when its operator named it
+// (install --retire-previous=<endpoint id>).
 func (s *Server) vouchRefuse(w http.ResponseWriter, r *http.Request, ep *store.Endpoint, host string, code int, why string) {
 	if code == http.StatusConflict {
 		writeJSON(w, code, map[string]any{"error": why, "code": RootTwinCode,
-			"twins": s.rootTwins(ep, host), "hub": s.nodeHubURL(r)})
+			"twins": s.rootTwins(ep, host), "hubs": s.retirePreviousHubs()})
 		return
 	}
 	httpError(w, code, why)

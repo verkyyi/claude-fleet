@@ -74,9 +74,12 @@ func TestRefusalListsEveryMachine(t *testing.T) {
 	macC.beatBusy("mac-c", "frank", machineB, 20, 0.95, 0, f4)
 	waitBusy(t, h, "mac-d", 0.85)
 	waitBusy(t, h, "mac-c", 0.95)
-	waitFor(t, 3*time.Second, "m6 heard", func() bool {
-		_, st, ok := h.srv.nodeStatusOf("ep_m6", time.Now())
-		return ok && st == "online"
+	// online is not enough: the hello alone makes it online, and the refusal
+	// reads the stored heartbeat's name and update phase
+	waitFor(t, 3*time.Second, "m6's heartbeat stored (its name, its update phase)", func() bool {
+		hb, st, ok := h.srv.nodeStatusOf("ep_m6", time.Now())
+		return ok && st == "online" && hb.Hostname == "m6" &&
+			hb.Versions != nil && hb.Versions.Update != nil && hb.Versions.Update.Phase == "switching"
 	})
 	_, err := h.srv.PickNode("", writeRepo)
 	if err == nil {

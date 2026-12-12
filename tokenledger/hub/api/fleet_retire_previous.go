@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,8 +34,9 @@ import (
 //
 //	fleet-retire-previous-v1 · <hub> · <asker endpoint id> · <old key id> · <ts> · <nonce>
 //
-// — bound to THIS hub (its address as the 409 root_twin says it, nodeHubURL)
-// and the NEW endpoint (a proof captured on the wire retires nothing for anyone
+// — bound to THIS hub (an address it is configured under: CCQUOTA_FLEET_PUBLIC_URL
+// or a CCQUOTA_PUBLIC_HOSTS origin, never what a request's Host says; the
+// machine signs only the hub its machine.env names) and the NEW endpoint (a proof captured on the wire retires nothing for anyone
 // else or on any other hub; the asker's endpoint fixes the machine name), good within
 // ±NodeSigSkew and ONCE
 // (its nonce is spent under the old key, as a FleetSig's is).
@@ -52,10 +54,15 @@ import (
 //   - whose registered key is the one the proof is signed with.
 //
 // The machine never asks on its own: a clone or a moved copy of a machine holds
-// the same name AND the same key, so only the operator can say "that one is
-// this machine's past" — `fleet node install --retire-previous` (follow-hub's
-// flag); without it the 409 root_twin names the twin (id · enrolled · last
-// heard) and stops, exactly as before. The quiet check and the retire are one
+// the same name AND the same key, so only the operator can say "THAT one is
+// this machine's past" — by its id: `fleet node install
+// --retire-previous=<endpoint id>` (repeatable; follow-hub's flag). The ids
+// travel in the request (retire) and a proof whose key belongs to any other
+// endpoint is refused. Without the flag the 409 root_twin names the twins (id ·
+// enrolled · last heard) and stops, exactly as before. The hub must know its
+// own address (CCQUOTA_FLEET_PUBLIC_URL — a proof names it, see below) and
+// have been up for RetirePreviousQuiet (a hub that just started has heard
+// nobody yet, so "silent" means nothing). The quiet check and the retire are one
 // store transaction (RetireEndpointIfQuiet). Anything else is the operator's
 // (/nodes). Every proof is one fleet_audit line (node_retire_previous) under
 // the asker — retired, refused, or rejected before its signature was checked —
@@ -72,7 +79,38 @@ var (
 	RetirePreviousMaxProofs = 4
 	RetirePreviousRate      = 6
 	RetirePreviousWindow    = 10 * time.Minute
+	// RetirePreviousBootAt is when this hub process started: before
+	// RetirePreviousQuiet has passed since, nobody's silence is evidence.
+	RetirePreviousBootAt = time.Now()
 )
+
+// retirePreviousHubs is every address this hub is configured under — what a
+// proof may name. Empty when CCQUOTA_FLEET_PUBLIC_URL is unset: then the door
+// is shut (a request's Host is the asker's word, not the hub's).
+func (s *Server) retirePreviousHubs() []string {
+	if strings.TrimSpace(s.FleetPublicURL) == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(u string) {
+		u = strings.TrimRight(strings.TrimSpace(u), "/")
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	add(s.FleetPublicURL)
+	hosts := make([]string, 0, len(s.PublicHosts))
+	for h := range s.PublicHosts {
+		hosts = append(hosts, h)
+	}
+	sort.Strings(hosts)
+	for _, h := range hosts {
+		add(s.PublicHosts[h])
+	}
+	return out
+}
 
 // RetirePreviousMessage is what one proof signs.
 func RetirePreviousMessage(hub, askerID, keyID, ts, nonce string) []byte {
@@ -93,6 +131,12 @@ func retirePreviousAllow(asker string, now time.Time) bool {
 	defer retirePrevious.Unlock()
 	if retirePrevious.asks == nil {
 		retirePrevious.asks = map[string][]time.Time{}
+	}
+	// every asker's expired asks go, and an asker with none left goes too
+	for a, ts := range retirePrevious.asks {
+		if a != asker && (len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= RetirePreviousWindow) {
+			delete(retirePrevious.asks, a)
+		}
 	}
 	keep := retirePrevious.asks[asker][:0]
 	for _, t := range retirePrevious.asks[asker] {
@@ -129,7 +173,7 @@ type RetirePreviousResult struct {
 // RetirePreviousResponse answers RetirePreviousNodePath.
 type RetirePreviousResponse struct {
 	Machine string                 `json:"machine"`
-	Hub     string                 `json:"hub"`
+	Hubs    []string               `json:"hubs"`
 	Results []RetirePreviousResult `json:"results"`
 	// Twins left: live root endpoints under this name still standing after
 	// this request — 0 = the vouch doors answer again.
@@ -175,6 +219,17 @@ func (s *Server) handleNodeRetirePrevious(w http.ResponseWriter, r *http.Request
 		return
 	}
 	now := s.joinNow()
+	hubs := s.retirePreviousHubs()
+	if len(hubs) == 0 {
+		httpError(w, http.StatusConflict, "this hub does not know its own address (CCQUOTA_FLEET_PUBLIC_URL unset) — a proof cannot be bound to it; the operator retires the endpoint (/nodes)")
+		return
+	}
+	if up := now.Sub(RetirePreviousBootAt); up < RetirePreviousQuiet {
+		w.Header().Set("Retry-After", strconv.Itoa(int((RetirePreviousQuiet-up)/time.Second)+1))
+		httpError(w, http.StatusServiceUnavailable, fmt.Sprintf("the hub restarted %s ago — it cannot tell an endpoint's silence yet; try again after %s",
+			up.Round(time.Second), RetirePreviousQuiet))
+		return
+	}
 	if !retirePreviousAllow(ep.ID, now) {
 		httpError(w, http.StatusTooManyRequests, fmt.Sprintf("at most %d requests in %s — wait", RetirePreviousRate, RetirePreviousWindow))
 		return
@@ -189,8 +244,11 @@ func (s *Server) handleNodeRetirePrevious(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var req struct {
-		EndpointID string                `json:"endpoint_id"`
-		Proofs     []RetirePreviousProof `json:"proofs"`
+		EndpointID string `json:"endpoint_id"`
+		// Retire is the operator's list: the endpoint ids it named
+		// (--retire-previous=<id>). Nothing else is retired.
+		Retire []string              `json:"retire"`
+		Proofs []RetirePreviousProof `json:"proofs"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
 		httpError(w, http.StatusBadRequest, "the body must be one JSON object")
@@ -204,6 +262,16 @@ func (s *Server) handleNodeRetirePrevious(w http.ResponseWriter, r *http.Request
 		httpError(w, http.StatusBadRequest, fmt.Sprintf("1 to %d proofs", RetirePreviousMaxProofs))
 		return
 	}
+	named := map[string]bool{}
+	for _, id := range req.Retire {
+		if id = strings.TrimSpace(id); id != "" {
+			named[id] = true
+		}
+	}
+	if len(named) == 0 || len(named) > RetirePreviousMaxProofs {
+		httpError(w, http.StatusBadRequest, fmt.Sprintf("retire must name 1 to %d endpoint ids — the operator's --retire-previous=<id>", RetirePreviousMaxProofs))
+		return
+	}
 	twins, err := s.Store.MachineProgramsEnrolledAs(ep.ID, host)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
@@ -214,13 +282,12 @@ func (s *Server) handleNodeRetirePrevious(w http.ResponseWriter, r *http.Request
 		isTwin[id] = true
 	}
 	actor := "node:root@" + firstLabel(host)
-	hub := s.nodeHubURL(r)
-	out := RetirePreviousResponse{Machine: firstLabel(host), Hub: hub}
+	out := RetirePreviousResponse{Machine: firstLabel(host), Hubs: hubs}
 	retired := 0
 	retirePrevious.Lock()
 	defer retirePrevious.Unlock()
 	for _, p := range req.Proofs {
-		res := s.retirePreviousOne(ep, host, hub, p, isTwin, actor, now)
+		res := s.retirePreviousOne(ep, host, hubs, named, p, isTwin, actor, now)
 		if res.Retired {
 			retired++
 			delete(isTwin, res.EndpointID)
@@ -237,7 +304,7 @@ func (s *Server) handleNodeRetirePrevious(w http.ResponseWriter, r *http.Request
 
 // retirePreviousOne checks one proof and, when every rule holds, retires the
 // endpoint its key is registered to. Every outcome is one audit line.
-func (s *Server) retirePreviousOne(ep *store.Endpoint, host, hub string, p RetirePreviousProof, isTwin map[string]bool, actor string, now time.Time) RetirePreviousResult {
+func (s *Server) retirePreviousOne(ep *store.Endpoint, host string, hubs []string, named map[string]bool, p RetirePreviousProof, isTwin map[string]bool, actor string, now time.Time) RetirePreviousResult {
 	res := RetirePreviousResult{KeyID: p.KeyID}
 	audit := func(target, what string) {
 		if err := s.Store.FleetAudit(actor, "node_retire_previous", target, what, "", now); err != nil {
@@ -271,7 +338,14 @@ func (s *Server) retirePreviousOne(ep *store.Endpoint, host, hub string, p Retir
 		return reject("no live endpoint holds this key here")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(p.Sig, "="))
-	if err != nil || !ed25519.Verify(pub, RetirePreviousMessage(hub, ep.ID, p.KeyID, p.TS, p.Nonce), raw) {
+	verified := false
+	for _, hub := range hubs {
+		if err == nil && ed25519.Verify(pub, RetirePreviousMessage(hub, ep.ID, p.KeyID, p.TS, p.Nonce), raw) {
+			verified = true
+			break
+		}
+	}
+	if !verified {
 		return reject("bad signature (made for another hub, endpoint, key or time?)")
 	}
 	fresh, err := s.Store.SpendSigNonce(p.KeyID, p.Nonce, now, NodeSigNonceKeep)
@@ -290,6 +364,9 @@ func (s *Server) retirePreviousOne(ep *store.Endpoint, host, hub string, p Retir
 	}
 	if k.EndpointID == ep.ID {
 		return refuse("that key is the asker's own")
+	}
+	if !named[k.EndpointID] {
+		return refuse("its endpoint is not one the operator named (--retire-previous=<id>)")
 	}
 	if !isTwin[k.EndpointID] {
 		return refuse("its endpoint is no live root endpoint enrolled as " + firstLabel(host))

@@ -216,13 +216,14 @@ func (e *NotQuietError) Error() string {
 
 // RetireEndpointIfQuiet is RetireEndpointAs only when the endpoint's roster row
 // says nothing was heard from it since quietSince — judged in the SAME
-// transaction as the retire, holding the row (SQLite: the writer lock first;
-// Postgres: FOR UPDATE), so a heartbeat or a hello landing between a caller's
-// own look and the retire cannot be retired over (claude-fleet
-// hub-return-own-twin). No roster row = never heard = quiet.
+// transaction as the retire, holding it (SQLite: the writer lock first;
+// Postgres: a transaction advisory lock on the endpoint — two retires of it
+// never interleave, row or no row — and FOR UPDATE on the row), so a heartbeat
+// landing between a caller's own look and the retire cannot be retired over
+// (claude-fleet hub-return-own-twin). No roster row = never heard = quiet.
 func (s *Store) RetireEndpointIfQuiet(endpointID, actor, reason string, at, quietSince time.Time) (RetireResult, error) {
 	return s.retireEndpointAs(endpointID, actor, reason, at, func(tx *sql.Tx) error {
-		if err := s.d.claimWrites(tx, "nodes"); err != nil {
+		if err := s.d.lockKey(tx, "nodes", "retire-previous:"+endpointID); err != nil {
 			return fmt.Errorf("retire endpoint: %w", err)
 		}
 		var last sql.NullString

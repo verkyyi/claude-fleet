@@ -73,8 +73,14 @@ func rpAudits(t *testing.T, h *harness, prefix string) int {
 
 func TestNodeRetirePrevious(t *testing.T) {
 	h := newFleetHarness(t)
-	defer func(q time.Duration, n int) { RetirePreviousQuiet, RetirePreviousRate = q, n }(RetirePreviousQuiet, RetirePreviousRate)
+	defer func(q time.Duration, n int, b time.Time) {
+		RetirePreviousQuiet, RetirePreviousRate, RetirePreviousBootAt = q, n, b
+	}(RetirePreviousQuiet, RetirePreviousRate, RetirePreviousBootAt)
 	RetirePreviousRate = 1000
+	RetirePreviousBootAt = time.Now().Add(-time.Hour)
+	// the hub's configured addresses: its public URL and one public host's origin
+	h.srv.FleetPublicURL = h.http.URL + "/"
+	h.srv.PublicHosts = map[string]string{"alt.example": "https://alt.example"}
 	setHubSetting(t, h.srv, trustKey("mac-a"), TrustTrusted)
 	setHubSetting(t, h.srv, trustKey("mac-b"), TrustTrusted)
 	// mac-a was on this hub before (kOld), went elsewhere, and joins again
@@ -90,18 +96,22 @@ func TestNodeRetirePrevious(t *testing.T) {
 	// the 409 names the twin (id · enrolled · last heard) and the hub a proof
 	// must name — what the operator decides on before --retire-previous
 	var twin struct {
-		Hub   string     `json:"hub"`
+		Hubs  []string   `json:"hubs"`
 		Twins []RootTwin `json:"twins"`
 	}
-	if err := json.Unmarshal([]byte(body), &twin); err != nil || twin.Hub == "" || len(twin.Twins) != 1 ||
+	if err := json.Unmarshal([]byte(body), &twin); err != nil || strings.Join(twin.Hubs, " ") != h.http.URL+" https://alt.example" || len(twin.Twins) != 1 ||
 		twin.Twins[0].EndpointID != "ep_mac-a-before" || twin.Twins[0].EnrolledAt.IsZero() || twin.Twins[0].LastHeartbeat == nil {
 		t.Fatalf("the 409's twins = %s", body)
 	}
-	hub := twin.Hub
+	hub := h.http.URL
 	asker := "ep_mac-a-again"
-	ok := func(p RetirePreviousProof) map[string]any {
-		return map[string]any{"endpoint_id": asker, "proofs": []RetirePreviousProof{p}}
+	// the operator named the earlier endpoint (--retire-previous=ep_mac-a-before)
+	named := func(ids ...string) func(RetirePreviousProof) map[string]any {
+		return func(p RetirePreviousProof) map[string]any {
+			return map[string]any{"endpoint_id": asker, "retire": ids, "proofs": []RetirePreviousProof{p}}
+		}
 	}
+	ok := named("ep_mac-a-before")
 
 	// the refusals that never reach a proof
 	newTok := h.tokens["mac-a-again"]
@@ -114,7 +124,9 @@ func TestNodeRetirePrevious(t *testing.T) {
 		{"the asker's bare token", "Bearer " + newTok, ok(rpProof(t, kOld, hub, asker, time.Now())), http.StatusUnauthorized},
 		{"endpoint_id not the asker's", rpSigned(t, kNew), map[string]any{"endpoint_id": "ep_mac-a-before",
 			"proofs": []RetirePreviousProof{rpProof(t, kOld, hub, "ep_mac-a-before", time.Now())}}, http.StatusBadRequest},
-		{"no proof", rpSigned(t, kNew), map[string]any{"endpoint_id": asker}, http.StatusBadRequest},
+		{"no proof", rpSigned(t, kNew), map[string]any{"endpoint_id": asker, "retire": []string{"ep_mac-a-before"}}, http.StatusBadRequest},
+		{"no endpoint named (a blanket yes)", rpSigned(t, kNew), map[string]any{"endpoint_id": asker,
+			"proofs": []RetirePreviousProof{rpProof(t, kOld, hub, asker, time.Now())}}, http.StatusBadRequest},
 	} {
 		if st, _, body := rpCall(t, h, c.auth, c.body); st != c.want {
 			t.Fatalf("%s = %d %s; want %d", c.name, st, body, c.want)
@@ -132,15 +144,20 @@ func TestNodeRetirePrevious(t *testing.T) {
 		p    RetirePreviousProof
 		why  string
 	}{
+		{"a proof for the right key, its endpoint not the one named", rpProof(t, kB, hub, asker, time.Now()), "not one the operator named"},
 		{"a stale proof", stale, "outside"},
 		{"a proof made for another endpoint", forOther, "bad signature"},
 		{"a proof made for another hub", otherHub, "bad signature"},
 		{"another machine's key", notTwin, "no live root endpoint"},
 		{"the asker's own key", own, "asker's own"},
 	} {
-		st, out, body := rpCall(t, h, rpSigned(t, kNew), ok(c.p))
+		body := ok(c.p)
+		if c.p.KeyID == kB.id && c.why != "not one the operator named" {
+			body = named("ep_mac-b-root")(c.p) // named, yet not mac-a's
+		}
+		st, out, raw := rpCall(t, h, rpSigned(t, kNew), body)
 		if st != http.StatusConflict || len(out.Results) != 1 || out.Results[0].Retired || !strings.Contains(out.Results[0].Why, c.why) {
-			t.Fatalf("%s = %d %s; want 409 %q", c.name, st, body, c.why)
+			t.Fatalf("%s = %d %s; want 409 %q", c.name, st, raw, c.why)
 		}
 	}
 
@@ -176,7 +193,8 @@ func TestNodeRetirePrevious(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := rpProof(t, kOld, hub, "ep_"+c.label, time.Now())
-		if st, _, body := rpCall(t, h, rpSigned(t, kT), map[string]any{"endpoint_id": "ep_" + c.label, "proofs": []RetirePreviousProof{p}}); st != http.StatusForbidden {
+		if st, _, body := rpCall(t, h, rpSigned(t, kT), map[string]any{"endpoint_id": "ep_" + c.label, "retire": []string{"ep_mac-a-before"},
+			"proofs": []RetirePreviousProof{p}}); st != http.StatusForbidden {
 			t.Fatalf("%s = %d %s; want 403", c.label, st, body)
 		}
 		if _, err := h.srv.Store.RetireEndpoint("ep_" + c.label); err != nil {
@@ -184,7 +202,7 @@ func TestNodeRetirePrevious(t *testing.T) {
 		}
 	}
 	// a later endpoint is never "previous": the old one cannot retire the new
-	if st, out, body := rpCall(t, h, rpSigned(t, kOld), map[string]any{"endpoint_id": "ep_mac-a-before",
+	if st, out, body := rpCall(t, h, rpSigned(t, kOld), map[string]any{"endpoint_id": "ep_mac-a-before", "retire": []string{"ep_mac-a-again"},
 		"proofs": []RetirePreviousProof{rpProof(t, kNew, hub, "ep_mac-a-before", time.Now())}}); st != http.StatusConflict ||
 		!strings.Contains(out.Results[0].Why, "enrolled after") {
 		t.Fatalf("retiring a later endpoint = %d %s", st, body)
@@ -200,8 +218,24 @@ func TestNodeRetirePrevious(t *testing.T) {
 		t.Fatal("a proof rejected before its signature was checked left no audit line")
 	}
 
-	// the machine's own proof: retired, the vouch door answers again
-	good := rpProof(t, kOld, hub, asker, time.Now())
+	// a hub that does not know its own address, or that has just started:
+	// the door is shut before any proof is read
+	h.srv.FleetPublicURL = ""
+	if st, _, body := rpCall(t, h, rpSigned(t, kNew), ok(rpProof(t, kOld, hub, asker, time.Now()))); st != http.StatusConflict ||
+		!strings.Contains(body, "CCQUOTA_FLEET_PUBLIC_URL") {
+		t.Fatalf("no public URL = %d %s", st, body)
+	}
+	h.srv.FleetPublicURL = h.http.URL
+	RetirePreviousBootAt, RetirePreviousQuiet = time.Now(), 2*time.Minute
+	if st, _, body := rpCall(t, h, rpSigned(t, kNew), ok(rpProof(t, kOld, hub, asker, time.Now()))); st != http.StatusServiceUnavailable ||
+		!strings.Contains(body, "restarted") {
+		t.Fatalf("a hub just started = %d %s", st, body)
+	}
+	RetirePreviousBootAt, RetirePreviousQuiet = time.Now().Add(-time.Hour), 0
+
+	// the machine's own proof, bound to the hub's OTHER configured address
+	// (the public host's origin): retired, the vouch door answers again
+	good := rpProof(t, kOld, "https://alt.example", asker, time.Now())
 	st, out, body := rpCall(t, h, rpSigned(t, kNew), ok(good))
 	if st != http.StatusOK || len(out.Results) != 1 || !out.Results[0].Retired || out.Results[0].EndpointID != "ep_mac-a-before" || out.Twins != 0 ||
 		out.Results[0].LastHeartbeat == nil || out.Results[0].EnrolledAt == nil {
@@ -263,5 +297,24 @@ func TestNodeLoginTokenRole(t *testing.T) {
 	st, out3, body := loginTokenCall(t, h, signedAsk(t, kU), http.MethodPost, map[string]string{"login": "gina"})
 	if st != http.StatusOK || role(out3.EndpointID) != "" {
 		t.Fatalf("issued on an untyped machine = %d %s, role %q", st, body, role(out3.EndpointID))
+	}
+}
+
+// The rate's book keeps no asker whose asks have all expired (#5937 L7).
+func TestRetirePreviousRatePrunes(t *testing.T) {
+	now := time.Now()
+	retirePrevious.Lock()
+	retirePrevious.asks = map[string][]time.Time{"ep_gone": {now.Add(-time.Hour)}, "ep_recent": {now.Add(-time.Minute)}}
+	retirePrevious.Unlock()
+	if !retirePreviousAllow("ep_new", now) {
+		t.Fatal("a first ask refused")
+	}
+	retirePrevious.Lock()
+	defer retirePrevious.Unlock()
+	if _, ok := retirePrevious.asks["ep_gone"]; ok {
+		t.Fatal("an asker whose asks all expired is still in the book")
+	}
+	if len(retirePrevious.asks["ep_recent"]) != 1 || len(retirePrevious.asks["ep_new"]) != 1 {
+		t.Fatalf("book = %v", retirePrevious.asks)
 	}
 }
