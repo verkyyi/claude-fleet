@@ -567,8 +567,13 @@ else
         if [ "$code" = 409 ] && { grep -q '"code" *: *"key_taken"' "$WORK/key.reg" 2>/dev/null \
              || { ! grep -q '"code"' "$WORK/key.reg" 2>/dev/null && grep -q 'registered to another endpoint' "$WORK/key.reg" 2>/dev/null; }; }; then
           oldkey="$MKEY.old-$(date +%s)"
-          mv "$MKEY" "$oldkey" && rm -f "$MKEY.ok" || fail 机器钥匙 "挪不开 ${MKEY}"
-          putback() { rm -f "$MKEY" "$MKEY.ok"; mv "$oldkey" "$MKEY" 2>/dev/null; }
+          mv "$MKEY" "$oldkey" || fail 机器钥匙 "挪不开 ${MKEY}"
+          { [ ! -e "$MKEY.ok" ] || mv "$MKEY.ok" "$oldkey.ok"; } || fail 机器钥匙 "挪不开 ${MKEY}.ok"
+          # put back: the old key AND its .ok (the hub it was confirmed with)
+          putback() {
+            rm -f "$MKEY" "$MKEY.ok"; mv "$oldkey" "$MKEY" 2>/dev/null
+            [ ! -e "$oldkey.ok" ] || mv "$oldkey.ok" "$MKEY.ok" 2>/dev/null
+          }
           "$PY" -I "$SIG" keygen "$MKEY" >/dev/null 2>"$WORK/sig.err" || { putback; fail 机器钥匙 "生成不了 ${MKEY}：$(tail -n 1 "$WORK/sig.err")（旧钥匙已放回）"; }
           chmod 600 "$MKEY" 2>/dev/null
           [ -f "$STATE/seat-agent" ] && [ ! -L "$STATE/seat-agent" ] && seat_there && chown "$SEAT" "$MKEY" 2>/dev/null
@@ -580,6 +585,9 @@ else
             putback
             fail 机器钥匙 "换了新钥匙入口仍答 HTTP ${code}：$(head -c 200 "$WORK/key.reg" 2>/dev/null)（旧钥匙已放回 ${MKEY}）"
           fi
+          rm -f "$oldkey.ok"   # the old key's word was for its own hub; this hub took the new one
+          # a set-aside key is a private key: the newest 2 kept, older ones gone
+          for k in $(ls "$MKEY".old-* 2>/dev/null | grep -v '[.]ok$' | sort -r | tail -n +3); do rm -f "$k" "$k.ok"; done
           printf '  机器钥匙：入口把旧钥匙记在本机以前的身份上（409 key_taken），旧的挪到 %s，换一把新的\n' "$oldkey"
         fi
         [ "$code" = 200 ] || fail 机器钥匙 "入口答 HTTP ${code}：$(head -c 200 "$WORK/key.reg" 2>/dev/null)"
@@ -957,12 +965,24 @@ if [ -z "$POD" ] && [ -f "$CUR/bin/fleet-node-supervisor.py" ] \
   rm -f "$WORK/follow" "$WORK/follow.err"
   if [ -n "$failed" ] || [ "$frc" != 0 ]; then
     RERUN="sudo fleet node install --hub ${HUB}（或逐个：sudo $CUR/bin/fleet-node-supervisor.py account adopt <登录> --rejoin）"
-    fail 登录 "机器已在 ${HUB}，这些登录的令牌还是别的入口的：${failed:- ?}"
+    # Only the run that JOINED fails here (the person at the terminal switched
+    # hubs and must see it). Any other run — a container's start (--service
+    # foreground runs this on every boot, check=True), a rerun, the daemon's
+    # repair — says it and goes on: the logins start with the tokens they hold
+    # and the next run tries again; failing would leave a container restarting
+    # with no login running.
+    if [ -n "$joined" ] && [ "${FLEET_NODE_SERVICE:-}" != foreground ]; then
+      fail 登录 "机器已在 ${HUB}，这些登录的令牌还是别的入口的：${failed:- ?}"
+    fi
+    printf '注意 登录：机器在 %s，这些登录的令牌还是别的入口的：%s — 下次运行再试（%s）\n' "$HUB" "${failed:- ?}" "$RERUN"
+    behind="${failed:- ?}"
   fi
 fi
 
 if [ -n "$joined" ]; then
   echo "已收敛：这台是托管机器。账号由守护接管：sudo $CUR/bin/fleet-node-supervisor.py account adopt <账号>"
+elif [ -n "${behind:-}" ]; then
+  echo "已收敛（登录还没跟上入口：${behind}，下次运行再试）"
 else
   echo "已收敛"
 fi

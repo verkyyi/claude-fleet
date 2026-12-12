@@ -320,6 +320,8 @@ PY
   python3 -c 'import json,os,sys; json.dump({"tenant": {"uid": os.getuid(), "gid": os.getgid(), "home": sys.argv[2]}}, open(sys.argv[1], "w"))' "$sb/passwd.json" "$h"
   python3 -c 'import json,sys,time; json.dump({"tenant": {"managed": True, "since": time.time()}}, open(sys.argv[1], "w"))' "$st/accounts.json"
   printf '#!/bin/sh\nexit 3\n' > "$sb/login.py"
+  # three .bak-rejoin from earlier switches: after this one only the newest 2 stay
+  for n in 1000000001 1000000002 1000000003; do echo old > "$h/.config/claude-fleet/fleet.conf.bak-rejoin-$n"; done
   rejoin() {
     FLEET_NODE_TEST=1 FLEET_NODE_STATE="$st" FLEET_NODE_PASSWD="$sb/passwd.json" FLEET_NODE_LOGIN_PY="$sb/login.py" \
       FLEET_CREDSEP_ROOT_BASE="$sb/cred" FLEET_NODE_LOG="$sb/log" \
@@ -333,6 +335,8 @@ PY
     && ls "$h/.config/claude-fleet/fleet.conf.bak-rejoin-"* >/dev/null 2>&1 \
     || { kill "$pid" 2>/dev/null; WHY="the login's fleet.conf did not follow: $(cat "$h/.config/claude-fleet/fleet.conf")"; return 1; }
   ! printf '%s' "$out" | grep -q 'ltok-new' || { kill "$pid" 2>/dev/null; WHY="the rejoin printed the token"; return 1; }
+  [ "$(ls "$h/.config/claude-fleet/" | grep -c '^fleet.conf.bak-rejoin-')" = 2 ] && [ -e "$h/.config/claude-fleet/fleet.conf.bak-rejoin-1000000003" ] \
+    || { kill "$pid" 2>/dev/null; WHY="the .bak-rejoin files were not cut to the newest 2: $(ls "$h/.config/claude-fleet")"; return 1; }
   # a login's fleet.conf that is a LINK (to a file holding a token): never
   # followed, never copied into a .bak, never rewritten — the edit runs as the
   # login, O_NOFOLLOW
@@ -361,7 +365,7 @@ PY
   [ "$rc" = 1 ] && cmp -s "$sb/before" "$st/logins/tenant.env" \
     || { WHY="a refused machine (rc $rc) changed logins/tenant.env: $out"; return 1; }
   SECS=$(since "$t0")
-  WHAT="机器换了入口、登录还拿着旧入口的令牌：follow-hub（每次 install 都跑）把入口和 machine.env 不同的登录拉到机器的入口，机器担保拿新令牌，令牌和入口地址一起写进 logins/<登录>.env，登录自己的 fleet.conf 两行入口跟着换、旧文件留在旁边；fleet.conf 是链接时不跟、不抄、不改；重跑照样补上，已在新入口的不再问；入口不认这台机器时一个字不写（两台真入口的整条路，含凭据库登录：bin/hub-switch-rejoin-e2e-selftest.sh，CI client-e2e）"
+  WHAT="机器换了入口、登录还拿着旧入口的令牌：follow-hub（每次 install 都跑）把入口和 machine.env 不同的登录拉到机器的入口，机器担保拿新令牌，令牌和入口地址一起写进 logins/<登录>.env，登录自己的 fleet.conf 两行入口跟着换、旧文件留在旁边（只留最新 2 份）；fleet.conf 是链接时不跟、不抄、不改；重跑照样补上，已在新入口的不再问；入口不认这台机器时一个字不写（两台真入口的整条路，含凭据库登录：bin/hub-switch-rejoin-e2e-selftest.sh，CI client-e2e）"
 }
 
 # admin-handover-cut-op (#3725): hand the admin login's old agent over at the wrong

@@ -26,10 +26,11 @@ const LoginTokenNodePath = "/v1/node/login-token"
 
 // The door's bounds: at most LoginTokenRate tokens per machine in any
 // LoginTokenWindow, and no new login past LoginTokenMaxLogins on one machine
-// (a reissue of one it holds is never capped). Variables only so a test can
-// reach them.
+// (a reissue of one it holds is never capped). The rate is above the cap, so
+// a machine with every login it may hold follows a hub switch in one run.
+// Variables only so a test can reach them.
 var (
-	LoginTokenRate      = 30
+	LoginTokenRate      = 80
 	LoginTokenWindow    = 10 * time.Minute
 	LoginTokenMaxLogins = 64
 )
@@ -105,7 +106,9 @@ func (s *Server) machineVouch(r *http.Request, ep *store.Endpoint, host string, 
 //
 // What this adds to a machine's power is nothing it did not hold: root on the
 // machine already reads every managed login's token (logins/<login>.env) and
-// runs as it. Every issue is one fleet_audit line.
+// runs as it. Every ask that passes the rules is one fleet_audit line
+// (login_token, written before the token is minted — the rate counts them),
+// every issue a second (login_token_issued, its endpoint).
 func (s *Server) handleNodeLoginToken(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
@@ -187,13 +190,21 @@ func (s *Server) handleNodeLoginToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// The ask is counted BEFORE anything is minted (the rate reads these
+	// lines): an audit that cannot be written mints nothing, so a failing
+	// audit is never a way past the rate.
+	asked := fmt.Sprintf("ASKED %s on %s · machine-vouched login token", login, firstLabel(host))
+	if err := s.Store.FleetAudit(actor, "login_token", "login:"+login, asked, "", now); err != nil {
+		httpError(w, http.StatusInternalServerError, "login token audit: "+err.Error())
+		return
+	}
 	out, err := s.issueAdminToken(r, host, login, seat, now)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	what := fmt.Sprintf("%s %s on %s · machine-vouched login token", strings.ToUpper(out.Outcome), login, firstLabel(host))
-	if err := s.Store.FleetAudit(actor, "login_token", "endpoint:"+out.EndpointID, what, "", now); err != nil {
+	if err := s.Store.FleetAudit(actor, "login_token_issued", "endpoint:"+out.EndpointID, what, "", now); err != nil {
 		log.Printf("login token audit: %v", err)
 	}
 	writeJSON(w, http.StatusOK, out)

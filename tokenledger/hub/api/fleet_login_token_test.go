@@ -218,7 +218,15 @@ func TestNodeLoginToken(t *testing.T) {
 		t.Fatalf("four issues wrote %d audit lines; want 4", n)
 	}
 
-	// bounds: no new login past the cap (a reissue still goes), and the rate
+	// bounds: the rate is above the cap, so a full machine follows in one run
+	if LoginTokenRate < LoginTokenMaxLogins {
+		t.Fatalf("rate %d per %s is below the cap of %d logins", LoginTokenRate, LoginTokenWindow, LoginTokenMaxLogins)
+	}
+	var issued int
+	if err := h.srv.Store.DB().QueryRow(`SELECT COUNT(*) FROM fleet_audit WHERE action = 'login_token_issued'`).Scan(&issued); err != nil || issued != 4 {
+		t.Fatalf("issued lines = %d %v; want 4", issued, err)
+	}
+	// no new login past the cap (a reissue still goes), and the rate
 	defer func(m, r int) { LoginTokenMaxLogins, LoginTokenRate = m, r }(LoginTokenMaxLogins, LoginTokenRate)
 	LoginTokenMaxLogins = 3 // frank, gina, hank
 	if st, _, body := loginTokenCall(t, h, signedAsk(t, kA), http.MethodPost, map[string]string{"login": "ivan"}); st != http.StatusConflict {

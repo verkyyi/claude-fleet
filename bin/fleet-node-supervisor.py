@@ -5334,6 +5334,18 @@ with os.fdopen(fd, "r+") as f:
     f.seek(0)
     f.write(new)
     f.truncate()
+# the newest 2 .bak-rejoin-<unix> kept (each holds the old hub's lines)
+d, base = os.path.split(path)
+baks = []
+for n in os.listdir(d or "."):
+    t = n[len(base) + len(".bak-rejoin-"):]
+    if n.startswith(base + ".bak-rejoin-") and t.isdigit():
+        baks.append((int(t), n))
+for _, n in sorted(baks)[:-2]:
+    try:
+        os.unlink(os.path.join(d, n))
+    except OSError:
+        pass
 print(path)
 """
 
@@ -5342,7 +5354,7 @@ def login_conf_follow_hub(login, uid, gid, home, conf_dir, hub):
     """The login's own fleet.conf names the hub its client roads ask
     (FLEET_HUB_URL / CCQUOTA_HUB_URL): after a rejoin to another hub those lines
     follow — only those lines, in place (owner, mode and inode kept), the old
-    file kept beside it as fleet.conf.bak-rejoin-<unix> (0600). The edit runs
+    file kept beside it as fleet.conf.bak-rejoin-<unix> (0600; the newest 2). The edit runs
     demoted to the login (BREAK-IT hub-switch-logins-stranded): root never opens
     a path in a login's home, so a symlink there (to machine.env, another
     login's logins/*.env, /etc/sudoers) reaches only what the login could

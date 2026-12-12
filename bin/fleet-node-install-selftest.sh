@@ -48,6 +48,7 @@ check() { local d="$1"; shift; if "$@"; then ok "$d"; else bad "$d" "${OUT:-}"; 
 V1=$(printf '%040d' 0 | tr 0 1)
 CODE1=fj_aaaaaaaaaaaaaaaaaaaaaaaaaa
 CODE2=fj_bbbbbbbbbbbbbbbbbbbbbbbbbb
+CODE3=fj_cccccccccccccccccccccccccc
 KEY="ed25519 Z9pXbb/KZmF68CgH7UjbuVUMjx+/jEFCGsYlEd85ipQ="
 CA="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFleetUserCaKeyForTheSelftestOnly000000 fleet-ca"
 
@@ -407,16 +408,17 @@ HUB2="http://127.0.0.1:$(cat "$SB/hub2.port")"
 # EVERY key — the new key is refused too, so the old one goes back
 printf '*\n' > "$HUBD/key409"; : > "$HUBD/nodekey"
 printf '%s\n' "$CODE2" >> "$HUBD/codes"
-oldkey="$(cat "$SB/db/machine.key")"
+oldkey="$(cat "$SB/db/machine.key")"; oldok="$(cat "$SB/db/machine.key.ok")"
 OUT="$(${FNI_BASH:-bash} "$INST" --hub "$HUB2" --join "$CODE2" 2>&1)"; RC=$?
 BK="$(ls "$SB"/fleet-node-backups/fleet-node-*.tar.gz 2>/dev/null | head -n 1)"
 check "✓ 备份 before the join: one tar of the state, 600 in a 700 directory, holding the OLD hub's machine.env" \
   sh -c "[ -n '$BK' ] && [ $(mode "$BK" 2>/dev/null || echo x) = 600 ] && [ $(mode "$SB/fleet-node-backups" 2>/dev/null || echo x) = 700 ] \
          && tar -xzOf '$BK' db/machine.env | grep -qx CCQUOTA_TOKEN=tok-1 && printf '%s' \"\$OUT\" | grep -q '^✓ 备份' \
          && ! ls '$SB'/fleet-node-backups/*.tmp >/dev/null 2>&1"
-check "✗ 机器钥匙 when the NEW key is refused too: the old key put back, no machine.key.old-* left" \
+check "✗ 机器钥匙 when the NEW key is refused too: the old key AND its .ok put back, no machine.key.old-* left" \
   sh -c "[ $RC != 0 ] && printf '%s' \"\$OUT\" | grep -q '^✗ 机器钥匙.*旧钥匙已放回' \
-         && [ \"\$(cat '$SB/db/machine.key')\" = '$oldkey' ] && ! ls '$SB'/db/machine.key.old-* >/dev/null 2>&1"
+         && [ \"\$(cat '$SB/db/machine.key')\" = '$oldkey' ] && [ \"\$(cat '$SB/db/machine.key.ok')\" = '$oldok' ] \
+         && ! ls '$SB'/db/machine.key.old-* >/dev/null 2>&1"
 check "  … the login still on the old hub (the run stopped before it)" grep -qx CCQUOTA_HUB_URL=https://hub.test "$SB/db/logins/tenant.env"
 # a 409 that is not key_taken: the key is kept, nothing rotated
 printf 'nk_none\n' > "$HUBD/key409"; : > "$HUBD/keyfail"
@@ -428,11 +430,17 @@ rm -f "$HUBD/keyfail"
 # another endpoint — that 409 key_taken is answered by a new key, and the login
 # that the failed run left behind follows now (compared, not remembered)
 printf '%s\n' "$(python3 -I "$BIN/fleet_node_sig.py" keyid "$SB/db/machine.key")" > "$HUBD/key409"
+# two keys set aside by earlier switches: with this one, only the newest 2 stay
+for t in 1000000001 1000000002; do echo "seed-$t" > "$SB/db/machine.key.old-$t"; echo "x $t" > "$SB/db/machine.key.old-$t.ok"; done
 OUT="$(${FNI_BASH:-bash} "$INST" --hub "$HUB2" 2>&1)"; RC=$?
+newest="$(ls "$SB"/db/machine.key.old-* 2>/dev/null | grep -v '[.]ok$' | sort | tail -n 1)"
 check "✓ 机器钥匙 after the 409 key_taken: the old key set aside as machine.key.old-*, a new one registered" \
-  sh -c "[ $RC = 0 ] && printf '%s' \"\$OUT\" | grep -q 'key_taken' && ls '$SB'/db/machine.key.old-* >/dev/null 2>&1 \
-         && [ \"\$(cat '$SB'/db/machine.key.old-*)\" = '$oldkey' ] && [ \"\$(cat '$SB/db/machine.key')\" != '$oldkey' ] \
+  sh -c "[ $RC = 0 ] && printf '%s' \"\$OUT\" | grep -q 'key_taken' && [ -n '$newest' ] \
+         && [ \"\$(cat '$newest')\" = '$oldkey' ] && [ \"\$(cat '$SB/db/machine.key')\" != '$oldkey' ] \
          && [ -s '$HUBD/nodekey' ] && ! grep -qxF \"\$(cat '$HUBD/nodekey')\" '$HUBD/key409'"
+check "  … only the newest 2 set-aside keys kept (the oldest and its .ok gone), the old .ok not left behind" \
+  sh -c "[ \"\$(ls '$SB'/db/machine.key.old-* | grep -vc '[.]ok$')\" = 2 ] && [ ! -e '$SB/db/machine.key.old-1000000001' ] \
+         && [ ! -e '$SB/db/machine.key.old-1000000001.ok' ] && [ -e '$SB/db/machine.key.old-1000000002' ] && [ ! -e '$newest.ok' ]"
 check "✓ 登录 tenant on the rerun: its token from the new hub (the machine vouched, signed), the new hub in logins/tenant.env and its fleet.conf" \
   sh -c "printf '%s' \"\$OUT\" | grep -q '^✓ 登录 tenant' && grep -qx CCQUOTA_TOKEN=ltok-new '$SB/db/logins/tenant.env' \
          && grep -qx 'CCQUOTA_HUB_URL=$HUB2' '$SB/db/logins/tenant.env' && grep -qx 'export FLEET_HUB_URL=\"$HUB2\"' '$LH/.config/claude-fleet/fleet.conf' \
@@ -442,6 +450,21 @@ OUT="$(${FNI_BASH:-bash} "$INST" --hub "$HUB2" 2>&1)"; RC=$?
 check "  … and again: nothing to follow, no 登录 line, the door not asked again" \
   sh -c "[ $RC = 0 ] && ! printf '%s' \"\$OUT\" | grep -q 登录 && [ \"\$(wc -l < '$HUBD/login-token.calls' | tr -d ' ')\" = 1 ]"
 kill "$H2PID" 2>/dev/null; wait "$H2PID" 2>/dev/null
+# a login that cannot follow (the door is gone): a run that did not join — a
+# container's every start, a rerun — says so and goes on (exit 0, the logins
+# start with what they hold, the next run tries again); FLEET_NODE_SERVICE=
+# foreground the same; only the run that JOINED fails
+printf 'CCQUOTA_HUB_URL=https://hub.test\nCCQUOTA_TOKEN=ltok-old\nCCQUOTA_FLEET=1\n' > "$SB/db/logins/tenant.env"
+OUT="$(${FNI_BASH:-bash} "$INST" --hub "$HUB2" 2>&1)"; RC=$?
+check "follow-hub fails on a run that did not join: 注意 登录, exit 0, 已收敛 says who is behind" \
+  sh -c "[ $RC = 0 ] && printf '%s' \"\$OUT\" | grep -q '^注意 登录.*tenant' && printf '%s' \"\$OUT\" | grep -q '^已收敛（登录还没跟上入口： tenant'"
+OUT="$(FLEET_NODE_SERVICE=foreground ${FNI_BASH:-bash} "$INST" --hub "$HUB2" 2>&1)"; RC=$?
+check "  … FLEET_NODE_SERVICE=foreground (a container's start): the same, exit 0" \
+  sh -c "[ $RC = 0 ] && printf '%s' \"\$OUT\" | grep -q '^注意 登录'"
+# the hub no longer knows this machine (its token, its key): a new join
+echo stale > "$HUBD/token"; : > "$HUBD/nodekey"; printf '%s\n' "$CODE3" >> "$HUBD/codes"
+OUT="$(${FNI_BASH:-bash} "$INST" --hub "$HUB2" --join "$CODE3" 2>&1)"; RC=$?
+check "  … the run that joined: ✗ 登录, exit 1" sh -c "[ $RC = 1 ] && printf '%s' \"\$OUT\" | grep -q '^✗ 登录'"
 
 echo "L  Linux with no login (#4010): never 已收敛, the next step named"
 sandbox_linux
