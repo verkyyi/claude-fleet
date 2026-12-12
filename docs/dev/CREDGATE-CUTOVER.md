@@ -373,8 +373,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
 - **开关只在 A2 第 4 步写、只由 R2 第 5 步撤**，别处谁也不碰。发布回滚（`fleet-hub-aws-deploy.sh` 放回上一份
   `deploy.env`）保留它当时的值，不会把 hub 在核心和内嵌之间翻过去。
 - **窗口之前**（开关还是 0，hub 照常服务）：
-  - 对外入口（README「对外入口」）：`CREDGATE_ENTRY_HOST` 写进 `deploy.env`、DNS 指过来、跑一次 apply、证书 Ready；
-    核心上建集群外代理的调用方，它所在集群里建它的 Secret。没有集群外代理的部署（深圳代理下线后，也包括这一份）写 `CREDGATE_ENTRY_HOST=none`。
+  - （历史：当时这里还要先开核心的对外入口、给集群外的代理建调用方。入口已退役，核心只在集群内——README「对外入口（已退役）」。）
   - `bash bootstrap.sh credgate-check`：按开关为 1 的标准把核心查一遍（README 那一节的第 1 步），只读，
     窗口之前就得过。
 - **冻结**（窗口开始之前，到窗口结束、核对过为止）：
@@ -401,7 +400,7 @@ ccquota credgate migrate --hub env:HUB_DB --core env:CORE_DB --source-live --pru
   （指纹、读回、签一张通行证）——R1 的决定在代理切走之前。
 - **第 5 步**：去掉 `CREDGATE_PROXY_HOLD` 再跑一次 `CREDGATE_WINDOW_APPLY=1 bash bootstrap.sh apply`：hub 没变
   （不重启），推送和服务账号再查一遍，集群内的代理换到核心，窗口结束。
-  （历史：当时深圳集群还有自己的代理，同一窗口里以调用方 `credproxy-sz` 经核心的对外入口切到核心。
+  （历史：当时深圳集群还有自己的代理，同一窗口里以调用方 `credproxy-sz` 经核心当时的对外入口切到核心。
   那份代理和它的 `overlays/ack-sz-cn-credgate-remote` 已下线、删除——深圳的 pod 改走中心代理，
   [`overlays/ack-sz-cn/README.md`](../../deploy/k8s/overlays/ack-sz-cn/README.md)「The central route」。新的部署没有这一步。）
 - **R1**（第 5 步之前）：hub 缩到 0、照 A2 的 R1（hub 起来过、跑过 `svc-check` 就先导回：`migrate --back --prune`）`reseal-hub --back`，`deploy.env` **必须**写回 `CREDGATE_REMOTE=0`，

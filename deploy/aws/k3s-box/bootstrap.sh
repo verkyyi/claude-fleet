@@ -75,13 +75,9 @@
 #                        push; once the hub is on the core an ordinary release only WARNS on
 #                        them, so a release that fixes the core or the push still goes out.
 #                        Back to 0 = back to embedded
-#   CREDGATE_ENTRY_HOST  the core's own public name for a credential proxy outside this
-#                        cluster (the mainland one, overlays/ack-sz-cn): deploy/k8s/credgate/entry
-#                        — its certificate, the four proxy routes (POST only), a rate limit and
-#                        a body cap in traefik, TLS on to the core. Unset = nothing rendered,
-#                        byte for byte; `none` = no outside proxy. CREDGATE_REMOTE=1 needs it
-#                        set (a host or none), and with a host its certificate Ready. Unset or
-#                        none again: the next apply deletes the entry's objects
+#   CREDGATE_ENTRY_HOST  retired, not read: the core has no public entry any more (its one
+#                        outside caller, the mainland cluster's credential proxy, was retired).
+#                        Every apply deletes what an earlier one rendered (credgate_entry_prune)
 #   CREDGATE_SVC_ALLOW_NONE  1: this hub has no service traffic — the service check (svc-check)
 #                        passes when it asks no service (--allow-none); unset, a check that
 #                        asked nobody fails (it would let a switch through unasked)
@@ -137,7 +133,6 @@ SECRETS_DIR=${SECRETS_DIR:-/etc/fleet-core/secrets}
 MANAGED_NODE_IMAGE=${MANAGED_NODE_IMAGE:-}
 WORKERS=${WORKERS:-$([ -n "$MANAGED_NODE_IMAGE" ] && echo 1 || echo 0)}
 CREDGATE_REMOTE=${CREDGATE_REMOTE:-0}
-CREDGATE_ENTRY_HOST=${CREDGATE_ENTRY_HOST:-}
 CREDGATE_WINDOW=${CREDGATE_WINDOW:-/etc/fleet-core/credgate-window}
 # the keys a remote hub must not hold, each also as its _FILE twin
 # (deploy/k8s/credgate/README.md «从 hub 上拿掉»)
@@ -169,10 +164,6 @@ need_settings() {
   case $USER_POD_RUNTIME in image|sidecar) ;; *) die "USER_POD_RUNTIME is image or sidecar, not '$USER_POD_RUNTIME'" ;; esac
   case $STORAGE_CLASS in local-path|gp3) ;; *) die "STORAGE_CLASS is local-path or gp3, not $STORAGE_CLASS" ;; esac
   case $CREDGATE_REMOTE in 0|1) ;; *) die "CREDGATE_REMOTE is 0 or 1, not '$CREDGATE_REMOTE'" ;; esac
-  case $CREDGATE_ENTRY_HOST in *[!A-Za-z0-9.-]*) die "CREDGATE_ENTRY_HOST is a host name or none, not '$CREDGATE_ENTRY_HOST'" ;; esac
-  if [ "$CREDGATE_REMOTE" = 1 ] && [ -z "$CREDGATE_ENTRY_HOST" ]; then
-    die "CREDGATE_REMOTE=1 needs CREDGATE_ENTRY_HOST: the core's public name for a credential proxy outside this cluster, or none (deploy/k8s/credgate/README.md «对外入口»)"
-  fi
   [ -f "$OVERLAY/kustomization.yaml" ] || die "no overlay at $OVERLAY (REPO_DIR=$REPO_DIR)"
 }
 
@@ -545,7 +536,6 @@ render() {
           -e "s#https://core\.tokenman\.io#${PUBLIC_ORIGIN:-https://$HUB_HOST}#g" \
           -e "s#core\.tokenman\.io#$HUB_HOST#g" \
     | edge_trust
-  credgate_entry "$tree"
   rm -rf "$tree"
   extra_ingress
   origin_ingress
@@ -562,21 +552,12 @@ render_overlay() {
   esac
 }
 
-# credgate_entry <tree>: the core's public entry (deploy/k8s/credgate/entry) when
-# CREDGATE_ENTRY_HOST names a host — rendered whatever CREDGATE_REMOTE says, so
-# its certificate is issued before the switch needs it. Unset or none: nothing.
-credgate_entry() {
-  case $CREDGATE_ENTRY_HOST in ''|none) return 0 ;; esac
-  printf -- '---\n'
-  k kustomize "$1/k8s/credgate/entry" | sed -e "s#credgate\.example\.invalid#$CREDGATE_ENTRY_HOST#g"
-}
-
-# credgate_entry_prune: CREDGATE_ENTRY_HOST unset or none again — the entry's
-# objects an earlier apply made (label app.kubernetes.io/part-of=
-# ccquota-credgate-entry) and its certificate's Secret go. None there (every box
-# that never set it): one read, nothing else.
+# credgate_entry_prune: the core's public entry is retired (nothing renders it):
+# the objects an earlier apply made (label app.kubernetes.io/part-of=
+# ccquota-credgate-entry) and its certificate's Secret go, whatever deploy.env
+# still says. None there (every box that never had it): one read per kind, nothing else.
+# compat-1v: 下一批删
 credgate_entry_prune() {
-  case $CREDGATE_ENTRY_HOST in ''|none) ;; *) return 0 ;; esac
   local objs="" kind got
   # one kind at a time: a kind this cluster lacks (a CRD not installed) is that
   # kind only — never a silent «nothing to prune» for the rest (#5923 review 1)
@@ -590,7 +571,7 @@ credgate_entry_prune() {
   # shellcheck disable=SC2086  # word-split on purpose: one line, single spaces
   objs=$(echo $objs)
   [ -n "$objs" ] || return 0
-  say "credgate: CREDGATE_ENTRY_HOST is ${CREDGATE_ENTRY_HOST:-unset} — removing the core's public entry:" $objs
+  say "credgate: the core's public entry is retired — removing what is left of it:" $objs
   # shellcheck disable=SC2086  # resource/name words
   k -n fleet-hub delete $objs >/dev/null
   k -n fleet-hub delete secret ccquota-credgate-entry-tls --ignore-not-found >/dev/null
@@ -678,11 +659,6 @@ credgate_check() {
     fi
   fi
   rm -rf "$d"
-  case $CREDGATE_ENTRY_HOST in
-    none) ;;
-    *) [ "$(k -n fleet-hub get certificate ccquota-credgate-entry -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ] \
-         || { say "credgate: the public entry's certificate (fleet-hub/ccquota-credgate-entry, $CREDGATE_ENTRY_HOST) is not Ready — apply with CREDGATE_ENTRY_HOST set and CREDGATE_REMOTE=0 first"; rc=1; } ;;
-  esac
   if [ "$rc" != 0 ]; then
     [ "${CREDGATE_HARD:-1}" = 1 ] && die "CREDGATE_REMOTE=1 but the core is not ready to be called — nothing changed"
     say "WARN: credgate: the checks above failed — the hub is already on the core, so this release goes out anyway (a fix must be able to); the hub's alerts (credgate_push_*) and the core's log say more"
