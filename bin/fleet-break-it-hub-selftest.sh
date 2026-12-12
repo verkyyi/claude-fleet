@@ -4013,7 +4013,7 @@ drill_credgate_core_noanswer_as_refusal() {
 drill_credgate_remote_svc_door() {
   CAP=120; local t0
   t0=$(now)
-  credgate_has api/svc_pass.go 's.svcPassIssueRemote(w, p, prefix, tenant, req.Kind, ttl, now)' "a remote hub signs a service's standing pass itself (503)" || return 1
+  credgate_has api/svc_pass.go 's.svcPassIssueRemote(w, p, prefix, tenant, req.Kind, providers, ttl, now)' "a remote hub signs a service's standing pass itself (503)" || return 1
   credgate_has api/svc_creds.go 'pool, err := s.cred().ListSources(store.PoolPrincipal)' "a remote hub lends Codex from its own (empty) rows" || return 1
   credgate_has credgate/pushed.go 'return h.svcTokenRevoked(row.PrincipalID, prefix, now)' "the core knows no service token: every fcs: standing pass is «not on record»" || return 1
   credgate_has store/svc.go 'defer s.credDocsChanged() // a service' "a token issued just now is missing from the core's document" || return 1
