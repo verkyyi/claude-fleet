@@ -2465,6 +2465,20 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				body.Value = strings.Join(credgate.SvcStandingProviders(body.Value), ",")
+				if strings.Contains(body.Value, credgate.Claude) {
+					// opening Claude needs an allowlist that names Claude
+					// accounts: "*" covers Codex only for a standing pass
+					principal := "svc:" + strings.TrimSuffix(strings.TrimPrefix(body.Key, "fleet.svc."), ".providers")
+					pol, err := s.credPolicyFor("", principal)
+					if err != nil {
+						httpError(w, http.StatusInternalServerError, err.Error())
+						return
+					}
+					if why := credgate.SvcStandingClaudeWhy(pol, principal); why != "" {
+						httpError(w, http.StatusBadRequest, "cannot open Claude: "+why)
+						return
+					}
+				}
 			}
 		case body.Key == ComputeAutoKey:
 			// The team policy (claude-fleet#1720): on opens a login whose

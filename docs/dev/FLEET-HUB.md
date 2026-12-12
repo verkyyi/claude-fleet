@@ -2563,10 +2563,18 @@ request (`hub/api/svc_pass.go`).
   pushed to a core on its own, so the hub's `/v1/svc/pass` and the core's own
   `pass:self` mint read the same word. A mint with no `providers` still gets
   Codex alone (a service opened to Claude alone gets Claude); naming a provider
-  the service is not opened to is 400; every provider named needs a
-  subscription on the service's allowlist (403 `no_credential`). A Codex-only
-  pass is refused on `/v1/proxy/anthropic/` (403). Clearing the setting stops
-  new Claude passes at once; a live one runs out within its life (≤ 4 h).
+  the service is not opened to is 400 (opened to `claude` alone, an explicit
+  `["codex"]` is 400 and nothing asked is Claude); every provider named needs a
+  subscription on the service's allowlist (403 `no_credential`). **For a
+  standing pass `"*"` covers Codex only**: Claude needs the allowlist
+  (`fleet.cred_allow.user.svc:<name>`, or a pass:self caller's sources) to name
+  Claude accounts — else opening the setting is 400, the mint 403 and the
+  resolve refused (`credgate.SvcStandingClaudeWhy`; service runs keep `"*"` as
+  they were). A Codex-only pass is refused on `/v1/proxy/anthropic/` (403).
+  Like the tenant list, the setting and the allowlist are re-read at every
+  verify: closing Claude stops a live pass reaching it within the proxy's cache
+  (≤ 30 s), and every renewal (hub, core, remote) keeps only the providers still
+  open — none left ⇒ 403.
   BREAK-IT `svc-standing-claude-unasked`.
 - **Mint.** `POST /v1/svc/pass` (scope `pass:issue`) `{ttl_seconds?, kind?,
   providers?, tenant?}` → `{cred, id, principal_id, worker_id, machine, providers,

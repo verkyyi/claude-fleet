@@ -71,16 +71,21 @@ const (
 // not opened to more: Codex alone (fleet.svc.<name>.providers opens it).
 var svcStandingProviders = []string{credgate.Codex}
 
+// svcStandingOpen is what principal's standing pass may cover now.
+func (s *Server) svcStandingOpen(principal string) ([]string, error) {
+	settings, err := s.Store.FleetSettings()
+	if err != nil {
+		return nil, err
+	}
+	return credgate.SvcStandingProviders(settings[credgate.SvcProvidersKey(principal)]), nil
+}
+
 // svcPassProviders is what a mint asking for asked gets for principal, or the
 // refusal's words (a 400).
 func (s *Server) svcPassProviders(principal string, asked []string) ([]string, string, error) {
-	settings, err := s.Store.FleetSettings()
+	open, err := s.svcStandingOpen(principal)
 	if err != nil {
 		return nil, "", err
-	}
-	open := svcStandingProviders
-	if body := settings[credgate.SvcProvidersKey(principal)]; body != "" {
-		open = credgate.SvcStandingProviders(body)
 	}
 	ps, why := credgate.SvcStandingAsk(asked, open)
 	return ps, why, nil
@@ -167,12 +172,24 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	providers, why, err := s.svcPassProviders(p.ID, req.Providers)
 	if err != nil {
-		httpError(w, http.StatusInternalServerError, err.Error())
+		svcCoreError(w, err)
 		return
 	}
 	if why != "" {
 		svcRunError(w, http.StatusBadRequest, "invalid_argument", why)
 		return
+	}
+	if hasString(providers, credgate.Claude) {
+		// "*" covers Codex only for a standing pass (svcproviders.go)
+		pol, err := s.credPolicyFor("", p.ID)
+		if err != nil {
+			svcCoreError(w, err)
+			return
+		}
+		if why := credgate.SvcStandingClaudeWhy(pol, p.ID); why != "" {
+			refuse(http.StatusForbidden, "no_credential", why)
+			return
+		}
 	}
 	ttl := SessionCredTTL
 	if req.TTLSeconds != 0 {
@@ -316,6 +333,16 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 	iat := now.Truncate(time.Second)
 	nc := *c
 	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
+	// a renewal keeps only what the service is still opened to
+	open, err := s.svcStandingOpen(p.ID)
+	if err != nil {
+		svcCoreError(w, err)
+		return
+	}
+	if nc.Providers = credgate.SvcStandingNarrow(c.Providers, open); len(nc.Providers) == 0 {
+		refuse(http.StatusForbidden, "invalid", "the service is opened to none of this pass's providers any more")
+		return
+	}
 	ok, err := s.credStore().RenewSessionCred(c.ID, time.Unix(nc.Exp, 0), now, now.Add(-SessionCredRenewGrace))
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())

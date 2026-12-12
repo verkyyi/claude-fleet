@@ -92,3 +92,44 @@ func svcHas(list []string, p string) bool {
 func StandingSvcPass(principal, workerID string) bool {
 	return IsSvcPrincipal(principal) && strings.HasPrefix(workerID, SvcStandingWorkerPrefix)
 }
+
+// SvcStandingNarrow is have less every provider no longer open (a renewal
+// keeps only what the service is still opened to).
+func SvcStandingNarrow(have, open []string) []string {
+	var out []string
+	for _, p := range have {
+		if svcHas(open, p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// svcStandingOpen is what principal's standing pass may cover now (the
+// pushed / settings word, read live).
+func (e embedded) svcStandingOpen(principal string) ([]string, error) {
+	body, _, err := e.d.Policies.Policy(SvcProvidersKey(principal))
+	if err != nil {
+		return nil, err
+	}
+	return SvcStandingProviders(body), nil
+}
+
+// SvcStandingClaudeWhy is "" when the service's allowlist names the Claude
+// subscriptions its standing pass may draw, else why not. "*" (or no list)
+// covers Codex only here: before a standing pass could cover Claude, many
+// services were given "*", and opening Claude must not hand them the whole
+// Claude pool (svc runs keep "*" as they were).
+func SvcStandingClaudeWhy(pol SourcePolicy, principal string) string {
+	u := pol.User
+	if u.Set && !u.All && !u.None && u.Bad == "" {
+		for id := range u.IDs {
+			if !strings.HasPrefix(id, Codex+":") {
+				return ""
+			}
+		}
+	}
+	name := strings.TrimPrefix(principal, "svc:")
+	return "service " + principal + "'s allowlist (fleet.cred_allow.user." + principal + ") names no Claude subscription: " +
+		"for a standing pass \"*\" covers Codex only — list the Claude accounts " + name + " may use"
+}

@@ -2680,10 +2680,14 @@ drill_svc_standing_claude_unasked() {
   grep -q 'credgate.SvcStandingAsk(asked, open)' "$tl/api/svc_pass.go" 2>/dev/null \
     && grep -q 'SvcStandingAsk(r.Providers, SvcStandingProviders(body))' "$tl/credgate/selfpass.go" 2>/dev/null \
     || { WHY="the hub's mint or the core's pass:self mint no longer reads fleet.svc.<n>.providers (svc_pass.go / selfpass.go)"; return 1; }
+  grep -q 'SvcStandingClaudeWhy(pol, c.Principal)' "$tl/credgate/pass.go" 2>/dev/null \
+    && grep -q 'SvcStandingNarrow(c.Providers, open)' "$tl/credgate/pass.go" 2>/dev/null \
+    && grep -q 'credgate.SvcStandingNarrow(c.Providers, open)' "$tl/api/svc_pass.go" 2>/dev/null \
+    || { WHY="verify no longer re-reads the service's providers / Claude allowlist, or a renewal keeps a closed provider (credgate/pass.go, api/svc_pass.go)"; return 1; }
   c11_go_tests svc_pass_claude_test.go TestSvcPassClaudeOnlyWhenOpened TestSvcPassClaudeNeedsAllowlist \
-    TestSvcPassClaudeBothWirings || return 1
+    TestSvcPassClaudeClosedMidLife TestSvcPassClaudeStarAllowlist TestSvcPassClaudeBothWirings || return 1
   WHAT='常驻通行证默认只 Codex；fleet.svc.<名>.providers 打开、且点名才给 Claude；写错 400、清空即停签；没有 Claude 号 403（Go 测试按名核对在，Go 门跑它们）'
-  [ "$GO_RAN" = 1 ] && WHAT='没打开时 claude 400；设置 gemini 400、大小写空格规范成 codex,claude；不点名仍只 codex、codex 通行证打不到 claude；点名得 codex+claude，经真凭据代理 claude 记到服务名下、超服务额度 403 人照常；清空后 400；白名单无 Claude 号 403；embedded 与独立核心两种接法一样（go test 四条）'
+  [ "$GO_RAN" = 1 ] && WHAT='没打开时 claude 400；设置 gemini 400、大小写空格规范成 codex,claude；不点名仍只 codex、codex 通行证打不到 claude；点名得 codex+claude，经真凭据代理 claude 记到服务名下、超服务额度 403 人照常；清空后 400；关掉后已签那张 ≤ 缓存打不到 Claude、续期只剩 codex、只 Claude 的续期 403；"*" 白名单打开设置 400、签发 403、改回 "*" 后 resolve 拒；白名单无 Claude 号 403；embedded 与独立核心两种接法一样（go test 六条）'
   SECS=$(since "$t0")
 }
 

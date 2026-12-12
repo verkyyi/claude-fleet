@@ -40,7 +40,7 @@ type svcWire struct {
 func svcBothWirings(t *testing.T, body func(t *testing.T, w *svcWire)) {
 	t.Run("embedded", func(t *testing.T) {
 		r := newCPRig(t)
-		if err := r.h.srv.Vault.Put(store.PoolPrincipal, credvault.Claude, "poolcl", credvault.Secret{RefreshToken: "rt-cl"}); err != nil {
+		if err := r.h.srv.Vault.Put(store.PoolPrincipal, credvault.Claude, "poolcl", credvault.Secret{RefreshToken: "rt-cl", AccountUUID: "89de8cf8-0000-4000-8000-000000000000"}); err != nil {
 			t.Fatal(err)
 		}
 		body(t, &svcWire{h: r.h, rows: r.h.srv.Store, call: r.call})
@@ -58,7 +58,7 @@ func svcRemoteWire(t *testing.T) *svcWire {
 		if err := v.Put(store.PoolPrincipal, credvault.Codex, "poolcx", credvault.Secret{RefreshToken: "rt-cx", AccountID: "aid-pool"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := v.Put(store.PoolPrincipal, credvault.Claude, "poolcl", credvault.Secret{RefreshToken: "rt-cl"}); err != nil {
+		if err := v.Put(store.PoolPrincipal, credvault.Claude, "poolcl", credvault.Secret{RefreshToken: "rt-cl", AccountUUID: "89de8cf8-0000-4000-8000-000000000000"}); err != nil {
 			t.Fatal(err)
 		}
 	})

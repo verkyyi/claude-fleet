@@ -74,6 +74,15 @@ func MintSelfPass(c Core, r SelfPassRequest, now time.Time) (PassClaims, string,
 	} else if rev != nil {
 		return PassClaims{}, "", refuse(http.StatusForbidden, RefuseRevoked, "revoked at "+rev.RevokedAt.Format(time.RFC3339))
 	}
+	if svcHas(providers, Claude) {
+		pol, err := e.d.Hub.SourcePolicy("", principal)
+		if err != nil {
+			return PassClaims{}, "", err
+		}
+		if why := SvcStandingClaudeWhy(pol, principal); why != "" {
+			return PassClaims{}, "", refuse(http.StatusForbidden, "no_credential", why)
+		}
+	}
 	for _, p := range providers {
 		choices, err := e.Sources(principal, "", p)
 		if err != nil {
