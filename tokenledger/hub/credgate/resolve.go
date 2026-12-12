@@ -110,7 +110,12 @@ func (e embedded) Resolve(ctx context.Context, req credproxy.ResolveRequest, now
 	} else {
 		// The old boolean proves only a new HTTP request, never independence
 		// from account-bound provider state. Older callers retain sticky state.
-		b, err = e.Bind(c.WorkerID, c.Principal, endpoint, req.Provider, now)
+		// A service's standing Claude pass is the exception: it never ends, so
+		// each resolve (≤ the proxy's cache life) is a boundary for the yield
+		// rule — else it keeps a tight account for good (BREAK-IT
+		// svc-standing-claude-sticks). Codex has its own boundary (affinity).
+		b, err = e.Bind(c.WorkerID, c.Principal, endpoint, req.Provider, now,
+			req.Provider == Claude && StandingSvcPass(c.Principal, c.WorkerID))
 	}
 	if err != nil {
 		out.Valid, out.Error, out.Reason = false, "no_credential", err.Error()

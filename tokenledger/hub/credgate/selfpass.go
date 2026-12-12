@@ -31,7 +31,7 @@ type SelfPassRequest struct {
 func SelfPassPrincipal(c corestore.Caller) string { return "svc:" + c.ID }
 
 // MintSelfPass mints a service's standing pass the way /v1/svc/pass does:
-// Codex only, its tenant on its record, a source its allowance leaves it, under
+// Codex unless fleet.svc.<id>.providers opens it to Claude, its tenant on its record, a source its allowance leaves it, under
 // its budget (a budget that cannot be read refuses). Refusals: 400
 // invalid_argument · 403 tenant_not_allowed · 403 no_credential · 429
 // quota_exceeded / tenant_limit · 403 revoked.
@@ -53,10 +53,13 @@ func MintSelfPass(c Core, r SelfPassRequest, now time.Time) (PassClaims, string,
 			return PassClaims{}, "", refuse(http.StatusForbidden, "tenant_not_allowed", "tenant is not allowed for this service")
 		}
 	}
-	for _, p := range r.Providers {
-		if p != Codex {
-			return PassClaims{}, "", refuse(http.StatusBadRequest, "invalid_argument", "a standing service pass covers codex only")
-		}
+	body, _, err := e.d.Policies.Policy(SvcProvidersKey(principal))
+	if err != nil {
+		return PassClaims{}, "", err
+	}
+	providers, why := SvcStandingAsk(r.Providers, SvcStandingProviders(body))
+	if why != "" {
+		return PassClaims{}, "", refuse(http.StatusBadRequest, "invalid_argument", why)
 	}
 	ttl := r.TTL
 	if ttl == 0 {
@@ -71,12 +74,14 @@ func MintSelfPass(c Core, r SelfPassRequest, now time.Time) (PassClaims, string,
 	} else if rev != nil {
 		return PassClaims{}, "", refuse(http.StatusForbidden, RefuseRevoked, "revoked at "+rev.RevokedAt.Format(time.RFC3339))
 	}
-	choices, err := e.Sources(principal, "", Codex)
-	if err != nil {
-		return PassClaims{}, "", err
-	}
-	if len(choices) == 0 {
-		return PassClaims{}, "", refuse(http.StatusForbidden, "no_credential", "no codex subscription that "+principal+"'s allowlist permits")
+	for _, p := range providers {
+		choices, err := e.Sources(principal, "", p)
+		if err != nil {
+			return PassClaims{}, "", err
+		}
+		if len(choices) == 0 {
+			return PassClaims{}, "", refuse(http.StatusForbidden, "no_credential", "no "+p+" subscription that "+principal+"'s allowlist permits")
+		}
 	}
 	over, code, _, err := PushedBudget(e.d.Hub, &PassClaims{Principal: principal, Tenant: r.Tenant}, now)
 	if err != nil {
@@ -96,7 +101,7 @@ func MintSelfPass(c Core, r SelfPassRequest, now time.Time) (PassClaims, string,
 	}
 	worker := SvcStandingWorkerPrefix + r.Caller.ID
 	claims := PassClaims{V: v, ID: "sc_" + hex.EncodeToString(rnd[:]), Principal: principal, WorkerID: worker,
-		Machine: SvcStandingMachine, Providers: []string{Codex}, Iat: iat.Unix(), Exp: iat.Add(ttl).Unix(),
+		Machine: SvcStandingMachine, Providers: providers, Iat: iat.Unix(), Exp: iat.Add(ttl).Unix(),
 		Svc: r.Caller.ID, Tenant: r.Tenant}
 	if err := e.d.Store.AddSessionCred(SessionCred{ID: claims.ID, PrincipalID: principal, WorkerID: worker,
 		Tenant: r.Tenant, WorkerKey: SelfPassKeyWord + r.KeyPrefix, Machine: SvcStandingMachine, Providers: claims.Providers,

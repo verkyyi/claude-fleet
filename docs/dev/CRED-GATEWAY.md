@@ -1059,6 +1059,7 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
   - `own.paused.<principal>/<provider>/<account>`（自带订阅的暂停）
   - `fleet.svc.<name>.tenants`（服务的租户名单）
   - `fleet.svc.<name>.yield_pct`（服务让位的阈值）
+  - `fleet.svc.<name>.providers`（常驻通行证能用哪些 provider：空 = 只 Codex，`codex,claude` / `claude` 按服务打开；hub 的 `/v1/svc/pass` 和核心的 `pass:self` 签发读同一个键，`credgate/svcproviders.go`）
 
   预算的判定仍在 hub（`Hub.BudgetVerdict`），原因见下「留下的」第 2 条。
 - **声明 `Claims`**（`claims.go`）：§3.1 的字段原样，可 JSON 序列化。③a 不签名、不验签：内嵌接法下 hub 在进程内交出结构体。`MintPass` / `RenewPass` / `Preflight` 已经用它传主体、机器、端点、登录名。

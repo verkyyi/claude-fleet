@@ -550,7 +550,7 @@ func credPassScope(hk string, full CredDocs) (credgate.PassScope, bool) {
 	case strings.HasPrefix(k, "fleet.trial."), k == "fleet.spare.cred_allow", k == "fleet.cred_pod_providers":
 		return credgate.PassScope{}, false // folded into p: / m: (L-6)
 	case strings.HasPrefix(k, "fleet.svc."):
-		name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(k, "fleet.svc."), ".tenants"), ".yield_pct")
+		name, _ := credgate.SvcPolicyName(k)
 		return one("svc:" + name)
 	}
 	if rest, ok := strings.CutPrefix(k, credgate.OwnPausedPrefix); ok {

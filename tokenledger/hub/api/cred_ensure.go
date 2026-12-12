@@ -1364,7 +1364,7 @@ func (s *Server) credRefusedWindow() time.Duration {
 //   - fleet.trial.*, fleet.spare.cred_allow and fleet.cred_pod_providers
 //     never: the hub folds them into p:<id> / m:<name>, so the core's copy of
 //     the raw key decides nothing (L-6);
-//   - fleet.svc.<n>.tenants / .yield_pct only for svc:<n>;
+//   - fleet.svc.<n>.tenants / .yield_pct / .providers only for svc:<n>;
 //   - org:<org> is translated only for that organization's members already.
 //
 // The mode, the pool's and a pool account's pauses, the Bedrock fallback and
@@ -1386,7 +1386,7 @@ func credStaleScope(principal string, ms []string, docs CredDocs, own func(half,
 			// so its refusal fails nobody closed (L-6)
 			in = false
 		case strings.HasPrefix(k, "fleet.svc."):
-			name := strings.TrimSuffix(strings.TrimSuffix(strings.TrimPrefix(k, "fleet.svc."), ".tenants"), ".yield_pct")
+			name, _ := credgate.SvcPolicyName(k)
 			in = principal == "svc:"+name
 		case strings.HasPrefix(k, credgate.PolicyMachineNS), strings.HasPrefix(k, credgate.PolicyPersonNS):
 			in = false // another machine's or person's — never translated for this call

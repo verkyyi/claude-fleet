@@ -193,6 +193,11 @@
 #                                                   pass:issue, codex only, the minting token on the row and re-read at
 #                                                   verify, hub/credgate pass.go) + hub/credgate (sessionBind: a standing pass yields at
 #                                                   every request); go test, when a toolchain is here
+#   svc-standing-claude-unasked                     tokenledger/hub/credgate svcproviders.go (fleet.svc.<n>.providers,
+#                                                   codex by default, claude only when opened and asked) + api svc_pass.go
+#                                                   + credgate selfpass.go; go test, when a toolchain is here
+#   svc-standing-claude-sticks                      tokenledger/hub/credgate resolve.go (a standing pass's claude
+#                                                   resolve is a request boundary: yield re-judged); go test
 #   codex-borrow-double-refresh                     tokenledger/hub/api svc_creds.go (POST /v1/svc/credentials behind
 #                                                   creds:lease: codex pool rows the service's allowlist names, access
 #                                                   only) + credvault/upstream.go (a borrowed row holds no token, asks
@@ -2650,7 +2655,7 @@ drill_svc_standing_pass_escapes() {
   grep -q 's.svcOnly(store.SvcPassIssue' "$tl/svc_pass.go" 2>/dev/null \
     || { WHY="the standing pass is no longer behind pass:issue (svc_pass.go)"; return 1; }
   grep -qE 'var svcStandingProviders = \[\]string\{cred(vault|gate)\.Codex\}' "$tl/svc_pass.go" \
-    || { WHY="a standing pass is no longer codex only (svc_pass.go)"; return 1; }
+    || { WHY="a standing pass is no longer codex by default (svc_pass.go)"; return 1; }
   grep -q 'e.d.Hub.SvcStandingRevoked(row, now)' "$tl/../credgate/pass.go" 2>/dev/null \
     && grep -q 'return h.s.svcStandingRevoked(row, now)' "$tl/cred_core.go" 2>/dev/null \
     || { WHY="verify no longer re-reads a standing pass's token and principal (credgate/pass.go → api/cred_core.go)"; return 1; }
@@ -2660,6 +2665,38 @@ drill_svc_standing_pass_escapes() {
     TestSvcPassTenantRevokedMidLife TestSvcPassTenantUsageAndDistinctBudgets || return 1
   WHAT='常驻服务通行证只认 pass:issue、只给 codex；用量记在服务名下受服务额度与让路约束；令牌吊销 / 主体停用即失效（Go 测试按名核对在，Go 门跑它们）'
   [ "$GO_RAN" = 1 ] && WHAT='没有 pass:issue 403、claude 400、无白名单 403、通行证关 503；经真凭据代理 codex 记到 svc:<名> tenant 空、claude 拒；整体到顶 resolve 403 且不再签（429）、人照常；号过 80% 下一次请求就换、全紧等、人照常；续期同一张、别的服务 404、过期在宽限内可续；吊令牌只停它签的、停用主体全停、再启用恢复（go test 六条）'
+  SECS=$(since "$t0")
+}
+
+# ---- svc-standing-claude-unasked: a standing pass opened to Claude per
+# service (fleet.svc.<name>.providers). The break: Claude for a service nobody
+# opened, for a caller that did not ask, on a misspelt setting, after it was
+# closed, or with no Claude subscription on the service's allowlist.
+drill_svc_standing_claude_unasked() {
+  CAP=120; local t0 tl="$ROOT/tokenledger/hub"; GO_RAN=0
+  t0=$(now)
+  grep -q 'return \[\]string{Codex}$' "$tl/credgate/svcproviders.go" 2>/dev/null \
+    || { WHY="no setting no longer means codex alone (credgate/svcproviders.go SvcStandingProviders)"; return 1; }
+  grep -q 'credgate.SvcStandingAsk(asked, open)' "$tl/api/svc_pass.go" 2>/dev/null \
+    && grep -q 'SvcStandingAsk(r.Providers, SvcStandingProviders(body))' "$tl/credgate/selfpass.go" 2>/dev/null \
+    || { WHY="the hub's mint or the core's pass:self mint no longer reads fleet.svc.<n>.providers (svc_pass.go / selfpass.go)"; return 1; }
+  c11_go_tests svc_pass_claude_test.go TestSvcPassClaudeOnlyWhenOpened TestSvcPassClaudeNeedsAllowlist \
+    TestSvcPassClaudeBothWirings || return 1
+  WHAT='常驻通行证默认只 Codex；fleet.svc.<名>.providers 打开、且点名才给 Claude；写错 400、清空即停签；没有 Claude 号 403（Go 测试按名核对在，Go 门跑它们）'
+  [ "$GO_RAN" = 1 ] && WHAT='没打开时 claude 400；设置 gemini 400、大小写空格规范成 codex,claude；不点名仍只 codex、codex 通行证打不到 claude；点名得 codex+claude，经真凭据代理 claude 记到服务名下、超服务额度 403 人照常；清空后 400；白名单无 Claude 号 403；embedded 与独立核心两种接法一样（go test 四条）'
+  SECS=$(since "$t0")
+}
+
+# ---- svc-standing-claude-sticks: a standing pass opened to Claude never ends;
+# the break: its Claude binding kept for good, past the yield threshold.
+drill_svc_standing_claude_sticks() {
+  CAP=120; local t0 tl="$ROOT/tokenledger/hub"; GO_RAN=0
+  t0=$(now)
+  grep -q 'req.Provider == Claude && StandingSvcPass(c.Principal, c.WorkerID))' "$tl/credgate/resolve.go" 2>/dev/null \
+    || { WHY="a standing pass's claude resolve is no longer a request boundary for the yield rule (credgate/resolve.go)"; return 1; }
+  c11_go_tests svc_pass_claude_test.go TestSvcPassClaudeYieldsEveryResolve || return 1
+  WHAT='常驻通行证的 Claude 每次 resolve 都按 yield 重判（Go 测试按名核对在，Go 门跑它们）'
+  [ "$GO_RAN" = 1 ] && WHAT='经真凭据代理：Claude 号过 80% 下一次 resolve 就换号、全紧就等、人照常（go test 一条）'
   SECS=$(since "$t0")
 }
 
