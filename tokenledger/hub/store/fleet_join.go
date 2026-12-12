@@ -296,20 +296,37 @@ func (s *Store) DeviceNodeEndpoint(deviceFP string) (string, error) {
 // LiveSeatOn is the newest live admin-role endpoint whose ENROLLED machine is
 // host — the full name, any case (task MPCX): the seat a machine's program
 // enrolled as host may reuse. Never a reported name, never another machine
-// that shares a first label (`mac-a.home` is not `mac-a.office`);
+// that shares a first label (`mac-a.home` is not `mac-a.office`), and never
+// one a person's DEVICE enrolled (a `fleet login` node pass, a scan): that
+// endpoint is the person's, and a machine reissuing its token would cut their
+// node off after the grace (BREAK-IT machine-login-token-misissued);
 // ErrNoSuchEndpoint when none.
 func (s *Store) LiveSeatOn(host, login string) (string, error) {
 	if host == "" || host == "?" {
 		return "", ErrNoSuchEndpoint
 	}
 	var id string
-	err := s.read.QueryRow(`SELECT endpoint_id FROM endpoints
-		WHERE enrolled_user = ? AND retired_at IS NULL AND LOWER(enrolled_host) = LOWER(?)
-		ORDER BY enrolled_at DESC LIMIT 1`, login, host).Scan(&id)
+	err := s.read.QueryRow(`SELECT e.endpoint_id FROM endpoints e
+		WHERE e.enrolled_user = ? AND e.retired_at IS NULL AND LOWER(e.enrolled_host) = LOWER(?)
+		  AND NOT EXISTS (SELECT 1 FROM fleet_join_codes c WHERE c.endpoint_id = e.endpoint_id
+		      AND c.device_fp <> '' AND c.used_at IS NOT NULL)
+		ORDER BY e.enrolled_at DESC LIMIT 1`, login, host).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && id == "") {
 		return "", ErrNoSuchEndpoint
 	}
 	return id, err
+}
+
+// LoginsEnrolledOn counts the live endpoints enrolled on host (the full
+// name, any case) as some login other than root, by any road but a device's —
+// the logins a machine already holds there (the login-token door's cap).
+func (s *Store) LoginsEnrolledOn(host string) (int, error) {
+	var n int
+	err := s.read.QueryRow(`SELECT COUNT(*) FROM endpoints e
+		WHERE e.retired_at IS NULL AND LOWER(e.enrolled_host) = LOWER(?) AND e.enrolled_user <> 'root' AND e.enrolled_user <> ''
+		  AND NOT EXISTS (SELECT 1 FROM fleet_join_codes c WHERE c.endpoint_id = e.endpoint_id
+		      AND c.device_fp <> '' AND c.used_at IS NOT NULL)`, host).Scan(&n)
+	return n, err
 }
 
 // LiveEndpointOn is the newest live endpoint that ENROLLED as OS user osUser

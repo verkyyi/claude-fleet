@@ -635,6 +635,16 @@ func (s *Store) FleetAudit(actor, action, fleetID, outcome, operationID string, 
 	return s.FleetAuditWorker(actor, "", "", action, fleetID, outcome, operationID, at)
 }
 
+// FleetAuditCount counts the audit lines actor wrote for action since since
+// — a door's own rate (the login-token door, BREAK-IT
+// machine-login-token-misissued), the same on every replica.
+func (s *Store) FleetAuditCount(actor, action string, since time.Time) (int, error) {
+	var n int
+	err := s.read.QueryRow(`SELECT COUNT(*) FROM fleet_audit WHERE actor = ? AND action = ? AND created >= ?`,
+		actor, action, since.UTC().Format(rfc)).Scan(&n)
+	return n, err
+}
+
 // FleetAuditWorker is FleetAudit for a node's call made for one of its
 // sessions (claude-fleet#1810): workerID is the verified worker_id
 // (<fleet UUID>/<fleet_id>), workerKey the key it had (issue-N), both "" for

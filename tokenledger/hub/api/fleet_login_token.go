@@ -2,10 +2,15 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
 // LoginTokenNodePath is where a managed, trusted machine asks for the node
@@ -19,6 +24,66 @@ import (
 // browser scan after a hub switch.
 const LoginTokenNodePath = "/v1/node/login-token"
 
+// The door's bounds: at most LoginTokenRate tokens per machine in any
+// LoginTokenWindow, and no new login past LoginTokenMaxLogins on one machine
+// (a reissue of one it holds is never capped). Variables only so a test can
+// reach them.
+var (
+	LoginTokenRate      = 30
+	LoginTokenWindow    = 10 * time.Minute
+	LoginTokenMaxLogins = 64
+)
+
+// machineVouch is what a door that mints a token FOR a machine asks of the
+// caller beyond nodeSelf (BREAK-IT machine-login-token-misissued): a hostname
+// is anybody's to report, so a machine's word is
+//   - its endpoint's OWN trust record: a trusted code's (join_code) or the
+//     operator's (operator) when strict; never one a code marked untrusted —
+//     the machine setting alone is what any endpoint enrolled under that name
+//     would inherit;
+//   - its machine key: the request is FleetSig-signed (nodeAuth has already
+//     checked the key is THIS endpoint's) — always when strict, else once the
+//     endpoint has registered a key;
+//   - alone: no other live root endpoint (any road but a device's) is enrolled
+//     under the same machine name — two programs claiming one machine is for
+//     the operator to settle (retire one), not for the hub to pick.
+//
+// 0 = go on; else the HTTP status and the refusal.
+func (s *Server) machineVouch(r *http.Request, ep *store.Endpoint, host string, strict bool) (int, string) {
+	_, signed := parseNodeSig(r.Header.Get("Authorization"))
+	if !signed {
+		need := strict
+		if !need {
+			if _, err := s.Store.NodeKeyOf(ep.ID); err == nil {
+				need = true
+			} else if !errors.Is(err, store.ErrNoNodeKey) {
+				return http.StatusInternalServerError, err.Error()
+			}
+		}
+		if need {
+			return http.StatusUnauthorized, "sign this request with the machine's key (FleetSig, <state>/machine.key) — its bare token is not enough here"
+		}
+	}
+	et, err := s.Store.EndpointTrustOf(ep.ID)
+	if err != nil {
+		return http.StatusInternalServerError, err.Error()
+	}
+	if et.Trust == TrustUntrusted {
+		return http.StatusForbidden, "this endpoint joined with an untrusted code — it speaks for no machine's accounts"
+	}
+	if strict && (et.Trust != TrustTrusted || (et.Source != store.TrustSourceJoinCode && et.Source != store.TrustSourceOperator)) {
+		return http.StatusForbidden, "this endpoint did not join with a trusted code (nor did the operator trust it) — a trusted machine's name is not enough"
+	}
+	dup, err := s.Store.MachineProgramEnrolledAs(ep.ID, host)
+	if err != nil {
+		return http.StatusInternalServerError, err.Error()
+	}
+	if dup {
+		return http.StatusConflict, "another live root endpoint is enrolled as " + firstLabel(host) + " — the operator retires the stale one (/nodes) before this machine vouches for anything"
+	}
+	return 0, ""
+}
+
 // handleNodeLoginToken serves LoginTokenNodePath. The machine vouches for its
 // own login, nothing more (BREAK-IT machine-login-token-misissued):
 //   - only the machine's own node program asks (nodeSelf.Machine: enrolled as
@@ -31,8 +96,9 @@ const LoginTokenNodePath = "/v1/node/login-token"
 //     machine can never mint a token that speaks for a login on another;
 //   - only a person's login name: never root, never the admin role account
 //     (its own door, AdminTokenNodePath), never punctuation;
-//   - a live endpoint of that login on this machine gets a new token (the old
-//     one resolves for ReissueTokenGrace), else one is enrolled pinned to the
+//   - a live endpoint of that login on this machine — never one a person's
+//     device enrolled — gets a new token (the old one resolves for
+//     ReissueTokenGrace), else one is enrolled pinned to the
 //     machine. Who the login is for is not decided here: the machine's account
 //     rows (fleet_accounts, nodeLoginPrincipal) answer as for any login, so a
 //     login the hub has no row for gets a token that leases nothing.
@@ -69,6 +135,10 @@ func (s *Server) handleNodeLoginToken(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusConflict, "this machine has not said its name yet — wait for its first heartbeat")
 		return
 	}
+	if code, why := s.machineVouch(r, ep, host, true); code != 0 {
+		httpError(w, code, why)
+		return
+	}
 	now := s.joinNow()
 	settings, err := s.trustSettings(now)
 	if err != nil {
@@ -77,6 +147,15 @@ func (s *Server) handleNodeLoginToken(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.machineTrusted(host, settings) {
 		httpError(w, http.StatusForbidden, firstLabel(host)+" is not a trusted machine on this hub — its logins get their tokens by their own join")
+		return
+	}
+	actor := "node:root@" + firstLabel(host)
+	if n, err := s.Store.FleetAuditCount(actor, "login_token", now.Add(-LoginTokenWindow)); err != nil {
+		httpError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if n >= LoginTokenRate {
+		w.Header().Set("Retry-After", strconv.Itoa(int(LoginTokenWindow/time.Second)))
+		httpError(w, http.StatusTooManyRequests, fmt.Sprintf("%s asked for %d login tokens in the last %s — wait", firstLabel(host), n, LoginTokenWindow))
 		return
 	}
 	var req struct {
@@ -98,13 +177,23 @@ func (s *Server) handleNodeLoginToken(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusForbidden, "the admin role account has its own door ("+AdminTokenNodePath+")")
 		return
 	}
-	out, err := s.issueAdminToken(r, host, login, s.seatOf(host, login), now)
+	seat := s.seatOf(host, login)
+	if seat == "" {
+		if n, err := s.Store.LoginsEnrolledOn(host); err != nil {
+			httpError(w, http.StatusInternalServerError, err.Error())
+			return
+		} else if n >= LoginTokenMaxLogins {
+			httpError(w, http.StatusConflict, fmt.Sprintf("%s already holds %d logins on this hub — retire one before another is opened", firstLabel(host), n))
+			return
+		}
+	}
+	out, err := s.issueAdminToken(r, host, login, seat, now)
 	if err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	what := fmt.Sprintf("%s %s on %s · machine-vouched login token", strings.ToUpper(out.Outcome), login, firstLabel(host))
-	if err := s.Store.FleetAudit("node:root@"+firstLabel(host), "login_token", "endpoint:"+out.EndpointID, what, "", now); err != nil {
+	if err := s.Store.FleetAudit(actor, "login_token", "endpoint:"+out.EndpointID, what, "", now); err != nil {
 		log.Printf("login token audit: %v", err)
 	}
 	writeJSON(w, http.StatusOK, out)

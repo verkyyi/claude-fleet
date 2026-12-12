@@ -62,6 +62,11 @@ func (s *Store) ensureFleetNodeKeys() error {
 	return nil
 }
 
+// ErrNodeKeyTaken: the key id is already another endpoint's, or was revoked —
+// key ids are unique across the hub. The one refusal a node answers by
+// minting a new key (the hub's answer carries code key_taken).
+var ErrNodeKeyTaken = errors.New("registered to another endpoint, or was revoked")
+
 // RegisterNodeKey makes k the endpoint's one live key: an earlier key of the
 // same endpoint is revoked in the same transaction. Registering the live key
 // again only updates bearer_off — and never turns it back on (a node that said
@@ -90,7 +95,7 @@ func (s *Store) RegisterNodeKey(k NodeKey, now time.Time) error {
 		if _, err := tx.Exec(`INSERT INTO fleet_node_keys (key_id, endpoint_id, public_key, bearer_off, created_at)
 			VALUES (?, ?, ?, ?, ?)`, k.KeyID, k.EndpointID, k.PublicKey, off, ts); err != nil {
 			if isUniqueViolation(err) {
-				return fmt.Errorf("key %s is registered to another endpoint, or was revoked", k.KeyID)
+				return fmt.Errorf("key %s: %w", k.KeyID, ErrNodeKeyTaken)
 			}
 			return err
 		}
