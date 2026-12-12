@@ -322,6 +322,11 @@ TLS 校验到核心），只为集群外的一份中心代理（深圳那份，�
 NetworkPolicy，和证书 Secret `ccquota-credgate-entry-tls`）由每次 `bootstrap.sh apply` 的 `credgate_entry_prune`
 删掉，不管 `deploy.env` 里还写着什么（这个兼容步骤保留一个版本）。入口主机名的 DNS 记录由人删。
 
+**兼容版本期间 `deploy.env` 保留 `CREDGATE_ENTRY_HOST=none`，不要删这一行。** 发布回滚
+（`fleet-hub-aws-deploy.sh` 的 `put_back`）跑的是**上一版** bootstrap，它还读这个键：删掉这一行且
+`CREDGATE_REMOTE=1` 时旧 bootstrap 拒绝，回滚失败；写着主机名会把入口重新渲染出来。`restore` 保留这一行
+当时的值（同样兼容一个版本）。兼容步骤删掉之后，这一行才可以删。
+
 ### 告警（第一次打开之前必须接好）
 
 §5.8 的检查项：hub 的 `/healthz` 在远程接法下多出 `credgate_push`（ok / behind）、

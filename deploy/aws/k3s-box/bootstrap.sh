@@ -77,7 +77,9 @@
 #                        Back to 0 = back to embedded
 #   CREDGATE_ENTRY_HOST  retired, not read: the core has no public entry any more (its one
 #                        outside caller, the mainland cluster's credential proxy, was retired).
-#                        Every apply deletes what an earlier one rendered (credgate_entry_prune)
+#                        Every apply deletes what an earlier one rendered (credgate_entry_prune).
+#                        Keep the line as `none` for this compat version: a release rollback runs
+#                        the older bootstrap, which still reads it (deploy/k8s/credgate/README.md)
 #   CREDGATE_SVC_ALLOW_NONE  1: this hub has no service traffic — the service check (svc-check)
 #                        passes when it asks no service (--allow-none); unset, a check that
 #                        asked nobody fails (it would let a switch through unasked)

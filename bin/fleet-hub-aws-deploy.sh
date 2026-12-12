@@ -112,14 +112,19 @@ set_image() {   # HUB_IMAGE=<image> in $conf, every other line byte for byte
   awk -v img="$1" 'BEGIN{d=0} /^HUB_IMAGE=/{print "HUB_IMAGE=" img; d=1; next} {print} END{if(!d) print "HUB_IMAGE=" img}' "$conf" > "$tmp" \
     && chmod 0600 "$tmp" && mv -f "$tmp" "$conf"
 }
-# restore <saved>: the saved deploy.env back over $conf — but CREDGATE_REMOTE as it
+# restore <saved>: the saved deploy.env back over $conf — but CREDGATE_REMOTE and
+# CREDGATE_ENTRY_HOST as they are NOW. The core's public entry is retired, but a
+# rollback runs the OLDER bootstrap, which still reads CREDGATE_ENTRY_HOST: a saved
+# copy naming a host would open the entry again, one without the line would be
+# refused under CREDGATE_REMOTE=1 (# compat-1v: 下一批删 — then CREDGATE_REMOTE only).
+# CREDGATE_REMOTE as it
 # is NOW: the switch is the cutover window's (docs/dev/CREDGATE-CUTOVER.md B), and a
 # release rollback must never flip the hub between the core and its embedded vault
 restore() {
   local live tmp
-  live=$(grep -E '^CREDGATE_REMOTE=' "$conf")
+  live=$(grep -E '^CREDGATE_(REMOTE|ENTRY_HOST)=' "$conf")
   tmp=$(mktemp "$conf.XXXXXX")
-  { grep -vE '^CREDGATE_REMOTE=' "$1"; [ -z "$live" ] || printf '%s\n' "$live"; } > "$tmp" \
+  { grep -vE '^CREDGATE_(REMOTE|ENTRY_HOST)=' "$1"; [ -z "$live" ] || printf '%s\n' "$live"; } > "$tmp" \
     && chmod 0600 "$tmp" && mv -f "$tmp" "$conf"
 }
 put_back() {   # the deploy.env + checkout the last deploy replaced, applied

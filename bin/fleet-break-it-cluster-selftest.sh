@@ -1338,6 +1338,13 @@ drill_credgate_remote_train_reverts() {
     restore deploy.env.prev; [ "$(cat deploy.env)" = "$(printf "HUB_IMAGE=old\nCREDGATE_REMOTE=1")" ] || { echo "rollback dropped the live switch: $(tr "\n" " " < deploy.env)"; exit 1; }
     printf "HUB_IMAGE=new\n" > deploy.env; printf "HUB_IMAGE=old\nCREDGATE_REMOTE=1\n" > deploy.env.prev
     restore deploy.env.prev; [ "$(cat deploy.env)" = "HUB_IMAGE=old" ] || { echo "rollback turned the switch back on: $(tr "\n" " " < deploy.env)"; exit 1; }
+    # the retired entry: a rollback runs the older bootstrap, so the live none stays none
+    printf "HUB_IMAGE=new\nCREDGATE_ENTRY_HOST=none\n" > deploy.env; printf "HUB_IMAGE=old\nCREDGATE_ENTRY_HOST=cg.example.invalid\n" > deploy.env.prev
+    restore deploy.env.prev; grep -qx "CREDGATE_ENTRY_HOST=none" deploy.env && grep -qx "HUB_IMAGE=old" deploy.env \
+      || { echo "rollback reopened the retired entry: $(tr "\n" " " < deploy.env)"; exit 1; }
+    printf "HUB_IMAGE=new\nCREDGATE_ENTRY_HOST=none\n" > deploy.env; printf "HUB_IMAGE=old\n" > deploy.env.prev
+    restore deploy.env.prev; grep -qx "CREDGATE_ENTRY_HOST=none" deploy.env \
+      || { echo "rollback dropped the live none: $(tr "\n" " " < deploy.env)"; exit 1; }
     echo ok' 2>&1) || { WHY="rollback: $out"; return 1; }
   grep -q 'restore "$conf.prev"' "$ROOT/bin/fleet-hub-aws-deploy.sh" && grep -q 'restore "$conf.node-prev"' "$ROOT/bin/fleet-hub-aws-deploy.sh" \
     || { WHY="a rollback road copies deploy.env back without restore"; return 1; }
@@ -1408,7 +1415,7 @@ PY
     rendered="；渲染一半 SKIP：此处没有 kubectl / PyYAML（CI 上缺了是红）"
   fi
   SECS=$(since "$t0")
-  WHAT="开关=1 不再问 CREDGATE_ENTRY_HOST（入口已退役）；检查（核心 Ready、Secret / CA 齐、证书按 CA 校验、两把调用方 key 读到的 id = credgate、代理命名空间连得上）全在写 Secret 之前，缺一样就拒、点名、什么都不写；hub 的环境写进 ccquota-site-env-remote（13 种核心 key 一把不剩，其余照旧），ccquota-site-env / ccquota-fleet-cred-key 不动；核心只在镜像不同时才换、换不起来就拒；先 apply hub、等 push 正常再 apply 代理，push 不正常代理不动、CREDGATE_PROXY_HOLD=1 停在 hub 之后；窗口标记或 hub 为 0 时任何 apply 都拒、退出 75（开关 0 也拒，template 也拒），窗口自己的 apply 放行，CREDGATE_WINDOW_APPLY 只认环境、deploy.env 里留着也不开冻结；切换做完（只有完整的硬切换才写 ccquota-credgate-switched）以后的普通发版检查失败 / push 不正常只告警照发（缺对象、窗口里仍拒），硬切换推送失败后 put_back 重跑仍是硬、代理不动，开关回 0 删掉标记；探测进一个就绪的代理 pod；每次 apply 删掉退役入口留下的对象（deploy.env 里还写着主机名也删；某种资源列不出来只少那一种）；发布回滚保留现在的开关；开关=0 时 hub 环境 / 一次 apply 照旧${rendered}"
+  WHAT="开关=1 不再问 CREDGATE_ENTRY_HOST（入口已退役）；检查（核心 Ready、Secret / CA 齐、证书按 CA 校验、两把调用方 key 读到的 id = credgate、代理命名空间连得上）全在写 Secret 之前，缺一样就拒、点名、什么都不写；hub 的环境写进 ccquota-site-env-remote（13 种核心 key 一把不剩，其余照旧），ccquota-site-env / ccquota-fleet-cred-key 不动；核心只在镜像不同时才换、换不起来就拒；先 apply hub、等 push 正常再 apply 代理，push 不正常代理不动、CREDGATE_PROXY_HOLD=1 停在 hub 之后；窗口标记或 hub 为 0 时任何 apply 都拒、退出 75（开关 0 也拒，template 也拒），窗口自己的 apply 放行，CREDGATE_WINDOW_APPLY 只认环境、deploy.env 里留着也不开冻结；切换做完（只有完整的硬切换才写 ccquota-credgate-switched）以后的普通发版检查失败 / push 不正常只告警照发（缺对象、窗口里仍拒），硬切换推送失败后 put_back 重跑仍是硬、代理不动，开关回 0 删掉标记；探测进一个就绪的代理 pod；每次 apply 删掉退役入口留下的对象（deploy.env 里还写着主机名也删；某种资源列不出来只少那一种）；发布回滚保留现在的开关和 CREDGATE_ENTRY_HOST（兼容版本里旧 bootstrap 还读它：保存的主机名不会把入口开回来）；开关=0 时 hub 环境 / 一次 apply 照旧${rendered}"
 }
 
 # node-lost-stale (#5810): only a heartbeat cleared node_lost, and an endpoint
