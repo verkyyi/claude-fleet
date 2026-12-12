@@ -157,6 +157,12 @@ func (s *Server) placePrincipalRuntime(principal, displayName, actor string, sch
 		s.adoptMappedLogins(now)
 		return moved
 	}
+	if s.autoAssignOffFor(principal) {
+		// fleet.auto_assign.<principal>=off: nothing opens for them by
+		// itself — their machines are their own (a person moved hubs with
+		// their Macs, `ccquota db move-principals`).
+		return nil
+	}
 	if s.trialPerson(principal) {
 		// Came in through the trial (claude-fleet#3590): placed only by
 		// its claim, in line order, and only into a ready spare.

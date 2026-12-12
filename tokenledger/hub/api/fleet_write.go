@@ -2330,6 +2330,15 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 				httpError(w, http.StatusBadRequest, UserPodSleepPrefix+"<principal> is off, or \"\" (sleeps when quiet)")
 				return
 			}
+		case strings.HasPrefix(body.Key, AutoAssignPersonPrefix) && principalKeyRE.MatchString(body.Key[len(AutoAssignPersonPrefix):]):
+			// A person nothing opens a login or pod for by itself: off, or ""
+			// (fleet.auto_assign decides).
+			if v := strings.ToLower(strings.TrimSpace(body.Value)); v != "" && v != "off" {
+				httpError(w, http.StatusBadRequest, AutoAssignPersonPrefix+"<principal> is off, or \"\" (fleet.auto_assign decides)")
+				return
+			} else {
+				body.Value = v
+			}
 		case strings.HasPrefix(body.Key, UserPodSplitPrefix) && principalKeyRE.MatchString(body.Key[len(UserPodSplitPrefix):]):
 			// A person's second pod (claude-fleet#3562): owner/name,…;
 			// "" makes no more (a standing one is removed by hand).
@@ -2541,7 +2550,7 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		default:
-			httpError(w, http.StatusBadRequest, "only fleet.node_cap.<machine>, "+SvcLoginsKey+", "+SvcPerLoginKey+", "+NodeUserCapPrefix+"<machine>, "+SpareMaxPrefix+"<cluster>, "+ClusterRegionPrefix+"<cluster>, "+DoorClusterPrefix+"<door>, "+DoorAddressPrefix+"<door>, "+CredPodProvidersPrefix+"<cluster>, "+NodeLoginPrefix+"<machine>, "+NodeMaintenancePrefix+"<machine>, "+NodeTrustPrefix+"<machine>, "+CredRoutePrefix+"<machine>, "+NodeRelayPrefix+"<machine> (\"\" only), "+ClientDefaultsPrefix+"<KEY>, "+PersonBudgetPrefix+"<principal>, "+OrgBudgetPrefix+"<org>, "+MemberLimitsPrefix+"<principal>, "+WorkingLimitPrefix+"<principal>, "+SvcBudgetPrefix+"<svc>, "+SvcTenantBudgetPrefix+"<svc>[.<tenant>], fleet.svc.<svc>.tenants, fleet.svc.<svc>.yield_pct, "+ComputeAutoKey+", "+userSettingPrefix+"<id>"+machineLoginSuffix+" and "+strings.Join(hubSettingKeys(), ", ")+" are settable")
+			httpError(w, http.StatusBadRequest, "only fleet.node_cap.<machine>, "+SvcLoginsKey+", "+SvcPerLoginKey+", "+NodeUserCapPrefix+"<machine>, "+SpareMaxPrefix+"<cluster>, "+ClusterRegionPrefix+"<cluster>, "+DoorClusterPrefix+"<door>, "+DoorAddressPrefix+"<door>, "+CredPodProvidersPrefix+"<cluster>, "+NodeLoginPrefix+"<machine>, "+NodeMaintenancePrefix+"<machine>, "+NodeTrustPrefix+"<machine>, "+CredRoutePrefix+"<machine>, "+NodeRelayPrefix+"<machine> (\"\" only), "+ClientDefaultsPrefix+"<KEY>, "+PersonBudgetPrefix+"<principal>, "+AutoAssignPersonPrefix+"<principal>, "+OrgBudgetPrefix+"<org>, "+MemberLimitsPrefix+"<principal>, "+WorkingLimitPrefix+"<principal>, "+SvcBudgetPrefix+"<svc>, "+SvcTenantBudgetPrefix+"<svc>[.<tenant>], fleet.svc.<svc>.tenants, fleet.svc.<svc>.yield_pct, "+ComputeAutoKey+", "+userSettingPrefix+"<id>"+machineLoginSuffix+" and "+strings.Join(hubSettingKeys(), ", ")+" are settable")
 			return
 		}
 		now := time.Now()
