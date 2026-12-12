@@ -1803,16 +1803,25 @@ runs a release with M2 (`fleet doctor --installs`).
 
 1. `fleet doctor --installs`: the machine runs a release with M2.
 2. `fleet hub set fleet.cred_route.<machine> central`. Every node leases at
-   once (`TypeCreds`): the machine's subscription copies leave; its proxy
-   reads the route on its next refresh (≤ 300 s; `fleet-cred-proxy.sh route
-   --refresh` reads it now). The doctor's `cred` row says 路由：中心（hub 设置…）.
+   once (`TypeCreds`), and each login's lease hand-off to its proxy (`prune`)
+   reads the route FIRST — central before a copy goes, so there is no window
+   in which a session goes direct onto a missing file. Then the machine's
+   subscription copies leave. Otherwise the proxy reads it on its refresh
+   (≤ 300 s); `fleet-cred-proxy.sh route --refresh` reads it now for every
+   login the machine's proxy serves. The doctor's `cred` row says
+   路由：中心（hub 设置…）.
 3. Reopen every session on the machine. A session opened before the switch
    holds a local credential the central proxy cannot check: its next request
-   is a 403 「…reopen the session」, never retried. A new session mints a hub
-   pass (`fleet-session-cred.sh mint` reads the same route).
+   is a 403 「…reopen the session」 (before any account is picked), never
+   retried. A new session mints a hub pass (`fleet-session-cred.sh mint`
+   reads the same route).
 4. Roll back: `fleet hub set fleet.cred_route.<machine> ""` — the next lease
    brings the subscriptions back, the proxy goes back to direct / relay;
    reopen the sessions again.
+5. Rolling a central machine back to a release without M2: clear its setting
+   FIRST (step 4), then roll the release back. An older proxy ignores
+   `cred_route`; on the central route its sessions would go direct onto
+   subscription copies the lease no longer gives.
 
 The operator's fleet setting `fleet.cred_route.<machine>` = `central` (or `""`,
 the road its trust gives; any other value is refused): the machine's lease

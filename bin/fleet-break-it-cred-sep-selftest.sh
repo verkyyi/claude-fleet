@@ -848,9 +848,11 @@ drill_cred_central_trusted_pod() {
 drill_mac_central_leaks_direct() {
   CAP=180; local t0
   t0=$(now)
-  suite_holds fleet-cred-proxy-selftest.sh 'pass "D3 trusted + cred_route=central' 'pass "D3 a session from before the switch' || return 1
+  suite_holds fleet-cred-proxy-selftest.sh 'pass "D3 trusted + cred_route=central' 'pass "D3 a session from before the switch' \
+    'pass "D3 the lease hand-off (prune) read the route' 'pass "D3 the switch window' || return 1
+  suite_holds fleet-cred-shared-selftest.sh 'pass "W route --refresh from alpha' 'pass "W beta'"'"'s lease hand-off' || return 1
   SECS=$(since "$t0")
-  WHAT="可信机器被入口设 cred_route=central：代理只走 central，不走 direct / relay、不读凭据文件；切换前的会话（没有 hub 通行证）403、说要重开；去掉设置回到 direct（fleet-cred-proxy-selftest.sh 的 D3 真跑，这里按名守住）"
+  WHAT="可信机器被入口设 cred_route=central：代理只走 central，不走 direct / relay、不读凭据文件；租约交接（prune）先读路由、订阅删掉的窗口里不走本机；切换前的会话（没有 hub 通行证）在选账号之前 403、说要重开；route --refresh 读全机每个登录；去掉设置回到 direct（fleet-cred-proxy-selftest.sh 的 D3 与 fleet-cred-shared-selftest.sh 的 W 真跑，这里按名守住）"
 }
 
 # ---- credsep-warn-cuts-creds (#4623): 2026-10-17, a separated login on one Mac WAS

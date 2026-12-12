@@ -371,7 +371,16 @@ r=$(CP route --refresh --provider claude); case "$r" in direct*) ;; *) fail "D3 
 TF=$(CP mint --account a1 --sid sf)    # a session that started before the switch (fcp1.)
 echo central > "$SB/cred_route"
 nleak() { grep '"ev": "fwd"' "$SB/proxy.log" 2>/dev/null | grep -c -E '"route": "(direct|relay)"'; }
-r=$(CP route --refresh --provider claude); case "$r" in central*) ;; *) fail "D3 route claude: $r" ;; esac
+# the switch reaches the proxy through the lease that follows the write (the
+# hub pushes TypeCreds → the agent's `prune`), never only on the 300 s refresh:
+# central BEFORE the copies go, so no window in which a session goes direct
+python3 -I - "$FLEET_CONF_DIR/cred-proxy/ctl.sock" <<'PY' >/dev/null
+import json, socket, sys
+s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.settimeout(30)
+s.sendall((json.dumps({"op": "prune", "keep": {"claude": ["a1", "a2", "a3"], "codex": ["a1", "a2", "a3"]}, "paused": {}}) + "\n").encode())
+s.makefile().readline()
+PY
+r=$(CP route --provider claude); case "$r" in central*) pass "D3 the lease hand-off (prune) read the route: central with no --refresh" ;; *) fail "D3 route claude after the lease: $r" ;; esac
 r=$(CP route --provider codex); case "$r" in central*) ;; *) fail "D3 route codex: $r" ;; esac
 CP status --json | grep -q '"trust": "trusted"' || fail "D3 the trust moved: $(CP status --json)"
 CP status --json | grep -q '"cred_route": "central"' || fail "D3 status does not say the route: $(CP status --json)"
@@ -379,6 +388,9 @@ case "$(CP doctor 2>&1)" in *"路由：中心（hub 设置"*) ;; *) fail "D3 doc
 grep -q '"route": "central"' "$FLEET_CONF_DIR/cred-proxy/trust.json" 2>/dev/null \
   || fail "D3 the route is not cached beside the trust"
 n0=$(nleak)
+# the switch window: the subscriptions already gone from the machine — the
+# pre-switch session is told to reopen, nothing goes direct onto a missing file
+mv "$FLEET_CONF_DIR/accounts" "$FLEET_CONF_DIR/accounts.away"; mv "$SB/codex-homes" "$SB/codex-homes.away"
 jn=$(R /v1/messages "$TF"); jnx=$(R /codex/responses "$TF")
 case "$(jf "$jn" _status)/$(jf "$jnx" _status) $jn" in
   403/403*reopen*) pass "D3 a session from before the switch (no hub pass) → 403 naming the route, reopen" ;;
@@ -391,8 +403,14 @@ if check D3 central claude "$jc" a1 && check D3 central codex "$jx" a1; then
   if [ "$(nleak)" != "$n0" ]; then fail "D3 a request went direct or relay with cred_route=central"
   elif grep '"ev": "fwd"' "$SB/proxy.log" | grep '"route": "central"' | grep -q '"cred": "file"'; then
     fail "D3 a central request read a credential file"
-  else pass "D3 trusted + cred_route=central → central only, never direct / relay, no credential file read"; fi
+  else pass "D3 trusted + cred_route=central, subscriptions gone → central only, never direct / relay, no credential file read"; fi
 fi
+# a session opened in the window: fleet-session-cred.sh mints by the proxy's
+# route word — central (a hub pass), never a local fcp1. credential
+r1=$(CP route --provider claude); r2=$(CP route --provider codex)
+case "$r1/$r2" in central*/central*) pass "D3 the switch window: a new session is told central for both (a hub pass, no local credential)" ;;
+  *) fail "D3 the switch window: route $r1 / $r2 with the subscriptions gone" ;; esac
+mv "$FLEET_CONF_DIR/accounts.away" "$FLEET_CONF_DIR/accounts"; mv "$SB/codex-homes.away" "$SB/codex-homes"
 rm -f "$SB/cred_route"
 r=$(CP route --refresh --provider claude); case "$r" in direct*) pass "D3 the key gone → direct again" ;; *) fail "D3 after the key went: $r" ;; esac
 grep -q '"route"' "$FLEET_CONF_DIR/cred-proxy/trust.json" 2>/dev/null && fail "D3 no route, yet the cache names one"

@@ -466,6 +466,12 @@ func (s *Server) handleNodeSelf(w http.ResponseWriter, r *http.Request) {
 			if _, err := s.Store.PrincipalForLogin(n.Hostname, n.OSUser); err == nil && credsepGated(n.Credsep) {
 				n.CredsepGate = LeaseNotSeparated
 			}
+			// cred_route judged on the name the lease judges it on
+			// (nodeIdentity), so the proxy's word and the lease never part
+			if settings, err := s.trustSettings(time.Now()); err == nil {
+				host, _ := s.nodeIdentity(ep)
+				n.CredRoute = s.endpointCredRoute(ep.ID, host, settings)
+			}
 			n.SignIn = s.signInCount()
 			writeJSON(w, http.StatusOK, n)
 			return
@@ -479,7 +485,8 @@ func (s *Server) handleNodeSelf(w http.ResponseWriter, r *http.Request) {
 	if src != "" {
 		out["trust_source"] = src
 	}
-	if route := s.endpointCredRoute(ep.ID, ep.Hostname, settings); route != "" {
+	host, _ := s.nodeIdentity(ep) // the lease's name for it (fleet_creds.go)
+	if route := s.endpointCredRoute(ep.ID, host, settings); route != "" {
 		out["cred_route"] = route // fleet_cred_route.go
 	}
 	if role := s.endpointRole(ep.ID); role != "" {

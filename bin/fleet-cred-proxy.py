@@ -1673,6 +1673,10 @@ def live_report(state, ttl=None):
     return out
 
 
+CENTRAL_REOPEN = ("this machine was put on the central route (the hub's fleet.cred_route) after this "
+                  "session started: it has no hub session credential — reopen the session")
+
+
 # ---- the route decision ----------------------------------------------------
 class Router:
     """trust (the hub's word, cached) × probe (node-probe.json) → candidate routes."""
@@ -1717,7 +1721,7 @@ class Router:
                 else:
                     t = "trusted" if str(raw).lower() in ("trusted", "true", "1") else "untrusted"
                     why = "hub: %s" % raw
-                if str(body.get("cred_route") or "").lower() == "central":
+                if str(body.get("cred_route") or "").strip().lower() == "central":
                     # the operator put this machine on the central route: no
                     # subscription is leased to it, every session goes central
                     route = "central"
@@ -1771,6 +1775,11 @@ class Router:
         if not getattr(self.cfg, "central_set", False):
             return False
         return node_env(getattr(self.cfg, "node_env", None)).get("CCQUOTA_FLEET_CREDS") == "0"
+
+    def central_route(self):
+        """The hub's cred_route=central on a trusted machine (M2 of #5928)."""
+        with self.lock:
+            return self.trust == "trusted" and self.route == "central"
 
     def candidates(self, provider, has_hub_cred):
         """-> ([route, …] best first, reason)."""
@@ -2924,6 +2933,15 @@ class Proxy(BaseHTTPRequestHandler):
             if first:
                 self.passes.stats["local"] += 1
                 self.log(ev="renew", kind="local", sid=sid)
+        if self.router.central_route():
+            # the hub put this machine on the central route (M2 of #5928): no
+            # account pick, no pin, no credential file — the session's hub pass
+            # to the central proxy, or (a session from before the switch) reopen
+            hubcred = self.t.hubcreds.get(sid)
+            if not hubcred or not self.cfg.central_url:
+                self.log(ev="deny", sid=sid, path=path.split("?")[0], why="no usable route — cred_route central, no hub pass")
+                return self.fail(403, CENTRAL_REOPEN, "permission_error")
+            return self.send(["central"], provider, path, body, self.passes.best(hubcred), sid, "-", seen, t0)
         # root's pin (bind.json) first, then the account the credential names
         # (not separated, a root mint, a named Codex home); none: the proxy picks
         pin = read_json(os.path.join(self.cfg.state, "bind.json"), {}).get(sid)
@@ -3158,8 +3176,7 @@ class Proxy(BaseHTTPRequestHandler):
                 # a session started before the machine went central holds a
                 # local credential the central proxy cannot check (M2): reopen it
                 self.log(ev="deny", sid=sid, path=path.split("?")[0], why="no usable route — cred_route central, no hub pass")
-                return self.fail(403, "this machine was put on the central route (the hub's fleet.cred_route) after this "
-                                 "session started: it has no hub session credential — reopen the session", "permission_error")
+                return self.fail(403, CENTRAL_REOPEN, "permission_error")
             self.log(ev="deny", sid=sid, path=path.split("?")[0], why="no usable route — trust %s (%s)" % (trust, twhy))
             return self.fail(403, "this machine routes central (untrusted) and this session has no "
                              "hub session credential (or no central proxy is configured) — trust %s: %s"
@@ -3973,7 +3990,7 @@ def ctl_handle(req, t):
         return {"ok": True, "rejected": codex_rejections(cfg)}
     if op == "route":
         if req.get("refresh"):
-            t.router.refresh(t.log)
+            refresh_all(t)
         prov = req.get("provider") or "claude"
         order, why = t.router.candidates(prov, False)
         return {"ok": True, "route": order[0], "reason": why, "candidates": order,
@@ -4119,6 +4136,14 @@ def ctl_handle(req, t):
         tenant_unstore(t, kind, label)
         return {"ok": True}
     if op == "prune":
+        # a lease is what follows a cred_route write (the hub pushes TypeCreds):
+        # read the route now, BEFORE any copy goes, so a machine switched to
+        # central routes central the moment its subscriptions leave — never a
+        # window in which a session goes direct onto a missing file (M2 of #5928)
+        try:
+            t.router.refresh(t.log)
+        except Exception as e:  # the cached word holds; the prune goes on
+            t.log(ev="route_refresh_err", err=type(e).__name__)
         # the node agent's whole lease (issue #3744): every account this tenant
         # holds that the hub's latest answer no longer lists — deleted, paused
         # out of the pool, the person's row gone — goes as an `unstore` would.
@@ -4606,6 +4631,20 @@ def ctl_call(state, req):
         sys.stderr.write("fleet-cred-proxy: %s\n" % res.get("err", "failed"))
         sys.exit(1)
     return res
+
+
+def refresh_all(t):
+    """`route --refresh` (M2 of #5928): the caller's login first, then every
+    other login this shared proxy serves — each with its own node token, in
+    parallel, bounded — so one command reads a machine-wide route change."""
+    t.router.refresh(t.log)
+    others = [tt for tt in list(Proxy.tenants.values()) if tt is not t]
+    ths = [threading.Thread(target=lambda tt=tt: tt.router.refresh(tt.log), daemon=True) for tt in others]
+    for th in ths:
+        th.start()
+    end = time.time() + 15
+    for th in ths:
+        th.join(max(0.0, end - time.time()))
 
 
 def relay_probe(cfg, router):
