@@ -257,7 +257,7 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 三个签名变量都不设时代理还是指向 hub、只带 bearer，和今天逐字节一样（§5.4）。代理对每个回答缓存
 最多 30 秒，核对时等够 30 秒再看。示例 `networkpolicy.yaml` 放行同一命名空间里 `app: ccquota-hub` 的 pod 和
 `fleet-workers` 里 `app: ccquota-credproxy` 的 pod（只写 `podSelector` 指的是策略自己的命名空间，代理在别处就被挡）；
-集群外的中心代理走下面的「对外入口」。
+核心只在集群内，没有对外入口（下面「对外入口（已退役）」）。
 
 ### AWS k3s 盒子：一个开关，`CREDGATE_REMOTE`
 
@@ -282,7 +282,7 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 
 1. **先查、什么都不写**（`credgate_check`）：核心 Ready；上面的 Secret / ConfigMap 都在；核心的证书按两个命名空间的
    CA 都能校验；hub 和代理的调用方 key 问 `/version` 读到的 id 都是 `credgate`；代理的 pod 从 `fleet-workers`
-   连得上核心（`NetworkPolicy`）；`CREDGATE_ENTRY_HOST` 是个主机名时它的证书 Ready。任何一条不过就拒绝、点名，
+   连得上核心（`NetworkPolicy`）。任何一条不过就拒绝、点名，
    Secret 一个都没写。
 2. **核心的镜像**（`credgate_core_image`）：不是 `HUB_IMAGE` 才换，等它滚完；起不来就拒绝，同样什么都没写。
 3. **环境**：远程 hub 读它自己的 Secret `ccquota-site-env-remote`（`site.env` 去掉保险箱 / 通行证 / 转发签名 key，
@@ -311,44 +311,16 @@ hub 的启动日志应说「the credential vault is the credential gateway core'
 `deploy.env` 和检出原样放着，不回滚、不说 ROLLBACK FAILED。
 列车那边怎么冻、怎么恢复见 CREDGATE-CUTOVER.md B「冻结」。
 
-### 对外入口：集群外的中心代理（`CREDGATE_ENTRY_HOST`）
+### 对外入口（已退役）
 
-远程接法下 hub 对代理的 resolve 答 503，所以**集群外**的中心代理（深圳那份，
-[`overlays/ack-sz-cn`](../overlays/ack-sz-cn/README.md)）也要改问核心。核心不开放给集群外的任何别的调用方，
-只有一个入口 [`entry/`](entry/kustomization.yaml)：
+核心曾经有一个对外入口（`deploy/k8s/credgate/entry`：独立主机名、只放 `POST` + 代理的四条路径、按调用方限流、
+TLS 校验到核心），只为集群外的一份中心代理（深圳那份，调用方 `credproxy-sz`）存在。那份代理下线后入口随之删除：
+**核心只在集群内**，`hub-deploy-check.yml` 守着没有任何一份渲染有路由进它。
 
-- 独立的主机名（`CREDGATE_ENTRY_HOST`，盒子的 `deploy.env`），Let's Encrypt 证书；
-- traefik 的 `IngressRoute` 只认 `POST` + 代理的四条精确路径（`/v1/fleet/credproxy/{resolve,rebind,fallback,usage}`），
-  别的路径、`/healthz`、`/version`、每条 `/v1/gw/` 都没有路由（404）；限流按**调用方**分桶（`Authorization` 头；不带这个头的请求 traefik 自己答 500，到不了核心；每个调用方自己的 key：500/s，突发 1000——深圳整个集群从一个出口地址出来，按地址分桶会在高峰 429 真实流量），另有一道宽的按地址兜底（2000/s，突发 4000，挡换着假 key 刷新桶的），
-  请求体 64 KiB 封顶（和核心自己的一样）；
-- traefik 到核心再走一次 TLS，按核心的私有 CA、以集群内名字校验（`ServersTransport`）；
-- 一条 `NetworkPolicy` 放 traefik 进核心的 8790，核心自己的策略不动；
-- 后面还是核心自己的四道门：调用方 key、对方法 · 路径 · 请求体签名的声明、重放表、key 限流。
-  集群外的代理是**单独的调用方** `credproxy-sz`（只有 `proxy`），自己的 key 和声明私钥，从不和集群内的代理共用。
-
-`hub-deploy-check.yml` 守着：这是唯一一条进核心的路由，而且只有这四条路径。
-
-**做法**（切换之前，开关还是 0）：
-
-```sh
-# 1. DNS：CREDGATE_ENTRY_HOST 解析到盒子的 traefik（证书走 HTTP-01，外面要能到它的 80 端口）
-# 2. 盒子的 deploy.env 写 CREDGATE_ENTRY_HOST=<主机名>，跑一次 bootstrap.sh apply（只多出入口的几个对象），
-#    等证书 Ready：
-kubectl -n fleet-hub get certificate ccquota-credgate-entry
-# 3. 核心上建深圳代理这个调用方（在核心的 pod 里，同第 5 步的写法）；Secret 建在深圳集群的 fleet-workers 里
-pub=$(x keygen --out /tmp/proxy-sz.seed)
-x caller add --id credproxy-sz --scopes proxy --public-key "$pub"
-#    claims-key = /tmp/proxy-sz.seed 的内容、core-key = `x key mint --caller credproxy-sz` 的输出，
-#    各自经标准输入直接进深圳集群的 Secret fleet-workers/ccquota-credgate-credproxy，不落盘、不进命令行参数；
-#    然后删掉核心 pod 里的 /tmp/proxy-sz.seed
-```
-
-不需要集群外代理的部署写 `CREDGATE_ENTRY_HOST=none`；开关为 1 时这一项必须写（主机名或 `none`），免得忘了它。
-从主机名改回 `none`（或删掉这一行）后，下一次 `bootstrap.sh apply` 会**删掉**入口的对象（标签
+`deploy.env` 的 `CREDGATE_ENTRY_HOST` 不再读。盒子上之前留下的入口对象（标签
 `app.kubernetes.io/part-of=ccquota-credgate-entry` 的 IngressRoute · Middleware · ServersTransport · Certificate ·
-NetworkPolicy，和证书 Secret `ccquota-credgate-entry-tls`），不会留一条没人管的路由。
-切换当天深圳那份代理怎么跟着换、怎么退回：CREDGATE-CUTOVER.md B 第 5 步、R2；深圳那边的命令在
-[`overlays/ack-sz-cn/README.md`](../overlays/ack-sz-cn/README.md)「切到核心」。
+NetworkPolicy，和证书 Secret `ccquota-credgate-entry-tls`）由每次 `bootstrap.sh apply` 的 `credgate_entry_prune`
+删掉，不管 `deploy.env` 里还写着什么（这个兼容步骤保留一个版本）。入口主机名的 DNS 记录由人删。
 
 ### 告警（第一次打开之前必须接好）
 
