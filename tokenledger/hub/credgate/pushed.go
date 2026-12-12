@@ -83,7 +83,29 @@ type PrincipalPolicy struct {
 	Org string `json:"org,omitempty"`
 	// Trial: a trial identity (the Bedrock fallback refuses it).
 	Trial bool `json:"trial,omitempty"`
+	// Service: a service's own standing (svc:<name> only, nil for anyone
+	// else) — what holds a standing pass the hub's /v1/svc/pass minted with
+	// one of its fcs_ tokens (SvcStandingRevoked).
+	Service *ServiceStanding `json:"service,omitempty"`
 }
+
+// ServiceStanding is a service as the hub records it: enabled or not, and
+// each of its tokens by prefix with when it ran out or was revoked. Never a
+// token or its hash: a pass names the prefix that minted it.
+type ServiceStanding struct {
+	Enabled bool                    `json:"enabled"`
+	Tokens  map[string]ServiceToken `json:"tokens,omitempty"`
+}
+
+// ServiceToken is one fcs_ token's life.
+type ServiceToken struct {
+	Expires *time.Time `json:"expires,omitempty"`
+	Revoked *time.Time `json:"revoked,omitempty"`
+}
+
+// SvcTokenWord marks a standing pass the hub minted with a service's fcs_
+// token: the row's worker key is fcs:<token prefix>.
+const SvcTokenWord = "fcs:"
 
 // SpareWindow is a spare's allowance while its op is in flight.
 type SpareWindow struct {
@@ -373,14 +395,43 @@ func (h *pushedHub) MachineDenied(endpointID, machine, principal string) (string
 }
 
 // SvcStandingRevoked: a standing pass a service minted with its own key
-// (§6.2) holds while that key does; any other standing pass was not minted
-// by this core.
+// (§6.2) holds while that key does; one the hub minted with the service's
+// fcs_ token holds while the hub's pushed document says the token and the
+// service do — the same words as the hub's own check. Any other standing
+// pass was not minted by this core.
 func (h *pushedHub) SvcStandingRevoked(row SessionCred, now time.Time) (string, error) {
+	if prefix, ok := strings.CutPrefix(row.WorkerKey, SvcTokenWord); ok {
+		return h.svcTokenRevoked(row.PrincipalID, prefix, now)
+	}
 	prefix, ok := strings.CutPrefix(row.WorkerKey, SelfPassKeyWord)
 	if !ok || h.keyLive == nil {
 		return "its service key is not on record", nil
 	}
 	return h.keyLive(row.PrincipalID, prefix, now), nil
+}
+
+// svcTokenRevoked is why the hub's token prefix of principal no longer holds
+// a standing pass, from principal's pushed document: no document (the hub
+// pushed none yet, or the service is gone) holds nothing.
+func (h *pushedHub) svcTokenRevoked(principal, prefix string, now time.Time) (string, error) {
+	var p PrincipalPolicy
+	ok, err := readDoc(h.pol, PolicyPersonNS+principal, &p)
+	if err != nil {
+		return "", err
+	}
+	if !ok || p.Service == nil {
+		return "the service " + principal + " is not on record", nil
+	}
+	t, ok := p.Service.Tokens[prefix]
+	switch {
+	case !ok:
+		return "its service token " + prefix + " is gone", nil
+	case t.Revoked != nil || (t.Expires != nil && !now.Before(*t.Expires)):
+		return "its service token " + prefix + " was revoked or ran out", nil
+	case !p.Service.Enabled:
+		return "the service " + principal + " is disabled", nil
+	}
+	return "", nil
 }
 
 // PrincipalForLease: the claims' sub — the hub judged the login (§3.2).

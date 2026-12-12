@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -34,6 +35,9 @@ func runSvc(args []string) error {
   ccquota svc token issue <name> [--days N]           mint a token (printed once)
   ccquota svc token revoke <prefix> [--reason why]    refuse it from the next call
   ccquota svc disable <name> | enable <name>          switch every token of it off / on
+  ccquota svc push <name>                             with the core on its own: tell it the
+                                                      service's standing again (revoke, disable
+                                                      and enable tell it themselves)
   ccquota svc callback <name> --prefix URL [--rotate] where its runs' callbacks may go;
                                                       the signing secret is printed once
 
@@ -80,6 +84,12 @@ Flags:
 	defer st.Close()
 	if err := st.EnsureSvc(); err != nil {
 		return err
+	}
+	if strings.TrimSpace(os.Getenv("CCQUOTA_FLEET_CREDGATE_URL")) != "" {
+		// a hub on the core: a write here moves the pushed documents'
+		// version as the hub's own writes do, so every replica's next
+		// ensure sees it (store.SetCredDocsRemote)
+		st.SetCredDocsRemote()
 	}
 	actor := "cli:" + os.Getenv("USER")
 	now := time.Now()
@@ -176,7 +186,7 @@ Flags:
 			}
 			svcRevList(st, e, now)
 			fmt.Printf("fcs_%s_… of %s revoked at %s\n", t.Prefix, t.Principal, t.RevokedAt.Format(time.RFC3339))
-			return nil
+			return svcTellCore(st, t.Principal, "the revoke of fcs_"+t.Prefix+"_…")
 		}
 		return fmt.Errorf("svc token: issue or revoke, not %q", op)
 
@@ -215,10 +225,54 @@ Flags:
 			svcRevList(st, e, now)
 		}
 		fmt.Printf("%s %sd\n", p.ID, words[0])
+		return svcTellCore(st, p.ID, words[0]+" of "+p.ID)
+
+	case "push":
+		name, err := arg(1)
+		if err != nil {
+			return err
+		}
+		p, err := st.SvcPrincipal(name)
+		if err != nil {
+			return err
+		}
+		if rem, err := credgateRemote(); err != nil {
+			return err
+		} else if rem == nil {
+			return errors.New("svc push: CCQUOTA_FLEET_CREDGATE_URL is unset — the core is embedded, there is nothing to tell")
+		}
+		if err := svcTellCore(st, p.ID, "the standing of "+p.ID); err != nil {
+			return err
+		}
+		fmt.Printf("%s: the credential gateway core was told\n", p.ID)
 		return nil
 	}
 	fs.Usage()
 	return fmt.Errorf("unknown svc command %q", words[0])
+}
+
+// svcTellCore, with the core on its own (CCQUOTA_FLEET_CREDGATE_* in this
+// environment, as the hub's), puts the service's document on the core and
+// drops the core's verify cache — what the admin route does — so a revoke or
+// a disable from here ends the service's passes on the core at once, not at
+// the hub pusher's next pass. Embedded (no URL): nothing, as before. An
+// error says the write stands in the database but the core was not told.
+func svcTellCore(st *store.Store, principal, what string) error {
+	rem, err := credgateRemote()
+	if err != nil || rem == nil {
+		return err
+	}
+	srv := &api.Server{Store: st, CredRemote: rem}
+	err = srv.CredRemoteInit()
+	if err == nil {
+		err = srv.SvcTellCore(context.Background(), principal)
+	}
+	if err != nil {
+		return fmt.Errorf("%s is done in the hub's database, but the credential gateway core was not told (%v): "+
+			"its passes keep verifying there until it is — run `ccquota svc push %s` (the hub's pusher also carries it once it gets through)",
+			what, err, strings.TrimPrefix(principal, "svc:"))
+	}
+	return nil
 }
 
 // svcRevList puts a revocation on #3560's list — only while the list is on

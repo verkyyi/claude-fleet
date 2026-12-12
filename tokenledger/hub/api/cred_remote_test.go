@@ -92,33 +92,28 @@ func TestCredPushGate(t *testing.T) {
 	}
 }
 
-// TestCredRemoteRoutesOff: with a remote core the service door's pass and
-// lease answer 503; embedded they do not reach that gate at all.
-func TestCredRemoteRoutesOff(t *testing.T) {
+// TestCredRemoteRoutesOn: the service door is no longer shut with a remote
+// core (it answered 503 credgate_remote until the cloud switch fell back on
+// it): both wirings reach the door's own authentication — 401 without a
+// token — never a 503 (svc_remote_test.go has the door's behaviour).
+func TestCredRemoteRoutesOn(t *testing.T) {
 	h, _, _ := policyRig(t)
-	for _, p := range []string{SvcPassPath, SvcCredentialsPath} {
-		req, _ := http.NewRequest(http.MethodPost, h.http.URL+p, nil)
-		res, err := h.http.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		if res.StatusCode == http.StatusServiceUnavailable {
-			t.Fatalf("embedded %s: 503", p)
+	ask := func(wiring string) {
+		for _, p := range []string{SvcPassPath, SvcPassRenewPath, SvcCredentialsPath} {
+			req, _ := http.NewRequest(http.MethodPost, h.http.URL+p, nil)
+			res, err := h.http.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("%s %s with no token: %d, want 401", wiring, p, res.StatusCode)
+			}
 		}
 	}
+	ask("embedded")
 	remoteCore(t, h)
-	for _, p := range []string{SvcPassPath, SvcPassRenewPath, SvcCredentialsPath} {
-		req, _ := http.NewRequest(http.MethodPost, h.http.URL+p, nil)
-		res, err := h.http.Client().Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		res.Body.Close()
-		if res.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("remote %s: %d", p, res.StatusCode)
-		}
-	}
+	ask("remote")
 }
 
 // TestCredTxnRemote (§7 ③c «跨边界的事务»): the ledger reaches the hub by

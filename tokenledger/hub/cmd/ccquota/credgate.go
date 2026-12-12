@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -66,6 +67,13 @@ const credgateUsage = `ccquota credgate — the credential gateway core as its o
   migrate --hub DB --core DB [--back] [--dry-run] [--prune]
                                  the core's rows hub → core (--back: core → hub), idempotent,
                                  checked after the copy (ccquota credgate migrate -h)
+  svc-check [--db PATH] [--allow-none]
+                                 ON A HUB ON THE CORE: every service in use asked through the
+                                 hub's own routes — a standing pass issued, renewed, resolved
+                                 by the core and revoked; the pool's Codex really lent; every
+                                 standing pass on the core judged as the hub judges it. Exit 1
+                                 on any FAIL, and when no service was asked unless --allow-none
+                                 (CREDGATE-CUTOVER.md)
   reseal-hub [--db PATH] [--back] [--dry-run] [--wait D]
                                  ON THE HUB, in the switch's window: the hub's own blobs (chat
                                  copies, LivePage keys, trial conversations) vault key →
@@ -94,6 +102,8 @@ func runCredgate(args []string) error {
 		return credgateMigrate(args[1:])
 	case "reseal-hub":
 		return credgateReseal(args[1:])
+	case "svc-check":
+		return credgateSvcCheck(args[1:], os.Stdout)
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stdout, credgateUsage)
 		return nil
@@ -950,5 +960,62 @@ func credgateSealCheck(args []string) error {
 		return fmt.Errorf("credgate seal-check: the hub's %s IS the vault's key — give the hub a key of its own (openssl rand -base64 32)", hubseal.EnvKey)
 	}
 	fmt.Println("credgate seal-check: the hub's key is not the vault's")
+	return nil
+}
+
+// credgateSvcCheck runs api.CredgateSvcCheck in the hub's own environment
+// (its database, CCQUOTA_FLEET_CREDGATE_*): one line per service and what was
+// asked, exit 1 when any failed. Nothing secret is printed.
+func credgateSvcCheck(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("credgate svc-check", flag.ExitOnError)
+	dbPath := fs.String("db", "", "the hub's database (default: $CCQUOTA_DB, else ~/.ccquota/ccquota.db; CCQUOTA_DB_URL: Postgres)")
+	allowNone := fs.Bool("allow-none", false, "pass when no service is in use (a hub with no service traffic); without it, asking none FAILs")
+	_ = fs.Parse(args)
+	rem, err := credgateRemote()
+	if err != nil {
+		return err
+	}
+	if rem == nil {
+		return errors.New("svc-check: CCQUOTA_FLEET_CREDGATE_URL is not set — run it where the hub runs on the core")
+	}
+	dbFile, err := resolveExistingDB(*dbPath)
+	if err != nil {
+		return err
+	}
+	st, err := store.Open(dbFile)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	if err := st.EnsureSvc(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	// a replica of the hub on the core: its writes (the routes' audit, a
+	// check pass's documents) move the pushed version as the hub's do
+	st.SetCredDocsRemote()
+	srv := &api.Server{Store: st, CredRemote: rem}
+	if err := srv.CredRemoteInit(); err != nil {
+		return fmt.Errorf("svc-check: %w", err)
+	}
+	lines, err := srv.CredgateSvcCheck(ctx, time.Now(), api.SvcCheckOptions{AllowNone: *allowNone})
+	failed, skipped := 0, 0
+	for _, l := range lines {
+		fmt.Fprintln(out, l.String())
+		if l.Failed() {
+			failed++
+		}
+		if l.Skip {
+			skipped++
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("svc-check: %w", err)
+	}
+	if failed > 0 {
+		return fmt.Errorf("svc-check: %d of %d failed", failed, len(lines))
+	}
+	fmt.Fprintf(out, "svc-check: %d ok, %d skipped\n", len(lines)-skipped, skipped)
 	return nil
 }

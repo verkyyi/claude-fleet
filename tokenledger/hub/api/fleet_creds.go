@@ -112,10 +112,11 @@ func credsepGated(credsep string) bool {
 // cluster pod (a person's u-<nonce> or the shared workers: their sessions take
 // the central route, nothing lands on the node), a login that only
 // coordinates (a client computer: 登录即认人, compute off), an untrusted
-// machine, a system account (root, _<name>), a login with no active fleet
-// account (a deleted user: no_principal) or a revoked one.
+// machine, a central-route machine (its lease is the GitHub row alone —
+// fleet_cred_route.go), a system account (root, _<name>), a login with no
+// active fleet account (a deleted user: no_principal) or a revoked one.
 func (s *Server) leaseServes(n NodeView) bool {
-	if n.Status == "lost" || n.MachineLink || n.UserPod ||
+	if n.Status == "lost" || n.MachineLink || n.UserPod || n.CredRoute == CredRouteCentral ||
 		isClusterPodMachine(n.Hostname) || n.ComputeOff || n.Trust != TrustTrusted || systemLogin(n.OSUser) {
 		return false
 	}
@@ -251,13 +252,23 @@ func (s *Server) handleNodeCredentials(w http.ResponseWriter, r *http.Request) {
 	// the login is, its trust, compute and separation, and says so in the
 	// claims.
 	resp := NodeCredentialsResponse{PrincipalID: principal, IssuedAt: time.Now().UTC()}
-	lease, err := s.cred().LeaseForMachine(r.Context(), credgate.Claims{Act: credgate.ActLease, Sub: principal,
-		Machine: host, Endpoint: ep.ID, OSUser: osUser, Trust: credgate.Trusted, Separated: true}, body.UpstreamRejected)
+	cl := credgate.Claims{Act: credgate.ActLease, Sub: principal,
+		Machine: host, Endpoint: ep.ID, OSUser: osUser, Trust: credgate.Trusted, Separated: true}
+	// A central-route machine (fleet.cred_route.<machine>, fleet_cred_route.go)
+	// is leased its GitHub row only; no key ⇒ the claims as before.
+	central := s.endpointCredRoute(ep.ID, host, trustSet) == CredRouteCentral
+	if central {
+		cl.LeaseProviders = credRouteLeaseProviders
+	}
+	lease, err := s.cred().LeaseForMachine(r.Context(), cl, body.UpstreamRejected)
 	if err != nil {
 		credRefuse(w, err)
 		return
 	}
 	resp.Credentials, resp.Withdrawn = lease.Credentials, lease.Withdrawn
+	if central {
+		resp.Credentials = credRouteKeep(resp.Credentials)
+	}
 	if st, err := s.Store.FleetSettings(); err == nil && (anyCredPolicy(st) || anyMachinePolicy(st)) {
 		resp.RecheckSecs = int(credPolicyRecheck / time.Second)
 	}

@@ -223,14 +223,17 @@ var credCoreExempt = map[string]credBypass{
 	//     custody, the budgets (translated by the hub, judged by the core),
 	//     the readings, the login flows' mark and one-time state, the relay
 	//     pass frl2 and the Bedrock fallback (CRED-GATEWAY.md §7 ③b). What is
-	//     left is the service passes: not moved. ③c gave the core what
-	//     replaces them (§6.1's remote source, §6.2's pass:self keys) but
-	//     kept both files, unchanged, while callers still use them — the
-	//     remote mode answers them 503 credgate_remote; they are deleted in
-	//     P2 once their callers have moved (CRED-GATEWAY.md §6). Their table
-	//     reads go through the core's storage interface (CStore, s.credStore()).
-	"svc_creds.go": {CStore: 2}, // service passes: kept until P2 (§6.1), never moved
-	"svc_pass.go":  {CStore: 3}, // service passes: kept until P2 (§6.2), never moved
+	//     left is the service's standing pass: ③c gave the core what replaces
+	//     it (§6.2's pass:self keys), and with the core on its own the hub's
+	//     route mints and renews through Core.MintPass / RenewPass (the
+	//     service's tokens reach the core in its pushed document). EMBEDDED
+	//     it writes, reads back and renews its own rows as before — MintPass
+	//     also asks the revocations and the machine policy, so not byte for
+	//     byte today's answers. Its table reads go through the core's storage
+	//     interface (CStore, s.credStore()). svc_creds.go (§6.1, the Codex
+	//     lent to another hub) went onto Core: ListSources / Lease / Audit,
+	//     embedded the same store calls.
+	"svc_pass.go": {CStore: 3}, // the standing pass: embedded kept until P2 (§6.2)
 
 	// (b) Hub code that reaches into the core's tables. ④ moved every read
 	//     and write that is one store call onto the Core method whose

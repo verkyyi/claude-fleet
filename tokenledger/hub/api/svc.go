@@ -402,7 +402,12 @@ func (s *Server) handleSvcAdmin(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.revRecord([]store.Revocation{e}, now)
-			s.cred().ForgetPass("") // its standing passes end at their next verify (svc_pass.go)
+			if s.CredRemote == nil {
+				s.cred().ForgetPass("") // its standing passes end at their next verify (svc_pass.go)
+			} else if err := s.SvcTellCore(r.Context(), t.Principal); err != nil {
+				svcNotTold(w, "the revoke of "+t.Prefix, t.Principal, err)
+				return
+			}
 			writeJSON(w, http.StatusOK, t)
 		case "disable", "enable":
 			p, e, err := SvcSetEnabled(s.Store, req.Principal, req.Op == "enable", actor, now)
@@ -415,8 +420,30 @@ func (s *Server) handleSvcAdmin(w http.ResponseWriter, r *http.Request) {
 			} else {
 				s.revRecord([]store.Revocation{e}, now)
 			}
-			s.cred().ForgetPass("") // its standing passes follow at their next verify (svc_pass.go)
+			if s.CredRemote == nil {
+				s.cred().ForgetPass("") // its standing passes follow at their next verify (svc_pass.go)
+			} else if err := s.SvcTellCore(r.Context(), p.ID); err != nil {
+				svcNotTold(w, req.Op+" of "+p.ID, p.ID, err)
+				return
+			}
 			writeJSON(w, http.StatusOK, p)
+		case "push":
+			// with the core on its own: tell it the service's standing again
+			// (after a credgate_not_told); embedded there is nothing to tell
+			if s.CredRemote == nil {
+				httpError(w, http.StatusBadRequest, "push: this hub's credential gateway core is embedded")
+				return
+			}
+			p, err := s.Store.SvcPrincipal(req.Principal)
+			if err != nil {
+				svcAdminError(w, err)
+				return
+			}
+			if err := s.SvcTellCore(r.Context(), p.ID); err != nil {
+				svcNotTold(w, "the service's standing", p.ID, err)
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"principal": p.ID, "core": "told"})
 		case "eval-policy":
 			if req.EvalPolicy == nil {
 				httpError(w, http.StatusBadRequest, "eval_policy required")

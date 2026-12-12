@@ -29,3 +29,10 @@ spec:
                   key: credproxy-token
             - name: CCQUOTA_CREDPROXY_RELAY_URL
               value: ""
+            # each session pass, counted by its resolved id (Bearer and
+            # X-Api-Key alike), per replica (claude-fleet#5927); the public
+            # road's per-address floor is deploy/k8s/credproxy/entry
+            - name: CCQUOTA_CREDPROXY_PASS_RATE
+              value: "10"
+            - name: CCQUOTA_CREDPROXY_PASS_BURST
+              value: "40"

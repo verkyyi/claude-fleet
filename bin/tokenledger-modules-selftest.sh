@@ -192,7 +192,8 @@ want=$(printf '%s\n' "$listed" | grep -vxE "$(printf '%s' "$BOTH_BUILDS" | tr ' 
 # Hub commands bin/ may name: run on (or against) the hub, never on a node.
 #   hub    — e2e / drills start a hub        enroll — "on the hub: ccquota enroll"
 #   name   — "ccquota name must equal …"     notify — the hub's FLEET_NOTIFY_CMD
-HUB_NAMED="enroll hub name notify"
+#   credgate — the cluster drill stubs "ccquota credgate svc-check" run in a hub pod
+HUB_NAMED="enroll hub name notify credgate"
 CALL_RE="(ccquota|\\\$\{?[A-Za-z_]*(CCQ|ccq)[A-Za-z_]*\}?)[\"'}]*[[:space:]]+[a-z][a-z-]*"
 named=$(grep -rnE "$CALL_RE" "$ROOT/bin" "$ROOT/hooks" "$ROOT/conf" 2>/dev/null \
         | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' | grep -v "$(basename "$0"):" \

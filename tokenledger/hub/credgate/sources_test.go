@@ -181,3 +181,40 @@ func TestEmbedLeaseForMachine(t *testing.T) {
 		t.Fatal(issued, denied)
 	}
 }
+
+// A central-route machine's lease (Claims.LeaseProviders, the hub's
+// fleet.cred_route.<machine>): only the named providers are leased — the
+// subscriptions are neither handed out nor audited as issued — and no
+// providers named is the lease as before.
+func TestEmbedLeaseProvidersOnly(t *testing.T) {
+	f := newFixture(t)
+	f.put(t, alice, Claude, "own")
+	f.put(t, PoolPrincipal, Claude, "p1")
+	if err := f.core.Put(alice, GitHub, "gh", Secret{Token: "ghp_x", User: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	cl := Claims{Sub: alice, Machine: "mac", Endpoint: epA, OSUser: "alice", Trust: Trusted, Separated: true,
+		LeaseProviders: []string{GitHub}}
+	ctx := context.Background()
+	got, err := f.core.LeaseForMachine(ctx, cl, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Credentials) != 1 || got.Credentials[0].Provider != GitHub || got.Credentials[0].Access == nil || len(got.Withdrawn) != 0 {
+		t.Fatalf("a github-only lease: %+v", got)
+	}
+	rows, _ := f.core.AuditLog(alice, 100)
+	for _, r := range rows {
+		if r.Action == CredIssue && r.Provider != GitHub {
+			t.Fatalf("a github-only lease issued %s/%s", r.Provider, r.Account)
+		}
+	}
+	cl.LeaseProviders = nil
+	got, err = f.core.LeaseForMachine(ctx, cl, nil)
+	if err != nil || len(got.Credentials) != 3 {
+		t.Fatalf("no providers named = every row: %+v %v", got, err)
+	}
+	if n := len(LeaseProvidersOnly([]Credential{{Provider: Claude}, {Provider: GitHub}}, nil)); n != 2 {
+		t.Fatalf("LeaseProvidersOnly(nil) kept %d of 2", n)
+	}
+}

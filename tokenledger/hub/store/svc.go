@@ -289,6 +289,7 @@ const svcTokenCols = `prefix, sha256, principal, created, expires, revoked_at, l
 // AddSvcToken stores a freshly minted token's prefix and hash. Refused for a
 // principal that is gone, or that already holds SvcLiveTokensMax live tokens.
 func (s *Store) AddSvcToken(t SvcToken, at time.Time) error {
+	defer s.credDocsChanged() // a service's tokens are in its pushed document (api svcStandingDoc)
 	p, err := s.SvcPrincipal(t.Principal)
 	if err != nil {
 		return err
@@ -350,6 +351,7 @@ func (s *Store) SvcTokenByPrefix(prefix string) (SvcToken, error) {
 // RevokeSvcToken stamps revoked_at (idempotent: the first revocation's time
 // stands) and returns the row as it now is.
 func (s *Store) RevokeSvcToken(prefix string, at time.Time) (SvcToken, error) {
+	defer s.credDocsChanged()
 	if _, err := s.SvcTokenByPrefix(prefix); err != nil {
 		return SvcToken{}, err
 	}

@@ -1789,6 +1789,33 @@ principal and revocation checks, an untrusted machine's lease is
 `GET /v1/node/self` carry `trust`. The doctor's `可信` row shows it for this
 machine (`fleet-node-trust.sh self`).
 
+**A trusted machine can be put on the central route without losing its trust.**
+⚠️ **Do not set it before M2** (the node's proxy reading `cred_route`): until
+then the machine would lose its subscription copies while its proxy still sends
+sessions direct, so every session would fail — the hub refuses `central` (409,
+the refusal says so) and accepts only `""`. M2 turns the write on.
+The operator's fleet setting `fleet.cred_route.<machine>` = `central` (or `""`,
+the road its trust gives; any other value is refused): the machine's lease
+carries the person's own GitHub row only — the hub's claims to the core say
+`lease_providers: ["github"]`, so no Claude / Codex subscription is leased,
+refreshed or audited as issued for it, and the hub narrows the answer again
+itself — and the copies the node still holds drop out of the answer, so its
+agent prunes them on that lease. The write wakes every node to lease at once
+(`TypeCreds`, as a machine policy does), so the copies leave now, not at the
+next lease up to six hours later. It is the **whole machine**: every login on
+it switches together; other machines and their logins are untouched. The roster
+and `GET /v1/node/self` carry `cred_route: central`, which the node's proxy will
+read from M2 on. It matches like trust's names (the first label, either side:
+a key written with the full host name matches the short one) on the name the
+endpoint enrolled as or the one it reports — either is enough, central being
+the narrower road. Such a login no longer counts as one the lease would serve
+(the gate's cred-ttl item). With the core on its own, `central` is accepted
+only when the core's `/version` names `lease_providers` in its `caps` — an
+older core refuses claims with an unknown field, which would fail the whole
+lease, the GitHub row too (409; a core that cannot be asked is a 503). No key:
+the lease, the roster and `/v1/node/self` byte for byte as before
+(`TestCredRouteOffAddsNothing`).
+
 **Trust rides the endpoint, not the name (claude-fleet#2214, EPIC #2329 C2).**
 The machine name is the agent's own report, so a name-keyed trust let any
 endpoint that reported a trusted machine's hostname inherit its trust. Now an
@@ -2051,10 +2078,18 @@ CCQUOTA_FLEET_HUB_SEAL_KEY_FILE=…   # the hub's own sealing key: openssl rand 
   start when the core's database holds more than one caller of the full range
   (only the hub should be one), and `caller add --full-range` refuses while one
   exists unless given `--another-full-range`.
-- **What stays on the hub in this mode**: `/v1/svc/pass`, `/v1/svc/credentials`
-  and `CCQUOTA_FLEET_CRED_UPSTREAM_URL` are unchanged and answer 503
-  `credgate_remote` while the URL is set — a service asks the core with a
-  `pass:self` key of its own instead (CRED-GATEWAY.md §6.2).
+- **The service door in this mode**: `/v1/svc/pass`, `/renew` and
+  `/v1/svc/credentials` keep their callers and their checks on the hub (the
+  `fcs_` token, scopes, tenant, allowlist, budget); the core signs, renews and
+  lends. A service's liveness (enabled, each token's prefix and expiry /
+  revocation — never a token or a hash) reaches the core in its pushed
+  `p:svc:<name>` document, which is how the core judges a standing pass minted
+  with a service token, before or after the switch. They answered 503
+  `credgate_remote` until the first cloud switch fell back on it;
+  `ccquota credgate svc-check` now asks every service in use of the core,
+  through the hub's own routes, before the proxies move (none asked fails
+  unless `--allow-none`); a revoke / disable answers only once the core
+  has the document (else 503 `credgate_not_told`, `op: push` retries) (CRED-GATEWAY.md §6.1, §6.2, CREDGATE-CUTOVER.md).
 
 Remove the URL and the hub is back to the embedded core.
 

@@ -13,6 +13,9 @@
 #                           reaches NEW pods; a running one: user-pod-requests.sh)
 #   bootstrap.sh render     print the render it would apply, change nothing
 #   bootstrap.sh hold       exit 75 while the cutover window's freeze holds (credgate_hold), else 0
+#   bootstrap.sh credgate-svc-check  ON A HUB ALREADY ON THE CORE: every service in use asked of
+#                        the core as after the switch (ccquota credgate svc-check in a hub pod);
+#                        a CREDGATE_REMOTE=1 apply runs it too, before the proxy moves
 #   bootstrap.sh credgate-check  the checks a CREDGATE_REMOTE=1 apply runs first (the core,
 #                           its Secrets / CA / id, the proxy's namespace, the entry), read-only
 #
@@ -79,6 +82,9 @@
 #                        byte for byte; `none` = no outside proxy. CREDGATE_REMOTE=1 needs it
 #                        set (a host or none), and with a host its certificate Ready. Unset or
 #                        none again: the next apply deletes the entry's objects
+#   CREDGATE_SVC_ALLOW_NONE  1: this hub has no service traffic — the service check (svc-check)
+#                        passes when it asks no service (--allow-none); unset, a check that
+#                        asked nobody fails (it would let a switch through unasked)
 #   CREDGATE_PROXY_HOLD  1: a remote apply stops after the hub (its push ok) and leaves the proxy
 #                        where it is — the window's step 4, checked before step 5 moves the proxy
 #   CREDGATE_WINDOW      /etc/fleet-core/credgate-window: while this file exists every apply
@@ -726,6 +732,25 @@ credgate_push_ok() {
   return 1
 }
 
+# credgate_svc_ok: every service in use is answered by the core the way it will
+# be after the proxy moves (CREDGATE-CUTOVER.md A2 step 4's service check; the
+# cloud switch fell back on three service gaps no check had asked): in a hub
+# pod, `ccquota credgate svc-check` mints a check standing pass for each service
+# that mints them, has the core resolve it to a Codex access and revokes it;
+# verifies every live standing pass on the core; lists the pool's Codex for a
+# lender. Nothing secret is printed.
+credgate_svc_ok() {
+  local out rc=0 none=''
+  # a hub with no service traffic says so in deploy.env; otherwise a check
+  # that asked no service FAILs (it would pass the switch unasked)
+  [ "${CREDGATE_SVC_ALLOW_NONE:-0}" = 1 ] && none=--allow-none
+  out=$(k -n fleet-hub exec deploy/ccquota-hub -c ccquota -- ccquota credgate svc-check $none 2>&1) || rc=$?
+  printf '%s\n' "$out" | while IFS= read -r l; do say "  $l"; done
+  [ "$rc" = 0 ] && { say "credgate: every service in use is answered by the core"; return 0; }
+  say "credgate: a service in use is not answered by the core (svc-check, above)"
+  return 1
+}
+
 # EDGE_TRUSTED_IPS: traefik keeps those sources' X-Forwarded-* (the line is
 # rendered as a placeholder and dropped when unset).
 edge_trust() {
@@ -743,20 +768,30 @@ edge_trust() {
   $e | $p
 }
 
-# The cluster credential proxy at /v1/proxy/ on every name the hub answers
-# (the hub's own Ingress sends the rest of the path to the hub).
+# The cluster credential proxy on every name the hub answers — its three
+# provider roads only (/v1/proxy/{anthropic,codex,deepseek}/; the hub's own
+# Ingress sends the rest of the path to the hub, the proxy's /healthz stays
+# in-cluster), behind deploy/k8s/credproxy/entry's limit per source address
+# (the TCP peer — that file says why); each session pass is limited by the
+# proxy itself. Every request still needs a pass the proxy resolves.
 credproxy_ingress() {
-  local h
+  local h p mw=fleet-hub-redirect-https@kubernetescrd
   [ "$WORKERS" = 0 ] && return 0
+  printf -- '---\n'
+  k kustomize "$REPO_DIR/deploy/k8s/credproxy/entry"
+  mw="$mw,fleet-workers-fleet-credproxy-entry-addr@kubernetescrd"
   printf -- '---\napiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n'
   printf '  name: fleet-credproxy\n  namespace: fleet-workers\n  annotations:\n'
-  printf '    traefik.ingress.kubernetes.io/router.middlewares: fleet-hub-redirect-https@kubernetescrd\n'
+  printf '    traefik.ingress.kubernetes.io/router.middlewares: %s\n' "$mw"
   printf 'spec:\n  ingressClassName: traefik\n  tls:\n    - hosts:\n'
   for h in $HUB_HOST $EXTRA_HOSTS; do printf '        - %s\n' "$h"; done
   printf '  rules:\n'
   for h in $HUB_HOST $EXTRA_HOSTS; do
-    printf '    - host: %s\n      http:\n        paths:\n          - path: /v1/proxy/\n            pathType: Prefix\n' "$h"
-    printf '            backend:\n              service:\n                name: fleet-credproxy\n                port:\n                  number: 80\n'
+    printf '    - host: %s\n      http:\n        paths:\n' "$h"
+    for p in anthropic codex deepseek; do
+      printf '          - path: /v1/proxy/%s/\n            pathType: Prefix\n' "$p"
+      printf '            backend:\n              service:\n                name: fleet-credproxy\n                port:\n                  number: 80\n'
+    done
   done
 }
 
@@ -875,6 +910,12 @@ apply_overlay() {
       [ "${CREDGATE_HARD:-1}" = 1 ] && { rm -f "$out"; die "the hub is on the core but its push is not ok — the proxy was NOT moved (CREDGATE-CUTOVER.md R1)"; }
       say "WARN: credgate: the hub's push to the core is not ok — released anyway (the hub was already on the core); the hub raises credgate_push_failing / _refused"
     fi
+    if ! credgate_svc_ok; then
+      # the same R1 decision: a service the core does not answer (no pass,
+      # no resolve, a standing pass it no longer holds) stops the switch here
+      [ "${CREDGATE_HARD:-1}" = 1 ] && { rm -f "$out"; die "the hub is on the core but a service in use is not answered by it — the proxy was NOT moved (CREDGATE-CUTOVER.md R1)"; }
+      say "WARN: credgate: a service in use is not answered by the core — released anyway (the hub was already on the core)"
+    fi
     if [ "${CREDGATE_PROXY_HOLD:-0}" = 1 ]; then
       # the window's step 4: its checks (fingerprint, read back) before the proxy moves
       rm -f "$out"; say "credgate: CREDGATE_PROXY_HOLD=1 — the proxy was not applied"; return 0
@@ -977,6 +1018,7 @@ main() {
   case ${1:-all} in
     render) need_settings; render ;;
     credgate-check) CREDGATE_REMOTE=1; need_settings; credgate_check ;;
+    credgate-svc-check) credgate_svc_ok ;;
     apply) need_settings; credgate_hold; credgate_check; credgate_core_image; ensure_secrets; apply_overlay; credgate_entry_prune; apply_template; apply_ops ;;
     host) harden_host ;;
     template) need_settings; credgate_hold; apply_template ;;
@@ -998,7 +1040,7 @@ main() {
       apply_ops
       say "done: https://$HUB_HOST (the certificate may take a minute: k -n fleet-hub get certificate)"
       ;;
-    *) die "usage: bootstrap.sh [all|apply|host|template|render|credgate-check|hold]" ;;
+    *) die "usage: bootstrap.sh [all|apply|host|template|render|credgate-check|credgate-svc-check|hold]" ;;
   esac
 }
 main "$@"
