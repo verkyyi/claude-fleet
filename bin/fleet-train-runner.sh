@@ -1,5 +1,6 @@
 #!/bin/bash
 # fleet-train-runner.sh pick    [--runner <name>] [--repo <owner/name>] [--runners-file <json>]
+#                               [--scaleset-file <json>]
 # fleet-train-runner.sh lost    [--repo <owner/name>] [--run <id>] [--prefix <job name>]
 # fleet-train-runner.sh is-lost [--repo <owner/name>] --job <id>
 # fleet-train-runner.sh pr-pick [--runner <name>] [--repo <owner/name>] --head-repo <owner/name>
@@ -13,7 +14,18 @@
 #   playwright has no chromium and several selftests go red — task DDBQ). Up = a runner of that set is registered and
 #   online right now (GitHub's runner list — ARC keeps minRunners idle ones
 #   registered while the set lives, named <set>-<hash>-runner-<id> with NO label;
-#   a classic runner by its label); the list is read with $FLEET_TRAIN_RUNNER_TOKEN
+#   a classic runner by its label), OR none is registered but the ARC scale set of
+#   that name is: a set with minRunners 0 has no runner while idle and is healthy —
+#   a job queued on it scales one up. Then the scale set's own record on the
+#   Actions service says: `status` online and `lastConnectedOn` (its listener's
+#   long poll) within $FLEET_TRAIN_LISTENER_MAX_AGE (600 s) ⇒ up; the set gone,
+#   disabled, its listener offline or silent, or the record unreadable ⇒ not up
+#   (BREAK-IT ack-scaled-to-zero). It is read the way ARC's listener reads it: a
+#   runner registration token (POST …/actions/runners/registration-token — the
+#   runner app may, it is the app ARC registers with), exchanged at
+#   api.github.com/actions/runner-registration for the Actions service, then
+#   `_apis/runtime/runnerscalesets?name=<set>`; --scaleset-file is that last answer
+#   (a test seam). The lists are read with $FLEET_TRAIN_RUNNER_TOKEN
 #   (a token that may read the repo's self-hosted runners — the runner app's
 #   installation token, minted in the job; never an argv). No variable ⇒
 #   ubuntu-24.04 and nothing asked: the train is byte for byte as before. Asked and
@@ -79,12 +91,13 @@ gh=${FLEET_TRAIN_GH:-gh}
 LOST_RE='lost communication with the server|received a shutdown signal'
 
 pick() {
-  local runner=${FLEET_TRAIN_RUNNER:-} repo=${GITHUB_REPOSITORY:-} file='' body='' why=''
+  local runner=${FLEET_TRAIN_RUNNER:-} repo=${GITHUB_REPOSITORY:-} file='' ssfile='' body='' why=''
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --runner)       shift; runner="${1:-}" ;;
       --repo)         shift; repo="${1:-}" ;;
       --runners-file) shift; file="${1:-}" ;;
+      --scaleset-file) shift; ssfile="${1:-}" ;;
       *) die "pick: unknown argument $1" ;;
     esac
     shift
@@ -132,6 +145,16 @@ else:
 ')
   where=$(printf '%s\n' "$out" | sed -n 1p) say=$(printf '%s\n' "$out" | sed -n 2p)
   online=$(printf '%s\n' "$out" | sed -n 3p)
+  # the list answered and nobody is registered: a set scaled to 0 is not a set down —
+  # ask the scale set itself (its listener's last poll)
+  case "$say" in "no $runner runner online (0 registered)")
+    out=$(scaleset_up "$runner" "$repo" "$ssfile")
+    if [ "$(printf '%s\n' "$out" | sed -n 1p)" = up ]; then
+      where=fleet-ack online=0 say="$runner: 0 online, $(printf '%s\n' "$out" | sed -n 2p)"
+    else
+      say="$say; $(printf '%s\n' "$out" | sed -n 2p)"
+    fi ;;
+  esac
   if [ "$where" = fleet-ack ]; then
     labels="[\"$runner\"]" mirror=${FLEET_TRAIN_GIT_MIRROR:-}
     slots=$(( (online + 13) / 14 * 14 ))
@@ -144,6 +167,64 @@ else:
   emit "linux_runs_on=$labels" "linux_where=$where" "linux_why=$say" "linux_mirror=$mirror" "linux_slots=$slots"
   printf 'Linux: %s — %s\n' "$where" "$say" >&2
   return 0
+}
+
+# scaleset_up <set> <repo> <answer file or ''>: line 1 up|down, line 2 why. The
+# answer is the Actions service's runnerscalesets?name=<set> JSON — from the file,
+# or read live with $FLEET_TRAIN_RUNNER_TOKEN (never an argv: gh reads GH_TOKEN, the
+# service tokens stay inside python).
+scaleset_up() {
+  local name=$1 repo=$2 f=$3 body='' err='' reg=''
+  if [ -n "$f" ]; then
+    body=$(cat -- "$f" 2>/dev/null) || err="no scale set file $f"
+  elif [ -z "$repo" ] || [ -z "${FLEET_TRAIN_RUNNER_TOKEN:-}" ]; then
+    err="no repo / token to read the scale set"
+  else
+    reg=$(GH_TOKEN=$FLEET_TRAIN_RUNNER_TOKEN $gh api -X POST "repos/$repo/actions/runners/registration-token" --jq .token 2>&1) \
+      || { err="no registration token for the scale set: $(printf '%s' "$reg" | head -1 | cut -c1-120)"; reg=''; }
+  fi
+  local api=${FLEET_TRAIN_GH_API:-https://api.github.com}  # dist-ok: the runner registration API, not the fleet's code
+  printf '%s' "$body" | NAME=$name REPO=$repo ERR="$err" REG="$reg" \
+    MAXAGE=${FLEET_TRAIN_LISTENER_MAX_AGE:-600} API=$api python3 -c '
+import json, os, sys, time, calendar, urllib.request, urllib.parse
+name, err, reg = os.environ["NAME"], os.environ["ERR"], os.environ["REG"]
+def out(state, why):
+    print(state); print(why); sys.exit(0)
+if err:
+    out("down", err)
+body = sys.stdin.read()
+if reg:
+    try:
+        req = urllib.request.Request(os.environ["API"].rstrip("/") + "/actions/runner-registration",
+            data=json.dumps({"url": "https://github.com/" + os.environ["REPO"], "runner_event": "register"}).encode(),
+            headers={"Authorization": "RemoteAuth " + reg, "Content-Type": "application/json"})
+        svc = json.load(urllib.request.urlopen(req, timeout=20))
+        req = urllib.request.Request(svc["url"].rstrip("/") + "/_apis/runtime/runnerscalesets?name="
+            + urllib.parse.quote(name) + "&api-version=6.0-preview",
+            headers={"Authorization": "Bearer " + svc["token"]})
+        body = urllib.request.urlopen(req, timeout=20).read().decode()
+    except Exception as e:
+        out("down", "the scale set did not answer: %s" % str(e)[:120])
+try:
+    sets = [s for s in (json.loads(body).get("value") or []) if s.get("name") == name]
+except Exception:
+    out("down", "the scale set answer is not a list of scale sets")
+if not sets:
+    out("down", "no scale set %s registered (the set is gone)" % name)
+s = sets[0]
+if s.get("enabled") is False:
+    out("down", "scale set %s disabled" % name)
+if s.get("status") != "online":
+    out("down", "scale set %s listener %s" % (name, s.get("status") or "unknown"))
+seen = (s.get("lastConnectedOn") or "")[:19]
+try:
+    age = int(time.time() - calendar.timegm(time.strptime(seen, "%Y-%m-%dT%H:%M:%S")))
+except ValueError:
+    out("down", "scale set %s: no lastConnectedOn" % name)
+if age > int(os.environ["MAXAGE"]):
+    out("down", "scale set %s listener silent %ds" % (name, age))
+out("up", "scale set listener up (polled %ds ago), scales from 0" % max(age, 0))
+'
 }
 
 pr_pick() {
@@ -189,6 +270,8 @@ pr_pick() {
     if [ "$age" -gt "$maxage" ]; then
       why="深圳不可用，退回 GitHub（集群的最近状态已过 ${age}s > ${maxage}s）"
     elif [ "$where" != fleet-ack ]; then
+      # pick's own why already reads 深圳不可用，退回 GitHub（…）: take what is inside
+      case "$said" in '深圳不可用，退回 GitHub（'*'）') said=${said#深圳不可用，退回 GitHub（}; said=${said%）} ;; esac
       why="深圳不可用，退回 GitHub（${said:-the status says ${where:-nothing}}，${age}s 前）"
     fi
   fi
