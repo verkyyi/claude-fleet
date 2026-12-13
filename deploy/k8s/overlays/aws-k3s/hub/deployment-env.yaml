@@ -80,11 +80,12 @@ spec:
             # «Box disk», BREAK-IT box-disk-near-eviction
             - name: CCQUOTA_BOX_DISK_PATH
               value: "/releases"
-            # the cloud is the task hub: people's conversations live on the
-            # internal hub (docs/dev/INTERNAL-HUB-M5.md step 9). Undo at once:
-            # kubectl -n fleet-hub set env deploy/ccquota-hub CCQUOTA_PROFILE-
-            - name: CCQUOTA_PROFILE
-              value: task
+            # No CCQUOTA_PROFILE: since the hubs were merged back into one, this
+            # cloud hub is the ONLY hub, so its conversation routes (client,
+            # web chat, terminal attach, ssh relay) must be on — the task profile
+            # (#5851) 404ed every one of them (task_profile). People's pods stay
+            # off through the fleet setting fleet.spares=off, not through the
+            # profile (docs/dev/INTERNAL-HUB-M5.md «Merging back into one hub»).
             # This box's region reaches the providers itself (auth.openai.com,
             # chatgpt.com, api.anthropic.com answer from here; the cluster's
             # credential proxy is DIRECT already), so the hub refreshes the

@@ -424,13 +424,40 @@ the next day:
 
 | From | To get back |
 |---|---|
-| 9 | Drop `CCQUOTA_PROFILE`. The cloud is full again: routes, pods' sleep and wake. |
+| 9 | Drop `CCQUOTA_PROFILE`. The cloud is full again: routes, pods' sleep and wake. Merging back into one hub for good: see «Merging back into one hub». |
 | 7 | Wake the pod and set the member's home back. Their client logs in to `$CLOUD`. |
 | 6 | Re-join `$HUB_MAC` as a whole machine to `$CLOUD` (`FLEET_ADMIN_KEY_REPIN=1`), `account adopt` both logins, then set `fleet.svc.logins` back. |
 | 5 | `fleet login --hub $CLOUD` on each client. |
 | 4 | Re-join `$TEST_MAC` to `$CLOUD` with a code from there. |
 | 3 | Reconnect the subscriptions on `$CLOUD`. |
 | 1–2 | Stop and delete the internal containers and volume. |
+
+## Merging back into one hub (the reverse)
+
+When `$INTERNAL` is retired and `$CLOUD` becomes the only hub again, undo the
+split in this order:
+
+1. **Machines.** On each machine, `sudo fleet node install --join <code from $CLOUD> --hub $CLOUD`
+   (a trusted, managed code; `FLEET_ADMIN_KEY_REPIN=1` on a machine with an admin
+   seat). The machine vouches for its own logins' move (`account follow-hub`), so
+   no login needs a browser. A key `$CLOUD` still holds for an earlier endpoint is
+   set aside and replaced (`key_taken`). An earlier root endpoint still live there
+   is a twin: retire it first (see CREDGATE-CUTOVER «回退»).
+2. **People's records.** Stop `$INTERNAL`'s hub container, then
+   `ccquota db move-principals --from <internal db> --to <cloud db> --principal … --machines …`:
+   a dry run first, then `--yes`, then `--yes` again.
+3. **The profile.** Drop `CCQUOTA_PROFILE` from
+   `deploy/k8s/overlays/aws-k3s/hub/deployment-env.yaml` (at once:
+   `kubectl -n fleet-hub set env deploy/ccquota-hub CCQUOTA_PROFILE-`). The
+   conversation routes come back on `$CLOUD`.
+4. **People's pods stay off** through the fleet setting `fleet.spares=off` on
+   `$CLOUD`, not through the profile.
+5. **Credential proxies.** On each machine whose shared credential proxy was
+   started before step 1, run
+   `sudo fleet-credsep.py machine reload`. A proxy reads its central address
+   (`FLEET_CRED_CENTRAL_URL`, else the login's `node.env` hub) once, at start.
+
+Keep `$INTERNAL`'s containers and volume until the checks above pass on `$CLOUD`.
 
 ## Open decisions (the owner's)
 
