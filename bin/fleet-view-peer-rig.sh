@@ -17,6 +17,11 @@
 # `fleet-remote-view.sh attach --thin` / `select` really run on that machine's
 # server. Its tty is the caller's, as with `ssh -tt`.
 #
+# `pr_link <bytes/s> [<window>]` (before pr_up's channels open) makes every `-tt`
+# channel's output cross ONE shared link as ssh multiplexing does over one TCP
+# stream: FIFO, that many bytes a second, each channel up to <window> bytes queued
+# (bin/fleet-view-peer-link.py) — the head-of-line blocking the live link showed.
+#
 # Needs BIN, PR_WORK (empty dir) and REAL_TMUX set (PR_TAG: a suffix for the socket
 # labels, before sourcing); `pr_up` builds it, `pr_down` takes every server and
 # process away.
@@ -35,8 +40,8 @@ pr_env() {   # <machine> — its environment, as `env` arguments
     "$d/conf" "$d/tmp" "$d/home" "$1" "$1"
   printf ' FLEET_PEERLINK_SSH=%s FLEET_PEERLINK_CERT_CMD=%s FLEET_REMOTE_BIN=%s FAKESSH_DIR=%s PR_WORK=%s PR_BIN=%s' \
     "$PR_WORK/ssh.sh" "$PR_WORK/cert.sh" "$BIN" "$PR_WORK/fs" "$PR_WORK" "$BIN"
-  printf ' FLEET_PEERLINK_TICK=%s FLEET_VIEW_KEEP_SECS=%s LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8\n' \
-    "${PR_TICK:-0.5}" "${PR_KEEP:-600}"
+  printf ' FLEET_PEERLINK_TICK=%s FLEET_VIEW_KEEP_SECS=%s FLEET_PEER_IDLE_SECS=%s LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8\n' \
+    "${PR_TICK:-0.5}" "${PR_KEEP:-600}" "${PR_PEER_IDLE:-15}"
 }
 pr_t() { local m="$1"; shift; "$REAL_TMUX" -L "$(pr_sock "$m")" "$@"; }
 pr_sock() { case "$1" in home) printf '%s' "$PR_HS" ;; far1) printf '%s' "$PR_FS1" ;; far2) printf '%s' "$PR_FS2" ;; term) printf '%s' "$PR_TL" ;; esac; }
@@ -84,6 +89,8 @@ host=$1; shift
 [ -S "$sock" ] || { printf 'Control socket connect(%s): No such file or directory\n' "$sock" >&2; exit 255; }
 [ -f "$PR_WORK/down/$host" ] && exit 255
 cd "$PR_WORK/m/$host/home" 2>/dev/null || exit 255
+# the ONE link (pr_link): a -tt channel's screen crosses a shared, slow, FIFO pipe
+[ -t 0 ] && [ -f "$PR_WORK/link.bps" ] && exec python3 "$PR_BIN/fleet-view-peer-link.py" "$PR_WORK" env -u TMUX -u TMUX_PANE $(cat "$PR_WORK/env/$host") bash -c "$*"
 exec env -u TMUX -u TMUX_PANE $(cat "$PR_WORK/env/$host") bash -c "$*"
 EOF
   printf '#!/bin/sh\nexit 3\n' > "$PR_WORK/cert.sh"
@@ -120,6 +127,7 @@ pr_attach() {
   "$REAL_TMUX" -L "$PR_TL" new-window -d -t "=$PR_TL:" -n view \
     "env -u TMUX -u TMUX_PANE $(pr_env home) bash '$BIN/fleet-remote-view.sh' attach --thin --view v1 --want '$PR_W_home_l1' --route lan --token t1 --device e30=; sleep 300"
 }
+pr_link() { printf '%s %s\n' "$1" "${2:-65536}" > "$PR_WORK/link.bps"; }
 pr_view() { printf '%s@view-v1' "$PR_HS"; }
 pr_cur() { pr_t home display-message -p -t "=$(pr_view):" '#{window_id}' 2>/dev/null; }
 pr_screen() { "$REAL_TMUX" -L "$PR_TL" capture-pane -p -t "=$PR_TL:view" 2>/dev/null; }

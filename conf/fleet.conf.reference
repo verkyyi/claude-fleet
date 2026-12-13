@@ -1741,6 +1741,12 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # closed 10 minutes after the last one goes. Read every beat, no restart.
 # @label=Standing connections @group=accounts @tier=internal @scope=fleet @edit=str
 #FLEET_PEERLINK_MODE=all
+# A window of a 看台 onto another machine (bin/fleet-peerlink.py pane): its 看台 with no
+# client this many seconds (kept, issue #2763) ⇒ its channel on the standing link is
+# closed, so a screen nobody watches never queues ahead of the watched one's keys;
+# a client back ⇒ it reconnects at once. 0 = never pause.
+# @label=Peer window idle pause @group=accounts @tier=internal @scope=fleet @edit=int @unit=sec
+#FLEET_PEER_IDLE_SECS=15
 # Where the sidebar's LIST comes from (issue #1480, EPIC #1479 C1). `local`:
 # this machine's windows from tmux, plus your sessions on the other machines from
 # the hub's cache above — today's path. `hub`: the WHOLE list is the hub's
