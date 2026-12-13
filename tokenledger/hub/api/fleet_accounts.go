@@ -1385,7 +1385,15 @@ func (s *Server) changeAccount(req FleetAccountRequest, actor string) error {
 		if err != nil {
 			return err
 		}
-		if s.clusterPoolOn() && s.isCluster(req.Hostname) {
+		if s.isCluster(req.Hostname) {
+			// A cluster is never a machine to queue a login on: its name is
+			// its ops machine's too, and a login asked there is nobody's
+			// pod. With the pool off as this replica reads it (a setting
+			// just turned on is read here up to FleetSettingsTTL later) the
+			// assign refuses, nothing queued (BREAK-IT `assign-cluster-pool-off`).
+			if !s.clusterPoolOn() {
+				return fmt.Errorf("%s is a cluster: a pod of their own is opened only while the pod pool is on (fleet.spares on, an account key) — nothing queued; check `fleet hub get fleet.spares` and assign again", req.Hostname)
+			}
 			// No ready spare pod: a pod of their own (claude-fleet#3553).
 			if !s.placeOnCluster(p, req.Hostname, now) {
 				return fmt.Errorf("%s already holds a pod on %s, or it could not be recorded", p.ID, req.Hostname)

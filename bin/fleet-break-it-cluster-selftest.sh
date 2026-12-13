@@ -35,6 +35,7 @@
 #   pod-claude-artifact-fetched bin/fleet-pod-update.py (skipped_tools, --skip) + bin/fleet_exec_region.py +
 #                            bin/fleet-claude-refused.sh + bin/fleet-node-update.py (doctor_rows) +
 #                            tokenledger/shared/release/pinned.go (PinnedSkip) + extras/managed-node/render.py (2026-12-13)
+#   assign-cluster-pool-off  tokenledger/hub/api/fleet_accounts.go (changeAccount) (2026-12-13)
 #   cluster-ops-image-stale  deploy/aws/k3s-box/bootstrap.sh (apply_ops) + bin/fleet-hub-aws-deploy.sh (node-image) +
 #                            extras/managed-node/render.py (ops_resources) (issue #5810)
 #   node-lost-stale          tokenledger/hub/api/fleet_alerts.go (clearUnwatchedNodeLost) (issue #5810)
@@ -1079,6 +1080,25 @@ drill_pod_claude_artifact_fetched() {
   go_half '^TestPinnedSkip$|^TestFetchPinnedSkip$' ./shared/release; case $? in 0) gohalf="下载一半：go test --skip claude 的那个文件从不向入口要、发布照样验签通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="只开 Codex 的 pod 的更新边车按 FLEET_EXEC_REGION 跳过 claude：拉取带 --skip claude（旧 ccquota 不认就整套拉，如前）、镜像种子不拷 claude、tools/bin/claude 链到签名树里的拒绝脚本（一句话说明为什么），完整性检查只认这条链接；机器体检把它记 PASS 不记 FAIL，不会因此回滚；${gohalf}"
+}
+
+# assign-cluster-pool-off (2026-12-13): `fleet hub accounts assign <p> --host
+# <cluster>` right after `fleet hub set fleet.spares on` met a replica still
+# reading off — changeAccount took the plain road and queued a login create on
+# the cluster's name, which is its ops machine's. A cluster is never a machine
+# to queue a login on: with the pool off the assign refuses, nothing queued.
+drill_assign_cluster_pool_off() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  grep -q 'is a cluster: a pod of their own is opened only while the pod pool is on' "$ROOT/tokenledger/hub/api/fleet_accounts.go" \
+    || { WHY="changeAccount no longer refuses an assign on a cluster with the pool off"; return 1; }
+  grep -q '^func TestAssignClusterPoolOffRefuses(' "$ROOT/tokenledger/hub/api/fleet_spare_pods_test.go" \
+    || { WHY="the hub half's test TestAssignClusterPoolOffRefuses is gone"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门跑 TestAssignClusterPoolOffRefuses"
+  go_half '^TestAssignClusterPoolOffRefuses$' ./hub/api; case $? in 0) gohalf="入口一半：go test 池子关着（spares off / 没有账号钥匙）时 assign 到集群 400、一行不排、不建 pod 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="池子关着（副本还没读到刚开的 spares）时 assign --host <集群> 被拒、不在集群名（ops 机器）上排普通开号；${gohalf}"
 }
 
 # pod-create-retry-storm (#5808): an API server answering 503 for a minute (or
