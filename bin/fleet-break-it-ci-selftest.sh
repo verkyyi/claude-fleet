@@ -145,6 +145,10 @@
 #   pr-ack-status-readonly-cache the CI-request probe ran on workflow_run, whose
 #                       cache token is read-only: its word was never saved; now it
 #                       dispatches the probe on master
+#   ack-scaled-to-zero  fleet-ack scaled to 0 (minRunners 0, idle): 0 registered
+#                       runners read as «down» and every PR / train ran on GitHub;
+#                       now the scale set's listener online ⇒ fleet-ack, the set or
+#                       its listener gone ⇒ GitHub, and the why is wrapped once
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -2337,6 +2341,56 @@ drill_pr_ack_status_readonly_cache() {
     || { WHY="the probe's freshness: a ci-request dispatch / a hand dispatch / a stale word / the schedule answered wrong"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
   WHAT="workflow_run 拿到的缓存令牌只读：每次 PR 门请求的探测都存不进去，集群最近一句只靠一天两次的定时；现在请求只看旧没旧、旧了就在 master 上派发探测（workflow_dispatch 可写缓存）；lint：低信任触发能起的 job 里存缓存必须在 if 里排除它"
+}
+
+# ---- ack-scaled-to-zero: the set has minRunners 0, so while idle GitHub lists no
+# fleet-ack runner at all — and pick read «no fleet-ack runner online (0 registered)»
+# as down: every PR (and train) ran on GitHub with the set healthy (run 49155905990).
+# Now 0 registered asks the scale set's own record (the Actions service's
+# runnerscalesets): its listener online and polling ⇒ fleet-ack; the set gone,
+# disabled, its listener offline / silent, or unreadable ⇒ GitHub. pr-pick wraps
+# pick's «深圳不可用» once, not twice.
+drill_ack_scaled_to_zero() {
+  CAP=30
+  local t0 d out c now
+  d=$(mktemp -d "${TMPDIR:-/tmp}/ack-zero.XXXXXX"); t0=$(now)
+  now=$(date -u +%Y-%m-%dT%H:%M:%S)
+  printf '%s' '{"total_count":0,"runners":[]}' > "$d/zero.json"
+  ss() {   # <file> <status> <enabled> <lastConnectedOn> [name]
+    printf '{"count":1,"value":[{"id":1,"name":"%s","enabled":%s,"status":"%s","lastConnectedOn":"%s.81Z","statistics":{"totalRegisteredRunners":0}}]}' \
+      "${5:-fleet-ack}" "$3" "$2" "$4" > "$d/$1.json"
+  }
+  ss healthy online true "$now"
+  ss offline offline true "$now"
+  ss disabled online false "$now"
+  ss silent online true "2026-01-01T00:00:00"
+  ss other online true "$now" fleet-acker
+  printf '%s' '{"count":0,"value":[]}' > "$d/gone.json"
+  printf '%s' 'not json' > "$d/garbage.json"
+  pick() { GITHUB_OUTPUT="$d/out" FLEET_TRAIN_RUNNER=fleet-ack FLEET_TRAIN_RUNNER_TOKEN='' \
+             bash "$BIN/fleet-train-runner.sh" pick --runners-file "$d/zero.json" "$@" 2>/dev/null; }
+  out=$(pick --scaleset-file "$d/healthy.json")
+  case "$out" in *'linux_runs_on=["fleet-ack"]'*'linux_where=fleet-ack'*'scale set listener up'*'linux_slots=14'*) ;;
+    *) WHY="scaled to 0, its listener online: the pick was not fleet-ack: $out"; rm -rf "$d"; return 1 ;; esac
+  for c in gone offline disabled silent other garbage nofile; do
+    if [ "$c" = nofile ]; then out=$(pick); else out=$(pick --scaleset-file "$d/$c.json"); fi
+    case "$out" in *'linux_runs_on=ubuntu-24.04'*'linux_where=github'*'深圳不可用，退回 GitHub'*) ;;
+      *) WHY="($c) the set or its listener not there, the pick was not GitHub: $out"; rm -rf "$d"; return 1 ;; esac
+  done
+  # the PR gate reads the word the probe saved: scaled to 0 + listener up ⇒ fleet-ack
+  { echo "ts=$(date +%s)"; pick --scaleset-file "$d/healthy.json"; } > "$d/st-up"
+  { echo "ts=$(date +%s)"; pick --scaleset-file "$d/gone.json"; } > "$d/st-down"
+  prp() { GITHUB_REPOSITORY=o/r FLEET_PR_RUNNER=fleet-ack bash "$BIN/fleet-train-runner.sh" pr-pick --head-repo o/r --fork false "$@" 2>/dev/null; }
+  out=$(prp --status "$d/st-up")
+  case "$out" in *'pr_runs_on=["fleet-ack"]'*'pr_where=fleet-ack'*) ;;
+    *) WHY="the probe said scaled to 0 and up, the PR was not sent to fleet-ack: $out"; rm -rf "$d"; return 1 ;; esac
+  out=$(prp --status "$d/st-down")
+  case "$out" in *'pr_runs_on=ubuntu-24.04'*'pr_why=深圳不可用，退回 GitHub（no fleet-ack runner online'*) ;;
+    *) WHY="the probe said the set is gone, the PR was not sent to GitHub with pick's why: $out"; rm -rf "$d"; return 1 ;; esac
+  [ "$(printf '%s' "$out" | grep -o '深圳不可用' | wc -l | tr -d ' ')" = 1 ] \
+    || { WHY="pr_why wraps 深圳不可用 twice: $out"; rm -rf "$d"; return 1; }
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="fleet-ack 缩到 0（0 个注册 runner）：伸缩组的 listener 在线且在轮询 ⇒ 照样排 fleet-ack；组没了 / 停用 / listener 离线或不出声 / 读不到 ⇒ GitHub；pr_why 只包一层「深圳不可用」"
 }
 
 # A stacked PR (its base another branch, not master) sent to fleet-ack: the runners'

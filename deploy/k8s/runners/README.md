@@ -54,12 +54,14 @@ set from GitHub).
 | `fleet-git-mirror` (`fleet-ci.example.yaml`) | a read-only mirror of this repo on the always-on CI node; a shard, the ci-runner image and the node image (#4109) fetch their commit there (repo variable `FLEET_TRAIN_GIT_MIRROR`, e.g. `git://fleet-git-mirror.arc-runners:9418/claude-fleet.git`), blobless (`--filter=blob:none`, keep `uploadpack.allowFilter`), one fetch bounded at 90 s, then GitHub at once — a late mirror is asked again for ≤ 60 s (BREAK-IT `train-mirror-herd`); this repo's PR jobs on fleet-ack take master from it too and fetch only the commit under test from GitHub (BREAK-IT `pr-ack-github-fetch`) |
 | `fleet-ci-prepull` | the runner image pulled onto each fleet-ci node as it joins |
 | `fleet-ack-night` | minRunners 0 from 01:00 to 08:00 Beijing (the pool then empties to 0 by itself), 2 at 08:00 |
-| environment `fleet-ack-probe` | the train's `Linux 选机器` job: var `FLEET_RUNNERS_APP_ID` + secret `FLEET_RUNNERS_APP_KEY` (the runner app above, master only) — it reads the repo's runner list, nothing else |
+| environment `fleet-ack-probe` | the train's `Linux 选机器` job: var `FLEET_RUNNERS_APP_ID` + secret `FLEET_RUNNERS_APP_KEY` (the runner app above, master only) — it reads the repo's runner list and, when no runner is registered, the scale set's record (a runner registration token exchanged for the Actions service, as ARC's listener does) — nothing else |
 
 Switch: repo variable `FLEET_TRAIN_RUNNER` — unset = the Linux half on
-`ubuntu-24.04` exactly as before; `fleet-ack` = the cluster first. No online
-fleet-ack runner (night, the set scaled to 0, the controller down, no token) ⇒
-`ubuntu-24.04`, the summary says 「深圳不可用，退回 GitHub」 (BREAK-IT
+`ubuntu-24.04` exactly as before; `fleet-ack` = the cluster first. Up = an online
+fleet-ack runner, or none registered while the scale set's listener is online and
+polling (the set scaled to 0 is idle, not down — its record on the Actions service,
+BREAK-IT `ack-scaled-to-zero`). The set or its listener gone, the controller down,
+no token ⇒ `ubuntu-24.04`, the summary says 「深圳不可用，退回 GitHub」 (BREAK-IT
 `train-ack-down`). A shard whose spot node is reclaimed mid-job is rerun on
 `ubuntu-24.04` as `Linux rescue / shard K` and the train ships (BREAK-IT
 `train-ack-reclaimed`).
