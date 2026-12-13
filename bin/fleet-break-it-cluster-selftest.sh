@@ -36,6 +36,13 @@
 #                            bin/fleet-claude-refused.sh + bin/fleet-node-update.py (doctor_rows) +
 #                            tokenledger/shared/release/pinned.go (PinnedSkip) + extras/managed-node/render.py (2026-12-13)
 #   assign-cluster-pool-off  tokenledger/hub/api/fleet_accounts.go (changeAccount) (2026-12-13)
+#   pod-bare-codex-login-screen bin/pod-agent/codex + bin/fleet-codex-bare.sh + bin/fleet-session-cred.sh (mint --bare) +
+#                            extras/managed-node/Dockerfile (/usr/local/bin/codex) + devnet/profile.sh +
+#                            tokenledger/hub/api/fleet_session_cred_pod.go (2026-12-13)
+#   pod-bare-pass-wrong-machine tokenledger/hub/api/fleet_session_cred_pod.go + bin/fleet-codex-bare.sh (2026-12-13)
+#   pod-bare-usage-unattributed tokenledger/hub/api/fleet_session_cred_pod.go (the pass's Sub / worker) (2026-12-13)
+#   pod-bare-pass-expired    bin/fleet-codex-bare.sh (a pass per run, a killed run's revoked) +
+#                            bin/fleet-cred-proxy.py (HubPasses renews mid-run) (2026-12-13)
 #   cluster-ops-image-stale  deploy/aws/k3s-box/bootstrap.sh (apply_ops) + bin/fleet-hub-aws-deploy.sh (node-image) +
 #                            extras/managed-node/render.py (ops_resources) (issue #5810)
 #   node-lost-stale          tokenledger/hub/api/fleet_alerts.go (clearUnwatchedNodeLost) (issue #5810)
@@ -1080,6 +1087,89 @@ drill_pod_claude_artifact_fetched() {
   go_half '^TestPinnedSkip$|^TestFetchPinnedSkip$' ./shared/release; case $? in 0) gohalf="下载一半：go test --skip claude 的那个文件从不向入口要、发布照样验签通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="只开 Codex 的 pod 的更新边车按 FLEET_EXEC_REGION 跳过 claude：拉取带 --skip claude（旧 ccquota 不认就整套拉，如前）、镜像种子不拷 claude、tools/bin/claude 链到签名树里的拒绝脚本（一句话说明为什么），完整性检查只认这条链接；机器体检把它记 PASS 不记 FAIL，不会因此回滚；${gohalf}"
+}
+
+# pod-bare-codex-login-screen (2026-12-13): on a Codex-only pod, `codex` typed in
+# the person's shell (or `codex exec` from a script) had no session behind it, so
+# no pass: Codex opened on OpenAI's «Sign in with ChatGPT». Now the pod's `codex`
+# (bin/pod-agent/codex — first on its shells' PATH, and the image's
+# /usr/local/bin/codex) asks the hub for a pass with the pod's node token
+# (POST /v1/fleet/session-cred/pod) and runs the release's Codex through the
+# proxy's credential-free mirror; inside a session, or on any other machine, it
+# passes straight through.
+drill_pod_bare_codex_login_screen() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  [ -x "$ROOT/bin/pod-agent/codex" ] || { WHY="bin/pod-agent/codex is gone: a pod's bare codex has no pass"; return 1; }
+  grep -q 'ln -sfn /var/lib/fleet-runtime/current/bin/pod-agent/codex /usr/local/bin/codex' "$ROOT/extras/managed-node/Dockerfile" \
+    || { WHY="the image's /usr/local/bin/codex no longer points at the pod's codex"; return 1; }
+  grep -q '_fd_s=/var/lib/fleet-runtime/current/bin/pod-agent' "$ROOT/extras/managed-node/devnet/profile.sh" \
+    || { WHY="the pod's shells no longer put bin/pod-agent first"; return 1; }
+  grep -q 'mint --bare --provider codex' "$ROOT/bin/fleet-codex-bare.sh" \
+    || { WHY="fleet-codex-bare.sh no longer mints a pod pass"; return 1; }
+  grep -q 'case "$hrc" in 0) ;; 5|7) exit "$hrc"' "$ROOT/bin/fleet-session-cred.sh" \
+    || { WHY="fleet-session-cred.sh mint --bare no longer says the hub's refusal (exit 7)"; return 1; }
+  suite_holds fleet-codex-bare-selftest.sh 'B: Codex holds the hub' 'B: asked at /pod with NO worker assertion' \
+    'B: CODEX_HOME is the proxy' 'B: the request reached the central proxy' 'A: the release' 'F: a session: passed through' || return 1
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门跑 TestPodBarePassIssued"
+  go_half '^TestPodBarePassIssued$' ./hub/api; case $? in 0) gohalf="入口一半：go test 只凭 pod 的节点令牌签出 codex 通行证、记审计通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="只开 Codex 的 pod 上不在会话里敲 codex / 脚本跑 codex exec：pod-agent/codex 用 pod 自己的节点身份向入口要通行证，走代理的无凭据镜像，不再出 OpenAI 登录页；会话里、别的机器上原样直通；${gohalf}"
+}
+
+# pod-bare-pass-wrong-machine (2026-12-13): the pod pass is the node token alone —
+# so the hub must hold it to a person's OWN pod: a shared Mac, another person's
+# login, a pod the row gives someone else (or none, or one going down), Claude,
+# the switch off — each refused with one sentence and an audit row; the shim
+# says that sentence and never starts Codex (no sign-in screen).
+drill_pod_bare_pass_wrong_machine() {
+  CAP=120
+  local t0 f gohalf
+  t0=$(now)
+  f="$ROOT/tokenledger/hub/api/fleet_session_cred_pod.go"
+  grep -q 'if !isUserPodName(host) {' "$f" || { WHY="the pod pass no longer refuses a machine that is not a person's own pod"; return 1; }
+  grep -q 'if !pod.Held() || pod.PrincipalID != principal {' "$f" || { WHY="the pod pass no longer holds the pod to its one person"; return 1; }
+  grep -q 's.principalOnNode(ep.ID, host, user)' "$f" || { WHY="the pod pass no longer asks for the login's ACTIVE person"; return 1; }
+  suite_holds fleet-codex-bare-selftest.sh 'D: Codex never started' "D: the hub's sentence" 'E: Codex never started' || return 1
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门跑 TestPodBarePassRefused"
+  go_half '^TestPodBarePassRefused$' ./hub/api; case $? in 0) gohalf="入口一半：go test 共享机器、别人的登录、别人的 / 不在的 pod、Claude、开关关 一律 403 一句话、不落通行证通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="pod 通行证只给本人自己的 pod：共享 Mac、别人的登录、pod 行不是这个人（或没有、正在拆）、Claude、fleet.pod_bare_pass off 都 403 一句话 + 审计；shim 把那句话说出来、不启动 Codex；${gohalf}"
+}
+
+# pod-bare-usage-unattributed (2026-12-13): a bare run spends a subscription; the
+# pass names the pod's person (Sub) so the central proxy meters it to them, and a
+# worker of the pod's own so its account binding is one per pod login, apart
+# from every session's.
+drill_pod_bare_usage_unattributed() {
+  CAP=120
+  local t0 f gohalf
+  t0=$(now)
+  f="$ROOT/tokenledger/hub/api/fleet_session_cred_pod.go"
+  grep -q 'credgate.Claims{Sub: principal, WorkerID: wid, WorkerKey: podBareWorkerKey' "$f" \
+    || { WHY="the pod pass no longer names the pod's person and its own worker"; return 1; }
+  suite_holds fleet-codex-bare-selftest.sh 'B: … carrying the pass' || return 1
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门跑 TestPodBarePassIssued（verify 读出的 principal 是 pod 的主人）"
+  go_half '^TestPodBarePassIssued$' ./hub/api; case $? in 0) gohalf="入口一半：go test 中心代理 verify 读出 principal = pod 的主人、worker = pod 自己的通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="不在会话里跑的 codex 的用量记到 pod 的主人名下（通行证 Sub），绑定按 pod 登录一份；${gohalf}"
+}
+
+# pod-bare-pass-expired (2026-12-13): a pass lives four hours. A run's own pass is
+# renewed by the pod's proxy as a session's (HubPasses at its renew point); every
+# run mints a fresh one; a run killed outright (no EXIT trap) leaves its record,
+# and the next run revokes that pass — the proxy would otherwise renew it on.
+drill_pod_bare_pass_expired() {
+  CAP=120
+  local t0
+  t0=$(now)
+  grep -q 'cred-proxy/sessions/bare-\*' "$ROOT/bin/fleet-codex-bare.sh" \
+    || { WHY="fleet-codex-bare.sh no longer revokes a killed run's pass"; return 1; }
+  suite_holds fleet-codex-bare-selftest.sh 'G: a new pass for this run' "G: the killed run's pass was revoked" \
+    'R: the proxy renewed it with the hub' 'R: the central proxy saw the renewed pass' || return 1
+  SECS=$(since "$t0")
+  WHAT="通行证快到期时 pod 的代理照会话那样续（中心代理收到续过的那张）；每次运行新签一张；被直接杀掉的运行留下的通行证下次运行时吊销"
 }
 
 # assign-cluster-pool-off (2026-12-13): `fleet hub accounts assign <p> --host

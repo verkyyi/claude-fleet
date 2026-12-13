@@ -151,10 +151,14 @@ COPY image-stage.py /usr/local/lib/fleet-image-stage.py
 # a person's pod with the updater sidecar mounts its runtime volume there
 # (read-only); everywhere else nothing is mounted and its `current` is this
 # layer's link to the volume's /var/db/fleet-node/runtime/current, as before.
+# `codex` is the release's bin/pod-agent/codex: on a person's own pod with no
+# session behind it, a pass from the hub instead of OpenAI's sign-in screen
+# (bin/fleet-codex-bare.sh); everywhere else it runs tools/bin/codex untouched.
 RUN python3 /usr/local/lib/fleet-image-stage.py stage /opt/fleet-release /opt/claude-fleet/seed \
     && mkdir -p /run/sshd /var/db/fleet-node /var/db/fleet-cred /home /var/lib/fleet-pod-update /run/fleet-pod-report \
     && mkdir -p /var/lib/fleet-runtime && ln -sfn /var/db/fleet-node/runtime/current /var/lib/fleet-runtime/current \
-    && for t in tmux claude codex; do ln -sfn /var/lib/fleet-runtime/current/tools/bin/$t /usr/local/bin/$t; done \
+    && for t in tmux claude; do ln -sfn /var/lib/fleet-runtime/current/tools/bin/$t /usr/local/bin/$t; done \
+    && ln -sfn /var/lib/fleet-runtime/current/bin/pod-agent/codex /usr/local/bin/codex \
     && ln -sfn /var/lib/fleet-runtime/current/bin/ccquota /usr/local/bin/ccquota
 COPY release.pub /etc/fleet-release.pub
 # Root runs only root-owned code from a root-owned path (fleet-node-supervisor.py

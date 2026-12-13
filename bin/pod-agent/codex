@@ -1,0 +1,7 @@
+#!/bin/bash
+# `codex` on a person's own pod (bin/fleet-codex-bare.sh): first on the pod's PATH
+# (render.py) and the image's /usr/local/bin/codex. Any link to this file is
+# followed first, so the tree it belongs to is the one whose scripts run.
+s="$0"
+while [ -L "$s" ]; do t=$(readlink "$s"); case "$t" in /*) s="$t" ;; *) s="$(dirname "$s")/$t" ;; esac; done
+exec bash "$(cd "$(dirname "$s")/.." && pwd)/fleet-codex-bare.sh" "$@"

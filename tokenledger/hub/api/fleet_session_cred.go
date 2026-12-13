@@ -56,6 +56,9 @@ import (
 //	POST   ""        issue — the node's enrollment token + the session's own
 //	                 worker assertion (X-Fleet-Worker, #1810); body
 //	                 {providers?, ttl_seconds?, kind?}
+//	POST   /pod      a person's own pod, for an agent started outside any
+//	                 session (bare `codex`): the node's token alone, checked
+//	                 against the pod and its person (fleet_session_cred_pod.go)
 //	GET    /target   the issuing node: ?provider= → would a session started
 //	                 now be issued a pass and an account (a switch's preflight)
 //	POST   /renew    the issuing node: {cred} → the same pass, a new exp
@@ -234,6 +237,13 @@ func (s *Server) handleSessionCred(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		operator(s.handleSessionCredVerify)
+	case sub == "pod" && r.Method == http.MethodPost:
+		// an agent started outside a session on a person's own pod (fleet_session_cred_pod.go)
+		if ep == nil {
+			sessionCredRefuse(w, http.StatusUnauthorized, "unauthenticated", "a node's enrollment token is required")
+			return
+		}
+		s.issuePodBarePass(w, r, ep, tokHash)
 	case sub == "inspect" && r.Method == http.MethodPost:
 		if ep == nil {
 			sessionCredRefuse(w, http.StatusUnauthorized, "unauthenticated", "the issuing node is required")
@@ -260,14 +270,14 @@ func (s *Server) handleSessionCred(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.renewSessionCred(w, r, ep)
-	case sub != "" && !strings.Contains(sub, "/") && sub != "verify" && sub != "renew" && sub != "bind" && sub != "inspect" && sub != "target" && r.Method == http.MethodDelete:
+	case sub != "" && !strings.Contains(sub, "/") && sub != "verify" && sub != "renew" && sub != "bind" && sub != "inspect" && sub != "target" && sub != "pod" && r.Method == http.MethodDelete:
 		if ep != nil {
 			s.revokeSessionCred(w, r, sub, ep)
 			return
 		}
 		operator(func(w http.ResponseWriter, r *http.Request) { s.revokeSessionCred(w, r, sub, nil) })
 	default:
-		httpError(w, http.StatusMethodNotAllowed, "POST (issue) · GET (list) · POST /verify · POST /inspect · GET /target · POST /renew · GET|PUT /bind · DELETE /<id>")
+		httpError(w, http.StatusMethodNotAllowed, "POST (issue) · GET (list) · POST /pod · POST /verify · POST /inspect · GET /target · POST /renew · GET|PUT /bind · DELETE /<id>")
 	}
 }
 

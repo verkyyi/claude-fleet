@@ -220,6 +220,8 @@ var hubSettings = map[string]hubSetting{
 		check: checkIntSetting(TrialIdleKey, 60, 7200, defaultTrialIdleSecs)},
 	CredPodProvidersKey: {def: credPodProvidersDef, help: "the subscription providers every cluster pod (u-<nonce>, fleet-linux-*) may use, whatever its owner's allowance: comma-separated (codex, claude, deepseek), or * for no limit (claude-fleet#4601); fleet.cred_pod_providers.<cluster> overrides it for one cluster (J7BN)",
 		check: checkCredPodProviders},
+	PodBarePassKey: {def: "on", help: "a person's own pod (u-<nonce>) may get a pass for an agent started outside any session — plain `codex` in its shell, `codex exec` from a script — for the person who holds the pod, on their active login there, for providers the pod runs (Codex only): metered, renewed and revoked as a session's; off = such a run is refused with one sentence",
+		check: onOff(PodBarePassKey, "on")},
 	SparesKey: {def: "off", help: "keep spare logins opened on each host machine, so a newcomer's first sign-in is ready at once (each is a macOS user)",
 		check: onOff(SparesKey, "off")},
 	ClustersKey: {def: "", help: "the clusters that keep spare pods (claude-fleet#3553): each one's name as its fleet-ops reports it, comma-separated; with fleet.spares on and the account key set, a newcomer placed there is handed a ready pod",

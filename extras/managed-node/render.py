@@ -723,6 +723,28 @@ def pod_placement(node_selector=None, tolerations=None, exec_region=''):
     return dict(sel), out, exec_region or ''
 
 
+# The agents a person may start by hand outside any session on their own pod and
+# still get a pass (bin/fleet-codex-bare.sh, POST /v1/fleet/session-cred/pod): a
+# Codex-only pod does by its region; another pod opts in with the template's
+# user_pod.bare_agents. Claude is never one.
+BARE_AGENTS = ('codex',)
+
+
+def pod_bare_agents(agents):
+    """The checked tuple of a pod's bare agents."""
+    if isinstance(agents, str):
+        agents = [a for a in agents.split(',') if a]
+    if not isinstance(agents, (list, tuple)):
+        raise ValueError('bare_agents is a list of agents, not %r' % (agents,))
+    out = []
+    for a in agents:
+        if a not in BARE_AGENTS:
+            raise ValueError('bare_agents takes only %s, not %r' % ('/'.join(BARE_AGENTS), a))
+        if a not in out:
+            out.append(a)
+    return tuple(out)
+
+
 def toleration_arg(text):
     """--toleration KEY[=VALUE]:EFFECT as a toleration (Exists when no value)."""
     kv, sep, effect = text.rpartition(':')
@@ -807,7 +829,7 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                        cred_central='', egress_proxy='', egress_closed=False, cluster_caches=False, relay='',
                        login='', uid=0, private_mirrors=(), hub_internal='', requests=None,
                        node_selector=None, tolerations=None, exec_region='', runtime_owner='',
-                       priority_class=''):
+                       priority_class='', bare_agents=()):
     """One person's pod: a Deployment (one replica, Recreate), its ClusterIP
     Service (22, reached only through the cluster's door — C4) and its home disk
     (ReadWriteOncePod). Inside: one login, the one it was made for (--login /
@@ -823,7 +845,11 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
     (pod_update_container) — '' / 'image' = the image's, byte for byte.
     `priority_class` (#5794): only USER_PRIORITY_CLASS — a restart keeps its
     slot (preemptionPolicy Never: it never takes another's); '' = none, byte
-    for byte."""
+    for byte.
+    `bare_agents`: the agents a person starts by hand outside any session that get
+    a pass from the hub (bin/fleet-codex-bare.sh): ('codex',) or none — every shell
+    reads it as FLEET_POD_BARE_AGENTS. A Codex-only pod (exec_region cn-codex) does
+    so without it; () = no env added, byte for byte."""
     if priority_class and priority_class != USER_PRIORITY_CLASS:
         raise ValueError('a person\'s pod names only the PriorityClass %s, not %r' % (USER_PRIORITY_CLASS, priority_class))
     if runtime_owner not in RUNTIME_OWNERS:
@@ -856,6 +882,9 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
     if exec_region:
         # the node program and pod-etc both: /etc/fleet-devnet.env carries it to every shell
         devnet.append({'name': 'FLEET_EXEC_REGION', 'value': exec_region})
+    bare = pod_bare_agents(bare_agents)
+    if bare:
+        devnet.append({'name': 'FLEET_POD_BARE_AGENTS', 'value': ','.join(bare)})
     who = [{'name': 'FLEET_POD_LOGIN', 'value': login}, {'name': 'FLEET_POD_UID', 'value': str(uid)}]
     env = [{'name': 'FLEET_HUB_URL', 'value': hub},
            {'name': 'FLEET_MACHINE_JOIN_FILE', 'value': '/run/fleet-join/machine'},

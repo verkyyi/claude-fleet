@@ -755,6 +755,23 @@ login write its own runtime and without root: a THIRD uid owns it.
   rule is `bin/fleet_exec_region.py`, fleet-lib.sh's `fleet_agent_refused_here`
   for Python. A pod made before its template carried the region gets the env at
   its next relayout; until then it fetches as before.
+  **Plain `codex` there works without a session**: the image's
+  `/usr/local/bin/codex` is the release's `bin/pod-agent/codex`, and on a
+  Codex-only pod (or one whose `FLEET_POD_BARE_AGENTS` names codex — render.py
+  `bare_agents`, the template's `user_pod.bare_agents`: how another person's pod
+  opts in) `/etc/profile.d/fleet-devnet.sh` puts that directory first on every
+  shell's PATH. `bin/fleet-codex-bare.sh` asks the hub for a pass with the pod's
+  node token alone (`fleet-session-cred.sh mint --bare` →
+  `POST /v1/fleet/session-cred/pod`: the hub holds it to a person's own pod, their
+  active login and the pod's providers — Codex only), runs the release's Codex
+  through the proxy's credential-free mirror with `fleet-codex.sh`'s `fleet`
+  provider, and revokes the pass at exit; the pod's proxy renews it mid-run. A
+  refusal or an unreachable hub is one sentence and exit 1 — never OpenAI's
+  sign-in screen. Inside a fleet session, or on any other machine, it runs
+  `tools/bin/codex` untouched (BREAK-IT `pod-bare-codex-login-screen`,
+  `pod-bare-pass-wrong-machine`, `pod-bare-usage-unattributed`,
+  `pod-bare-pass-expired`). The image's link and profile reach a pod with its
+  next image roll; the shim itself with the next release.
 - **The `fleet` container** never seeds (its entrypoint waits for the sidecar's
   `current`, bounded by `FLEET_NODE_SIDECAR_WAIT`). Its daemon restarts when
   `current` no longer names the release it runs — the container, tmux and every

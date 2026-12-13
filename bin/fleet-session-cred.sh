@@ -24,6 +24,13 @@
 #          proxy is not answering (not running, its control socket refused — between
 #          two lives; T914: the only failure a launch waits out) · 1 failed (an
 #          answer: the proxy or the hub said no)
+#   fleet-session-cred.sh mint --bare --provider codex --sid SID
+#        → the same line for an agent started OUTSIDE any session on a person's
+#          own pod (bin/fleet-codex-bare.sh): route central, the pass asked of the
+#          hub with the node token alone (POST /v1/fleet/session-cred/pod — the hub
+#          holds it to the pod, its person and its providers); no FLEET_CRED_PROXY
+#          switch to read (the proxy or nothing). exit 7 the hub refused this
+#          machine / login (its one sentence on stderr) · 6 the proxy · 1 failed
 #   fleet-session-cred.sh revoke --sid SID    at the session's exit: the proxy's
 #                              revoke (or the revoked list when it is down), the
 #                              hub pass's DELETE, the Codex home marked dead
@@ -146,12 +153,15 @@ session_worker() {
   printf '%s' "$j" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("worker_id") or "")' 2>/dev/null
 }
 
-hub_pass() {
-  local a="${FLEET_WORKER_ASSERT:-}"   # a caller that already holds this session's own
-  [ -n "$a" ] || a=$(python3 "$BIN/fleet-mcp.py" --cred assert 2>/dev/null)
-  [ -n "$a" ] || die "central route: this session has no worker assertion (FLEET_WORKER_CRED, a hub) — no pass"
+hub_pass() { # <provider> [bare] — bare: the pod's own ask, no session behind it (no assertion)
+  local a=''
+  if [ "${2:-}" != bare ]; then
+    a="${FLEET_WORKER_ASSERT:-}"   # a caller that already holds this session's own
+    [ -n "$a" ] || a=$(python3 "$BIN/fleet-mcp.py" --cred assert 2>/dev/null)
+    [ -n "$a" ] || die "central route: this session has no worker assertion (FLEET_WORKER_CRED, a hub) — no pass"
+  fi
   local br=''; br=$(hub_broker) || br=''
-  FSC_DIAL="$(hub_internal)" FSC_BROKER="$br" FLEET_WORKER_ASSERT="$a" FSC_PROVIDER="$1" FSC_CONF="$CONF" python3 -I - <<'PY'
+  FSC_DIAL="$(hub_internal)" FSC_BROKER="$br" FLEET_WORKER_ASSERT="$a" FSC_BARE="${2:-}" FSC_PROVIDER="$1" FSC_CONF="$CONF" python3 -I - <<'PY'
 import json, os, re, sys, urllib.parse, urllib.request
 ne = {}
 try:
@@ -179,13 +189,25 @@ if not hub or not tok:
 # fcp-h2 (issue #3698): a pass the relay and the cluster proxy verify themselves;
 # a hub without the relay key (or an older one) answers fcp-h1
 body = json.dumps({"providers": [os.environ["FSC_PROVIDER"]], "kind": "fcp-h2"}).encode()
-req = urllib.request.Request(hub + "/v1/fleet/session-cred", data=body, method="POST", headers={
-    "Authorization": "Bearer " + tok, "X-Fleet-Worker": os.environ["FLEET_WORKER_ASSERT"],
-    "Content-Type": "application/json"})
+bare = os.environ.get("FSC_BARE") == "bare"
+hdr = {"Authorization": "Bearer " + tok, "Content-Type": "application/json"}
+if not bare:
+    hdr["X-Fleet-Worker"] = os.environ["FLEET_WORKER_ASSERT"]
+req = urllib.request.Request(hub + "/v1/fleet/session-cred" + ("/pod" if bare else ""), data=body,
+                             method="POST", headers=hdr)
 try:
     with urllib.request.urlopen(req, timeout=15) as r:
         d = json.loads(r.read() or b"{}")
 except Exception as e:
+    if bare and getattr(e, "code", None) == 403:
+        # the hub's one sentence: not a person's own pod, not their login, not
+        # their pod, not a provider it runs, the switch off — exit 7
+        try:
+            why = json.loads(e.read() or b"{}").get("message") or ""
+        except Exception:
+            why = ""
+        sys.stderr.write("fleet-session-cred: %s\n" % (str(why)[:300] or "the hub refused this machine a pass (403)"))
+        sys.exit(7)
     if getattr(e, "code", None) == 404:
         # not_found: the hub has no fleet of this node behind the session's worker
         # assertion — the session is not registered there (issue #2914: a warm-pool
@@ -240,9 +262,10 @@ PY
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
-provider=claude; sid=''; account=''; chome=''; real=''
+provider=claude; sid=''; account=''; chome=''; real=''; bare=0
 while [ $# -gt 0 ]; do
   case "$1" in
+    --bare)       bare=1; shift ;;
     --provider)   provider="${2:-}"; shift 2 ;;
     --sid)        sid="${2:-}"; shift 2 ;;
     --account)    account="${2:-}"; shift 2 ;;
@@ -255,13 +278,16 @@ done
 case "$cmd" in
   on) [ "$(switch)" = 1 ] ;;
   mint)
-    [ "$(switch)" = 1 ] || exit 3
+    [ "$bare" = 1 ] || [ "$(switch)" = 1 ] || exit 3
     sid_ok "$sid" || die "mint: --sid NAME ([A-Za-z0-9._-])" 2
     case "$provider" in claude|codex|deepseek) ;; *) die "mint: --provider claude|codex|deepseek" 2 ;; esac
     port=$(FLEET_CRED_PROXY=1 bash "$PROXY" ensure 2>/dev/null) && [ -n "$port" ] \
       || die "the credential proxy is not running and would not start (logs/cred-proxy.log)" 6
     route=''
-    if [ "$provider" = deepseek ]; then
+    if [ "$bare" = 1 ]; then
+      # no session behind it (bin/fleet-codex-bare.sh): the hub's pod pass, central
+      route=central
+    elif [ "$provider" = deepseek ]; then
       # DeepSeek (task J7BN, P0) is central only: no machine holds its key, so the
       # session always borrows a hub pass, whatever this machine's trust says
       route=central
@@ -278,8 +304,8 @@ case "$cmd" in
     fi
     wid=''; [ "$route" = central ] || wid=$(session_worker)   # central: the cluster proxy's to meter
     if [ "$route" = central ]; then
-      row=$(hub_pass "$provider"); hrc=$?
-      [ "$hrc" = 0 ] || exit $(( hrc == 5 ? 5 : 1 ))
+      if [ "$bare" = 1 ]; then row=$(hub_pass "$provider" bare); else row=$(hub_pass "$provider"); fi; hrc=$?
+      case "$hrc" in 0) ;; 5|7) exit "$hrc" ;; *) exit 1 ;; esac
       rec_set "$sid" hub_id "${row%%	*}"
       cred="${row#*	}"
       # the machine's shared proxy (issue #2217) serves every login on one port:

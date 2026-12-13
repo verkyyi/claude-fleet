@@ -103,6 +103,8 @@ FLEET_CONTROL_MODEL                handoff: the model a hub-placed start was cre
 FLEET_DISK_PRIVATE_OFF             seam: set = count every file at its allocated blocks, as du (fleet_disk_private.py, disk-private-selftest.sh)
 FLEET_EXEC_REGION                  handoff: the pod's execution region, render.py → the pod env; cn = a mainland pod where fleet-claude.sh starts only a DeepSeek profile and fleet-codex.sh refuses (J7BN P1); cn-codex = Codex through the central route, fleet-claude.sh and the spawners start no Claude (fleet_agent_refused_here)
 FLEET_DEVNET_ENV                   path: the pod devnet env file fleet-node-linux.py writes (/etc/fleet-devnet.env), read for FLEET_EXEC_REGION by fleet-lib fleet_exec_region and for HTTPS_PROXY by fleet-cred-proxy.py (FQAR)
+FLEET_CODEX_SESSION_CRED           handoff: a Codex session's pass, read by name by its `fleet` provider (env_key); fleet-codex-bare.sh passes `codex` straight through when a session's is already in the environment
+FLEET_CODEX_BARE_SID               handoff: the sid of a bare run on a person's own pod (fleet-codex-bare.sh) — a `codex` its own shell starts mints its own pass instead of passing through
 FLEET_CLIENT_REHOMED               handoff: the home the thin loop gave up on (换家), set on the attach command for the new home, whose top line says so (fleet-thin.py → fleet-remote-view.sh, T690)
 FLEET_DEFER_ASKS                   knob: 0 = a fresh record's asks hold the window as every other start's do (T992)
 FLEET_DELIVER_HELD                 handoff: the one held delivery code, from the generated agent adapter table (bin/fleet-agent-adapter.sh, T626)
