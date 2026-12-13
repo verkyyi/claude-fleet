@@ -48,6 +48,11 @@ itself raises first is an error too. Each is `fleet_worker_life.py busy` exit 2,
 `@cc_agent` codex + (no launcher pid, or one the live table does not hold) is
 answered «not busy» here with no process (native_gone; the selftest pins the four
 functions' text and holds the answer to the real one).
+fleet_window_bg_busy's acknowledged-park rule (@parked + @park_held, no wake or
+start in flight, no agent under the pane ⇒ «not busy») belongs to its reap form
+only. `bg` here asks without <reap>, and a native `bg` is handed to
+fleet_window_reeval as `reap`, whose own reap call applies the rule — nothing to
+mirror here.
 
 Asked lazily, one window at a time, so child_busy's own @bg_stale stamp lands
 where it did — right before that window's write, not before every window's:

@@ -78,7 +78,7 @@ pin() {    # <what> <pinned> <now>
 }
 pin "fleet_window_wait" 412420548:916 "$(body fleet_window_wait | sum)"
 pin "fleet_window_loop" 4050381727:513 "$(body fleet_window_loop | sum)"
-pin "fleet_window_bg_busy" 928923116:1604 "$(body fleet_window_bg_busy | sum)"
+pin "fleet_window_bg_busy" 3658554955:1891 "$(body fleet_window_bg_busy | sum)"
 pin "fleet_window_tool_busy" 2789776465:1833 "$(body fleet_window_tool_busy | sum)"
 pin "fleet_window_human" 1959305708:1466 "$(body fleet_window_human | sum)"
 pin "fleet_window_reeval" 3165404850:1863 "$(body fleet_window_reeval | sum)"
