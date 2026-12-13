@@ -2395,8 +2395,21 @@ fleet_server_down() {
       printf "fleet %s's tmux server is wedged (server exited unexpectedly)\n" "$1" ;;
     *"can't find session"*)
       printf "fleet %s's tmux server has no session %s\n" "$1" "$1" ;;
+    # no tmux at all on this PATH (a non-login ssh: /usr/bin:/bin, the brew one
+    # not on it) — say THAT, never a silent «up»
+    *'command not found'*|*tmux*'not found'*)
+      printf 'tmux not found on PATH (%s)\n' "$PATH" ;;
     *) return 1 ;;
   esac
+}
+# fleet_tmux_said <file> → the last line a failed tmux call wrote to stderr, one
+# line, bash's «<script>: line N: » prefix taken off (`tmux: command not found`);
+# nothing when it said nothing. A refusal carries it, so its words say why.
+fleet_tmux_said() {
+  local l
+  l=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -n 1 | tr '\t\r' '  ')
+  case "$l" in *': line '[0-9]*': '*) l=${l#*: line [0-9]*: } ;; esac
+  printf '%s' "$l"
 }
 # fleet_socket_heal <label> → when wedged, remove the socket so the next tmux call
 # starts a fresh server, print ONE line saying so (the caller routes it: stderr or

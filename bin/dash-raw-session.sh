@@ -402,6 +402,11 @@ fi
 # shellcheck source=/dev/null
 . "$BIN/fleet-lib.sh"
 . "$BIN/fleet-ui-lang.sh"   # fleet_ui_fail — the one failure line (issue #1618)
+# A non-login ssh (`fleet claude` from another computer, over fleet-thin.py --run)
+# hands this a bare /usr/bin:/bin — no /opt/homebrew/bin, so every bare `tmux`
+# below was «command not found». The tools' dirs, appended (fleet_path_fill: a
+# PATH that already finds tmux is unchanged); every child inherits it.
+PATH=$(fleet_path_fill); export PATH
 # The agent file is on this machine — unless the release ships it (the core's or a
 # plugin's, e.g. epic-driver), then every machine has it and the hub may place it
 # (T672, T742: fleet_agent_file_travels).
@@ -1352,13 +1357,17 @@ fi
   if [ -n "$EXECUTION" ]; then
     python3 "$BIN/fleet_task_execution.py" reserve-window --snapshot "$EXECUTION" || exit 2
   fi
-  win=$(TM new-window -d -P -F '#{window_id}' -t "$SESS:" -n "$name" -c "$wt" "$stamp$launch; exec \$SHELL") \
+  # tmux's own words go into the refusal too (`tmux: command not found` says it all)
+  _nwe=$(mktemp "${TMPDIR:-/tmp}/raw-nw.XXXXXX" 2>/dev/null) || _nwe=''
+  win=$(TM new-window -d -P -F '#{window_id}' -t "$SESS:" -n "$name" -c "$wt" "$stamp$launch; exec \$SHELL" 2>"${_nwe:-/dev/null}") \
     || { raw_fill_stop
          [ "$NOREPO" = 1 ] || [ -n "$WT_ARG" ] || fleet_scratch_free "$MAIN" "$slug" "$wt"
          # Say WHY when it is the server (issue #2477): the line rides into
          # the hub's DECLINED / UNKNOWN answer as the refusal.
          _why=''; _down=$(fleet_server_down "$SESS") && _why=" — $_down"
-         refuse "raw: new-window failed in $SESS$_why"; exit 1; }
+         _said=''; [ -z "$_nwe" ] || { _said=$(fleet_tmux_said "$_nwe"); cat "$_nwe" >&2; rm -f "$_nwe"; }
+         refuse "raw: new-window failed in $SESS$_why${_said:+ — $_said}"; exit 1; }
+  [ -z "$_nwe" ] || { cat "$_nwe" >&2; rm -f "$_nwe"; }
 # a fresh record's asks, answered beside the window (DEFER): a "no" takes it back
 if ! late_wait; then
   fleet_win_retire "$win" "$SOCK" spawn-failed 2>/dev/null
