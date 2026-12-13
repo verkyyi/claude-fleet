@@ -700,7 +700,7 @@ one-off drill / audit records do not go in the repo (issue #3576).
   `selftest-shadow-root.sh`, `.github/workflows/selftests*.yml`, the PR plan
   `ci-plan.sh` + `ci.yml`, the drill selector `fleet-break-it-select.py` and
   `fleet-break-it-part.py`) or an unresolvable base falls back to the full suite.
-  **The PR gate takes the main BREAK-IT selftest by drill** (`--by-drill`: plan,
+  **The PR gate takes the main BREAK-IT selftest by drill** (`--by-drill`: ci.yml's plan,
   record and shards): a changed file reaches the drills whose body, doc comment,
   helper or header-table entry names it, a BREAK-IT row or durations row its drill,
   and each drill its one part (`fleet-break-it-selftest.sh#K`, 36 parts); top-level
@@ -714,7 +714,7 @@ one-off drill / audit records do not go in the repo (issue #3576).
   task-acceptance, browser-attachment, web-*), and shellcheck lints only the
   `*.sh` a PR touches (`bin/ci-shellcheck.sh --changed`, the whole tree nightly).
   **The PR gate is as wide as its selection, and the train reuses it** (issue
-  #4794): selftests.yml's `plan` job sizes the shards by `fleet-train-plan.sh`
+  #4794): ci.yml's `plan` job sizes the shards by `fleet-train-plan.sh`
   (1..18, ~3 min a shard) and uploads `selftests-selection` (the merge tree, base,
   head, the tests selected); the train's `bin/fleet-train-reuse.sh` skips
   (`run-selftests.sh --proven`, `REUSED …`) a test a merged PR's green run tested

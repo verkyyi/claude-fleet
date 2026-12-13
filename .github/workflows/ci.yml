@@ -9,7 +9,11 @@ name: CI
 #               for Go the four blocks: shared ⇒ all, agent ⇒ agent + e2e,
 #               hub ⇒ hub + e2e, e2e ⇒ e2e, narrowed to the packages whose test
 #               binary depends on a changed one). Unsure ⇒ run. The record is the
-#               `ci-plan` artifact (each check, run or not, and why).
+#               `ci-plan` artifact (each check, run or not, and why). When the
+#               selftests are selected it also sizes their shards
+#               (bin/fleet-train-plan.sh) and records `selftests-selection` — in
+#               this job, not a `selftests / plan` job of their own, so the first
+#               shard starts one job hop (~20 s) sooner.
 #   <check>     each check is its workflow, called here (`workflow_call`) only when
 #               the plan says so; a check not called reads `skipped`. Each workflow
 #               keeps its own schedule / dispatch for the nightly and by hand.
@@ -17,8 +21,9 @@ name: CI
 #               selftest shards) of THIS repo's own PRs run on the Shenzhen
 #               cluster's fleet-ack when the repo variable FLEET_PR_RUNNER names it
 #               and the cluster said «up» within 30 minutes (fleet-ack-status.yml's
-#               cache; bin/fleet-train-runner.sh pr-pick — issue #4821); a fork's PR,
-#               a stale or «down» word, or no variable ⇒ ubuntu-24.04 as before.
+#               cache, refreshed on every CI request and by each train's pick;
+#               bin/fleet-train-runner.sh pr-pick — issue #4821); a fork's or a
+#               bot's PR, a stale or «down» word, or no variable ⇒ ubuntu-24.04.
 #               The plan job's `runs_on` output; the Postgres leg stays on GitHub
 #               (its service container needs Docker, which the runner pod has not).
 #   CI 结论     needs every job above, runs always: the plan must succeed, a check
@@ -79,10 +84,16 @@ jobs:
       go_pkgs_hub: ${{ steps.plan.outputs.go_pkgs_hub }}
       go_pkgs_e2e: ${{ steps.plan.outputs.go_pkgs_e2e }}
       runs_on: ${{ steps.where.outputs.pr_runs_on }}
+      selftest_shards: ${{ steps.stplan.outputs.pr_shards }}
+      selftest_step_minutes: ${{ steps.stplan.outputs.pr_step_minutes }}
+      selftest_job_minutes: ${{ steps.stplan.outputs.pr_job_minutes }}
     steps:
+      # every commit (the merge base and --changed need the history), only this
+      # tree's files: blobless — an older file's contents are fetched when a diff asks
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          filter: blob:none
       # Go only when the change reaches tokenledger/ — a PR that does not pays nothing
       # for it (the `go list -test` narrowing needs the toolchain and the modules)
       - name: touches Go?
@@ -111,6 +122,45 @@ jobs:
       - name: bin/ci-plan.sh all
         id: plan
         run: bash bin/ci-plan.sh all "origin/${{ github.base_ref }}" --out ci-plan.txt
+      # The selftests' width and record (issue #4794), folded in from selftests.yml's
+      # old `plan` job: how wide the shards run follows the selection's recorded cost
+      # (bin/fleet-train-plan.sh, the train's planner: ≤ ~3 minutes a shard, 1..18
+      # wide), and `selftests-selection` (the merge tree tested, its base and head,
+      # the tests selected) is what the release train reuses (bin/fleet-train-reuse.sh,
+      # which downloads it from this run by name).
+      - name: fleet-train-plan.sh
+        id: stplan
+        if: steps.plan.outputs.selftests == 'true'
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          {
+            echo "### 预测（\`--changed ${BASE}\`，按 bin/selftest-durations.txt）"
+            echo "| 段 | 选中 | 宽 | 最重一片 | 每次上限 | 步骤 |"
+            echo "|---|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          bash bin/fleet-train-plan.sh --base "$BASE" --prefix pr --min 1 --max 18 --target 180 --by-drill
+      - name: record the selection
+        if: steps.plan.outputs.selftests == 'true'
+        env:
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          set -eo pipefail
+          # the event's merge commit: HEAD^1 the base it merged, HEAD^2 the PR head
+          {
+            echo "commit $(git rev-parse HEAD)"
+            echo "tree $(git rev-parse 'HEAD^{tree}')"
+            echo "base $(git rev-parse 'HEAD^1')"
+            echo "head $(git rev-parse 'HEAD^2')"
+            (cd bin && FLEET_HEAVY=0 bash run-selftests.sh --changed "$BASE" --by-drill --list-only) | sed 's/^/test /'
+          } > selection.txt
+          echo "recorded $(grep -c '^test ' selection.txt || true) selected test(s) on tree $(git rev-parse --short 'HEAD^{tree}')"
+      - if: steps.plan.outputs.selftests == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftests-selection
+          path: selection.txt
+          retention-days: 14
       # Where the heavy checks run (issue #4821): the cluster's last word, left by
       # fleet-ack-status.yml on master — the newest cache of that prefix
       - name: the cluster's last word
@@ -128,9 +178,11 @@ jobs:
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           bash bin/fleet-train-runner.sh pr-pick --status fleet-ack-status.txt \
-            --head-repo "$HEAD_REPO" --fork "$HEAD_FORK" --base "$BASE_REF" 2> where.err
+            --head-repo "$HEAD_REPO" --fork "$HEAD_FORK" --base "$BASE_REF" \
+            --author "$PR_AUTHOR" --actor "$GITHUB_ACTOR" 2> where.err
           cat where.err
           echo "### $(cat where.err)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -145,6 +197,9 @@ jobs:
     uses: ./.github/workflows/selftests.yml
     with:
       runs_on: ${{ needs.plan.outputs.runs_on || 'ubuntu-24.04' }}
+      shards: ${{ needs.plan.outputs.selftest_shards }}
+      step_minutes: ${{ needs.plan.outputs.selftest_step_minutes }}
+      job_minutes: ${{ needs.plan.outputs.selftest_job_minutes }}
   shellcheck:
     needs: plan
     if: needs.plan.outputs.shellcheck == 'true'

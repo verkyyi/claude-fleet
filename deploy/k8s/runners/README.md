@@ -69,8 +69,9 @@ fleet-ack runner (night, the set scaled to 0, the controller down, no token) ⇒
 The PR gate's heavy checks — tokenledger's lint / `-race` tests / cross-compile and
 the selftest shards — run here for a PR whose head is a branch of THIS repo (never
 a fork's) when the repo variable `FLEET_PR_RUNNER=fleet-ack` asks and
-`fleet-ack-status.yml` (every 10 minutes on master, environment `fleet-ack-probe`)
-said «up» within 30 minutes; otherwise `ubuntu-24.04` (docs/dev/CI.md, BREAK-IT
+`fleet-ack-status.yml` (on master, environment `fleet-ack-probe`: on every CI request
+from this repo's branches, a best-effort 10-minute schedule, and each release train's
+pick — BREAK-IT `pr-ack-status-starved`) said «up» within 30 minutes; otherwise `ubuntu-24.04` (docs/dev/CI.md, BREAK-IT
 `pr-ack-down`). The scale set must carry `CI_GATE_PR_WORKFLOWS=ci.yml`: the job gate
 then takes a `pull_request` of `ci.yml` only when its event says the head is this
 repo, not a fork, base master, no bot (BREAK-IT `ci-ack-pr-fork`); without it every

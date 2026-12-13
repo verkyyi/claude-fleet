@@ -374,9 +374,26 @@ jobs:
           FLEET_TRAIN_RUNNER_TOKEN: ${{ steps.app.outputs.token }}
           FLEET_TRAIN_GIT_MIRROR: ${{ vars.FLEET_TRAIN_GIT_MIRROR }}
         run: |
-          bash bin/fleet-train-runner.sh pick 2> pick.err
+          bash bin/fleet-train-runner.sh pick 2> pick.err | tee pick.out
           cat pick.err
           echo "### $(cat pick.err)" >> "$GITHUB_STEP_SUMMARY"
+      # The PR gate reads the cluster's last word from the Actions cache
+      # (fleet-ack-status.yml, ci.yml's pr-pick, issue #4821); GitHub's schedule for
+      # that probe fires a couple of times a day, so every merge's pick leaves the
+      # same word too (BREAK-IT pr-ack-status-starved) — when the PR gate's set is
+      # this one. Red here never holds the train.
+      - name: leave the PR gate the cluster's word
+        if: vars.FLEET_PR_RUNNER != '' && vars.FLEET_PR_RUNNER == vars.FLEET_TRAIN_RUNNER
+        continue-on-error: true
+        run: |
+          { echo "ts=$(date +%s)"; cat pick.out; } > fleet-ack-status.txt
+          cat fleet-ack-status.txt
+      - if: vars.FLEET_PR_RUNNER != '' && vars.FLEET_PR_RUNNER == vars.FLEET_TRAIN_RUNNER
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: fleet-ack-status.txt
+          key: fleet-ack-status-${{ github.run_id }}-${{ github.run_attempt }}-train
 
   linux:
     name: Linux

@@ -3,7 +3,8 @@
 # fleet-train-runner.sh lost    [--repo <owner/name>] [--run <id>] [--prefix <job name>]
 # fleet-train-runner.sh is-lost [--repo <owner/name>] --job <id>
 # fleet-train-runner.sh pr-pick [--runner <name>] [--repo <owner/name>] --head-repo <owner/name>
-#                               --fork true|false [--base <ref>] [--status <file>] [--max-age <secs>]
+#                               --fork true|false [--base <ref>] [--author <login>] [--actor <login>]
+#                               [--status <file>] [--max-age <secs>]
 #   — where one release train runs its Linux half (issue #3864, EPIC #3863 C1).
 #
 # pick (the train's `board` job): the Shenzhen cluster's fleet-ack runners when the
@@ -54,8 +55,13 @@
 #   on our runners), its base is master (--base: the runners' job gate,
 #   bin/fleet-ci-job-gate.sh, refuses any other base — a stacked PR on a branch
 #   was sent there and every heavy job died «refused: pull request base …»
-#   before a step) and the status is fresh (≤ --max-age, 1800 s) and «up»;
-#   otherwise ubuntu-24.04 and the why says which. No variable ⇒ nothing read.
+#   before a step), neither the PR's author (--author) nor the actor (--actor) is
+#   a `[bot]` (the job gate refuses those too) and the status is fresh (≤ --max-age,
+#   1800 s) and «up»; otherwise ubuntu-24.04 and the why says which — at once, no
+#   runner is waited for. No variable ⇒ nothing read. The status goes stale when
+#   nobody asks: fleet-ack-status.yml asks on a schedule (best-effort on GitHub —
+#   a couple of times a day), on every PR gate requested, and the release train's
+#   pick leaves the same word (BREAK-IT pr-ack-status-starved).
 #   Prints (and to $GITHUB_OUTPUT): pr_runs_on · pr_where · pr_why.
 #
 # gh reads $GH_TOKEN; $FLEET_TRAIN_GH is a test seam for the gh command.
@@ -142,6 +148,7 @@ else:
 
 pr_pick() {
   local runner=${FLEET_PR_RUNNER:-} repo=${GITHUB_REPOSITORY:-} head='' fork='' stfile='' maxage=1800 base=master
+  local author='' actor=''
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --runner)    shift; runner="${1:-}" ;;
@@ -149,6 +156,8 @@ pr_pick() {
       --head-repo) shift; head="${1:-}" ;;
       --fork)      shift; fork="${1:-}" ;;
       --base)      shift; base="${1:-}" ;;
+      --author)    shift; author="${1:-}" ;;
+      --actor)     shift; actor="${1:-}" ;;
       --status)    shift; stfile="${1:-}" ;;
       --max-age)   shift; maxage="${1:-}" ;;
       *) die "pr-pick: unknown argument $1" ;;
@@ -167,6 +176,8 @@ pr_pick() {
     why="不是本仓库自己的分支（head ${head:-?}, fork ${fork:-?}）：自建机器不跑外来的代码"
   elif [ "$base" != master ]; then
     why="叠在分支 ${base:-?} 上的 PR：自建机器的任务门只收合进 master 的 PR，退回 GitHub"
+  elif case "$author $actor" in *'[bot]'*) true ;; *) false ;; esac; then
+    why="机器人的 PR（author ${author:-?}, actor ${actor:-?}）：自建机器的任务门不收机器人，退回 GitHub"
   elif [ -z "$stfile" ] || [ ! -r "$stfile" ]; then
     why="深圳不可用，退回 GitHub（没有集群的最近状态：fleet-ack-status.yml 没留下缓存）"
   else
@@ -259,6 +270,6 @@ case "$cmd" in
   lost)    lost "$@" ;;
   is-lost) is_lost "$@" ;;
   pr-pick) pr_pick "$@" ;;
-  -h|--help) sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,69p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
   *) die "usage: fleet-train-runner.sh pick|lost|is-lost|pr-pick …" ;;
 esac

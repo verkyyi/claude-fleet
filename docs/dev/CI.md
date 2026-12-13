@@ -14,7 +14,7 @@
 
 拿不准就跑：base 解析不了、git 或 `go list` 出错、`tokenledger/` 下认不出的路径、改了 `bin/ci-plan.sh` 或 `ci.yml` 本身——一律全跑（EPIC #4810 共同约定 7）。
 
-主 BREAK-IT 自测（`fleet-break-it-selftest.sh`，36 片、全部约 1400 s）在 PR 上按演练挑片（`run-selftests.sh --changed <base> --by-drill`，plan / 记录 / 分片三处一样）：改到的文件只选点名它的演练（演练本体、它上面的注释、它调的帮手、头部表里它那一行）所在的片，BREAK-IT 行 / 耗时行改了选那个演练的片，顶层代码选全部片；选法对照主文件自己 `BREAK_LIST=1` 的切片，不一致就红（BREAK-IT `breakit-drill-unselected`）。表 ⇔ 演练的锁步检查是 `fleet-break-it-lint-selftest.sh`，每个 PR 都跑。列车、夜里全量不带 `--by-drill`，照旧跑全部片；改了规划器（`run-selftests.sh`、`ci-plan.sh`、`ci.yml`、`selftests*.yml`、`fleet-break-it-select.py` / `-part.py`）跑全量。
+主 BREAK-IT 自测（`fleet-break-it-selftest.sh`，36 片、全部约 1400 s）在 PR 上按演练挑片（`run-selftests.sh --changed <base> --by-drill`，`ci.yml` 的 plan / 记录、`selftests.yml` 的分片三处一样）：改到的文件只选点名它的演练（演练本体、它上面的注释、它调的帮手、头部表里它那一行）所在的片，BREAK-IT 行 / 耗时行改了选那个演练的片，顶层代码选全部片；选法对照主文件自己 `BREAK_LIST=1` 的切片，不一致就红（BREAK-IT `breakit-drill-unselected`）。表 ⇔ 演练的锁步检查是 `fleet-break-it-lint-selftest.sh`，每个 PR 都跑。列车、夜里全量不带 `--by-drill`，照旧跑全部片；改了规划器（`run-selftests.sh`、`ci-plan.sh`、`ci.yml`、`selftests*.yml`、`fleet-break-it-select.py` / `-part.py`）跑全量。
 
 ## 每晚：跳过的有没有漏
 
@@ -101,8 +101,8 @@ pkgs agent: github.com/verkyyi/claude-fleet/tokenledger/agent/cli
 ### 本仓库自己的 PR 上深圳集群（#4821，EPIC #4810 C18）
 
 - **跑哪些**：tokenledger 的 lint、`-race` 测试各片、交叉编译，和自测分片。Postgres 腿留在 GitHub（服务容器要 Docker，runner pod 里没有）。
-- **谁上**：只有 head 是本仓库分支、base 是 master 的 PR（不是 fork；叠在别的分支上的 PR 也不上——任务门只收进 master 的，`pr-pick --base`，BREAK-IT `pr-ack-stacked-base`）；fork 的、机器人的永远在 `ubuntu-24.04`。`ci.yml` 的 plan 里 `bin/fleet-train-runner.sh pr-pick` 决定，输出 `runs_on` 传给两个被调用的工作流；摘要写为什么。
-- **集群在不在**：PR 读不到 runner 列表（runner 应用的密钥只给 master 的环境 `fleet-ack-probe`），所以 `fleet-ack-status.yml` 每 10 分钟在 master 上跑列车同一个 `pick`，把答案（`ts=` + pick 的几行）存进 Actions 缓存 `fleet-ack-status-<run>`；plan 恢复最新那份，30 分钟内说「在」才上 fleet-ack，否则 `ubuntu-24.04`（BREAK-IT `pr-ack-down`）。
+- **谁上**：只有 head 是本仓库分支、base 是 master 的 PR（不是 fork；叠在别的分支上的 PR 也不上——任务门只收进 master 的，`pr-pick --base`，BREAK-IT `pr-ack-stacked-base`）；fork 的、机器人的（`pr-pick --author/--actor`，作者或触发者以 `[bot]` 结尾）永远在 `ubuntu-24.04`。`ci.yml` 的 plan 里 `bin/fleet-train-runner.sh pr-pick` 决定，输出 `runs_on` 传给两个被调用的工作流；摘要写为什么。
+- **集群在不在**：PR 读不到 runner 列表（runner 应用的密钥只给 master 的环境 `fleet-ack-probe`），所以 `fleet-ack-status.yml` 在 master 上跑列车同一个 `pick`，把答案（`ts=` + pick 的几行）存进 Actions 缓存 `fleet-ack-status-<run>`；plan 恢复最新那份，30 分钟内说「在」才上 fleet-ack，否则 `ubuntu-24.04`（BREAK-IT `pr-ack-down`）。**什么时候问**：GitHub 的定时只是尽力而为，`*/10` 实际一天约两次，最近一句永远过期；所以它也挂在每次 PR 门请求上（`workflow_run` 的 CI requested，只算本仓库分支，5 分钟内问过就不问），列车每次合并的 `Linux 选机器` 也存同一句（`fleet-ack-status-<run>-train`）；定时只是空闲时的兜底（BREAK-IT `pr-ack-status-starved`）。闲了 30 分钟以上之后的第一次推送仍可能读到过期、退回 GitHub。
 - **机器那头**：任务开始钩子 `bin/fleet-ci-job-gate.sh` 设了 `CI_GATE_PR_WORKFLOWS=ci.yml` 才收 PR，且从事件文件核对 head 是本仓库、非 fork、base master、作者非 `[bot]`（BREAK-IT `ci-ack-pr-fork`）。镜像就是常驻的 Go 缓存：Go、模块和 `-race` 的编译产物都烤在 `fleet-ci-runner` 里，fleet-ack 上不跑 `setup-go`、不读写 Actions 缓存。
 - **开关**：仓库变量 `FLEET_PR_RUNNER=fleet-ack`；空 ⇒ 什么都不读、全在 `ubuntu-24.04`，和以前一字不差。打开前先把伸缩组换到带新钩子的镜像、加上 `CI_GATE_PR_WORKFLOWS`（`deploy/k8s/runners/README.md`），否则 PR 的 job 会被旧钩子拒掉。
 
