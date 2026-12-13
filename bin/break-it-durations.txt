@@ -38,6 +38,7 @@
 # hub-move-bundle-cut, pod-mem-page-cache-tight: first costs from local PASS wall times (#5789), until the next CI refresh.
 # svc-standing-deepseek-unasked: first cost from a local PASS wall time (37.8 s, ten Go tests incl. both wirings), until the next CI refresh.
 # thin-restart-new-view: first cost from a local PASS wall time, until the next CI refresh.
+# pr-ack-blobless-checkout: first cost from a local PASS wall time, until the next CI refresh.
 0.3 accepted-await-by-number
 1.5 account-adopt-agent-left
 1.6 account-adopt-stuck
@@ -614,6 +615,7 @@
 0.1 pool-usage-node-dropped
 0.1 pool-usage-silent
 0.1 pool-usage-unattributed
+0.3 pr-ack-blobless-checkout
 0.1 pr-ack-down
 0.1 pr-ack-stacked-base
 0.5 pr-infra-retry-hides-red
