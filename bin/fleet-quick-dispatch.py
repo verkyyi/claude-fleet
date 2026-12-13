@@ -311,6 +311,16 @@ def agent_blocked():
         return {}
 
 
+def placed_elsewhere(agent):
+    """This machine never starts `agent` (fleet_agent_allow.placed_elsewhere)."""
+    try:
+        sys.path.insert(0, str(BIN))
+        import fleet_agent_allow
+        return fleet_agent_allow.placed_elsewhere(agent)
+    except Exception:       # unknown: as before
+        return False
+
+
 def agent_missing(view):
     """{agent: why} of the agents a ↵ cannot use: in a 看台, the ones this machine
     lacks, then the ones the admin has not opened to this person (issue #3826 —
@@ -319,7 +329,10 @@ def agent_missing(view):
     if not view:
         return {}
     host = socket.gethostname().split(".")[0]
-    out = {a: tr("dispatch_agent_missing_fmt", host, a) for a in AGENTS if not agent_here(a)}
+    # an agent this machine never starts itself (a Codex-only pod and Claude) is
+    # placed by the hub on another machine: not missing for lacking it here
+    out = {a: tr("dispatch_agent_missing_fmt", host, a) for a in AGENTS
+           if not agent_here(a) and not placed_elsewhere(a)}
     for a in agent_blocked():
         out.setdefault(a, tr("dispatch_agent_blocked_fmt", a.capitalize()))
     return out

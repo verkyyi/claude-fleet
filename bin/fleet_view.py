@@ -3916,25 +3916,52 @@ def view_peers(vid):
     return 0
 
 
-def far_where(target, meta, fleet, here=None):
+def far_where(target, meta, fleet, here=None, wait=0):
     """(machine, login) of a far worker id: the go's meta (the list's), else the
     hub's row for it (global/remote_<fleet>). The login: yours ON THAT MACHINE as
     the hub's account table says (person_login) — "" when it names none or two,
     never this home's own login as a guess and never a session row's os_user, the
-    meta's included (BREAK-IT peer-window-other-login, peer-login-not-from-accounts)."""
+    meta's included (BREAK-IT peer-window-other-login, peer-login-not-from-accounts).
+    `wait` (seconds; None = FLEET_VIEW_FAR_WAIT, 10): how long a worker id no row
+    names yet is read for again — 0, the default, answers at once."""
     m, l = (meta or {}).get("machine") or "", ""
     if not m and fleet:
-        try:
-            for line in (dash_global() / ("remote_" + fleet)).read_text().splitlines():
-                f = line.split(US)
-                if f[0] == "wid:" + target and len(f) > 1:
-                    m = f[1].rstrip("!~")
-                    break
-        except OSError:
-            pass
+        m = far_row_machine(target, fleet)
+        if not m and wait is None:
+            wait = fenv("FLEET_VIEW_FAR_WAIT", 10)
+        if not m and wait and wait > 0:
+            # BREAK-IT view-far-new-unlisted: a session the hub JUST opened on
+            # another machine (`fleet claude` placed there, a home that cannot run
+            # the agent) is not in the hub's rows here yet — the list is asked to
+            # look now and read again for a moment, never 「? 这台还没接上」 at once
+            end = time.monotonic() + wait
+            while not m and time.monotonic() < end:
+                hub_view_request(fleet)
+                time.sleep(0.4)
+                m = far_row_machine(target, fleet)
     if m:
         l = person_login(m, here)
     return m, l
+
+
+def far_row_machine(target, fleet):
+    """The machine the hub's rows here (global/remote_<fleet>) put a worker id on:
+    its own row, else another session of the SAME fleet (the id's UUID before its
+    `/` is one fleet, which lives on one machine) — "" when no row says."""
+    uuid = target.partition("/")[0] if "/" in target else ""
+    by_fleet = ""
+    try:
+        for line in (dash_global() / ("remote_" + fleet)).read_text().splitlines():
+            f = line.split(US)
+            if len(f) < 2 or not f[0].startswith("wid:"):
+                continue
+            if f[0] == "wid:" + target:
+                return f[1].rstrip("!~")
+            if uuid and not by_fleet and f[0].startswith("wid:" + uuid + "/"):
+                by_fleet = f[1].rstrip("!~")
+    except OSError:
+        pass
+    return by_fleet
 
 
 def peer_select(machine, login, sock, target, vid):
@@ -3972,9 +3999,10 @@ def switch_args(client, g, w):
     return ["select-window", "-t", "=%s:%s" % (g, w)]
 
 
-def go_far(vid, fleet, g, target, meta, client, panel_entry=False):
-    """go()'s other-machine half: (method, rc, machine, login, extra)."""
-    m, l = far_where(target, meta, fleet, here_label(view_row(vid)))
+def go_far(vid, fleet, g, target, meta, client, panel_entry=False, wait=0):
+    """go()'s other-machine half: (method, rc, machine, login, extra). `wait`:
+    far_where's, for a session just opened elsewhere (go's `want` / `new`)."""
+    m, l = far_where(target, meta, fleet, here_label(view_row(vid)), wait=wait)
     if not m:
         toast(client, say("view_far_fmt", "?"), draw_it=not panel_entry)
         return "far-none", 3, m, l, {}
@@ -3998,12 +4026,18 @@ def go_far(vid, fleet, g, target, meta, client, panel_entry=False):
         t1 = time.monotonic()
         prc = peer_select(m, l, sock, target, vid)
         # 5: the far 看台 is not there yet — the window's pane is attaching right
-        # now (a fresh 看台, a line just back); it is, within moments
-        for _ in range(int(fenv("FLEET_VIEW_PEER_RETRIES", 8))):
-            if prc != 5:
-                break
-            time.sleep(0.15)
+        # now (a fresh 看台, a line just back); it is, within moments. Asked again
+        # FLEET_VIEW_PEER_RETRIES times and for at least FLEET_VIEW_PEER_READY_SECS
+        # (15): the pane reads @peer_want only as it starts a connection, so a
+        # want left for it while that attach is under way is never read — the far
+        # 看台 came up on its last session instead (a home far from that machine:
+        # each ask ~0.6 s, the attach ~5 s; BREAK-IT view-far-new-unlisted)
+        n, ready_by = 0, t1 + fenv("FLEET_VIEW_PEER_READY_SECS", 15)
+        retries = int(fenv("FLEET_VIEW_PEER_RETRIES", 8))
+        while prc == 5 and (n < retries or time.monotonic() < ready_by):
+            time.sleep(0.15 if n < retries else 0.4)
             prc = peer_select(m, l, sock, target, vid)
+            n += 1
         extra["peer_ms"] = round((time.monotonic() - t1) * 1000, 1)
         if prc == 0:
             code, _ = tm(*switch_args(client, g, w) + [";",
@@ -4120,7 +4154,10 @@ def go(qo, vid, target, how="go", client="", meta=None, record=True):
         if rc:
             toast(client, say("view_web_far"))
     elif far:
-        method, rc, fm, fl, extra = go_far(vid, fleet, g, target, meta, client, panel_entry=panel_entry)
+        # a session just opened elsewhere (`--want` from `fleet claude`, ⌘N's
+        # REMOTE) may not be in the hub's rows here yet: waited for, not refused
+        method, rc, fm, fl, extra = go_far(vid, fleet, g, target, meta, client, panel_entry=panel_entry,
+                                           wait=None if how in ("want", "new") else 0)
         meta = dict(meta, machine=fm or meta.get("machine") or "", login=fl or meta.get("login") or "")
     elif not w:
         method, rc = "unavailable", 4
@@ -4435,7 +4472,9 @@ def go_new_road(qo, vid, client="", repo="", agent="", prompt="", draft="", t0="
         # the hub opened it on another machine (T716): the 看台 goes to it there
         if chosen and not prompt:
             new_remember(repo, agent)
-        went = go(qo, vid, far[2].strip(), "new", client)
+        # its machine as the hub said it: the 看台 dials it at once, never waiting
+        # for the hub's rows here to list the new session (BREAK-IT view-far-new-unlisted)
+        went = go(qo, vid, far[2].strip(), "new", client, {"machine": far[1].strip()} if far[1].strip() else None)
         toast(client, say("view_new_remote_fmt", far[1].strip()), "info")
         return 0 if went in (0, 3) else went
     if rc == 0 and re.fullmatch(r"@[0-9]+", w):

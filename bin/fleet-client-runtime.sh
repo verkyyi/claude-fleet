@@ -114,6 +114,9 @@ usage() { sed -n '/^#   fleet-client-runtime.sh --check/,/the list (or writes it
 #     fleet-node-probe.sh (a managed node's, #4886 — fleet-node.sh tests for it)
 #     fleet-hook-conf.sh (hosting config only; fleet-client-place.sh tests for it,
 #     a client-only install uses the environment / hub default instead)
+#     fleet_exec_region.py (a machine's execution region: fleet-client-place.sh
+#     asks it only on a machine with a fleet and no lease — the home's --run —
+#     behind a presence test; a client-only computer never reaches that branch)
 NOT_HERE="fleet-hub-sessions.sh fleet-remote-view.sh fleet-quickopen.py fleet_view.py
   tmux-dashboard-rows.sh fleet_thin_lease.py fleet-window-reap.sh fleet-peerlink.py
   fleet-node-supervisor.py fleet-topbar.py fleet-alerts.sh fleet-orphan-reports.py fleet-view-go.sh
@@ -123,7 +126,8 @@ NOT_HERE="fleet-hub-sessions.sh fleet-remote-view.sh fleet-quickopen.py fleet_vi
   fleet-cred-proxy.sh fleet-credsep.sh fleet-peer-cert.sh fleet_cred_ctl.py
   fleet-node-shell-retire.sh fleet_sidefx.py fleet-browser.sh fleet-control-read.sh
   fleet-node-probe.sh fleet-board-diff.py fleet-hook-conf.sh fleet_reap_notice.py fleet_session_gate.py fleet_id.py
-  fleet_task_control.py fleet-task-record.sh fleet_start_result.py fleet_node_http.py fleet_task_execution.py fleet_task_continuation.py"
+  fleet_task_control.py fleet-task-record.sh fleet_start_result.py fleet_node_http.py fleet_task_execution.py fleet_task_continuation.py
+  fleet_exec_region.py"
 
 check() {
   local list=${1:-$LIST_DEF} man=${2:-$MANIFEST_DEF}

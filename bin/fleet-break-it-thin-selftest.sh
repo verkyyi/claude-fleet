@@ -16,6 +16,14 @@
 #                          the fleet container, the client in the sshd container) —
 #                          with the attach's FIFO the line goes there, never to a tty;
 #                          without one nothing is written, and the row still moves on
+#   view-far-new-unlisted  bin/fleet_view.py go_far / go_new_road: a session the
+#                          hub just opened on another machine, not in the hub's
+#                          rows here yet — dialled once the row comes (or at once
+#                          by its fleet UUID, or by ⌘N's REMOTE machine), never
+#                          「? is not connected yet」 on the home's shell
+#   view-new-agent-not-here  bin/fleet_agent_allow.py / fleet-quick-dispatch.py on
+#                          a Codex-only pod: Claude is offered in ⌘P's 新会话, not
+#                          greyed by the hub's verdict for this machine
 #   open-via-home-lost     bin/fleet-open.sh (issue #3538): the person watches this
 #                          machine's session through ANOTHER machine's 看台 (经 mac-d);
 #                          the open goes to that home (--from-peer, FLEET_OPEN_RELAY_CMD
@@ -631,6 +639,106 @@ drill_view_first_frame_hub_slow() {
   out=$(bash "$BIN/fleet-view-hub-fresh-selftest.sh" F 2>&1) || { WHY=$(printf '%s\n' "$out" | grep -m1 FAIL); return 1; }
   SECS=$(since "$t0")
   WHAT="入口清单过期、没有刷新循环、入口要 6 秒才答：⌘P 照缓存 1.5 秒内画出第一帧，入口在后台被问到"
+}
+
+drill_view_far_new_unlisted() {
+  CAP=12  # the hub's rows catch up in a beat or two, the far 看台 in a few more
+  local t0 d out u=7a7a7a7a-0000-4000-8000-00000000000a
+  d=$(mktemp -d /tmp/vfn.XXXXXX); d=$(cd "$d" && pwd -P); printf '%s\n' "$d" >> "$WORK/thin-boxes"
+  mkdir -p "$d/t/.claude-dash/global" "$d/conf/peerlink"
+  printf '{"ts":%s,"peers":[],"accounts":[{"hostname":"mac-a","login":"bob"}]}\n' "$(date +%s)" > "$d/conf/peerlink/peers.json"
+  # the hub's rows here: the home's own sessions only — the one `fleet claude` just
+  # opened on mac-a is not in them yet (on a pod home: 5 s behind, live 2026-12-13)
+  printf '#me\037pod\n' > "$d/t/.claude-dash/global/remote_fleet"
+  t0=$(now)
+  out=$(env -u FLEET_C -u FLEET_STATUS_G TMPDIR="$d/t" FLEET_CONF_DIR="$d/conf" FLEET_PEERLINK_HOME=pod FLEET_UI_LANG=en \
+    FLEET_VIEW_FAR_WAIT=5 python3 - "$BIN" "$u" "$d/t/.claude-dash/global/remote_fleet" <<'PY'
+import importlib.util, sys, threading, time
+s = importlib.util.spec_from_file_location("fleet_view", sys.argv[1] + "/fleet_view.py"); v = importlib.util.module_from_spec(s)
+sys.path.insert(0, sys.argv[1]); s.loader.exec_module(v)
+u, rows = sys.argv[2], sys.argv[3]
+calls, said = [], []
+v.tm = lambda *a, **k: (calls.append(a), (0, "@9" if a[:1] == ("new-window",) else ""))[1]
+v.toast = lambda client, text, *a, **k: said.append(text)
+v.view_row = lambda vid: {"node": "pod", "fuid": "home-uuid"}
+def dialled():
+    return ",".join(a[-1].split(" pane ", 1)[-1] for a in calls if a[:1] == ("new-window",)) or "-"
+# 1. `--want` (attach --thin → go … --how want): the row lands 1.5 s later
+def later():
+    time.sleep(1.5)
+    with open(rows, "a") as f:
+        f.write("wid:%s/fid-1\x1fmac-a\x1fonline\x1f\x1f\x1fworking\x1fclaude\n" % u)
+threading.Thread(target=later, daemon=True).start()
+t = time.monotonic()
+m, rc = v.go_far("v1", "fleet", "fleet@view-v1", u + "/fid-1", {}, "", wait=None)[:2]
+print("want:", m, rc, dialled(), round(time.monotonic() - t, 1), "|".join(said))
+# 2. a second new session of that same fleet: its UUID's row answers at once
+calls[:], said[:] = [], []
+t = time.monotonic()
+m, rc = v.go_far("v2", "fleet", "fleet@view-v2", u + "/fid-2", {}, "", wait=None)[:2]
+print("same-fleet:", m, rc, dialled(), round(time.monotonic() - t, 1), "|".join(said))
+# 4. the peer window is already there (made by view-peers at the attach), its pane
+#    still attaching the far 看台: the far end says 5 (not there yet) for 5 s —
+#    the go asks again until it is, never leaving a @peer_want the pane already passed
+calls[:], said[:] = [], []
+v.peer_windows = lambda fleet, vid: {"mac-a@bob": ("@7", "")}
+pl = v.peerlink(); pl.up_sock = lambda m, l: "/tmp/sock"
+t_ready = time.monotonic() + 5
+v.peer_select = lambda m, l, sock, target, vid: (time.sleep(0.3), 5 if time.monotonic() < t_ready else 0)[1]
+m, rc = v.go_far("v4", "fleet", "fleet@view-v4", u + "/fid-1", {}, "", wait=None)[:2]
+wants = [a for a in calls if "@peer_want" in a and "-u" not in a]
+print("attaching:", m, rc, "want-left" if wants else "no-want-left")
+# 3. ⌘N's REMOTE (go_new): the machine rides the go — no row read at all
+went = []
+v.view_fleet = lambda vid, row=None: "fleet"
+v.go = lambda qo, vid, target, how="go", client="", meta=None, record=True: (went.append((target, how, meta)), 0)[1]
+v.new_agent = lambda fleet, vid: ("", "")
+v.new_authority = lambda *a, **k: ""
+import os
+os.environ["FLEET_VIEW_NEW_CMD"] = "sh -c \"printf 'REMOTE\\\\tmac-b\\\\tbbbb/fid-9\\\\t@4\\\\n'\" seam"
+rc = v.go_new_road(None, "v3", "", "", "claude")
+print("new:", rc, went)
+PY
+)
+  case "$out" in *"want: far-none"*|*"want: "*"? is"*) WHY="a session just opened on mac-a, not in the hub's rows yet: the 看台 gave up at once ($out)"; return 1 ;; esac
+  printf '%s\n' "$out" | grep -q '^want: peer-wait 3 mac-a bob v1 ' \
+    || { WHY="--want: the 看台 did not dial mac-a@bob once its row came: $out"; return 1; }
+  printf '%s\n' "$out" | grep -q '^same-fleet: peer-wait 3 mac-a bob v2 0\.[0-4] ' \
+    || { WHY="a second session of the same fleet (its UUID known) was not dialled at once: $out"; return 1; }
+  printf '%s\n' "$out" | grep -q '^attaching: peer-select 0 no-want-left' \
+    || { WHY="the far 看台 still attaching: the go left a @peer_want the pane never reads (it lands on its last session): $out"; return 1; }
+  printf '%s\n' "$out" | grep -q "^new: 0 \[('bbbb/fid-9', 'new', {'machine': 'mac-b'})\]" \
+    || { WHY="⌘N's REMOTE did not hand its machine to the go: $out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="家机器（pod）上 fleet claude / ⌘P 新会话由入口开到 mac-a：会话还不在本机的入口清单里，看台不再当场说「? 还没接上」留在家的命令行——⌘N 的 REMOTE 带着机器名去拨；--want 先按同一 fleet UUID 认机器，认不出就让清单马上去问、等它出现（FLEET_VIEW_FAR_WAIT），出现就拨 mac-a@bob；那台的看台还在连（每问一次 0.6 秒、要 5 秒）时一直问到它在（FLEET_VIEW_PEER_READY_SECS），不留一个窗格已经读过的 @peer_want"
+}
+
+drill_view_new_agent_not_here() {
+  CAP=4
+  local t0 out
+  t0=$(now)
+  # a Codex-only pod (FLEET_EXEC_REGION=cn-codex): the hub's verdict for THIS
+  # machine leaves no Claude subscription (fleet.cred_pod_providers=codex) — that
+  # is the machine's own rule, not the person's: ⌘P's 新会话 must still offer Claude
+  # (its start goes to the hub's placement), and not grey it for a missing binary
+  out=$(env FLEET_EXEC_REGION=cn-codex FLEET_AGENTS_BLOCKED=claude FLEET_DISPATCH_AGENTS_HERE=codex FLEET_UI_LANG=en \
+    python3 - "$BIN" <<'PY'
+import importlib.util, sys
+sys.path.insert(0, sys.argv[1])
+s = importlib.util.spec_from_file_location("fqd", sys.argv[1] + "/fleet-quick-dispatch.py"); q = importlib.util.module_from_spec(s)
+s.loader.exec_module(q)
+import fleet_agent_allow
+print("blocked=%s missing=%s" % (",".join(sorted(fleet_agent_allow.blocked())) or "-",
+                                 ",".join(sorted(q.agent_missing("fleet@view-v1"))) or "-"))
+PY
+)
+  [ "$out" = "blocked=- missing=-" ] || { WHY="a Codex-only pod's 新会话 box greys Claude: $out"; return 1; }
+  # anywhere else the hub's verdict stands, as before
+  out=$(env -u FLEET_EXEC_REGION FLEET_DEVNET_ENV=/nonexistent FLEET_AGENTS_BLOCKED=claude FLEET_DISPATCH_AGENTS_HERE=claude,codex \
+    python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import fleet_agent_allow; print(",".join(fleet_agent_allow.blocked()))' "$BIN")
+  [ "$out" = claude ] || { WHY="off a pod the admin's block no longer greys Claude: [$out]"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="Codex-only pod 当家：入口按这台机器答 Claude 没有订阅（pod 只给 Codex）——那是这台机器自己的规矩：⌘P 新会话照样能选 Claude（由入口安排到别的机器），不因为这台没装 claude 而变灰；别的机器上管理员的禁用照旧变灰"
 }
 
 # th_dress — 看台 a and b wear the very top line and message row attach sets (T701)
