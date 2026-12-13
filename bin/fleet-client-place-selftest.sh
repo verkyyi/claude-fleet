@@ -20,6 +20,7 @@
 #      on stderr or to FLEET_PLACE_WHY; one with no placement adds nothing
 #   C. a wrong key / a lease the hub no longer holds → 401 → exit 1, one stderr line
 #   D. degenerate — no hub and no fleet on this computer: the one line
+#      (a hub but no lease: said as no lease — BREAK-IT cli-node-no-lease)
 #      「这台电脑没有 fleet，也连不上入口」, exit 1, nothing asked
 #   E. usage: a bad kind / repo is exit 2
 #   F. a lease the hub no longer holds (issue #2464, e.g. a hub just redeployed):
@@ -222,6 +223,7 @@ st_eq "D: no hub + no fleet line" "这台电脑没有 fleet，也连不上入口
 # a hub but no lease to sign with: the same (nothing asked)
 FLEET_HUB_URL=$HUB FLEET_HUB_TOKEN=tok run "$P" verkyyi/claude-fleet scratch
 st_eq "D: no lease exit" 1 "$RC"
+st_eq "D: …said as no lease, never 连不上入口 (BREAK-IT cli-node-no-lease)" "这台电脑没有 fleet，也没有客户端租约去问入口（先敲 fleet 连上客户端）" "$ERR"
 [ -f "$WORK/log" ] && st_miss "D: a request went out without a lease" "$(cat "$WORK/log")"
 
 printf '%s\n' "$LEASE" > "$FLEET_CLIENT_DIR/client.lease"
@@ -472,6 +474,16 @@ I_MODE=no FLEET_PLACE_RESULT="$WORK/i.json" run "$IB/fleet-client-place.sh" acme
 st_eq "I: a declined start" 5 "$RC"
 st_has "I: …keeps the spawn's reason on its line" "$OUT" "no Codex login"
 CHECKS=$((CHECKS + 1)); [ -s "$WORK/i.json" ] && st_miss "I: a declined start named a window" "$(cat "$WORK/i.json")"
+# another machine with a hub but no lease here (the home's --run): said as no
+# lease (BREAK-IT cli-node-no-lease); with no hub at all, NO_HUB as before
+: > "$WORK/i-args"
+run "$IB/fleet-client-place.sh" - home --agent codex --node far-m9
+st_eq "I: --node elsewhere, hub, no lease: exit 4" 4 "$RC"
+st_has "I: …REFUSED NO_LEASE" "$OUT" "REFUSED NO_LEASE	这台 ($H) 没有客户端租约，入口不替它开到 far-m9"
+CHECKS=$((CHECKS + 1)); case "$OUT$ERR" in *连不上入口*) st_miss "I: no lease said as 连不上入口" "$OUT" ;; esac
+st_eq "I: …nothing started here" "" "$(cat "$WORK/i-args")"
+(unset FLEET_HUB_URL FLEET_HUB_TOKEN; run "$IB/fleet-client-place.sh" - home --agent codex --node far-m9; printf '%s|%s' "$RC" "$OUT" > "$WORK/i.nohub")
+st_eq "I: --node elsewhere, no hub at all: NO_HUB as before" "4|REFUSED NO_HUB	连不上入口，开不到 far-m9；这台 ($H) 可以开" "$(cat "$WORK/i.nohub")"
 mv "$WORK/lease.kept" "$FLEET_CLIENT_DIR/client.lease"
 mv "$FLEET_CLIENT_KEY_FILE" "$WORK/key.kept"
 PYTHONPATH="$WORK/import-guard" I_MODE=scratch run "$IB/fleet-client-place.sh" acme/web scratch --agent codex

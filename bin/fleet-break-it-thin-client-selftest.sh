@@ -46,6 +46,13 @@
 #   thin-first-heals        (issue #4829) no fleet there yet, the hub refuses the
 #                           first session «m1: not ready: creds» three times (the
 #                           machine coming up): waited out, said, then placed
+#   cli-node-no-lease       `fleet --test-identity codex --node m2 "只回复 OK"` on a
+#                           client-only computer, the hub fine: this computer
+#                           takes a lease and places it signed by it — the home's
+#                           lease-less --run (the REAL fleet-client-place.sh in a
+#                           sandbox home: a hub, a fleet, no lease) is never asked;
+#                           asked directly, that home says «no lease», never
+#                           「连不上入口」
 #   thin-home-login-no-fleet  the person's fleet moved to another login on the
 #                           machine (#3049): the hub's home answer names the
 #                           login with the live fleet (Go tests by name, run when
@@ -841,6 +848,62 @@ PLACE
   [ "$(cat "$R/place.n")" = 4 ] || { WHY="asked the hub $(cat "$R/place.n") times, not 4"; tc_done; return 1; }
   tc_done; wait 2>/dev/null
   WHAT="新人的第一个会话：入口三次说「m1: not ready: creds」（机器在起），客户端说「这会自己好，接着等」，第四次放下去，${SECS}s 画出 s1——不再两次就说没开出来"
+}
+
+drill_cli_node_no_lease() {
+  CAP=10   # one lease, one place, one release; then the home's own answer
+  local d t0 f out rc
+  d=$(mktemp -d /tmp/cnl.XXXXXX); d=$(cd "$d" && pwd -P); printf '%s\n' "$d" >> "$WORK/tc-rigs"
+  mkdir -p "$d/client/tmp" "$d/home/conf/fleets/tf" "$d/home/tmp" "$d/hbin"
+  # the home: the real bin, a fleet (its conf + an adapter that records a start),
+  # its hub known, no client lease — what `fleet-thin.py --run` lands on
+  for f in "$BIN"/*; do ln -s "$f" "$d/hbin/"; done
+  rm -f "$d/hbin/fleet-control-read.sh"
+  printf '#!/bin/sh\necho "$*" >> "%s/home-started"\necho @5\n' "$d" > "$d/hbin/fleet-control-read.sh"
+  chmod +x "$d/hbin/fleet-control-read.sh"
+  printf 'FLEET_REPO=acme/web\n' > "$d/home/conf/fleets/tf/conf"
+  cat > "$d/ssh.sh" <<EOF
+#!/bin/bash
+for a in "\$@"; do last=\$a; done
+export HOME="$d/home" XDG_CONFIG_HOME="$d/home/.config" FLEET_CONF_DIR="$d/home/conf" TMPDIR="$d/home/tmp" \
+  FLEET_CLIENT_DIR="$d/home" FLEET_HUB_URL=http://127.0.0.1:9 FLEET_CLIENT_LOG=0
+unset FLEET_CLIENT_KEY_FILE FLEET_CLIENT_LEASE_CMD FLEET_HOME_PLACE_CMD
+eval "\$last"
+EOF
+  printf '#!/bin/sh\nprintf %s\n' "'{\"argv\": [\"bash\", \"$d/ssh.sh\", \"home\"], \"host\": 2, \"route\": \"lan\"}\\n'" > "$d/argv.sh"
+  # this computer's lease (the hub's answer) and the hub's place, as seams
+  cat > "$d/lease.sh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$d/lease.log"
+[ "\$1" = acquire ] || exit 0
+printf 'k\n' > "\$FLEET_CLIENT_KEY_FILE"; printf 'active\tL7\tdev\t\t\n'
+EOF
+  cat > "$d/place.sh" <<EOF
+#!/bin/bash
+echo "\$*|lease=\$(cat "\$FLEET_CLIENT_DIR/client.lease" 2>/dev/null)" >> "$d/place.log"
+printf 'REMOTE m2 op1 done U/f2/scratch-4\tok\n'
+EOF
+  t0=$(now)
+  out=$(env -u FLEET_HUB_URL -u FLEET_HUB_TOKEN -u FLEET_CLIENT_DIR -u FLEET_CLIENT_KEY_FILE \
+          HOME="$d/client" XDG_CONFIG_HOME="$d/client/.config" FLEET_CONF_DIR="$d/client/.config/claude-fleet" \
+          TMPDIR="$d/client/tmp" FLEET_CLIENT_LOG=0 FLEET_REMOTE_BIN="$d/hbin" \
+          FLEET_THIN_ARGV_CMD="sh $d/argv.sh" FLEET_THIN_LOG="$d/thin.log" \
+          FLEET_CLIENT_LEASE_CMD="sh $d/lease.sh" FLEET_HOME_PLACE_CMD="bash $d/place.sh" \
+          FLEET_HOME_THIN_CMD="printf '%s' \"\$1\" > '$d/want'" \
+          sh "$BIN/fleet" --test-identity codex --node m2 只回复 OK 2>&1 </dev/null); rc=$?
+  [ "$rc" = 0 ] || { WHY="fleet --test-identity codex --node m2 exited $rc: $out"; return 1; }
+  [ "$(cat "$d/want" 2>/dev/null)" = U/f2/scratch-4 ] \
+    || { WHY="the 看台 was not sent to the session on m2 (want '$(cat "$d/want" 2>/dev/null)'): $out"; return 1; }
+  grep -q '^- home --agent codex --node m2 --new --body-file .*|lease=L7$' "$d/place.log" 2>/dev/null \
+    || { WHY="not placed under this computer's own lease: $(cat "$d/place.log" 2>/dev/null)"; return 1; }
+  grep -q '^release --lease L7$' "$d/lease.log" 2>/dev/null || { WHY="the lease was not given back: $(cat "$d/lease.log")"; return 1; }
+  [ ! -e "$d/home-started" ] || { WHY="the home opened something: $(cat "$d/home-started")"; return 1; }
+  # the home's own road, asked as before (an older client): a hub there, no lease
+  out=$(bash "$d/ssh.sh" home "bash $d/hbin/fleet-client-place.sh - home --agent codex --node m2" 2>&1); rc=$?
+  case "$out" in *连不上入口*) WHY="the lease-less home still says 连不上入口: $out"; return 1 ;; esac
+  case "$rc|$out" in "4|REFUSED NO_LEASE"*) ;; *) WHY="the lease-less home answered rc $rc: $out"; return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="客户端电脑 fleet --test-identity codex --node m2：本机先拿租约 L7、签名放置、开到 m2 的 U/f2/scratch-4，用完 release；家机器（有入口、没租约）被直接问时答 REFUSED NO_LEASE，不再说「连不上入口」"
 }
 
 drill_thin_home_restart_new_session() {

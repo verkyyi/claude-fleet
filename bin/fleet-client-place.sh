@@ -93,7 +93,10 @@
 # No hub (no URL, or no lease to sign with): on a computer with a fleet, it opens
 # here through the node's own adapter (fleet-control-read.sh — `LOCAL <host>`
 # lines, the same codes); on one without, ONE line —
-# 「这台电脑没有 fleet，也连不上入口」 — and exit 1.
+# 「这台电脑没有 fleet，也连不上入口」 — and exit 1. A hub with no lease here (the
+# home's `fleet-thin.py --run`) is said as that, never as 「连不上入口」: another
+# machine / a --model start is `REFUSED NO_LEASE` (exit 4), no fleet is
+# 「…也没有客户端租约去问入口」 (exit 1) — BREAK-IT `cli-node-no-lease`.
 #
 # FLEET_PLACE_TIMING=<file> (issue #2238): a done start's node timing points —
 # the hub's `timing`, epoch ms — written there as JSON; an older hub or node
@@ -193,8 +196,9 @@ fi
 [ "${#ATTACH[@]}" -eq 0 ] || [ "$KIND" = new ] || [ "$KIND" = scratch ] || { printf 'fleet-client-place: --attach is for new or scratch\n' >&2; exit 2; }
 
 # --- the hub ----------------------------------------------------------------------
-# ask_hub <retry 0|1> — rc 10 = not applicable here (no hub URL, or no lease / key
-# to sign with); rc 11 (only with retry 1) = 401 not your client.
+# ask_hub <retry 0|1> — rc 10 = not applicable here (no hub URL); rc 12 = a hub,
+# but no lease / key to sign with here (the home's `--run` has none); rc 11 (only
+# with retry 1) = 401 not your client.
 ask_hub() {
 FLEET_PLACE_MODELS_ASK="$MODELS_ASK" python3 - "$BIN" "$REPO" "$KIND" "$ISSUE" "$KEY" "$NODE" "$TITLE" "$NAME" "$AGENT" "$REAP" "$BODYF" "$1" "$HOME_ASK" "$NEW" "$TASK" "$VIA" "$DRAFTF" "$MODEL" ${ATTACH[@]+"${ATTACH[@]}"} <<'PY'
 import os, sys
@@ -260,7 +264,25 @@ d = os.environ.get("FLEET_CLIENT_DIR") or os.environ.get("TMPDIR") or "/tmp"
 lease = read(os.path.join(d, "client.lease"))
 akey = read(os.environ.get("FLEET_CLIENT_KEY_FILE") or os.path.join(d, "client.key"))
 if not lease or not akey:
-    sys.exit(10)
+    # no lease to sign with: 12 when there IS a hub (said as that below, never
+    # 「连不上入口」 — BREAK-IT cli-node-no-lease), 10 when there is none
+    # — read where fleet-connect.py's machine_conf_hub / load_hub_conf read, without
+    # loading it (a cold local start stays light, #4430)
+    import json, re
+    _cfg = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
+                        "claude-fleet")
+    _hub = os.environ.get("FLEET_HUB_URL") or ""
+    if not _hub:
+        for _l in read(os.path.join(os.environ.get("FLEET_CONF_DIR") or _cfg, "fleet.conf")).splitlines():
+            _m = re.match(r"\s*(?:export\s+)?FLEET_HUB_URL=(.*)$", _l)
+            if _m:
+                _hub = _m.group(1).split(" #")[0].strip().strip("\"'")
+    if not _hub:
+        try:
+            _hub = (json.loads(read(os.path.join(_cfg, "hub.json")) or "{}") or {}).get("url") or ""
+        except (ValueError, AttributeError):
+            _hub = ""
+    sys.exit(12 if _hub else 10)
 import hashlib, hmac, importlib.util, json, re, subprocess, time, urllib.error, urllib.request
 fc = connect_module()
 # Every answer leaves one line in the client's place.log (issue #2896,
@@ -641,6 +663,8 @@ else
   cat "$ef" >&2 2>/dev/null
 fi
 [ "$ef" = /dev/null ] || rm -f "$ef"
+NOLEASE=''
+[ "$rc" = 12 ] && { NOLEASE=1; rc=10; }
 [ "$rc" = 10 ] || exit "$rc"
 [ -z "$MODELS_ASK" ] || exit 1   # --models: no hub, nothing to offer
 
@@ -662,11 +686,24 @@ plog() {   # <line> <code> — the no-hub answer in place.log (issue #2896)
 }
 SESS=$(fleet_login_fleet 2>/dev/null) || SESS=''
 if [ -z "$SESS" ] || [ ! -f "$BIN/fleet-control-read.sh" ]; then
+  if [ -n "$NOLEASE" ]; then
+    printf '这台电脑没有 fleet，也没有客户端租约去问入口（先敲 fleet 连上客户端）\n' >&2
+    plog $'NOLEASE\t这台电脑没有 fleet，也没有客户端租约去问入口' 1
+    exit 1
+  fi
   printf '这台电脑没有 fleet，也连不上入口\n' >&2
   plog $'NOHUB\t这台电脑没有 fleet，也连不上入口' 1
   exit 1
 fi
 HOST=$(hostname -s 2>/dev/null); HOST=${HOST%%.*}
+if [ -n "$NOLEASE" ] && { [ -n "$MODEL" ] || { [ "$NODE" != auto ] && ! fleet_node_is_self "$NODE"; }; }; then
+  # a hub is there, this computer only holds no lease (the home's `--run` never
+  # does): the hub places for a client's lease — say that, not 「连不上入口」
+  want=${MODEL:+$MODEL 会话}; want=${want:-$NODE}
+  printf 'REFUSED NO_LEASE\t这台 (%s) 没有客户端租约，入口不替它开到 %s：从客户端开（fleet 连上后再开，或 fleet claude|codex --node）\n' "$HOST" "$want"
+  plog "REFUSED NO_LEASE"$'\t'"这台 (${HOST}) 没有客户端租约，入口不替它开到 ${want}" 4
+  exit 4
+fi
 if [ -n "$MODEL" ]; then
   # a DeepSeek session is the hub's to place in its region (task J7BN) — never here
   printf 'REFUSED NO_HUB\t连不上入口：%s 会话只由入口安排到它的区域\n' "$MODEL"
