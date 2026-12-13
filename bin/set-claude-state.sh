@@ -726,8 +726,15 @@ if [ "$sem" != "leave" ] && [ -z "$held" ]; then
     if [ "$src" != classifier ]; then
       case "$sem" in working|done|needs)
         set -- "$@" \; set-window-option -t "$TMUX_PANE" @turn_activity_state "${wstate:-$sem}"
+        # …and not the turn the fleet's own stop cut short: fleet-worker-stop.sh
+        # (archive's stop, a task stop, a move) stamps @wrap_quiet before its
+        # Escape + /exit, and the Stop that interrupt fires is no new activity —
+        # counted, it lands after the archive and the hub un-archives the session
+        # it just hid (an archive that takes two tries). Read by tmux in the same
+        # call, so a stop that begins mid-hook is never missed.
         if [ "$sem" = 'done' ]; then
-          set -- "$@" \; set-window-option -t "$TMUX_PANE" @turn_activity_at "$(date +%s)"
+          set -- "$@" \; if-shell -F -t "$TMUX_PANE" '#{!=:#{@wrap_quiet},1}' \
+            "set-window-option -t '$TMUX_PANE' @turn_activity_at $(date +%s)"
         fi ;;
       esac
     fi
