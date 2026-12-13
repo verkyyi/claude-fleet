@@ -41,7 +41,8 @@
 #                              trusted) — fleet-cred-proxy-selftest.sh leg D2 (#4290)
 #   mac-central-leaks-direct   bin/fleet-cred-proxy.py (Router: the hub's cred_route=central
 #                              sends a trusted machine's every session central, never
-#                              direct / relay) — fleet-cred-proxy-selftest.sh leg D3 (M2 of #5928)
+#                              direct / relay; Tenant.adopt mints a pre-switch session its
+#                              hub pass once) — fleet-cred-proxy-selftest.sh legs D3 + D4 (M2 of #5928)
 #   cred-new-login-unseparated  bin/fleet-login-new.sh (--no-credsep gone, #4675), bin/fleet-credsep.py
 #                              install (conf_ensure: no ~/.config) — issue #4607
 #   cred-existing-unseparated  bin/fleet-credsep.py machine enforce / enforced (human_logins,
@@ -843,16 +844,20 @@ drill_cred_central_trusted_pod() {
 # trust alone, a reachable probe, an old session's local credential — a session
 # would either use a subscription copy the lease is about to prune, or fail on a
 # missing file. Leg D3 drives the real proxy with the hub saying trusted +
-# cred_route=central: central only, no credential file read, a pre-switch session
-# a 403 that says reopen; the key gone → direct again.
+# cred_route=central: central only, no credential file read; the key gone →
+# direct again. Leg D4: a pre-switch session goes on central with a hub pass the
+# proxy minted for it once (no reopen), on direct after a rollback; a forged /
+# expired / revoked credential gets no mint; a failing mint is the old 403.
 drill_mac_central_leaks_direct() {
   CAP=180; local t0
   t0=$(now)
-  suite_holds fleet-cred-proxy-selftest.sh 'pass "D3 trusted + cred_route=central' 'pass "D3 a session from before the switch' \
-    'pass "D3 the lease hand-off (prune) read the route' 'pass "D3 the switch window' || return 1
+  suite_holds fleet-cred-proxy-selftest.sh 'pass "D3 trusted + cred_route=central' \
+    'pass "D3 the lease hand-off (prune) read the route' 'pass "D3 the switch window' \
+    'pass "D4 a session from before the switch goes on central' 'pass "D4 a forged, an expired or a revoked' \
+    'pass "D4 the mint failing' 'pass "D4 after a rollback to direct' || return 1
   suite_holds fleet-cred-shared-selftest.sh 'pass "W route --refresh from alpha' 'pass "W beta'"'"'s lease hand-off' || return 1
   SECS=$(since "$t0")
-  WHAT="可信机器被入口设 cred_route=central：代理只走 central，不走 direct / relay、不读凭据文件；租约交接（prune）先读路由、订阅删掉的窗口里不走本机；切换前的会话（没有 hub 通行证）在选账号之前 403、说要重开；route --refresh 读全机每个登录；去掉设置回到 direct（fleet-cred-proxy-selftest.sh 的 D3 与 fleet-cred-shared-selftest.sh 的 W 真跑，这里按名守住）"
+  WHAT="可信机器被入口设 cred_route=central：代理只走 central，不走 direct / relay、不读凭据文件；租约交接（prune）先读路由、订阅删掉的窗口里不走本机；切换前的会话由代理按 mint 的同一条路代铸一次 hub 通行证、照常走 central（不再 403 重开），回滚后照常走本机凭据；伪造 / 过期 / 吊销的 fcp1. 不代铸，代铸失败仍是原来的 403；route --refresh 读全机每个登录；去掉设置回到 direct（fleet-cred-proxy-selftest.sh 的 D3 + D4 与 fleet-cred-shared-selftest.sh 的 W 真跑，这里按名守住）"
 }
 
 # ---- credsep-warn-cuts-creds (#4623): 2026-10-17, a separated login on one Mac WAS

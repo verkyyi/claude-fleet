@@ -137,20 +137,27 @@ hub_broker() {
 # hub_pass <provider> → "<id>\t<cred>": the node token is read INSIDE python from
 # node.env (never exported, issue #1491) — or, separated, the broker's short-lived
 # fcpn1. pair, only in python's environment; the assertion travels the same way.
-# session_worker → the worker_id this session's own fleet credential names
+# session_worker → "<worker_id>TAB<key>" this session's own fleet credential names
 # (FLEET_WORKER_CRED, verified), or nothing: the proxy reports the session's
-# usage under it, so the hub files it under the session's task (issue #3376).
+# usage under the worker_id, so the hub files it under the session's task (issue
+# #3376) — and should the machine go central while the session runs, the proxy
+# borrows the session's hub pass for that worker_id, named by its key, as this
+# script's central mint would (fleet-cred-proxy.py Tenant.adopt).
 session_worker() {
   [ -n "${FLEET_WORKER_CRED:-}" ] || return 0
-  local j w
+  local j w k=''
   j=$(python3 "$BIN/fleet-mcp.py" --cred check 2>/dev/null) || return 0
   # its worker_id read by the shell (T992: a second interpreter for one field);
   # a shape it does not know is python's
   case "$j" in
-    *'"worker_id": "'*) w=${j#*'"worker_id": "'}; w=${w%%'"'*}
-       case "$w" in *[!A-Za-z0-9/._:-]*) ;; *) printf '%s\n' "$w"; return 0 ;; esac ;;
+    *'"key": "'*) k=${j#*'"key": "'}; k=${k%%'"'*}
+       case "$k" in *[!A-Za-z0-9._:-]*) k='' ;; esac ;;
   esac
-  printf '%s' "$j" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("worker_id") or "")' 2>/dev/null
+  case "$j" in
+    *'"worker_id": "'*) w=${j#*'"worker_id": "'}; w=${w%%'"'*}
+       case "$w" in *[!A-Za-z0-9/._:-]*) ;; *) printf '%s\t%s\n' "$w" "$k"; return 0 ;; esac ;;
+  esac
+  printf '%s' "$j" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); print("%s\t%s" % (d.get("worker_id") or "", d.get("key") or ""))' 2>/dev/null
 }
 
 hub_pass() { # <provider> [bare] — bare: the pod's own ask, no session behind it (no assertion)
@@ -302,7 +309,9 @@ case "$cmd" in
         || die "the proxy did not say which route this machine takes" "$(down_rc "$prc")" ;;
     esac
     fi
-    wid=''; [ "$route" = central ] || wid=$(session_worker)   # central: the cluster proxy's to meter
+    wid=''; wkey=''; [ "$route" = central ] || wid=$(session_worker)   # central: the cluster proxy's to meter
+    case "$wid" in *"	"*) wkey=${wid#*	}; wid=${wid%%	*} ;; esac
+    case "$wkey" in *[!A-Za-z0-9._:-]*) wkey='' ;; esac
     if [ "$route" = central ]; then
       if [ "$bare" = 1 ]; then row=$(hub_pass "$provider" bare); else row=$(hub_pass "$provider"); fi; hrc=$?
       case "$hrc" in 0) ;; 5|7) exit "$hrc" ;; *) exit 1 ;; esac
@@ -323,7 +332,7 @@ case "$cmd" in
       # separated (issue #2412): the session names no account — the proxy picks
       # one per request and moves it when it fills; a --account here is not ours
       # to give (and the login has no pick of its own to offer since T550).
-      cred=$(bash "$PROXY" mint --provider claude --sid "$sid" ${wid:+--worker "$wid"} --wrap "${FLEET_SESSION_WRAP:-$PPID}" 2>/dev/null); prc=$?
+      cred=$(bash "$PROXY" mint --provider claude --sid "$sid" ${wid:+--worker "$wid"} ${wkey:+--worker-key "$wkey"} --wrap "${FLEET_SESSION_WRAP:-$PPID}" 2>/dev/null); prc=$?
       account=proxy
       [ -n "$cred" ] || die "the proxy would not mint a session credential" "$(down_rc "$prc")"
       rec_set "$sid" account "$account"
@@ -333,10 +342,10 @@ case "$cmd" in
       # picks the account — skipping one at its limit — and moves the session on
       # a usage-limit 429. A proxy older than #4606 still wants one: default.
       err=$(mktemp "${TMPDIR:-/tmp}/fsc-mint.XXXXXX")
-      cred=$(bash "$PROXY" mint --provider codex --sid "$sid" ${wid:+--worker "$wid"} --wrap "${FLEET_SESSION_WRAP:-$PPID}" 2>"$err"); prc=$?
+      cred=$(bash "$PROXY" mint --provider codex --sid "$sid" ${wid:+--worker "$wid"} ${wkey:+--worker-key "$wkey"} --wrap "${FLEET_SESSION_WRAP:-$PPID}" 2>"$err"); prc=$?
       if [ -z "$cred" ] && grep -q -- '--account LABEL' "$err"; then
         account=default
-        cred=$(bash "$PROXY" mint --account default --sid "$sid" ${wid:+--worker "$wid"} --wrap "${FLEET_SESSION_WRAP:-$PPID}" 2>/dev/null); prc=$?
+        cred=$(bash "$PROXY" mint --account default --sid "$sid" ${wid:+--worker "$wid"} ${wkey:+--worker-key "$wkey"} --wrap "${FLEET_SESSION_WRAP:-$PPID}" 2>/dev/null); prc=$?
       else
         account=proxy
       fi
@@ -350,7 +359,7 @@ case "$cmd" in
       [ -n "$account" ] || exit 4
       # --wrap: the session's wrapper — while it lives the proxy keeps this
       # credential good past its stamp (issue #1975: no mid-session expiry)
-      cred=$(bash "$PROXY" mint --account "$account" --sid "$sid" ${wid:+--worker "$wid"} --wrap "${FLEET_SESSION_WRAP:-$PPID}" 2>/dev/null); prc=$?
+      cred=$(bash "$PROXY" mint --account "$account" --sid "$sid" ${wid:+--worker "$wid"} ${wkey:+--worker-key "$wkey"} --wrap "${FLEET_SESSION_WRAP:-$PPID}" 2>/dev/null); prc=$?
       [ -n "$cred" ] || die "the proxy would not mint a session credential for $account" "$(down_rc "$prc")"
       rec_set "$sid" account "$account"
     fi

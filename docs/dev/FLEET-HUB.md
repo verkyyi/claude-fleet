@@ -1799,7 +1799,7 @@ hub's switch `credRouteNodeReads` is on; off, the hub refuses `central` (409,
 the refusal says so; `""` is always accepted) — the way back should a release
 without M2 ever have to return to every machine.
 
-**Switching a machine (by a person, at a time nobody is using it):**
+**Switching a machine (by a person; running sessions carry on):**
 
 1. `fleet doctor --installs`: the machine runs a release with M2.
 2. `fleet hub set fleet.cred_route.<machine> central`. Every node leases at
@@ -1810,14 +1810,28 @@ without M2 ever have to return to every machine.
    (≤ 300 s); `fleet-cred-proxy.sh route --refresh` reads it now for every
    login the machine's proxy serves. The doctor's `cred` row says
    路由：中心（hub 设置…）.
-3. Reopen every session on the machine. A session opened before the switch
-   holds a local credential the central proxy cannot check: its next request
-   is a 403 「…reopen the session」 (before any account is picked), never
-   retried. A new session mints a hub pass (`fleet-session-cred.sh mint`
-   reads the same route).
+3. Nothing to reopen. A new session mints a hub pass (`fleet-session-cred.sh
+   mint` reads the same route). A session opened before the switch holds a
+   local `fcp1.` credential the central proxy cannot check, so on its next
+   request the node's proxy mints its hub pass for it (`Tenant.adopt`, the
+   same `POST /v1/fleet/session-cred` with this login's node token and a
+   worker assertion for the worker_id the launcher recorded at the session's
+   mint — so the same person, session and provider, `fcp-h2`), binds it to
+   that credential and forwards the request central. Only a credential the
+   proxy signed with this login's key, unrevoked, within its stamp or held by
+   a wrapper proven live (pid + start time), qualifies; one mint per session
+   (`adopted.json`; the pass renews in `hub-passes.json` and is revoked with
+   the session; a session launched by an older release recorded no key, so
+   its pass's audit names it by its fleet_id). A session the proxy cannot
+   vouch for (no worker_id recorded — launched outside a fleet pane) or a mint the
+   hub refuses still gets the old 403 「…reopen the session」, never retried,
+   and the mint is not asked again for 60 s. The proxy's log says `adopt` /
+   `adopt_refused` / `adopt_err`; `status --json` counts `adopted`.
 4. Roll back: `fleet hub set fleet.cred_route.<machine> ""` — the next lease
-   brings the subscriptions back, the proxy goes back to direct / relay;
-   reopen the sessions again.
+   brings the subscriptions back, the proxy goes back to direct / relay; a
+   pre-switch session goes on with its local credential (a switch back to
+   central reuses the pass it was given), a session opened while central
+   keeps its hub pass.
 5. Rolling a central machine back to a release without M2: clear its setting
    FIRST (step 4), then roll the release back. An older proxy ignores
    `cred_route`; on the central route its sessions would go direct onto

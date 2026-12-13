@@ -103,6 +103,19 @@ machine's trust × the last probe (bin/fleet-node-probe.sh → node-probe.json):
                                     the hub gates as not credential-separated
                                     (/v1/node/self credsep_gate, issue #2295)
 
+A trusted machine the operator puts on the central route (the hub's
+fleet.cred_route.<machine>=central) sends every session central. A session
+opened BEFORE the switch holds a local fcp1. the central proxy cannot check:
+on its first request the proxy mints it a hub pass on its behalf — the road
+fleet-session-cred.sh mint takes (POST /v1/fleet/session-cred, this login's
+node token + a worker assertion for the worker_id its launcher recorded at the
+mint, `mint --worker [--worker-key]`) — ONCE per session (adopted.json; the pass
+lives and renews in hub-passes.json, and goes with the session's `revoke`).
+Only for a credential this proxy signed with this login's key, unrevoked, in
+its stamp or held by a PROVEN live wrapper, naming this login; a refusal or a
+failed mint is the old 403 «reopen the session». Back to direct, the session
+goes on with its local credential as before.
+
 DeepSeek (task J7BN, P0): a path under /deepseek/ is provider `deepseek` —
 its ONE route is central, `<central>/v1/proxy/deepseek/<rest>` with the
 session's hub pass (no machine holds the key: never direct, relay or a pool
@@ -196,7 +209,7 @@ FLEET_CRED_UPSTREAM_STATS=0 writes nothing. Forwarding itself is untouched.
 """
 import argparse, base64, errno, fcntl, hashlib, hmac, http.client, json, os, re, secrets, zlib
 import resource, shutil, signal, socket, ssl, subprocess, sys, threading, time, urllib.error, urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:  # the ONE TLS context for the hub: every CA source this computer has (claude-fleet#2878)
@@ -1031,6 +1044,9 @@ class Meter:
 
 
 WORKER_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,200}$")
+# the session's key when its launcher minted it (issue-<N>, <slug>:issue-<N>,
+# scratch-<N>): what a hub pass minted on its behalf names it by (worker-keys.json)
+WORKER_KEY_RE = re.compile(r"^[A-Za-z0-9._:-]{1,120}$")
 PENDING_FIELDS = ("tokens", "requests", "in", "cache_write", "cache_read", "out")
 
 
@@ -1969,6 +1985,14 @@ class Tenant:
         self.extended = set()   # sids whose fcp1 is past its stamp, kept by a live session
         self.skip = {}          # sid -> {route: (until, why)}: a route that refused this session
         self.hubcreds = {}      # sid -> fcp-h1.… handed in over ctl `attach` (memory only)
+        # sid -> {id, provider, worker, ts}: the ONE hub pass minted on a pre-switch
+        # session's behalf on the central route (the pass itself is in hub-passes.json)
+        self.adopted = read_json(os.path.join(cfg.state, "adopted.json"), {})
+        self.adopt_lock = threading.Lock()
+        self.adopt_retry = {}   # sid -> no new try before (a refusal / failure: 60 s)
+        gone = set(read_lines(os.path.join(cfg.state, "revoked")))
+        for sid in [k for k in self.adopted if k in gone]:
+            self.unadopt(sid)   # revoked while this proxy was down: its pass goes now
         self.quota = {}         # sid -> its newest rate-limit reading (issue #1978; memory only)
         self.picks = {("codex", sid): a for sid, a in read_json(os.path.join(cfg.state, "codex-legacy-picks.json"), {}).items()} # (provider, sid) -> the account the proxy picked for it (issue #2412)
         self.paused = set()     # (provider, account) the hub paused: no new pick there (issue #3744)
@@ -1990,6 +2014,150 @@ class Tenant:
 
     def log(self, **kv):
         log_line(self.cfg, kv)
+
+    # ---- a pre-switch session on the central route ---------------------------
+    # The operator put this machine on the central route (fleet.cred_route) while
+    # a session ran on a local fcp1. credential the central proxy cannot check.
+    # Instead of a 403 «reopen», the proxy borrows that session's hub pass FOR it —
+    # once — by the road fleet-session-cred.sh mint takes for a new session: POST
+    # /v1/fleet/session-cred with this login's node token and a worker assertion
+    # for the session's own worker_id (the one its launcher recorded at the mint,
+    # workers.json). Only for a credential this proxy signed, live, unrevoked, of
+    # this login; any doubt or failure = no pass (the caller's 403, as before).
+    def adopted_pass(self, sid, provider):
+        """-> the hub pass this session was already given here, or None."""
+        rec = self.adopted.get(sid)
+        if not rec or rec.get("provider") != provider:
+            return None
+        with self.passes.lock:
+            tok = self.passes.held.get(rec.get("id", ""), "")
+        return tok or None
+
+    def adopt_refusal(self, sid, claims, provider):
+        """-> why this session may not have a pass minted for it, or ""."""
+        if provider not in ("claude", "codex"):
+            return "provider %s: no adopted pass" % provider
+        lg = claims.get("lg", "")
+        if lg and lg != self.name:
+            return "the credential names login %s, not %s" % (lg, self.name or "this one")
+        if claims.get("renewed"):
+            # past its stamp, held only by its wrapper: that wrapper must be PROVEN
+            # (pid + start time), never the unproven bound
+            pid = read_json(os.path.join(self.cfg.state, "live.json"), {}).get(sid)
+            if not pid or proc_start(pid) is None:
+                return "the credential is past its stamp and its session cannot be proven live"
+        wid = read_json(os.path.join(self.cfg.state, "workers.json"), {}).get(sid) or ""
+        if not WORKER_RE.fullmatch(wid) or wid.count("/") != 1 or not all(wid.split("/")):
+            return "no worker_id recorded for this session at its mint"
+        return ""
+
+    def adopt(self, sid, claims, provider):
+        """-> a hub pass minted on this session's behalf, or None (refused / failed).
+        One mint per session, ever: the binding is kept (adopted.json) and reused
+        for every later request, a proxy restart and a switch back included."""
+        with self.adopt_lock:
+            have = self.adopted_pass(sid, provider)
+            if have:
+                return have
+            if sid in self.adopted:
+                return None     # its one mint is spent (another provider, or the hub dropped it)
+            if self.adopt_retry.get(sid, 0) > time.time():
+                return None
+            why = self.adopt_refusal(sid, claims, provider)
+            if why:
+                self.adopt_retry[sid] = time.time() + 60
+                self.log(ev="adopt_refused", sid=sid, provider=provider, why=why)
+                return None
+            wid = read_json(os.path.join(self.cfg.state, "workers.json"), {}).get(sid)
+            wkey = read_json(os.path.join(self.cfg.state, "worker-keys.json"), {}).get(sid) or ""
+            try:
+                tok, pid = self.mint_hub_pass(wid, wkey if WORKER_KEY_RE.fullmatch(wkey) else "", provider)
+            except Exception as e:
+                why = str(e) if isinstance(e, RuntimeError) else type(e).__name__
+                self.adopt_retry[sid] = time.time() + 60
+                self.log(ev="adopt_err", sid=sid, provider=provider, worker=wid, err=why)
+                return None
+            with self.passes.lock:
+                self.passes.held[pid] = tok
+                self.passes.save()
+            self.adopted[sid] = {"id": pid, "provider": provider, "worker": wid, "ts": int(time.time())}
+            write_json(os.path.join(self.cfg.state, "adopted.json"), self.adopted)
+            self.log(ev="adopt", sid=sid, provider=provider, worker=wid, pass_id=pid)
+            return tok
+
+    def mint_hub_pass(self, wid, wkey, provider):
+        """POST /v1/fleet/session-cred for worker `wid`, exactly as fleet-session-cred.sh
+        mint asks for a new session: the node token, the session's worker
+        assertion, {providers: [provider], kind: fcp-h2}. -> (pass, id)."""
+        ne = node_env(getattr(self.cfg, "node_env", None))
+        hub, tok = (ne.get("CCQUOTA_HUB_URL") or env("FLEET_HUB_URL")).rstrip("/"), ne.get("CCQUOTA_TOKEN", "")
+        if not hub or not tok:
+            raise RuntimeError("no hub / node token here")
+        if not loopback_ok(hub):
+            raise RuntimeError("hub URL not allowed (%s)" % hub)
+        fleet, fid = wid.split("/", 1)
+        now = int(time.time())
+        claims = {"v": 1, "worker_id": wid, "fleet_uuid": fleet, "fid": fid, "key": wkey, "repo": "",
+                  "issue": "", "origin": "", "node": os.uname()[1].split(".", 1)[0], "iat": now, "exp": now + 600}
+        head = "fwa1." + b64e(json.dumps(claims, sort_keys=True, separators=(",", ":")).encode())
+        kh = hashlib.sha256(tok.encode()).hexdigest()
+        assertion = head + "." + b64e(hmac.new(kh.encode(), head.encode(), hashlib.sha256).digest())
+        req = urllib.request.Request(hub_dial(hub) + "/v1/fleet/session-cred", method="POST",
+                                     data=json.dumps({"providers": [provider], "kind": "fcp-h2"}).encode(),
+                                     headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json",
+                                              "X-Fleet-Worker": assertion})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                d = json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            try:
+                e.read(65536); e.close()
+            except Exception:
+                pass
+            raise RuntimeError("the hub refused a pass (%d)" % e.code)
+        cred, pid = (d.get("cred") or "").strip(), d.get("id") or ""
+        c = hub_claims(cred)
+        if not is_hub_pass(cred) or not c or not pid or c["id"] != pid:
+            raise RuntimeError("the hub's answer carries no pass")
+        if d.get("worker_id") and d["worker_id"] != wid:
+            self.drop_hub_pass(pid)
+            raise RuntimeError("the hub's pass names another session")
+        # metered to the same person as this login's local answers: the person the
+        # hub's last usage answer named (Budget.state), when it named one
+        want = (self.budget.state or {}).get("principal") or ""
+        if want and d.get("principal_id") and d["principal_id"] != want:
+            self.drop_hub_pass(pid)
+            raise RuntimeError("the hub's pass names another person")
+        return cred, pid
+
+    def drop_hub_pass(self, pid):
+        """DELETE /v1/fleet/session-cred/<id> with the node token, best effort."""
+        try:
+            ne = node_env(getattr(self.cfg, "node_env", None))
+            hub, tok = (ne.get("CCQUOTA_HUB_URL") or env("FLEET_HUB_URL")).rstrip("/"), ne.get("CCQUOTA_TOKEN", "")
+            if hub and tok and loopback_ok(hub):
+                req = urllib.request.Request(hub_dial(hub) + "/v1/fleet/session-cred/" + quote(pid, safe=""),
+                                             method="DELETE", headers={"Authorization": "Bearer " + tok})
+                urllib.request.urlopen(req, timeout=10).read()
+        except Exception as e:
+            self.log(ev="adopt_drop_err", pass_id=pid, err=type(e).__name__)
+
+    def unadopt(self, sid):
+        """The session is over (ctl revoke): its adopted pass goes too — dropped
+        here (no more renewals) and revoked at the hub, in the background."""
+        with self.adopt_lock:
+            rec = self.adopted.pop(sid, None)
+            self.adopt_retry.pop(sid, None)
+            if rec is None:
+                return
+            write_json(os.path.join(self.cfg.state, "adopted.json"), self.adopted)
+        pid = rec.get("id", "")
+        with self.passes.lock:
+            if self.passes.held.pop(pid, None) is not None:
+                self.passes.save()
+        if pid:
+            threading.Thread(target=self.drop_hub_pass, args=(pid,), daemon=True).start()
+        self.log(ev="unadopt", sid=sid, pass_id=pid)
 
     def note_quota(self, sid, provider, acct, route, headers):
         """Keep this answer's rate-limit reading for its session, then kick the push."""
@@ -2956,8 +3124,12 @@ class Proxy(BaseHTTPRequestHandler):
         if self.router.central_route():
             # the hub put this machine on the central route (M2 of #5928): no
             # account pick, no pin, no credential file — the session's hub pass
-            # to the central proxy, or (a session from before the switch) reopen
+            # to the central proxy. A session from before the switch has none:
+            # the proxy mints it one on its behalf, once (Tenant.adopt); a mint
+            # refused or failed is the old 403 «reopen»
             hubcred = self.t.hubcreds.get(sid)
+            if not hubcred and self.cfg.central_url:
+                hubcred = self.t.adopt(sid, claims, provider)
             if not hubcred or not self.cfg.central_url:
                 self.log(ev="deny", sid=sid, path=path.split("?")[0], why="no usable route — cred_route central, no hub pass")
                 return self.fail(403, CENTRAL_REOPEN, "permission_error")
@@ -4041,6 +4213,13 @@ def ctl_handle(req, t):
             p = os.path.join(cfg.state, "workers.json")
             with Proxy.lock:
                 d = read_json(p, {}); d[sid] = wid; write_json(p, d)
+            wkey = req.get("worker_key") or ""
+            if WORKER_KEY_RE.fullmatch(wkey):
+                # and its key: the name a hub pass minted for it on the central
+                # route carries, as a fresh mint's assertion would (Tenant.adopt)
+                p = os.path.join(cfg.state, "worker-keys.json")
+                with Proxy.lock:
+                    d = read_json(p, {}); d[sid] = wkey; write_json(p, d)
         wrap = int(req.get("wrap") or 0)
         if wrap > 1:
             # the session's wrapper: while it lives, this credential outlives its stamp
@@ -4095,7 +4274,7 @@ def ctl_handle(req, t):
             b = read_json(os.path.join(cfg.state, "bind.json"), {})
             if b.pop(sid, None) is not None:
                 write_json(os.path.join(cfg.state, "bind.json"), b)
-            for f in ("live.json", "workers.json"):
+            for f in ("live.json", "workers.json", "worker-keys.json"):
                 p = os.path.join(cfg.state, f)
                 d = read_json(p, {})
                 if d.pop(sid, None) is not None:
@@ -4104,6 +4283,7 @@ def ctl_handle(req, t):
                 d = read_json(live_meta_path(cfg.state), {})
                 if d.pop(sid, None) is not None:
                     write_json(live_meta_path(cfg.state), d)
+        t.unadopt(sid)    # a pass minted on its behalf ends with it
         t.log(ev="revoke", sid=sid)
         return {"ok": True}
     if op == "attach":
@@ -4352,6 +4532,8 @@ def ctl_handle(req, t):
                "local_creds": live_report(cfg.state, getattr(cfg, "ttl", None))}
         if t.router.route:
             out["cred_route"] = t.router.route   # the hub's fleet.cred_route (M2 of #5928)
+        if t.adopted:
+            out["adopted"] = len(t.adopted)      # pre-switch sessions given a hub pass here
         if Proxy.tenants:
             out.update(shared=True, login=t.name, logins=sorted(Proxy.tenants), user=cfg.run_user,
                        version=cfg.version)
@@ -5394,6 +5576,7 @@ def main():
     m = sub.add_parser("mint")
     m.add_argument("--account", default=""); m.add_argument("--sid", default="")
     m.add_argument("--provider", default=""); m.add_argument("--worker", default="")
+    m.add_argument("--worker-key", default="")
     m.add_argument("--ttl", type=int, default=0); m.add_argument("--wrap", type=int, default=0)
     b = sub.add_parser("rebind")
     b.add_argument("--sid", required=True); b.add_argument("--account", required=True)
@@ -5439,6 +5622,8 @@ def main():
             req["provider"] = a.provider
         if a.worker:
             req["worker"] = a.worker
+            if a.worker_key:
+                req["worker_key"] = a.worker_key
         print(ctl_call(a.state, req)["token"])
     elif a.cmd == "rebind":
         ctl_call(a.state, {"op": "rebind", "sid": a.sid, "account": a.account})
