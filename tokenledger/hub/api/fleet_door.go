@@ -367,7 +367,7 @@ func (s *Server) entryRouteListFor(door string) (control.EntryRouteList, error) 
 // podRoutes are the door's rows for every person's own pod that stands (a
 // live or provisioning row of fleet_cluster_pods with an owner, not a second
 // pod — splitRoutes has those), logged in there as their active account's
-// login. Never a spare, a fleet admin's login or an account of someone else.
+// login. Never a spare or an account of someone else.
 func (s *Server) podRoutes() []control.EntryRoute {
 	if s.Store == nil || !s.Fleet {
 		return nil
@@ -395,8 +395,16 @@ func (s *Server) podRoutes() []control.EntryRoute {
 	for _, a := range accts {
 		svc := strings.ToLower(firstLabel(a.Hostname))
 		p, ok := own[svc]
+		// No fleet-admin name rule here (the 家 rows keep theirs): the admin list
+		// names OS logins that hold a machine's sudo, but on a person's own pod
+		// the account is the one the hub made for that person (its principal is
+		// the pod's), with no admin on the pod. The jump lets only that person's
+		// keys tunnel to that pod's sshd port 22, where the pod's own sshd logs
+		// them in — a person whose GitHub login happens to be on the admin list
+		// is not refused their own pod (BREAK-IT door-jump-admin-named-pod).
+		// System accounts (_fleetadmin …) are no valid login and never route.
 		if !ok || a.State != store.AccountActive || !strings.EqualFold(a.PrincipalID, p.PrincipalID) ||
-			s.isFleetAdmin(a.Login) || !control.ValidExistingLogin(a.Login) {
+			!control.ValidExistingLogin(a.Login) {
 			continue
 		}
 		out = append(out, control.EntryRoute{Login: a.Login, Principal: a.PrincipalID, Service: svc})

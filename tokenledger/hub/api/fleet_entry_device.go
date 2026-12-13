@@ -63,6 +63,26 @@ func (s *Server) entryDeviceKey(pid, keyLine, device string, proof bool, now tim
 			return // live already, or taken off by the person and this is no fresh proof
 		}
 	}
+	// The same computer signed in as someone else before (a key is one
+	// person's at a time): the device is pid's now — its holder proved the key
+	// to the hub, which bound it to pid — so its key moves with it, off the
+	// other person's list, instead of being refused there and logged
+	// (BREAK-IT door-jump-device-key-other-person). A fresh proof moves any key
+	// of theirs; a renewal only the one the hub put there for a device.
+	if cur, ok, err := s.Store.EntryLiveKeyByFP(fp); err != nil {
+		log.Printf("entry: key %s: %v", fp, err)
+		return
+	} else if ok && cur.Person != pid {
+		if !proof && !strings.HasSuffix(cur.Name, entryDeviceSuffix) {
+			log.Printf("entry: device %s of %s: its key is on %s's list as their own (%q); a fresh scan moves it", fp, pid, cur.Person, cur.Name)
+			return
+		}
+		if _, _, err := s.entryRevoke(entryCaller{actor: pid, person: cur.Person}, cur.ID, now); err != nil {
+			log.Printf("entry: device %s of %s: take it off %s's list: %v", fp, pid, cur.Person, err)
+			return
+		}
+		log.Printf("entry: device %s moved from %s's door list to %s's (the device is theirs now)", fp, cur.Person, pid)
+	}
 	if _, _, _, err := s.entryAdd(entryCaller{actor: pid, person: pid}, keyLine, entryDeviceLabel(device), now); err != nil {
 		log.Printf("entry: device %s of %s: %v", fp, pid, err)
 	}
