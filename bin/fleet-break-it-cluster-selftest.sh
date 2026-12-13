@@ -76,6 +76,9 @@
 #   task-runner-scale-widens bin/fleet-provisioner.py (wake-/sleep-task-runner) + bin/fleet_cluster_ticket.py +
 #                            deploy/k8s/provisioner/{provisioner,policy-task-runner}.yaml +
 #                            tokenledger/hub/api/task_runner_scale.go (docs/dev/TASK-RUNNER.md)
+#   pod-autoscaler-evicts    extras/managed-node/render.py (USER_POD_ANNOTATIONS: the template,
+#                            user_pod_image_patch, user_pod_limits_patch) + bin/fleet-provisioner.py
+#                            (roll / relayout / sleep) (2026-12-13)
 #   pod-roll-before-template bin/fleet-provisioner.py (roll-user-pod) +
 #                            tokenledger/hub/api/fleet_user_pod_roll.go (2026-12-01 audit)
 #   pod-roll-held-by-resumable bin/fleet_hub_common.py (agent_status_cell → agent_exited) +
@@ -2467,6 +2470,25 @@ drill_user_pod_opener_group_write() {
   esac
   SECS=$(since "$t0")
   WHAT="个人 pod 仍是 fsGroup=<uid> + OnRootMismatch（kubelet 会给整盘加 g+w）；开号脚本组可写而组是程序自己的照收，root、别人的组、人人可写都拒，拒时说原因；${gohalf}"
+}
+
+# pod-autoscaler-evicts (2026-12-13): on a managed cluster with a node autoscaler,
+# a person's pod triggered a scale-up and landed on the new node; minutes later the
+# autoscaler's scale-down deleted it «for node scale down» while its owner was
+# watching. The pod template now says safe-to-evict "false" (the autoscaler keeps
+# any node holding one); a roll / set-limits patch carries it, so a pod made
+# before takes it with the restart it was having anyway; a relayout renders it;
+# a sleep stays replicas 0 alone (not an eviction — a node of sleeping pods still
+# scales down).
+drill_pod_autoscaler_evicts() {
+  CAP=30
+  local t0 out
+  t0=$(now)
+  out=$(python3 -I "$BIN/fleet-node-linux-selftest.py" -k test_user_pod_not_evictable_by_scale_down 2>&1) \
+    || { WHY="a person's pod is still evictable by scale-down: $(printf '%s' "$out" | grep -E 'Error|assert' | head -3 | tr '\n' ' ')"; return 1; }
+  printf '%s' "$out" | grep -q 'Ran 1 test' || { WHY="the safe-to-evict test did not run: $(printf '%s' "$out" | tail -3)"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="个人 pod 的模板带 cluster-autoscaler.kubernetes.io/safe-to-evict: \"false\"：节点缩容不再删正在用的 pod；滚 pod / 改上限的补丁顺带加上（老 pod 在本来就要的那次重启时拿到），重排版照渲染带上；睡眠仍只改 replicas 为 0，睡着的 pod 不挡缩容"
 }
 
 # user-pod-login-reissued (#4301): the hub retires a person's pod login's
