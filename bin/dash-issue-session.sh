@@ -221,6 +221,11 @@ fi
 [ -f "$BIN/../fleet.conf" ] && . "$BIN/../fleet.conf"
 . "$BIN/fleet-lib.sh"
 . "$BIN/fleet-ui-lang.sh"   # fleet_ui_fail — the one failure line (issue #1618)
+# A non-login ssh (`fleet claude` from another computer, over fleet-thin.py --run)
+# hands this a bare /usr/bin:/bin — no /opt/homebrew/bin, so every bare `tmux`
+# below was «command not found». The tools' dirs, appended (fleet_path_fill: a
+# PATH that already finds tmux is unchanged); every child inherits it.
+PATH=$(fleet_path_fill); export PATH
 # what this worker's agent can do is asked of its adapter-table row (T620) — never its name
 agent_col() { fleet_agent_get "$(fleet_agent_or_default "${AGENT:-${FLEET_AGENT:-}}")" "$1"; }
 # Internal re-entry (issue #303): the --async dispatch below backgrounds a
@@ -884,11 +889,14 @@ fi
 if [ -n "$EXECUTION" ]; then
   python3 "$BIN/fleet_task_execution.py" reserve-window --snapshot "$EXECUTION" || exit 2
 fi
-win=$(TM new-window ${detach[@]+"${detach[@]}"} -P -F '#{window_id}' -t "$SESS:" -n "$wname" -c "$wt" "$stamp$pend'$BIN/fleet-session-wrap.sh'${AGENT:+ --agent $AGENT}${AS_ARG:+ --as $AS_ARG}${MODEL_ARG:+ --model $MODEL_ARG}${CC_MODEL:+ --model $CC_MODEL}$RESUME_ARG \"\$(cat '$tf')\"; exec \$SHELL") \
+_nwe=$(mktemp "${TMPDIR:-/tmp}/issue-nw.XXXXXX" 2>/dev/null) || _nwe=''   # tmux's words, for the refusal
+win=$(TM new-window ${detach[@]+"${detach[@]}"} -P -F '#{window_id}' -t "$SESS:" -n "$wname" -c "$wt" "$stamp$pend'$BIN/fleet-session-wrap.sh'${AGENT:+ --agent $AGENT}${AS_ARG:+ --as $AS_ARG}${MODEL_ARG:+ --model $MODEL_ARG}${CC_MODEL:+ --model $CC_MODEL}$RESUME_ARG \"\$(cat '$tf')\"; exec \$SHELL" 2>"${_nwe:-/dev/null}") \
   || { [ -n "$FILL_PID" ] && { wait "$FILL_PID" 2>/dev/null; rm -f "$FILL_MARK"; }
+       _said=''; [ -z "$_nwe" ] || { _said=$(fleet_tmux_said "$_nwe"); cat "$_nwe" >&2; rm -f "$_nwe"; }
        _why=''; _down=$(fleet_server_down "$SESS") && _why=" — $_down"  # issue #2477
        fleet_socket_wedged "$SOCK" && _why=" — this fleet's tmux server is gone: its socket $(fleet_socket_path "$SOCK") is held by a dying server that drops every client (tmux says \"server exited unexpectedly\"); fleet-up.sh clears it and brings the fleet back"  # issue #1729
-       refuse "spawn failed for #$num: new-window$_why"; exit "$RC_INFRA"; }
+       refuse "spawn failed for #$num: new-window$_why${_said:+ — $_said}"; exit "$RC_INFRA"; }
+[ -z "$_nwe" ] || { cat "$_nwe" >&2; rm -f "$_nwe"; }
 fleet_admit_confirm >/dev/null   # the window is open: its admission holds on its own (#2502)
 # A session is on its way: wake the idle-gated daemons so the dash is fresh on
 # their very next tick, not up to FLEET_DAEMON_IDLE_AFTER later (issue #1077).

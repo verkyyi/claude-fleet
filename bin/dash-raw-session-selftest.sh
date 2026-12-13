@@ -627,5 +627,38 @@ WINS=plan FLEET_MAX_SESSIONS=0 run_raw --model haiku --agent codex; rc=$?
   || fail "U --model haiku --agent codex should be refused, exit 2, one line, no window (rc $rc)" "$(cat "$WORK/err")"
 ok "U --model sonnet: Claude on a codex fleet, --model in the launch, @cc_model_pick, not fixed; with codex refused"
 
+# V: a bare PATH (a non-login ssh: `fleet claude` from another computer reaches the
+# home over fleet-thin.py --run with sshd's /usr/bin:/bin, tmux only under
+# /opt/homebrew/bin) — the spawner finds tmux itself (fleet_path_fill over
+# FLEET_TOOL_DIRS, here a sandbox «brew» dir) and opens the window. With no tmux
+# anywhere the refusal carries tmux's own words, never a bare «new-window failed».
+mkdir -p "$WORK/sysbin" "$WORK/brew" "$WORK/notools"
+for f in /usr/bin/* /bin/*; do
+  n=${f##*/}; [ "$n" = tmux ] && continue
+  [ -e "$WORK/sysbin/$n" ] || ln -s "$f" "$WORK/sysbin/$n" 2>/dev/null
+done
+cp "$WORK/fakebin/tmux" "$WORK/brew/tmux"
+PATH="$WORK/sysbin" command -v tmux >/dev/null 2>&1 && fail "V the bare PATH still finds a tmux"
+run_bare() {   # <tool dirs> [args…]
+  local td=$1; shift
+  : > "$NEWWIN_LOG"; : > "$OPTS_LOG"; : > "$DISPLAY_LOG"; : > "$SELECT_LOG"; : > "$RS_LOG"; : > "$PREFILL_LOG"
+  env -i HOME="$HOME" PATH="$WORK/sysbin" FLEET_TOOL_DIRS="$td" TMPDIR="$WORK/tmp" FLEET_CONF_DIR="$WORK/conf" \
+    CCQUOTA_FLEET=0 FLEET_TASK_AUTHORITY='' FLEET_SKIP_GLOBAL_CONF=1 \
+    FLEET_REPO="acme/widgets" FLEET_MAIN="$MAIN" FLEET_BASE_BRANCH="$BASE_BR" FLEET_GLOBAL_MAX_SESSIONS=0 \
+    WINS=plan FLEET_MAX_SESSIONS=0 \
+    DISPLAY_LOG="$DISPLAY_LOG" NEWWIN_LOG="$NEWWIN_LOG" OPTS_LOG="$OPTS_LOG" SELECT_LOG="$SELECT_LOG" RS_LOG="$RS_LOG" PREFILL_LOG="$PREFILL_LOG" \
+    "$WORK/sysbin/bash" "$WORK/bin/dash-raw-session.sh" "$@" >"$WORK/out" 2>"$WORK/err"
+}
+reset_scratch
+run_bare "$WORK/brew" testsess; rc=$?
+[ "$rc" = 0 ] && grep -q 'NEWWIN' "$NEWWIN_LOG" \
+  || fail "V a bare PATH did not find the brew tmux (rc $rc)" "$(cat "$WORK/err")"
+reset_scratch
+run_bare "$WORK/notools" testsess; rc=$?
+[ "$rc" != 0 ] || fail "V with no tmux anywhere the spawn must refuse" "$(cat "$WORK/err")"
+grep -q 'new-window failed in testsess.*tmux.*not found' "$WORK/err" \
+  || fail "V the refusal must carry tmux's words (not found)" "$(cat "$WORK/err")"
+ok "V bare PATH (/usr/bin:/bin, no tmux): the spawner finds the brew tmux; none at all → the refusal says tmux was not found"
+
 printf '\nselftest OK: %s assertions passed (raw scratch worktree session, #214/#290/#531)\n' "$pass"
 exit 0

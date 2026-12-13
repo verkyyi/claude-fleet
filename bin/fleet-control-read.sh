@@ -25,6 +25,11 @@ if [ -z "${TMPDIR:-}" ] && t=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) && [ -d
   export TMPDIR="$t"
 fi
 . "$BIN/fleet-lib.sh"
+# A non-login ssh (`fleet claude` from another computer, over fleet-thin.py --run)
+# hands this a bare /usr/bin:/bin — no /opt/homebrew/bin, so every bare `tmux`
+# below was «command not found». The tools' dirs, appended (fleet_path_fill: a
+# PATH that already finds tmux is unchanged); every child inherits it.
+PATH=$(fleet_path_fill); export PATH
 mode="${1:-}"
 sess="${2:-}"
 # A fleet hosting 2+ repos (issue #790): which repo a key belongs to is the
