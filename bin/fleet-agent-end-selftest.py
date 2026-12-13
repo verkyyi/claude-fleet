@@ -86,7 +86,14 @@ class EndRoad(unittest.TestCase):
 
     # --- daemon -------------------------------------------------------------------
     def daemon_rows(self):
-        r = sh('. "$1/fleet-lib.sh"; _fleet_agent_cred_daemons', BIN, env=self.env)
+        # fleet_ps answers from a machine-wide snapshot up to 5 s old: a daemon this
+        # leg started a moment ago is not in one another login's tick (or an earlier
+        # read here) took, so on a busy machine the leg mostly read []. Each read gets
+        # its own empty cache dir, so it is a real scan of the processes running now.
+        self.ps_reads = getattr(self, "ps_reads", 0) + 1
+        ps = self.root / ("ps-%d" % self.ps_reads)
+        r = sh('. "$1/fleet-lib.sh"; _fleet_agent_cred_daemons', BIN,
+               env=dict(self.env, FLEET_PS_CACHE_DIR=str(ps)))
         self.assertEqual(r.returncode, 0, r.stderr)
         return [line.split("\t") for line in r.stdout.splitlines() if line]
 
