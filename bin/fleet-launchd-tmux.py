@@ -9,6 +9,11 @@ import subprocess
 import sys
 import time
 
+# The server's own open-file limit (fleet-lib.sh FLEET_TMUX_NOFILE, the daemons'
+# number): macOS's default 256 runs out under a burst of hook jobs and tmux paints
+# "'…' returned 1" over the pane.
+NOFILE = 65536
+
 
 def run(argv):
     return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
@@ -28,7 +33,28 @@ def job(label, tmux, sock, conf, log):
     return {'Label': label, 'ProgramArguments': [tmux, '-D', '-L', sock, '-f', conf],
             'EnvironmentVariables': env, 'RunAtLoad': True,
             'LimitLoadToSessionType': 'Aqua', 'ProcessType': 'Interactive',
+            'SoftResourceLimits': {'NumberOfFiles': NOFILE},
+            'HardResourceLimits': {'NumberOfFiles': NOFILE},
             'StandardOutPath': log, 'StandardErrorPath': log}
+
+
+def stale(plist):
+    """An existing plist written before the nofile limit (or unreadable)."""
+    try:
+        with plist.open('rb') as f:
+            have = plistlib.load(f)
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return True
+    return (have.get('SoftResourceLimits') or {}).get('NumberOfFiles') != NOFILE
+
+
+def running(printed):
+    """`launchctl print` names a pid only while the job's process runs; output
+    with no `state =` line is unknown and counts as running (never booted out)."""
+    lines = [line.strip() for line in (printed or '').splitlines()]
+    if not any(line.startswith('state = ') for line in lines):
+        return True
+    return any(line.startswith('pid = ') or line == 'state = running' for line in lines)
 
 
 def real_tmux():
@@ -56,7 +82,14 @@ def ensure(sock, conf):
     root = Path(os.environ.get('FLEET_CONF_DIR', str(Path.home() / '.config/claude-fleet'))) / 'launchd-tmux'
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     plist = root / (label + '.plist')
-    if run(['launchctl', 'print', target]).returncode:
+    printed = run(['launchctl', 'print', target])
+    if not printed.returncode and stale(plist) and not running(printed.stdout):
+        # A job loaded from an older plist (no nofile limit) whose server is not
+        # running: reload it so the next server carries the limit. A job with a
+        # live process is never booted out (that would kill its server).
+        run(['launchctl', 'bootout', target])
+        printed = run(['launchctl', 'print', target])
+    if printed.returncode:
         # Atomic and private; the only files we create are below launchd-tmux.
         temp = root / (label + '.%d.tmp' % os.getpid())
         try:

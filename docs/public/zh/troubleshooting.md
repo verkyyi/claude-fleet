@@ -884,6 +884,13 @@ fleet doctor --json
 - **是什么**：tmux 服务器载入的 tokenman 配置是不是当前这一版。
 - **WARN / FAIL 怎么办**：照说明里的 `fleet-ui-refresh.sh` 命令重载；同步后也会自动重载。
 
+#### `tmuxnofile`
+
+来自 `fleet doctor`。
+
+- **是什么**：每个 tokenman tmux 服务器能同时打开多少个文件。太低（macOS 默认 256）时，窗口多了看台一建一拆或关窗，会弹出「… returned 1」要按 Esc。
+- **WARN / FAIL 怎么办**：新起的服务器已经是 65536；正在跑的那台要在方便时重启它的 tmux 服务器才会变（会关掉上面全部会话，tokenman 不会自动做）。不重启也能用，弹窗已经不会再因看台建拆出现。
+
 #### `rview`
 
 来自 `fleet doctor`。

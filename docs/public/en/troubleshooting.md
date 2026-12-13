@@ -884,6 +884,13 @@ From `fleet doctor`.
 - **What it is**: whether the tokenman configuration the tmux server loaded is the current version.
 - **On WARN / FAIL**: reload it with the `fleet-ui-refresh.sh` command in the explanation; a sync reloads it too.
 
+#### `tmuxnofile`
+
+From `fleet doctor`.
+
+- **What it is**: how many files each tokenman tmux server may hold open. Too low (macOS's default 256) and, with many windows, opening or closing a view or a window pops up "… returned 1" until you press Esc.
+- **On WARN / FAIL**: servers started from now on get 65536; a running one keeps its limit until its tmux server is restarted at a convenient time (that closes every session on it — tokenman never does it by itself). It keeps working meanwhile; views no longer cause the popup.
+
 #### `rview`
 
 From `fleet doctor`.

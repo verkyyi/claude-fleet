@@ -169,6 +169,39 @@ class LaunchTests(unittest.TestCase):
             self.assertFalse(any('bootout' in c or '-k' in c for c in calls))
             self.assertTrue(list(Path(d).rglob('*.plist')))
 
+    def test_plist_raises_nofile(self):
+        p = m.job('test-label', '/real/tmux', 'isolated', '/conf', '/log')
+        self.assertEqual(p['SoftResourceLimits'], {'NumberOfFiles': 65536})
+        self.assertEqual(p['HardResourceLimits'], {'NumberOfFiles': 65536})
+
+    def test_old_plist_reloaded_only_when_not_running(self):
+        # A job loaded from a plist without the nofile limit, its server gone:
+        # booted out and bootstrapped from a new plist. With a pid: kickstart only.
+        idle = 'gui/1/x = {\n\tstate = not running\n}\n'
+        busy = 'gui/1/x = {\n\tstate = running\n\tpid = 4242\n}\n'
+        for printed, want_bootout in [(idle, True), (busy, False), ('', False)]:
+            with tempfile.TemporaryDirectory(prefix='fleet-gui-test.') as d, patch.dict(os.environ, {'FLEET_CONF_DIR': d}), \
+                 patch.object(m, 'alive', side_effect=[False, True]), patch.object(m.shutil, 'which', return_value='/real/tmux'):
+                gone = {'v': False}
+                def run(argv):
+                    if argv[:2] == ['launchctl', 'bootout']:
+                        gone['v'] = True
+                        return subprocess.CompletedProcess(argv, 0, '')
+                    if argv[:2] == ['launchctl', 'print'] and argv[2].count('/') > 1:
+                        return subprocess.CompletedProcess(argv, 1 if gone['v'] else 0, printed)
+                    return subprocess.CompletedProcess(argv, 0, '')
+                with patch.object(m, 'run', side_effect=run) as r:
+                    m.ensure('isolated', '/conf')
+                calls = [c.args[0][:2] for c in r.call_args_list]
+                self.assertEqual(['launchctl', 'bootout'] in calls, want_bootout, (printed, calls))
+                self.assertNotIn('-k', [a for c in r.call_args_list for a in c.args[0]])
+                if want_bootout:
+                    self.assertEqual(calls[-1], ['launchctl', 'bootstrap'])
+                    plist = next(Path(d).rglob('*.plist'))
+                    self.assertFalse(m.stale(plist))
+                else:
+                    self.assertEqual(calls[-1], ['launchctl', 'kickstart'])
+
     def test_probe_error_is_visible(self):
         with patch.object(m.sys, 'platform', 'darwin'), patch.dict(os.environ, {'TMUX': '/isolated,1,0'}), patch.object(m, 'run', side_effect=[OSError('unavailable'), subprocess.CompletedProcess([], 0, ''), subprocess.CompletedProcess([], 0)]) as run:
             m.stamp()

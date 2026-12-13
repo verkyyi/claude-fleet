@@ -1135,6 +1135,30 @@ if [ -f "$(dirname "$0")/fleet-lib.sh" ] && command -v bash >/dev/null 2>&1; the
   fi
 fi
 
+# --- tmuxnofile: the open-file limit each fleet tmux server runs with ----------
+# A server inherits its starter's RLIMIT_NOFILE — 256 on macOS unless raised. Every
+# hook's `run-shell -b` job needs a few fds; past the limit tmux's child `_exit(1)`s
+# before the command runs and paints "'… fleet-window-reap.sh …' returned 1" over
+# the pane. New servers start at FLEET_TMUX_NOFILE (fleet-launchd-tmux.py, fleet_server_new_session);
+# a live one keeps what it started with until it is restarted — never done here.
+# The limit is read by the server's own child (run-shell), so it is the server's.
+if [ -f "$(dirname "$0")/fleet-lib.sh" ] && command -v tmux >/dev/null 2>&1; then
+  _nf_out=$(FLEET_CONF_DIR="$conf_dir" bash -c '. "$1" >/dev/null 2>&1
+    for s in $(fleet_sockets); do
+      tmux -L "$s" -N show-options -s exit-empty >/dev/null 2>&1 || continue
+      n=$(tmux -L "$s" -N run-shell "ulimit -Sn" 2>/dev/null | tail -1)
+      printf "%s %s\n" "$s" "${n:-?}"
+    done' _ "$(dirname "$0")/fleet-lib.sh" 2>/dev/null)
+  if [ -n "$_nf_out" ]; then
+    _nf_low=$(printf '%s\n' "$_nf_out" | awk '$2 == "?" || ($2 != "unlimited" && $2+0 < 1024)' | tr '\n' ';')
+    if [ -n "$_nf_low" ]; then
+      warn tmuxnofile "fleet tmux 服务器的打开文件上限太低：${_nf_low%;}（套接字 上限）— 窗口多时看台建/拆、关窗会弹「… returned 1」。新起的服务器已是 65536；这台要在方便时重启它的 tmux 服务器才生效（会关掉其上全部会话，fleet 不会自动做）"
+    else
+      pass tmuxnofile "fleet tmux 服务器的打开文件上限：$(printf '%s\n' "$_nf_out" | tr '\n' ' ' | sed 's/ $//')"
+    fi
+  fi
+fi
+
 # --- launchd-domain: acknowledgement hides the tag, never the diagnosis -------
 if [ -f "$(dirname "$0")/fleet-lib.sh" ] && command -v tmux >/dev/null 2>&1; then
   _ld_out=$(FLEET_CONF_DIR="$conf_dir" bash -c '. "$1" >/dev/null 2>&1
