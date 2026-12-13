@@ -8,8 +8,10 @@
 # by hand after `onboarded` was written, it came straight back from its PIN row in
 # restore.map. Against a REAL isolated tmux server (its own socket, never a live
 # one), with dash-raw-session.sh replaced by a recorder:
-#   A  the region reader: env, /etc/fleet-devnet.env (FLEET_DEVNET_ENV), nothing
-#   B  on cn the tick opens the guide with --model deepseek; elsewhere without
+#   A  the region reader: env, /etc/fleet-devnet.env (FLEET_DEVNET_ENV), nothing;
+#      cn-codex and fleet_agent_refused_here (Claude refused, Codex not)
+#   B  on cn the tick opens the guide with --model deepseek; on cn-codex with
+#      --agent codex; elsewhere without
 #   C  a guide its launcher refused (@launch_refused region) stops the tick at
 #      once — onboard.stuck + onboard.stuck.refused, no reopen — and the stop
 #      outlives FLEET_GUIDE_STUCK_SECS (waiting changes no region)
@@ -82,6 +84,17 @@ st_eq "cn only in the devnet file → deepseek" deepseek "$(DEVNET="$WORK/devnet
 st_eq "nothing → no restriction" "" "$(gl fleet_region_model)"
 gl fleet_region_model >/dev/null && st_miss "no region must answer rc 1"
 st_eq "an unknown value is no region" "" "$(FLEET_EXEC_REGION=mars gl fleet_exec_region)"
+# cn-codex (a mainland pod whose Codex goes through the central route): no model
+# is forced, Claude is refused here, Codex is not — fleet_agent_refused_here
+st_eq "cn-codex is its own region" cn-codex "$(FLEET_EXEC_REGION=cn-codex gl fleet_exec_region)"
+FLEET_EXEC_REGION=cn-codex gl fleet_region_model >/dev/null && st_miss "cn-codex must force no model"
+st_has "cn-codex: Claude is refused here, with why" "$(FLEET_EXEC_REGION=cn-codex gl fleet_agent_refused_here claude)" "Codex only"
+st_has "cn-codex: the default agent (claude) is refused too" "$(FLEET_EXEC_REGION=cn-codex gl fleet_agent_refused_here '')" "Codex only"
+FLEET_EXEC_REGION=cn-codex gl fleet_agent_refused_here codex >/dev/null && st_miss "cn-codex must not refuse Codex"
+printf 'FLEET_EXEC_REGION=cn-codex\n' > "$WORK/devnet-cx.env"
+st_has "cn-codex only in the devnet file: Claude refused" "$(DEVNET="$WORK/devnet-cx.env" gl fleet_agent_refused_here claude)" "Codex only"
+gl fleet_agent_refused_here claude >/dev/null && st_miss "no region must refuse no agent"
+FLEET_EXEC_REGION=cn gl fleet_agent_refused_here claude >/dev/null && st_miss "cn keeps its own rule (a DeepSeek profile), not this one"
 
 # --- B: the guide opens on the region's model -------------------------------------
 export ST_LEG=B
@@ -95,6 +108,12 @@ pending; : > "$WORK/opens"
 FLEET_EXEC_REGION=cn gl fleet_guide_respawn gr
 st_eq "cn: a guide on the default model is replaced (one guide)" 1 "$(guides)"
 st_has "cn: the replacement opens on DeepSeek" "$(cat "$WORK/opens")" "--model deepseek"
+kill_guides
+pending; : > "$WORK/opens"
+FLEET_EXEC_REGION=cn-codex gl fleet_guide_tick gr; wait_open
+st_eq "cn-codex: one open" 1 "$(opens)"
+st_has "cn-codex: the guide opens as Codex" "$(cat "$WORK/opens")" "--agent codex"
+st_hasnt "cn-codex: no model is forced" "$(cat "$WORK/opens")" "--model"
 kill_guides
 pending; : > "$WORK/opens"
 gl fleet_guide_tick gr; wait_open

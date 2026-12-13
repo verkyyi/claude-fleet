@@ -120,6 +120,15 @@ elif [ -n "$_fc_agent" ] && [ "$_fc_agent" != "$LAUNCH_AGENT" ]; then
   exec "$BIN/$(fleet_agent_get "$_fc_agent" launcher)" ${as_flag[@]+"${as_flag[@]}"} "$@"
 fi
 unset _fc_agent _fc_explicit _fc_args _fc_want _fc_a
+# A Codex-only pod (render.py exec_region cn-codex: mainland, Codex through the
+# central route) starts no Claude at all, on any model — the pod's own rail
+# beside the hub's (no pass for claude there) and the spawners' (no window).
+# The rule's one reader is fleet-lib's fleet_agent_refused_here. Unset ⇒ as before.
+if _fc_no=$(fleet_agent_refused_here claude); then
+  printf 'fleet-claude: %s; refusing to start\n' "$_fc_no" >&2
+  fleet_launch_refused region; exit 1
+fi
+unset _fc_no
 
 # DeepSeek (task J7BN, P0): FLEET_MODEL (or a carried-over `--model`) deepseek /
 # deepseek-pro is a MODEL PROFILE, not a Claude model name. Claude Code talks to

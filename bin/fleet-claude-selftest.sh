@@ -498,6 +498,21 @@ out=$(FLEET_EXEC_REGION=cn bash "$BIN/fleet-codex.sh" 2>&1 </dev/null); rc=$?
 [ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | grep -c 'mainland region')" = 1 ] \
   || st_fail "J7BN P1 region=cn: bin/fleet-codex.sh must refuse (rc=$rc)" "$out"
 st_pass "J7BN P1 FLEET_EXEC_REGION=cn: only a DeepSeek profile starts; fleet-codex.sh refuses"
+# A Codex-only pod (exec_region cn-codex): fleet-claude.sh starts NO Claude, on
+# any model — one line, @launch_refused region, claude never run; a `--agent
+# codex` launch still hands over to fleet-codex.sh, which is not refused by region.
+for _m in fable deepseek; do
+  rm -f "$WORK/argv"; : > "$WORK/tmuxlog"
+  out=$( (export FLEET_CRED_SID=sid-cx FLEET_EXEC_REGION=cn-codex FLEET_MODEL=$_m
+          bash "$WORK/bin/fleet-claude.sh" /fleet-history) 2>&1 >/dev/null); rc=$?
+  [ "$rc" = 1 ] && [ ! -e "$WORK/argv" ] && [ "$(printf '%s\n' "$out" | grep -c 'runs Codex only')" = 1 ] \
+    && grep -q '@launch_refused region' "$WORK/tmuxlog" \
+    || st_fail "cn-codex: a Claude launch ($_m) must be refused with one line (rc=$rc)" "$out $(cat "$WORK/tmuxlog")"
+done
+out=$(FLEET_EXEC_REGION=cn-codex bash "$BIN/fleet-codex.sh" 2>&1 </dev/null)
+[ "$(printf '%s\n' "$out" | grep -c 'mainland region')" = 0 ] \
+  || st_fail "cn-codex: bin/fleet-codex.sh must not refuse by region" "$out"
+st_pass "cn-codex: fleet-claude.sh starts no Claude (any model); fleet-codex.sh is not refused by region"
 rm -f "$WORK/bin/fleet-session-cred.sh"
 printf 'FLEET_MODEL="fable"\n' > "$WORK/conf/fleets/f1/conf"
 mv "$WORK/claude.before" "$WORK/fakebin/claude"

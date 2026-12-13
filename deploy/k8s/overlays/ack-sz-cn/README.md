@@ -13,6 +13,19 @@ While a `cn` cluster is listed in `fleet.clusters`, a global machine refuses
 also carries `FLEET_EXEC_REGION=cn`, so its `fleet-claude.sh` starts only a
 DeepSeek profile and its `fleet-codex.sh` refuses to start.
 
+**Codex-only pods (the template's `exec_region: cn-codex`).** The template now
+makes a mainland pod whose Codex goes out through the central route
+(`/v1/proxy/codex`, egress outside the mainland) and which never starts Claude:
+`fleet-claude.sh` refuses on `FLEET_EXEC_REGION=cn-codex`, the spawners open no
+Claude window there (`fleet_agent_refused_here` — a Claude start is placed on
+another of the person's machines, or refused), and the hub signs no Claude pass
+for the pod (`fleet.cred_pod_providers.ack-sz=codex` → `403 pod_provider`). The hub
+side for such a cluster: `fleet.cluster_region.ack-sz` unset (global, so placement
+lets Codex in) and `fleet.cred_pod_providers.ack-sz=codex`. With no `cn` cluster
+listed, the DeepSeek region rules below are off (P0: DeepSeek through the central
+proxy anywhere). The DeepSeek setup below is kept for a cluster that wants it.
+BREAK-IT `pod-claude-opened`.
+
 | Piece | What |
 |---|---|
 | `kustomization.yaml` | `serviceaccounts.yaml` + [`../../provisioner`](../../provisioner); the provisioner on the mainland pool, pulling from ACR |

@@ -682,6 +682,33 @@ case "$_ra" in
 esac
 unset _ra FLEET_DISPATCH_RESOLVED
 
+# A machine whose launcher starts no session of this agent (fleet_agent_refused_here
+# — a Codex-only pod and Claude) never opens a window for it: here-first / a
+# prestart / auto go to the hub's placement with this machine said not here (the
+# verdict held as CAP_HELD, so no fallback below opens it here either), and a
+# no-repo scratch travels like a task's (any of the person's machines) — the hub
+# itself refuses Claude on such a pod (computeFor, the pass). A start named at this
+# machine, or with no hub to ask, is refused here with the reason. Nothing else
+# changes: on any other machine the rule answers rc 1 and this block is skipped.
+AGENT_NOT_HERE=''
+if AGENT_NOT_HERE=$(fleet_agent_refused_here "$AGENT"); then
+  if [ -n "$PRESTART_DIR" ]; then
+    refuse "raw: $AGENT_NOT_HERE"; exit 2   # a prestart takes nothing that cannot open here
+  fi
+  if [ "$PLACING" = 0 ] && [ "${HERE_ADMITTED:-0}" = 1 ] && [ -z "$NODE_ARG" ] && [ -z "${FLEET_SPAWN_NODE:-}" ] \
+     && [ "${CCQUOTA_FLEET:-0}" = 1 ]; then
+    NODE=auto; PLACING=1; HERE_ADMITTED=0; PRE_USE=0; PRE_SLUG='' PRE_WT='' PRE_FILL='' PRE_AUTH=''
+    unset FLEET_PRESTART
+  fi
+  if [ "$PLACING" = 1 ] && [ "${CCQUOTA_FLEET:-0}" = 1 ]; then
+    CAP_HELD=$AGENT_NOT_HERE
+  else
+    refuse "raw: $AGENT_NOT_HERE"; exit 1
+  fi
+else
+  AGENT_NOT_HERE=''
+fi
+
 if [ "$NOREPO" != 1 ]; then
   [ -d "$MAIN/.git" ] || { refuse "raw: FLEET_MAIN is not a git checkout — set it in fleet.conf"; exit 1; }
 fi
@@ -809,7 +836,7 @@ fi
 # A model chosen at creation (--model, task J7BN) rides the placement
 # (FLEET_PLACE_MODEL → ccquota place --model) — except where nothing travels.
 if [ "$PLACING" = 1 ]; then
-  if { [ "$NOREPO" = 1 ] && [ -z "$TASK_REF" ]; } || [ -n "$DRAFT" ] || [ -n "${_as_here:-}" ] || [ -n "$CC_MODEL" ]; then
+  if { [ "$NOREPO" = 1 ] && [ -z "$TASK_REF" ] && [ -z "$AGENT_NOT_HERE" ]; } || [ -n "$DRAFT" ] || [ -n "${_as_here:-}" ] || [ -n "$CC_MODEL" ]; then
     _why='a no-repo scratch with no task record'
     [ -n "$DRAFT" ] && _why='a draft scratch (--draft)'
     [ -n "$CC_MODEL" ] && _why="a session on a chosen model (--model $CC_MODEL)"

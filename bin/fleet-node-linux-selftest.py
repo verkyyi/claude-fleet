@@ -926,7 +926,9 @@ class LinuxNode(unittest.TestCase):
         # makes such a pod through the provisioner, on the mainland pool, sized as it says
         text = (BIN.parent / 'deploy/k8s/overlays/ack-sz-cn/template.json.tmpl').read_text()
         conf = json.loads(text.replace('@MANAGED_NODE_IMAGE@', IMG).replace('@CRED_CENTRAL_HOST@', 'edge.example.invalid'))
-        self.assertEqual((conf['cluster'], conf['user_pod']['exec_region']), ('ack-sz', 'cn'))
+        # since the Codex-only pod: a mainland pod whose Codex goes out through the
+        # central route — fleet-claude.sh starts no Claude there (cn-codex)
+        self.assertEqual((conf['cluster'], conf['user_pod']['exec_region']), ('ack-sz', 'cn-codex'))
 
         class API:
             sent = []
@@ -941,7 +943,7 @@ class LinuxNode(unittest.TestCase):
         self.assertIsNone(prov.off_template(dep, 'fleet-workers'))
         ps = dep['spec']['template']['spec']
         self.assertEqual((ps['nodeSelector'], ps['tolerations']), (pod['nodeSelector'], pod['tolerations']))
-        self.assertIn({'name': 'FLEET_EXEC_REGION', 'value': 'cn'}, ps['containers'][0]['env'])
+        self.assertIn({'name': 'FLEET_EXEC_REGION', 'value': 'cn-codex'}, ps['containers'][0]['env'])
         self.assertIn({'name': 'FLEET_CN_MIRRORS', 'value': '1'}, ps['containers'][0]['env'])
         self.assertEqual(ps['containers'][0]['resources']['limits']['memory'], '8Gi')
         # no credential proxy in the cluster any more: the central route is a public
@@ -957,6 +959,12 @@ class LinuxNode(unittest.TestCase):
         self.assertNotIn('FLEET_EXEC_REGION', n.devnet_settings({'FLEET_CN_MIRRORS': '1'})[1])
         with self.assertRaises(ValueError):
             n.devnet_settings({'FLEET_EXEC_REGION': 'cn;rm -rf /'})
+        self.assertIn('FLEET_EXEC_REGION=cn-codex\n', n.devnet_settings({'FLEET_EXEC_REGION': 'cn-codex'})[1])
+        # render takes it from the CLI too, and the provisioner's off_template still passes
+        cx = rendered(USER_POD + ['--exec-region', 'cn-codex'])
+        self.assertIn({'name': 'FLEET_EXEC_REGION', 'value': 'cn-codex'},
+                      cx[2]['spec']['template']['spec']['containers'][0]['env'])
+        self.assertIsNone(prov.off_template(cx[2], 'fleet-workers'))
 
     def test_user_pod_table_has_no_machine_loops(self):
         """#3550: a user pod runs no machine-level loop (they are the cluster's

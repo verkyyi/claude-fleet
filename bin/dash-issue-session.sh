@@ -489,6 +489,14 @@ if [ -n "$DISPATCH_TASK" ]; then
   [ -z "$TASK_REF" ] || [ "$TASK_REF" = "$DISPATCH_TASK" ] || { refuse 'task differs from accepted dispatch'; exit 2; }
   TASK_REF=$DISPATCH_TASK
 fi
+# A machine whose launcher starts no session of this agent (fleet_agent_refused_here
+# — a Codex-only pod and Claude) opens no window for it: placed elsewhere with this
+# machine said not here (CAP_HELD), or refused here — dash-raw-session.sh's rule.
+if [ "$TAIL_ONLY" != 1 ] && _not_here=$(fleet_agent_refused_here "$AGENT"); then
+  if [ "$PLACING" = 1 ] && [ "${CCQUOTA_FLEET:-0}" = 1 ]; then CAP_HELD=$_not_here
+  else refuse "$_not_here"; exit "$RC_CAP"; fi
+fi
+unset _not_here
 # Codex needs this login's Codex login (`ccquota codex login`): asked for and not
 # there ⇒ refused, never quietly opened as Claude. A spawn the hub may place on
 # another machine is checked by the machine that opens it.

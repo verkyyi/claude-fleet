@@ -436,6 +436,17 @@ func (s *Server) issueSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 		credInternal(w, err)
 		return
 	}
+	// A cluster pod runs only the providers fleet.cred_pod_providers gives it
+	// (an ACK pod: Codex only, never Claude). The pass is where a session there
+	// starts, so a pass naming another provider is refused HERE — the launcher
+	// then refuses to start (fleet_launch_mint) — not left for the proxy to
+	// turn away at the first request. A default list keeps only the pod's
+	// providers. Not a pod, or the setting "*": as before, byte for byte.
+	providers, ok := s.sessionCredPodProviders(w, host, providers, len(req.Providers) > 0,
+		func(outcome string) { audit(c, fl.FleetID, outcome) })
+	if !ok {
+		return
+	}
 	claims, tok, err := s.cred().MintPass(credgate.Claims{Sub: principal, WorkerID: c.WorkerID, WorkerKey: c.label(),
 		FleetID: fl.FleetID, Machine: host, OSUser: user, Endpoint: ep.ID},
 		credgate.MintRequest{Providers: providers, TTL: ttl, Kind: req.Kind}, now)
@@ -451,6 +462,49 @@ func (s *Server) issueSessionCred(w http.ResponseWriter, r *http.Request, ep *st
 	audit(c, fl.FleetID, "issued "+claims.ID+" to "+principal+" ("+strings.Join(providers, ",")+") until "+
 		time.Unix(claims.Exp, 0).UTC().Format(time.RFC3339)+" · "+trustWord(s.endpointTrust(ep.ID, host, trustSet)))
 	writeJSON(w, http.StatusOK, sessionCredAnswer(tok, claims))
+}
+
+// sessionCredPodProvider is the refusal's code: a provider this cluster pod
+// does not run (fleet.cred_pod_providers).
+const sessionCredPodProvider = "pod_provider"
+
+// sessionCredPodProviders is a pass's providers on machine under its pod gate
+// (podProvidersFor, the rule placement and the lease read). explicit = the
+// node named them: any one the pod does not run refuses the pass. ok false =
+// refused (403 pod_provider, audited) or the settings unreadable (500).
+func (s *Server) sessionCredPodProviders(w http.ResponseWriter, machine string, providers []string, explicit bool, audit func(string)) ([]string, bool) {
+	if !isClusterPodMachine(machine) {
+		return providers, true
+	}
+	settings, err := s.Store.FleetSettings()
+	if err != nil {
+		credInternal(w, err)
+		return nil, false
+	}
+	pod := s.podProvidersFor(settings, machine)
+	if pod == nil {
+		return providers, true
+	}
+	var kept []string
+	for _, p := range providers {
+		if pod[p] {
+			kept = append(kept, p)
+			continue
+		}
+		if explicit {
+			audit("refused:" + sessionCredPodProvider + " " + p)
+			sessionCredRefuse(w, http.StatusForbidden, sessionCredPodProvider,
+				credgate.SourcePolicy{Machine: machine, PodProviders: pod}.PodProviderWhy(p))
+			return nil, false
+		}
+	}
+	if len(kept) == 0 {
+		audit("refused:" + sessionCredPodProvider)
+		sessionCredRefuse(w, http.StatusForbidden, sessionCredPodProvider,
+			"machine "+machine+" is a cluster pod that runs none of "+strings.Join(providers, ", "))
+		return nil, false
+	}
+	return kept, true
 }
 
 // renewSessionCred hands the issuing node the same pass with a new expiry —

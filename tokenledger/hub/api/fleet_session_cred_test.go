@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -463,4 +464,71 @@ func TestSessionCredRenewLapsed(t *testing.T) {
 	if st, _ := renew(tok5, cred); st != 403 {
 		t.Fatalf("renew a revoked lapsed pass: %d; want 403", st)
 	}
+}
+
+// A cluster pod's pass (the ACK pod that never opens Claude): a pass naming a
+// provider fleet.cred_pod_providers leaves out is refused at the hub — 403
+// pod_provider, audited — so the launcher refuses before any session starts;
+// a default list keeps only the pod's providers; "*" lifts the gate; an
+// ordinary machine is untouched.
+func TestSessionCredPodProviders(t *testing.T) {
+	h, tok5, _, _, _ := sessHarness(t)
+	now := time.Now()
+	p, err := h.srv.Store.Principal("gh:1005")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pod = "u-pod5944a"
+	if err := h.srv.Store.AdoptAccount(p, pod, now); err != nil {
+		t.Fatal(err)
+	}
+	podTok := enrollAs(t, h, "frank-"+pod, pod, p.Login)
+	cf := fleetid.ClientFleetID(HashToken(podTok))
+	issue := func(body any) (int, map[string]any) {
+		a := signWorkerAssertion(assertClaims(cf, time.Now()), HashToken(podTok))
+		return sessDo(t, h, http.MethodPost, "/v1/fleet/session-cred", podTok, a, body)
+	}
+	// the default (codex): Claude refused, by name, nothing issued
+	for _, ps := range [][]string{{"claude"}, {"codex", "claude"}} {
+		st, out := issue(map[string]any{"providers": ps})
+		if st != http.StatusForbidden || out["cred"] != nil || !strings.Contains(fmt.Sprint(out), sessionCredPodProvider) ||
+			!strings.Contains(fmt.Sprint(out), "Codex-only") {
+			t.Fatalf("pod %v: %d %v; want 403 pod_provider naming the rule", ps, st, out)
+		}
+	}
+	if st, out := issue(map[string]any{"providers": []string{"codex"}}); st != 200 || !strings.HasPrefix(fmt.Sprint(out["cred"]), "fcp-h1.") {
+		t.Fatalf("pod codex: %d %v", st, out)
+	}
+	st, out := issue(nil)
+	if st != 200 || fmt.Sprint(out["providers"]) != "[codex]" {
+		t.Fatalf("pod default list: %d %v; want only codex", st, out)
+	}
+	refused := 0
+	for _, a := range sessAudits(t, h) {
+		if strings.HasPrefix(a.outcome, "refused:"+sessionCredPodProvider) {
+			refused++
+		}
+	}
+	if refused != 2 {
+		t.Fatalf("audited refusals: %d, want 2", refused)
+	}
+	// "*": the gate lifted on purpose, Claude issued
+	if err := h.srv.Store.SetFleetSetting(CredPodProvidersKey, "*", now); err != nil {
+		t.Fatal(err)
+	}
+	if st, out := issue(map[string]any{"providers": []string{"claude"}}); st != 200 {
+		t.Fatalf("pod with \"*\": %d %v", st, out)
+	}
+	// no providers it runs at all: a default list is refused too
+	if err := h.srv.Store.SetFleetSetting(CredPodProvidersKey, "deepseek", now); err != nil {
+		t.Fatal(err)
+	}
+	if st, out := issue(map[string]any{"providers": []string{"claude", "codex"}}); st != http.StatusForbidden {
+		t.Fatalf("pod deepseek-only, claude+codex: %d %v", st, out)
+	}
+	// an ordinary machine: Claude as before
+	if err := h.srv.Store.SetFleetSetting(CredPodProvidersKey, "", now); err != nil {
+		t.Fatal(err)
+	}
+	sessIssue(t, h, tok5, fleetid.ClientFleetID(HashToken(tok5)), map[string]any{"providers": []string{"claude"}})
 }

@@ -2461,16 +2461,31 @@ EOF
 # login shell reads it from that file. The ONE reader of the rule: fleet-claude.sh
 # and fleet-codex.sh refuse by it, and what the fleet opens on its own (the
 # first-login guide) asks it which model to open on.
-#   fleet_exec_region   → cn, or nothing
+#   fleet_exec_region   → cn, cn-codex, or nothing
 #   fleet_region_model  → the model profile a Claude session must start on here
 #                         (deepseek on cn); rc 1 = no restriction
+#   fleet_agent_refused_here <agent>
+#                       → rc 0 + why: this machine's launcher starts no session
+#                         of that agent — cn-codex (a mainland pod whose Codex goes
+#                         through the central route) starts no Claude at all, on
+#                         any model. rc 1 = it may start here. The spawners ask it
+#                         before a window, the launcher refuses by it.
 fleet_exec_region() {
   local r="${FLEET_EXEC_REGION:-}" f="${FLEET_DEVNET_ENV:-/etc/fleet-devnet.env}"
   if [ -z "$r" ] && [ -r "$f" ]; then
     r=$(sed -n 's/^FLEET_EXEC_REGION=//p' "$f" 2>/dev/null | head -n 1)   # tolerant by design: no line = no region
   fi
-  case "$r" in cn) printf cn ;; esac
+  case "$r" in cn|cn-codex) printf '%s' "$r" ;; esac
   return 0
+}
+fleet_agent_refused_here() {   # <agent> (empty = FLEET_AGENT, else claude)
+  local a="${1:-${FLEET_AGENT:-claude}}"
+  case "$(fleet_exec_region):$a" in
+    cn-codex:claude)
+      printf 'this machine runs Codex only (FLEET_EXEC_REGION=cn-codex) — no Claude session starts here'
+      return 0 ;;
+  esac
+  return 1
 }
 fleet_region_model() {
   [ "$(fleet_exec_region)" = cn ] || return 1
@@ -2552,11 +2567,13 @@ fleet_guide_alive() { fleet_guide_spoke && fleet_guide_running "$1"; }
 # a mainland pod: DeepSeek, FQAR) the guide opens on it: opened on the fleet's
 # default it was refused at every start and reopened every three minutes. A
 # guide window running another model is retired and opened anew, not respawned
-# (its command would be refused the same).
+# (its command would be refused the same). On a machine that starts no Claude
+# (fleet_agent_refused_here — a Codex-only pod) it opens as Codex.
 fleet_guide_respawn() {
-  local sess="$1" bin name wid pin nsid wmodel gm sep='|'
+  local sess="$1" bin name wid pin nsid wmodel gm ga='' sep='|'
   bin="${_FLEET_LIB_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
   gm=$(fleet_region_model) || gm=''
+  fleet_agent_refused_here claude >/dev/null && ga=codex
   while IFS="$sep" read -r name wid pin nsid wmodel; do
     [ "$name" = guide ] || continue
     [ "$pin" = 1 ] || return 1
@@ -2564,7 +2581,7 @@ fleet_guide_respawn() {
       rm -f "$FLEET_CONF_DIR/global/onboard.shown"   # our own reopen, no one's close (#4852)
       fleet_win_retire "$wid" "$sess" closed
       tmux -L "$sess" kill-window -t "$wid" >/dev/null 2>&1 || return 1
-      TMUX='' bash "$bin/dash-raw-session.sh" --name guide --prompt /fleet-onboard --pin --no-repo ${gm:+--model "$gm"} "$sess" || return 1
+      TMUX='' bash "$bin/dash-raw-session.sh" --name guide --prompt /fleet-onboard --pin --no-repo ${gm:+--model "$gm"} ${ga:+--agent "$ga"} "$sess" || return 1
     else
       tmux -L "$sess" respawn-window -k -t "$wid" >/dev/null 2>&1 || return 1
     fi
@@ -2572,7 +2589,7 @@ fleet_guide_respawn() {
   done <<EOF
 $(tmux -L "$sess" list-windows -t "$sess" -F "#{window_name}${sep}#{window_id}${sep}#{@pin}${sep}#{@norepo_sid}${sep}#{?@cc_model_fixed,#{@cc_model},}" 2>/dev/null)
 EOF
-  TMUX='' bash "$bin/dash-raw-session.sh" --name guide --prompt /fleet-onboard --pin --no-repo ${gm:+--model "$gm"} "$sess" || return 1
+  TMUX='' bash "$bin/dash-raw-session.sh" --name guide --prompt /fleet-onboard --pin --no-repo ${gm:+--model "$gm"} ${ga:+--agent "$ga"} "$sess" || return 1
 }
 
 # ---- the guide's retry budget (issue #2424) ----------------------------------
