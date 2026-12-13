@@ -14,6 +14,8 @@
 
 拿不准就跑：base 解析不了、git 或 `go list` 出错、`tokenledger/` 下认不出的路径、改了 `bin/ci-plan.sh` 或 `ci.yml` 本身——一律全跑（EPIC #4810 共同约定 7）。
 
+主 BREAK-IT 自测（`fleet-break-it-selftest.sh`，36 片、全部约 1400 s）在 PR 上按演练挑片（`run-selftests.sh --changed <base> --by-drill`，plan / 记录 / 分片三处一样）：改到的文件只选点名它的演练（演练本体、它上面的注释、它调的帮手、头部表里它那一行）所在的片，BREAK-IT 行 / 耗时行改了选那个演练的片，顶层代码选全部片；选法对照主文件自己 `BREAK_LIST=1` 的切片，不一致就红（BREAK-IT `breakit-drill-unselected`）。表 ⇔ 演练的锁步检查是 `fleet-break-it-lint-selftest.sh`，每个 PR 都跑。列车、夜里全量不带 `--by-drill`，照旧跑全部片；改了规划器（`run-selftests.sh`、`ci-plan.sh`、`ci.yml`、`selftests*.yml`、`fleet-break-it-select.py` / `-part.py`）跑全量。
+
 ## 每晚：跳过的有没有漏
 
 `ci-nightly.yml`（#4816）把每一项整项跑一遍，`汇总` 一步把各项结果列进运行摘要；`selftests-nightly.yml` 跑 Linux 全量自测。红了就是那次运行红——GitHub 的失败通知就是提醒，不开单（#4900 去掉了 #3871 / #4816 的漏测自动开单）。要查一个红测试是不是哪次合并没选中：在那次合并 M 上问 `run-selftests.sh --changed <M^> --list-only`（自测）或 `bin/ci-plan.sh go <M^>` / `bin/ci-plan.sh <检查> <M^>`（Go 和检查）；修法是在测试里点名它读的文件。
@@ -41,7 +43,7 @@
 
 | 检查（键） | 工作流 | 什么改动会跑 |
 |---|---|---|
-| `selftests` | `selftests.yml` | `bin/ hooks/ conf/ launchd/ systemd/ .claude-plugin/ commands/ skills/ shell/ extras/ mod/`、`fleet.conf.example`、它和 `selftests-shards.yml`；跑哪些测试再由 `run-selftests.sh --changed` 选 |
+| `selftests` | `selftests.yml` | `bin/ hooks/ conf/ launchd/ systemd/ .claude-plugin/ commands/ skills/ shell/ extras/ mod/`、`fleet.conf.example`、`docs/dev/BREAK-IT.md`、它和 `selftests-shards.yml`；跑哪些测试再由 `run-selftests.sh --changed --by-drill` 选 |
 | `shellcheck` | `shellcheck.yml` | `bin/ hooks/ shell/ extras/`、`.shellcheckrc`、`.shellcheck-version` |
 | `tokenledger` | `tokenledger.yml` | 碰到任一 Go 块（见下节） |
 | `task_acceptance` | `task-acceptance.yml` | `tokenledger/`、`extras/web-console/`；`bin/` 里的改动要被它的入口文件点名才跑 |

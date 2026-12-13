@@ -3,6 +3,9 @@
 # `run-selftests.sh --shard K/N` packs its shards by these numbers (longest first,
 # each into the lightest shard); a test with no row costs the table's median.
 # Refresh with `bin/selftest-durations.sh --run <selftests run id>` — never by hand.
+# fleet-break-it-selftest.sh#1..#36: the main BREAK-IT selftest went 13 → 36 parts (the PR gate picks
+# parts by drill, --by-drill); each row is its drills' break-it-durations.txt sum + 3 s, until the next refresh.
+# fleet-break-it-lint-selftest.sh: first cost from a local wall time (the lint alone), until the next refresh.
 7.2 account-wrapper-fast-selftest.sh
 1.3 agent-guard-selftest.sh
 3.0 agent-ver-selftest.sh
@@ -111,6 +114,7 @@
 50.4 fleet-break-it-hub-selftest.sh#2
 25.2 fleet-break-it-hub-selftest.sh#3
 3.9 fleet-break-it-hubmove-selftest.sh
+3.0 fleet-break-it-lint-selftest.sh
 0.7 fleet-break-it-ls-selftest.sh
 41.4 fleet-break-it-node-selftest.sh#1
 43.8 fleet-break-it-node-selftest.sh#2
@@ -118,19 +122,42 @@
 83.2 fleet-break-it-peerlink-selftest.sh
 8.9 fleet-break-it-revoke-selftest.sh
 1.3 fleet-break-it-seats-selftest.sh
-92.4 fleet-break-it-selftest.sh#1
-76.4 fleet-break-it-selftest.sh#10
-105.7 fleet-break-it-selftest.sh#11
-108.9 fleet-break-it-selftest.sh#12
-170.3 fleet-break-it-selftest.sh#13
-84.1 fleet-break-it-selftest.sh#2
-112.6 fleet-break-it-selftest.sh#3
-97.4 fleet-break-it-selftest.sh#4
-81.9 fleet-break-it-selftest.sh#5
-99.3 fleet-break-it-selftest.sh#6
-112.1 fleet-break-it-selftest.sh#7
-96.5 fleet-break-it-selftest.sh#8
-132.9 fleet-break-it-selftest.sh#9
+46.2 fleet-break-it-selftest.sh#1
+40.1 fleet-break-it-selftest.sh#10
+51.1 fleet-break-it-selftest.sh#11
+29.7 fleet-break-it-selftest.sh#12
+41.2 fleet-break-it-selftest.sh#13
+37.2 fleet-break-it-selftest.sh#14
+47.3 fleet-break-it-selftest.sh#15
+49.2 fleet-break-it-selftest.sh#16
+25.2 fleet-break-it-selftest.sh#17
+44.1 fleet-break-it-selftest.sh#18
+36.6 fleet-break-it-selftest.sh#19
+34.5 fleet-break-it-selftest.sh#2
+35.5 fleet-break-it-selftest.sh#20
+44.2 fleet-break-it-selftest.sh#21
+50.6 fleet-break-it-selftest.sh#22
+28.1 fleet-break-it-selftest.sh#23
+42.4 fleet-break-it-selftest.sh#24
+42.4 fleet-break-it-selftest.sh#25
+33.9 fleet-break-it-selftest.sh#26
+50.4 fleet-break-it-selftest.sh#27
+35.3 fleet-break-it-selftest.sh#28
+41.3 fleet-break-it-selftest.sh#29
+48.6 fleet-break-it-selftest.sh#3
+19.2 fleet-break-it-selftest.sh#30
+61.3 fleet-break-it-selftest.sh#31
+21.8 fleet-break-it-selftest.sh#32
+76.4 fleet-break-it-selftest.sh#33
+22.1 fleet-break-it-selftest.sh#34
+39.3 fleet-break-it-selftest.sh#35
+42.1 fleet-break-it-selftest.sh#36
+31.9 fleet-break-it-selftest.sh#4
+25.6 fleet-break-it-selftest.sh#5
+47.4 fleet-break-it-selftest.sh#6
+47.3 fleet-break-it-selftest.sh#7
+41.9 fleet-break-it-selftest.sh#8
+39.2 fleet-break-it-selftest.sh#9
 0.5 fleet-break-it-sidefx-selftest.sh
 0.4 fleet-break-it-sshprompt-selftest.sh
 2.1 fleet-break-it-tenant-selftest.sh

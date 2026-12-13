@@ -53,7 +53,9 @@ check_rules() {
   among='' globs='' paths='' gounsure=''
   case "$1" in
     selftests)
-      globs='bin/* hooks/* conf/* launchd/* systemd/* .claude-plugin/* commands/* skills/* shell/* extras/* mod/* fleet.conf.example .github/workflows/selftests.yml .github/workflows/selftests-shards.yml' ;;
+      # docs/dev/BREAK-IT.md: a row is its drill's (run-selftests.sh --by-drill), and
+      # the table ⇔ drills lint (fleet-break-it-lint-selftest.sh) runs on every PR
+      globs='bin/* hooks/* conf/* launchd/* systemd/* .claude-plugin/* commands/* skills/* shell/* extras/* mod/* fleet.conf.example docs/dev/BREAK-IT.md .github/workflows/selftests.yml .github/workflows/selftests-shards.yml' ;;
     shellcheck)
       globs='bin/* hooks/* shell/* extras/* .shellcheckrc .shellcheck-version .github/workflows/shellcheck.yml' ;;
     task_acceptance|task-acceptance)

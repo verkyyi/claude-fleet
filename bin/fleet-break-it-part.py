@@ -31,6 +31,24 @@ def load(path):
     return w
 
 
+def slices(table, ids, n):
+    """{id: K} for every id — the one rule: slice K takes the ids whose cost
+    midpoint falls in [(K-1)/N, K/N) of the total. bin/fleet-break-it-select.py
+    (the PR gate's drill selection) calls this too, so both cut the same way."""
+    dflt = statistics.median(table.values()) if table else 1.0
+    cost = [max(table.get(i, dflt), 0.05) for i in ids]
+    total = sum(cost) or 1.0
+    out, acc = {}, 0.0
+    for i, c in zip(ids, cost):
+        mid = (acc + c / 2) / total
+        acc += c
+        for k in range(1, n + 1):
+            if (k - 1) / n <= mid < k / n or (k == n and mid >= 1):
+                out[i] = k
+                break
+    return out
+
+
 def main(argv):
     if len(argv) < 3:
         sys.stderr.write("usage: fleet-break-it-part.py K/N TABLE ID...\n")
@@ -42,14 +60,9 @@ def main(argv):
         sys.stderr.write("fleet-break-it-part: %s is not K/N\n" % argv[1])
         return 2
     table, ids = load(argv[2]), argv[3:]
-    dflt = statistics.median(table.values()) if table else 1.0
-    cost = [max(table.get(i, dflt), 0.05) for i in ids]
-    total = sum(cost) or 1.0
-    acc = 0.0
-    for i, c in zip(ids, cost):
-        mid = (acc + c / 2) / total
-        acc += c
-        if (k - 1) / n <= mid < k / n or (k == n and mid >= 1):
+    got = slices(table, ids, n)
+    for i in ids:
+        if got.get(i) == k:
             print(i)
     return 0
 
