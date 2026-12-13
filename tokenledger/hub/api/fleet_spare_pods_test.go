@@ -397,6 +397,35 @@ func TestSparePodsOffAddsNothing(t *testing.T) {
 	}
 }
 
+// An assign aimed at a cluster while the pool is off (as this replica reads
+// it) is refused, never a plain login queued on the cluster's name — that row
+// is a create on the cluster's ops machine (BREAK-IT assign-cluster-pool-off).
+func TestAssignClusterPoolOffRefuses(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(h *harness)
+	}{
+		{"spares off", func(h *harness) { setHubSetting(t, h.srv, SparesKey, "off") }},
+		{"no account key", func(h *harness) { h.srv.SetAccountKey(nil) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, ops := podRig(t)
+			c.set(h)
+			if code := operatorPost(t, h, FleetAccountRequest{Action: "assign", PrincipalID: "gh:7011", Hostname: testCluster}); code != 400 {
+				t.Fatalf("assign on a cluster with the pool off: %d, want 400", code)
+			}
+			ops.quiet(300 * time.Millisecond)
+			as, _ := h.srv.Store.FleetAccounts("gh:7011")
+			if len(as) != 0 {
+				t.Fatalf("rows queued: %+v", as)
+			}
+			if pods, _ := h.srv.Store.ClusterPods(""); len(pods) != 0 {
+				t.Fatalf("pods recorded: %+v", pods)
+			}
+		})
+	}
+}
+
 // fleet.clusters and fleet.spare_max.<cluster> are checked settings.
 func TestSparePodSettings(t *testing.T) {
 	h := newFleetHarness(t)

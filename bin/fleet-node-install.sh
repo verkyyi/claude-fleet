@@ -346,7 +346,12 @@ else
   # login's token in logins/*.env): root 0600 in a 0700 directory beside the
   # state, never anywhere else, the newest FLEET_NODE_BACKUP_KEEP (2) kept. A
   # tar that fails leaves no .tmp behind; a full disk says so.
-  if [ -d "$STATE" ] && [ -n "$(ls -A "$STATE" 2>/dev/null)" ]; then
+  # A container never switches hubs (a held identity is refused just above),
+  # so a join there has no old identity to keep: its state holds its own
+  # container.lock at most, and the state's parent is the image's, which the
+  # pod's login cannot write — backing up would end every new person's pod
+  # at ✗ 加入 (BREAK-IT `pod-join-backup-unwritable`).
+  if ! in_container && [ -d "$STATE" ] && [ -n "$(ls -A "$STATE" 2>/dev/null)" ]; then
     BK="${FLEET_NODE_BACKUP_DIR:-$(dirname "$STATE")/fleet-node-backups}"
     bk=$("$PY" -I - "$STATE" "$BK" "${FLEET_NODE_BACKUP_KEEP:-2}" 2>"$WORK/bk.err" <<'PYBK'
 import errno, os, sys, tarfile, time

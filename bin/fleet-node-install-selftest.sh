@@ -606,6 +606,14 @@ check "fleet host on says it too" [ $? = 0 ]
 OUT="$(bash "$BIN/fleet-node.sh" install --help 2>&1)"
 check "fleet node install dispatches to fleet-node-install.sh" sh -c "printf '%s' \"\$OUT\" | grep -q 'make this Mac a MANAGED machine'"
 
+echo "P  a new person's pod: its state holds only its own lock, its parent is the image's (no 备份, the join goes on)"
+sandbox
+mkdir -p "$SB/db" "$SB/ro"; : > "$SB/db/container.lock"; chmod 555 "$SB/ro"
+OUT="$(FLEET_NODE_SERVICE=foreground FLEET_NODE_BACKUP_DIR="$SB/ro/fleet-node-backups" ${FNI_BASH:-bash} "$INST" --hub https://hub.test --join "$CODE1" 2>&1)"; RC=$?
+chmod 755 "$SB/ro"
+check "a container's first join: ✓ 加入, no 备份 line, nothing made beside the state" \
+  sh -c "printf '%s' \"\$OUT\" | grep -q '^✓ 加入' && ! printf '%s' \"\$OUT\" | grep -q '备份' && [ ! -e '$SB/ro/fleet-node-backups' ]"
+
 echo
 echo "fleet-node-install-selftest: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]

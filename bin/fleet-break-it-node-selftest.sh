@@ -148,6 +148,7 @@
 #   linux-relay-not-handed  tokenledger/hub/api/fleet_node_desired.go (cred_relay_url) +
 #                         bin/fleet-node-install.sh 期望状态 / 中转 + bin/fleet-node-linux.py
 #                         route_settings / hub_relay (#4010): the hub's relay reached no login
+#   pod-join-backup-unwritable  bin/fleet-node-install.sh (no 备份 in a container) (2026-12-13)
 #   installer-umask-077   bin/fleet-node-install.sh (umask 022) + bin/fleet-credsep.py mkdirs /
 #                         lib_open + bin/fleet-node-linux.py mkdirs (#4010): under umask 077 the
 #                         runtime and /usr/local/lib/claude-fleet came out 0700
@@ -1727,6 +1728,29 @@ PY
   )
   { read -r SECS; read -r WHY; } < "$WORK/fni.res"
   WHAT="入口配了 CCQUOTA_FLEET_CRED_RELAY_URL：/v1/node/desired 带 cred_relay_url，装机写进 expected.json，开号（和重跑装机对已有账号）把它写成 FLEET_CRED_RELAY_URL；入口没配就一个字不多（go test TestDesiredCredRelayURL）"
+}
+
+# pod-join-backup-unwritable (2026-12-13): #5932 backed the state up before
+# every join when it was not empty — a new person's pod holds its own
+# container.lock there, and the backup went beside the state, under the image's
+# /var/db, which the pod's login cannot write: every new pod ended at ✗ 加入
+# and crash-looped. A container never switches hubs, so it backs nothing up.
+drill_pod_join_backup_unwritable() {
+  CAP=40
+  (
+    TMPDIR="$WORK" FNI_LIB=1 . "$BIN/fleet-node-install-selftest.sh"
+    sandbox
+    res() { printf '%s\n%s\n' "${1:-}" "${2:-}" > "$WORK/fni.res"; exit 0; }
+    mkdir -p "$SB/db" "$SB/ro"; : > "$SB/db/container.lock"; chmod 555 "$SB/ro"
+    t0=$(now)
+    OUT="$(FLEET_NODE_SERVICE=foreground FLEET_NODE_BACKUP_DIR="$SB/ro/fleet-node-backups" bash "$INST" --hub https://hub.test --join "$CODE1" 2>&1)"
+    chmod 755 "$SB/ro"
+    printf '%s' "$OUT" | grep -q '^✓ 加入' || res "" "a new pod's first join did not join: $(printf '%s' "$OUT" | grep '^✗' | head -n 1)"
+    ! printf '%s' "$OUT" | grep -q '备份' || res "" "a container backed its state up"
+    res "$(since "$t0")" ""
+  )
+  { read -r SECS; read -r WHY; } < "$WORK/fni.res"
+  WHAT="新 pod 的状态目录里只有自己的 container.lock、上一层写不了：容器第一次加入不备份、照常加入（只有不在容器里的换入口才备份）"
 }
 
 # installer-umask-077 (#4010): `sudo` under umask 077 hands it to the installer —
