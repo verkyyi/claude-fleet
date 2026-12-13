@@ -16,9 +16,12 @@
 #                FLEET_CRED_CENTRAL_URL): central all the same (issue #4290)
 #   D3 central — trusted, the hub says cred_route=central (fleet.cred_route.<machine>):
 #                every session central, never direct or relay, no credential file
-#                read; a session from before (no hub pass) is a 403 that reached
-#                nothing and says reopen; the key gone → direct again
-#                (BREAK-IT mac-central-leaks-direct)
+#                read; the key gone → direct again (BREAK-IT mac-central-leaks-direct)
+#   D4 the switch under a running session: a pre-switch fcp1. session goes on
+#                central with a hub pass the proxy minted for it ONCE (no 403);
+#                after a rollback it goes on direct, central again reuses the
+#                pass; a forged / expired / revoked fcp1. gets no mint; a failing
+#                mint is the old 403 reopen; the session's revoke ends the pass
 #   DS DeepSeek (task J7BN): /deepseek/<path> on a trusted machine goes to the
 #      central proxy's /v1/proxy/deepseek/<path> with the session's hub pass; a
 #      session with no hub pass is a 403 that reached nothing
@@ -101,11 +104,50 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(b"0\r\n\r\n"); self.wfile.flush()
     def do_GET(self): self.handle_any()
     def do_POST(self): self.handle_any()
+    def do_DELETE(self): self.handle_any()
     def handle_any(self):
         n = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(n) if n else b""
         p = self.path
         h = {k.lower(): v for k, v in self.headers.items()}
+        if p == "/v1/fleet/session-cred" and self.command == "POST":
+            # the hub's pass for a session (D4): the node token + a worker
+            # assertion signed with the token's hash, as the hub checks it
+            import base64, hmac
+            with open(os.path.join(SB, "adopt.asks"), "a") as f:
+                f.write("ask\n")
+            if h.get("authorization") != "Bearer nodetok":
+                return self.reply(401, {"error": "node token"})
+            if os.path.exists(os.path.join(SB, "adopt-fail")):
+                return self.reply(503, {"error": "session_cred_off"})
+            a = h.get("x-fleet-worker", "")
+            parts = a.split(".")
+            kh = hashlib.sha256(b"nodetok").hexdigest().encode()
+            if len(parts) != 3 or parts[0] != "fwa1":
+                return self.reply(401, {"error": "unauthenticated"})
+            want = base64.urlsafe_b64encode(hmac.new(kh, (parts[0] + "." + parts[1]).encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+            if not hmac.compare_digest(want, parts[2]):
+                return self.reply(401, {"error": "unauthenticated"})
+            c = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+            fl, fid = c["worker_id"].split("/", 1)
+            if c.get("v") != 1 or c.get("fleet_uuid") != fl or c.get("fid") != fid or c["exp"] <= time.time():
+                return self.reply(401, {"error": "unauthenticated"})
+            req = json.loads(body or b"{}")
+            n = len(open(os.path.join(SB, "adopt.mints")).read().splitlines()) if os.path.exists(os.path.join(SB, "adopt.mints")) else 0
+            pid = "sc_%d" % (n + 1)
+            now = int(time.time())
+            cl = base64.urlsafe_b64encode(json.dumps({"id": pid, "iat": now, "exp": now + 14400}).encode()).rstrip(b"=").decode()
+            with open(os.path.join(SB, "adopt.mints"), "a") as f:
+                f.write(json.dumps({"id": pid, "worker_id": c["worker_id"], "key": c.get("key", ""),
+                                    "providers": req.get("providers"), "kind": req.get("kind")}, sort_keys=True) + "\n")
+            return self.reply(200, {"cred": "fcp-h1.%s.sig" % cl, "id": pid, "principal_id": "gh:1",
+                                    "worker_id": c["worker_id"]})
+        if p.startswith("/v1/fleet/session-cred/") and self.command == "DELETE":
+            if h.get("authorization") != "Bearer nodetok":
+                return self.reply(401, {"error": "node token"})
+            with open(os.path.join(SB, "adopt.drops"), "a") as f:
+                f.write(p.rsplit("/", 1)[1] + "\n")
+            return self.reply(200, {"ok": True})
         if p == "/v1/node/self":
             if h.get("authorization") != "Bearer nodetok":
                 return self.reply(401, {"error": "node token"})
@@ -368,7 +410,16 @@ r=$(CP route --provider codex); case "$r" in central*) fail "D2 a leasing login 
 # credential file read, even with the probe saying reachable and the files there
 probe reachable
 r=$(CP route --refresh --provider claude); case "$r" in direct*) ;; *) fail "D3 before: route $r" ;; esac
-TF=$(CP mint --account a1 --sid sf)    # a session that started before the switch (fcp1.)
+# sessions that started before the switch (fcp1.): Claude (named by its
+# worker_id + key, as fleet-session-cred.sh mints it), Codex, one whose launcher
+# recorded no worker_id, one that runs out, one revoked, one whose mint fails
+D3U=f0000000-0000-4000-8000-00000000000d
+TF=$(CP mint --account a1 --sid sf --worker "$D3U/fid-sf" --worker-key issue-7)
+TFX=$(CP mint --account a1 --sid sfx --worker "$D3U/fid-sfx")
+TFN=$(CP mint --account a1 --sid sfn)
+TFE=$(CP mint --account a1 --sid sfe --worker "$D3U/fid-sfe" --ttl 1)
+TFR=$(CP mint --account a1 --sid sfr --worker "$D3U/fid-sfr")
+TFF=$(CP mint --account a1 --sid sff --worker "$D3U/fid-sff")
 echo central > "$SB/cred_route"
 nleak() { grep '"ev": "fwd"' "$SB/proxy.log" 2>/dev/null | grep -c -E '"route": "(direct|relay)"'; }
 # the switch reaches the proxy through the lease that follows the write (the
@@ -397,13 +448,52 @@ grep -q '"route": "central"' "$FLEET_CONF_DIR/cred-proxy/trust.json" 2>/dev/null
   || fail "D3 the route is not cached beside the trust"
 n0=$(nleak)
 # the switch window: the subscriptions already gone from the machine — the
-# pre-switch session is told to reopen, nothing goes direct onto a missing file
+# pre-switch session goes on central (D4): the proxy mints it a hub pass on its
+# behalf, ONCE, by the road a new session's mint takes; nothing goes direct
 mv "$FLEET_CONF_DIR/accounts" "$FLEET_CONF_DIR/accounts.away"; mv "$SB/codex-homes" "$SB/codex-homes.away"
-jn=$(R /v1/messages "$TF"); jnx=$(R /codex/responses "$TF")
-case "$(jf "$jn" _status)/$(jf "$jnx" _status) $jn" in
-  403/403*reopen*) pass "D3 a session from before the switch (no hub pass) → 403 naming the route, reopen" ;;
-  *) fail "D3 a pre-switch session: $jn / $jnx" ;;
+mints() { [ -f "$SB/adopt.mints" ] && wc -l < "$SB/adopt.mints" | tr -d ' ' || echo 0; }
+asks() { [ -f "$SB/adopt.asks" ] && wc -l < "$SB/adopt.asks" | tr -d ' ' || echo 0; }
+jn=$(R /v1/messages "$TF"); jn2=$(R /v1/messages "$TF"); jnx=$(R /codex/responses "$TFX")
+if check D4 central claude "$jn" a1 && check D4 central claude "$jn2" a1 && check D4 central codex "$jnx" a1; then
+  m1=$(grep -c '"worker_id": "'"$D3U"'/fid-sf"' "$SB/adopt.mints" 2>/dev/null)
+  if [ "$(mints)" = 2 ] && [ "$m1" = 1 ] \
+     && grep '"worker_id": "'"$D3U"'/fid-sf"' "$SB/adopt.mints" | grep -q '"key": "issue-7".*"kind": "fcp-h2", "providers": \["claude"\]' \
+     && grep '"worker_id": "'"$D3U"'/fid-sfx"' "$SB/adopt.mints" | grep -q '"providers": \["codex"\]' \
+     && [ "$(jf "$jn" auth)" = "$(jf "$jn2" auth)" ]; then
+    pass "D4 a session from before the switch goes on central — no 403: a hub pass minted for it once (its worker_id + key, fcp-h2, its provider), reused"
+  else fail "D4 pre-switch mints: $(cat "$SB/adopt.mints" 2>/dev/null)"; fi
+fi
+CP status --json | grep -q '"adopted": 2' || fail "D4 status does not count the adopted sessions: $(CP status --json)"
+# no mint for what this proxy cannot prove it issued: a forged fcp1. (another
+# key), one past its stamp with no live wrapper, a revoked one — 401, the hub
+# never asked; a live one whose launcher recorded no worker_id — the old 403
+a0=$(asks)
+FORGED=$(python3 -I -c '
+import base64, hashlib, hmac, json, os, time
+b = lambda x: base64.urlsafe_b64encode(x).rstrip(b"=").decode()
+p = json.dumps({"sid": "sf", "acct": "a1", "exp": int(time.time()) + 3600, "n": "ffff"}, separators=(",", ":")).encode()
+print("fcp1." + b(p) + "." + b(hmac.new(os.urandom(32), p, hashlib.sha256).digest()))')
+CP revoke --sid sfr >/dev/null
+sleep 2   # sfe runs out (--ttl 1, no wrapper)
+jf1=$(R /v1/messages "$FORGED"); je=$(R /v1/messages "$TFE"); jr=$(R /v1/messages "$TFR"); jnw=$(R /v1/messages "$TFN")
+case "$(jf "$jf1" _status)/$(jf "$je" _status)/$(jf "$jr" _status)/$(jf "$jnw" _status) $jnw" in
+  401/401/401/403*reopen*)
+    [ "$(asks)" = "$a0" ] && pass "D4 a forged, an expired or a revoked fcp1. gets no mint (401, the hub never asked); no worker_id recorded → the old 403 reopen" \
+      || fail "D4 the hub was asked for an unproven credential ($a0 → $(asks))" ;;
+  *) fail "D4 unproven credentials: $jf1 / $je / $jr / $jnw" ;;
 esac
+# the mint failing: the old 403, and the hub not asked again at once
+touch "$SB/adopt-fail"
+a0=$(asks)
+jff=$(R /v1/messages "$TFF"); jff2=$(R /v1/messages "$TFF")
+case "$(jf "$jff" _status)/$(jf "$jff2" _status) $jff" in
+  403/403*reopen*)
+    [ "$(asks)" = $((a0 + 1)) ] && pass "D4 the mint failing → the old 403 reopen (fail closed), asked once, not retried at once" \
+      || fail "D4 a failing mint was asked $(( $(asks) - a0 )) times" ;;
+  *) fail "D4 a failing mint: $jff / $jff2" ;;
+esac
+rm -f "$SB/adopt-fail"
+grep -q '"ev": "adopt_err"' "$SB/proxy.log" || fail "D4 a failing mint is not logged"
 TG=$(CP mint --account a1 --sid sg)
 printf 'fcp-h1.hubsigned.sg\n' | CP attach --sid sg >/dev/null || fail "D3 attach"
 jc=$(R /v1/messages "$TG"); jx=$(R /codex/responses "$TG")
@@ -421,6 +511,22 @@ case "$r1/$r2" in central*/central*) pass "D3 the switch window: a new session i
 mv "$FLEET_CONF_DIR/accounts.away" "$FLEET_CONF_DIR/accounts"; mv "$SB/codex-homes.away" "$SB/codex-homes"
 rm -f "$SB/cred_route"
 r=$(CP route --refresh --provider claude); case "$r" in direct*) pass "D3 the key gone → direct again" ;; *) fail "D3 after the key went: $r" ;; esac
+# rollback (D4): the pre-switch session goes on with its local credential;
+# central once more, it takes the pass it was given — no second mint
+m0=$(mints)
+jb=$(R /v1/messages "$TF")
+echo central > "$SB/cred_route"; CP route --refresh >/dev/null
+jc2=$(R /v1/messages "$TF")
+rm -f "$SB/cred_route"; CP route --refresh >/dev/null
+if check D4 direct claude "$jb" a1 && check D4 central claude "$jc2" a1 && [ "$(mints)" = "$m0" ] \
+   && [ "$(jf "$jc2" auth)" = "$(jf "$jn" auth)" ]; then
+  pass "D4 after a rollback to direct the pre-switch session goes on with its local credential; central again reuses its one pass (no second mint)"
+else fail "D4 rollback: $jb / $jc2 (mints $m0 → $(mints))"; fi
+CP revoke --sid sf >/dev/null
+for _ in $(seq 1 50); do grep -q '^sc_1$' "$SB/adopt.drops" 2>/dev/null && break; sleep 0.1; done
+grep -q '^sc_1$' "$SB/adopt.drops" 2>/dev/null && ! grep -q '"sf"' "$FLEET_CONF_DIR/cred-proxy/adopted.json" \
+  && pass "D4 the session's revoke ends the pass minted for it (dropped here, revoked at the hub)" \
+  || fail "D4 revoke: drops=$(cat "$SB/adopt.drops" 2>/dev/null) adopted=$(cat "$FLEET_CONF_DIR/cred-proxy/adopted.json" 2>/dev/null)"
 grep -q '"route"' "$FLEET_CONF_DIR/cred-proxy/trust.json" 2>/dev/null && fail "D3 no route, yet the cache names one"
 CP status --json | grep -q '"cred_route"' && fail "D3 no route, yet status names one"
 # trust.json (and every write_json file) has many writers in one process —

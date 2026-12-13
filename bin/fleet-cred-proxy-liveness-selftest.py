@@ -161,6 +161,7 @@ t.codex_state, t.codex_lock = {"sessions": {}}, cp.threading.RLock()
 t.capacity_metadata = lambda: {}
 t.save_codex_state = lambda: None
 t.log = lambda **kw: None
+t.unadopt = lambda sid: None   # no pass was minted on its behalf (Tenant.adopt)
 r = cp.ctl_handle({"op": "mint", "account": "a1", "sid": "w-7171-1", "wrap": 7171}, t)
 m = get(st, "live-meta.json").get("w-7171-1") or {}
 check(r.get("ok") and m.get("pid") == 7171 and m.get("st") == PROCS[7171] and m.get("exp", 0) - m.get("iat", 0) == DAY,
