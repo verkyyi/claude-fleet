@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -47,10 +48,48 @@ func passNS(id string) string { return "pass:" + id }
 // accountMark names the provider too: an account resolved for one provider
 // never stands for a report on another (⑤b review).
 func accountMark(provider, owner, account string) string {
+	return markKey("acct", provider, owner, account)
+}
+
+func bedrockMark(account string) string { return markKey("bedrock", account) }
+
+// markKey is a mark's key: its kind, then each word query-escaped, joined by
+// ':'. An escaped word holds no ':' and no byte outside printable ASCII, and
+// escaping is one-to-one, so two different (kind, words) never share a key —
+// and the key is text every database stores. The first spelling joined the
+// words with NUL bytes, which Postgres refuses in a TEXT value (SQLSTATE
+// 08P01): on a Postgres core no mark was ever written, and reading one failed
+// the usage report with 500.
+func markKey(kind string, words ...string) string {
+	var b strings.Builder
+	b.WriteString(kind)
+	for _, w := range words {
+		b.WriteByte(':')
+		b.WriteString(url.QueryEscape(w))
+	}
+	return b.String()
+}
+
+// legacyAccountMark / legacyBedrockMark are the first, NUL-joined spelling:
+// read beside the new one so a mark a SQLite core wrote before the upgrade
+// still counts until it runs out (a pass's expiry + UsageGrace). Never
+// written. On Postgres no such row can exist, and the store answers «not
+// seen» for a key holding NUL without asking the database.
+// compat-1v: 下一批删
+func legacyAccountMark(provider, owner, account string) string {
 	return "acct\x00" + provider + "\x00" + owner + "\x00" + account
 }
 
-func bedrockMark(account string) string { return "bedrock\x00" + account }
+func legacyBedrockMark(account string) string { return "bedrock\x00" + account } // compat-1v: 下一批删
+
+// seenMark is whether the pass id holds the mark key, or its legacy spelling.
+func (s *Server) seenMark(id, key, legacy string, now time.Time) (bool, error) {
+	ok, err := s.cfg.Store.CredgateSeen(passNS(id), key, now)
+	if err != nil || ok {
+		return ok, err
+	}
+	return s.cfg.Store.CredgateSeen(passNS(id), legacy, now) // compat-1v: 下一批删
+}
 
 // markPass records that the pass c (exp, unix) was handed key: kept until
 // the pass's report could still arrive. A mark that cannot be written is
@@ -171,5 +210,5 @@ func (s *Server) usageBound(c *credgate.PassClaims, provider, owner, account str
 	case err != nil && !errors.Is(err, store.ErrNoSessionBind):
 		return false, err
 	}
-	return s.cfg.Store.CredgateSeen(passNS(c.ID), accountMark(provider, owner, account), now)
+	return s.seenMark(c.ID, accountMark(provider, owner, account), legacyAccountMark(provider, owner, account), now)
 }

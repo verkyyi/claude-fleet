@@ -53,6 +53,11 @@ const (
 
 func (d dialect) pg() bool { return d == postgresDialect }
 
+// storesText is whether a TEXT column of this database can hold v: Postgres
+// refuses a NUL byte in a text value (SQLSTATE 08P01, the whole statement
+// fails), SQLite keeps it.
+func (d dialect) storesText(v string) bool { return !d.pg() || !strings.ContainsRune(v, 0) }
+
 func (d dialect) String() string {
 	if d.pg() {
 		return "postgres"

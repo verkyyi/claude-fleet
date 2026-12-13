@@ -253,6 +253,7 @@
 0.1 credgate-shared-refused-unbounded
 0.1 credgate-unknown-key-flood
 0.1 credgate-usage-callback-abuse
+0.1 credgate-usage-mark-unstored
 0.1 credproxy-entry-flood
 0.8 credproxy-hub-url-moved
 0.1 credsep-stale-after-switch

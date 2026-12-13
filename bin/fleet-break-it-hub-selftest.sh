@@ -286,6 +286,8 @@
 #                                                   credgate/server scrub.go, scrubstore_gen.go; go test
 #   credgate-usage-callback-abuse                   tokenledger/hub/credgate/server usage.go, server.go
 #                                                   (proxyUsage); go test
+#   credgate-usage-mark-unstored                    tokenledger/hub/credgate/server usage.go (markKey),
+#                                                   hub/store credgate_seen.go (credgateSeenKey); go test
 #   credgate-unknown-key-flood                      tokenledger/hub/credgate/server keylimit.go, server.go
 #                                                   (key → body → claims); go test
 #   credgate-remote-renew                           tokenledger/hub/api fleet_session_cred.go (nodePassClaims:
@@ -3655,6 +3657,22 @@ drill_credgate_usage_callback_abuse() {
   credgate_has credgate/server/server.go 'past := revoked && now.After(revokedAt.Add(UsageGrace))' "a pass revoked mid-request has its usage dropped" || return 1
   credgate_go '过期超过宽限 → 403 usage_pass_expired；撤销超过宽限 → 403 usage_pass_revoked，请求中途撤销的照收、照计预算；不是这张通行证在这个 provider 下绑过的账号 → 403 usage_account_not_bound；没走过回退的 source=bedrock → 403 usage_not_fallback；超上限 → 400 usage_out_of_range；拒的都不入账（go test）' \
     '^(TestUsageAccountBound|TestUsageOldPassFillsBudget|TestUsageRevokedMidRequest|TestUsageRevokedEarliest|TestUsageRevokedUnstamped|TestUsageBedrockWithoutFallback|TestUsageFieldCaps)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-usage-mark-unstored: a pass's marks (the account it resolved
+# to, the Bedrock fallback it was granted) on a Postgres core — no NUL in a
+# key, refused on both databases, an old NUL-joined mark still read on SQLite.
+drill_credgate_usage_mark_unstored() {
+  CAP=120; local t0
+  t0=$(now)
+  credgate_has credgate/server/usage.go 'return markKey("acct", provider, owner, account)' "an account mark is not spelled through markKey" || return 1
+  credgate_has credgate/server/usage.go 'func bedrockMark(account string) string { return markKey("bedrock", account) }' "the Bedrock mark is not spelled through markKey" || return 1
+  credgate_has store/credgate_seen.go 'if err := credgateSeenKey(ns, k); err != nil {' "credgate_seen writes a key holding NUL" || return 1
+  grep -q '^func TestCredgateUsageMarksStored(' "$ROOT/tokenledger/hub/api/cred_usage_marks_test.go" 2>/dev/null \
+    || { WHY="no TestCredgateUsageMarksStored (the core on the package's database, the Postgres leg)"; return 1; }
+  credgate_go '标记的键没有 NUL、两份不同的词不同键；带 NUL 的键两种库都拒写；旧拼法的标记在 SQLite 上过期前照读；真核心上换账号、请求中途撤销后的用量和 Bedrock 用量照收（tokenledger-pg 腿在 Postgres 上跑同一个测试，go test）' \
+    '^(TestUsageMarkKeys|TestUsageLegacyMarks|TestCredgateSeenNUL|TestCredgateUsageMarksStored)$' ./hub/credgate/server ./hub/store ./hub/api || return 1
   SECS=$(since "$t0")
 }
 

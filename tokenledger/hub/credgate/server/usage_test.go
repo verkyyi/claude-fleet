@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -363,5 +364,74 @@ func TestUsageFieldCaps(t *testing.T) {
 	}
 	if got := u.rows(t); got != 0 {
 		t.Fatalf("an out-of-range report was filed: %d rows", got)
+	}
+}
+
+// TestUsageMarkKeys: a mark's key holds no NUL byte (Postgres refuses one in
+// TEXT, SQLSTATE 08P01 — no mark was ever written on a Postgres core), and two
+// different (provider, owner, account) never share a key, whatever the words
+// hold — the separator, an escape, a NUL of their own.
+func TestUsageMarkKeys(t *testing.T) {
+	words := []string{"", "a", "b", ":", "a:b", "a:", ":b", "%", "%3A", "+", " ", "a b", "a+b", "\x00", "a\x00b", "\xff", "é"}
+	seen := map[string][]string{}
+	for _, p := range words {
+		for _, o := range words {
+			for _, a := range words {
+				k := accountMark(p, o, a)
+				if strings.ContainsRune(k, 0) {
+					t.Fatalf("accountMark(%q, %q, %q) = %q holds NUL", p, o, a, k)
+				}
+				if prev, dup := seen[k]; dup {
+					t.Fatalf("accountMark(%q, %q, %q) = %q, the same as %q", p, o, a, k, prev)
+				}
+				seen[k] = []string{"acct", p, o, a}
+			}
+		}
+	}
+	for _, a := range words {
+		k := bedrockMark(a)
+		if strings.ContainsRune(k, 0) {
+			t.Fatalf("bedrockMark(%q) = %q holds NUL", a, k)
+		}
+		if prev, dup := seen[k]; dup {
+			t.Fatalf("bedrockMark(%q) = %q, the same as %q", a, k, prev)
+		}
+		seen[k] = []string{"bedrock", a}
+	}
+	for _, k := range []string{revokedSeenMark, revokedGraceMark} {
+		if prev, dup := seen[k]; dup {
+			t.Fatalf("%q is also the mark of %q", k, prev)
+		}
+	}
+}
+
+// TestUsageLegacyMarks: a mark a SQLite core wrote in the first, NUL-joined
+// spelling before the upgrade still counts — the resolved account after a
+// move, the fallback's Bedrock account — until it runs out.
+func TestUsageLegacyMarks(t *testing.T) {
+	u := newUsageRig(t)
+	pc, pass := u.mint(t, "gh:1", "f/a", time.Hour)
+	until := u.clk.now().Add(time.Hour).UTC().Format("2006-01-02T15:04:05.000000000Z") // the store's cgTimeLayout
+	for _, k := range []string{legacyAccountMark(credgate.Codex, "gh:1", "a-own"), legacyBedrockMark("bedrock1")} {
+		if _, err := u.rig.st.DB().Exec(`INSERT INTO credgate_seen (ns, k, until) VALUES (?, ?, ?)`, passNS(pc.ID), k, until); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := u.rig.st.SetSessionBind(credgate.SessionBind{WorkerID: "f/a", Provider: credgate.Codex, Owner: "gh:1", Account: "a-moved", SetBy: "test"}, u.clk.now()); err != nil {
+		t.Fatal(err)
+	}
+	if st, m := u.report(t, map[string]any{"cred": pass, "provider": credgate.Codex, "owner": "gh:1", "account": "a-own", "in": 1}); st != http.StatusOK {
+		t.Errorf("a legacy account mark: %d %v", st, m)
+	}
+	if st, m := u.report(t, map[string]any{"cred": pass, "provider": credgate.Claude, "owner": "pool", "account": "bedrock1",
+		"source": credgate.UsageSourceBedrock, "in": 1}); st != http.StatusOK {
+		t.Errorf("a legacy Bedrock mark: %d %v", st, m)
+	}
+	st, m := u.report(t, map[string]any{"cred": pass, "provider": credgate.Codex, "owner": "gh:1", "account": "a-other", "in": 1})
+	wantRefused(t, "an account with no mark of either spelling", st, m, http.StatusForbidden, UsageAccountNotBound)
+	u.clk.add(2 * time.Hour)
+	st, m = u.report(t, map[string]any{"cred": pass, "provider": credgate.Codex, "owner": "gh:1", "account": "a-own", "in": 1})
+	if st == http.StatusOK {
+		t.Errorf("a legacy mark past its until still counts: %d %v", st, m)
 	}
 }

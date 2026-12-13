@@ -45,8 +45,8 @@ func (s *Store) ensureCredgateSeen() error {
 // key at once — on one store or on two replicas of one database — and one
 // insert wins, the other reads false.
 func (s *Store) SpendCredgateSeen(ns, k string, until, now time.Time) (bool, error) {
-	if ns == "" || k == "" {
-		return false, errors.New("credgate_seen: a namespace and a key")
+	if err := credgateSeenKey(ns, k); err != nil {
+		return false, err
 	}
 	res, err := s.write.Exec(`INSERT INTO credgate_seen (ns, k, until) VALUES (?, ?, ?)
 		ON CONFLICT (ns, k) DO UPDATE SET until = excluded.until WHERE credgate_seen.until <= ?`,
@@ -85,8 +85,8 @@ func (s *Store) CredgateSeenCounts(prefix string, now time.Time) (map[string]int
 // MarkCredgateSeen records (ns, k) until `until`, keeping a later until
 // already there.
 func (s *Store) MarkCredgateSeen(ns, k string, until time.Time) error {
-	if ns == "" || k == "" {
-		return errors.New("credgate_seen: a namespace and a key")
+	if err := credgateSeenKey(ns, k); err != nil {
+		return err
 	}
 	_, err := s.write.Exec(`INSERT INTO credgate_seen (ns, k, until) VALUES (?, ?, ?)
 		ON CONFLICT (ns, k) DO UPDATE SET until = excluded.until WHERE credgate_seen.until < excluded.until`,
@@ -94,8 +94,28 @@ func (s *Store) MarkCredgateSeen(ns, k string, until time.Time) error {
 	return err
 }
 
-// CredgateSeen says whether (ns, k) has a live row at now.
+// credgateSeenKey refuses a row no database of ours could hold the same way:
+// an empty namespace or key, or one with a NUL byte — Postgres refuses it in
+// TEXT, so a key that writes on SQLite would fail on Postgres (the usage
+// marks did, until they were spelled without NUL). Refused on both, so a
+// SQLite test sees what Postgres would do.
+func credgateSeenKey(ns, k string) error {
+	if ns == "" || k == "" {
+		return errors.New("credgate_seen: a namespace and a key")
+	}
+	if strings.ContainsRune(ns, 0) || strings.ContainsRune(k, 0) {
+		return errors.New("credgate_seen: a namespace or key holds a NUL byte")
+	}
+	return nil
+}
+
+// CredgateSeen says whether (ns, k) has a live row at now. A key this
+// database cannot store (NUL on Postgres) has no row: false, without asking
+// — a row written before NUL keys were refused is still read on SQLite.
 func (s *Store) CredgateSeen(ns, k string, now time.Time) (bool, error) {
+	if !s.d.storesText(ns) || !s.d.storesText(k) {
+		return false, nil
+	}
 	var n int
 	err := s.write.QueryRow(`SELECT COUNT(*) FROM credgate_seen WHERE ns = ? AND k = ? AND until > ?`, ns, k, cgTime(now)).Scan(&n)
 	return n > 0, err

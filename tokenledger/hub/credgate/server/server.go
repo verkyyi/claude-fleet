@@ -1423,7 +1423,7 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 		return
 	}
 	if rep.Source == credgate.UsageSourceBedrock {
-		ok, err := s.cfg.Store.CredgateSeen(passNS(c.ID), bedrockMark(rep.Account), now)
+		ok, err := s.seenMark(c.ID, bedrockMark(rep.Account), legacyBedrockMark(rep.Account), now)
 		if err != nil {
 			s.internal(w, err)
 			return
