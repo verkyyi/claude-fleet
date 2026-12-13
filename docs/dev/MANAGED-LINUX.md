@@ -783,7 +783,11 @@ login write its own runtime and without root: a THIRD uid owns it.
   `current`, bounded by `FLEET_NODE_SIDECAR_WAIT`). Its daemon restarts when
   `current` no longer names the release it runs — the container, tmux and every
   session stay, as on a Mac; `pod-follow` points the login's `~/.claude/fleet`
-  at `current` and runs the apply once per home-inputs change; `pod-report`
+  at `current` and runs the apply once per home-inputs change, and re-runs
+  `link-account` each time, so a release that moves the account links
+  (`~/.local/bin/codex` → the shim above) reaches them within a minute of the
+  switch, not at the container's next start (BREAK-IT
+  `pod-switch-account-link-stale`); `pod-report`
   writes the doctor's FAIL rows on the release the daemon *runs* and the
   releases its processes stand on. Old sessions keep what they read at start and
   run hooks from the new tree — the old-session replay that gates every stable.

@@ -132,6 +132,9 @@
 #                         bin/fleet-node-supervisor.py restart_requested / pod_sidecar_tasks,
 #                         bin/fleet-node-update.py pod-report / pod-follow,
 #                         extras/managed-node/image-stage.py boot (await_sidecar)
+#   pod-switch-account-link-stale  bin/fleet-node-update.py pod_follow (link_account each
+#                         follow): the account links followed a sidecar switch only at
+#                         the container's next start (2026-12-13)
 #   node-update-stale-fail  bin/fleet-node-update.py key_row + skip_retry (#2906): one
 #                         torn read an older updater never cleared rolled every new
 #                         release back as a «new FAIL» and skipped each sha for good
@@ -1365,6 +1368,23 @@ drill_pod_switch_keeps_sessions() {
   fi
   SECS=$(since "$t0")
   WHAT="边车改了 current（没有请求文件）：fleet 容器的守护自己退出、在新版上回来，会话进程不受影响；pod-follow 把登录的 ~/.claude/fleet 指过去、apply 只跑一次；pod-report 报守护在跑的版本；镜像归属的守护照旧不动；tick 什么都不换"
+}
+
+# pod-switch-account-link-stale (2026-12-13): link-account ran once, in activate at
+# the container's start. A release the sidecar moved in place whose account_target
+# differs (#5959: a bare-agent pod's ~/.local/bin/codex → bin/pod-agent/codex) left
+# the link on the raw binary until the container restarted. pod-follow now runs
+# link-account each time.
+drill_pod_switch_account_link_stale() {
+  CAP=60
+  local t0 out
+  t0=$(now)
+  if ! out=$(python3 -c 'import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], timeout=120).returncode)' \
+      python3 "$BIN/fleet-node-update-selftest.py" --drill-pod-relink 2>&1); then
+    WHY="$(printf '%s' "$out" | grep -E 'Error|FAIL|Timeout|: the switch' | head -3 | tr '\n' ' ')"; return 1
+  fi
+  SECS=$(since "$t0")
+  WHAT="边车原地换版后，下一次 pod-follow 就重做账号链接：只开 Codex 的 pod 上 ~/.local/bin/codex 改指 pod-agent/codex，不用等容器重启；链接处是自己装的文件就留着、说一句，不算 pod-follow 失败"
 }
 
 drill_pod_sidecar_no_current() {
