@@ -20,6 +20,10 @@
 #                           through tmux passthrough, a real isolated tmux with
 #                           allow-passthrough on): no quit, the upload still goes
 #                           where the home said
+#   thin-restart-new-view   a plain `fleet` started four times in a row (⌘Q each
+#                           time) on one device: the SAME 看台 every time, the
+#                           start not growing; two terminals open at once get
+#                           two 看台
 #   thin-view-lost-on-drop  the person's own network down long enough for three
 #                           failed connections: back on the SAME home, the same
 #                           view, the same session — never 换家 to a fresh view
@@ -179,6 +183,13 @@ n=\$(cat "$R/nofleet.\$HOST_NAME" 2>/dev/null || echo 0)
 if [ -n "\$resume" ] && [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "$R/nofleet.\$HOST_NAME"
   echo "fleet-remote-view: no fleet session is live on \$HOST_NAME" >&2; exit 3; fi
 mkdir -p "$R/views"; st="$R/views/\$HOST_NAME.\$view"
+# thin-restart-new-view: a NEW 看台 costs more for each one the home still keeps
+# (measured live: its panel server, the land step, new peer windows — 5-6 s with
+# none kept, 9 s with four); taking back a kept one costs nothing extra
+if [ -e "$R/view-cost" ] && [ ! -f "\$st" ]; then
+  n=\$(ls "$R/views" 2>/dev/null | grep -c "^\$HOST_NAME\\.")
+  sleep "\$(awk -v n="\$n" 'BEGIN { print 0.4 * n }')"
+fi
 if [ -n "\$want" ]; then w=\$want; elif [ -n "\$resume" ] && [ -f "\$st" ]; then w=\$(cat "\$st"); else w=orch; fi
 echo "\$w" > "\$st"
 printf '\033]7502;cur;token=%s;m=%s;l=%s;w=u/%s;g=fixture\007' "\$token" "$ME" "\$(id -un)" "\$w"
@@ -393,7 +404,7 @@ t = ft.Thin.__new__(ft.Thin)
 t.ending, t.attachments, t.shell_pid, t.child, t.master = False, None, 0, pid, master
 t.fwd = t.net = None
 t.drawn = t.held = t.page_tty = False
-t.attrs, t.home, t.local, t.version, t.start_id = None, "m1", True, "", ""
+t.attrs, t.home, t.local, t.version, t.start_id, t.view_fd = None, "m1", True, "", "", None
 open(sys.argv[3], "w").write(str(pid))
 t.hangup(signal.SIGHUP, None)
 PY
@@ -484,6 +495,38 @@ EOF
   [ -n "$up" ] || { WHY="no committed target"; tc_done; return 1; }
   tc_done; wait 2>/dev/null
   WHAT="会话里的程序（真 tmux，allow-passthrough on）印出伪造的 OSC 7502 quit / cur（直出与 passthrough）：循环照常，终端见不到 7502，随后的拖放仍按家机器的 cur 落到收件箱"
+}
+
+drill_thin_restart_new_view() {
+  CAP=2   # a plain restart on this device: on the SAME 看台, its start not growing
+  local t0 i n ids ms first last a b
+  tc_rig
+  touch "$R/view-cost"
+  # four plain `fleet` starts in a row, each ended with ⌘Q (the 看台 kept on the home)
+  t0=$(now)
+  for i in 1 2 3 4; do
+    THIN_ARGS='["--home", "m1"]' tc_drive r$i '[["expect", "VIEW orch ON m1", 15], ["send", "quit\n"], ["wait", 10]]'
+    grep -q 'RC 0' "$R/res.r$i" || { WHY="start $i did not run to ⌘Q: $(tr '\n' ' ' < "$R/res.r$i")"; tc_done; return 1; }
+  done
+  ids=$(sed -n 's/.*--view \([^ ]*\).*/\1/p' "$R/rv.log" | sort -u)
+  n=$(printf '%s\n' "$ids" | grep -c .)
+  ms=$(awk -F'\t' '$2 == "drawn" { printf "%s ", $7 }' "$R/thin.log")
+  [ "$n" = 1 ] || { WHY="each plain restart minted a new 看台: $n views on the home for 4 starts (first view in ms: $ms)"; tc_done; return 1; }
+  first=$(printf '%s\n' $ms | head -n 1); last=$(printf '%s\n' $ms | tail -n 1)
+  [ "$last" -le $((first + 300)) ] || { WHY="the 4th start took ${last} ms to its view, the 1st ${first} ms: it grows ($ms)"; tc_done; return 1; }
+  grep -q '	view	' "$R/thin.log" || { WHY="no 'view … taken back' line in thin.log"; tc_done; return 1; }
+  SECS=$(since "$t0")
+  # two terminals open at the same time: never the same 看台
+  : > "$R/rv.log"
+  ( THIN_ARGS='["--home", "m1"]' tc_drive ta '[["expect", "VIEW orch ON m1", 15], ["linger", 12]]' & ) 2>/dev/null
+  until_ok 10 grep -q 'True' "$R/res.ta" || { WHY="the first terminal's view never came up: $(cat "$R/res.ta")"; tc_done; return 1; }
+  THIN_ARGS='["--home", "m1"]' tc_drive tb '[["expect", "VIEW orch ON m1", 15], ["send", "quit\n"], ["wait", 10]]'
+  a=$(sed -n '1s/.*--view \([^ ]*\).*/\1/p' "$R/rv.log"); b=$(sed -n '2s/.*--view \([^ ]*\).*/\1/p' "$R/rv.log")
+  [ -n "$a" ] && [ -n "$b" ] || { WHY="expected two attaches, saw: $(cat "$R/rv.log")"; tc_done; return 1; }
+  [ "$a" != "$b" ] || { WHY="two terminals open at once share one 看台 ($a)"; tc_done; return 1; }
+  [ "$a" = "$ids" ] || { WHY="the open terminal is not on the remembered 看台 ($a, remembered $ids)"; tc_done; return 1; }
+  tc_done; wait 2>/dev/null
+  WHAT="同一台设备上连开 4 次 fleet（每次 ⌘Q）：家里始终是同一个看台（${ids}），首屏 ${ms% }ms 不随次数增长；两个终端同时开着时各用各的看台（${a} / ${b}）"
 }
 
 drill_thin_view_lost_on_drop() {

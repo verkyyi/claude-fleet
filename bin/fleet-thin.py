@@ -172,6 +172,8 @@ FLEET_THIN_REHOME_AFTER (3), FLEET_THIN_VIEW_FAILS (3), FLEET_THIN_CRASH_SECS (6
 FLEET_THIN_PROBE_SECS (0.5) · FLEET_THIN_PROBE_TMO (1): the line watch (T690),
 FLEET_THIN_HUB_PROBE_SECS (4), FLEET_THIN_POLL_SECS (120),
 FLEET_THIN_UPDATE_IDLE (30), FLEET_THIN_UPDATE_HOLD (3600), FLEET_REMOTE_BIN (.claude/fleet/bin),
+FLEET_THIN_VIEW_REUSE=0 · FLEET_THIN_VIEW_KEEP_SECS (540): a plain start takes back this
+device's last 看台 while the home still keeps it,
 FLEET_CLIENT_PASTE=0 (drops and ⌃V byte for byte), FLEET_ITERM_KEYS=0,
 FLEET_THIN_FIRST_RETRY (10), FLEET_HOME_FIRST_OPENING_MAX (2400), FLEET_THIN_FIRST_SETTLE (600),
 FLEET_THIN_FIRST_WAIT (300),
@@ -1074,6 +1076,96 @@ def view_id():
     return "%s-%06x" % (dev[:24], random.getrandbits(24))
 
 
+# -- the 看台 a plain `fleet` comes back to ----------------------------------
+# Each start used to mint a NEW view id: a fresh 看台 on the home (its panel
+# server, the land step, its peer windows), while the last one sat kept for
+# FLEET_VIEW_KEEP_SECS doing nothing — the start grew with every kept view
+# (5–6 s with none, 9 s with four). Now this device remembers the ids it used
+# (<cache>/thin-views/<id>, mtime = last used) and a start takes back the most
+# recent one still inside the home's keep window that no running loop holds —
+# an flock on its file, held for the loop's life, so two terminals open at once
+# never share a 看台. None free ⇒ a new id, remembered. FLEET_THIN_VIEW_REUSE=0:
+# always a new one. FLEET_THIN_VIEW_KEEP_SECS (540): a little under the home's
+# 600, so a remembered id is only taken back while its 看台 is still kept.
+VIEW_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+
+
+def views_dir():
+    return os.path.join(os.path.dirname(log_path()), "thin-views")
+
+
+def view_touch(fd):
+    """The view was used now (claimed, drawn, left)."""
+    if fd is None:
+        return
+    try:
+        os.utime(fd)
+    except (OSError, NotImplementedError, TypeError):
+        pass
+
+
+def view_hold(vid, create):
+    """An flock on <views>/<vid> (created when `create`): its fd, None when
+    another loop holds it or it cannot be had."""
+    d = views_dir()
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        fd = os.open(os.path.join(d, vid), os.O_RDWR | (os.O_CREAT if create else 0), 0o600)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def view_claim(given=""):
+    """(view id, the flock's fd or None, taken back?) for this start. `given`
+    (an exec'd new version keeps its view) is held as is."""
+    if given:
+        return given, view_hold(given, True), False
+    if os.environ.get("FLEET_THIN_VIEW_REUSE", "1") == "0":
+        return view_id(), None, False
+    keep = env_num("FLEET_THIN_VIEW_KEEP_SECS", 540)
+    now = time.time()
+    seen = []
+    try:
+        names = os.listdir(views_dir())
+    except OSError:
+        names = []
+    for n in names:
+        if not VIEW_ID_RE.match(n):
+            continue
+        try:
+            seen.append((os.stat(os.path.join(views_dir(), n)).st_mtime, n))
+        except OSError:
+            pass
+    for mt, n in sorted(seen, reverse=True):
+        if now - mt > keep:
+            if now - mt > 86400:
+                fd = view_hold(n, False)   # a day old and no one's: forgotten
+                if fd is not None:
+                    try:
+                        os.unlink(os.path.join(views_dir(), n))
+                    except OSError:
+                        pass
+                    os.close(fd)
+            continue
+        fd = view_hold(n, False)
+        if fd is not None:
+            view_touch(fd)
+            return n, fd, True
+    for _ in range(4):
+        vid = view_id()
+        if vid not in names:
+            fd = view_hold(vid, True)
+            view_touch(fd)
+            return vid, fd, False
+    return view_id(), None, False
+
+
 def client_ver():
     """The `version=` of the install's .client-version (the hub's client_version when
     it was installed — stable's commit), "" when there is none."""
@@ -1110,7 +1202,9 @@ class Thin:
         self.local = local      # --local: this machine is home — no hub, no ssh (#3006)
         self.resume = bool(view)
         self.tail = b""         # ssh's last output bytes: the drop's end= word (#4828)
-        self.view = view or view_id()
+        # a plain start takes back this device's last 看台 when it is still kept
+        # (never one another running loop holds); --view keeps the one it names
+        self.view, self.view_fd, self.view_reused = view_claim(view)
         self.device = device_b64()
         self.base = None        # the last --argv answer (the upload rides it)
         self.cur = None         # (m, l, w) from the last valid `cur`
@@ -1736,6 +1830,7 @@ class Thin:
                                 # reader (the onboarding drill, #3155) learns the
                                 # view is up while it is up
                                 h, rt, t0 = getattr(self, "drawn_at", ("", "", now))
+                                view_touch(self.view_fd)
                                 tlog("drawn", h or "-", rt, "", ms(t0, first_byte) if first_byte else "",
                                      ms(t0, now), "", "")
                                 if self.drop_at:
@@ -1882,6 +1977,7 @@ class Thin:
                     pass
         else:
             self.restore_tty()
+        view_touch(self.view_fd)
         tlog("end", self.home, "", "", "", "", 128 + n, "signal %d" % n)
         self.ev("quit", home=self.home, rc=128 + n, reason="signal")
         if n != signal.SIGHUP:
@@ -2443,6 +2539,8 @@ class Thin:
         rehome = int(env_num("FLEET_THIN_REHOME_AFTER", 3))
         self.profile(True)
         self.ev("start")
+        if self.view_reused:
+            tlog("view", self.home or "-", "", "", "", "", "", "this device's last 看台 %s, still kept: taken back" % self.view)
         if not self.local and os.environ.get("FLEET_THIN_NET_WATCH", "1") != "0":
             self.net = NetWatch(self.on_net)
             self.net_key = self.net.key or ""
@@ -2464,6 +2562,7 @@ class Thin:
                     continue
                 return rc
         finally:
+            view_touch(self.view_fd)   # left now: the home keeps its 看台 from here
             self.stop_watch()
             if self.net is not None:
                 self.net.stop()
