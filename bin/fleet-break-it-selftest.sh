@@ -5442,7 +5442,8 @@ drill_norepo_never_placed() {
   CAP=30; local t0 out
   t0=$(now)
   # the record-less rule only: a no-repo session bound to its task is the hub's
-  grep -q '{ \[ "\$NOREPO" = 1 \] && \[ -z "\$TASK_REF" \]; }' "$BIN/dash-raw-session.sh" \
+  # (and one this machine's launcher refuses — AGENT_NOT_HERE, pod-claude-opened)
+  grep -q '{ \[ "\$NOREPO" = 1 \] && \[ -z "\$TASK_REF" \] && \[ -z "\$AGENT_NOT_HERE" \]; }' "$BIN/dash-raw-session.sh" \
     || { WHY="dash-raw-session.sh keeps every no-repo session here again, past the hub"; return 1; }
   grep -q "\[ \"\$NOREPO\" = 1 \] && _prepo=''" "$BIN/dash-raw-session.sh" \
     || { WHY="a no-repo session asks the hub with the fleet's repo — only that repo's machines"; return 1; }
