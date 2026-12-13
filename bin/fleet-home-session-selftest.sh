@@ -10,6 +10,11 @@
 #      (FLEET_HOME_THIN_CMD); --node travels; a RESUME answer goes back to that
 #      session; a refused place says why with its code and attaches nothing; a
 #      bad option is exit 2 and places nothing; no terminal is exit 2
+#   C. --node <m> (BREAK-IT cli-node-no-lease): THIS computer takes a lease of
+#      its own (fleet-client-lease.py acquire, FLEET_CLIENT_LEASE_CMD) and places
+#      `- home --node <m>` itself, signed by it (FLEET_HOME_PLACE_CMD) — never
+#      the home's lease-less --run; the lease is given back, its directory gone;
+#      `nohub` → the home's road; a lease that cannot be taken is exit 1, said
 #   B. `fleet claude --here …` is `fleet run claude …`: the same script, the same
 #      words, the same answer (here: FLEET_CRED_PROXY off → exit 3, one line)
 #   D. `fleet-client-place.sh - home` is `- scratch`; a home with a repo is exit 2
@@ -65,8 +70,9 @@ has "A the home places a new home codex session" "$(cat "$WORK/place.log")" "pla
 has "A the first sentence rides in the body file" "$(cat "$WORK/place.log")" "|body=hi there"
 eq "A one place, nothing else" "$(wc -l < "$WORK/place.log" | tr -d ' ')" 1
 eq "A the thin client goes to the window placed" "$(cat "$WORK/want" 2>/dev/null)" "@7"
-home claude --node mac-a
-eq "A --node: the place names it, no body, no --new" "$(cat "$WORK/place.log")" "place:- home --agent claude --node mac-a"
+printf '#!/bin/sh\nprintf "nohub\\t\\t\\t\\t\\n"\n' > "$WORK/lease-nohub.sh"
+FLEET_CLIENT_LEASE_CMD="sh $WORK/lease-nohub.sh" home claude --node mac-a
+eq "A --node, no hub here: the home places it, no body, no --new" "$(cat "$WORK/place.log")" "place:- home --agent claude --node mac-a"
 printf 'RESUME - U/f1/scratch-3\tback\n' > "$WORK/answer"
 home claude
 eq "A RESUME: back to that session" "$(cat "$WORK/want" 2>/dev/null)" "U/f1/scratch-3"
@@ -82,6 +88,41 @@ eq "A a bad option places nothing" "$(wc -l < "$WORK/place.log" | tr -d ' ')" 0
 : > "$WORK/place.log"
 sh "$BIN/fleet" codex hi </dev/null >/dev/null 2>&1; rc=$?
 eq "A no terminal: exit 2, nothing placed" "$rc:$(wc -l < "$WORK/place.log" | tr -d ' ')" "2:0"
+
+# --- C. --node: a lease of this computer's own, then the place --------------------------
+cat > "$WORK/lease.sh" <<EOF
+#!/bin/sh
+printf '%s|%s\n' "\$*" "\$FLEET_CLIENT_DIR" >> "$WORK/lease.log"
+[ "\$1" = acquire ] || exit 0
+[ -e "$WORK/lease.fail" ] && { echo "hub said no" >&2; exit 1; }
+printf 'k\n' > "\$FLEET_CLIENT_KEY_FILE"; printf 'active\tL1\tdev\t\t\n'
+EOF
+cat > "$WORK/hplace.sh" <<EOF
+#!/bin/bash
+{ printf 'hplace:%s|lease=%s' "\$*" "\$(cat "\$FLEET_CLIENT_DIR/client.lease" 2>/dev/null)"
+  prev=''; for a in "\$@"; do [ "\$prev" = --body-file ] && printf '|body=%s' "\$(cat "\$a")"; prev=\$a; done
+  printf '\n'; } >> "$WORK/hplace.log"
+printf 'REMOTE m2 op9 done U/f2/scratch-9\tok\n'
+EOF
+: > "$WORK/lease.log"; : > "$WORK/hplace.log"; rm -f "$WORK/lease.fail"
+export FLEET_CLIENT_LEASE_CMD="sh $WORK/lease.sh" FLEET_HOME_PLACE_CMD="bash $WORK/hplace.sh"
+home --test-identity codex --node m2 只回复 OK
+eq "C --node m2: exit 0" "$rc" 0
+eq "C …the home's lease-less road is not asked" "$(cat "$WORK/place.log")" ""
+has "C …this computer places it under its lease" "$(cat "$WORK/hplace.log")" "hplace:- home --agent codex --node m2 --new --body-file "
+has "C …signed by the lease it took" "$(cat "$WORK/hplace.log")" "|lease=L1"
+has "C …the first sentence rides" "$(cat "$WORK/hplace.log")" "|body=只回复 OK"
+ld=$(sed -n '1s/^acquire|//p' "$WORK/lease.log")
+eq "C …the lease given back" "$(sed -n 2p "$WORK/lease.log")" "release --lease L1|$ld"
+eq "C …its directory gone" "$([ -n "$ld" ] && [ ! -e "$ld" ] && echo gone)" "gone"
+eq "C …the thin client onto the session there" "$(cat "$WORK/want" 2>/dev/null)" "U/f2/scratch-9"
+: > "$WORK/hplace.log"; touch "$WORK/lease.fail"
+home --test-identity codex --node m2
+eq "C no lease to be had: exit 1" "$rc" 1
+has "C …said as that" "$out" "拿不到客户端租约"
+CHECKS=$((CHECKS + 1)); case "$out" in *连不上入口*) st_miss "C no lease said as 连不上入口: $out" ;; *) st_ok_all "C …never 连不上入口" ;; esac
+eq "C …nothing placed anywhere" "$(cat "$WORK/place.log" "$WORK/hplace.log")" ""
+unset FLEET_CLIENT_LEASE_CMD FLEET_HOME_PLACE_CMD; rm -f "$WORK/lease.fail"
 
 # --- B. --here is fleet run -----------------------------------------------------------
 oa=$(FLEET_CRED_PROXY=0 sh "$BIN/fleet" claude --here --model x 2>&1); ra=$?

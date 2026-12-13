@@ -218,6 +218,7 @@ FLEET_ENTRY_SSDP_PORT              seam: the SSDP port (1900) — a fake router 
 FLEET_EVACUATE_MARGIN              knob: seconds fleet-evacuate.sh keeps before its deadline so a started move can finish, default 30 (#1428)
 FLEET_EVACUATE_SECS                knob: the deadline bounding a whole fleet-evacuate.sh run, default 240 (#1428)
 FLEET_EVACUATE_SESSIONS            seam: the fleets fleet-evacuate.sh evacuates, space-separated, instead of fleet_sockets (no tmux in the selftest; #1428)
+FLEET_HOME_PLACE_CMD               seam: replaces `fleet-client-place.sh` for `fleet claude|codex --node`, run on this computer under the lease it took (fleet-home-session.sh, BREAK-IT cli-node-no-lease)
 FLEET_HOME_THIN_CMD                seam: replaces `fleet --thin <session>` at the end of `fleet claude` on the thin path (fleet-home-session.sh, #3004)
 FLEET_NOTIFY_SEND_CMD              seam: what fleet_notify.py hands an event to (default fleet-client-actions.py notify, #2759)
 FLEET_NOTIFY_LOG                   path: logs/notify.ndjson override (#2759)
