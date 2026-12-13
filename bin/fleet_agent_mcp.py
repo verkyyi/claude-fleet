@@ -433,6 +433,42 @@ def release_links(path):
     return found
 
 
+def launched_bare(command, args, argv, executable):
+    """Is <argv>/<executable> what a BARE configured <command> execs, read off the
+    process itself rather than the verifier's PATH?
+
+    The verifier's PATH need not be the launcher's: the schedule runner and other
+    daemons run with a system PATH, while a `bash -lc` launcher (the managed fetch
+    wrapper) finds the installed uv tool in ~/.local/bin or `uv tool dir --bin`.
+    A lookup on the wrong PATH misses, and the agent's own idle MCP server read
+    as background work — a finished scheduled Codex run held to its idle limit.
+    Two exact shapes only, each the program's own structure, never a name guess:
+
+    - a Python console script: argv = [<venv>/bin/python…, <script>, *args], the
+      script (through any symlink) is <venv>/bin/<command>, <venv> is a virtual
+      environment (pyvenv.cfg) and the kernel runs that venv's own interpreter
+      (the rule package_child holds for uvx's entrypoint);
+    - uvx: the uv binary running `tool uvx <args>` (what uvx execs), argv[0] that
+      very binary.
+    """
+    if len(argv) < 2 or not os.path.isabs(argv[0]):
+        return False
+    try:
+        interpreter = Path(argv[0])
+        if (Path(command).name == 'uvx' and executable.name == 'uv'
+                and interpreter.resolve() == executable and argv[1:] == ['tool', 'uvx', *args]):
+            return True
+        if not executable.name.startswith('python') or not os.path.isabs(argv[1]):
+            return False
+        script = Path(argv[1]).resolve()
+        return (script.is_file() and script.name == Path(command).name
+                and script.parent == interpreter.parent.resolve()
+                and (script.parent.parent / 'pyvenv.cfg').is_file()
+                and interpreter.resolve() == executable and argv[2:] == args)
+    except OSError:
+        return False
+
+
 def configured_process(pid, config, argv_reader, exe_reader, env_reader=None, parent=None):
     command = config.get('command')
     args = config.get('args') or []
@@ -489,6 +525,8 @@ def configured_process(pid, config, argv_reader, exe_reader, env_reader=None, pa
                         and executable.parts[-4:] == ('Python.app', 'Contents', 'MacOS', 'Python'))
     if (not os.path.isabs(command) and (executable.name == Path(command).name or framework_python)
             and argv[1:] == args):
+        return True
+    if not os.path.isabs(command) and launched_bare(command, args, argv, executable):
         return True
     resolved = Path(command) if os.path.isabs(command) else Path(shutil.which(command) or '/nonexistent')
     if not resolved.is_file():
