@@ -341,6 +341,27 @@ fleet_window_bg_busy fleet @1 1 1
                                     FLEET_CONF_DIR=str(self.root), TMUX='isolated,1,0'))
         self.assertEqual(r.returncode, 0, r.stderr.decode())
 
+    def test_acknowledged_park_is_idle_at_reap(self):
+        # A parked Codex window has no native endpoint: the inventory answers
+        # rc 2, which must not hold an acknowledged park with no agent forever.
+        def run(park, agent_back=False):
+            script = '''. "$1/fleet-lib.sh"; PARK=$2; BACK=$3
+_fleet_tmux() { case "$*" in *@parked*) printf '%s\\n' "$PARK";; *) printf 'codex\\n';; esac; }
+fleet_pane_claude_pid() { [ "$BACK" = 1 ]; }
+python3() { return 2; }
+fleet_window_bg_busy fleet @1 1 1
+'''
+            return subprocess.run(['bash', '-c', script, '_', str(BIN), park, '1' if agent_back else ''],
+                                  capture_output=True,
+                                  env=dict(os.environ, FLEET_SKIP_GLOBAL_CONF='1',
+                                           FLEET_CONF_DIR=str(self.root), TMUX='isolated,1,0')).returncode
+        self.assertEqual(run('1797000000|1||'), 1)                    # parked, held, no agent → idle
+        self.assertEqual(run('1797000000|1||', agent_back=True), 0)   # an agent came back → asked
+        self.assertEqual(run('1797000000|1|1797000001|'), 0)          # a wake in flight → held
+        self.assertEqual(run('1797000000|1||1797000001'), 0)          # a start in flight → held
+        self.assertEqual(run('1797000000|||'), 0)                     # park not acknowledged → held
+        self.assertEqual(run('|||'), 0)                               # not parked → held
+
     def test_park_relay_is_infrastructure_but_its_jobs_are_work(self):
         self.argv[101] = ['/bin/bash', str(BIN / 'fleet-codex.sh')]
         self.rows[110] = (101, 'python')

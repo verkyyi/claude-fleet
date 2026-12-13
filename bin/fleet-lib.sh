@@ -10930,6 +10930,20 @@ fleet_window_bg_busy() {
     [ "$probe" = native ] && [ "$reap" = 1 ] && return 0
     return 1
   fi
+  # An acknowledged park is idle by construction: the parker never parks a window
+  # that is answering, asking, holding a job or has words waiting, and the agent
+  # it parked has exited. A `native` probe then has no endpoint left to ask, so
+  # its inventory can only answer «cannot tell» (rc 2) — which kept every parked
+  # Codex window past its policy forever (retained:bg; 100+ finished scheduled
+  # runs on one machine). The schedule runner's busy() already reads a park this
+  # way. A wake or start in flight is not idle; the wrapper clears @parked /
+  # @park_held before any agent comes back (fleet-session-wrap.sh), and a Claude
+  # pid under the pane is asked as usual.
+  if [ "$reap" = 1 ] && [ "$probe" = native ]; then
+    case "$(_fleet_tmux "$sess" display-message -p -t "$win" '#{@parked}|#{@park_held}|#{@park_wake}|#{@park_start}' 2>/dev/null)" in
+      ?*'|'?*'||') fleet_pane_claude_pid "$win" "$sock" >/dev/null 2>&1 || return 1 ;;
+    esac
+  fi
   [ "$probe" = native ] || pid=$(fleet_pane_claude_pid "$win" "$sock" 2>/dev/null) || pid=''
   [ "$probe" = native ] || [ -n "$pid" ] || return 1
   if [ "$quick" = 1 ] && [ -n "$pid" ]; then
