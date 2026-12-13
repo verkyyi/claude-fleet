@@ -1684,30 +1684,38 @@ def pane_opt(name, value=None):
 
 
 def view_watched(view):
-    """Is a person looking at the 看台 `view` here? True while a client is on its
-    session (`<fleet>@view-<view>`, or the uniquely-suffixed `-x<pid>` one an attach
-    made when the name was taken, #1907), False while it is there with none (a kept
-    看台, issue #2763), None when that is not known (no tmux, no such session):
-    never paused on no word."""
+    """Is a person looking at the 看台 `view` here? True while a PERSON's client is on
+    its session (`<fleet>@view-<view>`, or the uniquely-suffixed `-x<pid>` one an
+    attach made when the name was taken, #1907) — the rule's clients
+    (bin/fleet_clients.py: no control-mode or resident client counts), False while it
+    is there with none (a kept 看台, issue #2763), None when that is not known (no
+    tmux, no such session): never paused on no word."""
     if not env("TMUX"):
         return None
     try:
-        r = subprocess.run(["tmux", "list-sessions", "-F", "#{session_attached} #{session_name}"],
+        r = subprocess.run(["tmux", "list-sessions", "-F", "#{session_name}"],
                            capture_output=True, text=True, timeout=3)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if r.returncode != 0:
         return None
-    seen = False
-    for line in r.stdout.splitlines():
-        n, _, name = line.partition(" ")
+    mine = set()
+    for name in r.stdout.splitlines():
         _, at, v = name.rpartition("@view-")
-        if not at or not (v == view or v.startswith(view + "-x")):
-            continue
-        seen = True
-        if n.strip().isdigit() and int(n) > 0:
-            return True
-    return False if seen else None
+        if at and (v == view or v.startswith(view + "-x")):
+            mine.add(name)
+    if not mine:
+        return None
+    if BIN not in sys.path:
+        sys.path.insert(0, BIN)
+    try:
+        import fleet_clients
+    except ImportError:
+        return None
+    rows = fleet_clients.person_clients(["tmux"], "#{client_session}", timeout=3)
+    if rows is None:
+        return None
+    return any(row.strip() in mine for row in rows)
 
 
 # A peer window of a 看台 nobody is looking at stops streaming (BREAK-IT
