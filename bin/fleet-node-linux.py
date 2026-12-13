@@ -391,6 +391,9 @@ MIRROR_RE = re.compile(r'(git|https?)://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9.
 UPSTREAM_RE = re.compile(r'https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\.git')
 
 
+BARE_AGENTS = ('codex',)
+
+
 def devnet_settings(env):
     """(gitconfig text, env-file text) for the pod's settings; ValueError on a bad one."""
     proxy = env.get('FLEET_GITHUB_PROXY', '').strip().rstrip('/')
@@ -430,6 +433,13 @@ def devnet_settings(env):
         raise ValueError('FLEET_EXEC_REGION is cn, cn-codex or nothing, not %r' % region)
     if region:
         pairs.append(('FLEET_EXEC_REGION', region))
+    # the agents a person starts by hand outside any session on their own pod
+    # (render.py bare_agents): bin/fleet-codex-bare.sh reads it from every shell
+    bare = env.get('FLEET_POD_BARE_AGENTS', '').strip()
+    if bare and bare not in BARE_AGENTS:
+        raise ValueError('FLEET_POD_BARE_AGENTS is %s or nothing, not %r' % ('/'.join(BARE_AGENTS), bare))
+    if bare:
+        pairs.append(('FLEET_POD_BARE_AGENTS', bare))
     return ('\n'.join(git) + '\n' if git else '', ''.join('%s=%s\n' % kv for kv in pairs))
 
 

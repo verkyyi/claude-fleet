@@ -1909,7 +1909,16 @@ active, unrevoked person. On a cluster pod the pass holds only the providers
 the node names that the pod does not run is `403 pod_provider` (audited), and
 the launcher refuses to start — an ACK pod set to `codex` never gets a Claude
 pass; a default list keeps only the pod's providers (BREAK-IT
-`pod-claude-opened`). `POST …/renew {cred}` (the issuing node, from
+`pod-claude-opened`). An agent a person starts by hand OUTSIDE any session on
+their own pod (plain `codex`, `codex exec` from a script) asks
+`POST …/pod` instead — the pod's node token alone, no assertion
+(`fleet_session_cred_pod.go`): issued only while `fleet.pod_bare_pass` is on
+(default), the machine is a person's own pod `u-<nonce>`, the login is that
+person's active account there, `fleet_cluster_pods` holds the pod standing for
+exactly them, and the pod runs the provider (Codex only); its worker is the
+pod's own (`<client fleet UUID>/<UUID from the token>`, worker_key `pod-bare`),
+renewed and revoked like any pass; each refusal is 403 with one sentence and an
+audit row (BREAK-IT `pod-bare-pass-wrong-machine`). `POST …/renew {cred}` (the issuing node, from
 `renew_after` = 20 % of its life left) hands back the same pass id with a new
 expiry — a pass that lapsed unrevoked (the machine asleep through the renew
 window) is still renewed for 7 days past its newest expiry

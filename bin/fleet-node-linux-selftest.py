@@ -876,6 +876,33 @@ class LinuxNode(unittest.TestCase):
         self.assertEqual(patches, [], out)
         self.assertIn('already on', out[0])
 
+    def test_user_pod_bare_agents(self):
+        """An agent a person starts by hand outside any session on their own pod
+        (bin/fleet-codex-bare.sh): render's bare_agents puts FLEET_POD_BARE_AGENTS
+        into the node program and pod-etc, which writes it into every shell's
+        /etc/fleet-devnet.env; only codex; none = byte for byte."""
+        r = module('fleet-provisioner').render()
+        args = (IMG, 'https://hub.example', 'essd', 'u-drill1')
+        kw = {'login': 'fleetu7', 'uid': 10002, 'cred_central': CENTRAL}
+        plain = json.dumps(r.user_pod_resources(*args, **kw))
+        self.assertEqual(json.dumps(r.user_pod_resources(*args, bare_agents=(), **kw)), plain)
+        self.assertNotIn('FLEET_POD_BARE_AGENTS', plain)
+        # a Codex-only pod needs none: its region is the rule (fleet-codex-bare.sh)
+        self.assertNotIn('FLEET_POD_BARE_AGENTS', json.dumps(r.user_pod_resources(*args, exec_region='cn-codex', **kw)))
+        on = r.user_pod_resources(*args, bare_agents=['codex'], **kw)[2]['spec']['template']['spec']
+        for c in (on['containers'][0], on['initContainers'][1]):  # the node program, pod-etc
+            self.assertIn({'name': 'FLEET_POD_BARE_AGENTS', 'value': 'codex'}, c['env'])
+        self.assertIsNone(module('fleet-provisioner').off_template(
+            r.user_pod_resources(*args, bare_agents='codex', **kw)[2], 'fleet-workers'))
+        for bad in (['claude'], ['codex', 'claude'], 'x;y', {'codex': 1}):
+            with self.assertRaises(ValueError, msg=bad):
+                r.user_pod_resources(*args, bare_agents=bad, **kw)
+        n = module('fleet-node-linux')
+        self.assertIn('FLEET_POD_BARE_AGENTS=codex\n', n.devnet_settings({'FLEET_POD_BARE_AGENTS': 'codex'})[1])
+        self.assertEqual(n.devnet_settings({}), ('', ''))
+        with self.assertRaises(ValueError):
+            n.devnet_settings({'FLEET_POD_BARE_AGENTS': 'codex;rm -rf /'})
+
     def test_user_pod_placed_in_a_region(self):
         """Task J7BN P1: a cluster's mainland pool (ACK Shenzhen: label
         fleet/region=cn, taint fleet/region=cn:NoSchedule) is named in the
