@@ -175,7 +175,9 @@ FLEET_THIN_UPDATE_IDLE (30), FLEET_THIN_UPDATE_HOLD (3600), FLEET_REMOTE_BIN (.c
 FLEET_CLIENT_PASTE=0 (drops and ⌃V byte for byte), FLEET_ITERM_KEYS=0,
 FLEET_THIN_FIRST_RETRY (10), FLEET_HOME_FIRST_OPENING_MAX (2400), FLEET_THIN_FIRST_SETTLE (600),
 FLEET_THIN_FIRST_WAIT (300),
-FLEET_THIN_FIRST_ROUNDS (3), FLEET_THIN_FETCH_SECS (600), FLEET_THIN_LOG. Seams (tests): FLEET_THIN_ARGV_CMD (in place of
+FLEET_THIN_FIRST_ROUNDS (3), FLEET_THIN_FETCH_SECS (600), FLEET_THIN_LOG,
+FLEET_THIN_TTY_SECS (1) · FLEET_THIN_TTY_WATCH=0: the watch for a terminal or parent gone
+without a SIGHUP, FLEET_THIN_HANGUP_SECS (3): the way out's deadline (issue #5788). Seams (tests): FLEET_THIN_ARGV_CMD (in place of
 `fleet-connect.py --argv`), FLEET_THIN_UPDATE_CMD (in place of
 `fleet-client-update.sh start`), FLEET_THIN_POLL_CMD (in place of
 `fleet-client-update.sh poll`), FLEET_CLIENT_CLIP_CMD (the clipboard),
@@ -977,6 +979,95 @@ def device_b64():
     return base64.b64encode(json.dumps(w, ensure_ascii=False, sort_keys=True).encode()).decode()
 
 
+# -- a loop whose terminal is gone (issue #5788) ------------------------------
+# Found on a client Mac: loops with PPID 1 and revoked fds 0-2, each inside its
+# SIGHUP handler, blocked for hours in waitpid(ssh, 0) — the ssh SIGKILLed but
+# stuck in the kernel's exit (ps state `?E`), its pty master still held by the
+# loop. A wait for the ssh is never unbounded now, the master is closed before
+# it, and a watch notices a terminal or parent that went away without a signal.
+def end_child(pid, master, hup_secs=0.2, kill_secs=1.0):
+    """End the ssh under our pty: its master closed (the far side hangs up),
+    SIGHUP to its group, SIGKILL after hup_secs; reaped if it goes within
+    kill_secs more. Never a blocking wait: True = reaped."""
+    if master is not None:
+        try:
+            os.close(master)
+        except OSError:
+            pass
+    for sig, secs in ((signal.SIGHUP, hup_secs), (signal.SIGKILL, kill_secs)):
+        try:
+            os.killpg(pid, sig)
+        except OSError:
+            pass
+        end = time.monotonic() + secs
+        while True:
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    return True
+            except ChildProcessError:
+                return True
+            except OSError:
+                return False
+            if time.monotonic() >= end:
+                break
+            time.sleep(.01)
+    return False
+
+
+def tty_probe():
+    """(fd 0 has a controlling terminal, fd 1 is a tty, our parent's pid) — what
+    the loop started with; tty_lost() compares against it."""
+    try:
+        os.tcgetpgrp(0)
+        ctty = True
+    except OSError:
+        ctty = False
+    return ctty, os.isatty(1), os.getppid()
+
+
+def tty_lost(base):
+    """Why the terminal (or the parent) we started with is gone, or "". A
+    revoked terminal: tcgetpgrp fails, a zero-byte write is EIO; the parent
+    gone: we were re-parented (to launchd / init / a subreaper)."""
+    ctty, out_tty, ppid = base
+    if ctty:
+        try:
+            fg = os.tcgetpgrp(0)
+        except OSError as e:
+            return "tty-gone-%s" % errno.errorcode.get(e.errno, e.errno)
+        if out_tty and fg == os.getpgrp():   # only in the foreground: no SIGTTOU
+            try:
+                os.write(1, b"")
+            except (BlockingIOError, InterruptedError):
+                pass
+            except OSError as e:
+                if e.errno in (errno.EIO, errno.ENXIO, errno.EBADF, errno.ENOTTY):
+                    return "tty-write-%s" % errno.errorcode.get(e.errno, e.errno)
+    if ppid > 1 and os.getppid() != ppid:
+        return "parent-gone"
+    return ""
+
+
+class TtyWatch(threading.Thread):
+    """Every FLEET_THIN_TTY_SECS (1): is the terminal still ours? Gone ⇒ the
+    loop's hangup, called from here — so a SIGHUP that never arrives (a blocked
+    mask, a session leader that does not pass it on, the loop between two
+    connections where nothing reads the terminal) does not leave it running."""
+
+    def __init__(self, thin):
+        threading.Thread.__init__(self, daemon=True)
+        self.thin = thin
+
+    def run(self):
+        every = max(0.2, env_num("FLEET_THIN_TTY_SECS", 1))
+        while True:
+            time.sleep(every)
+            why = tty_lost(self.thin.tty_base)
+            if why:
+                self.thin.orphaned(why)
+                return
+
+
 def view_id():
     import platform
     dev = "".join(c if c.isalnum() or c == "-" else "-" for c in platform.node().split(".", 1)[0]) or "dev"
@@ -1079,6 +1170,8 @@ class Thin:
         self.quit_req = False   # q on the page
         self.shell_req = False  # s on the page: the home's command line
         self.net = None         # NetWatch
+        self.ending = False     # hangup has started: a second one adds nothing (issue #5788)
+        self.tty_base = tty_probe()   # the terminal and parent we started with (TtyWatch)
         self.net_key = ""
         self.net_changed = False   # since the last view: every route measured again, never the old one first
         self.net_at = 0.0
@@ -1751,7 +1844,14 @@ class Thin:
 
     def hangup(self, n, _f):
         """The terminal closed (SIGHUP) or we were told to stop: the ssh goes with
-        us, nothing stays."""
+        us, nothing stays. Every step is bounded and the whole way out has a
+        deadline (issue #5788): a loop whose terminal is gone never stays to wait
+        for anything."""
+        if self.ending:
+            return      # already on the way out (a second signal, the TtyWatch): its deadline holds
+        self.ending = True
+        secs = max(0.5, env_num("FLEET_THIN_HANGUP_SECS", 3))
+        threading.Thread(target=lambda: (time.sleep(secs), os._exit(128 + n)), daemon=True).start()
         if self.attachments:
             self.attachments.close()
         if self.shell_pid:
@@ -1760,18 +1860,7 @@ class Thin:
             except OSError:
                 pass
         if self.child:
-            try:
-                os.killpg(self.child, signal.SIGHUP)
-                deadline = time.monotonic() + .2
-                while time.monotonic() < deadline:
-                    if os.waitpid(self.child, os.WNOHANG)[0]:
-                        break
-                    time.sleep(.01)
-                else:
-                    os.killpg(self.child, signal.SIGKILL)
-                    os.waitpid(self.child, 0)
-            except OSError:
-                pass
+            end_child(self.child, self.master)
         if self.fwd:
             self.fwd.close_all()
         if self.net is not None:
@@ -1783,13 +1872,30 @@ class Thin:
                 write_out(RESET)
             except OSError:
                 pass
-        self.restore_tty()
+        if n == signal.SIGHUP:
+            # the terminal is going: its modes back without waiting for output to
+            # drain to a reader that may never read again (issue #5788)
+            if self.attrs is not None:
+                try:
+                    termios.tcsetattr(0, termios.TCSANOW, self.attrs)
+                except termios.error:
+                    pass
+        else:
+            self.restore_tty()
         tlog("end", self.home, "", "", "", "", 128 + n, "signal %d" % n)
         self.ev("quit", home=self.home, rc=128 + n, reason="signal")
         if n != signal.SIGHUP:
             self.clear_title()
             self.profile(False)
         os._exit(128 + n)
+
+    def orphaned(self, why):
+        """The terminal (or the parent) is gone and no signal said so (issue
+        #5788): end as on SIGHUP — the ssh with us, nothing reconnecting with no
+        one to see it. Safe from any thread."""
+        tlog("orphan", self.home or "-", "", "", "", "", "", "the terminal is gone (%s): ending" % why)
+        self.hangup(signal.SIGHUP, None)
+        os._exit(128 + signal.SIGHUP)   # hangup returned: another one is ending us
 
     def clear_title(self):
         """The 看台 titles the terminal `fleet · <session>` (tmux set-titles,
@@ -1906,7 +2012,15 @@ class Thin:
                 data = os.read(0, 1024)
                 if data:
                     self.page_key(data)
-        except (OSError, ValueError):
+                else:
+                    # EOF between two connections: the terminal closed? (issue #5788)
+                    why = tty_lost(self.tty_base)
+                    if why:
+                        self.orphaned(why)
+        except OSError as e:
+            if e.errno == errno.EIO:
+                self.orphaned("tty-read-EIO")
+        except ValueError:
             pass
 
     def page_key(self, data):
@@ -2322,6 +2436,8 @@ class Thin:
         for s in (signal.SIGHUP, signal.SIGTERM):
             signal.signal(s, self.hangup)
         signal.signal(signal.SIGWINCH, self.resize)
+        if os.environ.get("FLEET_THIN_TTY_WATCH", "1") != "0" and (self.tty_base[0] or self.tty_base[1]):
+            TtyWatch(self).start()   # a terminal that goes without a SIGHUP (issue #5788)
         backoff = [env_num("x", x) for x in
                    (os.environ.get("FLEET_THIN_BACKOFF") or "1,2,4,8,10").split(",") if x.strip()] or [1.0]
         rehome = int(env_num("FLEET_THIN_REHOME_AFTER", 3))
