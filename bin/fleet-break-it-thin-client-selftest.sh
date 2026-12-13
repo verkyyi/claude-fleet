@@ -12,6 +12,10 @@
 #                           anywhere after a session with an upload
 #   thin-loop-orphan        the terminal SIGKILLed, then the loop itself
 #                           SIGKILLed: nothing of ours left
+#   thin-hangup-ssh-stuck   (issue #5788) the terminal gone while the ssh will not
+#                           finish exiting, and with the SIGHUP never arriving
+#                           (a tmux pane killed, the loop on its reconnect page):
+#                           the loop gone within 3 s either way
 #   thin-goto-spoof         a program inside a session prints OSC 7502 (bare and
 #                           through tmux passthrough, a real isolated tmux with
 #                           allow-passthrough on): no quit, the upload still goes
@@ -351,6 +355,88 @@ drill_thin_loop_orphan() {
   SECS=$(python3 -c 'import sys; print(max(float(sys.argv[1]), float(sys.argv[2])))' "$a" "$b")
   tc_done
   WHAT="终端被 SIGKILL：${a}s 内循环和 ssh 都没了；循环自己被 SIGKILL：${b}s 内它的 ssh 随 pty 收掉；什么都不剩"
+}
+
+drill_thin_hangup_ssh_stuck() {
+  CAP=3   # the terminal gone → the loop gone within this, whatever its ssh does
+  local t0 a b rc
+  tc_rig
+  # 1 — the ssh will not finish exiting (issue #5788, found on a client Mac: the
+  # ssh SIGKILLed but stuck in the kernel's exit, ps `?E`; the loop in its SIGHUP
+  # handler blocked in waitpid(ssh, 0) for hours, PPID 1, fds 0-2 revoked). The
+  # REAL Thin.hangup, its ssh a real child on a real pty, whose blocking reap
+  # never returns, as the kernel's did there.
+  cat > "$R/stuck.py" <<'PY'
+import importlib.util, os, signal, sys, time
+spec = importlib.util.spec_from_file_location("fleet_thin", sys.argv[1] + "/fleet-thin.py")
+ft = importlib.util.module_from_spec(spec); spec.loader.exec_module(ft)
+master, slave = os.openpty()
+pid = os.fork()
+if pid == 0:
+    os.setsid(); os.dup2(slave, 0); os.dup2(slave, 1)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    os.write(1, b"R")                # its own session (the loop's ssh has one) before the hangup
+    while True:
+        time.sleep(1)
+os.close(slave)
+os.read(master, 1)
+real = os.waitpid
+def waitpid(p, opts):
+    if p == pid:
+        if opts & os.WNOHANG:
+            return 0, 0              # still exiting
+        open(sys.argv[2], "w").write("blocked\n")
+        time.sleep(3600)             # the kernel's exit never completes
+    return real(p, opts)
+os.waitpid = waitpid
+t = ft.Thin.__new__(ft.Thin)
+t.ending, t.attachments, t.shell_pid, t.child, t.master = False, None, 0, pid, master
+t.fwd = t.net = None
+t.drawn = t.held = t.page_tty = False
+t.attrs, t.home, t.local, t.version, t.start_id = None, "m1", True, "", ""
+open(sys.argv[3], "w").write(str(pid))
+t.hangup(signal.SIGHUP, None)
+PY
+  t0=$(now)
+  FLEET_THIN_LOG="$R/thin.log" python3 "$R/stuck.py" "$BIN" "$R/stuck.blocked" "$R/stuck.child" </dev/null >/dev/null 2>&1 &
+  local hp=$!
+  until_ok "$CAP" sh -c '! kill -0 "$1" 2>/dev/null' _ "$hp"
+  if kill -0 "$hp" 2>/dev/null; then
+    WHY="SIGHUP with an ssh that will not finish exiting: the loop still there after ${CAP}s ($( [ -e "$R/stuck.blocked" ] && echo 'blocked in waitpid(ssh, 0)' || echo 'somewhere else'))"
+    kill -9 "$hp" "$(cat "$R/stuck.child" 2>/dev/null)" 2>/dev/null; tc_done; return 1
+  fi
+  wait "$hp"; rc=$?; a=$(since "$t0")
+  kill -9 "$(cat "$R/stuck.child" 2>/dev/null)" 2>/dev/null
+  [ "$rc" = 129 ] || { WHY="the loop's hangup ended with $rc, not 129 (SIGHUP)"; tc_done; return 1; }
+  # 2 — the person's terminal is a tmux pane, the SIGHUP never reaches the loop
+  # (its mask blocks it), the loop on the reconnect page (the home refuses):
+  # the pane's tmux server killed → the loop and its ssh gone, said as an orphan
+  cat > "$R/term.sh" <<EOF
+#!/bin/sh
+export HOME="$R/client" XDG_CACHE_HOME="$R/client/.cache" XDG_CONFIG_HOME="$R/client/.config" \
+  FLEET_CONF_DIR="$R/client/.config/claude-fleet" TMPDIR="$R/client/tmp" PATH="$R/bin:\$PATH" \
+  FLEET_THIN_LOG="$R/thin.log" FLEET_THIN_BACKOFF="2,4,8" FLEET_THIN_UP_SECS="1.5" FLEET_THIN_REHOME_AFTER=99 \
+  FLEET_THIN_UPDATE_CMD=true FLEET_THIN_HUB_PROBE_CMD="sh -c '[ ! -e $R/net.down ]'" FLEET_CLIENT_LOG=0 \
+  FLEET_CLIENT_XTVERSION=0 FLEET_UI_LANG=zh FLEET_CLIENT_CLIP_CMD=false ITERM_PROFILE=Default \
+  TERM_PROGRAM=iTerm.app FLEET_ITERM_DIR="$R/iterm" FLEET_THIN_TTY_SECS=0.5
+unset TMUX TMUX_PANE FLEET_CLIENT_UPDATED LC_TERMINAL FLEET_HUB_URL FLEET_HUB_TOKEN SSH_CONNECTION
+echo \$\$ > "$R/thin.pid"
+exec python3 -c 'import os, signal, sys; signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP}); os.execv(sys.executable, [sys.executable] + sys.argv[1:])' "$BIN/fleet-thin.py" --home m1 s1
+EOF
+  chmod +x "$R/term.sh"; : > "$R/rv.log"
+  "$RT" -S "$R/s/client" -f /dev/null new-session -d -s c -x 120 -y 30 "$R/term.sh"
+  until_ok 10 grep -q '^m1 attach' "$R/rv.log" || { WHY="the view never came up in the tmux pane: $(tr '\t' ' ' < "$R/thin.log" 2>/dev/null)"; tc_done; return 1; }
+  touch "$R/down.m1"; tc_drop_view
+  until_ok 10 grep -q '	connect	' "$R/thin.log" || { WHY="no reconnect after the drop: $(tr '\t' ' ' < "$R/thin.log")"; tc_done; return 1; }
+  sleep 0.5
+  tc_alive "$(cat "$R/thin.pid")" || { WHY="the loop left on its own before the terminal went: $(tr '\t' ' ' < "$R/thin.log")"; tc_done; return 1; }
+  t0=$(now); "$RT" -S "$R/s/client" kill-server
+  until_ok "$CAP" tc_none \
+    || { WHY="the terminal's tmux killed with the SIGHUP blocked, the loop on its reconnect page: still running after ${CAP}s — $(pgrep -fl "$R/" | grep -v drive.py)"; tc_done; return 1; }
+  b=$(since "$t0")
+  SECS=$(python3 -c 'import sys; print(max(float(sys.argv[1]), float(sys.argv[2])))' "$a" "$b")
+  tc_done
+  WHAT="ssh 退不完（waitpid 永不返回）时挂断：${a}s 内循环以 129 退出；终端（tmux）被 kill-server、SIGHUP 被屏蔽、循环在重连页：${b}s 内循环和 ssh 都没了"
 }
 
 drill_thin_goto_spoof() {

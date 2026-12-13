@@ -17,6 +17,7 @@
 # hubsess-viewer-keeps-loop, collect-overrun-hubsess, panel-worker-hung: first costs from local PASS wall times (a loaded Mac), until the next CI refresh.
 # peerlink-entry-refused-not-home: first cost from a local PASS wall time (2.4 s), until the next CI refresh.
 # peer-window-idle-floods-link: first cost from a local PASS wall time (13.6 s; 14.0 for a slower runner), until the next CI refresh.
+# thin-hangup-ssh-stuck: first cost from a local PASS wall time, until the next CI refresh.
 # T970: 51 drills added since the last refresh, PASS wall times from green CI run 39977941560 (Ubuntu); release train 39980272536 shard 14 was cut at 156 s twice with them costed at the median.
 # T943: missing main drill costs also measured in green Ubuntu PR runs 39800805459 (#5329) and 39802872260 (#5328); only PASS wall observations, existing rows retained.
 # T943: main/admin/node PASS wall times from release train 39802904925, Linux shard14 job119909464379; the shard was cut at159s twice, not a passing whole-run duration. Newly recorded drills rebalance the slices without changing caps.
@@ -848,6 +849,7 @@
 1.4 thin-first-heals
 26.8 thin-gives-up
 2.2 thin-goto-spoof
+5.0 thin-hangup-ssh-stuck
 5.0 thin-home-alone-down
 2.8 thin-home-down
 0.1 thin-home-login-no-fleet
