@@ -2431,6 +2431,20 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 					body.Value = "day=0,week=0"
 				}
 			}
+			// While the service's standing pass is open to DeepSeek (a paid
+			// key), its whole budget cannot be taken away: cleared or all
+			// zero (credgate.SvcBudgetEffective, the same rule as opening).
+			if name, whole := strings.CutPrefix(body.Key, SvcBudgetPrefix); whole && !credgate.SvcBudgetEffective(body.Value) {
+				settings, err := s.Store.FleetSettings()
+				if err != nil {
+					httpError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				if hasString(credgate.SvcStandingProviders(settings[credgate.SvcProvidersKey("svc:"+name)]), credgate.DeepSeek) {
+					httpError(w, http.StatusBadRequest, "service svc:"+name+"'s standing pass is open to DeepSeek, a paid API key: its budget cannot be cleared or set to 0 — close DeepSeek first ("+credgate.SvcProvidersKey("svc:"+name)+" without deepseek)")
+					return
+				}
+			}
 		case strings.HasPrefix(body.Key, "fleet.svc.") && strings.HasSuffix(body.Key, ".tenants") &&
 			svcLabelRE.MatchString(strings.TrimSuffix(strings.TrimPrefix(body.Key, "fleet.svc."), ".tenants")):
 			if body.Value != "" {
@@ -2491,8 +2505,8 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 						httpError(w, http.StatusInternalServerError, err.Error())
 						return
 					}
-					if _, err := ParseSvcBudget(settings[SvcBudgetPrefix+name]); err != nil {
-						httpError(w, http.StatusBadRequest, "cannot open DeepSeek: it is a paid API key, and service svc:"+name+" has no budget — set "+SvcBudgetPrefix+name+" (day=<tokens>,week=<tokens>) first")
+					if !svcBudgetEffective(settings, name) {
+						httpError(w, http.StatusBadRequest, "cannot open DeepSeek: it is a paid API key, and service svc:"+name+" has no budget — set "+SvcBudgetPrefix+name+" (day=<tokens>,week=<tokens>, a window above 0) first")
 						return
 					}
 				}

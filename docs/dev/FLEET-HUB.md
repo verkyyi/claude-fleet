@@ -2583,8 +2583,16 @@ request (`hub/api/svc_pass.go`).
   mint with no `providers` on a service opened to `codex,deepseek` gets Codex
   alone; only a service opened to DeepSeek alone gets it by default. **Opening
   it needs a budget**: a providers write that includes `deepseek` is 400 unless
-  `fleet.svc_budget.<name>` is set (a paid key — without a budget only
-  `pass_rate` would cap the spend). The allowlist is the ordinary one: a named
+  `fleet.svc_budget.<name>` is effective — some window above 0
+  (`credgate.SvcBudgetEffective`; `day=0` is none) — a paid key, without a
+  budget only `pass_rate` would cap the spend. While DeepSeek is open the same
+  rule holds the budget: clearing it or setting it to all zero is 400 (close
+  DeepSeek first). And a budget gone behind the settings route (a store edit,
+  old data) closes DeepSeek in effect: the hub's mint, the core's `pass:self`
+  mint, every resolve and every renewal read it live — a DeepSeek mint is 400
+  `invalid_argument`, a live pass's DeepSeek resolve answers
+  `provider_not_open`, its renewal drops DeepSeek; Codex and Claude are not
+  touched. The allowlist is the ordinary one: a named
   list must name the DeepSeek credential, and **`"*"` covers every DeepSeek key
   the service can reach** (the shared pool's and any organization pool's); no
   key it may use is 403 `no_credential` at the mint. A DeepSeek or Codex ID on

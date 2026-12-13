@@ -2685,7 +2685,7 @@ drill_svc_standing_claude_unasked() {
   grep -q 'return \[\]string{Codex}$' "$tl/credgate/svcproviders.go" 2>/dev/null \
     || { WHY="no setting no longer means codex alone (credgate/svcproviders.go SvcStandingProviders)"; return 1; }
   grep -q 'credgate.SvcStandingAsk(asked, open)' "$tl/api/svc_pass.go" 2>/dev/null \
-    && grep -q 'SvcStandingAsk(r.Providers, SvcStandingProviders(body))' "$tl/credgate/selfpass.go" 2>/dev/null \
+    && grep -q 'SvcStandingAsk(r.Providers, open)' "$tl/credgate/selfpass.go" 2>/dev/null \
     || { WHY="the hub's mint or the core's pass:self mint no longer reads fleet.svc.<n>.providers (svc_pass.go / selfpass.go)"; return 1; }
   grep -q 'SvcStandingClaudeWhy(pol, c.Principal, listed)' "$tl/credgate/pass.go" 2>/dev/null \
     && grep -q 'SvcStandingNarrow(c.Providers, open)' "$tl/credgate/pass.go" 2>/dev/null \
@@ -2711,15 +2711,23 @@ drill_svc_standing_deepseek_unasked() {
   grep -q 'for _, p := range \[\]string{Codex, Claude, DeepSeek} {' "$tl/credgate/svcproviders.go" 2>/dev/null \
     || { WHY="a mint that asks for nothing no longer takes deepseek last, after codex and claude (credgate/svcproviders.go SvcStandingAsk)"; return 1; }
   grep -q 'cannot open DeepSeek: it is a paid API key' "$tl/api/fleet_write.go" 2>/dev/null \
-    || { WHY="deepseek can be opened on a service with no budget (api/fleet_write.go)"; return 1; }
+    && grep -q 'func SvcBudgetEffective(body string) bool' "$tl/credgate/svcproviders.go" 2>/dev/null \
+    && grep -q 'return credgate.SvcBudgetEffective(settings\[SvcBudgetPrefix+name\])' "$tl/api/svc_usage.go" 2>/dev/null \
+    || { WHY="deepseek can be opened on a service with no effective budget, or the two setting writes no longer share one budget rule (api/fleet_write.go, api/svc_usage.go svcBudgetEffective → credgate.SvcBudgetEffective)"; return 1; }
+  grep -q 'its budget cannot be cleared or set to 0 — close DeepSeek first' "$tl/api/fleet_write.go" 2>/dev/null \
+    || { WHY="a service's budget can be cleared or zeroed while deepseek is open (api/fleet_write.go svc_budget write)"; return 1; }
+  grep -q 'return SvcStandingUsable(opened, budgeted), opened, nil' "$tl/credgate/svcproviders.go" 2>/dev/null \
+    && grep -q 'credgate.SvcStandingUsable(opened, svcBudgetEffective(settings, svcName(principal)))' "$tl/api/svc_pass.go" 2>/dev/null \
+    || { WHY="a mint / verify / renewal no longer drops deepseek when the service has no effective budget (credgate/svcproviders.go svcStandingOpen, api/svc_pass.go)"; return 1; }
   grep -q 'credgate.ProviderClosed(v.Reason)' "$tl/api/fleet_person_budget.go" 2>/dev/null \
     && grep -q 'credgate.ProviderClosed(v.Reason)' "$tl/credgate/server/server.go" 2>/dev/null \
     || { WHY="a usage report for a pass whose provider was closed since is refused (api/fleet_person_budget.go, credgate/server/server.go)"; return 1; }
   c11_go_tests svc_pass_deepseek_test.go TestSvcPassDeepSeekOnlyWhenOpened TestSvcPassDeepSeekAllowlist \
     TestSvcPassDeepSeekClosedMidLife TestSvcPassDeepSeekNeedsBudget TestSvcPassClaudeNotNamedByDeepSeekID \
-    TestSvcPassDeepSeekBothWirings || return 1
-  WHAT='常驻通行证打开 DeepSeek 要按服务点名、要有服务预算；不问不给（开着 Codex / Claude 时）；"*" 盖 DeepSeek key、点名清单要点到它；关掉后新请求拒、在路上的用量照记（Go 测试按名核对在，Go 门跑它们）'
-  [ "$GO_RAN" = 1 ] && WHAT='没打开 400；设置 gemini 400、规范成 codex,deepseek；不点名只 codex、点名得 deepseek 经真凭据代理记到服务名下；只开 deepseek 时默认给它；白名单没点 DeepSeek key 403、"*" 可用、库里没 key 403；没有预算打开 400；Codex+DeepSeek 清单不算点到 Claude；关掉后 resolve provider_not_open、晚到的用量照记、续期只剩 codex、只 DeepSeek 的续期 403；embedded 与独立核心一样（go test 六条）'
+    TestSvcPassDeepSeekBothWirings TestSvcPassDeepSeekBudgetHeld TestSvcPassDeepSeekBudgetGone \
+    TestSvcPassDeepSeekBudgetGoneUsageFiled TestSvcPassDeepSeekLateUsageSeparateCore || return 1
+  WHAT='常驻通行证打开 DeepSeek 要按服务点名、要有服务预算（开着时预算清不掉、改不成 0；预算被绕过路由删掉则签发、resolve、续期都不再给 DeepSeek）；不问不给（开着 Codex / Claude 时）；"*" 盖 DeepSeek key、点名清单要点到它；关掉后新请求拒、在路上的用量照记（Go 测试按名核对在，Go 门跑它们）'
+  [ "$GO_RAN" = 1 ] && WHAT='没打开 400；设置 gemini 400、规范成 codex,deepseek；不点名只 codex、点名得 deepseek 经真凭据代理记到服务名下；只开 deepseek 时默认给它；白名单没点 DeepSeek key 403、"*" 可用、库里没 key 403；没有预算打开 400；Codex+DeepSeek 清单不算点到 Claude；关掉后 resolve provider_not_open、晚到的用量照记、续期只剩 codex、只 DeepSeek 的续期 403；开着 DeepSeek 时清空 / day=0 预算 400、day=0 预算打不开、关掉后可清；库里删掉预算后 DeepSeek 签发 400、已签那张 resolve provider_not_open 而晚到用量照记、续期只剩 codex、Codex 照常；独立核心对关掉时在路上的请求照记用量；embedded 与独立核心一样（go test 十条）'
   SECS=$(since "$t0")
 }
 

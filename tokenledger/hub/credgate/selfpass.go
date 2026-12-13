@@ -54,11 +54,14 @@ func MintSelfPass(c Core, r SelfPassRequest, now time.Time) (PassClaims, string,
 			return PassClaims{}, "", refuse(http.StatusForbidden, "tenant_not_allowed", "tenant is not allowed for this service")
 		}
 	}
-	body, _, err := e.d.Policies.Policy(SvcProvidersKey(principal))
+	open, opened, err := e.svcStandingOpen(principal)
 	if err != nil {
 		return PassClaims{}, "", err
 	}
-	providers, why := SvcStandingAsk(r.Providers, SvcStandingProviders(body))
+	providers, why := SvcStandingAsk(r.Providers, open)
+	if why != "" && svcHas(opened, DeepSeek) && !svcHas(open, DeepSeek) {
+		why += ": " + SvcNoBudgetWhy(principal)
+	}
 	if why != "" {
 		return PassClaims{}, "", refuse(http.StatusBadRequest, "invalid_argument", why)
 	}

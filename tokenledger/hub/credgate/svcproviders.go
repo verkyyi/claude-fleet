@@ -1,6 +1,9 @@
 package credgate
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -75,13 +78,14 @@ func SvcStandingAsk(asked, open []string) ([]string, string) {
 				return []string{p}, ""
 			}
 		}
-		return append([]string(nil), open...), ""
+		return nil, "a standing service pass covers nothing for this service (opened to deepseek alone, which needs a service budget)"
 	}
 	var out []string
 	for _, p := range asked {
 		if !svcHas(open, p) {
 			return nil, "a standing service pass covers " + strings.Join(open, ", ") +
-				" for this service (fleet.svc.<name>.providers opens it to " + strings.Join(SvcStandingProvidersAll, ", ") + ")"
+				" for this service (fleet.svc.<name>.providers opens it to " + strings.Join(SvcStandingProvidersAll, ", ") +
+				"; deepseek also needs a service budget, fleet.svc_budget.<name>)"
 		}
 		if !svcHas(out, p) {
 			out = append(out, p)
@@ -118,13 +122,22 @@ func SvcStandingNarrow(have, open []string) []string {
 }
 
 // svcStandingOpen is what principal's standing pass may cover now (the
-// pushed / settings word, read live).
-func (e embedded) svcStandingOpen(principal string) ([]string, error) {
+// pushed / settings word, read live), DeepSeek only under an effective
+// budget (svcBudgeted); opened is the word alone.
+func (e embedded) svcStandingOpen(principal string) (usable, opened []string, err error) {
 	body, _, err := e.d.Policies.Policy(SvcProvidersKey(principal))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return SvcStandingProviders(body), nil
+	opened = SvcStandingProviders(body)
+	if !svcHas(opened, DeepSeek) {
+		return opened, opened, nil
+	}
+	budgeted, err := e.svcBudgeted(principal)
+	if err != nil {
+		return nil, nil, err
+	}
+	return SvcStandingUsable(opened, budgeted), opened, nil
 }
 
 // SvcStandingClaudeWhy is "" when the service's allowlist names the Claude
@@ -208,4 +221,125 @@ func (e embedded) svcPassLimit(principal, workerID string) (float64, int) {
 		return SvcPassRateDefault, SvcPassBurstDefault
 	}
 	return rate, burst
+}
+
+// A standing pass open to DeepSeek — a paid API key — needs its service to
+// have an effective budget: without one only its pass_rate would cap the
+// spend. "Effective" is one rule, read the same way by the hub's two setting
+// writes (providers, svc_budget), its mint, the core's self-mint and every
+// verify: at least one window with a positive ceiling.
+
+// SvcBudgetKeyPrefix + <name> is a service's whole budget (the hub's
+// fleet.svc_budget.<name>).
+const SvcBudgetKeyPrefix = "fleet.svc_budget."
+
+// ParseTokens reads a token count: 200000, 200k, 2M.
+func ParseTokens(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	mul := int64(1)
+	switch {
+	case strings.HasSuffix(s, "k") || strings.HasSuffix(s, "K"):
+		mul, s = 1_000, s[:len(s)-1]
+	case strings.HasSuffix(s, "m") || strings.HasSuffix(s, "M"):
+		mul, s = 1_000_000, s[:len(s)-1]
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || f < 0 || f > 1e12 {
+		return 0, errors.New("a token count (e.g. 200000, 200k, 2M)")
+	}
+	return int64(f * float64(mul)), nil
+}
+
+// ParseSvcBudget reads a service budget body, "day=2M,week=10M" (either half
+// may be left out): its day and week ceilings, 0 = none on that window.
+func ParseSvcBudget(v string) (day, week int64, err error) {
+	fields := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == ';' })
+	if len(fields) == 0 {
+		return 0, 0, errors.New("a service budget is day=<tokens>,week=<tokens> (either half may be left out)")
+	}
+	for _, f := range fields {
+		k, n, ok := strings.Cut(f, "=")
+		if !ok {
+			return 0, 0, fmt.Errorf("%q: want day=<tokens> or week=<tokens>", f)
+		}
+		t, err := ParseTokens(n)
+		if err != nil {
+			return 0, 0, fmt.Errorf("%q: %v", f, err)
+		}
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "day", "24h", "1d", "d":
+			day = t
+		case "week", "7d", "w":
+			week = t
+		default:
+			return 0, 0, fmt.Errorf("%q: the windows are day and week", f)
+		}
+	}
+	return day, week, nil
+}
+
+// SvcBudgetEffective says whether a service budget body caps anything: it
+// reads, and some window has a positive ceiling ("", "day=0" do not).
+func SvcBudgetEffective(body string) bool {
+	day, week, err := ParseSvcBudget(body)
+	return err == nil && (day > 0 || week > 0)
+}
+
+func budgetRulesEffective(rules []BudgetRule) bool {
+	for _, r := range rules {
+		if r.LimitTokens > 0 || r.LimitUSD > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// SvcStandingUsable is open less DeepSeek when the service has no effective
+// budget: what a standing pass may actually cover.
+func SvcStandingUsable(open []string, budgeted bool) []string {
+	if budgeted || !svcHas(open, DeepSeek) {
+		return open
+	}
+	var out []string
+	for _, p := range open {
+		if p != DeepSeek {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// SvcNoBudgetWhy is the words for DeepSeek dropped for want of a budget.
+func SvcNoBudgetWhy(principal string) string {
+	return "deepseek is a paid API key and service " + principal + " has no budget (" + SvcBudgetKeyPrefix + strings.TrimPrefix(principal, "svc:") + ")"
+}
+
+// svcBudgeted says whether principal has an effective budget: the hub's
+// setting (an embedded core reads fleet.svc_budget.<name>), the pushed
+// svc:<name> document (a core on its own), or a pass:self caller's own
+// ceiling on its record.
+func (e embedded) svcBudgeted(principal string) (bool, error) {
+	if body, ok, err := e.d.Budgets.Budget(SvcBudgetKeyPrefix + strings.TrimPrefix(principal, "svc:")); err != nil {
+		return false, err
+	} else if ok && SvcBudgetEffective(body) {
+		return true, nil
+	}
+	if body, ok, err := e.d.Budgets.Budget(principal); err != nil {
+		return false, err
+	} else if ok {
+		var d BudgetDoc
+		if json.Unmarshal([]byte(body), &d) == nil && budgetRulesEffective(d.Rules) {
+			return true, nil
+		}
+	}
+	if ph, ok := e.d.Hub.(*pushedHub); ok && ph.ownCap != nil {
+		own, err := ph.ownCap(principal)
+		if err != nil {
+			return false, err
+		}
+		if own != nil && budgetRulesEffective(own.Rules) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

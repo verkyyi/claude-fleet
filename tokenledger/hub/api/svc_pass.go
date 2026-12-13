@@ -75,23 +75,28 @@ const (
 // not opened to more: Codex alone (fleet.svc.<name>.providers opens it).
 var svcStandingProviders = []string{credgate.Codex}
 
-// svcStandingOpen is what principal's standing pass may cover now.
-func (s *Server) svcStandingOpen(principal string) ([]string, error) {
+// svcStandingOpen is what principal's standing pass may cover now (DeepSeek
+// only under an effective budget, svcBudgetEffective), and the word alone.
+func (s *Server) svcStandingOpen(principal string) (usable, opened []string, err error) {
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return credgate.SvcStandingProviders(settings[credgate.SvcProvidersKey(principal)]), nil
+	opened = credgate.SvcStandingProviders(settings[credgate.SvcProvidersKey(principal)])
+	return credgate.SvcStandingUsable(opened, svcBudgetEffective(settings, svcName(principal))), opened, nil
 }
 
 // svcPassProviders is what a mint asking for asked gets for principal, or the
 // refusal's words (a 400).
 func (s *Server) svcPassProviders(principal string, asked []string) ([]string, string, error) {
-	open, err := s.svcStandingOpen(principal)
+	open, opened, err := s.svcStandingOpen(principal)
 	if err != nil {
 		return nil, "", err
 	}
 	ps, why := credgate.SvcStandingAsk(asked, open)
+	if why != "" && hasString(opened, credgate.DeepSeek) && !hasString(open, credgate.DeepSeek) {
+		why += ": " + credgate.SvcNoBudgetWhy(principal)
+	}
 	return ps, why, nil
 }
 
@@ -345,7 +350,7 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 	nc := *c
 	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
 	// a renewal keeps only what the service is still opened to
-	open, err := s.svcStandingOpen(p.ID)
+	open, _, err := s.svcStandingOpen(p.ID)
 	if err != nil {
 		svcCoreError(w, err)
 		return

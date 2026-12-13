@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,10 @@ type svcWire struct {
 	rows *store.Store // where the passes, the ledger and the credential audit live
 	call func(t *testing.T, provider, cred string) (int, string)
 	core *httptest.Server // remote only: the core's address
+	// holdUp (remote only): while set, the fake upstream signals arrived on
+	// each request and answers it only once release is closed — a request
+	// in flight.
+	holdUp func(release, arrived chan struct{})
 }
 
 // svcBothWirings runs body once embedded and once with the core on its own.
@@ -81,8 +86,17 @@ func svcRemoteWire(t *testing.T) *svcWire {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
+	type upHold struct{ release, arrived chan struct{} }
+	var hold atomic.Pointer[upHold]
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.Copy(io.Discard, req.Body)
+		if hd := hold.Load(); hd != nil {
+			select {
+			case hd.arrived <- struct{}{}:
+			default:
+			}
+			<-hd.release
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		_, _ = io.WriteString(w, `{"model":"gpt-5","content":[{"type":"text","text":"PONG"}],"usage":{"input_tokens":100,"cache_read_input_tokens":9000,"output_tokens":50}}`)
@@ -111,7 +125,8 @@ func svcRemoteWire(t *testing.T) *svcWire {
 		b, _ := io.ReadAll(res.Body)
 		return res.StatusCode, string(b)
 	}
-	return &svcWire{h: h, rows: core, call: call, core: coreSrv}
+	return &svcWire{h: h, rows: core, call: call, core: coreSrv,
+		holdUp: func(release, arrived chan struct{}) { hold.Store(&upHold{release, arrived}) }}
 }
 
 // TestSvcStandingPassBothWirings: /v1/svc/pass and /renew, and the pass in

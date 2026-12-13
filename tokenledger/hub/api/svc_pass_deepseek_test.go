@@ -324,3 +324,137 @@ func TestSvcPassDeepSeekBothWirings(t *testing.T) {
 		}
 	})
 }
+
+// While DeepSeek is open the service's budget cannot be taken away — cleared
+// or all zero — and a zero budget does not open it either: one rule
+// (credgate.SvcBudgetEffective) for both writes. Closed, it can be cleared.
+func TestSvcPassDeepSeekBudgetHeld(t *testing.T) {
+	r := newDSRig(t)
+	svcStandingSetup(t, r.h, "example", "pass:issue")
+	key := credgate.SvcProvidersKey("svc:example")
+	bkey := SvcBudgetPrefix + "example"
+	// a zero budget opens nothing, written through the route or found in the store
+	putSetting(t, r.h, bkey, "day=0", http.StatusOK) // allowed: DeepSeek is not open
+	putSetting(t, r.h, key, "deepseek", http.StatusBadRequest)
+	if err := r.h.srv.Store.SetFleetSetting(bkey, "day=0,week=0", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	putSetting(t, r.h, key, "codex,deepseek", http.StatusBadRequest)
+	putSetting(t, r.h, bkey, "week=5M", http.StatusOK)
+	putSetting(t, r.h, key, "codex,deepseek", http.StatusOK)
+	for _, v := range []string{"", "day=0", "day=0,week=0", " week=0 "} {
+		if o := putSetting(t, r.h, bkey, v, http.StatusBadRequest); !strings.Contains(fmt.Sprint(o["error"]), "close DeepSeek first") {
+			t.Fatalf("budget %q while deepseek is open: %v; want 400 saying to close deepseek first", v, o)
+		}
+	}
+	putSetting(t, r.h, bkey, "day=1M", http.StatusOK) // another effective budget is fine
+	if s, _ := r.h.srv.Store.FleetSettings(); s[bkey] != "day=1000000" {
+		t.Fatalf("budget stored %q", s[bkey])
+	}
+	putSetting(t, r.h, key, "codex", http.StatusOK)
+	putSetting(t, r.h, bkey, "", http.StatusOK)
+}
+
+// Defence in depth: a budget gone behind the settings route (a direct store
+// edit, old data) takes DeepSeek away at once — no new DeepSeek pass, a live
+// one refused at resolve (provider_not_open, a soft reason: a late usage
+// report is still filed), its renewal narrowed — while Codex on the same
+// service is untouched. Both wirings.
+func TestSvcPassDeepSeekBudgetGone(t *testing.T) {
+	svcBothWirings(t, func(t *testing.T, w *svcWire) {
+		h := w.h
+		a := svcStandingSetup(t, h, "example", "pass:issue")
+		key := credgate.SvcProvidersKey("svc:example")
+		dsBudget(t, h, "example")
+		putSetting(t, h, key, "codex,deepseek", http.StatusOK)
+		pa := svcPassMint(t, h, a, map[string]any{"providers": []string{"codex", "deepseek"}})["cred"].(string)
+		if st, body := w.call(t, credvault.DeepSeek, pa); st != http.StatusOK {
+			t.Fatalf("deepseek under a budget → %d %s", st, body)
+		}
+		// the budget removed in the store, then told to the core as any change is
+		if err := h.srv.Store.SetFleetSetting(SvcBudgetPrefix+"example", "", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if h.srv.CredRemote != nil {
+			if err := h.srv.PushCredDocs(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st, o := svcDo(t, h, http.MethodPost, SvcPassPath, a, map[string]any{"providers": []string{"deepseek"}})
+		if st != http.StatusBadRequest || o["error_code"] != "invalid_argument" || !strings.Contains(fmt.Sprint(o["error"]), "no budget") {
+			t.Fatalf("deepseek mint with the budget gone → %d %v; want 400 invalid_argument naming the budget", st, o)
+		}
+		if got := dsProviders(t, svcPassMint(t, h, a, nil)); got != credvault.Codex {
+			t.Fatalf("codex mint with the budget gone → %s", got)
+		}
+		time.Sleep(cpCacheTTL + 50*time.Millisecond) // the proxy's answer cache
+		if st, body := w.call(t, credvault.DeepSeek, pa); st == http.StatusOK {
+			t.Fatalf("deepseek on a live pass with the budget gone still served: %s", body)
+		}
+		if st, body := w.call(t, credvault.Codex, pa); st != http.StatusOK {
+			t.Fatalf("codex on the same pass → %d %s", st, body)
+		}
+		st, re := svcDo(t, h, http.MethodPost, SvcPassRenewPath, a, map[string]string{"cred": pa})
+		if st != http.StatusOK || dsProviders(t, re) != credvault.Codex {
+			t.Fatalf("renew with the budget gone → %d %v; want codex alone", st, re)
+		}
+	})
+}
+
+// The resolve's reason for a budget gone is the soft provider_not_open: the
+// proxy refuses, but a late usage report is still filed (embedded hub).
+func TestSvcPassDeepSeekBudgetGoneUsageFiled(t *testing.T) {
+	r := newDSRig(t)
+	tok := svcStandingSetup(t, r.h, "example", "pass:issue")
+	dsBudget(t, r.h, "example")
+	putSetting(t, r.h, credgate.SvcProvidersKey("svc:example"), "deepseek", http.StatusOK)
+	cred := svcPassMint(t, r.h, tok, nil)["cred"].(string)
+	if err := r.h.srv.Store.SetFleetSetting(SvcBudgetPrefix+"example", "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	r.pastCache()
+	if out := cpResolve(t, r, cred, credvault.DeepSeek); out["valid"] == true || !strings.Contains(fmt.Sprint(out), "provider_not_open") {
+		t.Fatalf("resolve with the budget gone → %v; want provider_not_open", out)
+	}
+	st, rep := sessDo(t, r.h, http.MethodPost, CredProxyUsagePath, cpToken, "", map[string]any{
+		"cred": cred, "provider": credvault.DeepSeek, "account": "ds-pool", "owner": store.PoolPrincipal,
+		"model": "deepseek-chat", "in": 100, "out": 50})
+	if st != http.StatusOK || dsSvcMetered(t, r.h.srv.Store, "example") != 150 {
+		t.Fatalf("late usage with the budget gone: %d %v, metered %d; want filed", st, rep, dsSvcMetered(t, r.h.srv.Store, "example"))
+	}
+}
+
+// The core on its own files the usage of a DeepSeek request already in flight
+// when the service was closed to DeepSeek (its usage route accepts
+// credgate.ProviderClosed), while a new request is refused.
+func TestSvcPassDeepSeekLateUsageSeparateCore(t *testing.T) {
+	w := svcRemoteWire(t)
+	h := w.h
+	a := svcStandingSetup(t, h, "example", "pass:issue")
+	key := credgate.SvcProvidersKey("svc:example")
+	dsBudget(t, h, "example")
+	putSetting(t, h, key, "codex,deepseek", http.StatusOK)
+	pa := svcPassMint(t, h, a, map[string]any{"providers": []string{"codex", "deepseek"}})["cred"].(string)
+	release, arrived := make(chan struct{}), make(chan struct{}, 1)
+	w.holdUp(release, arrived)
+	done := make(chan int, 1)
+	go func() { st, _ := w.call(t, credvault.DeepSeek, pa); done <- st }()
+	// the request is past the resolve and held upstream; close DeepSeek now
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the request never reached the upstream")
+	}
+	putSetting(t, h, key, "codex", http.StatusOK)
+	close(release)
+	if st := <-done; st != http.StatusOK {
+		t.Fatalf("the request in flight → %d", st)
+	}
+	waitFor(t, 3*time.Second, "the in-flight call's usage filed by the core", func() bool {
+		return dsSvcMetered(t, w.rows, "example") > 0
+	})
+	time.Sleep(cpCacheTTL + 50*time.Millisecond)
+	if st, body := w.call(t, credvault.DeepSeek, pa); st == http.StatusOK {
+		t.Fatalf("a new deepseek request after the close served: %s", body)
+	}
+}

@@ -405,13 +405,19 @@ func (e embedded) VerifyPass(tok, wantPrincipal, wantProvider string, fresh bool
 		// own record, as a reason of its own (ProviderClosed): a usage report
 		// for a request that went out before the close is still filed.
 		if wantProvider != "" && hasString(c.Providers, wantProvider) {
-			open, err := e.svcStandingOpen(c.Principal)
+			open, opened, err := e.svcStandingOpen(c.Principal)
 			if err != nil {
 				v.Reason = "hub error: " + err.Error()
 				return v, c
 			}
 			if !svcHas(open, wantProvider) {
+				// closed — or DeepSeek with no effective budget left (a
+				// budget cleared behind the settings route, old data): the
+				// same soft reason, a request already sent is still filed
 				closedWhy = ProviderNotOpenWord + ": the service is no longer opened to " + wantProvider
+				if svcHas(opened, wantProvider) {
+					closedWhy = ProviderNotOpenWord + ": " + SvcNoBudgetWhy(c.Principal)
+				}
 			} else if wantProvider == Claude {
 				pol, err := e.d.Hub.SourcePolicy("", c.Principal)
 				if err != nil {
@@ -594,7 +600,7 @@ func (e embedded) RenewPass(cl Claims, tok string, now time.Time) (Renewal, erro
 	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
 	if row.Machine == SvcStandingMachine {
 		// a standing pass keeps only what its service is still opened to
-		open, err := e.svcStandingOpen(c.Principal)
+		open, _, err := e.svcStandingOpen(c.Principal)
 		if err != nil {
 			return Renewal{}, err
 		}

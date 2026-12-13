@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
@@ -76,6 +77,14 @@ func TestSelfPassProviders(t *testing.T) {
 	}
 	if pc, err := mint(); err != nil || len(pc.Providers) != 1 || pc.Providers[0] != credgate.Codex {
 		t.Fatalf("nothing asked, opened to codex,deepseek: %+v %v; want codex alone", pc, err)
+	}
+	// no budget on its record or pushed: DeepSeek is not usable (a paid key)
+	if _, err := mint(credgate.DeepSeek); !is400(err) || !strings.Contains(err.Error(), "no budget") {
+		t.Fatalf("deepseek with no budget: %v; want 400 naming the budget", err)
+	}
+	c.Budgets = []string{"7d=1000000"} // its own ceiling counts as one
+	if err := r.st.PutCredgateCaller(*c, now); err != nil {
+		t.Fatal(err)
 	}
 	// its record names Codex and Claude only: no DeepSeek key it may use
 	if _, err := mint(credgate.DeepSeek); !errors.As(err, &rf) || rf.Status != http.StatusForbidden || rf.Code != "no_credential" {

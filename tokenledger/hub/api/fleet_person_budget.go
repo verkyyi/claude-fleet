@@ -89,21 +89,7 @@ func parsePersonBudget(v string) (PersonBudget, error) {
 	return b, nil
 }
 
-func parseTokens(s string) (int64, error) {
-	s = strings.TrimSpace(s)
-	mul := int64(1)
-	switch {
-	case strings.HasSuffix(s, "k") || strings.HasSuffix(s, "K"):
-		mul, s = 1_000, s[:len(s)-1]
-	case strings.HasSuffix(s, "m") || strings.HasSuffix(s, "M"):
-		mul, s = 1_000_000, s[:len(s)-1]
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || f < 0 || f > 1e12 {
-		return 0, fmt.Errorf("a token count (e.g. 200000, 200k, 2M)")
-	}
-	return int64(f * float64(mul)), nil
-}
+func parseTokens(s string) (int64, error) { return credgate.ParseTokens(s) }
 
 func (b PersonBudget) String() string {
 	var p []string
