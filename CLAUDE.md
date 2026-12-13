@@ -231,7 +231,11 @@ one-off drill / audit records do not go in the repo (issue #3576).
   C5's link into that machine's bare 看台 `<id>-via-<home>`; a go there is ONE
   channel (`fleet-remote-view.sh select`'s pre-lib fast path) + `select-window`,
   and the windows go with their 看台 (`rv_peer_sweep`). Never open a second ssh
-  for it; `fleet-view-peer-selftest.sh`, BREAK-IT `peer-window-*`.
+  for it; `fleet-view-peer-selftest.sh`, BREAK-IT `peer-window-*`. Every peer
+  window of every 看台 shares that ONE link, so one whose 看台 has no client (kept)
+  closes its channel after `FLEET_PEER_IDLE_SECS` and reopens it when a client is
+  back — a screen nobody watches never queues ahead of the watched one's keys
+  (BREAK-IT `peer-window-idle-floods-link`).
   The one exception only TAKES AWAY (issue #1840): `conf/tmux-node-human.conf`
   (fleet-human), loaded at the end of the node conf and again AFTER the person's
   `~/.tmux.conf`, unbinds prefix x & $ < > and swaps the pane's right-click for a

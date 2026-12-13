@@ -36,7 +36,9 @@ to a standing key; the links already up go on (`peerlink-hub-down`).
                               C4 gets a socket only through this, never by a path it builds
     pane <machine> <login> <view>   the pane program of a view's window onto that machine
                               (C4): rides the link, waits for it while it is down, and
-                              lands each (re)connect on the window's @peer_want / @peer_cur
+                              lands each (re)connect on the window's @peer_want / @peer_cur;
+                              its channel closes while the view has no client
+                              (FLEET_PEER_IDLE_SECS, 15) and reopens when one is back
     status [--check|--json]   the doctor's `peerlink` row (rc 0 ok · 1 WARN · 2 no row)
     exec <machine> [--login <l>] -- <words…>
                               one command on <machine> over its healthy link (issue #3538:
@@ -1681,11 +1683,77 @@ def pane_opt(name, value=None):
     return value
 
 
+def view_watched(view):
+    """Is a person looking at the 看台 `view` here? True while a client is on its
+    session (`<fleet>@view-<view>`, or the uniquely-suffixed `-x<pid>` one an attach
+    made when the name was taken, #1907), False while it is there with none (a kept
+    看台, issue #2763), None when that is not known (no tmux, no such session):
+    never paused on no word."""
+    if not env("TMUX"):
+        return None
+    try:
+        r = subprocess.run(["tmux", "list-sessions", "-F", "#{session_attached} #{session_name}"],
+                           capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode != 0:
+        return None
+    seen = False
+    for line in r.stdout.splitlines():
+        n, _, name = line.partition(" ")
+        _, at, v = name.rpartition("@view-")
+        if not at or not (v == view or v.startswith(view + "-x")):
+            continue
+        seen = True
+        if n.strip().isdigit() and int(n) > 0:
+            return True
+    return False if seen else None
+
+
+# A peer window of a 看台 nobody is looking at stops streaming (BREAK-IT
+# peer-window-idle-floods-link): every peer window of every 看台 — the kept ones
+# included — rides the ONE standing link to that machine, so the far screens of the
+# windows nobody watches queued ahead of the watched window's keystroke echo on one
+# TCP stream (live: 2.7–5.4 s an echo at ~190 ms RTT, worse with each kept 看台).
+# Unwatched this long ⇒ the channel is closed; a client back ⇒ it reconnects at once,
+# landing where it was (@peer_cur). 0 = never pause.
+PEER_IDLE = max(0.0, fenv("FLEET_PEER_IDLE_SECS", 15))
+PEER_POLL = max(0.2, fenv("FLEET_PEER_POLL_SECS", 1))
+
+
+def pane_ride(argv, view):
+    """Run the pane's channel; close it once its 看台 has had no client for
+    PEER_IDLE. (rc, paused)."""
+    proc = subprocess.Popen(argv)
+    away = None
+    while True:
+        try:
+            return proc.wait(timeout=PEER_POLL), False
+        except subprocess.TimeoutExpired:
+            pass
+        if not PEER_IDLE:
+            continue
+        if view_watched(view) is False:
+            away = away or time.time()
+            if time.time() - away >= PEER_IDLE:
+                break
+        else:
+            away = None
+    proc.terminate()
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+    return proc.returncode, True
+
+
 def cmd_pane(args):
     """C4's pane program: the view onto <machine> as <login>, riding the link.
     Each (re)connect lands on what the window asks for: `@peer_want` (a go that
     found the link down), else `@peer_cur` (what it showed), else the far 看台's
-    own cur= (`--resume`)."""
+    own cur= (`--resume`). While its 看台 has no client (kept, issue #2763) the
+    channel is closed after PEER_IDLE and opened again when one comes back."""
     if len(args) != 3 or not all(safe(a) for a in args):
         sys.stderr.write("usage: fleet-peerlink.py pane <machine> <login> <view>\n")
         return 2
@@ -1712,8 +1780,15 @@ def cmd_pane(args):
             pane_opt("@peer_cur", want)
             pane_opt("@peer_want", "")
         t0 = time.time()
-        rc = subprocess.call(ssh_cmd() + ["-S", s, "-o", "ControlMaster=no", "-tt", "-l", login,
-                                          link_host(machine, login), remote])
+        rc, paused = pane_ride(ssh_cmd() + ["-S", s, "-o", "ControlMaster=no", "-tt", "-l", login,
+                                            link_host(machine, login), remote], view)
+        if paused:
+            sys.stdout.write("\033[H\033[2J\r\n没人在看这个看台：到 %s 的画面已暂停，回来时自动接上。\r\n" % machine)
+            sys.stdout.flush()
+            while view_watched(view) is False:
+                time.sleep(PEER_POLL)
+            pause = 0.5
+            continue
         if rc == 0:
             return 0
         sys.stdout.write("\r\n到 %s 的连接断了，等它回来…\r\n" % machine)

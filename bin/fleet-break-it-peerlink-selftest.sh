@@ -49,6 +49,10 @@
 #                          看台's window onto another machine dies with its link
 #   peer-window-left-behind bin/fleet-remote-view.sh rv_peer_sweep (C4): a 看台 reaped
 #                          while its windows onto other machines still run
+#   peer-window-idle-floods-link bin/fleet-peerlink.py pane (pane_ride): a kept 看台
+#                          nobody looks at keeps its window onto a machine streaming a
+#                          flooding session on the ONE link — the watched 看台's
+#                          keystroke echo waits behind it (pr_link: one slow FIFO link)
 #   peer-window-other-login bin/fleet-peerlink.py person_login (the hub's account
 #                          table): your login on the far machine is not the home's
 #                          (and starts with a digit) — its window and link dial THAT
@@ -530,9 +534,13 @@ EOF_O
 pw_rig() {
   REAL_TMUX=$(command -v tmux) || { WHY="no tmux"; return 1; }
   # a short root: a control socket's path must fit AF_UNIX's 104 bytes (macOS $TMPDIR does not)
-  PR_TAG="$1$$"; PR_KEEP=1; PR_WORK=$(mktemp -d /tmp/pw.XXXXXX) || { WHY="no /tmp dir"; return 1; }
+  # PW_KEEP: the 看台's keep window (1: reaped at the next prune); PW_LINK: `<bytes/s>
+  # <window>` — every channel's screen crosses ONE slow shared link (pr_link)
+  PR_TAG="$1$$"; PR_KEEP=${PW_KEEP:-1}; PR_WORK=$(mktemp -d /tmp/pw.XXXXXX) || { WHY="no /tmp dir"; return 1; }
   # shellcheck source=fleet-view-peer-rig.sh
   . "$BIN/fleet-view-peer-rig.sh"
+  # shellcheck disable=SC2086  # PW_LINK's two words are pr_link's two arguments
+  [ -z "${PW_LINK:-}" ] || pr_link $PW_LINK
   pr_up || { WHY="the rig did not come up"; return 1; }
   printf '%s\n' "$PR_KP" >> "$WORK/cred-pids"
   pr_attach
@@ -588,6 +596,64 @@ drill_peer_window_left_behind() {
   pr_t home list-windows -t "=$PR_HS" -F '#{window_name}' | grep -qx l1 || { WHY="the fleet's own windows went too"; pw_end; return 1; }
   pw_end
   WHAT="看台过了保留期被收：它的两个别机窗口一起关，窗格里的 python / ssh / 远端 attach 全部退出，fleet 自己的窗口不动"
+}
+
+# pw_echo <window> <marker> — keys typed into a peer window (far1/a's tty echoes
+# them) until they are on its screen: the seconds, or 99 when they never come
+pw_echo() {
+  local t0
+  t0=$(now)
+  pr_t home send-keys -t "$1" -l "$2"
+  until_ok 12 pw_shows "$1" "$2" >/dev/null || { echo 99; return; }
+  since "$t0"
+}
+# pw_peer2 <machine> — the 看台 v2's window onto <machine>
+pw_peer2() { pr_t home list-windows -t "=$PR_HS" -F '#{@peer}|#{@peer_view}|#{window_id}' 2>/dev/null | awk -F '|' -v p="$1@$PR_ME" '$1 == p && $2 == "v2" { print $3; exit }'; }
+pw_attach2() {
+  "$REAL_TMUX" -L "$PR_TL" new-window -d -t "=$PR_TL:" -n view2 \
+    "env -u TMUX -u TMUX_PANE $(pr_env home) bash '$BIN/fleet-remote-view.sh' attach --thin --view v2 --want '$PR_W_home_l1' --route lan --token t2 --device e30=; sleep 300"
+}
+pw_flood() { pw_shows "$1" '[A-Za-z0-9+/]{60}'; }
+
+drill_peer_window_idle_floods_link() {
+  CAP=20   # the client leaves → the idle pause → the queued 3 s drain → three echoes
+  local t0 e e1 P2 bound=1.5 worst=0
+  # every channel's screen crosses ONE link of 32 KB/s, 96 KB queued a channel at most
+  # (3 s of backlog behind a flooding window); the 看台 kept 10 min, paused after 1 s
+  local PW_KEEP=600 PW_LINK="32768 98304" PR_PEER_IDLE=1
+  pw_rig fl || return 1
+  # far1/b floods its screen (a session printing fast)
+  pr_t far1 respawn-pane -k -t "$PR_W_far1_b" 'while :; do head -c 3000 /dev/urandom | base64; done'
+  # a second 看台 v2 (another `fleet` start), its window onto far1 on that flood
+  pw_attach2
+  until_ok 15 eval '[ -n "$(pw_peer2 far1)" ]' || { WHY="v2 made no window onto far1"; pw_end; return 1; }
+  P2=$(pw_peer2 far1)
+  pr_in home bash "$BIN/fleet-view-go.sh" v2 "$PR_U_far1/fid-b" >/dev/null 2>&1
+  until_ok 15 pw_flood "$P2" || { WHY="v2's window never showed far1/b's flood"; pw_end; return 1; }
+  # both watched: the flood's backlog is ahead of v1's echo on the one link (the break)
+  e1=$(pw_echo "$P1" ECHOA)
+  le "$e1" "$bound" && { WHY="the break did not reproduce: an echo took ${e1}s under the flood"; pw_end; return 1; }
+  # v2's client goes (a closed terminal): the 看台 is kept, nobody looks at it
+  "$REAL_TMUX" -L "$PR_TL" kill-window -t "=$PR_TL:view2"
+  t0=$(now)
+  pr_t home has-session -t "=$PR_HS@view-v2" 2>/dev/null || { WHY="v2 was not kept"; pw_end; return 1; }
+  # its channel closes after the idle second; what it had already queued still drains
+  # (as a TCP send buffer does) — then nothing is ahead of v1's keys
+  until_ok 10 pw_shows "$P2" '暂停' || :
+  sleep 3.5
+  for e in ECHOB ECHOC ECHOD; do
+    e=$(pw_echo "$P1" "$e")
+    le "$e" "$worst" || worst=$e
+  done
+  le "$worst" "$bound" || { WHY="v1's echo still waits behind the kept 看台's flood: ${worst}s (watched by both: ${e1}s)"; pw_end; return 1; }
+  SECS=$(since "$t0")
+  pw_shows "$P2" '暂停' || { WHY="v2's window does not say it is paused"; pw_end; return 1; }
+  # v2's client comes back: its window reconnects on far1/b by itself
+  pw_attach2
+  until_ok 15 eval 'pr_t home capture-pane -p -t "$P2" | grep -Eq "[A-Za-z0-9+/]{60}" && ! pw_shows "$P2" "暂停"' \
+    || { WHY="v2's window did not come back on far1/b: $(pr_t home capture-pane -p -t "$P2" | tr -s '\n' | tail -2 | tr '\n' ' ')"; pw_end; return 1; }
+  pw_end
+  WHAT="两个看台都开着别机窗口、同一条常开连接：另一个看台的窗口在刷屏时本看台回显 ${e1}s；那个看台的客户端走了（保留中）1 s 后它的通道关掉，本看台回显最慢 ${worst}s（≤${bound}s）；客户端回来窗口自己接回 far1/b"
 }
 
 # ol_cap <secs> <cmd…> — run it with a wall-clock cap (no `timeout` on every macOS)
