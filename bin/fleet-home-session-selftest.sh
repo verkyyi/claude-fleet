@@ -15,6 +15,10 @@
 #      `- home --node <m>` itself, signed by it (FLEET_HOME_PLACE_CMD) — never
 #      the home's lease-less --run; the lease is given back, its directory gone;
 #      `nohub` → the home's road; a lease that cannot be taken is exit 1, said
+#   E. a home that never starts the agent (BREAK-IT cli-home-agent-not-here): its
+#      REFUSED NOT_HERE, or an older home's DECLINED 「runs Codex only」, is placed
+#      by this computer under its own lease as --node auto; any other refusal, or
+#      no hub to ask, stays the home's answer
 #   B. `fleet claude --here …` is `fleet run claude …`: the same script, the same
 #      words, the same answer (here: FLEET_CRED_PROXY off → exit 3, one line)
 #   D. `fleet-client-place.sh - home` is `- scratch`; a home with a repo is exit 2
@@ -123,6 +127,36 @@ has "C …said as that" "$out" "拿不到客户端租约"
 CHECKS=$((CHECKS + 1)); case "$out" in *连不上入口*) st_miss "C no lease said as 连不上入口: $out" ;; *) st_ok_all "C …never 连不上入口" ;; esac
 eq "C …nothing placed anywhere" "$(cat "$WORK/place.log" "$WORK/hplace.log")" ""
 unset FLEET_CLIENT_LEASE_CMD FLEET_HOME_PLACE_CMD; rm -f "$WORK/lease.fail"
+
+# --- E. a home that never starts the agent (BREAK-IT cli-home-agent-not-here) --------
+# a Codex-only pod home answers REFUSED NOT_HERE (an older one: its spawner's
+# DECLINED 「runs Codex only」): this computer then places it under its own lease
+# as --node auto, and the thin client lands on the session there
+export FLEET_CLIENT_LEASE_CMD="sh $WORK/lease.sh" FLEET_HOME_PLACE_CMD="bash $WORK/hplace.sh"
+for ans in "REFUSED NOT_HERE	这台 (pod) 不开 claude 会话|4" \
+           "DECLINED pod - 1	dash-raw-session: this machine runs Codex only (FLEET_EXEC_REGION=cn-codex) — no Claude session starts here|5"; do
+  printf '%s\n' "${ans%|*}" > "$WORK/answer"; printf '%s\n' "${ans##*|}" > "$WORK/answer.rc"
+  : > "$WORK/lease.log"; : > "$WORK/hplace.log"
+  home --test-identity claude 只回复 OK
+  w=${ans%% *}
+  eq "E $w: exit 0" "$rc" 0
+  has "E $w: the home was asked first" "$(cat "$WORK/place.log")" "place:- home --agent claude --new --body-file "
+  has "E $w: …then the hub places it as --node auto, under this computer's lease" "$(cat "$WORK/hplace.log")" "hplace:- home --agent claude --node auto --new --body-file "
+  has "E $w: …the first sentence rides" "$(cat "$WORK/hplace.log")" "|body=只回复 OK"
+  eq "E $w: …the lease given back" "$(sed -n 2p "$WORK/lease.log" | cut -d'|' -f1)" "release --lease L1"
+  eq "E $w: …the thin client onto the session there" "$(cat "$WORK/want" 2>/dev/null)" "U/f2/scratch-9"
+done
+# any other refusal stays the home's answer: nothing asked of the hub
+printf 'DECLINED pod - 2\tfull\n' > "$WORK/answer"; echo 5 > "$WORK/answer.rc"; : > "$WORK/hplace.log"
+home --test-identity claude hi
+eq "E another refusal: its code" "$rc" 5
+eq "E …the hub is not asked" "$(cat "$WORK/hplace.log")" ""
+# no hub to ask: the home's answer stands
+printf 'REFUSED NOT_HERE\tnot here\n' > "$WORK/answer"; echo 4 > "$WORK/answer.rc"
+FLEET_CLIENT_LEASE_CMD="sh $WORK/lease-nohub.sh" home --test-identity claude hi
+eq "E no hub: the home's code" "$rc" 4
+has "E …and its words" "$out" "not here"
+unset FLEET_CLIENT_LEASE_CMD FLEET_HOME_PLACE_CMD; rm -f "$WORK/answer.rc"
 
 # --- B. --here is fleet run -----------------------------------------------------------
 oa=$(FLEET_CRED_PROXY=0 sh "$BIN/fleet" claude --here --model x 2>&1); ra=$?

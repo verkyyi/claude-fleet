@@ -26,6 +26,10 @@
 # `- home --node <m>` signed by it. `nohub` (no hub here, or an older one without
 # the test door) → the home road above; a lease that cannot be taken is said as
 # that, exit 1 — never 「连不上入口」 (BREAK-IT `cli-node-no-lease`).
+# A home that never starts the agent (a Codex-only pod and Claude, #5944) answers
+# `REFUSED NOT_HERE` (an older one: its spawner's DECLINED 「runs Codex only」): the
+# --node road then runs as `--node auto` — the hub places it on a machine of the
+# person's that may run it, and the 看台 lands there (BREAK-IT cli-home-agent-not-here).
 # A placement that fails says why (the hub's line) and exits with its code;
 # nothing is attached.
 #
@@ -93,9 +97,13 @@ if [ -z "${FLEET_HOME_THIN_CMD:-}" ] && { [ ! -t 0 ] || [ ! -t 1 ]; }; then
   exit 2
 fi
 
-# 1a. --node: this computer asks the hub itself, under a lease of its own
+# 1a. --node: this computer asks the hub itself, under a lease of its own.
+# lease_place <node> — sets hline / rc; returns 1 when the hub said `nohub` (rc
+# stays empty: the home's road says what it can); a lease that cannot be taken
+# exits 1 here.
 hline='' rc='' ld=''
-if [ -n "$node" ]; then
+lease_place() {
+  local lline lrc lst lid bf why
   ld=$(mktemp -d "${TMPDIR:-/tmp}/fleet-home-lease.XXXXXX") || exit 1
   trap 'rm -rf "$ld"' EXIT
   # shellcheck disable=SC2086  # a command line, split as fleet-client-place.sh splits it
@@ -107,19 +115,20 @@ if [ -n "$node" ]; then
     bf=''; [ -z "$text" ] || { bf="$ld/body"; printf %s "$text" > "$bf"; }
     # shellcheck disable=SC2086
     hline=$(FLEET_CLIENT_DIR="$ld" FLEET_CLIENT_KEY_FILE="$ld/client.key" \
-            ${FLEET_HOME_PLACE_CMD:-bash $BIN/fleet-client-place.sh} - home --agent "$agent" --node "$node" \
+            ${FLEET_HOME_PLACE_CMD:-bash $BIN/fleet-client-place.sh} - home --agent "$agent" --node "$1" \
             ${fresh:+--new} ${bf:+--body-file "$bf"} | tail -n 1); rc=$?
     # shellcheck disable=SC2086
     FLEET_CLIENT_DIR="$ld" FLEET_CLIENT_KEY_FILE="$ld/client.key" \
       ${FLEET_CLIENT_LEASE_CMD:-python3 $BIN/fleet-client-lease.py} release --lease "$lid" >/dev/null 2>&1
+    return 0
   elif [ "$lrc" = 0 ] && [ "$lst" = nohub ]; then
-    :   # no hub here to ask: the home's road below says what it can
-  else
-    why=${lline:-$(tail -n 1 "$ld/lease.err" 2>/dev/null)}
-    printf 'fleet %s: 拿不到客户端租约，入口只替有租约的客户端开到 %s（%s）\n' "$agent" "$node" "${why:-exit $lrc}" >&2
-    exit 1
+    return 1   # no hub here to ask
   fi
-fi
+  why=${lline:-$(tail -n 1 "$ld/lease.err" 2>/dev/null)}
+  printf 'fleet %s: 拿不到客户端租约，入口只替有租约的客户端开到 %s（%s）\n' "$agent" "$1" "${why:-exit $lrc}" >&2
+  exit 1
+}
+[ -z "$node" ] || lease_place "$node"
 # 1b. the HOME machine opens it — a window id there, a worker id another machine's
 if [ -z "$rc" ]; then
   rbin="${FLEET_REMOTE_BIN:-.claude/fleet/bin}"
@@ -129,6 +138,18 @@ if [ -z "$rc" ]; then
      bash "$@" ${f:+--body-file "$f"}; rc=$?; [ -z "$f" ] || rm -f "$f"; exit $rc' \
     fleet-home "$text" "$rbin/fleet-client-place.sh" - home --agent "$agent" ${node:+--node "$node"} ${fresh:+--new} \
     | tail -n 1); rc=$?
+fi
+# 1c. a home that never starts this agent (a Codex-only pod and Claude, #5944)
+# answers REFUSED NOT_HERE — an older one, its spawner's DECLINED 「runs Codex only」:
+# the hub places it on another of the person's machines, under this computer's
+# lease, exactly as --node auto would (BREAK-IT cli-home-agent-not-here)
+if [ -z "$node" ] && [ -z "$ld" ]; then
+  case "$rc|$hline" in
+    "4|REFUSED NOT_HERE"*|"5|DECLINED "*"runs Codex only"*)
+      [ -z "$hline" ] || printf 'fleet %s: %s\n' "$agent" "${hline#*$'\t'}" >&2
+      h0=$hline r0=$rc
+      lease_place auto || { hline=$h0 rc=$r0; } ;;
+  esac
 fi
 [ "$rc" = 0 ] || { [ -z "$hline" ] || printf '%s\n' "${hline#*$'\t'}" >&2; exit "$rc"; }
 head=${hline%%$'\t'*}; why=''; case "$hline" in *$'\t'*) why=${hline#*$'\t'} ;; esac

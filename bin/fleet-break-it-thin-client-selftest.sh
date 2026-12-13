@@ -53,6 +53,12 @@
 #                           sandbox home: a hub, a fleet, no lease) is never asked;
 #                           asked directly, that home says «no lease», never
 #                           「连不上入口」
+#   cli-home-agent-not-here  `fleet --test-identity claude "只回复 OK"` (no --node)
+#                           whose home is a Codex-only pod (FLEET_EXEC_REGION=
+#                           cn-codex; the REAL fleet-client-place.sh in a sandbox
+#                           home): the pod answers REFUSED NOT_HERE before any
+#                           adapter, this computer places it under its own lease
+#                           as --node auto and the 看台 lands on it there
 #   thin-home-login-no-fleet  the person's fleet moved to another login on the
 #                           machine (#3049): the hub's home answer names the
 #                           login with the live fleet (Go tests by name, run when
@@ -904,6 +910,70 @@ EOF
   case "$rc|$out" in "4|REFUSED NO_LEASE"*) ;; *) WHY="the lease-less home answered rc $rc: $out"; return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="客户端电脑 fleet --test-identity codex --node m2：本机先拿租约 L7、签名放置、开到 m2 的 U/f2/scratch-4，用完 release；家机器（有入口、没租约）被直接问时答 REFUSED NO_LEASE，不再说「连不上入口」"
+}
+
+drill_cli_home_agent_not_here() {
+  CAP=10   # the home's answer, one lease, one place, one release
+  local d t0 f out rc
+  d=$(mktemp -d /tmp/chn.XXXXXX); d=$(cd "$d" && pwd -P); printf '%s\n' "$d" >> "$WORK/tc-rigs"
+  mkdir -p "$d/client/tmp" "$d/home/conf/fleets/tf" "$d/home/tmp" "$d/hbin"
+  # the home: a Codex-only pod (FLEET_EXEC_REGION=cn-codex) — the real bin, a fleet,
+  # its hub known, no client lease; its adapter records a start and refuses Claude
+  # the way the pod's spawner does
+  for f in "$BIN"/*; do ln -s "$f" "$d/hbin/"; done
+  rm -f "$d/hbin/fleet-control-read.sh"
+  cat > "$d/hbin/fleet-control-read.sh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$d/home-started"
+case "\$4" in claude) echo "dash-raw-session: this machine runs Codex only (FLEET_EXEC_REGION=cn-codex) — no Claude session starts here" >&2; exit 1 ;; esac
+echo @5
+EOF
+  chmod +x "$d/hbin/fleet-control-read.sh"
+  printf 'FLEET_REPO=acme/web\n' > "$d/home/conf/fleets/tf/conf"
+  cat > "$d/ssh.sh" <<EOF
+#!/bin/bash
+for a in "\$@"; do last=\$a; done
+export HOME="$d/home" XDG_CONFIG_HOME="$d/home/.config" FLEET_CONF_DIR="$d/home/conf" TMPDIR="$d/home/tmp" \
+  FLEET_CLIENT_DIR="$d/home" FLEET_HUB_URL=http://127.0.0.1:9 FLEET_CLIENT_LOG=0 FLEET_EXEC_REGION=cn-codex
+unset FLEET_CLIENT_KEY_FILE FLEET_CLIENT_LEASE_CMD FLEET_HOME_PLACE_CMD
+eval "\$last"
+EOF
+  printf '#!/bin/sh\nprintf %s\n' "'{\"argv\": [\"bash\", \"$d/ssh.sh\", \"home\"], \"host\": 2, \"route\": \"lan\"}\\n'" > "$d/argv.sh"
+  cat > "$d/lease.sh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$d/lease.log"
+[ "\$1" = acquire ] || exit 0
+printf 'k\n' > "\$FLEET_CLIENT_KEY_FILE"; printf 'active\tL8\tdev\t\t\n'
+EOF
+  cat > "$d/place.sh" <<EOF
+#!/bin/bash
+echo "\$*|lease=\$(cat "\$FLEET_CLIENT_DIR/client.lease" 2>/dev/null)" >> "$d/place.log"
+printf 'REMOTE mac-b op2 done U/f9/scratch-2\tok\n'
+EOF
+  t0=$(now)
+  out=$(env -u FLEET_HUB_URL -u FLEET_HUB_TOKEN -u FLEET_CLIENT_DIR -u FLEET_CLIENT_KEY_FILE -u FLEET_EXEC_REGION \
+          HOME="$d/client" XDG_CONFIG_HOME="$d/client/.config" FLEET_CONF_DIR="$d/client/.config/claude-fleet" \
+          TMPDIR="$d/client/tmp" FLEET_CLIENT_LOG=0 FLEET_REMOTE_BIN="$d/hbin" \
+          FLEET_THIN_ARGV_CMD="sh $d/argv.sh" FLEET_THIN_LOG="$d/thin.log" \
+          FLEET_CLIENT_LEASE_CMD="sh $d/lease.sh" FLEET_HOME_PLACE_CMD="bash $d/place.sh" \
+          FLEET_HOME_THIN_CMD="printf '%s' \"\$1\" > '$d/want'" \
+          sh "$BIN/fleet" --test-identity claude 只回复 OK 2>&1 </dev/null); rc=$?
+  [ "$rc" = 0 ] || { WHY="fleet --test-identity claude (home = a Codex-only pod) exited $rc: $out"; return 1; }
+  grep -q 'claude' "$d/home-started" 2>/dev/null && { WHY="the pod's adapter was asked to open Claude: $(cat "$d/home-started")"; return 1; }
+  grep -q '^- home --agent claude --node auto --new --body-file .*|lease=L8$' "$d/place.log" 2>/dev/null \
+    || { WHY="the hub was not asked to place it (--node auto, this computer's lease): $(cat "$d/place.log" 2>/dev/null) · $out"; return 1; }
+  grep -q '^release --lease L8$' "$d/lease.log" 2>/dev/null || { WHY="the lease was not given back: $(cat "$d/lease.log")"; return 1; }
+  [ "$(cat "$d/want" 2>/dev/null)" = U/f9/scratch-2 ] \
+    || { WHY="the 看台 was not sent to the session the hub opened (want '$(cat "$d/want" 2>/dev/null)'): $out"; return 1; }
+  # the pod asked directly: REFUSED NOT_HERE, before any adapter
+  out=$(bash "$d/ssh.sh" home "bash $d/hbin/fleet-client-place.sh - home --agent claude" 2>&1); rc=$?
+  case "$rc|$out" in "4|REFUSED NOT_HERE"*) ;; *) WHY="the pod answered rc $rc: $out"; return 1 ;; esac
+  # …and a Codex start there still opens there
+  out=$(bash "$d/ssh.sh" home "bash $d/hbin/fleet-client-place.sh - home --agent codex" 2>&1); rc=$?
+  case "$out" in *NOT_HERE*) WHY="the pod refuses Codex too: $out"; return 1 ;; esac
+  grep -q 'codex' "$d/home-started" 2>/dev/null || { WHY="a Codex start no longer reaches the pod's adapter: $out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="家是 Codex-only pod，客户端 fleet --test-identity claude（不带 --node）：pod 先答 REFUSED NOT_HERE（不碰 adapter），本机拿租约 L8、签名请入口按 --node auto 安排、看台落到 mac-b 的 U/f9/scratch-2，用完 release；pod 上的 Codex 照旧在 pod 开"
 }
 
 drill_thin_home_restart_new_session() {

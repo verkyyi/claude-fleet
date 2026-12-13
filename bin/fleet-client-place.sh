@@ -69,6 +69,10 @@
 #   4  REFUSED <code>\t<message>                    no machine can take it — every
 #                                                   machine's reason, as the hub said it
 #   4  REFUSED ALL_DECLINED\t<message>              every machine tried said no (#1610)
+#   4  REFUSED NOT_HERE\t<message>                  no lease here (the home's --run)
+#                                                   and this machine never starts that
+#                                                   agent (a Codex-only pod and Claude):
+#                                                   the client asks the hub itself
 #      (REFUSED WAKING — the person's pod is waking, #5794 — is asked again for
 #      FLEET_CLIENT_PLACE_WAKE seconds, 180, before it is the answer)
 #   5  DECLINED <m> <op> <exit>\t<line>             that machine's spawn said no
@@ -702,6 +706,16 @@ if [ -n "$NOLEASE" ] && { [ -n "$MODEL" ] || { [ "$NODE" != auto ] && ! fleet_no
   want=${MODEL:+$MODEL 会话}; want=${want:-$NODE}
   printf 'REFUSED NO_LEASE\t这台 (%s) 没有客户端租约，入口不替它开到 %s：从客户端开（fleet 连上后再开，或 fleet claude|codex --node）\n' "$HOST" "$want"
   plog "REFUSED NO_LEASE"$'\t'"这台 (${HOST}) 没有客户端租约，入口不替它开到 ${want}" 4
+  exit 4
+fi
+if [ -n "$NOLEASE" ] && [ -z "$MODEL" ] && [ -f "$BIN/fleet_exec_region.py" ] \
+   && nh=$(python3 "$BIN/fleet_exec_region.py" refused "${AGENT:-claude}" 2>/dev/null) && [ -n "$nh" ]; then
+  # this machine never starts that agent (a Codex-only pod and Claude, #5944) and
+  # holds no lease to ask the hub for another machine: said as that, before any
+  # adapter — the client then asks the hub itself (fleet-home-session.sh; BREAK-IT
+  # cli-home-agent-not-here), never a DECLINED from this machine's spawner
+  printf 'REFUSED NOT_HERE\t这台 (%s) 不开 %s 会话（%s）：由入口安排到别的机器\n' "$HOST" "${AGENT:-claude}" "$nh"
+  plog "REFUSED NOT_HERE"$'\t'"这台 (${HOST}) 不开 ${AGENT:-claude} 会话（${nh}）" 4
   exit 4
 fi
 if [ -n "$MODEL" ]; then
