@@ -590,3 +590,77 @@ func TestPodChannelAdmittedTurningBusyKeepsAdmission(t *testing.T) {
 		t.Fatalf("the admitted pod idle again: admitted %v, want [%s]", got, p[2])
 	}
 }
+
+// 2026-12-13: every awake pod worked, so no idle pod could be the canary, while
+// one pod was already on the target — it slept, was admitted directly, woke on
+// it. The wave sat at «no idle pod for the canary yet» with switched=1. A pod on
+// the target by any road stands in for the canary and the waves go (the working
+// pods still wait until idle: never mid-work).
+func TestPodChannelCanaryReachedByAnotherRoad(t *testing.T) {
+	r := newChanRig(t, 3)
+	for _, pod := range r.pods {
+		r.node(t, pod, "n1")
+	}
+	p := r.pods
+	t0 := time.Now()
+	if ok, err := r.h.srv.Store.SetPodAsleep(p[2], t0); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	now := r.moveToB(t, t0, p[0], p[1])
+	rec := r.rec(t)
+	if rec.State != waveCanary || rec.Canary != "" || !rec.Direct[p[2]] {
+		t.Fatalf("all awake pods working: want canary state, no canary, %s admitted asleep: %+v", p[2], rec)
+	}
+	// it wakes on B (the sidecar's first ask is answered B) and is heard
+	if ok, err := r.h.srv.Store.SetPodWaking(p[2], "test", now); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := r.h.srv.Store.SetPodAwake(p[2], now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	r.on(p[2], shaB)
+	r.tick(now.Add(2*time.Minute), p[0], p[1])
+	rec = r.rec(t)
+	if rec.State != waveWaves || rec.Canary != p[2] {
+		t.Fatalf("a pod on B by another road: state %q canary %q reason %q, want waves with %s standing in",
+			rec.State, rec.Canary, rec.Reason, p[2])
+	}
+	v, err := r.h.srv.podChannelView(now.Add(2 * time.Minute))
+	must(t, err)
+	if v.Wave.CanaryState != "on-target" || v.Wave.Switched != 1 {
+		t.Fatalf("view %+v", v.Wave)
+	}
+	r.handed(t, map[string]string{p[0]: shaA, p[1]: shaA}) // still working: held
+	// p0 idle: admitted in the wave
+	if got := r.tick(now.Add(3*time.Minute), p[1]); strings.Join(got, ",") != p[0] {
+		t.Fatalf("idle again: admitted %v, want [%s]", got, p[0])
+	}
+}
+
+// A canary picked and still switching while another pod reaches the target on
+// its own: that pod releases the waves; the picked one keeps its admission.
+func TestPodChannelStandInForSlowCanary(t *testing.T) {
+	r := newChanRig(t, 4)
+	for _, pod := range r.pods {
+		r.node(t, pod, "n1")
+	}
+	p := r.pods
+	now := r.moveToB(t, time.Now())
+	slow := r.rec(t).Canary
+	if slow != p[0] {
+		t.Fatalf("canary %q, want %s", slow, p[0])
+	}
+	r.on(p[3], shaB) // restarted onto B (a newer image's seed)
+	got := r.tick(now.Add(time.Minute))
+	rec := r.rec(t)
+	if rec.State != waveWaves || rec.Canary != p[3] {
+		t.Fatalf("state %q canary %q, want waves with %s standing in", rec.State, rec.Canary, p[3])
+	}
+	if _, ok := rec.Admitted[slow]; !ok {
+		t.Fatalf("the slow canary lost its admission: %+v", rec.Admitted)
+	}
+	// n1 has 2 slots, the slow canary holds one: one more pod
+	if len(got) != 1 || got[0] != p[1] {
+		t.Fatalf("admitted %v, want [%s] (one slot left beside the slow canary)", got, p[1])
+	}
+}

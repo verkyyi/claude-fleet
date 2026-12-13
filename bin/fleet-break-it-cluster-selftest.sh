@@ -60,6 +60,8 @@
 #                            tokenledger/agent/node_cluster_reading.go (nodeName) (2026-12-03)
 #   pod-switched-mid-task    tokenledger/hub/api/fleet_pod_channel.go (podWaveStep held) +
 #                            fleet_user_pod_sleep.go (fillSessionless) + fleet_user_pod_roll.go (busyPods)
+#   pod-channel-canary-other-road tokenledger/hub/api/fleet_pod_channel.go (podWaveStep,
+#                            onTargetStandIn) (2026-12-13)
 #   job-sees-keys            extras/managed-node/render.py (job_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet-job-runner.sh + deploy/k8s/fleet-workers/networkpolicy.yaml +
 #                            tokenledger/hub/api/fleet_jobs.go
@@ -1689,6 +1691,26 @@ drill_pod_switched_mid_task() {
   go_half '^TestPodChannel(WorkingHeldUntilIdle|WaitMaxAdmitsWorking|SessionlessNoCensusAdmitted|AdmittedTurningBusyKeepsAdmission|IdleBeforeWorking)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 有活的 pod 不放（金丝雀、波次都不）、闲下来就放；超过等待上限照放；没会话的无普查 pod 照放；放行后变忙不收回且占着位子 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="pod 频道的波次不放正在干活的 pod（会话在跑、有人连着、清单说有活、听得到却没普查），等它闲下来或频道移动满 fleet.pod_switch_wait_max 小时（默认 6）；${gohalf}"
+}
+
+# pod-channel-canary-other-road (2026-12-13): the wave onto a new pod-channel
+# release sat in «canary» with «no idle pod for the canary yet» — every awake pod
+# was working — while one pod was already on the target: it slept, was admitted
+# directly, woke on it. A pod on the target by any road (woken, restarted, faster
+# than the picked canary) now stands in for the canary and the waves go; the
+# working pods still wait until idle.
+drill_pod_channel_canary_other_road() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  grep -q 'onTargetStandIn(pods, target)' "$ROOT/tokenledger/hub/api/fleet_pod_channel.go" \
+    || { WHY="the pod channel's canary step no longer counts a pod already on the target"; return 1; }
+  grep -q '^func TestPodChannelCanaryReachedByAnotherRoad(' "$ROOT/tokenledger/hub/api/fleet_pod_channel_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestPodChannelCanaryReachedByAnotherRoad is gone"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestPodChannel*"
+  go_half '^TestPodChannel(CanaryReachedByAnotherRoad|StandInForSlowCanary|CanaryThenWavesPerNode|CanaryFailStops)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 睡着直放、醒在新版上的 pod 顶替金丝雀、波次开始（干活的仍等闲）；选中的金丝雀还在换、别的 pod 先到也放行，原金丝雀留着放行和位子；没人在新版上时照旧等金丝雀、超时停 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="pod 频道换版卡在金丝雀那步（「no idle pod for the canary yet」）而已有 pod 经睡眠 / 唤醒 / 重启到了新版：这个 pod 顶替金丝雀，听得到就马上放波次（听不到等 10 分钟）；${gohalf}"
 }
 
 # mirror-private-unlisted (#4002): an internal repo's in-cluster mirror speaks
