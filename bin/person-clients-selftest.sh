@@ -426,6 +426,7 @@ fleet-handoff-cycle.sh 3 rule
 fleet-lib.sh 7 rule+open
 fleet-loop.py 1 rule
 fleet-move-to-pod.sh 1 open
+fleet-peerlink.py 1 rule
 fleet-popup-lib.sh 1 view
 fleet-reap-live.py 1 noctl
 fleet-remote-view.sh 6 view
