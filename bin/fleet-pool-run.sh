@@ -21,6 +21,11 @@
 # failed ⇒ one line says so and the program runs as it would without this.
 # Passed straight through: ~/.fleet-pool-off, FLEET_SHELL_POOL=0, or an
 # environment already wired (FLEET_CRED_SID, or ANTHROPIC_BASE_URL for claude).
+# `codex` on a person's own pod that hands Codex a pass outside any session
+# (bare_agent_here) goes to that pod's own road, bin/pod-agent/codex
+# (fleet-codex-bare.sh: a pass from the hub), at once and without a word: this
+# login's proxy binds no shared subscription there, and the «没接上» line it
+# used to print before the shim ran was a false alarm (2026-12-13).
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 tool="${1:-}"
@@ -43,6 +48,31 @@ plain() { exec "$real" "$@"; }
 [ -e "${HOME:-/nonexistent}/.fleet-pool-off" ] && plain "$@"
 [ -n "${FLEET_CRED_SID:-}" ] && plain "$@"
 [ "$tool" = claude ] && [ -n "${ANTHROPIC_BASE_URL:-}" ] && plain "$@"
+
+# bare_agent_here <agent> — KEEP IN SYNC with fleet-codex-bare.sh's bare_agent_here and
+# fleet_exec_region.py's bare_agent (fleet-pool-run-selftest.sh holds the three to one
+# answer): FLEET_POD_BARE_AGENTS names it, or, none named, FLEET_EXEC_REGION is cn-codex
+# and the agent is codex; each from the environment, else /etc/fleet-devnet.env.
+devnet_val() {
+  local k="$1" v f="${FLEET_DEVNET_ENV:-/etc/fleet-devnet.env}"
+  eval "v=\${$k:-}"
+  if [ -z "$v" ] && [ -r "$f" ]; then
+    v=$(sed -n "s/^$k=//p" "$f" 2>/dev/null | head -n 1)
+  fi
+  printf '%s' "$v"
+}
+bare_agent_here() {
+  local named
+  named=$(devnet_val FLEET_POD_BARE_AGENTS)
+  if [ -n "$named" ]; then
+    case ",$named," in *",$1,"*) return 0 ;; esac
+    return 1
+  fi
+  [ "$(devnet_val FLEET_EXEC_REGION):$1" = cn-codex:codex ]
+}
+if [ "$tool" = codex ] && [ -x "$BIN/pod-agent/codex" ] && bare_agent_here codex; then
+  exec "$BIN/pod-agent/codex" "$@"
+fi
 
 SC="${FLEET_POOL_SESSION_CRED:-$BIN/fleet-session-cred.sh}"
 sid="pool-$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
