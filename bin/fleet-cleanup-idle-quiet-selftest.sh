@@ -249,12 +249,19 @@ reads() {
     | sed -E 's/index\([^,]+, //; s/\)$//' | LC_ALL=C sort -u | tr '\n' ' '
 }
 st_eq "A: fleet_window_bg_busy reads something bg_quiet() in fleet-cleanup-idle.py was not derived from — derive it again (its comment there), then update this pin" \
-  '"/shell-snapshots/snapshot-" #{@cc_agent} FLEET_PS_TABLE _fleet_probe_blind _fleet_ps_probe _fleet_tmux fleet_agent_get fleet_agent_or_default fleet_current_session fleet_pane_claude_pid fleet_socket fleet_window_bg_busy fleet_worker_life.py ' \
+  '"/shell-snapshots/snapshot-" #{@cc_agent} #{@park_held} #{@park_start} #{@park_wake} #{@parked} FLEET_PS_TABLE _fleet_probe_blind _fleet_ps_probe _fleet_tmux fleet_agent_get fleet_agent_or_default fleet_current_session fleet_pane_claude_pid fleet_socket fleet_window_bg_busy fleet_worker_life.py ' \
   "$(reads fleet_window_bg_busy)"
 st_eq "A: fleet_pane_claude_pid finds the agent under the pane pid (bg_quiet walks the pane's descendants)" \
   '#{pane_pid} fleet_pane_claude_pid fleet_pane_claude_pids ' "$(reads fleet_pane_claude_pid)"
 body fleet_window_bg_busy | grep -qF "\$1 == p && index(\$0, \"/shell-snapshots/snapshot-\")" \
   || st_fail "A: the quick check is no longer «a marked shell whose PARENT is the agent's pid» — bg_quiet()'s proof no longer holds"
+# the acknowledged-park reads (@parked · @park_held · @park_wake · @park_start) answer
+# only the reap form for a native probe — busy() asks without <reap> and bg_quiet()
+# never answers a native agent, so bg_quiet() needs nothing of them
+body fleet_window_bg_busy | grep -qF 'if [ "$reap" = 1 ] && [ "$probe" = native ]; then' \
+  && [ "$(body fleet_window_bg_busy | grep -c '@parked')" = 1 ] \
+  && body fleet_window_bg_busy | grep -B1 '@parked' | grep -qF 'case "$(_fleet_tmux' \
+  || st_fail "A: the acknowledged-park rule is no longer the reap form's for a native probe alone — bg_quiet() must be derived again"
 grep -qF 'BG_MARK = "/shell-snapshots/snapshot-"' "$PY" || st_fail "A: bg_quiet() keys on another marker than fleet_window_bg_busy"
 grep -qxF 'fleet_socket() { printf '\''%s'\'' "$1"; }' "$BIN/fleet-client-core.sh" \
   || st_fail "A: a fleet's socket label is no longer its session name — bg_quiet() asks the fleet's server by --socket-name"

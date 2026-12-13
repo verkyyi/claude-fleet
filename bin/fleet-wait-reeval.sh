@@ -35,6 +35,9 @@
 #   (a native probe keeps its own inventory) · no numeric pane pid · under its pane:
 #   a Bash-tool shell (`/shell-snapshots/snapshot-`), a fleet-mcp.py with a child,
 #   or (unless @human_wait is `off`) a Playwright browser.
+#   fleet_window_bg_busy's acknowledged-park reads (@parked · @park_held ·
+#   @park_wake · @park_start) answer only its reap form for a native probe: the
+#   re-ask's `bg` question asks without <reap>, and a native agent is asked anyway.
 # A window that carries a Loop mark is read the same way (a login whose sessions ever
 # ran /loop keeps the mark on most of them: a `done` one whose Loop lapsed, a
 # `looping` one between two rounds — each was handed to the four probes every tick,
