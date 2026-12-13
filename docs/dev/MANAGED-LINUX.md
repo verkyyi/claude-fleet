@@ -771,7 +771,14 @@ login write its own runtime and without root: a THIRD uid owns it.
   `tools/bin/codex` untouched (BREAK-IT `pod-bare-codex-login-screen`,
   `pod-bare-pass-wrong-machine`, `pod-bare-usage-unattributed`,
   `pod-bare-pass-expired`). The image's link and profile reach a pod with its
-  next image roll; the shim itself with the next release.
+  next image roll; the shim itself with the next release. A shell that puts
+  `~/.local/bin` first (fleet-login-bootstrap.sh's `~/.zshrc` line, or a
+  `~/.zshenv` of the person's own) reaches it too: on such a pod
+  `fleet-node-update.py link-account` points the login's `~/.local/bin/codex` at
+  the shim instead of the binary (`account_target`, the same rule as
+  `fleet_exec_region.bare_agent`; every other machine as before); a session
+  still runs the binary, since `fleet-codex.sh` puts `tools/bin` first (BREAK-IT
+  `pod-bare-codex-local-bin`).
 - **The `fleet` container** never seeds (its entrypoint waits for the sidecar's
   `current`, bounded by `FLEET_NODE_SIDECAR_WAIT`). Its daemon restarts when
   `current` no longer names the release it runs — the container, tmux and every

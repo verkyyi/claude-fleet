@@ -122,6 +122,11 @@ trap 'exit 143' TERM INT HUP
 mkdir -p "$dir/home" "$dir/work" "$dir/out" "$dir/tmp" "$dir/run"
 codex_bin=${FLEET_SVC_CODEX:-}
 [ -n "$codex_bin" ] || codex_bin=$(PATH="$REAL_HOME/.local/bin:$PATH" command -v codex 2>/dev/null || true)
+# on a person's own pod ~/.local/bin/codex is the bare-run shim (bin/pod-agent/codex,
+# fleet-node-update.py account_target): this run carries its own pass — the binary
+# of that tree, never the shim
+_cr=$(python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$codex_bin" 2>/dev/null || true)
+case "$_cr" in */bin/pod-agent/codex) [ ! -x "${_cr%/bin/pod-agent/codex}/tools/bin/codex" ] || codex_bin="${_cr%/bin/pod-agent/codex}/tools/bin/codex" ;; esac
 
 # what the session must never read: the key, the pass, this login's own config
 deny="$dir/key,$dir/run/**"

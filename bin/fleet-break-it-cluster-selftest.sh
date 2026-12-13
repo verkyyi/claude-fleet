@@ -43,6 +43,8 @@
 #   pod-bare-usage-unattributed tokenledger/hub/api/fleet_session_cred_pod.go (the pass's Sub / worker) (2026-12-13)
 #   pod-bare-pass-expired    bin/fleet-codex-bare.sh (a pass per run, a killed run's revoked) +
 #                            bin/fleet-cred-proxy.py (HubPasses renews mid-run) (2026-12-13)
+#   pod-bare-codex-local-bin bin/fleet-node-update.py (account_target) + bin/fleet_exec_region.py (bare_agent) +
+#                            bin/fleet-codex-bare.sh + bin/fleet-svc-local.sh (2026-12-13)
 #   cluster-ops-image-stale  deploy/aws/k3s-box/bootstrap.sh (apply_ops) + bin/fleet-hub-aws-deploy.sh (node-image) +
 #                            extras/managed-node/render.py (ops_resources) (issue #5810)
 #   node-lost-stale          tokenledger/hub/api/fleet_alerts.go (clearUnwatchedNodeLost) (issue #5810)
@@ -1170,6 +1172,30 @@ drill_pod_bare_pass_expired() {
     'R: the proxy renewed it with the hub' 'R: the central proxy saw the renewed pass' || return 1
   SECS=$(since "$t0")
   WHAT="通行证快到期时 pod 的代理照会话那样续（中心代理收到续过的那张）；每次运行新签一张；被直接杀掉的运行留下的通行证下次运行时吊销"
+}
+
+# pod-bare-codex-local-bin (2026-12-13): the pod's shim was first on PATH only
+# until the person's own shell ran: fleet-login-bootstrap.sh's ~/.zshrc line (and a
+# ~/.zshenv of their own) puts ~/.local/bin first, and the updater linked
+# ~/.local/bin/codex to the release's raw binary — so plain `codex` in an
+# interactive zsh had no pass and hung on «Reconnecting». On a bare-agent pod that
+# link now points at the shim; a session still resolves the binary (fleet-codex.sh
+# puts tools/bin first); every other machine's link is as before.
+drill_pod_bare_codex_local_bin() {
+  CAP=120
+  local t0
+  t0=$(now)
+  grep -q 'want = account_target(root, tool)' "$ROOT/bin/fleet-node-update.py" \
+    || { WHY="link-account no longer points a bare-agent pod's ~/.local/bin/codex at the shim"; return 1; }
+  grep -q 'PATH="$ROOT/tools/bin:$PATH"' "$ROOT/bin/fleet-codex.sh" \
+    || { WHY="fleet-codex.sh no longer puts the release's binary first: a session would reach the shim"; return 1; }
+  grep -q '\*/bin/pod-agent/codex)' "$ROOT/bin/fleet-svc-local.sh" \
+    || { WHY="fleet-svc-local.sh would run the shim instead of the binary"; return 1; }
+  suite_holds fleet-codex-bare-selftest.sh 'L: a Codex-only pod: ~/.local/bin/codex → the shim' \
+    'L: plain codex in an interactive zsh: a pass, no sign-in screen' "L: not such a pod: ~/.local/bin/codex → the release's binary" \
+    'L: a session through the link: the binary' 'L: codex mcp list: passed through' || return 1
+  SECS=$(since "$t0")
+  WHAT="交互 zsh 把 ~/.local/bin 放最前时，只开 Codex 的 pod 上敲 codex 仍拿到通行证：账号链接 ~/.local/bin/codex 指向 pod-agent/codex；会话里仍是发布版的 Codex，别的机器链接照旧"
 }
 
 # assign-cluster-pool-off (2026-12-13): `fleet hub accounts assign <p> --host

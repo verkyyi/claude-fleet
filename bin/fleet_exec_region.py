@@ -12,6 +12,10 @@ two to one answer.
                     is no region
   refused(agent)    None, or the one sentence the Claude launcher refuses with
   refused_tools()   the release.json components this machine never runs
+  bare_agent(agent) True when a plain `agent` outside any session goes through
+                    bin/pod-agent/<agent> (a hub pass, bin/fleet-codex-bare.sh):
+                    FLEET_POD_BARE_AGENTS names it, or, none named, the region is
+                    cn-codex and the agent is codex — the shim's bare_agent_here
 
 Nothing set ⇒ no region ⇒ nothing refused ⇒ every caller as before.
 """
@@ -25,20 +29,33 @@ WHY = {("cn-codex", "claude"):
        "this machine runs Codex only (FLEET_EXEC_REGION=cn-codex) — no Claude session starts here"}
 
 
-def region(environ=None):
-    e = os.environ if environ is None else environ
-    r = e.get("FLEET_EXEC_REGION") or ""
-    if not r:
+def _setting(key, e):
+    """<key> from the environment, else its first line in the devnet env file."""
+    v = e.get(key) or ""
+    if not v:
         f = e.get("FLEET_DEVNET_ENV") or "/etc/fleet-devnet.env"
         try:
             with open(f) as fh:
                 for line in fh:
-                    if line.startswith("FLEET_EXEC_REGION="):
-                        r = line.split("=", 1)[1].rstrip("\n")
+                    if line.startswith(key + "="):
+                        v = line.split("=", 1)[1].rstrip("\n")
                         break
         except OSError:
             pass
+    return v
+
+
+def region(environ=None):
+    r = _setting("FLEET_EXEC_REGION", os.environ if environ is None else environ)
     return r if r in REGIONS else ""
+
+
+def bare_agent(agent, environ=None):
+    e = os.environ if environ is None else environ
+    named = _setting("FLEET_POD_BARE_AGENTS", e)
+    if named:
+        return agent in named.split(",")
+    return agent == "codex" and region(e) == "cn-codex"
 
 
 def refused(agent, environ=None):
@@ -57,4 +74,6 @@ if __name__ == "__main__":
             print(w)
             sys.exit(0)
         sys.exit(1)
+    if len(sys.argv) == 3 and sys.argv[1] == "bare":
+        sys.exit(0 if bare_agent(sys.argv[2]) else 1)
     print(region())
