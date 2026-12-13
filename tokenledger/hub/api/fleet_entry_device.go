@@ -16,7 +16,8 @@ import (
 // person's entry keys as an ordinary key — the keys page shows it as
 // 「<device> · fleet」 — so `fleet connect`'s `entry` route lets that computer in
 // at its home's entry port with no Tailscale and no relay. Revoking the device
-// revokes that key too. The door is off ⇒ nothing here runs.
+// revokes that key too. The door is off and the hub has no cluster door ⇒
+// nothing here runs.
 
 // entryDeviceSuffix marks a key the hub put there for a device.
 const entryDeviceSuffix = " · fleet"
@@ -29,13 +30,23 @@ func entryDeviceLabel(device string) string {
 	return entryLabel(device + entryDeviceSuffix)
 }
 
+// deviceKeysOnDoorList: a device's key belongs on its person's door list when
+// the direct door is on — or when the hub has a cluster door at all: a pod is
+// reached only through that door's jump (withEntryRoutes offers it with
+// fleet.entry off), which lets a key through only when it is on the list. A
+// computer that signed in with `fleet login` holds that key alone (BREAK-IT
+// door-jump-device-key).
+func (s *Server) deviceKeysOnDoorList() bool {
+	return s.entryOn() || len(s.doorMachines()) > 0
+}
+
 // entryDeviceKey puts a device's public key on pid's door list. proof is a
 // scan or a web issuance — the person just proved who they are, so a key they
 // once revoked on the keys page comes back; a renewal (proof=false) adds it
 // only when the list never held it, so a key the person took off stays off.
 // Best effort: a refusal is logged, never fatal to the sign-in.
 func (s *Server) entryDeviceKey(pid, keyLine, device string, proof bool, now time.Time) {
-	if s.Store == nil || !s.entryOn() || pid == "" {
+	if s.Store == nil || !s.deviceKeysOnDoorList() || pid == "" {
 		return
 	}
 	_, _, fp, _, err := parseEntryKey(keyLine)
@@ -60,7 +71,7 @@ func (s *Server) entryDeviceKey(pid, keyLine, device string, proof bool, now tim
 // entryDeviceRevoke revokes every live door key of pid's with the device's
 // fingerprint fp — the same key, however it got on the list.
 func (s *Server) entryDeviceRevoke(pid, fp, actor string, now time.Time) {
-	if s.Store == nil || !s.entryOn() || pid == "" || fp == "" {
+	if s.Store == nil || !s.deviceKeysOnDoorList() || pid == "" || fp == "" {
 		return
 	}
 	keys, err := s.Store.EntryKeys(pid, false)

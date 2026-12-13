@@ -139,6 +139,13 @@
 #                         there; a home that cannot reach it is taken through
 #                         the hub within the door's wait, never left hanging
 #                         (go test TestDoorHomeDialsBackToTheDoor, ./e2e)
+#   door-jump-pod-not-home  a person's pod handed beside a 家 on a machine (KEA0):
+#                         the door's table carries it, so the jump the hub offers
+#                         is one the door lets through (go test
+#                         TestDoorRoutesPodBesideHome, ./hub/api)
+#   door-jump-device-key  fleet.entry off with a cluster door: a `fleet login`
+#                         computer's key still goes on its person's list at a
+#                         renewal (go test TestEntryDeviceKeyWithDoorOnly)
 #   entry-forward-out     entry_config (issue #3075, C9): -L / -W only to this machine
 #                         (localhost · 127.0.0.1 · ::1) — another address is
 #                         denied by the entry, -R refused — and a file the
@@ -1464,6 +1471,30 @@ drill_door_via_unreachable() {
   go_half '^TestDoorHomeDialsBackToTheDoor$' ./e2e; case $? in 0) gohalf="go test ok" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="门自带回拨口：家的 agent 把会话直接拨到门（via door）；拨不到时门等满就改走入口中转（via hub），照样落到家；$gohalf"
+}
+
+drill_door_jump_pod_not_home() {
+  CAP=150   # the hub half's go tests
+  local t0 gohalf; t0=$(now)
+  grep -q '^func TestDoorRoutesPodBesideHome(' "$ROOT/tokenledger/hub/api/fleet_user_pod_split_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestDoorRoutesPodBesideHome is gone"; return 1; }
+  grep -q 's.podRoutes()' "$ROOT/tokenledger/hub/api/fleet_door.go" \
+    || { WHY="the door's table no longer carries a person's pod beside their 家"; return 1; }
+  gohalf="no go toolchain here — the Go gate runs TestDoorRoutesPodBesideHome"
+  go_half '^TestDoorRoutesPodBesideHome$' ./hub/api; case $? in 0) gohalf="go test ok" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="家在 Mac、pod 是交到旁边的：门的表照样有这个 pod（账户 active 之后），入口给出的 ssh -J 门放得过；同一登录名已被别人的家 pod 用着时家的那条不动；$gohalf"
+}
+
+drill_door_jump_device_key() {
+  CAP=150
+  local t0 gohalf; t0=$(now)
+  grep -q '^func TestEntryDeviceKeyWithDoorOnly(' "$ROOT/tokenledger/hub/api/fleet_entry_device_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestEntryDeviceKeyWithDoorOnly is gone"; return 1; }
+  gohalf="no go toolchain here — the Go gate runs TestEntryDeviceKeyWithDoorOnly"
+  go_half '^TestEntryDeviceKey(WithDoorOnly)?$' ./hub/api; case $? in 0) gohalf="go test ok" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="fleet.entry 关、入口有集群门：fleet login 的这台电脑续证书时它的钥匙照样上本人的钥匙表（门的跳转只认表上的钥匙，不认证书）；没有门且 entry 关仍什么都不写；$gohalf"
 }
 
 # bin/entry-e2e-selftest.sh (issue #3076) sources the rig above and runs its own legs
