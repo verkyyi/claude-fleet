@@ -144,6 +144,45 @@ func TestCredgateSeenSpend(t *testing.T) {
 	}
 }
 
+// TestCredgateSeenNUL: a namespace or key with a NUL byte is refused on
+// write, on both databases and with the same words — Postgres cannot hold it
+// in TEXT (SQLSTATE 08P01), so SQLite refuses it too and its tests see what
+// Postgres would do. A read of such a key answers «not seen» on Postgres
+// without asking (no row can be there); SQLite still reads a row written
+// before the refusal (the usage marks' first, NUL-joined spelling).
+func TestCredgateSeenNUL(t *testing.T) {
+	s := newStore(t)
+	if err := s.ensureCredgateSeen(); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	until := t0.Add(time.Hour)
+	for _, kv := range [][2]string{{"pass:p1", "acct\x00codex\x00gh:1\x00a"}, {"pass:\x00", "k"}} {
+		if err := s.MarkCredgateSeen(kv[0], kv[1], until); err == nil || !strings.Contains(err.Error(), "NUL") {
+			t.Errorf("mark %q/%q: %v; want refused for its NUL", kv[0], kv[1], err)
+		}
+		if _, err := s.SpendCredgateSeen(kv[0], kv[1], until, t0); err == nil || !strings.Contains(err.Error(), "NUL") {
+			t.Errorf("spend %q/%q: %v; want refused for its NUL", kv[0], kv[1], err)
+		}
+	}
+	legacy := "acct\x00codex\x00gh:1\x00a"
+	if !s.d.pg() {
+		if _, err := s.write.Exec(`INSERT INTO credgate_seen (ns, k, until) VALUES (?, ?, ?)`, "pass:p1", legacy, cgTime(until)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ok, err := s.CredgateSeen("pass:p1", legacy, t0)
+	if err != nil || ok != !s.d.pg() {
+		t.Fatalf("read a NUL key on %s: %v %v; want %v, no error", s.d, ok, err, !s.d.pg())
+	}
+	if err := s.MarkCredgateSeen("pass:p1", "acct:codex:gh%3A1:a", until); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.CredgateSeen("pass:p1", "acct:codex:gh%3A1:a", t0); err != nil || !ok {
+		t.Fatalf("an escaped key: %v %v", ok, err)
+	}
+}
+
 // TestCredgateSeenConcurrentSpend: one key spent at once from many
 // goroutines — on one store, and on two stores each with its own connections
 // to one database (two core replicas) — is fresh exactly once.
