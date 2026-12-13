@@ -296,10 +296,7 @@ func TestTaskContinueAPICapabilityDisconnectAndSendGate(t *testing.T) {
 }
 
 func TestTaskContinueAPIAuthAndStrictBody(t *testing.T) {
-	s := &Server{Store: openTestStore(t), LiveStore: NewLive(), ViewerToken: viewerToken, Fleet: true}
-	if e := s.Store.EnsureNodes(); e != nil {
-		t.Fatal(e)
-	}
+	s := &Server{Store: openFleetTestStore(t), LiveStore: NewLive(), ViewerToken: viewerToken, Fleet: true}
 	enablePeople(t, &harness{srv: s}, pAlice, pBob, pCarol)
 	task, e := s.Store.CreateFleetTask(store.FleetTask{Owner: pAlice, Title: "owned", AuthorityVersion: 1, RequestedAgent: "codex", ResolvedAgent: "codex"}, "owned", time.Now())
 	if e != nil {

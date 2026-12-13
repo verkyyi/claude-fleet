@@ -175,10 +175,7 @@ func TestTaskExecutionAPIControlledPlacementNeverFallsBack(t *testing.T) {
 }
 
 func TestTaskExecutionAPIStopOwnerMiddleware(t *testing.T) {
-	s := &Server{Store: openTestStore(t), LiveStore: NewLive(), ViewerToken: viewerToken, Fleet: true}
-	if e := s.Store.EnsureNodes(); e != nil {
-		t.Fatal(e)
-	}
+	s := &Server{Store: openFleetTestStore(t), LiveStore: NewLive(), ViewerToken: viewerToken, Fleet: true}
 	enablePeople(t, &harness{srv: s}, pAlice, pBob)
 	wr, _, e := parseWrite("worker_start", map[string]any{"kind": "scratch", "no_repo": true, "coding_agent": "codex", "idempotency_key": "owner-stop", "control_version": 1})
 	if e != nil {

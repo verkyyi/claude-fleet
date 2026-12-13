@@ -163,11 +163,7 @@ func newTmHarness(t *testing.T, mode string, probe ...string) (*Server, *fakeWxP
 }
 
 func tmStore(t *testing.T) *store.Store {
-	st := openTestStore(t)
-	if err := st.EnsureNodes(); err != nil { // pool_usage and the tm_* tables
-		t.Fatal(err)
-	}
-	return st
+	return openFleetTestStore(t) // pool_usage and the tm_* tables
 }
 
 func tmCall(t *testing.T, s *Server, h http.HandlerFunc, method, target, pid string, body any) (int, map[string]any) {

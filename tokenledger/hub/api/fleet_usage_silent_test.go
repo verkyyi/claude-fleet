@@ -26,11 +26,7 @@ func usageSilentBeat(t *testing.T, st *store.Store, state string, at time.Time) 
 // switch, EnsureNodes).
 func usageSilentStore(t *testing.T) *store.Store {
 	t.Helper()
-	st := openTestStore(t)
-	if err := st.EnsureNodes(); err != nil {
-		t.Fatal(err)
-	}
-	return st
+	return openFleetTestStore(t)
 }
 
 func usageSilentOpen(t *testing.T, st *store.Store) []string {

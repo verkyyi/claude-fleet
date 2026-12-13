@@ -13,7 +13,7 @@ import (
 // says; an admin still reads everyone, and their own with ?mine=1; the
 // operator's token is unchanged. The page is in both menus.
 func TestPersonUsage_UserReadsOwn(t *testing.T) {
-	h := newGitHubHarnessWith(t, fullServer, "ivan")
+	h := newFullGitHubHarness(t, nil, "ivan")
 	now := time.Now()
 	h.srv.budgetNow = func() time.Time { return now }
 	for _, u := range []fakeGHUser{ghBob, ghCarol} {

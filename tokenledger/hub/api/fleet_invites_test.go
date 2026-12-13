@@ -32,10 +32,9 @@ import (
 // `fleet login` and /i/<code> answer too.
 func inviteHarness(t *testing.T) *ghHarness {
 	t.Helper()
-	return newGitHubHarnessWith(t, func(s *Server) {
-		if err := s.Store.EnsureNodes(); err != nil {
-			t.Fatal(err)
-		}
+	// the store is a copy of the fleet template: EnsureNodes' work, done once
+	// per test binary (claude-fleet#4794)
+	return newGitHubHarnessOn(t, openFleetTestStore(t), func(s *Server) {
 		s.Fleet = true
 		_, priv, _ := ed25519.GenerateKey(rand.Reader)
 		signer, _ := ssh.NewSignerFromKey(priv)
