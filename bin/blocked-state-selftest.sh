@@ -126,6 +126,20 @@ same 'a working re-stamp keeps the turn timestamp' "$(tf display-message -p -t "
 hook "done"
 TURN_AT=$(tf display-message -p -t "$TEST_PANE" '#{@turn_activity_at}')
 case "$TURN_AT" in 1700000000|''|*[!0-9]*) printf 'turn end did not stamp activity: %s\n' "$TURN_AT" >&2; exit 1 ;; esac
+# The turn the fleet's own stop cuts short is no completed turn: fleet-worker-stop.sh
+# stamps @wrap_quiet, then Escape fires a Stop. Counted, it lands after the archive
+# and the hub un-archives the session archive just hid (archive took two tries).
+tf set-window-option -t "$TEST_PANE" @turn_activity_at 1700000000
+hook "$PROMPT" '{"hook_event_name":"UserPromptSubmit"}'
+tf set-window-option -t "$TEST_PANE" @wrap_quiet 1
+hook "done"
+same 'the stop-interrupted turn leaves activity alone' "$(tf display-message -p -t "$TEST_PANE" '#{@turn_activity_at}')" 1700000000
+same 'the stop-interrupted turn still reads done' "$(state)" done/
+tf set-window-option -u -t "$TEST_PANE" @wrap_quiet
+hook "$PROMPT" '{"hook_event_name":"UserPromptSubmit"}'
+hook "done"
+TURN_AT=$(tf display-message -p -t "$TEST_PANE" '#{@turn_activity_at}')
+case "$TURN_AT" in 1700000000|''|*[!0-9]*) printf 'a real turn after a stop did not stamp activity: %s\n' "$TURN_AT" >&2; exit 1 ;; esac
 # Lifecycle exit leaves the last conversation time intact.
 hook exited
 same 'exit preserves the latest turn timestamp' "$(tf display-message -p -t "$TEST_PANE" '#{@turn_activity_at}')" "$TURN_AT"

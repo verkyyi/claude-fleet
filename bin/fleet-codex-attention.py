@@ -524,9 +524,13 @@ class Monitor:
                         return
                 values = {'@claude_state': native_state, '@claude_state_ts': str(int(time.time()))}
             else: return
-            if values.get('@claude_state') == 'done' and '@claude_state_ts' in values:
-                values['@turn_activity_at'] = values['@claude_state_ts']
             for name, value in values.items(): cmds.append(['set-option','-w','-t',self.pane,name,value])
+            if values.get('@claude_state') == 'done' and '@claude_state_ts' in values:
+                # A completed turn — never the one the fleet's own stop cut short
+                # (@wrap_quiet, set before its Escape + /exit; set-claude-state.sh
+                # holds the same rule): counted, it un-archives what archive just hid.
+                cmds.append(['if-shell','-F','-t',self.pane,'#{!=:#{@wrap_quiet},1}',
+                             shlex.join(['set-option','-w','-t',self.pane,'@turn_activity_at',values['@claude_state_ts']])])
             test = '#{&&:#{==:#{@cc_launcher_pid},' + self.owner + '},#{==:#{@codex_session_id},' + data['session_id'] + '}}'
             test = '#{&&:#{==:#{@cc_agent},codex},' + test + '}'
             # Clearing only the native attention subtype cannot erase an explicit

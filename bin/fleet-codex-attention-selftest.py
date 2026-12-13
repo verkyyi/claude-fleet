@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -191,6 +192,12 @@ class MonitorEvents(unittest.TestCase):
         self.tick()
         self.assertIn('@claude_state done',self.writes[-1][-1])
         self.assertIn('@turn_activity_at',self.writes[-1][-1])
+        # the activity stamp only outside the fleet's own stop (@wrap_quiet): the
+        # interrupt that stop fires is no new turn, or archive's stop un-archives
+        guarded=[shlex.split(c) for c in self.writes[-1][-1].split(' ; ') if '@turn_activity_at' in c]
+        self.assertEqual(len(guarded),1)
+        self.assertEqual(guarded[0][:5],['if-shell','-F','-t',guarded[0][3],'#{!=:#{@wrap_quiet},1}'])
+        self.assertIn('@turn_activity_at',guarded[0][5])
         self.assertIn('#{==:#{@claude_state},working}',self.writes[-1][-2])
         self.assertIn('#{==:#{@claude_state_ts},17}',self.writes[-1][-2])
         self.assertNotIn('thread/resume',[method for method,_ in self.native.calls])
