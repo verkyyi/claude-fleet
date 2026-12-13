@@ -136,6 +136,9 @@
 #                       GitHub fired twice a day: every PR read it stale and ran on
 #                       GitHub with FLEET_PR_RUNNER set; now each CI request and each
 #                       train's pick leave it too, in the format pr-pick reads
+#   pr-ack-blobless-checkout a blobless GitHub checkout on fleet-ack: `git checkout`
+#                       fetches the files from GitHub again, unretried, and dies on
+#                       «promisor remote»; the filter now applies on GitHub's runners only
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -1993,6 +1996,119 @@ drill_pr_ack_status_starved() {
     *) WHY="a fresh word in the train's format was not read as «up»: $out"; rm -rf "$d"; return 1 ;; esac
   SECS=$(since "$t0"); rm -rf "$d"
   WHAT="集群最近一句不再只靠 GitHub 尽力而为的定时（一天约两次）：每次 PR 门请求（本仓库分支）和每趟列车的 pick 都留一份，格式 pr-pick 读得懂"
+}
+
+# ---- pr-ack-blobless-checkout: #5950 made the shards' GitHub checkout blobless
+# (`filter: blob:none`) and fixed the cluster's word, so this repo's PRs reached
+# fleet-ack for the first time in weeks. A blobless clone fetches the work tree's
+# files a SECOND time, inside `git checkout`, and actions/checkout retries only
+# the fetch: 26 of 35 shards there died on «could not fetch <blob> from promisor
+# remote» (GitHub unreachable from Shenzhen for a moment). The lint: in a job whose
+# runs-on is not a literal GitHub-hosted label (an expression, a label of ours) and
+# in every composite action, a checkout `filter:` is only ever
+# `${{ runner.environment == 'github-hosted' && '<f>' || '' }}`, and a `--filter=`
+# in a run step fetches only the in-cluster mirror ("$MIRROR"). Files it reads:
+# selftests-shards.yml tokenledger.yml hub-deploy.yml ci-runner-image.yml ci.yml.
+# The drill shows the mechanism on file:// too, and that the lint reds the old line.
+ack_blobless_lint() {   # <workflows dir> <actions dir> — prints one line per offence
+  python3 - "$1" "$2" <<'PYEOF'
+import os, re, sys
+wf_dir, act_dir = sys.argv[1], sys.argv[2]
+HOSTED = re.compile(r"^['\"]?(ubuntu|macos|windows)-[A-Za-z0-9.\-]+['\"]?$")
+GATED = re.compile(r"^\$\{\{\s*runner\.environment\s*==\s*'github-hosted'\s*&&\s*'[^']+'\s*\|\|\s*''\s*\}\}$")
+def val(l):
+    v = l.split(':', 1)[1].strip()
+    return re.sub(r"\s+#.*$", "", v) if not v.startswith('${{') else v
+def scan(path, lines, where):
+    for n, l in lines:
+        s = l.strip()
+        if s.startswith('#'):
+            continue
+        if re.match(r"^filter\s*:", s) and not GATED.match(val(s)):
+            print("%s:%d %s: checkout `%s` on a runner that may be ours" % (path, n, where, s))
+        elif re.search(r"--filter[= ]", s) and '"$MIRROR"' not in s:
+            print("%s:%d %s: `%s` fetches GitHub partially on a runner that may be ours" % (path, n, where, s[:120]))
+for f in sorted(os.listdir(wf_dir)):
+    if not f.endswith(('.yml', '.yaml')):
+        continue
+    p = os.path.join(wf_dir, f)
+    lines = open(p, encoding='utf-8').read().split('\n')
+    try:
+        j = next(i for i, l in enumerate(lines) if l.rstrip() == 'jobs:')
+    except StopIteration:
+        continue
+    jobs, cur = {}, None
+    for i in range(j + 1, len(lines)):
+        l = lines[i]
+        if l and not l.startswith(' ') and not l.startswith('#'):
+            break
+        m = re.match(r"^  ([A-Za-z0-9_\-]+):\s*$", l)
+        if m:
+            cur = m.group(1); jobs[cur] = []
+        elif cur:
+            jobs[cur].append((i + 1, l))
+    for job, body in jobs.items():
+        ro = [val(l.strip()) for _, l in body if re.match(r"^    runs-on\s*:", l)]
+        if not ro:
+            continue   # a call of a reusable workflow: its own jobs are scanned in its file
+        if HOSTED.match(ro[0]):
+            continue
+        scan(f, body, "job %s (runs-on %s)" % (job, ro[0][:60]))
+if os.path.isdir(act_dir):
+    for a in sorted(os.listdir(act_dir)):
+        for name in ('action.yml', 'action.yaml'):
+            p = os.path.join(act_dir, a, name)
+            if os.path.exists(p):
+                body = list(enumerate(open(p, encoding='utf-8').read().split('\n'), 1))
+                scan("actions/%s/%s" % (a, name), body, "composite action (any runner)")
+PYEOF
+}
+
+drill_pr_ack_blobless_checkout() {
+  CAP=30
+  local t0 d out realgit sha1
+  t0=$(now); d=$(mktemp -d "${TMPDIR:-/tmp}/ackblob.XXXXXX")
+  # 1) the tree as it is: no offence
+  out=$(ack_blobless_lint "$BIN/../.github/workflows" "$BIN/../.github/actions")
+  [ -z "$out" ] || { WHY="a partial clone on a runner that may be fleet-ack: $out"; rm -rf "$d"; return 1; }
+  grep -q "filter: \${{ runner.environment == 'github-hosted' && 'blob:none' || '' }}" "$BIN/../.github/workflows/selftests-shards.yml" \
+    || { WHY="the shards' GitHub checkout is no longer blobless on GitHub's runners (#5950's win lost)"; rm -rf "$d"; return 1; }
+  # 2) the lint reds #5950's line, the wrong-order expression, and a GitHub --filter;
+  #    a literal GitHub-hosted job (ci.yml's plan) stays blobless with no word
+  mkdir -p "$d/wf" "$d/act"
+  printf '%s\n' 'on: push' 'jobs:' '  shard:' "    runs-on: \${{ inputs.runs_on }}" '    steps:' \
+    '      - uses: actions/checkout@v4' '        with:' '          filter: blob:none' > "$d/wf/a.yml"
+  printf '%s\n' 'on: push' 'jobs:' '  shard:' '    runs-on: fleet-ack' '    steps:' \
+    '      - uses: actions/checkout@v4' '        with:' "          filter: \${{ runner.environment == 'github-hosted' && '' || 'blob:none' }}" > "$d/wf/b.yml"
+  printf '%s\n' 'on: push' 'jobs:' '  t:' "    runs-on: [\"fleet-ack\"]" '    steps:' \
+    '      - run: git fetch --filter=blob:none origin master' \
+    '      - run: timeout 9 git fetch -q --filter=blob:none "$MIRROR" master' > "$d/wf/c.yml"
+  printf '%s\n' 'on: push' 'jobs:' '  plan:' '    runs-on: ubuntu-24.04' '    steps:' \
+    '      - uses: actions/checkout@v4' '        with:' '          filter: blob:none' > "$d/wf/d.yml"
+  out=$(ack_blobless_lint "$d/wf" "$d/act")
+  [ "$(printf '%s\n' "$out" | grep -c .)" = 3 ] && printf '%s' "$out" | grep -q '^a.yml:8 ' \
+    && printf '%s' "$out" | grep -q '^b.yml:8 ' && printf '%s' "$out" | grep -q '^c.yml:6 ' \
+    || { WHY="the lint did not red exactly #5950's line, the wrong order and a GitHub --filter (mirror and ubuntu exempt): $out"; rm -rf "$d"; return 1; }
+  # 3) why: a blobless clone needs its remote again in `git checkout`; a full one does not
+  realgit=$(command -v git)
+  ( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+    git init -q -b master "$d/src" && cd "$d/src" || exit 1
+    echo one > f && git add f && git commit -qm one && git rev-parse HEAD > "$d/sha1"
+    echo two > f && git commit -qam two || exit 1
+    git clone -q --bare "$d/src" "$d/gh.git" && git -C "$d/gh.git" config uploadpack.allowFilter true || exit 1
+    git clone -q --no-checkout --filter=blob:none "file://$d/gh.git" "$d/blobless" || exit 1
+    git clone -q --no-checkout "file://$d/gh.git" "$d/full" || exit 1
+    mv "$d/gh.git" "$d/gh-away.git"   # GitHub unreachable for a moment
+  ) >/dev/null 2>&1 || { WHY="could not build the drill's repos"; rm -rf "$d"; return 1; }
+  sha1=$(cat "$d/sha1")
+  if GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$realgit" -C "$d/blobless" checkout -q --detach "$sha1" >/dev/null 2>&1; then
+    WHY="a blobless clone checked out with its remote gone — the drill no longer shows the failure"; rm -rf "$d"; return 1
+  fi
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$realgit" -C "$d/full" checkout -q --detach "$sha1" >/dev/null 2>&1 \
+    || { WHY="a full clone could not check out with the remote gone"; rm -rf "$d"; return 1; }
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="可能落在自家 runner（fleet-ack）上的 job 与组合 action 里不做 GitHub 的 partial clone：签出的 filter 只在 runner.environment == github-hosted 时生效，run 里的 --filter 只拉集群镜像；blobless 克隆在 git checkout 时还要回远端取文件，远端一断就 promisor 红，全量克隆不会"
 }
 
 # A stacked PR (its base another branch, not master) sent to fleet-ack: the runners'

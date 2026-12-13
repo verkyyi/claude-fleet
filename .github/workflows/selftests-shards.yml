@@ -208,12 +208,19 @@ jobs:
         if: steps.mirror.outputs.ok != 'true'
         with:
           ref: ${{ inputs.sha }}
-          # --changed diffs against <base>; it must be in the clone. Blobless, as
-          # the mirror fetch above: every commit and tree (merge-base and --changed
-          # exact), only this commit's files — an older blob is fetched from GitHub
-          # when a diff asks for it (~10 MB of history instead of ~100 MB).
+          # --changed diffs against <base>; it must be in the clone. Blobless on
+          # GitHub's own runners only: every commit and tree (merge-base and
+          # --changed exact), only this commit's files — an older blob is fetched
+          # from GitHub when a diff asks for it (~10 MB of history instead of
+          # ~100 MB). BREAK-IT pr-ack-blobless-checkout: on a runner of our own
+          # (fleet-ack in Shenzhen) GitHub is far and flaky, and a blobless clone
+          # goes back to it for the work tree's files in `git checkout`, which
+          # actions/checkout does not retry — 26 of 35 PR shards there died on
+          # «could not fetch … from promisor remote». There the one up-front fetch
+          # (retried by actions/checkout) brings every blob. An empty filter is
+          # no filter; `x && '' || y` would always be y, hence this order.
           fetch-depth: 0
-          filter: blob:none
+          filter: ${{ runner.environment == 'github-hosted' && 'blob:none' || '' }}
 
       - name: Which runner image
         # issue #3864: the fleet-ack set's image (fleet-ci-runner) says the text it
