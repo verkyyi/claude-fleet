@@ -220,6 +220,10 @@ Usage:
                                                `follow-hub: <login> ok|failed` line each. `fleet
                                                node install` runs it every time, so a hub switch
                                                that stopped half way is finished by the next run.
+                                               A credential store moved ⇒ the machine's shared
+                                               credential proxy is reloaded once (`fleet-credsep.py
+                                               machine reload`; `credential proxy reload: rc N`),
+                                               so its central route follows the new hub.
                                                A 409 root_twin (another live root endpoint under
                                                this machine's name) prints `root-twin: <id>
                                                <enrolled> <last heard> <connected>`; only the
@@ -5610,6 +5614,10 @@ def _rejoin_write(paths, login, ident, hub, tok, lenv, separated, cbase, lpy, sa
                 "the hub's grace on the old one is 10 minutes" % (r.returncode, tail[-1] if tail else "-"))
             return 1
         wrote.append(os.path.join(cbase, login, "node.env"))
+        # the shared credential proxy read this store's node.env (its central
+        # route, the hub) when it started: it is started again on the new one
+        # once the run is done (shared_proxy_reload)
+        _PROXY_RELOAD_DUE.add(cbase)
     if lenv:
         kv = dict(lenv, CCQUOTA_TOKEN=tok, CCQUOTA_HUB_URL=hub)
         try:
@@ -5629,6 +5637,48 @@ def _rejoin_write(paths, login, ident, hub, tok, lenv, separated, cbase, lpy, sa
     print("rejoined %s with %s (%s): a new node token in %s; the node program reloads logins/ and says %s's hello with it"
           % (login, hub, how, " + ".join(wrote), login))
     return 0
+
+
+# credential-store bases whose node.env a rejoin rewrote in this process: the
+# machine's shared credential proxy still holds the old hub as its central route
+# (it reads each tenant's node.env at start; follow_node_envs only widens the
+# allow-list) until it is started again — shared_proxy_reload, once per run.
+_PROXY_RELOAD_DUE = set()
+
+
+def shared_proxy_reload(paths):
+    """After a rejoin moved a credential store's node.env to another hub, ask the
+    machine's shared credential proxy to start again on it: `fleet-credsep.py
+    machine reload` — the one restart road bin/fleet-hub-move.py takes too (the
+    machine daemon's `reload` stamp <LIB>/.restart when it runs the proxy, else
+    its service); nothing new is granted. No store rewritten, or no shared proxy
+    here (<base>/.shared.json) ⇒ nothing asked. A reload that fails is said, with
+    the command to run; the rejoin itself stands. → the rc (0 · 3 nothing to
+    reload · other) or None when nothing was asked."""
+    rc = None
+    for cbase in sorted(_PROXY_RELOAD_DUE):
+        if not os.path.isfile(os.path.join(cbase, ".shared.json")):
+            continue
+        cs = os.path.join(os.path.dirname(_login_py(paths)), "fleet-credsep.py")
+        hint = "run `sudo %s machine reload` by hand" % cs
+        try:
+            r = subprocess.run([sys.executable, "-I", cs, "machine", "reload"],
+                               env=dict(os.environ, FLEET_CREDSEP_ROOT_BASE=cbase),
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=120)
+        except (OSError, subprocess.SubprocessError) as e:
+            print("fleet-node-supervisor: the shared credential proxy still routes to the old hub (%s) — %s"
+                  % (e, hint), file=sys.stderr)
+            rc = 1
+            continue
+        note = (r.stdout or b"").decode("utf-8", "replace").strip().splitlines()
+        print("credential proxy reload: rc %d%s" % (r.returncode, (" · " + note[-1]) if note else ""))
+        if r.returncode not in (0, 3):
+            print("fleet-node-supervisor: the shared credential proxy was not reloaded (rc %d) — %s"
+                  % (r.returncode, hint), file=sys.stderr)
+        rc = r.returncode
+    _PROXY_RELOAD_DUE.clear()
+    return rc
 
 
 def _retire_opt(rest):
@@ -5757,6 +5807,8 @@ def account_follow_hub(paths, dry=False, hub=None, retire=()):
                           % why, file=sys.stderr)
         print("follow-hub: %s %s" % (login, "would" if dry and rc == 0 else ("ok" if rc == 0 else "failed")))
         failed += rc != 0
+    if not dry:
+        shared_proxy_reload(paths)   # once, after every login moved
     return 1 if failed else 0
 
 
@@ -5878,6 +5930,8 @@ def account_adopt(paths, login, dry=False, rejoin=False, hub=None):
         # a new token first (issue #2501): a managed login is done with it, an
         # unmanaged separated one is then adopted reading the store it renewed
         rc = account_rejoin(paths, login, ident, dry=dry, hub=hub)
+        if not dry:
+            shared_proxy_reload(paths)
         if rc or was is not None:
             return rc
     agent = account_agent(paths, login, uid, home)
