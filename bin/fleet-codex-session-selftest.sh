@@ -252,7 +252,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(cx.telemetry(self.data)['pct'], 5)
 
     def test_context_cli_provider_never_reads_claude(self):
-        env = dict(os.environ, CODEX_HOME=str(self.home))
+        env = dict(os.environ, CODEX_HOME=str(self.home), FLEET_CONF_DIR=str(self.root / 'conf'))
         env.pop('TMUX', None); env.pop('TMUX_PANE', None)
         p = subprocess.run(['bash', str(BIN / 'fleet-context.sh'), '--agent', 'codex', '--session', SID, '--json'], env=env, capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -331,7 +331,10 @@ class SessionTests(unittest.TestCase):
             pane = call('display-message', '-p', '#{pane_id}')
             win = call('display-message', '-p', '#{window_id}')
             socket = call('display-message', '-p', '#{socket_path}')
+            # FLEET_CONF_DIR: the hooks write fleets/<session>/ — never the login's own
+            # (a hand run left fleets/codex-session-test-<pid> and fleets/fixture there)
             env = dict(os.environ, TMUX=socket + ',1,0', TMUX_PANE=pane, CODEX_HOME=str(self.home),
+                       FLEET_CONF_DIR=str(self.root / 'conf'),
                        FLEET_CODEX_LAUNCHER_PID='1234', FLEET_CODEX_REMOTE=server.remote)
             for name, value in (('@cc_agent', 'codex'), ('@cc_launcher_pid', '1234'), ('@issue', '42')):
                 call('set-option', '-w', '-t', pane, name, value)

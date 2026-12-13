@@ -273,6 +273,9 @@ cd "$script_dir" || { echo "run-selftests: cannot cd to bin dir ($script_dir)" >
 # (Belt-and-braces since #660: inside the shadow root there IS no sibling conf. Kept
 # so FLEET_SELFTEST_NO_SHADOW=1 keeps the isolation it had before.)
 export FLEET_SKIP_GLOBAL_CONF=1
+# Every test here runs under the runner: selftest-lib.sh refuses a test sourced
+# outside it against the login's live conf dir, and this is how it tells.
+FLEET_SELFTEST_RUN=1; export FLEET_SELFTEST_RUN
 unset FLEET_GLOBAL_MAX_SESSIONS 2>/dev/null || true
 # The machine-admission gate (issue #1090) reads the HOST's real memory + load, so
 # every spawn-path test would go red on a busy box (or a busy CI runner) for a reason

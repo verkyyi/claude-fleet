@@ -1,6 +1,7 @@
 # shellcheck shell=sh
 # Shared selftest primitives, sourced after each test defines BIN.
-# Sourcing changes no options, environment, traps or counters. Failures exit 1;
+# Sourcing changes no options, environment, traps or counters (a hand run against
+# the live conf dir is refused, below). Failures exit 1;
 # ST_LEG optionally names the current leg (otherwise the test's filename).
 _st_say() {
   printf 'FAIL: %s: %s' "${ST_LEG:-${0##*/}}" "${1:-assertion failed}" | tr '\n\r' '  ' >&2
@@ -8,6 +9,29 @@ _st_say() {
   printf '\n' >&2
 }
 st_fail() { _st_say "$@"; exit 1; }
+# A test run BY HAND (not through run-selftests.sh, which points FLEET_CONF_DIR at
+# its shadow's empty conf-dir) writes whatever it writes into the ambient conf dir —
+# in a fleet pane that is the login's LIVE ~/.config/claude-fleet. 2026-12-04 a hand
+# run of fleet-break-it-ls-selftest.sh left fleets/brkls99358 (FLEET_REPO=acme/app,
+# no checkout) there and the login read not-ready for a day and a half. So a test
+# sourced outside the runner, against a conf dir that is this login's own and holds
+# a live fleet (fleet.conf or fleets/), refuses (exit 2) before it touches anything.
+# FLEET_SELFTEST_RUN is the runner's (its inner half exports it); a person who
+# means it says FLEET_SELFTEST_DIRECT=1.
+_st_live_conf() {
+  [ -z "${FLEET_SELFTEST_RUN:-}" ] && [ "${FLEET_SELFTEST_DIRECT:-}" != 1 ] || return 1
+  _st_c=${FLEET_CONF_DIR:-${HOME:-/nonexistent}/.config/claude-fleet}
+  { [ -f "$_st_c/fleet.conf" ] || [ -d "$_st_c/fleets" ]; } || return 1
+  _st_c=$(cd -P "$_st_c" 2>/dev/null && pwd) || return 1
+  _st_h=$(cd -P "${HOME:-/nonexistent}/.config/claude-fleet" 2>/dev/null && pwd) || return 1
+  [ "$_st_c" = "$_st_h" ]
+}
+if _st_live_conf; then
+  _st_t=${0##*/}; _st_t=${_st_t%.sh}; _st_t=${_st_t%.py}; _st_t=${_st_t%-selftest}
+  printf 'selftest: %s run by hand against the live conf dir %s — run it as `bin/run-selftests.sh %s` (or FLEET_SELFTEST_DIRECT=1)\n' \
+    "${0##*/}" "$_st_c" "$_st_t" >&2
+  exit 2
+fi
 # st_miss: the same line without exiting, counted in FAIL (its owner sets FAIL=0
 # and exits on it at the end) — the tests that report every miss in one run.
 st_miss() { FAIL=$((FAIL + 1)); _st_say "$@"; }
