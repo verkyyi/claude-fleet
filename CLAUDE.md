@@ -697,8 +697,17 @@ one-off drill / audit records do not go in the repo (issue #3576).
   function (or top-level variable) the diff touched, plus a lint group that
   always runs (`SELFTEST_ALWAYS` in the runner); each pick prints as
   `select: <test> ← <reason>`. A change to the harness (`run-selftests.sh`,
-  `selftest-shadow-root.sh`, `.github/workflows/selftests*.yml`) or an
-  unresolvable base falls back to the full suite. `selftests.yml` runs it on
+  `selftest-shadow-root.sh`, `.github/workflows/selftests*.yml`, the PR plan
+  `ci-plan.sh` + `ci.yml`, the drill selector `fleet-break-it-select.py` and
+  `fleet-break-it-part.py`) or an unresolvable base falls back to the full suite.
+  **The PR gate takes the main BREAK-IT selftest by drill** (`--by-drill`: plan,
+  record and shards): a changed file reaches the drills whose body, doc comment,
+  helper or header-table entry names it, a BREAK-IT row or durations row its drill,
+  and each drill its one part (`fleet-break-it-selftest.sh#K`, 36 parts); top-level
+  code ⇒ every part; checked against the file's own `BREAK_LIST=1` slices — a
+  disagreement is a red planner (BREAK-IT `breakit-drill-unselected`). The lockstep
+  lint is its own test, `fleet-break-it-lint-selftest.sh`, in the lint group; the
+  release train and the nightly never pass `--by-drill`. `selftests.yml` runs it on
   `pull_request` only — no `push` run at all (issue #4663: the branch push
   duplicated the PR run, master's re-ran a subset of the train's; the same for
   every PR check — shellcheck, tokenledger, fleet-hub-mcp, client-e2e,

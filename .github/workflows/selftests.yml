@@ -114,7 +114,7 @@ jobs:
             echo "| 段 | 选中 | 宽 | 最重一片 | 每次上限 | 步骤 |"
             echo "|---|---|---|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
-          bash bin/fleet-train-plan.sh --base "$BASE" --prefix pr --min 1 --max 18 --target 180
+          bash bin/fleet-train-plan.sh --base "$BASE" --prefix pr --min 1 --max 18 --target 180 --by-drill
       - name: record the selection
         env:
           BASE: origin/${{ github.base_ref }}
@@ -126,7 +126,7 @@ jobs:
             echo "tree $(git rev-parse 'HEAD^{tree}')"
             echo "base $(git rev-parse 'HEAD^1')"
             echo "head $(git rev-parse 'HEAD^2')"
-            (cd bin && FLEET_HEAVY=0 bash run-selftests.sh --changed "$BASE" --list-only) | sed 's/^/test /'
+            (cd bin && FLEET_HEAVY=0 bash run-selftests.sh --changed "$BASE" --by-drill --list-only) | sed 's/^/test /'
           } > selection.txt
           echo "recorded $(grep -c '^test ' selection.txt || true) selected test(s) on tree $(git rev-parse --short 'HEAD^{tree}')"
       - uses: actions/upload-artifact@v4
@@ -193,6 +193,9 @@ jobs:
       # a red the RUNNER caused (tmux could not start a server, a network fetch
       # failed — run-selftests.sh --retry-infra) runs once more; an assertion never
       retry_infra: '1'
+      # the main BREAK-IT selftest by the parts its reached drills run (the plan
+      # and the record above select the same way); a dispatch runs the full suite
+      by_drill: ${{ github.event_name == 'pull_request' && '1' || '' }}
 
   # The repeat proof (EPIC T516 C7): a test that was red once and green on its
   # rerun is called fixed only when it runs <times> times in a row green here —

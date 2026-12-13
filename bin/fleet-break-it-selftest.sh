@@ -1,5 +1,5 @@
 #!/bin/bash
-# selftest-parts: 13 BREAK_PART
+# selftest-parts: 36 BREAK_PART
 # fleet-break-it-selftest.sh — every known way to break the fleet, done for real
 # in a sandbox, and the fleet putting itself back (issue #1786, EPIC #1776 C10).
 #
@@ -152,6 +152,8 @@
 #                                                   tokenledger/hub/api pickNodeAfter (go test, when here)
 #   oldcfg-deleted-hook                             bin/fleet-stable.sh move (the oldcfg gate), fleet-oldcfg-replay.py
 #   macos-red-to-stable                             bin/fleet-macos-watch.sh (breakage alert, mac-follow.yml's jobs)
+#   breakit-drill-unselected                        bin/run-selftests.sh --by-drill, bin/fleet-break-it-select.py
+#                                                   (owners → drills → parts, checked against BREAK_LIST=1)
 #   train-push-cancels                              .github/workflows/release-train.yml (concurrency), bin/fleet-train-board.sh,
 #                                                   selftests-macos.yml (no push trigger)
 #   release-artifact-missing                        bin/fleet-stable.sh move (the artifacts gate),
@@ -327,12 +329,21 @@
 # BREAK_PART=K/N runs the K-th of N contiguous slices of this script's drills, in
 # the table's order (issue #2955: the whole list outgrew the gate's 240 s per-test
 # ceiling), balanced by each drill's wall time in bin/break-it-durations.txt
-# (fleet-break-it-part.py, issue #2694). This file runs 1/13 by default,
-# ids fleet-break-it-selftest.sh#2..#13 the rest (T525) —
+# (fleet-break-it-part.py, issue #2694). This file runs 1/36 by default,
+# ids fleet-break-it-selftest.sh#2..#36 the rest (T525; 36 since the PR gate picks
+# parts by drill — each ≤ ~60 s but one 73 s drill) —
 # each its own test, its own ceiling, its own durations row; `BREAK_PART=all` runs
 # every drill in one go. BREAK_ONLY / ids win over the part. Drills keep no state
 # across each other beyond lazy, idempotent rigs, so any
 # slice runs on its own.
+# BREAK_PART=lint runs the lockstep lint alone (bin/fleet-break-it-lint-selftest.sh,
+# on every PR: the table and every family's drills, no tmux, a few seconds).
+# BREAK_LIST=1 runs nothing: `LIST <K> <id>` for every drill of this file, the
+# slices a part runs — what bin/fleet-break-it-select.py checks its own answer by
+# (the PR gate's `run-selftests.sh --changed <base> --by-drill`: a changed file
+# reaches the drills that name it, a drill its one part; BREAK-IT
+# breakit-drill-unselected). A line marked `# break-it-select: lint` is the
+# lint's: it reads its sibling files, runs none, so it reaches no part.
 set -uo pipefail
 [ $# -gt 0 ] && BREAK_ONLY="$*"
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -341,7 +352,9 @@ ROOT="$(cd "$BIN/.." && pwd)"
 DOC="$ROOT/docs/dev/BREAK-IT.md"
 command -v python3 >/dev/null 2>&1 || { printf 'fleet-break-it: python3 absent — SKIP\n'; exit 0; }
 REAL_TMUX="$(command -v tmux 2>/dev/null)"
-[ -n "$REAL_TMUX" ] || { printf 'fleet-break-it: tmux absent — SKIP\n'; exit 0; }
+# the lint and the list need no tmux
+[ -n "$REAL_TMUX" ] || [ "${BREAK_PART:-}" = lint ] || [ -n "${BREAK_LIST:-}" ] \
+  || { printf 'fleet-break-it: tmux absent — SKIP\n'; exit 0; }
 # never the caller's pane: a drill's `run` loop would take a pane it does not own
 # for a replaced server's and end at once (#2987), and nothing here is that pane's
 unset TMUX TMUX_PANE
@@ -416,7 +429,7 @@ lintfail() { LINT=$((LINT + 1)); printf 'FAIL  lint: %s\n' "$1"; }
 [ -f "$DOC" ] || lintfail "docs/dev/BREAK-IT.md is missing"
 # The cred half lives in its own script (issue #1975: its own run, its own
 # durations row) — its drills are listed rows like any other.
-DRILLS=$(sed -n 's/^drill_\([a-z0-9_]*\)() *{.*/\1/p' "$0" "$BIN/fleet-break-it-cred-selftest.sh" "$BIN/fleet-break-it-cred-shared-selftest.sh" "$BIN/fleet-break-it-revoke-selftest.sh" "$BIN/fleet-break-it-cred-sep-selftest.sh" "$BIN/fleet-break-it-node-selftest.sh" "$BIN/fleet-break-it-tenant-selftest.sh" "$BIN/fleet-break-it-hub-selftest.sh" "$BIN/fleet-break-it-peerlink-selftest.sh" "$BIN/fleet-break-it-thin-selftest.sh" "$BIN/fleet-break-it-thin-client-selftest.sh" "$BIN/fleet-break-it-entry-selftest.sh" "$BIN/fleet-break-it-ci-selftest.sh" "$BIN/fleet-break-it-core-selftest.sh" "$BIN/fleet-break-it-seats-selftest.sh" "$BIN/fleet-break-it-admin-selftest.sh" "$BIN/fleet-break-it-cluster-selftest.sh" "$BIN/fleet-break-it-sidefx-selftest.sh" "$BIN/fleet-break-it-sshprompt-selftest.sh" "$BIN/fleet-break-it-hubmove-selftest.sh" "$BIN/fleet-break-it-ls-selftest.sh" | tr _ -)
+DRILLS=$(sed -n 's/^drill_\([a-z0-9_]*\)() *{.*/\1/p' "$0" "$BIN/fleet-break-it-cred-selftest.sh" "$BIN/fleet-break-it-cred-shared-selftest.sh" "$BIN/fleet-break-it-revoke-selftest.sh" "$BIN/fleet-break-it-cred-sep-selftest.sh" "$BIN/fleet-break-it-node-selftest.sh" "$BIN/fleet-break-it-tenant-selftest.sh" "$BIN/fleet-break-it-hub-selftest.sh" "$BIN/fleet-break-it-peerlink-selftest.sh" "$BIN/fleet-break-it-thin-selftest.sh" "$BIN/fleet-break-it-thin-client-selftest.sh" "$BIN/fleet-break-it-entry-selftest.sh" "$BIN/fleet-break-it-ci-selftest.sh" "$BIN/fleet-break-it-core-selftest.sh" "$BIN/fleet-break-it-seats-selftest.sh" "$BIN/fleet-break-it-admin-selftest.sh" "$BIN/fleet-break-it-cluster-selftest.sh" "$BIN/fleet-break-it-sidefx-selftest.sh" "$BIN/fleet-break-it-sshprompt-selftest.sh" "$BIN/fleet-break-it-hubmove-selftest.sh" "$BIN/fleet-break-it-ls-selftest.sh" | tr _ -)  # break-it-select: lint
 IDS=''
 NROWS=0
 while IFS= read -r r; do
@@ -443,6 +456,13 @@ done
 [ "$NROWS" -ge 8 ] || lintfail "the list has $NROWS rows (the issue asks for at least 8)"
 # The convention is written down where the next person will read it.
 grep -q 'BREAK-IT.md' "$ROOT/CLAUDE.md" 2>/dev/null || lintfail "CLAUDE.md does not name docs/dev/BREAK-IT.md"
+# BREAK_PART=lint: the lint is the whole run (bin/fleet-break-it-lint-selftest.sh)
+if [ "${BREAK_PART:-}" = lint ]; then
+  if [ "$LINT" -gt 0 ]; then
+    printf 'fleet-break-it lint: %d FAILED (%d rows)\n' "$LINT" "$NROWS" >&2; exit 1
+  fi
+  printf 'fleet-break-it lint: OK (%d rows, every drill of every family has its row)\n' "$NROWS"; exit 0
+fi
 
 # ======================================================= node: the sandbox }
 
@@ -9930,11 +9950,82 @@ drill_prune_unreadable_ps() {
   SECS=$(since "$t0"); WHAT='process snapshot unreadable: prune removes nothing, the in-use release stays'
 }
 
+# ---- the PR gate picks this file's parts by drill (--by-drill) ---------------------
+# A PR that changes a file one drill names must run that drill's part — and a
+# planner that cannot say which part goes red, never quietly narrower. In a sandbox
+# repo (this file, the table, the planner and the slicer, copied) with a probe drill
+# of its own: a file only the probe's body names, one only its helper names, its
+# BREAK-IT row, its durations row → exactly the probe's part, as the file's own
+# BREAK_LIST=1 slices it; top-level code → every part; the planner changed → the
+# full suite; without --by-drill (the train) → every part; and the runtime slicing
+# otherwise than the planner (a table the planner did not read) → exit 2, nothing
+# listed.
+drill_breakit_drill_unselected() {
+  local t0 sb out rc k want g
+  t0=$(now); CAP=120
+  sb="$WORK/bdu"; mkdir -p "$sb/bin" "$sb/docs/dev"
+  g() { git -C "$sb" -c user.name=drill -c user.email=drill@example.invalid "$@"; }
+  cp "$BIN/run-selftests.sh" "$BIN/fleet-break-it-select.py" "$BIN/fleet-break-it-part.py" \
+     "$BIN/break-it-durations.txt" "$BIN/selftest-repo-fixture.sh" "$sb/bin/" \
+    && cp "$DOC" "$sb/docs/dev/BREAK-IT.md" || { WHY="cannot copy the planner into the sandbox"; return 1; }
+  : > "$sb/bin/ci-plan.sh"; : > "$sb/bin/zz-probe.sh"; : > "$sb/bin/zz-rig.sh"
+  # the probe: a helper, a drill that calls it, a row in the table
+  python3 - "$0" "$sb/bin/fleet-break-it-selftest.sh" "$sb/docs/dev/BREAK-IT.md" <<'PY' || { WHY="cannot plant the probe drill"; return 1; }
+import sys
+src, dst, doc = sys.argv[1:4]
+s = open(src, encoding="utf-8").read()
+mark = "\nFAILS=$LINT; PASSES=0\n"
+assert s.count(mark) == 1
+probe = ('\nzz_rig() { bash "$BIN/zz-rig.sh"; }\n'
+         'drill_zz_probe() { zz_rig; bash "$BIN/zz-probe.sh"; SECS=0; CAP=1; }\n')
+open(dst, "w", encoding="utf-8").write(s.replace(mark, probe + mark))
+d = open(doc, encoding="utf-8").read().split("\n")
+i = next(k for k, l in enumerate(d) if l.endswith("| `breakit-drill-unselected` |"))
+d.insert(i + 1, "| 探针 | 探针 | 探针 | `zz-probe` |")
+open(doc, "w", encoding="utf-8").write("\n".join(d))
+PY
+  printf '1.0 zz-probe\n' >> "$sb/bin/break-it-durations.txt"
+  g init -q && g add -A && g commit -qm base || { WHY="cannot commit the sandbox"; return 1; }
+  k=$(cd "$sb/bin" && BREAK_LIST=1 bash fleet-break-it-selftest.sh 2>/dev/null | awk '$1 == "LIST" && $3 == "zz-probe" { print $2 }')
+  [ -n "$k" ] || { WHY="the sandbox's own BREAK_LIST=1 does not slice the probe"; return 1; }
+  want="fleet-break-it-selftest.sh#$k"
+  # pick <commit message> [--wide] — the main file's `select:` lines for HEAD~1..HEAD
+  pick() {
+    local m=$1 by=--by-drill; [ "${2:-}" = --wide ] && by=''
+    g commit -qam "$m" || return 1
+    (cd "$sb/bin" && FLEET_SELFTEST_NO_SHADOW=1 FLEET_HEAVY=0 sh run-selftests.sh --changed HEAD~1 $by --plan --shard 1/1 2>&1) \
+      | sed -nE 's/^select: (fleet-break-it-selftest\.sh[^ ]*|\*) ← .*/\1/p' | sort -u | tr '\n' ' '
+  }
+  echo x >> "$sb/bin/zz-probe.sh"; out=$(pick body)
+  [ "$out" = "$want " ] || { WHY="a file only the probe drill names selected [$out], want [$want]"; return 1; }
+  echo x >> "$sb/bin/zz-rig.sh"; out=$(pick helper)
+  [ "$out" = "$want " ] || { WHY="a file only the probe's helper names selected [$out], want [$want]"; return 1; }
+  sed -i.bak 's/^| 探针 | 探针 |/| 探针改 | 探针 |/' "$sb/docs/dev/BREAK-IT.md"; rm -f "$sb/docs/dev/BREAK-IT.md.bak"; out=$(pick row)
+  [ "$out" = "$want " ] || { WHY="the probe's BREAK-IT row selected [$out], want [$want]"; return 1; }
+  sed -i.bak 's/^1\.0 zz-probe$/1.1 zz-probe/' "$sb/bin/break-it-durations.txt"; rm -f "$sb/bin/break-it-durations.txt.bak"; out=$(pick dur)
+  [ "$out" = "$want " ] || { WHY="the probe's durations row selected [$out], want [$want]"; return 1; }
+  echo x >> "$sb/bin/zz-probe.sh"; out=$(pick wide --wide)
+  [ "$out" = "fleet-break-it-selftest.sh " ] || { WHY="without --by-drill (the train) a probe file selected [$out], want every part"; return 1; }
+  sed -i.bak 's/^unset TMUX TMUX_PANE$/unset TMUX TMUX_PANE; :/' "$sb/bin/fleet-break-it-selftest.sh"; rm -f "$sb/bin/fleet-break-it-selftest.sh.bak"
+  out=$(pick top)
+  [ "$out" = "fleet-break-it-selftest.sh " ] || { WHY="top-level code of the main file selected [$out], want every part"; return 1; }
+  echo x >> "$sb/bin/ci-plan.sh"; out=$(pick planner)
+  [ "$out" = "* " ] || { WHY="a change to the planner (bin/ci-plan.sh) selected [$out], want the full suite"; return 1; }
+  # the runtime slices by a table the planner never read: the probe would run elsewhere
+  echo x >> "$sb/bin/zz-probe.sh"; g commit -qam drift || { WHY="cannot commit"; return 1; }
+  sed -i.bak 's/^1\.1 zz-probe$/900 zz-probe/' "$sb/bin/break-it-durations.txt"; rm -f "$sb/bin/break-it-durations.txt.bak"
+  out=$(cd "$sb/bin" && FLEET_SELFTEST_NO_SHADOW=1 FLEET_HEAVY=0 sh run-selftests.sh --changed HEAD~1 --by-drill --list-only 2>&1); rc=$?
+  [ "$rc" = 2 ] || { WHY="the runtime slicing otherwise than the planner answered rc=$rc, want 2: $(printf '%s' "$out" | tail -3 | tr '\n' '|')"; return 1; }
+  case "$out" in *"slices differ from the runtime's"*) ;; *) WHY="the refusal does not say the slices differ: $(printf '%s' "$out" | tr '\n' '|')"; return 1 ;; esac
+  case "$out" in *fleet-break-it-selftest.sh#*) WHY="the refusal still listed parts: $(printf '%s' "$out" | tr '\n' '|')"; return 1 ;; esac
+  SECS=$(since "$t0"); WHAT="改到只被一个演练点名的文件（本体 / 帮手 / BREAK-IT 行 / 耗时行）只选那一片 #${k}；顶层代码选全部片；规划器改了跑全量；不带 --by-drill（列车）选全部；运行时切片与规划器不一致就 exit 2、一片不列"
+}
+
 FAILS=$LINT; PASSES=0
 printf 'fleet-break-it: %d rows in docs/dev/BREAK-IT.md\n' "$NROWS"
 # BREAK_PART → the ids of this slice (" id id … "); empty = every drill
 PART_IDS=''
-part=${BREAK_PART:-1/13}
+part=${BREAK_PART:-1/36}
 if [ -z "${BREAK_ONLY:-}" ] && [ "$part" != all ]; then
   case "$part" in
     [1-9]/[1-9]|[1-9]/[1-9][0-9]|[1-9][0-9]/[1-9][0-9]) pk=${part%/*} pn=${part#*/} ;;
@@ -9953,6 +10044,17 @@ if [ -z "${BREAK_ONLY:-}" ] && [ "$part" != all ]; then
   printf 'fleet-break-it: part %s — %d of %d drills\n' "$part" "$#" "$pt"
 fi
 unset BREAK_PART
+# BREAK_LIST=1: every drill's slice, nothing run (bin/fleet-break-it-select.py's check)
+if [ -n "${BREAK_LIST:-}" ]; then
+  mine=''
+  for r in $IDS; do type "drill_${r//-/_}" >/dev/null 2>&1 && mine="$mine $r"; done
+  pn=$(sed -n 's/^# selftest-parts: \([0-9]*\) .*/\1/p' "$0" | head -1)
+  for k in $(seq 1 "$pn"); do
+    # shellcheck disable=SC2086  # ids carry no whitespace
+    python3 "$BIN/fleet-break-it-part.py" "$k/$pn" "$BIN/break-it-durations.txt" $mine | sed "s/^/LIST $k /"
+  done
+  exit 0
+fi
 while IFS= read -r r; do
   case "$r" in
     '@'*) [ "${pk:-1}" -gt 1 ] || printf 'REG   %-20s %s\n' '—' "${r#@}"; continue ;;

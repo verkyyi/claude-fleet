@@ -75,6 +75,17 @@
 #               no parts; the full-suite fallback lists every F. A PR workflow that
 #               runs its own entry scripts asks it whether this change is theirs
 #               (bin/ci-plan.sh).
+#   --by-drill  (with --changed; the PR GATE only) the main BREAK-IT selftest
+#               (fleet-break-it-selftest.sh, ~1400 s in 36 parts) is taken by its
+#               DRILLS, not whole: bin/fleet-break-it-select.py maps each changed file
+#               to the drills whose body, doc comment, helper or header-table entry
+#               names it (a docs/dev/BREAK-IT.md row, a break-it-durations.txt row: that
+#               drill), and each drill to its one part `<entry>#K`; shared top-level
+#               code ⇒ every part. Its answer is checked against the file's own slices
+#               (BREAK_LIST=1): a disagreement exits 2 — red, never quietly narrower
+#               (BREAK-IT breakit-drill-unselected); a selector that cannot answer ⇒
+#               every part. The release train, the nightly and a dispatch never pass
+#               it: they run every part the plain rule selects.
 #   --exact     (with --changed — issue #4794) diff from B itself, not from its merge
 #               base with HEAD: B may be any commit or TREE, even one off HEAD's
 #               history (a PR's merge tree the train reuses — bin/fleet-train-reuse.sh).
@@ -319,6 +330,7 @@ unset FLEET_SELFTEST_REAL_CONF notice_home
 # parsed here, in the inner run.
 shard_k=1 shard_n=1 changed_base='' dur_spec='' q_list='' q_prev='' drill_red='' plan=0
 retry_red=0 retry_infra=0 drill_flaky='' solo=0 list_only=0 among='' exact=0 proven='' passed_before='' ids_only=0
+by_drill=0
 # a relative path is the caller's, not this bin dir's
 abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$start_dir" "$1" ;; esac; }
 
@@ -349,6 +361,7 @@ while [ "$#" -gt 0 ]; do
     --list-only) list_only=1; shift; continue ;;
     --ids)   ids_only=1; shift; continue ;;
     --exact) exact=1; shift; continue ;;
+    --by-drill) by_drill=1; shift; continue ;;
     --proven) [ "$#" -ge 2 ] && [ -f "$2" ] \
                 || { echo "run-selftests: --proven needs a file of test names" >&2; exit 2; }
               proven=$(abspath "$2"); shift 2; continue ;;
@@ -426,10 +439,11 @@ if [ -n "$undeclared" ]; then
   exit 2
 fi
 all_rows=$(printf '%s\n' "$all_rows" | awk -F '\t' '$1 != "!"')
-# ids_of FILE… — the ids of those entry files, in order.
+# ids_of FILE… — the ids of those entry files, in order; an id itself (`foo#2`, a
+# --by-drill part) is that one id.
 ids_of() {
   printf '%s\n' "$all_rows" | awk -F '\t' -v files=" $* " '
-    NF { f = $1; sub(/#[0-9]+$/, "", f); if (index(files, " " f " ")) print $1 }'
+    NF { f = $1; sub(/#[0-9]+$/, "", f); if (index(files, " " f " ") || index(files, " " $1 " ")) print $1 }'
 }
 # legacy_map — `L <old name> <id>` for every name a test had before ids (T525): a
 # part file `foo-<k>-selftest.sh` (k ≥ 2), the entry's own name for part 1, and a
@@ -474,13 +488,20 @@ fi
 #      no filename rule could ever pick them.
 #   e) it goes WITH a selected test — a line `# selftest-part-of: <test>` (issue
 #      #2955): a test of its own whose files are named only in that one.
+# With --by-drill (the PR gate) the main BREAK-IT selftest is the exception: what
+# reaches it (rules a–c, or a docs/dev/BREAK-IT.md / break-it-durations.txt row)
+# selects the PARTS that run the drills naming it (bin/fleet-break-it-select.py).
 # A selected entry runs as every one of its ids (TEST IDS above); --list-only prints
 # the ids.
 # A change to the harness itself (SELFTEST_HARNESS) — or a base that does not
 # resolve — falls back to the FULL suite: never trust a selector to vet its own
 # edit. The diff is base...HEAD (from the merge base), committed changes only.
-SELFTEST_ALWAYS='portability dash-keymap conf-surface fleet-plugin selftest-isolation gone'
-SELFTEST_HARNESS='bin/run-selftests.sh bin/selftest-shadow-root.sh .github/workflows/selftests*.yml'
+# fleet-break-it-lint: the BREAK-IT table ⇔ drills lockstep (a few seconds) — every PR,
+# now that --by-drill runs only some parts of the main break-it selftest.
+SELFTEST_ALWAYS='portability dash-keymap conf-surface fleet-plugin selftest-isolation gone fleet-break-it-lint'
+# The planner is harness too: the PR plan (bin/ci-plan.sh, ci.yml) and the
+# --by-drill selector with the slices it reads (fleet-break-it-select.py · -part.py).
+SELFTEST_HARNESS='bin/run-selftests.sh bin/selftest-shadow-root.sh .github/workflows/selftests*.yml bin/ci-plan.sh .github/workflows/ci.yml bin/fleet-break-it-select.py bin/fleet-break-it-part.py'
 
 # lib_funcs <rev> <path> <ranges> — the functions of <path>@<rev> whose bodies cover
 # any of <ranges> ("first-last ..."). A function's body runs from its definition
@@ -525,8 +546,8 @@ hunk_ranges() {
 if [ "$list_only" = 1 ] && [ -z "$changed_base" ]; then
   echo "run-selftests: --list-only needs --changed <base> (it lists what a change selects)" >&2; exit 2
 fi
-if [ -n "$proven" ] || [ "$exact" = 1 ]; then
-  [ -n "$changed_base" ] || { echo "run-selftests: --exact / --proven need --changed <base>" >&2; exit 2; }
+if [ -n "$proven" ] || [ "$exact" = 1 ] || [ "$by_drill" = 1 ]; then
+  [ -n "$changed_base" ] || { echo "run-selftests: --exact / --proven / --by-drill need --changed <base>" >&2; exit 2; }
 fi
 if [ -n "$among" ] && { [ -z "$changed_base" ] || [ "$list_only" != 1 ]; }; then
   echo "run-selftests: --among needs --changed <base> --list-only (it only answers which files a change is related to)" >&2; exit 2
@@ -562,6 +583,7 @@ if [ -n "$changed_base" ]; then
     nl='
 '
     tab=$(printf '\t')
+    terms=''   # --by-drill: "<fixed|path|word><TAB><term><TAB><file>" — what each file was matched by
     for f in $changed_files; do
       b=${f##*/}
       if [ -n "$among" ]; then
@@ -581,6 +603,7 @@ if [ -n "$changed_base" ]; then
           funcs=$( { lib_funcs "$mb" "$f" "$(printf '%s\n' "$diff_u0" | hunk_ranges old)"
                      lib_funcs HEAD "$f" "$(printf '%s\n' "$diff_u0" | hunk_ranges new)"; } | sort -u)
           for fn in $funcs; do
+            terms="${terms}word$tab$fn$tab$f$nl"
             # shellcheck disable=SC2086  # intentional: $pool is a file list
             for t in $(grep -lwF -- "$fn" $pool 2>/dev/null); do
               case "$fn" in
@@ -600,8 +623,8 @@ if [ -n "$changed_base" ]; then
       # `/fleet` not followed by a name character or another `/` (issue #1734).
       # shellcheck disable=SC2086  # intentional: $pool is a file list
       case "$b" in
-        *.*) hits=$(grep -lF -- "$b" $pool 2>/dev/null) ;;
-        *)   hits=$(grep -lE -- "/$b([^A-Za-z0-9_./-]|\$)" $pool 2>/dev/null) ;;
+        *.*) hits=$(grep -lF -- "$b" $pool 2>/dev/null); terms="${terms}fixed$tab$b$tab$f$nl" ;;
+        *)   hits=$(grep -lE -- "/$b([^A-Za-z0-9_./-]|\$)" $pool 2>/dev/null); terms="${terms}path$tab$b$tab$f$nl" ;;
       esac
       for t in $hits; do
         picks="$picks$t${tab}mentions $b$nl"
@@ -619,14 +642,54 @@ if [ -n "$changed_base" ]; then
       done
     }
     picks="$picks$(parts_of "$picks")$nl"
-    # shellcheck disable=SC2046  # intentional: test names carry no whitespace
-    [ -n "$among" ] || touched=$(ids_of $(printf '%s' "$picks" | awk -F '\t' 'NF { print $1 }' | sort -u))
     for f in $changed_files; do
       for h in $SELFTEST_HARNESS; do
         # shellcheck disable=SC2254  # intentional: $h is a glob pattern
         case "$f" in $h) full_reason="harness changed: $f"; break 2 ;; esac
       done
     done
+    # --by-drill (the PR gate): the main BREAK-IT selftest by the parts that run the
+    # drills this change reaches, not whole (bin/fleet-break-it-select.py). A
+    # BREAK-IT.md row reaches its drill though docs/ select nothing by themselves.
+    bmain=fleet-break-it-selftest.sh
+    if [ "$by_drill" = 1 ] && [ -z "$among" ] && [ -z "$full_reason" ] && [ -f "$bmain" ]; then
+      bneed=0
+      printf '%s' "$picks" | cut -f1 | grep -qxF "$bmain" && bneed=1
+      for f in $changed_files; do
+        case "$f" in docs/dev/BREAK-IT.md|bin/break-it-durations.txt) bneed=1 ;; esac
+      done
+      if [ "$bneed" = 1 ]; then
+        bterms=$(mktemp "${TMPDIR:-/tmp}/by-drill.XXXXXX") || bterms=''
+        [ -z "$bterms" ] || printf '%s' "$terms" > "$bterms"
+        # shellcheck disable=SC2086  # intentional: the changed files are a list
+        bsel=$(python3 fleet-break-it-select.py --repo "$repo_dir" --base "$mb" ${bterms:+--terms "$bterms"} $changed_files)
+        brc=$?
+        [ -z "$bterms" ] || rm -f "$bterms"
+        case "$brc" in
+          0) picks="$(printf '%s' "$picks" | awk -F '\t' -v m="$bmain" '$1 != m')$nl$bsel$nl" ;;
+          3) echo "run-selftests: --by-drill: the drill selection disagrees with the selftest's own slices (above) — not narrowing it quietly" >&2
+             exit 2 ;;
+          *) printf '%s' "$picks" | cut -f1 | grep -qxF "$bmain" \
+               || picks="$picks$bmain${tab}by drill: the selector could not answer (rc $brc) — every part$nl" ;;
+        esac
+      fi
+      # The other break-it files name the main one in their headers only (its lint
+      # reads their drills): a change to it reaches one that runs or sources it.
+      kept=''
+      while IFS="$tab" read -r t why; do
+        [ -n "$t" ] || continue
+        case "$t:$why" in
+          fleet-break-it-*-selftest.sh:"mentions $bmain")
+            grep -v '^[[:space:]]*#' "$t" 2>/dev/null | grep -qF -- "$bmain" || continue ;;
+        esac
+        kept="$kept$t$tab$why$nl"
+      done <<EOF
+$picks
+EOF
+      picks=$kept
+    fi
+    # shellcheck disable=SC2046  # intentional: test names carry no whitespace
+    [ -n "$among" ] || touched=$(ids_of $(printf '%s' "$picks" | awk -F '\t' 'NF { print $1 }' | sort -u))
   fi
   if [ -n "$full_reason" ]; then
     # shellcheck disable=SC2086  # intentional: $among is a file list
