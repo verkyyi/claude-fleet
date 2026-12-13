@@ -16,7 +16,7 @@ import (
 
 // A standing pass opened to Claude (fleet.svc.<name>.providers): Codex stays
 // the default; a service opened to Claude gets it only when it asks and its
-// allowlist names Claude accounts ("*" covers Codex only), through the
+// allowlist names Claude accounts ("*" does not cover Claude), through the
 // central proxy, metered under the service, held to its budget, yielding a
 // tight pool at every resolve, and closed again at once — renewals too.
 // BREAK-IT svc-standing-claude-unasked · svc-standing-claude-sticks.
@@ -182,7 +182,7 @@ func TestSvcPassClaudeClosedMidLife(t *testing.T) {
 	}
 }
 
-// "*" covers Codex only for a standing pass: opening Claude on such a
+// "*" does not cover Claude for a standing pass: opening Claude on such a
 // service is refused at the setting, at the mint, and at the resolve.
 func TestSvcPassClaudeStarAllowlist(t *testing.T) {
 	r := newCPRig(t)
@@ -215,13 +215,18 @@ func TestSvcPassClaudeStarAllowlist(t *testing.T) {
 	}
 }
 
-// Opened to Claude but the listed Claude account is not in the pool: 403.
+// Opened to Claude but the listed Claude account is not in the pool: the
+// setting is 400 (the list names no Claude account it can use), and set
+// behind the settings route the mint is 403.
 func TestSvcPassClaudeNeedsAllowlist(t *testing.T) {
 	r := newCPRig(t)
 	tok := svcSetup(t, r.h, "livepage-us", "pass:issue")
 	claudePool(t, r, "pool1")
 	svcAllow(t, r.h, "livepage-us", claudeUUID("elsewhere"))
-	putSetting(t, r.h, credgate.SvcProvidersKey("svc:livepage-us"), "codex,claude", http.StatusOK)
+	putSetting(t, r.h, credgate.SvcProvidersKey("svc:livepage-us"), "codex,claude", http.StatusBadRequest)
+	if err := r.h.srv.Store.SetFleetSetting(credgate.SvcProvidersKey("svc:livepage-us"), "codex,claude", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	st, o := svcDo(t, r.h, http.MethodPost, SvcPassPath, tok, map[string]any{"providers": []string{"codex", "claude"}})
 	if st != http.StatusForbidden || o["error_code"] != "no_credential" {
 		t.Fatalf("no listed claude in the pool → %d %v; want 403 no_credential", st, o)

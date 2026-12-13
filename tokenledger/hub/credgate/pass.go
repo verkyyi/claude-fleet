@@ -381,6 +381,7 @@ func (e embedded) VerifyPass(tok, wantPrincipal, wantProvider string, fresh bool
 		e.d.Passes.put(c.ID, ent)
 	}
 	row := ent.row
+	closedWhy := "" // the provider closed on this service since the mint (judged last)
 	// Tenant policy is live even when the session row is cached. Run tenants
 	// retain their existing contract; only standing passes use this allowlist.
 	if row.Machine == SvcStandingMachine {
@@ -400,24 +401,35 @@ func (e embedded) VerifyPass(tok, wantPrincipal, wantProvider string, fresh bool
 		// What the service is opened to is live too (fleet.svc.<n>.providers,
 		// within the policy cache): a provider closed since the mint — or a
 		// renewal — no longer verifies, and Claude needs the allowlist to
-		// name its accounts (SvcStandingClaudeWhy).
+		// name its accounts (SvcStandingClaudeWhy). Judged after the pass's
+		// own record, as a reason of its own (ProviderClosed): a usage report
+		// for a request that went out before the close is still filed.
 		if wantProvider != "" && hasString(c.Providers, wantProvider) {
-			open, err := e.svcStandingOpen(c.Principal)
+			open, opened, err := e.svcStandingOpen(c.Principal)
 			if err != nil {
 				v.Reason = "hub error: " + err.Error()
 				return v, c
 			}
 			if !svcHas(open, wantProvider) {
-				v.Reason = "provider_not_open: the service is no longer opened to " + wantProvider
-				return v, c
-			}
-			if wantProvider == Claude {
+				// closed — or DeepSeek with no effective budget left (a
+				// budget cleared behind the settings route, old data): the
+				// same soft reason, a request already sent is still filed
+				closedWhy = ProviderNotOpenWord + ": the service is no longer opened to " + wantProvider
+				if svcHas(opened, wantProvider) {
+					closedWhy = ProviderNotOpenWord + ": " + SvcNoBudgetWhy(c.Principal)
+				}
+			} else if wantProvider == Claude {
 				pol, err := e.d.Hub.SourcePolicy("", c.Principal)
 				if err != nil {
 					v.Reason = "hub error: " + err.Error()
 					return v, c
 				}
-				if why := SvcStandingClaudeWhy(pol, c.Principal); why != "" {
+				listed, err := e.Sources(c.Principal, "", Claude)
+				if err != nil {
+					v.Reason = "hub error: " + err.Error()
+					return v, c
+				}
+				if why := SvcStandingClaudeWhy(pol, c.Principal, listed); why != "" {
 					v.Reason = why
 					return v, c
 				}
@@ -437,10 +449,23 @@ func (e embedded) VerifyPass(tok, wantPrincipal, wantProvider string, fresh bool
 		v.Reason = "issued to another principal"
 	case wantProvider != "" && !hasString(c.Providers, wantProvider):
 		v.Reason = "does not cover " + wantProvider
+	case closedWhy != "":
+		v.Reason = closedWhy
 	default:
 		v.Valid = true
 	}
 	return v, c
+}
+
+// ProviderNotOpenWord heads the reason a standing pass gets for a provider
+// its service has been closed to since the mint.
+const ProviderNotOpenWord = "provider_not_open"
+
+// ProviderClosed says whether a verify reason is only that: the pass is its
+// own and on record, but its service no longer opens the provider. New
+// requests are refused; a usage report for one already sent is still filed.
+func ProviderClosed(reason string) bool {
+	return strings.HasPrefix(reason, ProviderNotOpenWord+":")
 }
 
 // PassEndpoint is the endpoint pass id was issued to — the machine whose
@@ -575,7 +600,7 @@ func (e embedded) RenewPass(cl Claims, tok string, now time.Time) (Renewal, erro
 	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
 	if row.Machine == SvcStandingMachine {
 		// a standing pass keeps only what its service is still opened to
-		open, err := e.svcStandingOpen(c.Principal)
+		open, _, err := e.svcStandingOpen(c.Principal)
 		if err != nil {
 			return Renewal{}, err
 		}

@@ -33,6 +33,7 @@
 # Main/node/thin observations: Ubuntu run 38873016506 (issue #4500); other families retained.
 # Refresh with `bin/selftest-durations.sh --drills --run <selftests run id>` — never by hand.
 # hub-move-bundle-cut, pod-mem-page-cache-tight: first costs from local PASS wall times (#5789), until the next CI refresh.
+# svc-standing-deepseek-unasked: first cost from a local PASS wall time (37.8 s, ten Go tests incl. both wirings), until the next CI refresh.
 0.3 accepted-await-by-number
 1.6 account-adopt-agent-left
 1.7 account-adopt-stuck
@@ -687,6 +688,7 @@
 0.1 svc-standing-claude-sticks
 0.1 svc-standing-pass-rate
 0.1 svc-standing-claude-unasked
+37.8 svc-standing-deepseek-unasked
 0.1 svc-standing-pass-escapes
 0.1 svc-token-escalate
 0.1 svc-unqualified-codex

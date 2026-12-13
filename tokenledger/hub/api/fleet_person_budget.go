@@ -89,21 +89,7 @@ func parsePersonBudget(v string) (PersonBudget, error) {
 	return b, nil
 }
 
-func parseTokens(s string) (int64, error) {
-	s = strings.TrimSpace(s)
-	mul := int64(1)
-	switch {
-	case strings.HasSuffix(s, "k") || strings.HasSuffix(s, "K"):
-		mul, s = 1_000, s[:len(s)-1]
-	case strings.HasSuffix(s, "m") || strings.HasSuffix(s, "M"):
-		mul, s = 1_000_000, s[:len(s)-1]
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || f < 0 || f > 1e12 {
-		return 0, fmt.Errorf("a token count (e.g. 200000, 200k, 2M)")
-	}
-	return int64(f * float64(mul)), nil
-}
+func parseTokens(s string) (int64, error) { return credgate.ParseTokens(s) }
 
 func (b PersonBudget) String() string {
 	var p []string
@@ -462,13 +448,15 @@ const PoolUsageRefused = "pool_usage_refused"
 // poolUsagePass is the pass a report rode on, when it may carry usage: one
 // that verifies now, or that verified when the request went out and has since
 // expired or been revoked (the request was forwarded; its usage is still that
-// person's). A pass this hub did not sign, or that its record disowns, is "".
+// person's), or whose service has since been closed to the provider (a
+// standing pass: credgate.ProviderClosed — the usage is still the service's).
+// A pass this hub did not sign, or that its record disowns, is "".
 func (s *Server) poolUsagePass(cred, provider string, now time.Time) (*sessionCredClaims, string) {
 	v, c := s.verifySessionCred(cred, "", provider, false, now)
 	switch {
 	case c == nil:
 		return nil, v.Reason
-	case v.Valid, v.Revoked, v.Reason == "expired":
+	case v.Valid, v.Revoked, v.Reason == "expired", credgate.ProviderClosed(v.Reason):
 		return c, ""
 	}
 	return nil, v.Reason

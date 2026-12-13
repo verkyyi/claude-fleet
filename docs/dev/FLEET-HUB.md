@@ -2558,7 +2558,7 @@ request (`hub/api/svc_pass.go`).
 - **Codex by default; Claude per service.** The pass covers `["codex"]`
   unless the operator opens ONE service to more with
   `fleet.svc.<name>.providers` — `""` (the default) Codex alone,
-  `codex,claude`, or `claude` (a comma list of codex / claude, anything else
+  `codex,claude`, or `claude` (a comma list of codex / claude / deepseek, anything else
   400 on the settings write; `credgate/svcproviders.go`). It is a policy key,
   pushed to a core on its own, so the hub's `/v1/svc/pass` and the core's own
   `pass:self` mint read the same word. A mint with no `providers` still gets
@@ -2566,7 +2566,7 @@ request (`hub/api/svc_pass.go`).
   the service is not opened to is 400 (opened to `claude` alone, an explicit
   `["codex"]` is 400 and nothing asked is Claude); every provider named needs a
   subscription on the service's allowlist (403 `no_credential`). **For a
-  standing pass `"*"` covers Codex only**: Claude needs the allowlist
+  standing pass `"*"` does not cover Claude** (it covers Codex and DeepSeek): Claude needs the allowlist
   (`fleet.cred_allow.user.svc:<name>`, or a pass:self caller's sources) to name
   Claude accounts — else opening the setting is 400, the mint 403 and the
   resolve refused (`credgate.SvcStandingClaudeWhy`; service runs keep `"*"` as
@@ -2576,6 +2576,35 @@ request (`hub/api/svc_pass.go`).
   (≤ 30 s), and every renewal (hub, core, remote) keeps only the providers still
   open — none left ⇒ 403.
   BREAK-IT `svc-standing-claude-unasked`.
+- **DeepSeek, opt-in per service.** `fleet.svc.<name>.providers` also takes
+  `deepseek` (`codex,deepseek`, `deepseek` alone, …). The pass then reaches the
+  central proxy's `/v1/proxy/deepseek/` route (DeepSeek's Anthropic-compatible
+  API) with a paid API key from the vault. DeepSeek is never added unasked: a
+  mint with no `providers` on a service opened to `codex,deepseek` gets Codex
+  alone; only a service opened to DeepSeek alone gets it by default. **Opening
+  it needs a budget**: a providers write that includes `deepseek` is 400 unless
+  `fleet.svc_budget.<name>` is effective — some window above 0
+  (`credgate.SvcBudgetEffective`; `day=0` is none) — a paid key, without a
+  budget only `pass_rate` would cap the spend. While DeepSeek is open the same
+  rule holds the budget: clearing it or setting it to all zero is 400 (close
+  DeepSeek first). And a budget gone behind the settings route (a store edit,
+  old data) closes DeepSeek in effect: the hub's mint, the core's `pass:self`
+  mint, every resolve and every renewal read it live — a DeepSeek mint is 400
+  `invalid_argument`, a live pass's DeepSeek resolve answers
+  `provider_not_open`, its renewal drops DeepSeek; Codex and Claude are not
+  touched. The allowlist is the ordinary one: a named
+  list must name the DeepSeek credential, and **`"*"` covers every DeepSeek key
+  the service can reach** (the shared pool's and any organization pool's); no
+  key it may use is 403 `no_credential` at the mint. A DeepSeek or Codex ID on
+  a named list never counts as naming Claude (`SvcStandingClaudeWhy` reads the
+  Claude sources the list actually yields). The service's budget
+  (`svc_budget`) counts tokens across providers, DeepSeek's included; DeepSeek
+  has no quota windows, so `yield_pct` does not apply to it. Closing it works
+  as for Claude: the resolve answers `provider_not_open` within the proxy's
+  cache and a renewal keeps only what is still open — but that reason stops
+  new requests only: a usage report for a request already under way is still
+  filed under the service (`credgate.ProviderClosed`).
+  BREAK-IT `svc-standing-deepseek-unasked`.
 - **Its own rate at the central proxy.** One pass carries all of a service's
   traffic, so it does not share the proxy's replica-wide per-pass limit
   (`CCQUOTA_CREDPROXY_PASS_RATE` / `_BURST`, sized for one person's session):

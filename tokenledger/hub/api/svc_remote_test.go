@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,6 +35,10 @@ type svcWire struct {
 	rows *store.Store // where the passes, the ledger and the credential audit live
 	call func(t *testing.T, provider, cred string) (int, string)
 	core *httptest.Server // remote only: the core's address
+	// holdUp (remote only): while set, the fake upstream signals arrived on
+	// each request and answers it only once release is closed — a request
+	// in flight.
+	holdUp func(release, arrived chan struct{})
 }
 
 // svcBothWirings runs body once embedded and once with the core on its own.
@@ -43,13 +48,16 @@ func svcBothWirings(t *testing.T, body func(t *testing.T, w *svcWire)) {
 		if err := r.h.srv.Vault.Put(store.PoolPrincipal, credvault.Claude, "poolcl", credvault.Secret{RefreshToken: "rt-cl", AccountUUID: "89de8cf8-0000-4000-8000-000000000000"}); err != nil {
 			t.Fatal(err)
 		}
+		if err := r.h.srv.Vault.Put(store.PoolPrincipal, credvault.DeepSeek, "ds-pool", credvault.Secret{APIKey: dsKey}); err != nil {
+			t.Fatal(err)
+		}
 		body(t, &svcWire{h: r.h, rows: r.h.srv.Store, call: r.call})
 	})
 	t.Run("remote", func(t *testing.T) { body(t, svcRemoteWire(t)) })
 }
 
 // svcRemoteWire: the hub on a core of its own (remoteCoreVaultSrv) holding
-// the pool's Codex and Claude rows; the hub's vault and pass key gone; a
+// the pool's Codex, Claude and DeepSeek rows; the hub's vault and pass key gone; a
 // central proxy on the core with a narrow, signed proxy key.
 func svcRemoteWire(t *testing.T) *svcWire {
 	t.Helper()
@@ -59,6 +67,9 @@ func svcRemoteWire(t *testing.T) *svcWire {
 			t.Fatal(err)
 		}
 		if err := v.Put(store.PoolPrincipal, credvault.Claude, "poolcl", credvault.Secret{RefreshToken: "rt-cl", AccountUUID: "89de8cf8-0000-4000-8000-000000000000"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := v.Put(store.PoolPrincipal, credvault.DeepSeek, "ds-pool", credvault.Secret{APIKey: dsKey}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -75,8 +86,17 @@ func svcRemoteWire(t *testing.T) *svcWire {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
+	type upHold struct{ release, arrived chan struct{} }
+	var hold atomic.Pointer[upHold]
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.Copy(io.Discard, req.Body)
+		if hd := hold.Load(); hd != nil {
+			select {
+			case hd.arrived <- struct{}{}:
+			default:
+			}
+			<-hd.release
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		_, _ = io.WriteString(w, `{"model":"gpt-5","content":[{"type":"text","text":"PONG"}],"usage":{"input_tokens":100,"cache_read_input_tokens":9000,"output_tokens":50}}`)
@@ -85,7 +105,7 @@ func svcRemoteWire(t *testing.T) *svcWire {
 	p, err := credproxy.New(credproxy.Config{
 		Resolver: &credproxy.HubResolver{URL: coreSrv.URL, Token: key,
 			Signer: &credproxy.CoreSigner{Caller: "credproxy", Audience: "credgate-test", Key: priv}},
-		Direct: true, AnthropicURL: up.URL, CodexURL: up.URL, CacheTTL: cpCacheTTL, StaleFor: time.Minute,
+		Direct: true, AnthropicURL: up.URL, CodexURL: up.URL, DeepSeekURL: up.URL, CacheTTL: cpCacheTTL, StaleFor: time.Minute,
 		Audit: func(string) {},
 	})
 	if err != nil {
@@ -95,11 +115,7 @@ func svcRemoteWire(t *testing.T) *svcWire {
 	t.Cleanup(proxy.Close)
 	call := func(t *testing.T, provider, cred string) (int, string) {
 		t.Helper()
-		path := "/v1/proxy/anthropic/v1/messages"
-		if provider == credvault.Codex {
-			path = "/v1/proxy/codex/responses"
-		}
-		req, _ := http.NewRequest(http.MethodPost, proxy.URL+path, strings.NewReader(`{"input":"PING"}`))
+		req, _ := http.NewRequest(http.MethodPost, proxy.URL+cpPath(provider), strings.NewReader(`{"input":"PING"}`))
 		req.Header.Set("Authorization", "Bearer "+cred)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -109,7 +125,8 @@ func svcRemoteWire(t *testing.T) *svcWire {
 		b, _ := io.ReadAll(res.Body)
 		return res.StatusCode, string(b)
 	}
-	return &svcWire{h: h, rows: core, call: call, core: coreSrv}
+	return &svcWire{h: h, rows: core, call: call, core: coreSrv,
+		holdUp: func(release, arrived chan struct{}) { hold.Store(&upHold{release, arrived}) }}
 }
 
 // TestSvcStandingPassBothWirings: /v1/svc/pass and /renew, and the pass in

@@ -31,7 +31,8 @@ type SelfPassRequest struct {
 func SelfPassPrincipal(c corestore.Caller) string { return "svc:" + c.ID }
 
 // MintSelfPass mints a service's standing pass the way /v1/svc/pass does:
-// Codex unless fleet.svc.<id>.providers opens it to Claude, its tenant on its record, a source its allowance leaves it, under
+// Codex unless fleet.svc.<id>.providers opens it to Claude or DeepSeek
+// (SvcStandingAsk), its tenant on its record, a source its allowance leaves it, under
 // its budget (a budget that cannot be read refuses). Refusals: 400
 // invalid_argument · 403 tenant_not_allowed · 403 no_credential · 429
 // quota_exceeded / tenant_limit · 403 revoked.
@@ -53,11 +54,14 @@ func MintSelfPass(c Core, r SelfPassRequest, now time.Time) (PassClaims, string,
 			return PassClaims{}, "", refuse(http.StatusForbidden, "tenant_not_allowed", "tenant is not allowed for this service")
 		}
 	}
-	body, _, err := e.d.Policies.Policy(SvcProvidersKey(principal))
+	open, opened, err := e.svcStandingOpen(principal)
 	if err != nil {
 		return PassClaims{}, "", err
 	}
-	providers, why := SvcStandingAsk(r.Providers, SvcStandingProviders(body))
+	providers, why := SvcStandingAsk(r.Providers, open)
+	if why != "" && svcHas(opened, DeepSeek) && !svcHas(open, DeepSeek) {
+		why += ": " + SvcNoBudgetWhy(principal)
+	}
 	if why != "" {
 		return PassClaims{}, "", refuse(http.StatusBadRequest, "invalid_argument", why)
 	}
@@ -79,7 +83,11 @@ func MintSelfPass(c Core, r SelfPassRequest, now time.Time) (PassClaims, string,
 		if err != nil {
 			return PassClaims{}, "", err
 		}
-		if why := SvcStandingClaudeWhy(pol, principal); why != "" {
+		listed, err := e.Sources(principal, "", Claude)
+		if err != nil {
+			return PassClaims{}, "", err
+		}
+		if why := SvcStandingClaudeWhy(pol, principal, listed); why != "" {
 			return PassClaims{}, "", refuse(http.StatusForbidden, "no_credential", why)
 		}
 	}

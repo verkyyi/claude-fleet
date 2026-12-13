@@ -32,11 +32,15 @@ import (
 //
 // Codex by default, the owner's original rule: the cluster's subscriptions
 // serve Codex. fleet.svc.<name>.providers opens ONE service's standing pass to
-// Claude too ("codex,claude") or to Claude alone ("claude") — the service's
-// call, per service (credgate/svcproviders.go). `providers` left out is Codex
-// when it is open (else what is open); a provider the service is not opened
-// to is 400. Each provider asked needs a subscription the service's
-// allowlist permits.
+// Claude too ("codex,claude") or to Claude alone ("claude"), and to DeepSeek
+// ("codex,deepseek", "deepseek" — the proxy's /v1/proxy/deepseek/ route, a
+// paid API key) — the service's call, per service (credgate/svcproviders.go).
+// `providers` left out is Codex when it is open, else Claude, else DeepSeek
+// (DeepSeek is never added unasked beside a subscription provider); a
+// provider the service is not opened to is 400. Each provider asked needs a
+// credential the service's allowlist permits (403 no_credential): Claude a
+// named Claude account ("*" does not cover Claude), DeepSeek a named DeepSeek
+// key or "*".
 //
 // Its usage is metered under svc:<name> and the signed tenant (empty for
 // legacy callers). The whole service and effective tenant ceiling hold at
@@ -71,23 +75,28 @@ const (
 // not opened to more: Codex alone (fleet.svc.<name>.providers opens it).
 var svcStandingProviders = []string{credgate.Codex}
 
-// svcStandingOpen is what principal's standing pass may cover now.
-func (s *Server) svcStandingOpen(principal string) ([]string, error) {
+// svcStandingOpen is what principal's standing pass may cover now (DeepSeek
+// only under an effective budget, svcBudgetEffective), and the word alone.
+func (s *Server) svcStandingOpen(principal string) (usable, opened []string, err error) {
 	settings, err := s.Store.FleetSettings()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return credgate.SvcStandingProviders(settings[credgate.SvcProvidersKey(principal)]), nil
+	opened = credgate.SvcStandingProviders(settings[credgate.SvcProvidersKey(principal)])
+	return credgate.SvcStandingUsable(opened, svcBudgetEffective(settings, svcName(principal))), opened, nil
 }
 
 // svcPassProviders is what a mint asking for asked gets for principal, or the
 // refusal's words (a 400).
 func (s *Server) svcPassProviders(principal string, asked []string) ([]string, string, error) {
-	open, err := s.svcStandingOpen(principal)
+	open, opened, err := s.svcStandingOpen(principal)
 	if err != nil {
 		return nil, "", err
 	}
 	ps, why := credgate.SvcStandingAsk(asked, open)
+	if why != "" && hasString(opened, credgate.DeepSeek) && !hasString(open, credgate.DeepSeek) {
+		why += ": " + credgate.SvcNoBudgetWhy(principal)
+	}
 	return ps, why, nil
 }
 
@@ -179,18 +188,6 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 		svcRunError(w, http.StatusBadRequest, "invalid_argument", why)
 		return
 	}
-	if hasString(providers, credgate.Claude) {
-		// "*" covers Codex only for a standing pass (svcproviders.go)
-		pol, err := s.credPolicyFor("", p.ID)
-		if err != nil {
-			svcCoreError(w, err)
-			return
-		}
-		if why := credgate.SvcStandingClaudeWhy(pol, p.ID); why != "" {
-			refuse(http.StatusForbidden, "no_credential", why)
-			return
-		}
-	}
 	ttl := SessionCredTTL
 	if req.TTLSeconds != 0 {
 		ttl = time.Duration(req.TTLSeconds) * time.Second
@@ -208,6 +205,25 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		if err != nil {
 			refuse(http.StatusServiceUnavailable, "credgate_unavailable", "the credential gateway core could not be told this service's documents")
+			return
+		}
+	}
+	if hasString(providers, credgate.Claude) {
+		// "*" does not cover Claude for a standing pass: the allowlist must
+		// name Claude accounts (svcproviders.go) — read after the ensure, as
+		// the sources below are
+		pol, err := s.credPolicyFor("", p.ID)
+		if err != nil {
+			svcCoreError(w, err)
+			return
+		}
+		listed, err := s.sessionBindChoices(p.ID, "", credgate.Claude)
+		if err != nil {
+			svcCoreError(w, err)
+			return
+		}
+		if why := credgate.SvcStandingClaudeWhy(pol, p.ID, listed); why != "" {
+			refuse(http.StatusForbidden, "no_credential", why)
 			return
 		}
 	}
@@ -334,7 +350,7 @@ func (s *Server) handleSvcPassRenew(w http.ResponseWriter, r *http.Request) {
 	nc := *c
 	nc.Iat, nc.Exp = iat.Unix(), iat.Add(ttl).Unix()
 	// a renewal keeps only what the service is still opened to
-	open, err := s.svcStandingOpen(p.ID)
+	open, _, err := s.svcStandingOpen(p.ID)
 	if err != nil {
 		svcCoreError(w, err)
 		return

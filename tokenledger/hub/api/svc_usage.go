@@ -55,7 +55,7 @@ const (
 	SvcUsagePath = "/v1/svc/usage"
 
 	// SvcBudgetPrefix + <name> is a service's whole budget.
-	SvcBudgetPrefix = "fleet.svc_budget."
+	SvcBudgetPrefix = credgate.SvcBudgetKeyPrefix
 	// SvcTenantBudgetPrefix + <name> is each of its tenants' budget.
 	SvcTenantBudgetPrefix = "fleet.svc_tenant_budget."
 
@@ -85,30 +85,15 @@ type SvcBudget struct {
 // ParseSvcBudget reads "day=2M,week=10M" (either half may be left out; k / m
 // suffixes as a person's budget).
 func ParseSvcBudget(v string) (SvcBudget, error) {
-	var b SvcBudget
-	fields := strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == ';' })
-	if len(fields) == 0 {
-		return b, fmt.Errorf("a service budget is day=<tokens>,week=<tokens> (either half may be left out)")
-	}
-	for _, f := range fields {
-		k, n, ok := strings.Cut(f, "=")
-		if !ok {
-			return b, fmt.Errorf("%q: want day=<tokens> or week=<tokens>", f)
-		}
-		t, err := parseTokens(n)
-		if err != nil {
-			return b, fmt.Errorf("%q: %v", f, err)
-		}
-		switch strings.ToLower(strings.TrimSpace(k)) {
-		case "day", "24h", "1d", "d":
-			b.Day = t
-		case "week", "7d", "w":
-			b.Week = t
-		default:
-			return b, fmt.Errorf("%q: the windows are day and week", f)
-		}
-	}
-	return b, nil
+	day, week, err := credgate.ParseSvcBudget(v)
+	return SvcBudget{Day: day, Week: week}, err
+}
+
+// svcBudgetEffective: does svc:<name> have a budget that caps anything (the
+// one rule, credgate.SvcBudgetEffective — "" and day=0 do not)? Opening
+// DeepSeek needs one, and while DeepSeek is open it cannot be taken away.
+func svcBudgetEffective(settings map[string]string, name string) bool {
+	return credgate.SvcBudgetEffective(settings[SvcBudgetPrefix+name])
 }
 
 func (b SvcBudget) String() string {
