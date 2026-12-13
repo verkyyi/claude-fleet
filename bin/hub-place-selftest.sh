@@ -69,6 +69,9 @@
 #           spawned window never inherits it; the default `ccquota place` with no
 #           token anywhere is not run and says 「no node token」, not 「unreachable」 —
 #           and, never reached (T672), opens it here, @placed fallback-local.
+#   CODEXPOD (scratch part) a Codex-only pod (FLEET_EXEC_REGION=cn-codex) opens no
+#           window for a Claude start: placed with --not-here, a no-repo one travels,
+#           refused when named here or with the hub down; Codex untouched.
 #   SCRATCH (issue #1541, EPIC #1529 R3) bin/dash-raw-session.sh is placed the
 #           same way, as `<repo> scratch <fleet UUID>` with its --name:
 #           hub off ⇒ byte-identical and --node mac-a refused; REMOTE / done /
@@ -512,6 +515,18 @@ err_has 'hub 不可达'                             || fail "NOTHERE the fallbac
 CLAIM_STATE=$'0\tOPEN' LEASE_ANSWER="GRANTED mac-b" PLACE_ANSWER=$'LOCAL mac-b\tchose mac-b' run_spawn 258
 tmux_has "@placed 'hub'"                         || fail "NOTHERE a LOCAL answer stamps @placed hub"
 ok "NOTHERE a full machine's reason rides the one ask; all full names each; never reached → here, @placed fallback-local"
+# a Codex-only pod (FLEET_EXEC_REGION=cn-codex): an issue's Claude start says so on
+# the ask, never falls back here, and is refused when named at this machine
+CLAIM_STATE=$'0\tOPEN' LEASE_ANSWER="GRANTED mac-b" PLACE_ANSWER="$REMOTE_LINE" FLEET_EXEC_REGION=cn-codex run_spawn 258 --agent claude
+[ "$(rc)" = 0 ] && place_has '--not-here this machine runs Codex only' && ! tmux_has 'new-window' \
+                                                 || fail "NOTHERE-CODEXPOD an issue's Claude start is placed, this machine said not here (rc=$(rc))" "$(cat "$PLACE_LOG"; cat "$WORK/spawn.err")"
+CLAIM_STATE=$'0\tOPEN' LEASE_ANSWER="GRANTED mac-b" PLACE_RC=1 FLEET_EXEC_REGION=cn-codex \
+  PLACE_STDERR='ccquota: Post "https://hub.test/v1/node/place": dial tcp hub.test:443: connect: connection refused' run_spawn 258 --agent claude
+[ "$(rc)" != 0 ] && ! tmux_has 'new-window'      || fail "NOTHERE-CODEXPOD the hub never reached: no Claude fallback here (rc=$(rc))" "$(cat "$WORK/spawn.err")"
+CLAIM_STATE=$'0\tOPEN' LEASE_ANSWER="GRANTED mac-b" FLEET_EXEC_REGION=cn-codex run_spawn 258 --agent claude --node local
+[ "$(rc)" != 0 ] && err_has 'this machine runs Codex only' && ! tmux_has 'new-window' \
+                                                 || fail "NOTHERE-CODEXPOD --node local Claude refused with why (rc=$(rc))" "$(cat "$WORK/spawn.err")"
+ok "NOTHERE-CODEXPOD a Codex-only pod opens no issue window for Claude"
 
 # ===== ALLFULL (issue #1587): every machine at its own cap ⇒ 都满了, naming each =====
 ALLFULL=$'REFUSED AT_CAPACITY\tall-full: every machine is at its session cap — mac-a: full (8/8 sessions, the login\'s own cap); mac-b: full (1/1 sessions, the login\'s own cap)'
@@ -898,6 +913,37 @@ tmux_has 'new-window'                            || fail "SCRATCH-SPAWN_NODE=loc
 PLACE_ANSWER="$REMOTE_LINE" FLEET_SPAWN_NODE=mac-a run_raw
 place_has "--node mac-a --agent claude acme/widgets scratch $UUID" && err_has 'scratch → mac-a' || fail "SCRATCH-SPAWN_NODE=mac-a asks for that machine by name" "$(cat "$PLACE_LOG")"
 ok "SCRATCH SELF (local / this host's alias) and FLEET_SPAWN_NODE=local never ask; FLEET_SPAWN_NODE=mac-a asks by name"
+
+# CODEXPOD: a Codex-only pod (FLEET_EXEC_REGION=cn-codex) opens NO window for a
+# Claude start — here-first goes to the hub saying this machine is not for it, a
+# no-repo scratch travels, the hub's no / the hub down open nothing here, and a
+# start named at this machine is refused; a Codex start is untouched (here-first
+# opens it here, the hub never asked).
+CX='this machine runs Codex only'
+PLACE_ANSWER="$REMOTE_LINE" FLEET_EXEC_REGION=cn-codex FLEET_START_NODE=here-first run_raw --agent claude
+[ "$(rc)" = 0 ] && place_has '--node auto --agent claude' && place_has "--not-here $CX" && err_has 'scratch → mac-a' \
+                                                 || fail "CODEXPOD here-first Claude goes to the hub, this machine said not here (rc=$(rc))" "$(cat "$PLACE_LOG"; cat "$WORK/spawn.err")"
+tmux_has 'new-window'                            && fail "CODEXPOD here-first Claude must open nothing here"
+PLACE_ANSWER="$REMOTE_LINE" FLEET_EXEC_REGION=cn-codex FLEET_START_NODE=here-first run_raw --agent claude --no-repo
+[ "$(rc)" = 0 ] && place_has "  scratch $UUID" && ! place_has 'acme/widgets' \
+                                                 || fail "CODEXPOD a no-repo Claude scratch travels (rc=$(rc))" "$(cat "$PLACE_LOG"; cat "$WORK/spawn.err")"
+tmux_has 'new-window'                            && fail "CODEXPOD a travelling no-repo scratch opens nothing here"
+PLACE_ANSWER=$'REFUSED NO_ELIGIBLE_NODE\tNo machine can take a new session now' PLACE_RC=4 FLEET_EXEC_REGION=cn-codex run_raw --agent claude
+tmux_has 'new-window'                            && fail "CODEXPOD the hub's no opens nothing here (rc=$(rc))"
+[ "$(rc)" != 0 ]                                 || fail "CODEXPOD the hub's no is a refusal"
+PLACE_RC=1 PLACE_STDERR='ccquota: Post "https://hub.test/v1/node/place": dial tcp hub.test:443: connect: connection refused' \
+  FLEET_EXEC_REGION=cn-codex run_raw --agent claude
+[ "$(rc)" != 0 ] && err_has "$CX" && ! tmux_has 'new-window' \
+                                                 || fail "CODEXPOD the hub never reached: no local fallback for Claude (rc=$(rc))" "$(cat "$WORK/spawn.err")"
+for n in local mac-b; do
+  PLACE_ANSWER="$REMOTE_LINE" FLEET_EXEC_REGION=cn-codex FLEET_NODE_ALIASES="$(hostname -s | tr '[:upper:]' '[:lower:]')=mac-b" run_raw --agent claude --node "$n"
+  [ "$(rc)" = 1 ] && err_has "$CX" && ! tmux_has 'new-window' && [ ! -s "$PLACE_LOG" ] \
+                                                 || fail "CODEXPOD --node $n (this machine) Claude is refused with why, nothing asked or opened (rc=$(rc))" "$(cat "$WORK/spawn.err")"
+done
+PLACE_ANSWER="$REMOTE_LINE" FLEET_EXEC_REGION=cn-codex FLEET_START_NODE=here-first run_raw --agent codex
+[ "$(rc)" = 0 ] && tmux_has 'new-window' && [ ! -s "$PLACE_LOG" ] \
+                                                 || fail "CODEXPOD here-first Codex opens here as before, the hub not asked (rc=$(rc))" "$(cat "$WORK/spawn.err")"
+ok "CODEXPOD cn-codex: a Claude start opens no window here (placed / travels / refused); Codex untouched"
 
 # A seeded scratch travels (T672): its words ride the start as --body-file.
 rm -f "$WORK/place.body"

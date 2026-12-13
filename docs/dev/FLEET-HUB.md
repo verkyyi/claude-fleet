@@ -1904,7 +1904,12 @@ enrollment token + the session's own `X-Fleet-Worker` assertion, #1810; body
 holds (`CCQUOTA_FLEET_SESSION_CRED_KEY[_FILE]`, 32 bytes base64; unset = every
 route `503 session_cred_off`). It is issued only when the assertion verifies
 under this node's token, names a fleet this node runs, and the login is an
-active, unrevoked person. `POST …/renew {cred}` (the issuing node, from
+active, unrevoked person. On a cluster pod the pass holds only the providers
+`fleet.cred_pod_providers[.<cluster>]` gives it (`sessionCredPodProviders`): one
+the node names that the pod does not run is `403 pod_provider` (audited), and
+the launcher refuses to start — an ACK pod set to `codex` never gets a Claude
+pass; a default list keeps only the pod's providers (BREAK-IT
+`pod-claude-opened`). `POST …/renew {cred}` (the issuing node, from
 `renew_after` = 20 % of its life left) hands back the same pass id with a new
 expiry — a pass that lapsed unrevoked (the machine asleep through the renew
 window) is still renewed for 7 days past its newest expiry

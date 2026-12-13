@@ -28,6 +28,10 @@
 #   pod-join-code-expired    tokenledger/hub/api/fleet_spare_pods.go (renewPodJoinCodes) +
 #                            tokenledger/hub/store/fleet_join.go (RenewPodJoinCodes) (issue #5808)
 #   pod-create-retry-storm   tokenledger/hub/api/fleet_spare_pods.go (startClusterPod retry) (issue #5808)
+#   pod-claude-opened        tokenledger/hub/api/fleet_session_cred.go (sessionCredPodProviders) +
+#                            bin/fleet-lib.sh (fleet_agent_refused_here) + bin/fleet-claude.sh +
+#                            bin/dash-raw-session.sh + bin/dash-issue-session.sh +
+#                            extras/managed-node/render.py (exec_region cn-codex) (2026-12-13)
 #   cluster-ops-image-stale  deploy/aws/k3s-box/bootstrap.sh (apply_ops) + bin/fleet-hub-aws-deploy.sh (node-image) +
 #                            extras/managed-node/render.py (ops_resources) (issue #5810)
 #   node-lost-stale          tokenledger/hub/api/fleet_alerts.go (clearUnwatchedNodeLost) (issue #5810)
@@ -1017,6 +1021,37 @@ drill_pod_join_code_expired() {
   go_half '^TestPodJoinCodeRenewedWhileWaiting$' ./hub/api; case $? in 0) gohalf="入口一半：go test 排了两小时的 pod 照样用原码加入、失败的 pod 的码不被续活 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="还没加入的 pod 的加入码每拍续到一小时（只在 pod 行还站着时），失败 / 拆除先结束码；${gohalf}"
+}
+
+# pod-claude-opened (2026-12-13): a Codex-only cluster pod (an ACK pod) still
+# opened a Claude window — here-first opened it locally without asking the hub,
+# the hub signed a pass naming claude, and only the proxy's first request said
+# no. Three rails now: the hub refuses the pass (403 pod_provider), the spawners
+# open no window for an agent this machine's launcher refuses (placed elsewhere,
+# or refused), and fleet-claude.sh refuses on exec_region cn-codex.
+drill_pod_claude_opened() {
+  CAP=120
+  local t0 gohalf why
+  t0=$(now)
+  why=$( (unset FLEET_EXEC_REGION; FLEET_EXEC_REGION=cn-codex FLEET_DEVNET_ENV=/dev/null FLEET_SKIP_GLOBAL_CONF=1 \
+          bash -c '. "$1/bin/fleet-lib.sh" >/dev/null 2>&1; fleet_agent_refused_here claude' _ "$ROOT") 2>/dev/null) \
+    || { WHY="fleet_agent_refused_here no longer refuses Claude on a cn-codex pod"; return 1; }
+  case "$why" in *'Codex only'*) ;; *) WHY="the refusal does not say why: $why"; return 1 ;; esac
+  (FLEET_EXEC_REGION=cn-codex FLEET_DEVNET_ENV=/dev/null FLEET_SKIP_GLOBAL_CONF=1 \
+     bash -c '. "$1/bin/fleet-lib.sh" >/dev/null 2>&1; fleet_agent_refused_here codex' _ "$ROOT") >/dev/null 2>&1 \
+    && { WHY="a cn-codex pod refuses Codex too"; return 1; }
+  grep -q 'fleet_agent_refused_here claude' "$ROOT/bin/fleet-claude.sh" \
+    || { WHY="fleet-claude.sh no longer refuses by fleet_agent_refused_here"; return 1; }
+  grep -q 'AGENT_NOT_HERE=$(fleet_agent_refused_here "$AGENT")' "$ROOT/bin/dash-raw-session.sh" \
+    || { WHY="dash-raw-session.sh opens a window before asking whether the agent may start here"; return 1; }
+  grep -q 'fleet_agent_refused_here "$AGENT"' "$ROOT/bin/dash-issue-session.sh" \
+    || { WHY="dash-issue-session.sh opens a window before asking whether the agent may start here"; return 1; }
+  grep -q "'cn-codex'" "$ROOT/extras/managed-node/render.py" \
+    || { WHY="render.py no longer takes exec_region cn-codex"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门跑 TestSessionCredPodProviders"
+  go_half '^TestSessionCredPodProviders$' ./hub/api; case $? in 0) gohalf="入口一半：go test pod 要 claude 的通行证 403 pod_provider、默认清单只剩 codex 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="只开 Codex 的集群 pod：入口不给 claude 通行证（403 pod_provider，有审计），开会话不在本机开窗（交给入口放置或拒绝），fleet-claude.sh 在 cn-codex 上一行拒绝；${gohalf}"
 }
 
 # pod-create-retry-storm (#5808): an API server answering 503 for a minute (or

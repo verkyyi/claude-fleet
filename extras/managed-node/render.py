@@ -674,8 +674,10 @@ def pod_login(login, uid):
 # fleet/region=cn:NoSchedule) names it in the provisioner template's user_pod.
 # node_selector / tolerations; exec_region "cn" puts FLEET_EXEC_REGION=cn into
 # the pod (fleet-claude.sh then starts only a DeepSeek profile, fleet-codex.sh
-# none). None of the three given = the pod renders byte for byte as before.
-EXEC_REGIONS = ('cn',)
+# none); "cn-codex" is a mainland pod whose Codex goes out through the central
+# route — fleet-claude.sh starts NOTHING there, fleet-codex.sh does. None of the
+# three given = the pod renders byte for byte as before.
+EXEC_REGIONS = ('cn', 'cn-codex')
 LABEL_KEY_RE = r'([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*/)?' \
                r'[A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?'
 LABEL_VALUE_RE = r'([A-Za-z0-9]([A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)?'
