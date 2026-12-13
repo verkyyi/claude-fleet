@@ -34,6 +34,11 @@ path goes through the FLEET_POD_UPDATE_* seams; nothing touches /var or a pod.
   O  a switch to a release pinning the same tools: the artifacts the fetch hard-
      linked from a stamped current are not read again, nor their tool binaries;
      current's stamp survives the links
+  P  a Codex-only pod (FLEET_EXEC_REGION=cn-codex): the seed copies no claude
+     artifact, a fetch asks `--skip claude` (an older ccquota without it: the
+     whole set, as before), tools/bin/claude is the signed refusal and says why,
+     the integrity check holds that link and nothing else; no region: the argv
+     and the stage as before
   Boot  the `fleet` container's entrypoint never seeds a sidecar-owned runtime,
      waits for its `current` (bounded) and runs it
 """
@@ -70,13 +75,21 @@ OTHER = b"\x22" * 32
 FAKE_CCQUOTA = r"""#!/bin/bash
 [ "$1" = release ] && [ "$2" = fetch ] || { echo "fake ccquota: $*" >&2; exit 2; }
 shift 2
-cache=
-while [ "$#" -gt 2 ]; do [ "$1" = --cache ] && cache=$2; shift; done
+cache= skip=
+echo "$*" >> "$FAKE_REL/.argv"
+case " $* " in *" --skip "*) [ -n "$FAKE_NOSKIP" ] && { echo "flag provided but not defined: -skip" >&2; exit 2; } ;; esac
+while [ "$#" -gt 2 ]; do
+  [ "$1" = --cache ] && cache=$2
+  [ "$1" = --skip ] && skip=$2
+  shift
+done
 sha=$1 dest=$2
 echo "$sha" >> "$FAKE_REL/.fetched"
 [ -d "$FAKE_REL/$sha" ] || { echo "HTTP 404 no release $sha" >&2; exit 1; }
 [ -e "$dest" ] && { echo "$dest already exists" >&2; exit 1; }
 cp -Rp "$FAKE_REL/$sha" "$dest"
+# --skip <component>: that component's artifacts are never downloaded
+for c in $(printf '%s' "$skip" | tr ',' ' '); do rm -f "$dest/.release/artifacts/$c"-*; done
 # an artifact the cache already holds is placed as a hard link (ccquota's place)
 if [ -n "$FAKE_LINK" ] && [ -n "$cache" ]; then
   for a in "$dest"/.release/artifacts/*; do
@@ -92,7 +105,10 @@ def sh(b):
     return hashlib.sha256(b).hexdigest()
 
 
-def make_release(rel, sha, seq=1, key=SEED, claude="2.1.1", bad_art=False, chain=None, revoked=None):
+REFUSED = os.path.join(BIN, "fleet-claude-refused.sh")
+
+
+def make_release(rel, sha, seq=1, key=SEED, claude="2.1.1", bad_art=False, chain=None, revoked=None, stub=False):
     """A signed release dir as `ccquota release fetch --artifacts` leaves it."""
     d = os.path.join(rel, sha)
     os.makedirs(os.path.join(d, ".release", "artifacts"))
@@ -104,9 +120,14 @@ def make_release(rel, sha, seq=1, key=SEED, claude="2.1.1", bad_art=False, chain
     files = {"release.json": json.dumps(spec).encode(),
              "bin/fleet-node-supervisor.py": ("# release %s\n" % sha).encode(),
              "bin/fleet-entry.sh": b"#!/bin/bash\necho entry\n"}
+    if stub:
+        with open(REFUSED, "rb") as f:
+            files["bin/fleet-claude-refused.sh"] = f.read()
     for path, b in files.items():
         with open(os.path.join(d, path), "wb") as f:
             f.write(b)
+        if path.endswith(".sh"):
+            os.chmod(os.path.join(d, path), 0o755)
     arts = {pu.artifact_name(c["ccquota"]["artifact"], "", ["linux", "amd64"]): 'echo "ccquota prod-%s"' % sha[:7]}
     for t in pu.TOOLS:
         v = c[t]["version"]
@@ -153,8 +174,9 @@ class Pod(unittest.TestCase):
         os.chmod(cq, 0o755)
         self.saved = dict(os.environ)
         for k in list(os.environ):
-            if k.startswith(("FLEET_POD_UPDATE_", "FLEET_HUB")):
+            if k.startswith(("FLEET_POD_UPDATE_", "FLEET_HUB", "FLEET_EXEC_REGION")):
                 del os.environ[k]
+        os.environ["FLEET_DEVNET_ENV"] = j("no-devnet.env")    # never the machine's
         os.environ.update({
             "FLEET_POD_UPDATE_ROOT": self.root, "FLEET_POD_UPDATE_STATE": self.state,
             "FLEET_POD_UPDATE_REPORT": self.report, "FLEET_POD_UPDATE_SEED": self.seed,
@@ -214,6 +236,78 @@ class Pod(unittest.TestCase):
         self.health(sha)
         st = self.tick(sha)
         self.assertEqual(st["result"], "committed", st)
+
+    # -- P: a Codex-only pod fetches, stages and checks no Claude Code
+    def argv(self):
+        try:
+            with open(os.path.join(self.rel, ".argv")) as f:
+                return f.read().splitlines()
+        except OSError:
+            return []
+
+    def arts(self, sha):
+        return sorted(os.listdir(os.path.join(self.root, sha, ".release", "artifacts")))
+
+    def test_P_no_claude_fetched(self):
+        os.environ["FLEET_EXEC_REGION"] = "cn-codex"
+        self.seed_image(V1, seq=1, stub=True)
+        st = self.tick(V1)
+        self.assertEqual(st["result"], "seeded", st)
+        self.assertFalse([a for a in self.arts(V1) if a.startswith("claude-")], self.arts(V1))
+        self.assertTrue([a for a in self.arts(V1) if a.startswith("codex-")], self.arts(V1))
+        cl = os.path.join(self.root, V1, "tools", "bin", "claude")
+        self.assertEqual(os.readlink(cl), os.path.join("..", "..", "bin", "fleet-claude-refused.sh"))
+        r = subprocess.run([cl, "--version"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("runs Codex only (FLEET_EXEC_REGION=cn-codex)", r.stderr)
+        self.assertNotIn("claude", os.listdir(os.path.join(self.root, "tools")))
+        self.assertEqual(pu.read_json(os.path.join(self.root, V1, STAGED))["skipped"], ["claude"])
+        self.assertEqual(self.u().check(), [])
+        # a fetch asks the hub for no claude, and the stage is whole without it
+        self.in_use(V1)
+        self.switch_commit(V2, seq=2, stub=True)
+        self.assertIn("--skip claude", self.argv()[-1])
+        self.assertFalse([a for a in self.arts(V2) if a.startswith("claude-")], self.arts(V2))
+        self.assertEqual(self.u().check(), [])
+        # the refusal link moved or a real claude put back: not the signed stage
+        os.remove(os.path.join(self.root, V2, "tools", "bin", "claude"))
+        os.symlink("elsewhere", os.path.join(self.root, V2, "tools", "bin", "claude"))
+        self.assertEqual(self.u().check(), ["tools/bin/claude: not the link to ../../bin/fleet-claude-refused.sh"])
+        self.assertTrue(self.u().integrity())
+        self.assertEqual(os.readlink(os.path.join(self.root, V2, "tools", "bin", "claude")),
+                         os.path.join("..", "..", "bin", "fleet-claude-refused.sh"))
+        # a release without the refusal file: the name is simply absent, still whole
+        self.switch_commit(V3, seq=3)
+        self.assertFalse(os.path.lexists(os.path.join(self.root, V3, "tools", "bin", "claude")))
+        self.assertEqual(self.u().check(), [])
+
+    def test_P_old_ccquota_fetches_all(self):
+        os.environ["FLEET_EXEC_REGION"] = "cn-codex"
+        os.environ["FAKE_NOSKIP"] = "1"
+        self.seed_image(V1, seq=1, stub=True)
+        self.tick(V1)
+        self.in_use(V1)
+        self.switch_commit(V2, seq=2, stub=True)
+        self.assertEqual(len(self.argv()), 2, self.argv())
+        self.assertIn("--skip claude", self.argv()[0])
+        self.assertNotIn("--skip", self.argv()[1])
+        # fetched whole, staged without claude all the same
+        self.assertEqual(self.u().check(), [])
+        self.assertTrue(os.path.islink(os.path.join(self.root, V2, "tools", "bin", "claude")))
+
+    def test_P_no_region_as_before(self):
+        for region in ("", "cn"):
+            os.environ["FLEET_EXEC_REGION"] = region
+            self.assertEqual(pu.skipped_tools(), ())
+        self.seed_image(V1, seq=1, stub=True)
+        self.tick(V1)
+        self.in_use(V1)
+        self.switch_commit(V2, seq=2, stub=True)
+        self.assertNotIn("--skip", self.argv()[-1])
+        self.assertTrue([a for a in self.arts(V2) if a.startswith("claude-")])
+        cl = os.path.join(self.root, V2, "tools", "bin", "claude")
+        self.assertTrue(os.path.realpath(cl).startswith(os.path.realpath(os.path.join(self.root, "tools", "claude"))))
+        self.assertNotIn("skipped", pu.read_json(os.path.join(self.root, V2, STAGED)))
 
     # -- A
     def test_A_seed_verified_relative(self):

@@ -716,7 +716,15 @@ else
 fi
 
 # --- claude CLI (sessions + optional LLM daemons) ---
-if command -v claude >/dev/null 2>&1; then
+# A machine that never starts Claude (a Codex-only pod: FLEET_EXEC_REGION=cn-codex,
+# bin/fleet_exec_region.py — the rule fleet-lib.sh's fleet_agent_refused_here
+# holds for bash) has no Claude Code by design: its `claude` is the refusal
+# (fleet-claude-refused.sh). That is not a fault — this row says so, and the rows
+# below that ask claude itself (plugins, agentdef) stay out.
+_claude_off=$(python3 "$(dirname "$0")/fleet_exec_region.py" refused claude 2>/dev/null) || _claude_off=''
+if [ -n "$_claude_off" ]; then
+  info claude "not on this machine — $_claude_off"
+elif command -v claude >/dev/null 2>&1; then
   pass claude "on PATH"
 else
   warn claude "not found — the CLI you run per window"
@@ -1075,9 +1083,11 @@ info mode "$_mode_out — 本机 / 联机各管什么: docs/dev/LOCAL-AND-HUB.md
 # the way fleet-claude.sh / fleet-restore.sh ask (fleet_find_tool: $FLEET_CLAUDE_BIN,
 # PATH, ~/.local/bin, /opt/homebrew/bin, /usr/local/bin). A miss is a FAIL: every
 # restore on this machine would park at a shell.
+# A machine that never starts Claude (_claude_off above) is asked for tmux alone.
+_tl_tools='claude tmux'; [ -z "$_claude_off" ] || _tl_tools=tmux
 _tl_out=$(env -i HOME="$HOME" PATH=/usr/bin:/bin ${FLEET_CLAUDE_BIN:+FLEET_CLAUDE_BIN="$FLEET_CLAUDE_BIN"} \
-  bash -c '. "$1/fleet-lib.sh" >/dev/null 2>&1; for t in claude tmux; do w=$(fleet_find_tool "$t" 2>/dev/null) || w=-; printf "%s=%s " "$t" "$w"; done' \
-  _ "$(dirname "$0")" 2>/dev/null)
+  bash -c '. "$1/fleet-lib.sh" >/dev/null 2>&1; for t in $2; do w=$(fleet_find_tool "$t" 2>/dev/null) || w=-; printf "%s=%s " "$t" "$w"; done' \
+  _ "$(dirname "$0")" "$_tl_tools" 2>/dev/null)
 case "$_tl_out" in
   *=-\ *) fail tools "a bare shell (PATH=/usr/bin:/bin) cannot find: $(printf '%s' "$_tl_out" | tr ' ' '\n' | sed -n 's/=-$//p' | tr '\n' ' ')— install it, or set FLEET_CLAUDE_BIN" ;;
   *)       pass tools "$(printf '%s' "$_tl_out" | sed "s#$HOME#~#g")— found from a bare shell" ;;
@@ -2745,7 +2755,7 @@ fi
 # plugin installed, the row ends with whether every Codex home holds them natively
 # and what Codex cannot carry (fleet-codex-plugins.py doctor — T589).
 _plg="$(dirname "$0")/fleet-plugins.py"
-if [ -f "$_plg" ] && command -v python3 >/dev/null 2>&1 && command -v "${FLEET_INSTALL_CLAUDE:-claude}" >/dev/null 2>&1; then
+if [ -z "$_claude_off" ] && [ -f "$_plg" ] && command -v python3 >/dev/null 2>&1 && command -v "${FLEET_INSTALL_CLAUDE:-claude}" >/dev/null 2>&1; then
   _pline="$(python3 "$_plg" doctor --root "$(dirname "$0")/.." 2>/dev/null)"; _prc=$?
   # the Codex side (issue #3123, T589): installed natively or not, and what not carried
   if [ "$_prc" -le 1 ] && [ -f "$(dirname "$0")/fleet-codex-plugins.py" ]; then
@@ -2841,6 +2851,7 @@ fi
 # Same answer, same cache as fleet-lib.sh's fleet_claude_has_agent_flag (this
 # /bin/sh doctor cannot source it) — KEEP IN SYNC.
 _cb=$(command -v claude 2>/dev/null) || { [ -x "$HOME/.local/bin/claude" ] && _cb="$HOME/.local/bin/claude"; } || _cb=''
+[ -z "$_claude_off" ] || _cb=''   # the refusal is no Claude Code to ask
 if [ -n "$_cb" ]; then
   _mt=$(stat -c %Y "$_cb" 2>/dev/null || stat -f %m "$_cb" 2>/dev/null) || _mt=0
   _ck=$(printf '%s %s' "$_cb" "$_mt" | cksum | awk '{print $1}')

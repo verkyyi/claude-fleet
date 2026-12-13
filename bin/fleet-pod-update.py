@@ -96,6 +96,10 @@ def _load(name, file):
 
 
 rv = _load("fleet_release_verify", "fleet-release-verify.py")
+try:
+    er = _load("fleet_exec_region", "fleet_exec_region.py")
+except OSError:  # this file without its sibling (an older image's tree): nothing refused, as before
+    er = None
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 PARTIAL_RE = re.compile(r"^[0-9a-f]{40}(\.(seed-)?partial)+$")
@@ -104,6 +108,11 @@ ART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$")
 TMPL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+{}-]{0,127}$")   # release.json's artifact templates
 VER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}$")
 TOOLS = ("claude", "codex", "tmux")
+# a tool this pod never runs (fleet_exec_region.refused_tools: a Codex-only pod
+# starts no Claude, #5944) is never fetched; its tools/bin name links to the
+# signed tree's refusal instead, so `claude` there says why — a release without
+# that file leaves the name absent
+REFUSED_STUB = {"claude": os.path.join("bin", "fleet-claude-refused.sh")}
 STAGED = os.path.join(".release", "staged.json")
 REPORT_MAX = 64 * 1024
 SAY_EVERY = 10      # s: a verify wait's unchanged line is logged at most this often (the loop ticks each second)
@@ -250,12 +259,13 @@ def copy_file(src, dst):
     os.replace(tmp, dst)
 
 
-def mirror(src, dst):
+def mirror(src, dst, skip=()):
     """Make <dst> a copy of the tree <src> (links kept as links), keeping what an
     earlier, cut-short run already copied: a file of the same size and mtime is not
     copied again; anything <src> lacks is removed. -> bytes copied. The copy is
     still verified whole afterwards (install), so «same size and mtime» only
-    decides what to skip, never what to trust."""
+    decides what to skip, never what to trust. <skip>: relative paths not copied
+    (and removed from <dst>) — a tool this pod never runs."""
     copied = 0
     want = set()
     os.makedirs(dst, exist_ok=True)
@@ -265,6 +275,8 @@ def mirror(src, dst):
         for n in dirs + files:
             s_ = os.path.join(top, n)
             rel = os.path.normpath(os.path.join(r, n))
+            if rel in skip:
+                continue
             want.add(rel)
             d_ = os.path.join(dst, rel)
             if os.path.islink(s_):
@@ -471,10 +483,41 @@ def check_spec(spec):
     return c
 
 
-def wanted_bins(comps):
-    """[(binary path under the release, artifact name, tool or '')]"""
+def skipped_tools():
+    """the release's tools this pod never runs: what it does not fetch, stage or
+    check (FLEET_EXEC_REGION, the sidecar's env — render.py). () = every tool."""
+    return tuple(t for t in er.refused_tools() if t in TOOLS) if er else ()
+
+
+def skipped_artifacts(comps, skip):
+    """the artifact names of the skipped tools (and their helpers)"""
+    out = set()
+    for t in skip:
+        x = comps.get(t) or {}
+        v = str(x.get("version", ""))
+        out.add(artifact_name(str(x.get("artifact", "")), v))
+        out |= {artifact_name(str(a), v) for a in (x.get("helpers") or {}).values()}
+    return out
+
+
+def stub_links(d, skip):
+    """[(tools/bin/<tool>, relative target)] of the skipped tools whose refusal
+    the release at <d> carries"""
+    out = []
+    for t in skip:
+        stub = REFUSED_STUB.get(t)
+        if stub and os.path.isfile(os.path.join(d, stub)) and not os.path.islink(os.path.join(d, stub)):
+            out.append((os.path.join("tools", "bin", t), os.path.join("..", "..", stub)))
+    return out
+
+
+def wanted_bins(comps, skip=()):
+    """[(binary path under the release, artifact name, tool or '')] — without the
+    skipped tools (skipped_tools)"""
     out = [(os.path.join("bin", "ccquota"), artifact_name(comps["ccquota"]["artifact"]), "")]
     for t in TOOLS:
+        if t in skip:
+            continue
         v = comps[t]["version"]
         out.append((os.path.join("tools", "bin", t), artifact_name(comps[t]["artifact"], v), t))
         for h, a in sorted((comps[t].get("helpers") or {}).items()):
@@ -490,6 +533,7 @@ class Updater(object):
         self.st = read_json(p.file, {}) or {}
         for k, v in (("phase", "idle"), ("skip", {}), ("failed", {}), ("retired", {}), ("history", [])):
             self.st.setdefault(k, v)
+        self.skip = skipped_tools()
 
     def save(self):
         write_json(self.p.file, self.st)
@@ -538,7 +582,7 @@ class Updater(object):
         paths = [(os.path.join(d, ".release", "artifacts", n), h) for n, h in arts.items()]
         try:
             paths += [(os.path.join(d, rel), arts.get(name)) for rel, name, _ in
-                      wanted_bins(check_spec(read_json(os.path.join(d, "release.json"), None)))]
+                      wanted_bins(check_spec(read_json(os.path.join(d, "release.json"), None)), self.skip)]
         except StageError:
             pass
         out = {}
@@ -646,7 +690,7 @@ class Updater(object):
         shutil.rmtree(os.path.join(d, "tools", "bin"), ignore_errors=True)
         os.makedirs(os.path.join(d, "tools", "bin"))
         tool_dirs = {}   # tool -> its binary's directory (wanted_bins lists a tool before its helpers)
-        for rel, name, tool in wanted_bins(comps):
+        for rel, name, tool in wanted_bins(comps, self.skip):
             a = arts.get(name)
             src = os.path.join(d, ".release", "artifacts", name)
             if a is None or not os.path.isfile(src):
@@ -675,6 +719,10 @@ class Updater(object):
             swap_link(dst, os.path.relpath(tbin, os.path.dirname(dst)))
             if os.path.basename(rel) == tool:
                 got[tool] = comps[tool]["version"]
+        for rel, target in stub_links(d, self.skip):
+            swap_link(os.path.join(d, rel), target)
+        if self.skip:
+            got["skipped"] = list(self.skip)
         # the bytecode, made here by the runtime's owner: the login cannot write it
         run([sys.executable, "-I", "-m", "compileall", "-q", os.path.join(d, "bin")], timeout=300)
         got["at"] = now()
@@ -697,9 +745,16 @@ class Updater(object):
         os.makedirs(self.p.fetch_cache, exist_ok=True)
         self.seed_cache()
         cmd = [self.p.ccquota, "release", "fetch", "--hub", hub, "--pubkey", pin, "--artifacts", "--pinned",
-               "--platform", "-".join(platform_id()), "--cache", self.p.fetch_cache, "--progress", self.p.progress,
-               sha, dest]
-        rc, out, err = run(cmd, timeout=env_num("FLEET_POD_UPDATE_FETCH_TIMEOUT", 1500))
+               "--platform", "-".join(platform_id()), "--cache", self.p.fetch_cache, "--progress", self.p.progress]
+        # a tool this pod never runs is never downloaded (300–430 MB of Claude
+        # Code a release on a Codex-only pod); nothing skipped ⇒ the argv as before
+        skip = ["--skip", ",".join(self.skip)] if self.skip else []
+        rc, out, err = run(cmd + skip + [sha, dest], timeout=env_num("FLEET_POD_UPDATE_FETCH_TIMEOUT", 1500))
+        if rc != 0 and skip and "flag provided but not defined" in (err or ""):
+            # an image whose ccquota predates --skip: the whole pinned set, as before
+            shutil.rmtree(dest, ignore_errors=True)
+            self.log("fetch: this ccquota has no --skip — fetching every pinned artifact")
+            rc, out, err = run(cmd + [sha, dest], timeout=env_num("FLEET_POD_UPDATE_FETCH_TIMEOUT", 1500))
         if rc != 0:
             shutil.rmtree(dest, ignore_errors=True)
             raise StageError("fetch: %s" % ((err or out or "rc %d" % rc).strip().splitlines() or ["?"])[-1][:200])
@@ -746,6 +801,16 @@ class Updater(object):
         return got
 
     # -- the image's seed
+    def seed_skip(self, img):
+        """the seed's files of the tools this pod never runs: not copied onto the disk"""
+        if not self.skip:
+            return set()
+        try:
+            comps = check_spec(read_json(os.path.join(self.p.seed, img, "release.json"), None))
+        except StageError:
+            return set()
+        return {os.path.join(".release", "artifacts", n) for n in skipped_artifacts(comps, self.skip)}
+
     def seed(self):
         """-> a word, or None when the seed is not taken."""
         img = link_sha(os.path.join(self.p.seed, "current"))
@@ -773,7 +838,7 @@ class Updater(object):
             # a restarted container (OOM, a node's reboot) goes on from what the
             # last one copied, never from zero (#5813)
             resumed = os.path.isdir(part)
-            n = mirror(os.path.join(self.p.seed, img), part)
+            n = mirror(os.path.join(self.p.seed, img), part, self.seed_skip(img))
             if resumed:
                 self.log("seed: %s resumed, %d MB still to copy" % (img[:12], n >> 20))
             try:
@@ -1032,7 +1097,11 @@ class Updater(object):
             return [str(e)]
         arts = {a["name"]: a["sha256"] for a in m.get("artifacts") or []}
         expect = {f["path"] for f in m.get("files") or []}
-        for rel, name, tool in wanted_bins(comps):
+        for rel, target in stub_links(d, self.skip):
+            if not os.path.islink(os.path.join(d, rel)) or os.readlink(os.path.join(d, rel)) != target:
+                bad.append("%s: not the link to %s" % (rel, target))
+            expect.add(rel)
+        for rel, name, tool in wanted_bins(comps, self.skip):
             full = os.path.join(d, rel)
             if tool and not os.path.islink(full):
                 bad.append("%s: not a link into the tools cache" % rel)

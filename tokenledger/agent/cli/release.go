@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/release"
 )
@@ -18,7 +19,7 @@ import (
 // runRelease is `ccquota release` (claude-fleet#2335): a machine's side of the
 // hub's node releases — fetch one, verify one, and the operator's keygen.
 //
-//	ccquota release fetch  --hub URL --pubkey FILE [--artifacts [--pinned] [--cache DIR] [--progress FILE]] <sha|stable> <dest>
+//	ccquota release fetch  --hub URL --pubkey FILE [--artifacts [--pinned [--skip C,…]] [--cache DIR] [--progress FILE]] <sha|stable> <dest>
 //	ccquota release verify --hub URL --pubkey FILE <sha|stable>   (the hub's copy)
 //	ccquota release verify --pubkey FILE --dir <dest>             (an installed one)
 //	ccquota release keygen --out FILE                             (the hub's key)
@@ -76,6 +77,7 @@ func runReleaseFetch(args []string) error {
 	arts := fs.Bool("artifacts", false, "also fetch every binary / installer")
 	pinned := fs.Bool("pinned", false, "with --artifacts: only those release.json pins for --platform")
 	plat := fs.String("platform", runtime.GOOS+"-"+runtime.GOARCH, "the <os>-<arch> --pinned expands for")
+	skip := fs.String("skip", "", "with --pinned: release.json components (comma-separated) whose files are not fetched")
 	cache := fs.String("cache", "", "keep (and resume) artifacts here as <sha256>; default <dest>.dl, removed once whole")
 	stall := fs.Duration("stall", release.DefaultStall, "cut a response that sends no byte this long")
 	progress := fs.String("progress", "", "write progress lines to FILE (- = stderr)")
@@ -90,6 +92,13 @@ func runReleaseFetch(args []string) error {
 	f.Cache, f.Stall = *cache, *stall
 	if *pinned {
 		f.Platforms = []string{*plat}
+		for _, c := range strings.Split(*skip, ",") {
+			if c = strings.TrimSpace(c); c != "" {
+				f.Skip = append(f.Skip, c)
+			}
+		}
+	} else if *skip != "" {
+		return errors.New("--skip needs --pinned: only release.json's pins name a component")
 	}
 	switch *progress {
 	case "":

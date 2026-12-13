@@ -1181,6 +1181,26 @@ class V_PodSidecar(Sandbox):
         self.assertNotIn("pod-update", r.stdout)
 
 
+    def test_codex_only_pod_no_claude_is_not_broken(self):
+        """A Codex-only pod (FLEET_EXEC_REGION=cn-codex) fetched no Claude Code
+        (fleet-pod-update.py skipped_tools): its health report — this doctor, the
+        sidecar's rollback gate — does not call that a FAIL, and the beat neither
+        pins nor reads a claude version. No region: a missing claude still FAILs."""
+        self.staged(V1)
+        self.move(V1)
+        self.daemon_on(V1)            # staged with an empty tools/bin: no claude there
+        nodev = os.path.join(self.d, "no-devnet.env")
+        r = self.cmd("doctor", FLEET_EXEC_REGION="cn-codex", FLEET_DEVNET_ENV=nodev)
+        self.assertRegex(r.stdout, r"PASS\s+claude .*not on this machine .*runs Codex only")
+        self.assertNotRegex(r.stdout, r"FAIL\s+claude")
+        v = json.loads(self.cmd("versions", "--json", FLEET_EXEC_REGION="cn-codex", FLEET_DEVNET_ENV=nodev).stdout)
+        self.assertNotIn("claude", v.get("want", {}))
+        self.assertNotIn("claude", v.get("actual", {}))
+        self.assertIn("codex", v.get("actual", {}))
+        for region in ("", "cn"):
+            r = self.cmd("doctor", FLEET_EXEC_REGION=region, FLEET_DEVNET_ENV=nodev)
+            self.assertRegex(r.stdout, r"FAIL\s+claude", region)
+
 class H_ReleaseJson(Sandbox):
     def test_validator(self):
         r = self.cmd("check-release", os.path.join(REPO, "release.json"))

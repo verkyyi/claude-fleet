@@ -760,14 +760,19 @@ POD_UPDATE_PATH = ('%s/current/tools/bin:%s/current/bin:/usr/local/sbin:/usr/loc
 POD_UPDATE_EPHEMERAL = {'requests': '16Mi', 'limits': '256Mi'}
 
 
-def pod_update_container(image, hub, hub_internal=''):
-    """The updater sidecar of a person's pod (see POD_RUNTIME above)."""
+def pod_update_container(image, hub, hub_internal='', exec_region=''):
+    """The updater sidecar of a person's pod (see POD_RUNTIME above).
+    `exec_region` (the pod's, pod_placement): the sidecar fetches no binary of an
+    agent the region never starts (cn-codex: no Claude Code, fleet-pod-update.py
+    skipped_tools); '' = no env added, byte for byte."""
     env = [{'name': 'FLEET_HUB_URL', 'value': hub},
            {'name': 'FLEET_POD_UPDATE_ROOT', 'value': POD_RUNTIME},
            {'name': 'FLEET_POD_UPDATE_STATE', 'value': POD_UPDATE_STATE},
            {'name': 'FLEET_POD_UPDATE_REPORT', 'value': POD_REPORT},
            {'name': 'TMPDIR', 'value': POD_UPDATE_STATE + '/tmp'},
            {'name': 'HOME', 'value': POD_UPDATE_STATE}] + hub_internal_env(hub_internal)
+    if exec_region:
+        env.append({'name': 'FLEET_EXEC_REGION', 'value': exec_region})
     return {
         'name': 'pod-update', 'image': image, 'restartPolicy': 'Always',
         'command': ['/usr/bin/python3', '-I', POD_UPDATE_SCRIPT, 'run'],
@@ -949,7 +954,7 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                       'imagePullSecrets': [{'name': n} for n in pull_secrets],
                       'initContainers': [egress_guard(image, dns, blocked, metadata, allow, egress_closed,
                                                       tmp_sticky=True), etc]
-                                        + ([pod_update_container(image, hub, hub_internal)] if sidecar else []),
+                                        + ([pod_update_container(image, hub, hub_internal, exec_region)] if sidecar else []),
                       'containers': [fleet, sshd],
                       'volumes': [{'name': 'data', 'persistentVolumeClaim': {'claimName': name}},
                                   # 0440 with fsGroup: the login reads its machine join code

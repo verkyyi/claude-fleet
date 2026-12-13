@@ -19,6 +19,18 @@ var DefaultPlatforms = []string{"darwin-arm64"}
 // carry for a managed machine to install it (claude-fleet#2631). The expansion
 // is fleet-node-update.py's artifact_name.
 func Pinned(releaseJSON []byte, platforms []string) ([]string, error) {
+	return PinnedSkip(releaseJSON, platforms, nil)
+}
+
+// PinnedSkip is Pinned without the components named in skip (their artifact and
+// every helper): a machine that never runs one — a Codex-only pod starts no
+// Claude (claude-fleet: FLEET_EXEC_REGION=cn-codex) — fetches none of its files.
+// A name release.json does not carry is simply nothing to skip.
+func PinnedSkip(releaseJSON []byte, platforms []string, skip []string) ([]string, error) {
+	drop := map[string]bool{}
+	for _, s := range skip {
+		drop[s] = true
+	}
 	var spec struct {
 		Components map[string]struct {
 			Version  string `json:"version"`
@@ -37,7 +49,10 @@ func Pinned(releaseJSON []byte, platforms []string) ([]string, error) {
 		if !ok || osn == "" || arch == "" {
 			return nil, fmt.Errorf("platform %q: want <os>-<arch>", p)
 		}
-		for _, c := range spec.Components {
+		for name, c := range spec.Components {
+			if drop[name] {
+				continue
+			}
 			r := strings.NewReplacer("{version}", c.Version, "{os}", osn, "{arch}", arch)
 			tmpls := make([]string, 0, 1+len(c.Helpers))
 			if c.Artifact != "" {
