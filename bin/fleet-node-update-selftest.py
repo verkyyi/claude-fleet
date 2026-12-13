@@ -1095,6 +1095,41 @@ class V_PodSidecar(Sandbox):
         r = self.cmd("pod-report", FLEET_NODE_UPDATE_OWNER="image")
         self.assertEqual(r.returncode, 2)
 
+    def test_follow_relinks_account(self):
+        """The container linked ~/.local/bin/codex once, at its start, against the
+        release it started on (activate). A release the sidecar moves in place
+        whose account target differs — a bare-agent pod's codex → bin/pod-agent/codex
+        (#5959) — reaches the link at the next follow, not the next restart."""
+        self.staged(V1)
+        self.staged(V2)
+        shim = os.path.join(self.root, V2, "bin", "pod-agent", "codex")
+        os.makedirs(os.path.dirname(shim))
+        wx(shim, "#!/bin/sh\nexit 0\n")
+        self.move(V1)
+        self.daemon_on(V1)
+        link = os.path.join(self.home, ".local", "bin", "codex")
+        os.makedirs(os.path.dirname(link))
+        os.symlink(os.path.join(self.root, "current", "tools", "bin", "codex"), link)   # activate's, on V1
+        nodev = os.path.join(self.d, "no-devnet.env")
+        sc = dict(FLEET_NODE_UPDATE_OWNER="sidecar", HOME=self.home, FLEET_EXEC_REGION="cn-codex",
+                  FLEET_DEVNET_ENV=nodev)
+        r = self.cmd("pod-follow", **sc)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(os.readlink(link), os.path.join(self.root, "current", "tools", "bin", "codex"),
+                         "no shim in V1: the release's binary")
+        self.move(V2)                       # the sidecar's switch; the container keeps running
+        r = self.cmd("pod-follow", **sc)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(os.readlink(link), os.path.join(self.root, "current", "bin", "pod-agent", "codex"),
+                         "the switch left ~/.local/bin/codex on the raw binary until a restart")
+        # an own install at the link's place: left, said, never the follow's failure
+        os.remove(link)
+        wx(link, "#!/bin/sh\nexit 0\n")
+        r = self.cmd("pod-follow", **sc)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(os.path.islink(link))
+        self.assertIn("its own install", r.stderr)
+
     def test_image_behind(self):
         """versions --json (the beat): the sidecar's record as `update`, and
         `image` — the image's seed and whether it disagrees with the runtime on
@@ -2306,6 +2341,7 @@ DRILLS = {
     "--drill-pod-sidecar": ["V_PodSidecar"],
     # pod-image-stale-sidecar: the beat's image reading
     "--drill-pod-image": ["V_PodSidecar.test_image_behind"],
+    "--drill-pod-relink": ["V_PodSidecar.test_follow_relinks_account"],
     "--drill-pod-mcp-pin": ["V_PodSidecar.test_image_soft_pins"],
 }
 

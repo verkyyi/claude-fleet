@@ -2978,7 +2978,15 @@ def pod_follow(p):
     ~/.claude/fleet onto <root>/current and that release's apply, once per move
     of what its apply reads (#4670's rule: the release's home inputs hash). The
     first time on the sidecar's runtime it comes from the image-owned layout's
-    own copy (POD_OLD_ROOT), which goes once nothing stands on it."""
+    own copy (POD_OLD_ROOT), which goes once nothing stands on it.
+
+    Each follow also runs link-account for this login: the container ran it
+    once, at its start (fleet-node-linux.py activate), against the release it
+    started on — so a release the sidecar moved in place whose account_target
+    differs (#5959: a bare-agent pod's ~/.local/bin/codex → bin/pod-agent/codex)
+    never reached the link until the container restarted. link_account is
+    idempotent (a link already right is not touched); a note it leaves (an own
+    install at the link's place) is said, never this task's failure."""
     cur = link_sha(p.current)
     if not cur:
         print("pod-follow: no %s yet" % p.current, file=sys.stderr)
@@ -2999,6 +3007,13 @@ def pod_follow(p):
         if rc == 0:
             rec.update(sha=cur, applied=want, at=now())
     write_json(rec_f, rec)
+    if rc == 0:
+        try:
+            login = pwd.getpwuid(os.geteuid()).pw_name
+        except KeyError:
+            login = os.environ.get("USER") or ""
+        if login and link_account(login) != 0:
+            print("pod-follow: link-account left a note (above)", file=sys.stderr)
     old = env("FLEET_POD_OLD_ROOT", POD_OLD_ROOT)
     if rc == 0 and pointed(live, p.root) and os.path.realpath(old) != os.path.realpath(p.root) \
             and os.path.isdir(old) and not os.path.islink(old):
