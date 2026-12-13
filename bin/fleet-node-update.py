@@ -198,6 +198,10 @@ except ImportError:  # a copy of this file alone (a sandbox, an older tree): not
         @staticmethod
         def refused(agent):
             return None
+
+        @staticmethod
+        def bare_agent(agent):
+            return False
 _spec = importlib.util.spec_from_file_location("fleet_node_supervisor", os.path.join(HERE, "fleet-node-supervisor.py"))
 fns = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fns)
@@ -315,6 +319,23 @@ def helpers(comps, tool):
     #3017: codex runs every shell command through codex-code-mode-host, found
     next to the path codex was started from, never next to its link's target)."""
     return sorted((comps[tool].get("helpers") or {}).items())
+
+
+def account_target(root, tool):
+    """Where <login>'s ~/.local/bin/<tool> points: the release's binary — or, on a
+    person's own pod that hands this agent a pass outside any session
+    (fleet_exec_region.bare_agent: FLEET_EXEC_REGION=cn-codex, FLEET_POD_BARE_AGENTS),
+    the release's bin/pod-agent/<tool> (bin/fleet-codex-bare.sh), so a shell whose
+    PATH puts ~/.local/bin first (fleet-login-bootstrap.sh's ~/.zshrc line, issue
+    #1191) reaches the shim as /usr/local/bin/<tool> does. A fleet session still
+    runs the binary: fleet-codex.sh puts the release's tools/bin first. A Mac has
+    no devnet file and the login's run carries no such variable: never there (and
+    the hub refuses a pass to any machine that is not a person's own pod)."""
+    cur = os.path.join(root, "current")
+    shim = os.path.join(cur, "bin", "pod-agent", tool)
+    if er.bare_agent(tool) and os.path.isfile(shim):
+        return shim
+    return os.path.join(cur, "tools", "bin", tool)
 
 
 def account_helper(tool, name):
@@ -2159,7 +2180,7 @@ def doctor_rows(p):
         if why or ident is None:
             continue
         drift = [t for t, rel in sorted(ACCOUNT_LINKS.items()) if t not in off
-                 and os.path.realpath(os.path.join(ident[2], rel)) != os.path.realpath(os.path.join(p.current, "tools", "bin", t))]
+                 and os.path.realpath(os.path.join(ident[2], rel)) != os.path.realpath(account_target(p.root, t))]
         # each helper beside its tool's link (issue #3017), when the tool there is the release's
         drift += [h for t in sorted(ACCOUNT_LINKS) if t not in drift and t not in off for h, _ in helpers(spec["components"], t)
                   if os.path.realpath(os.path.join(ident[2], account_helper(t, h)))
@@ -2590,7 +2611,8 @@ def versions_line(p):
 # --------------------------------------------------------------- link-account ---
 def link_account(login):
     """Run AS <login>: ~/.local/bin/{claude,codex} and the vendor tmux → the
-    release's. A regular file is the account's own install: left, reported."""
+    release's (codex on a bare-agent pod → its shim: account_target). A regular
+    file is the account's own install: left, reported."""
     root = env("FLEET_NODE_ROOT", fns.DEFAULT_ROOT)
     home = os.environ.get("HOME") or os.path.expanduser("~")
     bad = []
@@ -2600,7 +2622,7 @@ def link_account(login):
         comps = None
     for tool, rel in sorted(ACCOUNT_LINKS.items()):
         dst = os.path.join(home, rel)
-        want = os.path.join(root, "current", "tools", "bin", tool)
+        want = account_target(root, tool)
         if os.path.lexists(dst) and not os.path.islink(dst):
             bad.append("%s is a file (its own install), left" % rel)
             continue

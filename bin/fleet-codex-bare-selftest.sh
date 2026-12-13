@@ -26,6 +26,12 @@
 #      next run revokes that pass
 #   R  a pass near its end mid-run is renewed by the pod's proxy: the central proxy
 #      sees the renewed pass
+#   L  ~/.local/bin first on PATH (fleet-login-bootstrap.sh's ~/.zshrc line, or a
+#      ~/.zshenv of the person's own): fleet-node-update.py link-account points
+#      ~/.local/bin/codex at the shim on a Codex-only pod, so a plain `codex` in an
+#      interactive zsh still gets a pass; on any other machine at the release's
+#      binary, as before; a session through that link still runs the binary;
+#      `codex mcp list` (the launcher's config read) needs no pass
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 SB=$(mktemp -d /tmp/cbs.XXXXXX)   # short: the proxy's ctl.sock must fit a unix socket path
@@ -239,6 +245,46 @@ run r "$SHIM" FLEET_EXEC_REGION=cn-codex -- hello
 rm -f "$SB/near-end"
 check "R: the proxy renewed it with the hub" 1 "$(hits 'POST /v1/fleet/session-cred/renew')"
 check "R: the central proxy saw the renewed pass" "Bearer $(cat "$SB/renewed" 2>/dev/null)" "$(resp auth)"
+
+# ── L: ~/.local/bin first — the login's account link ─────────────────────────
+NR="$SB/noderoot"; LH="$SB/lhome"
+mkdir -p "$NR" "$LH" && ln -s "$SB/rel" "$NR/current"
+printf 'FLEET_EXEC_REGION=cn-codex\n' > "$SB/devnet-cnx.env"
+link() { # <devnet file> — link-account as the login would run it
+  env -u FLEET_EXEC_REGION -u FLEET_POD_BARE_AGENTS HOME="$LH" FLEET_NODE_ROOT="$NR" FLEET_DEVNET_ENV="$1" \
+    python3 -I "$BIN/fleet-node-update.py" link-account "$(id -un)" >"$SB/out/link.log" 2>&1
+}
+link /dev/null
+check "L: not such a pod: ~/.local/bin/codex → the release's binary, as before" "$NR/current/tools/bin/codex" "$(readlink "$LH/.local/bin/codex")"
+link "$SB/devnet-cnx.env"
+check "L: a Codex-only pod: ~/.local/bin/codex → the shim" "$NR/current/bin/pod-agent/codex" "$(readlink "$LH/.local/bin/codex")"
+check "L: … claude still → the release's binary" "$NR/current/tools/bin/claude" "$(readlink "$LH/.local/bin/claude")"
+bash "$BIN/fleet-login-bootstrap.sh" --print-path-line > "$LH/.zshrc"
+cp "$LH/.zshrc" "$SB/pathline"
+cat > "$SB/izsh" <<EOF
+#!/bin/bash
+# an interactive login shell of the person's: the image puts the shim first
+# (/usr/local/bin), then ~/.zshrc puts ~/.local/bin before it
+export HOME="$LH" ZDOTDIR="$LH" PATH="$SB/usr-local-bin:\$PATH"
+if command -v zsh >/dev/null 2>&1; then exec zsh -i -c 'codex "\$@"' codex "\$@"; fi
+exec bash --rcfile "$LH/.zshrc" -i -c 'codex "\$@"' codex "\$@"
+EOF
+chmod +x "$SB/izsh"
+run l "$SB/izsh" FLEET_EXEC_REGION=cn-codex -- exec "say hi"
+case "$(envv PATH)" in "$LH/.local/bin:"*) pass "L: the shell put ~/.local/bin first" ;; *) fail "L: PATH=$(envv PATH)" ;; esac
+case "$(envv FLEET_CODEX_SESSION_CRED)" in fcp-h2.*) pass "L: plain codex in an interactive zsh: a pass, no sign-in screen" ;; *) fail "L: interactive zsh ran Codex with no pass ($(cat "$OUT/stderr" 2>/dev/null | tail -n 2))" ;; esac
+check "L: … the request reached the central proxy" "/central/v1/proxy/codex/responses" "$(resp path)"
+if command -v zsh >/dev/null 2>&1; then
+  rm -f "$LH/.zshrc"; cp "$SB/pathline" "$LH/.zshenv"
+  run l2 env FLEET_EXEC_REGION=cn-codex HOME="$LH" ZDOTDIR="$LH" PATH="$SB/usr-local-bin:$PATH" zsh -c 'codex hello'
+  case "$(envv FLEET_CODEX_SESSION_CRED)" in fcp-h2.*) pass "L: ~/.zshenv puts ~/.local/bin first: still a pass" ;; *) fail "L: ~/.zshenv: no pass ($(tail -n 2 "$OUT/stderr" 2>/dev/null))" ;; esac
+fi
+n0=$(hits session-cred/pod)
+run l3 "$LH/.local/bin/codex" FLEET_EXEC_REGION=cn-codex FLEET_CODEX_LAUNCHER_PID=1 -- hello
+check "L: a session through the link: the binary, the argv untouched" "hello" "$(cat "$OUT/argv")"
+run l4 "$LH/.local/bin/codex" FLEET_EXEC_REGION=cn-codex -- -c x=1 mcp list --json
+check "L: codex mcp list: passed through" "-c|x=1|mcp|list|--json" "$(paste -sd'|' - < "$OUT/argv")"
+check "L: … nothing asked of the hub" "$n0" "$(hits session-cred/pod)"
 
 [ "$FAIL" = 0 ] && echo "fleet-codex-bare-selftest: all passed" || echo "fleet-codex-bare-selftest: FAILED"
 exit "$FAIL"

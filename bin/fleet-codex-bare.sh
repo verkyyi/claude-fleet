@@ -32,7 +32,8 @@
 # own pass wins: FLEET_CRED_SID / FLEET_WORKER_CRED / FLEET_CODEX_SESSION_CRED in
 # the environment), on any machine that is not such a pod (every Mac, every shared
 # machine — byte for byte as before), --version / --help /
-# login / logout / completion, and FLEET_RAW_AGENT=1 (the person's deliberate own
+# login / logout / completion / mcp / debug / features / sandbox / help (after any
+# global options), and FLEET_RAW_AGENT=1 (the person's deliberate own
 # login).
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -90,7 +91,19 @@ bare_agent_here() {
 # run's own shell starts mints its own, as any bare run)
 [ -n "${FLEET_CODEX_SESSION_CRED:-}" ] && [ -z "${FLEET_CODEX_BARE_SID:-}" ] && pass_through "$@"
 bare_agent_here codex || pass_through "$@"
-case "${1:-}" in --version|-V|--help|-h|login|logout|completion) pass_through "$@" ;; esac
+case "${1:-}" in --version|-V|--help|-h) pass_through "$@" ;; esac
+# the subcommand after any global options: those that reach no model (a sign-in of
+# the person's own, a config listing, a debug read the launcher makes) need no pass
+sub=''; skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in
+    -c|--config|-p|--profile|-C|--cd|-m|--model|-s|--sandbox|-a|--ask-for-approval|-i|--image|--enable|--disable|--add-dir|--remote|--local-provider) skip=1 ;;
+    -*) ;;
+    *) sub="$a"; break ;;
+  esac
+done
+case "$sub" in login|logout|completion|mcp|mcp-server|debug|features|sandbox|help) pass_through "$@" ;; esac
 REAL=$(real_codex) || { say 'the release has no Codex binary here — not starting'; exit 127; }
 
 CONF="${FLEET_CONF_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/claude-fleet}"
