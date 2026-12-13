@@ -242,6 +242,58 @@ class CodexBusy(unittest.TestCase):
             self.argv[103].append('--job')
             self.assertEqual(self.busy(), [103])
 
+    def installed_fetch_off_path(self):
+        # The scheduled run's own probe: a daemon whose PATH lacks the uv tool bin
+        # dir mcp-fetch.sh found (~/.local/bin, `uv tool dir --bin`) — the lookup
+        # misses, the process itself still says which configured server it is.
+        self.config['service'] = dict(command='bash', args=[
+            '-lc', 'exec "$HOME/.claude/fleet/bin/mcp-fetch.sh"'])
+        env = (self.root / 'uv-tools/mcp-server-fetch').resolve()
+        (env / 'bin').mkdir(parents=True)
+        (env / 'pyvenv.cfg').touch()
+        base = self.root / 'base/bin/python3.12'; base.parent.mkdir(parents=True); base.touch()
+        py = env / 'bin/python'; py.symlink_to(base)
+        entry = env / 'bin/mcp-server-fetch'; entry.touch()
+        shim = self.root / 'local-bin/mcp-server-fetch'; shim.parent.mkdir(); shim.symlink_to(entry)
+        self.rows[103] = (102, 'python3.12')
+        self.argv[103] = [str(py), str(shim)]
+        self.exes[103] = base.resolve()
+        return env, base
+
+    def test_installed_fetch_off_the_verifier_path_is_not_work(self):
+        env, base = self.installed_fetch_off_path()
+        with patch('shutil.which', return_value=None):
+            self.assertEqual(self.busy(), [])            # its only child is the MCP server
+            self.rows[104] = (102, 'sleep')               # a real job beside it is work
+            self.argv[104] = ['/bin/sleep', '600']
+            self.exes[104] = Path('/bin/sleep')
+            self.assertEqual(self.busy(), [104])
+            del self.rows[104]
+            self.argv[103].append('--job')                # not the configured argv
+            self.assertEqual(self.busy(), [103])
+            self.argv[103].pop()
+            (env / 'pyvenv.cfg').unlink()                 # not a virtual environment
+            self.assertEqual(self.busy(), [103])
+            (env / 'pyvenv.cfg').touch()
+            other = self.root / 'base/bin/python3.13'; other.touch()
+            self.exes[103] = other.resolve()              # another interpreter runs it
+            self.assertEqual(self.busy(), [103])
+            self.exes[103] = base.resolve()
+            renamed = env / 'bin/other-tool'; renamed.touch()
+            self.argv[103][1] = str(renamed)              # another entrypoint of the venv
+            self.assertEqual(self.busy(), [103])
+
+    def test_uvx_off_the_verifier_path_is_not_work(self):
+        self.config['service'] = dict(command='uvx', args=['mcp-server-fetch'])
+        uv = (self.root / 'uv'); uv.touch()
+        self.rows[103] = (102, 'uv')
+        self.argv[103] = [str(uv), 'tool', 'uvx', 'mcp-server-fetch']
+        self.exes[103] = uv.resolve()
+        with patch('shutil.which', return_value=None):
+            self.assertEqual(self.busy(), [])
+            self.argv[103][-1] = 'another-package'
+            self.assertEqual(self.busy(), [103])
+
     def npm_via_shell(self, bin_name='playwright-mcp', said="'playwright-mcp'"):
         self.config['service'] = dict(command='npx', args=['@playwright/mcp@latest'])
         package = self.root / 'node_modules/@playwright/mcp'
@@ -437,6 +489,17 @@ class NativeBusy(CodexBusy):
             self.thread['status']['type'] = 'active'
             with self.assertRaisesRegex(ValueError, 'natively idle'):
                 self.native_busy()
+
+    def test_reap_idle_with_only_mcp_children_off_the_verifier_path(self):
+        # What the schedule runner asks (busy --reap): a settled Codex turn whose
+        # only children are its MCP servers is idle; a job beside them is not.
+        self.installed_fetch_off_path()
+        with patch('shutil.which', return_value=None):
+            self.assertEqual(self.native_busy(), [])
+            self.rows[104] = (101, 'sleep')
+            self.argv[104] = ['/bin/sleep', '600']
+            self.exes[104] = Path('/bin/sleep')
+            self.assertEqual(self.native_busy(), [104])
 
     def test_native_idle_is_rechecked(self):
         self.assertEqual(self.native_busy(), [])
