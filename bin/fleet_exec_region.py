@@ -10,7 +10,7 @@ two to one answer.
   region            FLEET_EXEC_REGION, else its line in /etc/fleet-devnet.env
                     (FLEET_DEVNET_ENV); only cn / cn-codex count, anything else
                     is no region
-  refused(agent)    None, or the one sentence fleet-claude.sh refuses with
+  refused(agent)    None, or the one sentence the Claude launcher refuses with
   refused_tools()   the release.json components this machine never runs
 
 Nothing set ⇒ no region ⇒ nothing refused ⇒ every caller as before.
