@@ -160,7 +160,14 @@ st_eq "NOFILE: never past the hard limit" 300 "$low"
 newsock
 bash -c '. "$1" >/dev/null 2>&1; ulimit -Sn 256; fleet_nofile_raise; exec "$2" -S "$3" -f /dev/null new-session -d -s n "exec sleep 600"' \
   _ "$BIN/fleet-lib.sh" "$T" "$S" || st_fail "NOFILE: cannot start the raised server"
-st_eq "NOFILE: the server's own child sees the raised limit" "$want" "$("$T" -S "$S" run-shell 'ulimit -Sn' | tail -1)"
+srvlim() {   # the limit of the server on socket $1 — the doctor's own two reads
+  local pid n=''
+  pid=$("$T" -S "$1" display-message -p '#{pid}' 2>/dev/null)
+  [ -n "$pid" ] && [ -r "/proc/$pid/limits" ] && n=$(sed -n 's/^Max open files  *\([0-9a-z]*\).*/\1/p' "/proc/$pid/limits")
+  [ -n "$n" ] || n=$("$T" -S "$1" run-shell 'ulimit -Sn' 2>/dev/null | tail -1)
+  printf '%s' "$n"
+}
+st_eq "NOFILE: the server's own child sees the raised limit" "$want" "$(srvlim "$S")"
 RAISED=$S
 grep -q 'fleet_nofile_raise' <(sed -n '/^fleet_server_new_session()/,/^}/p' "$BIN/fleet-lib.sh") \
   || st_fail "NOFILE: fleet_server_new_session no longer raises the limit before starting a server"

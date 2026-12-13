@@ -1141,12 +1141,15 @@ fi
 # before the command runs and paints "'… fleet-window-reap.sh …' returned 1" over
 # the pane. New servers start at FLEET_TMUX_NOFILE (fleet-launchd-tmux.py, fleet_server_new_session);
 # a live one keeps what it started with until it is restarted — never done here.
-# The limit is read by the server's own child (run-shell), so it is the server's.
+# The limit is the server's own: /proc/<pid>/limits on Linux, else read by the
+# server's own child (run-shell; tmux 3.4 prints nothing back there, Linux has /proc).
 if [ -f "$(dirname "$0")/fleet-lib.sh" ] && command -v tmux >/dev/null 2>&1; then
   _nf_out=$(FLEET_CONF_DIR="$conf_dir" bash -c '. "$1" >/dev/null 2>&1
     for s in $(fleet_sockets); do
       tmux -L "$s" -N show-options -s exit-empty >/dev/null 2>&1 || continue
-      n=$(tmux -L "$s" -N run-shell "ulimit -Sn" 2>/dev/null | tail -1)
+      n=""; pid=$(tmux -L "$s" -N display-message -p "#{pid}" 2>/dev/null)
+      [ -n "$pid" ] && [ -r "/proc/$pid/limits" ] && n=$(sed -n "s/^Max open files  *\([0-9a-z]*\).*/\1/p" "/proc/$pid/limits")
+      [ -n "$n" ] || n=$(tmux -L "$s" -N run-shell "ulimit -Sn" 2>/dev/null | tail -1)
       printf "%s %s\n" "$s" "${n:-?}"
     done' _ "$(dirname "$0")/fleet-lib.sh" 2>/dev/null)
   if [ -n "$_nf_out" ]; then

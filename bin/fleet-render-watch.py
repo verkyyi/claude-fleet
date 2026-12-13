@@ -249,7 +249,7 @@ def wait(sockets, interval, timeout=FALLBACK, since_frame=None,
                 os.close(owner_fd)
 
 
-NOFILE = 65536  # fleet-lib.sh FLEET_TMUX_NOFILE
+NOFILE = 65536  # the same number as fleet-lib.sh's tmux server limit
 
 
 def raise_nofile():
