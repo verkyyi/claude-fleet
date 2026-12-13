@@ -43,7 +43,10 @@ import (
 //     only reads it. First ONE canary — an idle pod, never one with work
 //     running; of those the one whose own sidecar spread starts it soonest
 //     (podSpreadShare) — and nobody else until the canary reads B and its node is heard
-//     (or it has read B for podChannelCanarySettle). A canary not on B within
+//     (or it has read B for podChannelCanarySettle). A pod already reading B
+//     by another road (admitted asleep and woken on it, restarted onto it,
+//     there before the picked canary) stands in for the canary the same way
+//     (onTargetStandIn; BREAK-IT pod-channel-canary-other-road). A canary not on B within
 //     podChannelSwitchWait stops the wave: the operator is told once, everyone
 //     else stays where they are until the channel moves again. Then waves:
 //     at most fleet.pod_switch_slots (default 2) pods per cluster node
@@ -509,6 +512,28 @@ func (s *Server) podWaveStep(rec *podChannelRec, pods []podChannelPod, slots int
 	case waveStopped:
 		return admitted
 	case waveCanary:
+		// a pod already on the target by another road — admitted asleep or
+		// waking and woken on it, restarted onto it — proves the release as a
+		// canary would: it stands in for one (a canary picked before keeps its
+		// admission and its slot). Without this the wave waited for an idle pod
+		// to admit while the proof was already there (2026-12-13: switched=1,
+		// «no idle pod for the canary yet»).
+		if c, ok := byPod[rec.Canary]; !ok || c.on != target {
+			if p, ok := onTargetStandIn(pods, target); ok {
+				instead := ""
+				if rec.Canary != "" {
+					instead = " (instead of " + rec.Canary + ")"
+				}
+				log.Printf("fleet: pod channel %s: %s is on it already — it stands in for the canary%s",
+					short(target), p.pod, instead)
+				rec.Canary, rec.CanaryOn, rec.Reason = p.pod, now.UTC(), ""
+				if at, ok := rec.Admitted[p.pod]; ok {
+					rec.CanaryAt = at
+				} else {
+					rec.CanaryAt = now.UTC()
+				}
+			}
+		}
 		if rec.Canary != "" {
 			c, ok := byPod[rec.Canary]
 			switch {
@@ -764,6 +789,23 @@ const podSpreadDefault = 900
 func podSpreadShare(pod string) int {
 	h := sha256.Sum256([]byte(pod))
 	return int(binary.BigEndian.Uint32(h[:4]) % podSpreadDefault)
+}
+
+// onTargetStandIn is a pod that already reads target, to stand in for the
+// canary: heard ones first (a heard one releases the waves at once, another
+// after podChannelCanarySettle), then by name.
+func onTargetStandIn(pods []podChannelPod, target string) (podChannelPod, bool) {
+	var best podChannelPod
+	found := false
+	for _, p := range pods {
+		if p.on != target {
+			continue
+		}
+		if !found || (p.online && !best.online) || (p.online == best.online && p.pod < best.pod) {
+			best, found = p, true
+		}
+	}
+	return best, found
 }
 
 // pickCanary is the canary among the waiting pods: idle and heard (never one
