@@ -361,6 +361,41 @@ PY
   { [ "$rc" = 0 ] && printf '%s' "$out" | grep -qx 'follow-hub: tenant ok'; } || { kill "$pid" 2>/dev/null; WHY="a rerun did not follow (rc $rc): $out"; return 1; }
   out=$(rejoin); rc=$?
   { [ "$rc" = 0 ] && ! printf '%s' "$out" | grep -q '^follow-hub:'; } || { kill "$pid" 2>/dev/null; WHY="a login already on the hub was asked again: $out"; return 1; }
+  # a SEPARATED login (its token in the credential store): the store's node.env
+  # follows (setenv --hub-switch), and the machine's shared credential proxy —
+  # which read that node.env, its central route, when it started — is reloaded
+  # once (`fleet-credsep.py machine reload`), not left on the old hub; a rerun
+  # with nothing to move asks no reload; no shared proxy here asks none either
+  mkdir -p "$sb/cred/sep" "$sb/home-sep/.config/claude-fleet"
+  printf '{"login": "sep"}\n' > "$sb/cred/sep/meta.json"
+  printf '{"user": "x", "port": 1, "logins": ["sep"]}\n' > "$sb/cred/.shared.json"
+  printf 'CCQUOTA_HUB_URL=https://old.invalid\nCCQUOTA_TOKEN=stok-old\n' > "$sb/cred/sep/node.env"
+  python3 -c 'import json,os,sys; d=json.load(open(sys.argv[1])); d["sep"]={"uid": os.getuid(), "gid": os.getgid(), "home": sys.argv[2]}; json.dump(d, open(sys.argv[1], "w"))' "$sb/passwd.json" "$sb/home-sep"
+  # the release's fleet-credsep.py (beside fleet-login.py): records each verb;
+  # setenv writes the store's node.env, machine reload answers like the real one
+  cat > "$sb/fleet-credsep.py" <<EOF
+import os, sys
+open("$sb/credsep.calls", "a").write(" ".join(sys.argv[1:3]) + "\n")
+if sys.argv[1:3] == ["machine", "reload"]:
+    print("shared: reload asked")
+elif sys.argv[1] == "setenv":
+    login = sys.argv[sys.argv.index("--login") + 1]
+    open(os.path.join(os.environ["FLEET_CREDSEP_ROOT_BASE"], login, "node.env"), "w").write(sys.stdin.read())
+EOF
+  : > "$sb/credsep.calls"
+  out=$(rejoin); rc=$?
+  { [ "$rc" = 0 ] && printf '%s' "$out" | grep -qx 'follow-hub: sep ok' && grep -qx "CCQUOTA_HUB_URL=$hub" "$sb/cred/sep/node.env" \
+      && [ "$(grep -cx 'machine reload' "$sb/credsep.calls")" = 1 ] && printf '%s' "$out" | grep -q '^credential proxy reload: rc 0'; } \
+    || { kill "$pid" 2>/dev/null; WHY="a credential store moved (rc $rc) but the shared proxy was not reloaded once: $out / $(cat "$sb/credsep.calls")"; return 1; }
+  : > "$sb/credsep.calls"
+  out=$(rejoin); rc=$?
+  { [ "$rc" = 0 ] && ! grep -q 'machine reload' "$sb/credsep.calls"; } \
+    || { kill "$pid" 2>/dev/null; WHY="nothing moved, yet a proxy reload was asked: $out"; return 1; }
+  rm -f "$sb/cred/.shared.json"
+  printf 'CCQUOTA_HUB_URL=https://old.invalid\nCCQUOTA_TOKEN=stok-old\n' > "$sb/cred/sep/node.env"
+  out=$(rejoin); rc=$?
+  { [ "$rc" = 0 ] && grep -qx "CCQUOTA_HUB_URL=$hub" "$sb/cred/sep/node.env" && ! grep -q 'machine reload' "$sb/credsep.calls"; } \
+    || { kill "$pid" 2>/dev/null; WHY="no shared proxy here (rc $rc), yet a reload was asked: $out"; return 1; }
   # the hub refuses the machine: nothing written
   printf 'CCQUOTA_HUB_URL=%s\nCCQUOTA_TOKEN=mtok-other\n' "$hub" > "$st/machine.env"
   printf 'CCQUOTA_HUB_URL=https://old.invalid\nCCQUOTA_TOKEN=ltok-old\n' > "$st/logins/tenant.env"
@@ -370,7 +405,7 @@ PY
   [ "$rc" = 1 ] && cmp -s "$sb/before" "$st/logins/tenant.env" \
     || { WHY="a refused machine (rc $rc) changed logins/tenant.env: $out"; return 1; }
   SECS=$(since "$t0")
-  WHAT="机器换了入口、登录还拿着旧入口的令牌：follow-hub（每次 install 都跑）把入口和 machine.env 不同的登录拉到机器的入口，机器担保拿新令牌，令牌和入口地址一起写进 logins/<登录>.env，登录自己的 fleet.conf 两行入口跟着换、旧文件留在旁边（只留最新 2 份）；fleet.conf 是链接时不跟、不抄、不改；重跑照样补上，已在新入口的不再问；入口不认这台机器时一个字不写（两台真入口的整条路，含凭据库登录：bin/hub-switch-rejoin-e2e-selftest.sh，CI client-e2e）"
+  WHAT="机器换了入口、登录还拿着旧入口的令牌：follow-hub（每次 install 都跑）把入口和 machine.env 不同的登录拉到机器的入口，机器担保拿新令牌，令牌和入口地址一起写进 logins/<登录>.env，登录自己的 fleet.conf 两行入口跟着换、旧文件留在旁边（只留最新 2 份）；fleet.conf 是链接时不跟、不抄、不改；重跑照样补上，已在新入口的不再问；凭据库登录跟过去时，机器上共用的凭据代理重载一次（fleet-credsep.py machine reload），它的 central 不再停在旧入口，没东西要搬、机器上没有共用代理都不重载；入口不认这台机器时一个字不写（两台真入口的整条路，含凭据库登录：bin/hub-switch-rejoin-e2e-selftest.sh，CI client-e2e）"
 }
 
 # hub-return-own-twin (REPORT-3 F1): a machine comes back to a hub it was on
