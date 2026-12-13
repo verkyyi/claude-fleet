@@ -187,7 +187,17 @@ from urllib.request import urlopen
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from fleet_ps import rows as process_rows
-import fleet_exec_region as er  # noqa: E402 — after HERE is on sys.path
+try:
+    import fleet_exec_region as er  # noqa: E402 — after HERE is on sys.path
+except ImportError:  # a copy of this file alone (a sandbox, an older tree): nothing refused, as before
+    class er(object):  # noqa: N801
+        @staticmethod
+        def refused_tools():
+            return ()
+
+        @staticmethod
+        def refused(agent):
+            return None
 _spec = importlib.util.spec_from_file_location("fleet_node_supervisor", os.path.join(HERE, "fleet-node-supervisor.py"))
 fns = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fns)

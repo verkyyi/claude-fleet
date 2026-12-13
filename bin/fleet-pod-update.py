@@ -96,7 +96,10 @@ def _load(name, file):
 
 
 rv = _load("fleet_release_verify", "fleet-release-verify.py")
-er = _load("fleet_exec_region", "fleet_exec_region.py")
+try:
+    er = _load("fleet_exec_region", "fleet_exec_region.py")
+except OSError:  # this file without its sibling (an older image's tree): nothing refused, as before
+    er = None
 
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 PARTIAL_RE = re.compile(r"^[0-9a-f]{40}(\.(seed-)?partial)+$")
@@ -483,7 +486,7 @@ def check_spec(spec):
 def skipped_tools():
     """the release's tools this pod never runs: what it does not fetch, stage or
     check (FLEET_EXEC_REGION, the sidecar's env — render.py). () = every tool."""
-    return tuple(t for t in er.refused_tools() if t in TOOLS)
+    return tuple(t for t in er.refused_tools() if t in TOOLS) if er else ()
 
 
 def skipped_artifacts(comps, skip):
