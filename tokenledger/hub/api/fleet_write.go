@@ -2472,11 +2472,13 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 		case strings.HasPrefix(body.Key, "fleet.svc.") && strings.HasSuffix(body.Key, ".providers") &&
 			svcLabelRE.MatchString(strings.TrimSuffix(strings.TrimPrefix(body.Key, "fleet.svc."), ".providers")):
 			// What a service's standing pass may cover: "" = Codex alone (the
-			// default), else a comma list of codex / claude (svcproviders.go).
+			// default), else a comma list of codex / claude / deepseek
+			// (svcproviders.go). DeepSeek needs no rule of its own here: the
+			// service's allowlist applies to it at the mint as to Codex.
 			if body.Value != "" {
 				for _, word := range strings.Split(body.Value, ",") {
-					if word = strings.ToLower(strings.TrimSpace(word)); word != credgate.Codex && word != credgate.Claude {
-						httpError(w, http.StatusBadRequest, "a service's standing-pass providers are a comma list of codex / claude, or \"\" for the default (codex)")
+					if word = strings.ToLower(strings.TrimSpace(word)); !hasString(credgate.SvcStandingProvidersAll, word) {
+						httpError(w, http.StatusBadRequest, "a service's standing-pass providers are a comma list of "+strings.Join(credgate.SvcStandingProvidersAll, " / ")+", or \"\" for the default (codex)")
 						return
 					}
 				}

@@ -2558,7 +2558,7 @@ request (`hub/api/svc_pass.go`).
 - **Codex by default; Claude per service.** The pass covers `["codex"]`
   unless the operator opens ONE service to more with
   `fleet.svc.<name>.providers` — `""` (the default) Codex alone,
-  `codex,claude`, or `claude` (a comma list of codex / claude, anything else
+  `codex,claude`, or `claude` (a comma list of codex / claude / deepseek, anything else
   400 on the settings write; `credgate/svcproviders.go`). It is a policy key,
   pushed to a core on its own, so the hub's `/v1/svc/pass` and the core's own
   `pass:self` mint read the same word. A mint with no `providers` still gets
@@ -2576,6 +2576,19 @@ request (`hub/api/svc_pass.go`).
   (≤ 30 s), and every renewal (hub, core, remote) keeps only the providers still
   open — none left ⇒ 403.
   BREAK-IT `svc-standing-claude-unasked`.
+- **DeepSeek, opt-in per service.** `fleet.svc.<name>.providers` also takes
+  `deepseek` (`codex,deepseek`, `deepseek` alone, …). The pass then reaches the
+  central proxy's `/v1/proxy/deepseek/` route (DeepSeek's Anthropic-compatible
+  API) with a paid API key from the vault. DeepSeek is never added unasked: a
+  mint with no `providers` on a service opened to `codex,deepseek` gets Codex
+  alone; only a service opened to DeepSeek alone gets it by default. There is
+  no DeepSeek rule beyond the ordinary allowlist — a named list must name the
+  DeepSeek credential, `"*"` covers it — and no key it may use is 403
+  `no_credential` at the mint. The service's budget (`svc_budget`) counts
+  tokens across providers, DeepSeek's included; DeepSeek has no quota windows,
+  so `yield_pct` does not apply to it. Closing it works as for Claude: the
+  resolve answers `provider_not_open` within the proxy's cache and a renewal
+  keeps only what is still open.
 - **Its own rate at the central proxy.** One pass carries all of a service's
   traffic, so it does not share the proxy's replica-wide per-pass limit
   (`CCQUOTA_CREDPROXY_PASS_RATE` / `_BURST`, sized for one person's session):

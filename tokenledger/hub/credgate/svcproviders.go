@@ -10,12 +10,16 @@ import (
 // docs/dev/FLEET-HUB.md «A service's standing pass»). Codex by default — the
 // rule the standing pass was born with: the cluster's subscriptions serve
 // Codex. fleet.svc.<name>.providers opens it, per service, to Claude as well
-// ("codex,claude") or to Claude alone ("claude"). The setting is a policy key
-// (pushed to a core that runs on its own), so the hub's /v1/svc/pass and the
-// core's own pass:self mint read the same word.
+// ("codex,claude"), to Claude alone ("claude"), and to DeepSeek
+// ("codex,deepseek", "deepseek" …: the central proxy's /v1/proxy/deepseek/
+// route, a paid API key; the service's credential allowlist applies as for
+// any provider — a named list must name the DeepSeek key, "*" covers it).
+// The setting is a policy key (pushed to a core that runs on its own), so
+// the hub's /v1/svc/pass and the core's own pass:self mint read the same word.
 
-// SvcStandingProvidersAll is every provider a standing pass can be opened to.
-var SvcStandingProvidersAll = []string{Codex, Claude}
+// SvcStandingProvidersAll is every provider a standing pass can be opened to
+// (a subset of PassProviders, in the order the refusal names them).
+var SvcStandingProvidersAll = []string{Codex, Claude, DeepSeek}
 
 // SvcProvidersKey is the policy key a service's standing-pass providers live in.
 func SvcProvidersKey(principal string) string {
@@ -42,13 +46,13 @@ func SvcPolicyName(k string) (string, bool) {
 }
 
 // SvcStandingProviders reads a providers body: a comma list of codex /
-// claude. Unknown words are dropped; nothing left (or no setting) is the
-// default, Codex alone.
+// claude / deepseek. Unknown words are dropped; nothing left (or no setting)
+// is the default, Codex alone.
 func SvcStandingProviders(body string) []string {
 	var out []string
 	for _, w := range strings.Split(body, ",") {
 		w = strings.ToLower(strings.TrimSpace(w))
-		if (w == Codex || w == Claude) && !svcHas(out, w) {
+		if svcHas(SvcStandingProvidersAll, w) && !svcHas(out, w) {
 			out = append(out, w)
 		}
 	}
@@ -59,13 +63,17 @@ func SvcStandingProviders(body string) []string {
 }
 
 // SvcStandingAsk is what a mint's asked providers become against what the
-// service is opened to: nothing asked ⇒ Codex when it is open, else every
-// open provider (a service opened to Claude alone); each asked provider must
-// be open, else the refusal's words (a 400).
+// service is opened to: nothing asked ⇒ Codex when it is open, else Claude
+// when it is open, else DeepSeek (a service opened to DeepSeek alone) —
+// DeepSeek, a paid API key, is never added to a pass that did not ask for it
+// while a subscription provider is open; each asked provider must be open,
+// else the refusal's words (a 400).
 func SvcStandingAsk(asked, open []string) ([]string, string) {
 	if len(asked) == 0 {
-		if svcHas(open, Codex) {
-			return []string{Codex}, ""
+		for _, p := range []string{Codex, Claude, DeepSeek} {
+			if svcHas(open, p) {
+				return []string{p}, ""
+			}
 		}
 		return append([]string(nil), open...), ""
 	}

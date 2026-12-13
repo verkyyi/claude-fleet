@@ -31,7 +31,8 @@ type SelfPassRequest struct {
 func SelfPassPrincipal(c corestore.Caller) string { return "svc:" + c.ID }
 
 // MintSelfPass mints a service's standing pass the way /v1/svc/pass does:
-// Codex unless fleet.svc.<id>.providers opens it to Claude, its tenant on its record, a source its allowance leaves it, under
+// Codex unless fleet.svc.<id>.providers opens it to Claude or DeepSeek
+// (SvcStandingAsk), its tenant on its record, a source its allowance leaves it, under
 // its budget (a budget that cannot be read refuses). Refusals: 400
 // invalid_argument · 403 tenant_not_allowed · 403 no_credential · 429
 // quota_exceeded / tenant_limit · 403 revoked.

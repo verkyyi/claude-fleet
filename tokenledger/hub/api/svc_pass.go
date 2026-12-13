@@ -32,11 +32,15 @@ import (
 //
 // Codex by default, the owner's original rule: the cluster's subscriptions
 // serve Codex. fleet.svc.<name>.providers opens ONE service's standing pass to
-// Claude too ("codex,claude") or to Claude alone ("claude") — the service's
-// call, per service (credgate/svcproviders.go). `providers` left out is Codex
-// when it is open (else what is open); a provider the service is not opened
-// to is 400. Each provider asked needs a subscription the service's
-// allowlist permits.
+// Claude too ("codex,claude") or to Claude alone ("claude"), and to DeepSeek
+// ("codex,deepseek", "deepseek" — the proxy's /v1/proxy/deepseek/ route, a
+// paid API key) — the service's call, per service (credgate/svcproviders.go).
+// `providers` left out is Codex when it is open, else Claude, else DeepSeek
+// (DeepSeek is never added unasked beside a subscription provider); a
+// provider the service is not opened to is 400. Each provider asked needs a
+// credential the service's allowlist permits (403 no_credential): Claude a
+// named Claude account ("*" covers Codex only), DeepSeek a named DeepSeek
+// key or "*".
 //
 // Its usage is metered under svc:<name> and the signed tenant (empty for
 // legacy callers). The whole service and effective tenant ceiling hold at

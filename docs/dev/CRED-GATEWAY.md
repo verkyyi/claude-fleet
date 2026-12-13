@@ -935,7 +935,7 @@ hub 自己读池子额度（`CCQUOTA_FLEET_HUB_QUOTA`）同理：远程接法下
 **今天**：
 
 - 服务 `svc:<name>` 用 `fcs_` token 调 hub，拿一张常驻通行证。
-- 机器名 `svc-standing`，只开 Codex，可带租户。
+- 机器名 `svc-standing`，默认只开 Codex，可带租户。`fleet.svc.<name>.providers` 按服务放开 Claude（`codex,claude` / `claude`）或 DeepSeek（`codex,deepseek` / `deepseek` …，`credgate/svcproviders.go`）：不带 `providers` 的签发仍只给 Codex（没开 Codex 时依次 Claude、DeepSeek），DeepSeek 只有点名要才给。DeepSeek 走中心代理的 `/v1/proxy/deepseek/`（DeepSeek 的 Anthropic 兼容接口），是付费 API key，没有专门的白名单规则：服务的凭据白名单照常判（`fleet.cred_allow.user.svc:<name>`，点名的清单要点到那把 DeepSeek key，`"*"` 覆盖它），没有可用的 key 时签发 403 `no_credential`。预算（`svc_budget`）按 token 跨 provider 计，DeepSeek 的用量一样算进去；它没有额度窗口，`yield_pct` 对它不起作用。关掉后 resolve 答 `provider_not_open`，续期只留还开着的 provider。
 - 每次校验都要回头查 token 还在不在、服务启用没有、租户在不在名单。
 
 **新形态**：
