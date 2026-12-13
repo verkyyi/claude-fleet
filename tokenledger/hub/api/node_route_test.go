@@ -25,10 +25,7 @@ const replicaTestToken = "replica-shared-secret"
 // tokens is shared, so an endpoint enrolled through either dials either.
 func newReplicaPair(t *testing.T) (a, b *harness) {
 	t.Helper()
-	st := openTestStore(t)
-	if err := st.EnsureNodes(); err != nil {
-		t.Fatal(err)
-	}
+	st := openFleetTestStore(t)
 	tokens := map[string]string{}
 	mk := func(name string) *harness {
 		srv := &Server{Store: st, Pricing: pricing.Default(), ViewerToken: viewerToken,

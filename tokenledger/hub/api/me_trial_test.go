@@ -15,7 +15,7 @@ import (
 // asks to 转正 once, and the admin's person-usage shows the ask. Tokens are
 // counted as every limit counts them: a cache read is not one.
 func TestMeUsageTrial(t *testing.T) {
-	h := newGitHubHarnessWith(t, fullServer, "ivan")
+	h := newFullGitHubHarness(t, nil, "ivan")
 	now := time.Now()
 	h.srv.budgetNow = func() time.Time { return now }
 	for _, u := range []fakeGHUser{ghBob, ghCarol} {

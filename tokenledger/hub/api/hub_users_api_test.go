@@ -56,7 +56,7 @@ func (h *ghHarness) auditHas(t *testing.T, action, outcome, part string) bool {
 
 func newUsersHarness(t *testing.T) *ghHarness {
 	t.Helper()
-	h := newGitHubHarnessWith(t, fullServer, ghAdmin.Login)
+	h := newFullGitHubHarness(t, nil, ghAdmin.Login)
 	h.gh.mu.Lock()
 	for _, u := range []fakeGHUser{ghAdmin, ghAlice, ghMallory} {
 		h.gh.public[strings.ToLower(u.Login)] = u

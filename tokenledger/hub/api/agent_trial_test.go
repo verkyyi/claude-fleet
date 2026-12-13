@@ -31,7 +31,10 @@ func newAgentTrialHarness(t *testing.T) *agentTrialHarness {
 	// before the routes are made: the agent door is the fleet module's.
 	wx := newFakeWeChat(t)
 	mails := make(chan sentMail, 16)
-	gh := newGitHubHarnessWith(t, func(s *Server) {
+	// the store is a copy of the fleet template, which holds the fleet
+	// registry (OAuth clients, grants) — EnsureNodes' work, done once per test
+	// binary (claude-fleet#4794)
+	gh := newGitHubHarnessOn(t, openFleetTestStore(t), func(s *Server) {
 		s.Fleet = true
 		s.ConsoleFS = fstest.MapFS{"app/index.html": {Data: []byte("APP-ENTRY")}}
 		s.WeChat = &WeChatAuth{WebAppID: "web-app", WebSecret: "sec-web-app", MPAppID: "mp-app", MPSecret: "sec-mp-app",
@@ -44,9 +47,6 @@ func newAgentTrialHarness(t *testing.T) *agentTrialHarness {
 	wb := newFakeWorkbench(t)
 	gh.srv.WxGW = &WxGateway{URL: wb.srv.URL + "/internal/wx", Token: "gate-secret", APIBase: wb.srv.URL}
 	h := &wxHarness{waysHarness: &waysHarness{ghHarness: gh, wx: wx, mails: mails}, wb: wb}
-	if err := h.srv.Store.EnsureNodes(); err != nil { // the fleet registry: OAuth clients, grants
-		t.Fatal(err)
-	}
 	now := time.Now()
 	c := store.TrialCode{ID: "tc-workbuddy", Scene: wxTrialSceneMin, Channel: "workbuddy",
 		Terms: "days=7,tokens=1000000", Cap: 200, CreatedBy: "test", CreatedAt: now}

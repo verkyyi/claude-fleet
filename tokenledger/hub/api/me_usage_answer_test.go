@@ -34,7 +34,7 @@ const (
 // a scratch and an issue worker. now is a fixed Wednesday noon.
 func meUsageHarness(t *testing.T) (h *ghHarness, bob, carol, admin *http.Cookie, now time.Time) {
 	t.Helper()
-	h = newGitHubHarnessWith(t, fullServer, "ivan")
+	h = newFullGitHubHarness(t, nil, "ivan")
 	now = time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
 	h.srv.budgetNow = func() time.Time { return now }
 	h.srv.IssueMeta = fakeIssueMeta{
@@ -266,7 +266,7 @@ func TestMeUsage_SinceFirst(t *testing.T) {
 			t.Errorf("since_first = %v; want %v (the oldest row, anyone's): %s", u.SinceFirst, want, raw)
 		}
 	}
-	h2 := newGitHubHarnessWith(t, fullServer, "ivan")
+	h2 := newFullGitHubHarness(t, nil, "ivan")
 	h2.addUser(t, ghBob)
 	_, c := h2.signIn(t, ghBob)
 	if _, raw := readMeUsage(t, h2, c, ""); strings.Contains(raw, "since_first") {
@@ -448,7 +448,7 @@ func TestModelHumanName(t *testing.T) {
 // machine that is no one's, and his login NAME on a machine that is not his,
 // are nobody's — counted as unattributed on the overview, in no person's row.
 func TestMeUsage_FromScan_TwoLogins(t *testing.T) {
-	h := newGitHubHarnessWith(t, fullServer, "ivan")
+	h := newFullGitHubHarness(t, nil, "ivan")
 	now := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
 	h.srv.budgetNow = func() time.Time { return now }
 	st := h.srv.Store

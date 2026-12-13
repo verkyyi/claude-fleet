@@ -94,10 +94,7 @@ func TestTaskParentWriteParamsRetired(t *testing.T) {
 }
 
 func TestTaskParentAcceptedDispatchReplay(t *testing.T) {
-	s := &Server{Store: openTestStore(t)}
-	if err := s.Store.EnsureNodes(); err != nil {
-		t.Fatal(err)
-	}
+	s := &Server{Store: openFleetTestStore(t)}
 	p := fleetPrincipal{Actor: "operator"}
 	args := map[string]any{"idempotency_key": "historical-dispatch", "kind": "scratch", "no_repo": true, "coding_agent": "codex", "body": "original user text"}
 	w, _, err := parseWrite("worker_start", args)

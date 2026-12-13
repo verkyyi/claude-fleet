@@ -29,8 +29,7 @@ func newNoticeHarness(t *testing.T) *noticeHarness {
 	t.Helper()
 	wb := newFakeWxNotify(t)
 	mails := make(chan sentMail, 16)
-	h := newGitHubHarnessWith(t, func(s *Server) {
-		fullServer(s)
+	h := newFullGitHubHarness(t, func(s *Server) {
 		s.Email = &EmailAuth{Send: func(_ context.Context, to, subject, body string) error {
 			mails <- sentMail{to, subject, body}
 			return nil

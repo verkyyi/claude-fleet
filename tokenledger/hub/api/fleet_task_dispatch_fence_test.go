@@ -17,10 +17,7 @@ import (
 // The authenticated node route and write replay use real storage but no node
 // transport: pending cancellation must work while every runtime is offline.
 func TestTaskCancelOfflineDispatchBoundary(t *testing.T) {
-	s := &Server{Store: openTestStore(t), LiveStore: NewLive(), ViewerToken: viewerToken}
-	if err := s.Store.EnsureNodes(); err != nil {
-		t.Fatal(err)
-	}
+	s := &Server{Store: openFleetTestStore(t), LiveStore: NewLive(), ViewerToken: viewerToken}
 	const token = "cancel-fixture-token"
 	if err := s.Store.Enroll("cancel-node", "cancel node", HashToken(token)); err != nil {
 		t.Fatal(err)

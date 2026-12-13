@@ -15,10 +15,7 @@ import (
 // Real viewer cookies and the complete middleware/router chain, using HTTP
 // recorders so node disconnection and local TCP policy cannot affect cancel.
 func TestFleetTaskCancelOwnerAndOffline(t *testing.T) {
-	s := &Server{Store: openTestStore(t), LiveStore: NewLive(), ViewerToken: viewerToken, Fleet: true}
-	if err := s.Store.EnsureNodes(); err != nil {
-		t.Fatal(err)
-	}
+	s := &Server{Store: openFleetTestStore(t), LiveStore: NewLive(), ViewerToken: viewerToken, Fleet: true}
 	enablePeople(t, &harness{srv: s}, pAlice, pBob, pCarol)
 	if err := s.Store.UpsertHubUser(store.HubUser{GitHubID: 1003, Login: "admin", Role: store.RoleAdmin}); err != nil {
 		t.Fatal(err)

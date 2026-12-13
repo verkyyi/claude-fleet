@@ -20,13 +20,21 @@ import (
 // named in routeAccess, and a user's cookie is refused every admin route and
 // sees only its own rows on the rest.
 
-// fullServer turns on everything Handler can mount.
+// fullServer turns on everything Handler can mount: the fleet registry in
+// its store (EnsureNodes) and fullModules. A harness on a fresh store opens
+// it from the fleet template instead (newFullGitHubHarness).
 func fullServer(s *Server) {
 	if s.Store != nil {
 		if err := s.Store.EnsureNodes(); err != nil {
 			panic(err)
 		}
 	}
+	fullModules(s)
+}
+
+// fullModules is fullServer without the store: the fleet module and /mcp,
+// for a store that already carries the fleet registry.
+func fullModules(s *Server) {
 	s.Fleet = true
 	s.MCP = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(roleOf(r.Context())))
@@ -69,7 +77,7 @@ const (
 // login alice-mac), usage from both on two subscriptions.
 func rolesHarness(t *testing.T) (h *ghHarness, admin, user *http.Cookie) {
 	t.Helper()
-	h = newGitHubHarnessWith(t, fullServer, "ivan")
+	h = newFullGitHubHarness(t, nil, "ivan")
 	h.addUser(t, ghAlice)
 	if err := h.srv.Store.UpsertHubUser(store.HubUser{GitHubID: ghAlice.ID, Login: ghAlice.Login,
 		Role: store.RoleUser, MachineLogin: aliceLogin, AddedBy: "gh:100"}); err != nil {

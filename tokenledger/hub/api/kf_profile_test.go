@@ -30,14 +30,14 @@ func kfGet(t *testing.T, h *ghHarness, token, openid string) (int, string) {
 }
 
 func TestKfProfileOffIs404(t *testing.T) {
-	h := newGitHubHarnessWith(t, fullServer, "ivan")
+	h := newFullGitHubHarness(t, nil, "ivan")
 	if st, _ := kfGet(t, h, "anything", "o-1"); st != http.StatusNotFound {
 		t.Fatalf("no KF_PROFILE_TOKEN: %d, want 404", st)
 	}
 }
 
 func TestKfProfileGate(t *testing.T) {
-	h := newGitHubHarnessWith(t, fullServer, "ivan")
+	h := newFullGitHubHarness(t, nil, "ivan")
 	h.srv.KfProfileToken = "kf-secret"
 	for _, tok := range []string{"", "kf-secre", "kf-secretx", "nope"} {
 		if st, _ := kfGet(t, h, tok, "o-1"); st != http.StatusUnauthorized {
@@ -54,7 +54,7 @@ func TestKfProfileGate(t *testing.T) {
 }
 
 func TestKfProfilePerson(t *testing.T) {
-	h := newGitHubHarnessWith(t, fullServer, "ivan")
+	h := newFullGitHubHarness(t, nil, "ivan")
 	h.srv.KfProfileToken = "kf-secret"
 	st := h.srv.Store
 	now := time.Now()
@@ -125,7 +125,7 @@ func TestKfProfilePerson(t *testing.T) {
 }
 
 func TestKfProfileApplicantReach(t *testing.T) {
-	h := newGitHubHarnessWith(t, fullServer, "ivan")
+	h := newFullGitHubHarness(t, nil, "ivan")
 	h.srv.KfProfileToken = "kf-secret"
 	st := h.srv.Store
 	now := time.Now()

@@ -108,7 +108,28 @@ func newGitHubHarness(t *testing.T, admins ...string) *ghHarness {
 // /mcp) before its routes are mounted.
 func newGitHubHarnessWith(t *testing.T, more func(*Server), admins ...string) *ghHarness {
 	t.Helper()
-	st := openTestStore(t)
+	return newGitHubHarnessOn(t, openTestStore(t), more, admins...)
+}
+
+// newFullGitHubHarness is newGitHubHarnessWith(t, fullServer + more, …) on a
+// store that already carries the fleet registry: a copy of the OpenFleet
+// template (claude-fleet#4794), so EnsureNodes — seconds per test under
+// -race — is not run again for each of the ~150 admin/console tests that
+// need the whole hub. The copy holds exactly what fullServer's EnsureNodes
+// made on a fresh store; more runs after the modules are on, as it did
+// after fullServer.
+func newFullGitHubHarness(t *testing.T, more func(*Server), admins ...string) *ghHarness {
+	t.Helper()
+	return newGitHubHarnessOn(t, openFleetTestStore(t), func(s *Server) {
+		fullModules(s)
+		if more != nil {
+			more(s)
+		}
+	}, admins...)
+}
+
+func newGitHubHarnessOn(t *testing.T, st *store.Store, more func(*Server), admins ...string) *ghHarness {
+	t.Helper()
 	gh := newFakeGHAuth(t)
 	srv := &Server{Store: st, Pricing: pricing.Default(), ViewerToken: viewerToken, LiveStore: NewLive(),
 		GitHub: &GitHubAuth{ClientID: "Iv1.test", ClientSecret: "shh", Admins: admins,
