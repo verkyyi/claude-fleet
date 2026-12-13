@@ -249,6 +249,30 @@ def wait(sockets, interval, timeout=FALLBACK, since_frame=None,
                 os.close(owner_fd)
 
 
+NOFILE = 65536  # the same number as fleet-lib.sh's tmux server limit
+
+
+def raise_nofile():
+    """Raise this process's soft open-file limit toward NOFILE (never past the
+    hard limit, never lowered) — a tmux server it starts inherits it. macOS's 256
+    runs out under a burst of hook jobs and tmux paints "'…' returned 1"."""
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = NOFILE if hard == resource.RLIM_INFINITY else min(NOFILE, hard)
+        if soft == resource.RLIM_INFINITY or soft >= want:
+            return
+        for n in (want, 10240):  # 10240: macOS OPEN_MAX when kern.maxfilesperproc refuses more
+            if soft < n <= want:
+                try:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (n, hard))
+                    return
+                except (ValueError, OSError):
+                    continue
+    except Exception:
+        pass
+
+
 class Control:
     """One bounded tmux control transport, owned by the existing renderer.
 
@@ -264,8 +288,10 @@ class Control:
             args += ['set-hook', '-g', hook, 'wait-for -S ' + CHANNEL, ';']
             initial += 1
         args += ['attach-session', '-E', '-f', 'no-output,ignore-size', '-t', '=' + label]
+        # attach-session may START a server (tmux marks it start-server): one
+        # started here must not inherit a 256-fd limit (see raise_nofile).
         self.proc = subprocess.Popen(args, env=dict(os.environ if env is None else env, TERM='fleet-render-internal'),
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=raise_nofile)
         self.buffer = b''
         self.block = None
         self.block_id = None

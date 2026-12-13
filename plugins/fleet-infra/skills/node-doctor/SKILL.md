@@ -186,6 +186,7 @@ fleet doctor | grep -E '^ *(WARN|FAIL) '        # 只看要动的
 | `tls` | node | [mac-node-prep] | python 验不了入口证书：装 CA（certifi），或换系统 python |
 | `tmux` | node · machine | [mac-node-prep] [release-rules] | 装 tmux ≥ 3.2；托管机器由更新器装 |
 | `tmuxconf` | node | [release-rules] | tmux 服务器载入的是旧 fleet 配置：照行内 `fleet-ui-refresh.sh` |
+| `tmuxnofile` | node | [node-doctor] | fleet tmux 服务器打开文件上限太低（macOS 默认 256，看台建拆会弹「… returned 1」）：新起的服务器已是 65536；现有服务器方便时重启才生效（会关掉其上全部会话，不要自动做） |
 | `tools` | node | [mac-node-prep] | 裸 PATH 找不到工具：装上，或照行内设路径 |
 | `trust` | node | [node-doctor] | 仓库目录没被 Claude Code 信任：照行内 grant |
 | `update` | node | [release-rules] | 整机更新器报错：/var/log/fleet-node/update.log，`fleet doctor --machine` |

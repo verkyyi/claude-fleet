@@ -1610,6 +1610,24 @@ drill_doctor_stricter_rollback() {
 # guard, @fleet_conf_loaded — the person's lines before the error still apply,
 # fleet_tmuxconf_check (the doctor's tmuxconf row) says ok, and
 # reapply-tmux-attention.sh no longer takes the commented line for the real one.
+# A fleet tmux server at macOS's 256-fd limit with hundreds of windows: a view
+# session's making / going (or any window added to the group) fired a hook job per
+# window, the forks ran out of fds, and tmux painted "'… fleet-window-reap.sh …'
+# returned 1" over the pane. The recovery is tmux-hook-burst-selftest.sh's whole
+# run (a server at ulimit 64, 41 windows, a view made and dropped: 0 jobs, no
+# view-mode; reap / carry still on a real close / break; new servers at 65536;
+# the doctor's tmuxnofile row) — held here by name, not run twice.
+drill_tmux_hook_fd_burst() {
+  CAP=10; local t0
+  t0=$(now)
+  grep -E '^set-hook -g window-linked\[74\] ' "$ROOT/conf/tmux-attention.conf" | grep -qF '#{==:#{window_id},#{hook_window}}' \
+    || { WHY="the carry hook no longer reads the pane only in the linked window's own context"; return 1; }
+  suite_holds tmux-hook-burst-selftest.sh 'BURST: a view session' 'GROUP: a window opened beside a view session' \
+    'NOFILE: the server' 'DOCTOR: a 256 server WARNs' || return 1
+  WHAT='看台建拆、组内重 link 不起 hook job（ulimit 64 + 41 窗口不进 view-mode），回收/携带照旧，新服务器 65536，doctor 提示 256'
+  SECS=$(since "$t0")
+}
+
 drill_personal_tmux_conf() {
   CAP=5; BREAK_SOCK="$WORK/sock-pc"; local t0 h="$WORK/pchome" chk out
   grep -q 'fleet_server_new_session "\$SOCK"' "$BIN/fleet-up.sh" \

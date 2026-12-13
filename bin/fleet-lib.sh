@@ -3047,13 +3047,42 @@ fleet_server_new_session() {
   local sock="$1" cf; shift
   cf=$(fleet_server_conf)
   if [ "$(uname -s)" = Darwin ]; then
+    # The launchd job carries the server's own nofile limit (fleet-launchd-tmux.py).
     python3 "${_FLEET_LIB_DIR}/fleet-launchd-tmux.py" "$sock" "$cf" || return 1
     # -N forbids a client-side Background fallback if the server exits here.
     tmux -L "$sock" -N new-session "$@"
     return $?
   fi
-  if [ -f "$cf" ]; then tmux -L "$sock" -f "$cf" new-session "$@"
-  else tmux -L "$sock" new-session "$@"; fi
+  # A server started here inherits this shell's limits: raise them in a subshell
+  # first, so the caller's own shell keeps what it had.
+  ( fleet_nofile_raise
+    if [ -f "$cf" ]; then tmux -L "$sock" -f "$cf" new-session "$@"
+    else tmux -L "$sock" new-session "$@"; fi )
+}
+
+# FLEET_TMUX_NOFILE — the open-file limit a fleet tmux server starts with (T: the
+# "'… fleet-window-reap.sh …' returned 1" popups). macOS hands a process 256; a
+# server with ~300 windows holds ~160 fds, and every hook's `run-shell -b` job
+# needs a few more (its pipe, /dev/null, the exec) — past the limit tmux's forked
+# child `_exit(1)`s before the command runs, so `|| :` cannot help and tmux paints
+# "returned 1" over the pane. Same number the fleet's daemons run with.
+FLEET_TMUX_NOFILE=65536
+
+# fleet_nofile_raise — raise THIS shell's soft open-file limit to FLEET_TMUX_NOFILE
+# (never past the hard limit, never lowered). Call it in the subshell that starts a
+# tmux server; rc 0 always.
+fleet_nofile_raise() {
+  local want="$FLEET_TMUX_NOFILE" hard soft mx
+  soft=$(ulimit -Sn 2>/dev/null); hard=$(ulimit -Hn 2>/dev/null)
+  case "$soft" in unlimited|''|*[!0-9]*) return 0 ;; esac
+  case "$hard" in unlimited) ;; ''|*[!0-9]*) return 0 ;; *) [ "$hard" -lt "$want" ] && want=$hard ;; esac
+  [ "$soft" -lt "$want" ] || return 0
+  ulimit -Sn "$want" 2>/dev/null && return 0
+  # macOS refuses a soft limit past kern.maxfilesperproc
+  mx=$(sysctl -n kern.maxfilesperproc 2>/dev/null)
+  case "$mx" in ''|*[!0-9]*) return 0 ;; esac
+  [ "$mx" -lt "$want" ] && [ "$soft" -lt "$mx" ] && ulimit -Sn "$mx" 2>/dev/null
+  return 0
 }
 
 # fleet_tmuxconf_check <socket> — is the fleet layer live on that server? One line:
