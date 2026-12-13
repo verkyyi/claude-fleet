@@ -53,6 +53,42 @@ out=$(run env POOL_MINT_RC=4 bash "$RUN" claude); st_eq nothing-bound "claude ar
 out=$(run env POOL_MINT_RC=1 bash "$RUN" claude); st_eq mint-failed "claude argv= base= tok= cx= home=" "$out"
 st_has mint-failed-said "$(cat "$WORK/err")" "没接上"
 
+# a person's own pod that hands Codex a pass outside any session (bin/fleet-codex-bare.sh):
+# `codex` goes straight to the release's bin/pod-agent/codex — no mint here, no «没接上»
+# line before the shim runs (2026-12-13: printed on every bare-eligible pod, though the
+# shim then worked). The same rule as fleet_exec_region.py bare_agent and the shim's
+# bare_agent_here, held here to one answer.
+mkdir -p "$WORK/pr/bin/pod-agent"
+cp "$RUN" "$WORK/pr/bin/"
+printf '#!/bin/bash\necho "SHIM argv=$*"\n' > "$WORK/pr/bin/pod-agent/codex"
+chmod +x "$WORK/pr/bin/pod-agent/codex"
+printf 'FLEET_EXEC_REGION=cn-codex\n' > "$WORK/devnet-cnx.env"
+printf 'FLEET_POD_BARE_AGENTS=codex\n' > "$WORK/devnet-named.env"
+printf 'FLEET_EXEC_REGION=cn\n' > "$WORK/devnet-cn.env"
+PR="$WORK/pr/bin/fleet-pool-run.sh"
+: > "$WORK/sc.calls"
+out=$(run env -u FLEET_EXEC_REGION -u FLEET_POD_BARE_AGENTS FLEET_DEVNET_ENV="$WORK/devnet-cnx.env" bash "$PR" codex exec x)
+st_eq bare-pod-shim "SHIM argv=exec x" "$out"
+st_hasnt bare-pod-no-warning "$(cat "$WORK/err")" "没接上"
+st_eq bare-pod-no-mint "" "$(cat "$WORK/sc.calls")"
+out=$(run env FLEET_EXEC_REGION=cn-codex POOL_MINT_RC=1 bash "$PR" codex); st_eq bare-pod-env-shim "SHIM argv=" "$out"
+st_eq bare-pod-env-no-word "" "$(cat "$WORK/err")"
+out=$(run env FLEET_EXEC_REGION=cn-codex bash "$PR" claude -p hi)
+st_has bare-pod-claude-as-before "$out" "claude argv=-p hi base=http://127.0.0.1:18923"
+for c in /dev/null devnet-cnx.env devnet-named.env devnet-cn.env; do
+  f="$c"; [ "$c" = /dev/null ] || f="$WORK/$c"
+  out=$(run env -u FLEET_EXEC_REGION -u FLEET_POD_BARE_AGENTS FLEET_DEVNET_ENV="$f" POOL_MINT_RC=4 bash "$PR" codex)
+  case "$out" in SHIM*) mine=bare ;; *) mine=plain ;; esac
+  if env -u FLEET_EXEC_REGION -u FLEET_POD_BARE_AGENTS FLEET_DEVNET_ENV="$f" python3 -I "$BIN/fleet_exec_region.py" bare codex; then
+    py=bare; else py=plain; fi
+  st_eq "bare-rule-in-sync:$(basename "$c")" "$py" "$mine"
+done
+st_has bare-rule-same-as-shim "$(cat "$BIN/fleet-codex-bare.sh")" '[ "$region:$1" = cn-codex:codex ]'
+# not such a pod: the shared subscription, with the line when it fails, as before
+out=$(run env -u FLEET_EXEC_REGION -u FLEET_POD_BARE_AGENTS FLEET_DEVNET_ENV=/dev/null POOL_MINT_RC=1 bash "$PR" codex)
+st_eq not-bare-pod-plain "codex argv= base= tok= cx= home=" "$out"
+st_has not-bare-pod-said "$(cat "$WORK/err")" "没接上"
+
 # the zsh snippet: two functions that route through the runner
 if command -v zsh >/dev/null 2>&1; then
   mkdir -p "$WORK/fl/shell" "$WORK/fl/bin"
