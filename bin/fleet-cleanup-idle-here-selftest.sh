@@ -27,7 +27,7 @@
 #                the answer in fleet-cleanup-idle.py is derived again.
 #   B. answers — live fixtures (no agent · an idle agent · one holding a Bash-tool
 #                job · one with a fleet tool call in flight · one whose tool server
-#                is idle · a native-probe agent): every answer taken here equals the
+#                is idle · a native-probe agent · a parked one whose agent exited): every answer taken here equals the
 #                function's / the command's, or is «ask the command»; the lease and
 #                retire answers over real worktrees (free, leased, locked, native-
 #                owned, a symlinked spelling, a path with a space, no directory);
@@ -193,6 +193,8 @@ win() {
     merged)  repo; o @reap_policy merged @claude_state_ts "$((NOW - 90000))" ;;
     count)   o @norepo 1 @prompted 1 @reap_policy idle:2h @claude_state_ts "$((NOW - 600))" ;;       # a no-repo session counting down
     native)  o @norepo 1 @prompted 1 @cc_agent codex @reap_policy idle:2h @claude_state_ts "$((NOW - 600))" ;;
+    natpark) o @norepo 1 @prompted 1 @cc_agent codex @reap_policy done:15m @claude_state exited @claude_state_ts "$((NOW - 600))" \
+               @park_wrap_ver 1 @parked "$((NOW - 500))" @park_held "$((NOW - 500))" @park_since "$((NOW - 500))" ;;   # its agent exited
     nrdue)   o @norepo 1 @prompted 1 @reap_policy idle:2h @claude_state_ts "$((NOW - 90000))" \
                @reap_key idle:norepo @reap_state_ts "$((NOW - 90000))" @reap_due "$((NOW - 30))" @reap_seen "$((NOW - 60))" ;;
     task)    repo; o @task T77 @task_flow 1 @reap_policy merged @claude_state_ts "$((NOW - 90000))" ;;
@@ -259,7 +261,7 @@ sum() { LC_ALL=C cksum | cut -d' ' -f1,2 | tr ' ' ':'; }
 pin() {   # <what> <want> <got>
   st_eq "A: $1 changed — the answer fleet-cleanup-idle.py takes in its own process was derived from the old text: derive it again (the «first look» comment there), hold it with leg B, then update this pin" "$2" "$3"
 }
-pin "fleet_window_bg_busy (bg_here)" 928923116:1604 "$(body fleet_window_bg_busy | sum)"
+pin "fleet_window_bg_busy (bg_here)" 3658554955:1891 "$(body fleet_window_bg_busy | sum)"
 pin "fleet_pane_claude_pid (bg_here)" 2415653418:406 "$(body fleet_pane_claude_pid | sum)"
 pin "fleet_pane_claude_pids (bg_here)" 3528815565:137 "$(body fleet_pane_claude_pids | sum)"
 pin "fleet_window_tool_busy (tool_here, tool_walk)" 2789776465:1833 "$(body fleet_window_tool_busy | sum)"
@@ -298,6 +300,7 @@ win g plain+bg 1;     G_JOB=$W
 win g plain+tool 1;   G_TOOL=$W
 win g plain+server 1; G_SERVER=$W
 win g native 1;       G_NATIVE=$W
+win g natpark 1;      G_NATPARK=$W
 win g scratch 1;      G_WT=$WT
 win g scratch 1;      G_LEASED=$WT; lease g "$G_LEASED"
 win g scratch 1;      G_LOCKED=$WT; git -C "$WORK/g/main1" worktree lock "$G_LOCKED" || st_fail "fixture: lock"
@@ -311,9 +314,9 @@ sys.path.insert(0, os.path.dirname(sys.argv[1]))
 spec = importlib.util.spec_from_file_location("idle", sys.argv[1])
 idle = importlib.util.module_from_spec(spec); spec.loader.exec_module(idle)
 sess, box = sys.argv[2], sys.argv[3]
-names = ("plain", "agent", "job", "tool", "server", "native")
-wins = dict(zip(names, sys.argv[4:10]))
-wt, leased, locked, nativewt = sys.argv[10:14]
+names = ("plain", "agent", "job", "tool", "server", "native", "natpark")
+wins = dict(zip(names, sys.argv[4:11]))
+wt, leased, locked, nativewt = sys.argv[11:15]
 args = argparse.Namespace(session=sess, socket_name=sess, main="", repo="", base="", limit=4, park_only=False,
                           skip_park=False, skip_norepo=False, forge="none", window_repo=False, only="", grace=None,
                           plan_room=False, fold=False, dry_run=True)
@@ -467,20 +470,20 @@ for b in bad[:12]:
     print("BAD " + b)
 PYEOF
 B_OUT=$(FLEET_CONF_DIR="$WORK/g/conf" FLEET_PS_CACHE_DIR="$WORK/g/ps" PATH="$WORK/g/bin:$PATH" \
-  capped 300 1500 - python3 "$WORK/b.py" "$PY" "$S" "$WORK/g" "$G_PLAIN" "$G_AGENT" "$G_JOB" "$G_TOOL" "$G_SERVER" "$G_NATIVE" \
+  capped 300 1500 - python3 "$WORK/b.py" "$PY" "$S" "$WORK/g" "$G_PLAIN" "$G_AGENT" "$G_JOB" "$G_TOOL" "$G_SERVER" "$G_NATIVE" "$G_NATPARK" \
     "$G_WT" "$G_LEASED" "$G_LOCKED" "$G_NATIVEWT" 2>"$WORK/b.err")
 B_RC=$?
 [ "$B_RC" = 0 ] || st_fail "B: the comparison did not run (exit $B_RC)" "$(tail -8 "$WORK/b.err")"
 printf '%s\n' "$B_OUT" > "$WORK/b.out"
 if grep -q '^BAD ' "$WORK/b.out"; then st_fail "B: an answer taken in the pass differs from its function" "$(grep '^BAD ' "$WORK/b.out")"; fi
 b() { sed -n "s/^$1 //p" "$WORK/b.out"; }
-# <here><function> per window: plain · idle agent · job · tool call · idle server · native   (? = the command is asked)
-st_eq "B: fleet_window_bg_busy … 1 — busy only for the job, the native agent answered here too" "00 00 11 00 00 00" "$(b bg)"
-st_eq "B: fleet_window_bg_busy … 1 1 (reap) — a native agent's reap proof is never taken here" "00 00 11 00 00 ?1" "$(b bgreap)"
-st_eq "B: fleet_window_tool_busy — busy only for the tool call in flight" "00 00 00 11 00 00" "$(b tool)"
-st_eq "B: fleet-reap-live.py's waiting()" "/ / bg/bg tool/tool / ?/bg" "$(b wait)"
+# <here><function> per window: plain · idle agent · job · tool call · idle server · native · a parked native (its agent exited)   (? = the command is asked)
+st_eq "B: fleet_window_bg_busy … 1 — busy only for the job, the native agent answered here too" "00 00 11 00 00 00 00" "$(b bg)"
+st_eq "B: fleet_window_bg_busy … 1 1 (reap) — a native agent's reap proof is never taken here; an acknowledged park with no agent is idle, here and in the function" "00 00 11 00 00 ?1 00" "$(b bgreap)"
+st_eq "B: fleet_window_tool_busy — busy only for the tool call in flight" "00 00 00 11 00 00 00" "$(b tool)"
+st_eq "B: fleet-reap-live.py's waiting()" "/ / bg/bg tool/tool / ?/bg /" "$(b wait)"
 st_eq "B: fleet-reap-live.py <window> — the same exit and line" \
-  "0: 0: 1:retained:bg 1:retained:tool 0: 1:retained:bg" "$(b live)"
+  "0: 0: 1:retained:bg 1:retained:tool 0: 1:retained:bg 0:" "$(b live)"
 st_eq "B: with the default young-agent age the look answers as the command does" "0" "$(b young | tr -d ' ')"
 st_eq "B: live() takes a window's first look here and the next from the command, the same answer" "1 True 1 retained:bg" "$(b live-first)"
 st_eq "B: the lease is «free» here only for want of a file on a plainly spelled directory (1 = free here · ? = the function is asked · h = held)" \

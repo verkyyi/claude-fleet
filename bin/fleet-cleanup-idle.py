@@ -639,7 +639,10 @@ class Cleaner:
         ⇒ not busy), the quick check (a Bash-tool shell whose parent is that pid;
         none ⇒ not busy), then fleet_worker_life.py busy's own function
         (child_busy: a list ⇒ busy, nothing or an error ⇒ not). A native probe
-        with <reap> reads that command's output as well as its exit: never here."""
+        with <reap> reads that command's output as well as its exit: never here —
+        except the function's acknowledged park (@parked + @park_held, no
+        @park_wake / @park_start, no agent pid under the pane), which is «not
+        busy» before any native read."""
         import contextlib
         import io
         try:
@@ -653,7 +656,24 @@ class Cleaner:
             return None
         if probe == "native":
             if reap:
-                return None
+                # The function's acknowledged-park rule: @parked + @park_held, no
+                # wake or start in flight, and no agent pid under the pane ⇒ not
+                # busy. Anything else is the native reap proof: the command's.
+                try:
+                    park = self.tm("display-message", "-p", "-t", window,
+                                   "#{@parked}|#{@park_held}|#{@park_wake}|#{@park_start}")
+                except (OSError, subprocess.SubprocessError):
+                    return None
+                f = park.split("|")
+                if len(f) != 4 or not f[0] or not f[1] or f[2] or f[3] or not pane.isdigit():
+                    return None
+                try:
+                    back = pending.Processes.collect(live=True).claude(pane)
+                except pending.ERRORS:
+                    back = None        # the function's lookup printed nothing: no agent
+                except Exception:      # noqa: BLE001 — not an error that lookup names: its to answer
+                    return None
+                return None if back else False
             pid = 0
         elif probe == "pid":
             if not pane.isdigit():
@@ -893,6 +913,10 @@ class Cleaner:
     # ever closed on this answer alone. The read is taken once a pass and again
     # once it is FLEET_REAP_BULK_MAX_AGE old. fleet-cleanup-idle-quiet-selftest.sh
     # A pins what the function reads; B holds this to the function itself.
+    # The function's acknowledged-park rule (@parked · @park_held · @park_wake ·
+    # @park_start) is taken only with its <reap> argument, for a native probe:
+    # busy() asks without it and bg_quiet() answers no native agent, so that rule
+    # cannot change an answer here (bg_here() mirrors it for the reap look).
     BG_MARK = "/shell-snapshots/snapshot-"
 
     def bg_quiet(self, window):
