@@ -203,6 +203,36 @@ func TestFetchPinnedOnly(t *testing.T) {
 	}
 }
 
+// --pinned --skip claude (a Codex-only pod): the skipped component's file is
+// never asked of the hub, and the release still verifies (an artifact absent
+// from the tree is not a mismatch).
+func TestFetchPinnedSkip(t *testing.T) {
+	rj := `{"components":{"claude":{"version":"2.1.2","artifact":"claude-{version}-{os}-{arch}"},
+	"ccquota":{"artifact":"ccquota-{os}-{arch}"}}}`
+	arts := map[string][]byte{"claude-2.1.2-linux-amd64": blob(1000), "ccquota-linux-amd64": blob(1000)}
+	h := newFakeHub(t, arts, rj)
+	f := h.fetcher()
+	f.Platforms, f.Skip = []string{"linux-amd64"}, []string{"claude"}
+	dest := filepath.Join(t.TempDir(), "r")
+	if _, err := f.Fetch(context.Background(), sha, dest, true); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(filepath.Join(dest, ".release", ArtifactDir))
+	var got []string
+	for _, e := range ents {
+		got = append(got, e.Name())
+	}
+	if strings.Join(got, ",") != "ccquota-linux-amd64" {
+		t.Fatalf("fetched %v", got)
+	}
+	if n := len(h.ranges("claude-2.1.2-linux-amd64")); n != 0 {
+		t.Fatalf("the skipped claude was asked of the hub %d time(s)", n)
+	}
+	if _, err := VerifyDir(h.pub, dest); err != nil {
+		t.Fatalf("a skipped fetch does not verify: %v", err)
+	}
+}
+
 // An artifact already in the cache (seeded from the machine's last release)
 // is not fetched again; a cached file with the wrong bytes is.
 func TestFetchCachedNotRefetched(t *testing.T) {

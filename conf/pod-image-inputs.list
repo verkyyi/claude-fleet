@@ -18,6 +18,7 @@ conf/pod-image-inputs.list
 # the updater sidecar runs the image's copy of these, never the volume's
 bin/fleet-pod-update.py
 bin/fleet-release-verify.py
+bin/fleet_exec_region.py
 # the pod-etc init runs the image's seed copy (pod_etc, pod_sshd_text)
 bin/fleet-node-linux.py
 # the provisioner (deploy/k8s/provisioner: image = this node image) runs the

@@ -32,6 +32,9 @@
 #                            bin/fleet-lib.sh (fleet_agent_refused_here) + bin/fleet-claude.sh +
 #                            bin/dash-raw-session.sh + bin/dash-issue-session.sh +
 #                            extras/managed-node/render.py (exec_region cn-codex) (2026-12-13)
+#   pod-claude-artifact-fetched bin/fleet-pod-update.py (skipped_tools, --skip) + bin/fleet_exec_region.py +
+#                            bin/fleet-claude-refused.sh + bin/fleet-node-update.py (doctor_rows) +
+#                            tokenledger/shared/release/pinned.go (PinnedSkip) + extras/managed-node/render.py (2026-12-13)
 #   cluster-ops-image-stale  deploy/aws/k3s-box/bootstrap.sh (apply_ops) + bin/fleet-hub-aws-deploy.sh (node-image) +
 #                            extras/managed-node/render.py (ops_resources) (issue #5810)
 #   node-lost-stale          tokenledger/hub/api/fleet_alerts.go (clearUnwatchedNodeLost) (issue #5810)
@@ -1052,6 +1055,30 @@ drill_pod_claude_opened() {
   go_half '^TestSessionCredPodProviders$' ./hub/api; case $? in 0) gohalf="入口一半：go test pod 要 claude 的通行证 403 pod_provider、默认清单只剩 codex 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="只开 Codex 的集群 pod：入口不给 claude 通行证（403 pod_provider，有审计），开会话不在本机开窗（交给入口放置或拒绝），fleet-claude.sh 在 cn-codex 上一行拒绝；${gohalf}"
+}
+
+# pod-claude-artifact-fetched (2026-12-13): a Codex-only pod starts no Claude
+# (pod-claude-opened), yet its updater sidecar still downloaded every release's
+# Claude Code (300–430 MB a version) — and with the binary simply gone, its
+# health report would FAIL «claude» and roll every release back, and `claude`
+# there would be a dangling link. Now the sidecar (FLEET_EXEC_REGION from
+# render.py) fetches with `--skip claude`, copies none from the seed, links
+# tools/bin/claude to the signed refusal, and the doctor reads it as expected.
+drill_pod_claude_artifact_fetched() {
+  CAP=120
+  local t0 out gohalf
+  t0=$(now)
+  out=$(FLEET_EXEC_REGION='' python3 "$ROOT/bin/fleet-pod-update-selftest.py" -k test_P 2>&1) \
+    || { WHY="the Codex-only pod's update legs are red: $(printf '%s' "$out" | grep -E 'FAIL|Error' | head -3 | tr '\n' ' ')"; return 1; }
+  case "$out" in *'Ran 3 tests'*) ;; *) WHY="the Codex-only legs did not all run: $(printf '%s' "$out" | tail -3 | tr '\n' ' ')"; return 1 ;; esac
+  out=$(python3 "$ROOT/bin/fleet-node-update-selftest.py" -k codex_only 2>&1) \
+    || { WHY="the doctor calls a Codex-only pod's absent claude broken: $(printf '%s' "$out" | grep -E 'FAIL|Error' | head -3 | tr '\n' ' ')"; return 1; }
+  grep -q "env.append({'name': 'FLEET_EXEC_REGION', 'value': exec_region})" "$ROOT/extras/managed-node/render.py" \
+    || { WHY="render.py no longer hands the updater sidecar its region"; return 1; }
+  gohalf="下载一半：此处没有 Go 工具链，由 Go 门跑 TestPinnedSkip / TestFetchPinnedSkip"
+  go_half '^TestPinnedSkip$|^TestFetchPinnedSkip$' ./shared/release; case $? in 0) gohalf="下载一半：go test --skip claude 的那个文件从不向入口要、发布照样验签通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="只开 Codex 的 pod 的更新边车按 FLEET_EXEC_REGION 跳过 claude：拉取带 --skip claude（旧 ccquota 不认就整套拉，如前）、镜像种子不拷 claude、tools/bin/claude 链到签名树里的拒绝脚本（一句话说明为什么），完整性检查只认这条链接；机器体检把它记 PASS 不记 FAIL，不会因此回滚；${gohalf}"
 }
 
 # pod-create-retry-storm (#5808): an API server answering 503 for a minute (or

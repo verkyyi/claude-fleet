@@ -56,8 +56,11 @@ type Fetcher struct {
 	// pins for these "<os>-<arch>" (Pinned) — not every file the hub carries.
 	// A tree with no release.json falls back to every artifact.
 	Platforms []string
-	Stall     time.Duration // 0 = DefaultStall
-	Progress  io.Writer     // nil = quiet; one line per artifact + every ProgressEvery
+	// Skip, with Platforms: the components (release.json's keys) whose files
+	// are not fetched — a machine that never runs that agent (PinnedSkip).
+	Skip     []string
+	Stall    time.Duration // 0 = DefaultStall
+	Progress io.Writer     // nil = quiet; one line per artifact + every ProgressEvery
 	// Known: every key id this machine already saw revoked (LoadRevoked) —
 	// with the hub's /revoked and the manifest's own list, never taken again
 	// (claude-fleet#3559).
@@ -384,7 +387,7 @@ func (f *Fetcher) selectArtifacts(m *Manifest, tree string) ([]Blob, error) {
 	if err != nil {
 		return nil, err
 	}
-	names, err := Pinned(rj, f.Platforms)
+	names, err := PinnedSkip(rj, f.Platforms, f.Skip)
 	if err != nil {
 		return nil, err
 	}

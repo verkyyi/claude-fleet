@@ -355,6 +355,11 @@ LAUNCHCTL="${FLEET_INSTALL_LAUNCHCTL:-launchctl}"
 SYSTEMCTL="${FLEET_INSTALL_SYSTEMCTL:-systemctl}"
 SUDO="${FLEET_INSTALL_SUDO-sudo -n}"
 CLAUDE="${FLEET_INSTALL_CLAUDE:-claude}"
+# a machine that never starts Claude (a Codex-only pod — FLEET_EXEC_REGION=cn-codex,
+# bin/fleet_exec_region.py) holds no Claude Code: its `claude` is the refusal
+# (bin/fleet-claude-refused.sh), so every pass below that asks claude skips, saying
+# why. Not refused ⇒ empty ⇒ as before.
+CLAUDE_OFF=$(python3 "$ROOT/bin/fleet_exec_region.py" refused claude 2>/dev/null) || CLAUDE_OFF=''
 PLATFORM="${FLEET_INSTALL_PLATFORM:-}"
 if [ -z "$PLATFORM" ]; then
   case "$(uname -s)" in Darwin) PLATFORM=launchd ;; Linux) PLATFORM=systemd ;; *) PLATFORM=none ;; esac
@@ -1058,7 +1063,8 @@ if [ "$BUNDLE" = 0 ] && ls -d "$CDIR"/plugins/cache/*/fleet/*/commands/fleet-han
 if [ "$PLUGIN" = 1 ]; then
   is_command "$CDIR/commands/fleet-handoff.md" || COPY=0
   if printf '%s\n' "$CHANGED" | grep -qE '^(commands/|skills/|hooks/settings-hooks\.json$|\.claude-plugin/)'; then
-    if [ "$DRY" = 1 ]; then say "plugin: would run $CLAUDE plugin update fleet"
+    if [ -n "$CLAUDE_OFF" ]; then say "plugin: skip — $CLAUDE_OFF"
+    elif [ "$DRY" = 1 ]; then say "plugin: would run $CLAUDE plugin update fleet"
     elif "$CLAUDE" plugin update fleet >/dev/null 2>&1; then say 'plugin: updated (takes effect in the next session)'
     else fail plugin "\`$CLAUDE plugin update fleet\` failed — run /plugin update fleet by hand"; fi
   else
@@ -1077,6 +1083,8 @@ fi
 if [ "$BUNDLE" = 0 ] && [ -f "$ROOT/.claude-plugin/marketplace.json" ] && [ -f "$ROOT/bin/fleet-plugins.py" ]; then
   if shielded claude.plugins; then
     say "plugins: skip — this login keeps its own (claude.plugins in $OVR)"
+  elif [ -n "$CLAUDE_OFF" ]; then
+    say "plugins: skip — $CLAUDE_OFF"
   elif ! command -v "$CLAUDE" >/dev/null 2>&1; then
     say "plugins: skip — no $CLAUDE on PATH"
   else
@@ -1386,7 +1394,7 @@ fi
 # every Codex home (our marketplace only), and clears the old bridge's
 # fleet-plugin-* skills and config.toml block. None installed ⇒ nothing written.
 # This is the only place it runs — a Codex launch no longer syncs.
-if [ "$BUNDLE" = 0 ] && [ -f "$ROOT/bin/fleet-codex-plugins.py" ] && command -v "$CLAUDE" >/dev/null 2>&1; then
+if [ "$BUNDLE" = 0 ] && [ -z "$CLAUDE_OFF" ] && [ -f "$ROOT/bin/fleet-codex-plugins.py" ] && command -v "$CLAUDE" >/dev/null 2>&1; then
   if out=$(FLEET_INSTALL_CLAUDE="$CLAUDE" python3 "$ROOT/bin/fleet-codex-plugins.py" sync --root "$ROOT" \
              --override "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/agent-overrides.json" ${DRYFLAG:+"$DRYFLAG"} 2>&1); then
     say "codex-plugins: $(printf '%s\n' "$out" | tail -1)"

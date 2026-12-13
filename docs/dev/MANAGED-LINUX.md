@@ -743,6 +743,18 @@ login write its own runtime and without root: a THIRD uid owns it.
   `pod-update-all-at-once`). The `fleet` container's install waits out a hub
   that does not answer (`FLEET_NODE_JOIN_WAIT`, 900 s) instead of exiting into a
   crash loop (BREAK-IT `pod-hub-slow-crashloop`).
+  **A tool the pod never runs is never downloaded**: a Codex-only pod
+  (`exec_region cn-codex`, which render.py also hands the sidecar as
+  `FLEET_EXEC_REGION`) fetches with `ccquota release fetch --pinned --skip claude`,
+  copies no claude artifact from the seed, and links `tools/bin/claude` to the
+  signed tree's `bin/fleet-claude-refused.sh` — the same one-line refusal as
+  `fleet-claude.sh`, exit 1. The signed manifest is checked whole as before; the
+  integrity check holds that link; the doctor, the beat and install-apply read
+  the tool as «not on this machine», never as broken (BREAK-IT
+  `pod-claude-artifact-fetched`). That saves 300–430 MB per release per pod. The
+  rule is `bin/fleet_exec_region.py`, fleet-lib.sh's `fleet_agent_refused_here`
+  for Python. A pod made before its template carried the region gets the env at
+  its next relayout; until then it fetches as before.
 - **The `fleet` container** never seeds (its entrypoint waits for the sidecar's
   `current`, bounded by `FLEET_NODE_SIDECAR_WAIT`). Its daemon restarts when
   `current` no longer names the release it runs — the container, tmux and every

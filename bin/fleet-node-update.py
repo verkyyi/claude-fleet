@@ -187,6 +187,7 @@ from urllib.request import urlopen
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from fleet_ps import rows as process_rows
+import fleet_exec_region as er  # noqa: E402 — after HERE is on sys.path
 _spec = importlib.util.spec_from_file_location("fleet_node_supervisor", os.path.join(HERE, "fleet-node-supervisor.py"))
 fns = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(fns)
@@ -2097,7 +2098,13 @@ def doctor_rows(p):
         # Read-only probe; pressure must never roll back a healthy release.
         rc, out, _ = run(["/usr/bin/python3", os.path.join(os.path.dirname(__file__), "fleet-fseventsd.py"), "doctor"], timeout=35)
         rows.append(("INFO", "machine", out.strip() if rc == 0 and out.strip() else "fseventsd RSS unknown; system swap unknown"))
+    off = er.refused_tools()
     for tool in TOOLS:
+        if tool in off:
+            # a pod that never starts this agent fetched none of it (a Codex-only
+            # pod: no Claude Code, fleet-pod-update.py skipped_tools) — not broken
+            rows.append(("PASS", tool, "not on this machine — %s" % er.refused(tool)))
+            continue
         want = spec["components"][tool]["version"]
         tb = os.path.join(p.current, "tools", "bin", tool)
         rc, v = tool_version(tb, ["-V"] if tool == "tmux" else ["--version"])
@@ -2132,7 +2139,7 @@ def doctor_rows(p):
                     continue
                 if not fns.pid_alive(cs.get("pid")):
                     rows.append(("FAIL", "child", "%s is down (last rc %s)" % (c["name"], cs.get("last_rc"))))
-    if p.cache:
+    if p.cache and "claude" not in off:
         cv = _read_lines(os.path.join(p.cache, "claude", "current"))[:1]
         want = spec["components"]["claude"]["version"]
         rows.append(("PASS", "cache", "new accounts get claude %s" % want) if cv == [want]
@@ -2141,10 +2148,10 @@ def doctor_rows(p):
         ident = fns.account_ident(login)
         if why or ident is None:
             continue
-        drift = [t for t, rel in sorted(ACCOUNT_LINKS.items())
-                 if os.path.realpath(os.path.join(ident[2], rel)) != os.path.realpath(os.path.join(p.current, "tools", "bin", t))]
+        drift = [t for t, rel in sorted(ACCOUNT_LINKS.items()) if t not in off
+                 and os.path.realpath(os.path.join(ident[2], rel)) != os.path.realpath(os.path.join(p.current, "tools", "bin", t))]
         # each helper beside its tool's link (issue #3017), when the tool there is the release's
-        drift += [h for t in sorted(ACCOUNT_LINKS) if t not in drift for h, _ in helpers(spec["components"], t)
+        drift += [h for t in sorted(ACCOUNT_LINKS) if t not in drift and t not in off for h, _ in helpers(spec["components"], t)
                   if os.path.realpath(os.path.join(ident[2], account_helper(t, h)))
                   != os.path.realpath(os.path.join(p.current, "tools", "bin", h))]
         rows.append(("PASS", "account", "%s: claude · codex · tmux from the release" % login) if not drift
@@ -2517,9 +2524,12 @@ def versions_json(p):
         except ValueError:
             pass
         actual = {}
+        off = er.refused_tools()
+        for t in off:
+            out.get("want", {}).pop(t, None)     # never fetched here: not behind
         for name, path, args in [("ccquota", os.path.join(p.current, "bin", "ccquota"), ["version"])] + [
                 (t, os.path.join(p.current, "tools", "bin", t), ["-V"] if t == "tmux" else ["--version"])
-                for t in TOOLS]:
+                for t in TOOLS if t not in off]:
             rc, v = tool_version(path, args) if os.path.exists(path) else (127, "")
             m = _VER_RE.search(v) if rc == 0 else None
             # ccquota says `ccquota prod-<sha>`: its last word is its version
@@ -2556,7 +2566,7 @@ def versions_line(p):
         if r[1] in TOOLS + ("ccquota",):
             got[r[1]] = (r[0], r[2])
     parts, ok = ["runtime %s" % cur[:12]], True
-    for name in ("ccquota",) + TOOLS:
+    for name in ("ccquota",) + tuple(t for t in TOOLS if t not in er.refused_tools()):
         lvl, msg = got.get(name, ("FAIL", "?"))
         ok = ok and lvl == "PASS"
         parts.append("%s %s" % (name, msg.split(" (")[0] if lvl == "PASS" else "≠ " + (wanted(spec)[name] or "release")))

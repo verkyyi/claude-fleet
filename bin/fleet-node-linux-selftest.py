@@ -944,6 +944,13 @@ class LinuxNode(unittest.TestCase):
         ps = dep['spec']['template']['spec']
         self.assertEqual((ps['nodeSelector'], ps['tolerations']), (pod['nodeSelector'], pod['tolerations']))
         self.assertIn({'name': 'FLEET_EXEC_REGION', 'value': 'cn-codex'}, ps['containers'][0]['env'])
+        # the updater sidecar has it too: it fetches no Claude Code for a pod that
+        # never starts one (fleet-pod-update.py skipped_tools); a sidecar pod with
+        # no region gets no such env, byte for byte
+        upd = [c for c in ps['initContainers'] if c['name'] == 'pod-update'][0]
+        self.assertIn({'name': 'FLEET_EXEC_REGION', 'value': 'cn-codex'}, upd['env'])
+        side = r.user_pod_resources(*args, runtime_owner='sidecar', **kw)[2]['spec']['template']['spec']
+        self.assertNotIn('FLEET_EXEC_REGION', json.dumps([c for c in side['initContainers'] if c['name'] == 'pod-update']))
         self.assertIn({'name': 'FLEET_CN_MIRRORS', 'value': '1'}, ps['containers'][0]['env'])
         self.assertEqual(ps['containers'][0]['resources']['limits']['memory'], '8Gi')
         # no credential proxy in the cluster any more: the central route is a public
