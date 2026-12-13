@@ -17,7 +17,7 @@
 #                    it ran that the later merge does not touch are reused, the touched
 #                    one is not; a record whose tree base+head do not make reuses
 #                    nothing; no `(#N)` reuses nothing; never a non-zero exit
-#   E. the wiring    selftests.yml's plan job records selftests-selection and sizes the
+#   E. the wiring    ci.yml's plan job records selftests-selection and sizes the
 #                    width by fleet-train-plan.sh; the release train runs
 #                    fleet-train-reuse.sh and hands `proven` to the Linux shards and the
 #                    rescue; selftests-shards.yml passes --proven; task-acceptance,
@@ -153,10 +153,13 @@ fi
 
 if leg E; then
   W="$ROOT/.github/workflows"
-  y=$(cat "$W/selftests.yml")
+  # the PR's selftest plan lives in ci.yml's plan job (one hop fewer before the
+  # first shard); selftests.yml takes its width as inputs
+  y=$(cat "$W/ci.yml")
   contains "E PR plan sizes the width" "$y" "fleet-train-plan.sh --base \"\$BASE\" --prefix pr"
   contains "E PR plan records the selection" "$y" "name: selftests-selection"
-  contains "E PR shards take the plan" "$y" "needs.plan.outputs.shards"
+  contains "E PR shards take the plan" "$y" "shards: \${{ needs.plan.outputs.selftest_shards }}"
+  contains "E selftests.yml passes the width on" "$(cat "$W/selftests.yml")" "shards: \${{ inputs.shards ||"
   y=$(cat "$W/release-train.yml")
   contains "E train runs reuse" "$y" "bin/fleet-train-reuse.sh --repo"
   contains "E train prices it out" "$y" "--proven proven.txt"

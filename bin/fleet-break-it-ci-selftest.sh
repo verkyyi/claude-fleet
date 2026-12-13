@@ -132,6 +132,10 @@
 #   pr-ack-stacked-base a stacked PR (base another branch) sent to fleet-ack, whose
 #                       job gate takes only a PR into master: every heavy job refused
 #                       before a step; pr-pick now reads --base, not master ⇒ GitHub
+#   pr-ack-status-starved the cluster's last word left by a 10-minute schedule that
+#                       GitHub fired twice a day: every PR read it stale and ran on
+#                       GitHub with FLEET_PR_RUNNER set; now each CI request and each
+#                       train's pick leave it too, in the format pr-pick reads
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -1939,8 +1943,10 @@ drill_pr_ack_down() {
   out=$(FLEET_PR_RUNNER=fleet-ack pick --status "$d/up" --head-repo o/r --fork false)
   case "$out" in *'pr_runs_on=["fleet-ack"]'*'pr_where=fleet-ack'*) ;;
     *) WHY="a fresh «up», this repo's branch: the pick was not fleet-ack: $out"; rm -rf "$d"; return 1 ;; esac
-  for c in old down missing fork flagged; do
+  for c in old down missing fork flagged bot actor; do
     case "$c" in
+      bot)     out=$(FLEET_PR_RUNNER=fleet-ack pick --status "$d/up" --head-repo o/r --fork false --author 'dependabot[bot]' --actor someone) ;;
+      actor)   out=$(FLEET_PR_RUNNER=fleet-ack pick --status "$d/up" --head-repo o/r --fork false --author someone --actor 'github-actions[bot]') ;;
       old)     out=$(FLEET_PR_RUNNER=fleet-ack pick --status "$d/old" --head-repo o/r --fork false) ;;
       down)    out=$(FLEET_PR_RUNNER=fleet-ack pick --status "$d/down" --head-repo o/r --fork false) ;;
       missing) out=$(FLEET_PR_RUNNER=fleet-ack pick --status "$d/none" --head-repo o/r --fork false) ;;
@@ -1952,7 +1958,41 @@ drill_pr_ack_down() {
   done
   grep -q '^pr_runs_on=' "$d/out" || { WHY="the pick wrote nothing to GITHUB_OUTPUT"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
-  WHAT="PR 的重检查：集群最近一句是「在」且不超过 30 分钟、本仓库分支 ⇒ fleet-ack；过期 / 没有 / 不在 / fork ⇒ ubuntu-24.04；变量空什么都不读"
+  grep -q -- '--author "$PR_AUTHOR" --actor "$GITHUB_ACTOR"' "$ci" || { WHY="ci.yml's pick is not told the PR's author and actor"; return 1; }
+  WHAT="PR 的重检查：集群最近一句是「在」且不超过 30 分钟、本仓库分支、非机器人 ⇒ fleet-ack；过期 / 没有 / 不在 / fork / 机器人 ⇒ ubuntu-24.04；变量空什么都不读"
+}
+
+# ---- pr-ack-status-starved: FLEET_PR_RUNNER=fleet-ack was set, yet every PR ran on
+# GitHub's runners — «集群的最近状态已过 35459s > 1800s». fleet-ack-status.yml's
+# `*/10` schedule is best-effort on GitHub and fired about twice a day (30 runs in
+# 15 days), so the word was always stale. Now the probe also runs on every CI
+# request (workflow_run, this repo's own branches) and each release train's pick
+# leaves the same word in the cache, in exactly the format pr-pick reads.
+drill_pr_ack_status_starved() {
+  CAP=30
+  local t0 d out st rt ci
+  st="$BIN/../.github/workflows/fleet-ack-status.yml"; rt="$BIN/../.github/workflows/release-train.yml"
+  ci="$BIN/../.github/workflows/ci.yml"
+  grep -q '^name: CI$' "$ci" || { WHY="ci.yml is no longer named CI — fleet-ack-status.yml's workflow_run names it"; return 1; }
+  awk '/^on:/{o=1; next} o && /^[^ #]/{o=0} o' "$st" | tr -d ' ' | tr '\n' ' ' \
+    | grep -q 'workflow_run: workflows:\[CI\] types:\[requested\]' \
+    || { WHY="fleet-ack-status.yml asks only on its schedule (no workflow_run of CI, requested)"; return 1; }
+  grep -q 'github.event.workflow_run.head_repository.full_name == github.repository' "$st" \
+    || { WHY="fleet-ack-status.yml asks for a fork's PR too"; return 1; }
+  sed -n '/^  linux-pick:/,/^  [a-z][a-z-]*:$/p' "$rt" | grep -q 'key: fleet-ack-status-' \
+    || { WHY="the release train's pick leaves the PR gate no word (no fleet-ack-status- cache)"; return 1; }
+  grep -q 'fleet-train-runner.sh pick 2> pick.err | tee pick.out' "$rt" \
+    || { WHY="the train's pick output is not kept for the PR gate's word"; return 1; }
+  d=$(mktemp -d "${TMPDIR:-/tmp}/pr-ack-starved.XXXXXX"); t0=$(now)
+  printf '{"runners":[{"name":"fleet-ack-abc-runner-1","status":"online","busy":false,"labels":[]}]}' > "$d/runners.json"
+  # the word as the train leaves it: ts + pick's own stdout
+  { echo "ts=$(date +%s)"; FLEET_TRAIN_RUNNER=fleet-ack GITHUB_OUTPUT='' bash "$BIN/fleet-train-runner.sh" pick --runners-file "$d/runners.json" 2>/dev/null; } > "$d/word"
+  out=$(GITHUB_OUTPUT='' GITHUB_REPOSITORY=o/r FLEET_PR_RUNNER=fleet-ack bash "$BIN/fleet-train-runner.sh" pr-pick \
+          --status "$d/word" --head-repo o/r --fork false --base master 2>/dev/null)
+  case "$out" in *'pr_runs_on=["fleet-ack"]'*) ;;
+    *) WHY="a fresh word in the train's format was not read as «up»: $out"; rm -rf "$d"; return 1 ;; esac
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="集群最近一句不再只靠 GitHub 尽力而为的定时（一天约两次）：每次 PR 门请求（本仓库分支）和每趟列车的 pick 都留一份，格式 pr-pick 读得懂"
 }
 
 # A stacked PR (its base another branch, not master) sent to fleet-ack: the runners'

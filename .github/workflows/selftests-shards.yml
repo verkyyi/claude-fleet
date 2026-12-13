@@ -208,8 +208,12 @@ jobs:
         if: steps.mirror.outputs.ok != 'true'
         with:
           ref: ${{ inputs.sha }}
-          # --changed diffs against <base>; it must be in the clone.
+          # --changed diffs against <base>; it must be in the clone. Blobless, as
+          # the mirror fetch above: every commit and tree (merge-base and --changed
+          # exact), only this commit's files — an older blob is fetched from GitHub
+          # when a diff asks for it (~10 MB of history instead of ~100 MB).
           fetch-depth: 0
+          filter: blob:none
 
       - name: Which runner image
         # issue #3864: the fleet-ack set's image (fleet-ci-runner) says the text it

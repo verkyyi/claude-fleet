@@ -7,9 +7,20 @@ name: fleet-ack status
 # waits a day, so the gate must know first. It cannot ask: the runner list needs
 # the runner app's key, and its environment (fleet-ack-probe) admits master only.
 #
-# So this asks for it, every 10 minutes on master: bin/fleet-train-runner.sh pick
-# (the train's own pick: an online fleet-ack runner or not) and leaves the answer —
-# `ts=<epoch>` + pick's lines — in the Actions cache as fleet-ack-status-<run id>.
+# So this asks for it on master: bin/fleet-train-runner.sh pick (the train's own
+# pick: an online fleet-ack runner or not) and leaves the answer — `ts=<epoch>` +
+# pick's lines — in the Actions cache as fleet-ack-status-<run id>.
+#
+# WHEN it asks: the 10-minute schedule alone left the word ~10 h old — GitHub runs
+# a schedule best-effort, and this repo's `*/10` fired about twice a day
+# (2026-11-29..12-13: 30 runs in 15 days), so every PR read «已过 35459s > 1800s»
+# and ran on GitHub's runners with FLEET_PR_RUNNER set (BREAK-IT
+# pr-ack-status-starved). So it also asks whenever a PR gate is REQUESTED
+# (`workflow_run` of CI: runs on master's copy of this file, in master's cache
+# scope, never the PR's code; only for this repo's own branches — a fork's PR never
+# runs on our runners anyway), and the release train's own pick on every merge
+# leaves the same word (release-train.yml, `Linux 选机器`). A word younger than 5
+# minutes is not asked again. The schedule stays as the idle-hours backstop.
 # A pull request may restore a cache its base branch saved: ci.yml's plan restores
 # the newest and `fleet-train-runner.sh pr-pick` takes fleet-ack only on a fresh
 # (≤ 30 min) «up» for a PR from this repo's own branch; anything else, or this
@@ -19,11 +30,15 @@ name: fleet-ack status
 on:
   schedule:
     - cron: '*/10 * * * *'
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
   workflow_dispatch:
 
+# one probe at a time; a burst of PR pushes queues at most one more (the newest)
 concurrency:
   group: fleet-ack-status
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -31,15 +46,42 @@ permissions:
 jobs:
   status:
     name: fleet-ack 在不在
-    if: vars.FLEET_PR_RUNNER != ''
+    if: >-
+      vars.FLEET_PR_RUNNER != '' && (github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'pull_request'
+          && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: fleet-ack-probe
     steps:
-      - uses: actions/checkout@v4
+      # a word younger than 5 minutes is fresh enough: a burst of PR pushes asks once
+      - name: the cluster's last word
+        id: last
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: fleet-ack-status.txt
+          key: fleet-ack-status-none
+          restore-keys: fleet-ack-status-
+      - name: still fresh?
+        id: age
+        run: |
+          ts=$(sed -n 's/^ts=//p' fleet-ack-status.txt 2>/dev/null | head -1)
+          case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
+          age=$(( $(date +%s) - ts ))
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$age" -lt 300 ]; then
+            echo "the cluster's word is ${age}s old — not asked again"
+            echo fresh=true >> "$GITHUB_OUTPUT"
+          else
+            echo "the cluster's word is ${age}s old — asking"
+          fi
+          rm -f fleet-ack-status.txt
+      - if: steps.age.outputs.fresh != 'true'
+        uses: actions/checkout@v4
         with:
           sparse-checkout: bin
       - name: the runner app's token
+        if: steps.age.outputs.fresh != 'true'
         id: app
         continue-on-error: true
         uses: actions/create-github-app-token@v1
@@ -47,6 +89,7 @@ jobs:
           app-id: ${{ vars.FLEET_RUNNERS_APP_ID }}
           private-key: ${{ secrets.FLEET_RUNNERS_APP_KEY }}
       - name: fleet-train-runner.sh pick
+        if: steps.age.outputs.fresh != 'true'
         env:
           FLEET_TRAIN_RUNNER: ${{ vars.FLEET_PR_RUNNER }}
           FLEET_TRAIN_RUNNER_TOKEN: ${{ steps.app.outputs.token }}
@@ -54,7 +97,8 @@ jobs:
           { echo "ts=$(date +%s)"; GITHUB_OUTPUT= bash bin/fleet-train-runner.sh pick 2> pick.err; } > fleet-ack-status.txt
           cat fleet-ack-status.txt pick.err
           echo "### $(cat pick.err)" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/cache/save@v4
+      - if: steps.age.outputs.fresh != 'true'
+        uses: actions/cache/save@v4
         with:
           path: fleet-ack-status.txt
           key: fleet-ack-status-${{ github.run_id }}-${{ github.run_attempt }}

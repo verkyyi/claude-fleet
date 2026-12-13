@@ -43,6 +43,21 @@ on:
         description: 'runner labels: ubuntu-24.04, or a JSON list (["fleet-ack"])'
         type: string
         default: ubuntu-24.04
+      # the width and bounds ci.yml's plan sized (bin/fleet-train-plan.sh --prefix pr,
+      # issue #4794) — planned there, not in a job of this workflow's own, so the
+      # shards start one job hop sooner; empty = the 18 below at the fixed bounds
+      shards:
+        description: 'the matrix, a JSON list 1..N (empty = the gate width)'
+        type: string
+        default: ''
+      step_minutes:
+        description: 'minutes a shard step may take (empty = selftests-shards.yml default)'
+        type: string
+        default: ''
+      job_minutes:
+        description: 'minutes a shard job may take (empty = selftests-shards.yml default)'
+        type: string
+        default: ''
   # The full suite on a runner set of our own, by hand (issue #3864): e.g. runs_on
   # ["fleet-ack"] + the cluster mirror, before the release train is pointed there.
   workflow_dispatch:
@@ -84,61 +99,12 @@ on:
         default: '50'
 
 jobs:
-  plan:
-    # How wide this PR's gate runs, and what it tested (issue #4794). The width
-    # follows the selection's recorded cost (bin/fleet-train-plan.sh, the train's
-    # planner: ≤ ~3 minutes a shard, 1..18 wide) instead of 18 runners for a change
-    # that selects a handful of tests — a queue every other PR waited in. The record
-    # (`selftests-selection`: the merge tree tested, its base and head, the tests
-    # selected) is what the release train reuses (bin/fleet-train-reuse.sh): a test
-    # green here that the train's change does not touch from this tree is not run
-    # again. A dispatch keeps its own width and records nothing.
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      shards: ${{ steps.plan.outputs.pr_shards }}
-      step_minutes: ${{ steps.plan.outputs.pr_step_minutes }}
-      job_minutes: ${{ steps.plan.outputs.pr_job_minutes }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: fleet-train-plan.sh
-        id: plan
-        env:
-          BASE: origin/${{ github.base_ref }}
-        run: |
-          {
-            echo "### 预测（\`--changed ${BASE}\`，按 bin/selftest-durations.txt）"
-            echo "| 段 | 选中 | 宽 | 最重一片 | 每次上限 | 步骤 |"
-            echo "|---|---|---|---|---|---|"
-          } >> "$GITHUB_STEP_SUMMARY"
-          bash bin/fleet-train-plan.sh --base "$BASE" --prefix pr --min 1 --max 18 --target 180 --by-drill
-      - name: record the selection
-        env:
-          BASE: origin/${{ github.base_ref }}
-        run: |
-          set -eo pipefail
-          # the event's merge commit: HEAD^1 the base it merged, HEAD^2 the PR head
-          {
-            echo "commit $(git rev-parse HEAD)"
-            echo "tree $(git rev-parse 'HEAD^{tree}')"
-            echo "base $(git rev-parse 'HEAD^1')"
-            echo "head $(git rev-parse 'HEAD^2')"
-            (cd bin && FLEET_HEAVY=0 bash run-selftests.sh --changed "$BASE" --by-drill --list-only) | sed 's/^/test /'
-          } > selection.txt
-          echo "recorded $(grep -c '^test ' selection.txt || true) selected test(s) on tree $(git rev-parse --short 'HEAD^{tree}')"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: selftests-selection
-          path: selection.txt
-          retention-days: 14
-
+  # The PR gate's width and its `selftests-selection` record (issue #4794) are made
+  # in ci.yml's `plan` job and handed in as inputs (shards · step_minutes ·
+  # job_minutes); this workflow had a `plan` job of its own, one serial hop before
+  # the first shard. A dispatch keeps its own width and records nothing.
   selftests:
-    needs: plan
-    # a dispatch has no plan (skipped): run anyway, at its own width
-    if: ${{ !cancelled() && (needs.plan.result == 'success' || github.event_name != 'pull_request') && inputs.repeat == '' && inputs.go_run == '' }}
+    if: ${{ inputs.repeat == '' && inputs.go_run == '' }}
     # FANNED OUT over N runners (issue #681). The suite had grown to 120 tests and
     # ~9 minutes against a 10-minute bound — one minute of margin, already spent
     # once — and the consequence is not "CI is slow" but that green stops meaning
@@ -187,14 +153,14 @@ jobs:
       # the plan's bounds follow its forecast (a full-suite PR's heaviest shard
       # was predicted 417 s, ran 479 s against the old fixed 8 minutes); the
       # per-test 240 s ceiling still names a hung test
-      step_minutes: ${{ needs.plan.outputs.step_minutes || '' }}
-      job_minutes: ${{ needs.plan.outputs.job_minutes || '' }}
-      shards: ${{ inputs.shards || needs.plan.outputs.shards || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]' }}
+      step_minutes: ${{ inputs.step_minutes || '' }}
+      job_minutes: ${{ inputs.job_minutes || '' }}
+      shards: ${{ inputs.shards || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]' }}
       # a red the RUNNER caused (tmux could not start a server, a network fetch
       # failed — run-selftests.sh --retry-infra) runs once more; an assertion never
       retry_infra: '1'
-      # the main BREAK-IT selftest by the parts its reached drills run (the plan
-      # and the record above select the same way); a dispatch runs the full suite
+      # the main BREAK-IT selftest by the parts its reached drills run (ci.yml's plan
+      # and its record select the same way); a dispatch runs the full suite
       by_drill: ${{ github.event_name == 'pull_request' && '1' || '' }}
 
   # The repeat proof (EPIC T516 C7): a test that was red once and green on its

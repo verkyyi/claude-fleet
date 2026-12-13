@@ -10,7 +10,7 @@
 # merge in stable..HEAD (newest first, at most --max, default 30) whose PR says
 # which PR it was (the squash subject's `(#N)`):
 #   1. the PR's FINAL head (`pulls/N` .head.sha) has a green PR-gate run (ci.yml), and
-#      that run uploaded `selftests-selection` (selftests.yml's plan job): the
+#      that run uploaded `selftests-selection` (ci.yml's plan job): the
 #      merge tree it tested, the base and head it merged, the tests it selected;
 #   2. `git merge-tree --write-tree <base> <head>` here gives that SAME tree — what
 #      the record says was tested is what those two commits make, nothing else;
