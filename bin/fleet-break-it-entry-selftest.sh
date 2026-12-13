@@ -146,6 +146,11 @@
 #   door-jump-device-key  fleet.entry off with a cluster door: a `fleet login`
 #                         computer's key still goes on its person's list at a
 #                         renewal (go test TestEntryDeviceKeyWithDoorOnly)
+#   door-jump-admin-named-pod  a person whose login is on the fleet-admin list
+#                         still reaches their own pod (TestDoorRoutesAdminNamedOwnPod)
+#   door-jump-device-key-other-person  a computer that signed in as someone else
+#                         before: its key moves to its new owner's list
+#                         (TestEntryDeviceKeyMovesWithTheDevice)
 #   entry-forward-out     entry_config (issue #3075, C9): -L / -W only to this machine
 #                         (localhost · 127.0.0.1 · ::1) — another address is
 #                         denied by the entry, -R refused — and a file the
@@ -1495,6 +1500,28 @@ drill_door_jump_device_key() {
   go_half '^TestEntryDeviceKey(WithDoorOnly)?$' ./hub/api; case $? in 0) gohalf="go test ok" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="fleet.entry 关、入口有集群门：fleet login 的这台电脑续证书时它的钥匙照样上本人的钥匙表（门的跳转只认表上的钥匙，不认证书）；没有门且 entry 关仍什么都不写；$gohalf"
+}
+
+drill_door_jump_admin_named_pod() {
+  CAP=150
+  local t0 gohalf; t0=$(now)
+  grep -q '^func TestDoorRoutesAdminNamedOwnPod(' "$ROOT/tokenledger/hub/api/fleet_user_pod_split_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestDoorRoutesAdminNamedOwnPod is gone"; return 1; }
+  gohalf="no go toolchain here — the Go gate runs TestDoorRoutesAdminNamedOwnPod"
+  go_half '^TestDoorRoutes(AdminNamedOwnPod|PodBesideHome)$' ./hub/api; case $? in 0) gohalf="go test ok" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="登录名在管理员名单上的人：他自己的 pod 照样进门的表（pod 的主人 = 账户的主人）；$gohalf"
+}
+
+drill_door_jump_device_key_other_person() {
+  CAP=150
+  local t0 gohalf; t0=$(now)
+  grep -q '^func TestEntryDeviceKeyMovesWithTheDevice(' "$ROOT/tokenledger/hub/api/fleet_entry_device_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestEntryDeviceKeyMovesWithTheDevice is gone"; return 1; }
+  gohalf="no go toolchain here — the Go gate runs TestEntryDeviceKeyMovesWithTheDevice"
+  go_half '^TestEntryDeviceKey(MovesWithTheDevice)?$' ./hub/api; case $? in 0) gohalf="go test ok" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="同一台电脑从 A 换到 B：B 续证书时入口替设备放的钥匙从 A 的表挪到 B 的表；A 当自己钥匙登记的只有 B 重新扫码才挪；$gohalf"
 }
 
 # bin/entry-e2e-selftest.sh (issue #3076) sources the rig above and runs its own legs

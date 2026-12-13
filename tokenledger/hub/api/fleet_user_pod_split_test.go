@@ -294,3 +294,37 @@ func TestDoorRoutesPodBesideHome(t *testing.T) {
 		t.Fatalf("routes %+v; want only the 家's %s → %s", l.Routes, a.Login, b.Hostname)
 	}
 }
+
+// A person whose login is on the fleet-admin list (the hub's
+// CCQUOTA_FLEET_ADMIN_USERS names OS logins — a person's GitHub login can be
+// one) still reaches their own pod: on their pod that account is theirs, with
+// no admin there (BREAK-IT door-jump-admin-named-pod).
+func TestDoorRoutesAdminNamedOwnPod(t *testing.T) {
+	h := newFleetHarness(t)
+	now := time.Now()
+	p, err := h.srv.Store.AdoptPrincipal("gh:1008", "ivy", "Ivy", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := h.srv.Store.CreateClusterPodFor(testCluster, p, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.srv.FleetAdmins = []string{a.Login, "_fleetadmin"}
+	if ok, err := h.srv.Store.MarkAccountSent(p.ID, a.Hostname, store.AccountPending, store.AccountCreating, "op-i", "ep-i", now); err != nil || !ok {
+		t.Fatalf("mark sent: %v %v", ok, err)
+	}
+	if _, err := h.srv.Store.FinishAccountOp("op-i", "ep-i", store.AccountActive, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.srv.Store.SetClusterPodState(a.Hostname, store.PodLive, "", now); err != nil {
+		t.Fatal(err)
+	}
+	l, err := h.srv.entryRouteList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Routes) != 1 || l.Routes[0].Login != a.Login || l.Routes[0].Principal != p.ID {
+		t.Fatalf("routes %+v; want %s (on the admin list) → their own pod %s", l.Routes, a.Login, a.Hostname)
+	}
+}

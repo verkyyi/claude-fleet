@@ -236,7 +236,8 @@ func (s *Server) splitRoutes() map[string][]control.EntryRoute {
 	for _, a := range accts {
 		p, ok := pods[strings.ToLower(a.Hostname)]
 		if !ok || p.State != store.PodLive || a.State != store.AccountActive ||
-			!strings.EqualFold(a.PrincipalID, p.PrincipalID) || s.isFleetAdmin(a.Login) || !control.ValidExistingLogin(a.Login) {
+			!strings.EqualFold(a.PrincipalID, p.PrincipalID) || !control.ValidExistingLogin(a.Login) {
+			// no fleet-admin name rule: the person's own pod (podRoutes says why)
 			continue
 		}
 		for _, r := range splitList(p.Split) {

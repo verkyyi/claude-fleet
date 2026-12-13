@@ -216,6 +216,19 @@ func (s *Store) EntryKeys(person string, all bool) ([]EntryKey, error) {
 	return out, rows.Err()
 }
 
+// EntryLiveKeyByFP is the live key with fingerprint fp, whoever holds it;
+// ok=false when no one does (a key is one person's at a time).
+func (s *Store) EntryLiveKeyByFP(fp string) (EntryKey, bool, error) {
+	k, err := scanEntryKey(s.read.QueryRow(`SELECT `+entryKeyCols+` FROM fleet_entry_keys
+		WHERE fp = ? AND revoked_at = '' ORDER BY created LIMIT 1`, fp))
+	if errors.Is(err, sql.ErrNoRows) {
+		return EntryKey{}, false, nil
+	} else if err != nil {
+		return EntryKey{}, false, err
+	}
+	return k, true, nil
+}
+
 // AddEntryKey puts k on its person's list. A live key with the same
 // fingerprint answers: the same person's → that key, unchanged (added=false);
 // anyone else's → ErrEntryKeyTaken. A revoked key holds no one.

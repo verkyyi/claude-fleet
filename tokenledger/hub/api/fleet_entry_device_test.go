@@ -204,3 +204,63 @@ func TestEntryDeviceKeyWithDoorOnly(t *testing.T) {
 		t.Fatalf("a door, entry off: keys %+v after a renewal, want the device's", ks)
 	}
 }
+
+// The same computer signed in as someone else before (BREAK-IT
+// door-jump-device-key-other-person): its key sits on that other person's door
+// list, and a key is one person's at a time. The device is the new person's
+// once its holder proved the key to the hub, so the key moves with it: a
+// renewal moves the one the hub put there for a device; one the other person
+// listed as their own moves only with a fresh scan.
+func TestEntryDeviceKeyMovesWithTheDevice(t *testing.T) {
+	h, _, _, _, _ := homeHarness(t)
+	if code := operatorPost(t, h, FleetAccountRequest{Action: "adopt", PrincipalID: pBob, Hostname: "mac-c", Login: "bob"}); code != 200 {
+		t.Fatalf("adopt bob: HTTP %d", code)
+	}
+	a := newDevice(t)
+	live := func(pid string) []string {
+		t.Helper()
+		ks, err := h.srv.Store.EntryKeys(pid, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, k := range ks {
+			if k.FP == a.fp {
+				out = append(out, k.Name)
+			}
+		}
+		return out
+	}
+	// before this fix: bob's sign-in put it on his list, alice's re-bind left it there
+	a.scan(t, h, pBob, "MacBook")
+	a.scan(t, h, pAlice, "MacBook")
+	if _, _, _, err := h.srv.entryAdd(entryCaller{actor: pBob, person: pBob}, a.pub, entryDeviceLabel("MacBook"), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.srv.Store.SetFleetSetting(EntryKey, "on", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := a.renew(t, h, time.Now().Unix()); code != 200 {
+		t.Fatalf("renew: %d", code)
+	}
+	if got, other := live(pAlice), live(pBob); len(got) != 1 || len(other) != 0 {
+		t.Fatalf("after alice's renewal: alice %v bob %v; want the key moved to alice", got, other)
+	}
+
+	// bob listed it as his own: a renewal leaves it, a scan by alice moves it
+	ks, _ := h.srv.Store.EntryKeys(pAlice, false)
+	if _, _, err := h.srv.entryRevoke(entryCaller{actor: pAlice, person: pAlice}, ks[0].ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := h.srv.entryAdd(entryCaller{actor: pBob, person: pBob}, a.pub, "bob's laptop", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	a.renew(t, h, time.Now().Unix())
+	if got, other := live(pAlice), live(pBob); len(got) != 0 || len(other) != 1 {
+		t.Fatalf("a renewal: alice %v bob %v; want bob's own listing untouched", got, other)
+	}
+	a.scan(t, h, pAlice, "MacBook")
+	if got, other := live(pAlice), live(pBob); len(got) != 1 || len(other) != 0 {
+		t.Fatalf("alice's scan: alice %v bob %v; want the key moved to alice", got, other)
+	}
+}
