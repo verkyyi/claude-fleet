@@ -229,3 +229,68 @@ func TestUserPodSplitOffAddsNothing(t *testing.T) {
 		t.Fatalf("pods recorded: %+v", pods)
 	}
 }
+
+// The door routes a person's pod that is NOT their 家 (task KEA0 keeps a 家 on
+// a machine when a pod is handed beside it): the hub offers that pod's jump
+// (withJump), so the door's table must carry it too — else `ssh -J` is offered
+// and the door answers Permission denied (BREAK-IT door-jump-pod-not-home).
+// Only once its account is active; never a pod whose login the 家 already
+// routes elsewhere.
+func TestDoorRoutesPodBesideHome(t *testing.T) {
+	h := newFleetHarness(t)
+	now := time.Now()
+	p, err := h.srv.Store.AdoptPrincipal("gh:1006", "gina", "Gina", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// her 家 is a machine: the door's home rows never name it
+	if _, err := h.srv.Store.SetEntryHome(store.EntryHome{Person: p.ID, Machine: machineA, Login: "gina", SetBy: "test", SetAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := h.srv.Store.CreateClusterPodFor(testCluster, p, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l, err := h.srv.entryRouteList(); err != nil || len(l.Routes) != 0 {
+		t.Fatalf("a pod not yet up: %+v %v; want no row", l.Routes, err)
+	}
+	if ok, err := h.srv.Store.MarkAccountSent(p.ID, a.Hostname, store.AccountPending, store.AccountCreating, "op-g", "ep-g", now); err != nil || !ok {
+		t.Fatalf("mark sent: %v %v", ok, err)
+	}
+	if _, err := h.srv.Store.FinishAccountOp("op-g", "ep-g", store.AccountActive, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.srv.Store.SetClusterPodState(a.Hostname, store.PodLive, "", now); err != nil {
+		t.Fatal(err)
+	}
+	l, err := h.srv.entryRouteList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Routes) != 1 || l.Routes[0].Login != a.Login || l.Routes[0].Service != strings.ToLower(firstLabel(a.Hostname)) ||
+		l.Routes[0].Principal != p.ID {
+		t.Fatalf("routes %+v; want %s → her pod %s", l.Routes, a.Login, a.Hostname)
+	}
+	if _, ok := l.Logins[a.Login]; !ok {
+		t.Fatalf("logins %v; want %s's keys row", l.Logins, a.Login)
+	}
+	// a 家 pod of someone else under the same login keeps its route
+	q, err := h.srv.Store.AdoptPrincipal("gh:1007", "hal", "Hal", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := h.srv.Store.CreateClusterPodFor(testCluster, q, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.srv.Store.SetEntryHome(store.EntryHome{Person: q.ID, Machine: b.Hostname, Login: a.Login, SetBy: "test", SetAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	l, err = h.srv.entryRouteList()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(l.Routes) != 1 || l.Routes[0].Service != strings.ToLower(firstLabel(b.Hostname)) || l.Routes[0].Principal != q.ID {
+		t.Fatalf("routes %+v; want only the 家's %s → %s", l.Routes, a.Login, b.Hostname)
+	}
+}

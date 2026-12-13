@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 )
 
@@ -306,6 +307,20 @@ func (s *Server) entryRouteListFor(door string) (control.EntryRouteList, error) 
 		byLogin[h.Login] = append(byLogin[h.Login], control.EntryRoute{
 			Login: h.Login, Principal: h.Person, Service: strings.ToLower(firstLabel(h.Machine))})
 	}
+	// A person's pod that is not their 家 (task KEA0 keeps a 家 on a machine when
+	// a pod is handed beside it): the hub offers that pod's jump (withJump), so
+	// the door must let its owner's keys through to it — else `ssh -J` is
+	// offered and the door answers Permission denied (BREAK-IT door-jump-pod-not-home).
+	// A login the 家 already routes elsewhere keeps the 家's route.
+	for _, r := range s.podRoutes() {
+		if have := byLogin[r.Login]; len(have) > 0 {
+			if have[0].Service != r.Service {
+				log.Printf("door: %s's pod %s shares login %s with their 家 %s; the door keeps the 家's", r.Principal, r.Service, r.Login, have[0].Service)
+			}
+			continue
+		}
+		byLogin[r.Login] = append(byLogin[r.Login], r)
+	}
 	// A person's second pod (claude-fleet#3562): <login>.<repo> beside their
 	// own name — a name both claim routes neither.
 	for n, rs := range s.splitRoutes() {
@@ -347,6 +362,47 @@ func (s *Server) entryRouteListFor(door string) (control.EntryRouteList, error) 
 		out.Logins[l] = nl
 	}
 	return out, nil
+}
+
+// podRoutes are the door's rows for every person's own pod that stands (a
+// live or provisioning row of fleet_cluster_pods with an owner, not a second
+// pod — splitRoutes has those), logged in there as their active account's
+// login. Never a spare, a fleet admin's login or an account of someone else.
+func (s *Server) podRoutes() []control.EntryRoute {
+	if s.Store == nil || !s.Fleet {
+		return nil
+	}
+	pods, err := s.Store.ClusterPods("")
+	if err != nil {
+		log.Printf("door: pods: %v", err)
+		return nil
+	}
+	own := map[string]store.ClusterPod{}
+	for _, p := range pods {
+		if p.Held() && p.Split == "" && p.PrincipalID != "" && isUserPodName(p.Pod) {
+			own[strings.ToLower(firstLabel(p.Pod))] = p
+		}
+	}
+	if len(own) == 0 {
+		return nil
+	}
+	accts, err := s.Store.FleetAccounts("")
+	if err != nil {
+		log.Printf("door: pods' accounts: %v", err)
+		return nil
+	}
+	var out []control.EntryRoute
+	for _, a := range accts {
+		svc := strings.ToLower(firstLabel(a.Hostname))
+		p, ok := own[svc]
+		if !ok || a.State != store.AccountActive || !strings.EqualFold(a.PrincipalID, p.PrincipalID) ||
+			s.isFleetAdmin(a.Login) || !control.ValidExistingLogin(a.Login) {
+			continue
+		}
+		out = append(out, control.EntryRoute{Login: a.Login, Principal: a.PrincipalID, Service: svc})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Service < out[j].Service })
+	return out
 }
 
 // doorCarries says door is one podDoors may send pod through.

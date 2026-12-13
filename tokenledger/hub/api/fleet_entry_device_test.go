@@ -181,3 +181,26 @@ func TestEntryRoutesFromReach(t *testing.T) {
 		t.Fatalf("door off: %s", g)
 	}
 }
+
+// fleet.entry off but the hub has a cluster door: a pod is reached only through
+// that door's jump, which lets a key through only when it is on the person's
+// list — so a renewal puts the computer's `fleet login` key there all the same
+// (BREAK-IT door-jump-device-key). No door and entry off: still nothing.
+func TestEntryDeviceKeyWithDoorOnly(t *testing.T) {
+	h, _, _, _, _ := homeHarness(t)
+	a := newDevice(t)
+	a.scan(t, h, pAlice, "MacBook")
+	if ks, _ := h.srv.Store.EntryKeys(pAlice, false); len(ks) != 0 {
+		t.Fatalf("no door, entry off: keys %+v after a scan, want none", ks)
+	}
+	if err := h.srv.Store.SetFleetSetting(DoorKey, "fleet-door-test", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := a.renew(t, h, time.Now().Unix()); code != 200 {
+		t.Fatalf("renew: %d", code)
+	}
+	ks, _ := h.srv.Store.EntryKeys(pAlice, false)
+	if len(ks) != 1 || ks[0].FP != a.fp || ks[0].Name != "MacBook · fleet" {
+		t.Fatalf("a door, entry off: keys %+v after a renewal, want the device's", ks)
+	}
+}
