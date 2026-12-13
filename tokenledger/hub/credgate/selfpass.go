@@ -80,7 +80,11 @@ func MintSelfPass(c Core, r SelfPassRequest, now time.Time) (PassClaims, string,
 		if err != nil {
 			return PassClaims{}, "", err
 		}
-		if why := SvcStandingClaudeWhy(pol, principal); why != "" {
+		listed, err := e.Sources(principal, "", Claude)
+		if err != nil {
+			return PassClaims{}, "", err
+		}
+		if why := SvcStandingClaudeWhy(pol, principal, listed); why != "" {
 			return PassClaims{}, "", refuse(http.StatusForbidden, "no_credential", why)
 		}
 	}

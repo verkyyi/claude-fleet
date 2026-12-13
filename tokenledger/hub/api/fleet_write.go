@@ -2473,8 +2473,10 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 			svcLabelRE.MatchString(strings.TrimSuffix(strings.TrimPrefix(body.Key, "fleet.svc."), ".providers")):
 			// What a service's standing pass may cover: "" = Codex alone (the
 			// default), else a comma list of codex / claude / deepseek
-			// (svcproviders.go). DeepSeek needs no rule of its own here: the
-			// service's allowlist applies to it at the mint as to Codex.
+			// (svcproviders.go). DeepSeek's allowlist rule is the ordinary
+			// one (at the mint, as for Codex); being a paid API key, opening
+			// it needs the service to have a budget (fleet.svc_budget.<n>) —
+			// without one only its pass_rate would cap the spend.
 			if body.Value != "" {
 				for _, word := range strings.Split(body.Value, ",") {
 					if word = strings.ToLower(strings.TrimSpace(word)); !hasString(credgate.SvcStandingProvidersAll, word) {
@@ -2483,16 +2485,42 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 				body.Value = strings.Join(credgate.SvcStandingProviders(body.Value), ",")
+				if name := strings.TrimSuffix(strings.TrimPrefix(body.Key, "fleet.svc."), ".providers"); hasString(strings.Split(body.Value, ","), credgate.DeepSeek) {
+					settings, err := s.Store.FleetSettings()
+					if err != nil {
+						httpError(w, http.StatusInternalServerError, err.Error())
+						return
+					}
+					if _, err := ParseSvcBudget(settings[SvcBudgetPrefix+name]); err != nil {
+						httpError(w, http.StatusBadRequest, "cannot open DeepSeek: it is a paid API key, and service svc:"+name+" has no budget — set "+SvcBudgetPrefix+name+" (day=<tokens>,week=<tokens>) first")
+						return
+					}
+				}
 				if strings.Contains(body.Value, credgate.Claude) {
 					// opening Claude needs an allowlist that names Claude
-					// accounts: "*" covers Codex only for a standing pass
+					// accounts: "*" does not cover Claude for a standing pass
 					principal := "svc:" + strings.TrimSuffix(strings.TrimPrefix(body.Key, "fleet.svc."), ".providers")
 					pol, err := s.credPolicyFor("", principal)
 					if err != nil {
 						httpError(w, http.StatusInternalServerError, err.Error())
 						return
 					}
-					if why := credgate.SvcStandingClaudeWhy(pol, principal); why != "" {
+					if s.CredRemote != nil {
+						// the core answers the sources: the service's documents on it first
+						ctx, cancel := context.WithTimeout(r.Context(), credEnsureTimeout)
+						err := s.credDocsEnsure(ctx, principal, svcStandingMachine)
+						cancel()
+						if err != nil {
+							httpError(w, http.StatusServiceUnavailable, "the credential gateway core could not be told this service's documents")
+							return
+						}
+					}
+					listed, err := s.sessionBindChoices(principal, "", credgate.Claude)
+					if err != nil {
+						httpError(w, http.StatusInternalServerError, err.Error())
+						return
+					}
+					if why := credgate.SvcStandingClaudeWhy(pol, principal, listed); why != "" {
 						httpError(w, http.StatusBadRequest, "cannot open Claude: "+why)
 						return
 					}

@@ -128,22 +128,21 @@ func (e embedded) svcStandingOpen(principal string) ([]string, error) {
 }
 
 // SvcStandingClaudeWhy is "" when the service's allowlist names the Claude
-// subscriptions its standing pass may draw, else why not. "*" (or no list)
-// covers Codex only here: before a standing pass could cover Claude, many
-// services were given "*", and opening Claude must not hand them the whole
-// Claude pool (svc runs keep "*" as they were).
-func SvcStandingClaudeWhy(pol SourcePolicy, principal string) string {
+// subscriptions its standing pass may draw, else why not. listed is the
+// service's Claude sources (Sources(principal, "", Claude)): under a named
+// list those are exactly the Claude accounts it names, so an ID that is a
+// Codex or DeepSeek credential (cred:<sha> like any other) never counts as a
+// Claude one. "*" (or no list) does not name Claude here: before a standing
+// pass could cover Claude, many services were given "*", and opening Claude
+// must not hand them the whole Claude pool (svc runs keep "*" as they were).
+func SvcStandingClaudeWhy(pol SourcePolicy, principal string, listed []Credential) string {
 	u := pol.User
-	if u.Set && !u.All && !u.None && u.Bad == "" {
-		for id := range u.IDs {
-			if !strings.HasPrefix(id, Codex+":") {
-				return ""
-			}
-		}
+	if u.Set && !u.All && !u.None && u.Bad == "" && len(listed) > 0 {
+		return ""
 	}
 	name := strings.TrimPrefix(principal, "svc:")
-	return "service " + principal + "'s allowlist (fleet.cred_allow.user." + principal + ") names no Claude subscription: " +
-		"for a standing pass \"*\" covers Codex only — list the Claude accounts " + name + " may use"
+	return "service " + principal + "'s allowlist (fleet.cred_allow.user." + principal + ") names no Claude subscription it can use: " +
+		"for a standing pass \"*\" does not cover Claude — list the Claude accounts " + name + " may use"
 }
 
 // A service's standing pass at the central proxy: its own per-pass limit,

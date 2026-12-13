@@ -43,13 +43,16 @@ func svcBothWirings(t *testing.T, body func(t *testing.T, w *svcWire)) {
 		if err := r.h.srv.Vault.Put(store.PoolPrincipal, credvault.Claude, "poolcl", credvault.Secret{RefreshToken: "rt-cl", AccountUUID: "89de8cf8-0000-4000-8000-000000000000"}); err != nil {
 			t.Fatal(err)
 		}
+		if err := r.h.srv.Vault.Put(store.PoolPrincipal, credvault.DeepSeek, "ds-pool", credvault.Secret{APIKey: dsKey}); err != nil {
+			t.Fatal(err)
+		}
 		body(t, &svcWire{h: r.h, rows: r.h.srv.Store, call: r.call})
 	})
 	t.Run("remote", func(t *testing.T) { body(t, svcRemoteWire(t)) })
 }
 
 // svcRemoteWire: the hub on a core of its own (remoteCoreVaultSrv) holding
-// the pool's Codex and Claude rows; the hub's vault and pass key gone; a
+// the pool's Codex, Claude and DeepSeek rows; the hub's vault and pass key gone; a
 // central proxy on the core with a narrow, signed proxy key.
 func svcRemoteWire(t *testing.T) *svcWire {
 	t.Helper()
@@ -59,6 +62,9 @@ func svcRemoteWire(t *testing.T) *svcWire {
 			t.Fatal(err)
 		}
 		if err := v.Put(store.PoolPrincipal, credvault.Claude, "poolcl", credvault.Secret{RefreshToken: "rt-cl", AccountUUID: "89de8cf8-0000-4000-8000-000000000000"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := v.Put(store.PoolPrincipal, credvault.DeepSeek, "ds-pool", credvault.Secret{APIKey: dsKey}); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -85,7 +91,7 @@ func svcRemoteWire(t *testing.T) *svcWire {
 	p, err := credproxy.New(credproxy.Config{
 		Resolver: &credproxy.HubResolver{URL: coreSrv.URL, Token: key,
 			Signer: &credproxy.CoreSigner{Caller: "credproxy", Audience: "credgate-test", Key: priv}},
-		Direct: true, AnthropicURL: up.URL, CodexURL: up.URL, CacheTTL: cpCacheTTL, StaleFor: time.Minute,
+		Direct: true, AnthropicURL: up.URL, CodexURL: up.URL, DeepSeekURL: up.URL, CacheTTL: cpCacheTTL, StaleFor: time.Minute,
 		Audit: func(string) {},
 	})
 	if err != nil {
@@ -95,11 +101,7 @@ func svcRemoteWire(t *testing.T) *svcWire {
 	t.Cleanup(proxy.Close)
 	call := func(t *testing.T, provider, cred string) (int, string) {
 		t.Helper()
-		path := "/v1/proxy/anthropic/v1/messages"
-		if provider == credvault.Codex {
-			path = "/v1/proxy/codex/responses"
-		}
-		req, _ := http.NewRequest(http.MethodPost, proxy.URL+path, strings.NewReader(`{"input":"PING"}`))
+		req, _ := http.NewRequest(http.MethodPost, proxy.URL+cpPath(provider), strings.NewReader(`{"input":"PING"}`))
 		req.Header.Set("Authorization", "Bearer "+cred)
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {

@@ -196,6 +196,10 @@
 #   svc-standing-claude-unasked                     tokenledger/hub/credgate svcproviders.go (fleet.svc.<n>.providers,
 #                                                   codex by default, claude only when opened and asked) + api svc_pass.go
 #                                                   + credgate selfpass.go; go test, when a toolchain is here
+#   svc-standing-deepseek-unasked                   tokenledger/hub/credgate svcproviders.go (deepseek opened per
+#                                                   service, never given unasked beside codex / claude) + api fleet_write.go
+#                                                   (a budget to open it) + credgate pass.go (ProviderClosed: usage still
+#                                                   filed); go test, when a toolchain is here
 #   svc-standing-claude-sticks                      tokenledger/hub/credgate resolve.go (a standing pass's claude
 #                                                   resolve is a request boundary: yield re-judged); go test
 #   svc-standing-pass-rate                          tokenledger/hub/credgate svcproviders.go svcPassLimit (a standing
@@ -2683,7 +2687,7 @@ drill_svc_standing_claude_unasked() {
   grep -q 'credgate.SvcStandingAsk(asked, open)' "$tl/api/svc_pass.go" 2>/dev/null \
     && grep -q 'SvcStandingAsk(r.Providers, SvcStandingProviders(body))' "$tl/credgate/selfpass.go" 2>/dev/null \
     || { WHY="the hub's mint or the core's pass:self mint no longer reads fleet.svc.<n>.providers (svc_pass.go / selfpass.go)"; return 1; }
-  grep -q 'SvcStandingClaudeWhy(pol, c.Principal)' "$tl/credgate/pass.go" 2>/dev/null \
+  grep -q 'SvcStandingClaudeWhy(pol, c.Principal, listed)' "$tl/credgate/pass.go" 2>/dev/null \
     && grep -q 'SvcStandingNarrow(c.Providers, open)' "$tl/credgate/pass.go" 2>/dev/null \
     && grep -q 'credgate.SvcStandingNarrow(c.Providers, open)' "$tl/api/svc_pass.go" 2>/dev/null \
     || { WHY="verify no longer re-reads the service's providers / Claude allowlist, or a renewal keeps a closed provider (credgate/pass.go, api/svc_pass.go)"; return 1; }
@@ -2691,6 +2695,31 @@ drill_svc_standing_claude_unasked() {
     TestSvcPassClaudeClosedMidLife TestSvcPassClaudeStarAllowlist TestSvcPassClaudeBothWirings || return 1
   WHAT='常驻通行证默认只 Codex；fleet.svc.<名>.providers 打开、且点名才给 Claude；写错 400、清空即停签；没有 Claude 号 403（Go 测试按名核对在，Go 门跑它们）'
   [ "$GO_RAN" = 1 ] && WHAT='没打开时 claude 400；设置 gemini 400、大小写空格规范成 codex,claude；不点名仍只 codex、codex 通行证打不到 claude；点名得 codex+claude，经真凭据代理 claude 记到服务名下、超服务额度 403 人照常；清空后 400；关掉后已签那张 ≤ 缓存打不到 Claude、续期只剩 codex、只 Claude 的续期 403；"*" 白名单打开设置 400、签发 403、改回 "*" 后 resolve 拒；白名单无 Claude 号 403；embedded 与独立核心两种接法一样（go test 六条）'
+  SECS=$(since "$t0")
+}
+
+# ---- svc-standing-deepseek-unasked: a standing pass opened to DeepSeek (a paid
+# API key) per service. The break: DeepSeek for a caller that did not ask, a
+# service opened with no budget, "*" left unclear, a Codex + DeepSeek list read
+# as naming Claude, a live pass that keeps it after the close — or the usage of
+# a request already under way at the close dropped.
+drill_svc_standing_deepseek_unasked() {
+  CAP=120; local t0 tl="$ROOT/tokenledger/hub"; GO_RAN=0
+  t0=$(now)
+  grep -q 'var SvcStandingProvidersAll = \[\]string{Codex, Claude, DeepSeek}' "$tl/credgate/svcproviders.go" 2>/dev/null \
+    || { WHY="a standing pass can no longer be opened to deepseek (credgate/svcproviders.go SvcStandingProvidersAll)"; return 1; }
+  grep -q 'for _, p := range \[\]string{Codex, Claude, DeepSeek} {' "$tl/credgate/svcproviders.go" 2>/dev/null \
+    || { WHY="a mint that asks for nothing no longer takes deepseek last, after codex and claude (credgate/svcproviders.go SvcStandingAsk)"; return 1; }
+  grep -q 'cannot open DeepSeek: it is a paid API key' "$tl/api/fleet_write.go" 2>/dev/null \
+    || { WHY="deepseek can be opened on a service with no budget (api/fleet_write.go)"; return 1; }
+  grep -q 'credgate.ProviderClosed(v.Reason)' "$tl/api/fleet_person_budget.go" 2>/dev/null \
+    && grep -q 'credgate.ProviderClosed(v.Reason)' "$tl/credgate/server/server.go" 2>/dev/null \
+    || { WHY="a usage report for a pass whose provider was closed since is refused (api/fleet_person_budget.go, credgate/server/server.go)"; return 1; }
+  c11_go_tests svc_pass_deepseek_test.go TestSvcPassDeepSeekOnlyWhenOpened TestSvcPassDeepSeekAllowlist \
+    TestSvcPassDeepSeekClosedMidLife TestSvcPassDeepSeekNeedsBudget TestSvcPassClaudeNotNamedByDeepSeekID \
+    TestSvcPassDeepSeekBothWirings || return 1
+  WHAT='常驻通行证打开 DeepSeek 要按服务点名、要有服务预算；不问不给（开着 Codex / Claude 时）；"*" 盖 DeepSeek key、点名清单要点到它；关掉后新请求拒、在路上的用量照记（Go 测试按名核对在，Go 门跑它们）'
+  [ "$GO_RAN" = 1 ] && WHAT='没打开 400；设置 gemini 400、规范成 codex,deepseek；不点名只 codex、点名得 deepseek 经真凭据代理记到服务名下；只开 deepseek 时默认给它；白名单没点 DeepSeek key 403、"*" 可用、库里没 key 403；没有预算打开 400；Codex+DeepSeek 清单不算点到 Claude；关掉后 resolve provider_not_open、晚到的用量照记、续期只剩 codex、只 DeepSeek 的续期 403；embedded 与独立核心一样（go test 六条）'
   SECS=$(since "$t0")
 }
 

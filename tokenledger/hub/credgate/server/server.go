@@ -1386,7 +1386,8 @@ func (s *Server) proxyUsage(w http.ResponseWriter, r *http.Request, _ *corestore
 	v, c := core.VerifyPass(rep.Cred, "", rep.Provider, false, now)
 	expired := c != nil && v.Reason == "expired"
 	switch {
-	case c == nil || !(v.Valid || v.Revoked || expired):
+	// a standing pass whose provider was closed since: its usage is still filed
+	case c == nil || !(v.Valid || v.Revoked || expired || credgate.ProviderClosed(v.Reason)):
 		refuseJSON(w, http.StatusForbidden, "pool_usage_refused", "session pass refused: "+v.Reason)
 		return
 	case expired && now.After(time.Unix(c.Exp, 0).Add(UsageGrace)):

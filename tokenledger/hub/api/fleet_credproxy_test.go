@@ -96,7 +96,7 @@ func newCPRigWith(t *testing.T, mod func(*credproxy.Config)) *cpRig {
 	t.Cleanup(up.Close)
 	cfg := credproxy.Config{
 		Resolver: &credproxy.HubResolver{URL: h.http.URL, Token: cpToken},
-		Direct:   true, AnthropicURL: up.URL, CodexURL: up.URL,
+		Direct:   true, AnthropicURL: up.URL, CodexURL: up.URL, DeepSeekURL: up.URL,
 		CacheTTL: cpCacheTTL, StaleFor: time.Minute,
 		Now:   func() time.Time { return time.Now().Add(time.Duration(r.skew.Load())) },
 		Audit: func(l string) { r.mu.Lock(); r.audit = append(r.audit, l); r.mu.Unlock() },
@@ -128,11 +128,7 @@ func (r *cpRig) issue(t *testing.T, fid string) (cred, workerID string) {
 
 func (r *cpRig) call(t *testing.T, provider, cred string) (int, string) {
 	t.Helper()
-	path := "/v1/proxy/anthropic/v1/messages"
-	if provider == credvault.Codex {
-		path = "/v1/proxy/codex/responses"
-	}
-	req, _ := http.NewRequest(http.MethodPost, r.proxy.URL+path, strings.NewReader(`{"input":"PING"}`))
+	req, _ := http.NewRequest(http.MethodPost, r.proxy.URL+cpPath(provider), strings.NewReader(`{"input":"PING"}`))
 	req.Header.Set("Authorization", "Bearer "+cred)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -141,6 +137,17 @@ func (r *cpRig) call(t *testing.T, provider, cred string) (int, string) {
 	defer res.Body.Close()
 	b, _ := io.ReadAll(res.Body)
 	return res.StatusCode, string(b)
+}
+
+// cpPath is the central proxy's route for provider.
+func cpPath(provider string) string {
+	switch provider {
+	case credvault.Codex:
+		return "/v1/proxy/codex/responses"
+	case credvault.DeepSeek:
+		return "/v1/proxy/deepseek/v1/messages"
+	}
+	return "/v1/proxy/anthropic/v1/messages"
 }
 
 func (r *cpRig) lastAuth() string {

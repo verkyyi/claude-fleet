@@ -3,7 +3,6 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,21 +11,22 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
-	"github.com/verkyyi/claude-fleet/tokenledger/shared/credproxy"
 )
 
 // A standing pass opened to DeepSeek (fleet.svc.<name>.providers): Codex
 // stays the default; a service opened to DeepSeek gets it only when it asks
 // (or when DeepSeek is all it is opened to), through the central proxy's
 // /v1/proxy/deepseek/ route, held to the service's ordinary credential
-// allowlist ("*" covers the key, a named list must name it), and closed
-// again at once — renewals too.
+// allowlist ("*" covers every DeepSeek key in reach, a named list must name
+// it), opened only under a service budget (a paid key), and closed again at
+// once — renewals too — while usage already under way is still filed.
+// BREAK-IT svc-standing-claude-unasked (its DeepSeek half).
 
-// newDSRig is a cpRig whose proxy sends DeepSeek to the same fake upstream,
-// with a pool DeepSeek key in the vault.
+// newDSRig is a cpRig with a pool DeepSeek key in the vault (the rig's proxy
+// sends DeepSeek to the same fake upstream).
 func newDSRig(t *testing.T) *cpRig {
 	t.Helper()
-	r := newCPRigWith(t, func(c *credproxy.Config) { c.DeepSeekURL = c.AnthropicURL })
+	r := newCPRig(t)
 	if err := r.h.srv.Vault.Put(store.PoolPrincipal, credvault.DeepSeek, "ds-pool", credvault.Secret{APIKey: dsKey}); err != nil {
 		t.Fatal(err)
 	}
@@ -36,15 +36,27 @@ func newDSRig(t *testing.T) *cpRig {
 // dsCall is one request through the proxy's DeepSeek route.
 func (r *cpRig) dsCall(t *testing.T, cred string) (int, string) {
 	t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, r.proxy.URL+"/v1/proxy/deepseek/v1/messages", strings.NewReader(`{"model":"deepseek-chat","messages":[]}`))
-	req.Header.Set("Authorization", "Bearer "+cred)
-	res, err := http.DefaultClient.Do(req)
+	return r.call(t, credvault.DeepSeek, cred)
+}
+
+// dsBudget gives svc:<name> a budget, which opening DeepSeek needs.
+func dsBudget(t *testing.T, h *harness, name string) {
+	t.Helper()
+	putSetting(t, h, SvcBudgetPrefix+name, "day=1000000", http.StatusOK)
+}
+
+// svcMetered is what svc:<name> has used in the last hour.
+func dsSvcMetered(t *testing.T, rows *store.Store, name string) int64 {
+	t.Helper()
+	us, err := rows.SvcUsageSince("svc:"+name, "", time.Now().Add(-time.Hour), time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer res.Body.Close()
-	b, _ := io.ReadAll(res.Body)
-	return res.StatusCode, string(b)
+	var n int64
+	for _, x := range us {
+		n += x.Tokens()
+	}
+	return n
 }
 
 // svcAllowCreds sets svc:<name>'s allowlist to the named pool rows.
@@ -91,6 +103,7 @@ func TestSvcPassDeepSeekOnlyWhenOpened(t *testing.T) {
 	if o := putSetting(t, r.h, key, "codex,gemini", http.StatusBadRequest); !strings.Contains(fmt.Sprint(o["error"]), "deepseek") {
 		t.Fatalf("the refusal names the providers it takes: %v", o)
 	}
+	dsBudget(t, r.h, "example")
 	putSetting(t, r.h, key, " Codex , DeepSeek,codex", http.StatusOK)
 	if s, _ := r.h.srv.Store.FleetSettings(); s[key] != "codex,deepseek" {
 		t.Fatalf("stored %q", s[key])
@@ -115,12 +128,7 @@ func TestSvcPassDeepSeekOnlyWhenOpened(t *testing.T) {
 		t.Fatal("a deepseek-only standing pass reached codex")
 	}
 	waitFor(t, 3*time.Second, "the deepseek call metered under svc:example", func() bool {
-		rows, _ := r.h.srv.Store.SvcUsageSince("svc:example", "", time.Now().Add(-time.Hour), time.Time{})
-		var n int64
-		for _, x := range rows {
-			n += x.Tokens()
-		}
-		return n == 150
+		return dsSvcMetered(t, r.h.srv.Store, "example") == 150
 	})
 	// opened to deepseek alone: nothing asked is deepseek, codex is 400
 	putSetting(t, r.h, key, "deepseek", http.StatusOK)
@@ -144,7 +152,8 @@ func TestSvcPassDeepSeekAllowlist(t *testing.T) {
 	tok := svcSetup(t, r.h, "example", "pass:issue")
 	svcAllowCreds(t, r.h, "example", cxRow)
 	key := credgate.SvcProvidersKey("svc:example")
-	putSetting(t, r.h, key, "codex,deepseek", http.StatusOK) // no extra rule at the setting
+	dsBudget(t, r.h, "example")
+	putSetting(t, r.h, key, "codex,deepseek", http.StatusOK) // no allowlist rule at the setting
 	ask := map[string]any{"providers": []string{"codex", "deepseek"}}
 	st, o := svcDo(t, r.h, http.MethodPost, SvcPassPath, tok, ask)
 	if st != http.StatusForbidden || o["error_code"] != "no_credential" || !strings.Contains(fmt.Sprint(o["error"]), "deepseek") {
@@ -172,6 +181,7 @@ func TestSvcPassDeepSeekAllowlist(t *testing.T) {
 	// a hub with no DeepSeek key: 403 no_credential, whatever the list
 	r2 := newCPRig(t)
 	tok2 := svcStandingSetup(t, r2.h, "example", "pass:issue") // "*"
+	dsBudget(t, r2.h, "example")
 	putSetting(t, r2.h, key, "deepseek", http.StatusOK)
 	if st, o := svcDo(t, r2.h, http.MethodPost, SvcPassPath, tok2, nil); st != http.StatusForbidden || o["error_code"] != "no_credential" {
 		t.Fatalf("no deepseek key in the vault → %d %v; want 403 no_credential", st, o)
@@ -186,6 +196,7 @@ func TestSvcPassDeepSeekClosedMidLife(t *testing.T) {
 	tok := svcSetup(t, r.h, "example", "pass:issue")
 	svcAllowCreds(t, r.h, "example", cxRow, dsRow)
 	key := credgate.SvcProvidersKey("svc:example")
+	dsBudget(t, r.h, "example")
 	putSetting(t, r.h, key, "codex,deepseek", http.StatusOK)
 	cred := svcPassMint(t, r.h, tok, map[string]any{"providers": []string{"codex", "deepseek"}})["cred"].(string)
 	if st, body := r.dsCall(t, cred); st != 200 {
@@ -198,6 +209,18 @@ func TestSvcPassDeepSeekClosedMidLife(t *testing.T) {
 	}
 	if st, body := r.dsCall(t, cred); st == 200 {
 		t.Fatalf("deepseek after the service was closed still served: %s", body)
+	}
+	// a request that went out before the close reports its usage after it:
+	// still filed under the service
+	waitFor(t, 3*time.Second, "the first call metered", func() bool { return dsSvcMetered(t, r.h.srv.Store, "example") == 150 })
+	st, rep := sessDo(t, r.h, http.MethodPost, CredProxyUsagePath, cpToken, "", map[string]any{
+		"cred": cred, "provider": credvault.DeepSeek, "account": "ds-pool", "owner": store.PoolPrincipal,
+		"model": "deepseek-chat", "in": 100, "out": 50})
+	if st != http.StatusOK {
+		t.Fatalf("usage of a request already under way when deepseek was closed: %d %v; want it filed", st, rep)
+	}
+	if got := dsSvcMetered(t, r.h.srv.Store, "example"); got != 300 {
+		t.Fatalf("metered %d after the late report; want 300", got)
 	}
 	if st, body := r.call(t, credvault.Codex, cred); st != 200 {
 		t.Fatalf("codex on the same pass after closing deepseek → %d %s", st, body)
@@ -219,4 +242,85 @@ func TestSvcPassDeepSeekClosedMidLife(t *testing.T) {
 	if st, o := svcDo(t, r.h, http.MethodPost, SvcPassRenewPath, tok, map[string]string{"cred": only}); st != http.StatusForbidden {
 		t.Fatalf("renewing a deepseek-only pass of a service closed to deepseek → %d %v; want 403", st, o)
 	}
+}
+
+// DeepSeek is a paid key: opening it needs a service budget; without one only
+// the pass_rate would cap what the service can spend.
+func TestSvcPassDeepSeekNeedsBudget(t *testing.T) {
+	r := newDSRig(t)
+	svcStandingSetup(t, r.h, "example", "pass:issue")
+	key := credgate.SvcProvidersKey("svc:example")
+	for _, v := range []string{"deepseek", "codex,deepseek", "claude,deepseek"} {
+		if o := putSetting(t, r.h, key, v, http.StatusBadRequest); !strings.Contains(fmt.Sprint(o["error"]), SvcBudgetPrefix+"example") {
+			t.Fatalf("%q with no budget: %v; want 400 naming the budget key", v, o)
+		}
+	}
+	putSetting(t, r.h, key, "codex", http.StatusOK) // no DeepSeek: no budget needed
+	dsBudget(t, r.h, "example")
+	putSetting(t, r.h, key, "codex,deepseek", http.StatusOK)
+}
+
+// A named allowlist of a Codex account and a DeepSeek key names no Claude
+// account: both IDs are cred:<sha>, neither is a Claude subscription.
+func TestSvcPassClaudeNotNamedByDeepSeekID(t *testing.T) {
+	r := newDSRig(t)
+	claudePool(t, r, "pool1")
+	tok := svcSetup(t, r.h, "example", "pass:issue")
+	svcAllowCreds(t, r.h, "example", cxRow, dsRow)
+	key := credgate.SvcProvidersKey("svc:example")
+	if o := putSetting(t, r.h, key, "codex,claude", http.StatusBadRequest); !strings.Contains(fmt.Sprint(o["error"]), "names no Claude subscription") {
+		t.Fatalf("opening claude on a codex + deepseek list: %v; want 400", o)
+	}
+	if err := r.h.srv.Store.SetFleetSetting(key, "codex,claude", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	st, o := svcDo(t, r.h, http.MethodPost, SvcPassPath, tok, map[string]any{"providers": []string{"codex", "claude"}})
+	if st != http.StatusForbidden || o["error_code"] != "no_credential" {
+		t.Fatalf("claude on a codex + deepseek list → %d %v; want 403 no_credential", st, o)
+	}
+}
+
+// The same DeepSeek standing pass in both wirings: the hub judges what is
+// open, the core (embedded or on its own) signs it, serves it through the
+// central proxy, meters it under the service, and narrows the renewal.
+func TestSvcPassDeepSeekBothWirings(t *testing.T) {
+	svcBothWirings(t, func(t *testing.T, w *svcWire) {
+		h := w.h
+		a := svcStandingSetup(t, h, "example", "pass:issue") // "*": covers the DeepSeek key
+		key := credgate.SvcProvidersKey("svc:example")
+		ask := map[string]any{"providers": []string{"codex", "deepseek"}}
+		if st, o := svcDo(t, h, http.MethodPost, SvcPassPath, a, ask); st != http.StatusBadRequest {
+			t.Fatalf("deepseek, not opened → %d %v", st, o)
+		}
+		dsBudget(t, h, "example")
+		putSetting(t, h, key, "codex,deepseek", http.StatusOK)
+		if got := dsProviders(t, svcPassMint(t, h, a, nil)); got != credvault.Codex {
+			t.Fatalf("nothing asked → %s; want codex", got)
+		}
+		out := svcPassMint(t, h, a, ask)
+		if got := dsProviders(t, out); got != "codex,deepseek" {
+			t.Fatalf("providers %s", got)
+		}
+		pa := out["cred"].(string)
+		if st, body := w.call(t, credvault.DeepSeek, pa); st != http.StatusOK {
+			t.Fatalf("deepseek through the opened standing pass → %d %s", st, body)
+		}
+		waitFor(t, 3*time.Second, "the deepseek call metered under svc:example", func() bool {
+			return dsSvcMetered(t, w.rows, "example") > 0
+		})
+		putSetting(t, h, key, "codex", http.StatusOK)
+		st, re := svcDo(t, h, http.MethodPost, SvcPassRenewPath, a, map[string]string{"cred": pa})
+		if st != http.StatusOK || dsProviders(t, re) != credvault.Codex {
+			t.Fatalf("renew after closing deepseek → %d %v; want codex alone", st, re)
+		}
+		putSetting(t, h, key, "deepseek", http.StatusOK)
+		only := svcPassMint(t, h, a, nil)
+		if got := dsProviders(t, only); got != credvault.DeepSeek {
+			t.Fatalf("nothing asked, deepseek alone → %s", got)
+		}
+		putSetting(t, h, key, "codex", http.StatusOK)
+		if st, o := svcDo(t, h, http.MethodPost, SvcPassRenewPath, a, map[string]string{"cred": only["cred"].(string)}); st != http.StatusForbidden {
+			t.Fatalf("renewing a deepseek-only pass after closing deepseek → %d %v; want 403", st, o)
+		}
+	})
 }

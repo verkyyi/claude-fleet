@@ -39,7 +39,7 @@ import (
 // (DeepSeek is never added unasked beside a subscription provider); a
 // provider the service is not opened to is 400. Each provider asked needs a
 // credential the service's allowlist permits (403 no_credential): Claude a
-// named Claude account ("*" covers Codex only), DeepSeek a named DeepSeek
+// named Claude account ("*" does not cover Claude), DeepSeek a named DeepSeek
 // key or "*".
 //
 // Its usage is metered under svc:<name> and the signed tenant (empty for
@@ -183,18 +183,6 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 		svcRunError(w, http.StatusBadRequest, "invalid_argument", why)
 		return
 	}
-	if hasString(providers, credgate.Claude) {
-		// "*" covers Codex only for a standing pass (svcproviders.go)
-		pol, err := s.credPolicyFor("", p.ID)
-		if err != nil {
-			svcCoreError(w, err)
-			return
-		}
-		if why := credgate.SvcStandingClaudeWhy(pol, p.ID); why != "" {
-			refuse(http.StatusForbidden, "no_credential", why)
-			return
-		}
-	}
 	ttl := SessionCredTTL
 	if req.TTLSeconds != 0 {
 		ttl = time.Duration(req.TTLSeconds) * time.Second
@@ -212,6 +200,25 @@ func (s *Server) handleSvcPassIssue(w http.ResponseWriter, r *http.Request) {
 		cancel()
 		if err != nil {
 			refuse(http.StatusServiceUnavailable, "credgate_unavailable", "the credential gateway core could not be told this service's documents")
+			return
+		}
+	}
+	if hasString(providers, credgate.Claude) {
+		// "*" does not cover Claude for a standing pass: the allowlist must
+		// name Claude accounts (svcproviders.go) — read after the ensure, as
+		// the sources below are
+		pol, err := s.credPolicyFor("", p.ID)
+		if err != nil {
+			svcCoreError(w, err)
+			return
+		}
+		listed, err := s.sessionBindChoices(p.ID, "", credgate.Claude)
+		if err != nil {
+			svcCoreError(w, err)
+			return
+		}
+		if why := credgate.SvcStandingClaudeWhy(pol, p.ID, listed); why != "" {
+			refuse(http.StatusForbidden, "no_credential", why)
 			return
 		}
 	}
