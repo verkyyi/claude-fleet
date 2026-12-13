@@ -139,6 +139,12 @@
 #   pr-ack-blobless-checkout a blobless GitHub checkout on fleet-ack: `git checkout`
 #                       fetches the files from GitHub again, unretried, and dies on
 #                       «promisor remote»; the filter now applies on GitHub's runners only
+#   pr-ack-github-fetch half of all GitHub fetches from Shenzhen fail: a PR job on a
+#                       runner of ours takes master from the cluster mirror and only
+#                       the commit under test from GitHub, retried with backoff
+#   pr-ack-status-readonly-cache the CI-request probe ran on workflow_run, whose
+#                       cache token is read-only: its word was never saved; now it
+#                       dispatches the probe on master
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -2109,6 +2115,228 @@ drill_pr_ack_blobless_checkout() {
     || { WHY="a full clone could not check out with the remote gone"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
   WHAT="可能落在自家 runner（fleet-ack）上的 job 与组合 action 里不做 GitHub 的 partial clone：签出的 filter 只在 runner.environment == github-hosted 时生效，run 里的 --filter 只拉集群镜像；blobless 克隆在 git checkout 时还要回远端取文件，远端一断就 promisor 红，全量克隆不会"
+}
+
+# ---- pr-ack-github-fetch: about half of all GitHub fetches from the Shenzhen
+# cluster fail, retried or not (2026-12-13: tokenledger 42/80 jobs red on a plain
+# shallow checkout, selftest shards 26/35). On a runner of ours a PR job now takes
+# master and its history from the in-cluster mirror (blobless, the mirror is the
+# promisor) and asks GitHub only for the commit under test, retried with backoff;
+# a mirror that fails or a GitHub that never answers leaves the workspace empty for
+# the full GitHub checkout. The drill holds every copy of the step in lockstep,
+# then runs its OWN text on file:// repos: healthy, GitHub flaky twice, GitHub
+# gone, the mirror gone, and a commit the mirror already has.
+ack_co_steps() {   # <workflow file> — every copy of the step's run text, NUL-separated
+  python3 - "$BIN/../.github/workflows/$1" <<'PYEOF'
+import sys
+lines = open(sys.argv[1], encoding='utf-8').read().split('\n')
+for i, l in enumerate(lines):
+    if not l.strip().startswith('- name: PR checkout on a runner of ours'):
+        continue
+    r = next(n for n in range(i, len(lines)) if lines[n].strip() == 'run: |')
+    pad = len(lines[r]) - len(lines[r].lstrip()) + 2
+    out = []
+    for x in lines[r + 1:]:
+        if x.strip() and len(x) - len(x.lstrip()) < pad:
+            break
+        out.append(x[pad:])
+    head = '\n'.join(lines[i:r])
+    nxt = '\n'.join(lines[r + len(out) + 1:r + len(out) + 4])
+    ok = ("runner.environment != 'github-hosted'" in head and 'id: ackco' in head
+          and 'continue-on-error: true' in head and 'uses: actions/checkout@' in nxt
+          and "steps.ackco.outputs.ok != 'true'" in nxt)
+    sys.stdout.write(('OK' if ok else 'BAD') + '\n' + '\n'.join(out).rstrip('\n') + '\n\0')
+PYEOF
+}
+
+drill_pr_ack_github_fetch() {
+  CAP=60
+  local t0 d f n rc realgit merge master older first=''
+  d=$(mktemp -d "${TMPDIR:-/tmp}/ackfetch.XXXXXX"); t0=$(now)
+  n=0
+  for f in selftests-shards.yml tokenledger.yml; do
+    ack_co_steps "$f" > "$d/$f.steps" || { WHY="could not read $f"; rm -rf "$d"; return 1; }
+    while IFS= read -r -d '' s; do
+      n=$((n + 1))
+      case "$s" in OK*) ;; *) WHY="$f copy $n: not gated on a runner of ours, or the next step is not the GitHub checkout gated on steps.ackco.outputs.ok"; rm -rf "$d"; return 1 ;; esac
+      s=${s#OK$'\n'}
+      if [ -z "$first" ]; then first=$s; printf '%s\n' "$s" > "$d/step.sh"
+      elif [ "$s" != "$first" ]; then WHY="$f copy $n differs from the first copy of the step — keep them in lockstep"; rm -rf "$d"; return 1; fi
+    done < "$d/$f.steps"
+  done
+  [ "$n" = 4 ] || { WHY="want 4 copies (shards + tokenledger lint, test, cross-compile), found $n"; rm -rf "$d"; return 1; }
+  realgit=$(command -v git)
+  ( export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+    export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+    git init -q -b master "$d/src" && cd "$d/src" || exit 1
+    for i in 1 2 3; do printf 'v%s\n' "$i" > x; head -c 2000 /dev/urandom | od -An > "blob$i"; git add -A && git commit -qm "c$i" || exit 1; done
+    git rev-parse HEAD~1 > "$d/older"
+    git checkout -q -b pr && echo pr > p && git add p && git commit -qm pr || exit 1
+    git checkout -q master && echo 4 > blob4 && git add blob4 && git commit -qm c4 || exit 1
+    git rev-parse HEAD > "$d/master"
+    git checkout -q --detach master && git merge -q --no-edit pr && git rev-parse HEAD > "$d/merge" || exit 1
+    git update-ref refs/pull/1/merge HEAD && git checkout -q master && git branch -qD pr || exit 1
+    git clone -q --mirror "$d/src" "$d/gh/o/r" || exit 1
+    # the mirror: master only, one commit behind GitHub (it fetches every few seconds)
+    git init -q --bare "$d/mirror.git" && git -C "$d/mirror.git" fetch -q "$d/src" "$(git rev-parse "$(cat "$d/master")~1"):refs/heads/master" \
+      && git -C "$d/mirror.git" config uploadpack.allowFilter true && git -C "$d/mirror.git" config uploadpack.allowAnySHA1InWant true
+  ) >/dev/null 2>&1 || { WHY="could not build the drill's repos"; rm -rf "$d"; return 1; }
+  merge=$(cat "$d/merge") master=$(cat "$d/master") older=$(cat "$d/older")
+  mkdir -p "$d/bin"
+  # git: a fetch from GitHub (origin) is logged and fails while $d/ghfail holds a
+  # count > 0 (or always with $d/ghdown); every fetch's arguments are logged
+  cat > "$d/bin/git" <<SH
+#!/bin/bash
+case " \$* " in *' fetch '*)
+  case " \$* " in *' origin '*)
+    echo "gh \$*" >> "$d/calls"
+    [ ! -e "$d/ghdown" ] || exit 128
+    if [ -s "$d/ghfail" ]; then k=\$(cat "$d/ghfail"); if [ "\$k" -gt 0 ]; then echo \$((k - 1)) > "$d/ghfail"; exit 128; fi; fi ;;
+  *) echo "mirror \$*" >> "$d/calls" ;;
+  esac ;;
+esac
+exec "$realgit" "\$@"
+SH
+  printf '#!/bin/bash\necho "$*" >> "%s/slept"\n' "$d" > "$d/bin/sleep"
+  command -v timeout >/dev/null 2>&1 || printf '%s\n' '#!/bin/bash' '[ "$1" != -k ] || shift 2' 'exec perl -e '"'"'alarm shift; exec @ARGV or exit 127'"'"' "$@"' > "$d/bin/timeout"
+  chmod +x "$d/bin/"*
+  co() {   # <sha> [mirror url] — one job's step in a fresh workspace; sets rc
+    rm -rf "$d/ws"; mkdir "$d/ws"; : > "$d/calls"; : > "$d/out"; : > "$d/slept"
+    (cd "$d/ws" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null PATH="$d/bin:$PATH" \
+      MIRROR="${2:-file://$d/mirror.git}" SHA="$1" MIRROR_FETCH_SECS=30 GH_FETCH_SECS=30 GH_TRIES=5 \
+      GITHUB_OUTPUT="$d/out" GITHUB_SERVER_URL="file://$d/gh" GITHUB_REPOSITORY=o/r bash "$d/step.sh" > "$d/log" 2>&1); rc=$?
+  }
+  ghn() { grep -c '^gh ' "$d/calls"; }
+  # a) healthy: the merge commit checked out; GitHub asked once, for that commit only
+  co "$merge"
+  [ "$rc" = 0 ] && grep -q '^ok=true$' "$d/out" && [ "$(git -C "$d/ws" rev-parse HEAD)" = "$merge" ] && [ "$(cat "$d/ws/p")" = pr ] \
+    || { WHY="healthy: exit $rc, $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
+  [ "$(ghn)" = 1 ] && grep '^gh ' "$d/calls" | grep -q "+$merge:" && ! grep '^gh ' "$d/calls" | grep -q 'refs/heads' \
+    && grep '^mirror ' "$d/calls" | grep -q -- '--filter=blob:none' \
+    || { WHY="healthy: GitHub was asked for more than the one commit, or the mirror not blobless: $(tr '\n' ' ' < "$d/calls")"; rm -rf "$d"; return 1; }
+  [ "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$d/ws" rev-parse origin/master)" = "$master" ] || [ "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$d/ws" rev-parse origin/master)" = "$(git -C "$d/src" rev-parse "$master~1")" ] \
+    || { WHY="healthy: origin/master is not the mirror's master"; rm -rf "$d"; return 1; }
+  # the old files come from the mirror (the promisor), not GitHub
+  mv "$d/gh" "$d/gh-away"
+  [ "$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -C "$d/ws" show "$older:x")" = v2 ] \
+    || { WHY="healthy: an old file could not be read with GitHub gone — the promisor is not the mirror"; rm -rf "$d"; return 1; }
+  mv "$d/gh-away" "$d/gh"
+  # b) GitHub fails twice, then answers: retried with backoff, no GitHub checkout
+  echo 2 > "$d/ghfail"; co "$merge"; rm -f "$d/ghfail"
+  [ "$rc" = 0 ] && grep -q '^ok=true$' "$d/out" && [ "$(ghn)" = 3 ] && [ "$(tr '\n' ' ' < "$d/slept")" = '5 10 ' ] \
+    || { WHY="GitHub flaky twice: exit $rc, $(ghn) GitHub fetches (want 3), slept [$(tr '\n' ' ' < "$d/slept")] (want 5 10): $(tail -n 1 "$d/log")"; rm -rf "$d"; return 1; }
+  # c) GitHub never answers: GH_TRIES fetches, then the workspace emptied for actions/checkout
+  : > "$d/ghdown"; co "$merge"; rm -f "$d/ghdown"
+  [ "$rc" != 0 ] && [ "$(ghn)" = 5 ] && ! grep -q ok=true "$d/out" && [ -z "$(ls -A "$d/ws")" ] && grep -q 'the full checkout from GitHub instead' "$d/log" \
+    || { WHY="GitHub gone: exit $rc after $(ghn) GitHub fetches (want 5), workspace [$(ls -A "$d/ws" | tr '\n' ' ')]"; rm -rf "$d"; return 1; }
+  # d) the mirror is not there: no GitHub fetch at all, straight to actions/checkout
+  co "$merge" "file://$d/no-such-mirror.git"
+  [ "$rc" != 0 ] && [ "$(ghn)" = 0 ] && [ -z "$(ls -A "$d/ws")" ] && grep -q 'the cluster mirror' "$d/log" \
+    || { WHY="mirror gone: exit $rc, $(ghn) GitHub fetches, workspace [$(ls -A "$d/ws" | tr '\n' ' ')]"; rm -rf "$d"; return 1; }
+  # e) the commit is already on the mirror's master: GitHub is not asked
+  co "$(git -C "$d/src" rev-parse "$master~1")"
+  [ "$rc" = 0 ] && [ "$(ghn)" = 0 ] || { WHY="a commit on the mirror: exit $rc, $(ghn) GitHub fetches (want 0)"; rm -rf "$d"; return 1; }
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="自家 runner 上的 PR 签出：master 与历史从集群镜像拉（blobless，旧文件也找镜像），GitHub 只拉被测的那个提交、失败按 5/10/20… 秒退避重试；镜像不在或 GitHub 一直不通 ⇒ 清空工作区、照旧整份 GitHub 签出；四份步骤逐字一致"
+}
+
+# ---- pr-ack-status-readonly-cache: #5950 made fleet-ack-status.yml probe on every
+# CI request (workflow_run), but GitHub hands a workflow_run run a READ-ONLY cache
+# token: every save there failed with «Unable to reserve cache … another job may be
+# creating this cache», and the word aged 13:51 → 4112 s → 6820 s with only the
+# twice-a-day schedule saving. The lint: in a workflow a low-trust trigger
+# (workflow_run, pull_request_target, issue_comment) can start, a job that saves a
+# cache must exclude that trigger in its `if:`. fleet-ack-status.yml's CI-request
+# job only dispatches the probe on master; the drill runs its step text with a fake gh.
+ro_cache_lint() {   # <workflows dir> — one line per offence
+  python3 - "$1" <<'PYEOF'
+import os, re, sys
+LOW = ('workflow_run', 'pull_request_target', 'issue_comment')
+d = sys.argv[1]
+for f in sorted(os.listdir(d)):
+    if not f.endswith(('.yml', '.yaml')):
+        continue
+    lines = open(os.path.join(d, f), encoding='utf-8').read().split('\n')
+    try:
+        o = next(i for i, l in enumerate(lines) if l.rstrip() == 'on:')
+        j = next(i for i, l in enumerate(lines) if l.rstrip() == 'jobs:')
+    except StopIteration:
+        continue
+    low = [e for e in LOW if any(re.match(r'^  %s:' % e, l) for l in lines[o:j])]
+    if not low:
+        continue
+    jobs, cur = {}, None
+    for l in lines[j + 1:]:
+        if l and not l.startswith(' ') and not l.startswith('#'):
+            break
+        m = re.match(r'^  ([A-Za-z0-9_\-]+):\s*$', l)
+        if m:
+            cur = m.group(1); jobs[cur] = []
+        elif cur:
+            jobs[cur].append(l)
+    for job, body in jobs.items():
+        saves = any(re.search(r'uses:\s*actions/cache(/save)?@', l) for l in body)
+        if not saves:
+            continue
+        cond, on = [], False
+        for l in body:
+            if re.match(r'^    if\s*:', l):
+                on = True; cond.append(l.split(':', 1)[1]); continue
+            if on:
+                if re.match(r'^    [A-Za-z_\-]+\s*:', l) or not l.startswith('      '):
+                    break
+                cond.append(l)
+        c = ' '.join(cond)
+        for e in low:
+            if not re.search(r"github\.event_name\s*!=\s*'%s'" % e, c):
+                print("%s job %s: saves a cache but runs on %s (a read-only cache token there)" % (f, job, e))
+PYEOF
+}
+
+drill_pr_ack_status_readonly_cache() {
+  CAP=30
+  local t0 d out rc st
+  st="$BIN/../.github/workflows/fleet-ack-status.yml"; t0=$(now)
+  out=$(ro_cache_lint "$BIN/../.github/workflows")
+  [ -z "$out" ] || { WHY="$out"; return 1; }
+  d=$(mktemp -d "${TMPDIR:-/tmp}/ackro.XXXXXX"); mkdir -p "$d/wf"
+  # the lint reds #5950's shape: one job, workflow_run among its events, saving
+  printf '%s\n' 'on:' '  workflow_run:' '    workflows: [CI]' 'jobs:' '  status:' \
+    "    if: vars.X != '' && (github.event_name != 'workflow_run' || true)" '    runs-on: ubuntu-24.04' '    steps:' \
+    '      - uses: actions/cache/save@v4' > "$d/wf/ok.yml"
+  printf '%s\n' 'on:' '  schedule:' "    - cron: '*/10 * * * *'" '  workflow_run:' '    workflows: [CI]' 'jobs:' '  status:' \
+    "    if: vars.X != ''" '    runs-on: ubuntu-24.04' '    steps:' '      - uses: actions/cache/save@v4' > "$d/wf/bad.yml"
+  out=$(ro_cache_lint "$d/wf")
+  [ "$(printf '%s\n' "$out" | grep -c .)" = 1 ] && printf '%s' "$out" | grep -q '^bad.yml job status' \
+    || { WHY="the lint did not red exactly the job that saves on workflow_run: $out"; rm -rf "$d"; return 1; }
+  awk '/^  ask:/{o=1} o && /^  status:/{exit} o' "$st" | grep -q 'actions: write' \
+    || { WHY="fleet-ack-status.yml's CI-request job cannot dispatch (no actions: write)"; rm -rf "$d"; return 1; }
+  wf_step fleet-ack-status.yml "stale? then ask on master" > "$d/ask.sh" && grep -q 'gh workflow run fleet-ack-status.yml' "$d/ask.sh" \
+    || { WHY="fleet-ack-status.yml's CI-request job does not dispatch the probe"; rm -rf "$d"; return 1; }
+  wf_step fleet-ack-status.yml "still fresh?" > "$d/age.sh" || { WHY="no «still fresh?» step"; rm -rf "$d"; return 1; }
+  mkdir -p "$d/bin"; printf '#!/bin/bash\necho "$*" >> "%s/gh.calls"\n' "$d" > "$d/bin/gh"; chmod +x "$d/bin/gh"
+  ask() {   # <age secs or none>
+    rm -f "$d/fleet-ack-status.txt" "$d/gh.calls"
+    [ "$1" = none ] || printf 'ts=%s\nlinux_where=fleet-ack\n' "$(( $(date +%s) - $1 ))" > "$d/fleet-ack-status.txt"
+    (cd "$d" && PATH="$d/bin:$PATH" DEFAULT_BRANCH=master bash ask.sh >/dev/null 2>&1); rc=$?
+  }
+  ask 60
+  [ "$rc" = 0 ] && [ ! -e "$d/gh.calls" ] || { WHY="a 60 s old word: the probe was dispatched anyway"; rm -rf "$d"; return 1; }
+  for a in 4112 none; do
+    ask "$a"
+    [ "$rc" = 0 ] && [ "$(cat "$d/gh.calls" 2>/dev/null)" = 'workflow run fleet-ack-status.yml --ref master -f why=ci-request' ] \
+      || { WHY="a stale word ($a): want one dispatch on master, got [$(cat "$d/gh.calls" 2>/dev/null)]"; rm -rf "$d"; return 1; }
+  done
+  # the dispatched probe keeps a word < 5 min old (a burst asks once); by hand always asks
+  age() {   # <event> <why> <age> — prints fresh=true or nothing
+    printf 'ts=%s\n' "$(( $(date +%s) - $3 ))" > "$d/fleet-ack-status.txt"; : > "$d/o"
+    (cd "$d" && GITHUB_EVENT_NAME="$1" WHY="$2" GITHUB_OUTPUT="$d/o" bash age.sh >/dev/null 2>&1); cat "$d/o"
+  }
+  [ "$(age workflow_dispatch ci-request 60)" = fresh=true ] && [ -z "$(age workflow_dispatch '' 60)" ] \
+    && [ -z "$(age workflow_dispatch ci-request 4112)" ] && [ "$(age schedule '' 60)" = fresh=true ] \
+    || { WHY="the probe's freshness: a ci-request dispatch / a hand dispatch / a stale word / the schedule answered wrong"; rm -rf "$d"; return 1; }
+  SECS=$(since "$t0"); rm -rf "$d"
+  WHAT="workflow_run 拿到的缓存令牌只读：每次 PR 门请求的探测都存不进去，集群最近一句只靠一天两次的定时；现在请求只看旧没旧、旧了就在 master 上派发探测（workflow_dispatch 可写缓存）；lint：低信任触发能起的 job 里存缓存必须在 if 里排除它"
 }
 
 # A stacked PR (its base another branch, not master) sent to fleet-ack: the runners'

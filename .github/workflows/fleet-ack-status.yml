@@ -21,6 +21,15 @@ name: fleet-ack status
 # runs on our runners anyway), and the release train's own pick on every merge
 # leaves the same word (release-train.yml, `Linux 选机器`). A word younger than 5
 # minutes is not asked again. The schedule stays as the idle-hours backstop.
+# A `workflow_run` run gets a READ-ONLY Actions cache token (GitHub, 2026: low-
+# trust triggers restore but never save — «Unable to reserve cache … another job
+# may be creating this cache»): from #5950 on every CI-request probe asked the
+# cluster and threw the answer away, so the word aged from 13:51 to 6820 s and
+# only the twice-a-day schedule ever saved one (BREAK-IT pr-ack-status-readonly-cache).
+# So the CI-request job (`ask`) only reads the word's age and, when it is stale,
+# dispatches this workflow on master (`workflow_dispatch`, a trusted trigger that
+# GITHUB_TOKEN may start); the probe and the save are `status`, which never runs
+# on workflow_run.
 # A pull request may restore a cache its base branch saved: ci.yml's plan restores
 # the newest and `fleet-train-runner.sh pr-pick` takes fleet-ack only on a fresh
 # (≤ 30 min) «up» for a PR from this repo's own branch; anything else, or this
@@ -34,25 +43,63 @@ on:
     workflows: [CI]
     types: [requested]
   workflow_dispatch:
-
-# one probe at a time; a burst of PR pushes queues at most one more (the newest)
-concurrency:
-  group: fleet-ack-status
-  cancel-in-progress: false
+    inputs:
+      why:
+        description: "who asked: empty = by hand (always asks); ci-request = the ask job (a word < 5 min old is kept)"
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
+  # A PR gate was requested: is the word stale? Then dispatch `status` on master.
+  # Never saves a cache — this trigger's cache token is read-only.
+  ask:
+    name: 集群的最近一句旧了吗
+    if: >-
+      vars.FLEET_PR_RUNNER != '' && github.event_name == 'workflow_run'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: the cluster's last word
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: fleet-ack-status.txt
+          key: fleet-ack-status-none
+          restore-keys: fleet-ack-status-
+      - name: stale? then ask on master
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          ts=$(sed -n 's/^ts=//p' fleet-ack-status.txt 2>/dev/null | head -1)
+          case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
+          age=$(( $(date +%s) - ts ))
+          if [ "$age" -lt 300 ]; then
+            echo "the cluster's word is ${age}s old — not asked again"
+            exit 0
+          fi
+          echo "the cluster's word is ${age}s old — dispatching the probe on $DEFAULT_BRANCH"
+          gh workflow run fleet-ack-status.yml --ref "$DEFAULT_BRANCH" -f why=ci-request
+
   status:
     name: fleet-ack 在不在
-    if: >-
-      vars.FLEET_PR_RUNNER != '' && (github.event_name != 'workflow_run'
-      || (github.event.workflow_run.event == 'pull_request'
-          && github.event.workflow_run.head_repository.full_name == github.repository))
+    if: vars.FLEET_PR_RUNNER != '' && github.event_name != 'workflow_run'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: fleet-ack-probe
+    # one probe at a time; a burst of dispatches queues at most one more (the newest)
+    concurrency:
+      group: fleet-ack-status
+      cancel-in-progress: false
     steps:
       # a word younger than 5 minutes is fresh enough: a burst of PR pushes asks once
       - name: the cluster's last word
@@ -65,11 +112,13 @@ jobs:
           restore-keys: fleet-ack-status-
       - name: still fresh?
         id: age
+        env:
+          WHY: ${{ inputs.why }}
         run: |
           ts=$(sed -n 's/^ts=//p' fleet-ack-status.txt 2>/dev/null | head -1)
           case "$ts" in ''|*[!0-9]*) ts=0 ;; esac
           age=$(( $(date +%s) - ts ))
-          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$age" -lt 300 ]; then
+          if { [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$WHY" = ci-request ]; } && [ "$age" -lt 300 ]; then
             echo "the cluster's word is ${age}s old — not asked again"
             echo fresh=true >> "$GITHUB_OUTPUT"
           else
