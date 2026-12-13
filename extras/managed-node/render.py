@@ -972,7 +972,8 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
          # Recreate: the home disk is ReadWriteOncePod — the old pod lets go first
          'spec': {'replicas': 1, 'strategy': {'type': 'Recreate'}, 'revisionHistoryLimit': 2,
                   'selector': {'matchLabels': select},
-                  'template': {'metadata': {'labels': dict(labels, **{m['label']: '1' for m in granted})}, 'spec': {
+                  'template': {'metadata': {'labels': dict(labels, **{m['label']: '1' for m in granted}),
+                                            'annotations': dict(USER_POD_ANNOTATIONS)}, 'spec': {
                       'hostname': name, 'enableServiceLinks': False,
                       'serviceAccountName': SA_USER,
                       'automountServiceAccountToken': False, 'terminationGracePeriodSeconds': 120,
@@ -1026,6 +1027,14 @@ DOOR_EPHEMERAL = {'requests': '2Gi', 'limits': '6Gi'}
 # USER_PRIORITY_CLASSES): value 1000, preemptionPolicy Never — far below the
 # control services' (deploy/k8s/overlays/aws-k3s/priorityclasses.yaml).
 USER_PRIORITY_CLASS = 'fleet-user-keep'
+# A person's pod is where their sessions live: a cluster autoscaler that drains a
+# node "for scale down" deletes it under the person mid-session (2026-12-13 on
+# a managed Shenzhen cluster: a scale-up put the pod on a new node, the scale-down
+# minutes later deleted it again while its owner was watching). The autoscaler
+# never removes a node holding a pod that says it is not safe to evict. Putting a
+# pod to sleep is not an eviction: replicas 0 deletes the pod through its
+# ReplicaSet, so a node left with only sleeping pods' nothing still scales down.
+USER_POD_ANNOTATIONS = {'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false'}
 
 
 def _priority(pod_spec, priority_class):
@@ -1458,22 +1467,24 @@ USER_POD_SIDECAR_CONTAINERS = (('initContainers', ('pod-update',)),)
 def user_pod_image_patch(image, sidecar=False):
     """The patch that moves one pod onto image (kubectl patch deploy <name>
     --type strategic; the provisioner's roll-user-pod, #4174): the image of its
-    four containers — five with the updater sidecar — by name, nothing else —
-    Recreate, so the old pod lets go of the disk first and the sessions come
-    back through restore."""
+    four containers — five with the updater sidecar — by name, and the pod's
+    USER_POD_ANNOTATIONS (a pod made before them takes them with this restart,
+    never with one of its own) — Recreate, so the old pod lets go of the disk
+    first and the sessions come back through restore."""
     if not re.fullmatch(r'[^\s]+@sha256:[a-f0-9]{64}', image or ''):
         raise ValueError('--image-patch needs an --image pinned by digest, not %r' % image)
     out = {k: [{'name': n, 'image': image} for n in names] for k, names in USER_POD_IMAGE_CONTAINERS}
     if sidecar:
         for k, names in USER_POD_SIDECAR_CONTAINERS:
             out[k] += [{'name': n, 'image': image} for n in names]
-    return {'spec': {'template': {'spec': out}}}
+    return {'spec': {'template': {'metadata': {'annotations': dict(USER_POD_ANNOTATIONS)}, 'spec': out}}}
 
 
 def user_pod_limits_patch(limits, requests=None):
     """The patch that moves one pod's ceiling (kubectl patch deploy <name>
-    --type strategic): only that Deployment rolls, nobody else's."""
-    return {'spec': {'template': {'spec': {'containers': [
+    --type strategic): only that Deployment rolls, nobody else's — and, rolling
+    anyway, takes the pod's USER_POD_ANNOTATIONS with it."""
+    return {'spec': {'template': {'metadata': {'annotations': dict(USER_POD_ANNOTATIONS)}, 'spec': {'containers': [
         {'name': 'fleet', 'resources': _user_pod_container_resources(limits, requests)}]}}}}
 
 

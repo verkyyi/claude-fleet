@@ -922,6 +922,16 @@ fleet-ops a `sleep-user-pod` ticket. The provisioner sends one merge-patch,
 the pod is asked about again an hour later. A spare pod or a pod being rolled
 never sleeps, and neither does a person with `fleet.user_pod_sleep.<principal>=off`.
 
+**The cluster autoscaler never takes an awake pod** (2026-12-13). Every person's
+pod carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`
+(`render.py` `USER_POD_ANNOTATIONS`), so a node autoscaler does not drain a node
+holding one "for node scale down". Sleeping is not an eviction: `replicas: 0`
+deletes the pod through its ReplicaSet, and a node holding only sleeping pods'
+nothing scales down as before. A pod made before this gets the annotation with
+its next roll (`user_pod_image_patch`), `set-limits` (`user_pod_limits_patch`)
+or relayout — the restart it was having anyway; nothing restarts a pod just to
+add it (BREAK-IT `pod-autoscaler-evicts`).
+
 **On demand** (2026-12-03, the operator's policy: a pod runs only while there is
 work). `fleet.user_pod_sleep_idle` goes down to 1 minute, so a pod sleeps as soon
 as its work ends. A pod the hub has not heard from at all for 15 minutes

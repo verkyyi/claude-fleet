@@ -876,6 +876,50 @@ class LinuxNode(unittest.TestCase):
         self.assertEqual(patches, [], out)
         self.assertIn('already on', out[0])
 
+    def test_user_pod_not_evictable_by_scale_down(self):
+        """A cluster autoscaler deleted a live person's pod «for node scale down»
+        (2026-12-13): the pod says it is not safe to evict — in the template, on a
+        roll / set-limits patch (a pod made before takes it with the restart it was
+        having anyway), on a relayout; a sleep stays replicas alone; the
+        provisioner's guard takes the annotated pod."""
+        prov = module('fleet-provisioner')
+        r = prov.render()
+        want = {'cluster-autoscaler.kubernetes.io/safe-to-evict': 'false'}
+        kw = {'login': 'fleetu7', 'uid': 10002, 'cred_central': CENTRAL}
+        for owner in ('', 'sidecar'):
+            dep = [o for o in r.user_pod_resources(IMG, 'https://hub.example', 'essd', 'u-drill1', runtime_owner=owner,
+                                                   **kw) if o['kind'] == 'Deployment'][0]
+            self.assertEqual(dep['spec']['template']['metadata'].get('annotations'), want, owner)
+            self.assertIsNone(prov.off_template(dep, 'fleet-workers'))
+        for sidecar in (False, True):
+            self.assertEqual(r.user_pod_image_patch(IMG, sidecar=sidecar)['spec']['template']['metadata'],
+                             {'annotations': want})
+        lim = r.user_pod_limits_patch(r.user_pod_limits('cpu=4'))
+        self.assertEqual(lim['spec']['template']['metadata'], {'annotations': want})
+
+        class API:
+            def __init__(self, dep):
+                self.dep, self.sent = dep, []
+
+            def call(self, method, path, body=None, ctype=None):
+                self.sent.append((method, path, body))
+                return (200, self.dep) if method == 'GET' else (200, {})
+
+        # a pod made before, image-owned: the sidecar template lays it out again
+        old = [o for o in r.user_pod_resources(IMG, 'https://hub.example', 'essd', 'u-drill1', **kw)
+               if o['kind'] == 'Deployment'][0]
+        old['spec']['template']['metadata'].pop('annotations')
+        up = {'image': IMG, 'hub': 'https://hub.example', 'storage_class': 'essd', 'cred_central': CENTRAL,
+              'runtime_owner': 'sidecar'}
+        api = API(old)
+        prov.act({'op': 'roll-user-pod', 'pod': 'u-drill1'}, {'namespace': 'fleet-workers', 'user_pod': up}, api)
+        patches = [b for m, _, b in api.sent if m == 'PATCH']
+        self.assertEqual(len(patches), 1)
+        self.assertEqual(patches[0]['spec']['template']['metadata'].get('annotations'), want, 'relayout')
+        api = API(old)
+        prov.act({'op': 'sleep-user-pod', 'pod': 'u-drill1'}, {'namespace': 'fleet-workers', 'user_pod': up}, api)
+        self.assertEqual([b for m, _, b in api.sent if m == 'PATCH'], [{'spec': {'replicas': 0}}])
+
     def test_user_pod_bare_agents(self):
         """An agent a person starts by hand outside any session on their own pod
         (bin/fleet-codex-bare.sh): render's bare_agents puts FLEET_POD_BARE_AGENTS
