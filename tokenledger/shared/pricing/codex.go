@@ -7,7 +7,7 @@ import (
 
 const OpenAIRatesAsOf = "2026-09-07"
 const OpenAIPriceSource = "https://developers.openai.com/api/docs/pricing"
-const OpenAIPriceNote = "Codex: API equivalent at 2026-09-07 published rates, including historical revaluation. Missing service tier uses Standard. Subscription bills and credits are separate; unknown provider/model/cache-write breakdown remains unpriced."
+const OpenAIPriceNote = "Codex: API equivalent at 2026-09-07 published rates (GPT-6.1/6.2/6.3 rows: 2026-12-14), including historical revaluation. Missing service tier uses Standard. Subscription bills and credits are separate; unknown provider/model/cache-write breakdown remains unpriced."
 
 var openAIRates = map[string]Rates{
 	"gpt-6-astra":   {Input: 10, CacheRead: 1, CacheWrite5m: 12.5, Output: 50},
@@ -18,7 +18,29 @@ var openAIRates = map[string]Rates{
 	"gpt-5.4":       {Input: 2.5, CacheRead: .25, Output: 15},
 	"gpt-5.5":       {Input: 5, CacheRead: .5, Output: 30},
 	"gpt-5.3-codex": {Input: 1.75, CacheRead: .175, Output: 14},
+	// Rows below were read from OpenAIPriceSource on openAILaterAsOf.
+	"gpt-6.3-astra": {Input: 8, CacheRead: .4, CacheWrite5m: 10, Output: 40},
+	"gpt-6.2-astra": {Input: 8, CacheRead: .4, CacheWrite5m: 10, Output: 40},
+	"gpt-6.2-sol":   {Input: 2, CacheRead: .1, CacheWrite5m: 2.5, Output: 10},
+	"gpt-6.1-sol":   {Input: 2, CacheRead: .1, CacheWrite5m: 2.5, Output: 10},
+	"gpt-6.1-terra": {Input: 1, CacheRead: .05, CacheWrite5m: 1.25, Output: 5},
 }
+
+// openAILaterAsOf dates rows added after the OpenAIRatesAsOf snapshot. Each
+// row keeps the date it was read on, so adding a model never restates the
+// older rows (whose published rates may since have changed).
+const openAILaterAsOf = "2026-12-14"
+
+var openAIRowAsOf = map[string]string{
+	"gpt-6.3-astra": openAILaterAsOf,
+	"gpt-6.2-astra": openAILaterAsOf,
+	"gpt-6.2-sol":   openAILaterAsOf,
+	"gpt-6.1-sol":   openAILaterAsOf,
+	"gpt-6.1-terra": openAILaterAsOf,
+}
+
+// openAINoFlex lists models with a Batch rate but no published Flex rate.
+var openAINoFlex = map[string]bool{"gpt-6.3-astra": true, "gpt-6.2-astra": true, "gpt-6.2-sol": true}
 
 func codexCost(e *model.UsageEvent) *float64 {
 	d := e.Details
@@ -33,6 +55,11 @@ func codexCost(e *model.UsageEvent) *float64 {
 	if !ok || d.Provider != "openai" {
 		return nil
 	}
+	asOf := OpenAIRatesAsOf
+	if v, ok := openAIRowAsOf[name]; ok {
+		asOf = v
+	}
+	d.PriceVersion = "openai-" + asOf
 	var write int64
 	if r.CacheWrite5m > 0 && d.CacheWrite == nil {
 		d.PriceBasis = "unpriced: cache-write breakdown unavailable"
@@ -56,7 +83,7 @@ func codexCost(e *model.UsageEvent) *float64 {
 		}
 		factor = 2
 	case "flex", "batch":
-		if r.CacheWrite5m == 0 {
+		if r.CacheWrite5m == 0 || (tier == "flex" && openAINoFlex[name]) {
 			d.PriceBasis = "unpriced: unsupported service tier"
 			return nil
 		}
@@ -65,7 +92,7 @@ func codexCost(e *model.UsageEvent) *float64 {
 		d.PriceBasis = "unpriced: unknown service tier"
 		return nil
 	}
-	d.PriceBasis = "API equivalent at " + OpenAIRatesAsOf + " rates; "
+	d.PriceBasis = "API equivalent at " + asOf + " rates; "
 	if tier == "" {
 		d.PriceBasis += "Standard assumed (tier absent)"
 	} else {

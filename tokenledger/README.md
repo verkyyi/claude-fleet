@@ -518,7 +518,10 @@ so no difference is labelled as missing data or cloud usage.
 Codex costs are **API equivalents at the 2026-09-07 public rate schedule**,
 including historical revaluation, not subscription invoices. Built-in coverage
 includes GPT-6 Astra, GPT-5.6 Sol/Terra/Luna, GPT-5.5, GPT-5.4, GPT-5.3 Codex and
-GPT-5.2 Codex. New models use explicit cache writes and request context tiers;
+GPT-5.2 Codex; GPT-6.3 Astra, GPT-6.2 Astra/Sol and GPT-6.1 Sol/Terra are priced
+at the rates read on 2026-12-14 (each row keeps its own date; older rows are not
+restated). GPT-6.3 Astra and GPT-6.2 Astra/Sol have no published Flex rate, so
+Flex requests on them stay unpriced. New models use explicit cache writes and request context tiers;
 known Fast/Flex/Batch rates are applied when recorded, otherwise Standard is
 an explicit assumption. GPT-5.4/5.5 use per-request equivalents; session-wide
 adjustments are unavailable. Legacy Fast rates, Spark, unknown providers/models
