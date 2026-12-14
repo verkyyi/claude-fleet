@@ -1,15 +1,15 @@
 {
- "_about": "Recorded from the real `codex app-server` (codex-cli 0.162.1, the version release.json pins) over stdio on 2026-10-20, with no account; ids, paths, times and the host scrubbed. fleet-codex-fake-selftest.py holds fleet_codex_fake_appserver.py to these shapes (keys, recursively) and messages. Re-record when release.json moves Codex.",
- "version": "0.162.1",
+ "_about": "Recorded from the real `codex app-server` (codex-cli 0.177.4, the version release.json pins) over stdio on 2026-12-14, with no account (the forked thread's one turn failed for want of one); ids, paths, times, the host and request ids scrubbed. fleet-codex-fake-selftest.py holds fleet_codex_fake_appserver.py to these shapes (keys, recursively) and messages. Re-record when release.json moves Codex.",
+ "version": "0.177.4",
  "initialize": {
-  "userAgent": "claude_fleet/0.162.1 (Mac OS; arm64) tmux-256color (claude_fleet; 1)",
+  "userAgent": "claude_fleet/0.177.4 (Mac OS; arm64) tmux-256color (claude_fleet; 1)",
   "codexHome": "/fixture/.codex",
   "platformFamily": "unix",
   "platformOs": "macos"
  },
  "thread/start": {
   "thread": {
-   "id": "00000000-0000-7000-8000-eac2477f4c76",
+   "id": "00000000-0000-7000-8000-4c08c2d54cf8",
    "environments": [
     {
      "environmentId": "local",
@@ -20,8 +20,9 @@
     }
    ],
    "extra": null,
-   "sessionId": "00000000-0000-7000-8000-eac2477f4c76",
+   "sessionId": "00000000-0000-7000-8000-4c08c2d54cf8",
    "forkedFromId": null,
+   "attachedToThreadId": null,
    "parentThreadId": null,
    "preview": "",
    "ephemeral": false,
@@ -30,7 +31,7 @@
    "projectId": null,
    "historyMode": "paginated",
    "modelProvider": "openai",
-   "model": "gpt-6.1-sol",
+   "model": "gpt-6.3-astra",
    "reasoningEffort": null,
    "createdAt": 1792000000,
    "updatedAt": 1792000000,
@@ -38,9 +39,9 @@
    "status": {
     "type": "idle"
    },
-   "path": "/fixture/.codex/sessions/2026/10/20/rollout-2026-10-20T02-28-21-00000000-0000-7000-8000-eac2477f4c76.jsonl",
+   "path": "/fixture/.codex/sessions/2026/12/14/rollout-2026-12-14T08-25-28-00000000-0000-7000-8000-4c08c2d54cf8.jsonl",
    "cwd": "/fixture",
-   "cliVersion": "0.162.1",
+   "cliVersion": "0.177.4",
    "originator": "claude_fleet",
    "source": "vscode",
    "canAcceptDirectInput": true,
@@ -50,9 +51,10 @@
    "gitInfo": null,
    "name": null,
    "daybreakEnabled": null,
+   "daybreakProgramPropagationEnrolled": false,
    "turns": []
   },
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.3-astra",
   "modelProvider": "openai",
   "serviceTier": null,
   "disabledPluginIds": [],
@@ -78,7 +80,7 @@
   "method": "thread/started",
   "params": {
    "thread": {
-    "id": "00000000-0000-7000-8000-eac2477f4c76",
+    "id": "00000000-0000-7000-8000-4c08c2d54cf8",
     "environments": [
      {
       "environmentId": "local",
@@ -89,8 +91,9 @@
      }
     ],
     "extra": null,
-    "sessionId": "00000000-0000-7000-8000-eac2477f4c76",
+    "sessionId": "00000000-0000-7000-8000-4c08c2d54cf8",
     "forkedFromId": null,
+    "attachedToThreadId": null,
     "parentThreadId": null,
     "preview": "",
     "ephemeral": false,
@@ -99,7 +102,7 @@
     "projectId": null,
     "historyMode": "paginated",
     "modelProvider": "openai",
-    "model": "gpt-6.1-sol",
+    "model": "gpt-6.3-astra",
     "reasoningEffort": null,
     "createdAt": 1792000000,
     "updatedAt": 1792000000,
@@ -107,9 +110,9 @@
     "status": {
      "type": "idle"
     },
-    "path": "/fixture/.codex/sessions/2026/10/20/rollout-2026-10-20T02-28-21-00000000-0000-7000-8000-eac2477f4c76.jsonl",
+    "path": "/fixture/.codex/sessions/2026/12/14/rollout-2026-12-14T08-25-28-00000000-0000-7000-8000-4c08c2d54cf8.jsonl",
     "cwd": "/fixture",
-    "cliVersion": "0.162.1",
+    "cliVersion": "0.177.4",
     "originator": "claude_fleet",
     "source": "vscode",
     "canAcceptDirectInput": true,
@@ -119,6 +122,7 @@
     "gitInfo": null,
     "name": null,
     "daybreakEnabled": null,
+    "daybreakProgramPropagationEnrolled": false,
     "turns": []
    }
   },
@@ -126,13 +130,13 @@
  },
  "thread/loaded/list": {
   "data": [
-   "00000000-0000-7000-8000-eac2477f4c76"
+   "00000000-0000-7000-8000-4c08c2d54cf8"
   ],
   "nextCursor": null
  },
  "thread/read": {
   "thread": {
-   "id": "00000000-0000-7000-8000-b7c5d26db2ab",
+   "id": "00000000-0000-7000-8000-23092f84d9a6",
    "environments": [
     {
      "environmentId": "local",
@@ -143,8 +147,9 @@
     }
    ],
    "extra": null,
-   "sessionId": "00000000-0000-7000-8000-b7c5d26db2ab",
+   "sessionId": "00000000-0000-7000-8000-23092f84d9a6",
    "forkedFromId": null,
+   "attachedToThreadId": null,
    "parentThreadId": null,
    "preview": "",
    "ephemeral": false,
@@ -153,7 +158,7 @@
    "projectId": null,
    "historyMode": "paginated",
    "modelProvider": "openai",
-   "model": "gpt-6.1-sol",
+   "model": "gpt-6.3-astra",
    "reasoningEffort": null,
    "createdAt": 1792000000,
    "updatedAt": 1792000000,
@@ -161,9 +166,9 @@
    "status": {
     "type": "idle"
    },
-   "path": "/fixture/.codex/sessions/2026/10/20/rollout-2026-10-20T02-28-58-00000000-0000-7000-8000-b7c5d26db2ab.jsonl",
+   "path": "/fixture/.codex/sessions/2026/12/14/rollout-2026-12-14T08-25-48-00000000-0000-7000-8000-23092f84d9a6.jsonl",
    "cwd": "/fixture",
-   "cliVersion": "0.162.1",
+   "cliVersion": "0.177.4",
    "originator": "claude_fleet",
    "source": "vscode",
    "canAcceptDirectInput": true,
@@ -173,16 +178,64 @@
    "gitInfo": null,
    "name": null,
    "daybreakEnabled": null,
+   "daybreakProgramPropagationEnrolled": false,
    "turns": []
-  }
+  },
+  "readState": null
  },
  "thread/read includeTurns, no turn yet": {
-  "code": -32601,
-  "message": "list_turns is not supported yet"
+  "thread": {
+   "id": "00000000-0000-7000-8000-23092f84d9a6",
+   "environments": [
+    {
+     "environmentId": "local",
+     "cwd": "/fixture",
+     "runtimeWorkspaceRoots": [
+      "/fixture"
+     ]
+    }
+   ],
+   "extra": null,
+   "sessionId": "00000000-0000-7000-8000-23092f84d9a6",
+   "forkedFromId": null,
+   "attachedToThreadId": null,
+   "parentThreadId": null,
+   "preview": "",
+   "ephemeral": false,
+   "section": null,
+   "sectionEnteredAt": null,
+   "projectId": null,
+   "historyMode": "paginated",
+   "modelProvider": "openai",
+   "model": "gpt-6.3-astra",
+   "reasoningEffort": null,
+   "createdAt": 1792000000,
+   "updatedAt": 1792000000,
+   "recencyAt": 1792000000,
+   "status": {
+    "type": "idle"
+   },
+   "path": "/fixture/.codex/sessions/2026/12/14/rollout-2026-12-14T08-25-48-00000000-0000-7000-8000-23092f84d9a6.jsonl",
+   "cwd": "/fixture",
+   "cliVersion": "0.177.4",
+   "originator": "claude_fleet",
+   "source": "vscode",
+   "canAcceptDirectInput": true,
+   "threadSource": null,
+   "agentNickname": null,
+   "agentRole": null,
+   "gitInfo": null,
+   "name": null,
+   "daybreakEnabled": null,
+   "daybreakProgramPropagationEnrolled": false,
+   "turns": []
+  },
+  "readState": null
  },
  "thread/turns/list, no turn yet": {
-  "code": -32600,
-  "message": "thread 00000000-0000-7000-8000-b7c5d26db2ab is not materialized yet; thread/turns/list is unavailable before first user message"
+  "data": [],
+  "nextCursor": null,
+  "backwardsCursor": null
  },
  "thread/queue/list": {
   "data": [],
@@ -190,7 +243,7 @@
  },
  "thread/queue/add": {
   "queuedSubmission": {
-   "id": "00000000-0000-7000-8000-4b0c20e375dc",
+   "id": "00000000-0000-7000-8000-833d5fd92535",
    "input": [
     {
      "type": "text",
@@ -198,16 +251,18 @@
      "text_elements": []
     }
    ],
-   "clientUserMessageId": "x1"
+   "clientUserMessageId": "x1",
+   "responsesapiClientMetadata": null
   }
  },
  "turn/started": {
   "method": "turn/started",
   "params": {
-   "threadId": "00000000-0000-7000-8000-b7c5d26db2ab",
+   "threadId": "00000000-0000-7000-8000-4c08c2d54cf8",
    "turn": {
-    "id": "00000000-0000-7000-8000-4b22d53e7138",
-    "rootTurnId": "00000000-0000-7000-8000-4b22d53e7138",
+    "id": "00000000-0000-7000-8000-ed798d0ed5ec",
+    "clientTurnId": null,
+    "rootTurnId": "00000000-0000-7000-8000-ed798d0ed5ec",
     "items": [],
     "itemsView": "notLoaded",
     "status": "inProgress",
@@ -221,7 +276,7 @@
  },
  "thread/fork": {
   "thread": {
-   "id": "00000000-0000-7000-8000-5f3dc2ec7a21",
+   "id": "00000000-0000-7000-8000-049a82f3fde0",
    "environments": [
     {
      "environmentId": "local",
@@ -232,17 +287,18 @@
     }
    ],
    "extra": null,
-   "sessionId": "00000000-0000-7000-8000-5f3dc2ec7a21",
-   "forkedFromId": "00000000-0000-7000-8000-eac2477f4c76",
+   "sessionId": "00000000-0000-7000-8000-049a82f3fde0",
+   "forkedFromId": "00000000-0000-7000-8000-4c08c2d54cf8",
+   "attachedToThreadId": null,
    "parentThreadId": null,
-   "preview": "",
+   "preview": "hi",
    "ephemeral": false,
    "section": null,
    "sectionEnteredAt": null,
    "projectId": null,
    "historyMode": "paginated",
    "modelProvider": "openai",
-   "model": "gpt-6.1-sol",
+   "model": "gpt-6.3-astra",
    "reasoningEffort": null,
    "createdAt": 1792000000,
    "updatedAt": 1792000000,
@@ -250,9 +306,9 @@
    "status": {
     "type": "idle"
    },
-   "path": "/fixture/.codex/sessions/2026/10/20/rollout-2026-10-20T02-28-38-00000000-0000-7000-8000-5f3dc2ec7a21.jsonl",
+   "path": "/fixture/.codex/sessions/2026/12/14/rollout-2026-12-14T08-25-48-00000000-0000-7000-8000-049a82f3fde0.jsonl",
    "cwd": "/fixture",
-   "cliVersion": "0.162.1",
+   "cliVersion": "0.177.4",
    "originator": "claude_fleet",
    "source": "vscode",
    "canAcceptDirectInput": true,
@@ -262,9 +318,47 @@
    "gitInfo": null,
    "name": null,
    "daybreakEnabled": null,
-   "turns": []
+   "daybreakProgramPropagationEnrolled": false,
+   "turns": [
+    {
+     "id": "00000000-0000-7000-8000-ed798d0ed5ec",
+     "clientTurnId": null,
+     "rootTurnId": "00000000-0000-7000-8000-ed798d0ed5ec",
+     "items": [
+      {
+       "type": "userMessage",
+       "id": "00000000-0000-7000-8000-a23119fbef9c",
+       "clientId": null,
+       "content": [
+        {
+         "type": "text",
+         "text": "hi",
+         "text_elements": []
+        }
+       ],
+       "startedAtMs": 1792000000,
+       "completedAtMs": 1792000000
+      }
+     ],
+     "itemsView": "full",
+     "status": "failed",
+     "error": {
+      "message": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: fixture, request id: req_fixture",
+      "codexErrorInfo": {
+       "httpConnectionFailed": {
+        "httpStatusCode": 401
+       }
+      },
+      "additionalDetails": null,
+      "misalignment": null
+     },
+     "startedAt": 1792000000,
+     "completedAt": 1792000000,
+     "durationMs": 17953
+    }
+   ]
   },
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.3-astra",
   "modelProvider": "openai",
   "serviceTier": null,
   "disabledPluginIds": [],
@@ -288,7 +382,7 @@
  },
  "thread/resume": {
   "thread": {
-   "id": "00000000-0000-7000-8000-eac2477f4c76",
+   "id": "00000000-0000-7000-8000-4c08c2d54cf8",
    "environments": [
     {
      "environmentId": "local",
@@ -299,27 +393,28 @@
     }
    ],
    "extra": null,
-   "sessionId": "00000000-0000-7000-8000-eac2477f4c76",
+   "sessionId": "00000000-0000-7000-8000-4c08c2d54cf8",
    "forkedFromId": null,
+   "attachedToThreadId": null,
    "parentThreadId": null,
-   "preview": "",
+   "preview": "hi",
    "ephemeral": false,
    "section": null,
    "sectionEnteredAt": null,
    "projectId": null,
    "historyMode": "paginated",
    "modelProvider": "openai",
-   "model": "gpt-6.1-sol",
+   "model": "gpt-6.3-astra",
    "reasoningEffort": null,
    "createdAt": 1792000000,
    "updatedAt": 1792000000,
    "recencyAt": 1792000000,
    "status": {
-    "type": "idle"
+    "type": "systemError"
    },
-   "path": "/fixture/.codex/sessions/2026/10/20/rollout-2026-10-20T02-28-21-00000000-0000-7000-8000-eac2477f4c76.jsonl",
+   "path": "/fixture/.codex/sessions/2026/12/14/rollout-2026-12-14T08-25-28-00000000-0000-7000-8000-4c08c2d54cf8.jsonl",
    "cwd": "/fixture",
-   "cliVersion": "0.162.1",
+   "cliVersion": "0.177.4",
    "originator": "claude_fleet",
    "source": "vscode",
    "canAcceptDirectInput": true,
@@ -329,9 +424,47 @@
    "gitInfo": null,
    "name": null,
    "daybreakEnabled": null,
-   "turns": []
+   "daybreakProgramPropagationEnrolled": false,
+   "turns": [
+    {
+     "id": "00000000-0000-7000-8000-ed798d0ed5ec",
+     "clientTurnId": null,
+     "rootTurnId": "00000000-0000-7000-8000-ed798d0ed5ec",
+     "items": [
+      {
+       "type": "userMessage",
+       "id": "00000000-0000-7000-8000-a23119fbef9c",
+       "clientId": null,
+       "content": [
+        {
+         "type": "text",
+         "text": "hi",
+         "text_elements": []
+        }
+       ],
+       "startedAtMs": 1792000000,
+       "completedAtMs": 1792000000
+      }
+     ],
+     "itemsView": "full",
+     "status": "failed",
+     "error": {
+      "message": "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses, cf-ray: fixture, request id: req_fixture",
+      "codexErrorInfo": {
+       "httpConnectionFailed": {
+        "httpStatusCode": 401
+       }
+      },
+      "additionalDetails": null,
+      "misalignment": null
+     },
+     "startedAt": 1792000000,
+     "completedAt": 1792000000,
+     "durationMs": 17953
+    }
+   ]
   },
-  "model": "gpt-6.1-sol",
+  "model": "gpt-6.3-astra",
   "modelProvider": "openai",
   "serviceTier": null,
   "disabledPluginIds": [],
@@ -354,18 +487,19 @@
   "collaborationMode": {
    "mode": "default",
    "settings": {
-    "model": "gpt-6.1-sol",
+    "model": "gpt-6.3-astra",
     "reasoning_effort": null,
     "developer_instructions": null
    }
   },
   "multiAgentMode": "explicitRequestOnly",
   "initialTurnsPage": null,
-  "turnsBackwardsCursor": null,
-  "itemsBackwardsCursor": null
+  "turnsBackwardsCursor": "{\"requestedThreadId\":\"00000000-0000-7000-8000-4c08c2d54cf8\",\"rolloutOrdinal\":1,\"includeAnchor\":true,\"scope\":{\"kind\":\"turns\"}}",
+  "itemsBackwardsCursor": "{\"requestedThreadId\":\"00000000-0000-7000-8000-4c08c2d54cf8\",\"rolloutOrdinal\":12,\"includeAnchor\":true,\"scope\":{\"kind\":\"itemsByCreatedAtOrdinal\"}}"
  },
  "account/read, no account": {
   "account": null,
+  "userId": null,
   "requiresOpenaiAuth": true,
   "workspaceRouting": null
  },

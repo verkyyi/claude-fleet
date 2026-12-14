@@ -587,7 +587,10 @@ class McpRestartTest(unittest.TestCase):
         # 0.162.1: measured in #4775.
         self.assertIs(pick(client('claude_fleet/0.162.1 (Mac OS 27.0.0; arm64)'),reader),reader)
         self.assertIs(pick(client('claude_fleet/0.163.0 (Mac OS; arm64)'),reader),reader)
-        for agent in ('claude_fleet/0.161.0 (Mac OS)','claude_fleet/0.160.10','claude_fleet/0.162.10','codex/0.160.1-alpha','0.160.1',None,7):
+        # 0.177.4 (the GPT-6.3 Astra pin): measured by fleet-move-codex-native-selftest.py.
+        self.assertIs(pick(client('claude_fleet/0.177.4 (Mac OS; arm64) tmux-256color (claude_fleet; 1)'),reader),reader)
+        for agent in ('claude_fleet/0.161.0 (Mac OS)','claude_fleet/0.160.10','claude_fleet/0.162.10','claude_fleet/0.177.40',
+                      'claude_fleet/0.177.3','codex/0.160.1-alpha','0.160.1',None,7):
             self.assertIsNone(pick(client(agent),reader),agent)
         self.assertIsNone(pick(object(),reader))
 

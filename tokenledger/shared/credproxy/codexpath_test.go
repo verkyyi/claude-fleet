@@ -43,13 +43,13 @@ func TestCodexPathAllowList(t *testing.T) {
 			{"POST", "/v1/proxy/codex/responses"},
 			{"POST", "/v1/proxy/codex/responses/compact"},
 
-			{"GET", "/v1/proxy/codex/models?client_version=0.162.1"},
+			{"GET", "/v1/proxy/codex/models?client_version=0.177.4"},
 		} {
 			if st := raw(t, h, c.m, c.target, pass); st != 200 {
 				t.Fatalf("direct=%v %s %s → %d, want 200", direct, c.m, c.target, st)
 			}
 		}
-		if g := h.last(t); g.query != "client_version=0.162.1" {
+		if g := h.last(t); g.query != "client_version=0.177.4" {
 			t.Fatalf("query not carried: %q", g.query)
 		}
 		searchBody := `{"id":"client-search","model":"gpt-6.1-sol","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"news"}]}],"commands":{"search_query":[{"q":"news"}]},"settings":{"allowed_callers":["direct"],"external_web_access":true},"max_output_tokens":10000}`

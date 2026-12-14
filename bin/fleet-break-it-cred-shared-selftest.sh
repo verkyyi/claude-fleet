@@ -634,11 +634,11 @@ drill_cred_codex_path_open() {
       -H 'content-type: application/json' -d '{}' "http://127.0.0.1:$CP$2" 2>/dev/null
   }
   t0=$(now)
-  for c in 'POST /codex/responses' 'POST /codex/responses/compact' 'GET /codex/models?client_version=0.162.1'; do
+  for c in 'POST /codex/responses' 'POST /codex/responses/compact' 'GET /codex/models?client_version=0.177.4'; do
     m=${c%% *}; p=${c#* }
     code=$(cx "$m" "$p"); [ "$code" = 200 ] || { WHY="$c → $code, want 200: $(cat "$CD/cx.out")"; return 1; }
   done
-  grep -q '^direct-codex /direct-codex/models?client_version=0.162.1$' "$CD/hits" \
+  grep -q '^direct-codex /direct-codex/models?client_version=0.177.4$' "$CD/hits" \
     || { WHY="models did not reach the far end with its query: $(grep codex "$CD/hits" | tr '\n' ' ')"; return 1; }
   n0=$(grep -c '^direct-codex ' "$CD/hits")
   for c in 'GET /codex/wham/usage' 'POST /codex/tasks/list' 'POST /codex/../v1/messages' 'POST /codex/%2e%2e/wham/usage' \

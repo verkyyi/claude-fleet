@@ -318,7 +318,7 @@ Claude Code 解析插件文件真实路径时都落在目录内（不报「Path 
   "components": {
     "ccquota":    {"artifact": "ccquota-{os}-{arch}"},
     "claude":     {"version": "2.1.346", "artifact": "claude-{version}-{os}-{arch}"},
-    "codex":      {"version": "0.162.1", "artifact": "codex-{version}-{os}-{arch}"},
+    "codex":      {"version": "0.177.4", "artifact": "codex-{version}-{os}-{arch}"},
     "tmux":       {"version": "3.7c",    "artifact": "tmux-{version}-{os}-{arch}", "lock": "conf/vendor-tmux.lock"},
     "supervisor": {"script": "bin/fleet-node-supervisor.py"}
   }

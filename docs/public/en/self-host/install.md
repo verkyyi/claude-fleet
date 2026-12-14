@@ -111,7 +111,7 @@ At start-up the hub prints one line, "未配置 &lt;key&gt;" (not configured), f
 
 #### Programs a release package needs
 
-Everything a machine installs when it upgrades comes from the hub's release package: `fleet` itself, `ccquota`, and the Claude Code, Codex and tmux whose versions `release.json` at the repository's root pins. `ccquota` is in your image already; the rest go into the directory `CCQUOTA_FLEET_RELEASE_ARTIFACTS` names, each file named `<name>-<version>-<system>-<arch>`, for example `codex-0.162.1-darwin-arm64`, `tmux-3.7c-linux-amd64` (Codex also needs a `codex-code-mode-host-…` of the same version). When Claude Code is missing the hub fetches it from npm by itself (the registry is `CCQUOTA_FLEET_RELEASE_NPM`).
+Everything a machine installs when it upgrades comes from the hub's release package: `fleet` itself, `ccquota`, and the Claude Code, Codex and tmux whose versions `release.json` at the repository's root pins. `ccquota` is in your image already; the rest go into the directory `CCQUOTA_FLEET_RELEASE_ARTIFACTS` names, each file named `<name>-<version>-<system>-<arch>`, for example `codex-0.177.4-darwin-arm64`, `tmux-3.7c-linux-amd64` (Codex also needs a `codex-code-mode-host-…` of the same version). When Claude Code is missing the hub fetches it from npm by itself (the registry is `CCQUOTA_FLEET_RELEASE_NPM`).
 
 With one missing, the hub refuses to build that version's package; the error names the missing files and the command below. There are two sources; pick one:
 
