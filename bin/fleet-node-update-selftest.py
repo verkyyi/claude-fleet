@@ -495,6 +495,83 @@ class A_Fresh(Sandbox):
         self.assertEqual(open(link).read(), "mine")
 
 
+class U_CodexSelfUpdate(Sandbox):
+    """Codex's own updater re-points ~/.local/bin/codex (and codex-code-mode-host) around
+    release.json's pin: a link into ~/.codex/packages/standalone (rust-v0.177.4's
+    install.sh) or ~/.local/share/codex/versions, or a small `exec … "$@"` wrapper.
+    That is the updater's output, not the account's own install: the tick puts the
+    release's link back (logged) and the doctor says which. Anything else stays."""
+    WRAP = 'exec ~/.local/share/codex/versions/0.199.0/bin/codex "$@"\n'
+
+    def test_detector_shapes(self):
+        upd = module("fnu_selfupd", UPD)
+        b = os.path.join(self.home, ".local", "bin")
+        os.makedirs(b)
+        cx = os.path.join(b, "codex")
+        ok = [self.WRAP,
+              '#!/bin/sh\n# Codex\nexec "$HOME/.local/share/codex/versions/0.199.0/bin/codex" "$@"\n',
+              "exec %s/.local/share/codex/versions/0.199.0/codex \"$@\"\n" % self.home,
+              'exec ${HOME}/.codex/packages/standalone/current/bin/codex "$@"\n']
+        no = ['exec /opt/homebrew/bin/codex "$@"\n',                                   # elsewhere
+              'exec ~/.local/share/codex/versions/0.199.0/bin/claude "$@"\n',          # another tool
+              'export X=1\n' + self.WRAP,                                               # more than one command
+              'exec ~/.local/share/codex/versions/../../../../bin/codex "$@"\n',      # walks out
+              "\x7fELF" + "x" * 64,                                                     # a binary
+              "#" * 5000 + "\n" + self.WRAP]                                           # too big for a wrapper
+        for body in ok + no:
+            with open(cx, "w") as f:
+                f.write(body)
+            self.assertEqual(upd.codex_self_update(cx, self.home), body in ok, body[:80])
+        os.remove(cx)
+        for target, want in ((os.path.join(self.home, ".codex/packages/standalone/current/bin/codex"), True),
+                             (os.path.join(self.home, ".local/share/codex/versions/0.199.0/bin/codex"), True),
+                             ("/opt/homebrew/bin/codex", False)):
+            os.symlink(target, cx)
+            self.assertEqual(upd.codex_self_update(cx, self.home), want, target)
+            os.remove(cx)
+        # only codex's own two names, never claude / tmux
+        cl = os.path.join(b, "claude")
+        os.symlink(os.path.join(self.home, ".local/share/codex/versions/0.199.0/bin/claude"), cl)
+        self.assertFalse(upd.codex_self_update(cl, self.home))
+
+    def test_tick_restores_the_link(self):
+        self.install(V1)
+        want = os.path.join(self.root, "current", "tools", "bin", "codex")
+        b = os.path.join(self.home, ".local", "bin")
+        cx, host = os.path.join(b, "codex"), os.path.join(b, "codex-code-mode-host")
+        self.assertEqual(os.readlink(cx), want)
+        # the updater's wrapper (an 81-byte shell file) at codex's place, a link beside it
+        os.remove(cx)
+        wx(cx, self.WRAP)
+        os.remove(host)
+        os.symlink(os.path.join(self.home, ".local/share/codex/versions/0.199.0/bin/codex-code-mode-host"), host)
+        r = self.cmd("doctor").stdout
+        # (a helper is counted once its tool is the release's — issue #3017)
+        self.assertRegex(r, r"WARN\s+account\s+alice: codex not the release's "
+                            r"\(codex: Codex's self-update, restored on the next tick\)")
+        r = subprocess.run(UPD_RUN + ["tick"], env=dict(self.env, FLEET_NODE_UPDATE_TARGET=V1),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("alice: .local/bin/codex was Codex's self-update (a wrapper)", r.stdout)
+        self.assertEqual(os.readlink(cx), want)
+        self.assertEqual(os.readlink(host), os.path.join(self.root, "current", "tools", "bin", "codex-code-mode-host"))
+        self.assertRegex(self.cmd("doctor").stdout, r"PASS\s+account")
+        # a link into its own install: put back too
+        os.remove(cx)
+        os.symlink(os.path.join(self.home, ".codex/packages/standalone/current/bin/codex"), cx)
+        self.tick(V1)
+        self.assertEqual(os.readlink(cx), want)
+        # the account's own regular file is never touched — said as such
+        os.remove(cx)
+        wx(cx, '#!/bin/sh\nexec /opt/own/codex "$@"\n')
+        self.assertRegex(self.cmd("doctor").stdout, r"WARN\s+account\s+alice: codex not the release's "
+                                                    r"\(codex: a file of its own, left\)")
+        self.tick(V1)
+        self.assertFalse(os.path.islink(cx))
+        with open(cx) as f:
+            self.assertIn("/opt/own/codex", f.read())
+
+
 class P_Helpers(Sandbox):
     """issue #3017: codex runs every shell command through codex-code-mode-host,
     which it looks for beside the path it was started from (~/.local/bin)."""

@@ -40,6 +40,15 @@ it, so the session never starts (task YASF). Answered = «Use existing model»:
 the person's model stays theirs. The launcher passes it as `-c`, which Codex
 merges with the person's own [notice.model_migrations]. Nothing to say (no
 catalog, no upgrades, unreadable) ⇒ no output, exit 1.
+
+    fleet-codex-posture.py no-self-update <agent-overrides.json> <CODEX_HOME>…
+
+turns Codex's own updater off in each home: $CODEX_HOME/app-server-daemon/settings.json
+`updater.autoUpdateEnabled = false` (fill only — fleet-agent-defaults.py
+daemon_updates_off). An interactive Codex starts an app-server daemon by itself, and the
+daemon's update loop reinstalls Codex from chatgpt.com/codex/install.sh and re-points
+~/.local/bin/codex — around release.json's pin. `codex.daemon_auto_update` in
+agent-overrides keeps the person's own. Always exit 0.
 """
 import json
 import os
@@ -164,7 +173,29 @@ def migrations(codex):
         '%s=%s' % (json.dumps(k), json.dumps(v)) for k, v in sorted(seen.items())) + '}'
 
 
+def no_self_update(override, homes):
+    """Codex's daemon updater off in each home (fleet-agent-defaults.py daemon_updates_off,
+    fill only) unless agent-overrides keeps `codex.daemon_auto_update` — so the daemon an
+    interactive launch starts never reinstalls Codex around the release's pin. Prints one
+    line per home it wrote; never fails the launch (exit 0)."""
+    try:
+        blocked = TOML['override_paths'](override, [])
+    except SystemExit:
+        blocked = set()
+    if TOML['shielded']('codex.daemon_auto_update', blocked):
+        return 0
+    for home in homes:
+        try:
+            if TOML['daemon_updates_off'](home) == 'set':
+                print('codex self-update off: %s' % os.path.join(home, TOML['DAEMON_SETTINGS']))
+        except OSError:
+            pass
+    return 0
+
+
 def main(args):
+    if len(args) >= 2 and args[0] == 'no-self-update':
+        return no_self_update(args[1], args[2:])
     if len(args) == 2 and args[0] == 'migrations':
         value = migrations(args[1])
         if value:

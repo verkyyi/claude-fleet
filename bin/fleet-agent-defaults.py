@@ -14,6 +14,9 @@ conf/agent-defaults/ is the only source:
   codex/config.default.toml  approval_policy / sandbox_mode / model_reasoning_effort /
                              check_for_update_on_startup
                              + the same [mcp_servers.*] → $CODEX_HOME/config.toml
+  (no file)                  Codex's daemon updater off → $CODEX_HOME/app-server-daemon/
+                             settings.json updater.autoUpdateEnabled = false (fill only;
+                             agent-overrides `codex.daemon_auto_update` keeps it)
   skills/ (the repo's)       counted here, installed by fleet-install-apply.sh's
                              skills / codex-skills passes into ~/.claude/skills and
                              $CODEX_HOME/skills
@@ -645,6 +648,7 @@ def codex_side(a, rep, home, tag, want_top, want_srv, blocked, check):
                 rep.say('set            %s %s (native)' % (tag, edit['keyPath']))
         if not check:
             rep.sets['codex'] += len(edits)
+        codex_daemon_side(a, rep, home, tag, blocked, check)
         codex_skill_report(a, rep, home, tag, blocked)
         return
     conf = os.path.join(home, "config.toml")
@@ -708,7 +712,94 @@ def codex_side(a, rep, home, tag, want_top, want_srv, blocked, check):
                 die("%s: the merged file would not parse (%s) — nothing written" % (conf, e))
         rep.sets["codex"] += len(top_add) + len(srv_add)
         write_text(conf, new_text, a.dry_run)
+    codex_daemon_side(a, rep, home, tag, blocked, check)
     codex_skill_report(a, rep, home, tag, blocked)
+
+
+# --- Codex's own updater -------------------------------------------------------------
+# An interactive Codex starts an app-server daemon by itself (features.daemon_auto_start)
+# and the daemon runs an update loop: chatgpt.com/codex/install.sh, which re-points
+# ~/.local/bin/codex at what it installed — around release.json's pin. Codex reads ONE
+# per-home switch for that loop (openai/codex rust-v0.177.4,
+# codex-rs/app-server-daemon/src/settings.rs `UpdaterSettings`, update_loop.rs `run_with_http`
+# + lib.rs `ensure_managed_updater`; README «Edit CODEX_HOME/app-server-daemon/settings.json»):
+#   $CODEX_HOME/app-server-daemon/settings.json  {"updater": {"autoUpdateEnabled": false}}
+# config.toml cannot say it: features.daemon_updates is dropped from it
+# (codex-rs/features/src/lib.rs FeaturesToml::entries) and read only from the machine's
+# /etc/codex/requirements.toml. FILL ONLY, like every default here: a value the login
+# wrote is its own; a file that is not a JSON object is left (Codex cannot read it either,
+# and its loop then never installs). `codex.daemon_auto_update` in agent-overrides keeps it.
+DAEMON_SETTINGS = os.path.join("app-server-daemon", "settings.json")
+
+
+def daemon_update_state(home):
+    """-> (state, data): 'off' (false is written) · 'own' (the login wrote another value)
+    · 'missing' (no file, or no updater.autoUpdateEnabled) · 'bad' (unreadable / not an
+    object; data = why)."""
+    path = os.path.join(home, DAEMON_SETTINGS)
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return "missing", {}
+    except (OSError, UnicodeDecodeError) as e:
+        return "bad", str(e)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return "bad", "not JSON"
+    if not isinstance(data, dict):
+        return "bad", "not a JSON object"
+    up = data.get("updater")
+    if up is not None and not isinstance(up, dict):
+        return "bad", "updater is not an object"
+    if not up or "autoUpdateEnabled" not in up:
+        return "missing", data
+    return ("off" if up["autoUpdateEnabled"] is False else "own"), data
+
+
+def daemon_updates_off(home, dry_run=False):
+    """Write updater.autoUpdateEnabled = false into <home>'s daemon settings when the
+    key is absent (every other key byte-for-byte kept, as Codex's own save does).
+    -> 'set' · 'off' · 'own' · 'bad' · 'absent' (no such home: nothing created)."""
+    if not os.path.isdir(home):
+        return "absent"
+    state, data = daemon_update_state(home)
+    if state != "missing":
+        return state
+    data = dict(data)
+    up = dict(data.get("updater") or {})
+    up["autoUpdateEnabled"] = False
+    data["updater"] = up
+    if not dry_run:
+        path = os.path.join(home, DAEMON_SETTINGS)
+        target = os.path.realpath(path)
+        os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+        tmp = target + ".fleet-agent-defaults.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2) + "\n")
+        if os.path.exists(target):
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
+    return "set"
+
+
+def codex_daemon_side(a, rep, home, tag, blocked, check):
+    """apply: the daemon updater off in this home (fill only). Its own line, not in the
+    `filled` count — the file is the daemon's, not config.toml."""
+    if check or shielded("codex.daemon_auto_update", blocked):
+        return
+    try:
+        state = daemon_updates_off(home, a.dry_run)
+    except OSError as e:
+        rep.say("own            %s app-server-daemon updater — not written (%s)" % (tag, e))
+        return
+    if state == "set":
+        rep.say("set            %s app-server-daemon updater.autoUpdateEnabled = false" % tag)
+    elif state == "own":
+        rep.say("own            %s app-server-daemon updater.autoUpdateEnabled — this login's" % tag)
+    elif state == "bad":
+        rep.say("own            %s app-server-daemon settings.json unreadable — left" % tag)
 
 
 def codex_skill_report(a, rep, home, tag, blocked):

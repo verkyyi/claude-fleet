@@ -27,6 +27,9 @@
 #  12  the wrappers: github takes `gh auth token` into the env and execs the
 #      server with `stdio`; no token → exit 1; fetch execs uvx when present
 #  13  the no-tomllib path (macOS /usr/bin/python3 3.9) fills the same files
+#  16  Codex's daemon updater off ($CODEX_HOME/app-server-daemon/settings.json
+#      updater.autoUpdateEnabled=false): fill only, own/unreadable left, override,
+#      fleet-codex-posture.py no-self-update for the launchers
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -109,7 +112,9 @@ st_pass '1 shipped defaults: four servers, three Codex keys, no model, marked do
 # --- 2. empty login → every default in --------------------------------------------------
 run python3 apply "$WORK/c1" > "$WORK/o2" || st_fail 'apply on an empty login failed' "$(cat "$WORK/o2")"
 grep -q '^filled  claude 4 · codex 8$' "$WORK/o2" || st_fail 'apply summary' "$(cat "$WORK/o2")"
-[ "$(grep -c '^set ' "$WORK/o2")" = 12 ] || st_fail 'apply did not print one set per item' "$(cat "$WORK/o2")"
+[ "$(grep -c '^set ' "$WORK/o2")" = 13 ] || st_fail 'apply did not print one set per item (+ the daemon updater)' "$(cat "$WORK/o2")"
+[ "$(json_get "$WORK/c1/codex/app-server-daemon/settings.json" 'd')" = "{'updater': {'autoUpdateEnabled': False}}" ] \
+  || st_fail 'apply did not turn Codex'\''s daemon updater off' "$(cat "$WORK/c1/codex/app-server-daemon/settings.json" 2>&1)"
 [ "$(json_get "$WORK/c1/claude/.claude.json" 'sorted(d["mcpServers"])')" = "['context7', 'fetch', 'github', 'playwright']" ] \
   || st_fail '.claude.json did not get the four servers' "$(cat "$WORK/c1/claude/.claude.json")"
 [ "$(json_get "$WORK/c1/claude/.claude.json" 'd["mcpServers"]["context7"]')" = "$(json_get "$D/claude/mcp.default.json" 'd["mcpServers"]["context7"]')" ] \
@@ -496,5 +501,42 @@ with tempfile.TemporaryDirectory() as temporary:
     assert not client.calls and other.read_text() == 'keep=true\n'
 PY
 st_pass '15 native writer delegates atomic publication, preserves own values and refuses unsafe targets'
+
+# --- 16. Codex's own updater: app-server-daemon/settings.json, fill only -------------------
+# (openai/codex rust-v0.177.4 app-server-daemon settings.rs: updater.autoUpdateEnabled)
+DS=app-server-daemon/settings.json
+fresh "$WORK/c16"; mkdir -p "$WORK/c16/codex/app-server-daemon"
+printf '{"remoteControlEnabled": true, "updater": {"updateIntervalMinutes": 90}}\n' > "$WORK/c16/codex/$DS"
+run python3 apply "$WORK/c16" > "$WORK/o16" || st_fail '16 apply failed' "$(cat "$WORK/o16")"
+[ "$(json_get "$WORK/c16/codex/$DS" 'd')" = "{'remoteControlEnabled': True, 'updater': {'updateIntervalMinutes': 90, 'autoUpdateEnabled': False}}" ] \
+  || st_fail '16 the daemon settings lost a key or did not get autoUpdateEnabled=false' "$(cat "$WORK/c16/codex/$DS")"
+grep -q '^set            codex\[.*\] app-server-daemon updater.autoUpdateEnabled = false$' "$WORK/o16" || st_fail '16 no set line' "$(cat "$WORK/o16")"
+cp "$WORK/c16/codex/$DS" "$WORK/ds.before"
+run python3 apply "$WORK/c16" > "$WORK/o16b" || st_fail '16 second apply failed'
+cmp -s "$WORK/c16/codex/$DS" "$WORK/ds.before" && ! grep -q 'app-server-daemon' "$WORK/o16b" || st_fail '16 second apply was not a no-op' "$(cat "$WORK/o16b")"
+# the login's own value is its own; an unreadable file is left; the override keeps it
+printf '{"updater": {"autoUpdateEnabled": true}}\n' > "$WORK/c16/codex/$DS"; cp "$WORK/c16/codex/$DS" "$WORK/ds.own"
+run python3 apply "$WORK/c16" > "$WORK/o16c" || st_fail '16 apply over an own value failed'
+cmp -s "$WORK/c16/codex/$DS" "$WORK/ds.own" && grep -q '^own            codex\[.*\] app-server-daemon updater.autoUpdateEnabled — this login'\''s$' "$WORK/o16c" \
+  || st_fail '16 the login'\''s own autoUpdateEnabled was rewritten or not said' "$(cat "$WORK/o16c")"
+printf 'not json' > "$WORK/c16/codex/$DS"
+run python3 apply "$WORK/c16" > "$WORK/o16d" || st_fail '16 apply over unreadable settings failed'
+[ "$(cat "$WORK/c16/codex/$DS")" = 'not json' ] || st_fail '16 unreadable daemon settings were rewritten'
+rm -f "$WORK/c16/codex/$DS"; printf '["codex.daemon_auto_update"]\n' > "$WORK/ovr16.json"
+OVR="$WORK/ovr16.json" run python3 apply "$WORK/c16" > /dev/null || st_fail '16 apply with the override failed'
+[ ! -e "$WORK/c16/codex/$DS" ] || st_fail '16 codex.daemon_auto_update did not shield the daemon settings'
+run python3 apply "$WORK/c16" --dry-run > /dev/null || st_fail '16 dry run failed'
+[ ! -e "$WORK/c16/codex/$DS" ] || st_fail '16 a dry run wrote the daemon settings'
+# the launchers' path: fleet-codex-posture.py no-self-update (override honoured, absent home untouched)
+POS="$BIN/fleet-codex-posture.py"
+python3 "$POS" no-self-update "$WORK/ovr16.json" "$WORK/c16/codex" >/dev/null || st_fail '16 no-self-update did not exit 0'
+[ ! -e "$WORK/c16/codex/$DS" ] || st_fail '16 no-self-update ignored the override'
+out=$(python3 "$POS" no-self-update "$WORK/no-override.json" "$WORK/c16/codex" "$WORK/nowhere/codex"); rc=$?
+[ "$rc" = 0 ] && [ "$(json_get "$WORK/c16/codex/$DS" 'd')" = "{'updater': {'autoUpdateEnabled': False}}" ] \
+  && [ ! -e "$WORK/nowhere" ] && printf '%s' "$out" | grep -q '^codex self-update off: ' \
+  || st_fail '16 no-self-update did not write the switch (or created an absent home)' "$rc $out"
+grep -q 'fleet-codex-posture.py" no-self-update' "$BIN/fleet-codex.sh" && grep -q 'fleet-codex-posture.py" no-self-update' "$BIN/fleet-codex-bare.sh" \
+  || st_fail '16 a launcher no longer turns Codex'\''s updater off'
+st_pass '16 Codex daemon updater off: filled once, other keys kept, own/unreadable left, override + dry run honoured; both launchers call it'
 
 printf 'PASS  fleet-agent-defaults-selftest (%d checks)\n' "$pass"

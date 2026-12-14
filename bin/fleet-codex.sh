@@ -204,6 +204,15 @@ if [ "${FLEET_CODEX_VERSION_CHECK:-1}" != 0 ] && [ -f "$BIN/fleet-codex-runtime.
   case "$_vrc:$_vline" in '0:codex 0.177.4 (rollout format verified '*) export FLEET_CODEX_NATIVE_COMPLETION=1 ;; esac
 fi
 
+# --- Codex's own updater off in this home (fill only): the app-server daemon an
+# interactive Codex starts by itself reinstalls Codex from install.sh and re-points
+# ~/.local/bin/codex around release.json's pin. The switch is a per-home file
+# (app-server-daemon/settings.json), written into the REAL home before its mirror is
+# made, so the mirror links it; once more below for a mirror an earlier run made.
+_fx_nsu_ov="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/agent-overrides.json"
+[ -f "$BIN/fleet-codex-posture.py" ] \
+  && python3 "$BIN/fleet-codex-posture.py" no-self-update "$_fx_nsu_ov" "${CODEX_HOME:-$HOME/.codex}" >/dev/null 2>&1 || true
+
 # --- through the credential proxy (the lib's mint): a custom provider (base_url +
 # env_key; plugins / apps / analytics off) and a credential-free mirror of the account
 # home as CODEX_HOME (@codex_home keeps the REAL one). Not for a ccquota profile.
@@ -241,7 +250,10 @@ if [ -n "${FLEET_CRED_SID:-}" ] && [ -z "${FLEET_CODEX_PROFILE:-}" ] \
   # plugins off whatever agent-overrides says (the proxy's provider has no marketplace)
   case " ${flags[*]} " in *" features.plugins=false "*) ;; *) flags+=(-c 'features.plugins=false') ;; esac # bash32-ok: flags is populated above
   unset _fx_home _fx_out; _fl_port=''
+  [ -f "$BIN/fleet-codex-posture.py" ] \
+    && python3 "$BIN/fleet-codex-posture.py" no-self-update "$_fx_nsu_ov" "$CODEX_HOME" >/dev/null 2>&1 || true
 fi
+unset _fx_nsu_ov
 
 # --- stamp THIS pane's window
 export FLEET_CODEX_LAUNCHER_PID="$$" FLEET_CODEX_REMOTE=''

@@ -148,6 +148,12 @@ real_home="${CODEX_HOME:-$HOME/.codex}"
 mkdir -p "$real_home" 2>/dev/null
 # a mirror named by an earlier run maps back to the home it mirrors
 rh=$(head -n 1 "$real_home/.fleet-real-home" 2>/dev/null) && [ -n "$rh" ] && [ -d "$rh" ] && real_home=$rh
+# Codex's own updater off (fill only) in the real home before its mirror links it: the
+# daemon an interactive Codex starts would reinstall Codex around release.json's pin
+# (bin/fleet-codex.sh, fleet-codex-posture.py no-self-update)
+[ -f "$BIN/fleet-codex-posture.py" ] \
+  && python3 "$BIN/fleet-codex-posture.py" no-self-update \
+       "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/agent-overrides.json" "$real_home" >/dev/null 2>&1 || true
 home=$(bash "$SC" codex-home --sid "$sid" --real "$real_home") && [ -d "$home" ] \
   || { say 'could not make a credential-free CODEX_HOME — not starting'; exit 1; }
 export CODEX_HOME="$home"
