@@ -74,6 +74,18 @@ on:
         description: 'the matrix, a JSON list 1..N (empty = the gate width)'
         type: string
         default: ''
+      # The run step / job bounds. Empty on a runner set of our own (runs_on a JSON
+      # list) = 18 / 28, the planner's floor (bin/fleet-train-plan.sh: two 480 s
+      # attempts + 2 minutes): the 18-wide full suite on fleet-ack ran past
+      # GitHub's 8 minutes in 16 of 18 shards with the pool growing from 0.
+      step_minutes:
+        description: 'minutes a shard step may take (empty = 18 on our runners, 8 on ubuntu)'
+        type: string
+        default: ''
+      job_minutes:
+        description: 'minutes a shard job may take (empty = 28 on our runners, 15 on ubuntu)'
+        type: string
+        default: ''
       # A flaky test's proof (EPIC T516 C7): each named test run <times> times
       # in a row, each on a runner of its own, every run counted — instead of the
       # suite. Never on the PR gate; empty = the suite, as before.
@@ -153,8 +165,9 @@ jobs:
       # the plan's bounds follow its forecast (a full-suite PR's heaviest shard
       # was predicted 417 s, ran 479 s against the old fixed 8 minutes); the
       # per-test 240 s ceiling still names a hung test
-      step_minutes: ${{ inputs.step_minutes || '' }}
-      job_minutes: ${{ inputs.job_minutes || '' }}
+      # A dispatch onto our own runners (a JSON list) gets the planner's floor.
+      step_minutes: ${{ inputs.step_minutes || (github.event_name == 'workflow_dispatch' && startsWith(inputs.runs_on, '[') && '18') || '' }}
+      job_minutes: ${{ inputs.job_minutes || (github.event_name == 'workflow_dispatch' && startsWith(inputs.runs_on, '[') && '28') || '' }}
       shards: ${{ inputs.shards || '[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]' }}
       # a red the RUNNER caused (tmux could not start a server, a network fetch
       # failed — run-selftests.sh --retry-infra) runs once more; an assertion never
