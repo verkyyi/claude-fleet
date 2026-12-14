@@ -390,6 +390,14 @@ drill_train_shard_timeout() {
     || { WHY="release-train.yml's Linux half does not take its width / budget from the plan"; return 1; }
   grep -q 'fleet-shard-run.sh --budget "$SHARD_BUDGET_SECS"' "$sh" && grep -q "inputs.step_minutes != ''" "$sh" \
     || { WHY="selftests-shards.yml does not run a budgeted shard under fleet-shard-run.sh"; return 1; }
+  # a full-suite dispatch onto our own runners (a JSON list) gets the planner's floor
+  # (18 / 28 = two 480 s attempts + 2 minutes), not ubuntu's 8: on fleet-ack 16 of 18
+  # shards were cut off at 8 with the pool growing from 0
+  local st="$BIN/../.github/workflows/selftests.yml"
+  grep -qF "step_minutes: \${{ inputs.step_minutes || (github.event_name == 'workflow_dispatch' && startsWith(inputs.runs_on, '[') && '18') || '' }}" "$st" \
+    && grep -qF "job_minutes: \${{ inputs.job_minutes || (github.event_name == 'workflow_dispatch' && startsWith(inputs.runs_on, '[') && '28') || '' }}" "$st" \
+    && [ "$(awk '/^  workflow_dispatch:/{f=1;next} f && /^  [a-z]/{f=0} f && /^      (step|job)_minutes:$/' "$st" | wc -l)" -eq 2 ] \
+    || { WHY="selftests.yml: a dispatch onto our own runners does not get the 18 / 28 floor (or cannot name its bounds)"; return 1; }
   d=$(mktemp -d "${TMPDIR:-/tmp}/train-shard.XXXXXX"); t0=$(now)
   # 1) the real runner prices a selection
   out=$(cd "$BIN/.." && FLEET_HEAVY=0 bash bin/run-selftests.sh --plan --shard 1/3 portability conf-surface 2>/dev/null | tail -1)
