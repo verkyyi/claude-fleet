@@ -590,9 +590,9 @@ runs with the other interval daemons in step 6.
    the instruction; nothing is written to `~/.codex` by the fleet). Nothing else
    to install: the launcher branches to `bin/fleet-codex.sh` and the fleet's
    hooks are passed to Codex inline (see the component table).
-   **Pin the Codex version:** `npm i -g @openai/codex@0.162.1`. Fleet reads a
+   **Pin the Codex version:** `npm i -g @openai/codex@0.177.4`. Fleet reads a
    Codex worker's context % from Codex's session (rollout) file, an internal
-   format verified only on the 0.162 pin (`SUPPORTED_ROLLOUT_VERSIONS` in
+   format verified only on the 0.177 pin (`SUPPORTED_ROLLOUT_VERSIONS` in
    `bin/fleet-codex-runtime.py`; an older one is named «no longer supported»).
    Another version still launches, but
    `fleet-doctor` shows a `codex` WARN and each launch prints one warning;

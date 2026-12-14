@@ -363,6 +363,9 @@ def main():
                         check(not duplicate_inspection.get('isError'), 'duplicate fixture fork also owns a native MCP process')
                         seed_observations.append({'label': 'duplicate', 'thread': duplicate['id'],
                             **json.loads(duplicate_inspection['content'][0]['text'])})
+                        # Codex 0.177's archive (it retires the thread's MCP children) ran past
+                        # the restarted client's 2 s on the Linux runner; the call gets 15 s
+                        rpc.timeout = 15
                         for source_id in [*seeds, duplicate['id']]:
                             rpc.call('thread/archive', {'threadId': source_id})
                         deadline = time.monotonic() + 5

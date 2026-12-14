@@ -277,7 +277,7 @@ def native_tool(path):
     """claude | codex | '' — the provider a binary's NAME says it is.
 
     Besides `claude` / `codex` and Claude's numeric version files, a release's
-    artifact name (`claude-2.1.295-darwin-arm64`, `codex-0.162.1-darwin-arm64`)
+    artifact name (`claude-2.1.295-darwin-arm64`, `codex-0.177.4-darwin-arm64`)
     is the same binary under a hard link (T524: macOS may report that name)."""
     base = Path(path).name
     m = re.fullmatch(r"(claude|codex)(?:-\d+\.\d+\.\d+(?:-[A-Za-z0-9_]+)*)?", base)

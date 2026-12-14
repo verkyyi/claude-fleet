@@ -26,10 +26,10 @@ import time
 # entry is a version PREFIX matched on whole components: "0.162" covers 0.162.0
 # and 0.162.3, never 0.1620. Add a version here only after the fixture tests
 # (fleet-codex-session-selftest.sh) pass against its real rollout files.
-# Only the release pin (0.162 since issue #3157, release.json's 0.162.1) is
+# Only the release pin (release.json's 0.177.4, for GPT-6.3 Astra; 0.162 from #3157 until then) is
 # supported (T588): an older Codex is named as such, never read as compatible.
-SUPPORTED_ROLLOUT_VERSIONS = ("0.162",)
-PIN_COMMAND = "npm i -g @openai/codex@0.162.1"
+SUPPORTED_ROLLOUT_VERSIONS = ("0.177",)
+PIN_COMMAND = "npm i -g @openai/codex@0.177.4"
 
 
 def version_supported(version):

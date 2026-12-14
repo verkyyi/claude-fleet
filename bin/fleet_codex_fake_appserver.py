@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The ONE fake Codex every selftest uses (T540; T585, EPIC T580 C1).
 
-It speaks the way the Codex pinned in release.json (0.162.1) speaks — the shapes are
+It speaks the way the Codex pinned in release.json (0.177.4) speaks — the shapes are
 held against recorded output of the real `codex app-server` by
 fleet-codex-fake-selftest.py (fleet-codex-fake-samples.json). No model, no network.
 
@@ -25,13 +25,15 @@ stays active until `finish`, whose idle edge drains the queue's head. `clear()` 
 the TUI's /clear: a new thread and a thread/started that says nothing of /clear.
 
 Scenario (a JSON object; every key optional):
-  version      "0.162.1"             initialize's userAgent version
+  version      "0.177.4"             initialize's userAgent version
   originator   (first initialize's clientInfo name)  every thread/started's originator
   threads      [{id, cwd, ...}]      loaded at start, in order; the last is the TUI's
   turns        [{id, clientId}]      the TUI thread's turns at start
   turn_ids     ["native-turn", ...]  ids handed to new turns in order, then generated
   young        false                 thread/turns/list refused ("list_turns is not
-                                     supported yet", the store #4617 met)
+                                     supported yet", the store #4617 met), and so is
+                                     thread/read includeTurns on a thread with no turn
+                                     (0.162's answer; 0.177 lists no turns instead)
   answers      {method: result | {"file": path}}   a fixed answer (file read per call)
   errors       {method: message}     answered as a JSON-RPC error, every time
   delay        {method: secs | {"secs": n, "if_exists": path}}
@@ -65,7 +67,7 @@ import time
 import uuid
 
 
-VERSION = "0.162.1"             # release.json's pinned Codex
+VERSION = "0.177.4"             # release.json's pinned Codex
 ORIGINATOR = "claude_fleet"     # fleet-codex-rpc.py's clientInfo name
 AGENTS = ("claude", "codex")
 
@@ -78,7 +80,7 @@ def uuid7(ms):
 
 
 def tui_thread(tid, **extra):
-    """A thread in 0.162.1's shape (the keys fleet reads keep the fixture's old values)."""
+    """A thread in 0.177.4's shape (the keys fleet reads keep the fixture's old values)."""
     now = int(time.time())
     cwd = extra.get("cwd", "/fixture")
     base = dict(id=tid, environments=[dict(environmentId="local", cwd=cwd, runtimeWorkspaceRoots=[cwd])],
@@ -89,7 +91,8 @@ def tui_thread(tid, **extra):
                 status={"type": "idle"}, path="", cwd=cwd, cliVersion=VERSION,
                 originator=ORIGINATOR, source="vscode", canAcceptDirectInput=True,
                 threadSource=None, agentNickname=None, agentRole=None, gitInfo=None,
-                name=None, daybreakEnabled=None, turns=[])
+                name=None, daybreakEnabled=None, attachedToThreadId=None,
+                daybreakProgramPropagationEnrolled=False, turns=[])
     base.update(extra)
     return base
 
@@ -218,7 +221,7 @@ class Codex:
                     "threadId": (message.get("params") or {}).get("threadId"), "requestId": request_id}})
 
     def broadcast(self, message):
-        if "method" in message and "id" not in message:  # 0.162 stamps every notification
+        if "method" in message and "id" not in message:  # 0.162+ stamps every notification
             message = dict(message, emittedAtMs=message.get("emittedAtMs", int(time.time() * 1000)))
         with self.lock:
             listeners = list(self.listeners)
@@ -238,7 +241,7 @@ class Codex:
         if client_id:
             self.delivered.append(client_id)
         self.broadcast({"method": "turn/started", "params": {"threadId": tid, "turn": dict(
-            id=t["id"], rootTurnId=t["id"], items=[], itemsView="notLoaded", status="inProgress",
+            id=t["id"], clientTurnId=None, rootTurnId=t["id"], items=[], itemsView="notLoaded", status="inProgress",
             error=None, startedAt=int(time.time()), completedAt=None, durationMs=None)}})
         return t
 
@@ -348,26 +351,25 @@ class Codex:
         t = self._thread(tid)
         if params.get("includeTurns"):
             turns = self._turns.get(tid) or []
-            if not turns:
+            if not turns and self.young:
                 raise ValueError("list_turns is not supported yet")
             t["turns"] = [dict(id=x["id"], items=[dict(type="userMessage", clientId=x.get("clientId", ""))],
                                **({"status": x["status"]} if x.get("status") else {}),
                                **({"error": x["error"]} if "error" in x else {})) for x in turns]
-        return {"thread": t}
+        return {"thread": t, "readState": None}
 
     def _thread_turns_list(self, params):
         tid = params.get("threadId")
         turns = self._turns.get(tid) or []
         if self.young:
             raise ValueError("list_turns is not supported yet")
-        if not turns:
-            raise ValueError("thread %s is not materialized yet; thread/turns/list is unavailable "
-                             "before first user message" % tid)
+        if not turns:   # 0.177: a thread with no turn yet lists none (0.162 refused it)
+            return dict(data=[], nextCursor=None, backwardsCursor=None)
         off = int(params.get("cursor") or 0)
         rows = list(reversed(turns))[off:off + int(params.get("limit") or 25)]
         nxt = str(off + len(rows)) if off + len(rows) < len(turns) else None
         return dict(data=[dict(id=t["id"], items=[dict(type="userMessage", clientId=t["clientId"])]) for t in rows],
-                    nextCursor=nxt)
+                    nextCursor=nxt, backwardsCursor=None)
 
     def _turn_start(self, params):
         tid = params.get("threadId")
@@ -385,7 +387,7 @@ class Codex:
         q = dict(id=self.next_id("q"), input=[dict(i, text_elements=i.get("text_elements", []))
                                                if isinstance(i, dict) and i.get("type") == "text" else i
                                                for i in params.get("input") or ()],
-                 clientUserMessageId=params.get("clientUserMessageId"))
+                 clientUserMessageId=params.get("clientUserMessageId"), responsesapiClientMetadata=None)
         queue = self._queue.setdefault(tid, [])
         queue.append(q)
         if not self._active.get(tid):
@@ -416,7 +418,7 @@ class Codex:
         return dict(data=list(self._queue.get(params.get("threadId") or self.thread) or []), nextCursor=None)
 
     def _account_read(self, params):
-        return {"account": None, "requiresOpenaiAuth": True, "workspaceRouting": None}
+        return {"account": None, "requiresOpenaiAuth": True, "workspaceRouting": None, "userId": None}
 
     def _account_rateLimits_read(self, params):
         raise ValueError("codex account authentication required to read rate limits")

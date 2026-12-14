@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # The one fake Codex (fleet_codex_fake_appserver.py, T585) against the real one: every
-# answer it gives has the shape recorded from `codex app-server` 0.162.1
+# answer it gives has the shape recorded from `codex app-server` 0.177.4
 # (fleet-codex-fake-samples.json), over its socket through fleet-codex-rpc.py's own
 # Client, in process, on stdio and as the `codex` binary; and each scripted scenario
 # (delay, drop, /clear, errors, exit codes) does what its header says.
@@ -49,7 +49,7 @@ def same_shape(test, got, want, where):
 
 
 class Shapes(unittest.TestCase):
-    """Over the socket, with the fleet's real RPC client: the recorded 0.162.1 shapes."""
+    """Over the socket, with the fleet's real RPC client: the recorded 0.177.4 shapes."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='fake-codex-', dir='/tmp')
@@ -80,16 +80,28 @@ class Shapes(unittest.TestCase):
         self.assertEqual(fork['thread']['forkedFromId'], tid)
         same_shape(self, self.client.call('account/read', {}), SAMPLES['account/read, no account'], 'account/read')
 
-    def test_young_thread_errors_say_what_the_real_one_says(self):
+    def test_young_thread_answers_what_the_real_one_answers(self):
+        # 0.177 lists no turns for a thread with none yet (0.162 refused both calls)
         tid = self.client.call('thread/start', {'cwd': '/fixture'})['thread']['id']
-        with self.assertRaisesRegex(ValueError, '^%s$' % SAMPLES['thread/read includeTurns, no turn yet']['message']):
-            self.client.call('thread/read', {'threadId': tid, 'includeTurns': True})
-        want = SAMPLES['thread/turns/list, no turn yet']['message'].replace('00000000-0000-7000-8000-b7c5d26db2ab', tid)
-        with self.assertRaises(ValueError) as e:
-            self.client.call('thread/turns/list', {'threadId': tid, 'limit': 5})
-        self.assertEqual(str(e.exception), want)
+        read = self.client.call('thread/read', {'threadId': tid, 'includeTurns': True})
+        same_shape(self, read, SAMPLES['thread/read includeTurns, no turn yet'], 'thread/read includeTurns')
+        self.assertEqual(read['thread']['turns'], SAMPLES['thread/read includeTurns, no turn yet']['thread']['turns'])
+        listed = self.client.call('thread/turns/list', {'threadId': tid, 'limit': 5})
+        self.assertEqual(listed, SAMPLES['thread/turns/list, no turn yet'])
         with self.assertRaisesRegex(ValueError, SAMPLES['account/rateLimits/read, no account']['message']):
             self.client.call('account/rateLimits/read', {})
+
+    def test_young_store_still_refuses(self):
+        # `young` keeps the store #4617 met: turns/list and a turn-less includeTurns refused
+        server = fake.FakeAppServer(self.tmp + '/young.sock', script={'young': True})
+        self.addCleanup(server.close)
+        client = Client(server.remote, timeout=3)
+        self.addCleanup(client.close)
+        tid = client.call('thread/start', {'cwd': '/fixture'})['thread']['id']
+        for method, params in (('thread/read', {'threadId': tid, 'includeTurns': True}),
+                               ('thread/turns/list', {'threadId': tid, 'limit': 5})):
+            with self.assertRaisesRegex(ValueError, '^list_turns is not supported yet$'):
+                client.call(method, params)
 
     def test_queue_and_turns(self):
         tid = self.client.call('thread/start', {'cwd': '/fixture'})['thread']['id']

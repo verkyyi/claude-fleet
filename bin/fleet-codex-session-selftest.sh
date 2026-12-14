@@ -224,6 +224,35 @@ class SessionTests(unittest.TestCase):
         self.assertEqual((got['pct'], got['live_tokens'], got['limit']), (4, 12651, 258400))
         self.assertEqual((got['model'], got['effort'], got['output_tokens']), ('gpt-6.1-sol', 'high', 5))
 
+    def test_real_0177_rollout_shape(self):
+        # codex-cli 0.177.4's records (the GPT-6.3 Astra pin), copied from a real rollout
+        # (base_instructions / git / rate limits trimmed): session_meta gains account_scoped,
+        # turn_context drops collaboration_mode (effort is its own key), token_usage_record
+        # names the model, token_count gains last_usage_includes_reasoning.
+        self.records = [
+            dict(type='session_meta', payload=dict(account_scoped=True, session_id=SID, id=SID, cwd=str(self.root),
+                 originator='codex_exec', cli_version='0.177.4', source='exec', thread_source='user',
+                 model_provider='fleet', history_mode='paginated', context_window=dict(window_id=OTHER))),
+            dict(type='event_msg', payload=dict(type='task_started', model_context_window=258400,
+                                                collaboration_mode_kind='default')),
+            dict(type='response_item', payload=dict(type='additional_tools', role='developer', tools=[])),
+            dict(type='turn_context', payload=dict(model='gpt-6.3-astra', comp_hash='3000', multi_agent_version='v2',
+                 realtime_active=False, effort='high', summary='none', cwd=str(self.root))),
+            dict(type='token_usage_record', payload=dict(model='gpt-6.3-astra', usage=dict(
+                input_tokens=9271, cached_input_tokens=7552, cache_write_input_tokens=0,
+                output_tokens=5, reasoning_output_tokens=0, total_tokens=9276))),
+            dict(type='event_msg', payload=dict(type='token_count', info=dict(
+                total_token_usage=dict(input_tokens=9271, cached_input_tokens=7552, cache_write_input_tokens=0,
+                                       output_tokens=5, reasoning_output_tokens=0, total_tokens=9276),
+                last_token_usage=dict(input_tokens=9271, cached_input_tokens=7552, cache_write_input_tokens=0,
+                                      output_tokens=5, reasoning_output_tokens=0, total_tokens=9276),
+                last_usage_includes_reasoning=True, model_context_window=258400))),
+            dict(type='event_msg', payload=dict(type='task_complete'))]
+        self.write()
+        got = cx.telemetry(self.data)
+        self.assertEqual((got['pct'], got['live_tokens'], got['limit']), (3, 9276, 258400))
+        self.assertEqual((got['model'], got['effort'], got['output_tokens']), ('gpt-6.3-astra', 'high', 5))
+
     def test_wrong_hint_does_not_override_identity(self):
         wrong = self.root / 'wrong.jsonl'
         wrong.write_text(json.dumps(dict(type='session_meta', payload=dict(id=OTHER))) + '\n')

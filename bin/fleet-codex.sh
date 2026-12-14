@@ -201,7 +201,7 @@ unset FLEET_CODEX_VERSION_WARNING FLEET_CODEX_NATIVE_COMPLETION   # never inheri
 if [ "${FLEET_CODEX_VERSION_CHECK:-1}" != 0 ] && [ -f "$BIN/fleet-codex-runtime.py" ]; then
   _vline=$(python3 "$BIN/fleet-codex-runtime.py" version-check 2>/dev/null); _vrc=$?
   [ "$_vrc" = 1 ] && { fleet_launch_say "warning: $_vline"; export FLEET_CODEX_VERSION_WARNING="$_vline"; }
-  case "$_vrc:$_vline" in '0:codex 0.162.1 (rollout format verified '*) export FLEET_CODEX_NATIVE_COMPLETION=1 ;; esac
+  case "$_vrc:$_vline" in '0:codex 0.177.4 (rollout format verified '*) export FLEET_CODEX_NATIVE_COMPLETION=1 ;; esac
 fi
 
 # --- through the credential proxy (the lib's mint): a custom provider (base_url +
