@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -98,6 +99,12 @@ type podActivity struct {
 	Working *int
 	Idle    *int
 	Viewers *int
+	// Watched: of Working, the sessions counted only because a person's
+	// client is on their window (park_metrics.idle_reasons["watched"]).
+	Watched int
+	// LastInput: a person's newest input to the pod (park_metrics.last_input;
+	// the zero time = known, none yet); nil = a census from before it.
+	LastInput *time.Time
 }
 
 // fillSessionless gives a pod with no census (ParkMetrics absent) a census
@@ -216,12 +223,27 @@ func (s *Server) podActivities(now time.Time) map[string]podActivity {
 		if m.LastHeartbeat != nil {
 			a.At = *m.LastHeartbeat
 		}
-		if p := m.ParkMetrics; p != nil {
-			a.Working, a.Idle, a.Viewers = p.SessionsWorking, p.SessionsIdle, p.Viewers
-		}
+		a.census(m.ParkMetrics)
 		out[podKey(m.Hostname)] = a
 	}
 	return out
+}
+
+// census reads a pod node's park census (nil = none: the fields stay nil).
+func (a *podActivity) census(p *control.ParkMetrics) {
+	if p == nil {
+		return
+	}
+	a.Working, a.Idle, a.Viewers = p.SessionsWorking, p.SessionsIdle, p.Viewers
+	a.Watched = p.IdleReasons["watched"]
+	if p.LastInput != nil {
+		var at time.Time // 0: known, no input yet
+		if v := *p.LastInput; v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v) {
+			sec := int64(v)
+			at = time.Unix(sec, int64((v-float64(sec))*1e9))
+		}
+		a.LastInput = &at
+	}
 }
 
 // podRolling says a roll of pod is in flight (fleet_user_pod_roll.go).

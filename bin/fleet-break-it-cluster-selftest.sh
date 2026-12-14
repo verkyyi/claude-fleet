@@ -62,6 +62,9 @@
 #                            fleet_user_pod_sleep.go (fillSessionless) + fleet_user_pod_roll.go (busyPods)
 #   pod-channel-canary-other-road tokenledger/hub/api/fleet_pod_channel.go (podWaveStep,
 #                            onTargetStandIn) (2026-12-13)
+#   pod-held-by-idle-viewer  tokenledger/hub/api/fleet_pod_channel.go (podActWorking, pickCanary) +
+#                            fleet_user_pod_sleep.go (census) + shared/control/park_metrics.go (LastInput) +
+#                            bin/fleet_control.py (pod_people) + bin/fleet_session_gate.py (@park_input_at) (2026-12-14)
 #   job-sees-keys            extras/managed-node/render.py (job_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet-job-runner.sh + deploy/k8s/fleet-workers/networkpolicy.yaml +
 #                            tokenledger/hub/api/fleet_jobs.go
@@ -1690,7 +1693,7 @@ drill_pod_switched_mid_task() {
   gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestPodChannel*"
   go_half '^TestPodChannel(WorkingHeldUntilIdle|WaitMaxAdmitsWorking|SessionlessNoCensusAdmitted|AdmittedTurningBusyKeepsAdmission|IdleBeforeWorking)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 有活的 pod 不放（金丝雀、波次都不）、闲下来就放；超过等待上限照放；没会话的无普查 pod 照放；放行后变忙不收回且占着位子 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
-  WHAT="pod 频道的波次不放正在干活的 pod（会话在跑、有人连着、清单说有活、听得到却没普查），等它闲下来或频道移动满 fleet.pod_switch_wait_max 小时（默认 6）；${gohalf}"
+  WHAT="pod 频道的波次不放正在干活的 pod（会话在跑、最近有人输入——光连着不算，见 pod-held-by-idle-viewer——、清单说有活、听得到却没普查），等它闲下来或频道移动满 fleet.pod_switch_wait_max 小时（默认 6）；${gohalf}"
 }
 
 # pod-channel-canary-other-road (2026-12-13): the wave onto a new pod-channel
@@ -1711,6 +1714,36 @@ drill_pod_channel_canary_other_road() {
   go_half '^TestPodChannel(CanaryReachedByAnotherRoad|StandInForSlowCanary|CanaryThenWavesPerNode|CanaryFailStops)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 睡着直放、醒在新版上的 pod 顶替金丝雀、波次开始（干活的仍等闲）；选中的金丝雀还在换、别的 pod 先到也放行，原金丝雀留着放行和位子；没人在新版上时照旧等金丝雀、超时停 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="pod 频道换版卡在金丝雀那步（「no idle pod for the canary yet」）而已有 pod 经睡眠 / 唤醒 / 重启到了新版：这个 pod 顶替金丝雀，听得到就马上放波次（听不到等 10 分钟）；${gohalf}"
+}
+
+# pod-held-by-idle-viewer (2026-12-14): a person's pod stayed «held: working»
+# for hours only because two view windows were left attached and idle — the
+# channel read viewers > 0 as work. Working is now a turn in flight or a
+# background job, the inventory's live work, or a person's INPUT within
+# fleet.pod_active_input_minutes (default 15): the census's last_input, the
+# newest client_activity of a person's tmux client (keys, not output) and the
+# windows' @park_input_at (a person's message). An older census keeps the old
+# reading. The pod half (a real tmux server): bin/pod-census-input-selftest.py;
+# the hub half: TestPodActWorkingInputNotAttachment · PodChannelIdleViewerAdmitted ·
+# PodChannelCanaryPrefersUnattached · PodActivityCensusLastInput.
+drill_pod_held_by_idle_viewer() {
+  CAP=120
+  local t0 gohalf podhalf
+  t0=$(now)
+  grep -q 'return !a.LastInput.IsZero() && inputWin > 0 && now.Sub(\*a.LastInput) < inputWin' "$ROOT/tokenledger/hub/api/fleet_pod_channel.go" \
+    || { WHY="the pod channel no longer reads a person's input, not attachment, as work"; return 1; }
+  grep -q '^func TestPodActWorkingInputNotAttachment(' "$ROOT/tokenledger/hub/api/fleet_pod_channel_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestPodActWorkingInputNotAttachment is gone"; return 1; }
+  podhalf="pod 一半：此处没有 tmux，跳过"
+  if command -v tmux >/dev/null 2>&1; then
+    python3 "$BIN/pod-census-input-selftest.py" >"$WORK/pod-input.out" 2>&1 \
+      || { WHY="the pod's census of a person's input is wrong: $(tail -n 3 "$WORK/pod-input.out")"; return 1; }
+    podhalf="pod 一半：真 tmux 上光连着、输出、send-keys 都不动 last_input，按键和发话才动 通过"
+  fi
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑"
+  go_half '^Test(PodActWorkingInputNotAttachment|PodChannelIdleViewerAdmitted|PodChannelCanaryPrefersUnattached|PodActivityCensusLastInput|PodChannelActiveInputSetting)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 光连着不算干活、最近输入算、旧普查有人连着照旧算、没普查算 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="个人 pod 只因有人连着（没人动）就一直 held: working 换不了版：现在只认会话在跑、后台任务、最近 15 分钟的输入；${podhalf}；${gohalf}"
 }
 
 # mirror-private-unlisted (#4002): an internal repo's in-cluster mirror speaks

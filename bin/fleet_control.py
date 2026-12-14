@@ -60,6 +60,38 @@ READ_CACHE_FLOOR = {"capacity": 10}
 CS_DARWIN_USER_TEMP_DIR = 65537
 
 
+
+def pod_people(socket, tmux="tmux"):
+    """A person's pod's people on fleet server <socket>: (viewers, last_input).
+
+    viewers: the PEOPLE's tmux clients (bin/fleet_clients.py's rule — the
+    resident control client is nobody; issue #5794). last_input: when a person
+    last gave this fleet input, unix seconds (0 = none yet) — the newest
+    `client_activity` of a person's client, which tmux moves on a key or mouse
+    event from that client (and sets at its attach), never on a pane's output,
+    a redraw, send-keys or a command; and the newest `@park_input_at` of a
+    window, stamped when a person's message is handed to its session
+    (fleet_session_gate.py say). A person merely attached does not move it.
+    None when the clients cannot be read; last_input None when the windows
+    cannot (the hub then reads the viewers alone, as before)."""
+    import fleet_clients
+    rows = fleet_clients.person_clients([tmux, "-L", socket], "#{client_activity}")
+    if rows is None:
+        return None
+    last = max([int(r.strip()) for r in rows if r.strip().isdigit()] or [0])
+    try:
+        p = subprocess.run([tmux, "-L", socket, "list-windows", "-a", "-F", "#{@park_input_at}"],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           universal_newlines=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return len(rows), None
+    if p.returncode != 0:
+        return len(rows), None
+    for line in p.stdout.splitlines():
+        if line.strip().isdigit():
+            last = max(last, int(line.strip()))
+    return len(rows), last
+
 class Borrowed:
     """An answer some other reader took (the shared window rows): returned by
     cached(), never kept as this controller's own — its age is not ours to restart."""
@@ -590,13 +622,14 @@ class Control(NativeExitSubmission):
         result = {"state": "running", "workers": workers, "park_metrics": park_summary(workers),
                   "observed_at": float(borrowed[0]) if borrowed else now()}
         if whole and result["park_metrics"] is not None and os.environ.get("FLEET_USER_POD") == "1":
-            # A person's pod sleeps only while nobody looks at it (issue #5794):
-            # the PEOPLE's clients on this fleet's server (bin/fleet_clients.py's
-            # rule — the resident control client is nobody); unknown stays unknown.
-            import fleet_clients
-            seen = fleet_clients.person_clients(["tmux", "-L", fleet["name"]])
-            if seen is not None:
-                result["park_metrics"]["viewers"] = len(seen)
+            # A person's pod sleeps only while nobody looks at it (issue #5794),
+            # and switches release only when nobody has given it input lately
+            # (the hub's fleet.pod_active_input_minutes): unknown stays unknown.
+            people = pod_people(fleet["name"])
+            if people is not None:
+                result["park_metrics"]["viewers"] = people[0]
+                if people[1] is not None:
+                    result["park_metrics"]["last_input"] = people[1]
         return Borrowed(result) if borrowed else result
 
     def id_presence(self):
