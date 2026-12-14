@@ -55,9 +55,13 @@ import (
 //     with work running; a pod the hub cannot place on a node last. A pod
 //     ASLEEP or WAKING is answered B at once without a slot (it starts anyway).
 //   - Never mid-work (BREAK-IT pod-switched-mid-task): a pod whose activity
-//     reads working — sessions working, a person attached, the inventory
-//     naming live work (busyPods), or a heard pod with no census unless its
-//     inventory holds no agent session (fillSessionless) — is not admitted,
+//     reads working — a session mid-turn or running a background job, a
+//     person's input within fleet.pod_active_input_minutes (default 15; a key
+//     into a pane or a message to a session — merely attached is not work,
+//     BREAK-IT pod-held-by-idle-viewer; a census from before last_input reads
+//     any viewer as work, as before), the inventory naming live work
+//     (busyPods), or a heard pod with no census unless its inventory holds no
+//     agent session (fillSessionless) — is not admitted,
 //     as canary or in a wave, until it reads idle; it is "held" (held_since in
 //     the view). Past fleet.pod_switch_wait_max hours (default 6, 0 = no cap)
 //     since the channel moved it is admitted anyway, logged once. An admitted
@@ -83,6 +87,9 @@ const (
 	// PodSwitchWaitMaxKey is the hours a pod with work running is held back
 	// from a wave, counted from the channel's move (0 = no cap).
 	PodSwitchWaitMaxKey = "fleet.pod_switch_wait_max"
+	// PodActiveInputKey is the minutes a person's input (a key into a pane, a
+	// message to a session) keeps their pod working for the channel.
+	PodActiveInputKey = "fleet.pod_active_input_minutes"
 	// podChannelStateKey is the record (not a setting a person sets).
 	podChannelStateKey = "fleet.pod_channel_state"
 	// PodChannelPath is the operator's view.
@@ -105,6 +112,7 @@ var (
 	podChannelUnknownNode   = "?"
 	podChannelDefaultEveryH = 6
 	podSwitchDefaultWaitH   = 6
+	podActiveInputDefaultM  = 15
 )
 
 // podChannelRec is the record: the channel and the wave onto it.
@@ -237,14 +245,39 @@ type podChannelPod struct {
 	working bool
 }
 
-// podActWorking reads a heard pod's census as work: sessions working, a
-// person attached, or no census / no viewers count at all (unknown is work).
-// A silent pod is not judged here.
-func podActWorking(a podActivity, now time.Time) bool {
+// podActWorking reads a heard pod's census as work (operator 2026-12-14): a
+// session mid-turn or running a background job, a person's input within
+// inputWin (a key into a pane, a message to a session), or no census at all
+// (unknown is work). A person merely ATTACHED is not work: a view left open
+// for hours held a pod off every release. A census from before last_input
+// keeps the old reading — any viewer, or viewers unknown, is work — so a pod
+// still on an older release is never admitted under a person. A silent pod
+// is not judged here.
+func podActWorking(a podActivity, now time.Time, inputWin time.Duration) bool {
 	if a.silent(now) {
 		return false
 	}
-	return a.Working == nil || a.Idle == nil || *a.Working > 0 || a.Viewers == nil || *a.Viewers > 0
+	if a.Working == nil || a.Idle == nil {
+		return true
+	}
+	if a.LastInput == nil {
+		return *a.Working > 0 || a.Viewers == nil || *a.Viewers > 0
+	}
+	// a session counted working only because somebody's client shows its
+	// window is a person attached, not a turn
+	if *a.Working-a.Watched > 0 {
+		return true
+	}
+	return !a.LastInput.IsZero() && inputWin > 0 && now.Sub(*a.LastInput) < inputWin
+}
+
+// podActiveInput is fleet.pod_active_input_minutes: how long a person's input
+// keeps a pod working for the channel.
+func (s *Server) podActiveInput() time.Duration {
+	if n, err := strconv.Atoi(strings.TrimSpace(s.setting(PodActiveInputKey))); err == nil && n >= 0 && n <= 1440 {
+		return time.Duration(n) * time.Minute
+	}
+	return time.Duration(podActiveInputDefaultM) * time.Minute
 }
 
 // podSeq is a release's signed seq on this hub (0 = unknown).
@@ -283,6 +316,7 @@ func (s *Server) podChannelPods(now time.Time) ([]podChannelPod, bool) {
 	acts := s.podActivities(now)
 	s.fillSessionless(acts)
 	busy := s.busyPods()
+	inputWin := s.podActiveInput()
 	nodes, err := s.Store.ClusterPodNodes()
 	if err != nil {
 		log.Printf("fleet: pod channel: nodes: %v", err)
@@ -300,7 +334,7 @@ func (s *Server) podChannelPods(now time.Time) ([]podChannelPod, bool) {
 		}
 		a := acts[k]
 		c.quiet, c.online = a.quiet(now), !a.silent(now)
-		c.working = busy[k] || podActWorking(a, now)
+		c.working = busy[k] || podActWorking(a, now, inputWin)
 		c.asleep = p.Sleep == store.PodAsleep || p.Sleep == store.PodWaking
 		out = append(out, c)
 	}
@@ -808,18 +842,25 @@ func onTargetStandIn(pods []podChannelPod, target string) (podChannelPod, bool) 
 	return best, found
 }
 
-// pickCanary is the canary among the waiting pods: idle and heard (never one
-// with work running), on a known node first, then the one whose own spread
-// makes it start soonest — the canary's clock is podChannelSwitchWait.
+// pickCanary is the canary among the waiting pods: heard and not working
+// (never one with work running), one nobody is even attached to (quiet)
+// first, on a known node first, then the one whose own spread makes it start
+// soonest — the canary's clock is podChannelSwitchWait.
 func pickCanary(w []podChannelPod) (podChannelPod, bool) {
 	var best podChannelPod
 	found := false
 	for _, p := range w {
-		if !p.quiet || !p.online {
+		if p.working || !p.online {
 			continue
 		}
 		if !found {
 			best, found = p, true
+			continue
+		}
+		if best.quiet != p.quiet {
+			if p.quiet {
+				best = p
+			}
 			continue
 		}
 		bu, pu := best.node == podChannelUnknownNode, p.node == podChannelUnknownNode

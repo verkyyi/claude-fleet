@@ -18,6 +18,13 @@ type ParkMetrics struct {
 	// in a person's pod (FLEET_USER_POD=1); nil everywhere else and from an
 	// older node: unknown, and a pod whose viewers are unknown never sleeps.
 	Viewers *int `json:"viewers,omitempty"`
+	// LastInput is when a PERSON last gave this login's fleet input, unix
+	// seconds: the newest tmux client_activity of a person's client (tmux moves
+	// it on a key or a mouse event from that client, never on output or a
+	// redraw) or a person's message handed to a session (@park_input_at). Read
+	// only where Viewers is; 0 = known, no input yet; nil = unknown or an older
+	// node — the hub then reads Viewers as before.
+	LastInput *float64 `json:"last_input,omitempty"`
 }
 
 func (p *ParkMetrics) Add(other *ParkMetrics) {
@@ -57,6 +64,13 @@ func (p *ParkMetrics) Add(other *ParkMetrics) {
 	} else {
 		p.Viewers = nil
 	}
+	if p.LastInput != nil && other.LastInput != nil {
+		if *other.LastInput > *p.LastInput {
+			*p.LastInput = *other.LastInput
+		}
+	} else {
+		p.LastInput = nil
+	}
 	if p.IdleReasons == nil {
 		p.IdleReasons = map[string]int{}
 	}
@@ -66,8 +80,9 @@ func (p *ParkMetrics) Add(other *ParkMetrics) {
 }
 
 func EmptyParkMetrics() *ParkMetrics {
-	rss, saved, eligibleRSS, eligible, idle, working, viewers := 0.0, 0.0, 0.0, 0, 0, 0, 0
+	rss, saved, eligibleRSS, eligible, idle, working, viewers, input := 0.0, 0.0, 0.0, 0, 0, 0, 0, 0.0
 	// Viewers starts at 0 so a sum over fleets that each said is theirs; one
 	// fleet that did not say (any machine but a person's pod) makes it nil.
-	return &ParkMetrics{SessionsWorking: &working, SessionsIdle: &idle, IdleRSSMB: &rss, ParkedSavedMB: &saved, IdleEligible: &eligible, IdleEligibleRSSMB: &eligibleRSS, IdleReasons: map[string]int{}, Viewers: &viewers}
+	// LastInput likewise: the newest over fleets that each said, else nil.
+	return &ParkMetrics{SessionsWorking: &working, SessionsIdle: &idle, IdleRSSMB: &rss, ParkedSavedMB: &saved, IdleEligible: &eligible, IdleEligibleRSSMB: &eligibleRSS, IdleReasons: map[string]int{}, Viewers: &viewers, LastInput: &input}
 }

@@ -1767,6 +1767,9 @@ def say(args):
     w = window(fid)
     if w and not getattr(args, "why", None):
         tmux(w["sock"], "set-option", "-w", "-t", w["win"], "@park_presence", str(int(now())))
+        # a person's input (never a wake's): the pod's census reads it as
+        # last_input (fleet_control.pod_people), the hub as work for a while
+        tmux(w["sock"], "set-option", "-w", "-t", w["win"], "@park_input_at", str(int(now())))
     log("say", r)
     got = settle(fid, delivery) or r
     return out(dict(delivery=delivery, state=public(got), reason=got.get("why", "")))

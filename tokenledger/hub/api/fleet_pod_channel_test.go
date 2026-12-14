@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/release"
 )
 
@@ -662,5 +663,154 @@ func TestPodChannelStandInForSlowCanary(t *testing.T) {
 	// n1 has 2 slots, the slow canary holds one: one more pod
 	if len(got) != 1 || got[0] != p[1] {
 		t.Fatalf("admitted %v, want [%s] (one slot left beside the slow canary)", got, p[1])
+	}
+}
+
+func tp(t time.Time) *time.Time { return &t }
+
+// BREAK-IT pod-held-by-idle-viewer (operator 2026-12-14): working is a turn in
+// flight, a background job or a person's input within the window — never a
+// person merely attached. A census from before last_input reads as before.
+func TestPodActWorkingInputNotAttachment(t *testing.T) {
+	now := time.Now()
+	win := 15 * time.Minute
+	for _, c := range []struct {
+		name string
+		a    podActivity
+		want bool
+	}{
+		{"attached idle viewer, input long ago", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(2), Viewers: ip(2), LastInput: tp(now.Add(-3 * time.Hour))}, false},
+		{"attached viewer, never typed", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(1), LastInput: tp(time.Time{})}, false},
+		{"session counted working only because watched", podActivity{Online: true, At: now, Working: ip(1), Idle: ip(0), Viewers: ip(1), Watched: 1, LastInput: tp(now.Add(-time.Hour))}, false},
+		{"recent input", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(1), LastInput: tp(now.Add(-14 * time.Minute))}, true},
+		{"recent input, nobody attached any more", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(0), LastInput: tp(now.Add(-time.Minute))}, true},
+		{"input just past the window", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(1), LastInput: tp(now.Add(-16 * time.Minute))}, false},
+		{"mid-turn session, nobody attached", podActivity{Online: true, At: now, Working: ip(1), Idle: ip(0), Viewers: ip(0), LastInput: tp(time.Time{})}, true},
+		{"mid-turn session beside a watched one", podActivity{Online: true, At: now, Working: ip(2), Idle: ip(0), Viewers: ip(1), Watched: 1, LastInput: tp(time.Time{})}, true},
+		{"old census: viewer, no last_input", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(1)}, true},
+		{"old census: viewers unknown", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1)}, true},
+		{"old census: nobody", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(0)}, false},
+		{"no census", podActivity{Online: true, At: now}, true},
+		{"no census but last_input", podActivity{Online: true, At: now, Viewers: ip(0), LastInput: tp(time.Time{})}, true},
+		{"silent pod", podActivity{Online: false, At: now, Working: ip(3), Idle: ip(0), Viewers: ip(1)}, false},
+	} {
+		if got := podActWorking(c.a, now, win); got != c.want {
+			t.Errorf("%s: working %v, want %v", c.name, got, c.want)
+		}
+	}
+	// fleet.pod_active_input_minutes 0: input never holds
+	a := podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(1), LastInput: tp(now)}
+	if podActWorking(a, now, 0) {
+		t.Fatal("window 0: input held the pod")
+	}
+}
+
+// The census reads last_input and the watched-only sessions off park_metrics.
+func TestPodActivityCensusLastInput(t *testing.T) {
+	var a podActivity
+	a.census(nil)
+	if a.Working != nil || a.LastInput != nil {
+		t.Fatalf("no census read as one: %+v", a)
+	}
+	w, i, v := 1, 0, 2
+	at := 1797000000.5
+	a.census(&control.ParkMetrics{SessionsWorking: &w, SessionsIdle: &i, Viewers: &v, IdleReasons: map[string]int{"watched": 1}, LastInput: &at})
+	if a.Watched != 1 || a.LastInput == nil || a.LastInput.Unix() != 1797000000 || *a.Viewers != 2 {
+		t.Fatalf("census %+v", a)
+	}
+	zero := 0.0
+	var b podActivity
+	b.census(&control.ParkMetrics{SessionsWorking: &w, SessionsIdle: &i, LastInput: &zero})
+	if b.LastInput == nil || !b.LastInput.IsZero() {
+		t.Fatalf("last_input 0 is known-none, got %v", b.LastInput)
+	}
+	var c podActivity
+	c.census(&control.ParkMetrics{SessionsWorking: &w, SessionsIdle: &i, Viewers: &v})
+	if c.LastInput != nil {
+		t.Fatal("an older node's census grew a last_input")
+	}
+}
+
+// The waves: a pod whose person left a view attached and idle is admitted; one
+// typed into within the window is held; an older census with a viewer is held.
+func TestPodChannelIdleViewerAdmitted(t *testing.T) {
+	r := newChanRig(t, 3)
+	for _, pod := range r.pods {
+		r.node(t, pod, "n1")
+	}
+	p := r.pods
+	start := time.Now()
+	at := start.Add(6 * time.Hour) // when moveToB moves the channel
+	// p[0] watched for hours by an idle view; p[1] typed into a minute ago;
+	// p[2] an older release's census with a viewer
+	r.set[p[0]] = podActivity{Online: true, Working: ip(1), Idle: ip(0), Viewers: ip(2), Watched: 1, LastInput: tp(at.Add(-3 * time.Hour))}
+	r.set[p[1]] = podActivity{Online: true, Working: ip(0), Idle: ip(1), Viewers: ip(1), LastInput: tp(at.Add(-time.Minute))}
+	r.set[p[2]] = podActivity{Online: true, Working: ip(0), Idle: ip(1), Viewers: ip(1)}
+	now := r.moveToB(t, start)
+	if !now.Equal(at) {
+		t.Fatalf("moveToB moved at %s, want %s", now, at)
+	}
+	if c := r.rec(t).Canary; c != p[0] {
+		t.Fatalf("canary %q, want the idle-viewer pod %s", c, p[0])
+	}
+	r.on(p[0], shaB)
+	if got := r.tick(now.Add(time.Minute)); len(got) != 0 {
+		t.Fatalf("admitted %v: recent input and an old census with a viewer must hold", got)
+	}
+	rec := r.rec(t)
+	if _, ok := rec.Held[p[1]]; !ok {
+		t.Fatalf("the typed-into pod not held: %+v", rec.Held)
+	}
+	if _, ok := rec.Held[p[2]]; !ok {
+		t.Fatalf("the old census with a viewer not held: %+v", rec.Held)
+	}
+	// the input ages past fleet.pod_active_input_minutes (default 15)
+	if got := r.tick(now.Add(15 * time.Minute)); strings.Join(got, ",") != p[1] {
+		t.Fatalf("input 15 min old: admitted %v, want [%s]", got, p[1])
+	}
+	r.handed(t, map[string]string{p[0]: shaB, p[1]: shaB, p[2]: shaA})
+}
+
+// fleet.pod_active_input_minutes moves the window.
+func TestPodChannelActiveInputSetting(t *testing.T) {
+	r := newChanRig(t, 2)
+	setHubSetting(t, r.h.srv, PodActiveInputKey, "60")
+	if got := r.h.srv.podActiveInput(); got != time.Hour {
+		t.Fatalf("podActiveInput %v, want 1h", got)
+	}
+	setHubSetting(t, r.h.srv, PodActiveInputKey, "0")
+	if got := r.h.srv.podActiveInput(); got != 0 {
+		t.Fatalf("podActiveInput %v, want 0", got)
+	}
+	setHubSetting(t, r.h.srv, PodActiveInputKey, "")
+	if got := r.h.srv.podActiveInput(); got != 15*time.Minute {
+		t.Fatalf("default %v, want 15m", got)
+	}
+	hs, ok := hubSettings[PodActiveInputKey]
+	if !ok || hs.def != "15" || hs.help == "" {
+		t.Fatalf("%s not registered with default 15 and help: %+v", PodActiveInputKey, hs)
+	}
+	if _, bad := hs.check(r.h.srv, "1441"); bad == "" {
+		t.Fatal("1441 minutes accepted")
+	}
+	if v, bad := hs.check(r.h.srv, " 30 "); bad != "" || v != "30" {
+		t.Fatalf("30 refused: %q %q", v, bad)
+	}
+}
+
+// The canary: never a working pod; a pod nobody is attached to before one with
+// an idle viewer; an idle-viewer pod when it is the only one not working.
+func TestPodChannelCanaryPrefersUnattached(t *testing.T) {
+	attached := podChannelPod{pod: "u-a", node: "n1", online: true}
+	quiet := podChannelPod{pod: "u-q", node: "n1", online: true, quiet: true}
+	busy := podChannelPod{pod: "u-b", node: "n1", online: true, working: true}
+	if c, ok := pickCanary([]podChannelPod{busy, attached, quiet}); !ok || c.pod != "u-q" {
+		t.Fatalf("canary %+v %v, want the unattached u-q", c, ok)
+	}
+	if c, ok := pickCanary([]podChannelPod{busy, attached}); !ok || c.pod != "u-a" {
+		t.Fatalf("canary %+v %v, want the idle-viewer u-a", c, ok)
+	}
+	if c, ok := pickCanary([]podChannelPod{busy}); ok {
+		t.Fatalf("a working canary: %+v", c)
 	}
 }

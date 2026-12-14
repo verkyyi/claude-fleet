@@ -871,10 +871,34 @@ per release). The sidecar is unchanged; the hub's answer is
   before ones with work running, pods on no known node last. A pod asleep or
   waking is answered B at once and takes no slot (it starts anyway).
 - **Never mid-work** (BREAK-IT `pod-switched-mid-task`). A pod whose activity
-  reads working — sessions working, a person attached, the hub's inventory
-  naming live work, or a heard pod that sends no census (unless its inventory
-  holds no agent session at all) — is admitted neither as canary nor in a wave
-  until it reads idle; the view marks it `held: working` with `held_since`.
+  reads working — a session mid-turn or running a background job, a person's
+  input within `fleet.pod_active_input_minutes` (default 15), the hub's
+  inventory naming live work, or a heard pod that sends no census (unless its
+  inventory holds no agent session at all) — is admitted neither as canary nor
+  in a wave until it reads idle; the view marks it `held: working` with
+  `held_since`. **A person merely attached is not work** (BREAK-IT
+  `pod-held-by-idle-viewer`: a view left open held a pod off every release for
+  hours). Input is the census's `park_metrics.last_input`
+  (`fleet_control.pod_people`): the newest tmux `client_activity` of a person's
+  client — tmux moves it on a key or mouse event from that client and at its
+  attach, never on a pane's output, a redraw, `send-keys` or a command — and
+  the newest window `@park_input_at`, stamped when a person's message is handed
+  to a session (`fleet_session_gate.py say`). A session counted working only
+  because a person's client shows its window (`idle_reasons.watched`) is not a
+  turn. A pod on a release from before `last_input` is read as before: any
+  attached person is work. The canary is a pod not working, one nobody is
+  attached to first.
+  What a switch does to a person attached: the container, its tmux server and
+  every session stay (`pod-switch-keeps-sessions`), but the supervisor stops
+  all its children before the loop starts the new one — the node program
+  among them, and with it every relayed ssh into the pod (the hub's relay ends
+  in the node program, `node_ssh_relay.go`) and every browser terminal relay
+  (`node_term_relay.go`). A thin client's view drops and comes back by itself
+  (its reconnect page, 1 · 2 · 4 · 8 s) onto the same 看台, which the server
+  kept; a peer window on another machine riding a link into the pod shows
+  「到 … 的连接断了，等它回来…」 and re-attaches on `@peer_cur` once the
+  link is rebuilt. Outward links the pod's own peerlink keeper holds survive
+  it (their ssh masters run in their own session; the next keeper adopts them).
   Past `fleet.pod_switch_wait_max` hours (default 6, `0` = no cap) since the
   channel moved it is admitted anyway, with one log line. An admitted pod that
   turns busy before it reached B keeps its admission (its sidecar may already
