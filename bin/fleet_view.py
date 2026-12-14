@@ -2472,6 +2472,10 @@ def board_apply(board, groups, shut, gone, here, me):
             _ARCHIVE_HOLD.pop(r["id"], None)
         e["worker_id"] = r.get("worker_id") or ""
         e['home'] = (r.get('machine') or here) == here and (r.get('login') or me) == me
+        # an ended session the hub lifted out of 已收起 into the group of the
+        # sessions it opened that still work (task PV5W): listed there, closed all
+        # the same — closed_row lets 恢复 reach it
+        e["ended_opener"] = bool(r.get("ended_opener")) and g != "gone"
         e['recoverable'] = bool(g != 'gone' and (r.get('state') == 'parked'
                                                or (e.get('record_only') and r.get('worker_id')
                                                    and r.get('tag') not in ('queued', 'starting'))
@@ -5382,8 +5386,16 @@ def reopen_fid(r):
     return r.get("fid") or (t[3:] if t.startswith("id:") else "")
 
 
+def closed_row(r):
+    """A session that is over and has no window: 已收起's row, or an ended opener
+    the hub lifts out of 已收起 into the group of the sessions it opened that
+    still work (board `ended_opener`, task PV5W) — listed there, its record row
+    (`id:`), closed the same. 恢复 is its one action, as it is 已收起's."""
+    return bool(r.get("gone") or (r.get("ended_opener") and (r.get("target") or "").startswith("id:")))
+
+
 def reopen_row(r):
-    """A closed session of 已收起 that 恢复 reopens as the SAME ID through
+    """A closed session of 已收起 (closed_row) that 恢复 reopens as the SAME ID through
     fleet-id.sh reopen: one only its ledger remembers (`id:`), or a task's history
     row (`landed:` + its task — the others keep fleet-restore-pick's road). Only
     this machine's and login's own (a row made here, or the hub's whose machine and
@@ -5391,18 +5403,18 @@ def reopen_row(r):
     its CONVERSATION only — the record is not touched, nothing is dispatched; going
     on with the task itself is still 继续任务 (#5396)."""
     t = r.get("target") or ""
-    return bool((r.get("gone") or r.get('recoverable')) and reopen_fid(r) and r.get("home", not r.get("far"))
+    return bool((closed_row(r) or r.get('recoverable')) and reopen_fid(r) and r.get("home", not r.get("far"))
                 and (r.get('recoverable') or t.startswith("id:") and r.get("ledger") or t.startswith("landed:") and r.get("task")))
 
 
 def far_reopen_row(r):
-    """Another machine's (or login's) closed session of 已收起 — the hub's row,
+    """Another machine's (or login's) closed session (closed_row) — the hub's row,
     `id:<fid>`: 恢复 reopens it THERE, from this panel, as the hub's worker_resume
     on its identity worker_id (far_reopen_wid); that machine runs the road local
     恢复 runs, fleet-id.sh reopen --exec --rebuild behind its gates
     (fleet-control-read.sh `resume fid:`). Conversation only, as reopen_row."""
     t = r.get("target") or ""
-    return bool((r.get("gone") or r.get('recoverable')) and r.get("far") and not r.get("home", False) and reopen_fid(r)
+    return bool((closed_row(r) or r.get('recoverable')) and r.get("far") and not r.get("home", False) and reopen_fid(r)
                 and (r.get('recoverable') or t.startswith("id:") and r.get("ledger")))
 
 
@@ -5593,7 +5605,7 @@ ACTIONS = [
      "when": lambda r: not pending_start_task(r) and (bool(controlled_stop_task(r)) or (live(r) and bool(r.get("fid"))) or far_live(r)),
      "local": lambda r, a, f: "taskstop", "far": lambda r, a, f: "taskstop", "ask": None,
      "slow": True, "thread": True},
-    {"id": "resume", "label": lambda r: say("view_act_restore" if ended(r) else "view_act_resume"),
+    {"id": "resume", "label": lambda r: say("view_act_restore" if ended(r) or closed_row(r) else "view_act_resume"),
      "when": lambda r: reopen_row(r) or far_reopen_row(r) or (not r.get("task") and ((r.get("gone") and not r.get("ledger")) or (r.get("state") == "exited" and (r.get("far") or r.get("page"))))),
      "local": lambda r, a, f: "reopen" if reopen_row(r) else "restore" if r.get("gone") else "resume",
      # another machine's closed ID (far_reopen_row): reopened there by its ID
@@ -5680,7 +5692,7 @@ def act_row(fleet, e):
 
 def menu_of(r):
     """The actions a row gets, in the table's order: (action, label)."""
-    if (r.get('gone') or r.get('record_only')) and (reopen_row(r) or far_reopen_row(r)):
+    if (closed_row(r) or r.get('record_only')) and (reopen_row(r) or far_reopen_row(r)):
         a = ACTION["resume"]
         return [(a, a["label"](r))] + ([(ACTION["archive"], ACTION["archive"]["label"](r))] if r.get("board") else [])
     if retry_start_task(r):
@@ -5715,8 +5727,8 @@ def _page_of(r, missing=None):
     """The actions page of row `r`: [(action, label, why)] in PAGE_ACTIONS order;
     `why` non-empty = shown grey, unnumbered, skipped — the switch to an agent
     this machine lacks (`missing`: grid_read's {agent: why})."""
-    if r.get("gone") and (r.get("ledger") or r.get("task")) and not ACTION["continue"]["when"](r):
-        # 已收起's closed row: its one item is 恢复 — grey with the reason when the
+    if closed_row(r) and (r.get("ledger") or r.get("task")) and not ACTION["continue"]["when"](r):
+        # 已收起's closed row (or an ended opener listed with its children): its one item is 恢复 — grey with the reason when the
         # reopen would refuse, when another machine's cannot be reached (lost, the
         # hub silent, no worker_id to name) or when the row names no session;
         # never a page with nothing on it. Another machine's is reopened there

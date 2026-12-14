@@ -19,6 +19,11 @@ every other closed row says why it cannot, and no probe is listed.
      看台 goes to the window the hub lists for that ID; the node's refusal said
      verbatim; nothing listed in time = sent, «restoring on <machine>»; grey when
      the machine is lost, the hub silent, or no worker_id can be named
+  G  an ended opener — a closed session (a task's too) the hub lists outside
+     已收起, in the group of the sessions it opened that still work
+     (`ended_opener`, task PV5W): 恢复 from its own machine (fleet-id.sh reopen)
+     and from another one (worker_resume there), the task record untouched; a
+     refusal still greys it; a lifted row whose window is still up keeps 进入
 """
 import json
 import os
@@ -454,6 +459,101 @@ class FarRestoreTests(unittest.TestCase):
         (rc, said, _), runs, _ = self.run_act(self.far(lost=True), no)
         self.assertEqual((rc, runs), (1, []))
         self.assertEqual(said, 'view_lost_act_fmt mac-b')
+
+
+class EndedOpenerTests(unittest.TestCase):
+    """G: a closed session listed outside 已收起 because sessions it opened still work."""
+
+    def setUp(self):
+        view._REOPEN.clear()
+        self.addCleanup(view._REOPEN.clear)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        for p in (patch.object(view, 'ui_lang', return_value='en'),
+                  patch.object(view, 'say', lambda key, *a: ' '.join((key,) + tuple(map(str, a)))),
+                  patch.object(view, 'dash_global', return_value=Path(self.tmp.name)),
+                  patch.object(view, 'hub_stale', return_value=False),
+                  patch.dict(os.environ, FLEET_VIEW_FAR_REOPEN_SECS='0')):
+            p.start()
+            self.addCleanup(p.stop)
+
+    @staticmethod
+    def board(**kw):
+        # the hub's row: a task's session that exited on its own (no cancel_request),
+        # lifted into 排队中 by the session it opened — no worker_id, its history's
+        # resume_id the identity form on its own machine
+        row = dict(id=FID, group='queue', tag='ended_no_result', ended_opener=True, task='T42', task_id=FID,
+                   machine='mac-a', login='alice', title='hello', generation=1,
+                   history=dict(id=FID, status='offline_unknown', resume_id=MU + '/' + FID))
+        row.update(kw)
+        return {'rows': [row]}
+
+    def applied(self, here, gone=(), **kw):
+        groups, gone = view.board_apply(self.board(**kw), {g: [] for g in view.GROUPS}, [],
+                                        [dict(g) for g in gone], here, 'alice')
+        rows = [e for g in view.GROUPS for e in groups[g]] + gone
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    def test_home_offers_restore_through_the_reopen_road(self):
+        local = ledger_row(far=False, record_only=False, task='T42')
+        local.pop('home')
+        for gone in ((), (local,)):
+            for task in ('T42', ''):
+                row = self.applied('mac-a', gone, task=task)
+                self.assertEqual((row['group'], row['target'], row.get('gone')), ('queue', 'id:' + FID, None))
+                self.assertTrue(view.closed_row(row))
+                self.assertTrue(view.reopen_row(row), (gone, task))
+                self.assertEqual([a['id'] for a, _ in view.menu_of(row)], ['resume', 'archive'])
+                with patch.object(view, 'reopen_check', return_value=('', '')):
+                    page = view.page_of(row)
+                self.assertEqual([(a['id'], why) for a, _, why in page], [('resume', ''), ('archive', '')])
+                if task:
+                    self.assertIn('conversation only, task unchanged', page[0][1])
+        # its reopen refuses: grey with the reason, never a broken action
+        with patch.object(view, 'reopen_why', return_value="Can't restore: Native file not located"):
+            self.assertEqual(view.page_of(row)[0][2], "Can't restore: Native file not located")
+        # 恢复 runs fleet-id.sh reopen --exec on that ID; the record is not touched
+        runs = []
+        with patch.object(view.subprocess, 'run', side_effect=lambda argv, **kw: runs.append(argv) or
+                          subprocess.CompletedProcess(argv, 0, '', '')), \
+                patch.object(view, 'act_env', return_value={}), patch.object(view, 'tm', return_value=(0, '')), \
+                patch.object(view, 'continue_task', side_effect=AssertionError('no task write')):
+            self.assertEqual(view.act_run(None, 'v', 'fleet', view.ACTION['resume'],
+                                          self.applied('mac-a'), '')[0], 0)
+        self.assertEqual(runs[0][-4:], ['reopen', FID, '--exec', '--rebuild'])
+
+    def test_far_viewer_offers_restore_on_its_machine(self):
+        row = self.applied('mac-b')
+        self.assertEqual((row['far'], row['home'], row['resume_id']), (True, False, MU + '/' + FID))
+        row.update(view.facts('fl', row))
+        self.assertEqual(row['resume_wid'], MU + '/' + FID)
+        self.assertFalse(view.reopen_row(row))
+        self.assertTrue(view.far_reopen_row(row))
+        self.assertEqual([a['id'] for a, _ in view.menu_of(row)], ['resume', 'archive'])
+        with patch.object(view.subprocess, 'run', side_effect=AssertionError('no remote --check')):
+            self.assertEqual([(a['id'], label, why) for a, label, why in view.page_of(row)],
+                             [('resume', 'view_act_restore (on mac-a)', ''), ('archive', 'Archive', '')])
+        runs = []
+        ok = subprocess.CompletedProcess([], 0, 'Restore hello on mac-a: done\n', '')
+        with patch.object(view.subprocess, 'run', side_effect=lambda argv, **kw: runs.append(argv) or ok), \
+                patch.object(view, 'act_env', return_value={}), patch.object(view, 'hub_reread'), \
+                patch.object(view, 'board_read', return_value=None), \
+                patch.object(view, 'continue_task', side_effect=AssertionError('no task write')):
+            rc, said, went = view.act_run(None, 'v', 'fl', view.ACTION['resume'], row, '')
+        self.assertEqual(rc, 0, said)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0][-3:], ['resume', 'fl', 'wid:%s/%s' % (MU, FID)])
+
+    def test_a_lifted_row_with_its_window_up_keeps_its_window_actions(self):
+        # an exited agent's window still up (the live row, its worker_id): not a
+        # record row — 进入 stays, 恢复 is not forced on it
+        row = self.applied('mac-b', tag='exited', state='exited', worker_id=MU + '/' + FID, task='')
+        self.assertEqual(row['target'], MU + '/' + FID)
+        self.assertFalse(view.closed_row(row))
+        self.assertIn('enter', [a['id'] for a, _ in view.menu_of(row)])
+        # the hub's 已收起 row is not an ended opener, whatever the field says
+        self.assertFalse(self.applied('mac-a', group='gone')['ended_opener'])
 
 
 if __name__ == '__main__':
