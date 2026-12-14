@@ -1036,15 +1036,32 @@ def tool_spawn(args):
                   env=spawn_env(ASSERT_TTL_S))
 
 
-def tool_schedule(args):
-    if args.get("repo"):
-        check_repo(args)
+def schedule_call(args):
     r = run([sys.executable, str(BIN / "fleet-schedule.py")],
             input_text=json.dumps(args), check=False, timeout=WRITE_TIMEOUT_S,
             env=hub_env(ASSERT_TTL_S))
     if r.returncode:
         raise ToolFault(r.stderr.strip() or "schedule request failed")
     return json.loads(r.stdout)
+
+
+def schedule_elsewhere(args):
+    """True when args names a schedule this user holds on ANOTHER login: its
+    repo is that login's to host, so this login's hosted list is not the test.
+    Unknown (the list cannot be read, an older hub) reads as here."""
+    if args.get("action") == "create" or not args.get("id"):
+        return False
+    try:
+        others = schedule_call({"action": "list"}).get("others") or []
+    except (ToolFault, ValueError, AttributeError):
+        return False
+    return any(isinstance(o, dict) and o.get("id") == args["id"] for o in others)
+
+
+def tool_schedule(args):
+    if args.get("repo") and not schedule_elsewhere(args):
+        check_repo(args)
+    return schedule_call(args)
 
 
 def tool_set_reap(args):
@@ -1605,11 +1622,13 @@ TOOLS = {
             "type": "object", "properties": {k: {"type": "string"} for k in ("proposal_id", "title", "url", "visibility")},
             "required": ["proposal_id", "title"], "additionalProperties": False}}}, "required": ["projects"], "additionalProperties": False}}),
     "schedule": (tool_schedule, {
-        "description": "Manage this user's recurring Tokenman tasks on THIS login: create/list/update/pause/resume/delete/run-now/runs. "
+        "description": "Manage this user's recurring Tokenman tasks: create/list/update/pause/resume/delete/run-now/runs. create puts the task on THIS login. "
                        "Reuse the existing node task scheduler. Default timezone Asia/Shanghai; explain the timezone and next run. "
                        "Never choose another user's login. list returns stable ids and revisions; send revision on edits. "
                        "Limits count across ALL this user's logins: by default 10 tasks, 24 scheduled slots and 30 total starts/day (list's `limits` is this user's actual numbers, `used` what counts now); minimum hourly, one running at a time unless `limits.concurrent` says more (never two runs of one schedule at once). "
-                       "list's `others` shows, read-only, this user's schedules on their other logins; edit those from that login. "
+                       "list's `schedules` are the tasks on this login; `others` are this same user's tasks on their other logins, in full (spec with prompt, agent, model, repo, delivery, revision; `login`/`machine` say where each runs). "
+                       "update/pause/resume/delete/run-now/runs take an `others` id too: the edit applies in place and is delivered to the login that holds the task, which never changes (moving a task is not an edit). "
+                       "`online: false` means that login is disconnected: an edit is stored and delivered when it is back (`pending: true` until then), and run-now is refused. Another user's id is not found. "
                        "A pending registration is not yet scheduled. Results stay private; delivery may opt into the user's own WeChat/live page.",
         "inputSchema": {"type": "object", "properties": {
             "action": {"type": "string", "enum": ["create", "list", "update", "pause", "resume", "delete", "run-now", "runs"]},

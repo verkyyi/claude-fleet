@@ -45,7 +45,10 @@ func TestScheduleWebOwnerBoundary(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }
-func TestScheduleNodeCannotSelectAnotherLogin(t *testing.T) {
+
+// A node reads its owner's schedule on another login by id; a forged worker
+// assertion is still refused.
+func TestScheduleNodeReadsOwnOtherLoginRefusesForgedWorker(t *testing.T) {
 	h, token, _ := newVaultHarness(t)
 	fixture := store.Schedule{Endpoint: "another-node", Spec: schedule.Spec{ID: "schedule-other", Revision: 1, Name: "Own other login", Prompt: "notes", At: "07:00", Timezone: "Asia/Shanghai", Enabled: true}}
 	_, e := h.srv.Store.SaveSchedule(pAlice, "create", "create", fixture, 0, time.Now())
@@ -56,7 +59,7 @@ func TestScheduleNodeCannotSelectAnotherLogin(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()
 	h.srv.handleNodeSchedules(w, r)
-	if w.Code != 404 {
+	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	r = httptest.NewRequest("GET", NodeSchedulesPath, nil)

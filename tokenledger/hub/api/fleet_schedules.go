@@ -137,10 +137,6 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 				scheduleError(w, e)
 				return
 			}
-			if ep != nil && row.Endpoint != "" && row.Endpoint != ep.ID {
-				httpError(w, 404, "no schedule in this login")
-				return
-			}
 			runs, e := s.Store.ScheduleRuns(owner, id)
 			if e != nil {
 				scheduleError(w, e)
@@ -177,8 +173,10 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 			return
 		}
 		out := []any{}
-		// others: the same owner's schedules on their other logins, read
-		// only — they count toward the same limits (task PVG9).
+		// others: the same owner's schedules on their other logins, in full
+		// and editable by id from this one — same principal, same limits (task
+		// PVG9). They stay out of "schedules" so a node that reads only that
+		// list still sees just what runs here.
 		others := []scheduleOther{}
 		used := map[string]int{"tasks": 0, "daily_slots": 0}
 		for _, row := range rows {
@@ -189,8 +187,10 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 				out = append(out, s.scheduleView(row))
 				continue
 			}
-			others = append(others, scheduleOther{ID: row.Spec.ID, Name: row.Spec.Name, Login: row.Login, Machine: row.Hostname,
-				Cron: row.Spec.Cron, At: row.Spec.At, Timezone: row.Spec.Timezone, Enabled: row.Spec.Enabled, Slots: slots})
+			view, _ := s.scheduleView(row).(store.Schedule)
+			others = append(others, scheduleOther{Schedule: view, ID: row.Spec.ID, Name: row.Spec.Name,
+				Cron: row.Spec.Cron, At: row.Spec.At, Timezone: row.Spec.Timezone, Enabled: row.Spec.Enabled, Slots: slots,
+				Online: s.scheduleOnline(r.Context(), row.Endpoint), Pending: row.SyncState == "pending"})
 		}
 		unread, _ := s.Store.ScheduleUnread(owner)
 		lim := s.scheduleLimitsFor(owner)
@@ -219,16 +219,11 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 		return
 	}
 	if in.Action == "read" {
-		row, e := s.Store.Schedule(owner, in.ID)
-		if e != nil {
+		if _, e := s.Store.Schedule(owner, in.ID); e != nil {
 			scheduleError(w, e)
 			return
 		}
-		if ep != nil && row.Endpoint != ep.ID {
-			httpError(w, 404, "no schedule in this login")
-			return
-		}
-		if e = s.Store.ScheduleRead(owner, in.ID); e != nil {
+		if e := s.Store.ScheduleRead(owner, in.ID); e != nil {
 			scheduleError(w, e)
 			return
 		}
@@ -258,11 +253,14 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 			scheduleError(w, e)
 			return
 		}
-		if ep != nil && row.Endpoint != ep.ID {
-			httpError(w, 404, "no schedule in this login")
-			return
-		}
+		// A node edits any schedule of its login's owner, wherever it runs:
+		// the row above was read by (owner, id), so another person's id is a
+		// 404, and the save keeps the holding endpoint — an edit never moves it.
 		if in.Action == "run-now" {
+			if row.Endpoint != "" && !s.scheduleOnline(r.Context(), row.Endpoint) {
+				httpError(w, 409, fmt.Sprintf("run-now refused: %s on %s, the login that holds this schedule, is offline; a run starts only there — try again when it is back", row.Login, row.Hostname))
+				return
+			}
 			if row.Spec.Deleted || row.SyncState != "synced" {
 				httpError(w, 409, "schedule is not ready")
 				return
@@ -397,12 +395,16 @@ func (s *Server) scheduleLimitsFor(owner string) store.ScheduleLimits {
 }
 
 // scheduleOther is a schedule of the same owner on another login, as a node's
-// list shows it: enough to see what counts toward the limits, no prompt.
+// list shows it: the row in full (spec, machine, login, sync state — what a
+// row of "schedules" carries) plus the flat fields an older reader knows.
+// Online is whether the holding login is connected now; Pending, that the
+// latest edit has not reached it yet (it is delivered when it reconnects).
 type scheduleOther struct {
+	store.Schedule
+	Online   bool   `json:"online"`
+	Pending  bool   `json:"pending"`
 	ID       string `json:"id"`
 	Name     string `json:"name"`
-	Login    string `json:"login"`
-	Machine  string `json:"machine"`
 	Cron     string `json:"cron,omitempty"`
 	At       string `json:"at,omitempty"`
 	Timezone string `json:"timezone"`
@@ -543,6 +545,16 @@ func scheduleRefusal(action, status, result string) string {
 		return fmt.Sprintf("runtime %s %s: %s", verb, action, redactLogLine(msg))
 	}
 	return fmt.Sprintf("runtime has not confirmed %s: %s", action, redactLogLine(result))
+}
+
+// scheduleOnline says whether endpoint has a link now, here or on a sibling
+// replica. The shared task runner is the hub itself.
+func (s *Server) scheduleOnline(ctx context.Context, endpoint string) bool {
+	if endpoint == taskRunnerEndpoint || s.nodes.get(endpoint) != nil {
+		return true
+	}
+	_, ok := s.peerOf(ctx, endpoint)
+	return ok
 }
 
 // scheduleCapable says whether endpoint's link (here or on a sibling replica)

@@ -21,7 +21,7 @@ type scheduleListBody struct {
 
 // Task PVG9: one owner's limits raised by the hub's config, everyone else on
 // the documented defaults; the list shows what is enforced, and a login sees
-// (read only) what its owner's other logins hold.
+// in full what its owner's other logins hold, and may edit it.
 func TestScheduleLimitsOverridePerOwner(t *testing.T) {
 	h, token, _ := newVaultHarness(t)
 	ep, err := h.srv.Store.EndpointByTokenHash(HashToken(token))
@@ -70,7 +70,7 @@ func TestScheduleLimitsOverridePerOwner(t *testing.T) {
 	}
 
 	// The node's list: the override, this login's one schedule, and the other
-	// login's as a compact read-only row (no prompt).
+	// login's as a full row beside the flat fields an older reader knows.
 	w := node("GET", NodeSchedulesPath, "")
 	b := decode(w)
 	if fmt.Sprint(b.Limits) != fmt.Sprint(map[string]int{"tasks": 12, "daily_slots": 72, "daily_starts": 31, "concurrent": 3, "run_minutes": 240, "idle_minutes": 20}) {
@@ -80,18 +80,19 @@ func TestScheduleLimitsOverridePerOwner(t *testing.T) {
 		t.Fatal("split", w.Body.String())
 	}
 	o := (*b.Others)[0]
-	if o != (scheduleOther{ID: "schedule-there", Name: "schedule-there", Login: "alice2", Machine: "mac-z", At: "08:00", Timezone: "Asia/Shanghai", Enabled: true, Slots: 1}) {
+	if o.ID != "schedule-there" || o.Name != "schedule-there" || o.Login != "alice2" || o.Hostname != "mac-z" || o.At != "08:00" ||
+		o.Timezone != "Asia/Shanghai" || !o.Enabled || o.Slots != 1 || o.Spec.Prompt != "secret prompt" || o.Spec.Revision != 1 || o.Online {
 		t.Fatalf("other: %+v", o)
 	}
 	if b.Used["tasks"] != 2 || b.Used["daily_slots"] != 25 {
 		t.Fatal("used", b.Used)
 	}
-	if bytes.Contains(w.Body.Bytes(), []byte("schedule-bob")) || bytes.Count(w.Body.Bytes(), []byte("secret prompt")) != 1 {
+	if bytes.Contains(w.Body.Bytes(), []byte("schedule-bob")) || bytes.Count(w.Body.Bytes(), []byte("secret prompt")) != 2 {
 		t.Fatal("leak", w.Body.String())
 	}
-	// The other login's schedule stays read-only from here.
-	if w := node("POST", NodeSchedulesPath, `{"action":"pause","id":"schedule-there","revision":1,"idempotency_key":"pause-there"}`); w.Code != 404 {
-		t.Fatal("edited another login's schedule", w.Code, w.Body.String())
+	// Another owner's schedule is not there to edit from here.
+	if w := node("POST", NodeSchedulesPath, `{"action":"pause","id":"schedule-bob","revision":1,"idempotency_key":"pause-bob"}`); w.Code != 404 {
+		t.Fatal("edited another owner's schedule", w.Code, w.Body.String())
 	}
 
 	// The web list: everything, no "others"; bob on the defaults.
