@@ -21,6 +21,9 @@ names — or leaves every part where it was:
              ~/.local/bin/{claude,codex} (and the vendor tmux) point at
              <root>/current/tools/bin/<name> — linked by a process demoted to
              that account, re-linked every tick, never over a regular file
+             (save what Codex's own updater left at codex's place:
+             codex_self_update — put back, logged; the doctor's account row
+             says which)
   cache      the bootstrap cache's Claude Code (<root>/cache/claude/<ver>, what a
              NEW account installs from — fleet-bootstrap-cache.sh)
   credsep    the shared credential proxy's root-owned code copy (LIB,
@@ -247,6 +250,18 @@ ACCOUNT_LINKS = {
     "tmux": ".local/share/claude-fleet-vendor/bin/tmux",
 }
 HELPER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# Codex's own updater writes the account's ~/.local/bin/codex (and its
+# codex-code-mode-host) itself — around release.json's pin. What it leaves there is
+# its output, not the account's own install, so the link is put back: a symlink into
+# ~/.codex/packages/standalone/ (openai/codex rust-v0.177.4 scripts/install/install.sh
+# update_visible_command) or into ~/.local/share/codex/versions/, or a small
+# `exec <one of those>/…/codex "$@"` wrapper. Anything else stays, said. The
+# launchers turn the updater off (fleet-codex-posture.py no-self-update); this is the
+# repair for a login it already reached.
+SELF_UPDATE_DIRS = (".local/share/codex/versions", ".codex/packages/standalone")
+SELF_UPDATE_TOOLS = ("codex", "codex-code-mode-host")
+SELF_UPDATE_MAX = 4096
+_WRAP_RE = re.compile(r'^exec\s+(["\']?)([^"\'\s]+)\1\s+"\$@"$')
 CREDSEP_CODE = ("fleet-cred-proxy.py", "fleet-credsep-launch.py")   # what machine refresh copies to LIB
 RELEASE_FILE = "release.json"
 STAGED = ".release/staged.json"
@@ -1519,6 +1534,8 @@ class Updater(object):
                 rc, out, err = as_login(login, ["link-account", login], timeout=60, root=self.p.root)
                 if rc != 0:
                     notes.append("%s: %s" % (login, (err or out)[:120]))
+                elif out.strip():
+                    self.log("%s: %s" % (login, out.strip()[:300]))
                 continue
             if uid == 0 or (os.geteuid() != 0 and uid != os.geteuid()):
                 notes.append("%s: needs root to link" % login)
@@ -1529,6 +1546,8 @@ class Updater(object):
                                     "FLEET_NODE_ROOT": self.p.root})
             if rc != 0:
                 notes.append("%s: %s" % (login, (err or out)[:120]))
+            elif out.strip():
+                self.log("%s: %s" % (login, out.strip()[:300]))
         return notes
 
     # -- every managed login's ~/.claude/fleet IS the release (issues #2714, #4669)
@@ -2185,8 +2204,19 @@ def doctor_rows(p):
         drift += [h for t in sorted(ACCOUNT_LINKS) if t not in drift and t not in off for h, _ in helpers(spec["components"], t)
                   if os.path.realpath(os.path.join(ident[2], account_helper(t, h)))
                   != os.path.realpath(os.path.join(p.current, "tools", "bin", h))]
+        # a regular file at a tool's place is the account's own install, never re-linked —
+        # unless Codex's own updater wrote it (codex_self_update): each said as what it is
+        place = dict((t, os.path.join(ident[2], rel)) for t, rel in ACCOUNT_LINKS.items())
+        place.update((h, os.path.join(ident[2], account_helper(t, h)))
+                     for t in ACCOUNT_LINKS for h, _ in helpers(spec["components"], t))
+        selfup = [d for d in drift if codex_self_update(place[d], ident[2])]
+        own = [d for d in drift if d in ACCOUNT_LINKS and d not in selfup
+               and os.path.lexists(place[d]) and not os.path.islink(place[d])]
+        said = "; ".join(["%s: Codex's self-update, restored on the next tick" % ", ".join(selfup)] * bool(selfup)
+                        + ["%s: a file of its own, left" % ", ".join(own)] * bool(own)) \
+            or "re-linked on the next tick"
         rows.append(("PASS", "account", "%s: claude · codex · tmux from the release" % login) if not drift
-                    else ("WARN", "account", "%s: %s not the release's (re-linked on the next tick)" % (login, ", ".join(drift))))
+                    else ("WARN", "account", "%s: %s not the release's (%s)" % (login, ", ".join(drift), said)))
         ir = install_row(p, cur, login, ident)
         if ir:
             rows.append(ir)
@@ -2609,13 +2639,50 @@ def versions_line(p):
 
 
 # --------------------------------------------------------------- link-account ---
+def codex_self_update(path, home):
+    """Is <path> (an account's ~/.local/bin/<codex tool>) what Codex's own updater left
+    there — a symlink into one of SELF_UPDATE_DIRS, or a wrapper whose one command is
+    `exec <such a path> "$@"` — ending in the same tool name? -> bool. Read only."""
+    name = os.path.basename(path)
+    if name not in SELF_UPDATE_TOOLS:
+        return False
+    roots = [os.path.join(home, d) + os.sep for d in SELF_UPDATE_DIRS]
+
+    def ours(target):
+        if not os.path.isabs(target):
+            target = os.path.join(os.path.dirname(path), target)
+        target = os.path.normpath(target)
+        return os.path.basename(target) == name and any(target.startswith(r) for r in roots)
+    try:
+        if os.path.islink(path):
+            return ours(os.readlink(path))
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > SELF_UPDATE_MAX:
+            return False
+        with open(path, "rb") as f:
+            text = f.read(SELF_UPDATE_MAX + 1).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return False
+    cmds = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    m = _WRAP_RE.match(cmds[0]) if len(cmds) == 1 else None
+    if not m:
+        return False
+    target = m.group(2)
+    for pre in ("~/", "$HOME/", "${HOME}/"):
+        if target.startswith(pre):
+            target = os.path.join(home, target[len(pre):])
+            break
+    return os.path.isabs(target) and ours(target)
+
+
 def link_account(login):
     """Run AS <login>: ~/.local/bin/{claude,codex} and the vendor tmux → the
     release's (codex on a bare-agent pod → its shim: account_target). A regular
-    file is the account's own install: left, reported."""
+    file is the account's own install: left, reported — unless it is what Codex's own
+    updater left there (codex_self_update): then the link is put back, said on stdout."""
     root = env("FLEET_NODE_ROOT", fns.DEFAULT_ROOT)
     home = os.environ.get("HOME") or os.path.expanduser("~")
-    bad = []
+    bad, fixed = [], []
     try:
         comps = check_release(read_json(os.path.join(root, "current", RELEASE_FILE), None))["components"]
     except ValueError:
@@ -2623,9 +2690,13 @@ def link_account(login):
     for tool, rel in sorted(ACCOUNT_LINKS.items()):
         dst = os.path.join(home, rel)
         want = account_target(root, tool)
-        if os.path.lexists(dst) and not os.path.islink(dst):
+        selfup = codex_self_update(dst, home)
+        if os.path.lexists(dst) and not os.path.islink(dst) and not selfup:
             bad.append("%s is a file (its own install), left" % rel)
             continue
+        if selfup:
+            fixed.append("%s was Codex's self-update (%s) — the release's link put back"
+                         % (rel, "a link into its own install" if os.path.islink(dst) else "a wrapper"))
         if not (os.path.islink(dst) and os.readlink(dst) == want):
             try:
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -2645,10 +2716,15 @@ def link_account(login):
             try:
                 if os.path.isdir(hd) and not os.path.islink(hd):
                     raise OSError("a directory, left")
+                if codex_self_update(hd, home):
+                    fixed.append("%s was Codex's self-update — the release's link put back"
+                                 % account_helper(tool, h))
                 swap_link(hd, hw)
             except OSError as e:
                 bad.append("%s: %s" % (account_helper(tool, h), e))
     bad += follow_shell_mirror(home)
+    if fixed:
+        print("; ".join(fixed))
     if bad:
         print("; ".join(bad), file=sys.stderr)
         return 1

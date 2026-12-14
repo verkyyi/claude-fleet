@@ -1011,7 +1011,9 @@ spot node was reclaimed is rerun on ubuntu-24.04 — BREAK-IT `train-ack-down` /
   `tools/bin/<tool>` → the content-addressed root cache) — so a switch is one
   rename and `.prev` the way back. The bootstrap cache's Claude and every managed
   account's `~/.local/bin/{claude,codex}` follow (linked demoted, never over a
-  regular file); the shared credential proxy's root code copy follows too
+  regular file — save what Codex's own updater left there, `codex_self_update`, put
+  back; the launchers turn that updater off per home, `fleet-codex-posture.py
+  no-self-update`); the shared credential proxy's root code copy follows too
   (`<current>/bin/fleet-credsep.py machine refresh` on switch, rollback, before the
   verify and every tick; the proxy restarts on new bytes — launchd's, or the
   daemon's child by its `reload` on the copy's dir; the doctor's `credsep` row FAILs
