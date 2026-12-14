@@ -33,6 +33,12 @@ ARG NODE_VERSION=v22.23.3
 ARG NODE_SHA256=df450af89261115ef9f9e3830c3eeb2cc9213b63c720b1af623cb5dcbe2e02de
 ARG NODE_MIRROR=https://registry.npmmirror.com/-/binary/node
 ARG GOPROXY=https://goproxy.cn,https://mirrors.aliyun.com/goproxy/,direct
+# kubectl: upstream's binary, checked by upstream's sha256 (the same pin as
+# extras/managed-node); taken out of the Kubernetes deb on the in-region mirror,
+# since dl.k8s.io crawls from Shenzhen.
+ARG KUBECTL_VERSION=1.37.1
+ARG KUBECTL_SHA256=65691ff77eb6fa44c908b77a1082c9f092c3b9733b5cefabec0d1104890e21a8
+ARG KUBECTL_MIRROR=https://mirrors.aliyun.com/kubernetes-new/core/stable
 
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -52,6 +58,19 @@ RUN set -eux; \
       ca-certificates curl git jq gh time bc gawk; \
     locale-gen en_US.UTF-8 C.UTF-8 || true; \
     rm -rf /var/lib/apt/lists/*
+
+# kubectl (+ PyYAML, python3-yaml above): fleet-break-it-cluster-selftest.sh renders
+# the k8s overlays with `kubectl kustomize` and reads them with PyYAML, and on a CI
+# runner a missing one is red, not a skip — ubuntu-24.04 carries both, so a shard
+# on fleet-ack failed credgate-remote-train-reverts and credproxy-entry-flood.
+RUN set -eux; \
+    curl -fsSL --retry 3 -o /tmp/kubectl.deb \
+      "${KUBECTL_MIRROR}/v${KUBECTL_VERSION%.*}/deb/amd64/kubectl_${KUBECTL_VERSION}-1.1_amd64.deb"; \
+    mkdir /tmp/kubectl.d; dpkg-deb -x /tmp/kubectl.deb /tmp/kubectl.d; \
+    echo "${KUBECTL_SHA256}  /tmp/kubectl.d/usr/bin/kubectl" | sha256sum -c -; \
+    install -m 0755 /tmp/kubectl.d/usr/bin/kubectl /usr/local/bin/kubectl; \
+    rm -rf /tmp/kubectl.deb /tmp/kubectl.d; \
+    kubectl version --client; python3 -c 'import yaml'
 
 # Go, by its published sha256.
 RUN set -eux; \
