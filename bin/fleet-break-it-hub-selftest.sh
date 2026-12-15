@@ -60,6 +60,8 @@
 #                                                   tokenledger/hub/api judge() (go test, when a toolchain is here)
 #   dispatch-wrong-replica                          tokenledger/hub/api node_route.go (fleet_node_conns +
 #                                                   /internal/v1/node-write; go test, when a toolchain is here)
+#   cred-push-wrong-replica                         tokenledger/hub/api fleet_creds_push.go (BroadcastCreds →
+#                                                   /internal/v1/creds-push; go test, when a toolchain is here)
 #   cred-user-pod-unlisted                          tokenledger/hub/api fleet_cred_policy.go
 #                                                   (userPodNodeAllow; go test, when a toolchain is here)
 #   two-hubs-double-refresh                         tokenledger/hub/leader (Leader / Lock), credvault Lease's
@@ -1051,6 +1053,34 @@ drill_dispatch_wrong_replica() {
     1) return 1 ;;
     2) WHAT='入口的 Go 测试在这台没有模块缓存 / 工具链——Go 门（tokenledger.yml）跑它们；六条测试按名核对在' ;;
     3) WHAT='没有 go：六条测试按名核对在，Go 门（tokenledger.yml）跑它们' ;;
+  esac
+  SECS=$(since "$t0")
+}
+
+# ---- cred-push-wrong-replica: with two hub replicas a change to what a node
+# may lease (a fleet.cred_route.<machine> write, a pool pause, a credential
+# stored or deleted) woke only the links held by the replica that took the
+# write; a machine linked to the other one heard it only when it reconnected or
+# rechecked. The fix is the hub's: BroadcastCreds hands the push to every other
+# replica up (/internal/v1/creds-push), which wakes its own links. The drill is
+# its Go tests, run for real where a toolchain is: a write on either replica
+# reaches a machine on the other within the bound, once; the route admits only
+# the replicas' token; a single hub hands nothing on. Without go the tests must
+# at least exist by name.
+drill_cred_push_wrong_replica() {
+  CAP=120; local t0 out tests f
+  tests='TestCredsPushTwoReplicas TestCredsFanoutNeedsReplicaToken TestCredsPushSingleHub'
+  f="$ROOT/tokenledger/hub/api/fleet_creds_push_replica_test.go"
+  t0=$(now)
+  for out in $tests; do
+    grep -q "^func $out(" "$f" 2>/dev/null || { WHY="the hub half's test $out is not in ${f#$ROOT/}"; return 1; }
+  done
+  grep -q 's.fanoutCreds(why)' "$ROOT/tokenledger/hub/api/fleet_creds_push.go" || { WHY="a credential push is not handed to the other replicas"; return 1; }
+  go_half "^($(printf '%s' "$tests" | tr ' ' '|'))\$" ./hub/api; case $? in
+    0) WHAT='两份入口：在任一份改 cred_route / 暂停订阅，连在另一份上的机器也在时限内收到一次凭据推送（go test 三条：两份互推、令牌、单份不转）' ;;
+    1) return 1 ;;
+    2) WHAT='入口的 Go 测试在这台没有模块缓存 / 工具链——Go 门（tokenledger.yml）跑它们；三条测试按名核对在' ;;
+    3) WHAT='没有 go：三条测试按名核对在，Go 门（tokenledger.yml）跑它们' ;;
   esac
   SECS=$(since "$t0")
 }

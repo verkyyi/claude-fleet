@@ -537,7 +537,8 @@ type Server struct {
 	forwarded atomic.Int64
 	// replicaLife is when this replica started — its place in the state
 	// holder order (claude-fleet#2190); stateForwarded counts the requests
-	// handed to the holder, liveFanned the live reports handed to the others.
+	// handed to the holder, liveFanned the live reports handed to the others,
+	// credsFanned the credential pushes handed to the others.
 	replicaLife replicaLife
 	// drain is closed when this replica starts going away (RMVE): open
 	// terminals are told to come back elsewhere
@@ -552,6 +553,7 @@ type Server struct {
 	replicaDown    sync.Map
 	stateForwarded atomic.Int64
 	liveFanned     atomic.Int64
+	credsFanned    atomic.Int64
 	// recent is the starts just sent to each node that its heartbeat may not
 	// show yet (claude-fleet#2077); judge counts them as running.
 	recent recentTable
@@ -726,6 +728,8 @@ func (s *Server) routes() *routeMux {
 	if s.Replica != nil {
 		// A report another replica received (claude-fleet#2190).
 		mux.HandleFunc(LiveFanoutPath, s.handleLiveFanout)
+		// A credential push another replica made (fleet_creds_push.go).
+		mux.HandleFunc(CredsFanoutPath, s.handleCredsFanout)
 	}
 	mux.HandleFunc("/v1/collectors/quota-lease", s.handleQuotaLease)
 	// The way out (claude-fleet#1467): POST clears the cookies this hub

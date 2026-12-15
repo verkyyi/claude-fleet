@@ -41,6 +41,7 @@
 # pr-ack-blobless-checkout: first cost from a local PASS wall time, until the next CI refresh.
 # pr-ack-github-fetch, pr-ack-status-readonly-cache: first costs from local PASS wall times, until the next CI refresh.
 # ack-scaled-to-zero: first cost from a local PASS wall time, until the next CI refresh.
+# cred-push-wrong-replica: first cost from a local PASS wall time (go test), until the next CI refresh.
 0.3 accepted-await-by-number
 1.5 account-adopt-agent-left
 1.6 account-adopt-stuck
@@ -188,6 +189,7 @@
 0.1 cred-proxy-ctl-dead
 1.5 cred-proxy-drain-untracked
 0.3 cred-proxy-restart-gap
+0.1 cred-push-wrong-replica
 0.5 cred-relay-down
 11.0 cred-relay-hub-restart
 1.2 cred-revoked-still-works
