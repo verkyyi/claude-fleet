@@ -516,12 +516,16 @@ Service account totals appear alongside locally attributed details, never
 added to them. Their dates, scope and update delay are not yet proven comparable,
 so no difference is labelled as missing data or cloud usage.
 
-Codex costs are **API equivalents at the 2026-09-07 public rate schedule**,
-including historical revaluation, not subscription invoices. Built-in coverage
-includes GPT-6 Astra, GPT-5.6 Sol/Terra/Luna, GPT-5.5, GPT-5.4, GPT-5.3 Codex and
-GPT-5.2 Codex; GPT-6.3 Astra, GPT-6.2 Astra/Sol and GPT-6.1 Sol/Terra are priced
-at the rates read on 2026-12-14 (each row keeps its own date; older rows are not
-restated). GPT-6.3 Astra and GPT-6.2 Astra/Sol have no published Flex rate, so
+Codex costs are **API equivalents at the public rate in effect on each event's
+date**, not subscription invoices. Each model keeps dated rate periods: a published
+price change starts a new period on the day it was read, so a reprice never
+restates usage that happened under the earlier rate (GPT-5.6 Sol moved from
+$4/$20 to $5/$30 per 1M input/output on 2026-12-15; earlier usage keeps $4/$20).
+A newly added model's first period covers its whole history, which was unpriced
+before. Built-in coverage includes GPT-6 Astra/Sol/Luna, GPT-6.1 Sol/Terra,
+GPT-6.2 Astra/Sol, GPT-6.3 Astra, GPT-5.6 Sol/Terra/Luna, GPT-5.5, GPT-5.4,
+GPT-5.3 Codex and GPT-5.2 Codex (table last checked 2026-12-15). GPT-6.3 Astra and
+GPT-6.2 Astra/Sol have no published Flex rate, so
 Flex requests on them stay unpriced. New models use explicit cache writes and request context tiers;
 known Fast/Flex/Batch rates are applied when recorded, otherwise Standard is
 an explicit assumption. GPT-5.4/5.5 use per-request equivalents; session-wide

@@ -3,40 +3,77 @@ package pricing
 import (
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/model"
 	"strings"
+	"time"
 )
 
-const OpenAIRatesAsOf = "2026-09-07"
+// OpenAIRatesAsOf is when the whole table was last checked against
+// OpenAIPriceSource. Each rate period keeps the date it was read on (asOf), which
+// is what an event's PriceVersion names.
+const OpenAIRatesAsOf = "2026-12-15"
 const OpenAIPriceSource = "https://developers.openai.com/api/docs/pricing"
-const OpenAIPriceNote = "Codex: API equivalent at 2026-09-07 published rates (GPT-6.1/6.2/6.3 rows: 2026-12-14), including historical revaluation. Missing service tier uses Standard. Subscription bills and credits are separate; unknown provider/model/cache-write breakdown remains unpriced."
+const OpenAIPriceNote = "Codex: API equivalent at the published rate in effect on each event's date (table checked " + OpenAIRatesAsOf + "; a price change applies from the day it was read, so earlier usage keeps the earlier rate; a newly added model is priced back to its first use). Missing service tier uses Standard. Subscription bills and credits are separate; unknown provider/model/cache-write breakdown remains unpriced."
 
-var openAIRates = map[string]Rates{
-	"gpt-6-astra":   {Input: 10, CacheRead: 1, CacheWrite5m: 12.5, Output: 50},
-	"gpt-5.6-sol":   {Input: 4, CacheRead: .4, CacheWrite5m: 5, Output: 20},
-	"gpt-5.6-terra": {Input: 2, CacheRead: .2, CacheWrite5m: 2.5, Output: 12},
-	"gpt-5.6-luna":  {Input: .2, CacheRead: .02, CacheWrite5m: .25, Output: 1.2},
-	"gpt-5.2-codex": {Input: 1.75, CacheRead: .175, Output: 14},
-	"gpt-5.4":       {Input: 2.5, CacheRead: .25, Output: 15},
-	"gpt-5.5":       {Input: 5, CacheRead: .5, Output: 30},
-	"gpt-5.3-codex": {Input: 1.75, CacheRead: .175, Output: 14},
-	// Rows below were read from OpenAIPriceSource on openAILaterAsOf.
-	"gpt-6.3-astra": {Input: 8, CacheRead: .4, CacheWrite5m: 10, Output: 40},
-	"gpt-6.2-astra": {Input: 8, CacheRead: .4, CacheWrite5m: 10, Output: 40},
-	"gpt-6.2-sol":   {Input: 2, CacheRead: .1, CacheWrite5m: 2.5, Output: 10},
-	"gpt-6.1-sol":   {Input: 2, CacheRead: .1, CacheWrite5m: 2.5, Output: 10},
-	"gpt-6.1-terra": {Input: 1, CacheRead: .05, CacheWrite5m: 1.25, Output: 5},
+// openAIPeriod is one stretch of a model's published rates. from is the first
+// UTC day the rates apply ("" = since the model's first use: nothing was priced
+// for it before); asOf is the day they were read from OpenAIPriceSource.
+type openAIPeriod struct {
+	from, asOf string
+	r          Rates
 }
 
-// openAILaterAsOf dates rows added after the OpenAIRatesAsOf snapshot. Each
-// row keeps the date it was read on, so adding a model never restates the
-// older rows (whose published rates may since have changed).
-const openAILaterAsOf = "2026-12-14"
+// openAIPeriods lists each model's periods, oldest first. A published price
+// change is a NEW period starting on the day it was read — never an edit of an
+// old one — so repricing stored events (store.Reprice) cannot restate usage
+// that happened under the earlier rate.
+var openAIPeriods = map[string][]openAIPeriod{
+	"gpt-6-astra": {{"", "2026-09-07", Rates{Input: 10, CacheRead: 1, CacheWrite5m: 12.5, Output: 50}}},
+	"gpt-5.6-sol": {
+		{"", "2026-09-07", Rates{Input: 4, CacheRead: .4, CacheWrite5m: 5, Output: 20}},
+		{"2026-12-15", "2026-12-15", Rates{Input: 5, CacheRead: .5, CacheWrite5m: 6.25, Output: 30}},
+	},
+	"gpt-5.6-terra": {{"", "2026-09-07", Rates{Input: 2, CacheRead: .2, CacheWrite5m: 2.5, Output: 12}}},
+	"gpt-5.6-luna":  {{"", "2026-09-07", Rates{Input: .2, CacheRead: .02, CacheWrite5m: .25, Output: 1.2}}},
+	"gpt-5.2-codex": {{"", "2026-09-07", Rates{Input: 1.75, CacheRead: .175, Output: 14}}},
+	"gpt-5.4":       {{"", "2026-09-07", Rates{Input: 2.5, CacheRead: .25, Output: 15}}},
+	"gpt-5.5":       {{"", "2026-09-07", Rates{Input: 5, CacheRead: .5, Output: 30}}},
+	"gpt-5.3-codex": {{"", "2026-09-07", Rates{Input: 1.75, CacheRead: .175, Output: 14}}},
+	"gpt-6.3-astra": {{"", "2026-12-14", Rates{Input: 8, CacheRead: .4, CacheWrite5m: 10, Output: 40}}},
+	"gpt-6.2-astra": {{"", "2026-12-14", Rates{Input: 8, CacheRead: .4, CacheWrite5m: 10, Output: 40}}},
+	"gpt-6.2-sol":   {{"", "2026-12-14", Rates{Input: 2, CacheRead: .1, CacheWrite5m: 2.5, Output: 10}}},
+	"gpt-6.1-sol":   {{"", "2026-12-14", Rates{Input: 2, CacheRead: .1, CacheWrite5m: 2.5, Output: 10}}},
+	"gpt-6.1-terra": {{"", "2026-12-14", Rates{Input: 1, CacheRead: .05, CacheWrite5m: 1.25, Output: 5}}},
+	"gpt-6-sol":     {{"", "2026-12-15", Rates{Input: 2, CacheRead: .2, CacheWrite5m: 2.5, Output: 10}}},
+	"gpt-6-luna":    {{"", "2026-12-15", Rates{Input: .1, CacheRead: .01, CacheWrite5m: .125, Output: .5}}},
+}
 
-var openAIRowAsOf = map[string]string{
-	"gpt-6.3-astra": openAILaterAsOf,
-	"gpt-6.2-astra": openAILaterAsOf,
-	"gpt-6.2-sol":   openAILaterAsOf,
-	"gpt-6.1-sol":   openAILaterAsOf,
-	"gpt-6.1-terra": openAILaterAsOf,
+// openAIRates is each model's current (latest) rates: what Known and RatesFor
+// answer, and what an event with no timestamp is priced at.
+var openAIRates = func() map[string]Rates {
+	m := make(map[string]Rates, len(openAIPeriods))
+	for name, ps := range openAIPeriods {
+		m[name] = ps[len(ps)-1].r
+	}
+	return m
+}()
+
+// openAIPeriodAt is the period in effect on ts (UTC day). A zero ts has no
+// date to look up, so it gets the current period.
+func openAIPeriodAt(name string, ts time.Time) (openAIPeriod, bool) {
+	ps, ok := openAIPeriods[name]
+	if !ok || len(ps) == 0 {
+		return openAIPeriod{}, false
+	}
+	if ts.IsZero() {
+		return ps[len(ps)-1], true
+	}
+	day := ts.UTC().Format("2006-01-02")
+	p := ps[0]
+	for _, q := range ps[1:] {
+		if q.from <= day {
+			p = q
+		}
+	}
+	return p, true
 }
 
 // openAINoFlex lists models with a Batch rate but no published Flex rate.
@@ -51,14 +88,11 @@ func codexCost(e *model.UsageEvent) *float64 {
 	d.PriceSource = OpenAIPriceSource
 	d.PriceBasis = "unpriced: unknown provider or model"
 	name := Normalize(e.Model)
-	r, ok := openAIRates[name]
+	p, ok := openAIPeriodAt(name, e.TS)
 	if !ok || d.Provider != "openai" {
 		return nil
 	}
-	asOf := OpenAIRatesAsOf
-	if v, ok := openAIRowAsOf[name]; ok {
-		asOf = v
-	}
+	r, asOf := p.r, p.asOf
 	d.PriceVersion = "openai-" + asOf
 	var write int64
 	if r.CacheWrite5m > 0 && d.CacheWrite == nil {
