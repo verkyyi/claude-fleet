@@ -7826,3 +7826,4 @@ def main(argv, qo):
         return keys_notice(vid, client)
     os.environ.setdefault("ESCDELAY", "25")
     return curses.wrapper(popup, qo, vid, client, opt(argv, "--forward"), opt(argv, "--at"))
+# probe: fleet-ack PR checkout from the cluster mirror (branch is never merged)
