@@ -7,8 +7,10 @@
 #
 #   fleet-git-mirror         a read-only mirror of this (public) repo: one git daemon
 #                            (git://fleet-git-mirror.arc-runners:9418/claude-fleet.git)
-#                            and a loop that asks GitHub every 10 s and fetches when
-#                            master moved. Repo variable FLEET_TRAIN_GIT_MIRROR names it.
+#                            and a loop that fetches GitHub's master every 5 s and every
+#                            open PR's merge ref (refs/pull/*/merge) every 15 s, so a PR
+#                            job on fleet-ack finds its commit here too. Repo variable
+#                            FLEET_TRAIN_GIT_MIRROR names it.
 #   fleet-ci-prepull         the runner image on every fleet-ci node before a job asks
 #   fleet-ack-night          minRunners 0 from 01:00 to 08:00 Beijing (the pool then
 #                            empties itself), 2 again at 08:00
@@ -35,12 +37,18 @@ metadata:
 data:
   sync.sh: |
     #!/bin/sh
-    # Keep /srv/git/claude-fleet.git a mirror of GitHub's master (a public repo: no
-    # credential). Seeded once onto the volume; then a fetch every 5 s.
-    # SYNC_OK is the liveness probe's clock.
+    # Keep /srv/git/claude-fleet.git a mirror of GitHub's master and of every open
+    # PR's merge commit (a public repo: no credential). Seeded once onto the volume;
+    # then master every 5 s and refs/pull/*/merge every PR_EVERY s (default 15).
+    # A PR job on fleet-ack checks out github.sha — that merge commit — from here by
+    # its id (uploadpack.allowAnySHA1InWant); the PR's head is its second parent.
+    # Merge refs only: GitHub keeps refs/pull/N/head of every PR ever opened (3000+),
+    # a merge ref only while the PR is open, and --prune drops a closed one's.
+    # SYNC_OK is the liveness probe's clock (master's fetch only).
     set -u
     D=/srv/git/claude-fleet.git
     URL=${MIRROR_URL:-https://github.com/verkyyi/claude-fleet.git}
+    PR_EVERY=${PR_EVERY:-15}
     log() { echo "[fleet-git-mirror] $(date -u +%FT%TZ) $*"; }
     if [ ! -e "$D/HEAD" ]; then
       log "seeding $D from $URL"
@@ -56,18 +64,30 @@ data:
       mv "$D.tmp" "$D"
       log "seeded: master $(git -C "$D" rev-parse --short master)"
     fi
+    # a volume seeded before PR refs: what the PR jobs' fetch by id needs
+    git -C "$D" config uploadpack.allowFilter true
+    git -C "$D" config uploadpack.allowAnySHA1InWant true
     # GitHub from the cluster answers in 1-4 s, and now and then not at all: fetch
-    # (one ref advertisement when nothing moved) every 5 s, each try cut at 30 s
+    # (one ref advertisement when nothing moved) every 5 s, each try cut at 30 s.
+    # The PR sweep's advertisement is every refs/pull/* GitHub has (~200 KB), so
+    # it runs every PR_EVERY s, not every 5 s; a sweep that fails waits its turn.
     last=$(git -C "$D" rev-parse master 2>/dev/null)
-    n=0
+    n=0 swept=0
     while :; do
-      if timeout 30 git -C "$D" fetch -q --prune origin; then
+      if timeout 30 git -C "$D" fetch -q --prune origin '+refs/heads/master:refs/heads/master'; then
         touch "$D/SYNC_OK"
         head=$(git -C "$D" rev-parse master)
         if [ "$head" != "$last" ]; then
           last=$head; log "master → ${last%"${last#???????}"}"
           n=$((n + 1)); [ $((n % 200)) -ne 0 ] || git -C "$D" repack -adq
         fi
+      fi
+      now=$(date +%s)
+      if [ $((now - swept)) -ge "$PR_EVERY" ]; then
+        swept=$now
+        # each moved ref, one log line: [new ref] / forced update / [deleted]
+        timeout 30 git -C "$D" fetch --prune origin '+refs/pull/*/merge:refs/pull/*/merge' 2>&1 \
+          | grep -e '-> refs/pull/' | while read -r line; do log "pr $line"; done
       fi
       sleep 5
     done

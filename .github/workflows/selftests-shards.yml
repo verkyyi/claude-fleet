@@ -204,14 +204,17 @@ jobs:
           echo "ok=true" >> "$GITHUB_OUTPUT"
           echo "fetched ${SHA:0:7} from the cluster mirror in $(took) (blobless, fetch $n)"
 
-      - name: PR checkout on a runner of ours — master from the cluster mirror, the commit from GitHub
+      - name: PR checkout on a runner of ours — the commit from the cluster mirror, GitHub only when it stays late
         # BREAK-IT pr-ack-github-fetch: on fleet-ack (Shenzhen) about half of all
         # GitHub fetches fail, retried or not (2026-12-13: tokenledger 42/80 jobs
         # red on a plain shallow checkout, selftest shards 26/35). So master and
         # its history come from the in-cluster mirror (blobless, ONE bounded fetch
         # — BREAK-IT train-mirror-herd; the files it lacks come from the mirror
-        # too, it is the promisor), and GitHub is asked only for the commit under
-        # test — a few objects past the mirror's master — retried with backoff.
+        # too, it is the promisor), and so does the commit under test: the mirror
+        # also keeps every open PR's merge ref (refs/pull/*/merge, swept every
+        # ~15 s; github.sha is that merge commit), so it is asked for the commit
+        # by its id every 5 s for up to MIRROR_WAIT_SECS. Only a mirror that
+        # stays late sends the job to GitHub for it, retried with backoff.
         # Any step failing ⇒ the workspace emptied and the full GitHub checkout
         # below, as before. No mirror (FLEET_TRAIN_GIT_MIRROR unset) ⇒ skipped.
         # This step's text is the same in selftests-shards.yml and tokenledger.yml
@@ -225,6 +228,8 @@ jobs:
           MIRROR_FETCH_SECS: '90'
           GH_FETCH_SECS: '60'
           GH_TRIES: '5'
+          MIRROR_POLLS: '36'
+          MIRROR_WAIT_SECS: '180'
         run: |
           set -u
           t0=$(date +%s); took() { echo "$(( $(date +%s) - t0 ))s"; }
@@ -237,21 +242,34 @@ jobs:
           timeout "$MIRROR_FETCH_SECS" git fetch -q --no-tags --filter=blob:none "$MIRROR" \
             '+refs/heads/master:refs/remotes/origin/master' \
             || give_up "the cluster mirror ($MIRROR): the fetch of master failed or ran past ${MIRROR_FETCH_SECS}s (exit $?)"
-          from=mirror n=0
+          from=mirror p=0 n=0
           if ! git rev-list origin/master 2>/dev/null | grep -qx "$SHA"; then
-            from=GitHub wait=5
-            until timeout "$GH_FETCH_SECS" git fetch -q --no-tags origin "+$SHA:refs/remotes/origin/under-test"; do
-              rc=$? n=$((n + 1))
-              [ "$n" -lt "$GH_TRIES" ] || give_up "GitHub: the fetch of ${SHA:0:7} failed $n times (last exit $rc)"
-              echo "GitHub: fetch $n of ${SHA:0:7} failed (exit $rc) — again in ${wait}s"
-              sleep "$wait"; wait=$((wait * 2))
+            # the commit by its id: a PR's merge commit is on the mirror once its next sweep
+            # of refs/pull/*/merge has run (every ~15 s) — asked every 5 s, bounded
+            until timeout "$MIRROR_FETCH_SECS" git fetch -q --no-tags --filter=blob:none "$MIRROR" \
+                "+$SHA:refs/remotes/origin/under-test" 2>/dev/null; do
+              p=$((p + 1))
+              if [ "$p" -ge "$MIRROR_POLLS" ] || [ $(( $(date +%s) - t0 )) -ge "$MIRROR_WAIT_SECS" ]; then
+                from=GitHub; break
+              fi
+              sleep 5
             done
-            n=$((n + 1))
+            if [ "$from" = GitHub ]; then
+              echo "::warning::the cluster mirror ($MIRROR) still had no ${SHA:0:7} after $(took) ($p asks) — fetching it from GitHub"
+              wait=5
+              until timeout "$GH_FETCH_SECS" git fetch -q --no-tags origin "+$SHA:refs/remotes/origin/under-test"; do
+                rc=$? n=$((n + 1))
+                [ "$n" -lt "$GH_TRIES" ] || give_up "GitHub: the fetch of ${SHA:0:7} failed $n times (last exit $rc)"
+                echo "GitHub: fetch $n of ${SHA:0:7} failed (exit $rc) — again in ${wait}s"
+                sleep "$wait"; wait=$((wait * 2))
+              done
+              n=$((n + 1))
+            fi
           fi
           timeout "$MIRROR_FETCH_SECS" git checkout -q --detach "$SHA" \
             || give_up "the checkout of ${SHA:0:7} (its files, from the mirror) failed or ran past ${MIRROR_FETCH_SECS}s"
           echo "ok=true" >> "$GITHUB_OUTPUT"
-          echo "checked out ${SHA:0:7} in $(took): master + history from the cluster mirror, the commit from $from ($n GitHub fetch(es))"
+          echo "checked out ${SHA:0:7} in $(took): master + history from the cluster mirror, the commit from $from ($p mirror re-asks, $n GitHub fetch(es))"
 
       - uses: actions/checkout@v4
         if: steps.mirror.outputs.ok != 'true' && steps.ackco.outputs.ok != 'true'

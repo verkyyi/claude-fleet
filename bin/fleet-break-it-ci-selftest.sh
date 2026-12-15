@@ -140,8 +140,10 @@
 #                       fetches the files from GitHub again, unretried, and dies on
 #                       «promisor remote»; the filter now applies on GitHub's runners only
 #   pr-ack-github-fetch half of all GitHub fetches from Shenzhen fail: a PR job on a
-#                       runner of ours takes master from the cluster mirror and only
-#                       the commit under test from GitHub, retried with backoff
+#                       runner of ours takes master AND the commit under test (the
+#                       PR's merge commit, which the mirror sweeps every ~15 s) from
+#                       the cluster mirror, asked again every 5 s for up to 3 min;
+#                       only then GitHub, retried with backoff
 #   pr-ack-status-readonly-cache the CI-request probe ran on workflow_run, whose
 #                       cache token is read-only: its word was never saved; now it
 #                       dispatches the probe on master
@@ -2133,11 +2135,15 @@ drill_pr_ack_blobless_checkout() {
 # cluster fail, retried or not (2026-12-13: tokenledger 42/80 jobs red on a plain
 # shallow checkout, selftest shards 26/35). On a runner of ours a PR job now takes
 # master and its history from the in-cluster mirror (blobless, the mirror is the
-# promisor) and asks GitHub only for the commit under test, retried with backoff;
-# a mirror that fails or a GitHub that never answers leaves the workspace empty for
-# the full GitHub checkout. The drill holds every copy of the step in lockstep,
-# then runs its OWN text on file:// repos: healthy, GitHub flaky twice, GitHub
-# gone, the mirror gone, and a commit the mirror already has.
+# promisor), and the commit under test too: the mirror sweeps every open PR's
+# refs/pull/*/merge, and github.sha is that merge commit, asked for by its id every
+# 5 s (MIRROR_POLLS / MIRROR_WAIT_SECS); only a mirror that stays late sends the
+# job to GitHub for that one commit, retried with backoff. A mirror that fails or
+# a GitHub that never answers leaves the workspace empty for the full GitHub
+# checkout. The drill holds every copy of the step in lockstep, then runs its OWN
+# text on file:// repos: healthy (the mirror has it), the mirror late by two
+# polls, the mirror never + GitHub flaky twice, both gone, the mirror gone, and a
+# commit already on the mirror's master.
 ack_co_steps() {   # <workflow file> — every copy of the step's run text, NUL-separated
   python3 - "$BIN/../.github/workflows/$1" <<'PYEOF'
 import sys
@@ -2189,9 +2195,9 @@ drill_pr_ack_github_fetch() {
     git checkout -q --detach master && git merge -q --no-edit pr && git rev-parse HEAD > "$d/merge" || exit 1
     git update-ref refs/pull/1/merge HEAD && git checkout -q master && git branch -qD pr || exit 1
     git clone -q --mirror "$d/src" "$d/gh/o/r" || exit 1
-    # the mirror: master only, one commit behind GitHub (it fetches every few seconds)
-    git init -q --bare "$d/mirror.git" && git -C "$d/mirror.git" fetch -q "$d/src" "$(git rev-parse "$(cat "$d/master")~1"):refs/heads/master" \
-      && git -C "$d/mirror.git" config uploadpack.allowFilter true && git -C "$d/mirror.git" config uploadpack.allowAnySHA1InWant true
+    # the mirror before its next sweep: master one commit behind GitHub, no PR yet
+    git init -q --bare "$d/mirror0.git" && git -C "$d/mirror0.git" fetch -q "$d/src" "$(git rev-parse "$(cat "$d/master")~1"):refs/heads/master" \
+      && git -C "$d/mirror0.git" config uploadpack.allowFilter true && git -C "$d/mirror0.git" config uploadpack.allowAnySHA1InWant true
   ) >/dev/null 2>&1 || { WHY="could not build the drill's repos"; rm -rf "$d"; return 1; }
   merge=$(cat "$d/merge") master=$(cat "$d/master") older=$(cat "$d/older")
   mkdir -p "$d/bin"
@@ -2209,47 +2215,67 @@ case " \$* " in *' fetch '*)
 esac
 exec "$realgit" "\$@"
 SH
-  printf '#!/bin/bash\necho "$*" >> "%s/slept"\n' "$d" > "$d/bin/sleep"
+  # sleep: logged, no wait; while $d/sweep holds a count, the mirror's PR sweep
+  # brings the merge commit in when that many sleeps have passed
+  cat > "$d/bin/sleep" <<SH
+#!/bin/bash
+echo "\$*" >> "$d/slept"
+if [ -s "$d/sweep" ]; then k=\$(( \$(cat "$d/sweep") - 1 )); echo \$k > "$d/sweep"
+  [ "\$k" -gt 0 ] || { : > "$d/sweep"; GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null "$realgit" -C "$d/mirror.git" fetch -q "$d/src" "+refs/pull/1/merge:refs/pull/1/merge"; }
+fi
+SH
   command -v timeout >/dev/null 2>&1 || printf '%s\n' '#!/bin/bash' '[ "$1" != -k ] || shift 2' 'exec perl -e '"'"'alarm shift; exec @ARGV or exit 127'"'"' "$@"' > "$d/bin/timeout"
   chmod +x "$d/bin/"*
+  mirror() {   # [pr] — a fresh mirror, before its sweep; with «pr» after it (the merge ref in)
+    rm -rf "$d/mirror.git"; cp -R "$d/mirror0.git" "$d/mirror.git"
+    [ "${1:-}" != pr ] || GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -C "$d/mirror.git" fetch -q "$d/src" "+refs/pull/1/merge:refs/pull/1/merge"
+  }
   co() {   # <sha> [mirror url] — one job's step in a fresh workspace; sets rc
     rm -rf "$d/ws"; mkdir "$d/ws"; : > "$d/calls"; : > "$d/out"; : > "$d/slept"
     (cd "$d/ws" && env GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null PATH="$d/bin:$PATH" \
       MIRROR="${2:-file://$d/mirror.git}" SHA="$1" MIRROR_FETCH_SECS=30 GH_FETCH_SECS=30 GH_TRIES=5 \
+      MIRROR_POLLS=3 MIRROR_WAIT_SECS=600 \
       GITHUB_OUTPUT="$d/out" GITHUB_SERVER_URL="file://$d/gh" GITHUB_REPOSITORY=o/r bash "$d/step.sh" > "$d/log" 2>&1); rc=$?
   }
   ghn() { grep -c '^gh ' "$d/calls"; }
-  # a) healthy: the merge commit checked out; GitHub asked once, for that commit only
-  co "$merge"
+  # a) healthy: the mirror's sweep has the PR's merge commit — checked out, GitHub never asked
+  mirror pr; co "$merge"
   [ "$rc" = 0 ] && grep -q '^ok=true$' "$d/out" && [ "$(git -C "$d/ws" rev-parse HEAD)" = "$merge" ] && [ "$(cat "$d/ws/p")" = pr ] \
     || { WHY="healthy: exit $rc, $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
-  [ "$(ghn)" = 1 ] && grep '^gh ' "$d/calls" | grep -q "+$merge:" && ! grep '^gh ' "$d/calls" | grep -q 'refs/heads' \
-    && grep '^mirror ' "$d/calls" | grep -q -- '--filter=blob:none' \
-    || { WHY="healthy: GitHub was asked for more than the one commit, or the mirror not blobless: $(tr '\n' ' ' < "$d/calls")"; rm -rf "$d"; return 1; }
-  [ "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$d/ws" rev-parse origin/master)" = "$master" ] || [ "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$d/ws" rev-parse origin/master)" = "$(git -C "$d/src" rev-parse "$master~1")" ] \
+  [ "$(ghn)" = 0 ] && grep '^mirror ' "$d/calls" | grep -q "+$merge:" && ! grep '^mirror ' "$d/calls" | grep -v -q -- '--filter=blob:none' \
+    && [ ! -s "$d/slept" ] \
+    || { WHY="healthy: GitHub was asked, the mirror not for the commit or not blobless, or it waited: $(tr '\n' ' ' < "$d/calls")"; rm -rf "$d"; return 1; }
+  [ "$(GIT_CONFIG_GLOBAL=/dev/null git -C "$d/ws" rev-parse origin/master)" = "$(git -C "$d/src" rev-parse "$master~1")" ] \
     || { WHY="healthy: origin/master is not the mirror's master"; rm -rf "$d"; return 1; }
   # the old files come from the mirror (the promisor), not GitHub
   mv "$d/gh" "$d/gh-away"
   [ "$(GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -C "$d/ws" show "$older:x")" = v2 ] \
     || { WHY="healthy: an old file could not be read with GitHub gone — the promisor is not the mirror"; rm -rf "$d"; return 1; }
   mv "$d/gh-away" "$d/gh"
-  # b) GitHub fails twice, then answers: retried with backoff, no GitHub checkout
-  echo 2 > "$d/ghfail"; co "$merge"; rm -f "$d/ghfail"
-  [ "$rc" = 0 ] && grep -q '^ok=true$' "$d/out" && [ "$(ghn)" = 3 ] && [ "$(tr '\n' ' ' < "$d/slept")" = '5 10 ' ] \
-    || { WHY="GitHub flaky twice: exit $rc, $(ghn) GitHub fetches (want 3), slept [$(tr '\n' ' ' < "$d/slept")] (want 5 10): $(tail -n 1 "$d/log")"; rm -rf "$d"; return 1; }
-  # c) GitHub never answers: GH_TRIES fetches, then the workspace emptied for actions/checkout
-  : > "$d/ghdown"; co "$merge"; rm -f "$d/ghdown"
+  # b) the mirror is late: its sweep lands after two 5 s waits — still the mirror, no GitHub
+  mirror; echo 2 > "$d/sweep"; co "$merge"; : > "$d/sweep"
+  [ "$rc" = 0 ] && grep -q '^ok=true$' "$d/out" && [ "$(ghn)" = 0 ] && [ "$(tr '\n' ' ' < "$d/slept")" = '5 5 ' ] \
+    && [ "$(git -C "$d/ws" rev-parse HEAD)" = "$merge" ] \
+    || { WHY="mirror late: exit $rc, $(ghn) GitHub fetches (want 0), slept [$(tr '\n' ' ' < "$d/slept")] (want 5 5): $(tail -n 1 "$d/log")"; rm -rf "$d"; return 1; }
+  # c) the mirror never gets it (MIRROR_POLLS asks), GitHub fails twice, then answers
+  mirror; echo 2 > "$d/ghfail"; co "$merge"; rm -f "$d/ghfail"
+  [ "$rc" = 0 ] && grep -q '^ok=true$' "$d/out" && [ "$(ghn)" = 3 ] && [ "$(tr '\n' ' ' < "$d/slept")" = '5 5 5 10 ' ] \
+    && [ "$(grep '^mirror ' "$d/calls" | grep -c "+$merge:")" = 3 ] && grep -q 'still had no' "$d/log" \
+    || { WHY="mirror never, GitHub flaky twice: exit $rc, $(ghn) GitHub fetches (want 3), slept [$(tr '\n' ' ' < "$d/slept")] (want 5 5 5 10): $(tail -n 1 "$d/log")"; rm -rf "$d"; return 1; }
+  # d) neither the mirror nor GitHub: GH_TRIES fetches, then the workspace emptied for actions/checkout
+  mirror; : > "$d/ghdown"; co "$merge"; rm -f "$d/ghdown"
   [ "$rc" != 0 ] && [ "$(ghn)" = 5 ] && ! grep -q ok=true "$d/out" && [ -z "$(ls -A "$d/ws")" ] && grep -q 'the full checkout from GitHub instead' "$d/log" \
     || { WHY="GitHub gone: exit $rc after $(ghn) GitHub fetches (want 5), workspace [$(ls -A "$d/ws" | tr '\n' ' ')]"; rm -rf "$d"; return 1; }
-  # d) the mirror is not there: no GitHub fetch at all, straight to actions/checkout
+  # e) the mirror is not there: no GitHub fetch at all, straight to actions/checkout
   co "$merge" "file://$d/no-such-mirror.git"
   [ "$rc" != 0 ] && [ "$(ghn)" = 0 ] && [ -z "$(ls -A "$d/ws")" ] && grep -q 'the cluster mirror' "$d/log" \
     || { WHY="mirror gone: exit $rc, $(ghn) GitHub fetches, workspace [$(ls -A "$d/ws" | tr '\n' ' ')]"; rm -rf "$d"; return 1; }
-  # e) the commit is already on the mirror's master: GitHub is not asked
-  co "$(git -C "$d/src" rev-parse "$master~1")"
-  [ "$rc" = 0 ] && [ "$(ghn)" = 0 ] || { WHY="a commit on the mirror: exit $rc, $(ghn) GitHub fetches (want 0)"; rm -rf "$d"; return 1; }
+  # f) the commit is already on the mirror's master: nothing more is asked
+  mirror; co "$(git -C "$d/src" rev-parse "$master~1")"
+  [ "$rc" = 0 ] && [ "$(ghn)" = 0 ] && ! grep -q 'under-test' "$d/calls" \
+    || { WHY="a commit on the mirror: exit $rc, $(ghn) GitHub fetches (want 0), or the commit asked for again: $(tr '\n' ' ' < "$d/calls")"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
-  WHAT="自家 runner 上的 PR 签出：master 与历史从集群镜像拉（blobless，旧文件也找镜像），GitHub 只拉被测的那个提交、失败按 5/10/20… 秒退避重试；镜像不在或 GitHub 一直不通 ⇒ 清空工作区、照旧整份 GitHub 签出；四份步骤逐字一致"
+  WHAT="自家 runner 上的 PR 签出：master、历史和被测提交（PR 的 merge 提交，镜像每 ~15 秒扫一次 refs/pull/*/merge）都从集群镜像拉（blobless，旧文件也找镜像），镜像晚了每 5 秒再问、有上限；还没有才去 GitHub 拉那一个提交、失败按 5/10/20… 秒退避重试；镜像不在或 GitHub 一直不通 ⇒ 清空工作区、照旧整份 GitHub 签出；四份步骤逐字一致"
 }
 
 # ---- pr-ack-status-readonly-cache: #5950 made fleet-ack-status.yml probe on every
