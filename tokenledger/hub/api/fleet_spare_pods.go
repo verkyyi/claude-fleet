@@ -841,3 +841,54 @@ func (s *Server) podStillStands(principal, host string) error {
 	}
 	return nil
 }
+
+// forgottenPods is every pod row behind principal's logins (on host, "" = all)
+// that the operator's forget leaves with nobody's record: not standing (that
+// forget is refused, podStillStands), not gone yet — a failed spare or a pod
+// whose create failed.
+func (s *Server) forgottenPods(principal, host string) []store.ClusterPod {
+	as, err := s.Store.FleetAccounts(principal)
+	if err != nil {
+		return nil
+	}
+	var out []store.ClusterPod
+	for _, a := range as {
+		if host != "" && !strings.EqualFold(a.Hostname, host) {
+			continue
+		}
+		if p := s.clusterPodOf(a.Hostname); p != nil && p.State == store.PodFailed {
+			out = append(out, *p)
+		}
+	}
+	return out
+}
+
+// settleForgottenPods finishes the pods a forget let go of: the destroy again
+// (idempotent — what is already deleted answers done, and a pod a failed
+// destroy left standing goes now), then the row gone, audited
+// cluster_pod.gone under the operator's name. A destroy that does not land
+// leaves the row failed for the cluster's own list to close
+// (observeClusterPods) once the pod is seen absent.
+func (s *Server) settleForgottenPods(pods []store.ClusterPod, actor string) {
+	for _, p := range pods {
+		go func(p store.ClusterPod) {
+			res, err := s.clusterOp(context.Background(), p.Cluster, control.ClusterTicket{Op: control.ClusterDestroyUserPod, Pod: p.Pod})
+			if err != nil || res.RC != 0 {
+				log.Printf("fleet: forgotten pod %s on %s: destroy: %s — left for the cluster's list", p.Pod, p.Cluster, clusterOpWhy(res, err))
+				return
+			}
+			now := time.Now()
+			detail := "forgotten by " + actor + "; destroy: " + truncate(res.Line, 500)
+			closed, _, err := s.Store.CloseClusterPodGone(p.Pod, truncate(detail, 1000), now)
+			if err != nil {
+				log.Printf("fleet: forgotten pod %s on %s: %v", p.Pod, p.Cluster, err)
+				return
+			}
+			if closed {
+				s.endPodJoinCodes(p.Pod, now)
+				_ = s.Store.HubAudit(actor, clusterPodGoneAction, p.Pod, "ok",
+					fmt.Sprintf("%s on %s (%s): %s", p.Pod, p.Cluster, p.PrincipalID, detail), now)
+			}
+		}(p)
+	}
+}

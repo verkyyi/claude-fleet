@@ -1432,7 +1432,12 @@ func (s *Server) changeAccount(req FleetAccountRequest, actor string) error {
 		if err := s.podStillStands(req.PrincipalID, req.Hostname); err != nil {
 			return err
 		}
-		return s.Store.ForgetPrincipal(req.PrincipalID, req.Hostname)
+		left := s.forgottenPods(req.PrincipalID, req.Hostname)
+		if err := s.Store.ForgetPrincipal(req.PrincipalID, req.Hostname); err != nil {
+			return err
+		}
+		s.settleForgottenPods(left, actor)
+		return nil
 	default:
 		return errors.New("action must be assign, retry, remove, adopt, forget, relogin or rekey")
 	}
