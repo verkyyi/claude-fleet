@@ -43,6 +43,19 @@ import (
 // normal way (a fresh machine join code in u-<nonce>-join). Each retire tells
 // the operator which pod and which login (s.notify).
 //
+// The pod's own row (fleet_cluster_pods) follows (claude-fleet: a warm spare
+// deleted from its cluster without the hub's destroy finishing kept its row
+// live — and its spare login active, so the pool counted it ready and could
+// hand it to a newcomer — until the operator set it gone by hand). So the
+// same list watches every row the hub holds as standing in that cluster —
+// live, destroying or failed, not asleep (a Deployment at 0 has no pod
+// object) — whether or not any endpoint of it is on the roster: a spare that
+// never joined, or whose machine was retired already, is looked at too. Past
+// podGoneGrace missing (and silent) the row goes gone with every login on it
+// still open closed (CloseClusterPodGone, one transaction, idempotent),
+// audited actor=system cluster_pod.gone; a spare's principal is forgotten and
+// the pool refilled. A row in provisioning is left to its create's own clock.
+//
 // fleet.cluster_pod_retire off, or a fleet-ops older than the list ⇒ nothing
 // is retired (TestClusterPodGoneOffAddsNothing).
 
@@ -51,6 +64,10 @@ const ClusterPodRetireKey = "fleet.cluster_pod_retire"
 
 // clusterPodGoneReason is the audit row's reason.
 const clusterPodGoneReason = "cluster pod gone/scaled to 0"
+
+// clusterPodGoneAction is the hub audit action of a pod row closed because
+// its pod is no longer in the cluster.
+const clusterPodGoneAction = "cluster_pod.gone"
 
 // podGoneGrace is how long a pod must be missing (and its endpoints silent)
 // before it is retired; podGoneGap is the longest gap between two lists that
@@ -79,6 +96,21 @@ type podMissing struct {
 type podGoneRetired struct {
 	Pod       string
 	Endpoints []string // "<login> (<endpoint>)"
+	// Row is the state the pod's fleet_cluster_pods row left for gone; ""
+	// when it had none to close.
+	Row string
+}
+
+// podRowWatched says a pod row is one the hub holds as standing in its
+// cluster, so its absence from the list means something: live, on its way
+// down, or failed (a failed spare may have been destroyed or forgotten).
+// Provisioning is its create's own clock; asleep is a Deployment at 0.
+func podRowWatched(p store.ClusterPod) bool {
+	switch p.State {
+	case store.PodLive, store.PodDestroying, store.PodFailed:
+		return p.Sleep == ""
+	}
+	return false
 }
 
 // observeClusterPods takes one cluster's list of standing pods and retires the
@@ -104,6 +136,24 @@ func (s *Server) observeClusterPods(cluster string, present []string, now time.T
 			pods[k] = append(pods[k], n)
 		}
 	}
+	// The rows this cluster holds as standing, endpoints on the roster or not.
+	held := map[string]store.ClusterPod{}
+	if cps, err := s.Store.ClusterPods(""); err != nil {
+		log.Printf("cluster %s: pod gone: pod rows: %v", cluster, err)
+	} else {
+		for _, cp := range cps {
+			if podRowWatched(cp) && sameMachine(cluster, cp.Cluster) {
+				held[strings.ToLower(cp.Pod)] = cp
+			}
+		}
+	}
+	watched := map[string]bool{}
+	for p := range pods {
+		watched[p] = true
+	}
+	for p := range held {
+		watched[p] = true
+	}
 
 	b := &s.podGone
 	b.mu.Lock()
@@ -125,13 +175,13 @@ func (s *Server) observeClusterPods(cluster string, present []string, now time.T
 		}
 	}
 	for p, m := range b.missing {
-		if _, still := pods[p]; m.cluster == cluster && (!still || standing[p]) {
+		if m.cluster == cluster && (!watched[p] || standing[p]) {
 			delete(b.missing, p)
 		}
 	}
 	var due []string
 	asleep := s.sleepingPods() // claude-fleet#5794: scaled to 0 on purpose, not gone
-	for p := range pods {
+	for p := range watched {
 		if standing[p] {
 			continue
 		}
@@ -139,7 +189,13 @@ func (s *Server) observeClusterPods(cluster string, present []string, now time.T
 			delete(b.missing, p)
 			continue
 		}
-		cp, err := s.Store.ClusterPodOf(p)
+		var cp *store.ClusterPod
+		var err error
+		if row, ok := held[p]; ok {
+			cp = &row
+		} else {
+			cp, err = s.Store.ClusterPodOf(p)
+		}
 		switch {
 		case err == nil && !sameMachine(cluster, cp.Cluster):
 			continue // another cluster's pod: that cluster's list says
@@ -165,6 +221,7 @@ func (s *Server) observeClusterPods(cluster string, present []string, now time.T
 
 	peers := s.peerConns()
 	var out []podGoneRetired
+	refill := false
 	for _, p := range due {
 		if live := s.podStillHeard(pods[p], peers, now); live != "" {
 			continue
@@ -193,16 +250,57 @@ func (s *Server) observeClusterPods(cluster string, present []string, now time.T
 		b.mu.Lock()
 		delete(b.missing, p)
 		b.mu.Unlock()
-		if len(r.Endpoints) == 0 {
+		if row, ok := held[p]; ok {
+			if r.Row = s.closeGonePodRow(cluster, row, now); r.Row != "" && store.IsSparePrincipal(row.PrincipalID) {
+				refill = true
+			}
+		}
+		if len(r.Endpoints) == 0 && r.Row == "" {
 			continue
 		}
 		out = append(out, r)
+		if len(r.Endpoints) == 0 {
+			s.notify(fmt.Sprintf("集群 %s 的 pod %s 已不在集群里超过 %s，入口已把它的记录（原为 %s）标为 gone。",
+				cluster, p, podGoneGrace, r.Row))
+			continue
+		}
 		line := strings.Join(r.Endpoints, "; ")
 		log.Printf("cluster %s: pod %s gone/scaled to 0 for %s: retired %s", cluster, p, podGoneGrace, line)
 		s.notify(fmt.Sprintf("集群 %s 的 pod %s 已删除或缩到 0 超过 %s，入口已自动退役它的节点：%s。PVC 未动；扩回 1 后用新的加入码重新加入。",
 			cluster, p, podGoneGrace, line))
 	}
+	if refill {
+		if s.clusterPoolOn() && s.replenishSpares(time.Now(), true) {
+			s.dispatchAccounts()
+		}
+	}
 	return out
+}
+
+// closeGonePodRow closes the row of a pod missing from its cluster's list
+// past the grace (CloseClusterPodGone) and audits it; a spare's principal is
+// forgotten, as its destroy would. It returns the state the row left, or ""
+// when nothing changed (gone already — idempotent — or the write failed).
+func (s *Server) closeGonePodRow(cluster string, row store.ClusterPod, now time.Time) string {
+	detail := fmt.Sprintf("not in cluster %s's pod list for %s (was %s)", cluster, podGoneGrace, row.State)
+	closed, logins, err := s.Store.CloseClusterPodGone(row.Pod, detail, now)
+	if err != nil {
+		log.Printf("cluster %s: pod %s gone: close its row: %v", cluster, row.Pod, err)
+		return ""
+	}
+	if !closed {
+		return ""
+	}
+	s.endPodJoinCodes(row.Pod, now)
+	_ = s.Store.HubAudit("system", clusterPodGoneAction, row.Pod, "ok",
+		fmt.Sprintf("%s on %s (%s): %s; %d login(s) closed", row.Pod, row.Cluster, row.PrincipalID, detail, logins), now)
+	log.Printf("cluster %s: pod %s: row %s → gone (%d login(s) closed)", cluster, row.Pod, row.State, logins)
+	if store.IsSparePrincipal(row.PrincipalID) && logins > 0 {
+		if err := s.Store.ForgetPrincipal(row.PrincipalID, ""); err != nil {
+			log.Printf("cluster %s: pod %s gone: forget %s: %v", cluster, row.Pod, row.PrincipalID, err)
+		}
+	}
+	return row.State
 }
 
 // clusterPodsListed runs observeClusterPods off the link's reader, one pass at

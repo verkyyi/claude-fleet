@@ -159,25 +159,84 @@ func (s *Store) ClusterPodOf(pod string) (*ClusterPod, error) {
 	return &out[0], nil
 }
 
+// ErrClusterPodGone is a move asked of a pod row that is gone already: gone
+// is final — a late answer (a destroy whose reply was lost, a create retry)
+// never brings a deleted pod back as live or failed.
+var ErrClusterPodGone = errors.New("cluster pod is gone")
+
 // SetClusterPodState moves pod to state (with detail). Gone stamps
-// destroyed_at.
+// destroyed_at (the first time only). A row already gone moves nowhere else
+// (ErrClusterPodGone).
 func (s *Store) SetClusterPodState(pod, state, detail string, at time.Time) error {
 	defer s.credDocsChanged()
 	ts := fmtTime(at)
 	q := `UPDATE fleet_cluster_pods SET state = ?, detail = ?, updated_at = ?`
 	args := []any{state, detail, ts}
 	if state == PodGone {
-		q += `, destroyed_at = ?`
+		q += `, destroyed_at = COALESCE(destroyed_at, ?)`
 		args = append(args, ts)
 	}
-	res, err := s.write.Exec(q+` WHERE pod = ?`, append(args, strings.ToLower(pod))...)
+	q += ` WHERE pod = ?`
+	args = append(args, strings.ToLower(pod))
+	if state != PodGone {
+		q += ` AND state <> ?`
+		args = append(args, PodGone)
+	}
+	res, err := s.write.Exec(q, args...)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNoClusterPod
+		if _, err := s.ClusterPodOf(pod); err != nil {
+			return err
+		}
+		return ErrClusterPodGone
 	}
 	return nil
+}
+
+// CloseClusterPodGone records a pod that is no longer in its cluster although
+// the hub's own destroy never finished it (deleted by hand or by a destroy
+// whose answer was lost, or forgotten by the operator): the pod row gone, and
+// every login on it still open (not removed, not failed — a failed one stays
+// for the operator to read) removed with detail — one transaction. Closed is
+// false when the row was gone already (idempotent); logins is how many were
+// closed.
+func (s *Store) CloseClusterPodGone(pod, detail string, at time.Time) (closed bool, logins int, err error) {
+	defer s.credDocsChanged()
+	defer s.identityChanged()
+	pod = strings.ToLower(pod)
+	ts := fmtTime(at)
+	tx, err := s.write.Begin()
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE fleet_cluster_pods SET state = ?, detail = ?, destroyed_at = COALESCE(destroyed_at, ?), updated_at = ?
+		WHERE pod = ? AND state <> ?`, PodGone, detail, ts, ts, pod, PodGone)
+	if err != nil {
+		return false, 0, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var one int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM fleet_cluster_pods WHERE pod = ?`, pod).Scan(&one); err != nil {
+			return false, 0, err
+		}
+		if one == 0 {
+			return false, 0, ErrNoClusterPod
+		}
+		return false, 0, nil
+	}
+	res, err = tx.Exec(`UPDATE fleet_accounts SET state = ?, detail = ?, op_id = '', endpoint_id = '', updated_at = ?
+		WHERE hostname = ? AND state NOT IN (?, ?)`, AccountRemoved, detail, ts, pod, AccountRemoved, AccountFailed)
+	if err != nil {
+		return false, 0, err
+	}
+	n, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return false, 0, err
+	}
+	return true, int(n), nil
 }
 
 // ClaimClusterPod records pod as principal's from now on.

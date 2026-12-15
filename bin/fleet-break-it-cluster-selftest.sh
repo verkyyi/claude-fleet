@@ -19,6 +19,7 @@
 #                            tokenledger/hub/api/fleet_cluster_reading.go +
 #                            tokenledger/agent/node_cluster_reading.go (issue #3734)
 #   cluster-pod-gone-held    tokenledger/hub/api/fleet_cluster_pod_gone.go +
+#                            tokenledger/hub/store/fleet_cluster_pods.go (CloseClusterPodGone) +
 #                            tokenledger/agent/node_cluster_reading.go (issue #4887)
 #   cluster-full-silent      tokenledger/agent/node_cluster_reading.go (userPodsUnschedulable) +
 #                            tokenledger/hub/api/fleet_cluster_full.go + fleet_spare_pods.go +
@@ -918,9 +919,14 @@ PY
 # hub retires a pod's endpoints once its cluster has not listed it for 30
 # minutes and none of them has been heard — actor system, the operator told —
 # and never a pod back within the grace, another cluster's, one still heard,
-# or a machine that is no pod. Here: the agent lists every phase, the list is
-# carried, and the hub half's tests (TestClusterPodGone*) — run with a Go
-# toolchain, else by the Go gate.
+# or a machine that is no pod. The pod's own row follows: a warm spare deleted
+# from the cluster kept its fleet_cluster_pods row live and its login active
+# (counted ready, claimable) until the operator set it gone by hand — now every
+# row held as standing there (live · destroying · failed, not asleep), on the
+# roster or not, goes gone past the same grace (CloseClusterPodGone, audited
+# cluster_pod.gone, idempotent), and gone is final. Here: the agent lists
+# every phase, the list is carried, and the hub half's tests
+# (TestClusterPodGone*) — run with a Go toolchain, else by the Go gate.
 drill_cluster_pod_gone_held() {
   CAP=120
   local t0 out rc gohalf t
@@ -935,8 +941,12 @@ drill_cluster_pod_gone_held() {
     grep -q "^func $t(" "$ROOT/tokenledger/hub/api/fleet_cluster_pod_gone_test.go" 2>/dev/null \
       || { WHY="the hub half's test $t is gone"; return 1; }
   done
+  grep -q 's.closeGonePodRow(cluster, row, now)' "$ROOT/tokenledger/hub/api/fleet_cluster_pod_gone.go" \
+    || { WHY="a pod gone from its cluster no longer takes its hub row gone"; return 1; }
+  grep -q '^func TestClusterPodGoneClosesForgottenSpareRow(' "$ROOT/tokenledger/hub/api/fleet_cluster_pod_row_gone_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestClusterPodGoneClosesForgottenSpareRow is gone"; return 1; }
   gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestClusterPodGone*"
-  go_half '^TestClusterPodGone' ./hub/api; case $? in 0) gohalf="入口一半：go test 缩到 0 过 30 分钟 → 退役（system、通知操作者）；宽限内恢复、别的集群的、还有心跳的、不是 pod 的机器 → 不动" ;; 1) return 1 ;; esac
+  go_half '^TestClusterPodGone' ./hub/api; case $? in 0) gohalf="入口一半：go test 缩到 0 过 30 分钟 → 退役（system、通知操作者），它的 pod 记录随之 gone（预备 pod 不再算就绪）；宽限内恢复、别的集群的、还有心跳的、不是 pod 的机器、睡着的、还在开的 → 不动" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="fleet-ops 每拍报本集群现存的全部用户 pod（任何阶段），入口按它判 pod 消失；${gohalf}"
 }
