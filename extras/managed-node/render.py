@@ -183,6 +183,28 @@ def hub_internal_env(hub_internal):
         raise ValueError('--hub-internal is http://NAME.NS.svc.cluster.local[:PORT] (the hub\'s Service), not %r'
                          % hub_internal)
     return [{'name': 'FLEET_HUB_INTERNAL_URL', 'value': hub_internal}]
+
+
+# The address a person's pod's updater sidecar takes its releases from
+# (--pod-update-hub, template key `pod_update_hub`; aliyun cost plan 3.7): the
+# hub's own route served by a mirror in front of it — in Shenzhen, the release
+# cache behind the edge host the central route uses (every artifact crosses the Global
+# Accelerator once, not once per pod). Safe to point anywhere that serves the
+# route: fleet-pod-update.py checks every byte against the release key pinned in
+# the image, so a mirror can withhold a release but never hand one over. Only an
+# https origin (no path) or the hub's in-cluster Service is taken; '' = the hub
+# (FLEET_HUB_INTERNAL_URL, else FLEET_HUB_URL), no env added, byte for byte.
+POD_UPDATE_HUB_RE = r'https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?|' + HUB_INTERNAL_RE
+
+
+def pod_update_hub_env(pod_update_hub):
+    """[] (none named) or the one FLEET_POD_UPDATE_HUB the updater sidecar reads."""
+    if not pod_update_hub:
+        return []
+    if not re.fullmatch(POD_UPDATE_HUB_RE, pod_update_hub):
+        raise ValueError('--pod-update-hub is an https origin (https://HOST[:PORT], no path) or '
+                         'http://NAME.NS.svc.cluster.local[:PORT], not %r' % pod_update_hub)
+    return [{'name': 'FLEET_POD_UPDATE_HUB', 'value': pod_update_hub}]
 # The package caches (#3548, EPIC #3500 C3): fleet-npm:4873 · fleet-pypi:3141 ·
 # fleet-goproxy:3000 in this namespace (deploy/k8s/caches). The pod carries the
 # namespace; fleet-node-linux.py writes the three URLs into /etc/fleet-devnet.env.
@@ -782,17 +804,20 @@ POD_UPDATE_PATH = ('%s/current/tools/bin:%s/current/bin:/usr/local/sbin:/usr/loc
 POD_UPDATE_EPHEMERAL = {'requests': '16Mi', 'limits': '256Mi'}
 
 
-def pod_update_container(image, hub, hub_internal='', exec_region=''):
+def pod_update_container(image, hub, hub_internal='', exec_region='', pod_update_hub=''):
     """The updater sidecar of a person's pod (see POD_RUNTIME above).
     `exec_region` (the pod's, pod_placement): the sidecar fetches no binary of an
     agent the region never starts (cn-codex: no Claude Code, fleet-pod-update.py
-    skipped_tools); '' = no env added, byte for byte."""
+    skipped_tools); '' = no env added, byte for byte.
+    `pod_update_hub` (POD_UPDATE_HUB_RE): where the sidecar asks for stable and
+    fetches releases; '' = no env added, byte for byte."""
     env = [{'name': 'FLEET_HUB_URL', 'value': hub},
            {'name': 'FLEET_POD_UPDATE_ROOT', 'value': POD_RUNTIME},
            {'name': 'FLEET_POD_UPDATE_STATE', 'value': POD_UPDATE_STATE},
            {'name': 'FLEET_POD_UPDATE_REPORT', 'value': POD_REPORT},
            {'name': 'TMPDIR', 'value': POD_UPDATE_STATE + '/tmp'},
-           {'name': 'HOME', 'value': POD_UPDATE_STATE}] + hub_internal_env(hub_internal)
+           {'name': 'HOME', 'value': POD_UPDATE_STATE}] + hub_internal_env(hub_internal) \
+        + pod_update_hub_env(pod_update_hub)
     if exec_region:
         env.append({'name': 'FLEET_EXEC_REGION', 'value': exec_region})
     return {
@@ -829,7 +854,7 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                        cred_central='', egress_proxy='', egress_closed=False, cluster_caches=False, relay='',
                        login='', uid=0, private_mirrors=(), hub_internal='', requests=None,
                        node_selector=None, tolerations=None, exec_region='', runtime_owner='',
-                       priority_class='', bare_agents=()):
+                       priority_class='', bare_agents=(), pod_update_hub=''):
     """One person's pod: a Deployment (one replica, Recreate), its ClusterIP
     Service (22, reached only through the cluster's door — C4) and its home disk
     (ReadWriteOncePod). Inside: one login, the one it was made for (--login /
@@ -846,6 +871,9 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
     `priority_class` (#5794): only USER_PRIORITY_CLASS — a restart keeps its
     slot (preemptionPolicy Never: it never takes another's); '' = none, byte
     for byte.
+    `pod_update_hub` (POD_UPDATE_HUB_RE): the release mirror the updater sidecar
+    asks instead of the hub — only with runtime_owner 'sidecar' (the image-owned
+    layout has no sidecar to point); '' = none, byte for byte.
     `bare_agents`: the agents a person starts by hand outside any session that get
     a pass from the hub (bin/fleet-codex-bare.sh): ('codex',) or none — every shell
     reads it as FLEET_POD_BARE_AGENTS. A Codex-only pod (exec_region cn-codex) does
@@ -855,6 +883,9 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
     if runtime_owner not in RUNTIME_OWNERS:
         raise ValueError('runtime_owner is image or sidecar, not %r' % (runtime_owner,))
     sidecar = runtime_owner == 'sidecar'
+    if pod_update_hub and not sidecar:
+        raise ValueError('pod_update_hub points the updater sidecar: it needs runtime_owner sidecar')
+    pod_update_hub_env(pod_update_hub)   # refused before anything is rendered
     node_selector, tolerations, exec_region = pod_placement(node_selector, tolerations, exec_region)
     dns, blocked, metadata, allow = _checked(image, hub, storage_class, pull_secrets, egress, github_proxy,
                                              git_mirrors, cred_central, egress_proxy, egress_closed,
@@ -984,7 +1015,8 @@ def user_pod_resources(image, hub, storage_class, name, namespace='fleet-workers
                       'imagePullSecrets': [{'name': n} for n in pull_secrets],
                       'initContainers': [egress_guard(image, dns, blocked, metadata, allow, egress_closed,
                                                       tmp_sticky=True), etc]
-                                        + ([pod_update_container(image, hub, hub_internal, exec_region)] if sidecar else []),
+                                        + ([pod_update_container(image, hub, hub_internal, exec_region, pod_update_hub)]
+                                           if sidecar else []),
                       'containers': [fleet, sshd],
                       'volumes': [{'name': 'data', 'persistentVolumeClaim': {'claimName': name}},
                                   # 0440 with fsGroup: the login reads its machine join code
@@ -1539,6 +1571,10 @@ if __name__ == '__main__':
                    help="the hub's in-cluster Service (http://ccquota-hub.new-deploy.svc.cluster.local): a "
                         "--user-pod's / --svc-run's machine-to-hub calls dial it; --hub stays the public address "
                         "(#4175). Its ClusterIP:PORT goes in --egress-allow")
+    p.add_argument('--pod-update-hub', default='', metavar='URL',
+                   help="a --user-pod's updater sidecar (--runtime-owner sidecar) asks this release mirror for stable "
+                        "and its releases instead of the hub: an https origin or the hub's in-cluster Service; every "
+                        "byte is still checked against the pinned release key")
     p.add_argument('--egress-closed', action='store_true',
                    help='the guard rejects the public internet too: out only through --egress-allow destinations '
                         "(the egress and credproxy Services' ClusterIPs, the hub's address)")
@@ -1664,7 +1700,8 @@ if __name__ == '__main__':
                                        node_selector=dict(kv.partition('=')[::2] for kv in args.node_selector),
                                        tolerations=[toleration_arg(t) for t in args.toleration],
                                        exec_region=args.exec_region, runtime_owner=args.runtime_owner,
-                                       priority_class=args.priority_class)
+                                       priority_class=args.priority_class,
+                                       pod_update_hub=args.pod_update_hub)
         else:
             items = resources(args.image, args.hub, args.storage_class, args.namespace,
                               entry_host=args.entry_host, entry_spec=args.entry_lb_spec, egress=egress,

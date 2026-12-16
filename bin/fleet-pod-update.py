@@ -23,6 +23,10 @@ One tick, in order (each a `result` in update.json, one log line):
             seq) is taken too while nothing is under way; a seed cut short
             resumes from what it copied (#5813)
   target    FLEET_POD_UPDATE_TARGET, else the hub's /version?machine=<host> stable
+            (the hub: FLEET_POD_UPDATE_HUB — render.py --pod-update-hub, a release
+            mirror such as the Shenzhen edge's cache; else FLEET_HUB_INTERNAL_URL,
+            else FLEET_HUB_URL. The fetch asks the same one; a mirror's bytes are
+            checked against the pinned key like the hub's)
   refused   a release whose signed seq is missing, or below the highest this pod
             ever switched to (`high`): a pod only moves forward. The one way back
             is the doctor's rollback to `.prev`
@@ -64,8 +68,8 @@ Usage:
   fleet-pod-update.py check        the integrity check of `current` (exit 1: not whole)
   fleet-pod-update.py status [--json]
 
-Seams (selftests): FLEET_POD_UPDATE_{ROOT,STATE,REPORT,SEED,ANCHOR,CCQUOTA,HUB,
-TARGET,SETTLE,VERIFY_WAIT,POLL,MIN_GAP,KEEP_SECS,SKIP_RETRY,CHECK_EVERY,FULL_EVERY,FETCH_TIMEOUT}
+Seams (selftests): FLEET_POD_UPDATE_{ROOT,STATE,REPORT,SEED,ANCHOR,CCQUOTA,HUB (also
+render.py's handoff, above),TARGET,SETTLE,VERIFY_WAIT,POLL,MIN_GAP,KEEP_SECS,SKIP_RETRY,CHECK_EVERY,FULL_EVERY,FETCH_TIMEOUT}
 and FLEET_NODE_UPDATE_PLATFORM.
 """
 import errno

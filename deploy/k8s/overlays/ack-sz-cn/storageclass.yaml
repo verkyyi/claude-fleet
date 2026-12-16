@@ -1,0 +1,23 @@
+# The home disk of every person's pod in ack-sz (template.json.tmpl `storage_class`):
+# encrypted ESSD PL0, created in the zone of the pool node the pod lands on
+# (WaitForFirstConsumer), kept when the pod is destroyed (Retain), growable.
+#
+# PL0, not PL1 (aliyun cost plan 3.2, 2026-12-16): a home disk holds a login's
+# files and sessions; PL0 gives it 1,800 + 12 IOPS per GiB (2,160 at 30 GiB) and
+# 100 MB/s + 0.25 per GiB, at about half PL1's price per GiB. A StorageClass's parameters cannot change, so this is
+# a new class beside the PL1 one; only disks made from now on take it. The PL1
+# class `fleet-workers-essd-retain` (made by hand, not in this tree) stays for the
+# disks already made from it: Alibaba Cloud lowers no disk's performance level in
+# place, and a claim's class never changes.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: fleet-workers-essd-pl0-retain
+provisioner: diskplugin.csi.alibabacloud.com
+parameters:
+  type: cloud_essd
+  performanceLevel: PL0
+  encrypted: "true"
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
