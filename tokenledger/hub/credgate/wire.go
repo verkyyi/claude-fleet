@@ -336,6 +336,11 @@ var (
 		"no_caller":            corestore.ErrNoCaller,
 		"remote_unsupported":   ErrRemoteUnsupported,
 		"credgate_unavailable": ErrUnavailable,
+		// a continuation's verdicts (corestore): not the storage failing
+		"unknown_reference":   corestore.ErrUnknownReference,
+		"expired_reference":   corestore.ErrExpiredReference,
+		"ambiguous_reference": corestore.ErrAmbiguousReference,
+		"mixed_accounts":      corestore.ErrMixedAccounts,
 	}
 )
 

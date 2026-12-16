@@ -37,7 +37,7 @@ func (e embedded) AffinityChoice(principal, endpoint string, affinity CodexAffin
 
 func (e embedded) AffinityBind(worker, principal, endpoint string, route credproxy.CodexRoute, now time.Time) (SessionBind, CodexAffinity, error) {
 	fail := func(why string) (SessionBind, CodexAffinity, error) {
-		log.Printf("credproxy affinity: worker_id=%s reason=%s", worker, why)
+		log.Printf("credproxy affinity: worker_id=%s reason=%s references=%d", worker, why, len(route.References))
 		return SessionBind{}, CodexAffinity{}, errors.New(why)
 	}
 	if route.Unknown || (route.Independent && len(route.References) > 0) {

@@ -189,7 +189,7 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 		if m["tools"] != nil && !codexToolsIndependent(m["tools"]) {
 			route.Unknown = true
 		}
-		if (typ == "function_call_output" || typ == "custom_tool_call_output") && m["call_id"] == nil && m["id"] == nil {
+		if (typ == "function_call_output" || typ == "custom_tool_call_output") && m["call_id"] == nil && m["id"] == nil && !codexStandaloneOutput(m) {
 			route.Unknown = true
 		}
 		if output, ok := m["output"].([]any); ok {
@@ -280,6 +280,9 @@ func codexClientInputID(m map[string]any) bool {
 		}
 		return true
 	}
+	if _, hasCall := m["call_id"]; m["type"] == "function_call_output" && !hasCall {
+		return codexStandaloneOutput(m)
+	}
 	if m["type"] == "function_call_output" || m["type"] == "custom_tool_call_output" {
 		// Native result IDs are client-minted. call_id remains mandatory source
 		// affinity; never exempt reference-only, opaque or extended outputs.
@@ -329,6 +332,49 @@ func codexClientInputID(m map[string]any) bool {
 		}
 	}
 	return true
+}
+
+// codexStandaloneOutput recognizes a Codex standalone tool output (0.177+):
+// a function_call_output with NO call_id that the client puts into its own
+// history to carry context — the goal objective (name goal_objective), the
+// context-window hint (thread_hint), an approved plan (proposed_plan), other
+// additional context — all under a namespace such as "agent". It answers no
+// provider call, and the provider never emits a function_call_output, so its
+// fco_ id is minted by the client (Codex assigns it when it projects the
+// history) and no response can ever have carried it: collecting it as a
+// source reference made the first such item answer unknown_reference on
+// every later request of the conversation. Only a whole client shape is
+// exempt: a name, an optional namespace and client text (or data: images);
+// call_id present (even null or ""), extra fields or opaque output keep the
+// id a reference. Without an id it is independent client input too. Keep it aligned with codex_standalone_output in
+// fleet-cred-proxy.py.
+func codexStandaloneOutput(m map[string]any) bool {
+	if m["type"] != "function_call_output" {
+		return false
+	}
+	if _, hasCall := m["call_id"]; hasCall {
+		return false
+	}
+	for key := range m {
+		if !contains([]string{"type", "id", "name", "namespace", "output"}, key) {
+			return false
+		}
+	}
+	if s, ok := m["name"].(string); !ok || s == "" {
+		return false
+	}
+	if ns, present := m["namespace"]; present {
+		if s, ok := ns.(string); !ok || s == "" {
+			return false
+		}
+	}
+	if id, present := m["id"]; present {
+		if _, ok := id.(string); !ok {
+			return false
+		}
+	}
+	// the output as a client message's content (the id is checked above)
+	return codexClientInputID(map[string]any{"id": "", "role": "user", "content": m["output"]})
 }
 
 // codexAgentMessage recognizes a whole Codex multi-agent v2 message (T1381):
