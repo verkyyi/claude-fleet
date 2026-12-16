@@ -46,7 +46,7 @@ func (s *Store) CodexAffinityFor(worker string, refs []string, now time.Time) (C
 	refs = uniqueAffinityReferences(refs)
 	var result CodexAffinity
 	if len(refs) == 0 {
-		return result, fmt.Errorf("unknown_reference")
+		return result, corestore.ErrUnknownReference
 	}
 	args := make([]any, 0, len(refs)+1)
 	args = append(args, worker)
@@ -69,19 +69,19 @@ func (s *Store) CodexAffinityFor(worker string, refs []string, now time.Time) (C
 		}
 		until, err := time.Parse(time.RFC3339, expiry)
 		if err != nil || !until.After(now) {
-			return result, fmt.Errorf("expired_reference")
+			return result, corestore.ErrExpiredReference
 		}
 		if ambiguous != 0 {
-			return result, fmt.Errorf("ambiguous_reference")
+			return result, corestore.ErrAmbiguousReference
 		}
 		if count > 0 && (a.Owner != result.Owner || a.CredentialID != result.CredentialID || a.AccountKey != result.AccountKey) {
-			return result, fmt.Errorf("mixed_accounts")
+			return result, corestore.ErrMixedAccounts
 		}
 		result = a
 		count++
 	}
 	if rows.Err() != nil || count != len(refs) {
-		return result, fmt.Errorf("unknown_reference")
+		return result, corestore.ErrUnknownReference
 	}
 	return result, nil
 }

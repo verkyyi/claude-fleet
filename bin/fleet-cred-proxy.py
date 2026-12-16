@@ -839,6 +839,8 @@ def codex_context(method, path, headers, body):
         # provider affinity. Extra/opaque fields cannot gain this exemption.
         if not isinstance(v.get("id"), str):
             return False
+        if v.get("type") == "function_call_output" and "call_id" not in v:
+            return standalone_output(v)
         if v.get("type") in ("function_call_output", "custom_tool_call_output"):
             # The result's ID is minted by the client; its call_id is the
             # provider reference and is ALWAYS collected by the caller.
@@ -873,6 +875,25 @@ def codex_context(method, path, headers, body):
                 return False
         return True
 
+    def standalone_output(v):
+        # Codex 0.177+ standalone tool output: a function_call_output with NO
+        # call_id the client adds to its own history (goal_objective,
+        # thread_hint, proposed_plan, additional context; namespace "agent").
+        # It answers no provider call and the provider never emits one, so its
+        # fco_ id is client-minted. Only the whole client shape is exempt
+        # (shared/credproxy codexStandaloneOutput).
+        if v.get("type") != "function_call_output" or "call_id" in v:
+            return False
+        if set(v) - {"type", "id", "name", "namespace", "output"}:
+            return False
+        if not isinstance(v.get("name"), str) or not v["name"]:
+            return False
+        if "namespace" in v and (not isinstance(v["namespace"], str) or not v["namespace"]):
+            return False
+        if "id" in v and not isinstance(v["id"], str):
+            return False
+        return client_input_id(dict(id="", role="user", content=v.get("output")))
+
     def item(v):
         nonlocal unknown
         if not isinstance(v, dict):
@@ -898,7 +919,8 @@ def codex_context(method, path, headers, body):
         add("encrypted", v.get("encrypted_content"))
         if v.get("tools") is not None and not tools(v["tools"]):
             unknown = True
-        if typ in ("function_call_output", "custom_tool_call_output", "item_reference") and v.get("call_id") is None and v.get("id") is None:
+        if typ in ("function_call_output", "custom_tool_call_output", "item_reference") and v.get("call_id") is None and v.get("id") is None \
+                and not standalone_output(v):
             unknown = True
         if typ in ("reasoning", "compaction") and v.get("id") is None and v.get("encrypted_content") is None:
             unknown = True

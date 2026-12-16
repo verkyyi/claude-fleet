@@ -29,6 +29,21 @@ type CodexAffinity struct {
 	Owner, Account, CredentialID, AccountKey string
 }
 
+// A continuation's verdicts: what the recorded references say about a
+// request, not a failing database. Each crosses the core's wire as itself
+// (credgate wireSentinels), so the session sees the verdict — never "the
+// core's storage failed" for a reference it simply never recorded.
+var (
+	// ErrUnknownReference: a reference no recorded response produced.
+	ErrUnknownReference = errors.New("unknown_reference")
+	// ErrExpiredReference: a reference past its retention.
+	ErrExpiredReference = errors.New("expired_reference")
+	// ErrAmbiguousReference: a reference recorded under two identities.
+	ErrAmbiguousReference = errors.New("ambiguous_reference")
+	// ErrMixedAccounts: the references name more than one account.
+	ErrMixedAccounts = errors.New("mixed_accounts")
+)
+
 // ---- store: fleet_cred_key.go
 
 // CredUnlock is the audit action for the vault's key being unwrapped (or
