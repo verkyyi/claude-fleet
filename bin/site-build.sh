@@ -519,10 +519,14 @@ if os.path.isfile(os.path.join(SB, 'template.html')):
         page = re.sub(r'\{\{([a-z0-9_]+)\}\}', sbsub, sb_tmpl)
         if re.search(r'\{\{|\{brand\}', page):
             fail('sandbox %s: an unfilled slot is left on the page' % l)
+        # The footer's sister-products line is headed by the publisher's own name
+        # (中文: 二四网络的其他产品, approved by the owner 2026-12): that one label
+        # is attribution, not positioning, so it alone is left out of SB_NO.
+        fam_h = '<span class="fam-h">%s</span>' % v.get('family_label', '')
         for rx, what in ((SB_NO, 'says %s (the sandbox page is not the China one)'),
                          (SB_POOL, 'says %s (no subscription pool or vendor plan on this page)'),
                          (SB_LOAD, 'loads %s from elsewhere (CSP: self only)')):
-            for m in rx.finditer(page):
+            for m in rx.finditer(page.replace(fam_h, '') if rx is SB_NO else page):
                 fail('sandbox %s: %s' % (l, what % m.group(0)))
         sandbox_pages[l] = (dict(SB_LANGS)[l], page)
         # T1112: opt-in unified portal; the original sandbox output stays identical.

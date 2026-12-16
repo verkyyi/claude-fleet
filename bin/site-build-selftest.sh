@@ -545,7 +545,8 @@ for lang, rel, path, other in pages:
         bad.append('X %s: the theme (tokens, wordmark) is not inlined' % rel)
     if 'href="/auth/github/start"' not in p or 'href="/apply"' not in p:
         bad.append('X %s: no Sign in with GitHub (/auth/github/start) and Request access (/apply)' % rel)
-    m = re.search(r'mainland|china|大陆|中国|二四网络|qrcode|\bqr\b|扫码|/app/try|/auth/wechat', p, re.I)
+    # the footer's sister-products label names the publisher (二四网络) — attribution, the one exemption
+    m = re.search(r'mainland|china|大陆|中国|二四网络|qrcode|\bqr\b|扫码|/app/try|/auth/wechat', re.sub(r'<span class="fam-h">[^<]*</span>', '', p), re.I)
     if m:
         bad.append('X %s: says %r — the sandbox page is not the China one' % (rel, m.group(0)))
     m = re.search(r'合池|号池|订阅池|拼车|共享订阅|账号池|pooled|\bpool\b|shared subscription|ChatGPT|Claude (?:Pro|Max|Team)\b', p, re.I)
@@ -597,6 +598,7 @@ import json, sys
 p = sys.argv[1]; d = json.load(open(p, encoding='utf-8'))
 d['fine'] = 'Scan the QR code to apply'
 d['c1'] = 'Claude and Codex subscriptions, pooled'
+d['c2'] = '二四网络出品'
 json.dump(d, open(p, 'w', encoding='utf-8'), ensure_ascii=False)
 PY
 out="$("$BUILD" --site "$T/xsite" --out "$T/x" --drill "$T/none.json" --now "$NOW" 2>&1)"; rc=$?
@@ -604,6 +606,8 @@ if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q 'sandbox en: says QR'; then s
 else bad "X the sandbox build took a QR code (rc $rc): $out"; fi
 if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q 'sandbox en: says pooled (no subscription pool'; then st_ok_all "X a sandbox string pitching a subscription pool fails the build"
 else bad "X the sandbox build took a subscription pool (rc $rc): $out"; fi
+if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q 'sandbox en: says 二四网络 (the sandbox page is not the China one)'; then st_ok_all "X the publisher's name outside the sister-products label fails the build"
+else bad "X the sandbox build took 二四网络 outside the footer label (rc $rc): $out"; fi
 mkdir -p "${T:?}/xsite2" && cp -RL "$ROOT/site/." "${T:?}/xsite2/" && rm -f "${T:?}/xsite2/sandbox/strings.zh.json"
 out="$("$BUILD" --site "$T/xsite2" --out "$T/x2" --drill "$T/none.json" --now "$NOW" 2>&1)"; rc=$?
 if [ "$rc" = 1 ] && printf '%s\n' "$out" | grep -q 'sandbox/strings.zh.json is missing'; then st_ok_all "X a sandbox language missing fails the build"
@@ -639,8 +643,12 @@ if [ -f "$ROOT/conf/oss-scan.rules" ]; then
   hits=$(python3 - "$ROOT/conf/oss-scan.rules" "$T/a/index.html" "$T/a/en/index.html" "$T/d/index.html" \
     "$T/a/sandbox/index.html" "$T/a/sandbox/zh/index.html" "$T/a/architecture/index.html" "$T/a/en/architecture/index.html" "$T/a/sandbox/architecture/index.html" "$T/a/sandbox/zh/architecture/index.html" "$T/a/terms/index.html" "$T/a/privacy/index.html" "$T/a/en/terms/index.html" "$T/a/en/privacy/index.html" \
     "$T/a/robots.txt" "$T/a/sitemap.xml" "$T/a/llms.txt" "$T/a/llms-zh.txt" "$T/a/llms-full.txt" <<'PY2'
-import re, sys
+import json, os, re, sys
 rules, keep = [], []
+fam = set()
+for lang in ('en', 'zh'):
+    f = os.path.join(os.path.dirname(sys.argv[1]), '..', 'site', 'sandbox', 'strings.%s.json' % lang)
+    fam |= set(re.findall(r"href='([^']+)'", json.load(open(f, encoding='utf-8')).get('family_links', '')))
 for l in open(sys.argv[1], encoding='utf-8'):
     l = l.rstrip('\n')
     if l.startswith('#@keep\t'):
@@ -652,6 +660,11 @@ for f in sys.argv[2:]:
     for n, line in enumerate(open(f, encoding='utf-8'), 1):
         for k in keep:
             line = line.replace(k, ' ')
+        # the sister-products line in tokenman.io's footer links the owner's other sites by
+        # name (conf/oss-scan.allow's site/sandbox/strings.zh.json line): its hrefs, read
+        # from the string table, are kept — nothing else on the page is
+        for h in fam:
+            line = line.replace(h, ' ')
         for rid, rx in rules:
             if rx.search(line):
                 print('%s:%d %s' % (f.rsplit('/', 2)[-2] + '/' + f.rsplit('/', 1)[-1], n, rid))

@@ -39,7 +39,7 @@
   "w2_h": "云端真的去跑",
   "w2_p": "到点后，{brand} 在你自己的云端机器上开一个真实的 Claude Code / Codex 会话去做。电脑关机、断网都不影响，单次最长一小时。",
   "w3_h": "结果到你微信",
-  "w3_p": "做完发到你的微信；想留档或转给别人，可以同时发成一个私密的活页页面。",
+  "w3_p": "做完发到你的微信；想留档或转给别人，可以同时发成一个私密的<a href='https://getlivepage.com/?utm_source=tokenman&amp;utm_medium=steps'>活页</a>页面。",
   "k_h": "在 WorkBuddy 里连上 Tokenman",
   "k_sub": "一分钟的事，只做一次。之后在任何一次对话里都能直接交代任务。",
   "k1_h": "打开连接器",
@@ -111,5 +111,7 @@
   "privacy_path": "/privacy",
   "disc": "© 2026 {brand}",
   "architecture": "架构蓝图",
-  "architecture_path": "/zh/architecture"
+  "architecture_path": "/zh/architecture",
+  "family_label": "二四网络的其他产品",
+  "family_links": "<a href='https://www.24haowan.com/?utm_source=tokenman&amp;utm_medium=footer_family'><b>24好玩</b><span>互动营销活动</span></a><a href='https://getlivepage.com/?utm_source=tokenman&amp;utm_medium=footer_family'><b>活页</b><span>AI 做的东西发到微信</span></a><a href='https://ainbox.io/?utm_source=tokenman&amp;utm_medium=footer_family'><b>aInbox</b><span>给 AI 一个收件箱</span></a><a href='https://lingshengai.com/?utm_source=tokenman&amp;utm_medium=footer_family'><b>玲声</b><span>AI 替你打电话</span></a>"
 }

@@ -39,7 +39,7 @@
   "w2_h": "It really runs in the cloud",
   "w2_p": "On time, {brand} starts a real Claude Code / Codex session on your own cloud machine. Your computer can be off or offline; a run can take up to an hour.",
   "w3_h": "The result on your WeChat",
-  "w3_p": "When it is done it goes to your WeChat; to keep it or pass it on, it can also be published as a private 活页 page.",
+  "w3_p": "When it is done it goes to your WeChat; to keep it or pass it on, it can also be published as a private <a href='https://getlivepage.com/?lang=en&amp;utm_source=tokenman&amp;utm_medium=steps'>活页</a> page.",
   "k_h": "Connect Tokenman in WorkBuddy",
   "k_sub": "A one-minute setup, done once. After that you can hand it a task in any conversation.",
   "k1_h": "Open connectors",
@@ -111,5 +111,7 @@
   "privacy_path": "/en/privacy",
   "disc": "© 2026 {brand}",
   "architecture": "Architecture",
-  "architecture_path": "/architecture"
+  "architecture_path": "/architecture",
+  "family_label": "Sister products",
+  "family_links": "<a href='https://getlivepage.com/?lang=en&amp;utm_source=tokenman&amp;utm_medium=footer_family'><b>LivePage</b><span>share AI work as a WeChat link</span></a><a href='https://ainbox.io/?utm_source=tokenman&amp;utm_medium=footer_family'><b>aInbox</b><span>an inbox for your AI</span></a><a href='https://tallycatalog.com/?utm_source=tokenman&amp;utm_medium=footer_family'><b>Tally</b><span>numbers on companies &amp; open source</span></a>"
 }
