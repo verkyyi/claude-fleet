@@ -7,10 +7,10 @@
 #
 #   fleet-git-mirror         a read-only mirror of this (public) repo: one git daemon
 #                            (git://fleet-git-mirror.arc-runners:9418/claude-fleet.git)
-#                            and a loop that fetches GitHub's master every 5 s and every
-#                            open PR's merge ref (refs/pull/*/merge) every 15 s, so a PR
-#                            job on fleet-ack finds its commit here too. Repo variable
-#                            FLEET_TRAIN_GIT_MIRROR names it.
+#                            and two loops: GitHub's master every 5 s, every open PR's
+#                            merge ref (refs/pull/*/merge) every 15 s (5 s after a failed
+#                            sweep), so a PR job on fleet-ack finds its commit here too.
+#                            Repo variable FLEET_TRAIN_GIT_MIRROR names it.
 #   fleet-ci-prepull         the runner image on every fleet-ci node before a job asks
 #   fleet-ack-night          minRunners 0 from 01:00 to 08:00 Beijing (the pool then
 #                            empties itself), 2 again at 08:00
@@ -44,7 +44,9 @@ data:
     # its id (uploadpack.allowAnySHA1InWant); the PR's head is its second parent.
     # Merge refs only: GitHub keeps refs/pull/N/head of every PR ever opened (3000+),
     # a merge ref only while the PR is open, and --prune drops a closed one's.
-    # SYNC_OK is the liveness probe's clock (master's fetch only).
+    # BEAT / PR_BEAT: each loop touches its own every turn — the liveness probe's
+    # clocks, «the loop is alive», never «GitHub answered» (an outage of an hour
+    # must not restart the container). SYNC_OK: master's last good fetch, for people.
     set -u
     D=/srv/git/claude-fleet.git
     URL=${MIRROR_URL:-https://github.com/verkyyi/claude-fleet.git}
@@ -67,27 +69,43 @@ data:
     # a volume seeded before PR refs: what the PR jobs' fetch by id needs
     git -C "$D" config uploadpack.allowFilter true
     git -C "$D" config uploadpack.allowAnySHA1InWant true
-    # GitHub from the cluster answers in 1-4 s, and now and then not at all: fetch
-    # (one ref advertisement when nothing moved) every 5 s, each try cut at 30 s.
-    # The PR sweep's advertisement is every refs/pull/* GitHub has (~200 KB), so
-    # it runs every PR_EVERY s, not every 5 s; a sweep that fails waits its turn.
+    # GitHub from the cluster answers in 1-4 s, and now and then hangs for 30 s and
+    # more: every fetch is cut at 30 s, and master and the PR sweep run in loops of
+    # their own, so a hung one never holds the other up.
+    # The PR sweep: its advertisement is every refs/pull/* GitHub has (~200 KB), so
+    # one that worked waits PR_EVERY s; one that failed or timed out goes again in 5 s.
+    sweep() {   # rc = the fetch's; each moved ref, one log line ([new ref] / forced update / [deleted])
+      out=$(timeout 30 git -C "$D" fetch --prune origin '+refs/pull/*/merge:refs/pull/*/merge' 2>&1); rc=$?
+      printf '%s\n' "$out" | grep -e '-> refs/pull/' | while read -r line; do log "pr $line"; done
+      return "$rc"
+    }
+    (
+      failing=0
+      while :; do
+        touch "$D/PR_BEAT"
+        if sweep; then
+          [ "$failing" = 0 ] || log "pr sweep back after $failing failed tries"
+          failing=0; sleep "$PR_EVERY"
+        else
+          [ "$failing" != 0 ] || log "pr sweep failed (exit $rc) — again every 5 s until it works"
+          failing=$((failing + 1)); sleep 5
+        fi
+      done
+    ) &
+    # master: every 5 s (one ref advertisement when nothing moved). The repack is
+    # -A, not -a: a sweep may be mid-fetch, and -a -d would drop its pack's objects
+    # before its refs land; -A leaves unreachable objects loose instead.
     last=$(git -C "$D" rev-parse master 2>/dev/null)
-    n=0 swept=0
+    n=0
     while :; do
+      touch "$D/BEAT"
       if timeout 30 git -C "$D" fetch -q --prune origin '+refs/heads/master:refs/heads/master'; then
         touch "$D/SYNC_OK"
         head=$(git -C "$D" rev-parse master)
         if [ "$head" != "$last" ]; then
           last=$head; log "master → ${last%"${last#???????}"}"
-          n=$((n + 1)); [ $((n % 200)) -ne 0 ] || git -C "$D" repack -adq
+          n=$((n + 1)); [ $((n % 200)) -ne 0 ] || git -C "$D" repack -Adq
         fi
-      fi
-      now=$(date +%s)
-      if [ $((now - swept)) -ge "$PR_EVERY" ]; then
-        swept=$now
-        # each moved ref, one log line: [new ref] / forced update / [deleted]
-        timeout 30 git -C "$D" fetch --prune origin '+refs/pull/*/merge:refs/pull/*/merge' 2>&1 \
-          | grep -e '-> refs/pull/' | while read -r line; do log "pr $line"; done
       fi
       sleep 5
     done
@@ -141,9 +159,13 @@ spec:
       - name: sync
         image: registry.example.com/acme/arc-runner:TAG
         command: [sh, /scripts/sync.sh]
+        # «both sync loops still turn», not «GitHub answers»: a GitHub outage leaves
+        # the loops turning and the mirror serving what it has; a loop stuck 15 min
+        # (each turn is at most a 30 s fetch, a repack, a sleep) restarts this
+        # container only — the daemon container's readiness is its own
         livenessProbe:
           exec:
-            command: [sh, -c, 'f=/srv/git/claude-fleet.git/SYNC_OK; [ ! -e /srv/git/claude-fleet.git/HEAD ] || [ $(( $(date +%s) - $(stat -c %Y $f 2>/dev/null || echo 0) )) -lt 300 ]']
+            command: [sh, -c, 'd=/srv/git/claude-fleet.git; [ ! -e $d/HEAD ] || for f in BEAT PR_BEAT; do [ $(( $(date +%s) - $(stat -c %Y $d/$f 2>/dev/null || echo 0) )) -lt 900 ] || exit 1; done']
           initialDelaySeconds: 1800
           periodSeconds: 60
         resources:

@@ -142,7 +142,7 @@
 #   pr-ack-github-fetch half of all GitHub fetches from Shenzhen fail: a PR job on a
 #                       runner of ours takes master AND the commit under test (the
 #                       PR's merge commit, which the mirror sweeps every ~15 s) from
-#                       the cluster mirror, asked again every 5 s for up to 3 min;
+#                       the cluster mirror, asked again every 5 s for up to 5 min;
 #                       only then GitHub, retried with backoff
 #   pr-ack-status-readonly-cache the CI-request probe ran on workflow_run, whose
 #                       cache token is read-only: its word was never saved; now it
@@ -2137,10 +2137,11 @@ drill_pr_ack_blobless_checkout() {
 # master and its history from the in-cluster mirror (blobless, the mirror is the
 # promisor), and the commit under test too: the mirror sweeps every open PR's
 # refs/pull/*/merge, and github.sha is that merge commit, asked for by its id every
-# 5 s (MIRROR_POLLS / MIRROR_WAIT_SECS); only a mirror that stays late sends the
-# job to GitHub for that one commit, retried with backoff. A mirror that fails or
-# a GitHub that never answers leaves the workspace empty for the full GitHub
-# checkout. The drill holds every copy of the step in lockstep, then runs its OWN
+# 5 s for up to 5 min (MIRROR_POLLS / MIRROR_WAIT_SECS); only a mirror that stays
+# late sends the job to GitHub for that one commit, retried with backoff. A mirror
+# that fails or a GitHub that never answers leaves the workspace empty for the full
+# GitHub checkout. The drill holds every copy of the step in lockstep (the 5-min
+# wait included), then runs its OWN
 # text on file:// repos: healthy (the mirror has it), the mirror late by two
 # polls, the mirror never + GitHub flaky twice, both gone, the mirror gone, and a
 # commit already on the mirror's master.
@@ -2161,6 +2162,7 @@ for i, l in enumerate(lines):
     head = '\n'.join(lines[i:r])
     nxt = '\n'.join(lines[r + len(out) + 1:r + len(out) + 4])
     ok = ("runner.environment != 'github-hosted'" in head and 'id: ackco' in head
+          and "MIRROR_WAIT_SECS: '300'" in head and "MIRROR_POLLS: '60'" in head
           and 'continue-on-error: true' in head and 'uses: actions/checkout@' in nxt
           and "steps.ackco.outputs.ok != 'true'" in nxt)
     sys.stdout.write(('OK' if ok else 'BAD') + '\n' + '\n'.join(out).rstrip('\n') + '\n\0')
@@ -2176,7 +2178,7 @@ drill_pr_ack_github_fetch() {
     ack_co_steps "$f" > "$d/$f.steps" || { WHY="could not read $f"; rm -rf "$d"; return 1; }
     while IFS= read -r -d '' s; do
       n=$((n + 1))
-      case "$s" in OK*) ;; *) WHY="$f copy $n: not gated on a runner of ours, or the next step is not the GitHub checkout gated on steps.ackco.outputs.ok"; rm -rf "$d"; return 1 ;; esac
+      case "$s" in OK*) ;; *) WHY="$f copy $n: not gated on a runner of ours, not waiting 5 min for the mirror (MIRROR_WAIT_SECS 300, MIRROR_POLLS 60), or the next step is not the GitHub checkout gated on steps.ackco.outputs.ok"; rm -rf "$d"; return 1 ;; esac
       s=${s#OK$'\n'}
       if [ -z "$first" ]; then first=$s; printf '%s\n' "$s" > "$d/step.sh"
       elif [ "$s" != "$first" ]; then WHY="$f copy $n differs from the first copy of the step — keep them in lockstep"; rm -rf "$d"; return 1; fi

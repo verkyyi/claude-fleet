@@ -213,8 +213,10 @@ jobs:
         # too, it is the promisor), and so does the commit under test: the mirror
         # also keeps every open PR's merge ref (refs/pull/*/merge, swept every
         # ~15 s; github.sha is that merge commit), so it is asked for the commit
-        # by its id every 5 s for up to MIRROR_WAIT_SECS. Only a mirror that
-        # stays late sends the job to GitHub for it, retried with backoff.
+        # by its id every 5 s for up to MIRROR_WAIT_SECS (5 min: the mirror's own
+        # fetches from GitHub often hang 30 s+, and a new PR's merge ref has taken
+        # ~135 s to land there). Only a mirror that stays late sends the job to
+        # GitHub for it, retried with backoff.
         # Any step failing ⇒ the workspace emptied and the full GitHub checkout
         # below, as before. No mirror (FLEET_TRAIN_GIT_MIRROR unset) ⇒ skipped.
         # This step's text is the same in selftests-shards.yml and tokenledger.yml
@@ -228,8 +230,8 @@ jobs:
           MIRROR_FETCH_SECS: '90'
           GH_FETCH_SECS: '60'
           GH_TRIES: '5'
-          MIRROR_POLLS: '36'
-          MIRROR_WAIT_SECS: '180'
+          MIRROR_POLLS: '60'
+          MIRROR_WAIT_SECS: '300'
         run: |
           set -u
           t0=$(date +%s); took() { echo "$(( $(date +%s) - t0 ))s"; }
