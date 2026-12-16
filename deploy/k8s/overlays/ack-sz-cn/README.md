@@ -198,8 +198,7 @@ the live ConfigMap carries them:
   Codex binary, ccquota, the tree) across it, and on 12-02 / 12-03 the pods here
   did that 200 and 435 times (13 GB and 50 GB that day). The sidecar now asks the
   Shenzhen edge, whose Ingress sends `/v1/fleet/release/` to the release cache
-  (`fleet-release-cache`, new-deploy; the 24haowan monorepo's
-  `doc/k8s-yamls/ccquota/prod/release-cache-workload.yaml`): each artifact crosses
+  (`fleet-release-cache`, kept in the deployment's own config repo): each artifact crosses
   once. Everything else the pod does still goes to its hub. The bytes are checked
   against the image's pinned key either way (docs/dev/MANAGED-LINUX.md
   `--pod-update-hub`). It needs a provisioner image whose render.py knows the key:

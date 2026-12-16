@@ -188,7 +188,7 @@ def hub_internal_env(hub_internal):
 # The address a person's pod's updater sidecar takes its releases from
 # (--pod-update-hub, template key `pod_update_hub`; aliyun cost plan 3.7): the
 # hub's own route served by a mirror in front of it — in Shenzhen, the release
-# cache behind https://claudefleet.24haowan.com (every artifact crosses the Global
+# cache behind the edge host the central route uses (every artifact crosses the Global
 # Accelerator once, not once per pod). Safe to point anywhere that serves the
 # route: fleet-pod-update.py checks every byte against the release key pinned in
 # the image, so a mirror can withhold a release but never hand one over. Only an
