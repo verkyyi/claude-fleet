@@ -30,11 +30,14 @@ BREAK-IT `pod-claude-opened`.
 |---|---|
 | `kustomization.yaml` | `serviceaccounts.yaml` + [`../../provisioner`](../../provisioner); the provisioner on the mainland pool, pulling from ACR |
 | `serviceaccounts.yaml` | `fleet-user` · `fleet-job` (no token) · `fleet-ops` + its read-only Role (the same specs fleet-workers already holds) |
+| `storageclass.yaml` | `fleet-workers-essd-pl0-retain`: the people's home disks (encrypted ESSD PL0, `WaitForFirstConsumer`, `Retain`) |
 | `template.json.tmpl` | the provisioner's template for `ack-sz`. It is not a kustomize resource: step 3 fills it and makes ConfigMap `fleet-provisioner` from it |
 
 What the template asks for: the managed-node image by digest, the hub, the
-StorageClass `fleet-workers-essd-retain` (encrypted ESSD PL1, `WaitForFirstConsumer`
-so the disk lands in the pool node's zone, `Retain`), the central route (the
+StorageClass `fleet-workers-essd-pl0-retain` (encrypted ESSD PL0, `WaitForFirstConsumer`
+so the disk lands in the pool node's zone, `Retain`; «Release downloads and the
+home disk class» below), the release mirror its updater sidecar takes releases
+from (`pod_update_hub`, the same edge host as the central route), the central route (the
 hub's central credential proxy, «The central route» below), and the CN package mirrors (`cn_mirrors`: npmmirror · node dist ·
 goproxy.cn · the tuna PyPI). There is no GitHub relay, because GitHub answers
 directly from this cluster. Pulls use the ACR plugin's Secret. Each pod requests
@@ -184,6 +187,40 @@ kubectl -n $NS get deploy,pod,pvc -l fleet/role=user -o wide     # on the fleet/
   Claude / Codex start there is refused with one line (`fleet_launch_refused region`).
 - `fleet hub get fleet.clusters` lists `ack-sz`, and the hub's `/nodes` page shows `ack-sz`'s ops link up.
 
+## Release downloads and the home disk class (2026-12-16)
+
+Aliyun cost plan 3.7 / 3.2. Two template keys, each only for what is made after
+the live ConfigMap carries them:
+
+- **`pod_update_hub: https://<edge host>`.** A pod's updater sidecar used to ask
+  `core.tokenman.io` for every release, and in the mainland that name is the TCP
+  Global Accelerator (¥3/GB): a pod moving to a new stable pulled ~330 MB (the
+  Codex binary, ccquota, the tree) across it, and on 12-02 / 12-03 the pods here
+  did that 200 and 435 times (13 GB and 50 GB that day). The sidecar now asks the
+  Shenzhen edge, whose Ingress sends `/v1/fleet/release/` to the release cache
+  (`fleet-release-cache`, new-deploy; the 24haowan monorepo's
+  `doc/k8s-yamls/ccquota/prod/release-cache-workload.yaml`): each artifact crosses
+  once. Everything else the pod does still goes to its hub. The bytes are checked
+  against the image's pinned key either way (docs/dev/MANAGED-LINUX.md
+  `--pod-update-hub`). It needs a provisioner image whose render.py knows the key:
+  an older one refuses the template (`unexpected keyword`), so swap the image
+  (step 1–2) before the ConfigMap (step 3). A pod made before keeps asking the hub
+  until it is laid out again (`roll-user-pod`).
+- **`storage_class: fleet-workers-essd-pl0-retain`** (`storageclass.yaml`, applied
+  with the layer at step 2). A StorageClass's parameters cannot be edited, and
+  Alibaba Cloud lowers no disk's performance level in place, so the PL1 class
+  `fleet-workers-essd-retain` (made by hand, not in this tree) stays for the disks
+  already made from it; a claim keeps its class, and the provisioner never touches
+  an existing claim (`create` answers «exists»).
+
+Rollback, either key alone: put the old value back in the ConfigMap (step 3 with
+the previous template) and restart the provisioner — `pod_update_hub` removed =
+the sidecar asks the hub again, `storage_class: fleet-workers-essd-retain` = new
+disks are PL1 again. A disk made PL0 stays PL0 (it can be raised in place:
+`aliyun ecs ModifyDiskSpec --DiskId <d-…> --PerformanceLevel PL1`). If the edge's
+cache misbehaves, its own one-command rollback (`NGINX_CONF=passthrough.conf`)
+keeps the path and drops the cache.
+
 ## The central route
 
 A pod's local credential proxy sends DeepSeek to `<cred_central>/v1/proxy/deepseek`
@@ -241,7 +278,8 @@ delete only the new objects: `deploy/fleet-provisioner
 svc/fleet-provisioner sa/fleet-provisioner role/fleet-provisioner
 rolebinding/fleet-provisioner cm/fleet-provisioner-nonces pdb/fleet-provisioner` and
 `validatingadmissionpolicy,validatingadmissionpolicybinding fleet-provisioner-template`.
-The StorageClass keeps (`Retain`) every home disk a destroyed pod leaves behind:
+`kubectl delete -f` also deletes the StorageClass `fleet-workers-essd-pl0-retain`; a
+disk made from it is kept either way. The StorageClass keeps (`Retain`) every home disk a destroyed pod leaves behind:
 `kubectl get pv | grep fleet-workers` lists them, and they are deleted by hand.
 
 ## Open

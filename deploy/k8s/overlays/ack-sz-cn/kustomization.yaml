@@ -6,6 +6,7 @@
 #
 #   serviceaccounts.yaml  the accounts render.py's pods run as, and fleet-ops'
 #                         read-only Role
+#   storageclass.yaml     the people's home disks: ESSD PL0, Retain (template.json.tmpl)
 #   ../../provisioner     fleet-provisioner, its Role, nonce book and the
 #                         cluster-wide admission policy (render.py's template)
 #   template.json.tmpl    the provisioner's template (NOT a resource: the README
@@ -31,6 +32,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - serviceaccounts.yaml
+  - storageclass.yaml
   - ../../provisioner
 images:
   - name: fleet-provisioner-image

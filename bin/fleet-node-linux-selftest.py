@@ -1020,8 +1020,27 @@ class LinuxNode(unittest.TestCase):
         # no region gets no such env, byte for byte
         upd = [c for c in ps['initContainers'] if c['name'] == 'pod-update'][0]
         self.assertIn({'name': 'FLEET_EXEC_REGION', 'value': 'cn-codex'}, upd['env'])
+        # its releases come through the Shenzhen edge's release cache (pod_update_hub,
+        # aliyun cost plan 3.7) — the pod's hub stays the identity — and its home disk
+        # is PL0 (cost plan 3.2)
+        self.assertIn({'name': 'FLEET_POD_UPDATE_HUB', 'value': 'https://edge.example.invalid'}, upd['env'])
+        self.assertIn({'name': 'FLEET_HUB_URL', 'value': 'https://core.tokenman.io'}, upd['env'])
+        pvc = [b for m, b in API.sent if m == 'POST' and b['kind'] == 'PersistentVolumeClaim'][0]
+        self.assertEqual(pvc['spec']['storageClassName'], 'fleet-workers-essd-pl0-retain')
         side = r.user_pod_resources(*args, runtime_owner='sidecar', **kw)[2]['spec']['template']['spec']
         self.assertNotIn('FLEET_EXEC_REGION', json.dumps([c for c in side['initContainers'] if c['name'] == 'pod-update']))
+        # no pod_update_hub ⇒ no env, byte for byte; a path, plain http to a public
+        # name, or a pod with no sidecar is refused
+        self.assertNotIn('FLEET_POD_UPDATE_HUB', json.dumps(side))
+        hubbed = r.user_pod_resources(*args, runtime_owner='sidecar', pod_update_hub='https://mirror.example.com:8443',
+                                      **kw)[2]['spec']['template']['spec']
+        self.assertIn({'name': 'FLEET_POD_UPDATE_HUB', 'value': 'https://mirror.example.com:8443'},
+                      [c for c in hubbed['initContainers'] if c['name'] == 'pod-update'][0]['env'])
+        for bad in ('https://mirror.example.com/v1', 'http://mirror.example.com', 'mirror.example.com'):
+            with self.assertRaises(ValueError, msg=bad):
+                r.user_pod_resources(*args, runtime_owner='sidecar', pod_update_hub=bad, **kw)
+        with self.assertRaises(ValueError):
+            r.user_pod_resources(*args, pod_update_hub='https://mirror.example.com', **kw)
         self.assertIn({'name': 'FLEET_CN_MIRRORS', 'value': '1'}, ps['containers'][0]['env'])
         self.assertEqual(ps['containers'][0]['resources']['limits']['memory'], '8Gi')
         # no credential proxy in the cluster any more: the central route is a public
