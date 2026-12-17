@@ -22,6 +22,59 @@ sys.path.insert(0, str(BIN))
 LIB = runpy.run_path(str(BIN / 'fleet_worker_life.py'))
 
 
+
+class McpStatusCache(unittest.TestCase):
+    """BREAK-IT codex-park-probe-churn: Codex answers mcpServerStatus/list by
+    starting every configured MCP server again, so an idle check that asked it
+    every sweep was a CPU burst that read the session as working. One process's
+    all-ready answer is reused for STATUS_TTL while its config is unchanged."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix='mcp-cache-')
+        self.addCleanup(self.tmp.cleanup)
+        p = patch.dict(os.environ, {'XDG_CACHE_HOME': self.tmp.name})
+        p.start(); self.addCleanup(p.stop)
+        self.mcp = runpy.run_path(str(BIN / 'fleet_agent_mcp.py'))
+        self.config = {'svc': {'command': 'node', 'args': ['svc.js']}}
+        self.ready = [{'name': 'svc', 'serverInfo': {'name': 'svc'}, 'tools': {'t': {}}}]
+        self.asked = 0
+
+    def client(self, data=None):
+        test = self
+        class Client:
+            def call(self, method, params):
+                if method == 'config/read': return {'config': {'mcp_servers': test.config}}
+                if method == 'mcpServerStatus/list':
+                    test.asked += 1
+                    return {'data': test.ready if data is None else data}
+                raise AssertionError(method)
+        return Client()
+
+    def test_ready_answer_is_reused_per_process_and_config(self):
+        inv = self.mcp['inventory']
+        for _ in range(3):
+            config, statuses = inv(self.client(), cache_key='unix:///a.sock|101')
+            self.assertIn('svc', statuses)
+        self.assertEqual(self.asked, 1, 'one process, one unchanged config: asked once')
+        inv(self.client(), cache_key='unix:///a.sock|202')
+        self.assertEqual(self.asked, 2, 'another Codex process is asked')
+        self.config = {'svc': {'command': 'node', 'args': ['svc.js', '--new']}}
+        inv(self.client(), cache_key='unix:///a.sock|101')
+        self.assertEqual(self.asked, 3, 'a changed config is asked')
+        inv(self.client())
+        inv(self.client())
+        self.assertEqual(self.asked, 5, 'no key: asked every time, as before')
+
+    def test_not_ready_is_never_cached_and_ttl_expires(self):
+        inv = self.mcp['inventory']
+        inv(self.client(data=[{'name': 'svc', 'runtimeStatus': 'starting'}]), cache_key='k|1')
+        inv(self.client(), cache_key='k|1')
+        self.assertEqual(self.asked, 2, 'a not-ready answer is asked again')
+        with patch.dict(os.environ, {'FLEET_MCP_STATUS_TTL': '0'}):
+            inv(self.client(), cache_key='k|1')
+        self.assertEqual(self.asked, 3, 'past the TTL it is asked again')
+        path = self.mcp['status_cache_path']('k|1')
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
 class CodexBusy(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='codex-busy-')

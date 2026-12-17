@@ -1210,6 +1210,10 @@ def park(fid, why="idle", force=False):
         if w:
             tmux(w["sock"], "set-option", "-w", "-t", w["win"], "@park_refusal",
                  "" if result.get("ok") else str(result.get("why") or "unknown"))
+            # when it was refused: the idle sweep backs off a Codex background
+            # refusal on it (fleet-cleanup-idle.py PARK_BG_RETRY)
+            tmux(w["sock"], "set-option", "-w", "-t", w["win"], "@park_refused_at",
+                 "" if result.get("ok") else str(int(now())))
         return result
 
 

@@ -178,6 +178,9 @@ def done_no_pr_secs():
 WAIT_RESULTS = ("waiting", "blocked")
 
 FID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# seconds between two park attempts on a Codex window refused for a background
+# job (BREAK-IT codex-park-probe-churn)
+PARK_BG_RETRY = int(os.environ.get("FLEET_PARK_BG_RETRY_SECS", "900") or 900)
 
 
 def norm_repo(value):
@@ -1886,6 +1889,20 @@ class Cleaner:
         idle = self.now - max(int(stamp), int(snap.get("@park_watched_at") or 0))
         early = self.mem_tight and not getattr(self, "_park_memory_done", False)
         if (due == 0 and not early) or (idle < due and not early):
+            return False
+        # A Codex window the gate just refused for a background job is not asked
+        # again every sweep: proving it (fleet_worker_life.quiet_processes) asks
+        # Codex for its MCP status, which starts every MCP server once more — a
+        # CPU burst every minute or two that read the session (and its pod) as
+        # working while nobody was there (BREAK-IT codex-park-probe-churn).
+        try:
+            held = self.tm("display-message", "-p", "-t", window,
+                           "#{@cc_agent}\t#{@park_refusal}\t#{@park_refused_at}").strip().split("\t")
+        except (OSError, subprocess.SubprocessError):
+            held = []  # unread: no back-off, the gate decides as before
+        if (len(held) == 3 and held[0] == "codex" and held[1].startswith("bg")
+                and held[2].isdigit() and 0 <= self.now - int(held[2]) < PARK_BG_RETRY):
+            self.why = "park-held:" + held[1]
             return False
         # The session gate proves native idle/background state and exports its
         # timers. busy() is the CLOSE gate: its Loop hold must not veto parking.

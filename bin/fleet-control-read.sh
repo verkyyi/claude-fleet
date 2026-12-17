@@ -50,12 +50,14 @@ key_repo_split() { # <key> → sets krepo (hosted owner/name, or empty) + kbare
 # still working? `looping`: a `done` window whose @loop still holds a round
 # (fleet_loop_mark.status); `bg`: its Claude still owns a Bash-tool shell
 # (`…/shell-snapshots/snapshot-…` in the argv of one of its direct children). A
-# window mid-turn is already `working`, and a Codex agent has no cheap answer (its
-# column stays empty — the hub then knows what it knew before). The answer is the
+# window mid-turn is already `working`. A Codex agent has no cheap answer of its
+# own: its `bg` is the session gate's last word on it — the idle sweep's park was
+# refused for a background job (@park_refusal=bg, re-asked every
+# PARK_BG_RETRY, BREAK-IT codex-park-probe-churn); otherwise its column stays empty. The answer is the
 # join's (the python that ends `workers`): one process for every window, where a
 # python a looping candidate, a python for the pane→Claude walk, a ps reader and
 # an awk used to run.
-WORKERS_BUSY_FMT=$'#{window_id}\037#{pane_pid}\037#{@claude_state}\037#{@loop}\037#{@cc_agent}'
+WORKERS_BUSY_FMT=$'#{window_id}\037#{pane_pid}\037#{@claude_state}\037#{@loop}\037#{@cc_agent}\037#{@park_refusal}'
 # the sentinels the rows carry in `busy=`, `orphanrep=` and `notices=` until the
 # join fills them
 WORKERS_BUSY_MARK=$'\001busy\001'
@@ -123,7 +125,7 @@ workers_snap_v() {
     @norepo @agent_cfg @agent_ver @born @reap_policy @claude_needs_detail @epic @backfill @test_identity @task_line \
     @name_manual @pin @loop @claude_wait @turn_activity_at @session_source @reap_origin @from_fid @ctx_left @ctx_pct \
     @ctx_est @ctx_band @ctx_ts @model @effort @agent_status @reap_why @session_origin @mod_accept @codex_identity \
-    @fleet_role @park_saved_mb @park_wrap_ver @park_since @park_why @park_start \
+    @fleet_role @park_saved_mb @park_wrap_ver @park_since @park_why @park_start @park_refusal \
     || { WORKERS_SNAP_WHY=field; return 1; }
   local _R='' _C='' _X='' _B='' _P=''
   for _r in ${FLEET_SNAP_ROWS[@]+"${FLEET_SNAP_ROWS[@]}"}; do
@@ -166,7 +168,7 @@ workers_snap_v() {
     ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_parked]}" || _X+='1'
     _X+=:; ! fleet_state_true "${FLEET_SNAP_ROW[_fsc_codex_identity]}" || _X+='1'
     _X+=$'\n'
-    _B+="B:$_w$_u${FLEET_SNAP_ROW[_fsc_pane_pid]}$_u${FLEET_SNAP_ROW[_fsc_claude_state]}$_u${FLEET_SNAP_ROW[_fsc_loop]}$_u$_ag"$'\n'
+    _B+="B:$_w$_u${FLEET_SNAP_ROW[_fsc_pane_pid]}$_u${FLEET_SNAP_ROW[_fsc_claude_state]}$_u${FLEET_SNAP_ROW[_fsc_loop]}$_u$_ag$_u${FLEET_SNAP_ROW[_fsc_park_refusal]}"$'\n'
     _P+="P:$_w$_u${FLEET_SNAP_ROW[_fsc_pane_pid]}$_u${FLEET_SNAP_ROW[_fsc_fleet_role]}$_u$_nm$_u${FLEET_SNAP_ROW[_fsc_parked]}$_u${FLEET_SNAP_ROW[_fsc_park_saved_mb]}$_u${FLEET_SNAP_ROW[_fsc_park_wrap_ver]}$_u${FLEET_SNAP_ROW[_fsc_park_since]}$_u${FLEET_SNAP_ROW[_fsc_fleet_id]}$_u${FLEET_SNAP_ROW[_fsc_park_why]}$_u${FLEET_SNAP_ROW[_fsc_park_held]}$_u${FLEET_SNAP_ROW[_fsc_park_start]}"$'\n'
   done
   _o=$_R$_C$_X$_B$_P
@@ -679,8 +681,13 @@ except Exception:
 # that fails says nothing for any window, as the two commands it replaces did.
 busy, cands = {}, []
 for raw in os.environ["BUSY_FACTS"].split("\n"):
-    wid, ppid, st, loop, agent = (raw.split("\x1f", 4) + [""] * 4)[:5]
-    if not wid or st in ("working", "looping", "waking"):
+    wid, ppid, st, loop, agent, refusal = (raw.split("\x1f", 5) + [""] * 5)[:6]
+    if not wid or st in ("working", "waking"):
+        continue
+    if agent == "codex" and refusal == "bg":
+        busy.setdefault(wid, "bg")
+        continue
+    if st == "looping":
         continue
     if st == "done" and loop:
         try:
