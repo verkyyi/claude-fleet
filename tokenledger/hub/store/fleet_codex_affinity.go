@@ -29,18 +29,36 @@ func (s *Store) RecordCodexAffinity(worker string, refs []string, a CodexAffinit
 	if len(refs) == 0 {
 		return nil
 	}
-	args := make([]any, 0, len(refs)*7)
-	for _, ref := range refs {
-		args = append(args, worker, ref, a.Owner, a.Account, a.CredentialID, a.AccountKey, now.Add(30*24*time.Hour).UTC().Format(sessRFC))
+	// In batches inside one transaction: a single statement with every
+	// reference (up to credproxy.MaxCodexReferences × 7 placeholders) binds in
+	// quadratic time on the embedded SQLite driver — seconds for a full set.
+	tx, err := s.write.Begin()
+	if err != nil {
+		return err
 	}
-	_, err := s.write.Exec(`INSERT INTO fleet_codex_affinity (worker_id,reference,owner,account,credential_id,account_key,expires_at) VALUES `+
-		strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?),", len(refs)), ",")+` ON CONFLICT (worker_id,reference) DO UPDATE SET
+	defer func() { _ = tx.Rollback() }()
+	expires := now.Add(30 * 24 * time.Hour).UTC().Format(sessRFC)
+	for len(refs) > 0 {
+		n := min(len(refs), codexAffinityBatch)
+		args := make([]any, 0, n*7)
+		for _, ref := range refs[:n] {
+			args = append(args, worker, ref, a.Owner, a.Account, a.CredentialID, a.AccountKey, expires)
+		}
+		refs = refs[n:]
+		if _, err := tx.Exec(`INSERT INTO fleet_codex_affinity (worker_id,reference,owner,account,credential_id,account_key,expires_at) VALUES `+
+			strings.TrimSuffix(strings.Repeat("(?,?,?,?,?,?,?),", n), ",")+` ON CONFLICT (worker_id,reference) DO UPDATE SET
  ambiguous=CASE WHEN fleet_codex_affinity.credential_id=excluded.credential_id AND fleet_codex_affinity.owner=excluded.owner AND fleet_codex_affinity.account_key=excluded.account_key
- THEN fleet_codex_affinity.ambiguous ELSE 1 END, expires_at=excluded.expires_at`, args...)
+ THEN fleet_codex_affinity.ambiguous ELSE 1 END, expires_at=excluded.expires_at`, args...); err != nil {
+			return err
+		}
+	}
 	// Keep expired identities as tombstones: deleting one would let a reused
 	// provider reference become silently associated with a different account.
-	return err
+	return tx.Commit()
 }
+
+// codexAffinityBatch is how many references one statement carries.
+const codexAffinityBatch = 256
 
 func (s *Store) CodexAffinityFor(worker string, refs []string, now time.Time) (CodexAffinity, error) {
 	refs = uniqueAffinityReferences(refs)
@@ -48,42 +66,58 @@ func (s *Store) CodexAffinityFor(worker string, refs []string, now time.Time) (C
 	if len(refs) == 0 {
 		return result, corestore.ErrUnknownReference
 	}
-	args := make([]any, 0, len(refs)+1)
-	args = append(args, worker)
-	for _, ref := range refs {
-		args = append(args, ref)
+	count := 0
+	for rest := refs; len(rest) > 0; {
+		n := min(len(rest), codexAffinityBatch)
+		args := make([]any, 0, n+1)
+		args = append(args, worker)
+		for _, ref := range rest[:n] {
+			args = append(args, ref)
+		}
+		rest = rest[n:]
+		if err := s.codexAffinityRows(args, n, now, &result, &count); err != nil {
+			return result, err
+		}
 	}
+	if count != len(refs) {
+		return result, corestore.ErrUnknownReference
+	}
+	return result, nil
+}
+
+// codexAffinityRows folds one batch of references into result: every one
+// live, none ambiguous, all one account.
+func (s *Store) codexAffinityRows(args []any, n int, now time.Time, result *CodexAffinity, count *int) error {
 	rows, err := s.write.Query(`SELECT owner,account,credential_id,account_key,ambiguous,expires_at FROM fleet_codex_affinity WHERE worker_id=? AND reference IN (`+
-		strings.TrimSuffix(strings.Repeat("?,", len(refs)), ",")+")", args...)
+		strings.TrimSuffix(strings.Repeat("?,", n), ",")+")", args...)
 	if err != nil {
-		return result, fmt.Errorf("reference_store_unavailable")
+		return fmt.Errorf("reference_store_unavailable")
 	}
 	defer rows.Close()
-	count := 0
 	for rows.Next() {
 		var a CodexAffinity
 		var ambiguous int
 		var expiry string
 		if err := rows.Scan(&a.Owner, &a.Account, &a.CredentialID, &a.AccountKey, &ambiguous, &expiry); err != nil {
-			return result, fmt.Errorf("reference_store_unavailable")
+			return fmt.Errorf("reference_store_unavailable")
 		}
 		until, err := time.Parse(time.RFC3339, expiry)
 		if err != nil || !until.After(now) {
-			return result, corestore.ErrExpiredReference
+			return corestore.ErrExpiredReference
 		}
 		if ambiguous != 0 {
-			return result, corestore.ErrAmbiguousReference
+			return corestore.ErrAmbiguousReference
 		}
-		if count > 0 && (a.Owner != result.Owner || a.CredentialID != result.CredentialID || a.AccountKey != result.AccountKey) {
-			return result, corestore.ErrMixedAccounts
+		if *count > 0 && (a.Owner != result.Owner || a.CredentialID != result.CredentialID || a.AccountKey != result.AccountKey) {
+			return corestore.ErrMixedAccounts
 		}
-		result = a
-		count++
+		*result = a
+		*count++
 	}
-	if rows.Err() != nil || count != len(refs) {
-		return result, corestore.ErrUnknownReference
+	if rows.Err() != nil {
+		return corestore.ErrUnknownReference
 	}
-	return result, nil
+	return nil
 }
 
 func uniqueAffinityReferences(refs []string) []string {
