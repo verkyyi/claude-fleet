@@ -136,6 +136,10 @@ jobs:
         id: ackco
         if: runner.environment != 'github-hosted' && vars.FLEET_TRAIN_GIT_MIRROR != ''
         continue-on-error: true
+        # the job's default working-directory (tokenledger/) does not exist before the
+        # checkout: without this the step cannot even start and every PR falls back to
+        # actions/checkout straight from GitHub
+        working-directory: ${{ github.workspace }}
         env:
           MIRROR: ${{ vars.FLEET_TRAIN_GIT_MIRROR }}
           SHA: ${{ github.sha }}
@@ -246,6 +250,10 @@ jobs:
         id: ackco
         if: runner.environment != 'github-hosted' && vars.FLEET_TRAIN_GIT_MIRROR != ''
         continue-on-error: true
+        # the job's default working-directory (tokenledger/) does not exist before the
+        # checkout: without this the step cannot even start and every PR falls back to
+        # actions/checkout straight from GitHub
+        working-directory: ${{ github.workspace }}
         env:
           MIRROR: ${{ vars.FLEET_TRAIN_GIT_MIRROR }}
           SHA: ${{ github.sha }}
@@ -673,6 +681,10 @@ jobs:
         id: ackco
         if: runner.environment != 'github-hosted' && vars.FLEET_TRAIN_GIT_MIRROR != ''
         continue-on-error: true
+        # the job's default working-directory (tokenledger/) does not exist before the
+        # checkout: without this the step cannot even start and every PR falls back to
+        # actions/checkout straight from GitHub
+        working-directory: ${{ github.workspace }}
         env:
           MIRROR: ${{ vars.FLEET_TRAIN_GIT_MIRROR }}
           SHA: ${{ github.sha }}
