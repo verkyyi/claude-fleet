@@ -872,7 +872,7 @@ per release). The sidecar is unchanged; the hub's answer is
   before ones with work running, pods on no known node last. A pod asleep or
   waking is answered B at once and takes no slot (it starts anyway).
 - **Never mid-work** (BREAK-IT `pod-switched-mid-task`). A pod whose activity
-  reads working — a session mid-turn or running a background job, a person's
+  reads working — a session mid-turn, a person's
   input within `fleet.pod_active_input_minutes` (default 15), the hub's
   inventory naming live work, or a heard pod that sends no census (unless its
   inventory holds no agent session at all) — is admitted neither as canary nor
@@ -886,7 +886,12 @@ per release). The sidecar is unchanged; the hub's answer is
   the newest window `@park_input_at`, stamped when a person's message is handed
   to a session (`fleet_session_gate.py say`). A session counted working only
   because a person's client shows its window (`idle_reasons.watched`) is not a
-  turn. A pod on a release from before `last_input` is read as before: any
+  turn. Nor is one counted only for a background job beside an ended turn
+  (`idle_reasons.background`, e.g. a Codex background terminal left open):
+  the switch keeps the container, tmux and every session's processes, so the
+  job runs on (BREAK-IT `pod-held-by-background-job`); sleep still counts it,
+  since scaling to 0 would kill it. A 只协调 login (`compute_off`) runs no
+  session and sends no census; it no longer blanks its machine's census. A pod on a release from before `last_input` is read as before: any
   attached person is work. The canary is a pod not working, one nobody is
   attached to first.
   What a switch does to a person attached: the container, its tmux server and

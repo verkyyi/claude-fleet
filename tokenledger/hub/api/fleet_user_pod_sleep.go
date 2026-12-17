@@ -102,6 +102,11 @@ type podActivity struct {
 	// Watched: of Working, the sessions counted only because a person's
 	// client is on their window (park_metrics.idle_reasons["watched"]).
 	Watched int
+	// Background: of Working, the sessions counted only because a background
+	// job runs beside an ended turn (idle_reasons["background"]). Work for
+	// sleep (scaling to 0 kills it), not for the pod channel: a switch keeps
+	// the container, tmux and every session's processes.
+	Background int
 	// LastInput: a person's newest input to the pod (park_metrics.last_input;
 	// the zero time = known, none yet); nil = a census from before it.
 	LastInput *time.Time
@@ -236,6 +241,7 @@ func (a *podActivity) census(p *control.ParkMetrics) {
 	}
 	a.Working, a.Idle, a.Viewers = p.SessionsWorking, p.SessionsIdle, p.Viewers
 	a.Watched = p.IdleReasons["watched"]
+	a.Background = p.IdleReasons["background"]
 	if p.LastInput != nil {
 		var at time.Time // 0: known, no input yet
 		if v := *p.LastInput; v > 0 && !math.IsInf(v, 0) && !math.IsNaN(v) {

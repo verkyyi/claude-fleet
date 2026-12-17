@@ -669,8 +669,10 @@ func TestPodChannelStandInForSlowCanary(t *testing.T) {
 func tp(t time.Time) *time.Time { return &t }
 
 // BREAK-IT pod-held-by-idle-viewer (operator 2026-12-14): working is a turn in
-// flight, a background job or a person's input within the window — never a
-// person merely attached. A census from before last_input reads as before.
+// flight or a person's input within the window — never a person merely
+// attached, and never a background job beside an ended turn alone (BREAK-IT
+// pod-held-by-background-job: a switch keeps the job running). A census from
+// before last_input reads as before.
 func TestPodActWorkingInputNotAttachment(t *testing.T) {
 	now := time.Now()
 	win := 15 * time.Minute
@@ -686,6 +688,10 @@ func TestPodActWorkingInputNotAttachment(t *testing.T) {
 		{"recent input, nobody attached any more", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(0), LastInput: tp(now.Add(-time.Minute))}, true},
 		{"input just past the window", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(1), LastInput: tp(now.Add(-16 * time.Minute))}, false},
 		{"mid-turn session, nobody attached", podActivity{Online: true, At: now, Working: ip(1), Idle: ip(0), Viewers: ip(0), LastInput: tp(time.Time{})}, true},
+		{"only a background job beside an ended turn", podActivity{Online: true, At: now, Working: ip(1), Idle: ip(1), Viewers: ip(0), Background: 1, LastInput: tp(now.Add(-10 * time.Hour))}, false},
+		{"background jobs and a watched session, no turn", podActivity{Online: true, At: now, Working: ip(3), Idle: ip(0), Viewers: ip(1), Watched: 1, Background: 2, LastInput: tp(time.Time{})}, false},
+		{"mid-turn session beside a background job", podActivity{Online: true, At: now, Working: ip(2), Idle: ip(0), Viewers: ip(0), Background: 1, LastInput: tp(time.Time{})}, true},
+		{"background job, recent input", podActivity{Online: true, At: now, Working: ip(1), Idle: ip(0), Viewers: ip(1), Background: 1, LastInput: tp(now.Add(-time.Minute))}, true},
 		{"mid-turn session beside a watched one", podActivity{Online: true, At: now, Working: ip(2), Idle: ip(0), Viewers: ip(1), Watched: 1, LastInput: tp(time.Time{})}, true},
 		{"old census: viewer, no last_input", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1), Viewers: ip(1)}, true},
 		{"old census: viewers unknown", podActivity{Online: true, At: now, Working: ip(0), Idle: ip(1)}, true},
@@ -714,8 +720,8 @@ func TestPodActivityCensusLastInput(t *testing.T) {
 	}
 	w, i, v := 1, 0, 2
 	at := 1797000000.5
-	a.census(&control.ParkMetrics{SessionsWorking: &w, SessionsIdle: &i, Viewers: &v, IdleReasons: map[string]int{"watched": 1}, LastInput: &at})
-	if a.Watched != 1 || a.LastInput == nil || a.LastInput.Unix() != 1797000000 || *a.Viewers != 2 {
+	a.census(&control.ParkMetrics{SessionsWorking: &w, SessionsIdle: &i, Viewers: &v, IdleReasons: map[string]int{"watched": 1, "background": 2}, LastInput: &at})
+	if a.Watched != 1 || a.Background != 2 || a.LastInput == nil || a.LastInput.Unix() != 1797000000 || *a.Viewers != 2 {
 		t.Fatalf("census %+v", a)
 	}
 	zero := 0.0
