@@ -255,6 +255,7 @@
 0.1 credgate-remote-svc-mint
 1.6 credgate-remote-train-reverts
 0.1 credgate-replay-restart
+6.0 credgate-resolve-body-cap
 0.0 credgate-runner-turn-unavailable
 0.1 credgate-shared-refused-unbounded
 0.1 credgate-unknown-key-flood

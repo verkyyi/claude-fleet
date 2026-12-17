@@ -270,6 +270,10 @@
 #                                                   cred_remote.go; a core process + a hub (api TestCredgateE2E)
 #   credgate-claim-replay                           tokenledger/hub/credgate/server server.go (gate: key → scope →
 #                                                   claims → replay), claims.go (Replay, RequestHash); go test
+#   credgate-resolve-body-cap                       tokenledger/hub/credgate/server server.go (proxyBodyMax,
+#                                                   readJSONMax), hub/api fleet_credproxy.go (readOptionalJSONMax),
+#                                                   shared/credproxy continuation.go (ResolveBodyMax,
+#                                                   MaxCodexReferences); go test
 #   credgate-key-revoked                            tokenledger/hub/credgate caller.go (KeyAuth, CallerKeyTTL),
 #                                                   remote.go (a refusal is Unavailable); go test
 #   credgate-refresh-via-node-remote                tokenledger/hub/cmd/ccquota credgate.go (credgateRefreshCheck,
@@ -3560,6 +3564,23 @@ drill_credgate_claim_replay() {
     || { WHY="no TestClaimReplay in the core's server tests"; return 1; }
   credgate_go '同一请求原样重放 → 401 claims_replay、只执行一次；挪到别的路由 / 换请求体 → 401；拒绝里不回显密钥与声明（go test）' \
     '^(TestClaimReplay|TestDenyMatrix)$' ./hub/credgate/server || return 1
+  SECS=$(since "$t0")
+}
+
+# ---- credgate-resolve-body-cap: a long Codex session's resolve carries up to
+# MaxCodexReferences continuation references (≈ 275 KiB); a resolve bound under
+# that answers 413 code body on every request, the proxy says «misconfigured»
+# and no retry helps (XK5S, 2026-12-17). Both readers take ResolveBodyMax.
+drill_credgate_resolve_body_cap() {
+  CAP=180; local t0
+  t0=$(now)
+  credgate_has credgate/server/server.go 'return credproxy.ResolveBodyMax' "the core's resolve callback is held to the 64 KiB proxy bound" || return 1
+  credgate_has credgate/server/server.go 'readJSONMax(r, &req, credproxy.ResolveBodyMax)' "the core's resolve handler truncates its body at 64 KiB" || return 1
+  credgate_has api/fleet_credproxy.go 'readOptionalJSONMax(r, &req, credproxy.ResolveBodyMax)' "the hub's embedded resolve truncates its body at 64 KiB" || return 1
+  grep -q '^func TestProxyResolveFullCodexRoute(' "$ROOT/tokenledger/hub/credgate/server/affinity_body_test.go" 2>/dev/null \
+    || { WHY="no TestProxyResolveFullCodexRoute in the core's server tests"; return 1; }
+  credgate_go '4096 条引用的 Codex resolve / record：中心代理签名直打核心、经 hub 内嵌路由都收下、解析到同一订阅；别的回调仍 64 KiB，resolve 仍有上限（go test）' \
+    '^(TestProxyResolveFullCodexRoute|TestCredProxyResolveFullCodexRoute|TestResolveBodyMaxHoldsFullRoute)$' ./hub/credgate/server ./hub/api ./shared/credproxy || return 1
   SECS=$(since "$t0")
 }
 

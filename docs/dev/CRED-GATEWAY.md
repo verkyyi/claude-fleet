@@ -654,7 +654,7 @@ hub 自己的对外路由（`/v1/node/credentials`、`/v1/fleet/session-cred` �
 
 - `CCQUOTA_CREDPROXY_HUB_URL` 指向核心，`CCQUOTA_FLEET_CREDPROXY_TOKEN` 换成核心的 `proxy` key。
 - **代理是窄调用方**（⑤a）：`caller add --id credproxy --scopes proxy --public-key <公钥>`，不给主体、不要全范围。这把 key 在 `/v1/gw/` 上一条也调不到（403），只开四条回调。
-- **四条回调和 `/v1/gw/` 过同样的四道关**：key → scope（`proxy`）→ 声明（代理用 `CCQUOTA_CREDPROXY_CLAIMS_KEY` 签，`iss` = 它的调用方 id（`_CALLER`），`aud` = 核心的 id（`_CORE_ID`），`act: proxy`，`bh` 绑方法、路径和请求体，寿命 60 秒）→ 重放。请求体上限 64 KiB（超了 413）。签名的代码在 `shared/credproxy/coreclaims.go`（这个模块引不到 hub 的，几行重写一遍，`TestProxySignerInterop` 让核心用它签的声明去打）。
+- **四条回调和 `/v1/gw/` 过同样的四道关**：key → scope（`proxy`）→ 声明（代理用 `CCQUOTA_CREDPROXY_CLAIMS_KEY` 签，`iss` = 它的调用方 id（`_CALLER`），`aud` = 核心的 id（`_CORE_ID`），`act: proxy`，`bh` 绑方法、路径和请求体，寿命 60 秒）→ 重放。请求体上限 64 KiB（超了 413）；resolve 一条是 `credproxy.ResolveBodyMax`（1 MiB）——它带着 Codex 会话的续接引用，最多 `MaxCodexReferences` 4096 条（≈ 275 KiB），hub 内嵌的同名路由读同一个上限（XK5S，BREAK-IT `credgate-resolve-body-cap`）。签名的代码在 `shared/credproxy/coreclaims.go`（这个模块引不到 hub 的，几行重写一遍，`TestProxySignerInterop` 让核心用它签的声明去打）。
 - **指向 hub 时什么都不变**：三个变量不设就不签，回调只带 bearer，和今天逐字节一样（`TestCoreSignerOffByDefault`）。
 - 核心不在时，代理照今天的约定用缓存撑过去（`STALE` 15 分钟），撑不过就答 503。
 - `session_pub` 由核心在 resolve 回答里给。
