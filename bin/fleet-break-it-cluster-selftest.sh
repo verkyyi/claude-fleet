@@ -66,6 +66,8 @@
 #   pod-held-by-idle-viewer  tokenledger/hub/api/fleet_pod_channel.go (podActWorking, pickCanary) +
 #                            fleet_user_pod_sleep.go (census) + shared/control/park_metrics.go (LastInput) +
 #                            bin/fleet_control.py (pod_people) + bin/fleet_session_gate.py (@park_input_at) (2026-12-14)
+#   pod-held-by-background-job tokenledger/hub/api/fleet_pod_channel.go (podActWorking) +
+#                            fleet_user_pod_sleep.go (census Background) + nodes.go (compute_off census) (2026-12-17)
 #   job-sees-keys            extras/managed-node/render.py (job_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet-job-runner.sh + deploy/k8s/fleet-workers/networkpolicy.yaml +
 #                            tokenledger/hub/api/fleet_jobs.go
@@ -1754,6 +1756,28 @@ drill_pod_held_by_idle_viewer() {
   go_half '^Test(PodActWorkingInputNotAttachment|PodChannelIdleViewerAdmitted|PodChannelCanaryPrefersUnattached|PodActivityCensusLastInput|PodChannelActiveInputSetting)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 光连着不算干活、最近输入算、旧普查有人连着照旧算、没普查算 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="个人 pod 只因有人连着（没人动）就一直 held: working 换不了版：现在只认会话在跑、后台任务、最近 15 分钟的输入；${podhalf}；${gohalf}"
+}
+
+# pod-held-by-background-job (2026-12-17): two ACK pods nobody had typed into
+# for 10+ hours read «held: working» — one only for Codex background terminals
+# left open beside ended turns (idle_reasons.background), one because a 只协调
+# login beside the working one sent no census and blanked the machine's. The
+# switch keeps every session's processes, so a background job no longer holds
+# it (sleep still counts it); a compute_off login no longer blanks the census.
+drill_pod_held_by_background_job() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  grep -q 'if \*a.Working-a.Watched-a.Background > 0 {' "$ROOT/tokenledger/hub/api/fleet_pod_channel.go" \
+    || { WHY="the pod channel reads a background job beside an ended turn as work again"; return 1; }
+  grep -q 'if !v.ComputeOff {' "$ROOT/tokenledger/hub/api/nodes.go" \
+    || { WHY="a compute_off login's missing census blanks its machine's again"; return 1; }
+  grep -q '^func TestMachineParkCensusIgnoresComputeOffLogin(' "$ROOT/tokenledger/hub/api/park_metrics_test.go" 2>/dev/null \
+    || { WHY="the hub half's test TestMachineParkCensusIgnoresComputeOffLogin is gone"; return 1; }
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑"
+  go_half '^Test(PodActWorkingInputNotAttachment|PodActivityCensusLastInput|MachineParkCensusIgnoresComputeOffLogin|MachineParkCensusAllLogins)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 只有后台任务不算干活、有一轮在跑照算、只协调的登录不清空普查、跑会话的登录不报普查照旧清空 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="个人 pod 只因留着的后台终端、或旁边一个只协调的登录，就一直 held: working 换不了版：后台任务不再挡换版（换版留着进程），只协调的登录不再清空普查；${gohalf}"
 }
 
 # mirror-private-unlisted (#4002): an internal repo's in-cluster mirror speaks
