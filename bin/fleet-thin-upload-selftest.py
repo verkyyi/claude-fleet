@@ -421,7 +421,19 @@ class Receiver(unittest.TestCase):
             attached[0] = True
             book['views'] = {'v': {'taken': 'taken'}}
             with self.assertRaises(ValueError): self.mod.target(self.up, h)
-            book.clear(); row['upload_target'] = 'replacement'
+            book.clear()
+            # the agent in the picked pane restarted (a resume: new launcher, new
+            # session): the paste goes to the agent now in view, pinned to it
+            restarted = '@1|' + wid.split('/')[1] + '||%1|42|77|session2||python|0'
+            with patch.object(self.mod, 'run', return_value=restarted), patch.object(self.mod, 'identity', return_value=restarted):
+                self.assertEqual(self.mod.target(self.up, h)['destination'], restarted)
+                with self.assertRaises(ValueError): self.mod.target(self.up, dict(h, identity=good))
+            for other in ('@2|' + wid.split('/')[1] + '||%1|42|43|session||python|0',
+                          '@1|' + wid.split('/')[1] + '||%9|42|43|session||python|0',
+                          '@1|' + wid.split('/')[1] + '||%1|42|43|session||python|1'):
+                with patch.object(self.mod, 'run', return_value=other):
+                    with self.assertRaises(ValueError): self.mod.target(self.up, h)
+            row['upload_target'] = 'replacement'
             with self.assertRaises(ValueError): self.mod.target(self.up, h)
 
     def test_identity_ignores_ps_column_padding(self):

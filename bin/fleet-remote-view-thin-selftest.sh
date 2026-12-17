@@ -638,6 +638,11 @@ waitfor 5 sh -c "tr '\033\007' '<>' < '$WORK/osc.oscx' 2>/dev/null | grep -qF '<
 tn select-window -t "=$(vs devx1):$W7"
 waitfor 5 sh -c "[ \"\$(tr '\033\007' '<>' < '$WORK/osc.oscx' 2>/dev/null | grep -o 'w=$U/fid-7;' | wc -l | tr -d ' ')\" -ge 2 ]" \
   || st_miss "X: …and the next switch too" "$(osc oscx | grep -o '7502;cur[^>]*' | tail -n 3)"
+# past the relay's 5 s read: a timeout is no end (macOS /bin/bash 3.2 says 1 for it)
+sleep 7
+tn select-window -t "=$(vs devx1):$OW"
+waitfor 5 sh -c "[ \"\$(tr '\033\007' '<>' < '$WORK/osc.oscx' 2>/dev/null | grep -o 'w=$U/fid-orch;' | wc -l | tr -d ' ')\" -ge 2 ]" \
+  || st_miss "X: …and a switch long after the attach (the relay outlives its read timeout)" "$(osc oscx | grep -o '7502;cur[^>]*' | tail -n 3)"
 sleep 0.5
 st_hasnt "X: the pane whose pty client_tty named got no OSC" "$(tr '\033\007' '<>' < "$WORK/pane.w8" 2>/dev/null)" "7502"
 tn detach-client -s "$(vs devx1)" 2>/dev/null
@@ -663,6 +668,26 @@ waitfor 5 sh -c "[ \"\$(tr '\033\007' '<>' < '$WORK/osc.oscy' 2>/dev/null | grep
 tn pipe-pane -t "$W8" 2>/dev/null
 for w in oscx oscy; do tt kill-window -t "=$TL:$w" 2>/dev/null; done
 tn select-window -t "=$RS:home"
+
+# X2. the relay itself under every bash here — macOS's /bin/bash 3.2 included,
+#     whose `read -t` timeout is status 1, not >128 (the relay used to end on it
+#     5 s after each attach on a Mac home, and every later switch's OSC was lost)
+RELAY_FN=$(sed -n '/^rv_osc_relay() {/,/^}/p' "$BIN/fleet-remote-view.sh")
+for B in /bin/bash "$(command -v bash)"; do
+  [ -x "$B" ] || continue
+  R2="$WORK/relay2.$$"; rm -f "$R2.fifo" "$R2.out"; mkfifo -m 600 "$R2.fifo"; : > "$R2.out"
+  sleep 300 & HOLD=$!
+  "$B" -c "$RELAY_FN"'
+rv_osc_relay "$1" "$2" "$3"' relay "$R2.fifo" "$R2.out" "$HOLD" </dev/null >/dev/null 2>&1 &
+  RP=$!
+  sleep 7
+  st_eq "X2: ($("$B" -c 'echo $BASH_VERSION' | cut -d. -f1-2)) the relay is still there past its read timeout" "yes" "$(kill -0 "$RP" 2>/dev/null && echo yes)"
+  printf '\033]7502;cur;token=t2;w=x\007\n' 1<>"$R2.fifo"
+  waitfor 3 sh -c "grep -q 'token=t2' '$R2.out'" || st_miss "X2: ($B) a line after the timeout reaches the tty"
+  kill "$HOLD" 2>/dev/null; wait "$HOLD" 2>/dev/null
+  waitfor 8 sh -c "! kill -0 $RP 2>/dev/null" || st_miss "X2: ($B) the relay goes with its attach"
+  kill "$RP" 2>/dev/null; wait "$RP" 2>/dev/null; rm -f "$R2.fifo" "$R2.out"
+done
 
 # ============================================================================
 # R. a restore under way (issue #3511): the home's tmux was restarted, the fleet is

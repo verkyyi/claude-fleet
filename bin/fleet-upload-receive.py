@@ -24,6 +24,7 @@ import time
 BIN = Path(__file__).resolve().parent
 LIMIT = 100 << 20
 FMT = '#{window_id}|#{@fleet_id}|#{@peer_cur}|#{pane_id}|#{pane_pid}|#{@cc_launcher_pid}|#{@cc_session_id}|#{@codex_session_id}|#{pane_current_command}|#{pane_dead}'
+SELECTION = 4  # window_id|@fleet_id|@peer_cur|pane_id: FMT's fields the person picked
 ID = re.compile(r'^[0-9a-fA-F-]{36}/[0-9a-fA-F-]{36}$')
 
 
@@ -117,7 +118,15 @@ def target(up, h):
     sess = row['sess']
     snap = run([leases.tmux_bin(), '-L', sess, 'display-message', '-p',
                 '-t', '=%s@view-%s:' % (sess, h['view']), FMT])
-    if snap != row.get('upload_target') or snap.endswith('|1'):
+    # What the person picked is the window and its pane (window_id|@fleet_id|
+    # @peer_cur|pane_id). The agent in it may restart under their eyes — a resume,
+    # a wake, a failover, a model switch — and what they paste then goes to the
+    # agent they now see; only a transfer already under way is pinned to the
+    # launch it started with (`identity` below and commit). Bound to the whole
+    # snapshot, every paste after such a restart was refused until the person
+    # switched away and back (「无法确认附件目标」 on long Codex sessions).
+    picked = (row.get('upload_target') or '').split('|')
+    if snap.split('|')[:SELECTION] != picked[:SELECTION] or len(picked) != 10 or snap.endswith('|1'):
         raise ValueError('pane or agent changed')
     parts = snap.split('|')
     if len(parts) != 10:

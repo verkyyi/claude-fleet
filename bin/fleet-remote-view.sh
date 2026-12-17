@@ -706,17 +706,25 @@ rv_browser_cleanup() {
 # read-write (never an EOF, a writer never blocks) and goes when the attach does
 # (killed at its end; a SIGKILLed attach is seen within 5 s) or when its FIFO is
 # no longer the one at that path (a newer attach of the same view made its own).
+# A read that times out is NOT an end: bash 4+ says so with a status over 128, but
+# macOS's /bin/bash 3.2 says 1, as for any failure — read as an end, the relay on
+# a Mac home went 5 s after each attach, its FIFO stayed with no reader, and every
+# later switch's `cur` was lost: the thin loop kept the first selection's
+# generation and refused every paste after a switch (「无法确认附件目标」). Held
+# read-write the FIFO never gives an EOF, so a failed read only ever means «look
+# again»; one that fails at once waits a second, never spins.
 rv_osc_relay() {
-  local line rc ino
+  local line ino t0
   exec 3<>"$1" || return 0
   ino=$(ls -di "$1" 2>/dev/null | awk '{ print $1 }')
   while :; do
+    t0=$SECONDS
     if IFS= read -r -t 5 line <&3; then
       case "$line" in $'\033]7502;'*$'\007') printf '%s' "$line" 2>/dev/null > "$2" ;; esac
     else
-      rc=$?; [ "$rc" -gt 128 ] || return 0
       kill -0 "$3" 2>/dev/null || return 0
       [ "$(ls -di "$1" 2>/dev/null | awk '{ print $1 }')" = "$ino" ] || return 0
+      [ "$SECONDS" -ne "$t0" ] || sleep 1
     fi
   done
 }
