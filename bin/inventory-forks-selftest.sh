@@ -102,7 +102,7 @@ so @8 @raw 1 @repo acme/app @worktree "$WORK/main-scratch-8" @claude_state worki
       @born 1759000008 @epic 'acme/app#30' @task_line 'not the batch title'
 so @9 @raw 1 @repo acme/app @worktree "$WORK/main-scratch-9" @claude_state 'done' @fleet_id "${F}9" \
       @born 1759000009 @cc_agent codex @codex_identity '{}' @agent_cfg cfg1 @agent_ver v1 @claude_wait bg \
-      @reap_why bg:1759000900 @turn_activity_at 1759000800
+      @reap_why bg:1759000900 @turn_activity_at 1759000800 @park_refusal bg
 so @10 @raw 1 @repo acme/app @worktree "$WORK/main-scratch-10" @claude_state working @fleet_id "${F}a" \
       @born 1759000010 @backfill failed @test_identity 1 @reap_origin probe @session_source agent \
       @from_fid "${F}1"
@@ -157,7 +157,7 @@ cat > "$WORK/golden" <<'GOLDEN'
 @6								acme/app	hub				busy=	born=1759000006	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
 @7	20		WORK/main-issue-20	working				acme/app	issue-20			MINTED	busy=	born=1759000007	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
 @8		1	WORK/main-scratch-8	working				acme/app	epic			aaaaaaaa-0000-0000-0000-000000000008	busy=	born=1759000008	cfg=unknown	title=The batch	reap=	detail=	role=	epic=acme/app#30	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0
-@9		1	WORK/main-scratch-9	done	codex			acme/app	codex-9			aaaaaaaa-0000-0000-0000-000000000009	busy=	born=1759000009	cfg=renew	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=bg:1759000900	origin=	cantalk=1	park={}	loop=0	nativewait=bg	activity=1759000800
+@9		1	WORK/main-scratch-9	done	codex			acme/app	codex-9			aaaaaaaa-0000-0000-0000-000000000009	busy=bg	born=1759000009	cfg=renew	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=bg:1759000900	origin=	cantalk=1	park={}	loop=0	nativewait=bg	activity=1759000800
 @10		1	WORK/main-scratch-10	working				acme/app	probe			aaaaaaaa-0000-0000-0000-00000000000a	busy=	born=1759000010	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=failed	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=1	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0	source=agent	from=aaaaaaaa-0000-0000-0000-000000000001
 @11		1	WORK/main-scratch-11	working				acme/app	ctx			aaaaaaaa-0000-0000-0000-00000000000b	busy=	born=1759000011	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=70	ctxband=	ctxts=	model=	effort=	agentstatus={"state":"working","kind":"","ts":1759000700}	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0	source=schedule
 @12		1	WORK/wt/plain	working				acme/app	plain			aaaaaaaa-0000-0000-0000-00000000000c	busy=	born=1759000012	cfg=unknown	title=	reap=	detail=	role=	epic=	epicstale=	backfill=	ctxleft=	ctxband=	ctxts=	model=	effort=	agentstatus=	test=	orphanrep=	pin=	notices=	reapwhy=	origin=	cantalk=	park={}	loop=0	nativewait=	activity=0

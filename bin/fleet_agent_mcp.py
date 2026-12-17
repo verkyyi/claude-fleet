@@ -27,14 +27,68 @@ def fingerprint(config):
     return hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
 
 
-def inventory(client):
+# How long one Codex process's MCP status answer is reused (BREAK-IT
+# codex-park-probe-churn): mcpServerStatus/list starts every configured MCP
+# server again to answer, so asking it on every idle check was a CPU burst
+# every minute or two that read an idle session as working.
+STATUS_TTL = 900
+
+
+def status_cache_path(key):
+    base = Path(os.environ.get('XDG_CACHE_HOME') or Path.home() / '.cache') / 'claude-fleet' / 'mcp-status'
+    return base / (hashlib.sha256(key.encode()).hexdigest()[:32] + '.json')
+
+
+def cached_statuses(key, digest):
+    try:
+        ttl = float(os.environ.get('FLEET_MCP_STATUS_TTL', STATUS_TTL))
+        got = json.loads(status_cache_path(key).read_text())
+        import time
+        if (got.get('key') == key and got.get('config') == digest
+                and 0 <= time.time() - float(got.get('at', 0)) < ttl and isinstance(got.get('data'), list)):
+            return got['data']
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def store_statuses(key, digest, data):
+    import time
+    path = status_cache_path(key)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = path.with_suffix('.%d.tmp' % os.getpid())
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            json.dump(dict(key=key, config=digest, at=time.time(), data=data), f)
+        tmp.replace(path)
+    except OSError:
+        pass  # no cache: the next check asks again, as before
+
+
+def inventory(client, cache_key=None):
+    """cache_key: one Codex process (its endpoint and pid). With one, a status
+    answer in which every configured server is ready is reused for STATUS_TTL
+    while the effective config is unchanged; anything else is asked again."""
     config = client.call('config/read', {'includeLayers': False})['config'].get('mcp_servers', {})
-    status = client.call('mcpServerStatus/list', {})
-    if (not isinstance(config, dict) or any(not isinstance(c, dict) for c in config.values())
-            or status.get('nextCursor') or not isinstance(status.get('data'), list)
-            or any(not isinstance(s, dict) or not isinstance(s.get('name'), str) for s in status['data'])):
+    if not isinstance(config, dict) or any(not isinstance(c, dict) for c in config.values()):
         raise ValueError(INCOMPLETE)
-    return config, {s['name']: s for s in status['data']}
+    digest = fingerprint(config)
+    data = cached_statuses(cache_key, digest) if cache_key else None
+    if data is None:
+        status = client.call('mcpServerStatus/list', {})
+        if status.get('nextCursor') or not isinstance(status.get('data'), list):
+            raise ValueError(INCOMPLETE)
+        data = status['data']
+        fresh = True
+    else:
+        fresh = False
+    if any(not isinstance(s, dict) or not isinstance(s.get('name'), str) for s in data):
+        raise ValueError(INCOMPLETE)
+    statuses = {s['name']: s for s in data}
+    if fresh and cache_key and all(runtime_ready(statuses.get(name, {})) for name in config):
+        store_statuses(cache_key, digest, data)
+    return config, statuses
 
 
 def claude_layers(argv):

@@ -339,7 +339,7 @@ def quiet_processes(source,config_home=None,background=None,strict=True,remounte
             client=RPC(remote,timeout=rpc_timeout)
             # A measured Codex release only: its MCP children's environment is what
             # shell_exec_argv can account for (issue #4537); Claude's call passes none.
-            try:mcp_pids.update(MCP['classify'](source,MCP['inventory'](client),rows,source['pid'],ARGV['process_argv'],ARGV['process_executable'],env_reader=MCP['shell_exec_reader'](client,ARGV['process_env']),**lenient))
+            try:mcp_pids.update(MCP['classify'](source,MCP['inventory'](client,cache_key=remote+'|'+str(source['pid'])),rows,source['pid'],ARGV['process_argv'],ARGV['process_executable'],env_reader=MCP['shell_exec_reader'](client,ARGV['process_env']),**lenient))
             finally:client.close()
     while pending:
         parent=pending.pop()
@@ -372,7 +372,7 @@ def quiet_processes(source,config_home=None,background=None,strict=True,remounte
                         children=[p for p,(pp,c) in rows.items() if pp==pid and c!='codex-code-mode-host']
                         if children:
                             client=RPC(remote,timeout=rpc_timeout)
-                            try:mcp_pids.update(MCP['classify'](source,MCP['inventory'](client),rows,pid,ARGV['process_argv'],ARGV['process_executable'],env_reader=MCP['shell_exec_reader'](client,ARGV['process_env']),**lenient))
+                            try:mcp_pids.update(MCP['classify'](source,MCP['inventory'](client,cache_key=remote+'|'+str(pid)),rows,pid,ARGV['process_argv'],ARGV['process_executable'],env_reader=MCP['shell_exec_reader'](client,ARGV['process_env']),**lenient))
                             finally:client.close()
                     continue
                 if pid in mcp_pids:continue

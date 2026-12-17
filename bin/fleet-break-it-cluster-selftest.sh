@@ -68,6 +68,9 @@
 #                            bin/fleet_control.py (pod_people) + bin/fleet_session_gate.py (@park_input_at) (2026-12-14)
 #   pod-held-by-background-job tokenledger/hub/api/fleet_pod_channel.go (podActWorking) +
 #                            fleet_user_pod_sleep.go (census Background) + nodes.go (compute_off census) (2026-12-17)
+#   codex-park-probe-churn   bin/fleet-cleanup-idle.py (web_park PARK_BG_RETRY) + bin/fleet_session_gate.py
+#                            (@park_refused_at) + bin/fleet_agent_mcp.py (inventory cache) +
+#                            bin/fleet-control-read.sh (Codex busy=bg) (2026-12-17)
 #   job-sees-keys            extras/managed-node/render.py (job_resources) + bin/fleet-provisioner.py +
 #                            bin/fleet-job-runner.sh + deploy/k8s/fleet-workers/networkpolicy.yaml +
 #                            tokenledger/hub/api/fleet_jobs.go
@@ -1778,6 +1781,26 @@ drill_pod_held_by_background_job() {
   go_half '^Test(PodActWorkingInputNotAttachment|PodActivityCensusLastInput|MachineParkCensusIgnoresComputeOffLogin|MachineParkCensusAllLogins)$' ./hub/api; case $? in 0) gohalf="入口一半：go test 只有后台任务不算干活、有一轮在跑照算、只协调的登录不清空普查、跑会话的登录不报普查照旧清空 通过" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="个人 pod 只因留着的后台终端、或旁边一个只协调的登录，就一直 held: working 换不了版：后台任务不再挡换版（换版留着进程），只协调的登录不再清空普查；${gohalf}"
+}
+
+# codex-park-probe-churn (2026-12-17): an idle Codex session with a background
+# terminal was re-asked to park every sweep; each proof asked Codex for its MCP
+# status, which restarts every MCP server — a CPU burst every minute or two that
+# read the session and its pod as working. The sweep now backs off a background
+# refusal, one Codex process's ready MCP status is reused, and the refusal shows
+# as busy=bg so the hub's background rule applies to Codex too.
+drill_codex_park_probe_churn() {
+  CAP=120
+  local t0
+  t0=$(now)
+  python3 "$BIN/fleet-cleanup-idle-selftest.py" ZCodexParkBackoff.test_codex_background_refusal_backs_off >"$WORK/cppc-idle.out" 2>&1 \
+    || { WHY="the idle sweep re-asks a Codex background refusal at once: $(tail -n 3 "$WORK/cppc-idle.out")"; return 1; }
+  python3 "$BIN/fleet-codex-busy-selftest.py" "$BIN" McpStatusCache >"$WORK/cppc-mcp.out" 2>&1 \
+    || { WHY="Codex is asked for its MCP status on every check again: $(tail -n 3 "$WORK/cppc-mcp.out")"; return 1; }
+  grep -q 'if agent == "codex" and refusal == "bg":' "$BIN/fleet-control-read.sh" \
+    || { WHY="a Codex background refusal no longer reads busy=bg"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="开着后台终端的空闲 Codex 会话：被拒于后台任务后 15 分钟内不再试停放，同一 Codex 进程的 MCP 状态缓存（不再每次把 MCP 全拉起来），被拒的原因记 busy=bg 传到入口"
 }
 
 # mirror-private-unlisted (#4002): an internal repo's in-cluster mirror speaks
