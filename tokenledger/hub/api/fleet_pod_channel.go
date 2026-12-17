@@ -246,7 +246,7 @@ type podChannelPod struct {
 }
 
 // podActWorking reads a heard pod's census as work (operator 2026-12-14): a
-// session mid-turn or running a background job, a person's input within
+// session mid-turn, a person's input within
 // inputWin (a key into a pane, a message to a session), or no census at all
 // (unknown is work). A person merely ATTACHED is not work: a view left open
 // for hours held a pod off every release. A census from before last_input
@@ -264,8 +264,12 @@ func podActWorking(a podActivity, now time.Time, inputWin time.Duration) bool {
 		return *a.Working > 0 || a.Viewers == nil || *a.Viewers > 0
 	}
 	// a session counted working only because somebody's client shows its
-	// window is a person attached, not a turn
-	if *a.Working-a.Watched > 0 {
+	// window is a person attached, not a turn; one counted only for a
+	// background job beside an ended turn (a Codex background terminal left
+	// running for hours) is not a turn either — the switch keeps the
+	// container, tmux and every session's processes, so the job runs on
+	// (BREAK-IT pod-held-by-background-job)
+	if *a.Working-a.Watched-a.Background > 0 {
 		return true
 	}
 	return !a.LastInput.IsZero() && inputWin > 0 && now.Sub(*a.LastInput) < inputWin

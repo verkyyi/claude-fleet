@@ -1440,7 +1440,13 @@ func (s *Server) nodesWhere(now time.Time, visible func(hostname, osUser string)
 		m.ComputeOff = v.ComputeOff && (m.Online == 0 || m.ComputeOff)
 		m.Online++
 		if v.ParkMetrics == nil {
-			m.ParkMetrics = nil
+			// a 只协调 login runs no session, so it has no census to give;
+			// its silence must not blank its machine's (a pod with a
+			// coordinating login beside the working one read as no census
+			// — unknown, so working — and was held off every release)
+			if !v.ComputeOff {
+				m.ParkMetrics = nil
+			}
 		} else if m.ParkMetrics != nil {
 			m.ParkMetrics.Add(v.ParkMetrics)
 		}

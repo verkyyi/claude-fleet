@@ -70,3 +70,21 @@ func TestMachineParkCensusAllLogins(t *testing.T) {
 		t.Fatalf("old node invented metrics: %s", b)
 	}
 }
+
+// A 只协调 login (compute off) runs no session and sends no census; it must
+// not blank the census of the machine's working login (2026-12-17: a pod with
+// one read as no census — unknown, so working — and was held off every
+// release). A login that runs sessions and sends none still blanks it (above).
+func TestMachineParkCensusIgnoresComputeOffLogin(t *testing.T) {
+	h := newFleetHarness(t)
+	work := connectNode(t, h, "a", "node-a", "alpha", false)
+	coord := connectNode(t, h, "b", "node-a", "alpha", false)
+	p := control.EmptyParkMetrics()
+	*p.SessionsWorking, *p.SessionsIdle = 0, 1
+	beat(t, coord.c, control.Proto, control.Heartbeat{Hostname: "node-a", OSUser: "alpha", Compute: computeOff(), ObservedAt: time.Now()})
+	beat(t, work.c, control.Proto, control.Heartbeat{Hostname: "node-a", OSUser: "alpha", ParkMetrics: p, ObservedAt: time.Now()})
+	waitFor(t, 3*time.Second, "the working login's census, beside a coordinating one", func() bool {
+		d, err := h.srv.nodeDetail(time.Now(), "node-a", nil)
+		return err == nil && d != nil && d.Machine.ParkMetrics != nil && d.Machine.SessionsIdle != nil && *d.Machine.SessionsIdle == 1 && d.Machine.Online == 2
+	})
+}
