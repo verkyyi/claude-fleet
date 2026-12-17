@@ -2167,40 +2167,6 @@ class ParkTable(unittest.TestCase):
                 self.assertIn('next=park@', idle.fleet_reap_policy.explain(snap, now=c.now))
         self.assertNotIn('asking', idle.fleet_reap_policy.PARK_HOLDS)
 
-    def test_codex_background_refusal_backs_off(self):
-        # BREAK-IT codex-park-probe-churn: a Codex window the gate refused for a
-        # background job is not asked again within PARK_BG_RETRY — the gate's
-        # proof asks Codex for its MCP status, which restarts every MCP server.
-        args = argparse.Namespace(socket_name='test', session='test', main='/missing', repo='o/r',
-                                  base='master', window_repo=False, dry_run=False)
-        c = idle.Cleaner(args)
-        c.now, c._mem, c._park_watched = 10000, (False, ''), set()
-        with patch.object(c, 'tm', return_value=''):
-            snap = c.snapshot('@9')
-        snap.update({'@park_wrap_ver': '1', '@claude_state': 'done', '@claude_state_ts': '100', '@norepo': '1',
-                     '@fleet_id': '11111111-1111-4111-8111-111111111111', '@reap_policy': 'keep'})
-
-        def tm_with(held):
-            def tm(*a):
-                return held if a[:1] == ('display-message',) and '@park_refused_at' in a[-1] else ''
-            return tm
-        retry = idle.PARK_BG_RETRY
-        for name, held, asked in (
-                ('codex bg just refused', 'codex\tbg\t%d' % (c.now - 60), False),
-                ('codex bg probe timeout just refused', 'codex\tbg_probe_timeout\t%d' % (c.now - 60), False),
-                ('codex bg refused past the retry', 'codex\tbg\t%d' % (c.now - retry - 1), True),
-                ('codex refused for something else', 'codex\tdraft\t%d' % (c.now - 60), True),
-                ('claude bg is never backed off', 'claude\tbg\t%d' % (c.now - 60), True),
-                ('codex never refused', 'codex\t\t', True),
-                ('a stamp from the future is not trusted', 'codex\tbg\t%d' % (c.now + 60), True)):
-            with self.subTest(name), patch.object(c, 'tm', side_effect=tm_with(held)), \
-                    patch.object(c, 'is_waiting', return_value=False), \
-                    patch.object(idle, 'run', return_value='{"ok":false,"why":"bg"}') as gate:
-                c.web_park('@9', snap)
-                self.assertEqual(gate.called, asked)
-                if not asked:
-                    self.assertTrue(c.why.startswith('park-held:bg'), c.why)
-
     def test_legacy_merged_waiting_session_still_parks(self):
         c = idle.Cleaner(argparse.Namespace(socket_name='test', session='test', main='/missing', repo='o/r',
                                            base='master', window_repo=False, dry_run=True))
@@ -2340,6 +2306,48 @@ class ParkTable(unittest.TestCase):
             snap["@reap_origin"] = "person"
             snap["@park_held"] = ""
             self.assertIsNone(rp.parked_deadline(snap))
+
+
+class ZCodexParkBackoff(unittest.TestCase):
+    """Named to sort last: part 4/4 is a stride over every case in load order."""
+    def setUp(self):
+        p = patch.object(idle.Cleaner, 'cold_due', return_value=set())
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_codex_background_refusal_backs_off(self):
+        # BREAK-IT codex-park-probe-churn: a Codex window the gate refused for a
+        # background job is not asked again within PARK_BG_RETRY — the gate's
+        # proof asks Codex for its MCP status, which restarts every MCP server.
+        args = argparse.Namespace(socket_name='test', session='test', main='/missing', repo='o/r',
+                                  base='master', window_repo=False, dry_run=False)
+        c = idle.Cleaner(args)
+        c.now, c._mem, c._park_watched = 10000, (False, ''), set()
+        with patch.object(c, 'tm', return_value=''):
+            snap = c.snapshot('@9')
+        snap.update({'@park_wrap_ver': '1', '@claude_state': 'done', '@claude_state_ts': '100', '@norepo': '1',
+                     '@fleet_id': '11111111-1111-4111-8111-111111111111', '@reap_policy': 'keep'})
+
+        def tm_with(held):
+            def tm(*a):
+                return held if a[:1] == ('display-message',) and '@park_refused_at' in a[-1] else ''
+            return tm
+        retry = idle.PARK_BG_RETRY
+        for name, held, asked in (
+                ('codex bg just refused', 'codex\tbg\t%d' % (c.now - 60), False),
+                ('codex bg probe timeout just refused', 'codex\tbg_probe_timeout\t%d' % (c.now - 60), False),
+                ('codex bg refused past the retry', 'codex\tbg\t%d' % (c.now - retry - 1), True),
+                ('codex refused for something else', 'codex\tdraft\t%d' % (c.now - 60), True),
+                ('claude bg is never backed off', 'claude\tbg\t%d' % (c.now - 60), True),
+                ('codex never refused', 'codex\t\t', True),
+                ('a stamp from the future is not trusted', 'codex\tbg\t%d' % (c.now + 60), True)):
+            with self.subTest(name), patch.object(c, 'tm', side_effect=tm_with(held)), \
+                    patch.object(c, 'is_waiting', return_value=False), \
+                    patch.object(idle, 'run', return_value='{"ok":false,"why":"bg"}') as gate:
+                c.web_park('@9', snap)
+                self.assertEqual(gate.called, asked)
+                if not asked:
+                    self.assertTrue(c.why.startswith('park-held:bg'), c.why)
 
 
 if __name__ == "__main__":

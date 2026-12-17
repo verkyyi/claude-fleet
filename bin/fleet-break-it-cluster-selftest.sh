@@ -1793,7 +1793,7 @@ drill_codex_park_probe_churn() {
   CAP=120
   local t0
   t0=$(now)
-  python3 "$BIN/fleet-cleanup-idle-selftest.py" ParkTable.test_codex_background_refusal_backs_off >"$WORK/cppc-idle.out" 2>&1 \
+  python3 "$BIN/fleet-cleanup-idle-selftest.py" ZCodexParkBackoff.test_codex_background_refusal_backs_off >"$WORK/cppc-idle.out" 2>&1 \
     || { WHY="the idle sweep re-asks a Codex background refusal at once: $(tail -n 3 "$WORK/cppc-idle.out")"; return 1; }
   python3 "$BIN/fleet-codex-busy-selftest.py" "$BIN" McpStatusCache >"$WORK/cppc-mcp.out" 2>&1 \
     || { WHY="Codex is asked for its MCP status on every check again: $(tail -n 3 "$WORK/cppc-mcp.out")"; return 1; }
