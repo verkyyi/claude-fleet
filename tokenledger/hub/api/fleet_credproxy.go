@@ -68,7 +68,8 @@ func (s *Server) handleCredProxyResolve(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req credproxy.ResolveRequest
-	if err := readOptionalJSON(r, &req); err != nil || req.Cred == "" || !hasString(sessionCredProviders, req.Provider) {
+	// a Codex route carries up to credproxy.MaxCodexReferences references
+	if err := readOptionalJSONMax(r, &req, credproxy.ResolveBodyMax); err != nil || req.Cred == "" || !hasString(sessionCredProviders, req.Provider) {
 		sessionCredRefuse(w, http.StatusBadRequest, "invalid_argument",
 			"body must be {\"cred\": \"fcp-h1.…|fcp-h2.…\", \"provider\": \"claude|codex|deepseek\"}")
 		return

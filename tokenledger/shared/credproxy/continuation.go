@@ -14,6 +14,15 @@ import (
 
 const MaxCodexReferences = 4096
 
+// ResolveBodyMax bounds a resolve callback's body on every reader (the core's
+// proxy route, the hub's embedded route). It must hold a full Codex route or
+// record — MaxCodexReferences digests of 64 hex characters plus JSON quoting
+// and commas (67 bytes each, ≈ 275 KiB) beside the pass and the rejection —
+// or a long Codex session is refused (413 code body) on every request, and no
+// retry helps (claude-fleet: XK5S, 2026-12-17). TestResolveBodyMaxHoldsFullRoute
+// holds the two together.
+const ResolveBodyMax = 1 << 20
+
 const CodexContinuationUnavailable = "codex_continuation_unavailable"
 
 // References are purpose-separated SHA256 digests, never provider IDs or

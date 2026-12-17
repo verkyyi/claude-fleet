@@ -316,3 +316,22 @@ func TestCodexContinuationSniffsStreamWithoutContentType(t *testing.T) {
 		t.Fatalf("garbage must fail closed naming its content type, got %v", err)
 	}
 }
+
+// TestResolveBodyMaxHoldsFullRoute: the resolve bound holds a full Codex route
+// and a full record, with room for the pass and the rejection beside them.
+func TestResolveBodyMaxHoldsFullRoute(t *testing.T) {
+	refs := make([]string, MaxCodexReferences)
+	for i := range refs {
+		refs[i] = CodexReference("id", strings.Repeat("x", i%40)+string(rune('a'+i%26)))
+	}
+	pass := PassPrefix + strings.Repeat("p", 4096)
+	for _, req := range []ResolveRequest{
+		{Cred: pass, Provider: Codex, Codex: &CodexRoute{References: refs}},
+		{Cred: pass, Provider: Codex, CodexRecord: &CodexAffinityRecord{AccountKey: refs[0], Owner: "gh:1", Account: "a", CredentialID: "c", References: refs}},
+	} {
+		b, _ := json.Marshal(req)
+		if len(b)*2 > ResolveBodyMax {
+			t.Fatalf("a full resolve is %d bytes; ResolveBodyMax %d leaves under 2x headroom", len(b), ResolveBodyMax)
+		}
+	}
+}

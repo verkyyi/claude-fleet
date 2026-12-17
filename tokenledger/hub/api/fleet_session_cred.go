@@ -355,10 +355,17 @@ func sessionCredAnswer(tok string, c sessionCredClaims) SessionCredResponse {
 		Machine: c.Machine, Providers: c.Providers, IssuedAt: iat, ExpiresAt: exp, RenewAfter: renew}
 }
 
-func readOptionalJSON(r *http.Request, v any) error {
-	b, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+func readOptionalJSON(r *http.Request, v any) error { return readOptionalJSONMax(r, v, 64<<10) }
+
+// readOptionalJSONMax reads a JSON body of at most max bytes; a longer one is
+// an error, never a truncated document.
+func readOptionalJSONMax(r *http.Request, v any, max int) error {
+	b, err := io.ReadAll(io.LimitReader(r.Body, int64(max)+1))
 	if err != nil {
 		return err
+	}
+	if len(b) > max {
+		return fmt.Errorf("body over %d bytes", max)
 	}
 	if strings.TrimSpace(string(b)) == "" {
 		return nil

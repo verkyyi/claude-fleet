@@ -1035,8 +1035,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 // ---- the central proxy's four routes (paths and answers as the hub's)
 
-// ProxyBodyMax bounds a proxy callback's body (the hub's routes read 64 KiB).
+// ProxyBodyMax bounds a proxy callback's body (the hub's routes read 64 KiB)
+// — but resolve's, which carries a Codex session's continuation references
+// (up to credproxy.MaxCodexReferences), takes credproxy.ResolveBodyMax.
 const ProxyBodyMax = 64 << 10
+
+// proxyBodyMax is the body bound of the proxy callback at path.
+func proxyBodyMax(path string) int {
+	if path == ProxyResolvePath {
+		return credproxy.ResolveBodyMax
+	}
+	return ProxyBodyMax
+}
 
 // proxyRoute is a proxy callback as the gate reads it: scope proxy, action
 // proxy, its own path.
@@ -1062,8 +1072,9 @@ func (s *Server) proxy(h func(w http.ResponseWriter, r *http.Request, caller *co
 		if !ok {
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, ProxyBodyMax+1))
-		if err != nil || len(body) > ProxyBodyMax {
+		max := proxyBodyMax(r.URL.Path)
+		body, err := io.ReadAll(io.LimitReader(r.Body, int64(max)+1))
+		if err != nil || len(body) > max {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "invalid_argument", "code": "body"})
 			return
 		}
@@ -1136,10 +1147,17 @@ func hasString(list []string, v string) bool {
 	return false
 }
 
-func readJSON(r *http.Request, v any) error {
-	b, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+func readJSON(r *http.Request, v any) error { return readJSONMax(r, v, 64<<10) }
+
+// readJSONMax reads a JSON body of at most max bytes; a longer one is an
+// error, never a truncated document.
+func readJSONMax(r *http.Request, v any, max int) error {
+	b, err := io.ReadAll(io.LimitReader(r.Body, int64(max)+1))
 	if err != nil {
 		return err
+	}
+	if len(b) > max {
+		return errBodyTooLarge
 	}
 	if strings.TrimSpace(string(b)) == "" {
 		return nil
@@ -1147,9 +1165,11 @@ func readJSON(r *http.Request, v any) error {
 	return json.Unmarshal(b, v)
 }
 
+var errBodyTooLarge = errors.New("body too large")
+
 func (s *Server) proxyResolve(w http.ResponseWriter, r *http.Request, _ *corestore.Caller) {
 	var req credproxy.ResolveRequest
-	if err := readJSON(r, &req); err != nil || req.Cred == "" || !hasString(credgate.PassProviders, req.Provider) {
+	if err := readJSONMax(r, &req, credproxy.ResolveBodyMax); err != nil || req.Cred == "" || !hasString(credgate.PassProviders, req.Provider) {
 		refuseJSON(w, http.StatusBadRequest, "invalid_argument",
 			"body must be {\"cred\": \"fcp-h1.…|fcp-h2.…\", \"provider\": \"claude|codex|deepseek\"}")
 		return
