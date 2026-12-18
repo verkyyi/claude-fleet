@@ -39,8 +39,8 @@ so the disk lands in the pool node's zone, `Retain`; «Release downloads and the
 home disk class» below), the release mirror its updater sidecar takes releases
 from (`pod_update_hub`, the same edge host as the central route), the central route (the
 hub's central credential proxy, «The central route» below), and the CN package mirrors (`cn_mirrors`: npmmirror · node dist ·
-goproxy.cn · the tuna PyPI). There is no GitHub relay, because GitHub answers
-directly from this cluster. Pulls use the ACR plugin's Secret. Each pod requests
+goproxy.cn · the tuna PyPI), and the GitHub relay (`github_proxy`,
+[`extras/gh-relay`](../../../../extras/gh-relay), «GitHub through the relay» below). Pulls use the ACR plugin's Secret. Each pod requests
 0.5 vCPU / 3 GiB and is capped by default at `cpu=4,memory=8Gi,disk=30Gi`. It
 carries `node_selector {fleet/region: cn}` and a toleration for
 `fleet/region=cn:NoSchedule`, plus `exec_region: cn`. These three keys are new
@@ -124,7 +124,8 @@ The provisioner stays `ContainerCreating` until step 3 makes its ConfigMap.
 
 ```sh
 CENTRAL=<the central route's host>   # «The central route» below
-sed -e "s#@MANAGED_NODE_IMAGE@#$NODE_IMAGE#" -e "s#@CRED_CENTRAL_HOST@#$CENTRAL#" \
+RELAY=<the gh-relay box's public IP>  # extras/gh-relay
+sed -e "s#@MANAGED_NODE_IMAGE@#$NODE_IMAGE#" -e "s#@CRED_CENTRAL_HOST@#$CENTRAL#" -e "s#@GITHUB_RELAY@#$RELAY#" \
   deploy/k8s/overlays/ack-sz-cn/template.json.tmpl > /tmp/template.json
 python3 -m json.tool /tmp/template.json >/dev/null
 curl -fsS $HUB/v1/fleet/account-key > /tmp/account.pub
@@ -219,6 +220,23 @@ disks are PL1 again. A disk made PL0 stays PL0 (it can be raised in place:
 `aliyun ecs ModifyDiskSpec --DiskId <d-…> --PerformanceLevel PL1`). If the edge's
 cache misbehaves, its own one-command rollback (`NGINX_CONF=passthrough.conf`)
 keeps the path and drops the cache.
+
+## GitHub through the relay (2026-12-18)
+
+Direct to github.com from a pod here, about one clone in three failed (2026-12-18:
+5 private clones, 2 hung 90 s; 6 + 6 public clones over HTTP/2 and HTTP/1.1, 4 of
+6 each; `GnuTLS recv error (-110)`, `Error in the HTTP2 framing layer`). Through
+the relay: 10/10 clones in 1.1–1.8 s, 10/10 `git ls-remote --heads` in 0.8–1.6 s.
+So the template sets `github_proxy` (`@GITHUB_RELAY@`, filled at step 3).
+
+- **A pod made before** keeps going direct until it is laid out again
+  (`roll-user-pod`). A hand patch must set `FLEET_GITHUB_PROXY` on **both** the
+  `fleet` container and the `pod-etc` init container: pod-etc writes
+  `/etc/gitconfig` and `/etc/fleet-devnet.env`, so the `fleet` env alone changes nothing.
+- **Check** with a clone or `git ls-remote --heads <repo>`. A bare `git ls-remote`
+  on a repo with many pull requests (octocat/Spoon-Knife) lists every
+  `refs/pull/*` and looks like a hang.
+- Rollback: drop `github_proxy` from the ConfigMap (step 3) and restart the provisioner.
 
 ## The central route
 

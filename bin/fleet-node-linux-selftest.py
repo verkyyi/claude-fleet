@@ -996,7 +996,8 @@ class LinuxNode(unittest.TestCase):
         # the Shenzhen overlay's own template (deploy/k8s/overlays/ack-sz-cn/template.json.tmpl)
         # makes such a pod through the provisioner, on the mainland pool, sized as it says
         text = (BIN.parent / 'deploy/k8s/overlays/ack-sz-cn/template.json.tmpl').read_text()
-        conf = json.loads(text.replace('@MANAGED_NODE_IMAGE@', IMG).replace('@CRED_CENTRAL_HOST@', 'edge.example.invalid'))
+        conf = json.loads(text.replace('@MANAGED_NODE_IMAGE@', IMG).replace('@CRED_CENTRAL_HOST@', 'edge.example.invalid')
+                          .replace('@GITHUB_RELAY@', '203.0.113.211'))
         # since the Codex-only pod: a mainland pod whose Codex goes out through the
         # central route — fleet-claude.sh starts no Claude there (cn-codex)
         self.assertEqual((conf['cluster'], conf['user_pod']['exec_region']), ('ack-sz', 'cn-codex'))
@@ -1015,6 +1016,11 @@ class LinuxNode(unittest.TestCase):
         ps = dep['spec']['template']['spec']
         self.assertEqual((ps['nodeSelector'], ps['tolerations']), (pod['nodeSelector'], pod['tolerations']))
         self.assertIn({'name': 'FLEET_EXEC_REGION', 'value': 'cn-codex'}, ps['containers'][0]['env'])
+        # GitHub through the relay (extras/gh-relay, 2026-12-18): the fleet container
+        # and pod-etc both — pod-etc writes /etc/gitconfig and /etc/fleet-devnet.env
+        relay = {'name': 'FLEET_GITHUB_PROXY', 'value': 'http://203.0.113.211:3128'}
+        self.assertIn(relay, ps['containers'][0]['env'])
+        self.assertIn(relay, [c for c in ps['initContainers'] if c['name'] == 'pod-etc'][0]['env'])
         # the updater sidecar has it too: it fetches no Claude Code for a pod that
         # never starts one (fleet-pod-update.py skipped_tools); a sidecar pod with
         # no region gets no such env, byte for byte
