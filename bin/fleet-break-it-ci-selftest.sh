@@ -1432,12 +1432,18 @@ PYEOF
     || { WHY="could not cut the two steps out of the workflows"; rm -rf "$d"; return 1; }
   grep -q 'timeout -k 5 60 docker buildx imagetools inspect "\$REPO:\$tag" 2>&1 >/dev/null' "$d/tools.sh" \
     && grep -q 'timeout -k 10 360 docker buildx build ' "$d/tools.sh" \
-    && grep -q 'timeout -k 15 1380 python3 bin/fleet-registry-copy.py ' "$d/mirror.sh" \
-    && grep -q -- '--deadline 1320 ' "$d/mirror.sh" \
-    || { WHY="a registry call of the train has no timeout of its own: a hang holds the job to its 30 minutes"; rm -rf "$d"; return 1; }
+    && grep -q 'timeout -k 15 3060 python3 bin/fleet-registry-copy.py ' "$d/mirror.sh" \
+    && grep -q -- '--deadline 3000 --stall 60 --chunk-mib 0[.]5 --jobs 3 ' "$d/mirror.sh" \
+    || { WHY="registry call, stall bound, chunk size or mirror deadline differs from the tested transfer budget"; rm -rf "$d"; return 1; }
+  # Isolated copy: leave time for setup and an independent digest read after the watchdog.
+  awk '/^    name: hub image · ACR$/ { acr=1; next }
+       acr && /^    timeout-minutes:/ { seen=($2==60); exit }
+       acr && /^  [a-zA-Z0-9_-]+:/ { exit }
+       END { exit !seen }' "$root/.github/workflows/release-images.yml" \
+    || { WHY="the ACR job must fit the 51-minute watchdog and independent digest check"; rm -rf "$d"; return 1; }
   # the copy itself (layer by layer, resumable) is bin/fleet-registry-copy-selftest.py's;
   # here the step around it: its exits read right, its result held to ECR's digest
-  sed -i.bak -e 's/timeout -k 15 1380 /timeout -k 1 2 /' -e 's#python3 bin/fleet-registry-copy.py#"$FAKE/bin/copy"#' "$d/mirror.sh"
+  sed -i.bak -e 's/timeout -k 15 3060 /timeout -k 1 2 /' -e 's#python3 bin/fleet-registry-copy.py#"$FAKE/bin/copy"#' "$d/mirror.sh"
   cat > "$d/bin/copy" <<'SH'
 #!/bin/bash
 echo "copy $*" >> "$FAKE/calls"
@@ -1506,10 +1512,10 @@ SH
   }
   local A64=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   mirror hang
-  [ "$rc" -ne 0 ] && [ "$(n 'copy ')" = 1 ] && grep -q '::error::HUB_MIRROR_ACR: .* did not finish in 22 min (exit 124)' "$d/log" \
+  [ "$rc" -ne 0 ] && [ "$(n 'copy ')" = 1 ] && grep -q '::error::HUB_MIRROR_ACR: .* did not finish in 50 min (exit 124)' "$d/log" \
     || { WHY="a copy that hangs was not cut and said: exit $rc, $(n 'copy ') runs: $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
   mirror deadline
-  [ "$rc" -ne 0 ] && grep -q '::error::HUB_MIRROR_ACR: .* did not finish in 22 min (exit 3)' "$d/log" \
+  [ "$rc" -ne 0 ] && grep -q '::error::HUB_MIRROR_ACR: .* did not finish in 50 min (exit 3)' "$d/log" \
     || { WHY="a copy past its deadline is not red as such: exit $rc"; rm -rf "$d"; return 1; }
   mirror fail
   [ "$rc" -ne 0 ] && grep -q '::error::HUB_MIRROR_ACR: copy .* failed (exit 1): .*destination side stalled' "$d/log" \
@@ -1521,7 +1527,7 @@ SH
   [ "$rc" = 0 ] && grep -q '120.0 MiB moved of 130.0 in 42.0s' "$d/sum" \
     || { WHY="a good copy is not green with its time on the summary: exit $rc: $(tail -n 2 "$d/log" | tr '\n' ' ')"; rm -rf "$d"; return 1; }
   SECS=$(since "$t0"); rm -rf "$d"
-  WHAT="仓库不应答：查询没得到回答（超时 / 拒绝 / 别的 ref 的 not found）不当成「tag 是新的」，不构建不推送、报红说仓库够不着；只有仓库自己的 not found 才构建；推送 3 次不成报红；复制按层续传（bin/fleet-registry-copy.py），卡住 / 过 22 分钟 / 放弃都报红并说哪一层、哪一侧；digest 不一致照旧红"
+  WHAT="仓库不应答：查询没得到回答（超时 / 拒绝 / 别的 ref 的 not found）不当成「tag 是新的」，不构建不推送、报红说仓库够不着；只有仓库自己的 not found 才构建；推送 3 次不成报红；复制按层续传（bin/fleet-registry-copy.py），卡住 / 过 50 分钟 / 放弃都报红并说哪一层、哪一侧；digest 不一致照旧红"
 }
 
 # The node image is reused when its key is stable's (#4818): a key that misses
