@@ -48,7 +48,9 @@ Nodes initiate an encrypted connection to the hub; they do not access the data l
 
 New macOS session servers require the account’s graphical login domain (Aqua). A GUI LaunchAgent runs tmux in the foreground; background recovery refuses to create a server when that domain is unavailable. Existing servers stay running and show a domain warning until an operator-approved migration.
 
-A shared task runner (off by default, enabled per person) runs the tasks of people who only hand work over MCP: one agent run per task turn in a throwaway directory, models through the cluster credential proxy with a pass for that person alone, scaled to zero when idle — instead of waking that person's own node.
+The shared task runner is enabled per account. Web and MCP clients select a profile version for immediate and scheduled runs. Follow-ups keep that version. Each turn uses a temporary directory and the member’s own model allowance. Personal schedules still run on the assigned node.
+
+The hub stores encrypted connections per member. It checks the task, turn and approved tools before calling remote MCP services. Providers receive tool arguments and the runner receives results. A member can activate a personal LivePage space or authorize an existing account.
 
 <!-- blueprint:external -->
 ## External services

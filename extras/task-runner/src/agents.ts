@@ -23,6 +23,7 @@ type Msg = { type: string; subtype?: string; session_id?: string; result?: strin
   errors?: string[] };
 
 const toolLine = (name: string, input: Record<string, unknown> | undefined): string => {
+  if (name.startsWith("mcp__")) return name;
   const arg = input?.file_path ?? input?.path ?? input?.command ?? input?.pattern ?? input?.url ?? input?.query ?? "";
   return `${name}${arg ? " " + String(arg).slice(0, 120) : ""}`;
 };
@@ -61,6 +62,10 @@ export const claudeAgent = (c: AgentsConfig, load = () => import("@anthropic-ai/
         },
       },
     };
+    if (r.mcpURL) {
+      options.mcpServers = { tokenman: { type: "http", url: r.mcpURL, alwaysLoad: true } };
+      options.strictMcpConfig = true;
+    }
     if (r.model) options.model = r.model;
     if (r.resume) options.resume = r.resume;
     if (c.claudePath) options.pathToClaudeCodeExecutable = c.claudePath;
@@ -99,6 +104,16 @@ export const codexAgent = (c: AgentsConfig, load = () => import("@openai/codex-s
       features: { apps: false, plugins: false },
       analytics: { enabled: false },
     };
+    if (r.mcpURL) {
+      // Non-interactive runs cannot answer an approval prompt. Only the
+      // per-turn aliases the user approved on this revision are eligible.
+      if (!r.approvedAliases?.length) throw Error("missing tool approval");
+      config.mcp_servers = { tokenman: {
+        url: r.mcpURL, required: true, tool_timeout_sec: 60,
+        enabled_tools: r.approvedAliases,
+        tools: Object.fromEntries(r.approvedAliases.map(alias => [alias, { approval_mode: "approve" }])),
+      } };
+    }
     if (model) config.model = model;
     // codex refuses a CODEX_HOME that does not exist (the throwaway home starts empty)
     const codexHome = join(r.home, ".codex");

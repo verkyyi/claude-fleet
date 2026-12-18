@@ -45,7 +45,7 @@ import (
 // scopes its person ticked (authorize → p.Grant).
 
 // SessionTools are the tools CallSessionTool serves.
-var SessionTools = []string{"sessions_list", "session_get", "session_read", "session_say", "session_answer",
+var SessionTools = []string{"livepage_save", "livepage_read", "livepage_status", "runtime_list", "runtime_connect", "runtime_test", "runtime_confirm", "runtime_disconnect", "runtime_save", "runtime_preview", "sessions_list", "session_get", "session_read", "session_say", "session_answer",
 	"session_stop", "session_new", "task_list", "task_get", "wait",
 	"schedules_list", "schedule_get", "schedule_create", "schedule_update", "schedule_run_now"}
 
@@ -61,6 +61,8 @@ func IsSessionTool(name string) bool {
 
 // sessionToolScope is the fleet scope each tool needs.
 var sessionToolScope = map[string]string{
+	"livepage_save": "runtime:use", "livepage_read": "runtime:use", "livepage_status": "runtime:use",
+	"runtime_list": "fleet:read", "runtime_preview": "runtime:use", "runtime_save": "runtime:manage", "runtime_connect": "runtime:manage", "runtime_test": "runtime:manage", "runtime_confirm": "runtime:manage", "runtime_disconnect": "runtime:manage",
 	"sessions_list": "fleet:read", "session_get": "fleet:read", "session_read": "fleet:read",
 	"task_list": "fleet:read", "task_get": "fleet:read", "wait": "fleet:read",
 	"session_say": "worker:message", "session_answer": "worker:answer",
@@ -91,6 +93,20 @@ func (s *Server) CallSessionTool(r *http.Request, name string, args map[string]a
 		// a cookie's write must come as JSON, which no cross-site form can send
 		return nil, fault("FORBIDDEN", "send the call as application/json")
 	}
+	if strings.HasPrefix(name, "runtime_") || strings.HasPrefix(name, "livepage_") {
+		if p.Person == "" {
+			return nil, fault("FORBIDDEN", "sign in as a person")
+		}
+		if name == "runtime_list" && s.authorize(p, "runtime:use", "") != nil && s.authorize(p, "runtime:manage", "") != nil {
+			// Legacy read grants can discover the public catalog only.
+			return map[string]any{"presets": s.runtimePresetViews(), "authorization_required": []string{"runtime:use", "runtime:manage"}, "configure_url": s.oauthIssuer(r) + "/app/me/agents"}, nil
+		}
+		out, err := s.runtimeCommand(r, p.Person, name, args, false)
+		if err != nil {
+			return nil, fault("INVALID_ARGUMENT", err.Error())
+		}
+		return out, nil
+	}
 	if s.taskRunnerFor(p.Person) {
 		// a person the shared task runner holds (docs/dev/TASK-RUNNER.md)
 		if out, handled, err := s.runnerSessionTool(r, p, name, args); handled {
@@ -111,6 +127,13 @@ func (s *Server) CallSessionTool(r *http.Request, name string, args map[string]a
 	case "session_stop":
 		return s.sessionStopTool(r, args)
 	case "session_new":
+		if items, _ := args["items"].([]any); len(items) > 0 {
+			for _, raw := range items {
+				if item, ok := raw.(map[string]any); ok && item["profile"] != nil {
+					return nil, fault("INVALID_STATE", "the cloud runner is not enabled for this account")
+				}
+			}
+		}
 		return s.sessionNewTool(r, p, args)
 	case "task_list":
 		return s.taskListTool(p, args)
@@ -134,6 +157,7 @@ type SessionAsk struct {
 
 // SessionRow is one session as these tools show it.
 type SessionRow struct {
+	Profile string `json:"profile,omitempty"`
 	// ID is what every other tool takes: the session's worker id while it is
 	// live (the one the console talks to it by), else the list's own id.
 	ID       string      `json:"id"`
@@ -1055,6 +1079,7 @@ const sessionNewMax = 8
 // sessionNewItem is one session_new item, checked.
 type sessionNewItem struct {
 	Text, Agent, Model, Repo, Machine string
+	Profile                           string
 	// Site is where it asked to run: auto · cn · global (the task runner reads it; a pod is global)
 	Site string
 	// AgentSaid is whether the item named its agent (unnamed: claude, or codex
@@ -1077,10 +1102,20 @@ func (s *Server) sessionNewItems(args map[string]any) ([]sessionNewItem, error) 
 		if !ok {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d] is an object", i))
 		}
-		if err := checkFields(m, []string{"text"}, "agent", "model", "repo", "machine", "site", "engine"); err != nil {
+		if err := checkFields(m, []string{"text"}, "agent", "model", "repo", "machine", "site", "engine", "profile"); err != nil {
 			return nil, fault("INVALID_ARGUMENT", fmt.Sprintf("items[%d]: text is required; agent, model, repo, machine, site, engine optional", i))
 		}
 		it := sessionNewItem{}
+		if raw, ok := m["profile"]; ok {
+			ref, valid := raw.(string)
+			if !valid || !runtimeRefRE.MatchString(ref) {
+				return nil, fault("INVALID_ARGUMENT", "use a versioned profile, e.g. daily@1")
+			}
+			if len(m) != 2 {
+				return nil, fault("INVALID_ARGUMENT", "a profile item takes only text and profile")
+			}
+			it.Profile = ref
+		}
 		it.Text, _ = m["text"].(string)
 		it.Agent, _ = m["agent"].(string)
 		it.Repo, _ = m["repo"].(string)

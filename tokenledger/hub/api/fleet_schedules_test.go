@@ -295,8 +295,14 @@ func TestSchedulePageDeliveryReceiptNeverPublishesTwice(t *testing.T) {
 					return
 				}
 				out := map[string]any{}
+				if req.Method == "tools/call" && req.Params.Name == "create_proposal" {
+					if req.Params.Arguments["internal"] != true {
+						t.Error("page not private")
+					}
+					out = map[string]any{"structuredContent": map[string]any{"proposal_id": "page", "default_link": map[string]any{"visibility": "private"}}}
+				}
 				if req.Method == "tools/call" && req.Params.Name == "publish_file" {
-					if !initialized || req.Params.Arguments["quiet"] != true {
+					if !initialized || req.Params.Arguments["quiet"] != true || req.Params.Arguments["hold"] != true || req.Params.Arguments["proposal_id"] != "page" {
 						t.Error("publication protocol")
 					}
 					published++
@@ -304,7 +310,7 @@ func TestSchedulePageDeliveryReceiptNeverPublishesTwice(t *testing.T) {
 						w.WriteHeader(503)
 						return
 					}
-					out = map[string]any{"structuredContent": map[string]any{"proposal_id": "page", "url": "https://example.com/private", "status": "published", "version_id": "version"}}
+					out = map[string]any{"structuredContent": map[string]any{"proposal_id": "page", "url": "https://example.com/private", "visibility": "private", "status": "published", "version_id": "version"}}
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": out})
 			}))

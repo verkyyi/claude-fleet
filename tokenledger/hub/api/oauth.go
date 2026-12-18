@@ -70,7 +70,8 @@ const (
 // operator's call: every box starts ticked, answer (it answers a session's
 // permission questions for the person) included; the person may untick
 // any of them, and an unlisted client's page still starts at read alone.
-var oauthDefaultPermissions = append([]string{}, agentPermissionOrder...)
+// Running a saved profile and managing its tools require distinct, explicit opt-ins.
+var oauthDefaultPermissions = []string{"read", "talk", "start", "stop", "answer"}
 
 // oauthIssuer is the issuer (and /mcp's resource) as the request's host knows
 // it: the connector's listed address (MCPPublicURL, tokenman.io) when the
@@ -808,7 +809,11 @@ func (s *Server) handleMeOAuthApprove(w http.ResponseWriter, r *http.Request) {
 		// a page that posted no ticks at all (a script that lost its state)
 		// gets what the page offered a known client, never silently read
 		// alone; the page itself always posts read at least
-		words = a.permissions
+		for _, word := range a.permissions {
+			if word != "runtime" && word != "plugins" {
+				words = append(words, word)
+			}
+		}
 	}
 	scopes, err := agentScopes(words)
 	if err != nil {

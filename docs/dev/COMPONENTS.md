@@ -80,6 +80,7 @@
 | 窗口状态服务（`fleet_state_snapshot.py`，影子模式；读取库 `fleet-state-snapshot.sh`） | 核心 | 把一个 fleet 的窗口表按 tmux 的推送保持最新、写成快照文件，给各读者共用，省掉各自定时重读；不新增常驻进程——住在 spinner 里、复用它手里的 control 连接，只读 tmux。第一步只写不读：比对器记录快照与直读的差异，过了影子门才逐个读者切换；`FLEET_STATE_SNAPSHOT=0` 关掉。第二步给了头两个读者（任务列表的行、入口报告的窗口清单）各一个开关，默认都关（`FLEET_STATE_READ_PANEL` / `FLEET_STATE_READ_WORKERS`）：开了也只在快照新鲜、有人比对、不落后于触发这次读的信号时才用，否则当场直读。见 [STATE.md](STATE.md)「The state service」「The readers」。 |
 | 终端状态与节点连接（spinner / peerlink） | 待定 | 待发起人定：草稿建议按需，但现有看台、状态恢复和跨机链路也使用它们，须先核实再拆。 |
 
+| 云端 Agent 配置与远程 MCP | 按需 | 中枢保管连接，成员授权工具，带版本的任务由兼容的共享执行器运行。免注册活页与账号关联可独立使用。 |
 | 用户定时任务（`schedule` MCP、Web 定时任务页、hub 准入与结果投递） | 核心 | 所有成员自助使用；定义写入原服务注册表，由既有节点 daemon 调度，沿用个人凭据、用量和失败告警。 |
 
 ## Web、宿主与附加集成

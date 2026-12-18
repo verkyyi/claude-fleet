@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -32,12 +33,36 @@ const (
 	taskRunnerScheduleIdem = "schedule:"
 )
 
+// Keep revoked profiles pending on the cloud service. Never silently install
+// them on a node, or mark them synced again just because routing is on.
+func (s *Server) runnerProfileReady(row store.Schedule, routed bool) bool {
+	if row.Spec.Profile == "" {
+		return true
+	}
+	if !row.Spec.Enabled || row.Spec.Deleted {
+		if !routed {
+			_ = s.Store.ScheduleSynced(row, "synced", "", "{}")
+		}
+		return routed
+	}
+	if routed {
+		if _, _, err := s.runtimeProfileFor(row.Owner, row.Spec.Profile); err == nil {
+			return true
+		}
+	}
+	_ = s.Store.ScheduleSynced(row, "pending", "cloud profile needs attention", "{}")
+	return false
+}
+
 // runnerScheduleInstall takes the install of row when it belongs on the runner
 // (bound there, or unbound and its owner routed): it binds and marks it
 // synced, and says true. A runner-bound row whose owner is no longer routed is
 // unbound and handed back (false) for the pod's install road.
 func (s *Server) runnerScheduleInstall(row *store.Schedule) bool {
 	routed := s.taskRunnerFor(row.Owner)
+	if !s.runnerProfileReady(*row, routed) {
+		return true
+	}
 	switch {
 	case row.Endpoint == taskRunnerEndpoint && routed:
 	case row.Endpoint == taskRunnerEndpoint:
@@ -106,7 +131,13 @@ func (s *Server) taskRunnerSchedules(now time.Time) {
 		s.runnerSchedulesEngineBackfill(rows, now)
 	}
 	for _, row := range rows {
-		if !on || !s.taskRunnerFor(row.Owner) {
+		routed := on && s.taskRunnerFor(row.Owner)
+		if !routed || row.SyncState != "synced" {
+			if !s.runnerProfileReady(row, routed) {
+				continue
+			}
+		}
+		if !routed {
 			// back to their pod: the install loop binds and installs it there
 			if s.Store.MoveSchedule(row, taskRunnerEndpoint, "", "", "", "pending") == nil {
 				_ = s.Store.FleetAudit("hub", "schedule.runner.unbind", row.Spec.ID, row.Owner, "", now)
@@ -154,6 +185,16 @@ func runnerScheduleSlot(spec schedule.Spec, now time.Time) string {
 // the job on the next. The person's usage budget is held as a node's admit
 // holds it: over ⇒ nothing now, asked again next pass.
 func (s *Server) runnerScheduleStart(row store.Schedule, slot string, attempt int, manual bool, now time.Time) (store.ScheduleRun, error) {
+	if row.Spec.Profile != "" {
+		p, _, e := s.runtimeProfileFor(row.Owner, row.Spec.Profile)
+		if e == nil {
+			_, _, e = s.runtimePlacement(row.Owner, p, row.Spec.Prompt, now)
+		}
+		if e != nil {
+			_ = s.Store.ScheduleSynced(row, "pending", "cloud profile needs attention", "{}")
+			return store.ScheduleRun{}, e
+		}
+	}
 	rid := fmt.Sprintf("%s-%s-%d", row.Spec.ID, slot, attempt)
 	run, err := s.Store.ScheduleRun(row.Owner, rid)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -182,6 +223,13 @@ func (s *Server) runnerScheduleStart(row store.Schedule, slot string, attempt in
 // runnerScheduleTask opens (or finds) run's runner task and names it the run's
 // session.
 func (s *Server) runnerScheduleTask(row store.Schedule, run store.ScheduleRun, now time.Time) (store.ScheduleRun, error) {
+	var snapshot struct {
+		Profile string `json:"profile"`
+	}
+	if e := json.Unmarshal(run.Delivery, &snapshot); (e != nil && row.Spec.Profile != "") || snapshot.Profile != row.Spec.Profile {
+		_, _ = s.Store.FinishSchedule(run.Owner, taskRunnerEndpoint, run.ID, "failed", "", "cloud profile changed during admission", "", now)
+		return run, fmt.Errorf("cloud profile changed during admission")
+	}
 	agent := row.Spec.Agent
 	if agent == "" && row.Spec.Model == "" && s.runnerEngineFor(row.Owner) == store.RunnerEngineLight {
 		agent = "codex" // none named, the light engine on: Codex, so it may run in either cluster
@@ -202,7 +250,18 @@ func (s *Server) runnerScheduleTask(row store.Schedule, run store.ScheduleRun, n
 		site = runnerSiteAuto // (Validate refuses cn for Claude; the rule holds here too)
 	}
 	placed, engine, siteNote, engineNote := s.runnerPlaceTurn(row.Owner, agent, site, scheduleEngine(row.Spec), prompt, now)
-	t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: row.Owner, Agent: agent, Model: row.Spec.Model,
+	if row.Spec.Profile != "" {
+		p, _, e := s.runtimeProfileFor(row.Owner, row.Spec.Profile)
+		if e == nil {
+			placed, engine, e = s.runtimePlacement(row.Owner, p, prompt, now)
+		}
+		if e != nil || run.Revision != row.Spec.Revision || p.Agent != agent || p.Model != row.Spec.Model {
+			_, _ = s.Store.FinishSchedule(run.Owner, taskRunnerEndpoint, run.ID, "failed", "", "cloud profile changed or unavailable", "", now)
+			return run, fmt.Errorf("cloud profile unavailable")
+		}
+		siteNote, engineNote = "", ""
+	}
+	t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Runtime: row.Spec.Profile, Principal: row.Owner, Agent: agent, Model: row.Spec.Model,
 		Title: title, IdemKey: taskRunnerScheduleIdem + run.ID, Prompt: prompt, Site: site, Placed: placed, Engine: engine}, now)
 	if err != nil {
 		return run, err
@@ -260,7 +319,7 @@ func (s *Server) runnerSchedulesSettle(now time.Time) {
 		}
 		_ = s.Store.FleetAudit("hub", "schedule.runner.finish", run.ID, run.Owner, state, now)
 		s.scheduleNotify(ended)
-		if state == "failed" && run.Attempt < 3 {
+		if state == "failed" && run.Attempt < 3 && t.Runtime == "" {
 			if row, rerr := s.Store.Schedule(run.Owner, run.ScheduleID); rerr == nil && row.Endpoint == taskRunnerEndpoint && !row.Spec.Deleted {
 				manual := !scheduleEpochSlot(run.Slot)
 				if _, err := s.runnerScheduleStart(row, run.Slot, run.Attempt+1, manual, now); err != nil {

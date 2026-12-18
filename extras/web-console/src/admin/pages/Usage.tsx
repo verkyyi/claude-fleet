@@ -40,7 +40,7 @@ import {
 } from "../api";
 import { ago, t, type MsgKey } from "../i18n";
 
-const TABS = ["people", "services", "sessions", "machines", "models", "trial"] as const;
+const TABS = ["people", "services", "sessions", "machines", "models", "trial", "runtime"] as const;
 type Tab = (typeof TABS)[number];
 
 type Data = { usage: TeamUsage; ov: Overview | null; ses: FleetSessions | null };
@@ -239,6 +239,27 @@ function exportTab(tab: Tab, d: Data) {
   }
 }
 
+type DemandCount = { key: string; people: number; tasks: number; scheduled: number; successful: number };
+type DemandRow = DemandCount & { group: "scenarios" | "presets"; name: string };
+type Demand = { names: Record<string, string>; counts: Record<DemandRow["group"], DemandCount[]> };
+
+async function demandRows(days: number): Promise<DemandRow[]> {
+  const data = await api<Demand>("/v1/fleet/runtime-demand?days=" + days);
+  return (["scenarios", "presets"] as const).flatMap(group => data.counts[group].map(row => ({
+    ...row, group,
+    name: group === "scenarios" || row.key === "custom" ? t(`usage.runtime.${row.key}` as MsgKey) : data.names[row.key] || row.key,
+  })));
+}
+
+const demandColumns: ColumnDef<DemandRow>[] = [
+  { id: "group", accessorFn: r => t(`usage.runtime.${r.group}`), header: () => t("usage.runtime.group") },
+  { accessorKey: "name", header: () => t("usage.runtime.label") },
+  ...(["people", "tasks", "scheduled", "successful"] as const).map(key => ({
+    accessorKey: key, header: () => t(`usage.runtime.${key}`),
+    cell: ({ row }: { row: { original: DemandRow } }) => <span className="tabular-nums">{row.original[key] < 0 ? "—" : row.original[key].toLocaleString()}</span>,
+  })),
+];
+
 // ── the page ──
 export function UsagePage() {
   const [sp, setSp] = useSearchParams();
@@ -318,6 +339,17 @@ export function UsagePage() {
     ),
   };
 
+  if (tab === "runtime") {
+    const days = sp.get("days") === "7" ? 7 : 28;
+    return <AdminTablePage<DemandRow>
+      key={"runtime-" + days} title={t("usage.runtime.title")} lead={t("usage.runtime.lead", { days })}
+      nav={tabs} aside={() => <p className="text-sm text-muted-foreground">{t("usage.runtime.details")}</p>}
+      actions={() => [7, 28].map(d => <Button key={d} variant={d === days ? "default" : "outline"}
+        aria-pressed={d === days} onClick={() => set({ days: String(d) })}>{t("usage.runtime.period", { days: d })}</Button>)}
+      fetch={() => demandRows(days)} columns={demandColumns} rowId={r => r.group + "/" + r.key}
+      searchText={r => r.name + " " + r.key} emptyText={t("usage.runtime.empty")}
+    />;
+  }
   if (tab === "services") {
     return <AdminTablePage<UsageService>
       key="services" {...common} lead={t("usage.services.lead")} kpis={() => []}

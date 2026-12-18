@@ -13,6 +13,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/api"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store/storetest"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/pricing"
@@ -104,20 +105,38 @@ func TestPlainPostWithoutInitialize(t *testing.T) {
 // with a person whose connected agent was granted fleet:read only.
 func agentHub(t *testing.T) (ts *httptest.Server, key string) {
 	t.Helper()
+	return grantHub(t)
+}
+
+func grantHub(t *testing.T, extra ...string) (ts *httptest.Server, key string) {
+	t.Helper()
 	st := storetest.OpenFleet(t)
 	const person = "gh:4242"
 	if err := st.UpsertHubUser(store.HubUser{PrincipalID: person, Login: "alice", Role: store.RoleUser, AddedBy: "test", AddedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	key = "tm_" + strings.Repeat("k", 24) // a stand-in key, not a secret
-	g := store.AgentGrant{ID: "g1", Person: person, Name: "read only", Client: "chatgpt", Kind: store.AgentGrantPAT,
-		Scopes: []string{"fleet:read"}, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
+	// Helpers may share a database on the PostgreSQL test leg.
+	id := api.HashToken(t.TempDir())[:24]
+	key = "tm_" + id
+	g := store.AgentGrant{ID: "g-" + id, Person: person, Name: "test agent", Client: "chatgpt", Kind: store.AgentGrantPAT,
+		Scopes: append([]string{"fleet:read"}, extra...), CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
 	if err := st.AddAgentGrant(g, api.HashToken(key)); err != nil {
 		t.Fatal(err)
 	}
 	srv := &api.Server{Store: st, Pricing: pricing.Default(), Fleet: true, LiveStore: api.NewLive(),
 		ViewerToken: "viewer", FleetPublicURL: "https://hub.example",
 		GitHub: &api.GitHubAuth{ClientID: "Iv1.test", ClientSecret: "s"}}
+	if len(extra) > 0 {
+		k, err := credvault.NewSealer(bytes.Repeat([]byte{1}, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.Vault = &credvault.Vault{Store: st, Sealer: k}
+		srv.SessionCredKey = bytes.Repeat([]byte{3}, 32)
+		if err = st.SetFleetSetting(api.TaskRunnerKey, "all", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	srv.MCP = Handler(srv)
 	ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -208,4 +227,78 @@ func TestInsufficientScopeCarriesChallenge(t *testing.T) {
 func mustJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestRuntimeConnectorWire(t *testing.T) {
+	old, legacy := agentHub(t)
+	denied := rpcAs(t, old, legacy, "tools/call", map[string]any{"name": "runtime_connect", "arguments": map[string]any{"id": "docs", "auth": "none"}})
+	if !strings.Contains(mustJSON(denied["result"]), "runtime:manage") || !strings.Contains(mustJSON(denied["result"]), "insufficient_scope") {
+		t.Fatal("missing upgrade challenge")
+	}
+	ts, key := grantHub(t, "worker:start", "worker:message", "runtime:use", "runtime:manage")
+	tools := rpcAs(t, ts, key, "tools/list", map[string]any{})["result"].(map[string]any)["tools"].([]any)
+	specs := map[string]string{}
+	for _, raw := range tools {
+		v := raw.(map[string]any)
+		specs[v["name"].(string)] = mustJSON(v["inputSchema"])
+	}
+	for _, name := range []string{"schedule_create", "schedule_update", "session_new"} {
+		if !strings.Contains(specs[name], `"profile"`) {
+			t.Fatalf("%s lacks profile", name)
+		}
+	}
+	if !strings.Contains(specs["schedule_create"], `"start_paused"`) || strings.Contains(specs["schedule_update"], `"start_paused"`) {
+		t.Fatal("start_paused belongs only to schedule_create")
+	}
+	if strings.Contains(specs["session_say"], `"profile"`) || strings.Contains(specs["runtime_connect"], `"secret"`) {
+		t.Fatal("unsafe override exposed")
+	}
+	call := func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		reply := rpcAs(t, ts, key, "tools/call", map[string]any{"name": name, "arguments": args})
+		result, ok := reply["result"].(map[string]any)
+		if !ok || result["isError"] == true {
+			t.Fatalf("%s: %v", name, reply)
+		}
+		return result["structuredContent"].(map[string]any)
+	}
+	if len(call("runtime_list", map[string]any{})["presets"].([]any)) < 34 {
+		t.Fatal("missing presets")
+	}
+	link := call("runtime_connect", map[string]any{"id": "feed", "url": "https://example.org/mcp", "auth": "bearer"})
+	if !strings.HasPrefix(link["continue_url"].(string), "https://hub.example/app/me/agents#runtime=") {
+		t.Fatal("no browser handoff")
+	}
+	call("runtime_disconnect", map[string]any{"id": "feed"})
+	save := map[string]any{"name": "brief", "revision": 0, "tools": map[string]any{}}
+	if call("runtime_save", save)["profile"] != "brief@1" {
+		t.Fatal("missing version")
+	}
+	if call("runtime_preview", map[string]any{"profile": "brief@1"})["agent"] != "codex" {
+		t.Fatal("preview")
+	}
+	req := map[string]any{"items": []any{map[string]any{"text": "summarize", "profile": "brief@1"}}, "idempotency_key": "mcp-cloud-test"}
+	if call("session_new", req)["opened"] != float64(1) {
+		t.Fatal("not dispatched")
+	}
+	sch := map[string]any{"name": "brief", "prompt": "daily", "cron": "0 8 * * *", "profile": "brief@1", "idempotency_key": "mcp-schedule-test"}
+	created := call("schedule_create", sch)
+	if !strings.Contains(mustJSON(created), "brief@1") {
+		t.Fatalf("schedule missing profile: %v", created)
+	}
+	spec := created["schedule"].(map[string]any)["spec"].(map[string]any)
+	save["revision"] = 1
+	if call("runtime_save", save)["profile"] != "brief@2" {
+		t.Fatal("missing second version")
+	}
+	get := func() map[string]any {
+		return call("schedule_get", map[string]any{"id": spec["id"]})["schedule"].(map[string]any)["spec"].(map[string]any)
+	}
+	if get()["profile"] != "brief@1" {
+		t.Fatal("editing a profile silently changed the schedule")
+	}
+	call("schedule_update", map[string]any{"id": spec["id"], "action": "update", "revision": spec["revision"], "profile": "brief@2", "idempotency_key": "mcp-version-test"})
+	if get()["profile"] != "brief@2" {
+		t.Fatal("explicit profile update lost")
+	}
 }

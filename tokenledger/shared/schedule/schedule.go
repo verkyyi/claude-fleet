@@ -56,6 +56,7 @@ type Spec struct {
 	// update; EngineSet says the person named it (then a new prompt keeps it).
 	Engine    string `json:"engine,omitempty"`
 	EngineSet bool   `json:"engine_set,omitempty"`
+	Profile   string `json:"profile,omitempty"`
 }
 
 // RunnerOnly are the Spec's json fields only the hub's task runner reads (where
@@ -64,16 +65,18 @@ type Spec struct {
 // sends these to it (ForNode): a field one runtime alone uses must not make the
 // other refuse the task. Every Spec field is either in the node's FIELDS or here
 // (TestSpecFieldsNodeOrRunnerOnly, bin/fleet-schedule-selftest.py).
-var RunnerOnly = []string{"site", "engine", "engine_set"}
+var RunnerOnly = []string{"site", "engine", "engine_set", "profile"}
 
 // ForNode is the spec as a login's runtime is sent it: the RunnerOnly fields
 // cleared (all omitempty, so absent on the wire). An older runtime needs no
 // upgrade for it; the run-now check compares this same form.
 func ForNode(s Spec) Spec {
 	s.Site, s.Engine, s.EngineSet = "", "", false
+	s.Profile = ""
 	return s
 }
 
+var profileRef = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,30}@[1-9][0-9]{0,6}$`)
 var ID = regexp.MustCompile(`^schedule-[a-z0-9-]{1,38}$`)
 var Entry = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,47}$`)
 var Repo = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
@@ -131,7 +134,12 @@ func Validate(s Spec) (int, error) {
 	if s.Agent != "" && s.Agent != "claude" && s.Agent != "codex" {
 		return 0, errors.New("agent must be claude or codex (empty uses fleet default)")
 	}
-	if s.Model != "" && (!Models[s.Model] || s.Agent == "codex") {
+	// A cloud profile's model is taken from its revision. The hub validates
+	// it against the live per-agent allowlist at save, admission and claim.
+	if s.Profile != "" && (!profileRef.MatchString(s.Profile) || s.Repo != "" || s.Entry != "" || s.Agent == "") {
+		return 0, errors.New("invalid cloud profile or incompatible node options")
+	}
+	if s.Profile == "" && s.Model != "" && (!Models[s.Model] || s.Agent == "codex") {
 		return 0, errors.New("model must be opus, sonnet or haiku for a claude schedule (empty uses the machine's default)")
 	}
 	switch s.Site {

@@ -5,9 +5,9 @@ import { useMe } from "@/shared/api";
 import { lang, tr } from "@/shared/i18n";
 import { scheduleMs } from "./session-list";
 
-export type Spec = { id: string; revision: number; name: string; prompt: string; agent?: "" | "claude" | "codex"; at?: string; cron?: string; timezone: string; enabled: boolean; deleted: boolean; delivery: { wechat: boolean; livepage: boolean }; repo?: string };
-export type ScheduleRow = { spec: Spec; sync_state: string; sync_note: string; observed: { status?: string; last_run?: number | string; next_run?: number | string; last_result?: string; last_line?: string; last_error?: string; stale?: boolean } };
-export type Run = { attempt: number; id: string; schedule_id: string; state: string; started: number; ended: number; summary: string; error: string; delivery: { wechat?: string; wechat_channel?: string; livepage?: string; url?: string }; session_id: string };
+export type Spec = { profile?: string; id: string; revision: number; name: string; prompt: string; agent?: "" | "claude" | "codex"; at?: string; cron?: string; timezone: string; enabled: boolean; deleted: boolean; delivery: { wechat: boolean; livepage: boolean }; repo?: string };
+export type ScheduleRow = { machine?: string; spec: Spec; sync_state: string; sync_note: string; observed: { status?: string; last_run?: number | string; next_run?: number | string; last_result?: string; last_line?: string; last_error?: string; stale?: boolean } };
+export type Run = { attempt: number; id: string; schedule_id: string; state: string; started: number; ended: number; summary: string; error: string; delivery: { profile?: string; version_id?: string; wechat?: string; wechat_channel?: string; livepage?: string; url?: string }; session_id: string };
 type Feed = { expired: boolean; read: <T>(url: string, init?: RequestInit) => Promise<T | null>; rows: ScheduleRow[] | null; unread: Run[]; error: string; refresh: () => Promise<void> };
 const Context = createContext<Feed>({ expired: false, read: async () => null, rows: null, unread: [], error: "", refresh: async () => {} });
 export const useSchedules = () => useContext(Context);
@@ -60,5 +60,5 @@ export const readSchedule = (read: Feed["read"], id: string) => read("/v1/schedu
   body: JSON.stringify({ action: "read", id, idempotency_key: crypto.randomUUID() }) });
 
 export function AgentChip({ spec }: { spec: Spec }) {
-  return <span className="inline-block rounded border bg-card px-1 py-px text-[10px] leading-tight text-foreground">{scheduleAgent(spec)}</span>;
+  return <span className="inline-block rounded border bg-card px-1 py-px text-[10px] leading-tight text-foreground">{spec.profile || scheduleAgent(spec)}</span>;
 }

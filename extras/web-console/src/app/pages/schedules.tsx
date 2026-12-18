@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { tr } from "@/shared/i18n";
+import { RUNTIME, scheduleEnvironment, type Runtime } from "../runtime";
 import { sendJSON } from "@/shared/api";
 import { usePage, useShell } from "../Shell";
 
@@ -33,16 +34,27 @@ export default function SchedulesPage() {
 export function SchedulePanel() {
   usePage(tr("定时任务", "Schedules"));
   const { me } = useShell();
+  const [runtime, setRuntime] = useState<Runtime | null>(null);
   const { rows, error: feedError, refresh, read, expired } = useSchedules();
   const readOnly = expired || !me || !!(me.read_only || me.view_as);
   const go = useNavigate();
   const { search, state } = useLocation();
   const selected = new URLSearchParams(search).get("schedule");
   const selection = useRef(selected); selection.current = selected;
-  const seed = state as { prompt?: string; name?: string; agent?: Spec["agent"]; repo?: string } | null;
+  const seed = state as { profile?: string; prompt?: string; name?: string; agent?: Spec["agent"]; repo?: string } | null;
   const [error, setError] = useState("");
   const [created, setCreated] = useState<Receipt | null>(null);
   const [edit, setEdit] = useState<Spec | null>(null);
+  // Use the schedule reader so a background 401 never discards a draft.
+  const needsProfiles = !!edit && !edit.repo && !readOnly;
+  useEffect(() => {
+    if (!needsProfiles) { setRuntime(null); return; }
+    let active = true;
+    void read<Runtime>(RUNTIME).then(data => {
+      if (active && Array.isArray(data?.profiles)) setRuntime(data);
+    });
+    return () => { active = false; };
+  }, [needsProfiles, read]);
   useEffect(() => { setEdit(selected === "new" ? { ...initial(), ...seed } : null); setDeleting(null); setError(""); }, [selected, seed]);
   const [preview, setPreview] = useState<number | null>(null);
   const [previewError, setPreviewError] = useState(false);
@@ -82,7 +94,7 @@ export function SchedulePanel() {
   async function act(action: string, spec: Spec) {
     if (busy || readOnly) return;
     const requestedSelection = selected;
-    const body = action === "create" || action === "update" ? { action, ...(spec.id ? { id: spec.id, revision: spec.revision } : {}), name: spec.name, prompt: spec.prompt, agent: spec.agent ?? "", ...(spec.cron ? { cron: spec.cron } : { at: spec.at }), timezone: spec.timezone, delivery: spec.delivery, repo: spec.repo ?? "" } : { action, id: spec.id, revision: spec.revision };
+    const body = action === "create" || action === "update" ? { action, ...(spec.id ? { id: spec.id, revision: spec.revision } : {}), name: spec.name, prompt: spec.prompt, ...scheduleEnvironment(spec), ...(action === "create" && spec.profile && !spec.enabled ? { start_paused: true } : {}), ...(spec.cron ? { cron: spec.cron } : { at: spec.at }), timezone: spec.timezone, delivery: spec.delivery } : { action, id: spec.id, revision: spec.revision };
     const signature = JSON.stringify(body);
     if (!idem.current || idem.current.signature !== signature) idem.current = { signature, key: crypto.randomUUID() };
     setBusy(true); setError("");
@@ -119,15 +131,28 @@ export function SchedulePanel() {
       <h2 className="font-semibold">{edit.id ? tr("编辑任务", "Edit schedule") : tr("新建任务", "New schedule")}</h2>
       <label className="block space-y-1"><span>{tr("名称", "Name")}</span><Input required maxLength={120} value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} /></label>
       <label className="block space-y-1"><span>{tr("要做什么", "What should it do?")}</span><Textarea required maxLength={16000} rows={4} value={edit.prompt} onChange={e => setEdit({ ...edit, prompt: e.target.value })} /></label>
-      <label className="block space-y-1"><span>{tr("Agent 类型", "Agent type")}</span><select className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={edit.agent ?? ""} onChange={e => setEdit({ ...edit, agent: e.target.value as Spec["agent"] })}><option value="">{tr("跟随 fleet 默认", "Fleet default")}</option><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
+      {(edit.profile || (!edit.repo && runtime?.runner && (!edit.id || selectedRow?.machine === "task-runner"))) && <label className="block space-y-1">
+        <span>{tr("云端 Agent 版本", "Cloud agent version")}</span>
+        <select className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={edit.profile || ""} onChange={e => setEdit({ ...edit, profile: e.target.value, enabled: !edit.id && !e.target.value ? true : edit.enabled })}>
+          <option value="">{tr("单独设置", "Configure separately")}</option>
+          {edit.profile && !runtime?.profiles.some(p => p.profile === edit.profile) && <option value={edit.profile}>{edit.profile}</option>}
+          {runtime?.profiles.map(p => <option key={p.profile} value={p.profile} disabled={!p.ready}>{p.profile} · {p.agent}{p.ready ? "" : tr("（需重新授权）", " (needs review)")}</option>)}
+        </select>
+        <span className="block text-xs text-muted-foreground">{tr("任务固定在所选版本，保存新版不会自动替换。", "The schedule stays on this version until you change it.")} <Link to="/me/agents" className="underline">{tr("管理配置", "Manage profiles")}</Link></span>
+      </label>}
+      {!edit.profile && <label className="block space-y-1"><span>{tr("Agent 类型", "Agent type")}</span><select className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={edit.agent ?? ""} onChange={e => setEdit({ ...edit, agent: e.target.value as Spec["agent"] })}><option value="">{tr("跟随 fleet 默认", "Fleet default")}</option><option value="claude">Claude</option><option value="codex">Codex</option></select></label>}
       <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-1"><span>{tr("每天的时间", "Daily time")}</span><Input type="time" disabled={!!edit.cron} value={edit.at ?? "07:00"} onChange={e => setEdit({ ...edit, at: e.target.value })} /></label><label className="block space-y-1"><span>{tr("时区", "Timezone")}</span><Input required value={edit.timezone} onChange={e => setEdit({ ...edit, timezone: e.target.value })} /></label></div>
       <details><summary className="cursor-pointer py-2 text-sm">{tr("自定义重复时间", "Custom recurrence")}</summary><label className="block space-y-1"><span className="text-sm">{tr("五段 cron，留空则每天运行", "Five-field cron; leave empty for daily")}</span><Input value={edit.cron ?? ""} placeholder="0 7 * * 1-5" onChange={e => setEdit({ ...edit, cron: e.target.value })} /></label></details>
       <p className="text-sm">{edit.cron || tr("每天", "Every day") + " " + edit.at} · {edit.timezone === "Asia/Shanghai" ? tr("北京时间", "Beijing time") : edit.timezone}</p>
-      <p role="status" className="text-sm text-muted-foreground">{preview ? `${tr("下次运行", "Next run")}: ${date(preview, edit.timezone)}` : previewError ? tr("请检查时间和时区，暂时无法预览。", "Check the time and timezone; preview unavailable.") : tr("正在预览时间…", "Previewing time…")}</p>
+      {!edit.id && edit.profile && <label className="flex items-center gap-2">
+        <Checkbox checked={!edit.enabled} onCheckedChange={v => setEdit({ ...edit, enabled: v !== true })} />
+        {tr("保存后先暂停", "Save paused")}
+      </label>}
+      <p role="status" className="text-sm text-muted-foreground">{!edit.enabled && !previewError ? tr("暂停期间可用「立即运行」试跑。选择「恢复」后才会按时执行。", "Use Run now to try it while paused. Choose Resume to start scheduled runs.") : preview ? `${tr("下次运行", "Next run")}: ${date(preview, edit.timezone)}` : previewError ? tr("请检查时间和时区，暂时无法预览。", "Check the time and timezone; preview unavailable.") : tr("正在预览时间…", "Previewing time…")}</p>
       <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">{tr("结果投递（始终保存在站内）", "Delivery (always saved here)")}</legend>
         <label className="flex items-center gap-2"><Checkbox checked={edit.delivery.wechat} onCheckedChange={v => setEdit({ ...edit, delivery: { ...edit.delivery, wechat: v === true } })} />{tr("推到我微信", "My WeChat")}</label>
         <label className="flex items-center gap-2"><Checkbox checked={edit.delivery.livepage} onCheckedChange={v => setEdit({ ...edit, delivery: { ...edit.delivery, livepage: v === true } })} />{tr("发到私密活页", "Private live page")}</label>
-        {edit.delivery.livepage && <p className="text-sm text-muted-foreground">{tr("首次发布会用你已绑定的微信为你开通个人活页，只有你能查看。", "Your linked WeChat will be used to open your private live-page account on first publish.")}</p>}
+        {edit.delivery.livepage && <p className="text-sm text-muted-foreground">{edit.profile ? tr("当前版本需要启用活页的 save_private_page。每次更新同一私密页。", "Enable save_private_page in this version. Each run updates the same private report.") : tr("首次发布会用你已绑定的微信为你开通个人活页，只有你能查看。", "Your linked WeChat will be used to open your private live-page account on first publish.")}</p>}
       </fieldset>
       <div className="flex gap-2"><Button disabled={busy || readOnly} type="submit">{busy ? tr("保存中…", "Saving…") : tr("保存任务", "Save schedule")}</Button><Button type="button" variant="outline" onClick={() => { setEdit(null); if (selected === "new") go("/?schedules=1"); }}>{tr("取消", "Cancel")}</Button></div>
     </form>}
@@ -169,8 +194,8 @@ function RunHistory({ runs, zone }: { runs: Run[]; zone: string }) {
     {runs.map(run => {
       const summary = (run.summary || run.error || tr("正在等待本次最终结论…", "Waiting for the final answer…")).split("\n")[0];
       const duration = run.ended > run.started && run.started > 0 ? `${Math.max(1, Math.round((run.ended - run.started) / 60))} ${tr("分", "min")}` : "";
-      const cells = <><span role="cell" className="text-xs">{date(run.started, zone)}</span><span role="cell"><span className={`inline-block rounded-full px-2 py-0.5 text-xs ${run.state === "failed" ? "bg-destructive/10 text-destructive" : run.state === "running" ? "bg-blue-500/10 text-blue-600" : run.state === "ok" || run.state === "succeeded" ? "bg-emerald-500/10 text-emerald-700" : "bg-muted text-muted-foreground"}`}>{words[run.state] ?? run.state} {duration}</span>{run.attempt > 1 && <span className="mt-1 block text-xs text-muted-foreground">{tr("重试", "Retry")} {run.attempt - 1}</span>}</span><span role="cell" className="col-span-2 min-w-0 text-sm sm:col-span-1"><span className="line-clamp-2 break-words">{summary}</span>{run.session_id && <span className="text-xs text-clay">{tr("打开会话", "Open conversation")} ›</span>}</span><span role="cell" className="col-span-2 flex flex-wrap gap-1 sm:col-span-1">{[[run.delivery.wechat_channel === "email" ? tr("邮件（微信未送达）", "Email (WeChat unavailable)") : tr("微信", "WeChat"), run.delivery.wechat], [tr("活页", "Live page"), run.delivery.livepage]].filter(([, state]) => state).map(([channel, state]) => <span key={channel} className={`rounded-full px-2 py-0.5 text-xs ${state === "sent" ? "bg-emerald-500/10 text-emerald-700" : "bg-muted text-muted-foreground"}`}>{channel} · {words[state!] ?? state}</span>)}{!run.delivery.wechat && !run.delivery.livepage && "—"}</span></>;
-      return <div key={run.id} className="border-t first:border-0">{run.session_id ? <Link role="row" className={`${columns} text-foreground no-underline hover:bg-muted/50 focus-visible:bg-muted`} to={`/s/${encodeURIComponent("fid:" + run.session_id)}`} aria-label={`${tr("打开完整对话", "Open conversation")} · ${date(run.started, zone)}`}>{cells}</Link> : <div role="row" className={columns}>{cells}</div>}{run.delivery.url && <a className="mx-3 mb-3 inline-block text-xs text-clay underline" href={run.delivery.url} target="_blank" rel="noreferrer">{tr("打开私密活页", "Open private live page")}</a>}</div>;
+      const cells = <><span role="cell" className="text-xs">{date(run.started, zone)}</span><span role="cell"><span className={`inline-block rounded-full px-2 py-0.5 text-xs ${run.state === "failed" ? "bg-destructive/10 text-destructive" : run.state === "running" ? "bg-blue-500/10 text-blue-600" : run.state === "ok" || run.state === "succeeded" ? "bg-emerald-500/10 text-emerald-700" : "bg-muted text-muted-foreground"}`}>{words[run.state] ?? run.state} {duration}</span>{run.attempt > 1 && <span className="mt-1 block text-xs text-muted-foreground">{tr("重试", "Retry")} {run.attempt - 1}</span>}</span><span role="cell" className="col-span-2 min-w-0 text-sm sm:col-span-1"><span className="line-clamp-2 break-words">{summary}</span>{run.delivery.profile && <span className="mr-2 text-xs text-muted-foreground">{run.delivery.profile}</span>}{run.session_id && <span className="text-xs text-clay">{tr("打开会话", "Open conversation")} ›</span>}</span><span role="cell" className="col-span-2 flex flex-wrap gap-1 sm:col-span-1">{[[run.delivery.wechat_channel === "email" ? tr("邮件（微信未送达）", "Email (WeChat unavailable)") : tr("微信", "WeChat"), run.delivery.wechat], [tr("活页", "Live page"), run.delivery.livepage]].filter(([, state]) => state).map(([channel, state]) => <span key={channel} className={`rounded-full px-2 py-0.5 text-xs ${state === "sent" ? "bg-emerald-500/10 text-emerald-700" : "bg-muted text-muted-foreground"}`}>{channel} · {words[state!] ?? state}</span>)}{!run.delivery.wechat && !run.delivery.livepage && "—"}</span></>;
+      return <div key={run.id} className="border-t first:border-0">{/^rt[0-9]+$/.test(run.session_id) ? <a role="row" className={`${columns} text-foreground no-underline hover:bg-muted/50`} href={"/app/s/" + run.session_id}>{cells}</a> : run.session_id ? <Link role="row" className={`${columns} text-foreground no-underline hover:bg-muted/50 focus-visible:bg-muted`} to={`/s/${encodeURIComponent("fid:" + run.session_id)}`} aria-label={`${tr("打开完整对话", "Open conversation")} · ${date(run.started, zone)}`}>{cells}</Link> : <div role="row" className={columns}>{cells}</div>}{run.delivery.url && <a className="mx-3 mb-3 inline-block text-xs text-clay underline" href={run.delivery.url} target="_blank" rel="noreferrer">{tr("打开私密活页", "Open private live page")}</a>}</div>;
     })}
   </div>;
 }

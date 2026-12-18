@@ -32,6 +32,7 @@ The question wins over the reading: «手机上怎么…» asked from the Mac is
 
 | They ask about | Read |
 |---|---|
+| Cloud agents, personal LivePage, MCP presets and custom servers | `docs/public/zh/member/usage.md` § 「云端 Agent 和远程 MCP」 · `docs/dev/TOKENMAN-RUNTIME.md` § 「Client contract」 |
 | connecting from a phone, first time (Termius, keys page, the four things) | `docs/dev/CLIENT.md` § 「手机：Termius 四样」 · `docs/dev/MULTI-MACHINE-OPS.md` § 「一个人第一次从手机连」 |
 | their address, the entry port, what a connection with no command does | `docs/dev/CLIENT.md` § 「Your address: no command = the 看台」 · `docs/dev/MANAGED-NODE.md` § 「16. 入口端口」 |
 | device keys: add, revoke, lost phone | `docs/dev/CLIENT.md` § 「手机：Termius 四样」 (step 4) |

@@ -25,7 +25,7 @@ type HubSealed struct {
 }
 
 // HubSealedTables are the tables HubSealedPage reads, in their order.
-var HubSealedTables = []string{"hub_chat_mirrors", "hub_partner_creds", "hub_trial_convos"}
+var HubSealedTables = []string{"hub_chat_mirrors", "hub_partner_creds", "hub_trial_convos", "hub_runtime", "hub_schedule_creds"}
 
 // hubSealedPage is one page of a table's live blobs after a key, and the
 // compare-and-swap that replaces one.
@@ -34,10 +34,17 @@ func hubSealedQuery(table string) (sel, swap string, err error) {
 	case "hub_chat_mirrors", "hub_trial_convos":
 		return `SELECT principal, sealed FROM ` + table + ` WHERE principal > ? AND expires_at > ? ORDER BY principal LIMIT ?`,
 			`UPDATE ` + table + ` SET sealed = ? WHERE principal = ? AND sealed = ?`, nil
-	case "hub_partner_creds":
-		return `SELECT principal, enc_token FROM hub_partner_creds WHERE principal > ? AND kind = '` + PartnerLivePage +
+	case "hub_runtime":
+		return `SELECT principal,sealed FROM hub_runtime WHERE principal > ? AND ? >= 0 ORDER BY principal LIMIT ?`,
+			`UPDATE hub_runtime SET sealed=? WHERE principal=? AND sealed=?`, nil
+	case "hub_partner_creds", "hub_schedule_creds":
+		kind := PartnerLivePage
+		if table == "hub_schedule_creds" {
+			kind = PartnerSchedulePage
+		}
+		return `SELECT principal, enc_token FROM hub_partner_creds WHERE principal > ? AND kind = '` + kind +
 				`' AND enc_token IS NOT NULL AND revoked_at = 0 AND (until = 0 OR until > ?) ORDER BY principal LIMIT ?`,
-			`UPDATE hub_partner_creds SET enc_token = ? WHERE principal = ? AND kind = '` + PartnerLivePage + `' AND enc_token = ?`, nil
+			`UPDATE hub_partner_creds SET enc_token = ? WHERE principal = ? AND kind = '` + kind + `' AND enc_token = ?`, nil
 	}
 	return "", "", fmt.Errorf("not a table of the hub's sealed blobs: %s", table)
 }

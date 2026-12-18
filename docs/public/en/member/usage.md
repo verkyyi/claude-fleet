@@ -6,6 +6,14 @@ Remember one sentence: **sessions run on tokenman's machines, not on your comput
 
 ## Scheduled tasks, plans and tokens (WorkBuddy users)
 
+### Cloud agents and remote MCP
+
+Open [My account → Agent → MCP services](https://tokenman.io/app/me/agents?view=plugins). Activate your personal LivePage space with Tokenman or link an existing account and confirm the workspace. Exa search and Firecrawl web reading can work without keys. Third-party services receive your query when a tool runs. Review each provider and tool first.
+
+1. Choose a built-in service, a marketplace preset or **Custom service**. Custom connections use public HTTPS on port 443 and Streamable HTTP. Keep query parameters and credentials out of the URL. Authorize in your browser.
+2. Under **Cloud agents**, choose the tools, save a profile and preview it. Accounts with shared execution can run it now or schedule a run. Saving creates a new version. Active tasks and existing schedules keep their original version. To test a new profile schedule, choose **Save paused**, then **Run now**. Choose **Resume** to start scheduled runs.
+3. In WorkBuddy, authorize Tokenman again and select the use or management permissions you need. Ask for a specific version, for example “Use daily@1 to find this week’s updates and save a private LivePage report.” Follow-ups use the same profile. Replace affected versions after disconnecting a service.
+
 ### Manage scheduled tasks
 Just say it in WorkBuddy: "list my scheduled tasks", "change X to 9:00 every day", "pause / resume / delete X", "run X once now", "how did X's last run go". Every run is a new session that starts from the task's instruction, so write it in full (what to look at, where to find it, how long, nothing made up). Tasks and each run's result on the web: [tokenman.io/app/schedules](https://tokenman.io/app/schedules).
 

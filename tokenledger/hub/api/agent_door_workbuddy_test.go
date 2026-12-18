@@ -73,7 +73,10 @@ func TestOAuthWorkBuddyStartsWithWhatTheConnectorNeeds(t *testing.T) {
 				t.Errorf("%s scope %q: verified %v; want true (https on a listed host)", ru, scope, req["verified"])
 			}
 			got := fmt.Sprint(req["permissions"])
-			for _, p := range agentPermissionOrder {
+			if strings.Contains(got, "plugins") || strings.Contains(got, "runtime") {
+				t.Fatalf("unexpected runtime permissions %s", got)
+			}
+			for _, p := range []string{"read", "talk", "start", "stop", "answer"} {
 				if !strings.Contains(got, p) {
 					t.Errorf("%s scope %q: offered %s; want %s among them", ru, scope, got, p)
 				}
@@ -81,8 +84,24 @@ func TestOAuthWorkBuddyStartsWithWhatTheConnectorNeeds(t *testing.T) {
 		}
 		// a script that lost its state posts no ticks: the page's offer, never read alone
 		_, sc := consentScope(t, h, id, ru, "", nil)
+		if strings.Contains(sc, "runtime:") {
+			t.Fatalf("old client silently granted new scope %q", sc)
+		}
 		if !strings.Contains(sc, "worker:start") || !strings.Contains(sc, "worker:message") {
 			t.Errorf("%s: empty ticks gave %q; want the offered set", ru, sc)
+		}
+		// The upgraded connector can request the two new permissions, but
+		// only an explicit selection conveys either of them.
+		const requested = "fleet:read runtime:use runtime:manage"
+		_, sc = consentScope(t, h, id, ru, requested, nil)
+		if strings.Contains(sc, "runtime:") {
+			t.Fatalf("missing ticks silently granted %q", sc)
+		}
+		for word, want := range map[string]string{"runtime": "runtime:use", "plugins": "runtime:manage"} {
+			_, sc = consentScope(t, h, id, ru, requested, []string{"read", word})
+			if !strings.Contains(sc, want) || strings.Count(sc, "runtime:") != 1 {
+				t.Fatalf("%s grant got %q", word, sc)
+			}
 		}
 		// the person's own choice still wins
 		_, sc = consentScope(t, h, id, ru, "", []string{"read"})

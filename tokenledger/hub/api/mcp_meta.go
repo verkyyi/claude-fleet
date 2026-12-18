@@ -37,7 +37,7 @@ func MCPToolScope(name string) string {
 // read's).
 func MCPToolWrites(name string) bool {
 	sc := MCPToolScope(name)
-	return sc != "fleet:read" && sc != "gh:read"
+	return name != "livepage_read" && name != "livepage_status" && name != "runtime_preview" && sc != "fleet:read" && sc != "gh:read"
 }
 
 // MCPInsufficientScope is the WWW-Authenticate value for err when it is a

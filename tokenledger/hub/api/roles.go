@@ -271,6 +271,7 @@ var routeAccess = map[string]string{
 	settingsPagePath:    accessUser,
 	"/v1/fleet/devices": accessUser, "/v1/fleet/devices/revoke": accessUser,
 	// 已连接的 Agent (task T4DN): each person their own connections.
+	runtimePath: accessUser, runtimeOpen: accessUser, runtimeCallback: accessUser, runtimeStats: accessAdmin,
 	MeAgentsPath: accessUser, MeAgentsRevokePath: accessUser,
 	MeOAuthRequestPath: accessUser, MeOAuthApprovePath: accessUser,
 	// Take a machine off the hub (claude-fleet#1928): a user only their own.
