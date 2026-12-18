@@ -37,6 +37,9 @@ CREATE TABLE IF NOT EXISTS hub_partner_creds (
 // PartnerLivePage is the 活页 kind.
 const PartnerLivePage = "livepage"
 
+// PartnerSchedulePage is never handed out by the trial credential proxy.
+const PartnerSchedulePage = "livepage-schedule"
+
 // PartnerCred is one row; Sealed is empty before the first provision.
 type PartnerCred struct {
 	Principal string

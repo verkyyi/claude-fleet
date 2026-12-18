@@ -287,3 +287,27 @@ test("a light-only runner (engines [light], no full slots) claims light only, ev
   await httpHub("http://hub", "tok", "r1", fake, { site: "ack", agents: ["codex"], engines: ["light"] }).claim(4, 0);
   assert.deepEqual([bodies[0].engines, bodies[0].max_full], [["light"], undefined]);
 });
+
+test("Claude light: exposes only the approved runtime aliases and parses their JSON arguments", async () => {
+  const alias = "t0_docs_lookup";
+  const calls: unknown[] = [];
+  const runtime = {
+    tools: [{ alias, name: "lookup", connection: "docs", description: "lookup", inputSchema: { type: "object" } }],
+    call: async (name: string, args: unknown) => { calls.push({ name, args }); return "receipt"; },
+    close() {},
+  };
+  const { load } = fakeClaude(async function* (h, o) {
+    assert.equal((await o.canUseTool("mcp__light__" + alias, {})).behavior, "allow");
+    assert.equal((await o.canUseTool("mcp__light__write", {})).behavior, "deny");
+    const invalid = await h[alias]({ arguments_json: "[" }) as any;
+    assert.equal(invalid.isError, true);
+    const ok = await h[alias]({ arguments_json: '{"id":7}' }) as any;
+    await h.final_answer({ answer: ok.content[0].text });
+    yield { type: "result", subtype: "success", result: "receipt" };
+  });
+  const claude = claudeLight({ credproxy: "http://proxy", codexModel: "" }, load);
+  const res = await runLightTurn({ claude }, task({ agent: "claude", runtime }), () => {}, new AbortController().signal);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  assert.equal(res.final, "receipt");
+  assert.deepEqual(calls, [{ name: alias, args: { id: 7 } }]);
+});

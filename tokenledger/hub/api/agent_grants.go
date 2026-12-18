@@ -80,11 +80,15 @@ func (s *Server) agentPerson(w http.ResponseWriter, r *http.Request) (string, bo
 // readJSONBody reads a small JSON object; a form post (what another site can
 // send without a preflight) is refused by its content type.
 func readJSONBody(w http.ResponseWriter, r *http.Request, v any) bool {
+	return readJSONBodyLimit(w, r, v, 16<<10)
+}
+
+func readJSONBodyLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
 		httpError(w, http.StatusUnsupportedMediaType, "application/json")
 		return false
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		httpError(w, http.StatusRequestEntityTooLarge, "too large")
 		return false

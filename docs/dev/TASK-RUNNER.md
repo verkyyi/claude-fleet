@@ -3,6 +3,8 @@
 Status: P1 (dark — `fleet.task_runner=off` by default). Nothing here changes a person's
 pod, a session or a schedule until an admin turns the switch on **and** names the person.
 
+For versioned profiles, approved tools, private LivePage delivery and operator switches, see [Cloud agent profiles and remote MCP](TOKENMAN-RUNTIME.md).
+
 ## Why
 
 A Tokenman user who drives the hub over MCP (`session_new` · `wait` · `session_read` …) today

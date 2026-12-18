@@ -1,7 +1,8 @@
 // The loop: claim up to the free slots, run each turn with a heartbeat that
 // carries its progress and hears a stop, hand the end in. Full turns (a CLI
 // and a sandbox each) and light turns (in-process, light.ts) have slots apart.
-import { runTurn, type EngineConfig, type Task, type TurnResult } from "./engine.ts";
+import { attachRuntime } from "./runtime.ts";
+import { runTurn, turnMessage, type EngineConfig, type Task, type TurnResult } from "./engine.ts";
 import { runLightTurn, type LightAgent } from "./light.ts";
 import type { Hub } from "./hub.ts";
 
@@ -40,14 +41,20 @@ export const createWorker = (c: WorkerConfig) => {
     };
     const hb = setInterval(() => void beat(), c.heartbeatMs ?? 20_000);
     try {
-      const progress = (kind: "tool" | "note", text: string) => { pending.push({ kind, text }); };
+      const progress = (kind: "tool" | "note", text: string) => { pending.push({ kind, text: turnMessage(t, text) }); };
+      if (t.profile) {
+        try { t.runtime = await attachRuntime(c.hub, t, stop.signal, progress); }
+        catch { return { ok: false, final: "", error_code: "runtime_unavailable", error: "Check the cloud profile and its MCP connections." }; }
+      }
       const res = isLight(t)
         ? await runLightTurn(c.light?.agents ?? {}, t, progress, stop.signal)
         : await runTurn(c.engine, t, progress, stop.signal);
+      if (res.error) res.error = turnMessage(t, res.error);
       if (stop.signal.aborted && String((stop.signal.reason as Error)?.message) === "stopped") res.error_code = "stopped";
       await beat();
       return res;
     } finally {
+      t.runtime?.close();
       clearInterval(hb);
       clearTimeout(timer);
       running.delete(t.id);

@@ -193,10 +193,10 @@ func (s *mcpServer) visibleTools(hr *http.Request) []toolSpec {
 // tool — the OAuth scope it needs in _meta.securitySchemes.
 func (t toolSpec) sdkTool() *sdkmcp.Tool {
 	writes := api.MCPToolWrites(t.Name)
-	open := strings.HasPrefix(t.Name, "gh_") // reaches GitHub, beyond the hub
+	open := strings.HasPrefix(t.Name, "gh_") || t.Name == "runtime_connect" || t.Name == "runtime_test" || t.Name == "runtime_disconnect" || strings.HasPrefix(t.Name, "livepage_")
 	ann := &sdkmcp.ToolAnnotations{Title: t.Title, ReadOnlyHint: !writes, OpenWorldHint: &open}
 	if writes {
-		d := destructiveTools[t.Name]
+		d := destructiveTools[t.Name] || t.Name == "livepage_save" || t.Name == "runtime_disconnect" || t.Name == "runtime_confirm"
 		ann.DestructiveHint = &d
 	}
 	return &sdkmcp.Tool{

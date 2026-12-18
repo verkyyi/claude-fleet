@@ -93,14 +93,14 @@ var fleetScopeOf = map[string]string{
 
 // FleetScopes is every scope a grant may hold.
 var FleetScopes = []string{"fleet:read", "worker:start", "worker:message", "worker:stop",
-	"worker:resume", "worker:answer", "worker:reap", "config:write", "gh:read", "gh:comment", "service:control"}
+	"worker:resume", "worker:answer", "worker:reap", "config:write", "gh:read", "gh:comment", "service:control", "runtime:use", "runtime:manage"}
 
 // DefaultPersonScopes is what a person signed in with GitHub may do on
 // their OWN logins when the hub sets nothing (CCQUOTA_FLEET_PERSON_SCOPES):
 // run their workers and read/comment on GitHub. config:write is the
 // operator's — a fleet's caps are not a colleague's to move.
 var DefaultPersonScopes = []string{"fleet:read", "worker:start", "worker:message", "worker:stop",
-	"worker:resume", "worker:answer", "worker:reap", "gh:read", "gh:comment", "service:control"}
+	"worker:resume", "worker:answer", "worker:reap", "gh:read", "gh:comment", "service:control", "runtime:use", "runtime:manage"}
 
 // fleetConfigKeys is the remotely writable configuration, as fleet-control.py
 // allows it: key → inclusive integer range. FLEET_AUTOFILL and
@@ -161,6 +161,8 @@ var scopeWords = map[string][2]string{
 	"worker:stop":    {"停止和恢复会话", "stop and resume sessions"},
 	"worker:resume":  {"停止和恢复会话", "stop and resume sessions"},
 	"worker:answer":  {"替你回答权限提问", "answer permission prompts"},
+	"runtime:use":    {"使用云端 Agent 和已授权工具", "use saved cloud agents and their approved tools"},
+	"runtime:manage": {"配置云端 Agent 和 MCP 连接", "manage cloud agents and MCP connections"},
 }
 
 // grantMissingScopeMessage is what an agent whose connection lacks scope is

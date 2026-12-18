@@ -19,7 +19,7 @@ var sessionIDProp = map[string]any{"type": "string",
 	"description": "A session's id from sessions_list (its worker id; the list's own id, fid:<id> or its task's T<n> also work)."}
 
 func sessionToolSpecs() []toolSpec {
-	return []toolSpec{
+	return append(runtimeToolSpecs(), []toolSpec{
 		{
 			Name:  "sessions_list",
 			Title: "My sessions",
@@ -62,7 +62,7 @@ func sessionToolSpecs() []toolSpec {
 				"Answers state: sent (it took the line; a parked session is woken), queued (a turn is running or " +
 				"someone is typing in its terminal — it goes in after), refused (nothing sent; reason). The same " +
 				"idempotency_key never sends twice (for a day), and the session's door dedups the line too. " +
-				"Needs worker:message." + sessionWriteCaveat + sessionCaveat,
+				"Cloud agent sessions keep their pinned profile and require runtime:use. Needs worker:message." + sessionWriteCaveat + sessionCaveat,
 			InputSchema: obj(map[string]any{"id": sessionIDProp,
 				"text":            map[string]any{"type": "string", "description": "The line, up to 20000 characters."},
 				"engine":          engineProp,
@@ -99,7 +99,7 @@ func sessionToolSpecs() []toolSpec {
 				"used and the item's note says so (worker_start opens an issue in a repo). An item's model (optional) is the " +
 				"model its Claude session runs; the item echoes it once applied, else its notice says it ran on the " +
 				"machine's default. Returns per item {id, url, state opened | failed, model?, notice?, error}; one item failing never fails the others. The same " +
-				"idempotency_key opens each item at most once. Needs worker:start." + sessionWriteCaveat,
+				"idempotency_key opens each item at most once. For a saved cloud agent send only text and profile (daily@1) per item. Needs worker:start and, for a profile, runtime:use." + sessionWriteCaveat,
 			InputSchema: obj(map[string]any{
 				"items": map[string]any{"type": "array", "minItems": 1, "maxItems": 8, "items": map[string]any{
 					"type": "object", "required": []string{"text"}, "properties": map[string]any{
@@ -109,7 +109,7 @@ func sessionToolSpecs() []toolSpec {
 						"repo":    map[string]any{"type": "string", "description": "Not used yet (see above)."},
 						"machine": map[string]any{"type": "string", "description": "auto (default); another is not used yet."},
 						"site":    siteProp,
-						"engine":  engineProp,
+						"engine":  engineProp, "profile": runtimeProfileProp,
 					}}},
 				"idempotency_key": idemProp}, "items", "idempotency_key"),
 		},
@@ -172,16 +172,16 @@ func sessionToolSpecs() []toolSpec {
 				"Refused past the person's limits (schedules_list shows them). The same idempotency_key never creates " +
 				"twice. Needs worker:start." + scheduleCaveat,
 			InputSchema: obj(map[string]any{
-				"name":            map[string]any{"type": "string", "description": "A short name, 1–120 characters."},
-				"prompt":          map[string]any{"type": "string", "description": "What each run does, as its first turn (1–16000 characters)."},
-				"agent":           map[string]any{"type": "string", "enum": []string{"claude", "codex"}, "description": "Default: the hub's default agent."},
-				"model":           modelProp,
-				"cron":            map[string]any{"type": "string", "description": "e.g. \"0 8 * * *\" (08:00 every day), \"30 9 * * 1\" (Mondays 09:30)."},
-				"at":              map[string]any{"type": "string", "description": "HH:MM, once a day (instead of cron)."},
-				"timezone":        map[string]any{"type": "string", "description": "IANA name, default Asia/Shanghai."},
-				"delivery":        scheduleDeliveryProp,
-				"site":            siteProp,
-				"engine":          engineProp,
+				"name":     map[string]any{"type": "string", "description": "A short name, 1–120 characters."},
+				"prompt":   map[string]any{"type": "string", "description": "What each run does, as its first turn (1–16000 characters)."},
+				"agent":    map[string]any{"type": "string", "enum": []string{"claude", "codex"}, "description": "Default: the hub's default agent."},
+				"model":    modelProp,
+				"cron":     map[string]any{"type": "string", "description": "e.g. \"0 8 * * *\" (08:00 every day), \"30 9 * * 1\" (Mondays 09:30)."},
+				"at":       map[string]any{"type": "string", "description": "HH:MM, once a day (instead of cron)."},
+				"timezone": map[string]any{"type": "string", "description": "IANA name, default Asia/Shanghai."},
+				"delivery": scheduleDeliveryProp,
+				"site":     siteProp,
+				"engine":   engineProp, "profile": runtimeProfileProp,
 				"idempotency_key": idemProp}, "name", "prompt", "idempotency_key"),
 		},
 		{
@@ -204,6 +204,7 @@ func sessionToolSpecs() []toolSpec {
 				"delivery":        scheduleDeliveryProp,
 				"site":            siteProp,
 				"engine":          engineProp,
+				"profile":         runtimeProfileProp,
 				"idempotency_key": idemProp}, "id", "revision", "action", "idempotency_key"),
 		},
 		{
@@ -213,7 +214,7 @@ func sessionToolSpecs() []toolSpec {
 				"Answers with the run; follow it with schedule_get or the session tools. Needs worker:start." + scheduleCaveat,
 			InputSchema: obj(map[string]any{"id": scheduleIDProp, "idempotency_key": idemProp}, "id", "idempotency_key"),
 		},
-	}
+	}...)
 }
 
 // scheduleCaveat rides every schedule tool.

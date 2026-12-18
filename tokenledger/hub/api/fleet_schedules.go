@@ -21,6 +21,7 @@ const SchedulesPath = "/v1/schedules"
 const NodeSchedulesPath = "/v1/node/schedules"
 
 type scheduleRequest struct {
+	Profile  *string            `json:"profile,omitempty"`
 	Adopt    string             `json:"adopt,omitempty"`
 	Action   string             `json:"action"`
 	ID       string             `json:"id,omitempty"`
@@ -214,6 +215,10 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 		scheduleError(w, e)
 		return
 	}
+	if ep != nil && in.Profile != nil {
+		httpError(w, 403, "cloud profiles are configured in the console or over MCP")
+		return
+	}
 	if !idemRE.MatchString(in.Key) {
 		httpError(w, 400, "idempotency_key required")
 		return
@@ -252,6 +257,16 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 		if e != nil {
 			scheduleError(w, e)
 			return
+		}
+		if row.Spec.Profile != "" {
+			if ep != nil {
+				httpError(w, 403, "cloud profile")
+				return
+			}
+			if g := agentGrantOf(r.Context()); g != nil && !hasString(g.Scopes, "runtime:use") {
+				httpError(w, 403, "runtime:use required")
+				return
+			}
 		}
 		// A node edits any schedule of its login's owner, wherever it runs:
 		// the row above was read by (owner, id), so another person's id is a
@@ -352,6 +367,40 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 		row.Spec.Engine, row.Spec.EngineSet = eng, eng != ""
 	}
 	if in.Action == "create" || in.Action == "update" {
+		if in.Profile != nil {
+			row.Spec.Profile = *in.Profile
+		}
+		if row.Spec.Profile != "" {
+			if !s.taskRunnerFor(owner) || (row.Endpoint != "" && row.Endpoint != taskRunnerEndpoint) {
+				httpError(w, 409, "cloud runner unavailable for this schedule")
+				return
+			}
+			if in.Agent != nil || in.Model != nil || in.Site != nil || in.Engine != nil || row.Spec.Repo != "" || row.Spec.Entry != "" {
+				httpError(w, 400, "a profile supplies agent, model, site and engine")
+				return
+			}
+			if g := agentGrantOf(r.Context()); g != nil && !hasString(g.Scopes, "runtime:use") {
+				httpError(w, 403, "runtime:use required")
+				return
+			}
+			p, _, e := s.runtimeProfileFor(owner, row.Spec.Profile)
+			if e != nil {
+				scheduleError(w, e)
+				return
+			}
+			row.Spec.Agent, row.Spec.Model, row.Spec.Site = p.Agent, p.Model, p.Site
+			if p.Site == "auto" {
+				row.Spec.Site = ""
+			}
+			row.Spec.Engine, row.Spec.EngineSet = p.Engine, p.Engine != "auto"
+			if !row.Spec.EngineSet {
+				row.Spec.Engine = ""
+			}
+			if row.Spec.Delivery.LivePage && !hasString(p.Tools["livepage"], "save_private_page") {
+				httpError(w, 400, "enable save_private_page in this profile for LivePage delivery")
+				return
+			}
+		}
 		row.Spec.Engine = scheduleEngine(row.Spec)
 	}
 	switch in.Action {
@@ -775,14 +824,15 @@ func (s *Server) scheduleNotify(run store.ScheduleRun) {
 	if e != nil {
 		return
 	}
-	if run.State == "failed" && run.Attempt < 3 {
+	var snapshot struct {
+		Consent schedule.Delivery `json:"consent"`
+		Profile string            `json:"profile"`
+	}
+	_ = json.Unmarshal(run.Delivery, &snapshot)
+	if run.State == "failed" && run.Attempt < 3 && snapshot.Profile == "" {
 		_ = s.Store.ScheduleQueued(run.Owner, run.ID)
 		return
 	}
-	var snapshot struct {
-		Consent schedule.Delivery `json:"consent"`
-	}
-	_ = json.Unmarshal(run.Delivery, &snapshot)
 	if row.Spec.Deleted {
 		_ = s.Store.ScheduleQueued(run.Owner, run.ID)
 		return

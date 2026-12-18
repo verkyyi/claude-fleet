@@ -85,18 +85,27 @@ export const collectOutputs = (root: string, lim: { maxFiles: number; maxBytes: 
 };
 
 /** A directory tree as gzip+base64 of {relative path: base64 content}; "" when empty or over max. */
-export const packDir = (dir: string, max: number): string => {
+export const packDir = (dir: string, max: number, omitSecrets: string[] = []): string => {
   if (!existsSync(dir)) return "";
+  let sensitive = false;
   const files: Record<string, string> = {};
   const walk = (d: string) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const f = join(d, e.name);
       if (e.isDirectory()) walk(f);
-      else if (e.isFile()) files[relative(dir, f).split(sep).join("/")] = readFileSync(f).toString("base64");
+      else if (e.isFile()) {
+        const name = relative(dir, f).split(sep).join("/");
+        const data = readFileSync(f);
+        if (omitSecrets.some(secret => secret && (data.includes(secret) || name.includes(secret)))) {
+          sensitive = true;
+          return;
+        }
+        files[name] = data.toString("base64");
+      }
     }
   };
   walk(dir);
-  if (!Object.keys(files).length) return "";
+  if (sensitive || !Object.keys(files).length) return "";
   const packed = gzipSync(Buffer.from(JSON.stringify(files))).toString("base64");
   return packed.length > max ? "" : packed;
 };

@@ -32,9 +32,10 @@ import (
 
 // Server is the hub's HTTP surface.
 type Server struct {
-	idleReports reportcache.Cache
-	Store       *store.Store
-	Pricing     *Pricing
+	runtimeTransport http.RoundTripper // in-process transport for runtime tests
+	idleReports      reportcache.Cache
+	Store            *store.Store
+	Pricing          *Pricing
 
 	// OAuthExchange posts a member's own sign-in's code exchange
 	// (claude-fleet#4035, me_subs.go): direct, or through an admin node's
@@ -97,6 +98,10 @@ type Server struct {
 	// LivePage is 活页's partner door (task XA4R, CCQUOTA_LIVEPAGE_PARTNER_URL
 	// / _KEY): a trial's account opened, its key taken back. Nil = none.
 	LivePage *LivePagePartner
+	// Optional one-purpose signer for grants to Tokenman personal workspaces.
+	RuntimeSigner ed25519.PrivateKey `json:"-"`
+	// Registered clients for service providers that do not support dynamic registration.
+	RuntimeApps map[string]RuntimeApp `json:"-"`
 	// KfProfileToken (KF_PROFILE_TOKEN) gates the 企微客服 panel's read
 	// GET /internal/kf/profile (kf_profile.go); empty = that route is a 404.
 	KfProfileToken string
@@ -1026,6 +1031,10 @@ func (s *Server) routes() *routeMux {
 		mux.Handle(AdminSessionsPath, s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleAdminSessions))))
 		mux.Handle("/v1/fleet/devices/revoke", s.viewerOnly(http.HandlerFunc(s.handleFleetDeviceRevoke)))
 		// Connected agents and their OAuth (task T4DN, agent_grants.go · oauth.go).
+		for _, path := range []string{runtimePath, runtimeOpen, runtimeCallback} {
+			mux.Handle(path, s.viewerOnly(http.HandlerFunc(s.handleRuntime)))
+		}
+		mux.Handle(runtimeStats, s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleRuntimeStats))))
 		mux.Handle(MeAgentsPath, s.viewerOnly(http.HandlerFunc(s.handleMeAgents)))
 		mux.Handle(MeAgentsRevokePath, s.viewerOnly(http.HandlerFunc(s.handleMeAgentsRevoke)))
 		mux.Handle(MeOAuthRequestPath, s.viewerOnly(http.HandlerFunc(s.handleMeOAuthRequest)))

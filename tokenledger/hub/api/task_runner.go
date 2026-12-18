@@ -232,6 +232,10 @@ func (s *Server) handleTaskRunner(w http.ResponseWriter, r *http.Request) {
 	}
 	ref, what, _ := strings.Cut(rest, "/")
 	id := store.ParseRunnerTaskRef(ref)
+	if id > 0 && what == "mcp" {
+		s.handleRuntimeBridge(w, r, id)
+		return
+	}
 	if id == 0 || (what != "events" && what != "result") {
 		httpError(w, http.StatusNotFound, "POST "+TaskRunnerPath+"claim, …/rt<n>/events or …/rt<n>/result")
 		return
@@ -250,8 +254,10 @@ func (s *Server) handleTaskRunner(w http.ResponseWriter, r *http.Request) {
 
 // runnerTaskView is one claimed turn as the runner gets it.
 type runnerTaskView struct {
-	ID    string `json:"id"`
-	Agent string `json:"agent"`
+	Runtime   string `json:"profile,omitempty"`
+	ToolLease string `json:"tool_lease,omitempty"`
+	ID        string `json:"id"`
+	Agent     string `json:"agent"`
 	// Engine is full (the CLI, a sandboxed shell) or light (the SDK in-process,
 	// search/fetch/answer only); a runner from before engines never gets light.
 	Engine   string `json:"engine"`
@@ -275,11 +281,12 @@ type runnerTaskView struct {
 func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	p, _, _ := SvcCallerOf(r.Context())
 	var req struct {
-		Runner string   `json:"runner"`
-		Max    int      `json:"max"`
-		WaitS  int      `json:"wait_s"`
-		Site   string   `json:"site"`
-		Agents []string `json:"agents"`
+		Runtime bool     `json:"runtime_v1"`
+		Runner  string   `json:"runner"`
+		Max     int      `json:"max"`
+		WaitS   int      `json:"wait_s"`
+		Site    string   `json:"site"`
+		Agents  []string `json:"agents"`
 		// Engines is what it runs (none said: full only); MaxFull caps its
 		// full turns apart from max (0: max is the only cap).
 		Engines []string `json:"engines"`
@@ -345,7 +352,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 	var claimed []store.RunnerTask
 	for {
 		changed := s.sessionsChanged.wait() // subscribe before claiming
-		claimed, err = s.Store.ClaimRunnerTasks(store.RunnerClaim{Owner: owner, Max: req.Max,
+		claimed, err = s.Store.ClaimRunnerTasks(store.RunnerClaim{Runtime: req.Runtime, Owner: owner, Max: req.Max,
 			GlobalMax: s.taskRunnerInt(TaskRunnerMaxKey, 6), Lease: taskRunnerLease, Turn: turn, Site: site, Agents: agents,
 			Engines: engines, MaxFull: req.MaxFull, PerPerson: func(pid string) int { return s.runnerPersonLimit(pid, settings, now) },
 			Hold: s.runnerHold()}, now)
@@ -374,6 +381,12 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 			_, _ = s.Store.RequeueRunnerTask(t.ID, now)
 			_ = s.Store.FleetAudit(p.ID, "task.runner.claim", t.Ref(), "refused", "claude turn to an ack runner", now)
 			continue
+		}
+		if t.Runtime != "" {
+			if _, _, e := s.runtimeTaskProfile(t); e != nil {
+				_, _, _ = s.Store.FinishRunnerTurn(t.ID, owner, store.RunnerTurnEnd{State: store.RunnerFailed, ErrorCode: "profile_unavailable", Error: "Review the cloud agent and its approved connections."}, now)
+				continue
+			}
 		}
 		pass, passID, err := s.runnerPass(t, now)
 		if err != nil {
@@ -406,7 +419,7 @@ func (s *Server) taskRunnerClaim(w http.ResponseWriter, r *http.Request) {
 		if t.EngineOf() == store.RunnerEngineLight && t.Turn > 1 {
 			history = s.runnerLightHistory(t)
 		}
-		out = append(out, runnerTaskView{History: history, Files: files, ID: t.Ref(), Agent: t.Agent, Engine: t.EngineOf(), Model: t.Model, Turn: t.Turn, Attempt: t.Attempt,
+		out = append(out, runnerTaskView{Runtime: t.Runtime, ToolLease: t.ToolLease, History: history, Files: files, ID: t.Ref(), Agent: t.Agent, Engine: t.EngineOf(), Model: t.Model, Turn: t.Turn, Attempt: t.Attempt,
 			Prompt: t.Prompt, ThreadID: full.ThreadID, Archive: full.Archive, DeadlineS: int(turn.Seconds()),
 			LeaseS: int(taskRunnerLease.Seconds()), Pass: pass})
 	}
@@ -847,6 +860,10 @@ func (s *Server) TaskRunnerSweep(now time.Time) {
 				end(store.RunnerTurnEnd{State: store.RunnerIdle, ErrorCode: "stopped"}, "the turn was stopped")
 				continue
 			}
+			if t.Runtime != "" {
+				end(store.RunnerTurnEnd{State: store.RunnerFailed, ErrorCode: "runner_lost", Error: "Runner disconnected. Check tool receipts before retrying."}, "runner_lost: check tool receipts before retrying")
+				continue
+			}
 			if t.Attempt < taskRunnerAttempts {
 				if ok, err := s.Store.RequeueRunnerTask(t.ID, now); err == nil && ok {
 					s.runnerPassEnd(t.PassID, "runner went silent", now)
@@ -892,7 +909,7 @@ func (s *Server) TaskRunnerSweep(now time.Time) {
 // runnerRow is a runner task as the session tools show it.
 func (s *Server) runnerRow(r *http.Request, t store.RunnerTask) SessionRow {
 	ref := t.Ref()
-	row := SessionRow{ID: ref, Title: t.Title, Agent: t.Agent, Machine: taskRunnerMachine, ref: ref, histID: ref,
+	row := SessionRow{ID: ref, Profile: t.Runtime, Title: t.Title, Agent: t.Agent, Machine: taskRunnerMachine, ref: ref, histID: ref,
 		aliases: []string{ref}, runner: t.ID, turn: t.Turn}
 	if t.Finished != nil && t.State != store.RunnerQueued && t.State != store.RunnerRunning {
 		row.turnEnded = *t.Finished
@@ -1004,6 +1021,13 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 		return nil, err
 	}
 	now := time.Now()
+	for _, item := range items {
+		if item.Profile != "" {
+			if err := s.authorize(p, "runtime:use", ""); err != nil {
+				return nil, err
+			}
+		}
+	}
 	results := make([]map[string]any, len(items))
 	opened := 0
 	for i, it := range items {
@@ -1013,11 +1037,29 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 			agent = "codex" // no agent named, the light engine on: Codex, so it may run in either cluster
 		}
 		placed, engine, siteNote, engineNote := s.runnerPlaceTurn(p.Person, agent, it.Site, it.Engine, it.Text, now)
-		t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Principal: p.Person, Agent: agent, Model: it.Model,
+		if it.Profile != "" {
+			profile, _, e := s.runtimeProfileFor(p.Person, it.Profile)
+			if e == nil {
+				placed, engine, e = s.runtimePlacement(p.Person, profile, it.Text, now)
+			}
+			if e != nil {
+				res["state"], res["error"] = "failed", e.Error()
+				results[i] = res
+				continue
+			}
+			agent, it.Model, it.Site = profile.Agent, profile.Model, profile.Site
+			siteNote, engineNote = "", ""
+		}
+		t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Runtime: it.Profile, Principal: p.Person, Agent: agent, Model: it.Model,
 			Title: runnerTitle(it.Text), IdemKey: key + "#" + strconv.Itoa(i), Prompt: it.Text, Site: it.Site, Placed: placed,
 			Engine: engine}, now)
 		if err != nil {
 			res["state"], res["error"] = "failed", errorObject(err)
+			results[i] = res
+			continue
+		}
+		if t.Runtime != it.Profile {
+			res["state"], res["error"] = "failed", "idempotency key already used with another profile"
 			results[i] = res
 			continue
 		}
@@ -1031,6 +1073,9 @@ func (s *Server) runnerNew(r *http.Request, p fleetPrincipal, args map[string]an
 			res["replayed"] = true
 		}
 		res["site"] = runnerSiteWord(t.Pool())
+		if t.Runtime != "" {
+			res["profile"] = t.Runtime
+		}
 		var notes []string
 		for _, n := range []string{siteNote, engineNote} {
 			if created && n != "" {
@@ -1092,6 +1137,9 @@ func (s *Server) runnerRead(r *http.Request, t store.RunnerTask, args map[string
 	out := map[string]any{"id": row.ID, "turns": turns, "more_before": more, "source": "task-runner",
 		"note": "Each turn's text is clipped to 2000 characters; a step's output is never included. outputs holds the files the last turn left in its directory.",
 		"url":  row.URL}
+	if t.Runtime != "" {
+		out["profile"] = t.Runtime
+	}
 	if t.FilesJSON != "" {
 		var files []runnerFile
 		if json.Unmarshal([]byte(t.FilesJSON), &files) == nil && len(files) > 0 {
@@ -1124,9 +1172,28 @@ func (s *Server) runnerSay(r *http.Request, p fleetPrincipal, t store.RunnerTask
 	if utf8.RuneCountInString(text) > taskRunnerTextMax {
 		return nil, fault("INVALID_ARGUMENT", "text is at most 20000 characters")
 	}
+	if t.Runtime != "" {
+		if e := s.authorize(p, "runtime:use", ""); e != nil {
+			return nil, e
+		}
+	}
 	out, err, replay := sessionIdems.once("say\x00"+p.Actor+"\x00"+key, argsDigest([]string{t.Ref(), text, asked}), func() (any, error) {
 		now := time.Now()
 		placed, engine, siteNote, engineNote := s.runnerPlaceTurn(p.Person, t.Agent, t.Site, asked, text, now)
+		if t.Runtime != "" {
+			if asked != "" {
+				return nil, fault("INVALID_ARGUMENT", "a saved profile controls the engine")
+			}
+			profile, _, e := s.runtimeProfileFor(p.Person, t.Runtime)
+			if e != nil {
+				return nil, fault("INVALID_STATE", e.Error())
+			}
+			placed, engine, e = s.runtimePlacement(p.Person, profile, text, now)
+			if e != nil {
+				return nil, fault("INVALID_STATE", e.Error())
+			}
+			siteNote, engineNote = "", ""
+		}
 		next, err := s.Store.FollowUpRunnerTask(t.ID, p.Person, text, placed, engine, now)
 		for _, n := range []string{siteNote, engineNote} {
 			if err == nil && n != "" {

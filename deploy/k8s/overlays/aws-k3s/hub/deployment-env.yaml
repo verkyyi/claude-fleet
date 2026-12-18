@@ -74,6 +74,8 @@ spec:
             # the spare / own pods' tickets (docs/dev/MANAGED-LINUX.md «Spare pods»)
             - name: CCQUOTA_FLEET_ACCOUNT_KEY
               value: "/secrets/account-key/key"
+            - name: CCQUOTA_RUNTIME_SIGN_KEY_FILE
+              value: "/secrets/runtime-partner/key.der"
             # the box's root disk, read through the release claim (local-path,
             # so statfs answers for the box): box_disk_high at 75% used,
             # box_disk_full at 80%, the kubelet evicts at 85% — deploy/aws/README.md
@@ -101,6 +103,9 @@ spec:
             - name: CCQUOTA_FLEET_HUB_QUOTA
               value: direct
           volumeMounts:
+            - name: runtime-partner
+              mountPath: /secrets/runtime-partner
+              readOnly: true
             - name: account-key
               mountPath: /secrets/account-key
               readOnly: true
@@ -117,6 +122,11 @@ spec:
               mountPath: /etc/ccquota-feedback-github
               readOnly: true
       volumes:
+        - name: runtime-partner
+          secret:
+            secretName: ccquota-runtime-partner
+            defaultMode: 0440
+            optional: true
         - name: account-key
           secret:
             secretName: ccquota-account-key

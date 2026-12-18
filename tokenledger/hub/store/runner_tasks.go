@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -129,6 +130,8 @@ type RunnerTask struct {
 	// the light runs that handed this turn to full (at most one a turn).
 	Engine      string
 	Escalations int
+	ToolLease   string `json:"-"`
+	Runtime     string // immutable profile ID and version, empty for classic turns
 }
 
 // Runner engines.
@@ -191,7 +194,7 @@ type RunnerEvent struct {
 
 const runnerTaskCols = `id, principal, agent, model, title, idem_key, state, turn, prompt, attempt, cancel, lease_owner,
 	lease_until, pass_id, deadline_at, thread_id, archive, archive_at, final, files_json, usage_json, error_code, error,
-	created, updated, started, finished, site, placed, placed_at, engine, escalations`
+	created, updated, started, finished, site, placed, placed_at, engine, escalations, runtime_ref, tool_lease`
 
 func scanRunnerTask(sc interface{ Scan(...any) error }) (RunnerTask, error) {
 	var t RunnerTask
@@ -200,7 +203,7 @@ func scanRunnerTask(sc interface{ Scan(...any) error }) (RunnerTask, error) {
 	if err := sc.Scan(&t.ID, &t.Principal, &t.Agent, &t.Model, &t.Title, &t.IdemKey, &t.State, &t.Turn, &t.Prompt,
 		&t.Attempt, &cancel, &t.LeaseOwner, &lease, &t.PassID, &deadline, &t.ThreadID, &t.Archive, &archiveAt,
 		&t.Final, &t.FilesJSON, &t.UsageJSON, &t.ErrorCode, &t.Error, &created, &updated, &started, &finished,
-		&t.Site, &t.Placed, &placedAt, &t.Engine, &t.Escalations); err != nil {
+		&t.Site, &t.Placed, &placedAt, &t.Engine, &t.Escalations, &t.Runtime, &t.ToolLease); err != nil {
 		return t, err
 	}
 	t.PlacedAt = svcTimeRead(placedAt)
@@ -218,12 +221,12 @@ func scanRunnerTask(sc interface{ Scan(...any) error }) (RunnerTask, error) {
 
 // EnsureRunnerTasks creates the runner's tables (idempotent).
 func (s *Store) EnsureRunnerTasks() error {
-	if _, err := s.write.Exec(s.d.ddl(runnerTasksSchema + runnerSitesSchema)); err != nil {
+	if _, err := s.write.Exec(s.d.ddl(runnerTasksSchema + runnerSitesSchema + runtimeSchema)); err != nil {
 		return fmt.Errorf("create runner tables: %w", err)
 	}
 	for _, c := range [][2]string{{"site", "TEXT NOT NULL DEFAULT ''"}, {"placed", "TEXT NOT NULL DEFAULT ''"},
 		{"placed_at", "TEXT NOT NULL DEFAULT ''"}, {"engine", "TEXT NOT NULL DEFAULT ''"},
-		{"escalations", "INTEGER NOT NULL DEFAULT 0"}} {
+		{"escalations", "INTEGER NOT NULL DEFAULT 0"}, {"runtime_ref", "TEXT NOT NULL DEFAULT ''"}, {"tool_lease", "TEXT NOT NULL DEFAULT ''"}} {
 		if err := s.addColumn("runner_tasks", c[0], c[1]); err != nil {
 			return err
 		}
@@ -252,8 +255,8 @@ func (s *Store) CreateRunnerTask(t RunnerTask, now time.Time) (task RunnerTask, 
 	}
 	defer tx.Rollback()
 	res, err := tx.Exec(s.d.insertIgnore(`INSERT OR IGNORE INTO runner_tasks (principal, agent, model, title, idem_key,
-		state, turn, prompt, created, updated, site, placed, placed_at, engine) VALUES (?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?, ?, ?, ?, ?)`),
-		t.Principal, t.Agent, t.Model, t.Title, t.IdemKey, t.Prompt, svcTime(now), svcTime(now), t.Site, t.Placed, svcTime(now), t.Engine)
+		state, turn, prompt, created, updated, site, placed, placed_at, engine, runtime_ref) VALUES (?, ?, ?, ?, ?, 'queued', 1, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		t.Principal, t.Agent, t.Model, t.Title, t.IdemKey, t.Prompt, svcTime(now), svcTime(now), t.Site, t.Placed, svcTime(now), t.Engine, t.Runtime)
 	if err != nil {
 		return RunnerTask{}, false, err
 	}
@@ -317,6 +320,7 @@ func (s *Store) RunnerDemand() (queued, running int, err error) {
 
 // RunnerClaim is what one claim may take.
 type RunnerClaim struct {
+	Runtime   bool // understands the leased tool bridge
 	Owner     string
 	Max       int
 	GlobalMax int
@@ -358,7 +362,7 @@ func (c RunnerClaim) takes(t RunnerTask) bool {
 	if site != RunnerSiteACK {
 		site = RunnerSiteAWS
 	}
-	if t.Pool() != site || runnerPoolAllows(site, t.Agent) != nil || !c.runs(t.EngineOf()) {
+	if (t.Runtime != "" && !c.Runtime) || t.Pool() != site || runnerPoolAllows(site, t.Agent) != nil || !c.runs(t.EngineOf()) {
 		return false
 	}
 	if len(c.Agents) == 0 {
@@ -442,11 +446,14 @@ func (s *Store) ClaimRunnerTasks(c RunnerClaim, now time.Time) ([]RunnerTask, er
 			continue
 		}
 		lease, deadline := now.Add(c.Lease), now.Add(c.Turn)
+		if t.Runtime != "" {
+			t.ToolLease = rand.Text()
+		}
 		// the pool's rule once more in the write itself: an ack claim moves a Codex row only
-		res, err := tx.Exec(`UPDATE runner_tasks SET state = 'running', attempt = attempt + 1, lease_owner = ?,
+		res, err := tx.Exec(`UPDATE runner_tasks SET state = 'running', attempt = attempt + 1, lease_owner = ?,tool_lease=?,
 			lease_until = ?, deadline_at = ?, started = ?, updated = ? WHERE id = ? AND state = 'queued'
 			AND (? <> 'ack' OR (agent = 'codex' AND placed = 'ack'))`,
-			c.Owner, svcTime(lease), svcTime(deadline), svcTime(now), svcTime(now), t.ID, c.Site)
+			c.Owner, t.ToolLease, svcTime(lease), svcTime(deadline), svcTime(now), svcTime(now), t.ID, c.Site)
 		if err != nil {
 			return nil, err
 		}

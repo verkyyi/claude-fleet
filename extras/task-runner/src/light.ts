@@ -146,6 +146,10 @@ export const codexLight = (c: LightConfig, load: () => Promise<CodexLightModules
   const model = new Model(client as never, r.t.model || c.codexModel || "gpt-6-sol");
   const z = m.zod.z;
   const tools = [
+    ...(r.t.runtime?.tools ?? []).map(t => m.core.tool({
+      name: t.alias, description: t.description || t.name, parameters: t.inputSchema as never, strict: false,
+      execute: async (args: unknown) => r.t.runtime!.call(t.alias, args),
+    })),
     m.oai.webSearchTool(),
     m.core.tool({ name: "web_fetch", description: FETCH_DESC, parameters: z.object({ url: z.string() }),
       execute: async ({ url }: { url: string }) => s.fetch(url) }),
@@ -195,7 +199,8 @@ export const loadClaudeLight = async (): Promise<ClaudeSDK> => {
 
 /** A light Claude run's options (the test reads them: no Bash, whatever the prompt asks). */
 export const claudeLightOptions = (c: LightConfig, a: { cwd: string; configDir: string; pass: string; model?: string; abort: AbortController;
-  mcp: unknown }): Record<string, unknown> => {
+  mcp: unknown; remote?: string[] }): Record<string, unknown> => {
+  const allowed = [...CLAUDE_LIGHT_ALLOW, ...(a.remote ?? []).map(n => "mcp__light__" + n)];
   const o: Record<string, unknown> = {
     cwd: a.cwd,
     env: {
@@ -212,10 +217,10 @@ export const claudeLightOptions = (c: LightConfig, a: { cwd: string; configDir: 
     systemPrompt: LIGHT_SYSTEM,
     settingSources: [],
     tools: ["WebSearch", "WebFetch"],
-    allowedTools: CLAUDE_LIGHT_ALLOW,
+    allowedTools: allowed,
     disallowedTools: CLAUDE_LIGHT_DENY,
     // anything not on the list is refused, never asked
-    canUseTool: async (name: string) => CLAUDE_LIGHT_ALLOW.includes(name)
+    canUseTool: async (name: string) => allowed.includes(name)
       ? { behavior: "allow", updatedInput: undefined }
       : { behavior: "deny", message: `${name} is not available here: no shell, no files. If the task needs it, call escalate.` },
     permissionMode: "default",
@@ -243,6 +248,12 @@ export const claudeLight = (c: LightConfig, load: () => Promise<ClaudeSDK> = loa
     r.signal.addEventListener("abort", onAbort, { once: true });
     const text = (t: string) => ({ content: [{ type: "text", text: t }] });
     const mcp = sdk.createSdkMcpServer({ name: CLAUDE_LIGHT_MCP, version: "1.0.0", tools: [
+      ...(r.t.runtime?.tools ?? []).map(t => sdk.tool(t.alias,
+        (t.description || t.name) + "\nPass arguments_json as a JSON object string matching " + JSON.stringify(t.inputSchema),
+        { arguments_json: z.string() }, async ({ arguments_json }) => {
+          try { return text(await r.t.runtime!.call(t.alias, JSON.parse(arguments_json))); }
+          catch { return { ...text("Tool failed or unconfirmed. Verify before retrying."), isError: true }; }
+        })),
       sdk.tool("final_answer", FINAL_DESC, { answer: z.string() }, async ({ answer }) => { s.final = answer; return text("delivered"); }),
       sdk.tool("escalate", ESCALATE_DESC, { reason: z.string() }, async ({ reason }) => {
         s.escalate = reason || "it needs a shell or files";
@@ -252,10 +263,10 @@ export const claudeLight = (c: LightConfig, load: () => Promise<ClaudeSDK> = loa
     ] });
     let final = "", failed: string | undefined, usage: Record<string, number> | undefined;
     try {
-      const options = claudeLightOptions(c, { cwd, configDir, pass: r.t.pass, model: r.t.model, abort, mcp });
+      const options = claudeLightOptions(c, { cwd, configDir, pass: r.t.pass, model: r.t.model, abort, mcp, remote: r.t.runtime?.tools.map(t => t.alias) });
       for await (const m of sdk.query({ prompt: lightPrompt(r.t), options })) {
         if (m.type === "assistant") {
-          for (const b of m.message?.content ?? []) if (b.type === "tool_use" && b.name) r.onProgress("tool", `${b.name}${b.input?.url || b.input?.query ? " " + String(b.input.url ?? b.input.query).slice(0, 120) : ""}`);
+          for (const b of m.message?.content ?? []) if (b.type === "tool_use" && b.name) r.onProgress("tool", `${b.name}${!b.name.startsWith("mcp__") && (b.input?.url || b.input?.query) ? " " + String(b.input.url ?? b.input.query).slice(0, 120) : ""}`);
         } else if (m.type === "result") {
           usage = m.usage;
           if (m.subtype === "success" && !m.is_error) final = m.result ?? "";

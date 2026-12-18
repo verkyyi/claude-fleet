@@ -201,6 +201,12 @@ func runnerUsageEvent(t store.RunnerTask, raw json.RawMessage) (store.RunnerEven
 // (queued again, the same words); false when it cannot (not light, already
 // escalated this turn) — the caller ends the turn as failed instead.
 func (s *Server) runnerEscalate(t store.RunnerTask, owner, reason string, usage json.RawMessage, now time.Time) bool {
+	if t.Runtime != "" {
+		p, _, e := s.runtimeTaskProfile(t)
+		if e != nil || p.Engine != "auto" || p.Site == "cn" || len(p.Tools) > 0 {
+			return false
+		}
+	}
 	if t.EngineOf() != store.RunnerEngineLight {
 		return false
 	}
@@ -236,7 +242,7 @@ func (s *Server) runnerEnginesSweep(queued []store.RunnerTask, now time.Time) bo
 	wait := time.Duration(s.taskRunnerInt(TaskRunnerCNWaitKey, 60)) * time.Second
 	changed := false
 	for _, t := range queued {
-		if t.EngineOf() != store.RunnerEngineLight {
+		if t.Runtime != "" || t.EngineOf() != store.RunnerEngineLight {
 			continue
 		}
 		var why string

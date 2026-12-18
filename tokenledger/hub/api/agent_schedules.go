@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/schedule"
@@ -18,7 +19,7 @@ import (
 // person's machine are that road's; nothing is re-implemented here.
 
 // scheduleFields are the definition's fields an agent may set.
-var scheduleFields = []string{"name", "prompt", "agent", "model", "cron", "at", "timezone", "delivery", "site", "engine"}
+var scheduleFields = []string{"name", "prompt", "agent", "model", "cron", "at", "timezone", "delivery", "site", "engine", "profile"}
 
 // scheduleCall runs the console's schedule road inside the hub for owner.
 func (s *Server) scheduleCall(r *http.Request, owner, method string, q url.Values, body any) (map[string]any, error) {
@@ -83,6 +84,9 @@ func scheduleBody(args map[string]any, req *scheduleRequest) error {
 		return &sv, nil
 	}
 	var err error
+	if req.Profile, err = str("profile"); err != nil {
+		return err
+	}
 	if req.Name, err = str("name"); err != nil {
 		return err
 	}
@@ -156,6 +160,19 @@ func (s *Server) callScheduleTool(r *http.Request, p fleetPrincipal, name string
 	owner, err := scheduleOwner(r, p)
 	if err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(name, "schedule_") && name != "schedule_get" {
+		use := args["profile"] != nil
+		if id, _ := args["id"].(string); id != "" {
+			if row, e := s.Store.Schedule(owner, id); e == nil && row.Spec.Profile != "" {
+				use = true
+			}
+		}
+		if use {
+			if e := s.authorize(p, "runtime:use", ""); e != nil {
+				return nil, e
+			}
+		}
 	}
 	switch name {
 	case "schedules_list":

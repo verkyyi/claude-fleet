@@ -452,6 +452,19 @@ func (s *Server) eraseLivePage(pid string, now time.Time) {
 	if s.Store == nil || pid == "" {
 		return
 	}
+	s.revokeScheduleKey(pid, livePageErase, now)
+	if d, err := s.runtimeLoad(pid); err == nil {
+		if c := d.Connections["livepage"]; c.Auth == "tokenman" {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if !s.runtimeRevokePartner(ctx, c) {
+				log.Print("fleet: remote runtime revocation unconfirmed on erasure")
+			}
+			cancel()
+		}
+	}
+	if e := s.Store.EraseRuntimeDocument(pid); e != nil {
+		log.Printf("fleet: runtime erasure failed: %v", e)
+	}
 	changed, err := s.Store.ErasePartnerCred(pid, store.PartnerLivePage, now)
 	if err != nil || !changed {
 		if err != nil {
@@ -473,7 +486,13 @@ func (s *Server) tellLivePageRevoke(c store.PartnerCred, now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	result := "ok"
-	if err := s.LivePage.Revoke(ctx, c.Subject, c.RevokeReason); err != nil {
+	var err error
+	if c.Kind == store.PartnerSchedulePage {
+		err = s.LivePage.post(ctx, "/internal/partner/revoke", map[string]any{"openid": c.Subject, "source": schedulePartner, "deregister": false}, nil)
+	} else {
+		err = s.LivePage.Revoke(ctx, c.Subject, c.RevokeReason)
+	}
+	if err != nil {
 		log.Printf("fleet: livepage: tell 活页 of %s: %v", c.Principal, err)
 		if !errors.Is(err, errPartnerRefused) {
 			return
@@ -510,6 +529,11 @@ func (s *Server) SweepLivePage(now time.Time) {
 	st.at = now
 	st.mu.Unlock()
 	cs, err := s.Store.PartnerCreds(store.PartnerLivePage)
+	if err == nil {
+		var more []store.PartnerCred
+		more, err = s.Store.PartnerCreds(store.PartnerSchedulePage)
+		cs = append(cs, more...)
+	}
 	if err != nil || len(cs) == 0 {
 		if err != nil {
 			log.Printf("fleet: livepage sweep: %v", err)
@@ -530,7 +554,14 @@ func (s *Server) SweepLivePage(now time.Time) {
 		if reason == "" && !c.Until.IsZero() && !now.Before(c.Until) {
 			reason = livePageExpired
 		}
-		if reason != "" {
+		if c.Kind == store.PartnerSchedulePage {
+			if reason == "" && (!s.scheduleLivePageConsent(c.Principal) || s.livePageOpenID(c.Principal) != c.Subject) {
+				reason = "disabled"
+			}
+			if reason != "" {
+				s.revokeScheduleKey(c.Principal, reason, now)
+			}
+		} else if reason != "" {
 			s.revokeLivePage(c.Principal, reason, now)
 		}
 	}

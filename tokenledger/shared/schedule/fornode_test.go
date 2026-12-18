@@ -110,11 +110,11 @@ func TestSpecFieldsNodeOrRunnerOnly(t *testing.T) {
 func TestForNodeKeepsTheRest(t *testing.T) {
 	s := full()
 	got := ForNode(s)
-	s.Site, s.Engine, s.EngineSet = "", "", false
+	s.Site, s.Engine, s.EngineSet, s.Profile = "", "", false, ""
 	if !reflect.DeepEqual(got, s) {
 		t.Fatalf("ForNode changed more than the runner-only fields:\n got %+v\nwant %+v", got, s)
 	}
-	if b, _ := json.Marshal(ForNode(Spec{Engine: "full", EngineSet: true, Site: "global"})); strings.Contains(string(b), "engine") || strings.Contains(string(b), "site") {
+	if b, _ := json.Marshal(ForNode(Spec{Engine: "full", EngineSet: true, Site: "global", Profile: "daily@1"})); strings.Contains(string(b), "engine") || strings.Contains(string(b), "site") || strings.Contains(string(b), "profile") {
 		t.Fatal(string(b))
 	}
 }

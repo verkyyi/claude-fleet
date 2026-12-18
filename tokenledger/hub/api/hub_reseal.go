@@ -20,9 +20,11 @@ import (
 
 // hubSealedPurpose is each table's purpose: what the blob was sealed for.
 var hubSealedPurpose = map[string]string{
-	"hub_chat_mirrors":  chatMirrorPurpose,
-	"hub_partner_creds": livePagePurpose,
-	"hub_trial_convos":  trialConvoPurpose,
+	"hub_chat_mirrors":   chatMirrorPurpose,
+	"hub_partner_creds":  livePagePurpose,
+	"hub_schedule_creds": scheduleKeyPurpose,
+	"hub_runtime":        runtimePurpose,
+	"hub_trial_convos":   trialConvoPurpose,
 }
 
 // HubResealTable is one table's part of a re-seal.

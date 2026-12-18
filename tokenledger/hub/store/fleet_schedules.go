@@ -340,7 +340,11 @@ func (s *Store) AdmitScheduleWithin(lim ScheduleLimits, owner, endpoint, id, slo
 	if attempt > 1 {
 		title += fmt.Sprintf(" #%d", attempt)
 	}
-	consent, _ := json.Marshal(map[string]any{"consent": spec.Spec.Delivery, "consent_at": spec.Updated, "session_title": title})
+	snapshot := map[string]any{"consent": spec.Spec.Delivery, "consent_at": spec.Updated, "session_title": title}
+	if spec.Spec.Profile != "" {
+		snapshot["profile"] = spec.Spec.Profile
+	}
+	consent, _ := json.Marshal(snapshot)
 	_, e = tx.Exec(`INSERT INTO fleet_schedule_runs(id,schedule_id,owner,endpoint,revision,slot,attempt,day,state,started,session_id,delivery) VALUES (?,?,?,?,?,?,?,?,'running',?,?,?)`, rid, id, owner, endpoint, revision, slot, attempt, day, now.Unix(), sessionID, string(consent))
 	if e != nil {
 		return ScheduleRun{}, e
@@ -434,8 +438,10 @@ func (s *Store) PruneScheduleRuns(now time.Time) error {
 	if _, e := s.write.Exec(`DELETE FROM fleet_schedule_runs WHERE state<>'running' AND started<?`, cutoff); e != nil {
 		return e
 	}
-	_, e := s.write.Exec(`DELETE FROM fleet_schedule_manual WHERE created<?`, cutoff)
-	return e
+	if _, e := s.write.Exec(`DELETE FROM fleet_schedule_manual WHERE created<?`, cutoff); e != nil {
+		return e
+	}
+	return s.pruneRuntime(time.Unix(cutoff, 0))
 }
 
 // RecentScheduleRuns is owner's runs within the result retention period, newest

@@ -18,7 +18,7 @@ const task = (over: Partial<Task> = {}): Task => ({ id: "rt1", agent: "codex", e
   prompt: "say hi", deadline_s: 600, lease_s: 90, pass: PASS, ...over });
 
 /** A Responses endpoint whose final response.completed has output [] (the Codex quirk). */
-const fakeResponses = async (call: { name: string; args: Record<string, string> }) => {
+const fakeResponses = async (first: { name: string; args: Record<string, string> }) => {
   const seen: Array<{ auth?: string; path?: string; body: any }> = [];
   const srv = createServer((req: IncomingMessage, res: ServerResponse) => {
     let body = "";
@@ -26,8 +26,9 @@ const fakeResponses = async (call: { name: string; args: Record<string, string> 
     req.on("end", () => {
       seen.push({ auth: req.headers.authorization, path: req.url, body: JSON.parse(body || "{}") });
       res.writeHead(200, { "content-type": "text/event-stream" });
-      const item = { type: "function_call", id: "fc_1", call_id: "call_1", name: call.name, arguments: JSON.stringify(call.args), status: "completed" };
-      const resp = { id: "resp_1", object: "response", created_at: 1, status: "completed", model: "gpt-x", output: [] as unknown[],
+      const call = seen.length === 1 ? first : { name: "final_answer", args: { answer: "complete" } };
+      const item = { type: "function_call", id: "fc_" + seen.length, call_id: "call_" + seen.length, name: call.name, arguments: JSON.stringify(call.args), status: "completed" };
+      const resp = { id: "resp_" + seen.length, object: "response", created_at: 1, status: "completed", model: "gpt-x", output: [] as unknown[],
         usage: { input_tokens: 120, output_tokens: 30, total_tokens: 150, input_tokens_details: { cached_tokens: 40 }, output_tokens_details: { reasoning_tokens: 0 } } };
       const send = (o: object) => res.write(`event: ${(o as { type: string }).type}\ndata: ${JSON.stringify(o)}\n\n`);
       send({ type: "response.created", sequence_number: 0, response: { ...resp, status: "in_progress", usage: null } });
@@ -72,4 +73,29 @@ test("real SDK: escalate ends the run with its reason", { skip: !have && "the Ag
   } finally {
     f.close();
   }
+});
+
+test("real SDK: invokes a custom MCP tool with the approved schema and receives its output", { skip: !have && "the Agents SDK is not installed" }, async () => {
+  const alias = "t0_source_search";
+  const f = await fakeResponses({ name: alias, args: { query: "docs" } });
+  const calls: unknown[] = [];
+  const inputSchema = { type: "object", properties: { query: { type: "string" } }, required: ["query"] };
+  try {
+    const runtime = {
+      tools: [{ alias, name: "search", connection: "source", description: "Search documents", inputSchema }],
+      call: async (name: string, args: unknown) => { calls.push({ name, args }); return "Search receipt 123"; },
+      close: () => {},
+    };
+    const res = await runLightTurn({ codex: codexLight({ credproxy: f.url, codexModel: "gpt-x" }) },
+      task({ runtime, profile: "demo@1", tool_lease: "test-only-nonce" }), () => {}, AbortSignal.timeout(20_000));
+    assert.equal(res.ok, true, JSON.stringify(res));
+    assert.equal(res.final, "complete");
+    assert.deepEqual(calls, [{ name: alias, args: { query: "docs" } }]);
+    assert.equal(f.seen.length, 2);
+    const tool = f.seen[0].body.tools.find((x: {name: string}) => x.name === alias);
+    assert.equal(tool.parameters.properties.query.type, "string");
+    assert.equal(tool.strict, false);
+    assert.match(JSON.stringify(f.seen[1].body.input), /Search receipt 123/);
+    assert.doesNotMatch(JSON.stringify(f.seen.map(r => r.body)), /test-only-nonce/);
+  } finally { f.close(); }
 });

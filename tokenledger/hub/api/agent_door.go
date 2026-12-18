@@ -52,15 +52,17 @@ const (
 // agentPermissions are the words the console and the consent page show, each
 // the fleet scopes it grants. read is always included.
 var agentPermissions = map[string][]string{
-	"read":   {"fleet:read"},
-	"talk":   {"worker:message"},
-	"start":  {"worker:start"},
-	"stop":   {"worker:stop", "worker:resume"},
-	"answer": {"worker:answer"},
+	"read":    {"fleet:read"},
+	"talk":    {"worker:message"},
+	"start":   {"worker:start"},
+	"stop":    {"worker:stop", "worker:resume"},
+	"answer":  {"worker:answer"},
+	"runtime": {"runtime:use"},
+	"plugins": {"runtime:manage"},
 }
 
 // agentPermissionOrder is the order the permissions are shown in.
-var agentPermissionOrder = []string{"read", "talk", "start", "stop", "answer"}
+var agentPermissionOrder = []string{"read", "talk", "start", "stop", "answer", "runtime", "plugins"}
 
 // agentScopes turns permission words (or fleet scope names — an OAuth client
 // may ask for either) into the fleet scopes a grant holds, read always among

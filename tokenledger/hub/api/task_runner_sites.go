@@ -228,7 +228,7 @@ func (s *Server) runnerSitesSweep(now time.Time) bool {
 	lightOnlyKnown, lightOnly := false, false
 	changed := false
 	for _, t := range queued {
-		if t.Pool() != store.RunnerSiteACK {
+		if (t.Runtime != "" && t.Site == runnerSiteCN) || t.Pool() != store.RunnerSiteACK {
 			continue
 		}
 		engine := t.EngineOf()

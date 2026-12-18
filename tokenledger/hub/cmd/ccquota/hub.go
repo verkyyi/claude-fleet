@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -1085,6 +1086,8 @@ func runHub(args []string) error {
 		WxPay:               wxPayFromEnv(os.Getenv),
 		WxGW:                wxGatewayFromEnv(os.Getenv),
 		LivePage:            livePagePartnerFromEnv(os.Getenv),
+		RuntimeSigner:       runtimeSignerFromEnv(os.Getenv),
+		RuntimeApps:         runtimeAppsFromEnv(os.Getenv),
 		KfProfileToken:      strings.TrimSpace(os.Getenv("KF_PROFILE_TOKEN")),
 		SessionSecret:       os.Getenv("CCQUOTA_SESSION_SECRET"),
 		Pricing:             table,
@@ -1611,6 +1614,46 @@ func wxGatewayFromEnv(getenv func(string) string) *api.WxGateway {
 		log.Printf("wechat message book: on, reporting to %s", u)
 	}
 	return g
+}
+
+// Independent of the hub's session, worker and release signing keys.
+func runtimeSignerFromEnv(getenv func(string) string) ed25519.PrivateKey {
+	path := strings.TrimSpace(getenv("CCQUOTA_RUNTIME_SIGN_KEY_FILE"))
+	if path == "" {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		k, err := x509.ParsePKCS8PrivateKey(data)
+		if key, ok := k.(ed25519.PrivateKey); err == nil && ok {
+			return key
+		}
+	}
+	log.Printf("runtime: signed LivePage setup unavailable (expected a mounted Ed25519 PKCS#8 key)")
+	return nil
+}
+
+// Registered OAuth applications for remote MCP providers. Only a complete
+// pair enables each provider. Neither value is printed or served to a user.
+func runtimeAppsFromEnv(getenv func(string) string) map[string]api.RuntimeApp {
+	out := make(map[string]api.RuntimeApp)
+	for _, provider := range []string{"google", "slack"} {
+		key := "CCQUOTA_RUNTIME_" + strings.ToUpper(provider) + "_CLIENT_"
+		id, secret := strings.TrimSpace(getenv(key+"ID")), strings.TrimSpace(getenv(key+"SECRET"))
+		if secret == "" {
+			if f := strings.TrimSpace(getenv(key + "SECRET_FILE")); f != "" {
+				if raw, err := os.ReadFile(f); err == nil {
+					secret = strings.TrimSpace(string(raw))
+				}
+			}
+		}
+		if id != "" && secret != "" {
+			out[provider] = api.RuntimeApp{ID: id, Secret: secret}
+		} else if id != "" || secret != "" {
+			log.Printf("WARN runtime OAuth %s disabled: incomplete application configuration", provider)
+		}
+	}
+	return out
 }
 
 // livePagePartnerFromEnv wires 活页's partner door (task XA4R, HBXZ): 活页's
