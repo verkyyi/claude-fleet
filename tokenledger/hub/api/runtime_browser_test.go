@@ -1,3 +1,5 @@
+//go:build runtime_integration
+
 package api
 
 import (
@@ -20,7 +22,7 @@ func TestRuntimeBrowserContract(t *testing.T) {
 		t.Skip("opt-in browser check")
 	}
 	h, _ := localRuntimeFixture(t)
-	h.srv.runtimeTransport = &runtimeFixture{}
+	runtimeFixtureHost(h.srv, "tools.example.org", &runtimeFixture{})
 	setup, e := h.srv.CallSessionTool(agentReq(pAlice, "runtime:manage"), "runtime_connect", map[string]any{"id": "source", "auth": "bearer", "url": "https://tools.example.org/mcp"})
 	if e != nil {
 		t.Fatal(e)

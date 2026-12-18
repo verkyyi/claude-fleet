@@ -1,3 +1,5 @@
+//go:build runtime_integration
+
 package api
 
 import (
