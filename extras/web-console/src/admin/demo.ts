@@ -493,6 +493,8 @@ export async function demoApi(url: string, init: ApiInit = {}): Promise<unknown>
     case "GET /v1/fleet/release/keys":
       if (scenario() === "keys_off") throw Object.assign(new Error("404 Not Found"), { status: 404 });
       return keys(scenario() === "keys_bad");
+    case "GET /v1/fleet/runtime-demand":
+      return { names: {}, counts: { scenarios: [], presets: [] } };
     case "GET /v1/admin/usage": {
       const { teamUsage, personUsage } = usageDemo();
       const p = u.searchParams.get("principal");

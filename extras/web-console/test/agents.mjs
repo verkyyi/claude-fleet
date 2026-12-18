@@ -9,6 +9,9 @@ import { readFileSync } from 'node:fs';
 import { DAYS, DEFAULT_DAYS, DEFAULT_PERMS, PERMS, consentPerms, dayChoices, expiresText, initialPerms, permLabel, rawQuery, redirectHost, snippetFor, togglePerm } from '../src/app/agents.ts';
 
 assert.deepEqual(PERMS, ['read', 'talk', 'start', 'stop', 'answer']);
+const allGrants = [...PERMS, "runtime", "plugins"];
+assert.deepEqual(consentPerms(allGrants, true, allGrants), PERMS, 'cloud permissions require explicit opt-in');
+assert.deepEqual(togglePerm(PERMS, 'runtime', true, allGrants), [...PERMS, 'runtime']);
 assert.deepEqual(DEFAULT_PERMS, ['read', 'talk']);
 assert.deepEqual(initialPerms(undefined), ['read', 'talk'], 'nothing asked: read + talk');
 assert.deepEqual(initialPerms([]), ['read', 'talk']);
@@ -60,7 +63,7 @@ assert.equal(rawQuery(''), '');
 // the pages: 我的 · Agent is a tab; the consent card is drawn outside the shell
 const read = (f) => readFileSync(new URL(`../src/app/${f}`, import.meta.url), 'utf8');
 assert.match(read('routes.tsx'), /id: "agents", path: "\/me\/agents"/);
-assert.match(read('pages/me.tsx'), /grid-cols-5/, 'five tabs, five columns');
+assert.match(read('pages/me.tsx'), /grid-cols-6/, 'six tabs, six columns');
 const main = read('main.tsx');
 assert.match(main, /"\/app\/oauth\/authorize"/);
 assert.ok(main.indexOf('OAUTH_CONSENT_PATH) {') < main.indexOf('<BrowserRouter'), 'the consent page renders before (outside) the shell');

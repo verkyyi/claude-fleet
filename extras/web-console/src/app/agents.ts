@@ -5,7 +5,7 @@
 // Pure: no React, no fetch — test/agents.mjs reads it as is.
 import { tr } from "../shared/i18n.ts"; // .ts: test/agents.mjs runs this file as it is
 
-export type Perm = "read" | "talk" | "start" | "stop" | "answer";
+export type Perm = "read" | "talk" | "start" | "stop" | "answer" | "runtime" | "plugins";
 
 // The hub's order (GET /v1/me/agents → permissions); an unknown word the hub
 // adds later is still shown, by its own name.
@@ -16,6 +16,8 @@ const LABEL: Record<Perm, [string, string]> = {
   talk: ["给会话发消息", "Message your sessions"],
   start: ["新建会话和定时任务", "Start sessions and schedules"],
   stop: ["停止和恢复会话", "Stop and resume sessions"],
+  runtime: ["使用云端 Agent 和已授权工具", "Use saved cloud agents and their approved tools"],
+  plugins: ["配置云端 Agent 和 MCP 连接", "Manage cloud agents and MCP connections"],
   answer: ["替你回答权限提问", "Answer permission prompts for you"],
 };
 export const permLabel = (p: string) => (p in LABEL ? tr(...LABEL[p as Perm]) : p);
@@ -53,7 +55,8 @@ export function togglePerm(cur: readonly string[], p: string, on: boolean, all: 
 // starts with read alone — what it asked is shown beside each box, and the
 // person ticks the rest.
 export function consentPerms(asked: readonly string[] | undefined, verified: boolean, all: readonly string[] = PERMS): string[] {
-  return verified ? initialPerms(asked, all) : all.filter((p) => p === LOCKED);
+  // Extra cloud permissions always need an explicit choice, including on listed clients.
+  return verified ? initialPerms(asked, all).filter(p => p !== "runtime" && p !== "plugins") : all.filter((p) => p === LOCKED);
 }
 
 // redirectHost: where the consent sends the person back to, for the page to

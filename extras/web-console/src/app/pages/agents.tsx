@@ -5,6 +5,8 @@
 // is shown ONCE, with that agent's snippet) and 收回 (POST …/revoke). Only the
 // person's own: the hub cuts every read to them. Stock shadcn/ui only.
 import { useState, type FC, type FormEvent } from "react";
+import { Link, useLocation } from "react-router";
+import { RuntimePanel } from "./RuntimePanel";
 import { Bot, Globe, KeyRound, LoaderCircle, Plus } from "lucide-react";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -53,6 +55,21 @@ const AgentRow: FC<{ a: Agent; onRevoke: () => void }> = ({ a, onRevoke }) => (
 
 export default function AgentsPage() {
   usePage(tr("Agent 连接", "Agents"));
+  const { search, hash } = useLocation();
+  const view = hash.startsWith("#runtime=") ? "plugins" : new URLSearchParams(search).get("view") || "cloud";
+  return (
+    <div className="mx-auto w-full max-w-2xl px-4 py-5 md:px-6 md:py-8">
+      <nav className="mb-5 flex gap-1 border-b" aria-label={tr("Agent 设置", "Agent settings")}>
+        {Object.entries({ cloud: tr("云端 Agent", "Cloud agents"), plugins: tr("MCP 插件", "MCP services"), access: tr("外部连接器", "Clients") }).map(([id, label]) =>
+          <Link key={id} to={"?view=" + id} aria-current={view === id ? "page" : undefined}
+            className={cn("-mb-px border-b-2 px-2 pb-2.5 text-sm font-medium sm:px-3", view === id ? "border-clay text-clay" : "border-transparent text-muted-foreground hover:text-foreground")}>{label}</Link>)}
+      </nav>
+      {view === "access" ? <ConnectedAgents /> : <RuntimePanel plugins={view === "plugins"} />}
+    </div>
+  );
+}
+
+function ConnectedAgents() {
   const list = useLoad<AgentList>(LIST);
   const [open, setOpen] = useState(false);
   const [cut, setCut] = useState<Agent | null>(null);
@@ -74,7 +91,7 @@ export default function AgentsPage() {
     list.reload();
   };
   return (
-    <div className="mx-auto w-full max-w-2xl px-4 py-5 md:px-6 md:py-8">
+    <div>
       <PageHeader title={tr("已连接的 Agent", "Connected agents")}
         sub={tr("让 Claude Code、Codex、Gemini CLI、claude.ai 等 Agent 看你的会话、替你发消息。", "Let Claude Code, Codex, Gemini CLI, claude.ai and others see your sessions and talk to them for you.")}
         action={agents.length ? connect : undefined} />
