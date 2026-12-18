@@ -471,7 +471,10 @@ func beatAdmit(t *testing.T, h *harness, n *writeNode, host, machine string, loa
 	beat(t, n.conn, control.Proto, hb)
 	waitFor(t, 3*time.Second, host+"'s beat landed", func() bool {
 		got, _, _ := h.srv.nodeStatusOf("ep_"+host, time.Now())
-		return got.Load1 == load1 && got.AdmitWhy == why && (got.Room == nil) == (room < 0)
+		// The recovery beat can change only room (0 -> 3). Presence
+		// alone also matched the previous, still-paused heartbeat.
+		roomSeen := (got.Room == nil && room < 0) || (got.Room != nil && *got.Room == room)
+		return got.Load1 == load1 && got.AdmitWhy == why && roomSeen
 	})
 }
 

@@ -169,8 +169,22 @@ func TestFleetStreamOnlyOnChange(t *testing.T) {
 	})
 
 	ch := openStream(t, h, "", "?topics=nodes,usage")
-	nextEvent(t, ch, "nodes", 3*time.Second)
-	nextEvent(t, ch, "usage", 3*time.Second)
+	// A heartbeat overlapping the initial nodes read makes the pump
+	// re-read that topic. Usage may already have arrived by then.
+	// Require exactly one initial event per topic, in either order.
+	want := map[string]bool{"nodes": true, "usage": true}
+	deadline := time.After(3 * time.Second)
+	for len(want) > 0 {
+		select {
+		case ev, ok := <-ch:
+			if !ok || !want[ev.name] {
+				t.Fatalf("unexpected initial event %q (open=%t), still waiting for %v", ev.name, ok, want)
+			}
+			delete(want, ev.name)
+		case <-deadline:
+			t.Fatalf("no initial events for %v within 3s", want)
+		}
+	}
 	// Twenty rechecks, no beat: silence.
 	select {
 	case ev := <-ch:
