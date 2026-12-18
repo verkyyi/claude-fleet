@@ -66,6 +66,8 @@ The objects below are MCP tool arguments. For a preset, supply `preset` instead 
 }
 ```
 
+For a trial, add `"start_paused": true` to `schedule_create` with a profile. This saves a paused schedule in one operation. Set `delivery` explicitly for a private report. Omitted delivery on a paused trial stays in the app. Use `schedule_run_now` for a single run, then `schedule_update` with `resume` only when ready for automatic runs.
+
 Use the existing `session_new` and `schedule_create` tools respectively. Verify job and delivery states separately. To move a schedule to a newer version, call `schedule_get` then `schedule_update` with its current `id`, `revision`, `action: "update"`, `profile` and a fresh `idempotency_key`. Replacing or removing a connection invalidates dependent versions, including queued work. Explicitly select tools again and save a new version. Disconnecting a third-party OAuth service removes the local grant. Also revoke at the provider if needed.
 
 ### Connection and execution limits

@@ -95,6 +95,7 @@ try {
   await page.getByLabel("名称", { exact: true }).fill("行业简报");
   await page.getByLabel("要做什么", { exact: true }).fill("整理新闻");
   await page.getByText("发到私密活页", { exact: true }).click();
+  await page.getByText("保存后先暂停", { exact: true }).click();
   await shot("runtime-schedule");
   await button("保存任务").click();
   await page.getByText("daily@1", { exact: true }).first().waitFor();

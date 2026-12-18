@@ -247,6 +247,9 @@ func TestRuntimeConnectorWire(t *testing.T) {
 			t.Fatalf("%s lacks profile", name)
 		}
 	}
+	if !strings.Contains(specs["schedule_create"], `"start_paused"`) || strings.Contains(specs["schedule_update"], `"start_paused"`) {
+		t.Fatal("start_paused belongs only to schedule_create")
+	}
 	if strings.Contains(specs["session_say"], `"profile"`) || strings.Contains(specs["runtime_connect"], `"secret"`) {
 		t.Fatal("unsafe override exposed")
 	}

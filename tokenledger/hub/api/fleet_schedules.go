@@ -21,22 +21,23 @@ const SchedulesPath = "/v1/schedules"
 const NodeSchedulesPath = "/v1/node/schedules"
 
 type scheduleRequest struct {
-	Profile  *string            `json:"profile,omitempty"`
-	Adopt    string             `json:"adopt,omitempty"`
-	Action   string             `json:"action"`
-	ID       string             `json:"id,omitempty"`
-	Key      string             `json:"idempotency_key,omitempty"`
-	Revision int64              `json:"revision,omitempty"`
-	Name     *string            `json:"name,omitempty"`
-	Prompt   *string            `json:"prompt,omitempty"`
-	Agent    *string            `json:"agent,omitempty"`
-	Model    *string            `json:"model,omitempty"`
-	At       *string            `json:"at,omitempty"`
-	Cron     *string            `json:"cron,omitempty"`
-	Timezone *string            `json:"timezone,omitempty"`
-	Delivery *schedule.Delivery `json:"delivery,omitempty"`
-	Repo     *string            `json:"repo,omitempty"`
-	Site     *string            `json:"site,omitempty"`
+	StartPaused bool               `json:"start_paused,omitempty"`
+	Profile     *string            `json:"profile,omitempty"`
+	Adopt       string             `json:"adopt,omitempty"`
+	Action      string             `json:"action"`
+	ID          string             `json:"id,omitempty"`
+	Key         string             `json:"idempotency_key,omitempty"`
+	Revision    int64              `json:"revision,omitempty"`
+	Name        *string            `json:"name,omitempty"`
+	Prompt      *string            `json:"prompt,omitempty"`
+	Agent       *string            `json:"agent,omitempty"`
+	Model       *string            `json:"model,omitempty"`
+	At          *string            `json:"at,omitempty"`
+	Cron        *string            `json:"cron,omitempty"`
+	Timezone    *string            `json:"timezone,omitempty"`
+	Delivery    *schedule.Delivery `json:"delivery,omitempty"`
+	Repo        *string            `json:"repo,omitempty"`
+	Site        *string            `json:"site,omitempty"`
 	// Engine is the task runner's engine: auto (the rule on the prompt) · light · full
 	Engine *string `json:"engine,omitempty"`
 }
@@ -219,6 +220,10 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 		httpError(w, 403, "cloud profiles are configured in the console or over MCP")
 		return
 	}
+	if in.StartPaused && (in.Action != "create" || in.Profile == nil || *in.Profile == "") {
+		httpError(w, 400, "start_paused requires a new cloud profile schedule")
+		return
+	}
 	if !idemRE.MatchString(in.Key) {
 		httpError(w, 400, "idempotency_key required")
 		return
@@ -243,7 +248,7 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 			httpError(w, 400, "create assigns its own id and revision")
 			return
 		}
-		row.Spec = schedule.Spec{Entry: in.Adopt, ID: "schedule-" + scheduleHash(owner, in.Key), Revision: 1, Enabled: true, Timezone: "Asia/Shanghai"}
+		row.Spec = schedule.Spec{Entry: in.Adopt, ID: "schedule-" + scheduleHash(owner, in.Key), Revision: 1, Enabled: !in.StartPaused, Timezone: "Asia/Shanghai"}
 		if ep != nil {
 			row.Endpoint = ep.ID
 			row.Hostname, row.Login = s.nodeIdentity(ep)

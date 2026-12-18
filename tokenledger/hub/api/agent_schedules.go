@@ -190,7 +190,7 @@ func (s *Server) callScheduleTool(r *http.Request, p fleetPrincipal, name string
 		}
 		return s.scheduleCall(r, owner, http.MethodGet, url.Values{"id": {id}}, nil)
 	case "schedule_create":
-		if err := checkFields(args, []string{"name", "prompt", "idempotency_key"}, scheduleFields...); err != nil {
+		if err := checkFields(args, []string{"name", "prompt", "idempotency_key"}, append([]string{"start_paused"}, scheduleFields...)...); err != nil {
 			return nil, err
 		}
 		key, err := idemKey(args)
@@ -198,12 +198,19 @@ func (s *Server) callScheduleTool(r *http.Request, p fleetPrincipal, name string
 			return nil, err
 		}
 		req := scheduleRequest{Action: "create", Key: key}
+		if v, given := args["start_paused"]; given {
+			paused, ok := v.(bool)
+			if !ok {
+				return nil, fault("INVALID_ARGUMENT", "start_paused must be true or false")
+			}
+			req.StartPaused = paused
+		}
 		if err := scheduleBody(args, &req); err != nil {
 			return nil, err
 		}
 		if req.Delivery == nil {
-			// the person hears of each run on WeChat unless the agent says otherwise
-			req.Delivery = &schedule.Delivery{WeChat: true}
+			// An opt-in paused trial starts with in-app delivery only.
+			req.Delivery = &schedule.Delivery{WeChat: !req.StartPaused}
 		}
 		if err := s.scheduleModelArg(req); err != nil {
 			return nil, err

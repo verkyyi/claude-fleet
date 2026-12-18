@@ -134,6 +134,48 @@ func runtimeApproved(t *testing.T, h *harness) *runtimeFixture {
 	return f
 }
 
+func TestRuntimeScheduleStartsPaused(t *testing.T) {
+	h, _ := runtimeRig(t)
+	s := h.srv
+	if _, err := s.CallSessionTool(agentReq(pAlice, "runtime:manage"), "runtime_save", map[string]any{"name": "trial", "revision": 0, "tools": map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	use := agentReq(pAlice, "worker:start", "runtime:use")
+	now := time.Now().Truncate(time.Minute)
+	req := map[string]any{"name": "Trial", "prompt": "Return one word", "at": runnerScheduleAt(now, 2*time.Minute), "idempotency_key": runnerKey("trial"), "start_paused": true}
+	if _, err := s.CallSessionTool(use, "schedule_create", req); err == nil {
+		t.Fatal("start_paused without a profile must be refused")
+	}
+	req["profile"] = "trial@1"
+	req["start_paused"] = "true"
+	if _, err := s.CallSessionTool(use, "schedule_create", req); err == nil {
+		t.Fatal("a malformed start_paused flag must be refused")
+	}
+	req["start_paused"] = true
+	for i := 0; i < 2; i++ {
+		if _, err := s.CallSessionTool(use, "schedule_create", req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.Store.Schedules(pAlice)
+	if err != nil || len(rows) != 1 || rows[0].Spec.Enabled || rows[0].Spec.Delivery.WeChat || rows[0].Spec.Profile != "trial@1" {
+		t.Fatalf("expected a single paused definition without notifications: %v", err)
+	}
+	id := rows[0].Spec.ID
+	s.taskRunnerSchedules(now)
+	if len(runnerScheduleRuns(t, h, id)) != 0 {
+		t.Fatal("scheduled occurrence ran during pause")
+	}
+	if _, err := s.CallSessionTool(use, "schedule_run_now", map[string]any{"id": id, "idempotency_key": runnerKey("trial-now")}); err != nil {
+		t.Fatal(err)
+	}
+	s.taskRunnerSchedules(now.Add(time.Minute))
+	after, err := s.Store.Schedule(pAlice, id)
+	if err != nil || after.Spec.Enabled || len(runnerScheduleRuns(t, h, id)) != 1 {
+		t.Fatal("a manual run must leave the schedule paused")
+	}
+}
+
 func TestRuntimePermissionsAndDispatch(t *testing.T) {
 	h, tok := runtimeRig(t)
 	s := h.srv

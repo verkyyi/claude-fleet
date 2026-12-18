@@ -94,7 +94,7 @@ export function SchedulePanel() {
   async function act(action: string, spec: Spec) {
     if (busy || readOnly) return;
     const requestedSelection = selected;
-    const body = action === "create" || action === "update" ? { action, ...(spec.id ? { id: spec.id, revision: spec.revision } : {}), name: spec.name, prompt: spec.prompt, ...scheduleEnvironment(spec), ...(spec.cron ? { cron: spec.cron } : { at: spec.at }), timezone: spec.timezone, delivery: spec.delivery } : { action, id: spec.id, revision: spec.revision };
+    const body = action === "create" || action === "update" ? { action, ...(spec.id ? { id: spec.id, revision: spec.revision } : {}), name: spec.name, prompt: spec.prompt, ...scheduleEnvironment(spec), ...(action === "create" && spec.profile && !spec.enabled ? { start_paused: true } : {}), ...(spec.cron ? { cron: spec.cron } : { at: spec.at }), timezone: spec.timezone, delivery: spec.delivery } : { action, id: spec.id, revision: spec.revision };
     const signature = JSON.stringify(body);
     if (!idem.current || idem.current.signature !== signature) idem.current = { signature, key: crypto.randomUUID() };
     setBusy(true); setError("");
@@ -133,7 +133,7 @@ export function SchedulePanel() {
       <label className="block space-y-1"><span>{tr("要做什么", "What should it do?")}</span><Textarea required maxLength={16000} rows={4} value={edit.prompt} onChange={e => setEdit({ ...edit, prompt: e.target.value })} /></label>
       {(edit.profile || (!edit.repo && runtime?.runner && (!edit.id || selectedRow?.machine === "task-runner"))) && <label className="block space-y-1">
         <span>{tr("云端 Agent 版本", "Cloud agent version")}</span>
-        <select className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={edit.profile || ""} onChange={e => setEdit({ ...edit, profile: e.target.value })}>
+        <select className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={edit.profile || ""} onChange={e => setEdit({ ...edit, profile: e.target.value, enabled: !edit.id && !e.target.value ? true : edit.enabled })}>
           <option value="">{tr("单独设置", "Configure separately")}</option>
           {edit.profile && !runtime?.profiles.some(p => p.profile === edit.profile) && <option value={edit.profile}>{edit.profile}</option>}
           {runtime?.profiles.map(p => <option key={p.profile} value={p.profile} disabled={!p.ready}>{p.profile} · {p.agent}{p.ready ? "" : tr("（需重新授权）", " (needs review)")}</option>)}
@@ -144,7 +144,11 @@ export function SchedulePanel() {
       <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-1"><span>{tr("每天的时间", "Daily time")}</span><Input type="time" disabled={!!edit.cron} value={edit.at ?? "07:00"} onChange={e => setEdit({ ...edit, at: e.target.value })} /></label><label className="block space-y-1"><span>{tr("时区", "Timezone")}</span><Input required value={edit.timezone} onChange={e => setEdit({ ...edit, timezone: e.target.value })} /></label></div>
       <details><summary className="cursor-pointer py-2 text-sm">{tr("自定义重复时间", "Custom recurrence")}</summary><label className="block space-y-1"><span className="text-sm">{tr("五段 cron，留空则每天运行", "Five-field cron; leave empty for daily")}</span><Input value={edit.cron ?? ""} placeholder="0 7 * * 1-5" onChange={e => setEdit({ ...edit, cron: e.target.value })} /></label></details>
       <p className="text-sm">{edit.cron || tr("每天", "Every day") + " " + edit.at} · {edit.timezone === "Asia/Shanghai" ? tr("北京时间", "Beijing time") : edit.timezone}</p>
-      <p role="status" className="text-sm text-muted-foreground">{preview ? `${tr("下次运行", "Next run")}: ${date(preview, edit.timezone)}` : previewError ? tr("请检查时间和时区，暂时无法预览。", "Check the time and timezone; preview unavailable.") : tr("正在预览时间…", "Previewing time…")}</p>
+      {!edit.id && edit.profile && <label className="flex items-center gap-2">
+        <Checkbox checked={!edit.enabled} onCheckedChange={v => setEdit({ ...edit, enabled: v !== true })} />
+        {tr("保存后先暂停", "Save paused")}
+      </label>}
+      <p role="status" className="text-sm text-muted-foreground">{!edit.enabled && !previewError ? tr("暂停期间可用「立即运行」试跑。选择「恢复」后才会按时执行。", "Use Run now to try it while paused. Choose Resume to start scheduled runs.") : preview ? `${tr("下次运行", "Next run")}: ${date(preview, edit.timezone)}` : previewError ? tr("请检查时间和时区，暂时无法预览。", "Check the time and timezone; preview unavailable.") : tr("正在预览时间…", "Previewing time…")}</p>
       <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">{tr("结果投递（始终保存在站内）", "Delivery (always saved here)")}</legend>
         <label className="flex items-center gap-2"><Checkbox checked={edit.delivery.wechat} onCheckedChange={v => setEdit({ ...edit, delivery: { ...edit.delivery, wechat: v === true } })} />{tr("推到我微信", "My WeChat")}</label>
         <label className="flex items-center gap-2"><Checkbox checked={edit.delivery.livepage} onCheckedChange={v => setEdit({ ...edit, delivery: { ...edit.delivery, livepage: v === true } })} />{tr("发到私密活页", "Private live page")}</label>

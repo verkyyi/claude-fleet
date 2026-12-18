@@ -63,8 +63,8 @@ func TestRuntimeBrowserContract(t *testing.T) {
 	}
 	t.Logf("%s", out)
 	rows, e := h.srv.Store.Schedules(pAlice)
-	if e != nil || len(rows) != 1 || rows[0].Spec.Profile != "daily@1" {
-		t.Fatal("schedule did not retain the chosen version")
+	if e != nil || len(rows) != 1 || rows[0].Spec.Profile != "daily@1" || rows[0].Spec.Enabled || rows[0].Spec.Delivery.WeChat || !rows[0].Spec.Delivery.LivePage {
+		t.Fatal("schedule did not retain the chosen version, pause and private delivery")
 	}
 	tasks, e := h.srv.Store.RunnerTasksOf(pAlice, time.Now().Add(-time.Hour))
 	if e != nil || len(tasks) != 1 || tasks[0].Runtime != "daily@1" {

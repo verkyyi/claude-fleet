@@ -166,22 +166,23 @@ func sessionToolSpecs() []toolSpec {
 				"Set up a task that runs on a schedule in the cloud — every day at 08:00, every Monday, once at a " +
 				"time — on the person's own Tokenman machine, so it keeps running when their computer is off. Each run " +
 				"is a fresh Claude Code / Codex session given prompt as its first turn (up to an hour); its result " +
-				"reaches the person on WeChat (default) and, with delivery.livepage, as a private 活页 page. Give cron " +
+				"reaches the person on WeChat (default unless start_paused) and, with delivery.livepage, as a private 活页 page. Give cron " +
 				"(five fields, minute hour day month weekday, at most hourly) OR at (HH:MM, once a day); timezone " +
 				"defaults to Asia/Shanghai. Write prompt as a complete instruction a new session can follow alone. " +
 				"Refused past the person's limits (schedules_list shows them). The same idempotency_key never creates " +
 				"twice. Needs worker:start." + scheduleCaveat,
 			InputSchema: obj(map[string]any{
-				"name":     map[string]any{"type": "string", "description": "A short name, 1–120 characters."},
-				"prompt":   map[string]any{"type": "string", "description": "What each run does, as its first turn (1–16000 characters)."},
-				"agent":    map[string]any{"type": "string", "enum": []string{"claude", "codex"}, "description": "Default: the hub's default agent."},
-				"model":    modelProp,
-				"cron":     map[string]any{"type": "string", "description": "e.g. \"0 8 * * *\" (08:00 every day), \"30 9 * * 1\" (Mondays 09:30)."},
-				"at":       map[string]any{"type": "string", "description": "HH:MM, once a day (instead of cron)."},
-				"timezone": map[string]any{"type": "string", "description": "IANA name, default Asia/Shanghai."},
-				"delivery": scheduleDeliveryProp,
-				"site":     siteProp,
-				"engine":   engineProp, "profile": runtimeProfileProp,
+				"name":         map[string]any{"type": "string", "description": "A short name, 1–120 characters."},
+				"prompt":       map[string]any{"type": "string", "description": "What each run does, as its first turn (1–16000 characters)."},
+				"agent":        map[string]any{"type": "string", "enum": []string{"claude", "codex"}, "description": "Default: the hub's default agent."},
+				"model":        modelProp,
+				"cron":         map[string]any{"type": "string", "description": "e.g. \"0 8 * * *\" (08:00 every day), \"30 9 * * 1\" (Mondays 09:30)."},
+				"at":           map[string]any{"type": "string", "description": "HH:MM, once a day (instead of cron)."},
+				"start_paused": map[string]any{"type": "boolean", "description": "Only with profile. Save without automatic runs. Use schedule_run_now to try it and schedule_update with resume to enable the schedule. Defaults to in-app delivery when true."},
+				"timezone":     map[string]any{"type": "string", "description": "IANA name, default Asia/Shanghai."},
+				"delivery":     scheduleDeliveryProp,
+				"site":         siteProp,
+				"engine":       engineProp, "profile": runtimeProfileProp,
 				"idempotency_key": idemProp}, "name", "prompt", "idempotency_key"),
 		},
 		{
