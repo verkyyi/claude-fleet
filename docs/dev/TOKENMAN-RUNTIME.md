@@ -84,6 +84,10 @@ Use the existing `session_new` and `schedule_create` tools respectively. Verify 
 For single-account activation, call `runtime_connect` with `{"id":"livepage","preset":"livepage","auth":"tokenman"}`, then complete browser consent. To link an existing account choose `oauth` instead, review the workspace and choose tools. The built-in profile is versioned and reserves the name `livepage`. Private pages are visible to the target workspace's members. Changing accounts never transfers pages.
 
 A connector with a finished report can call `livepage_save` without starting a model run.
+For a personal workspace, open a receipt from **Recent private pages** in the
+signed-in browser. The home button in the author toolbar opens the same
+workspace. The browser handoff uses LivePage's public web origin. Keep
+signed service requests pinned to the regional partner endpoint.
 
 ```json
 {"profile":"livepage@1","title":"Research","html":"<h1>Research</h1>","idempotency_key":"research-01"}

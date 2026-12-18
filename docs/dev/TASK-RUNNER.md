@@ -491,6 +491,11 @@ the full slots). Code: hub `tokenledger/hub/api/task_runner_engine.go`, runner
   `agent` and the numbers: Codex `input_tokens` · `cached_input_tokens` · `output_tokens` ·
   `model_calls` · `searches` · `fetches`; Claude its result's usage) — so light and full can be
   compared per run: `SELECT text FROM runner_task_events WHERE kind = 'usage'`.
+  **My usage** and the team summary count shared tasks from the gateway ledger.
+  Each row must match the person and the task's `runner/rt<n>` worker id.
+  A remote gateway can take one ledger sync to appear. Input, cache writes and
+  output count toward the total. Cache reads are excluded. Never add SDK usage
+  events to the ledger. Personal nodes keep their existing transcript totals.
 - Tests: hub `task_runner_engine_test.go` (`TestTaskRunnerEngineClassify`,
   `TestTaskRunnerEngineOffAddsNothing`, `TestTaskRunnerLightCodexTurn`,
   `TestTaskRunnerLightClaudeNeverOnACK`, `TestTaskRunnerEscalate`,

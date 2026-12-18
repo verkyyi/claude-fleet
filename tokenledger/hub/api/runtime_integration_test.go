@@ -11,6 +11,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"regexp"
@@ -124,8 +125,43 @@ func TestRuntimeLocalLivePage(t *testing.T) {
 	}
 	runtimeBrowser(t, s, pBob, runtimeOpen+"rt7", nil, 404)
 	w, _ := runtimeBrowser(t, s, pAlice, runtimeOpen+"rt7", nil, 303)
-	if !strings.HasPrefix(w.Header().Get("Location"), s.personalPageOrigin()+"/o/") {
+	jump := w.Header().Get("Location")
+	if !strings.HasPrefix(jump, "https://") || !strings.Contains(jump, "/o/") {
 		t.Fatal("missing private jump")
+	}
+	// The local fixture serves the regional API and the public author UI
+	// with distinct hosts. A cookie received on the API host cannot sign the
+	// owner into the toolbar's console. Let a fresh browser jar enforce that.
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browser := &http.Client{Transport: s.runtimeTransport, Jar: jar, CheckRedirect: noRuntimeRedirect, Timeout: 10 * time.Second}
+	open := func(address string, status int) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, address, nil)
+		if err != nil {
+			t.Fatal("invalid local owner URL")
+		}
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		resp, err := browser.Do(req)
+		if err != nil {
+			t.Fatal("local owner request failed")
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		if resp.StatusCode != status {
+			t.Fatalf("local owner flow returned %d, want %d", resp.StatusCode, status)
+		}
+		return resp
+	}
+	open(jump, http.StatusFound)
+	if open("https://getlivepage.com/owner/home", http.StatusFound).Header.Get("Location") != "/app/proposals" {
+		t.Fatal("owner did not reach the console")
+	}
+	me := open("https://getlivepage.com/api/me", http.StatusOK)
+	var account struct{ Workspace, User struct{ ID string } }
+	if json.NewDecoder(me.Body).Decode(&account) != nil || account.Workspace.ID != c.Workspace || account.User.ID != c.User {
+		t.Fatal("console did not retain the original owner and workspace")
 	}
 	dis := runtimeAction(t, h, pAlice, map[string]any{"action": "runtime_disconnect", "id": "livepage"})
 	if dis["remote_revoked"] != true {

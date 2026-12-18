@@ -20,7 +20,10 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
-const signedPartnerHost = "cn.getlivepage.com"
+const (
+	signedPartnerHost = "cn.getlivepage.com"
+	livePageWebOrigin = "https://getlivepage.com"
+)
 
 func (s *Server) runtimePartnerReady() bool {
 	return len(s.RuntimeSigner) == ed25519.PrivateKeySize || s.LivePage.ready()
@@ -30,7 +33,7 @@ func (s *Server) personalPageOrigin() string {
 	if len(s.RuntimeSigner) == ed25519.PrivateKeySize {
 		return "https://" + signedPartnerHost
 	}
-	return "https://getlivepage.com"
+	return livePageWebOrigin
 }
 
 // The signed channel targets a fixed region and signs each consent or owner
@@ -205,7 +208,7 @@ func runtimePageResult(p *store.RuntimePage, m map[string]any) {
 
 func (s *Server) runtimeSpace(c runtimeConnection) *scheduleSpace {
 	client := s.remoteHTTP("", "", "")
-	origin := "https://getlivepage.com"
+	origin := livePageWebOrigin
 	if c.Auth == "tokenman" && len(s.RuntimeSigner) == ed25519.PrivateKeySize {
 		origin = s.personalPageOrigin()
 	} else if c.Auth == "tokenman" {
@@ -378,7 +381,9 @@ func (s *Server) runtimeOpenPage(w http.ResponseWriter, r *http.Request, pid str
 		return
 	}
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	http.Redirect(w, r, s.personalPageOrigin()+"/o/"+reply.Code, http.StatusSeeOther)
+	// Only the service call uses the regional API. The author toolbar and
+	// /owner/home need the host-only cookie on LivePage's web origin.
+	http.Redirect(w, r, livePageWebOrigin+"/o/"+reply.Code, http.StatusSeeOther)
 }
 
 func (s *Server) testRuntimeLivePage(ctx context.Context, c runtimeConnection) (any, error) {

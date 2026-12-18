@@ -199,6 +199,11 @@ func TestCredHoldWriteBackSkipsTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	mode := "policy " + credgate.PolicyModeKey
+	// took normally sends the lift in a goroutine. Complete the same RPC
+	// here before checking the request log, regardless of scheduling.
+	h.srv.credEnsured.mu.Lock()
+	h.srv.credEnsured.lift = func(hk string, seen time.Time) { h.srv.credHoldLift(ctx, hk, seen) }
+	h.srv.credEnsured.mu.Unlock()
 	h.srv.credEnsured.refuse(mode, "an older body", "refused by the test", time.Now().Add(-time.Minute))
 	if err := h.srv.Store.CredRefusedClear(mode, time.Now().Add(time.Second)); err != nil { // another replica: the core took it
 		t.Fatal(err)
@@ -211,8 +216,11 @@ func TestCredHoldWriteBackSkipsTaken(t *testing.T) {
 	if _, still := h.srv.credEnsured.stillRefused(mode); still {
 		t.Fatal("this replica still sees the document refused after the core was seen to take it")
 	}
-	if n := front.holds.Load(); n != 0 {
-		t.Fatalf("%d holds for a document the core takes", n)
+	// Holds and lifts use the same endpoint. Only a negative TTL on the
+	// document the core took is a lift.
+	calls := parseHolds(t, front.holdCalls())
+	if len(calls) != 1 || calls[0].hk != mode || calls[0].ttl >= 0 {
+		t.Fatalf("hold calls for a document the core takes: %+v; want one lift of %s", calls, mode)
 	}
 }
 

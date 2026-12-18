@@ -50,7 +50,7 @@ const (
 	// taskRunnerEndpoint stands for the runner where an endpoint id goes in
 	// the credential proxy's policy reads; no real endpoint id looks like it.
 	taskRunnerEndpoint     = credgate.TaskRunnerEndpoint
-	taskRunnerWorkerPrefix = "runner/"
+	taskRunnerWorkerPrefix = store.RunnerWorkerPrefix
 	taskRunnerLease        = 90 * time.Second
 	taskRunnerPassGrace    = 2 * time.Minute
 	taskRunnerQueueTTL     = 24 * time.Hour

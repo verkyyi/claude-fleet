@@ -19,12 +19,10 @@ import (
 // gives the viewer what their page draws — their own limit (never the pool's
 // windows: those are an admin's, /v1/me/quota), today and this week against
 // the period before, each day split Claude / Codex, the models by name, and
-// where it went: by task, by repo, by batch. Every number but the limit is
-// the transcript scan (usage_events, through usage_hourly) filed under the
-// viewer by endpoint → login → principal (claude-fleet#3406, store
-// EventUsageSince): pool_usage starts empty and misses whatever no proxy saw.
-// The limit alone reads pool_usage — what the proxies hold a person to — so
-// no request is counted twice on the page.
+// where it went: by task, by repo, by batch. Node usage comes from the
+// transcript scan by endpoint → login → principal (claude-fleet#3406).
+// Shared tasks have no scanned login, so their usage comes from the model
+// gateway ledger for the viewer and task. The budget still uses the gateway.
 //
 // Where it went:
 //   - a task is the (repo, issue) the row was spent in (git_repo + the
@@ -273,9 +271,8 @@ func (c *meUsageCount) add(u store.PoolUsage) {
 	}
 }
 
-// personEventUsage is principal's scan rows from `from` on: every row an
-// (endpoint, login) of theirs reported (loginPairsOf → OwnerOf, the cut the
-// daily pages use). No login of theirs = nothing, never everyone's.
+// personEventUsage is the shared reporting source for member and team pages.
+// An account without any endpoint logins can still run shared cloud tasks.
 func (s *Server) personEventUsage(principal string, from time.Time) ([]store.PoolUsage, error) {
 	pairs, err := s.loginPairsOf(principal)
 	if err != nil {
@@ -286,10 +283,17 @@ func (s *Server) personEventUsage(principal string, from time.Time) ([]store.Poo
 		return nil, err
 	}
 	rows, err := s.Store.EventUsageSince(owner, from)
+	if err != nil {
+		return nil, err
+	}
 	for i := range rows {
 		rows[i].Principal = principal
 	}
-	return rows, err
+	shared, err := s.Store.RunnerUsageSince(principal, from)
+	if err != nil {
+		return nil, err
+	}
+	return append(rows, shared...), nil
 }
 
 // meUsageSessions sums rows by session: today (since this UTC midnight) and

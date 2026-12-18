@@ -236,7 +236,7 @@ func (s *Server) runtimeExchange(ctx context.Context, c *runtimeConnection, form
 			User      struct{ ID, Nickname string }
 			Workspace struct{ ID, Name string }
 		}
-		const urlMe = "https://getlivepage.com/api/me"
+		const urlMe = livePageWebOrigin + "/api/me"
 		if runtimeJSON(ctx, s.remoteHTTP(urlMe, "oauth", c.Secret), "GET", urlMe, "", nil, nil, &me) != nil || me.User.ID == "" || me.Workspace.ID == "" ||
 			(c.User != "" && (c.User != me.User.ID || c.Workspace != me.Workspace.ID)) {
 			return errors.New("LivePage workspace could not be confirmed")
