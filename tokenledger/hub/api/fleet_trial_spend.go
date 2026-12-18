@@ -34,7 +34,7 @@ import (
 //     a raise within trialSpendQuiet of the last push waits and goes out with
 //     the next one (共同约定 4).
 //
-// The numbers are /v1/admin/usage's: each person's scan rows
+// The numbers are /v1/admin/usage's: each person's scan and shared task rows
 // (personEventUsage) counted by store.PoolUsage.Tokens — input + cache write +
 // output, a cache read not counted, as fleet.member_limits counts them
 // (fleet_member_limits.go). The split by source is the share of the person's

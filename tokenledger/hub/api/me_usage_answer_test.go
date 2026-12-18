@@ -518,3 +518,116 @@ func TestMeUsage_FromScan_TwoLogins(t *testing.T) {
 		t.Errorf("overview totals = %+v; want 130115 with 120000 unattributed", ov.Totals)
 	}
 }
+
+// A shared task has no endpoint transcript. Its proxy rows belong in the
+// same totals as personal sessions, exactly once, even after routing changes.
+func TestMeUsage_SharedRunner(t *testing.T) {
+	h, bob, carol, admin, now := meUsageHarness(t)
+	st := h.srv.Store
+	pid, other := githubPrincipal(ghBob.ID), githubPrincipal(ghCarol.ID)
+	task, created, err := st.CreateRunnerTask(store.RunnerTask{
+		Principal: pid, Agent: "codex", IdemKey: "report", Prompt: "private test prompt",
+	}, now.Add(-48*time.Hour))
+	if err != nil || !created {
+		t.Fatalf("create task: %v, %v", created, err)
+	}
+	wid := taskRunnerWorkerPrefix + task.Ref()
+	base, _ := readMeUsage(t, h, bob, "?range=7d")
+	peer, _ := readMeUsage(t, h, carol, "?range=7d")
+	add := func(person, worker string, age time.Duration, input int64) {
+		t.Helper()
+		if err := st.AddPoolUsage(store.PoolUsage{
+			Principal: person, WorkerID: worker, Provider: "codex", Model: "gpt-5.4-codex",
+			In: input, CacheRead: 999, CacheWrite: 2, Out: 3, At: now.Add(-age), Account: "not-for-display",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(pid, wid, 6*time.Minute, 10)
+	add(pid, wid, 4*time.Minute, 20)
+	add(pid, wid, 26*time.Hour, 30)
+	add(pid, wid, 40*24*time.Hour, 1000)
+	add(other, wid, time.Hour, 1000)                               // wrong owner
+	add(pid, taskRunnerWorkerPrefix+"rt99999999", time.Hour, 1000) // no task
+	add(pid, meWIss, time.Hour, 1000)                              // a personal node is counted from the scan
+	u, raw := readMeUsage(t, h, bob, "?range=7d")
+	if u.Today != base.Today+40 || u.Week != base.Week+75 || u.Total != base.Total+75 ||
+		u.Days[6].Codex != base.Days[6].Codex+40 || u.Days[5].Codex != base.Days[5].Codex+35 {
+		t.Fatalf("wrong runner totals: %s", raw)
+	}
+	if strings.Contains(raw, "not-for-display") || strings.Contains(raw, "private test prompt") {
+		t.Fatal("usage included a provider account or prompt")
+	}
+	var found int
+	var models, sessions int64
+	for _, m := range u.Models {
+		models += m.Tokens
+	}
+	for _, item := range u.BySession {
+		sessions += item.Week
+		if item.WorkerID == wid {
+			found++
+			if item.Key != task.Ref() || item.Week != 75 || item.Today != 40 {
+				t.Fatalf("runner session: %+v", item)
+			}
+		}
+	}
+	if found != 1 || models != u.Total || sessions != u.Week {
+		t.Fatalf("runner sessions=%d models=%d sessions=%d", found, models, sessions)
+	}
+	if got, body := readMeUsage(t, h, carol, "?range=7d"); got.Total != peer.Total || strings.Contains(body, wid) {
+		t.Fatal("mismatched ticket in another person's report")
+	}
+	today, _ := readMeUsage(t, h, bob, "?range=today")
+	if today.Total != u.Today || today.Week != u.Week {
+		t.Fatalf("today=%d week=%d", today.Total, today.Week)
+	}
+	status, body := rolesGet(t, h, admin, AdminUsagePath)
+	var all AdminUsage
+	if status != http.StatusOK || json.Unmarshal(body, &all) != nil {
+		t.Fatalf("admin usage: %d", status)
+	}
+	for _, person := range all.People {
+		if person.Principal == pid && person.Today == u.Today && person.Week == u.Week {
+			return
+		}
+	}
+	t.Fatal("team totals disagree with the member's page")
+}
+
+func TestMeUsage_SharedRunnerWithoutNode(t *testing.T) {
+	h := newFullGitHubHarness(t, nil, "ivan")
+	now := time.Date(2026, 10, 14, 12, 0, 0, 0, time.UTC)
+	h.srv.budgetNow = func() time.Time { return now }
+	st := h.srv.Store
+	pid := githubPrincipal(ghBob.ID)
+	h.addUser(t, ghBob)
+	if _, err := st.AdoptPrincipal(pid, ghBob.Login, ghBob.Login, now); err != nil {
+		t.Fatal(err)
+	}
+	_, bob := h.signIn(t, ghBob)
+	if pairs, err := h.srv.loginPairsOf(pid); err != nil || len(pairs) != 0 {
+		t.Fatalf("expected no node: %v %v", pairs, err)
+	}
+	task, _, err := st.CreateRunnerTask(store.RunnerTask{
+		Principal: pid, Agent: "claude", IdemKey: "no-node", Prompt: "cloud task",
+	}, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wid := taskRunnerWorkerPrefix + task.Ref()
+	if err := st.AddPoolUsage(store.PoolUsage{
+		Principal: pid, WorkerID: wid, Provider: "claude", Model: "claude-haiku-4-5",
+		In: 5, CacheRead: 100, CacheWrite: 13, Out: 2, At: now.Add(-time.Minute), Account: "test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, rng := range []string{"today", "7d", "14d", "30d"} {
+		u, raw := readMeUsage(t, h, bob, "?range="+rng)
+		if u.Total != 20 || u.Today != 20 || u.Limit.UsedWeek != 20 ||
+			len(u.Models) != 1 || u.Models[0].Tokens != 20 || len(u.BySession) != 2 ||
+			u.BySession[0].WorkerID != wid || u.BySession[0].Today != 20 {
+			t.Fatalf("cloud-only %s: %s", rng, raw)
+		}
+	}
+}
