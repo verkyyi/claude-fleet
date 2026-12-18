@@ -54,6 +54,9 @@ INDEX_TYPES = ("application/vnd.oci.image.index.v1+json",
                "application/vnd.docker.distribution.manifest.list.v2+json")
 MIB = 1024 * 1024
 PROGRESS_SECS = 30
+# Slow uploads saw repeated disconnects about eleven minutes apart. Renew
+# the transport between requests, keeping the registry's Location and Range.
+PUSH_CONN_TTL = 8 * 60
 
 _print_lock = threading.Lock()
 
@@ -181,15 +184,19 @@ class Registry:
     # connections ------------------------------------------------------------
     def _conn(self, scheme, netloc):
         pool = self.local.__dict__.setdefault("pool", {})
-        c = pool.get((scheme, netloc))
+        now = time.monotonic()
+        c, opened = pool.get((scheme, netloc), (None, 0))
+        if c is not None and self.push and now - opened >= PUSH_CONN_TTL:
+            self._drop(scheme, netloc)
+            c = None
         if c is None:
             cls = http.client.HTTPConnection if scheme == "http" else http.client.HTTPSConnection
             c = cls(netloc, timeout=self.stall)
-            pool[(scheme, netloc)] = c
+            pool[(scheme, netloc)] = (c, now)
         return c
 
     def _drop(self, scheme, netloc):
-        c = self.local.__dict__.get("pool", {}).pop((scheme, netloc), None)
+        c, _ = self.local.__dict__.get("pool", {}).pop((scheme, netloc), (None, 0))
         if c is not None:
             c.close()
 
@@ -369,6 +376,7 @@ class BlobCopy:
 
     def _status(self, loc):
         """How far the destination got: (location, next offset), or None if the session is gone."""
+        self._check_deadline()
         r, _ = self.dst.request("GET", loc)
         if r.status in (404, 400):
             return None
@@ -498,11 +506,16 @@ class BlobCopy:
                     raise CopyError(f"blob {short(self.digest)} ({mib(self.size)} MiB): gave up at {mib(self.done)} MiB "
                                     f"after {self.resumes} resumes — the {e.side} side stalled last: {e}")
                 st = None
+                reason = "no upload session was opened"
                 if loc is not None:
                     try:
-                        st = self._status(loc)
+                        # Retry only the read. The failed PATCH might already
+                        # have advanced the upload, even if its reply was lost.
+                        st = with_retries(lambda: self._status(loc), f"upload status {short(self.digest)}",
+                                          self.deadline_at, tries=3, backoff=self.BACKOFF)
+                        reason = "the upload session is gone"
                     except Stall:
-                        st = None
+                        reason = "the upload status is still unknown"
                 # Replaying the same large PATCH can exhaust every attempt
                 # at offset zero on a slow link. Shrink only this blob and
                 # only when the destination did not acknowledge any bytes.
@@ -510,13 +523,13 @@ class BlobCopy:
                 if (patch_size > 256 * 1024 and not self.mono and e.side == "destination"
                         and (st is None or st[1] <= self.done)):
                     self.chunk = max(256 * 1024, patch_size // 2)
-                    say(f"  ! {short(self.digest)}: retrying with {mib(self.chunk)} MiB PATCHes")
+                    say(f"  ! {short(self.digest)}: retrying with {self.chunk / MIB:.2f} MiB PATCHes")
                 if self.mono:
                     say(f"  ! {short(self.digest)}: {e} — one PUT again, from 0 (no resume without chunks)")
                     loc = None
                     self.done = 0
                 elif st is None:
-                    say(f"  ! {short(self.digest)}: {e} — the upload session is gone, starting this blob over")
+                    say(f"  ! {short(self.digest)}: {e} — {reason}, starting this blob over")
                     loc = None
                     self.done = 0
                 else:
