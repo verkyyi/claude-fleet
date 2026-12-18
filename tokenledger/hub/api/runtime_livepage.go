@@ -136,7 +136,9 @@ func livePageRuntimeTools() []runtimeTool {
 func (s *Server) runtimePageIDs(t store.RunnerTask) (string, string, error) {
 	key := t.Ref()
 	op := fmt.Sprintf("%s/%d", key, t.Turn)
-	if id, ok := strings.CutPrefix(t.IdemKey, taskRunnerScheduleIdem); ok {
+	// runnerNew appends "#<item>" to every client key, including keys that
+	// start with "schedule:". A scheduler-generated run ID never contains '#'.
+	if id, ok := strings.CutPrefix(t.IdemKey, taskRunnerScheduleIdem); ok && !strings.Contains(id, "#") {
 		run, e := s.Store.ScheduleRun(t.Principal, id)
 		if e != nil {
 			return "", "", errors.New("schedule unavailable")

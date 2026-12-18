@@ -134,6 +134,26 @@ func runtimeApproved(t *testing.T, h *harness) *runtimeFixture {
 	return f
 }
 
+func TestRuntimePageIDsForNamespacedClientKey(t *testing.T) {
+	h, _ := runtimeRig(t)
+	id := runnerNewTask(t, h, pAlice, "schedule:report", "prepare a private report")
+	task, err := h.srv.Store.RunnerTaskByIdem(pAlice, runnerKey("schedule:report")+"#0")
+	if err != nil || task.Ref() != id {
+		t.Fatalf("immediate task: %v, %v", task.Ref(), err)
+	}
+	for _, turn := range []int{1, 2} {
+		task.Turn = turn
+		key, op, err := h.srv.runtimePageIDs(task)
+		if err != nil || key != id || op != fmt.Sprintf("%s/%d", id, turn) {
+			t.Fatalf("immediate task page %q, op %q, err %v", key, op, err)
+		}
+	}
+	task.IdemKey = taskRunnerScheduleIdem + "missing-run-1"
+	if _, _, err := h.srv.runtimePageIDs(task); err == nil {
+		t.Fatal("a missing schedule must not open an unrelated immediate page")
+	}
+}
+
 func TestRuntimeScheduleStartsPaused(t *testing.T) {
 	h, _ := runtimeRig(t)
 	s := h.srv

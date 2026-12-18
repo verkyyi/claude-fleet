@@ -81,6 +81,11 @@ Use the existing `session_new` and `schedule_create` tools respectively. Verify 
 
 ## Private LivePage documents
 
+For a cloud task using the LivePage tools, each item from `session_new`
+keeps its own page across turns. An idempotency key such as
+`schedule:report` works for immediate tasks too. Only runs dispatched by
+the scheduler share the page for a schedule.
+
 For single-account activation, call `runtime_connect` with `{"id":"livepage","preset":"livepage","auth":"tokenman"}`, then complete browser consent. To link an existing account choose `oauth` instead, review the workspace and choose tools. The built-in profile is versioned and reserves the name `livepage`. Private pages are visible to the target workspace's members. Changing accounts never transfers pages.
 
 A connector with a finished report can call `livepage_save` without starting a model run.
