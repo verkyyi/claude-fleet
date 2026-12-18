@@ -27,6 +27,8 @@ I  resumes that each moved bytes do not count against the restart cap.
 J  a HEAD answered 5xx is retried.
 K  a destination losing large PATCHes before storing any bytes gets smaller
    chunks, with or without an upload session left to resume.
+L  long uploads renew the connection between requests. A dropped PATCH reply
+   followed by a failed status read keeps the destination's progress.
 F  release-images.yml's hub-acr job copies with this script, not imagetools.
 """
 import base64
@@ -42,6 +44,7 @@ import threading
 import time
 import uuid
 from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 BIN = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BIN)
@@ -145,6 +148,8 @@ def make_handler(store, kind, port_box):
                 if u not in store.uploads or store.fault("status-gone"):
                     store.uploads.pop(u, None)
                     return self.send(404, b'{"errors":[{"code":"BLOB_UPLOAD_UNKNOWN"}]}')
+                if store.fault("status-503"):
+                    return self.send(503, b"status temporarily unavailable")
                 n = len(store.uploads[u])
                 if store.fault("status-lie-0"):
                     n = 0
@@ -350,6 +355,47 @@ def fresh():
 
 
 with tempfile.TemporaryDirectory() as tmp:
+    # L: no wall-clock wait or connection to a live registry.
+    with patch.object(frc.time, "monotonic", return_value=10) as clock:
+        regs = [frc.Registry("local", "img", push, tmp, set(), 2) for push in (True, False)]
+        dst, src = regs
+        key = ("https", "local")
+        upload, read = dst._conn(*key), src._conn(*key)
+        clock.return_value += 30
+        check(dst._conn(*key) is upload, "L: short transfers reuse the destination connection")
+        clock.return_value += 480
+        with patch.object(upload, "close", wraps=upload.close) as closed:
+            check(dst._conn(*key) is not upload and closed.call_count == 1,
+                  "L: the destination connection is retired between requests")
+        check(src._conn(*key) is read, "L: the read connection is unchanged")
+        for registry in regs:
+            registry._drop(*key)
+
+    s, d, sh, dh, digest, base, big, srvs = fresh()
+    d.faults.update({"dst-drop": 1, "status-503": 2})
+    af = auth_file(tmp, sh, dh)
+    # Force a fresh connection on every request, including after the 503s.
+    with patch.object(frc.BlobCopy, "BACKOFF", 0.01), patch.object(frc, "PUSH_CONN_TTL", 0):
+        rc, out, err = run([f"{sh}/s/img@{digest}", f"{dh}/d/img:t", "--auth-file", af,
+                            "--plain-http", f"{sh},{dh}", "--chunk-mib", "1", "--jobs", "1"])
+    attempts = [path for m, path, _ in d.log if m == "GET" and "/blobs/uploads/" in path]
+    check(len(attempts) == 3 and len(set(attempts)) == 1,
+          "L: transient errors retry the same status request")
+    check(sum(m == "POST" for m, _, _ in d.log) == len(s.blobs) and "resuming at" in out,
+          "L: a failed progress read does not restart a live upload")
+    check(rc == 0 and d.tags.get("t") == digest and d.blobs.get(big) == s.blobs[big],
+          "L: the resumed image and its largest blob match the originals")
+
+    s, d, sh, dh, digest, base, big, srvs = fresh()
+    d.faults.update({"dst-drop": 1, "status-503": 10})
+    af = auth_file(tmp, sh, dh)
+    with patch.object(frc.BlobCopy, "BACKOFF", 0.01):
+        rc, out, err = run([f"{sh}/s/img@{digest}", f"{dh}/d/img:t", "--auth-file", af,
+                            "--plain-http", f"{sh},{dh}", "--chunk-mib", "1", "--jobs", "1"])
+    check(d.faults["status-503"] == 7 and "status is still unknown" in out
+          and rc == 0 and d.tags.get("t") == digest,
+          "L: three unavailable reads use the bounded fallback with the original digest")
+
     # A
     s, d, sh, dh, digest, base, big, srvs = fresh()
     d.blobs[base] = s.blobs[base]                # already there ⇒ skipped
@@ -379,7 +425,9 @@ with tempfile.TemporaryDirectory() as tmp:
     rc, out, err = run([f"{sh}/s/img@{digest}", f"{dh}/d/img:t", "--auth-file", af,
                         "--plain-http", f"{sh},{dh}", "--chunk-mib", "1", "--stall", "1", "--jobs", "1"])
     check(rc == 0 and d.tags.get("t") == digest, "B: a forgotten upload session starts that blob over, copy green")
-    check("starting this blob over" in out, "B: said")
+    check("the upload session is gone, starting this blob over" in out
+          and sum(m == "GET" and "/blobs/uploads/" in p for m, p, _ in d.log) == 1,
+          "B: a confirmed missing upload needs no status retry")
 
     # C
     s, d, sh, dh, digest, base, big, srvs = fresh()
