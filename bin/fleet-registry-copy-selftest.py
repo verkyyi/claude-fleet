@@ -25,6 +25,8 @@ G  a stall before the first chunk: the empty session's `0-0` (distribution's
 H  an exception in a worker that is not a Stall stops the copy, no manifest.
 I  resumes that each moved bytes do not count against the restart cap.
 J  a HEAD answered 5xx is retried.
+K  a destination losing large PATCHes before storing any bytes gets smaller
+   chunks, with or without an upload session left to resume.
 F  release-images.yml's hub-acr job copies with this script, not imagetools.
 """
 import base64
@@ -217,6 +219,12 @@ def make_handler(store, kind, port_box):
             buf = store.uploads[m.group(1)]
             if store.no_chunks:
                 return self.send(416, b"")
+            if len(data) > 512 * 1024 and store.fault("reject-large"):
+                # A slow destination loses a large PATCH before accepting
+                # any of it. Sometimes even the upload session is lost.
+                if store.fault("forget-upload"):
+                    del store.uploads[m.group(1)]
+                return self.send(504, b"upload stalled")
             start = int(self.headers["Content-Range"].split("-")[0])
             if start != len(buf):
                 return self.send(416, b"", {"Range": f"0-{len(buf) - 1}"})
@@ -450,6 +458,23 @@ with tempfile.TemporaryDirectory() as tmp:
         frc.BlobCopy.BACKOFF = 2.0
     check(rc == 0 and d.tags.get("t") == digest and re.search(r"resumed 1[2-9]×", out) is not None,
           f"I: 12 resumes that each moved still end green ({err.strip()[-160:]})")
+
+    # K: the link only moves small PATCHes. Recover with and without a
+    # surviving upload session and verify the original multi-platform index.
+    s, d, sh, dh, digest, base, big, srvs = fresh()
+    d.faults.update({"reject-large": 20, "forget-upload": 1})
+    af = auth_file(tmp, sh, dh)
+    saved_backoff = frc.BlobCopy.BACKOFF
+    frc.BlobCopy.BACKOFF = 0.01
+    try:
+        rc, out, err = run([f"{sh}/s/img@{digest}", f"{dh}/d/img:t", "--auth-file", af,
+                            "--plain-http", f"{sh},{dh}", "--chunk-mib", "2", "--stall", "2", "--jobs", "1"])
+    finally:
+        frc.BlobCopy.BACKOFF = saved_backoff
+    check(rc == 0 and d.tags.get("t") == digest and d.blobs.get(big) == s.blobs[big],
+          f"K: smaller PATCHes recover a stalled upload without changing its digest ({err.strip()[-120:]})")
+    check(any(m == "PATCH" and cr == "0-524287" for m, _, cr in d.log),
+          "K: retry reaches a 512 KiB first chunk")
 
     # J (review #5926-1): a HEAD answered 5xx at the start is asked again
     s, d, sh, dh, digest, base, big, srvs = fresh()

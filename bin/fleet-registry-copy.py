@@ -408,6 +408,7 @@ class BlobCopy:
         stream = None
         while True:
             self._check_deadline()
+            patch_size = 0
             try:
                 if loc is None:
                     loc = self._start()
@@ -429,6 +430,7 @@ class BlobCopy:
                             raise Stall("source", f"stream ended at {mib(self.done + len(buf))} of {mib(self.size)} MiB")
                         buf += got
                     end = self.done + len(buf) - 1
+                    patch_size = len(buf)
                     r, _ = self.dst.request("PATCH", loc, {
                         "Content-Type": "application/octet-stream",
                         "Content-Length": str(len(buf)),
@@ -443,6 +445,7 @@ class BlobCopy:
                                            f"{r.header('range') or 'nothing'}")
                     if r.status != 202:
                         raise Stall("destination", f"PATCH {self.done}-{end}: HTTP {r.status} {r.body[:200]!r}")
+                    patch_size = 0
                     loc = self._location(r)
                     self.done = end + 1
                     now = time.time()
@@ -500,6 +503,14 @@ class BlobCopy:
                         st = self._status(loc)
                     except Stall:
                         st = None
+                # Replaying the same large PATCH can exhaust every attempt
+                # at offset zero on a slow link. Shrink only this blob and
+                # only when the destination did not acknowledge any bytes.
+                # A lost response after progress keeps the normal chunk size.
+                if (patch_size > 256 * 1024 and not self.mono and e.side == "destination"
+                        and (st is None or st[1] <= self.done)):
+                    self.chunk = max(256 * 1024, patch_size // 2)
+                    say(f"  ! {short(self.digest)}: retrying with {mib(self.chunk)} MiB PATCHes")
                 if self.mono:
                     say(f"  ! {short(self.digest)}: {e} — one PUT again, from 0 (no resume without chunks)")
                     loc = None
