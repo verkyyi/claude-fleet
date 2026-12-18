@@ -20,7 +20,9 @@ per request in journald (`src host code up down ms why`), never a payload.
 `python3 -I gh-relay.py --selftest` runs offline.
 
 The node side is `extras/managed-node/render.py --github-proxy http://203.0.113.211:3128`
-(docs/dev/MANAGED-LINUX.md «Dev network»).
+(docs/dev/MANAGED-LINUX.md «Dev network»). The `ack-sz` people's pods take it from
+the provisioner template's `user_pod.github_proxy`
+([`deploy/k8s/overlays/ack-sz-cn`](../../deploy/k8s/overlays/ack-sz-cn/README.md)).
 
 ## Install / update (on ai-relay; files scp'd to /tmp first)
 
