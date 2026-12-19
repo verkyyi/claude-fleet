@@ -178,7 +178,12 @@ func (s *Server) scheduleArtifactDelivery(ctx context.Context, n store.Notice, n
 // the page's owner URL and its state.
 func (s *Server) scheduleArtifactPublish(ctx context.Context, run store.ScheduleRun, row store.Schedule, now time.Time) (string, string, error) {
 	// as runtimePageIDs names an occurrence: the agent's own write is reused
-	return s.scheduleArtifactWrite(ctx, run, row, row.Spec.ID+"/"+run.Slot+"/1", nil, now)
+	var wrap func(string) string
+	if words := s.trialEndingWords(run.Owner, now); words != "" { // a trial about to stop this task: said on its result
+		link := s.tmTrialBuyLink()
+		wrap = func(doc string) string { return schedulePausedStrip(doc, words, link) }
+	}
+	return s.scheduleArtifactWrite(ctx, run, row, row.Spec.ID+"/"+run.Slot+"/1", wrap, now)
 }
 
 // scheduleArtifactWrite writes run's page as the page write op — the run's
