@@ -140,30 +140,50 @@ func TestScheduleArtifactCard(t *testing.T) {
 }
 
 func TestScheduleArtifactHTML(t *testing.T) {
-	spec := schedule.Spec{ID: "schedule-x", Revision: 1, Name: "AI <早报>", Prompt: "p", At: "08:00", Timezone: "Asia/Shanghai", Enabled: true}
+	spec := schedule.Spec{ID: "schedule-x", Revision: 1, Name: "AI <早报>", Prompt: "盯着 <公告>", At: "08:00", Timezone: "Asia/Shanghai", Enabled: true, Notify: "change"}
+	spec.Delivery.WeChat = true
 	now := time.Now()
 	history := []store.ScheduleRun{
-		{ID: "r2", State: "succeeded", Summary: "## 昨天的<要点>\n- 旧", Ended: now.Add(-24 * time.Hour).Unix()},
+		{ID: "r3", State: "succeeded", Summary: "无变化", Ended: now.Add(-12 * time.Hour).Unix()},
+		{ID: "r2", State: "succeeded", Summary: "## 昨天的<要点>\n- 旧", Ended: now.Add(-24 * time.Hour).Unix(), Delivery: []byte(`{"brief":"昨天一句话"}`)},
 		{ID: "r1", State: "failed", Error: "PersonBudgetExceeded internal", Ended: now.Add(-48 * time.Hour).Unix()},
 	}
-	page := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "- 一条", Ended: now.Unix()}, history, now)
-	for _, want := range []string{"AI &lt;早报&gt;", "下次 · ", "<li>一条</li>", "<footer>Tokenman</footer>", `name="viewport"`,
-		">本期成果<", ">任务定义<", ">上下文<", ">执行记录<", "每天 08:00", "昨天的&lt;要点&gt;", "<li>旧</li>", "这次没有跑完", "overflow-x:hidden"} {
+	page := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "- 一条", Ended: now.Unix()}, history, "https://hub.example", now)
+	for _, want := range []string{"AI &lt;早报&gt;", "<li>一条</li>", "<footer>Tokenman</footer>", `name="viewport"`, " 更新</span>",
+		">往期<", ">这个任务<", "每天 08:00", "有变化才推送到微信", "昨天的&lt;要点&gt;", "<li>旧</li>", "昨天一句话", "这次没有跑完", "overflow-x:hidden",
+		`href="https://hub.example/app/r/schedule-x?do=follow"`, "?do=run", "?do=pause", "?do=edit", "?do=all", `id="v2" data-when="往期 · `} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("missing %q", want)
 		}
 	}
-	if strings.Contains(page, "活页") || strings.Contains(page, "LivePage") || strings.Contains(page, "PersonBudgetExceeded") {
+	// the result is the page: nothing about the task stands before it
+	if strings.Index(page, "<li>一条</li>") > strings.Index(page, `class="bar"`) || strings.Contains(page, "任务定义") || strings.Contains(page, "盯着") {
+		t.Fatal("the result comes first; the task's own words stay off the page")
+	}
+	if strings.Contains(page, "活页") || strings.Contains(page, "LivePage") || strings.Contains(page, "PersonBudgetExceeded") || strings.Contains(page, `id="v3"`) {
 		t.Fatal("the page credits Tokenman only and keeps errors inside")
 	}
-	if first := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "x"}, nil, now); !strings.Contains(first, "这是第一次运行") {
+	if first := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "x"}, nil, "", now); !strings.Contains(first, "这是第一次运行") {
 		t.Fatal("first run")
+	}
+	spec.Enabled = false
+	// a run that found nothing new shows what was last found, and when
+	quiet := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "本期核对了 3 个栏目，无新增公告。", Ended: now.Unix(), Delivery: []byte(`{"changed":false}`)}, history, "", now)
+	for _, want := range []string{"检查过，没有新变化", "本期核对了 3 个栏目", "上次变化 · ", "昨天的&lt;要点&gt;", "?do=resume", "已暂停"} {
+		if !strings.Contains(quiet, want) {
+			t.Fatalf("quiet run: missing %q", want)
+		}
+	}
+	if never := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "无变化"}, nil, "", now); !strings.Contains(never, "在盯的事") || !strings.Contains(never, "盯着 &lt;公告&gt;") {
+		t.Fatal("nothing found yet: the page says what it watches")
 	}
 }
 
 func TestScheduleWhen(t *testing.T) {
 	for cron, want := range map[string]string{"": "每天 07:30", "5 9 * * *": "每天 09:05", "0 8 * * 1-5": "工作日 08:00", "0 20 * * 1,3": "每周一、三 20:00",
-		"0 9 1,15 * *": "每月 1、15 日 09:00", "*/90 * * * *": "按计划运行（*/90 * * * *）"} {
+		"0 9 1,15 * *": "每月 1、15 日 09:00", "*/90 * * * *": "按计划运行", "0 9,15,21 * * *": "每天 09:00、15:00、21:00",
+		"17 9-21/3 * * *": "每天 09:17–21:17 每 3 小时", "*/15 * * * *": "每天每 15 分钟", "30 * * * *": "每天每小时", "0 */4 * * 1-5": "工作日每 4 小时",
+		"0 9-18 * * *": "每天 09:00–18:00 每小时", "0 8 * 6 *": "按计划运行", "x 8 * * *": "按计划运行"} {
 		spec := schedule.Spec{Cron: cron}
 		if cron == "" {
 			spec.At = "07:30"

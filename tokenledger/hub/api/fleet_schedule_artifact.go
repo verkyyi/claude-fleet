@@ -214,7 +214,7 @@ func (s *Server) scheduleArtifactPublish(ctx context.Context, run store.Schedule
 	if page.Operation != "" && page.Binding != runtimePageBinding(c) {
 		return "", "", errors.New("the page belongs to another LivePage account")
 	}
-	name, args := "save_private_page", map[string]any{"title": clipRunes(row.Spec.Name, 160), "html": scheduleArtifactHTML(row.Spec, run, s.scheduleHistory(pid, key, run), now)}
+	name, args := "save_private_page", map[string]any{"title": clipRunes(row.Spec.Name, 160), "html": scheduleArtifactHTML(row.Spec, run, s.scheduleHistory(pid, key, run), s.humanURL(nil), now)}
 	if page.Operation == op {
 		if page.State != "processing" {
 			r := s.runtimePageReceipt(c, page)
@@ -380,6 +380,15 @@ func (s *Server) serveResultPage(w http.ResponseWriter, r *http.Request, key str
 	pid := principalOf(r.Context())
 	back := AppPrefix + "/schedules?id=" + url.QueryEscape(key)
 	if pid == "" || doorOf(r.Context()) == doorAgent || viewAsOf(r.Context()) != nil || strings.ContainsAny(key, "/?#") {
+		http.Redirect(w, r, back, http.StatusSeeOther)
+		return
+	}
+	// the page's own actions (?do=…) are the task's page on the hub
+	if do := r.URL.Query().Get("do"); do != "" {
+		if do == "all" {
+			back = AppPrefix + "/schedules"
+		}
+		_ = s.Store.HubAudit(pid, "schedule.result_page.action", pid, "ok", key+" · "+clipRunes(do, 20), time.Now())
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
