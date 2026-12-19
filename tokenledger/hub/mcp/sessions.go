@@ -166,7 +166,7 @@ func sessionToolSpecs() []toolSpec {
 				"Set up a task that runs on a schedule in the cloud — every day at 08:00, every Monday, once at a " +
 				"time — on the person's own Tokenman machine, so it keeps running when their computer is off. Each run " +
 				"is a fresh Claude Code / Codex session given prompt as its first turn (up to an hour); its result " +
-				"reaches the person on WeChat (default unless start_paused) and, with delivery.livepage, as a private 活页 page. Give cron " +
+				"reaches the person on WeChat (default unless start_paused); where result pages are on, each run also updates the task's own private result page and the WeChat card opens it. Give cron " +
 				"(five fields, minute hour day month weekday, at most hourly) OR at (HH:MM, once a day); timezone " +
 				"defaults to Asia/Shanghai. Write prompt as a complete instruction a new session can follow alone. " +
 				"Refused past the person's limits (schedules_list shows them). The same idempotency_key never creates " +
@@ -232,7 +232,7 @@ var modelProp = map[string]any{"type": "string",
 		"Not choosable for codex."}
 
 var scheduleDeliveryProp = map[string]any{"type": "object", "description": "Where each run's result goes. Default on create: {wechat: true}.",
-	"properties": map[string]any{"wechat": map[string]any{"type": "boolean"}, "livepage": map[string]any{"type": "boolean"}}}
+	"properties": map[string]any{"wechat": map[string]any{"type": "boolean"}, "livepage": map[string]any{"type": "boolean", "description": "Only for a task on a cloud profile whose LivePage tools include save_private_page; leave it unset otherwise."}}}
 
 // siteProp is where a task runs on the shared task runner: auto (default:
 // Codex on the mainland runners when one is up, else global; Claude always

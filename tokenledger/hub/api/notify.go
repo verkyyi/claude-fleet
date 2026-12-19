@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -323,6 +324,10 @@ func (s *Server) deliverNotice(ctx context.Context, n store.Notice, now time.Tim
 		s.schedulePageDelivery(ctx, n, now)
 		return
 	}
+	if n.Kind == scheduleArtifactKind {
+		s.scheduleArtifactDelivery(ctx, n, now)
+		return
+	}
 	about := n.Kind + " " + strings.Join(n.Refs, ",")
 	finish := func(state, via, detail string) {
 		if err := s.Store.FinishNotice(n.ID, state, via, now); err != nil {
@@ -582,7 +587,21 @@ func (s *Server) noticeMsg(n store.Notice) (noticeMsg, bool, error) {
 		if run.Error != "" {
 			body = row.Spec.Name + " · " + state + "\n" + clipText(scheduleErrorWords(run.Error, en), 180)
 		}
-		sn := &store.ServiceNotice{Body: body, Link: base + "/app/schedules?id=" + row.Spec.ID, CreatedAt: time.Unix(run.Ended, 0)}
+		link := base + "/app/schedules?id=" + row.Spec.ID
+		var delivery map[string]any
+		_ = json.Unmarshal(run.Delivery, &delivery)
+		if page := asString(delivery["artifact_url"]); page != "" && run.State == "succeeded" {
+			// the result page: the card's line is the result, its tap the page —
+			// a Tokenman-opened space through /app/r/ (signed in silently in WeChat)
+			link = page
+			if strings.Contains(page, runtimeOpen) {
+				link = base + resultPagePrefix + url.PathEscape(row.Spec.ID)
+			}
+			if h := scheduleHeadline(run.Summary); h != "" {
+				body = h + " · " + row.Spec.Name
+			}
+		}
+		sn := &store.ServiceNotice{Body: body, Link: link, CreatedAt: time.Unix(run.Ended, 0)}
 		fields := [][2]string{}
 		if s.WxGW != nil {
 			fields = s.noticeTplFields()

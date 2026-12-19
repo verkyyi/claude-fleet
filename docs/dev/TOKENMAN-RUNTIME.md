@@ -79,6 +79,10 @@ Use the existing `session_new` and `schedule_create` tools respectively. Verify 
 - Only a worker advertising `runtime_v1` may claim a profiled task. A per-turn lease fences tool discovery and invocation by task, worker, attempt, generation, cancellation and deadline. The hub holds the remote credentials. Light workers bind approved tools in process. Full workers expose a transient loopback endpoint for the SDK and remove it at turn end. See [Codex configuration](https://developers.openai.com/codex/config-reference/) and [Claude MCP](https://code.claude.com/docs/en/mcp).
 - An in-flight request may already have been processed when a connection is revoked. Check the provider before repeating an unconfirmed operation. A profiled task does not automatically escalate or replay tools after a lost lease. The lease cannot make arbitrary third-party side effects idempotent.
 
+## A task's result page
+
+`fleet.schedule_artifact` (`off` by default · `on` · principals) makes every scheduled task's result a page: one private LivePage page per task in the owner's personal space, a new version per succeeded run (`fleet_schedule_artifact.go`). Nothing is asked of the person: with no LivePage connection the hub opens one on the signed channel (`runtimeSignup`, paused by `fleet.runtime_signup=off`), and reopens it before the 90-day key runs out. The page is the result rendered from its Markdown (escaped first), the task's name, this run and the next, and the credit `Tokenman`. The WeChat card waits for the page: its line is the result's first line, its link `/app/r/<task>`, which signs the person in (silently inside WeChat) and opens the page with LivePage's one-time owner code. A page not confirmed after the notice's retries still sends the card, with the console's link. A task on a cloud profile keeps its own delivery. The legacy «private live page» checkbox is shown only for profiled tasks.
+
 ## Private LivePage documents
 
 For a cloud task using the LivePage tools, each item from `session_new`

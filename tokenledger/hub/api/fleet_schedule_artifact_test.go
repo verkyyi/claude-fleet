@@ -1,0 +1,152 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
+	"github.com/verkyyi/claude-fleet/tokenledger/shared/schedule"
+)
+
+func TestScheduleArtifactSwitch(t *testing.T) {
+	for in, want := range map[string]string{"on": "on", "*": "on", "OFF": "off", " p:a , gh:1 ": "p:a,gh:1"} {
+		if got, why := checkScheduleArtifact(nil, in); got != want || why != "" {
+			t.Fatalf("%q → %q %q; want %q", in, got, why, want)
+		}
+	}
+	for _, bad := range []string{"", "yes please", "p:a,not a principal"} {
+		if _, why := checkScheduleArtifact(nil, bad); why == "" {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+	h := newFleetHarness(t)
+	if h.srv.scheduleArtifactOn("p:a") {
+		t.Fatal("on by default")
+	}
+	_ = h.srv.Store.SetFleetSetting(ScheduleArtifactKey, "p:a,gh:1", time.Now())
+	if !h.srv.scheduleArtifactOn("p:a") || h.srv.scheduleArtifactOn("p:b") {
+		t.Fatal("the list is not who it names")
+	}
+	_ = h.srv.Store.SetFleetSetting(ScheduleArtifactKey, "on", time.Now())
+	if !h.srv.scheduleArtifactOn("p:b") {
+		t.Fatal("on is not everyone")
+	}
+}
+
+func TestRenderLightMarkdown(t *testing.T) {
+	out := renderLightMarkdown("# 今日早报\n\n**要点**：<script>alert(1)</script>\n\n- 一\n- 二\n\n1. 甲\n\n| 名称 | 价格 |\n|---|---|\n| 金 | 760 |\n\n[来源](https://example.com/a?b=1&c=2) [坏](javascript:alert(1))\n\n```\n<b>x</b>\n```")
+	for _, want := range []string{"<h2>今日早报</h2>", "<strong>要点</strong>", "&lt;script&gt;", "<ul><li>一</li><li>二</li></ul>", "<ol><li>甲</li></ol>",
+		"<th>名称</th>", "<td>760</td>", `<a href="https://example.com/a?b=1&amp;c=2" rel="noopener">来源</a>`, "<pre>&lt;b&gt;x&lt;/b&gt;</pre>"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %s", want, out)
+		}
+	}
+	for _, bad := range []string{"<script>", `href="javascript`} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("%q in %s", bad, out)
+		}
+	}
+}
+
+func TestScheduleHeadline(t *testing.T) {
+	for in, want := range map[string]string{
+		"## 黄金价格提醒\n今日 760": "黄金价格提醒",
+		"\n---\n- **持仓** 无变化":  "持仓 无变化",
+		"":                       "",
+	} {
+		if got := scheduleHeadline(in); got != want {
+			t.Fatalf("%q → %q; want %q", in, got, want)
+		}
+	}
+}
+
+// With the switch on, a succeeded run waits for its page before its card;
+// the card then leads with the result and opens the page through /app/r/.
+// A page that cannot be written still sends the card, with today's link.
+func TestScheduleArtifactCard(t *testing.T) {
+	h := newFleetHarness(t)
+	now := time.Now()
+	spec := schedule.Spec{ID: "schedule-art", Revision: 1, Name: "金价提醒", Prompt: "private prompt", Delivery: schedule.Delivery{WeChat: true}, At: "07:00", Timezone: "Asia/Shanghai", Enabled: true}
+	row, e := h.srv.Store.SaveSchedule("alice", "create", "create", store.Schedule{Endpoint: "node", Spec: spec}, 0, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_ = h.srv.Store.ScheduleSynced(row, "synced", "", "{}")
+	day := 0
+	admit := func(slot string) store.ScheduleRun {
+		day++
+		at := now.Add(time.Duration(day) * 25 * time.Hour)
+		run, e := h.srv.Store.AdmitSchedule("alice", "node", row.Spec.ID, slot, 1, 1, false, at)
+		if e != nil {
+			t.Fatal(e)
+		}
+		run, e = h.srv.Store.FinishSchedule("alice", "node", run.ID, "succeeded", "## 金价 760，未到提醒线\n详情……", "", "fid", at)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return run
+	}
+
+	// off: today's card, at once
+	run := admit("slot-1")
+	h.srv.scheduleNotify(run)
+	if n, _ := h.srv.Store.Notice("nt-schedule-" + run.ID); n == nil {
+		t.Fatal("off: no card")
+	}
+
+	_ = h.srv.Store.SetFleetSetting(ScheduleArtifactKey, "alice", now)
+	run = admit("slot-2")
+	h.srv.scheduleNotify(run)
+	if n, _ := h.srv.Store.Notice("nt-schedule-" + run.ID); n != nil {
+		t.Fatal("on: the card went before the page")
+	}
+	n, _ := h.srv.Store.Notice("na-schedule-" + run.ID)
+	if n == nil || n.Kind != scheduleArtifactKind {
+		t.Fatalf("on: no page notice: %+v", n)
+	}
+
+	// the page cannot be written here (no LivePage): retried, then given up —
+	// and the card still goes, with the console's link
+	for i := 0; i <= notifyRetries; i++ {
+		n.Attempts = i
+		h.srv.scheduleArtifactDelivery(context.Background(), *n, now)
+	}
+	card, _ := h.srv.Store.Notice("nt-schedule-" + run.ID)
+	if card == nil {
+		t.Fatal("a page that failed cost the card")
+	}
+	msg, ok, e := h.srv.noticeMsg(*card)
+	if e != nil || !ok || !strings.Contains(msg.Link, "/app/schedules?id=") {
+		t.Fatalf("fallback card: %v %v %+v", ok, e, msg)
+	}
+
+	// a written page: the card leads with the result and opens /app/r/<task>
+	got, _ := h.srv.Store.ScheduleRun("alice", run.ID)
+	delivery := map[string]any{}
+	_ = json.Unmarshal(got.Delivery, &delivery)
+	delivery["artifact"], delivery["artifact_url"] = "sent", "https://hub.example"+runtimeOpen+row.Spec.ID
+	b, _ := json.Marshal(delivery)
+	_ = h.srv.Store.ScheduleDelivery("alice", run.ID, b)
+	msg, ok, e = h.srv.noticeMsg(*card)
+	raw, _ := json.Marshal(msg)
+	if e != nil || !ok || !strings.HasSuffix(msg.Link, resultPagePrefix+row.Spec.ID) || !strings.HasPrefix(oneLine(msg.Text+msg.Body), "") ||
+		!strings.Contains(string(raw), "金价 760，未到提醒线 · 金价提醒") || strings.Contains(string(raw), "private prompt") {
+		t.Fatalf("result card: %v %v %s", ok, e, raw)
+	}
+}
+
+func TestScheduleArtifactHTML(t *testing.T) {
+	spec := schedule.Spec{ID: "schedule-x", Revision: 1, Name: "AI <早报>", Prompt: "p", At: "08:00", Timezone: "Asia/Shanghai", Enabled: true}
+	page := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "- 一条", Ended: time.Now().Unix()}, time.Now())
+	for _, want := range []string{"AI &lt;早报&gt;", "下次 · ", "<li>一条</li>", "<footer>Tokenman</footer>", `name="viewport"`} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("missing %q", want)
+		}
+	}
+	if strings.Contains(page, "活页") || strings.Contains(page, "LivePage") {
+		t.Fatal("the page credits Tokenman only")
+	}
+}
