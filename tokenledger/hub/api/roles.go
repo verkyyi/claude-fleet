@@ -188,6 +188,8 @@ var routeAccess = map[string]string{
 	AdminTrialCodesPath: accessAdmin, adminTrialCodesPrefix: accessAdmin,
 	// 紧急开关 (WACK C5): 403 to a member
 	AdminEmergencyPath: accessAdmin,
+	// existing tasks' push mode, moved by the operator (task result page P1)
+	AdminSchedulePushPath: accessAdmin,
 	// A person's task authority (claude-fleet#4896): a node token or a person's own sign-in.
 	FleetAuthorityPath: accessSelf, FleetAuthorityPath + "/": accessSelf,
 	control.RoutesPath: accessSelf,
