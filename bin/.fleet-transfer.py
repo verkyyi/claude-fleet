@@ -548,6 +548,12 @@ def process_rows():
 
 def process_check(mode, pid):
     rows = process_rows()
+    if mode == "claude-tools-idle":
+        # Same direct Bash-tool children as the worker's Stop check. Read
+        # only: do not reap a job, stamp a window, or report command lines.
+        from fleet_worker_life import tool_shell
+        return int(pid not in rows or any(tool_shell(child)
+                                         for child, (parent, _) in rows.items() if parent == pid))
     if mode == "shell":
         # respawn-pane -k may only replace the verified, childless shell left
         # after Claude exits. Never kill an editor, another agent, or a tool job.
@@ -915,7 +921,7 @@ def main():
     v = sub.add_parser("verify")
     v.add_argument("bundle")
     c = sub.add_parser("process")
-    c.add_argument("mode", choices=("shell", "codex", "claude"))
+    c.add_argument("mode", choices=("shell", "codex", "claude", "claude-tools-idle"))
     c.add_argument("pid", type=int)
     c = sub.add_parser("loop-exit-confirmation"); c.add_argument("--bundle", type=Path)
     sub.add_parser("exit-dialog-open")

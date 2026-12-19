@@ -106,10 +106,11 @@ WRITE="$BIN/fleet-hub-write.sh"
 # outcome <record-json> <label> <tool> → one line for a human, in the UI language
 outcome() {
   if [ "$3" = worker_transfer ]; then
-    local FR_CONFIG_ERR FR_PREFS_ERR
+    local FR_CONFIG_ERR FR_PREFS_ERR FR_TOOLS_BUSY
     FR_CONFIG_ERR=$(fleet_ui_t transfer_config_failed)
     FR_PREFS_ERR=$(fleet_ui_t transfer_prefs_failed)
-    export FR_CONFIG_ERR FR_PREFS_ERR
+    FR_TOOLS_BUSY=$(fleet_ui_t transfer_tools_busy)
+    export FR_CONFIG_ERR FR_PREFS_ERR FR_TOOLS_BUSY
   fi
   printf '%s' "$1" | FR_LANG="$(fleet_ui_lang)" FR_WHAT="$2" FR_TOOL="$3" python3 -c '
 import json, os, sys
@@ -141,6 +142,8 @@ elif st == "failed":
     if os.environ["FR_TOOL"] == "worker_transfer" and "target Codex config/read" in reason:
         key = "FR_PREFS_ERR" if "Failed to synchronize managed preferences" in reason else "FR_CONFIG_ERR"
         print(os.environ[key] + " · ", end="")
+    elif os.environ["FR_TOOL"] == "worker_transfer" and "Claude background tools are not confirmed idle" in reason:
+        print(os.environ["FR_TOOLS_BUSY"] + " · ", end="")
     print(("%s：被拒绝 — %s: %s" if zh else "%s: refused — %s: %s")
           % (what, (err or {}).get("code", "?"), (err or {}).get("message", "")))
 elif st in ("accepted", "running", "pending"):

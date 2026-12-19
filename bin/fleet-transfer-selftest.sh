@@ -123,6 +123,10 @@ alarm 120;
 open(my $r, '>', "$ENV{FLEET_CC_SESSIONS_DIR}/$$.json") or die;
 print $r encode_json({sessionId=>$sid, cwd=>getcwd(), peerToken=>'never-copy-the-registry-secret'}); close $r;
 $| = 1; print "Claude ready $sid\n"; print "❯ " if $mode eq 'norepo' || $mode eq 'loop-dialog-external';
+if ($mode eq 'tool-running') {
+    system('/bin/bash', '-c', 'source "$TRANSFER_TEST_ROOT/shell-snapshots/snapshot-wait"');
+    open(my $done, '>', "$ENV{TRANSFER_TEST_ROOT}/tool-done") or die; close $done;
+}
 if ($mode =~ /^quota-(dialog|draft|stuck)$/) {
     system('stty', '-icanon', '-echo', 'min', '1', 'time', '0');
     print "\e[2J\e[HYou've hit your weekly limit · resets tomorrow\n";
@@ -1413,6 +1417,32 @@ ok; kill -0 "$PID" || fail 'snapshot verification failure must leave source aliv
 fi
 
 if selftest_section 4; then
+# An idle-looking Claude can still own a Bash job. A menu preflight must
+# refuse before dispatch, and a local switch before touching the prompt.
+mkdir -p "$WORK/shell-snapshots"
+cat > "$WORK/shell-snapshots/snapshot-wait" <<'SH'
+: > "$TRANSFER_TEST_ROOT/tool-active"
+for ((i=0;i<300;i++)); do
+  [ -f "$TRANSFER_TEST_ROOT/tool-release" ] && break
+  sleep 0.1
+done
+SH
+spawn 424 raw tool-running
+for ((i=0;i<60;i++)); do [ ! -f "$WORK/tool-active" ] || break; sleep 0.1; done
+[ -f "$WORK/tool-active" ] || fail 'background tool did not start'
+transfer --from-panel --dry-run && fail 'panel preflight accepted a Bash job under done'
+[[ "$OUT" == *"background tool"* ]] || fail 'panel did not explain the active tool'
+TM set-option -w -t "$WIN" @claude_state looping
+TM set-option -w -t "$WIN" @loop "kind=wakeup next=$(( $(date +%s)+1800 )) ttl=1800"
+FLEET_UI_LANG=en transfer --from-panel && fail 'an active loop mark hid a running Bash tool'
+[[ "$OUT" == *"background tool"* ]] && kill -0 "$PID" && [ ! -f "$WORK/tool-done" ] || fail 'source or tool lost during refusal'
+grep -q 'Wait for Claude background tools' "$FLEET_CONF_DIR/logs/notices.ndjson" || fail 'missing local background tool notice'
+touch "$WORK/tool-release"
+for ((i=0;i<60;i++)); do [ ! -f "$WORK/tool-done" ] || break; sleep 0.1; done
+[ -f "$WORK/tool-done" ] && transfer --from-panel --dry-run || fail 'between-round panel preflight refused after tool finished'
+TM kill-window -t "$WIN"
+ok
+
 # The skill's real shape: arm from INSIDE the source turn, then Stop releases a
 # detached worker. A stale done stamp cannot replace that signal, and the final
 # source message must be in the actual snapshot delivered to Codex.

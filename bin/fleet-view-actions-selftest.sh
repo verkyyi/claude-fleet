@@ -348,6 +348,9 @@ case "$out" in *"INVALID_STATE"*"mid-turn"*) ;; *) st_fail "E: the transfer refu
 printf '{"operation_id":"op3","status":"failed","result":{"error":{"code":"INVALID_STATE","message":"Transfer refused on the fleet: transfer: target Codex config/read failed: Failed to synchronize managed preferences; source retained"}}}\n' > "$FLEET_CONF_DIR/hub.answer"
 out=$(qo view-act --view fl@view-v1 "$MU/far1" agent 2>&1) && st_fail "E: config refusal exited 0: $out"
 case "$out" in *"macOS 托管偏好设置"*"已保留原会话"*"mac-a"*) ;; *) st_fail "E: the remote config refusal was clipped: $out" ;; esac
+printf '{"operation_id":"op4","status":"failed","result":{"error":{"code":"INVALID_STATE","message":"Transfer refused on the fleet: transfer: Claude background tools are not confirmed idle; wait for them to finish before switching"}}}\n' > "$FLEET_CONF_DIR/hub.answer"
+out=$(qo view-act --view fl@view-v1 "$MU/far1" agent 2>&1) && st_fail "E: a busy source exited 0: $out"
+case "$out" in *"Claude 后台任务已结束"*"请稍后再切换"*"mac-a"*) ;; *) st_fail "E: the remote background tool refusal was clipped: $out" ;; esac
 rm -f "$FLEET_CONF_DIR/hub.answer"
 far far1 stop worker_stop ''
 far far4 resume worker_resume ''

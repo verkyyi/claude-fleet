@@ -189,19 +189,30 @@ target_auth() {
   TARGET_AUTH_WHY="the login check itself failed: $(printf '%s\n' "$out" | sed -n '/./{p;q;}')"
   return 1
 }
+refuse_switch() {
+  # A detached local menu has no visible stderr. Remote dry-runs get the
+  # stable reason through the hub, without posting a notice on the peer.
+  if [ "$FROM_PANEL" = 1 ] && [ "$DRY" = 0 ] && [ "$PREPARE" = 0 ]; then
+    # shellcheck source=/dev/null
+    . "$BIN/fleet-ui-lang.sh"
+    fleet_notice error "${HANDLE:-$WIN} · $(fleet_ui_t "$1")" --sock "$SOCK" --source transfer
+  fi
+  die "$2"
+}
+panel_tools_idle() {
+  # An agent's Bash job can outlive the main turn's done/looping mark.
+  # Managed HOME already checks processes in its separate readiness path.
+  [ "$FROM_PANEL:$SOURCE_AGENT:$TO" = 1:claude:codex ] && [ "$NOREPO" != 1 ] || return 0
+  python3 "$HELPER" process claude-tools-idle "$PID" \
+    || refuse_switch transfer_tools_busy 'Claude background tools are not confirmed idle; wait for them to finish before switching'
+}
 target_runtime() {
   [ "$TO" = codex ] || return 0
   TARGET_RUNTIME=$(python3 "$BIN/fleet-codex-runtime.py" target-preflight) || {
     if [ "$?" = 3 ] && [ -n "$TARGET_RUNTIME" ]; then
-      # Local menu switches outlive the popup and have no visible stderr.
-      if [ "$FROM_PANEL" = 1 ] && [ "$DRY" = 0 ] && [ "$PREPARE" = 0 ]; then
-        local key=transfer_config_failed
-        case "$TARGET_RUNTIME" in *'Failed to synchronize managed preferences'*) key=transfer_prefs_failed ;; esac
-        # shellcheck source=/dev/null
-        . "$BIN/fleet-ui-lang.sh"
-        fleet_notice error "${HANDLE:-$WIN} · $(fleet_ui_t "$key")" --sock "$SOCK" --source transfer
-      fi
-      die "$TARGET_RUNTIME"
+      local key=transfer_config_failed
+      case "$TARGET_RUNTIME" in *'Failed to synchronize managed preferences'*) key=transfer_prefs_failed ;; esac
+      refuse_switch "$key" "$TARGET_RUNTIME"
     fi
     die 'target runtime capability preflight failed; source retained'
   }
@@ -611,6 +622,8 @@ if [ "$DRY" = 1 ]; then
   if [ "$IN_TURN" != 1 ] && ! source_ready; then
     [ "$INTERRUPT" = 1 ] || die 'source is not safely idle; finish/pause its turn before transferring'
     printf 'dry-run: the source is mid-turn; --interrupt would stop that turn first.\n'
+  elif [ "$IN_TURN" != 1 ]; then
+    panel_tools_idle
   fi
   # The target's login, first (issue #1667): a dry-run that says «would switch»
   # onto an account that cannot log in is the plan that lost the 10-05 session.
@@ -637,6 +650,7 @@ if [ "$PREPARE" != 1 ]; then
   { [ -z "$REQUEST" ] && [ "$AFTER" != 1 ]; } || rollback_hold
   if [ "$AFTER" != 1 ]; then
     source_ready || interrupt_source || die 'source is not safely idle; finish/pause its turn before transferring'
+    panel_tools_idle
     CALLER_TMUX="${TMUX:-}"
     [ "${TMUX_PANE:-}" != "$PANE" ] || [ "${CALLER_TMUX%%,*}" != "$(opt '#{socket_path}')" ] \
       || die 'run cutover from another pane/terminal; use --after-turn inside the source'
@@ -759,6 +773,7 @@ target_runtime
 # newer source merely because its target's initialize was successful.
 [ "$(source_read 2>/dev/null)" = "$RESOLVED" ] && source_ready \
   || die 'source changed during target runtime preflight; source retained'
+panel_tools_idle
 if [ "$NOREPO" = 1 ]; then
   [ "$(python3 "$BIN/.fleet-transfer-norepo.py" readiness "$SOCK" "$PANE" "$TRANSCRIPT" "$PID" "$SID" "$LOOP" "$SOURCE_AGENT")" = "$INPUT_VIEW" ] \
     || die 'source scheduler or unsent input changed during runtime preflight; source retained'

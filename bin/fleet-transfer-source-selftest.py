@@ -32,6 +32,19 @@ src = module('transfer_source', 'fleet_transfer_source.py')
 
 
 class TargetProcess(unittest.TestCase):
+    def test_panel_tools_belong_to_the_source(self):
+        helper = module('transfer', '.fleet-transfer.py')
+        # A helper under this worker and a job under a different worker.
+        rows = {10: (1, 'claude'), 11: (10, 'node'), 21: (20, 'bash')}
+        with patch.object(helper, 'process_rows', return_value=rows), \
+                patch('fleet_worker_life.tool_shell', side_effect=lambda pid: pid in (12, 21)):
+            self.assertEqual(helper.process_check('claude-tools-idle', 10), 0)
+            rows[12] = (10, 'zsh')
+            self.assertEqual(helper.process_check('claude-tools-idle', 10), 1)
+            del rows[12]
+            del rows[10]
+            self.assertEqual(helper.process_check('claude-tools-idle', 10), 1)
+
     def test_process_proof_stays_in_the_target_pane(self):
         helper = module('transfer', '.fleet-transfer.py')
         for name in ('codex', 'codex-real', 'codex-helper', 'claude', 'node'):
