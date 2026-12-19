@@ -58,7 +58,7 @@ The separate **personal Shell** remains available at `/app/s/shell?view=term`. I
 
 **Cmd/Ctrl+P** still prints and **Cmd/Ctrl+W** still closes the browser tab. Use iTerm2 or another local terminal for native agent terminal interactions, port forwarding, file transfer and local sign-in callbacks.
 
-New web sessions offer the assistants supported by your home machine. On a Codex-only hosted machine, Claude is disabled with an explanation and the session opens with Codex. If an older page still requests Claude, the entry switches to Codex and includes a notice in the receipt. Available DeepSeek models continue to start in their designated region.
+On a Codex-only home, the web page normally disables Claude. Older pages that still request Claude receive a Codex session with a notice. If you have another managed login, your administrator can enable automatic placement for Claude. Select Claude on the web or in a personal session connector to start on one of your eligible managed machines. If none is available, retry later. Codex and your default SSH destination stay unchanged. DeepSeek models still start in their designated region.
 
 ## Next
 

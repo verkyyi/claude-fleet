@@ -804,6 +804,7 @@ for line in sys.stdin:
     missing=''
     gh_ok=false
     creds=false
+    fleet_login_cred_separated && creds=true
     adir="${FLEET_ACCOUNTS_DIR:-${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/accounts}"
     for f in "$adir"/*; do
       [ -f "$f" ] || continue
