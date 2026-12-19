@@ -1409,6 +1409,20 @@ FLEET_GLOBAL_MAX_SESSIONS=0
 # @label=Resident bootstrap cooldown @group=cache @tier=internal @scope=global @edit=int @unit=sec
 #FLEET_DAEMON_RESIDENT_COOLDOWN=120
 
+# macOS: may a fleet tmux server start WITHOUT a desktop? A new server goes into
+# this login's `gui/<uid>` (Aqua) as a LaunchAgent (T1332, bin/fleet-launchd-tmux.py);
+# when nobody has signed in to this account graphically — a Mac mini rebooted
+# with another account auto-logged-in — there is no `gui/<uid>`, and with 0 the
+# start refuses, so fleet-restore retries every minute and restores nothing. 1:
+# the server starts in launchd's Background domain instead (same conf, nofile
+# limit and environment allowlist; a live server is never replaced). Its sessions
+# run headless — no windowed apps, `open`, pasteboard or login keychain — until
+# the account has a desktop; then `fleet gui-run -- <cmd>` runs a command there
+# with nothing restarted. The bar says 「后台启动（开关允许）· 桌面可用/不可用」 and
+# the doctor's launchd row passes. GLOBAL (each login its own). Linux: unused.
+# @label=Start tmux without a desktop (macOS) @group=spawn @tier=advanced @scope=global @edit=bool
+#FLEET_TMUX_BACKGROUND=0
+
 # --- the launchd DOMAIN probe (issue #711) -------------------------------------
 # Every knob above answers "is THIS unit being scheduled?". These answer the
 # question one level up, and they exist because on 2026-09-15 the honest per-unit

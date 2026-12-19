@@ -1394,6 +1394,10 @@ quit	z	quit fleet — in the client only: every process of the client on this co
     en:topbar_launchd_migrate)  printf 'migration to Aqua required' ;;
     zh:topbar_launchd_bg)       printf '⚠ 后台域' ;;
     en:topbar_launchd_bg)       printf '⚠ launchd:BG' ;;
+    zh:topbar_launchd_bg_desk)   printf '后台启动·桌面可用' ;;
+    en:topbar_launchd_bg_desk)   printf 'BG start·desktop' ;;
+    zh:topbar_launchd_bg_nodesk) printf '后台启动·无桌面' ;;
+    en:topbar_launchd_bg_nodesk) printf 'BG start·no desktop' ;;
     zh:topbar_ctx_reset)        printf '已清空' ;;
     en:topbar_ctx_reset)        printf 'Cleared' ;;
     zh:topbar_left_fmt)         printf '剩余 %s' "${1:-}" ;;

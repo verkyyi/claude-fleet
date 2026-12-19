@@ -53,7 +53,7 @@ def check_costs(fixture, commands, checks, read_query):
         assert row[2] == spinner[1], ('startup parent', row, spinner)
         argv = row[4].split()
         if row[3] == 'tmux':
-            assert argv[:3] == ['-L', 'test', '-C'] and 'attach-session' in argv, ('control source', row)
+            assert argv[:4] == ['-L', 'test', '-N', '-C'] and 'attach-session' in argv, ('control source', row)
         else:
             assert len(argv) == 2 and Path(argv[0]).name == 'fleet-client-where.sh' and argv[1] == '--json', ('lease source', row)
     needs = checks['needs_check']
@@ -100,7 +100,7 @@ def audit(fixture, output):
         source = transport.read_text()
         source = source.replace('        self.proc = subprocess.Popen(args,',
             "        initial_commands = [[]]\n"
-            "        for arg in args[4:]:\n"
+            "        for arg in args[5:]:\n"
             "            if arg == ';': initial_commands.append([])\n"
             "            else: initial_commands[-1].append(arg)\n"
             "        for cmd in initial_commands:\n"

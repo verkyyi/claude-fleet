@@ -95,6 +95,14 @@ source-file -F '#{d:current_file}/tmux-bar.conf'" "$(cat "$WORK/conf/main.conf")
   has "C: another domain is not acknowledged" 'launchd: System' "$(tm display-message -p '#{E:status-right}')"
   tm set-option -g @launchd_warning ''
   hasnt "C: recovered domain clears the warning" 'launchd:' "$(tm display-message -p '#{E:status-right}')"
+  hasnt "C: no Background start, no desktop words" '后台启动' "$(tm display-message -p '#{E:status-right}')"
+  tm set-option -g @launchd_info 'launchd: Background (FLEET_TMUX_BACKGROUND=1)'
+  tm set-option -g @launchd_desktop 0
+  has "C: an allowed Background start is said, desktop absent" '后台启动（开关允许）· 桌面不可用' "$(tm display-message -p '#{E:status-right}')"
+  tm set-option -g @launchd_desktop 1
+  has "C: …and the desktop once it is there" '桌面可用' "$(tm display-message -p '#{E:status-right}')"
+  hasnt "C: …never in the alarm's yellow" "fg=$PAL_YELLOW,bold]后台" "$(tm display-message -p '#{E:status-right}')"
+  tm set-option -g @launchd_info ''
   tm kill-server 2>/dev/null
 else
   printf 'fleet-palette-selftest: no tmux — leg C skipped\n' >&2
