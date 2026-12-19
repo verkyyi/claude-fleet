@@ -114,7 +114,7 @@ func (s *Server) credPushDocsFrom(ctx context.Context, settings map[string]strin
 		if isSvcPrincipal(pid) {
 			continue
 		}
-		personBudgetDocs(settings, budgets, pid, p.Org, d.Budgets)
+		personBudgetDocs(settings, budgets, pid, p.Org, d.Budgets, s.tmTrialBuyLink())
 	}
 	// a person the hub knows nothing of: what it would answer for one
 	tpl, err := s.principalPolicyDoc(settings, credgate.TemplatePrincipal)
@@ -127,9 +127,9 @@ func (s *Server) credPushDocsFrom(ctx context.Context, settings map[string]strin
 }
 
 // personBudgetDocs adds a person's budget and their organization's.
-func personBudgetDocs(settings map[string]string, budgets map[string]PersonBudget, pid, org string, out map[string]string) {
+func personBudgetDocs(settings map[string]string, budgets map[string]PersonBudget, pid, org string, out map[string]string, buy string) {
 	l, trial := memberLimitsOf(settings, pid)
-	out["p:"+pid] = jsonText(personBudgetWords(personBudgetDoc(pid, budgets[pid], l, trial)))
+	out["p:"+pid] = jsonText(personBudgetWords(personBudgetDoc(pid, budgets[pid], l, trial), buy))
 	if org != "" && strings.TrimSpace(settings[OrgBudgetPrefix+org]) != "" {
 		b, _ := parseOrgBudget(settings[OrgBudgetPrefix+org])
 		out["org:"+org] = jsonText(orgBudgetWords(org, orgBudgetDoc(org, b)))
@@ -387,7 +387,8 @@ func utcTime(t *time.Time) *time.Time {
 
 // The lines a refusal says, as the hub's own budget code writes them
 // (budgetMessage, applyMemberLimits, orgBudgetState, svcBudgetStateOf).
-func personBudgetWords(d credgate.BudgetDoc) credgate.BudgetDoc {
+// buy as applyMemberLimits takes it: a spent trial is told what to buy and where.
+func personBudgetWords(d credgate.BudgetDoc, buy string) credgate.BudgetDoc {
 	name := map[string]string{"5h": "近 5 小时", "week": "近 7 天"}
 	for i := range d.Rules {
 		r := &d.Rules[i]
@@ -400,6 +401,14 @@ func personBudgetWords(d credgate.BudgetDoc) credgate.BudgetDoc {
 			"until":  "试用期已于 {until_cst} 结束：请联系管理员转正后继续使用（" + PersonBudgetExceeded + "）",
 			"tokens": "试用额度已用完：已用 {used_zh} / 上限 {limit_zh} tokens，请联系管理员转正或加额度（" + PersonBudgetExceeded + "）",
 			"usd":    "试用额度已用完：已用约 ${spent_usd} / 上限 ${limit_usd}，请联系管理员转正或加额度（" + PersonBudgetExceeded + "）",
+		}
+		if buy != "" {
+			then := tmTrialBuyWords() + "：" + buy + "（" + PersonBudgetExceeded + "）"
+			r.WordsWhy = map[string]string{
+				"until":  "Tokenman 试用期已于 {until_cst} 结束。" + then,
+				"tokens": "Tokenman 试用额度已用完（已用 {used_zh} / 上限 {limit_zh} tokens）。" + then,
+				"usd":    "Tokenman 试用额度已用完（已用约 ${spent_usd} / 上限 ${limit_usd}）。" + then,
+			}
 		}
 	}
 	return d

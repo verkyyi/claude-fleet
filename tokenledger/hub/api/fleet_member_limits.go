@@ -320,7 +320,9 @@ func (s *Server) memberTokens(pid string, since time.Time) (int64, error) {
 // applyMemberLimits shows pid's trial terms and turns st over when the core
 // found the trial ended or its tokens / dollars spent (tr: the trial rule's
 // answer); a budget already over keeps its own message.
-func applyMemberLimits(st *PersonBudgetState, l MemberLimits, tr credgate.RuleState, now time.Time) {
+// buy is where a spent trial can be bought on (tmTrialBuyLink); "" = nothing on
+// sale, and the words send the person to an admin as before.
+func applyMemberLimits(st *PersonBudgetState, l MemberLimits, tr credgate.RuleState, now time.Time, buy string) {
 	st.TrialUntil, st.TrialUSD, st.TrialTokens = nil, 0, 0
 	if !l.Until.IsZero() {
 		u := l.Until
@@ -345,14 +347,26 @@ func applyMemberLimits(st *PersonBudgetState, l MemberLimits, tr credgate.RuleSt
 		st.Over, st.Window, st.Error = true, "trial", PersonBudgetExceeded
 		st.Message = "试用期已于 " + l.Until.In(chinaTZ).Format("2006-01-02 15:04") +
 			" 结束：请联系管理员转正后继续使用（" + PersonBudgetExceeded + "）"
+		if buy != "" {
+			st.Message = "Tokenman 试用期已于 " + l.Until.In(chinaTZ).Format("2006-01-02 15:04") + " 结束。" +
+				tmTrialBuyWords() + "：" + buy + "（" + PersonBudgetExceeded + "）"
+		}
 	case "tokens":
 		st.Over, st.Window, st.Error = true, "trial_tokens", PersonBudgetExceeded
 		st.Message = fmt.Sprintf("试用额度已用完：已用 %s / 上限 %s tokens，请联系管理员转正或加额度（%s）",
 			zhTokens(st.TrialUsedTokens), zhTokens(l.Tokens), PersonBudgetExceeded)
+		if buy != "" {
+			st.Message = fmt.Sprintf("Tokenman 试用额度已用完（已用 %s / 上限 %s tokens）。%s：%s（%s）",
+				zhTokens(st.TrialUsedTokens), zhTokens(l.Tokens), tmTrialBuyWords(), buy, PersonBudgetExceeded)
+		}
 	case "usd":
 		st.Over, st.Window, st.Error = true, "trial_usd", PersonBudgetExceeded
 		st.Message = fmt.Sprintf("试用额度已用完：已用约 $%.2f / 上限 $%s，请联系管理员转正或加额度（%s）",
 			st.TrialSpentUSD, strconv.FormatFloat(l.USD, 'f', -1, 64), PersonBudgetExceeded)
+		if buy != "" {
+			st.Message = fmt.Sprintf("Tokenman 试用额度已用完（已用约 $%.2f / 上限 $%s）。%s：%s（%s）",
+				st.TrialSpentUSD, strconv.FormatFloat(l.USD, 'f', -1, 64), tmTrialBuyWords(), buy, PersonBudgetExceeded)
+		}
 	}
 }
 

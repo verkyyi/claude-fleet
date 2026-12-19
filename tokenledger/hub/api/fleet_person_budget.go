@@ -213,7 +213,7 @@ func (s *Server) personBudgetStates(principal string, now time.Time) ([]PersonBu
 	for i, id := range ids {
 		st := budgetStateOf(id, budgets[id], evs[i], now)
 		if lims[i].ok {
-			applyMemberLimits(&st, lims[i].l, evs[i].Rules[2], now)
+			applyMemberLimits(&st, lims[i].l, evs[i].Rules[2], now, s.tmTrialBuyLink())
 			st.UpgradeAsked = upgradeAskedOf(settings, id)
 		}
 		s.applyTmPlan(&st, now)

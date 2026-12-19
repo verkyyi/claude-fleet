@@ -1325,7 +1325,7 @@ func (s *Server) credDocsFor(settings map[string]string, principal string, ms []
 			}
 			d.Policies[credgate.PolicyPersonNS+principal] = jsonText(p)
 			if !isSvcPrincipal(principal) {
-				personBudgetDocs(settings, personBudgets(settings), principal, p.Org, d.Budgets)
+				personBudgetDocs(settings, personBudgets(settings), principal, p.Org, d.Budgets, s.tmTrialBuyLink())
 			}
 		}
 	}

@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -554,12 +556,72 @@ func (s *Server) tmNotices(pid string, now time.Time) {
 	}
 }
 
+// tmTrialBuyLink is where a spent trial is sent to buy: the plan page, while
+// the 收银 is on; "" when it is off (the words then send the person to an admin).
+func (s *Server) tmTrialBuyLink() string {
+	if s.WxPay == nil {
+		return ""
+	}
+	return s.humanURL(nil) + tmPlanPage
+}
+
+// tmTrialBuyWords is what a spent trial is told to buy, from the price list.
+func tmTrialBuyWords() string {
+	p, _ := tmProduct("basic_month")
+	return fmt.Sprintf("开通基础套餐（¥%s/月，每月 %s token）后任务自动恢复",
+		strconv.FormatFloat(float64(p.PriceFen)/100, 'f', -1, 64), zhTokens(p.Tokens))
+}
+
+// tmTrialNotice writes, once per trial (its limits as set), the WeChat notice
+// that a spent trial's task was refused and what to buy — on the refusal of a
+// task itself, so nobody whose trial ran out quietly long ago is written to.
+func (s *Server) tmTrialNotice(pid string, now time.Time) {
+	if s.Store == nil || s.WxPay == nil || pid == "" {
+		return
+	}
+	settings, err := s.Store.FleetSettings()
+	if err != nil {
+		return
+	}
+	l, ok := memberLimitsOf(settings, pid)
+	if !ok || (l.Until.IsZero() && l.Tokens <= 0 && l.USD <= 0) {
+		return
+	}
+	sum := sha256.Sum256([]byte(l.String()))
+	n := store.Notice{ID: "nt-tm-" + pid + "-trial-" + hex.EncodeToString(sum[:6]), Kind: tmNoticeKind, Owner: pid, Refs: []string{"trial", pid}}
+	if err := s.Store.EnqueueNotice(n, now); err != nil {
+		if !isDupNotice(s, n.ID) {
+			log.Printf("tokenman plan: notice %s: %v", n.ID, err)
+		}
+		return
+	}
+	s.notifyKick()
+}
+
 // tmNoticeMsg puts a tm_plan notice into words, as things are now.
 func (s *Server) tmNoticeMsg(n store.Notice, en bool, base string) (noticeMsg, bool, error) {
 	if len(n.Refs) < 2 {
 		return noticeMsg{}, false, nil
 	}
 	now := time.Now()
+	if n.Refs[0] == "trial" { // sent only while the trial is still spent and there is something to buy
+		if s.tmTrialBuyLink() == "" {
+			return noticeMsg{}, false, nil
+		}
+		st, err := s.personBudgetState(n.Refs[1], now)
+		if err != nil {
+			return noticeMsg{}, false, err
+		}
+		if !st.Over || !strings.HasPrefix(st.Window, "trial") {
+			return noticeMsg{}, false, nil
+		}
+		sn := &store.ServiceNotice{Body: "Tokenman 试用已用完，定时任务已暂停。" + tmTrialBuyWords() + "。", Link: base + tmPlanPage, CreatedAt: now}
+		var fields [][2]string
+		if s.WxGW != nil {
+			fields = s.noticeTplFields()
+		}
+		return serviceNoticeMsg(sn, en, base, fields), true, nil
+	}
 	p, err := s.tmPlanState(n.Refs[1], now)
 	if err != nil {
 		return noticeMsg{}, false, err
