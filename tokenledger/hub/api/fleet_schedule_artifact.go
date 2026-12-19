@@ -227,6 +227,9 @@ func (s *Server) scheduleArtifactWrite(ctx context.Context, run store.ScheduleRu
 		return "", "", errors.New("the page belongs to another LivePage account")
 	}
 	doc := scheduleArtifactHTML(row.Spec, run, s.scheduleHistory(pid, key, run), s.humanURL(nil), now)
+	if s.resultSayOn(pid) {
+		doc = scheduleSayBar(doc, s.humanURL(nil), key)
+	}
 	if wrap != nil {
 		doc = wrap(doc)
 	}

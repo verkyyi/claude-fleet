@@ -948,6 +948,9 @@ func (s *Server) runnerRows(r *http.Request, pid string) []SessionRow {
 	}
 	out := make([]SessionRow, 0, len(ts))
 	for _, t := range ts {
+		if strings.HasPrefix(t.IdemKey, sayIdemPrefix) {
+			continue // a sentence read for a result page (fleet_schedule_say.go): not a conversation
+		}
 		out = append(out, s.runnerRow(r, t))
 	}
 	return out
