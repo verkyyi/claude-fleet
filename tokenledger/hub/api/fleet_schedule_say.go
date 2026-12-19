@@ -461,7 +461,7 @@ func scheduleSayBar(doc, base, key string) string {
 	at := base + resultPagePrefix + key
 	link := `<a class="go" href="` + esc(at+"?do=follow") + `">补充一句，再跑一次…</a>`
 	form := `<form class="go" method="get" action="` + esc(at) + `" style="display:flex;gap:6px;padding:0;background:none;overflow:visible"><input type="hidden" name="do" value="say">` +
-		`<input name="text" maxlength="` + strconv.Itoa(taskNoteMax) + `" required enterkeyhint="send" autocomplete="off" placeholder="跟它说一句：改时间、补充要求、再跑一次" style="flex:1;min-width:0;font:inherit;font-size:16px;border:0;border-radius:999px;padding:6px 14px;background:#f2f3f5;color:#1f2329;outline:0">` +
+		`<input name="text" maxlength="` + strconv.Itoa(taskNoteMax) + `" required enterkeyhint="send" autocomplete="off" placeholder="跟它说一句…" aria-label="跟它说一句：改时间、补充要求、再跑一次" style="flex:1;min-width:0;font:inherit;font-size:16px;border:0;border-radius:999px;padding:6px 14px;background:#f2f3f5;color:#1f2329;outline:0">` +
 		`<button type="submit" style="background:#1f2329;color:#fff">发送</button></form>`
 	return strings.Replace(doc, link, form, 1)
 }
