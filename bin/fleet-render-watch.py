@@ -286,7 +286,7 @@ class Control:
         # domain on macOS) started a bare server from the default conf whenever
         # it reconnected while the fleet's server was down, and the next
         # fleet-up / restore adopted it: no Aqua, no conf/tmux-view.conf
-        # (mini2 2026-12-18). A missing server is fleet_server_new_session's.
+        # (a managed Mac, 2026-12-18). A missing server is fleet_server_new_session's.
         args = ['tmux', '-L', label, '-N', '-C']
         initial = 1
         # Also upgrade existing servers' broadcast hooks, as the shell loop did.

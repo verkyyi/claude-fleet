@@ -599,7 +599,7 @@ drill_tmux_background_domain() {
 
 # tmux-control-starts-server — the spinner's control transport (fleet-render-watch.py
 # Control) must never START a server: with a person's exit-empty-off conf the
-# accidental server stayed and fleet-up adopted it (mini2, no tmux-view.conf).
+# accidental server stayed and fleet-up adopted it (a managed Mac, 2026-12-18: no tmux-view.conf).
 drill_tmux_control_starts_server() {
   local started; started=$(now); CAP=15
   python3 "$BIN/fleet-launchd-tmux-selftest.py" LaunchTests.test_render_transport_never_starts_a_server >"$WORK/tmux-control.log" 2>&1 \

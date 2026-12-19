@@ -277,7 +277,7 @@ class LaunchTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('tmux'), 'tmux unavailable')
     def test_render_transport_never_starts_a_server(self):
-        """The mini2 leak: the spinner's control client (attach-session is a
+        """The 2026-12-18 leak: the spinner's control client (attach-session is a
         start-server command) started a bare Background server from the default
         conf. With -N it fails and leaves no server."""
         sys.path.insert(0, str(BIN))
