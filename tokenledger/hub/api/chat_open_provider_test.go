@@ -163,6 +163,9 @@ func TestChatClaudeAway(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&home); err != nil || home.Machine != "u-testpod" {
 			t.Fatalf("home moved: %+v %v", home, err)
 		}
+		if home.ClaudeAway != hasString(home.Agents, "claude") {
+			t.Fatalf("unexpected alternate route: %+v", home)
+		}
 		return home.Agents
 	}
 	if !hasString(getAgents(), "claude") {

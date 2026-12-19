@@ -161,7 +161,9 @@ type ChatHome struct {
 	// (task J7BN: DeepSeek, the mainland region's — chat_open_region.go);
 	// absent when this person may not.
 	Models []ChatModel `json:"models,omitempty"`
-	// Agents are native providers allowed on this home, independently of Models.
+	// ClaudeAway allows opening Claude even while the home is asleep.
+	ClaudeAway bool `json:"claude_away,omitempty"`
+	// Agents are the native providers available for new sessions.
 	Agents []string `json:"agents"`
 }
 
@@ -203,6 +205,7 @@ func (s *Server) handleChatHome(w http.ResponseWriter, r *http.Request) {
 		if s.chatClaudeAway(settings, person, home.Machine) {
 			if _, available := s.chatClaudeTarget(person); available {
 				out.Agents = append(out.Agents, "claude")
+				out.ClaudeAway = true
 			}
 		}
 		if _, flagged := maintenanceOf(home.Machine, settings); flagged {

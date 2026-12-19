@@ -100,6 +100,10 @@ assert.equal(chatBlocker({ machine: 'home-1', state: 'ok' }), '');
 for (const st of ['offline', 'maintenance', 'old_agent']) assert.ok(!chatBlocker({ machine: 'home-1', state: st }).includes('home-1'), st);
 assert.match(chatBlocker({ machine: 'home-1', state: 'offline' }), /家机器暂时连不上|out of reach/);
 assert.ok(chatBlocker({ state: 'no_home' }).length > 0);
+const sleeping = { machine: 'home-1', state: 'offline', agents: ['codex', 'claude'], claude_away: true };
+assert.equal(chatBlocker(sleeping, '', 'claude'), '');
+assert.ok(chatBlocker(sleeping, '', 'codex'));
+assert.ok(chatBlocker({ ...sleeping, claude_away: false }, '', 'claude'));
 
 // DeepSeek (J7BN): offered only when the home read lists it; the default is no model
 const ds = [{ id: 'deepseek', label: 'DeepSeek' }, { id: 'deepseek-pro', label: 'DeepSeek Pro' }];
