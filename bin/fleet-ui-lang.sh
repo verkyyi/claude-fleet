@@ -704,6 +704,10 @@ fleet_ui_t() {
     # hub's worker_switch picks the active one there
     zh:view_act_agent_fmt)      printf '换成 %s' "${1:-}" ;;
     en:view_act_agent_fmt)      printf 'Switch to %s' "${1:-}" ;;
+    zh:transfer_config_failed)   printf 'Codex 无法读取配置，已保留原会话' ;;
+    en:transfer_config_failed)   printf 'Codex could not read its configuration. Original session kept.' ;;
+    zh:transfer_prefs_failed)    printf 'Codex 无法同步 macOS 托管偏好设置，已保留原会话' ;;
+    en:transfer_prefs_failed)    printf 'Codex could not sync macOS managed preferences. Original session kept.' ;;
     # 在网页里打开 (task PQ41; T810's 在 WebChat 里继续 before it): the session's
     # page in the console on the person's own screen — nothing moves
     zh:view_act_webopen)        printf '在网页里打开' ;;

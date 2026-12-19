@@ -31,6 +31,20 @@ src = module('transfer_source', 'fleet_transfer_source.py')
 
 
 
+class TargetProcess(unittest.TestCase):
+    def test_process_proof_stays_in_the_target_pane(self):
+        helper = module('transfer', '.fleet-transfer.py')
+        for name in ('codex', 'codex-real', 'codex-helper', 'claude', 'node'):
+            with self.subTest(name=name), patch.object(helper, 'run', return_value=(
+                    '10 1 bash\n11 10 node\n12 11 /opt/bin/' + name + '\n13 1 codex-real')):
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    rc = helper.process_check('codex', 10)
+                expected = name in ('codex', 'codex-real')
+                self.assertEqual((rc, out.getvalue()), (0, '12\n') if expected else (1, ''))
+                self.assertEqual(helper.process_check('shell', 10), 1)
+
+
 class BrokenHookMenu(unittest.TestCase):
     screen = '''Approaching rate limits
 Switch to gpt-6-luna for lower credit usage?

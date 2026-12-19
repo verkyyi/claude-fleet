@@ -554,6 +554,7 @@ def process_check(mode, pid):
         if rows.get(pid, (0, ""))[1] not in ("sh", "bash", "zsh", "dash", "fish"):
             return 1
         return int(any(parent == pid for parent, _ in rows.values()))
+    names = ADAPTER(mode, "procs").split()
     pending = [pid]
     seen = set()
     while pending:
@@ -561,7 +562,7 @@ def process_check(mode, pid):
         if current in seen:
             continue
         seen.add(current)
-        if rows.get(current, (0, ""))[1] == mode:
+        if rows.get(current, (0, ""))[1] in names:
             print(current)
             return 0
         pending.extend(p for p, (parent, _) in rows.items() if parent == current and p != current)

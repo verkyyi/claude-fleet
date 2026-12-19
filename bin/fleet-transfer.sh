@@ -190,8 +190,21 @@ target_auth() {
   return 1
 }
 target_runtime() {
-  [ "$TO" != codex ] || TARGET_RUNTIME=$(python3 "$BIN/fleet-codex-runtime.py" target-preflight) \
-    || die 'target runtime capability preflight failed; source retained'
+  [ "$TO" = codex ] || return 0
+  TARGET_RUNTIME=$(python3 "$BIN/fleet-codex-runtime.py" target-preflight) || {
+    if [ "$?" = 3 ] && [ -n "$TARGET_RUNTIME" ]; then
+      # Local menu switches outlive the popup and have no visible stderr.
+      if [ "$FROM_PANEL" = 1 ] && [ "$DRY" = 0 ] && [ "$PREPARE" = 0 ]; then
+        local key=transfer_config_failed
+        case "$TARGET_RUNTIME" in *'Failed to synchronize managed preferences'*) key=transfer_prefs_failed ;; esac
+        # shellcheck source=/dev/null
+        . "$BIN/fleet-ui-lang.sh"
+        fleet_notice error "${HANDLE:-$WIN} · $(fleet_ui_t "$key")" --sock "$SOCK" --source transfer
+      fi
+      die "$TARGET_RUNTIME"
+    fi
+    die 'target runtime capability preflight failed; source retained'
+  }
 }
 # retry_main <dir> — `--retry` (issue #1669, EPIC #1665 C5): run a switch a dead
 # TARGET login stopped once more, with the arguments its record kept. The target

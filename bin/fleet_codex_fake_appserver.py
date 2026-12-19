@@ -328,6 +328,9 @@ class Codex:
         return {"userAgent": "%s/%s (Mac OS; arm64)" % (name, self.version), "codexHome": "/fixture/.codex",
                 "platformFamily": "unix", "platformOs": "macos"}
 
+    def _config_read(self, params):
+        return {"config": {}}
+
     def _thread_loaded_list(self, params):
         return {"data": list(self.loaded), "nextCursor": None}
 
