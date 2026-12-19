@@ -5199,6 +5199,35 @@ def keys_sig(lines):
 
 
 def view_keys(me, if_stale=False, browser=False):
+    """Rebuild both tables (build_view_keys), then put every 看台 session that
+    is not wearing fleet-view onto it (heal_view_tables)."""
+    rc = build_view_keys(me, if_stale, browser)
+    heal_view_tables()
+    return rc
+
+
+def heal_view_tables():
+    """A 看台 session (`@view_thin`) wears the fleet-view key-table — once the
+    table exists. attach --thin sets it only when the table is already there
+    (fleet-remote-view.sh: a table tmux lacks would take every key), so a view
+    attached while a freshly restored server was still loading its conf stayed
+    on root and ⌘P did nothing (a managed Mac, 2026-12-18). This runs at every
+    conf load (conf/tmux-view.conf's view-keys, after the table is built) and at
+    every attach (--if-stale): whichever comes second heals the session. A
+    session already on fleet-view, or one that is no 看台, is left alone."""
+    rc, fv = tm("list-keys", "-T", "fleet-view")
+    if rc != 0 or not fv:
+        return
+    rc, out = tm("list-sessions", "-F", "#{session_id}\t#{@view_thin}\t#{key-table}")
+    if rc != 0:
+        return
+    for line in out.splitlines():
+        sid, thin, table = (line.split("\t") + ["", ""])[:3]
+        if sid and thin and table != "fleet-view":
+            tm("set-option", "-t", sid, "key-table", "fleet-view")
+
+
+def build_view_keys(me, if_stale=False, browser=False):
     """Rebuild both tables. --if-stale (attach --thin, every attach): only when
     fleet-view exists and either its copy of root no longer IS root — a personal
     conf re-sourced after the fleet's moved root, and the 看台's mouse with it — or

@@ -1931,6 +1931,15 @@ drill_node_prefix_keys() {
 # root — tmux does not fall back to root for a key a session's key-table lacks — so
 # a root changed after the copy (a person re-sourcing ~/.tmux.conf) leaves the
 # 看台's mouse unlike a direct attach's, until attach --thin's --if-stale rebuild.
+# view-keytable-unset — a 看台 attached before its server had the fleet-view table
+# is put onto it by the next build (bin/fleet_view.py heal_view_tables).
+drill_view_keytable_unset() {
+  local started; started=$(now); CAP=30
+  python3 "$BIN/fleet-view-keytable-heal-selftest.py" >"$WORK/view-keytable.log" 2>&1 \
+    || { cat "$WORK/view-keytable.log"; WHY='a 看台 session stayed on root after the fleet-view table was built'; return 1; }
+  SECS=$(since "$started"); WHAT='conf load and attach both put a root-stuck 看台 onto fleet-view; no table ⇒ left alone'
+}
+
 drill_view_mouse_stale() {
   CAP=10; local t0
   hnode vm || return 1

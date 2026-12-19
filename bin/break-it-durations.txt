@@ -952,6 +952,7 @@
 1.0 view-far-reaped
 3.4 view-far-restore
 1.1 view-first-frame-hub-slow
+2.5 view-keytable-unset
 0.4 view-mouse-stale
 6.3 view-popup-idle-redraw
 1.8 view-popup-top-edge
