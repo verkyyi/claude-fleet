@@ -23,7 +23,8 @@ No desktop ⇒ exit 69 and one line saying so; nothing is started.
 
 Exit: the command's status (128+N for signal N) · 69 no desktop · 70 the bridge
 failed (the line says why; nothing is left running) · 2 usage.
-FLEET_GUI_DOMAIN overrides the domain (selftests point it at `user/<uid>`).
+FLEET_GUI_DOMAIN overrides the domain (selftests point it at `user/<uid>`, or at a
+fake launchctl on Linux: a domain set means the launchd road on any platform).
 """
 import json
 import os
@@ -45,6 +46,10 @@ EX_BRIDGE = 70
 # The caller's launchd/XPC identity: the desktop job keeps its own.
 DROP_ENV = ('XPC_SERVICE_NAME', 'XPC_FLAGS', 'LaunchInstanceID', 'SECURITYSESSIONID',
             '__CFBundleIdentifier', 'OSLogRateLimit')
+
+
+def launchd_road():
+    return sys.platform == 'darwin' or bool(os.environ.get('FLEET_GUI_DOMAIN'))
 
 
 def say(msg):
@@ -270,7 +275,7 @@ def main(args):
             return 2
         args = args[2:]
     if args == ['--check']:
-        if sys.platform != 'darwin':
+        if not launchd_road():
             print('desktop: not macOS — commands run directly')
             return 0
         if manager() == 'Aqua':
@@ -286,7 +291,7 @@ def main(args):
     if not args or args[0].startswith('-'):
         say('usage: fleet gui-run [--timeout SECS] -- <command> [args…] | --check')
         return 2
-    if sys.platform != 'darwin' or manager() == 'Aqua':
+    if not launchd_road() or manager() == 'Aqua':
         try:
             os.execvp(args[0], args)
         except OSError as e:
