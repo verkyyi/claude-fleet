@@ -488,7 +488,7 @@ func (s *Server) scheduleView(row store.Schedule) any {
 	if row.Endpoint == taskRunnerEndpoint {
 		// the hub is its clock: nothing on a node to observe
 		row.Observed = []byte(`{"runner":true}`)
-		return row
+		return s.schedulePausedView(row)
 	}
 	// Use the existing heartbeat as the live read, with an explicit observed time.
 	nodes, _ := s.Store.Nodes()
@@ -530,7 +530,7 @@ func (s *Server) scheduleView(row store.Schedule) any {
 		o["stale"] = true
 		row.Observed, _ = json.Marshal(o)
 	}
-	return row
+	return s.schedulePausedView(row)
 }
 func (s *Server) scheduleTarget(ctx context.Context, row store.Schedule) (store.FleetRow, error) {
 	own, e := s.ownScope(row.Owner)
@@ -800,6 +800,7 @@ func (s *Server) scheduleRunRequest(w http.ResponseWriter, r *http.Request, owne
 			return
 		}
 		if budget.Over {
+			s.scheduleRefused(row, in.Slot, budget, time.Now())
 			httpError(w, 429, budget.Message)
 			return
 		}
