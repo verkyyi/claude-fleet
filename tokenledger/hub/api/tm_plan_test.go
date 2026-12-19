@@ -13,6 +13,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -380,5 +382,50 @@ func TestTmProbeAndSweep(t *testing.T) {
 	f.pay(no)
 	if ok, err := s.tmSettle(context.Background(), no, time.Now()); err != nil || !ok {
 		t.Fatalf("late payment: %v %v", ok, err)
+	}
+}
+
+// A spent trial, with the 收银 on, is told what to buy and where — in the
+// hub's own words, in the proxy's refusal, and once on WeChat when a task is
+// refused; with it off, the words still send the person to an admin.
+func TestTmTrialSpentSaysBuy(t *testing.T) {
+	s, _ := newTmHarness(t, "on")
+	pid := "p:trial"
+	now := time.Now()
+	_ = s.Store.SetFleetSetting(MemberLimitsPrefix+pid, "until=2099-01-01T00:00:00Z,tokens=1000000,sessions=1", now)
+	tmUse(t, s, pid, 1_100_000)
+	st, err := s.personBudgetState(pid, time.Now())
+	if err != nil || !st.Over || st.Window != "trial_tokens" || !strings.Contains(st.Message, "¥49/月") ||
+		!strings.Contains(st.Message, tmPlanPage) || strings.Contains(st.Message, "联系管理员") {
+		t.Fatalf("spent trial: over=%v window=%q msg=%q err=%v", st.Over, st.Window, st.Message, err)
+	}
+	d := personBudgetWords(credgate.BudgetDoc{Rules: []credgate.BudgetRule{{Name: "trial"}}}, s.tmTrialBuyLink())
+	if w := d.Rules[0].WordsWhy["tokens"]; !strings.Contains(w, "{used_zh}") || !strings.Contains(w, tmPlanPage) {
+		t.Fatalf("proxy words: %q", w)
+	}
+
+	s.tmTrialNotice(pid, now)
+	s.tmTrialNotice(pid, now) // once
+	n := store.Notice{ID: "x", Kind: tmNoticeKind, Owner: pid, Refs: []string{"trial", pid}}
+	m, ok, err := s.noticeMsg(n)
+	if err != nil || !ok || !strings.Contains(fmt.Sprint(m), "基础套餐") {
+		t.Fatalf("notice: ok=%v err=%v msg=%+v", ok, err, m)
+	}
+	// no longer a spent trial (paid, or limits lifted): nothing is sent
+	_ = s.Store.SetFleetSetting(MemberLimitsPrefix+pid, "sessions=3", time.Now())
+	if _, ok, _ := s.noticeMsg(n); ok {
+		t.Fatal("notice sent to someone no longer on a spent trial")
+	}
+	// someone who is not on a trial gets no notice written
+	s.tmTrialNotice("p:member", now)
+
+	// the 收银 off: the old words, no notice
+	s.WxPay = nil
+	_ = s.Store.SetFleetSetting(MemberLimitsPrefix+pid, "until=2099-01-01T00:00:00Z,tokens=1000000,sessions=1", time.Now())
+	if st, _ := s.personBudgetState(pid, time.Now()); !strings.Contains(st.Message, "联系管理员") {
+		t.Fatalf("收银 off: %q", st.Message)
+	}
+	if _, ok, _ := s.noticeMsg(n); ok {
+		t.Fatal("notice with the 收银 off")
 	}
 }

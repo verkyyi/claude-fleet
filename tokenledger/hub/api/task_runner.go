@@ -796,6 +796,9 @@ func (s *Server) taskRunnerResult(w http.ResponseWriter, id int64, body []byte) 
 		}
 	}
 	s.runnerPassEnd(t.PassID, "turn ended", now)
+	if end.State == store.RunnerFailed && strings.Contains(end.Error, PersonBudgetExceeded) {
+		s.tmTrialNotice(t.Principal, now) // a spent trial: tell them what to buy (once)
+	}
 	_ = s.Store.FleetAudit(t.LeaseOwner, "task.runner.end", t.Ref(), ended.State, end.ErrorCode, now)
 	s.sessionsChanged.fire()
 	writeJSON(w, http.StatusOK, map[string]any{"id": ended.Ref(), "state": ended.State})
