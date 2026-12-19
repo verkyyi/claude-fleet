@@ -261,6 +261,9 @@ func (s *Server) runnerScheduleTask(row store.Schedule, run store.ScheduleRun, n
 		}
 		siteNote, engineNote = "", ""
 	}
+	if row.Spec.Notify == "change" && row.Spec.Profile == "" {
+		prompt += pushJudgePrompt(s.pushLastResult(row.Owner, row.Spec.ID, run.ID))
+	}
 	t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Runtime: row.Spec.Profile, Principal: row.Owner, Agent: agent, Model: row.Spec.Model,
 		Title: title, IdemKey: taskRunnerScheduleIdem + run.ID, Prompt: prompt, Site: site, Placed: placed, Engine: engine}, now)
 	if err != nil {
@@ -314,10 +317,16 @@ func (s *Server) runnerSchedulesSettle(now time.Time) {
 		}
 		// the result keeps its lines (clip flattens them): the task's result page
 		// draws its Markdown and the card its first line (fleet_schedule_artifact.go)
+		// an on-change task's run ends with its verdict: taken off, kept on the run
+		summary, changed := pushVerdict(summary)
+		judged := summary != redactLogLine(t.Final) && state == "succeeded"
 		ended, err := s.Store.FinishSchedule(run.Owner, taskRunnerEndpoint, run.ID, state, clipRunes(summary, 40000), clip(why, 2000), t.Ref(), now)
 		if err != nil {
 			log.Printf("task runner: finish %s: %v", run.ID, err)
 			continue
+		}
+		if judged {
+			s.pushRecord(&ended, changed)
 		}
 		_ = s.Store.FleetAudit("hub", "schedule.runner.finish", run.ID, run.Owner, state, now)
 		s.scheduleNotify(ended)

@@ -40,6 +40,9 @@ type scheduleRequest struct {
 	Site        *string            `json:"site,omitempty"`
 	// Engine is the task runner's engine: auto (the rule on the prompt) · light · full
 	Engine *string `json:"engine,omitempty"`
+	// Push is when the WeChat card goes: every · change (only when the result
+	// changed) · never. It sets delivery.wechat and the spec's notify together.
+	Push *string `json:"push,omitempty"`
 }
 
 func scheduleHash(parts ...string) string {
@@ -362,6 +365,21 @@ func (s *Server) scheduleRequest(w http.ResponseWriter, r *http.Request, owner s
 	}
 	if in.Repo != nil {
 		row.Spec.Repo = *in.Repo
+	}
+	if in.Push != nil {
+		switch strings.ToLower(strings.TrimSpace(*in.Push)) {
+		case "every":
+			row.Spec.Delivery.WeChat, row.Spec.Notify = true, ""
+		case "change":
+			row.Spec.Delivery.WeChat, row.Spec.Notify = true, "change"
+		case "never":
+			row.Spec.Delivery.WeChat, row.Spec.Notify = false, ""
+		default:
+			httpError(w, 400, "push is every, change or never")
+			return
+		}
+	} else if in.Action == "create" && row.Spec.Delivery.WeChat && scheduleWatchesChange(row.Spec.Prompt) {
+		row.Spec.Notify = "change" // monitoring, prices, alerts: a card when something changed
 	}
 	if in.Engine != nil {
 		eng, f := parseRunnerEngine(*in.Engine)
@@ -848,7 +866,7 @@ func (s *Server) scheduleNotify(run store.ScheduleRun) {
 		_ = s.Store.ScheduleQueued(run.Owner, run.ID)
 		return
 	}
-	if snapshot.Consent.WeChat && row.Spec.Delivery.WeChat {
+	if snapshot.Consent.WeChat && row.Spec.Delivery.WeChat && !pushHeld(run, row.Spec.Notify) {
 		n := store.Notice{ID: "nt-schedule-" + run.ID, Kind: "schedule_result", Owner: run.Owner, Prefer: store.NotifyWeChat, Refs: []string{run.ID}}
 		if e := s.Store.EnqueueNotice(n, time.Now()); e != nil {
 			prior, err := s.Store.Notice(n.ID)

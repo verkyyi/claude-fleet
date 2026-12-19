@@ -94,7 +94,7 @@ export function SchedulePanel() {
   async function act(action: string, spec: Spec) {
     if (busy || readOnly) return;
     const requestedSelection = selected;
-    const body = action === "create" || action === "update" ? { action, ...(spec.id ? { id: spec.id, revision: spec.revision } : {}), name: spec.name, prompt: spec.prompt, ...scheduleEnvironment(spec), ...(action === "create" && spec.profile && !spec.enabled ? { start_paused: true } : {}), ...(spec.cron ? { cron: spec.cron } : { at: spec.at }), timezone: spec.timezone, delivery: spec.delivery } : { action, id: spec.id, revision: spec.revision };
+    const body = action === "create" || action === "update" ? { action, ...(spec.id ? { id: spec.id, revision: spec.revision } : {}), name: spec.name, prompt: spec.prompt, ...scheduleEnvironment(spec), ...(action === "create" && spec.profile && !spec.enabled ? { start_paused: true } : {}), ...(spec.cron ? { cron: spec.cron } : { at: spec.at }), timezone: spec.timezone, delivery: spec.delivery, ...(spec.push ? { push: spec.push } : {}) } : { action, id: spec.id, revision: spec.revision };
     const signature = JSON.stringify(body);
     if (!idem.current || idem.current.signature !== signature) idem.current = { signature, key: crypto.randomUUID() };
     setBusy(true); setError("");
@@ -150,7 +150,11 @@ export function SchedulePanel() {
       </label>}
       <p role="status" className="text-sm text-muted-foreground">{!edit.enabled && !previewError ? tr("暂停期间可用「立即运行」试跑。选择「恢复」后才会按时执行。", "Use Run now to try it while paused. Choose Resume to start scheduled runs.") : preview ? `${tr("下次运行", "Next run")}: ${date(preview, edit.timezone)}` : previewError ? tr("请检查时间和时区，暂时无法预览。", "Check the time and timezone; preview unavailable.") : tr("正在预览时间…", "Previewing time…")}</p>
       <fieldset className="space-y-2"><legend className="mb-2 text-sm font-medium">{tr("结果投递（始终保存在站内）", "Delivery (always saved here)")}</legend>
-        <label className="flex items-center gap-2"><Checkbox checked={edit.delivery.wechat} onCheckedChange={v => setEdit({ ...edit, delivery: { ...edit.delivery, wechat: v === true } })} />{tr("推到我微信", "My WeChat")}</label>
+        <label className="block space-y-1"><span className="text-sm">{tr("推到我微信", "My WeChat")}</span><select aria-label={tr("推到我微信", "My WeChat")} className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={pushMode(edit)} onChange={e => { const push = e.target.value as NonNullable<Spec["push"]>; setEdit({ ...edit, push, notify: push === "change" ? "change" : "", delivery: { ...edit.delivery, wechat: push !== "never" } }); }}>
+          <option value="every">{tr("每次运行都推送", "Every run")}</option>
+          <option value="change">{tr("有变化才推送", "Only when the result changed")}</option>
+          <option value="never">{tr("不推送", "Never")}</option>
+        </select>{pushMode(edit) === "change" && <span className="block text-xs text-muted-foreground">{tr("每次运行由 Agent 对比上一次的结果，没有新内容就不推送；结果页照常更新。", "Each run, the agent compares with the last result and skips the card when nothing changed; the result page still updates.")}</span>}</label>
         {edit.profile && <label className="flex items-center gap-2"><Checkbox checked={edit.delivery.livepage} onCheckedChange={v => setEdit({ ...edit, delivery: { ...edit.delivery, livepage: v === true } })} />{tr("发到私密活页", "Private live page")}</label>}
         {edit.profile && edit.delivery.livepage && <p className="text-sm text-muted-foreground">{edit.profile ? tr("当前版本需要启用活页的 save_private_page。每次更新同一私密页。", "Enable save_private_page in this version. Each run updates the same private report.") : tr("首次发布会用你已绑定的微信为你开通个人活页，只有你能查看。", "Your linked WeChat will be used to open your private live-page account on first publish.")}</p>}
       </fieldset>
@@ -172,7 +176,8 @@ export function SchedulePanel() {
   </div>;
 }
 const failed = (row: Row) => row.observed.status === "failed" || row.observed.last_result === "failed";
-export const deliveryLabel = (s: Spec) => [tr("站内通知", "In-app notice"), ...(s.delivery.wechat ? [tr("本人微信", "My WeChat")] : []), ...(s.delivery.livepage ? [tr("私密活页", "Private live page")] : [])].join(" · ");
+const pushMode = (s: Spec): NonNullable<Spec["push"]> => s.push ?? (!s.delivery.wechat ? "never" : s.notify === "change" ? "change" : "every");
+export const deliveryLabel = (s: Spec) => [tr("站内通知", "In-app notice"), ...(s.delivery.wechat ? [s.notify === "change" ? tr("本人微信（有变化才推）", "My WeChat (on change)") : tr("本人微信", "My WeChat")] : []), ...(s.delivery.livepage ? [tr("私密活页", "Private live page")] : [])].join(" · ");
 function ScheduleActions({ row, compact, disabled, act, edit, remove }: { row: Row; compact: boolean; disabled: boolean; act: (action: string, spec: Spec) => Promise<void>; edit: () => void; remove: () => void }) {
   const s = row.spec, locked = disabled || s.deleted;
   return <div className="flex flex-wrap items-center gap-2">

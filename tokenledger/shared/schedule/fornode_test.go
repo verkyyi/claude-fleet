@@ -110,7 +110,7 @@ func TestSpecFieldsNodeOrRunnerOnly(t *testing.T) {
 func TestForNodeKeepsTheRest(t *testing.T) {
 	s := full()
 	got := ForNode(s)
-	s.Site, s.Engine, s.EngineSet, s.Profile = "", "", false, ""
+	s.Site, s.Engine, s.EngineSet, s.Profile, s.Notify = "", "", false, "", ""
 	if !reflect.DeepEqual(got, s) {
 		t.Fatalf("ForNode changed more than the runner-only fields:\n got %+v\nwant %+v", got, s)
 	}
