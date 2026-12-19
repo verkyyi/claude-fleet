@@ -6,7 +6,7 @@ import { lang, tr } from "@/shared/i18n";
 import { scheduleMs } from "./session-list";
 
 export type Spec = { profile?: string; id: string; revision: number; name: string; prompt: string; agent?: "" | "claude" | "codex"; at?: string; cron?: string; timezone: string; enabled: boolean; deleted: boolean; delivery: { wechat: boolean; livepage: boolean }; repo?: string; notify?: "" | "change"; push?: "every" | "change" | "never" };
-export type ScheduleRow = { machine?: string; spec: Spec; sync_state: string; sync_note: string; observed: { status?: string; last_run?: number | string; next_run?: number | string; last_result?: string; last_line?: string; last_error?: string; stale?: boolean } };
+export type ScheduleRow = { machine?: string; spec: Spec; sync_state: string; sync_note: string; observed: { status?: string; last_run?: number | string; next_run?: number | string; last_result?: string; last_line?: string; last_error?: string; stale?: boolean; paused?: string; paused_reason?: string } };
 export type Run = { attempt: number; id: string; schedule_id: string; state: string; started: number; ended: number; summary: string; error: string; delivery: { profile?: string; version_id?: string; wechat?: string; wechat_channel?: string; livepage?: string; url?: string }; session_id: string };
 type Feed = { expired: boolean; read: <T>(url: string, init?: RequestInit) => Promise<T | null>; rows: ScheduleRow[] | null; unread: Run[]; error: string; refresh: () => Promise<void> };
 const Context = createContext<Feed>({ expired: false, read: async () => null, rows: null, unread: [], error: "", refresh: async () => {} });
@@ -21,6 +21,8 @@ export const scheduleAgent = (s: Spec) => s.agent === "claude" ? "Claude" : s.ag
 export const recurrence = (s: Spec) => s.cron || `${tr("每天", "Daily")} ${s.at}`;
 export function scheduleStatus(r: ScheduleRow) {
   if (!r.spec.enabled) return tr("⏸ 已暂停", "⏸ Paused");
+  // the person's trial ran out: the hub refuses every occurrence until they buy
+  if (r.observed.paused === "trial") return tr("⏸ 已暂停（试用已用完）", "⏸ Paused (trial used up)");
   if (r.sync_state !== "synced") return tr("等待确认", "Pending");
   if (r.observed.status === "running") return tr("● 运行中", "● Running");
   if (r.observed.last_result === "failed" || r.observed.status === "failed") return tr("✗ 失败", "✗ Failed");

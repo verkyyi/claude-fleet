@@ -203,6 +203,7 @@ func (s *Server) runnerScheduleStart(row store.Schedule, slot string, attempt in
 			return store.ScheduleRun{}, berr
 		}
 		if budget.Over {
+			s.scheduleRefused(row, slot, budget, now) // said once, not kept quiet (tm_trial_paused.go)
 			return store.ScheduleRun{}, fault("BUDGET", budget.Message)
 		}
 		run, err = s.Store.AdmitScheduleWithin(s.scheduleLimitsFor(row.Owner), row.Owner, taskRunnerEndpoint, row.Spec.ID, slot,

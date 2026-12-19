@@ -177,6 +177,14 @@ func (s *Server) scheduleArtifactDelivery(ctx context.Context, n store.Notice, n
 // scheduleArtifactPublish writes (or settles) run's version of its task page:
 // the page's owner URL and its state.
 func (s *Server) scheduleArtifactPublish(ctx context.Context, run store.ScheduleRun, row store.Schedule, now time.Time) (string, string, error) {
+	// as runtimePageIDs names an occurrence: the agent's own write is reused
+	return s.scheduleArtifactWrite(ctx, run, row, row.Spec.ID+"/"+run.Slot+"/1", nil, now)
+}
+
+// scheduleArtifactWrite writes run's page as the page write op — the run's
+// own, or a later one over the same result (the paused strip). wrap, when
+// set, has the last word on the page's HTML.
+func (s *Server) scheduleArtifactWrite(ctx context.Context, run store.ScheduleRun, row store.Schedule, op string, wrap func(string) string, now time.Time) (string, string, error) {
 	pid := run.Owner
 	d, err := s.runtimeLoad(pid)
 	if err != nil {
@@ -202,7 +210,6 @@ func (s *Server) scheduleArtifactPublish(ctx context.Context, run store.Schedule
 		return "", "", err
 	}
 	key := row.Spec.ID
-	op := key + "/" + run.Slot + "/1" // as runtimePageIDs names an occurrence: the agent's own write is reused
 	allowed := func() bool {
 		r, e := s.Store.Schedule(pid, key)
 		return e == nil && !r.Spec.Deleted && s.scheduleArtifactOn(pid) && ctx.Err() == nil
@@ -214,7 +221,11 @@ func (s *Server) scheduleArtifactPublish(ctx context.Context, run store.Schedule
 	if page.Operation != "" && page.Binding != runtimePageBinding(c) {
 		return "", "", errors.New("the page belongs to another LivePage account")
 	}
-	name, args := "save_private_page", map[string]any{"title": clipRunes(row.Spec.Name, 160), "html": scheduleArtifactHTML(row.Spec, run, s.scheduleHistory(pid, key, run), s.humanURL(nil), now)}
+	doc := scheduleArtifactHTML(row.Spec, run, s.scheduleHistory(pid, key, run), s.humanURL(nil), now)
+	if wrap != nil {
+		doc = wrap(doc)
+	}
+	name, args := "save_private_page", map[string]any{"title": clipRunes(row.Spec.Name, 160), "html": doc}
 	if page.Operation == op {
 		if page.State != "processing" {
 			r := s.runtimePageReceipt(c, page)

@@ -245,6 +245,9 @@ func (s *Server) handleTmPlan(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if doorOf(r.Context()) != doorAgent && viewAsOf(r.Context()) == nil {
+		s.tmPlanViewed(pid, st, now)
+	}
 	var products []TmProduct
 	for _, p := range tmProducts {
 		if s.WxPay != nil {
@@ -615,7 +618,19 @@ func (s *Server) tmNoticeMsg(n store.Notice, en bool, base string) (noticeMsg, b
 		if !st.Over || !strings.HasPrefix(st.Window, "trial") {
 			return noticeMsg{}, false, nil
 		}
-		sn := &store.ServiceNotice{Body: "Tokenman 试用已用完，定时任务已暂停。" + tmTrialBuyWords() + "。", Link: base + tmPlanPage, CreatedAt: now}
+		tasks := "定时任务"
+		if rows, e := s.Store.Schedules(n.Refs[1]); e == nil {
+			on := 0
+			for _, r := range rows {
+				if r.Spec.Enabled && !r.Spec.Deleted {
+					on++
+				}
+			}
+			if on > 0 {
+				tasks = strconv.Itoa(on) + " 个定时任务"
+			}
+		}
+		sn := &store.ServiceNotice{Body: "Tokenman 试用已用完，" + tasks + "已暂停。" + tmTrialBuyWords() + "。", Link: base + tmPlanPage, CreatedAt: now}
 		var fields [][2]string
 		if s.WxGW != nil {
 			fields = s.noticeTplFields()

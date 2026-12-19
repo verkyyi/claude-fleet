@@ -328,6 +328,10 @@ func (s *Server) deliverNotice(ctx context.Context, n store.Notice, now time.Tim
 		s.scheduleArtifactDelivery(ctx, n, now)
 		return
 	}
+	if n.Kind == schedulePausedKind {
+		s.schedulePausedDelivery(ctx, n, now)
+		return
+	}
 	about := n.Kind + " " + strings.Join(n.Refs, ",")
 	finish := func(state, via, detail string) {
 		if err := s.Store.FinishNotice(n.ID, state, via, now); err != nil {
