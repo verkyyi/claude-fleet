@@ -57,6 +57,11 @@ type Spec struct {
 	Engine    string `json:"engine,omitempty"`
 	EngineSet bool   `json:"engine_set,omitempty"`
 	Profile   string `json:"profile,omitempty"`
+	// Notify is when a run's WeChat card goes: "" every run · change (only
+	// when the run says its result changed — the hub's task runner asks the
+	// agent; a run that does not say is a change). The result page is
+	// written every run either way; no card at all is Delivery.WeChat false.
+	Notify string `json:"notify,omitempty"`
 }
 
 // RunnerOnly are the Spec's json fields only the hub's task runner reads (where
@@ -65,14 +70,14 @@ type Spec struct {
 // sends these to it (ForNode): a field one runtime alone uses must not make the
 // other refuse the task. Every Spec field is either in the node's FIELDS or here
 // (TestSpecFieldsNodeOrRunnerOnly, bin/fleet-schedule-selftest.py).
-var RunnerOnly = []string{"site", "engine", "engine_set", "profile"}
+var RunnerOnly = []string{"site", "engine", "engine_set", "profile", "notify"}
 
 // ForNode is the spec as a login's runtime is sent it: the RunnerOnly fields
 // cleared (all omitempty, so absent on the wire). An older runtime needs no
 // upgrade for it; the run-now check compares this same form.
 func ForNode(s Spec) Spec {
 	s.Site, s.Engine, s.EngineSet = "", "", false
-	s.Profile = ""
+	s.Profile, s.Notify = "", ""
 	return s
 }
 
@@ -150,6 +155,9 @@ func Validate(s Spec) (int, error) {
 		}
 	default:
 		return 0, errors.New("site must be auto, cn or global")
+	}
+	if s.Notify != "" && s.Notify != "change" {
+		return 0, errors.New("notify must be every or change")
 	}
 	switch s.Engine {
 	case "", "light", "full":

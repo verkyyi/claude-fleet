@@ -107,7 +107,7 @@ func (s *Server) scheduleWantsCard(run store.ScheduleRun, row store.Schedule) bo
 		Consent schedule.Delivery `json:"consent"`
 	}
 	_ = json.Unmarshal(run.Delivery, &snapshot)
-	return snapshot.Consent.WeChat && row.Spec.Delivery.WeChat && !row.Spec.Deleted
+	return snapshot.Consent.WeChat && row.Spec.Delivery.WeChat && !row.Spec.Deleted && !pushHeld(run, row.Spec.Notify)
 }
 
 // scheduleArtifactDelivery writes run's result to its task's page, then sends
