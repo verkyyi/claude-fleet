@@ -183,6 +183,7 @@ func sessionToolSpecs() []toolSpec {
 				"delivery":     scheduleDeliveryProp,
 				"site":         siteProp,
 				"engine":       engineProp, "profile": runtimeProfileProp,
+				"push":            pushProp,
 				"idempotency_key": idemProp}, "name", "prompt", "idempotency_key"),
 		},
 		{
@@ -206,6 +207,7 @@ func sessionToolSpecs() []toolSpec {
 				"site":            siteProp,
 				"engine":          engineProp,
 				"profile":         runtimeProfileProp,
+				"push":            pushProp,
 				"idempotency_key": idemProp}, "id", "revision", "action", "idempotency_key"),
 		},
 		{
@@ -238,6 +240,12 @@ var scheduleDeliveryProp = map[string]any{"type": "object", "description": "Wher
 // Codex on the mainland runners when one is up, else global; Claude always
 // global) · cn (the mainland runners; Codex only — falls back to global
 // after a short wait when none answers, and says so) · global.
+// pushProp is when a run's WeChat card goes (the result page is written every run).
+var pushProp = map[string]any{"type": "string", "enum": []string{"every", "change", "never"},
+	"description": "When each run's WeChat card goes: every (each run) · change (only when the result changed since the last run — the agent judges; " +
+		"a run that cannot tell sends it) · never (no card). The task's result page is updated every run either way. Default on create: change for " +
+		"monitoring, price and alert tasks (read from the prompt), else every. Sets delivery.wechat; give one or the other."}
+
 var engineProp = map[string]any{"type": "string", "enum": []string{"auto", "light", "full"},
 	"description": "How it runs on the shared task runner: auto (default — read from the words: code, files, repos, data processing need full) · light (web search, fetch and writing only: no shell, no files; it hands itself to full when it finds it needs one) · full (a shell in a sandbox). Ignored where the light engine is off and on a machine session."}
 
