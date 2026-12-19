@@ -312,7 +312,9 @@ func (s *Server) runnerSchedulesSettle(now time.Time) {
 		case strings.TrimSpace(t.Final) == "":
 			state, summary, why = "failed", "", "the task ended without a final answer"
 		}
-		ended, err := s.Store.FinishSchedule(run.Owner, taskRunnerEndpoint, run.ID, state, clip(summary, 128<<10), clip(why, 2000), t.Ref(), now)
+		// the result keeps its lines (clip flattens them): the task's result page
+		// draws its Markdown and the card its first line (fleet_schedule_artifact.go)
+		ended, err := s.Store.FinishSchedule(run.Owner, taskRunnerEndpoint, run.ID, state, clipRunes(summary, 40000), clip(why, 2000), t.Ref(), now)
 		if err != nil {
 			log.Printf("task runner: finish %s: %v", run.ID, err)
 			continue
