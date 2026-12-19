@@ -141,14 +141,36 @@ func TestScheduleArtifactCard(t *testing.T) {
 
 func TestScheduleArtifactHTML(t *testing.T) {
 	spec := schedule.Spec{ID: "schedule-x", Revision: 1, Name: "AI <早报>", Prompt: "p", At: "08:00", Timezone: "Asia/Shanghai", Enabled: true}
-	page := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "- 一条", Ended: time.Now().Unix()}, time.Now())
-	for _, want := range []string{"AI &lt;早报&gt;", "下次 · ", "<li>一条</li>", "<footer>Tokenman</footer>", `name="viewport"`} {
+	now := time.Now()
+	history := []store.ScheduleRun{
+		{ID: "r2", State: "succeeded", Summary: "## 昨天的<要点>\n- 旧", Ended: now.Add(-24 * time.Hour).Unix()},
+		{ID: "r1", State: "failed", Error: "PersonBudgetExceeded internal", Ended: now.Add(-48 * time.Hour).Unix()},
+	}
+	page := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "- 一条", Ended: now.Unix()}, history, now)
+	for _, want := range []string{"AI &lt;早报&gt;", "下次 · ", "<li>一条</li>", "<footer>Tokenman</footer>", `name="viewport"`,
+		">本期成果<", ">任务定义<", ">上下文<", ">执行记录<", "每天 08:00", "昨天的&lt;要点&gt;", "<li>旧</li>", "这次没有跑完", "overflow-x:hidden"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("missing %q", want)
 		}
 	}
-	if strings.Contains(page, "活页") || strings.Contains(page, "LivePage") {
-		t.Fatal("the page credits Tokenman only")
+	if strings.Contains(page, "活页") || strings.Contains(page, "LivePage") || strings.Contains(page, "PersonBudgetExceeded") {
+		t.Fatal("the page credits Tokenman only and keeps errors inside")
+	}
+	if first := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "x"}, nil, now); !strings.Contains(first, "这是第一次运行") {
+		t.Fatal("first run")
+	}
+}
+
+func TestScheduleWhen(t *testing.T) {
+	for cron, want := range map[string]string{"": "每天 07:30", "5 9 * * *": "每天 09:05", "0 8 * * 1-5": "工作日 08:00", "0 20 * * 1,3": "每周一、三 20:00",
+		"0 9 1,15 * *": "每月 1、15 日 09:00", "*/90 * * * *": "按计划运行（*/90 * * * *）"} {
+		spec := schedule.Spec{Cron: cron}
+		if cron == "" {
+			spec.At = "07:30"
+		}
+		if got := scheduleWhen(spec); got != want {
+			t.Fatalf("%q → %q; want %q", cron, got, want)
+		}
 	}
 }
 
