@@ -236,7 +236,7 @@ def layout(rec, cols, down="", route="", now=None, via="", pin="", tries="", ups
     # a title or displace context, PR, usage, connection trouble or the key hint.
     tag = launchd + sep if launchd else ""
     if tag and pad >= cells(tag) + 1:
-        parts += [(" " * (pad - cells(tag)), None, ""), (tag, WARN, "")]
+        parts += [(" " * (pad - cells(tag)), None, ""), (tag, WARN if launchd.startswith("⚠") else DIM, "")]
         return parts + rtext, bg
     parts.append((" " * max(1, pad), None, ""))
     return parts + rtext, bg
@@ -400,6 +400,14 @@ def asked(sock, win):
     return FV.one_line(msg if isinstance(msg, str) and msg else opt("@claude_needs_detail"))
 
 
+# The server's domain words, in one client: @launchd_info and @launchd_desktop
+# (single-line values, written only by fleet-launchd-tmux.py / tmux-spinner.py) first,
+# then the @launchd_warning pair — whose values may hold newlines — last.
+# (`show-options -q` prints NOTHING for an unset option, so the two ride one
+# display-message line that always ends in its newline.)
+LAUNCHD_READ = ["display-message", "-p", "#{@launchd_info}\t#{@launchd_desktop}",
+                ";", "show-options", "-gqv", "@launchd_warning", ";", "show-options", "-gqv", "@launchd_warning_ack"]
+
 # What launchd_tag reads, kept by one_read for the render that asked: socket → the
 # two show-options' output, byte for byte as launchd_tag's own call returns it.
 _LAUNCHD = {}
@@ -421,8 +429,7 @@ def one_read(sock, win):
         return None
     cut = "fleet-topbar-cut-" + os.urandom(12).hex()
     try:
-        out = subprocess.run(["tmux", "-S", sock, "show-options", "-gqv", "@launchd_warning",
-                              ";", "show-options", "-gqv", "@launchd_warning_ack",
+        out = subprocess.run(["tmux", "-S", sock, *LAUNCHD_READ,
                               ";", "display-message", "-p", cut,
                               ";", "display-message", "-p", "-t", win, NODE_FMT],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
@@ -545,15 +552,20 @@ def launchd_tag(kv):
         out = _LAUNCHD[kv["sock"]]   # read with the window's record (one_read)
     else:
         try:
-            out = subprocess.run(["tmux", "-S", kv["sock"], "show-options", "-gqv", "@launchd_warning",
-                                  ";", "show-options", "-gqv", "@launchd_warning_ack"],
+            out = subprocess.run(["tmux", "-S", kv["sock"], *LAUNCHD_READ],
                                  capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=2).stdout
         except (OSError, subprocess.TimeoutExpired):
             return ""
+    head, _, out = out.partition("\n")
+    info, _, desktop = head.partition("\t")
     warning, _, ack = out.partition("\n")
     warning = warning.strip()
     if not warning or warning == ack.strip():
-        return ""
+        if warning or not info.strip():
+            return ""
+        # a Background server the login allows (FLEET_TMUX_BACKGROUND=1): said, not
+        # alarmed — and whether `fleet gui-run` has a desktop to run in now
+        return say("topbar_launchd_bg_desk" if desktop.strip() == "1" else "topbar_launchd_bg_nodesk")
     if warning == "launchd: Background":
         return say("topbar_launchd_bg")
     domain = {"launchd: LoginWindow": "LW", "launchd: System": "SYS",

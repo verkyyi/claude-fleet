@@ -591,10 +591,29 @@ drill_topbar_launchd_warning() {
 }
 
 drill_tmux_background_domain() {
-  local started; started=$(now); CAP=15
+  local started; started=$(now); CAP=40
   python3 "$BIN/fleet-launchd-tmux-selftest.py" >"$WORK/tmux-domain.log" 2>&1 \
-    || { cat "$WORK/tmux-domain.log"; WHY='GUI launch routing or non-destructive domain detection failed'; return 1; }
-  SECS=$(since "$started"); WHAT='GUI-only server launch; existing servers untouched; Background warning'
+    || { cat "$WORK/tmux-domain.log"; WHY='GUI launch routing, the Background switch or non-destructive domain detection failed'; return 1; }
+  SECS=$(since "$started"); WHAT='switch off: no gui/<uid> refuses; on: a Background server from the fleet conf, never replaced; said, not alarmed'
+}
+
+# tmux-control-starts-server — the spinner's control transport (fleet-render-watch.py
+# Control) must never START a server: with a person's exit-empty-off conf the
+# accidental server stayed and fleet-up adopted it (a managed Mac, 2026-12-18: no tmux-view.conf).
+drill_tmux_control_starts_server() {
+  local started; started=$(now); CAP=15
+  python3 "$BIN/fleet-launchd-tmux-selftest.py" LaunchTests.test_render_transport_never_starts_a_server >"$WORK/tmux-control.log" 2>&1 \
+    || { cat "$WORK/tmux-control.log"; WHY='the render transport started a tmux server'; return 1; }
+  SECS=$(since "$started"); WHAT='tmux -N -C: no server, the next start is fleet_server_new_session'"'"'s'
+}
+
+# gui-desktop-late — a Background-started server, the desktop appears later:
+# fleet-gui-run.py runs a pane's command in gui/<uid>, the server untouched.
+drill_gui_desktop_late() {
+  local started; started=$(now); CAP=60
+  python3 "$BIN/fleet-gui-run-selftest.py" >"$WORK/gui-run.log" 2>&1 \
+    || { cat "$WORK/gui-run.log"; WHY='the desktop bridge failed (stdio, status, signals or cleanup)'; return 1; }
+  SECS=$(since "$started"); WHAT='no desktop: 69 and why; desktop: the caller'"'"'s stdio and status, server pid kept'
 }
 
 drill_transfer_target_runtime() {

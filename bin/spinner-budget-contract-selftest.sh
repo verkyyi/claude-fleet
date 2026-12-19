@@ -14,7 +14,7 @@ spec = importlib.util.spec_from_file_location('budget', Path(sys.argv[1]) / 'spi
 budget = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(budget)
 startup = [(0, 1, 0, 'spinner', 'tmux-spinner.sh'),
-           (.01, 2, 1, 'tmux', '-L test -C attach-session'),
+           (.01, 2, 1, 'tmux', '-L test -N -C attach-session'),
            (.02, 3, 1, 'bash', '/tmp/fixture/fleet-client-where.sh --json')]
 ps_args = '-axww -o pid,ppid,uid,pgid,stat,rss,pcpu,etime,time,lstart,tty -o comm=COMM____ -o command=COMMAND'
 fresh = [(20.1, 4, 1, 'ps', ps_args), (40.1, 5, 1, 'ps', ps_args)]

@@ -1174,13 +1174,24 @@ fi
 
 # --- launchd-domain: acknowledgement hides the tag, never the diagnosis -------
 if [ -f "$(dirname "$0")/fleet-lib.sh" ] && command -v tmux >/dev/null 2>&1; then
+  # A Background server the login allows (FLEET_TMUX_BACKGROUND=1, @launchd_info) is
+  # said with whether its desktop bridge (fleet gui-run) has a desktop NOW — read
+  # here, live, never from the stamp.
   _ld_out=$(FLEET_CONF_DIR="$conf_dir" bash -c '. "$1" >/dev/null 2>&1
     for s in $(fleet_sockets); do
       warning=$(tmux -L "$s" -N show-options -gqv @launchd_warning 2>/dev/null)
-      [ -z "$warning" ] || printf "%s %s\n" "$s" "$warning"
+      info=$(tmux -L "$s" -N show-options -gqv @launchd_info 2>/dev/null)
+      if [ -n "$warning" ]; then printf "W %s %s\n" "$s" "$warning"
+      elif [ -n "$info" ]; then printf "I %s %s\n" "$s" "$info"; fi
     done' _ "$(dirname "$0")/fleet-lib.sh" 2>/dev/null)
-  if [ -n "$_ld_out" ]; then
-    warn launchd "$_ld_out — tmux server domain; acknowledgement only hides the status tag. Aqua migration needs a GUI login and a planned server restart (docs/dev/MULTI-MACHINE-OPS.md)."
+  _ld_warn=$(printf '%s\n' "$_ld_out" | sed -n 's/^W //p')
+  _ld_info=$(printf '%s\n' "$_ld_out" | sed -n 's/^I //p')
+  if [ -n "$_ld_warn" ]; then
+    warn launchd "$_ld_warn — tmux server domain; acknowledgement only hides the status tag. Aqua migration needs a GUI login and a planned server restart (docs/dev/MULTI-MACHINE-OPS.md); FLEET_TMUX_BACKGROUND=1 accepts Background."
+  elif [ -n "$_ld_info" ]; then
+    if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then _ld_desk="桌面可用（gui/$(id -u)）：桌面操作经 fleet gui-run -- <命令>"
+    else _ld_desk="桌面不可用（无 gui/$(id -u)）：窗口程序、open、剪贴板、登录钥匙串要等这个账户图形登录后经 fleet gui-run，无需重启"; fi
+    pass launchd "后台启动（开关允许）$_ld_info — $_ld_desk"
   fi
 fi
 

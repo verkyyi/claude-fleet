@@ -274,6 +274,10 @@ class Spinner:
                             needs_check=self.needs_secs, degen_check=self.degen_secs,
                             hb_stamp=max(self.interval, setting('SPIN_HB_SECS', 20)), daemon_watch=30,
                             park_timers=5)
+        if sys.platform == 'darwin' and os.environ.get('FLEET_TMUX_BACKGROUND') == '1':
+            # a Background-started server's @launchd_desktop (fleet-launchd-tmux.py):
+            # only on macOS with the login's switch on — otherwise not even an entry
+            self.periods['desktop_check'] = 30
         now = clock()
         self.deadlines = {key: now + value for key, value in self.periods.items() if value}
         if not self.stuck_age:
@@ -300,6 +304,7 @@ class Spinner:
         self.tmux_count = 0
         self.hb_time = None
         self.hb_count = 0
+        self.desktop = {}
         # The state service (shadow mode): rides this loop and these transports.
         # It may fail in any way and this process goes on as if it were not here.
         self.owner = Owner(self.logs)
@@ -499,6 +504,7 @@ class Spinner:
         if self.state:
             self.state.dropped(name)  # its snapshot says «down», never a table of a server now gone
         self.tables.pop(name, None)
+        self.desktop.pop(name, None)
         self.rendered = {key: value for key, value in self.rendered.items() if key[0] != name}
         self.counts = {key: value for key, value in self.counts.items() if key[0] != name}
         self.retry[name] = clock() + .25
@@ -689,6 +695,25 @@ class Spinner:
                 continue
         atomic(self.logs / '.degenerate-identities', json.dumps(dict(at=time.time(), rows=new)))
         atomic(self.logs / '.degenerate-strikes', '%s |%s\n' % (int(time.time()), ''.join(k+'|' for k in new)))
+
+    def desktop_check(self):
+        """Does this login have a desktop (gui/<uid>) now: one launchctl a tick,
+        written to a server only when its value changed (fleet gui-run's
+        availability, shown by the node bar, the 看台's tag and the doctor)."""
+        try:
+            value = '1' if subprocess.run(['launchctl', 'print', 'gui/%d' % os.getuid()], stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                          timeout=5).returncode == 0 else '0'
+        except (OSError, subprocess.SubprocessError):
+            return
+        for name, c in list(self.controls.items()):
+            if self.desktop.get(name) == value:
+                continue
+            try:
+                c.command('set-option', '-g', '@launchd_desktop', value)
+                self.desktop[name] = value
+            except (OSError, ValueError):
+                pass
 
     def daemon_watch(self):
         if (BIN / 'fleet-daemon-watch.sh').is_file() and daemon_evidence():

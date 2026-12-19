@@ -510,7 +510,7 @@ HOME、TMPDIR，并不会进入图形登录的 bootstrap namespace；恢复链�
 
 新服务器在 `gui/<uid>` 中注册 `com.claude-fleet.tmux.<hash>` LaunchAgent，
 以 `tmux -D` 前台运行，客户端使用 `-N`，避免服务器退出后又从后台偷偷补起。
-没有 GUI 登录域时启动明确失败，不退回 Background。仅 SSH 登录的账户需先建立该
+没有 GUI 登录域时启动明确失败，不退回 Background（除非该登录打开了 `FLEET_TMUX_BACKGROUND=1`，见下文「没有桌面也要恢复」）。仅 SSH 登录的账户需先建立该
 账户的图形登录会话；不能把 `sudo -u` 或设置 HOME 当作图形登录。
 LaunchAgent 的 plist、日志仅写入 `$FLEET_CONF_DIR/launchd-tmux/`，不存凭据。
 它不设置 KeepAlive；有意停止仍走 fleet 原来的停机/恢复规则。
@@ -547,6 +547,37 @@ tmux set-option -g @launchd_warning_ack 'launchd: Background'
    GUI 域正确不等于钥匙串已经解锁；分别验证，不以证书环境变量绕过代替验收。
 
 tmux 不能跨服务器搬运存活进程；本流程采用确认后统一恢复，不承诺无中断迁移。
+
+### 没有桌面也要恢复：`FLEET_TMUX_BACKGROUND=1`
+
+macOS 只能自动登录一个账户。一台 Mac mini 上有几个 fleet 登录时，重启后其余登录没有
+`gui/<uid>`，默认（开关关）`fleet-restore --auto` 每分钟重试、每次都在
+`fleet launchd: gui/<uid> unavailable … no Background fallback` 上失败，一个会话也恢复不了，
+直到有人图形登录那个账户。不便到机器前的登录可以打开开关（每个登录自己的
+`$FLEET_CONF_DIR/fleet.conf`，GLOBAL 键）：
+
+```sh
+~/.claude/fleet/bin/fleet-conf.sh set-line FLEET_TMUX_BACKGROUND FLEET_TMUX_BACKGROUND=1
+```
+
+打开后：
+- `gui/<uid>` 存在时行为不变（仍进 Aqua 的 LaunchAgent）。
+- 不存在时 `fleet-launchd-tmux.py` 在调用者的 Background 域直接起 `tmux -D -L <sock> -f <fleet conf>`：
+  同一份 conf、同一 nofile 上限（65536）、同一环境白名单；按服务器加锁，已存在的服务器永不替换。
+  恢复日志里是一行 `fleet launchd: gui/<uid> unavailable; started <sock> in Background (FLEET_TMUX_BACKGROUND=1) …`，
+  `$FLEET_CONF_DIR/launchd-tmux/<label>.background.log` 记下每次后台启动；服务器打 `@launchd_start background`。
+- 状态行不再报警：节点状态行 `后台启动（开关允许）· 桌面可用/不可用`，看台顶行剩余空白里
+  `后台启动·无桌面` / `后台启动·桌面可用`；`fleet doctor` 的 `launchd` 行 PASS 并现读桌面在不在。
+  「桌面」由 spinner 每 30 秒读一次 `launchctl print gui/<uid>`（开关开且 macOS 才读），会话启动和配置重载也会写。
+- 后台域里能做的：无头 Chrome/Chromium（`--headless=new`）、Playwright 无头、git/gh/curl、经凭据代理的 Agent。
+  不能做的：带窗口的程序、`open`（LaunchServices 报 launchd 125）、`pbcopy`/`pbpaste`、登录钥匙串（`User interaction is not allowed`）。
+- 之后该账户有了图形登录（本机或屏幕共享），**不重启任何东西**：会话里用
+  `fleet gui-run -- <命令>` 把一条命令放进 `gui/<uid>` 执行（stdio、退出码、Ctrl+C 原样带回）；
+  `fleet gui-run --check` 说桌面在不在（无桌面退出 69）。图形登录不会把已在 Background 的服务器挪进 Aqua；
+  需要整体进 Aqua 仍按上面的「旧服务器迁移」在维护窗口做。
+
+回滚：`fleet-conf.sh drop-line FLEET_TMUX_BACKGROUND`（或写 `FLEET_TMUX_BACKGROUND=0`）。已在后台域跑着的服务器不受影响（不停止、不替换），
+只是之后新起的服务器回到「没有 gui/<uid> 就拒绝」，状态行恢复 `⚠ 后台域` 报警。
 Git 的 `user.name` / `user.email` 缺失另行按操作者身份配置，Aqua 不会补出提交身份。
 临时文件丢失也须单独取证：更新/恢复链路清理的是版本目录、锁和自己创建的临时文件，
 并无清空 `/tmp` 的步骤。仅靠发生时间接近不能认定删除者；发生时应保留清理日志和

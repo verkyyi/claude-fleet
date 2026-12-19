@@ -281,15 +281,20 @@ class Control:
     continues to use the broadcast channel for its short-lived consumers.
     """
     def __init__(self, label, env=None):
-        args = ['tmux', '-L', label, '-C']
+        # -N: this transport never STARTS a server. attach-session is a
+        # start-server command, so without it a daemon (launchd's Background
+        # domain on macOS) started a bare server from the default conf whenever
+        # it reconnected while the fleet's server was down, and the next
+        # fleet-up / restore adopted it: no Aqua, no conf/tmux-view.conf
+        # (a managed Mac, 2026-12-18). A missing server is fleet_server_new_session's.
+        args = ['tmux', '-L', label, '-N', '-C']
         initial = 1
         # Also upgrade existing servers' broadcast hooks, as the shell loop did.
         for hook in ('client-attached[80]', 'client-detached[80]'):
             args += ['set-hook', '-g', hook, 'wait-for -S ' + CHANNEL, ';']
             initial += 1
         args += ['attach-session', '-E', '-f', 'no-output,ignore-size', '-t', '=' + label]
-        # attach-session may START a server (tmux marks it start-server): one
-        # started here must not inherit a 256-fd limit (see raise_nofile).
+        # (raise_nofile stays: an older tmux without -N still starts one.)
         self.proc = subprocess.Popen(args, env=dict(os.environ if env is None else env, TERM='fleet-render-internal'),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=raise_nofile)
         self.buffer = b''

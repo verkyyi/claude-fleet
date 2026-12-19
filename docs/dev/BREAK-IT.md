@@ -1019,7 +1019,9 @@
 
 | macOS 等待进程抬高 load、Codex 错误回合常驻、测试按整机开 worker、长标题建记录后派发失败（T1327） | 拒接新会话且空闲进程不能释放，并发测试继续放大负载，派发遗留记录 | CPU 优先、人口修正极端负载门；原生终态与身份快速复检；测试 worker 上限；派发前校验标题 | `load-governance` |
 
-| macOS 后台恢复从 Background 域启动 tmux | 子会话无法访问用户信任服务、钥匙串或图形服务 | 新服务器由 gui/<uid> 的 LaunchAgent 前台承载；无 GUI 域拒绝启动，旧服务器只报警、不停止；迁移需人确认 | `tmux-background-domain` |
+| macOS 后台恢复从 Background 域启动 tmux；或机器重启后没人图形登录这个账户（只能自动登录一个账户，一台机器多个 fleet 登录），`gui/<uid>` 不存在 | 子会话无法访问用户信任服务、钥匙串或图形服务；开关关时 fleet-restore 每分钟重试、一个会话也恢复不了（2026-12-18 一台托管 Mac：一个登录 9 个会话 0 恢复） | 新服务器由 gui/<uid> 的 LaunchAgent 前台承载；无 GUI 域时开关关（默认）拒绝启动，`FLEET_TMUX_BACKGROUND=1` 则在后台域起（同一 conf、nofile、环境白名单，按服务器加锁，已存在的服务器永不替换），状态行如实说「后台启动（开关允许）· 桌面可用/不可用」而不报警；旧服务器只报警、不停止；迁移需人确认 | `tmux-background-domain` |
+| 渲染守护的控制客户端 `tmux -C … attach-session`（start-server 类命令）在 fleet 服务器不在时把它起了：默认配置、后台域 | 个人 conf 让空服务器留下（exit-empty off）时，fleet-up / 恢复接手这台：没有 conf/tmux-view.conf（无 fleet-view 按键表，⌘P 无效），也不在 Aqua（2026-12-18 一台托管 Mac） | 控制客户端带 `-N`：服务器不在就失败、6 秒后重连；起服务器只走 `fleet_server_new_session` | `tmux-control-starts-server` |
+| 后台域起的服务器，之后账户有了图形登录：会话要用窗口浏览器、`open`、剪贴板、登录钥匙串 | 后台域里这些都失败；重启服务器会关掉全部会话 | `fleet gui-run -- <命令>`（`bin/fleet-gui-run.py`）往 `gui/<uid>` 投一次性 LaunchAgent，SCM_RIGHTS 交出调用方的 stdio，argv/cwd/环境走私有 unix 套接字（不落盘），退出码与信号原样，调用方被杀则命令停、作业自退；无桌面退出 69 并说明；服务器 pid 不变 | `gui-desktop-late` |
 | 已接受 Background 域的旧服务器持续重写 launchd 警告 | 警告提前返回，整条看台页脚及上传进度消失 | 正常内容先画，短标签只用剩余空白；确认只隐藏当前域的标签，域变化后重新提示，doctor 继续诊断 | `topbar-launchd-warning` |
 
 | Codex 空闲探测的进程快照含刚退出的 helper，macOS argv 返回 EINVAL | 空闲会话永久被当作后台工作，不能停放 | 读取失败后重查内核存活与僵尸状态；只有已消失的进程退出遍历，活着但不可读仍拒绝 | `park-vanished-process` |

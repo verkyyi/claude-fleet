@@ -195,7 +195,10 @@ not_contains "machines: … never a WARN" "$out" "WARN"
 }
 for l in f1 f2 m; do
   cp -R "$UP" "$WORK/up-$l"
-  ( UP="$WORK/up-$l"; "lane_$l"; echo "$CHECKS" > "$WORK/checks.$l" ) &
+  # each lane its own (empty) homes root: leg G below plants an `other` login in
+  # $WORK/homes while the lanes' doctors run, and a lane that saw it read a WARN
+  mkdir -p "$WORK/homes-$l"
+  ( UP="$WORK/up-$l"; FLEET_SYNC_LOGINS_HOMES="$WORK/homes-$l"; "lane_$l"; echo "$CHECKS" > "$WORK/checks.$l" ) &
   eval "pid_$l=\$!"
 done
 
