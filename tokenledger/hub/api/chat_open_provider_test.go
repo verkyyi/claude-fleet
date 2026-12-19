@@ -134,7 +134,16 @@ func TestChatOpenPodProvider(t *testing.T) {
 func TestChatClaudeAway(t *testing.T) {
 	h, _, _, fleet := regionChatRig(t)
 	setChatHome(t, h, pAlice, "u-testpod", "frank")
-	settings := setRegion(t, h, ChatUnifiedKey, "on", chatClaudePeopleKey, pAlice)
+	setRegion(t, h, ChatUnifiedKey, "on", chatClaudePeopleKey, pAlice+"=missing-host")
+	if _, ok := h.srv.chatClaudeTarget(pAlice); ok {
+		t.Fatal("unavailable pin fell back to another machine")
+	}
+	for _, bad := range []string{pAlice, pAlice + "=auto", pAlice + "=a," + pAlice + "=b"} {
+		if _, why := hubSettings[chatClaudePeopleKey].check(h.srv, bad); why == "" {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	settings := setRegion(t, h, ChatUnifiedKey, "on", chatClaudePeopleKey, pAlice+"=mac-c")
 	if h.srv.chatClaudeAway(settings, pBob, "u-testpod") || h.srv.chatClaudeAway(settings, pAlice, "mac-c") {
 		t.Fatal("route escaped the selected people or changed a Claude-capable home")
 	}

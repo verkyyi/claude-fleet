@@ -15,22 +15,34 @@ const chatClaudePeopleKey = "fleet.chat.claude_people"
 
 func init() {
 	hubSettings[chatClaudePeopleKey] = hubSetting{
-		help: "Comma-separated principals who may open Claude on another eligible managed login when their home only offers Codex. Empty disables it.",
+		help: "Comma-separated principal=hostname routes for automatic Claude placement and chat from Codex-only homes. Empty disables it.",
 		check: func(_ *Server, value string) (string, string) {
 			ids := strings.Split(value, ",")
+			seen := map[string]bool{}
 			for i, id := range ids {
 				ids[i] = strings.TrimSpace(id)
-				if !regionPrincipalRE.MatchString(ids[i]) {
-					return "", chatClaudePeopleKey + " requires a comma-separated list of principals"
+				person, host, _ := strings.Cut(ids[i], "=")
+				if seen[person] || !regionPrincipalRE.MatchString(person) || !nodeNameRE.MatchString(host) || host == "auto" {
+					return "", chatClaudePeopleKey + " requires unique principal=hostname entries"
 				}
+				seen[person] = true
 			}
 			return strings.Join(ids, ","), ""
 		},
 	}
 }
 
+func claudeHost(settings map[string]string, person string) string {
+	for _, route := range strings.Split(settings[chatClaudePeopleKey], ",") {
+		if id, host, ok := strings.Cut(route, "="); ok && id == person {
+			return host
+		}
+	}
+	return ""
+}
+
 func (s *Server) chatClaudeAway(settings map[string]string, person, host string) bool {
-	if person == "" || settings[ChatUnifiedKey] != "on" || !hasString(strings.Split(settings[chatClaudePeopleKey], ","), person) || s.trialIdentity(settings, person) {
+	if person == "" || settings[ChatUnifiedKey] != "on" || claudeHost(settings, person) == "" || s.trialIdentity(settings, person) {
 		return false
 	}
 	pod := s.podProvidersFor(settings, host)
