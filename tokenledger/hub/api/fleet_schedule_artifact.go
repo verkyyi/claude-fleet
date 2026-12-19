@@ -214,7 +214,7 @@ func (s *Server) scheduleArtifactPublish(ctx context.Context, run store.Schedule
 	if page.Operation != "" && page.Binding != runtimePageBinding(c) {
 		return "", "", errors.New("the page belongs to another LivePage account")
 	}
-	name, args := "save_private_page", map[string]any{"title": clipRunes(row.Spec.Name, 160), "html": scheduleArtifactHTML(row.Spec, run, now)}
+	name, args := "save_private_page", map[string]any{"title": clipRunes(row.Spec.Name, 160), "html": scheduleArtifactHTML(row.Spec, run, s.scheduleHistory(pid, key, run), now)}
 	if page.Operation == op {
 		if page.State != "processing" {
 			r := s.runtimePageReceipt(c, page)
@@ -245,53 +245,6 @@ func scheduleHeadline(text string) string {
 }
 
 var mdStrip = regexp.MustCompile(`^(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)`)
-
-// scheduleArtifactHTML is the page: the task, this run's result, when it runs
-// next, the credit. Everything the model wrote is escaped first; the light
-// Markdown it uses (headings, lists, bold, code, links, tables) is drawn after.
-func scheduleArtifactHTML(spec schedule.Spec, run store.ScheduleRun, now time.Time) string {
-	loc, err := time.LoadLocation(spec.Timezone)
-	if err != nil || spec.Timezone == "" {
-		loc = chinaTZ
-	}
-	at := time.Unix(run.Ended, 0)
-	if run.Ended == 0 {
-		at = now
-	}
-	meta := "本期 · " + at.In(loc).Format("01-02 15:04")
-	if spec.Enabled && spec.Cron+spec.At != "" {
-		if next, e := schedule.Preview(spec, now); e == nil && !next.IsZero() {
-			meta += "　下次 · " + next.In(loc).Format("01-02 15:04")
-		}
-	}
-	var b strings.Builder
-	b.WriteString(`<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>`)
-	b.WriteString(html.EscapeString(spec.Name))
-	b.WriteString(`</title><style>
-body{margin:0;background:#f6f7f9;color:#1f2329;font:16px/1.75 -apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif}
-main{max-width:46rem;margin:0 auto;padding:20px 18px 40px}
-header{padding:6px 0 14px;border-bottom:1px solid #e5e6eb;margin-bottom:18px}
-header h1{font-size:22px;line-height:1.35;margin:0 0 6px}
-.meta{color:#646a73;font-size:13px}
-article{background:#fff;border-radius:12px;padding:18px 18px 8px;box-shadow:0 1px 2px rgba(0,0,0,.04);overflow-wrap:anywhere}
-article h2{font-size:18px;margin:18px 0 8px}article h3{font-size:16px;margin:16px 0 6px}
-article ul,article ol{padding-left:1.3em}article li{margin:4px 0}
-article code{background:#f2f3f5;border-radius:4px;padding:1px 4px;font-size:14px}
-article pre{background:#f2f3f5;border-radius:8px;padding:10px;overflow-x:auto;font-size:13px}
-article table{border-collapse:collapse;display:block;overflow-x:auto;font-size:14px;margin:10px 0}
-article th,article td{border:1px solid #e5e6eb;padding:6px 8px;text-align:left;white-space:nowrap}
-article a{color:#1f6feb}
-.past{color:#8f959e;font-size:13px;margin:16px 2px 0}
-footer{color:#8f959e;font-size:12px;text-align:center;margin-top:28px}
-</style></head><body><main><header><h1>`)
-	b.WriteString(html.EscapeString(spec.Name))
-	b.WriteString(`</h1><div class="meta">`)
-	b.WriteString(html.EscapeString(meta))
-	b.WriteString(`</div></header><article>`)
-	b.WriteString(renderLightMarkdown(run.Summary))
-	b.WriteString(`</article><p class="past">每次运行更新这一页，往期结果保留在页面的历史版本里。</p><footer>Tokenman</footer></main></body></html>`)
-	return b.String()
-}
 
 var (
 	mdBold = regexp.MustCompile(`\*\*([^*]+)\*\*`)
