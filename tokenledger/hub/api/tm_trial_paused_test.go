@@ -60,6 +60,12 @@ func TestTrialPausedIsSaid(t *testing.T) {
 	if w := fmt.Sprint(m); err != nil || !ok || !strings.Contains(w, "1 个定时任务已暂停") || !strings.Contains(w, tmPlanPage) {
 		t.Fatalf("notice: ok=%v err=%v %s", ok, err, w)
 	}
+	s.WxGW = &WxGateway{}
+	m, _, _ = s.noticeMsg(store.Notice{ID: "x", Kind: tmNoticeKind, Owner: pid, Refs: []string{"trial", pid}})
+	if m.Tpl["thing2"] != "试用已用完，1个任务已暂停，点开继续使用" {
+		t.Fatalf("card line: %q", m.Tpl["thing2"])
+	}
+	s.WxGW = nil
 	// a 5h / week / paid-plan refusal is not this
 	s.scheduleRefused(row, "slot-9", PersonBudgetState{Over: true, Window: "5h"}, now)
 	if a, b := notices(); a != 1 || b != 1 {

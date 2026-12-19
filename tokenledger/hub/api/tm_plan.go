@@ -618,24 +618,32 @@ func (s *Server) tmNoticeMsg(n store.Notice, en bool, base string) (noticeMsg, b
 		if !st.Over || !strings.HasPrefix(st.Window, "trial") {
 			return noticeMsg{}, false, nil
 		}
-		tasks := "定时任务"
+		// the card's line is a 20-character field: it carries the whole of it —
+		// what happened, and that a tap goes on — and the mail the rest
+		on, short := 0, "试用已用完，任务已暂停，点开继续使用"
 		if rows, e := s.Store.Schedules(n.Refs[1]); e == nil {
-			on := 0
 			for _, r := range rows {
 				if r.Spec.Enabled && !r.Spec.Deleted {
 					on++
 				}
 			}
-			if on > 0 {
-				tasks = strconv.Itoa(on) + " 个定时任务"
-			}
+		}
+		tasks := "定时任务"
+		if on > 0 {
+			tasks = strconv.Itoa(on) + " 个定时任务"
+		}
+		if on > 0 && on < 10 {
+			short = "试用已用完，" + strconv.Itoa(on) + "个任务已暂停，点开继续使用"
 		}
 		sn := &store.ServiceNotice{Body: "Tokenman 试用已用完，" + tasks + "已暂停。" + tmTrialBuyWords() + "。", Link: base + tmPlanPage, CreatedAt: now}
 		var fields [][2]string
 		if s.WxGW != nil {
 			fields = s.noticeTplFields()
 		}
-		return serviceNoticeMsg(sn, en, base, fields), true, nil
+		m := serviceNoticeMsg(sn, en, base, fields)
+		sn.Body = short
+		m.Tpl = serviceNoticeMsg(sn, en, base, fields).Tpl
+		return m, true, nil
 	}
 	p, err := s.tmPlanState(n.Refs[1], now)
 	if err != nil {
