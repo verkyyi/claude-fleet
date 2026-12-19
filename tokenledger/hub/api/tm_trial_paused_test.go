@@ -98,3 +98,35 @@ func TestTrialPausedIsSaid(t *testing.T) {
 		t.Fatalf("check: %q %q", out, bad)
 	}
 }
+
+// A trial with a day or less left, or four fifths used, is told on the result
+// it is reading — and only behind the switch, and never once it is spent.
+func TestTrialEndingWords(t *testing.T) {
+	s, _ := newTmHarness(t, "on")
+	pid, now := "p:ending", time.Now()
+	set := func(v string) { _ = s.Store.SetFleetSetting(MemberLimitsPrefix+pid, v, now) }
+	set("until=" + now.Add(5*time.Hour+time.Minute).UTC().Format(time.RFC3339) + ",tokens=1000000,since=" + now.Add(-7*24*time.Hour).UTC().Format(time.RFC3339))
+	if w := s.trialEndingWords(pid, now); w != "" {
+		t.Fatalf("switch off: %q", w)
+	}
+	_ = s.Store.SetFleetSetting(TmPausedNoticeKey, "on", now)
+	if w := s.trialEndingWords(pid, now); w != "试用还剩 5 小时，到期后任务暂停" {
+		t.Fatalf("hours: %q", w)
+	}
+	set("until=" + now.Add(72*time.Hour).UTC().Format(time.RFC3339) + ",tokens=1000000,since=" + now.Add(-7*24*time.Hour).UTC().Format(time.RFC3339))
+	if w := s.trialEndingWords(pid, now); w != "" {
+		t.Fatalf("three days left, nothing used: %q", w)
+	}
+	tmUse(t, s, pid, 850_000)
+	if w := s.trialEndingWords(pid, time.Now()); w != "试用额度已用 85%，用完后任务暂停" {
+		t.Fatalf("tokens: %q", w)
+	}
+	tmUse(t, s, pid, 200_000)
+	if w := s.trialEndingWords(pid, time.Now()); w != "" {
+		t.Fatalf("spent: %q", w)
+	}
+	set("sessions=3")
+	if w := s.trialEndingWords(pid, time.Now()); w != "" {
+		t.Fatalf("not on a trial: %q", w)
+	}
+}

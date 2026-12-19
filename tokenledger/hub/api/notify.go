@@ -609,6 +609,11 @@ func (s *Server) noticeMsg(n store.Notice) (noticeMsg, bool, error) {
 				body = h + " · " + row.Spec.Name
 			}
 		}
+		if words := s.trialEndingWords(n.Owner, time.Now()); words != "" && !en {
+			// after the result: the card's 20-character line stays the result's,
+			// the mail and the chat text carry this line too
+			body += "\n（" + words + "）"
+		}
 		sn := &store.ServiceNotice{Body: body, Link: link, CreatedAt: time.Unix(run.Ended, 0)}
 		fields := [][2]string{}
 		if s.WxGW != nil {

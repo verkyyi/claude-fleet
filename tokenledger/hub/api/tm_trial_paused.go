@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"html"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -278,4 +279,39 @@ func (s *Server) tmPlanViewed(pid string, st TmPlanState, now time.Time) {
 		who = "trial_spent"
 	}
 	_ = s.Store.HubAudit(pid, "tm.plan.view", pid, "ok", who, now)
+}
+
+// trialEndingWords is what a trial about to stop its tasks is told ahead of
+// it — a day or less left, or four fifths of a ceiling used — or "": said on
+// the result the person is reading anyway (its page, its card), never as a
+// message of its own. Behind fleet.tm_paused_notice, like the rest.
+func (s *Server) trialEndingWords(pid string, now time.Time) string {
+	if s.Store == nil || !s.tmPausedOn(pid) || s.tmTrialBuyLink() == "" {
+		return ""
+	}
+	st, err := s.personBudgetState(pid, now)
+	if err != nil || st.Over {
+		return ""
+	}
+	if st.TrialUntil != nil {
+		if left := st.TrialUntil.Sub(now); left > 0 && left <= 24*time.Hour {
+			if left < time.Hour {
+				return "试用不到 1 小时后到期，到期后任务暂停"
+			}
+			return "试用还剩 " + strconv.Itoa(int(left/time.Hour)) + " 小时，到期后任务暂停"
+		}
+	}
+	pct := 0
+	if st.TrialTokens > 0 {
+		pct = int(st.TrialUsedTokens * 100 / st.TrialTokens)
+	}
+	if st.TrialUSD > 0 {
+		if p := int(st.TrialSpentUSD * 100 / st.TrialUSD); p > pct {
+			pct = p
+		}
+	}
+	if pct >= 80 {
+		return "试用额度已用 " + strconv.Itoa(pct) + "%，用完后任务暂停"
+	}
+	return ""
 }
