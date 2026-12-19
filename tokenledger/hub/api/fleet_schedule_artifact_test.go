@@ -246,3 +246,42 @@ func TestScheduleSpaceTidy(t *testing.T) {
 		t.Fatalf("lost folder kept: %+v", c)
 	}
 }
+
+func TestPushVerdict(t *testing.T) {
+	for in, want := range map[string]struct {
+		text    string
+		changed bool
+	}{
+		"金价 760\n\n[[TOKENMAN:UNCHANGED]]":        {"金价 760", false},
+		"金价 790，越过 780\n**[[TOKENMAN:CHANGED]]**": {"金价 790，越过 780", true},
+		"没有判断行": {"没有判断行", true},
+		"a\n[[TOKENMAN:UNCHANGED]]\nb\n[[TOKENMAN:CHANGED]]": {"a\nb", true},
+	} {
+		text, changed := pushVerdict(in)
+		if text != want.text || changed != want.changed {
+			t.Fatalf("%q → %q %v; want %q %v", in, text, changed, want.text, want.changed)
+		}
+	}
+	if !scheduleWatchesChange("金价跌破 700 告诉我") || !scheduleWatchesChange("监控这个网页") || scheduleWatchesChange("每天写一篇 AI 早报") {
+		t.Fatal("watch words")
+	}
+	if p := pushJudgePrompt(""); !strings.Contains(p, pushUnchanged) || !strings.Contains(p, "第一次运行") {
+		t.Fatal("judge prompt")
+	}
+}
+
+// An on-change task's run that says nothing changed sends no card; one that
+// changed, or says nothing, does; an every-run task always does.
+func TestPushHeld(t *testing.T) {
+	no, _ := json.Marshal(map[string]any{"changed": false})
+	yes, _ := json.Marshal(map[string]any{"changed": true})
+	for _, c := range []struct {
+		delivery json.RawMessage
+		notify   string
+		held     bool
+	}{{no, "change", true}, {yes, "change", false}, {json.RawMessage(`{}`), "change", false}, {no, "", false}} {
+		if got := pushHeld(store.ScheduleRun{Delivery: c.delivery}, c.notify); got != c.held {
+			t.Fatalf("%s %q → %v", c.delivery, c.notify, got)
+		}
+	}
+}
