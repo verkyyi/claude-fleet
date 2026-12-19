@@ -1718,6 +1718,12 @@ func (s *Server) pickNodeAfter(p fleetPrincipal, repo, node, provider string, no
 	accounts := s.loginAccounts()
 	from := s.askedFrom(p, now)                  // claude-fleet#1721: who may land on a personal machine
 	mallow := machineAllowOf(settings, p.Person) // claude-fleet#3824: the person's machine allowlist
+	// Keep automatic Claude starts (including retries) on the configured host.
+	// A named-node request would bypass the readiness check below.
+	pinned := ""
+	if node == "auto" && provider == credgate.Claude && p.Person != "" && settings[ChatUnifiedKey] == "on" && !s.trialIdentity(settings, p.Person) {
+		pinned = claudeHost(settings, p.Person)
+	}
 	// A login whose first fleet by name is down while another of its fleets
 	// is up (claude-fleet#2477: an old per-repo fleet left behind): the live
 	// one stands for the login, the down one is passed over.
@@ -1747,6 +1753,9 @@ func (s *Server) pickNodeAfter(p fleetPrincipal, repo, node, provider string, no
 			continue
 		}
 		if r.State == fleetStateDown && upOn[r.EndpointID] {
+			continue
+		}
+		if pinned != "" && r.Hostname != pinned {
 			continue
 		}
 		if node != "auto" && !sameMachine(r.Hostname, node) {

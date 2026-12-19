@@ -13,7 +13,7 @@ import (
 )
 
 // Exercise the authenticated HTTP open and its actual relay request. Only the
-// relay's dial is replaced: the home service echoes what it would start.
+// relay's dial is replaced. Simulate an older home for the connector request.
 func TestChatOpenPodProvider(t *testing.T) {
 	for _, tc := range []struct {
 		name, machine, setting, body, want string
@@ -51,7 +51,11 @@ func TestChatOpenPodProvider(t *testing.T) {
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				got <- body
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"fid": "test-fid", "state": "sent", "agent": body["agent"]})
+				reply := map[string]any{"fid": "test-fid", "state": "sent"}
+				if body["text"] != "connector" {
+					reply["agent"] = body["agent"]
+				}
+				_ = json.NewEncoder(w).Encode(reply)
 			}))
 			defer service.Close()
 			tr := h.srv.chatPool.transport(pAlice+"\x00"+tc.machine+"\x00alice", time.Minute, func(ctx context.Context) (net.Conn, error) {
@@ -81,6 +85,33 @@ func TestChatOpenPodProvider(t *testing.T) {
 				if out["agent"] != tc.want {
 					t.Fatalf("wrong receipt agent: %v", out)
 				}
+				if requested, ok := original["agent"].(string); ok && requested != "" {
+					// The connector must agree with the web receipt, even on replay.
+					args := map[string]any{
+						"idempotency_key": randomTag(),
+						"items":           []any{map[string]any{"agent": requested, "text": "connector"}},
+					}
+					for _, replay := range []bool{false, true} {
+						reply, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:start"), "session_new", args)
+						if err != nil {
+							t.Fatal(err)
+						}
+						item := reply.(map[string]any)["sessions"].([]map[string]any)[0]
+						if item["state"] != "opened" || item["agent"] != tc.want || item["notice"] != out["notice"] || (item["replayed"] == true) != replay {
+							t.Fatalf("connector receipt (replay=%v): %v, web: %v", replay, item, out)
+						}
+						select {
+						case sent := <-got:
+							if replay || sent["agent"] != tc.want {
+								t.Fatalf("unexpected relay (replay=%v): %v", replay, sent)
+							}
+						default:
+							if !replay {
+								t.Fatal("missing initial relay")
+							}
+						}
+					}
+				}
 			} else {
 				select {
 				case body := <-got:
@@ -97,5 +128,79 @@ func TestChatOpenPodProvider(t *testing.T) {
 				t.Fatalf("home agents: %s; want %v", raw, tc.agents)
 			}
 		})
+	}
+}
+
+func TestChatClaudeAway(t *testing.T) {
+	h, _, _, fleet := regionChatRig(t)
+	setChatHome(t, h, pAlice, "u-testpod", "frank")
+	setRegion(t, h, ChatUnifiedKey, "on", chatClaudePeopleKey, pAlice+"=missing-host")
+	if _, ok := h.srv.chatClaudeTarget(pAlice); ok {
+		t.Fatal("unavailable pin fell back to another machine")
+	}
+	for _, bad := range []string{pAlice, pAlice + "=auto", pAlice + "=a," + pAlice + "=b"} {
+		if _, why := hubSettings[chatClaudePeopleKey].check(h.srv, bad); why == "" {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+	settings := setRegion(t, h, ChatUnifiedKey, "on", chatClaudePeopleKey, pAlice+"=mac-c")
+	if h.srv.chatClaudeAway(settings, pBob, "u-testpod") || h.srv.chatClaudeAway(settings, pAlice, "mac-c") {
+		t.Fatal("route escaped the selected people or changed a Claude-capable home")
+	}
+	h.srv.ChatRelayKeepSecs = 60
+	h.srv.ChatPerMinute = -1
+	const fid = "5d0b1b0e-7f43-4f3e-9a51-6c1f6c2b8e11"
+	for _, host := range []string{"mac-c", "u-testpod"} {
+		machine := host
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"state": "sent", "fid": fid, "agent": body["agent"], "machine": machine, "model": body["model"]})
+		}))
+		defer srv.Close()
+		tr := h.srv.chatPool.transport(pAlice+"\x00"+machine+"\x00frank", time.Minute, func(ctx context.Context) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Listener.Addr().String())
+		})
+		defer tr.CloseIdleConnections()
+	}
+	getAgents := func() []string {
+		t.Helper()
+		r := chatDo(t, h, "GET", "/v1/chat/home", personCookie(pAlice, "alice"), nil, "")
+		defer r.Body.Close()
+		var home ChatHome
+		if err := json.NewDecoder(r.Body).Decode(&home); err != nil || home.Machine != "u-testpod" {
+			t.Fatalf("home moved: %+v %v", home, err)
+		}
+		if home.ClaudeAway != hasString(home.Agents, "claude") {
+			t.Fatalf("unexpected alternate route: %+v", home)
+		}
+		return home.Agents
+	}
+	if !hasString(getAgents(), "claude") {
+		t.Fatal("Claude not offered")
+	}
+	resp, out := regionOpen(t, h, pAlice, `{"agent":"claude","model":"sonnet","text":"hello"}`)
+	if resp.StatusCode != 200 || out["worker"] != fleet+"/"+fid || out["machine"] != "mac-c" || out["model"] != "sonnet" || out["agent"] != "claude" {
+		t.Fatalf("open: %v", out)
+	}
+	_, out = regionOpen(t, h, pAlice, `{"agent":"codex","text":"hello"}`)
+	if out["machine"] != "u-testpod" || out["agent"] != "codex" {
+		t.Fatalf("codex moved: %v", out)
+	}
+	reply, err := h.srv.CallSessionTool(agentReq(pAlice, "worker:start"), "session_new", map[string]any{"idempotency_key": randomTag(), "items": []any{map[string]any{"text": "hello", "agent": "claude"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := reply.(map[string]any)["sessions"].([]map[string]any)[0]
+	if item["id"] != fleet+"/"+fid || item["agent"] != "claude" {
+		t.Fatalf("connector: %v", item)
+	}
+	setRegion(t, h, machineAllowKey(pAlice), `["u-testpod"]`)
+	if hasString(getAgents(), "claude") {
+		t.Fatal("offered a disabled host")
+	}
+	if resp, out = regionOpen(t, h, pAlice, `{"agent":"claude"}`); resp.StatusCode != 503 || out["code"] != "no_claude_machine" {
+		t.Fatalf("unexpected fallback: %v", out)
 	}
 }

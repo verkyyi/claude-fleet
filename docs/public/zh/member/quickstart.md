@@ -60,7 +60,7 @@ curl -fsSL https://hub.example.com/i/<邀请码> | sh
 
 浏览器的 **⌘P / Ctrl+P** 仍是打印，**⌘W / Ctrl+W** 仍是关闭标签页。需要原生 Agent 的终端交互、端口转发、文件传送或本地登录回调时，使用 iTerm2 等本地终端。
 
-网页新会话会根据家机器支持的助手提供选项：仅支持 Codex 的托管机器会把 Claude 置灰并说明原因，默认用 Codex 打开。旧页面仍提交 Claude 时，入口会改用 Codex，并提示「这台托管机器只能用 Codex，已用 Codex 打开」。DeepSeek 仍按可用模型在对应区域启动。
+如果默认主机只支持 Codex，网页通常会将 Claude 置灰。旧页面提交 Claude 请求时，入口会改用 Codex 并在回执中提示。管理员可以为有第二台托管机器的成员开启 Claude 自动选机。开启后，在网页或个人会话连接器选择 Claude，入口会在你自己的可用托管登录中选择支持 Claude 的机器。如果没有合适的机器，请稍后重试。Codex 和默认 SSH 入口保持原样，DeepSeek 仍按区域启动。
 
 ## 下一步
 

@@ -35,7 +35,7 @@ export function readChoice(raw: string | null, defaultAgent?: Agent): Choice {
 }
 
 // The home, as /v1/chat/home answers it.
-export type Home = { machine?: string; login?: string; state: string; why?: string; models?: ChatModel[]; agents?: string[] | null };
+export type Home = { machine?: string; login?: string; state: string; why?: string; models?: ChatModel[]; agents?: string[] | null; claude_away?: boolean };
 
 // Older hubs omit agents; an explicit empty list means none can run at home.
 export function agentsOf(home: Home | null): ("claude" | "codex")[] {
@@ -170,7 +170,8 @@ export function sendsOnEnter(e: { key: string; shiftKey?: boolean; isComposing?:
 // 会话合一 (Y01K): why a chat cannot start now — the home's own word, never its
 // name (nearly everyone has one) — or "" when it can. A DeepSeek model (J7BN)
 // never runs on the home: the home's state does not stop it.
-export function chatBlocker(home: Home | null, model = ""): string {
+export function chatBlocker(home: Home | null, model = "", agent?: Agent): string {
+  if (agent === "claude" && home?.claude_away && home.agents?.includes("claude")) return "";
   if (model && fixModel(model, home)) return "";
   if (!hasHome(home)) return home?.why || tr("你还没有家：家是你有登录、上面开着 fleet 的那台机器。先在一台机器上把 fleet 开起来，再回来新建。",
     "You have no home yet: it is a machine with your login and fleet running on it. Start fleet on one, then come back.");

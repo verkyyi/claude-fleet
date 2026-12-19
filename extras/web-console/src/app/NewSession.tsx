@@ -138,7 +138,7 @@ export default function NewSession() {
   const agentWhy = homeAgentWhy(homeRead.data);
   const unavailable = ["claude", "codex"].filter((a) => !agentsOf(homeRead.data).includes(a as "claude" | "codex"));
   const loading = homeRead.loading || defaults.loading || unified === null;
-  const why = loading ? "" : viewAs ? tr("只读预览里不能新建会话。", "A read-only preview cannot start a session.") : chatBlocker(homeRead.data, model) || (!pick ? agentWhy : "");
+  const why = loading ? "" : viewAs ? tr("只读预览里不能新建会话。", "A read-only preview cannot start a session.") : chatBlocker(homeRead.data, model, choice.mode === "chat" ? agent : undefined) || (!pick ? agentWhy : "");
   const canStart = scheduled ? canSchedule : !loading && !why && !busy && !waiting;
 
   // the session page's code fetched while the person types (task PNWW): after

@@ -8684,10 +8684,7 @@ fleet_codex_ready() {
      && [ "$(_fleet_node_env_val CCQUOTA_FLEET_CREDS 2>/dev/null)" = 0 ]; then
     return 0
   fi
-  if [ -f "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/credsep.json" ] \
-     && grep -q '"separated": *true' "${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/credsep.json" 2>/dev/null; then
-    return 0
-  fi
+  fleet_login_cred_separated && return 0
   if [ -n "${FLEET_CODEX_READY_CMD:-}" ]; then rows=$(eval "$FLEET_CODEX_READY_CMD" 2>/dev/null) || return 1
   elif command -v ccquota >/dev/null 2>&1; then
     rows=$(ccquota codex list 2>/dev/null) || return 1
@@ -8695,6 +8692,12 @@ fleet_codex_ready() {
     [ -s "${CODEX_HOME:-$HOME/.codex}/auth.json" ]; return
   fi
   printf '%s\n' "$rows" | awk 'NR > 1 && $5 == "valid" { ok=1 } END { exit !ok }'
+}
+
+# An isolated login uses the machine proxy. Its home has no subscription files.
+fleet_login_cred_separated() {
+  local state="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/credsep.json"
+  [ -f "$state" ] && grep -q '"separated": *true' "$state" 2>/dev/null
 }
 
 # fleet_member_win_name <title> <short> → `<short>·<fleet_win_name title>`,

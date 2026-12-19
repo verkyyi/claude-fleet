@@ -1198,6 +1198,10 @@ func (s *Server) sessionNewTool(r *http.Request, p fleetPrincipal, args map[stri
 				return
 			}
 			a, _ := out.(map[string]any)
+			// A home may have opened Codex instead. Older homes omit the agent.
+			if agent, _ := a["agent"].(string); agent == "claude" || agent == "codex" {
+				res["agent"] = agent
+			}
 			worker, _ := a["worker"].(string)
 			if worker == "" {
 				worker, _ = a["worker_id"].(string)

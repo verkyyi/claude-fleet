@@ -161,7 +161,9 @@ type ChatHome struct {
 	// (task J7BN: DeepSeek, the mainland region's — chat_open_region.go);
 	// absent when this person may not.
 	Models []ChatModel `json:"models,omitempty"`
-	// Agents are native providers allowed on this home, independently of Models.
+	// ClaudeAway allows opening Claude even while the home is asleep.
+	ClaudeAway bool `json:"claude_away,omitempty"`
+	// Agents are the native providers available for new sessions.
 	Agents []string `json:"agents"`
 }
 
@@ -200,6 +202,12 @@ func (s *Server) handleChatHome(w http.ResponseWriter, r *http.Request) {
 	out.Agents = []string{}
 	if settings, err := s.Store.FleetSettings(); err == nil {
 		out.Agents = s.chatHomeAgents(settings, home.Machine)
+		if s.chatClaudeAway(settings, person, home.Machine) {
+			if _, available := s.chatClaudeTarget(person); available {
+				out.Agents = append(out.Agents, "claude")
+				out.ClaudeAway = true
+			}
+		}
 		if _, flagged := maintenanceOf(home.Machine, settings); flagged {
 			out.State = "maintenance"
 		}
@@ -419,6 +427,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var openBody map[string]json.RawMessage
+	var openSettings map[string]string
 	if name == "open" {
 		settings, err := s.Store.FleetSettings()
 		if err != nil {
@@ -438,6 +447,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		openBody = body
+		openSettings = settings
 		// A Claude model (opus · sonnet · haiku, the hub's fleet.mcp_models)
 		// is the home's to apply: relayed with the body, byte for byte.
 		if model != "" && !startModels[strings.ToLower(strings.TrimSpace(model))] {
@@ -471,6 +481,14 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// the session the person's own (termTarget, as the read-along view), else
 	// 404 not_yours. No worker ⇒ the home's, as before.
 	away := false
+	if ok && asksClaude(openBody) && s.chatClaudeAway(openSettings, person, home.Machine) {
+		target, available := s.chatClaudeTarget(person)
+		if !available {
+			s.chatRefuse(w, person, "open", http.StatusServiceUnavailable, "no_claude_machine", "当前没有可用的 Claude 托管机器，请稍后重试。")
+			return
+		}
+		home, away = target, true
+	}
 	if name == "file" && r.URL.Query().Get("worker") != "" {
 		if !ok {
 			home = store.EntryHome{}

@@ -4933,6 +4933,28 @@ drill_login_remove_respawn_hang() {
   WHAT='pkill 之后 distnoted 被 launchd 拉回 → 先 bootout user/gui 域再杀、删号不挂；deleteUser 挂住 → 到时限杀掉（fleet-login-remove-selftest.sh 真跑 shim 化的 remove，这里按名守住）'
 }
 
+drill_separated_login_ready() {
+  CAP=15; local t0 w got separated
+  t0=$(now)
+  w=$(mktemp -d "${TMPDIR:-/tmp}/brk-sep-ready.XXXXXX") || return 1
+  mkdir -p "$w/home" "$w/conf" "$w/bin"
+  printf '#!/bin/sh\nexit 1\n' > "$w/bin/security"
+  cp "$w/bin/security" "$w/bin/gh"
+  chmod +x "$w/bin/"*
+  for separated in false true; do
+    printf '{"separated": %s}\n' "$separated" > "$w/conf/credsep.json"
+    got=$(HOME="$w/home" FLEET_CONF_DIR="$w/conf" PATH="$w/bin:$PATH" CODEX_HOME="$w/home/.codex" \
+      FLEET_ACCOUNTS_DIR="$w/conf/accounts" FLEET_CRED_CENTRAL_URL='' \
+      bash "$ROOT/bin/fleet-control-read.sh" ready 2>/dev/null)
+    case "$got" in
+      *'"ready":'"$separated"*'"creds":'"$separated"*) ;;
+      *) rm -rf "$w"; WHY="separated=$separated: $got"; return 1 ;;
+    esac
+  done
+  rm -rf "$w"
+  SECS=$(since "$t0"); WHAT='隔离登录没有本地订阅文件仍可接会话，未隔离且缺凭据的登录继续拒绝'
+}
+
 # ---- newcomer-login-no-gh (#2953): a login the hub opened for a newcomer has
 # no gh and hosts no repo; the ready check wanted gh all the same, so auto never
 # placed the first (HOME) session there. Now gh holds only a login with a repo.
