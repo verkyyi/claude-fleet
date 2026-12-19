@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -140,13 +141,108 @@ func TestScheduleArtifactCard(t *testing.T) {
 
 func TestScheduleArtifactHTML(t *testing.T) {
 	spec := schedule.Spec{ID: "schedule-x", Revision: 1, Name: "AI <早报>", Prompt: "p", At: "08:00", Timezone: "Asia/Shanghai", Enabled: true}
-	page := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "- 一条", Ended: time.Now().Unix()}, time.Now())
-	for _, want := range []string{"AI &lt;早报&gt;", "下次 · ", "<li>一条</li>", "<footer>Tokenman</footer>", `name="viewport"`} {
+	now := time.Now()
+	history := []store.ScheduleRun{
+		{ID: "r2", State: "succeeded", Summary: "## 昨天的<要点>\n- 旧", Ended: now.Add(-24 * time.Hour).Unix()},
+		{ID: "r1", State: "failed", Error: "PersonBudgetExceeded internal", Ended: now.Add(-48 * time.Hour).Unix()},
+	}
+	page := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "- 一条", Ended: now.Unix()}, history, now)
+	for _, want := range []string{"AI &lt;早报&gt;", "下次 · ", "<li>一条</li>", "<footer>Tokenman</footer>", `name="viewport"`,
+		">本期成果<", ">任务定义<", ">上下文<", ">执行记录<", "每天 08:00", "昨天的&lt;要点&gt;", "<li>旧</li>", "这次没有跑完", "overflow-x:hidden"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("missing %q", want)
 		}
 	}
-	if strings.Contains(page, "活页") || strings.Contains(page, "LivePage") {
-		t.Fatal("the page credits Tokenman only")
+	if strings.Contains(page, "活页") || strings.Contains(page, "LivePage") || strings.Contains(page, "PersonBudgetExceeded") {
+		t.Fatal("the page credits Tokenman only and keeps errors inside")
+	}
+	if first := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: "x"}, nil, now); !strings.Contains(first, "这是第一次运行") {
+		t.Fatal("first run")
+	}
+}
+
+func TestScheduleWhen(t *testing.T) {
+	for cron, want := range map[string]string{"": "每天 07:30", "5 9 * * *": "每天 09:05", "0 8 * * 1-5": "工作日 08:00", "0 20 * * 1,3": "每周一、三 20:00",
+		"0 9 1,15 * *": "每月 1、15 日 09:00", "*/90 * * * *": "按计划运行（*/90 * * * *）"} {
+		spec := schedule.Spec{Cron: cron}
+		if cron == "" {
+			spec.At = "07:30"
+		}
+		if got := scheduleWhen(spec); got != want {
+			t.Fatalf("%q → %q; want %q", cron, got, want)
+		}
+	}
+}
+
+func TestTokenmanSpaceName(t *testing.T) {
+	for in, want := range map[string]string{"张三": "张三的空间", "": "我的空间", "微信用户": "我的空间", "微信用户_3f2a": "我的空间", "p:abc": "我的空间", " <b>李四</b> ": "b李四/b的空间"} {
+		if got := tokenmanSpaceName(in, "p:abc"); got != want {
+			t.Fatalf("%q → %q; want %q", in, got, want)
+		}
+	}
+}
+
+// A space Tokenman opened is named once after its person and every result
+// page is filed under «Tokenman 任务», the folder made once and remembered.
+func TestScheduleSpaceTidy(t *testing.T) {
+	h := newFleetHarness(t)
+	var calls []string
+	folders := []any{map[string]any{"folder_id": "f-other", "name": "别的"}}
+	renamedBy := ""
+	call := func(tool string, in map[string]any) (map[string]any, error) {
+		calls = append(calls, tool)
+		switch tool {
+		case "rename_workspace":
+			prev := "从容的琥珀 4070 的工作区"
+			if renamedBy != "" {
+				prev = renamedBy
+			}
+			renamedBy = ""
+			return map[string]any{"name": in["name"], "previous_name": prev, "changed": true}, nil
+		case "list_folders":
+			return map[string]any{"folders": folders}, nil
+		case "create_folder":
+			folders = append(folders, map[string]any{"folder_id": "f-task", "name": in["name"]})
+			return map[string]any{"folder_id": "f-task", "name": in["name"]}, nil
+		case "move_proposal":
+			return map[string]any{"proposal_id": in["proposal_id"], "folder_id": in["folder_id"]}, nil
+		}
+		return nil, errors.New("unexpected " + tool)
+	}
+	c := runtimeConnection{Auth: "tokenman", SpaceName: "从容的琥珀 4070 的工作区"}
+	if !h.srv.scheduleSpaceTidy(&c, "p:nobody", "pg1", call) || c.Named != "我的空间" || c.SpaceName != "我的空间" || c.TaskFolder != "f-task" {
+		t.Fatalf("first run: %+v %v", c, calls)
+	}
+	calls = nil
+	if h.srv.scheduleSpaceTidy(&c, "p:nobody", "pg2", call) || strings.Join(calls, ",") != "move_proposal" {
+		t.Fatalf("second run should only file: %v", calls)
+	}
+	// a name the person chose stands
+	renamedBy = "老王的店"
+	c2 := runtimeConnection{Auth: "tokenman", SpaceName: "从容的琥珀 4070 的工作区"}
+	calls = nil
+	h.srv.scheduleSpaceTidy(&c2, "p:nobody", "", call)
+	if c2.Named != "老王的店" || strings.Join(calls, ",") != "rename_workspace,rename_workspace" {
+		t.Fatalf("owner's name not kept: %+v %v", c2, calls)
+	}
+	// a space not opened under a generated name, or one the person connected, is never renamed
+	for _, c3 := range []runtimeConnection{{Auth: "tokenman", SpaceName: "我的店"}, {Auth: "oauth", SpaceName: "从容的琥珀 4070 的工作区"}} {
+		calls = nil
+		h.srv.scheduleSpaceTidy(&c3, "p:nobody", "pg", call)
+		for _, x := range calls {
+			if x == "rename_workspace" {
+				t.Fatalf("renamed %+v", c3)
+			}
+		}
+	}
+	// a folder that vanished is looked up again next run
+	bad := func(tool string, in map[string]any) (map[string]any, error) {
+		if tool == "move_proposal" {
+			return nil, errors.New("folder not found")
+		}
+		return call(tool, in)
+	}
+	if !h.srv.scheduleSpaceTidy(&c, "p:nobody", "pg3", bad) || c.TaskFolder != "" {
+		t.Fatalf("lost folder kept: %+v", c)
 	}
 }
