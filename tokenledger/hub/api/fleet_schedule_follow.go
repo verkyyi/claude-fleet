@@ -40,6 +40,12 @@ func (s *Server) serveResultAction(w http.ResponseWriter, r *http.Request, pid, 
 	case do == "all" || err != nil || row.Spec.Deleted:
 		http.Redirect(w, r, AppPrefix+"/schedules", http.StatusSeeOther)
 		return
+	case do == "say" && s.resultSayOn(pid):
+		s.serveResultSay(w, r, pid, row)
+		return
+	case do == "say":
+		http.Redirect(w, r, page+"?do=follow", http.StatusSeeOther)
+		return
 	case do == "edit":
 		http.Redirect(w, r, task, http.StatusSeeOther)
 		return
@@ -149,6 +155,11 @@ func (s *Server) serveResultAction(w http.ResponseWriter, r *http.Request, pid, 
 		open("记下了，已经开始按它再跑一次。一般几分钟内跑完，跑完后结果页会更新。")
 	default:
 		open("已经开始运行。一般几分钟内跑完，跑完后结果页会更新。")
+	}
+	// done: back to the result by itself (one tap fewer)
+	b.WriteString(`<meta http-equiv="refresh" content="3;url=` + esc(page) + `">`)
+	if do == "pause" || do == "resume" {
+		s.scheduleRepage(pid, key, do, now)
 	}
 	shut(http.StatusOK)
 }
