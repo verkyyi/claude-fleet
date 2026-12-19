@@ -97,10 +97,12 @@ func TestTaskRunnerScheduleRunsOnTheRunner(t *testing.T) {
 		t.Fatalf("%d runner tasks; want 1", len(ts))
 	}
 
-	runnerFinish(t, h, tok, true, "Here is today's summary.")
+	// the result keeps its lines: the result page draws its Markdown from them
+	final := "Here is today's summary.\n\n## Today\n- one\n- two"
+	runnerFinish(t, h, tok, true, final)
 	h.srv.taskRunnerSchedules(now.Add(time.Minute))
 	runs = runnerScheduleRuns(t, h, row.Spec.ID)
-	if len(runs) != 1 || runs[0].State != "succeeded" || runs[0].Summary != "Here is today's summary." || runs[0].SessionID != task.Ref() {
+	if len(runs) != 1 || runs[0].State != "succeeded" || runs[0].Summary != final || runs[0].SessionID != task.Ref() {
 		t.Fatalf("finished runs %+v", runs)
 	}
 	if left, _ := h.srv.Store.ScheduleUnqueued(); len(left) != 0 {
