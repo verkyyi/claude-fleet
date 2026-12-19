@@ -20,7 +20,8 @@ import (
 // it last found and when. The actions are links back to the hub
 // (/app/r/<task>?do=…): the page itself is a static private page. Every run
 // publishes the whole page again as a new version, so what a reader sees is
-// always one reviewed version. Credit: Tokenman only.
+// always one reviewed version — and the page carries the task's state across
+// runs in its head (fleet_schedule_state.go). Credit: Tokenman only.
 
 // scheduleHistoryBudget bounds the bodies of past runs the page carries; past
 // it, a run shows its headline only (the page itself is capped at 256 KB).
@@ -233,6 +234,7 @@ footer{color:#c0c4cc;font-size:12px;text-align:center;margin-top:32px}
 .runs .on span{font-weight:600}.runs .off{color:#b0b4bb}
 dl{margin:0;display:grid;grid-template-columns:5em 1fr;gap:4px 10px;font-size:15px}
 dt{color:#8f959e}dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.notes{list-style:none;margin:0;padding:0;font-size:15px}.notes li{padding:3px 0;overflow-wrap:anywhere}.notes time{color:#8f959e;font-size:13px;margin-right:8px}
 .acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
 .acts a{font-size:14px;border-radius:999px;padding:7px 14px;background:#f2f3f5;color:#1f2329;text-decoration:none}
 .acts a.pri{background:#1f2329;color:#fff}
@@ -250,10 +252,8 @@ else show(+t.getAttribute('data-i'))})})();`
 // scheduleArtifactHTML is the task's page as of run. base is the hub's own
 // address, where the page's actions go.
 func scheduleArtifactHTML(spec schedule.Spec, run store.ScheduleRun, history []store.ScheduleRun, base string, now time.Time) string {
-	loc, err := time.LoadLocation(spec.Timezone)
-	if err != nil || spec.Timezone == "" {
-		loc = chinaTZ
-	}
+	loc := scheduleLoc(spec.Timezone)
+	st, _ := runStateOf(run)
 	stamp := func(r store.ScheduleRun) string {
 		at := time.Unix(r.Ended, 0)
 		if r.Ended == 0 {
@@ -279,7 +279,9 @@ func scheduleArtifactHTML(spec schedule.Spec, run store.ScheduleRun, history []s
 		return esc(u)
 	}
 	var b strings.Builder
-	b.WriteString(`<!doctype html><html lang="zh"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>`)
+	b.WriteString(`<!doctype html><html lang="zh"><head><meta charset="utf-8"><script type="application/json" id="` + taskStateID + `">`)
+	b.WriteString(taskStateJSON(spec.ID, st, append([]store.ScheduleRun{run}, history...)))
+	b.WriteString(`</script><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>`)
 	b.WriteString(esc(spec.Name))
 	b.WriteString(`</title><style>`)
 	b.WriteString(scheduleArtifactCSS)
@@ -397,7 +399,19 @@ func scheduleArtifactHTML(spec schedule.Spec, run store.ScheduleRun, history []s
 	b.WriteString(state)
 	b.WriteString(`</dd><dt>执行</dt><dd>`)
 	b.WriteString(esc(scheduleAgentWords(spec)))
-	b.WriteString(`</dd></dl><h2>操作</h2><div class="acts"><a class="pri" href="`)
+	b.WriteString(`</dd></dl>`)
+	if len(st.Notes) > 0 {
+		b.WriteString(`<h2>你补充过的话</h2><ul class="notes">`)
+		for i := len(st.Notes) - 1; i >= 0; i-- {
+			b.WriteString(`<li><time>`)
+			b.WriteString(esc(time.Unix(st.Notes[i].At, 0).In(loc).Format("01-02 15:04")))
+			b.WriteString(`</time>`)
+			b.WriteString(esc(st.Notes[i].Text))
+			b.WriteString(`</li>`)
+		}
+		b.WriteString(`</ul>`)
+	}
+	b.WriteString(`<h2>操作</h2><div class="acts"><a class="pri" href="`)
 	b.WriteString(act("follow"))
 	b.WriteString(`">补充一句，再跑一次</a><a href="`)
 	b.WriteString(act("run"))
