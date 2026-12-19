@@ -842,6 +842,12 @@ func (s *Server) scheduleNotify(run store.ScheduleRun) {
 		_ = s.Store.ScheduleQueued(run.Owner, run.ID)
 		return
 	}
+	// a task's result page first, then its card (fleet_schedule_artifact.go);
+	// the legacy private-page option is not run beside it
+	if run.State == "succeeded" && s.scheduleArtifactOn(run.Owner) && snapshot.Profile == "" && s.scheduleArtifactNotice(run) {
+		_ = s.Store.ScheduleQueued(run.Owner, run.ID)
+		return
+	}
 	if snapshot.Consent.WeChat && row.Spec.Delivery.WeChat {
 		n := store.Notice{ID: "nt-schedule-" + run.ID, Kind: "schedule_result", Owner: run.Owner, Prefer: store.NotifyWeChat, Refs: []string{run.ID}}
 		if e := s.Store.EnqueueNotice(n, time.Now()); e != nil {

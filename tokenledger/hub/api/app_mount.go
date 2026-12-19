@@ -574,6 +574,14 @@ func (s *Server) appMount(next http.Handler) http.Handler {
 		case p == AppPrefix || strings.HasPrefix(p, AppPrefix+"/"):
 			w.Header().Set("X-Robots-Tag", "noindex, nofollow")
 			s.moveOn(w, r, func(w http.ResponseWriter, r *http.Request) {
+				if key, ok := strings.CutPrefix(p, resultPagePrefix); ok && key != "" && s.Store != nil {
+					// a task's result page (fleet_schedule_artifact.go): signed out, the
+					// sign-in (WeChat's silent one inside WeChat) comes back here
+					s.withPageLang(s.viewerOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						s.serveResultPage(w, r, key)
+					}))).ServeHTTP(w, r)
+					return
+				}
 				if id, oid := runnerPageRef(p); id > 0 && s.Store != nil {
 					// a shared-task-runner conversation: the hub's own read-only page
 					s.withPageLang(s.viewerOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
