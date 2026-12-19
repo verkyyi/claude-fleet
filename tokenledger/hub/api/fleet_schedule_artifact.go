@@ -383,13 +383,9 @@ func (s *Server) serveResultPage(w http.ResponseWriter, r *http.Request, key str
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
-	// the page's own actions (?do=…) are the task's page on the hub
+	// the page's own actions (fleet_schedule_follow.go)
 	if do := r.URL.Query().Get("do"); do != "" {
-		if do == "all" {
-			back = AppPrefix + "/schedules"
-		}
-		_ = s.Store.HubAudit(pid, "schedule.result_page.action", pid, "ok", key+" · "+clipRunes(do, 20), time.Now())
-		http.Redirect(w, r, back, http.StatusSeeOther)
+		s.serveResultAction(w, r, pid, key, do)
 		return
 	}
 	p, err := s.Store.RuntimePage(pid, key)
