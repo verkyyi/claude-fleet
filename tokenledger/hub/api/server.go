@@ -961,6 +961,8 @@ func (s *Server) routes() *routeMux {
 		mux.Handle(adminTrialCodesPrefix, s.viewerOnly(http.HandlerFunc(s.handleAdminTrialCodes)))
 		// 紧急开关 (WACK C5): an admin's only, 403 to anyone else.
 		mux.Handle(AdminEmergencyPath, s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleAdminEmergency))))
+		// existing tasks' push mode (task result page P1): an admin's only.
+		mux.Handle(AdminSchedulePushPath, s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleAdminSchedulePush))))
 		// The Fleet Hub's read tools (claude-fleet#1409), the same ones
 		// /mcp lists when the module is on.
 		mux.Handle("/v1/fleet/", s.viewerOnly(http.HandlerFunc(s.handleFleet)))
