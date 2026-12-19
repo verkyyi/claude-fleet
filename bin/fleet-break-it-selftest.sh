@@ -7310,7 +7310,8 @@ drill_authority_other_owner_blocks() {
   _drill_go_tests 'TestOwnerAuthorityTwoPeopleOneRepo' "$ROOT/tokenledger/hub/api/fleet_repo_authority_test.go" \
     '同一个仓库两个人：A 的 legacy 会话、local start 不进 B 的 blocker；B 冻结 / 切到 hub 后 A 照常 legacy 开会话，A 的 gate 不动、A 的机器收不到推送（go test）' || return 1
   # The node half (#4901): the selection is the login's, never a repo overlay's.
-  grep -q 'FLEET_VIEW_LANDED_SECS FLEET_TASK_AUTHORITY"' "$BIN/fleet-lib.sh" \
+  # Check membership, independent of the keys before and after it.
+  grep -Eq '^_FLEET_GLOBAL_ONLY="([^"]* )?FLEET_TASK_AUTHORITY( |")' "$BIN/fleet-lib.sh" \
     || { WHY="FLEET_TASK_AUTHORITY is a per-repo key again"; return 1; }
   _drill_authority_logins || return 1
   SECS=$(since "$t0")
