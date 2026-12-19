@@ -226,6 +226,7 @@ func (s *Server) scheduleArtifactPublish(ctx context.Context, run store.Schedule
 	if err != nil {
 		return "", "", err
 	}
+	s.scheduleSpaceAfterPublish(ctx, pid, key, c, allowed)
 	r, _ := out.(map[string]any)
 	return asString(r["url"]), asString(r["status"]), nil
 }

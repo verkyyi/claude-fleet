@@ -56,6 +56,7 @@ type runtimeConnection struct {
 	ID, Generation, Preset, URL, Auth  string
 	Secret, Workspace, SpaceName, User string
 	AccountName                        string
+	Named, TaskFolder                  string // a result-page space's chosen name and «Tokenman 任务» folder (fleet_schedule_artifact_space.go)
 	OAuth                              *runtimeOAuth
 	Expires                            time.Time
 	Tools                              map[string]string // name -> approved schema and description digest
