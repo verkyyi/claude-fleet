@@ -52,3 +52,20 @@ func pushHeld(run store.ScheduleRun, notify string) bool {
 	_ = json.Unmarshal(run.Delivery, &d)
 	return d.Changed != nil && !*d.Changed
 }
+
+// A silent run (2026-12-19): a watch whose condition did not trip often ends
+// with nothing at all — its own words ask for that («未触发就输出空字符串») — or
+// with only the line its closing note asks for then, «本期无变化：<当前值>».
+// That is the task working, not failing: the run succeeds and is kept as
+// unchanged, and no one is told — no card whatever the push mode, the result
+// page left as it was. (Before, an empty answer failed, was tried twice more
+// at once and then sent a «运行失败» card: three turns and a false alarm every
+// hour for an hourly price watch.)
+const silentWords = "本期无变化"
+
+var quietLine = regexp.MustCompile(`^` + silentWords)
+
+func runSilent(summary string) bool {
+	s := strings.TrimSpace(summary)
+	return s == "" || (!strings.Contains(s, "\n") && quietLine.MatchString(s))
+}
