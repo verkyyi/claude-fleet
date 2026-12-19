@@ -35,7 +35,7 @@ IBIN="$WORK/install/bin"; FB="$WORK/fakebin"
 mkdir -p "$IBIN" "$FB" "$WORK/sessions" "$WORK/projects/actual" "$WORK/conf/fleets/$LBL"
 for f in fleet_task_execution.py fleet_hub_common.py fleet_task_exit_submit.py fleet_session_gate.py fleet_session_fallback.py fleet_repo_authority.py fleet_native_proc.py fleet_hub_rest.py fleet-trust.sh fleet_codex_trust.py fleet-agent-defaults.py fleet_transfer_durable.py fleet_transfer_cron.py fleet_exit_dialog.py fleet_cron.py fleet_loop_mark.py .fleet-transfer-norepo.py fleet-session-wrap.sh fleet-agent-adapter.sh fleet_agent_adapter.py fleet-session-page.py fleet-codex-rpc.py fleet-codex-runtime.py fleet-input.py .fleet-account.py fleet_transfer_source.py fleet-codex-attention.py fleet-codex-session.py fleet-transfer.sh .fleet-transfer.py .fleet-transfer-wait.py fleet-loop.py fleet_worker_life.py fleet_agent_argv.py fleet_agent_mcp.py fleet-lib.sh fleet-client-core.sh usage-lib.sh fleet-lang.sh session-end-hook.sh set-claude-state.sh fleet-hook-conf.sh fleet-account.sh fleet_iso.py fleet-alerts.sh fleet-daemon-lib.sh fleet-relogin.sh; do cp "$BIN/$f" "$IBIN/$f"; done
 export FLEET_CONF_DIR="$WORK/conf" FLEET_CC_SESSIONS_DIR="$WORK/sessions" FLEET_CC_PROJECTS_DIR="$WORK/projects"
-cp "$BIN/fleet_needs_detail.py" "$IBIN/fleet_needs_detail.py"
+cp "$BIN/fleet_needs_detail.py" "$BIN/fleet-ui-lang.sh" "$BIN/fleet_notice.py" "$IBIN/"
 # whose client is a person's — the transfer's keypress readers ask it (bin/fleet_clients.py)
 cp "$BIN/fleet_clients.py" "$IBIN/fleet_clients.py"
 # The canonical pane→Claude walk is imported by fleet-lib (#4474). Keep this
@@ -123,6 +123,10 @@ alarm 120;
 open(my $r, '>', "$ENV{FLEET_CC_SESSIONS_DIR}/$$.json") or die;
 print $r encode_json({sessionId=>$sid, cwd=>getcwd(), peerToken=>'never-copy-the-registry-secret'}); close $r;
 $| = 1; print "Claude ready $sid\n"; print "❯ " if $mode eq 'norepo' || $mode eq 'loop-dialog-external';
+if ($mode eq 'tool-running') {
+    system('/bin/bash', '-c', 'source "$TRANSFER_TEST_ROOT/shell-snapshots/snapshot-wait"');
+    open(my $done, '>', "$ENV{TRANSFER_TEST_ROOT}/tool-done") or die; close $done;
+}
 if ($mode =~ /^quota-(dialog|draft|stuck)$/) {
     system('stty', '-icanon', '-echo', 'min', '1', 'time', '0');
     print "\e[2J\e[HYou've hit your weekly limit · resets tomorrow\n";
@@ -940,6 +944,13 @@ printf '%s' "$OUT" | grep -q 'target runtime capability preflight failed' || fai
 FLEET_FAKE_CODEX_SCRIPT="$WORK/old-target-runtime.json" transfer \
   && fail 'old initialize must reject cutover before source exit'
 kill -0 "$PID" && [ "$(field cc_agent)" = '' ] || fail 'runtime refusal exited or replaced source'; ok
+printf '{"errors":{"config/read":"Failed to synchronize managed preferences"}}\n' > "$WORK/config-refusal.json"
+FLEET_FAKE_CODEX_SCRIPT="$WORK/config-refusal.json" transfer --from-panel --dry-run && fail 'dry-run must also check config/read'
+! grep -q 'macOS' "$FLEET_CONF_DIR/logs/notices.ndjson" 2>/dev/null || fail 'dry-run sent a notice'
+FLEET_UI_LANG=en FLEET_FAKE_CODEX_SCRIPT="$WORK/config-refusal.json" transfer --from-panel && fail 'config/read failure must refuse cutover'
+grep -q 'macOS managed preferences' "$FLEET_CONF_DIR/logs/notices.ndjson" || fail 'detached menu must leave a visible refusal'
+case "$OUT" in *'Failed to synchronize managed preferences; source retained'*) ;; *) fail 'configuration failure not reported' ;; esac
+kill -0 "$PID" && [ -z "$(field cc_agent)" ] && [ -z "$(field transfer_rolled_back)" ] || fail 'config/read failure disturbed source'; ok
 transfer --prepare-only --handoff "$WORK/notes.md" || fail 'prepare-only'
 BUNDLE=$(packet)
 ok; kill -0 "$PID" || fail 'prepare-only stopped Claude'
@@ -1406,6 +1417,32 @@ ok; kill -0 "$PID" || fail 'snapshot verification failure must leave source aliv
 fi
 
 if selftest_section 4; then
+# An idle-looking Claude can still own a Bash job. A menu preflight must
+# refuse before dispatch, and a local switch before touching the prompt.
+mkdir -p "$WORK/shell-snapshots"
+cat > "$WORK/shell-snapshots/snapshot-wait" <<'SH'
+: > "$TRANSFER_TEST_ROOT/tool-active"
+for ((i=0;i<300;i++)); do
+  [ -f "$TRANSFER_TEST_ROOT/tool-release" ] && break
+  sleep 0.1
+done
+SH
+spawn 424 raw tool-running
+for ((i=0;i<60;i++)); do [ ! -f "$WORK/tool-active" ] || break; sleep 0.1; done
+[ -f "$WORK/tool-active" ] || fail 'background tool did not start'
+transfer --from-panel --dry-run && fail 'panel preflight accepted a Bash job under done'
+[[ "$OUT" == *"background tool"* ]] || fail 'panel did not explain the active tool'
+TM set-option -w -t "$WIN" @claude_state looping
+TM set-option -w -t "$WIN" @loop "kind=wakeup next=$(( $(date +%s)+1800 )) ttl=1800"
+FLEET_UI_LANG=en transfer --from-panel && fail 'an active loop mark hid a running Bash tool'
+[[ "$OUT" == *"background tool"* ]] && kill -0 "$PID" && [ ! -f "$WORK/tool-done" ] || fail 'source or tool lost during refusal'
+grep -q 'Wait for Claude background tools' "$FLEET_CONF_DIR/logs/notices.ndjson" || fail 'missing local background tool notice'
+touch "$WORK/tool-release"
+for ((i=0;i<60;i++)); do [ ! -f "$WORK/tool-done" ] || break; sleep 0.1; done
+[ -f "$WORK/tool-done" ] && transfer --from-panel --dry-run || fail 'between-round panel preflight refused after tool finished'
+TM kill-window -t "$WIN"
+ok
+
 # The skill's real shape: arm from INSIDE the source turn, then Stop releases a
 # detached worker. A stale done stamp cannot replace that signal, and the final
 # source message must be in the actual snapshot delivered to Codex.

@@ -91,8 +91,15 @@ def require_capability(client):
         raise ValueError('target Codex initialize capability is not verified; source retained')
 
 
+MANAGED_PREFS_ERROR = 'Failed to synchronize managed preferences'
+
+
+class TargetConfigError(ValueError):
+    """A sanitized diagnostic the transfer can show before exiting the source."""
+
+
 def target_preflight(root=None, timeout=8):
-    """Initialize only: no account HOME, MCP, thread, queue or model request.
+    """Initialize and read isolated config: no account HOME, MCP, thread, queue or model request.
 
     Reuse the private runtime guardian, so even a killed transfer closes its
     owner pipe and tears down this isolated server. This proves the runtime,
@@ -133,6 +140,22 @@ def target_preflight(root=None, timeout=8):
             raise ValueError('target Codex initialize timed out; source retained')
         rpc = rpc_class(remote, timeout=remaining)
         require_capability(rpc)
+        # The TUI needs config/read even when initialize reports a valid
+        # version. Keep the same deadline and never persist config contents.
+        rpc.timeout = deadline - time.monotonic()
+        if rpc.timeout <= 0:
+            raise TargetConfigError('target Codex config/read timed out; source retained')
+        try:
+            result = rpc.call('config/read', {'includeLayers': False})
+        except TimeoutError:
+            raise TargetConfigError('target Codex config/read timed out; source retained') from None
+        except (ValueError, OSError, EOFError, RuntimeError) as error:
+            reason = 'target Codex config/read failed'
+            if MANAGED_PREFS_ERROR in str(error):
+                reason += ': ' + MANAGED_PREFS_ERROR
+            raise TargetConfigError(reason + '; source retained') from None
+        if not isinstance(result, dict) or not isinstance(result.get('config'), dict):
+            raise TargetConfigError('target Codex config/read invalid response; source retained')
         after = Path(binary).stat()
         if (target_binary(root) != binary or
                 (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != fingerprint):
@@ -373,6 +396,30 @@ def input_ready(pane):
     return True
 
 
+def startup_preferences_failed(remote):
+    """Check only our still-live server after an early TUI failure.
+
+    Some TUIs report just 'config/read failed in TUI'. Do not print config
+    values or arbitrary RPC errors, or let this diagnostic replace the exit.
+    """
+    try:
+        rpc_class = runpy.run_path(str(Path(__file__).with_name('fleet-codex-rpc.py')))['Client']
+        deadline = time.monotonic() + 1
+        rpc = rpc_class(remote, timeout=1)
+        try:
+            rpc.timeout = deadline - time.monotonic()
+            if rpc.timeout > 0:
+                rpc.call('config/read', {'includeLayers': False})
+        except ValueError as error:
+            return MANAGED_PREFS_ERROR in str(error)
+        finally:
+            rpc.close()
+    except Exception:
+        # A closed socket or a missing/mismatched helper is not evidence.
+        return False
+    return False
+
+
 def run(argv, prepare=None, tick=None):
     options = argv[:argv.index('--')] if '--' in argv else argv
     if '--no-daemon' in options:
@@ -474,6 +521,7 @@ def run(argv, prepare=None, tick=None):
         client = subprocess.Popen(command, env=env)
         next_tick = time.monotonic()
         binding_until = next_tick + 5
+        startup_until = next_tick + 15
         # T716: the new session's clock to 能打字 — the TUI's thread is up (its
         # SessionStart stamped @codex_session_id) ⇒ `input` under @timing_t0, once
         clock_pane = env.get('TMUX_PANE', '') if env.get('TMUX') else ''
@@ -501,6 +549,10 @@ def run(argv, prepare=None, tick=None):
             return 128 + ended[0]
         if client.poll() is None:
             raise RuntimeError('private Codex server exited while the TUI was running')
+        if (client.returncode == 1 and time.monotonic() < startup_until
+                and guardian.poll() is None and startup_preferences_failed(remote)):
+            print('fleet-codex-runtime: config/read: ' + MANAGED_PREFS_ERROR +
+                  ' (macOS). Check the user login and preferences service.', file=sys.stderr)
         return client.returncode if client.returncode >= 0 else 128 - client.returncode
     finally:
         if monitor is not None:
@@ -540,6 +592,11 @@ if __name__ == '__main__':
         if args[:1] == ['--']:
             args = args[1:]
         sys.exit(run(args))
+    except TargetConfigError as exc:
+        # Only this allowlisted message may travel on the preflight result
+        # channel. Keep stderr separate from the successful JSON receipt.
+        print(str(exc))
+        sys.exit(3)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         print('fleet-codex-runtime: ' + str(exc), file=sys.stderr)
         sys.exit(1)

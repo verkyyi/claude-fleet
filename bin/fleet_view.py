@@ -6018,7 +6018,9 @@ def _act_run(qo, vid, fleet, a, r, ans, client="", wait=True):
                            timeout=300 if a.get("slow") else 30)
     except (OSError, subprocess.TimeoutExpired):
         return 1, say("view_act_failed_fmt", label, ""), False
-    said = ((p.stdout.strip() or p.stderr.strip()).splitlines() or [""])[-1]
+    # A switch prints its plan on stdout before reporting a refusal on stderr.
+    output = p.stderr if p.returncode and a["id"] == "agent" and p.stderr.strip() else p.stdout
+    said = ((output.strip() or p.stderr.strip()).splitlines() or [""])[-1]
     if p.returncode != 0:
         return p.returncode, say("view_act_failed_fmt", label, one_line(said, 120)), False
     return 0, say("view_act_done_fmt", label) + ((" · " + one_line(said, 80)) if said else ""), False

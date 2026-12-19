@@ -619,8 +619,8 @@ drill_gui_desktop_late() {
 drill_transfer_target_runtime() {
   local started; started=$(now); CAP=12
   bash "$BIN/fleet-codex-runtime-selftest.sh" TargetPreflightTests >"$WORK/transfer-target-runtime.log" 2>&1 \
-    || { cat "$WORK/transfer-target-runtime.log"; WHY='target initialize capability must be proven before source exit'; return 1; }
-  SECS=$(since "$started"); WHAT='isolated target initialize rejects old/unknown/unreachable runtimes without threads; probe is reaped'
+    || { cat "$WORK/transfer-target-runtime.log"; WHY='target initialize and config/read must succeed before source exit'; return 1; }
+  SECS=$(since "$started"); WHAT='isolated target rejects incompatible runtimes and unreadable configuration without threads; probe is reaped'
 }
 
 drill_broken_hook_maintenance() {

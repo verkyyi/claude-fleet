@@ -148,6 +148,9 @@ Codex 留着不收时先区分「回报过 merged」与「现在已空闲」：�
   TERM 宽限后仍存活的成员由同一个活 guardian 强制结束，避免向已回收的进程组编号发信号。
   此约束不覆盖自行 `setsid` / `setpgid` 脱离的进程，不能代替整个 Task 的退出证明。
   不起共享 daemon，不开网络监听，不改账号配置。
+  若 TUI 在启动 15 秒内以状态码 1 退出，而私有 server 仍在，Fleet 会在关闭它前用一秒复查
+  `config/read`。只有确认是 macOS 托管偏好同步失败，才会补充该提示。诊断保留原退出码，
+  不打印配置内容或其他 RPC 错误。正常启动不增加这次查询。
   `FLEET_CODEX_SERVER=0` 退回嵌入式启动，只用来排错；那时没有原生状态通道，也没有消息投递。
 - **身份。** SessionStart 把根会话 UUID、CODEX_HOME、rollout 路径、模型写进一个
   `@codex_identity` JSON；旧启动器的 hook 改不了新启动器的值。Codex 第一轮之前不跑 SessionStart，

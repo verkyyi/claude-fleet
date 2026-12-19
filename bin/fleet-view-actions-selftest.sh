@@ -64,6 +64,11 @@ case "$s:\$*" in
   fleet-task-record.sh:get\ T6) exit 1 ;;
   dash-rename.sh:*) exec bash "$BIN/dash-rename.sh" "\$@" ;;
   fleet-row-remote.sh:*) exec bash "$BIN/fleet-row-remote.sh" "\$@" ;;
+  fleet-transfer.sh:*) if [ -e "$W/config-refusal" ]; then
+    printf 'handoff package: test-bundle\n'
+    printf 'fleet-transfer: target Codex config/read failed; source retained\n' >&2
+    exit 1
+  fi ;;
   dash-reap.sh:*) printf 'reaped:clean\n' ;;
 esac
 exit 0
@@ -191,6 +196,9 @@ one stop "fleet-worker-stop.sh|fl|fid:f1" "$W1" stop
 one webopen "fleet-web-open.sh|fid:f1" "$W1" webopen
 one webopen-far "fleet-web-open.sh|wid:$MU/far1" "$MU/far1" webopen
 one agent "fleet-transfer.sh|--from-panel|--session|fl|--window|$W1|--to|codex" "$W1" agent
+: > "$W/config-refusal"
+out=$(qo view-act --view fl@view-v1 "$W1" agent 2>&1) && st_fail "C: a local refusal exited 0"
+case "$out" in *'config/read failed; source retained'*) ;; *) st_fail "C: plan hid local refusal: $out" ;; esac
 one rename "dash-rename.sh|--wid|$W1|新名字" "$W1" rename --text '新名字'
 [ "$(ti display-message -p -t "$W1" '#{window_name}')" = '新名字' ] || st_fail "C: rename did not rename the window"
 reset
@@ -325,7 +333,7 @@ awk -F '\037' -v OFS='\037' -v w="wid:$MU/far1" '$1 == w { $30 = 1 } { print }' 
 far far1 pin worker_pin '"pin":"off"'
 # 换 Codex / 换 Claude (issue #4184): the other of what the cache's field 7 says
 far far1 agent worker_transfer '"to":"codex"'
-case "$out" in *"换成 codex"*) ;; *) st_fail "E: the far agent outcome does not name the agent: $out" ;; esac
+case "$out" in *"换成 codex"*"切换请求已提交"*) ;; *) st_fail "E: the far agent outcome does not name the agent: $out" ;; esac
 awk -F '\037' -v OFS='\037' -v w="wid:$MU/far1" '$1 == w { $7 = "codex" } { print }' "$G/remote_fl" > "$G/remote_fl.new" \
   && mv "$G/remote_fl.new" "$G/remote_fl"
 qo view-menu --view fl@view-v1 "$MU/far1" | grep -q $'^agent\t换成 Claude' || st_fail "E: a far codex row does not offer Claude"
@@ -337,6 +345,12 @@ printf '{"operation_id":"op2","status":"failed","result":{"error":{"code":"INVAL
 reset
 out=$(qo view-act --view fl@view-v1 "$MU/far1" agent 2>&1) && st_fail "E: a refused transfer exited 0: $out"
 case "$out" in *"INVALID_STATE"*"mid-turn"*) ;; *) st_fail "E: the transfer refusal is not shown verbatim: $out" ;; esac
+printf '{"operation_id":"op3","status":"failed","result":{"error":{"code":"INVALID_STATE","message":"Transfer refused on the fleet: transfer: target Codex config/read failed: Failed to synchronize managed preferences; source retained"}}}\n' > "$FLEET_CONF_DIR/hub.answer"
+out=$(qo view-act --view fl@view-v1 "$MU/far1" agent 2>&1) && st_fail "E: config refusal exited 0: $out"
+case "$out" in *"macOS 托管偏好设置"*"已保留原会话"*"mac-a"*) ;; *) st_fail "E: the remote config refusal was clipped: $out" ;; esac
+printf '{"operation_id":"op4","status":"failed","result":{"error":{"code":"INVALID_STATE","message":"Transfer refused on the fleet: transfer: Claude background tools are not confirmed idle; wait for them to finish before switching"}}}\n' > "$FLEET_CONF_DIR/hub.answer"
+out=$(qo view-act --view fl@view-v1 "$MU/far1" agent 2>&1) && st_fail "E: a busy source exited 0: $out"
+case "$out" in *"Claude 后台任务已结束"*"请稍后再切换"*"mac-a"*) ;; *) st_fail "E: the remote background tool refusal was clipped: $out" ;; esac
 rm -f "$FLEET_CONF_DIR/hub.answer"
 far far1 stop worker_stop ''
 far far4 resume worker_resume ''
@@ -388,7 +402,7 @@ sed -n 2p <<<"$(screen)" | grep -q 'Far 在' || st_fail "E: the page's top line 
 n=$(screen | grep -o '[0-9] 换成' | cut -c1)
 [ -n "$n" ] || st_fail "E: 换成 has no number on the far row's page: $(screen)"
 to send-keys -t o "$n"
-waitfor '（在 mac-a）：已完成' || st_fail "E: the popup does not say the switch landed: $(screen)"
+waitfor '（在 mac-a）：切换请求已提交' || st_fail "E: the popup does not report dispatch: $(screen)"
 [ "$(calls)" = "fleet-row-remote.sh|agent|fl|wid:$MU/far1" ] || st_fail "E: the popup's switch ran «$(calls)»"
 st_ok_all "E  another machine's row: each far action one row-remote call + one hub write (worker_id, answer, pin on/off, transfer to the other agent / its refusal), the machine named, a refusal verbatim, a lost row nothing, a --refresh after; another machine's closed row 恢复 by its identity worker_id (worker_resume); the popup's 换成 lands off-thread"
 echo "PASS fleet-view-actions-selftest"

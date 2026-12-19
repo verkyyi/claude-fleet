@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -39,7 +40,13 @@ class TransferAuthFixture(unittest.TestCase):
         self.state = self.conf / 'cred-proxy'
         self.state.mkdir()
         (self.conf / 'credsep.json').write_text(json.dumps({'run': str(self.state)}))
+        # With an empty PATH, bash may select an incompatible system Python
+        # for the proxy helper. Run both sides with this test's interpreter.
+        tools = self.root / 'bin'
+        tools.mkdir()
+        (tools / 'python3').symlink_to(sys.executable)
         self.env = patch.dict(os.environ, {'HOME': str(self.root), 'FLEET_CONF_DIR': str(self.conf),
+                             'PATH': str(tools) + os.pathsep + os.defpath,
                              'FLEET_CRED_CTL_DIR': str(self.state), 'FLEET_CRED_PROXY': '1'}, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)

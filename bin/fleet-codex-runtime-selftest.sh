@@ -163,25 +163,44 @@ class TargetPreflightTests(unittest.TestCase):
         self.managed.chmod(0o755)
         self.scenario=self.root/'scenario.json'
 
-    def probe(self, version='0.162.1', **kwargs):
+    def probe(self, version='0.162.1', scenario=None, **kwargs):
         (self.root/'record').mkdir(exist_ok=True)
-        self.scenario.write_text(json.dumps(dict(version=version, record=str(self.root/'record'))))
+        self.scenario.write_text(json.dumps(dict(version=version, record=str(self.root/'record'), **(scenario or {}))))
         with mock.patch.dict(os.environ, FLEET_FAKE_CODEX_SCRIPT=str(self.scenario),
                              PROBE_ENV_OUTPUT=str(self.root/'probe-env.json'),OPENAI_API_KEY='invalid-fixture-key'):
             return runtime.target_preflight(root=self.release, **kwargs)
 
     def test_initialize_uses_managed_binary_and_never_starts_a_thread(self):
-        result=self.probe()
+        result=self.probe(scenario={'answers': {'config/read': {'config': {'model': 'fixture-private-value'}}}})
+        self.assertNotIn('fixture-private-value', json.dumps(result))
         self.assertEqual(result['binary'], str(self.managed.resolve()))
         self.assertIn('/0.162.1 ', result['initialize']['userAgent'])
         server=json.loads((self.root/'record/server.json').read_text())
         with self.assertRaises(ProcessLookupError): os.kill(server['pid'],0)
         calls=[json.loads(x) for x in (self.root/'record/requests.log').read_text().splitlines()]
-        self.assertEqual([x['method'] for x in calls], ['initialize'])
+        self.assertEqual([x['method'] for x in calls], ['initialize', 'config/read'])
         self.assertFalse(pathlib.Path(server['path']).parent.exists())
         env=json.loads((self.root/'probe-env.json').read_text())
         self.assertFalse(env['auth_present'])
         self.assertFalse(pathlib.Path(env['home']).exists())
+
+    def test_config_read_must_work_before_transfer(self):
+        failure = 'Failed to synchronize managed preferences'
+        with self.assertRaisesRegex(ValueError, failure):
+            self.probe(scenario={'errors': {'config/read': failure}})
+        with self.assertRaisesRegex(ValueError, 'invalid response'):
+            self.probe(scenario={'answers': {'config/read': {}}})
+        with self.assertRaisesRegex(ValueError, '^target Codex config/read failed; source retained$'):
+            self.probe(scenario={'errors': {'config/read': 'private settings'}})
+
+    def test_stalled_config_read_closes_the_private_server(self):
+        started = time.monotonic()
+        with self.assertRaisesRegex(runtime.TargetConfigError, 'config/read timed out; source retained'):
+            self.probe(timeout=1.5, scenario={'delay': {'config/read': 30}})
+        self.assertLess(time.monotonic() - started, 4)
+        server = json.loads((self.root/'record/server.json').read_text())
+        with self.assertRaises(ProcessLookupError): os.kill(server['pid'], 0)
+        self.assertFalse(pathlib.Path(server['path']).parent.exists())
 
     def test_old_and_unknown_initialize_refuse_even_with_new_version_banner(self):
         self.assertIn('0.162.1',subprocess.check_output([str(self.managed),'--version'],text=True))
@@ -243,6 +262,23 @@ class RuntimeTests(unittest.TestCase):
         result=self.run_cli('hello',CLIENT_RC='42')
         self.assertEqual(result.returncode,42,result.stderr)
         self.assertFalse(pathlib.Path(self.metadata('server')['path']).parent.exists())
+
+    def test_direct_startup_explains_only_known_config_error(self):
+        for code, message, reported in (
+                ('1', 'private detail: Failed to synchronize managed preferences', True),
+                ('1', 'private detail: other config error', False),
+                ('0', 'private detail: Failed to synchronize managed preferences', False)):
+            with self.subTest(code=code, message=message):
+                (self.root/'scenario.json').write_text(json.dumps(dict(SCENARIO, errors={'config/read': message})))
+                record = self.root/'requests.log'
+                record.unlink(missing_ok=True)
+                result = self.run_cli('hello', CLIENT_RC=code)
+                self.assertEqual(result.returncode, int(code), result.stderr)
+                self.assertEqual(runtime.MANAGED_PREFS_ERROR in result.stderr, reported)
+                self.assertNotIn('private detail', result.stderr + result.stdout)
+                if code == '0':
+                    self.assertFalse(record.exists() and 'config/read' in record.read_text())
+                self.assertFalse(pathlib.Path(self.metadata('server')['path']).parent.exists())
 
     def test_runtime_closes_event_monitor_on_client_exit(self):
         copied=self.root/'fleet-codex-runtime.py'

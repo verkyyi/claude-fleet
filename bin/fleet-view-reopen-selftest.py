@@ -203,8 +203,10 @@ class RebuildTests(unittest.TestCase):
         spawn = t / 'spawn'
         spawn.write_text('#!/bin/sh\necho "$*" > "%s"\n' % self.spawned)
         spawn.chmod(0o755)
+        # Only the foreground rebuild is under test. A detached base refresh
+        # can still write Python caches into the temporary HOME during cleanup.
         self.env = dict(PATH='/usr/bin:/bin:' + os.environ.get('PATH', ''), HOME=str(t / 'home'),
-                        FLEET_CONF_DIR=str(conf), FLEET_SESSION='fs', FLEET_ID_PUSH='0',
+                        FLEET_CONF_DIR=str(conf), FLEET_SESSION='fs', FLEET_ID_PUSH='0', FLEET_WORKTREE_CLONE_BG='0',
                         FLEET_ID_SPAWN=str(spawn), FLEET_WORKTREE_ROOT='', GIT_TERMINAL_PROMPT='0')
 
     def transcript(self, branch):

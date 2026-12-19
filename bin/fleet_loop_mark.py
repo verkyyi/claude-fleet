@@ -590,6 +590,11 @@ def hook():
     if not isinstance(payload, dict) or payload.get('tool_name') not in (
             'ScheduleWakeup', 'CronCreate', 'CronDelete'):
         return 0
+    # Keep transfer and park in sync with transcript replay and the mod.
+    # A child shares the pane. Only agent_id identifies a child here,
+    # since the main session can have an agent_type through --agent.
+    if payload.get('agent_id'):
+        return 0
     try:
         cur = subprocess.check_output(['tmux', 'display-message', '-p', '-t', pane, '#{@loop}'],
                                       text=True, stderr=subprocess.DEVNULL, timeout=5).strip()

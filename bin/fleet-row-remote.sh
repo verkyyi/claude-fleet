@@ -103,9 +103,16 @@ toast() {
 }
 WRITE="$BIN/fleet-hub-write.sh"
 
-# outcome <record-json> → one line for a human, in the UI language
+# outcome <record-json> <label> <tool> → one line for a human, in the UI language
 outcome() {
-  printf '%s' "$1" | FR_LANG="$(fleet_ui_lang)" FR_WHAT="$2" python3 -c '
+  if [ "$3" = worker_transfer ]; then
+    local FR_CONFIG_ERR FR_PREFS_ERR FR_TOOLS_BUSY
+    FR_CONFIG_ERR=$(fleet_ui_t transfer_config_failed)
+    FR_PREFS_ERR=$(fleet_ui_t transfer_prefs_failed)
+    FR_TOOLS_BUSY=$(fleet_ui_t transfer_tools_busy)
+    export FR_CONFIG_ERR FR_PREFS_ERR FR_TOOLS_BUSY
+  fi
+  printf '%s' "$1" | FR_LANG="$(fleet_ui_lang)" FR_WHAT="$2" FR_TOOL="$3" python3 -c '
 import json, os, sys
 zh = os.environ["FR_LANG"] == "zh"
 what = os.environ["FR_WHAT"]
@@ -121,10 +128,22 @@ if "error" in o and not o.get("operation_id"):
 st = o.get("status", "?")
 res = o.get("result") if isinstance(o.get("result"), dict) else {}
 err = res.get("error") if isinstance(res.get("error"), dict) else None
-if st == "succeeded":
+# worker_transfer returns when the detached job is queued. The target can
+# still fail to bind and roll back to the original session.
+if st == "succeeded" and os.environ["FR_TOOL"] == "worker_transfer":
+    print(("%s：切换请求已提交，等待新 Agent 启动" if zh else "%s: switch requested, waiting for the new agent to start") % what)
+elif st == "succeeded":
     how = res.get("how") or res.get("delivery") or ""
     print(("%s：已完成%s" if zh else "%s: done%s") % (what, (" · " + str(how)) if how else ""))
 elif st == "failed":
+    # The panel clips long lines. Put the actionable reason before the full
+    # hub response, which includes both adapter and controller prefixes.
+    reason = (err or {}).get("message") or ""
+    if os.environ["FR_TOOL"] == "worker_transfer" and "target Codex config/read" in reason:
+        key = "FR_PREFS_ERR" if "Failed to synchronize managed preferences" in reason else "FR_CONFIG_ERR"
+        print(os.environ[key] + " · ", end="")
+    elif os.environ["FR_TOOL"] == "worker_transfer" and "Claude background tools are not confirmed idle" in reason:
+        print(os.environ["FR_TOOLS_BUSY"] + " · ", end="")
     print(("%s：被拒绝 — %s: %s" if zh else "%s: refused — %s: %s")
           % (what, (err or {}).get("code", "?"), (err or {}).get("message", "")))
 elif st in ("accepted", "running", "pending"):
@@ -140,7 +159,7 @@ sys.exit(0 if st == "succeeded" else 1)
 said() {
   local rec out
   rec=$(write "$1" "$2" "$3")
-  out=$(outcome "$rec" "$4") || RC=1
+  out=$(outcome "$rec" "$4" "$1") || RC=1
   tell "$out"
 }
 

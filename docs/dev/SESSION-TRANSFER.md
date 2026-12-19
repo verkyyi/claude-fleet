@@ -513,6 +513,13 @@ without a legacy `@worktree` stamp resolve their actual pane cwd and still pass
 the linked-worktree, owning-repository and source-registry checks. Index,
 uncommitted and untracked files stay in place. A started Codex process is reported
 as **started**, not as proof that login, a trust prompt or the task has completed.
+For a worktree menu switch from Claude to Codex, a `done` or `looping` label
+can precede the end of a background Bash job. The remote dry-run and the
+local cutover check the source PID's direct children with the worker Stop
+check's `tool_shell` predicate. The cutover checks again after the target
+probe. An active tool leaves the source and its job running. This process
+check cannot establish that every subagent or timer has finished.
+
 Running tools, subagents and provider-specific credentials/MCP configuration are
 not migrated; the pickup instructions require checking them. Interval loops may
 be explicitly continued through the Fleet adapter below.
@@ -585,8 +592,11 @@ python3 ~/.claude/fleet/bin/fleet-loop.py from-claude \
   --transcript /exact/source/session.jsonl --output /private/path/loop.json
 ```
 
-This export is historical evidence, not proof that a timer remains active. Check
-the source's latest intent before opting in. Calendar cron jobs, external jobs,
+This export records the last successful main-session request. Check the source's
+latest intent and compare its pending wakeup with the export before opting in.
+If they disagree, leave the source running and check which conversation owns the
+timer. A subagent's wakeup can have a different prompt and due time.
+Calendar cron jobs, external jobs,
 and cancelled loops are not automatically converted. `--prepare-only` never
 starts a timer; after-turn transfers freeze the supplied spec before waiting.
 

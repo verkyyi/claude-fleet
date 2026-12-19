@@ -295,6 +295,7 @@ if [ -f "$FLEET_CONF_DIR/reap-dirty" ]; then echo reaped:keep; else echo reaped:
         self.script(self.bin / "fleet-transfer.sh", '''#!/bin/bash
 printf '%s\\n' "$* TMUX=${TMUX:-}" >> "$FLEET_CONF_DIR/transfer.calls"
 [ ! -f "$FLEET_CONF_DIR/transfer-auth" ] || { echo 'fleet-transfer: target-auth: codex is not logged in — a cutover would not switch; log in to the target first' >&2; exit 1; }
+[ ! -f "$FLEET_CONF_DIR/transfer-config" ] || { echo 'target auth: ok'; echo 'fleet-transfer: target Codex config/read failed: Failed to synchronize managed preferences; source retained' >&2; exit 1; }
 echo 'dry-run: save a provenance package, /exit the source, then launch codex in %5 (state=done).'
 [ ! -f "$FLEET_CONF_DIR/transfer-busy" ] || echo 'cutover would refuse until the source reaches done.'
 exit 0
@@ -853,7 +854,8 @@ exec bash "$(dirname "$0")/fleet-control-read-real.sh" "$@"
         same = self.lifecycle("worker_transfer", idem="same", to="claude")
         self.assertEqual((same["status"], same["result"]["error"]["code"]), ("failed", "INVALID_STATE"))
         self.assertIn("already runs claude", same["result"]["error"]["message"])
-        for flag, why, idem in (("transfer-busy", "mid-turn", "busy"), ("transfer-auth", "codex is not logged in", "auth")):
+        for flag, why, idem in (("transfer-busy", "mid-turn", "busy"), ("transfer-auth", "codex is not logged in", "auth"),
+                                ("transfer-config", "Failed to synchronize managed preferences; source retained", "config")):
             (self.node.conf / flag).touch()
             got = self.lifecycle("worker_transfer", idem=idem, to="codex")
             self.assertEqual((got["status"], got["result"]["error"]["code"]), ("failed", "INVALID_STATE"), got)

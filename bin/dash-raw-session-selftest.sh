@@ -642,8 +642,9 @@ PATH="$WORK/sysbin" command -v tmux >/dev/null 2>&1 && fail "V the bare PATH sti
 run_bare() {   # <tool dirs> [args…]
   local td=$1; shift
   : > "$NEWWIN_LOG"; : > "$OPTS_LOG"; : > "$DISPLAY_LOG"; : > "$SELECT_LOG"; : > "$RS_LOG"; : > "$PREFILL_LOG"
+  # env -i drops the suite's FLEET_ADMIT=0. This PATH fixture must not depend on runner load.
   env -i HOME="$HOME" PATH="$WORK/sysbin" FLEET_TOOL_DIRS="$td" TMPDIR="$WORK/tmp" FLEET_CONF_DIR="$WORK/conf" \
-    CCQUOTA_FLEET=0 FLEET_TASK_AUTHORITY='' FLEET_SKIP_GLOBAL_CONF=1 \
+    CCQUOTA_FLEET=0 FLEET_TASK_AUTHORITY='' FLEET_SKIP_GLOBAL_CONF=1 FLEET_ADMIT=0 \
     FLEET_REPO="acme/widgets" FLEET_MAIN="$MAIN" FLEET_BASE_BRANCH="$BASE_BR" FLEET_GLOBAL_MAX_SESSIONS=0 \
     WINS=plan FLEET_MAX_SESSIONS=0 \
     DISPLAY_LOG="$DISPLAY_LOG" NEWWIN_LOG="$NEWWIN_LOG" OPTS_LOG="$OPTS_LOG" SELECT_LOG="$SELECT_LOG" RS_LOG="$RS_LOG" PREFILL_LOG="$PREFILL_LOG" \
