@@ -8,8 +8,8 @@
 # server), with no live Claude:
 #   1. the value model — apply()/status(): write, renew, stop, cron add/delete,
 #      reader-side expiry, the fleet-loop.py ledger;
-#   2. the PostToolUse hook writes and clears @loop on the pane's window, and a
-#      headless `claude -p` (CLAUDE_CODE_ENTRYPOINT=sdk-cli) touches nothing;
+#   2. only the main PostToolUse hook updates the pane and parked wakeups.
+#      Headless sessions and subagents leave both unchanged.
 #   3. the Stop hook stamps `looping` while a Loop is pending, `done` otherwise —
 #      and `done` again once the wakeup lapses unrenewed;
 #   4. fleet_window_loop (shell) and fleet-reap-live.py `retained:loop` agree on
@@ -168,16 +168,37 @@ stop() { env TMUX="$TMUXV" TMUX_PANE="$PANE" sh "$BIN/set-claude-state.sh" 'done
 # --- 2. the PostToolUse hook ----------------------------------------------------
 hookpost '{"hook_event_name":"PostToolUse","tool_name":"ScheduleWakeup","tool_input":{"delaySeconds":1800,"prompt":"/loop check"}}'
 case "$(loopv)" in "kind=wakeup next="*" ttl=1800") CHECKS=$((CHECKS+1)) ;; *) st_fail "ScheduleWakeup must write @loop" "$(loopv)" ;; esac
+# A subagent shares the pane. Its tool calls cannot replace the main
+# conversation's wakeup, or cancel the matching parked wakeup on disk.
+parent_mark=$(loopv)
+fid=11111111-1111-4111-8111-111111111111
+tf set-window-option -t "$PANE" @fleet_id "$fid"
+mkdir -p "$FLEET_CONF_DIR/wake"
+wake="$FLEET_CONF_DIR/wake/$fid.json"
+saved='{"jobs":[{"kind":"wakeup","id":"main","next":2000000000}],"next":2000000000}'
+printf '%s\n' "$saved" > "$wake"
+hookpost '{"agent_id":"child","tool_name":"ScheduleWakeup","tool_input":{"delaySeconds":3600}}'
+st_eq "child wakeup keeps the main schedule for transfer" "$parent_mark" "$(loopv)"
+hookpost '{"agent_id":"child","tool_name":"ScheduleWakeup","tool_input":{"stop":true}}'
+st_eq "child stop keeps the main wakeup" "$parent_mark" "$(loopv)"
+st_eq "child events leave the parked wakeup intact" "$saved" "$(cat "$wake")"
 hookpost '{"tool_name":"ScheduleWakeup","tool_input":{"stop":true}}'
 st_eq "ScheduleWakeup stop:true clears @loop" "" "$(loopv)"
+st_eq "main stop still cancels the parked wakeup" "None" "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["jobs"][0]["next"])' "$wake")"
+tf set-window-option -u -t "$PANE" @fleet_id
+hookpost '{"agent_id":"child","tool_name":"CronCreate","tool_input":{"cron":"7 * * * *"},"tool_response":{"id":"child1"}}'
+st_eq "child cron does not make a quiet pane loop" "" "$(loopv)"
 hookpost '{"tool_name":"ScheduleWakeup","tool_input":{"delaySeconds":600}}' sdk-cli
 st_eq "a headless claude -p's schedule is not this pane's" "" "$(loopv)"
 hookpost '{"tool_name":"Bash","tool_input":{"command":"true"}}'
 st_eq "an unrelated tool writes nothing" "" "$(loopv)"
 hookpost 'not json'
 st_eq "a malformed payload writes nothing" "" "$(loopv)"
-hookpost '{"tool_name":"CronCreate","tool_input":{"cron":"7 * * * *","prompt":"x"},"tool_response":{"id":"ab12cd34"}}'
+hookpost '{"agent_type":"custom","tool_name":"CronCreate","tool_input":{"cron":"7 * * * *","prompt":"x"},"tool_response":{"id":"ab12cd34"}}'
 case "$(loopv)" in "kind=cron id=ab12cd34@"*) CHECKS=$((CHECKS+1)) ;; *) st_fail "CronCreate must record the job id" "$(loopv)" ;; esac
+parent_mark=$(loopv)
+hookpost '{"agent_id":"child","tool_name":"CronDelete","tool_input":{"id":"ab12cd34"}}'
+st_eq "child delete keeps the main cron" "$parent_mark" "$(loopv)"
 
 # --- 3. the Stop hook + 4. every reader agree -----------------------------------
 stop

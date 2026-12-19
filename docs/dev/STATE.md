@@ -263,7 +263,11 @@ the hooks after all — the agent schedules its own next round with `ScheduleWak
 or `CronCreate`, and a PostToolUse hook (`bin/fleet_loop_mark.py hook`, matcher
 `ScheduleWakeup|CronCreate|CronDelete`) records it on the window as `@loop`
 (`kind=wakeup next=<epoch> ttl=<s>` / `kind=cron id=<job>@<until>,…`; cleared by
-`stop:true` / the last `CronDelete`). Expiry is the reader's: a wakeup not renewed
+`stop:true` / the last `CronDelete`). Only the main conversation updates the
+mark used for transfer and cancellation. The hook ignores events with
+[`agent_id`](https://code.claude.com/docs/en/hooks#common-input-fields)
+because a child shares the pane. A main session started with `--agent` can have
+`agent_type` and still owns its timers. Expiry is the reader's: a wakeup not renewed
 by `next + max(600, ttl/2)` has stopped; a recurring cron lapses after 7 days. A
 `fleet-loop.py` ledger that will still deliver counts too. `fleet_window_loop`
 (shell) / `fleet_loop_mark.status` (Python) is the one answer. The Stop hook stamps

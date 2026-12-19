@@ -585,8 +585,11 @@ python3 ~/.claude/fleet/bin/fleet-loop.py from-claude \
   --transcript /exact/source/session.jsonl --output /private/path/loop.json
 ```
 
-This export is historical evidence, not proof that a timer remains active. Check
-the source's latest intent before opting in. Calendar cron jobs, external jobs,
+This export records the last successful main-session request. Check the source's
+latest intent and compare its pending wakeup with the export before opting in.
+If they disagree, leave the source running and check which conversation owns the
+timer. A subagent's wakeup can have a different prompt and due time.
+Calendar cron jobs, external jobs,
 and cancelled loops are not automatically converted. `--prepare-only` never
 starts a timer; after-turn transfers freeze the supplied spec before waiting.
 
