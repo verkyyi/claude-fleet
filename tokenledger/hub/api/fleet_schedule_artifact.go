@@ -431,9 +431,12 @@ func (s *Server) serveResultPage(w http.ResponseWriter, r *http.Request, key str
 	}
 	p, err := s.Store.RuntimePage(pid, key)
 	if err != nil || p.State != "published" {
+		_ = s.Store.HubAudit(pid, "schedule.result_page.open", pid, "fallback", key+" · no published page", time.Now())
 		http.Redirect(w, r, back, http.StatusSeeOther)
 		return
 	}
+	// every tap is counted (opens, second opens: /tmp/tm-art/track.sql)
+	_ = s.Store.HubAudit(pid, "schedule.result_page.open", pid, "ok", key, time.Now())
 	d, err := s.runtimeLoad(pid)
 	if err == nil {
 		if c := d.Connections["livepage"]; c.Auth != "tokenman" && p.URL != "" && p.Binding == runtimePageBinding(c) {

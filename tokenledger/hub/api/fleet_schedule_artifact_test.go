@@ -53,9 +53,9 @@ func TestRenderLightMarkdown(t *testing.T) {
 
 func TestScheduleHeadline(t *testing.T) {
 	for in, want := range map[string]string{
-		"## 黄金价格提醒\n今日 760": "黄金价格提醒",
-		"\n---\n- **持仓** 无变化":  "持仓 无变化",
-		"":                       "",
+		"## 黄金价格提醒\n今日 760":   "黄金价格提醒",
+		"\n---\n- **持仓** 无变化": "持仓 无变化",
+		"":                    "",
 	} {
 		if got := scheduleHeadline(in); got != want {
 			t.Fatalf("%q → %q; want %q", in, got, want)
