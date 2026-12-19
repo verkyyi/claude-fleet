@@ -207,7 +207,7 @@ func runTrailerOf(text string) (string, runTrailer) {
 			val := strings.TrimSpace(m[2])
 			switch in {
 			case "摘要":
-				tr.Brief = clipRunes(val, 80)
+				tr.Brief = clipRunes(briefNoContact(val), 80)
 			case "变化":
 				if v := strings.ToUpper(val); strings.HasPrefix(v, "无") || strings.HasPrefix(v, "没") || strings.HasPrefix(v, "否") || strings.HasPrefix(v, "UNCHANGED") || strings.HasPrefix(v, "NO") {
 					f := false
@@ -279,7 +279,7 @@ func taskStatePrompt(st taskState, history []store.ScheduleRun, judge bool, loc 
 		b.WriteString(clipRunes(last, 4000))
 	}
 	b.WriteString("\n>>>\n\n照常完成任务，写出本期完整结果：直接给用户看的内容，不要寒暄，不要重复前几期已经讲过的东西。这次没有新东西，也要写清楚查了什么、现在是什么情况，不要只写「无变化」三个字。\n")
-	b.WriteString("\n写完结果后另起，原样按这个格式收尾（这一段会被取走，用户看不到）：\n[[TOKENMAN]]\n摘要: 一句话说出本期最值得看的内容，40 字以内，会作为微信通知的标题\n")
+	b.WriteString("\n写完结果后另起，原样按这个格式收尾（这一段会被取走，用户看不到）：\n[[TOKENMAN]]\n摘要: 一句话说出本期最值得看的内容，40 字以内，会作为微信通知的标题；不要写手机号、邮箱、微信号这类联系方式和证件号，这些只留在正文里\n")
 	if judge {
 		b.WriteString("变化: 有 或 无\n")
 	}
@@ -341,4 +341,25 @@ func (s *Server) runSettleState(run *store.ScheduleRun, tr runTrailer, judged, c
 		more["changed"] = changed
 	}
 	s.scheduleStateKeep(run, st, more)
+}
+
+// A card's line is shown on a lock screen and in a chat list: contact details
+// stay in the result itself. briefNoContact takes them out of a line whatever
+// the run wrote — phone numbers, mail addresses, WeChat / QQ ids, ID numbers.
+var (
+	briefMail   = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	briefID     = regexp.MustCompile(`(^|[^0-9])[1-9][0-9]{16}[0-9Xx]($|[^0-9])`)
+	briefPhone  = regexp.MustCompile(`(^|[^0-9])(?:\+?86[\- ]?)?1[3-9][0-9][\- ]?[0-9]{4}[\- ]?[0-9]{4}($|[^0-9])`)
+	briefLand   = regexp.MustCompile(`(^|[^0-9])0[0-9]{2,3}[\- ][0-9]{7,8}($|[^0-9])`)
+	briefHandle = regexp.MustCompile(`(?i)((?:微信号?|wechat|weixin|vx?|qq)[ \t]*(?:号|id)?[ \t]*[:：]?[ \t]*)[A-Za-z0-9][A-Za-z0-9_\-]{4,19}`)
+)
+
+func briefNoContact(line string) string {
+	const gone = "（见正文）"
+	line = briefMail.ReplaceAllString(line, gone)
+	line = briefID.ReplaceAllString(line, "${1}"+gone+"${2}")
+	line = briefPhone.ReplaceAllString(line, "${1}"+gone+"${2}")
+	line = briefLand.ReplaceAllString(line, "${1}"+gone+"${2}")
+	line = briefHandle.ReplaceAllString(line, "${1}"+gone)
+	return line
 }

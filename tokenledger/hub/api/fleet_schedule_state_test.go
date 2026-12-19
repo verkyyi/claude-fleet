@@ -135,3 +135,29 @@ func TestTaskRunnerScheduleCarriesState(t *testing.T) {
 		}
 	}
 }
+
+func TestBriefNoContact(t *testing.T) {
+	for in, want := range map[string]string{
+		"张老师电话 13812345678，周三上课":      "张老师电话 （见正文），周三上课",
+		"联系 +86 138-1234-5678":        "联系 （见正文）",
+		"发到 a.b@example.com 即可":       "发到 （见正文） 即可",
+		"微信号：abc_12345 加我":            "微信号：（见正文） 加我",
+		"vx: Tom-2026":                "vx: （见正文）",
+		"身份证 44030119900101123X 已核对":  "身份证 （见正文） 已核对",
+		"座机 0755-12345678":            "座机 （见正文）",
+		"金价 2650.30 美元，较昨日涨 1.2%":     "金价 2650.30 美元，较昨日涨 1.2%",
+		"订单 20261219000123456789 已发货": "订单 20261219000123456789 已发货",
+		"沪指 3312.45，成交 13800 亿":       "沪指 3312.45，成交 13800 亿",
+	} {
+		if got := briefNoContact(in); got != want {
+			t.Errorf("briefNoContact(%q) = %q, want %q", in, got, want)
+		}
+	}
+	_, tr := runTrailerOf("正文\n[[TOKENMAN]]\n摘要: 找到房东 13912345678\n记住:\n无\n[[/TOKENMAN]]")
+	if strings.Contains(tr.Brief, "139") {
+		t.Errorf("brief keeps a phone number: %q", tr.Brief)
+	}
+	if h := scheduleHeadline("# 联系人 x@y.cn\n正文"); strings.Contains(h, "@") {
+		t.Errorf("headline keeps a mail address: %q", h)
+	}
+}

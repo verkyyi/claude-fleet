@@ -255,7 +255,7 @@ func scheduleHeadline(text string) string {
 		if line == "" || strings.Trim(line, "-=*_| ") == "" {
 			continue
 		}
-		return line
+		return briefNoContact(line)
 	}
 	return ""
 }
