@@ -83,6 +83,8 @@ Use the existing `session_new` and `schedule_create` tools respectively. Verify 
 
 `fleet.schedule_artifact` (`off` by default · `on` · principals) makes every scheduled task's result a page: one private LivePage page per task in the owner's personal space, a new version per succeeded run (`fleet_schedule_artifact.go`). Nothing is asked of the person: with no LivePage connection the hub opens one on the signed channel (`runtimeSignup`, paused by `fleet.runtime_signup=off`), and reopens it before the 90-day key runs out. The page is the result rendered from its Markdown (escaped first), the task's name, this run and the next, and the credit `Tokenman`. The WeChat card waits for the page: its line is the result's first line, its link `/app/r/<task>`, which signs the person in (silently inside WeChat) and opens the page with LivePage's one-time owner code. A page not confirmed after the notice's retries still sends the card, with the console's link. A task on a cloud profile keeps its own delivery. The legacy «private live page» checkbox is shown only for profiled tasks.
 
+A run on the shared task runner that ends on its own with nothing to say — a watch whose condition did not trip, often because its own words ask for silence — or with only «本期无变化：…» is a silent run (`runSilent`, `fleet_schedule_push.go`): it succeeds as unchanged (`delivery.changed = false`; an empty answer is kept as «本期无变化»), is not tried again, sends no card whatever the push mode and leaves the page as it was. Before, it failed, was tried twice more at once and then sent a «运行失败» card. A turn the runner reports failed, stopped or refused is still a failure.
+
 ## Private LivePage documents
 
 For a cloud task using the LivePage tools, each item from `session_new`

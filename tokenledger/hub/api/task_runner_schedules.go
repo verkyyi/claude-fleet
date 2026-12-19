@@ -316,9 +316,11 @@ func (s *Server) runnerSchedulesSettle(now time.Time) {
 			state, summary, why = "failed", "", redactLogLine(strings.TrimSpace(t.ErrorCode+": "+t.Error))
 		case t.State == store.RunnerCancelled || t.ErrorCode == "stopped":
 			state, summary, why = "failed", "", "stopped"
-		case strings.TrimSpace(t.Final) == "":
-			state, summary, why = "failed", "", "the task ended without a final answer"
 		}
+		// a turn that ended on its own with nothing to say is a silent run, not a
+		// failure: a watch whose condition did not trip, its own words often asking
+		// for silence then (fleet_schedule_push.go runSilent) — it is neither tried
+		// again nor told to anyone
 		// the result keeps its lines (clip flattens them): the task's result page
 		// draws its Markdown and the card its first line (fleet_schedule_artifact.go)
 		// an on-change task's run ends with its verdict: taken off, kept on the run
@@ -329,6 +331,12 @@ func (s *Server) runnerSchedulesSettle(now time.Time) {
 		judged := state == "succeeded" && (summary != said || tr.Changed != nil)
 		if tr.Changed != nil {
 			changed = *tr.Changed
+		}
+		if state == "succeeded" && runSilent(summary) {
+			judged, changed = true, false
+			if strings.TrimSpace(summary) == "" {
+				summary = silentWords // (a succeeded run keeps words: the store's rule)
+			}
 		}
 		ended, err := s.Store.FinishSchedule(run.Owner, taskRunnerEndpoint, run.ID, state, clipRunes(summary, 40000), clip(why, 2000), t.Ref(), now)
 		if err != nil {

@@ -857,7 +857,9 @@ func (s *Server) scheduleNotify(run store.ScheduleRun) {
 		_ = s.Store.ScheduleQueued(run.Owner, run.ID)
 		return
 	}
-	if row.Spec.Deleted {
+	if row.Spec.Deleted || (run.State == "succeeded" && runSilent(run.Summary)) {
+		// (a silent run — nothing to say, or only «本期无变化：…» — tells no one:
+		// no card whatever the push mode, its page left as it was)
 		_ = s.Store.ScheduleQueued(run.Owner, run.ID)
 		return
 	}

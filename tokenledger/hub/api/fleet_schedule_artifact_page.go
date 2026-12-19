@@ -190,7 +190,7 @@ func scheduleRunLine(r store.ScheduleRun) string {
 		line = scheduleHeadline(r.Summary)
 	}
 	if line == "" {
-		line = "（没有内容）"
+		line = "本期无变化" // (a silent run: fleet_schedule_push.go runSilent)
 	}
 	return clipRunes(line, 80)
 }

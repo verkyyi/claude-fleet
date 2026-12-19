@@ -201,3 +201,36 @@ func TestTaskRunnerScheduleMovesAPodSchedule(t *testing.T) {
 		t.Fatalf("with the runner off the schedule stayed on it: %+v", got)
 	}
 }
+
+// A turn that ends on its own with nothing to say — a price watch whose
+// condition did not trip, its words asking for silence — is a silent run: it
+// succeeds as unchanged, is not tried again, and sends no card. So is a run
+// that wrote only «本期无变化：…». A turn that failed is still a failure.
+func TestTaskRunnerScheduleSilentRun(t *testing.T) {
+	for i, final := range []string{"", "  \n", "本期无变化：伦敦金 3652.1 美元/盎司（-0.3%）",
+		"[[TOKENMAN]]\n摘要: 无\n记住:\n基线 3650\n[[/TOKENMAN]]"} {
+		h, tok := runnerRig(t)
+		runnerSet(t, h, TaskRunnerKey, "on", TaskRunnerPrefix+pAlice, "on")
+		now := time.Now().Truncate(time.Minute)
+		row := runnerScheduleCreate(t, h, fmt.Sprintf("q%d", i), runnerScheduleAt(now, 2*time.Minute))
+		h.srv.taskRunnerSchedules(now)
+		runnerFinish(t, h, tok, true, final)
+		h.srv.taskRunnerSchedules(now.Add(time.Minute))
+		runs := runnerScheduleRuns(t, h, row.Spec.ID)
+		if len(runs) != 1 || runs[0].State != "succeeded" || runs[0].Error != "" {
+			t.Fatalf("%q: a silent run failed or was tried again: %+v", final, runs)
+		}
+		if n := runNoteOf(runs[0]); n.Changed == nil || *n.Changed {
+			t.Fatalf("%q: a silent run is not kept as unchanged: %s", final, runs[0].Delivery)
+		}
+		if n, _ := h.srv.Store.Notice("nt-schedule-" + runs[0].ID); n != nil {
+			t.Fatalf("%q: a silent run sent a card: %+v", final, n)
+		}
+		if left, _ := h.srv.Store.ScheduleUnqueued(); len(left) != 0 {
+			t.Fatalf("%q: the silent run was left unqueued: %+v", final, left)
+		}
+	}
+	if !runSilent("本期无变化：3650") || runSilent("本期无变化：3650\n另外，美元走强") || runSilent("【伦敦金提醒】当前 3610") {
+		t.Fatal("runSilent reads the wrong runs as silent")
+	}
+}
