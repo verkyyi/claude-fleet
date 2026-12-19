@@ -572,7 +572,7 @@ macOS 只能自动登录一个账户。一台 Mac mini 上有几个 fleet 登录
 - 后台域里能做的：无头 Chrome/Chromium（`--headless=new`）、Playwright 无头、git/gh/curl、经凭据代理的 Agent。
   不能做的：带窗口的程序、`open`（LaunchServices 报 launchd 125）、`pbcopy`/`pbpaste`、登录钥匙串（`User interaction is not allowed`）。
 - 之后该账户有了图形登录（本机或屏幕共享），**不重启任何东西**：会话里用
-  `fleet gui-run -- <命令>` 把一条命令放进 `gui/<uid>` 执行（stdio、退出码、Ctrl+C 原样带回）；
+  `fleet gui-run -- <命令>`（会话里的 `fleet` 是 `bin/session-shim/fleet`，由 `fleet-session-wrap.sh` 放上 Agent 的 PATH；会话外用 `~/.claude/fleet/bin/fleet-gui-run.py`）把一条命令放进 `gui/<uid>` 执行（stdio、退出码、Ctrl+C 原样带回）；
   `fleet gui-run --check` 说桌面在不在（无桌面退出 69）。图形登录不会把已在 Background 的服务器挪进 Aqua；
   需要整体进 Aqua 仍按上面的「旧服务器迁移」在维护窗口做。
 
