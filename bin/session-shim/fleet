@@ -1,0 +1,22 @@
+#!/bin/sh
+# fleet — what an agent session finds as `fleet` (bin/fleet-session-wrap.sh puts
+# this directory on the agent's PATH, beside tmux-shim and test-shim).
+#
+# A managed login has no `fleet` on a session's PATH (the client's ~/.local/bin
+# is a person's shell's), so the documented `fleet gui-run -- <cmd>` was
+# `command not found` in a pane. `gui-run` is answered here, from this install;
+# any other word goes to the `fleet` the PATH would have found without this
+# directory, else to this install's own dispatcher — a login that already had
+# one keeps it byte for byte.
+here=${0%/*}
+case "${1:-}" in
+  gui-run) shift; exec python3 "$here/../fleet-gui-run.py" "$@" ;;
+esac
+set -f
+oifs=$IFS; IFS=:
+for d in $PATH; do
+  [ "$d" = "$here" ] && continue
+  [ -n "$d" ] && [ -x "$d/fleet" ] && [ ! -d "$d/fleet" ] && { IFS=$oifs; exec "$d/fleet" "$@"; }
+done
+IFS=$oifs
+exec "$here/../fleet" "$@"

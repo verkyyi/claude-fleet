@@ -98,6 +98,9 @@ fi
 # Every package-script test runner inherits a bounded node entry, including
 # Codex exec commands (whose hook protocol cannot rewrite shell commands).
 PATH="$BIN/test-shim:$PATH"
+# `fleet` for the agent (bin/session-shim/fleet): `fleet gui-run` from this install
+# on a login whose sessions had no `fleet` at all; any other word as before.
+[ -x "$BIN/session-shim/fleet" ] && PATH="$BIN/session-shim:$PATH"
 # vitest 2.x does not read VITEST_MAX_WORKERS, and VITEST_MAX_THREADS bounds only the
 # threads pools; its default pool is forks, which went unbounded (cores - 1 workers).
 # A repo gate that defers to "the caller already set VITEST_MAX_THREADS" then set
