@@ -285,9 +285,6 @@ func TestPushVerdict(t *testing.T) {
 	if !scheduleWatchesChange("金价跌破 700 告诉我") || !scheduleWatchesChange("监控这个网页") || scheduleWatchesChange("每天写一篇 AI 早报") {
 		t.Fatal("watch words")
 	}
-	if p := pushJudgePrompt(""); !strings.Contains(p, pushUnchanged) || !strings.Contains(p, "第一次运行") {
-		t.Fatal("judge prompt")
-	}
 }
 
 // An on-change task's run that says nothing changed sends no card; one that

@@ -597,7 +597,11 @@ func (s *Server) noticeMsg(n store.Notice) (noticeMsg, bool, error) {
 			if strings.Contains(page, runtimeOpen) {
 				link = base + resultPagePrefix + url.PathEscape(row.Spec.ID)
 			}
-			if h := scheduleHeadline(run.Summary); h != "" {
+			h := asString(delivery["brief"]) // the run's own line, when it gave one
+			if h == "" {
+				h = scheduleHeadline(run.Summary)
+			}
+			if h != "" {
 				body = h + " · " + row.Spec.Name
 			}
 		}

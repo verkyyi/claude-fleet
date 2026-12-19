@@ -261,8 +261,11 @@ func (s *Server) runnerScheduleTask(row store.Schedule, run store.ScheduleRun, n
 		}
 		siteNote, engineNote = "", ""
 	}
-	if row.Spec.Notify == "change" && row.Spec.Profile == "" {
-		prompt += pushJudgePrompt(s.pushLastResult(row.Owner, row.Spec.ID, run.ID))
+	// a standing task is shown its own state and the runs before, and ends with
+	// the closing block (fleet_schedule_state.go)
+	if row.Spec.Profile == "" && (row.Spec.Notify == "change" || s.scheduleArtifactOn(row.Owner)) {
+		prompt += taskStatePrompt(s.scheduleState(row.Owner, row.Spec.ID), s.scheduleHistory(row.Owner, row.Spec.ID, run),
+			row.Spec.Notify == "change", scheduleLoc(row.Spec.Timezone))
 	}
 	t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Runtime: row.Spec.Profile, Principal: row.Owner, Agent: agent, Model: row.Spec.Model,
 		Title: title, IdemKey: taskRunnerScheduleIdem + run.ID, Prompt: prompt, Site: site, Placed: placed, Engine: engine}, now)
@@ -318,15 +321,21 @@ func (s *Server) runnerSchedulesSettle(now time.Time) {
 		// the result keeps its lines (clip flattens them): the task's result page
 		// draws its Markdown and the card its first line (fleet_schedule_artifact.go)
 		// an on-change task's run ends with its verdict: taken off, kept on the run
+		// (and, before the closing block, with a verdict line alone)
+		summary, tr := runTrailerOf(summary)
+		said := summary
 		summary, changed := pushVerdict(summary)
-		judged := summary != redactLogLine(t.Final) && state == "succeeded"
+		judged := state == "succeeded" && (summary != said || tr.Changed != nil)
+		if tr.Changed != nil {
+			changed = *tr.Changed
+		}
 		ended, err := s.Store.FinishSchedule(run.Owner, taskRunnerEndpoint, run.ID, state, clipRunes(summary, 40000), clip(why, 2000), t.Ref(), now)
 		if err != nil {
 			log.Printf("task runner: finish %s: %v", run.ID, err)
 			continue
 		}
-		if judged {
-			s.pushRecord(&ended, changed)
+		if state == "succeeded" {
+			s.runSettleState(&ended, tr, judged, changed)
 		}
 		_ = s.Store.FleetAudit("hub", "schedule.runner.finish", run.ID, run.Owner, state, now)
 		s.scheduleNotify(ended)
