@@ -8,6 +8,9 @@ import types
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
+# fleet_schedule_run.py's __main__ block, run against a patched module
+MAIN = (HERE / 'fleet_schedule_run.py').read_text().split("if __name__=='__main__':\n", 1)[1]
+MAIN = 'if True:\n' + MAIN
 
 def module(name):
     spec = importlib.util.spec_from_file_location(name.replace('-', '_'), HERE / (name + '.py'))
@@ -242,6 +245,59 @@ class SeatedSlotTests(unittest.TestCase):
         runs = self.sup.read_json(self.sup.task_runs_path(self.paths, 'alice', self.doc['id']), {})['runs']
         self.assertEqual(runs[-1]['rc'], 74)
 
+    def deferred_tick(self, ts, request=None, prev=None):
+        import json, os
+        from unittest.mock import patch
+        svc = dict(self.schedule.apply(self.sup, self.paths, 'alice', self.doc), added=0, rescheduled=0)
+        if request is not None:
+            os.makedirs(self.tmp.name + '/alice/run', exist_ok=True)
+            with open(self.tmp.name + '/alice/run/' + self.doc['id'], 'w') as f: json.dump(request, f)
+        ts.setdefault('managed_snapshot', svc)
+        d = self.daemon(ts); seen = []
+        d.dirty = False
+        d.start_agent = lambda key, ts, svc, ident, t: seen.append(dict(ts))
+        with patch.object(self.sup, 'service_files', return_value=[('alice', svc['name'], '', svc, None)]), \
+             patch.object(self.sup, 'account_ident', return_value=self.ident), \
+             patch.object(self.sup, 'task_slot', return_value=(prev or ts.get('slot_t'), '2026-12-18')), \
+             patch.object(self.sup, 'now', return_value=10**10), patch.object(self.sup, 'task_clock', return_value=1797562980):
+            d.tend_agent_tasks()
+        return seen, d
+
+    def test_429_is_told_apart_from_75(self):
+        svc = self.schedule.apply(self.sup, self.paths, 'alice', self.doc)
+        ent = self.sup.task_entry(self.paths, svc, self.ident, '2026-11-18', 1, None, 1793350800)
+        self.assertEqual(ent['env']['FLEET_SCHEDULE_DEFER_RC'], str(self.sup.TASK_RC_DEFERRED))
+        ts = {'slot': '2026-11-18', 'slot_t': 1793350800, 'attempt': 1, 'last_run': 1}
+        d = self.daemon(ts); d.dirty = False
+        d.end_agent('alice/' + self.doc['id'], ts, svc, self.sup.TASK_RC_DEFERRED, 2)
+        self.assertEqual((ts['state'], ts['deferred'], ts['next_try']), ('waiting', True, 62))
+        d.end_agent('alice/' + self.doc['id'], ts, svc, 75, 3)
+        self.assertNotIn('deferred', ts)  # an admitted attempt waiting on its result: not refused
+
+    def test_run_now_is_not_queued_behind_a_refused_slot(self):
+        # 23:23 run-now while the 23:00 slot is held by the hub (429): the run-now goes
+        ts = {'state': 'waiting', 'deferred': True, 'slot': '2026-12-18', 'slot_t': 1797562800, 'attempt': 1, 'next_try': 0}
+        seen, d = self.deferred_tick(ts, {'run_id': 'manual-abc'})
+        self.assertEqual([r['manual'] for r in seen], ['manual-abc'])
+        self.assertNotIn('deferred', ts)
+        self.assertTrue(any('gives way' in l for l in d.logged))
+
+    def test_next_slot_is_not_queued_behind_a_refused_slot(self):
+        ts = {'state': 'waiting', 'deferred': True, 'slot': '2026-12-18', 'slot_t': 1797559200, 'attempt': 1, 'next_try': 0}
+        seen, _ = self.deferred_tick(ts, prev=1797562800)
+        self.assertEqual([(r['slot_t'], r['manual']) for r in seen], [(1797562800, False)])
+
+    def test_admitted_or_manual_wait_keeps_its_place(self):
+        # waiting on its result (admitted): the run-now request waits, untouched
+        ts = {'state': 'waiting', 'slot': '2026-12-18', 'slot_t': 1797562800, 'attempt': 1, 'next_try': 0}
+        seen, _ = self.deferred_tick(ts, {'run_id': 'manual-abc'})
+        self.assertEqual([r['slot_t'] for r in seen], [1797562800])
+        self.assertTrue(pathlib.Path(self.tmp.name + '/alice/run/' + self.doc['id']).exists())
+        # a refused run-now is the hub's run id: it is not dropped for a slot
+        ts = {'state': 'waiting', 'deferred': True, 'manual': 'manual-old', 'slot': '2026-12-18', 'slot_t': 1797562000, 'attempt': 1, 'next_try': 0}
+        seen, _ = self.deferred_tick(ts, prev=1797562800)
+        self.assertEqual([r['manual'] for r in seen], ['manual-old'])
+
     def test_run_request_is_written_for_the_seat(self):
         import os, stat
         p = self.tmp.name + '/req.json'
@@ -433,6 +489,29 @@ class RunLengthTests(unittest.TestCase):
             code,fin,_,_=self.start(d,full,queue_min=0)  # the bounded wait is over
             self.assertEqual(code,11)
             self.assertRegex(fin[0]['error'],r'^start queue limit reached: no free session slot for 0 min — machine at capacity')
+
+    def test_429_at_admission_exits_the_daemons_code_and_names_the_reason(self):
+        import io,os
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+        run=self.run
+        body='{"error":"schedule limit reached","reason":"interval"}'
+        with patch.object(run,'call',return_value=(429,body)):
+            with self.assertRaises(run.AdmissionDeferred) as e:run.http('admit',{})
+        self.assertIn('reason interval',str(e.exception))
+        with patch.object(run,'call',return_value=(429,'{"error":"schedule limit reached"}')):
+            with self.assertRaises(run.AdmissionDeferred) as e:run.http('admit',{})  # an older hub: no reason
+        self.assertNotIn('reason',str(e.exception))
+        with patch.object(run,'call',return_value=(429,body)):
+            with self.assertRaises(run.Unreachable) as e:run.http('finish',{})
+            self.assertNotIsInstance(e.exception,run.AdmissionDeferred)  # only admission is «not yet»
+        for rc,want in (('73',73),('',75)):
+            err=io.StringIO()
+            with patch.object(run,'DEFER_RC',rc),patch.object(run,'run',side_effect=run.AdmissionDeferred('x (429, reason running)')),\
+                 patch.dict(os.environ,{'FLEET_MANAGED_SLOT':'1797562800'}),redirect_stderr(err),self.assertRaises(SystemExit) as ex:
+                exec(compile(MAIN,'fleet_schedule_run.py','exec'),run.__dict__)
+            self.assertEqual(ex.exception.code,want)
+            self.assertIn('schedule: deferred — x (429, reason running) (slot 1797562800)',err.getvalue())
 
     def test_other_refusal_fails_with_its_reason(self):
         with tempfile.TemporaryDirectory() as d:

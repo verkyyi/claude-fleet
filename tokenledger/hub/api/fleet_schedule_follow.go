@@ -197,6 +197,14 @@ func resultActionWhy(e error) string {
 	case errors.As(e, &f) && f.Code == "BUDGET" && f.Message != "":
 		return f.Message
 	case errors.Is(e, store.ErrScheduleLimit):
+		switch store.ScheduleLimitReason(e) {
+		case store.ScheduleLimitRunning:
+			return "现在没法完成：这个任务正在运行。等它跑完再试。"
+		case store.ScheduleLimitParallel:
+			return "现在没法完成：同时运行的任务已经到了上限。稍后再试。"
+		case store.ScheduleLimitDaily:
+			return "现在没法完成：今天的启动次数已经用完。明天再试。"
+		}
 		return "现在没法完成：这个任务正在运行，或者已经到了今天的上限。稍后再试。"
 	case errors.Is(e, errScheduleOffline):
 		return "现在没法开始：运行这个任务的电脑不在线。它上线后再试。"
