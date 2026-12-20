@@ -189,6 +189,11 @@ BIN=${0%/*}; case "$BIN/" in */./*|*/../*|*//*) BIN= ;; /*) [ -d "$BIN" ] || BIN
 . "$BIN/fleet-lib.sh"
 
 G="$FLEET_C/global"
+# Ask the hub to gzip the list (2026-12-20, cost cut): a 200 is ~840 KB of JSON,
+# ~147 KB gzipped (the hub compresses JSON >= 1 KB when asked, json_gzip.go) —
+# ~5.6 GB/day of accelerator egress. Only a curl built with zlib is asked
+# (`--compressed` errors on one without), probed once per loop process.
+CURL_Z=''; case "$(curl -V 2>/dev/null)" in *libz*) CURL_Z=1 ;; esac
 EVERY="${FLEET_HUB_SESSIONS_EVERY:-10}"; case "$EVERY" in ''|*[!0-9]*|0) EVERY=10 ;; esac
 WATCHED_EVERY="${FLEET_HUB_SESSIONS_WATCHED_EVERY:-2}"; case "$WATCHED_EVERY" in ''|*[!0-9]*|0) WATCHED_EVERY=2 ;; esac
 # No real list request: events wake the loop; 60s is only discovery/fallback.
@@ -532,7 +537,7 @@ curl_sessions() {
   local out="$1" etag="$2" hdr code max=8 _k _v _r; shift 2
   tmpf hdr hubsess.hdr || return 1
   [ "$LP_SENT" = 1 ] && max=$(( WAIT + 5 ))
-  set -- -sS -m "$max" -o "$out" -D "$hdr" -w '%{http_code}' "$@"
+  set -- -sS ${CURL_Z:+--compressed} -m "$max" -o "$out" -D "$hdr" -w '%{http_code}' "$@"
   [ -n "$etag" ] && set -- "$@" -H "If-None-Match: $etag"
   if [ -n "$AUTH_TOK" ]; then
     # the bearer rides curl's config on stdin (a builtin printf): never an argv
@@ -1474,7 +1479,7 @@ fetch_summary_cert() {
   body=$(python3 -c 'import json, sys; print(json.dumps({"cert": sys.argv[1], "sig": sys.argv[2], "ts": int(sys.argv[3])}))' \
          "$cert" "$sig" "$ts") || return 1
   tmpf SUMJ hubsummary.json || return 1
-  code=$(curl -sS -m 8 -o "$SUMJ" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  code=$(curl -sS ${CURL_Z:+--compressed} -m 8 -o "$SUMJ" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
          --data-binary "$body" "$url/v1/fleet/summary" 2>/dev/null)
   case "$code" in
     200)         SUMRC=0 ;;
@@ -1491,7 +1496,7 @@ fetch_summary_node() {
   SUMRC=1
   tmpf SUMJ hubsummary.json || return 1
   code=$(printf 'header = "Authorization: Bearer %s"\n' "$NTOK" |
-         curl -K - -sS -m 8 -o "$SUMJ" -w '%{http_code}' "${NURL:-$url}/v1/fleet/summary" 2>/dev/null)
+         curl -K - -sS ${CURL_Z:+--compressed} -m 8 -o "$SUMJ" -w '%{http_code}' "${NURL:-$url}/v1/fleet/summary" 2>/dev/null)
   case "$code" in
     200)         SUMRC=0 ;;
     401|403|404) SUMRC=4; now_s; printf '%s\n' "$NOW" > "$G/hubsess.nodetok.refused" 2>/dev/null ;;

@@ -25,7 +25,8 @@
 #   H. node token + 401  — against a 127.0.0.1 hub: the node token from node.env
 #      goes out first, as a bearer; refused, the round records
 #      global/hub_auth_fail (`hub-sessions`), and the next round that stands
-#      clears it; the token never appears in curl's argv
+#      clears it; the token never appears in curl's argv; a curl with zlib asks
+#      for gzip (--compressed) and the hub's gzipped 200 lands as rows
 #   I. doctor            — a cache older than FLEET_HUB_SESSIONS_FAIL_SECS is a
 #      `hub-sessions` FAIL; a reader refused past FLEET_HUB_AUTH_FAIL_SECS is a
 #      `hubauth` FAIL (younger: WARN)
@@ -238,8 +239,12 @@ rm -f "$WORK/cmd.sh" "$G/hubsess.backoff"
 
 # --- H: the node token first, and a refusal on record --------------------------------
 cat > "$WORK/hub.py" <<'PY'
-import http.server, os, sys
+import gzip, http.server, os, sys
 work = sys.argv[1]
+ROW = (b'{"machines": ["mac-b"], "sessions": [{"worker_id": "11111111-1111-4111-8111-111111111111/issue-7",'
+       b' "machine_name": "mac-b", "os_user": "nodelogin", "availability": "online",'
+       b' "worker": {"issue": 7, "repo": "acme/app", "state": "done", "agent": "claude", "name": "gz-row", "needs": ""}}],'
+       b' "nodes": [{"machine_name": "mac-b", "availability": "online", "sessions": 1}], "per_account": []}')
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def answer(self):
@@ -247,9 +252,17 @@ class H(http.server.BaseHTTPRequestHandler):
         with open(os.path.join(work, "hub.auth"), "a") as f:
             f.write(self.path + " " + auth + "\n")
         ok = os.path.exists(os.path.join(work, "hub.open")) and auth == "Bearer node-tok-2630"
-        body = b'{"machines": [], "sessions": [], "nodes": [], "per_account": []}' if ok else b'{"error":"a viewer token is required"}'
+        body = ROW if ok else b'{"error":"a viewer token is required"}'
+        # like the hub's json_gzip.go: gzip when the client says it takes it
+        gz = ok and "gzip" in self.headers.get("Accept-Encoding", "")
+        if gz:
+            body = gzip.compress(body)
+            open(os.path.join(work, "hub.gzipped"), "a").write(self.path + "\n")
         self.send_response(200 if ok else 401)
         self.send_header("Content-Type", "application/json")
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -281,6 +294,17 @@ CHECKS=$((CHECKS+1)); grep -q 'node-tok-2630' "$WORK/curl.argv" && st_fail "H: t
 env -u FLEET_HUB_SESSIONS_CMD CCQUOTA_HUB_URL="http://127.0.0.1:$(cat "$WORK/hub.port")" FLEET_CERT="$WORK/no-cert" HOME="$WORK" \
   FLEET_HUB_SESSIONS_NODE_REFUSED_TTL=0 bash "$HUBS" --refresh >/dev/null 2>&1
 CHECKS=$((CHECKS+1)); [ ! -s "$G/hub_auth_fail" ] || st_fail "H: the round that stood must clear hub-sessions from hub_auth_fail" "$(cat "$G/hub_auth_fail")"
+# gzip (2026-12-20, cost cut): the request asks for it, the hub's gzipped 200 is
+# decoded and its row lands in remote_<fleet> — only when this curl has zlib
+CHECKS=$((CHECKS+1))
+if curl -V 2>/dev/null | grep -q libz; then
+  grep -q -- '--compressed' "$WORK/curl.argv" || st_fail "H: the fleet_sessions request must ask for gzip (--compressed)" "$(cat "$WORK/curl.argv")"
+  CHECKS=$((CHECKS+1)); [ -s "$WORK/hub.gzipped" ] || st_fail "H: the hub never answered gzipped (no Accept-Encoding: gzip)"
+  CHECKS=$((CHECKS+1)); grep -q 'gz-row' "$G/remote_$S" 2>/dev/null \
+    || st_fail "H: the gzipped 200's row did not land in remote_$S" "$(cat "$G/remote_$S" 2>/dev/null)"
+else
+  grep -q -- '--compressed' "$WORK/curl.argv" && st_fail "H: a curl without zlib must not be asked for --compressed"
+fi
 kill "$HUBPID" 2>/dev/null; HUBPID=''
 rm -f "$WORK/bin/curl" "$WORK/conf/node.env"
 
