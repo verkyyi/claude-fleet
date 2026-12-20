@@ -2249,9 +2249,6 @@ TASK_RETRIES_MAX = 10
 TASK_RUNS_KEEP = 60
 TASK_RC = {10: "bad setup (no prompt / spawner / fleet)", 11: "the session did not open",
            12: "timed out waiting for the session", 13: "the session finished without its output"}
-# a managed attempt the hub answered «not yet» (429) before admitting it: waiting
-# like 75, but nothing of it runs anywhere — a run-now may take its place
-TASK_RC_DEFERRED = 73
 
 
 def task_clock():
@@ -2431,9 +2428,6 @@ def task_entry(paths, svc, ident, day, attempt, manual=None, slot_t=None):
     if svc.get("managed_schedule"):
         e["FLEET_MANAGED_SCHEDULE"] = json.dumps(svc["managed_schedule"])
         e["FLEET_MANAGED_SLOT"] = str(manual) if manual else str(int(slot_t or 0))
-        # the runner's exit for a 429 at admission (an attempt the hub never took):
-        # told apart from 75 so a run-now need not queue behind it (end_agent)
-        e["FLEET_SCHEDULE_DEFER_RC"] = str(TASK_RC_DEFERRED)
         import hashlib
         win = "schedule-" + hashlib.sha256((svc["managed_schedule"]["id"] + ":" + e["FLEET_MANAGED_SLOT"] + ":" + str(attempt)).encode()).hexdigest()[:24]
         e["FLEET_TASK_WINDOW"] = win
@@ -3483,14 +3477,13 @@ class Supervisor(object):
                 self.reap_agent(key, ts, svc, t)
                 if key in self.agent_running:
                     continue
-            req = os.path.join(self.p.logins, login, "run", name)
-            if svc.get("managed_schedule") and ts.get("managed_snapshot") and ts.get("state") in ("waiting", "interrupted") \
-                    and not self.deferred_gives_way(ts, svc, req, clk):
+            if svc.get("managed_schedule") and ts.get("managed_snapshot") and ts.get("state") in ("waiting", "interrupted"):
                 if t >= (ts.get("next_try") or 0):
                     ident = account_ident(login)
                     if ident is not None:
                         self.start_agent(key, ts, ts["managed_snapshot"], ident, t)
                 continue  # settle the admitted attempt before consuming another request
+            req = os.path.join(self.p.logins, login, "run", name)
             want = os.path.exists(req)
             request = read_json(req, {}) if want else {}
             if want:
@@ -3540,28 +3533,8 @@ class Supervisor(object):
             del rows[key]
             self.dirty = True
 
-    @staticmethod
-    def deferred_gives_way(ts, svc, req, clk):
-        """A scheduled attempt the hub refused to admit (429, `deferred`) holds
-        nothing anywhere, so it does not hold the queue either: a run-now asked
-        meanwhile goes first, and so does the schedule's next slot once due — the
-        refused slot is then not tried again. A run-now that was refused keeps its
-        place (its run id is the hub's, never dropped)."""
-        if not ts.get("deferred") or ts.get("state") != "waiting" or ts.get("manual"):
-            return False
-        if os.path.exists(req):
-            return True
-        try:
-            return task_slot(svc["schedule"], clk, -1)[0] > (ts.get("slot_t") or 0)
-        except (ValueError, KeyError, TypeError):
-            return False
-
     def new_slot(self, ts, slot_t, day, manual):
-        if ts.get("deferred") and ts.get("state") == "waiting":
-            self.log("task: slot %s (never admitted — %s) gives way to %s"
-                     % (ts.get("manual") or ts.get("slot_t") or ts.get("slot"), ts.get("last_error"), manual or slot_t))
         ts.pop("managed_snapshot", None)
-        ts.pop("deferred", None)
         ts.update(slot_t=slot_t, slot=day, attempt=1, manual=manual, next_try=None)
         self.dirty = True
 
@@ -3641,12 +3614,6 @@ class Supervisor(object):
             ts["attempt"] = max(ts.get("attempt") or 1, svc.get("retries", 2) + 1)
             why = "admission refused for slot %s (exit 74) — the hub has no such run, or the schedule changed" % (
                 ts.get("manual") or ts.get("slot_t") or ts.get("slot"))
-        if rc == TASK_RC_DEFERRED and svc.get("managed_schedule"):
-            ts.update(state="waiting", deferred=True, last_error="waiting for admission — the hub said not yet (429)",
-                      next_try=t + 60, pid=None)
-            self.dirty = True
-            return
-        ts.pop("deferred", None)
         if rc == 75 and svc.get("managed_schedule"):
             ts.update(state="waiting", last_error="waiting for admission or result acknowledgement", next_try=t + 60, pid=None)
             self.dirty = True

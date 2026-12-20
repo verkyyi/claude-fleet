@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,36 +14,6 @@ import (
 
 var ErrScheduleConflict = errors.New("schedule changed; reload before editing")
 var ErrScheduleLimit = errors.New("schedule limit reached")
-
-// The reasons admission refuses a run with ErrScheduleLimit. All four once
-// answered the same words, so a deferred run could not say which held it.
-const (
-	ScheduleLimitRunning  = "running"  // this schedule already has a run going
-	ScheduleLimitParallel = "parallel" // the owner's runs at once are all taken
-	ScheduleLimitDaily    = "daily"    // the owner's starts for the day are spent
-	ScheduleLimitInterval = "interval" // less than an hour since the last scheduled slot
-	ScheduleLimitAttempts = "attempts" // an attempt past the retries a slot has
-	ScheduleLimitTasks    = "tasks"    // registering it would pass the task / daily-slot limit
-)
-
-// ScheduleLimitError is ErrScheduleLimit with the reason: errors.Is(e,
-// ErrScheduleLimit) still holds and Error() is still the same words, so a caller
-// that only knows the old error reads it as before.
-type ScheduleLimitError struct{ Reason string }
-
-func (e *ScheduleLimitError) Error() string        { return ErrScheduleLimit.Error() }
-func (e *ScheduleLimitError) Is(target error) bool { return target == ErrScheduleLimit }
-
-func scheduleLimit(reason string) error { return &ScheduleLimitError{Reason: reason} }
-
-// ScheduleLimitReason is the reason e carries, "" when it carries none.
-func ScheduleLimitReason(e error) string {
-	var le *ScheduleLimitError
-	if errors.As(e, &le) {
-		return le.Reason
-	}
-	return ""
-}
 
 type Schedule struct {
 	Spec      schedule.Spec   `json:"spec"`
@@ -166,7 +135,7 @@ func (s *Store) SaveScheduleWithin(lim ScheduleLimits, owner, key, request strin
 		slots = 0
 	}
 	if !next.Spec.Deleted && (count >= lim.Tasks || total+slots > lim.DailySlots) {
-		return Schedule{}, scheduleLimit(ScheduleLimitTasks)
+		return Schedule{}, ErrScheduleLimit
 	}
 	raw, _ := json.Marshal(next.Spec)
 	deleted := 0
@@ -326,7 +295,7 @@ func (s *Store) AdmitScheduleWithin(lim ScheduleLimits, owner, endpoint, id, slo
 		return ScheduleRun{}, ErrScheduleConflict
 	}
 	if attempt < 1 || attempt > 3 {
-		return ScheduleRun{}, scheduleLimit(ScheduleLimitAttempts)
+		return ScheduleRun{}, ErrScheduleLimit
 	}
 	if manual {
 		var one int
@@ -349,17 +318,17 @@ func (s *Store) AdmitScheduleWithin(lim ScheduleLimits, owner, endpoint, id, slo
 	if e != nil {
 		return ScheduleRun{}, e
 	}
-	switch {
-	case same > 0:
-		return ScheduleRun{}, scheduleLimit(ScheduleLimitRunning)
-	case running >= lim.MaxRunning():
-		return ScheduleRun{}, scheduleLimit(ScheduleLimitParallel)
-	case count >= lim.DailyStarts:
-		return ScheduleRun{}, scheduleLimit(ScheduleLimitDaily)
+	if same > 0 || running >= lim.MaxRunning() || count >= lim.DailyStarts {
+		return ScheduleRun{}, ErrScheduleLimit
 	}
 	if attempt == 1 && !manual {
-		if e = scheduleIntervalHeld(tx, id, slot, now); e != nil {
+		var last int64
+		e = tx.QueryRow(`SELECT COALESCE(MAX(started),0) FROM fleet_schedule_runs WHERE schedule_id=? AND attempt=1`, id).Scan(&last)
+		if e != nil {
 			return ScheduleRun{}, e
+		}
+		if last > 0 && now.Unix()-last < 3600 {
+			return ScheduleRun{}, ErrScheduleLimit
 		}
 	}
 	// Same UUID5 as fleet_schedule_run.py; admission persists it before launch.
@@ -385,54 +354,6 @@ func (s *Store) AdmitScheduleWithin(lim ScheduleLimits, owner, endpoint, id, slo
 	}
 	return s.ScheduleRun(owner, rid)
 }
-
-// scheduleIntervalHeld is the hourly minimum between a schedule's scheduled
-// runs. A run-now (a manual-… slot) is not one of them: it neither counts
-// toward the minimum nor is held by it. A scheduled slot is the occurrence's
-// epoch (the node's slot_t, already held to the cron by schedule.DueSlot), and
-// two adjacent occurrences are measured by when each was DUE — never by when
-// one started — so a slot that started late (held by a running run, say) does
-// not push every later slot back by the same delay. A slot that is not an
-// epoch (an older node) keeps the old measure: the last scheduled start.
-func scheduleIntervalHeld(tx *sql.Tx, id, slot string, now time.Time) error {
-	if due, err := strconv.ParseInt(slot, 10, 64); err == nil && due > 0 {
-		// the slots are read and parsed here, not CAST in SQL: SQLite and
-		// Postgres agree on LIKE, not on GLOB or a failed cast
-		rows, e := tx.Query(`SELECT slot FROM fleet_schedule_runs WHERE schedule_id=? AND attempt=1 AND slot NOT LIKE 'manual-%'`, id)
-		if e != nil {
-			return e
-		}
-		var last int64
-		for rows.Next() {
-			var v string
-			if e = rows.Scan(&v); e != nil {
-				rows.Close()
-				return e
-			}
-			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > last {
-				last = n
-			}
-		}
-		rows.Close()
-		if e = rows.Err(); e != nil {
-			return e
-		}
-		if last > 0 && due-last < 3600 {
-			return scheduleLimit(ScheduleLimitInterval)
-		}
-		return nil
-	}
-	var last int64
-	e := tx.QueryRow(`SELECT COALESCE(MAX(started),0) FROM fleet_schedule_runs WHERE schedule_id=? AND attempt=1 AND slot NOT LIKE 'manual-%'`, id).Scan(&last)
-	if e != nil {
-		return e
-	}
-	if last > 0 && now.Unix()-last < 3600 {
-		return scheduleLimit(ScheduleLimitInterval)
-	}
-	return nil
-}
-
 func (s *Store) FinishSchedule(owner, endpoint, id, state, summary, why, session string, now time.Time) (ScheduleRun, error) {
 	if state != "succeeded" && state != "failed" {
 		return ScheduleRun{}, ErrScheduleConflict

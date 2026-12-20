@@ -25,25 +25,10 @@ from fleet_node_http import call, Unreachable
 class AdmissionCancelled(Exception):
     pass
 
-class AdmissionDeferred(Unreachable):
-    """The hub said not yet (429) to an attempt it never admitted: nothing of this
-    attempt runs anywhere, so a run-now waiting behind it may go first."""
-
-# The exit for AdmissionDeferred when the daemon asks for it (it sets this in the
-# attempt's environment); an older daemon gets 75 as before.
-DEFER_RC=os.environ.get('FLEET_SCHEDULE_DEFER_RC') or ''
-
-def refused_reason(raw):
-    """The 429's reason (running · parallel · daily · interval · budget · …), '' from an older hub."""
-    try:return str((json.loads(raw) or {}).get('reason') or '')[:40]
-    except (ValueError,AttributeError):return ''
 
 def http(path,body):
     status,raw=call('POST','/v1/node/schedules/'+path,body)
     if path=='admit' and status in (400,403,404,409): raise AdmissionCancelled('hub answered %s: %s'%(status,raw[:200]))
-    if path=='admit' and status==429:
-        why=refused_reason(raw)
-        raise AdmissionDeferred('schedule request refused (429%s): %s'%(', reason '+why if why else '',raw[:300]))
     if status!=200: raise Unreachable('schedule request refused (%s): %s'%(status,raw[:300]))
     return json.loads(raw)
 
@@ -348,8 +333,5 @@ if __name__=='__main__':
         # said in the task's log: a 0-byte log hid weeks of refused slots (task S9F7)
         print('schedule: admission refused — %s (slot %s)'%(e,os.environ.get('FLEET_MANAGED_SLOT','')),file=sys.stderr)
         sys.exit(74)
-    except AdmissionDeferred as e:
-        print('schedule: deferred — %s (slot %s)'%(e,os.environ.get('FLEET_MANAGED_SLOT','')),file=sys.stderr)
-        sys.exit(int(DEFER_RC) if DEFER_RC.isdigit() else 75)
     except (Unreachable,OSError,ValueError,subprocess.SubprocessError) as e:
         print('schedule: deferred — '+str(e),file=sys.stderr);sys.exit(75)
