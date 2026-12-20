@@ -196,6 +196,8 @@ case "$1" in -L) printf '        Valid: forever\n' ;; -Y) cat >/dev/null; printf
 EOF
 cat > "$CB/curl" <<EOF
 #!/bin/sh
+# the zlib probe (fleet-hub-sessions.sh curl_z) is not a request
+[ "\$1" = -V ] && { printf 'curl 0 (fake)\nFeatures: libz\n'; exit 0; }
 out=''; url=''; auth=''; prev=''
 for a in "\$@"; do
   [ "\$prev" = -o ] && out=\$a

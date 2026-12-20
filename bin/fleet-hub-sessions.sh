@@ -192,8 +192,14 @@ G="$FLEET_C/global"
 # Ask the hub to gzip the list (2026-12-20, cost cut): a 200 is ~840 KB of JSON,
 # ~147 KB gzipped (the hub compresses JSON >= 1 KB when asked, json_gzip.go) —
 # ~5.6 GB/day of accelerator egress. Only a curl built with zlib is asked
-# (`--compressed` errors on one without), probed once per loop process.
-CURL_Z=''; case "$(curl -V 2>/dev/null)" in *libz*) CURL_Z=1 ;; esac
+# (`--compressed` errors on one without), probed once per process and only
+# right before the first real request (curl_z) — a run that asks nothing forks none.
+CURL_Z='' CURL_Z_ASKED=''
+curl_z() {
+  [ -n "$CURL_Z_ASKED" ] && return 0
+  CURL_Z_ASKED=1
+  case "$(curl -V 2>/dev/null)" in *libz*) CURL_Z=1 ;; esac
+}
 EVERY="${FLEET_HUB_SESSIONS_EVERY:-10}"; case "$EVERY" in ''|*[!0-9]*|0) EVERY=10 ;; esac
 WATCHED_EVERY="${FLEET_HUB_SESSIONS_WATCHED_EVERY:-2}"; case "$WATCHED_EVERY" in ''|*[!0-9]*|0) WATCHED_EVERY=2 ;; esac
 # No real list request: events wake the loop; 60s is only discovery/fallback.
@@ -536,6 +542,7 @@ identity() {
 curl_sessions() {
   local out="$1" etag="$2" hdr code max=8 _k _v _r; shift 2
   tmpf hdr hubsess.hdr || return 1
+  curl_z
   [ "$LP_SENT" = 1 ] && max=$(( WAIT + 5 ))
   set -- -sS ${CURL_Z:+--compressed} -m "$max" -o "$out" -D "$hdr" -w '%{http_code}' "$@"
   [ -n "$etag" ] && set -- "$@" -H "If-None-Match: $etag"
@@ -1479,6 +1486,7 @@ fetch_summary_cert() {
   body=$(python3 -c 'import json, sys; print(json.dumps({"cert": sys.argv[1], "sig": sys.argv[2], "ts": int(sys.argv[3])}))' \
          "$cert" "$sig" "$ts") || return 1
   tmpf SUMJ hubsummary.json || return 1
+  curl_z
   code=$(curl -sS ${CURL_Z:+--compressed} -m 8 -o "$SUMJ" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
          --data-binary "$body" "$url/v1/fleet/summary" 2>/dev/null)
   case "$code" in
@@ -1495,6 +1503,7 @@ fetch_summary_node() {
   if [ -n "$SUMRC" ]; then return "$SUMRC"; fi
   SUMRC=1
   tmpf SUMJ hubsummary.json || return 1
+  curl_z
   code=$(printf 'header = "Authorization: Bearer %s"\n' "$NTOK" |
          curl -K - -sS ${CURL_Z:+--compressed} -m 8 -o "$SUMJ" -w '%{http_code}' "${NURL:-$url}/v1/fleet/summary" 2>/dev/null)
   case "$code" in
