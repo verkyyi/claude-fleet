@@ -396,9 +396,25 @@ func (s *Store) AdmitScheduleWithin(lim ScheduleLimits, owner, endpoint, id, slo
 // epoch (an older node) keeps the old measure: the last scheduled start.
 func scheduleIntervalHeld(tx *sql.Tx, id, slot string, now time.Time) error {
 	if due, err := strconv.ParseInt(slot, 10, 64); err == nil && due > 0 {
-		var last int64
-		e := tx.QueryRow(`SELECT COALESCE(MAX(CAST(slot AS INTEGER)),0) FROM fleet_schedule_runs WHERE schedule_id=? AND attempt=1 AND slot GLOB '[1-9]*' AND slot NOT GLOB '*[^0-9]*'`, id).Scan(&last)
+		// the slots are read and parsed here, not CAST in SQL: SQLite and
+		// Postgres agree on LIKE, not on GLOB or a failed cast
+		rows, e := tx.Query(`SELECT slot FROM fleet_schedule_runs WHERE schedule_id=? AND attempt=1 AND slot NOT LIKE 'manual-%'`, id)
 		if e != nil {
+			return e
+		}
+		var last int64
+		for rows.Next() {
+			var v string
+			if e = rows.Scan(&v); e != nil {
+				rows.Close()
+				return e
+			}
+			if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > last {
+				last = n
+			}
+		}
+		rows.Close()
+		if e = rows.Err(); e != nil {
 			return e
 		}
 		if last > 0 && due-last < 3600 {
