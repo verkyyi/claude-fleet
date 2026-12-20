@@ -56,11 +56,25 @@ func scheduleError(w http.ResponseWriter, e error) {
 		status = 404
 	case errors.Is(e, store.ErrScheduleLimit):
 		status = 429
+		if why := store.ScheduleLimitReason(e); why != "" {
+			// the same words as ever, plus which limit held it (running ·
+			// parallel · daily · interval · …): an older reader ignores the key
+			writeJSON(w, status, map[string]string{"error": e.Error(), "reason": why})
+			return
+		}
 	case errors.Is(e, store.ErrScheduleConflict):
 		status = 409
 	}
 	httpError(w, status, e.Error())
 }
+
+// scheduleDeferred is a 429 at admission that is not the store's limit — the
+// person's budget, the member's sessions, the owner's work line — with the
+// reason the node's log names.
+func scheduleDeferred(w http.ResponseWriter, reason, msg string) {
+	writeJSON(w, 429, map[string]string{"error": msg, "reason": reason})
+}
+
 func (s *Server) handleSchedules(w http.ResponseWriter, r *http.Request) {
 	owner := principalOf(r.Context())
 	if owner == "" {
@@ -801,17 +815,17 @@ func (s *Server) scheduleRunRequest(w http.ResponseWriter, r *http.Request, owne
 		}
 		if budget.Over {
 			s.scheduleRefused(row, in.Slot, budget, time.Now())
-			httpError(w, 429, budget.Message)
+			scheduleDeferred(w, "budget", budget.Message)
 			return
 		}
 		if err = s.checkMemberSessions(target, time.Now()); err != nil {
-			httpError(w, 429, err.Error())
+			scheduleDeferred(w, "sessions", err.Error())
 			return
 		}
 		// The owner's line for a working slot (claude-fleet#5795): a 429 makes
 		// the runner defer (exit 75) and ask again with the same run id.
 		if err = s.workGate(owner, workLineRef("schedule", rid), "schedule", row.Spec.ID, time.Now()); err != nil {
-			httpError(w, 429, err.Error())
+			scheduleDeferred(w, "work", err.Error())
 			return
 		}
 		run, e = s.Store.AdmitScheduleWithin(s.scheduleLimitsFor(owner), owner, ep.ID, in.ID, in.Slot, in.Revision, in.Attempt, in.Manual, time.Now())
