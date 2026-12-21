@@ -233,6 +233,48 @@ for _fc_a in "$@"; do
   _fc_prev="$_fc_a"
 done
 unset _fc_prev _fc_a
+# A resume keeps the conversation's OWN model (task: a parked session woke on
+# opus after its person had typed `/model fable`). A `/model` lives only in the
+# transcript, so on `--resume <sid>` the transcript's last model
+# (bin/fleet-transcript-model.py) replaces the fleet default — and the wrapper's
+# kept spawn policy too, which it marks FLEET_RESUME_MODEL_FOLLOW=1 (a park's
+# wake, the recovery page's ↵); a caller's own --model without that mark (a
+# migrate carrying a fallback) still wins. Same family as what this launch would
+# use ⇒ nothing changes (an alias or a [1m] stays as spelled); DeepSeek, no
+# transcript, or no model in it ⇒ byte for byte as before.
+_fc_follow="${FLEET_RESUME_MODEL_FOLLOW:-}"; unset FLEET_RESUME_MODEL_FOLLOW
+_fc_rsid=''; _fc_prev=''
+for _fc_a in "$@"; do
+  [ "$_fc_prev" = --resume ] && _fc_rsid="$_fc_a"
+  case "$_fc_a" in --resume=*) _fc_rsid="${_fc_a#--resume=}" ;; esac
+  _fc_prev="$_fc_a"
+done
+_fc_fam() { local s; s=$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]'); s=${s#claude-}; s=${s%%\[*}; printf '%s' "${s%%-*}"; }
+if [ -z "$_fc_ds" ] && [ -n "$_fc_rsid" ] && [ "${FLEET_RESUME_MODEL:-1}" != 0 ] \
+   && { [ -z "$_fc_caller_model" ] || [ "$_fc_follow" = 1 ]; }; then
+  _fc_pdir="${CLAUDE_PROJECTS_DIR:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects}"
+  _fc_tr="$_fc_pdir/$(printf '%s' "$PWD" | LC_ALL=C tr -c 'A-Za-z0-9' '-')/$_fc_rsid.jsonl"
+  if [ ! -f "$_fc_tr" ]; then
+    for _fc_a in "$_fc_pdir"/*/"$_fc_rsid.jsonl"; do [ -f "$_fc_a" ] && { _fc_tr="$_fc_a"; break; }; done
+  fi
+  _fc_tm=''
+  [ -f "$_fc_tr" ] && _fc_tm=$(python3 "$BIN/fleet-transcript-model.py" "$_fc_tr" 2>/dev/null)
+  if [ -n "$_fc_tm" ] && [ "$(_fc_fam "$_fc_tm")" != "$(_fc_fam "${_fc_caller_model:-${FLEET_MODEL:-}}")" ]; then
+    _fc_args=(); _fc_prev=''
+    for _fc_a in "$@"; do
+      if [ "$_fc_prev" = --model ]; then _fc_prev=''; continue; fi
+      _fc_prev="$_fc_a"
+      case "$_fc_a" in --model|--model=*) continue ;; esac
+      _fc_args+=("$_fc_a")
+    done
+    set -- ${_fc_args[@]+"${_fc_args[@]}"} --model "$_fc_tm"
+    _fc_caller_model="$_fc_tm"
+    [ -n "${TMUX_PANE:-}" ] && tmux set-option -w -t "$TMUX_PANE" @cc_model_resumed "$_fc_tm" 2>/dev/null || true
+  fi
+  unset _fc_pdir _fc_tr _fc_tm _fc_args
+fi
+unset _fc_follow _fc_rsid _fc_prev _fc_a
+unset -f _fc_fam
 if [ -n "$_fc_ds" ]; then
   : # a DeepSeek profile: the model rides ANTHROPIC_MODEL & co. (below), never --model
 elif [ -n "$_fc_caller_model" ]; then
