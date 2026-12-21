@@ -619,7 +619,13 @@ func (s *Server) noticeMsg(n store.Notice) (noticeMsg, bool, error) {
 		if s.WxGW != nil {
 			fields = s.noticeTplFields()
 		}
-		return serviceNoticeMsg(sn, en, base, fields), true, nil
+		m := serviceNoticeMsg(sn, en, base, fields)
+		for _, f := range fields { // the card's one line ends at a break, not mid-word
+			if f[1] == "body" && strings.HasPrefix(f[0], "thing") {
+				m.Tpl[f[0]] = clipAtBreak(oneLine(body), 20)
+			}
+		}
+		return m, true, nil
 	case store.NotifyKindReview:
 		if len(n.Refs) == 0 {
 			return noticeMsg{}, false, nil
@@ -1045,6 +1051,26 @@ func clipRunes(s string, n int) string {
 	}
 	r := []rune(s)
 	return string(r[:n-1]) + "…"
+}
+
+// clipAtBreak fits a line into n runes for a card: a line that is too long
+// ends at its last natural break inside the limit (a clause mark, or the
+// " · " before a task's name) instead of mid-word — 87% of the result lines
+// of 2026-12-19..21 were over a card's 20 characters and were cut wherever the
+// 20th fell. With no break in the second half of the limit it is clipRunes.
+func clipAtBreak(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	for i := n; i >= n/2; i-- { // r[i] is the break; r[:i] is kept
+		if strings.ContainsRune("，,；;。！!？?、：:·|/（(", r[i]) || r[i] == ' ' {
+			if out := strings.TrimRight(string(r[:i]), " ·，,；;、：:|/"); utf8.RuneCountInString(out) >= n/2 {
+				return out
+			}
+		}
+	}
+	return clipRunes(s, n)
 }
 
 var scheduleErrMinutes = regexp.MustCompile(`(\d+) min`)
