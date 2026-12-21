@@ -578,6 +578,85 @@
     "references": []
   },
   {
+    "name": "inline-client-audio",
+    "method": "POST",
+    "path": "/codex/responses",
+    "headers": {},
+    "body": {
+      "input": [
+        {
+          "type": "message",
+          "id": "local-audio",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_audio",
+              "audio_url": "data:audio/wav;base64,fixture"
+            }
+          ]
+        }
+      ]
+    },
+    "independent": true,
+    "unknown": false,
+    "references": []
+  },
+  {
+    "name": "tool-output-viewed-audio",
+    "method": "POST",
+    "path": "/codex/responses",
+    "headers": {},
+    "body": {
+      "input": [
+        {
+          "type": "custom_tool_call_output",
+          "call_id": "call_audio",
+          "output": [
+            {
+              "type": "input_text",
+              "text": "Viewed audio"
+            },
+            {
+              "type": "input_audio",
+              "audio_url": "data:audio/wav;base64,fixture"
+            }
+          ]
+        }
+      ]
+    },
+    "independent": false,
+    "unknown": false,
+    "references": [
+      {
+        "kind": "id",
+        "value": "call_audio"
+      }
+    ]
+  },
+  {
+    "name": "remote-audio-url-unknown",
+    "method": "POST",
+    "path": "/codex/responses",
+    "headers": {},
+    "body": {
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_audio",
+              "audio_url": "https://example.invalid/a.wav"
+            }
+          ]
+        }
+      ]
+    },
+    "independent": false,
+    "unknown": true,
+    "references": []
+  },
+  {
     "name": "client-message-reference-without-content",
     "method": "POST",
     "path": "/codex/responses",
