@@ -99,7 +99,7 @@ func codexImageReady(s *Server, principal string) (bool, string) {
 		verdict, reason, _ = s.cred().Preflight(credgate.Claims{Sub: principal, Machine: credgate.TaskRunnerMachine}, credgate.Codex)
 	}
 	if verdict != "ok" {
-		return false, "没有可用的 Codex 订阅：" + clip(reason, 160)
+		return false, "没有可用的 Codex 订阅：" + reason // whole: every account's refusal, never cut
 	}
 	return true, ""
 }
