@@ -489,6 +489,13 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		home, away = target, true
 	}
+	// fleet.chat.spread_people: a listed person's new Claude session goes to
+	// the least busy of their own logins; none available ⇒ the home below.
+	if ok && !away && asksClaude(openBody) && s.chatSpread(openSettings, person) {
+		if target, available := s.chatClaudeTarget(person); available && (target.Machine != home.Machine || target.Login != home.Login) {
+			home, away = target, true
+		}
+	}
 	if name == "file" && r.URL.Query().Get("worker") != "" {
 		if !ok {
 			home = store.EntryHome{}
