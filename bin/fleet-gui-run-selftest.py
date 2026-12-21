@@ -14,6 +14,9 @@ C. signals           — Ctrl+C on the caller reaches the command; the caller
 D. desktop appears   — a server started in Background (FLEET_TMUX_BACKGROUND=1),
                        then the domain appears: a pane of THAT server runs through
                        the bridge, and the server's pid never changed
+F. reachable      — `fleet gui-run` inside an agent session (bin/session-shim/fleet on
+                       the PATH bin/fleet-session-wrap.sh gives the agent); other words
+                       go to the login's own `fleet`
 E. real launchd      — macOS only: the same round trip through the real launchd,
                        into `user/<uid>` (a machine without a desktop has no gui/<uid>)
 """
@@ -229,6 +232,32 @@ class GuiRun(unittest.TestCase):
                 return
             time.sleep(.1)
         self.fail('%s never said %s: %r' % (path, word, path.read_text() if path.exists() else None))
+
+    def test_f_reachable_from_a_session(self):
+        """An agent session reaches it as `fleet gui-run` (bin/session-shim/fleet on
+        the PATH fleet-session-wrap.sh hands the agent) even where the login has no
+        `fleet` of its own; any other word goes to the `fleet` the PATH had."""
+        with tempfile.TemporaryDirectory(prefix='fgr.') as d:
+            f = Fake(d, '')
+            out = Path(d, 'out')
+            launch = Path(d, 'launch.sh')
+            launch.write_text('#!/bin/sh\n{ command -v fleet; fleet gui-run --check; echo "rc=$?"; fleet ls -x; echo "rc=$?"; } > %s 2>&1\n' % out)
+            launch.chmod(0o755)
+            other = Path(d, 'other')
+            other.mkdir()
+            (other / 'fleet').write_text('#!/bin/sh\necho "the login\'s fleet: $*"\nexit 3\n')
+            (other / 'fleet').chmod(0o755)
+            env = {k: v for k, v in f.env.items() if not k.startswith('TMUX')}
+            env.update(HOME=d, FLEET_CONF_DIR=d, FLEET_SKIP_GLOBAL_CONF='1', FLEET_WRAP_LAUNCH=str(launch), FLEET_MCP='0',
+                       PATH=str(Path(d, 'bin')) + ':' + str(other) + ':/usr/bin:/bin')
+            r = subprocess.run(['bash', str(BIN / 'fleet-session-wrap.sh')], env=env, stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = out.read_text().splitlines()
+            self.assertEqual(lines[0], str(BIN / 'session-shim' / 'fleet'))
+            self.assertEqual(lines[1:3], ['desktop: unavailable (gui/4242 does not exist)', 'rc=69'])
+            self.assertEqual(lines[3:5], ["the login's fleet: ls -x", 'rc=3'])
+            self.assertTrue(os.access(BIN / 'fleet', os.X_OK))   # the fallback with no other fleet
 
     @unittest.skipUnless(sys.platform == 'darwin' and shutil.which('launchctl'), 'macOS launchd only')
     def test_e_real_launchd(self):
