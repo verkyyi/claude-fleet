@@ -297,19 +297,6 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 							gap("content[].input_audio.key:" + k)
 						}
 					}
-				case "input_audio":
-					// Codex attaches a viewed audio file to the tool result
-					// inline (Q61H, 2026-12-20). Like input_image, only the
-					// client's own data: URL is self-contained.
-					u, ok := p["audio_url"].(string)
-					if !ok || !strings.HasPrefix(u, "data:") {
-						route.Unknown = true
-					}
-					for k := range p {
-						if !contains([]string{"type", "audio_url"}, k) {
-							route.Unknown = true
-						}
-					}
 				case "encrypted_content":
 					if typ != "agent_message" {
 						gap("content[].encrypted_content")
