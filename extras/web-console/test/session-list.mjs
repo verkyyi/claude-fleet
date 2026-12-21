@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { boardRows, nestedKids } from '../src/app/work.ts';
 import { pendingStartRef } from '../src/app/task-cancel.ts';
-import { activityLabel, lastActive, archivedRows, compactRows, descendants, foldedDup, fromRow, members, sessionTree, treeAt, treeContext, treeLines, urgentOf, headMeta, isTerminal, isUnread, listItem, listRows, listStatus, machineCount, needsAttention, matchRow, openFor, openLine, repliesDone, rowMeta, rowRef, rowState, clockOrDay, rowsSignal, scheduleLabel, scheduleLines, scheduleResult, scheduleRuns, searchRows, seenMark } from '../src/app/session-list.ts';
+import { activityLabel, lastActive, archivedRows, compactRows, listLayout, listPreferences, openerTitle, ownActivity, descendants, foldedDup, fromRow, members, sessionTree, treeAt, treeContext, treeLines, urgentOf, headMeta, isTerminal, isUnread, listItem, listRows, listStatus, machineCount, needsAttention, matchRow, openFor, openLine, repliesDone, rowMeta, rowRef, rowState, clockOrDay, rowsSignal, scheduleLabel, scheduleLines, scheduleResult, scheduleRuns, searchRows, seenMark } from '../src/app/session-list.ts';
 import { bellGroups, runFailed } from '../src/app/notices.ts';
 import { scheduleSeed } from '../src/app/new-session.ts';
 
@@ -528,6 +528,32 @@ console.log('session-list: bell OK');
   assert.deepEqual(ids(searchRows(dup, 'fix the')), ['src', 'd3', 'd1'], 'folded duplicates are found in activity order');
   assert.ok(!compactRows(dup.map((r) => r.id === 'd2' ? { ...r, board: { ...r.board, activity_at: nowS - 5 * 86400 } } : r), { now }).gone.some((r) => r.id === 'o'));
   assert.ok(page.includes('同名会话') && page.includes('Same-title sessions'), 'the detail pane lists the same-title sessions');
+
+  // the flat layout (session_list.layout = flat): nothing nests, each row by its
+  // own activity, each its own slot; duplicates still fold; the opener named
+  assert.deepEqual(listPreferences({ max_visible: 5, idle_hours: 0 }), { max_visible: 5, idle_hours: 0 }, 'never chosen: no layout written');
+  assert.deepEqual(listPreferences({ max_visible: 5, idle_hours: 0, layout: 'flat' }), { max_visible: 5, idle_hours: 0, layout: 'flat' });
+  assert.equal(listLayout(listPreferences({ layout: 'list' })), 'tree');
+  const flatPrefs = { max_visible: 10, idle_hours: 24, layout: 'flat' };
+  const fg = compactRows(ownActivity(rows), { now, preferences: flatPrefs });
+  assert.equal(fg.tree.up.size + fg.tree.kids.size, 0, 'flat: nothing nests');
+  assert.deepEqual(ids(fg.open), ['a2x', 'a2', 'b', 'a1', 'a'], 'flat: each row by its own activity, never its subtree');
+  assert.deepEqual(treeLines(fg.open, fg.tree).map((l) => [l.depth, l.kids]), fg.open.map(() => [0, 0]));
+  assert.deepEqual(ids(compactRows(ownActivity(rows), { now, preferences: { ...flatPrefs, max_visible: 5 } }).open), ['a2x', 'a2', 'b', 'a1', 'a']);
+  const many = [T('p', { activity_at: nowS - 1 }), ...Array.from({ length: 7 }, (_, i) => kid(`k${i}`, 'p', { activity_at: nowS - 2 - i }))];
+  const fm = compactRows(many, { now, preferences: { ...flatPrefs, max_visible: 5 } });
+  assert.deepEqual([ids(fm.open), ids(fm.gone)], [['p', 'k0', 'k1', 'k2', 'k3'], ['k4', 'k5', 'k6']], 'flat: each row its own slot, the rest in More');
+  assert.deepEqual(ids(compactRows(many, { now, preferences: { ...flatPrefs, max_visible: 5, layout: 'tree' } }).open), ['p'], 'tree: one root');
+  const fd = compactRows(dup, { now, preferences: flatPrefs });
+  assert.deepEqual(ids(members(fd.tree, dup[3])), ['d3', 'd2', 'd1'], 'flat: duplicates still fold');
+  assert.ok(!fd.open.some((r) => foldedDup(fd.tree, r)));
+  assert.equal(openerTitle(rows, { ...rows[2], board: { ...rows[2].board, from: 'a' } }), 't-a', 'no from_title: the opener row\'s title');
+  assert.equal(openerTitle(rows, { ...rows[2], board: { ...rows[2].board, from_title: '开它的' } }), '开它的', 'the hub\'s from_title first');
+  assert.equal(openerTitle([orphan], orphan), '老会话', 'an ended opener: the hub\'s from_title');
+  assert.equal(openerTitle(rows, rows[0]), '', 'nobody opened it');
+  assert.ok(src.includes('data-flat-from') && src.includes('← 来自'), 'flat rows name their opener');
+  // a schedule's runs stay in 定时任务 (scheduleLines never reads the tree)
+  assert.deepEqual(Object.keys(fg.sources).sort(), ['api', 'schedule']);
 
   // search: a hit under another names it — 父标题 › 子标题 — and a folded one is found
   assert.equal(treeContext(g.tree, rows[4]), 't-a2');

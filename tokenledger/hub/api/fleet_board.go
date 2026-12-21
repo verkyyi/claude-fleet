@@ -163,6 +163,10 @@ type BoardHistory struct {
 type SessionListPreferences struct {
 	MaxVisible int `json:"max_visible"`
 	IdleHours  int `json:"idle_hours"`
+	// Layout is "tree" (a session's own children nest under it) or "flat"
+	// (every session its own row, its opener named after the title). Absent =
+	// tree, and the board's bytes stay what they were.
+	Layout string `json:"layout,omitempty"`
 }
 
 type Board struct {
@@ -809,7 +813,8 @@ func (s *Server) buildBoard(owner string, live []FleetSession, now time.Time) (*
 			}
 			if json.Unmarshal([]byte(personal.Bundle), &data) == nil && data.SessionList != nil {
 				p := *data.SessionList
-				if (p.MaxVisible == 5 || p.MaxVisible == 10 || p.MaxVisible == 15) && (p.IdleHours == 0 || p.IdleHours == 12 || p.IdleHours == 24 || p.IdleHours == 72) {
+				if (p.MaxVisible == 5 || p.MaxVisible == 10 || p.MaxVisible == 15) && (p.IdleHours == 0 || p.IdleHours == 12 || p.IdleHours == 24 || p.IdleHours == 72) &&
+					(p.Layout == "" || p.Layout == "tree" || p.Layout == "flat") {
 					b.SessionList = p
 				}
 			}
@@ -817,6 +822,9 @@ func (s *Server) buildBoard(owner string, live []FleetSession, now time.Time) (*
 	}
 	// Preferences change the response even when no session moved.
 	b.Digest += fmt.Sprintf("-%d-%d", b.SessionList.MaxVisible, b.SessionList.IdleHours)
+	if b.SessionList.Layout != "" {
+		b.Digest += "-" + b.SessionList.Layout
+	}
 	return b, nil
 }
 

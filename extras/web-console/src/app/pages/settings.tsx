@@ -31,7 +31,7 @@ import { BindWeChatDialog, toastBound } from "../WeChatBind";
 import { Failed, PageHeader, ago } from "../parts";
 import { clearBrowserCache } from "../chat/local";
 
-import { listPreferences, type SessionListPreferences } from "../session-list";
+import { listLayout, listPreferences, type SessionListPreferences } from "../session-list";
 import { useWorkRows } from "../work-rows";
 
 declare const __PROTO__: boolean;
@@ -405,6 +405,16 @@ const SessionListSettings: FC = () => {
             <SelectContent>{[12, 24, 72, 0].map((n) => <SelectItem key={n} value={String(n)}>
               {n === 0 ? tr("关闭", "Off") : n === 72 ? tr("3 天", "3 days") : tr(`${n} 小时`, `${n} hours`)}
             </SelectItem>)}</SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center justify-between gap-3">
+          <Label htmlFor="list-layout">{tr("列表样式", "List style")}</Label>
+          <Select disabled={busy || !st.data} value={listLayout(prefs)} onValueChange={(v) => void save({ layout: v === "flat" ? "flat" : "tree" })}>
+            <SelectTrigger id="list-layout" className="w-32"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="tree">{tr("层级", "Nested")}</SelectItem>
+              <SelectItem value="flat">{tr("平铺", "Flat")}</SelectItem>
+            </SelectContent>
           </Select>
         </div>
       </>}

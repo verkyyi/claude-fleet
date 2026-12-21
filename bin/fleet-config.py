@@ -52,8 +52,10 @@ itself stays in fleet-agent-team.py, which it imports — no second set of rules
         the person's next request is refused「已达个人额度」(person_budget_exceeded);
         nobody else is touched. PERSON is a principal (gh:<id>) or a display
         name `people` prints.
-  session-list [5|10|15 0|12|24|72]
-        session list size and inactivity hours for web and terminal (0 = off).
+  session-list [5|10|15 0|12|24|72 [tree|flat]]
+        session list size, inactivity hours (0 = off) and layout — tree nests a
+        session's own children under it, flat gives each its own row — for web
+        and terminal.
   lang [zh|en|auto]
         your interface language (issue #3329, EPIC #3178 D7): zh / en is kept as
         your personal layer's `ui_lang` and wins over what any client's locale
@@ -470,15 +472,23 @@ def person_here(a):
 
 
 def session_list(a):
-    """fleet config session-list [5|10|15 0|12|24|72]; 0 disables age folding."""
+    """fleet config session-list [5|10|15 0|12|24|72 [tree|flat]]; 0 disables
+    age folding; tree nests a session's own children under it, flat gives each
+    its own row (left out: the layout already set stays)."""
     if not a.args:
         b = (T.read_json_quiet(T.PERSON_CACHE) or {}).get("bundle") or {}
         print(json.dumps(b.get("session_list") or {"max_visible": 10, "idle_hours": 24}))
         return 0
-    if len(a.args) != 2 or a.args[0] not in ("5", "10", "15") or a.args[1] not in ("0", "12", "24", "72"):
-        die("session-list 要展开数量 5/10/15 和收起小时数 0/12/24/72（0 关闭）")
+    if len(a.args) not in (2, 3) or a.args[0] not in ("5", "10", "15") or a.args[1] not in ("0", "12", "24", "72") or \
+            (len(a.args) == 3 and a.args[2] not in ("tree", "flat")):
+        die("session-list 要展开数量 5/10/15 和收起小时数 0/12/24/72（0 关闭），可再跟列表样式 tree（层级）或 flat（平铺）")
     prefs = dict(max_visible=int(a.args[0]), idle_hours=int(a.args[1]))
-    return put_personal(a, lambda b: b.update(session_list=prefs), a.note or "session list preferences", after=person_here)
+
+    def change(b):
+        old = b.get("session_list") if isinstance(b.get("session_list"), dict) else {}
+        layout = a.args[2] if len(a.args) == 3 else old.get("layout")
+        b["session_list"] = dict(prefs, layout=layout) if layout in ("tree", "flat") else prefs
+    return put_personal(a, change, a.note or "session list preferences", after=person_here)
 
 
 def lang(a):

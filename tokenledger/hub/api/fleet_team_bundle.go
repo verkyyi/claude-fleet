@@ -251,8 +251,16 @@ func validateBundle(raw json.RawMessage, personal bool) (string, error) {
 	}
 	if v, ok := all["session_list"]; ok {
 		prefs, valid := v.(map[string]any)
-		if !valid || len(prefs) != 2 {
-			return "", errors.New("bundle.session_list requires max_visible and idle_hours")
+		layout, hasLayout := prefs["layout"]
+		want := 2
+		if hasLayout {
+			want = 3
+		}
+		if !valid || len(prefs) != want {
+			return "", errors.New("bundle.session_list requires max_visible and idle_hours (and optionally layout)")
+		}
+		if l, _ := layout.(string); hasLayout && l != "tree" && l != "flat" {
+			return "", errors.New(`bundle.session_list: layout must be "tree" or "flat"`)
 		}
 		max, maxOK := prefs["max_visible"].(json.Number)
 		hours, hoursOK := prefs["idle_hours"].(json.Number)
