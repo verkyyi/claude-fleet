@@ -28,8 +28,9 @@ import (
 // The state is written into the task's page (a JSON block in its head, read
 // back with read_page) and mirrored on the run's delivery record, which is
 // what the next run reads; the page is read only when the hub's own runs are
-// gone (they are kept 30 days). Runs on a person's own machine are not shown
-// any of this: their prompt is put together there.
+// gone (they are kept 30 days). A run on a person's own machine is handed the
+// same words in its admit answer (tail) and appends them to its prompt there;
+// a node that reads no tail runs as before, and its result has no block.
 
 const (
 	taskMemoryMax = 4000
@@ -238,10 +239,18 @@ func runTrailerOf(text string) (string, runTrailer) {
 // taskStatePrompt is what a run of a standing task is told after its own
 // instructions: what it was asked to remember, what the person added, the
 // runs before, and the block it ends with. judge asks for the on-change verdict.
-func taskStatePrompt(st taskState, history []store.ScheduleRun, judge bool, loc *time.Location) string {
+//
+// own is a run on the person's own machine (the admit answer's tail,
+// fleet_schedules.go): its files are still there the next time, so it is not
+// told otherwise.
+func taskStatePrompt(st taskState, history []store.ScheduleRun, judge, own bool, loc *time.Location) string {
 	var b strings.Builder
 	stamp := func(at int64) string { return time.Unix(at, 0).In(loc).Format("01-02 15:04") }
-	b.WriteString("\n\n---\n（Tokenman 运行说明，用户看不到这一段）\n这个任务会反复运行，每次都在全新的环境里：上一次留在本机的文件、变量都不在了，不要指望它们。跨次要用的东西只有下面这些。\n")
+	if own {
+		b.WriteString("\n\n---\n（Tokenman 运行说明，用户看不到这一段）\n这个任务会反复运行。除了你自己留在这台电脑上的文件，上一次运行留给这一次的还有下面这些。\n")
+	} else {
+		b.WriteString("\n\n---\n（Tokenman 运行说明，用户看不到这一段）\n这个任务会反复运行，每次都在全新的环境里：上一次留在本机的文件、变量都不在了，不要指望它们。跨次要用的东西只有下面这些。\n")
+	}
 	b.WriteString("\n【记住】（上一次运行留给这一次的）\n<<<\n")
 	if st.Memory == "" {
 		b.WriteString("（还没有）")

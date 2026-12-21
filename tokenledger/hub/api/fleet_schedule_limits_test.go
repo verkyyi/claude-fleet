@@ -144,7 +144,23 @@ func TestScheduleLimitsOverridePerOwner(t *testing.T) {
 		t.Fatal("run limits", w31.Body.String(), err)
 	}
 	run, _ := h.srv.Store.ScheduleRun(pAlice, here.Spec.ID+"-manual-31-1")
-	_, _ = h.srv.Store.FinishSchedule(pAlice, ep.ID, run.ID, "succeeded", "done", "", "fid", now)
+	// a run on the person's own machine that ends with the closing block: the
+	// block is taken off its result, its line and verdict kept on the run
+	fin, _ := json.Marshal(map[string]string{"run_id": run.ID, "state": "succeeded", "session_id": "fid",
+		"summary": "新招呼 6 人\n\n[[TOKENMAN]]\n摘要: 新招呼 6 人，1 人已发两问\n变化: 无\n记住:\nr195\n[[/TOKENMAN]]"})
+	if w := node("POST", NodeSchedulesPath+"/finish", string(fin)); w.Code != 200 {
+		t.Fatal("finish", w.Code, w.Body.String())
+	}
+	done, _ := h.srv.Store.ScheduleRun(pAlice, run.ID)
+	var kept struct {
+		Brief   string    `json:"brief"`
+		Changed *bool     `json:"changed"`
+		State   taskState `json:"state"`
+	}
+	_ = json.Unmarshal(done.Delivery, &kept)
+	if done.Summary != "新招呼 6 人" || kept.Brief != "新招呼 6 人，1 人已发两问" || kept.Changed == nil || *kept.Changed || kept.State.Memory != "r195" {
+		t.Fatalf("own-machine finish: summary %q delivery %s", done.Summary, done.Delivery)
+	}
 	if w := admit("manual-32"); w.Code != 429 {
 		t.Fatal("32nd start", w.Code, w.Body.String())
 	}

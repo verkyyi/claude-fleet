@@ -152,6 +152,17 @@ def attempt_window(session,name,rec):
     if len(matches)>1:raise ValueError('ambiguous attempt session')
     return next(iter(matches),'')
 
+def tail_of(adm):
+    # the hub's words after the task's own (its state across runs, the closing
+    # block the hub takes off the result); an older hub sends none
+    t=adm.get('tail') if isinstance(adm,dict) else ''
+    return t if isinstance(t,str) and len(t)<=64000 else ''
+
+TRAILER=re.compile(r'\n*(?:```[^\n]*\n)?\[\[TOKENMAN\]\].*',re.S)
+def shown(summary):
+    # what this machine keeps as the session's result: without the closing block
+    return TRAILER.sub('',summary).rstrip() or summary
+
 def mark_over(fid,summary):
     """The run's own ID says its work is over (fleet-id.sh result, T680): the
     session never reports itself, so without this its window reads 'unreported'
@@ -267,7 +278,7 @@ def run():
             # --node local: the run opens on THIS machine, the one watching it — the hub's
             # auto placement once sent runs to another machine, where nothing saw them
             # (a false 'could not be confirmed') and they ran unstamped, in the main list
-            args=[str(spawn),'--node','local','--origin','hub','--source','schedule','--reap-origin','probe','--reap','done:15m','--print','--fid',rec['fid'],'--name',run_title(doc,ans['started'],attempt),'--prompt',os.environ['FLEET_TASK_PROMPT']]
+            args=[str(spawn),'--node','local','--origin','hub','--source','schedule','--reap-origin','probe','--reap','done:15m','--print','--fid',rec['fid'],'--name',run_title(doc,ans['started'],attempt),'--prompt',os.environ['FLEET_TASK_PROMPT']+tail_of(adm)]
             if doc.get('agent'):args+=['--agent',doc['agent']]
             # the model each run starts on (opus|sonnet|haiku, held by the hub's
             # allowlist and fleet_schedule.validate); none ⇒ the machine's default
@@ -337,7 +348,7 @@ def run():
         result={'run_id':ans['id'],'state':'succeeded' if summary else 'failed','summary':summary[:32000],
                 'error':why or ('' if summary else 'no final answer'),'session_id':rec.get('fid','')}
         rec['result']=result;atomic(local,rec)
-        if summary:mark_over(rec.get('fid',''),summary)
+        if summary:mark_over(rec.get('fid',''),shown(summary))
         http('finish',result)
         print('schedule: '+result['state']+' — '+(summary.splitlines()[-1][:160] if summary else result['error']))
         return 0 if summary else 13

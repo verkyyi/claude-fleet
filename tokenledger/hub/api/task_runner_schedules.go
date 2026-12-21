@@ -266,7 +266,7 @@ func (s *Server) runnerScheduleTask(row store.Schedule, run store.ScheduleRun, n
 	// the closing block (fleet_schedule_state.go)
 	if row.Spec.Profile == "" && (row.Spec.Notify == "change" || s.scheduleArtifactOn(row.Owner)) {
 		prompt += taskStatePrompt(s.scheduleState(row.Owner, row.Spec.ID), s.scheduleHistory(row.Owner, row.Spec.ID, run),
-			row.Spec.Notify == "change", scheduleLoc(row.Spec.Timezone))
+			row.Spec.Notify == "change", false, scheduleLoc(row.Spec.Timezone))
 	}
 	t, created, err := s.Store.CreateRunnerTask(store.RunnerTask{Runtime: row.Spec.Profile, Principal: row.Owner, Agent: agent, Model: row.Spec.Model,
 		Title: title, IdemKey: taskRunnerScheduleIdem + run.ID, Prompt: prompt, Site: site, Placed: placed, Engine: engine}, now)
@@ -325,18 +325,10 @@ func (s *Server) runnerSchedulesSettle(now time.Time) {
 		// draws its Markdown and the card its first line (fleet_schedule_artifact.go)
 		// an on-change task's run ends with its verdict: taken off, kept on the run
 		// (and, before the closing block, with a verdict line alone)
-		summary, tr := runTrailerOf(summary)
-		said := summary
-		summary, changed := pushVerdict(summary)
-		judged := state == "succeeded" && (summary != said || tr.Changed != nil)
-		if tr.Changed != nil {
-			changed = *tr.Changed
-		}
-		if state == "succeeded" && runSilent(summary) {
-			judged, changed = true, false
-			if strings.TrimSpace(summary) == "" {
-				summary = silentWords // (a succeeded run keeps words: the store's rule)
-			}
+		var tr runTrailer
+		judged, changed := false, false
+		if state == "succeeded" {
+			summary, tr, judged, changed = runSaid(summary)
 		}
 		ended, err := s.Store.FinishSchedule(run.Owner, taskRunnerEndpoint, run.ID, state, clipRunes(summary, 40000), clip(why, 2000), t.Ref(), now)
 		if err != nil {
@@ -391,4 +383,24 @@ func (s *Server) runnerScheduleRunNow(row store.Schedule, run string, now time.T
 func (s *Server) runnerSchedulesBound() bool {
 	rows, err := s.Store.SchedulesOn(taskRunnerEndpoint)
 	return err == nil && len(rows) > 0
+}
+
+// runSaid reads a succeeded run's answer: the result as shown (its closing
+// block and verdict line taken off), what the block said, and whether and how
+// the run judged «changed». A run with nothing left to show is a silent one.
+func runSaid(answer string) (shown string, tr runTrailer, judged, changed bool) {
+	shown, tr = runTrailerOf(answer)
+	said := shown
+	shown, changed = pushVerdict(shown)
+	judged = shown != said || tr.Changed != nil
+	if tr.Changed != nil {
+		changed = *tr.Changed
+	}
+	if runSilent(shown) {
+		judged, changed = true, false
+		if strings.TrimSpace(shown) == "" {
+			shown = silentWords // (a succeeded run keeps words: the store's rule)
+		}
+	}
+	return shown, tr, judged, changed
 }
