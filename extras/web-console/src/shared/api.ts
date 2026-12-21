@@ -30,6 +30,7 @@ export async function getJSONIf<T>(url: string, etag: string): Promise<{ body: T
 // the menu shows them, how they signed in, whether a sign-out has a cookie to clear.
 export type Me = {
   studio?: boolean;
+  materials?: boolean; // 快速物料台 is open to them (a member of fleet.materials.org)
   via?: string; role?: string; person?: string; name?: string; login?: string;
   pages?: string[]; entry?: boolean; can_logout?: boolean;
   logins?: { machine: string; login: string }[]; // the (machine, login) pairs that are theirs

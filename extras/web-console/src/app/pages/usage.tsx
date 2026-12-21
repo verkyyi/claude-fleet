@@ -37,7 +37,11 @@ type Item = {
 type Usage = {
   range: string; limit: Limit; trial?: Trial; today: number; today_prev: number; week: number; week_prev: number; total: number;
   days: Day[]; models: Model[]; work: { issue: Item[]; repo: Item[]; epic: Item[] }; since_first?: string;
+  materials?: Materials;
 };
+// 物料台's generations in the range (MeUsageMaterials, materials.go); absent = none
+type Materials = { today_images: number; limit_images: number; count: number; cost_usd: number;
+  by_model: { driver: string; model: string; kind: string; count: number; failed: number; cost_usd: number }[] };
 
 // The ranges ?range= takes on this page, the old page's three; no ?range= is 7d, the hub's default.
 const RANGES = [["today", tr("今天", "Today")], ["7d", tr("7 天", "7 days")], ["30d", tr("30 天", "30 days")]] as const;
@@ -386,10 +390,32 @@ export default function UsagePage() {
           </div>
         </>
       )}
+      {u?.materials ? <MaterialsCard m={u.materials} range={range} /> : null}
       <MySubsCard />
       <DaysCard days={two.data?.days ?? null} failed={two.failed} onRetry={two.reload} />
       {main.failed && !u ? null : <WhereCard u={u} range={range} setRange={(r) => set("range", r, "7d")} mode={mode} setMode={(m) => set("by", m, "model")}
         loading={main.loading} failed={main.failed} onRetry={main.reload} />}
     </div>
+  );
+}
+
+// 物料台: what this person generated in the range, by model, and what it cost.
+function MaterialsCard({ m, range }: { m: Materials; range: Range }) {
+  return (
+    <Card>
+      <CardContent className="flex flex-col gap-2 text-sm">
+        <div className="flex items-baseline justify-between">
+          <span className="font-medium">{tr("快速物料台", "Materials desk")}</span>
+          <span className="text-muted-foreground text-xs">{tr("今日图片", "Images today")} {m.today_images}/{m.limit_images}</span>
+        </div>
+        <div className="text-muted-foreground text-xs">{rangeWord(range)} · {m.count} {tr("件", "pieces")} · ${m.cost_usd.toFixed(3)}</div>
+        {m.by_model.map((b) => (
+          <div key={`${b.driver}/${b.model}/${b.kind}`} className="flex justify-between gap-2 font-mono text-xs">
+            <span className="truncate">{b.driver} · {b.model}</span>
+            <span>{b.count}{b.failed ? ` (+${b.failed} ${tr("失败", "failed")})` : ""} · ${b.cost_usd.toFixed(3)}</span>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
   );
 }

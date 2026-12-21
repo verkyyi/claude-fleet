@@ -60,6 +60,7 @@
 - [MANAGED-NODE.md](dev/MANAGED-NODE.md) · [MANAGED-LINUX.md](dev/MANAGED-LINUX.md) — 托管机器（macOS / Linux）
 - [DOOR-SIMPLIFY.md](dev/DOOR-SIMPLIFY.md) — 门简化方案（设计，待确认）
 - [TASK-RUNNER.md](dev/TASK-RUNNER.md) — 外部用户的任务交给共享执行器（不叫醒个人 pod）
+- [MATERIALS.md](dev/MATERIALS.md) — 快速物料台：一个组织的内部页面，场景包 + 三个出图模型 + 文案 + 按人记账
 - [TOKENMAN-RUNTIME.md](dev/TOKENMAN-RUNTIME.md) — 云端 Agent 运行配置、远程 MCP 授权、活页交付与灰度验收
 - [INTERNAL-HUB-M5.md](dev/INTERNAL-HUB-M5.md) — 云端入口只跑任务（CCQUOTA_PROFILE=task），对话搬回内网第二个入口的步骤
 - [HOST.md](dev/HOST.md) — 只跑会话的 Mac 怎么设

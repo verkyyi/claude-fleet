@@ -234,6 +234,7 @@ var routeAccess = map[string]string{
 	// 我的用量 in one answer (claude-fleet#3227): their limit, days, models
 	// and where it went, off pool_usage under their principal.
 	"/v1/me/usage":     accessUser,
+	"/v1/materials/":   accessUser,                           // the materials gate (org setting + person org) narrows it
 	MeTrialUpgradePath: accessUser,                           // 申请转正 (claude-fleet T796)
 	TmPlanPath:         accessUser, TmOrdersPath: accessUser, // Tokenman plans
 	TmNotifyPath: accessPublic, // WeChat Pay's notify: signed, checked in the handler

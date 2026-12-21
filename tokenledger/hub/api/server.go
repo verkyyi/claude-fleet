@@ -208,7 +208,13 @@ type Server struct {
 	// set them (task_runner_scale.go).
 	runnerScale runnerScaleBook
 	// RunnerBucket overrides fleet.task_runner.bucket (tests).
-	RunnerBucket     *objstore.Bucket
+	RunnerBucket *objstore.Bucket
+	// 物料台's seams (materials.go, tests): the environment its upstream keys
+	// are read from, the client its vendor calls use, and the copy step's
+	// model call. nil = os.Getenv, a 4-minute client, the credential proxy.
+	MaterialsEnv     func(string) string
+	MaterialsHTTP    *http.Client
+	MaterialsText    func(ctx context.Context, principal, engine, model, system, user string) (string, int64, int64, error)
 	podSleepActivity func(now time.Time) map[string]podActivity
 	podSleepDue      func(now time.Time) map[string]time.Time // nil = the schedules' next runs
 	// podChannelRunning keeps one pod channel pass at a time (fleet_pod_channel.go).
@@ -1151,6 +1157,9 @@ func (s *Server) routes() *routeMux {
 		// 我的用量 in one answer (claude-fleet#3227): the viewer's own limit,
 		// days, models and where it went — off pool_usage, never the pool.
 		mux.Handle("/v1/me/usage", s.viewerOnly(http.HandlerFunc(s.handleMeUsage)))
+		// 物料台 (materials.go): one organization's members only, each
+		// handler re-checking the gate; everyone else 403.
+		mux.Handle(MaterialsPathPrefix, s.viewerOnly(http.HandlerFunc(s.handleMaterials)))
 		// 申请转正 (claude-fleet T796): a trial member asks; the admin's 成员 list shows it.
 		mux.Handle(MeTrialUpgradePath, s.viewerOnly(http.HandlerFunc(s.handleMeTrialUpgrade)))
 		// Tokenman plans (tm_plan.go): the buyer's own; WeChat Pay's notify

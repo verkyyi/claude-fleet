@@ -17,7 +17,7 @@
 // the list, and a phone's /?about= (a link into the conversation) opens it too.
 import { lazy, useEffect, useRef, useState, type ComponentType } from "react";
 import { Navigate, useLocation } from "react-router";
-import { Bot, Gauge, Layers, MessageCircle, MonitorSmartphone, Plus, Settings, CircleUserRound, Wallet, type LucideIcon } from "lucide-react";
+import { Bot, Gauge, Layers, MessageCircle, MonitorSmartphone, Plus, Settings, CircleUserRound, Sparkles, Wallet, type LucideIcon } from "lucide-react";
 import { tr } from "@/shared/i18n";
 // the front page is in the first bundle: the conversation is the first screen
 import ChatPage, { ChatThread } from "./pages/chat";
@@ -100,6 +100,8 @@ export type PageDef = {
 
 export const PAGES: PageDef[] = [
   { id: "studio", path: "/studio", label: "增长运营 Agent", icon: Layers, page: lazy(() => import("./pages/studio")) },
+  // 快速物料台: one organization's members (me.materials; the hub 404s the page and the API for anyone else)
+  { id: "materials", path: "/materials", label: "快速物料台", icon: Sparkles, page: lazy(() => import("./pages/materials")) },
   { id: "schedules", path: "/schedules", label: tr("定时任务", "Schedules"), icon: Gauge, page: lazy(() => import("./pages/schedules")) },
   { id: "health", path: "/health", label: tr("服务健康", "Service health"), icon: Gauge, page: lazy(() => import("./pages/health")) },
   { id: "home", path: "/", label: tr("会话", "Sessions"), icon: Layers, page: Home },

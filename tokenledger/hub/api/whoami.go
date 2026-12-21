@@ -59,6 +59,9 @@ func sessionOf(ctx context.Context) *authz.Session {
 // Me is the body of /v1/me.
 type Me struct {
 	Studio bool `json:"studio,omitempty"`
+	// Materials says the 物料台 is open to this person (materials.go):
+	// a member of fleet.materials.org, signed in as themselves.
+	Materials bool `json:"materials,omitempty"`
 	// Via is the door: open | token | how a person signed in (github,
 	// email, wechat — store.IdentityKinds).
 	Via string `json:"via"`
@@ -114,7 +117,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusMethodNotAllowed, "GET only")
 		return
 	}
-	out := Me{Studio: s.studioAllowed(r), Via: doorOf(r.Context()), Role: roleOf(r.Context())}
+	out := Me{Studio: s.studioAllowed(r), Materials: s.materialsAllowed(r), Via: doorOf(r.Context()), Role: roleOf(r.Context())}
 	out.Pages = pagesFor(out.Role)
 	if s.Fleet && !memberRole(out.Role) && out.Role != "" {
 		// 发布列车 (claude-fleet#3870): the release ledger is the fleet module's.

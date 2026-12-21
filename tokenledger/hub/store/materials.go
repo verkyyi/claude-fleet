@@ -1,0 +1,257 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+// 快速物料台 (materials desk, phase 1): one row per generation — the
+// ledger by person and by organization (model, kind, cost) and the person's
+// history in one table. An image's bytes sit in the hub's own bucket (S3Key)
+// when one is set, else here (Content, base64, small images only): a
+// vendor's direct link expires, so it is never what a row keeps.
+const materialsSchema = `
+CREATE TABLE IF NOT EXISTS materials_generations (
+  id          TEXT PRIMARY KEY,
+  principal   TEXT NOT NULL,
+  org_id      TEXT NOT NULL DEFAULT '',
+  kind        TEXT NOT NULL,
+  pack        TEXT NOT NULL,
+  product     TEXT NOT NULL DEFAULT '',
+  topic       TEXT NOT NULL DEFAULT '',
+  driver      TEXT NOT NULL,
+  model       TEXT NOT NULL DEFAULT '',
+  state       TEXT NOT NULL,
+  error       TEXT NOT NULL DEFAULT '',
+  copy_json   TEXT NOT NULL DEFAULT '',
+  prompt      TEXT NOT NULL DEFAULT '',
+  width       INTEGER NOT NULL DEFAULT 0,
+  height      INTEGER NOT NULL DEFAULT 0,
+  mime        TEXT NOT NULL DEFAULT '',
+  size        INTEGER NOT NULL DEFAULT 0,
+  s3_key      TEXT NOT NULL DEFAULT '',
+  content     TEXT NOT NULL DEFAULT '',
+  cost_usd    REAL NOT NULL DEFAULT 0,
+  text_model  TEXT NOT NULL DEFAULT '',
+  text_in     INTEGER NOT NULL DEFAULT 0,
+  text_out    INTEGER NOT NULL DEFAULT 0,
+  created     TEXT NOT NULL,
+  finished    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS materials_generations_principal ON materials_generations(principal, created);
+CREATE INDEX IF NOT EXISTS materials_generations_org ON materials_generations(org_id, created);`
+
+// Materials kinds and states.
+const (
+	MaterialImage = "image"
+	MaterialVideo = "video"
+
+	MaterialRunning = "running"
+	MaterialDone    = "done"
+	MaterialFailed  = "failed"
+)
+
+// MaterialsWorkerPrefix names the worker on the model pass of a generation's
+// copy step: its tokens come back from pool_usage under the person.
+const MaterialsWorkerPrefix = "materials/"
+
+// ErrNoMaterial is an id that is not the person's, or not there.
+var ErrNoMaterial = errors.New("no such generation")
+
+// Material is one generation.
+type Material struct {
+	ID        string
+	Principal string
+	OrgID     string
+	Kind      string
+	Pack      string
+	Product   string
+	Topic     string
+	Driver    string
+	Model     string
+	State     string
+	Error     string
+	CopyJSON  string
+	Prompt    string
+	Width     int
+	Height    int
+	Mime      string
+	Size      int64
+	S3Key     string
+	Content   string // base64; "" when in S3, and in list reads
+	CostUSD   float64
+	TextModel string
+	TextIn    int64
+	TextOut   int64
+	Created   time.Time
+	Finished  *time.Time
+}
+
+func (s *Store) ensureMaterials() error {
+	_, err := s.write.Exec(s.d.ddl(materialsSchema))
+	return err
+}
+
+// AddMaterial records a generation as it starts (State running): the row
+// holds its place against the person's daily limit while it runs.
+func (s *Store) AddMaterial(m Material) error {
+	_, err := s.write.Exec(`INSERT INTO materials_generations (id, principal, org_id, kind, pack, product, topic,
+		driver, model, state, copy_json, prompt, width, height, text_model, created)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.Principal, m.OrgID, m.Kind, m.Pack, m.Product, m.Topic, m.Driver, m.Model, m.State,
+		m.CopyJSON, m.Prompt, m.Width, m.Height, m.TextModel, svcTime(m.Created))
+	return err
+}
+
+// SetMaterialCopy records the copy step's answer and its tokens.
+func (s *Store) SetMaterialCopy(id, copyJSON, prompt string, in, out int64) error {
+	_, err := s.write.Exec(`UPDATE materials_generations SET copy_json = ?, prompt = ?, text_in = ?, text_out = ?
+		WHERE id = ? AND state = ?`, copyJSON, prompt, in, out, id, MaterialRunning)
+	return err
+}
+
+// FinishMaterial ends a running generation: done with its image, or failed
+// with why. A row that is no longer running is left as it is.
+func (s *Store) FinishMaterial(m Material, now time.Time) error {
+	_, err := s.write.Exec(`UPDATE materials_generations SET state = ?, error = ?, model = ?, mime = ?, size = ?,
+		s3_key = ?, content = ?, cost_usd = ?, finished = ? WHERE id = ? AND state = ?`,
+		m.State, m.Error, m.Model, m.Mime, m.Size, m.S3Key, m.Content, m.CostUSD, svcTime(now), m.ID, MaterialRunning)
+	return err
+}
+
+// FailStaleMaterials fails every generation still running that started
+// before before: its replica went away mid-run. How many rows.
+func (s *Store) FailStaleMaterials(before, now time.Time) (int64, error) {
+	res, err := s.write.Exec(`UPDATE materials_generations SET state = ?, error = ?, finished = ?
+		WHERE state = ? AND created < ?`, MaterialFailed, "interrupted: the hub restarted mid-run", svcTime(now),
+		MaterialRunning, svcTime(before))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+const materialCols = `id, principal, org_id, kind, pack, product, topic, driver, model, state, error, copy_json, prompt,
+	width, height, mime, size, s3_key, cost_usd, text_model, text_in, text_out, created, finished`
+
+func scanMaterial(sc interface{ Scan(...any) error }, extra ...any) (Material, error) {
+	var m Material
+	var created, finished string
+	dst := []any{&m.ID, &m.Principal, &m.OrgID, &m.Kind, &m.Pack, &m.Product, &m.Topic, &m.Driver, &m.Model,
+		&m.State, &m.Error, &m.CopyJSON, &m.Prompt, &m.Width, &m.Height, &m.Mime, &m.Size, &m.S3Key, &m.CostUSD,
+		&m.TextModel, &m.TextIn, &m.TextOut, &created, &finished}
+	if err := sc.Scan(append(dst, extra...)...); err != nil {
+		return m, err
+	}
+	if t := svcTimeRead(created); t != nil {
+		m.Created = *t
+	}
+	m.Finished = svcTimeRead(finished)
+	return m, nil
+}
+
+// Material reads one of principal's generations, its content included.
+func (s *Store) Material(principal, id string) (Material, error) {
+	var content string
+	m, err := scanMaterial(s.write.QueryRow(`SELECT `+materialCols+`, content FROM materials_generations
+		WHERE id = ? AND principal = ?`, id, principal), &content)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, ErrNoMaterial
+	}
+	m.Content = content
+	return m, err
+}
+
+// Materials lists principal's generations, newest first, without content.
+func (s *Store) Materials(principal string, limit int) ([]Material, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 200
+	}
+	rows, err := s.write.Query(`SELECT `+materialCols+` FROM materials_generations WHERE principal = ?
+		ORDER BY created DESC, id DESC LIMIT ?`, principal, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Material
+	for rows.Next() {
+		m, err := scanMaterial(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// MaterialsSince lists principal's generations of every state created at or
+// after since, oldest first, without content — the usage page's and the
+// daily limit's read.
+func (s *Store) MaterialsSince(principal string, since time.Time) ([]Material, error) {
+	rows, err := s.write.Query(`SELECT `+materialCols+` FROM materials_generations WHERE principal = ? AND created >= ?
+		ORDER BY created, id`, principal, svcTime(since))
+	if err != nil {
+		if isMissingSchema(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Material
+	for rows.Next() {
+		m, err := scanMaterial(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// MaterialsCounted is how many of principal's kind generations since since
+// stand against a daily limit: the running and the done (a failed one cost
+// nothing and holds no place).
+func (s *Store) MaterialsCounted(principal, kind string, since time.Time) (int, error) {
+	var n int
+	err := s.write.QueryRow(`SELECT COUNT(*) FROM materials_generations WHERE principal = ? AND kind = ?
+		AND created >= ? AND state IN (?, ?)`, principal, kind, svcTime(since), MaterialRunning, MaterialDone).Scan(&n)
+	return n, err
+}
+
+// MaterialsUsageSince reads the copy steps' tokens off the gateway ledger:
+// the person's pool_usage rows on a materials pass.
+func (s *Store) MaterialsUsageSince(principal string, since time.Time) ([]PoolUsage, error) {
+	if principal == "" {
+		return nil, nil
+	}
+	rows, err := s.read.Query(`SELECT worker_id, provider, model, tokens_in, cache_write,
+		cache_read, tokens_out, requests, at_unix
+		FROM pool_usage WHERE principal = ? AND at_unix >= ? AND worker_id LIKE ?
+		ORDER BY at_unix, id`, principal, since.Unix(), MaterialsWorkerPrefix+"%")
+	if err != nil {
+		if isMissingSchema(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PoolUsage
+	for rows.Next() {
+		var u PoolUsage
+		var at int64
+		if err := rows.Scan(&u.WorkerID, &u.Provider, &u.Model, &u.In, &u.CacheWrite,
+			&u.CacheRead, &u.Out, &u.Requests, &at); err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(u.WorkerID, MaterialsWorkerPrefix) {
+			continue
+		}
+		u.At = time.Unix(at, 0).UTC()
+		// every generation's pass is one line on the page: 物料台
+		u.Principal, u.Node, u.WorkerID, u.Session = principal, "materials", "", "物料台"
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}

@@ -2228,7 +2228,9 @@ func (s *Server) handleFleetSettings(w http.ResponseWriter, r *http.Request) {
 			Key   string `json:"key"`
 			Value string `json:"value"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		// 64 KiB: the materials fact book (fleet.materials.facts) is the one
+		// long value; every other key's own check bounds it far lower.
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
 			httpError(w, http.StatusBadRequest, "body must be {\"key\":…,\"value\":…}")
 			return
 		}
