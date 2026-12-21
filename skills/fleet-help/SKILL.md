@@ -103,6 +103,7 @@ link: the keys page `<入口>/fleet/keys`, 设备与 SSH `<入口>/connect`, 我
 | Claude Code's own settings, permissions, hooks | `update-config` |
 | Claude Code's key bindings (`~/.claude/keybindings.json`) | `keybindings-help` |
 | which model / effort / MCP an agent gets, team and personal layers | `fleet config` (`docs/dev/AGENT-CONFIG.md`) |
+| my gh token, secrets.env values, git identity on every login of mine (set once at the hub) | `fleet secrets` (`docs/dev/FLEET-HUB.md` «个人凭据») |
 | continue this conversation fresh, or in Codex | `/fleet-handoff` |
 | a closed session from earlier | `/fleet-history` |
 | fleet to behave differently | a new issue — this skill teaches what fleet does today |

@@ -196,6 +196,7 @@ fleet doctor | grep -E '^ *(WARN|FAIL) '        # 只看要动的
 | `wallpaper` | node | [mac-node-prep] | 不接显示器的托管 Mac 还在跑动态桌面：守护每小时换一次（只换一次）；现在就换 `sudo ~/.claude/fleet/bin/fleet-wallpaper.sh off`，换回过的是人的选择 |
 | `wtroot` | node | [node-doctor] | worktree 根目录：照行内修 |
 | `上游` | node | [node-doctor] | 本机凭据代理到上游的失败（重置 / 超时 / 拒连 / TLS / DNS / 429 / 5xx / 529）：`fleet-cred-proxy.sh upstream --since 24h` 看是哪一类、哪个账号、何时；连接类多是出口 / 网络，5xx / 529 是上游过载，429 是账号限流 |
+| `个人凭据` | node | [node-doctor] | 只报状态：入口替这个人存的凭据应用到第几版；refused = 这台不可信（`fleet-node-trust.sh set <machine> trusted`），没存 = `fleet secrets set …`，马上取 `fleet secrets apply` |
 | `信任框` | node | [node-doctor] | 只报状态：没预信任时新会话会停在信任框 |
 | `分到` | node | [node-doctor] | 只报状态：近 24 小时入口把会话分到你各台机器各几个 |
 | `可信` | node | [login-lifecycle] | 这台不可信，入口不发订阅凭据：操作者 `fleet-node-trust.sh set <machine> trusted` |

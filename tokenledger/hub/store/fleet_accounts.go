@@ -677,6 +677,10 @@ func (s *Store) ForgetPrincipal(principalID, hostname string) error {
 	if _, err := tx.Exec(`DELETE FROM fleet_home_bases WHERE `+s.d.eqNocase("principal"), principalID); err != nil {
 		return err
 	}
+	// and so do their own sealed secrets (fleet secrets)
+	if _, err := tx.Exec(`DELETE FROM hub_person_secrets WHERE `+s.d.eqNocase("principal"), principalID); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 

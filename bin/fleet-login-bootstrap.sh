@@ -46,6 +46,10 @@
 #             fleet-node-shell-retire.sh's to take out).
 #   onboard   seed Claude's first-run theme + onboarding state, and append only
 #             the wizard's commands to ~/.claude/settings.json permissions.allow.
+#   secrets   bin/fleet-person-secrets.py apply: the person's own secrets kept at
+#             the hub (gh token, secrets.env values, git identity — `fleet
+#             secrets`), applied on a trusted machine. Never a failed step: no hub,
+#             no person, an untrusted machine or nothing stored is one line.
 #   fleet     fleet-up.sh <FLEET_SEED_REPO> --seed --no-attach, when this login
 #             has no fleet yet: the starter repo, which only looks (issue #1167).
 #             When the starter is claude-fleet itself (the default) its checkout
@@ -294,6 +298,14 @@ else
   fail onboard "$out"
 fi
 step_end onboard
+
+# --- the person's own secrets (fleet secrets) -----------------------------------
+step_begin
+if [ -f "$ROOT/bin/fleet-person-secrets.py" ]; then
+  out=$(python3 "$ROOT/bin/fleet-person-secrets.py" apply 2>&1 </dev/null) || true
+  say "secrets: ${out#fleet-person-secrets: }"
+fi
+step_end secrets
 
 # --- fleet --------------------------------------------------------------------
 step_begin

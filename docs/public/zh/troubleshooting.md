@@ -527,6 +527,13 @@ fleet doctor --json
 - **是什么**：入口把这台当不当可信机器。不可信的机器拿不到订阅凭据，会话走中心代理。
 - **WARN / FAIL 怎么办**：WARN = 会话用不上订阅：入口管理员把这台标成可信。
 
+#### `个人凭据`
+
+来自 `fleet doctor`。
+
+- **是什么**：入口替你存的个人凭据（gh 令牌、secrets.env 里的值、git 身份，`fleet secrets`）在这个登录上应用到第几版。只读本机记下的状态，不问入口。
+- **WARN / FAIL 怎么办**：这一行只有 PASS 和 INFO。INFO「入口没存个人凭据」= 还没存：`fleet secrets set github_token --from-gh` 等；INFO「refused: …」= 这台机器不可信，入口不发：入口管理员把它标成可信；要马上取一次：`fleet secrets apply`。
+
 #### `能力`
 
 来自 `fleet doctor`。

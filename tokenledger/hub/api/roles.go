@@ -95,7 +95,7 @@ var routeAccess = map[string]string{
 	"/v1/collectors/quota-lease": accessSelf,
 	control.Path:                 accessSelf, "/v1/node/lease": accessSelf, "/v1/node/place": accessSelf,
 	"/v1/node/move": accessSelf, "/v1/node/move/bundle": accessSelf, "/v1/node/move/bundle/": accessSelf,
-	"/v1/node/attachment/": accessSelf, "/v1/node/home-base": accessSelf,
+	"/v1/node/attachment/": accessSelf, "/v1/node/home-base": accessSelf, PersonSecretsPath: accessSelf,
 	"/v1/node/join": accessSelf, "/v1/node/dist/": accessSelf, "/v1/node/self": accessSelf, "/v1/node/gate": accessSelf,
 	NodeModelsPath:         accessSelf,
 	"/v1/node/maintenance": accessSelf, "/v1/node/peer-cert": accessSelf, "/v1/node/peers": accessSelf,
