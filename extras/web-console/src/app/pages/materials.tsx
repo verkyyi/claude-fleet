@@ -305,6 +305,29 @@ const FONT = `"PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif`;
 // compose draws the finished piece: the image cover-fit to the pack's size,
 // a band where the title goes, the title and subtitle, the brand mark (none without a brand) and
 // (for a pack that wants one) the product's link as a QR code.
+//
+// Every pack follows the same rules (issue: prod e2e 2026-12-21):
+//  · each text element has a minimum size — a share of the canvas height with
+//    an absolute floor (textMins) — so a 900×383 cover is still read on a phone;
+//  · a title too long for its lines first steps its size down to that minimum,
+//    then wraps, at most 2 lines, the rest cut with …;
+//  · where the QR code sits beside the text band, the title and subtitle end
+//    left of the code and its margin — the code never covers a word.
+// What was drawn is left on the canvas as data-layout (boxes and sizes) for
+// the browser test.
+type Box = { x: number; y: number; w: number; h: number };
+export type ComposeLayout = {
+  W: number; H: number;
+  mins: { title: number; subtitle: number; brand: number };
+  texts: { role: "title" | "subtitle" | "brand"; size: number; lines: string[]; box: Box }[];
+  qr: Box | null;
+};
+
+// textMins is each element's least size on a canvas H pixels high.
+function textMins(H: number) {
+  return { title: Math.max(44, Math.round(H * 0.04)), subtitle: Math.max(30, Math.round(H * 0.022)), brand: Math.max(24, Math.round(H * 0.016)) };
+}
+
 async function compose(cv: HTMLCanvasElement, item: Item, pack: Pack, brand: string, qrURL?: string) {
   const W = pack.width, H = pack.height;
   cv.width = W; cv.height = H;
@@ -317,7 +340,9 @@ async function compose(cv: HTMLCanvasElement, item: Item, pack: Pack, brand: str
   const title = item.copy?.title || "", sub = item.copy?.subtitle || "";
   const unit = Math.min(W, H);
   const pad = Math.round(unit * 0.07);
-  let box: { x: number; y: number; w: number; h: number };
+  const mins = textMins(H);
+  const layout: ComposeLayout = { W, H, mins, texts: [], qr: null };
+  let box: Box;
   if (pack.layout === "cover") box = { x: 0, y: 0, w: Math.round(W * 0.55), h: H };
   else if (pack.layout === "poster") box = { x: 0, y: 0, w: W, h: Math.round(H * 0.34) };
   else box = { x: 0, y: Math.round(H * 0.64), w: W, h: H - Math.round(H * 0.64) };
@@ -328,57 +353,93 @@ async function compose(cv: HTMLCanvasElement, item: Item, pack: Pack, brand: str
   ctx.fillStyle = g;
   ctx.fillRect(box.x, box.y, box.w, box.h);
 
+  // the mark and the QR code are placed first: the text band keeps clear of them
+  const mSize = Math.max(mins.brand, Math.round(unit * 0.035));
+  let qr: Box | null = null;
+  const qrSize = Math.round(unit * 0.2), qrMargin = 8;
+  if (qrURL) {
+    const qx = W - pad - qrSize, qy = H - pad * 1.4 - qrSize - mSize;
+    qr = { x: qx - qrMargin, y: qy - qrMargin, w: qrSize + qrMargin * 2, h: qrSize + qrMargin * 2 };
+  }
+  // the text's right edge: the band's, or left of the QR code (and a gap) when
+  // the code sits at the band's height
+  let right = box.x + box.w - pad;
+  if (qr && qr.y < box.y + box.h && qr.y + qr.h > box.y) right = Math.min(right, qr.x - Math.round(pad * 0.5));
+  const width = right - (box.x + pad);
+
   ctx.fillStyle = "#fff";
   ctx.textBaseline = "top";
-  const tSize = Math.round(unit * (pack.layout === "cover" ? 0.13 : 0.085));
-  const sSize = Math.round(tSize * 0.5);
-  const tLines = wrap(ctx, title, `700 ${tSize}px ${FONT}`, box.w - pad * 2, 2);
-  const sLines = sub ? wrap(ctx, sub, `400 ${sSize}px ${FONT}`, box.w - pad * 2, 2) : [];
-  const blockH = tLines.length * tSize * 1.25 + (sLines.length ? sSize * 0.6 + sLines.length * sSize * 1.35 : 0);
+  const tPref = Math.max(mins.title, Math.round(unit * (pack.layout === "cover" ? 0.17 : 0.085)));
+  const t = fit(ctx, title, 700, tPref, mins.title, width, 2);
+  const sPref = Math.max(mins.subtitle, Math.round(t.size * 0.5));
+  const st = sub ? fit(ctx, sub, 400, sPref, mins.subtitle, width, 2) : { size: sPref, lines: [] as string[] };
+  const blockH = t.lines.length * t.size * 1.25 + (st.lines.length ? st.size * 0.6 + st.lines.length * st.size * 1.35 : 0);
   let y = pack.layout === "card" || pack.layout === "square" ? H - pad * 1.6 - blockH : pack.layout === "cover" ? (H - blockH) / 2 : pad * 1.4;
   ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowBlur = Math.round(unit * 0.01);
-  ctx.font = `700 ${tSize}px ${FONT}`;
-  for (const l of tLines) { ctx.fillText(l, box.x + pad, y); y += tSize * 1.25; }
-  if (sLines.length) {
-    y += sSize * 0.6;
-    ctx.font = `400 ${sSize}px ${FONT}`;
-    for (const l of sLines) { ctx.fillText(l, box.x + pad, y); y += sSize * 1.35; }
-  }
+  const put = (role: "title" | "subtitle", r: { size: number; lines: string[] }, weight: number, lh: number) => {
+    ctx.font = `${weight} ${r.size}px ${FONT}`;
+    const y0 = y;
+    let w = 0;
+    for (const l of r.lines) { ctx.fillText(l, box.x + pad, y); w = Math.max(w, ctx.measureText(l).width); y += r.size * lh; }
+    layout.texts.push({ role, size: r.size, lines: r.lines, box: { x: box.x + pad, y: y0, w: Math.ceil(w), h: Math.ceil(y - y0) } });
+  };
+  if (t.lines.length) put("title", t, 700, 1.25);
+  if (st.lines.length) { y += st.size * 0.6; put("subtitle", st, 400, 1.35); }
   // the mark
-  const mSize = Math.round(unit * 0.035);
   ctx.font = `600 ${mSize}px ${FONT}`;
   ctx.textBaseline = "alphabetic";
   if (brand) {
     const mw = ctx.measureText(brand).width;
     const mx = W - pad - mw, my = pack.layout === "poster" ? pad + mSize : H - pad * 0.6;
-    ctx.fillText(brand, pack.layout === "cover" ? W - pad - mw : mx, pack.layout === "cover" ? H - pad * 0.6 : my);
+    ctx.fillText(brand, mx, my);
+    layout.texts.push({ role: "brand", size: mSize, lines: [brand], box: { x: Math.floor(mx), y: Math.floor(my - mSize), w: Math.ceil(mw), h: mSize } });
   }
   ctx.shadowBlur = 0;
-  if (qrURL) {
+  if (qrURL && qr) {
     const q = document.createElement("canvas");
-    const size = Math.round(unit * 0.2);
-    await QRCode.toCanvas(q, qrURL, { width: size, margin: 1 });
-    const qx = W - pad - size, qy = H - pad * 1.4 - size - mSize;
+    await QRCode.toCanvas(q, qrURL, { width: qrSize, margin: 1 });
     ctx.fillStyle = "#fff";
-    ctx.fillRect(qx - 8, qy - 8, size + 16, size + 16);
-    ctx.drawImage(q, qx, qy, size, size);
+    ctx.fillRect(qr.x, qr.y, qr.w, qr.h);
+    ctx.drawImage(q, qr.x + qrMargin, qr.y + qrMargin, qrSize, qrSize);
+    layout.qr = qr;
   }
+  cv.dataset.layout = JSON.stringify(layout);
+}
+
+// fit sets text in at most max lines of width: from pref down to min it takes
+// the first size the whole text fits at; at min it wraps and cuts with ….
+function fit(ctx: CanvasRenderingContext2D, text: string, weight: number, pref: number, min: number, width: number, max: number) {
+  if (!text) return { size: pref, lines: [] as string[] };
+  for (let size = pref; size > min; size -= 2) {
+    const lines = wrap(ctx, text, `${weight} ${size}px ${FONT}`, width, Infinity);
+    if (lines.length <= max) return { size, lines };
+  }
+  return { size: min, lines: wrap(ctx, text, `${weight} ${min}px ${FONT}`, width, max) };
 }
 
 // wrap breaks Chinese (or mixed) text to width, character by character, in
-// at most max lines — the last one ends in … when it was cut.
+// at most max lines — the last one ends in … when it was cut, and still fits.
 function wrap(ctx: CanvasRenderingContext2D, text: string, font: string, width: number, max: number): string[] {
   ctx.font = font;
+  const chars = Array.from(text);
   const out: string[] = [];
-  let line = "";
-  for (const ch of Array.from(text)) {
+  let line = "", used = 0;
+  for (const ch of chars) {
     if (ctx.measureText(line + ch).width > width && line) {
       out.push(line);
+      used += Array.from(line).length;
       line = ch;
       if (out.length === max) break;
     } else line += ch;
   }
-  if (out.length < max && line) out.push(line);
-  else if (out.length === max && line && out.join("").length < text.length) out[max - 1] = out[max - 1].slice(0, -1) + "…";
+  if (out.length < max) {
+    if (line) out.push(line);
+    return out;
+  }
+  if (used < chars.length) {
+    let last = Array.from(out[max - 1]);
+    while (last.length && ctx.measureText(last.join("") + "…").width > width) last = last.slice(0, -1);
+    out[max - 1] = last.join("") + "…";
+  }
   return out;
 }

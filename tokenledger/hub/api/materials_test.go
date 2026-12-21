@@ -337,7 +337,7 @@ func TestMaterialsGenerateFlow(t *testing.T) {
 
 	a := chatDo(t, h, "GET", done.Asset+"?download=1", alice, nil, "")
 	body, _ := io.ReadAll(a.Body)
-	if a.StatusCode != 200 || a.Header.Get("Content-Type") != "image/png" || len(body) == 0 ||
+	if a.StatusCode != 200 || a.Header.Get("Content-Type") != "image/jpeg" || len(body) == 0 ||
 		!strings.Contains(a.Header.Get("Content-Disposition"), "attachment") {
 		t.Fatalf("asset = %d %s %d bytes", a.StatusCode, a.Header.Get("Content-Type"), len(body))
 	}

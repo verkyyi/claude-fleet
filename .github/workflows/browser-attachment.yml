@@ -50,6 +50,9 @@ jobs:
         run: node extras/web-console/test/bubble-cloud-browser.mjs
       - name: 快速物料台 — packs from the hub, compose on canvas, re-draw, unconfigured facts, no page for outsiders
         run: node extras/web-console/test/materials-browser.mjs
+        env:
+          # one composed piece per pack, for a person to look at (uploaded below)
+          MATERIALS_ARTIFACTS: extras/browser-transport/evidence/materials
       - name: A late transcript cannot erase a new chat turn
         run: node chat-history.mjs
         working-directory: extras/browser-transport
