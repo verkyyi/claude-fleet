@@ -22,8 +22,10 @@ import (
 //
 // The first three, checked against the vendors' own lists on 2026-12-21
 // (OpenRouter GET /api/v1/images/models; 火山方舟 Seedream-5.5 教程, Model ID
-// table): openai/gpt-image-2 and google/gemini-3.1-flash-image through
-// OpenRouter's Images API (POST /api/v1/images), doubao-seedream-5-5-261028
+// table): openai/gpt-image-2.6-flare (gpt-image-2 at first; the same size
+// rules) and google/gemini-3.1-flash-image through
+// OpenRouter's Images API (POST /api/v1/images), doubao-seedream-5-0-pro-260628
+// (5.5 at first — a model must be opened in 方舟's console before it answers)
 // through 方舟 POST /api/v3/images/generations. Each model is a hub setting,
 // so a newer one is a setting, not a release.
 //
@@ -46,11 +48,13 @@ var (
 	errMaterialNoKey         = errors.New("this driver's upstream key is not set on the hub")
 )
 
-// materialImageReq is what a driver is asked: the finished size it is for.
+// materialImageReq is what a driver is asked: the finished size it is for,
+// and whose piece it is (a subscription driver mints that person a pass).
 type materialImageReq struct {
 	Prompt        string
 	Width, Height int
 	Refs          []string // data: URLs; phase 2 (reference images), unused today
+	Principal, ID string
 }
 
 // materialImage is a driver's answer.
@@ -65,9 +69,13 @@ type materialImage struct {
 type materialDriver struct {
 	Name   string // the word the page and the ledger use
 	Label  string
-	KeyEnv string
-	model  func(s *Server) string
-	run    func(ctx context.Context, s *Server, d materialDriver, req materialImageReq) (materialImage, error)
+	KeyEnv string // the vendor key it needs; empty for a subscription driver
+	// Sub: the image comes out of the platform's subscription pool through the
+	// credential proxy, metered to the person as pool usage; its cost is 0.
+	Sub     bool
+	model   func(s *Server) string
+	run     func(ctx context.Context, s *Server, d materialDriver, req materialImageReq) (materialImage, error)
+	readyFn func(s *Server, principal string) (bool, string) // nil: KeyEnv is set
 }
 
 // materialDrivers is the table, in the page's order.
@@ -78,6 +86,8 @@ var materialDrivers = []materialDriver{
 		model: func(s *Server) string { return s.setting(MaterialsGeminiModelKey) }, run: runOpenRouterImage},
 	{Name: "seedream", Label: "Seedream（火山方舟）", KeyEnv: MaterialsArkKeyEnv,
 		model: func(s *Server) string { return s.setting(MaterialsSeedreamModelKey) }, run: runArkImage},
+	{Name: "codex-image", Label: "GPT Image（Codex 订阅）", Sub: true,
+		model: func(s *Server) string { return s.setting(MaterialsCodexImageModelKey) }, run: runCodexImage, readyFn: codexImageReady},
 }
 
 // materialDriverOf is the driver called name; an unknown name is an error.
@@ -87,7 +97,11 @@ func materialDriverOf(name string) (materialDriver, error) {
 			return d, nil
 		}
 	}
-	return materialDriver{}, fmt.Errorf("%w %q (known: gpt-image, gemini-image, seedream)", errMaterialDriverUnknown, name)
+	names := make([]string, 0, len(materialDrivers))
+	for _, d := range materialDrivers {
+		names = append(names, d.Name)
+	}
+	return materialDriver{}, fmt.Errorf("%w %q (known: %s)", errMaterialDriverUnknown, name, strings.Join(names, ", "))
 }
 
 // materialsSecret reads name[_FILE] from the hub's environment.
@@ -105,8 +119,22 @@ func (s *Server) materialsSecret(name string) string {
 	return strings.TrimSpace(getenv(name))
 }
 
-// ready says whether the driver can run on this hub.
-func (d materialDriver) ready(s *Server) bool { return s.materialsSecret(d.KeyEnv) != "" }
+// ready says whether the driver can run on this hub for principal.
+func (d materialDriver) ready(s *Server, principal string) bool {
+	ok, _ := d.readyWhy(s, principal)
+	return ok
+}
+
+// readyWhy is ready and, when not, why — in words the page shows.
+func (d materialDriver) readyWhy(s *Server, principal string) (bool, string) {
+	if d.readyFn != nil {
+		return d.readyFn(s, principal)
+	}
+	if s.materialsSecret(d.KeyEnv) == "" {
+		return false, "上游 key 没有配置"
+	}
+	return true, ""
+}
 
 func (s *Server) materialsClient() *http.Client {
 	if s.MaterialsHTTP != nil {
@@ -117,7 +145,10 @@ func (s *Server) materialsClient() *http.Client {
 
 // generate runs the driver.
 func (d materialDriver) generate(ctx context.Context, s *Server, req materialImageReq) (materialImage, error) {
-	if !d.ready(s) {
+	if ok, why := d.readyWhy(s, req.Principal); !ok {
+		if d.Sub {
+			return materialImage{}, errors.New(why)
+		}
 		return materialImage{}, errMaterialNoKey
 	}
 	return d.run(ctx, s, d, req)
@@ -128,7 +159,7 @@ func up16(n float64) int { return int(math.Ceil(n/16)) * 16 }
 
 // gptImageSize is GPT Image's explicit size for a w×h piece: the long edge
 // 1536, both edges multiples of 16, long:short at most 3:1 (OpenRouter's
-// rules for gpt-image-2).
+// rules for gpt-image-2, -2.5-* and -2.6-* alike).
 func gptImageSize(w, h int) string {
 	r := float64(w) / float64(h)
 	r = math.Max(1.0/3, math.Min(3, r))
@@ -214,6 +245,9 @@ func runArkImage(ctx context.Context, s *Server, d materialDriver, req materialI
 	hdr := map[string]string{"Authorization": "Bearer " + s.materialsSecret(d.KeyEnv)}
 	img, err := s.materialImageCall(ctx, strings.TrimRight(s.setting(MaterialsArkURLKey), "/")+"/images/generations", hdr, body)
 	img.Model = model
+	if err != nil && strings.Contains(err.Error(), "ModelNotOpen") {
+		err = fmt.Errorf("%w（%s 没有在方舟控制台开通：先开通，或把 %s 换成已开通的型号）", err, model, MaterialsSeedreamModelKey)
+	}
 	if err == nil {
 		// 方舟's answer carries no cost: the per-image price the hub is told
 		img.CostUSD, _ = strconv.ParseFloat(s.setting(MaterialsSeedreamUSDKey), 64)

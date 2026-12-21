@@ -618,6 +618,10 @@ func uniqueCodexJSON(body []byte) bool {
 	return err == io.EOF
 }
 
+// codexImageToolKeys are the image_generation tool's settings: none of them
+// is a provider handle. KEEP IN SYNC with bin/fleet-cred-proxy.py.
+var codexImageToolKeys = strings.Fields("type model n quality size output_format output_compression background moderation partial_images input_fidelity")
+
 // Function/custom definitions and namespaces contain local tool schemas, not
 // provider-side file or vector-store handles. Other tool families need their
 // own reference handling before they can establish independence.
@@ -640,6 +644,16 @@ func codexToolsIndependent(value any) bool {
 		case "web_search", "web_search_preview":
 			for key := range tool {
 				if !contains([]string{"type", "filters", "user_location", "search_context_size", "external_web_access"}, key) {
+					return false
+				}
+			}
+		case "image_generation":
+			// The hosted image tool (Codex CLI's image_generation feature, the
+			// materials desk's codex-image driver): settings only. An edit mask
+			// can name a provider file (input_image_mask.file_id), so it stays
+			// unknown until its provenance is handled.
+			for key := range tool {
+				if !contains(codexImageToolKeys, key) {
 					return false
 				}
 			}

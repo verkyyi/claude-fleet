@@ -1,7 +1,8 @@
 // 快速物料台 in the real app: the page draws from the hub's tables, a
 // piece is asked for once, read until it ends, composed on a canvas at the
 // pack's size, its missing sections named, and re-drawn by another model on
-// the same copy. With no fact book the page says 事实库未配置 and asks for
+// the same copy; it starts on the hub's default driver (the subscription one,
+// marked 订阅) and says when it had to fall back. With no fact book the page says 事实库未配置 and asks for
 // nothing. A person the hub does not open it to sees no page.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -104,6 +105,43 @@ async function run(materials, cfg = config) {
     await page.getByText('gemini-image').first().waitFor();
     assert.deepEqual(posts[1], { from: 'mg_1', driver: 'gemini-image' });
     if (process.env.MATERIALS_SHOT) await page.screenshot({ path: process.env.MATERIALS_SHOT, fullPage: true });
+  } finally {
+    await browser.close();
+  }
+}
+
+// the subscription driver: the page starts on the hub's default, says it is
+// on the subscription, and the result wears 订阅 instead of a price
+const codex = { name: 'codex-image', label: 'GPT Image（Codex 订阅）', model: 'gpt-6-luna', ready: true, sub: true };
+{
+  const { page, posts, browser } = await run(true, { ...config, drivers: [...config.drivers, codex], default_driver: 'codex-image', default_note: '' });
+  try {
+    await page.getByText('今日图片 3/20 张').waitFor();
+    await page.getByTestId('mat-sub').waitFor();
+    await page.getByRole('button', { name: /朋友圈/ }).click();
+    await page.getByLabel('主题').fill('新年活动');
+    await page.getByRole('button', { name: '生成一件成品' }).click();
+    await page.getByRole('button', { name: '下载成品' }).waitFor();
+    assert.deepEqual(posts[0], { pack: 'moments', product: 'sample-a', topic: '新年活动', driver: 'codex-image' });
+    await page.getByText('订阅', { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
+}
+
+// the subscription cannot run for this person: the hub's fallback is used and said
+{
+  const off = { ...codex, ready: false, why: '没有可用的 Codex 订阅：no codex subscription this person may use' };
+  const note = '默认的GPT Image（Codex 订阅）现在用不了（没有可用的 Codex 订阅），已改用GPT Image';
+  const { page, posts, browser } = await run(true, { ...config, drivers: [...config.drivers, off], default_driver: 'gpt-image', default_note: note });
+  try {
+    await page.getByText(note).waitFor();
+    assert.equal(await page.getByTestId('mat-sub').count(), 0);
+    await page.getByRole('button', { name: /朋友圈/ }).click();
+    await page.getByLabel('主题').fill('新年活动');
+    await page.getByRole('button', { name: '生成一件成品' }).click();
+    await page.getByRole('button', { name: '下载成品' }).waitFor();
+    assert.equal(posts[0].driver, 'gpt-image');
   } finally {
     await browser.close();
   }

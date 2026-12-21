@@ -155,6 +155,17 @@ spec:
               fleet/role: user
       ports:
         - {protocol: TCP, port: 8788}
+    # the hub's own calls (物料台's copy and codex-image steps, a pass minted
+    # for the person — docs/dev/MATERIALS.md): the hub pods over the Service
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fleet-hub
+          podSelector:
+            matchLabels:
+              app: ccquota-hub
+      ports:
+        - {protocol: TCP, port: 8788}
     # its public path /v1/proxy/ (bootstrap.sh's fleet-credproxy Ingress): traefik
     - from:
         - namespaceSelector:
