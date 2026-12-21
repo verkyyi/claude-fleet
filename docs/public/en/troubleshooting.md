@@ -527,6 +527,13 @@ From `fleet doctor`. (The row's name means "trusted".)
 - **What it is**: whether the hub treats this machine as trusted. An untrusted machine gets no subscription credential, and its sessions go through the central proxy.
 - **On WARN / FAIL**: WARN = sessions cannot use the subscriptions: the hub's admin marks this machine trusted.
 
+#### `个人凭据`
+
+From `fleet doctor`. (The row's name means "personal credentials".)
+
+- **What it is**: which version of your own secrets kept at the hub (gh token, secrets.env values, git identity — `fleet secrets`) this login last applied. It reads this login's own state, never the hub.
+- **On WARN / FAIL**: the row is only PASS or INFO. INFO "nothing stored" = store some: `fleet secrets set github_token --from-gh` and so on; INFO "refused: …" = this machine is not trusted, so the hub hands nothing out: the hub's admin marks it trusted. To fetch now: `fleet secrets apply`.
+
 #### `能力`
 
 From `fleet doctor`. (The row's name means "capabilities".)
