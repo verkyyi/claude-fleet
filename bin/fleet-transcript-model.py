@@ -4,7 +4,7 @@
 A person's `/model fable` inside a session lives only in that session's
 transcript; the launcher's `--model $FLEET_MODEL` on a resume (a park's wake,
 the recovery page's ↵, a restore) would otherwise put it back on the fleet's
-default. fleet-claude.sh asks this for the model to resume on.
+default. The Claude launcher asks this for the model to resume on.
 
     fleet-transcript-model.py <transcript.jsonl>   → prints a model id, rc 0
                                                     nothing found → rc 1
