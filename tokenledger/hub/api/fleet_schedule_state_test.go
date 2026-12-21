@@ -42,13 +42,13 @@ func TestTaskStatePromptAndPage(t *testing.T) {
 		{State: "failed", Ended: now.Add(-2 * time.Hour).Unix()},
 		{State: "succeeded", Summary: "更早全文", Ended: now.Add(-3 * time.Hour).Unix(), Delivery: []byte(`{"brief":"更早一句"}`)},
 	}
-	p := taskStatePrompt(st, hist, true, chinaTZ)
+	p := taskStatePrompt(st, hist, true, false, chinaTZ)
 	for _, want := range []string{"讲过：香蕉", "以后短一点 别超过三句", "上一期全文", "更早一句", "[[TOKENMAN]]", "变化: 有 或 无", "全新的环境"} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("prompt misses %q:\n%s", want, p)
 		}
 	}
-	if p = taskStatePrompt(taskState{}, nil, false, chinaTZ); strings.Contains(p, "变化:") || !strings.Contains(p, "这是第一次运行") || !strings.Contains(p, "（还没有）") {
+	if p = taskStatePrompt(taskState{}, nil, false, false, chinaTZ); strings.Contains(p, "变化:") || !strings.Contains(p, "这是第一次运行") || !strings.Contains(p, "（还没有）") {
 		t.Fatalf("first run:\n%s", p)
 	}
 	// the page carries the state in its head, and it reads back the same
@@ -159,5 +159,25 @@ func TestBriefNoContact(t *testing.T) {
 	}
 	if h := scheduleHeadline("# 联系人 x@y.cn\n正文"); strings.Contains(h, "@") {
 		t.Errorf("headline keeps a mail address: %q", h)
+	}
+}
+
+func TestTaskStatePromptOwnMachine(t *testing.T) {
+	own := taskStatePrompt(taskState{}, nil, false, true, chinaTZ)
+	if strings.Contains(own, "全新的环境") || !strings.Contains(own, "留在这台电脑上的文件") || !strings.Contains(own, "[[TOKENMAN]]") {
+		t.Fatalf("own-machine prompt = %q", own)
+	}
+}
+
+func TestRunSaid(t *testing.T) {
+	shown, tr, judged, changed := runSaid("新招呼 6 人\n\n[[TOKENMAN]]\n摘要: 新招呼 6 人，1 人已发两问\n变化: 无\n记住:\nr195\n[[/TOKENMAN]]")
+	if shown != "新招呼 6 人" || tr.Brief != "新招呼 6 人，1 人已发两问" || tr.Memory != "r195" || !judged || changed {
+		t.Fatalf("runSaid = %q %+v %v %v", shown, tr, judged, changed)
+	}
+	if shown, tr, judged, _ = runSaid("没有收尾块的结果"); shown != "没有收尾块的结果" || tr.Found || judged {
+		t.Fatalf("plain result = %q %+v %v", shown, tr, judged)
+	}
+	if shown, _, judged, changed = runSaid("[[TOKENMAN]]\n摘要: 无\n[[/TOKENMAN]]"); shown != silentWords || !judged || changed {
+		t.Fatalf("block only = %q %v %v", shown, judged, changed)
 	}
 }

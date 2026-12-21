@@ -417,6 +417,17 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(calls,['admit','finish','finish'])
                 over.assert_called_once()  # a replayed upload does not write the result twice
 
+class TailTests(unittest.TestCase):
+    def test_tail_and_shown(self):
+        r=module('fleet_schedule_run')
+        self.assertEqual(r.tail_of({'run':{}}),'')  # an older hub: the prompt as it was
+        self.assertEqual(r.tail_of({'tail':'\n\n---\nwords'}),'\n\n---\nwords')
+        self.assertEqual(r.tail_of({'tail':7}),'')
+        self.assertEqual(r.shown('result\n\n[[TOKENMAN]]\n摘要: x\n[[/TOKENMAN]]'),'result')
+        self.assertEqual(r.shown('result\n```\n[[TOKENMAN]]\n摘要: x\n[[/TOKENMAN]]\n```'),'result')
+        self.assertEqual(r.shown('plain'),'plain')
+        self.assertEqual(r.shown('[[TOKENMAN]]\n摘要: x'),'[[TOKENMAN]]\n摘要: x')  # never an empty result
+
 class RunLengthTests(unittest.TestCase):
     """Issue #5800: a run goes on past its first hour while it makes progress, up
     to the owner's ceiling; a start refused for capacity waits for a slot."""

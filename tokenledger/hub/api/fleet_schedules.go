@@ -790,7 +790,7 @@ func (s *Server) scheduleRunRequest(w http.ResponseWriter, r *http.Request, owne
 		// that this very run occupies, or by a later pause/edit.
 		rid := fmt.Sprintf("%s-%s-%d", in.ID, in.Slot, in.Attempt)
 		if previous, err := s.Store.ScheduleRun(owner, rid); err == nil && previous.Endpoint == ep.ID {
-			writeJSON(w, 200, map[string]any{"run": previous, "run_limits": scheduleRunLimits(s.scheduleLimitsFor(owner))})
+			writeJSON(w, 200, map[string]any{"run": previous, "run_limits": scheduleRunLimits(s.scheduleLimitsFor(owner)), "tail": s.scheduleTail(row, previous)})
 			return
 		}
 		if row.Endpoint != ep.ID {
@@ -834,8 +834,18 @@ func (s *Server) scheduleRunRequest(w http.ResponseWriter, r *http.Request, owne
 			httpError(w, 400, "result too large")
 			return
 		}
-		run, e = s.Store.FinishSchedule(owner, ep.ID, in.RunID, in.State, redactLogLine(in.Summary), redactLogLine(in.Error), in.SessionID, time.Now())
+		// a run that was handed the closing block (scheduleTail) ends with it:
+		// taken off the result, its line / verdict / memory kept on the run —
+		// the same reading as the shared runner's (runSaid)
+		summary, tr, judged, changed := redactLogLine(in.Summary), runTrailer{}, false, false
+		if in.State == "succeeded" && strings.TrimSpace(summary) != "" {
+			summary, tr, judged, changed = runSaid(summary)
+		}
+		run, e = s.Store.FinishSchedule(owner, ep.ID, in.RunID, in.State, summary, redactLogLine(in.Error), in.SessionID, time.Now())
 		if e == nil {
+			if run.State == "succeeded" {
+				s.runSettleState(&run, tr, judged, changed)
+			}
 			s.scheduleNotify(run)
 		}
 	}
@@ -845,9 +855,24 @@ func (s *Server) scheduleRunRequest(w http.ResponseWriter, r *http.Request, owne
 	}
 	out := map[string]any{"run": run}
 	if strings.HasSuffix(r.URL.Path, "/admit") {
+		if row, err := s.Store.Schedule(owner, in.ID); err == nil {
+			out["tail"] = s.scheduleTail(row, run)
+		}
 		out["run_limits"] = scheduleRunLimits(s.scheduleLimitsFor(owner))
 	}
 	writeJSON(w, 200, out)
+}
+
+// scheduleTail is what a run on the person's own machine appends to its
+// prompt: the task's state and the closing block, as the shared runner's runs
+// are told (taskStatePrompt). Empty for a task with neither a result page nor
+// the on-change push — and a node that does not read it runs as before.
+func (s *Server) scheduleTail(row store.Schedule, run store.ScheduleRun) string {
+	if row.Spec.Profile != "" || (row.Spec.Notify != "change" && !s.scheduleArtifactOn(row.Owner)) {
+		return ""
+	}
+	return taskStatePrompt(s.scheduleState(row.Owner, row.Spec.ID), s.scheduleHistory(row.Owner, row.Spec.ID, run),
+		row.Spec.Notify == "change", true, scheduleLoc(row.Spec.Timezone))
 }
 
 // scheduleRunLimits is what the node's runner holds an admitted run to (issue
