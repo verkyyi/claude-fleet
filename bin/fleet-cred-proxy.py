@@ -871,6 +871,9 @@ def codex_context(method, path, headers, body):
             elif part.get("type") == "input_image":
                 if not isinstance(part.get("image_url"), str) or not part["image_url"].startswith("data:") or set(part) - {"type", "image_url", "detail"}:
                     return False
+            elif part.get("type") == "input_audio":
+                if not isinstance(part.get("audio_url"), str) or not part["audio_url"].startswith("data:") or set(part) - {"type", "audio_url"}:
+                    return False
             else:
                 return False
         return True
@@ -939,6 +942,9 @@ def codex_context(method, path, headers, body):
                     unknown |= bool(set(part) - {"type", "text", "annotations", "logprobs"})
                 elif typ == "input_image":
                     unknown |= not isinstance(part.get("image_url"), str) or not part.get("image_url", "").startswith("data:") or bool(set(part) - {"type", "image_url", "detail"})
+                elif typ == "input_audio":
+                    # Codex attaches a viewed audio file inline (Q61H, 2026-12-20)
+                    unknown |= not isinstance(part.get("audio_url"), str) or not part.get("audio_url", "").startswith("data:") or bool(set(part) - {"type", "audio_url"})
                 elif typ == "encrypted_content" and v.get("type") == "agent_message":
                     pass        # checked and collected above (codex_agent_message)
                 else:
