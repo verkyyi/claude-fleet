@@ -662,7 +662,7 @@ while :; do
     fi
   fi
   rc=$?
-  unset FLEET_PARK_RESUME
+  unset FLEET_PARK_RESUME FLEET_RESUME_MODEL_FOLLOW
   # A keyboard wake owns its words until a native report claims the metadata.
   # A launcher exiting before that confirmation returns to the parked editor.
   if [ -n "$park_attempt" ] && python3 "$BIN/fleet-park-page.py" --fail-meta "$park_attempt"; then
@@ -722,6 +722,9 @@ while :; do
     # until the agent draws, then clears it and its history once, so the resumed
     # conversation stands where it stood — and the launch says nothing of its own
     export FLEET_PARK_RESUME=1
+    # the same conversation on the model it was left on (a `/model` typed in it),
+    # not the spawn's kept --model: fleet-claude.sh reads it off the transcript
+    export FLEET_RESUME_MODEL_FOLLOW=1
     continue
   fi
   # Handed to WebChat (task T810, fleet-webchat-handoff.sh): the conversation goes on
@@ -924,6 +927,7 @@ while :; do
       # the table's spelling: a resume by id; no id ⇒ its continue, or (none) a new one
       _o=$(fleet_agent_get "$agent" continue_flag)
       if [ -n "$sid" ]; then cmd+=("$(fleet_agent_get "$agent" resume_flag)" "$sid")
+        export FLEET_RESUME_MODEL_FOLLOW=1   # its own model, as a park's wake (above)
       elif [ -n "$_o" ]; then cmd+=("$_o")
       else last=new; fi ;;
     11)  last=new; cmd=(--agent "$agent" ${policy[@]+"${policy[@]}"}) ;;   # r — a new conversation

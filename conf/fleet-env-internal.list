@@ -589,6 +589,8 @@ FLEET_RESTORE_SESS                 handoff: the session a restore targets
 FLEET_RESTORE_SNAPSHOT_EVERY       knob: the collector's --if-changed snapshot rewrites an unchanged fleet every Nth tick (fleet-restore.sh, 5, #3530)
 FLEET_RESTORE_STALE_MAP_AGE        knob: internal pacing/limit, safe in-code default (fleet-restore.sh)
 FLEET_RESTORE_TMP_MAX_MIN          knob: internal pacing/limit, safe in-code default (fleet-restore.sh)
+FLEET_RESUME_MODEL                 knob: 0 = a resume starts on FLEET_MODEL again, not the model its transcript was left on (fleet-claude.sh, fleet-transcript-model.py)
+FLEET_RESUME_MODEL_FOLLOW          handoff: the wrapper marks a resume whose --model is only the spawn's kept policy, so the transcript's model may replace it (fleet-session-wrap.sh → fleet-claude.sh)
 FLEET_SEED_REPO                    knob: the starter repo a new login's first-login bootstrap brings its fleet up on; read before any conf exists (fleet-login-bootstrap.sh)
 FLEET_SEED_WORDS                   knob: 0 = a worker's first turn carries the flow as plain words after the person's, no @seed_words (dash-issue-session.sh, #3331; default 1 = the person's words)
 FLEET_SESSION                      handoff: the fleet session a pane/popup belongs to, exported by the spawner
