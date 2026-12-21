@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credvault"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
@@ -306,10 +308,22 @@ func TestTaskRunnerPassResolvesUnderMachineLists(t *testing.T) {
 	if out := cpResolve(t, r, pass(2, credvault.Codex), credvault.Codex); out["valid"] != true || out["owner"] != store.PoolPrincipal {
 		t.Fatalf("codex runner pass: %v", out)
 	}
+	// the preflight of a runner-machine pass (物料台's codex-image) reads the
+	// same policy as the resolve: never «unknown machine» where the pass works
+	runner := credgate.Claims{Sub: "gh:1005", Machine: credgate.TaskRunnerMachine}
+	if v, why, _ := r.h.srv.cred().Preflight(runner, credvault.Codex); v != "ok" {
+		t.Fatalf("codex preflight on the runner machine = %s: %s", v, why)
+	}
+	if ok, why := codexImageReady(r.h.srv, "gh:1005"); !ok {
+		t.Fatalf("codex-image not ready where the runner pass resolves: %s", why)
+	}
 	// its own machine list applies when set
 	runnerSet(t, r.h, credNodeKey(taskRunnerMachine), "[]")
 	if out := cpResolve(t, r, pass(3, credvault.Claude), credvault.Claude); out["valid"] == true {
 		t.Fatalf("a task-runner list of [] still let a claude pass through: %v", out)
+	}
+	if v, why, _ := r.h.srv.cred().Preflight(runner, credvault.Claude); v == "ok" || !strings.Contains(why, "task-runner") {
+		t.Fatalf("claude preflight under a task-runner list of [] = %s: %s", v, why)
 	}
 	// a node pass with no endpoint is still «unknown machine»: only the
 	// runner's own record (machine task-runner, no endpoint) is read this way

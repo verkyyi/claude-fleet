@@ -104,6 +104,9 @@ func (e embedded) CodexPreview(workerID string, newSession bool, now time.Time) 
 // Endpoint) would be issued a pass now and handed an account of provider:
 // not revoked, the machine's policy lets them, and some source is theirs. It
 // writes nothing. verdict is "ok" or "refuse"; accounts is how many sources.
+// The sources are read for the endpoint the pass's resolve will read them for
+// (PolicyEndpointOf): a task-runner pass has no endpoint, yet its policy is
+// machine task-runner's — never «unknown machine» where the real pass works.
 func (e embedded) Preflight(cl Claims, provider string) (verdict, reason string, accounts int) {
 	if rev, err := e.d.Store.RevokedFor(cl.Machine, cl.Sub); err != nil {
 		return "refuse", "the hub could not read revocations: " + err.Error(), 0
@@ -115,12 +118,13 @@ func (e embedded) Preflight(cl Claims, provider string) (verdict, reason string,
 	} else if why != "" {
 		return "refuse", MachineDisabledWord + "：" + why, 0
 	}
-	choices, err := e.Sources(cl.Sub, cl.Endpoint, provider)
+	policyEP := PolicyEndpointOf(SessionCred{EndpointID: cl.Endpoint, Machine: cl.Machine})
+	choices, err := e.Sources(cl.Sub, policyEP, provider)
 	if err != nil {
 		return "refuse", "the hub could not read the subscription policy: " + err.Error(), 0
 	}
 	if len(choices) == 0 {
-		return "refuse", "no " + provider + " subscription this person may use" + e.NoSourceWhy(cl.Sub, cl.Endpoint, provider), 0
+		return "refuse", "no " + provider + " subscription this person may use" + e.NoSourceWhy(cl.Sub, policyEP, provider), 0
 	}
 	return "ok", "", len(choices)
 }
