@@ -19,11 +19,26 @@ export function listRows(rows: Row[], _previous?: ListGroups): ListGroups {
     gone: recent.filter(older) };
 }
 
-export type SessionListPreferences = { max_visible: number; idle_hours: number };
+// layout: "tree" (a session's own children nest under it, the default — left
+// out when never chosen) or "flat" (every session its own row, its opener named
+// after the title; a schedule's runs still fold in 定时任务).
+export type ListLayout = "tree" | "flat";
+export type SessionListPreferences = { max_visible: number; idle_hours: number; layout?: ListLayout };
 export const DEFAULT_LIST_PREFERENCES: SessionListPreferences = { max_visible: 10, idle_hours: 24 };
 export function listPreferences(value?: Partial<SessionListPreferences> | null): SessionListPreferences {
+  const layout = value?.layout === "tree" || value?.layout === "flat" ? value.layout : undefined;
   return { max_visible: [5, 10, 15].includes(value?.max_visible ?? 0) ? value!.max_visible! : 10,
-    idle_hours: [0, 12, 24, 72].includes(value?.idle_hours ?? -1) ? value!.idle_hours! : 24 };
+    idle_hours: [0, 12, 24, 72].includes(value?.idle_hours ?? -1) ? value!.idle_hours! : 24, ...(layout ? { layout } : {}) };
+}
+export const listLayout = (value?: Partial<SessionListPreferences> | null): ListLayout => value?.layout === "flat" ? "flat" : "tree";
+// Flat: a row's own activity, never its subtree's (the hub's tree_at).
+export const ownActivity = (rows: Row[]): Row[] =>
+  rows.map((r) => r.board?.tree_at ? { ...r, board: { ...r.board, tree_at: undefined } } : r);
+// Flat: who opened it, named after its title — the hub's from_title, else the
+// opener's row in the list; "" for a row nobody opened.
+export function openerTitle(rows: Row[], r: Row): string {
+  if (!r.board?.from) return "";
+  return r.board.from_title || fromRow(rows, r)?.title || "";
 }
 export const needsAttention = (r: Row) => listStatus(r).kind === "ask" ||
   (!listStatus(r).unknown && r.group !== "gone" &&
@@ -60,10 +75,11 @@ export type Tree = { up: Map<string, Row>; kids: Map<string, Row[]>; dupes: Map<
 const activityOf = (r: Row) => r.board ? (r.board.activity_at || 0) * 1000 : r.at;
 const ownAt = (r: Row) => r.board?.tree_at ? Math.max(r.board.tree_at * 1000, activityOf(r)) : activityOf(r);
 const sameTitle = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
-export function sessionTree(rows: Row[]): Tree {
+// `flat` (the person's layout): nothing nests — duplicates still fold.
+export function sessionTree(rows: Row[], flat = false): Tree {
   const byID = new Map(rows.map((r) => [r.id, r]));
   const up = new Map<string, Row>();
-  for (const r of rows) {
+  for (const r of flat ? [] : rows) {
     const p = r.board?.from && r.board.parent ? byID.get(r.board.parent) : undefined;
     if (p && p !== r && rowSource(p) !== "schedule") up.set(r.id, p);
   }
@@ -298,7 +314,7 @@ export function compactRows(rows: Row[], options: { current?: string; preference
   now?: number; previous?: CompactGroups; interacting?: boolean } = {}): CompactGroups {
   const { current = "", now = Date.now(), previous, interacting = false } = options;
   const prefs = listPreferences(options.preferences);
-  const tree = sessionTree(rows);
+  const tree = sessionTree(rows, listLayout(prefs) === "flat");
   const at = treeAt(tree);
   const whole = (r: Row) => [r, ...descendants(tree, r)].flatMap((x) => members(tree, x));
   const roots = rows.filter((r) => !tree.up.has(r.id) && !foldedDup(tree, r));

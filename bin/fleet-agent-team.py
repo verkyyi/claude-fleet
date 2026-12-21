@@ -355,8 +355,12 @@ def validate(b, layer="team"):
     # the person's interface language (#3329, EPIC #3178 D7) — the hub's rule
     if "session_list" in b:
         prefs = b["session_list"]
-        if set(prefs) != {"max_visible", "idle_hours"} or any(type(v) is not int for v in prefs.values()) or prefs["max_visible"] not in (5, 10, 15) or prefs["idle_hours"] not in (0, 12, 24, 72):
+        if not isinstance(prefs, dict) or set(prefs) - {"layout"} != {"max_visible", "idle_hours"} or \
+                any(type(prefs[k]) is not int for k in ("max_visible", "idle_hours")) or \
+                prefs["max_visible"] not in (5, 10, 15) or prefs["idle_hours"] not in (0, 12, 24, 72):
             return "bundle.session_list: max_visible must be 5/10/15; idle_hours must be 0/12/24/72"
+        if "layout" in prefs and prefs["layout"] not in ("tree", "flat"):
+            return 'bundle.session_list: layout must be "tree" or "flat"'
     if "ui_lang" in b and b["ui_lang"] not in ("zh", "en"):
         return 'bundle.ui_lang must be "zh" or "en" (leave it out to follow the system)'
     p = secret_in("bundle", b)

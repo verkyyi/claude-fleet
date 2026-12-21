@@ -22,7 +22,7 @@ import { pinSession, pinWorker } from "@/shared/sessions";
 import { Failed, Loading } from "./parts";
 import {
   activityLabel, lastActive, treeAt, sessionTree, archivedRows, compactRows, foldedDup, isTerminal, listItem, listStatus, listStatusLabel, members, ROW_SOURCES, rowMeta, rowRef, searchRows,
-  rowSource, rowsSignal, scheduleLines, signalOf, sourceLabel, treeContext, treeLines, urgentOf, withKids,
+  rowSource, rowsSignal, scheduleLines, signalOf, sourceLabel, treeContext, treeLines, urgentOf, withKids, listLayout, openerTitle, ownActivity,
   type CompactGroups, type GroupSource, type ScheduleLine, type Signal, type TreeLine,
 } from "./session-list";
 import { useUnified } from "./chat/home";
@@ -181,7 +181,7 @@ const rowCls = "text-foreground hover:text-foreground flex items-center gap-3 no
 // kept only then), a search hit's parent title, and — a line standing for
 // same-title duplicates — the row whose status it draws and how many it holds.
 type TreeProps = { line?: TreeLine; onToggle?: (id: string, open: boolean) => void; treeOn?: boolean;
-  context?: string; urgent?: Row; dupes?: number; pinnable?: boolean };
+  context?: string; urgent?: Row; dupes?: number; pinnable?: boolean; origin?: string };
 const INDENT = ["", "w-4", "w-8"];
 // what a folded line's hidden rows say: asking (clay) over working (green) over nothing
 export const SIGNAL: Record<Signal, string> = { ask: "text-clay", work: "text-ok", "": "text-muted-foreground" };
@@ -232,7 +232,7 @@ const PinButton: FC<{ r: Row; variant: Variant }> = ({ r, variant }) => {
 const ActivityCell: FC<{ at: number; now: number }> = ({ at, now }) =>
   <span data-last-active title={lastActive(at, now)} className={cn("hidden min-[480px]:inline-block w-[5ch] shrink-0 text-right text-xs tabular-nums font-normal group-data-[collapsible=icon]:hidden", at && now - at < 300000 ? "text-foreground" : "text-muted-foreground")}>{activityLabel(at, now)}</span>;
 
-const SessionRow: FC<{ r: Row; now: number; variant: Variant; active: boolean; onPress: (r: Row) => void } & TreeProps> = ({ r, now, variant, active, onPress, line, onToggle, treeOn, context, urgent = r, dupes = 1, pinnable }) => {
+const SessionRow: FC<{ r: Row; now: number; variant: Variant; active: boolean; onPress: (r: Row) => void } & TreeProps> = ({ r, now, variant, active, onPress, line, onToggle, treeOn, context, urgent = r, dupes = 1, pinnable, origin }) => {
   const { seen, markSeen, replied } = useWorkRows();
   const it = listItem(r, seen);
   const press = useLongPress(() => onPress(r));
@@ -252,6 +252,7 @@ const SessionRow: FC<{ r: Row; now: number; variant: Variant; active: boolean; o
         {r.board?.archived ? <span data-archived-label className="shrink-0 text-xs font-normal text-muted-foreground">{tr("已归档", "Archived")}</span> : null}
         {dupes > 1 ? <span data-dupes className="text-muted-foreground shrink-0 font-normal">×{dupes}</span> : null}
         {line && !line.open && line.hidden ? <span data-tree-hidden className={cn("shrink-0", line.signal === "ask" ? "text-clay font-medium" : "text-muted-foreground font-normal")}>({line.hidden})</span> : null}
+        {origin ? <span data-flat-from className="min-w-0 max-w-[50%] truncate text-xs font-normal text-muted-foreground group-data-[collapsible=icon]:hidden">{tr(`← 来自 ${origin}`, `← from ${origin}`)}</span> : null}
       </span>
       <ActivityCell at={at} now={now} />
     </Link>
@@ -374,8 +375,11 @@ export const SessionRows: FC<{ variant: Variant; chatHome?: boolean }> = ({ vari
   const { rows: schedules } = useSchedules();
   const [showArchived, setShowArchived] = useState(false);
   const archivedCount = allRows?.filter(r => r.board?.archived).length || 0;
+  // flat (the person's layout): each row by its own activity, its opener named after it
+  const flatLayout = listLayout(board?.session_list) === "flat";
   const at = treeAt(sessionTree(allRows || []));
-  const activityRows = allRows?.map(r => ({ ...r, board: r.board ? { ...r.board, tree_at: at(r) / 1000 } : undefined })) ?? null;
+  const activityRows = flatLayout ? allRows && ownActivity(allRows)
+    : allRows?.map(r => ({ ...r, board: r.board ? { ...r.board, tree_at: at(r) / 1000 } : undefined })) ?? null;
   const rows = activityRows?.filter(r => !!r.board?.archived === showArchived) ?? null;
   const { q } = useListUi();
   // 会话合一: the web's old conversation is a session of the list now (「我的对话」),
@@ -416,7 +420,8 @@ export const SessionRows: FC<{ variant: Variant; chatHome?: boolean }> = ({ vari
   const flat = (items: Row[]): TreeLine[] => items.map((r) => ({ r, depth: 0, kids: 0, open: false, hidden: 0, signal: "" }));
   // a line standing for same-title duplicates draws the most urgent one's status and ×N
   // a top-level line wears the pin (置顶 · task PV5W); a child never does
-  const treeRow = (l: TreeLine) => row(l.r, { line: l, urgent: urgentOf(tree, l.r), dupes: members(tree, l.r).length, pinnable: !l.depth });
+  const treeRow = (l: TreeLine) => row(l.r, { line: l, urgent: urgentOf(tree, l.r), dupes: members(tree, l.r).length, pinnable: !l.depth,
+    origin: flatLayout ? openerTitle(allRows || [], l.r) : undefined });
   const topLevel = (r: Row) => !tree.up.has(r.id) && rowSource(r) !== "schedule";
   const List = variant === "side" ? SidebarMenu : "ul";
   // one list in activity order, no day headings (task PV5W)

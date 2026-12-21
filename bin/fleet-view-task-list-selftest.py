@@ -885,6 +885,87 @@ class SessionTree(unittest.TestCase):
         items[0]["tree_at"] = self.now - 1      # the hub's tree_at wins over the rows here
         self.assertEqual([e["target"] for e in self.sess(items, folds=folds)][2], "old")
 
+    # --- the flat layout (session_list.layout = flat) -------------------------
+    FLAT = {"max_visible": 10, "idle_hours": 24, "layout": "flat"}
+
+    def test_tree_is_the_default_byte_for_byte(self):
+        def dump(prefs, **kw):
+            items = self.family()
+            return json.dumps(v.compact_task_list(items, now=self.now, preferences=prefs, folds=self.OPEN, **kw),
+                              sort_keys=True, default=str)
+        plain = dump(None)
+        self.assertEqual(plain, dump({"max_visible": 10, "idle_hours": 24}))
+        self.assertEqual(plain, dump({"max_visible": 10, "idle_hours": 24, "layout": "tree"}))
+        self.assertEqual(plain, dump({"max_visible": 10, "idle_hours": 24, "layout": "list"}), "unknown = tree")
+        self.assertNotIn("flat_from", plain)
+        self.assertEqual(v.list_preferences({"max_visible": 5, "idle_hours": 0, "layout": "flat"}),
+                         {"max_visible": 5, "idle_hours": 0, "layout": "flat"})
+        self.assertEqual(v.list_preferences(None)["layout"], "tree")
+
+    def test_flat_every_session_its_own_row_with_its_opener(self):
+        items = self.family()
+        for e in items:
+            e["list_preferences"] = self.FLAT   # as board_apply stamps it
+        # own activity decides: D newest, P oldest — a parent never rides its kids
+        for t, ago in zip("PABCDQ", (900, 300, 500, 200, 100, 400)):
+            next(e for e in items if e["target"] == t)["activity_at"] = self.now - ago
+        items[0]["tree_at"] = self.now - 1   # the hub's subtree time is not the row's own
+        shown = self.sess(items, folds=self.OPEN)
+        self.assertEqual([e["target"] for e in shown], ["D", "C", "A", "Q", "B", "P"])
+        for e in shown:
+            self.assertEqual((e["tree_prefix"], e["tree_twisty"], e["tree_up"], e.get("tree_hidden_n")), ("", "", "", 0), e["target"])
+            self.assertIsNone(v.tree_arrow(e, True))
+            self.assertIsNone(v.tree_arrow(e, False))
+        by = {e["target"]: e for e in shown}
+        self.assertEqual({t: by[t]["flat_from"] for t in by},
+                         {"P": "", "A": "父会话 中文标题", "B": "父会话 中文标题", "C": "子任务 甲", "D": "孙 一", "Q": ""})
+        self.assertIn("子任务 甲  ← 来自 父会话 中文标题", self.drawn(by["A"]))
+        self.assertIn("dim", self.seg(by["A"], "  ← 来自 父会话 中文标题"))
+        self.assertNotIn("←", self.drawn(by["P"]))
+        for w in (100, 60, 45, 30):
+            self.assertEqual(qo.cells(self.drawn(by["A"], w)), w)
+        self.assertIn("子任务 甲  ← 来自 父", self.drawn(by["A"], 60), "a short title leaves room for its opener")
+        self.assertNotIn("←", self.drawn(by["A"], 30), "never a bare 「← 来自 …」")
+        self.assertNotIn("←", self.drawn(dict(by["A"], text="很长" * 30), 60), "a long title keeps the room, the opener goes")
+        with patch.dict(os.environ, {"FLEET_UI_LANG": "en"}):
+            v.caches_words_reset()
+            self.assertIn("← from 父会话 中文标题", self.drawn(by["A"]))
+        v.caches_words_reset()
+
+    def test_flat_ended_opener_and_folding_quota(self):
+        board = dict(session_list=self.FLAT, rows=[
+            dict(id="old", title="老会话", group="gone", tag="ended"),
+            dict(id="kid", title="还在跑", group="work", tag="working", state="working", running=True,
+                 **{"from": "old", "from_title": "老会话", "from_ended": True}),
+            dict(id="sub", title="子", group="work", tag="working", state="working", running=True,
+                 parent="kid", depth=1, **{"from": "kid", "from_title": "还在跑"})])
+        groups, gone = v.board_apply(board, {g: [] for g in v.GROUPS}, [], [], "node", "user")
+        items = [e for es in groups.values() for e in es] + gone
+        by = {e["target"]: e for e in self.sess(items)}
+        self.assertEqual((by["id:kid"]["flat_from"], by["id:sub"]["flat_from"]), ("老会话", "还在跑"))
+        self.assertEqual(by["id:sub"]["tree_prefix"], "", "the hub's parent no longer nests")
+        # each row counts against max_visible on its own
+        rows = [self.node("P", activity_at=self.now - 10)] + \
+            [self.node("k%d" % i, "P", activity_at=self.now - 20 - i) for i in range(7)]
+        prefs = dict(self.FLAT, max_visible=5)
+        out = v.compact_task_list(rows, now=self.now, preferences=prefs)
+        main = [e["target"] for e in out if e["kind"] == "sess" and not e.get("sec")]
+        more = [e["target"] for e in out if e["kind"] == "sess" and e.get("sec") == "gone"]
+        self.assertEqual(main, ["P", "k0", "k1", "k2", "k3"])
+        self.assertEqual(more, ["k4", "k5", "k6"])
+        tree = [e["target"] for e in v.compact_task_list(rows, now=self.now, preferences=dict(prefs, layout="tree"))
+                if e["kind"] == "sess" and not e.get("sec")]
+        self.assertEqual(tree, ["P"] + ["k%d" % i for i in range(7)], "tree: one root, its kids ride along")
+        # duplicates still fold into one row (×N)
+        dup = [self.node("P"), self.node("d1", "P", text="fix", activity_at=self.now - 5),
+               self.node("d2", "P", text="fix", activity_at=self.now - 9)]
+        for e in dup[1:]:
+            e["from"] = "P"
+        shown = \
+            [e for e in v.compact_task_list(dup, now=self.now, preferences=self.FLAT)
+             if e["kind"] == "sess" and not e.get("tree_hidden")]
+        self.assertEqual([(e["target"], e.get("dup_n")) for e in shown], [("d1", 2), ("P", None)])
+
 
 class Schedules(unittest.TestCase):
     """定时任务: one row per schedule (a synthetic parent), its runs under it —
@@ -921,6 +1002,16 @@ class Schedules(unittest.TestCase):
 
     def shown(self, items, opened=("src-schedule",), query="", **kw):
         return [e for e in v.visible(items, query, set(opened), **kw) if e["kind"] in ("sess", "sec")]
+
+    def test_flat_layout_keeps_runs_under_their_schedule(self):
+        flat = {"max_visible": 10, "idle_hours": 24, "layout": "flat"}
+        items = [dict(e, list_preferences=flat) for e in self.items()]
+        self.assertEqual([e.get("target") or e["text"] for e in self.shown(items)],
+                         [e.get("target") or e["text"] for e in self.shown(self.items())])
+        s1 = next(e for e in self.shown(items, folds={"sched:s1": True}) if e.get("target") == "sched:s1")
+        self.assertEqual((s1["tree_twisty"], s1["tree_hidden_n"]), ("open", 0))
+        runs = [e for e in self.shown(items, folds={"sched:s1": True}) if e.get("tree_up") == "sched:s1"]
+        self.assertEqual([e["target"] for e in runs], ["a3", "a2", "a1"])
 
     def test_one_row_per_schedule_shut_by_default(self):
         shown = self.shown(self.items())

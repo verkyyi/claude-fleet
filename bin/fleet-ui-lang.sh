@@ -640,6 +640,9 @@ fleet_ui_t() {
     en:view_keys_tree_child_fmt) printf 'from %s  g go to it' "${1:-}" ;;
     zh:view_from_ended_fmt) printf '来自 %s（已结束）' "${1:-}" ;;
     en:view_from_ended_fmt) printf 'From %s (ended)' "${1:-}" ;;
+    # the flat list layout (session_list.layout=flat): who opened a row, dim after its title
+    zh:view_flat_from_fmt) printf '← 来自 %s' "${1:-}" ;;
+    en:view_flat_from_fmt) printf '← from %s' "${1:-}" ;;
     zh:view_keys_short) printf '↵ 进入/编辑  Tab 操作  ↑↓ 选  esc 关' ;;
     en:view_keys_short) printf '↵ go/edit  Tab act  ↑↓ pick  esc' ;;
     zh:view_keys_sending) printf '开窗中，esc 可以先关，文字只预填不发送' ;;

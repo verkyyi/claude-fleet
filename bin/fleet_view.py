@@ -2951,7 +2951,9 @@ def task_list(items):
 def list_preferences(value=None):
     value = value if isinstance(value, dict) else {}
     return {"max_visible": value.get("max_visible") if type(value.get("max_visible")) is int and value["max_visible"] in (5, 10, 15) else 10,
-            "idle_hours": value.get("idle_hours") if type(value.get("idle_hours")) is int and value["idle_hours"] in (0, 12, 24, 72) else 24}
+            "idle_hours": value.get("idle_hours") if type(value.get("idle_hours")) is int and value["idle_hours"] in (0, 12, 24, 72) else 24,
+            # tree: a session's own children nest under it; flat: each its own row
+            "layout": "flat" if value.get("layout") == "flat" else "tree"}
 
 
 SOURCES = ("agent", "schedule", "api")
@@ -3340,6 +3342,17 @@ def compact_task_list(items, current="", preferences=None, now=None, selected=""
     # the session tree: a row opened by another session travels under it — the
     # folding, ordering and sections below are decided on the roots
     kids, roots = tree_link(rows)
+    if prefs["layout"] == "flat":
+        # flat (the person's session_list.layout): every row a root, ordered by
+        # its own activity (never its subtree's tree_at), its opener named after
+        # the title; a schedule's runs still fold under it (below)
+        title = lambda x: x.get("text") or x.get("name") or ""
+        opener = {id(c): p for p in rows for c in kids.get(id(p), [])}
+        for e in rows:
+            e.pop("tree_at", None)
+            p = opener.get(id(e))
+            e["flat_from"] = title(p) if p is not None else (e.get("from_title") or "") if e.get("from") else ""
+        kids, roots = {}, list(rows)
     tat = tree_times(rows, kids)
     dups = tree_dedupe([roots] + list(kids.values()), tat)
     whole = lambda e: tree_family(e, kids, dups)
@@ -3545,6 +3558,9 @@ def row_segs(e, width, cells, clip, lit=False, glyph=True):
     tail = "  " + tail_word if tail_word else ""
     # a pinned row (never a child under it): ⇡ after its title, (N) and ×N
     pinned = " " + cmd_icons()["pin"] if e.get("group") == "pin" and not e.get("tree_up") else ""
+    # the flat layout: who opened it, dim after everything else of the title —
+    # what is left once the title keeps at least half the room (else nothing)
+    origin = "  " + say("view_flat_from_fmt", e["flat_from"]) if e.get("flat_from") else ""
     if cells(more) > avail - 2:
         more = ""
     if cells(times) + cells(more) > avail - 2:
@@ -3555,7 +3571,12 @@ def row_segs(e, width, cells, clip, lit=False, glyph=True):
         pinned = ""
     if archived:
         archived = ellipsis(archived, max(0, avail - 2), cells, clip)
-    name = clip_name(e.get("text") or "", avail - cells(more) - cells(times) - cells(tail) - cells(pinned) - cells(archived), cells, clip)
+    if origin:
+        left = avail - 2 - cells(more) - cells(times) - cells(tail) - cells(pinned) - cells(archived) - \
+            min(cells(e.get("text") or ""), max(8, avail // 2))
+        # never a bare 「← 来自 …」: at least a few cells of the opener's title
+        origin = ellipsis(origin, left, cells, clip) if left >= cells("  " + say("view_flat_from_fmt", "")) + 4 else ""
+    name = clip_name(e.get("text") or "", avail - cells(more) - cells(times) - cells(tail) - cells(pinned) - cells(archived) - cells(origin), cells, clip)
     tone = e.get("tree_tone") if twisty == "shut" else ""
     if prefix:
         segs.append((prefix, base + ("dim",)))
@@ -3573,7 +3594,9 @@ def row_segs(e, width, cells, clip, lit=False, glyph=True):
         segs.append((pinned, base + tone_style("ask", col)))
     if tail:
         segs.append((tail, base + ("dim",)))
-    segs.append((" " * max(0, avail - cells(name) - cells(times) - cells(more) - cells(pinned) - cells(tail) - cells(archived)), base))
+    if origin:
+        segs.append((origin, base + ("dim",)))
+    segs.append((" " * max(0, avail - cells(name) - cells(times) - cells(more) - cells(pinned) - cells(tail) - cells(archived) - cells(origin)), base))
     if show_agent:
         # Agent after the title, a fixed aligned column; the plan marker stays visible
         if e.get("agent_basis") == "planned":

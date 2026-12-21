@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -41,7 +42,7 @@ func TestPersonSessionListPreferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if before.SessionList != (SessionListPreferences{10, 24}) {
+	if before.SessionList != (SessionListPreferences{MaxVisible: 10, IdleHours: 24}) {
 		t.Fatalf("defaults: %+v", before.SessionList)
 	}
 	for _, prefs := range []map[string]any{{"max_visible": 5, "idle_hours": 0}, {"max_visible": 15, "idle_hours": 72}, {"max_visible": 10, "idle_hours": 12}} {
@@ -57,7 +58,7 @@ func TestPersonSessionListPreferences(t *testing.T) {
 			t.Fatalf("board preferences/etag: %+v", board)
 		}
 		other, err := h.srv.buildBoard("another-person", nil, time.Now())
-		if err != nil || other.SessionList != (SessionListPreferences{10, 24}) {
+		if err != nil || other.SessionList != (SessionListPreferences{MaxVisible: 10, IdleHours: 24}) {
 			t.Fatalf("preferences crossed owners: %+v %v", other, err)
 		}
 	}
@@ -67,8 +68,55 @@ func TestPersonSessionListPreferences(t *testing.T) {
 			t.Fatalf("invalid preferences: %d %s", code, raw)
 		}
 	}
+	for _, bad := range []any{map[string]any{"max_visible": 10, "idle_hours": 24, "layout": "list"}, map[string]any{"max_visible": 10, "idle_hours": 24, "layout": true}, map[string]any{"max_visible": 10, "idle_hours": 24, "layout": ""}} {
+		code, _, raw, _ := personCall(t, h, http.MethodPut, asSession(pAlice), map[string]any{"bundle": map[string]any{"session_list": bad}}, "")
+		if code != http.StatusUnprocessableEntity || !strings.Contains(raw, "layout") {
+			t.Fatalf("invalid layout: %d %s", code, raw)
+		}
+	}
 	code, _, raw, _ := teamCall(t, h, http.MethodPut, asOperator, map[string]any{"bundle": map[string]any{"session_list": map[string]int{"max_visible": 10, "idle_hours": 24}}}, "")
 	if code != http.StatusUnprocessableEntity {
 		t.Fatalf("team preferences: %d %s", code, raw)
+	}
+}
+
+// The list layout (tree | flat): absent keeps the board — and its digest — as
+// before; flat and tree each read back and each change the digest.
+func TestPersonSessionListLayout(t *testing.T) {
+	h := newFleetHarness(t)
+	enablePeople(t, h, pAlice)
+	h.srv.Store.AdoptPrincipal(pAlice, "alice", "Alice", time.Now())
+	save := func(prefs map[string]any) *Board {
+		t.Helper()
+		code, _, raw, _ := personCall(t, h, http.MethodPut, asSession(pAlice), map[string]any{"bundle": map[string]any{"session_list": prefs}}, "")
+		if code != 200 {
+			t.Fatalf("save %v: %d %s", prefs, code, raw)
+		}
+		b, err := h.srv.buildBoard(pAlice, nil, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	plain := save(map[string]any{"max_visible": 10, "idle_hours": 24})
+	if plain.SessionList.Layout != "" {
+		t.Fatalf("no layout set: %+v", plain.SessionList)
+	}
+	if raw, _ := json.Marshal(plain.SessionList); string(raw) != `{"max_visible":10,"idle_hours":24}` {
+		t.Fatalf("unset layout changed the bytes: %s", raw)
+	}
+	flat := save(map[string]any{"max_visible": 10, "idle_hours": 24, "layout": "flat"})
+	if flat.SessionList != (SessionListPreferences{MaxVisible: 10, IdleHours: 24, Layout: "flat"}) || flat.Digest == plain.Digest {
+		t.Fatalf("flat: %+v digest %q vs %q", flat.SessionList, flat.Digest, plain.Digest)
+	}
+	if raw, _ := json.Marshal(flat.SessionList); !strings.Contains(string(raw), `"layout":"flat"`) {
+		t.Fatalf("flat not on the wire: %s", raw)
+	}
+	tree := save(map[string]any{"max_visible": 10, "idle_hours": 24, "layout": "tree"})
+	if tree.SessionList.Layout != "tree" || tree.Digest == flat.Digest {
+		t.Fatalf("tree: %+v", tree.SessionList)
+	}
+	if other, _ := h.srv.buildBoard("another-person", nil, time.Now()); other.SessionList.Layout != "" {
+		t.Fatalf("layout crossed owners: %+v", other.SessionList)
 	}
 }
