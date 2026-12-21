@@ -529,6 +529,8 @@
 0.1 park-loop-exit-dialog
 1.4 park-loop-rebootstrap
 4.2 park-loses-cron
+45 park-early-wake-loses-loop
+3 park-kills-bg-agent
 5.6 park-loses-loop
 1.8 park-memory-no-archive
 1.8 park-old-wrapper

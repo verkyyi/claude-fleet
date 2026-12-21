@@ -8052,6 +8052,23 @@ drill_park_loses_cron() {
   WHAT='cron 连续停放接回三次，每轮原提示一次，不重建、不叠加'
 }
 
+drill_park_early_wake_loses_loop() {
+  CAP=90; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-park-wake-selftest.py" test_early_wake_timer_meets_background_shell \
+    test_early_wake_busy_timer_waits_for_idle 2>&1) || { WHY="$out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT='提前唤醒后约定仍按时投递：主回合结束只剩后台任务时由 idle.v2 收下；真忙时排队不过期，一空就补投一次'
+}
+
+drill_park_kills_bg_agent() {
+  CAP=30; local t0 out
+  t0=$(now)
+  out=$(python3 "$BIN/fleet-session-gate-selftest.py" U 2>&1) || { WHY="$out"; return 1; }
+  SECS=$(since "$t0")
+  WHAT='后台 Agent 子代理没结束（无 task-notification、转录在动）时拒停 bg_agent；结束、停滞或从未启动则照常停放'
+}
+
 drill_park_census_overcounts() {
   CAP=15; local t0 out rc
   t0=$(now)

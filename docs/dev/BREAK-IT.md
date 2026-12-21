@@ -931,6 +931,8 @@
 | 切换版本后，停放器去停一个没有停放页的老外壳窗口（C1） | 退出会吊销凭据或丢掉窗口，接不回同一会话 | 只停有 `@park_wrap_ver` 的新外壳；旧窗口拒停，不送退出 | `park-old-wrapper` |
 | 会话排了下一轮唤醒后停放 | 进程内定时器跟着退出，原提示再也不运行 | 停前持久化原会话的唤醒约定，到点经同一会话门接回，首轮保留原提示 | `park-loses-loop` |
 | 会话内 cron 在两轮之间停放 | cron 丢失，或每次接回重建一个 cron 导致重复执行 | 按任务 ID 保留唯一约定，确认送达后推进时刻，不重建原生 cron | `park-loses-cron` |
+| 停放后在定时到点前被人（键盘 / 网页 / 消息）提前唤醒，新进程里没有原生定时器；到点时主回合已结束但还开着一个后台 Bash 任务（7501 一直说 `working · 1 shell still running`），或一轮正在跑超过 30 分钟（2026-12-21 实证） | 本轮只剩 Fleet 唤醒约定这一个主人：会话门按「忙」排队、`FLEET_GATE_QUEUE_SECS` 后过期退回，约定记 `attention: expired`，每小时重说一次又过期；`/loop` 静默停住，没人知道 | 主回合已结束（`looping`）时定时投递交给 mod 的 `idle.v2` 判断，和原生定时器一样不等后台任务；排队中的定时投递不再过期，会话一空就补投一次，送达后清掉旧 `attention` | `park-early-wake-loses-loop` |
+| `/loop` 会话的主回合结束后，后台 Agent 子代理（`run_in_background`）还在跑；停放门看 `@loop` 就放过 7501 的 `working`，后台检查只认 Bash 工具子进程，`park.v1` 只证明主回合空闲 | 停放的 `/exit` 连同进程内的子代理一起结束，它做到一半的活和结果通知都丢了 | 停放前读本对话转录：有 `async_launched` 却没有对应 `<task-notification>`、且子代理转录在 `FLEET_BG_STALE_SECS` 内动过 ⇒ 拒停 `bg_agent`（适配表 `bg_agent_probe`） | `park-kills-bg-agent` |
 | 停放定时已排队后显式 stop / 取消 | 旧 pending 绕过源账本状态，队列仍接回并执行取消的原提示 | 同一 gate 投递前核对源约定，撤销未领取的旧投递；保留未取消任务与原 thread | `park-stopped-timer-revives` |
 | 停放已导出定时约定，末次复检发现新问答、观看者或正在工作而拒停 | prepared / park_fid 遗留，原 dispatcher 让出投递权，补偿要等下一到点 tick 才运行 | 拒停在原 fid 锁内 abort，立即恢复原约定与 owner；不发退出、不改问题，到点仍由原 dispatcher 执行一次 | `park-export-refusal-owner` |
 | 从 transfer 进入的 Fleet loop 停放后接回 | 外壳继承的 LOOP_SPEC 再次启动 bridge，撞上原 loop 目录而无法恢复 | 约定已交给 gate 的会话恢复时去掉首次创建控制器的环境；保留原账本和同 thread | `park-loop-rebootstrap` |
