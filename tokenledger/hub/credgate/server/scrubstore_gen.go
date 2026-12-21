@@ -60,9 +60,19 @@ func (w *scrubbedStore) CodexAffinityFor(a0 string, a1 []string, a2 time.Time) (
 	return o0, w.err("CodexAffinityFor", o1)
 }
 
+func (w *scrubbedStore) CodexAffinityRecorded(a0 string, a1 []string, a2 time.Time) (corestore.CodexAffinity, int, error) {
+	o0, o1, o2 := w.in.CodexAffinityRecorded(a0, a1, a2)
+	return o0, o1, w.err("CodexAffinityRecorded", o2)
+}
+
 func (w *scrubbedStore) CodexLiveBindLoads(a0 string, a1 time.Time) (map[string]int, error) {
 	o0, o1 := w.in.CodexLiveBindLoads(a0, a1)
 	return o0, w.err("CodexLiveBindLoads", o1)
+}
+
+func (w *scrubbedStore) CodexWorkerOrigin(a0 string, a1 time.Time) (corestore.CodexAffinity, error) {
+	o0, o1 := w.in.CodexWorkerOrigin(a0, a1)
+	return o0, w.err("CodexWorkerOrigin", o1)
 }
 
 func (w *scrubbedStore) CompareSessionBind(a0 corestore.SessionBind, a1 int64, a2 time.Time) (corestore.SessionBind, error) {

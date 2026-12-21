@@ -2530,13 +2530,27 @@ class Tenant:
             if pin:
                 pick, reason = pin, "explicit_binding"
             elif not independent:
-                # Resolve all references to one original subscription. Unknown
-                # context stays on the sole account ever used by this session;
-                # after any switch ambiguity must refuse, never guess.
-                if refs and None not in origins and len(origins) == 1 and (not unknown or vouched):
-                    origin = next(iter(origins))
-                    pick, reason = origin.split("\0", 1)[0], ("sole_origin_unknown_shape" if unknown else
-                        "sole_origin_unseen_ref") if vouched else "source_affinity"
+                # Resolve all references to one original subscription. Refuse
+                # only on a conflict (recorded refs naming two origins), never
+                # because part of the request is unreadable or unrecorded: the
+                # recorded refs pin this conversation, so whatever else it
+                # carries came from that origin too (shared/credproxy
+                # AffinityBind; Q61H). With none recorded, only the sole
+                # account this session ever used may stand for them.
+                recorded = {o for o in origins if o is not None}
+                if refs and len(recorded) == 1:
+                    origin = next(iter(recorded))
+                    gap = bool(vouched) or unknown or None in origins
+                    pick = origin.split("\0", 1)[0]
+                    if vouched:
+                        reason = "sole_origin_unknown_shape" if unknown else "sole_origin_unseen_ref"
+                    elif gap:
+                        reason = "recorded_origin_unknown_shape" if unknown else "recorded_origin_unseen_ref"
+                    else:
+                        reason = "source_affinity"
+                    if gap and not preview:
+                        sys.stderr.write("fleet-cred-proxy: codex shape_gap sid=%s reason=%s refs=%d unrecorded=%d\n"
+                                         % (sid, reason, len(refs), sum(o is None for o in by_ref.values())))
                 elif old.get("sole") and not refs:
                     pick, reason = old["sole"], "unknown_context_original"
                 else:

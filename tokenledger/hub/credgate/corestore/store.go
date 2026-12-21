@@ -61,6 +61,14 @@ type Store interface {
 	// fleet_codex_affinity
 	RecordCodexAffinity(worker string, refs []string, a CodexAffinity, now time.Time) error
 	CodexAffinityFor(worker string, refs []string, now time.Time) (CodexAffinity, error)
+	// CodexAffinityRecorded is the one account the RECORDED refs among refs
+	// name and how many of refs were recorded: an unrecorded ref is counted,
+	// never refused (expired, ambiguous and mixed still are).
+	CodexAffinityRecorded(worker string, refs []string, now time.Time) (CodexAffinity, int, error)
+	// CodexWorkerOrigin is the one account every live recorded ref of worker
+	// names: ErrUnknownReference when it has none, ErrMixedAccounts when
+	// they name two, ErrAmbiguousReference when one is ambiguous.
+	CodexWorkerOrigin(worker string, now time.Time) (CodexAffinity, error)
 
 	// fleet_session_creds — the pass register.
 	AddSessionCred(c SessionCred) error

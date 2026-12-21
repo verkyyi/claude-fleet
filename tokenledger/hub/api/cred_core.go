@@ -119,6 +119,9 @@ func (h credHub) AuditWorker(actor, workerID, workerKey, action, fleetID, detail
 	if err := h.s.Store.FleetAuditWorker(actor, workerID, workerKey, action, fleetID, detail, "", now); err != nil {
 		log.Printf("fleet audit: %v", err)
 	}
+	if action == credgate.AuditCodexShapeGap {
+		h.s.noteCodexShapeGap(workerID, detail, now)
+	}
 }
 
 // credRefuse answers a core error as the route answered before the move: a

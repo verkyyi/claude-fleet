@@ -598,9 +598,26 @@ conversation、item/call ID、加密 reasoning/compaction 和 `x-codex-turn-stat
 `x-codex-routing-hint` 必须回到其来源凭据。来源由中心代理观察上游输出后写入
 hub 的 `fleet_codex_affinity`，以 worker + 带用途的 SHA256 引用为键，保存所属人与
 稳定凭据身份和实际 ChatGPT account ID 的用途隔离摘要；不保存原文、加密正文、header 或 token。代理冷启动、两副本和 pass
-续期共享同一记录。引用有效期为最近观察后 30 天；到期、未知、跨来源混合、同一引用发生身份冲突
-均明确返回 `409 codex_continuation_unavailable`，保持现有绑定及 revision 不变，不能猜当前绑定就是来源。
-这里“维持绑定”不表示将未知续接转发给当前账号。WebSocket 的 GET responses/Upgrade
+续期共享同一记录。引用有效期为最近观察后 30 天。
+
+**只在冲突时拒绝，不因看不懂而拒绝**（Q61H，2026-12-20）。到期、跨来源混合、同一引用发生身份冲突、
+来源账号不再授权或不可用，以及 worker 的记录指向两个账号而请求又无已登记引用时，
+返回 `409 codex_continuation_unavailable`，保持现有绑定及 revision 不变。以下情况不再拒绝：
+
+| 请求 | 去向 | 记为 |
+|---|---|---|
+| 含分类器不认识的字段/内容（如 Codex 新加的 `input_audio`），已登记引用指向一个账号 | 该账号 | `source_account` |
+| 部分引用从未登记（客户端自造 ID 等），其余已登记引用指向一个账号 | 该账号 | `source_account` |
+| 引用全部未登记，worker 的全部有效记录只指向一个账号 | 该账号 | `worker_origin` |
+| 看不懂且不带任何引用：worker 记录只指向一个账号 / 尚无记录 | 该账号 / 现有绑定（不重选） | `worker_origin` / `session_binding` |
+
+理由：带引用的续接总被钉回来源账号，所以同一对话里看不懂的部分只可能产自同一账号；猜错时上游自己拒绝，
+结果与原来的 409 相同，但不再把每个新形状都变成「会话卡死直到有人报告」
+（#5358 #5359 #5450 #5621 #5993 #6036）。看不懂的请求永远不触发重选。每次此类放行
+写一行 fleet 审计 `codex_shape_gap`（分类器给出的字段路径 `gaps`，只含字段名和类型词，不含任何值），
+hub 据此按路径签名开 fleet 告警 `codex_shape_gap`（推送管理员，一天没再出现即清除）——
+看到告警就把该形状加进 `shared/credproxy/continuation.go` 与 `bin/fleet-cred-proxy.py` 的白名单和共享向量。
+本地路由（Python）同一规则：已登记引用只指向一个来源即放行并记 `codex shape_gap` 日志；全未登记时仍只认本会话从未换号的 sole 来源。WebSocket 的 GET responses/Upgrade
 不在路径授权范围，返回 403，不解析其状态、不选账号、不连接上游。过期身份与
 冲突记录保留为墓碑，不能删掉后让重复引用转属另一个账号；此表随已观察引用数增长，
 发布容量验收须计入这部分数据库存储。
@@ -621,8 +638,8 @@ A。绑定更新使用 revision CAS，较旧决定不能覆盖另一个请求或
 依赖和事件延迟，必须纳入发布验收。
 
 **兼容限制与发布前提。** 这是保守协议，不保证未知请求结构可自动移植。当前识别
-文字/内嵌图片、function/custom tool、reasoning/compaction 与上述显式引用；未知
-输入项、未知顶层字段、压缩请求体、外部 file/vector-store 依赖明确拒绝。引用上限
+文字/内嵌图片与音频（`data:` URL）、function/custom tool、reasoning/compaction 与上述显式引用；未知
+输入项、未知顶层字段、压缩请求体、外部 file/vector-store 依赖按上表处理：有可依的来源就去来源，否则拒绝，从不重选。引用上限
 每请求 4096 个，数据库批量读写；不截断后猜测。超出解析上限的上游响应停止交付；未观察到的输出，其后续引用拒绝。
 上线前生成的 opaque 历史没有来源记录，不可默认为当前账号；因此现存会话是否可继续
 必须在正式发布验收中评估。不得以删除历史、剥离 opaque 内容、重放或重启 Agent 来

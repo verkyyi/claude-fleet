@@ -3,6 +3,7 @@ package credproxy
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -333,5 +334,45 @@ func TestResolveBodyMaxHoldsFullRoute(t *testing.T) {
 		if len(b)*2 > ResolveBodyMax {
 			t.Fatalf("a full resolve is %d bytes; ResolveBodyMax %d leaves under 2x headroom", len(b), ResolveBodyMax)
 		}
+	}
+}
+
+// A route the classifier cannot read says where (field paths and type words),
+// never a value, so the hub can alert on a new Codex shape (codex_shape_gap).
+func TestCodexRouteGapsNamePathsOnly(t *testing.T) {
+	body := []byte(`{"input":[
+		{"type":"custom_tool_call_output","call_id":"c1","output":[{"type":"input_video","video_url":"data:video/mp4;base64,SECRETVALUE"}]},
+		{"type":"message","role":"user","content":[{"type":"input_audio","audio_url":"https://example.invalid/SECRETVALUE.wav"}]},
+		{"type":"message","role":"user","weird key ✓ SECRETVALUE":1,"content":"hi"},
+		{"type":"brand_new_item","id":"x"}
+	],"new_root_field":true}`)
+	r := httptest.NewRequest(http.MethodPost, "/codex/responses", nil)
+	got := codexRoute(r, body)
+	if !got.Unknown || got.Independent {
+		t.Fatalf("%+v", got)
+	}
+	joined := strings.Join(got.Gaps, " ")
+	for _, want := range []string{"key:new_root_field", "content[].type:input_video", "content[].input_audio:not_data_url", "input[].type:brand_new_item", "input[].key:weird?key???SECRETVALUE"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("gap %q missing from %q", want, joined)
+		}
+	}
+	if strings.Contains(joined, "base64") || strings.Contains(joined, "example.invalid") {
+		t.Fatalf("a value leaked into gaps: %q", joined)
+	}
+	// readable requests carry no gaps
+	ok := codexRoute(r, []byte(`{"input":[{"type":"message","role":"user","content":[{"type":"input_audio","audio_url":"data:audio/wav;base64,AAAA"}]}]}`))
+	if ok.Unknown || len(ok.Gaps) != 0 {
+		t.Fatalf("%+v", ok)
+	}
+	// bounded
+	var many strings.Builder
+	many.WriteString(`{`)
+	for i := range 40 {
+		fmt.Fprintf(&many, `"k%02d_%s":1,`, i, strings.Repeat("z", 200))
+	}
+	many.WriteString(`"input":"x"}`)
+	if g := codexRoute(r, []byte(many.String())).Gaps; len(g) != MaxCodexGaps || len(g[0]) != MaxCodexGapLen {
+		t.Fatalf("%d gaps, first %d bytes", len(g), len(g[0]))
 	}
 }
