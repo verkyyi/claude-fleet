@@ -816,6 +816,11 @@ def codex_context(method, path, headers, body):
             elif typ in ("web_search", "web_search_preview"):
                 if set(t) - set("type filters user_location search_context_size external_web_access".split()):
                     return False
+            elif typ == "image_generation":
+                # settings only; an edit mask may name a provider file — KEEP IN SYNC
+                # with codexImageToolKeys (tokenledger/shared/credproxy/continuation.go)
+                if set(t) - set("type model n quality size output_format output_compression background moderation partial_images input_fidelity".split()):
+                    return False
             elif typ not in ("function", "custom"):
                 return False
         return True

@@ -212,11 +212,14 @@ type Server struct {
 	// 物料台's seams (materials.go, tests): the environment its upstream keys
 	// are read from, the client its vendor calls use, and the copy step's
 	// model call. nil = os.Getenv, a 4-minute client, the credential proxy.
-	MaterialsEnv     func(string) string
-	MaterialsHTTP    *http.Client
-	MaterialsText    func(ctx context.Context, principal, engine, model, system, user string) (string, int64, int64, error)
-	podSleepActivity func(now time.Time) map[string]podActivity
-	podSleepDue      func(now time.Time) map[string]time.Time // nil = the schedules' next runs
+	MaterialsEnv  func(string) string
+	MaterialsHTTP *http.Client
+	MaterialsText func(ctx context.Context, principal, engine, model, system, user string) (string, int64, int64, error)
+	// MaterialsSubCheck stands in for the gateway's Codex preflight in tests
+	// (materials_codex_image.go); nil asks the gateway.
+	MaterialsSubCheck func(principal string) (verdict, reason string)
+	podSleepActivity  func(now time.Time) map[string]podActivity
+	podSleepDue       func(now time.Time) map[string]time.Time // nil = the schedules' next runs
 	// podChannelRunning keeps one pod channel pass at a time (fleet_pod_channel.go).
 	podChannelRunning atomic.Bool
 	// serviceHold is each service_failed subject's failed / well run

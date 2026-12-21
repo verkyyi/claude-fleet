@@ -3189,5 +3189,78 @@
         "value": "fco_client_goal"
       }
     ]
+  },
+  {
+    "name": "image-generation-tool-first-turn",
+    "method": "POST",
+    "path": "/codex/responses",
+    "headers": {},
+    "body": {
+      "model": "gpt-6-luna",
+      "instructions": "Call image_generation once.",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "A tea cup, no text."
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "type": "image_generation",
+          "size": "1024x1536",
+          "quality": "medium",
+          "output_format": "jpeg"
+        }
+      ],
+      "tool_choice": {
+        "type": "image_generation"
+      }
+    },
+    "independent": true,
+    "unknown": false,
+    "references": []
+  },
+  {
+    "name": "image-generation-tool-mask-unknown",
+    "method": "POST",
+    "path": "/codex/responses",
+    "headers": {},
+    "body": {
+      "model": "gpt-6-luna",
+      "instructions": "Call image_generation once.",
+      "stream": true,
+      "store": false,
+      "input": [
+        {
+          "type": "message",
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Edit it."
+            }
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "type": "image_generation",
+          "input_image_mask": {
+            "file_id": "file_fixture"
+          }
+        }
+      ]
+    },
+    "independent": false,
+    "unknown": true,
+    "references": []
   }
 ]

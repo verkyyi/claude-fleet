@@ -177,6 +177,17 @@ spec:
         - {protocol: TCP, port: 4873}
         - {protocol: TCP, port: 3141}
         - {protocol: TCP, port: 3000}
+    # the hub's own calls (物料台's copy and codex-image steps, a pass minted
+    # for the person — docs/dev/MATERIALS.md): the hub pods over the Service
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fleet-hub
+          podSelector:
+            matchLabels:
+              app: ccquota-hub
+      ports:
+        - {protocol: TCP, port: 8788}
     # a throwaway Job (#3558): the package caches alone
     - from:
         - podSelector:

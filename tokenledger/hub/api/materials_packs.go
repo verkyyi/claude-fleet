@@ -287,7 +287,7 @@ func materialPrompts(brand string, pack materialPack, prod materialProduct, sect
 	system = strings.Join([]string{
 		who,
 		"硬规则：任何数字、价格、客户名、数据都只能照抄下面的事实表或用户给的主题；事实表里没有的，一个字也不要写，不要估算、不要举例编造。",
-		"配图由另一个模型生成，它不能写字：image_prompt 用英文描述画面（主体、场景、构图、光线、风格），画面里不得出现任何文字、字母、数字、logo、二维码或水印，并为标题在画面" + materialTitleRoom(pack) + "留出干净的空白区域。",
+		"配图由另一个模型生成，它不能写字：image_prompt 用英文描述画面（主体、场景、构图、光线、风格），画面里不得出现任何文字、字母、数字、logo、二维码或水印。画面主体自然铺满整幅、延伸到边缘，不要切出纯色或空白的一大块；标题之后会叠在画面" + materialTitleRoom(pack) + "，那一带保持低对比度、简洁、少细节即可。",
 		"只输出一个 JSON 对象，不要代码块，不要解释。",
 	}, "\n")
 	var b strings.Builder
@@ -317,7 +317,7 @@ func materialTitleRoom(p materialPack) string {
 // held to no text whatever it said.
 func materialImagePrompt(scene string) string {
 	scene = strings.TrimSpace(scene)
-	return scene + "\n\nStrictly no text of any kind in the image: no letters, no Chinese characters, no numbers, no logos, no QR codes, no watermarks, no signage with writing. Leave clean negative space for a headline to be added later."
+	return scene + "\n\nStrictly no text of any kind in the image: no letters, no Chinese characters, no numbers, no logos, no QR codes, no watermarks, no signage with writing. Let the scene fill the whole frame naturally, out to the edges — never a blank or solid-colour block; keep the part where a headline will be overlaid calm, low-contrast and uncluttered."
 }
 
 var materialNumberRE = regexp.MustCompile(`[0-9０-９]+(?:[.,][0-9０-９]+)*`)

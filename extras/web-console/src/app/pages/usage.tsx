@@ -41,7 +41,7 @@ type Usage = {
 };
 // 物料台's generations in the range (MeUsageMaterials, materials.go); absent = none
 type Materials = { today_images: number; limit_images: number; count: number; cost_usd: number;
-  by_model: { driver: string; model: string; kind: string; count: number; failed: number; cost_usd: number }[] };
+  by_model: { driver: string; model: string; kind: string; count: number; failed: number; cost_usd: number; sub?: boolean; unpriced?: boolean }[] };
 
 // The ranges ?range= takes on this page, the old page's three; no ?range= is 7d, the hub's default.
 const RANGES = [["today", tr("今天", "Today")], ["7d", tr("7 天", "7 days")], ["30d", tr("30 天", "30 days")]] as const;
@@ -412,7 +412,7 @@ function MaterialsCard({ m, range }: { m: Materials; range: Range }) {
         {m.by_model.map((b) => (
           <div key={`${b.driver}/${b.model}/${b.kind}`} className="flex justify-between gap-2 font-mono text-xs">
             <span className="truncate">{b.driver} · {b.model}</span>
-            <span>{b.count}{b.failed ? ` (+${b.failed} ${tr("失败", "failed")})` : ""} · ${b.cost_usd.toFixed(3)}</span>
+            <span>{b.count}{b.failed ? ` (+${b.failed} ${tr("失败", "failed")})` : ""} · {b.sub ? tr("订阅", "subscription") : b.unpriced ? tr("未计价", "unpriced") : `$${b.cost_usd.toFixed(3)}`}</span>
           </div>
         ))}
       </CardContent>

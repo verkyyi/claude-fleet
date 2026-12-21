@@ -135,7 +135,9 @@ func init() {
 		}}
 	hubSettings[MaterialsDailyImagesKey] = count(MaterialsDailyImagesKey, "20", "物料台: images one person may generate per day (Beijing time); 0 = none")
 	hubSettings[MaterialsDailyVideosKey] = count(MaterialsDailyVideosKey, "0", "物料台: videos one person may generate per day (Beijing time; video is phase 2); 0 = none")
-	hubSettings[MaterialsGPTModelKey] = text("openai/gpt-image-2", "物料台: the OpenRouter model of the gpt-image driver")
+	// openai/gpt-image-2 until 2026-12-21: 2.6-flare is the same price per
+	// token, takes the same size/quality, and is the speed tier (MATERIALS.md)
+	hubSettings[MaterialsGPTModelKey] = text("openai/gpt-image-2.6-flare", "物料台: the OpenRouter model of the gpt-image driver")
 	hubSettings[MaterialsGPTQualityKey] = hubSetting{def: "medium", help: "物料台: gpt-image quality — low · medium · high",
 		check: func(_ *Server, v string) (string, string) {
 			switch v = strings.TrimSpace(v); v {
@@ -145,7 +147,9 @@ func init() {
 			return "", MaterialsGPTQualityKey + " is low, medium or high"
 		}}
 	hubSettings[MaterialsGeminiModelKey] = text("google/gemini-3.1-flash-image", "物料台: the OpenRouter model of the gemini-image driver")
-	hubSettings[MaterialsSeedreamModelKey] = text("doubao-seedream-5-5-261028", "物料台: the 方舟 model (or ep-… endpoint) of the seedream driver")
+	// doubao-seedream-5-5-261028 until 2026-12-21: a model must be opened in
+	// 方舟's console first, and 5.5 answered 404 ModelNotOpen where 5.0 pro was open
+	hubSettings[MaterialsSeedreamModelKey] = text("doubao-seedream-5-0-pro-260628", "物料台: the 方舟 model (or ep-… endpoint) of the seedream driver — it must be opened (开通) in 方舟's console first")
 	hubSettings[MaterialsSeedreamUSDKey] = hubSetting{def: "0", help: "物料台: what one Seedream image costs in USD (方舟 answers no cost; the ledger files this); 0 = not recorded",
 		check: func(_ *Server, v string) (string, string) {
 			v = strings.TrimSpace(v)
@@ -158,7 +162,9 @@ func init() {
 	hubSettings[MaterialsArkURLKey] = url(MaterialsArkURLKey, "https://ark.cn-beijing.volces.com/api/v3", "物料台: 火山方舟's API base")
 	hubSettings[MaterialsCredproxyURLKey] = url(MaterialsCredproxyURLKey, "http://fleet-credproxy.fleet-workers.svc.cluster.local",
 		"物料台: the cluster credential proxy the copy step's model call goes through, metered to the person; empty = no copy step")
-	hubSettings[MaterialsTextEngineKey] = hubSetting{def: credgate.Claude, help: "物料台: the copy step's engine — claude · codex",
+	// codex since 2026-12-21: a bare Messages call on a Claude subscription is
+	// refused (429) — the subscription takes Claude Code's own traffic only
+	hubSettings[MaterialsTextEngineKey] = hubSetting{def: credgate.Codex, help: "物料台: the copy step's engine — codex (default) · claude (a bare Messages call: a Claude subscription refuses it with 429; only an API-key source answers)",
 		check: func(_ *Server, v string) (string, string) {
 			switch v = strings.TrimSpace(v); v {
 			case credgate.Claude, credgate.Codex:
@@ -167,7 +173,9 @@ func init() {
 			return "", MaterialsTextEngineKey + " is claude or codex"
 		}}
 	hubSettings[MaterialsClaudeModelKey] = text("claude-sonnet-5-5", "物料台: the copy step's Claude model")
-	hubSettings[MaterialsCodexModelKey] = text("gpt-5.5", "物料台: the copy step's Codex model")
+	// gpt-5.5 was the default until 2026-12-21: the ChatGPT accounts' Codex
+	// catalog does not list it (400 model_not_in_accessible_catalog)
+	hubSettings[MaterialsCodexModelKey] = text("gpt-6-sol", "物料台: the copy step's Codex model — one the ChatGPT accounts' Codex catalog lists")
 }
 
 // materialsPerson is the gate: whom a request is, when they may use the desk.
@@ -298,11 +306,15 @@ func (s *Server) materialsConfig(w http.ResponseWriter, p string) {
 		Label string `json:"label"`
 		Model string `json:"model"`
 		Ready bool   `json:"ready"`
+		Why   string `json:"why,omitempty"` // not ready: why
+		Sub   bool   `json:"sub"`           // on the subscription pool, cost 0
 	}
 	drivers := make([]driverView, 0, len(materialDrivers))
 	for _, d := range materialDrivers {
-		drivers = append(drivers, driverView{Name: d.Name, Label: d.Label, Model: d.model(s), Ready: d.ready(s)})
+		ok, why := d.readyWhy(s, p)
+		drivers = append(drivers, driverView{Name: d.Name, Label: d.Label, Model: d.model(s), Ready: ok, Why: why, Sub: d.Sub})
 	}
+	defDriver, defNote := s.materialsDefaultDriver(p)
 	type productView struct {
 		materialProduct
 		Has map[string]bool `json:"has"`
@@ -319,7 +331,7 @@ func (s *Server) materialsConfig(w http.ResponseWriter, p string) {
 	engine := s.setting(MaterialsTextEngineKey)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"facts_configured": booked, "brand": book.Brand, "packs": materialPacks, "products": products, "facts_version": book.Version,
-		"fact_words": materialFactWords, "drivers": drivers,
+		"fact_words": materialFactWords, "drivers": drivers, "default_driver": defDriver, "default_note": defNote,
 		"limits": map[string]materialsLimit{store.MaterialImage: img, store.MaterialVideo: vid},
 		"text":   map[string]any{"engine": engine, "model": s.materialsTextModel(engine), "ready": s.setting(MaterialsCredproxyURLKey) != "" || s.MaterialsText != nil},
 	})
@@ -519,8 +531,8 @@ func (s *Server) materialsGenerate(w http.ResponseWriter, r *http.Request, p, or
 		refuseJSON(w, http.StatusBadRequest, "unknown_driver", err.Error())
 		return
 	}
-	if !drv.ready(s) {
-		refuseJSON(w, http.StatusServiceUnavailable, "driver_off", drv.Label+" 的上游 key 还没配置，换一个模型或联系管理员")
+	if ok, why := drv.readyWhy(s, p); !ok {
+		refuseJSON(w, http.StatusServiceUnavailable, "driver_off", drv.Label+" 现在用不了（"+why+"），换一个模型或联系管理员")
 		return
 	}
 	sections, missing, ok := materialPlan(pack, prod)
@@ -596,7 +608,7 @@ func (s *Server) materialsJob(m store.Material, pack materialPack, prod material
 			log.Printf("materials: %s: copy: %v", m.ID, err)
 		}
 	}
-	img, err := drv.generate(ctx, s, materialImageReq{Prompt: m.Prompt, Width: m.Width, Height: m.Height})
+	img, err := drv.generate(ctx, s, materialImageReq{Prompt: m.Prompt, Width: m.Width, Height: m.Height, Principal: m.Principal, ID: m.ID})
 	if err != nil {
 		fail("出图（" + drv.Label + "）：" + err.Error())
 		return
@@ -678,14 +690,11 @@ func (s *Server) materialsTextCall(ctx context.Context, m store.Material, system
 	if proxy == "" {
 		return "", 0, 0, errors.New("文案通道没有配置")
 	}
-	now := time.Now()
-	worker := store.MaterialsWorkerPrefix + m.ID
-	pc, tok, err := s.cred().MintPass(credgate.Claims{Sub: m.Principal, WorkerID: worker, WorkerKey: worker, Machine: credgate.TaskRunnerMachine},
-		credgate.MintRequest{Providers: []string{engine}, TTL: materialsPassTTL, Kind: credgate.PassKindH2}, now)
+	tok, end, err := s.materialsPass(m.Principal, m.ID, engine, "copy")
 	if err != nil {
-		return "", 0, 0, fmt.Errorf("没有拿到你的模型通行证：%v", err)
+		return "", 0, 0, err
 	}
-	defer s.runnerPassEnd(pc.ID, "the materials copy step ended", time.Now())
+	defer end()
 	ctx, cancel := context.WithTimeout(ctx, materialsTextWait)
 	defer cancel()
 	if engine == credgate.Codex {
@@ -815,6 +824,10 @@ type MeUsageMaterialsModel struct {
 	Count   int     `json:"count"`
 	Failed  int     `json:"failed"`
 	CostUSD float64 `json:"cost_usd"`
+	Sub     bool    `json:"sub"` // on the subscription pool: cost 0, its tokens in the pool usage
+	// Unpriced: a paid driver whose pieces carry no cost (Seedream with
+	// fleet.materials.seedream_usd 0) — the page says 未计价, not $0.000
+	Unpriced bool `json:"unpriced,omitempty"`
 }
 
 // meUsageMaterials is the section; nil when the person made nothing in the
@@ -847,7 +860,8 @@ func (s *Server) meUsageMaterials(principal string, since, now time.Time) (*MeUs
 		if !ok {
 			i = len(out.ByModel)
 			idx[k] = i
-			out.ByModel = append(out.ByModel, MeUsageMaterialsModel{Driver: m.Driver, Model: m.Model, Kind: m.Kind})
+			d, _ := materialDriverOf(m.Driver)
+			out.ByModel = append(out.ByModel, MeUsageMaterialsModel{Driver: m.Driver, Model: m.Model, Kind: m.Kind, Sub: d.Sub})
 		}
 		if m.State == store.MaterialFailed {
 			out.ByModel[i].Failed++
@@ -857,6 +871,9 @@ func (s *Server) meUsageMaterials(principal string, since, now time.Time) (*MeUs
 		out.ByModel[i].CostUSD += m.CostUSD
 		out.Count++
 		out.CostUSD += m.CostUSD
+	}
+	for i, b := range out.ByModel {
+		out.ByModel[i].Unpriced = !b.Sub && b.Count > 0 && b.CostUSD == 0
 	}
 	if out.Count == 0 && out.TodayImages == 0 && len(out.ByModel) == 0 {
 		return nil, nil

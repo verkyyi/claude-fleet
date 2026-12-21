@@ -162,7 +162,7 @@ func TestMaterialsGate(t *testing.T) {
 // A driver name nobody knows is an error, never another driver; each known
 // one asks its vendor for a size it takes.
 func TestMaterialsDriverSelection(t *testing.T) {
-	for _, n := range []string{"gpt-image", "gemini-image", "seedream"} {
+	for _, n := range []string{"gpt-image", "gemini-image", "seedream", "codex-image"} {
 		if d, err := materialDriverOf(n); err != nil || d.Name != n {
 			t.Fatalf("driver %s = %+v, %v", n, d, err)
 		}
@@ -328,7 +328,7 @@ func TestMaterialsGenerateFlow(t *testing.T) {
 	gpt := v.bodies["/or/images"][0]
 	auth := v.auth["/or/images"]
 	v.mu.Unlock()
-	if gpt["model"] != "openai/gpt-image-2" || gpt["size"] != "1536x1536" || auth != "Bearer or-test-key" {
+	if gpt["model"] != "openai/gpt-image-2.6-flare" || gpt["size"] != "1536x1536" || auth != "Bearer or-test-key" {
 		t.Fatalf("gpt-image request = %v (auth %q)", gpt, auth)
 	}
 	if p, _ := gpt["prompt"].(string); !strings.Contains(p, "no text") || strings.Contains(p, "新年用活页") {
@@ -358,7 +358,7 @@ func TestMaterialsGenerateFlow(t *testing.T) {
 	v.mu.Lock()
 	ark := v.bodies["/ark/images/generations"][0]
 	v.mu.Unlock()
-	if ark["watermark"] != false || ark["model"] != "doubao-seedream-5-5-261028" || re.CostUSD != 0.03 {
+	if ark["watermark"] != false || ark["model"] != "doubao-seedream-5-0-pro-260628" || re.CostUSD != 0.03 {
 		t.Fatalf("方舟 request = %v, cost %v", ark, re.CostUSD)
 	}
 
@@ -583,5 +583,210 @@ func TestMaterialsFactsBook(t *testing.T) {
 		if !floor {
 			t.Errorf("pack %s has no section the positioning alone can write", p.Key)
 		}
+	}
+}
+
+// materialsSubProxy is a fake cluster credential proxy's Codex road: it
+// records each request and answers one streamed image turn (or a failure).
+type materialsSubProxy struct {
+	mu     sync.Mutex
+	paths  []string
+	auth   []string
+	bodies []map[string]any
+	fail   atomic.Bool
+}
+
+func newMaterialsSubProxy(t *testing.T, h *harness) *materialsSubProxy {
+	t.Helper()
+	p := &materialsSubProxy{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		p.mu.Lock()
+		p.paths, p.auth, p.bodies = append(p.paths, r.URL.Path), append(p.auth, r.Header.Get("Authorization")), append(p.bodies, b)
+		p.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		ev := func(v map[string]any) {
+			raw, _ := json.Marshal(v)
+			_, _ = io.WriteString(w, "event: "+v["type"].(string)+"\ndata: "+string(raw)+"\n\n")
+		}
+		ev(map[string]any{"type": "response.created", "response": map[string]any{"id": "resp_1"}})
+		if p.fail.Load() {
+			ev(map[string]any{"type": "response.failed", "response": map[string]any{"id": "resp_1",
+				"error": map[string]any{"code": "moderation_blocked", "message": "the image was refused"}}})
+			return
+		}
+		ev(map[string]any{"type": "response.output_item.done", "item": map[string]any{"type": "image_generation_call",
+			"id": "ig_1", "status": "completed", "result": materialsTestPNG, "size": "1024x1024"}})
+		ev(map[string]any{"type": "response.completed", "response": map[string]any{"id": "resp_1",
+			"tools": []map[string]any{{"type": "image_generation", "model": "gpt-image-2-codex"}},
+			"usage": map[string]any{"input_tokens": 2300, "output_tokens": 120}}})
+	}))
+	t.Cleanup(ts.Close)
+	if err := h.srv.Store.SetFleetSetting(MaterialsCredproxyURLKey, ts.URL, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	h.srv.SessionCredKey = []byte("0123456789abcdef0123456789abcdef")
+	h.srv.MaterialsSubCheck = func(string) (string, string) { return "ok", "" }
+	return p
+}
+
+// The subscription driver: the page starts on it, the image comes from the
+// proxy's Codex road as the person (a pass of theirs, revoked after), its
+// shape in the words, its cost 0 and marked subscription — and when the
+// proxy is not configured the page starts on another driver and says why.
+func TestMaterialsCodexImage(t *testing.T) {
+	h := materialsHarness(t)
+	materialsOpen(t, h)
+	newMaterialsVendors(t, h)
+	materialsCopyStub(h, materialsGoodCopy)
+	p := newMaterialsSubProxy(t, h)
+	alice := personCookie(pAlice, "alice")
+
+	config := func() map[string]any {
+		t.Helper()
+		r := chatDo(t, h, "GET", "/v1/materials/config", alice, nil, "")
+		var c map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&c)
+		return c
+	}
+	c := config()
+	if c["default_driver"] != "codex-image" || c["default_note"] != "" {
+		t.Fatalf("default = %v (%v), want codex-image", c["default_driver"], c["default_note"])
+	}
+	subs := 0
+	for _, d := range c["drivers"].([]any) {
+		if dv := d.(map[string]any); dv["sub"] == true {
+			subs++
+			if dv["name"] != "codex-image" || dv["ready"] != true || dv["model"] != "gpt-6-luna" {
+				t.Fatalf("subscription driver = %v", dv)
+			}
+		}
+	}
+	if subs != 1 {
+		t.Fatalf("%d subscription drivers", subs)
+	}
+
+	st, it, raw := materialsStart(t, h, alice, `{"pack":"moments","product":"sample-a","topic":"新年活动","driver":"codex-image"}`)
+	if st != http.StatusAccepted {
+		t.Fatalf("generate = %d %s", st, raw)
+	}
+	done := materialsWait(t, h, alice, it.ID)
+	if done.State != store.MaterialDone || done.Driver != "codex-image" || done.Model != "gpt-image-2-codex" || done.CostUSD != 0 || done.Asset == "" {
+		t.Fatalf("finished = %+v", done)
+	}
+	p.mu.Lock()
+	path, auth, body := p.paths[0], p.auth[0], p.bodies[0]
+	p.mu.Unlock()
+	if path != "/v1/proxy/codex/responses" || !strings.HasPrefix(auth, "Bearer ") || len(auth) < 20 {
+		t.Fatalf("proxy request = %s (auth %d chars)", path, len(auth))
+	}
+	tools, _ := body["tools"].([]any)
+	if body["model"] != "gpt-6-luna" || body["stream"] != true || body["store"] != false || len(tools) != 1 ||
+		tools[0].(map[string]any)["type"] != "image_generation" || tools[0].(map[string]any)["size"] != "1024x1024" {
+		t.Fatalf("proxy body = %v", body)
+	}
+	in, _ := json.Marshal(body["input"])
+	if !strings.Contains(string(in), "aspect ratio 1:1") || !strings.Contains(string(in), "no text") {
+		t.Fatalf("the canvas or the no-text rule is not in the words: %s", in)
+	}
+	// the pass was the person's, for this piece, and is revoked
+	all, err := h.srv.Store.SessionCreds(false, time.Now(), 100)
+	var mine []string
+	for _, c := range all {
+		if c.WorkerID == store.MaterialsWorkerPrefix+it.ID {
+			if c.PrincipalID != pAlice || c.RevokedAt == nil {
+				t.Fatalf("pass = %+v", c)
+			}
+			mine = append(mine, c.ID)
+		}
+	}
+	if err != nil || len(mine) != 1 {
+		t.Fatalf("passes for the piece = %v, %v", mine, err)
+	}
+	u, err := h.srv.meUsage(context.Background(), pAlice, "today", time.Now())
+	if err != nil || u.Materials == nil || len(u.Materials.ByModel) != 1 || !u.Materials.ByModel[0].Sub || u.Materials.CostUSD != 0 {
+		t.Fatalf("usage = %+v, %v", u.Materials, err)
+	}
+
+	// the provider's failure is said in its words
+	p.fail.Store(true)
+	_, bad, _ := materialsStart(t, h, alice, `{"pack":"moments","product":"sample-a","topic":"上新","driver":"codex-image"}`)
+	if f := materialsWait(t, h, alice, bad.ID); f.State != store.MaterialFailed || !strings.Contains(f.Error, "the image was refused") {
+		t.Fatalf("failed generation = %+v", f)
+	}
+
+	// shapes: portrait and wide canvases are told as such
+	if s := codexImagePrompt("x", 1080, 1920); !strings.Contains(s, "portrait") || !strings.Contains(s, "9:16") {
+		t.Errorf("1080×1920 → %q", s)
+	}
+	if s := codexImagePrompt("x", 900, 383); !strings.Contains(s, "landscape") || !strings.Contains(s, "2.35:1") {
+		t.Errorf("900×383 → %q", s)
+	}
+	if codexImageToolSize(1080, 1920) != "1024x1536" || codexImageToolSize(900, 383) != "1536x1024" {
+		t.Errorf("tool sizes")
+	}
+
+	// no Codex subscription for this person: the page starts on a driver
+	// that can run, and says why
+	h.srv.MaterialsSubCheck = func(p string) (string, string) {
+		if p != pAlice {
+			t.Errorf("preflight asked for %s", p)
+		}
+		return "refuse", "no codex subscription this person may use"
+	}
+	c = config()
+	if note, _ := c["default_note"].(string); c["default_driver"] != "gpt-image" || !strings.Contains(note, "已改用") || !strings.Contains(note, "no codex subscription") {
+		t.Fatalf("fallback = %v (%v)", c["default_driver"], c["default_note"])
+	}
+	r := chatDo(t, h, "POST", "/v1/materials/generate", alice, materialsPost, `{"from":"`+it.ID+`","driver":"codex-image"}`)
+	if r.StatusCode != 503 || chatCode(t, r) != "driver_off" {
+		t.Fatalf("subscription driver without a subscription = %d", r.StatusCode)
+	}
+	// the gateway itself, with no vault here, hands no account: not ready
+	h.srv.MaterialsSubCheck = nil
+	if d, _ := materialDriverOf("codex-image"); d.ready(h.srv, pAlice) {
+		t.Fatalf("codex-image ready with no subscription in the gateway")
+	}
+	if _, why := hubSettings[MaterialsDefaultDriverKey].check(h.srv, "dall-e"); why == "" {
+		t.Errorf("default driver dall-e accepted")
+	}
+}
+
+// Seedream: a model not opened in 方舟's console is said as such, and a
+// piece with no price (seedream_usd 0) reads 未计价 on the usage page, not $0.
+func TestMaterialsSeedreamHints(t *testing.T) {
+	h := materialsHarness(t)
+	materialsOpen(t, h)
+	newMaterialsVendors(t, h)
+	materialsCopyStub(h, materialsGoodCopy)
+	alice := personCookie(pAlice, "alice")
+	var closed atomic.Bool
+	ark := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if closed.Load() {
+			w.WriteHeader(404)
+			_, _ = io.WriteString(w, `{"error":{"code":"ModelNotOpen","message":"Your account has not activated the model"}}`)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"b64_json": materialsTestPNG}}})
+	}))
+	t.Cleanup(ark.Close)
+	for k, v := range map[string]string{MaterialsArkURLKey: ark.URL, MaterialsSeedreamUSDKey: "0"} {
+		if err := h.srv.Store.SetFleetSetting(k, v, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, it, raw := materialsStart(t, h, alice, `{"pack":"moments","product":"sample-a","topic":"新年","driver":"seedream"}`)
+	if done := materialsWait(t, h, alice, it.ID); done.State != store.MaterialDone || done.CostUSD != 0 {
+		t.Fatalf("seedream = %+v (%s)", done, raw)
+	}
+	u, err := h.srv.meUsage(context.Background(), pAlice, "today", time.Now())
+	if err != nil || u.Materials == nil || len(u.Materials.ByModel) != 1 || !u.Materials.ByModel[0].Unpriced || u.Materials.ByModel[0].Sub {
+		t.Fatalf("usage = %+v, %v", u.Materials, err)
+	}
+	closed.Store(true)
+	_, bad, _ := materialsStart(t, h, alice, `{"pack":"moments","product":"sample-a","topic":"上新","driver":"seedream"}`)
+	if f := materialsWait(t, h, alice, bad.ID); f.State != store.MaterialFailed || !strings.Contains(f.Error, "方舟控制台开通") || !strings.Contains(f.Error, MaterialsSeedreamModelKey) {
+		t.Fatalf("not opened = %+v", f)
 	}
 }
