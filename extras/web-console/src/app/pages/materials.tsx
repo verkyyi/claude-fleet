@@ -1,13 +1,21 @@
-// 快速物料台 (phase 1): pick a scene pack, a product and a topic → one
-// finished piece — a textless hero image from one of three models, its copy,
-// the platform's size. Everything the page draws comes from the hub's tables
-// (GET /v1/materials/config: packs, products and their facts, drivers,
-// limits) — nothing is listed twice. The Chinese title, the QR code and the
-// brand mark (the fact book's brand) are set here on a canvas over the image: an image model writes
-// Chinese wrong, so it is never asked to.
+// 快速物料台: pick a scene pack, a product, a topic and a way → one finished
+// piece. Everything the page draws comes from the hub's tables
+// (GET /v1/materials/config: packs, products and their facts, drivers, ways,
+// limits) — nothing is listed twice.
+//
+// Phase 2 (docs/dev/MATERIALS.md «二期»): the piece is made on the hub — a
+// design in HTML/CSS (纯代码), over a textless picture (代码 + 图) or a picture
+// with its title (纯图) — rendered there to the one PNG shown here and
+// downloaded, checked for cut text, small type, the margin and the QR code.
+// It is a THREAD: the person keeps talking to it (改字 / 配色 / 版式 re-render
+// in seconds, 换图 calls the image model, 换尺寸 refits), every round a
+// version that can be compared and gone back to.
+//
+// A phase-1 piece (no renderer on the hub, or an old one) is still composed
+// here on a canvas: the title, the QR code and the brand mark over the image.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { Copy, Download, ImageDown, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Columns2, Copy, Download, ImageDown, Loader2, RefreshCw, Send, Sparkles, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -20,18 +28,27 @@ import { usePage, useShell } from "../Shell";
 
 type Fact = { value: string; source: string };
 type Section = { key: string; label: string; needs: string[] };
-type Pack = { key: string; label: string; hint: string; platform: string; width: number; height: number; layout: string; qr: boolean; sections: Section[] };
+type Pack = { key: string; label: string; hint: string; platform: string; width: number; height: number; layout: string; qr: boolean; sections: Section[]; lean?: string };
 type Product = { id: string; name: string; positioning: Fact | null; selling_points: Fact[] | null; prices: Fact[] | null; cases: Fact[] | null; url: Fact | null; has: Record<string, boolean> };
 // sub: the image comes out of the subscription pool (cost 0, metered as pool usage); why: not ready, why
 type Driver = { name: string; label: string; model: string; ready: boolean; why?: string; sub?: boolean };
 type Limit = { limit: number; used: number; reset: string };
 type Config = { facts_configured: boolean; brand: string; packs: Pack[]; products: Product[]; drivers: Driver[]; fact_words: Record<string, string>; facts_version: string;
   default_driver?: string; default_note?: string;
-  limits: Record<string, Limit>; text: { engine: string; model: string; ready: boolean } };
+  limits: Record<string, Limit>; text: { engine: string; model: string; ready: boolean };
+  render?: boolean; modes?: { key: string; label: string }[] };
 type CopyOut = { title: string; subtitle?: string; sections: Record<string, string>; hashtags?: string[] };
 type Missing = { section: string; label: string; needs: string[] };
+// a layout problem the hub's check found on the final render
+type Issue = { code: string; role?: string; msg: string };
 type Item = { id: string; pack: string; product: string; topic: string; driver: string; model: string; state: string; error?: string;
-  copy?: CopyOut; missing?: Missing[]; width: number; height: number; cost_usd: number; asset?: string; created: string };
+  copy?: CopyOut; missing?: Missing[]; width: number; height: number; cost_usd: number; asset?: string; created: string;
+  // phase 2: rendered on the hub, one version of a thread
+  mode?: string; thread?: string; version?: number; parent?: string; ask?: string; reply?: string; change?: string;
+  checks?: Issue[]; bg?: string; images?: number; rendered?: boolean };
+
+const MODE_WORDS: Record<string, string> = { code: "纯代码", mix: "代码 + 图", image: "纯图", auto: "自动" };
+const CHANGE_WORDS: Record<string, string> = { new: "初稿", text: "改字", style: "配色/字体", layout: "版式", image: "换图", size: "换尺寸", redraw: "换模型重画", revert: "退回", revise: "修改" };
 
 async function call<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(`/v1/materials/${path}`, { method: body ? "POST" : "GET", cache: "no-store",
@@ -55,6 +72,7 @@ function Desk() {
   const [product, setProduct] = useState("");
   const [topic, setTopic] = useState("");
   const [driver, setDriver] = useState("");
+  const [mode, setMode] = useState("auto");
   const [current, setCurrent] = useState<Item | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -68,9 +86,9 @@ function Desk() {
   }, []);
   useEffect(() => { reload().catch((e) => setError(String(e.message || e))); }, [reload]);
 
-  // a running piece: read it until it ends
+  // a running phase-1 piece: read it until it ends (a thread reads itself)
   useEffect(() => {
-    if (!current || current.state !== "running") return;
+    if (!current || current.state !== "running" || current.thread) return;
     const timer = setInterval(async () => {
       try {
         const it = await call<Item>(`item/${current.id}`);
@@ -85,6 +103,9 @@ function Desk() {
   const lacking = useMemo(() => (packDef && prodDef ? packDef.sections.filter((s) => s.needs.some((n) => !prodDef.has[n])) : []), [packDef, prodDef]);
   const img = cfg?.limits.image;
   const over = !!img && img.used >= img.limit;
+  const v2 = !!cfg?.render;
+  // 纯代码 and 自动 call no image model when there is none left today
+  const blocked = over && (!v2 || mode === "mix" || mode === "image");
 
   const start = async (body: Record<string, string>) => {
     setBusy(true); setError("");
@@ -148,8 +169,25 @@ function Desk() {
             <Textarea id="mat-topic" rows={3} maxLength={300} value={topic} onChange={(e) => setTopic(e.target.value)}
               placeholder="这次要推什么？例如：新年团队版限时开通" />
           </div>
+          {v2 && cfg.modes?.length ? (
+            <div className="grid gap-2">
+              <Label>出法</Label>
+              <div className="grid grid-cols-4 gap-1" role="radiogroup" aria-label="出法">
+                {cfg.modes.map((m) => (
+                  <button key={m.key} type="button" role="radio" aria-checked={mode === m.key} onClick={() => setMode(m.key)}
+                    className={cn("rounded-md border px-1 py-1.5 text-xs", mode === m.key ? "border-primary bg-muted font-medium" : "hover:bg-muted/50")}>{m.label}</button>
+                ))}
+              </div>
+              <p className="text-muted-foreground text-xs">
+                {mode === "auto" ? `按场景和主题自动选；${packDef?.label || "这个场景"}通常用「${MODE_WORDS[packDef?.lean || "mix"]}」`
+                  : mode === "code" ? "全部用代码排版：字准、适合文字卡、价格卡、封面；不占图片额度"
+                  : mode === "mix" ? "图片模型只画不带字的主体或背景，文字、二维码、数据由代码排版"
+                  : "整幅配图 + 叠标题（一期的做法）"}
+              </p>
+            </div>
+          ) : null}
           <div className="grid gap-2">
-            <Label>出图模型</Label>
+            <Label>{v2 ? "配图模型" : "出图模型"}</Label>
             <Select value={driver} onValueChange={setDriver}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -160,16 +198,17 @@ function Desk() {
             {cfg.default_note ? <p className="text-muted-foreground text-xs" role="note">{cfg.default_note}</p> : null}
           </div>
           {!cfg.text.ready ? <p className="text-destructive text-xs">文案通道未配置，暂时只能换模型重出已有的作品</p> : null}
-          <Button disabled={busy || over || !cfg.facts_configured || !topic.trim() || !product || !driver || current?.state === "running"}
-            onClick={() => start({ pack, product, topic: topic.trim(), driver })}>
-            {busy || current?.state === "running" ? <Loader2 className="animate-spin" /> : <Sparkles />}生成一件成品
+          <Button disabled={busy || blocked || !cfg.facts_configured || !topic.trim() || !product || !driver || (!current?.thread && current?.state === "running")}
+            onClick={() => start(v2 ? { pack, product, topic: topic.trim(), driver, mode } : { pack, product, topic: topic.trim(), driver })}>
+            {busy || (!current?.thread && current?.state === "running") ? <Loader2 className="animate-spin" /> : <Sparkles />}生成一件成品
           </Button>
           {error ? <p className="text-destructive text-sm" role="alert">{error}</p> : null}
         </CardContent>
       </Card>
 
       <div className="grid min-w-0 gap-4">
-        {current ? <Result cfg={cfg} item={current} busy={busy || over} onRedraw={(d) => start({ from: current.id, driver: d })} /> : (
+        {current?.thread ? <Thread key={current.thread} cfg={cfg} first={current} driver={driver} onChange={() => void reload()} />
+          : current ? <Result cfg={cfg} item={current} busy={busy || over} onRedraw={(d) => start({ from: current.id, driver: d })} /> : (
           <Card><CardContent className="text-muted-foreground p-8 text-sm">选场景包、产品，写一句主题，点「生成一件成品」。成品与历史都存在 hub 上，随时能找回、下载。</CardContent></Card>
         )}
         <Card>
@@ -177,17 +216,17 @@ function Desk() {
           <CardContent>
             {history.length === 0 ? <p className="text-muted-foreground text-sm">还没有生成过</p> : (
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                {history.map((h) => (
+                {threads(history).map((h) => (
                   <button key={h.id} type="button" onClick={() => setCurrent(h)}
-                    className={cn("overflow-hidden rounded-lg border text-start text-xs", current?.id === h.id && "border-primary")}>
+                    className={cn("overflow-hidden rounded-lg border text-start text-xs", (current?.thread ? current.thread === h.thread : current?.id === h.id) && "border-primary")}>
                     <div className="bg-muted flex aspect-square items-center justify-center">
                       {h.asset ? <img src={h.asset} alt="" loading="lazy" className="size-full object-cover" /> :
                         <span className="text-muted-foreground">{h.state === "running" ? "生成中…" : "失败"}</span>}
                     </div>
                     <div className="p-2">
-                      <div className="truncate font-medium">{h.copy?.title || h.topic}</div>
+                      <div className="truncate font-medium">{h.copy?.title || h.topic}{h.version && h.version > 1 ? <span className="text-muted-foreground font-normal"> · v{h.version}</span> : null}</div>
                       <div className="text-muted-foreground truncate">
-                        {cfg.packs.find((p) => p.key === h.pack)?.label} · {cfg.products.find((p) => p.id === h.product)?.name} · {h.driver}
+                        {cfg.packs.find((p) => p.key === h.pack)?.label} · {cfg.products.find((p) => p.id === h.product)?.name} · {h.mode ? MODE_WORDS[h.mode] || h.mode : h.driver}
                       </div>
                       <div className="text-muted-foreground">{new Date(h.created).toLocaleString()}</div>
                     </div>
@@ -199,6 +238,221 @@ function Desk() {
         </Card>
       </div>
     </div>
+  );
+}
+
+// threads keeps one card per thread — its newest version (the history comes
+// newest first); a phase-1 piece is its own card.
+function threads(items: Item[]): Item[] {
+  const seen = new Set<string>();
+  const out: Item[] = [];
+  for (const it of items) {
+    const k = it.thread || it.id;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push(it);
+  }
+  return out;
+}
+
+// Thread is one phase-2 piece: its versions on a bar, the one picked shown as
+// the hub rendered it (the download is the same bytes), what the check found,
+// and the conversation that made each version — the next round starts from the
+// version on screen.
+function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; driver: string; onChange: () => void }) {
+  const [items, setItems] = useState<Item[]>([first]);
+  const [sel, setSel] = useState(first.id);
+  const [cmp, setCmp] = useState("");
+  const [msg, setMsg] = useState("");
+  const [sending, setSending] = useState(false);
+  const [err, setErr] = useState("");
+  const [other, setOther] = useState(cfg.drivers.find((d) => d.ready && d.name !== first.driver)?.name || "");
+  const load = useCallback(async () => (await call<{ items: Item[] }>(`thread/${first.thread}`)).items, [first.thread]);
+
+  useEffect(() => {
+    let live = true;
+    load().then((its) => { if (live) { setItems(its); setSel((s) => (s === first.id ? its[its.length - 1]?.id || s : s)); } }).catch((e) => setErr(String(e.message || e)));
+    return () => { live = false; };
+  }, [load, first.id]);
+
+  const running = items.some((i) => i.state === "running");
+  useEffect(() => {
+    if (!running) return;
+    const timer = setInterval(async () => {
+      try {
+        const its = await load();
+        setItems(its);
+        const last = its[its.length - 1];
+        if (last && last.state !== "running") {
+          setSel(last.id);
+          onChange();
+          if (last.state === "failed") toast.error(last.error || "这一轮没做成");
+        }
+      } catch { /* the next tick tries again */ }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [running, load, onChange]);
+
+  const cur = items.find((i) => i.id === sel) || items[items.length - 1];
+  const latest = items[items.length - 1];
+  const base = cur.state === "done" ? cur : [...items].reverse().find((i) => i.state === "done");
+  const pack = cfg.packs.find((p) => p.key === cur.pack);
+  const product = cfg.products.find((p) => p.id === cur.product);
+  const versus = cmp ? items.find((i) => i.id === cmp && i.state === "done") : undefined;
+
+  const post = async (path: string, body: Record<string, string>) => {
+    setSending(true); setErr("");
+    try {
+      const it = await call<Item>(path, body);
+      setItems((prev) => [...prev.filter((p) => p.id !== it.id), it]);
+      setSel(it.id);
+      setCmp("");
+      onChange();
+      return true;
+    } catch (e) {
+      setErr((e as Error).message);
+      return false;
+    } finally { setSending(false); }
+  };
+  const send = async () => {
+    const m = msg.trim();
+    if (!m || !base) return;
+    if (await post("revise", { id: base.id, message: m, driver })) setMsg("");
+  };
+  const copyText = (t: string) => navigator.clipboard.writeText(t).then(() => toast.success("已复制"), () => toast.error("复制失败"));
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+          {pack?.label} · {product?.name}
+          {cur.mode ? <Badge variant="outline">{MODE_WORDS[cur.mode] || cur.mode}</Badge> : null}
+          {cur.mode !== "code" && cur.images ? <Badge variant="outline">{cur.driver}</Badge> : null}
+          {cur.state === "running" ? <Badge><Loader2 className="animate-spin" />生成中</Badge> : null}
+          {cur.state === "failed" ? <Badge variant="destructive">失败</Badge> : null}
+          <span className="text-muted-foreground text-xs font-normal">{cur.width}×{cur.height}</span>
+        </CardTitle>
+        <CardDescription>{cur.topic}</CardDescription>
+        <div className="flex flex-wrap items-center gap-1 pt-1" role="tablist" aria-label="版本">
+          {items.map((v) => (
+            <button key={v.id} type="button" role="tab" aria-selected={v.id === cur.id} onClick={() => setSel(v.id)}
+              title={v.ask || CHANGE_WORDS[v.change || ""] || ""}
+              className={cn("rounded-md border px-2 py-0.5 text-xs", v.id === cur.id ? "border-primary bg-muted font-medium" : "hover:bg-muted/50",
+                v.state === "failed" && "text-destructive", v.id === cmp && "ring-primary ring-1")}>
+              v{v.version}{v.state === "running" ? "…" : ""}
+            </button>
+          ))}
+          {items.filter((i) => i.state === "done").length > 1 ? (
+            <Select value={cmp || "none"} onValueChange={(v) => setCmp(v === "none" ? "" : v)}>
+              <SelectTrigger className="ms-auto h-7 w-36 text-xs" aria-label="对比"><Columns2 className="size-3.5" /><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">不对比</SelectItem>
+                {items.filter((i) => i.state === "done" && i.id !== cur.id).map((i) => <SelectItem key={i.id} value={i.id}>对比 v{i.version}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          ) : null}
+        </div>
+      </CardHeader>
+      <CardContent className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="grid content-start gap-2">
+          {cur.state === "failed" ? <p className="text-destructive text-sm" role="alert">{cur.error}</p> : null}
+          {cur.state === "running" ? (
+            <div className="bg-muted flex items-center justify-center rounded-lg p-6 text-center text-sm" style={{ aspectRatio: `${cur.width} / ${cur.height}` }}>
+              {cur.change === "new" ? "正在写文案、排版、渲染（要配图时同时出图），约半分钟到两分钟…" : cur.change === "redraw" ? "正在重画配图…" : "正在改稿、重新渲染…"}
+            </div>
+          ) : null}
+          {cur.state === "done" && cur.asset ? (
+            versus?.asset ? (
+              <div className="grid grid-cols-2 gap-2" data-testid="mat-compare">
+                {[versus, cur].map((v) => (
+                  <figure key={v.id} className="grid gap-1">
+                    <img src={v.asset} alt={`v${v.version}`} className="w-full rounded-lg border" />
+                    <figcaption className="text-muted-foreground text-center text-xs">v{v.version}{v.ask ? ` · ${v.ask}` : ""}</figcaption>
+                  </figure>
+                ))}
+              </div>
+            ) : <img src={cur.asset} alt="成品预览" aria-label="成品预览" className="w-full rounded-lg border" />
+          ) : null}
+          {cur.state === "done" ? <Checks issues={cur.checks || []} /> : null}
+          {cur.state === "done" && cur.asset ? (
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" asChild><a href={`${cur.asset}?download=1`}><Download />下载成品</a></Button>
+              {cur.bg ? <Button size="sm" variant="outline" asChild><a href={`${cur.bg.replace("?part=bg", "?part=bg&download=1")}`}><ImageDown />下载配图</a></Button> : null}
+              {cur.id !== latest.id && !running ? <Button size="sm" variant="outline" disabled={sending} onClick={() => void post("revert", { id: cur.id })}><Undo2 />退回到这一版</Button> : null}
+            </div>
+          ) : null}
+          {cur.state === "done" && cur.bg ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={other} onValueChange={setOther}>
+                <SelectTrigger className="h-8 w-48"><SelectValue placeholder="换一个配图模型" /></SelectTrigger>
+                <SelectContent>
+                  {cfg.drivers.map((d) => <SelectItem key={d.name} value={d.name} disabled={!d.ready}>{d.label}</SelectItem>)}
+                </SelectContent>
+              </Select>
+              <Button size="sm" variant="outline" disabled={sending || running || !other} onClick={() => void post("generate", { from: cur.id, driver: other })}><RefreshCw />换模型重画配图</Button>
+            </div>
+          ) : null}
+        </div>
+        <div className="grid min-w-0 content-start gap-3 text-sm">
+          <div className="grid gap-2" aria-label="对话" role="log">
+            {items.map((v) => (
+              <div key={v.id} className="grid gap-1">
+                <div className="bg-primary text-primary-foreground ms-8 justify-self-end rounded-lg px-3 py-1.5 text-sm">{v.version === 1 ? v.topic : v.ask}</div>
+                <button type="button" onClick={() => setSel(v.id)} className={cn("me-8 justify-self-start rounded-lg border px-3 py-1.5 text-start text-sm", v.id === cur.id && "border-primary")}>
+                  <span className="text-muted-foreground me-1 text-xs">v{v.version} · {CHANGE_WORDS[v.change || ""] || v.change}{v.change === "new" && v.mode ? ` · ${MODE_WORDS[v.mode] || v.mode}` : ""}</span>
+                  {v.state === "running" ? <Loader2 className="inline size-3.5 animate-spin" /> : v.state === "failed" ? <span className="text-destructive">{v.error}</span> : v.reply || "好了"}
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="mat-say">接着改</Label>
+            <Textarea id="mat-say" rows={2} maxLength={500} value={msg} onChange={(e) => setMsg(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send(); }}
+              placeholder="例如：标题再大一点、换成深蓝配色、背景换成雪景、同一套改成朋友圈尺寸" />
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground text-xs">改字 / 配色 / 版式 / 尺寸不调图片模型；换图才占图片额度。从 v{base?.version ?? "?"} 改起。</span>
+              <Button size="sm" disabled={sending || running || !msg.trim() || !base} onClick={() => void send()}>
+                {sending ? <Loader2 className="animate-spin" /> : <Send />}发送
+              </Button>
+            </div>
+            {err ? <p className="text-destructive text-sm" role="alert">{err}</p> : null}
+          </div>
+          {cur.copy ? <CopyPanel copy={cur.copy} pack={pack} onCopy={copyText} /> : null}
+          {cur.missing?.length ? (
+            <div className="rounded-lg border border-dashed p-3 text-xs">
+              <div className="mb-1 font-medium">没有生成的部分</div>
+              {cur.missing.map((m) => <div key={m.section}>「{m.label}」：事实库缺 {m.needs.map((n) => cfg.fact_words[n] || n).join("、")}</div>)}
+            </div>
+          ) : null}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+// Checks is what the hub's layout check said about the render on screen.
+function Checks({ issues }: { issues: Issue[] }) {
+  if (!issues.length) return <p className="flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400" data-testid="mat-checks-ok"><CheckCircle2 className="size-3.5" />体检通过：没有溢出、压字、过小的字或越界</p>;
+  return (
+    <div className="rounded-lg border border-amber-500/50 p-2 text-xs" role="alert" data-testid="mat-checks">
+      <div className="mb-1 flex items-center gap-1 font-medium text-amber-700 dark:text-amber-400"><AlertTriangle className="size-3.5" />体检还有 {issues.length} 处问题（已自动修过一轮）</div>
+      {issues.map((i, k) => <div key={k}>· {i.msg}</div>)}
+      <div className="text-muted-foreground mt-1">可以在右边直接说怎么改，例如「标题缩短」「二维码挪到右下角」。</div>
+    </div>
+  );
+}
+
+function CopyPanel({ copy, pack, onCopy }: { copy: CopyOut; pack?: Pack; onCopy: (t: string) => void }) {
+  const all = [copy.title, copy.subtitle, ...(pack?.sections || []).map((s) => copy.sections[s.key]).filter(Boolean),
+    (copy.hashtags || []).map((h) => `#${h}`).join(" ")].filter(Boolean).join("\n\n");
+  return (
+    <>
+      <div className="flex items-center justify-between"><span className="font-medium">配套文案</span>
+        <Button size="sm" variant="ghost" onClick={() => onCopy(all)}><Copy />复制全部</Button></div>
+      {(pack?.sections || []).filter((s) => copy.sections[s.key]).map((s) => <Block key={s.key} label={s.label} text={copy.sections[s.key]} onCopy={onCopy} />)}
+      {copy.hashtags?.length ? <Block label="话题" text={copy.hashtags.map((h) => `#${h}`).join(" ")} onCopy={onCopy} /> : null}
+    </>
   );
 }
 

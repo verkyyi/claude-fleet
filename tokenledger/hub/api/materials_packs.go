@@ -41,13 +41,27 @@ type materialPack struct {
 	QR       bool              `json:"qr"`     // the page adds the product's link as a QR code
 	Tone     string            `json:"-"`
 	Sections []materialSection `json:"sections"`
+
+	// phase 2's rules for a rendered piece (materialCheck), in canvas pixels:
+	// the least size of the main title and of every other word, the margin
+	// nothing may cross, the least side of the QR code
+	MinTitle int `json:"min_title"`
+	MinText  int `json:"min_text"`
+	Safe     int `json:"safe"`
+	QRMin    int `json:"qr_min,omitempty"`
+	// Design: what the design step is told about this platform's piece;
+	// Lean: the way 自动 leans to (code · mix), a hint the model may overrule
+	Design string `json:"-"`
+	Lean   string `json:"lean"`
 }
 
 // materialPacks is the registry, in the page's order.
 var materialPacks = []materialPack{
 	{Key: "group", Label: "社群", Hint: "一张活动长图 + 一串按顺序发的群消息", Platform: "微信社群",
 		Width: 1080, Height: 1920, Layout: "poster", QR: true,
-		Tone: "像群主在群里说话：短句、口语、每条一个意思，可以用少量表情符号。",
+		MinTitle: 72, MinText: 30, Safe: 64, QRMin: 260, Lean: "mix",
+		Design: "微信群里发的竖版活动长图（9:16），手机全屏看：上部大标题抓眼，中部讲清卖点/价格，底部放二维码和行动引导，信息分区清楚。",
+		Tone:   "像群主在群里说话：短句、口语、每条一个意思，可以用少量表情符号。",
 		Sections: []materialSection{
 			{Key: "messages", Label: "群消息", Ask: "3–5 条按发送顺序排列的群消息（预热 → 介绍 → 行动），每条不超过 60 字", Needs: []string{"positioning"}},
 			{Key: "points", Label: "卖点", Ask: "把卖点写成一条群消息，逐条列出", Needs: []string{"selling_points"}},
@@ -56,14 +70,18 @@ var materialPacks = []materialPack{
 		}},
 	{Key: "moments", Label: "朋友圈", Hint: "一张方图 + 一条朋友圈文案", Platform: "微信朋友圈",
 		Width: 1080, Height: 1080, Layout: "square", QR: false,
-		Tone: "像本人发朋友圈：真诚、具体、不像广告，不超过 120 字。",
+		MinTitle: 56, MinText: 28, Safe: 56, Lean: "mix",
+		Design: "朋友圈方图（1:1），在信息流里缩成小图也要一眼看清：一个视觉焦点、一句大标题，字少，像真实分享而不像硬广。",
+		Tone:   "像本人发朋友圈：真诚、具体、不像广告，不超过 120 字。",
 		Sections: []materialSection{
 			{Key: "post", Label: "朋友圈文案", Ask: "一条朋友圈文案，不超过 120 字", Needs: []string{"positioning"}},
 			{Key: "case", Label: "案例", Ask: "一句提到客户案例的话，案例只照抄事实表", Needs: []string{"cases"}},
 		}},
 	{Key: "xhs", Label: "小红书", Hint: "一张 3:4 封面 + 标题、正文与话题", Platform: "小红书",
 		Width: 1080, Height: 1440, Layout: "card", QR: false,
-		Tone: "小红书笔记口吻：标题抓人（不超过 20 字），正文分段、每段开头可用表情符号，结尾 3–6 个话题标签。",
+		MinTitle: 64, MinText: 30, Safe: 60, Lean: "mix",
+		Design: "小红书笔记封面（3:4），在双列信息流里和别的封面抢点击：大字标题占画面三分之一以上，可加贴纸感的小标签、强调色块；风格清爽、有生活感。",
+		Tone:   "小红书笔记口吻：标题抓人（不超过 20 字），正文分段、每段开头可用表情符号，结尾 3–6 个话题标签。",
 		Sections: []materialSection{
 			{Key: "note", Label: "笔记正文", Ask: "笔记正文 200–400 字，分 3–5 段", Needs: []string{"positioning"}},
 			{Key: "points", Label: "卖点清单", Ask: "一段逐条列出的卖点", Needs: []string{"selling_points"}},
@@ -71,7 +89,9 @@ var materialPacks = []materialPack{
 		}},
 	{Key: "mp", Label: "公众号", Hint: "一张推文封面 + 标题、摘要与正文骨架", Platform: "微信公众号",
 		Width: 900, Height: 383, Layout: "cover", QR: false,
-		Tone: "公众号推文口吻：标题不超过 26 字，摘要不超过 54 字，正文骨架用小标题分节。",
+		MinTitle: 40, MinText: 22, Safe: 24, Lean: "code",
+		Design: "公众号推文头图（900×383，约 2.35:1）。分享卡片和次条会从正中裁出一个 383×383 的方块，主标题的关键字要落在中间这一块里；字少而大，左右留白均衡。",
+		Tone:   "公众号推文口吻：标题不超过 26 字，摘要不超过 54 字，正文骨架用小标题分节。",
 		Sections: []materialSection{
 			{Key: "digest", Label: "摘要", Ask: "推文摘要，不超过 54 字", Needs: []string{"positioning"}},
 			{Key: "outline", Label: "正文骨架", Ask: "正文骨架：4–6 个小标题，每个下面一两句要点", Needs: []string{"positioning"}},
@@ -80,7 +100,9 @@ var materialPacks = []materialPack{
 		}},
 	{Key: "tietu", Label: "贴图号", Hint: "一张 3:4 贴图 + 一句配文与话题", Platform: "微信贴图",
 		Width: 1080, Height: 1440, Layout: "card", QR: true,
-		Tone: "贴图配文：一句话说清，不超过 40 字，再配 2–4 个话题标签。",
+		MinTitle: 64, MinText: 30, Safe: 60, QRMin: 240, Lean: "code",
+		Design: "微信贴图号的 3:4 图文卡：以文字排版为主的「金句卡 / 要点卡 / 价格卡」，大标题 + 2–3 条要点，二维码放在不压字的角落；版式像精心设计的海报，而不是 PPT。",
+		Tone:   "贴图配文：一句话说清，不超过 40 字，再配 2–4 个话题标签。",
 		Sections: []materialSection{
 			{Key: "caption", Label: "配文", Ask: "一句配文，不超过 40 字", Needs: []string{"positioning"}},
 			{Key: "points", Label: "要点", Ask: "图下 2–3 条短要点", Needs: []string{"selling_points"}},
@@ -276,10 +298,12 @@ type materialCopy struct {
 	Sections    map[string]string `json:"sections"`
 	Hashtags    []string          `json:"hashtags"`
 	ImagePrompt string            `json:"image_prompt"`
+	// Mode: the way the copy step chose when it was asked to (自动)
+	Mode string `json:"mode,omitempty"`
 }
 
 // materialPrompts is the copy step's system and user text.
-func materialPrompts(brand string, pack materialPack, prod materialProduct, sections []materialSection, topic string) (system, user string) {
+func materialPrompts(brand string, pack materialPack, prod materialProduct, sections []materialSection, topic string, modes ...string) (system, user string) {
 	who := "你是营销文案。不写任何个人或公司名。"
 	if brand != "" {
 		who = "你是「" + brand + "」团队的营销文案。对外署名一律写「" + brand + "」，不写任何个人或其它公司名。"
@@ -297,7 +321,19 @@ func materialPrompts(brand string, pack materialPack, prod materialProduct, sect
 		fmt.Fprintf(&b, "- %s：%s\n", s.Key, s.Ask)
 	}
 	b.WriteString(`
-输出 JSON：{"title": "画面主标题，不超过 14 个字", "subtitle": "画面副标题，不超过 22 个字，可为空", "sections": {<上面每个键>: "文案"}, "hashtags": ["不带#的话题"], "image_prompt": "English, no text in the image"}`)
+输出 JSON：{"title": "画面主标题，不超过 14 个字", "subtitle": "画面副标题，不超过 22 个字，可为空", "sections": {<上面每个键>: "文案"}, "hashtags": ["不带#的话题"], "image_prompt": "English, no text in the image"`)
+	if len(modes) > 0 {
+		lean := materialModeWords[pack.Lean]
+		fmt.Fprintf(&b, `, "mode": "%s"}
+
+另外替这件成品选出图方式 mode（只能从这几个里选：%s）：
+- code：纯代码排版（文字卡、价格卡、信息图、封面），没有配图。字多、讲数字、讲清单时选它。
+- mix：一张不带字的配图（主体或背景）+ 代码排版全部文字。需要画面氛围、产品场景、人物时选它。
+- image：整幅配图 + 叠一个标题。只有画面本身就是主角、几乎不需要字时才选。
+这个场景通常选「%s」。选 code 时 image_prompt 可以为空。`, strings.Join(modes, "|"), strings.Join(modes, "、"), lean)
+	} else {
+		b.WriteString("}")
+	}
 	return system, b.String()
 }
 
@@ -376,8 +412,8 @@ func parseMaterialCopy(text string, sections []materialSection) (materialCopy, e
 	if err := json.Unmarshal([]byte(t), &c); err != nil {
 		return c, fmt.Errorf("the copy step did not answer JSON")
 	}
-	if strings.TrimSpace(c.Title) == "" || strings.TrimSpace(c.ImagePrompt) == "" {
-		return c, fmt.Errorf("the copy step left out the title or the image prompt")
+	if strings.TrimSpace(c.Title) == "" {
+		return c, fmt.Errorf("the copy step left out the title")
 	}
 	for _, s := range sections {
 		if strings.TrimSpace(c.Sections[s.Key]) == "" {

@@ -33,8 +33,8 @@ const config = {
 };
 const copy = { title: '新年用活页，一个链接送到', subtitle: '谁看了都知道', sections: { post: '这个新年，用一个链接把成果送到。' }, hashtags: ['示例'] };
 
-async function run(materials, cfg = config, pieceCopy = copy) {
-  const browser = await chromium.launch({ headless: true });
+async function run(materials, cfg = config, pieceCopy = copy, v2 = null) {
+  const browser = await chromium.launch({ headless: true, ...(process.env.CHROME_BIN ? { executablePath: process.env.CHROME_BIN } : {}) });
   const posts = [];
   let reads = 0;
   const items = {};
@@ -47,13 +47,17 @@ async function run(materials, cfg = config, pieceCopy = copy) {
         const file = new URL(`../dist/app/${rel.startsWith('assets/') ? rel : 'index.html'}`, import.meta.url);
         return route.fulfill({ body: await readFile(file), contentType: file.pathname.endsWith('.js') ? 'application/javascript' : file.pathname.endsWith('.css') ? 'text/css' : 'text/html' });
       }
-      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).then(() => true);
       if (u.pathname === '/v1/me') return json({ person: 'gh:1', name: 'alice', role: 'user', pages: ['app'], materials });
       if (!u.pathname.startsWith('/v1/materials/')) return json({});
       if (!materials) return json({ code: 'materials_off', error: '物料台未对你开放' }, 403);
       const name = u.pathname.slice('/v1/materials/'.length);
       if (name === 'config') return json(cfg);
       if (name === 'history') return json({ items: Object.values(items).reverse() });
+      if (v2) {
+        const r = await v2(name, req, json);
+        if (r !== undefined) return r;
+      }
       if (name === 'generate') {
         assert.equal(req.headers()['x-fleet-webchat'], '1');
         const body = JSON.parse(req.postData());
@@ -219,6 +223,88 @@ const codex = { name: 'codex-image', label: 'GPT Image（Codex 订阅）', model
   try {
     await page.getByText('404 · 页面不存在').waitFor();
     assert.equal(posts.length, 0);
+  } finally {
+    await browser.close();
+  }
+}
+// phase 2: the hub renders the piece; the page shows that PNG as is, picks a
+// way (出法), and keeps a conversation per piece — every round a version on a
+// bar, compared side by side and gone back to.
+{
+  const v2cfg = { ...config, render: true, packs: allPacks, default_driver: 'gpt-image',
+    modes: [{ key: 'auto', label: '自动' }, { key: 'mix', label: '代码 + 图' }, { key: 'code', label: '纯代码' }, { key: 'image', label: '纯图' }] };
+  const thread = [];
+  const posts = [];
+  let reads = 0;
+  const base = { pack: 'tietu', product: 'sample-a', topic: '新年活动', driver: 'gpt-image', model: 'm', width: 1080, height: 1440,
+    cost_usd: 0, created: new Date().toISOString(), copy, rendered: true, thread: 'mg_t', images: 0 };
+  const handler = async (name, req, json) => {
+    if (req.method() === 'POST') {
+      assert.equal(req.headers()['x-fleet-webchat'], '1');
+      const body = JSON.parse(req.postData());
+      posts.push({ name, body });
+      if (name === 'generate') {
+        thread.push({ ...base, id: 'mg_t', version: 1, change: 'new', mode: 'code', state: 'running' });
+        return json(thread[0], 202);
+      }
+      if (name === 'revise') {
+        const it = { ...base, id: `mg_v${thread.length + 1}`, version: thread.length + 1, parent: body.id, ask: body.message, change: 'revise', mode: 'code', state: 'running' };
+        thread.push(it);
+        return json(it, 202);
+      }
+      if (name === 'revert') {
+        const from = thread.find((t) => t.id === body.id);
+        const it = { ...from, id: `mg_v${thread.length + 1}`, version: thread.length + 1, change: 'revert', ask: `退回到 v${from.version}`, reply: `已退回到 v${from.version} 的样子`, state: 'done' };
+        thread.push(it);
+        return json(it);
+      }
+    }
+    if (name === 'thread/mg_t') {
+      if (++reads > 1) for (const t of thread) if (t.state === 'running') {
+        Object.assign(t, { state: 'done', asset: `/v1/materials/asset/${t.id}` },
+          t.version === 1 ? { reply: '', checks: [] } : { change: 'style', reply: '标题加大，换成深蓝配金', checks: [{ code: 'font_small', role: 'text', msg: '正文「小字」字号 24px，低于本场景下限 30px' }] });
+      }
+      return json({ thread: 'mg_t', items: thread });
+    }
+    if (name === 'history') return json({ items: [...thread].reverse() });
+    return undefined;
+  };
+  const { page, browser } = await run(true, v2cfg, copy, handler);
+  try {
+    await page.getByText('今日图片 3/20 张').waitFor();
+    await page.getByRole('button', { name: /贴图号/ }).first().click();
+    // the ways: 自动 is where it starts; 纯代码 picked
+    assert.equal(await page.getByRole('radio', { name: '自动' }).getAttribute('aria-checked'), 'true');
+    await page.getByRole('radio', { name: '纯代码' }).click();
+    await page.getByLabel('主题').fill('新年活动');
+    await page.getByRole('button', { name: '生成一件成品' }).click();
+    // the hub's PNG, as is — no canvas
+    await page.locator('img[aria-label="成品预览"]').waitFor();
+    assert.equal(await page.locator('canvas[aria-label="成品预览"]').count(), 0);
+    assert.deepEqual(posts[0], { name: 'generate', body: { pack: 'tietu', product: 'sample-a', topic: '新年活动', driver: 'gpt-image', mode: 'code' } });
+    await page.getByTestId('mat-checks-ok').waitFor();
+    assert.equal(await page.getByRole('link', { name: '下载成品' }).getAttribute('href'), '/v1/materials/asset/mg_t?download=1');
+    // one round: the words go to the hub with the version on screen
+    await page.getByLabel('接着改').fill('标题再大一点，换成深蓝配金');
+    await page.getByRole('button', { name: '发送' }).click();
+    await page.getByText('标题加大，换成深蓝配金').waitFor();
+    assert.deepEqual(posts[1], { name: 'revise', body: { id: 'mg_t', message: '标题再大一点，换成深蓝配金', driver: 'gpt-image' } });
+    await page.getByRole('tab', { name: 'v2' }).waitFor();
+    assert.equal(await page.getByRole('tab', { name: 'v2' }).getAttribute('aria-selected'), 'true');
+    // what the check still found is said beside the piece
+    await page.getByTestId('mat-checks').getByText('低于本场景下限 30px').waitFor();
+    // side by side with v1
+    await page.getByRole('combobox', { name: '对比' }).click();
+    await page.getByRole('option', { name: '对比 v1' }).click();
+    await page.getByTestId('mat-compare').waitFor();
+    assert.equal(await page.getByTestId('mat-compare').locator('img').count(), 2);
+    if (process.env.MATERIALS_SHOT) await page.screenshot({ path: process.env.MATERIALS_SHOT.replace(/\.png$/, '-thread.png'), fullPage: true });
+    // back to v1: a new version that is v1 again
+    await page.getByRole('tab', { name: 'v1' }).click();
+    await page.getByRole('button', { name: '退回到这一版' }).click();
+    await page.getByRole('tab', { name: 'v3' }).waitFor();
+    assert.deepEqual(posts[2], { name: 'revert', body: { id: 'mg_t' } });
+    await page.getByText('已退回到 v1 的样子').waitFor();
   } finally {
     await browser.close();
   }

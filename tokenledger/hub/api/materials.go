@@ -4,9 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -266,6 +264,25 @@ func (s *Server) handleMaterials(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.materialsGenerate(w, r, p, org)
+	case strings.HasPrefix(name, "thread/"):
+		if get() {
+			s.materialsThreadGet(w, p, strings.TrimPrefix(name, "thread/"))
+		}
+	case name == "revise" || name == "revert":
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			httpError(w, http.StatusMethodNotAllowed, "POST only")
+			return
+		}
+		if r.Header.Get("X-Fleet-Webchat") != "1" {
+			refuseJSON(w, http.StatusForbidden, "forbidden", "X-Fleet-Webchat: 1 is required")
+			return
+		}
+		if name == "revise" {
+			s.materialsRevisePost(w, r, p, org)
+		} else {
+			s.materialsRevertPost(w, r, p, org)
+		}
 	default:
 		http.NotFound(w, r)
 	}
@@ -334,6 +351,11 @@ func (s *Server) materialsConfig(w http.ResponseWriter, p string) {
 		"fact_words": materialFactWords, "drivers": drivers, "default_driver": defDriver, "default_note": defNote,
 		"limits": map[string]materialsLimit{store.MaterialImage: img, store.MaterialVideo: vid},
 		"text":   map[string]any{"engine": engine, "model": s.materialsTextModel(engine), "ready": s.setting(MaterialsCredproxyURLKey) != "" || s.MaterialsText != nil},
+		// phase 2: the ways a piece can be made; render false = only the
+		// phase-1 way (no renderer on this hub)
+		"render": s.materialsRenderReady(),
+		"modes": []map[string]string{{"key": materialModeAuto, "label": "自动"}, {"key": materialModeMix, "label": materialModeWords[materialModeMix]},
+			{"key": materialModeCode, "label": materialModeWords[materialModeCode]}, {"key": materialModeImage, "label": materialModeWords[materialModeImage]}},
 	})
 }
 
@@ -355,6 +377,21 @@ type materialItem struct {
 	Asset    string            `json:"asset,omitempty"`
 	Created  time.Time         `json:"created"`
 	Finished *time.Time        `json:"finished,omitempty"`
+
+	// phase 2 (materials_v2.go): the way it was made ("" = composed on the
+	// page, phase 1), its thread and version, the round's words, what the
+	// check found on the final render, its picture
+	Mode     string          `json:"mode,omitempty"`
+	Thread   string          `json:"thread,omitempty"`
+	Version  int             `json:"version,omitempty"`
+	Parent   string          `json:"parent,omitempty"`
+	Ask      string          `json:"ask,omitempty"`
+	Reply    string          `json:"reply,omitempty"`
+	Change   string          `json:"change,omitempty"`
+	Checks   []materialIssue `json:"checks,omitempty"`
+	Bg       string          `json:"bg,omitempty"`
+	Images   int             `json:"images"`
+	Rendered bool            `json:"rendered"` // the asset is the finished piece, not a picture to compose
 }
 
 func materialItemOf(book materialFactBook, m store.Material) materialItem {
@@ -373,6 +410,16 @@ func materialItemOf(book materialFactBook, m store.Material) materialItem {
 	}
 	if m.State == store.MaterialDone {
 		it.Asset = MaterialsPathPrefix + "asset/" + m.ID
+	}
+	it.Mode, it.Thread, it.Version, it.Parent, it.Ask, it.Reply, it.Change, it.Images = m.Mode, m.Thread, m.Version, m.Parent, m.Ask, m.Reply, m.Change, m.Images
+	if m.Mode != "" {
+		it.Rendered = true
+		if m.BgFrom != "" && m.State != store.MaterialRunning {
+			it.Bg = MaterialsPathPrefix + "asset/" + m.ID + "?part=bg"
+		}
+		if m.Checks != "" {
+			_ = json.Unmarshal([]byte(m.Checks), &it.Checks)
+		}
 	}
 	return it
 }
@@ -421,6 +468,22 @@ func (s *Server) materialsAsset(w http.ResponseWriter, r *http.Request, p, id st
 	m, err := s.Store.Material(p, id)
 	if err != nil || m.State != store.MaterialDone {
 		http.NotFound(w, r)
+		return
+	}
+	if r.URL.Query().Get("part") == "bg" {
+		// the picture under a v2 design (maybe an earlier version's)
+		data, mime, err := s.materialsBg(r.Context(), p, m.BgFrom)
+		if err != nil || len(data) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		w.Header().Set("Content-Type", mime)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.URL.Query().Get("download") == "1" {
+			w.Header().Set("Content-Disposition", `attachment; filename="materials-`+m.Pack+"-"+m.ID+"-bg"+materialExt(mime)+`"`)
+		}
+		_, _ = w.Write(data)
 		return
 	}
 	var data []byte
@@ -488,17 +551,31 @@ type materialsGenerateIn struct {
 	Topic   string `json:"topic"`
 	Driver  string `json:"driver"`
 	From    string `json:"from"`
+	// Mode: auto (default) · code · mix · image — phase 2's ways
+	// (materials_design.go); ignored on a hub with no renderer
+	Mode string `json:"mode"`
 }
 
 func (s *Server) materialsGenerate(w http.ResponseWriter, r *http.Request, p, org string) {
 	var in materialsGenerateIn
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&in); err != nil {
-		refuseJSON(w, http.StatusBadRequest, "invalid_argument", "body is {pack, product, topic, driver, from?}")
+		refuseJSON(w, http.StatusBadRequest, "invalid_argument", "body is {pack, product, topic, driver, mode?, from?}")
 		return
 	}
 	in.Topic = strings.TrimSpace(in.Topic)
+	mode, ok := materialModeOf(in.Mode)
+	if !ok {
+		refuseJSON(w, http.StatusBadRequest, "unknown_mode", "出法只有 auto · code · mix · image："+in.Mode)
+		return
+	}
 	var from *store.Material
 	if in.From != "" {
+		if fm, err := s.Store.Material(p, in.From); err == nil && fm.Mode != "" {
+			// a v2 piece: the same design, a picture from another model — a
+			// new version of its thread
+			s.materialsRedrawPost(w, p, org, in.From, in.Driver)
+			return
+		}
 		m, err := s.Store.Material(p, in.From)
 		if err != nil || m.CopyJSON == "" || m.Prompt == "" {
 			refuseJSON(w, http.StatusNotFound, "not_found", "要换模型重出的那一件不存在，或还没有文案")
@@ -553,16 +630,34 @@ func (s *Server) materialsGenerate(w http.ResponseWriter, r *http.Request, p, or
 		httpError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if lim.Used >= lim.Limit {
+	v2 := from == nil && s.materialsRenderReady()
+	// a way that calls an image model needs the day's room for it; 自动 and
+	// 纯代码 never do (自动 falls back to the design alone)
+	if lim.Used >= lim.Limit && (!v2 || materialModeNeedsImage(mode)) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]any{"code": "daily_limit",
-			"error": fmt.Sprintf("今天的图片额度用完了（%d/%d 张），北京时间明天 0 点恢复", lim.Used, lim.Limit), "limit": lim})
+			"error": fmt.Sprintf("今天的图片额度用完了（%d/%d 张），北京时间明天 0 点恢复；纯代码和「自动」不占图片额度", lim.Used, lim.Limit), "limit": lim})
 		return
 	}
-	var rnd [8]byte
-	_, _ = rand.Read(rnd[:])
-	m := store.Material{ID: "mg_" + hex.EncodeToString(rnd[:]), Principal: p, OrgID: org, Kind: store.MaterialImage,
+	m := store.Material{ID: materialsNewID(), Principal: p, OrgID: org, Kind: store.MaterialImage,
 		Pack: pack.Key, Product: prod.ID, Topic: in.Topic, Driver: drv.Name, Model: drv.model(s), State: store.MaterialRunning,
-		Width: pack.Width, Height: pack.Height, Created: now}
+		Width: pack.Width, Height: pack.Height, Created: now, Images: 1}
+	if v2 {
+		m.Images, m.Mode, m.Thread, m.Version, m.Change = 0, mode, m.ID, 1, "new"
+		m.TextModel = s.materialsTextModel(s.setting(MaterialsTextEngineKey))
+		if !materialModeNeedsImage(mode) {
+			m.Model = ""
+		}
+		if err := s.Store.AddMaterial(m); err != nil {
+			httpError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.chatAudit(p, "materials_generate", pack.Key+" "+prod.ID+" "+mode+" "+drv.Name+" "+m.ID)
+		go s.materialsJobV2(m, materialJob{pack: pack, prod: prod, sections: sections, drv: drv, mode: mode})
+		it := materialItemOf(book, m)
+		it.Missing = missing
+		writeJSON(w, http.StatusAccepted, it)
+		return
+	}
 	if from != nil {
 		m.CopyJSON, m.Prompt, m.TextModel = from.CopyJSON, from.Prompt, from.TextModel
 	} else {
@@ -602,6 +697,10 @@ func (s *Server) materialsJob(m store.Material, pack materialPack, prod material
 			fail("文案：" + err.Error())
 			return
 		}
+		if strings.TrimSpace(c.ImagePrompt) == "" {
+			fail("文案：the copy step left out the image prompt")
+			return
+		}
 		raw, _ := json.Marshal(c)
 		m.CopyJSON, m.Prompt = string(raw), materialImagePrompt(c.ImagePrompt)
 		if err := s.Store.SetMaterialCopy(m.ID, m.CopyJSON, m.Prompt, in, out); err != nil {
@@ -637,9 +736,9 @@ func (s *Server) materialsJob(m store.Material, pack materialPack, prod material
 
 // materialsCopy writes the piece's copy; a draft carrying a number the facts
 // and the topic do not is sent back once, then refused.
-func (s *Server) materialsCopy(ctx context.Context, m store.Material, pack materialPack, prod materialProduct, sections []materialSection) (materialCopy, int64, int64, error) {
+func (s *Server) materialsCopy(ctx context.Context, m store.Material, pack materialPack, prod materialProduct, sections []materialSection, modes ...string) (materialCopy, int64, int64, error) {
 	book, _ := s.materialFacts()
-	system, user := materialPrompts(book.Brand, pack, prod, sections, m.Topic)
+	system, user := materialPrompts(book.Brand, pack, prod, sections, m.Topic, modes...)
 	allowed := materialFactLines(prod, sections) + "\n" + m.Topic
 	var tin, tout int64
 	for attempt := 0; attempt < 2; attempt++ {
@@ -704,7 +803,7 @@ func (s *Server) materialsTextCall(ctx context.Context, m store.Material, system
 }
 
 func materialsClaudeCall(ctx context.Context, proxy, pass, model, system, user string) (string, int64, int64, error) {
-	body, _ := json.Marshal(map[string]any{"model": model, "max_tokens": 4000, "system": system,
+	body, _ := json.Marshal(map[string]any{"model": model, "max_tokens": 16000, "system": system,
 		"messages": []map[string]any{{"role": "user", "content": user}}})
 	rq, err := http.NewRequestWithContext(ctx, http.MethodPost, proxy+"/v1/proxy/anthropic/v1/messages", bytes.NewReader(body))
 	if err != nil {
@@ -850,18 +949,24 @@ func (s *Server) meUsageMaterials(principal string, since, now time.Time) (*MeUs
 	idx := map[string]int{}
 	for _, m := range rows {
 		if m.Kind == store.MaterialImage && !m.Created.Before(day) && m.State != store.MaterialFailed {
-			out.TodayImages++
+			out.TodayImages += m.Images
 		}
 		if m.Created.Before(since) {
 			continue
 		}
-		k := m.Driver + "\x00" + m.Model + "\x00" + m.Kind
+		driver, model := m.Driver, m.Model
+		if m.Mode != "" && m.Images == 0 {
+			// a version no image model drew: the design alone, on the text
+			// model (its tokens are in the pool usage) — cost 0
+			driver, model = "html", m.TextModel
+		}
+		k := driver + "\x00" + model + "\x00" + m.Kind
 		i, ok := idx[k]
 		if !ok {
 			i = len(out.ByModel)
 			idx[k] = i
-			d, _ := materialDriverOf(m.Driver)
-			out.ByModel = append(out.ByModel, MeUsageMaterialsModel{Driver: m.Driver, Model: m.Model, Kind: m.Kind, Sub: d.Sub})
+			d, _ := materialDriverOf(driver)
+			out.ByModel = append(out.ByModel, MeUsageMaterialsModel{Driver: driver, Model: model, Kind: m.Kind, Sub: d.Sub || driver == "html"})
 		}
 		if m.State == store.MaterialFailed {
 			out.ByModel[i].Failed++

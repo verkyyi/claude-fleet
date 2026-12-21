@@ -58,6 +58,10 @@ func materialsOpen(t *testing.T, h *harness) {
 	if err := h.srv.Store.SetFleetSetting(MaterialsOrgKey, materialsTestOrg, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// no renderer: the phase-1 way (a v2 test sets srv.MaterialsRender)
+	if err := h.srv.Store.SetFleetSetting(MaterialsRenderURLKey, "off", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 }
 
 var materialsPost = map[string]string{"Content-Type": "application/json", "X-Fleet-Webchat": "1"}

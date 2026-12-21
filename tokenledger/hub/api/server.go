@@ -23,6 +23,7 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/hubseal"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/leader"
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/matrender"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/objstore"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/control"
@@ -218,8 +219,11 @@ type Server struct {
 	// MaterialsSubCheck stands in for the gateway's Codex preflight in tests
 	// (materials_codex_image.go); nil asks the gateway.
 	MaterialsSubCheck func(principal string) (verdict, reason string)
-	podSleepActivity  func(now time.Time) map[string]podActivity
-	podSleepDue       func(now time.Time) map[string]time.Time // nil = the schedules' next runs
+	// MaterialsRender stands in for the renderer (materials_render.go, tests);
+	// nil posts to fleet.materials.render_url.
+	MaterialsRender  func(ctx context.Context, req matrender.Request) (matrender.Result, error)
+	podSleepActivity func(now time.Time) map[string]podActivity
+	podSleepDue      func(now time.Time) map[string]time.Time // nil = the schedules' next runs
 	// podChannelRunning keeps one pod channel pass at a time (fleet_pod_channel.go).
 	podChannelRunning atomic.Bool
 	// serviceHold is each service_failed subject's failed / well run

@@ -411,7 +411,7 @@ function MaterialsCard({ m, range }: { m: Materials; range: Range }) {
         <div className="text-muted-foreground text-xs">{rangeWord(range)} · {m.count} {tr("件", "pieces")} · ${m.cost_usd.toFixed(3)}</div>
         {m.by_model.map((b) => (
           <div key={`${b.driver}/${b.model}/${b.kind}`} className="flex justify-between gap-2 font-mono text-xs">
-            <span className="truncate">{b.driver} · {b.model}</span>
+            <span className="truncate">{b.driver === "html" ? tr("代码排版（未调图片模型）", "layout only (no image model)") : b.driver} · {b.model}</span>
             <span>{b.count}{b.failed ? ` (+${b.failed} ${tr("失败", "failed")})` : ""} · {b.sub ? tr("订阅", "subscription") : b.unpriced ? tr("未计价", "unpriced") : `$${b.cost_usd.toFixed(3)}`}</span>
           </div>
         ))}

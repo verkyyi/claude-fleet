@@ -1,0 +1,129 @@
+# 物料台's renderer (docs/dev/MATERIALS.md «渲染服务»): `ccquota materials-render`
+# — the hub's own image (Chromium and the CJK fonts are in it, tokenledger/
+# Dockerfile), its own Deployment, so a browser that misbehaves takes down a
+# render, never the hub. A self-contained HTML document in, the PNG of its canvas
+# and the measured layout out.
+#
+# Reached by the hub only, holding nothing, reaching nothing:
+#   - the NetworkPolicy below lets in the hub's pods on 8790 and lets nothing out
+#     (no DNS either: every picture comes inline, every font is in the image);
+#   - the page's JavaScript is off and every request but the document fails
+#     (bin side: tokenledger/hub/matrender);
+#   - where the cluster's network plugin does not enforce a NetworkPolicy
+#     (ACK's flannel), create the Secret `materials-render` (key `secret`, any
+#     long random string): the hub then sends HMAC(secret) as a bearer and the
+#     renderer refuses anything else. Optional: without it, no bearer is asked.
+#
+# The hub finds it at fleet.materials.render_url (default
+# http://materials-render:8790, this Service in the hub's namespace).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: materials-render
+  labels:
+    app: materials-render
+spec:
+  replicas: 1
+  revisionHistoryLimit: 1
+  selector:
+    matchLabels:
+      app: materials-render
+  template:
+    metadata:
+      labels:
+        app: materials-render
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: render
+          image: ccquota:set-by-hub-deploy
+          imagePullPolicy: IfNotPresent
+          command: ["ccquota", "materials-render", "--addr", "0.0.0.0:8790"]
+          ports:
+            - containerPort: 8790
+          env:
+            - name: HOME
+              value: /tmp
+            - name: XDG_CONFIG_HOME
+              value: /tmp/.config
+            - name: XDG_CACHE_HOME
+              value: /tmp/.cache
+            - name: CCQUOTA_MATERIALS_RENDER_SECRET_FILE
+              value: /secrets/materials-render/secret
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: secret
+              mountPath: /secrets/materials-render
+              readOnly: true
+          resources:
+            requests: { cpu: 200m, memory: 384Mi }
+            limits: { cpu: "2", memory: 1536Mi }
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8790
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8790
+            initialDelaySeconds: 20
+            periodSeconds: 30
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 512Mi
+        - name: secret
+          secret:
+            secretName: materials-render
+            optional: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: materials-render
+  labels:
+    app: materials-render
+spec:
+  type: ClusterIP
+  selector:
+    app: materials-render
+  ports:
+    - name: http
+      port: 8790
+      targetPort: 8790
+      protocol: TCP
+---
+# In: the hub's pods, on 8790. Out: nothing at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: materials-render
+spec:
+  podSelector:
+    matchLabels:
+      app: materials-render
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: ccquota-hub
+      ports:
+        - { protocol: TCP, port: 8790 }
+  egress: []
