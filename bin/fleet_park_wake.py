@@ -408,7 +408,8 @@ def held(why, until=0):
                     an agent the gate does not speak to, a Claude mod without
                     idle.v2: each a window option
       busy          queued behind a running turn / an open question, nothing
-                    posted this pass; until = when the queue gives it back
+                    posted this pass; no until — a queued timer waits for idle,
+                    never expires (the window's state words wake the sweep)
       deferred      the wrapper deferred the wake; until = its retry time
     """
     return dict(held=why, until=until)
@@ -549,7 +550,9 @@ def tick(fid, at=None):
             if retry > gate.now():
                 return held('deferred', retry)
             if not retry and delivery.get('why') in ('busy', 'asking'):
-                return held('busy', delivery.get('at', at) + gate.num_env('FLEET_GATE_QUEUE_SECS', 1800))
+                # A queued timer no longer expires (the gate's settle): it waits
+                # for the window's state to move, which the spinner re-reads.
+                return held('busy')
         return
     with locked(fid) as path:
         r = durable.read(path)
@@ -565,6 +568,7 @@ def tick(fid, at=None):
                     loop.delivered(source, at, pending['due_ids'], pending['delivery'], 'Park gate accepted the original prompt')
                     loop.save(Path(r['ledger']), source)
             r.pop('pending', None)
+            r.pop('attention', None)  # an earlier returned round is answered now
             r['parked'] = False
             r['next'] = ledger_due(r)
             durable.atomic(path, r)
@@ -574,6 +578,7 @@ def tick(fid, at=None):
             if job['id'] in rounds and job['next'] == rounds[job['id']]:
                 job['next'] = following(job, max(at, rounds[job['id']])) if job['recurring'] else None
         r.pop('pending', None)
+        r.pop('attention', None)  # an earlier returned round is answered now
         r['parked'] = False
         save(path, r)
         if r.get('durable') and not any(j['kind'] == 'durable' and j['next'] is not None for j in r['jobs']):

@@ -42,7 +42,8 @@ a restart of the chat service loses nothing and never sends twice. The answer is
   * A parked session (below) is woken with the sentence as its first turn.
   * One sentence at a time a session, oldest first: two sentences are two turns.
   * Returned to the page (state `returned`, its `why`): queued over
-    FLEET_GATE_QUEUE_SECS (1800) · the conversation changed (a /clear, another id) ·
+    FLEET_GATE_QUEUE_SECS (1800; never a timer's round — it waits for idle) ·
+    the conversation changed (a /clear, another id) ·
     the window gone · a wake that did not come up in FLEET_GATE_WAKE_SECS (20).
 
 can_talk: a Claude pane whose mod says `@mod_accept idle.v2` (a fresh window or
@@ -893,7 +894,11 @@ def settle(fid, wait_new=None):
                 else:
                     ret(r, "session_changed")  # an unrelated /clear never gets the queued words
             elif (r.get("state") == "queued" and t - r.get("at", t) > queue_secs
-                  and not (r.get('wake_why') == '定时' and r.get('wake_retry_at'))):
+                  and r.get('wake_why') != '定时'):
+                # A timer's round has no page to go back to: returned, the loop
+                # simply stops (BREAK-IT park-early-wake-loses-loop). It waits
+                # for idle, as Claude Code's own timer does; a /clear (above) or a
+                # stop (retire_cancelled) still takes it back.
                 ret(r, "expired")
         live = [r for r in live if r.get("state") in ("queued", "trying", "native", "waking")]
         if not live:
@@ -942,9 +947,30 @@ def deliver(r, w):
         return "queued", b                     # the question first: the page shows its card
     if w["agent"] == "codex":
         return codex_try(r, w)                 # answering: it waits in Codex's own queue
+    if b == "busy" and timer_after_turn(r, w):
+        b = ""
     if b and r.get("state") == "queued":
         return "queued", b
     return claude_try(r, w)
+
+
+TIMER_ASK_EVERY = 60   # a timer round asks the mod at most this often while it reads busy
+
+
+def timer_after_turn(r, w):
+    """A timer's round, the window's main turn ended (the Stop hook wrote done /
+    looping) and 7501's `working` has stood still past FLEET_STATE_PRIMARY_SECS
+    (120) — a Bash-tool job or a background subagent going on behind an idle
+    prompt («1 shell still running»), not a turn: a running turn re-reports on
+    every step. Claude Code's own timer fires on main-turn idle whatever runs
+    behind it, so the Fleet copy asks the mod's idle.v2 (no main turn running, no
+    draft — checked again at the engine's entry) instead of waiting for the job;
+    a refusal stays queued and is asked again at most every TIMER_ASK_EVERY s
+    (BREAK-IT park-early-wake-loses-loop: a loop sat 30 h behind one shell)."""
+    t = now()
+    return (r.get("wake_why") == "定时" and w["state"] in ("done", "looping")
+            and t - (w.get("word_ts") or 0) >= num_env("FLEET_STATE_PRIMARY_SECS", 120)
+            and t - r.get("last", 0) >= TIMER_ASK_EVERY)
 
 
 # ---- park / wake ----------------------------------------------------------------------
@@ -1067,6 +1093,66 @@ def park_background(w):
         return "probe_timeout:claude_background"
     except (OSError, subprocess.SubprocessError):
         return "bg_probe_unknown"
+
+
+TASK_ID_RE = re.compile(r"<task-id>([^<\s]+)</task-id>")
+
+
+def park_bg_agents(w):
+    """The background subagents (Agent run_in_background) of this conversation
+    that have not ended — they run INSIDE the agent's process, so the Bash probe
+    (park_background) never sees them, park.v1 proves only the main turn idle,
+    and a pending /loop waives 7501's `working`: an /exit would end them half-way
+    (BREAK-IT park-kills-bg-agent). Read from the conversation's own transcript:
+    a launch (toolUseResult.status async_launched) with no <task-notification>
+    naming its id since, whose subagent transcript (<sid>/subagents/agent-<id>.jsonl)
+    moved within FLEET_BG_STALE_SECS (21600, the Bash probe's knob) — one that
+    went quiet that long is a dead process's leftover, as background_stale says
+    of a shell. An agent whose adapter has no such transcript (bg_agent_probe
+    empty: Codex asks its own inventory) is never held here. Unreadable ⇒ []."""
+    import fleet_agent_adapter
+    if fleet_agent_adapter.ADAPTERS.get(w["agent"], {}).get("bg_agent_probe") != "transcript":
+        return []
+    t = claude_transcript(w["sid"])
+    if t is None:
+        return []
+    launched, ended = {}, set()
+    try:
+        with open(t, "rb") as f:
+            for raw in f:
+                if b"async_launched" not in raw and b"<task-id>" not in raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                res = row.get("toolUseResult") if isinstance(row, dict) else None
+                if isinstance(res, dict) and res.get("status") == "async_launched" and res.get("agentId"):
+                    launched[str(res["agentId"])] = row.get("timestamp")
+                    continue
+                if row.get("type") != "user":
+                    continue
+                content = (row.get("message") or {}).get("content")
+                texts = [content] if isinstance(content, str) else [
+                    c.get("text") or c.get("content") for c in content or [] if isinstance(c, dict)]
+                for text in texts:
+                    if isinstance(text, str) and "<task-notification>" in text:
+                        ended.update(TASK_ID_RE.findall(text))
+    except OSError:
+        return []
+    stale = num_env("FLEET_BG_STALE_SECS", 21600)
+    running = []
+    for ident in launched:
+        if ident in ended:
+            continue
+        side = t.parent / t.stem / "subagents" / ("agent-%s.jsonl" % ident)
+        try:
+            moved = side.stat().st_mtime
+        except OSError:
+            moved = t.stat().st_mtime if t.exists() else 0
+        if not stale or now() - moved <= stale:
+            running.append(ident)
+    return running
 
 
 def relay_request(w, request):
@@ -1285,6 +1371,8 @@ def park_locked(fid, why, force):
     background = park_background(w)
     if background:
         return dict(ok=False, why=background if isinstance(background, str) else "bg")
+    if park_bg_agents(w):
+        return dict(ok=False, why="bg_agent")
     pending = pending_words_reason(fid)
     if pending:
         return dict(ok=False, why=pending)

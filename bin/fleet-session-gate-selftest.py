@@ -27,6 +27,9 @@ steps is bin/fleet-idle-accept-claude-selftest.py's (needs claude 2.1.295 on PAT
      allow / deny through fleet-permission.sh --by; a changed fp is refused
   Q  a park that died half-way (task PMGT): @parked stamped, never held, the agent
      reported since ⇒ heal / the next park roll it back; held or silent ⇒ kept
+  U  park-kills-bg-agent: a /loop session whose background Agent subagent still
+     runs (async_launched, no task-notification, its transcript moving) ⇒ refused
+     bg_agent, @loop notwithstanding; ended, stale or never started ⇒ not held
 
 Run one case: fleet-session-gate-selftest.py G
 """
@@ -374,6 +377,37 @@ class Gate(unittest.TestCase):
         # A native choice dialog still cannot consume the park exit command.
         self.window({"@claude_state": "needs", "@claude_needs": "question"})
         self.assertEqual(self.gate("park", "--fid", FID)["why"], "asking")
+
+    def test_U_park_bg_agent(self):
+        # The main turn ended; a pending /loop waives 7501's «working»; the Bash
+        # probe sees no shell (FLEET_GATE_BG_CMD=false) and park.v1 proves the main
+        # turn idle — only the transcript says a background subagent still runs.
+        self.window({"@claude_state": "looping", "@loop": "park=" + FID,
+                     "@agent_status": json.dumps({"state": "working", "msg": "Research the pricing pages"})})
+        project = self.d / "projects/example"
+        side = project / SID / "subagents"
+        side.mkdir(parents=True)
+        transcript = project / (SID + ".jsonl")
+        launch = {"type": "user", "timestamp": "2026-12-21T06:20:00Z",
+                  "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": "a1b2c3"},
+                  "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                                           "content": "Async agent launched successfully."}]}}
+        transcript.write_text(json.dumps(launch) + "\n")
+        (side / "agent-a1b2c3.jsonl").write_text("{}\n")
+        self.assertEqual(self.gate("park", "--fid", FID)["why"], "bg_agent")
+        self.assertIsNone(self.opt("@parked"))
+        # its transcript silent past FLEET_BG_STALE_SECS: a dead process's leftover, not work
+        old = time.time() - 120
+        os.utime(side / "agent-a1b2c3.jsonl", (old, old))
+        self.assertNotEqual(self.gate("park", "--fid", FID, env={"FLEET_BG_STALE_SECS": "60"}).get("why"), "bg_agent")
+        self.setopt(**{"@parked": None, "@park_since": None, "@park_why": None})
+        os.utime(side / "agent-a1b2c3.jsonl", None)
+        # the notification came: the subagent ended
+        note = {"type": "user", "message": {"role": "user", "content":
+                "<task-notification>\n<task-id>a1b2c3</task-id>\n<status>completed</status>\n</task-notification>"}}
+        with transcript.open("a") as f:
+            f.write(json.dumps(note) + "\n")
+        self.assertNotEqual(self.gate("park", "--fid", FID).get("why"), "bg_agent")
 
     def test_Q_heal_dead_park(self):
         stamp = str(int(time.time()) - 600)

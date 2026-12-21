@@ -107,6 +107,12 @@ Columns
                   agent's own inventory over its app-server, where an answer that is
                   not a clean «idle» keeps the window at reap (its resident MCP /
                   helper services are infrastructure, not work — #4318)
+  bg_agent_probe  how a background SUBAGENT that outlives its turn is seen before a
+                  park (fleet_session_gate.park_bg_agents): transcript = the
+                  conversation's async_launched rows with no <task-notification>
+                  since and a moving subagents/agent-<id>.jsonl (it runs inside the
+                  agent's process, so bg_probe's pid walk misses it); empty = the
+                  agent's own inventory already answers (Codex's bg_probe native)
   daemon          an argv word of a service the agent leaves running after its
                   session (a PPID=1 orphan carrying the session credential); empty = none
   cred_home       the credential proxy's dir of this agent's per-session homes
@@ -131,7 +137,7 @@ COLUMNS = ("launcher", "model_env", "model_flag", "resume_flag", "fork_flag", "f
            "deliver", "sid_source", "clear_said", "transcript", "from_pr_flag",
            "transfer_source", "home_flag", "account_env", "loop_settled", "exit_paste",
            "armed_cycle", "native_cron", "bind_proof", "account_resume",
-           "end", "procs", "proc_js", "bg_probe", "daemon", "cred_home")
+           "end", "procs", "proc_js", "bg_probe", "bg_agent_probe", "daemon", "cred_home")
 
 ADAPTERS = {
     "claude": {
@@ -151,7 +157,7 @@ ADAPTERS = {
         "loop_settled": "loop-mark", "exit_paste": "0", "armed_cycle": "1", "native_cron": "1",
         "bind_proof": "session", "account_resume": "1",
         "end": "hook", "procs": "claude", "proc_js": r"claude-code/cli\.js|/claude(?:\s|$)",
-        "bg_probe": "pid", "daemon": "", "cred_home": "",
+        "bg_probe": "pid", "bg_agent_probe": "transcript", "daemon": "", "cred_home": "",
     },
     "codex": {
         "launcher": "fleet-codex.sh", "model_env": "FLEET_CODEX_MODEL", "model_flag": "-m",
@@ -169,7 +175,7 @@ ADAPTERS = {
         "loop_settled": "thread-idle", "exit_paste": "1", "armed_cycle": "0", "native_cron": "0",
         "bind_proof": "process", "account_resume": "0",
         "end": "exit", "procs": "codex codex-real", "proc_js": r"@openai/codex/|/codex\.js(?:\s|$)",
-        "bg_probe": "native", "daemon": "app-server", "cred_home": "codex-homes",
+        "bg_probe": "native", "bg_agent_probe": "", "daemon": "app-server", "cred_home": "codex-homes",
     },
 }
 DEFAULT = "claude"

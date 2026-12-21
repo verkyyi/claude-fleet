@@ -210,6 +210,72 @@ class Timers(fixture.Park):
         self.tick(due)
         self.assertEqual((self.root / 'accepted').read_text().count(self.prompt), 1)
 
+    def early_woken_timer(self):
+        """Park with a pending wakeup, then a person wakes the session BEFORE it
+        is due: the new process has no native timer, the Fleet contract alone
+        owns the round (BREAK-IT park-early-wake-loses-loop)."""
+        self.setup_timer()
+        with patch.dict(os.environ, self.env):
+            parked = fixture.gate.park(self.fid)
+            self.assertTrue(parked.get('ok'), parked)
+            woke = fixture.gate.wake(self.fid, why='键盘')
+            self.assertTrue(woke.get('ok'), woke)
+        self.wait(lambda: not self.opt('@parked') and self.opt('@park_relay'))
+        # the relay's own first report lands asynchronously: let it, then script the window
+        deadline = time.time() + 10
+        while self.opt('@claude_state_src') != '7501' and time.time() < deadline:
+            time.sleep(0.2)
+        path = self.root / 'conf/wake' / (self.fid + '.json')
+        contract = json.loads(path.read_text())
+        self.assertEqual(contract['phase'], 'active')
+        self.assertEqual(contract['next'], self.due, 'an early wake dropped the pending round')
+        self.set('@mod_accept', 'idle.v2')
+        accept = self.root / 'accept.py'
+        accept.write_text('import sys,json\nr=json.load(sys.stdin)\n'
+                          'open(' + repr(str(self.root / 'accepted')) + ',"a").write(r["text"]+"\\n")\n'
+                          'print(json.dumps(dict(state="accepted",turn_id="turn-1")))\n')
+        self.env['FLEET_GATE_ACCEPT_CMD'] = shlex.join([sys.executable, str(accept)])
+        return path
+
+    def accepted(self):
+        f = self.root / 'accepted'
+        return f.read_text().count(self.prompt) if f.exists() else 0
+
+    def test_early_wake_timer_meets_background_shell(self):
+        # The main turn ended (Stop → looping) while a Bash-tool job keeps running:
+        # 7501 says working · "1 shell still running". Claude Code's own timer
+        # fires on main-turn idle; the Fleet copy asks the mod's idle.v2, never
+        # waits for the shell (the 2026-12-21 loop sat 30 h behind one).
+        path = self.early_woken_timer()
+        self.set('@claude_state', 'looping')
+        self.set('@agent_status', json.dumps(dict(state='working', msg='1 shell still running')))
+        self.tick(self.due)
+        self.tick(self.due)
+        self.assertEqual(self.accepted(), 1)
+        self.assertNotIn('pending', json.loads(path.read_text()))
+
+    def test_early_wake_busy_timer_waits_for_idle(self):
+        # A turn really runs past the queue horizon: the round waits, never expires.
+        path = self.early_woken_timer()
+        self.env['FLEET_GATE_QUEUE_SECS'] = '1'
+        self.set('@claude_state', 'working')
+        self.set('@agent_status', json.dumps(dict(state='working')))
+        self.tick(self.due)
+        time.sleep(2.2)
+        self.tick(self.due + 5)
+        self.tick(self.due + 6)
+        self.assertEqual(self.accepted(), 0)
+        contract = json.loads(path.read_text())
+        self.assertFalse(contract.get('attention'), contract)
+        self.set('@claude_state', 'done')
+        self.set('@agent_status', json.dumps(dict(state='done')))
+        self.tick(self.due + 7)
+        self.tick(self.due + 8)
+        self.assertEqual(self.accepted(), 1)
+        contract = json.loads(path.read_text())
+        self.assertNotIn('pending', contract)
+        self.assertFalse(contract.get('attention'), contract)
+
     def test_only_exact_native_exit_dialog_is_confirmed(self):
         import fleet_park_wake as wake
         self.setup_timer(cron=True)
