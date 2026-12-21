@@ -48,6 +48,8 @@ jobs:
         run: node extras/web-console/test/studio-session-browser.mjs
       - name: Bubble Cloud workbench — config, bench, scripts, desktop only (APVZ)
         run: node extras/web-console/test/bubble-cloud-browser.mjs
+      - name: 快速物料台 — packs from the hub, compose on canvas, re-draw, unconfigured facts, no page for outsiders
+        run: node extras/web-console/test/materials-browser.mjs
       - name: A late transcript cannot erase a new chat turn
         run: node chat-history.mjs
         working-directory: extras/browser-transport

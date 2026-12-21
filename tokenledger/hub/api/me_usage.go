@@ -67,6 +67,10 @@ type MeUsage struct {
 	// sums to Today / Week. Largest week first, "none" last.
 	BySession []MeUsageSession `json:"by_session"`
 
+	// Materials is what the person made on 物料台 in the range (materials.go);
+	// absent = nothing.
+	Materials *MeUsageMaterials `json:"materials,omitempty"`
+
 	// SinceFirst is the hour of the scan's oldest surviving row (anyone's): a
 	// previous window starting before it was not fully recorded, so the page
 	// says so instead of a percent off a near-empty base (claude-fleet#3230,
@@ -229,6 +233,10 @@ func (s *Server) meUsage(ctx context.Context, principal, rng string, now time.Ti
 	out.Models = meUsageModels(inRange)
 	out.Work = s.meUsageWork(ctx, inRange)
 	out.BySession = s.meUsageSessions(rows, today, weekCut)
+	var err error
+	if out.Materials, err = s.meUsageMaterials(principal, since, now); err != nil {
+		return out, err
+	}
 	return out, nil
 }
 
@@ -293,7 +301,12 @@ func (s *Server) personEventUsage(principal string, from time.Time) ([]store.Poo
 	if err != nil {
 		return nil, err
 	}
-	return append(rows, shared...), nil
+	// 物料台's copy steps, metered to the person on a materials pass
+	materials, err := s.Store.MaterialsUsageSince(principal, from)
+	if err != nil {
+		return nil, err
+	}
+	return append(append(rows, shared...), materials...), nil
 }
 
 // meUsageSessions sums rows by session: today (since this UTC midnight) and

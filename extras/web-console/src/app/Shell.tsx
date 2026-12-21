@@ -128,6 +128,7 @@ const PersonMenu: FC = () => {
             <DropdownMenuItem onSelect={() => location.assign("/status")}><ShieldCheck />{tr("服务健康", "Service health")}</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => go(meTab("account").path)}><CircleUserRound />{tr("我的", "Me")}</DropdownMenuItem>
             {me?.studio ? <DropdownMenuItem onSelect={() => go("/studio")}><Sparkles />增长运营 Agent</DropdownMenuItem> : null}
+            {me?.materials ? <DropdownMenuItem onSelect={() => go("/materials")}><Sparkles />快速物料台</DropdownMenuItem> : null}
             {isAdmin(me) ? (
               <DropdownMenuItem asChild className="text-clay focus:text-clay [&_svg]:!text-clay">
                 <a href={ADMIN_HREF} className="no-underline"><ShieldCheck />{tr("管理后台", "Admin")}</a>

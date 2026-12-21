@@ -1,0 +1,31 @@
+{
+  "version": "example-1",
+  "brand": "示例品牌",
+  "products": [
+    {
+      "id": "sample-a",
+      "name": "示例产品 A",
+      "positioning": {"value": "一句话说清它替谁解决什么问题", "source": "placeholder: the product's own site"},
+      "selling_points": [
+        {"value": "第一条卖点，照官网原话", "source": "placeholder: https://example.com/"},
+        {"value": "第二条卖点，照官网原话", "source": "placeholder: https://example.com/"}
+      ],
+      "prices": [
+        {"value": "基础版 ¥49 / 月", "source": "placeholder: https://example.com/pricing"}
+      ],
+      "cases": [],
+      "url": {"value": "https://example.com/", "source": "placeholder: https://example.com/"}
+    },
+    {
+      "id": "sample-b",
+      "name": "示例产品 B",
+      "positioning": {"value": "另一个产品的一句话定位", "source": "placeholder: the product's own site"},
+      "selling_points": [
+        {"value": "它的卖点", "source": "placeholder: https://example.org/"}
+      ],
+      "prices": [],
+      "cases": [],
+      "url": null
+    }
+  ]
+}
