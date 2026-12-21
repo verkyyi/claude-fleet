@@ -25,7 +25,7 @@ type HubSealed struct {
 }
 
 // HubSealedTables are the tables HubSealedPage reads, in their order.
-var HubSealedTables = []string{"hub_chat_mirrors", "hub_partner_creds", "hub_trial_convos", "hub_runtime", "hub_schedule_creds"}
+var HubSealedTables = []string{"hub_chat_mirrors", "hub_partner_creds", "hub_trial_convos", "hub_runtime", "hub_schedule_creds", "hub_person_secrets"}
 
 // hubSealedPage is one page of a table's live blobs after a key, and the
 // compare-and-swap that replaces one.
@@ -34,6 +34,9 @@ func hubSealedQuery(table string) (sel, swap string, err error) {
 	case "hub_chat_mirrors", "hub_trial_convos":
 		return `SELECT principal, sealed FROM ` + table + ` WHERE principal > ? AND expires_at > ? ORDER BY principal LIMIT ?`,
 			`UPDATE ` + table + ` SET sealed = ? WHERE principal = ? AND sealed = ?`, nil
+	case "hub_person_secrets":
+		return `SELECT principal, sealed FROM hub_person_secrets WHERE principal > ? AND ? >= 0 ORDER BY principal LIMIT ?`,
+			`UPDATE hub_person_secrets SET sealed = ? WHERE principal = ? AND sealed = ?`, nil
 	case "hub_runtime":
 		return `SELECT principal,sealed FROM hub_runtime WHERE principal > ? AND ? >= 0 ORDER BY principal LIMIT ?`,
 			`UPDATE hub_runtime SET sealed=? WHERE principal=? AND sealed=?`, nil

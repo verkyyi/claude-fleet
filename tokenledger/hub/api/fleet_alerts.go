@@ -201,6 +201,7 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 	}
 	s.expireMoveBundles(now)
 	s.dropOrphanHomeBases()
+	s.dropOrphanPersonSecrets()
 	// Every alert to the admins (claude-fleet QSSW), last: this pass's raises
 	// go out on it.
 	s.AlertNotifyTick(since, now)

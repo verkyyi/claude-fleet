@@ -41,6 +41,10 @@
 #                               see where each Agent setting comes from (fleet ·
 #                               团队 · 个人 · 本机) and change your own (#1860);
 #                               export / import a layer as one file (#1865)
+#   fleet secrets [list|set NAME [--from-gh]|rm NAME…|apply|status]
+#                               your own secrets (gh token, secrets.env values,
+#                               git identity) kept once at the hub, applied on
+#                               every login of yours on a trusted machine
 #   fleet --test-identity …     the client as the TEST identity (#1931): its
 #                               own lease beside yours — takes nothing over,
 #                               never where you are; the default inside a

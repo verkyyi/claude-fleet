@@ -373,4 +373,13 @@ if [ "$DRY" != 1 ] && [ -f "$BIN/fleet-home-sync.py" ]; then
     perl -e 'alarm 120; exec @ARGV' python3 "$BIN/fleet-home-sync.py" tick </dev/null 2>&1 \
     | while IFS= read -r l; do log "$l"; done
 fi
+# The person's own secrets follow them too (fleet secrets): the gh token, the
+# secrets.env values and git identity kept sealed at the hub are applied here at most
+# once per FLEET_PERSON_SECRETS_SECS (bin/fleet-person-secrets.py) — only on a machine
+# the operator trusts; elsewhere the hub refuses and nothing changes.
+if [ "$DRY" != 1 ] && [ -f "$BIN/fleet-person-secrets.py" ]; then
+  FLEET_PERSON_SECRETS="${FLEET_PERSON_SECRETS:-1}" FLEET_PERSON_SECRETS_SECS="${FLEET_PERSON_SECRETS_SECS:-600}" \
+    perl -e 'alarm 120; exec @ARGV' python3 "$BIN/fleet-person-secrets.py" tick </dev/null 2>&1 \
+    | while IFS= read -r l; do log "$l"; done
+fi
 exit 0

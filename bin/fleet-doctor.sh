@@ -468,6 +468,25 @@ if [ "$_hub_on" = 1 ] && [ "${_tok_lv:-}" = PASS ] && [ -f "$(dirname "$0")/flee
   esac
 fi
 
+# --- 个人凭据: the person's own secrets kept at the hub (fleet secrets) -------------
+# What this login applied last (bin/fleet-person-secrets.py status — its state file,
+# no hub call). Never a fail: nothing stored, no person or an untrusted machine is
+# an INFO; applied is a PASS naming the version and how many.
+if [ "$_hub_on" = 1 ] && [ "${_tok_lv:-}" = PASS ] && [ -f "$(dirname "$0")/fleet-person-secrets.py" ]; then
+  _ps=$(FLEET_CONF_DIR="$conf_dir" python3 "$(dirname "$0")/fleet-person-secrets.py" status 2>/dev/null)
+  _ps_line=$(printf '%s' "$_ps" | python3 -c 'import json,sys
+try: d=json.load(sys.stdin)
+except Exception: print("info\t读不到状态"); sys.exit()
+v, n, w = d.get("version") or 0, len(d.get("names") or []), d.get("word") or "never checked"
+if w == "ok" and v: print("pass\t第 %d 版 · %d 项已应用（fleet secrets list）" % (v, n))
+elif w == "ok": print("info\t入口没存个人凭据（fleet secrets set …）")
+else: print("info\t%s" % w)' 2>/dev/null)
+  case "${_ps_line%%	*}" in
+    pass) pass 个人凭据 "${_ps_line#*	}" ;;
+    *) info 个人凭据 "${_ps_line#*	}" ;;
+  esac
+fi
+
 # --- compute: may the hub open sessions on this login (issue #2480) --------------
 # node.env's CCQUOTA_FLEET_COMPUTE beside the hub's own verdict (GET /v1/node/self:
 # compute_off / compute_why / compute_auto). Off is why `fleet claude` lands on

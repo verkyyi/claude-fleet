@@ -232,6 +232,10 @@ func (s *Store) EnsureNodes() error {
 	if err := s.ensureFleetHomeBases(); err != nil {
 		return err
 	}
+	// Each person's own sealed secrets (fleet secrets).
+	if err := s.ensureHubPersonSecrets(); err != nil {
+		return err
+	}
 	// Writing-area attachments in transit (claude-fleet#2393).
 	if err := s.ensureFleetAttachments(); err != nil {
 		return err

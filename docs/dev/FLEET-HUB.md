@@ -2347,6 +2347,42 @@ admin console has an 组织 page (`/admin/orgs`), the organization column, filte
 and editor on 成员, and each subscription's pool (with 移到池) on 订阅池;
 `/admin` stays an admin's, so an organization's admin uses the API.
 
+## 个人凭据: a person's own secrets on every login of theirs (fleet secrets)
+
+The agent-config layers never carry a secret (a literal token is refused, `"${VAR}"` is
+the rule — `docs/dev/AGENT-CONFIG.md`) and the home base is secret-scanned, so a new
+login used to need its gh auth, its `secrets.env` and git identity typed again. The hub
+keeps them ONCE per person, sealed (`hubSeal`, purpose `person-secrets`; table
+`hub_person_secrets`, moved by `ccquota credgate reseal-hub` with the other sealed blobs,
+deleted with the person and by the alerts sweep).
+
+| Name | Applied on the login as |
+|---|---|
+| `github_token` | `gh auth login --with-token` (stdin) + `gh auth setup-git` — git push over https |
+| `git_name`, `git_email` | `git config --global user.name` / `user.email` |
+| `env:<NAME>` | `NAME='…'` in a managed block of `$FLEET_CONF_DIR/secrets.env` (0600, sourced by fleet.conf, so MCP `"${NAME}"` references resolve); the login's own lines outside the block stay |
+
+`/v1/fleet/person-secrets` (`tokenledger/hub/api/fleet_person_secrets.go`):
+
+- `GET` — the names and version, never a value: to the person (a session, or a node token
+  speaking for its owner) and to the operator for a named person (`?principal=`).
+- `PUT {"base":N,"set":{…},"rm":[…]}` — a new version (409 with the current one on a stale
+  base); one-line values ≤ 8 KiB, ≤ 64 names. Audited `person_secrets_put` with the names
+  changed, never a value. The operator may write for a named person; a connected agent
+  (MCP) is refused.
+- `GET ?values=1[&have=N]` — the values, ONLY to a node login of that person on a machine
+  the operator trusts (`endpointTrust`, as a credential lease); `have` = current ⇒ 304.
+  Audited `person_secrets_read` (OK vN / REFUSED untrusted). The operator never reads one.
+
+The login side is `bin/fleet-person-secrets.py` (`fleet secrets`): `tick` from base-sync
+(`FLEET_PERSON_SECRETS`, `FLEET_PERSON_SECRETS_SECS` 600), `apply [--force]`, `status`
+(the doctor's `个人凭据` row reads it, no hub call), `list`, `set NAME [--from-gh]` (value
+on stdin, never argv), `rm NAME…`. `fleet-login-bootstrap.sh` applies once at a new
+login's first minute (step `secrets`, never a failed step). A secret removed at the hub
+leaves the managed block on the next apply; gh and git are never logged out or unset.
+Untrusted machines and client computers get nothing; their sessions keep the central
+road.
+
 ## Service principals: a caller that is not a person (claude-fleet#4003)
 
 A service principal is an identity for a back end that dispatches work for its
