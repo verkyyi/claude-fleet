@@ -5,7 +5,7 @@
 // marked 订阅) and says when it had to fall back. With no fact book the page says 事实库未配置 and asks for
 // nothing. A person the hub does not open it to sees no page.
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { chromium } from '../../browser-transport/node_modules/playwright/index.mjs';
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
@@ -33,7 +33,7 @@ const config = {
 };
 const copy = { title: '新年用活页，一个链接送到', subtitle: '谁看了都知道', sections: { post: '这个新年，用一个链接把成果送到。' }, hashtags: ['示例'] };
 
-async function run(materials, cfg = config) {
+async function run(materials, cfg = config, pieceCopy = copy) {
   const browser = await chromium.launch({ headless: true });
   const posts = [];
   let reads = 0;
@@ -67,7 +67,7 @@ async function run(materials, cfg = config) {
       }
       if (name.startsWith('item/')) {
         const it = items[name.slice(5)];
-        if (++reads >= 1) Object.assign(it, { state: 'done', copy, asset: `/v1/materials/asset/${it.id}`, cost_usd: 0.04 });
+        if (++reads >= 1) Object.assign(it, { state: 'done', copy: pieceCopy, asset: `/v1/materials/asset/${it.id}`, cost_usd: 0.04 });
         return json(it);
       }
       if (name.startsWith('asset/')) return route.fulfill({ status: 200, contentType: 'image/png', body: PNG });
@@ -105,6 +105,59 @@ async function run(materials, cfg = config) {
     await page.getByText('gemini-image').first().waitFor();
     assert.deepEqual(posts[1], { from: 'mg_1', driver: 'gemini-image' });
     if (process.env.MATERIALS_SHOT) await page.screenshot({ path: process.env.MATERIALS_SHOT, fullPage: true });
+  } finally {
+    await browser.close();
+  }
+}
+
+// the five packs' layout: on every pack the title and subtitle keep clear of
+// the QR code and its margin, every text element is at least its minimum size
+// (a share of the canvas height, an absolute floor), a long title steps down
+// then wraps to at most 2 lines and is cut with …. Each composed piece is
+// saved (MATERIALS_ARTIFACTS, CI uploads it) for a person to look at.
+const allPacks = [
+  { key: 'group', label: '社群', width: 1080, height: 1920, layout: 'poster', qr: true },
+  { key: 'moments', label: '朋友圈', width: 1080, height: 1080, layout: 'square', qr: false },
+  { key: 'xhs', label: '小红书', width: 1080, height: 1440, layout: 'card', qr: false },
+  { key: 'mp', label: '公众号', width: 900, height: 383, layout: 'cover', qr: false },
+  { key: 'tietu', label: '贴图号', width: 1080, height: 1440, layout: 'card', qr: true },
+].map((p) => ({ ...p, hint: p.label, platform: p.label, sections: [{ key: 'post', label: '正文', needs: ['positioning'] }] }));
+const longCopy = { ...copy, title: '新年用活页一个链接把成果送到每一位客户手里不用再发文件', subtitle: '谁看了都知道你做了什么，手机上也看得清清楚楚' };
+const mins = (H) => ({ title: Math.max(44, Math.round(H * 0.04)), subtitle: Math.max(30, Math.round(H * 0.022)), brand: Math.max(24, Math.round(H * 0.016)) });
+const meets = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+for (const c of [copy, longCopy]) {
+  const { page, browser } = await run(true, { ...config, packs: allPacks }, c);
+  const out = process.env.MATERIALS_ARTIFACTS;
+  if (out) await mkdir(out, { recursive: true });
+  try {
+    await page.getByText('今日图片 3/20 张').waitFor();
+    for (const p of allPacks) {
+      await page.getByRole('button', { name: new RegExp(p.label) }).first().click();
+      await page.getByLabel('主题').fill('新年活动');
+      await page.getByRole('button', { name: '生成一件成品' }).click();
+      await page.waitForFunction((size) => {
+        const cv = document.querySelector('canvas[aria-label="成品预览"]');
+        return cv && cv.dataset.layout && JSON.parse(cv.dataset.layout).W === size[0] && JSON.parse(cv.dataset.layout).H === size[1];
+      }, [p.width, p.height]);
+      const cv = page.locator('canvas[aria-label="成品预览"]');
+      const L = JSON.parse(await cv.getAttribute('data-layout'));
+      const tag = `${p.key}${c === longCopy ? ' (long title)' : ''}`;
+      assert.deepEqual(L.mins, mins(p.height), `${tag}: minimum sizes`);
+      const title = L.texts.find((t) => t.role === 'title'), sub = L.texts.find((t) => t.role === 'subtitle');
+      assert.ok(title && sub && L.texts.some((t) => t.role === 'brand'), `${tag}: title, subtitle and mark drawn`);
+      for (const t of L.texts) {
+        assert.ok(t.size >= L.mins[t.role], `${tag}: ${t.role} ${t.size}px < ${L.mins[t.role]}px`);
+        assert.ok(t.box.x >= 0 && t.box.x + t.box.w <= p.width && t.box.y >= 0 && t.box.y + t.box.h <= p.height, `${tag}: ${t.role} off the canvas`);
+      }
+      assert.ok(title.lines.length <= 2 && sub.lines.length <= 2, `${tag}: at most 2 lines`);
+      if (c === longCopy && p.key === 'mp') assert.ok(title.lines[1].endsWith('…') && title.size === L.mins.title, `${tag}: shrunk to its minimum, then cut`);
+      assert.equal(!!L.qr, p.qr, `${tag}: QR code`);
+      if (L.qr) for (const t of [title, sub]) assert.ok(!meets(t.box, L.qr), `${tag}: ${t.role} ${JSON.stringify(t.box)} under the QR code ${JSON.stringify(L.qr)}`);
+      if (out) {
+        const png = await cv.evaluate((el) => el.toDataURL('image/png'));
+        await writeFile(`${out}/${p.key}${c === longCopy ? '-long' : ''}.png`, Buffer.from(png.split(',')[1], 'base64'));
+      }
+    }
   } finally {
     await browser.close();
   }

@@ -143,7 +143,7 @@ func (s *Server) materialsClient() *http.Client {
 	return &http.Client{Timeout: materialUpstreamWait}
 }
 
-// generate runs the driver.
+// generate runs the driver and re-encodes its image (materialNormalize).
 func (d materialDriver) generate(ctx context.Context, s *Server, req materialImageReq) (materialImage, error) {
 	if ok, why := d.readyWhy(s, req.Principal); !ok {
 		if d.Sub {
@@ -151,7 +151,12 @@ func (d materialDriver) generate(ctx context.Context, s *Server, req materialIma
 		}
 		return materialImage{}, errMaterialNoKey
 	}
-	return d.run(ctx, s, d, req)
+	img, err := d.run(ctx, s, d, req)
+	if err != nil {
+		return img, err
+	}
+	// every driver's answer is kept the same way: one JPEG sized for the canvas
+	return materialNormalize(img, req.Width, req.Height)
 }
 
 // up16 rounds n up to a multiple of 16.
