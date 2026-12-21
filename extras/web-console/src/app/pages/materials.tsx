@@ -22,9 +22,11 @@ type Fact = { value: string; source: string };
 type Section = { key: string; label: string; needs: string[] };
 type Pack = { key: string; label: string; hint: string; platform: string; width: number; height: number; layout: string; qr: boolean; sections: Section[] };
 type Product = { id: string; name: string; positioning: Fact | null; selling_points: Fact[] | null; prices: Fact[] | null; cases: Fact[] | null; url: Fact | null; has: Record<string, boolean> };
-type Driver = { name: string; label: string; model: string; ready: boolean };
+// sub: the image comes out of the subscription pool (cost 0, metered as pool usage); why: not ready, why
+type Driver = { name: string; label: string; model: string; ready: boolean; why?: string; sub?: boolean };
 type Limit = { limit: number; used: number; reset: string };
 type Config = { facts_configured: boolean; brand: string; packs: Pack[]; products: Product[]; drivers: Driver[]; fact_words: Record<string, string>; facts_version: string;
+  default_driver?: string; default_note?: string;
   limits: Record<string, Limit>; text: { engine: string; model: string; ready: boolean } };
 type CopyOut = { title: string; subtitle?: string; sections: Record<string, string>; hashtags?: string[] };
 type Missing = { section: string; label: string; needs: string[] };
@@ -62,7 +64,7 @@ function Desk() {
     setCfg(c);
     setHistory(h.items);
     setProduct((p) => p || c.products.find((x) => x.has.positioning)?.id || "");
-    setDriver((d) => d || c.drivers.find((x) => x.ready)?.name || c.drivers[0]?.name || "");
+    setDriver((d) => d || c.default_driver || c.drivers.find((x) => x.ready)?.name || c.drivers[0]?.name || "");
   }, []);
   useEffect(() => { reload().catch((e) => setError(String(e.message || e))); }, [reload]);
 
@@ -151,9 +153,11 @@ function Desk() {
             <Select value={driver} onValueChange={setDriver}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>
-                {cfg.drivers.map((d) => <SelectItem key={d.name} value={d.name} disabled={!d.ready}>{d.label}{d.ready ? "" : "（未配置）"}</SelectItem>)}
+                {cfg.drivers.map((d) => <SelectItem key={d.name} value={d.name} disabled={!d.ready}>{d.label}{d.ready ? "" : d.sub ? "（不可用）" : "（未配置）"}</SelectItem>)}
               </SelectContent>
             </Select>
+            {cfg.drivers.find((d) => d.name === driver)?.sub ? <p className="text-muted-foreground text-xs" data-testid="mat-sub">走平台订阅，不另计费</p> : null}
+            {cfg.default_note ? <p className="text-muted-foreground text-xs" role="note">{cfg.default_note}</p> : null}
           </div>
           {!cfg.text.ready ? <p className="text-destructive text-xs">文案通道未配置，暂时只能换模型重出已有的作品</p> : null}
           <Button disabled={busy || over || !cfg.facts_configured || !topic.trim() || !product || !driver || current?.state === "running"}
@@ -235,7 +239,8 @@ function Result({ cfg, item, busy, onRedraw }: { cfg: Config; item: Item; busy: 
           <Badge variant="outline">{item.driver}</Badge>
           {item.state === "running" ? <Badge><Loader2 className="animate-spin" />生成中</Badge> : null}
           {item.state === "failed" ? <Badge variant="destructive">失败</Badge> : null}
-          {item.cost_usd ? <span className="text-muted-foreground text-xs font-normal">${item.cost_usd.toFixed(3)}</span> : null}
+          {cfg.drivers.find((d) => d.name === item.driver)?.sub ? <Badge variant="secondary">订阅</Badge>
+            : item.cost_usd ? <span className="text-muted-foreground text-xs font-normal">${item.cost_usd.toFixed(3)}</span> : null}
         </CardTitle>
         <CardDescription>{item.topic}</CardDescription>
       </CardHeader>
