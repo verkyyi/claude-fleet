@@ -108,6 +108,7 @@ hub relay）都走 `fleet_agent_deliver`（`bin/fleet-lib.sh`）。结果码两�
 | `end` | `hook` | `exit` | 怎么知道人走了：Claude 看 SessionEnd hook 的 `prompt_input_exit\|logout`（启动器 exec 了 Agent，拿不到退出码）；Codex 看启动器等到的退出码 0（它的 SessionEnd 对线程切换也报 `reason=other`，#730）→ `fleet_launch_end` → `session-end-hook.sh --agent-exit codex <pid>` |
 | `procs` / `proc_js` | `claude` / `claude-code/cli.js` | `codex codex-real` / `@openai/codex/` | `fleet-reap-live.py` 找 Agent 进程时用的名字（`agent_of_process` 是唯一的读法） |
 | `bg_probe` | `pid` | `native` | 上一轮结束后还有没有活：Claude 看进程的 Bash 工具子进程；Codex 通过 app-server 问它自己的清单，回答不是干净的 idle 就不回收（常驻 MCP 和辅助服务是基础设施，不算活，#4318） |
+| `bg_agent_probe` | `transcript` | （无） | 停放前看后台子代理（Agent `run_in_background`）还在不在：它跑在 Claude 进程里面，`bg_probe` 的子进程检查看不到，`park.v1` 也只证明主回合空闲；Claude 读本对话转录里没有对应 `<task-notification>` 的 `async_launched`，且 `subagents/agent-<id>.jsonl` 在 `FLEET_BG_STALE_SECS` 内动过 ⇒ 拒停 `bg_agent`。Codex 的 `native` 清单已包含子线程 |
 | `daemon` / `cred_home` | （无） | `app-server` / `codex-homes` | Codex 会话结束后会留下一个带会话凭据的 app-server；`_fleet_agent_cred_daemons` 通过 `cred-proxy/codex-homes/<sid>` 找到它，在凭据撤销后清掉 |
 
 Codex 留着不收时先区分「回报过 merged」与「现在已空闲」：回报后收到新任务的会话仍要保留。

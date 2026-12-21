@@ -26,9 +26,11 @@ a busy one), then a tmux — for the same answer every time.
                mod), the sweep runs and the sentence is delivered — for each
                kind of hold (conversation · refused:exited · refused:old_version
                · busy · phase · fence · ledger).
-  C. until   — a hold the clock ends is swept again when it does: a queued
-               sentence at the queue's deadline (returned `expired`, attention
-               on the contract), a returned one when the gate forgets it.
+  C. until   — a hold the clock ends is swept again when it does: a returned
+               one when the gate forgets it. A timer queued behind a running
+               turn has NO deadline (BREAK-IT park-early-wake-loses-loop): past
+               the queue's horizon it is still queued, still held, never
+               returned `expired` — the window's state moving ends that hold.
   D. unheld  — what this proof cannot see is swept every pass, as before: a
                Codex session still coming up (`checking`), a fleet with no
                transport, a word the last sweep did not write.
@@ -189,7 +191,7 @@ class Held(fixture.Orphan):
         row = self.record()
         self.assertEqual((row.get('state'), row.get('why'), row.get('tries')), ('queued', 'busy', 0),
                          'B: queued behind the turn, nothing posted')
-        self.assertAlmostEqual(self.word()['until'], row['at'] + 1800, delta=1, msg='B: held until the queue gives it back')
+        self.assertEqual(self.word().get('until', 0), 0, 'B: a queued timer has no deadline, it waits for idle')
         self.assertEqual(self.passes(s, 12), 0, 'B: a minute held')
         self.options(**{'@claude_state': 'done', '@claude_state_ts': str(int(time.time()))})
         self.delivered(s, 'B busy')
@@ -205,13 +207,27 @@ class Held(fixture.Orphan):
 
     def test_b_agent_word_alone_frees_a_busy_hold(self):
         self.contract()
-        self.window(**dict(READY, **{'@agent_status': json.dumps(dict(state='working', kind='', ts=1))}))
+        # a fresh word: a turn the hooks have not caught up with (a stale one behind
+        # an ended turn is a background job — the mod is asked, test_b_stale_word…)
+        t = int(time.time())
+        self.window(**dict(READY, **{'@agent_status': json.dumps(dict(state='working', kind='', ts=t))}))
         s = self.spinner()
         self.settle(s, 'busy')
-        self.options(**{'@agent_status': json.dumps(dict(state='working', kind='', ts=2))})
+        self.options(**{'@agent_status': json.dumps(dict(state='working', kind='', ts=t + 1))})
         self.assertEqual(self.passes(s, 3), 0, 'B: the relay re-stamping the same word is not news')
-        self.options(**{'@agent_status': json.dumps(dict(state='idle', kind='', ts=3))})
+        self.options(**{'@agent_status': json.dumps(dict(state='idle', kind='', ts=t + 2))})
         self.delivered(s, 'B agent word')
+
+    def test_b_stale_word_behind_an_ended_turn_asks_the_mod(self):
+        # BREAK-IT park-early-wake-loses-loop: the turn ended (looping) and 7501
+        # has said «working · 1 shell still running» for hours — a background job,
+        # not a turn. The round goes to the mod at once, as Claude Code's own
+        # timer would fire; never held busy behind the shell.
+        self.contract()
+        self.window(**dict(READY, **{'@claude_state': 'looping', '@agent_status': json.dumps(
+            dict(state='working', kind='', msg='1 shell still running', ts=int(time.time()) - 3600))}))
+        s = self.spinner()
+        self.delivered(s, 'B stale word')
 
     def test_b_park_finished_is_swept_on_the_next_pass(self):
         path = self.contract()
@@ -262,13 +278,19 @@ class Held(fixture.Orphan):
         self.window(**dict(READY, **{'@claude_state': 'working'}))
         s = self.spinner(FLEET_GATE_QUEUE_SECS='2')
         self.settle(s, 'busy')
-        self.assertEqual(self.passes(s), 0)
-        time.sleep(max(0, self.word()['until'] - time.time()) + 1.1)
-        self.assertEqual(self.passes(s), 1, 'C: the queue deadline is here — the next pass sweeps')
+        self.assertEqual(self.word().get('until', 0), 0, 'C: a queued timer has no deadline')
+        time.sleep(3.1)                     # past the queue's horizon
+        self.assertEqual(self.passes(s, 12), 0, 'C: a minute held — the horizon ends nothing for a timer')
         row = self.record()
-        self.assertEqual((row.get('state'), row.get('why')), ('returned', 'expired'), 'C: …and gives the sentence back, as before')
-        self.assertEqual(json.loads(path.read_text()).get('attention'), 'expired', 'C: attention is on the contract')
+        self.assertEqual(row.get('state'), 'queued', 'C: …and the round is never returned expired: %s' % row)
+        self.assertFalse(json.loads(path.read_text()).get('attention'), 'C: no attention on the contract')
+        # the mod goes away under the queued round: the gate gives it back
+        self.options(**{'@mod_accept': None})
+        self.assertEqual(self.passes(s), 1, 'C: the window changed — the next pass sweeps')
         self.settle(s, 'returned')
+        row = self.record()
+        self.assertEqual((row.get('state'), row.get('why')), ('returned', 'old_version'), 'C: returned: %s' % row)
+        self.assertEqual(json.loads(path.read_text()).get('attention'), 'old_version', 'C: attention is on the contract')
         until = self.word()['until']
         self.assertAlmostEqual(until, row['returned_at'] + 3600, delta=1, msg='C: held until the gate forgets the returned record')
         self.assertEqual(self.passes(s, 12), 0, 'C: a minute held — a returned timer is not asked again every pass')
