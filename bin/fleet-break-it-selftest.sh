@@ -2472,7 +2472,8 @@ drill_park_timer_held() {
   suite_holds spinner-park-held-selftest.py \
     'A: a minute of passes (12) starts no sweep' \
     'the very next pass sweeps — no pass is added to the wake' \
-    'C: the queue deadline is here — the next pass sweeps' \
+    'C: that hour past — the next pass sweeps' \
+    'C: …and the round is never returned expired: %s' \
     'D: a Codex server still coming up (`checking`) — every pass sweeps' \
     'D: the word is older than the sweep it would speak for — swept' \
     'both roads leave the same %s behind' || return 1
