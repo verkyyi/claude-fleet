@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -31,6 +33,36 @@ type CodexRoute struct {
 	Independent bool     `json:"independent,omitempty"`
 	References  []string `json:"references,omitempty"`
 	Unknown     bool     `json:"unknown,omitempty"`
+	// Gaps says what made the route Unknown: field paths and type words
+	// only, at most MaxCodexGaps of MaxCodexGapLen bytes each.
+	Gaps []string `json:"gaps,omitempty"`
+}
+
+const (
+	MaxCodexGaps   = 8
+	MaxCodexGapLen = 96
+)
+
+// addCodexGap keeps a gap list short, unique and free of anything but a
+// field path: a client-chosen key is cut and stripped to [A-Za-z0-9_.:[\]-].
+func addCodexGap(gaps []string, path string) []string {
+	var b strings.Builder
+	for _, r := range path {
+		if b.Len() >= MaxCodexGapLen {
+			break
+		}
+		if r < 128 && (r == '_' || r == '.' || r == ':' || r == '[' || r == ']' || r == '-' ||
+			(r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('?')
+		}
+	}
+	path = b.String()
+	if len(gaps) >= MaxCodexGaps || slices.Contains(gaps, path) {
+		return gaps
+	}
+	return append(gaps, path)
 }
 
 type CodexAffinityRecord struct {
@@ -87,13 +119,20 @@ func ValidCodexReferences(refs []string) bool {
 func codexRoute(r *http.Request, body []byte) CodexRoute {
 	route := CodexRoute{}
 	refs := map[string]bool{}
+	// gap marks the request unknown and says where: a path of field names
+	// and type words (never a value) that the hub logs and alerts on, so a
+	// new Codex shape is added here before anyone has to report it.
+	gap := func(path string) {
+		route.Unknown = true
+		route.Gaps = addCodexGap(route.Gaps, path)
+	}
 	add := func(kind string, v any) {
 		if v == nil {
 			return
 		}
 		s, ok := v.(string)
 		if !ok {
-			route.Unknown = true
+			gap("ref:" + kind + ":not_string")
 			return
 		}
 		if s != "" {
@@ -105,8 +144,11 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 			add("header:"+strings.ToLower(name), value)
 		}
 	}
-	if (r.URL.RawQuery != "" && !(r.Method == http.MethodGet && len(r.URL.Query()) == 1 && r.URL.Query().Get("client_version") != "")) || r.Header.Get("Content-Encoding") != "" {
-		route.Unknown = true
+	if r.URL.RawQuery != "" && !(r.Method == http.MethodGet && len(r.URL.Query()) == 1 && r.URL.Query().Get("client_version") != "") {
+		gap("query")
+	}
+	if r.Header.Get("Content-Encoding") != "" {
+		gap("content_encoding")
 	}
 	if r.Method == http.MethodGet {
 		for ref := range refs {
@@ -117,11 +159,13 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 	}
 	var root map[string]any
 	if !uniqueCodexJSON(body) || json.Unmarshal(body, &root) != nil || root == nil {
-		route.Unknown = true
+		gap("body")
 		return route
 	}
 	if strings.HasSuffix(r.URL.Path, "/alpha/search") {
-		route.Unknown = route.Unknown || !codexSearchIndependent(root)
+		if !codexSearchIndependent(root) {
+			gap("search")
+		}
 		for ref := range refs {
 			route.References = append(route.References, ref)
 		}
@@ -131,7 +175,7 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 	allowed := strings.Fields("model instructions input tools tool_choice parallel_tool_calls stream store include reasoning text temperature top_p max_output_tokens max_tool_calls truncation metadata prompt_cache_key prompt_cache_retention safety_identifier service_tier background context_management previous_response_id conversation stream_options client_metadata")
 	for key := range root {
 		if !contains(allowed, key) {
-			route.Unknown = true
+			gap("key:" + key)
 		}
 	}
 	if metadata, ok := root["client_metadata"].(map[string]any); ok {
@@ -140,7 +184,7 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 		}
 	}
 	if root["tools"] != nil && !codexToolsIndependent(root["tools"]) {
-		route.Unknown = true
+		gap("tools")
 	}
 
 	add("id", root["previous_response_id"])
@@ -151,21 +195,21 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 	case map[string]any:
 		add("id", v["id"])
 		if len(v) != 1 {
-			route.Unknown = true
+			gap("conversation")
 		}
 	default:
-		route.Unknown = true
+		gap("conversation")
 	}
 	var inputItem func(any)
 	inputItem = func(value any) {
 		m, ok := value.(map[string]any)
 		if !ok {
-			route.Unknown = true
+			gap("input[]")
 			return
 		}
 		typ, typeOK := m["type"].(string)
 		if _, present := m["type"]; present && !typeOK {
-			route.Unknown = true
+			gap("input[].type")
 		}
 		switch typ {
 		case "", "message", "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output", "additional_tools", "local_shell_call", "web_search_call", "tool_search_call", "tool_search_output", "reasoning", "compaction", "item_reference":
@@ -174,7 +218,7 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 			// id is client-minted; a sealed payload is the provider's ciphertext
 			// (the parent's collaboration call argument) and stays affinity.
 			if !codexAgentMessage(m) {
-				route.Unknown = true
+				gap("input[].agent_message")
 			}
 			if content, ok := m["content"].([]any); ok {
 				for _, part := range content {
@@ -184,7 +228,7 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 				}
 			}
 		default:
-			route.Unknown = true
+			gap("input[].type:" + typ)
 		}
 		// Native full client inputs carry locally minted IDs before inference.
 		// Tool results identify the source by call_id; assistant/provider IDs
@@ -196,48 +240,48 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 		}
 		add("encrypted", m["encrypted_content"])
 		if m["tools"] != nil && !codexToolsIndependent(m["tools"]) {
-			route.Unknown = true
+			gap("input[].tools")
 		}
 		if (typ == "function_call_output" || typ == "custom_tool_call_output") && m["call_id"] == nil && m["id"] == nil && !codexStandaloneOutput(m) {
-			route.Unknown = true
+			gap("input[]." + typ + ":no_call_id")
 		}
 		if output, ok := m["output"].([]any); ok {
 			inputItem(map[string]any{"type": "message", "content": output})
 		}
 		if typ == "item_reference" && m["id"] == nil {
-			route.Unknown = true
+			gap("input[].item_reference:no_id")
 		}
 		if (typ == "reasoning" || typ == "compaction") && m["id"] == nil && m["encrypted_content"] == nil {
-			route.Unknown = true
+			gap("input[]." + typ + ":no_id")
 		}
 		for key := range m {
 			if !contains(strings.Fields("type role content id call_id name namespace arguments input output status summary encrypted_content phase tools action execution"), key) &&
 				!(typ == "agent_message" && (key == "author" || key == "recipient")) {
-				route.Unknown = true
+				gap("input[].key:" + key)
 			}
 		}
 		if content, ok := m["content"].([]any); ok {
 			for _, part := range content {
 				p, ok := part.(map[string]any)
 				if !ok {
-					route.Unknown = true
+					gap("content[]")
 					continue
 				}
 				switch p["type"] {
 				case "input_text", "output_text":
 					for k := range p {
 						if !contains([]string{"type", "text", "annotations", "logprobs"}, k) {
-							route.Unknown = true
+							gap("content[]." + p["type"].(string) + ".key:" + k)
 						}
 					}
 				case "input_image":
 					u, ok := p["image_url"].(string)
 					if !ok || !strings.HasPrefix(u, "data:") {
-						route.Unknown = true
+						gap("content[].input_image:not_data_url")
 					}
 					for k := range p {
 						if !contains([]string{"type", "image_url", "detail"}, k) {
-							route.Unknown = true
+							gap("content[].input_image.key:" + k)
 						}
 					}
 				case "input_audio":
@@ -246,24 +290,24 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 					// client's own data: URL is self-contained.
 					u, ok := p["audio_url"].(string)
 					if !ok || !strings.HasPrefix(u, "data:") {
-						route.Unknown = true
+						gap("content[].input_audio:not_data_url")
 					}
 					for k := range p {
 						if !contains([]string{"type", "audio_url"}, k) {
-							route.Unknown = true
+							gap("content[].input_audio.key:" + k)
 						}
 					}
 				case "encrypted_content":
 					if typ != "agent_message" {
-						route.Unknown = true
+						gap("content[].encrypted_content")
 					} // else checked and collected above (codexAgentMessage)
 				default:
-					route.Unknown = true
+					gap("content[].type:" + fmt.Sprint(p["type"]))
 				}
 			}
 		} else if m["content"] != nil {
 			if _, ok := m["content"].(string); !ok {
-				route.Unknown = true
+				gap("content")
 			}
 		}
 	}
@@ -274,13 +318,13 @@ func codexRoute(r *http.Request, body []byte) CodexRoute {
 			inputItem(item)
 		}
 	default:
-		route.Unknown = true
+		gap("input")
 	}
 	for ref := range refs {
 		route.References = append(route.References, ref)
 	}
 	if len(refs) > MaxCodexReferences {
-		route.Unknown = true
+		gap("references:over_max")
 		route.References = nil
 	}
 	route.Independent = !route.Unknown && len(refs) == 0

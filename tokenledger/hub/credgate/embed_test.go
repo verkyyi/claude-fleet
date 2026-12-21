@@ -317,8 +317,9 @@ func TestEmbedAffinityAndLeaseIdentified(t *testing.T) {
 	if err != nil || b.Account != "x" {
 		t.Fatal(b, err)
 	}
-	if _, _, err := f.core.AffinityBind("w", alice, epA, credproxy.CodexRoute{Unknown: true}, now); err == nil || err.Error() != "unknown_request_shape" {
-		t.Fatal(err)
+	// an unreadable shape with nothing to pin it stays on the session's binding
+	if b, _, err := f.core.AffinityBind("w", alice, epA, credproxy.CodexRoute{Unknown: true, Gaps: []string{"content[].type:input_video"}}, now); err != nil || b.Account != "x" {
+		t.Fatal(b, err)
 	}
 	acc, ident, err := f.core.LeaseIdentified(context.Background(), PoolPrincipal, Codex, "x")
 	if err != nil || ident != id || acc.AccountID != "acct-x" {
@@ -326,6 +327,81 @@ func TestEmbedAffinityAndLeaseIdentified(t *testing.T) {
 	}
 	if _, _, err := f.core.LeaseIdentified(context.Background(), PoolPrincipal, Codex, "nope"); !errors.Is(err, ErrNoCredential) {
 		t.Fatal(err)
+	}
+}
+
+// TestEmbedAffinityRefusesOnlyOnConflict: a Codex request the classifier
+// cannot read whole, or one carrying references nobody recorded, goes out on
+// its conversation's account and is noted as a codex_shape_gap; only a
+// conflict is refused (Q61H: a viewed .wav's input_audio bricked a session).
+func TestEmbedAffinityRefusesOnlyOnConflict(t *testing.T) {
+	f := newFixture(t)
+	x := f.put(t, PoolPrincipal, Codex, "x")
+	y := f.put(t, PoolPrincipal, Codex, "y")
+	now := time.Now()
+	ref := func(s string) string { return credproxy.CodexReference("id", s) }
+	src := func(c Credential, acct string) CodexAffinity {
+		return CodexAffinity{Owner: PoolPrincipal, Account: c.Account, CredentialID: f.core.CredentialID(c), AccountKey: credproxy.CodexReference("account", acct)}
+	}
+	if err := f.st.RecordCodexAffinity("w", []string{ref("r1"), ref("r2")}, src(x, "acct-x"), now); err != nil {
+		t.Fatal(err)
+	}
+	audits := func() int { f.hub.mu.Lock(); defer f.hub.mu.Unlock(); return len(f.hub.audits) }
+	bind := func(worker string, route credproxy.CodexRoute) (string, error) {
+		b, _, err := f.core.AffinityBind(worker, alice, epA, route, now)
+		return b.Account, err
+	}
+	for _, tc := range []struct {
+		name   string
+		worker string
+		route  credproxy.CodexRoute
+		want   string // account, or "!" + the refusal
+		noted  bool
+	}{
+		{"recorded, readable: no gap", "w", credproxy.CodexRoute{References: []string{ref("r1"), ref("r2")}}, "x", false},
+		{"recorded, unreadable part", "w", credproxy.CodexRoute{Unknown: true, Gaps: []string{"content[].type:input_audio"}, References: []string{ref("r1")}}, "x", true},
+		{"older proxy: unknown without gaps", "w", credproxy.CodexRoute{Unknown: true, References: []string{ref("r2")}}, "x", true},
+		{"one unrecorded beside recorded", "w", credproxy.CodexRoute{References: []string{ref("r1"), ref("fco_client")}}, "x", true},
+		{"none recorded: the worker's one origin", "w", credproxy.CodexRoute{References: []string{ref("fco_client")}}, "x", true},
+		{"unknown, no refs: the worker's one origin", "w", credproxy.CodexRoute{Unknown: true}, "x", true},
+		{"none recorded on a worker with no records", "w2", credproxy.CodexRoute{References: []string{ref("r1")}}, "!unknown_reference", false},
+		{"malformed reference", "w", credproxy.CodexRoute{References: []string{"zz"}}, "!unknown_reference", false},
+	} {
+		before := audits()
+		got, err := bind(tc.worker, tc.route)
+		if err != nil {
+			got = "!" + err.Error()
+		}
+		if got != tc.want || (audits() > before) != tc.noted {
+			t.Fatalf("%s: got %q noted=%v, want %q noted=%v", tc.name, got, audits() > before, tc.want, tc.noted)
+		}
+	}
+	f.hub.mu.Lock()
+	last := f.hub.audits[len(f.hub.audits)-1]
+	f.hub.mu.Unlock()
+	if !strings.Contains(last, "credproxy w "+AuditCodexShapeGap+" ") || !strings.Contains(last, `"decision":"worker_origin"`) {
+		t.Fatal(last)
+	}
+	// A second account in the worker's records is a conflict, never a guess.
+	if err := f.st.RecordCodexAffinity("w", []string{ref("r3")}, src(y, "acct-y"), now); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		route credproxy.CodexRoute
+		want  string
+	}{
+		{credproxy.CodexRoute{References: []string{ref("r1"), ref("r3")}}, "mixed_accounts"},
+		{credproxy.CodexRoute{Unknown: true, References: []string{ref("r1"), ref("r3")}}, "mixed_accounts"},
+		{credproxy.CodexRoute{References: []string{ref("fco_client")}}, "unknown_reference"},
+		{credproxy.CodexRoute{Unknown: true}, "unknown_request_shape"},
+	} {
+		if _, err := bind("w", tc.route); err == nil || err.Error() != tc.want {
+			t.Fatalf("%+v: %v, want %s", tc.route, err, tc.want)
+		}
+	}
+	// recorded refs still pin the account they name, unreadable part or not
+	if got, err := bind("w", credproxy.CodexRoute{Unknown: true, References: []string{ref("r3"), ref("fco_client")}}); err != nil || got != "y" {
+		t.Fatal(got, err)
 	}
 }
 

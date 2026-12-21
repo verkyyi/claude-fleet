@@ -181,6 +181,7 @@ func (s *Server) NodeAlertTick(since, now time.Time) {
 	s.SvcAlertTick(now)
 	s.QueueLongTick(now)
 	s.StartFailedTick(now)
+	s.CodexShapeGapTick(now)
 	s.BoxDiskTick(now)              // the box's disk before the kubelet evicts
 	s.ReleaseMirrorTick(now)        // a follower hub that cannot take its upstream's stable
 	s.CredPushAlertTick(since, now) // a remote core that refuses documents or cannot be reached

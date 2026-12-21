@@ -61,6 +61,12 @@ const (
 	// in 10 minutes and paused itself (claude-fleet MRGB) — subject the code's
 	// id; cleared when an admin resumes it.
 	AlertTrialCodeBurst = "trial_code_burst"
+	// AlertCodexShapeGap: a Codex request the credential proxy could not read
+	// whole (a new item or content type, an unrecorded reference) went out on
+	// its conversation's account instead of being refused. Subject the gap
+	// paths; detail counts and the last few workers. Raised the first time,
+	// cleared after a day without one — the classifier should learn the shape.
+	AlertCodexShapeGap = "codex_shape_gap"
 	// AlertTrialRunaway / AlertTrialAbuse: a trial login over its share of a
 	// machine (cpu · mem · disk, fleet.trial.limits) or mining / scanning, as
 	// that machine's trial guard reported it and what it did (claude-fleet

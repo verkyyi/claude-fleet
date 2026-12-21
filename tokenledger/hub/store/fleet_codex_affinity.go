@@ -62,10 +62,19 @@ const codexAffinityBatch = 256
 
 func (s *Store) CodexAffinityFor(worker string, refs []string, now time.Time) (CodexAffinity, error) {
 	refs = uniqueAffinityReferences(refs)
-	var result CodexAffinity
-	if len(refs) == 0 {
+	result, count, err := s.CodexAffinityRecorded(worker, refs, now)
+	if err != nil {
+		return result, err
+	}
+	if len(refs) == 0 || count != len(refs) {
 		return result, corestore.ErrUnknownReference
 	}
+	return result, nil
+}
+
+func (s *Store) CodexAffinityRecorded(worker string, refs []string, now time.Time) (CodexAffinity, int, error) {
+	refs = uniqueAffinityReferences(refs)
+	var result CodexAffinity
 	count := 0
 	for rest := refs; len(rest) > 0; {
 		n := min(len(rest), codexAffinityBatch)
@@ -76,10 +85,40 @@ func (s *Store) CodexAffinityFor(worker string, refs []string, now time.Time) (C
 		}
 		rest = rest[n:]
 		if err := s.codexAffinityRows(args, n, now, &result, &count); err != nil {
-			return result, err
+			return result, count, err
 		}
 	}
-	if count != len(refs) {
+	return result, count, nil
+}
+
+func (s *Store) CodexWorkerOrigin(worker string, now time.Time) (CodexAffinity, error) {
+	var result CodexAffinity
+	rows, err := s.write.Query(`SELECT DISTINCT owner,account,credential_id,account_key,ambiguous FROM fleet_codex_affinity WHERE worker_id=? AND expires_at>?`,
+		worker, now.UTC().Format(sessRFC))
+	if err != nil {
+		return result, fmt.Errorf("reference_store_unavailable")
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var a CodexAffinity
+		var ambiguous int
+		if err := rows.Scan(&a.Owner, &a.Account, &a.CredentialID, &a.AccountKey, &ambiguous); err != nil {
+			return result, fmt.Errorf("reference_store_unavailable")
+		}
+		if ambiguous != 0 {
+			return result, corestore.ErrAmbiguousReference
+		}
+		if n > 0 && (a.Owner != result.Owner || a.CredentialID != result.CredentialID || a.AccountKey != result.AccountKey) {
+			return result, corestore.ErrMixedAccounts
+		}
+		result = a
+		n++
+	}
+	if rows.Err() != nil {
+		return result, fmt.Errorf("reference_store_unavailable")
+	}
+	if n == 0 {
 		return result, corestore.ErrUnknownReference
 	}
 	return result, nil

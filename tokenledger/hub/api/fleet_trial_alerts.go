@@ -95,6 +95,7 @@ var alertWords = map[string]string{
 	store.AlertCredgatePushRefused:  "凭据核心拒收文档 / credential core refuses documents",
 	store.AlertCredgatePushFailing:  "推不到凭据核心 / credential core push failing",
 	store.AlertCredgatePushIngress:  "凭据核心前面的入口拒键 / the core's ingress refuses keys",
+	store.AlertCodexShapeGap:        "Codex 出现代理不认识的请求形状 / Codex sent a shape the proxy does not know",
 }
 
 // queueLongDetail is queue_long's detail.
