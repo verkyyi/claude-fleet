@@ -14,6 +14,13 @@ images:
     newTag: set-by-deploy
 patches:
   - path: deployment-env.yaml
+  # the 物料台 render service (base/materials-render.yaml) runs the same ECR
+  # image, so it needs the same pull secret as the hub
+  - target: {kind: Deployment, name: materials-render}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value: [{name: ecr-pull}]
   - path: ingress.yaml
   # traefik, not nginx: the base's nginx annotations mean nothing here (the
   # 「正在更新」 default-backend included — with two replicas there is always one up)
