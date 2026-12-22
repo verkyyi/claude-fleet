@@ -35,7 +35,9 @@ type Driver = { name: string; label: string; model: string; ready: boolean; why?
 type Limit = { limit: number; used: number; reset: string };
 type Config = { facts_configured: boolean; brand: string; packs: Pack[]; products: Product[]; drivers: Driver[]; fact_words: Record<string, string>; facts_version: string;
   default_driver?: string; default_note?: string;
-  limits: Record<string, Limit>; text: { engine: string; model: string; ready: boolean };
+  // text: the copy / design model the hub expects (label = model · effort) and, when it is not the
+  // chain's first, note says why
+  limits: Record<string, Limit>; text: { engine: string; model: string; label?: string; ready: boolean; note?: string; effort?: string };
   render?: boolean; modes?: { key: string; label: string }[] };
 type CopyOut = { title: string; subtitle?: string; sections: Record<string, string>; hashtags?: string[] };
 type Missing = { section: string; label: string; needs: string[] };
@@ -45,7 +47,7 @@ type Item = { id: string; pack: string; product: string; topic: string; driver: 
   copy?: CopyOut; missing?: Missing[]; width: number; height: number; cost_usd: number; asset?: string; created: string;
   // phase 2: rendered on the hub, one version of a thread
   mode?: string; thread?: string; version?: number; parent?: string; ask?: string; reply?: string; change?: string;
-  checks?: Issue[]; bg?: string; images?: number; rendered?: boolean };
+  checks?: Issue[]; bg?: string; images?: number; rendered?: boolean; text_model?: string; text_label?: string };
 
 const MODE_WORDS: Record<string, string> = { code: "纯代码", mix: "代码 + 图", image: "纯图", auto: "自动" };
 const CHANGE_WORDS: Record<string, string> = { new: "初稿", text: "改字", style: "配色/字体", layout: "版式", image: "换图", size: "换尺寸", redraw: "换模型重画", revert: "退回", revise: "修改" };
@@ -197,7 +199,8 @@ function Desk() {
             {cfg.drivers.find((d) => d.name === driver)?.sub ? <p className="text-muted-foreground text-xs" data-testid="mat-sub">走平台订阅，不另计费</p> : null}
             {cfg.default_note ? <p className="text-muted-foreground text-xs" role="note">{cfg.default_note}</p> : null}
           </div>
-          {!cfg.text.ready ? <p className="text-destructive text-xs">文案通道未配置，暂时只能换模型重出已有的作品</p> : null}
+          {!cfg.text.ready ? <p className="text-destructive text-xs">文案通道未配置，暂时只能换模型重出已有的作品</p>
+            : cfg.text.label ? <p className="text-muted-foreground text-xs" data-testid="mat-text-model">文案与排版：{cfg.text.label}{cfg.text.note ? `。${cfg.text.note}` : ""}</p> : null}
           <Button disabled={busy || blocked || !cfg.facts_configured || !topic.trim() || !product || !driver || (!current?.thread && current?.state === "running")}
             onClick={() => start(v2 ? { pack, product, topic: topic.trim(), driver, mode } : { pack, product, topic: topic.trim(), driver })}>
             {busy || (!current?.thread && current?.state === "running") ? <Loader2 className="animate-spin" /> : <Sparkles />}生成一件成品
@@ -338,6 +341,7 @@ function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; dr
           {pack?.label} · {product?.name}
           {cur.mode ? <Badge variant="outline">{MODE_WORDS[cur.mode] || cur.mode}</Badge> : null}
           {cur.mode !== "code" && cur.images ? <Badge variant="outline">{cur.driver}</Badge> : null}
+          {cur.text_label ? <Badge variant="outline" title="写文案和排版的模型" data-testid="mat-item-text">{cur.text_label}</Badge> : null}
           {cur.state === "running" ? <Badge><Loader2 className="animate-spin" />生成中</Badge> : null}
           {cur.state === "failed" ? <Badge variant="destructive">失败</Badge> : null}
           <span className="text-muted-foreground text-xs font-normal">{cur.width}×{cur.height}</span>

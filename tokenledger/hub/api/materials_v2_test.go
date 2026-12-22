@@ -186,7 +186,7 @@ type materialsFakeModel struct {
 }
 
 func (f *materialsFakeModel) install(h *harness) {
-	h.srv.MaterialsText = func(_ context.Context, _, _, _, system, user string) (string, int64, int64, error) {
+	h.srv.MaterialsText = func(_ context.Context, _, _, _, _, system, user string) (string, int64, int64, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.systems, f.users = append(f.systems, system), append(f.users, user)

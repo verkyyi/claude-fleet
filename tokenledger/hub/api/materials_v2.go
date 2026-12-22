@@ -200,7 +200,7 @@ func (s *Server) materialsMakeNew(ctx context.Context, m *store.Material, j *mat
 	if mode == materialModeAuto {
 		modes = []string{materialModeCode, materialModeMix, materialModeImage}
 	}
-	c, in, out, err := s.materialsCopy(ctx, *m, j.pack, j.prod, j.sections, modes...)
+	c, in, out, err := s.materialsCopy(ctx, m, j.pack, j.prod, j.sections, modes...)
 	m.TextIn, m.TextOut = m.TextIn+in, m.TextOut+out
 	if err != nil {
 		return errors.New("文案：" + err.Error())
@@ -261,7 +261,7 @@ func (s *Server) materialsMakeNew(ctx context.Context, m *store.Material, j *mat
 		system, user := materialDesignPrompts(j.pack, j.prod, book.Brand, m.Topic, mode, c, wantQR)
 		var text string
 		var in, out int64
-		text, in, out, derr = s.materialsTextCall(ctx, *m, system, user)
+		text, in, out, derr = s.materialsTextCall(ctx, m, system, user)
 		m.TextIn, m.TextOut = m.TextIn+in, m.TextOut+out
 		if derr == nil {
 			design, derr = materialSanitize(text)
@@ -321,7 +321,7 @@ func (s *Server) materialsRevise(ctx context.Context, m *store.Material, j *mate
 	var design string
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
-		text, in, out, cerr := s.materialsTextCall(ctx, *m, system, user)
+		text, in, out, cerr := s.materialsTextCall(ctx, m, system, user)
 		m.TextIn, m.TextOut = m.TextIn+in, m.TextOut+out
 		if cerr != nil {
 			return errors.New("改稿：" + cerr.Error())
@@ -419,7 +419,7 @@ func (s *Server) materialsRenderKeep(ctx context.Context, m *store.Material, j m
 	issues := check(m.HTML, res)
 	if len(issues) > 0 {
 		system, user := materialFixPrompt(pack, wantQR, m.HTML, issues)
-		text, in, out, ferr := s.materialsTextCall(ctx, *m, system, user)
+		text, in, out, ferr := s.materialsTextCall(ctx, m, system, user)
 		m.TextIn, m.TextOut = m.TextIn+in, m.TextOut+out
 		var fixed string
 		if ferr == nil {
@@ -531,7 +531,7 @@ func (s *Server) materialsRevisePost(w http.ResponseWriter, r *http.Request, p, 
 		refuseJSON(w, http.StatusServiceUnavailable, "render_off", "渲染服务没有配置（"+MaterialsRenderURLKey+"）")
 		return
 	}
-	if s.setting(MaterialsCredproxyURLKey) == "" && s.MaterialsText == nil {
+	if !s.materialsTextReady() {
 		refuseJSON(w, http.StatusServiceUnavailable, "text_off", "文案通道没有配置（"+MaterialsCredproxyURLKey+"）")
 		return
 	}
@@ -593,7 +593,7 @@ func (s *Server) materialsNextRow(base store.Material, p, org string) store.Mate
 	return store.Material{ID: materialsNewID(), Principal: p, OrgID: org, Kind: store.MaterialImage, Pack: base.Pack,
 		Product: base.Product, Topic: base.Topic, Driver: base.Driver, Model: base.Model, State: store.MaterialRunning,
 		Width: base.Width, Height: base.Height, Created: time.Now(), CopyJSON: base.CopyJSON, Prompt: base.Prompt,
-		TextModel: s.materialsTextModel(s.setting(MaterialsTextEngineKey)), Mode: base.Mode, Thread: base.Thread,
+		TextModel: s.materialsTextExpect(), Mode: base.Mode, Thread: base.Thread,
 		Version: v, Parent: base.ID, HTML: base.HTML, BgFrom: base.BgFrom}
 }
 

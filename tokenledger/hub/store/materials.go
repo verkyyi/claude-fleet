@@ -159,9 +159,9 @@ func (s *Store) SetMaterialCopy(id, copyJSON, prompt string, in, out int64) erro
 func (s *Store) SetMaterialWork(m Material) error {
 	_, err := s.write.Exec(`UPDATE materials_generations SET mode = ?, pack = ?, width = ?, height = ?, html = ?, prompt = ?,
 		copy_json = ?, reply = ?, change_kind = ?, bg_from = ?, bg_key = ?, bg_mime = ?, bg_content = ?, driver = ?, model = ?,
-		text_in = ?, text_out = ? WHERE id = ? AND state = ?`,
+		text_in = ?, text_out = ?, text_model = ? WHERE id = ? AND state = ?`,
 		m.Mode, m.Pack, m.Width, m.Height, m.HTML, m.Prompt, m.CopyJSON, m.Reply, m.Change, m.BgFrom, m.BgKey, m.BgMime, m.BgContent,
-		m.Driver, m.Model, m.TextIn, m.TextOut, m.ID, MaterialRunning)
+		m.Driver, m.Model, m.TextIn, m.TextOut, m.TextModel, m.ID, MaterialRunning)
 	return err
 }
 
@@ -175,8 +175,8 @@ func (s *Store) ChargeMaterialImage(id string) error {
 // with why. A row that is no longer running is left as it is.
 func (s *Store) FinishMaterial(m Material, now time.Time) error {
 	_, err := s.write.Exec(`UPDATE materials_generations SET state = ?, error = ?, model = ?, mime = ?, size = ?,
-		s3_key = ?, content = ?, cost_usd = ?, checks = ?, reply = ?, finished = ? WHERE id = ? AND state = ?`,
-		m.State, m.Error, m.Model, m.Mime, m.Size, m.S3Key, m.Content, m.CostUSD, m.Checks, m.Reply, svcTime(now), m.ID, MaterialRunning)
+		s3_key = ?, content = ?, cost_usd = ?, checks = ?, reply = ?, text_model = ?, finished = ? WHERE id = ? AND state = ?`,
+		m.State, m.Error, m.Model, m.Mime, m.Size, m.S3Key, m.Content, m.CostUSD, m.Checks, m.Reply, m.TextModel, svcTime(now), m.ID, MaterialRunning)
 	return err
 }
 
