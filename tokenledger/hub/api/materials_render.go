@@ -439,8 +439,8 @@ func materialCheck(in materialCheckIn, lay matrender.Layout) []materialIssue {
 	for _, q := range qrs {
 		r := q.Rect
 		side := minF(r.W, r.H)
-		if side+0.5 < float64(p.QRMin) {
-			add("qr_small", "qr", fmt.Sprintf("二维码 %.0fpx 见方，小于本场景下限 %dpx，扫不出来", side, p.QRMin), &r)
+		if qmin := materialQRMin(p); side+0.5 < float64(qmin) {
+			add("qr_small", "qr", fmt.Sprintf("二维码 %.0fpx 见方，小于本场景下限 %dpx，扫不出来", side, qmin), &r)
 		}
 		if r.X < safe-slack || r.Y < safe-slack || r.Right() > W-safe+slack || r.Bottom() > H-safe+slack {
 			add("safe_margin", "qr", fmt.Sprintf("二维码超出安全边距 %dpx（%s）", p.Safe, rectWords(r)), &r)

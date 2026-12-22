@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
 // 物料台's two tables: the scene packs (what a person picks — one pack is one
@@ -107,6 +109,33 @@ var materialPacks = []materialPack{
 			{Key: "caption", Label: "配文", Ask: "一句配文，不超过 40 字", Needs: []string{"positioning"}},
 			{Key: "points", Label: "要点", Ask: "图下 2–3 条短要点", Needs: []string{"selling_points"}},
 		}},
+}
+
+// materialQRMin is the smallest QR side a pack accepts. A pack that sets no
+// QR code of its own still gets one when a thread carries it over (a size
+// change from 贴图号 to 朋友圈), so it falls back to 22% of the short side,
+// never under 160px.
+func materialQRMin(p materialPack) int {
+	if p.QRMin > 0 {
+		return p.QRMin
+	}
+	return max(160, min(p.Width, p.Height)*22/100)
+}
+
+// materialWantQR is whether a version must carry the product's QR code: the
+// pack sets one, or the version it builds on had one — a conversation keeps
+// what the person already has (a size change to a pack without a QR code of
+// its own does not drop it). No link, no QR code.
+func materialWantQR(p materialPack, prod materialProduct, base *store.Material) bool {
+	if !prod.has("url") {
+		return false
+	}
+	return p.QR || (base != nil && materialHasQR(base.HTML))
+}
+
+// materialHasQR reads a kept design (placeholders unfilled) for the QR code.
+func materialHasQR(design string) bool {
+	return strings.Contains(design, "{{asset:qr}}")
 }
 
 func materialPackOf(key string) (materialPack, bool) {
