@@ -592,6 +592,14 @@ func (s *Server) noticeMsg(n store.Notice) (noticeMsg, bool, error) {
 			body = row.Spec.Name + " · " + state + "\n" + clipText(scheduleErrorWords(run.Error, en), 180)
 		}
 		link := base + "/app/schedules?id=" + row.Spec.ID
+		if spent := budgetWords(run.Error); spent != "" && !en {
+			// the trial or plan ran out while the run was going: the engine's
+			// words for it are «Failed to authenticate», and the card said «运行失败»
+			// — 35 people met that card by 2026-12-22 and 34 never ran again. It
+			// says what happened and opens the page where it is put right.
+			body = spent + "，任务已暂停 · " + row.Spec.Name + "\n" + clipText(scheduleErrorWords(run.Error, en), 180)
+			link = base + tmPlanPage
+		}
 		var delivery map[string]any
 		_ = json.Unmarshal(run.Delivery, &delivery)
 		if page := asString(delivery["artifact_url"]); page != "" && run.State == "succeeded" {
@@ -1094,6 +1102,8 @@ func scheduleErrorWords(err string, en bool) string {
 		return ""
 	}
 	switch {
+	case strings.Contains(err, PersonBudgetExceeded):
+		return budgetRefusal(err)
 	case strings.HasPrefix(err, "run ceiling reached") && mins != "":
 		return "运行到上限 " + mins + " 分钟时仍在工作，已停止（上限由管理员设置）"
 	case strings.HasPrefix(err, "idle limit reached") && mins != "":
@@ -1110,4 +1120,42 @@ func scheduleErrorWords(err string, en bool) string {
 		return "会话结束了，但没有给出结论"
 	}
 	return err
+}
+
+// budgetRefusal is the hub's own refusal out of a run's error — the engine
+// wraps it («engine_error: … Failed to authenticate. API Error: 403 <words>
+// （person_budget_exceeded）») — or the error as it came.
+func budgetRefusal(err string) string {
+	if !strings.Contains(err, PersonBudgetExceeded) {
+		return err
+	}
+	msg := err
+	if i := strings.LastIndex(msg, " 403 "); i >= 0 {
+		msg = msg[i+len(" 403 "):]
+	}
+	msg = strings.ReplaceAll(budgetCode.ReplaceAllString(msg, ""), PersonBudgetExceeded, "")
+	if msg = strings.TrimSpace(msg); msg == "" {
+		return err
+	}
+	return msg
+}
+
+var budgetCode = regexp.MustCompile(`[（(]` + PersonBudgetExceeded + `[^）)]*[）)]`)
+
+// budgetWords is what ran out, in a few words for a card's line («试用额度已用完»),
+// when a run's error is a trial or a plan used up; "" for any other error —
+// a rolling window's limit too (已达个人额度：…后恢复), which comes back by itself.
+func budgetWords(err string) string {
+	if !strings.Contains(err, PersonBudgetExceeded) || !strings.Contains(err, "已用完") {
+		return ""
+	}
+	head := budgetRefusal(err)
+	if i := strings.IndexAny(head, "（：。(:"); i > 0 {
+		head = head[:i]
+	}
+	head = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(head), Brand))
+	if n := utf8.RuneCountInString(head); n == 0 || n > 12 || strings.Contains(head, PersonBudgetExceeded) {
+		return "额度已用完"
+	}
+	return head
 }
