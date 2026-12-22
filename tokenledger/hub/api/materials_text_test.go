@@ -92,6 +92,7 @@ func TestMaterialsTextChainDefault(t *testing.T) {
 			Engine, Model, Label, Note, Effort string
 			Ready                              bool
 			Chain                              []materialTextModel
+			Wait                               materialTextWait
 		} `json:"text"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&cfg); err != nil {
@@ -101,6 +102,9 @@ func TestMaterialsTextChainDefault(t *testing.T) {
 	if !tx.Ready || tx.Engine != "codex" || tx.Model != "gpt-6.3-astra" || tx.Label != "Astra 6.3 · 高推理" || tx.Effort != "high" ||
 		!strings.Contains(tx.Note, "Fable 5.2") || !strings.Contains(tx.Note, "Astra 6.3") || !strings.Contains(tx.Note, "Claude Code") {
 		t.Fatalf("config text = %+v", tx)
+	}
+	if tx.Wait.NewCode != "约 3–5 分钟" || tx.Wait.Revise == "" || !strings.Contains(tx.Wait.Note, "高推理") {
+		t.Fatalf("config wait = %+v", tx.Wait)
 	}
 	if len(tx.Chain) != 3 || tx.Chain[0].Ready || tx.Chain[0].Why == "" || !tx.Chain[1].Ready || !tx.Chain[2].Ready {
 		t.Fatalf("chain = %+v", tx.Chain)
@@ -185,5 +189,21 @@ func TestMaterialsCodexCallEffort(t *testing.T) {
 	}
 	if body["model"] != "gpt-6.3-astra" || body["reasoning"].(map[string]any)["effort"] != "high" || body["instructions"] != "sys" {
 		t.Fatalf("request = %v", body)
+	}
+}
+
+// One call's cap covers Astra 6.3 at high effort writing a 纯代码 page —
+// 150–250 s measured on 2026-12-22, when a 3-minute cap sent 4 pieces in 5 to
+// the next model — and a copy, a design and a fix round at the cap still end
+// inside the job's deadline. Below high effort the page keeps the old words.
+func TestMaterialsTextWait(t *testing.T) {
+	if materialsTextWait < 2*250*time.Second {
+		t.Fatalf("one text call is capped at %v: Astra · high took 250 s for a 纯代码 page", materialsTextWait)
+	}
+	if 3*materialsTextWait > materialsStale-time.Minute {
+		t.Fatalf("copy + design + fix round at %v each overrun the job's %v", materialsTextWait, materialsStale-time.Minute)
+	}
+	if w := materialsTextWaitOf("medium"); w.Note != "" || w.New != "约半分钟到两分钟" {
+		t.Fatalf("medium wait = %+v", w)
 	}
 }

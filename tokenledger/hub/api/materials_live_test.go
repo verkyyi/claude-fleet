@@ -189,6 +189,20 @@ func TestMaterialsLive(t *testing.T) {
 		{"group-auto", "group", "auto"}, {"moments-mix", "moments", "mix"}, {"xhs-auto", "xhs", "auto"},
 		{"mp-code", "mp", "code"}, {"tietu-auto", "tietu", "auto"}, {"moments-image", "moments", "image"},
 	}
+	// MATERIALS_LIVE_RUNS=name:pack:mode,… replaces the list
+	if v := os.Getenv("MATERIALS_LIVE_RUNS"); v != "" {
+		runs = runs[:0]
+		for _, r := range strings.Split(v, ",") {
+			if f := strings.Split(r, ":"); len(f) == 3 {
+				runs = append(runs, struct{ name, pack, mode string }{f[0], f[1], f[2]})
+			}
+		}
+	}
+	if v := os.Getenv("MATERIALS_LIVE_TEXT_WAIT"); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			materialsTextWait = d
+		}
+	}
 	if only := os.Getenv("MATERIALS_LIVE_ONLY"); only != "" {
 		var keepRuns = runs[:0]
 		for _, r := range runs {
@@ -215,6 +229,9 @@ func TestMaterialsLive(t *testing.T) {
 	wg.Wait()
 
 	// a conversation on one piece: words and colours, then the size
+	if os.Getenv("MATERIALS_LIVE_TALK") == "off" {
+		return
+	}
 	start := os.Getenv("MATERIALS_LIVE_TALK")
 	if start == "" {
 		start = "xhs-auto"

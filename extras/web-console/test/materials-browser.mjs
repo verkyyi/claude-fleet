@@ -30,7 +30,8 @@ const config = {
     { name: 'seedream', label: 'Seedream', model: 'doubao-seedream-5-5-261028', ready: false }],
   limits: { image: { limit: 20, used: 3, reset: '2026-12-22T16:00:00Z' }, video: { limit: 0, used: 0, reset: '2026-12-22T16:00:00Z' } },
   text: { engine: 'codex', model: 'gpt-6.3-astra', label: 'Astra 6.3 · 高推理', ready: true, effort: 'high',
-    note: '首选的 Fable 5.2 现在用不了（Claude 订阅只接 Claude Code 自己的调用，物料台（hub）上没有这条路），文案和排版改用 Astra 6.3' },
+    note: '首选的 Fable 5.2 现在用不了（Claude 订阅只接 Claude Code 自己的调用，物料台（hub）上没有这条路），文案和排版改用 Astra 6.3',
+    wait: { new_code: '约 3–5 分钟', new: '约 2 分钟', revise: '约 1.5–2 分钟', note: '高推理写得慢：纯代码一件约 3–5 分钟，其他出法约 2 分钟，改一句约 1.5–2 分钟；体检不过要再修一轮时再多 2 分钟左右' } },
 };
 const copy = { title: '新年用活页，一个链接送到', subtitle: '谁看了都知道', sections: { post: '这个新年，用一个链接把成果送到。' }, hashtags: ['示例'] };
 
@@ -178,6 +179,8 @@ const codex = { name: 'codex-image', label: 'GPT Image（Codex 订阅）', model
     await page.getByTestId('mat-sub').waitFor();
     // the copy / design model and why it is not the chain's first
     assert.match(await page.getByTestId('mat-text-model').innerText(), /文案与排版：Astra 6\.3 · 高推理。首选的 Fable 5\.2 现在用不了/);
+    // and what to expect: high effort is slow, said as measured
+    assert.match(await page.getByTestId('mat-text-wait').innerText(), /纯代码一件约 3–5 分钟/);
     await page.getByRole('button', { name: /朋友圈/ }).click();
     await page.getByLabel('主题').fill('新年活动');
     await page.getByRole('button', { name: '生成一件成品' }).click();

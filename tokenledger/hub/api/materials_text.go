@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
@@ -180,6 +182,25 @@ func (s *Server) materialsTextExpect() string {
 	return first.Model
 }
 
+// materialTextWait is what the page tells a person to expect: per way a piece
+// is made, and one line beside the model. The times are the ones measured
+// with Astra 6.3 (MATERIALS.md «文案模型»); below high effort the old ones.
+type materialTextWait struct {
+	NewCode string `json:"new_code"` // a new 纯代码 piece
+	New     string `json:"new"`      // a new piece made another way
+	Revise  string `json:"revise"`   // one round of the conversation
+	Note    string `json:"note,omitempty"`
+}
+
+func materialsTextWaitOf(effort string) materialTextWait {
+	switch effort {
+	case "high", "xhigh", "max":
+		return materialTextWait{NewCode: "约 3–5 分钟", New: "约 2 分钟", Revise: "约 1.5–2 分钟",
+			Note: "高推理写得慢：纯代码一件约 3–5 分钟，其他出法约 2 分钟，改一句约 1.5–2 分钟；体检不过要再修一轮时再多 2 分钟左右"}
+	}
+	return materialTextWait{NewCode: "约一到两分钟", New: "约半分钟到两分钟", Revise: "约半分钟"}
+}
+
 // materialsTextWho is how a piece names its writer: the model and the effort.
 func materialsTextWho(model, effort string) string {
 	if model == "" {
@@ -208,8 +229,10 @@ func (s *Server) materialsTextCall(ctx context.Context, m *store.Material, syste
 		if ctx.Err() != nil {
 			break
 		}
+		t0 := time.Now()
 		text, in, out, err := s.materialsTextOne(ctx, m, e, effort, system, user)
 		tin, tout = tin+in, tout+out
+		log.Printf("materials: %s: text %s/%s: %.0fs %d in / %d out err=%v", m.ID, e.Model, effort, time.Since(t0).Seconds(), in, out, err)
 		if err == nil {
 			m.TextModel = e.Model
 			return text, tin, tout, nil

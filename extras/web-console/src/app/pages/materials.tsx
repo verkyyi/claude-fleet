@@ -37,7 +37,9 @@ type Config = { facts_configured: boolean; brand: string; packs: Pack[]; product
   default_driver?: string; default_note?: string;
   // text: the copy / design model the hub expects (label = model · effort) and, when it is not the
   // chain's first, note says why
-  limits: Record<string, Limit>; text: { engine: string; model: string; label?: string; ready: boolean; note?: string; effort?: string };
+  limits: Record<string, Limit>; text: { engine: string; model: string; label?: string; ready: boolean; note?: string; effort?: string;
+    // what to expect: per way a piece is made, and one line beside the model
+    wait?: { new_code: string; new: string; revise: string; note?: string } };
   render?: boolean; modes?: { key: string; label: string }[] };
 type CopyOut = { title: string; subtitle?: string; sections: Record<string, string>; hashtags?: string[] };
 type Missing = { section: string; label: string; needs: string[] };
@@ -201,6 +203,7 @@ function Desk() {
           </div>
           {!cfg.text.ready ? <p className="text-destructive text-xs">文案通道未配置，暂时只能换模型重出已有的作品</p>
             : cfg.text.label ? <p className="text-muted-foreground text-xs" data-testid="mat-text-model">文案与排版：{cfg.text.label}{cfg.text.note ? `。${cfg.text.note}` : ""}</p> : null}
+          {cfg.text.ready && cfg.text.wait?.note ? <p className="text-muted-foreground text-xs" data-testid="mat-text-wait">{cfg.text.wait.note}</p> : null}
           <Button disabled={busy || blocked || !cfg.facts_configured || !topic.trim() || !product || !driver || (!current?.thread && current?.state === "running")}
             onClick={() => start(v2 ? { pack, product, topic: topic.trim(), driver, mode } : { pack, product, topic: topic.trim(), driver })}>
             {busy || (!current?.thread && current?.state === "running") ? <Loader2 className="animate-spin" /> : <Sparkles />}生成一件成品
@@ -376,7 +379,8 @@ function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; dr
           ) : null}
           {shown.state === "running" ? (
             <div className="bg-muted flex items-center justify-center rounded-lg p-6 text-center text-sm" style={{ aspectRatio: `${shown.width} / ${shown.height}` }}>
-              {shown.change === "new" ? "正在写文案、排版、渲染（要配图时同时出图），约半分钟到两分钟…" : shown.change === "redraw" ? "正在重画配图…" : "正在改稿、重新渲染…"}
+              {shown.change === "new" ? `正在写文案、排版、渲染（要配图时同时出图），${(shown.mode === "code" ? cfg.text.wait?.new_code : cfg.text.wait?.new) || "约半分钟到两分钟"}…`
+                : shown.change === "redraw" ? "正在重画配图…" : `正在改稿、重新渲染，${cfg.text.wait?.revise || "约半分钟"}…`}
             </div>
           ) : null}
           {shown.state === "done" && shown.asset ? (
