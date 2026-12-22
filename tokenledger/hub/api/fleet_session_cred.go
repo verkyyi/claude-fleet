@@ -621,6 +621,13 @@ func (s *Server) revokeSessionCred(w http.ResponseWriter, r *http.Request, id st
 			log.Printf("fleet audit: %v", err)
 		}
 	}
+	if ep != nil && reason == "native-exit" {
+		if row.ID != id || row.EndpointID != ep.ID ||
+			s.Store.NoteNativeRevocation(row.PrincipalID, ep.ID, row.WorkerID, id) != nil {
+			httpError(w, http.StatusConflict, "native shutdown receipt not confirmed")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "revoked": true, "already": !ok})
 }
 

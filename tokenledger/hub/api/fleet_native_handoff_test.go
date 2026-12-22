@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -113,12 +114,16 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	if node(d, "probe", 200)["state"] != "available" {
 		t.Fatal("missing readiness check")
 	}
+	if r := node(d, "allocation", 200); r["auto"] != true || r["assigned"] != false || len(r) != 7 {
+		t.Fatal("unexpected cold allocation metadata")
+	}
 	node(d, "status", 404)
 	if node(d, "prepare", 200)["state"] != "requested" {
 		t.Fatal("missing review")
 	}
 	node(d, "prepare", 409)
 	node(d, "release", 409)
+	node(d, "usage", 409)
 	start(d, i, 409)
 	start(c, i, 403)
 	user(pBob, "review", 404)
@@ -181,6 +186,24 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	node(d, "status", 404)
 	start(d, i, 404)
 	observe("parked", 1)
+	// A cold record cannot override a conflicting owner. Retain the original
+	// same-owner subscription policy for both handoff and handback.
+	previous := store.SessionCred{ID: "older", PrincipalID: owner, WorkerID: fleet + "/" + i.ID, EndpointID: fl.EndpointID,
+		Machine: "mac-d", OSUser: "frank", Providers: []string{"codex"}, IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)}
+	if err := st.AddSessionCred(previous); err != nil {
+		t.Fatal(err)
+	}
+	otherOwner := previous
+	otherOwner.ID, otherOwner.PrincipalID = "other", pBob
+	if err := st.AddSessionCred(otherOwner); err != nil {
+		t.Fatal(err)
+	}
+	node(d, "probe", 409)
+	start(d, i, 409)
+	if _, err := st.RevokeSessionCred(otherOwner.ID, "operator", "fixture", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	node(d, "probe", 200)
 	start(d, i, 200)
 	if node(d, "status", 200)["state"] != "claimed" {
 		t.Fatal("missing atomic execution claim")
@@ -188,12 +211,45 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	start(d, i, 409)
 	node(d, "release", 409)
 	active, err := st.SessionCredsForWorker(fleet+"/"+i.ID, time.Now())
-	if err != nil || len(active) != 1 || active[0].PrincipalID != owner || active[0].EndpointID != fl.EndpointID ||
+	if err != nil || len(active) != 2 || active[1].ID != previous.ID || active[0].PrincipalID != owner || active[0].EndpointID != fl.EndpointID ||
 		len(active[0].Providers) != 1 || active[0].Providers[0] != credvault.Codex {
 		t.Fatal("unexpected execution scope")
 	}
-	if _, _, err = h.srv.cred().RevokePass(active[0].ID, fl.EndpointID, owner, "test exit", time.Now()); err != nil {
+	if r := node(d, "usage", 200); r["usage"] != "pending" || len(r) != 5 {
+		t.Fatal("a launch is not evidence of account use")
+	}
+	window, err := st.NativeHandoffForOwner(owner, i.Run)
+	if err != nil {
 		t.Fatal(err)
+	}
+	from, _, err := st.NativeUsageWindow(window, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reported := func() string {
+		w := httptest.NewRecorder()
+		h.srv.nativeUsage(w, window, i.ID, from.Add(time.Minute))
+		var v map[string]string
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || len(v) != 5 {
+			t.Fatal("unexpected usage receipt")
+		}
+		return v["usage"]
+	}
+	event := store.PoolUsage{Principal: owner, WorkerID: previous.WorkerID, Provider: "codex", Account: "fixture", Out: 8, Requests: 1, At: from.Add(-time.Second)}
+	if err := st.AddPoolUsage(event); err != nil || reported() != "pending" {
+		t.Fatal("usage from a previous launch")
+	}
+	event.At = from
+	event.WorkerID = "different"
+	if err := st.AddPoolUsage(event); err != nil || reported() != "pending" {
+		t.Fatal("usage from another worker")
+	}
+	event.WorkerID = previous.WorkerID
+	if err := st.AddPoolUsage(event); err != nil || reported() != "observed" {
+		t.Fatal("expected execution usage")
+	}
+	if code, _ := sessDo(t, h, "DELETE", "/v1/fleet/session-cred/"+active[0].ID+"?reason=native-exit", d, "", nil); code != 200 {
+		t.Fatalf("exit receipt: got %d", code)
 	}
 	if err := st.SetFleetSetting(NativeHandoffKey, "off", now); err != nil {
 		t.Fatal(err)
@@ -211,6 +267,9 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	}
 	if node(d, "status", 200)["state"] != "released" {
 		t.Fatal("the issuing node must be able to confirm exit while admission is disabled")
+	}
+	if live, err := st.SessionCredsForWorker(previous.WorkerID, time.Now()); err != nil || len(live) != 1 || live[0].ID != previous.ID {
+		t.Fatal("handback changed the prior assignment")
 	}
 	if err := st.SetFleetSetting(NativeHandoffKey, i.ID, now); err != nil {
 		t.Fatal(err)

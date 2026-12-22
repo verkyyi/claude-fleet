@@ -110,6 +110,15 @@ func (s *Server) nativeSelection(i nativeIntent, owner, device string, now time.
 	if ok != "ok" || n < 1 {
 		return refuse()
 	}
+	sources, err := s.cred().Sources(owner, rec.EndpointID, credgate.Codex)
+	if err != nil || len(sources) == 0 {
+		return refuse()
+	}
+	for _, c := range sources {
+		if c.Provider != credgate.Codex || c.Source() == store.SourceAPI {
+			return refuse()
+		}
+	}
 	// The registration, full worker, observed cold state and endpoint must all
 	// coincide. An ID mirror alone is only a way to find this task.
 	all, err := s.Store.FleetsOnEndpoint(rec.EndpointID)
@@ -206,11 +215,15 @@ func (s *Server) handleNodeNativeHandoff(w http.ResponseWriter, r *http.Request)
 	}
 	// Admission can close while the original process is draining. Receiving
 	// the exact exit receipt grants no permission to launch or renew it.
-	if i.Action == "release" || i.Action == "status" {
+	if i.Action == "release" || i.Action == "status" || i.Action == "usage" {
 		a, err := s.Store.NativeHandoffForOwner(owner, i.Run)
 		_, id, parseErr := fleetid.ParseWorkerID(a.Worker)
 		if err != nil || parseErr != nil || id != i.ID || a.Endpoint != ep.ID || a.Task != i.Task || a.Native != i.Native {
 			httpError(w, 404, "no handoff for this machine")
+			return
+		}
+		if i.Action == "usage" {
+			s.nativeUsage(w, a, i.ID, now)
 			return
 		}
 		if i.Action == "release" {
@@ -229,18 +242,72 @@ func (s *Server) handleNodeNativeHandoff(w http.ResponseWriter, r *http.Request)
 		httpError(w, 404, "no handoff for this machine")
 		return
 	}
+	if i.Action != "probe" && i.Action != "prepare" && i.Action != "allocation" {
+		httpError(w, 400, "unknown native handoff operation")
+		return
+	}
+	if !s.nativeCredScope(a, true, now) {
+		httpError(w, 409, "worker assignment unavailable")
+		return
+	}
 	switch i.Action {
+	case "allocation":
+		// A cold task needs its allocation policy without a live binding request.
+		binds, err := s.cred().SessionBinds(a.Worker)
+		if err != nil {
+			httpError(w, 503, "allocation unavailable")
+			return
+		}
+		auto, pool, assigned := true, false, false
+		for _, b := range binds {
+			if b.Provider != credgate.Codex {
+				continue
+			}
+			if assigned || b.WorkerID != a.Worker || b.Account == "" || (b.Owner != store.PoolPrincipal && b.Owner != owner) {
+				httpError(w, 409, "assignment does not match handoff")
+				return
+			}
+			assigned, pool = true, b.Owner == store.PoolPrincipal
+			auto = b.SetBy == "auto" || b.SetBy == "credproxy:quota" || b.SetBy == "credproxy:429"
+		}
+		writeJSON(w, 200, map[string]any{"task": a.Task, "id": i.ID, "native": a.Native, "run": a.Run, "auto": auto, "pool": pool, "assigned": assigned})
 	case "probe":
 		writeJSON(w, 200, map[string]any{"state": "available", "until": 0, "task": a.Task, "node": rec.Machine,
 			"provider": "codex", "id": rec.ID, "native": a.Native, "run": a.Run})
-		return
 	case "prepare":
 		err = s.Store.RequestNativeHandoff(a, now)
-	default:
-		httpError(w, 400, "expected probe, prepare, status or release")
+		s.handoffResult(w, a, rec, err, now)
+	}
+}
+
+// A matching ledger entry is evidence of subscription use on this worker
+// during this run. It cannot attest the content of a message or a reply.
+func (s *Server) nativeUsage(w http.ResponseWriter, a store.NativeHandoff, id string, now time.Time) {
+	from, until, err := s.Store.NativeUsageWindow(a, now)
+	if err != nil {
+		httpError(w, 409, "usage window unavailable")
 		return
 	}
-	s.handoffResult(w, a, rec, err, now)
+	rows, err := s.cred().UsageFor(a.Owner, from, until)
+	if err != nil {
+		httpError(w, 503, "usage unavailable")
+		return
+	}
+	status := "pending"
+	for _, u := range rows {
+		if u.Principal != a.Owner || u.WorkerID != a.Worker || u.Provider != credgate.Codex ||
+			u.At.Before(from) || !u.At.Before(until) || u.Tenant != "" {
+			continue
+		}
+		if u.Source != "" && u.Source != store.SourceSubscription {
+			status = "unverified"
+			break
+		}
+		if u.Account != "" && u.Requests > 0 && u.Out > 0 {
+			status = "observed"
+		}
+	}
+	writeJSON(w, 200, map[string]string{"task": a.Task, "id": id, "run": a.Run, "native": a.Native, "usage": status})
 }
 
 func (s *Server) handoffResult(w http.ResponseWriter, a store.NativeHandoff, r store.FleetIDRecord, err error, now time.Time) {

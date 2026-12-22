@@ -61,12 +61,8 @@ func TestNativeHandoffSingleOwnerAndRun(t *testing.T) {
 	if s.AdvanceNativeHandoff(a, "released", now) == nil {
 		t.Fatal("not yet started")
 	}
-	if err := s.AddSessionCred(SessionCred{ID: "fixture", PrincipalID: a.Owner, WorkerID: a.Worker, EndpointID: a.Endpoint,
-		Providers: []string{"codex"}, IssuedAt: now, ExpiresAt: now.Add(time.Minute)}); err != nil {
-		t.Fatal(err)
-	}
-	if s.ClaimNativeHandoff(a, "other", now) == nil {
-		t.Fatal("unrelated grant")
+	if s.ClaimNativeHandoff(a, "", now) == nil {
+		t.Fatal("missing execution reference")
 	}
 	if err := s.ClaimNativeHandoff(a, "fixture", now); err != nil {
 		t.Fatal(err)
@@ -74,7 +70,16 @@ func TestNativeHandoffSingleOwnerAndRun(t *testing.T) {
 	if s.AdvanceNativeHandoff(a, "released", now.Add(time.Hour)) == nil {
 		t.Fatal("expiry is not revocation")
 	}
-	if ok, err := s.RevokeSessionCred("fixture", "operator", "done", now.Add(time.Hour)); err != nil || !ok {
+	if s.NoteNativeRevocation(a.Owner, a.Endpoint, a.Worker, "other") == nil ||
+		s.NoteNativeRevocation(a.Owner, "other", a.Worker, "fixture") == nil ||
+		s.NoteNativeRevocation("other", a.Endpoint, a.Worker, "fixture") == nil ||
+		s.NoteNativeRevocation(a.Owner, a.Endpoint, "other", "fixture") == nil {
+		t.Fatal("unrelated exit notice")
+	}
+	if s.AdvanceNativeHandoff(a, "released", now.Add(time.Hour)) == nil {
+		t.Fatal("unrelated notice satisfied exit")
+	}
+	if err := s.NoteNativeRevocation(a.Owner, a.Endpoint, a.Worker, "fixture"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.AdvanceNativeHandoff(a, "released", now.Add(time.Hour)); err != nil {

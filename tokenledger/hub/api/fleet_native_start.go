@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"time"
 
@@ -8,6 +9,21 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/fleetid"
 )
+
+// A parked task may retain its normal subscription assignment. An assignment
+// is neither a writer nor a proof of exit. The gateway checks every live
+// authorization for conflicting scope. The node also holds the Classic wake
+// lock, and the handoff ledger serializes the owner's reviewed launches.
+func (s *Server) nativeCredScope(a store.NativeHandoff, initial bool, now time.Time) bool {
+	view, err := s.cred().CodexPreview(a.Worker, false, now)
+	if err != nil {
+		var refusal *credgate.Refusal
+		// CodexPreview returns 404 only for a worker without a live pass.
+		return initial && errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == ""
+	}
+	return view["worker_id"] == a.Worker && view["principal_id"] == a.Owner &&
+		view["endpoint_id"] == a.Endpoint && view["mutates_bindings"] == false
+}
 
 // startReviewedNative is for the node's session manager, not the terminal.
 // The source of authority is a fresh personal, interactive approval for one
@@ -51,8 +67,8 @@ func (s *Server) startReviewedNative(w http.ResponseWriter, r *http.Request, ep 
 		httpError(w, 403, "Codex not available")
 		return
 	}
-	if live, err := s.Store.SessionCredsForWorker(a.Worker, now); err != nil || len(live) > 0 {
-		httpError(w, 409, "previous worker exit unconfirmed")
+	if !s.nativeCredScope(a, true, now) {
+		httpError(w, 409, "conflicting worker assignment")
 		return
 	}
 	if s.Store.AdvanceNativeHandoff(a, "admitting", time.Now()) != nil {
@@ -69,8 +85,8 @@ func (s *Server) startReviewedNative(w http.ResponseWriter, r *http.Request, ep 
 		return
 	}
 	changed, _, err := s.nativeSelection(i, person, ep.ID, time.Now())
-	live, lookupErr := s.Store.SessionCredsForWorker(a.Worker, time.Now())
-	if err != nil || changed != a || lookupErr != nil || len(live) != 1 || live[0].ID != grant.ID ||
+	if err != nil || changed != a || grant.Principal != a.Owner || grant.WorkerID != a.Worker || grant.Machine != host ||
+		!s.nativeCredScope(a, false, time.Now()) ||
 		s.Store.ClaimNativeHandoff(a, grant.ID, time.Now()) != nil {
 		_, _, _ = s.cred().RevokePass(grant.ID, ep.ID, person, "native handoff changed", time.Now())
 		httpError(w, 409, "scope changed during native launch")

@@ -23,6 +23,10 @@ A rejected request, changed task, stale snapshot, missing worktree or ineligible
 - The controller records a transition with metadata only. It delivers neither a transcript nor a provider login to the browser or client. An authenticated exit must match the original device and the exact revoked execution even when the feature has been turned off.
 - Codex owns the conversation, status and approvals. Fleet handles identity, transport, placement, review and handback. There is no new scheduler, permanent background service or default change to the Classic client.
 
+The device can read the allocation mode without retrieving an account name. The gateway checks for conflicting owners and endpoints. A parked worker can retain a same-owner assignment. The Native execution has its own reviewed lifecycle and must return its own revocation receipt. A prior assignment cannot close it.
+
+The optional usage check reports only whether the owner’s Codex worker recorded subscription output inside the execution window. It excludes the ambiguous launch and release seconds. A missing or late ledger entry remains unconfirmed. Confirm the actual reply in the client before calling a migration complete.
+
 ## Design review
 
 | Question | Decision |
