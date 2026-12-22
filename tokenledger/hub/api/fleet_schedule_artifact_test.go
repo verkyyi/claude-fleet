@@ -302,3 +302,37 @@ func TestPushHeld(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderLightMarkdownMovesAndAsk(t *testing.T) {
+	got := renderLightMarkdown("## 需要你定\n沪指 +1.2%，创业板 -0.8%（成交 −12%）。\n\n见 https://x.example/a-5%20b?q=-3%2F 与 A-5% 不算")
+	for _, want := range []string{`<h3 class="ask">需要你定</h3>`, `<span class="up">+1.2%</span>`, `<span class="dn">-0.8%</span>`, `<span class="dn">−12%</span>`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	if n := strings.Count(got, "<span"); n != 3 {
+		t.Errorf("%d spans (an address or a word was coloured): %s", n, got)
+	}
+	if strings.Contains(renderLightMarkdown("## 本期要点"), "ask") {
+		t.Error("a plain heading was marked as a decision")
+	}
+}
+
+func TestScheduleArtifactHTMLLead(t *testing.T) {
+	now := time.Unix(1766300000, 0)
+	spec := schedule.Spec{ID: "schedule-a", Name: "行情", Enabled: true}
+	long := strings.Repeat("今天大盘震荡，成交放量。", 8)
+	page := scheduleArtifactHTML(spec, store.ScheduleRun{Summary: long, Ended: now.Unix(), Delivery: []byte(`{"brief":"沪指收涨<1.2%>"}`)}, nil, "", now)
+	if !strings.Contains(page, `<p class="lead">沪指收涨&lt;1.2%&gt;</p><div class="doc">`) {
+		t.Error("the run's own line does not lead the page")
+	}
+	for _, r := range []store.ScheduleRun{
+		{Summary: long, Ended: now.Unix()}, // no line of its own
+		{Summary: "沪指收涨", Ended: now.Unix(), Delivery: []byte(`{"brief":"沪指收涨"}`)},              // the result is the line
+		{Summary: long, Ended: now.Unix(), Delivery: []byte(`{"brief":"无新增","changed":false}`)}, // a quiet run
+	} {
+		if strings.Contains(scheduleArtifactHTML(spec, r, nil, "", now), `class="lead"`) {
+			t.Errorf("a lead on %s", r.Delivery)
+		}
+	}
+}

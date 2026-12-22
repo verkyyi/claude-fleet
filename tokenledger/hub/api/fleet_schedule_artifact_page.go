@@ -213,6 +213,9 @@ h1{font-size:21px;line-height:1.35;margin:0 0 2px;overflow-wrap:anywhere}
 .doc table{border-collapse:collapse;display:block;overflow-x:auto;max-width:100%;font-size:14px;margin:10px 0}
 .doc th,.doc td{border:1px solid #e5e6eb;padding:6px 8px;text-align:left;white-space:nowrap}
 .doc a{color:#1f6feb}
+.lead{font-size:19px;font-weight:600;line-height:1.45;margin:0 0 14px;padding:10px 12px;background:#f5f8ff;border-left:3px solid #1f6feb;border-radius:0 8px 8px 0;overflow-wrap:anywhere}
+.doc .up{color:#cf1322;font-weight:600}.doc .dn{color:#237804;font-weight:600}
+.doc .ask{display:inline-block;background:#fff7e6;color:#ad4e00;border-radius:6px;padding:2px 10px}
 .quiet{background:#f6f7f9;border-radius:10px;padding:10px 12px;margin:0 0 16px;font-size:15px}
 .quiet b{display:block;font-weight:600}
 .quiet .doc{font-size:14px;color:#51565d;margin-top:4px}
@@ -324,6 +327,13 @@ func scheduleArtifactHTML(spec schedule.Spec, run store.ScheduleRun, history []s
 			b.WriteString(`</p><p>还没有发现过变化；一有变化，这一页就会更新。</p></div>`)
 		}
 	} else {
+		// the run's own one line (the card's) leads the page: the reader who
+		// tapped the card meets what the card said, then the rest
+		if lead := strings.TrimSpace(runNoteOf(run).Brief); lead != "" && utf8.RuneCountInString(strings.TrimSpace(run.Summary)) > 60 {
+			b.WriteString(`<p class="lead">`)
+			b.WriteString(esc(clipRunes(lead, 80)))
+			b.WriteString(`</p>`)
+		}
 		b.WriteString(`<div class="doc">`)
 		b.WriteString(renderLightMarkdown(run.Summary))
 		b.WriteString(`</div>`)

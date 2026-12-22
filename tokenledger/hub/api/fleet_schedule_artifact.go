@@ -275,10 +275,24 @@ var (
 	mdOL   = regexp.MustCompile(`^\s*\d+[.)]\s+(.*)$`)
 	mdRule = regexp.MustCompile(`^\s*([-*_]\s*){3,}$`)
 	mdSep  = regexp.MustCompile(`^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$`)
+	// a signed percentage, as a report gives a move: +3.2% · -0.8% · −12%. Not
+	// one inside an address (after a letter, a digit, / = - or before a hex digit).
+	mdMove = regexp.MustCompile(`(^|[^0-9A-Za-z/=.+\-−＋%])([+＋\-−])(\d[\d,.]*%)($|[^0-9A-Za-z])`)
+	// a heading that hands the reader a decision — the run is asked to use
+	// 「需要你定」 (taskStatePrompt); the others are what reports already wrote
+	mdAsk = regexp.MustCompile(`^(需要你|待你|请你|你来定|待确认|待决定|待办)`)
 )
 
 func mdInline(s string) string {
 	s = html.EscapeString(s)
+	s = mdMove.ReplaceAllStringFunc(s, func(m string) string {
+		g := mdMove.FindStringSubmatch(m)
+		cls := "up"
+		if g[2] == "-" || g[2] == "−" {
+			cls = "dn"
+		}
+		return g[1] + `<span class="` + cls + `">` + g[2] + g[3] + `</span>` + g[4]
+	})
 	s = mdCode.ReplaceAllString(s, "<code>$1</code>")
 	s = mdBold.ReplaceAllString(s, "<strong>$1</strong>")
 	s = mdLink.ReplaceAllString(s, `<a href="$2" rel="noopener">$1</a>`)
@@ -341,7 +355,11 @@ func renderLightMarkdown(text string) string {
 				lvl = 4
 			}
 			tag := string(rune('0' + lvl))
-			b.WriteString("<h" + tag + ">" + mdInline(m[2]) + "</h" + tag + ">")
+			open := "<h" + tag + ">"
+			if mdAsk.MatchString(strings.TrimLeft(m[2], "*_ 【[")) {
+				open = "<h" + tag + ` class="ask">`
+			}
+			b.WriteString(open + mdInline(m[2]) + "</h" + tag + ">")
 		case mdRule.MatchString(trim):
 			flushPara()
 			closeList()
