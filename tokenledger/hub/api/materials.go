@@ -58,11 +58,17 @@ const (
 
 	materialsTopicMax   = 300
 	materialsPGBytesMax = 6 << 20
-	materialsStale      = 15 * time.Minute
-	materialsTextWait   = 3 * time.Minute
+	materialsStale      = 30 * time.Minute // the job runs to this less a minute (copy + design + fix round, each ≤ materialsTextWait)
 	materialsPassTTL    = 10 * time.Minute
 	materialsObjPrefix  = "materials/"
 )
+
+// materialsTextWait bounds one text-model call (a var: the live run widens it).
+// 3 minutes until 2026-12-22: Astra 6.3 at high effort writes a 纯代码 page in
+// 7–12k output tokens, 150–250 s measured, so 4 pieces in 5 timed out and
+// fell to the next model. 9 minutes is over twice the slowest seen; a copy, a
+// design and a fix round at the cap still end inside the job's deadline.
+var materialsTextWait = 9 * time.Minute
 
 // materialsDay is the day a daily limit counts: Beijing time.
 var materialsDay = time.FixedZone("CST", 8*3600)
@@ -334,7 +340,8 @@ func (s *Server) materialsConfig(w http.ResponseWriter, p string) {
 		// the copy / design models: the chain, the one a new piece expects
 		// (and why, when it is not the first) and the effort they are asked at
 		"text": map[string]any{"engine": first.Engine, "model": first.Model, "label": materialsTextWho(first.Model, effort),
-			"ready": s.materialsTextReady(), "note": note, "effort": effort, "chain": s.materialsTextChain()},
+			"ready": s.materialsTextReady(), "note": note, "effort": effort, "chain": s.materialsTextChain(),
+			"wait": materialsTextWaitOf(effort)},
 		// phase 2: the ways a piece can be made; render false = only the
 		// phase-1 way (no renderer on this hub)
 		"render": s.materialsRenderReady(),
