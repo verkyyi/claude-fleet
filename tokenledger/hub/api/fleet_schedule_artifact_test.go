@@ -328,7 +328,7 @@ func TestScheduleArtifactHTMLLead(t *testing.T) {
 	}
 	for _, r := range []store.ScheduleRun{
 		{Summary: long, Ended: now.Unix()}, // no line of its own
-		{Summary: "沪指收涨", Ended: now.Unix(), Delivery: []byte(`{"brief":"沪指收涨"}`)},     // the result is the line
+		{Summary: "沪指收涨", Ended: now.Unix(), Delivery: []byte(`{"brief":"沪指收涨"}`)},              // the result is the line
 		{Summary: long, Ended: now.Unix(), Delivery: []byte(`{"brief":"无新增","changed":false}`)}, // a quiet run
 	} {
 		if strings.Contains(scheduleArtifactHTML(spec, r, nil, "", now), `class="lead"`) {
