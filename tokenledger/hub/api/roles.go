@@ -45,8 +45,9 @@ const (
 // A console page keeps its row at its old path: app_mount.go serves it under
 // /app (claude-fleet#3583) and TestAppPagesAreRoutes holds the two together.
 var routeAccess = map[string]string{
-	NodeWorkerRoutePath: accessSelf, // node token and relay-owner scope
-	SchedulesPath:       accessUser, NodeSchedulesPath: accessSelf, NodeSchedulesPath + "/": accessSelf,
+	NodeWorkerRoutePath:   accessSelf, // node token and relay-owner scope
+	NodeNativeHandoffPath: accessSelf,
+	SchedulesPath:         accessUser, NodeSchedulesPath: accessSelf, NodeSchedulesPath + "/": accessSelf,
 	previewAuthorize: accessSelf, previewAPI: accessSelf, nodePreviewAPI: accessSelf, control.PreviewDataPath: accessSelf,
 	AttachmentPath:                 accessUser,
 	control.AttachmentDataPath:     accessSelf,
@@ -251,6 +252,7 @@ var routeAccess = map[string]string{
 	"/v1/fleet/stream": accessUser,
 	// 我的会话 (claude-fleet#3927): live and ended, cut to their own.
 	FleetSessionListPath: accessUser,
+	NativeHandoffPath:    accessUser,
 	"/v1/fleet/me":       accessUser, "/v1/fleet/": accessUser,
 	// 任务 (claude-fleet#3325): the viewer's own records.
 	"/v1/fleet/tasks": accessUser, "/v1/fleet/tasks/": accessUser,

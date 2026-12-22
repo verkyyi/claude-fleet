@@ -67,7 +67,13 @@ func (s *Server) handleNodeIDs(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case ref == "capabilities" && r.Method == http.MethodGet:
-		writeJSON(w, http.StatusOK, map[string]any{"named": true, "window": true})
+		caps := map[string]any{"named": true, "window": true}
+		if selected := s.setting(NativeHandoffKey); store.IsFleetID(selected) && s.passesOn() {
+			if rec, err := s.Store.FleetIDOf(owner, selected); err == nil && rec.EndpointID == ep.ID && rec.Owner == owner {
+				caps["native_handoff"] = "fleet-native-codex/2"
+			}
+		}
+		writeJSON(w, http.StatusOK, caps)
 	case ref == "live" && r.Method == http.MethodPost:
 		s.nodeIDsLive(w, r, ep, owner)
 	case ref == "" && r.Method == http.MethodPost:

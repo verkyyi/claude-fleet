@@ -345,6 +345,17 @@ your Mac). The few that do something else on purpose say so below.
 
 切换到这个窗口只查看记录。直接输入，按回车后恢复同一对话，并把整句作为第一轮；输入未提交前不会接回。恢复启动失败时原句仍留在窗口，回车或 r 重试，n 开新对话并带上这句话。只有助手启动确认后才清除暂存的输入。
 
+## Native 接回冷停放的 Codex 会话
+
+此功能默认关闭。管理员只为选定的 Fleet ID 开放，原节点还需装有兼容的 Native 启动组件。其他任务仍可用 Classic。
+
+1. 从支持交接的客户端选择原任务，查看原机器、项目目录和会话编号。只读查看不会申请执行权限。
+2. 发起交接，打开客户端给出的 Hub 确认页。用任务所属的个人身份核对这次申请。十分钟内可以拒绝或确认，打开页面本身没有副作用。
+3. 确认后两分钟内回到客户端启动。进入 Codex 后由本人发消息并处理工具审批。Hub 沿用原订阅策略，页面无需输入厂商账号。
+4. 离开前台可再接回同一进程。要交回 Classic，先等 Codex 空闲、退出前台，再正常停止。等客户端确认进程退出和 Hub 已收到退出回执，再唤醒 Classic。
+
+遇到工作目录变化、对话已有执行者或交接结果不明时保留现场。先核对原节点和 [Hub 交接记录](NATIVE-HANDOFF.md)，避免重复启动。
+
 ## Where the state lives
 
 The home keeps each view's registration under `$FLEET_CONF_DIR/remote-views/`.

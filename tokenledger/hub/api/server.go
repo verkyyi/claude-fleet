@@ -911,6 +911,7 @@ func (s *Server) routes() *routeMux {
 		mux.HandleFunc(NodeIDsPath, s.handleNodeIDs)
 		mux.HandleFunc(NodeIDsPath+"/", s.handleNodeIDs)
 		mux.HandleFunc(NodeWorkerRoutePath, s.handleNodeWorkerRoute)
+		mux.HandleFunc(NodeNativeHandoffPath, s.handleNodeNativeHandoff)
 		// A throwaway Job for a session in a person's pod (claude-fleet#3552).
 		mux.HandleFunc(NodeJobsPath, s.handleNodeJobs)
 		mux.HandleFunc(NodeJobsPath+"/", s.handleNodeJobs)
@@ -987,6 +988,7 @@ func (s *Server) routes() *routeMux {
 		mux.Handle(FleetStreamPath, s.viewerOnly(http.HandlerFunc(s.handleFleetStream)))
 		// 我的会话, the new console's (claude-fleet#3927): live and ended, the viewer's own.
 		mux.Handle(FleetSessionListPath, s.viewerOnly(http.HandlerFunc(s.handleFleetSessionList)))
+		mux.Handle(NativeHandoffPath, s.viewerOnly(http.HandlerFunc(s.handleNativeHandoff)))
 		// The sidebar's session list (claude-fleet#1475): the same doors,
 		// plus a connection certificate proven by a signed timestamp — so
 		// it authenticates itself, outside the viewer gate, like the routes.

@@ -1,0 +1,157 @@
+package store
+
+import (
+	"database/sql"
+	"errors"
+	"strings"
+	"time"
+)
+
+// NativeHandoff binds one reviewed cold task to a single new process. The
+// record contains no user input, authentication data or subscription choice.
+// The UI owner and registered node perform separate actions. No history row,
+// dispatch, scheduling policy or task outcome is changed here.
+type NativeHandoff struct {
+	Owner, Endpoint, Task, Attempt, Worker, Native, Run, Workspace string
+	Generation                                                     int64
+	Seq                                                            int
+}
+
+var ErrHandoffChanged = errors.New("native handoff no longer current")
+
+func (s *Store) ensureNativeHandoffs() error {
+	_, err := s.write.Exec(s.d.ddl(`CREATE TABLE IF NOT EXISTS fleet_native_handoffs (
+ owner TEXT NOT NULL, task TEXT NOT NULL, endpoint TEXT NOT NULL, attempt TEXT NOT NULL,
+ generation INTEGER NOT NULL, worker TEXT NOT NULL, native TEXT NOT NULL, seq INTEGER NOT NULL,
+ run TEXT NOT NULL, workspace TEXT NOT NULL, state TEXT NOT NULL, expires INTEGER NOT NULL, updated INTEGER NOT NULL,
+ session_ref TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(owner,task), UNIQUE(run));
+ CREATE UNIQUE INDEX IF NOT EXISTS fleet_native_executing
+ ON fleet_native_handoffs(endpoint,native) WHERE state IN ('admitting','claimed')`))
+	return err
+}
+
+// RequestNativeHandoff records a fresh challenge from an authenticated, assigned
+// node. A stale approval can never be carried over to a replacement run.
+func (s *Store) RequestNativeHandoff(a NativeHandoff, now time.Time) error {
+	if a.Owner == "" || a.Endpoint == "" || a.Task == "" || a.Attempt == "" || a.Generation < 1 || a.Seq <= 0 ||
+		a.Worker == "" || a.Workspace == "" || !IsFleetID(a.Native) || !IsFleetID(a.Run) {
+		return ErrHandoffChanged
+	}
+	tx, err := s.write.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`INSERT INTO fleet_native_handoffs(owner,task,endpoint,attempt,generation,worker,native,seq,run,workspace,state,expires,updated)
+ VALUES(?,?,?,?,?,?,?,?,?,?,'requested',?,?)
+ ON CONFLICT(owner,task) DO UPDATE SET endpoint=excluded.endpoint,attempt=excluded.attempt,generation=excluded.generation,
+ worker=excluded.worker,native=excluded.native,seq=excluded.seq,run=excluded.run,workspace=excluded.workspace,state='requested',session_ref='',expires=excluded.expires,updated=excluded.updated
+ WHERE fleet_native_handoffs.run <> excluded.run AND (fleet_native_handoffs.state IN ('released','declined') OR
+ (fleet_native_handoffs.state IN ('requested','approved') AND fleet_native_handoffs.expires<=excluded.updated))`,
+		a.Owner, a.Task, a.Endpoint, a.Attempt, a.Generation, a.Worker, a.Native, a.Seq, a.Run, a.Workspace, now.Add(10*time.Minute).Unix(), now.Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrHandoffChanged
+	}
+	return commitHandoff(tx, a, "requested", now)
+}
+
+func commitHandoff(tx *sql.Tx, a NativeHandoff, state string, now time.Time) error {
+	fleet, _, _ := strings.Cut(a.Worker, "/")
+	if _, err := tx.Exec(`INSERT INTO fleet_audit (actor,worker_id,worker_key,action,fleet_id,outcome,operation_id,created)
+ VALUES(?,?,?,?,?,?,?,?)`, a.Owner, a.Worker, "", "native_handoff", fleet, state+" "+a.Task, a.Run, now.UTC().Format(rfc)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) NativeHandoffState(a NativeHandoff) (string, int64, error) {
+	var state string
+	var deadline int64
+	err := s.read.QueryRow(`SELECT state, expires FROM fleet_native_handoffs WHERE owner=? AND task=? AND endpoint=? AND attempt=? AND generation=?
+ AND worker=? AND native=? AND seq=? AND run=? AND workspace=?`, a.Owner, a.Task, a.Endpoint, a.Attempt, a.Generation, a.Worker, a.Native, a.Seq, a.Run, a.Workspace).Scan(&state, &deadline)
+	return state, deadline, err
+}
+
+// A run identifier is just a locator. Use the signed-in person to look it up,
+// then revalidate the current task, machine and provider before displaying it.
+func (s *Store) NativeHandoffForOwner(owner, run string) (NativeHandoff, error) {
+	var a NativeHandoff
+	err := s.read.QueryRow(`SELECT owner,task,endpoint,attempt,generation,worker,native,seq,run,workspace
+ FROM fleet_native_handoffs WHERE owner=? AND run=?`, owner, run).Scan(&a.Owner, &a.Task, &a.Endpoint,
+		&a.Attempt, &a.Generation, &a.Worker, &a.Native, &a.Seq, &a.Run, &a.Workspace)
+	return a, err
+}
+
+// Compare-and-set for the exact reviewed identity. The owner can only
+// approve/decline while pending. A claim is single-use. An expired timer
+// is never evidence that a process exited.
+func (s *Store) AdvanceNativeHandoff(a NativeHandoff, next string, now time.Time) error {
+	return s.advanceHandoff(a, next, "", now)
+}
+
+// ClaimNativeHandoff records only the reference of this execution. The server
+// has to see a revocation of that exact record before accepting a clean exit.
+func (s *Store) ClaimNativeHandoff(a NativeHandoff, ref string, now time.Time) error {
+	return s.advanceHandoff(a, "claimed", ref, now)
+}
+
+func (s *Store) advanceHandoff(a NativeHandoff, next, ref string, now time.Time) error {
+	from := ""
+	until := now
+	switch next {
+	case "approved":
+		from = "requested"
+		until = now.Add(2 * time.Minute)
+	case "declined":
+		from = "requested"
+	case "admitting":
+		from = "approved"
+		until = now.Add(2 * time.Minute)
+	case "claimed":
+		if ref == "" {
+			return ErrHandoffChanged
+		}
+		from = "admitting"
+		until = now.Add(2 * time.Minute)
+	case "released":
+		from = "claimed"
+	default:
+		return ErrHandoffChanged
+	}
+	tx, err := s.write.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if next == "claimed" || next == "released" {
+		var actual string
+		var ended sql.NullString
+		if err := tx.QueryRow(`SELECT c.id, c.revoked_at FROM fleet_session_creds c
+			JOIN fleet_native_handoffs h ON h.owner=c.principal_id AND h.endpoint=c.endpoint_id AND h.worker=c.worker_id
+			WHERE h.owner=? AND h.run=? AND c.providers='codex' AND c.id=CASE WHEN ?='claimed' THEN ? ELSE h.session_ref END`,
+			a.Owner, a.Run, next, ref).Scan(&actual, &ended); err != nil || (next == "released") != ended.Valid {
+			return ErrHandoffChanged
+		}
+		var count int
+		if err := tx.QueryRow(`SELECT count(*) FROM fleet_session_creds WHERE worker_id=? AND revoked_at IS NULL AND expires_at>?`,
+			a.Worker, now.UTC().Format(sessRFC)).Scan(&count); err != nil || (next == "claimed" && count != 1) || (next == "released" && count != 0) {
+			return ErrHandoffChanged
+		}
+		ref = actual
+	}
+	res, err := tx.Exec(`UPDATE fleet_native_handoffs SET state=?,updated=?,expires=?,session_ref=?
+ WHERE owner=? AND task=? AND endpoint=? AND attempt=? AND generation=? AND worker=? AND native=? AND seq=? AND run=? AND workspace=?
+ AND state=? AND (expires>? OR state='claimed') AND updated<=?`,
+		next, now.Unix(), until.Unix(), ref, a.Owner, a.Task, a.Endpoint, a.Attempt, a.Generation, a.Worker, a.Native, a.Seq, a.Run, a.Workspace, from, now.Unix(), now.Unix())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrHandoffChanged
+	}
+	return commitHandoff(tx, a, next, now)
+}
