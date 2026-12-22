@@ -2,8 +2,11 @@ package api
 
 import (
 	"errors"
+	"log"
 	"net/http"
+	"regexp"
 	"strconv"
+	"time"
 )
 
 // What /mcp tells an MCP client about each tool's authorization (task T4DN),
@@ -52,4 +55,26 @@ func (s *Server) MCPInsufficientScope(r *http.Request, err error) (string, bool)
 	return `Bearer error="insufficient_scope", scope=` + strconv.Quote(f.Scope) +
 		`, resource_metadata=` + strconv.Quote(s.MCPResourceMetadataURL(r)) +
 		`, error_description=` + strconv.Quote("This connected agent was not given "+f.Scope), true
+}
+
+var mcpToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+
+// MCPToolCalled counts one tool call of a connected agent (the caller of r) and
+// what a failed one said — which tool a person's agent reached for, and where
+// it was refused. Other callers of /mcp (a viewer, a service) are not counted.
+func (s *Server) MCPToolCalled(r *http.Request, name string, err error) {
+	g := agentGrantOf(r.Context())
+	if g == nil {
+		return
+	}
+	if !mcpToolName.MatchString(name) {
+		name = "(other)"
+	}
+	why := ""
+	if err != nil {
+		why = clipRunes(redactLogLine(oneLine(err.Error())), 200)
+	}
+	if e := s.Store.CountAgentToolCall(g.ID, name, err != nil, why, time.Now()); e != nil {
+		log.Printf("agent door: count %s on %s: %v", name, g.ID, e)
+	}
 }

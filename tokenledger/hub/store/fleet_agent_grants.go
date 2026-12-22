@@ -34,6 +34,15 @@ CREATE TABLE IF NOT EXISTS fleet_agent_grants (
   calls        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS fleet_agent_grants_person ON fleet_agent_grants(person);
+CREATE TABLE IF NOT EXISTS fleet_agent_tool_calls (
+  grant_id   TEXT NOT NULL,
+  tool       TEXT NOT NULL,
+  day        TEXT NOT NULL,
+  calls      INTEGER NOT NULL DEFAULT 0,
+  errors     INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (grant_id, tool, day)
+);
 CREATE TABLE IF NOT EXISTS fleet_oauth_clients (
   client_id     TEXT PRIMARY KEY,
   kind          TEXT NOT NULL,
@@ -238,6 +247,48 @@ func (s *Store) TouchAgentGrant(id string, now time.Time) error {
 	_, err := s.write.Exec(`UPDATE fleet_agent_grants SET calls = calls + 1, last_call_at = ?
 		WHERE id = ?`, agentTime(now), id)
 	return err
+}
+
+// CountAgentToolCall counts one tool call of a grant on its (UTC) day, and what
+// a failed one said. fleet_agent_grants.calls counts every request an agent
+// makes — its handshake and tool listing too — so it cannot tell a person who
+// called nothing from one whose schedule_create was refused; this can.
+func (s *Store) CountAgentToolCall(grant, tool string, failed bool, why string, now time.Time) error {
+	errs := 0
+	if failed {
+		errs = 1
+	} else {
+		why = ""
+	}
+	_, err := s.write.Exec(`INSERT INTO fleet_agent_tool_calls (grant_id, tool, day, calls, errors, last_error) VALUES (?,?,?,1,?,?)
+ ON CONFLICT(grant_id, tool, day) DO UPDATE SET calls = fleet_agent_tool_calls.calls + 1,
+  errors = fleet_agent_tool_calls.errors + excluded.errors,
+  last_error = CASE WHEN excluded.errors = 1 THEN excluded.last_error ELSE fleet_agent_tool_calls.last_error END`,
+		grant, tool, now.UTC().Format("2006-01-02"), errs, why)
+	return err
+}
+
+// AgentToolCalls is a grant's tool calls: tool → {calls, errors}, all days.
+func (s *Store) AgentToolCalls(grant string) (map[string][2]int64, string, error) {
+	rows, err := s.write.Query(`SELECT tool, calls, errors, last_error FROM fleet_agent_tool_calls WHERE grant_id = ? ORDER BY day`, grant)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+	out, last := map[string][2]int64{}, ""
+	for rows.Next() {
+		var tool, why string
+		var c, e int64
+		if err = rows.Scan(&tool, &c, &e, &why); err != nil {
+			return nil, "", err
+		}
+		v := out[tool]
+		out[tool] = [2]int64{v[0] + c, v[1] + e}
+		if why != "" {
+			last = why
+		}
+	}
+	return out, last, rows.Err()
 }
 
 // PutOAuthClient registers (or, for a metadata-document client, refreshes) a client.

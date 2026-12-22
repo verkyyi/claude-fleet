@@ -598,6 +598,7 @@ func (s *mcpServer) callTool(hr *http.Request, name string, rawArgs json.RawMess
 	} else {
 		payload, err = s.run(name, args)
 	}
+	s.api.MCPToolCalled(hr, name, err)
 	if err != nil {
 		res := errorResult(err.Error())
 		if challenge, ok := s.api.MCPInsufficientScope(hr, err); ok {
