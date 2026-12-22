@@ -62,7 +62,7 @@ func materialDesignRules(p materialPack, wantQR bool) string {
 8. 署名写 {{brand}}（放进 data-role="brand" 的元素），不要写别的公司名。
 `, p.Width, p.Height, p.MinTitle, p.MinText, map[bool]string{true: "和二维码", false: ""}[wantQR], p.Safe)
 	if wantQR {
-		fmt.Fprintf(&b, "9. 二维码：必须放一个 <img data-role=\"qr\" src=\"{{asset:qr}}\">，至少 %[1]d×%[1]dpx，白底、四周留白，旁边配一句 cta。\n", p.QRMin)
+		fmt.Fprintf(&b, "9. 二维码：必须放一个 <img data-role=\"qr\" src=\"{{asset:qr}}\">，至少 %[1]d×%[1]dpx，白底、四周留白，旁边配一句 cta。\n", materialQRMin(p))
 	} else {
 		b.WriteString("9. 这个场景不放二维码。\n")
 	}
@@ -143,10 +143,11 @@ func materialRevisePrompts(p materialPack, prod materialProduct, brand, topic st
 - size：换成另一个场景的尺寸（同一套设计适配新画布；配图沿用）。可选场景：` + packs.String() + `
 
 输出格式（严格）：第一行是一个 JSON 对象，然后换行，接着是修改后的完整 HTML：
-{"change":"text|style|layout|image|size","reply":"一句中文，告诉用户你改了什么","pack":"仅 size 时填目标场景键","image_prompt":"仅 image 时填：英文描述新配图，画面里不得有任何文字"}
+{"change":"text|style|layout|image|size","reply":"一句中文，准确复述你实际改了哪个元素、改成了什么","pack":"仅 size 时填目标场景键","image_prompt":"仅 image 时填：英文描述新配图，画面里不得有任何文字"}
 <div data-role="canvas" …>…</div>
 
-改动类型是 size 时，HTML 按目标场景的画布尺寸、字号下限和安全边距重排。没让改的地方保持原样。`
+改动类型是 size 时，HTML 按目标场景的画布尺寸、字号下限和安全边距重排；原来有的元素（二维码、署名、价格）一个都不能丢。没让改的地方保持原样。
+reply 要和 HTML 的实际改动一致：说清改的是哪个元素（主标题、副标题、正文、价格……），用户说「副标题」就只改副标题、回复里也写副标题；不要说没做的事，不要说保留了实际删掉的东西。`
 	var b strings.Builder
 	fmt.Fprintf(&b, "当前场景：%s（%s），画布 %d×%d。主题：%s\n产品：%s\n", p.Label, p.Platform, p.Width, p.Height, topic, prod.Name)
 	if brand != "" {
@@ -213,7 +214,7 @@ func materialImageTemplate(p materialPack, c materialCopy, brand string, wantQR 
 	pad := max(p.Safe, unit*7/100)
 	qr := 0
 	if wantQR {
-		qr = max(p.QRMin, unit*22/100)
+		qr = max(materialQRMin(p), unit*22/100)
 	}
 	// the band: top for the poster, left for the cover, the bottom otherwise
 	var band, grad string

@@ -259,6 +259,12 @@ function threads(items: Item[]): Item[] {
 // the hub rendered it (the download is the same bytes), what the check found,
 // and the conversation that made each version — the next round starts from the
 // version on screen.
+// lastShown is the version a thread opens on and returns to: the newest that
+// did not fail (a running one included), else the newest.
+function lastShown(its: Item[]): Item | undefined {
+  return [...its].reverse().find((i) => i.state !== "failed") || its[its.length - 1];
+}
+
 function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; driver: string; onChange: () => void }) {
   const [items, setItems] = useState<Item[]>([first]);
   const [sel, setSel] = useState(first.id);
@@ -271,7 +277,7 @@ function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; dr
 
   useEffect(() => {
     let live = true;
-    load().then((its) => { if (live) { setItems(its); setSel((s) => (s === first.id ? its[its.length - 1]?.id || s : s)); } }).catch((e) => setErr(String(e.message || e)));
+    load().then((its) => { if (live) { setItems(its); setSel((s) => (s === first.id ? lastShown(its)?.id || s : s)); } }).catch((e) => setErr(String(e.message || e)));
     return () => { live = false; };
   }, [load, first.id]);
 
@@ -284,7 +290,8 @@ function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; dr
         setItems(its);
         const last = its[its.length - 1];
         if (last && last.state !== "running") {
-          setSel(last.id);
+          // a failed round is not a picture: stay on the last one that is
+          setSel(lastShown(its)?.id || last.id);
           onChange();
           if (last.state === "failed") toast.error(last.error || "这一轮没做成");
         }
@@ -296,9 +303,12 @@ function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; dr
   const cur = items.find((i) => i.id === sel) || items[items.length - 1];
   const latest = items[items.length - 1];
   const base = cur.state === "done" ? cur : [...items].reverse().find((i) => i.state === "done");
+  // what the left column shows: the selected version, or — when that one
+  // failed — the last good one, so a compare never has an empty side
+  const shown = cur.state === "failed" && base ? base : cur;
   const pack = cfg.packs.find((p) => p.key === cur.pack);
   const product = cfg.products.find((p) => p.id === cur.product);
-  const versus = cmp ? items.find((i) => i.id === cmp && i.state === "done") : undefined;
+  const versus = cmp ? items.find((i) => i.id === cmp && i.state === "done" && i.id !== shown.id) : undefined;
 
   const post = async (path: string, body: Record<string, string>) => {
     setSending(true); setErr("");
@@ -347,7 +357,7 @@ function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; dr
               <SelectTrigger className="ms-auto h-7 w-36 text-xs" aria-label="对比"><Columns2 className="size-3.5" /><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="none">不对比</SelectItem>
-                {items.filter((i) => i.state === "done" && i.id !== cur.id).map((i) => <SelectItem key={i.id} value={i.id}>对比 v{i.version}</SelectItem>)}
+                {items.filter((i) => i.state === "done" && i.id !== shown.id).map((i) => <SelectItem key={i.id} value={i.id}>对比 v{i.version}</SelectItem>)}
               </SelectContent>
             </Select>
           ) : null}
@@ -355,33 +365,37 @@ function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; dr
       </CardHeader>
       <CardContent className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="grid content-start gap-2">
-          {cur.state === "failed" ? <p className="text-destructive text-sm" role="alert">{cur.error}</p> : null}
-          {cur.state === "running" ? (
-            <div className="bg-muted flex items-center justify-center rounded-lg p-6 text-center text-sm" style={{ aspectRatio: `${cur.width} / ${cur.height}` }}>
-              {cur.change === "new" ? "正在写文案、排版、渲染（要配图时同时出图），约半分钟到两分钟…" : cur.change === "redraw" ? "正在重画配图…" : "正在改稿、重新渲染…"}
+          {cur.state === "failed" ? (
+            <p className="text-destructive text-sm" role="alert">
+              v{cur.version} 没做成：{cur.error}{shown.id !== cur.id ? `。下面是 v${shown.version}（最后一个做成的版本）。` : ""}
+            </p>
+          ) : null}
+          {shown.state === "running" ? (
+            <div className="bg-muted flex items-center justify-center rounded-lg p-6 text-center text-sm" style={{ aspectRatio: `${shown.width} / ${shown.height}` }}>
+              {shown.change === "new" ? "正在写文案、排版、渲染（要配图时同时出图），约半分钟到两分钟…" : shown.change === "redraw" ? "正在重画配图…" : "正在改稿、重新渲染…"}
             </div>
           ) : null}
-          {cur.state === "done" && cur.asset ? (
+          {shown.state === "done" && shown.asset ? (
             versus?.asset ? (
               <div className="grid grid-cols-2 gap-2" data-testid="mat-compare">
-                {[versus, cur].map((v) => (
+                {[versus, shown].map((v) => (
                   <figure key={v.id} className="grid gap-1">
                     <img src={v.asset} alt={`v${v.version}`} className="w-full rounded-lg border" />
                     <figcaption className="text-muted-foreground text-center text-xs">v{v.version}{v.ask ? ` · ${v.ask}` : ""}</figcaption>
                   </figure>
                 ))}
               </div>
-            ) : <img src={cur.asset} alt="成品预览" aria-label="成品预览" className="w-full rounded-lg border" />
+            ) : <img src={shown.asset} alt="成品预览" aria-label="成品预览" className="w-full rounded-lg border" />
           ) : null}
-          {cur.state === "done" ? <Checks issues={cur.checks || []} /> : null}
-          {cur.state === "done" && cur.asset ? (
+          {shown.state === "done" ? <Checks issues={shown.checks || []} /> : null}
+          {shown.state === "done" && shown.asset ? (
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" asChild><a href={`${cur.asset}?download=1`}><Download />下载成品</a></Button>
-              {cur.bg ? <Button size="sm" variant="outline" asChild><a href={`${cur.bg.replace("?part=bg", "?part=bg&download=1")}`}><ImageDown />下载配图</a></Button> : null}
-              {cur.id !== latest.id && !running ? <Button size="sm" variant="outline" disabled={sending} onClick={() => void post("revert", { id: cur.id })}><Undo2 />退回到这一版</Button> : null}
+              <Button size="sm" asChild><a href={`${shown.asset}?download=1`}><Download />下载成品</a></Button>
+              {shown.bg ? <Button size="sm" variant="outline" asChild><a href={`${shown.bg.replace("?part=bg", "?part=bg&download=1")}`}><ImageDown />下载配图</a></Button> : null}
+              {shown.id !== (lastShown(items)?.id ?? latest.id) && !running ? <Button size="sm" variant="outline" disabled={sending} onClick={() => void post("revert", { id: shown.id })}><Undo2 />退回到这一版</Button> : null}
             </div>
           ) : null}
-          {cur.state === "done" && cur.bg ? (
+          {shown.state === "done" && shown.bg ? (
             <div className="flex flex-wrap items-center gap-2">
               <Select value={other} onValueChange={setOther}>
                 <SelectTrigger className="h-8 w-48"><SelectValue placeholder="换一个配图模型" /></SelectTrigger>
@@ -389,7 +403,7 @@ function Thread({ cfg, first, driver, onChange }: { cfg: Config; first: Item; dr
                   {cfg.drivers.map((d) => <SelectItem key={d.name} value={d.name} disabled={!d.ready}>{d.label}</SelectItem>)}
                 </SelectContent>
               </Select>
-              <Button size="sm" variant="outline" disabled={sending || running || !other} onClick={() => void post("generate", { from: cur.id, driver: other })}><RefreshCw />换模型重画配图</Button>
+              <Button size="sm" variant="outline" disabled={sending || running || !other} onClick={() => void post("generate", { from: shown.id, driver: other })}><RefreshCw />换模型重画配图</Button>
             </div>
           ) : null}
         </div>

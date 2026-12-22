@@ -261,6 +261,7 @@ const codex = { name: 'codex-image', label: 'GPT Image（Codex 订阅）', model
     }
     if (name === 'thread/mg_t') {
       if (++reads > 1) for (const t of thread) if (t.state === 'running') {
+        if (t.ask === '背景换成雪景') { Object.assign(t, { state: 'failed', error: '今天的图片额度用完了；这一轮只能改字、配色、版式和尺寸' }); continue; }
         Object.assign(t, { state: 'done', asset: `/v1/materials/asset/${t.id}` },
           t.version === 1 ? { reply: '', checks: [] } : { change: 'style', reply: '标题加大，换成深蓝配金', checks: [{ code: 'font_small', role: 'text', msg: '正文「小字」字号 24px，低于本场景下限 30px' }] });
       }
@@ -305,6 +306,26 @@ const codex = { name: 'codex-image', label: 'GPT Image（Codex 订阅）', model
     await page.getByRole('tab', { name: 'v3' }).waitFor();
     assert.deepEqual(posts[2], { name: 'revert', body: { id: 'mg_t' } });
     await page.getByText('已退回到 v1 的样子').waitFor();
+    // a round that fails (the image quota) is not what the page shows: it stays
+    // on the last good version, and a compare has both sides (production: v5
+    // failed, «对比 v1» showed nothing)
+    await page.getByLabel('接着改').fill('背景换成雪景');
+    await page.getByRole('button', { name: '发送' }).click();
+    await page.getByRole('tab', { name: 'v4', exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent === 'v3');
+    await page.locator('img[aria-label="成品预览"]').waitFor();
+    await page.getByRole('combobox', { name: '对比' }).click();
+    await page.getByRole('option', { name: '对比 v1' }).click();
+    assert.equal(await page.getByTestId('mat-compare').locator('img').count(), 2);
+    // the failed tab itself: its error, and the last good version beside it
+    await page.getByRole('tab', { name: 'v4', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: 'v4 没做成' }).getByText('下面是 v3').waitFor();
+    assert.equal(await page.getByTestId('mat-compare').locator('img').count(), 2);
+    assert.equal(await page.getByRole('button', { name: '退回到这一版' }).count(), 0);
+    await page.getByLabel('接着改').fill('标题再短一点');
+    await page.getByRole('button', { name: '发送' }).click();
+    await page.getByRole('tab', { name: 'v5', exact: true }).waitFor();
+    assert.deepEqual(posts[4], { name: 'revise', body: { id: 'mg_v3', message: '标题再短一点', driver: 'gpt-image' } });
   } finally {
     await browser.close();
   }

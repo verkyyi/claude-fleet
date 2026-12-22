@@ -432,25 +432,49 @@ func TestMaterialsV2Conversation(t *testing.T) {
 		t.Fatalf("the new picture's prompt = %q", prompt)
 	}
 
-	// a size change: the pack moves, the picture stays
-	m.revise = "{\"change\":\"size\",\"reply\":\"改成朋友圈方图\",\"pack\":\"moments\"}\n" +
-		strings.Replace(strings.Replace(m.design, "1440px", "1080px", 1), `<img data-role="qr" src="{{asset:qr}}">`, "", 1)
+	// a size change: the pack moves, the picture stays — and the QR code stays
+	// too, though 朋友圈 sets none of its own (production: 贴图号 v4 «改成朋友圈尺寸»
+	// lost it, the reply said «二维码仍在右下角» and the check passed). The model
+	// drops it here; the check must catch it and the one fix round put it back.
+	square := strings.Replace(m.design, "1440px", "1080px", 1)
+	m.revise = "{\"change\":\"size\",\"reply\":\"改成朋友圈方图，二维码仍在右下角\",\"pack\":\"moments\"}\n" +
+		strings.Replace(square, `<img data-role="qr" src="{{asset:qr}}">`, "", 1)
+	m.fixed = square
 	_, it, _ = materialsPostJSON(t, h, alice, "/v1/materials/revise", `{"id":"`+v3.ID+`","message":"同一套改成朋友圈尺寸"}`)
 	v4 := materialsWait(t, h, alice, it.ID)
 	if v4.State != store.MaterialDone || v4.Change != "size" || v4.Pack != "moments" || v4.Width != 1080 || v4.Height != 1080 || v4.Images != 0 || v.images() != 2 {
 		t.Fatalf("v4 = %+v", v4)
 	}
 	if m.count("可选场景：group=社群") != 3 {
-		t.Fatalf("the revision was not told the packs (%d fix rounds)", m.count("在修一张"))
+		t.Fatalf("the revision was not told the packs")
 	}
-	if m.count("在修一张") != 0 {
-		t.Fatalf("fix rounds: %v", m.users[len(m.users)-1][:200])
+	if !strings.Contains(m.systems[len(m.systems)-2], "二维码：必须放") {
+		t.Fatalf("the size change was not told to keep the QR code: %s", m.systems[len(m.systems)-2])
 	}
+	if n := m.count("在修一张"); n != 1 || !strings.Contains(m.users[len(m.users)-1], "缺二维码") {
+		t.Fatalf("fix rounds = %d, last ask %.300s", n, m.users[len(m.users)-1])
+	}
+	if !strings.Contains(r.last(), `data-role="qr"`) || len(v4.Checks) != 0 {
+		t.Fatalf("v4 kept without its QR code: checks %+v", v4.Checks)
+	}
+	if !strings.Contains(v4.Reply, "体检后自动修正：补回二维码") {
+		t.Fatalf("v4 reply = %q", v4.Reply)
+	}
+
+	// the next round on the square keeps it as well (its base carries one)
+	calls := len(m.systems)
+	m.revise = "{\"change\":\"text\",\"reply\":\"副标题改短了\"}\n" + strings.Replace(square, `<img data-role="qr" src="{{asset:qr}}">`, "", 1)
+	_, it, _ = materialsPostJSON(t, h, alice, "/v1/materials/revise", `{"id":"`+v4.ID+`","message":"副标题短一点"}`)
+	v4b := materialsWait(t, h, alice, it.ID)
+	if v4b.State != store.MaterialDone || m.count("在修一张") != 2 || len(m.systems) != calls+2 || !strings.Contains(r.last(), `data-role="qr"`) {
+		t.Fatalf("v4b = %+v (fix rounds %d)", v4b, m.count("在修一张"))
+	}
+	m.fixed = ""
 
 	// step back to v2: nothing called, v2's bytes
 	calls, renders := len(m.systems), r.n.Load()
 	st, v5, raw := materialsPostJSON(t, h, alice, "/v1/materials/revert", `{"id":"`+v2.ID+`"}`)
-	if st != http.StatusOK || v5.Version != 5 || v5.Change != "revert" || v5.Pack != "tietu" || v5.State != store.MaterialDone || len(m.systems) != calls || r.n.Load() != renders {
+	if st != http.StatusOK || v5.Version != 6 || v5.Change != "revert" || v5.Pack != "tietu" || v5.State != store.MaterialDone || len(m.systems) != calls || r.n.Load() != renders {
 		t.Fatalf("revert = %d %s", st, raw)
 	}
 	if a := chatDo(t, h, "GET", v5.Asset, alice, nil, ""); a.StatusCode != 200 {
@@ -459,7 +483,7 @@ func TestMaterialsV2Conversation(t *testing.T) {
 
 	// 换模型重出 on a v2 piece: a new version, the same design
 	st, it, raw = materialsStart(t, h, alice, `{"from":"`+v5.ID+`","driver":"seedream"}`)
-	if st != http.StatusAccepted || it.Version != 6 || it.Change != "redraw" {
+	if st != http.StatusAccepted || it.Version != 7 || it.Change != "redraw" {
 		t.Fatalf("redraw = %d %s", st, raw)
 	}
 	v6 := materialsWait(t, h, alice, it.ID)
@@ -473,7 +497,7 @@ func TestMaterialsV2Conversation(t *testing.T) {
 		Items []materialItem `json:"items"`
 	}
 	_ = json.NewDecoder(tr.Body).Decode(&th)
-	if len(th.Items) != 6 || th.Items[0].ID != v1.ID || th.Items[5].ID != v6.ID {
+	if len(th.Items) != 7 || th.Items[0].ID != v1.ID || th.Items[6].ID != v6.ID {
 		t.Fatalf("thread = %+v", th.Items)
 	}
 	// only the image calls count: v1, v3, v6
@@ -530,5 +554,36 @@ func TestMaterialsV2Refusals(t *testing.T) {
 	}
 	if st, _, _ := materialsStart(t, h, alice, `{"pack":"tietu","product":"sample-a","topic":"x","driver":"gpt-image","mode":"poster"}`); st != http.StatusBadRequest {
 		t.Fatalf("unknown mode = %d", st)
+	}
+}
+
+// A pack without a QR code of its own still holds a carried-over one to a
+// scannable size, and a thread keeps its QR code across packs.
+func TestMaterialQRCarried(t *testing.T) {
+	moments, _ := materialPackOf("moments")
+	tietu, _ := materialPackOf("tietu")
+	mp, _ := materialPackOf("mp")
+	if materialQRMin(tietu) != tietu.QRMin || materialQRMin(moments) != 237 || materialQRMin(mp) != 160 {
+		t.Fatalf("qr min: tietu %d moments %d mp %d", materialQRMin(tietu), materialQRMin(moments), materialQRMin(mp))
+	}
+	link := materialProduct{URL: &materialFact{Value: "https://example.com/x"}}
+	withQR := &store.Material{HTML: `<img data-role="qr" src="{{asset:qr}}">`}
+	if materialWantQR(moments, link, nil) || !materialWantQR(moments, link, withQR) || !materialWantQR(tietu, link, nil) ||
+		materialWantQR(tietu, materialProduct{}, withQR) || materialWantQR(moments, link, &store.Material{HTML: "<div></div>"}) {
+		t.Fatal("materialWantQR")
+	}
+	lay := matrender.Layout{Width: 1080, Height: 1080,
+		Elements: []matrender.Element{{Role: "qr", Tag: "img", Rect: matrender.Rect{X: 860, Y: 860, W: 160, H: 160}}},
+		Texts:    []matrender.Text{{Text: "标题", Role: "title", FontSize: 80, Rect: matrender.Rect{X: 80, Y: 80, W: 400, H: 100}}}}
+	got := materialCheck(materialCheckIn{Pack: moments, WantQR: true, NeedsTitle: true}, lay)
+	if len(got) != 1 || got[0].Code != "qr_small" || !strings.Contains(got[0].Msg, "237px") {
+		t.Fatalf("check = %+v", got)
+	}
+	lay.Elements = nil
+	if got := materialCheck(materialCheckIn{Pack: moments, WantQR: true, NeedsTitle: true}, lay); len(got) != 1 || got[0].Code != "missing_qr" {
+		t.Fatalf("check without the QR = %+v", got)
+	}
+	if r := materialFixedNote("改成方图", []materialIssue{{Code: "missing_qr"}, {Code: "font_small"}}, []materialIssue{{Code: "font_small"}}); r != "改成方图（体检后自动修正：补回二维码）" {
+		t.Fatalf("note = %q", r)
 	}
 }

@@ -315,7 +315,7 @@ func (s *Server) materialsRevise(ctx context.Context, m *store.Material, j *mate
 			history = history[len(history)-materialsHistoryAsk:]
 		}
 	}
-	wantQR := j.pack.QR && j.prod.has("url")
+	wantQR := materialWantQR(j.pack, j.prod, base)
 	system, user := materialRevisePrompts(j.pack, j.prod, book.Brand, m.Topic, c, wantQR, base.HTML, c.ImagePrompt, m.Ask, base.BgFrom != "", history)
 	var head materialReviseHead
 	var design string
@@ -374,7 +374,7 @@ func (s *Server) materialsRenderKeep(ctx context.Context, m *store.Material, j m
 	if p, ok := materialPackOf(m.Pack); ok {
 		pack = p
 	}
-	wantQR := pack.QR && prod.has("url")
+	wantQR := materialWantQR(pack, prod, j.base)
 	fill := materialFactFill(book.Brand, prod)
 	if wantQR {
 		q, err := materialQR(prod.URL.Value)
@@ -427,7 +427,11 @@ func (s *Server) materialsRenderKeep(ctx context.Context, m *store.Material, j m
 		}
 		if ferr == nil {
 			if res2, rerr := s.materialsRenderOnce(ctx, fixed, pack, fill); rerr == nil {
+				before := issues
 				m.HTML, res, issues = fixed, res2, check(fixed, res2)
+				if m.Reply != "" {
+					m.Reply = materialFixedNote(m.Reply, before, issues)
+				}
 			}
 		} else {
 			log.Printf("materials: %s: fix round: %v", m.ID, ferr)
@@ -701,4 +705,36 @@ func (s *Server) materialsRedrawPost(w http.ResponseWriter, p, org, id, driver s
 	m := s.materialsNextRow(base, p, org)
 	m.Change, m.Ask, m.Driver, m.Model = "redraw", "换 "+drv.Label+" 重画配图", drv.Name, drv.model(s)
 	s.materialsStartV2(w, m, j, "materials_redraw")
+}
+
+// materialFixedNote adds to a conversation's reply what the fix round changed
+// after the model wrote it — the reply was written before the check, so «二维码
+// 仍在右下角» must not stand when the check had to put the QR code back.
+func materialFixedNote(reply string, before, after []materialIssue) string {
+	left := map[string]bool{}
+	for _, i := range after {
+		left[i.Code] = true
+	}
+	var done []string
+	seen := map[string]bool{}
+	for _, i := range before {
+		if left[i.Code] || seen[i.Code] {
+			continue
+		}
+		seen[i.Code] = true
+		if w := materialFixWords[i.Code]; w != "" {
+			done = append(done, w)
+		}
+	}
+	if len(done) == 0 {
+		return reply
+	}
+	return reply + "（体检后自动修正：" + strings.Join(done, "、") + "）"
+}
+
+var materialFixWords = map[string]string{
+	"missing_qr": "补回二维码", "qr_small": "放大二维码", "overlap_qr": "让开二维码",
+	"overflow": "收住溢出的文字", "clipped": "收住被裁的文字", "font_small": "加大过小的字",
+	"safe_margin": "收回出界的内容", "overlap_mark": "让开署名", "missing_title": "补回主标题",
+	"stray_number": "删掉事实库外的数字", "unknown_placeholder": "去掉不存在的占位符",
 }

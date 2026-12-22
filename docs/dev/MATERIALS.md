@@ -242,6 +242,9 @@ Chromium，`POST /render {html,width,height}` → PNG + 每个元素的真实位
 `MinText`）· `safe_margin` 出安全边距 · `overlap_qr` / `overlap_mark` 文字压二维码或 logo · `qr_small` /
 `missing_qr` · `missing_title` · `stray_number` 事实库外的数字 · `unknown_placeholder`。
 
+二维码跟着线走：场景本身要二维码，或这一版所基于的上一版有二维码（`materialWantQR`），就必须有、且不小于
+场景下限（`materialQRMin`：没设 `QRMin` 的场景取短边 22%、不低于 160px）——贴图号「改成朋友圈尺寸」不会把它丢掉。
+
 有问题 ⇒ 把问题清单（带坐标）发回文案模型修**一轮**，再渲染；还有问题就照样出图，问题列在页面上
 （`checks` 字段，JSON）。
 
@@ -254,6 +257,9 @@ Chromium，`POST /render {html,width,height}` → PNG + 每个元素的真实位
 - `image`：换主体/画面，才调图片模型（`code` 的线因此转成 `mix`）；
 - `size`：换场景尺寸（「同一套改成朋友圈尺寸」），代码自适应，配图沿用；
 - 退回（`revert`）：复制那一版的 HTML 和图，不调任何模型。
+
+回复写在体检之前，所以修过一轮时，回复后面补一句「体检后自动修正：…」（`materialFixedNote`），不让「二维码仍在
+右下角」这种话和成品对不上。某一轮没做成（例如图片额度用完）时，页面停在最后一个做成的版本上，对比也拿它比。
 
 历史、用量、每人每日图片额度照旧；**只有真调了图片模型才计额度**：新列 `images`（老行默认 1），
 `MaterialsCounted` 按它求和。用量里没调图片模型的件归到 driver `html`（「代码排版（未调图片模型）」）。
