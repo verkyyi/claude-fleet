@@ -35,7 +35,7 @@ import { api, type AccessAnswer, type AuditAnswer, type AuditEvent, type HubSett
 import { ago, t, when, type MsgKey } from "../i18n";
 import { auditWho, OutcomeBadge } from "./Audit";
 
-type Type = "onoff" | "pct" | "count" | "hosts" | "names";
+type Type = "onoff" | "pct" | "count" | "hosts" | "names" | "handoff";
 type Group = "public" | "pool" | "people" | "team" | "deploy";
 
 // The settings this page edits — the old page's, in its order.
@@ -44,6 +44,7 @@ const EDITABLE: { key: string; type: Type; group: Group }[] = [
   { key: "pool.skip_pct", type: "pct", group: "pool" },
   { key: "fleet.auto_assign", type: "hosts", group: "people" },
   { key: "fleet.machine_names", type: "names", group: "people" },
+  { key: "fleet.native_handoff_id", type: "handoff", group: "people" },
   { key: "fleet.spares", type: "onoff", group: "people" },
   { key: "fleet.spare_max", type: "count", group: "people" },
 ];
@@ -65,7 +66,7 @@ type Row = {
 };
 
 const show = (type: Type | undefined, v: string) =>
-  type === "onoff" ? t(v === "on" ? "set.on" : "set.off") : v === "" ? t("set.none") : type === "pct" ? `${v}%` : v;
+  type === "onoff" || (type === "handoff" && v === "off") ? t(v === "on" ? "set.on" : "set.off") : v === "" ? t("set.none") : type === "pct" ? `${v}%` : v;
 
 // teamItems flattens a team bundle into [kind, text] lines (the old page's bundleItems).
 function teamItems(b?: Record<string, any>): [string, string][] {
@@ -181,7 +182,7 @@ export function SettingsPage() {
       const v = set.settings?.[key];
       return { value: v == null ? "" : String(v), source: (v == null ? "default" : "set") as HubSetting["source"] };
     };
-    const rows: Row[] = EDITABLE.map((it) => {
+    const rows: Row[] = EDITABLE.filter((it) => it.type !== "handoff" || set.hub?.some((x) => x.key === it.key)).map((it) => {
       const { value, source } = valueOf(it.key);
       const hist = changes.get(it.key) || [];
       return {
@@ -308,7 +309,10 @@ function SettingDrawer({ r, reload }: { r: Row; reload: () => void }) {
   const [busy, setBusy] = React.useState(false);
   const field = React.useId();
   const dirty = draft.trim() !== (r.raw || "");
+  const handoff = r.type === "handoff";
+  const valid = !handoff || draft.trim() === "off" || /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(draft.trim());
   const save = async () => {
+    if (!dirty || busy || !valid) return;
     setBusy(true);
     try {
       await api("/v1/fleet/settings", { method: "PUT", json: { key: r.id, value: draft.trim() } });
@@ -337,15 +341,20 @@ function SettingDrawer({ r, reload }: { r: Row; reload: () => void }) {
               <Input
                 id={field}
                 value={draft}
+                aria-invalid={!valid}
+                autoCapitalize={handoff ? "none" : undefined}
+                spellCheck={handoff ? false : undefined}
                 onChange={(e) => setDraft(e.target.value)}
                 inputMode={r.type === "pct" || r.type === "count" ? "numeric" : undefined}
                 placeholder={r.type === "names" ? "mac-a.local=mac-a, mac-b.local=mac-b" : r.type === "hosts" ? "least-busy · mac-a, mac-b · none" : undefined}
                 className={cn(r.type === "pct" || r.type === "count" ? "w-24 text-right tabular-nums" : "font-mono text-xs")}
-                onKeyDown={(e) => e.key === "Enter" && dirty && save()}
+                onKeyDown={(e) => !handoff && e.key === "Enter" && dirty && save()}
               />
               {r.type === "pct" && <span className="text-sm text-muted-foreground">%</span>}
+              {handoff && <Button variant="outline" size="sm" disabled={busy || draft === "off"} onClick={() => setDraft("off")}>{t("set.off")}</Button>}
             </div>
           )}
+          {!valid && <p role="alert" className="text-sm text-destructive">{t("set.handoffInvalid")}</p>}
           {r.source && SOURCE[r.source] && (
             <p className="text-xs text-muted-foreground">
               {t(SOURCE[r.source].key)} · <code className="font-mono">{r.id}</code>
@@ -358,7 +367,7 @@ function SettingDrawer({ r, reload }: { r: Row; reload: () => void }) {
         <Button variant="outline" disabled={!dirty || busy} onClick={() => setDraft(r.raw || "")}>
           {t("confirm.cancel")}
         </Button>
-        <Button disabled={!dirty || busy} onClick={save}>
+        <Button disabled={!dirty || !valid || busy} onClick={save}>
           {t("entry.save")}
         </Button>
       </SheetFooter>
