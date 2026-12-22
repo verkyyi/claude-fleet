@@ -158,6 +158,9 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	page(pBob, "", 404)
 	page(pBob, "approve", 404)
 	body := page(owner, "", 200)
+	if !strings.Contains(body, "最长 4 小时") || !strings.Contains(body, "不自动续期") {
+		t.Fatal("execution lifetime must be visible before review")
+	}
 	if !strings.Contains(body, "确认本次接管") || !strings.Contains(body, i.Task) || strings.Contains(body, "poolcx") || strings.Contains(body, "test-only") {
 		t.Fatal("review scope")
 	}
@@ -205,7 +208,8 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	}
 	node(d, "probe", 200)
 	start(d, i, 200)
-	if node(d, "status", 200)["state"] != "claimed" {
+	claimed := node(d, "status", 200)
+	if claimed["state"] != "claimed" {
 		t.Fatal("missing atomic execution claim")
 	}
 	start(d, i, 409)
@@ -214,6 +218,9 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	if err != nil || len(active) != 2 || active[1].ID != previous.ID || active[0].PrincipalID != owner || active[0].EndpointID != fl.EndpointID ||
 		len(active[0].Providers) != 1 || active[0].Providers[0] != credvault.Codex {
 		t.Fatal("unexpected execution scope")
+	}
+	if claimed["until"] != float64(active[0].ExpiresAt.Unix()) || active[0].ExpiresAt.Sub(active[0].IssuedAt) > SessionCredTTL {
+		t.Fatal("reported deadline must match the actual execution")
 	}
 	if r := node(d, "usage", 200); r["usage"] != "pending" || len(r) != 5 {
 		t.Fatal("a launch is not evidence of account use")

@@ -61,11 +61,18 @@ func TestNativeHandoffSingleOwnerAndRun(t *testing.T) {
 	if s.AdvanceNativeHandoff(a, "released", now) == nil {
 		t.Fatal("not yet started")
 	}
-	if s.ClaimNativeHandoff(a, "", now) == nil {
+	deadline := now.Add(5 * time.Minute)
+	if s.ClaimNativeHandoff(a, "", deadline, now) == nil {
 		t.Fatal("missing execution reference")
 	}
-	if err := s.ClaimNativeHandoff(a, "fixture", now); err != nil {
+	if s.ClaimNativeHandoff(a, "fixture", now, now) == nil {
+		t.Fatal("accepted expired execution")
+	}
+	if err := s.ClaimNativeHandoff(a, "fixture", deadline, now); err != nil {
 		t.Fatal(err)
+	}
+	if state, end, err := s.NativeHandoffState(a); err != nil || state != "claimed" || end != deadline.Unix() {
+		t.Fatal("execution deadline differs from the issued deadline")
 	}
 	if s.AdvanceNativeHandoff(a, "released", now.Add(time.Hour)) == nil {
 		t.Fatal("expiry is not revocation")
@@ -84,6 +91,9 @@ func TestNativeHandoffSingleOwnerAndRun(t *testing.T) {
 	}
 	if err := s.AdvanceNativeHandoff(a, "released", now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
+	}
+	if _, end, err := s.NativeUsageWindow(a, now.Add(time.Hour)); err != nil || !end.Equal(deadline) {
+		t.Fatal("late exit enlarged the usage window")
 	}
 	if s.RequestNativeHandoff(a, now.Add(time.Hour)) == nil {
 		t.Fatal("accepted stale request")

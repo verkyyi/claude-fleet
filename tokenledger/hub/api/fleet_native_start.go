@@ -79,7 +79,7 @@ func (s *Server) startReviewedNative(w http.ResponseWriter, r *http.Request, ep 
 	// cannot be replayed to issue a second authorization. Uncertain admission
 	// is retained for operator reconciliation, never inferred from elapsed time.
 	grant, value, err := s.cred().MintPass(credgate.Claims{Sub: person, Endpoint: ep.ID, Machine: host, OSUser: user,
-		FleetID: fleet, WorkerID: a.Worker}, credgate.MintRequest{Providers: allowed, TTL: sessionCredMinTTL}, time.Now())
+		FleetID: fleet, WorkerID: a.Worker}, credgate.MintRequest{Providers: allowed, TTL: SessionCredTTL}, time.Now())
 	if err != nil {
 		credRefuse(w, err)
 		return
@@ -87,7 +87,7 @@ func (s *Server) startReviewedNative(w http.ResponseWriter, r *http.Request, ep 
 	changed, _, err := s.nativeSelection(i, person, ep.ID, time.Now())
 	if err != nil || changed != a || grant.Principal != a.Owner || grant.WorkerID != a.Worker || grant.Machine != host ||
 		!s.nativeCredScope(a, false, time.Now()) ||
-		s.Store.ClaimNativeHandoff(a, grant.ID, time.Now()) != nil {
+		s.Store.ClaimNativeHandoff(a, grant.ID, time.Unix(grant.Exp, 0), time.Now()) != nil {
 		_, _, _ = s.cred().RevokePass(grant.ID, ep.ID, person, "native handoff changed", time.Now())
 		httpError(w, 409, "scope changed during native launch")
 		return

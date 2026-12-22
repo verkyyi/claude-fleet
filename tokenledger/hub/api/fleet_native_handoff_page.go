@@ -25,7 +25,7 @@ button:focus-visible{outline-offset:4px}p{margin:1em 0}b{font-weight:600}
 工作目录　<code>{{.Workspace}}</code><br>
 原生会话　<code>{{.Native}}</code><br>交接编号　<code>{{.Run}}</code></section>
 {{if .Pending}}<p>允许这台设备在原项目接回此会话一次。Hub 会按现有订阅策略分配账号。接管期间，Classic 暂停唤醒这条任务。</p>
-<p>确认后请在两分钟内回到终端启动。你仍需亲自发送首条消息，并在 Codex 里决定是否批准操作。</p>
+<p>确认后请在两分钟内回到终端启动。本次执行授权最长 {{.Hours}} 小时，提前退出时撤销，不自动续期。你仍需亲自发送首条消息，并在 Codex 里决定是否批准操作。</p>
 <form method="post"><input type="hidden" name="run" value="{{.Run}}">
 <button name="action" value="decline">拒绝</button><button name="action" value="approve">确认本次接管</button></form>
 {{else}}<p>{{.Note}}</p>{{end}}
@@ -89,5 +89,5 @@ func (s *Server) handoffPage(w http.ResponseWriter, r *http.Request, p fleetPrin
 		note = "请在确认后的两分钟内回到原终端启动。尚未发送消息。"
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = nativePage.Execute(w, map[string]any{"Task": a.Task, "Machine": rec.Machine, "Login": rec.Login, "Native": a.Native, "Workspace": a.Workspace, "Run": a.Run, "Pending": state == "requested", "Title": title, "Note": note})
+	_ = nativePage.Execute(w, map[string]any{"Task": a.Task, "Machine": rec.Machine, "Login": rec.Login, "Native": a.Native, "Workspace": a.Workspace, "Run": a.Run, "Pending": state == "requested", "Title": title, "Note": note, "Hours": SessionCredTTL.Hours()})
 }

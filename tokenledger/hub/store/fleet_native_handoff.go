@@ -90,16 +90,17 @@ func (s *Store) NativeHandoffForOwner(owner, run string) (NativeHandoff, error) 
 // The ledger has second precision. Discard a launch-second race with the old
 // session by excluding that second. Nothing is inferred from the absence of usage.
 func (s *Store) NativeUsageWindow(a NativeHandoff, now time.Time) (time.Time, time.Time, error) {
-	var start, last int64
+	var start, last, deadline int64
 	var state string
-	if err := s.read.QueryRow(`SELECT claimed_at, updated, state FROM fleet_native_handoffs
- WHERE owner=? AND endpoint=? AND worker=? AND run=? AND native=?`, a.Owner, a.Endpoint, a.Worker, a.Run, a.Native).Scan(&start, &last, &state); err != nil || start <= 0 || (state != "claimed" && state != "released") {
+	if err := s.read.QueryRow(`SELECT claimed_at, updated, expires, state FROM fleet_native_handoffs
+ WHERE owner=? AND endpoint=? AND worker=? AND run=? AND native=?`, a.Owner, a.Endpoint, a.Worker, a.Run, a.Native).Scan(&start, &last, &deadline, &state); err != nil || start <= 0 || (state != "claimed" && state != "released") {
 		return time.Time{}, time.Time{}, ErrHandoffChanged
 	}
 	stop := now.Unix() + 1
 	if state == "released" {
 		stop = last
 	}
+	stop = min(stop, deadline)
 	if stop < start || stop-start > 86400 {
 		return time.Time{}, time.Time{}, ErrHandoffChanged
 	}
@@ -110,13 +111,13 @@ func (s *Store) NativeUsageWindow(a NativeHandoff, now time.Time) (time.Time, ti
 // approve/decline while pending. A claim is single-use. An expired timer
 // is never evidence that a process exited.
 func (s *Store) AdvanceNativeHandoff(a NativeHandoff, next string, now time.Time) error {
-	return s.advanceHandoff(a, next, "", now)
+	return s.advanceHandoff(a, next, "", time.Time{}, now)
 }
 
-// ClaimNativeHandoff records only the reference of this execution. The server
+// ClaimNativeHandoff records the execution reference and actual deadline. The server
 // has to see a revocation of that exact record before accepting a clean exit.
-func (s *Store) ClaimNativeHandoff(a NativeHandoff, ref string, now time.Time) error {
-	return s.advanceHandoff(a, "claimed", ref, now)
+func (s *Store) ClaimNativeHandoff(a NativeHandoff, ref string, deadline, now time.Time) error {
+	return s.advanceHandoff(a, "claimed", ref, deadline, now)
 }
 
 // NoteNativeRevocation records a successful end-of-session notice from the
@@ -137,7 +138,7 @@ func (s *Store) NoteNativeRevocation(owner, endpoint, worker, ref string) error 
 	return nil
 }
 
-func (s *Store) advanceHandoff(a NativeHandoff, next, ref string, now time.Time) error {
+func (s *Store) advanceHandoff(a NativeHandoff, next, ref string, deadline, now time.Time) error {
 	from := ""
 	until := now
 	switch next {
@@ -150,11 +151,11 @@ func (s *Store) advanceHandoff(a NativeHandoff, next, ref string, now time.Time)
 		from = "approved"
 		until = now.Add(2 * time.Minute)
 	case "claimed":
-		if ref == "" {
+		if ref == "" || deadline.Unix() <= now.Unix() {
 			return ErrHandoffChanged
 		}
 		from = "admitting"
-		until = now.Add(2 * time.Minute)
+		until = deadline
 	case "released":
 		from = "claimed"
 	default:
@@ -165,12 +166,12 @@ func (s *Store) advanceHandoff(a NativeHandoff, next, ref string, now time.Time)
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE fleet_native_handoffs SET state=?,updated=?,expires=?,session_ref=?,
+	res, err := tx.Exec(`UPDATE fleet_native_handoffs SET state=?,updated=?,expires=CASE WHEN ?='released' THEN expires ELSE ? END,session_ref=?,
  claimed_at=CASE WHEN ?='claimed' THEN ? ELSE claimed_at END
  WHERE owner=? AND task=? AND endpoint=? AND attempt=? AND generation=? AND worker=? AND native=? AND seq=? AND run=? AND workspace=?
  AND state=? AND (expires>? OR state='claimed') AND updated<=?
  AND (state<>'claimed' OR (ended=1 AND session_ref<>''))`,
-		next, now.Unix(), until.Unix(), ref, next, now.Unix(), a.Owner, a.Task, a.Endpoint, a.Attempt, a.Generation, a.Worker, a.Native, a.Seq, a.Run, a.Workspace, from, now.Unix(), now.Unix())
+		next, now.Unix(), next, until.Unix(), ref, next, now.Unix(), a.Owner, a.Task, a.Endpoint, a.Attempt, a.Generation, a.Worker, a.Native, a.Seq, a.Run, a.Workspace, from, now.Unix(), now.Unix())
 	if err != nil {
 		return err
 	}
