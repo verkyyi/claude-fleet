@@ -394,10 +394,22 @@ func scanFleet(sc interface{ Scan(...any) error }) (FleetRow, error) {
 
 // Fleets lists every registered fleet, by host, login, then name.
 func (s *Store) Fleets() ([]FleetRow, error) {
-	rows, err := s.read.Query(`SELECT ` + fleetCols + `
+	return s.fleetRows("", nil)
+}
+
+// FleetsOnEndpoint restricts the snapshot to one registered device.
+func (s *Store) FleetsOnEndpoint(endpoint string) ([]FleetRow, error) {
+	if endpoint == "" {
+		return nil, sql.ErrNoRows
+	}
+	return s.fleetRows(" WHERE m.endpoint_id = ?", []any{endpoint})
+}
+
+func (s *Store) fleetRows(where string, args []any) ([]FleetRow, error) {
+	rows, err := s.read.Query(`SELECT `+fleetCols+`
 		  FROM fleet_fleets f JOIN fleet_machines m ON m.machine_id = f.machine_id
-		 LEFT JOIN endpoints e ON e.endpoint_id = m.endpoint_id
-		 ORDER BY m.hostname, m.os_user, f.name, f.fleet_id`)
+		 LEFT JOIN endpoints e ON e.endpoint_id = m.endpoint_id`+where+`
+		 ORDER BY m.hostname, m.os_user, f.name, f.fleet_id`, args...)
 	if err != nil {
 		return nil, err
 	}

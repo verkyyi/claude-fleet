@@ -46,7 +46,9 @@ Nodes initiate an encrypted connection to the hub; they do not access the data l
 - **Personal nodes** — A person's own machine joined to the fleet. [Learn more](self-host/quickstart.md).
 - **Node agent** — Runs on a node, maintains its outward connection, manages sessions and applies updates. [Learn more](self-host/install.md).
 
-New macOS session servers require the account’s graphical login domain (Aqua). A GUI LaunchAgent runs tmux in the foreground; background recovery refuses to create a server when that domain is unavailable. Existing servers stay running and show a domain warning until an operator-approved migration.
+New Classic macOS session servers require the account’s graphical login domain (Aqua). A GUI LaunchAgent runs tmux in the foreground. Background recovery waits for that domain before creating a server. Existing servers stay running and show a domain warning until an operator approves migration.
+
+An optional Native handoff lets the owner of a cold-parked Codex task approve one launch on the original node. A compatible node launcher uses the original thread and project directory without tmux. The hub checks ownership and device assignment and applies its existing subscription policy. Handoff is off by default.
 
 The shared task runner is enabled per account. Web and MCP clients select a profile version for immediate and scheduled runs. Follow-ups keep that version. Each turn uses a temporary directory and the member’s own model allowance. Personal schedules still run on the assigned node.
 

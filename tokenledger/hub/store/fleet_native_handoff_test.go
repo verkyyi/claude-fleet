@@ -1,0 +1,107 @@
+package store
+
+import (
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestNativeHandoffSingleOwnerAndRun(t *testing.T) {
+	s := newStore(t)
+	if err := s.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1800000000, 0)
+	a := NativeHandoff{Owner: "person", Endpoint: "assigned-node", Task: "T1", Attempt: "a", Generation: 1,
+		Worker: "w", Workspace: "/workspace/project", Native: "12345678-4321-4321-8321-123456789012", Run: "12345678-4321-4321-8321-123456789013", Seq: 2}
+	if err := s.RequestNativeHandoff(a, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceNativeHandoff(a, "admitting", now); err == nil {
+		t.Fatal("no approval")
+	}
+	for _, change := range []func(*NativeHandoff){
+		func(b *NativeHandoff) { b.Owner = "x" }, func(b *NativeHandoff) { b.Native = b.Run },
+		func(b *NativeHandoff) { b.Run = b.Native }, func(b *NativeHandoff) { b.Generation++ }, func(b *NativeHandoff) { b.Seq++ },
+		func(b *NativeHandoff) { b.Workspace = "/other" }, func(b *NativeHandoff) { b.Worker = "x" }, func(b *NativeHandoff) { b.Attempt = "x" }, func(b *NativeHandoff) { b.Endpoint = "x" },
+	} {
+		b := a
+		change(&b)
+		if s.AdvanceNativeHandoff(b, "approved", now) == nil {
+			t.Fatal("accepted changed approval")
+		}
+	}
+	if err := s.AdvanceNativeHandoff(a, "approved", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceNativeHandoff(a, "admitting", now.Add(2*time.Minute)); err == nil {
+		t.Fatal("late claim")
+	}
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() { defer wg.Done(); results <- s.AdvanceNativeHandoff(a, "admitting", now) }()
+	}
+	wg.Wait()
+	ok := 0
+	for range 2 {
+		if <-results == nil {
+			ok++
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("want one process, got %d", ok)
+	}
+	other := a
+	other.Run = other.Native
+	if s.RequestNativeHandoff(other, now.Add(time.Hour)) == nil {
+		t.Fatal("expiry is not an exit")
+	}
+	if s.AdvanceNativeHandoff(a, "released", now) == nil {
+		t.Fatal("not yet started")
+	}
+	deadline := now.Add(5 * time.Minute)
+	if s.ClaimNativeHandoff(a, "", deadline, now) == nil {
+		t.Fatal("missing execution reference")
+	}
+	if s.ClaimNativeHandoff(a, "fixture", now, now) == nil {
+		t.Fatal("accepted expired execution")
+	}
+	if err := s.ClaimNativeHandoff(a, "fixture", deadline, now); err != nil {
+		t.Fatal(err)
+	}
+	if state, end, err := s.NativeHandoffState(a); err != nil || state != "claimed" || end != deadline.Unix() {
+		t.Fatal("execution deadline differs from the issued deadline")
+	}
+	if s.AdvanceNativeHandoff(a, "released", now.Add(time.Hour)) == nil {
+		t.Fatal("expiry is not revocation")
+	}
+	if s.NoteNativeRevocation(a.Owner, a.Endpoint, a.Worker, "other") == nil ||
+		s.NoteNativeRevocation(a.Owner, "other", a.Worker, "fixture") == nil ||
+		s.NoteNativeRevocation("other", a.Endpoint, a.Worker, "fixture") == nil ||
+		s.NoteNativeRevocation(a.Owner, a.Endpoint, "other", "fixture") == nil {
+		t.Fatal("unrelated exit notice")
+	}
+	if s.AdvanceNativeHandoff(a, "released", now.Add(time.Hour)) == nil {
+		t.Fatal("unrelated notice satisfied exit")
+	}
+	if err := s.NoteNativeRevocation(a.Owner, a.Endpoint, a.Worker, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AdvanceNativeHandoff(a, "released", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, end, err := s.NativeUsageWindow(a, now.Add(time.Hour)); err != nil || !end.Equal(deadline) {
+		t.Fatal("late exit enlarged the usage window")
+	}
+	if s.RequestNativeHandoff(a, now.Add(time.Hour)) == nil {
+		t.Fatal("accepted stale request")
+	}
+	if err := s.RequestNativeHandoff(other, now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if state, _, err := s.NativeHandoffState(other); err != nil || state != "requested" {
+		t.Fatalf("%q: %v", state, err)
+	}
+}

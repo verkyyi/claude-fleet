@@ -223,6 +223,14 @@ func (s *Server) handleSessionCred(w http.ResponseWriter, r *http.Request) {
 	ep, tokHash := s.sessionCredNode(r)
 	operator := func(h http.HandlerFunc) { s.viewerOnly(s.adminOnly(h)).ServeHTTP(w, r) }
 	switch {
+	case sub == "native" && r.Method == http.MethodPost && r.URL.Path == nativeSessionPath:
+		// Separate, interactive owner review + enrolled device for a single
+		// cold handoff. Never an alternative on the ordinary worker route.
+		if ep == nil {
+			sessionCredRefuse(w, http.StatusUnauthorized, "unauthenticated", "an enrolled node is required")
+			return
+		}
+		s.startReviewedNative(w, r, ep)
 	case sub == "" && r.Method == http.MethodPost:
 		if ep == nil {
 			sessionCredRefuse(w, http.StatusUnauthorized, "unauthenticated", "a node's enrollment token is required")
@@ -611,6 +619,13 @@ func (s *Server) revokeSessionCred(w http.ResponseWriter, r *http.Request, id st
 		if err := s.Store.FleetAuditWorker(actor, row.WorkerID, row.WorkerKey, "session_cred", row.FleetID,
 			"revoked "+id+optional(" ("+reason+")", reason != ""), "", now); err != nil {
 			log.Printf("fleet audit: %v", err)
+		}
+	}
+	if ep != nil && reason == "native-exit" {
+		if row.ID != id || row.EndpointID != ep.ID ||
+			s.Store.NoteNativeRevocation(row.PrincipalID, ep.ID, row.WorkerID, id) != nil {
+			httpError(w, http.StatusConflict, "native shutdown receipt not confirmed")
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "revoked": true, "already": !ok})

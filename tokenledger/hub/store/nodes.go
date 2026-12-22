@@ -284,6 +284,9 @@ func (s *Store) EnsureNodes() error {
 	if err := s.ensureSessionArchives(); err != nil {
 		return err
 	}
+	if err := s.ensureNativeHandoffs(); err != nil {
+		return err
+	}
 	// 快速物料台: generations, by person and organization.
 	if err := s.ensureMaterials(); err != nil {
 		return err
