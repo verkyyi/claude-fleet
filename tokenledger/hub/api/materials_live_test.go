@@ -15,6 +15,9 @@ package api
 //	MATERIALS_LIVE_FACTS  a fact book (JSON) — never the real one in a PR
 //	MATERIALS_LIVE_OUT    where every version's PNG and record go
 //	MATRENDER_CHROME      the browser
+//	MATERIALS_LIVE_TEXT_MODELS / MATERIALS_LIVE_TEXT_EFFORT
+//	                      fleet.materials.text_models / text_effort for the run
+//	                      (unset = the defaults)
 //
 //	go test -tags materialslive -run TestMaterialsLive -timeout 60m ./api
 
@@ -102,7 +105,14 @@ func TestMaterialsLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	for k, v := range map[string]string{MaterialsFactsKey: string(facts), MaterialsCredproxyURLKey: shim.URL, MaterialsDailyImagesKey: "50"} {
+	set := map[string]string{MaterialsFactsKey: string(facts), MaterialsCredproxyURLKey: shim.URL, MaterialsDailyImagesKey: "50"}
+	if v := os.Getenv("MATERIALS_LIVE_TEXT_MODELS"); v != "" {
+		set[MaterialsTextModelsKey] = v
+	}
+	if v := os.Getenv("MATERIALS_LIVE_TEXT_EFFORT"); v != "" {
+		set[MaterialsTextEffortKey] = v
+	}
+	for k, v := range set {
 		if err := h.srv.Store.SetFleetSetting(k, v, now); err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +154,8 @@ func TestMaterialsLive(t *testing.T) {
 				}
 			}
 		}
-		t.Logf("%s: %s mode=%s change=%s %.0fs checks=%d reply=%q err=%q", name, it.State, it.Mode, it.Change, secs, len(it.Checks), it.Reply, it.Error)
+		t.Logf("%s: %s mode=%s change=%s text=%s (%d in / %d out) %.0fs checks=%d reply=%q err=%q", name, it.State, it.Mode, it.Change,
+			m.TextModel, m.TextIn, m.TextOut, secs, len(it.Checks), it.Reply, it.Error)
 	}
 	wait := func(id string) materialItem {
 		deadline := time.Now().Add(14 * time.Minute)

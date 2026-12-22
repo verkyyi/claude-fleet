@@ -267,7 +267,7 @@ func newMaterialsVendors(t *testing.T, h *harness) *materialsVendors {
 // materialsCopyStub answers the copy step from a list, one per call.
 func materialsCopyStub(h *harness, answers ...string) *atomic.Int32 {
 	var n atomic.Int32
-	h.srv.MaterialsText = func(_ context.Context, _, _, _, _, _ string) (string, int64, int64, error) {
+	h.srv.MaterialsText = func(_ context.Context, _, _, _, _, _, _ string) (string, int64, int64, error) {
 		i := int(n.Add(1)) - 1
 		if i >= len(answers) {
 			i = len(answers) - 1

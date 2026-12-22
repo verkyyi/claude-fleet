@@ -126,7 +126,12 @@ func usdToTokens(v string) (string, bool) {
 //     its subscription is full" was never this switch's to do — the pool picks
 //     a subscription per request — and on a node it only ran the local
 //     account-swap planner, which failed every time on a separated login.
-var RetiredSettings = []string{"pool.move_when_full"}
+//   - fleet.materials.text_engine · claude_model · codex_model (2026-12-21):
+//     物料台's copy step is one chain of subscription models now,
+//     fleet.materials.text_models (+ text_effort). Migration 5 had already run,
+//     so a stored row of these stays in the table, read by nothing.
+var RetiredSettings = []string{"pool.move_when_full",
+	"fleet.materials.text_engine", "fleet.materials.claude_model", "fleet.materials.codex_model"}
 
 // removePoolMoveWhenFull is migration 5 (claude-fleet T543): the retired
 // settings' rows (RetiredSettings, and a start's copy mark of one) are deleted.

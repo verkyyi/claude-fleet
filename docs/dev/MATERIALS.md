@@ -40,14 +40,9 @@
    （定位 · 卖点 · 价格 · 案例 · 官网链接）；缺事实的那一段**不生成**，并在结果里写明缺什么。
    连「一句话定位」都没有的产品整件不生成。
 2. **文案**：hub 给本人签一张模型通行证（与共享任务执行器同一台「机器」，订阅策略一致），经集群
-   凭据代理（`fleet.materials.credproxy_url`）调 Codex（默认，`fleet.materials.codex_model` =
-   `gpt-6-sol`）或 Claude，按人记账（`pool_usage`，worker `materials/<id>`），用完即吊销。
+   凭据代理（`fleet.materials.credproxy_url`）调文案模型，按人记账（`pool_usage`，worker `materials/<id>`），
+   用完即吊销。文案、HTML 排版、修一轮、对话改都是这一步，用哪个模型见下「文案模型」。
    稿子里出现事实表和主题里都没有的数字 → 打回重写一次，再出现就拒绝。
-   - Claude 这条是裸 `POST /v1/messages`：**Claude 订阅不接**（2026-12-21 生产实测 429，同账号的
-     Claude Code 流量同时 200），只有 API key 来源能答。所以默认 `text_engine = codex`；不靠伪装成
-     Claude Code 去绕。
-   - Codex 的型号必须是 ChatGPT 账号的 Codex 目录里有的（`GET /v1/proxy/codex/models`）：原默认
-     `gpt-5.5` 回 400 `model_not_found … not supported when using Codex with a ChatGPT account`。
 3. **出图**：一个模型一个驱动（`materials_drivers.go`、`materials_codex_image.go`），统一「提示词 +
    尺寸 → 图片」。四个：
    | 驱动 | 型号（设置项） | 走哪 | 成本 |
@@ -79,6 +74,35 @@
    - 二维码和标题区同高时（贴图号），标题和副标题的右边界停在二维码外边距左侧，不会压字；
    - 画好的版式（各元素外接框、字号、二维码框）留在画布的 `data-layout` 上，浏览器测试
      （`test/materials-browser.mjs`）按它断言，并把每个包的合成图存为 CI 产物（`MATERIALS_ARTIFACTS`）。
+
+## 文案模型：一条订阅模型链，高推理
+
+文案、排版代码、修一轮、对话改用同一条模型链（`materials_text.go`），**只走订阅，从不落到按量付费**：
+
+| 设置项 | 默认 | 说明 |
+|---|---|---|
+| `fleet.materials.text_models` | `claude:claude-fable-5-2,codex:gpt-6.3-astra,codex:gpt-6-sol` | `engine:model,…` 依次试（1–5 个，`engine` 只认 `claude` · `codex`）。第一个能用的答；用不了或这次失败（型号不在目录、上游报错、超时）就换下一个；全失败则这一件失败，错误里逐个写原因 |
+| `fleet.materials.text_effort` | `high` | 每个模型都按这个推理强度请求（`low` · `medium` · `high` · `xhigh` · `max`）。不接这个档的模型会失败，交给下一个 |
+
+页面在生成按钮上方写「文案与排版：Astra 6.3 · 高推理」，首选用不了时接着写原因；每一版的标题旁标出实际
+写它的模型（记录的 `text_model`）。旧设置项 `fleet.materials.text_engine` · `claude_model` · `codex_model`
+已退役（PUT 回 400 指向新的两项，库里旧行不再读）。
+
+**Fable 5.2（`claude:`）现在跳过，不发请求。** Claude 订阅只接 Claude Code 自己的流量：裸 `POST /v1/messages`
+一律 429（2026-12-21 生产实测，同账号 Claude Code 同时 200），hub 不跑 Claude Code，所以 `claude:` 条目
+在 hub 上「用不了」并写明原因，从不伪装成 Claude Code、从不裸调。另外，2026-12-21 用**真 Claude Code**
+（`claude -p`，经本登录凭据代理，三个平台 Claude 订阅账号各试一次）请求 `claude-fable-5-2`（以及 `fable`
+别名、`claude-fable-5-1`）都是 429 `rate_limit_error`，同一时刻同账号 `claude-opus-5-5` 200 —— 即
+**这些订阅本身没有 Fable 的额度**，就算 hub 有一条 Claude Code 的路也出不来。哪天订阅有了 Fable，要补的是一条
+订阅认可的 Claude 路（任务执行器的 light 引擎就是 Agent SDK 跑在 aws 池里，`docs/dev/TASK-RUNNER.md`
+«Engines»），链不用改。
+
+**Astra 6.3 的确切名字是 `gpt-6.3-astra`**（ChatGPT 账号的 Codex 目录 `GET /codex/models`，2026-12-21：
+推理档 `low` … `max`、`ultra`、`persistent`，默认 `medium`），`reasoning.effort = high` 实测 200。目录里的名字
+才算数：原默认 `gpt-5.5` 不在目录，回 400 `model_not_found … not supported when using Codex with a ChatGPT account`。
+最后一个 `gpt-6-sol` 是之前的默认，留作兜底。
+
+耗时实测见 PR #<PR>（高推理比之前慢，照实写，不为速度降档）。
 
 ## 订阅出图（codex-image）：实测记录
 
@@ -253,7 +277,7 @@ Chromium，`POST /render {html,width,height}` → PNG + 每个元素的真实位
 一件成品一条线（`thread` = 第一版的 id），每说一句话出新一版（`version` v1、v2…，`parent` 指上一版），
 可以对比、退回。模型先给改动分类（`change`）：
 
-- `text` / `style` / `layout`：只改 HTML，重渲，不调图片模型（实测 22–24 秒，几乎全是文案模型重写整页 HTML 的时间——约 1200 token；订阅上没有更快的 Codex 型号）；
+- `text` / `style` / `layout`：只改 HTML，重渲，不调图片模型（`gpt-6-sol` 时实测 22–24 秒，几乎全是文案模型重写整页 HTML 的时间——约 1200 token；默认改成 Astra 6.3 高推理后的耗时见「文案模型」）；
 - `image`：换主体/画面，才调图片模型（`code` 的线因此转成 `mix`）；
 - `size`：换场景尺寸（「同一套改成朋友圈尺寸」），代码自适应，配图沿用；
 - 退回（`revert`）：复制那一版的 HTML 和图，不调任何模型。

@@ -1,8 +1,6 @@
 package api
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -16,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/verkyyi/claude-fleet/tokenledger/hub/credgate"
 	"github.com/verkyyi/claude-fleet/tokenledger/hub/store"
 )
 
@@ -58,9 +55,6 @@ const (
 	MaterialsOpenRouterURLKey = "fleet.materials.openrouter_url"
 	MaterialsArkURLKey        = "fleet.materials.ark_url"
 	MaterialsCredproxyURLKey  = "fleet.materials.credproxy_url"
-	MaterialsTextEngineKey    = "fleet.materials.text_engine"
-	MaterialsClaudeModelKey   = "fleet.materials.claude_model"
-	MaterialsCodexModelKey    = "fleet.materials.codex_model"
 
 	materialsTopicMax   = 300
 	materialsPGBytesMax = 6 << 20
@@ -160,20 +154,6 @@ func init() {
 	hubSettings[MaterialsArkURLKey] = url(MaterialsArkURLKey, "https://ark.cn-beijing.volces.com/api/v3", "物料台: 火山方舟's API base")
 	hubSettings[MaterialsCredproxyURLKey] = url(MaterialsCredproxyURLKey, "http://fleet-credproxy.fleet-workers.svc.cluster.local",
 		"物料台: the cluster credential proxy the copy step's model call goes through, metered to the person; empty = no copy step")
-	// codex since 2026-12-21: a bare Messages call on a Claude subscription is
-	// refused (429) — the subscription takes Claude Code's own traffic only
-	hubSettings[MaterialsTextEngineKey] = hubSetting{def: credgate.Codex, help: "物料台: the copy step's engine — codex (default) · claude (a bare Messages call: a Claude subscription refuses it with 429; only an API-key source answers)",
-		check: func(_ *Server, v string) (string, string) {
-			switch v = strings.TrimSpace(v); v {
-			case credgate.Claude, credgate.Codex:
-				return v, ""
-			}
-			return "", MaterialsTextEngineKey + " is claude or codex"
-		}}
-	hubSettings[MaterialsClaudeModelKey] = text("claude-sonnet-5-5", "物料台: the copy step's Claude model")
-	// gpt-5.5 was the default until 2026-12-21: the ChatGPT accounts' Codex
-	// catalog does not list it (400 model_not_in_accessible_catalog)
-	hubSettings[MaterialsCodexModelKey] = text("gpt-6-sol", "物料台: the copy step's Codex model — one the ChatGPT accounts' Codex catalog lists")
 }
 
 // materialsPerson is the gate: whom a request is, when they may use the desk.
@@ -345,12 +325,16 @@ func (s *Server) materialsConfig(w http.ResponseWriter, p string) {
 		}
 		products = append(products, productView{materialProduct: pr, Has: has})
 	}
-	engine := s.setting(MaterialsTextEngineKey)
+	first, note := s.materialsTextFirst()
+	effort := s.setting(MaterialsTextEffortKey)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"facts_configured": booked, "brand": book.Brand, "packs": materialPacks, "products": products, "facts_version": book.Version,
 		"fact_words": materialFactWords, "drivers": drivers, "default_driver": defDriver, "default_note": defNote,
 		"limits": map[string]materialsLimit{store.MaterialImage: img, store.MaterialVideo: vid},
-		"text":   map[string]any{"engine": engine, "model": s.materialsTextModel(engine), "ready": s.setting(MaterialsCredproxyURLKey) != "" || s.MaterialsText != nil},
+		// the copy / design models: the chain, the one a new piece expects
+		// (and why, when it is not the first) and the effort they are asked at
+		"text": map[string]any{"engine": first.Engine, "model": first.Model, "label": materialsTextWho(first.Model, effort),
+			"ready": s.materialsTextReady(), "note": note, "effort": effort, "chain": s.materialsTextChain()},
 		// phase 2: the ways a piece can be made; render false = only the
 		// phase-1 way (no renderer on this hub)
 		"render": s.materialsRenderReady(),
@@ -392,11 +376,18 @@ type materialItem struct {
 	Bg       string          `json:"bg,omitempty"`
 	Images   int             `json:"images"`
 	Rendered bool            `json:"rendered"` // the asset is the finished piece, not a picture to compose
+	// the model that wrote the copy / design (the chain's, materials_text.go)
+	TextModel string `json:"text_model,omitempty"`
+	TextLabel string `json:"text_label,omitempty"`
 }
 
 func materialItemOf(book materialFactBook, m store.Material) materialItem {
 	it := materialItem{ID: m.ID, Pack: m.Pack, Product: m.Product, Topic: m.Topic, Driver: m.Driver, Model: m.Model,
-		State: m.State, Error: m.Error, Width: m.Width, Height: m.Height, CostUSD: m.CostUSD, Created: m.Created, Finished: m.Finished}
+		State: m.State, Error: m.Error, Width: m.Width, Height: m.Height, CostUSD: m.CostUSD, Created: m.Created, Finished: m.Finished,
+		TextModel: m.TextModel}
+	if m.TextModel != "" {
+		it.TextLabel = materialsTextLabel(m.TextModel)
+	}
 	if m.CopyJSON != "" {
 		var c materialCopy
 		if json.Unmarshal([]byte(m.CopyJSON), &c) == nil {
@@ -618,7 +609,7 @@ func (s *Server) materialsGenerate(w http.ResponseWriter, r *http.Request, p, or
 			"error": prod.Name + " 在事实库里缺「一句话定位」，不生成；请先补事实库", "missing": missing})
 		return
 	}
-	if from == nil && s.setting(MaterialsCredproxyURLKey) == "" && s.MaterialsText == nil {
+	if from == nil && !s.materialsTextReady() {
 		refuseJSON(w, http.StatusServiceUnavailable, "text_off", "文案通道没有配置（"+MaterialsCredproxyURLKey+"）")
 		return
 	}
@@ -643,7 +634,7 @@ func (s *Server) materialsGenerate(w http.ResponseWriter, r *http.Request, p, or
 		Width: pack.Width, Height: pack.Height, Created: now, Images: 1}
 	if v2 {
 		m.Images, m.Mode, m.Thread, m.Version, m.Change = 0, mode, m.ID, 1, "new"
-		m.TextModel = s.materialsTextModel(s.setting(MaterialsTextEngineKey))
+		m.TextModel = s.materialsTextExpect()
 		if !materialModeNeedsImage(mode) {
 			m.Model = ""
 		}
@@ -661,7 +652,7 @@ func (s *Server) materialsGenerate(w http.ResponseWriter, r *http.Request, p, or
 	if from != nil {
 		m.CopyJSON, m.Prompt, m.TextModel = from.CopyJSON, from.Prompt, from.TextModel
 	} else {
-		m.TextModel = s.materialsTextModel(s.setting(MaterialsTextEngineKey))
+		m.TextModel = s.materialsTextExpect()
 	}
 	if err := s.Store.AddMaterial(m); err != nil {
 		httpError(w, http.StatusInternalServerError, err.Error())
@@ -692,7 +683,7 @@ func (s *Server) materialsJob(m store.Material, pack materialPack, prod material
 		}
 	}()
 	if m.CopyJSON == "" {
-		c, in, out, err := s.materialsCopy(ctx, m, pack, prod, sections)
+		c, in, out, err := s.materialsCopy(ctx, &m, pack, prod, sections)
 		if err != nil {
 			fail("文案：" + err.Error())
 			return
@@ -736,7 +727,7 @@ func (s *Server) materialsJob(m store.Material, pack materialPack, prod material
 
 // materialsCopy writes the piece's copy; a draft carrying a number the facts
 // and the topic do not is sent back once, then refused.
-func (s *Server) materialsCopy(ctx context.Context, m store.Material, pack materialPack, prod materialProduct, sections []materialSection, modes ...string) (materialCopy, int64, int64, error) {
+func (s *Server) materialsCopy(ctx context.Context, m *store.Material, pack materialPack, prod materialProduct, sections []materialSection, modes ...string) (materialCopy, int64, int64, error) {
 	book, _ := s.materialFacts()
 	system, user := materialPrompts(book.Brand, pack, prod, sections, m.Topic, modes...)
 	allowed := materialFactLines(prod, sections) + "\n" + m.Topic
@@ -766,143 +757,6 @@ func (s *Server) materialsCopy(ctx context.Context, m store.Material, pack mater
 		return materialCopy{}, tin, tout, fmt.Errorf("稿件里出现了事实库以外的数字（%s），已拒绝", strings.Join(stray, "、"))
 	}
 	return materialCopy{}, tin, tout, errors.New("no copy")
-}
-
-func (s *Server) materialsTextModel(engine string) string {
-	if engine == credgate.Codex {
-		return s.setting(MaterialsCodexModelKey)
-	}
-	return s.setting(MaterialsClaudeModelKey)
-}
-
-// materialsTextCall is one model call for the copy, as the person: a pass
-// minted for them (the shared task runner's machine, so the same
-// subscription policy holds), sent to the cluster credential proxy, revoked
-// after. The proxy meters it to them (pool_usage, worker materials/<id>).
-func (s *Server) materialsTextCall(ctx context.Context, m store.Material, system, user string) (string, int64, int64, error) {
-	engine := s.setting(MaterialsTextEngineKey)
-	model := s.materialsTextModel(engine)
-	if s.MaterialsText != nil {
-		return s.MaterialsText(ctx, m.Principal, engine, model, system, user)
-	}
-	proxy := strings.TrimRight(s.setting(MaterialsCredproxyURLKey), "/")
-	if proxy == "" {
-		return "", 0, 0, errors.New("文案通道没有配置")
-	}
-	tok, end, err := s.materialsPass(m.Principal, m.ID, engine, "copy")
-	if err != nil {
-		return "", 0, 0, err
-	}
-	defer end()
-	ctx, cancel := context.WithTimeout(ctx, materialsTextWait)
-	defer cancel()
-	if engine == credgate.Codex {
-		return materialsCodexCall(ctx, proxy, tok, model, system, user)
-	}
-	return materialsClaudeCall(ctx, proxy, tok, model, system, user)
-}
-
-func materialsClaudeCall(ctx context.Context, proxy, pass, model, system, user string) (string, int64, int64, error) {
-	body, _ := json.Marshal(map[string]any{"model": model, "max_tokens": 16000, "system": system,
-		"messages": []map[string]any{{"role": "user", "content": user}}})
-	rq, err := http.NewRequestWithContext(ctx, http.MethodPost, proxy+"/v1/proxy/anthropic/v1/messages", bytes.NewReader(body))
-	if err != nil {
-		return "", 0, 0, err
-	}
-	rq.Header.Set("Content-Type", "application/json")
-	rq.Header.Set("Authorization", "Bearer "+pass)
-	rq.Header.Set("anthropic-version", "2023-06-01")
-	resp, err := http.DefaultClient.Do(rq)
-	if err != nil {
-		return "", 0, 0, fmt.Errorf("文案通道不通：%s", materialNetWhy(err))
-	}
-	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	var out struct {
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		Usage struct {
-			In  int64 `json:"input_tokens"`
-			Out int64 `json:"output_tokens"`
-		} `json:"usage"`
-		Error json.RawMessage `json:"error"`
-	}
-	_ = json.Unmarshal(b, &out)
-	if resp.StatusCode != http.StatusOK {
-		return "", 0, 0, fmt.Errorf("文案通道 %d：%s", resp.StatusCode, materialUpstreamWhy(out.Error))
-	}
-	var text strings.Builder
-	for _, c := range out.Content {
-		if c.Type == "text" {
-			text.WriteString(c.Text)
-		}
-	}
-	return text.String(), out.Usage.In, out.Usage.Out, nil
-}
-
-// materialsCodexCall asks the Responses API through the proxy's Codex road,
-// which streams: the text deltas, and the usage on response.completed.
-func materialsCodexCall(ctx context.Context, proxy, pass, model, system, user string) (string, int64, int64, error) {
-	body, _ := json.Marshal(map[string]any{"model": model, "instructions": system, "stream": true, "store": false,
-		"input": []map[string]any{{"type": "message", "role": "user",
-			"content": []map[string]string{{"type": "input_text", "text": user}}}}})
-	rq, err := http.NewRequestWithContext(ctx, http.MethodPost, proxy+"/v1/proxy/codex/responses", bytes.NewReader(body))
-	if err != nil {
-		return "", 0, 0, err
-	}
-	rq.Header.Set("Content-Type", "application/json")
-	rq.Header.Set("Accept", "text/event-stream")
-	rq.Header.Set("Authorization", "Bearer "+pass)
-	resp, err := http.DefaultClient.Do(rq)
-	if err != nil {
-		return "", 0, 0, fmt.Errorf("文案通道不通：%s", materialNetWhy(err))
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		var e struct {
-			Error json.RawMessage `json:"error"`
-		}
-		_ = json.Unmarshal(b, &e)
-		return "", 0, 0, fmt.Errorf("文案通道 %d：%s", resp.StatusCode, materialUpstreamWhy(e.Error))
-	}
-	var text strings.Builder
-	var in, out int64
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	for sc.Scan() {
-		line := sc.Text()
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		var ev struct {
-			Type     string `json:"type"`
-			Delta    string `json:"delta"`
-			Response struct {
-				Usage struct {
-					In  int64 `json:"input_tokens"`
-					Out int64 `json:"output_tokens"`
-				} `json:"usage"`
-			} `json:"response"`
-		}
-		if json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &ev) != nil {
-			continue
-		}
-		switch ev.Type {
-		case "response.output_text.delta":
-			text.WriteString(ev.Delta)
-		case "response.completed":
-			in, out = ev.Response.Usage.In, ev.Response.Usage.Out
-		case "response.failed", "error":
-			return "", in, out, errors.New("文案通道：模型没有完成这一稿")
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return "", in, out, fmt.Errorf("文案通道中断：%s", materialNetWhy(err))
-	}
-	return text.String(), in, out, nil
 }
 
 // MeUsageMaterials is 物料台 on 我的用量: what the person generated in the

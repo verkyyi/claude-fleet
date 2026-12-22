@@ -791,6 +791,9 @@ func (s *Server) putHubSetting(actor, key, value string, now time.Time) (int, st
 	if slices.Contains(store.RetiredSettings, key) {
 		// An older console's switch (claude-fleet T543): refused, never a
 		// silent 200 that changes nothing.
+		if strings.HasPrefix(key, "fleet.materials.") {
+			return http.StatusBadRequest, key + " 已不用：物料台的文案模型改在 " + MaterialsTextModelsKey + "（engine:model,… 依次试）和 " + MaterialsTextEffortKey
+		}
 		return http.StatusBadRequest, key + " 已不用：池子按请求挑订阅，满了自然换下一个，没有开关可拨"
 	}
 	settings, err := s.Store.FleetSettings()
