@@ -59,6 +59,9 @@ func main() {
 		err = runPlan(os.Args[2:])
 	case "db":
 		err = runDB(os.Args[2:])
+	case "materials-render":
+		// 物料台's renderer (docs/dev/MATERIALS.md «渲染服务»): its own Deployment.
+		err = runMaterialsRender(os.Args[2:])
 	case "notify":
 		// The hub's FLEET_NOTIFY_CMD (claude-fleet#4086).
 		err = runNotify(os.Args[2:])
@@ -107,6 +110,8 @@ Usage:
   ccquota credproxy [flags] The cluster credential proxy: a session pass in, the
                             real credential out, through the relay (its own
                             Deployment beside the hub; deploy/k8s/credproxy)
+  ccquota materials-render  物料台's renderer: HTML in, PNG + layout out, no
+                            script, no network (its own Deployment beside the hub)
   ccquota credgate <cmd>    The credential gateway core as its own process
                             (serve | caller | key | keygen; off unless the hub
                             names it in CCQUOTA_FLEET_CREDGATE_URL)

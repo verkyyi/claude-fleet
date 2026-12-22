@@ -15,6 +15,25 @@ patches:
       kind: Ingress
       metadata:
         name: ccquota-hub
+  # 物料台's renderer is not what the drill measures
+  - patch: |-
+      $patch: delete
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: materials-render
+  - patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Service
+      metadata:
+        name: materials-render
+  - patch: |-
+      $patch: delete
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: materials-render
   - patch: |-
       apiVersion: apps/v1
       kind: Deployment

@@ -12,3 +12,5 @@ resources:
   - ingress.yaml
   - pdb.yaml
   - ccquota-pricing.yaml
+  # 物料台's renderer: the same image, its own Deployment (docs/dev/MATERIALS.md)
+  - materials-render.yaml

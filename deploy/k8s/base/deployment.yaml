@@ -127,6 +127,10 @@ spec:
                   key: replica-token
             - name: CCQUOTA_SHUTDOWN_GRACE
               value: "70s"
+            # 物料台's renderer bearer (materials-render.yaml): the optional
+            # Secret's file; absent ⇒ no bearer sent, none asked
+            - name: CCQUOTA_MATERIALS_RENDER_SECRET_FILE
+              value: "/secrets/materials-render/secret"
           lifecycle:
             # Out of the Service first: the endpoint removal reaches the
             # ingress while this pod still answers; only then SIGTERM.
@@ -170,6 +174,9 @@ spec:
             - name: cred-key
               mountPath: /secrets/cred-key
               readOnly: true
+            - name: materials-render
+              mountPath: /secrets/materials-render
+              readOnly: true
       volumes:
         - name: pricing
           configMap:
@@ -190,5 +197,12 @@ spec:
         - name: ssh-host-ca
           secret:
             secretName: ccquota-ssh-host-ca
+            defaultMode: 0440
+            optional: true
+        # 物料台's renderer bearer (materials-render.yaml): optional — absent,
+        # the hub sends none and the renderer asks none
+        - name: materials-render
+          secret:
+            secretName: materials-render
             defaultMode: 0440
             optional: true

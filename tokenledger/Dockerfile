@@ -87,11 +87,38 @@ RUN set -eu; mkdir -p /out/ip2region; cd /out/ip2region; \
     fetch LICENSE.md LICENSE.md "$GEO_LICENSE_SHA256"; \
     echo "lionsoul2014/ip2region@$GEO_DB_COMMIT data/ip2region_v4.xdb" > SOURCE
 
+# 物料台's renderer fonts (docs/dev/MATERIALS.md «渲染服务»): 阿里巴巴普惠体 3.0
+# (Alibaba's free-for-commercial-use face) in four weights, fetched HERE from the
+# npm package @fontpkg/alibaba-pu-hui-ti-3-0 at a pinned version and refused
+# unless each file hashes to its pin — never fetched at run time. 思源黑体 / 思源宋体
+# (Noto Sans / Serif CJK, OFL) come from Alpine's font-noto-cjk below. Any mirror
+# will do because the hash decides: jsDelivr first (it answers from Shenzhen),
+# unpkg second.
+FROM ${ALPINE_IMAGE} AS fonts
+ARG PUHUITI_VERSION=3.1.2
+ARG PUHUITI_MIRRORS="https://cdn.jsdelivr.net/npm/@fontpkg/alibaba-pu-hui-ti-3-0@{v} https://unpkg.com/@fontpkg/alibaba-pu-hui-ti-3-0@{v}"
+RUN set -eu; mkdir -p /out/puhuiti; cd /out/puhuiti; \
+    fetch() { for m in $PUHUITI_MIRRORS; do \
+        u="$(echo "$m" | sed "s/{v}/$PUHUITI_VERSION/")/$1"; \
+        wget -q -T 120 -O "$1" "$u" && echo "$2  $1" | sha256sum -c -s && { echo "fonts: $1 ← $u"; return 0; }; \
+        echo "fonts: $u did not give the pinned $1" >&2; rm -f "$1"; \
+      done; return 1; }; \
+    fetch AlibabaPuHuiTi-3-55-Regular.ttf be33bc8d45ced30fa5c542f6f056565baf85003d4e079522110d76016f8a04e2; \
+    fetch AlibabaPuHuiTi-3-65-Medium.ttf d92b378a2d08ac1e5c2b87d03b9939fdfae93d3c336b6a13ac4e00ce44f6db9e; \
+    fetch AlibabaPuHuiTi-3-85-Bold.ttf d50f483fd8d9f95f9edbecdc199aee5fa9ddc5db8027f0d80334c3f502af61c8; \
+    fetch AlibabaPuHuiTi-3-105-Heavy.ttf 94cbb24e451a68b44d932d343579fb31571c743df2cfcd144ba60e0a9aa86e64; \
+    echo "@fontpkg/alibaba-pu-hui-ti-3-0@$PUHUITI_VERSION" > SOURCE
+
 # Run
 FROM ${ALPINE_IMAGE}
-RUN apk add --no-cache ca-certificates tzdata \
+# chromium + the CJK faces: `ccquota materials-render` (its own Deployment,
+# deploy/k8s/base/materials-render.yaml) runs this same image; the hub itself
+# never starts the browser.
+RUN apk add --no-cache ca-certificates tzdata chromium font-noto-cjk fontconfig \
  && adduser -D -u 10001 ccquota \
  && mkdir -p /data && chown ccquota /data
+COPY --from=fonts /out/puhuiti /usr/share/fonts/puhuiti
+RUN fc-cache -f >/dev/null
 COPY --from=build /out/ccquota /usr/local/bin/ccquota
 COPY --from=build /out/dist /usr/share/ccquota/dist
 ENV CCQUOTA_FLEET_DIST_DIR=/usr/share/ccquota/dist

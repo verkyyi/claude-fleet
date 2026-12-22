@@ -1,4 +1,4 @@
-# 快速物料台（一期）
+# 快速物料台（一期 · 二期）
 
 团队内部用的物料生成页：选一个**场景包**（社群 · 朋友圈 · 小红书 · 公众号 · 贴图号）、一个
 **产品**、写一句**主题**，出**一件成品** —— 一张不带字的主视觉 + 配套文案 + 该平台的尺寸。
@@ -188,6 +188,98 @@ token 也计入本人的用量。
 5. 设 `fleet.materials.org = <org>`（`PUT /v1/fleet/settings`）。清空即关。
 6. 可选：`fleet.materials.seedream_usd`（每张 Seedream 的美元价）、`fleet.materials.seedream_model`（换成方舟上
    已开通的型号）、`fleet.materials.default_driver`、`fleet.task_runner.bucket`（存图）。
+
+## 二期：代码排版、渲染服务、对话改
+
+一期的成品是图片模型一口气画出来的，中文字、二维码、价格常常走样。二期把字交给代码：hub 直接调文案模型写
+HTML/CSS，集群内的渲染服务把它渲成 PNG，图片模型（要的时候）只画一张不带字的主体或底图。渲染服务没开
+（`fleet.materials.render_url` = `off`，或连不上）时整页退回一期，字节不变。
+
+### 三种出法
+
+每次生成选一种，默认「自动」（`mode` 不传或 `auto`）：
+
+| `mode` | 做法 | 调图片模型 |
+|---|---|---|
+| `code` 纯代码 | 自包含 HTML/CSS（可内联 SVG），渲成 PNG | 否 |
+| `mix` 代码+图 | 图片模型只画无字主体/背景；字、logo、二维码、数据全在代码里 | 1 次 |
+| `image` 纯图 | 一期的做法（整张由图片模型画），仍走渲染出成品 | 1 次 |
+| `auto` 自动 | 文案模型按场景和主题从上面三种挑一种 | 看挑的 |
+
+每个场景有自己的偏好（群/朋友圈/小红书偏 `mix`，公众号封面和贴图偏 `code`），写在
+`materials_packs.go` 的 `Design`。`auto` 遇到当天图片额度用完，降到 `code` 并在回复里说明。
+
+### 渲染服务
+
+`ccquota materials-render`（同一个 hub 镜像，`deploy/k8s/base/materials-render.yaml`）：headless
+Chromium，`POST /render {html,width,height}` → PNG + 每个元素的真实位置（`DOMSnapshot`）。
+
+- 字体：思源黑体、思源宋体（Noto CJK，Alpine 包）与阿里巴巴普惠体 3.0（Dockerfile `fonts` 阶段，按 sha256
+  钉住），都可商用；文案模型只许用这三族。
+- JS 关（`Emulation.setScriptExecutionDisabled`），文档另包一层 CSP（`img-src data:` 等）。除文档本身外的
+  每个请求都被 `Fetch.failRequest` 掐掉，DNS 全部解析失败；图片（配图、二维码、logo）由 hub 先换成
+  `data:` 再交给它——所以它只能拿到 hub 的物料资产，别的什么都拿不到。
+- 尺寸逐像素等于场景尺寸，截图 scale 1；页面预览和下载是同一张 PNG。
+- 网络照 #6042：NetworkPolicy 只放 `app: ccquota-hub` 进 8790，出口全关（`egress: []`）。ACK 的 flannel
+  不执行 NetworkPolicy，所以另有可选 Secret `materials-render`（键 `secret`）：两边都挂上后，hub 带
+  `HMAC-SHA256(secret, "materials-render/v1")` 的 bearer，服务端不对就 401。没有 Secret ⇒ 不验。
+- hub-deploy 不等它的 rollout：它起不来只是物料台退回一期，hub 照常。kind overlay 不部署它。
+- 镜像因 Chromium + 字体变大（几百 MB 量级）。
+
+### 数字只从事实库来
+
+模型写的 HTML 里，价格、数据、链接一律写占位符，hub 渲染前填值（HTML 转义）：
+
+`{{fact:positioning}}` `{{fact:prices.N}}` `{{fact:selling_points.N}}` `{{fact:cases.N}}` `{{fact:url}}`
+`{{brand}}` `{{asset:bg}}`（配图）`{{asset:qr}}`（hub 用 `fact:url` 现做的二维码）
+
+不认识的占位符、以及 HTML 正文里出现但事实库（所选产品 + 品牌）里没有的数字，都由检查报出来。
+
+### 确定性检查与一轮自动修
+
+渲染时量出每个元素和每段文字的真实矩形，按场景的数值查（`materials_render.go` 的 `materialCheck`，不靠
+模型判断）：`overflow` / `clipped` 文字溢出或被裁 · `font_small` 低于场景最小字号（标题 `MinTitle`、正文
+`MinText`）· `safe_margin` 出安全边距 · `overlap_qr` / `overlap_mark` 文字压二维码或 logo · `qr_small` /
+`missing_qr` · `missing_title` · `stray_number` 事实库外的数字 · `unknown_placeholder`。
+
+有问题 ⇒ 把问题清单（带坐标）发回文案模型修**一轮**，再渲染；还有问题就照样出图，问题列在页面上
+（`checks` 字段，JSON）。
+
+### 对话改与版本
+
+一件成品一条线（`thread` = 第一版的 id），每说一句话出新一版（`version` v1、v2…，`parent` 指上一版），
+可以对比、退回。模型先给改动分类（`change`）：
+
+- `text` / `style` / `layout`：只改 HTML，重渲，不调图片模型（实测 22–24 秒，几乎全是文案模型重写整页 HTML 的时间——约 1200 token；订阅上没有更快的 Codex 型号）；
+- `image`：换主体/画面，才调图片模型（`code` 的线因此转成 `mix`）；
+- `size`：换场景尺寸（「同一套改成朋友圈尺寸」），代码自适应，配图沿用；
+- 退回（`revert`）：复制那一版的 HTML 和图，不调任何模型。
+
+历史、用量、每人每日图片额度照旧；**只有真调了图片模型才计额度**：新列 `images`（老行默认 1），
+`MaterialsCounted` 按它求和。用量里没调图片模型的件归到 driver `html`（「代码排版（未调图片模型）」）。
+
+### 接口（二期新增）
+
+- `POST /v1/materials/generate` 多 `mode`（`auto|code|mix|image`，不认识 ⇒ 400 `unknown_mode`）；`from`
+  指向二期的件 ⇒ 用新 `driver` 重画那条线的配图（`no_picture` / `daily_limit`）。
+- `POST /v1/materials/revise` `{id, message, driver?}`（1–500 字）→ 新一版，异步，和 generate 一样轮询。
+  拒绝：`render_off` · `text_off` · `not_found` · `not_revisable`（一期的件）· `not_done` · `busy`（409，
+  这条线上一句还没改完）。
+- `POST /v1/materials/revert` `{id}` → 新一版，同步。
+- `GET /v1/materials/thread/<thread>` → 这条线的全部版本。
+- `GET /v1/materials/<id>/asset?part=bg` → 这一版用的配图。
+- `GET /v1/materials/config` 多 `render`（渲染服务可用）和 `modes`。
+
+### 实测
+
+`tokenledger/hub/api/materials_live_test.go`（build tag `materialslive`，CI 不跑）用 hub 自己的代码、真
+Codex 订阅（经本人的凭据代理）和真 Chromium 跑五个场景 + 两轮对话，把每一版的 PNG、配图和记录写到
+`MATERIALS_LIVE_OUT`。用法见文件头；事实库用一份虚构的，真的那份不进仓库、不进 PR。
+
+### 二期没做（接口已留）
+
+品牌套件、模板库、上传参考图、一套多尺寸、视频。`materialPack.Design`、`materialCopy.Mode`、
+`thread` / `parent` 是它们的落脚点。
 
 ## 不在一期
 
