@@ -102,7 +102,17 @@
 才算数：原默认 `gpt-5.5` 不在目录，回 400 `model_not_found … not supported when using Codex with a ChatGPT account`。
 最后一个 `gpt-6-sol` 是之前的默认，留作兜底。
 
-耗时实测见 PR #<PR>（高推理比之前慢，照实写，不为速度降档）。
+**耗时实测**（2026-12-21，`materials_live_test.go`，真 Codex 订阅 + 真 Chromium，小红书 · 自动 → 代码+图，同一主题，
+再说两句话）。订阅上记 0 美元，token 进 `pool_usage`；「按目录价折算」只是给个量级，不是花出去的钱：
+
+| | 新出一件 | 改字/配色 | 改尺寸 | 三次文案 token（入 / 出） | 按目录价折算 |
+|---|---|---|---|---|---|
+| `gpt-6.3-astra` · `high`（新默认） | 109 s | 109 s | 93 s | 11.4k / 14.0k | ≈ $0.65 |
+| `gpt-6-sol` · `medium`（原默认） | 70 s | 25 s | 25 s | 7.7k / 6.1k | ≈ $0.08 |
+
+改稿从约 25 秒变成约 100 秒：高推理 + Astra 每次重写整页 HTML 时想得更多、写得更长（每轮约 4–5k 输出
+token，其中多半是推理）。这是要最好的模型、最高档的代价，没为速度降档；要快就一条设置
+`fleet.materials.text_effort = medium`（或把 `gpt-6-sol` 排到前面），不用重发。
 
 ## 订阅出图（codex-image）：实测记录
 
