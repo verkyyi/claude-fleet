@@ -22,6 +22,7 @@ const (
 	NativeHandoffPath     = "/v1/fleet/native-handoff"
 	NodeNativeHandoffPath = "/v1/node/native-handoff"
 	nativeSessionPath     = "/v1/fleet/session-cred/native"
+	nativeColdWorker      = "native_cold_worker_id"
 )
 
 type nativeIntent struct {
@@ -62,6 +63,22 @@ func readIntent(w http.ResponseWriter, r *http.Request) (nativeIntent, bool) {
 }
 
 var errNativeScope = errors.New("not an available cold session in the selected scope")
+
+// fleet_control.cold_workers reports a durable identity alongside a human
+// issue or scratch key. Verify both using the fields from the same report.
+func keyedColdCodex(row map[string]any) bool {
+	if row["agent"] != "codex" || row["state"] != "parked" || row["window_id"] != "" ||
+		(row["cold"] != true && row["cold"] != float64(1)) || !fleetid.IsUUID(identityOf(row)) {
+		return false
+	}
+	key, _ := row["key"].(string)
+	tree, _ := row["worktree"].(string)
+	repo, _ := row["repo"].(string)
+	scratch, _ := row["scratch"].(bool)
+	issue, _ := row["issue"].(float64)
+	return key != "" && issue >= 0 && issue == float64(int(issue)) &&
+		key == fleetid.WorkerKey(int(issue), scratch, tree, repo)
+}
 
 func coldIdentity(i nativeIntent, t store.FleetTask, rec store.FleetIDRecord, owner string) bool {
 	if owner == "" || t.Owner != owner || t.Ref != i.Task || t.FID != i.ID || t.AuthorityVersion != store.TaskAuthorityVersion ||
@@ -143,6 +160,9 @@ func (s *Server) nativeSelection(i nativeIntent, owner, device string, now time.
 				continue
 			}
 			w, _ := r["worker_id"].(string)
+			if r["worker_id"] == nil && keyedColdCodex(r) {
+				w, _ = r[nativeColdWorker].(string)
+			}
 			fleet, window, err := fleetid.ParseWorkerID(w)
 			if worker != "" || err != nil || window != i.ID || f.FleetID != fleet || r["state"] != "parked" ||
 				r["agent"] != "codex" || (r["cold"] != float64(1) && r["cold"] != true) ||

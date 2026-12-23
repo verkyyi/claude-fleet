@@ -40,9 +40,13 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 		t.Helper()
 		rows := []map[string]any{}
 		for k := 0; k < n; k++ {
-			rows = append(rows, map[string]any{"worker_id": fleet + "/" + i.ID, "identity": i.ID, "state": state, "agent": "codex", "cold": true, "worktree": "/workspace/project"})
+			// Match fleet_control.cold_workers, including the separate project key.
+			rows = append(rows, map[string]any{"worker_id": fleet + "/" + i.ID, "identity": i.ID, "state": state,
+				"agent": "codex", "cold": true, "window_id": "", "worktree": "/workspace/project",
+				"key": "o-r:issue-7", "issue": 7, "repo": "o/r"})
 		}
 		raw, _ := json.Marshal(rows)
+		raw = consistentWorkers(fleet, raw, h.srv.setting(NativeHandoffKey))
 		if reject, err := st.RecordFleetSnapshot(fl.EndpointID, "mac-d", "frank", machineA, []store.FleetReport{{FleetID: fleet, Name: "fleet", State: "running", WorkersJSON: string(raw)}}, time.Now()); err != nil || len(reject) > 0 {
 			t.Fatalf("observe: %v %v", reject, err)
 		}
@@ -83,6 +87,9 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	node(d, "prepare", 403)
 	h.srv.FleetAdmins = []string{"_fleetadmin"}
 	checkCap("fleet-native-codex/2")
+	// Selecting an ID does not reinterpret an earlier sanitized snapshot.
+	node(d, "probe", 404)
+	observe("parked", 1)
 	node(d, "prepare", 404)
 	if err = h.srv.Vault.Put(store.PoolPrincipal, credvault.Codex, "poolcx", credvault.Secret{RefreshToken: "test-only", AccountID: "example"}); err != nil {
 		t.Fatal(err)

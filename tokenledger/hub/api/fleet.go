@@ -171,6 +171,7 @@ func (s *Server) recordFleets(ep store.Endpoint, hb control.Heartbeat, verify, r
 	// the hub's word.
 	host, user = s.routeSelf(&ep, s.nodeSelfFrom(&ep, host, user))
 	reports := make([]store.FleetReport, 0, len(hb.Fleets))
+	selected := s.setting(NativeHandoffKey)
 	underived := map[string]bool{}
 	for _, f := range hb.Fleets {
 		if !fleetid.IsUUID(f.FleetID) {
@@ -187,7 +188,7 @@ func (s *Server) recordFleets(ep store.Endpoint, hb control.Heartbeat, verify, r
 				continue
 			}
 		}
-		workers := consistentWorkers(f.FleetID, f.Workers)
+		workers := consistentWorkers(f.FleetID, f.Workers, selected)
 		reports = append(reports, store.FleetReport{
 			FleetID: f.FleetID, Name: f.Name, Repo: f.Repo, Checkout: f.Checkout, Agent: f.Agent,
 			Repos: reportedRepos(f.Repos), State: f.State, WorkerCount: f.Count, WorkersJSON: string(workers),
@@ -253,12 +254,14 @@ func reportedRepos(in []string) []string {
 // against the fleet it came with: <fleet UUID>/<key>, key well-formed. A
 // window whose id does not add up keeps its row but loses the id — it is
 // listed, never routable under a borrowed identity.
-func consistentWorkers(fleetID string, raw json.RawMessage) json.RawMessage {
+func consistentWorkers(fleetID string, raw json.RawMessage, selected string) json.RawMessage {
 	var ws []map[string]any
 	if len(raw) == 0 || json.Unmarshal(raw, &ws) != nil {
 		return json.RawMessage("[]")
 	}
 	for _, w := range ws {
+		// Only this ingestion step can retain the original cold worker.
+		delete(w, nativeColdWorker)
 		id, _ := w["worker_id"].(string)
 		key, _ := w["key"].(string)
 		if id == "" {
@@ -271,6 +274,12 @@ func consistentWorkers(fleetID string, raw json.RawMessage) json.RawMessage {
 		byIdent := key == "" && ident != "" && k == ident && fleetid.IsUUID(k)
 		if err != nil || fid != fleetID || (k != key && !byIdent) {
 			w["worker_id"] = nil
+			// A cold park may have a display key and a different identity
+			// address. Preserve the latter separately for the selected task.
+			// It remains unroutable through the Classic worker_id.
+			if k == selected && err == nil && fid == fleetID && k == ident && keyedColdCodex(w) {
+				w[nativeColdWorker] = id
+			}
 		}
 	}
 	out, err := json.Marshal(ws)
@@ -799,7 +808,7 @@ func (s *Server) liveStatus(ctx context.Context, r store.FleetRow) (map[string]a
 		st.Workers = []json.RawMessage{}
 	}
 	raw, _ := json.Marshal(st.Workers)
-	workers := consistentWorkers(r.FleetID, raw)
+	workers := consistentWorkers(r.FleetID, raw, s.setting(NativeHandoffKey))
 	now := time.Now()
 	if err := s.Store.UpdateFleetWorkers(r.FleetID, st.State, len(st.Workers), string(workers), now); err != nil {
 		log.Printf("fleet %s: store live status: %v", r.FleetID, err)
