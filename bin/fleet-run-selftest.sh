@@ -20,6 +20,12 @@
 #   G. scan      a readable pool credential = 1 route (real=1); denied = 0; a
 #                credential-shaped env value counts with no --hashes; `hashes`
 #                prints digests, never a token
+#   H. separated node.env is the store's, not this login's to read (credsep.json):
+#                the proxy's `node-hash` is the signing key — the same assertion,
+#                the same client fleet, the hash in no argv; a readable node.env
+#                never asks the proxy; no answer / not a sha256 → exit 1, nothing
+#                minted, no agent run
+#   I. no token  neither node.env nor credsep.json → the refusal it always was
 set -uo pipefail
 BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -45,6 +51,15 @@ case "$1" in
 esac
 SH
 chmod +x "$SB/fleet-session-cred.sh"
+# the proxy a separated login asks: node-hash answers FAKE_NODE_HASH (empty = it
+# does not answer); every ask is recorded
+cat > "$SB/fleet-cred-proxy.sh" <<'SH'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_PROXY_LOG"
+[ "$1" = node-hash ] && [ -n "${FAKE_NODE_HASH:-}" ] || { echo 'fleet-cred-proxy: node-hash: no answer' >&2; exit 1; }
+printf '%s\n' "$FAKE_NODE_HASH"
+SH
+chmod +x "$SB/fleet-cred-proxy.sh"
 for a in claude codex; do
   cat > "$WORK/path/$a" <<'SH'
 #!/bin/bash
@@ -59,6 +74,7 @@ SH
   chmod +x "$WORK/path/$a"
 done
 export FAKE_LOG="$WORK/log" FAKE_ASSERT="$WORK/assert" FAKE_OUT="$WORK/out" FAKE_DIR="$WORK"
+export FAKE_PROXY_LOG="$WORK/proxy-log"; : > "$FAKE_PROXY_LOG"
 run() { env HOME="$WORK/home" FLEET_CONF_DIR="$WORK/conf" PATH="$WORK/path:/usr/bin:/bin" \
           ANTHROPIC_API_KEY=leftover "$@" "$SB/fleet-run.sh"; }
 
@@ -79,7 +95,8 @@ env HOME="$WORK/home" FLEET_CONF_DIR="$WORK/conf" PATH="$WORK/path:/usr/bin:/bin
   ANTHROPIC_API_KEY=leftover "$SB/fleet-run.sh" claude -p 'say PONG' 2>/dev/null
 [ $? = 7 ] || st_fail "D: the agent's exit status was not kept"; st_count
 grep -q "$TOKEN" "$FAKE_LOG" && st_fail 'C: the node token reached an argv'; st_count
-python3 -I - "$TOKEN" "$(cat "$FAKE_ASSERT")" <<'PY' || st_fail 'C: the assertion does not verify / names the wrong fleet'
+# verify <node token> <assertion> — signed with the token's sha256, in its client fleet
+verify() { python3 -I - "$1" "$2" <<'PY'
 import base64, hashlib, hmac, json, sys, uuid
 tok, a = sys.argv[1], sys.argv[2]
 h = hashlib.sha256(tok.encode()).hexdigest()
@@ -92,7 +109,10 @@ fleet = str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-client:" + h))
 assert c["v"] == 1 and c["fleet_uuid"] == fleet and c["worker_id"] == fleet + "/" + c["fid"], c
 assert 0 < c["exp"] - c["iat"] <= 300, c
 PY
+}
+verify "$TOKEN" "$(cat "$FAKE_ASSERT")" || st_fail 'C: the assertion does not verify / names the wrong fleet'
 st_count
+[ ! -s "$FAKE_PROXY_LOG" ] || st_fail 'C: a readable node.env still asked the proxy for the hash'; st_count
 grep -q '^argv=-p say PONG$' "$FAKE_OUT" || st_fail 'D: args not passed through'; st_count
 grep -q '^base=http://127.0.0.1:4242$' "$FAKE_OUT" || st_fail 'D: ANTHROPIC_BASE_URL'; st_count
 grep -q '^tok=fcp-h1.PASS$' "$FAKE_OUT" || st_fail 'D: CLAUDE_CODE_OAUTH_TOKEN is not the pass'; st_count
@@ -139,5 +159,41 @@ chmod 600 "$CRED"; rm -f "$CRED"
 ARGS=(scan --no-hub)
 out=$(scan LEAK="sk-ant-oat01-$(printf 'B%.0s' $(seq 1 40))")
 printf '%s\n' "$out" | grep -q '^scan: routes-with-credential=1 ' || st_fail "G: env leak not counted: $out"; st_count
+
+# H. separated: node.env is a link into the role account's store, which this
+# login cannot read — the proxy that holds the token hands over its hash alone
+SC="$WORK/sconf"; mkdir -p "$SC"
+printf '{"run": "%s/run"}\n' "$WORK" > "$SC/credsep.json"
+ln -s "$WORK/store/node.env" "$SC/node.env"
+STOKEN="store-token-$$"
+SHASH=$(printf '%s' "$STOKEN" | python3 -I -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')
+srun() { env HOME="$WORK/home" FLEET_CONF_DIR="$SC" PATH="$WORK/path:/usr/bin:/bin" FLEET_CRED_PROXY=1 "$@" "$SB/fleet-run.sh" claude -p hi; }
+: > "$FAKE_LOG"; : > "$FAKE_ASSERT"; rm -f "$FAKE_OUT"
+srun FAKE_NODE_HASH="$SHASH" 2>/dev/null
+[ $? = 7 ] || st_fail 'H: separated — with the hash from the proxy the launch did not proceed'; st_count
+grep -qx 'node-hash' "$FAKE_PROXY_LOG" || st_fail 'H: separated — the proxy was not asked for node-hash'; st_count
+verify "$STOKEN" "$(cat "$FAKE_ASSERT")" || st_fail "H: separated — the assertion is not signed with the proxy's hash / names the wrong fleet"
+st_count
+grep -q "$SHASH" "$FAKE_LOG" && st_fail 'H: the node token hash reached an argv'; st_count
+grep -q '^mint --provider claude --sid c-' "$FAKE_LOG" && grep -q '^revoke --sid c-' "$FAKE_LOG" \
+  || st_fail 'H: separated — no mint / no revoke at exit'; st_count
+grep -q '^tok=fcp-h1.PASS$' "$FAKE_OUT" || st_fail 'H: separated — the agent did not get the pass'; st_count
+# the proxy does not answer, or answers something that is no sha256: refused
+for bad in '' 'not-a-hash' "${SHASH%?}" "${SHASH%?}G"; do
+  : > "$FAKE_LOG"; rm -f "$FAKE_OUT"
+  err=$(srun FAKE_NODE_HASH="$bad" 2>&1 >/dev/null)
+  [ $? = 1 ] && [ ! -s "$FAKE_LOG" ] && [ ! -e "$FAKE_OUT" ] \
+    || st_fail "H: separated, the proxy said [$bad] — must exit 1, mint nothing, run nothing"; st_count
+  case "$err" in *separated*'credential proxy'*) ;; *) st_fail "H: separated, no hash — the refusal does not say so: $err" ;; esac; st_count
+done
+
+# I. no token anywhere: not a node, not separated — the refusal it always was
+mkdir -p "$WORK/nconf"; : > "$FAKE_LOG"; : > "$FAKE_PROXY_LOG"; rm -f "$FAKE_OUT"
+err=$(env HOME="$WORK/home" FLEET_CONF_DIR="$WORK/nconf" PATH="$WORK/path:/usr/bin:/bin" FLEET_CRED_PROXY=1 \
+  FAKE_NODE_HASH="$SHASH" "$SB/fleet-run.sh" claude -p hi 2>&1 >/dev/null)
+[ $? = 1 ] && [ ! -s "$FAKE_LOG" ] && [ ! -e "$FAKE_OUT" ] || st_fail 'I: no node token must exit 1, mint nothing, run nothing'; st_count
+[ "$err" = 'fleet run: this computer has no node token (node.env) — run `fleet login` (or `fleet node join`) first' ] \
+  || st_fail "I: the refusal changed: $err"; st_count
+[ ! -s "$FAKE_PROXY_LOG" ] || st_fail 'I: not separated, yet the proxy was asked for the hash'; st_count
 
 echo "fleet-run selftest: PASS ($CHECKS checks)"
