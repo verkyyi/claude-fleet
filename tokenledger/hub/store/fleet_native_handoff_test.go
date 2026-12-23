@@ -6,6 +6,37 @@ import (
 	"time"
 )
 
+func TestNativeHandoffSelectOnlyOne(t *testing.T) {
+	s := newStore(t)
+	if err := s.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	}
+	first, second := "12345678-4321-4321-8321-123456789012", "12345678-4321-4321-8321-123456789013"
+	if s.SelectNativeHandoff("off", time.Now()) == nil {
+		t.Fatal("only a Fleet ID can be selected")
+	}
+	for _, start := range []string{"", "off"} {
+		if err := s.SetFleetSetting(NativeHandoffKey, start, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		ch := make(chan error, 2)
+		for _, id := range []string{first, second} {
+			go func() { ch <- s.SelectNativeHandoff(id, time.Now()) }()
+		}
+		a, b := <-ch, <-ch
+		if a != nil {
+			a, b = b, a
+		}
+		if a != nil || b != ErrHandoffChanged {
+			t.Fatalf("expected one winner, got %v and %v", a, b)
+		}
+		m, err := s.FleetSettings()
+		if candidate := m[NativeHandoffKey]; err != nil || (candidate != first && candidate != second) {
+			t.Fatalf("selection not visible: %s %v", candidate, err)
+		}
+	}
+}
+
 func TestNativeHandoffSingleOwnerAndRun(t *testing.T) {
 	s := newStore(t)
 	if err := s.EnsureNodes(); err != nil {

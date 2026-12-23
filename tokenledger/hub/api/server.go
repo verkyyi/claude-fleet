@@ -930,6 +930,7 @@ func (s *Server) routes() *routeMux {
 		mux.Handle("/v1/fleet/accounts", s.viewerOnly(s.adminOnly(http.HandlerFunc(s.handleFleetAccounts))))
 		// Per-person node caps (claude-fleet#1410), the operator's.
 		mux.Handle("/v1/fleet/settings", s.viewerOnly(s.adminOnly(s.credGateAuthed(http.HandlerFunc(s.handleFleetSettings)))))
+		mux.Handle(NativeSetupPath, s.viewerOr(s.adminOnly(s.credGateAuthed(http.HandlerFunc(s.handleNativeSetup))), rememberNativeReturn))
 		// The team configuration layer (claude-fleet#1726): read by every
 		// door — a node's token and a client's certificate included — so it
 		// authenticates itself; a PUT is the operator's alone.
@@ -988,7 +989,7 @@ func (s *Server) routes() *routeMux {
 		mux.Handle(FleetStreamPath, s.viewerOnly(http.HandlerFunc(s.handleFleetStream)))
 		// 我的会话, the new console's (claude-fleet#3927): live and ended, the viewer's own.
 		mux.Handle(FleetSessionListPath, s.viewerOnly(http.HandlerFunc(s.handleFleetSessionList)))
-		mux.Handle(NativeHandoffPath, s.viewerOnly(http.HandlerFunc(s.handleNativeHandoff)))
+		mux.Handle(NativeHandoffPath, s.viewerOr(http.HandlerFunc(s.handleNativeHandoff), rememberNativeReturn))
 		// The sidebar's session list (claude-fleet#1475): the same doors,
 		// plus a connection certificate proven by a signed timestamp — so
 		// it authenticates itself, outside the viewer gate, like the routes.

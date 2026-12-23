@@ -17,7 +17,8 @@ import (
 // The original, authenticated Mini can submit an intent. Only the task's
 // signed-in owner can approve it. An inventory observation is not an approval.
 const (
-	NativeHandoffKey      = "fleet.native_handoff_id"
+	NativeHandoffKey      = store.NativeHandoffKey
+	NativeSetupPath       = "/v1/fleet/settings/native-handoff"
 	NativeHandoffPath     = "/v1/fleet/native-handoff"
 	NodeNativeHandoffPath = "/v1/node/native-handoff"
 	nativeSessionPath     = "/v1/fleet/session-cred/native"
