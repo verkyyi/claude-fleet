@@ -1,8 +1,14 @@
-# Native handoff for cold Codex sessions
+# Native handoff for cold sessions
 
 An optional Hub capability lets a person resume a parked Codex task on its original node. The node keeps the existing worktree and native conversation. See [how to review an invitation and return to Classic](CLIENT.md#native-接回冷停放的-codex-会话).
 
-## Rollout and rollback
+## Claude execution approval
+
+The administrator can opt one cold Claude task into `fleet.native_claude_handoff_id`. The original node requests approval at the existing node handoff endpoint. The owner reviews the original project, native ID and device on the Hub. A matching approval is consumed once in a transaction. The node holds the Classic wake lock during execution. Only an explicit exit receipt releases the claimed row, even when the switch is off or the deadline has passed.
+
+The new provider column defaults older records to Codex. The selectors and node operations are independent. The Claude control path never creates a provider login or starts model billing. The node must check its model integration separately. Before rolling back, close admission and confirm handback of all active Claude runs on the new version. Keep the additive column in place.
+
+## Codex rollout and rollback
 
 Use the regular Hub release train. This change adds one table and an index. It leaves the task ledger and existing subscription settings intact. The node launcher and the terminal preview are separate installations. The Hub alone will never start a process.
 

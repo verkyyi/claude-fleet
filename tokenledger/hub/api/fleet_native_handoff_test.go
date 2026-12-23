@@ -46,7 +46,7 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 				"key": "o-r:issue-7", "issue": 7, "repo": "o/r"})
 		}
 		raw, _ := json.Marshal(rows)
-		raw = consistentWorkers(fleet, raw, h.srv.setting(NativeHandoffKey))
+		raw = consistentWorkers(fleet, raw, h.srv.setting(NativeHandoffKey), "off")
 		if reject, err := st.RecordFleetSnapshot(fl.EndpointID, "mac-d", "frank", machineA, []store.FleetReport{{FleetID: fleet, Name: "fleet", State: "running", WorkersJSON: string(raw)}}, time.Now()); err != nil || len(reject) > 0 {
 			t.Fatalf("observe: %v %v", reject, err)
 		}
@@ -134,32 +134,7 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	user(pBob, "review", 404)
 	user(owner, "review", 200)
 	user(owner, "prepare", 400)
-	page := func(who, action string, want int) string {
-		t.Helper()
-		method := "GET"
-		var input io.Reader
-		if action != "" {
-			method = "POST"
-			input = strings.NewReader(url.Values{"action": {action}, "run": {i.Run}}.Encode())
-		}
-		req, _ := http.NewRequest(method, h.http.URL+NativeHandoffPath+"?run="+i.Run, input)
-		if action != "" {
-			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			req.Header.Set("Origin", h.http.URL)
-		}
-		req.AddCookie(personCookie(who, ""))
-		c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, err := c.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		body, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
-			t.Fatalf("page=%d want=%d", resp.StatusCode, want)
-		}
-		return string(body)
-	}
+	page := nativeReviewTestPage(t, h, i)
 	page(pBob, "", 404)
 	page(pBob, "approve", 404)
 	body := page(owner, "", 200)
@@ -290,7 +265,38 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 	start(d, i, 409)
 	node(d, "prepare", 409)
 	i = other
+	page = nativeReviewTestPage(t, h, i)
 	node(d, "prepare", 200)
 	page(owner, "decline", 303)
 	start(d, i, 409)
+}
+
+func nativeReviewTestPage(t *testing.T, h *harness, i nativeIntent) func(string, string, int) string {
+	t.Helper()
+	return func(who, action string, want int) string {
+		t.Helper()
+		method := "GET"
+		var input io.Reader
+		if action != "" {
+			method = "POST"
+			input = strings.NewReader(url.Values{"action": {action}, "run": {i.Run}}.Encode())
+		}
+		req, _ := http.NewRequest(method, h.http.URL+NativeHandoffPath+"?run="+i.Run, input)
+		if action != "" {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			req.Header.Set("Origin", h.http.URL)
+		}
+		req.AddCookie(personCookie(who, ""))
+		c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("page=%d want=%d", resp.StatusCode, want)
+		}
+		return string(body)
+	}
 }

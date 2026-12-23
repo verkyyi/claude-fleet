@@ -40,12 +40,12 @@ var nativeSetupPage = template.Must(template.New("native-setup").Parse(nativePag
 <h1>{{.Title}}</h1>
 <section><b>{{.Task}}</b>　{{.Machine}} · {{.Login}}<br>
 Fleet ID　<code>{{.ID}}</code><br>原生会话　<code>{{.Native}}</code></section>
-{{if .Ready}}<p>当前设置为关闭。只允许上面这条任务申请接回，直到管理员关闭或更改设置。订阅仍由 Hub 分配。</p>
-<p>保存不会启动 Codex 或发送消息。每次接管仍需任务本人确认。</p>
+{{if .Ready}}{{if .Claude}}<p>只允许这条 Claude 任务申请执行权，每次仍需本人确认。不会启动任务、改变 Codex 设置、登录厂商或发消息。</p>{{else}}<p>当前设置为关闭。只允许上面这条任务申请接回，直到管理员关闭或更改设置。订阅仍由 Hub 分配。</p>
+<p>保存不会启动 Codex 或发送消息。每次接管仍需任务本人确认。</p>{{end}}
 <form method="post"><input type="hidden" name="review" value="{{.Review}}">
 <button name="action" value="select">只为 {{.Task}} 开放申请</button></form>
 {{else}}<p>{{.Note}}</p>{{end}}
-<p><a href="/admin/settings/fleet.native_handoff_id">查看接管设置</a></p></main></html>`))
+<p><a href="/admin/settings/{{.Key}}">查看接管设置</a></p></main></html>`))
 
 // Same administrator and policy middleware as the settings console, with a
 // narrower scope. Resolve only the signed-in administrator's own task, never
@@ -80,8 +80,12 @@ func (s *Server) handleNativeSetup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := rec.Natives[len(rec.Natives)-1].Native
-	if !store.IsFleetID(id) || !coldIdentity(nativeIntent{Task: task, ID: t.FID, Native: id}, t, rec, p.Person) {
-		httpError(w, 409, "当前任务不符合 Codex 接管条件，已保留设置。")
+	key, selectTask := NativeHandoffKey, s.Store.SelectNativeHandoff
+	if rec.Agent == "claude" {
+		key, selectTask = NativeClaudeHandoffKey, s.Store.SelectNativeClaudeHandoff
+	}
+	if (rec.Agent != "claude" && rec.Agent != "codex") || !store.IsFleetID(id) || !coldIdentityFor(nativeIntent{Task: task, ID: t.FID, Native: id}, t, rec, p.Person, rec.Agent) {
+		httpError(w, 409, "当前任务不符合原生接管条件，已保留设置。")
 		return
 	}
 	settings, err := s.Store.FleetSettingsNow()
@@ -89,8 +93,8 @@ func (s *Server) handleNativeSetup(w http.ResponseWriter, r *http.Request) {
 		httpError(w, 503, "无法核对接管设置，请稍后重试。")
 		return
 	}
-	current := settings[NativeHandoffKey]
-	review := fmt.Sprintf("%s/%s/%s/%d/%d/%s/%s/%s", task, t.FID, id, t.Generation, rec.Seq, rec.EndpointID, rec.Machine, rec.Login)
+	current := settings[key]
+	review := key + "/" + fmt.Sprintf("%s/%s/%s/%d/%d/%s/%s/%s", task, t.FID, id, t.Generation, rec.Seq, rec.EndpointID, rec.Machine, rec.Login)
 	if r.Method == http.MethodPost {
 		r.Body = http.MaxBytesReader(w, r.Body, 1024)
 		if !sameOrigin(r) || r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" ||
@@ -104,7 +108,7 @@ func (s *Server) handleNativeSetup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		now := time.Now()
-		if err := s.Store.SelectNativeHandoff(t.FID, now); err != nil {
+		if err := selectTask(t.FID, now); err != nil {
 			if errors.Is(err, store.ErrHandoffChanged) {
 				httpError(w, 409, "接管设置已经变化，未覆盖原值。")
 			} else {
@@ -112,7 +116,7 @@ func (s *Server) handleNativeSetup(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		s.settingAudit(actorOf(r), NativeHandoffKey, current, t.FID, now)
+		s.settingAudit(actorOf(r), key, current, t.FID, now)
 		current = t.FID
 	}
 	title, note := "仅开放这条任务的申请？", ""
@@ -124,6 +128,6 @@ func (s *Server) handleNativeSetup(w http.ResponseWriter, r *http.Request) {
 		title, note = "已保留现有设置", "另一条任务已开放申请，未更改任何设置。"
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = nativeSetupPage.Execute(w, map[string]any{"Task": task, "ID": t.FID, "Native": id, "Machine": rec.Machine,
+	_ = nativeSetupPage.Execute(w, map[string]any{"Claude": rec.Agent == "claude", "Key": key, "Task": task, "ID": t.FID, "Native": id, "Machine": rec.Machine,
 		"Login": rec.Login, "Review": review, "Ready": note == "", "Title": title, "Note": note})
 }

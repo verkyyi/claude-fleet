@@ -45,6 +45,7 @@ const EDITABLE: { key: string; type: Type; group: Group }[] = [
   { key: "fleet.auto_assign", type: "hosts", group: "people" },
   { key: "fleet.machine_names", type: "names", group: "people" },
   { key: "fleet.native_handoff_id", type: "handoff", group: "people" },
+  { key: "fleet.native_claude_handoff_id", type: "handoff", group: "people" },
   { key: "fleet.spares", type: "onoff", group: "people" },
   { key: "fleet.spare_max", type: "count", group: "people" },
 ];

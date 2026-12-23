@@ -20,7 +20,7 @@ func TestConsistentWorkersKeylessIdentity(t *testing.T) {
 		{"worker_id": fleet + "/issue-8", "key": "issue-8", "identity": ident, "name": "key form"},
 	})
 	var ws []map[string]any
-	if err := json.Unmarshal(consistentWorkers(fleet, raw, ident), &ws); err != nil {
+	if err := json.Unmarshal(consistentWorkers(fleet, raw, ident, "off"), &ws); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{"guide": fleet + "/" + ident, "borrowed": nil, "other fleet": nil,
@@ -65,7 +65,7 @@ func TestConsistentWorkersColdCodex(t *testing.T) {
 			}
 			raw, _ := json.Marshal([]map[string]any{row})
 			var out []map[string]any
-			if err := json.Unmarshal(consistentWorkers(fleet, raw, tc.selection), &out); err != nil || len(out) != 1 {
+			if err := json.Unmarshal(consistentWorkers(fleet, raw, tc.selection, "off"), &out); err != nil || len(out) != 1 {
 				t.Fatalf("invalid snapshot: %v", err)
 			}
 			got, present := out[0][nativeColdWorker]
