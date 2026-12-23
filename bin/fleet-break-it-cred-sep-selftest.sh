@@ -22,8 +22,12 @@
 #   cred-sep-rejoin-plain      bin/fleet-node-join.sh (separated: the token through credsep setenv),
 #                              bin/fleet-credsep.sh / fleet-credsep.py setenv (issue #2316)
 #   cred-sep-compute-unlinks   bin/fleet-node.sh setenv / envval, bin/fleet-host.sh (issue #2316, #2426)
-#   cred-sep-run-node-env      bin/fleet-run.sh (the worker assertion's key: the proxy's node-hash
-#                              when node.env is the store's) — fleet-run-selftest.sh legs H + I
+#   cred-sep-run-node-env      bin/fleet-run.sh → bin/fleet-run-assert.py (the worker assertion's key:
+#                              the proxy's node-hash when node.env is the store's) —
+#                              fleet-run-selftest.sh legs H + I
+#   cred-pool-run-central      bin/fleet-pool-run.sh → bin/fleet-run-assert.py (a person's own
+#                              `claude` / `codex` at a managed login's shell, routed central: the
+#                              mint gets a worker assertion) — fleet-pool-run-selftest.sh
 #   cred-sep-plain-node-env    bin/fleet-credsep-reconcile.sh, fleet-credsep.py reconcile / check,
 #                              fleet-credsep.sh setenv --check (issue #2649)
 #   cred-sep-stale-agent       bin/fleet-credsep-launch.py (stop_strays / agents),
@@ -993,13 +997,43 @@ drill_cred_gate_counts_unleased() {
 drill_cred_sep_run_node_env() {
   CAP=10; local t0
   t0=$(now)
-  grep -q '"fleet-cred-proxy.sh"), "node-hash"\]' "$BIN/fleet-run.sh" \
-    || { WHY="fleet-run.sh does not ask the proxy for node-hash: a separated login has no key to sign with"; return 1; }
+  grep -q 'python3 -I "$BIN/fleet-run-assert.py"' "$BIN/fleet-run.sh" \
+    && grep -q '"fleet-cred-proxy.sh"), "node-hash"\]' "$BIN/fleet-run-assert.py" \
+    || { WHY="fleet-run.sh (its fleet-run-assert.py) does not ask the proxy for node-hash: a separated login has no key to sign with"; return 1; }
   suite_holds fleet-run-selftest.sh "H: separated — the assertion is not signed with the proxy's hash" \
     'H: separated, the proxy said [$bad] — must exit 1, mint nothing, run nothing' \
     'I: the refusal changed' 'I: not separated, yet the proxy was asked for the hash' || return 1
   SECS=$(since "$t0")
   WHAT="已隔离登录跑 fleet run：读不到 node.env 时向凭据代理要节点令牌的 sha256（node-hash）来签 assertion、算 client fleet，哈希不上 argv；代理不答或答的不是哈希就拒；没隔离也没令牌的电脑报错不变（fleet-run-selftest.sh 的 H、I 段真跑，这里按名守住）"
+}
+
+# ---- cred-pool-run-central (2026-12-23, a managed macOS login routed central): a
+# person's own `claude` typed at the login's shell (shell/fleet-pool.zsh →
+# bin/fleet-pool-run.sh) mints its session credential with no worker assertion —
+# a launcher's session carries one, a shell has none — and the central route
+# borrows its hub pass with one: `fleet-session-cred.sh mint` died «central route:
+# this session has no worker assertion», the runner said 「共享订阅这次没接上」 and
+# the plain program answered "Not logged in". fleet-pool-run-selftest.sh drives
+# the real runner against a mint that plays the central route (it refuses without
+# an assertion, in the real one's words): the assertion bin/fleet-run-assert.py
+# signs — the one bin/fleet-run.sh hands its own mint — verifies with the node
+# token's sha256 or, separated, the proxy's node-hash; it is in no argv, nothing
+# the runner says and not the agent's environment; every pass-through leaves
+# before it is built; no key to sign with is the old road, word for word.
+drill_cred_pool_run_central() {
+  CAP=10; local t0
+  t0=$(now)
+  grep -q 'python3 -I "$BIN/fleet-run-assert.py"' "$BIN/fleet-pool-run.sh" \
+    && grep -q 'export FLEET_WORKER_ASSERT="$wa"' "$BIN/fleet-pool-run.sh" \
+    || { WHY="fleet-pool-run.sh mints with no worker assertion (fleet-run-assert.py not asked, or its answer not handed to the mint): the central route gives a shell no pass"; return 1; }
+  grep -q 'python3 -I "$BIN/fleet-run-assert.py"' "$BIN/fleet-run.sh" \
+    || { WHY="fleet-run.sh signs an assertion of its own again: two copies of the client-fleet assertion to keep alike"; return 1; }
+  suite_holds fleet-pool-run-selftest.sh central-claude-wired central-assert-verifies central-codex-assert-verifies \
+    separated-assert-verifies separated-asks-node-hash 'nowhere central-secret' 'nowhere separated-secret' \
+    passthrough-off-file own-cred-mint-as-before own-assert-kept \
+    'fell_back "separated-no-hash[$bad]"' 'fell_back no-node-token' 'fell_back helper-missing' || return 1
+  SECS=$(since "$t0")
+  WHAT="托管登录的 shell 里敲 claude / codex 走 central 路线：mint 之前由 fleet-run-assert.py（fleet run 用的同一段）签一张 worker assertion，只经环境变量交给 mint，不上 argv、不进 Agent 环境；隔离登录用凭据代理给的 node-hash；直通的几种情况不签；签不出来就和以前一样（fleet-pool-run-selftest.sh 真跑，这里按名守住）"
 }
 
 cred_run_drills "$0"

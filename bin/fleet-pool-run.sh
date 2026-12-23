@@ -9,7 +9,12 @@
 #
 #   1. a sid of its own and `fleet-session-cred.sh mint` for it (the login's
 #      credential proxy; this process is the session's wrapper — it stays alive
-#      while the agent runs, so the proxy keeps the session);
+#      while the agent runs, so the proxy keeps the session). A launcher's
+#      session carries a worker assertion of its own and a shell has none, yet
+#      the central route borrows its hub pass with one: bin/fleet-run-assert.py
+#      (the one `fleet run` signs, in this computer's client fleet) is asked
+#      right before the mint and its answer goes to mint's environment alone
+#      (FLEET_WORKER_ASSERT). No key to sign with ⇒ the mint without one;
 #   2. claude: ANTHROPIC_BASE_URL=127.0.0.1:<port> + CLAUDE_CODE_OAUTH_TOKEN=<the
 #      session credential> + CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 (共同约定 2);
 #      codex: a credential-free CODEX_HOME mirror and the `fleet` model provider,
@@ -79,7 +84,18 @@ sid="pool-$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
 [ "$sid" != pool- ] || sid="pool-$$-$(date +%s)"
 mintargs=(--provider "$tool" --sid "$sid")
 [ "$tool" = codex ] && mintargs+=(--codex-home "${CODEX_HOME:-$HOME/.codex}")
-px=$(FLEET_SESSION_WRAP=$$ bash "$SC" mint "${mintargs[@]}" 2>/dev/null); rc=$?
+# The worker assertion, only now — every pass-through above has left without it.
+# A session's own (FLEET_WORKER_CRED, or an assertion already handed over) is
+# mint's to use as before. It lives in this variable and the mint's environment:
+# never an argv, a file, a log, or the agent's environment.
+wa=''
+if [ -z "${FLEET_WORKER_CRED:-}" ] && [ -z "${FLEET_WORKER_ASSERT:-}" ]; then
+  wa=$(python3 -I "$BIN/fleet-run-assert.py" 2>/dev/null) || wa=''
+  case "$wa" in fwa1.*.*) ;; *) wa='' ;; esac
+fi
+px=$([ -z "$wa" ] || export FLEET_WORKER_ASSERT="$wa"
+     FLEET_SESSION_WRAP=$$ bash "$SC" mint "${mintargs[@]}" 2>/dev/null); rc=$?
+wa=''
 case "$rc" in
   0) ;;
   3|4) plain "$@" ;;

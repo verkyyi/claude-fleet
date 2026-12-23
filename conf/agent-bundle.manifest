@@ -75,5 +75,7 @@ bin/fleet-relay-cred.sh             tool
 # `fleet run claude|codex` mints the hub pass with fleet-session-cred.sh;
 # `fleet cred-scan` counts what a session there can reach
 bin/fleet-run.sh                    tool
+# the worker assertion it signs for that mint (shared with bin/fleet-pool-run.sh)
+bin/fleet-run-assert.py             tool
 bin/fleet-session-cred.sh           tool
 bin/fleet-cred-scan.py              tool

@@ -135,7 +135,10 @@ the hub's credentials.
   never forwards `POST /v1/node/credentials` (in any spelling): a session can
   place and move, it cannot lease the pool (EPIC route ④). fleet-mcp's worker
   assertion asks the proxy for the token's hash (`node-hash`) instead, and so
-  does `fleet run`'s (`bin/fleet-run.sh`, BREAK-IT `cred-sep-run-node-env`).
+  does `bin/fleet-run-assert.py`, which signs the one `fleet run`
+  (`bin/fleet-run.sh`, BREAK-IT `cred-sep-run-node-env`) and a `claude` /
+  `codex` typed at the login's own shell (`bin/fleet-pool-run.sh`, BREAK-IT
+  `cred-pool-run-central`) hand their mint.
   Pod peer links use the same broker at `/hub/v1/node/peer-relay`: after the
   credential and path checks, it forwards an HTTP/1.1 WebSocket upgrade and
   carries the 101 stream in both directions. This stream skips the ordinary

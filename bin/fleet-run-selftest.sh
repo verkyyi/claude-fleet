@@ -1,6 +1,7 @@
 #!/bin/bash
 # fleet-run-selftest.sh — a session on a client-only computer (issue #2136,
-# EPIC #2133 C6): bin/fleet-run.sh with a stub fleet-session-cred.sh and stub
+# EPIC #2133 C6): bin/fleet-run.sh (and bin/fleet-run-assert.py, which signs its
+# worker assertion) with a stub fleet-session-cred.sh and stub
 # agents, and bin/fleet-cred-scan.py in a sandbox HOME. No network, no tmux.
 # The hub's half (fleetid.ClientFleetID, the pass for a client fleet) is pinned
 # by Go: TestClientFleetIDMatchesPython, TestSessionCredClientComputer.
@@ -26,6 +27,9 @@
 #                never asks the proxy; no answer / not a sha256 → exit 1, nothing
 #                minted, no agent run
 #   I. no token  neither node.env nor credsep.json → the refusal it always was
+#   J. helper    bin/fleet-run-assert.py asked directly, as bin/fleet-pool-run.sh
+#                asks it: no --conf reads $FLEET_CONF_DIR; --as names the caller
+#                in the refusal; anything else is usage, exit 2
 set -uo pipefail
 BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -35,6 +39,7 @@ st_sandbox "${TMPB%/}/frun.XXXXXX"
 
 SB="$WORK/bin"; mkdir -p "$SB" "$WORK/path" "$WORK/home" "$WORK/conf"
 ln -s "$BIN/fleet-run.sh" "$SB/fleet-run.sh"
+ln -s "$BIN/fleet-run-assert.py" "$SB/fleet-run-assert.py"
 TOKEN="node-token-$$"
 printf 'CCQUOTA_TOKEN=%s\nCCQUOTA_HUB_URL=http://127.0.0.1:9\n' "$TOKEN" > "$WORK/conf/node.env"
 # the stub: records what mint was handed; FAKE_MINT_RC fails it
@@ -195,5 +200,20 @@ err=$(env HOME="$WORK/home" FLEET_CONF_DIR="$WORK/nconf" PATH="$WORK/path:/usr/b
 [ "$err" = 'fleet run: this computer has no node token (node.env) — run `fleet login` (or `fleet node join`) first' ] \
   || st_fail "I: the refusal changed: $err"; st_count
 [ ! -s "$FAKE_PROXY_LOG" ] || st_fail 'I: not separated, yet the proxy was asked for the hash'; st_count
+
+# J. the helper itself, the way another caller asks it (bin/fleet-pool-run.sh: no
+# --conf, the answer on stdout, nothing else)
+a=$(env HOME="$WORK/home" FLEET_CONF_DIR="$WORK/conf" python3 -I "$SB/fleet-run-assert.py" 2>/dev/null)
+[ $? = 0 ] && verify "$TOKEN" "$a" || st_fail 'J: no --conf — $FLEET_CONF_DIR was not read / the assertion does not verify'; st_count
+[ "$(printf '%s\n' "$a" | wc -l | tr -d ' ')" = 1 ] || st_fail 'J: stdout is not the assertion alone, on one line'; st_count
+a=$(env -u FLEET_CONF_DIR -u XDG_CONFIG_HOME HOME="$WORK/jhome" python3 -I "$SB/fleet-run-assert.py" --conf "$WORK/conf" 2>/dev/null)
+[ $? = 0 ] && verify "$TOKEN" "$a" || st_fail 'J: --conf DIR was not read'; st_count
+err=$(python3 -I "$SB/fleet-run-assert.py" --conf "$WORK/nconf" --as 'fleet pool' 2>&1 >/dev/null)
+[ $? = 1 ] || st_fail 'J: no key to sign with must exit 1'; st_count
+case "$err" in 'fleet pool: this computer has no node token'*) ;; *) st_fail "J: --as does not name the caller in the refusal: $err" ;; esac; st_count
+out=$(python3 -I "$SB/fleet-run-assert.py" --conf "$WORK/nconf" 2>/dev/null)
+[ -z "$out" ] || st_fail 'J: a refusal printed something on stdout'; st_count
+python3 -I "$SB/fleet-run-assert.py" --conf >/dev/null 2>&1; [ $? = 2 ] || st_fail 'J: --conf with no DIR should exit 2'; st_count
+python3 -I "$SB/fleet-run-assert.py" --token x >/dev/null 2>&1; [ $? = 2 ] || st_fail 'J: an unknown option should exit 2'; st_count
 
 echo "fleet-run selftest: PASS ($CHECKS checks)"
