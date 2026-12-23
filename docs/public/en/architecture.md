@@ -50,6 +50,8 @@ New Classic macOS session servers require the account’s graphical login domain
 
 An optional Native handoff lets the owner of a cold-parked Codex task approve one launch on the original node. A compatible node launcher uses the original thread and project directory without tmux. The hub checks ownership and device assignment and applies its existing subscription policy. Handoff is off by default.
 
+Claude execution approval has its own opt-in setting. The Hub ties a single execution to the original owner, node, project and native ID. The original node must acknowledge exit. Model access and billing remain separate.
+
 The shared task runner is enabled per account. Web and MCP clients select a profile version for immediate and scheduled runs. Follow-ups keep that version. Each turn uses a temporary directory and the member’s own model allowance. Personal schedules still run on the assigned node.
 
 The hub stores encrypted connections per member. It checks the task, turn and approved tools before calling remote MCP services. Providers receive tool arguments and the runner receives results. A member can activate a personal LivePage space or authorize an existing account.

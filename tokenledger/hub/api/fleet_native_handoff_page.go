@@ -19,15 +19,18 @@ section{border-block:1px solid #858c9b66;margin-block:2em;padding-block:1em}
 code{font-size:.9em;overflow-wrap:anywhere}button{font:inherit;border:0;border-radius:.65em;cursor:pointer;padding:.65em 1.1em;margin-right:.6em}
 button[value=approve],button[value=select]{background:#14674d;color:white}
 button:focus-visible{outline-offset:4px}p{margin:1em 0}b{font-weight:600}
-</style><main><small>FLEET NATIVE　/　CODEX</small>`
+</style><main><small>FLEET NATIVE　/　{{if .Claude}}CLAUDE{{else}}CODEX{{end}}</small>`
 
 var nativePage = template.Must(template.New("native").Parse(nativePageHead + `
 <h1>{{.Title}}</h1>
 <section><b>{{.Task}}</b>　{{.Machine}} · {{.Login}}<br>
 工作目录　<code>{{.Workspace}}</code><br>
 原生会话　<code>{{.Native}}</code><br>交接编号　<code>{{.Run}}</code></section>
-{{if .Pending}}<p>允许这台设备在原项目接回此会话一次。Hub 会按现有订阅策略分配账号。接管期间，Classic 暂停唤醒这条任务。</p>
-<p>确认后请在两分钟内回到终端启动。本次执行授权最长 {{.Hours}} 小时，提前退出时撤销，不自动续期。你仍需亲自发送首条消息，并在 Codex 里决定是否批准操作。</p>
+{{if .Pending}}{{if .Claude}}
+<p>仅允许原设备在上方目录为这条 Claude 会话取得一次执行权。确认后两分钟内有效，执行最长 {{.Hours}} 小时。停止后交还，不能重复启动。</p>
+<p>这次确认不登录厂商、不分配新的订阅、不授权按量计费。执行权与模型可用性分别核验，工具审批仍由本人决定。</p>
+{{else}}<p>允许这台设备在原项目接回此会话一次。Hub 会按现有订阅策略分配账号。接管期间，Classic 暂停唤醒这条任务。</p>
+<p>确认后请在两分钟内回到终端启动。本次执行授权最长 {{.Hours}} 小时，提前退出时撤销，不自动续期。你仍需亲自发送首条消息，并在 Codex 里决定是否批准操作。</p>{{end}}
 <form method="post"><input type="hidden" name="run" value="{{.Run}}">
 <button name="action" value="decline">拒绝</button><button name="action" value="approve">确认本次接管</button></form>
 {{else}}<p>{{.Note}}</p>{{end}}
@@ -56,7 +59,7 @@ func (s *Server) handoffPage(w http.ResponseWriter, r *http.Request, p fleetPrin
 	}
 	now := time.Now()
 	i := nativeIntent{Task: a.Task, ID: id, Native: a.Native, Run: a.Run}
-	current, rec, err := s.nativeSelection(i, p.Person, a.Endpoint, now)
+	current, rec, err := s.selectedNative(i, p.Person, a.Endpoint, now, a.Provider)
 	if err != nil || !p.sees(rec.Machine, rec.Login) || current != a {
 		httpError(w, 409, "task or device changed")
 		return
@@ -95,5 +98,5 @@ func (s *Server) handoffPage(w http.ResponseWriter, r *http.Request, p fleetPrin
 		note = "请在确认后的两分钟内回到原终端启动。尚未发送消息。"
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = nativePage.Execute(w, map[string]any{"Task": a.Task, "Machine": rec.Machine, "Login": rec.Login, "Native": a.Native, "Workspace": a.Workspace, "Run": a.Run, "Pending": state == "requested", "Title": title, "Note": note, "Hours": SessionCredTTL.Hours()})
+	_ = nativePage.Execute(w, map[string]any{"Claude": a.Provider == "claude", "Task": a.Task, "Machine": rec.Machine, "Login": rec.Login, "Native": a.Native, "Workspace": a.Workspace, "Run": a.Run, "Pending": state == "requested", "Title": title, "Note": note, "Hours": SessionCredTTL.Hours()})
 }

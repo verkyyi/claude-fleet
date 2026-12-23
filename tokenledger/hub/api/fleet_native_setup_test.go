@@ -53,6 +53,10 @@ func TestNativeReturnAfterSignIn(t *testing.T) {
 // Continue through the real device and owner review gates in the calling
 // test. Saving the setting cannot replace either of those steps.
 func exerciseNativeSetup(t *testing.T, h *harness, owner string, i nativeIntent) {
+	exerciseProviderSetup(t, h, owner, i, NativeHandoffKey)
+}
+
+func exerciseProviderSetup(t *testing.T, h *harness, owner string, i nativeIntent, setting string) {
 	t.Helper()
 	old := h.srv.Admins
 	defer func() { h.srv.Admins = old }()
@@ -88,6 +92,9 @@ func exerciseNativeSetup(t *testing.T, h *harness, owner string, i nativeIntent)
 	h.srv.Admins = []string{owner, pBob}
 	page(pBob, "", "", 404)
 	doc := page(owner, "", "", 200)
+	if setting == NativeClaudeHandoffKey && (!strings.Contains(doc, "CLAUDE") || strings.Contains(doc, "CODEX")) {
+		t.Fatal("wrong provider on admin page")
+	}
 	_, after, ok := strings.Cut(doc, `name="review" value="`)
 	review, _, _ := strings.Cut(after, `"`)
 	if !ok || review == "" || !strings.Contains(doc, i.ID) || !strings.Contains(doc, "mac-d") || !strings.Contains(doc, i.Native) {
@@ -100,27 +107,27 @@ func exerciseNativeSetup(t *testing.T, h *harness, owner string, i nativeIntent)
 	h.srv.Admins = nil
 	page(owner, body, h.http.URL, 403)
 	h.srv.Admins = []string{owner}
-	if h.srv.setting(NativeHandoffKey) != "off" {
+	if h.srv.setting(setting) != "off" {
 		t.Fatal("read, stale form or missing role changed admission")
 	}
 	const other = "12345678-4321-4321-8321-123456789012"
 	st := h.srv.Store
-	if err := st.SetFleetSetting(NativeHandoffKey, other, time.Now()); err != nil {
+	if err := st.SetFleetSetting(setting, other, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	page(owner, body, h.http.URL, 409)
-	if html := page(owner, "", "", 200); strings.Contains(html, "<form") || strings.Contains(html, other) || h.srv.setting(NativeHandoffKey) != other {
+	if html := page(owner, "", "", 200); strings.Contains(html, "<form") || strings.Contains(html, other) || h.srv.setting(setting) != other {
 		t.Fatal("another rollout must be preserved")
 	}
-	if err := st.SetFleetSetting(NativeHandoffKey, "off", time.Now()); err != nil {
+	if err := st.SetFleetSetting(setting, "off", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	saved := page(owner, body, h.http.URL, 200)
-	if !strings.Contains(saved, "已开放接管申请") || strings.Contains(saved, "<form") || h.srv.setting(NativeHandoffKey) != i.ID {
+	if !strings.Contains(saved, "已开放接管申请") || strings.Contains(saved, "<form") || h.srv.setting(setting) != i.ID {
 		t.Fatal("selection did not stick")
 	}
 	page(owner, body, h.http.URL, 409)
-	if ok, err := st.HubAuditTargetHas("setting", NativeHandoffKey); !ok || err != nil {
+	if ok, err := st.HubAuditTargetHas("setting", setting); !ok || err != nil {
 		t.Fatal("missing administrator audit")
 	}
 }

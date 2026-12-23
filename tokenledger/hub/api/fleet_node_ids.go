@@ -73,7 +73,15 @@ func (s *Server) handleNodeIDs(w http.ResponseWriter, r *http.Request) {
 				caps["native_handoff"] = "fleet-native-codex/2"
 			}
 		}
+		if selected := s.setting(NativeClaudeHandoffKey); store.IsFleetID(selected) && s.passesOn() {
+			if rec, err := s.Store.FleetIDOf(owner, selected); err == nil && rec.EndpointID == ep.ID && rec.Owner == owner && rec.Agent == "claude" && rec.ClosedAt == 0 {
+				caps["native_claude_check"] = map[string]string{"id": selected, "protocol": claudeCheckVersion}
+				caps["native_claude_execution"] = claudeExecutionVersion
+			}
+		}
 		writeJSON(w, http.StatusOK, caps)
+	case strings.HasSuffix(ref, "/native-claude") && r.Method == http.MethodGet:
+		s.checkNativeClaude(w, ep, owner, strings.TrimSuffix(ref, "/native-claude"))
 	case ref == "live" && r.Method == http.MethodPost:
 		s.nodeIDsLive(w, r, ep, owner)
 	case ref == "" && r.Method == http.MethodPost:

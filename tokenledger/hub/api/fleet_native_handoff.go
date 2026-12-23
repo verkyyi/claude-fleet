@@ -55,7 +55,8 @@ func readIntent(w http.ResponseWriter, r *http.Request) (nativeIntent, bool) {
 	reader.DisallowUnknownFields()
 	if err := reader.Decode(&i); err != nil || reader.Decode(&struct{}{}) != io.EOF || !store.IsFleetID(i.ID) ||
 		!store.IsFleetID(i.Native) || !store.IsFleetID(i.Run) || i.Task != store.TaskRef(store.ParseTaskRef(i.Task)) || store.ParseTaskRef(i.Task) <= 0 ||
-		(i.Workspace != "" && r.URL.Path != nativeSessionPath) {
+		(i.Workspace != "" && r.URL.Path != nativeSessionPath &&
+			!(r.URL.Path == NodeNativeHandoffPath && (i.Action == "claude-claim" || i.Action == "claude-prepare"))) {
 		httpError(w, 400, "invalid native handoff")
 		return i, false
 	}
@@ -66,8 +67,8 @@ var errNativeScope = errors.New("not an available cold session in the selected s
 
 // fleet_control.cold_workers reports a durable identity alongside a human
 // issue or scratch key. Verify both using the fields from the same report.
-func keyedColdCodex(row map[string]any) bool {
-	if row["agent"] != "codex" || row["state"] != "parked" || row["window_id"] != "" ||
+func keyedColdWorker(row map[string]any, provider string) bool {
+	if row["agent"] != provider || row["state"] != "parked" || row["window_id"] != "" ||
 		(row["cold"] != true && row["cold"] != float64(1)) || !fleetid.IsUUID(identityOf(row)) {
 		return false
 	}
@@ -81,23 +82,39 @@ func keyedColdCodex(row map[string]any) bool {
 }
 
 func coldIdentity(i nativeIntent, t store.FleetTask, rec store.FleetIDRecord, owner string) bool {
+	return coldIdentityFor(i, t, rec, owner, credgate.Codex)
+}
+
+func coldIdentityFor(i nativeIntent, t store.FleetTask, rec store.FleetIDRecord, owner, provider string) bool {
 	if owner == "" || t.Owner != owner || t.Ref != i.Task || t.FID != i.ID || t.AuthorityVersion != store.TaskAuthorityVersion ||
-		t.AttemptID == "" || t.Generation < 1 || t.Agent != "codex" || t.ResolvedAgent != "codex" || t.State != "accepted" ||
+		t.AttemptID == "" || t.Generation < 1 || t.Agent != provider || t.ResolvedAgent != provider || t.State != "accepted" ||
 		t.WorkerID != "" || t.OperationID != "" || t.ExecutionEndpoint != "" || t.ExecutionOwner != "" ||
 		t.CancelRequest != "" || t.Outcome != "" || t.LeaseRef != "" || rec.Task != t.Ref ||
 		rec.ID != i.ID || rec.Owner != owner || rec.EndpointID == "" || rec.ClosedAt != 0 || rec.Seq <= 0 ||
-		rec.Machine == "" || rec.Login == "" || rec.Agent != "codex" || len(rec.Natives) == 0 {
+		rec.Machine == "" || rec.Login == "" || rec.Agent != provider || len(rec.Natives) == 0 {
 		return false
 	}
 	last := rec.Natives[len(rec.Natives)-1]
-	return last.Native == i.Native && last.Agent == "codex" && last.Conflict == ""
+	return last.Native == i.Native && last.Agent == provider && last.Conflict == ""
 }
 
 func (s *Server) nativeSelection(i nativeIntent, owner, device string, now time.Time) (store.NativeHandoff, store.FleetIDRecord, error) {
+	return s.selectedNative(i, owner, device, now, credgate.Codex)
+}
+
+// The provider is fixed by the operation or the stored review. A terminal
+// cannot switch an approval to a different provider or task generation.
+func (s *Server) selectedNative(i nativeIntent, owner, device string, now time.Time, provider string) (store.NativeHandoff, store.FleetIDRecord, error) {
 	var a store.NativeHandoff
 	var rec store.FleetIDRecord
 	refuse := func() (store.NativeHandoff, store.FleetIDRecord, error) { return a, rec, errNativeScope }
-	if s.setting(NativeHandoffKey) != i.ID || !s.passesOn() || !isPerson(owner) {
+	selector := NativeHandoffKey
+	if provider == credgate.Claude {
+		selector = NativeClaudeHandoffKey
+	} else if provider != credgate.Codex {
+		return refuse()
+	}
+	if s.setting(selector) != i.ID || !s.passesOn() || !isPerson(owner) {
 		return refuse()
 	}
 	person, err := s.Store.HubUserByPrincipal(owner)
@@ -109,7 +126,7 @@ func (s *Server) nativeSelection(i nativeIntent, owner, device string, now time.
 		return refuse()
 	}
 	rec, err = s.Store.FleetIDOf(owner, i.ID)
-	if err != nil || !coldIdentity(i, t, rec, owner) || (device != "" && rec.EndpointID != device) {
+	if err != nil || !coldIdentityFor(i, t, rec, owner, provider) || (device != "" && rec.EndpointID != device) {
 		return refuse()
 	}
 	ep, err := s.Store.EndpointByID(rec.EndpointID)
@@ -124,24 +141,34 @@ func (s *Server) nativeSelection(i nativeIntent, owner, device string, now time.
 	if err != nil || who != owner {
 		return refuse()
 	}
-	ok, _, n := s.cred().Preflight(credgate.Claims{Sub: owner, Machine: rec.Machine, Endpoint: rec.EndpointID}, "codex")
+	ok, _, n := s.cred().Preflight(credgate.Claims{Sub: owner, Machine: rec.Machine, Endpoint: rec.EndpointID}, provider)
 	if ok != "ok" || n < 1 {
 		return refuse()
 	}
-	sources, err := s.cred().Sources(owner, rec.EndpointID, credgate.Codex)
+	sources, err := s.cred().Sources(owner, rec.EndpointID, provider)
 	if err != nil || len(sources) == 0 {
 		return refuse()
 	}
 	for _, c := range sources {
-		if c.Provider != credgate.Codex || c.Source() == store.SourceAPI {
+		if c.Provider != provider || c.Source() == store.SourceAPI {
 			return refuse()
 		}
 	}
+	worker, workspace, err := s.coldWorker(rec, now)
+	if err != nil {
+		return refuse()
+	}
+	a = store.NativeHandoff{Provider: provider, Owner: owner, Task: i.Task, Endpoint: rec.EndpointID, Worker: worker, Native: i.Native,
+		Seq: rec.Seq, Attempt: t.AttemptID, Generation: t.Generation, Run: i.Run, Workspace: workspace}
+	return a, rec, nil
+}
+
+func (s *Server) coldWorker(rec store.FleetIDRecord, now time.Time) (string, string, error) {
 	// The registration, full worker, observed cold state and endpoint must all
 	// coincide. An ID mirror alone is only a way to find this task.
 	all, err := s.Store.FleetsOnEndpoint(rec.EndpointID)
 	if err != nil {
-		return refuse()
+		return "", "", errNativeScope
 	}
 	var worker, workspace string
 	for _, f := range all {
@@ -153,40 +180,38 @@ func (s *Server) nativeSelection(i nativeIntent, owner, device string, now time.
 		}
 		var rows []map[string]any
 		if json.Unmarshal([]byte(f.WorkersJSON), &rows) != nil {
-			return refuse()
+			return "", "", errNativeScope
 		}
 		for _, r := range rows {
-			if identityOf(r) != i.ID {
+			if identityOf(r) != rec.ID {
 				continue
 			}
 			w, _ := r["worker_id"].(string)
-			if r["worker_id"] == nil && keyedColdCodex(r) {
+			if r["worker_id"] == nil && keyedColdWorker(r, rec.Agent) {
 				w, _ = r[nativeColdWorker].(string)
 			}
 			fleet, window, err := fleetid.ParseWorkerID(w)
-			if worker != "" || err != nil || window != i.ID || f.FleetID != fleet || r["state"] != "parked" ||
-				r["agent"] != "codex" || (r["cold"] != float64(1) && r["cold"] != true) ||
+			if worker != "" || err != nil || window != rec.ID || f.FleetID != fleet || r["state"] != "parked" ||
+				r["agent"] != rec.Agent || (r["cold"] != float64(1) && r["cold"] != true) ||
 				f.State != "running" || now.Sub(f.ObservedAt) > 2*time.Minute || now.Before(f.ObservedAt) {
-				return refuse()
+				return "", "", errNativeScope
 			}
 			switch r["needs"] {
 			case nil, false, "", float64(0):
 			default:
-				return refuse()
+				return "", "", errNativeScope
 			}
 			worker = w
 			workspace, _ = r["worktree"].(string)
 			if !path.IsAbs(workspace) || path.Clean(workspace) != workspace || workspace == "/" || strings.ContainsAny(workspace, "\r\n\x00") {
-				return refuse()
+				return "", "", errNativeScope
 			}
 		}
 	}
 	if worker == "" {
-		return refuse()
+		return "", "", errNativeScope
 	}
-	a = store.NativeHandoff{Owner: owner, Task: i.Task, Endpoint: rec.EndpointID, Worker: worker, Native: i.Native,
-		Seq: rec.Seq, Attempt: t.AttemptID, Generation: t.Generation, Run: i.Run, Workspace: workspace}
-	return a, rec, nil
+	return worker, workspace, nil
 }
 
 func (s *Server) handleNativeHandoff(w http.ResponseWriter, r *http.Request) {
@@ -234,12 +259,16 @@ func (s *Server) handleNodeNativeHandoff(w http.ResponseWriter, r *http.Request)
 		httpError(w, 403, "active personal device required")
 		return
 	}
+	if strings.HasPrefix(i.Action, "claude-") {
+		s.claudeExecution(w, i, ep, host, user, owner, now)
+		return
+	}
 	// Admission can close while the original process is draining. Receiving
 	// the exact exit receipt grants no permission to launch or renew it.
 	if i.Action == "release" || i.Action == "status" || i.Action == "usage" {
 		a, err := s.Store.NativeHandoffForOwner(owner, i.Run)
 		_, id, parseErr := fleetid.ParseWorkerID(a.Worker)
-		if err != nil || parseErr != nil || id != i.ID || a.Endpoint != ep.ID || a.Task != i.Task || a.Native != i.Native {
+		if err != nil || a.Provider != credgate.Codex || parseErr != nil || id != i.ID || a.Endpoint != ep.ID || a.Task != i.Task || a.Native != i.Native {
 			httpError(w, 404, "no handoff for this machine")
 			return
 		}
@@ -341,9 +370,12 @@ func (s *Server) handoffResult(w http.ResponseWriter, a store.NativeHandoff, r s
 		httpError(w, 404, "no matching handoff")
 		return
 	}
+	if state == "claimed" && a.Provider == credgate.Claude && now.Unix() >= expires {
+		state = "expired"
+	}
 	if (state == "approved" || state == "requested") && now.Unix() >= expires {
 		state = "expired"
 	}
 	writeJSON(w, 200, map[string]any{"state": state, "until": expires, "task": a.Task, "node": r.Machine,
-		"provider": "codex", "id": r.ID, "native": a.Native, "run": a.Run})
+		"provider": a.Provider, "id": r.ID, "native": a.Native, "run": a.Run})
 }

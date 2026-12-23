@@ -43,7 +43,7 @@ func TestNativeHandoffSingleOwnerAndRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1800000000, 0)
-	a := NativeHandoff{Owner: "person", Endpoint: "assigned-node", Task: "T1", Attempt: "a", Generation: 1,
+	a := NativeHandoff{Provider: "codex", Owner: "person", Endpoint: "assigned-node", Task: "T1", Attempt: "a", Generation: 1,
 		Worker: "w", Workspace: "/workspace/project", Native: "12345678-4321-4321-8321-123456789012", Run: "12345678-4321-4321-8321-123456789013", Seq: 2}
 	if err := s.RequestNativeHandoff(a, now); err != nil {
 		t.Fatal(err)
@@ -52,7 +52,7 @@ func TestNativeHandoffSingleOwnerAndRun(t *testing.T) {
 		t.Fatal("no approval")
 	}
 	for _, change := range []func(*NativeHandoff){
-		func(b *NativeHandoff) { b.Owner = "x" }, func(b *NativeHandoff) { b.Native = b.Run },
+		func(b *NativeHandoff) { b.Provider = "claude" }, func(b *NativeHandoff) { b.Owner = "x" }, func(b *NativeHandoff) { b.Native = b.Run },
 		func(b *NativeHandoff) { b.Run = b.Native }, func(b *NativeHandoff) { b.Generation++ }, func(b *NativeHandoff) { b.Seq++ },
 		func(b *NativeHandoff) { b.Workspace = "/other" }, func(b *NativeHandoff) { b.Worker = "x" }, func(b *NativeHandoff) { b.Attempt = "x" }, func(b *NativeHandoff) { b.Endpoint = "x" },
 	} {
@@ -134,5 +134,56 @@ func TestNativeHandoffSingleOwnerAndRun(t *testing.T) {
 	}
 	if state, _, err := s.NativeHandoffState(other); err != nil || state != "requested" {
 		t.Fatalf("%q: %v", state, err)
+	}
+}
+
+func TestNativeClaudeClaimOneOwnerAndRelease(t *testing.T) {
+	st := newStore(t)
+	if err := st.EnsureNodes(); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1800000000, 0)
+	fid := "12345678-4321-4321-8321-123456789001"
+	a := NativeHandoff{Provider: "claude", Owner: "person", Endpoint: "mini", Task: "T1", Attempt: "a", Generation: 1, Seq: 2,
+		Worker: "fleet/" + fid, Workspace: "/project", Native: "12345678-4321-4321-8321-123456789012", Run: "12345678-4321-4321-8321-123456789013"}
+	if err := st.SelectNativeClaudeHandoff(fid, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RequestNativeHandoff(a, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AdvanceNativeHandoff(a, "approved", now); err != nil {
+		t.Fatal(err)
+	}
+	if st.AdvanceNativeHandoff(a, "admitting", now) == nil {
+		t.Fatal("crossed into Codex")
+	}
+	until := now.Add(time.Hour)
+	b := a
+	b.Generation++
+	if st.ClaimClaudeExecution(b, now, until) == nil || st.ClaimClaudeExecution(a, now.Add(3*time.Minute), until) == nil || st.ClaimClaudeExecution(a, now, now.Add(5*time.Hour)) == nil {
+		t.Fatal("accepted stale or unbounded request")
+	}
+	ch := make(chan error, 2)
+	for n := 0; n < 2; n++ {
+		go func() { ch <- st.ClaimClaudeExecution(a, now, until) }()
+	}
+	first, second := <-ch, <-ch
+	if (first == nil) == (second == nil) {
+		t.Fatalf("expected one winner, got %v %v", first, second)
+	}
+	b = a
+	b.Run = "12345678-4321-4321-8321-123456789014"
+	if st.RequestNativeHandoff(b, until.Add(time.Minute)) == nil {
+		t.Fatal("expiry incorrectly implies exit")
+	}
+	if st.EndClaudeExecution(b, until) == nil || st.AdvanceNativeHandoff(a, "released", until) == nil {
+		t.Fatal("wrong release")
+	}
+	if err := st.EndClaudeExecution(a, until); err != nil {
+		t.Fatal(err)
+	}
+	if st.EndClaudeExecution(a, until) == nil || st.ClaimClaudeExecution(a, now, until) == nil {
+		t.Fatal("spent review reusable")
 	}
 }

@@ -15,6 +15,7 @@ const settings: HubSetting[] = [
   { key: "fleet.machine_names", value: "mac-mini.local=mac-mini, mac-studio.local=mac-studio", source: "set" },
   { key: "fleet.spare_max", value: "2", source: "default" },
   { key: "fleet.native_handoff_id", value: "off", source: "default" },
+  { key: "fleet.native_claude_handoff_id", value: "off", source: "default" },
   { key: "fleet.spares", value: "on", source: "set" },
   { key: "hub.public_meter", value: "on", source: "set" },
   { key: "pool.skip_pct", value: "90", source: "set" },
