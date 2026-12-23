@@ -6,7 +6,9 @@ An optional Hub capability lets a person resume a parked Codex task on its origi
 
 Use the regular Hub release train. This change adds one table and an index. It leaves the task ledger and existing subscription settings intact. The node launcher and the terminal preview are separate installations. The Hub alone will never start a process.
 
-In the admin console, open **Settings → Native Codex handoff** (`/admin/settings/fleet.native_handoff_id`). The field appears only when the Hub supports it. Paste the original Fleet UUID and select **Save**. To close admission, choose **Off** and **Save**. The normal admin controls and audit apply to both changes.
+An administrator who owns the task can follow the client's link to `/v1/fleet/settings/native-handoff?task=T123` using the actual task reference. The Hub returns to that task after browser sign-in. Review the machine, login and original session before selecting the task. The page looks up the original Fleet ID. The save action checks the current role and task again and cannot replace another selection. The browser never passes its login to the terminal. Visiting the page does not change the setting. Saving it does not approve or start a run.
+
+An independent administrator can still open **Settings → Native Codex handoff** (`/admin/settings/fleet.native_handoff_id`) in the console. The field appears only when the Hub supports it. Check that it is off, paste the original Fleet UUID and select **Save**. To close admission, choose **Off** and **Save**. The normal admin controls and audit apply to both changes.
 
 1. Check the Hub release, the original node's assigned owner, a fresh cold-park record, a single unambiguous native ID and the installed launcher's protocol. Select an inactive task with no pending work. Keep other nodes and active sessions running.
 2. Read `fleet hub get fleet.native_handoff_id`. The default is `off`. Keep any existing rollout intact. An administrator can enable one original task with `fleet hub set fleet.native_handoff_id <fleet-id>`. The setting accepts a Fleet UUID or `off`. It does not accept a worker nickname, account or wildcard.

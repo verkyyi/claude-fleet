@@ -253,6 +253,7 @@ var routeAccess = map[string]string{
 	// 我的会话 (claude-fleet#3927): live and ended, cut to their own.
 	FleetSessionListPath: accessUser,
 	NativeHandoffPath:    accessUser,
+	NativeSetupPath:      accessAdmin,
 	"/v1/fleet/me":       accessUser, "/v1/fleet/": accessUser,
 	// 任务 (claude-fleet#3325): the viewer's own records.
 	"/v1/fleet/tasks": accessUser, "/v1/fleet/tasks/": accessUser,

@@ -318,7 +318,7 @@ func entryReturnTo(w http.ResponseWriter, r *http.Request) string {
 	case EntryPagePath, EntryConnPath, ChatPagePath, TryPagePath:
 		return c.Value
 	}
-	if adminRequestPageRe.MatchString(c.Value) || appReturnOK(c.Value) {
+	if adminRequestPageRe.MatchString(c.Value) || nativeReturnOK(c.Value) || appReturnOK(c.Value) {
 		return c.Value
 	}
 	return ""

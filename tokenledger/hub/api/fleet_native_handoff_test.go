@@ -77,9 +77,7 @@ func TestNativeHandoffOwnerDeviceAndPool(t *testing.T) {
 		}
 	}
 	checkCap(nil)
-	if err = st.SetFleetSetting(NativeHandoffKey, i.ID, now); err != nil {
-		t.Fatal(err)
-	}
+	exerciseNativeSetup(t, h, owner, i)
 	// A global operator login is not an alias for the personal ID ledger.
 	checkCap(nil)
 	node(d, "prepare", 403)

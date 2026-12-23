@@ -9,7 +9,7 @@ import (
 	"github.com/verkyyi/claude-fleet/tokenledger/shared/fleetid"
 )
 
-var nativePage = template.Must(template.New("native").Parse(`<!doctype html>
+const nativePageHead = `<!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Task}} · Fleet Native</title><style>
 :root{color-scheme:light dark;font:16px/1.65 system-ui,-apple-system,sans-serif}
@@ -17,9 +17,11 @@ body{margin:0}main{max-width:35rem;padding:5vh 6vw;margin:auto}
 small{letter-spacing:.08em;opacity:.75}h1{font-size:1.55rem;font-weight:600;line-height:1.4}
 section{border-block:1px solid #858c9b66;margin-block:2em;padding-block:1em}
 code{font-size:.9em;overflow-wrap:anywhere}button{font:inherit;border:0;border-radius:.65em;cursor:pointer;padding:.65em 1.1em;margin-right:.6em}
-button[value=approve]{background:#14674d;color:white}
+button[value=approve],button[value=select]{background:#14674d;color:white}
 button:focus-visible{outline-offset:4px}p{margin:1em 0}b{font-weight:600}
-</style><main><small>FLEET NATIVE　/　CODEX</small>
+</style><main><small>FLEET NATIVE　/　CODEX</small>`
+
+var nativePage = template.Must(template.New("native").Parse(nativePageHead + `
 <h1>{{.Title}}</h1>
 <section><b>{{.Task}}</b>　{{.Machine}} · {{.Login}}<br>
 工作目录　<code>{{.Workspace}}</code><br>
@@ -31,12 +33,16 @@ button:focus-visible{outline-offset:4px}p{margin:1em 0}b{font-weight:600}
 {{else}}<p>{{.Note}}</p>{{end}}
 </main></html>`))
 
-// The UI never posts a subscription, worker, login or arbitrary native ID.
-// Loading or refreshing the page cannot start or approve anything.
-func (s *Server) handoffPage(w http.ResponseWriter, r *http.Request, p fleetPrincipal) {
+func nativePageHeaders(w http.ResponseWriter) {
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; style-src 'unsafe-inline'")
+}
+
+// The UI never posts a subscription, worker, login or arbitrary native ID.
+// Loading or refreshing the page cannot start or approve anything.
+func (s *Server) handoffPage(w http.ResponseWriter, r *http.Request, p fleetPrincipal) {
+	nativePageHeaders(w)
 	key := r.URL.Query().Get("run")
 	if !store.IsFleetID(key) || len(r.URL.Query()["run"]) != 1 {
 		httpError(w, 400, "invalid run")

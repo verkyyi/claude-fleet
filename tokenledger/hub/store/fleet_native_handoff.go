@@ -19,6 +19,29 @@ type NativeHandoff struct {
 
 var ErrHandoffChanged = errors.New("native handoff no longer current")
 
+const NativeHandoffKey = "fleet.native_handoff_id"
+
+// SelectNativeHandoff admits one ID only if the selector is still off.
+// A separate administrator may have saved a different task since review.
+func (s *Store) SelectNativeHandoff(id string, at time.Time) error {
+	if !IsFleetID(id) {
+		return ErrHandoffChanged
+	}
+	res, err := s.write.Exec(`INSERT INTO fleet_settings (key, value, updated) VALUES (?, ?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated = excluded.updated
+		WHERE fleet_settings.value = 'off'`, NativeHandoffKey, id, at.UTC().Format(rfc))
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return ErrHandoffChanged
+	}
+	s.settingWritten(NativeHandoffKey)
+	s.settingsChanged()
+	s.identityMoved()
+	return nil
+}
+
 func (s *Store) ensureNativeHandoffs() error {
 	_, err := s.write.Exec(s.d.ddl(`CREATE TABLE IF NOT EXISTS fleet_native_handoffs (
  owner TEXT NOT NULL, task TEXT NOT NULL, endpoint TEXT NOT NULL, attempt TEXT NOT NULL,

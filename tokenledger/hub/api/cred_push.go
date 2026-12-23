@@ -1723,7 +1723,7 @@ func (s *Server) RunCredPush(ctx context.Context) {
 // credPushPaths are the admin writes a remote core must see before they
 // answer: the settings, the cred policy (activation included), the machine
 // policy.
-var credPushPaths = map[string]bool{"/v1/fleet/settings": true, CredPolicyPath: true, MachinePolicyPath: true}
+var credPushPaths = map[string]bool{"/v1/fleet/settings": true, NativeSetupPath: true, CredPolicyPath: true, MachinePolicyPath: true}
 
 // CredgatePushFailed is a write undone because the core did not take it.
 const CredgatePushFailed = "credgate_push_failed"

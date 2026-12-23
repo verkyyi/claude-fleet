@@ -59,6 +59,9 @@ var adminRequestPageRe = regexp.MustCompile(`^/admin/(requests(/rq-[A-Za-z0-9_-]
 // for before signing in is where loginReturn sends the browser after. Never
 // answers the request itself (the sign-in redirect still follows).
 func rememberAdminReturn(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.Path == nativeSettingPage {
+		return rememberNativeReturn(w, r)
+	}
 	if (r.Method == http.MethodGet || r.Method == http.MethodHead) && adminRequestPageRe.MatchString(r.URL.Path) {
 		http.SetCookie(w, &http.Cookie{Name: entryReturnCookie, Value: r.URL.Path, Path: "/",
 			HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: isHTTPS(r), MaxAge: int(loginCookieTTL.Seconds())})
