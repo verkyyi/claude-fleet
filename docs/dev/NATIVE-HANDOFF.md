@@ -2,6 +2,12 @@
 
 An optional Hub capability lets a person resume a parked Codex task on its original node. The node keeps the existing worktree and native conversation. See [how to review an invitation and return to Classic](CLIENT.md#native-接回冷停放的-codex-会话).
 
+## Owner decisions from a terminal
+
+An owner can review one pending request on the Hub page or sign that exact decision with the existing Fleet connection certificate. A signed review uses the regular Fleet write client and `native_handoff_review`. The input is a JSON object with `task`, `provider`, `node`, `login`, `workspace` (the original absolute path), `id` (Fleet UUID), `native`, `run` and `action` (`approve` or `decline`). The client sets the idempotency key to the run UUID. Sign only after comparing those fields with the original task.
+
+The Hub verifies the person, current start permission, login assignment and original cold record. The normal handoff transition and a `fleet.native_signed_review` audit entry commit together. A successful response identifies the operation, task, provider and decision. A lost response must be resolved by checking the same run on the node. The operator, worker, node and browser credentials cannot be used for this signed write. No new credential or lasting delegation is created. Older Hubs reject the tool and retain the web flow.
+
 ## Claude execution approval
 
 The administrator can opt one cold Claude task into `fleet.native_claude_handoff_id`. The original node requests approval at the existing node handoff endpoint. The owner reviews the original project, native ID and device on the Hub. A matching approval is consumed once in a transaction. The node holds the Classic wake lock during execution. Only an explicit exit receipt releases the claimed row, even when the switch is off or the deadline has passed.
@@ -18,7 +24,7 @@ An independent administrator can still open **Settings → Native Codex handoff*
 
 1. Check the Hub release, the original node's assigned owner, a fresh cold-park record, a single unambiguous native ID and the installed launcher's protocol. Select an inactive task with no pending work. Keep other nodes and active sessions running.
 2. Read `fleet hub get fleet.native_handoff_id`. The default is `off`. Keep any existing rollout intact. An administrator can enable one original task with `fleet hub set fleet.native_handoff_id <fleet-id>`. The setting accepts a Fleet UUID or `off`. It does not accept a worker nickname, account or wildcard.
-3. Request the handoff from the node. A Fleet ID only selects a candidate. The signed-in owner reviews the original node, worktree, native ID and launch request. Only that owner can decide on the confirmation page. Review expires in ten minutes and a confirmed request can be used once within two minutes. The page shows the standard execution limit of four hours. The node uses the earlier of its device deadline and the execution deadline reported by the Hub. There is no automatic renewal. Expiry alone cannot return the workspace to Classic.
+3. Request the handoff from the node. A Fleet ID only selects a candidate. The signed-in owner reviews the original node, worktree, native ID and launch request on the confirmation page or in a compatible Fleet client. Review expires in ten minutes and a confirmed request can be used once within two minutes. The page shows the standard execution limit of four hours. The node uses the earlier of its device deadline and the execution deadline reported by the Hub. There is no automatic renewal. Expiry alone cannot return the workspace to Classic.
 4. Verify origin, single-writer exclusion, native input and same-ID reconnect. The person sends the first message and decides on tool requests. Check the existing Hub usage attribution before declaring the real route ready.
 5. To close admission, set `fleet.native_handoff_id` to `off`. A running session can drain. Disconnect the UI and use the launcher's idle stop, wait for process exit, revocation and the matching Hub receipt before waking Classic. Verify an ordinary Classic resume separately. Never infer exit from a disconnect, passage of time or loss of a report.
 

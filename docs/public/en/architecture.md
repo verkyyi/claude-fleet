@@ -52,6 +52,8 @@ An optional Native handoff lets the owner of a cold-parked Codex task approve on
 
 Claude execution approval has its own opt-in setting. The Hub ties a single execution to the original owner, node, project and native ID. The original node must acknowledge exit. Model access and billing remain separate.
 
+For either provider, the owner can use the Hub page or sign one decision in a compatible Fleet client. The signature binds the exact request, machine, login, project path and conversation. The Hub commits the decision and its audit record together.
+
 The shared task runner is enabled per account. Web and MCP clients select a profile version for immediate and scheduled runs. Follow-ups keep that version. Each turn uses a temporary directory and the member’s own model allowance. Personal schedules still run on the assigned node.
 
 The hub stores encrypted connections per member. It checks the task, turn and approved tools before calling remote MCP services. Providers receive tool arguments and the runner receives results. A member can activate a personal LivePage space or authorize an existing account.

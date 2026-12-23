@@ -147,13 +147,22 @@ func (s *Store) NativeUsageWindow(a NativeHandoff, now time.Time) (time.Time, ti
 // approve/decline while pending. A claim is single-use. An expired timer
 // is never evidence that a process exited.
 func (s *Store) AdvanceNativeHandoff(a NativeHandoff, next string, now time.Time) error {
-	return s.advanceHandoff(a, next, "", time.Time{}, now)
+	return s.advanceHandoff(a, next, "", time.Time{}, now, false)
+}
+
+// ReviewSignedNativeHandoff preserves the same one-time state transition as
+// the owner page and records its origin in the very same transaction.
+func (s *Store) ReviewSignedNativeHandoff(a NativeHandoff, next string, now time.Time) error {
+	if next != "approved" && next != "declined" {
+		return ErrHandoffChanged
+	}
+	return s.advanceHandoff(a, next, "", time.Time{}, now, true)
 }
 
 // ClaimNativeHandoff records the execution reference and actual deadline. The server
 // has to see a revocation of that exact record before accepting a clean exit.
 func (s *Store) ClaimNativeHandoff(a NativeHandoff, ref string, deadline, now time.Time) error {
-	return s.advanceHandoff(a, "claimed", ref, deadline, now)
+	return s.advanceHandoff(a, "claimed", ref, deadline, now, false)
 }
 
 // NoteNativeRevocation records a successful end-of-session notice from the
@@ -174,7 +183,7 @@ func (s *Store) NoteNativeRevocation(owner, endpoint, worker, ref string) error 
 	return nil
 }
 
-func (s *Store) advanceHandoff(a NativeHandoff, next, ref string, deadline, now time.Time) error {
+func (s *Store) advanceHandoff(a NativeHandoff, next, ref string, deadline, now time.Time, signedReview bool) error {
 	from := ""
 	until := now
 	switch next {
@@ -219,6 +228,12 @@ func (s *Store) advanceHandoff(a NativeHandoff, next, ref string, deadline, now 
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return ErrHandoffChanged
+	}
+	if signedReview {
+		if _, err := tx.Exec(`INSERT INTO hub_audit (created,actor,action,target,outcome,detail)
+ VALUES(?,?,?,?,?,?)`, now.UTC().Format(rfc), a.Owner, "fleet.native_signed_review", a.Task, next, a.Provider+" "+a.Run); err != nil {
+			return err
+		}
 	}
 	return commitHandoff(tx, a, next, now)
 }

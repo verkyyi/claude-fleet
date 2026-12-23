@@ -72,7 +72,8 @@ func (s *Server) handleFleetWrite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "the body must be one JSON object: cert, sig, ts, tool, args_json")
 		return
 	}
-	if !fleetWriteTools[req.Tool] && req.Tool != "operation_get" && req.Tool != "task_continue" && req.Tool != "task_retry_start" {
+	review := req.Tool == nativeReviewTool
+	if !fleetWriteTools[req.Tool] && !review && req.Tool != "operation_get" && req.Tool != "task_continue" && req.Tool != "task_retry_start" {
 		httpError(w, http.StatusBadRequest, "tool must be one of the hub's write tools, or operation_get")
 		return
 	}
@@ -87,7 +88,7 @@ func (s *Server) handleFleetWrite(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusBadRequest, "args_json must be one JSON object of tool arguments")
 		return
 	}
-	if (req.Tool == "task_continue" || req.Tool == "task_retry_start") || req.Tool == "session_archive" {
+	if review || req.Tool == "task_continue" || req.Tool == "task_retry_start" || req.Tool == "session_archive" {
 		var extra any
 		if dec.Decode(&extra) != io.EOF {
 			httpError(w, http.StatusBadRequest, "args_json must contain exactly one object")
@@ -95,6 +96,13 @@ func (s *Server) handleFleetWrite(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id, ok := s.sshRelayHTTPIdentity(r)
+	// A review is an explicit, payload-bound person write. Never take the
+	// bearer, browser, node or worker branch for this tool.
+	if review && (ok || req.Cert == "" || req.Sig == "" || nodeAuthHeld(r) || viewAsAsked(r) != "" ||
+		r.Header.Get("Authorization") != "" || r.Header.Get("X-Fleet-Worker") != "" || r.Header.Get("Cookie") != "") {
+		httpError(w, http.StatusForbidden, "review requires the owner's Fleet connection certificate")
+		return
+	}
 	nodeActor := ""
 	if !ok && req.Cert == "" && nodeAuthHeld(r) { // a bearer or a signature (claude-fleet#3710)
 		// A machine acting for its owner (claude-fleet#3106): the node token of
@@ -132,6 +140,10 @@ func (s *Server) handleFleetWrite(w http.ResponseWriter, r *http.Request) {
 			httpError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+	}
+	if review {
+		s.signedNativeReview(w, id, args)
+		return
 	}
 	if req.Tool == "task_continue" || req.Tool == "task_retry_start" {
 		// A signed person tool, not a node/worker tool or another spawn path.
