@@ -1,3 +1,4 @@
+# cred-sep-run-node-env: first cost from a local PASS wall time (0.6 s; it holds fleet-run-selftest.sh by name), until the next CI refresh.
 # tmux-control-starts-server, gui-desktop-late, tmux-background-domain: first costs from local PASS wall times, until the next CI refresh.
 # spinner-orphan-beside-new, state-second-writer, render-marker-stale: first costs from local PASS wall times (all held by name), until the next CI refresh.
 # wait-batch-misanswers-probe: first cost from a local PASS wall time (it holds fleet-wait-reeval-batch-selftest.sh by name), until the next CI refresh.
@@ -203,6 +204,7 @@
 1.1 cred-sep-plain-node-env
 0.8 cred-sep-proxy-off
 0.5 cred-sep-rejoin-plain
+0.6 cred-sep-run-node-env
 0.9 cred-sep-stale-agent
 0.3 cred-sep-sudo-root
 7.7 cred-session-expire

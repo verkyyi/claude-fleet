@@ -22,6 +22,8 @@
 #   cred-sep-rejoin-plain      bin/fleet-node-join.sh (separated: the token through credsep setenv),
 #                              bin/fleet-credsep.sh / fleet-credsep.py setenv (issue #2316)
 #   cred-sep-compute-unlinks   bin/fleet-node.sh setenv / envval, bin/fleet-host.sh (issue #2316, #2426)
+#   cred-sep-run-node-env      bin/fleet-run.sh (the worker assertion's key: the proxy's node-hash
+#                              when node.env is the store's) — fleet-run-selftest.sh legs H + I
 #   cred-sep-plain-node-env    bin/fleet-credsep-reconcile.sh, fleet-credsep.py reconcile / check,
 #                              fleet-credsep.sh setenv --check (issue #2649)
 #   cred-sep-stale-agent       bin/fleet-credsep-launch.py (stop_strays / agents),
@@ -976,6 +978,28 @@ drill_cred_gate_counts_unleased() {
     1) return 1 ;;
   esac
   SECS=$(since "$t0")
+}
+
+# ---- cred-sep-run-node-env (2026-12-23, a separated macOS node): `fleet run`
+# signs its session's worker assertion with the node token's sha256, and read the
+# token from node.env itself — the store's file on a separated login, not its to
+# read — so every `fleet run claude|codex` there stopped at «this computer has no
+# node token (node.env) — run `fleet login`», with the token in the store all
+# along. fleet-run-selftest.sh legs H + I drive the real fleet-run.sh with
+# node.env a link it cannot follow: the proxy's `node-hash` signs (the same
+# assertion, the same client fleet, the hash in no argv), no answer / no sha256
+# refuses in a sentence of its own, and a computer that is neither a node nor
+# separated gets the refusal it always got.
+drill_cred_sep_run_node_env() {
+  CAP=10; local t0
+  t0=$(now)
+  grep -q '"fleet-cred-proxy.sh"), "node-hash"\]' "$BIN/fleet-run.sh" \
+    || { WHY="fleet-run.sh does not ask the proxy for node-hash: a separated login has no key to sign with"; return 1; }
+  suite_holds fleet-run-selftest.sh "H: separated — the assertion is not signed with the proxy's hash" \
+    'H: separated, the proxy said [$bad] — must exit 1, mint nothing, run nothing' \
+    'I: the refusal changed' 'I: not separated, yet the proxy was asked for the hash' || return 1
+  SECS=$(since "$t0")
+  WHAT="已隔离登录跑 fleet run：读不到 node.env 时向凭据代理要节点令牌的 sha256（node-hash）来签 assertion、算 client fleet，哈希不上 argv；代理不答或答的不是哈希就拒；没隔离也没令牌的电脑报错不变（fleet-run-selftest.sh 的 H、I 段真跑，这里按名守住）"
 }
 
 cred_run_drills "$0"
