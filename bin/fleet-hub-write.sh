@@ -14,7 +14,8 @@
 #   fleet-hub-write.sh operation_get <operation_id>
 #   fleet-hub-write.sh --identity                 who this login writes as (no network)
 #
-#   <tool>       task_continue (owner credential/certificate only) · worker_message · worker_stop · worker_resume · worker_answer ·
+#   <tool>       native_handoff_review (owner certificate only, --idem must equal run) ·
+#                task_continue (owner credential/certificate only) · worker_message · worker_stop · worker_resume · worker_answer ·
 #                worker_reap · worker_switch · worker_rename · worker_reap_policy · worker_pin · worker_transfer ·
 #                worker_start · gh_comment · config_set · service_control — the hub's
 #                write tools; anything else is refused here before a byte goes out.
@@ -76,7 +77,7 @@ _fcd="${FLEET_CONF_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/claude-fleet}"
 [ -f "$_fcd/fleet.conf" ] && . "$_fcd/fleet.conf"
 
 WRITE_NS="fleet-write@claude-fleet"
-WRITE_TOOLS=" session_archive task_continue task_retry_start worker_message worker_stop worker_resume worker_answer worker_reap worker_switch worker_rename worker_reap_policy worker_pin worker_transfer worker_start gh_comment config_set service_control "
+WRITE_TOOLS=" native_handoff_review session_archive task_continue task_retry_start worker_message worker_stop worker_resume worker_answer worker_reap worker_switch worker_rename worker_reap_policy worker_pin worker_transfer worker_start gh_comment config_set service_control "
 
 usage() { sed -n '/^#   fleet-hub-write.sh <tool>/,/^# nothing was sent/p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 note() { [ "$QUIET" = 1 ] || printf 'fleet-hub-write: %s\n' "$*" >&2; }
@@ -140,7 +141,7 @@ token_source() {
 # node_door → rc 0 when this login would write by its node token (no network:
 # the broker pair is minted only by node_pair, at send time).
 node_door() {
-  [ "${TOOL:-}" != task_continue ] && [ "${TOOL:-}" != task_retry_start ] || return 1
+  [ "${TOOL:-}" != task_continue ] && [ "${TOOL:-}" != task_retry_start ] && [ "${TOOL:-}" != native_handoff_review ] || return 1
   [ "${FLEET_HUB_WRITE_NODE_TOKEN:-1}" != 0 ] || return 1
   local f="$_fcd/node.env"
   if [ -r "$f" ]; then grep -q '^CCQUOTA_TOKEN=.' "$f" 2>/dev/null; return; fi
@@ -212,6 +213,10 @@ except ValueError:
     sys.exit(2)
 if not isinstance(a, dict):
     sys.exit(2)
+if sys.argv[2] == "native_handoff_review":
+    if not a.get("run") or (sys.argv[3] and sys.argv[3] != a["run"]) or a.get("idempotency_key", a["run"]) != a["run"]:
+        sys.exit(2)
+    a["idempotency_key"] = a["run"]
 if sys.argv[2] != "operation_get" and not a.get("idempotency_key"):
     a["idempotency_key"] = sys.argv[3] or "w-%d-%s" % (int(time.time()), os.urandom(6).hex())
 print(json.dumps(a, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
@@ -274,6 +279,11 @@ post_cert() {
 send() {
   local tool="$1" body="$2" url rc
   HTTP=''
+  if [ "$tool" = native_handoff_review ]; then
+    url=$(hub_url) || { note "no Hub URL, review not sent"; return 1; }
+    cert_ok || { note "current owner certificate required for review"; return 1; }
+    post_cert "$url" "$tool" "$body"; return
+  fi
   if [ -n "${FLEET_HUB_WRITE_CMD:-}" ]; then
     bash -c "$FLEET_HUB_WRITE_CMD" fleet-hub-write "$tool" "$body" </dev/null; return
   fi

@@ -79,7 +79,7 @@ text{font-family:var(--fleet-font-ui,system-ui,sans-serif);fill:var(--foreground
 <text x="52" y="933" class="muted">托管节点 · 个人节点</text>
 <rect class="native" x="52" y="952" width="536" height="70" rx="12"/>
 <text x="320" y="981" class="heading" text-anchor="middle">Claude Code / Codex</text>
-<text x="320" y="1008" class="small muted" text-anchor="middle">Classic · Native 分厂商授权</text>
+<text x="320" y="1008" class="small muted" text-anchor="middle">Native 授权 · 网页或客户端签名</text>
 <text x="320" y="1046" class="small muted" text-anchor="middle">节点代理 · 任务时钟 · 工作文件</text>
 <text x="320" y="1070" class="small muted" text-anchor="middle">macOS 上的 Classic 使用图形登录域（Aqua）</text>
 <text x="32" y="1125" class="heading">模型请求</text>

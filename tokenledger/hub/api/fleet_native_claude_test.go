@@ -151,4 +151,13 @@ func TestNativeClaudeCheck(t *testing.T) {
 	call("claude-release", "", 200, "released")
 	call("claude-release", "", 409, "")
 	call("claude-status", "", 200, "released")
+	set(NativeHandoffKey, "off")
+	set(NativeClaudeHandoffKey, i.ID)
+	observe("claude", "parked", 1)
+	i.Run = "77777777-1234-4234-8234-111111111111"
+	call("claude-prepare", tree, 200, "requested")
+	exerciseSignedNativeReview(t, h, i, node, tree)
+	call("claude-status", "", 200, "approved")
+	call("claude-claim", tree, 200, "claimed")
+	call("claude-release", "", 200, "released")
 }

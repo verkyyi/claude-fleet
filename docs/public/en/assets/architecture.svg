@@ -79,7 +79,7 @@ text{font-family:var(--fleet-font-ui,system-ui,sans-serif);fill:var(--foreground
 <text x="52" y="933" class="muted">Managed nodes · Personal nodes</text>
 <rect class="native" x="52" y="952" width="536" height="70" rx="12"/>
 <text x="320" y="981" class="heading" text-anchor="middle">Claude Code / Codex</text>
-<text x="320" y="1008" class="small muted" text-anchor="middle">Classic · Native approval per provider</text>
+<text x="320" y="1008" class="small muted" text-anchor="middle">Native approval · Web or signed client</text>
 <text x="320" y="1046" class="small muted" text-anchor="middle">Node agent · Task timer · Working files</text>
 <text x="320" y="1070" class="small muted" text-anchor="middle">Classic on macOS uses Aqua</text>
 <text x="32" y="1125" class="heading">Model requests</text>
