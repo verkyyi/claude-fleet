@@ -88,7 +88,7 @@ if not h and os.path.exists(os.path.join(os.environ["FSC_CONF"], "credsep.json")
                  " the node token's hash — is this computer a node, and its proxy up? (fleet cred-proxy doctor)")
 if not h:
     sys.exit("fleet run: this computer has no node token (node.env) — run `fleet login` (or `fleet node join`) first")
-fleet =str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-client:" + h))
+fleet = str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-client:" + h))
 fid = str(uuid.uuid4())
 now = int(time.time())
 b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
