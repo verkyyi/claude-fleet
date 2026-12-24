@@ -603,6 +603,83 @@ def _tmux_destroy_refused(orig_seg, depth=0):
     return (r.stderr.strip() or "a delete aimed at a fleet's tmux server")
 
 
+# --- A test against a LIVE fleet server elsewhere (2026-12-23) -----------------
+# The shim (3b) guards the tmux THIS machine runs. A command sent to another
+# machine — `ssh … 'tmux -L fleet …'`, or a script fed to a remote `bash -s` from a
+# local file — runs no shim at all: on 2026-12-23 an agent reproducing a tmux bug
+# made and killed a test session on a managed Mac's live fleet server over ssh and HUPed
+# its pane; within the minute the server was gone, and with it a scheduled run's
+# window. So a command that reaches another machine (any `ssh` in it) or feeds a
+# file on stdin is read whole — that file too — and refused when it names a FLEET
+# socket label (`-L <label>`: this login's fleets, and `fleet`, the name every
+# login's one fleet has) together with a verb that changes that server (a session,
+# window or pane made or killed, a hook set, a conf sourced). Reads pass; a
+# throwaway socket (-L scratch-…, -S /tmp/…) passes; FLEET_ALLOW_TMUX_DESTROY=1 is
+# the hatch, for a person who asked for exactly that.
+_LIVE_VERB_RE = re.compile(
+    r"(?:^|[\s'\x22;&|(\\])(?:kill-(?:server|session|window|pane)|killp|killw|"
+    r"new-session|new-window|neww|respawn-(?:pane|window)|respawnp|respawnw|"
+    r"set-hook|source-file|rename-session)(?=[\s'\x22;&|)]|$)")
+_LIVE_LABEL_RE = re.compile(r"\btmux\b[^\n;|&]*?\s-L\s*['\x22]?([A-Za-z0-9_.@-]+)")
+_STDIN_FILE_RE = re.compile(r"(?<![<0-9])<\s*(?![<(&])['\x22]?([^\s'\x22;&|<>()]+)")
+
+
+def _remote_texts(cmd, cwd):
+    """The command, and each file it feeds on stdin, when it reaches another machine
+    or hands a shell its script on stdin (`… 'bash -s' < probe.sh`, a wrapper around
+    ssh); [] otherwise — a local `cat < f` is nobody's server."""
+    if not re.search(r"ssh|\b(?:ba|z|da|k)?sh['\x22]?\s+-s\b", cmd):
+        return []
+    texts = [cmd]
+    for m in _STDIN_FILE_RE.finditer(cmd):
+        path = os.path.expanduser(m.group(1))
+        if not os.path.isabs(path):
+            path = os.path.join(cwd, path)
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) <= 262144:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    texts.append(f.read())
+        except OSError:
+            pass
+    return texts
+
+
+def _remote_broad_pkill(texts):
+    """_broad_kill's refusal for a pkill/killall that runs on another machine, or None.
+    The same afternoon's other half: `pkill -f "<pattern>" -n` in a script fed to a
+    remote shell — BSD pkill took `-n` for a second pattern, and every process of the
+    login with «-n» in its argv got a TERM."""
+    for t in texts:
+        for seg in re.findall(r"(?:^|[;&|\n'\x22(])\s*((?:pkill|killall)\s[^;&|\n]*)", t):
+            # inside ssh '…' the statement ends at the outer quote: an odd one is it
+            for q in "'\x22":
+                if seg.count(q) % 2:
+                    seg = seg[:seg.rindex(q)]
+            why = _broad_kill(re.sub(r"\s*\d*>.*$", "", seg))
+            if why:
+                return why + " (on another machine)"
+    return None
+
+
+def _remote_live_tmux(texts):
+    """The refusal for a command that would change a LIVE fleet tmux server on
+    another machine, or None."""
+    for t in texts:
+        if not _LIVE_VERB_RE.search(t):
+            continue
+        for lm in _LIVE_LABEL_RE.finditer(t):
+            label = lm.group(1)
+            if label == "fleet" or _is_fleet_session(label):
+                return ("a command that changes the LIVE fleet tmux server `-L %s` on "
+                        "another machine (over ssh, or a script fed on stdin) — the "
+                        "shim there does not see it, and an experiment like this "
+                        "preceded a managed Mac's fleet server going down on "
+                        "2026-12-23. Run experiments on a throwaway socket "
+                        "(-L scratch-<n>, -S /tmp/<x>); FLEET_ALLOW_TMUX_DESTROY=1 "
+                        "only when a person asked for exactly this" % label)
+    return None
+
+
 def _sendkeys_targets_fleet(masked_seg):
     """True iff the send-keys goes to a tmux server that hosts a fleet."""
     m = re.search(r"(?:^|\s)-s\s+(\S+)", masked_seg)
@@ -1435,6 +1512,19 @@ def main():
     # can't combine.
     masked = _mask(cmd)
     cwd = data.get("cwd") or os.getcwd()
+    try:
+        texts = _remote_texts(cmd, cwd)
+        why = None
+        if texts and not _hatched(masked, "FLEET_ALLOW_TMUX_DESTROY"):
+            why = _remote_live_tmux(texts)
+        if texts and not why and not _hatched(masked, "FLEET_ALLOW_BROAD_PKILL"):
+            why = _remote_broad_pkill(texts)
+        if why:
+            block(why)
+    except SystemExit:
+        raise
+    except Exception:
+        pass                             # fail open, as every rail here
     for a, b in _segments(masked):
         check_segment(masked[a:b].lower(), cmd[a:b].lower(), cmd[a:b], (a, b), masked)
         # Shared-deps rail (#885) follows `cd` across statements, so the common

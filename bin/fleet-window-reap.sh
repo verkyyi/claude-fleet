@@ -22,6 +22,12 @@
 #   FLEET_WINDOW_REAP=0             turn the close-time sweep off (--hook no-ops)
 #   FLEET_WINDOW_REAP_PASSES        seconds after the close to sweep at (default "2 6 20")
 #   FLEET_WINDOW_REAP_EXEMPT_RE     extra argv ERE that is never reaped
+#   FLEET_GHOST_REAP=0              leave ghost panes (closed windows tmux never
+#                                   freed, still holding their tree) alone
+#
+# Every sweep also takes the GHOST PANES of this login's fleet servers
+# (fleet_reap_ghost_panes in fleet-lib.sh): a pane id that resolves with no
+# session, twice — SIGHUP to its process group, then TERM / KILL.
 #
 # One sweeper at a time per login: a close that lands while one runs leaves a
 # rerun mark, and the running sweeper starts its schedule over — so a burst of
@@ -52,7 +58,13 @@ inbox_sweep() {   # $1 = kill|dry
 
 sweep() {   # $1 = kill|dry  [$2 = min age, seconds]
   [ -n "${2:-}" ] || inbox_sweep "$1"
-  local out; out="$(fleet_reap_orphan_trees "$1" 2 "${2:-0}")"
+  # Ghost panes first (fleet_reap_ghost_panes): a closed window tmux kept alive
+  # unlinked holds its whole tree as the SERVER's children — and what the hangup
+  # leaves behind may be an orphan for the sweep right after. Never age-gated: a
+  # ghost is confirmed by two looks, and the close hook may never have run (a
+  # server whose global queue is stuck runs no hook at all), so the tick is
+  # the one that finds them.
+  local out; out="$(fleet_reap_ghost_panes "$1"; fleet_reap_orphan_trees "$1" 2 "${2:-0}")"
   [ -n "$out" ] || return 0
   printf '%s\n' "$out"
   [ "$1" = kill ] || return 0
@@ -106,6 +118,6 @@ case "${1:-}" in
   --aged)
     case "${2:-}" in ''|*[!0-9]*) exit 2 ;; esac
     if [ "${3:-}" = --dry ]; then sweep dry "$2"; else sweep kill "$2"; fi ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+  *) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 exit 0

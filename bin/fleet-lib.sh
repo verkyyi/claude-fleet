@@ -5261,6 +5261,161 @@ fleet_reap_orphan_trees() {
   done
 }
 
+# ---- a ghost pane: a closed window tmux never freed (a managed Mac, 2026-12-23) --------
+# tmux frees a window only when its last reference goes. A notification queued for
+# it holds one, and a notification runs only when tmux's GLOBAL queue gets to it —
+# so on a server whose global queue is stuck (a conf-time `run-shell` that never
+# returns: fleet-human-menu.sh's sweep, before it was bounded) every closed window
+# stays alive UNLINKED: no session lists it, its pane's pty stays open, the pane's
+# process group never gets SIGHUP, and the agent tree lives on as a child of the
+# tmux server (78 such panes, 35 live agents, 21.7 GB on one 16 GB Mac). Nothing
+# else sees them: fleet_orphan_trees takes PPID=1 tops only, and every count reads
+# tmux's window list. tmux 3.8 frees such a window anyway; the reaper is the
+# backstop for any version, and for whatever else leaves a pane unlinked.
+#
+# A ghost = a pane id that RESOLVES on a fleet socket (`#{pane_id}` echoes the id
+# asked for — display-message on a missing pane prints empty fields and exits 0)
+# with an empty `#{session_name}`, seen twice ≥ 1 s apart with the same pane pid
+# (a window mid break-pane / move-window is unlinked for an instant only). Pane ids
+# are never listed for an unlinked window, so they are PROBED, in batches of
+# display-message joined by `;`, from %0 to 32 past the highest id seen.
+_FLEET_GHOST_FMT='#{pane_id}	#{session_name}	#{pane_pid}	#{pid}	#{window_id}	#{window_name}'
+
+# _fleet_ghost_probe <-L|-S> <socket> <id>… → the ghost rows among those ids:
+#   pane_id \t pane_pid \t server_pid \t window_id \t window_name
+# (positional only: fleet-lib is read by sh too — no arrays)
+_fleet_ghost_probe() {
+  local f="$1" k="$2" id n=0
+  shift 2
+  [ "$#" -gt 0 ] || return 0
+  for id; do
+    if [ "$n" = 0 ]; then set -- "$@" display-message -p -t "%$id" "$_FLEET_GHOST_FMT"
+    else set -- "$@" ';' display-message -p -t "%$id" "$_FLEET_GHOST_FMT"; fi
+    n=$((n + 1))
+  done
+  shift "$n"
+  fleet_timebox 10 tmux "$f" "$k" "$@" 2>/dev/null \
+    | awk -F'\t' '$1 ~ /^%[0-9]+$/ && $2 == "" && $3 ~ /^[0-9]+$/ { print $1 "\t" $3 "\t" $4 "\t" $5 "\t" $6 }'
+}
+
+# fleet_ghost_panes <-L|-S> <socket> — this server's ghost panes, confirmed
+# (rows as _fleet_ghost_probe).
+fleet_ghost_panes() {
+  local max id hi lo ids first again row
+  max=$(fleet_timebox 10 tmux "$1" "$2" list-panes -a -F '#{pane_id}' 2>/dev/null \
+    | tr -d '%' | awk '$1 ~ /^[0-9]+$/ && $1 + 0 > m { m = $1 + 0 } END { print m + 0 }')
+  [ -n "$max" ] || return 0
+  first=''; lo=0; hi=$((max + 32))
+  while [ "$lo" -le "$hi" ]; do
+    ids=''; id=$lo
+    while [ "$id" -le "$hi" ] && [ "$id" -lt $((lo + 128)) ]; do ids="$ids $id"; id=$((id + 1)); done
+    # shellcheck disable=SC2086
+    row=$(_fleet_ghost_probe "$1" "$2" $ids)
+    if [ -n "$row" ]; then
+      first="$first$row
+"
+      # a ghost above every linked pane: look 32 past it too
+      id=$(printf '%s\n' "$row" | tr -d '%' | awk -F'\t' '$1 + 0 > m { m = $1 + 0 } END { print m + 0 }')
+      [ $((id + 32)) -gt "$hi" ] && hi=$((id + 32))
+    fi
+    lo=$((lo + 128))
+  done
+  [ -n "$first" ] || return 0
+  sleep "${FLEET_GHOST_CONFIRM_SECS:-1}"
+  # shellcheck disable=SC2046
+  again=$(_fleet_ghost_probe "$1" "$2" $(printf '%s' "$first" | cut -f1 | tr -d '%'))
+  printf '%s' "$first" | while IFS="$(printf '\t')" read -r id pp sp wid wname; do
+    [ -n "$id" ] || continue
+    printf '%s\n' "$again" | awk -F'\t' -v i="$id" -v p="$pp" '$1 == i && $2 == p { f = 1 } END { exit !f }' \
+      && printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$pp" "$sp" "$wid" "$wname"
+  done
+}
+
+# _fleet_ghost_servers — `-L <label>` / `-S <path>` per line: every fleet socket of
+# this login. FLEET_GHOST_SOCKETS (paths, space-separated) replaces the list — a
+# selftest's private servers; a sweep narrowed by FLEET_WINDOW_REAP_ROOT (a
+# selftest) without it looks at no server at all, never the login's fleets.
+_fleet_ghost_servers() {
+  local s
+  if [ -n "${FLEET_GHOST_SOCKETS:-}" ]; then
+    for s in $FLEET_GHOST_SOCKETS; do printf -- '-S\t%s\n' "$s"; done
+    return 0
+  fi
+  [ -z "${FLEET_WINDOW_REAP_ROOT:-}" ] || return 0
+  fleet_sockets 2>/dev/null | while IFS= read -r s; do
+    [ -n "$s" ] && printf -- '-L\t%s\n' "$(fleet_socket "$s")"
+  done
+}
+
+# fleet_reap_ghost_panes [kill|dry] — close every ghost pane of this login's fleet
+# servers: SIGHUP to the pane root's process group (what tmux would have sent when
+# the pty closed — the wrapper, the relay, the agent and its MCP servers exit on
+# it), then TERM / KILL for what is left of the tree read BEFORE the hangup (each
+# pid checked against its start time, so a reused pid is never hit). Only a root
+# that is still a CHILD of that tmux server and this login's own is touched.
+# One line each: "reaped|would reap ghost <pane> <window> server=<sock> root=<pid>
+# procs=<n> left=<n> name=<window name>". FLEET_GHOST_REAP=0 turns it off.
+fleet_reap_ghost_panes() {
+  local mode="${1:-kill}" verb='reaped ghost' me flag sock id pp sp wid wname info ppid uid pgid tree snap left n i
+  [ "${FLEET_GHOST_REAP:-1}" = 0 ] && return 0
+  [ "$mode" = dry ] && verb='would reap ghost'
+  me=$(id -u 2>/dev/null); [ -n "$me" ] || return 0
+  _fleet_ghost_servers | while IFS="$(printf '\t')" read -r flag sock; do
+    [ -n "$sock" ] || continue
+    fleet_ghost_panes "$flag" "$sock" | while IFS="$(printf '\t')" read -r id pp sp wid wname; do
+      case "$pp" in ''|*[!0-9]*) continue ;; esac
+      [ "$pp" -gt 1 ] && [ "$pp" != "$$" ] || continue
+      info=$(ps -o ppid=,uid=,pgid= -p "$pp" 2>/dev/null) || continue
+      read -r ppid uid pgid <<EOT
+$info
+EOT
+      [ "$ppid" = "$sp" ] && [ "$uid" = "$me" ] || continue
+      [ "$pgid" = "$pp" ] || pgid=''
+      tree=$(_fleet_proc_tree "$pp" "$pgid" | tr '\n' ' ')
+      n=$(printf '%s\n' $tree | grep -c .)
+      left=0
+      if [ "$mode" != dry ]; then
+        # shellcheck disable=SC2086
+        snap=$(ps -o pid=,lstart= -p "$(printf '%s' "$tree" | tr ' ' ',' | sed 's/,$//')" 2>/dev/null)
+        if [ -n "$pgid" ]; then kill -HUP -- "-$pgid" 2>/dev/null; else kill -HUP "$pp" 2>/dev/null; fi
+        i=0
+        while [ "$i" -lt "${FLEET_GHOST_HUP_SECS:-5}" ]; do
+          _fleet_ghost_alive "$snap" >/dev/null || break
+          sleep 1; i=$((i + 1))
+        done
+        left=$(_fleet_ghost_alive "$snap" | grep -c .)
+        if [ "$left" -gt 0 ]; then
+          # shellcheck disable=SC2046
+          kill -TERM $(_fleet_ghost_alive "$snap") 2>/dev/null; sleep 2
+          # shellcheck disable=SC2046
+          kill -KILL $(_fleet_ghost_alive "$snap") 2>/dev/null
+        fi
+      fi
+      printf '%s %s %s server=%s root=%s procs=%s left=%s name=%.80s\n' \
+        "$verb" "$id" "$wid" "$sock" "$pp" "$n" "$left" "$wname"
+    done
+  done
+}
+
+# _fleet_ghost_alive <`ps -o pid=,lstart=` snapshot> — the snapshot's pids still
+# running AS THE SAME PROCESS (same start time); rc 1 when none is.
+_fleet_ghost_alive() {
+  local snap="$1" pid st now any=1
+  [ -n "$snap" ] || return 1
+  while read -r pid st; do
+    [ -n "$pid" ] || continue
+    now=$(ps -o lstart= -p "$pid" 2>/dev/null) || continue
+    # ps pads lstart; read trimmed the snapshot's: compare the words
+    # shellcheck disable=SC2086
+    now=$(printf '%s ' $now); st=$(printf '%s ' $st)
+    [ "$now" = "$st" ] || continue
+    printf '%s\n' "$pid"; any=0
+  done <<EOT
+$snap
+EOT
+  return "$any"
+}
+
 # fleet_reap_worktree_listeners <dir> [wait-secs] — TEARDOWN half (issue #1154):
 # called right after a worker's window is closed on a path that KEEPS its worktree
 # (dirty/unmerged), where fleet_reap_worktree_procs does not run. Kills only the
