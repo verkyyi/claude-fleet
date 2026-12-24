@@ -9,7 +9,7 @@ has none: `fleet run claude|codex` (bin/fleet-run.sh) and a person's own
 here, and hand the answer to `fleet-session-cred.sh mint` as FLEET_WORKER_ASSERT
 — what the central route borrows the session's hub pass with.
 
-    python3 -I fleet-run-assert.py [--conf DIR] [--as NAME]
+    python3 -I fleet-run-assert.py [--conf DIR] [--as NAME] [--worker WORKER_ID]
         → stdout, one line: fwa1.<claims>.<signature>, good for five minutes
           (the hub reads it once, at the pass's issue)
         exit 0 · 1 no key to sign with — one sentence on stderr, «NAME: …»
@@ -17,6 +17,16 @@ here, and hand the answer to `fleet-session-cred.sh mint` as FLEET_WORKER_ASSERT
 
   --conf DIR   the fleet conf dir (default $FLEET_CONF_DIR, else
                ${XDG_CONFIG_HOME:-~/.config}/claude-fleet)
+  --worker WORKER_ID
+               `<fleet uuid>/<fleet id>`, both UUIDs: the assertion names THAT
+               worker in place of a new one in the client fleet — a shell that
+               reopens one of this login's own fleet sessions (`codex fork <id>`,
+               bin/fleet-pool-origin.py) is a new opening of that session's
+               worker, so the hub finds what it recorded under it (Codex
+               continuation affinity is kept per worker). The key is the same;
+               the hub takes it only for a fleet registered to this node
+               (404 otherwise) and fixes the person from the node, as for the
+               session's own assertion. Anything else is exit 2.
 
 The key is the sha256 of this computer's node token: node.env, read here and
 never exported (#1491). On a login whose credentials are separated
@@ -24,8 +34,9 @@ never exported (#1491). On a login whose credentials are separated
 login's to read — the proxy that holds the token hands over its hash alone
 (`fleet-cred-proxy.sh node-hash` beside this file, 15 s at most; fleet-mcp.py's
 node_token_hash asks the same way). A readable node.env never asks the proxy.
-The assertion names the computer's client fleet, uuid5(NAMESPACE_URL,
-"fleet-client:" + hash) — the hub's fleetid.ClientFleetID.
+Without --worker the assertion names the computer's client fleet,
+uuid5(NAMESPACE_URL, "fleet-client:" + hash) — the hub's fleetid.ClientFleetID
+— and a fleet id made here.
 
 Neither the token nor its hash leaves this process; the assertion goes to
 stdout only. A caller keeps it in a shell variable and gives it to mint through
@@ -33,7 +44,8 @@ the environment — never an argv, a file or a log (共同约定 3).
 """
 import base64, hashlib, hmac, json, os, re, socket, subprocess, sys, time, uuid
 
-conf, who = "", "fleet run"
+UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+conf, who, worker = "", "fleet run", None
 args = sys.argv[1:]
 while args:
     opt = args.pop(0)
@@ -41,8 +53,10 @@ while args:
         conf = args.pop(0)
     elif opt == "--as" and args:
         who = args.pop(0)
+    elif opt == "--worker" and args and re.fullmatch(UUID + "/" + UUID, args[0]):
+        worker = args.pop(0)
     else:
-        sys.stderr.write("usage: fleet-run-assert.py [--conf DIR] [--as NAME]\n")
+        sys.stderr.write("usage: fleet-run-assert.py [--conf DIR] [--as NAME] [--worker <fleet uuid>/<fleet id>]\n")
         sys.exit(2)
 if not conf:
     conf = os.environ.get("FLEET_CONF_DIR") or os.path.join(
@@ -79,8 +93,10 @@ if not h and os.path.exists(os.path.join(conf, "credsep.json")):
                  " the node token's hash — is this computer a node, and its proxy up? (fleet cred-proxy doctor)")
 if not h:
     sys.exit(who + ": this computer has no node token (node.env) — run `fleet login` (or `fleet node join`) first")
-fleet = str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-client:" + h))
-fid = str(uuid.uuid4())
+if worker:
+    fleet, fid = worker.split("/")
+else:
+    fleet, fid = str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-client:" + h)), str(uuid.uuid4())
 now = int(time.time())
 b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
 body = {"v": 1, "worker_id": fleet + "/" + fid, "fleet_uuid": fleet, "fid": fid, "key": "",

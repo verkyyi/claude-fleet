@@ -63,6 +63,7 @@ source bin/fleet-agent-adapter.sh; fleet_agent_get claude end   # → hook
 |---|---|---|---|
 | `resume_flag` | `--resume <id>` | `resume <id>` | 一个是 flag，一个是子命令 |
 | `fork_flag` / `fork_replaces` | `--fork-session` / `0` | `fork` / `1` | Claude 在 resume 后面加 fork；Codex 用 `fork` 这个词替换 `resume` |
+| `resume_worker` | `0` | `1` | Codex 续接时重发上游状态（response id、加密推理），只有原订阅认，来源按 Worker 记；fleet 之外重开自己某个会话的进程（托管登录 shell 里的 `codex fork <id>`，`bin/fleet-pool-run.sh` → `bin/fleet-pool-origin.py`）签发时要挂到那个会话的 Worker 上（`mint --continues`）。Claude 每次请求带全量对话，不需要 |
 | `continue_flag` | `--continue` | （无） | Codex 没有「接着这里最新的一个」，只能开新的 |
 | `from_pr_flag` | `--from-pr` | （无） | 只有 Claude 能重开做出某个 PR 的那次会话 |
 | `transcript` | `project` | `home` | Claude 的记录在登录账号的 `~/.claude/projects/<cwd>/<id>.jsonl`，可以归档；Codex 的 rollout 在它自己的账号 home 里，history 行的 12–14 列记下这个 home |

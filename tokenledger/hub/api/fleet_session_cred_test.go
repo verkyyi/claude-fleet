@@ -312,6 +312,30 @@ func TestSessionCredRevokeTakesEffect(t *testing.T) {
 	}
 }
 
+// A second opening of one worker (a shell that reopens a fleet session of its
+// own login: `codex fork <id>`, bin/fleet-session-cred.sh mint --continues) is
+// a pass of its own for the same worker_id — what Codex continuation affinity
+// is kept under — and its revoke at exit leaves the session's pass alone.
+func TestSessionCredSecondOpeningOfAWorker(t *testing.T) {
+	h, tok5, _, f5, _ := sessHarness(t)
+	wid := assertClaims(f5, time.Now()).WorkerID
+	window := sessIssue(t, h, tok5, f5, map[string]any{"providers": []string{"codex"}})
+	shell := sessIssue(t, h, tok5, f5, map[string]any{"providers": []string{"codex"}})
+	if window["id"] == shell["id"] || window["worker_id"] != wid || shell["worker_id"] != wid ||
+		shell["principal_id"] != window["principal_id"] {
+		t.Fatalf("window %v, shell %v; want two passes of %s for one person", window, shell, wid)
+	}
+	if st, out := sessDo(t, h, http.MethodDelete, "/v1/fleet/session-cred/"+shell["id"].(string), tok5, "", nil); st != 200 {
+		t.Fatalf("the shell's revoke: %d %v", st, out)
+	}
+	if v := sessVerify(t, h, map[string]any{"cred": shell["cred"]}); v["valid"] != false || v["revoked"] != true {
+		t.Fatalf("the shell's pass after its revoke: %v", v)
+	}
+	if v := sessVerify(t, h, map[string]any{"cred": window["cred"], "provider": "codex"}); v["valid"] != true || v["worker_id"] != wid {
+		t.Fatalf("the session's pass after the shell's revoke: %v; want still valid for %s", v, wid)
+	}
+}
+
 // Renewal: the issuing node, a live pass → the same pass id with a fresh
 // expiry, no session restart. Anyone else, or a revoked pass, gets nothing.
 func TestSessionCredRenew(t *testing.T) {

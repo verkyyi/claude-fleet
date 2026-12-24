@@ -36,6 +36,14 @@
 #      still saying FLEET_FAILOVER=1 never reaches fleet-account.sh — a separated
 #      login mints through the proxy (#3713), an unseparated one runs its own home
 #   J  a person's own pod (central route) under FLEET_FAILOVER=1: no planner (#3554)
+#   K  mint --continues <fleet uuid>/<fleet id> (BREAK-IT `cred-codex-shell-continue`):
+#      a session outside any fleet session that reopens one of this login's own is
+#      minted as a new opening of that session's worker — direct: the proxy files
+#      the sid under it (workers.json) and one opening's revoke leaves another's
+#      credential good; central: the hub is asked with an assertion for that worker
+#      (bin/fleet-run-assert.py --worker, the node token's sha256), and a hub that
+#      refuses it is asked again as before; a bad shape is exit 2 and mints nothing;
+#      a session with a worker of its own (FLEET_WORKER_CRED) never reads the flag
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 SB=$(mktemp -d /tmp/scs.XXXXXX)   # short: the proxy's ctl.sock must fit a unix socket path (104 bytes on macOS)
@@ -64,7 +72,7 @@ check() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 — expected [$2], g
 
 # ── the fake far end: providers + hub ────────────────────────────────────────
 cat > "$SB/fake.py" <<'PY'
-import json, os, sys
+import base64, json, os, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 SB = sys.argv[1]
 class H(BaseHTTPRequestHandler):
@@ -89,6 +97,22 @@ class H(BaseHTTPRequestHandler):
         if p == "/v1/fleet/session-cred" and self.command == "POST":
             if h.get("authorization") != "Bearer nodetok" or not h.get("x-fleet-worker", "").startswith("fwa1."):
                 return self.reply(401, {"error": "node token + assertion"})
+            # every assertion asked with, in order — and a fleet this node does not run
+            # (<SB>/foreign names it) is the hub's 404 «no such session on this node»
+            wa = h["x-fleet-worker"]
+            with open(os.path.join(SB, "asserts"), "a") as f:
+                f.write(wa + "\n")
+            try:
+                part = wa.split(".")[1]
+                fl = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("fleet_uuid", "")
+            except Exception:
+                fl = ""
+            try:
+                foreign = open(os.path.join(SB, "foreign")).read().strip()
+            except OSError:
+                foreign = ""
+            if fl and fl == foreign:
+                return self.reply(404, {"error": "not_found"})
             req = json.loads(body or b"{}")
             prov = req.get("providers", [])
             # fcp-h2 only for a node that asks, and only once the hub has the key (#3698)
@@ -375,6 +399,98 @@ run_claude j2 FLEET_CRED_SID=sJ2 FLEET_FAILOVER=1 FLEET_CRED_CENTRAL_URL=http://
 OUT="$SB/out/j2"
 check "J: central + failover (Claude) — no planner" 0 "$(grep -c '^fleet-account:' "$OUT/stderr" | tr -d ' ')"
 if [ -f "$SB/node.env.keep" ]; then cp "$SB/node.env.keep" "$FLEET_CONF_DIR/node.env"; else rm -f "$FLEET_CONF_DIR/node.env"; fi
+
+# ── K: mint --continues — a new opening of the worker it names ───────────────
+# 2026-12-23, a managed node: `codex exec fork <id of a fleet session>` typed at the
+# login's shell was 409 «Codex continuation source unknown» — bin/fleet-pool-run.sh
+# minted it under a new sid with no worker, and a continuation is routed by what
+# was recorded under the session's WORKER. The runner now hands mint the origin
+# worker (bin/fleet-pool-origin.py finds it); here: what mint does with it.
+KW="aaaaaaaa-1111-4111-8111-111111111111/bbbbbbbb-2222-4222-8222-222222222222"
+KF="99999999-1111-4111-8111-111111111111/bbbbbbbb-2222-4222-8222-222222222222"   # a fleet this node does not run
+kworker() { python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' \
+              "$FLEET_CONF_DIR/cred-proxy/workers.json" "$1" 2>/dev/null; }
+ksend() { # <credential> → the HTTP status a Codex request with it gets
+  python3 -I - "$PORT" "$1" <<'PY'
+import sys, urllib.request, urllib.error
+req = urllib.request.Request("http://127.0.0.1:%s/codex/responses" % sys.argv[1], data=b'{"input":"hi"}', method="POST",
+      headers={"Authorization": "Bearer " + sys.argv[2], "Content-Type": "application/json"})
+try:
+    print(urllib.request.urlopen(req, timeout=20).status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+PY
+}
+row=$(bash "$BIN/fleet-session-cred.sh" mint --provider codex --sid sK --codex-home "$HOME/.codex-accounts/cx1" --continues "$KW" 2>"$SB/k.err")
+check "K: direct — mint --continues exits 0" 0 "$?"
+check "K: direct — the route is still the machine's" direct "${row%%	*}"
+check "K: direct — the proxy files the sid under the worker it continues" "$KW" "$(kworker sK)"
+TOK_K=${row##*	}
+row=$(bash "$BIN/fleet-session-cred.sh" mint --provider codex --sid sK2 --codex-home "$HOME/.codex-accounts/cx1" --continues "$KW" 2>/dev/null)
+TOK_K2=${row##*	}
+check "K: direct — both openings answer" "200 200" "$(ksend "$TOK_K") $(ksend "$TOK_K2")"
+bash "$BIN/fleet-session-cred.sh" revoke --sid sK
+check "K: direct — revoking one opening ends it and leaves the other's credential good" "401 200" "$(ksend "$TOK_K") $(ksend "$TOK_K2")"
+check "K: direct — … and only its own row of the worker table goes" ":$KW" "$(kworker sK):$(kworker sK2)"
+bash "$BIN/fleet-session-cred.sh" revoke --sid sK2
+# without the flag: no worker, as before
+bash "$BIN/fleet-session-cred.sh" mint --provider codex --sid sK0 --codex-home "$HOME/.codex-accounts/cx1" >/dev/null 2>&1
+check "K: no --continues — the sid has no worker, as before" "0:" "$?:$(kworker sK0)"
+bash "$BIN/fleet-session-cred.sh" revoke --sid sK0
+# a session with a worker of its own never takes another's: the flag is not read
+FLEET_WORKER_CRED=fwc1.not.verified bash "$BIN/fleet-session-cred.sh" mint --provider codex --sid sK3 \
+  --codex-home "$HOME/.codex-accounts/cx1" --continues "$KW" >/dev/null 2>&1
+check "K: FLEET_WORKER_CRED set — --continues is not read" "0:" "$?:$(kworker sK3)"
+bash "$BIN/fleet-session-cred.sh" revoke --sid sK3
+# the shape, strictly: two lowercase UUIDs around one slash — anything else is usage
+for bad in x "${KW%?}" "${KW}0" "$KW/x" "${KW%%/*}" "${KW%%/*}/issue-12" "$(printf '%s' "$KW" | tr 'a-f' 'A-F')" \
+           "../../$KW" "$KW --account a1" ''; do
+  bash "$BIN/fleet-session-cred.sh" mint --provider codex --sid sKbad --codex-home "$HOME/.codex-accounts/cx1" --continues "$bad" >/dev/null 2>&1
+  check "K: --continues [$bad] is refused (exit 2), nothing minted" "2:no" "$?:$([ -e "$FLEET_CONF_DIR/cred-proxy/sessions/sKbad" ] && echo yes || echo no)"
+done
+# central: the hub pass is borrowed with an assertion for THAT worker
+printf 'CCQUOTA_HUB_URL=%s\nCCQUOTA_TOKEN=nodetok\n' "$U" > "$FLEET_CONF_DIR/node.env"
+echo untrusted > "$SB/trust"
+bash "$BIN/fleet-cred-proxy.sh" route --refresh >/dev/null 2>&1
+kverify() { # <assertion> <worker id> — an fwa1 for that worker, signed with the node token's sha256, ≤ 5 min
+  python3 -I - "$1" "$2" <<'PY'
+import base64, hashlib, hmac, json, sys
+a, wid = sys.argv[1], sys.argv[2]
+h = hashlib.sha256(b"nodetok").hexdigest()
+head, _, sig = a.rpartition(".")
+want = base64.urlsafe_b64encode(hmac.new(h.encode(), head.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+assert head.startswith("fwa1.") and sig == want, "signature"
+p = head.split(".")[1]
+c = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+fleet, fid = wid.split("/")
+assert c["v"] == 1 and c["worker_id"] == wid and c["fleet_uuid"] == fleet and c["fid"] == fid, c
+assert 0 < c["exp"] - c["iat"] <= 300, c
+PY
+}
+: > "$SB/asserts"
+row=$(FLEET_WORKER_ASSERT=fwa1.generic.sig bash "$BIN/fleet-session-cred.sh" mint --provider codex --sid sK5 --continues "$KW" 2>"$SB/k.err")
+check "K: central — mint --continues exits 0 with the hub's pass" "0:central:fcp-h1.PASS-codex.sig" "$?:${row%%	*}:${row##*	}"
+check "K: central — the hub was asked once" 1 "$(grep -c . "$SB/asserts" | tr -d ' ')"
+kverify "$(tail -n 1 "$SB/asserts")" "$KW" 2>/dev/null && pass "K: central — the assertion names the worker it continues, signed with the node token's sha256" \
+  || fail "K: central — the hub got [$(tail -n 1 "$SB/asserts" | cut -c1-24)…], not an assertion for $KW"
+grep -rq 'fwa1\.' "$FLEET_CONF_DIR/cred-proxy/sessions" "$SB/cred-proxy.log" 2>/dev/null \
+  && fail "K: central — an assertion in the session record or the proxy log" || pass "K: central — the assertion is in no record or log"
+bash "$BIN/fleet-session-cred.sh" revoke --sid sK5
+# a hub that will not take it (the fleet is not this node's): asked again as before
+printf '%s\n' "${KF%%/*}" > "$SB/foreign"; : > "$SB/asserts"
+row=$(FLEET_WORKER_ASSERT=fwa1.generic.sig bash "$BIN/fleet-session-cred.sh" mint --provider codex --sid sK6 --continues "$KF" 2>"$SB/k.err")
+check "K: central — refused for that worker, the pass is borrowed as before" "0:fcp-h1.PASS-codex.sig:fwa1.generic.sig" "$?:${row##*	}:$(tail -n 1 "$SB/asserts")"
+check "K: central — … after one ask for the worker, and not a word about it" "2:" "$(grep -c . "$SB/asserts" | tr -d ' '):$(cat "$SB/k.err")"
+bash "$BIN/fleet-session-cred.sh" revoke --sid sK6
+bash "$BIN/fleet-session-cred.sh" mint --provider codex --sid sK7 --continues "$KF" >/dev/null 2>"$SB/k.err"
+check "K: central — refused and no assertion of its own: the old refusal, exit 1" 1 "$?"
+grep -q 'this session has no worker assertion' "$SB/k.err" && pass "K: central — … in the old words" || fail "K: central — the refusal changed: $(cat "$SB/k.err")"
+rm -f "$SB/foreign"; : > "$SB/asserts"
+FLEET_WORKER_CRED=fwc1.not.verified FLEET_WORKER_ASSERT=fwa1.own.sig bash "$BIN/fleet-session-cred.sh" mint --provider codex --sid sK8 --continues "$KW" >/dev/null 2>&1
+check "K: central — a session's own assertion is used, --continues not read" "0:fwa1.own.sig" "$?:$(cat "$SB/asserts")"
+bash "$BIN/fleet-session-cred.sh" revoke --sid sK8
+rm -f "$FLEET_CONF_DIR/node.env"; echo trusted > "$SB/trust"
+bash "$BIN/fleet-cred-proxy.sh" route --refresh >/dev/null 2>&1
 
 [ "$FAIL" = 0 ] && { echo "session-cred selftest: OK"; exit 0; }
 echo "session-cred selftest: FAILED"; exit 1

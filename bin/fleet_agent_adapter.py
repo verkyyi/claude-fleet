@@ -26,6 +26,13 @@ Columns
   fork_flag       fork one instead (Claude adds --fork-session after the resume; Codex
                   says fork in the resume's place) — see fork_replaces
   fork_replaces   1 = the fork word replaces the resume word, 0 = it follows the id
+  resume_worker   1 = a reopened conversation resends state its provider issued, which
+                  only the subscription that issued it takes — so a credential minted
+                  for it OUTSIDE its session (a person's own resume / fork at a managed
+                  login's shell, bin/fleet-pool-run.sh) is minted as a new opening of
+                  that session's worker (bin/fleet-pool-origin.py), where the proxy
+                  and the hub keep what they recorded; 0 = its history is the
+                  client's own text, any subscription takes it
   continue_flag   reopen the newest conversation here with no id; empty = none (a new one)
   preset_sid_flag start a NEW conversation under an id the fleet chose; empty = none
   sid_window      the window option holding its conversation id
@@ -131,7 +138,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-COLUMNS = ("launcher", "model_env", "model_flag", "resume_flag", "fork_flag", "fork_replaces",
+COLUMNS = ("launcher", "model_env", "model_flag", "resume_flag", "fork_flag", "fork_replaces", "resume_worker",
            "continue_flag", "preset_sid_flag", "sid_window", "sid_pending", "sid_thread",
            "seed", "seed_words", "park_resume", "park_exit", "park_probe", "park_incompatible", "park_version_tool", "park_version_field", "ready_check", "trust", "mcp",
            "deliver", "sid_source", "clear_said", "transcript", "from_pr_flag",
@@ -143,7 +150,7 @@ ADAPTERS = {
     "claude": {
         "launcher": "fleet-claude.sh",   # wrap-ok: the table names it; spawners launch the wrapper
         "model_env": "FLEET_MODEL", "model_flag": "--model",
-        "resume_flag": "--resume", "fork_flag": "--fork-session", "fork_replaces": "0",
+        "resume_flag": "--resume", "fork_flag": "--fork-session", "fork_replaces": "0", "resume_worker": "0",
         "continue_flag": "--continue", "preset_sid_flag": "--session-id",
         "sid_window": "@cc_session_id", "sid_pending": "", "sid_thread": "",
         "seed": "slash", "seed_words": "1", "park_resume": "1",
@@ -161,7 +168,7 @@ ADAPTERS = {
     },
     "codex": {
         "launcher": "fleet-codex.sh", "model_env": "FLEET_CODEX_MODEL", "model_flag": "-m",
-        "resume_flag": "resume", "fork_flag": "fork", "fork_replaces": "1",
+        "resume_flag": "resume", "fork_flag": "fork", "fork_replaces": "1", "resume_worker": "1",
         "continue_flag": "", "preset_sid_flag": "",
         "sid_window": "@codex_session_id", "sid_pending": "@codex_pending", "sid_thread": "@codex_thread_id",
         "seed": "skill", "seed_words": "0", "park_resume": "1",
