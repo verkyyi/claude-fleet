@@ -409,17 +409,18 @@ set -- \
   "$WORK/libexec/sftp-server -e" \
   'internal-sftp' \
   'internal-sftp -l INFO' \
-  'tmux new-session -d -s x' \
+  'tmux new-session -d -s stand-in' \
   "$WORK/x/tmux attach" \
   'cd && FLEET_NO_VIEW=1 exec "${SHELL:-/bin/sh}" -l'
 i=0
 for c in "$@"; do
   i=$((i + 1))
   sh="$Z"; case "$c" in *FLEET_NO_VIEW*) sh="$WORK/loginsh" ;; esac
-  zshenv one;       APATH="$EPATH:$WORK/x" run "$c" SHELL="$sh" </dev/null; was="$OUT:$RC:$(errs)"
-  zshenv one block; APATH="$EPATH:$WORK/x" run "$c" SHELL="$sh" </dev/null
+  # the stand-ins' directory FIRST: `tmux` and `internal-sftp` here are never this computer's
+  zshenv one;       APATH="$WORK/x:$EPATH" run "$c" SHELL="$sh" </dev/null; was="$OUT:$RC:$(errs)"
+  zshenv one block; APATH="$WORK/x:$EPATH" run "$c" SHELL="$sh" </dev/null
   st_eq "road-as-before[#$i ${c%% --*}]" "$was" "$OUT:$RC:$(errs)"
-  st_has "road-ran[#$i]" "$OUT" "path=$H/.local/bin:$EPATH"
+  st_has "road-ran[#$i]" "$OUT" "path=$H/.local/bin:$WORK/x:$EPATH"
   st_hasnt "road-no-shim[#$i]" "$OUT" "pool-shim"
 done
 # the fleet's own probe of the login's PATH (bin/fleet-deps-link.sh login_path): the
