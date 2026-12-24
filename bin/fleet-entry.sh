@@ -44,6 +44,12 @@
 # key fp, source, where it went (view · exec · sftp · shell), never the command's
 # text. The door's own record (accepted / refused, by the listener's log) is the
 # machine daemon's `<log>/entry.ndjson`, which also goes to the hub.
+#
+# On a person's pod (FLEET_USER_POD=1, the pod sshd's SetEnv) the login shell and a
+# command also leave a PRESENCE record while they run — `presence` below — because
+# the pod is put to sleep when its census sees nobody, and the census cannot see
+# an ssh session's processes. The 看台 leaves none: it is a tmux client, counted
+# already. Anywhere else nothing is started and nothing is written.
 set -u
 SH="${SHELL:-/bin/sh}"
 [ -x "$SH" ] || SH=/bin/sh
@@ -91,8 +97,120 @@ entry_log() {   # <how>
     "$(date +%s)" "$(id -un 2>/dev/null)" "$FP" "$SRC" "$1" "$FLEET_CLIENT_LANG" >> "$C/logs/entry.ndjson" 2>/dev/null || :
 }
 
+# --- a person at a plain shell is somebody there (BREAK-IT pod-sleep-under-ssh-shell) --
+# A person's pod is scaled to 0 when its census says nobody works there and nobody
+# looks (fleet_control.py pod_people: the people's tmux clients). A login shell, or
+# `ssh <pod> <command>`, is no tmux client, and it runs in the pod's sshd container:
+# the census (the fleet container) shares the home and /tmp with it but not its
+# processes or ptys — so a person working at a plain shell was nobody, and the pod
+# went to sleep under them, the agent they had started with it.
+#
+# So these two roads leave a record on the shared home, one file a session:
+#   $FLEET_CONF_DIR/shells/<start>-<pid>      one JSON line, 0600, written whole
+#   {"v":1,"kind":"shell"|"command","pid":…,"start":…,"at":…,"active":…,"every":…,"tty":0|1}
+# start · at · active are unix seconds: when the session began, when this line was
+# written, and when the session was last ACTIVE — with a terminal the newer of
+# the tty's atime (the session read the person's input) and its mtime (something
+# wrote to it: an agent printing counts, an abandoned prompt goes stale); with no
+# terminal, `at` itself (a command is active for as long as it runs). `every` is
+# the keeper's own period, so the reader knows how old a live record may be.
+#
+# The keeper is one small process that outlives this script's exec:
+#   · it watches the session's PID (the exec keeps it; a trap would not survive
+#     the exec) — and on Linux that it is still the SAME process (its start tick
+#     in /proc, so a recycled pid is not taken for it) and not a zombie;
+#   · it is nobody's child (a double fork: the shell or command has no child it
+#     did not start) and holds none of the session's descriptors — a held pipe
+#     would keep `ssh host cmd` from returning after the command ended;
+#   · the terminal's INT / QUIT / TSTP pass it by; a hangup only makes it look
+#     again at once;
+#   · it looks after 1, 2, 4 … seconds, then every FLEET_POD_SHELL_KEEP_SECS (60),
+#     and writes first after the first second (`ssh pod true` writes nothing and
+#     makes no directory), then once a period: a `stat`, a line, a rename;
+#   · the session over, it takes its record away. Killed, it leaves a record that
+#     goes stale — the reader ignores and collects those.
+# Every failure is silent and none reaches the session: an unwritable directory
+# is a keeper that ends. bin/fleet_control.py `pod_shells` is the reader.
+PRESENCE_BORN=''; PRESENCE_STATE=''
+presence_stat() {   # <pid> → PRESENCE_BORN (its start tick) · PRESENCE_STATE, from /proc; '' where there is none
+  local line
+  PRESENCE_BORN=''; PRESENCE_STATE=''
+  [ -r "/proc/$1/stat" ] || return 0
+  IFS= read -r line < "/proc/$1/stat" || return 0
+  line="${line##*) }"                  # past `pid (comm) `: comm may hold spaces and brackets
+  # shellcheck disable=SC2086  # the fields, split on purpose
+  set -- $line
+  PRESENCE_STATE="${1:-}"; PRESENCE_BORN="${20:-}"
+}
+presence_alive() {   # <pid> <start tick|''>
+  kill -0 "$1" 2>/dev/null || return 1
+  [ -n "$2" ] || return 0
+  presence_stat "$1"
+  [ -n "$PRESENCE_BORN" ] || return 0   # it answers the signal and /proc says nothing: alive
+  [ "$PRESENCE_BORN" = "$2" ] && [ "$PRESENCE_STATE" != Z ]
+}
+presence_keep() {   # <kind> <session pid> <every> <tty|''> — the keeper itself
+  local kind="$1" pid="$2" every="$3" tty="$4" dir="$C/shells" rec tmp t0 born now act a m
+  local nap=1 wrote=0 hup=0 times
+  trap '' INT QUIT TSTP TTIN TTOU PIPE
+  trap 'hup=1' HUP
+  umask 077
+  t0=$(date +%s) || return 0
+  case "$t0" in ''|*[!0-9]*) return 0 ;; esac
+  rec="$dir/$t0-$pid"; tmp="$dir/.$t0-$pid.tmp"
+  presence_stat "$pid"; born="$PRESENCE_BORN"
+  act="$t0"
+  while :; do
+    sleep "$nap"
+    presence_alive "$pid" "$born" || break
+    now=$(date +%s)
+    case "$now" in ''|*[!0-9]*) continue ;; esac
+    if [ "$wrote" = 0 ] || [ $((now - wrote)) -ge "$every" ]; then
+      if [ -z "$tty" ]; then
+        act="$now"
+      else
+        # GNU stat FIRST: `stat -f` on GNU means "filesystem status"
+        times=$(stat -c '%X %Y' "$tty" 2>/dev/null || stat -f '%a %m' "$tty" 2>/dev/null)
+        a="${times%% *}"; m="${times##* }"
+        case "$a$m" in
+          ''|*[!0-9]*) ;;             # unreadable just now: what it last said stands
+          *) [ "$a" -gt "$act" ] && act="$a"; [ "$m" -gt "$act" ] && act="$m" ;;
+        esac
+        [ "$act" -le "$now" ] || act="$now"
+      fi
+      [ "$wrote" != 0 ] || mkdir -p "$dir" 2>/dev/null || return 0
+      if printf '{"v":1,"kind":"%s","pid":%s,"start":%s,"at":%s,"active":%s,"every":%s,"tty":%s}\n' \
+           "$kind" "$pid" "$t0" "$now" "$act" "$every" "$([ -n "$tty" ] && echo 1 || echo 0)" > "$tmp" \
+         && mv -f "$tmp" "$rec"; then
+        wrote="$now"
+      else
+        rm -f "$tmp"
+        [ "$wrote" != 0 ] || return 0   # nowhere to write: no keeper
+      fi
+    fi
+    if [ "$hup" = 1 ]; then
+      hup=0; nap=1                     # the line hung up: the session is ending — look again soon
+    elif [ "$nap" -lt "$every" ]; then
+      nap=$((nap * 2)); [ "$nap" -le "$every" ] || nap="$every"
+    fi
+  done
+  rm -f "$rec" "$tmp"
+}
+presence() {   # <shell|command>, just before the hand-over: prints nothing, waits for nothing, never fails
+  [ "${FLEET_USER_POD:-}" = 1 ] || return 0
+  local every="${FLEET_POD_SHELL_KEEP_SECS:-60}" tty=''
+  case "$every" in ''|*[!0-9]*) every=60 ;; esac
+  [ "$every" -ge 1 ] 2>/dev/null && [ "$every" -le 3600 ] || every=60
+  every=$((10#$every))                 # `060` is 60, and the record's number is JSON's
+  [ -n "${SSH_TTY:-}" ] && [ -c "$SSH_TTY" ] && tty="$SSH_TTY"
+  # $$ is the pid the shell / command is about to take over
+  ( presence_keep "$1" "$$" "$every" "$tty" </dev/null >/dev/null 2>&1 & ) >/dev/null 2>&1
+  return 0
+}
+
 login_shell() {
   entry_log "${1:-shell}"
+  presence shell
   cd "$HOME" 2>/dev/null || :
   exec -a "-${SH##*/}" "$SH"
 }
@@ -102,6 +220,7 @@ if [ -n "$CMD" ]; then
   case "$CMD" in
     */sftp-server|*/sftp-server\ *|internal-sftp|internal-sftp\ *)
       entry_log sftp
+      presence command
       # internal-sftp is sshd's own and cannot run under a ForceCommand: the real server
       case "$CMD" in internal-sftp*)
         for s in /usr/libexec/sftp-server /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server \
@@ -110,7 +229,10 @@ if [ -n "$CMD" ]; then
         done
         echo "fleet-entry: no sftp-server on this machine" >&2; exit 1 ;;
       esac ;;
-    *) entry_log exec ;;
+    # the 看台 arriving as a command (the thin client's and a peer's `attach --thin`):
+    # a tmux client, which the census counts already — no record, or it counts twice
+    *fleet-remote-view.sh*) entry_log exec ;;
+    *) entry_log exec; presence command ;;
   esac
   exec "$SH" -c "$CMD"
 fi

@@ -793,6 +793,8 @@ FLEET_NODE_UPDATE_OWNER            handoff: image disables runtime self-updates 
 FLEET_NODE_UPDATE_BACKWARD         hatch: =1 lets fleet-node-update.py switch to a target older than the running release (a machine only moves forward otherwise, #4671)
 FLEET_NODE_PROFILE                 handoff: render.py sets user-pod / door on a cluster pod; fleet-node-install.sh reads it for a person's pod (#3550, #3757)
 FLEET_POD_LOGIN                    handoff: render.py --login — the one login a person's pod is made for; its node runs as it (#3757)
+FLEET_POD_SHELL_ACTIVE_SECS        knob: how recently an ssh shell / command on a person's pod must have been active (its tty's input or output; no terminal: alive) for the census to count it into park_metrics.viewers and so hold the pod's sleep (fleet_control.py pod_shells, 300; 0 = never counted, the census as it was)
+FLEET_POD_SHELL_KEEP_SECS          knob: how often fleet-entry.sh's presence keeper rewrites a pod shell's record in $FLEET_CONF_DIR/shells (60; 1..3600; reaches the entry only through its sshd's SetEnv — the selftests' 1)
 FLEET_POD_UPDATE_HUB               handoff: render.py --pod-update-hub (template `pod_update_hub`) — the release mirror a person's pod's updater sidecar asks for stable and fetches releases from instead of the hub (the Shenzhen edge's release cache, aliyun cost plan 3.7); every byte still checked against the pinned key. Also a selftest seam
 FLEET_POD_UID                      handoff: render.py --uid — that login's number, the fleet container's runAsUser (#3757)
 FLEET_HUB_INTERNAL_URL             handoff: render.py --hub-internal on a person's pod / svc run: the hub's in-cluster Service its machine-to-hub calls dial; FLEET_HUB_URL stays the identity (#4175)

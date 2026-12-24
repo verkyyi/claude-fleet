@@ -84,6 +84,9 @@
 #   pod-sleep-mistaken       bin/fleet-provisioner.py (sleep-/wake-user-pod) + bin/fleet_cluster_ticket.py +
 #                            deploy/k8s/provisioner/policy.yaml + extras/managed-node/render.py (priority_class) +
 #                            tokenledger/hub/api/fleet_user_pod_sleep.go (issue #5794)
+#   pod-sleep-under-ssh-shell bin/fleet-entry.sh (presence: the keeper and its record) +
+#                            bin/fleet_control.py (pod_shells → park_metrics.viewers) +
+#                            tokenledger/hub/api/fleet_user_pod_sleep.go (quiet: viewers) (2026-12-23)
 #   task-runner-scale-widens bin/fleet-provisioner.py (wake-/sleep-task-runner) + bin/fleet_cluster_ticket.py +
 #                            deploy/k8s/provisioner/{provisioner,policy-task-runner}.yaml +
 #                            tokenledger/hub/api/task_runner_scale.go (docs/dev/TASK-RUNNER.md)
@@ -2380,6 +2383,51 @@ PY2
   go_half '^TestUserPod(Sleep|Wake)' ./hub/api; case $? in 0) gohalf="入口一半：go test 只有认领了、没在跑、没人连、没 schedule 将到的 pod 安静满时长才睡；睡着不算消失、不滚；进门 / 派单 / schedule 都叫醒，唤醒票失败每分钟重发、超线告警一次；开关关时谁也不睡、睡着的照样叫醒" ;; 1) return 1 ;; esac
   SECS=$(since "$t0")
   WHAT="sleep-user-pod 一个 merge-patch 只把 replicas 改 0、别的一字不动，再睡一次什么都不发，wake-user-pod 改回 1；睡/叫别人的 Deployment、不存在的 pod 都拒、一个请求都没发；两副本或别的 PriorityClass 的个人 pod 执行器和准入策略都拦；${gohalf}"
+}
+
+# pod-sleep-under-ssh-shell (2026-12-23): a person SSHed into their pod and worked
+# at a plain shell — LC_FLEET_ENTRY=shell, stock ssh's fleet-<machine>, then
+# `claude` / `codex` typed there — or ran `ssh <pod> <command>`. The census counted
+# tmux clients and tmux windows only, and an ssh session runs in the pod's sshd
+# container, whose processes the census (the fleet container) cannot see: the
+# person was nobody, and after fleet.user_pod_sleep_idle the pod was scaled to 0
+# under them, the running agent with it. The entry now starts a keeper beside the
+# shell and the command roads on a pod, leaving a record on the shared home
+# ($FLEET_CONF_DIR/shells/<start>-<pid>: start, kind, last activity — the tty's
+# newer of input and output; no terminal: alive is active); the census counts a
+# fresh record whose session was active within FLEET_POD_SHELL_ACTIVE_SECS into
+# viewers, once per login, and collects the stale ones. The hub is unchanged: a
+# pod whose viewers > 0 was never put to sleep. The entry half:
+# bin/fleet-entry-presence-selftest.py; the pod half: bin/pod-census-input-selftest.py
+# (PodShells); the hub half: TestUserPodSleepQuietOnlyThenWake.
+drill_pod_sleep_under_ssh_shell() {
+  CAP=120
+  local t0 gohalf
+  t0=$(now)
+  grep -q '^  presence shell$' "$BIN/fleet-entry.sh" \
+    || { WHY="the entry's login shell no longer starts its presence keeper"; return 1; }
+  grep -q '^    \*) entry_log exec; presence command ;;$' "$BIN/fleet-entry.sh" \
+    || { WHY="the entry's command road no longer starts its presence keeper"; return 1; }
+  grep -q '^    \*fleet-remote-view.sh\*) entry_log exec ;;$' "$BIN/fleet-entry.sh" \
+    || { WHY="the 看台 arriving as a command is no longer told apart: it would count twice"; return 1; }
+  grep -q '^  \[ "\${FLEET_USER_POD:-}" = 1 \] || return 0$' "$BIN/fleet-entry.sh" \
+    || { WHY="the presence keeper is no longer a pod's alone"; return 1; }
+  grep -q "'SetEnv FLEET_USER_POD=1'," "$BIN/fleet-node-linux.py" \
+    || { WHY="the pod's sshd no longer tells the entry it is on a pod (SetEnv FLEET_USER_POD=1)"; return 1; }
+  grep -q 'result\["park_metrics"\]\["viewers"\] = people\[0\] + shells' "$BIN/fleet_control.py" \
+    || { WHY="the pod's census no longer counts an active ssh shell into viewers"; return 1; }
+  grep -q 'a.Idle != nil && a.Viewers != nil && \*a.Viewers == 0' "$ROOT/tokenledger/hub/api/fleet_user_pod_sleep.go" \
+    || { WHY="the hub's quiet no longer needs viewers known and 0"; return 1; }
+  suite_holds fleet-entry-presence-selftest.py 'def leg_shell()' 'def leg_output()' 'def leg_input()' 'def leg_command()' \
+    'def leg_returns()' 'def leg_killed()' 'def leg_view()' 'def leg_view_command()' 'def leg_not_a_pod()' \
+    'def leg_unwritable()' || return 1
+  suite_holds pod-census-input-selftest.py 'def test_1_fresh_active_counts' 'def test_2_stale_is_collected' \
+    'def test_3_quiet_past_the_window' 'def test_5_counted_into_viewers_once' 'def test_6_unknown_stays_unknown' \
+    'def test_7_not_a_pod' || return 1
+  gohalf="入口一半：此处没有 Go 工具链，由 Go 门（tokenledger.yml）跑 TestUserPodSleepQuietOnlyThenWake"
+  go_half '^TestUserPodSleepQuietOnlyThenWake$' ./hub/api; case $? in 0) gohalf="入口一半：go test viewers > 0 的 pod 安静满时长也不睡 通过" ;; 1) return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="人在 pod 的普通 ssh shell 里干活（或 ssh 带一条命令）却被当成没人、30 分钟后 pod 被睡掉：入口给这两条路留一条在场记录（看台不留），普查把最近有动静的记进 viewers、一个登录只数一次、过期的收走；入口照旧 viewers > 0 不睡；${gohalf}"
 }
 
 # pod-runtime-relayout: the template's user_pod.runtime_owner moves to the
