@@ -239,6 +239,10 @@ presence() {   # <shell|command>, just before the hand-over: prints nothing, wai
 #     `FLEET_NO_VIEW=1 exec "$SHELL" -l`): it reads the login's own rc.
 # A release from before the shims (no bin/pool-shim beside this script), an entry
 # named by a relative path, an empty PATH ⇒ nothing changes.
+# A connection that lands on the machine's own sshd (port 22) never comes here:
+# that road is shell/fleet-pool-ssh.zsh's (FLEET_POOL_SSH), whose rules for «not a
+# person's command» are the case below — bin/fleet-pool-ssh-selftest.sh holds the
+# two to one list.
 #
 # The exported PATH is not enough for a shell that reads a startup file before a
 # command: zsh reads ~/.zshenv for `zsh -c` (bash: $BASH_ENV, and ~/.bashrc where

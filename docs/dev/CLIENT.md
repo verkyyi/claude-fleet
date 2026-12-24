@@ -639,6 +639,18 @@ function) on sshd's own `PATH` (so no `~/.local/bin`, where the programs are).
 On a login whose `~/.zshenv` puts `~/.local/bin` on `PATH` the words were found
 — as the plain programs: `claude -p` answered «Not logged in».
 
+**Which road an ssh command takes decides what covers it:**
+
+| the connection lands on | what runs the command | covered by |
+|---|---|---|
+| the **entry port** (`FLEET_ENTRY_PORT`, 22022: a person's pod, a managed machine reached through its entry) | the ForceCommand `bin/fleet-entry.sh`, then `$SHELL -c` | `bin/fleet-entry.sh` (`pool_road`), every release that has `bin/pool-shim` — nothing to switch on; sh, bash and zsh |
+| the machine's **own sshd, port 22** (a managed Mac over the tailnet — where `fleet`'s own ssh and a stock `ssh <login>@<mac>` go) | sshd itself: `zsh -c '<command>'`, no fleet script in between | a block in the login's `~/.zshenv`, **off unless `FLEET_POOL_SSH=1`**, zsh only — «Port 22» below |
+
+Without either: `ssh <login>@<mac> 'zsh -ic "claude -p …"'` works today on any
+managed login — an interactive zsh reads `~/.zshrc`, so the functions are there.
+It runs the login's whole interactive rc (its output lands in the command's),
+which is why it is a stop-gap and not the mechanism.
+
 `bin/fleet-entry.sh` puts the release's `bin/pool-shim` first on `PATH` for a
 person's command and for nothing else (`pool_road`: one assignment — no process
 started, no file written, nothing added to a dotfile). Its three programs —
@@ -705,9 +717,11 @@ release without `bin/pool-shim` (an older tree under the same entry) behaves
 as before.
 
 **Why a directory on `PATH`, and why at the entry.** A block in `~/.zshenv`
-would be a second dotfile to own, read by every zsh the login starts (fleet
-sessions' included) and by zsh alone — and a login's own line in that file
-would still decide the order. `zsh -ic` would run the person's whole
+is a second dotfile to own, read by every zsh the login starts (fleet
+sessions' included) and by zsh alone — so it is not the entry road's
+mechanism, and on port 22, where nothing else is read, it is behind a switch
+and leaves at its first test everywhere but in a person's ssh command.
+`zsh -ic` would run the person's whole
 interactive rc for every command — slower, its output on a script's stdout,
 its assumptions about a terminal — and again zsh alone. `PATH` is read the
 same by sh, bash and zsh, costs nothing (the head is a `case` in the shell
@@ -715,10 +729,93 @@ that runs the command anyway — no process), and at the entry it reaches exactl
 the logins the block reaches (the entry admits managed logins only) and
 exactly the road that lacked the words.
 
-What it does not do:
+### Port 22 — a managed Mac's own sshd (`FLEET_POOL_SSH=1`)
 
-- **A machine's own sshd (port 22) has no entry in front of it**: there the
-  words are what the login's own files make them.
+Off by default, zsh only, and for a login the node daemon manages only.
+
+On a managed Mac the client's ssh goes over the tailnet to the machine's own
+sshd: no ForceCommand, so `bin/fleet-entry.sh` never runs and everything above
+is inert there. sshd runs the command as `zsh -c '<command>'`, and the one file
+that shell reads is `~/.zshenv`. With the switch on, the conf pass of
+`fleet-install-apply.sh` keeps **one marked block, last in `~/.zshenv`**
+(`# >>> fleet-pool-ssh … >>>`) — last, because it has to run after any line
+there that leads `PATH` with `~/.local/bin`:
+
+```zsh
+[[ -o interactive || -z ${SSH_CONNECTION-} || -z ${ZSH_EXECUTION_STRING-} || -n ${TMUX+1} || ! -r ~/.claude/fleet/shell/fleet-pool-ssh.zsh ]] || source ~/.claude/fleet/shell/fleet-pool-ssh.zsh
+```
+
+`~/.zshenv` is read by every zsh of the login — each fleet window, each tool
+call of an agent, cron. All of those leave at that one test, with no file
+opened: an interactive shell, no `SSH_CONNECTION`, no command string (a script,
+a shell reading stdin), inside tmux. `shell/fleet-pool-ssh.zsh` decides the
+rest, with builtins only (nothing is started or printed; options, parameters
+and functions are what they were):
+
+1. **Never in a fleet session or what one started** (`TMUX`,
+   `FLEET_SESSION_WRAP`, `FLEET_CRED_SID`, `FLEET_WORKER_CRED`, `FLEET_SESSION`)
+   **nor in a session's own shell** (`FLEET_SESSION_SHELL_WIN`): `PATH` there is
+   the launcher's, `bin/session-shell` first. A tmux server started under an ssh
+   connection keeps `SSH_CONNECTION` for life and hands it to every window —
+   tmux's own `TMUX` is what tells those from a person's command.
+2. **A pool-shim directory already on `PATH` goes back to the front** — the
+   entry put it there, or this file did in a parent shell (a command that runs
+   `zsh -c` itself, a script that does). Nothing is added.
+3. **Otherwise the install's `bin/pool-shim` goes first**, unless: an agent the
+   pool runner started (`FLEET_POOL_SID` — its own tools find the plain
+   program, as on the entry road); the pool is off (`FLEET_SHELL_POOL=0`,
+   `~/.fleet-pool-off`); the command is the fleet's own — the entry's rules
+   (sftp, `fleet-remote-view.sh`, `.claude/fleet/bin/`, the release's own
+   `bin/`, `FLEET_NO_VIEW=1 exec …`), a ForceCommand's `bin/fleet-entry.sh`, a
+   `tmux` command (a terminal: its panes' shells read the login's rc, and a
+   server it starts would keep the directory for every pane), and the PATH
+   probe of `bin/fleet-deps-link.sh`.
+
+From there the word is the shim and the runner, as on the entry road: the same
+rules, the directory off `PATH` before the agent runs, a script's streams its
+own. scp, rsync and git over ssh gain the directory and nothing else.
+
+Turn it on for a login, as that login (one test login first):
+
+```sh
+bash ~/.claude/fleet/bin/fleet-conf.sh set-line FLEET_POOL_SSH FLEET_POOL_SSH=1
+bash ~/.claude/fleet/bin/fleet-install-apply.sh --conf-only    # «pool: ~/.zshenv — claude / codex / fleet in an ssh command …»
+tail -n 3 ~/.zshenv                                            # the block, last
+```
+
+and off again — `~/.zshenv` is then byte for byte what it was before the block
+went in (a file the pass made is removed):
+
+```sh
+bash ~/.claude/fleet/bin/fleet-conf.sh set-line FLEET_POOL_SSH FLEET_POOL_SSH=0
+bash ~/.claude/fleet/bin/fleet-install-apply.sh --conf-only    # «pool: ~/.zshenv block taken out …»
+```
+
+The pass (it also runs at every release) keeps the block last — lines a tool
+appended after it move it back to the end — and in this release's words, and
+takes it out when the switch is off or the login is released. `touch
+~/.fleet-pool-off` needs no pass: it is read where the block runs.
+
+Check it on the real road, from another computer, nothing run by hand in
+between:
+
+```sh
+ssh <login>@<mac> 'command -v claude codex fleet'              # three paths under ~/.claude/fleet/bin/pool-shim
+ssh <login>@<mac> 'claude -p "say hi"; echo "rc=$?"' 2>err.txt  # the answer, rc=0, err.txt empty
+ssh <login>@<mac> 'fleet ls --json | head -c 200'               # this login's list
+ssh <login>@<mac> 'FLEET_SHELL_POOL=0 claude --version'         # the plain program
+```
+
+What this road does not cover: a login whose shell is not zsh; a login shell
+inside the command (`zsh -lc …` reads `~/.zprofile` after `~/.zshenv`, and a
+line there that leads `PATH` wins); a command whose first word is `tmux`.
+BREAK-IT `cred-pool-ssh-zshenv`; `bin/fleet-pool-ssh-selftest.sh`.
+
+### What neither road does
+
+- **A machine's own sshd (port 22) without the switch** has nothing in front of
+  the command: the words are what the login's own files make them (the
+  stop-gap above works).
 - **A shell that does not read sh** (fish, csh, nushell …) gets the exported
   `PATH` alone: its own startup files have the last word on the order.
 - **A function or alias named `claude` / `codex` / `fleet` in `~/.zshenv`**, or
@@ -740,7 +837,7 @@ ssh -p <entry port> <login>@<node> 'claude -p "say hi"; echo "rc=$?"' 2>err.txt 
 ssh -p <entry port> <login>@<node> 'FLEET_SHELL_POOL=0 claude --version'            # the plain program
 ```
 
-BREAK-IT `cred-pool-ssh-command`; `bin/fleet-entry-pool-selftest.sh` (the entry
+The entry road: BREAK-IT `cred-pool-ssh-command`; `bin/fleet-entry-pool-selftest.sh` (the entry
 itself, under sh / bash / zsh / dash — every road above, with and without the
 shims, a `~/.zshenv` of both shapes and a `$BASH_ENV`), `bin/fleet-pool-run-selftest.sh` (the runner), and `command-pooled` in
 `bin/entry-e2e-selftest.sh` (through a real sshd).

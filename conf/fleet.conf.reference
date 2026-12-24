@@ -299,6 +299,25 @@ FLEET_PROTECTED_RE="^(master|main|develop|test)$"
 # background sessions at a managed login's shell». GLOBAL.
 # @label=Shared pool for Claude Code's background sessions @group=accounts @tier=advanced @scope=global @edit=bool
 #FLEET_POOL_LAUNCH=0
+# `claude` / `codex` / `fleet` given as an ssh COMMAND on the shared subscriptions,
+# where the connection lands on the machine's own sshd (a managed Mac over the
+# tailnet: port 22, no entry port's ForceCommand in front). `ssh <login>@<mac>
+# 'claude -p …'`, a script, an editor's remote run in a non-interactive zsh that
+# reads ~/.zshenv alone: none of the shell's functions, the plain programs first on
+# PATH — «Not logged in», and `fleet` not found. 1 = the login's install pass
+# (fleet-install-apply.sh, conf step; now: `--conf-only`) keeps one marked block at
+# the END of the login's ~/.zshenv sourcing shell/fleet-pool-ssh.zsh, which puts
+# this install's bin/pool-shim first on PATH for a person's ssh command only: not
+# interactive, SSH_CONNECTION set, a command string, outside tmux and any fleet
+# session, not one of the fleet's own commands. Every other zsh of the login leaves
+# the block at its first test, with no file opened. zsh only; only on a login the
+# node daemon manages; ~/.fleet-pool-off and FLEET_SHELL_POOL=0 keep the plain
+# programs; taken out again at 0 or when the login is released, ~/.zshenv byte for
+# byte what it was. The entry port needs none of this (bin/fleet-entry.sh).
+# 0 (the default) = nothing is written. docs/dev/CLIENT.md «An ssh command on a
+# managed login». GLOBAL.
+# @label=Shared pool for claude / codex / fleet in an ssh command (port 22, zsh) @group=accounts @tier=advanced @scope=global @edit=bool
+#FLEET_POOL_SSH=0
 # Direct sessions on the session list. What a person runs at a managed login's own
 # shell, outside any fleet window — Claude Code's background sessions (`claude
 # --bg`, the agent view), a `claude` or `codex` open in a terminal — can be on
