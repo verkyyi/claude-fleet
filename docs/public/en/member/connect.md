@@ -22,6 +22,34 @@ fleet quit     # close only the window on this computer; sessions keep working
 
 On a Mac, iTerm2 is recommended: ⌘P opens the panel; in other terminals and on a phone use `F12` or `⌃] p`. tokenman takes that one key (in iTerm2, F12 stays the session's); everything else is in the panel.
 
+### With the system's own ssh (an editor's remote, scp, rsync)
+
+Once you have signed in, the system's own `ssh` reaches your machines too, under the name `fleet-<machine>` (the name in the panel's machine column). `scp`, `rsync` and an editor's remote development (VS Code, Zed, JetBrains) use the same name:
+
+```sh
+ssh fleet-<machine>                  # your own command line on that machine
+scp report.pdf fleet-<machine>:~/    # copy a file
+```
+
+The route is chosen at the moment it connects, the way `fleet` chooses its own: at home, away, on another network, there is nothing to reconfigure; a sign-in about to run out is renewed first. A machine added later has its name after the next time you use `fleet` on this computer. If it says `证书续不了` (the sign-in can no longer be renewed from this computer), run `fleet login` once.
+
+**If you keep your own ssh config** (it is not `~/.ssh/config`, or another tool needs it): `fleet ssh-config [machine]` prints the stanzas; paste them into your config. They need tokenman installed on this computer and one sign-in — the key and the route both come from it. One stanza per machine:
+
+```
+Host fleet-<machine>
+  ProxyCommand python3 <install dir>/bin/fleet-connect.py --stdio <machine>
+  User <your user name on that machine>
+  IdentityFile ~/.ssh/fleet-cert
+  CertificateFile ~/.ssh/fleet-cert-cert.pub
+  IdentitiesOnly yes
+  HostKeyAlias fleet-<machine>
+  UserKnownHostsFile ~/.ssh/fleet-known-hosts ~/.ssh/known_hosts
+  ServerAliveInterval 5
+  ServerAliveCountMax 3
+```
+
+Take the paths and the user name from what `fleet ssh-config` prints; there is nothing to fill in by hand.
+
 ## What happens when you close your computer
 
 | What you did | Sessions | When you come back |

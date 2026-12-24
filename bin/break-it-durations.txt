@@ -45,6 +45,7 @@
 # pr-ack-github-fetch, pr-ack-status-readonly-cache: first costs from local PASS wall times, until the next CI refresh.
 # ack-scaled-to-zero: first cost from a local PASS wall time, until the next CI refresh.
 # cred-push-wrong-replica: first cost from a local PASS wall time (go test), until the next CI refresh.
+# ssh-alias-first-route: first cost from a local PASS wall time, until the next CI refresh.
 0.3 accepted-await-by-number
 1.5 account-adopt-agent-left
 1.6 account-adopt-stuck
@@ -774,6 +775,7 @@
 5.3 spinner-protocol-budget
 8.3 spinner-unwatched-poll
 0.1 spotlight-on
+0.9 ssh-alias-first-route
 0.4 ssh-prompt-on-pane
 0.2 stable-push-no-workflows
 0.1 stale-admin-opens-login

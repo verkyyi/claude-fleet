@@ -22,6 +22,34 @@ fleet quit     # 只退出这台电脑上的窗口，会话照常干活
 
 Mac 上推荐用 iTerm2，⌘P 打开总面板；别的终端和手机用 `F12` 或 `⌃] p`。tokenman 只占这一个键（iTerm2 里 F12 照旧归会话），其余都在面板里。
 
+### 用系统自带的 ssh（编辑器远程、scp、rsync）
+
+登录过一次之后，系统自带的 `ssh` 也能直接进你的机器，名字是 `fleet-<机器名>`（机器名就是面板里「机器」那一栏）。`scp`、`rsync`、编辑器的远程开发（VS Code、Zed、JetBrains）用同一个名字：
+
+```sh
+ssh fleet-<机器名>                 # 那台机器上你自己的命令行
+scp 报告.pdf fleet-<机器名>:~/      # 传文件
+```
+
+走哪条线是连的那一刻才选的，和 `fleet` 自己选的一样：在家、出门、换了网络都不用改配置；登录快到期时会先自己续。新加进来的机器，这台电脑再用一次 `fleet` 之后就有它的名字。提示 `证书续不了` 时，敲一次 `fleet login`。
+
+**自己管 ssh 配置的**（配置不在 `~/.ssh/config`，或要给别的工具用）：`fleet ssh-config [机器名]` 把这几段打印出来，贴进你自己的配置即可。前提是这台电脑装了 tokenman 并登录过一次——钥匙和选线都靠它。每台机器一段：
+
+```
+Host fleet-<机器名>
+  ProxyCommand python3 <安装目录>/bin/fleet-connect.py --stdio <机器名>
+  User <你在那台机器上的用户名>
+  IdentityFile ~/.ssh/fleet-cert
+  CertificateFile ~/.ssh/fleet-cert-cert.pub
+  IdentitiesOnly yes
+  HostKeyAlias fleet-<机器名>
+  UserKnownHostsFile ~/.ssh/fleet-known-hosts ~/.ssh/known_hosts
+  ServerAliveInterval 5
+  ServerAliveCountMax 3
+```
+
+路径、用户名这些以 `fleet ssh-config` 打印的为准，不用自己填。
+
 ## 关掉电脑会怎样
 
 | 你做了什么 | 会话 | 回来时 |

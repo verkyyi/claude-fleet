@@ -486,6 +486,89 @@ above are what the 看台 binds.*
 The old client's phone layout (`‹ i/n ›` taps and F1–F4, issue #1904) has
 retired. Use the panel keys above on the current client.
 
+## Stock ssh — `ssh fleet-<machine>`
+
+For everything that speaks ssh but is not `fleet` — scp, rsync, git, an
+editor's remote (VS Code, Zed, JetBrains), a script. After one `fleet login`,
+`ssh fleet-<alias>` (and the bare `<alias>`, as before) reaches every machine
+`fleet connect` reaches, by the same route.
+
+**One stanza a machine, no address in it.** `~/.ssh/fleet-ssh-config` (the
+file `~/.ssh/config` already Includes) holds, per machine:
+
+```
+Host fleet-<alias> <alias>
+  ProxyCommand <python3> <install>/bin/fleet-connect.py --stdio <alias>
+  User <your login on that machine>
+  IdentityFile ~/.ssh/fleet-cert
+  CertificateFile ~/.ssh/fleet-cert-cert.pub
+  IdentitiesOnly yes
+  HostKeyAlias fleet-<alias>            # fleet-<alias>-pod for a pod behind the door
+  UserKnownHostsFile ~/.ssh/fleet-known-hosts ~/.ssh/known_hosts
+  ServerAliveInterval 5
+  ServerAliveCountMax 3
+  SetEnv LC_FLEET_ENTRY=shell           # only where this ssh knows SetEnv (OpenSSH ≥ 7.8)
+```
+
+The route is chosen when ssh connects: `fleet-connect.py --stdio` runs the
+chooser `fleet connect` runs (a `fleet route` pin, the remembered route
+re-checked, else every route measured) and then carries the stream itself —
+plain TCP on a direct route (lan · tailnet · entry · public), the hub's relay,
+or for a pod behind the door the same `ssh -W` jump `fleet connect` builds.
+A sleeping pod is knocked at through the door until its sshd answers (that
+arrival is what wakes it): 「<机器> 在休眠，正在唤醒」 once on stderr, a knock every
+`FLEET_CONNECT_WAKE_POLL` s for at most `FLEET_CONNECT_WAKE_SECS`. Nothing but
+the tunnel's bytes reaches stdout. The certificate is renewed first when due
+(quietly); one that is over and cannot be renewed is ONE stderr line and exit
+1 — a ProxyCommand cannot scan, `fleet login` can. Each use is one `stdio` line
+in connect.log.
+
+**The file follows the hub's machines.** The stanzas are built on the client
+from the route list (`fleet-connect.py stable_stanzas`), not from the hub's
+per-route text, and written by `fleet-login.py` (the only writer; one rename;
+`~/.ssh/config` keeps its one Include): at `fleet login`, at a renewal, and
+whenever `fleet` / `fleet connect` / `--stdio` reads a route list with the
+certificate and its machines are not the file's — a machine that joined an hour
+ago has its name after the next `fleet`. A viewer token's list (the operator's:
+every machine, nobody's login) never writes the file. The hub's own blocks stay
+below, each under its route's name only (`fleet-<alias>-<route>` — one fixed
+address, for a test of that route); the names a stanza answers to are taken off
+them, so nothing binds `fleet-<alias>` to the first route any more. The renewal
+`Match … exec` at the top covers every stanza's name. Every listed machine's
+host keys are pinned into `~/.ssh/fleet-known-hosts` when the file is written,
+so a first `ssh fleet-<alias>` asks nothing and `BatchMode` does not fail.
+
+- **One identity for every sshd.** With `CertificateFile` + `IdentitiesOnly`,
+  ssh offers the certificate, then the bare device key — nothing from an agent.
+  A machine's system sshd takes the first; an entry port, the door and a pod
+  (registered keys only, `MaxAuthTries 3`) take the second on try two.
+  `fleet-connect-hostkey-selftest.sh` runs the stanza against a real sshd of
+  each kind.
+- **One host-key name per machine.** The stanza's own sshd is checked under
+  `fleet-<alias>` — but under `fleet-<alias>-pod` for a pod behind the door: it
+  answers with its own key on the door's road and on the relay, while the hub
+  lists the DOOR's key under the pod's name (the jump's outer hop keeps checking
+  that one under `fleet-<alias>`, as `fleet connect` always did).
+- **A shell, not the 看台.** `SetEnv LC_FLEET_ENTRY=shell` makes an entry port
+  and a pod open your login shell on a terminal with no command
+  (`bin/fleet-entry.sh`); a command, scp and sftp run as always. A machine's
+  system sshd does not read it: a managed machine gives a shell anyway, a
+  self-hosted one whose shell profile starts `fleet` still does on that road —
+  `ssh -t fleet-<alias> 'FLEET_NO_VIEW=1 exec $SHELL -l'`, or `fleet shell`.
+  `fleet connect` is not changed by the line: on the relay road, where it hands
+  ssh the bare alias, it says `SetEnv=LC_FLEET_ENTRY=view` itself.
+- **By hand.** `fleet ssh-config [<machine>]` prints the renewal Match and the
+  stanzas on stdout (one stderr line says what they need: this computer's
+  `fleet` and one `fleet login`) for an ssh config kept elsewhere; it writes
+  nothing.
+- **The hub silent.** `--stdio` falls back as `fleet connect` does: the
+  remembered route, then the file's own route blocks (no relay). A hub with no
+  routes door, or a computer without `fleet-connect.py`, keeps the old file —
+  the hub's blocks, the bare alias on the first route.
+
+`fleet-connect-route-selftest.sh` 15 · `fleet-login-selftest.sh` X ·
+`fleet-connect-hostkey-selftest.sh` 3 · BREAK-IT `ssh-alias-first-route`.
+
 ## A new session in one command — `fleet claude` / `fleet codex` (issue #2264)
 
 `fleet claude [--node mac-a] [a first sentence…]` (or `fleet codex …`)

@@ -13,6 +13,16 @@
 # asked); the listed key → "is known and matches", no question; a different
 # listed key → "HOST IDENTIFICATION HAS CHANGED", refused. The sshd legs skip where
 # there is no /usr/sbin/sshd or it will not run unprivileged.
+#
+# Then stock ssh's stanza (bin/fleet-connect.py stable_stanza — what `fleet
+# login` keeps in ~/.ssh/fleet-ssh-config for `ssh fleet-<machine>`): the ONE
+# name a machine's own sshd is checked under (a pod behind the door:
+# fleet-<alias>-pod, on every road) and the pins written for it; and, against
+# the real sshd again, that the stanza's one identity opens both kinds of sshd
+# the fleet has — registered keys only with three tries (entry / door / pod),
+# and the hub's user CA only (a node's system sshd); last, the whole road with
+# nothing swapped: stock ssh → the stanza's own ProxyCommand (--stdio) → TCP →
+# the real sshd, authenticated.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -216,6 +226,120 @@ EOF2
     r=$(tryca "$WORK/hostca.pub" other-machine)
     [ "${r#* }" = "refused -" ] && st_ok_all "sshd: the certificate under another machine's name → refused" || st_miss "another name: $r"
   fi
+fi
+
+# ── 3 — stock ssh's stanza: one identity for every sshd of the fleet, and the
+#        ONE host-key name a machine is checked under ──────────────────────────
+# stable_stanza (what `fleet login` keeps in ~/.ssh/fleet-ssh-config) must open
+# a node's system sshd (the certificate) AND an entry / door / pod sshd (the
+# device key alone, MaxAuthTries 3) with the same lines.
+out=$(FLEET_CERT="$WORK/idkey" python3 - "$BIN/fleet-connect.py" "$HOSTPUB" "$OTHERPUB" <<'EOF3'
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("fc", sys.argv[1]); fc = importlib.util.module_from_spec(spec); spec.loader.exec_module(fc)
+own, door = sys.argv[2], sys.argv[3]
+try:
+    os.unlink(fc.known_hosts_path())
+except OSError:
+    pass
+jr = {"name": "entry", "host": "203.0.113.10", "port": 22022, "jump": "fleet-jump",
+      "target": "u-aaaa1.fleet-workers.svc.cluster.local", "target_port": 22}
+node = {"hostname": "mini", "alias": "mac-a", "host_keys": [own], "routes": [{"name": "lan", "host": "192.0.2.5"}]}
+pod = {"hostname": "u-aaaa1", "alias": "pod-a", "host_keys": [door], "target_host_keys": [own], "routes": [jr]}
+# a pod's own key keeps its own name on every road; a machine with no jump (or a
+# malformed one: the door's per-login road) is checked under fleet-<alias>
+print(fc.host_key_alias(node), fc.host_key_alias(pod), fc.host_key_alias(dict(pod, routes=[dict(jr, target="evil.example.com")])),
+      fc.host_key_alias(dict(pod, target_host_keys=[])))
+fc.pin_host_keys(node); fc.pin_host_keys(pod)
+print("|".join(sorted(open(fc.known_hosts_path()).read().splitlines())).replace(own, "OWN").replace(door, "DOOR"))
+s = fc.stable_stanza(pod, {"login": "alice"})
+print("Host fleet-pod-a pod-a" in s, "HostKeyAlias fleet-pod-a-pod" in s, "IdentitiesOnly yes" in s, "svc.cluster.local" in s,
+      fc.stable_stanza({"alias": "bad name", "routes": []}, {}) == "", "  User " in fc.stable_stanza(dict(node, login="x y"), {}),
+      fc.match_machines({"machines": [{"hostname": 'a",b c', "alias": "ok"}, {"hostname": "h.example", "alias": "bad name"}]}) == [("ok", "ok")])
+EOF3
+)
+[ "$(sed -n 1p <<<"$out")" = "fleet-mac-a fleet-pod-a-pod fleet-pod-a fleet-pod-a" ] \
+  && st_ok_all "host_key_alias: fleet-<alias>; a pod behind the door fleet-<alias>-pod; no well-formed jump → the door's name" \
+  || st_miss "host_key_alias: $(sed -n 1p <<<"$out")"
+[ "$(sed -n 2p <<<"$out")" = "fleet-mac-a OWN|fleet-pod-a DOOR|fleet-pod-a-pod OWN" ] \
+  && st_ok_all "pin_host_keys: the machine's keys, and for a pod the door's under fleet-<pod>, its own under fleet-<pod>-pod" \
+  || st_miss "pin_host_keys: $(sed -n 2p <<<"$out")"
+[ "$(sed -n 3p <<<"$out")" = "True True True False True False True" ] \
+  && st_ok_all "stable_stanza: the pod's own host-key name, no cluster address; a name or login unfit for ssh_config is never written — nor on the renewal Match" \
+  || st_miss "stable_stanza: $(sed -n 3p <<<"$out")"
+
+if [ ! -x "$SSHD" ] || ! command -v ssh >/dev/null 2>&1 || ! "$SSHD" -t -f "$WORK/sshd_config" >/dev/null 2>&1; then
+  echo "skip the stanza's real sshd legs: no sshd that runs unprivileged here"
+else
+  ME=$(id -un)
+  ssh-keygen -q -t ed25519 -N '' -C device -f "$WORK/idkey" && ssh-keygen -q -t ed25519 -N '' -C user-ca -f "$WORK/userca" || exit 2
+  ssh-keygen -q -s "$WORK/userca" -I gh:selftest -n "$ME" -V -5m:+1h "$WORK/idkey.pub" 2>/dev/null || exit 2
+  # the entry / door / pod kind: registered keys only, three tries
+  { grep -v '^AuthorizedKeysFile' "$WORK/sshd_config"; echo "AuthorizedKeysFile $WORK/idkey.pub"; echo "MaxAuthTries 3"; } > "$WORK/sshd_config.keys"
+  sed 's/^MaxAuthTries 3$/MaxAuthTries 1/' "$WORK/sshd_config.keys" > "$WORK/sshd_config.keys1"
+  # a node's system sshd: the hub's user CA, no key of this device registered
+  { grep -v '^AuthorizedKeysFile' "$WORK/sshd_config"; echo "AuthorizedKeysFile none"; echo "TrustedUserCAKeys $WORK/userca.pub"; } > "$WORK/sshd_config.ca"
+  # FLEET_CERT: the stanza then names the key by its path here — ssh reads `~`
+  # from the password database, never from $HOME
+  FLEET_CERT="$WORK/idkey" python3 - "$BIN/fleet-connect.py" "$ME" "$HOSTPUB" > "$WORK/stanza.conf" <<'EOF4'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("fc", sys.argv[1]); fc = importlib.util.module_from_spec(spec); spec.loader.exec_module(fc)
+m = {"hostname": "selftest-stdio", "alias": "selftest-stdio", "login": sys.argv[2], "host_keys": [sys.argv[3]], "routes": [{"name": "lan", "host": "127.0.0.1"}]}
+fc.pin_host_keys(m)
+sys.stdout.write(fc.stable_stanza(m, {}))
+EOF4
+  # stanza <sshd_config>: stock ssh on the stanza alone — only the transport
+  # (--stdio) and the person's own known_hosts are swapped on the command line.
+  # Judged by ssh's own -v words, as above: an unprivileged `sshd -i` cannot
+  # always open the session after it (macOS: no audit session), so not by exit.
+  stanza() {
+    ssh -F "$WORK/stanza.conf" -v -o BatchMode=yes -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$FLEET_KNOWN_HOSTS" \
+        -o "ProxyCommand=$SSHD -i -f $1" fleet-selftest-stdio true </dev/null >"$WORK/stanza.out" 2>"$WORK/stanza.err"
+    echo "in=$(grep -c '^Authenticated to fleet-selftest-stdio .* using "publickey"' "$WORK/stanza.err") offers=$(grep -c 'Offering public key' "$WORK/stanza.err") known=$(grep -c 'is known and matches' "$WORK/stanza.err")"
+  }
+  r=$(stanza "$WORK/sshd_config.keys")
+  [ "$r" = "in=1 offers=2 known=1" ] && grep -q 'Offering public key:.*ED25519-CERT' "$WORK/stanza.err" \
+    && st_ok_all "stanza vs a keys-only sshd (entry / door / pod, MaxAuthTries 3): the certificate, then the device key — in on try 2, host key pinned, no question" \
+    || st_miss "stanza, keys-only sshd: $r $(grep -i 'offering\|authenticat\|too many\|denied' "$WORK/stanza.err" | tail -5)"
+  r=$(stanza "$WORK/sshd_config.ca")
+  [ "$r" = "in=1 offers=1 known=1" ] \
+    && st_ok_all "stanza vs a certificate-only sshd (a node's system sshd): the same lines, in on the certificate" \
+    || st_miss "stanza, CA sshd: $r $(grep -i 'offering\|authenticat\|too many\|denied' "$WORK/stanza.err" | tail -5)"
+  r=$(stanza "$WORK/sshd_config.keys1")
+  [ "${r%% *}" = "in=0" ] \
+    && st_ok_all "control: one try allowed ⇒ refused — the certificate does spend a try, and the entry's three leave room for it" \
+    || st_miss "control MaxAuthTries 1: $r"
+
+  # The whole road, nothing swapped: stock ssh reads the stanza, runs ITS
+  # ProxyCommand (fleet-connect.py --stdio — no hub here, so the route is the
+  # file's own block), and the ssh protocol goes through that carrier to the
+  # sshd behind a TCP port (one `sshd -i` a connection).
+  python3 - "$WORK" "$SSHD" <<'EOF5' &
+import os, socket, subprocess, sys
+w, sshd = sys.argv[1], sys.argv[2]
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("127.0.0.1", 0)); s.listen(8)
+open(w + "/bridge.tmp", "w").write(str(s.getsockname()[1])); os.rename(w + "/bridge.tmp", w + "/bridge.port")
+s.settimeout(60)
+try:
+    while True:
+        c, _ = s.accept()
+        subprocess.Popen([sshd, "-i", "-f", w + "/sshd_config.keys"], stdin=c, stdout=c, stderr=subprocess.DEVNULL)
+        c.close()
+except Exception:
+    pass
+EOF5
+  BRIDGE=$!
+  for _ in $(seq 1 50); do [ -s "$WORK/bridge.port" ] && break; sleep 0.1; done
+  { cat "$WORK/stanza.conf"; printf '\nHost fleet-selftest-stdio-lan\n  HostName 127.0.0.1\n  Port %s\n' "$(cat "$WORK/bridge.port" 2>/dev/null)"; } > "$HOME/.ssh/fleet-ssh-config"
+  env -u FLEET_HUB_URL -u FLEET_HUB_TOKEN FLEET_CERT="$WORK/idkey" FLEET_CONF_DIR="$WORK/conf" XDG_CONFIG_HOME="$WORK/xdg" \
+      XDG_CACHE_HOME="$WORK/cache" FLEET_CLIENT_LOG=0 FLEET_CONNECT_PROBES=1 \
+      ssh -F "$HOME/.ssh/fleet-ssh-config" -v -o BatchMode=yes -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$FLEET_KNOWN_HOSTS" \
+      fleet-selftest-stdio true </dev/null >"$WORK/e2e.out" 2>"$WORK/e2e.err"
+  kill "$BRIDGE" 2>/dev/null; wait "$BRIDGE" 2>/dev/null
+  if grep -q 'Executing proxy command: .*fleet-connect.py --stdio selftest-stdio' "$WORK/e2e.err" \
+     && grep -q 'is known and matches' "$WORK/e2e.err" \
+     && grep -q '^Authenticated to fleet-selftest-stdio (via proxy) using "publickey"' "$WORK/e2e.err"; then
+    st_ok_all "stock ssh end to end: the stanza's own ProxyCommand (--stdio) carries the ssh protocol to a real sshd — host key known, authenticated"
+  else st_miss "stock ssh through --stdio: $(grep -i 'proxy command\|known\|authenticat\|fleet connect\|denied\|closed' "$WORK/e2e.err" | tail -6)"; fi
 fi
 
 st_done

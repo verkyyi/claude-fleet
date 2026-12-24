@@ -4,6 +4,8 @@
     fleet [MACHINE] [--verbose] [--retest] [--print] [-o SSH-OPTION]… [-- SSH-ARGS…]
     fleet connect [MACHINE] [--verbose] [--retest] [--route ROUTE] [--print] [-o SSH-OPTION]… [-- SSH-ARGS…]
     fleet connect --proxy MACHINE
+    fleet connect --stdio MACHINE
+    fleet connect --ssh-config [MACHINE]
     fleet connect --pick [MACHINE] [--route ROUTE]
     fleet connect --argv [MACHINE] [--avoid MACHINE] [-o SSH-OPTION]…
     fleet connect --argv --offline [MACHINE]
@@ -147,6 +149,39 @@ hub's relay endpoint and copies bytes between it and stdin/stdout:
 SSH runs end to end inside the stream: the hub only moves ciphertext, and the
 machine's sshd still decides who logs in.
 
+--stdio MACHINE: stock ssh's way in — `ssh fleet-<machine>`, the ProxyCommand
+of the ONE stanza a machine has in ~/.ssh/fleet-ssh-config (stable_stanza). The
+stanza names no address; this picks one at connect time, exactly as `fleet
+connect` does (the pin, the remembered route re-checked, else every route
+measured), and then carries stdin/stdout itself: plain TCP to a direct route
+(lan · tailnet · entry · any host:port), --proxy's relay through the hub, and
+for a pod behind the door the `ssh -W` jump ssh_command builds (exec'd). First
+the certificate is renewed when due — quietly, a ProxyCommand can neither scan
+nor chat: with no valid certificate left it says ONE line and exits 1 (a hub
+node aside, where ssh asks for its own machine-to-machine certificate:
+stdio_cert) — and the machine's host keys are pinned (pin_host_keys). A pod the hub does not hear
+(asleep) is knocked at through the door, which wakes it: 「正在唤醒」 once on
+stderr, a knock every FLEET_CONNECT_WAKE_POLL seconds (3), at most
+FLEET_CONNECT_WAKE_SECS (180). Nothing but the tunnel's bytes ever reaches
+stdout: it is kept aside (STDIO_OUT) until the bytes flow.
+
+The stanzas are built HERE, from the route list, never from the hub's per-route
+text: `Host fleet-<alias>` (and the bare alias where the hub's text offers it),
+this ProxyCommand, the machine's own User, the device key AND the certificate
+(IdentitiesOnly: ssh offers the certificate first, then the bare key — a home's
+system sshd takes the first, an entry port / a pod's sshd the second, two tries
+of the entry's three), HostKeyAlias + UserKnownHostsFile, ServerAliveInterval 5
+× 3 and, where this ssh knows the keyword, SetEnv LC_FLEET_ENTRY=shell (an entry
+port and a pod then open the login shell, not the 看台 — their ForceCommand's rule).
+fleet-login.py writes them into the file at `fleet login` and at every renewal
+(refresh_ssh_config), and any route list this file fetches with the
+certificate whose machines are not the file's rewrites it (routes_seen): a
+machine that joined an hour ago has its stanza the next time anything here asks
+the hub. Each time, every listed machine's host keys are pinned, so the first
+`ssh fleet-<machine>` asks no question and BatchMode does not fail.
+--ssh-config [MACHINE] prints those stanzas (and the renewal Match they ride
+with) for an ssh config kept by hand; nothing is written.
+
 The hub admits you on one of (first that is present):
   FLEET_HUB_TOKEN / hub.json "token"   a viewer token (the operator) or a
                                        GitHub session token
@@ -158,7 +193,8 @@ The hub's URL: --hub, else FLEET_HUB_URL, else FLEET_HUB_URL in fleet.conf
 (issue #1623), else (one version) "url" in
 ~/.config/claude-fleet/hub.json.
 
-Exit: --proxy: 0 the stream ended; 1 the hub refused (the reason is on
+Exit: --proxy / --stdio: 0 the stream ended; 1 the hub refused, no route
+answered, the pod never woke or no certificate is left (the reason is on
 stderr). Otherwise ssh's own exit, 1 when no route answers or no machine is
 known. 2 usage / configuration.
 
@@ -166,8 +202,9 @@ Every step leaves one line in the client's connect.log (claude-fleet#2896,
 docs/dev/CLIENT-LOGS.md): the hub's machine answer when it is not one (`home`), the
 route measured (`pick`), ssh's start and end with its exit (`ssh-start` /
 `ssh-end` — ssh runs as a child for that, ^C / ^Z / a SIGHUP reach it as
-before), and each relay's handshake and end with who closed it and the
-WebSocket close code (`relay-open` / `relay-end`). FLEET_CONNECT_SSH_VERBOSE=1
+before), each relay's handshake and end with who closed it and the
+WebSocket close code (`relay-open` / `relay-end`), and the road a --stdio
+took (`stdio`). FLEET_CONNECT_SSH_VERBOSE=1
 adds `ssh -v -E <logs>/ssh-v.log`. FLEET_CLIENT_LOG=0: no line, ssh exec'd.
 
 Standard library only: this runs on a colleague's laptop, where nothing of the
@@ -712,33 +749,56 @@ def parse_ssh_config_snippet(text):
     snippet does not name the machine as the hub's roster does. Each machine
     keeps its OWN "User" (claude-fleet#2457: the hub writes every machine's
     login since #2437); the top-level "login" is only the default for a machine
-    whose blocks name none."""
-    machines, cur, block, login = [], None, None, ""
+    whose blocks name none. A stable stanza (stable_stanza: its ProxyCommand is
+    this file's `--stdio <alias>`) names a machine and its User and is no route
+    of it: the routes are the "Host fleet-<alias>-<route>" blocks left of the
+    hub's text, wherever they stand."""
+    machines, by_alias, cur, owner, block, stanza, login = [], {}, None, None, None, None, ""
+
+    def machine(alias):
+        m = by_alias.get(alias)
+        if m is None:
+            m = by_alias[alias] = {"hostname": "", "alias": alias, "routes": [], "relay": False}
+            machines.append(m)
+        return m
+
     for line in text.splitlines():
         w = line.split()
         if not w or w[0].startswith("#"):
             continue
         k = w[0].lower()
         if k == "host":
-            names = w[1:]
-            if len(names) >= 3:
-                cur = {"hostname": "", "alias": names[0], "routes": [], "relay": False}
-                machines.append(cur)
-            if cur is None:
-                block = None
+            names, stanza, block = w[1:], None, None
+            if not names:
                 continue
-            pre = "fleet-%s-" % cur["alias"]
+            if len(names) >= 3:
+                cur = owner = machine(names[0])
+            elif cur is not None and names[-1].startswith("fleet-%s-" % cur["alias"]):
+                owner = cur
+            else:
+                # the machine a stanza named: the longest alias this name starts with
+                hit = [a for a in by_alias if names[-1].startswith("fleet-%s-" % a)]
+                owner = by_alias[max(hit, key=len)] if hit else cur
+            if owner is None:
+                continue
+            pre = "fleet-%s-" % owner["alias"]
             name = names[-1][len(pre):] if names[-1].startswith(pre) else names[-1]
             block = {"name": name, "host": "", "port": 0}
-            cur["routes"].append(block)
+            owner["routes"].append(block)
+        elif k == "proxycommand" and "--stdio" in w[1:-1]:
+            if block is not None:
+                owner["routes"][:] = [r for r in owner["routes"] if r is not block]
+            block, stanza = None, machine(w[w.index("--stdio") + 1])
+        elif len(w) > 1 and k == "user" and (block is not None or stanza is not None):
+            (stanza if stanza is not None else owner).setdefault("login", w[1])
+            login = login or w[1]
+        elif stanza is not None and len(w) > 1 and k == "hostkeyalias":
+            stanza["host_key_alias"] = w[1]   # stdio_carry: which key this stanza's ssh expects
         elif block is not None and len(w) > 1:
             if k == "hostname":
                 block["host"] = w[1]
             elif k == "port" and w[1].isdigit():
                 block["port"] = int(w[1])
-            elif k == "user":
-                cur.setdefault("login", w[1])
-                login = login or w[1]
     for m in machines:
         m["routes"] = [r for r in m["routes"] if r["host"]]
     return {"login": login, "machines": [m for m in machines if m["routes"]]}
@@ -1333,6 +1393,22 @@ def ssh_timeout():
     return max(1, int(env_num("FLEET_CONNECT_SSH_TIMEOUT", 15)))
 
 
+def jump_argv(alias, route, j, dest="%h:%p"):
+    """The door's hop of a pod's road (claude-fleet#4193): `ssh -W` to DEST as the
+    door's jump account, the door's own key checked under fleet-<alias>, the
+    device key alone. DEST is ssh's %h:%p when this is a ProxyCommand
+    (ssh_command), the pod's own address when --stdio runs it itself."""
+    key, _ = cert_paths()
+    mine = os.environ.get("FLEET_KNOWN_HOSTS") or "~/.ssh/fleet-known-hosts"
+    inner = ["ssh", "-o", "HostKeyAlias=fleet-" + alias, "-o", "ConnectTimeout=%d" % ssh_timeout(),
+             "-o", "UserKnownHostsFile=%s ~/.ssh/known_hosts" % mine, "-o", "BatchMode=yes"]
+    if os.path.exists(key):
+        inner += ["-i", key, "-o", "IdentitiesOnly=yes"]
+    if route["port"] and route["port"] != 22:
+        inner += ["-p", str(route["port"])]
+    return inner + ["-W", dest, "-l", j["jump"], route["host"]]
+
+
 def ssh_command(machine, route, login, hub, ssh_opts=(), known_hosts=False):
     """known_hosts: write_known_hosts wrote this machine's keys — ssh checks
     ~/.ssh/fleet-known-hosts first, then the person's own known_hosts."""
@@ -1370,14 +1446,7 @@ def ssh_command(machine, route, login, hub, ssh_opts=(), known_hosts=False):
         cmd[2] = "HostKeyAlias=" + palias
         if not known_hosts:
             cmd += ["-o", "UserKnownHostsFile=%s ~/.ssh/known_hosts" % mine]
-        inner = ["ssh", "-o", "HostKeyAlias=fleet-" + alias, "-o", "ConnectTimeout=%d" % ssh_timeout(),
-                 "-o", "UserKnownHostsFile=%s ~/.ssh/known_hosts" % mine, "-o", "BatchMode=yes"]
-        if os.path.exists(key):
-            inner += ["-i", key, "-o", "IdentitiesOnly=yes"]
-        if route["port"] and route["port"] != 22:
-            inner += ["-p", str(route["port"])]
-        inner += ["-W", "%h:%p", "-l", j["jump"], route["host"]]
-        cmd += ["-o", "ProxyCommand=" + " ".join(shlex.quote(a) for a in inner)]
+        cmd += ["-o", "ProxyCommand=" + " ".join(shlex.quote(a) for a in jump_argv(alias, route, j))]
         if j["target_port"] != 22:
             cmd += ["-p", str(j["target_port"])]
         cmd.append(j["target"])
@@ -1391,7 +1460,29 @@ def ssh_command(machine, route, login, hub, ssh_opts=(), known_hosts=False):
         if route["port"] and route["port"] != 22:
             cmd += ["-p", str(route["port"])]
         cmd.append(route["host"])
+    if cmd[-1] in (alias, "fleet-" + alias) and stanza_asks_shell() \
+            and not any(o.lower().startswith("setenv") for o in ssh_opts):
+        # The name this ssh is given is one the machine's stanza answers to
+        # (the relay road: the bare alias), and ssh reads that stanza for what
+        # the command line leaves open. Its `SetEnv LC_FLEET_ENTRY=shell` is
+        # for stock ssh; `fleet connect` opens what it always did — the first
+        # SetEnv ssh meets is the one it keeps, and to the entry's ForceCommand
+        # any value but `shell` is none.
+        cmd[-1:-1] = ["-o", "SetEnv=LC_FLEET_ENTRY=view"]
     return cmd
+
+
+STANZA_SHELL = "  SetEnv LC_FLEET_ENTRY=shell\n"   # stable_stanza's line; ssh_command reads it back
+
+
+def stanza_asks_shell():
+    """~/.ssh/fleet-ssh-config holds stanzas that ask the entry for a shell
+    (written only where this computer's ssh knows SetEnv: ssh_knows_setenv)."""
+    try:
+        with open(ssh_config_snippet_path()) as f:
+            return "\n" + STANZA_SHELL in f.read()
+    except OSError:
+        return False
 
 
 def ssh_verbose_log():
@@ -1470,6 +1561,7 @@ def connect(want, hub, token, verbose, retest, print_only, ssh_args, info=None, 
             info = fetch_routes(hub, token)
         except (Refused, OSError, ValueError):
             pass
+    routes_seen(info, token)   # ~/.ssh/fleet-ssh-config follows the hub's machines
     # the hub's home answer names the login THIS machine is entered as
     # (claude-fleet#3049: the one with a live fleet there) — it wins over the
     # remembered one, which may be the login the fleet moved away from
@@ -1532,6 +1624,7 @@ def connect(want, hub, token, verbose, retest, print_only, ssh_args, info=None, 
     if info is None:
         try:
             info = fetch_routes(hub, token) if hub else None
+            routes_seen(info, token)
         except (Refused, OSError, ValueError) as e:
             info, source = None, "hub: %s" % e
     if info is None:
@@ -1663,6 +1756,8 @@ def is_self(machine, login):
 
 def run_ssh(machine, route, login, hub, print_only, ssh_args, ssh_opts=(), pin=""):
     alias = machine.get("alias") or machine.get("hostname") or "?"
+    if STDIO:
+        return stdio_carry(machine, route, hub)
     login = login_override(login)
     if print_only and ARGV_OUT and is_self(machine, login):
         sys.stdout.write(json.dumps({"local": True, "machine": alias, "login": login or "", "argv": []},
@@ -1855,18 +1950,436 @@ def probe_remembered_direct(want):
     return 1
 
 
+# ── stock ssh: `ssh fleet-<machine>` (the stable stanzas, --stdio) ───────────
+# ~/.ssh/fleet-ssh-config binds no name to an address any more: a machine has
+# ONE stanza, its ProxyCommand is `--stdio <alias>` here, and the route is
+# chosen when ssh connects — by connect(), the chooser `fleet connect` uses.
+
+SSH_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,62}$")   # an alias / a login, safe on an ssh_config line
+
+
+def tilde(path):
+    """A path under the home as `~/…` — what ssh expands, and what the hub's own text says."""
+    home = os.path.expanduser("~")
+    return "~" + path[len(home):] if path.startswith(home + os.sep) else path
+
+
+def cfg_word(word):
+    """One argument of an ssh_config line: quoted when it holds a space."""
+    return '"%s"' % word if " " in word else word
+
+
+def pod_keys(machine):
+    """A pod's OWN sshd host keys (target_host_keys, claude-fleet#4193), each
+    "<type> <base64>"; [] for a machine that is not a pod behind the door."""
+    ks = machine.get("target_host_keys") if isinstance(machine, dict) else None
+    return [k for k in ks if isinstance(k, str) and HOST_KEY_RE.match(k)] if isinstance(ks, list) else []
+
+
+def host_key_alias(machine):
+    """The ONE name ssh checks this machine's own sshd under, whatever the road:
+    fleet-<alias> — but fleet-<alias>-pod for a pod behind the door. Such a pod
+    answers with its own key on both its roads (through the door's jump, and
+    the relay into its own sshd), while the hop before it answers with the
+    DOOR's key, which is what the hub lists under the pod's name (host_keys)
+    and jump_argv checks under fleet-<alias>. So the pod's own keys keep their
+    own name, as ssh_command writes them, and never share one with the door's."""
+    alias = machine.get("alias") or machine.get("hostname")
+    behind = pod_keys(machine) and any(
+        jump_of(dict(r, target_host_keys=machine.get("target_host_keys")))
+        for r in machine.get("routes") or [] if isinstance(r, dict))
+    return ("fleet-%s-pod" if behind else "fleet-%s") % alias
+
+
+def pin_host_keys(machine):
+    """write_known_hosts, and a pod's own keys under the name its stanza checks
+    (host_key_alias): every road to the machine then meets a pinned key, so a
+    first stock ssh asks nothing and BatchMode does not fail."""
+    ok = write_known_hosts(machine)
+    pk = pod_keys(machine)
+    if pk:
+        ok = write_host_keys(host_key_alias(machine), pk) or ok
+    return ok
+
+
+def stdio_python():
+    """The python a stanza's ProxyCommand runs: the one the install line
+    recorded (<conf>/pybin, the python bin/fleet puts first — it verifies the
+    hub against the system keychain, claude-fleet#2878), else `python3`, as the
+    renewal Match beside it says."""
+    p = os.path.join(os.environ.get("FLEET_CONF_DIR") or config_dir(), "pybin", "python3")
+    return p if os.access(p, os.X_OK) else "python3"
+
+
+def ssh_knows_setenv():
+    """SetEnv is OpenSSH 7.8's. An older ssh stops at a keyword it does not
+    know — for EVERY host, the file being included from ~/.ssh/config — so the
+    line is written only where `ssh -V` says it is known."""
+    if "setenv" not in _HERE:
+        try:
+            p = subprocess.run(["ssh", "-V"], capture_output=True, text=True, timeout=5)
+            m = re.search(r"OpenSSH_(\d+)\.(\d+)", p.stderr + p.stdout)
+        except (OSError, subprocess.SubprocessError):
+            m = None
+        _HERE["setenv"] = bool(m) and (int(m.group(1)), int(m.group(2))) >= (7, 8)
+    return _HERE["setenv"]
+
+
+def stable_stanza(m, info):
+    """One machine's stanza (see the module's doc), or "" for a name that does
+    not belong on an ssh_config line. The bare alias rides with fleet-<alias>
+    where the hub's own text offers it: a machine with a route of its own."""
+    alias = str(m.get("alias") or m.get("hostname") or "")
+    if not SSH_NAME_RE.match(alias):
+        return ""
+    key, cert = cert_paths()
+    me = shlex.quote(os.path.abspath(__file__)).replace("%", "%%")
+    lines = ["Host fleet-%s%s" % (alias, (" " + alias) if m.get("routes") else ""),
+             "  ProxyCommand %s %s --stdio %s" % (shlex.quote(stdio_python()).replace("%", "%%"), me, alias)]
+    login = machine_login(m, info)
+    if SSH_NAME_RE.match(login or ""):
+        lines.append("  User " + login)
+    lines += ["  IdentityFile " + cfg_word(tilde(key)),
+              "  CertificateFile " + cfg_word(tilde(cert)),
+              "  IdentitiesOnly yes",
+              "  HostKeyAlias " + host_key_alias(m),
+              "  UserKnownHostsFile %s ~/.ssh/known_hosts"
+              % cfg_word(os.environ.get("FLEET_KNOWN_HOSTS") or "~/.ssh/fleet-known-hosts"),
+              "  ServerAliveInterval 5",
+              "  ServerAliveCountMax 3"]
+    if ssh_knows_setenv():
+        # a terminal with no command gets a login shell from the entry and from
+        # a pod (their ForceCommand reads it, AcceptEnv LC_* carries it) — the
+        # 看台 is `fleet`'s
+        lines.append(STANZA_SHELL.rstrip("\n"))
+    return "\n".join(lines) + "\n"
+
+
+def route_machines(info):
+    return [m for m in (info or {}).get("machines") or [] if isinstance(m, dict)]
+
+
+def match_machines(info):
+    """[(hostname, alias)] for the renewal Match's host list (fleet-login.py
+    use_section): the machines that have a stanza, a hostname unfit for an
+    ssh_config pattern left as its alias."""
+    out = []
+    for m in route_machines(info):
+        alias = str(m.get("alias") or m.get("hostname") or "")
+        host = str(m.get("hostname") or alias)
+        if SSH_NAME_RE.match(alias):
+            out.append((host if re.match(r"^[A-Za-z0-9._:][A-Za-z0-9._:-]*$", host) else alias, alias))
+    return out
+
+
+def stable_stanzas(info):
+    """Every machine of a route list, a stanza each, in the hub's order."""
+    return "\n".join(x for x in (stable_stanza(m, info) for m in route_machines(info)) if x)
+
+
+def sync_ssh_config(info, pins=False):
+    """~/.ssh/fleet-ssh-config follows a route list: when its stanzas are not
+    the ones this list gives (a machine joined or left, a login moved, a pod
+    got its door), fleet-login.py rewrites them and the renewal Match in one
+    rename — everything else in the file stays, and ~/.ssh/config is never
+    touched. A file is only ever FOLLOWED: with none here (`fleet login` never
+    ran) nothing is written. The machines' host keys are pinned whenever the
+    file changed, and always with pins (a login, a renewal). True = rewritten."""
+    path = ssh_config_snippet_path()
+    try:
+        with open(path) as f:
+            cur = f.read()
+    except OSError:
+        return False
+    if not os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "fleet-login.py")):
+        return False
+    login = load_login_module()
+    stanzas = stable_stanzas(info)
+    changed = False
+    if login.snippet_stanzas(cur) != stanzas:
+        changed = login.rewrite_snippet(stanzas, match_machines(info))
+    if changed or pins:
+        for m in route_machines(info):
+            pin_host_keys(m)
+    return changed
+
+
+def refresh_ssh_config(hub, timeout=6):
+    """A login or a renewal (fleet-login.py write_cert): the route list as the
+    NEW certificate reads it — this person's machines, never a viewer token's
+    — then the stanzas and every machine's pins. Raises what fetch_routes does."""
+    return sync_ssh_config(fetch_routes(hub.rstrip("/"), "", timeout=timeout), pins=True)
+
+
+def routes_seen(info, token):
+    """A route list fresh from the hub, on its way to a connection: the file
+    follows it (sync_ssh_config). A viewer token's list is the operator's —
+    every machine, no login — never this person's file. Never this
+    connection's failure."""
+    if token or not isinstance(info, dict):
+        return
+    try:
+        sync_ssh_config(info)
+    except (Exception, SystemExit):  # a config file that cannot be written costs no connection
+        pass
+
+
+def ssh_config_print(want, hub, token):
+    """--ssh-config [MACHINE] (`fleet ssh-config`): the stanzas, and the renewal
+    Match they ride with, on stdout — for an ssh config kept by hand. From the
+    hub's route list (the certificate's, else a token's); the hub silent, what
+    ~/.ssh/fleet-ssh-config holds. One line on stderr says what they stand on."""
+    login = load_login_module()
+    sys.stderr.write("fleet ssh-config · 这几段靠这台电脑上的 fleet 和它的钥匙：先在这台电脑上 fleet login 一次；"
+                     "放进 ~/.ssh/config 或别的工具的 ssh 配置里即可（`fleet login` 已自动写好 ~/.ssh/fleet-ssh-config）\n")
+    info, why = None, "no hub URL"
+    if hub:
+        try:
+            info = fetch_routes(hub.rstrip("/"), "" if os.path.exists(cert_paths()[1]) else token)
+        except (Refused, OSError, ValueError) as e:
+            why = "%s%s" % (e, tls_hint(e))
+    if info is not None:
+        if want:
+            m = pick_machine(route_machines(info), want, None)
+            if m is None:
+                disabled_die(info, want)
+                die("没有叫 %s 的机器；你能连：%s" % (want, ", ".join(
+                    str(x.get("alias") or x.get("hostname")) for x in route_machines(info)) or "（无）"), 1)
+            info = dict(info, machines=[m])
+        stanzas = stable_stanzas(info)
+        head = login.use_section(match_machines(info))
+    else:
+        try:
+            with open(ssh_config_snippet_path()) as f:
+                text = f.read()
+        except OSError:
+            text = ""
+        parts = [x for x in re.split(r"(?m)^(?=Host )", login.snippet_stanzas(text)) if x.strip()]
+        if want:
+            parts = [x for x in parts if want in x.split("\n", 1)[0].split()[1:]
+                     or "fleet-" + want in x.split("\n", 1)[0].split()[1:]]
+        stanzas, head = "".join(parts).rstrip("\n") + "\n" if parts else "", login.snippet_split(text)[0]
+        if stanzas:
+            sys.stderr.write("fleet ssh-config · 入口没答（%s）：这是 %s 里现有的\n" % (why, ssh_config_snippet_path()))
+    if not stanzas.strip():
+        die("没有可打印的机器（%s）— 先 fleet login" % (why if info is None else "入口没有列出你能连的机器"), 1)
+    sys.stdout.write(head + stanzas)
+    sys.stdout.flush()
+    return 0
+
+
+STDIO = False    # --stdio: run_ssh carries the bytes itself, no ssh of its own
+STDIO_OUT = 1    # the real stdout, kept aside until the tunnel's bytes flow
+
+
+def stdio(want, hub, token, retest=False):
+    """--stdio MACHINE: the certificate, then connect() — the pin, the
+    remembered route, the measuring, the cache — whose run_ssh hands the chosen
+    route to stdio_carry. Until then fd 1 is stderr: whatever this file, a
+    module it loads or a child it runs prints can never reach ssh's stream."""
+    global STDIO, STDIO_OUT
+    sys.stdout.flush()
+    STDIO_OUT = os.dup(1)
+    os.dup2(2, 1)
+    STDIO = True
+    hub = hub.rstrip("/")
+    if hub and not token:
+        stdio_cert(hub)
+    return connect(want, hub, token, False, retest, False, [])
+
+
+def stdio_cert(hub):
+    """ensure_cert for a ProxyCommand: renewed when due, quietly. A renewal
+    that fails is not a stop while the certificate in hand still opens the
+    door; with none valid left — or this device told to scan again, which
+    nothing here can do — ONE line and exit 1. But on a hub node whose file
+    carries the machine-to-machine section (fleet-login.py peer_section): ssh
+    itself asks the hub for a five-minute certificate there, so the person's
+    own running out never stopped `ssh <machine>` on it, and does not now —
+    the routes then come from what is remembered here."""
+    login = load_login_module()
+    left = login.cert_remaining()
+    if left is not None and left > login.renew_below():
+        return
+    last = renew_last()
+    if last and last[0] == "1" and last[1] == 0 and left is not None and left > 60:
+        return   # ssh's own Match exec asked a moment ago and the hub did not answer: not twice
+    rc = login.renew(hub, quiet=True, why="ssh")
+    if rc == 0 or (rc != login.NEEDS_SCAN and left is not None and left > 60):
+        return
+    try:
+        with open(ssh_config_snippet_path()) as f:
+            if login.PEER_BEGIN in f.read():
+                return
+    except OSError:
+        pass
+    if rc == login.NEEDS_SCAN:
+        die("证书续不了：%s" % login.scan_word("这台电脑要重新登录"), 1)
+    die("证书续期失败，手里也没有还有效的证书（入口 %s 连不上？）— 稍后再试" % hub, 1)
+
+
+def stdio_out_back():
+    """The real stdout back on fd 1: from here on only the tunnel writes."""
+    sys.stdout.flush()
+    os.dup2(STDIO_OUT, 1)
+
+
+def stdio_carry(machine, route, hub):
+    """The route connect() chose, carried: stdin/stdout ⇄ the machine's sshd."""
+    alias = machine.get("alias") or machine.get("hostname") or "?"
+    pin_host_keys(machine)
+    if route["kind"] == "relay":
+        stdio_out_back()
+        return proxy(route["host"], hub, CONNECT_TOKEN)
+    j = jump_of(route)
+    if j:
+        return stdio_jump(machine, alias, route, j)
+    if (machine.get("host_key_alias") or host_key_alias(machine)).endswith("-pod"):
+        # A pod behind the door with no jump on this route (a list read back
+        # from the file while the hub is silent, say): the address is the
+        # door's, it answers with the DOOR's key, and ssh checks this stanza
+        # under the pod's own name — never a key mismatch put in front of the
+        # person as if someone were in the middle.
+        die("%s：这条线（%s）到的是入口的门，不是它自己的 sshd — 入口通了再试，或用 fleet connect %s"
+            % (alias, route["name"], alias), 1)
+    return stdio_tcp(alias, route)
+
+
+def stdio_tcp(alias, route):
+    """A direct route: one TCP connection, a thread up (stdin → socket), this
+    one down (socket → stdout). The far side closing ends it; ssh closing its
+    side half-closes the socket and what is still on its way down arrives."""
+    host, port = route["host"], int(route.get("port") or 22)
+    t0 = time.time()
+    try:
+        s = socket.create_connection((host, port), timeout=env_num("FLEET_CONNECT_TIMEOUT", 4.0))
+    except OSError as e:
+        clog("stdio", alias, "direct", (time.time() - t0) * 1000, "fail", "%s %s:%d: %s" % (route["name"], host, port, e))
+        die("%s：%s（%s:%d）连不上：%s" % (alias, route_label("direct", route["name"]), host, port, e), 1)
+    s.settimeout(None)
+    try:
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # a keystroke is not held for the next one
+    except OSError:
+        pass
+    clog("stdio", alias, "direct", (time.time() - t0) * 1000, "ok", "%s %s:%d" % (route["name"], host, port))
+
+    def up():
+        try:
+            while True:
+                chunk = os.read(0, CHUNK)
+                if not chunk:
+                    break
+                s.sendall(chunk)
+        except OSError:
+            pass
+        try:
+            s.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    threading.Thread(target=up, daemon=True).start()
+    try:
+        while True:
+            chunk = s.recv(CHUNK)
+            if not chunk:
+                break
+            while chunk:
+                chunk = chunk[os.write(STDIO_OUT, chunk):]
+    except OSError:
+        pass
+    return 0
+
+
+def jump_knock(argv, timeout):
+    """One `ssh -W` through the door, up to the pod's SSH banner: (True, "")
+    when the pod's sshd answers, else (False, what ssh said)."""
+    import select
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as e:
+        return False, "cannot run ssh: %s" % e
+    buf, end, fd = b"", time.monotonic() + timeout, p.stdout.fileno()
+    try:
+        while b"\n" not in buf and len(buf) < 512:
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                break
+            chunk = os.read(fd, 512)
+            if not chunk:
+                break
+            buf += chunk
+    except OSError:
+        pass
+    try:
+        p.kill()
+    except OSError:
+        pass
+    try:
+        err = p.communicate(timeout=5)[1] or b""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        err = b""
+    if buf.startswith(b"SSH-"):
+        return True, ""
+    said = [l.strip() for l in err.decode("utf-8", "replace").splitlines() if l.strip()]
+    return False, " · ".join(said[-3:])[:300] or "no SSH banner through the door"
+
+
+def stdio_jump(machine, alias, route, j):
+    """A pod behind the door: jump_argv's `ssh -W`, to the pod's own sshd,
+    exec'd — ssh's stream goes through it untouched. A pod the hub does not
+    hear (`status` not online: asleep, waking, or a list remembered here) is
+    knocked at first: the door refusing the channel means the pod is not up,
+    and that very arrival wakes it (the hub's doorJumpWakes) — said once, then
+    a knock every FLEET_CONNECT_WAKE_POLL (3) for at most
+    FLEET_CONNECT_WAKE_SECS (180). The door itself not answering, or refusing
+    this key, is no sleep: said and left at once."""
+    argv = jump_argv(alias, route, j, "%s:%d" % (j["target"], j["target_port"]))
+    door = "%s jump %s@%s:%d → %s" % (route["name"], j["jump"], route["host"], route["port"] or 22, j["target"])
+    if machine.get("status") != "online":
+        end = time.time() + float(os.environ.get("FLEET_CONNECT_WAKE_SECS") or 180)
+        poll = float(os.environ.get("FLEET_CONNECT_WAKE_POLL") or 3)
+        said = False
+        while True:
+            ok, why = jump_knock(argv, ssh_timeout() + 5)
+            if ok:
+                break
+            asleep = "open failed" in why or "forwarding failed" in why
+            if not asleep or time.time() >= end:
+                clog("stdio", alias, "direct", "", "fail", "%s: %s" % (door, why))
+                die(("%s 还没醒过来（%s）— 稍后再连" if asleep else "%s：经入口的门进不去（%s）") % (alias, why), 1)
+            if not said:
+                said = True
+                clog("stdio", alias, "direct", "", "waking", "%s: %s" % (door, why))
+                sys.stderr.write("fleet · %s 在休眠，正在唤醒（约 30 秒）…\n" % alias)
+                sys.stderr.flush()
+            time.sleep(poll)
+    clog("stdio", alias, "direct", "", "ok", door)
+    stdio_out_back()
+    try:
+        os.execvp(argv[0], argv)
+    except OSError as e:
+        die("cannot run ssh: %s" % e, 1)
+
+
 # ── `fleet` (claude-fleet#1470): certificate → machine → route → ssh ───────
+
+_LOGIN = []   # load_login_module's one copy
+
 
 def load_login_module():
     """fleet-login.py beside this file, as a module: its cert_remaining(),
-    renew() and cmd_login() are the certificate half of `fleet`."""
+    renew() and cmd_login() are the certificate half of `fleet`, and it owns
+    ~/.ssh/fleet-ssh-config (snippet_stanzas, rewrite_snippet). Loaded once."""
     import importlib.util
+    if _LOGIN:
+        return _LOGIN[0]
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fleet-login.py")
     if not os.path.exists(path):
         die("fleet-login.py is not beside %s — reinstall: curl -fsSL <入口>/install | sh" % __file__)
     spec = importlib.util.spec_from_file_location("fleet_login", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    _LOGIN.append(mod)
     return mod
 
 
@@ -2249,6 +2762,11 @@ def main(argv):
     ap.add_argument("machine", nargs="?", help="alias or hostname (default: last used, else the hub's first)")
     ap.add_argument("--proxy", metavar="MACHINE",
                     help="relay stdin/stdout to MACHINE's sshd through the hub (for ssh's ProxyCommand)")
+    ap.add_argument("--stdio", metavar="MACHINE",
+                    help="carry stdin/stdout to MACHINE's sshd over the best route — the ProxyCommand of its "
+                         "stanza in ~/.ssh/fleet-ssh-config (stock `ssh fleet-<machine>`)")
+    ap.add_argument("--ssh-config", action="store_true",
+                    help="print the `ssh fleet-<machine>` stanzas for an ssh config kept by hand (`fleet ssh-config`)")
     ap.add_argument("--enter", action="store_true",
                     help="`fleet`: certificate (renew or scan), the hub's machine pick, then connect")
     ap.add_argument("--hub", help="the hub's URL (default: FLEET_HUB_URL, then hub.json)")
@@ -2327,6 +2845,10 @@ def main(argv):
         if not hub:
             die("no hub URL: pass --hub, set FLEET_HUB_URL, or run `fleet login --hub <入口地址>` once")
         return proxy(a.proxy, hub, token)
+    if a.ssh_config:
+        return ssh_config_print(a.machine, hub, token)
+    if a.stdio:
+        return stdio(a.stdio, hub, token, a.retest)
     if not hub and not (a.enter or a.pick) and is_local_name(a.machine) \
             and not os.path.exists(ssh_config_snippet_path()):
         # No hub and no remembered routes (claude-fleet#1712): the one machine is
