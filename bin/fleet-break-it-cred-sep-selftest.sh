@@ -37,6 +37,10 @@
 #                              → bin/pool-shim/{claude,codex,fleet} → bin/fleet-pool-run.sh
 #                              (`claude` / `codex` / `fleet` given as an ssh command on a managed
 #                              login) — fleet-entry-pool-selftest.sh, fleet-pool-run-selftest.sh
+#   cred-pool-ssh-zshenv       bin/fleet-install-apply.sh conf pass (FLEET_POOL_SSH: one block, last
+#                              in a managed login's ~/.zshenv) → shell/fleet-pool-ssh.zsh →
+#                              bin/pool-shim (the same words where the connection lands on the
+#                              machine's own sshd, port 22 — no entry) — fleet-pool-ssh-selftest.sh
 #   cred-sep-plain-node-env    bin/fleet-credsep-reconcile.sh, fleet-credsep.py reconcile / check,
 #                              fleet-credsep.sh setenv --check (issue #2649)
 #   cred-sep-stale-agent       bin/fleet-credsep-launch.py (stop_strays / agents),
@@ -1151,6 +1155,57 @@ drill_cred_pool_ssh_command() {
     'shim-is-the-runner[$t]' claude-quiet-off-terminal claude-said mint-failed-said-plain || return 1
   SECS=$(since "$t0")
   WHAT="托管登录上把 claude / codex / fleet 当 ssh 命令（或写在命令、脚本里）：入口只在「人自己的命令」这条路上把发布里的 bin/pool-shim 放到 PATH 最前，三个小程序以各自的名字转给 fleet-pool-run.sh——找得到、走共享订阅，argv / stdout / stderr / 退出码 / stdin 原样，不是终端就不打那行提示；读 sh 的 shell（sh · bash · zsh · dash · ksh）在命令自己的第一行前面再放一次（在 ~/.zshenv、\$BASH_ENV 之后——那里把 ~/.local/bin 放到最前的那一行不再把原程序排到垫片前面），变量随即 unset，命令和 Agent 都看不到，行号、\$0、here-doc 不变；runner 按身份跳过并从 PATH 拿掉垫片（不递归、Agent 起的东西看不到它），PATH 上没有就按启动器的目录找；~/.fleet-pool-off、FLEET_SHELL_POOL=0、已接好的环境照旧直通；看台、fleet 自己按路径调的程序、sftp、要来的登录 shell 的 PATH 一字不动；没有垫片的旧版本和以前一样（fleet-entry-pool-selftest.sh、fleet-pool-run-selftest.sh 真跑，这里按名守住）"
+}
+
+# cred-pool-ssh-zshenv — the release that carried cred-pool-ssh-command was checked
+# on the real road and did nothing on a managed Mac (2026-12-24): the client's ssh
+# reaches those over the tailnet and lands on the machine's OWN sshd, port 22 — no
+# ForceCommand, so bin/fleet-entry.sh never runs. `ssh <login>@<mac> 'claude -p hi'`
+# still answered «Not logged in» (the plain ~/.local/bin/claude, put first by the
+# login's ~/.zshenv) and `fleet` was not found. The one file a non-interactive zsh
+# reads is ~/.zshenv, so — behind FLEET_POOL_SSH=1, a managed login — the conf pass
+# keeps one marked block LAST in it, sourcing shell/fleet-pool-ssh.zsh: bin/pool-shim
+# first on PATH for a person's ssh command and nothing else. ~/.zshenv is read by
+# every zsh of the login, fleet sessions and agents' tools included, so the joints
+# held here are as much the ones that keep it out of everything else.
+# fleet-pool-ssh-selftest.sh drives the real pass, hook, shims and runner.
+drill_cred_pool_ssh_zshenv() {
+  CAP=10; local t0 hook="$BIN/../shell/fleet-pool-ssh.zsh" ap="$BIN/fleet-install-apply.sh"
+  t0=$(now)
+  [ -f "$hook" ] || { WHY="shell/fleet-pool-ssh.zsh is gone: the block in a managed login's ~/.zshenv sources nothing, and claude / codex / fleet in an ssh command to a managed Mac are the plain programs again"; return 1; }
+  # shellcheck disable=SC2016  # the two files' own words
+  grep -qF '[[ -o interactive || -z ${SSH_CONNECTION-} || -z ${ZSH_EXECUTION_STRING-} || -n ${TMUX+1} || ! -r ~/.claude/fleet/shell/fleet-pool-ssh.zsh ]] || source ~/.claude/fleet/shell/fleet-pool-ssh.zsh' "$ap" \
+    || { WHY="the ~/.zshenv block no longer leaves at its first test (interactive · no SSH_CONNECTION · no command string · tmux · no hook file) before any file is opened: every zsh of the login — each fleet window, each tool call of an agent — would source the hook, or fail on a release without it"; return 1; }
+  # shellcheck disable=SC2016
+  grep -qF '  (( ${+TMUX} + ${+FLEET_SESSION_WRAP} + ${+FLEET_CRED_SID} + ${+FLEET_WORKER_CRED} + ${+FLEET_SESSION} +' "$hook" \
+    && grep -qF '     ${+FLEET_SESSION_SHELL_WIN} )) && return 0' "$hook" \
+    && [ "$(grep -n -F '(( ${+TMUX} + ' "$hook" | cut -d: -f1)" -lt "$(grep -n -F 'i=${path[(i)*/bin/pool-shim]}' "$hook" | cut -d: -f1)" ] \
+    || { WHY="shell/fleet-pool-ssh.zsh touches PATH in a fleet session or a session's own shell (its guards are gone, or stand after the first PATH change): bin/session-shell's claude / codex there would lose their place to the pool's shims"; return 1; }
+  # shellcheck disable=SC2016
+  grep -qF '    (*/sftp-server|*/sftp-server\ *|internal-sftp|internal-sftp\ *|*fleet-remote-view.sh*|*/bin/fleet-entry.sh*) return 0 ;;' "$hook" \
+    && grep -qF "    (*.claude/fleet/bin/*|*'FLEET_NO_VIEW=1 exec '*|*__FLEET_PATH__=*) return 0 ;;" "$hook" \
+    && grep -qF '    (tmux|tmux\ *|*/tmux|*/tmux\ *) return 0 ;;' "$hook" \
+    && grep -qF '  [[ $cmd == *"$rt/bin/"* || $cmd == *"${rt:h}/current/bin/"* ]] && return 0' "$hook" \
+    || { WHY="shell/fleet-pool-ssh.zsh no longer tells the fleet's own ssh commands from a person's (sftp, the 看台 as a command, a ForceCommand's entry, programs called by path, the login shell asked for, a tmux command, the PATH probe): those would run with the shims on PATH"; return 1; }
+  # shellcheck disable=SC2016
+  grep -qF '  path=("$shim" "${(@)path}")' "$hook" && grep -qF '  (( ${+FLEET_POOL_SID} )) && return 0' "$hook" \
+    && grep -qF '  [[ -e ${HOME:-/nonexistent}/.fleet-pool-off ]] && return 0' "$hook" \
+    || { WHY="shell/fleet-pool-ssh.zsh no longer puts bin/pool-shim first on a person's ssh command's PATH, or no longer honours ~/.fleet-pool-off / leaves a pooled agent's own tools alone"; return 1; }
+  # shellcheck disable=SC2016
+  grep -q '^  if \[ -f "\$ROOT/shell/fleet-pool-ssh.zsh" \] && \[ -x "\$ROOT/bin/pool-shim/claude" \] && fleet_node_manages "\$LOGIN"; then$' "$ap" \
+    && grep -q '^    \[ "\$_zk" = 1 \] && _zon=1$' "$ap" && grep -q '^pool_ssh_take() ' "$ap" && grep -q '^pool_ssh_put() ' "$ap" \
+    || { WHY="fleet-install-apply.sh's conf pass no longer keeps the ~/.zshenv block for a managed login with FLEET_POOL_SSH=1 only (off by default, taken out when off or released)"; return 1; }
+  suite_holds fleet-pool-ssh-selftest.sh pass-default-off-makes-no-file pass-on-block-is-last pass-off-byte-for-byte \
+    pass-released-byte-for-byte pass-no-newline-byte-for-byte pass-no-file-gone-again pass-moved-block-is-last \
+    pass-older-words-now-current pass-dry-run-keeps 'before-plain-program[$f]' 'words-are-the-shims[$f]' 'claude-pooled[$f]' \
+    'agent-path-is-the-logins[$f]' 'fleet-is-this-install[$f]' status-and-stderr-are-the-programs guard-tmux guard-tmux-empty \
+    'guard-real-tmux-$k' guard-session-wrap guard-session-cred guard-worker-cred guard-session guard-session-shell \
+    guard-pool-agent guard-off-env guard-off-file guard-no-ssh-connection guard-a-script guard-interactive \
+    'road-as-before[#$i ${c%% --*}]' road-path-probe-as-before 'rules-in-the-entry[$w]' 'files-as-before[${c%% *}]' \
+    'nested-zsh-word-is-the-shim[$f]' nested-script-runs-zsh nested-agent-tool-finds-the-plain-program nested-entry-order-kept \
+    'session-order-is-its-launchers[${v%%=*}]' clean-shell-state-as-without clean-hostile-options clean-no-hook-file || return 1
+  SECS=$(since "$t0")
+  WHAT="托管 Mac 上（连接落在机器自己的 sshd、22 端口，前面没有入口）把 claude / codex / fleet 当 ssh 命令：FLEET_POOL_SSH=1 的托管登录，conf 这一步在 ~/.zshenv 最后留一段标记块，只对「人自己的 ssh 命令」把 bin/pool-shim 放到 PATH 最前——找得到、走共享订阅，argv / stdout / stderr / 退出码 / stdin 原样；交互 shell、没有 SSH_CONNECTION、脚本、tmux 里、fleet 会话和它起的东西、会话自己的 shell、池 runner 起的 Agent、关掉共享订阅时一律不碰 PATH；fleet 自己的 ssh 命令和以前一字不差；默认关，关掉或登录被放回后 ~/.zshenv 与写之前逐字节相同（fleet-pool-ssh-selftest.sh 真跑，这里按名守住）"
 }
 
 cred_run_drills "$0"

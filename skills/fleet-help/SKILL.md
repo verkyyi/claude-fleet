@@ -22,7 +22,7 @@ device). Read `os`, `terminal`, `caps`, `via`, and `clients` when there are seve
 | closed session history, resume, reversible operator cleanup | `docs/dev/CLIENT.md` § 「历史会话：查看、接回与撤销隐藏」 |
 | a parked window, typing to resume, retrying a failed resume | `docs/dev/CLIENT.md` § 「停放后继续说话」 |
 | continuing one of their sessions from the home machine's command line (`codex fork <id>`, `claude --resume <id>`), and what cannot be continued that way | `docs/dev/CLIENT.md` § 「Continuing a fleet session from a managed login's shell」 |
-| `claude` / `codex` / `fleet` given as an ssh command (`ssh <login>@<home> 'claude -p …'`, a script, an editor's remote) on the home machine: `command not found`, which account it runs on, what is not covered | `docs/dev/CLIENT.md` § 「An ssh command on a managed login」 |
+| `claude` / `codex` / `fleet` given as an ssh command (`ssh <login>@<home> 'claude -p …'`, a script, an editor's remote) on the home machine: `command not found`, which account it runs on, which road is covered by what (entry port · port 22 on a managed Mac with `FLEET_POOL_SSH=1` · the `zsh -ic` stop-gap), what is not covered | `docs/dev/CLIENT.md` § 「An ssh command on a managed login」 |
 | Native Claude execution approval, signed owner review, scope and return | `docs/dev/CLIENT.md` § 「Native 的 Claude 执行授权」 |
 
 | Native handoff, confirming and returning a cold Codex session | `docs/dev/CLIENT.md` § 「Native 接回冷停放的 Codex 会话」 |

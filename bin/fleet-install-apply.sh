@@ -502,6 +502,53 @@ finish() {   # $1 — what "apply: ok —" says
   exit 0
 }
 
+# The marked block of ~/.zshenv (conf_pass, FLEET_POOL_SSH): the LAST thing in the
+# file, and gone without a trace — the file is what it was before the block went
+# in, byte for byte. Its end line says what the write did besides adding the
+# block: nothing · made the file · ended the file's last line first.
+POOL_SSH_BEGIN='# >>> fleet-pool-ssh: claude / codex / fleet in an ssh command use the shared subscriptions (FLEET_POOL_SSH in fleet.conf; this block stays last) >>>'
+# shellcheck disable=SC2016  # zsh's words, written as they are
+POOL_SSH_LINE='[[ -o interactive || -z ${SSH_CONNECTION-} || -z ${ZSH_EXECUTION_STRING-} || -n ${TMUX+1} || ! -r ~/.claude/fleet/shell/fleet-pool-ssh.zsh ]] || source ~/.claude/fleet/shell/fleet-pool-ssh.zsh'
+POOL_SSH_END='# <<< fleet-pool-ssh'
+# pool_ssh_span <file> → "<first> <last>" line numbers of the block; 1 = none (a
+# begin line with no end line after it is not a block: nothing is cut)
+pool_ssh_span() {
+  local b e
+  b=$(grep -n '^# >>> fleet-pool-ssh' "$1" 2>/dev/null | head -n 1 | cut -d: -f1)
+  [ -n "$b" ] || return 1
+  e=$(tail -n +"$b" "$1" | grep -n '^# <<< fleet-pool-ssh' | head -n 1 | cut -d: -f1)
+  [ -n "$e" ] || return 1
+  printf '%s %s\n' "$b" "$((b + e - 1))"
+}
+pool_ssh_take() {   # <file>: the block out
+  local f="$1" sp b e t="$1.fleet-pool-ssh.$$" how n rc=0
+  sp=$(pool_ssh_span "$f") || return 1
+  b=${sp% *} e=${sp#* }
+  how=$(sed -n "${e}p" "$f")
+  # (BSD head has no `-n 0`)
+  { { [ "$b" -le 1 ] || head -n "$((b - 1))" "$f"; } && tail -n +"$((e + 1))" "$f"; } > "$t" 2>/dev/null || { rm -f "$t"; return 1; }
+  case "$how" in
+    *'(made the file)'*)
+      if [ ! -s "$t" ]; then rm -f "$t" "$f"; return $?; fi ;;
+    *'(ended the last line)'*)   # ours to take back only while nothing follows the block
+      if [ -z "$(tail -n +"$((e + 1))" "$f" | head -c 1)" ] && [ -s "$t" ]; then
+        n=$(wc -c < "$t") && head -c "$((n - 1))" "$t" > "$t.2" && mv -f "$t.2" "$t" || rc=1
+      fi ;;
+  esac
+  [ "$rc" = 0 ] && cat "$t" > "$f" 2>/dev/null || rc=1
+  rm -f "$t" "$t.2"
+  return "$rc"
+}
+pool_ssh_put() {   # <file>: the block, appended
+  local f="$1" how=''
+  if [ ! -e "$f" ]; then how=' (made the file)'
+  elif [ -s "$f" ] && [ -n "$(tail -c 1 "$f")" ]; then how=' (ended the last line)'
+  fi
+  { [ "$how" != ' (ended the last line)' ] || echo
+    printf '%s\n%s\n%s%s <<<\n' "$POOL_SSH_BEGIN" "$POOL_SSH_LINE" "$POOL_SSH_END" "$how"
+  } >> "$f" 2>/dev/null
+}
+
 # conf_pass — the conf step below, also run alone by --conf-only (issue #4194:
 # a home cloned from root's template has every other pass done already)
 conf_pass() {
@@ -573,6 +620,42 @@ if [ "$DRY" != 1 ] && [ -f "$ROOT/shell/fleet-pool.zsh" ]; then
     rm -f "$_zr.fleet-pool.$$"
   fi
   unset _zr _pb _pe
+fi
+# The same words given as an ssh COMMAND where no entry stands in front (a managed
+# Mac's own sshd, port 22; off unless FLEET_POOL_SSH=1): sshd runs the command in a
+# non-interactive zsh, which reads ~/.zshenv alone — no function, and the plain
+# programs first on PATH. A managed login with the switch on gets ONE marked block
+# at the END of ~/.zshenv (after any line there that leads PATH) sourcing
+# shell/fleet-pool-ssh.zsh, which puts bin/pool-shim first on PATH for a person's
+# ssh command and for nothing else. Kept last (a block with lines after it is moved
+# back to the end) and current (a block from an older release is rewritten); taken
+# out when the switch is off or the login is no longer managed, the file left byte
+# for byte what it was. ~/.fleet-pool-off and FLEET_SHELL_POOL=0 are read where the
+# block runs. Quiet unless it changes something. Apply it now:
+# fleet-install-apply.sh --conf-only.
+if [ "$DRY" != 1 ]; then
+  _ze="$HOME/.zshenv"
+  _zon=0
+  if [ -f "$ROOT/shell/fleet-pool-ssh.zsh" ] && [ -x "$ROOT/bin/pool-shim/claude" ] && fleet_node_manages "$LOGIN"; then
+    _zk="${FLEET_POOL_SSH:-}"
+    [ -n "$_zk" ] || _zk=$( . "$ROOT/bin/fleet-lib.sh" >/dev/null 2>&1; printf '%s' "${FLEET_POOL_SSH:-}" )
+    [ "$_zk" = 1 ] && _zon=1
+  fi
+  if _zs=$(pool_ssh_span "$_ze"); then
+    if [ "$_zon" = 0 ]; then
+      if pool_ssh_take "$_ze"; then say 'pool: ~/.zshenv block taken out (FLEET_POOL_SSH off, or not a managed login)'
+      else say 'pool: WARN could not take the fleet-pool-ssh block out of ~/.zshenv — left as it was'; fi
+    elif [ -n "$(tail -n +"$(( ${_zs#* } + 1 ))" "$_ze" | head -c 1)" ] \
+         || [ "$(sed -n "$(( ${_zs% *} + 1 )),$(( ${_zs#* } - 1 ))p" "$_ze")" != "$POOL_SSH_LINE" ] \
+         || [ "$(sed -n "${_zs% *}p" "$_ze")" != "$POOL_SSH_BEGIN" ]; then
+      if pool_ssh_take "$_ze" && pool_ssh_put "$_ze"; then say 'pool: ~/.zshenv block written again — last in the file, this release'"'"'s words'
+      else say 'pool: WARN could not rewrite the fleet-pool-ssh block of ~/.zshenv'; fi
+    fi
+  elif [ "$_zon" = 1 ]; then
+    if pool_ssh_put "$_ze"; then say 'pool: ~/.zshenv — claude / codex / fleet in an ssh command use the shared subscriptions (FLEET_POOL_SSH=1)'
+    else say 'pool: WARN could not write ~/.zshenv — claude / codex / fleet in an ssh command stay as they were'; fi
+  fi
+  unset _ze _zon _zk _zs
 fi
 # Claude Code's own background processes on the shared pool too (task KEA0, part
 # 2; off unless FLEET_POOL_LAUNCH=1): `claude --bg` / `claude agents` are hosted by

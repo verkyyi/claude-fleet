@@ -31,6 +31,9 @@ bin/fleet-credsep.sh
 bin/fleet-hooks-merge.py
 # the conf pass names it in settings.json (env.CLAUDE_CODE_PROCESS_WRAPPER) only when it is there and executable
 bin/fleet-pool-launch.sh
+# the conf pass names it in ~/.zshenv (FLEET_POOL_SSH) only when it and the shims are there
+shell/fleet-pool-ssh.zsh
+bin/pool-shim/
 bin/fleet-migrate-layout.sh
 bin/fleet-plugins.py
 bin/fleet-ui-refresh.sh
