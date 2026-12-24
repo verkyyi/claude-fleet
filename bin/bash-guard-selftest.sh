@@ -489,12 +489,16 @@ PY
 # read or a throwaway socket.
 LV="$TMP/live-probe.sh"; printf 'T="tmux -L fleet"\n$T new-session -d -s probe sleep\n$T kill-session -t =probe\n' > "$LV"
 LS="$TMP/scratch-probe.sh"; printf 'T="tmux -L scratch-9"\n$T new-session -d -s probe sleep\n$T kill-server\n' > "$LS"
-assert_exit 2 "live: ssh kill-session on -L fleet"      "$GUARD" "$(bash_json "$(jstr "ssh mini2 'tmux -L fleet kill-session -t =probe'")")"
-assert_exit 2 "live: ssh set-hook on -L fleet"          "$GUARD" "$(bash_json "$(jstr "ssh mini2 'tmux -L fleet set-hook -g x y'")")"
+assert_exit 2 "live: ssh kill-session on -L fleet"      "$GUARD" "$(bash_json "$(jstr "ssh mac-b 'tmux -L fleet kill-session -t =probe'")")"
+assert_exit 2 "live: ssh set-hook on -L fleet"          "$GUARD" "$(bash_json "$(jstr "ssh mac-b 'tmux -L fleet set-hook -g x y'")")"
 assert_exit 2 "live: a wrapper's bash -s < probe file"  "$GUARD" "$(bash_json "$(jstr "/tmp/m2ssh.sh 'bash -s' < $LV")")"
-assert_exit 0 "live: a read over ssh passes"            "$GUARD" "$(bash_json "$(jstr "ssh mini2 'tmux -L fleet list-panes -a; tmux -L fleet display-message -p -t %3 x'")")"
-assert_exit 0 "live: a throwaway socket over ssh passes" "$GUARD" "$(bash_json "$(jstr "ssh mini2 'bash -s' < $LS")")"
+assert_exit 0 "live: a read over ssh passes"            "$GUARD" "$(bash_json "$(jstr "ssh mac-b 'tmux -L fleet list-panes -a; tmux -L fleet display-message -p -t %3 x'")")"
+assert_exit 0 "live: a throwaway socket over ssh passes" "$GUARD" "$(bash_json "$(jstr "ssh mac-b 'bash -s' < $LS")")"
 assert_exit 0 "live: a local cat < file passes"         "$GUARD" "$(bash_json "$(jstr "cat < $LV")")"
-assert_exit 0 "live: the hatch passes"                  "$GUARD" "$(bash_json "$(jstr "FLEET_ALLOW_TMUX_DESTROY=1 ssh mini2 'tmux -L fleet kill-session -t =probe'")")"
+assert_exit 0 "live: the hatch passes"                  "$GUARD" "$(bash_json "$(jstr "FLEET_ALLOW_TMUX_DESTROY=1 ssh mac-b 'tmux -L fleet kill-session -t =probe'")")"
+PK="$TMP/pkill-probe.sh"; printf 'sleep 1\npkill -f "tmux list-keys -T root" -n 2>/dev/null; sleep 2\n' > "$PK"
+assert_exit 2 "live: pkill with an option after the pattern, in a remote script" "$GUARD" "$(bash_json "$(jstr "ssh mac-b 'bash -s' < $PK")")"
+assert_exit 2 "live: the same inside ssh '…'"           "$GUARD" "$(bash_json "$(jstr "ssh mac-b 'pkill -f \"tmux list-keys\" -n'")")"
+assert_exit 0 "live: kill by pid over ssh passes"       "$GUARD" "$(bash_json "$(jstr "ssh mac-b 'kill 4242'")")"
 
 st_done

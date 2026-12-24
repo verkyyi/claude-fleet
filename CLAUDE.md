@@ -948,7 +948,7 @@ spot node was reclaimed is rerun on ubuntu-24.04 — BREAK-IT `train-ack-down` /
   spares the worktree; `FLEET_WINDOW_REAP=0` turns it off; reaps are logged in
   `diskguard/window-reap.log`. **A ghost pane goes too**: a pane id that resolves on a fleet
   socket with no session (a closed window tmux never freed — on 3.7 any stuck
-  global queue does it; mini2 2026-12-23, 78 of them) is hung up by every sweep
+  global queue does it; a managed Mac 2026-12-23, 78 of them) is hung up by every sweep
   (`fleet_reap_ghost_panes`: SIGHUP to its group, then TERM/KILL, only a child of
   that server); the tick is what finds them, since a stuck queue runs no hook. A
   conf-time foreground `run-shell` that calls tmux back is bounded

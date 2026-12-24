@@ -1,6 +1,6 @@
 #!/bin/bash
 # tmux-ghost-window-selftest.sh — a closed window must not stay alive with its
-# process tree (mini2, 2026-12-23: 78 closed windows still open, 35 live agents,
+# process tree (a managed Mac, 2026-12-23: 78 closed windows still open, 35 live agents,
 # 21.7 GB on a 16 GB Mac).
 #
 # How it happened, and the two legs that hold each half:
@@ -88,8 +88,8 @@ T rename-session -t base base2
 sleep 0.5
 T new-window -d -t base2: -n gone "sh -c 'sleep 300 & (trap \"\" HUP; exec sleep 301) & wait'"
 sleep 0.5
-set -- $(T display-message -p -t '=base2:gone' '#{pane_id} #{pane_pid}')
-GP="$1"; ROOT="$2"
+GP=$(T display-message -p -t '=base2:gone' '#{pane_id}')
+ROOT=$(T display-message -p -t '=base2:gone' '#{pane_pid}')
 KIDS=$(pgrep -P "$ROOT" 2>/dev/null | tr '\n' ' ')
 KEEP=$(T display-message -p -t '=base2:keep' '#{pane_pid}')
 PIDS="$ROOT $KIDS"

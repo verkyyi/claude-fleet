@@ -23,7 +23,7 @@ act="${1:-}"; t="${2:-}"
 say() { python3 "$BIN/fleet_notice.py" notify info "$1" --secs 4 --source human-menu </dev/null >/dev/null 2>&1; return 0; }
 if [ "$act" = sweep ]; then
   # Every tmux call here is BOUNDED, and the first one that does not answer ends
-  # the sweep (issue: ghost windows, mini2 2026-12-23). The conf runs this as a
+  # the sweep (ghost windows, a managed Mac 2026-12-23). The conf runs this as a
   # FOREGROUND run-shell — the unbinds must land before the rest of the conf — so
   # tmux's global queue waits on it. If the client that started the server is gone
   # before the conf finished loading, the first tmux client this script opens is

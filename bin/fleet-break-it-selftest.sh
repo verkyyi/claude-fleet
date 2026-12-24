@@ -610,14 +610,15 @@ drill_tmux_control_starts_server() {
 # tmux-ghost-window — a conf-time foreground run-shell that calls tmux back
 # (fleet-human-menu.sh's sweep) deadlocked a server whose starting client had left:
 # tmux's global queue never moved again, no hook ran, and every closed window stayed
-# alive unlinked with its agent tree (mini2, 2026-12-23: 78 panes, 21.7 GB).
+# alive unlinked with its agent tree (a managed Mac, 2026-12-23: 78 panes, 21.7 GB).
 # bin/tmux-ghost-window-selftest.sh drives fleet-human-menu.sh, fleet-window-reap.sh
 # and fleet_reap_ghost_panes on private sockets.
 drill_tmux_ghost_window() {
   local started; started=$(now); CAP=60
   bash "$BIN/tmux-ghost-window-selftest.sh" >"$WORK/tmux-ghost.log" 2>&1 \
     || { cat "$WORK/tmux-ghost.log"; WHY='the conf sweep held the global queue, or a ghost pane kept its tree'; return 1; }
-  SECS=$(since "$started"); WHAT="the sweep gives up, the conf finishes; a ghost pane's tree is hung up ($(grep -c '^ok' "$WORK/tmux-ghost.log") legs, $(grep -c '^SKIP' "$WORK/tmux-ghost.log") skipped on this tmux)"
+  # (awk, not grep -c: a count of 0 is grep's rc 1, and this is the drill's last command)
+  SECS=$(since "$started"); WHAT="the sweep gives up, the conf finishes; a ghost pane's tree is hung up ($(awk '/^ok/{o++} /^SKIP/{s++} END{printf "%d legs, %d skipped", o, s}' "$WORK/tmux-ghost.log") on this tmux)"
 }
 
 # gui-desktop-late — a Background-started server, the desktop appears later:

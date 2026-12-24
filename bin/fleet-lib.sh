@@ -5261,7 +5261,7 @@ fleet_reap_orphan_trees() {
   done
 }
 
-# ---- a ghost pane: a closed window tmux never freed (mini2, 2026-12-23) --------
+# ---- a ghost pane: a closed window tmux never freed (a managed Mac, 2026-12-23) --------
 # tmux frees a window only when its last reference goes. A notification queued for
 # it holds one, and a notification runs only when tmux's GLOBAL queue gets to it —
 # so on a server whose global queue is stuck (a conf-time `run-shell` that never
