@@ -483,4 +483,18 @@ ok = ok and json.load(open(sys.argv[2]))["matchers"].get(m, "absent") is None
 sys.exit(0 if ok else print("FAIL: direct: the retired-tool matcher is not wired to bash-guard.py (or not dropped for Codex)", file=sys.stderr) or 1)
 PY
 
+# --- a test against a LIVE fleet server on another machine (2026-12-23) -------
+# The shim does not run there: ssh … 'tmux -L fleet …' and a script fed to a remote
+# `bash -s` are read here — refused when they change a fleet server, never for a
+# read or a throwaway socket.
+LV="$TMP/live-probe.sh"; printf 'T="tmux -L fleet"\n$T new-session -d -s probe sleep\n$T kill-session -t =probe\n' > "$LV"
+LS="$TMP/scratch-probe.sh"; printf 'T="tmux -L scratch-9"\n$T new-session -d -s probe sleep\n$T kill-server\n' > "$LS"
+assert_exit 2 "live: ssh kill-session on -L fleet"      "$GUARD" "$(bash_json "$(jstr "ssh mini2 'tmux -L fleet kill-session -t =probe'")")"
+assert_exit 2 "live: ssh set-hook on -L fleet"          "$GUARD" "$(bash_json "$(jstr "ssh mini2 'tmux -L fleet set-hook -g x y'")")"
+assert_exit 2 "live: a wrapper's bash -s < probe file"  "$GUARD" "$(bash_json "$(jstr "/tmp/m2ssh.sh 'bash -s' < $LV")")"
+assert_exit 0 "live: a read over ssh passes"            "$GUARD" "$(bash_json "$(jstr "ssh mini2 'tmux -L fleet list-panes -a; tmux -L fleet display-message -p -t %3 x'")")"
+assert_exit 0 "live: a throwaway socket over ssh passes" "$GUARD" "$(bash_json "$(jstr "ssh mini2 'bash -s' < $LS")")"
+assert_exit 0 "live: a local cat < file passes"         "$GUARD" "$(bash_json "$(jstr "cat < $LV")")"
+assert_exit 0 "live: the hatch passes"                  "$GUARD" "$(bash_json "$(jstr "FLEET_ALLOW_TMUX_DESTROY=1 ssh mini2 'tmux -L fleet kill-session -t =probe'")")"
+
 st_done
