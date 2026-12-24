@@ -98,6 +98,14 @@ class ScheduleTests(unittest.TestCase):
         for bad in (dict(model='deepseek'),dict(model='gpt-5'),dict(agent='codex',model='opus')):
             with self.assertRaises(ValueError):
                 self.schedule.validate(self.sup,dict(self.doc,revision=2,**bad))
+    def test_mcp_list_is_kept_and_held(self):
+        # schedule_mcp_v1: a list (empty too) is kept as sent; no key stays no key
+        for i,names in enumerate((['space','github'],[])):
+            svc=self.schedule.apply(self.sup,self.paths,'alice',dict(self.doc,revision=i+1,mcp=names))
+            self.assertEqual(svc['managed_schedule']['mcp'],names)
+        self.assertIsNone(self.schedule.mcp_list(self.doc))
+        for bad in ('space',['a,b'],['$(x)'],[1],['none'],['a']*33):
+            with self.assertRaises(ValueError):self.schedule.validate(self.sup,dict(self.doc,revision=3,mcp=bad))
     def test_delete_preserves_entry_and_prevents_revival(self):
         self.schedule.apply(self.sup,self.paths,'alice',self.doc)
         dead=dict(self.doc,revision=2,deleted=True,enabled=False)
@@ -334,6 +342,8 @@ class RunnerTests(unittest.TestCase):
         for agent in ('', 'claude', 'codex'):
             with self.subTest(agent=agent):self.check_replay(agent)
         with self.subTest(model='haiku'):self.check_replay('claude','haiku')
+        for names in (['space','github'],[]):
+            with self.subTest(mcp=names):self.check_replay('codex',mcp=names)
 
     def test_mark_over_writes_the_ids_result(self):
         from unittest.mock import patch
@@ -378,7 +388,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(run.attempt_window('test','schedule-k2',{}),'@2')  # an older run: by its name
             self.assertEqual(run.attempt_window('test','schedule-k3',{}),'')
 
-    def check_replay(self,agent,model=''):
+    def check_replay(self,agent,model='',mcp=None):
         import json,os,time,subprocess,hashlib
         from unittest.mock import patch,Mock
         run=module('fleet_schedule_run')
@@ -386,7 +396,7 @@ class RunnerTests(unittest.TestCase):
             home=pathlib.Path(d)
             script=home/'.claude/fleet/bin/dash-raw-session.sh'
             script.parent.mkdir(parents=True);script.touch();script.chmod(0o700)
-            env={'FLEET_CONF_DIR':d,'FLEET_TASK_FLEET':'test','FLEET_MANAGED_SCHEDULE':json.dumps(dict({'id':'schedule-a','revision':1,'agent':agent},**({'model':model} if model else {}))),
+            env={'FLEET_CONF_DIR':d,'FLEET_TASK_FLEET':'test','FLEET_MANAGED_SCHEDULE':json.dumps(dict({'id':'schedule-a','revision':1,'agent':agent},**dict({'model':model} if model else {},**({'mcp':mcp} if mcp is not None else {})))),
                  'FLEET_MANAGED_SLOT':'manual-one','FLEET_TASK_ATTEMPT':'1','FLEET_TASK_PROMPT':'summary'}
             calls=[];fail=[True]
             def http(path,body):
@@ -394,7 +404,7 @@ class RunnerTests(unittest.TestCase):
                 if path=='finish' and fail[0]:raise run.Unreachable('offline')
                 return {'run':{'id':'one','state':'running','started':time.time()}}
             spawn=Mock(return_value=subprocess.CompletedProcess([],0,'@1\tname\t\tfid\n',''))
-            with patch.dict(os.environ,env),patch.object(run.Path,'home',return_value=home),patch.object(run,'http',side_effect=http),patch.object(run,'attempt_window',return_value=''),patch.object(run.subprocess,'run',spawn),patch.object(run,'native',return_value={'fid':'fid','sid':'sid','state':'idle','path':'p'}),patch.object(run,'conclusion',return_value='the final answer'),patch.object(run,'busy',return_value=False),patch.object(run,'mark_over') as over,patch.object(run,'tmux',return_value='') as stamp:
+            with patch.dict(os.environ,env),patch.object(run.Path,'home',return_value=home),patch.object(run,'http',side_effect=http),patch.object(run,'attempt_window',return_value=''),patch.object(run.subprocess,'run',spawn),patch.object(run,'native',return_value={'fid':'fid','sid':'sid','state':'idle','path':'p'}),patch.object(run,'conclusion',return_value='the final answer'),patch.object(run,'busy',return_value=False),patch.object(run,'mark_over') as over,patch.object(run,'tmux',side_effect=lambda s,*a:'not configured on this login, skipped: x' if a[-1]=='#{@mcp_only_note}' else '') as stamp,patch('builtins.print') as log:
                 with self.assertRaises(run.Unreachable):run.run()
                 self.assertEqual(spawn.call_count,1)
                 over.assert_called_once_with('fid','the final answer')  # its window can close (done:15m)
@@ -411,6 +421,11 @@ class RunnerTests(unittest.TestCase):
                 else:self.assertNotIn('--agent',argv)
                 if model:self.assertEqual(argv[argv.index('--model')+1],model)  # the run starts on its model
                 else:self.assertNotIn('--model',argv)  # none ⇒ the machine's default, as before
+                said=[c for c in log.call_args_list if 'skipped: x' in str(c)]
+                if mcp is not None:
+                    self.assertEqual(argv[argv.index('--mcp')+1],','.join(mcp) or 'none')
+                    self.assertEqual(len(said),1)  # what the login lacks is in the run's log, once
+                else:self.assertNotIn('--mcp',argv);self.assertEqual(said,[])  # no list ⇒ as before
                 fail[0]=False
                 self.assertEqual(run.run(),0)
                 self.assertEqual(spawn.call_count,1)

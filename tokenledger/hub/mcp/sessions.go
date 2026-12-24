@@ -176,6 +176,7 @@ func sessionToolSpecs() []toolSpec {
 				"prompt":       map[string]any{"type": "string", "description": "What each run does, as its first turn (1–16000 characters)."},
 				"agent":        map[string]any{"type": "string", "enum": []string{"claude", "codex"}, "description": "Default: the hub's default agent."},
 				"model":        modelProp,
+				"mcp":          scheduleMCPProp,
 				"cron":         map[string]any{"type": "string", "description": "e.g. \"0 8 * * *\" (08:00 every day), \"30 9 * * 1\" (Mondays 09:30)."},
 				"at":           map[string]any{"type": "string", "description": "HH:MM, once a day (instead of cron)."},
 				"start_paused": map[string]any{"type": "boolean", "description": "Only with profile. Save without automatic runs. Use schedule_run_now to try it and schedule_update with resume to enable the schedule. Defaults to in-app delivery when true."},
@@ -200,6 +201,7 @@ func sessionToolSpecs() []toolSpec {
 				"prompt":          map[string]any{"type": "string"},
 				"agent":           map[string]any{"type": "string", "enum": []string{"claude", "codex"}},
 				"model":           map[string]any{"type": "string", "description": "As schedule_create's; \"\" goes back to the machine's default."},
+				"mcp":             scheduleMCPProp,
 				"cron":            map[string]any{"type": "string"},
 				"at":              map[string]any{"type": "string"},
 				"timezone":        map[string]any{"type": "string"},
@@ -232,6 +234,13 @@ var modelProp = map[string]any{"type": "string",
 	"description": "Optional model for a Claude session: opus, sonnet or haiku — the allowed values come from the hub's " +
 		"allowlist (a value it does not list is refused, naming the allowed ones). Default: the machine's default model. " +
 		"Not choosable for codex."}
+
+// scheduleMCPProp is the MCP servers each run of a schedule starts.
+var scheduleMCPProp = map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "maxItems": 32,
+	"description": "The MCP servers each run starts, by the names they have on the person's machine (e.g. [\"space\", \"github\"]); " +
+		"the fleet's own are always there. [] starts only those; [\"*\"] or leaving it out on create starts every server " +
+		"configured there. A name the machine does not have is skipped and said in the run's log. Fewer servers = less memory per run. " +
+		"Not for a schedule on a cloud profile or the shared task runner."}
 
 var scheduleDeliveryProp = map[string]any{"type": "object", "description": "Where each run's result goes. Default on create: {wechat: true}.",
 	"properties": map[string]any{"wechat": map[string]any{"type": "boolean"}, "livepage": map[string]any{"type": "boolean", "description": "Only for a task on a cloud profile whose LivePage tools include save_private_page; leave it unset otherwise."}}}

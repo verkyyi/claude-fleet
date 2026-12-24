@@ -185,6 +185,8 @@ type nodeConn struct {
 	canScheduleAgent bool
 	// canScheduleModel: the login runs a schedule's model (schedule_model_v1)
 	canScheduleModel bool
+	// canScheduleMCP: … and only the MCP servers it names (schedule_mcp_v1)
+	canScheduleMCP bool
 	// userPod is a machine link that is one person's pod (CapUserPod,
 	// claude-fleet#3550).
 	userPod bool
@@ -695,6 +697,7 @@ func (s *Server) serveNode(ctx context.Context, wire nodeWire, ep *store.Endpoin
 		canSchedule:      hp.HasCap("schedule_v1"),
 		canScheduleAgent: hp.HasCap("schedule_agent_v1"),
 		canScheduleModel: hp.HasCap("schedule_model_v1"),
+		canScheduleMCP:   hp.HasCap("schedule_mcp_v1"),
 		computeOff:       !control.ComputeOn(hp.Compute), computeForce: hp.ComputeForce, probe: hp.Probe,
 		personal: hp.Personal, machineLink: hp.HasCap(control.CapMachine),
 		userPod:           hp.HasCap(control.CapMachine) && hp.HasCap(control.CapUserPod),

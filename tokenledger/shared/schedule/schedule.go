@@ -24,6 +24,18 @@ const AgentCapability = "schedule_agent_v1"
 // model only to a link saying this.
 const ModelCapability = "schedule_model_v1"
 
+// MCPCapability: the login's runtime starts each run with only the MCP servers
+// the spec names (Spec.MCP). An older one refuses the field, so the hub sends a
+// spec with a list only to a link saying this.
+const MCPCapability = "schedule_mcp_v1"
+
+// MaxMCP is how many servers one schedule may name.
+const MaxMCP = 32
+
+// MCPName is an MCP server's name as an agent's configuration spells it; it
+// rides a command line comma-separated, so nothing else may be in it.
+var MCPName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
 // Models a schedule's run may start on: Claude Code's own aliases. A DeepSeek
 // profile is never a schedule's (it needs its region's placement).
 var Models = map[string]bool{"opus": true, "sonnet": true, "haiku": true}
@@ -39,6 +51,10 @@ type Spec struct {
 	Prompt   string   `json:"prompt"`
 	Agent    string   `json:"agent,omitempty"`
 	Model    string   `json:"model,omitempty"`
+	// MCP names the MCP servers each run starts, out of what the login it runs
+	// on has configured; the fleet's own two are always there. nil = every
+	// server (absent on the wire), an empty list = only the fleet's own.
+	MCP      []string `json:"mcp,omitzero"`
 	At       string   `json:"at,omitempty"`
 	Cron     string   `json:"cron,omitempty"`
 	Timezone string   `json:"timezone"`
@@ -146,6 +162,21 @@ func Validate(s Spec) (int, error) {
 	}
 	if s.Profile == "" && s.Model != "" && (!Models[s.Model] || s.Agent == "codex") {
 		return 0, errors.New("model must be opus, sonnet or haiku for a claude schedule (empty uses the machine's default)")
+	}
+	if s.MCP != nil {
+		if s.Profile != "" {
+			return 0, errors.New("mcp is for a schedule on your own machine (a cloud profile names its own tools)")
+		}
+		if len(s.MCP) > MaxMCP {
+			return 0, fmt.Errorf("mcp names at most %d servers", MaxMCP)
+		}
+		seen := map[string]bool{}
+		for _, n := range s.MCP {
+			if !MCPName.MatchString(n) || n == "none" || seen[n] {
+				return 0, fmt.Errorf("mcp: %q is not a server name, or is named twice", n)
+			}
+			seen[n] = true
+		}
 	}
 	switch s.Site {
 	case "", "global":

@@ -1640,6 +1640,10 @@ TOOLS = {
             "cron": {"type": "string", "description": "Five cron fields; minimum one-hour interval."},
             "timezone": {"type": "string", "description": "IANA zone, default Asia/Shanghai."},
             "agent": {"type": "string", "enum": ["", "claude", "codex"], "description": "Agent type. Omitted on create uses the fleet default; omitted on update keeps the choice; empty resets to fleet default."},
+            "mcp": {"type": "array", "items": {"type": "string"}, "maxItems": 32,
+                    "description": "The MCP servers each run starts, by their names on the login that runs it (e.g. [\"space\",\"github\"]); fleet and fleet-orch are always there. "
+                                   "[] = only those two; [\"*\"], or omitted on create = every server configured there; omitted on update keeps the list. "
+                                   "A name that login lacks is skipped and said in the run's log. Fewer servers = less memory per run."},
             "repo": dict(REPO, description="Optional owner/name of a repo this login hosts; omitted runs without a repository."),
             "delivery": {"type": "object", "properties": {"wechat": {"type": "boolean"}, "livepage": {"type": "boolean"}}, "additionalProperties": False}},
             "required": ["action"], "additionalProperties": False}}),

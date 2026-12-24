@@ -13,6 +13,8 @@
 # Runtime, first found wins:
 #   $GITHUB_MCP_SERVER            an explicit binary (path)
 #   github-mcp-server on PATH     the official server (`brew install github-mcp-server`)
+#   ~/.local/share/mcp-npm         the npm server below, installed there: run as it is,
+#                                 so no `npm exec` wrapper stays for the whole session
 #   npx @modelcontextprotocol/server-github   the archived npm server — works, no
 #                                 install step; one stderr line says so
 set -uo pipefail
@@ -28,6 +30,10 @@ if [ -n "${GITHUB_MCP_SERVER:-}" ] && [ -x "$GITHUB_MCP_SERVER" ]; then
 fi
 if command -v github-mcp-server >/dev/null 2>&1; then
   exec github-mcp-server stdio "$@"
+fi
+installed="$HOME/.local/share/mcp-npm/node_modules/.bin/mcp-server-github"
+if [ -x "$installed" ]; then
+  exec "$installed" "$@"
 fi
 if command -v npx >/dev/null 2>&1; then
   echo 'mcp-github: github-mcp-server not on PATH — using npx @modelcontextprotocol/server-github (brew install github-mcp-server for the official one)' >&2

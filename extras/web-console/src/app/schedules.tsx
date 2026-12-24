@@ -5,7 +5,7 @@ import { useMe } from "@/shared/api";
 import { lang, tr } from "@/shared/i18n";
 import { scheduleMs } from "./session-list";
 
-export type Spec = { profile?: string; id: string; revision: number; name: string; prompt: string; agent?: "" | "claude" | "codex"; at?: string; cron?: string; timezone: string; enabled: boolean; deleted: boolean; delivery: { wechat: boolean; livepage: boolean }; repo?: string; notify?: "" | "change"; push?: "every" | "change" | "never" };
+export type Spec = { profile?: string; id: string; revision: number; name: string; prompt: string; agent?: "" | "claude" | "codex"; mcp?: string[]; at?: string; cron?: string; timezone: string; enabled: boolean; deleted: boolean; delivery: { wechat: boolean; livepage: boolean }; repo?: string; notify?: "" | "change"; push?: "every" | "change" | "never" };
 export type ScheduleRow = { machine?: string; spec: Spec; sync_state: string; sync_note: string; observed: { status?: string; last_run?: number | string; next_run?: number | string; last_result?: string; last_line?: string; last_error?: string; stale?: boolean; paused?: string; paused_reason?: string } };
 export type Run = { attempt: number; id: string; schedule_id: string; state: string; started: number; ended: number; summary: string; error: string; delivery: { profile?: string; version_id?: string; wechat?: string; wechat_channel?: string; livepage?: string; url?: string }; session_id: string };
 type Feed = { expired: boolean; read: <T>(url: string, init?: RequestInit) => Promise<T | null>; rows: ScheduleRow[] | null; unread: Run[]; error: string; refresh: () => Promise<void> };

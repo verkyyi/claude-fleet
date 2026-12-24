@@ -141,6 +141,7 @@ export function SchedulePanel() {
         <span className="block text-xs text-muted-foreground">{tr("任务固定在所选版本，保存新版不会自动替换。", "The schedule stays on this version until you change it.")} <Link to="/me/agents" className="underline">{tr("管理配置", "Manage profiles")}</Link></span>
       </label>}
       {!edit.profile && <label className="block space-y-1"><span>{tr("Agent 类型", "Agent type")}</span><select className="h-9 w-full rounded-md border bg-background px-3 text-sm" value={edit.agent ?? ""} onChange={e => setEdit({ ...edit, agent: e.target.value as Spec["agent"] })}><option value="">{tr("跟随 fleet 默认", "Fleet default")}</option><option value="claude">Claude</option><option value="codex">Codex</option></select></label>}
+      {!edit.profile && (edit.id ? selectedRow?.machine !== "task-runner" : !runtime?.runner) && <McpField mcp={edit.mcp} onChange={mcp => setEdit({ ...edit, mcp })} />}
       <div className="grid gap-3 sm:grid-cols-2"><label className="block space-y-1"><span>{tr("每天的时间", "Daily time")}</span><Input type="time" disabled={!!edit.cron} value={edit.at ?? "07:00"} onChange={e => setEdit({ ...edit, at: e.target.value })} /></label><label className="block space-y-1"><span>{tr("时区", "Timezone")}</span><Input required value={edit.timezone} onChange={e => setEdit({ ...edit, timezone: e.target.value })} /></label></div>
       <details><summary className="cursor-pointer py-2 text-sm">{tr("自定义重复时间", "Custom recurrence")}</summary><label className="block space-y-1"><span className="text-sm">{tr("五段 cron，留空则每天运行", "Five-field cron; leave empty for daily")}</span><Input value={edit.cron ?? ""} placeholder="0 7 * * 1-5" onChange={e => setEdit({ ...edit, cron: e.target.value })} /></label></details>
       <p className="text-sm">{edit.cron || tr("每天", "Every day") + " " + edit.at} · {edit.timezone === "Asia/Shanghai" ? tr("北京时间", "Beijing time") : edit.timezone}</p>
@@ -175,6 +176,16 @@ export function SchedulePanel() {
     {selectedRow && !edit && <section className="space-y-3"><h2 className="text-sm font-medium text-muted-foreground">{tr("要做什么", "Prompt")}</h2><pre className="whitespace-pre-wrap break-words rounded-xl border bg-card p-4 font-mono text-xs leading-relaxed">{selectedRow.spec.prompt}</pre><p className="break-words font-mono text-xs text-muted-foreground">{tr("日志末行", "Last log line")} · {selectedRow.observed.last_line || "—"}</p></section>}
   </div>;
 }
+// Which MCP servers each run starts: every one ("*", the default) or only those named.
+function McpField({ mcp, onChange }: { mcp?: string[]; onChange: (mcp: string[]) => void }) {
+  const only = !!mcp && mcp[0] !== "*";
+  const [text, setText] = useState(only ? mcp.join(" ") : "");
+  return <div className="space-y-1"><label className="flex items-center gap-2"><Checkbox checked={only} onCheckedChange={v => onChange(v === true ? mcpNames(text) : ["*"])} />{tr("只启动指定的 MCP 服务", "Start only the MCP servers named here")}</label>
+    {only && <><Input aria-label={tr("MCP 服务名", "MCP server names")} value={text} placeholder="space github" onChange={e => { setText(e.target.value); onChange(mcpNames(e.target.value)); }} />
+      <span className="block text-xs text-muted-foreground">{tr("用空格或逗号分隔，按运行机器上的名字填写；fleet 自带的始终可用，留空则只有它们。机器上没有的会跳过。", "Separate with spaces or commas, as named on the machine that runs it. Fleet's own are always available; leave empty for only those. Names the machine lacks are skipped.")}</span></>}
+  </div>;
+}
+const mcpNames = (text: string) => Array.from(new Set(text.split(/[\s,，、]+/).filter(Boolean)));
 const failed = (row: Row) => row.observed.status === "failed" || row.observed.last_result === "failed";
 const pushMode = (s: Spec): NonNullable<Spec["push"]> => s.push ?? (!s.delivery.wechat ? "never" : s.notify === "change" ? "change" : "every");
 export const deliveryLabel = (s: Spec) => [tr("站内通知", "In-app notice"), ...(s.delivery.wechat ? [s.notify === "change" ? tr("本人微信（有变化才推）", "My WeChat (on change)") : tr("本人微信", "My WeChat")] : []), ...(s.delivery.livepage ? [tr("私密活页", "Private live page")] : [])].join(" · ");

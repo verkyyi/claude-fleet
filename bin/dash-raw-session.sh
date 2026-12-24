@@ -136,7 +136,7 @@ set_agent() {   # a row of the adapter table (bin/fleet_agent_adapter.py beside 
   AGENT=$1
 }
 RAW_ARGV=("$@")   # as called: a prestart that did not hold starts this run again (T992)
-PRESTART_DIR=""; NAME=""; PROMPT=""; DRAFT=""; TARGET_SESS=""; BG=0; PIN=0; ORIGIN=""; SOURCE=""; AGENT=""; REPO_ARG=""; NOREPO=0; SEL=""; NODE_ARG=""; ORIGIN_WID=""; PRINT_WIN=0; REAP=""; TEST_ID=0; TASK_REF=""; AS_ARG=""; RESUME_SID=""; SEED_FILE=""; WT_ARG=""; PREV_ID=""; REOPEN_FID=""; ID_TASK=""; ID_PARENT=""; PLACEHOLDER=0; REAP_ORIGIN=""; MODEL_ARG=""
+PRESTART_DIR=""; NAME=""; PROMPT=""; DRAFT=""; TARGET_SESS=""; BG=0; PIN=0; ORIGIN=""; SOURCE=""; AGENT=""; REPO_ARG=""; NOREPO=0; SEL=""; NODE_ARG=""; ORIGIN_WID=""; PRINT_WIN=0; REAP=""; TEST_ID=0; TASK_REF=""; AS_ARG=""; RESUME_SID=""; SEED_FILE=""; WT_ARG=""; PREV_ID=""; REOPEN_FID=""; ID_TASK=""; ID_PARENT=""; PLACEHOLDER=0; REAP_ORIGIN=""; MODEL_ARG=""; MCP_ONLY=""
 CX_HOME=""; STRICT_RESUME=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -176,6 +176,11 @@ while [ "$#" -gt 0 ]; do
     # for its life (@cc_model_fixed 1). Anything else is refused (exit 2).
     --model)       MODEL_ARG="${2:-}"; shift; [ "$#" -gt 0 ] && shift ;;
     --model=*)     MODEL_ARG="${1#--model=}"; shift ;;
+    # --mcp <a,b|none>: the MCP servers this session starts, out of what the
+    # login has (a scheduled task's list, fleet_schedule_run.py); the fleet's own
+    # are always there, `none` = only those. Handed on as FLEET_MCP_ONLY.
+    --mcp)         MCP_ONLY="${2:-}"; shift; [ "$#" -gt 0 ] && shift ;;
+    --mcp=*)       MCP_ONLY="${1#--mcp=}"; shift ;;
     --bg)          BG=1; shift ;;
     # --pin (issue #1169): stamp @pin 1 so the window sorts to the top of the
     # dash (dash-pin-toggle.sh's tier) — fleet-up's first-fleet guide.
@@ -303,6 +308,7 @@ if [ -z "$PREV_ID" ] && [ -n "$TASK_REF" ]; then
     PREV_ID=$(printf '%s\n' "$PROMPT" | sed -n 's/.*<!-- *fleet:prev \([0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}\) *-->.*/\1/p' | head -n 1) ;;
   esac
 fi
+case "$MCP_ONLY" in *[!A-Za-z0-9_.,-]*) printf 'dash-raw-session: --mcp takes MCP server names, comma-separated (got %s)\n' "$MCP_ONLY" >&2; exit 2 ;; esac
 case "$AS_ARG" in
   '') ;;
   *[!A-Za-z0-9_.:-]*|[!A-Za-z0-9]*) printf 'dash-raw-session: not an agent name: %s\n' "$AS_ARG" >&2; exit 1 ;;
@@ -792,6 +798,7 @@ if [ "$BG" = 1 ]; then
   [ -n "$TASK_REF" ] && owarg="$owarg --task=$TASK_REF"   # T<n>, checked above
   [ -n "$MODEL_ARG" ] && owarg="$owarg --model=$MODEL_ARG"   # deepseek[-pro], checked above
   [ -n "$CC_MODEL" ] && owarg="$owarg --model=$CC_MODEL"   # opus|sonnet|haiku, checked above
+  [ -n "$MCP_ONLY" ] && owarg="$owarg --mcp=$MCP_ONLY"   # names and commas, checked above
   [ -n "$RESUME_SID" ] && owarg="$owarg --resume=$RESUME_SID"   # hex + dashes, checked above
   case "$WT_ARG" in '') ;; *"'"*) refuse "raw: --worktree path has a quote"; exit 1 ;;
     *) owarg="$owarg --worktree='$WT_ARG'" ;; esac
@@ -836,10 +843,11 @@ fi
 # A model chosen at creation (--model, task J7BN) rides the placement
 # (FLEET_PLACE_MODEL → ccquota place --model) — except where nothing travels.
 if [ "$PLACING" = 1 ]; then
-  if { [ "$NOREPO" = 1 ] && [ -z "$TASK_REF" ] && [ -z "$AGENT_NOT_HERE" ]; } || [ -n "$DRAFT" ] || [ -n "${_as_here:-}" ] || [ -n "$CC_MODEL" ]; then
+  if { [ "$NOREPO" = 1 ] && [ -z "$TASK_REF" ] && [ -z "$AGENT_NOT_HERE" ]; } || [ -n "$DRAFT" ] || [ -n "${_as_here:-}" ] || [ -n "$CC_MODEL$MCP_ONLY" ]; then
     _why='a no-repo scratch with no task record'
     [ -n "$DRAFT" ] && _why='a draft scratch (--draft)'
     [ -n "$CC_MODEL" ] && _why="a session on a chosen model (--model $CC_MODEL)"
+    [ -n "$MCP_ONLY" ] && _why="a session with its own MCP list (--mcp $MCP_ONLY)"
     [ -n "${_as_here:-}" ] && _why="a session as $AS_ARG (the agent file is here)"
     if [ "$NODE" != auto ]; then refuse "raw: $_why opens on this machine only — not opening it on $NODE"; exit 1; fi
     PLACING=0
@@ -1265,6 +1273,8 @@ fi
   # --model opus|sonnet|haiku (CC_MODEL, checked above) rides the same way:
   # fleet-claude.sh hands it to claude and stamps @cc_model.
   launch="'$BIN/fleet-session-wrap.sh'${AGENT:+ --agent $AGENT}${AS_ARG:+ --as $AS_ARG}${MODEL_ARG:+ --model $MODEL_ARG}${CC_MODEL:+ --model $CC_MODEL}"
+  # In the wrapper's environment, so a resume in this window keeps the list.
+  [ -n "$MCP_ONLY" ] && launch="FLEET_MCP_ONLY=$MCP_ONLY $launch"
   [ -n "$FILL_MARK" ] && launch="FLEET_WT_PENDING=$(printf '%q' "$FILL_MARK") $launch"
   # A cold park's wake (fleet_park_cold.py warm → fleet-id.sh reopen): the wrapper
   # holds the reopened window parked instead of starting the agent — only for a

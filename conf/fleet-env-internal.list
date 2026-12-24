@@ -283,6 +283,8 @@ FLEET_PLACE_LOCAL_DISPATCH         knob: 1 (default) asks the hub to answer LOCA
 FLEET_PLACE_QUEUE_POLL             knob: seconds between asks while a start waits in the person's working-slot line (QUEUED, claude-fleet#5795; fleet-client-place.sh, fleet_hub_place); default 10
 FLEET_PLACE_QUEUE_WAIT             knob: seconds a start keeps asking while QUEUED before it is refused with its place (claude-fleet#5795); default 600, 0 = ask once
 FLEET_MCP_GATEWAY                  knob: 0 serves no mcp_list / mcp_enable / mcp_disable and starts lean workers with everything (fleet-mcp.py, T716)
+FLEET_MCP_ONLY                     handoff: a scheduled task's MCP list (names, comma-separated; `none` = the fleet's own alone), dash-raw-session.sh --mcp → the wrapper → fleet-launch-lib.sh
+FLEET_CODEX_MCP_ONLY               handoff: the same list, fleet-launch-lib.sh → fleet-codex-policy.py
 FLEET_MCP_TEAM_FILE                handoff: the fleet/team layer's composed MCP file, read by the gateway when a lean worker does not mount it (fleet-launch-lib.sh → fleet_mcp_gateway.py, T716)
 FLEET_AS_KV                        handoff: the agent file fleet-task-record.sh dispatch just read (fleet-agent-def.py launch's lines), so dash-raw-session.sh reads it once a start (T716)
 FLEET_AS_KV_FOR                    handoff: which file / agent / dir FLEET_AS_KV answers (`<as>\t<for>\t<dir>`) — any other start reads its own (T716)

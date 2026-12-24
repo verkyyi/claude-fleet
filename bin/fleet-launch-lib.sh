@@ -205,9 +205,14 @@ fleet_launch_mcp() {   # [<launch model>] -- <the agent argv>
   [ "${1:-}" = -- ] || { model="${1:-}"; shift; }
   [ "${1:-}" = -- ] && shift
   unset FLEET_MCP_SERVER FLEET_MCP_ORCH                       # never inherit a parent's mount
+  # FLEET_MCP_ONLY (a scheduled task's list, dash-raw-session.sh --mcp): only these of
+  # the login's servers + the fleet's own (`none` = those alone), over FLEET_MCP_CONFIG.
+  # A name the login lacks is skipped and said (fleet_launch_mcp_only_said).
+  _fl_mcp_only="${FLEET_MCP_ONLY:-}"; _fl_mcp_have=','; _fl_mcp_note=''; unset FLEET_MCP_ONLY
   case "$(fleet_agent_get "$LAUNCH_AGENT" mcp)" in
   flags)
-    case " $* " in *" --mcp-config "*|*" --mcp-config="*|*" --strict-mcp-config "*) return 0 ;; esac
+    case " $* " in *" --mcp-config "*|*" --mcp-config="*|*" --strict-mcp-config "*) _fl_mcp_only=''; return 0 ;; esac
+    [ -z "$_fl_mcp_only" ] || unset FLEET_MCP_CONFIG
     # A worker starts lean (T716 F): no FLEET_MCP_CONFIG of the fleet's, a
     # fleet-worker launch, FLEET_MCP_LEAN not 0 ⇒ strict, only the fleet's own
     # servers + GitHub + the remote connectors + FLEET_MCP_EXTRA (the config is
@@ -219,6 +224,7 @@ fleet_launch_mcp() {   # [<launch model>] -- <the agent argv>
        && [ "${FLEET_MCP:-1}" != 0 ] && [ -f "$mw" ] && [ -f "$BIN/fleet-mcp.py" ]; then
       _fl_mcp_lean=1   # --strict-mcp-config goes in with the composed list, never without it
     fi
+    [ -z "$_fl_mcp_only" ] || _fl_mcp_lean=1   # composed the same way, from the task's list
     if [ -n "${FLEET_MCP_CONFIG:-}" ]; then
       v="$FLEET_MCP_CONFIG"; [ "$v" = none ] && v='{"mcpServers":{}}'
       mcp_flag+=(--strict-mcp-config "--mcp-config=$v")
@@ -236,6 +242,17 @@ fleet_launch_mcp() {   # [<launch model>] -- <the agent argv>
       mcp_flag+=("--mcp-config=$BIN/../conf/mcp-orch.json"); export FLEET_MCP_ORCH=1
     fi ;;
   config)
+    [ -z "$_fl_mcp_only" ] || unset FLEET_MCP_CONFIG FLEET_CODEX_MCP_CONFIG
+    if [ -n "$_fl_mcp_only" ]; then
+      if pol=$(env -u FLEET_CODEX_SUBAGENT_MODEL -u FLEET_CODEX_SUBAGENT_EFFORT FLEET_CODEX_MCP_ONLY="$_fl_mcp_only" \
+                 python3 "$BIN/fleet-codex-policy.py" -- "$@"); then
+        while IFS= read -r v; do
+          case "$v" in '') ;; '#have '*) _fl_mcp_have=",${v#??????}," ;; *) flags+=(-c "$v") ;; esac
+        done <<< "$pol"
+      else
+        _fl_mcp_only=''; _fl_mcp_note='the list could not be applied: every configured server starts'
+      fi
+    fi
     mcp="${FLEET_CODEX_MCP_CONFIG-${FLEET_MCP_CONFIG:-}}"
     sub="${FLEET_CODEX_SUBAGENT_MODEL-$model}"
     if [ -n "$mcp$sub${FLEET_CODEX_SUBAGENT_EFFORT:-}" ] && [ -f "$BIN/fleet-codex-policy.py" ]; then
@@ -249,7 +266,7 @@ fleet_launch_mcp() {   # [<launch model>] -- <the agent argv>
     # MCP policy (it names the whole list), FLEET_CODEX_REMOTE_MCP=0 adds none
     if [ -z "$mcp" ] && [ "${FLEET_CODEX_REMOTE_MCP:-1}" != 0 ] && [ -f "$BIN/mcp-remote.py" ]; then
       pol=$(python3 "$BIN/mcp-remote.py" codex-mounts --codex-home "${CODEX_HOME:-$HOME/.codex}" 2>/dev/null) || pol=''
-      while IFS= read -r v; do [ -z "$v" ] || flags+=(-c "$v"); done <<< "$pol"
+      while IFS= read -r v; do [ -z "$v" ] || ! fleet_launch_mcp_wanted "$v" || flags+=(-c "$v"); done <<< "$pol"
     fi
     [ "${FLEET_MCP:-1}" != 0 ] && [ -f "$mw" ] && [ -f "$BIN/fleet-mcp.py" ] || return 0
     mount=$(python3 "$BIN/fleet-mcp.py" --mount codex 2>/dev/null) && [ -n "$mount" ] || return 0
@@ -260,6 +277,52 @@ fleet_launch_mcp() {   # [<launch model>] -- <the agent argv>
       && { flags+=(-c "$mount"); export FLEET_MCP_ORCH=1; } ;;
   esac
   return 0
+}
+
+# Under a task's list: does it want the server this Codex -c value adds? (what is not an
+# mcp_servers.<name>=… value always goes in; no list ⇒ everything does)
+fleet_launch_mcp_wanted() {   # <-c value>
+  local n
+  [ -n "${_fl_mcp_only:-}" ] || return 0
+  case "$1" in mcp_servers.*=*) n=${1#mcp_servers.}; n=${n%%=*}; n=${n#\"}; n=${n%\"} ;; *) return 0 ;; esac
+  case ",$_fl_mcp_only," in *",$n,"*) _fl_mcp_have="$_fl_mcp_have$n,"; return 0 ;; esac
+  return 1
+}
+# What of the task's list was not started: on the pane and on the window
+# (@mcp_only_note), where the schedule runner reads it into the run's log.
+fleet_launch_mcp_only_said() {
+  local n rest skipped=''
+  [ -n "${_fl_mcp_only:-}${_fl_mcp_note:-}" ] || return 0
+  if [ -z "$_fl_mcp_note" ]; then
+    rest="$_fl_mcp_only,"
+    while [ -n "$rest" ]; do
+      n=${rest%%,*}; rest=${rest#*,}
+      case "$n" in ''|none|fleet|fleet-orch) continue ;; esac
+      case "$_fl_mcp_have" in *",$n,"*) ;; *) skipped="${skipped:+$skipped, }$n" ;; esac
+    done
+    [ -z "$skipped" ] || _fl_mcp_note="not configured on this login, skipped: $skipped"
+  fi
+  if [ -n "$_fl_mcp_note" ]; then
+    fleet_launch_say "MCP list — $_fl_mcp_note"; fleet_launch_wset @mcp_only_note "$_fl_mcp_note"
+  else fleet_launch_wset -u @mcp_only_note; fi
+}
+# The strict list of a lean start (T716 F) or of a task's own list: composed once the
+# fleet/team layer is known. Not composed ⇒ not strict: every server, as before.
+fleet_launch_mcp_compose() {
+  [ "${_fl_mcp_lean:-0}" = 1 ] || return 0
+  local lean="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/mcp-gateway/lean.$$.json" have
+  mkdir -p "${lean%/*}" 2>/dev/null
+  find "${lean%/*}" -name 'lean.*.json' -mmin +60 -delete 2>/dev/null
+  if have=$(FLEET_MCP_EXTRA="${FLEET_MCP_EXTRA:-}" python3 "$BIN/fleet_mcp_gateway.py" lean-config "$lean" \
+              ${_fl_mcp_only:+--only "$_fl_mcp_only"} 2>/dev/null); then
+    mcp_flag+=(--strict-mcp-config "--mcp-config=$lean")
+    [ -z "${_fl_mcp_only:-}" ] || _fl_mcp_have=",${have##*have },"
+  else
+    [ -z "${_fl_mcp_only:-}" ] || _fl_mcp_note='the list could not be applied: every configured server starts'
+    if [ -n "${FLEET_MCP_TEAM_FILE:-}" ]; then
+      cfg_flag+=("--mcp-config=$FLEET_MCP_TEAM_FILE"); unset FLEET_MCP_TEAM_FILE   # not lean: as before
+    fi
+  fi
 }
 
 # --- the session's configuration, fixed at launch (issue #1782, EPIC #1776 C6) ----------
@@ -273,7 +336,9 @@ fleet_launch_mcp() {   # [<launch model>] -- <the agent argv>
 _fl_cfg_fp=''; _fl_cfg_src=''; _fl_cfg_ver=''; _fl_cfg_man=''; _fl_cfg_mod=''
 fleet_launch_cfg() {   # [composer args…]
   local k v locks='' say=''
-  [ "${FLEET_AGENT_CFG:-1}" != 0 ] && [ -f "$BIN/fleet-agent-team.py" ] && command -v python3 >/dev/null 2>&1 || return 0
+  [ "${FLEET_AGENT_CFG:-1}" != 0 ] && [ -f "$BIN/fleet-agent-team.py" ] && command -v python3 >/dev/null 2>&1 || {
+    [ -z "${_fl_mcp_only:-}" ] || fleet_launch_mcp_compose   # a task's list holds without the composer
+    fleet_launch_mcp_only_said; return 0; }
   while IFS=$'\t' read -r k v; do
     case "$k" in
       fp)       _fl_cfg_fp="$v" ;;
@@ -285,24 +350,14 @@ fleet_launch_cfg() {   # [composer args…]
       mcp)      if [ "${_fl_mcp_lean:-0}" = 1 ]; then export FLEET_MCP_TEAM_FILE="$v"   # the gateway's (T716)
                 else cfg_flag+=("--mcp-config=$v"); fi ;;   # the =form: --mcp-config is variadic
       settings) cfg_flag+=("--settings=$v") ;;
-      c)        flags+=(-c "$v") ;;
+      c)        ! fleet_launch_mcp_wanted "$v" || flags+=(-c "$v") ;;
       lock)     locks="${locks:+$locks; }$v" ;;
       note)     fleet_launch_say "$v (issue #1862)" ;;   # the personal layer written badly
       hint)     fleet_launch_say "本机新加了 ${v#promote } — 要带到别的机器：fleet config $v" ;;   # said once (#1863)
     esac
   done < <(FLEET_CONF_DIR="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}" \
              python3 "$BIN/fleet-agent-team.py" session "$LAUNCH_AGENT" "$@" 2>/dev/null)
-  # the lean start's own list (T716 F): composed now that the fleet/team layer is known
-  if [ "${_fl_mcp_lean:-0}" = 1 ]; then
-    local lean="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/mcp-gateway/lean.$$.json"
-    mkdir -p "${lean%/*}" 2>/dev/null
-    find "${lean%/*}" -name 'lean.*.json' -mmin +60 -delete 2>/dev/null
-    if FLEET_MCP_EXTRA="${FLEET_MCP_EXTRA:-}" python3 "$BIN/fleet_mcp_gateway.py" lean-config "$lean" >/dev/null 2>&1; then
-      mcp_flag+=(--strict-mcp-config "--mcp-config=$lean")
-    elif [ -n "${FLEET_MCP_TEAM_FILE:-}" ]; then
-      cfg_flag+=("--mcp-config=$FLEET_MCP_TEAM_FILE"); unset FLEET_MCP_TEAM_FILE   # not lean: as before
-    fi
-  fi
+  fleet_launch_mcp_compose; fleet_launch_mcp_only_said
   # where this session's configuration comes from (EPIC #1855 C6) — only with a personal layer
   # — never on a wake out of a park (task EQBE): the resumed screen stays the conversation's
   [ -n "$say" ] && [ "${FLEET_PARK_RESUME:-}" != 1 ] && fleet_launch_say "配置 $say"
