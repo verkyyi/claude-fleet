@@ -390,6 +390,44 @@ case "$argv" in *--mcp-config*) st_fail "#1807 FLEET_MCP=0 still mounted it" "$a
 [ "$(cat "$WORK/mcpenv")" = "|" ] || st_fail "#1807 FLEET_MCP=0 still exported the mount env" "$(cat "$WORK/mcpenv")"
 st_pass "#1807 a caller's own MCP flag or FLEET_MCP=0: nothing mounted, nothing exported"
 
+# --- a scheduled task's MCP list (FLEET_MCP_ONLY) --------------------------------
+# strict: the fleet's two servers + the named ones this login has, over the fleet's own
+# FLEET_MCP_CONFIG; a name it lacks is said on the window; a composer that cannot run
+# leaves every server on and says so; a caller's own MCP flags win.
+ln -s "$BIN/fleet_mcp_gateway.py" "$WORK/bin/fleet_mcp_gateway.py"
+mkdir -p "$WORK/onlyhome"
+printf '{"mcpServers":{"space":{"type":"http","url":"https://example.invalid"},"phone":{"command":"true"}}}' > "$WORK/onlyhome/.claude.json"
+printf 'FLEET_MODEL="fable"\nFLEET_MCP_CONFIG="none"\n' > "$WORK/conf/fleets/f1/conf"
+only() { : > "$WORK/tmuxlog"; ( export HOME="$WORK/onlyhome" FLEET_MCP_ONLY="$1"; shift; run "$@" ); }
+argv="$(only space,absent 'the seed')"
+f=$(printf '%s\n' "$argv" | tr ' ' '\n' | sed -n 's/^--mcp-config=\(.*lean\.[0-9]*\.json\)$/\1/p')
+has "$argv" --strict-mcp-config && has "$argv" "--mcp-config=$MW" && has "$argv" "--mcp-config=$MO" && [ -n "$f" ] \
+  && [ "$(python3 -c 'import json,sys; print(*json.load(open(sys.argv[1]))["mcpServers"])' "$f")" = space ] \
+  || st_fail "FLEET_MCP_ONLY did not launch with just the named server" "$argv"
+case "$argv" in *'the seed') ;; *) st_fail "FLEET_MCP_ONLY swallowed the seed" "$argv" ;; esac
+grep -q '@mcp_only_note not configured on this login, skipped: absent$' "$WORK/tmuxlog" || st_fail "the skipped name is not on the window" "$(cat "$WORK/tmuxlog")"
+printf 'FLEET_MODEL="fable"\n' > "$WORK/conf/fleets/f1/conf"
+argv="$(only none)"
+has "$argv" --strict-mcp-config && ! grep -q '@mcp_only_note not' "$WORK/tmuxlog" || st_fail "FLEET_MCP_ONLY=none" "$argv"
+argv="$(only space --mcp-config "$WORK/other.json")"
+case "$argv" in *lean.*|*--strict*) st_fail "FLEET_MCP_ONLY went over a caller's own --mcp-config" "$argv" ;; esac
+rm -f "$WORK/bin/fleet_mcp_gateway.py"
+argv="$(only space)"
+case "$argv" in *--strict*) st_fail "an uncomposed list still launched strict" "$argv" ;; esac
+grep -q '@mcp_only_note.*every configured server starts' "$WORK/tmuxlog" || st_fail "an uncomposed list was not said" "$(cat "$WORK/tmuxlog")"
+st_pass "FLEET_MCP_ONLY: strict with the named servers + the fleet's, a missing name said, never a failed launch"
+
+# mcp-github.sh runs an installed npm server as it is, before npx
+mkdir -p "$WORK/gh/bin" "$WORK/gh/home/.local/share/mcp-npm/node_modules/.bin"
+printf '#!/bin/sh\necho tok\n' > "$WORK/gh/bin/gh"; printf '#!/bin/sh\necho npx\n' > "$WORK/gh/bin/npx"
+printf '#!/bin/sh\necho "installed $GITHUB_PERSONAL_ACCESS_TOKEN"\n' > "$WORK/gh/home/.local/share/mcp-npm/node_modules/.bin/mcp-server-github"
+chmod +x "$WORK/gh/bin/"* "$WORK/gh/home/.local/share/mcp-npm/node_modules/.bin/mcp-server-github"
+ghrun() { ( unset GITHUB_MCP_SERVER; HOME="$WORK/gh/$1" PATH="$WORK/gh/bin:/usr/bin:/bin" bash "$BIN/mcp-github.sh" 2>/dev/null ); }
+[ "$(ghrun home)|$(ghrun nohome)" = 'installed tok|npx' ] || st_fail "mcp-github.sh: installed first, else npx" "$(ghrun home)|$(ghrun nohome)"
+printf '#!/bin/sh\necho official\n' > "$WORK/gh/bin/github-mcp-server"; chmod +x "$WORK/gh/bin/github-mcp-server"
+[ "$(ghrun home)" = official ] || st_fail "mcp-github.sh: github-mcp-server on PATH no longer wins"
+st_pass "mcp-github.sh: github-mcp-server on PATH > the installed npm copy > npx"
+
 # --- J7BN: a DeepSeek model profile (FLEET_MODEL deepseek / deepseek-pro) --------
 # Claude Code on DeepSeek's Anthropic-compatible API, through the credential proxy's
 # /deepseek road: the mint asks fleet-session-cred.sh for --provider deepseek (a hub

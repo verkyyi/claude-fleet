@@ -75,9 +75,13 @@ def policy(argv):
         # Effort values are advertised by the selected model, not a closed enum.
         out.append('agents.default_subagent_reasoning_effort=' + toml(effort))
     value = os.environ.get('FLEET_CODEX_MCP_CONFIG', '')
-    if not value:
+    # FLEET_CODEX_MCP_ONLY (a scheduled task's list: names, or `none`): the configured
+    # servers it names stay as they are, every other is off; a last line
+    # `#have a,b` says which of them this login has.
+    only = os.environ.get('FLEET_CODEX_MCP_ONLY', '')
+    if not value and not only:
         return out
-    servers, shared = load(value)
+    servers, shared = ({}, False) if only else load(value)
     # Ask the installed CLI for its effective configuration (home + project +
     # profile + caller overrides). This lists configuration; no server is run.
     result = subprocess.run(['codex', *runtime['server_flags'](argv), 'mcp', 'list', '--json'],
@@ -87,7 +91,8 @@ def policy(argv):
     configured = json.loads(result.stdout)
     if not isinstance(configured, list) or any(not isinstance(x, dict) or not isinstance(x.get('name'), str) for x in configured):
         raise ValueError('unrecognised codex mcp list response; refusing an incomplete allowlist')
-    overrides = {item['name']: disabled_server(item) for item in configured if item['name'] not in servers}
+    keep = set(only.split(',')) if only else set(servers)
+    overrides = {item['name']: disabled_server(item) for item in configured if item['name'] not in keep}
     # Apps/connectors and automatic skill-driven MCP installation have separate
     # controls in Codex. A strict fleet allowlist must also close those paths.
     out += ['features.apps=false', 'features.skill_mcp_dependency_install=false']
@@ -99,7 +104,10 @@ def policy(argv):
         overrides[name] = server
     # Codex splits -c key paths on dots; quotes in a key path are literal bytes.
     # Put server names/field names in the TOML value so dotted names stay intact.
-    out.append('mcp_servers=' + toml(overrides))
+    if overrides or not only:
+        out.append('mcp_servers=' + toml(overrides))
+    if only:
+        out.append('#have ' + ','.join(i['name'] for i in configured if i['name'] in keep and i.get('enabled') is not False))
     return out
 
 

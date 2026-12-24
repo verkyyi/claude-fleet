@@ -605,6 +605,16 @@ WINS=plan FLEET_MAX_SESSIONS=0 run_raw --model gpt-5; rc=$?
   || fail "T --model gpt-5 should be refused, exit 2, one line, no window (rc $rc)" "$(cat "$WORK/err")"
 ok "T --model deepseek-pro: Claude on a codex fleet, --model in the launch, @cc_model_fixed; --model gpt-5 refused"
 
+# T2: --mcp <names|none> (a scheduled task's list) rides the wrapper's environment, so a
+# resume in the window keeps it; anything but names is refused before a window.
+WINS=plan FLEET_MAX_SESSIONS=0 run_raw --mcp space,github; rc=$?
+[ "$rc" = 0 ] && grep -q "FLEET_MCP_ONLY=space,github '.*fleet-session-wrap.sh'" "$NEWWIN_LOG" \
+  || fail "T2 --mcp did not reach the launcher (rc $rc)" "$(cat "$NEWWIN_LOG" "$WORK/err")"
+WINS=plan FLEET_MAX_SESSIONS=0 run_raw; ! grep -q FLEET_MCP_ONLY "$NEWWIN_LOG" || fail "T2 no --mcp still set a list" "$(cat "$NEWWIN_LOG")"
+WINS=plan FLEET_MAX_SESSIONS=0 run_raw --mcp 'a;b'; rc=$?
+[ "$rc" = 2 ] && [ ! -s "$NEWWIN_LOG" ] || fail "T2 --mcp 'a;b' should be refused, exit 2, no window (rc $rc)" "$(cat "$WORK/err")"
+ok "T2 --mcp: the list in the wrapper's environment; none ⇒ nothing; a non-name refused"
+
 # U: --model sonnet (an MCP session_new / schedule's model) — a Claude Code model
 # by name: it reaches the launcher's argv (fleet-session-wrap.sh … --model sonnet,
 # which the wrapper keeps for every resume and fleet-claude.sh launches), is

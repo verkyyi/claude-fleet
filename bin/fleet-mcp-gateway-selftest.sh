@@ -14,6 +14,8 @@
 #      serves none of the three
 #   E  lean-config: GitHub + every remote server + FLEET_MCP_EXTRA, 0600; stats
 #      counts enables per repo
+#   F  lean-config --only (a scheduled task's list): exactly the names this login has,
+#      a plugin's server with its root filled in; `none` = no server
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -118,4 +120,18 @@ assert stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == 0o600
 PY
 [ "$(python3 "$BIN/fleet_mcp_gateway.py" stats)" = "$(printf -- '-\tstub\t1\n-\tstub2\t1')" ] \
   && st_ok "E stats: enables per repo · server" || st_miss "E stats: $(python3 "$BIN/fleet_mcp_gateway.py" stats)"
+# F
+mkdir -p "$HOME/.claude/plugins" "$WORK/plug"
+printf '{"mcpServers":{"plugged":{"command":"${CLAUDE_PLUGIN_ROOT}/run"}}}' > "$WORK/plug/.mcp.json"
+printf '{"enabledPlugins":{"p@m":true}}' > "$HOME/.claude/settings.json"
+printf '{"plugins":{"p@m":[{"installPath":"%s"}]}}' "$WORK/plug" > "$HOME/.claude/plugins/installed_plugins.json"
+out=$( cd "$WORK/repo" && FLEET_MCP_EXTRA=stub2 python3 "$BIN/fleet_mcp_gateway.py" lean-config "$WORK/only.json" --only stub,plugged,absent | tail -n 1 )
+none=$( cd "$WORK/repo" && python3 "$BIN/fleet_mcp_gateway.py" lean-config "$WORK/none.json" --only none | tail -n 1 )
+[ "$out|$none" = 'have plugged,stub|have ' ] && python3 - "$WORK" <<'PY' && st_ok "F lean-config --only: exactly the named servers" || st_miss "F lean-config --only: $out|$none"
+import json, sys
+w = sys.argv[1]
+d = json.load(open(w + "/only.json"))["mcpServers"]
+assert sorted(d) == ["plugged", "stub"] and d["plugged"]["command"] == w + "/plug/run", d
+assert json.load(open(w + "/none.json")) == {"mcpServers": {}}
+PY
 st_done

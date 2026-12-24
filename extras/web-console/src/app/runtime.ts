@@ -24,9 +24,9 @@ export type Review = {
   catalog?: { name: string; digest: string; description: string; inputSchema: unknown; read_only: boolean }[];
 };
 
-export function scheduleEnvironment(spec: { profile?: string; agent?: string; repo?: string }) {
+export function scheduleEnvironment(spec: { profile?: string; agent?: string; repo?: string; mcp?: string[] }) {
   if (spec.profile) return { profile: spec.profile };
-  return { agent: spec.agent ?? "", repo: spec.repo ?? "", ...(spec.profile === "" ? { profile: "" } : {}) };
+  return { agent: spec.agent ?? "", repo: spec.repo ?? "", ...(spec.mcp ? { mcp: spec.mcp } : {}), ...(spec.profile === "" ? { profile: "" } : {}) };
 }
 
 export function selectedTools(picks: Picks, id: string, tool: string, checked: boolean): Picks {

@@ -116,6 +116,26 @@ else:
         self.assertIn('fleet-mcp.py', policy)
         self.assertEqual(args[-1], 'seed'); self.assertNotIn('--mcp-config', args)
 
+    def test_task_list_keeps_only_the_named(self):
+        # FLEET_MCP_ONLY (a scheduled task's list): over the fleet's own allowlist; a
+        # named server keeps the login's own configuration, an unknown one is said
+        p = self.launch('seed', FLEET_MCP_ONLY='legacy,absent', FLEET_MCP_CONFIG='none')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        args = json.loads((self.root/'launched.json').read_text())['args']
+        self.assertEqual([x for x in args if x.startswith('mcp_servers')],
+                         ['mcp_servers={"other.server"={"url"="https://example.invalid/mcp","enabled"=false}}'])
+        self.assertFalse(any('#have' in x for x in args)); self.assertEqual(args[-1], 'seed')
+        self.assertIn('MCP list — not configured on this login, skipped: absent\n', p.stderr)
+        p = self.launch('seed', FLEET_MCP_ONLY='none')
+        self.assertIn('"legacy"={"command"="fixture-server","enabled"=false}', (self.root/'launched.json').read_text().replace('\\"', '"'))
+        self.assertNotIn('MCP list', p.stderr)
+
+    def test_task_list_that_cannot_be_applied_still_launches(self):
+        p = self.launch('seed', FLEET_MCP_ONLY='legacy', ENUM_FAIL='1')
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertFalse(any(x.startswith('mcp_servers') for x in json.loads((self.root/'launched.json').read_text())['args']))
+        self.assertIn('every configured server starts', p.stderr)
+
     def test_shared_allowlist_and_explicit_caller_override(self):
         value = json.dumps({'mcpServers': {'docs': {'type': 'http', 'url': 'https://example.invalid/mcp', 'headers': {'X-Test': 'fixture'}}}})
         override = 'mcp_servers.legacy.enabled=true'

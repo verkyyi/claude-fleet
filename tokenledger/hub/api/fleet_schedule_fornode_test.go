@@ -16,7 +16,7 @@ import (
 // runtime accepts before it refuses the whole schedule (the shared package's
 // TestSpecFieldsNodeOrRunnerOnly holds the list to the script).
 var nodeScheduleFields = map[string]bool{"id": true, "revision": true, "name": true, "prompt": true, "at": true, "cron": true,
-	"timezone": true, "enabled": true, "deleted": true, "delivery": true, "repo": true, "entry": true, "agent": true, "model": true}
+	"timezone": true, "enabled": true, "deleted": true, "delivery": true, "repo": true, "entry": true, "agent": true, "model": true, "mcp": true}
 
 // scheduleRuntime answers a schedule_control write the way a login's agent +
 // fleet_schedule.py do: a field it does not know refuses the whole schedule.
@@ -43,7 +43,7 @@ func scheduleNode(t *testing.T) (*harness, *writeNode) {
 	t.Helper()
 	h, tok, _ := newVaultHarness(t)
 	n := connectWriteNodeCaps(t, h, tok, control.CapRead, control.CapWrite,
-		schedule.Capability, schedule.AgentCapability, schedule.ModelCapability)
+		schedule.Capability, schedule.AgentCapability, schedule.ModelCapability, schedule.MCPCapability)
 	n.answer = scheduleRuntime
 	return h, n
 }

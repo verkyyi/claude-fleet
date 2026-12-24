@@ -31,6 +31,9 @@ them per repo — what `FLEET_MCP_EXTRA` (a repo's default extras) is tuned from
     fleet_mcp_gateway.py lean-config <out.json>   the lean start's strict config
                         for a worker launch (fleet-launch-lib.sh fleet_launch_mcp):
                         GitHub + every remote server + FLEET_MCP_EXTRA's names
+                        --only <a,b|none>: a scheduled task's own list instead —
+                        exactly those names; stdout's second line is
+                        `have <a,b>`, the ones this login has
     fleet_mcp_gateway.py stats [--days N]         enables per repo · server
 
 Codex reads a tool list once (it only logs list_changed): an enable there is
@@ -110,6 +113,9 @@ def configured(cwd=None, home=None):
             path = row.get("installPath") if isinstance(row, dict) else None
             if path:
                 m = _read_json(os.path.join(path, ".mcp.json"))
+                # Claude Code fills this in for its own plugins only; nobody does for
+                # a server started from here or handed over in a --mcp-config
+                m = json.loads(json.dumps(m).replace("${CLAUDE_PLUGIN_ROOT}", json.dumps(path)[1:-1]))
                 add(m.get("mcpServers", m if "mcpServers" not in m and all(isinstance(v, dict) for v in m.values()) else {}),
                     "plugin " + pid.split("@")[0])
     team = os.environ.get("FLEET_MCP_TEAM_FILE")
@@ -435,20 +441,22 @@ def remembered(fid=None):
         return []
 
 
-def lean_config(out_path, cwd=None):
+def lean_config(out_path, cwd=None, only=None):
     """The strict config of a worker's lean start: KEEP + FLEET_MCP_EXTRA's names
     + every remote server. Written 0600 (a config may carry a header the login
-    wrote); the path printed."""
+    wrote); the path printed. `only` (a set) = exactly those names instead."""
     keep = set(KEEP_DEFAULT) | set((os.environ.get("FLEET_MCP_EXTRA") or "").replace(",", " ").split())
     servers = {}
     for name, (cfg, _src) in configured(cwd).items():
-        if name in keep or kind(cfg) == "remote":
+        if (name in only) if only is not None else (name in keep or kind(cfg) == "remote"):
             servers[name] = cfg
     fd = os.open(out_path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump({"mcpServers": servers}, f, ensure_ascii=False)
     os.replace(out_path + ".tmp", out_path)
     print(out_path)
+    if only is not None:
+        print("have " + ",".join(sorted(servers)))
     return 0
 
 
@@ -475,6 +483,8 @@ def stats(days=30.0):
 def main(argv):
     if argv[:1] == ["lean-config"] and len(argv) == 2:
         return lean_config(argv[1])
+    if argv[:1] == ["lean-config"] and len(argv) == 4 and argv[2] == "--only":
+        return lean_config(argv[1], only=set(argv[3].split(",")) - {"none", ""})
     if argv[:1] == ["stats"]:
         days = 30.0
         if argv[1:2] == ["--days"] and len(argv) == 3:

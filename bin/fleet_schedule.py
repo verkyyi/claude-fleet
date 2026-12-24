@@ -10,10 +10,21 @@ import os
 import re
 
 ID = re.compile(r'^schedule-[a-z0-9-]{1,38}$')
-FIELDS = {'id','revision','name','prompt','at','cron','timezone','enabled','deleted','delivery','repo','entry','agent','model'}
+FIELDS = {'id','revision','name','prompt','at','cron','timezone','enabled','deleted','delivery','repo','entry','agent','model','mcp'}
 # the model each run starts on (schedule_model_v1): a Claude Code alias, never a
 # DeepSeek profile (that needs its region's placement); '' = the machine's default
 MODELS = ('', 'opus', 'sonnet', 'haiku')
+# the MCP servers each run starts (schedule_mcp_v1; schedule.MCPName is the twin):
+# no key = every server the login has, [] = only the fleet's own
+MCP_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}')
+
+def mcp_list(doc):
+    """The spec's MCP allowlist (a list, maybe empty), or None for no list."""
+    names=doc.get('mcp')
+    if names is None:return None
+    if not isinstance(names,list) or len(names)>32 or any(not isinstance(n,str) or not MCP_NAME.fullmatch(n) or n=='none' for n in names):
+        raise ValueError('mcp must be a list of at most 32 MCP server names')
+    return names
 
 def validate(sup, doc):
     if not isinstance(doc, dict):
@@ -36,6 +47,7 @@ def validate(sup, doc):
         raise ValueError('agent must be claude or codex (empty uses fleet default)')
     if doc.get('model','') not in MODELS or (doc.get('model') and doc.get('agent')=='codex'):
         raise ValueError('model must be opus, sonnet or haiku for a claude schedule (empty uses the machine default)')
+    mcp_list(doc)
     delivery=doc.get('delivery') or {}
     if not isinstance(delivery,dict) or set(delivery)-{'wechat','livepage'} or any(type(v) is not bool for v in delivery.values()):
         raise ValueError('invalid delivery')

@@ -21,6 +21,7 @@ import uuid
 BIN=Path(__file__).resolve().parent
 sys.path.insert(0,str(BIN))
 from fleet_node_http import call, Unreachable
+from fleet_schedule import mcp_list
 
 class AdmissionCancelled(Exception):
     pass
@@ -283,6 +284,10 @@ def run():
             # the model each run starts on (opus|sonnet|haiku, held by the hub's
             # allowlist and fleet_schedule.validate); none ⇒ the machine's default
             if doc.get('model') in ('opus','sonnet','haiku'):args+=['--model',doc['model']]
+            # only the MCP servers the task names (`none` = the fleet's own alone);
+            # no list ⇒ every server the login has, as before
+            only=mcp_list(doc)
+            if only is not None:args+=['--mcp',','.join(only) or 'none']
             args+=['--repo',doc['repo']] if doc.get('repo') else ['--no-repo']
             try:
                 p=subprocess.run(args+[session],text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=120)
@@ -323,7 +328,13 @@ def run():
             if not wid:wid=attempt_window(session,name,rec)
             current=native(session,wid) if wid else {}
             if current:
-                last=current;rec.update(native=last,wid=wid,fid=last.get('fid'),spawned=True);atomic(local,rec)
+                last=current;rec.update(native=last,wid=wid,fid=last.get('fid'),spawned=True)
+                # the launcher's word on the task's MCP list, once its agent is up
+                if doc.get('mcp') is not None and last.get('sid') and not rec.get('mcp_said'):
+                    rec['mcp_said']=True
+                    said=tmux(session,'display-message','-p','-t',wid,'#{@mcp_only_note}')
+                    if said:print('schedule: mcp — '+said,flush=True)
+                atomic(local,rec)
             summary=conclusion(last)
             if summary and (not current or current.get('state') in ('done','idle','exited')):
                 done=os.environ.get('FLEET_TASK_DONE_FILE')

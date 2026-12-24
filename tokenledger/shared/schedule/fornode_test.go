@@ -45,6 +45,8 @@ func full() Spec {
 			f.SetBool(true)
 		case reflect.Int, reflect.Int64:
 			f.SetInt(1)
+		case reflect.Slice:
+			f.Set(reflect.ValueOf([]string{"x"}))
 		case reflect.Struct:
 			for j := 0; j < f.NumField(); j++ {
 				if f.Field(j).Kind() == reflect.Bool {
