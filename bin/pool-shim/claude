@@ -1,0 +1,6 @@
+#!/bin/bash
+# `claude` given as an ssh command on a managed login: bin/fleet-entry.sh puts this
+# directory first on the command road's PATH, and the word runs what it runs typed
+# at the login's own shell (shell/fleet-pool.zsh) — see bin/fleet-pool-run.sh.
+case "$0" in */*) d=${0%/*} ;; *) d=. ;; esac
+exec "${BASH:-bash}" "$d/../fleet-pool-run.sh" claude "$@"

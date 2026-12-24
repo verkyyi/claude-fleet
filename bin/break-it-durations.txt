@@ -3,6 +3,7 @@
 # codesign-daemon-no-identity: first cost from a local PASS wall time (4.5 s; it runs fleet-node-update-selftest.py --drill-codesign-daemon), until the next CI refresh.
 # cred-codex-shell-continue: first cost from a local PASS wall time (1.5 s; it runs one fleet-cred-capacity-selftest.py test and holds three selftests by name), until the next CI refresh.
 # cred-pool-run-central: first cost from a local PASS wall time (0.6 s; it holds fleet-pool-run-selftest.sh by name), until the next CI refresh.
+# cred-pool-ssh-command: first cost from a local PASS wall time (0.7 s; it holds fleet-entry-pool-selftest.sh and fleet-pool-run-selftest.sh by name), until the next CI refresh.
 # cred-sep-run-node-env: first cost from a local PASS wall time (0.6 s; it holds fleet-run-selftest.sh by name), until the next CI refresh.
 # tmux-control-starts-server, gui-desktop-late, tmux-background-domain: first costs from local PASS wall times, until the next CI refresh.
 # spinner-orphan-beside-new, state-second-writer, render-marker-stale: first costs from local PASS wall times (all held by name), until the next CI refresh.
@@ -198,6 +199,7 @@
 1.1 cred-pool-dup
 1.0 cred-pool-follows-hub
 0.6 cred-pool-run-central
+0.7 cred-pool-ssh-command
 0.5 cred-probe-wrong
 0.1 cred-proxy-ctl-dead
 1.5 cred-proxy-drain-untracked

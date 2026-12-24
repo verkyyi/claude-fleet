@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# fleet-pool-run.sh claude|codex [args…] — a person's own `claude` / `codex`, typed at
-# a managed login's shell, on the fleet's shared subscriptions (task KEA0).
+# fleet-pool-run.sh claude|codex|fleet [args…] — a person's own `claude` / `codex`,
+# typed at a managed login's shell, on the fleet's shared subscriptions (task KEA0).
 #
-# shell/fleet-pool.zsh routes the two commands here. A fleet session gets its
+# shell/fleet-pool.zsh routes the two commands here; given as an ssh COMMAND
+# (`ssh <login>@<node> 'claude -p hi'`, a script, an editor's remote) the words
+# arrive through bin/pool-shim — see «The command road» below. A fleet session gets its
 # credential from its launcher (fleet-claude.sh / fleet-codex.sh); a person who
 # ssh'd in and types `claude` had none, and wrote a script of their own to reach
 # the pool. This is that script, once, the launchers' own road:
@@ -42,21 +44,77 @@
 # (fleet-codex-bare.sh: a pass from the hub), at once and without a word: this
 # login's proxy binds no shared subscription there, and the «没接上» line it
 # used to print before the shim ran was a false alarm (2026-12-13).
+#
+# The command road (BREAK-IT `cred-pool-ssh-command`). An ssh command is run by a
+# non-interactive shell: no ~/.zshrc, so no function, and sshd's own PATH, so no
+# ~/.local/bin either — `claude`, `codex` and `fleet` were all `command not found`
+# there (or, where ~/.zshenv adds ~/.local/bin, the plain programs: «Not logged
+# in»). bin/fleet-entry.sh puts bin/pool-shim first on that road's PATH — before
+# and after the shell's startup files, so the directory may stand on PATH twice —
+# and its three programs are this script under the word's name. Three things
+# follow, here:
+#   · a shim is never the program itself, and what runs from here does not find
+#     it again: every PATH entry that IS this install's bin/pool-shim (by identity
+#     — whatever path named it, however many times) is skipped and leaves PATH, so
+#     the agent and all it starts see the PATH the command had without it;
+#   · off a bare PATH the program is looked for where the fleet's launchers look
+#     after PATH (FLEET_TOOL_DIRS: ~/.local/bin, Homebrew's, /usr/local/bin —
+#     bin/fleet-client-core.sh's list, inline as bin/fleet-session-wrap.sh has
+#     it). PATH itself is left as it was. So with the pool switched off the word
+#     is the plain program there too, not `command not found`;
+#   · `fleet` is shell/fleet-pool.zsh's function, as a program: whatever else
+#     answers to the word runs (a client installed here, a fleet session's own);
+#     nothing does ⇒ this install's bin/fleet, and with the pool switched off the
+#     word is what it was without the shim — `command not found`, 127.
+# The routine notice («共享订阅 · …») is for a person at a terminal: with stderr
+# anything else (an ssh command's pipe, a script's 2>file) it is not written, and
+# a problem is — as words alone, no escape sequence. stdout is never written to.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 tool="${1:-}"
-case "$tool" in claude|codex) shift ;; *) echo "usage: fleet-pool-run.sh claude|codex [args…]" >&2; exit 2 ;; esac
+case "$tool" in claude|codex|fleet) shift ;; *) echo "usage: fleet-pool-run.sh claude|codex|fleet [args…]" >&2; exit 2 ;; esac
 
-say() { printf '\033[2mfleet · %s\033[0m\n' "$1" >&2; }
+if [ -t 2 ]; then
+  say() { printf '\033[2mfleet · %s\033[0m\n' "$1" >&2; }
+  note() { say "$1"; }
+else
+  say() { printf 'fleet · %s\n' "$1" >&2; }
+  note() { :; }
+fi
 
-# the program itself: the first on PATH that is not this script
-real=''
+# the program itself: the first on PATH that is neither this script nor one of
+# the command road's shims — whose directory leaves PATH as it is passed
+real='' _path='' _cut=0 _shim="$BIN/pool-shim"
+[ -d "$_shim" ] || _shim=''
 IFS=: read -r -a _dirs <<< "${PATH:-}"
 for d in ${_dirs[@]+"${_dirs[@]}"}; do
-  [ -n "$d" ] && [ -x "$d/$tool" ] && [ ! -d "$d/$tool" ] || continue
+  if [ -n "$d" ] && [ -n "$_shim" ] && [ "$d" -ef "$_shim" ]; then _cut=1; continue; fi
+  _path="$_path:$d"
+  [ -z "$real" ] && [ -n "$d" ] && [ -x "$d/$tool" ] && [ ! -d "$d/$tool" ] || continue
   [ "$d/$tool" -ef "$0" ] && continue
-  real="$d/$tool"; break
+  real="$d/$tool"
 done
+[ "$_cut" = 0 ] || PATH="${_path#:}"
+# …else where the launchers look after PATH; PATH stays as it was
+if [ -z "$real" ]; then
+  for d in ${FLEET_TOOL_DIRS:-${HOME:-/nonexistent}/.local/bin /opt/homebrew/bin /usr/local/bin}; do
+    [ -x "$d/$tool" ] && [ ! -d "$d/$tool" ] || continue
+    [ "$d/$tool" -ef "$0" ] && continue
+    [ -z "$_shim" ] || [ ! "$d" -ef "$_shim" ] || continue
+    real="$d/$tool"; break
+  done
+fi
+unset _dirs _path _cut _shim
+
+if [ "$tool" = fleet ]; then
+  [ -z "$real" ] || exec "$real" "$@"
+  # shellcheck source=fleet-pool-lib.sh
+  if . "$BIN/fleet-pool-lib.sh" 2>/dev/null && fleet_pool_off; then
+    echo 'fleet: command not found' >&2; exit 127
+  fi
+  [ -x "$BIN/fleet" ] || { echo 'fleet: command not found' >&2; exit 127; }
+  exec "$BIN/fleet" "$@"
+fi
 [ -n "$real" ] || { echo "fleet-pool-run: no $tool on PATH" >&2; exit 127; }
 
 plain() { exec "$real" "$@"; }
@@ -151,7 +209,7 @@ else
          -c 'features.apps=false' -c 'analytics.enabled=false' -c 'features.plugins=false')
 fi
 cred=''
-say "共享订阅 · 本登录的凭证代理（${route:-direct}）· 关掉：touch ~/.fleet-pool-off"
+note "共享订阅 · 本登录的凭证代理（${route:-direct}）· 关掉：touch ~/.fleet-pool-off"
 # the session it reopens is not closed: its fleet window may write the same record
 [ "$origin" = "resume"$'\t'"open" ] \
   && say "这个会话在 fleet 里还没关：两边一起写会弄乱它的记录 — 想另开一份接着做，用 ${tool} $(fleet_agent_get "$tool" fork_flag) <id>"

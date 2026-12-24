@@ -18,6 +18,15 @@
 # bin/fleet-agent-adapter.sh, the ID ledger, the fleet's identity file); it is
 # asked only when an id is on the line, and every other command line mints
 # exactly as before.
+# The command road (BREAK-IT `cred-pool-ssh-command`): bin/pool-shim/{claude,codex,fleet}
+# — first on an ssh command's PATH, bin/fleet-entry.sh — run this runner under the
+# word's name. A shim is never the program itself and is not on the PATH of what
+# runs from here (by identity: named twice, through a link); the program is found
+# off a bare PATH where the launchers look (FLEET_TOOL_DIRS); `fleet` is whatever
+# else answers to the word, else this install's bin/fleet, and `command not
+# found` with the pool off. The routine notice is a terminal's: off one (a pipe,
+# a script's 2>file) nothing is added to the program's stderr — a problem still
+# is, without the escapes.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -48,12 +57,43 @@ mkdir -p "$WORK/conf"
 run() { env -u ANTHROPIC_BASE_URL -u FLEET_CRED_SID -u CLAUDE_CODE_OAUTH_TOKEN -u FLEET_WORKER_CRED -u FLEET_WORKER_ASSERT \
           HOME="$WORK/home" FLEET_CONF_DIR="$WORK/conf" POOL_T="$WORK" \
           FLEET_POOL_SESSION_CRED="$WORK/sc.sh" PATH="$WORK/bin:/usr/bin:/bin" "$@" 2>"$WORK/err"; }
+# ontty.py <command…> — the command on a terminal of its own (all three of its
+# descriptors); what the terminal showed on stdout, the command's status its own.
+# By hand: pty.spawn never returns on a BSD before Python 3.10 (its copy loop
+# selects on nothing once the child is gone).
+cat > "$WORK/ontty.py" <<'ONTTY'
+import os, pty, sys
+pid, fd = pty.fork()
+if pid == 0:
+    try:
+        os.execvp(sys.argv[1], sys.argv[1:])
+    finally:
+        os._exit(127)
+out = b""
+while True:
+    try:
+        b = os.read(fd, 65536)
+    except OSError:
+        break
+    if not b:
+        break
+    out += b
+st = os.waitpid(pid, 0)[1]
+sys.stdout.buffer.write(out.replace(b"\r\n", b"\n"))
+sys.stdout.flush()
+os._exit(os.WEXITSTATUS(st) if os.WIFEXITED(st) else 1)
+ONTTY
 
 : > "$WORK/sc.calls"
 out=$(run bash "$RUN" claude -p hi)
 st_eq claude-wired "claude argv=-p hi base=http://127.0.0.1:18923 tok=fcp1.SECRET cx= home=" "$out"
-st_has claude-said "$(cat "$WORK/err")" "共享订阅"
-st_hasnt claude-no-secret-said "$(cat "$WORK/err")" "SECRET"
+# the routine notice is a terminal's: a pipe or a file gets the program's stderr alone
+st_eq claude-quiet-off-terminal "" "$(cat "$WORK/err")"
+got=$(run python3 "$WORK/ontty.py" bash "$RUN" claude -p hi </dev/null)
+st_has claude-said "$got" "共享订阅"
+st_has claude-said-dim "$got" $'\033[2mfleet · '
+st_has claude-said-and-ran "$got" "claude argv=-p hi base=http://127.0.0.1:18923 tok=fcp1.SECRET"
+st_hasnt claude-no-secret-said "${got%%claude argv=*}" "SECRET"
 st_has claude-revoked "$(cat "$WORK/sc.calls")" "revoke --sid pool-"
 st_has claude-mint "$(cat "$WORK/sc.calls")" "mint --provider claude --sid pool-"
 
@@ -70,6 +110,8 @@ out=$(run env ANTHROPIC_BASE_URL=http://x bash "$RUN" claude); st_has wired-alre
 out=$(run env POOL_MINT_RC=4 bash "$RUN" claude); st_eq nothing-bound "claude argv= base= tok= cx= home=" "$out"
 out=$(run env POOL_MINT_RC=1 bash "$RUN" claude); st_eq mint-failed "claude argv= base= tok= cx= home=" "$out"
 st_has mint-failed-said "$(cat "$WORK/err")" "没接上"
+# …a problem is said off a terminal too, as words alone
+st_hasnt mint-failed-said-plain "$(cat "$WORK/err")" $'\033'
 
 # a person's own pod that hands Codex a pass outside any session (bin/fleet-codex-bare.sh):
 # `codex` goes straight to the release's bin/pod-agent/codex — no mint here, no «没接上»
@@ -192,9 +234,10 @@ fell_back() {
 }
 
 # a readable node.env: the assertion is signed with the token's sha256, the proxy is not asked
+got=$(crun python3 "$WORK/ontty.py" bash "$CR" claude -p hi </dev/null)
+st_has central-claude-said "$got" "共享订阅 · 本登录的凭证代理（central）"
 out=$(crun bash "$CR" claude -p hi)
 st_eq central-claude-wired "claude argv=-p hi base=http://127.0.0.1:18924 tok=fcp-h2.PASS.SIG cx= home= wa=" "$out"
-st_has central-claude-said "$(cat "$WORK/err")" "共享订阅 · 本登录的凭证代理（central）"
 st_hasnt central-claude-no-warning "$(cat "$WORK/err")" "没接上"
 a=$(cat "$WORK/assert")
 verify "$TOKEN" "$a" 2>/dev/null || st_fail central-assert-verifies "the mint's FLEET_WORKER_ASSERT is not an fwa1 signed with the node token's sha256 in its client fleet: [${a%%.*}…]"
@@ -419,6 +462,95 @@ st_has adapter-missing-still-runs "$out" "fork $NAT base= tok= cx=fcp1.SECRET"
 # the flag the runner hands over is the one the real mint reads (session-cred-selftest.sh
 # leg K drives bin/fleet-session-cred.sh with it)
 st_has mint-knows-continues "$(cat "$BIN/fleet-session-cred.sh")" '--continues)  continues='
+
+# ---- the command road's shims (BREAK-IT `cred-pool-ssh-command`) ---------------------
+# bin/fleet-entry.sh puts bin/pool-shim first on an ssh command's PATH; each of its
+# three programs runs this runner under its own name. A sandbox release: the real
+# runner, lib and shims, a stand-in bin/fleet; perl bounds each run (a shim taken
+# for the program is an exec loop: its process group is killed, status 142).
+SR="$WORK/sr"; mkdir -p "$SR/bin/pool-shim" "$SR/real" "$SR/dirs" "$SR/other" "$SR/home" "$SR/nofleet/bin/pool-shim"
+cp "$RUN" "$LIB" "$SR/bin/"; cp "$RUN" "$LIB" "$SR/nofleet/bin/"
+for t in claude codex fleet; do
+  cp "$BIN/pool-shim/$t" "$SR/bin/pool-shim/$t"; cp "$BIN/pool-shim/$t" "$SR/nofleet/bin/pool-shim/$t"
+  chmod +x "$SR/bin/pool-shim/$t" "$SR/nofleet/bin/pool-shim/$t"
+done
+printf '#!/bin/sh\necho "INSTALL-FLEET argv=$* path=$PATH"\n' > "$SR/bin/fleet"
+printf '#!/bin/sh\necho "OTHER-FLEET argv=$*"\n' > "$SR/other/fleet"
+for t in claude codex; do
+  printf '#!/bin/bash\necho "%s argv=$* base=${ANTHROPIC_BASE_URL:-} cx=${FLEET_CODEX_SESSION_CRED:-} path=$PATH"\n' "$t" > "$SR/real/$t"
+  printf '#!/bin/bash\necho "dirs-%s argv=$* base=${ANTHROPIC_BASE_URL:-} path=$PATH"\n' "$t" > "$SR/dirs/$t"
+done
+chmod +x "$SR/bin/fleet" "$SR/other/fleet" "$SR/real/claude" "$SR/real/codex" "$SR/dirs/claude" "$SR/dirs/codex"
+ln -s "$SR" "$WORK/sr-current"
+SHIM="$SR/bin/pool-shim"
+# bounded.pl <secs> <command…> — the command in a process group of its own, killed
+# whole when the time is up (status 142): a shim taken for the program is an exec
+# loop in a CHILD of the command's shell, which an alarm on the shell would orphan
+cat > "$WORK/bounded.pl" <<'PL'
+my $t = shift;
+my $p = fork;
+exit 126 unless defined $p;
+if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127; }
+$SIG{ALRM} = sub { kill 'KILL', -$p; exit 142; };
+alarm $t;
+waitpid($p, 0);
+exit($? & 127 ? 128 + ($? & 127) : $? >> 8);
+PL
+# srun <PATH> <word> [args…] — the word looked up on that PATH, as a shell would
+srun() { local pth="$1"; shift; : > "$WORK/sc.calls"
+         env -u ANTHROPIC_BASE_URL -u FLEET_CRED_SID -u CLAUDE_CODE_OAUTH_TOKEN -u FLEET_WORKER_CRED -u FLEET_WORKER_ASSERT \
+           HOME="$SR/home" FLEET_CONF_DIR="$WORK/conf" POOL_T="$WORK" FLEET_TOOL_DIRS="${SR_DIRS:-$SR/none}" \
+           FLEET_POOL_SESSION_CRED="$WORK/sc.sh" FLEET_SHELL_POOL="${SR_POOL:-1}" PATH="$pth" \
+           perl "$WORK/bounded.pl" 20 "$@" 2>"$WORK/err"; }
+if command -v perl >/dev/null 2>&1; then
+  out=$(srun "$SHIM:$SR/real:/usr/bin:/bin" claude -p "a b"); rc=$?
+  st_eq shim-runs-pooled "claude argv=-p a b base=http://127.0.0.1:18923 cx= path=$SR/real:/usr/bin:/bin:0" "$out:$rc"
+  st_has shim-minted "$(cat "$WORK/sc.calls")" "mint --provider claude --sid pool-"
+  out=$(srun "$SHIM:$SR/real:/usr/bin:/bin" codex exec x)
+  st_has shim-codex-pooled "$out" "exec x base= cx=fcp1.SECRET path=$SR/real:/usr/bin:/bin"
+  # a shim is never the program: nothing else anywhere ⇒ 127 at once, no loop
+  for t in claude codex; do
+    out=$(srun "$SHIM:/usr/bin:/bin" "$t" -p hi); rc=$?
+    st_eq "shim-not-the-program[$t]" ":127" "$out:$rc"
+    st_has "shim-not-the-program-said[$t]" "$(cat "$WORK/err")" "no $t on PATH"
+  done
+  # …named twice, once through a link (the release's `current`): skipped and cut by identity
+  out=$(srun "$WORK/sr-current/bin/pool-shim:$SHIM:$SR/real:/usr/bin:/bin" claude -p hi)
+  st_eq shim-twice-by-identity "claude argv=-p hi base=http://127.0.0.1:18923 cx= path=$SR/real:/usr/bin:/bin" "$out"
+  # off a bare PATH the program is where the launchers look, and PATH is left as it was
+  out=$(SR_DIRS="$SR/none $SR/dirs" srun "$SHIM:/usr/bin:/bin" claude -p hi)
+  st_eq tool-dirs-find-it "dirs-claude argv=-p hi base=http://127.0.0.1:18923 path=/usr/bin:/bin" "$out"
+  out=$(SR_DIRS="$SR/dirs" srun "/usr/bin:/bin" bash "$SR/bin/fleet-pool-run.sh" claude -p hi)
+  st_eq tool-dirs-at-the-prompt-too "dirs-claude argv=-p hi base=http://127.0.0.1:18923 path=/usr/bin:/bin" "$out"
+  out=$(SR_DIRS="$SR/dirs" srun "$SHIM:$SR/real:/usr/bin:/bin" claude -p hi)
+  st_has tool-dirs-after-path "$out" "claude argv=-p hi base=http://127.0.0.1:18923 cx= path="
+  touch "$SR/home/.fleet-pool-off"
+  out=$(SR_DIRS="$SR/dirs" srun "$SHIM:/usr/bin:/bin" claude -p hi)
+  st_eq shim-off-is-the-plain-program "dirs-claude argv=-p hi base= path=/usr/bin:/bin:" "$out:$(cat "$WORK/sc.calls")"
+  rm -f "$SR/home/.fleet-pool-off"
+  # fleet: this install's, unless something else answers; `command not found` with the pool off
+  out=$(srun "$SHIM:/usr/bin:/bin" fleet ls "a b"); rc=$?
+  st_eq shim-fleet-install "INSTALL-FLEET argv=ls a b path=/usr/bin:/bin:0:" "$out:$rc:$(cat "$WORK/sc.calls")"
+  out=$(srun "$SHIM:$SR/other:/usr/bin:/bin" fleet ls)
+  st_eq shim-fleet-other-wins "OTHER-FLEET argv=ls" "$out"
+  out=$(SR_DIRS="$SR/other" srun "$SHIM:/usr/bin:/bin" fleet ls)
+  st_eq shim-fleet-other-in-tool-dirs "OTHER-FLEET argv=ls" "$out"
+  out=$(SR_POOL=0 srun "$SHIM:/usr/bin:/bin" fleet ls); rc=$?
+  st_eq shim-fleet-off-env ":127" "$out:$rc"
+  st_has shim-fleet-off-said "$(cat "$WORK/err")" "fleet: command not found"
+  out=$(SR_POOL=0 srun "$SHIM:$SR/other:/usr/bin:/bin" fleet ls)
+  st_eq shim-fleet-off-other-still "OTHER-FLEET argv=ls" "$out"
+  touch "$SR/home/.fleet-pool-off"
+  out=$(srun "$SHIM:/usr/bin:/bin" fleet ls); rc=$?
+  st_eq shim-fleet-off-file ":127" "$out:$rc"
+  rm -f "$SR/home/.fleet-pool-off"
+  out=$(srun "$SR/nofleet/bin/pool-shim:/usr/bin:/bin" fleet ls); rc=$?
+  st_eq shim-fleet-none-in-the-install ":127" "$out:$rc"
+  # the three shims are the same lines: the runner beside them, under the word's name
+  for t in claude codex fleet; do
+    st_has "shim-is-the-runner[$t]" "$(cat "$BIN/pool-shim/$t")" "/../fleet-pool-run.sh\" $t \"\$@\""
+  done
+fi
 
 # the zsh snippet: two functions that route through the runner
 if command -v zsh >/dev/null 2>&1; then

@@ -626,6 +626,125 @@ prints their sha256 digests for `--hashes`, so a person's own login is told
 apart from a pool credential. ⚠️ On a trusted host `④` is a real lease call —
 pass `--no-hub` there.
 
+## An ssh command on a managed login — `claude` / `codex` / `fleet` as typed
+
+At a managed login's own shell the three words work: the `# >>> fleet-pool`
+block of its `~/.zshrc` loads `shell/fleet-pool.zsh`, whose functions run
+`bin/fleet-pool-run.sh` and `bin/fleet`. Given as an ssh **command** — `ssh
+<login>@<node> 'claude -p "hi"'`, a line of a script, an editor's remote — they
+were `zsh:1: command not found: claude`. A command arrives through the entry
+port's ForceCommand, `bin/fleet-entry.sh`, which ends in `exec "$SHELL" -c
+"$CMD"`: a non-interactive shell that does not read `~/.zshrc` (so no
+function) on sshd's own `PATH` (so no `~/.local/bin`, where the programs are).
+On a login whose `~/.zshenv` puts `~/.local/bin` on `PATH` the words were found
+— as the plain programs: `claude -p` answered «Not logged in».
+
+`bin/fleet-entry.sh` puts the release's `bin/pool-shim` first on `PATH` for a
+person's command and for nothing else (`pool_road`: one assignment — no process
+started, no file written, nothing added to a dotfile). Its three programs —
+`claude`, `codex`, `fleet` — hand the word to `bin/fleet-pool-run.sh`, and from
+there it is what the function runs.
+
+**After the shell's startup files, too.** zsh reads `~/.zshenv` before a `zsh
+-c` command, bash reads `$BASH_ENV` (and `~/.bashrc` where it was built to under
+sshd) — after the entry exported `PATH`. A line there that leads `PATH` with
+`~/.local/bin` is the usual thing on a managed Mac, in two shapes (a one-line
+`case "$PATH" in "$HOME/.local/bin"…) ;; *) export PATH="$HOME/.local/bin:$PATH"`,
+and a block with `typeset -U path` / `path=("$HOME/.local/bin" "${path[@]}")`),
+and it put the plain programs ahead of the shims again. No script of this
+repository writes that file — `bin/fleet-login-bootstrap.sh` writes its
+`~/.local/bin` line into the interactive rc file (issue #1191) — so the entry
+does not look for a marker: for a shell that reads sh (by its name: sh, bash,
+zsh, dash, ksh, ash, mksh) it heads the command with a few words of sh that put
+the directory first again once those files have run, and take the entry's own
+variable (`FLEET_ENTRY_SHIM`, the directory) back out of the environment. The
+head sits on the command's own first line, so a line number in the shell's
+message is the command's; `$0`, `$#`, a here-doc, a leading assignment or
+comment behave as they did; the command and the agent never see the variable;
+with `PATH` already led by the directory nothing is changed. The agent still
+sees the login's own `PATH` (`~/.local/bin` first, no shim): the runner takes
+the directory out wherever it stands. zsh and dash still replace themselves
+with a command's last word, as they did; bash 3.2 (macOS's `/bin/bash` and
+`/bin/sh`) does that for a lone simple command only, so under it `ssh … 'sleep
+9'` now keeps its shell as the parent — as a compound command always did — and
+a command killed by a signal comes back as 128+n.
+
+- **the same rules.** Mint → run → revoke; `~/.fleet-pool-off`,
+  `FLEET_SHELL_POOL=0`, an environment already wired (`FLEET_CRED_SID`, or
+  `ANTHROPIC_BASE_URL` for `claude`) and a pod's bare agent (`bin/pod-agent/codex`)
+  pass straight through, as at the prompt. There is no switch of its own: the
+  login that turned the pool off at its shell has turned it off here;
+- **the shim is never the program, and nothing it starts finds it.** The runner
+  knows the directory by identity (`-ef` — whatever path named it, however many
+  times): it is skipped in the search and leaves `PATH` before the agent runs,
+  so the agent and everything it starts see the `PATH` the command had. No
+  road runs the runner twice;
+- **found off a bare `PATH`.** With no program on `PATH` the runner looks where
+  the launchers look after it (`FLEET_TOOL_DIRS`: `~/.local/bin`, Homebrew's,
+  `/usr/local/bin`), `PATH` itself left alone. So with the pool switched off
+  the word is the plain program — not `command not found`;
+- **`fleet`** follows the function: another `fleet` on `PATH` (or in those
+  directories) runs; none ⇒ this install's `bin/fleet`; pool switched off ⇒
+  `fleet: command not found`, 127, as without the shim;
+- **a script's streams are its own.** argv, stdin, stdout and the exit status
+  are the program's. The «共享订阅 · …» line is written only when stderr is a
+  terminal (`ssh -t`, the prompt); off one, only a problem is said («没接上 …»),
+  as words with no escape sequence. That holds at the prompt too: `claude -p …
+  2>err.txt` no longer leaves the routine line in the file.
+
+**Roads the entry leaves exactly as they were** (`PATH` byte for byte): the 看台
+arriving as a command (`fleet-remote-view.sh`), the fleet's own programs called
+by path (`bash .claude/fleet/bin/<script>` — the thin client, `fleet open` /
+`show` / `move`, the peer link, `fleet-direct-attach.sh` — and the runtime's own
+`bin/`), sftp, and a login shell asked for as a command (`FLEET_NO_VIEW=1 exec
+"$SHELL" -l`, the thin client's and `fleet shell`'s). scp, rsync and git over
+ssh are a person's commands: `PATH` gains the directory and nothing in them
+names the three words. A login shell, a fleet session, cron, launchd and the
+machine's own Terminal never come through the entry's command road at all. A
+release without `bin/pool-shim` (an older tree under the same entry) behaves
+as before.
+
+**Why a directory on `PATH`, and why at the entry.** A block in `~/.zshenv`
+would be a second dotfile to own, read by every zsh the login starts (fleet
+sessions' included) and by zsh alone — and a login's own line in that file
+would still decide the order. `zsh -ic` would run the person's whole
+interactive rc for every command — slower, its output on a script's stdout,
+its assumptions about a terminal — and again zsh alone. `PATH` is read the
+same by sh, bash and zsh, costs nothing (the head is a `case` in the shell
+that runs the command anyway — no process), and at the entry it reaches exactly
+the logins the block reaches (the entry admits managed logins only) and
+exactly the road that lacked the words.
+
+What it does not do:
+
+- **A machine's own sshd (port 22) has no entry in front of it**: there the
+  words are what the login's own files make them.
+- **A shell that does not read sh** (fish, csh, nushell …) gets the exported
+  `PATH` alone: its own startup files have the last word on the order.
+- **A function or alias named `claude` / `codex` / `fleet` in `~/.zshenv`**, or
+  a command that itself changes `PATH` before it uses the word, is that
+  login's own: the entry orders `PATH` once, before the command's first word.
+- **The rest of `PATH` is still sshd's.** What the agent itself starts — `git`,
+  `node`, `rg` from Homebrew — is found as that `PATH` finds it; the entry adds
+  one directory, not the login's interactive `PATH`. A login that wants more on
+  its commands sets it in `~/.zshenv`.
+- **A command that names `.claude/fleet/bin/`** is taken for the fleet's own and
+  gets no shim: `bash ~/.claude/fleet/bin/x.sh; claude -p hi` on one line is
+  `command not found`, as before.
+
+Check a node, as the login (the entry port, from another computer):
+
+```sh
+ssh -p <entry port> <login>@<node> 'command -v claude codex fleet; echo "$PATH"'   # three paths under …/bin/pool-shim; it leads PATH, whatever ~/.zshenv does
+ssh -p <entry port> <login>@<node> 'claude -p "say hi"; echo "rc=$?"' 2>err.txt     # the answer, rc=0, err.txt empty
+ssh -p <entry port> <login>@<node> 'FLEET_SHELL_POOL=0 claude --version'            # the plain program
+```
+
+BREAK-IT `cred-pool-ssh-command`; `bin/fleet-entry-pool-selftest.sh` (the entry
+itself, under sh / bash / zsh / dash — every road above, with and without the
+shims, a `~/.zshenv` of both shapes and a `$BASH_ENV`), `bin/fleet-pool-run-selftest.sh` (the runner), and `command-pooled` in
+`bin/entry-e2e-selftest.sh` (through a real sshd).
+
 ## Claude Code's background sessions at a managed login's shell
 
 Off by default (`FLEET_POOL_LAUNCH`), and for a login the node daemon manages
@@ -820,7 +939,9 @@ of a managed login's `~/.zshrc`) defines `fleet` beside `claude` and `codex`: a
 function that runs this install's `bin/fleet`. It steps aside whenever something
 else answers — a `fleet` already on `PATH` (a client installed there, a fleet
 session's own) is the one that runs — and with `~/.fleet-pool-off` or
-`FLEET_SHELL_POOL=0` the word is what it was without the file.
+`FLEET_SHELL_POOL=0` the word is what it was without the file. Given as an ssh
+command the word is the same thing as a program, `bin/pool-shim/fleet` — «An
+ssh command on a managed login» above.
 
 **What is listed**, per login, read on the node's heartbeat
 (`fleet_control.py` `workers`, the beat's read only):

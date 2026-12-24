@@ -7,7 +7,8 @@
 # parts by drill, --by-drill); each row is its drills' break-it-durations.txt sum + 3 s, until the next refresh.
 # fleet-break-it-lint-selftest.sh: first cost from a local wall time (the lint alone), until the next refresh.
 # fleet-pool-launch-selftest.sh: first cost from a local wall time (it waits out four mint deadlines), until the next refresh.
-# fleet-pool-run-selftest.sh: cost from a local wall time (its shell-continue legs run the runner ~70 times and wait out one 2 s lookup bound), until the next refresh.
+# fleet-pool-run-selftest.sh: cost from a local wall time (its shell-continue legs run the runner ~70 times and wait out one 2 s lookup bound; its command-road legs run it ~30 more), until the next refresh.
+# fleet-entry-pool-selftest.sh: first cost from a local wall time (it runs the entry ~200 times under four shells), until the next refresh.
 # fleet-entry-presence-selftest.py: first cost from a local wall time (its legs run side by side; two wait out the 8 s step of a tty's times), until the next refresh.
 # fleet-direct-sessions-selftest.sh: first cost from a local wall time (it waits out two 2 s `claude agents` deadlines), until the next refresh.
 7.2 account-wrapper-fast-selftest.sh
@@ -285,6 +286,7 @@
 0.1 fleet-durations-drift-selftest.sh
 2.2 fleet-emit-selftest.sh
 0.8 fleet-entry-lang-selftest.sh
+13.0 fleet-entry-pool-selftest.sh
 13.0 fleet-entry-presence-selftest.py
 12.9 fleet-epic-code-selftest.sh
 12.8 fleet-epic-deps-selftest.sh
@@ -466,7 +468,7 @@
 1.3 fleet-plugins-selftest.sh
 3.7 fleet-pod-update-selftest.py
 22.0 fleet-pool-launch-selftest.sh
-12.0 fleet-pool-run-selftest.sh
+14.0 fleet-pool-run-selftest.sh
 12.8 fleet-popup-redraw-selftest.py
 0.4 fleet-popup-selftest.sh
 3.5 fleet-pr-verdict-selftest.sh
