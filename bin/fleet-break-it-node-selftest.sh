@@ -162,6 +162,9 @@
 #                         sign_ccquota / sync_agent_ccquota + tokenledger/agent/
 #                         node_accounts.go tccGranted (#3433): a version switch changed the
 #                         admin agent's signing identity and path, so its TCC grant lapsed
+#   codesign-daemon-no-identity  bin/fleet_node_codesign.py sign / _sign_on_system_list /
+#                         _off_system_list: in the launchd daemon macOS 26's codesign reads the
+#                         SYSTEM keychain search list only — every stage «no identity found»
 #   admin-agent-stale     bin/fleet-node-update.py follow_admin_agents (#3034): an admin
 #                         login's own ccquota agent ran ~/.local/bin/ccquota, no release
 #                         moved it, so it never learned login_join and opened no login
@@ -1571,6 +1574,32 @@ drill_codesign_identity_switch() {
     WHAT="非 macOS：签名关着（status 说 off），什么都不签；节点程序那半的用例在（授权了就不绕开）"
   fi
   SECS=$(since "$t0")
+}
+
+# codesign-daemon-no-identity (2026-12-23, a managed Mac on macOS 26): the updater
+# signs each staged ccquota with the machine's identity, whose keychain sign() puts
+# on the USER keychain search list for the one codesign call (#3703). From a root
+# shell that is enough. The updater is a launchd SYSTEM daemon — root, no HOME, no
+# user session — and there codesign consults the system-domain list only: every
+# stage ended `codesign: <sha1>: no identity found`, update.log repeated
+# failed / backoff and the machine never left the release it was installed with.
+# T2_CodesignDaemon plays that codesign through the module's seams (it finds the
+# identity only in a keychain on the stub's SYSTEM list, for the whole call): root
+# signs at the second try and the system list is byte for byte what it was — after
+# a success, after another failure, with two signers at once; an entry that was
+# there stays, someone else's change meanwhile is kept, an unreadable / empty /
+# unwritable list is never changed, and not root never touches it.
+drill_codesign_daemon_no_identity() {
+  CAP=45
+  local t0 out
+  t0=$(now)
+  grep -q '"list-keychains", "-d", "system", "-s"\] + before' "$BIN/fleet_node_codesign.py" \
+    || { WHY="fleet_node_codesign.py never puts the keychain on the system search list: the daemon's codesign finds no identity"; return 1; }
+  out=$(python3 -W ignore::ResourceWarning "$BIN/fleet-node-update-selftest.py" --drill-codesign-daemon 2>&1) \
+    || { WHY="signing from the daemon: $(printf '%s' "$out" | grep -E 'Error|FAIL' | head -3 | tr '\n' ' ')"; return 1; }
+  case "$out" in *'Ran 0 tests'*|*skipped*) WHY="T2_CodesignDaemon did not run: $out"; return 1 ;; esac
+  SECS=$(since "$t0")
+  WHAT="守护进程里（macOS 26，codesign 只查系统域搜索列表）：root 下第一次 no identity found 就把钥匙串加进系统域再签一次，签完列表和之前逐字节相同（签成、别的失败、两个签名者同时都一样）；原有的和别人中途加的都留着；读不出 / 空 / 写不进就不动；不是 root 从不碰"
 }
 
 # runtime-gc-admin-tree (#3248): mac-d's admin frank (never taken over) had a
