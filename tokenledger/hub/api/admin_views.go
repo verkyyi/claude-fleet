@@ -169,6 +169,9 @@ func (s *Server) adminByPerson(w http.ResponseWriter, r *http.Request, out *Admi
 	sessions, _ := fs["sessions"].([]FleetSession)
 	nodes, _ := fs["nodes"].([]FleetNode)
 	for _, fsn := range sessions {
+		if fsn.Worker["kind"] == directSessionKind {
+			continue // a login's own session outside any window: relayed, not a fleet session
+		}
 		st, _ := fsn.Worker["state"].(string)
 		in.Sessions = append(in.Sessions, adminSession{Host: fsn.MachineName, Login: fsn.OSUser, Running: runningStates[st]})
 		out.Totals.Sessions++

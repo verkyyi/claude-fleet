@@ -329,6 +329,60 @@ func TestReadFleetsThroughFleetControl(t *testing.T) {
 	}
 }
 
+// A login's direct sessions — what it runs at its own shell, outside any fleet
+// window (bin/fleet_direct_sessions.py) — come in fleet_status's `direct` list.
+// They ride the fleet's rows to the hub and are counted as none of them: Count
+// feeds the heartbeat's sessions, a node's cap and a member's limit. Only a row
+// marked direct with no address is taken; an older node sends no list at all.
+func TestReadFleetsCarriesDirectSessionsUncounted(t *testing.T) {
+	home := t.TempDir()
+	script := filepath.Join(home, fleetControlScript)
+	os.MkdirAll(filepath.Dir(script), 0o755)
+	os.WriteFile(script, []byte("#!/bin/sh\n"), 0o755)
+	old := fleetControlCommand
+	fleetControlCommand = func(ctx context.Context, s string, stdin []byte) ([]byte, error) {
+		var req map[string]any
+		json.Unmarshal(stdin, &req)
+		switch req["method"] {
+		case "discover":
+			return []byte(`{"protocol":1,"machine_id":"m-1","result":{"machine_id":"m-1","fleets":[
+				{"fleet_id":"f-a","name":"fleet-a","repo":"o/a"},{"fleet_id":"f-b","name":"fleet-b","repo":"o/b"}]}}`), nil
+		case "fleet_status":
+			if req["params"].(map[string]any)["fleet_id"] == "f-a" {
+				return []byte(`{"result":{"state":"running","workers":[{"worker_id":"f-a/1","key":"1"}],"direct":[
+					{"kind":"direct","name":"nightly","state":"working","direct":{"type":"background","id":"ab12cd34"}},
+					{"kind":"direct","worker_id":"f-a/9","name":"addressed"},
+					{"kind":"direct","identity":"x","name":"identified"},
+					{"kind":"window","name":"not-direct"},
+					"junk"]}}`), nil
+			}
+			return []byte(`{"result":{"state":"down","workers":[]}}`), nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { fleetControlCommand = old })
+	fleetReadErrs = &sync.Map{}
+
+	snap, err := readFleets(context.Background(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := snap.fleets[0], snap.fleets[1]
+	if a.Count != 1 {
+		t.Fatalf("a direct session was counted as a fleet session: count = %d, want 1", a.Count)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(a.Workers, &rows); err != nil || len(rows) != 2 {
+		t.Fatalf("rows = %s (%v), want the window and the one direct session", a.Workers, err)
+	}
+	if rows[0]["key"] != "1" || rows[1]["kind"] != "direct" || rows[1]["name"] != "nightly" {
+		t.Fatalf("rows = %s", a.Workers)
+	}
+	if b.Count != 0 || string(b.Workers) != "[]" {
+		t.Fatalf("a fleet with no direct list changed: %+v", b)
+	}
+}
+
 // discover's capacity (claude-fleet#1587) rides the snapshot: the login's own
 // cap and the count its gate reads. A claude-fleet older than that sends none.
 func TestReadFleetsCarriesCapacity(t *testing.T) {
