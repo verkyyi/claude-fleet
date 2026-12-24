@@ -527,7 +527,9 @@ Code or Codex session on it without a subscription credential in the session:
    wired by `shell/fleet-pool.zsh`): a shell is outside any session too, so on
    the central route its mint borrows the pass with the same assertion — and
    with no key to sign with it mints without one and, refused, runs the plain
-   program after one line (BREAK-IT `cred-pool-run-central`);
+   program after one line (BREAK-IT `cred-pool-run-central`). Claude Code's
+   background sessions there mint through the same code — see «Claude Code's
+   background sessions at a managed login's shell» below;
 3. the agent talks to `127.0.0.1:<port>` with that pass; an untrusted computer
    (the default — `fleet-node-trust.sh status`) is routed **central**, so the
    real credential never leaves the cluster. At exit the pass is revoked.
@@ -540,6 +542,73 @@ only**. `fleet-cred-scan.py hashes` on a host that holds the pool's credentials
 prints their sha256 digests for `--hashes`, so a person's own login is told
 apart from a pool credential. ⚠️ On a trusted host `④` is a real lease call —
 pass `--no-hub` there.
+
+## Claude Code's background sessions at a managed login's shell
+
+Off by default (`FLEET_POOL_LAUNCH`), and for a login the node daemon manages
+only.
+
+At such a login's shell a person's own `claude` already runs on the shared
+subscriptions: `shell/fleet-pool.zsh` → `bin/fleet-pool-run.sh` mints a session
+pass, runs `claude` as its child and revokes the pass when it exits. Claude
+Code's background sessions — `claude --bg`, `claude agents`, the agent view —
+are not that child. A detached background service hosts them, started from
+Claude Code's own binary and outliving the shell, so they never see the
+runner's pass («Not logged in»), or see one that is revoked when the command
+that started the service exits.
+
+Claude Code ≥ 2.1.208 starts every process it runs from its own binary through
+the launcher named in `CLAUDE_CODE_PROCESS_WRAPPER` — read from the `env` block
+of the **user** settings file only. `bin/fleet-pool-launch.sh` is that launcher:
+
+- each process mints a pass **of its own**, held by its own pid
+  (`FLEET_SESSION_WRAP=$$`; `exec` keeps the pid), so the proxy renews it while
+  the process lives and it ends with the process — nothing to revoke. The mint
+  and Claude's wiring are `bin/fleet-pool-lib.sh`'s, the runner's own; the
+  worker assertion is always signed here (`bin/fleet-run-assert.py`), never a
+  session's;
+- in order: `~/.fleet-pool-off` or `FLEET_SHELL_POOL=0` → started as is · a
+  re-exec of a process that already minted (`FLEET_POOL_LAUNCH_PID` is its own
+  pid) keeps its pass · the terminal host (`--bg-pty-host`) gets none · a fleet
+  session's or the runner's own process (their pass in the environment, no
+  `FLEET_POOL_LAUNCH_PID`) passes through untouched · everything else mints —
+  the background service (`daemon`) always, and every process it starts;
+- it ends in `exec "$@"` on every road: argv, directory, stdin and the inherited
+  environment untouched, nothing on stdout. The mint has `FLEET_POOL_LAUNCH_MS`
+  (2200; 100–2600) — python3 runs it in a process group of its own and kills the
+  group at the deadline, and a watchdog kills that python 300 ms later. A mint
+  that fails or runs out of time starts the process without a pass and leaves
+  one line in `$FLEET_CONF_DIR/logs/pool-launch.log` (no credential, no
+  assertion, no argv). `FLEET_POOL_LAUNCH_TRACE=1` in the environment also logs
+  each decision.
+
+Turn it on for a login, as that login:
+
+```sh
+bash ~/.claude/fleet/bin/fleet-conf.sh set-line FLEET_POOL_LAUNCH FLEET_POOL_LAUNCH=1
+bash ~/.claude/fleet/bin/fleet-install-apply.sh --conf-only
+claude daemon stop --any     # a background service already running keeps its old start
+```
+
+The conf pass of `fleet-install-apply.sh` (it also runs at every release) writes
+`env.CLAUDE_CODE_PROCESS_WRAPPER` into `~/.claude/settings.json` through
+`bin/fleet-hooks-merge.py wrapper`: the launcher by the login's stable path,
+`$HOME/.claude/fleet/bin/fleet-pool-launch.sh` — never a versioned directory,
+which the next release moves away. A path Claude Code would split or refuse (a
+space in `$HOME`) is written as a JSON array string, `["…"]`. A value the
+person set — or their `processWrapper` key — is never touched; the fleet's own
+value (remembered in `$FLEET_CONF_DIR/pool-launch.json`) is taken out again
+when the switch is `0` or gone, `~/.fleet-pool-off` exists, or the login is no
+longer managed. `settings.fleet-override.json` listing
+`env.CLAUDE_CODE_PROCESS_WRAPPER` keeps the fleet's hands off altogether.
+
+Check it: `claude daemon status` (and `/status`) show the launch command Claude
+Code resolved — the launcher's path first; a background session then answers
+instead of «Not logged in», and with `FLEET_POOL_LAUNCH_TRACE=1` the log has
+one `minted` line per process. If Claude Code cannot run the launcher it
+refuses to start the process: before a node goes back to a release from before
+this launcher, set the switch to `0` and apply. BREAK-IT `cred-pool-bg-no-pass`;
+`bin/fleet-pool-launch-selftest.sh`.
 
 ## 常见问题 — 连不上 · 中文乱码 · 列表停住 · 会话结束了 · 额度在哪看 (issue #3216)
 

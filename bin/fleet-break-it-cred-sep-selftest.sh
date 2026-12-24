@@ -28,6 +28,10 @@
 #   cred-pool-run-central      bin/fleet-pool-run.sh → bin/fleet-run-assert.py (a person's own
 #                              `claude` / `codex` at a managed login's shell, routed central: the
 #                              mint gets a worker assertion) — fleet-pool-run-selftest.sh
+#   cred-pool-bg-no-pass       bin/fleet-pool-launch.sh + bin/fleet-pool-lib.sh, bin/fleet-hooks-merge.py
+#                              wrapper, bin/fleet-install-apply.sh conf pass (Claude Code's background
+#                              sessions at a managed login's shell: each process mints its own pass)
+#                              — fleet-pool-launch-selftest.sh
 #   cred-sep-plain-node-env    bin/fleet-credsep-reconcile.sh, fleet-credsep.py reconcile / check,
 #                              fleet-credsep.sh setenv --check (issue #2649)
 #   cred-sep-stale-agent       bin/fleet-credsep-launch.py (stop_strays / agents),
@@ -1023,9 +1027,12 @@ drill_cred_sep_run_node_env() {
 drill_cred_pool_run_central() {
   CAP=10; local t0
   t0=$(now)
-  grep -q 'python3 -I "$BIN/fleet-run-assert.py"' "$BIN/fleet-pool-run.sh" \
-    && grep -q 'export FLEET_WORKER_ASSERT="$wa"' "$BIN/fleet-pool-run.sh" \
-    || { WHY="fleet-pool-run.sh mints with no worker assertion (fleet-run-assert.py not asked, or its answer not handed to the mint): the central route gives a shell no pass"; return 1; }
+  # the mint is bin/fleet-pool-lib.sh's (shared with bin/fleet-pool-launch.sh): the
+  # runner asks it, and it is where the assertion is signed and handed over
+  grep -q 'fleet_pool_mint "$SC" $$ session' "$BIN/fleet-pool-run.sh" \
+    && grep -q 'python3 -I "$BIN/fleet-run-assert.py"' "$BIN/fleet-pool-lib.sh" \
+    && grep -q 'export FLEET_WORKER_ASSERT="$_fp_wa"' "$BIN/fleet-pool-lib.sh" \
+    || { WHY="fleet-pool-run.sh mints with no worker assertion (fleet-pool-lib.sh's fleet_pool_mint not asked, fleet-run-assert.py not asked, or its answer not handed to the mint): the central route gives a shell no pass"; return 1; }
   grep -q 'python3 -I "$BIN/fleet-run-assert.py"' "$BIN/fleet-run.sh" \
     || { WHY="fleet-run.sh signs an assertion of its own again: two copies of the client-fleet assertion to keep alike"; return 1; }
   suite_holds fleet-pool-run-selftest.sh central-claude-wired central-assert-verifies central-codex-assert-verifies \
@@ -1034,6 +1041,45 @@ drill_cred_pool_run_central() {
     'fell_back "separated-no-hash[$bad]"' 'fell_back no-node-token' 'fell_back helper-missing' || return 1
   SECS=$(since "$t0")
   WHAT="托管登录的 shell 里敲 claude / codex 走 central 路线：mint 之前由 fleet-run-assert.py（fleet run 用的同一段）签一张 worker assertion，只经环境变量交给 mint，不上 argv、不进 Agent 环境；隔离登录用凭据代理给的 node-hash；直通的几种情况不签；签不出来就和以前一样（fleet-pool-run-selftest.sh 真跑，这里按名守住）"
+}
+
+# ---- cred-pool-bg-no-pass (2026-12-23, a managed login's shell): Claude Code's
+# background sessions (`claude --bg`, `claude agents`, the agent view) are hosted
+# by a background service Claude Code starts from its own binary, detached, which
+# outlives the `claude` that started it — so the pass bin/fleet-pool-run.sh minted
+# for that command never reaches them («Not logged in»), or reaches them and is
+# revoked when the command exits (401). bin/fleet-pool-launch.sh is the launcher
+# Claude Code runs every such process through (CLAUDE_CODE_PROCESS_WRAPPER, set by
+# fleet-install-apply.sh's conf pass for a managed login with FLEET_POOL_LAUNCH=1):
+# each process mints a pass of its own, held by its own pid, and execs unchanged.
+# fleet-pool-launch-selftest.sh drives the real launcher, the real
+# fleet-hooks-merge.py wrapper and the real conf pass; this drill holds the legs
+# that carry the failure by name, and the three joints in the code.
+drill_cred_pool_bg_no_pass() {
+  CAP=10; local t0
+  t0=$(now)
+  [ "$(grep -v '^[[:space:]]*$' "$BIN/fleet-pool-launch.sh" | tail -1)" = 'exec "$@"' ] \
+    || { WHY="fleet-pool-launch.sh no longer ends in exec \"\$@\": Claude Code refuses to start a process whose launcher does not hand over"; return 1; }
+  grep -q 'fleet_pool_mint "$@"' "$BIN/fleet-pool-launch.sh" \
+    && grep -q '"$_fpl_sc" "$$" own claude' "$BIN/fleet-pool-launch.sh" \
+    && grep -q 'FLEET_SESSION_WRAP=$_fp_wrap exec bash "$_fp_sc" mint' "$BIN/fleet-pool-lib.sh" \
+    || { WHY="fleet-pool-launch.sh does not mint a pass held by the process itself with an assertion of its own (fleet-pool-lib.sh's fleet_pool_mint, FLEET_SESSION_WRAP = its pid, own): a background session is not logged in, or loses its pass with the session that started the service"; return 1; }
+  grep -q '_wl="$HOME/.claude/fleet/bin/fleet-pool-launch.sh"' "$BIN/fleet-install-apply.sh" \
+    && grep -q 'fleet-hooks-merge.py" wrapper --settings "$_ws" --state "$_wt" --launcher "$_wl"' "$BIN/fleet-install-apply.sh" \
+    || { WHY="fleet-install-apply.sh's conf pass no longer names the launcher by the login's stable path in the user settings: a release moves the versioned path away and Claude Code refuses to start its processes"; return 1; }
+  grep -qxF 'bin/fleet-pool-launch.sh' "$BIN/../conf/home-inputs.list" \
+    || { WHY="conf/home-inputs.list no longer lists bin/fleet-pool-launch.sh: a release that changes it does not re-run a login's apply"; return 1; }
+  suite_holds fleet-pool-launch-selftest.sh mint-holder-is-the-process wiring-same-as-runner \
+    reexec-one-mint marker-of-another-mints 'pty-host-no-mint[$a]' 'passthrough[${kv%%=*} ${t%%.*}]' \
+    'service-mints-its-own[${kv%%=*}]' service-and-child-two-mints service-child-own-pass \
+    'contract road-mint' 'contract road-failed' ends-in-exec \
+    'timed hang-default-budget' hang-mint-child-killed 'timed keeper-hang-bounded' linger-not-waited-for \
+    'failed mint-refused' 'failed proxy-down' 'failed answer-garbage' \
+    central-assert-verifies own-assertion-in-a-session 'nowhere central-assertion' \
+    'own-not-overwritten[$own]' 'own-not-removed[$own]' 'odd-path-one-token[$odd]' \
+    default-off-writes-nothing on-stable-path pool-off-removed switch-off-removed released-removed own-on-kept || return 1
+  SECS=$(since "$t0")
+  WHAT="托管登录 shell 里 Claude Code 的后台会话（后台服务和它起的每个进程）经 fleet-pool-launch.sh 各拿一张以自己 pid 为持有者的会话凭据：自己重新 exec 不重拿、终端宿主不拿、fleet 会话自己的进程不动、后台服务一定自己拿；mint 失败或超时照原样 exec 并留一行；argv / 目录 / stdin / 环境原样；settings.json 的键默认不写、开关开了才写稳定路径、关了/放开/不托管就拿掉、本人自己的值不动（fleet-pool-launch-selftest.sh 真跑，这里按名守住）"
 }
 
 cred_run_drills "$0"

@@ -574,6 +574,44 @@ if [ "$DRY" != 1 ] && [ -f "$ROOT/shell/fleet-pool.zsh" ]; then
   fi
   unset _zr _pb _pe
 fi
+# Claude Code's own background processes on the shared pool too (task KEA0, part
+# 2; off unless FLEET_POOL_LAUNCH=1): `claude --bg` / `claude agents` are hosted by
+# a background service Claude Code starts from its own binary, which never sees
+# the pass bin/fleet-pool-run.sh mints. A managed login with the switch on gets
+# env.CLAUDE_CODE_PROCESS_WRAPPER in its USER settings (the only file Claude Code
+# reads it from) naming bin/fleet-pool-launch.sh through the login's stable path —
+# ~/.claude/fleet, never a <root>/<sha> — so every such process mints a pass of
+# its own. The fleet's value is taken out again when the switch is off,
+# ~/.fleet-pool-off exists, or the login is no longer managed; a value the person
+# set is never touched (fleet-hooks-merge.py wrapper: what the fleet wrote is
+# remembered in $FLEET_CONF_DIR/pool-launch.json). Quiet unless it changes
+# something. Apply it now: fleet-install-apply.sh --conf-only.
+if [ "$DRY" != 1 ] && [ -f "$ROOT/bin/fleet-pool-launch.sh" ] && [ -f "$ROOT/bin/fleet-hooks-merge.py" ]; then
+  _wl="$HOME/.claude/fleet/bin/fleet-pool-launch.sh"
+  _ws="$CDIR/settings.json"
+  _wt="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/pool-launch.json"
+  _won=0
+  if [ -z "$CLAUDE_OFF" ] && [ ! -e "$HOME/.fleet-pool-off" ] && [ -x "$_wl" ] && fleet_node_manages "$LOGIN"; then
+    _wk="${FLEET_POOL_LAUNCH:-}"
+    [ -n "$_wk" ] || _wk=$( . "$ROOT/bin/fleet-lib.sh" >/dev/null 2>&1; printf '%s' "${FLEET_POOL_LAUNCH:-}" )
+    [ "$_wk" = 1 ] && _won=1
+  fi
+  _wo=''
+  if [ "$_won" = 1 ]; then
+    _wo=$(python3 "$ROOT/bin/fleet-hooks-merge.py" wrapper --settings "$_ws" --state "$_wt" --launcher "$_wl" 2>&1) \
+      || _wo="WARN $(printf '%s\n' "$_wo" | tail -1)"
+  elif [ -f "$_wt" ] || grep -q 'fleet-pool-launch' "$_ws" 2>/dev/null; then
+    _wo=$(python3 "$ROOT/bin/fleet-hooks-merge.py" wrapper --settings "$_ws" --state "$_wt" --remove --launcher "$_wl" 2>&1) \
+      || _wo="WARN $(printf '%s\n' "$_wo" | tail -1)"
+  fi
+  case "$_wo" in
+    'set '*)     say "pool: settings.json — Claude Code's background sessions use the shared subscriptions (CLAUDE_CODE_PROCESS_WRAPPER → $_wl; claude daemon stop --any restarts a running background service)" ;;
+    'removed '*) say 'pool: settings.json — CLAUDE_CODE_PROCESS_WRAPPER taken out (FLEET_POOL_LAUNCH off, ~/.fleet-pool-off, or not a managed login)' ;;
+    'kept '*)    [ "$_won" = 0 ] || say "pool: settings.json keeps this login's own process wrapper — FLEET_POOL_LAUNCH=1 writes nothing over it" ;;
+    'WARN '*)    say "pool: $_wo — CLAUDE_CODE_PROCESS_WRAPPER left as it was" ;;
+  esac
+  unset _wl _ws _wt _won _wk _wo
+fi
 # The login's records leave the install (issue #4668): the install is read-only,
 # every log / heartbeat / ledger is $FLEET_CONF_DIR/logs. <install>/logs is moved
 # there, every apply, until nothing is left in it: an entry the conf dir

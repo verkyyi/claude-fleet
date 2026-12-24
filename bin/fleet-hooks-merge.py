@@ -61,6 +61,32 @@ the arguments and the path spelling (~ vs $HOME vs absolute) are NOT identity.
          from …` and one line per key that is missing or differs (exit 1); a
          shielded key is neither. fleet-doctor's `settings` line.
 
+  wrapper (--launcher PATH | --remove [--launcher PATH]) --state F [--settings F]
+          [--override F] [--dry-run]
+         The ONE key of ~/.claude/settings.json the fleet SETS and takes back,
+         `env.CLAUDE_CODE_PROCESS_WRAPPER` — Claude Code ≥ 2.1.208 starts every
+         process it launches from its own binary (its background service, every
+         background session) through that launcher; only the USER settings file
+         counts. fleet-install-apply.sh's conf pass asks: `--launcher` when a
+         managed login has FLEET_POOL_LAUNCH=1 (bin/fleet-pool-launch.sh, through
+         the login's stable ~/.claude/fleet path), `--remove` otherwise. `defaults`
+         above cannot do this: it fills a static table once and never takes a key
+         back. The rules:
+           · a value the fleet did not write is the person's and is never touched:
+             the fleet's is the one --state remembers ({"value", "made_env"}), or
+             the very value --launcher would write (a lost state file);
+           · a `processWrapper` key the person set is theirs the same way — the
+             env variable would outrank it, so nothing is written beside it;
+           · `env` / `env.CLAUDE_CODE_PROCESS_WRAPPER` in settings.fleet-override.json
+             ⇒ never written, never removed;
+           · --remove deletes only the fleet's value (and the `env` object it
+             made, when nothing else is in it); every other key stays as it was;
+           · the value is the path itself when it is one token under Claude Code's
+             parsing (whitespace separates, double quotes group), else the JSON
+             array form `["<path>"]` — a home with a space in it;
+           · one atomic replace, nothing written when nothing changes.
+         Prints `set …` / `removed …` / `kept …` / `unchanged …`, one line.
+
 Exit: 0 ok · 1 check found problems · 2 unreadable/malformed input.
 """
 import argparse
@@ -478,6 +504,114 @@ def defaults_main(a):
     return 0
 
 
+WRAPPER_ENV = "CLAUDE_CODE_PROCESS_WRAPPER"
+WRAPPER_PATH = "env." + WRAPPER_ENV
+_ONE_TOKEN = re.compile(r"/[A-Za-z0-9_@%+=:,./-]+")
+
+
+def wrapper_value(launcher):
+    """The settings value that names `launcher` as Claude Code's process wrapper.
+    Claude Code reads the value as an argument list — whitespace separates tokens,
+    double quotes group, a leading `[` is a JSON string array, a shell operator is
+    refused — so only a plain absolute path goes in bare."""
+    if _ONE_TOKEN.fullmatch(launcher):
+        return launcher
+    return json.dumps([launcher])
+
+
+def wrapper_main(a):
+    if not a.state:
+        print("fleet-hooks-merge: wrapper needs --state FILE", file=sys.stderr)
+        return 2
+    if not a.remove and not a.launcher:
+        print("fleet-hooks-merge: wrapper needs --launcher PATH or --remove", file=sys.stderr)
+        return 2
+    if a.launcher and not os.path.isabs(a.launcher):
+        print("fleet-hooks-merge: wrapper --launcher must be an absolute path", file=sys.stderr)
+        return 2
+    label = os.path.basename(a.settings)
+    settings = load(a.settings)
+    if settings is None:
+        settings = {}
+    if not isinstance(settings, dict):
+        print("fleet-hooks-merge: %s is not a JSON object" % a.settings, file=sys.stderr)
+        return 2
+    state = load(a.state)
+    if not isinstance(state, dict):
+        state = {}
+    want = wrapper_value(a.launcher) if a.launcher else None
+
+    def drop_state():
+        if a.dry_run:
+            return
+        try:
+            os.unlink(a.state)
+        except OSError:
+            pass
+
+    def keep_state(value, made_env):
+        new = {"value": value, "made_env": bool(made_env)}
+        if a.dry_run or state == new:
+            return
+        os.makedirs(os.path.dirname(os.path.abspath(a.state)) or ".", exist_ok=True)
+        tmp = a.state + ".tmp.%d" % os.getpid()
+        with open(tmp, "w") as f:
+            json.dump(new, f)
+            f.write("\n")
+        os.replace(tmp, a.state)
+
+    def done(line, new=None):
+        print(line + (" (dry run — nothing written)" if a.dry_run and new is not None else ""))
+        if new is not None and not a.dry_run:
+            write_settings(a.settings, new, backup=False)
+        return 0
+
+    override = a.override or os.path.join(os.path.dirname(os.path.abspath(a.settings)),
+                                          "settings.fleet-override.json")
+    if shielded(WRAPPER_PATH, override_keys(override)):
+        return done("kept    %s %s — left to this login (%s)" % (label, WRAPPER_PATH, os.path.basename(override)))
+
+    env = settings.get("env")
+    if env is not None and not isinstance(env, dict):
+        return done("kept    %s env is not an object — %s not written" % (label, WRAPPER_PATH))
+    cur = env.get(WRAPPER_ENV) if env is not None else None
+    ours = cur is not None and (cur == state.get("value") or (want is not None and cur == want))
+
+    if a.remove:
+        if cur is None:
+            drop_state()
+            return done("unchanged — %s has no %s" % (label, WRAPPER_PATH))
+        if not ours:
+            drop_state()
+            return done("kept    %s %s — this login's own value, not the fleet's" % (label, WRAPPER_PATH))
+        new = json.loads(json.dumps(settings))
+        del new["env"][WRAPPER_ENV]
+        if not new["env"] and state.get("made_env"):
+            del new["env"]
+        line = "removed %s %s" % (label, WRAPPER_PATH)
+        rc = done(line, new)
+        drop_state()
+        return rc
+
+    if cur is not None and not ours:
+        drop_state()
+        return done("kept    %s %s — this login's own value, not overwritten" % (label, WRAPPER_PATH))
+    if cur is None and "processWrapper" in settings:
+        drop_state()
+        return done("kept    %s processWrapper — this login's own launcher; %s not written beside it"
+                    % (label, WRAPPER_PATH))
+    if cur == want:
+        keep_state(want, state.get("made_env") if state.get("value") == want else False)
+        return done("unchanged — %s %s is the fleet's launcher" % (label, WRAPPER_PATH))
+    new = json.loads(json.dumps(settings))
+    made_env = env is None if cur is None else bool(state.get("made_env"))
+    new.setdefault("env", {})[WRAPPER_ENV] = want
+    # the state first: a value written with no memory of it would read as the
+    # person's on the next run only if the path changed — and never be removed
+    keep_state(want, made_env)
+    return done("set     %s %s = %s" % (label, WRAPPER_PATH, json.dumps(want)), new)
+
+
 def with_config_lock(path, fn, wait=None):
     """Run fn() holding Claude Code's own lock on `path` (proper-lockfile: an
     mkdir'd `<realpath>.lock` dir). Never steals a lock — a holder past `wait`
@@ -507,7 +641,7 @@ def with_config_lock(path, fn, wait=None):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("action", choices=("merge", "check", "defaults", "defaults-check"))
+    ap.add_argument("action", choices=("merge", "check", "defaults", "defaults-check", "wrapper"))
     ap.add_argument("--settings", default=DEFAULT_SETTINGS)
     ap.add_argument("--source", default=DEFAULT_SOURCE)
     ap.add_argument("--dry-run", action="store_true")
@@ -518,10 +652,15 @@ def main():
     ap.add_argument("--skip", action="append", default=[])
     ap.add_argument("--via", default=None,
                     help="client-only root: wire each hook through <root>/bin/fleet-hook-run.sh (#1725)")
+    ap.add_argument("--launcher", default=None, help="wrapper: the launcher's absolute path")
+    ap.add_argument("--remove", action="store_true", help="wrapper: take the fleet's value out")
+    ap.add_argument("--state", default=None, help="wrapper: the file that remembers what the fleet wrote")
     a = ap.parse_args()
 
     if a.action in ("defaults", "defaults-check"):
         return defaults_main(a)
+    if a.action == "wrapper":
+        return wrapper_main(a)
 
     src_hooks, table = source_table(a.source, a.via)
     settings = load(a.settings)
