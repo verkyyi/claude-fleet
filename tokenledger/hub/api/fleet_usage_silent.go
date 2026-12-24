@@ -78,6 +78,7 @@ func workingAgents(row store.FleetRow) map[string]int {
 	var ws []struct {
 		Agent string `json:"agent"`
 		State string `json:"state"`
+		Kind  string `json:"kind"`
 	}
 	if json.Unmarshal([]byte(row.WorkersJSON), &ws) != nil {
 		return nil
@@ -86,7 +87,9 @@ func workingAgents(row store.FleetRow) map[string]int {
 	for _, w := range ws {
 		// "working" only: a looping session may sleep an hour between turns,
 		// and one waiting on a person spends nothing.
-		if w.State != "working" {
+		// …and a direct session (directSessionKind) may run on the person's own
+		// subscription: its usage is not one the hub is owed.
+		if w.State != "working" || w.Kind == directSessionKind {
 			continue
 		}
 		agent := w.Agent

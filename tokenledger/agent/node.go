@@ -751,6 +751,7 @@ func readFleets(ctx context.Context, home string) (fleetSnapshot, error) {
 			Park    *control.ParkMetrics `json:"park_metrics"`
 			State   string               `json:"state"`
 			Workers []json.RawMessage    `json:"workers"`
+			Direct  []json.RawMessage    `json:"direct"`
 		}
 		fl := control.Fleet{FleetID: f.FleetID, Name: f.Name, Repo: f.Repo, Checkout: f.Checkout, Agent: f.Agent, Repos: f.Repos}
 		err := fleetRPC(ctx, script, map[string]any{"protocol": 1, "method": "fleet_status",
@@ -775,12 +776,48 @@ func readFleets(ctx context.Context, home string) (fleetSnapshot, error) {
 			if st.Workers == nil {
 				st.Workers = []json.RawMessage{}
 			}
-			fl.Workers, _ = json.Marshal(st.Workers)
+			// Count is the fleet's windows, taken above: a direct session rides
+			// the same list to the hub and is no session of the fleet's.
+			fl.Workers, _ = json.Marshal(append(st.Workers, directRows(st.Direct)...))
 		}
 		snap.fleets = append(snap.fleets, fl)
 	}
 	return snap, nil
 }
+
+// directRows keeps, of a fleet_status answer's `direct` list, the rows that are
+// what the list is for: a session the login runs at its own shell, outside any
+// fleet window (bin/fleet_direct_sessions.py) — marked kind "direct" and
+// carrying neither a worker_id nor an identity, so nothing on the hub can
+// address one. They are reported next to the fleet's windows and counted as
+// none of them: the heartbeat's session count, a node's cap and placement all
+// read Count (what the hub counts off the rows themselves — a machine's
+// sessions, a person's working limit — leaves the marker out there). Anything
+// else in the list is dropped — a row with an address may only come in as a
+// window, which is counted.
+func directRows(raw []json.RawMessage) []json.RawMessage {
+	out := []json.RawMessage{}
+	for _, r := range raw {
+		var w map[string]json.RawMessage
+		if json.Unmarshal(r, &w) != nil || string(w["kind"]) != `"direct"` {
+			continue
+		}
+		if _, has := w["worker_id"]; has {
+			continue
+		}
+		if _, has := w["identity"]; has {
+			continue
+		}
+		if len(out) == maxDirectRows {
+			break
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// maxDirectRows bounds what one login's direct sessions may add to a beat.
+const maxDirectRows = 50
 
 // fleetMachineID is the login's fleet-control machine_id, the identity every
 // request but discover must carry. It is a UUID kept in the login's own store,

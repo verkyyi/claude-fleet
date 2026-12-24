@@ -156,8 +156,23 @@ say "共享订阅 · 本登录的凭证代理（${route:-direct}）· 关掉：t
 [ "$origin" = "resume"$'\t'"open" ] \
   && say "这个会话在 fleet 里还没关：两边一起写会弄乱它的记录 — 想另开一份接着做，用 ${tool} $(fleet_agent_get "$tool" fork_flag) <id>"
 export FLEET_POOL_SID="$sid"
+# `fleet ls` lists what a login runs at its shell (bin/fleet_direct_sessions.py).
+# Claude Code says its own (`claude agents`); Codex has no list to ask, so this
+# run leaves one small record — tool, pid, start, directory: no credential, no
+# argument — taken away at the agent's exit, and removed by its reader when this
+# process died before it could. Only for a login that lists them
+# (FLEET_DIRECT_SESSIONS=1, the environment else fleet.conf's last line — the
+# reader's own rule): off, nobody reads the record, so none is written.
+rec=''
+cdir="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}"
+listed="${FLEET_DIRECT_SESSIONS-$(sed -n "s/^[[:space:]]*\\(export[[:space:]][[:space:]]*\\)\\{0,1\\}FLEET_DIRECT_SESSIONS=[\"']\\{0,1\\}\\([^\"'#[:space:]]*\\).*/\\2/p" "$cdir/fleet.conf" 2>/dev/null | tail -1)}"
+if [ "$tool" = codex ] && [ "$listed" = 1 ]; then
+  rec="$cdir/direct/run-$$"
+  ( umask 077; mkdir -p "${rec%/*}" && printf '%s\t%s\t%s\t%s\n' "$tool" "$$" "$(date +%s)" "$PWD" > "$rec" ) 2>/dev/null || rec=''
+fi
 trap ':' INT QUIT   # a handler, never SIG_IGN (which the agent would inherit): the agent takes ⌃C, this waits and revokes
 "$real" ${flags[@]+"${flags[@]}"} "$@"
 st=$?
+[ -z "$rec" ] || rm -f "$rec" 2>/dev/null
 bash "$SC" revoke --sid "$sid" >/dev/null 2>&1 || :
 exit "$st"

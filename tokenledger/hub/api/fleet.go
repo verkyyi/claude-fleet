@@ -626,7 +626,8 @@ func (s *Server) buildFleetSessions(req *http.Request, p fleetPrincipal) (map[st
 				tokens += fs.TokensToday
 			}
 			out = append(out, fs)
-			if n.Sessions != nil {
+			// a direct session is relayed, and is none of the machine's sessions
+			if n.Sessions != nil && w["kind"] != directSessionKind {
 				*n.Sessions++
 			}
 		}

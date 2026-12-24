@@ -9,6 +9,7 @@
 # fleet-pool-launch-selftest.sh: first cost from a local wall time (it waits out four mint deadlines), until the next refresh.
 # fleet-pool-run-selftest.sh: cost from a local wall time (its shell-continue legs run the runner ~70 times and wait out one 2 s lookup bound), until the next refresh.
 # fleet-entry-presence-selftest.py: first cost from a local wall time (its legs run side by side; two wait out the 8 s step of a tty's times), until the next refresh.
+# fleet-direct-sessions-selftest.sh: first cost from a local wall time (it waits out two 2 s `claude agents` deadlines), until the next refresh.
 7.2 account-wrapper-fast-selftest.sh
 1.3 agent-guard-selftest.sh
 3.0 agent-ver-selftest.sh
@@ -269,6 +270,7 @@
 6.7 fleet-deps-link-selftest.sh
 1.2 fleet-deps-share-selftest.sh
 1.0 fleet-dev-mode-selftest.sh
+13.0 fleet-direct-sessions-selftest.sh
 48.2 fleet-diskguard-fast-selftest.sh
 5.0 fleet-diskguard-selftest.sh
 0.9 fleet-dispatch-selftest.sh
