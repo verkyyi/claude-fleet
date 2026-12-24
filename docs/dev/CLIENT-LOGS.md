@@ -65,6 +65,7 @@ Tabs and newlines inside a field become spaces. The reason is passed through
 | `ssh-end` | ssh ended | `exit N` · `signal N` | `ssh ended normally` · `ssh: connection failed or was cut (255)` · `the remote command's exit` (+ `this side got signal N` when the client was signalled) |
 | `relay-open` | a relay's handshake (ssh's ProxyCommand) | `ok` (ms = handshake) · `fail` | the hub URL · the refusal |
 | `relay-end` | the relay's stream ended (ms = ready → the first end) | **who ended it**: `hub` · `client` · `net` | `ws close <code>: <reason>` (hub) · `ssh closed the stream (stdin EOF)` (client) · `the hub's socket closed with no close frame` (net) |
+| `stdio` | stock ssh's ProxyCommand (`--stdio`, `ssh fleet-<machine>`) took a road (route column `direct`; the relay's own two lines above stand for the relay) | `ok` (ms = the TCP connect) · `waking` (a sleeping pod, knocked at through the door) · `fail` | `<route name> <host>:<port>` · `<route name> jump <account>@<door>:<port> → <pod>` (+ ssh's words on a refusal) |
 
 A slow switch reads off `switch` lines: one that is not `chan` / `select` names
 why it was not. The ranking (`pick`, #3074, EPIC #3067 共同约定 8) takes the

@@ -33,6 +33,21 @@
         Match all
         Include ~/.ssh/fleet-ssh-config
 
+~/.ssh/fleet-ssh-config is three parts, and this file is the only one that
+writes it: the renewal `Match` (use_section); ONE stanza a machine between
+STANZAS_BEGIN / STANZAS_END — `Host fleet-<alias> <alias>` whose ProxyCommand
+is `fleet-connect.py --stdio <alias>`, so stock `ssh fleet-<alias>` takes the
+route `fleet connect` would, chosen when it connects; and the hub's own text,
+one `Host fleet-<alias>-<route>` a route, with every name a stanza answers to
+taken off its Host lines (unshadow) — a name bound to ONE address is right on
+one network only. The stanzas' text is fleet-connect.py's (stable_stanzas: it
+knows the routes, the logins and the host keys); a login or a renewal asks it
+for them once the certificate is written (refresh_stanzas — the hub silent,
+the stanzas the file already had stay), and fleet-connect.py calls
+rewrite_snippet when a route list it fetched names other machines. No routes
+door on the hub, or no fleet-connect.py beside this file: the file is as it
+always was, the hub's first route under the bare alias.
+
 That scan also REGISTERS this computer as a device (claude-fleet#1470): from
 then on `renew` gets the next 12-hour certificate without a scan — it signs a
 timestamp with the device key (ssh-keygen -Y sign) and POSTs it to
@@ -179,6 +194,11 @@ NODE_ENV = os.path.join(CONF_DIR, "node.env")
 PEER_DIR = os.path.join(CONF_DIR, "peer")
 MACHINES_FILE = os.path.join(PEER_DIR, "machines")
 PEER_CERT_SH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fleet-peer-cert.sh")
+STANZAS_BEGIN = "# >>> ssh fleet-<machine>: one stanza a machine >>>"
+STANZAS_END = "# <<< ssh fleet-<machine> <<<"
+STANZAS_NOTE = ("# `ssh fleet-<machine>` (scp, rsync, an editor's remote too) runs fleet-connect.py\n"
+                "# --stdio, which takes the route `fleet connect` would — picked when it connects.\n")
+RENEW_MATCH_WORDS = "renew --quiet --on-use ssh"
 PEER_BEGIN = "# >>> machine-to-machine (claude-fleet#1719) >>>"
 PEER_END = "# <<< machine-to-machine <<<"
 INCLUDE_BEGIN = "# >>> fleet login (claude-fleet#1412) >>>"
@@ -519,14 +539,150 @@ def adopt_handwritten():
     return bak
 
 
+def snippet_stanzas(text):
+    """The stanzas a snippet holds (between STANZAS_BEGIN and STANZAS_END, the
+    note aside), exactly as they were handed to compose_snippet; "" for none."""
+    a = text.find(STANZAS_BEGIN + "\n")
+    b = text.find(STANZAS_END, a + 1) if a >= 0 else -1
+    if b < 0:
+        return ""
+    body = text[a + len(STANZAS_BEGIN) + 1:b]
+    return body[len(STANZAS_NOTE):] if body.startswith(STANZAS_NOTE) else body
+
+
+def snippet_split(text):
+    """A snippet as (renewal section, stanzas, the rest): the rest is the hub's
+    own text and the machine-to-machine section, as write_cert put them."""
+    stanzas = snippet_stanzas(text)
+    a = text.find(STANZAS_BEGIN + "\n")
+    b = text.find(STANZAS_END, a + 1) if a >= 0 else -1
+    if b >= 0:
+        text = text[:a] + text[b + len(STANZAS_END):].lstrip("\n")
+    lines, head = text.splitlines(True), ""
+    for i, ln in enumerate(lines):
+        if ln.startswith("Match originalhost ") and RENEW_MATCH_WORDS in ln:
+            j = i
+            while j > 0 and lines[j - 1].startswith("#"):
+                j -= 1
+            k = i + 1
+            while k < len(lines) and not lines[k].strip():
+                k += 1
+            head = "".join(lines[j:k])
+            text = "".join(lines[:j] + lines[k:])
+            break
+    return head, stanzas, text
+
+
+def host_names(text):
+    """Every name on the `Host` lines of text."""
+    return [w for ln in text.splitlines() if ln.startswith("Host ") for w in ln.split()[1:]]
+
+
+def unshadow(text, names):
+    """text with names taken off its `Host` lines; a block left with no name
+    goes whole. The hub binds a machine's bare alias and `fleet-<alias>` to its
+    FIRST route; with a stanza answering to those names, the hub's block keeps
+    only `fleet-<alias>-<route>` — the route by its own name."""
+    names, out, skip = set(names), [], False
+    for ln in text.splitlines(True):
+        if ln.startswith("Host "):
+            words = ln.split()[1:]
+            keep = [w for w in words if w not in names]
+            skip = not keep
+            if skip:
+                continue
+            if keep != words:
+                ln = "Host %s\n" % " ".join(keep)
+        elif skip and ln[:1] in " \t" and ln.strip():
+            continue
+        elif skip:
+            skip = False
+            if not ln.strip() and out and not out[-1].strip():
+                continue
+        out.append(ln)
+    return "".join(out)
+
+
+def compose_snippet(machines, stanzas, rest):
+    """~/.ssh/fleet-ssh-config: the renewal Match (its host list: machines, and
+    every name a stanza answers to), the stanzas, then rest with those names
+    unshadowed. No stanzas: the file as it was before there were any."""
+    if not stanzas.strip():
+        return use_section(machines) + rest
+    names = host_names(stanzas)
+    have = {a for _, a in machines}
+    extra = [(n, n) for n in names if not n.startswith("fleet-") and n not in have]
+    return "%s%s\n%s%s%s\n\n%s" % (use_section(list(machines) + extra), STANZAS_BEGIN, STANZAS_NOTE, stanzas,
+                                   STANZAS_END, unshadow(rest, names))
+
+
+def rewrite_snippet(stanzas, machines):
+    """The snippet with these stanzas in place of the ones it holds (one
+    rename; everything else in it kept) — fleet-connect.py's sync_ssh_config,
+    when a route list names other machines than the file. machines:
+    [(hostname, alias)] for the renewal Match. True = the file changed."""
+    try:
+        with open(SSH_CONFIG_SNIPPET) as f:
+            cur = f.read()
+    except OSError:
+        return False
+    new = compose_snippet(machines, stanzas, snippet_split(cur)[2])
+    if new == cur:
+        return False
+    try:
+        write_file(SSH_CONFIG_SNIPPET, new, 0o644)
+    except OSError:
+        return False
+    return True
+
+
+def connect_module():
+    """fleet-connect.py beside this file, as a module — the running one when it
+    is what loaded this file. None when it is not there (or is an older one)."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fleet-connect.py")
+    main = sys.modules.get("__main__")
+    mine = os.path.abspath(getattr(main, "__file__", "") or "")
+    if mine == path and hasattr(main, "refresh_ssh_config"):
+        return main
+    if not os.path.exists(path):
+        return None
+    spec = importlib.util.spec_from_file_location("fleet_connect", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    if not hasattr(mod, "refresh_ssh_config"):
+        return None
+    if mine == os.path.abspath(__file__) and isinstance(getattr(mod, "_LOGIN", None), list):
+        mod._LOGIN[:] = [main]   # its fleet-login.py is this one, not a second copy
+    return mod
+
+
+def refresh_stanzas(hub):
+    """A certificate was just written: the stanzas follow the route list it
+    reads (fleet-connect.py refresh_ssh_config — the machines, their logins,
+    their host keys pinned). Never a login's or a renewal's failure: a hub
+    without the routes door, out of reach, or refusing leaves the file as
+    write_cert wrote it."""
+    if not hub:
+        return False
+    try:
+        fc = connect_module()
+        return bool(fc and fc.refresh_ssh_config(hub))
+    except (Exception, SystemExit):  # noqa: BLE001 — see the doc
+        return False
+
+
 # What write_cert did beyond the certificate, for the caller to say.
 NOTES = []
 
 
-def write_cert(res, include):
+def write_cert(res, include, hub=""):
     """The certificate and the ssh snippet from a CertResponse; the Include once.
     On a hub node (a node pass in this answer, or node.env already here) the
-    snippet also gets the machine-to-machine Match blocks (claude-fleet#1719)."""
+    snippet also gets the machine-to-machine Match blocks (claude-fleet#1719).
+    The stanzas the old snippet held are kept (never a moment with the bare
+    alias back on the hub's first route), then brought up to date from hub's
+    route list (refresh_stanzas)."""
     write_file(CERT, res["certificate"], 0o644)
     if res.get("name") and res.get("key_id"):
         # who signed in, by GitHub login (claude-fleet#2577): the key id says
@@ -535,7 +691,12 @@ def write_cert(res, include):
         # the certificate's, so a hub that does not send it leaves no stale name.
         write_file(WHO_FILE, "%s\t%s\n" % (res["key_id"], res["name"]), 0o644)
     machines = cert_machines(res)
-    snippet = use_section(machines) + res["ssh_config"]
+    try:
+        with open(SSH_CONFIG_SNIPPET) as f:
+            stanzas = snippet_stanzas(f.read())
+    except OSError:
+        stanzas = ""
+    snippet = compose_snippet(machines, stanzas, res["ssh_config"])
     if machines:
         os.makedirs(PEER_DIR, mode=0o700, exist_ok=True)
         write_file(MACHINES_FILE, "".join("%s %s\n" % m for m in machines), 0o644)
@@ -546,6 +707,7 @@ def write_cert(res, include):
     if peer:
         snippet = snippet.rstrip("\n") + "\n\n" + peer
     write_file(SSH_CONFIG_SNIPPET, snippet, 0o644)
+    refresh_stanzas(hub)
     if peer and include:
         # before the Include goes in, so the backup is the file as it was
         bak = adopt_handwritten()
@@ -601,8 +763,8 @@ def use_section(machines):
     me = os.path.abspath(__file__)
     return ("# Renewed when used (claude-fleet#3701): under 20%% of its 12 hours, the\n"
             "# certificate is renewed by the device key before ssh reaches the machine.\n"
-            "Match originalhost %s exec \"python3 '%s' renew --quiet --on-use ssh >/dev/null 2>&1; exit 1\"\n\n"
-            % (",".join(pats), me))
+            "Match originalhost %s exec \"python3 '%s' %s >/dev/null 2>&1; exit 1\"\n\n"
+            % (",".join(pats), me, RENEW_MATCH_WORDS))
 
 
 def cert_remaining(cert=CERT):
@@ -662,9 +824,12 @@ def renew(hub, quiet=False, include=True, why=""):
     """Renew by the device key. Returns 0 renewed · NEEDS_SCAN (3) when the hub
     says this device must scan again · 1 for anything else (hub unreachable,
     a refused clock, no key yet). Each call is one line in login.log, `why=`
-    first when a use asked for it (claude-fleet#3701: the day's count)."""
+    first when a use asked for it (claude-fleet#3701: the day's count). The
+    snippet's stanzas follow the hub's route list (refresh_stanzas) — but for
+    why `connect`: fleet-connect.py is about to read that list itself, and its
+    routes_seen does the same from the one answer."""
     t0, said = time.time(), []
-    rc = _renew(hub, quiet, include, said)
+    rc = _renew(hub, quiet, include, said, why != "connect")
     llog("renew", hub, (time.time() - t0) * 1000, {0: "ok", NEEDS_SCAN: "scan"}.get(rc, "fail"),
          " | ".join((["why=" + why] if why else []) + said[-2:] + [tls_sources()]))
     if why:
@@ -672,7 +837,7 @@ def renew(hub, quiet=False, include=True, why=""):
     return rc
 
 
-def _renew(hub, quiet, include, said):
+def _renew(hub, quiet, include, said, refresh=True):
     def say(m):
         said.append(m)
         if not quiet:
@@ -695,7 +860,7 @@ def _renew(hub, quiet, include, said):
         say("hub unreachable (%s)%s" % (getattr(e, "reason", e), tls_hint(e)))
         return 1
     if code == 200:
-        added = write_cert(res, include)
+        added = write_cert(res, include, hub if refresh else "")
         why = cert_refused(hub)
         if why:
             # renewed, and still refused: the identity it renews is gone (#2112)
@@ -1101,7 +1266,7 @@ def cmd_login(argv):
     except OSError:
         pass
     ensure_node(hub)
-    added = write_cert(res, include)
+    added = write_cert(res, include, hub)
     show("✓ 证书已写入 %s（%s 前有效，账号 %s）" % (CERT, res["valid_before"], ",".join(res["principals"])))
     show("✓ ssh 配置 %s%s" % (SSH_CONFIG_SNIPPET, "（已在 ~/.ssh/config 末尾 Include）" if added else ""))
     for n in NOTES:
@@ -1124,7 +1289,8 @@ def cmd_node(argv):
     hub_arg, invert, include, out, qr = parse_scan_opts(argv, node=True)
     if not out:
         die("node: --out FILE is required")
-    res = scan(hub_url(hub_arg), invert, purpose="node", qr=qr)
+    hub = hub_url(hub_arg)
+    res = scan(hub, invert, purpose="node", qr=qr)
     node = res.get("node")
     if not isinstance(node, dict) or not node.get("token"):
         # an older hub ignores purpose and answers a plain login (#1627)
@@ -1132,7 +1298,7 @@ def cmd_node(argv):
             " (claude-fleet#1627); redeploy the hub, or use a join code from its /nodes page", 1)
     # compact, as the hub writes it: fleet-node-join.sh reads it with sed
     write_file(out, json.dumps(node, separators=(",", ":")) + "\n", 0o600)
-    added = write_cert(res, include)
+    added = write_cert(res, include, hub)
     show("✓ 证书已写入 %s（%s 前有效，账号 %s）" % (CERT, res["valid_before"], ",".join(res["principals"])))
     show("✓ ssh 配置 %s%s" % (SSH_CONFIG_SNIPPET, "（已在 ~/.ssh/config 末尾 Include）" if added else ""))
     for n in NOTES:

@@ -24,6 +24,19 @@
 # its route list used without a second fetch; "你的机器都不在线" exits 1 and
 # lists the candidates; `--enter mac-a` names the machine and never asks for a pick;
 # the hub down falls back to the remembered machine.
+#
+# Then stock ssh (`ssh fleet-<machine>`): bin/fleet-connect.py --stdio, the
+# ProxyCommand of the ONE stanza a machine has in ~/.ssh/fleet-ssh-config, and
+# the file itself (bin/fleet-login.py rewrite_snippet). A machine the old file
+# never heard of gets its stanza from the first route list fetched (and the
+# hub's blocks stop binding the bare alias to one address; a viewer token's
+# list never writes the file); --stdio takes the measured-best route, not the
+# first, and carries bytes both ways with nothing of its own on stdout; a pod
+# goes through the door's jump (`ssh -W`, a fake ssh on PATH), a sleeping one
+# knocked at until it is up, said once; a certificate that cannot be renewed is
+# one line and exit 1; `ssh -G -F <the file>` (the real ssh) answers the stanza
+# for fleet-<alias> and for the bare alias, the hub's per-route names beside it;
+# `fleet ssh-config` prints the same for a config kept by hand.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/fleet-connect-route-selftest.XXXXXX") || exit 2
@@ -313,6 +326,27 @@ threading.Thread(target=serve_sshd, daemon=True).start()
 open(W + "/sshd_port", "w").write(str(sshd.getsockname()[1]))
 # A port nothing listens on: bound, then closed.
 d = listener(); dead = d.getsockname()[1]; d.close()
+open(W + "/dead_port", "w").write(str(dead))
+# A second fake sshd, for --stdio: its banner, then every byte back (and into
+# $WORK/echo_got) until the client is done writing.
+echo = listener()
+def serve_echo_one(c):
+    try:
+        c.sendall(b"SSH-2.0-stub\r\n")
+        while True:
+            d = c.recv(65536)
+            if not d: break
+            open(W + "/echo_got", "ab").write(d)
+            c.sendall(d)
+    except OSError:
+        pass
+    c.close()
+def serve_echo():
+    while True:
+        c, _ = echo.accept()
+        threading.Thread(target=serve_echo_one, args=(c,), daemon=True).start()
+threading.Thread(target=serve_echo, daemon=True).start()
+open(W + "/echo_port", "w").write(str(echo.getsockname()[1]))
 
 def send(c, op, data):
     n = len(data); h = bytes([0x80 | op])
@@ -364,6 +398,8 @@ def serve(c):
                                input=("%s %d" % (prefix, m.get("ts", 0))).encode(), capture_output=True)
         return r.returncode == 0
     def machines():
+        if st.get("machines"):   # the stock-ssh legs bring their own
+            return st["machines"]
         return [
             {"hostname": "mini", "alias": "mac-a", "relay": True, "routes": [
                 {"name": "tailnet", "host": "127.0.0.1", "port": sshd.getsockname()[1]},
@@ -696,6 +732,236 @@ grep -q 'Tailscale 通了' "$WORK/err14c" && grep -q '"name": "tailnet"' "$WORK/
   && ok "RETEST=last on a remembered public line: the tailnet answers → taken, and remembered (#2987)" \
   || bad "remembered public → tailnet: rc=$rc rf=$(cat "$WORK/rf14" 2>/dev/null) $(cat "$WORK/err14c")"
 unset FLEET_HUB_TOKEN
+
+# ── 15 — stock ssh: the stable stanzas and --stdio ──────────────────────────
+if command -v ssh-keygen >/dev/null 2>&1; then
+  ECHO_PORT=$(cat "$WORK/echo_port"); DEAD_PORT=$(cat "$WORK/dead_port")
+  SNIP="$HOME/.ssh/fleet-ssh-config"; KH="$HOME/.ssh/fleet-known-hosts"
+  KS="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISTUDIO"; KD="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDOOR"; KP="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPOD"
+  # mac-s: its FIRST route (lan) is dark, the second answers — what a file that
+  # binds the name to the first route gets wrong. pod-a: behind the door.
+  machines15() {  # $1 = pod-a's status
+    cat <<EOF
+[{"hostname": "mini", "alias": "mac-a", "relay": true, "status": "online", "routes": [
+    {"name": "tailnet", "host": "127.0.0.1", "port": $SSHD_PORT}, {"name": "public", "host": "127.0.0.1", "port": $DEAD_PORT}]},
+ {"hostname": "studio", "alias": "mac-s", "login": "sam", "relay": false, "status": "online", "host_keys": ["$KS"], "routes": [
+    {"name": "lan", "host": "127.0.0.1", "port": $DEAD_PORT, "prefix": 8}, {"name": "tailnet", "host": "127.0.0.1", "port": $ECHO_PORT}]},
+ {"hostname": "u-pod01", "alias": "pod-a", "login": "u1", "relay": false, "status": "$1", "host_keys": ["$KD"], "target_host_keys": ["$KP"], "routes": [
+    {"name": "entry", "host": "127.0.0.1", "port": $SSHD_PORT, "jump": "fleet-jump",
+     "target": "u-pod01.fleet-workers.svc.cluster.local", "target_port": 22}]}]
+EOF
+  }
+  state15() {  # $1 = pod-a's status (online), $2 = more state (, "down": true)
+    printf '{"tailnet_up": true, "relay_ok": true, "machines": %s%s}\n' "$(machines15 "${1:-online}")" "${2:-}" > "$WORK/state"
+  }
+  ino() { python3 -c 'import os,sys; s=os.stat(sys.argv[1]); print(s.st_ino, s.st_size)' "$1"; }
+  state15
+  # the file as a login before this change left it: the renewal Match, the hub's
+  # text for the ONE machine there was then — the bare alias on its first route
+  cat > "$SNIP" <<EOF
+# Renewed when used (claude-fleet#3701): under 20% of its 12 hours, the
+# certificate is renewed by the device key before ssh reaches the machine.
+Match originalhost fleet-*,mac-a,mac-a-*,mini exec "python3 '$BIN/fleet-login.py' renew --quiet --on-use ssh >/dev/null 2>&1; exit 1"
+
+# fleet-ssh-config v1 — generated by the fleet hub; \`fleet login\` rewrites this file.
+# Your own entries in ~/.ssh/config come first and win.
+
+Host mac-a fleet-mac-a fleet-mac-a-tailnet
+  HostName 127.0.0.1
+  Port $SSHD_PORT
+  User alice
+  IdentityFile ~/.ssh/fleet-cert
+  CertificateFile ~/.ssh/fleet-cert-cert.pub
+  HostKeyAlias fleet-mac-a
+  UserKnownHostsFile ~/.ssh/fleet-known-hosts ~/.ssh/known_hosts
+
+Host fleet-mac-a-public
+  HostName 127.0.0.1
+  Port $DEAD_PORT
+  User alice
+EOF
+  rm -f "$KH"; cfg_before=$(cksum < "$HOME/.ssh/config" 2>/dev/null)
+  # 15a — a viewer token's list is the operator's, never this person's file
+  before=$(cksum < "$SNIP")
+  FLEET_HUB_TOKEN=tok-1 "$BIN/fleet" connect mac-a --hub "$HUB" --retest --print >/dev/null 2>&1
+  [ "$(cksum < "$SNIP")" = "$before" ] && ok "stanzas: a route list read with a viewer token leaves ~/.ssh/fleet-ssh-config alone" \
+    || bad "stanzas: a token's route list rewrote the file"$'\n'"$(cat "$SNIP")"
+  # 15b — the certificate's route list names two machines the file never heard of
+  "$BIN/fleet" connect mac-a --retest --print >/dev/null 2>"$WORK/err15b"; rc=$?
+  if [ "$rc" = 0 ] && grep -qx 'Host fleet-mac-s mac-s' "$SNIP" && grep -q -- "fleet-connect.py --stdio mac-s\$" "$SNIP" \
+     && grep -qx 'Host fleet-pod-a pod-a' "$SNIP" && grep -qx 'Host fleet-mac-a mac-a' "$SNIP" \
+     && [ "$(grep -c '^Match originalhost .*renew --quiet --on-use ssh' "$SNIP")" = 1 ] \
+     && grep -q '^Match originalhost fleet-\*,.*mac-s,mac-s-\*,studio.*pod-a,pod-a-\*,u-pod01' "$SNIP"; then
+    ok "stanzas: a machine missing from the old file gets its stanza from the next route list; the renewal Match covers it"
+  else bad "stanzas after a routes fetch: rc=$rc $(cat "$WORK/err15b")"$'\n'"$(cat "$SNIP")"; fi
+  if grep -qx 'Host fleet-mac-a-tailnet' "$SNIP" && grep -qx 'Host fleet-mac-a-public' "$SNIP" \
+     && ! grep -q '^Host mac-a fleet-mac-a ' "$SNIP" && grep -q '^# fleet-ssh-config v1' "$SNIP"; then
+    ok "stanzas: the hub's blocks keep each route under its own name and no longer bind the bare alias to the first"
+  else bad "stanzas: the hub's Host lines"$'\n'"$(grep -n '^Host\|^#' "$SNIP")"; fi
+  sam=$(awk '/^Host fleet-mac-s /{f=1;next} /^Host /{f=0} f' "$SNIP")
+  if [[ "$sam" == *"User sam"* ]] && [[ "$sam" == *"IdentityFile ~/.ssh/fleet-cert"* ]] && [[ "$sam" == *"CertificateFile ~/.ssh/fleet-cert-cert.pub"* ]] \
+     && [[ "$sam" == *"IdentitiesOnly yes"* ]] && [[ "$sam" == *"HostKeyAlias fleet-mac-s"* ]] \
+     && [[ "$sam" == *"UserKnownHostsFile ~/.ssh/fleet-known-hosts ~/.ssh/known_hosts"* ]] \
+     && [[ "$sam" == *"ServerAliveInterval 5"* ]] && [[ "$sam" == *"ServerAliveCountMax 3"* ]] && [[ "$sam" != *HostName* ]]; then
+    ok "stanza: the machine's own login, key + certificate (IdentitiesOnly), its host key name, keepalive — and no address"
+  else bad "stanza mac-s: $sam"; fi
+  pod=$(awk '/^Host fleet-pod-a /{f=1;next} /^Host /{f=0} f' "$SNIP")
+  if [[ "$pod" == *"HostKeyAlias fleet-pod-a-pod"* ]] && [[ "$pod" == *"User u1"* ]] && [[ "$pod" != *svc.cluster.local* ]] \
+     && grep -qx "fleet-mac-s $KS" "$KH" && grep -qx "fleet-pod-a $KD" "$KH" && grep -qx "fleet-pod-a-pod $KP" "$KH"; then
+    ok "stanza: a pod's own sshd under fleet-<pod>-pod, the door's key under fleet-<pod>; every listed machine pinned when the file is written"
+  else bad "pod stanza / pins: $pod"$'\n'"$(cat "$KH" 2>/dev/null)"; fi
+  before=$(ino "$SNIP")
+  "$BIN/fleet" connect mac-a --retest --print >/dev/null 2>&1
+  [ "$(ino "$SNIP")" = "$before" ] && [ "$(cksum < "$HOME/.ssh/config" 2>/dev/null)" = "$cfg_before" ] \
+    && ok "stanzas: the same machines again ⇒ the file is not rewritten; ~/.ssh/config never touched" \
+    || bad "stanzas: rewritten with nothing changed (${before} → $(ino "$SNIP")), or ~/.ssh/config touched"
+
+  # 15c — --stdio: the measured-best route (the second), bytes both ways, and
+  #        nothing but the far side's bytes on stdout
+  head -c 200000 /dev/urandom > "$WORK/in15"; rm -f "$WORK/echo_got"
+  "$BIN/fleet-connect.py" --stdio mac-s < "$WORK/in15" > "$WORK/out15" 2>"$WORK/err15c"; rc=$?
+  { printf 'SSH-2.0-stub\r\n'; cat "$WORK/in15"; } > "$WORK/want15"
+  if [ "$rc" = 0 ] && cmp -s "$WORK/want15" "$WORK/out15" && cmp -s "$WORK/in15" "$WORK/echo_got"; then
+    ok "--stdio: the first route dark ⇒ the measured-best one carries 200 kB each way; stdout is the far side's bytes and nothing else"
+  else bad "--stdio mac-s: rc=$rc out=$(wc -c < "$WORK/out15") want=$(wc -c < "$WORK/want15") got=$(wc -c < "$WORK/echo_got" 2>/dev/null) $(cat "$WORK/err15c")"; fi
+  grep -q "stdio.*mac-s.*tailnet 127.0.0.1:$ECHO_PORT" "$XDG_CACHE_HOME/claude-fleet/shell/logs/connect.log" 2>/dev/null \
+    && ok "--stdio: connect.log says which route carried it" \
+    || bad "--stdio: no stdio line in connect.log: $(tail -3 "$XDG_CACHE_HOME/claude-fleet/shell/logs/connect.log" 2>/dev/null)"
+  # the relay, when it is the one road (a token: the relay's own leg above)
+  echo '{"tailnet_up": false, "relay_ok": true}' > "$WORK/state"
+  FLEET_CONNECT_DRAIN_SECS=0.3 FLEET_HUB_TOKEN=tok-1 "$BIN/fleet-connect.py" --stdio mac-a --hub "$HUB" --retest </dev/null > "$WORK/out15r" 2>"$WORK/err15r"; rc=$?
+  [ "$rc" = 0 ] && printf 'SSH-2.0-fake_relay\r\n' | cmp -s - "$WORK/out15r" \
+    && ok "--stdio: every direct route dark ⇒ the relay, its bytes alone on stdout" \
+    || bad "--stdio relay: rc=$rc out=$(cat "$WORK/out15r") $(cat "$WORK/err15r")"
+
+  # 15d — a pod: through the door's jump, to its own sshd. A fake ssh on PATH
+  #        stands for the door: asleep for its first $SHIM_ASLEEP calls.
+  mkdir -p "$WORK/shim15"
+  cat > "$WORK/shim15/ssh" <<'EOF'
+#!/bin/sh
+case "$1" in -V) echo "OpenSSH_9.9p1, fake" >&2; exit 0 ;; esac
+echo "$*" >> "$SHIM_LOG"
+n=$(($(cat "$SHIM_N" 2>/dev/null || echo 0) + 1)); echo "$n" > "$SHIM_N"
+if [ -n "${SHIM_DENY:-}" ]; then echo "fleet-jump@127.0.0.1: Permission denied (publickey)." >&2; exit 255; fi
+if [ "$n" -le "${SHIM_ASLEEP:-0}" ]; then
+  echo "channel 0: open failed: connect failed: Connection refused" >&2; echo "stdio forwarding failed" >&2; exit 255
+fi
+printf 'SSH-2.0-pod\r\n'
+exec cat
+EOF
+  chmod +x "$WORK/shim15/ssh"
+  export SHIM_LOG="$WORK/shim15/log" SHIM_N="$WORK/shim15/n"
+  pod15() {
+    rm -f "$SHIM_LOG" "$SHIM_N"
+    printf 'x\n' | PATH="$WORK/shim15:$PATH" FLEET_CONNECT_WAKE_POLL=0.1 "$BIN/fleet-connect.py" --stdio pod-a --retest > "$WORK/out15d" 2>"$WORK/err15d"
+  }
+  state15 online
+  pod15; rc=$?
+  argv=$(tail -1 "$SHIM_LOG" 2>/dev/null)
+  if [ "$rc" = 0 ] && printf 'SSH-2.0-pod\r\nx\n' | cmp -s - "$WORK/out15d" && [ "$(cat "$SHIM_N")" = 1 ] \
+     && [[ "$argv" == *"-p $SSHD_PORT -W u-pod01.fleet-workers.svc.cluster.local:22 -l fleet-jump 127.0.0.1" ]] \
+     && [[ "$argv" == *"HostKeyAlias=fleet-pod-a "* ]] && [[ "$argv" == *"-i $HOME/.ssh/fleet-cert -o IdentitiesOnly=yes"* ]] \
+     && [[ "$argv" == *"BatchMode=yes"* ]] && ! grep -q '休眠' "$WORK/err15d"; then
+    ok "--stdio pod: the door's road — ssh -W to the pod's own sshd as the jump account, the device key alone, the door's key under fleet-<pod>"
+  else bad "--stdio pod: rc=$rc n=$(cat "$SHIM_N" 2>/dev/null) argv=$argv out=$(cat "$WORK/out15d") $(cat "$WORK/err15d")"; fi
+  state15 asleep
+  SHIM_ASLEEP=2 pod15; rc=$?
+  if [ "$rc" = 0 ] && printf 'SSH-2.0-pod\r\nx\n' | cmp -s - "$WORK/out15d" && [ "$(cat "$SHIM_N")" = 4 ] \
+     && [ "$(grep -c 'pod-a 在休眠，正在唤醒' "$WORK/err15d")" = 1 ]; then
+    ok "--stdio pod asleep: knocked at through the door until its sshd answers (2 refusals), said once on stderr, then carried"
+  else bad "--stdio pod asleep: rc=$rc n=$(cat "$SHIM_N" 2>/dev/null) out=$(cat "$WORK/out15d") $(cat "$WORK/err15d")"; fi
+  SHIM_ASLEEP=99 FLEET_CONNECT_WAKE_SECS=0.5 pod15; rc=$?
+  [ "$rc" = 1 ] && [ ! -s "$WORK/out15d" ] && grep -q 'pod-a 还没醒过来' "$WORK/err15d" \
+    && ok "--stdio pod asleep past FLEET_CONNECT_WAKE_SECS: exit 1, said, nothing on stdout" \
+    || bad "--stdio pod never up: rc=$rc out=$(cat "$WORK/out15d") $(cat "$WORK/err15d")"
+  SHIM_DENY=1 pod15; rc=$?
+  [ "$rc" = 1 ] && [ "$(cat "$SHIM_N")" = 1 ] && grep -q '门进不去.*Permission denied' "$WORK/err15d" && ! grep -q '休眠' "$WORK/err15d" \
+    && ok "--stdio pod: the door refusing this key is no sleep — said and left at once, no retry" \
+    || bad "--stdio pod door refuses: rc=$rc n=$(cat "$SHIM_N" 2>/dev/null) $(cat "$WORK/err15d")"
+  unset SHIM_LOG SHIM_N
+
+  # 15e — the real ssh reads the file: the stanza answers for fleet-<alias> and
+  #        the bare alias; a route's own name is still the hub's block
+  state15 online
+  if command -v ssh >/dev/null 2>&1; then
+    g=$(ssh -G -F "$SNIP" fleet-mac-s 2>"$WORK/err15e"); gb=$(ssh -G -F "$SNIP" mac-s 2>>"$WORK/err15e")
+    ga=$(ssh -G -F "$SNIP" mac-a 2>>"$WORK/err15e"); gr=$(ssh -G -F "$SNIP" fleet-mac-a-public 2>>"$WORK/err15e")
+    conf() { awk -v k="$2" '$1 == k { $1 = ""; sub(/^ /, ""); print; exit }' <<<"$1"; }
+    if [[ "$(conf "$g" proxycommand)" == *"fleet-connect.py --stdio mac-s" ]] && [ "$(conf "$g" hostname)" = fleet-mac-s ] \
+       && [ "$(conf "$g" user)" = sam ] && [ "$(conf "$g" hostkeyalias)" = fleet-mac-s ] && [ "$(conf "$g" identitiesonly)" = yes ] \
+       && [ "$(conf "$g" serveraliveinterval)" = 5 ] && [ "$(conf "$g" serveralivecountmax)" = 3 ] \
+       && [[ "$(conf "$gb" proxycommand)" == *"fleet-connect.py --stdio mac-s" ]] \
+       && [[ "$(conf "$ga" proxycommand)" == *"fleet-connect.py --stdio mac-a" ]] && [ "$(conf "$ga" hostname)" = mac-a ]; then
+      ok "ssh -G: fleet-<alias> and the bare alias are the stanza (ProxyCommand --stdio, no address) — never the hub's first route"
+    else bad "ssh -G fleet-mac-s: $(grep -i 'proxycommand\|^hostname\|^user \|hostkeyalias\|serveralive\|identitiesonly' <<<"$g") | mac-a: $(grep -i 'proxycommand\|^hostname' <<<"$ga") $(cat "$WORK/err15e")"; fi
+    [ "$(conf "$gr" hostname)" = 127.0.0.1 ] && [ "$(conf "$gr" port)" = "$DEAD_PORT" ] && ! grep -qi '^proxycommand' <<<"$gr" \
+      && ok "ssh -G: a route by its own name (fleet-<alias>-<route>) is still the hub's block, beside the stanza" \
+      || bad "ssh -G fleet-mac-a-public: $(grep -i 'proxycommand\|^hostname\|^port' <<<"$gr")"
+    if grep -q 'SetEnv LC_FLEET_ENTRY=shell' "$SNIP"; then
+      [ "$(conf "$g" setenv)" = "LC_FLEET_ENTRY=shell" ] && ok "ssh -G: stock ssh asks the entry for a shell (SetEnv LC_FLEET_ENTRY=shell — this ssh knows the keyword)" \
+        || bad "ssh -G setenv: $(grep -i setenv <<<"$g")"
+      # `fleet connect` on the relay road hands ssh the bare alias — the stanza's name
+      echo '{"tailnet_up": false, "relay_ok": true}' > "$WORK/state"
+      o=$(FLEET_HUB_TOKEN=tok-1 "$BIN/fleet" connect mac-a --hub "$HUB" --retest --print 2>/dev/null)
+      echo '{"tailnet_up": true, "relay_ok": true}' > "$WORK/state"
+      o2=$(FLEET_HUB_TOKEN=tok-1 "$BIN/fleet" connect mac-a --hub "$HUB" --retest --print 2>/dev/null)
+      [[ "$o" == *"--proxy mini"*" -o SetEnv=LC_FLEET_ENTRY=view mac-a" ]] && [[ "$o2" != *SetEnv* ]] \
+        && ok "fleet connect on the relay road (the bare alias) still opens what it did: the stanza's shell request is not its own" \
+        || bad "relay road SetEnv: relay=$o direct=$o2"
+    else
+      echo "skip SetEnv legs: this ssh does not know SetEnv (no line written)"
+    fi
+  else
+    echo "skip ssh -G legs: no ssh"
+  fi
+
+  # 15f — the hub silent: the file's own stanzas and route blocks still say
+  #        who the machines are (login, routes) — `fleet connect` and --stdio
+  rm -f "$XDG_CACHE_HOME/claude-fleet/connect.json"
+  state15 online ', "down": true'
+  o=$("$BIN/fleet" connect mac-a --retest --print 2>"$WORK/err15f"); rc=$?
+  [ "$rc" = 0 ] && [[ "$o" == *" -l alice "*"-p $SSHD_PORT 127.0.0.1" ]] && grep -q 'fleet-ssh-config' "$WORK/err15f" \
+    && ok "hub down: the file with stanzas parses back into machines, logins and routes" \
+    || bad "hub down with stanzas: rc=$rc out=$o $(cat "$WORK/err15f")"
+  "$BIN/fleet-connect.py" --stdio mac-a </dev/null > "$WORK/out15f" 2>"$WORK/err15f2"; rc=$?
+  [ "$rc" = 0 ] && printf 'SSH-2.0-fake_sshd\r\n' | cmp -s - "$WORK/out15f" \
+    && ok "--stdio, hub down: the file's routes, the certificate in hand — still nothing but the stream on stdout" \
+    || bad "--stdio hub down: rc=$rc out=$(cat "$WORK/out15f") $(cat "$WORK/err15f2")"
+
+  # 15g — a certificate that is over and cannot be renewed: one line, exit 1
+  cp "$HOME/.ssh/fleet-cert-cert.pub" "$WORK/cert15.keep"
+  ssh-keygen -q -s "$WORK/ca" -I gh:alice -n alice -V -2h:-1h "$HOME/.ssh/fleet-cert.pub" >/dev/null 2>&1
+  "$BIN/fleet-connect.py" --stdio mac-a </dev/null > "$WORK/out15g" 2>"$WORK/err15g"; rc=$?
+  if [ "$rc" = 1 ] && [ ! -s "$WORK/out15g" ] && [ "$(wc -l < "$WORK/err15g" | tr -d ' ')" = 1 ] && grep -q '^fleet connect: 证书续期失败' "$WORK/err15g"; then
+    ok "--stdio: the certificate is over and the renewal fails ⇒ ONE line on stderr, exit 1, nothing on stdout"
+  else bad "--stdio renew failure: rc=$rc out=$(cat "$WORK/out15g") err=$(cat "$WORK/err15g")"; fi
+  # …but on a hub node (the file carries the machine-to-machine section) ssh asks
+  # for its own five-minute certificate: the person's being over stops nothing
+  cp "$SNIP" "$WORK/snip15.keep"
+  printf '\n# >>> machine-to-machine (claude-fleet#1719) >>>\n# <<< machine-to-machine <<<\n' >> "$SNIP"
+  "$BIN/fleet-connect.py" --stdio mac-a </dev/null > "$WORK/out15g" 2>"$WORK/err15g"; rc=$?
+  [ "$rc" = 0 ] && printf 'SSH-2.0-fake_sshd\r\n' | cmp -s - "$WORK/out15g" \
+    && ok "--stdio on a hub node: the person's certificate over is no stop — the machine-to-machine certificate is ssh's own to ask for" \
+    || bad "--stdio, peer section: rc=$rc out=$(cat "$WORK/out15g") err=$(cat "$WORK/err15g")"
+  cp "$WORK/snip15.keep" "$SNIP"
+  cp "$WORK/cert15.keep" "$HOME/.ssh/fleet-cert-cert.pub"
+
+  # 15h — `fleet ssh-config`: the stanzas for a config kept by hand
+  state15 online
+  o=$("$BIN/fleet" ssh-config mac-s 2>"$WORK/err15h"); rc=$?
+  if [ "$rc" = 0 ] && [ "$(grep -c '^Host ' <<<"$o")" = 1 ] && grep -qx 'Host fleet-mac-s mac-s' <<<"$o" \
+     && grep -q -- '--stdio mac-s$' <<<"$o" && grep -q '^Match originalhost .*renew --quiet --on-use ssh' <<<"$o" \
+     && [ "$(wc -l < "$WORK/err15h" | tr -d ' ')" = 1 ] && grep -q 'fleet login' "$WORK/err15h"; then
+    ok "fleet ssh-config <machine>: its stanza and the renewal Match on stdout, one line on stderr naming the prerequisite (fleet login)"
+  else bad "fleet ssh-config mac-s: rc=$rc $o"$'\n'"$(cat "$WORK/err15h")"; fi
+  [ "$("$BIN/fleet" ssh-config 2>/dev/null | grep -c '^Host fleet-')" = 3 ] && ok "fleet ssh-config: every machine" \
+    || bad "fleet ssh-config (all): $("$BIN/fleet" ssh-config 2>&1)"
+  "$BIN/fleet" ssh-config nosuch >/dev/null 2>"$WORK/err15h2"; rc=$?
+  [ "$rc" = 1 ] && grep -q 'nosuch' "$WORK/err15h2" && ok "fleet ssh-config <unknown>: exit 1, named" || bad "fleet ssh-config nosuch: rc=$rc $(cat "$WORK/err15h2")"
+  echo '{"tailnet_up": true}' > "$WORK/state"
+else
+  echo "skip stock-ssh legs: no ssh-keygen"
+fi
 
 [ "$fail" = 0 ] && echo "PASS fleet-connect-route-selftest" || echo "FAIL fleet-connect-route-selftest"
 exit "$fail"

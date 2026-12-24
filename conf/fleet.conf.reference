@@ -283,6 +283,22 @@ FLEET_PROTECTED_RE="^(master|main|develop|test)$"
 # ~/.claude/settings.fleet-override.json). GLOBAL.
 # @label=Keep ← opening the agents view @group=janitor @tier=internal @scope=global @edit=bool
 #FLEET_KEEP_AGENTS_KEY=0
+# Claude Code's background sessions on the shared subscriptions (task KEA0, part 2).
+# At a managed login's shell `claude` already runs on the pool (shell/fleet-pool.zsh
+# → bin/fleet-pool-run.sh), but `claude --bg` / `claude agents` are hosted by a
+# background service Claude Code starts from its own binary, which never sees that
+# pass — «Not logged in». 1 = the login's install pass (fleet-install-apply.sh, conf
+# step; now: `--conf-only`) writes env.CLAUDE_CODE_PROCESS_WRAPPER into the login's
+# ~/.claude/settings.json, naming bin/fleet-pool-launch.sh through ~/.claude/fleet:
+# Claude Code ≥ 2.1.208 then starts each of those processes through it, and each
+# mints a session pass of its own from the login's credential proxy. Only on a
+# login the node daemon manages; never over a value the person set; taken out
+# again at 0, with ~/.fleet-pool-off, or when the login is released. A background
+# service already running keeps its old start until `claude daemon stop --any`.
+# 0 (the default) = nothing is written. docs/dev/CLIENT.md «Claude Code's
+# background sessions at a managed login's shell». GLOBAL.
+# @label=Shared pool for Claude Code's background sessions @group=accounts @tier=advanced @scope=global @edit=bool
+#FLEET_POOL_LAUNCH=0
 
 # --- Orphan-process reap for KEPT worktrees (issue #469) ------------------------
 # ON by default, GLOBALLY. #151 already reaps a worktree's detached processes when

@@ -13,8 +13,14 @@
 #   1. `fleet-cred-proxy.sh ensure` — the local proxy, on 127.0.0.1
 #   1b. no node token yet on a logged-in computer: `fleet-node.sh ensure` takes
 #      it by the device key (登录即登记, issue #2212) — no scan
-#   2. a worker assertion for this session, signed with this computer's node
-#      token hash (node.env, read inside python, never exported — #1491) and
+#   2. a worker assertion for this session (bin/fleet-run-assert.py — the one
+#      a person's own `claude` at a managed login's shell asks too,
+#      bin/fleet-pool-run.sh), signed with this computer's node
+#      token hash (node.env, read inside python, never exported — #1491; on a
+#      login whose credentials are separated, credsep.json, node.env is the
+#      store's and not its to read: the proxy that holds the token hands over
+#      the hash alone, `fleet-cred-proxy.sh node-hash`, to that same python —
+#      as fleet-mcp.py's node_token_hash takes it) and
 #      naming the computer's client fleet (uuid5(NAMESPACE_URL,
 #      "fleet-client:"+hash), the hub's fleetid.ClientFleetID)
 #   3. `fleet-session-cred.sh mint` — on an untrusted computer (the default) an
@@ -53,34 +59,7 @@ FLEET_CONF_DIR="$CONF" bash "$BIN/fleet-node.sh" ensure >/dev/null 2>&1
 
 # The assertion: this session, in this computer's client fleet. Five minutes is
 # enough — the hub reads it once, at the pass's issue.
-a=$(FSC_CONF="$CONF" python3 -I - <<'PY'
-import base64, hashlib, hmac, json, os, socket, sys, time, uuid
-ne = {}
-try:
-    for line in open(os.path.join(os.environ["FSC_CONF"], "node.env")):
-        line = line.strip()
-        if line.startswith("export "):
-            line = line[7:]
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            ne[k.strip()] = v.strip().strip('"').strip("'")
-except OSError:
-    pass
-tok = ne.get("CCQUOTA_TOKEN", "")
-if not tok:
-    sys.exit("fleet run: this computer has no node token (node.env) — run `fleet login` (or `fleet node join`) first")
-h = hashlib.sha256(tok.encode()).hexdigest()
-fleet = str(uuid.uuid5(uuid.NAMESPACE_URL, "fleet-client:" + h))
-fid = str(uuid.uuid4())
-now = int(time.time())
-b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
-body = {"v": 1, "worker_id": fleet + "/" + fid, "fleet_uuid": fleet, "fid": fid, "key": "",
-        "repo": "", "issue": "", "origin": "", "node": socket.gethostname().split(".", 1)[0],
-        "iat": now, "exp": now + 300}
-head = "fwa1." + b64(json.dumps(body, sort_keys=True, separators=(",", ":")).encode())
-print(head + "." + b64(hmac.new(h.encode(), head.encode(), hashlib.sha256).digest()))
-PY
-) || exit 1
+a=$(python3 -I "$BIN/fleet-run-assert.py" --conf "$CONF") || exit 1
 
 sid="c-$$-$(date +%s)"
 export FLEET_SESSION_WRAP=$$

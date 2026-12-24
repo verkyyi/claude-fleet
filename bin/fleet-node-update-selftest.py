@@ -45,6 +45,12 @@ the way `ccquota release fetch --artifacts` lays one out (C7). Nothing touches
      it at <current>/bin/ccquota, it is kickstarted on the switch and the
      rollback (once a release), a tenant's record is untouched; the doctor's
      `admin-agent` row WARNs on an own older binary, never FAILs
+  T2 signing from the launchd daemon on macOS 26 (codesign finds the identity
+     only through the SYSTEM keychain search list there): a first «no identity
+     found» as root is tried once more with the keychain on that list, and the
+     list is put back byte for byte — on success, on any other failure, with
+     two signers at once; an entry that was there before stays, an unreadable
+     or empty list is never written, and not root never touches it
   O  a stale fail (issue #2906): a torn read a later signed fetch outlived is
      no FAIL and rolls nothing back; a current one is a WARN; a rolled-back
      release is retried once its cause is gone, else after a doubling wait
@@ -2342,6 +2348,264 @@ class T_Codesign(Sandbox):
                                  os.path.join(self.root, "current", "bin", "ccquota")).returncode, 0)
 
 
+# `security` as the module calls it: `-i` (a command on stdin — the unlock) and
+# list-keychains, one file a domain. Every list-keychains call is logged; a write
+# is a line starting W.
+FAKE_SECURITY = r"""#!/bin/sh
+[ "$1" = -i ] && { cat >/dev/null; exit 0; }
+[ "$1" = list-keychains ] && [ "$2" = -d ] || exit 0
+f="$FAKE_KC/$3.list"
+if [ "${4:-}" = -s ]; then
+  echo "W $*" >> "$FAKE_KC/calls"
+  [ "$3" = system ] && [ -e "$FAKE_KC/system.readonly" ] && { echo "security: write permissions error" >&2; exit 1; }
+  d=$3
+  shift 4
+  : > "$f.new"
+  for k; do
+    # system.respell: the list reads back with our entry spelled another way
+    case "$d:$k" in system:*/identity.keychain-db) [ -e "$FAKE_KC/system.respell" ] && k="/private$k" ;; esac
+    printf '    "%s"\n' "$k" >> "$f.new"
+  done
+  mv "$f.new" "$f"
+else
+  echo "R $*" >> "$FAKE_KC/calls"
+  [ "$3" = system ] && [ -e "$FAKE_KC/system.unreadable" ] && { echo "security: unreadable" >&2; exit 1; }
+  cat "$f" 2>/dev/null
+fi
+exit 0
+"""
+
+# codesign in a launchd system daemon on macOS 26: it finds the identity only in
+# a keychain on the SYSTEM search list (FAKE_CS_FINDS=user: an interactive root
+# shell, the user list is enough), and needs it there for the whole call.
+# FAKE_CS_BROKEN=first|found: fail for another reason — at once / once found.
+FAKE_CODESIGN_DAEMON = r"""#!/bin/sh
+for a; do :; done
+kc=; prev=
+for x; do [ "$prev" = --keychain ] && kc=$x; prev=$x; done
+listed() { grep -q "^    \"\(/private\)\{0,1\}$kc\"\$" "$FAKE_KC/${FAKE_CS_FINDS:-system}.list" 2>/dev/null; }
+case "$*" in
+  *--force*)
+    echo sign >> "$FAKE_KC/signs"
+    [ "${FAKE_CS_BROKEN:-}" = first ] && { echo "$a: errSecInternalComponent" >&2; exit 1; }
+    listed || { echo "ffff: no identity found" >&2; exit 1; }
+    [ "${FAKE_CS_BROKEN:-}" = found ] && { echo "$a: errSecInternalComponent" >&2; exit 1; }
+    sleep "${FAKE_CS_SLOW:-0}"
+    listed || { echo "ffff: no identity found" >&2; exit 1; }
+    printf 'SIGNED\n' >> "$a" ;;
+  *--verify*) tail -1 "$a" | grep -q '^SIGNED$' ;;
+esac
+"""
+
+
+class T2_CodesignDaemon(Sandbox):
+    """The updater is a launchd SYSTEM daemon (root, no HOME, no user session).
+    On macOS 26 codesign there consults the system-domain keychain search list
+    only: the user-domain entry sign() adds (#3703) is not seen, every stage
+    ended `codesign: <sha1>: no identity found` and the machine never left the
+    release it was installed with. sign() tries as before and, on that answer
+    as root, once more with the keychain on the system list — which it puts
+    back exactly. Stub security / codesign through the module's seams, so the
+    case runs on every platform."""
+
+    SYSTEM = ["/Library/Keychains/System.keychain", "/Library/Keychains/Other One.keychain"]
+    USER = ["/Users/alice/Library/Keychains/login.keychain-db"]
+
+    def setUp(self):
+        Sandbox.setUp(self)
+        tools = os.path.join(self.d, "cs")
+        self.kcd = os.path.join(self.d, "kc")
+        idd = os.path.join(self.d, "db", "codesign")
+        for x in (tools, self.kcd, idd):
+            os.makedirs(x)
+        for n, body in (("codesign", FAKE_CODESIGN_DAEMON), ("security", FAKE_SECURITY),
+                        ("openssl", "#!/bin/sh\nexit 0\n")):
+            wx(os.path.join(tools, n), body)
+        for n, b in (("identity.json", json.dumps({"sha1": "f" * 40, "cn": "fleet test"})),
+                     ("identity.keychain-db", "k"), ("keychain.pass", "p")):
+            with open(os.path.join(idd, n), "w") as f:
+                f.write(b)
+        self.kc = os.path.join(idd, "identity.keychain-db")
+        self.lists(self.SYSTEM, self.USER)
+        self.env.update({
+            "FLEET_NODE_CODESIGN": "1", "FLEET_NODE_CODESIGN_FORCE": "1", "FLEET_NODE_CODESIGN_ROOT": "1",
+            "FLEET_NODE_CODESIGN_CODESIGN": os.path.join(tools, "codesign"),
+            "FLEET_NODE_CODESIGN_SECURITY": os.path.join(tools, "security"),
+            "FLEET_NODE_CODESIGN_OPENSSL": os.path.join(tools, "openssl"),
+            "FAKE_KC": self.kcd,
+        })
+        self.n = 0
+
+    def lists(self, system, user):
+        for dom, ks in (("system", system), ("user", user)):
+            with open(os.path.join(self.kcd, dom + ".list"), "w") as f:
+                f.write("".join('    "%s"\n' % k for k in ks))
+        self.was = {dom: self.raw(dom) for dom in ("system", "user")}
+
+    def raw(self, dom):
+        with open(os.path.join(self.kcd, dom + ".list"), "rb") as f:
+            return f.read()
+
+    def calls(self, kind, dom):
+        try:
+            with open(os.path.join(self.kcd, "calls")) as f:
+                return [l for l in f.read().splitlines() if l.startswith("%s list-keychains -d %s" % (kind, dom))]
+        except IOError:
+            return []
+
+    def signs(self):
+        try:
+            with open(os.path.join(self.kcd, "signs")) as f:
+                return len(f.read().split())
+        except IOError:
+            return 0
+
+    def target(self):
+        self.n += 1
+        t = os.path.join(self.d, "ccquota-%d" % self.n)
+        with open(t, "w") as f:
+            f.write("bytes %d\n" % self.n)
+        return t
+
+    def argv(self, t):
+        return [sys.executable, os.path.join(BIN, "fleet_node_codesign.py"), "sign", t]
+
+    def sign(self, **extra):
+        t = self.target()
+        r = subprocess.run(self.argv(t), env=dict(self.env, **extra), capture_output=True, text=True, timeout=60)
+        with open(t) as f:
+            return r, f.read().endswith("SIGNED\n")
+
+    def unchanged(self, *doms):
+        for dom in doms or ("system", "user"):
+            self.assertEqual(self.raw(dom), self.was[dom], "the %s search list is not as it was" % dom)
+
+    def test_daemon_signs_and_puts_the_system_list_back(self):
+        r, signed = self.sign()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(signed)
+        self.unchanged()
+        w = self.calls("W", "system")
+        self.assertEqual(len(w), 2, w)                      # ours added behind the others, then taken off
+        self.assertTrue(w[0].endswith(" ".join(self.SYSTEM + [self.kc])), w)
+        self.assertEqual(self.signs(), 2)                   # as before first, the system list second
+        self.assertFalse([e for e in os.listdir(self.d) if ".sign-" in e], "a signing copy left")
+
+    def test_root_shell_never_reads_the_system_list(self):
+        # where the user list is enough (an interactive root shell, macOS 27): one try, as before
+        r, signed = self.sign(FAKE_CS_FINDS="user")
+        self.assertEqual((r.returncode, signed), (0, True), r.stdout + r.stderr)
+        self.assertEqual(self.calls("R", "system") + self.calls("W", "system"), [])
+        self.assertEqual(self.signs(), 1)
+        self.unchanged()
+
+    def test_other_failure_still_puts_the_system_list_back(self):
+        r, signed = self.sign(FAKE_CS_BROKEN="found")
+        self.assertEqual((r.returncode, signed), (1, False), r.stdout + r.stderr)
+        self.assertIn("errSecInternalComponent", r.stderr)
+        self.assertEqual(len(self.calls("W", "system")), 2)
+        self.unchanged()
+        # a failure that is not «no identity found» is not a reason to touch it at all
+        os.remove(os.path.join(self.kcd, "calls"))
+        r, signed = self.sign(FAKE_CS_BROKEN="first")
+        self.assertEqual((r.returncode, signed), (1, False), r.stdout + r.stderr)
+        self.assertEqual(self.calls("R", "system") + self.calls("W", "system"), [])
+        self.unchanged()
+
+    def test_entry_there_before_is_left(self):
+        # an operator's own entry (the workaround by hand): found at the first try, never rewritten
+        self.lists(self.SYSTEM[:1] + [self.kc] + self.SYSTEM[1:], self.USER)
+        r, signed = self.sign()
+        self.assertEqual((r.returncode, signed), (0, True), r.stdout + r.stderr)
+        self.assertEqual(self.calls("W", "system"), [])
+        self.unchanged()
+        # there, and codesign still finds nothing: said so, nothing written, the entry stays
+        self.lists([self.kc], self.USER)
+        r, signed = self.sign(FAKE_CS_FINDS="nowhere")
+        self.assertEqual((r.returncode, signed), (1, False), r.stdout + r.stderr)
+        self.assertIn("no identity found", r.stderr)
+        self.assertIn("on the system search list already", r.stderr)
+        self.assertEqual(self.calls("W", "system"), [])
+        self.unchanged()
+
+    def test_entry_spelled_another_way_still_comes_off(self):
+        # the list reads our entry back under another spelling (a /var/… that comes back as /private/var/…)
+        open(os.path.join(self.kcd, "system.respell"), "w").close()
+        r, signed = self.sign()
+        self.assertEqual((r.returncode, signed), (0, True), r.stdout + r.stderr)
+        self.assertEqual(len(self.calls("W", "system")), 2)
+        self.unchanged()
+        # and one there before under another path to the same file is known for ours: not added again
+        self.lists(self.SYSTEM + [os.path.join(os.path.dirname(self.kc), ".", "identity.keychain-db")], self.USER)
+        r, signed = self.sign(FAKE_CS_FINDS="nowhere")
+        self.assertEqual((r.returncode, signed), (1, False), r.stdout + r.stderr)
+        self.assertIn("on the system search list already", r.stderr)
+        self.assertEqual(len(self.calls("W", "system")), 2)
+        self.unchanged()
+
+    def test_unreadable_or_empty_system_list_is_not_written(self):
+        open(os.path.join(self.kcd, "system.unreadable"), "w").close()
+        r, signed = self.sign()
+        self.assertEqual((r.returncode, signed), (1, False), r.stdout + r.stderr)
+        self.assertIn("no identity found", r.stderr)
+        self.assertIn("not readable", r.stderr)
+        self.assertEqual(self.calls("W", "system"), [])
+        self.unchanged()
+        # empty: `-s` with no keychain changes nothing, so it could not be put back
+        os.remove(os.path.join(self.kcd, "system.unreadable"))
+        self.lists([], self.USER)
+        r, signed = self.sign()
+        self.assertEqual((r.returncode, signed), (1, False), r.stdout + r.stderr)
+        self.assertEqual(self.calls("W", "system"), [])
+        self.unchanged()
+
+    def test_unwritable_system_list_says_so(self):
+        open(os.path.join(self.kcd, "system.readonly"), "w").close()
+        r, signed = self.sign()
+        self.assertEqual((r.returncode, signed), (1, False), r.stdout + r.stderr)
+        self.assertIn("no identity found", r.stderr)
+        self.assertIn("write permissions error", r.stderr)
+        self.assertEqual(self.signs(), 1)                   # no second try without the entry
+        self.unchanged()
+
+    def test_not_root_never_touches_the_system_list(self):
+        r, signed = self.sign(FLEET_NODE_CODESIGN_ROOT="0")
+        self.assertEqual((r.returncode, signed), (1, False), r.stdout + r.stderr)
+        self.assertIn("no identity found", r.stderr)
+        self.assertEqual(self.calls("R", "system") + self.calls("W", "system"), [])
+        self.assertEqual(self.signs(), 1)
+        self.unchanged()
+
+    def test_someone_elses_change_meanwhile_is_kept(self):
+        # another program adds its keychain while ours is on the list: only ours comes off
+        slow = os.path.join(self.d, "cs", "codesign-slow")
+        other = "/Library/Keychains/Added Meanwhile.keychain"
+        wx(slow, '#!/bin/sh\ncase "$*" in *--force*) grep -q codesign/identity "$FAKE_KC/system.list" && '
+                 'printf \'    "%s"\\n\' "$FAKE_OTHER" >> "$FAKE_KC/system.list" ;; esac\n'
+                 'exec "$FAKE_REAL" "$@"\n')
+        r, signed = self.sign(FLEET_NODE_CODESIGN_CODESIGN=slow, FAKE_OTHER=other,
+                              FAKE_REAL=self.env["FLEET_NODE_CODESIGN_CODESIGN"])
+        self.assertEqual((r.returncode, signed), (0, True), r.stdout + r.stderr)
+        self.assertEqual(self.raw("system").decode(), "".join('    "%s"\n' % k for k in self.SYSTEM + [other]))
+        self.unchanged("user")
+
+    def test_two_signers_take_turns(self):
+        # the second waits for the first's list to be put back: it neither takes the first's
+        # entry for one that was there before, nor loses it under a codesign still running
+        a, b = self.target(), self.target()
+        ps = [subprocess.Popen(self.argv(t), env=dict(self.env, FAKE_CS_SLOW=slow), stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, universal_newlines=True)
+              for t, slow in ((a, "0.4"), (b, "1.2"))]
+        self.procs += ps
+        outs = [p.communicate(timeout=60) for p in ps]
+        self.assertEqual([p.returncode for p in ps], [0, 0], outs)
+        for t in (a, b):
+            with open(t) as f:
+                self.assertTrue(f.read().endswith("SIGNED\n"), t)
+        self.assertEqual(len(self.calls("W", "system")), 4)  # each added its own and took it off
+        self.unchanged("system")
+
+
 class U_OneLine(Sandbox):
     """issue #4671: one release line — with no target pinned every platform
     follows the hub's /version `stable`; an older hub's client_version_macos is
@@ -2408,6 +2672,8 @@ DRILLS = {
     "--drill-admin-agent-gui": ["Q_AdminAgent.test_converted_gui_agent_is_followed"],
     # codesign-identity-switch (issue #3433): the identity survives a version switch
     "--drill-codesign": ["T_Codesign"],
+    # codesign-daemon-no-identity: signing from the launchd daemon on macOS 26
+    "--drill-codesign-daemon": ["T2_CodesignDaemon"],
     # runtime-gc-admin-tree (issue #3248): moves with the machine, FAILs when gone
     "--drill-admin-tree": ["S_AdminTree"],
     # release-fetch-slow: the updater half
