@@ -23,6 +23,7 @@ key is generated ON the machine into a keychain only root reads, under
                          issue or a comment)
   cert.pem               the certificate (public)
   identity.json          {"sha1", "cn", "identifier", "created"}
+  system-list.lock       held while the keychain is on the system search list (sign)
 
 Every ccquota the updater stages is re-signed with it under the identifier
 com.claude-fleet.ccquota, and the stage is refused unless the result satisfies
@@ -44,6 +45,7 @@ Usage (root, on the machine):
 """
 from __future__ import print_function
 
+import fcntl
 import json
 import os
 import shutil
@@ -59,6 +61,8 @@ SECURITY = "/usr/bin/security"
 OPENSSL = "/usr/bin/openssl"
 DIRNAME = "codesign"
 KEYCHAIN = "identity.keychain-db"
+NO_IDENTITY = "no identity found"   # codesign's words when no keychain it searched holds the identity
+SYSTEM_LIST_WAIT = 300              # seconds for another signer's turn with the system search list
 
 
 class CodesignError(Exception):
@@ -100,6 +104,13 @@ def _sec(args, timeout=120):
 
 def _last(out, err, rc):
     return ((err or out).strip().splitlines() or ["rc %d" % rc])[-1][:200]
+
+
+def _root():
+    """Root — the only one the system keychain search list lets write it.
+    FLEET_NODE_CODESIGN_ROOT=1|0 is the sandbox seam."""
+    v = os.environ.get("FLEET_NODE_CODESIGN_ROOT")
+    return v == "1" if v in ("0", "1") else os.geteuid() == 0
 
 
 class Identity(object):
@@ -220,8 +231,8 @@ class Identity(object):
         os.rename(self.meta + ".tmp", self.meta)
         return info
 
-    def _search_list(self):
-        rc, out, _ = _run([tool("security"), "list-keychains", "-d", "user"], timeout=30)
+    def _search_list(self, domain="user"):
+        rc, out, _ = _run([tool("security"), "list-keychains", "-d", domain], timeout=30)
         return [l.strip().strip('"') for l in out.splitlines() if l.strip()] if rc == 0 else None
 
     def _restore_search_list(self, before):
@@ -260,14 +271,18 @@ class Identity(object):
         before = self._search_list()
         if before is not None and self.keychain not in before:
             _run([tool("security"), "list-keychains", "-d", "user", "-s"] + before + [self.keychain], timeout=30)
+        argv = [tool("codesign"), "--force", "--sign", info["sha1"], "--keychain", self.keychain,
+                "--identifier", info.get("identifier") or IDENTIFIER, "--timestamp=none", tmp]
+        why = ""
         try:
             try:
-                rc, out, err = _run([tool("codesign"), "--force", "--sign", info["sha1"], "--keychain", self.keychain,
-                                     "--identifier", info.get("identifier") or IDENTIFIER, "--timestamp=none", tmp])
+                rc, out, err = _run(argv)
+                if rc != 0 and NO_IDENTITY in out + err and _root():
+                    rc, out, err, why = self._sign_on_system_list(argv, rc, out, err)
             finally:
                 self._restore_search_list(before)
             if rc != 0:
-                raise CodesignError("codesign: %s" % _last(out, err, rc))
+                raise CodesignError("codesign: %s%s" % (_last(out, err, rc), why))
             ok, why = self.satisfies(tmp, info)
             if not ok:
                 raise CodesignError("signed, but it does not satisfy %s: %s" % (self.requirement(info), why))
@@ -277,6 +292,87 @@ class Identity(object):
             if os.path.exists(tmp):
                 os.remove(tmp)
         return info
+
+    def _sign_on_system_list(self, argv, rc, out, err):
+        """codesign again with our keychain on the SYSTEM search list.
+
+        The updater is a launchd system daemon: root, no HOME, no user session.
+        There macOS 26's codesign consults the system-domain list only, so the
+        user-domain entry sign() adds is not seen and every stage ended «no
+        identity found» — the machine never left the release it was installed
+        with. (A root shell reads the user list too, which is why #3703 was enough
+        there; macOS 27 is not affected.)
+
+        The system list is the whole machine's, every user's and every daemon's,
+        so it is the SECOND try, never the first: only after codesign said «no
+        identity found», only as root, for the one call, and put back as it was.
+        A machine the first try signs on never has its system list read or
+        written. One signer at a time (system-list.lock): two would otherwise take
+        each other's entry for one that was there before, or take it off under a
+        codesign still running. Left alone, and no second try, when the list
+        cannot be read, is empty (`-s` with nothing changes nothing — it could not
+        be put back) or already carries the keychain (an operator's own entry
+        stays theirs). -> (rc, out, err, why-nothing-more-was-tried)."""
+        try:
+            lock = os.open(os.path.join(self.dir, "system-list.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as e:
+            return rc, out, err, " (system keychain search list not tried: %s)" % e
+        try:
+            end = time.time() + SYSTEM_LIST_WAIT
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except (IOError, OSError):
+                    if time.time() >= end:
+                        return rc, out, err, " (system keychain search list not tried: another signer holds it)"
+                    time.sleep(0.2)
+            before = self._search_list("system")
+            if before is None:
+                return rc, out, err, " (system keychain search list not readable — not changed)"
+            if not before:
+                return rc, out, err, " (system keychain search list empty — not changed)"
+            if any(self._mine(k) for k in before):
+                return rc, out, err, " (the keychain is on the system search list already)"
+            ours = set()
+            try:
+                wrc, wout, werr = _run([tool("security"), "list-keychains", "-d", "system", "-s"] + before
+                                       + [self.keychain], timeout=30)
+                if wrc != 0:
+                    return rc, out, err, " (system keychain search list not written: %s)" % _last(wout, werr, wrc)
+                # how the list spells the entry just added (the one behind the others), to know it again
+                after = self._search_list("system") or []
+                if len(after) == len(before) + 1 and after[:len(before)] == before:
+                    ours.add(after[-1])
+                return _run(argv) + ("",)
+            finally:
+                self._off_system_list(before, ours)
+        finally:
+            os.close(lock)
+
+    def _mine(self, entry):
+        """A search-list entry that is our keychain, however the path is spelled
+        (a /var/db/… may read back as /private/var/db/…)."""
+        return os.path.realpath(entry) == os.path.realpath(self.keychain)
+
+    def _off_system_list(self, before, ours=()):
+        """Take our keychain off the system search list again. What is written back
+        is the list as it reads now without our entry (<ours>: as the list spelled
+        it right after it was added) — the list from before, unless someone else
+        changed it meanwhile, and then their change is kept. A list that cannot be
+        read now gets the one from before: ours was written."""
+        def rest(now_):
+            return [k for k in now_ if not (k in ours or self._mine(k))]
+        for _ in range(2):
+            now_ = self._search_list("system")
+            if now_ is not None and len(rest(now_)) == len(now_):
+                return
+            _run([tool("security"), "list-keychains", "-d", "system", "-s"]
+                 + (before if now_ is None else rest(now_) or before), timeout=30)
+        now_ = self._search_list("system")
+        if now_ is not None and len(rest(now_)) != len(now_):
+            sys.stderr.write("fleet_node_codesign: %s is still on the system keychain search list — take it off: "
+                             "security list-keychains -d system -s <the other entries>\n" % self.keychain)
 
     def designated(self, path):
         """The designated requirement <path> carries (what TCC records), or ''."""
