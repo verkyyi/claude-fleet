@@ -577,7 +577,12 @@ def configured_process(pid, config, argv_reader, exe_reader, env_reader=None, pa
     # that points at a different executable.
     framework_python = (re.fullmatch(r'python(?:\d+(?:\.\d+)*)?', command) is not None
                         and executable.parts[-4:] == ('Python.app', 'Contents', 'MacOS', 'Python'))
-    if (not os.path.isabs(command) and (executable.name == Path(command).name or framework_python)
+    # `python3` is a link to python3.<minor>, the name the kernel reports.
+    versioned_python = (re.fullmatch(r'python(?:\d+)?', command) is not None
+                        and re.fullmatch(re.escape(command) + (r'\.\d+' if command[-1].isdigit() else r'\d+(?:\.\d+)?'),
+                                         executable.name) is not None)
+    if (not os.path.isabs(command)
+            and (executable.name == Path(command).name or framework_python or versioned_python)
             and argv[1:] == args):
         return True
     if not os.path.isabs(command) and launched_bare(command, args, argv, executable):
@@ -687,7 +692,7 @@ def package_child(pid, config, argv_reader, exe_reader):
     return False
 
 
-def managed_wrapper_configs(config):
+def managed_wrapper_configs(config, pid=None, wrapper_env=None):
     """Known final services of the shipped GitHub/fetch wrappers (T965).
 
     This identifies a resident service for the non-strict busy question only;
@@ -695,30 +700,49 @@ def managed_wrapper_configs(config):
     Match the complete default invocation, then still verify the actual kernel
     executable, exact arguments and package entrypoint. Never execute the shell
     or read its credential. Custom wrappers/arguments remain unknown.
+
+    One entry per `exec` branch of bin/mcp-github.sh / bin/mcp-fetch.sh: a branch
+    missing here reads its idle server as background work, and a finished
+    scheduled Codex run then sits to its idle limit (2026-12-24, #6072's
+    installed copy). fleet-codex-busy-selftest.py WrapperBranches runs every
+    branch and reds on an `exec` line it does not know.
+
+    wrapper_env (fleet_agent_argv.process_env) reads the one variable that names
+    a program, $GITHUB_MCP_SERVER, from the service itself.
     """
     if config.get('command') != 'bash':
         return []
+    installed = str(Path.home() / '.local/share/mcp-npm/node_modules/.bin/mcp-server-github')
     for wrapper, services in (
         ('github', [('github-mcp-server', ['stdio']),
+                    (installed, []),
                     ('npx', ['-y', '@modelcontextprotocol/server-github'])]),
         # mcp-fetch.sh's own order: the installed command first (a uv tool's
-        # shim — a person's pod has it), then uvx, then python3 -m
+        # shim — a person's pod has it; `pipx run` execs the same script in its
+        # own venv), then uvx, then python3 -m
         ('fetch', [('mcp-server-fetch', []),
                    ('uvx', ['mcp-server-fetch']),
                    ('python3', ['-m', 'mcp_server_fetch'])]),
     ):
         if config.get('args') == ['-lc', 'exec "$HOME/.claude/fleet/bin/mcp-%s.sh"' % wrapper]:
+            if wrapper == 'github' and wrapper_env is not None:
+                try:
+                    explicit = wrapper_env(pid, {'GITHUB_MCP_SERVER'})['values'].get('GITHUB_MCP_SERVER')
+                except (OSError, ValueError):
+                    explicit = None  # unreadable: the other branches still answer
+                if explicit and os.path.isabs(explicit):
+                    services = [(explicit, ['stdio'])] + services
             return [dict(command=command, args=args) for command, args in services]
     return []
 
 
 def matched_services(pid, configured, rows, argv_reader, exe_reader, env_reader=None,
-                     managed_wrappers=False):
+                     managed_wrappers=False, wrapper_env=None):
     matches = []
     for name, conf in configured.items():
         if not conf.get('enabled', True):
             continue
-        candidates = [conf] + (managed_wrapper_configs(conf) if managed_wrappers else [])
+        candidates = [conf] + (managed_wrapper_configs(conf, pid, wrapper_env) if managed_wrappers else [])
         for candidate in candidates:
             if (configured_process(pid, candidate, argv_reader, exe_reader, env_reader,
                                    rows.get(pid, (None,))[0])
@@ -783,11 +807,11 @@ def contract_hint(source, approved, name, conf=None):
 
 
 def classify(source, inventory, rows, server_pid, argv_reader, exe_reader, strict=True, env_reader=None,
-             remounted=frozenset(), settled=False):
+             remounted=frozenset(), settled=False, wrapper_env=None):
     while True:
         try:
             return _classify(source, inventory, rows, server_pid, argv_reader, exe_reader,
-                             strict, env_reader, remounted, settled)
+                             strict, env_reader, remounted, settled, wrapper_env)
         except OSError:
             # argv/executable/environment may disappear after the ps snapshot,
             # including a package entrypoint below an MCP launcher. Retry only
@@ -801,7 +825,7 @@ def classify(source, inventory, rows, server_pid, argv_reader, exe_reader, stric
 
 
 def _classify(source, inventory, rows, server_pid, argv_reader, exe_reader, strict=True, env_reader=None,
-             remounted=frozenset(), settled=False):
+             remounted=frozenset(), settled=False, wrapper_env=None):
     # strict=False answers a narrower question (issue #864): not "may this worker
     # hibernate?" but "is this configured MCP service, or something the agent is
     # still running?". An uncontracted, unready or job-owning service is still an
@@ -830,7 +854,8 @@ def _classify(source, inventory, rows, server_pid, argv_reader, exe_reader, stri
         if parent != server_pid:
             continue
         matches = matched_services(pid, configured, rows, argv_reader, exe_reader, env_reader,
-                                   managed_wrappers=not strict and source.get('agent') == 'codex')
+                                   managed_wrappers=not strict and source.get('agent') == 'codex',
+                                   wrapper_env=wrapper_env)
         if len(matches) != 1:
             continue
         name, conf = matches[0]

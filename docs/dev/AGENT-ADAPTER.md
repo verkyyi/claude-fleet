@@ -117,6 +117,7 @@ Codex 留着不收时先区分「回报过 merged」与「现在已空闲」：�
 给出的 PID；它们可能是常驻 MCP，而不是工具任务。默认 GitHub/fetch 用 `bash -lc` 启动包装器，
 包装器 exec 后进程树只剩 npm/uv/Python（T965）；普通 `bash -c exec` 的展开证明不能识别它们。
 非严格忙闲检查对这两个完整默认配置核对已知服务的实际 executable、参数和包入口；
+`managed_wrapper_configs`（`bin/fleet_agent_mcp.py`）里包装器的每条 `exec` 路各占一项，给包装器加一条路就要在那里加一项；
 服务须 ready，入口下面的任务、浏览器仍算忙。自定义包装器、额外参数、未知状态继续保留；
 严格停放/交接的重启证明不因此放宽。`codex-mcp-busy` 演练覆盖默认包装器与真实任务后代。
 

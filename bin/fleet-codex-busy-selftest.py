@@ -75,6 +75,212 @@ class McpStatusCache(unittest.TestCase):
         path = self.mcp['status_cache_path']('k|1')
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+
+class WrapperBranches(unittest.TestCase):
+    """Every `exec` branch of the shipped MCP wrappers, run for real: the process
+    left behind is the configured service, never the agent's work. A branch the
+    busy reader did not know (#6072's installed copy) held each finished Codex
+    schedule on a node to its idle limit (2026-12-24).
+
+    The runtimes are copies of bash under the runtimes' names, so the kernel sees
+    the real argv and executable shapes with no node / uv / network needed.
+    """
+    # exec line in the wrapper -> the cases that take it
+    BRANCHES = {
+        'github': {'exec "$GITHUB_MCP_SERVER" stdio "$@"': ['explicit', 'explicit_node'],
+                   'exec github-mcp-server stdio "$@"': ['official'],
+                   'exec "$installed" "$@"': ['npm_installed'],
+                   'exec npx -y @modelcontextprotocol/server-github "$@"': ['npx']},
+        'fetch': {'exec "$bin" "$@"': ['on_path', 'uv_tool', 'uv_installs'],
+                  'exec uvx mcp-server-fetch "$@"': ['uvx'],
+                  'exec pipx run mcp-server-fetch "$@"': ['pipx'],
+                  'exec python3 -m mcp_server_fetch "$@"': ['python_module']},
+    }
+    SERVE = 'echo "ready $$"; read -r _\n'
+
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(prefix='mcp-runtime-')
+        cls.addClassCleanup(tmp.cleanup)
+        cls.runtime = Path(tmp.name) / 'runtime'
+        shutil.copy('/bin/bash', cls.runtime)
+        if sys.platform == 'darwin':  # a copied platform binary is killed until it is signed again
+            subprocess.run(['/usr/bin/codesign', '-f', '-s', '-', str(cls.runtime)], check=True, capture_output=True)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='mcp-branch-')
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.home, self.bin, self.cwd = (self.root / d for d in ('home', 'path', 'cwd'))
+        for d in (self.home / '.claude/fleet', self.bin, self.cwd): d.mkdir(parents=True)
+        (self.home / '.claude/fleet/bin').symlink_to(BIN)
+        # `bash -l` runs /etc/profile first; the login's own profile has the last word
+        (self.home / '.bash_profile').write_text('export PATH=%s\n' % shlex.quote(str(self.bin)))
+        self.script(self.bin / 'gh', 'echo fake-token\n')
+        for tool in ('env', 'mkdir', 'ln'):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        self.mcp = runpy.run_path(str(BIN / 'fleet_agent_mcp.py'))
+        self.argv = runpy.run_path(str(BIN / 'fleet_agent_argv.py'))
+        self.extra = {}
+
+    def script(self, path, body, shebang='#!/bin/bash'):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(shebang + '\n' + body)
+        path.chmod(0o755)
+        return path
+
+    def program(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(self.runtime, path)
+        path.chmod(0o755)
+        return path
+
+    def venv(self, name):
+        """A console script in its own venv, on a python kept elsewhere (uv, pipx)."""
+        python = self.program(self.root / name / 'cpython/bin/python3.12')
+        venv = self.root / name / 'mcp-server-fetch'
+        (venv / 'bin').mkdir(parents=True)
+        (venv / 'pyvenv.cfg').touch()
+        (venv / 'bin/python').symlink_to(python)
+        return self.script(venv / 'bin/mcp-server-fetch', self.SERVE, '#!%s/bin/python' % venv)
+
+    def npm_package(self, prefix):
+        self.program(self.bin / 'node')
+        package = prefix / 'node_modules/@modelcontextprotocol/server-github'
+        entry = self.script(package / 'dist/index.js', self.SERVE, '#!/usr/bin/env node')
+        (package / 'package.json').write_text(json.dumps(dict(
+            name='@modelcontextprotocol/server-github', bin={'mcp-server-github': 'dist/index.js'})))
+        link = prefix / 'node_modules/.bin/mcp-server-github'
+        link.parent.mkdir()
+        link.symlink_to(entry)
+        return link
+
+    def uv(self, body):
+        uv = self.program(self.bin / 'uv')          # `uv tool …` runs ./tool
+        (self.cwd / 'tool').write_text(body)
+        self.script(self.bin / 'uvx', 'exec %s tool uvx "$@"\n' % shlex.quote(str(uv)))
+
+    # -- one setup per case --
+    def github_explicit(self):
+        self.extra['GITHUB_MCP_SERVER'] = str(self.program(self.root / 'opt/my-github'))
+        (self.cwd / 'stdio').write_text(self.SERVE)
+
+    def github_explicit_node(self):
+        self.program(self.bin / 'node')
+        self.extra['GITHUB_MCP_SERVER'] = str(
+            self.script(self.root / 'opt/my-github.js', self.SERVE, '#!/usr/bin/env node'))
+
+    def github_official(self):
+        self.program(self.bin / 'github-mcp-server')
+        (self.cwd / 'stdio').write_text(self.SERVE)
+
+    def github_npm_installed(self):
+        self.npm_package(self.home / '.local/share/mcp-npm')
+
+    def github_npx(self):
+        # npm keeps running with its argv overwritten by a title; the server is its child
+        link = self.npm_package(self.root / 'npx-cache')
+        run = self.root / 'npm-run'
+        run.write_text('unset BASH_ENV\nnode %s <&0\n' % shlex.quote(str(link)))
+        self.script(self.bin / 'npx', '[ "$1" = -y ] && shift\n'
+                    'export BASH_ENV=%s\nexec -a "npm exec $*" node\n' % shlex.quote(str(run)))
+
+    def fetch_on_path(self):
+        (self.bin / 'mcp-server-fetch').symlink_to(self.venv('tools'))
+
+    def fetch_uv_tool(self):
+        shims = self.root / 'uv-bin'; shims.mkdir()
+        (shims / 'mcp-server-fetch').symlink_to(self.venv('tools'))
+        self.uv('[ "$1" = dir ] && echo %s\n' % shlex.quote(str(shims)))
+
+    def fetch_uv_installs(self):
+        shims = self.root / 'uv-bin'; entry = self.venv('tools')
+        self.uv('case "$1" in dir) echo {0} ;;\ninstall) mkdir {0}; ln -s {1} {0}/mcp-server-fetch ;; esac\n'.format(
+            shlex.quote(str(shims)), shlex.quote(str(entry))))
+
+    def fetch_uvx(self):
+        entry = self.venv('cache')
+        self.uv('case "$1" in uvx) unset x; %s <&0; : ;; *) exit 1 ;; esac\n' % shlex.quote(str(entry)))
+
+    def fetch_pipx(self):
+        self.script(self.bin / 'pipx', 'exec %s\n' % shlex.quote(str(self.venv('pipx'))))
+
+    def fetch_python_module(self):
+        python = self.program(self.root / 'python/bin/python3.12')
+        (self.bin / 'python3').symlink_to(python)
+        self.script(self.bin / 'import', 'exit 0\n')  # `python3 -c 'import mcp_server_fetch'`
+        (self.cwd / 'mcp_server_fetch').write_text(self.SERVE)
+
+    def start(self, wrapper):
+        config = dict(command='bash', args=['-lc', 'exec "$HOME/.claude/fleet/bin/mcp-%s.sh"' % wrapper])
+        child = subprocess.Popen(['/bin/bash'] + config['args'], cwd=self.cwd, text=True,
+                                 env=dict(HOME=str(self.home), PATH='/usr/bin:/bin', **self.extra),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        def stop():
+            child.stdin.close()   # every server reads this pipe and leaves on EOF
+            try: child.wait(timeout=10)
+            except subprocess.TimeoutExpired: child.kill(); child.wait()
+            child.stdout.close(); child.stderr.close()
+        self.addCleanup(stop)
+        return config, child
+
+    def ready(self, config, child):
+        line = child.stdout.readline()
+        if not line.startswith('ready '):
+            child.stdin.close()
+            self.fail('the server never started: %r %s' % (line, child.stderr.read()))
+        return config, child.pid, int(line.split()[1])
+
+    def allowed(self, config, pid, settled, rows):
+        rows = {p: row for p, row in rows.items() if p == pid or row[0] == pid}
+        source = dict(agent='codex', pid=os.getpid(), worktree=str(self.cwd))
+        # the schedule runner's PATH, which is not the launcher's
+        with patch.dict(os.environ, HOME=str(self.home), PATH='/usr/bin:/bin'):
+            return self.mcp['classify'](
+                source, ({'service': config}, {'service': {'runtimeStatus': 'ready'}}), rows, os.getpid(),
+                self.argv['process_argv'], self.argv['process_executable'], strict=False,
+                settled=settled, wrapper_env=self.argv['process_env'])
+
+    def test_every_branch_is_the_service(self):
+        started = []   # all at once: a branch's time is its processes starting
+        for wrapper, branches in self.BRANCHES.items():
+            for case in sum(branches.values(), []):
+                one = WrapperBranches('test_every_branch_is_the_service')      # a home, PATH and cwd of its own
+                self.addCleanup(one.doCleanups)
+                one.setUp()
+                getattr(one, '%s_%s' % (wrapper, case))()
+                started.append((wrapper, case, one, one.start(wrapper)))
+        up = [(wrapper, case, one, one.ready(*child)) for wrapper, case, one, child in started]
+        rows = LIB['TRANSFER']['process_rows']()
+        for wrapper, case, one, (config, pid, server) in up:
+            with self.subTest(wrapper=wrapper, branch=case):
+                for settled in (True, False):
+                    self.assertEqual(one.allowed(config, pid, settled, rows), {pid, server},
+                                     'settled=%s argv=%r' % (settled, one.argv['process_argv'](pid)))
+
+    def test_no_exec_branch_is_left_out(self):
+        for wrapper, branches in self.BRANCHES.items():
+            lines = {line.strip() for line in (BIN / ('mcp-%s.sh' % wrapper)).read_text().splitlines()
+                     if line.strip().startswith('exec ')}
+            self.assertEqual(lines, set(branches), 'mcp-%s.sh: a new exec branch needs its service in '
+                             'fleet_agent_mcp.managed_wrapper_configs and a case here' % wrapper)
+
+    def test_installed_copy_is_matched_exactly(self):
+        self.github_npm_installed()
+        config, pid, _ = self.ready(*self.start('github'))
+        rows = LIB['TRANSFER']['process_rows']()
+        node = str(self.bin / 'node')
+        entry = self.argv['process_argv'](pid)[1]
+        other = self.script(self.root / 'job.js', '', '#!/usr/bin/env node')
+        real = self.argv['process_argv']
+        for argv in ([node, str(other)], [node, entry, '--job'], [node, '-e', entry]):
+            self.argv['process_argv'] = lambda _: argv
+            self.assertEqual(self.allowed(config, pid, True, rows), set(), argv)
+        self.argv['process_argv'] = real
+        config['args'][1] += ' --custom'
+        self.assertEqual(self.allowed(config, pid, True, rows), set(), 'a customised wrapper is unknown')
+
+
 class CodexBusy(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix='codex-busy-')

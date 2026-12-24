@@ -303,6 +303,7 @@ def quiet_processes(source,config_home=None,background=None,strict=True,remounte
     # settled: the caller proved Codex natively idle (child_busy --reap), so an MCP
     # service's whole tree is infrastructure (fleet_agent_mcp.classify).
     if settled and not strict and source['agent']=='codex': lenient['settled']=True
+    if not strict and source['agent']=='codex': lenient['wrapper_env']=ARGV['process_env']
     if remounted:
         # The continuation's proven remount (issue #4775, fleet_agent_mcp.classify);
         # strict only, and only Codex reports the services it names.
