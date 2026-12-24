@@ -47,7 +47,7 @@
 | pending-tool 批量读取跨检查复用旧进程、窗口或 transcript（#4474） | 工具已开始或窗口已换代，旧的无 pending 读数仍可能清掉 needs | 每次安全核对重采集；同次共享解析，前后验证 socket/server、worker、pane 与 native birth/SID，过期或缺身份返回 unknown | `pending-observation-stale` |
 | 已注册的 GitHub 仓库名含大写（#4495） | 面板新建误报冻结，规范化后的迁移清单又找不到原 overlay | Hub 身份规范化，本地按注册身份定位原 overlay；实际冻结、输入、认证及入口故障保留各自原因 | `repo-authority-case` |
 | Codex 已原生中断并 idle，但没有 Stop hook，或末轮为 interrupted / failed | 面板持续显示运行中，已空闲会话无法停放 | 原生 idle 更新运行提示，保留明确审批与 Loop；停放认可已结束的原生回合，仍核对工具、goal、子线程与进程身份，不把中断当成功 | `codex-interrupt-idle` |
-| 空闲 Codex 的 MCP/helper 常驻进程被算成后台任务（#4318、T965：默认 GitHub/fetch 的登录 shell 包装器 exec 后已不在进程树） | 做完仍 retained:bg；反过来整棵 MCP 子树豁免会漏掉在途任务，查询失败也可能被当作空闲 | 按本次启动身份、原生配置与精确入口排除常驻服务；默认包装器核对实际服务入口，工具/任务后代、活动 loop、未完子任务、身份未知继续拒绝回收 | `codex-mcp-busy` |
+| 空闲 Codex 的 MCP/helper 常驻进程被算成后台任务（#4318、T965：默认 GitHub/fetch 的登录 shell 包装器 exec 后已不在进程树；2026-12-24：#6072 给 `mcp-github.sh` 加了一条直接起已装好那份的路，忙闲检查的服务表没跟上，做完的 Codex 定时任务每次等到空闲上限、记成失败） | 做完仍 retained:bg；反过来整棵 MCP 子树豁免会漏掉在途任务，查询失败也可能被当作空闲 | 按本次启动身份、原生配置与精确入口排除常驻服务；默认包装器核对实际服务入口（包装器每条 `exec` 路都真起一遍进程来核对，多一条没登记的就红），工具/任务后代、活动 loop、未完子任务、身份未知继续拒绝回收 | `codex-mcp-busy` |
 | Codex 启动时把 Hook 固定到物理版本目录，升级清掉旧版本后每轮被旧路径阻断（T965） | 对话仍在，Hook 却找不到入口；静态 manifest 的稳定路径无法揭示运行时路径 | 安装启动时发出稳定入口，独立 checkout 保留自身路径；切换并删除旧版本后验证入口仍有效 | `codex-hook-retired-root` |
 | Codex 恢复入口查 Claude 的 project 转录目录（T965） | 原对话完好却静默开启新对话，置顶身份相同也丢失上下文接续 | 按 adapter 的 transcript 列寻找原生历史，Codex 校验 UUID 和 rollout 元数据再 resume | `codex-resume-history` |
 | ACK 容器重启后沿用旧 PID 或执行上次未完的运行时切换 | 接管错进程、镜像版本被机器更新器改掉 | 每次容器启动独立代号；镜像负责更新时在恢复更新状态之前退出（#3022） | `node-container-restart` |
