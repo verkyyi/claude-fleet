@@ -18,8 +18,12 @@
 # network faked (FLEET_CONNECT_LOCAL_ADDRS / FLEET_CONNECT_NET_KEY, no 100.64/10:
 # no Tailscale), and the outside one's ssh argv is RUN into the entry port.
 #
-#   chain   phone-adds-key · phone-lands · hub-down-still-in · revoke-refused (×5,
-#           the median is the batch's ≤ 10 s metric) · mac-home-lan · mac-outside-entry
+#   chain   phone-adds-key · phone-lands · phone-asks-shell · pod-shell-seen ·
+#           pod-command-seen (a person's pod: the shell and a command leave their
+#           presence record through the real sshd, bin/fleet-entry.sh `presence` —
+#           BREAK-IT pod-sleep-under-ssh-shell; the 看台 leaves none) ·
+#           hub-down-still-in · revoke-refused (×5, the median is the batch's
+#           ≤ 10 s metric) · mac-home-lan · mac-outside-entry
 #   drills  every `entry-*` / `route-lan-elsewhere` row of docs/dev/BREAK-IT.md, by id
 #
 # Ends with the batch's metric table (what this rig can read; the rest is the
@@ -79,7 +83,9 @@ printf '%s\n' "$*" >> "$(dirname "$0")/view.args"
 echo VIEW-STAND-IN
 SH
 chmod +x "$E/view.sh"
-export FLEET_ENTRY_TEST_SETENV="FLEET_ENTRY_VIEW=$E/view.sh FLEET_CONF_DIR=$E/conf"
+# FLEET_USER_POD=1 is what a person's pod's sshd sets (fleet-node-linux.py
+# user_pod_sshd_text): every arrival below is one on a pod, its keeper's period 1 s
+export FLEET_ENTRY_TEST_SETENV="FLEET_ENTRY_VIEW=$E/view.sh FLEET_CONF_DIR=$E/conf FLEET_USER_POD=1 FLEET_POD_SHELL_KEEP_SECS=1"
 hub_up || { echo 'FAIL  stand-in hub never listened'; exit 1; }
 printf 'CCQUOTA_HUB_URL=http://127.0.0.1:%s\nCCQUOTA_TOKEN=tok-e2e\nFLEET_ENTRY_PULL_SECS=3\n' "$HPORT" > "$E/db/machine.env"
 chmod 600 "$E/db/machine.env"
@@ -103,6 +109,8 @@ case "$out" in
       *) bad phone-lands "the 看台 was called as [$(head -n 1 "$E/view.args")]" ;; esac ;;
   *) bad phone-lands "[$out] $(cat "$E/ssh.err")" ;;
 esac
+# … and the 看台 is a tmux client the pod's census counts already: no presence record
+[ ! -e "$E/conf/shells" ] || bad phone-lands "the 看台 road left a presence record: $(ls "$E/conf/shells")"
 
 # 2b. Termius with LC_FLEET_ENTRY=shell in its host environment ⇒ the login shell (task KEA0)
 : > "$E/view.args"
@@ -113,6 +121,31 @@ case "$out" in
       ok phone-asks-shell "带 LC_FLEET_ENTRY=shell ⇒ 登录 shell（不进看台，记 shell-asked）"
     else bad phone-asks-shell "no shell-asked line in entry.ndjson"; fi ;;
   *) bad phone-asks-shell "[$out] $(cat "$E/ssh.err")" ;;
+esac
+
+# 2c. on a person's pod that shell is somebody there (BREAK-IT pod-sleep-under-ssh-shell):
+# while it runs, its record is in $FLEET_CONF_DIR/shells; its exit status is its own;
+# the record goes with it. Read from inside the session, as the pod's census would.
+none_left() { [ -z "$(ls -A "$E/conf/shells" 2>/dev/null)" ]; }
+out=$(printf 'sleep 3; cat %s/conf/shells/*; exit 5\n' "$E" \
+  | ssh "${sshopts[@]}" -tt -o SetEnv=LC_FLEET_ENTRY=shell -i "$E/phone" "$ME@127.0.0.1" 2>"$E/ssh.err"); rc=$?
+case "$out" in
+  *'"kind":"shell"'*'"tty":1'*)
+    if [ "$rc" != 5 ]; then bad pod-shell-seen "the shell's exit 5 came back as $rc"
+    elif ! until_ok 8 none_left; then bad pod-shell-seen "the record outlived its shell: $(ls "$E/conf/shells")"
+    else ok pod-shell-seen "pod 上的登录 shell：在的时候有一条记录（kind shell · tty 1），退出码 5 照旧，走了记录就没了"; fi ;;
+  *) bad pod-shell-seen "no shell record seen from inside the session: [$out] $(cat "$E/ssh.err")" ;;
+esac
+t0=$(now)
+# shellcheck disable=SC2016  # $FLEET_CONF_DIR is the far side's
+out=$(ssh "${sshopts[@]}" -i "$E/phone" "$ME@127.0.0.1" 'sleep 3; cat "$FLEET_CONF_DIR"/shells/*; exit 7' </dev/null 2>"$E/ssh.err"); rc=$?
+case "$out" in
+  *'"kind":"command"'*'"tty":0'*)
+    if [ "$rc" != 7 ]; then bad pod-command-seen "the command's exit 7 came back as $rc"
+    elif ! le "$(since "$t0")" 8; then bad pod-command-seen "a 3 s command took $(since "$t0") s to come back"
+    elif ! until_ok 8 none_left; then bad pod-command-seen "the record outlived its command: $(ls "$E/conf/shells")"
+    else ok pod-command-seen "pod 上 ssh 带一条命令：跑着的时候有一条记录（kind command · tty 0），退出码 7 照旧、跑完就回，记录随它没了"; fi ;;
+  *) bad pod-command-seen "no command record seen from inside the session: [$out] $(cat "$E/ssh.err")" ;;
 esac
 
 # 3. the hub goes away and the home restarts: the last list stands

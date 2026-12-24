@@ -940,8 +940,8 @@ puts a claimed `u-<nonce>` pod to sleep only when all of these have held for
 
 - its endpoint is online and heard within 3 minutes;
 - 0 sessions are working (`park_metrics.sessions_working`);
-- 0 people are attached (`park_metrics.viewers`: the people's tmux clients, by
-  `fleet_clients.person_clients`; a pod sends it with `FLEET_USER_POD=1`);
+- 0 people are there (`park_metrics.viewers`; a pod sends it with
+  `FLEET_USER_POD=1` — «Who is there» below);
 - no heavy job is running;
 - no schedule homed there runs within 10 minutes;
 - it is not being rolled.
@@ -951,6 +951,50 @@ fleet-ops a `sleep-user-pod` ticket. The provisioner sends one merge-patch,
 `spec.replicas: 0`, and nothing else. If the ticket fails, the mark is undone and
 the pod is asked about again an hour later. A spare pod or a pod being rolled
 never sleeps, and neither does a person with `fleet.user_pod_sleep.<principal>=off`.
+
+**Who is there** (`park_metrics.viewers`, read on the pod by `fleet_control.py`).
+Two kinds of people count, and either one holds the pod awake:
+
+- **A 看台**: a person's tmux client on the login's fleet server
+  (`fleet_clients.person_clients`; the fleet's own resident control client is
+  nobody). It counts for as long as it is attached.
+- **A plain ssh shell or command** (2026-12-23): `ssh` with `LC_FLEET_ENTRY=shell`
+  (what the stock-ssh `fleet-<machine>` stanza sets) and `claude` / `codex` typed
+  there, `ssh -T`, or `ssh <pod> <command>` — scp, rsync and sftp too. These run
+  in the pod's `sshd` container, which shares the home and `/tmp` with the `fleet`
+  container but not its processes or terminals, so the census cannot look at
+  them. `bin/fleet-entry.sh` therefore starts a small keeper beside each such
+  session (on a pod only: the pod sshd's `SetEnv FLEET_USER_POD=1`), which leaves
+  one record on the shared home, `$FLEET_CONF_DIR/shells/<start>-<pid>` — a JSON
+  line with `kind` (`shell` | `command`), `start`, `at` (when it was written),
+  `active` (the session's last activity) and `every` (the keeper's period) —
+  rewritten every 60 s and removed when the session ends.
+  - With a terminal, *activity* is the newer of the terminal's last input (the
+    tty's atime) and last output (its mtime): a shell where an agent is printing
+    is active, a prompt nobody touches goes stale. Linux moves both in steps of
+    8 s. With no terminal, a command is active for as long as it runs.
+  - The census counts a record that is fresh (written within 3 of its own
+    periods) and active within the last 5 minutes
+    (`FLEET_POD_SHELL_ACTIVE_SECS`, default 300, in the node's environment; `0` =
+    shells are never counted). The window is short on purpose: the hub's own
+    clock (`fleet.user_pod_sleep_idle`) does the waiting and starts again every
+    time a shell counts — so a pod sleeps about 35 minutes after the last
+    keystroke or output at its last shell.
+  - A stale record (its keeper was killed, the pod restarted) is ignored and
+    removed by the census. The shells are the login's, not a fleet's: they are
+    counted once, with the first fleet of the login's inventory.
+  - Not changed: a shell does not move `last_input` (a release switch keeps
+    every process, so it need not wait for a shell) and adds no row to the
+    session list; while tmux is down or its clients cannot be read the pod says
+    no `viewers` at all, as before — unknown, which never sleeps.
+
+  **What still does not count:** a process left running after its ssh session
+  ended (`nohup`, `disown`, `setsid`: its keeper ends with the session); a
+  foreground job that neither prints nor reads for longer than the window plus
+  the hub's idle minutes (a silent 40-minute build with nobody typing); a
+  login with no fleet at all (the node then sends no per-fleet census to add the
+  shells to). Run long unattended work as a fleet session — a session working
+  holds the pod by itself. BREAK-IT `pod-sleep-under-ssh-shell`.
 
 **The cluster autoscaler never takes an awake pod** (2026-12-13). Every person's
 pod carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`

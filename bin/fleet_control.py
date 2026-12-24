@@ -92,6 +92,86 @@ def pod_people(socket, tmux="tmux"):
             last = max(last, int(line.strip()))
     return len(rows), last
 
+
+# A person at a plain shell is somebody there too (BREAK-IT
+# pod-sleep-under-ssh-shell). A login shell or `ssh <pod> <command>` is no tmux
+# client, and it runs in the pod's sshd container, whose processes and ptys
+# this census (the fleet container) cannot see — so bin/fleet-entry.sh's keeper
+# leaves one record a session on the home both share,
+# $FLEET_CONF_DIR/shells/<start>-<pid>: one JSON line with `at` (when it was
+# written), `active` (the session's last input or output; a command with no
+# terminal: `at`) and `every` (the keeper's period), all unix seconds. A record
+# counts while it is FRESH — written within POD_SHELL_FRESH_PERIODS of its own
+# period, so a keeper that died stops counting within minutes — and ACTIVE —
+# within POD_SHELL_ACTIVE_SECS (FLEET_POD_SHELL_ACTIVE_SECS overrides; 0 = a shell
+# never counts, the census as it was). The window is short on purpose: the hub's
+# own quiet clock (fleet.user_pod_sleep_idle, 30 min) does the waiting and starts
+# again whenever a shell counts.
+POD_SHELL_ACTIVE_SECS = 300
+POD_SHELL_FRESH_PERIODS = 3
+POD_SHELL_EVERY = (60, 3600)   # a record that names no period · the longest one believed
+
+
+def pod_shell_window():
+    try:
+        value = int(os.environ.get("FLEET_POD_SHELL_ACTIVE_SECS", ""))
+    except ValueError:
+        return POD_SHELL_ACTIVE_SECS
+    return value if value >= 0 else POD_SHELL_ACTIVE_SECS
+
+
+def pod_shells(conf_dir, at=None):
+    """How many of this login's ssh shells / commands are there and active:
+    the records bin/fleet-entry.sh's keeper leaves in <conf_dir>/shells (above).
+    0 with no directory (nobody ever came that way); None when it cannot be
+    read — unknown, never a known 0. A stale record (its keeper is gone) is
+    not counted and is taken away here; a fresh one whose session has been
+    quiet past the window is not counted and stays — its keeper is alive and
+    will say when the person is back."""
+    window = pod_shell_window()
+    if not window:
+        return 0
+    at = time.time() if at is None else at
+    root = os.path.join(str(conf_dir), "shells")
+    try:
+        names = os.listdir(root)
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+    count = 0
+    for name in names:
+        path = os.path.join(root, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue   # its keeper took it away just now
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        rec, every = None, POD_SHELL_EVERY[0]
+        if not name.startswith("."):   # `.<id>.tmp` is a record half written
+            try:
+                with open(path, "rb") as f:
+                    rec = json.loads(f.read(4096).decode("utf-8"))
+            except (OSError, ValueError):
+                rec = None
+        ok = isinstance(rec, dict) and rec.get("kind") in ("shell", "command") \
+            and all(type(rec.get(k)) is int for k in ("at", "active"))
+        if ok and type(rec.get("every")) is int and 1 <= rec["every"] <= POD_SHELL_EVERY[1]:
+            every = rec["every"]
+        # what cannot be read is judged by its file's age alone
+        written = rec["at"] if ok else st.st_mtime
+        if abs(at - written) > POD_SHELL_FRESH_PERIODS * every:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+            continue
+        if ok and at - min(rec["active"], rec["at"]) <= window:
+            count += 1
+    return count
+
+
 class Borrowed:
     """An answer some other reader took (the shared window rows): returned by
     cached(), never kept as this controller's own — its age is not ours to restart."""
@@ -625,12 +705,29 @@ class Control(NativeExitSubmission):
             # A person's pod sleeps only while nobody looks at it (issue #5794),
             # and switches release only when nobody has given it input lately
             # (the hub's fleet.pod_active_input_minutes): unknown stays unknown.
+            # A person at a plain ssh shell is somebody there as well
+            # (pod_shells): counted into viewers, on ONE fleet of the login —
+            # the hub sums the fleets' censuses. Never into last_input: a
+            # release switch keeps every process and need not wait for a shell.
             people = pod_people(fleet["name"])
-            if people is not None:
-                result["park_metrics"]["viewers"] = people[0]
+            shells = pod_shells(self.conf_dir) if people is not None and self.shells_counted_on(fleet) else 0
+            if people is not None and shells is not None:
+                result["park_metrics"]["viewers"] = people[0] + shells
                 if people[1] is not None:
                     result["park_metrics"]["last_input"] = people[1]
         return Borrowed(result) if borrowed else result
+
+    def shells_counted_on(self, fleet):
+        """Is <fleet> the one this login's ssh shells are counted on? They are the
+        login's, not a fleet's, and the node agent adds up every fleet's census
+        (ParkMetrics.Add): the first fleet of the inventory carries them. An
+        inventory that cannot be read: this one — a shell counted twice still
+        only keeps the pod awake."""
+        try:
+            first = self.inventory(cache=True)[0]
+        except (Fault, IndexError, OSError, ValueError):
+            return True
+        return first.get("fleet_id") == fleet.get("fleet_id")
 
     def id_presence(self):
         """Every fleet's windows and their @fleet_id, read now (EPIC T497 C6): the

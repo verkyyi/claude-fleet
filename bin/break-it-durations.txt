@@ -48,6 +48,7 @@
 # ack-scaled-to-zero: first cost from a local PASS wall time, until the next CI refresh.
 # cred-push-wrong-replica: first cost from a local PASS wall time (go test), until the next CI refresh.
 # ssh-alias-first-route: first cost from a local PASS wall time, until the next CI refresh.
+# pod-sleep-under-ssh-shell: first cost from a local PASS wall time (it holds fleet-entry-presence-selftest.py and pod-census-input-selftest.py by name), until the next CI refresh.
 0.3 accepted-await-by-number
 1.5 account-adopt-agent-left
 1.6 account-adopt-stuck
@@ -623,6 +624,7 @@
 0.3 pod-runtime-unsigned
 1.2 pod-sidecar-no-current
 1.2 pod-sleep-mistaken
+0.6 pod-sleep-under-ssh-shell
 0.1 pod-sshd-tty-audit
 4.8 pod-switch-keeps-sessions
 0.4 pod-switch-rollback
