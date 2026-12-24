@@ -179,6 +179,15 @@ agent 跑的又是 `<sha>/bin/ccquota`，路径也每次变——所以人手给
   任何框。已有身份永不重生成：缺一块是要人看的错误，不是悄悄换身份、让所有授权失效的理由。
 - **更新器每次暂存都签，验过才切**：`<sha>/bin/ccquota` 用这个身份重签（identifier `com.claude-fleet.ccquota`），
   签完不满足指定要求就拒掉这次暂存（`failed`，什么都不切）；#3433 之前暂存的 current 下一轮就地补签。
+- **守护进程里签名**（BREAK-IT `codesign-daemon-no-identity`）：macOS 26 的 `codesign` 只在搜索列表里的钥匙串中
+  找身份，带不带 `--keychain` 都一样，所以签名那一下把身份钥匙串加进用户域搜索列表、签完放回（#3703）。更新器是
+  launchd 系统守护进程（root、没有 HOME、没有用户会话），那里 `codesign` 只查**系统域**的列表：root 下第一次得到
+  `no identity found`，就把钥匙串加到系统域列表末尾再签一次，签完拿掉——原有的每一项原样留着，本来就在列表里的
+  （人手工加的）不动，列表读不出或是空的就不写。第一次就签上的机器（macOS 27、交互式 root shell）不碰系统列表。
+  **已经卡住的机器**（`update.log` 反复 `failed — …: codesign: … no identity found`）跑的是旧更新器，自己升不上来，
+  要人做一次：`sudo security list-keychains -d system` 记下现有各项，
+  `sudo security list-keychains -d system -s <现有各项> /var/db/fleet-node/codesign/identity.keychain-db`，
+  等更新器换到带这个修复的版本，再 `sudo security list-keychains -d system -s <现有各项>` 把它拿掉。
 - **管理员 agent 跑一个不变的路径**：`/Library/Application Support/claude-fleet/agent/ccquota` 是 current 那份
   签好的 ccquota 的实拷贝，换版、回退时整个改名替换；credsep meta.json 的 `agent_argv[0]` 指向它（#3034 的
   跟随照旧，只是路径换成这个）。路径 + 指定要求都不随版本变，授权就一直有效。

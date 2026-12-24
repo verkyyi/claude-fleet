@@ -1,4 +1,5 @@
 # cred-pool-bg-no-pass: first cost from a local PASS wall time (0.1 s; it holds fleet-pool-launch-selftest.sh by name), until the next CI refresh.
+# codesign-daemon-no-identity: first cost from a local PASS wall time (4.5 s; it runs fleet-node-update-selftest.py --drill-codesign-daemon), until the next CI refresh.
 # cred-pool-run-central: first cost from a local PASS wall time (0.6 s; it holds fleet-pool-run-selftest.sh by name), until the next CI refresh.
 # cred-sep-run-node-env: first cost from a local PASS wall time (0.6 s; it holds fleet-run-selftest.sh by name), until the next CI refresh.
 # tmux-control-starts-server, gui-desktop-late, tmux-background-domain: first costs from local PASS wall times, until the next CI refresh.
@@ -46,6 +47,7 @@
 # pr-ack-github-fetch, pr-ack-status-readonly-cache: first costs from local PASS wall times, until the next CI refresh.
 # ack-scaled-to-zero: first cost from a local PASS wall time, until the next CI refresh.
 # cred-push-wrong-replica: first cost from a local PASS wall time (go test), until the next CI refresh.
+# ssh-alias-first-route: first cost from a local PASS wall time, until the next CI refresh.
 0.3 accepted-await-by-number
 1.5 account-adopt-agent-left
 1.6 account-adopt-stuck
@@ -132,6 +134,7 @@
 0.1 cluster-pod-claude-leak
 0.1 cluster-pod-gone-held
 0.1 cluster-reading-wrong-pod
+4.5 codesign-daemon-no-identity
 0.1 codesign-identity-switch
 0.1 codex-borrow-double-refresh
 0.2 codex-clear-lost
@@ -776,6 +779,7 @@
 5.3 spinner-protocol-budget
 8.3 spinner-unwatched-poll
 0.1 spotlight-on
+0.9 ssh-alias-first-route
 0.4 ssh-prompt-on-pane
 0.2 stable-push-no-workflows
 0.1 stale-admin-opens-login

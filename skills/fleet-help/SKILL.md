@@ -44,6 +44,7 @@ The question wins over the reading: «手机上怎么…» asked from the Mac is
 | changing the home machine | `docs/dev/MULTI-MACHINE-OPS.md` § 「手动换家」 |
 | the address stopped working after the home's internet changed | `docs/dev/MULTI-MACHINE-OPS.md` § 「宽带换了公网地址」 |
 | connecting from the Mac, which machine `fleet` picks, a named machine | `docs/public/zh/member/connect.md` § 「电脑上（Mac 或 Linux）」 · `docs/dev/MULTI-MACHINE-OPS.md` § 「6. 速查」 |
+| plain `ssh fleet-<machine>` (scp, rsync, an editor's remote), `fleet ssh-config`, an ssh config kept by hand | `docs/public/zh/member/connect.md` § 「用系统自带的 ssh」 · `docs/dev/CLIENT.md` § 「Stock ssh — `ssh fleet-<machine>`」 |
 | ⌘P: what it lists, its row keys, where the old `>` actions went | `docs/public/zh/member/usage.md` § 「一个键：总面板」 · `docs/public/zh/member/usage.md` § 「一个会话能做的事」 (Tab opens the selected session's actions) |
 | the one default key (⌘P · phone F12 / ⌃] p), getting another key back or changing one (`FLEET_KEYS_EXTRA` …) | `docs/dev/CLIENT.md` § 「One key + the panel」 |
 | former client keys (⌘↑↓ ⌘[ ⌘] ⌘↩ ⌘Q …), their current replacements or optional extras | `docs/dev/CLIENT.md` § 「One key + the panel」 · `docs/public/zh/member/usage.md` § 「一个键：总面板」 |

@@ -17,6 +17,7 @@
 
 - [PRODUCT-DIRECTION.md](dev/PRODUCT-DIRECTION.md) — 产品方向与设计原则（后续设计的依据）
 - [AGENT-ADAPTER.md](dev/AGENT-ADAPTER.md) — 两种 Agent 有什么不同：适配表每列为什么不同、Codex 独有部分、原生迁移边界
+- [NATIVE-HANDOFF.md](dev/NATIVE-HANDOFF.md) — 冷会话的原生接续（Hub 可选能力）：在原节点、原工作树上续接一条已停放的任务
 - [BIN-INVENTORY.md](dev/BIN-INVENTORY.md) — 程序归属汇总、静态调用方及待删候选
 - [COMPONENTS.md](dev/COMPONENTS.md) — 组件类别与保留理由（核心 / 按需 / 移除 / 待定）
 - [ARCHITECTURE.md](dev/ARCHITECTURE.md) — 整体设计
