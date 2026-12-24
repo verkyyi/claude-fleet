@@ -45,12 +45,12 @@ type Delivery struct {
 	LivePage bool `json:"livepage"`
 }
 type Spec struct {
-	ID       string   `json:"id"`
-	Revision int64    `json:"revision"`
-	Name     string   `json:"name"`
-	Prompt   string   `json:"prompt"`
-	Agent    string   `json:"agent,omitempty"`
-	Model    string   `json:"model,omitempty"`
+	ID       string `json:"id"`
+	Revision int64  `json:"revision"`
+	Name     string `json:"name"`
+	Prompt   string `json:"prompt"`
+	Agent    string `json:"agent,omitempty"`
+	Model    string `json:"model,omitempty"`
 	// MCP names the MCP servers each run starts, out of what the login it runs
 	// on has configured; the fleet's own two are always there. nil = every
 	// server (absent on the wire), an empty list = only the fleet's own.
