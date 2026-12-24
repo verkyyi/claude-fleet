@@ -7,6 +7,9 @@
 #   a command (SSH_ORIGINAL_COMMAND: `ssh … ls`, scp / rsync, a subsystem — sftp
 #     arrives as the configured sftp-server's path, the thin client's attach and
 #     uploads)                     ⇒ exec "$SHELL" -c "$SSH_ORIGINAL_COMMAND"
+#     — a person's own command with this release's bin/pool-shim first on its
+#     PATH, so `claude` / `codex` / `fleet` in it are what they are typed at the
+#     login's shell (`pool_road` below)
 #   no command, a terminal (SSH_TTY: a phone in Termius, plain `ssh -p 22022 …`)
 #                                  ⇒ the 看台: `fleet-remote-view.sh attach --thin
 #     --view <key>-<fp6> --resume [--want <last>] --device <b64> --route entry` —
@@ -208,6 +211,45 @@ presence() {   # <shell|command>, just before the hand-over: prints nothing, wai
   return 0
 }
 
+# --- claude / codex / fleet in a command (BREAK-IT cred-pool-ssh-command) ----------
+# At a managed login's own shell the three words work: ~/.zshrc sources
+# shell/fleet-pool.zsh, whose functions run bin/fleet-pool-run.sh (the shared
+# subscriptions) and bin/fleet. A command is run by a NON-interactive shell — no
+# rc file, so no function, and sshd's own PATH, so not the programs' directory
+# either: `ssh <login>@<node> 'claude -p hi'`, a script, an editor's remote all
+# got `command not found`, for words that work after logging in.
+#
+# So a person's command gets this release's bin/pool-shim FIRST on its PATH: three
+# small programs (claude · codex · fleet) that run bin/fleet-pool-run.sh under the
+# word's name — the runner's own rules from there (the opt-outs ~/.fleet-pool-off
+# and FLEET_SHELL_POOL=0, an environment already wired, a pod's bare agent), and
+# it takes the directory off PATH again for whatever it runs. A PATH entry: the
+# login's shell does not matter (sh, bash, zsh), and nothing is started here —
+# one assignment. Only this road: no dotfile is written, and a login shell, a
+# fleet session, cron, launchd and a local terminal never see it.
+#
+# Not every command is a person's. These run exactly as they did, PATH untouched:
+#   · sftp, and the 看台 arriving as a command (the cases of the command road, below);
+#   · the fleet's own programs called by path — `bash .claude/fleet/bin/<script>`,
+#     as the thin client and a peer's link send them (fleet-open.sh, fleet-show.sh,
+#     fleet-direct-attach.sh …), or this runtime's bin/ by the path the entry was
+#     named with: they look up the agents themselves and may start a fleet;
+#   · the login shell asked for as a command (the thin client's and `fleet shell`'s
+#     `FLEET_NO_VIEW=1 exec "$SHELL" -l`): it reads the login's own rc.
+# A release from before the shims (no bin/pool-shim beside this script), an entry
+# named by a relative path, an empty PATH ⇒ nothing changes.
+pool_road() {
+  local d
+  case "$CMD" in
+    */sftp-server|*/sftp-server\ *|internal-sftp|internal-sftp\ *|*fleet-remote-view.sh*) return 0 ;;
+    *.claude/fleet/bin/*|*"${0%/*}/"*|*'FLEET_NO_VIEW=1 exec '*) return 0 ;;
+  esac
+  case "$0" in /*) d="${0%/*}/pool-shim" ;; *) return 0 ;; esac
+  [ -n "${PATH:-}" ] && [ -x "$d/claude" ] || return 0
+  PATH="$d:$PATH"
+  export PATH
+}
+
 login_shell() {
   entry_log "${1:-shell}"
   presence shell
@@ -234,6 +276,7 @@ if [ -n "$CMD" ]; then
     *fleet-remote-view.sh*) entry_log exec ;;
     *) entry_log exec; presence command ;;
   esac
+  pool_road
   exec "$SH" -c "$CMD"
 fi
 

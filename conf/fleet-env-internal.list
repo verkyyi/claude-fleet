@@ -218,7 +218,7 @@ FLEET_POOL_LAUNCH_PYTHON           seam: the python3 fleet-pool-launch.sh runs i
 FLEET_POOL_LAUNCH_SID              handoff: the session-credential sid of the pass fleet-pool-launch.sh minted for this process (bin/fleet-pool-launch.sh exports it beside FLEET_POOL_LAUNCH_PID)
 FLEET_POOL_LAUNCH_TRACE            knob: 1 = fleet-pool-launch.sh also logs each decision (reuse · skip · passthrough · minted + route) in logs/pool-launch.log — for checking a node; set it in the settings `env` block beside the wrapper
 FLEET_DIRECT_RUNNER                seam: the program bin/fleet-direct-attach.sh runs `claude attach` / `claude --resume` through, in bin/fleet-pool-run.sh's place (fleet-direct-sessions-selftest.sh)
-FLEET_SHELL_POOL                   knob: 0 = claude / codex typed at a managed login's shell run plain, this shell and what it starts (fleet-pool-lib.sh: fleet-pool-run.sh, fleet-pool-launch.sh, task KEA0)
+FLEET_SHELL_POOL                   knob: 0 = claude / codex typed at a managed login's shell — or given as an ssh command (bin/pool-shim) — run plain, this shell and what it starts (fleet-pool-lib.sh: fleet-pool-run.sh, fleet-pool-launch.sh, task KEA0)
 FLEET_ENTRY_PORTMAP                knob: auto (NAT-PMP, then UPnP) | off — whether `entry reach` asks the home's router to forward the entry port; machine.env beside FLEET_ENTRY (#3072)
 FLEET_ENTRY_REACH_SECS             knob: how long `entry reach` waits for the hub's dials (30 s) (#3072)
 FLEET_ENTRY_REACH_EVERY            knob: how often the cluster door's resident loop runs `entry reach` (300 s; 0 = off) — a door has no node program to (#4112)

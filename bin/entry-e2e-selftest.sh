@@ -22,6 +22,9 @@
 #           pod-command-seen (a person's pod: the shell and a command leave their
 #           presence record through the real sshd, bin/fleet-entry.sh `presence` —
 #           BREAK-IT pod-sleep-under-ssh-shell; the 看台 leaves none) ·
+#           command-pooled (`claude` as an ssh command is the release's
+#           bin/pool-shim → bin/fleet-pool-run.sh — BREAK-IT cred-pool-ssh-command;
+#           every shell and every other road: bin/fleet-entry-pool-selftest.sh) ·
 #           hub-down-still-in · revoke-refused (×5, the median is the batch's
 #           ≤ 10 s metric) · mac-home-lan · mac-outside-entry
 #   drills  every `entry-*` / `route-lan-elsewhere` row of docs/dev/BREAK-IT.md, by id
@@ -146,6 +149,44 @@ case "$out" in
     elif ! until_ok 8 none_left; then bad pod-command-seen "the record outlived its command: $(ls "$E/conf/shells")"
     else ok pod-command-seen "pod 上 ssh 带一条命令：跑着的时候有一条记录（kind command · tty 0），退出码 7 照旧、跑完就回，记录随它没了"; fi ;;
   *) bad pod-command-seen "no command record seen from inside the session: [$out] $(cat "$E/ssh.err")" ;;
+esac
+
+# 2d. `claude` as an ssh command (BREAK-IT cred-pool-ssh-command): through the real
+# sshd and its ForceCommand the word is the release's bin/pool-shim, first on the
+# command's PATH, and runs through bin/fleet-pool-run.sh — argv, stdin and the exit
+# status the program's own, the shim gone from the PATH the agent sees. The agent
+# and the credential proxy are stand-ins, and the word is run only where the
+# entry's directory leads PATH (a login whose own rc file puts another first has
+# said which `claude` it wants; the PATH this leg runs with is cut to that
+# directory and the system's two, so no program of this computer's is started).
+mkdir -p "$E/rt/bin/pool-shim" "$E/tools"
+cp "$BIN/pool-shim/claude" "$BIN/pool-shim/codex" "$BIN/pool-shim/fleet" "$E/rt/bin/pool-shim/"
+ln -s "$BIN/fleet-pool-run.sh" "$E/rt/bin/fleet-pool-run.sh"; ln -s "$BIN/fleet-pool-lib.sh" "$E/rt/bin/fleet-pool-lib.sh"
+cat > "$E/rt/bin/fleet-session-cred.sh" <<'SH'
+#!/bin/bash
+case "${1:-}" in mint) printf 'direct\t18923\tfcp1.E2E\n' ;; esac
+SH
+cat > "$E/tools/claude" <<'SH'
+#!/bin/bash
+printf 'AGENT argv=[%s] n=%s base=%s path=%s stdin=%s\n' "$*" "$#" "${ANTHROPIC_BASE_URL:-}" "$PATH" "$(cat)"
+exit 9
+SH
+chmod +x "$E/tools/claude"
+shim="$E/rt/bin/pool-shim"
+# shellcheck disable=SC2016  # $PATH is the far side's
+out=$(printf 'in\n' | ssh "${sshopts[@]}" -i "$E/phone" "$ME@127.0.0.1" \
+  'echo "ALL=:$PATH:"; echo "FIRST=${PATH%%:*}"; case "${PATH%%:*}" in */rt/bin/pool-shim) ;; *) exit 0 ;; esac
+   echo "WORD=$(command -v claude)"; PATH="${PATH%%:*}:/usr/bin:/bin"; export PATH FLEET_TOOL_DIRS="'"$E"'/tools"; claude -p "a b"' 2>"$E/ssh.err"); rc=$?
+base='http://127.0.0.1:18923'; [ ! -e "${HOME:-/nonexistent}/.fleet-pool-off" ] || base=''   # this login's own switch
+case "$out" in
+  *"FIRST=$shim"*"WORD=$shim/claude"*"AGENT argv=[-p a b] n=2 base=$base path=/usr/bin:/bin stdin=in"*)
+    if [ "$rc" = 9 ]; then ok command-pooled "ssh 带一条 claude 命令：经真 sshd 的 ForceCommand，这个词是发布里的 bin/pool-shim（PATH 最前）→ fleet-pool-run.sh；参数、stdin、退出码 9 原样，Agent 看到的 PATH 里没有垫片"
+    else bad command-pooled "the program's exit 9 came back as $rc"; fi ;;
+  *"ALL="*":$shim:"*"FIRST="*) case "$out" in
+      *"FIRST=$shim"*) bad command-pooled "[$out] rc=$rc $(cat "$E/ssh.err")" ;;
+      *) ok command-pooled "入口把 bin/pool-shim 放上了命令的 PATH；这个登录自己的 rc 又在前面放了别的目录（$(printf '%s\n' "$out" | sed -n 's/^FIRST=//p')），这个词归它 — 不在这里跑" ;;
+    esac ;;
+  *) bad command-pooled "bin/pool-shim is not on the command's PATH: [$out] rc=$rc $(cat "$E/ssh.err")" ;;
 esac
 
 # 3. the hub goes away and the home restarts: the last list stands
