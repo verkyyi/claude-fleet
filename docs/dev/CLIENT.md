@@ -521,7 +521,13 @@ Code or Codex session on it without a subscription credential in the session:
    and borrows an `fcp-h1.` pass (`fleet-session-cred.sh mint`). On a login
    whose credentials are separated (`credsep.json`) `node.env` is the store's,
    not its to read: the proxy hands over that sha256 alone
-   (`fleet-cred-proxy.sh node-hash`) and the assertion is signed with it;
+   (`fleet-cred-proxy.sh node-hash`) and the assertion is signed with it.
+   The signing is `bin/fleet-run-assert.py`, shared with a person's own
+   `claude` / `codex` typed at a managed login's shell (`bin/fleet-pool-run.sh`,
+   wired by `shell/fleet-pool.zsh`): a shell is outside any session too, so on
+   the central route its mint borrows the pass with the same assertion — and
+   with no key to sign with it mints without one and, refused, runs the plain
+   program after one line (BREAK-IT `cred-pool-run-central`);
 3. the agent talks to `127.0.0.1:<port>` with that pass; an untrusted computer
    (the default — `fleet-node-trust.sh status`) is routed **central**, so the
    real credential never leaves the cluster. At exit the pass is revoked.

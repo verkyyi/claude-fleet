@@ -1,3 +1,4 @@
+# cred-pool-run-central: first cost from a local PASS wall time (0.6 s; it holds fleet-pool-run-selftest.sh by name), until the next CI refresh.
 # cred-sep-run-node-env: first cost from a local PASS wall time (0.6 s; it holds fleet-run-selftest.sh by name), until the next CI refresh.
 # tmux-control-starts-server, gui-desktop-late, tmux-background-domain: first costs from local PASS wall times, until the next CI refresh.
 # spinner-orphan-beside-new, state-second-writer, render-marker-stale: first costs from local PASS wall times (all held by name), until the next CI refresh.
@@ -187,6 +188,7 @@
 0.2 cred-pool-delete-stale-proxy
 1.1 cred-pool-dup
 1.0 cred-pool-follows-hub
+0.6 cred-pool-run-central
 0.5 cred-probe-wrong
 0.1 cred-proxy-ctl-dead
 1.5 cred-proxy-drain-untracked
