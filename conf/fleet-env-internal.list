@@ -205,8 +205,14 @@ FLEET_ENTRY_PORT                   knob: the entry port's port (22022) — machi
 FLEET_ENTRY_MACHINE_PORT           knob: a second port the entry sshd also listens on — the machine's own, for the router's per-machine forward; machine.env beside FLEET_ENTRY, written by `fleet node install` (T743)
 FLEET_ENTRY_BOOK                   handoff: the entry sshd's SetEnv to fleet-entry.sh — the entry book (root 0644) that names each key (#3071)
 FLEET_ENTRY_VIEW                   seam: the drill's 看台 stand-in for fleet-entry.sh, set only through FLEET_ENTRY_TEST_SETENV under FLEET_NODE_TEST (#3071)
-FLEET_POOL_SESSION_CRED            seam: the stand-in fleet-session-cred.sh for fleet-pool-run.sh (task KEA0)
-FLEET_SHELL_POOL                   knob: 0 = claude / codex typed at a managed login's shell run plain, this shell only (fleet-pool-run.sh, task KEA0)
+FLEET_POOL_SESSION_CRED            seam: the stand-in fleet-session-cred.sh for fleet-pool-run.sh and fleet-pool-launch.sh (task KEA0)
+FLEET_POOL_SID                     handoff: the session-credential sid fleet-pool-run.sh minted for the agent it runs; fleet-pool-launch.sh reads it as «a pooled foreground session holds a pass» (task KEA0)
+FLEET_POOL_LAUNCH_MS               knob: the wall-clock limit of fleet-pool-launch.sh's mint, assertion included, in ms (2200; 100–2600, anything else is the default) — Claude Code's launcher contract wants `exec` within about 3 s
+FLEET_POOL_LAUNCH_PID              handoff: the pid fleet-pool-launch.sh minted a pass for (its own, kept across exec): equal to $$ = a re-exec of the same process, which keeps its pass; another pid = a child, which mints its own
+FLEET_POOL_LAUNCH_PYTHON           seam: the python3 fleet-pool-launch.sh runs its deadline keeper with (default: the first on PATH, then the system directories)
+FLEET_POOL_LAUNCH_SID              handoff: the session-credential sid of the pass fleet-pool-launch.sh minted for this process (bin/fleet-pool-launch.sh exports it beside FLEET_POOL_LAUNCH_PID)
+FLEET_POOL_LAUNCH_TRACE            knob: 1 = fleet-pool-launch.sh also logs each decision (reuse · skip · passthrough · minted + route) in logs/pool-launch.log — for checking a node; set it in the settings `env` block beside the wrapper
+FLEET_SHELL_POOL                   knob: 0 = claude / codex typed at a managed login's shell run plain, this shell and what it starts (fleet-pool-lib.sh: fleet-pool-run.sh, fleet-pool-launch.sh, task KEA0)
 FLEET_ENTRY_PORTMAP                knob: auto (NAT-PMP, then UPnP) | off — whether `entry reach` asks the home's router to forward the entry port; machine.env beside FLEET_ENTRY (#3072)
 FLEET_ENTRY_REACH_SECS             knob: how long `entry reach` waits for the hub's dials (30 s) (#3072)
 FLEET_ENTRY_REACH_EVERY            knob: how often the cluster door's resident loop runs `entry reach` (300 s; 0 = off) — a door has no node program to (#4112)

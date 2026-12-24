@@ -9,12 +9,15 @@
 # assertion gets one from bin/fleet-run-assert.py — signed with the node token's
 # sha256, or on a separated login the proxy's `node-hash` — through its
 # environment alone; no key to sign with is the old fallback, word for word.
+# The opt-outs, the mint and Claude's wiring are bin/fleet-pool-lib.sh's (shared
+# with bin/fleet-pool-launch.sh): a tree without it runs the plain program.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
 st_sandbox "${TMPDIR:-/tmp}/poolrun.XXXXXX"
 st_tally
 RUN="$BIN/fleet-pool-run.sh"
+LIB="$BIN/fleet-pool-lib.sh"
 mkdir -p "$WORK/bin" "$WORK/home"
 cat > "$WORK/sc.sh" <<'SH'
 #!/bin/bash
@@ -67,7 +70,7 @@ st_has mint-failed-said "$(cat "$WORK/err")" "没接上"
 # shim then worked). The same rule as fleet_exec_region.py bare_agent and the shim's
 # bare_agent_here, held here to one answer.
 mkdir -p "$WORK/pr/bin/pod-agent"
-cp "$RUN" "$WORK/pr/bin/"
+cp "$RUN" "$LIB" "$WORK/pr/bin/"
 printf '#!/bin/bash\necho "SHIM argv=$*"\n' > "$WORK/pr/bin/pod-agent/codex"
 chmod +x "$WORK/pr/bin/pod-agent/codex"
 printf 'FLEET_EXEC_REGION=cn-codex\n' > "$WORK/devnet-cnx.env"
@@ -106,7 +109,7 @@ st_has not-bare-pod-said "$(cat "$WORK/err")" "没接上"
 # runner and helper, a stand-in proxy for `node-hash`, and a mint that plays the
 # central route — it refuses, in the real one's words, without an assertion.
 CA="$WORK/ca"; mkdir -p "$CA/bin" "$CA/path" "$CA/conf" "$CA/sconf" "$CA/nconf" "$CA/nohelper"
-cp "$RUN" "$CA/bin/"; cp "$BIN/fleet-run-assert.py" "$CA/bin/"; cp "$RUN" "$CA/nohelper/"
+cp "$RUN" "$LIB" "$CA/bin/"; cp "$BIN/fleet-run-assert.py" "$CA/bin/"; cp "$RUN" "$LIB" "$CA/nohelper/"
 cat > "$CA/bin/fleet-cred-proxy.sh" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$POOL_T/proxy.calls"
@@ -239,11 +242,16 @@ st_eq no-node-token-no-proxy-ask "" "$(cat "$WORK/proxy.calls")"
 CCONF="$CA/conf"
 out=$(crun bash "$CA/nohelper/fleet-pool-run.sh" claude -p hi)
 fell_back helper-missing
+# the lib is not there (a half-copied tree): the plain program, no mint, no word
+mkdir -p "$CA/nolib"; cp "$RUN" "$CA/nolib/"
+out=$(crun bash "$CA/nolib/fleet-pool-run.sh" claude -p hi)
+st_eq lib-missing-plain "claude argv=-p hi base= tok= cx= home= wa=" "$out"
+st_eq lib-missing-quiet "::" "$(cat "$WORK/proxy.calls"):$(cat "$WORK/sc.calls"):$(cat "$WORK/err")"
 
 # the zsh snippet: two functions that route through the runner
 if command -v zsh >/dev/null 2>&1; then
   mkdir -p "$WORK/fl/shell" "$WORK/fl/bin"
-  cp "$BIN/../shell/fleet-pool.zsh" "$WORK/fl/shell/"; cp "$RUN" "$WORK/fl/bin/"
+  cp "$BIN/../shell/fleet-pool.zsh" "$WORK/fl/shell/"; cp "$RUN" "$LIB" "$WORK/fl/bin/"
   got=$(zsh -fc "source '$WORK/fl/shell/fleet-pool.zsh'; whence -f claude codex" 2>&1)
   st_has zsh-claude "$got" "fleet-pool-run.sh claude"
   st_has zsh-codex "$got" "fleet-pool-run.sh codex"

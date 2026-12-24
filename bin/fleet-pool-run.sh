@@ -21,6 +21,11 @@
 #      FLEET_CODEX_SESSION_CRED its env_key — as bin/fleet-codex.sh does;
 #   3. the agent as a child; at its exit `fleet-session-cred.sh revoke`.
 #
+# The opt-outs, the mint (with its assertion) and Claude's wiring are
+# bin/fleet-pool-lib.sh's — shared with bin/fleet-pool-launch.sh, which gives the
+# processes Claude Code starts from its own binary (its background service and
+# sessions) a pass of their own; this script's pass ends with its agent.
+#
 # The credential travels in the agent's environment only — never argv, a file or
 # a log. Nothing is bound (exit 3 switched off · 4 the ambient login) or the mint
 # failed ⇒ one line says so and the program runs as it would without this.
@@ -49,8 +54,9 @@ done
 [ -n "$real" ] || { echo "fleet-pool-run: no $tool on PATH" >&2; exit 127; }
 
 plain() { exec "$real" "$@"; }
-[ "${FLEET_SHELL_POOL:-1}" = 0 ] && plain "$@"
-[ -e "${HOME:-/nonexistent}/.fleet-pool-off" ] && plain "$@"
+# shellcheck source=fleet-pool-lib.sh
+. "$BIN/fleet-pool-lib.sh" 2>/dev/null || plain "$@"   # a tree without the lib: the plain program
+fleet_pool_off && plain "$@"
 [ -n "${FLEET_CRED_SID:-}" ] && plain "$@"
 [ "$tool" = claude ] && [ -n "${ANTHROPIC_BASE_URL:-}" ] && plain "$@"
 
@@ -82,34 +88,27 @@ fi
 SC="${FLEET_POOL_SESSION_CRED:-$BIN/fleet-session-cred.sh}"
 sid="pool-$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
 [ "$sid" != pool- ] || sid="pool-$$-$(date +%s)"
-mintargs=(--provider "$tool" --sid "$sid")
-[ "$tool" = codex ] && mintargs+=(--codex-home "${CODEX_HOME:-$HOME/.codex}")
-# The worker assertion, only now — every pass-through above has left without it.
-# A session's own (FLEET_WORKER_CRED, or an assertion already handed over) is
-# mint's to use as before. It lives in this variable and the mint's environment:
-# never an argv, a file, a log, or the agent's environment.
-wa=''
-if [ -z "${FLEET_WORKER_CRED:-}" ] && [ -z "${FLEET_WORKER_ASSERT:-}" ]; then
-  wa=$(python3 -I "$BIN/fleet-run-assert.py" 2>/dev/null) || wa=''
-  case "$wa" in fwa1.*.*) ;; *) wa='' ;; esac
-fi
-px=$([ -z "$wa" ] || export FLEET_WORKER_ASSERT="$wa"
-     FLEET_SESSION_WRAP=$$ bash "$SC" mint "${mintargs[@]}" 2>/dev/null); rc=$?
-wa=''
+mintargs=()
+[ "$tool" = codex ] && mintargs=(--codex-home "${CODEX_HOME:-$HOME/.codex}")
+# The worker assertion is signed only now — every pass-through above has left
+# without it — and a session's own (FLEET_WORKER_CRED, or an assertion already
+# handed over) is mint's to use as before (fleet_pool_mint … session). It lives in
+# the lib's variable and the mint's environment: never an argv, a file, a log, or
+# the agent's environment.
+px=$(fleet_pool_mint "$SC" $$ session "$tool" "$sid" ${mintargs[@]+"${mintargs[@]}"}); rc=$?
 case "$rc" in
   0) ;;
   3|4) plain "$@" ;;
   *) say "共享订阅这次没接上（凭证代理没给会话凭证，rc=${rc}）— 照常运行 ${tool}"; plain "$@" ;;
 esac
-IFS=$'\t' read -r route port cred <<< "$px"; px=''
-case "$port" in ''|*[!0-9]*) say "共享订阅这次没接上（凭证代理的回答不对）— 照常运行 ${tool}"; plain "$@" ;; esac
+fleet_pool_parse "$px" || { px=''; say "共享订阅这次没接上（凭证代理的回答不对）— 照常运行 ${tool}"; plain "$@"; }
+px=''
+# shellcheck disable=SC2154  # _fp_route · _fp_port · _fp_cred: fleet_pool_parse's
+route=$_fp_route port=$_fp_port cred=$_fp_cred; _fp_cred=''
 
 flags=()
 if [ "$tool" = claude ]; then
-  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_SECURESTORAGE_CONFIG_DIR
-  unset CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
-  export ANTHROPIC_BASE_URL="http://127.0.0.1:$port" CLAUDE_CODE_OAUTH_TOKEN="$cred"
-  export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+  fleet_pool_wire_claude "$port" "$cred"
 else
   home=$(bash "$SC" codex-home --sid "$sid" --real "${CODEX_HOME:-$HOME/.codex}" 2>/dev/null) || home=''
   if [ -z "$home" ]; then

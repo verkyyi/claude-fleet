@@ -1,3 +1,4 @@
+# cred-pool-bg-no-pass: first cost from a local PASS wall time (0.1 s; it holds fleet-pool-launch-selftest.sh by name), until the next CI refresh.
 # codesign-daemon-no-identity: first cost from a local PASS wall time (4.5 s; it runs fleet-node-update-selftest.py --drill-codesign-daemon), until the next CI refresh.
 # cred-pool-run-central: first cost from a local PASS wall time (0.6 s; it holds fleet-pool-run-selftest.sh by name), until the next CI refresh.
 # cred-sep-run-node-env: first cost from a local PASS wall time (0.6 s; it holds fleet-run-selftest.sh by name), until the next CI refresh.
@@ -188,6 +189,7 @@
 4.3 cred-peer-websocket
 0.4 cred-per-login-proxy-left
 0.1 cred-policy-empties-machine
+0.1 cred-pool-bg-no-pass
 0.2 cred-pool-delete-stale-proxy
 1.1 cred-pool-dup
 1.0 cred-pool-follows-hub

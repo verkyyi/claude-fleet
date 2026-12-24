@@ -29,6 +29,8 @@ bin/fleet-codex-plugins.py
 bin/fleet-conf.sh
 bin/fleet-credsep.sh
 bin/fleet-hooks-merge.py
+# the conf pass names it in settings.json (env.CLAUDE_CODE_PROCESS_WRAPPER) only when it is there and executable
+bin/fleet-pool-launch.sh
 bin/fleet-migrate-layout.sh
 bin/fleet-plugins.py
 bin/fleet-ui-refresh.sh
