@@ -43,6 +43,12 @@
 #   cred-codex-handoff  bin/fleet-cred-proxy.py codex_sync / codex_merge / save_codex_state /
 #                       codex_sole_vouches: a restart's old process keeps recording refs the
 #                       new one would overwrite; a never-switched session's unseen ref stays put
+#   cred-codex-shell-continue  bin/fleet-pool-run.sh → bin/fleet-pool-origin.py →
+#                       bin/fleet-session-cred.sh mint --continues (→ bin/fleet-run-assert.py
+#                       --worker on the central route): `codex fork <id>` typed at a managed
+#                       login's shell is one more opening of the worker that owns the id —
+#                       fleet-cred-capacity-selftest.py here; fleet-pool-run-selftest.sh,
+#                       session-cred-selftest.sh leg K, fleet-run-selftest.sh leg J by name
 #   pool-quota-unread   bin/fleet-cred-proxy.py Budget.quota_entries / flush + rl_reading
 #                       (bin/fleet-cred-proxy-quota-report-selftest.py), the hub's half
 #                       tokenledger/hub/api fleet_node_pool_quota.go (go test
@@ -145,6 +151,49 @@ drill_cred_codex_reopen() {
     || { WHY="$out"; return 1; }
   SECS=$(since "$t0")
   WHAT="重开换 SID 后按同 worker 的已记录引用回原源；撤销和重启保留来源，未知引用、跨 worker、冲突和订阅身份变更拒绝"
+}
+
+# ---- cred-codex-shell-continue (2026-12-23, a managed node): `codex exec fork <id
+# of one of this login's fleet Codex sessions>` typed at the login's plain shell
+# answered 409 «Codex continuation source unknown» on every reconnect — the pass
+# bin/fleet-pool-run.sh minted hung on a new pool-<uuid> SID with no worker, and a
+# continuation's source is recorded per WORKER. The runner now asks
+# bin/fleet-pool-origin.py which worker owns the id and mints `--continues` it:
+# the shell is one more opening of that worker (cred-codex-reopen's rule, itself
+# untouched). The real proxy is driven here (a pool- SID minted for the worker
+# continues the window's history; with no worker, or one that recorded nothing,
+# it is the 409 it was; its revoke leaves the window's credential good; the
+# origin paused or no longer held refuses as before); the runner's argv forms,
+# the mint's flag and the assertion for the central route are held by name where
+# they really run.
+drill_cred_codex_shell_continue() {
+  CAP=10
+  local t0 out
+  t0=$(now)
+  grep -q 'mintargs+=(--continues ' "$BIN/fleet-pool-run.sh" && [ -f "$BIN/fleet-pool-origin.py" ] \
+    || { WHY="fleet-pool-run.sh no longer hands the mint the worker a reopened conversation belongs to (--continues, fleet-pool-origin.py): codex fork <id> at the shell is 409 «continuation source unknown» again"; return 1; }
+  grep -q '\[ "\$route" = central \] || \[ -z "\$continues" \] || { wid=\$continues' "$BIN/fleet-session-cred.sh" \
+    && grep -q 'fleet-run-assert.py" --conf "\$CONF" --worker "\$continues"' "$BIN/fleet-session-cred.sh" \
+    || { WHY="fleet-session-cred.sh mint no longer files the sid under the worker --continues names (direct/relay: --worker; central: an assertion for it)"; return 1; }
+  out=$(python3 -W ignore::ResourceWarning "$BIN/fleet-cred-capacity-selftest.py" \
+    Capacity.test_shell_opening_continues_its_worker_http 2>&1) \
+    || { WHY="$out"; return 1; }
+  suite_holds fleet-pool-run-selftest.sh 'st_eq "continues[$form]"' continues-closed-id 'st_eq "as-before[$form]"' \
+    claude-resume-as-before resume-open-names-fork two-fleets-as-before slow-lookup-bounded \
+    'st_eq "not-asked[$kv]"' helper-failed-as-before helper-missing-as-before mint-knows-continues || return 1
+  suite_holds session-cred-selftest.sh 'K: direct — the proxy files the sid under the worker it continues' \
+    'K: direct — revoking one opening ends it and leaves the other' 'K: FLEET_WORKER_CRED set — --continues is not read' \
+    'is refused (exit 2), nothing minted' 'K: central — the assertion names the worker it continues' \
+    'K: central — refused for that worker, the pass is borrowed as before' || return 1
+  suite_holds fleet-run-selftest.sh 'J: --worker — the assertion does not name that worker' \
+    'should be usage (exit 2) with nothing on stdout' || return 1
+  # the hub's half (the central route), run by the Go gate: a second pass of one
+  # worker routes what the first recorded, and its revoke leaves the first's alone
+  grep -q '^func TestCodexContinuationSecondOpeningOfAWorker(' "$ROOT/tokenledger/hub/api/fleet_credproxy_affinity_test.go" 2>/dev/null \
+    && grep -q '^func TestSessionCredSecondOpeningOfAWorker(' "$ROOT/tokenledger/hub/api/fleet_session_cred_test.go" 2>/dev/null \
+    || { WHY="the hub half's tests (TestCodexContinuationSecondOpeningOfAWorker, TestSessionCredSecondOpeningOfAWorker) are gone"; return 1; }
+  SECS=$(since "$t0")
+  WHAT="shell 里 codex fork / resume <fleet 会话的 id>：签发时挂到那个会话的 Worker 上（mint --continues），代理按同 Worker 的已记录引用回原订阅；没有 Worker 或 Worker 没记过的仍是 409；撤销 shell 的 SID 不动原会话的凭据；原订阅暂停或不再持有照旧拒绝（代理在这里真跑；命令行各写法、mint 的参数、central 路线的 assertion 在各自的 selftest 真跑，这里按名守住）"
 }
 
 # Shared rollout must preserve native picks before root drops, or legacy

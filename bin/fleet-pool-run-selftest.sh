@@ -11,6 +11,13 @@
 # environment alone; no key to sign with is the old fallback, word for word.
 # The opt-outs, the mint and Claude's wiring are bin/fleet-pool-lib.sh's (shared
 # with bin/fleet-pool-launch.sh): a tree without it runs the plain program.
+# Continuing a fleet session (BREAK-IT `cred-codex-shell-continue`): `codex fork <id>`
+# / `resume <id>` / `exec fork|resume <id>` of a conversation one of this login's
+# fleet IDs owns is minted `--continues <fleet uuid>/<fleet id>` — which worker is
+# bin/fleet-pool-origin.py's answer (the adapter's resume_worker in
+# bin/fleet-agent-adapter.sh, the ID ledger, the fleet's identity file); it is
+# asked only when an id is on the line, and every other command line mints
+# exactly as before.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -247,6 +254,171 @@ mkdir -p "$CA/nolib"; cp "$RUN" "$CA/nolib/"
 out=$(crun bash "$CA/nolib/fleet-pool-run.sh" claude -p hi)
 st_eq lib-missing-plain "claude argv=-p hi base= tok= cx= home= wa=" "$out"
 st_eq lib-missing-quiet "::" "$(cat "$WORK/proxy.calls"):$(cat "$WORK/sc.calls"):$(cat "$WORK/err")"
+
+# ---- continuing a fleet session from the shell (BREAK-IT `cred-codex-shell-continue`;
+# 2026-12-23 on a managed node): `codex exec fork <id of one of this login's fleet
+# Codex sessions>` in the plain shell answered 409 «Codex continuation source
+# unknown» five times over — the pass was minted under a new sid with no worker,
+# and the proxy (and the hub) know a conversation's provider state per worker.
+# The runner asks bin/fleet-pool-origin.py which worker owns the id and mints
+# `--continues` it. A ledger and a fleet identity in a sandbox conf; the real
+# runner, lib, adapter and helper; the stand-in mint records its argv.
+FLEETU=aaaaaaaa-1111-4111-8111-111111111111; FID=bbbbbbbb-2222-4222-8222-222222222222
+NAT=cccccccc-3333-4333-8333-333333333333; DONE=dddddddd-4444-4444-8444-444444444444
+NATD=eeeeeeee-5555-4555-8555-555555555555; NOBODY=ffffffff-6666-4666-8666-666666666666
+OC="$WORK/oconf"; mkdir -p "$OC/ids" "$OC/fleets/main"
+: > "$OC/fleets/main/conf"; printf '%s\n["main","o/r","/x"]\n' "$FLEETU" > "$OC/fleets/main/identity"
+ledger() { # <fleet id> <native id> [closed] — an ID whose newest segment is that conversation
+  { printf '{"ev":"opened","agent":"codex","id":"%s","seq":1,"ts":10}\n' "$1"
+    printf '{"ev":"native","agent":"codex","native":"11111111-0000-4000-8000-000000000000","trigger":"startup","seg":1,"id":"%s","seq":2,"ts":11}\n' "$1"
+    printf '{"ev":"native","agent":"codex","native":"%s","trigger":"resume","seg":2,"id":"%s","seq":3,"ts":12}\n' "$2" "$1"
+    [ -z "${3:-}" ] || printf '{"ev":"closed","id":"%s","seq":4,"ts":13}\n' "$1"
+  } > "$OC/ids/$1.ndjson"
+}
+ledger "$FID" "$NAT"; ledger "$DONE" "$NATD" closed
+OCONF="$OC"
+orun() { : > "$WORK/sc.calls"
+         env -u ANTHROPIC_BASE_URL -u FLEET_CRED_SID -u CLAUDE_CODE_OAUTH_TOKEN -u FLEET_WORKER_CRED -u FLEET_WORKER_ASSERT \
+           HOME="$WORK/home" FLEET_CONF_DIR="$OCONF" POOL_T="$WORK" \
+           FLEET_POOL_SESSION_CRED="$WORK/sc.sh" PATH="$WORK/bin:/usr/bin:/bin" "$@" 2>"$WORK/err"; }
+# minted — the mint's argv with its sid cut to `pool-`
+minted() { sed -n 's/^\(mint .* --sid pool-\)[^ ]*/\1/p' "$WORK/sc.calls"; }
+ASBEFORE="mint --provider codex --sid pool- --codex-home $WORK/home/.codex"
+CONT="$ASBEFORE --continues $FLEETU/$FID"
+# every way Codex spells «this conversation»: options before, between and after
+while IFS= read -r form; do
+  [ -n "$form" ] || continue
+  # shellcheck disable=SC2086  # the form is a command line: split on purpose
+  out=$(orun bash "$RUN" codex $form)
+  st_eq "continues[$form]" "$CONT" "$(minted)"
+  st_has "continues-args-as-typed[$form]" "$out" "$form base= tok= cx=fcp1.SECRET"
+  st_has "continues-revoked[$form]" "$(cat "$WORK/sc.calls")" "revoke --sid pool-"
+done <<EOF
+fork $NAT
+fork $NAT continue-here
+resume $NAT
+exec fork $NAT continue-here
+exec resume $NAT continue-here
+e fork $NAT continue-here
+-m gpt-x --search exec --json -c a=b fork -m gpt-y $NAT continue-here --skip-git-repo-check
+resume --all -C /tmp $NAT
+fork -- $NAT
+exec fork $(printf '%s' "$NAT" | tr 'a-f' 'A-F') continue-here
+EOF
+# a closed ID's conversation continues the same way
+out=$(orun bash "$RUN" codex exec fork "$NATD" hi)
+st_eq continues-closed-id "$ASBEFORE --continues $FLEETU/$DONE" "$(minted)"
+# … and nothing else does: no id, a prompt that only looks like one, the newest
+# one, a name, another subcommand, an id no ID of this login owns
+while IFS= read -r form; do
+  # shellcheck disable=SC2086
+  out=$(orun bash "$RUN" codex $form)
+  st_eq "as-before[$form]" "$ASBEFORE" "$(minted)"
+  st_hasnt "as-before-no-word[$form]" "$(cat "$WORK/err")" "还没关"
+done <<EOF
+
+exec summarize-this
+resume
+resume --last
+resume --last $NAT
+fork $NAT --last
+resume my-session-name $NAT
+exec $NAT
+$NAT
+review $NAT
+fork $NOBODY
+exec fork $NOBODY hi
+-m fork $NAT
+EOF
+out=$(orun bash "$RUN" codex exec "fork $NAT"); st_eq "as-before[a prompt naming one]" "$ASBEFORE" "$(minted)"
+# Claude resends no provider state (resume_worker 0): its resume mints as before
+out=$(orun bash "$RUN" claude --resume "$NAT" --fork-session)
+st_eq claude-resume-as-before "mint --provider claude --sid pool-" "$(minted)"
+# a resume (not a fork) of an ID that is not closed: one more dim line; a fork, or
+# a closed ID's conversation: none
+out=$(orun bash "$RUN" codex resume "$NAT")
+st_has resume-open-said "$(cat "$WORK/err")" "还没关"
+st_has resume-open-names-fork "$(cat "$WORK/err")" "codex fork <id>"
+out=$(orun bash "$RUN" codex fork "$NAT"); st_hasnt fork-open-quiet "$(cat "$WORK/err")" "还没关"
+out=$(orun bash "$RUN" codex resume "$NATD"); st_hasnt resume-closed-quiet "$(cat "$WORK/err")" "还没关"
+st_eq resume-closed-continues "$ASBEFORE --continues $FLEETU/$DONE" "$(minted)"
+# no ledger / no fleet here, or two fleets (one login has ONE; never guessed between)
+OCONF="$WORK/conf"; out=$(orun bash "$RUN" codex fork "$NAT"); st_eq no-ledger-as-before "$ASBEFORE" "$(minted)"
+OCONF="$OC"
+mkdir -p "$OC/fleets/second"; : > "$OC/fleets/second/conf"
+printf '99999999-1111-4111-8111-111111111111\n' > "$OC/fleets/second/identity"
+out=$(orun bash "$RUN" codex fork "$NAT"); st_eq two-fleets-as-before "$ASBEFORE" "$(minted)"
+rm "$OC/fleets/second/conf"   # no conf: not a fleet of this login (a leftover directory)
+out=$(orun bash "$RUN" codex fork "$NAT"); st_eq leftover-fleet-dir-ignored "$CONT" "$(minted)"
+mkdir -p "$OC/fleets/main.bak-1"; : > "$OC/fleets/main.bak-1/conf"   # a backup is never a fleet
+printf '88888888-1111-4111-8111-111111111111\n' > "$OC/fleets/main.bak-1/identity"
+out=$(orun bash "$RUN" codex fork "$NAT"); st_eq backup-dir-ignored "$CONT" "$(minted)"
+printf 'not-a-uuid\n' > "$OC/fleets/main/identity"
+out=$(orun bash "$RUN" codex fork "$NAT"); st_eq damaged-identity-as-before "$ASBEFORE" "$(minted)"
+printf '%s\n' "$FLEETU" > "$OC/fleets/main/identity"
+# the helper says its three fields and nothing else; a miss is exit 1 without a word
+got=$(FLEET_CONF_DIR="$OC" python3 -I "$BIN/fleet-pool-origin.py" codex exec resume "$NAT" hi 2>"$WORK/oerr"); rc=$?
+st_eq origin-answer "0:$FLEETU/$FID	resume	open:" "$rc:$got:$(cat "$WORK/oerr")"
+got=$(FLEET_CONF_DIR="$OC" python3 -I "$BIN/fleet-pool-origin.py" codex fork "$NATD" 2>"$WORK/oerr"); rc=$?
+st_eq origin-answer-closed "0:$FLEETU/$DONE	fork	-:" "$rc:$got:$(cat "$WORK/oerr")"
+for miss in "codex fork $NOBODY" "codex resume --last" "claude --resume $NAT" "nosuchagent fork $NAT" ""; do
+  # shellcheck disable=SC2086
+  got=$(FLEET_CONF_DIR="$OC" python3 -I "$BIN/fleet-pool-origin.py" $miss 2>"$WORK/oerr"); rc=$?
+  st_eq "origin-miss[$miss]" "1::" "$rc:$got:$(cat "$WORK/oerr")"
+done
+# a lookup that hangs (a ledger that never answers: a FIFO nobody writes) is cut at
+# its bound — the mint as before, a few seconds late, never a hung `codex`
+mkfifo "$OC/ids/$NOBODY.ndjson"
+t0=$(date +%s); out=$(orun bash "$RUN" codex fork "$NAT" hi); t1=$(date +%s)
+rm -f "$OC/ids/$NOBODY.ndjson"
+st_eq slow-lookup-as-before "$ASBEFORE" "$(minted)"
+st_has slow-lookup-still-runs "$out" "fork $NAT hi base= tok= cx=fcp1.SECRET"
+[ $((t1 - t0)) -le 8 ] || st_fail slow-lookup-bounded "the runner waited $((t1 - t0)) s on a ledger that never answered"
+# When the helper is asked, and what the runner does with its answer: a sandbox bin
+# with the real runner, lib and adapter and a stand-in helper that records each ask
+OB="$WORK/ob"; mkdir -p "$OB"
+cp "$RUN" "$LIB" "$BIN/fleet-agent-adapter.sh" "$OB/"
+cat > "$OB/fleet-pool-origin.py" <<'STANDIN'
+import os, sys
+with open(os.path.join(os.environ["POOL_T"], "origin.asks"), "a") as f:
+    f.write(" ".join(sys.argv[1:]) + "\n")
+sys.stdout.write(os.environ.get("POOL_ORIGIN", ""))
+sys.exit(int(os.environ.get("POOL_ORIGIN_RC", "0")))
+STANDIN
+OR="$OB/fleet-pool-run.sh"
+GOOD="$FLEETU/$FID	fork	-"
+ask() { : > "$WORK/origin.asks"; orun env POOL_ORIGIN="${POOL_ORIGIN-$GOOD}" "$@"; }
+out=$(ask bash "$OR" codex exec fork "$NAT" hi)
+st_eq asked-with-the-line "codex exec fork $NAT hi" "$(cat "$WORK/origin.asks")"
+st_eq asked-answer-minted "$CONT" "$(minted)"
+# not asked: no id on the line, an agent whose row needs none, a session's own
+# credential or assertion (its worker is its own), the opt-outs
+for line in "codex exec hi" "codex resume --last" "codex" "claude --resume $NAT" "claude -p $NAT"; do
+  # shellcheck disable=SC2086
+  out=$(ask bash "$OR" $line)
+  st_eq "not-asked[$line]" "" "$(cat "$WORK/origin.asks")"
+  st_hasnt "not-asked-as-before[$line]" "$(minted)" "--continues"
+done
+for kv in FLEET_WORKER_CRED=fwc1.own FLEET_WORKER_ASSERT=fwa1.own.sig FLEET_SHELL_POOL=0 FLEET_CRED_SID=s1; do
+  out=$(ask env "$kv" bash "$OR" codex fork "$NAT")
+  st_eq "not-asked[$kv]" "" "$(cat "$WORK/origin.asks")"
+  st_hasnt "not-asked-as-before[$kv]" "$(minted)" "--continues"
+done
+# an answer that is not one, or a helper that fails: the mint as before
+for bad in "" "garbage" "$FLEETU/$FID" "$FLEETU/$FID	fork" "no-slash	fork	-"; do
+  out=$(POOL_ORIGIN="$bad" ask bash "$OR" codex fork "$NAT")
+  st_eq "bad-answer-as-before[$bad]" "$ASBEFORE" "$(minted)"
+done
+out=$(ask env POOL_ORIGIN_RC=1 bash "$OR" codex fork "$NAT"); st_eq helper-failed-as-before "$ASBEFORE" "$(minted)"
+# a tree without the helper, or without the adapter table: the mint as before
+mkdir -p "$WORK/ob2" "$WORK/ob3"; cp "$RUN" "$LIB" "$BIN/fleet-agent-adapter.sh" "$WORK/ob2/"
+cp "$RUN" "$LIB" "$OB/fleet-pool-origin.py" "$WORK/ob3/"
+out=$(ask bash "$WORK/ob2/fleet-pool-run.sh" codex fork "$NAT"); st_eq helper-missing-as-before "$ASBEFORE" "$(minted)"
+out=$(ask bash "$WORK/ob3/fleet-pool-run.sh" codex fork "$NAT"); st_eq adapter-missing-as-before "$ASBEFORE" "$(minted)"
+st_has adapter-missing-still-runs "$out" "fork $NAT base= tok= cx=fcp1.SECRET"
+# the flag the runner hands over is the one the real mint reads (session-cred-selftest.sh
+# leg K drives bin/fleet-session-cred.sh with it)
+st_has mint-knows-continues "$(cat "$BIN/fleet-session-cred.sh")" '--continues)  continues='
 
 # the zsh snippet: two functions that route through the runner
 if command -v zsh >/dev/null 2>&1; then

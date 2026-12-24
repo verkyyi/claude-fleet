@@ -484,6 +484,92 @@ class Capacity(unittest.TestCase):
         self.assertEqual(request(reopened,resume)[0],409)
         self.assertEqual(len(attempts),4)
 
+    def test_shell_opening_continues_its_worker_http(self):
+        """BREAK-IT cred-codex-shell-continue. `codex fork <id>` typed at a
+        managed login's shell is a credential SID of its own (pool-<uuid>). The
+        runner mints it as a new opening of the worker that owns the id
+        (fleet-session-cred.sh mint --continues -> ctl mint worker=), so its
+        resent history routes like a reopened fleet window's; without the
+        worker it stays the 409 it was."""
+        proxy,attempts=self.native_http_fixture()
+        completed=threading.Event()
+        def logged(**row):
+            if row.get('ev')=='fwd':completed.set()
+        logger=patch.object(self.t,'log',side_effect=logged)
+        logger.start();self.addCleanup(logger.stop)
+        vectors=json.loads((BIN.parent/'tokenledger/shared/credproxy/testdata/codex_native_context.json').read_text())
+        first,resume=[case['body'] for case in vectors[:2]]
+        fleet='11111111-1111-4111-8111-111111111111'
+        worker=fleet+'/22222222-2222-4222-8222-222222222222'
+        def mint(sid,worker=worker,tenant=None):
+            row=dict(op='mint',provider='codex',sid=sid)
+            if worker:row['worker']=worker
+            result=p.ctl_handle(row,tenant or self.t)
+            self.assertTrue(result['ok'])
+            return result['token']
+        def request(token,body):
+            completed.clear()
+            conn=p.http.client.HTTPConnection('127.0.0.1',proxy.server_port,timeout=5)
+            try:
+                conn.request('POST','/codex/responses',json.dumps(body).encode(),
+                    {'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+                answer=conn.getresponse();raw=answer.read()
+                if answer.status==200:self.assertTrue(completed.wait(5))
+                return answer.status,raw
+            finally:conn.close()
+        window=mint('fleet-window')
+        self.assertEqual(request(window,first)[0],200)
+        self.install((10,.1))  # a request with no history would now go to the other subscription
+        # As before the fix, and still for an id no fleet session of this login owns:
+        # no worker, or a worker that recorded nothing, proves no history.
+        for sid,other in (('pool-00000000-0000-4000-8000-000000000001',''),
+                          ('pool-00000000-0000-4000-8000-000000000002',fleet+'/33333333-3333-4333-8333-333333333333')):
+            status,raw=request(mint(sid,other),resume)
+            self.assertEqual(status,409,raw)
+            self.assertIn(b'continuation source unknown',raw)
+        # Another login is another tenant with a state of its own: naming this
+        # worker there finds none of this tenant's records.
+        cfg=copy.copy(self.cfg);cfg.state=tempfile.mkdtemp(dir=self.tmp.name)
+        tenant=p.Tenant(cfg);tenant.held=self.t.held
+        tenant.capacity_cache=self.t.capacity_cache;tenant.capacity_until=time.time()+30
+        mint('pool-00000000-0000-4000-8000-000000000003',tenant=tenant)
+        independent,refs,unknown=p.codex_context('POST','/codex/responses',{},json.dumps(resume).encode())
+        with self.assertRaises(ValueError):
+            tenant.codex_pick('pool-00000000-0000-4000-8000-000000000003',independent,refs,unknown)
+        self.assertEqual(len(attempts),1)
+        # The shell's opening of the same worker: the window's subscription answers.
+        sid='pool-00000000-0000-4000-8000-000000000004'
+        shell=mint(sid)
+        status,raw=request(shell,resume)
+        self.assertEqual(status,200,raw)
+        self.assertEqual([a for a,_ in attempts],['fixture-b','fixture-b'])
+        self.assertEqual(attempts[-1][1],resume)
+        # Its exit revokes its own SID only: the window's credential stays good,
+        # and what the shell's turn added stays recorded under the worker.
+        self.assertTrue(p.ctl_handle(dict(op='revoke',sid=sid),self.t)['ok'])
+        self.assertEqual(request(shell,resume)[0],401)
+        self.assertEqual(p.read_json(Path(self.tmp.name,'workers.json'),{}).get('fleet-window'),worker)
+        self.assertEqual(request(window,resume)[0],200)
+        longer=copy.deepcopy(resume)
+        longer['input']+=[dict(type='reasoning',id='rs_source_2',encrypted_content='fixture-opaque_2',summary=[]),
+            dict(type='message',id='msg_source_2',role='assistant',status='completed',phase='final_answer',
+                content=[dict(type='output_text',text='FIXTURE_NONCE',annotations=[])]),
+            dict(type='message',id='msg_client_later',role='user',content=[dict(type='input_text',text='And again?')])]
+        status,raw=request(mint('fleet-window-reopened'),longer)
+        self.assertEqual(status,200,raw)
+        self.assertEqual([a for a,_ in attempts],['fixture-b']*4)
+        # The origin's subscription paused, or no longer this login's: the
+        # refusals a fleet window gets, for a shell opening too.
+        again=mint('pool-00000000-0000-4000-8000-000000000005')
+        self.t.codex_limits['b']=time.time()+600
+        self.assertEqual(request(again,resume)[0],409)
+        del self.t.codex_limits['b']
+        self.t.held=lambda provider:['a']
+        self.assertEqual(request(again,resume)[0],409)
+        self.assertEqual(len(attempts),4)
+        raw=Path(self.tmp.name,'codex-routing.json').read_text()
+        self.assertNotIn('fixture-opaque',raw);self.assertNotIn('rs_source',raw)
+
     def test_reopened_worker_rejects_unproven_history(self):
         worker='11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222'
         p.write_json(Path(self.tmp.name,'workers.json'),dict(old=worker,new=worker,conflict=worker))

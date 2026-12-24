@@ -177,6 +177,45 @@ func TestCodexContinuationLegacyBoundaryCannotReselect(t *testing.T) {
 	}
 }
 
+// A second pass of one worker — a shell that reopens a fleet session of its own
+// login (`codex fork <id>`; bin/fleet-session-cred.sh mint --continues signs the
+// assertion for that session's worker) — routes the history the session's pass
+// recorded, and what its own turns add is the worker's. A worker of its own, as
+// the shell was before, proves nothing of it.
+func TestCodexContinuationSecondOpeningOfAWorker(t *testing.T) {
+	r := newCPRig(t)
+	window, wid := r.issue(t, fidA)
+	router := &credproxy.HubResolver{URL: r.h.http.URL, Token: cpToken}
+	first, err := router.ResolveCodex(t.Context(), window, credproxy.CodexRoute{Independent: true})
+	if err != nil || !first.Valid {
+		t.Fatalf("initial %+v %v", first, err)
+	}
+	ref, later := credproxy.CodexReference("id", "window-ref"), credproxy.CodexReference("id", "shell-ref")
+	if err := router.RecordCodexAffinity(t.Context(), window, first, []string{ref}); err != nil {
+		t.Fatal(err)
+	}
+	shell, swid := r.issue(t, fidA)
+	if shell == window || swid != wid {
+		t.Fatalf("second opening: worker %s, want another pass of %s", swid, wid)
+	}
+	got, err := router.ResolveCodex(t.Context(), shell, credproxy.CodexRoute{References: []string{ref}})
+	if err != nil || !got.Valid || got.CredentialID != first.CredentialID {
+		t.Fatalf("the shell's pass on the session's history: %+v %v; want %s", got, err, first.CredentialID)
+	}
+	if err := router.RecordCodexAffinity(t.Context(), shell, got, []string{later}); err != nil {
+		t.Fatal(err)
+	}
+	back, err := router.ResolveCodex(t.Context(), window, credproxy.CodexRoute{References: []string{ref, later}})
+	if err != nil || !back.Valid || back.CredentialID != first.CredentialID {
+		t.Fatalf("the session's pass on the shell's turns: %+v %v", back, err)
+	}
+	other, _ := r.issue(t, fidB)
+	none, err := router.ResolveCodex(t.Context(), other, credproxy.CodexRoute{References: []string{ref}})
+	if err != nil || none.Valid || none.Error != credproxy.CodexContinuationUnavailable {
+		t.Fatalf("another worker on that history: %+v %v; want %s", none, err, credproxy.CodexContinuationUnavailable)
+	}
+}
+
 func TestCodexContinuationWorkspaceIdentity(t *testing.T) {
 	r := newCPRig(t)
 	s := r.h.srv

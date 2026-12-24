@@ -693,6 +693,76 @@ refuses to start the process: before a node goes back to a release from before
 this launcher, set the switch to `0` and apply. BREAK-IT `cred-pool-bg-no-pass`;
 `bin/fleet-pool-launch-selftest.sh`.
 
+## Continuing a fleet session from a managed login's shell
+
+A person at a managed login's shell can pick up one of that login's own fleet
+sessions with the agent's own command, on the shared subscriptions:
+
+```sh
+codex fork <id>                   # a copy of the conversation, in the TUI
+codex exec fork <id> "next step"  # the same, one prompt, no TUI
+claude --resume <id>              # Claude Code; add --fork-session for a copy
+```
+
+`<id>` is the conversation's own id (a UUID — Codex shows it in `/status` and in
+the list `codex resume` opens), and the conversation's record has to be in the
+Codex home the shell uses.
+
+Claude Code needs nothing more: its API takes the whole conversation in each
+request. Codex resends **provider state** — response ids, encrypted reasoning —
+that only the subscription it came from accepts, and the credential proxy (on
+the central route, the hub) knows that origin **per worker**. So before it
+mints, `bin/fleet-pool-run.sh` looks the id up:
+
+- the line has `resume <id>` / `fork <id>`, also after `exec` or `e`, with
+  options before, between and after — read as Codex reads it
+  (`bin/fleet-pool-origin.py`; the agent's row in `bin/fleet_agent_adapter.py`
+  says whether to look at all: `resume_worker`);
+- `fleet_id.owner_of` finds the fleet ID whose conversation it is, in this
+  login's own ID ledger; the worker is `<fleet uuid>/<fleet id>`, the fleet uuid
+  from this login's one fleet (`fleets/<name>/identity`);
+- the mint gets `--continues <worker id>` (`bin/fleet-session-cred.sh`): on the
+  direct and relay routes the proxy files the shell's sid under that worker; on
+  the central route the hub pass is borrowed with an assertion for that worker
+  (`bin/fleet-run-assert.py --worker`), and if the hub will not take it the
+  pass is borrowed as before.
+
+The shell is then one more opening of that worker — the rule a reopened fleet
+window already follows (BREAK-IT `cred-codex-reopen`); the routing rule itself
+is unchanged. What follows from that:
+
+- **nothing new is granted.** A login could always name a worker to its own
+  proxy (`fleet-cred-proxy.sh mint --worker`). The tenant is still the peer uid
+  of the socket on a node and the node's own person at the hub, so a worker id
+  from another login finds none of its records; no answer names a subscription;
+- the shell's pass is its own: exiting revokes that one, and the fleet
+  session's credential stays good. Usage of the shell's turns is filed under
+  the session's worker;
+- the origin subscription paused, used up, removed or signed in again ⇒ the same
+  409 a fleet window gets. A continuation never moves to another subscription;
+- the lookup is one short `python3` start, only when the line carries a UUID,
+  cut off at 2 s, and silent. Anything short of a clear answer — an id no fleet
+  session of this login owns, no ledger, more than one fleet under this login —
+  mints exactly as before.
+
+What does not work this way:
+
+- `codex resume --last`, the picker (`codex resume` with no id) and `/resume`
+  inside the TUI: no id is on the command line when the pass is minted. Quit
+  and start again with the id;
+- a conversation whose history the proxy never recorded in full — it ran while
+  capacity tracking was off, its early turns fell past the per-session
+  reference cap, it carries an item shape the proxy cannot read, or it ran on
+  the other route (central ↔ direct) — is refused with the same 409;
+- `codex resume <id>` (not `fork`) while the fleet window is still open: two
+  programs then append to one conversation record. The runner says so in one
+  dim line and names `codex fork <id>`; it does not stop you.
+
+BREAK-IT `cred-codex-shell-continue`; `bin/fleet-pool-run-selftest.sh`,
+`bin/session-cred-selftest.sh` leg K, `bin/fleet-run-selftest.sh` leg J,
+`bin/fleet-cred-capacity-selftest.py`
+(`test_shell_opening_continues_its_worker_http`).
+
 ## 常见问题 — 连不上 · 中文乱码 · 列表停住 · 会话结束了 · 额度在哪看 (issue #3216)
 
 The `fleet-help` skill (`skills/fleet-help/SKILL.md`) answers from here; each

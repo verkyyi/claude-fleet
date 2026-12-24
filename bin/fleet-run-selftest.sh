@@ -30,6 +30,10 @@
 #   J. helper    bin/fleet-run-assert.py asked directly, as bin/fleet-pool-run.sh
 #                asks it: no --conf reads $FLEET_CONF_DIR; --as names the caller
 #                in the refusal; anything else is usage, exit 2
+#                --worker <fleet uuid>/<fleet id> (BREAK-IT `cred-codex-shell-
+#                continue`): the assertion names THAT worker, same key — what a
+#                shell that reopens one of this login's own fleet sessions hands
+#                the hub; any other shape is usage, exit 2, nothing on stdout
 set -uo pipefail
 BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$BIN/selftest-lib.sh"
@@ -215,5 +219,37 @@ out=$(python3 -I "$SB/fleet-run-assert.py" --conf "$WORK/nconf" 2>/dev/null)
 [ -z "$out" ] || st_fail 'J: a refusal printed something on stdout'; st_count
 python3 -I "$SB/fleet-run-assert.py" --conf >/dev/null 2>&1; [ $? = 2 ] || st_fail 'J: --conf with no DIR should exit 2'; st_count
 python3 -I "$SB/fleet-run-assert.py" --token x >/dev/null 2>&1; [ $? = 2 ] || st_fail 'J: an unknown option should exit 2'; st_count
+# --worker: a new opening of the worker it names (bin/fleet-session-cred.sh mint
+# --continues asks so on the central route) — not the client fleet, not a new id
+JW="aaaaaaaa-1111-4111-8111-111111111111/bbbbbbbb-2222-4222-8222-222222222222"
+verify_worker() { python3 -I - "$1" "$2" "$3" <<'PY'
+import base64, hashlib, hmac, json, sys
+tok, a, wid = sys.argv[1:4]
+h = hashlib.sha256(tok.encode()).hexdigest()
+head, _, sig = a.rpartition(".")
+want = base64.urlsafe_b64encode(hmac.new(h.encode(), head.encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+assert head.startswith("fwa1.") and sig == want, "signature"
+p = head.split(".")[1]
+c = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+fleet, fid = wid.split("/")
+assert c["v"] == 1 and c["worker_id"] == wid and c["fleet_uuid"] == fleet and c["fid"] == fid, c
+assert 0 < c["exp"] - c["iat"] <= 300, c
+PY
+}
+a=$(python3 -I "$SB/fleet-run-assert.py" --conf "$WORK/conf" --as 'fleet pool' --worker "$JW" 2>/dev/null)
+[ $? = 0 ] && verify_worker "$TOKEN" "$a" "$JW" 2>/dev/null || st_fail 'J: --worker — the assertion does not name that worker / does not verify with the node token'; st_count
+verify "$TOKEN" "$a" 2>/dev/null && st_fail 'J: --worker — the assertion still names the client fleet'; st_count
+[ "$(printf '%s\n' "$a" | wc -l | tr -d ' ')" = 1 ] || st_fail 'J: --worker — stdout is not the assertion alone, on one line'; st_count
+b=$(python3 -I "$SB/fleet-run-assert.py" --conf "$WORK/conf" --worker "$JW" 2>/dev/null)
+verify_worker "$TOKEN" "$b" "$JW" 2>/dev/null || st_fail 'J: --worker — a second ask does not verify'; st_count
+for bad in x "${JW%?}" "${JW}0" "$JW/x" "${JW%%/*}" "${JW%%/*}/issue-12" "$(printf '%s' "$JW" | tr 'a-f' 'A-F')" \
+           "../$JW" "$JW
+$JW" ''; do
+  out=$(python3 -I "$SB/fleet-run-assert.py" --conf "$WORK/conf" --worker "$bad" 2>/dev/null)
+  [ "$?:$out" = "2:" ] || st_fail "J: --worker [$bad] should be usage (exit 2) with nothing on stdout"; st_count
+done
+python3 -I "$SB/fleet-run-assert.py" --conf "$WORK/conf" --worker >/dev/null 2>&1; [ $? = 2 ] || st_fail 'J: --worker with no id should exit 2'; st_count
+err=$(python3 -I "$SB/fleet-run-assert.py" --conf "$WORK/nconf" --as 'fleet pool' --worker "$JW" 2>&1 >/dev/null)
+[ $? = 1 ] || st_fail 'J: --worker with no key to sign with must exit 1'; st_count
 
 echo "fleet-run selftest: PASS ($CHECKS checks)"

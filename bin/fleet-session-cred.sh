@@ -8,7 +8,7 @@
 #   fleet-session-cred.sh on                  exit 0 ⇔ separated (credsep.json: always,
 #                                             issue #4675) or FLEET_CRED_PROXY=1 (fleet.conf / env)
 #   fleet-session-cred.sh mint --provider claude|codex|deepseek --sid SID
-#                              [--account LABEL] [--codex-home DIR]
+#                              [--account LABEL] [--codex-home DIR] [--continues WORKER_ID]
 #        → one line on stdout: <route> TAB <port> TAB <session credential>
 #          route direct|relay  the proxy signs an fcp1. bound to LABEL (or, for
 #                              Codex, the account DIR is: ~/.codex = default,
@@ -24,6 +24,19 @@
 #          proxy is not answering (not running, its control socket refused — between
 #          two lives; T914: the only failure a launch waits out) · 1 failed (an
 #          answer: the proxy or the hub said no)
+#          --continues <fleet uuid>/<fleet id> (both UUIDs, else exit 2): a session
+#          started OUTSIDE any fleet session that reopens one of this login's own
+#          (a person's `codex fork <id>` at the shell — bin/fleet-pool-run.sh,
+#          bin/fleet-pool-origin.py) is minted as a NEW OPENING OF THAT SESSION'S
+#          WORKER, which is where the proxy (codex-routing.json) and the hub
+#          (fleet_codex_affinity) keep what a Codex continuation is routed by.
+#          direct / relay: the proxy's `mint --worker`; central: the hub pass is
+#          borrowed with an assertion for that worker (bin/fleet-run-assert.py
+#          --worker), and a hub that will not take it (the fleet is not this
+#          node's) is asked again as before. A session with a worker of its own
+#          (FLEET_WORKER_CRED) keeps it: the flag is not read. Usage is then filed
+#          under that worker; the pass is still this sid's alone — its revoke
+#          touches nothing of the session it continues.
 #   fleet-session-cred.sh mint --bare --provider codex --sid SID
 #        → the same line for an agent started OUTSIDE any session on a person's
 #          own pod (bin/fleet-codex-bare.sh): route central, the pass asked of the
@@ -100,6 +113,9 @@ hub_internal() {
 separated() { [ -f "$CONF/credsep.json" ]; }   # the role account holds the credentials (#1971)
 
 sid_ok() { case "${1:-}" in ''|*[!A-Za-z0-9._-]*|.*) return 1 ;; esac; }
+# wid_ok <worker id> — `<fleet uuid>/<fleet id>`, two lowercase UUIDs and nothing else
+_UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+wid_ok() { [[ "${1:-}" =~ ^$_UUID_RE/$_UUID_RE$ ]]; }
 
 rec_set() { # <sid> <key> <value>
   local f="$STATE/sessions/$1"
@@ -269,7 +285,7 @@ PY
 }
 
 cmd="${1:-}"; [ $# -gt 0 ] && shift
-provider=claude; sid=''; account=''; chome=''; real=''; bare=0
+provider=claude; sid=''; account=''; chome=''; real=''; bare=0; continues=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --bare)       bare=1; shift ;;
@@ -277,6 +293,7 @@ while [ $# -gt 0 ]; do
     --sid)        sid="${2:-}"; shift 2 ;;
     --account)    account="${2:-}"; shift 2 ;;
     --codex-home) chome="${2:-}"; shift 2 ;;
+    --continues)  continues="${2:-}"; [ -n "$continues" ] || continues=-; shift 2 ;;
     --real)       real="${2:-}"; shift 2 ;;
     *) die "unknown argument $1" 2 ;;
   esac
@@ -288,6 +305,9 @@ case "$cmd" in
     [ "$bare" = 1 ] || [ "$(switch)" = 1 ] || exit 3
     sid_ok "$sid" || die "mint: --sid NAME ([A-Za-z0-9._-])" 2
     case "$provider" in claude|codex|deepseek) ;; *) die "mint: --provider claude|codex|deepseek" 2 ;; esac
+    [ -z "$continues" ] || wid_ok "$continues" || die "mint: --continues <fleet uuid>/<fleet id>" 2
+    # a session's own worker (its fleet credential) is never replaced by the one it names
+    [ -z "${FLEET_WORKER_CRED:-}" ] || continues=''
     port=$(FLEET_CRED_PROXY=1 bash "$PROXY" ensure 2>/dev/null) && [ -n "$port" ] \
       || die "the credential proxy is not running and would not start (logs/cred-proxy.log)" 6
     route=''
@@ -312,8 +332,21 @@ case "$cmd" in
     wid=''; wkey=''; [ "$route" = central ] || wid=$(session_worker)   # central: the cluster proxy's to meter
     case "$wid" in *"	"*) wkey=${wid#*	}; wid=${wid%%	*} ;; esac
     case "$wkey" in *[!A-Za-z0-9._:-]*) wkey='' ;; esac
+    # --continues: this sid is a new opening of that worker (no key: the origin's own)
+    [ "$route" = central ] || [ -z "$continues" ] || { wid=$continues; wkey=''; }
     if [ "$route" = central ]; then
-      if [ "$bare" = 1 ]; then row=$(hub_pass "$provider" bare); else row=$(hub_pass "$provider"); fi; hrc=$?
+      hrc=1
+      if [ "$bare" != 1 ] && [ -n "$continues" ]; then
+        # the pass names the worker it continues: an assertion for it, signed here
+        # (stdout to a variable, then the environment — never an argv, a file, a
+        # log). No key, or a hub that refuses it: asked again as before, below.
+        oa=$(python3 -I "$BIN/fleet-run-assert.py" --conf "$CONF" --worker "$continues" 2>/dev/null) || oa=''
+        case "$oa" in fwa1.*.*) row=$(FLEET_WORKER_ASSERT=$oa; hub_pass "$provider" 2>/dev/null); hrc=$? ;; esac
+        oa=''
+      fi
+      if [ "$hrc" != 0 ]; then
+        if [ "$bare" = 1 ]; then row=$(hub_pass "$provider" bare); else row=$(hub_pass "$provider"); fi; hrc=$?
+      fi
       case "$hrc" in 0) ;; 5|7) exit "$hrc" ;; *) exit 1 ;; esac
       rec_set "$sid" hub_id "${row%%	*}"
       cred="${row#*	}"

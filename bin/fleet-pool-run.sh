@@ -21,6 +21,12 @@
 #      FLEET_CODEX_SESSION_CRED its env_key — as bin/fleet-codex.sh does;
 #   3. the agent as a child; at its exit `fleet-session-cred.sh revoke`.
 #
+# `codex fork <id>` / `codex resume <id>` (and `exec fork|resume`) of one of this
+# login's own fleet sessions continues it: the pass is minted as a new opening of
+# that session's worker (bin/fleet-pool-origin.py → mint --continues), so the
+# proxy / the hub send the conversation's provider state to the subscription that
+# issued it. Its exit revokes this command's pass alone.
+#
 # The opt-outs, the mint (with its assertion) and Claude's wiring are
 # bin/fleet-pool-lib.sh's — shared with bin/fleet-pool-launch.sh, which gives the
 # processes Claude Code starts from its own binary (its background service and
@@ -90,6 +96,30 @@ sid="pool-$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]')"
 [ "$sid" != pool- ] || sid="pool-$$-$(date +%s)"
 mintargs=()
 [ "$tool" = codex ] && mintargs=(--codex-home "${CODEX_HOME:-$HOME/.codex}")
+# A resume / fork of one of this login's own fleet sessions, by its id on the
+# command line: an agent that resends state its provider issued (the adapter's
+# resume_worker) is routed by what was recorded under that session's WORKER, and
+# a pass under a worker of its own knows none of it (409 «continuation source
+# unknown», BREAK-IT `cred-codex-shell-continue`). bin/fleet-pool-origin.py says
+# which worker — asked only when an id is on the line, two seconds at most, never
+# a word — and the mint opens this sid as that worker (--continues). No id, an id
+# no session of this login owns, a session's own credential or assertion, a tree
+# without the helper ⇒ the mint as it always was.
+origin=''
+if [ -z "${FLEET_WORKER_CRED:-}${FLEET_WORKER_ASSERT:-}" ] && [ -f "$BIN/fleet-pool-origin.py" ]; then
+  for a in "$@"; do
+    case "$a" in ????????-????-????-????-????????????) ;; *) continue ;; esac
+    # shellcheck source=fleet-agent-adapter.sh
+    . "$BIN/fleet-agent-adapter.sh" 2>/dev/null && [ "$(fleet_agent_get "$tool" resume_worker)" = 1 ] \
+      && origin=$(python3 -I "$BIN/fleet-pool-origin.py" "$tool" "$@" 2>/dev/null) || origin=''
+    break
+  done
+fi
+# <fleet uuid>/<fleet id> TAB resume|fork TAB open|-
+case "$origin" in
+  */*$'\t'*$'\t'*) mintargs+=(--continues "${origin%%$'\t'*}"); origin=${origin#*$'\t'} ;;
+  *) origin='' ;;
+esac
 # The worker assertion is signed only now — every pass-through above has left
 # without it — and a session's own (FLEET_WORKER_CRED, or an assertion already
 # handed over) is mint's to use as before (fleet_pool_mint … session). It lives in
@@ -122,6 +152,9 @@ else
 fi
 cred=''
 say "共享订阅 · 本登录的凭证代理（${route:-direct}）· 关掉：touch ~/.fleet-pool-off"
+# the session it reopens is not closed: its fleet window may write the same record
+[ "$origin" = "resume"$'\t'"open" ] \
+  && say "这个会话在 fleet 里还没关：两边一起写会弄乱它的记录 — 想另开一份接着做，用 ${tool} $(fleet_agent_get "$tool" fork_flag) <id>"
 export FLEET_POOL_SID="$sid"
 trap ':' INT QUIT   # a handler, never SIG_IGN (which the agent would inherit): the agent takes ⌃C, this waits and revokes
 "$real" ${flags[@]+"${flags[@]}"} "$@"

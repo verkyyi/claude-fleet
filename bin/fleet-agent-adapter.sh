@@ -12,6 +12,7 @@ _fa_claude_model_flag='--model'
 _fa_claude_resume_flag='--resume'
 _fa_claude_fork_flag='--fork-session'
 _fa_claude_fork_replaces='0'
+_fa_claude_resume_worker='0'
 _fa_claude_continue_flag='--continue'
 _fa_claude_preset_sid_flag='--session-id'
 _fa_claude_sid_window='@cc_session_id'
@@ -55,6 +56,7 @@ _fa_codex_model_flag='-m'
 _fa_codex_resume_flag='resume'
 _fa_codex_fork_flag='fork'
 _fa_codex_fork_replaces='1'
+_fa_codex_resume_worker='1'
 _fa_codex_continue_flag=''
 _fa_codex_preset_sid_flag=''
 _fa_codex_sid_window='@codex_session_id'
@@ -97,7 +99,7 @@ fleet_agent_or_default() { if fleet_agent_known "${1:-}"; then printf '%s' "$1";
 fleet_agent_get() {   # <agent> <column> — prints the value; exit 1 unknown
   fleet_agent_known "${1:-}" || return 1
   case "${2:-}" in ''|*[!a-z0-9_]*) return 1 ;; esac
-  case " launcher model_env model_flag resume_flag fork_flag fork_replaces continue_flag preset_sid_flag sid_window sid_pending sid_thread seed seed_words park_resume park_exit park_probe park_incompatible park_version_tool park_version_field ready_check trust mcp deliver sid_source clear_said transcript from_pr_flag transfer_source home_flag account_env loop_settled exit_paste armed_cycle native_cron bind_proof account_resume end procs proc_js bg_probe bg_agent_probe daemon cred_home " in *" $2 "*) : ;; *) return 1 ;; esac
+  case " launcher model_env model_flag resume_flag fork_flag fork_replaces resume_worker continue_flag preset_sid_flag sid_window sid_pending sid_thread seed seed_words park_resume park_exit park_probe park_incompatible park_version_tool park_version_field ready_check trust mcp deliver sid_source clear_said transcript from_pr_flag transfer_source home_flag account_env loop_settled exit_paste armed_cycle native_cron bind_proof account_resume end procs proc_js bg_probe bg_agent_probe daemon cred_home " in *" $2 "*) : ;; *) return 1 ;; esac
   eval "printf '%s' \"\${_fa_${1}_${2}}\""
 }
 fleet_agent_session_id() {   # <agent> <reader> [window|fallback] — the window's current conversation id;

@@ -141,6 +141,10 @@ the hub's credentials.
   `cred-pool-run-central`) hand their mint — and the one each of Claude Code's
   background processes there mints with (`bin/fleet-pool-launch.sh`, BREAK-IT
   `cred-pool-bg-no-pass`).
+  With `--worker` it signs for a fleet session's own worker instead of a new
+  one in the client fleet: what `fleet-session-cred.sh mint --continues` asks on
+  the central route when the shell reopens one of the login's own Codex
+  sessions (BREAK-IT `cred-codex-shell-continue`).
   Pod peer links use the same broker at `/hub/v1/node/peer-relay`: after the
   credential and path checks, it forwards an HTTP/1.1 WebSocket upgrade and
   carries the 101 stream in both directions. This stream skips the ordinary
