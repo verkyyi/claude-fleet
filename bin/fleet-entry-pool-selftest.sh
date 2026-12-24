@@ -282,7 +282,7 @@ done
 # `claude` was found, and answered «Not logged in». Both shapes of that line.
 zenv_one='case "$PATH" in "$HOME/.local/bin"|"$HOME/.local/bin":*) ;; *) export PATH="$HOME/.local/bin:$PATH";; esac  # managed tools take priority'
 zenv_block='# >>> managed tool path >>>
-typeset -U path
+typeset -U path  # zsh-ok: the fixture ~/.zshenv, which zsh alone reads — its special parameter is the point
 path=("$HOME/.local/bin" "${path[@]}")
 export PATH
 # <<< managed tool path <<<'
