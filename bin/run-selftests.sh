@@ -290,6 +290,12 @@ unset FLEET_GLOBAL_MAX_SESSIONS 2>/dev/null || true
 # that has nothing to do with it. Off for the suite; fleet-admit-selftest.sh turns it
 # back on against stubbed probes.
 export FLEET_ADMIT=0
+# A login's direct sessions (bin/fleet_direct_sessions.py) are read off the HOST:
+# `claude agents` of whoever runs the suite. On a developer's machine every test
+# that reads the inventory or runs `fleet ls` on a real road would list that
+# person's own Claude Code sessions beside its fixtures. Off for the suite;
+# fleet-direct-sessions-selftest.sh turns it back on against a stand-in `claude`.
+export FLEET_DIRECT_SESSIONS=0
 # Every collector tick publishes this login's session count to a MACHINE-level dir
 # the other logins' caps read (issue #1301). A test tick counting its own fake fleet
 # must never land there — it would overwrite the operator's real row for up to the

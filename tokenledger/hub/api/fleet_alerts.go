@@ -460,17 +460,28 @@ func workerSessions(fleetID, repo, workersJSON string) []store.LeaseSession {
 	return ss
 }
 
+// directSessionKind marks a row that is no session of the fleet's: one the
+// login runs at its own shell, outside any window (bin/fleet_direct_sessions.py,
+// carried by the node agent uncounted). It has no worker_id, so nothing here
+// can address it; it holds no lease, is no «legacy execution» of a repo's
+// owner and is none of a machine's running sessions.
+const directSessionKind = "direct"
+
 func parseWorkerSessions(fleetID, repo, workersJSON string) ([]store.LeaseSession, bool) {
 	var ws []struct {
 		WorkerID *string `json:"worker_id"`
 		Issue    *int    `json:"issue"`
 		Repo     *string `json:"repo"`
+		Kind     string  `json:"kind"`
 	}
 	if json.Unmarshal([]byte(workersJSON), &ws) != nil {
 		return nil, false
 	}
 	var out []store.LeaseSession
 	for _, x := range ws {
+		if x.Kind == directSessionKind {
+			continue
+		}
 		ss := store.LeaseSession{FleetID: fleetID, Repo: repo}
 		if x.WorkerID != nil {
 			ss.WorkerID = *x.WorkerID

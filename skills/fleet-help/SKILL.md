@@ -57,6 +57,7 @@ The question wins over the reading: «手机上怎么…» asked from the Mac is
 | 派一件事 / hand a task to a worker | `docs/public/zh/member/usage.md` § 「开一个会话」 (⚡ opens the 「新会话」 box — 仓库 · Agent · 开, already chosen, ↵ opens; the person then says the task in the session) |
 | a session's state, who is waiting on them | `docs/public/zh/member/usage.md` § 「会话的状态」 · `docs/dev/STATE.md` § 「The states」 |
 | the session's shell | `docs/public/zh/member/usage.md` § 「一个会话能做的事」 (Tab → 「在它的目录开 shell」; open the panel again to return to the session) |
+| a Claude Code background session or a `claude` / `codex` typed at a managed login's shell: seeing it in `fleet ls` (直连会话), `fleet open` into one, `fleet` at that shell | `docs/dev/CLIENT.md` § 「直连会话」 |
 | leaving, quitting, coming back to a session | `docs/dev/CLIENT.md` § 「放到后台 and 退出 fleet」 · `docs/dev/CLIENT.md` § 「会话结束了」 |
 | 归档指定会话、查看已归档、取消归档 / archive or unarchive a session | `docs/dev/CLIENT.md` § 「手动归档会话」 |
 | copying text out of a session | `docs/dev/CLIENT.md` § 「复制」 |

@@ -24,6 +24,20 @@ from fleet_hub_common import (CONFIG_KEYS, GH_READS, PROTOCOL, WORKER_ACTIONS, D
                               validate_write, worker_identity, worker_key, inventory_row)
 
 BIN = Path(__file__).absolute().parent
+
+
+def direct_census(result, conf_dir, fleet):
+    """<result> — a heartbeat's read of <fleet> — with what this login runs at
+    its own shell, outside any window (bin/fleet_direct_sessions.py). Imported
+    here and not at the top: a tree that carries this file without that one (a
+    test's sandbox copies modules by name) answers its inventory as before."""
+    try:
+        from fleet_direct_sessions import census
+    except ImportError:
+        return result
+    return census(result, conf_dir, fleet)
+
+
 # A start the hub stopped waiting for (claude-fleet#1606): the hub waits 60 s
 # for a placed start to open, then calls one this machine journalled but never
 # began "never started" and hands its lease back to the asker. An executor
@@ -653,7 +667,8 @@ class Control(NativeExitSubmission):
             if not code:
                 self.rows_keep(fleet["name"], begun, output)
         if code == 3:
-            return {"state": "down", "workers": [], "park_metrics": park_summary([]), "observed_at": now()}
+            down = {"state": "down", "workers": [], "park_metrics": park_summary([]), "observed_at": now()}
+            return direct_census(down, self.conf_dir, fleet["name"]) if whole and borrow else down
         if code:
             # The adapter's last stderr line rides along (issue #1460): `tmux:
             # command not found` is the whole diagnosis, and without it the fault
@@ -715,6 +730,10 @@ class Control(NativeExitSubmission):
                 result["park_metrics"]["viewers"] = people[0] + shells
                 if people[1] is not None:
                     result["park_metrics"]["last_input"] = people[1]
+        if whole and borrow:
+            # the heartbeat's read also carries what this login runs at its shell,
+            # outside any window (bin/fleet_direct_sessions.py) — never an operation's
+            result = direct_census(result, self.conf_dir, fleet["name"])
         return Borrowed(result) if borrowed else result
 
     def shells_counted_on(self, fleet):

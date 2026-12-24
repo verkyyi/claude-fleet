@@ -10,7 +10,12 @@
 # never wait on a network (EPIC #1419 rule 4).
 #
 #   --refresh   one fetch → $FLEET_C/global/remote_<sess> for every fleet on this
-#               machine, plus the C1 locator cache control/hub-workers.tsv. A failed
+#               machine, plus the C1 locator cache control/hub-workers.tsv and
+#               global/direct_rows.json — this login's DIRECT sessions on every
+#               machine (what it runs at its own shell, outside any fleet window:
+#               a worker marked kind `direct`, bin/fleet_direct_sessions.py). They
+#               carry no worker_id, so they are no line of remote_<sess> — the
+#               sidebar and ⌘P never see one; `fleet ls` reads the file. A failed
 #               fetch leaves the last cache in place: its rows go on rendering, and
 #               once global/hub_ok — the epoch of the last round that stood (a
 #               200 taken, a 304 restamped), written here and nowhere else — is
@@ -988,7 +993,7 @@ inputs = [sys.argv[14], user, host, aliases, via, login,
           digest_file(jpath), digest_file(lpath), digest_file(mpath),
           [(p, digest_file(p)) for p in parent_paths]]
 key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
-outputs = [wpath, str(Path(gdir) / "fleet_logins"), str(Path(gdir) / "wid_ids")] + [str(Path(gdir) / (pre + f["sess"]))
+outputs = [wpath, str(Path(gdir) / "fleet_logins"), str(Path(gdir) / "wid_ids"), str(Path(gdir) / "direct_rows.json")] + [str(Path(gdir) / (pre + f["sess"]))
            for f in local for pre in ("remote_", "epicstale_", "orphanrep_", "notices_")]
 def output_digests():
     return {p: digest_file(p, rows=Path(p).name.startswith("remote_")) for p in outputs}
@@ -1269,6 +1274,29 @@ def write_logins():
     if new != seen:
         write(mp, "".join("%s\t%s\n" % kv for kv in sorted(new.items())))
 write_logins()
+
+# Direct sessions (bin/fleet_direct_sessions.py): what a login runs at its own
+# shell, outside any fleet window — a worker marked kind `direct`, with no
+# worker_id. The loop above left them out (as every client before them does: no
+# worker_id, no row), so the session cache, the sidebar and ⌘P are what they
+# were; `fleet ls` reads them from a file of their own beside it, this login's
+# on every machine. A node or a hub older than them sends none: an empty list.
+def write_direct():
+    try:
+        import fleet_direct_sessions
+        got = fleet_direct_sessions.from_hub(sessions, user, lambda m: label(host) if short(m) == me else label(m))
+        text = json.dumps(got, ensure_ascii=False, sort_keys=True) + "\n"
+    except Exception as e:
+        sys.stderr.write("fleet-hub-sessions: direct sessions: %s\n" % e)
+        return
+    dp = os.path.join(gdir, "direct_rows.json")
+    try:
+        if open(dp, encoding="utf-8").read() == text:
+            return
+    except (OSError, ValueError):
+        pass
+    write(dp, text)
+write_direct()
 
 by_issue = {(r["repo"], str(r["issue"])): r["wid"] for r in rows if r["issue"]}
 parents = {}

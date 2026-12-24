@@ -123,8 +123,19 @@ fi
 cred=''
 say "共享订阅 · 本登录的凭证代理（${route:-direct}）· 关掉：touch ~/.fleet-pool-off"
 export FLEET_POOL_SID="$sid"
+# `fleet ls` lists what a login runs at its shell (bin/fleet_direct_sessions.py).
+# Claude Code says its own (`claude agents`); Codex has no list to ask, so this
+# run leaves one small record — tool, pid, start, directory: no credential, no
+# argument — taken away at the agent's exit, and removed by its reader when this
+# process died before it could.
+rec=''
+if [ "$tool" = codex ]; then
+  rec="${FLEET_CONF_DIR:-$HOME/.config/claude-fleet}/direct/run-$$"
+  ( umask 077; mkdir -p "${rec%/*}" && printf '%s\t%s\t%s\t%s\n' "$tool" "$$" "$(date +%s)" "$PWD" > "$rec" ) 2>/dev/null || rec=''
+fi
 trap ':' INT QUIT   # a handler, never SIG_IGN (which the agent would inherit): the agent takes ⌃C, this waits and revokes
 "$real" ${flags[@]+"${flags[@]}"} "$@"
 st=$?
+[ -z "$rec" ] || rm -f "$rec" 2>/dev/null
 bash "$SC" revoke --sid "$sid" >/dev/null 2>&1 || :
 exit "$st"

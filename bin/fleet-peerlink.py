@@ -40,10 +40,13 @@ to a standing key; the links already up go on (`peerlink-hub-down`).
                               its channel closes while the view has no client
                               (FLEET_PEER_IDLE_SECS, 15) and reopens when one is back
     status [--check|--json]   the doctor's `peerlink` row (rc 0 ok · 1 WARN · 2 no row)
-    exec <machine> [--login <l>] -- <words…>
+    exec <machine> [--login <l>] [--tty] -- <words…>
                               one command on <machine> over its healthy link (issue #3538:
                               fleet-open hands a page to the thin client's HOME this way);
-                              stdout/stderr/rc are the command's; rc 3 = no link up
+                              stdout/stderr/rc are the command's; rc 3 = no link up.
+                              --tty: with a terminal and this process's stdin, for a
+                              program a person sits in (`fleet open` into a direct
+                              session: bin/fleet-direct-attach.sh)
     put <machine> [--login <l>] <local file>
                               copy one file to <machine> over its healthy link (its bytes on
                               the channel's stdin) into a fresh 0700 directory there and print
@@ -1920,11 +1923,15 @@ def cmd_exec(args):
     if "--" in args:
         i = args.index("--")
         args, words = args[:i], args[i + 1:]
+    # --tty: a program a person sits in (bin/fleet-direct-attach.sh), on this
+    # terminal — the channel asks for a pty and takes this process's stdin
+    tty = "--tty" in args
+    args = [a for a in args if a != "--tty"]
     if len(args) == 3 and args[1] == "--login":
         login = args[2]
         args = args[:1]
     if len(args) != 1 or not words or not safe(args[0]) or (login and not safe(login)):
-        sys.stderr.write("usage: fleet-peerlink.py exec <machine> [--login <l>] -- <words…>\n")
+        sys.stderr.write("usage: fleet-peerlink.py exec <machine> [--login <l>] [--tty] -- <words…>\n")
         return 2
     wake()
     hit = link_for(args[0], login)
@@ -1933,6 +1940,8 @@ def cmd_exec(args):
         return 3
     _, l, sock, host = hit
     remote = " ".join(shlex.quote(w) for w in words)
+    if tty:
+        return subprocess.call(ssh_cmd() + ["-S", sock, "-o", "ControlMaster=no", "-tt", "-l", l, host, remote])
     return subprocess.call(ssh_cmd() + ["-S", sock, "-o", "ControlMaster=no", "-T", "-l", l, host, remote],
                            stdin=subprocess.DEVNULL)
 

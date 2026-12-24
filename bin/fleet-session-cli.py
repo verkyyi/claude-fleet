@@ -48,6 +48,20 @@
                                          service|task (add · rm · ls · logs · cred)
                                          runs on that machine itself
 
+直连会话 (direct sessions, bin/fleet_direct_sessions.py): what a managed login runs
+at its own shell, outside any fleet window — Claude Code's background sessions, a
+`claude` or `codex` open in someone's terminal. `fleet ls` prints them in a group
+of their own under the sessions (名称 · 机器 · Agent · 类型 · 状态 · 目录 · key), every
+machine's as the hub relays them and this machine's read here; `--json` carries
+them after the sessions, each marked `kind: "direct"` with a `direct` object
+(type · id · state · cwd · session_id · pid · tty) and its `login`. They are no
+fleet window and the hub cannot address one: `show` and `open` take one — by its
+key `direct:<机器>/<id>`, `direct:<id>`, or a name no session answers to — and
+every other verb refuses it. `fleet open` goes INTO a background one, on the
+machine that holds it (bin/fleet-direct-attach.sh: `claude attach`, or `claude
+--resume` once it has ended) — on this terminal, over that machine's link when it
+is another; one open in a terminal is said where, never taken over.
+
 <会话> is a name (a part of it is enough), `#<单号>` / `<单号>`, or the row's key
 (`wid:<fleet>/<name>`). Matching is ONE resolver that refuses rather than guesses
 (CLAUDE.md, issue #1537): the row's key, its issue number, its whole name or
@@ -94,7 +108,11 @@ Seams (tests): FLEET_SESSION_CLI_ROWS (a switch-rows.tsv to read instead of the
 producer), FLEET_SESSION_CLI_CACHE (a remote_<fleet> cache to read instead of the
 client's; "" = none), FLEET_SESSION_CLI_NOW (the clock), FLEET_SESSION_CLI_WRITE (a script run in fleet-hub-write.sh's place,
 same argv), FLEET_SESSION_CLI_REFRESH (a command run in `fleet-hub-sessions.sh
---refresh`'s place on the --home road).
+--refresh`'s place on the --home road), FLEET_SESSION_CLI_DIRECT (a direct_rows.json
+to read as the whole list of direct sessions; with FLEET_SESSION_CLI_ROWS and
+without it there are none), FLEET_SESSION_CLI_ATTACH (a program run in
+bin/fleet-direct-attach.sh's place, and in the link's for another machine — its
+argv then starts `--far <machine> <login>`).
 """
 import importlib.util
 import json
@@ -686,6 +704,156 @@ def table(rs, out=sys.stdout):
         print("  ".join(pad(v, w) for v, w in zip(row, widths)).rstrip(), file=out)
 
 
+# --- direct sessions: a login's own, outside any fleet window ---------------------------
+
+def direct_lib():
+    """bin/fleet_direct_sessions.py, or None on a computer that has none (a
+    client-only package: its verbs run on the home, where it is)."""
+    try:
+        import fleet_direct_sessions
+        return fleet_direct_sessions
+    except Exception:  # noqa: BLE001 — the list of sessions stands without them
+        return None
+
+
+def my_login():
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError):
+        return os.environ.get("USER") or ""
+
+
+def direct_here(r):
+    """Is the direct session r this machine's and this login's?"""
+    return r.get("node") == (me_label() or host_label()) and r.get("login") in ("", my_login())
+
+
+def direct_rows():
+    """Every machine's direct sessions as the hub relays them (direct_rows.json,
+    written beside the hub's session cache by fleet-hub-sessions.sh), with THIS
+    machine's own read here in their place — fresher, and there with no hub at
+    all. [] when they are switched off here (FLEET_DIRECT_SESSIONS=0)."""
+    ds = direct_lib()
+    seam = os.environ.get("FLEET_SESSION_CLI_DIRECT")
+    if ds is None or (seam is None and os.environ.get("FLEET_SESSION_CLI_ROWS")):
+        return []
+    path = seam if seam is not None else (os.path.join(os.path.dirname(cache_path()), "direct_rows.json") if cache_path() else "")
+    try:
+        got = json.loads(Path(path).read_text(encoding="utf-8")) if path else []
+    except (OSError, ValueError):
+        got = []
+    far = [r for r in got if isinstance(r, dict) and isinstance(r.get("direct"), dict)
+           and str(r.get("key", "")).startswith("direct:") and isinstance(r.get("name"), str)] if isinstance(got, list) else []
+    for r in far:
+        for k in ("issue", "pr", "reap", "title", "node", "login", "state"):
+            if not isinstance(r.get(k), str):
+                r[k] = ""
+    if seam is not None:
+        return far
+    try:
+        if not ds.enabled():
+            return []
+        mine = ds.local_rows(me_label() or host_label(), my_login(), ds.fleet_sockets(ds.conf_dir()))
+    except Exception:  # noqa: BLE001
+        return far
+    return mine + [r for r in far if not direct_here(r)]
+
+
+def direct_table(rs, out=sys.stdout):
+    ds = direct_lib()
+    rows_ = [[v for _, v in ds.cells(r)] for r in rs]
+    head = [[k for k, _ in ds.cells(rs[0])]] if rs else []
+    widths = [max(cells(row[i]) for row in head + rows_) for i in range(len(head[0]))] if rs else []
+    for row in head + rows_:
+        print("  ".join(pad(v, w) for v, w in zip(row, widths)).rstrip(), file=out)
+
+
+def direct_resolve(rs, query):
+    """As resolve(), for direct sessions: the key, `direct:<id>` or the bare id,
+    the whole name, then a name holding the query."""
+    q = query.strip()
+    if not q:
+        return []
+    for pick in (lambda r: r["key"] == q, lambda r: q in ("direct:" + r["direct"].get("id", ""), r["direct"].get("id")),
+                 lambda r: r["name"].casefold() == q.casefold(), lambda r: q.casefold() in r["name"].casefold()):
+        hit = [r for r in rs if pick(r)]
+        if hit:
+            return hit
+    return []
+
+
+def one_any(query):
+    """one() over the sessions; a query none of them answers to is tried on the
+    direct sessions — never the other way, so a name that picked a session
+    yesterday picks it today."""
+    rs = rows()
+    if resolve(rs, query)[0] or not query.strip():
+        return one(rs, query)
+    hit = direct_resolve(direct_rows(), query)
+    if len(hit) == 1:
+        return hit[0], 0
+    if not hit:
+        return one(rs, query)
+    say("「%s」对上了 %d 个直连会话，请用 key：" % (query, len(hit)))
+    direct_table(hit, sys.stderr)
+    return None, 4
+
+
+def direct_show(row):
+    ds = direct_lib()
+    d = row["direct"]
+    lines = [(k, v) for k, v in ds.cells(row) if k != "key"] + [
+        ("登录", row.get("login") or ""), ("id", d.get("id") or ""), ("会话 ID", d.get("session_id") or ""),
+        ("pid", str(d.get("pid") or "")), ("终端", d.get("tty") or ""), ("key", row["key"])]
+    w = max(cells(k) for k, _ in lines)
+    for k, v in lines:
+        if v:
+            print("%s  %s" % (pad(k, w), v))
+    return 0
+
+
+def direct_open(row):
+    """`fleet open` of a direct session: into it, on the machine that holds it."""
+    d = row["direct"]
+    where = row.get("node") or "?"
+    if d.get("type") != "background":
+        say("「%s」开在 %s 的终端里（%s）— 不接管：到那个终端里用它" % (
+            row["name"], where, " · ".join(x for x in (d.get("tty") or "", d.get("cwd") or "") if x) or "pid %s" % (d.get("pid") or "?")))
+        return 1
+    if row.get("lost"):
+        say("「%s」所在的 %s 失联了，进不去" % (row["name"], where))
+        return 1
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        say("进「%s」要一个终端：在终端里敲 fleet open %s" % (row["name"], row["key"]))
+        return 1
+    ident = d.get("id") or ""
+    seam = os.environ.get("FLEET_SESSION_CLI_ATTACH")
+    if direct_here(row):
+        argv = [seam, ident] if seam else ["bash", str(BIN / "fleet-direct-attach.sh"), ident]
+        return subprocess.call(argv)
+    if seam:
+        return subprocess.call([seam, "--far", where, row.get("login") or "", ident])
+    rbin = os.environ.get("FLEET_REMOTE_BIN") or ".claude/fleet/bin"
+    rc = subprocess.call([sys.executable or "python3", str(BIN / "fleet-peerlink.py"), "exec", where]
+                         + (["--login", row["login"]] if row.get("login") else [])
+                         + ["--tty", "--", "bash", rbin + "/fleet-direct-attach.sh", ident])
+    if rc == 3:
+        say("这里到 %s 没有连接：到 %s 上敲 fleet open %s" % (where, where, "direct:" + ident))
+        return 1
+    return rc
+
+
+def refuse_direct(verb, args):
+    """A direct session is no fleet window: a verb that acts on one is refused by
+    its key, before any read (a name only a direct session has is «no such session»)."""
+    key = next((a for a in args if a.startswith("direct:")), "")
+    if not key or verb in ("ls", "show", "open", "notices", "service", "task"):
+        return False
+    say("%s：「%s」是直连会话，不是 fleet 窗口 — 只能 fleet ls / show / open；停止、改名在 Claude Code 自己那里（claude stop <id>）" % (verb, key))
+    return True
+
+
 # --- writes --------------------------------------------------------------------------
 
 def worker_id(row):
@@ -759,6 +927,12 @@ def cmd_ls(args):
         # (`<key> REAPED`), the sidebar's note to read — not a session
         rs = [r for r in rs if not r["key"].startswith("orphanrep:")]
     rs = attach_bus(rs)
+    # a login's own sessions outside any fleet window — after the sessions, in a
+    # group of their own; an ended one (done / stopped) only with --all, as a
+    # session's is. No direct session ⇒ every byte below is what it was.
+    direct = [] if "--archived" in args else direct_rows()
+    if "--all" not in args:
+        direct = [r for r in direct if r.get("state") not in ("done", "exited")]
     if "--json" in args:
         keep = ("key", "name", "state", "issue", "node", "pr", "reap", "title", "group", "repo", "test",
                 "archived", "worker_id", "fleet_id", "ended", "task", "code", "pending_start", "record_only", "note")
@@ -768,9 +942,13 @@ def cmd_ls(args):
         print(json.dumps([dict({k: r.get(k, False if k == "test" else "") for k in keep if k != "ended"},
                                **({"ended": True} if r.get("ended") else {}), **{k: r.get(v, "") for k, v in bus},
                                **{k: f(r) for k, f in derived})
-                          for r in rs], ensure_ascii=False))
+                          for r in rs] +
+                         [dict({k: r.get(k, False if k == "test" else "") for k in keep if k != "ended"},
+                               **{k: agent_say(r.get("agent")) if k == "agent" else "" for k, _ in bus},
+                               **{k: "" for k, _ in derived}, kind="direct", login=r.get("login") or "", direct=r["direct"])
+                          for r in direct], ensure_ascii=False))
         return 0
-    if not rs:
+    if not rs and not direct:
         say("没有会话（客户端还没拿到列表时也是这样：稍等再试）")
         return 0
     live = [r for r in rs if not r.get("ended")]
@@ -781,6 +959,9 @@ def cmd_ls(args):
         # the same group, the same words as the sidebar's and ⌘P's (issue #3731)
         print(("\n" if live else "") + "已结束 · 还开着 %d 个" % len(over))
         table(over)
+    if direct:
+        print(("\n" if rs else "") + "直连会话 · %d 个（不在 fleet 窗口里：登录的后台会话和终端里开着的；fleet open <key> 进去）" % len(direct))
+        direct_table(direct)
     return 0
 
 
@@ -875,9 +1056,11 @@ def cmd_archive(args, archived=True):
 def cmd_show(args):
     if len(args) != 1:
         return usage()
-    row, rc = one(rows(), args[0])
+    row, rc = one_any(args[0])
     if row is None:
         return rc
+    if row.get("kind") == "direct":
+        return direct_show(row)
     attach_bus([row])
     lines = fields(row, sys.stdout.isatty() and not os.environ.get("NO_COLOR"), short=False) + [("标题", row.get("title") or ""), ("结论", row.get("note") or ""), ("总单", epic_link(row)), ("仓库", row.get("repo") or ""),
                            ("分组", row.get("group") or ""), ("key", row["key"])]
@@ -891,9 +1074,11 @@ def cmd_show(args):
 def cmd_open(args):
     if len(args) != 1:
         return usage()
-    row, rc = one(rows(), args[0])
+    row, rc = one_any(args[0])
     if row is None:
         return rc
+    if row.get("kind") == "direct":
+        return direct_open(row)
     qo = lib("fleet_quickopen", "fleet-quickopen.py")
     if HOME[0]:
         return home_open(qo, row)
@@ -1234,7 +1419,9 @@ def over_home(verb, args):
     """No client tmux here and no fleet: the verb on the home machine."""
     rbin = os.environ.get("FLEET_REMOTE_BIN") or ".claude/fleet/bin"
     tty = sys.stdin.isatty() and sys.stdout.isatty() and (
-        (verb == "answer" and len(args) < 2) or (verb == "close" and "--yes" not in args))
+        (verb == "answer" and len(args) < 2) or (verb == "close" and "--yes" not in args)
+        # into a direct session: a program a person sits in (direct_open)
+        or (verb == "open" and len(args) == 1 and args[0].startswith("direct:")))
     argv = [sys.executable or "python3", str(BIN / "fleet-thin.py"), "--run"] + (["--tty"] if tty else []) + \
         ["--", "python3", rbin + "/fleet-session-cli.py", "--home", verb] + list(args)
     os.execv(argv[0], argv)
@@ -1339,6 +1526,8 @@ def main(argv):
     old = passthrough(verb, args)
     if old:
         os.execv(str(BIN / old), [str(BIN / old)] + args)
+    if refuse_direct(verb, args):
+        return 1
     if verb == "notices":
         # the record is the home's ($FLEET_CONF_DIR/logs/notices.ndjson, T675)
         if home or road() == "here":
