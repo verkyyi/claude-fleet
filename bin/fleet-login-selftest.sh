@@ -62,6 +62,12 @@
 #   Q. old token a hub.json token the hub answers 401 (an old identity) is
 #                removed before the scan, every other key kept; `fleet --pick`
 #                with such a token logs this person in instead of failing
+#   X. stanzas   stock `ssh fleet-<machine>`: with a routes door on the hub a
+#                renewal and a scan write ONE stanza a machine into
+#                ~/.ssh/fleet-ssh-config (ProxyCommand bin/fleet-connect.py
+#                --stdio; `ssh -G -F` answers it for fleet-<alias> and the bare
+#                alias, never the hub's first route), pin the host keys, keep
+#                them when the door is silent; no door → the file as it was
 #   W. wording   no output of any leg says 企业微信
 set -u
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -116,6 +122,15 @@ class H(BaseHTTPRequestHandler):
                 return self.reply(403, {"error": "this device has not been used for 7 days", "code": "device_idle"})
             return self.reply(200, {"certificate": self.sign(body["public_key"], 2), "serial": "2", "key_id": "gh:Alice",
                 "principals": ["alice"], "valid_before": "2026-10-05T00:00:00Z", "ssh_config": CONF, "hub": ""})
+        if self.path == "/v1/fleet/routes" and os.path.exists(os.path.join(SB, "routes")):
+            # X: the route list, asked with the certificate
+            open(os.path.join(SB, "routes.json"), "w").write(json.dumps(body))
+            ms = [{"hostname": "mini", "alias": "mac-a", "routes": [{"name": "public", "host": "127.0.0.1"}]},
+                  {"hostname": "studio", "alias": "mac-s", "login": "sam", "host_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISTUDIO"],
+                   "routes": [{"name": "lan", "host": "192.0.2.7", "prefix": 24}]}]
+            if os.path.exists(os.path.join(SB, "routes2")):
+                ms.append({"hostname": "new", "alias": "mac-n", "routes": [{"name": "public", "host": "127.0.0.1"}]})
+            return self.reply(200, {"hub": "", "login": "alice", "machines": ms})
         if self.path == "/v1/fleet/client" and os.path.exists(os.path.join(SB, "orphan")):
             # #2112: the hub's roster no longer names the certificate's key id
             open(os.path.join(SB, "client.json"), "w").write(json.dumps(body))
@@ -519,6 +534,57 @@ stop_hub
 ALL_OUT="$ALL_OUT$(cat "$SB/pick.err")"
 [ ! -e "$HOME/.config/claude-fleet/hub.json" ] && [ -s "$HOME/.ssh/fleet-cert-cert.pub" ] && grep -q '清掉了本机一个入口已不认的旧令牌' "$SB/pick.err" \
   && st_ok_all "Q fleet --pick with a dead token: dropped, this person logged in" || st_miss "Q pick rc=$rc stderr=[$(cat "$SB/pick.err")]"
+
+# ── X — the stanzas stock ssh reads: written at a login and a renewal ──
+SNIP="$HOME/.ssh/fleet-ssh-config"; KH="$HOME/.ssh/fleet-known-hosts"
+start_hub
+python3 "$BIN/fleet-login.py" renew >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && ! grep -q -- '--stdio' "$SNIP" && grep -q '^Host mac-a fleet-mac-a fleet-mac-a-public$' "$SNIP" \
+  && [ "$(sed -n '5,$p' "$SNIP")" = "$(printf '# fleet-ssh-config v1 — test\n\nHost mac-a fleet-mac-a fleet-mac-a-public\n  HostName 127.0.0.1\n  User alice\n  IdentityFile ~/.ssh/fleet-cert\n  CertificateFile ~/.ssh/fleet-cert-cert.pub')" ] \
+  && st_ok_all "X a hub with no routes door: the file is what it always was — the renewal Match, then the hub's text" \
+  || st_miss "X no routes door rc=$rc: $(cat "$SNIP")"
+# the hub now answers the route list: two machines, one the certificate's text never named
+touch "$SB/routes"; rm -f "$SB/routes.json" "$KH"
+python3 "$BIN/fleet-login.py" renew >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && grep -q '"cert": "ssh-ed25519-cert-v01@openssh.com ' "$SB/routes.json" 2>/dev/null \
+  && st_ok_all "X renew: the route list is asked with the NEW certificate" || st_miss "X renew rc=$rc routes.json=$(cut -c1-80 "$SB/routes.json" 2>/dev/null)"
+if grep -qx 'Host fleet-mac-a mac-a' "$SNIP" && grep -qx 'Host fleet-mac-s mac-s' "$SNIP" && grep -q -- "fleet-connect.py --stdio mac-s\$" "$SNIP" \
+   && grep -qx 'Host fleet-mac-a-public' "$SNIP" && ! grep -q '^Host mac-a fleet-mac-a ' "$SNIP" \
+   && [ "$(grep -c '^Match originalhost .* renew --quiet --on-use ssh ' "$SNIP")" = 1 ] \
+   && grep -q '^Match originalhost fleet-\*,.*mac-s,mac-s-\*,studio' "$SNIP" \
+   && grep -qx 'fleet-mac-s ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISTUDIO' "$KH"; then
+  st_ok_all "X renew: one stanza a machine (ProxyCommand --stdio), the renewal Match covers them, the hub's block keeps only its route name, host keys pinned"
+else st_miss "X stanzas after renew: $(cat "$SNIP") | known hosts: $(cat "$KH" 2>/dev/null)"; fi
+if command -v ssh >/dev/null 2>&1; then
+  xconf() { ssh -G -F "$SNIP" "$1" 2>/dev/null | awk -v k="$2" '$1 == k { $1 = ""; sub(/^ /, ""); print; exit }'; }
+  case "$(xconf fleet-mac-a proxycommand)|$(xconf mac-a proxycommand)|$(xconf fleet-mac-a hostname)|$(xconf fleet-mac-s user)|$(xconf fleet-mac-a-public hostname)|$(xconf fleet-mac-a-public proxycommand)" in
+    *"fleet-connect.py --stdio mac-a|"*"fleet-connect.py --stdio mac-a|fleet-mac-a|sam|127.0.0.1|")
+      st_ok_all "X ssh -G -F <the file>: fleet-<alias> and the bare alias are the stanza, not the hub's first route; fleet-<alias>-<route> still its address" ;;
+    *) st_miss "X ssh -G: $(xconf fleet-mac-a proxycommand)|$(xconf mac-a proxycommand)|$(xconf fleet-mac-a hostname)|$(xconf fleet-mac-s user)|$(xconf fleet-mac-a-public hostname)|$(xconf fleet-mac-a-public proxycommand)" ;;
+  esac
+else
+  echo "skip X ssh -G: no ssh"
+fi
+# a scan (the whole file is written again from the hub's text): the stanzas are there after it too,
+# with the machine that joined since
+touch "$SB/routes2"
+out="$(python3 "$BIN/fleet-login.py" 2>&1 </dev/null)"; rc=$?
+ALL_OUT="$ALL_OUT$out"
+[ "$rc" = 0 ] && grep -qx 'Host fleet-mac-a mac-a' "$SNIP" && grep -qx 'Host fleet-mac-n mac-n' "$SNIP" \
+  && grep -qx 'Host fleet-mac-a-public' "$SNIP" && ! grep -q '^Host mac-a fleet-mac-a ' "$SNIP" \
+  && [ "$(grep -c '^# >>> ssh fleet-<machine>' "$SNIP")" = 1 ] \
+  && st_ok_all "X login: the stanzas are written at a scan too, a machine that joined since among them" \
+  || st_miss "X login rc=$rc: $(cat "$SNIP")"
+# the routes door silent at a renewal: the stanzas the file had stay
+rm -f "$SB/routes" "$SB/routes2"; before="$(grep -c '^Host fleet-mac-[asn] ' "$SNIP")"
+python3 "$BIN/fleet-login.py" renew >/dev/null 2>&1; rc=$?
+stop_hub
+[ "$rc" = 0 ] && [ "$before" = 3 ] && [ "$(grep -c '^Host fleet-mac-[asn] ' "$SNIP")" = 3 ] && ! grep -q '^Host mac-a fleet-mac-a ' "$SNIP" \
+  && st_ok_all "X renew with the routes door silent: the stanzas the file had are kept — never back to the first route" \
+  || st_miss "X renew, no routes rc=$rc: $(cat "$SNIP")"
+conf="$(cat "$HOME/.ssh/config")"
+[ "${conf:0:${#ORIG_CONF}}" = "$ORIG_CONF" ] && [ "$(grep -c 'Include ~/.ssh/fleet-ssh-config' "$HOME/.ssh/config")" = 1 ] \
+  && st_ok_all "X ~/.ssh/config: the person's lines untouched, the one Include" || st_miss "X ~/.ssh/config: $conf"
 
 # ── W — no output says 企业微信 ──
 echo "$ALL_OUT" | grep -q '企业微信' && st_miss "W some output says 企业微信" || st_ok_all "W no output says 企业微信"
