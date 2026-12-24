@@ -156,9 +156,11 @@ esac
 # command's PATH, and runs through bin/fleet-pool-run.sh — argv, stdin and the exit
 # status the program's own, the shim gone from the PATH the agent sees. The agent
 # and the credential proxy are stand-ins, and the word is run only where the
-# entry's directory leads PATH (a login whose own rc file puts another first has
-# said which `claude` it wants; the PATH this leg runs with is cut to that
-# directory and the system's two, so no program of this computer's is started).
+# entry's directory leads PATH — it does under any shell that reads sh, whatever
+# this login's ~/.zshenv or $BASH_ENV puts in front (the entry orders PATH again
+# after them); another shell's startup files have the last word, and there the
+# leg says so and runs nothing. The PATH it runs with is cut to that directory
+# and the system's two, so no program of this computer's is started.
 mkdir -p "$E/rt/bin/pool-shim" "$E/tools"
 cp "$BIN/pool-shim/claude" "$BIN/pool-shim/codex" "$BIN/pool-shim/fleet" "$E/rt/bin/pool-shim/"
 ln -s "$BIN/fleet-pool-run.sh" "$E/rt/bin/fleet-pool-run.sh"; ln -s "$BIN/fleet-pool-lib.sh" "$E/rt/bin/fleet-pool-lib.sh"
@@ -184,7 +186,7 @@ case "$out" in
     else bad command-pooled "the program's exit 9 came back as $rc"; fi ;;
   *"ALL="*":$shim:"*"FIRST="*) case "$out" in
       *"FIRST=$shim"*) bad command-pooled "[$out] rc=$rc $(cat "$E/ssh.err")" ;;
-      *) ok command-pooled "入口把 bin/pool-shim 放上了命令的 PATH；这个登录自己的 rc 又在前面放了别的目录（$(printf '%s\n' "$out" | sed -n 's/^FIRST=//p')），这个词归它 — 不在这里跑" ;;
+      *) ok command-pooled "入口把 bin/pool-shim 放上了命令的 PATH；这个登录的 shell 不读 sh，它自己的启动文件又在前面放了别的目录（$(printf '%s\n' "$out" | sed -n 's/^FIRST=//p')），这个词归它 — 不在这里跑" ;;
     esac ;;
   *) bad command-pooled "bin/pool-shim is not on the command's PATH: [$out] rc=$rc $(cat "$E/ssh.err")" ;;
 esac

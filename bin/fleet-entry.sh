@@ -9,7 +9,8 @@
 #     uploads)                     ⇒ exec "$SHELL" -c "$SSH_ORIGINAL_COMMAND"
 #     — a person's own command with this release's bin/pool-shim first on its
 #     PATH, so `claude` / `codex` / `fleet` in it are what they are typed at the
-#     login's shell (`pool_road` below)
+#     login's shell (`pool_road` below; for a shell that reads sh the command
+#     is headed by a few words that put it first again after ~/.zshenv ran)
 #   no command, a terminal (SSH_TTY: a phone in Termius, plain `ssh -p 22022 …`)
 #                                  ⇒ the 看台: `fleet-remote-view.sh attach --thin
 #     --view <key>-<fp6> --resume [--want <last>] --device <b64> --route entry` —
@@ -238,6 +239,22 @@ presence() {   # <shell|command>, just before the hand-over: prints nothing, wai
 #     `FLEET_NO_VIEW=1 exec "$SHELL" -l`): it reads the login's own rc.
 # A release from before the shims (no bin/pool-shim beside this script), an entry
 # named by a relative path, an empty PATH ⇒ nothing changes.
+#
+# The exported PATH is not enough for a shell that reads a startup file before a
+# command: zsh reads ~/.zshenv for `zsh -c` (bash: $BASH_ENV, and ~/.bashrc where
+# it was built to under sshd), and a line there that leads PATH with ~/.local/bin
+# — the usual one on a managed Mac — puts the plain programs ahead of the shims
+# again: `claude` found, and «Not logged in». So for a shell that reads sh (by
+# its name), the command is given one line's head, POOL_PRE, that puts the
+# directory first again AFTER those files ran and takes its own variable back
+# out of the environment: the command, and all it starts, never see
+# FLEET_ENTRY_SHIM. The head is joined on the command's own first line (`; `),
+# so a line number in the shell's own message is the command's, and it is a
+# complete command of its own, so any command text follows it as it stood alone.
+# The directory travels as a variable, never as text in the string. PATH already
+# led by it (no such file) is left byte for byte. Any other shell (fish, csh …)
+# gets the exported PATH alone, and its own startup files have the last word.
+POOL_PRE=''
 pool_road() {
   local d
   case "$CMD" in
@@ -248,6 +265,12 @@ pool_road() {
   [ -n "${PATH:-}" ] && [ -x "$d/claude" ] || return 0
   PATH="$d:$PATH"
   export PATH
+  case "${SH##*/}" in
+    sh|bash|zsh|dash|ksh|ash|mksh)
+      export FLEET_ENTRY_SHIM="$d"
+      # shellcheck disable=SC2016  # the command's shell expands it, not this one
+      POOL_PRE='case "$PATH" in ""|"$FLEET_ENTRY_SHIM"|"$FLEET_ENTRY_SHIM":*) ;; *) PATH="$FLEET_ENTRY_SHIM:$PATH"; export PATH ;; esac; unset FLEET_ENTRY_SHIM; ' ;;
+  esac
 }
 
 login_shell() {
@@ -277,7 +300,7 @@ if [ -n "$CMD" ]; then
     *) entry_log exec; presence command ;;
   esac
   pool_road
-  exec "$SH" -c "$CMD"
+  exec "$SH" -c "$POOL_PRE$CMD"
 fi
 
 # --- no command, no terminal: the login shell ------------------------------------

@@ -35,6 +35,21 @@
 #   recursion   no real program anywhere ⇒ 127 at once, never a loop; a shim
 #               directory named twice / through the `current` link is skipped by
 #               identity
+#   startup     a shell that reads a startup file before a command — ~/.zshenv
+#               leading PATH with ~/.local/bin (the line a managed Mac's login
+#               usually has, both of its shapes), $BASH_ENV — still resolves the
+#               three words to the shims and runs pooled: the entry puts the
+#               directory first again inside the command, after those files; the
+#               opt-outs hold; the agent sees the login's PATH, no shim; the
+#               older release is what it was
+#   as-typed    with that head on the command: the shell's own message keeps its
+#               line number, `$0` and `$#` are the same, a here-doc, a lone
+#               assignment, a comment line and a syntax error behave as from the
+#               older release, FLEET_ENTRY_SHIM reaches neither the command nor
+#               the agent; the shell's argv is `-c <the command, byte for byte>`
+#               on every road that is not a person's command and for a shell
+#               that does not read sh; zsh still replaces itself with the
+#               command's last word
 #   older       a release with no bin/pool-shim: PATH untouched, `command not
 #               found` — byte for byte what it was
 #   roads       the 看台 arriving as a command, the fleet's own programs called by
@@ -96,6 +111,7 @@ for t in claude codex; do
   cat > "$H/.local/bin/$t" <<'SH'
 #!/bin/bash
 printf '%s' "$PATH" > "$POOL_T/agent.path"
+env | grep '^FLEET_ENTRY_SHIM=' > "$POOL_T/agent.shimvar"
 printf 'AGENT=%s\n' "${0##*/}"
 for a in "$@"; do printf 'arg=<%s>\n' "$a"; done
 printf 'base=%s tok=%s cx=%s\n' "${ANTHROPIC_BASE_URL:-}" "${CLAUDE_CODE_OAUTH_TOKEN:-}" "${FLEET_CODEX_SESSION_CRED:-}"
@@ -160,7 +176,7 @@ ONTTY
 # one arrival: <release> <shell> <command> [VAR=value…] → OUT · RC · $WORK/err
 arrive() {
   local t="$1" sh="$2" cmd="$3"; shift 3
-  : > "$WORK/sc.calls"; rm -f "$WORK/agent.path"
+  : > "$WORK/sc.calls"; rm -f "$WORK/agent.path" "$WORK/agent.shimvar"
   OUT=$( cd "$H" && env -i HOME="$H" PATH="${APATH:-$EPATH}" SHELL="$sh" FLEET_CONF_DIR="$WORK/conf" POOL_T="$WORK" \
            SSH_CONNECTION='192.0.2.9 5 192.0.2.1 22022' SSH_ORIGINAL_COMMAND="$cmd" "$@" \
            perl "$WORK/bounded.pl" 30 /bin/bash "$t/bin/fleet-entry.sh" 2>"$WORK/err" ); RC=$?
@@ -189,6 +205,7 @@ $POOLED" "$OUT"
   st_has "found-claude-minted[$n]" "$(calls)" "mint --provider claude --sid pool-"
   st_has "found-claude-revoked[$n]" "$(calls)" "revoke --sid pool-"
   st_eq "clean-agent-path[$n]" "$EPATH" "$(apath)"
+  st_eq "clean-agent-env[$n]" "" "$(cat "$WORK/agent.shimvar" 2>&1)"
 
   arrive "$NEW" "$S" 'STANDIN_RC=7 STANDIN_ERR=oops claude -p x' </dev/null
   st_eq "status-is-the-programs[$n]" 7 "$RC"
@@ -236,7 +253,134 @@ arg=<a b>:0" "$OUT:$RC"
   # shellcheck disable=SC2016
   arrive "$NEW" "$S" 'printf %s "$PATH"' </dev/null
   st_eq "path-leads-with-the-shims[$n]" "$NEW/bin/pool-shim:$EPATH" "$OUT"
+
+  # ---- as typed: the head the entry gives the command changes nothing of the command's ----
+  i=0
+  # shellcheck disable=SC2016  # every $… below is the far side's
+  for c in 'echo one; no-such-word-zz; exit 5' \
+           'printf "%s %s\n" "$0" "$#"' \
+           'cat <<EOF
+here $((1+1))
+EOF' \
+           'X=1' \
+           '# a comment first
+echo after' \
+           'echo first
+echo second )' \
+           'printf %s "${FLEET_ENTRY_SHIM-unset}"'; do
+    i=$((i + 1))
+    arrive "$OLD" "$S" "$c" </dev/null; was="$OUT:$RC:$(cat "$WORK/err")"
+    arrive "$NEW" "$S" "$c" </dev/null
+    st_eq "as-typed[$n #$i]" "$was" "$OUT:$RC:$(cat "$WORK/err")"
+  done
+  st_eq "command-sees-no-variable[$n]" "unset" "$OUT"
 done
+
+# ---- a startup file that leads PATH with ~/.local/bin ----------------------------------
+# zsh reads ~/.zshenv for `zsh -c`, AFTER the entry exported PATH: the line a managed
+# Mac's login usually has there put the plain programs ahead of the shims again —
+# `claude` was found, and answered «Not logged in». Both shapes of that line.
+zenv_one='case "$PATH" in "$HOME/.local/bin"|"$HOME/.local/bin":*) ;; *) export PATH="$HOME/.local/bin:$PATH";; esac  # managed tools take priority'
+zenv_block='# >>> managed tool path >>>
+typeset -U path
+path=("$HOME/.local/bin" "${path[@]}")
+export PATH
+# <<< managed tool path <<<'
+SHIMS="$NEW/bin/pool-shim/claude
+$NEW/bin/pool-shim/codex
+$NEW/bin/pool-shim/fleet"
+Z=$(command -v zsh 2>/dev/null) || Z=''
+if [ -n "$Z" ] && [ -x "$Z" ]; then
+  for f in one block; do
+    case "$f" in one) printf '%s\n' "$zenv_one" ;; *) printf '%s\n' "$zenv_block" ;; esac > "$H/.zshenv"
+    arrive "$NEW" "$Z" 'command -v claude; command -v codex; command -v fleet' </dev/null
+    st_eq "zshenv-$f-words-are-the-shims" "$SHIMS" "$OUT"
+    arrive "$NEW" "$Z" 'claude -p "a b"' </dev/null
+    st_eq "zshenv-$f-claude-pooled" "AGENT=claude
+arg=<-p>
+arg=<a b>
+$POOLED:0" "$OUT:$RC"
+    st_has "zshenv-$f-minted" "$(calls)" "mint --provider claude --sid pool-"
+    st_eq "zshenv-$f-agent-path-is-the-logins" "$H/.local/bin:$EPATH" "$(apath)"
+    st_eq "zshenv-$f-agent-env" "" "$(cat "$WORK/agent.shimvar" 2>&1)"
+    st_eq "zshenv-$f-stderr-untouched" "" "$(cat "$WORK/err")"
+    arrive "$NEW" "$Z" 'codex exec x' </dev/null
+    st_has "zshenv-$f-codex-pooled" "$OUT" "base= tok= cx=fcp1.SECRET"
+    arrive "$NEW" "$Z" 'fleet ls' </dev/null
+    st_eq "zshenv-$f-fleet" "FLEET-INSTALL
+arg=<ls>" "$OUT"
+    arrive "$NEW" "$Z" 'FLEET_SHELL_POOL=0 claude -p hi' </dev/null
+    st_has "zshenv-$f-off-is-plain" "$OUT" "$PLAIN"
+    st_eq "zshenv-$f-off-not-minted" "" "$(calls)"
+    # shellcheck disable=SC2016  # $PATH is the far side's
+    arrive "$NEW" "$Z" 'bash .claude/fleet/bin/fleet-open.sh --browser x; printf %s "$PATH"' </dev/null
+    st_hasnt "zshenv-$f-road-no-shim" "$OUT" "pool-shim"
+    # the older release under the same file: the plain programs, as it was
+    arrive "$OLD" "$Z" 'command -v claude; printf %s "$PATH"' </dev/null
+    st_eq "zshenv-$f-older-as-it-was" "$H/.local/bin/claude
+$H/.local/bin:$EPATH" "$OUT"
+  done
+  rm -f "$H/.zshenv"
+  # zsh still replaces itself with the command's last word: the same parent as before
+  # shellcheck disable=SC2016  # $PPID is the far side's
+  arrive "$OLD" "$Z" '/bin/sh -c "ps -o command= -p \$PPID"' </dev/null; was=$OUT
+  # shellcheck disable=SC2016
+  arrive "$NEW" "$Z" '/bin/sh -c "ps -o command= -p \$PPID"' </dev/null
+  st_eq zsh-last-word-still-replaces-the-shell "${was%% *}" "${OUT%% *}"
+  st_hasnt zsh-last-word-parent-is-not-a-shell "$OUT" "FLEET_ENTRY_SHIM"
+else
+  printf 'note startup: no zsh on this host — the ~/.zshenv legs are not run\n'
+fi
+# bash reads $BASH_ENV before `bash -c` (and before every bash script on the way)
+B=$(command -v bash 2>/dev/null) || B=''
+if [ -n "$B" ] && [ -x "$B" ]; then
+  # shellcheck disable=SC2016  # the file's own words
+  printf '%s\n' 'export PATH="$HOME/.local/bin:$PATH"' > "$WORK/benv"
+  arrive "$NEW" "$B" 'command -v claude; command -v codex; command -v fleet' BASH_ENV="$WORK/benv" </dev/null
+  st_eq bashenv-words-are-the-shims "$SHIMS" "$OUT"
+  arrive "$NEW" "$B" 'claude -p hi' BASH_ENV="$WORK/benv" </dev/null
+  st_has bashenv-claude-pooled "$OUT:$RC" "$POOLED:0"
+  st_hasnt bashenv-agent-path "$(apath)" "pool-shim"
+fi
+
+# ---- the shell's argv: `-c <the command>` and nothing else, where nothing is to be added ----
+mkdir -p "$WORK/argsh"
+for s in zsh fish; do
+  cat > "$WORK/argsh/$s" <<'SH'
+#!/bin/sh
+printf 'n=%s\n' "$#"; for a in "$@"; do printf '<%s>\n' "$a"; done
+printf 'var=%s\npath=%s\n' "${FLEET_ENTRY_SHIM-unset}" "$PATH"
+SH
+  chmod +x "$WORK/argsh/$s"
+done
+# shellcheck disable=SC2016  # ${SHELL…} is the far side's
+for c in 'bash .claude/fleet/bin/fleet-remote-view.sh attach --thin --view v-1 --resume' \
+         'bash .claude/fleet/bin/fleet-show.sh --fetch 12' \
+         "$NEW/bin/fleet ls" \
+         "$WORK/libexec/sftp-server -e" \
+         'cd && FLEET_NO_VIEW=1 exec "${SHELL:-/bin/sh}" -l'; do
+  arrive "$NEW" "$WORK/argsh/zsh" "$c" </dev/null
+  st_eq "argv-byte-for-byte[${c%% --*}]" "n=2
+<-c>
+<$c>
+var=unset
+path=$EPATH" "$OUT"
+done
+# a shell that does not read sh: the exported PATH alone, the command as it came
+arrive "$NEW" "$WORK/argsh/fish" 'claude -p "a b"' </dev/null
+st_eq argv-other-shell "n=2
+<-c>
+<claude -p \"a b\">
+var=unset
+path=$NEW/bin/pool-shim:$EPATH" "$OUT"
+# a shell that does: one head on the command's own first line, the directory in a variable
+arrive "$NEW" "$WORK/argsh/zsh" 'claude -p "a b"
+echo second' </dev/null
+st_eq argv-head-is-one-line "6:echo second>" "$(printf '%s\n' "$OUT" | wc -l | tr -d ' '):$(printf '%s\n' "$OUT" | sed -n '4p')"
+st_has argv-head-then-the-command "$OUT" 'unset FLEET_ENTRY_SHIM; claude -p "a b"
+echo second>'
+st_hasnt argv-no-directory-in-the-string "$(printf '%s\n' "$OUT" | sed -n '3,4p')" "$NEW"
+st_has argv-directory-in-a-variable "$OUT" "var=$NEW/bin/pool-shim"
 
 S=/bin/sh
 # ---- fleet: whatever else answers to the word runs -------------------------------

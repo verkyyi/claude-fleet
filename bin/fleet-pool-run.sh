@@ -46,10 +46,13 @@
 # used to print before the shim ran was a false alarm (2026-12-13).
 #
 # The command road (BREAK-IT `cred-pool-ssh-command`). An ssh command is run by a
-# non-interactive shell: no rc file, so no function, and sshd's own PATH, so no
+# non-interactive shell: no ~/.zshrc, so no function, and sshd's own PATH, so no
 # ~/.local/bin either — `claude`, `codex` and `fleet` were all `command not found`
-# there. bin/fleet-entry.sh puts bin/pool-shim first on that road's PATH; its three
-# programs are this script under the word's name. Three things follow, here:
+# there (or, where ~/.zshenv adds ~/.local/bin, the plain programs: «Not logged
+# in»). bin/fleet-entry.sh puts bin/pool-shim first on that road's PATH — before
+# and after the shell's startup files, so the directory may stand on PATH twice —
+# and its three programs are this script under the word's name. Three things
+# follow, here:
 #   · a shim is never the program itself, and what runs from here does not find
 #     it again: every PATH entry that IS this install's bin/pool-shim (by identity
 #     — whatever path named it, however many times) is skipped and leaves PATH, so

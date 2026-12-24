@@ -33,7 +33,8 @@
 #                              sessions at a managed login's shell: each process mints its own pass)
 #                              — fleet-pool-launch-selftest.sh
 #   cred-pool-ssh-command      bin/fleet-entry.sh (pool_road: bin/pool-shim first on a command's
-#                              PATH) → bin/pool-shim/{claude,codex,fleet} → bin/fleet-pool-run.sh
+#                              PATH, and again after the shell's startup files — POOL_PRE)
+#                              → bin/pool-shim/{claude,codex,fleet} → bin/fleet-pool-run.sh
 #                              (`claude` / `codex` / `fleet` given as an ssh command on a managed
 #                              login) — fleet-entry-pool-selftest.sh, fleet-pool-run-selftest.sh
 #   cred-sep-plain-node-env    bin/fleet-credsep-reconcile.sh, fleet-credsep.py reconcile / check,
@@ -1099,6 +1100,12 @@ drill_cred_pool_bg_no_pass() {
 # three small programs that run the runner under the word's name — and on no other
 # road; the runner never takes a shim for the program, takes the directory off PATH
 # for what it runs, and finds the program off a bare PATH where the launchers look.
+# The exported PATH alone was not enough (the same day, two managed Macs of three):
+# zsh reads ~/.zshenv for `zsh -c`, and the line there that leads PATH with
+# ~/.local/bin put the plain programs ahead of the shims — `claude` found, «Not
+# logged in». So the entry also heads the command with one line's worth of sh that
+# puts the directory first again after the shell's startup files, for a shell that
+# reads sh, and unsets its own variable.
 # fleet-entry-pool-selftest.sh drives the real entry, shims and runner under every
 # shell there is; fleet-pool-run-selftest.sh the runner's half. This drill holds
 # the joints in the code and the legs that carry the failure, by name.
@@ -1106,7 +1113,7 @@ drill_cred_pool_ssh_command() {
   CAP=10; local t0 t
   t0=$(now)
   # shellcheck disable=SC2016  # the entry's own words
-  [ "$(grep -A 1 '^  pool_road$' "$BIN/fleet-entry.sh" | tail -n 1)" = '  exec "$SH" -c "$CMD"' ] \
+  [ "$(grep -A 1 '^  pool_road$' "$BIN/fleet-entry.sh" | tail -n 1)" = '  exec "$SH" -c "$POOL_PRE$CMD"' ] \
     && grep -q '^  PATH="\$d:\$PATH"$' "$BIN/fleet-entry.sh" \
     && grep -q 'd="\${0%/\*}/pool-shim"' "$BIN/fleet-entry.sh" \
     || { WHY="fleet-entry.sh no longer puts bin/pool-shim first on a person's command's PATH (pool_road on the command road): claude / codex / fleet given as an ssh command are command not found on a managed login"; return 1; }
@@ -1114,6 +1121,10 @@ drill_cred_pool_ssh_command() {
   grep -qF '    */sftp-server|*/sftp-server\ *|internal-sftp|internal-sftp\ *|*fleet-remote-view.sh*) return 0 ;;' "$BIN/fleet-entry.sh" \
     && grep -qF '    *.claude/fleet/bin/*|*"${0%/*}/"*|*'"'"'FLEET_NO_VIEW=1 exec '"'"'*) return 0 ;;' "$BIN/fleet-entry.sh" \
     || { WHY="fleet-entry.sh puts the shims on a road that is not a person's command (the 看台 as a command, the fleet's own programs called by path, the login shell asked for): those must run with the PATH they always had"; return 1; }
+  # shellcheck disable=SC2016  # the entry's own words
+  grep -qF '      POOL_PRE='"'"'case "$PATH" in ""|"$FLEET_ENTRY_SHIM"|"$FLEET_ENTRY_SHIM":*) ;; *) PATH="$FLEET_ENTRY_SHIM:$PATH"; export PATH ;; esac; unset FLEET_ENTRY_SHIM; '"'"' ;;' "$BIN/fleet-entry.sh" \
+    && grep -q '^      export FLEET_ENTRY_SHIM="\$d"$' "$BIN/fleet-entry.sh" \
+    || { WHY="fleet-entry.sh no longer puts bin/pool-shim first again inside the command, after the shell's startup files (POOL_PRE): a ~/.zshenv or \$BASH_ENV that leads PATH with ~/.local/bin — the usual line on a managed Mac — puts the plain programs ahead of the shims, and claude in an ssh command answers «Not logged in»"; return 1; }
   for t in claude codex fleet; do
     [ -x "$BIN/pool-shim/$t" ] && grep -qF "/../fleet-pool-run.sh\" $t \"\$@\"" "$BIN/pool-shim/$t" \
       || { WHY="bin/pool-shim/$t is gone, not executable, or no longer runs fleet-pool-run.sh as $t: the word is command not found (or not on the shared subscription) in an ssh command"; return 1; }
@@ -1130,12 +1141,16 @@ drill_cred_pool_ssh_command() {
     'clean-agent-path[$n]' 'older-not-found[$w $n]' 'older-path-untouched[$n]' fleet-other-wins \
     off-file-plain-claude off-file-fleet-not-found off-env-in-command session-cred-sid-claude session-wired-claude \
     'recursion-none-anywhere[$w]' recursion-twice-on-path 'road-as-before[${c%% --*}]' 'road-path-untouched[${c%% --*}]' \
-    road-runtime-bin-by-path 'road-as-before[${c%% *}]' terminal-notice-said log-no-command-text || return 1
+    road-runtime-bin-by-path 'road-as-before[${c%% *}]' terminal-notice-said log-no-command-text \
+    'zshenv-$f-words-are-the-shims' 'zshenv-$f-claude-pooled' 'zshenv-$f-agent-path-is-the-logins' 'zshenv-$f-off-is-plain' \
+    'zshenv-$f-older-as-it-was' bashenv-words-are-the-shims bashenv-claude-pooled 'as-typed[$n #$i]' \
+    'command-sees-no-variable[$n]' 'clean-agent-env[$n]' 'argv-byte-for-byte[${c%% --*}]' argv-other-shell \
+    argv-head-then-the-command argv-no-directory-in-the-string || return 1
   suite_holds fleet-pool-run-selftest.sh shim-runs-pooled 'shim-not-the-program[$t]' shim-twice-by-identity \
     tool-dirs-find-it shim-off-is-the-plain-program shim-fleet-install shim-fleet-other-wins shim-fleet-off-env \
     'shim-is-the-runner[$t]' claude-quiet-off-terminal claude-said mint-failed-said-plain || return 1
   SECS=$(since "$t0")
-  WHAT="托管登录上把 claude / codex / fleet 当 ssh 命令（或写在命令、脚本里）：入口只在「人自己的命令」这条路上把发布里的 bin/pool-shim 放到 PATH 最前，三个小程序以各自的名字转给 fleet-pool-run.sh——找得到、走共享订阅，argv / stdout / stderr / 退出码 / stdin 原样，不是终端就不打那行提示；runner 按身份跳过并从 PATH 拿掉垫片（不递归、Agent 起的东西看不到它），PATH 上没有就按启动器的目录找；~/.fleet-pool-off、FLEET_SHELL_POOL=0、已接好的环境照旧直通；看台、fleet 自己按路径调的程序、sftp、要来的登录 shell 的 PATH 一字不动；没有垫片的旧版本和以前一样（fleet-entry-pool-selftest.sh、fleet-pool-run-selftest.sh 真跑，这里按名守住）"
+  WHAT="托管登录上把 claude / codex / fleet 当 ssh 命令（或写在命令、脚本里）：入口只在「人自己的命令」这条路上把发布里的 bin/pool-shim 放到 PATH 最前，三个小程序以各自的名字转给 fleet-pool-run.sh——找得到、走共享订阅，argv / stdout / stderr / 退出码 / stdin 原样，不是终端就不打那行提示；读 sh 的 shell（sh · bash · zsh · dash · ksh）在命令自己的第一行前面再放一次（在 ~/.zshenv、\$BASH_ENV 之后——那里把 ~/.local/bin 放到最前的那一行不再把原程序排到垫片前面），变量随即 unset，命令和 Agent 都看不到，行号、\$0、here-doc 不变；runner 按身份跳过并从 PATH 拿掉垫片（不递归、Agent 起的东西看不到它），PATH 上没有就按启动器的目录找；~/.fleet-pool-off、FLEET_SHELL_POOL=0、已接好的环境照旧直通；看台、fleet 自己按路径调的程序、sftp、要来的登录 shell 的 PATH 一字不动；没有垫片的旧版本和以前一样（fleet-entry-pool-selftest.sh、fleet-pool-run-selftest.sh 真跑，这里按名守住）"
 }
 
 cred_run_drills "$0"
