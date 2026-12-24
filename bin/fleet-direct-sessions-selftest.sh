@@ -14,10 +14,14 @@
 #   B  a bad `claude`      garbage, an object, nothing, a failure, none on PATH,
 #                          one that never answers: no row, rc 0, back within the
 #                          bound, its process group gone
-#   C  the cache           asked once within the TTL — a failure too; --fresh and
-#                          FLEET_CONTROL_READ_CACHE=0 ask again; switched off
-#                          (FLEET_DIRECT_SESSIONS=0, the environment or fleet.conf)
-#                          ⇒ no row and nothing asked
+#   C  the cache, the     asked once within the TTL — a failure too; --fresh and
+#      switch              FLEET_CONTROL_READ_CACHE=0 ask again. OFF unless the login
+#                          turned it on (FLEET_DIRECT_SESSIONS=1, the environment or
+#                          fleet.conf): not turned on ⇒ no row and nothing asked —
+#                          by the reader, on the beat's read (D), by the runner's
+#                          record (E), by the attach helper (F: rc 6, said how to
+#                          turn it on) — while `fleet ls` still lists what other
+#                          machines report (H)
 #   D  the census          bin/fleet_control.py `workers`: `direct` on the
 #                          heartbeat's read of the login's first fleet only, never
 #                          in `workers`, never on an operation's read; a working
@@ -47,7 +51,7 @@
 #   J  the link            bin/fleet-peerlink.py exec --tty parses; no link ⇒ rc 3
 #
 # Drives: bin/fleet_direct_sessions.py, bin/fleet-direct-attach.sh,
-# bin/fleet_control.py, bin/fleet_ps.py, bin/fleet-pool-run.sh,
+# bin/fleet_control.py, bin/fleet_ps.py, bin/fleet-pool-run.sh, bin/fleet-conf.sh,
 # bin/fleet-hub-sessions.sh, bin/fleet-session-cli.py, bin/fleet-peerlink.py,
 # shell/fleet-pool.zsh. Exit 0 = pass.
 set -uo pipefail
@@ -60,6 +64,11 @@ DS="$BIN/fleet_direct_sessions.py"
 ATT="$BIN/fleet-direct-attach.sh"
 unset TMUX TMUX_PANE FLEET_SESSION FLEET_SHELL FLEET_DIRECT_SESSIONS FLEET_CLAUDE_BIN FLEET_TMUX_BIN \
       FLEET_CRED_SID ANTHROPIC_BASE_URL FLEET_SHELL_POOL FLEET_NODE_ALIASES FLEET_DIRECT_RUNNER
+# This login turned its direct sessions on — they are off by default, and the
+# suite's runner says 0 (bin/run-selftests.sh). `off <command…>` is a login that
+# never said anything.
+export FLEET_DIRECT_SESSIONS=1
+off() { env -u FLEET_DIRECT_SESSIONS "$@"; }
 export HOME="$WORK/home" FLEET_CONF_DIR="$WORK/conf" DS_T="$WORK" FLEET_TOOL_DIRS="$WORK/no-tools" FLEET_UI_LANG=zh
 mkdir -p "$HOME" "$WORK/bin" "$WORK/conf/fleets/fleet-a" "$WORK/conf/fleets/fleet-b" "$WORK/proj" "$WORK/gone"
 : > "$WORK/conf/fleets/fleet-a/conf"; : > "$WORK/conf/fleets/fleet-b/conf"
@@ -138,6 +147,8 @@ echo ok > "$WORK/claude.mode"
 psdir() { printf '%s/ps.%s.%s' "$WORK" "$RANDOM" "$RANDOM"; }
 # list [env…]: one uncached read on a fresh process snapshot
 list() { env FLEET_PS_CACHE_DIR="$(psdir)" FLEET_CONTROL_READ_CACHE=0 "$@" python3 "$DS" list; }
+# list_off: the same, by a login that did not turn them on in its environment
+list_off() { env -u FLEET_DIRECT_SESSIONS FLEET_PS_CACHE_DIR="$(psdir)" FLEET_CONTROL_READ_CACHE=0 python3 "$DS" list; }
 # q <json> <python expression over rows `r`>
 q() { printf '%s' "$1" | python3 -c 'import json,sys
 r = json.load(sys.stdin)
@@ -165,9 +176,14 @@ st_eq "A the fleet's panes cannot be asked: no interactive row (never a fleet wi
   "ab12cd34 bb12cd34 cb12cd34 db12cd34" "$(q "$(list)" '" ".join(sorted(by))')"
 rm -f "$WORK/tmux.mode"
 st_eq "A no process table: the same" "ab12cd34 bb12cd34 cb12cd34 db12cd34" "$(q "$(list FLEET_PS_COMMAND=/usr/bin/false)" '" ".join(sorted(by))')"
-mv "$WORK/bin/tmux" "$WORK/bin/tmux.off"
-st_eq "A no tmux to ask: the same" "ab12cd34 bb12cd34 cb12cd34 db12cd34" "$(q "$(list)" '" ".join(sorted(by))')"
-mv "$WORK/bin/tmux.off" "$WORK/bin/tmux"
+# no tmux on the machine at all: asked of the reader itself — taking the stand-in
+# away leaves the host's own in /usr/bin on a machine that has one (a CI runner)
+st_eq "A no tmux to ask: a fleet's panes are unknown — and a login with no fleet has none to ask about" "None set()" \
+  "$(python3 -c 'import sys
+sys.path.insert(0, sys.argv[1])
+import fleet_direct_sessions as d
+d.find_tool = lambda *a, **k: None
+print(d.fleet_panes(["fleet-a"]), d.fleet_panes([]))' "$BIN")"
 
 # thirty finished sessions: the newest ten are carried, every live one is
 cp "$WORK/agents.json" "$WORK/agents.keep"
@@ -220,12 +236,26 @@ t0=$(date +%s); out=$(FLEET_PS_CACHE_DIR="$WORK/psc" python3 "$DS" list); t1=$(d
 st_eq "C a claude that did not answer is not asked again within the TTL" "1|[]|True" "$(calls)|$out|$([ $((t1 - t0)) -le 1 ] && echo True || echo "$((t1 - t0)) s")"
 echo ok > "$WORK/claude.mode"
 rm -rf "$WORK/conf/control"; : > "$WORK/claude.calls"
-st_eq "C switched off in the environment: no row" "[]" "$(FLEET_DIRECT_SESSIONS=0 list)"
+st_eq "C not turned on — the default: no row" "[]" "$(list_off)"
+st_eq "C …and 0 in the environment: no row" "[]" "$(list FLEET_DIRECT_SESSIONS=0)"
 printf 'FLEET_X=1\nFLEET_DIRECT_SESSIONS=0\n' > "$WORK/conf/fleet.conf"
-st_eq "C switched off in fleet.conf: no row" "[]" "$(list)"
-st_eq "C …and nothing was asked" "0" "$(calls)"
-printf 'FLEET_DIRECT_SESSIONS=0\nFLEET_DIRECT_SESSIONS=1\n' > "$WORK/conf/fleet.conf"
-st_eq "C fleet.conf's last line wins" "6" "$(q "$(list)" 'len(r)')"
+st_eq "C …and 0 in fleet.conf: no row" "[]" "$(list_off)"
+printf 'FLEET_DIRECT_SESSIONS=yes\n' > "$WORK/conf/fleet.conf"
+st_eq "C …and a word that is not 1: no row" "[]" "$(list_off)"
+st_eq "C …and nothing was asked by any of them" "0" "$(calls)"
+printf 'FLEET_X=1\nFLEET_DIRECT_SESSIONS=1\n' > "$WORK/conf/fleet.conf"
+st_eq "C turned on in fleet.conf (fleet-conf.sh set-line writes this line): the rows" "6" "$(q "$(list_off)" 'len(r)')"
+st_eq "C the environment wins over fleet.conf" "[]" "$(list FLEET_DIRECT_SESSIONS=0)"
+printf 'FLEET_DIRECT_SESSIONS=1\nFLEET_DIRECT_SESSIONS=0\n' > "$WORK/conf/fleet.conf"
+st_eq "C fleet.conf's last line wins" "[]" "$(list_off)"
+printf 'FLEET_DIRECT_SESSIONS=0\nexport FLEET_DIRECT_SESSIONS="1"\n' > "$WORK/conf/fleet.conf"
+st_eq "C …either way, exported and quoted too" "6" "$(q "$(list_off)" 'len(r)')"
+# the documented way: fleet-conf.sh writes the line the reader reads, and takes it away
+printf 'FLEET_HOST=1\n' > "$WORK/conf/fleet.conf"
+off bash "$BIN/fleet-conf.sh" set-line FLEET_DIRECT_SESSIONS FLEET_DIRECT_SESSIONS=1 2>"$WORK/err" || st_miss "C fleet-conf.sh set-line failed" "$(cat "$WORK/err")"
+st_eq "C fleet-conf.sh set-line FLEET_DIRECT_SESSIONS FLEET_DIRECT_SESSIONS=1 turns it on" "6" "$(q "$(list_off)" 'len(r)')"
+off bash "$BIN/fleet-conf.sh" drop-line FLEET_DIRECT_SESSIONS
+st_eq "C …and drop-line off again" "[]" "$(list_off)"
 rm -f "$WORK/conf/fleet.conf"
 
 # --- D. the census ---------------------------------------------------------------------
@@ -279,6 +309,22 @@ print("bare", beat["state"], "direct" in beat, beat["workers"])
 PY
 )
 st_has "D without the reader beside it, the beat's read is answered and carries none" "$out" "bare running False []"
+# a login that did not turn them on: the beat's read carries none, counts none, asks nothing
+rm -rf "$WORK/conf/control"; : > "$WORK/claude.calls"
+out=$(off env FLEET_PS_CACHE_DIR="$(psdir)" FLEET_CONTROL_READ_CACHE=0 python3 - "$BIN" "$WORK/conf" 2>&1 <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import fleet_control
+
+class C(fleet_control.Control):
+    def adapter(self, mode, *a, **k):
+        return 0, b"", b""
+beat = C(conf_dir=sys.argv[2]).workers({"name": "fleet-a", "fleet_id": "00000000-0000-4000-8000-00000000000a", "agent": "claude"}, borrow=True)
+print("off", beat["state"], "direct" in beat, beat["workers"], beat["park_metrics"]["sessions_working"])
+PY
+)
+st_has "D not turned on: the beat's read carries none and counts none" "$out" "off running False [] 0"
+st_eq "D …and claude was not asked" "0" "$(calls)"
 
 # --- E. codex --------------------------------------------------------------------------
 cat > "$WORK/sc.sh" <<'SH'
@@ -301,6 +347,13 @@ st_has "E …in the directory it was typed in" "$out" "	$WORK/proj"
 st_hasnt "E …and no credential in it" "$out" "SECRET"
 st_has "E …readable by this login alone" "$out" "MODE -rw-------"
 st_eq "E gone at the agent's exit" "0" "$(find "$WORK/conf/direct" -name 'run-*' 2>/dev/null | grep -c . || true)"
+out=$(cd "$WORK/proj" && off env FLEET_POOL_SESSION_CRED="$WORK/sc.sh" bash "$BIN/fleet-pool-run.sh" codex exec x 2>/dev/null)
+st_hasnt "E not turned on: a codex run leaves no record (nobody would read it)" "$out" "REC "
+st_has "E …and runs as it did" "$out" "PPID "
+printf 'FLEET_HOST=1\nFLEET_DIRECT_SESSIONS=1\n' > "$WORK/conf/fleet.conf"
+out=$(cd "$WORK/proj" && off env FLEET_POOL_SESSION_CRED="$WORK/sc.sh" bash "$BIN/fleet-pool-run.sh" codex exec x 2>/dev/null)
+st_has "E turned on in fleet.conf: the record" "$out" "REC run-"
+rm -f "$WORK/conf/fleet.conf"
 cp "$WORK/bin/codex" "$WORK/bin/claude.real"; mv "$WORK/bin/claude" "$WORK/bin/claude.fake"; cp "$WORK/bin/codex" "$WORK/bin/claude"
 out=$(FLEET_POOL_SESSION_CRED="$WORK/sc.sh" bash "$BIN/fleet-pool-run.sh" claude -p x 2>/dev/null)
 st_hasnt "E a claude run leaves none (Claude Code lists its own)" "$out" "REC "
@@ -353,6 +406,11 @@ att ffffffff; rc=$?
 st_eq "F an unknown id: rc 3, nothing run" "3|" "$rc|$(cat "$WORK/runner.calls")"
 att 'a;b' >/dev/null; st_eq "F a word that is no id: usage" 2 "$?"
 att >/dev/null; st_eq "F no id: usage" 2 "$?"
+: > "$WORK/claude.calls"
+off env FLEET_PS_CACHE_DIR="$(psdir)" FLEET_DIRECT_RUNNER="$WORK/runner" bash "$ATT" ab12cd34 2>"$WORK/err"; rc=$?
+st_eq "F not turned on for this login: rc 6, nothing run, nothing asked" "6||0" "$rc|$(cat "$WORK/runner.calls")|$(calls)"
+st_has "F …said so" "$(cat "$WORK/err")" "没开直连会话"
+st_has "F …and how to turn it on" "$(cat "$WORK/err")" "fleet-conf.sh set-line FLEET_DIRECT_SESSIONS FLEET_DIRECT_SESSIONS=1"
 st_eq "F nothing was run by any refusal" "" "$(cat "$WORK/runner.calls")"
 st_eq "F --print: the command, and the runner is bin/fleet-pool-run.sh" "cd $WORK/proj && bash $BIN/fleet-pool-run.sh claude attach ab12cd34" \
   "$(FLEET_PS_CACHE_DIR="$(psdir)" bash "$ATT" ab12cd34 --print 2>/dev/null)"
@@ -483,6 +541,35 @@ st_eq "H open on a terminal, this machine's: the attach helper with its id" "0|a
 ptyrun python3 "$BIN/fleet-session-cli.py" open direct:mac-b/bb12cd34
 st_eq "H open of another machine's: over that machine's link, as its login" "--far mac-b frank bb12cd34" "$(cat "$WORK/attach.calls")"
 unset FLEET_SESSION_CLI_ROWS FLEET_SESSION_CLI_CACHE FLEET_SESSION_CLI_NOW FLEET_SESSION_CLI_ATTACH FLEET_SESSION_CLI_DIRECT FLEET_SESSION_CLI_WRITE
+# the list with no seam: the hub's word of the other machines beside this login's
+# own read — and with the switch off here, the other machines' alone
+python3 - "$WORK/direct_rows.json" "$WORK/proj" "$ME" <<'PY'
+import json, sys
+path, cwd, me = sys.argv[1:4]
+def r(node, i, name, login):
+    return dict(key="direct:%s/%s" % (node, i), kind="direct", name=name, title="", state="working", node=node, login=login,
+                agent="claude", issue="", pr="", reap="", group="", repo="", record_only=True, lost=False, fleet_id="",
+                worker_id="", direct=dict(type="background", id=i, cwd=cwd, state="working"))
+json.dump([r("mac-a", "0ldw0rd0", "the hub's last word of mine", me), r("mac-b", "bb12cd34", "waits", "frank")],
+          open(path, "w"), ensure_ascii=False)
+PY
+real() { env "$@" FLEET_PS_CACHE_DIR="$(psdir)" FLEET_CONTROL_READ_CACHE=0 FLEET_SESSION_CLI_CACHE="$WORK/remote" python3 - "$BIN" <<'PY'
+import importlib.util, sys
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_file_location("cli", sys.argv[1] + "/fleet-session-cli.py")
+cli = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cli)
+print(" ".join(sorted(r["key"] for r in cli.direct_rows())))
+PY
+}
+rm -rf "$WORK/conf/control"; : > "$WORK/claude.calls"
+st_eq "H not turned on here: the other machines' are listed, none of this login's own — not the hub's last word of them" \
+  "direct:mac-b/bb12cd34" "$(real -u FLEET_DIRECT_SESSIONS)"
+st_eq "H …and claude was not asked" "0" "$(calls)"
+out=$(real)
+st_has "H turned on here: this login's own, read here…" "$out" "direct:mac-a/ab12cd34"
+st_has "H …beside the other machines'" "$out" "direct:mac-b/bb12cd34"
+st_hasnt "H …in place of the hub's word of them" "$out" "0ldw0rd0"
 # every other verb refuses a direct key, before any write
 : > "$WORK/writes"
 for v in "close" "close --yes" "rename" "reap" "answer" "archive --yes" "unarchive" "continue"; do

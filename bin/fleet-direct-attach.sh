@@ -18,6 +18,11 @@
 #                                       one conversation write over each other, and
 #                                       the person sitting in it was not asked.
 #   no such session                     rc 3
+#   switched off for this login         rc 6 — one line saying so and how to turn it
+#                                       on. FLEET_DIRECT_SESSIONS is off unless the
+#                                       login set it to 1: off, this machine reads
+#                                       and reports none, and a key another machine
+#                                       still shows (the hub's last word) opens nothing.
 #
 # `claude` is run THROUGH bin/fleet-pool-run.sh — the road a `claude` typed at this
 # shell takes — so the session keeps the fleet's shared subscription (and the
@@ -25,7 +30,7 @@
 #
 # --print: the command, one shell-quoted line, and nothing run.
 # rc: the agent's own · 2 usage · 3 no such session · 4 open elsewhere · 5 its
-# directory is gone.
+# directory is gone · 6 switched off here.
 # Seam (tests): FLEET_DIRECT_RUNNER — a program run in fleet-pool-run.sh's place.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -46,6 +51,10 @@ done
 export PATH
 
 plan=$(python3 "$BIN/fleet_direct_sessions.py" plan "$id" 2>/dev/null); rc=$?
+if [ "$rc" = 6 ]; then
+  say "这台机器上这个登录没开直连会话（FLEET_DIRECT_SESSIONS 默认关）— 进不去「${id}」。要开：在这台机器上 bash ${BIN}/fleet-conf.sh set-line FLEET_DIRECT_SESSIONS FLEET_DIRECT_SESSIONS=1"
+  exit 6
+fi
 if [ "$rc" != 0 ] || [ -z "$plan" ]; then
   say "这台机器上没有直连会话「${id}」（fleet ls 列出全部；已结束很久的后台会话 Claude Code 自己会清掉）"
   exit 3

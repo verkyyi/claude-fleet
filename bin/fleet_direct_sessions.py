@@ -41,8 +41,13 @@ whole list is at most MAX_ROWS (50).
 Cost: `claude agents` is asked at most every TTL seconds (45), with a hard
 TIMEOUT (2 s — its whole process group is killed), and only on the heartbeat's
 read; whatever it answered — nothing, garbage, nothing in time — is kept for the
-TTL, so a census tick never waits on it twice. FLEET_DIRECT_SESSIONS=0 (the
-environment, else fleet.conf) lists none and asks nothing.
+TTL, so a census tick never waits on it twice.
+
+OFF unless the login turns it on: FLEET_DIRECT_SESSIONS=1 (the environment, else
+fleet.conf — `fleet-conf.sh set-line FLEET_DIRECT_SESSIONS FLEET_DIRECT_SESSIONS=1`).
+Off, this login lists none, asks nothing and reports nothing: a hub older than
+these rows counts one as a session of the machine. The switch is this side's
+only — the rows other machines report are listed whatever it says here.
 
     fleet_direct_sessions.py list [--fresh]   this login's rows, JSON
     fleet_direct_sessions.py plan <id>        how to go into one, for
@@ -50,7 +55,7 @@ environment, else fleet.conf) lists none and asks nothing.
         attach<TAB><cwd><TAB><id>             a background session that is up
         resume<TAB><cwd><TAB><session id>     one that has ended
         elsewhere<TAB><cwd><TAB><pid><TAB><tty>   live in someone's terminal
-      (an empty field is `-`) · rc 0 · 3 no such session · 2 usage
+      (an empty field is `-`) · rc 0 · 3 no such session · 6 switched off here · 2 usage
 """
 import json
 import os
@@ -98,7 +103,10 @@ def conf_val(key, conf=None):
 
 
 def enabled(conf=None):
-    return (conf_val("FLEET_DIRECT_SESSIONS", conf) or "1").strip() != "0"
+    """Does this login list its direct sessions? Only when it said so
+    (FLEET_DIRECT_SESSIONS=1): off, nothing is read, asked or reported here —
+    what other machines report is still listed (from_hub)."""
+    return (conf_val("FLEET_DIRECT_SESSIONS", conf) or "0").strip() == "1"
 
 
 def tool_dirs():
@@ -506,7 +514,7 @@ def main(argv):
         if not ID_RE.fullmatch(argv[1]):
             return 3
         if not enabled():
-            return 3
+            return 6
         # read now: an attach acts on what is there, never on a minute-old answer
         got = plan(argv[1], collect(conf_dir(), fleet_sockets(conf_dir())))
         if got is None:

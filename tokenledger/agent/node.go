@@ -790,9 +790,11 @@ func readFleets(ctx context.Context, home string) (fleetSnapshot, error) {
 // fleet window (bin/fleet_direct_sessions.py) — marked kind "direct" and
 // carrying neither a worker_id nor an identity, so nothing on the hub can
 // address one. They are reported next to the fleet's windows and counted as
-// none of them: the heartbeat's session count, a node's cap, a member's limit
-// and placement all read Count. Anything else in the list is dropped — a row
-// with an address may only come in as a window, which is counted.
+// none of them: the heartbeat's session count, a node's cap and placement all
+// read Count (what the hub counts off the rows themselves — a machine's
+// sessions, a person's working limit — leaves the marker out there). Anything
+// else in the list is dropped — a row with an address may only come in as a
+// window, which is counted.
 func directRows(raw []json.RawMessage) []json.RawMessage {
 	out := []json.RawMessage{}
 	for _, r := range raw {

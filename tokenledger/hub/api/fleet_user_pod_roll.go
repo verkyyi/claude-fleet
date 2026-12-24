@@ -251,6 +251,11 @@ type podWorker struct {
 	// AgentExited: the agent's own last 7501 word is exited / error
 	// (bin/fleet_hub_common.py agent_status_cell) — no agent runs there.
 	AgentExited bool `json:"agent_exited"`
+	// Kind: "direct" marks a session the login runs at its own shell, outside
+	// any fleet window (directSessionKind). One with a turn running is work
+	// on the pod like any other (podBusy); it is no fleet session of the
+	// person's (workingByPerson).
+	Kind string `json:"kind"`
 }
 
 // podBusy: only LIVE work holds a roll (BREAK-IT pod-roll-held-by-resumable,

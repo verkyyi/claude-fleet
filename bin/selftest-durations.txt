@@ -269,7 +269,7 @@
 6.7 fleet-deps-link-selftest.sh
 1.2 fleet-deps-share-selftest.sh
 1.0 fleet-dev-mode-selftest.sh
-9.0 fleet-direct-sessions-selftest.sh
+13.0 fleet-direct-sessions-selftest.sh
 48.2 fleet-diskguard-fast-selftest.sh
 5.0 fleet-diskguard-selftest.sh
 0.9 fleet-dispatch-selftest.sh

@@ -10041,6 +10041,10 @@ drill_direct_session_unlisted() {
   grep -q 'or under(pid, panes, table)' "$BIN/fleet_direct_sessions.py" \
     && grep -q 'not pid or panes is None or table is None' "$BIN/fleet_direct_sessions.py" \
     || { WHY="fleet_direct_sessions.py no longer drops an interactive session under a fleet pane, or lists one when the panes / the process table could not be read: a fleet window is listed twice"; return 1; }
+  # off unless the login said 1: a hub older than these rows counts each as a session
+  grep -q 'conf_val("FLEET_DIRECT_SESSIONS", conf) or "0").strip() == "1"' "$BIN/fleet_direct_sessions.py" \
+    && grep -q '^#FLEET_DIRECT_SESSIONS=0$' "$ROOT/conf/fleet.conf.reference" \
+    || { WHY="a login's direct sessions are no longer off until it turns them on (FLEET_DIRECT_SESSIONS=1): every node reports rows a hub or a client older than them has never seen"; return 1; }
   grep -q 'json.Marshal(append(st.Workers, directRows(st.Direct)...))' "$ROOT/tokenledger/agent/node.go" \
     && grep -q 'fl.State, fl.Count = st.State, len(st.Workers)' "$ROOT/tokenledger/agent/node.go" \
     || { WHY="the node agent no longer carries direct rows beside the windows while counting the windows alone: a direct session is a session of the machine's cap, limit and placement — or is not reported"; return 1; }
@@ -10048,7 +10052,7 @@ drill_direct_session_unlisted() {
     WHY="direct sessions: $(grep '^FAIL' "$WORK/direct-sessions.log" | head -4 | tr '\n' ' ')"; return 1;
   }
   SECS=$(since "$t0")
-  WHAT='托管登录 shell 里的后台会话 / 终端会话进了 fleet ls 的「直连会话」一组：只在心跳的读上带、fleet 窗口按进程祖先剔掉（问不到就一行不列）、行不带 worker_id 且不计入会话数、claude 答不出或不答都不误事、codex 靠 runner 的小记录、fleet open 经 pool runner attach / resume、开在终端里的不接管、shell 里有 fleet'
+  WHAT='托管登录 shell 里的后台会话 / 终端会话进了 fleet ls 的「直连会话」一组：只在心跳的读上带、fleet 窗口按进程祖先剔掉（问不到就一行不列）、行不带 worker_id 且不计入会话数、claude 答不出或不答都不误事、codex 靠 runner 的小记录、fleet open 经 pool runner attach / resume、开在终端里的不接管、shell 里有 fleet；默认关——没开的登录不读不问不报，fleet open 到它那里说明怎么开，别的机器报来的照样列'
 }
 
 # ---- the PR gate picks this file's parts by drill (--by-drill) ---------------------

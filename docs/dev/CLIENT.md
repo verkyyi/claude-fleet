@@ -704,6 +704,47 @@ ssh'd there and looked through `claude agents` yourself. They are **direct
 sessions** now (`bin/fleet_direct_sessions.py`), listed and enterable, and
 nothing else: no fleet verb acts on one.
 
+**Off until a login turns it on.** `FLEET_DIRECT_SESSIONS` is `0` by default:
+a login that never said otherwise reads no session of its own, never runs
+`claude agents`, leaves no `codex` record and reports no row. Turn it on per
+login, on the machine it is a login of:
+
+```sh
+bash ~/.claude/fleet/bin/fleet-conf.sh set-line FLEET_DIRECT_SESSIONS FLEET_DIRECT_SESSIONS=1
+bash ~/.claude/fleet/bin/fleet-conf.sh drop-line FLEET_DIRECT_SESSIONS    # off again
+```
+
+(the environment wins over `fleet.conf`; the node reads the line on its
+heartbeat's read — nothing is restarted). The switch is that login's side only: whatever it
+says here, `fleet ls` lists the direct sessions **other** machines report,
+`fleet open` goes into one on a machine that has it on, and the `fleet`
+function at the shell is there. `fleet open` of a session on a machine whose
+login has it off is refused there in one line that says how to turn it on
+(`fleet-direct-attach.sh`, rc 6).
+
+It is off by default because of what is **older than these rows**:
+
+- **A hub older than them** relays the row (it relays any worker row) and
+  cannot address it, but it counts it: one more in the machine's session number
+  of `fleet_sessions` and in the admin overview's totals; a session with no id
+  among the owner's, which a repo-authority change lists as a `legacy
+  execution` blocker; and, while it has a turn running, one of the person's
+  working sessions (their limit — a start can be queued behind it) and one whose
+  usage the hub expects to hear (`usage silent`). Roll the hub first, then turn
+  logins on.
+- **A node agent older than them** drops the `direct` list: nothing is reported.
+- **A client older than them** never sees one: its session cache keeps only rows
+  with a `worker_id` (`fleet-hub-sessions.sh`), and `fleet ls`, the sidebar and
+  ⌘P read that cache or the hub's board, which has no row without an id. Nothing
+  is mis-drawn and nothing fails; the group 「直连会话」 is simply not there.
+
+Known, on a hub that has them: the admin pages that list a machine's raw rows
+(Machine detail, Usage › Sessions) show a direct row as one more session, under
+its name; the MCP tool `fleet_sessions` returns it with no `worker_id`
+(`sessions_list` / `session_get` do not carry it); and a live re-read of a
+fleet (`fleet_status`, `fleet_list` with refresh) stores the windows alone, so
+the row is gone from the hub's answer until the node's next heartbeat.
+
 **`fleet` at the shell.** `shell/fleet-pool.zsh` (the `# >>> fleet-pool` block
 of a managed login's `~/.zshrc`) defines `fleet` beside `claude` and `codex`: a
 function that runs this install's `bin/fleet`. It steps aside whenever something
@@ -740,8 +781,10 @@ carried (the rest is its own history: `claude agents --all`); 50 rows at most.
 
 **The row.** It rides the inventory in a list of its own (`direct`, beside
 `workers`); the node agent adds it to the rows it reports **without counting
-it** — the heartbeat's session count, a node's cap, a member's limit and
-placement read the count — and an agent older than this drops the list.
+it** — the heartbeat's session count, a node's cap and placement read the
+count; what the hub counts off the rows themselves (a machine's sessions, a
+person's working limit, the sessions whose usage it expects) leaves the marker
+out — and an agent older than this drops the list.
 
 ```json
 {"kind": "direct", "name": "nightly build", "state": "working", "agent": "claude",
@@ -794,18 +837,18 @@ not wake one. Every other verb (`close`, `rename`, `reap`, `answer`, `archive`,
 `continue`) refuses a `direct:` key before any write — stopping or renaming one
 is Claude Code's own (`claude stop <id>`).
 
-`FLEET_DIRECT_SESSIONS=0` (the environment, else `fleet.conf`) switches the
-listing off for a login: no row, nothing asked. Check a node:
+Check a node (with the switch on for the login):
 
 ```sh
 python3 ~/.claude/fleet/bin/fleet_direct_sessions.py list --fresh   # this login's rows
 bash ~/.claude/fleet/bin/fleet-direct-attach.sh <id> --print        # the command `fleet open` would run
 ```
 
-The suite runs with it off (`bin/run-selftests.sh` exports
-`FLEET_DIRECT_SESSIONS=0`): the reader asks the host's own `claude`, and a
-developer's sessions would sit beside every test's fixtures.
-`bin/fleet-direct-sessions-selftest.sh` turns it back on against a stand-in.
+The suite runs with it off whatever it inherited (`bin/run-selftests.sh`
+exports `FLEET_DIRECT_SESSIONS=0`): the reader asks the host's own `claude`,
+and a login that turned it on exports the key to its sessions — a worker
+running the suite there would list that person's sessions beside every test's
+fixtures. `bin/fleet-direct-sessions-selftest.sh` turns it on against a stand-in.
 
 BREAK-IT `direct-session-unlisted`; `bin/fleet-direct-sessions-selftest.sh`.
 

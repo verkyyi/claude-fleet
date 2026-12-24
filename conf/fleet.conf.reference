@@ -301,19 +301,24 @@ FLEET_PROTECTED_RE="^(master|main|develop|test)$"
 #FLEET_POOL_LAUNCH=0
 # Direct sessions on the session list. What a person runs at a managed login's own
 # shell, outside any fleet window — Claude Code's background sessions (`claude
-# --bg`, the agent view), a `claude` or `codex` open in a terminal — is on `fleet
-# ls` of every machine, in a group of its own (「直连会话」), and `fleet open <key>`
-# goes into a background one on the machine that holds it. The node reads them on
-# its heartbeat: `claude agents --json --all`, at most once in 45 s and never
-# longer than 2 s, plus the record bin/fleet-pool-run.sh leaves while a pooled
-# `codex` runs; the fleet's own windows are left out by process ancestry. They
-# are listed only: the hub cannot address one, and none counts as a session of
-# the machine (a background session with a turn running does keep a person's pod
-# awake and holds its roll). 0 = this login lists none and asks nothing. Read
+# --bg`, the agent view), a `claude` or `codex` open in a terminal — can be on
+# `fleet ls` of every machine, in a group of its own (「直连会话」), with `fleet
+# open <key>` going into a background one on the machine that holds it. 1 = this
+# login reads and reports its own: on its heartbeat, `claude agents --json --all`
+# (at most once in 45 s, never longer than 2 s) plus the record
+# bin/fleet-pool-run.sh leaves while a pooled `codex` runs; the fleet's own
+# windows are left out by process ancestry. They are listed only: the hub cannot
+# address one, and none counts as a session of the machine (a background session
+# with a turn running does keep a person's pod awake and holds its roll).
+# 0 (the default) = this login reads none, asks nothing, reports nothing, and
+# `fleet open` of one of its own is refused there; what OTHER machines report is
+# still listed here. Turn it on only against a hub that knows these rows: an
+# older one counts each as a session of the machine. Per login:
+# `fleet-conf.sh set-line FLEET_DIRECT_SESSIONS FLEET_DIRECT_SESSIONS=1`. Read
 # from the environment, else from this file's last line for the key (the node
 # agent sources no shell). docs/dev/CLIENT.md «直连会话». GLOBAL.
 # @label=Direct sessions on the session list @group=accounts @tier=advanced @scope=global @edit=bool
-#FLEET_DIRECT_SESSIONS=1
+#FLEET_DIRECT_SESSIONS=0
 
 # --- Orphan-process reap for KEPT worktrees (issue #469) ------------------------
 # ON by default, GLOBALLY. #151 already reaps a worktree's detached processes when

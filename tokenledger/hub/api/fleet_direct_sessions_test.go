@@ -118,14 +118,43 @@ func TestAdminOverviewLeavesDirectSessionsOut(t *testing.T) {
 	}
 }
 
-// What a direct row's state says to the pod roll and the working limit: one
-// with a turn running is live work, an idle, ended or unreadable one is not.
+// What a direct row's state says to the pod roll and sleep: one with a turn
+// running is live work on the pod, an idle, ended or unreadable one is not.
 func TestDirectSessionStateHoldsARollOnlyWhileWorking(t *testing.T) {
 	for state, want := range map[string]bool{"working": true, "idle": false, "done": false, "exited": false, "unknown": false} {
 		var w podWorker
 		json.Unmarshal([]byte(`{"kind":"direct","state":"`+state+`","direct":{"type":"background","id":"a1"}}`), &w)
-		if podBusy(w) != want || workerWorking(w) != want {
-			t.Errorf("state %s: busy=%v working=%v, want %v", state, podBusy(w), workerWorking(w), want)
+		if podBusy(w) != want {
+			t.Errorf("state %s: busy=%v, want %v", state, podBusy(w), want)
 		}
+	}
+}
+
+// A direct session is not one of a person's fleet sessions: one with a turn
+// running is not counted against their working limit (a start of theirs is not
+// queued behind it), and is not a session whose usage the hub expects to hear
+// (run on the person's own subscription it would read as «usage silent»).
+func TestDirectSessionIsNoFleetSessionOfThePersons(t *testing.T) {
+	h := newFleetHarness(t)
+	st := h.srv.Store
+	now := time.Now()
+	p, err := st.AdoptPrincipal("p:60730000-1111-4222-8333-444444444444", "ds", "ds", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RecordLoginAccount(p, "mac-d", "ds", "ep_ds_d", "test", now); err != nil {
+		t.Fatal(err)
+	}
+	const fid = "60730000-0000-4000-8000-00000000000d"
+	workers := `[{"key":"scratch-1","state":"working","agent":"claude","worker_id":"` + fid + `/w1"},` + directRow + `]`
+	if _, err := st.RecordFleetSnapshot("ep_ds_d", "mac-d", "ds", "mach-mac-d", []store.FleetReport{{FleetID: fid,
+		Name: "fleet", Repo: "o/r", Checkout: "/c", WorkerCount: 1, WorkersJSON: workers}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if c, ok := h.srv.workingByPerson(now); !ok || c[p.ID] != 1 {
+		t.Fatalf("working = %v %v; want 1: the window, not the direct session beside it", c, ok)
+	}
+	if got := workingAgents(store.FleetRow{Agent: "claude", WorkersJSON: workers}); got["claude"] != 1 || len(got) != 1 {
+		t.Fatalf("working agents = %v; want the window's claude alone", got)
 	}
 }

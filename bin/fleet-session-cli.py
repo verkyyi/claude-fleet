@@ -52,7 +52,9 @@
 at its own shell, outside any fleet window — Claude Code's background sessions, a
 `claude` or `codex` open in someone's terminal. `fleet ls` prints them in a group
 of their own under the sessions (名称 · 机器 · Agent · 类型 · 状态 · 目录 · key), every
-machine's as the hub relays them and this machine's read here; `--json` carries
+machine's as the hub relays them and this machine's read here (a login's own are
+read and reported only where it turned them on — FLEET_DIRECT_SESSIONS=1, off by
+default; the other machines' are listed either way); `--json` carries
 them after the sessions, each marked `kind: "direct"` with a `direct` object
 (type · id · state · cwd · session_id · pid · tty) and its `login`. They are no
 fleet window and the hub cannot address one: `show` and `open` take one — by its
@@ -733,7 +735,9 @@ def direct_rows():
     """Every machine's direct sessions as the hub relays them (direct_rows.json,
     written beside the hub's session cache by fleet-hub-sessions.sh), with THIS
     machine's own read here in their place — fresher, and there with no hub at
-    all. [] when they are switched off here (FLEET_DIRECT_SESSIONS=0)."""
+    all. This login's own are read only where it turned them on
+    (FLEET_DIRECT_SESSIONS=1, off by default): off, there is none of its own —
+    not the hub's last word of them either — and the other machines' stand."""
     ds = direct_lib()
     seam = os.environ.get("FLEET_SESSION_CLI_DIRECT")
     if ds is None or (seam is None and os.environ.get("FLEET_SESSION_CLI_ROWS")):
@@ -752,9 +756,7 @@ def direct_rows():
     if seam is not None:
         return far
     try:
-        if not ds.enabled():
-            return []
-        mine = ds.local_rows(me_label() or host_label(), my_login(), ds.fleet_sockets(ds.conf_dir()))
+        mine = ds.local_rows(me_label() or host_label(), my_login(), ds.fleet_sockets(ds.conf_dir())) if ds.enabled() else []
     except Exception:  # noqa: BLE001
         return far
     return mine + [r for r in far if not direct_here(r)]

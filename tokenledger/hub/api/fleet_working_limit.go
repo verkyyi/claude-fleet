@@ -210,7 +210,9 @@ func (s *Server) workingByPerson(now time.Time) (map[string]int, bool) {
 		var ws []podWorker
 		_ = json.Unmarshal([]byte(f.WorkersJSON), &ws)
 		for _, w := range ws {
-			if workerWorking(w) {
+			// a direct session is not one of the person's fleet sessions: a
+			// start of theirs is never queued behind what they run at a shell
+			if w.Kind != directSessionKind && workerWorking(w) {
 				out[pid]++
 			}
 		}
