@@ -728,9 +728,9 @@ func (r *run) logins(ctx context.Context) {
 	r.must("token.import", err == nil && got != nil && !dup, "%+v %v", got, err)
 	// the paste states no end: the core records a year from the paste, so
 	// the row is one a node can be leased (a node files none without an end)
-	r.must("token.import", got != nil && got.SecretExpiresAt != nil &&
-		got.SecretExpiresAt.Equal(r.f.Now().Add(365*24*time.Hour).Truncate(time.Second)),
-		"a pasted setup-token is kept with no end a year out: %+v", got)
+	year := r.f.Now().Add(365 * 24 * time.Hour).Truncate(time.Second)
+	r.must("token.import", got != nil && got.SecretExpiresAt != nil && got.SecretExpiresAt.Equal(year),
+		"a pasted setup-token is kept with no end a year out (%s)", year)
 	got, dup, err = c.ImportToken(ctx, pool, credgate.Claude, "st1", "sk-ant-oat01-good", false)
 	r.rec("token.import-same", got, dup, e(err))
 	r.must("token.import-same", err == nil && dup, "%+v %v %v", got, dup, err)

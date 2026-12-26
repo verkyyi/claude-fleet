@@ -121,7 +121,9 @@ func PausedPoolAccounts(policies map[string]string) []string {
 // NodeCredential is one leased credential in a machine's answer (the wire of
 // POST /v1/node/credentials). Pool marks a shared-pool account (not the
 // person's own); Kind says what was issued — a setup_token is handed down as
-// is and runs out at ExpiresAt for good.
+// is and runs out at ExpiresAt for good. A leased Claude credential always
+// states ExpiresAt (a node files none without it): a setup token stored with
+// no end states the lease's own (setupLeaseEnd).
 type NodeCredential struct {
 	Provider string `json:"provider"`
 	Account  string `json:"account"`
@@ -323,6 +325,9 @@ func (e embedded) LeaseForMachine(ctx context.Context, cl Claims, rejected []Ups
 		} else {
 			a := acc
 			nc.Access, nc.ExpiresAt = &a, acc.ExpiresAt
+			if nc.ExpiresAt == nil && c.Provider == Claude && c.Kind == KindSetupToken {
+				nc.ExpiresAt = e.setupLeaseEnd()
+			}
 			audit.Action, audit.ExpiresAt = CredIssue, acc.ExpiresAt
 		}
 		if err := e.d.Store.AddCredAudit(audit); err != nil {
@@ -331,6 +336,33 @@ func (e embedded) LeaseForMachine(ctx context.Context, cl Claims, rejected []Ups
 		out.Credentials = append(out.Credentials, nc)
 	}
 	return out, nil
+}
+
+// setupLeaseEnd is the end a machine's lease states for a Claude setup token
+// stored with no expires_at (an operator's put that states none; a token
+// connected before ConnectedSetupToken). The hub does not know when such a
+// token ends, and a node files a Claude credential only with an end (the
+// agent's writeClaudeCred, the machine's pool sync) — a lease without one
+// left the account off every direct-route machine. So the lease states the
+// latest the token can end: one SetupTokenLife from this lease, moved on by
+// every lease. It is a term of the lease, not a fact about the token:
+//
+//   - nothing a node reads calls a token the hub still leases expired or
+//     expiring, and the node's next lease stays on its own clock (the end is
+//     never inside the agent's renew lead);
+//   - the row, the audit and the pool manifest keep saying what the hub
+//     knows — no end — so no reminder starts from a guess;
+//   - a token that dies sooner is refused upstream and marked
+//     reauth_required like any setup token, and this lease then answers the
+//     row with that state and no access: the vault never reads this end.
+//
+// Not derived from the row's times: created_at survives a replaced secret
+// (PutCredential keeps it) and updated_at moves with every plan, source or
+// reauth write, so neither is when THIS token was stored — an end computed
+// from them could land before the real one.
+func (e embedded) setupLeaseEnd() *time.Time {
+	end := e.loginNow().Add(SetupTokenLife).UTC().Truncate(time.Second)
+	return &end
 }
 
 // CentralOnlyOut drops the rows no machine may lease: DeepSeek API keys

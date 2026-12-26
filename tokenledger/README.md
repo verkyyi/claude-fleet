@@ -1592,6 +1592,26 @@ a `cred_setup_token` finding on the hub page from **30 days** before the date
 again — there is nothing the hub can renew. `expires_at` is the operator's
 word: the token endpoint does not say.
 
+**No `expires_at`.** A `put` may leave it out, and the pool page's «connect by
+token» (`POST /v1/admin/subscriptions/token`) has no field for it. The connect
+records one itself — the moment of the paste + 365 days
+(`credvault.ConnectedSetupToken`): the token was minted before the paste, so
+that is the latest it can end, and the row is leased, reminded about and
+ended like one whose date was stated. A row that has none — a `put` without
+it, or a token connected before the hub recorded one — stays «unknown» on the
+hub: no finding, no 「到期」, and `GET /v1/node/pool` lists it with no
+`expires_at`. It is leased to machines all the same. A node files a Claude
+credential only with an end, so `POST /v1/node/credentials` states the
+lease's own for such a row: 365 days from the lease, moved on by every lease
+(`credgate` `setupLeaseEnd`) — nothing on a node reads it as expired or
+expiring, and the node's next lease stays on its own clock. That end ends
+nothing: with or without a stated date, a setup token is over when the
+provider refuses it (`reauth_required`), and the lease then answers the row
+with that state and no token. Before this, a lease with no `expires_at` was
+refused by the node agent (`lease carried no access token or expiry`) and
+skipped by the pool sync, so a direct-route machine held only part of the
+pool (BREAK-IT `cred-pool-lease-no-expiry`).
+
 **Pool accounts.** `"principal_id":"pool"` stores a credential that belongs to
 the machines' shared pool (docs/SHARED-MACHINE.md 2b), not to a person. Every
 node whose login IS some active principal gets the pool rows in its lease

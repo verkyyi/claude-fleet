@@ -2475,9 +2475,14 @@ def machine_pooldup(a):
 # tenant's own lease (the hub's gates stay its gates) and filed by the proxy's
 # `store`; a pool key the hub no longer lists goes (`pool-drop`) — never a
 # login's own lease, which shares the directory but no manifest names; one within
-# POOL_WARN_DAYS of its end is a WARN. The outcome lands in POOL_SYNC (no
-# secret: anyone reads it — `machine status`). No shared proxy, no hub ⇒ nothing
-# asked, nothing written.
+# POOL_WARN_DAYS of its end is a WARN — the end the MANIFEST states: a setup token
+# the hub stored with none is listed with none and warned about by nobody (its
+# lease states the lease's own end, a year out, which is what the pool file
+# carries). A listed token that could not be pulled is a note that says what
+# happened: no login's lease named it, the lease named it and handed nothing, or —
+# from a hub older than that rule — the lease stated no expiry. The outcome lands
+# in POOL_SYNC (no secret: anyone reads it — `machine status`). No shared proxy,
+# no hub ⇒ nothing asked, nothing written.
 POOL_SYNC = os.path.join(ROOT_BASE, ".pool-sync.json")
 POOL_WARN_DAYS = int(E("FLEET_POOL_WARN_DAYS", "30"))
 SAFE_LABEL = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$")     # the agent's safeLabel
@@ -2543,6 +2548,11 @@ def pool_iso_epoch(v):
     return t
 
 
+def pool_word(v):
+    """The hub's reason for a row it leased nothing for, as one short line of a note."""
+    return " ".join(str(v or "no reason given").split())[:120]
+
+
 def machine_pool_sync(a):
     rec = shared_rec()
     if not rec:
@@ -2581,6 +2591,7 @@ def machine_pool_sync(a):
     local = pool_local()
     added, dropped, notes = [], [], []
     missing = set(want) - set(local)
+    why = {}    # account -> why a lease that named it filed nothing here
     for login, url, tok in [t for t in toks if t[0]] if missing else []:
         try:
             lease = pool_hub(url, tok, "POST", "/v1/node/credentials")
@@ -2590,10 +2601,23 @@ def machine_pool_sync(a):
         for c in lease.get("credentials") or []:
             acc = c.get("access") or {}
             tk = acc.get("access_token") or ""
-            if not (c.get("pool") and c.get("provider") == "claude" and tk and pool_key(tk) in want):
+            if not (c.get("pool") and c.get("provider") == "claude"):
+                continue
+            if not tk:
+                # named, nothing handed over (needs a new login, expired): the hub's words
+                why.setdefault(c.get("account") or "", "the hub leased nothing: %s" % pool_word(c.get("error") or c.get("state")))
+                continue
+            if pool_key(tk) not in want:
                 continue
             exp = pool_iso_epoch(c.get("expires_at") or "")
-            if exp is None or not SAFE_LABEL.match(c.get("account") or ""):
+            if exp is None:
+                # a setup token the hub stored with no end, leased by a hub that states
+                # none: a Claude credential file states one, so there is nothing to file
+                why[c.get("account") or ""] = ("the hub leased it with no expiry — a Claude credential is filed "
+                                               "only with one; the hub needs the release that states it")
+                continue
+            if not SAFE_LABEL.match(c.get("account") or ""):
+                why[c.get("account") or ""] = "its account name is not a safe label"
                 continue
             o = {"accessToken": tk, "refreshToken": None, "expiresAt": int(exp * 1000),
                  "scopes": acc.get("scopes") or ["user:inference"]}
@@ -2613,8 +2637,10 @@ def machine_pool_sync(a):
                     missing.discard(pool_key(tk))
             else:
                 notes.append("%s: store %s — %s" % (login, c["account"], res.get("err") or "proxy down"))
-    for k in missing:
-        notes.append("%s not pulled (no login here leases it)" % want[k].get("account"))
+                why[c["account"]] = "the proxy did not store it"
+    for k in sorted(missing, key=lambda k: want[k].get("account") or ""):
+        # what happened to it — «no login here leases it» only when no lease named it
+        notes.append("%s not pulled (%s)" % (want[k].get("account"), why.get(want[k].get("account")) or "no login here leases it"))
     # Only a POOL token goes: the pool also files every login's own lease (#2311),
     # which no manifest lists. A key is the hub's pool when a manifest named it
     # (remembered in `known`), or when a login's index files it under an account

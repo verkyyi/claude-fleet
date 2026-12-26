@@ -226,6 +226,7 @@ const (
 	DeepSeek = credvault.DeepSeek
 
 	KindSetupToken = credvault.KindSetupToken
+	SetupTokenLife = credvault.SetupTokenLife
 	KindAPIKey     = credvault.KindAPIKey
 	KindBedrock    = credvault.KindBedrock
 
@@ -252,3 +253,9 @@ var (
 func ValidProvider(p string) bool           { return credvault.ValidProvider(p) }
 func JWTExpiry(tok string) *time.Time       { return credvault.JWTExpiry(tok) }
 func AccessFingerprint(token string) string { return credvault.AccessFingerprint(token) }
+
+// ConnectedSetupToken is the secret a pasted Claude setup-token is kept as
+// when the paste states no end: one SetupTokenLife from now.
+func ConnectedSetupToken(token string, now time.Time) Secret {
+	return credvault.ConnectedSetupToken(token, now)
+}
