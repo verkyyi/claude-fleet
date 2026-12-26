@@ -398,7 +398,9 @@ func (e embedded) LoginFinish(ctx context.Context, kind, principal, flow, paste 
 // process's network — a Claude setup-token by a probe of the messages
 // endpoint, a Codex refresh token by a refresh — and keeps it under owner
 // as ImportBrowser does. A refused token is CodeTokenInvalid and nothing is
-// kept; one that could not be checked is CodeTokenUnchecked.
+// kept; one that could not be checked is CodeTokenUnchecked. A Claude
+// setup-token is kept with expires_at one SetupTokenLife from now
+// (ConnectedSetupToken): the paste states none.
 func (e embedded) ImportToken(ctx context.Context, owner, provider, account, token string, again bool) (*Credential, bool, error) {
 	if e.v == nil {
 		return nil, false, offVault()
@@ -441,7 +443,9 @@ func (e embedded) checkToken(ctx context.Context, provider, token string) (Secre
 		}
 		return sec, acc, nil
 	}
-	sec := Secret{SetupToken: token}
+	// No end is pasted with a setup token: the row records the latest it can
+	// be, so it is leased and reminded about like one whose end was stated.
+	sec := ConnectedSetupToken(token, e.loginNow())
 	if sec.Validate(provider) != nil {
 		return sec, Access{}, invalid
 	}

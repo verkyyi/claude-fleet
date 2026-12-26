@@ -218,3 +218,82 @@ func TestEmbedLeaseProvidersOnly(t *testing.T) {
 		t.Fatalf("LeaseProvidersOnly(nil) kept %d of 2", n)
 	}
 }
+
+// A Claude setup token stored with no expires_at reaches a machine all the
+// same. A node files a Claude credential only with an end (the agent's
+// writeClaudeCred, the machine's pool sync), so a lease that stated none left
+// the account off every direct-route machine. The lease states one — a year
+// from the lease, the longest a setup token lives — while the row and the
+// vault keep saying the hub knows none, a stated end is handed down as
+// stated, and a token the upstream refused is still not leased.
+func TestLeaseForMachineSetupTokenWithNoStatedEnd(t *testing.T) {
+	f := newFixture(t)
+	const year = 365 * 24 * time.Hour
+	const unstated = "sk-ant-oat01-test-unstated"
+	stated := time.Now().Add(200 * 24 * time.Hour).UTC().Truncate(time.Second)
+	if err := f.core.Put(PoolPrincipal, Claude, "stated", Secret{SetupToken: "sk-ant-oat01-test-stated", ExpiresAt: &stated}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.core.Put(PoolPrincipal, Claude, "unstated", Secret{SetupToken: unstated}); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, alice, Claude, "own")
+	before, err := f.st.Credential(PoolPrincipal, Claude, "unstated")
+	if err != nil || before == nil || before.Kind != KindSetupToken || before.SecretExpiresAt != nil {
+		t.Fatalf("the row as stored: %+v %v", before, err)
+	}
+	cl := Claims{Sub: alice, Machine: "mac", Endpoint: epA, OSUser: "alice", Trust: Trusted, Separated: true}
+	ctx := context.Background()
+	leased := func() map[string]NodeCredential {
+		t.Helper()
+		got, err := f.core.LeaseForMachine(ctx, cl, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		by := map[string]NodeCredential{}
+		for _, c := range got.Credentials {
+			by[c.Account] = c
+		}
+		return by
+	}
+
+	t0 := time.Now()
+	by := leased()
+	t1 := time.Now()
+	un := by["unstated"]
+	if un.Access == nil || un.Access.AccessToken != unstated || un.Error != "" || !un.Pool || un.Kind != KindSetupToken {
+		t.Fatalf("the setup token with no stated end was not leased: error=%q pool=%v kind=%q", un.Error, un.Pool, un.Kind)
+	}
+	if un.ExpiresAt == nil {
+		t.Fatal("leased with no expires_at: a node files no Claude credential without one, so the account never reaches a direct-route machine")
+	}
+	if lo, hi := t0.Add(year-2*time.Second), t1.Add(year+time.Second); un.ExpiresAt.Before(lo) || un.ExpiresAt.After(hi) {
+		t.Fatalf("the lease's end = %s, want a year from the lease (%s … %s)", un.ExpiresAt, lo, hi)
+	}
+	if st := by["stated"]; st.Access == nil || st.ExpiresAt == nil || !st.ExpiresAt.Equal(stated) {
+		t.Fatalf("a stated end must be handed down as stated: %v, want %s", st.ExpiresAt, stated)
+	}
+	if own := by["own"]; own.Access == nil || own.ExpiresAt == nil || own.ExpiresAt.After(t1.Add(2*time.Hour)) {
+		t.Fatalf("a refreshed account keeps its access token's end: %v", own.ExpiresAt)
+	}
+
+	// The hub still knows no end: nothing was written to the row, and the
+	// vault's own lease (the central route, the pool manifest) states none.
+	after, err := f.st.Credential(PoolPrincipal, Claude, "unstated")
+	if err != nil || after.SecretExpiresAt != nil || after.Version != before.Version || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("the lease changed the row: %+v %v", after, err)
+	}
+	if acc, err := f.core.Lease(ctx, PoolPrincipal, Claude, "unstated"); err != nil || acc.ExpiresAt != nil {
+		t.Fatalf("the vault's lease states an end the hub does not know: %v %v", acc.ExpiresAt, err)
+	}
+
+	// The end the lease states is never what ends the token: the upstream's
+	// refusal is, and then the row is answered reauth_required with no access.
+	if dropped, err := f.core.RejectUpstream(PoolPrincipal, Claude, "unstated", AccessFingerprint(unstated), "invalid_token", "t"); err != nil || !dropped {
+		t.Fatalf("reject: %v %v", dropped, err)
+	}
+	un = leased()["unstated"]
+	if un.Access != nil || un.ExpiresAt != nil || un.State != CredStateReauth || un.Error == "" {
+		t.Fatalf("a refused setup token was leased again: state=%q error=%q end=%v", un.State, un.Error, un.ExpiresAt)
+	}
+}

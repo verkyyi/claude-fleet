@@ -1682,7 +1682,10 @@ live only in the hub's vault (claude-fleet#1415); a machine leases the
 short-lived half from `POST /v1/node/credentials` and never holds anything that
 can mint more. The hub is the one refresher per account, serialised per
 account, and saves the rotated refresh token before any node receives the
-result.
+result. Every leased Claude credential states `expires_at` — a node files none
+without it: an access token's own, a setup token's stated end, and for a setup
+token stored with none the lease's own, a year from the lease (`tokenledger/README.md`
+«Setup tokens and the shared pool», BREAK-IT `cred-pool-lease-no-expiry`).
 
 **The refresh itself runs through a node when the hub's own network is refused
 (claude-fleet#1490).** The production hub is in Shenzhen; the OpenAI token

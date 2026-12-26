@@ -199,6 +199,7 @@
 0.2 cred-pool-delete-stale-proxy
 1.1 cred-pool-dup
 1.0 cred-pool-follows-hub
+1.0 cred-pool-lease-no-expiry
 0.6 cred-pool-run-central
 0.7 cred-pool-ssh-command
 0.8 cred-pool-ssh-zshenv

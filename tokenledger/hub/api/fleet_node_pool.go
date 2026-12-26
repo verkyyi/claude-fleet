@@ -17,7 +17,10 @@ import (
 // that the node lacks is pulled (through a login's own lease), one the node
 // holds that the hub no longer lists is deleted, one within 30 days of its
 // end is warned about. Metadata only: the fingerprint is the node's own pool
-// key, sha256("claude\0" + token)[:32], never the token.
+// key, sha256("claude\0" + token)[:32], never the token. expires_at is the
+// row's stated end and nothing else: a token stored with none lists none —
+// the lease that delivers it states the lease's own end (credgate's
+// setupLeaseEnd), which is no reason to warn anybody.
 
 // NodePoolPath is the route.
 const NodePoolPath = "/v1/node/pool"

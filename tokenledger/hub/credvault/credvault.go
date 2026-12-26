@@ -60,7 +60,11 @@ func ValidProvider(p string) bool { return p == Claude || p == Codex || p == Git
 //	        down as is and several machines may hold one without logging
 //	        each other out. The expiry is the operator's to state; the hub
 //	        reminds them 30 days before it (findings) and refuses to lease
-//	        one that has passed.
+//	        one that has passed. A row stored with none keeps saying so —
+//	        the hub cannot ask a token when it ends — and is leased all the
+//	        same (a machine's lease states SetupTokenLife from the lease:
+//	        credgate's LeaseForMachine); «connect by token» records one
+//	        itself (ConnectedSetupToken).
 //	codex:  refresh_token, account_id (+ id_token, kept current by refreshes)
 //	github: token, user — phase one hands the person's existing token down as
 //	        is (it has no refresh); R1 replaces it with a short-lived one.
@@ -155,9 +159,28 @@ func (s Secret) Kind(provider string) string {
 	return KindRefreshToken
 }
 
+// SetupTokenLife is how long a `claude setup-token` token lives, counted from
+// the day it is minted: one year. The hub never sees the mint — a token is
+// minted before it is stored, and before every lease of it — so a year from
+// any moment the hub holds the token is on or after its real end, never
+// before it.
+const SetupTokenLife = 365 * 24 * time.Hour
+
+// ConnectedSetupToken is the secret a pasted `claude setup-token` token is
+// kept as when the paste states no end (the pool page's «connect by token»):
+// expires_at is one SetupTokenLife after now, the latest the token can end.
+// The row then has what every reader of a setup token expects — the lease,
+// the pool manifest, the 30-day reminder — and a token minted some time
+// before the paste ends sooner, at the provider's refusal (RejectUpstream,
+// the quota reader: reauth_required), as any setup token may.
+func ConnectedSetupToken(token string, now time.Time) Secret {
+	end := now.Add(SetupTokenLife).UTC().Truncate(time.Second)
+	return Secret{SetupToken: token, ExpiresAt: &end}
+}
+
 // SecretExpiry is when the long-lived half itself runs out, when it has a
-// known end: a setup token's expires_at. Nil for a refresh token (it rotates)
-// and for github phase one.
+// known end: a setup token's expires_at (nil for one stored with none). Nil
+// for a refresh token (it rotates) and for github phase one.
 func (s Secret) SecretExpiry(provider string) *time.Time {
 	if s.Kind(provider) == KindSetupToken {
 		return s.ExpiresAt

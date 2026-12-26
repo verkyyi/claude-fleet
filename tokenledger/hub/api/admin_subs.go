@@ -237,7 +237,10 @@ func (s *Server) validateAdminToken(ctx context.Context, provider, token string)
 		}
 		return sec, acc, nil
 	}
-	sec := credgate.Secret{SetupToken: token}
+	// No end is pasted with a setup token: the row records the latest it can
+	// be (credgate.ConnectedSetupToken), so it is leased to machines and
+	// reminded about like one whose end was stated.
+	sec := credgate.ConnectedSetupToken(token, time.Now())
 	if sec.Validate(provider) != nil {
 		return sec, credgate.Access{}, errAdminTokenInvalid
 	}
