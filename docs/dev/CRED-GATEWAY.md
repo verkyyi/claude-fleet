@@ -388,7 +388,7 @@ P2 才真正部署和迁移，不在本文范围内。
   - 拒绝：`compute_off`、`no_principal`、`revoked`、`untrusted_node`、`not_separated`，都是 403
 - 不检查预算。机器本地代理按 §2.10 返回的预算状态自己判定。
 - **租出去的 Claude 凭据一定带 `expires_at`。** 节点只在有到期时间时才写 Claude 凭据文件（节点代理的 `writeClaudeCred`、机器的 pool-sync 都是）。订阅的是访问令牌的到期；setup-token 是这一行写明的到期（`secret.expires_at`）；**存的时候没写到期的 setup-token**（`put` 没带，或在核心自己记到期之前「用 Token 接入」的）核心并不知道它哪天失效，租约写的是租约自己的到期：从这次租约起一年（`SetupTokenLife`，setup-token 最长的寿命），每次租约顺延（`sources.go` 的 `setupLeaseEnd`）。这样：
-  - 节点上读这个时间的地方（下一次租约的时刻、`fleet account list` 的状态、账号检查）都不会把一个核心还在发的令牌看成过期或快到期，节点下一次租约仍按自己的节奏（6 小时内）来；
+  - 节点上读这个时间的地方（下一次租约的时刻、`fleet account list` 的状态、账号检查）都不会把一个核心还在发的令牌看成过期或快到期，节点下一次租约仍按自己的节奏（6 小时内）来。机器的共享池按令牌本身的键只存一次，所以池文件里留的是第一次写入那条租约的到期，不随后面的租约顺延——仍然不早于令牌的真实到期；
   - 这一行、审计、池清单 `GET /v1/node/pool` 和金库自己的 `Lease`（中心代理用的那条）仍然不带到期——核心不知道的事不写成事实，所以管理页、`cred_setup_token` 提醒、pool-sync 的 `expiring` 都不会因为这个猜出来的时间报「快到期」；
   - 令牌真失效（比这个时间早得多也一样）由上游拒绝判定：`RejectUpstream` / 额度读取把这一行标成 `reauth_required`，之后这条租约对它答 `state: reauth_required`、不带令牌。租约上的到期不参与任何判断。
   - 不用这一行的时间推（`created_at` 在同名换令牌后还是第一次的时间，`updated_at` 每次改套餐、改来源、标重新登录都会动）：哪个都不是「这枚令牌存进来的时刻」，推出来可能比真实到期早。

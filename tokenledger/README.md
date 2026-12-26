@@ -1604,7 +1604,10 @@ hub: no finding, no 「到期」, and `GET /v1/node/pool` lists it with no
 credential only with an end, so `POST /v1/node/credentials` states the
 lease's own for such a row: 365 days from the lease, moved on by every lease
 (`credgate` `setupLeaseEnd`) — nothing on a node reads it as expired or
-expiring, and the node's next lease stays on its own clock. That end ends
+expiring, and the node's next lease stays on its own clock. (A machine's
+shared pool files a token once, under the token's own key: its file keeps the
+end of the first lease that filed it, which is still on or after the token's
+real end.) That end ends
 nothing: with or without a stated date, a setup token is over when the
 provider refuses it (`reauth_required`), and the lease then answers the row
 with that state and no token. Before this, a lease with no `expires_at` was

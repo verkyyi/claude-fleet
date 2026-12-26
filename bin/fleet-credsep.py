@@ -2477,8 +2477,8 @@ def machine_pooldup(a):
 # login's own lease, which shares the directory but no manifest names; one within
 # POOL_WARN_DAYS of its end is a WARN — the end the MANIFEST states: a setup token
 # the hub stored with none is listed with none and warned about by nobody (its
-# lease states the lease's own end, a year out, which is what the pool file
-# carries). A listed token that could not be pulled is a note that says what
+# lease states the lease's own end, a year out; the pool files a token once, so
+# the file carries the end of the lease that filed it). A listed token that could not be pulled is a note that says what
 # happened: no login's lease named it, the lease named it and handed nothing, or —
 # from a hub older than that rule — the lease stated no expiry. The outcome lands
 # in POOL_SYNC (no secret: anyone reads it — `machine status`). No shared proxy,

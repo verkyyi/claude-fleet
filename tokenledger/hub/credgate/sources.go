@@ -349,7 +349,10 @@ func (e embedded) LeaseForMachine(ctx context.Context, cl Claims, rejected []Ups
 //
 //   - nothing a node reads calls a token the hub still leases expired or
 //     expiring, and the node's next lease stays on its own clock (the end is
-//     never inside the agent's renew lead);
+//     never inside the agent's renew lead). A machine's shared pool files a
+//     token once, under the token's own key, so its file keeps the end of
+//     the first lease that filed it — still on or after the token's real
+//     end, which is all a reader of that file relies on;
 //   - the row, the audit and the pool manifest keep saying what the hub
 //     knows — no end — so no reminder starts from a guess;
 //   - a token that dies sooner is refused upstream and marked
