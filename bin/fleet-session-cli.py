@@ -79,7 +79,7 @@ The rows are a fleet machine's own — `tmux-dashboard-rows.sh --rows`, every
 folded row too (fleet-quickopen.py `full_rows`): this machine's windows off
 tmux, the other machines' sessions off the hub's cache (`wid:` rows), and — a
 session with no window is on neither — this machine's own cold parks
-(fleet_park_cold.py) off the cache's local rows, as the `wid:` rows every other
+(parked, no window, no process) off the cache's local rows, as the `wid:` rows every other
 machine lists them by (FLEET_ROWS_COLD=1; BREAK-IT ls-own-cold-missing). The
 hub's list then joins each by its ID (pending_rows: code, task, archived) and
 adds the records with no session row. Every write is a hub write by
