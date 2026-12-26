@@ -2,8 +2,9 @@
 # fleet-break-it-ls-selftest.sh — the docs/dev/BREAK-IT.md rows of a `fleet ls`
 # that does not match the real session windows (task T1669): another machine's
 # row joined to the hub's list by its title instead of its key (no ID / task /
-# code), a 看台 panel window listed as a session, and an ID record whose window
-# stayed where the session started. Each drill builds the break in a sandbox
+# code), a 看台 panel window listed as a session, an ID record whose window
+# stayed where the session started, and a machine's own cold parks missing from
+# its own list. Each drill builds the break in a sandbox
 # (a fake hub cache, an isolated tmux socket, a ledger and a fake hub) and passes
 # when the one reader answers right. Runner and timing helpers are
 # bin/fleet-break-it-cred-selftest.sh's (BREAK_CRED_LIB=1);
@@ -13,6 +14,9 @@
 #   ls-panel-as-session   bin/tmux-dashboard-rows.sh (WFMT's name field · rows_snap_v)
 #   id-window-stale       bin/fleet_id.py (note_window · push_window), the hub's
 #                         `window` event (tokenledger/hub/store/fleet_ids.go)
+#   ls-own-cold-missing   bin/tmux-dashboard-rows.sh (the cache's local=1 rows,
+#                         FLEET_ROWS_COLD) · bin/fleet-quickopen.py (full_rows) ·
+#                         bin/fleet-session-cli.py (rows · resolve)
 # shellcheck disable=SC2034  # CAP / SECS / WHY / WHAT are read by the sourced runner
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
@@ -98,6 +102,35 @@ PY
   SECS=$(since "$t0")
   [ "$got" = "@3 @3" ] || { WHY="the record still names the old window (ledger · sent to the hub): [$got]"; return 1; }
   WHAT="会话换了窗口：下一次 push 记一条 window、发给 hub，记录的窗口跟着会话走"
+}
+
+drill_ls_own_cold_missing() {
+  CAP=20
+  local s="brkcold$$" g="$WORK/.claude-dash/global" conf="$WORK/lscold" gate="$WORK/lscold/session-gate" t0 tm got now
+  local u="42f8e358-7cc0-5856-a353-8983a4b4c9a1" fc="d0000000-1111-4222-8333-00000000000c" fr="d0000000-1111-4222-8333-00000000000d"
+  tm=$(command -v tmux) || { SECS=0; WHAT="没有 tmux：跳过"; return 0; }
+  mkdir -p "$g" "$conf/fleets/$s" "$gate/$fc" "$gate/$fr"
+  printf 'CCQUOTA_FLEET=1\n' > "$conf/fleets/$s/conf"
+  printf '%s\n' "$u" > "$conf/fleets/$s/identity"
+  printf '{"v": 1, "fid": "%s", "session": "%s"}\n' "$fc" "$s" > "$gate/$fc/cold.json"   # $fr: no cold record
+  # the CLI reads its fleet's FLEET_* / TMPDIR off the server's environment (home_setup)
+  env -u FLEET_GATE_DIR TMPDIR="$WORK" FLEET_CONF_DIR="$conf" "$tm" -L "$s" -f /dev/null new-session -d -s "$s" -n home 'sleep 60' \
+    || { WHY="no isolated tmux server"; return 1; }
+  "$tm" -L "$s" set-option -w -t "=$s:home" @fleet_role home
+  now=$(date +%s)
+  # this machine's own rows in the hub's cache: local=1, no window
+  printf '#ts\037%s\n#me\037mac-a\nwid:%s/%s\037mac-a\037online\037\037\037parked\037claude\037cold-one\037\037\0371\037\037hub\037\037%s\037\nwid:%s/%s\037mac-a\037online\037\037\037parked\037claude\037reaped-one\037\037\0371\037\037hub\037\037%s\037\n' \
+    "$now" "$u" "$fc" "$now" "$u" "$fr" "$now" > "$g/remote_$s"
+  printf '%s\n' "$now" > "$g/hub_ok"
+  t0=$(now)
+  got=$(env -u FLEET_GATE_DIR -u FLEET_SESSION_CLI_ROWS -u FLEET_SESSION_CLI_CACHE TMPDIR="$WORK" FLEET_CONF_DIR="$conf" \
+        FLEET_SKIP_GLOBAL_CONF=1 FLEET_SESSION=$s FLEET_SESSION_CLI_REFRESH=true PATH="$(dirname "$tm"):$PATH" \
+        python3 "$BIN/fleet-session-cli.py" ls --all --json 2>/dev/null \
+        | python3 -c 'import json,sys; print(" ".join(sorted("%s=%s" % (r["name"], r["key"][:4]) for r in json.load(sys.stdin))))')
+  SECS=$(since "$t0")
+  "$tm" -L "$s" kill-server 2>/dev/null
+  [ "$got" = "cold-one=wid:" ] || { WHY="this machine's own list was [$got], want [cold-one=wid:] — its cold park once, the reaped one never"; return 1; }
+  WHAT="本机冷停放的会话（没有窗口）在本机的 fleet ls 里：一行、键和别的机器看到的一样；冷记录没了的不列"
 }
 
 cred_run_drills "$0"

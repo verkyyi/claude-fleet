@@ -21,22 +21,31 @@
 #      that does not say `window` in its capabilities is never re-sent one; a
 #      hub that does, whose cached record still names the old window, is.
 #      (bin/fleet_id.py note_window / push)
+#   D  this machine's own COLD PARKS (bin/fleet_park_cold.py: parked, no window)
+#      are rows of its own `fleet ls`, the rows every other machine lists: the
+#      hub cache's local=1 row with no window whose cold record is on disk, once,
+#      under the key `wid:<fleet UUID>/<ID>` and in the same group — found by
+#      `fleet show <code | ID | key>`. Never twice (a live window of that ID is
+#      the row), never an archived one on the open list, never one whose cold
+#      record is gone (reaped, closed, woken); the panel's own read of the
+#      producer (no FLEET_ROWS_COLD) is what it was. Isolated tmux socket.
 #
 # Drives: bin/fleet-session-cli.py, bin/tmux-dashboard-rows.sh, bin/fleet_id.py,
-# bin/fleet_view.py. tmux only on an isolated socket.
+# bin/fleet_view.py, bin/fleet-quickopen.py. tmux only on an isolated socket.
 set -uo pipefail
 BIN="$(cd "$(dirname "$0")" && pwd)"
 . "$BIN/selftest-lib.sh"
+. "$BIN/selftest-repo-fixture.sh"
 st_need python3
 st_tally count miss
 REAL_TMUX=$(command -v tmux || true)
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/lstruth-selftest.XXXXXX")" || exit 2
-S="lstruth$$"
-cleanup() { [ -n "$REAL_TMUX" ] && "$REAL_TMUX" -L "$S" kill-server 2>/dev/null; rm -rf "$WORK"; }
+S="lstruth$$"; D="lscold$$"
+cleanup() { [ -n "$REAL_TMUX" ] && { "$REAL_TMUX" -L "$S" kill-server; "$REAL_TMUX" -L "$D" kill-server; } 2>/dev/null; rm -rf "$WORK"; }
 trap cleanup EXIT INT TERM
 unset CCQUOTA_FLEET CCQUOTA_HUB_URL CCQUOTA_VIEWER_TOKEN FLEET_HUB_SESSIONS_CMD FLEET_NODE_ALIASES \
       FLEET_HUB_SESSIONS_USER FLEET_HUB_SESSIONS_STALE FLEET_DASH_ORDER TMUX TMUX_PANE FLEET_HUB_URL \
-      FLEET_SIDEBAR_SOURCE XDG_CONFIG_HOME FLEET_ID_HUB_POST FLEET_ID_WINDOWS
+      FLEET_SIDEBAR_SOURCE XDG_CONFIG_HOME FLEET_ID_HUB_POST FLEET_ID_WINDOWS FLEET_GATE_DIR FLEET_ROWS_COLD
 export TMPDIR="$WORK" FLEET_SKIP_GLOBAL_CONF=1 FLEET_CONF_DIR="$WORK/conf" FLEET_UI_LANG=zh FLEET_ID_PUSH=0
 
 # ============================================================================
@@ -199,6 +208,108 @@ st_eq "C2: the window already right — nothing written" "C2 0" "$(printf '%s\n'
 st_eq "C3: a hub without the capability is not re-sent one" "C3 0" "$(printf '%s\n' "$out" | grep '^C3')"
 st_eq "C4: a hub that has it, whose record is stale, is" "C4 1 window @9" "$(printf '%s\n' "$out" | grep '^C4')"
 st_eq "C5: no window id / no ledger — nothing" "C5 None None" "$(printf '%s\n' "$out" | grep '^C5')"
+
+# ============================================================================
+# D. this machine's own cold parks are rows of its own list
+# ============================================================================
+if [ -n "$REAL_TMUX" ]; then
+  G="$WORK/.claude-dash/global"
+  U="42f8e358-7cc0-5856-a353-8983a4b4c9a1"; U2="77f8e358-7cc0-5856-a353-8983a4b4c9a2"
+  FL="d0000000-1111-4222-8333-000000000001"   # a session with a window
+  FC="d0000000-1111-4222-8333-000000000002"   # cold park, no repo — the row that was missing
+  FA="d0000000-1111-4222-8333-000000000003"   # cold park, archived
+  FR="d0000000-1111-4222-8333-000000000004"   # no window and no cold record: reaped
+  FW="d0000000-1111-4222-8333-000000000005"   # being woken: a window AND a cold record
+  FB="d0000000-1111-4222-8333-000000000006"   # another machine's cold park
+  mkdir -p "$G" "$WORK/conf/fleets/$D" "$WORK/main" "$WORK/main2"
+  printf 'CCQUOTA_FLEET=1\n' > "$WORK/conf/fleets/$D/conf"
+  printf '%s\n' "$U" > "$WORK/conf/fleets/$D/identity"
+  fx_repo "$WORK/conf" "$D" acme/app FLEET_MAIN="$WORK/main"     # two hosted repos: the list has headings,
+  fx_repo "$WORK/conf" "$D" acme/web FLEET_MAIN="$WORK/main2"    # and a no-repo session its own group
+  for f in "$FC" "$FA" "$FW"; do
+    mkdir -p "$WORK/conf/session-gate/$f"
+    printf '{"v": 1, "fid": "%s", "session": "%s"}\n' "$f" "$D" > "$WORK/conf/session-gate/$f/cold.json"
+  done
+  mkdir -p "$WORK/conf/session-gate/$FR"      # its gate directory outlives it; no cold.json
+  T() { "$REAL_TMUX" -L "$D" "$@"; }
+  T -f /dev/null new-session -d -s "$D" -n home 'sleep 600' || st_fail "D: could not start the isolated server"
+  T set-option -w -t "=$D:home" @fleet_role home
+  for nf in "live-one $FL" "waking $FW"; do
+    T new-window -d -t "=$D:" -n "${nf% *}" 'sleep 600'
+    T set-option -w -t "=$D:${nf% *}" @fleet_role worker
+    T set-option -w -t "=$D:${nf% *}" @fleet_id "${nf#* }"
+    T set-option -w -t "=$D:${nf% *}" @norepo 1
+  done
+  SOCK=$(T display-message -p '#{socket_path}')
+  NOWS=$(date +%s)
+  # the hub's session cache as fleet-hub-sessions.sh writes it: this machine's
+  # rows local=1 (field 11) with the window that holds each (field 12; a keyless
+  # window's and a cold park's are both empty)
+  crow() { printf 'wid:%s\037%s\037online\037\037\037%s\037claude\037%s\037\037\037%s\037%s\037hub\037\037%s\037\n' "$1" "$2" "$3" "$4" "$5" "$6" "$NOWS"; }
+  { printf '#ts\037%s\n#me\037mac-a\n#node\037mac-b\037online\0371\037%s\037hub\n' "$NOWS" "$NOWS"
+    crow "$U/$FL" mac-a idle live-one 1 ''
+    crow "$U/$FC" mac-a parked cold-one 1 ''
+    crow "$U/$FA" mac-a parked cold-archived 1 ''
+    crow "$U/$FR" mac-a parked reaped-one 1 ''
+    crow "$U/$FW" mac-a parked waking 1 ''
+    crow "$U2/$FB" mac-b parked far-one 0 ''
+  } > "$G/remote_$D"
+  printf '%s\n' "$NOWS" > "$G/hub_ok"
+  U="$U" U2="$U2" FC="$FC" FA="$FA" FR="$FR" FB="$FB" python3 - > "$G/hubsess.body" <<'PY'
+import json, os
+e = os.environ
+def row(fid, title, code, uuid, machine, **kw):
+    return dict(dict(id=fid, group="queue", tag="session_parked", state="parked", title=title, code=code,
+                     worker_id=uuid + "/" + fid, machine=machine, login="me"), **kw)
+print(json.dumps({"sessions": [], "board": {"rows": [
+    row(e["FC"], "cold-one", "CD7K", e["U"], "mac-a"),
+    row(e["FA"], "cold-archived", "AR7K", e["U"], "mac-a", archived=True),
+    row(e["FR"], "reaped-one", "RP7K", e["U"], "mac-a", group="gone", tag="ended", state="gone"),
+    row(e["FB"], "far-one", "FB7K", e["U2"], "mac-b")]}}))
+PY
+  strip() { LC_ALL=C sed -e $'s/\x1b\\[[0-9;]*m//g'; }
+  # the panel's read (no FLEET_ROWS_COLD): a local row is its tmux line and
+  # nothing else, as before — a cold park's entry there is the hub list's
+  keys=$(TMUX="$SOCK,0,0" FLEET_SESSION=$D bash "$BIN/tmux-dashboard-rows.sh" --rows 2>>"$WORK/err" | strip \
+         | LC_ALL=C awk -F$'\x1f' 'NF > 4 && $1 !~ /^hdr/ {print $4}' | sed 's/ *$//' | sort | tr '\n' ' ')
+  st_eq "D1: the panel's --rows is what it was: the windows and the other machines' rows" "far-one live-one waking " "$keys"
+  CLI() { FLEET_SESSION=$D FLEET_SESSION_CLI_REFRESH=true PATH="$(dirname "$REAL_TMUX"):$PATH" \
+            python3 "$BIN/fleet-session-cli.py" "$@" 2>>"$WORK/err"; }
+  CLI ls --all --json > "$WORK/d-all.json"
+  CLI ls --archived --json > "$WORK/d-arch.json"
+  got=$(FC="$FC" U="$U" python3 - "$WORK/d-all.json" "$WORK/d-arch.json" <<'PY'
+import json, os, sys
+rs, arch = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+print("D2 names", " ".join(sorted(r["name"] for r in rs)))
+c = [r for r in rs if r["fleet_id"] == os.environ["FC"]]
+far = next((r for r in rs if r["name"] == "far-one"), {})
+print("D3 cold", len(c), c and (c[0]["key"] == "wid:%s/%s" % (os.environ["U"], os.environ["FC"])), c and c[0]["node"],
+      c and c[0]["state"], c and c[0]["code"], c and c[0]["worker_id"] == c[0]["key"][4:],
+      bool(c and c[0]["group"]) and c[0]["group"] == far.get("group"))
+w = [r for r in rs if r["name"] == "waking"]
+print("D4 waking", len(w), w and w[0]["key"].startswith("@"))
+print("D5 archived", sorted(r["name"] for r in arch), sum(1 for r in arch if r["name"] == "cold-archived"))
+PY
+)
+  st_eq "D2: ls --all — the cold park of this machine is listed; not the archived one, not the reaped one" \
+    "D2 names cold-one far-one live-one waking" "$(printf '%s\n' "$got" | grep '^D2')"
+  st_eq "D3: …once, as every other machine lists it: key wid:<fleet>/<ID>, machine, parked, code, the same group" \
+    "D3 cold 1 True mac-a parked CD7K True True" "$(printf '%s\n' "$got" | grep '^D3')"
+  st_eq "D4: a session with a live window is its window's row only (a cold record still on disk)" \
+    "D4 waking 1 True" "$(printf '%s\n' "$got" | grep '^D4')"
+  st_eq "D5: the archived cold park is on --archived, once" \
+    "D5 archived ['cold-archived'] 1" "$(printf '%s\n' "$got" | grep '^D5')"
+  show() { local rc; CLI show "$1" > "$WORK/d-show"; rc=$?; printf '%s %s' "$rc" "$(grep -c "wid:$U/$FC" "$WORK/d-show")"; }
+  st_eq "D6: fleet show <code> finds it here" "0 1" "$(show CD7K)"
+  st_eq "D6: fleet show <ID> finds it here" "0 1" "$(show "$FC")"
+  st_eq "D6: fleet show <key> finds it here" "0 1" "$(show "wid:$U/$FC")"
+  st_eq "D7: the reaped one is no session (exit 3)" "3 0" "$(show "$FR")"
+  # the cold record gone (woken, closed): the row goes with it — the cache alone never lists one
+  rm -f "$WORK/conf/session-gate/$FC/cold.json"
+  st_eq "D8: no cold record ⇒ no row, whatever the cache still says" "3 0" "$(show CD7K)"
+else
+  echo 'fleet-ls-truth selftest: tmux absent — leg D skipped'
+fi
 
 [ "$FAIL" = 0 ] || { echo "selftest FAIL: fleet-ls-truth ($FAIL of $CHECKS)"; exit 1; }
 printf 'selftest PASS: fleet-ls-truth — every row one real session, its ID / task / code / window (%s checks)\n' "$CHECKS"

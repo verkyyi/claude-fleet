@@ -64,18 +64,25 @@ machine that holds it (bin/fleet-direct-attach.sh: `claude attach`, or `claude
 --resume` once it has ended) — on this terminal, over that machine's link when it
 is another; one open in a terminal is said where, never taken over.
 
-<会话> is a name (a part of it is enough), `#<单号>` / `<单号>`, or the row's key
-(`wid:<fleet>/<name>`). Matching is ONE resolver that refuses rather than guesses
-(CLAUDE.md, issue #1537): the row's key, its issue number, its whole name or
-title, else the rows whose name or title holds it — two or more is AMBIGUOUS:
-the candidates on stderr and exit 4, never the first of them.
+<会话> is a name (a part of it is enough), `#<单号>` / `<单号>`, its task / code,
+its whole ID, or the row's key (`wid:<fleet>/<name>`). Matching is ONE resolver
+that refuses rather than guesses (CLAUDE.md, issue #1537): the row's key, its
+task or code, its ID, its issue number, its whole name or title, else the rows
+whose name or title holds it — two or more is AMBIGUOUS: the candidates on
+stderr and exit 4, never the first of them.
 
 `fleet open <url | :port[/path] | file>` and `fleet show <file>` are what they
 were (fleet-open.sh / fleet-show.sh): an argument that is a URL, a `:port` or an
 existing file goes there, unchanged.
 
 The rows are a fleet machine's own — `tmux-dashboard-rows.sh --rows`, every
-folded row too (fleet-quickopen.py `full_rows`). Every write is a hub write by
+folded row too (fleet-quickopen.py `full_rows`): this machine's windows off
+tmux, the other machines' sessions off the hub's cache (`wid:` rows), and — a
+session with no window is on neither — this machine's own cold parks
+(fleet_park_cold.py) off the cache's local rows, as the `wid:` rows every other
+machine lists them by (FLEET_ROWS_COLD=1; BREAK-IT ls-own-cold-missing). The
+hub's list then joins each by its ID (pending_rows: code, task, archived) and
+adds the records with no session row. Every write is a hub write by
 the session's worker_id (fleet-hub-write.sh, the one write client): this
 computer never acts on a window it does not have.
 
@@ -174,7 +181,9 @@ def rows(gone=False):
             return []
     if HOME[0]:
         hub_freshen()
-    got = qo.full_rows(os.environ.get("FLEET_SESSION", ""), timeout=15)
+    # cold=True: this machine's cold parks are rows here as on every other
+    # machine — they have no window, so no row of the producer's without it
+    got = qo.full_rows(os.environ.get("FLEET_SESSION", ""), timeout=15, cold=True)
     return pending_rows(own_ids(own_node(got or [])), gone)
 
 
@@ -658,8 +667,9 @@ def fields(r, colour=False, short=True):
 
 def resolve(all_rows, query):
     """(rows, how) — exactly one row, or every candidate. Tried in order, the
-    first step that matches anything decides: the key, the issue number, the
-    whole name / title (any case), then name / title holding the query."""
+    first step that matches anything decides: the key, the task / code, the
+    session's whole ID, the issue number, the whole name / title (any case),
+    then name / title holding the query."""
     q = query.strip()
     if not q:
         return [], ""
@@ -669,6 +679,11 @@ def resolve(all_rows, query):
     by_task = [r for r in all_rows if q in (r.get("task"), r.get("code"))]
     if by_task:
         return by_task, "task"
+    if is_fid(q):
+        # the session's whole ID (`fleet ls --json`'s fleet_id, the hub list's id)
+        by_id = [r for r in all_rows if str(r.get("fleet_id") or "").lower() == q.lower()]
+        if by_id:
+            return by_id, "id"
     if re.fullmatch(r"#?\d+", q):
         return [r for r in all_rows if r["issue"] == q.lstrip("#")], "issue"
     low = q.casefold()

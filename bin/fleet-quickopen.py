@@ -124,11 +124,15 @@ def rows_text(rows):
     return "\n".join(out) + ("\n" if out else "")
 
 
-def full_rows(session, timeout=8):
+def full_rows(session, timeout=8, cold=False):
     """Every session — a folded subtree's too, which the list does not paint:
     the list's own producer, run once with FLEET_ROWS_UNFOLD=1. None when it
-    fails; the popup then keeps the painted rows it opened with."""
+    fails; the popup then keeps the painted rows it opened with. `cold`
+    (FLEET_ROWS_COLD=1, `fleet ls`): this machine's own cold parks too — no
+    window, so no row of the producer's otherwise (BREAK-IT ls-own-cold-missing)."""
     env = dict(os.environ, FLEET_ROWS_UNFOLD="1")
+    if cold:
+        env["FLEET_ROWS_COLD"] = "1"
     if session:
         env["FLEET_SESSION"] = session
     try:

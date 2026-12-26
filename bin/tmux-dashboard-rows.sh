@@ -601,6 +601,11 @@ WLIST=${WLIST//\\037/$US}
 # the hub's. The default, `local`, is today's path: the cache's local rows are
 # skipped and this machine's rows come from tmux. Sidebar only — the hub list
 # keeps its local rows; and with the hub off, or no cache, `hub` is `local`.
+# THE ONE LOCAL ROW WITH NO TMUX LINE is a cold park (fleet_park_cold.py: parked,
+# no window, no process — the node's inventory still lists it, so the cache does,
+# local=1 with no window id). FLEET_ROWS_COLD=1 (`fleet ls`: fleet-quickopen.py
+# full_rows) draws it as the `wid:` line every other machine draws for it; unset —
+# the panel, whose cold rows are the hub list's — not one byte changes.
 # THE HUB SILENT (issue #1483, EPIC #1479 C4): 入口通不通 is ONE word —
 # global/hub_ok, written by fleet-hub-sessions.sh on every round that stood, read
 # through fleet_status_hub_lost (fleet-status-lib.sh: the bar and the remote-row
@@ -621,7 +626,7 @@ WLIST=${WLIST//\\037/$US}
 # moment a network dropped and again when it came back.
 HUBSRC=0; [ "$SIDEBAR" = 1 ] && [ "${FLEET_SIDEBAR_SOURCE:-local}" = hub ] && HUBSRC=1
 if [ -n "${FLEET_SESSION:-}" ] && fleet_hub_on "$FLEET_SESSION" && [ -s "$G/remote_$FLEET_SESSION" ]; then
-  RLIST=''; _rn=90000; _rstale=0; _rlostn=' '; _rrows=(); _lwids=' '
+  RLIST=''; _rn=90000; _rstale=0; _rlostn=' '; _rrows=(); _lwids=' '; _cfids=''
   # the remote rows' fold bits (issue #1749): the worker_ids opened on THIS machine
   _rexpd=$'\n'; [ -s "$G/remote_fold_$FLEET_SESSION" ] && { slurp_v "$G/remote_fold_$FLEET_SESSION"; _rexpd+="$slurp"$'\n'; }
   # 失联 is decided ONCE, off global/hub_ok (#1483) — the cache's own #ts only
@@ -652,9 +657,29 @@ if [ -n "${FLEET_SESSION:-}" ] && fleet_hub_on "$FLEET_SESSION" && [ -s "$G/remo
       # this machine's own row (#1480): never a wid: line — its tmux line renders
       # it; on the hub source its window id is what keeps that line on the list
       [ "$HUBSRC" = 1 ] && [ -n "$r_lwid" ] && _lwids+="$r_lwid "
-      continue
+      # …but a COLD PARK (fleet_park_cold.py) has no window, so no tmux line: it
+      # was on every machine's `fleet ls` except its own (BREAK-IT
+      # ls-own-cold-missing). FLEET_ROWS_COLD=1 (`fleet ls`'s read only — the
+      # panel's cold rows are the hub list's, fleet_view.board_apply) lists it
+      # as the wid: line the other machines draw: same key, group and count. A
+      # cold park is the cache's word (local, no window) AND this machine's own
+      # (its cold record on disk, no live window carrying that ID — @fleet_id,
+      # WFMT's field 36: a keyless window's cache row names no window either),
+      # so a row the hub still lists after a wake, a close or a reap is never
+      # one, and a session with a window is never two. No fork.
+      [ "${FLEET_ROWS_COLD:-0}" = 1 ] && [ -z "$r_lwid" ] || continue
+      _cf=${r_wid##*/}
+      [ -f "${FLEET_GATE_DIR:-$FLEET_CONF_DIR/session-gate}/$_cf/cold.json" ] || continue
+      if [ -z "$_cfids" ]; then
+        _cfids=' '
+        while IFS=$US read -r _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _cw _; do
+          [ -n "$_cw" ] && _cfids+="$_cw "
+        done <<< "$WLIST"
+      fi
+      case "$_cfids" in *" $_cf "*) continue ;; esac
     fi
-    [ "$_rstale" = 1 ] && [ "$r_via" != node ] && r_av=lost
+    # (a local row here is a cold park of this machine: never 失联 for the hub's silence)
+    [ "$_rstale" = 1 ] && [ "$r_via" != node ] && [ "$r_local" != 1 ] && r_av=lost
     case "$_rlostn" in *" $r_node "*) r_av=lost ;; esac
     if [ "$r_av" = lost ]; then
       r_node="$r_node!"
@@ -681,7 +706,7 @@ if [ -n "${FLEET_SESSION:-}" ] && fleet_hub_on "$FLEET_SESSION" && [ -s "$G/remo
     _rexp=''; case "$_rexpd" in *$'\n'"${r_wid#wid:}"$'\n'*) _rexp=1 ;; esac
     RLIST+="$FLEET_SESSION$US$_rn$US$r_name$US$US$r_state$US$US$r_wid$US$r_iss$US$r_orig$US$US$r_agent$US${r_node:-?}$US$r_needs$US$_rexp$US${r_pin:+1}$US$US$US$US$US$r_repo$US$_rno$US$US$US$US$US$r_born$US$r_cfg$US$r_ttl$US$r_reap$US$r_epic$US$r_bf$US$r_akind$US$r_atext$US$r_ctx$US$US$US$US$r_activity"$'\n'
   done
-  unset _rrows _rr _rexpd _rexp
+  unset _rrows _rr _rexpd _rexp _cfids _cf _cw
   WLIST="$RLIST$WLIST"
   if [ "$HUBSRC" = 1 ] && [ "$_rstale" != 1 ]; then
     # the hub source (#1480): of this fleet's own lines keep the windows the cache

@@ -38,9 +38,25 @@
 | web chat 发一句话 | 原 gate.say 已 warm，但库存 can_talk=false → 允许冷行进入 gate（修复） | hub 发往所属登录，同一 gate | gate 唤醒并确认投递（保留） | gate 返回 no_session；没有提交新对话 | 原关闭/继续规则 |
 | MCP send / peer send | 原解析窗口前不 warm → 显式身份发送先 warm（修复） | worker_message 接收端先 warm，再重新按 ID 解析（修复）；relay 使用同接收端 | 原 park wake（保留） | 明确无目标，不发送 | 原关闭及继任规则，不猜 key |
 | park wake / 定时任务 | 带 wake 合同的停放禁止冷却，故不产生此组合 | 合同在目标登录本地执行，同一保护 | 原 tick → gate.say（保留） | tick 等 restore；doctor 列出孤儿，不伪造会话 | 停止执行及合同撤销原规则 |
+| 命令行 `fleet ls` / `show` / `open`（本机或经家机器） | 原先本机的列表里没有这一行，`fleet show / open <代号>` 答「没有叫…的会话」，别的机器的列表反而有 → 列出，键、分组与别的机器一致；`open` 按 `<fleet UUID>/<ID>` 走看台同一进入，先恢复冷窗口（修复，BREAK-IT `ls-own-cold-missing`） | hub 缓存的 `wid:` 行，原路径（保留） | 窗口自己的行（保留） | 不列：缓存里还有这一行而本机没有冷记录，不当作会话 | 只在 `--all` 的已结束组 / 归档列表（保留） |
 | fleet-open / ticket URL | 只负责送达链接；实际进入走网页或看台上述路径 | 同左，不能用本机 key 替代 URL 身份 | 同左 | 页面历史/恢复或明确拒绝 | 原历史页 |
 | hub go / place / move | go 归入进入；place 是新任务/启动，不自动复用冷 ID | go 按目标归属；move 的迁移校验仍要求真实承载 | 保留原门禁 | place/move 明确拒绝缺少承载；先恢复原 ID | 不以旧 key 偷换目标 |
 | fleet-history resume | 保留原历史校验；开放冷 ID 从进入路径接回 | 在持有历史的登录执行恢复 | 已有窗口不重复恢复 | exact transcript + 原工作区/rebuild 校验 | 显式恢复，保留 ID 与原对话 |
+
+## 列表的来源
+
+看台面板与命令行 `fleet ls` 读同一个行生产者 `tmux-dashboard-rows.sh --rows`，再对上 hub 的列表
+（`hubsess.body` 的 `board`：代号、任务号、归档、分组顺序）。一行会话出自三处之一：
+
+| 会话 | 行的来源 | 键 |
+| --- | --- | --- |
+| 本机有窗口 | 本机 tmux 的窗口行（hub 缓存里本机 `local=1` 的行只用来对上 worker_id） | `@<窗口号>` |
+| 别的机器上的（有窗口或冷停放） | hub 会话缓存 `remote_<fleet>` 里 `local=0` 的行 | `wid:<fleet UUID>/<键或 ID>` |
+| 本机冷停放（没有窗口） | 面板：hub 列表的记录，本机有冷记录就标成可唤醒的冷行（`board_apply` → `cold:<ID>`）。`fleet ls` 一族：缓存里本机 `local=1`、没有窗口、`session-gate/<ID>/cold.json` 在、且没有活窗口带这个 ID 的行（`FLEET_ROWS_COLD=1`），与别的机器看到的是同一行 | `wid:<fleet UUID>/<ID>` |
+
+没有窗口也没有冷记录的本机行（刚被唤醒、关闭或回收，缓存晚一拍）哪里都不列。带仓库键的冷停放
+（`<slug>:scratch-N`）在 hub 的会话清单里没有 worker_id（`consistentWorkers`：键与身份地址不一致时不发可路由的
+id），所以任何机器的 `fleet ls` 都没有它的 `wid:` 行；它只在 hub 列表（面板、网页）里，按 ID 进入。
 
 ## 承载异常矩阵
 
@@ -69,4 +85,5 @@
 也无需操作者手工 warm。实际仍无法通过历史校验的记录保留，并由 doctor 和恢复动作说明原因。
 
 回归入口：`fleet-cold-entry-selftest.py`、`fleet-cold-entry-peer-selftest.sh`、
-`fleet-park-cold-selftest.py`、`park-cold-inventory-selftest.py`；BREAK-IT `park-cold-entry`。
+`fleet-park-cold-selftest.py`、`park-cold-inventory-selftest.py`、`fleet-ls-truth-selftest.sh`（D：本机冷行在
+本机列表里）；BREAK-IT `park-cold-entry`、`ls-own-cold-missing`。
