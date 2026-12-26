@@ -81,12 +81,21 @@ func TestCredgateRemoteAdminToken(t *testing.T) {
 	call := func(provider, account, token string, again bool) (int, map[string]any) {
 		return adminSubsCall(t, h, "admin", AdminSubsTokenPath, map[string]any{"provider": provider, "account": account, "token": token, "again": again})
 	}
+	t0 := time.Now()
 	code, out := call("claude", "st1", "sk-ant-oat01-GOOD1", false)
+	t1 := time.Now()
 	if code != 200 || out["owner"] != "pool" || out["duplicate"] != false || out["quota"] != "pending" {
 		t.Fatalf("good token: %d %v", code, out)
 	}
-	if c, err := core.Credential("pool", "claude", "st1"); err != nil || c == nil {
+	c, err := core.Credential("pool", "claude", "st1")
+	if err != nil || c == nil {
 		t.Fatalf("the core kept nothing: %v", err)
+	}
+	// The paste states no end: the core records the latest a setup token can
+	// have, a year from the connect — a row with none is one a node cannot file.
+	const year = 365 * 24 * time.Hour
+	if c.SecretExpiresAt == nil || c.SecretExpiresAt.Before(t0.Add(year-2*time.Second)) || c.SecretExpiresAt.After(t1.Add(year+time.Second)) {
+		t.Fatalf("connect by token recorded no end a year out: %v", c.SecretExpiresAt)
 	}
 	if rows, _ := h.srv.Store.Credentials("pool"); len(rows) != 0 {
 		t.Fatal("the hub's own store holds a credential")

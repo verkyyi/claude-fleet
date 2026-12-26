@@ -189,19 +189,33 @@ func TestAdminSubsTokenValidationDuplicateUpdateAndRefresh(t *testing.T) {
 		t.Fatal("unverified token stored")
 	}
 	status.Store(200)
+	t0 := time.Now()
 	code, out := adminSubsCall(t, h, "admin", AdminSubsTokenPath, args("one", "sk-ant-oat01-valid", false))
+	t1 := time.Now()
 	if code != 200 || out["quota"] != "ready" {
 		t.Fatalf("initial quota without UUID: %d %v", code, out)
 	}
+	// The paste states no end, and a row with none is one a node cannot file
+	// (its lease must state one): the connect records the latest a setup
+	// token can have, a year from now. Until this, the row was stored with
+	// none and never reached a direct-route machine.
+	const year = 365 * 24 * time.Hour
 	c, _ := h.srv.Store.Credential("pool", "claude", "one")
-	if c.SecretExpiresAt != nil {
-		t.Fatal("invented expiry")
+	if c.SecretExpiresAt == nil || c.SecretExpiresAt.Before(t0.Add(year-2*time.Second)) || c.SecretExpiresAt.After(t1.Add(year+time.Second)) {
+		t.Fatalf("connect by token recorded no end a year out: %v", c.SecretExpiresAt)
+	}
+	if acc, err := h.srv.Vault.Lease(context.Background(), "pool", "claude", "one"); err != nil || acc.ExpiresAt == nil || !acc.ExpiresAt.Equal(*c.SecretExpiresAt) {
+		t.Fatalf("the lease does not state the recorded end: %v %v", acc.ExpiresAt, err)
 	}
 	for _, name := range []string{"one", "alias"} {
 		code, out := adminSubsCall(t, h, "admin", AdminSubsTokenPath, args(name, "sk-ant-oat01-valid", false))
 		if code != 200 || out["account"] != "one" || out["duplicate"] != true {
 			t.Fatalf("duplicate: %d %v", code, out)
 		}
+	}
+	// The same token pasted again is the row as it stands: nothing rewritten.
+	if again, _ := h.srv.Store.Credential("pool", "claude", "one"); again.Version != c.Version || !again.SecretExpiresAt.Equal(*c.SecretExpiresAt) {
+		t.Fatalf("a duplicate paste rewrote the row: version %d → %d", c.Version, again.Version)
 	}
 	if code, _ := adminSubsCall(t, h, "admin", AdminSubsTokenPath, args("one", "sk-ant-oat01-new", false)); code != 409 {
 		t.Fatalf("implicit replacement: %d", code)
@@ -212,6 +226,9 @@ func TestAdminSubsTokenValidationDuplicateUpdateAndRefresh(t *testing.T) {
 	acc, err := h.srv.Vault.Lease(context.Background(), "pool", "claude", "one")
 	if err != nil || acc.AccessToken != "sk-ant-oat01-new" {
 		t.Fatal("replacement not saved")
+	}
+	if acc.ExpiresAt == nil || acc.ExpiresAt.Before(c.SecretExpiresAt.Add(-time.Second)) {
+		t.Fatalf("the replacement recorded no end of its own: %v", acc.ExpiresAt)
 	}
 	// Refresh uses the same credential identity, with no account UUID binding.
 	code, out = adminSubsCall(t, h, "admin", AdminSubsRefreshPath, map[string]any{"provider": "claude", "account": "one"})

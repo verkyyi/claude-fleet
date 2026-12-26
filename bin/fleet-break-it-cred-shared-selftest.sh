@@ -28,6 +28,10 @@
 #   cred-pool-follows-hub   bin/fleet-credsep.py machine pool-sync + bin/fleet-cred-proxy.py
 #                       pool-drop (issue #2850): the hub puts / revokes a pool token, the
 #                       pool follows in one sync (bin/fleet-node-update.py sync_pool runs it)
+#   cred-pool-lease-no-expiry   bin/fleet-credsep.py machine pool-sync (its notes) — the hub's half:
+#                       tokenledger/hub/credgate/sources.go setupLeaseEnd, credvault ConnectedSetupToken
+#                       (go test TestLeaseForMachineSetupTokenWithNoStatedEnd …, when a toolchain is
+#                       here): a pool setup token stored with no expires_at reaches the machine
 #   cred-shared-restart-loop    bin/fleet-credsep.py machine refresh (shared_unserved / login_exists /
 #                       unserved_tried, issue #4714): a deleted tenant no longer restarts the proxy every tick
 #   cred-upstream-unseen    bin/fleet-cred-proxy.py UpstreamStats / up_err_class (T657): each upstream
@@ -605,6 +609,81 @@ PY
     *) WHY="machine status shows no pool sync time"; shared_down; return 1 ;; esac
   shared_down
   WHAT="入口 put a3、吊销 a2：一轮 pool-sync 内 a3 进池（经 alpha 自己的租约）、a2 从索引和磁盘一起删掉、a1 不动；a3 剩 10 天打 WARN，machine status 显示同步时间"
+}
+
+# cred-pool-lease-no-expiry: a pool Claude setup token the hub stored with NO
+# expires_at (connected by token before the hub recorded one; a put that states
+# none). Before: the hub leased it with no expires_at, the node agent refused to
+# file it («lease carried no access token or expiry», every lease) and the pool
+# sync skipped it under the note «no login here leases it» — a direct-route
+# machine held part of the pool and had nowhere to move a session whose
+# subscription hit its limit. Now the hub's lease states the lease's own end
+# (tokenledger/hub/credgate/sources.go setupLeaseEnd; go test
+# TestLeaseForMachineSetupTokenWithNoStatedEnd, TestNodeLeaseOfSetupTokenStoredWithNoEnd,
+# when a toolchain is here) while its manifest still states none, so
+# bin/fleet-credsep.py machine pool-sync pulls it in one sync and warns nobody;
+# against a hub that still states none, the note says exactly that.
+drill_cred_pool_lease_no_expiry() {
+  CAP=10   # the hub states an end → in the pool: one sync (two HTTP calls + a ctl store)
+  local t0 out far hp
+  shared_up poolnoexp || return 1
+  far='2100-01-01T00:00:00Z'
+  cat > "$SB/hub.py" <<'PY'
+import hashlib, json, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def ans(self, o):
+        b = json.dumps(o).encode()
+        self.send_response(200); self.send_header("content-length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def any(self):
+        n = int(self.headers.get("content-length") or 0)
+        if n: self.rfile.read(n)
+        pool = json.load(open(sys.argv[2]))     # [[account, token, the row's stated end, the lease's end]]
+        if self.path == "/v1/node/pool":
+            return self.ans({"pool": [dict({"provider": "claude", "account": a,
+                "fingerprint": hashlib.sha256(("claude\0" + t).encode()).hexdigest()[:32]},
+                **({"expires_at": e} if e else {})) for a, t, e, _ in pool]})
+        self.ans({"credentials": [dict({"provider": "claude", "account": a, "pool": True, "kind": "setup_token",
+            "access": {"access_token": t}}, **({"expires_at": le} if le else {})) for a, t, _, le in pool]})
+    do_GET = do_POST = any
+s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(sys.argv[1], "w").write(str(s.server_address[1]))
+s.serve_forever()
+PY
+  # the hub as it was: a3 stored with no end, and leased with none
+  printf '[["a1","sk-ant-oat-a1","%s","%s"],["a2","sk-ant-oat-a2","%s","%s"],["a3","sk-ant-oat-a3","",""]]' \
+    "$far" "$far" "$far" "$far" > "$SB/hub.state"
+  python3 "$SB/hub.py" "$SB/hub.port" "$SB/hub.state" 2>/dev/null &
+  printf '%s\n' "$!" >> "$WORK/cred-pids"
+  until_ok 10 test -s "$SB/hub.port" || { WHY="the fake hub did not start"; shared_down; return 1; }
+  hp=$(cat "$SB/hub.port")
+  mkdir -p "$SB/node/logins"
+  printf 'CCQUOTA_HUB_URL=http://127.0.0.1:%s\nCCQUOTA_TOKEN=mtok\n' "$hp" > "$SB/node/machine.env"
+  printf 'CCQUOTA_TOKEN=atok\n' > "$SB/node/logins/alpha.env"
+  psync() { FLEET_NODE_STATE="$SB/node" python3 -I "$BIN/fleet-credsep.py" machine pool-sync 2>&1; }
+  out=$(psync) || { WHY="pool-sync (a lease with no expiry): $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"; shared_down; return 1; }
+  ! grep -rqs sk-ant-oat-a3 "$SB/db/.shared/pool/claude" \
+    || { WHY="a lease with no expiry was filed anyway"; shared_down; return 1; }
+  printf '%s' "$out" | grep -q '^pool: note — a3 not pulled (the hub leased it with no expiry' \
+    || { WHY="the note does not say the lease stated no expiry: $(printf '%s' "$out" | tr '\n' ' ')"; shared_down; return 1; }
+  case "$out" in *"no login here leases it"*) WHY="the note still says «no login here leases it» — alpha's lease carried a3"; shared_down; return 1 ;; esac
+  # the hub now: the lease states its own end (a year out); the row, so the manifest, still none
+  printf '[["a1","sk-ant-oat-a1","%s","%s"],["a2","sk-ant-oat-a2","%s","%s"],["a3","sk-ant-oat-a3","","%s"]]' \
+    "$far" "$far" "$far" "$far" \
+    "$(python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()+365*86400)))')" > "$SB/hub.state"
+  t0=$(now)
+  out=$(psync) || { WHY="pool-sync after the hub stated the lease's end: $(printf '%s' "$out" | tail -2 | tr '\n' ' ')"; shared_down; return 1; }
+  SECS=$(since "$t0")
+  grep -rqs sk-ant-oat-a3 "$SB/db/.shared/pool/claude" && grep -qs '"claude:a3"' "$SB/db/alpha/cred-proxy/pool.json" \
+    || { WHY="a3 is still not in the pool: $(printf '%s' "$out" | tr '\n' ' ')"; shared_down; return 1; }
+  printf '%s' "$out" | grep -q '^pool: synced — hub 3 · here 3 · pulled a3' \
+    || { WHY="the sync line does not say hub 3 · here 3 · pulled a3: $(printf '%s' "$out" | head -1)"; shared_down; return 1; }
+  case "$out" in *"WARN pool: a3"*|*"not pulled"*) WHY="a warning or a note about a token that was pulled and has no stated end: $(printf '%s' "$out" | tr '\n' ' ')"; shared_down; return 1 ;; esac
+  ! grep -qs 'sk-ant-' "$SB/db/.pool-sync.json" || { WHY="a token in .pool-sync.json"; shared_down; return 1; }
+  shared_down
+  WHAT="入口存的时候没写到期的池 token a3：租约不带到期时不写入，备注说「the hub leased it with no expiry」（不再是 no login here leases it）；入口的租约带上自己的到期后一轮 pool-sync 进池（hub 3 · here 3），清单没有到期所以不打 WARN"
 }
 
 # cred-shared-restart-loop (issue #4714): a login deleted under its store (its

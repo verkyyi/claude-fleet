@@ -406,6 +406,62 @@ func TestPoolSetupTokenLeasedByEveryActivePrincipal(t *testing.T) {
 
 func ptrTime(t time.Time) *time.Time { return &t }
 
+// The wire a node reads, for a pool setup token stored with no expires_at.
+// POST /v1/node/credentials states one — the agent (writeClaudeCred) and the
+// machine's pool sync both refuse a Claude lease without it, which kept such
+// an account off every direct-route machine — a year from the lease. GET
+// /v1/node/pool lists the token's fingerprint with NO expires_at: the sync
+// pulls it and warns nobody about an end the hub does not know. Nothing is
+// written to the row.
+func TestNodeLeaseOfSetupTokenStoredWithNoEnd(t *testing.T) {
+	h, tok, _ := newVaultHarness(t)
+	const secret = "sk-ant-oat01-NOENDSECRET"
+	const year = 365 * 24 * time.Hour
+	if code, out := h.post(t, "/v1/fleet/credentials", FleetCredentialRequest{Action: "put", PrincipalID: store.PoolPrincipal,
+		Provider: credvault.Claude, Account: "noend", Secret: credvault.Secret{SetupToken: secret}}); code != http.StatusOK {
+		t.Fatalf("put: %d %v", code, out)
+	}
+	before, err := h.srv.Store.Credential(store.PoolPrincipal, credvault.Claude, "noend")
+	if err != nil || before.SecretExpiresAt != nil {
+		t.Fatalf("the row as stored: %+v %v", before, err)
+	}
+
+	t0 := time.Now()
+	code, got, refusal := lease(t, h, tok)
+	t1 := time.Now()
+	if code != http.StatusOK {
+		t.Fatalf("lease: %d %v", code, refusal)
+	}
+	var nc *NodeCredential
+	for i := range got.Credentials {
+		if got.Credentials[i].Account == "noend" {
+			nc = &got.Credentials[i]
+		}
+	}
+	if nc == nil || !nc.Pool || nc.Kind != credvault.KindSetupToken || nc.Error != "" || nc.Access == nil || nc.Access.AccessToken != secret {
+		t.Fatalf("the setup token with no stated end was not leased: %d credential(s)", len(got.Credentials))
+	}
+	if nc.ExpiresAt == nil {
+		t.Fatal("leased with no expires_at: the node refuses to file it («lease carried no access token or expiry»)")
+	}
+	if lo, hi := t0.Add(year-2*time.Second), t1.Add(year+time.Second); nc.ExpiresAt.Before(lo) || nc.ExpiresAt.After(hi) {
+		t.Fatalf("the lease's end = %s, want a year from the lease (%s … %s)", nc.ExpiresAt, lo, hi)
+	}
+
+	code, man, body := getPool(t, h, tok)
+	if code != http.StatusOK || strings.Contains(body, "NOENDSECRET") || len(man.Pool) != 1 {
+		t.Fatalf("manifest: %d, %d row(s)", code, len(man.Pool))
+	}
+	if e := man.Pool[0]; e.Account != "noend" || e.Fingerprint != PoolFingerprint("claude", secret) || e.Error != "" || e.ExpiresAt != nil {
+		t.Fatalf("the manifest must list the token and no end (nothing to warn on): %+v", e)
+	}
+
+	after, err := h.srv.Store.Credential(store.PoolPrincipal, credvault.Claude, "noend")
+	if err != nil || after.SecretExpiresAt != nil || after.Version != before.Version {
+		t.Fatalf("the lease changed the row: %+v %v", after, err)
+	}
+}
+
 // GET /v1/fleet/credentials names the usage account a credential belongs
 // to — a Codex one's from its id_token (never the token itself), a Claude
 // one's as recorded at import — so the subscriptions page pairs them by

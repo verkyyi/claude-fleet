@@ -45,7 +45,10 @@
 #      in one sync — through the lease of a login the hub leases it to, never one
 #      it refuses — with a WARN inside 30 days and `machine status`'s sync time; a
 #      token the hub revokes is gone in one sync (every index entry, the file); a
-#      hub that does not answer leaves the pool alone and says so
+#      hub that does not answer leaves the pool alone and says so; a setup token
+#      the hub stored with no end is pulled once its lease states one (the manifest
+#      states none: no WARN), and a lease that states none, or hands nothing, is
+#      a note that says so — never «no login here leases it»
 #   U  a subscription allowlist narrows ONE login (issue #3043): `unstore` drops
 #      that login's index entry only — a pool file another login still names
 #      stays and still serves it; the narrowed login is not served it; a session
@@ -314,7 +317,10 @@ class H(BaseHTTPRequestHandler):
     def any(self):
         n = int(self.headers.get("content-length") or 0)
         if n: self.rfile.read(n)
-        pool = json.load(open(st))          # [[account, token, expires_at]]
+        # [[account, token, expires_at]] — or a 4th item, the LEASE's own word for
+        # the row: "" = no expires_at (a hub that states none), "!why" = an error
+        # and no token, else the lease's expires_at (the manifest keeps the 3rd)
+        pool = [(r + r[2:3])[:4] for r in json.load(open(st))]
         tok = self.headers.get("authorization", "")[7:]
         if tok not in ("mtok", "atok", "btok"):
             return self.ans(401, {"error": "unrecognised"})
@@ -325,14 +331,21 @@ class H(BaseHTTPRequestHandler):
                 ans["cred_route"] = open(st + ".route").read()
             return self.ans(200, ans)
         if self.path == "/v1/node/pool":
-            return self.ans(200, {"at": "now", "pool": [{"provider": "claude", "account": a, "expires_at": e,
-                "fingerprint": hashlib.sha256(("claude\0" + t).encode()).hexdigest()[:32]} for a, t, e in pool]})
+            return self.ans(200, {"at": "now", "pool": [dict({"provider": "claude", "account": a,
+                "fingerprint": hashlib.sha256(("claude\0" + t).encode()).hexdigest()[:32]},
+                **({"expires_at": e} if e else {})) for a, t, e, _ in pool]})
         if self.path == "/v1/node/credentials":
             if tok != "atok":
                 return self.ans(403, {"error": "untrusted"})
-            return self.ans(200, {"principal_id": "p", "credentials": [{"provider": "claude", "account": a, "pool": True,
-                "kind": "setup_token", "expires_at": e, "access": {"access_token": t, "scopes": ["user:inference"]}}
-                for a, t, e in pool]})
+            creds = []
+            for a, t, _, le in pool:
+                c = {"provider": "claude", "account": a, "pool": True, "kind": "setup_token"}
+                if le.startswith("!"):
+                    c.update(error=le[1:], state="reauth_required")
+                else:
+                    c.update({"expires_at": le} if le else {}, access={"access_token": t, "scopes": ["user:inference"]})
+                creds.append(c)
+            return self.ans(200, {"principal_id": "p", "credentials": creds})
         self.ans(404, {})
     do_GET = do_POST = any
 s = ThreadingHTTPServer(("127.0.0.1", 0), H)
@@ -370,6 +383,38 @@ out=$(sync_pool); rc=$?
   && printf '%s' "$out" | grep -q 'dropped hubnew' \
   && pass "S revoked at the hub: gone after one sync (index + file); the other pool token and the logins' own leases untouched" \
   || fail "S revoke rc=$rc pool=$(pool_n claude): $out"
+# A setup token the hub stored with NO end. A hub that leases it with no
+# expires_at: nothing can be filed (a Claude credential file states one), and the
+# note says so — it said «no login here leases it» while alpha's lease carried the
+# token. A lease that names it and hands nothing: said too. A hub that states the
+# lease's own end (the manifest still states none — the hub knows none): pulled,
+# and nobody is warned about an end nobody knows.
+rec() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("hub"), d.get("local"), "|".join(d.get("notes") or []))' "$SB/db/.pool-sync.json"; }
+printf '[%s,["noend","sk-ant-oat01-NOEND","",""]]' "$base" > "$SB/hub.state"
+out=$(sync_pool); rc=$?; r=$(rec)
+[ "$rc" = 0 ] && ! pool_has sk-ant-oat01-NOEND && [ "$(pool_n claude)" = "$P0" ] \
+  && printf '%s' "$out" | grep -q '^pool: note — noend not pulled (the hub leased it with no expiry' \
+  && case "$out$r" in *"no login here leases it"*) false ;; *) true ;; esac \
+  && case "$r" in "2 $P0 "*"noend not pulled (the hub leased it with no expiry"*) true ;; *) false ;; esac \
+  && pass "S a lease with no expiry: not filed, and the note says the lease stated none (not «no login here leases it»)" \
+  || fail "S no-expiry lease rc=$rc rec=[$r]: $out"
+printf '[%s,["noend","sk-ant-oat01-NOEND","","!credential needs a new login"]]' "$base" > "$SB/hub.state"
+out=$(sync_pool); rc=$?
+[ "$rc" = 0 ] && ! pool_has sk-ant-oat01-NOEND \
+  && printf '%s' "$out" | grep -q '^pool: note — noend not pulled (the hub leased nothing: credential needs a new login)' \
+  && pass "S a lease that names the account and hands nothing: the note carries the hub's reason" \
+  || fail "S errored lease rc=$rc: $out"
+printf '[%s,["noend","sk-ant-oat01-NOEND","","%s"]]' "$base" "$far" > "$SB/hub.state"
+out=$(sync_pool); rc=$?; r=$(rec)
+[ "$rc" = 0 ] && pool_has sk-ant-oat01-NOEND && printf '%s' "$out" | grep -q 'pulled noend' \
+  && case "$r" in "2 $((P0 + 1)) "*) true ;; *) false ;; esac && case "$out$r" in *"WARN pool: noend"*|*"not pulled"*) false ;; *) true ;; esac \
+  && grep -qs '"claude:noend"' "$SB/db/alpha/cred-proxy/pool.json" \
+  && pass "S the lease states an end, the manifest none: pulled in one sync, no note, no WARN about an end nobody knows" \
+  || fail "S stated lease end rc=$rc rec=[$r]: $out"
+! grep -qs 'sk-ant-' "$SB/db/.pool-sync.json" && pass "S no token in the sync record's notes" || fail "S a token leaked into .pool-sync.json"
+printf '[%s]' "$base" > "$SB/hub.state"
+out=$(sync_pool); rc=$?
+[ "$rc" = 0 ] && ! pool_has sk-ant-oat01-NOEND && [ "$(pool_n claude)" = "$P0" ] || fail "S noend not dropped again rc=$rc: $out"
 T1=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["synced"])' "$SB/db/.pool-sync.json")
 kill "$(cat "$SB/hub.pid")" 2>/dev/null; sleep 0.3
 out=$(sync_pool); rc=$?
