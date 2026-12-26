@@ -49,7 +49,7 @@ class Archive(unittest.TestCase):
     def setUp(self):
         self.m = load()
         self.writes, self.stops = [], []
-        qo = type("QO", (), {"full_rows": staticmethod(lambda sess, timeout=8: [live_row()])})
+        qo = type("QO", (), {"full_rows": staticmethod(lambda sess, timeout=8, cold=False: [live_row()])})
         line = ["wid:%s/o-r:scratch-118" % FU, "mac-a", "online", "", "o/r", "done", "claude", "x", "", "", "1", "@175"]
         self.p = [
             patch.dict(os.environ, {"FLEET_SESSION": "fleet"}),
@@ -112,7 +112,7 @@ class RemoteAlias(Archive):
         far = dict(key="wid:%s/o-r:scratch-118" % FU, name="活页 MCP v2：修体检四个", title="活页 MCP v2：修体检…",
                    state="done", issue="", node="mac-b", pr="", reap="", group="", repo="o/r", ended="", task="", code="")
         twin = dict(far, key="wid:%s/o-r:scratch-119" % FU, name="别的会话", title="别的会话")
-        qo = type("QO", (), {"full_rows": staticmethod(lambda sess, timeout=8: [far, twin])})
+        qo = type("QO", (), {"full_rows": staticmethod(lambda sess, timeout=8, cold=False: [far, twin])})
         for p in (patch.object(self.m, "lib", return_value=qo), patch.object(self.m, "cache_lines", return_value=[]),
                   patch.object(self.m, "window_fids", return_value={})):
             p.start()
@@ -132,7 +132,7 @@ class RemoteAlias(Archive):
         dup = [dict(key="wid:%s/o-r:scratch-%d" % (FU, n), name="活页 MCP v2", title="活页 MCP v2",
                     state="done", issue="", node="", pr="", reap="", group="", repo="", ended="", task="", code="")
                for n in (1, 2)]
-        with patch.object(self.m, "lib", return_value=type("QO", (), {"full_rows": staticmethod(lambda s, timeout=8: dup)})):
+        with patch.object(self.m, "lib", return_value=type("QO", (), {"full_rows": staticmethod(lambda s, timeout=8, cold=False: dup)})):
             self.assertFalse(any(x.get("board") for x in self.m.rows()), "never a guess")
 
     def test_no_identity_refused_before_stop(self):

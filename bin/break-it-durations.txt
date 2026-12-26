@@ -434,6 +434,7 @@
 0.2 loop-due-display-gate
 2.2 loop-window-killed
 0.3 ls-far-row-no-id
+0.3 ls-own-cold-missing
 0.2 ls-panel-as-session
 0.8 mac-admit-load-not-busy
 0.1 mac-central-leaks-direct

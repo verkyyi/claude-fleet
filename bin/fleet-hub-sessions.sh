@@ -164,7 +164,9 @@
 # @claude_needs — ask / perm / blocked / … — so the row draws the same red `?`.
 # `local` (#1480) is 1 for a row of THIS fleet on THIS machine, 0 for another
 # machine's; `wid` is a local row's live tmux window id (`@12`; empty when no window
-# holds that worker right now), empty on another machine's row. Both are APPENDED,
+# holds that worker right now — a cold park, fleet_park_cold.py, which `fleet ls`
+# then lists off this row: tmux-dashboard-rows.sh FLEET_ROWS_COLD — and for a
+# keyless window, whose key the map does not carry), empty on another machine's row. Both are APPENDED,
 # so a reader of the ten older fields is unchanged — but a `read` that names `needs`
 # last must now name these two too, or they arrive glued to it. `via` (#1488) is
 # appended after them, on the rows and the #node lines alike: `hub` — the hub's

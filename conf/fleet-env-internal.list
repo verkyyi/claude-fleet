@@ -336,6 +336,7 @@ FLEET_ITERM_KEYS                   knob: 0 removes the iTerm2 ⌘-key profile an
 FLEET_ROWS_COLS                    handoff: 1 = the rows producer adds fields 22-24 (ID · agent · repo) — ⌘P's plan-B columns only (fleet_view.py produce, T493)
 FLEET_ROWS_UNFOLD                  handoff: 1 = the rows producer skips its fold filters — ⌘P / the switch history list every session (fleet-quickopen.py, #1903)
 FLEET_ROWS_TEST                    handoff: 1 = the rows producer lists the test identity's sessions it otherwise hides — `fleet ls` / `fleet close --test` (fleet-session-cli.py, #2505)
+FLEET_ROWS_COLD                    handoff: 1 = the rows producer lists this machine's own cold parks (no window) as the `wid:` rows the other machines draw — `fleet ls` / show / open (fleet-quickopen.py full_rows, BREAK-IT ls-own-cold-missing)
 FLEET_CLIENT_IDENTITY              handoff: test = the client is the TEST identity (`fleet --test-identity`, #1931); its scratch is marked and a NO_ATTACH placement closed at once (fleet-client-place.sh, fleet-client-lease.py, #2505)
 FLEET_CLIENT_WHERE_CMD             seam: the hub read fleet-client-where.sh runs (default python3 fleet-client-lease.py where; the selftest swaps in a file, #1716)
 FLEET_CLIENT_XTVERSION             knob: 0 = never ask the terminal its name at client start (fleet-client-lease.py, 1, #1716)
