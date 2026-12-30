@@ -133,3 +133,75 @@ func TestTrialStateOf(t *testing.T) {
 		}
 	}
 }
+
+// Where a plan is on sale, buying is what lifts a trial: the trial says so
+// (`buy`), 申请转正 is not taken and no admin is written to, and the words that
+// sent a person to ask send them to the plan. With nothing on sale all of it
+// is as before.
+func TestMeTrialWhereAPlanIsSold(t *testing.T) {
+	h := newFullGitHubHarness(t, nil, "ivan")
+	now := time.Now()
+	h.srv.budgetNow = func() time.Time { return now }
+	h.addUser(t, ghBob)
+	if _, err := h.srv.Store.AdoptPrincipal(githubPrincipal(ghBob.ID), ghBob.Login, ghBob.Login, now); err != nil {
+		t.Fatal(err)
+	}
+	bobID := githubPrincipal(ghBob.ID)
+	setHubSetting(t, h.srv, MemberLimitsPrefix+bobID,
+		MemberLimits{Until: now.Add(-time.Hour), Tokens: 1_000_000, Sessions: 1, Since: now.Add(-8 * 24 * time.Hour)}.String())
+	_, bob := h.signIn(t, ghBob)
+	trial := func() *MeUsageTrial {
+		t.Helper()
+		code, b := rolesGet(t, h, bob, "/v1/me/usage?range=today")
+		var a MeUsage
+		if code != http.StatusOK || json.Unmarshal(b, &a) != nil || a.Trial == nil {
+			t.Fatalf("usage = %d %s", code, b)
+		}
+		return a.Trial
+	}
+	words := func() (card, mail string) {
+		return h.srv.trialCard("zh", qrTried, nil, bobID, now).Description,
+			livePageEndMsg(now, false, "https://fleet.example", h.srv.tmTrialBuyLink() != "").Text
+	}
+
+	// nothing on sale: an admin is who lifts it
+	if tr := trial(); tr.Buy || tr.State != trialExpired {
+		t.Fatalf("no plan sold: %+v", tr)
+	}
+	if card, mail := words(); !strings.Contains(card, "申请转正") || !strings.Contains(mail, "申请转正") {
+		t.Fatalf("no plan sold, the words = %q · %q", card, mail)
+	}
+
+	h.srv.WxPay = &WxPay{}
+	if tr := trial(); !tr.Buy {
+		t.Fatalf("a plan is sold: %+v", tr)
+	}
+	code, b := requestsDo(t, h, bob, http.MethodPost, MeTrialUpgradePath, map[string]any{})
+	if code != http.StatusConflict {
+		t.Fatalf("申请转正 where a plan is sold = %d %s; want 409", code, b)
+	}
+	if tr := trial(); tr.UpgradeAsked != nil {
+		t.Fatalf("a refused ask was stamped: %+v", tr)
+	}
+	if ns, _ := h.srv.Store.NoticesOf(githubPrincipal(100), store.NotifyKindUpgrade); len(ns) != 0 {
+		t.Fatalf("the admin was written to: %+v", ns)
+	}
+	if card, mail := words(); strings.Contains(card, "转正") || !strings.Contains(card, "开通套餐") ||
+		strings.Contains(mail, "转正") || !strings.Contains(mail, "开通套餐") {
+		t.Fatalf("a plan is sold, the words = %q · %q", card, mail)
+	}
+	// someone the list does not name is still sent to /apply, in its words
+	if n := h.srv.trialCard("zh", qrTried, nil, "", now); !strings.HasSuffix(n.URL, ApplyPath) || !strings.Contains(n.Description, "申请") {
+		t.Fatalf("a stranger's card = %+v", n)
+	}
+
+	// an ask made before the plan was sold is kept as it was
+	h.srv.WxPay = nil
+	if code, b := requestsDo(t, h, bob, http.MethodPost, MeTrialUpgradePath, map[string]any{}); code != http.StatusOK {
+		t.Fatalf("申请转正 with nothing sold = %d %s", code, b)
+	}
+	h.srv.WxPay = &WxPay{}
+	if code, b := requestsDo(t, h, bob, http.MethodPost, MeTrialUpgradePath, map[string]any{}); code != http.StatusOK || !strings.Contains(string(b), "upgrade_asked") {
+		t.Fatalf("an old ask read back = %d %s", code, b)
+	}
+}

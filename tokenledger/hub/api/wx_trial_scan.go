@@ -641,6 +641,13 @@ func (s *Server) trialCard(lang, outcome string, code *store.TrialCode, pid stri
 		} else {
 			n.Title, n.Description = "你已经试用过 "+Brand, "每个微信号试用一次。想继续用？点开申请转正，通过后结果推到这里。"
 		}
+		if pid != "" && s.tmTrialBuyLink() != "" { // a plan is on sale: the console they land on offers it
+			if en {
+				n.Description = "One trial per WeChat. Want to keep using it? Tap to open it and get a plan."
+			} else {
+				n.Description = "每个微信号试用一次。想继续用？点开后开通套餐即可。"
+			}
+		}
 	}
 	return n
 }

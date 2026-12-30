@@ -567,8 +567,9 @@ func (s *Server) SweepLivePage(now time.Time) {
 	}
 }
 
-// livePageEndMsg: the trial is over; their pages stay 30 days.
-func livePageEndMsg(at time.Time, en bool, base string) noticeMsg {
+// livePageEndMsg: the trial is over; their pages stay 30 days. buy: a plan is
+// on sale here (tmTrialBuyLink), so the way on is the plan, not 申请转正.
+func livePageEndMsg(at time.Time, en bool, base string, buy bool) noticeMsg {
 	m := noticeMsg{}
 	if base != "" {
 		m.Link = base + "/app"
@@ -580,6 +581,11 @@ func livePageEndMsg(at time.Time, en bool, base string) noticeMsg {
 	} else {
 		head = "ClaudeFleet：试用已结束"
 		content = "试用已结束。你的网页保留 30 天，申请转正后接着用；也可以在活页里注销、立即删除。"
+	}
+	if buy && en {
+		content = "Your trial has ended. Your pages are kept for 30 days — get a plan to keep using them, or close your LivePage account to delete them now."
+	} else if buy {
+		content = "试用已结束。你的网页保留 30 天，开通套餐后接着用；也可以在活页里注销、立即删除。"
 	}
 	m.Tpl = map[string]string{
 		"thing3":             ternary(en, "ClaudeFleet trial", "ClaudeFleet 试用"),

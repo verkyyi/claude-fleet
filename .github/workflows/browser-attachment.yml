@@ -40,6 +40,8 @@ jobs:
         run: node extras/web-console/test/schedule-auth-browser.mjs
       - name: Schedule layout, history and creation receipt
         run: node extras/web-console/test/schedule-layout-browser.mjs
+      - name: A trial that is over is offered the plan where one is sold, 申请转正 where none is
+        run: node extras/web-console/test/trial-plan-browser.mjs
       - name: Pending task cancellation, conflicts and read-only controls
         run: node extras/web-console/test/task-cancel-browser.mjs
       - name: Explicit Task continue in the real app
