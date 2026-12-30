@@ -724,7 +724,7 @@ func (s *Server) noticeMsg(n store.Notice) (noticeMsg, bool, error) {
 		if c == nil || c.RevokedAt.IsZero() || c.RevokeReason != livePageExpired {
 			return noticeMsg{}, false, nil // a key given out again since
 		}
-		return livePageEndMsg(c.RevokedAt, en, base), true, nil
+		return livePageEndMsg(c.RevokedAt, en, base, s.tmTrialBuyLink() != ""), true, nil
 	}
 	return noticeMsg{}, false, errors.New("no notice of kind " + n.Kind)
 }

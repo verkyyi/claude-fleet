@@ -28,6 +28,11 @@ import (
 // first, tapping through to that person's drawer (claude-fleet T805,
 // notify.go's NotifyKindUpgrade). No limits = no `trial`, and the POST
 // answers 409.
+//
+// Where a plan is on sale (tmTrialBuyLink: the 收银 is on) buying is what
+// lifts a trial, so nobody is asked: `trial.buy` is true, the console offers
+// the plan where it offered 申请转正, and the POST answers 409. An admin's own
+// 转正 in 成员 is as before, and so is a request made before the plan was sold.
 
 const (
 	MemberUpgradePrefix = "fleet.member_upgrade."
@@ -57,6 +62,8 @@ type MeUsageTrial struct {
 	Sessions     int        `json:"sessions,omitempty"` // at most this many at once
 	SessionsNow  int        `json:"sessions_now"`
 	UpgradeAsked *time.Time `json:"upgrade_asked,omitempty"`
+	// Buy: a plan is on sale here — the way on is the plan page, not 申请转正.
+	Buy bool `json:"buy,omitempty"`
 	// LivePageKept: the trial is over and its 活页 key was taken back — their
 	// pages stay there 30 days (task XA4R); the console says so once.
 	LivePageKept bool `json:"livepage_kept,omitempty"`
@@ -84,6 +91,7 @@ func (s *Server) meTrial(st PersonBudgetState, now time.Time) *MeUsageTrial {
 	}
 	t.SessionsNow = s.personSessionsNow(st.Principal, now)
 	t.LivePageKept = s.livePageEnded(st.Principal)
+	t.Buy = s.tmTrialBuyLink() != ""
 	return t
 }
 
@@ -193,6 +201,10 @@ func (s *Server) handleMeTrialUpgrade(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	if at := upgradeAskedOf(settings, pid); at != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"upgrade_asked": at})
+		return
+	}
+	if s.tmTrialBuyLink() != "" { // a plan is on sale: buying lifts the trial, no admin is asked
+		httpError(w, http.StatusConflict, "a plan is on sale here: buy one on the plan page to carry on")
 		return
 	}
 	key, v := MemberUpgradePrefix+pid, now.UTC().Format(time.RFC3339)

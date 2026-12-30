@@ -7,6 +7,11 @@
 // says so. Before that the 用量 page carries a quiet 申请转正 of its own
 // (UpgradeAsk). Off /v1/me/usage's `trial`; nothing when the person is on no
 // trial.
+//
+// Where a plan is on sale (`trial.buy`, me_trial.go) buying is what lifts a
+// trial, so the bar's button and the 用量 page's line are 开通套餐 (/me/plan) and
+// 申请转正 is not offered — an ask nobody answers is worse than none. With
+// nothing on sale it is all as above.
 import { useState, type FC } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
@@ -32,6 +37,8 @@ export function trialParts(t: Trial): string[] {
 
 // What the person may do about it, said when it binds.
 function trialWhy(t: Trial): string {
+  if (t.buy && t.state === "expired") return tr("新的请求会被拒，开通套餐后继续使用。", "New requests are refused — get a plan to carry on.");
+  if (t.buy && t.state === "spent") return tr("试用额度已用完，新的请求会被拒，开通套餐后继续使用。", "Your trial tokens are used up — new requests are refused until you get a plan.");
   if (t.state === "expired") return tr("新的请求会被拒，申请转正后继续使用。", "New requests are refused — ask to become a member to carry on.");
   if (t.state === "spent") return tr("试用额度已用完，新的请求会被拒，申请转正后继续使用。", "Your trial tokens are used up — new requests are refused until you become a member.");
   return "";
@@ -50,6 +57,13 @@ export async function askUpgrade(trial: Trial, onAsked: (t: Trial) => void) {
 // one muted line under the limit; asked, it says so.
 export const UpgradeAsk: FC<{ trial: Trial; onAsked: (t: Trial) => void }> = ({ trial, onAsked }) => {
   const [busy, setBusy] = useState(false);
+  if (trial.buy)
+    return (
+      <p className="text-muted-foreground px-1 text-xs" data-upgrade="plan">
+        {tr("想一直用下去？", "Want to keep using it?")}{" "}
+        <Link to="/me/plan" className="underline underline-offset-2 hover:text-foreground">{tr("开通套餐", "Get a plan")}</Link>
+      </p>
+    );
   if (trial.upgrade_asked)
     return <p className="text-muted-foreground px-1 text-xs" data-upgrade="asked">{tr(`已于 ${fmtWhen(trial.upgrade_asked)} 申请转正，等管理员处理`, `Asked to become a member ${fmtWhen(trial.upgrade_asked)} — waiting on an admin`)}</p>;
   return (
@@ -83,10 +97,14 @@ export const TrialBar: FC<{ trial: Trial | null; onAsked: (t: Trial) => void }> 
         {trialParts(trial).map((p) => <span key={p}> · {p}</span>)}
         {over ? <span className="block sm:inline"> <span className="hidden sm:inline">— </span>{trialWhy(trial)}</span> : null}
       </span>
-      {over || soon ? (
+      {!trial.buy && (over || soon) ? (
         <Link to="/me/plan" className="shrink-0 font-semibold underline underline-offset-2">{tr("开通套餐", "Get a plan")}</Link>
       ) : null}
-      {trial.upgrade_asked ? (
+      {trial.buy && (over || soon) ? (
+        <Button asChild size="sm" variant={over ? "destructive" : "outline"} className="h-6 shrink-0 rounded-full px-2.5 text-[11px]" data-trial-plan>
+          <Link to="/me/plan">{tr("开通套餐", "Get a plan")}</Link>
+        </Button>
+      ) : trial.upgrade_asked && !trial.buy ? (
         <span className="shrink-0 opacity-90">{tr("已申请转正", "Asked to become a member")}</span>
       ) : over || soon ? (
         <Button size="sm" variant={over ? "destructive" : "outline"} className="h-6 shrink-0 rounded-full px-2.5 text-[11px]"

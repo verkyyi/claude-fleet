@@ -206,11 +206,17 @@ const QuotaBanner: FC = () => {
   if (!budget) return null;
   const trial = quota?.over && quota.window === "trial"; // a trial's end is not a reset (T796)
   const when = trial ? "" : whenLocal(budget.until || quota?.reset);
+  const buy = !!mine?.buy; // a plan is on sale here: that is the way on, not 申请转正 (TrialBar.tsx)
   const what = trial && mine?.livepage_kept // their 活页 pages are kept (task XA4R)
-    ? tr("试用已结束。你的网页保留 30 天，申请转正后接着用；也可以在活页里注销、立即删除",
-      "Your trial has ended. Your pages are kept for 30 days — become a member to keep using them, or close your LivePage account to delete them now")
+    ? buy
+      ? tr("试用已结束。你的网页保留 30 天，开通套餐后接着用；也可以在活页里注销、立即删除",
+        "Your trial has ended. Your pages are kept for 30 days — get a plan to keep using them, or close your LivePage account to delete them now")
+      : tr("试用已结束。你的网页保留 30 天，申请转正后接着用；也可以在活页里注销、立即删除",
+        "Your trial has ended. Your pages are kept for 30 days — become a member to keep using them, or close your LivePage account to delete them now")
     : trial
-    ? tr("试用额度已用完或已到期，申请转正后继续使用", "Your trial is over — ask to become a member to carry on")
+    ? buy
+      ? tr("试用额度已用完或已到期，开通套餐后继续使用", "Your trial is over — get a plan to carry on")
+      : tr("试用额度已用完或已到期，申请转正后继续使用", "Your trial is over — ask to become a member to carry on")
     : quota?.over && quota.window === "5h"
     ? tr("这 5 小时的额度用完了", "This 5-hour limit is used up")
     : tr("这周的额度用完了", "This week's limit is used up");

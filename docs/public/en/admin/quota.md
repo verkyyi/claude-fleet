@@ -89,6 +89,8 @@ A person let in through an approved request starts with trial limits: **7 days**
 
 They see it themselves at the top of the console and the chat — "Trial · 6 days left · 120k / 3M tokens · 1 session at a time" — coloured within a day of the end or at 80% used; ended or used up, it says why and offers "Ask to become a member" — while the trial runs normally, the Usage page carries a quiet one under the limit card too. Asking marks their row in the admin's People list and tells every admin once (WeChat if they follow the service account, else mail), tapping through to that person in People, where one button makes them a member. Admins see each person's trial limits and usage in People, and change them or make the person a member from the row.
 
+A deployment that sells plans (the checkout is on) does not offer "Ask to become a member": ended or used up, the bar, the Usage page and the chat offer "Get a plan" instead. Paying lifts the trial limits by itself — no admin takes part, and admins are no longer told of a request. An admin can still make someone a member from People.
+
 - The default: `fleet hub set fleet.apply.trial "days=7,tokens=3000000,sessions=1"` (`3M` and `3000k` work too); `off` approves a full member with no limits.
 - Per approval: the approve request's body carries `{"limits": "days=14,tokens=3M,sessions=2"}`, or `"off"`.
 - Afterwards: `fleet hub set fleet.member_limits.<principal> "until=2026-11-01T00:00:00Z,tokens=3M,sessions=2"` (or edit it in People); `fleet hub unset fleet.member_limits.<principal>` makes them a full member.
@@ -104,7 +106,7 @@ The website's scan card takes its code from here too: make one with the channel 
 
 Someone scans it with WeChat and follows the service account (one already following just scans), and the account answers at once with a "Your trial is on" card; tapping it opens the chat inside WeChat — no sign-in, no request. They are on the list like a person approved from "Ask to use", with this code's trial limits and subscriptions; the request record says this code approved it.
 
-- **One trial per WeChat, ever**: the same WeChat scanning another code is told "your trial is running" or "you have tried" (tap to ask to become a member); a member is told to tap and go on.
+- **One trial per WeChat, ever**: the same WeChat scanning another code is told "your trial is running" or "you have tried" (tap to ask to become a member; where plans are sold, tap to open it and get a plan); a member is told to tap and go on.
 - **Each code has a cap**; once given out it answers "every trial is given". A stopped or expired code says so and points at "Ask to use".
 - **A day's cap across every code**: `fleet hub set fleet.qr.daily 100` (100 by default, Beijing days); past it, "scan again tomorrow".
 - **Machines or the pool busy: a line**. The scanner gets "In line · n ahead of you" first, and a "Your turn" message when it is.
